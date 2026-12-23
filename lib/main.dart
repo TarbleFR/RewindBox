@@ -1,4 +1,5 @@
 import 'package:achievement_translation/achievement_translation.dart';
+import 'package:rewind_translation/rewind_translation.dart';
 import 'services/retro_achievements_session_service.dart';
 import 'package:neostation/widgets/rewind_startup.dart';
 import 'package:neostation/providers/menu_app_provider.dart';
@@ -6,10 +7,8 @@ import 'package:neostation/providers/sqlite_config_provider.dart';
 import 'package:neostation/providers/sqlite_database_provider.dart';
 import 'package:neostation/providers/file_provider.dart';
 import 'package:neostation/providers/theme_provider.dart';
-import 'package:neostation/services/glacier_preset.dart';
+import 'package:neostation/services/catalogue_update_service.dart';
 import 'package:retro_achievements_session/retro_achievements_session.dart';
-import 'package:neostation/themes/glacier_theme.dart';
-import 'package:neostation/themes/interface_style.dart';
 import 'package:neostation/providers/scraping_provider.dart';
 import 'package:neostation/providers/retro_achievements_provider.dart';
 import 'package:neostation/screens/main_screen.dart';
@@ -21,6 +20,8 @@ import 'package:neostation/providers/system_background_provider.dart';
 import 'package:neostation/providers/neo_assets_provider.dart';
 import 'package:neostation/widgets/app_lifecycle_handler.dart';
 import 'package:neostation/services/startup_theme_cache.dart';
+import 'package:neostation/services/startup_timeline.dart';
+import 'package:neostation/services/ui_refresh_rate_service.dart';
 // Startup animation is owned by RewindStartupRoot.
 import 'package:neostation/widgets/permission_check_wrapper.dart';
 import 'package:neostation/utils/custom_scroll_behavior.dart';
@@ -53,9 +54,13 @@ import 'package:path/path.dart' as path;
 import 'package:neostation/services/retroarch_library_service.dart';
 // LIBRARY_RELOCATION_BEGIN: imports
 import 'package:neostation/services/ios_library_root_relocation.dart';
+import 'package:neostation/services/ios_linked_library_folders.dart';
 // LIBRARY_RELOCATION_END: imports
 import 'package:neostation/services/armsx2_library_service.dart';
 import 'package:neostation/services/armsx2_internal_service.dart';
+import 'package:neostation/services/xenia_internal_service.dart';
+import 'package:neostation/l10n/switch2_library_locale.dart';
+import 'package:neostation/services/s2arm_internal_service.dart';
 import 'package:neostation/services/rpcs3_library_service.dart';
 import 'package:neostation/services/rpcs3_internal_service.dart';
 import 'package:neostation/services/rpcs3_launch_service.dart';
@@ -351,6 +356,7 @@ Future<void> _refreshBundledSkinsAfterStartup() async {
 }
 
 void main() async {
+  StartupTimeline.start();
   WidgetsFlutterBinding.ensureInitialized();
 
   // Render immediately. Cold boots can wait for removable storage before the
@@ -364,6 +370,12 @@ void main() async {
   final log = LoggerService.instance;
   await log.init();
   log.i('Starting RewindBox...');
+  StartupTimeline.mark('first frame and logger');
+  // Interface frames of 250 ms or more are logged from here on, so the
+  // startup animation is measured too (AppScreen starts it again: idempotent).
+  if (UiRefreshRateService.isSupportedPlatform) {
+    UiRefreshRateService.instance.startProbe();
+  }
 
   await AudioPolicyService().initialize();
 
@@ -374,6 +386,7 @@ void main() async {
   }
 
   await _cleanupRetiredThemePackages();
+  StartupTimeline.mark('audio session and storage');
 
   // iOS: re-activate access to any previously-linked external folder (e.g.
   // RetroArch's) before anything tries to scan it. Security-scoped bookmark
@@ -382,13 +395,30 @@ void main() async {
   if (Platform.isIOS) {
     ConfigService.linkedExternalFolderPath =
         await ExternalFolderAccess.resolveBookmarkedFolder();
+    // LIBRARY_LINK_BEGIN: startup_folders
+    // A linked folder iOS does not give back is said in the journal (it was
+    // silent: the folder then just "did not exist"). Its games are kept.
+    final linkFailure = ExternalFolderAccess.resolveFailure();
+    if (linkFailure != null) {
+      log.w(
+        'Linked folder not given back by iOS at this launch: $linkFailure. '
+        'Its games are kept; link the folder again in Settings > Directories.',
+      );
+    }
+    // The folders added with "Add ROM folder", each with its own access.
+    final linkedFolders = await IosLinkedLibraryFolders.activateAtStartup();
+    // LIBRARY_LINK_END: startup_folders
     // LIBRARY_RELOCATION_BEGIN: startup_folders
     // iOS can move an app's container when it is reinstalled: find the saved
     // library folders at their new paths before the configuration reads them.
     await IosLibraryRootRelocation.run(
       linkedFolder: ConfigService.linkedExternalFolderPath,
+      linkedFolders: linkedFolders,
+      everyLinkGivenBack:
+          linkFailure == null && IosLinkedLibraryFolders.unavailable.isEmpty,
     );
     // LIBRARY_RELOCATION_END: startup_folders
+    StartupTimeline.mark('library folders');
 
     // ARMSX2 is embedded in NeoStation. Its canonical library/data root is
     // NeoStation's own Files-visible Documents/ARMSX2 directory.
@@ -404,8 +434,29 @@ void main() async {
     // Load the last exported emulator libraries so direct-launch matching
     // works immediately after a cold start without forcing a fresh sync.
     await RetroArchLibraryService.loadCachedLibrary();
+    // Xbox 360 playlist storage (folders only; nothing is scanned here). A
+    // console disabled by default never keeps RewindBox from starting: a
+    // folder error is logged and the layout is retried by the playlist.
+    try {
+      await XeniaInternalService.ensureLayout();
+    } on Object catch (error) {
+      log.w('XeniOS layout not ready at startup: $error');
+    }
+    // Switch 2 playlist storage (folders only; nothing is scanned here), on the
+    // same rule: off by default, a folder error is logged and never blocks
+    // start-up (refreshS2ArmInternalLibrary sets the root again).
+    if (Platform.isIOS) {
+      try {
+        await S2ArmInternalService.ensureLayout();
+        ConfigService.linkedS2ArmGameFolderPath =
+            (await S2ArmInternalService.gamesDirectory()).path;
+      } on Object catch (error) {
+        log.w('S2Arm layout not ready at startup: $error');
+      }
+    }
     await Rpcs3LibraryService.initialize();
     await Rpcs3LaunchService.initialize();
+    StartupTimeline.mark('emulator storage');
 
     // External MeloNX synchronisation is retired. Existing cached metadata is
     // left untouched; Nintendo Switch games must be imported for the embedded
@@ -520,10 +571,12 @@ void main() async {
     initLanguageCode: initLang.isNotEmpty ? initLang : 'en',
   );
   await AchievementTranslationClient.shared.setLanguage(initLang.isNotEmpty ? initLang : 'en');
+  await RewindTranslationClient.shared.setAppLocale(initLang.isNotEmpty ? initLang : 'en');
   // Where the saved in-game sign-in was found at each read (Keychain, the
   // private copy, or none): codes only, into the app log.
   RetroAchievementsNativeClient.diagnostics = log.i;
   await RetroAchievementsSessionService.shared.initialize();
+  StartupTimeline.mark('files, language and RetroAchievements session');
 
   // Inicializar providers criticos
   final sqliteConfigProvider = SqliteConfigProvider();
@@ -532,6 +585,7 @@ void main() async {
   try {
     // 1. Initialize SqliteConfigProvider first so system state is synchronized.
     await sqliteConfigProvider.initialize();
+    StartupTimeline.mark('configuration');
     // LIBRARY_RELOCATION_BEGIN: startup_scan
     // Folders found at a new path are scanned now when no startup scan is due.
     if (IosLibraryRootRelocation.relocatedThisLaunch &&
@@ -552,6 +606,7 @@ void main() async {
       romFolders: sqliteConfigProvider.config.romFolders,
       availableSystems: sqliteConfigProvider.availableSystems,
     );
+    StartupTimeline.mark('game library');
 
     // Remove any Dreamcast rows/bookmarks left by the discontinued iFly
     // integration. This only targets paths recorded by that feature.
@@ -582,6 +637,7 @@ void main() async {
   } catch (e) {
     log.e('Error initializing database providers: $e');
   }
+  StartupTimeline.mark('library upkeep');
 
   // Inicializar listener de Android para tracking de tiempo de juego
   if (Platform.isAndroid) {
@@ -598,13 +654,8 @@ void main() async {
   // ThemeProvider would paint its platform-brightness fallback until the
   // database read returned — a white flash on any platform that reports a
   // light brightness (the Steam Deck does) for a user on a dark theme.
-  // RewindBox Glacier is the first look of a new installation; an update
-  // keeps every choice already made (Settings › Themes offers Glacier).
-  await GlacierPreset.applyDefaultForNewInstall(sqliteConfigProvider.config);
   final themeProvider = await ThemeProvider.create();
-  if (themeProvider.interfaceStyle.style == InterfaceStyle.glacier) {
-    await warmGlacierBackground();
-  }
+  StartupTimeline.mark('theme');
 
   _rewindStartup.attach(
     MyApp(
@@ -614,6 +665,7 @@ void main() async {
       themeProvider: themeProvider,
     ),
   );
+  StartupTimeline.mark('interface attached');
 
   // Files-visible diagnostics and RPCS3 save mirrors are maintenance work, not
   // launch prerequisites. Run them only after the real NeoStation UI has
@@ -621,21 +673,30 @@ void main() async {
   if (Platform.isIOS) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(
-        Future<void>.delayed(
-          const Duration(milliseconds: 750),
-          _prepareIosFilesWorkspaceAfterStartup,
-        ),
+        Future<void>.delayed(const Duration(milliseconds: 750), () {
+          unawaited(_prepareIosFilesWorkspaceAfterStartup());
+          unawaited(_refreshBundledSkinsAfterStartup());
+        }),
       );
-      unawaited(_refreshBundledSkinsAfterStartup());
+      unawaited(S2ArmInternalService.stageGraphicsAtStartup());
     });
   }
 
+  // Newer catalogues (Cheats & Enhancements, HD textures) are announced in the
+  // notification bell. Nothing is read before CatalogueUpdateService's first
+  // delay, then at most once a day, with a conditional request.
+  WidgetsBinding.instance.addPostFrameCallback(
+    (_) => CatalogueUpdateService.instance.start(),
+  );
+
   // Background music initialization removed
 
-  // Initialize SFX service for navigation sounds (fire-and-forget).
-  SfxService().init().then((_) {
-    // Apply the persisted enabled/disabled preference immediately.
-    SfxService().setEnabled(sqliteConfigProvider.config.sfxEnabled);
+  // Apply the persisted enabled/disabled preference immediately, then warm up
+  // SoLoud once the startup opening fade finishes so CoreAudio/FFI init cannot
+  // block the opening animation frames on iOS.
+  SfxService().setEnabled(sqliteConfigProvider.config.sfxEnabled);
+  StartupTimeline.runAfterInteractive(() {
+    unawaited(SfxService().init());
   });
 }
 
@@ -884,6 +945,7 @@ Future<void> subDisplay() async {
     initLanguageCode: initLang.isNotEmpty ? initLang : 'en',
   );
   await AchievementTranslationClient.shared.setLanguage(initLang.isNotEmpty ? initLang : 'en');
+  await RewindTranslationClient.shared.setAppLocale(initLang.isNotEmpty ? initLang : 'en');
 
   runApp(SecondaryScreen(initialThemeName: initThemeName));
 }
@@ -911,6 +973,36 @@ class MyApp extends StatefulWidget {
 
 class _MyAppState extends State<MyApp> {
   Locale? _locale;
+  ThemeData? _cachedSourceTheme;
+  ThemeData? _cachedAppTheme;
+
+  static const PageTransitionsTheme _pageTransitionsTheme =
+      PageTransitionsTheme(
+        builders: {
+          TargetPlatform.android: FadeUpwardsPageTransitionsBuilder(),
+          TargetPlatform.iOS: FadeUpwardsPageTransitionsBuilder(),
+          TargetPlatform.windows: FadeUpwardsPageTransitionsBuilder(),
+          TargetPlatform.macOS: FadeUpwardsPageTransitionsBuilder(),
+          TargetPlatform.linux: FadeUpwardsPageTransitionsBuilder(),
+        },
+      );
+
+  ThemeData _resolveAppTheme(ThemeData sourceTheme) {
+    final cached = _cachedAppTheme;
+    if (cached != null && identical(_cachedSourceTheme, sourceTheme)) {
+      return cached;
+    }
+    final resolved = sourceTheme.copyWith(
+      textTheme: GoogleFonts.antaTextTheme(sourceTheme.textTheme),
+      iconTheme: const IconThemeData(fill: 1.0),
+      visualDensity: VisualDensity.adaptivePlatformDensity,
+      materialTapTargetSize: MaterialTapTargetSize.padded,
+      pageTransitionsTheme: _pageTransitionsTheme,
+    );
+    _cachedSourceTheme = sourceTheme;
+    _cachedAppTheme = resolved;
+    return resolved;
+  }
 
   @override
   void initState() {
@@ -966,6 +1058,7 @@ class _MyAppState extends State<MyApp> {
             designSize: const Size(640, 480),
             minTextAdapt: true,
             splitScreenMode: true,
+            rebuildFactor: RebuildFactors.change,
             builder: (_, child) {
               return FocusTraversalGroup(
                 policy: NoFocusTraversalPolicy(),
@@ -1002,31 +1095,37 @@ class _MyAppState extends State<MyApp> {
                               maxScaleFactor: 1.4,
                             ),
                           ),
-                          child: NeoPlayGameHUDHost(child: child!),
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              NeoPlayGameHUDHost(child: child!),
+                              if (Platform.isIOS)
+                                Align(
+                                  alignment: Alignment.topCenter,
+                                  child: IgnorePointer(
+                                    child: SafeArea(
+                                      child: ValueListenableBuilder<int?>(
+                                        valueListenable: S2ArmInternalService.startupGraphicsFiles,
+                                        builder: (context, files, _) {
+                                          if (files == null) return const SizedBox.shrink();
+                                          final label = Switch2LibraryLocale.text(context, 'graphicsCacheCopy');
+                                          final count = Switch2LibraryLocale.textf(context, 'prepCountEntries', {'count': files});
+                                          return Card(
+                                            child: Padding(
+                                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                                              child: Text('Mario Kart World · $label\n$count', textAlign: TextAlign.center),
+                                            ),
+                                          );
+                                        },
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
                         );
                       },
-                      theme: themeProvider.currentTheme.copyWith(
-                        textTheme: GoogleFonts.antaTextTheme(
-                          themeProvider.currentTheme.textTheme,
-                        ),
-                        iconTheme: const IconThemeData(fill: 1.0),
-                        visualDensity: VisualDensity.adaptivePlatformDensity,
-                        materialTapTargetSize: MaterialTapTargetSize.padded,
-                        pageTransitionsTheme: PageTransitionsTheme(
-                          builders: {
-                            TargetPlatform.android:
-                                FadeUpwardsPageTransitionsBuilder(),
-                            TargetPlatform.iOS:
-                                FadeUpwardsPageTransitionsBuilder(),
-                            TargetPlatform.windows:
-                                FadeUpwardsPageTransitionsBuilder(),
-                            TargetPlatform.macOS:
-                                FadeUpwardsPageTransitionsBuilder(),
-                            TargetPlatform.linux:
-                                FadeUpwardsPageTransitionsBuilder(),
-                          },
-                        ),
-                      ),
+                      theme: _resolveAppTheme(themeProvider.currentTheme),
                       home: PermissionCheckWrapper(
                         child: AppLifecycleHandler(child: MainScreen()),
                       ),

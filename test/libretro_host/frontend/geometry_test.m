@@ -281,6 +281,25 @@ static void TestDPadAndStick(void) {
   CHECK(Near(x, sqrt(0.5)) && Near(y, sqrt(0.5)), @"diagonal deflection is clamped to the unit circle");
   LibretroStickVector(LibretroRectMake(0, 0, 0, 0), 5, 5, &x, &y);
   CHECK(x == 0 && y == 0, @"an empty stick is neutral");
+
+  // Physical left-stick 8-way conversion (GCControllerDirectionPad: y positive upward).
+  CHECK(LibretroStickDPadDirections(0, 0, 0.30) == 0 && LibretroStickDPadDirections(0.20, 0.20, 0.30) == 0,
+        @"stick inside 0.30 radial dead zone presses nothing");
+  CHECK(LibretroStickDPadDirections(0.30, 0, 0.30) == LibretroDirectionRight &&
+            LibretroStickDPadDirections(-0.80, 0, 0.30) == LibretroDirectionLeft &&
+            LibretroStickDPadDirections(0, 0.80, 0.30) == LibretroDirectionUp &&
+            LibretroStickDPadDirections(0, -0.80, 0.30) == LibretroDirectionDown,
+        @"stick cardinals map with y positive upward");
+  CHECK(LibretroStickDPadDirections(0.7, 0.7, 0.30) == (LibretroDirectionUp | LibretroDirectionRight) &&
+            LibretroStickDPadDirections(-0.7, 0.7, 0.30) == (LibretroDirectionUp | LibretroDirectionLeft) &&
+            LibretroStickDPadDirections(-0.7, -0.7, 0.30) == (LibretroDirectionDown | LibretroDirectionLeft) &&
+            LibretroStickDPadDirections(0.7, -0.7, 0.30) == (LibretroDirectionDown | LibretroDirectionRight),
+        @"stick diagonals press both adjacent directions");
+  CHECK(LibretroStickDPadDirections(0.95, -0.30, 0.30) == LibretroDirectionRight,
+        @"slight vertical wobble while steering right stays pure right");
+  CHECK(LibretroStickDPadDirections(NAN, 0.5, 0.30) == 0 && LibretroStickDPadDirections(0.5, INFINITY, 0.30) == 0 &&
+            LibretroStickDPadDirections(0.5, 0, -0.1) == 0 && LibretroStickDPadDirections(0, 0, 0) == 0,
+        @"non-finite inputs, negative dead zone and zero vector press nothing");
 }
 
 int main(int argc, const char *argv[]) {

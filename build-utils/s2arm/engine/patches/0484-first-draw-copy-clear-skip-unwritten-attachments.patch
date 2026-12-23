@@ -1,0 +1,63 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index b91129b8c..9d3b1fa4d 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -32419,6 +32419,16 @@ static int rb_first_copy_clear(void) {
+         }
+         for (int i=-1;i<R.rt.n;i++) {
+             const tex_t *t=i<0 ? R.rt.depth : R.rt.color[i]; if (!t) continue;
++            // RewindBox (patch 0484): a draw that cannot write depth/stencil (dw==0 and no
++            // stencil write) or a masked-off color slot (chmask nibble == 0) cannot affect a
++            // later copy reading that attachment (e.g. depth copy after dw==0 color passes).
++            if (span_ok) {
++                if (i < 0) {
++                    if (!S.ds.dw && !(S.ds.st && rb_first_stencil_writes())) continue;
++                } else if (!((S.chmask.mask >> (4*i)) & 15)) {
++                    continue;
++                }
++            }
+             rb_attachment_span write;
+             if (!rb_guest_span(t,&write) || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL))
+                 return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
+diff --git a/graphics/nvn/tests/rb_first_draw_flight.inc b/graphics/nvn/tests/rb_first_draw_flight.inc
+index 1250865b8..6d5dd7ce8 100644
+--- a/graphics/nvn/tests/rb_first_draw_flight.inc
++++ b/graphics/nvn/tests/rb_first_draw_flight.inc
+@@ -296,6 +296,37 @@ static void rb_test_first_draw(void) {
+         R.clear_c[0] = R.clear_c[1] = R.clear_d = 1; S.chmask.mask = 0xff; S.ds.dw = 0;
+         atomic_store(&g_cur_frame, 100);
+     }
++    // Patch 0484: rb_first_copy_clear() skips attachments this draw cannot write (depth when
++    // dw==0 and no stencil write; color slots with zero chmask nibble) while still rejecting
++    // copies that read any written attachment.
++    {
++        uint8_t backing[4096] = {0};
++        pool_t copy_pool = {.mem = backing, .size = sizeof backing};
++        tex_t cc0 = {.serial = 50, .pool = &copy_pool, .off = 0, .mem = backing, .L = {.size = 256}, .d = {.width = 960, .height = 540, .format = NVN_FORMAT_RGBA8}};
++        tex_t cc1 = {.serial = 51, .pool = &copy_pool, .off = 256, .mem = backing + 256, .L = {.size = 256}, .d = {.width = 960, .height = 540, .format = NVN_FORMAT_RGBA8}};
++        tex_t cdep = {.serial = 52, .pool = &copy_pool, .off = 512, .mem = backing + 512, .L = {.size = 256}, .d = {.width = 960, .height = 540, .format = NVN_FORMAT_DEPTH32F}};
++        const size_t t2t_rec = (8 + sizeof(p_copy_t2t) + 7u) & ~7u;
++        uint8_t copy_stream[512]; memset(copy_stream, 0, sizeof copy_stream);
++        REQUIRE(t2t_rec + 8 <= sizeof copy_stream);
++        op_hdr ch = {.op = OP_COPY_T2T, .size = (uint32_t)t2t_rec};
++        p_copy_t2t ct = {.src = &cdep, .dst = &cc0};
++        op_hdr ce = {.op = OP_END, .size = 8};
++        memcpy(copy_stream, &ch, 8); memcpy(copy_stream + 8, &ct, sizeof ct); memcpy(copy_stream + t2t_rec, &ce, 8);
++        g_exec_next = copy_stream;
++        R.rt = (p_set_rt){.n = 2, .color = {&cc0, &cc1}, .depth = &cdep};
++        S.chmask.mask = 0x0f; S.ds.dw = 0; S.ds.st = 0;
++        CHECK(rb_first_copy_clear(), "depth copy does not block read-only-depth color draw");
++        S.ds.dw = 1;
++        CHECK(!rb_first_copy_clear(), "depth copy still blocks depth-writing draw");
++        S.ds.dw = 0;
++        ct.src = &cc1; memcpy(copy_stream + 8, &ct, sizeof ct);
++        CHECK(rb_first_copy_clear(), "copy of masked-off color slot does not block draw");
++        S.chmask.mask = 0xff;
++        CHECK(!rb_first_copy_clear(), "copy of written color slot still blocks draw");
++        g_exec_next = (const uint8_t *)&end;
++        R.rt = (p_set_rt){.n = 2, .color = {&c0, &c1}, .depth = &depth};
++        S.chmask.mask = 0xff; S.ds.dw = 0; S.ds.st = 0;
++    }
+     // Patch 0441: a non-skippable draw does not race stage 0 on g_observed, while pipelining stage 1 when both miss.
+     rb_test_defer_enqueued[0]=rb_test_defer_enqueued[1]=0;
+     S.tf_on=1;

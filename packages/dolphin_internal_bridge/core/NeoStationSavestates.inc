@@ -4,7 +4,7 @@ namespace
 bool DOLStateSessionReady()
 {
   auto& system = Core::System::GetInstance();
-  return g_initialized && g_running && !g_cleanup_started &&
+  return g_initialized && g_running && !g_cleanup_started && !NetPlay::IsNetPlayRunning() &&
       Core::GetState(system) == Core::State::Paused;
 }
 
@@ -99,12 +99,11 @@ int32_t neostation_dolphin_state_operation(int32_t slot, int32_t load)
     {
       if (DOLHardcorePolicyBlocksUnsafeActions()) return;
       if (!DOLStateHeaderMatches(path)) return;
-      State::LoadAs(system, path); // Waits for CPU work; core checks version and undoes failed loads.
+      State::NeoStationLoadAsSync(system, path); // Waits for CPU work; core checks version and undoes failed loads.
     }
     else
     {
-      State::EnableCompression(true);
-      State::SaveAs(system, path, true); // Also waits for compression and the completed disk write.
+      State::NeoStationSaveAsSync(system, path); // Waits for compression and the completed disk write.
     }
     success = State::NeoStationLastOperationSucceeded();
     // RunOnCPUThread preserves the original pause state. Re-pausing an already

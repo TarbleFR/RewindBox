@@ -16,6 +16,9 @@ enum MeloNXLaunchJournal {
         categorized = false
     }
 
+    // The journal file's path (nil before configuration), for native writers that append their own lines.
+    static var path: String? { fileLock.lock(); defer { fileLock.unlock() }; return fileURL?.path }
+
     static func configureDiagnostics(directory: URL) throws {
         try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
         fileLock.lock(); defer { fileLock.unlock() }
@@ -28,7 +31,8 @@ enum MeloNXLaunchJournal {
     static func relayCore(_ event: [String:Any]) {
         let stage = event["stage"] as? String ?? "native"
         let status = event["status"] as? String ?? "unknown"
-        guard (stage == "memory" && status == "retained") || status == "failed" ||
+        guard stage == "smashTls" || stage == "onlineTls" || stage == "onlineAccount" ||
+              (stage == "memory" && status == "retained") || status == "failed" ||
               status == "fatal" || stage == "unhandledException" else { return }
         DispatchQueue.main.async { sink?(event) }
     }

@@ -191,20 +191,22 @@ class RetroAchievementsNativeHash {
   static const int algorithm = 2;
 
   static const MethodChannel _channel = MethodChannel('neostation/libretro_internal');
+  static const MethodChannel _dolphinChannel = MethodChannel('neostation/dolphin_internal');
+  static const Set<int> dolphinConsoleIds = {16, 19};
   static final _md5 = RegExp(r'^[0-9a-f]{32}$');
 
   @visibleForTesting
   static MethodChannel? channelOverride;
   @visibleForTesting
+  static MethodChannel? dolphinChannelOverride;
+  @visibleForTesting
   static bool? availableOverride;
 
   static bool get available => availableOverride ?? (!kIsWeb && Platform.isIOS);
 
-  /// The hash, or null when rcheevos cannot hash this file for [consoleId].
-  static Future<String?> hash(String path, int consoleId) async {
-    if (!available || consoleId <= 0 || path.isEmpty) return null;
+  static Future<String?> _invokeHash(MethodChannel channel, String path, int consoleId) async {
     try {
-      final value = await (channelOverride ?? _channel).invokeMethod<Object?>(
+      final value = await channel.invokeMethod<Object?>(
         'retroAchievementsHash', {'path': path, 'consoleId': consoleId});
       final hash = value is String ? value.toLowerCase() : null;
       return hash != null && _md5.hasMatch(hash) ? hash : null;
@@ -213,6 +215,16 @@ class RetroAchievementsNativeHash {
     } on PlatformException {
       return null;
     }
+  }
+
+  /// The hash, or null when the native bridge cannot hash this file for [consoleId].
+  static Future<String?> hash(String path, int consoleId) async {
+    if (!available || consoleId <= 0 || path.isEmpty) return null;
+    if (dolphinConsoleIds.contains(consoleId)) {
+      final dolphinHash = await _invokeHash(dolphinChannelOverride ?? _dolphinChannel, path, consoleId);
+      if (dolphinHash != null) return dolphinHash;
+    }
+    return _invokeHash(channelOverride ?? _channel, path, consoleId);
   }
 }
 

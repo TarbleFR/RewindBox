@@ -24,6 +24,7 @@ class ControllerBatteryService {
 
   StreamSubscription<List<NeoPlayControllerBattery>>? _subscription;
   int _listeners = 0;
+  String? _lastSummary;
   Future<void> _writing = Future<void>.value();
 
   bool get _supported => !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
@@ -43,12 +44,16 @@ class ControllerBatteryService {
     if (_listeners > 0) return;
     unawaited(_subscription?.cancel());
     _subscription = null;
+    _lastSummary = null;
     controllers.value = const <NeoPlayControllerBattery>[];
   }
 
   void _update(List<NeoPlayControllerBattery> next) {
+    final summary = describe(next);
+    if (summary == _lastSummary) return;
+    _lastSummary = summary;
     controllers.value = next;
-    final line = '${DateTime.now().toUtc().toIso8601String()} ${describe(next)}';
+    final line = '${DateTime.now().toUtc().toIso8601String()} $summary';
     _writing = _writing.then((_) => _append(line));
   }
 

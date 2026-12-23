@@ -121,8 +121,10 @@ void main() {
   }
 
   final styles = {
-    'Liquid Glass': InterfaceStyleSettings.defaults,
-    'NeoStation': InterfaceStyleSettings.presetFor(InterfaceStyle.neoStation),
+    'Liquid Glass': InterfaceStyleSettings.presetFor(
+      InterfaceStyle.liquidGlass,
+    ),
+    'NeoStation': InterfaceStyleSettings.defaults,
     'Glacier': InterfaceStyleSettings.presetFor(InterfaceStyle.glacier),
     'classic bar': const InterfaceStyleSettings(
       tabBarStyle: TabBarStyle.classic,

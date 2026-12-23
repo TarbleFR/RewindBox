@@ -28,9 +28,11 @@ struct Layout {
 constexpr double kTarget = 44.0;      // hit area, also when the glyph is smaller
 constexpr double kMargin = 10.0;      // inside the safe area
 constexpr double kGap = 8.0;          // between button and panel
-constexpr double kPanelWidth = 320.0;
-constexpr double kPanelHeight = 250.0;
-constexpr double kPanelMin = 120.0;
+// The minimal performance bar (FPS, CPU, RAM, NeoSwap, Therm; RPCS3PerformanceOverlay.mm intrinsicContentSize).
+constexpr double kPanelWidth = 316.0;
+constexpr double kPanelHeight = 44.0;
+constexpr double kPanelMin = 40.0;
+constexpr double kPanelMinWidth = 200.0;  // five readable columns (CPU "100 %"), never a sliver
 constexpr double kClearance = 4.0;    // kept free around occupied controls
 
 inline bool intersects(const Rect& a, const Rect& b, double pad = 0) {
@@ -149,7 +151,9 @@ inline Layout compute(const Rect& bounds, const Insets& insets, const Rect& imag
   Rect best = out.panel;
   double least = detail::covered(out.panel, occupied, nullptr);
   for (const Rect& c : {below, side, sideClear}) {
-    if (c.w < kPanelMin || c.h < kPanelMin) continue;
+    // Never under the Menu button, which is drawn above the bar: with the triggers moved down, sideClear can
+    // start in the Menu's column (review of IPA 756).
+    if (c.w < kPanelMinWidth || c.h < kPanelMin || intersects(c, out.menu, kGap)) continue;
     const double area = detail::covered(c, occupied, nullptr);
     if (area < least) { least = area; best = c; }
     if (area <= 0) break;

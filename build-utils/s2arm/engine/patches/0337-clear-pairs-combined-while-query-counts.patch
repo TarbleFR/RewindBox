@@ -1,0 +1,30 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index f205767c4..2625a92e9 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -24058,10 +24058,24 @@ static int rb_projected_pair(RBClearPlan *plan, const lc_group *a, const lc_grou
+ }
+ // Only compare adjacent groups the existing queue is already materializing at
+ // this very instruction. Never carry work across a draw, sync, encoder, or CB.
++// RewindBox (lean 0337): a pair is combined while an occlusion query counts too. g_vis_counting is set by the game's first sample count reset and stays set for the session, so a game
++//   that uses occlusion queries never had a pair looked at. Counting is set on a draw (draw: a slot a counted pass, enc_r_visibility); a clear-only pass has no draw, takes no slot and
++//   counts no sample, combined or not, and gets the visibility buffer as every pass does (rp_begin_ex_). Fire Emblem: Fortune's Weave in town (IPA 894, iPhone A18 Pro): draws run under
++//   an occlusion query (the "first-use skip" line counts them, and a slot is given only while g_vis_counting is set), 17 to 18 clear-only passes a frame, the 8 of a full queue
++//   always landed in 8 passes (queue_full=8.00), and no "[gpu-pass] pending clear pairs" line in 15 minutes of play, a line written once a pair passes the test below. The GPU
++//   profile of one frame (2172) has clear-only passes of one size next to each other: 1920x1080 twice, 960x540 twice in two places, 480x270 twice in two places, 240x135 twice,
++//   120x67 twice. Whether they can share a pass is not known (single sample, unexposed storage: rb_clear_include; the other terms of the test): if the line still does not come,
++//   another term refuses them, and it does not say which. Not measured on a device. S2A_RB_CLEAR_BATCH_QUERY=0: no pair is combined while a query counts, as before
++static int rb_clear_query_on(void) {
++    static int v = -1;
++    if (v < 0) { const char *e = getenv("S2A_RB_CLEAR_BATCH_QUERY"); v = !(e && !strcmp(e, "0"));
++        MLOG("RewindBox: pairs of waiting clears %s while an occlusion query counts (lean 0337, S2A_RB_CLEAR_BATCH_QUERY)", v ? "are looked at for one pass also" : "land in a pass each, as before,"); }
++    return v;
++}
+ static int rb_clear_combine(const lc_group *first, const lc_group *second) {
+     if (!g_cb || g_m3 || g_enc || g_nubd || g_nbcrt ||
+         g_imfit_npend || g_imwr_npend || g_rlane || g_rp_layered || g_fz.active || g_hoist_n ||
+-        g_defer_replaying || g_rc_skip || g_vis_counting || g_rb_discard_mask || g_rb_next_clear_mask ||
++        g_defer_replaying || g_rc_skip || (g_vis_counting && !rb_clear_query_on()) || g_rb_discard_mask || g_rb_next_clear_mask ||
+         g_wd>0 || !rb_tile_scale_safe(&first->rt, &second->rt)) return 0;
+     atomic_fetch_add_explicit(&g_rb_clear_candidates,1,memory_order_relaxed);
+     RBClearPlan plan={0};

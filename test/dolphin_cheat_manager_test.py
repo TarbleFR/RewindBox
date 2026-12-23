@@ -34,7 +34,7 @@ def main() -> None:
         'config.GetGameTDBID()',
         'Gecko::LoadCodes(defaults, local)',
         'ActionReplay::LoadCodes(defaults, local)',
-        'Gecko::DownloadCodes(download_id, &downloaded)',
+        'Gecko::DownloadCodes(download_id)',
         'Gecko::SaveCodes(local, codes)',
         'ActionReplay::SaveCodes(&local, codes)',
         'Gecko::SetActiveCodes(codes, g_game_id, g_game_revision)',

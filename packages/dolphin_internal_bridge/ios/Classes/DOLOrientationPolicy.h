@@ -15,12 +15,13 @@ enum {
 /// that orientation (game first, then console) and gives a usable layout there.
 /// The skin file's other layouts and the default pad are never a choice.
 /// - only portrait chosen: portrait only;
-/// - only landscape chosen, or nothing: landscape (the DolphiniOS pad, unchanged);
-/// - both chosen: the player turns the phone.
+/// - only landscape chosen: landscape only;
+/// - both chosen, or nothing chosen: the player turns the phone freely (portrait
+///   and landscape, matching Libretro and ARMSX2).
 static inline unsigned DOLPolicyMask(bool portrait, bool landscape) {
   if (portrait && !landscape) return DOLPolicyMaskPortrait;
-  if (portrait && landscape) return DOLPolicyMaskAllButUpsideDown;
-  return DOLPolicyMaskLandscape;
+  if (landscape && !portrait) return DOLPolicyMaskLandscape;
+  return DOLPolicyMaskAllButUpsideDown;
 }
 
 /// Whether the bounds a session was just given are still those of the screen that opened

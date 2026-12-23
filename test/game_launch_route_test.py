@@ -94,8 +94,8 @@ void main() {
         return const Scaffold(body: Text('library'));
       })));
   }
-  Future<void> start(WidgetTester tester) async {
-    launchFuture = launchGameWithDialog(context: launcherContext, game: GameModel(),
+  Future<void> start(WidgetTester tester, {BuildContext? context}) async {
+    launchFuture = launchGameWithDialog(context: context ?? launcherContext, game: GameModel(),
       system: SystemModel(), fileProvider: FileProvider(), onGameClosed: () { closed++; },
       onLaunchFailed: (context, result) async { error = result.message; });
     await tester.pump();
@@ -103,7 +103,20 @@ void main() {
     expect(GameService.calls, 1);
   }
   testWidgets('rapid touches and back keep the native launch session alive', (tester) async {
-    await mount(tester); await start(tester);
+    await mount(tester);
+    late BuildContext settingsContext;
+    final busy = ValueNotifier<bool>(true);
+    showDialog<void>(context: launcherContext, builder: (context) {
+      settingsContext = context;
+      return ValueListenableBuilder<bool>(valueListenable: busy,
+        builder: (_, value, _) => PopScope(canPop: !value,
+          child: const Text('settings')));
+    });
+    await tester.pumpAndSettle();
+    await navigator.currentState!.maybePop();
+    await tester.pumpAndSettle();
+    expect(find.text('settings'), findsOneWidget);
+    await start(tester, context: settingsContext);
     for (int i = 0; i < 4; i++) {
       await tester.tapAt(const Offset(10, 10));
       await tester.tap(find.text('launch-pending'));
@@ -116,6 +129,26 @@ void main() {
     GameService.result.complete(GameLaunchResult(true));
     await tester.pump(); await launchFuture;
     expect(GameLaunchManager().starts, 1);
+    expect(closed, 0);
+    expect(find.text('launch-pending'), findsOneWidget);
+
+    // Native teardown removes its owned launch route even while the settings
+    // action is still busy; user dismissal of that parent remains blocked.
+    GameLaunchManager().closeRouteImmediately = true;
+    tester.state<_DialogState>(find.byType(GameLaunchDialog))._closeDialog();
+    await tester.pumpAndSettle();
+    expect(closed, 1); expect(GameLaunchManager().phase, isNull);
+    expect(find.text('settings'), findsOneWidget);
+    await navigator.currentState!.maybePop();
+    await tester.pumpAndSettle();
+    expect(find.text('settings'), findsOneWidget);
+    busy.value = false;
+    await tester.pump();
+    await navigator.currentState!.maybePop();
+    await tester.pumpAndSettle();
+    expect(find.text('settings'), findsNothing);
+    expect(find.text('library'), findsOneWidget);
+    busy.dispose();
     await tester.pumpWidget(const SizedBox());
   });
   testWidgets('every system waits the same two-second presentation', (tester) async {
@@ -129,6 +162,34 @@ void main() {
     await tester.pump(const Duration(milliseconds: 200));
     expect(GameService.calls, 0);
     await tester.pump(const Duration(milliseconds: 1800));
+    expect(GameService.calls, 1);
+    GameService.result.complete(GameLaunchResult(true));
+    await tester.pump(); await launchFuture;
+    expect(GameLaunchManager().starts, 1);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('iOS embedded launches do not stall for two seconds', (tester) async {
+    navigator = GlobalKey<NavigatorState>(); closed = 0; error = null;
+    GameService.pending = false; GameService.calls = 0;
+    GameService.result = Completer<GameLaunchResult>();
+    GameLaunchManager().phase = null; GameLaunchManager().starts = 0;
+    GameLaunchManager().closeRouteImmediately = false;
+    await tester.pumpWidget(MaterialApp(
+      navigatorKey: navigator,
+      theme: ThemeData(platform: TargetPlatform.iOS),
+      home: Builder(builder: (context) {
+        launcherContext = context;
+        return const Scaffold(body: Text('library'));
+      }),
+    ));
+    launchFuture = launchGameWithDialog(context: launcherContext, game: GameModel(),
+      system: SystemModel('3ds'), fileProvider: FileProvider(),
+      onGameClosed: () { closed++; });
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(GameService.calls, 0);
+    await tester.pump(const Duration(milliseconds: 100));
     expect(GameService.calls, 1);
     GameService.result.complete(GameLaunchResult(true));
     await tester.pump(); await launchFuture;

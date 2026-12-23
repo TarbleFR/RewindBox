@@ -1,0 +1,645 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 9942ed7..9521c92 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -13309,6 +13309,7 @@ static void shmap_load_once(void) {
+ 
+ #include "rb_bind_facts.h"   // RewindBox (patch 0323): NvShader's rb_bf
+ typedef struct rb_s2_sh_deps rb_s2_sh_deps;
++typedef struct rb_draw_fast_info rb_draw_fast_info;
+ @interface NvShader : NSObject { @public id<MTLLibrary> ft_lib; uint8_t ft_tried; id<MTLLibrary> bf_lib; uint8_t bf_tried;   // bf_lib: the readable-tile version <key>_bf, looked up once by name (bf_fn)
+     id<MTLFunction> fn, tf_fn, fn_u, geo_fn;   // fn_u: the integer-output entry point (dmsh_build.py fs_uint), for pipelines whose unsigned integer attachments are exactly u_mask (pso_desc)
+     uint8_t rb_shadow_n;
+@@ -13347,7 +13348,7 @@ typedef struct rb_s2_sh_deps rb_s2_sh_deps;
+     uint8_t tess_dom_red;   // hull：哪些域已判定没有可用的核并报过红（位 = 域编码 0–2，位 3 = 未定义的域值 3；tess_hull_pso）
+     // RewindBox (patch 0325): what a rebuild in part needs of the block below (encode_args_): its bytes in the frame scratch and that scratch's generation, the serial table's
+     //   generation and the check period taken before its walk, the stage it was built for; rb_ab_keeps: 0 not looked at yet, 1 no binding of the shader is kept in a partial rebuild, 2 some are
+-    const uint8_t *rb_ab_cpu; uint64_t rb_ab_agen, rb_ab_epoch, rb_ab_ser, rb_ab_ser_mut, rb_ab_pkg, rb_ab_ubd, rb_ab_wr, rb_ab_reg, rb_ab_dirty, rb_ab_gmem_sub, rb_ab_gmem_gen, rb_ab_gmem_rgen; uint32_t rb_ab_sbw, rb_ab_pend, rb_ab_ubd_seq; int rb_ab_npend; uint64_t rb_ab_ubcap[NVN_UBOLEN_N]; uint64_t rb_tex_used_lo, rb_samp_used_lo; uint32_t rb_img_used; uint16_t rb_ubo_used, rb_ab_ubo_dyn; uint8_t rb_ab_stage, rb_ab_keeps, rb_ab_had_dummy, rb_ab_had_fb, rb_ab_had_uvx, rb_lb_empty, rb_arg_flags, rb_tex_used_hi, rb_samp_used_hi; rb_s2_sh_deps *rb_deps;
++    const uint8_t *rb_ab_cpu; uint64_t rb_ab_agen, rb_ab_epoch, rb_ab_ser, rb_ab_ser_mut, rb_ab_pkg, rb_ab_ubd, rb_ab_wr, rb_ab_reg, rb_ab_dirty, rb_ab_gmem_sub, rb_ab_gmem_gen, rb_ab_gmem_rgen; uint32_t rb_ab_sbw, rb_ab_pend, rb_ab_ubd_seq; int rb_ab_npend; uint64_t rb_ab_ubcap[NVN_UBOLEN_N]; uint64_t rb_tex_used_lo, rb_samp_used_lo; uint32_t rb_img_used; uint16_t rb_ubo_used, rb_ab_ubo_dyn; uint8_t rb_ab_stage, rb_ab_keeps, rb_ab_had_dummy, rb_ab_had_fb, rb_ab_had_uvx, rb_lb_empty, rb_arg_flags, rb_tex_used_hi, rb_samp_used_hi; rb_s2_sh_deps *rb_deps; rb_draw_fast_info *rb_df;
+     // The argument buffer encoded last time
+     id<MTLBuffer> ab_buf; uint64_t ab_gpu; size_t ab_off; uint64_t ab_pass, ab_size_sub, ab_pgen; uint32_t ab_binst;   // ab_pgen: g_psnap_gen when it was encoded (pool table addresses, pool_gpu)   // ABI2 additionally keys reuse by the submission owning its argument/support arenas
+     uint8_t ab_ub;   // #968: that encode bound an s2a_flags.yzw copy (ub_support, an arena block of its submission): reused only within the same submission (ab_size_sub)
+@@ -13361,7 +13362,7 @@ typedef struct rb_s2_sh_deps rb_s2_sh_deps;
+     NSString *rb_msl; id rb_ic_ps[4]; uint64_t rb_ic_mask[4]; uint8_t rb_ic_st[4], rb_bl;   // RewindBox (patch 0073): rb_msl: a compute shader's fallback translation compiled here (shader_build); its image class variants by mask (rb_icls_pick, rb_ic_st SE_* as se_st); rb_bl: 1 + reads textures through handles (rb_sh_bl)
+     uint32_t spill, spill_slot; } @end   // spill: a compute shader's shared memory moved to a device buffer, bytes per threadgroup, bound at spill_slot (dmsh_build.py spill_fix; dispatch)   // vertex: the entry point loaded (by the depth mode); vfn: the same entry of the shadow-input library <key>_bv (vin_fn; state 0 untried, 1 loaded, 2 failed)
+ @implementation NvShader
+-- (void)dealloc { free(rf.c1); free(rf.b); free(rb_deps); }
++- (void)dealloc { free(rf.c1); free(rf.b); free(rb_deps); free(rb_df); }
+ @end
+ // RewindBox (patch 0323): per-shader binding facts (rb_bind_facts.h). IPA 827 (Mario Kart World, iPhone A18 Pro): 1,000 to 2,058 draws a frame in a race at about
+ //   40,000 submit-thread instructions each; every draw walked all the bindings of its stages in tba_prepare, udc_note_draw and swrite_note, and those of its fragment
+@@ -15890,7 +15891,7 @@ static void treg_ser_unlink(int id_) {
+ // Lock-free copy of texture ID → serial (the replay hot path only needs the serial: store lookahead index, binding set of the clear-only hoist): texture IDs are 20 bits, fixed 1M entries (BSS, only touched pages are used),
+ // release write at registration, relaxed atomic read on the reader side, without entering g_rmu (the former h_ser locked and unlocked on every lookup, thousands of times per frame in the camp)
+ static _Atomic uint64_t g_tser[1 << 20];
+-static samp_par *g_sreg; static uint8_t *g_sreg_ok; static void **g_sview; static uint64_t *g_srid; static int g_nsreg; static uint64_t g_samp_rereg;   // g_sview: sampler ID → MTLSamplerState (retained)
++static samp_par *g_sreg; static uint8_t *g_sreg_ok, *g_sreg_se; static void **g_sview; static uint64_t *g_srid; static int g_nsreg; static uint64_t g_samp_rereg;   // g_sview: sampler ID → MTLSamplerState (retained); g_sreg_se: precomputed se_entry() != 0
+ static void **g_sbview; static uint64_t *g_sbrid;   // 2 per sampler ID: the same sampler with a transparent black / opaque white border (samp_border_rid; the custom border emulation)
+ // RewindBox (patch 0352): the bindings patch 0073 left asking their texture for its type and format read them from the texture ID's record too when the texture is the
+ //   record's view (rb_vmeta_tt / rb_vmeta_pf): handle arrays (TEXU, TEXD, TEXA), buffer texture and image slots, the 1D-rows test, the pool tables' walk; the rule and what it
+@@ -16340,14 +16341,16 @@ void nvn_be_reg_samp(int sid, const samp_par *sp) {
+     int id_ = sid; if (id_ < 0) return;
+     int gate = rs_registration_begin();
+     if (id_ >= g_nsreg) { int n = id_ + 256;
+-        if (!GROW(g_sreg, (size_t)n * sizeof *g_sreg, "sampler registration table") || !GROW(g_sreg_ok, (size_t)n, "sampler registration table") || !GROW(g_sview, (size_t)n * sizeof *g_sview, "sampler registration table")
++        if (!GROW(g_sreg, (size_t)n * sizeof *g_sreg, "sampler registration table") || !GROW(g_sreg_ok, (size_t)n, "sampler registration table") || !GROW(g_sreg_se, (size_t)n, "sampler registration table") || !GROW(g_sview, (size_t)n * sizeof *g_sview, "sampler registration table")
+             || !GROW(g_srid, (size_t)n * sizeof *g_srid, "sampler registration table") || !GROW(g_sbview, (size_t)n * 2 * sizeof *g_sbview, "sampler registration table")
+             || !GROW(g_sbrid, (size_t)n * 2 * sizeof *g_sbrid, "sampler registration table")) { rs_registration_end(gate); return; }   // tables grown so far keep the old count (g_nsreg): not registered
+-        memset(g_sreg_ok + g_nsreg, 0, n - g_nsreg); memset(g_sview + g_nsreg, 0, (n - g_nsreg) * sizeof *g_sview); memset(g_srid + g_nsreg, 0, (n - g_nsreg) * sizeof *g_srid);
++        memset(g_sreg_ok + g_nsreg, 0, n - g_nsreg); memset(g_sreg_se + g_nsreg, 0, n - g_nsreg); memset(g_sview + g_nsreg, 0, (n - g_nsreg) * sizeof *g_sview); memset(g_srid + g_nsreg, 0, (n - g_nsreg) * sizeof *g_srid);
+         memset(g_sbview + 2 * g_nsreg, 0, (size_t)(n - g_nsreg) * 2 * sizeof *g_sbview); memset(g_sbrid + 2 * g_nsreg, 0, (size_t)(n - g_nsreg) * 2 * sizeof *g_sbrid); g_nsreg = n; }
+     if (g_sview[id_]) { CFRelease(g_sview[id_]); g_sview[id_] = NULL; g_srid[id_] = 0; }
+     for (int k = 0; k < 2; k++) if (g_sbview[2 * id_ + k]) { CFRelease(g_sbview[2 * id_ + k]); g_sbview[2 * id_ + k] = NULL; g_sbrid[2 * id_ + k] = 0; }
+-    { nvn_se_ent e; if (nvn_red_entry(0, sp->reduction, sp->minf, sp->magf, sp->ws, sp->wt, sp->wr, sp->cmp_mode, sp->lod_min, sp->lod_max, sp->lod_bias, sp->border, &e)) g_se_any = 1; }
++    { nvn_se_ent e;
++      if (nvn_red_entry(0, sp->reduction, sp->minf, sp->magf, sp->ws, sp->wt, sp->wr, sp->cmp_mode, sp->lod_min, sp->lod_max, sp->lod_bias, sp->border, &e)) g_se_any = 1;
++      g_sreg_se[id_] = (uint8_t)(nvn_red_entry(!g_red_emu, sp->reduction, sp->minf, sp->magf, sp->ws, sp->wt, sp->wr, sp->cmp_mode, sp->lod_min, sp->lod_max, sp->lod_bias, sp->border, &e) != 0); }
+     g_reg_gen++;
+     if (g_sreg_ok[id_] && memcmp(&g_sreg[id_], sp, sizeof *sp)) g_samp_rereg++;
+     pool_dirty(1, id_);
+@@ -22809,9 +22812,157 @@ static int fold_samp_tid(const nvn_rbind *b, int st) {
+     if (b->kind == NVN_RB_SAMPU && !b->n && (!b->sid || b->pair)) return fold_tid_ok(ubo_tex_id(ubo_packed(st, b)));
+     return -1;
+ }
++// RewindBox (patch 0472): per-shader precomputed binding indices + lock-free negative memoization for
++// se_need_(), rb_cont_reads_rt_memo()/rb_cont_reads_att(), and fb_prepare_() TEXU scans.
++// Eliminates redundant per-draw g_rmu mutex acquisitions and full rf.nb walks on Switch 2 shaders.
++// Opt-out: S2A_RB_DRAW_FAST=0.
++enum { RB_DF_MAX = 32 };
++struct rb_draw_fast_info {
++    const nvn_rbind *b_ptr;
++    uint32_t nb;
++    // se_need_
++    uint8_t  se_ready, se_n, se_over, se_uses_slots;
++    uint16_t se_ubo_mask;
++    uint16_t se_idx[RB_DF_MAX];
++    // rb_cont_reads_att / rb_cont_reads_rt_memo
++    uint8_t  cont_ready, cont_n, cont_over, cont_has_unknown, cont_uses_slots, cont_uses_arr;
++    uint16_t cont_ubo_mask;
++    uint16_t cont_idx[RB_DF_MAX];
++    uint8_t  cont_cls[RB_DF_MAX];
++    // fb_prepare_ TEXU
++    uint8_t  fb_ready, fb_n, fb_over, fb_has_arr;
++    uint16_t fb_ubo_mask;
++    uint16_t fb_idx[RB_DF_MAX];
++};
++static int rb_draw_fast_on(void) {
++    static int v = -1;
++    if (v < 0) { const char *e = getenv("S2A_RB_DRAW_FAST"); v = !(e && !strcmp(e, "0")); }
++    return v;
++}
++static inline rb_draw_fast_info *rb_df_get(__unsafe_unretained NvShader *sh) {
++    rb_draw_fast_info *df = sh->rb_df;
++    if (__builtin_expect(df && df->b_ptr == sh->rf.b && df->nb == (uint32_t)sh->rf.nb, 1)) return df;
++    if (!df) {
++        df = calloc(1, sizeof *df);
++        if (!df) return NULL;
++        sh->rb_df = df;
++    } else {
++        memset(df, 0, sizeof *df);
++    }
++    df->b_ptr = sh->rf.b;
++    df->nb = (uint32_t)sh->rf.nb;
++    return df;
++}
++static rb_draw_fast_info *rb_df_ensure_se(__unsafe_unretained NvShader *sh) {
++    rb_draw_fast_info *df = rb_df_get(sh);
++    if (!df || __builtin_expect(df->se_ready, 1)) return df;
++    for (int i = 0; i < sh->rf.nb; i++) {
++        const nvn_rbind *b = &sh->rf.b[i];
++        if (!se_samp(b)) continue;
++        if (df->se_n >= RB_DF_MAX) { df->se_over = 1; break; }
++        df->se_idx[df->se_n++] = (uint16_t)i;
++        if (b->kind == NVN_RB_SAMPU) {
++            if (b->reg < 16) df->se_ubo_mask |= (uint16_t)(1u << b->reg);
++            else df->se_ubo_mask = 0xFFFFu;
++            if (b->pair) {
++                if (b->pair_reg < 16) df->se_ubo_mask |= (uint16_t)(1u << b->pair_reg);
++                else df->se_ubo_mask = 0xFFFFu;
++            }
++        } else if (b->kind == NVN_RB_SAMP || b->kind == NVN_RB_SAMPT) {
++            df->se_uses_slots = 1;
++        }
++    }
++    df->se_ready = 1;
++    return df;
++}
++static struct {
++    __unsafe_unretained NvShader *sh;
++    uint64_t reg_gen, pool_base_ep, other_ep, tex_ep, samp_ep, img_ep;
++    uint64_t ubo_ep[16];
++    uint64_t ubd_gen;
++    uint32_t sbw_gen, pend_gen, ubd_seq;
++    int      npend;
++    uint8_t  n;
++    int      sids[RB_DF_MAX];
++} g_rb_se_memo[6];
+ static int se_need_(NvShader *sh, int nvn_stage, int *fold) {
+     *fold = 0;
+     if ((!g_se_any && !g_fold_any) || !sh) return 0;
++    if (g_se_any && !g_fold_any && rb_draw_fast_on() && nvn_stage >= 0 && nvn_stage < 6) {
++        rb_draw_fast_info *df = rb_df_ensure_se(sh);
++        if (df && !df->se_over) {
++            if (!df->se_n) return 0;
++            const uint64_t reg = atomic_load_explicit(&g_reg_gen, memory_order_relaxed);
++            const uint64_t pb  = g_rb_pool_base_epoch;
++            const uint64_t oep = g_rb_other_epoch[nvn_stage];
++            const uint64_t tep = g_rb_tex_slot_epoch[nvn_stage];
++            const uint64_t sep = g_rb_samp_slot_epoch[nvn_stage];
++            const uint64_t iep = g_rb_img_slot_epoch[nvn_stage];
++            const int can_memo = !g_defer_replaying;
++            __typeof__(g_rb_se_memo[0]) *m = &g_rb_se_memo[nvn_stage];
++            if (can_memo && m->sh == sh && m->reg_gen == reg && m->other_ep == oep &&
++                (!df->se_uses_slots || (m->tex_ep == tep && m->samp_ep == sep && m->img_ep == iep)) &&
++                (!df->se_ubo_mask || m->pool_base_ep == pb)) {
++                int ubo_moved = 0;
++                if (df->se_ubo_mask) {
++                    if (m->sbw_gen != g_sbw_gen || m->pend_gen != g_pend_gen || m->npend != g_npend ||
++                        m->ubd_gen != g_ubd_gen || m->ubd_seq != g_ubd_seq || g_nubd || g_npend || g_nsbw || g_nsbw_wide || g_gwr_sub.n) {
++                        ubo_moved = 1;
++                    } else {
++                        uint16_t um = df->se_ubo_mask;
++                        while (um) {
++                            int r = __builtin_ctz(um); um &= (uint16_t)(um - 1);
++                            if (m->ubo_ep[r] != g_rb_ubo_epoch[nvn_stage][r]) { ubo_moved = 1; break; }
++                        }
++                    }
++                }
++                if (!ubo_moved) return 0;
++                int same_sids = 1;
++                for (int k = 0; k < df->se_n; k++) {
++                    if (bind_sid(&sh->rf.b[df->se_idx[k]], nvn_stage) != m->sids[k]) { same_sids = 0; break; }
++                }
++                if (same_sids) {
++                    if (!g_nubd && !g_npend && !g_nsbw && !g_nsbw_wide && !g_gwr_sub.n) {
++                        uint16_t um = df->se_ubo_mask;
++                        while (um) { int r = __builtin_ctz(um); um &= (uint16_t)(um - 1); m->ubo_ep[r] = g_rb_ubo_epoch[nvn_stage][r]; }
++                        m->sbw_gen = g_sbw_gen; m->pend_gen = g_pend_gen; m->npend = g_npend;
++                        m->ubd_gen = g_ubd_gen; m->ubd_seq = g_ubd_seq;
++                    }
++                    return 0;
++                }
++            }
++            int sids[RB_DF_MAX], any_pos = 0;
++            for (int k = 0; k < df->se_n; k++) {
++                int sid = bind_sid(&sh->rf.b[df->se_idx[k]], nvn_stage);
++                sids[k] = sid;
++                if (sid > 0) any_pos = 1;
++            }
++            int fc = 0;
++            if (any_pos) {
++                pthread_mutex_lock(&g_rmu);
++                for (int k = 0; k < df->se_n; k++) {
++                    int sid = sids[k];
++                    if (sid > 0 && sid < g_nsreg && g_sreg_ok[sid] && g_sreg_se[sid]) { fc = SE_RD; break; }
++                }
++                pthread_mutex_unlock(&g_rmu);
++            }
++            if (can_memo) {
++                if (!fc) {
++                    m->sh = sh; m->reg_gen = reg; m->pool_base_ep = pb;
++                    m->other_ep = oep; m->tex_ep = tep; m->samp_ep = sep; m->img_ep = iep;
++                    uint16_t um = df->se_ubo_mask;
++                    while (um) { int r = __builtin_ctz(um); um &= (uint16_t)(um - 1); m->ubo_ep[r] = g_rb_ubo_epoch[nvn_stage][r]; }
++                    m->sbw_gen = g_sbw_gen; m->pend_gen = g_pend_gen; m->npend = g_npend;
++                    m->ubd_gen = g_ubd_gen; m->ubd_seq = g_ubd_seq;
++                    m->n = df->se_n;
++                    memcpy(m->sids, sids, (size_t)df->se_n * sizeof(int));
++                } else {
++                    m->sh = nil;
++                }
++            }
++            return fc;
++        }
++    }
+     int fc = 0; nvn_se_ent e;
+     pthread_mutex_lock(&g_rmu);
+     for (int i = 0; i < sh->rf.nb && !fc; i++) {
+@@ -25638,10 +25789,100 @@ static rb_cont_tex rb_cont_tid(int tid) {   // caller holds g_rmu
+ //   the pass changed are not told apart: g_fb_dirty follows every write since patch 0346, but S2A_RB_FB_MARKS=0 brings back the marks that missed DrawTexture,
+ //   tessellation, clears drawn as triangles and fragment shaders without a colour list (patch 0342 review). *unknown: a binding could not be resolved
+ //   (counted apart). Not inlined, so that a CPU profile shows what it costs the submit thread
++static rb_draw_fast_info *rb_df_ensure_cont(__unsafe_unretained NvShader *sh) {
++    rb_draw_fast_info *df = rb_df_get(sh);
++    if (!df || __builtin_expect(df->cont_ready, 1)) return df;
++    if (!sh->rb_explicit_bindings) {
++        df->cont_has_unknown = 1;
++        df->cont_ready = 1;
++        return df;
++    }
++    for (int i = 0; i < sh->rf.nb; i++) {
++        const nvn_rbind *b = &sh->rf.b[i];
++        const int cls = rb_cont_binding_class(b->kind, b->n);
++        if (cls == RB_CONT_SKIP) continue;
++        if (cls == RB_CONT_UNKNOWN) { df->cont_has_unknown = 1; break; }
++        if (df->cont_n >= RB_DF_MAX) { df->cont_over = 1; break; }
++        df->cont_idx[df->cont_n] = (uint16_t)i;
++        df->cont_cls[df->cont_n] = (uint8_t)cls;
++        df->cont_n++;
++        if (cls == RB_CONT_UBO || cls == RB_CONT_UBO_ARRAY) {
++            if (b->reg < 16) df->cont_ubo_mask |= (uint16_t)(1u << b->reg);
++            else df->cont_ubo_mask = 0xFFFFu;
++            if (b->pair) {
++                if (b->pair_reg < 16) df->cont_ubo_mask |= (uint16_t)(1u << b->pair_reg);
++                else df->cont_ubo_mask = 0xFFFFu;
++            }
++            if (cls == RB_CONT_UBO_ARRAY) df->cont_uses_arr = 1;
++        } else {
++            df->cont_uses_slots = 1;
++            if (cls == RB_CONT_C2_ARRAY || cls == RB_CONT_SLOTS) df->cont_uses_arr = 1;
++        }
++    }
++    df->cont_ready = 1;
++    return df;
++}
+ static int rb_cont_reads_att(NvProg *pr, const rb_cont_tex *att, int na, int *unknown) {
+     *unknown = 0;
+     if (!na) return 0;
+     if (!pr) { *unknown = 1; return 1; }
++    if (rb_draw_fast_on()) {
++        rb_draw_fast_info *dfs[5] = {NULL};
++        int any_work = 0;
++        for (int st = 0; st < 5; st++) {
++            __unsafe_unretained NvShader *sh = pr->sh[st]; if (!sh) continue;
++            if (sh->stage < 0 || sh->stage >= 6) { *unknown = 1; return 1; }
++            rb_draw_fast_info *df = rb_df_ensure_cont(sh);
++            if (!df || df->cont_has_unknown) { *unknown = 1; return 1; }
++            dfs[st] = df;
++            if (df->cont_over || df->cont_n > 0) any_work = 1;
++        }
++        if (!any_work) return 0;
++        int hit = 0;
++        pthread_mutex_lock(&g_rmu);
++        for (int st = 0; st < 5 && !hit && !*unknown; st++) {
++            __unsafe_unretained NvShader *sh = pr->sh[st];
++            rb_draw_fast_info *df = dfs[st];
++            if (!sh || !df || (!df->cont_over && !df->cont_n)) continue;
++            const int stage = sh->stage;
++            if (df->cont_over) {
++                for (int i = 0; i < sh->rf.nb && !hit && !*unknown; i++) {
++                    const nvn_rbind *b = &sh->rf.b[i];
++                    switch (rb_cont_binding_class(b->kind, b->n)) {
++                        case RB_CONT_SLOT: hit = rb_cont_hit(rb_cont_tid((int)(tex_slot_h(S.tex[stage], S.img[stage], b->reg) & 0xfffff)), att, na); break;
++                        case RB_CONT_IMAGE: hit = b->reg < 32 && rb_cont_hit(rb_cont_tid((int)(S.img[stage][b->reg] & 0xfffff)), att, na); break;
++                        case RB_CONT_UBO: hit = rb_cont_hit(rb_cont_tid(ubo_tex_id(ubo_packed(stage, b))), att, na); break;
++                        case RB_CONT_UBO_ARRAY: for (int k = 0; k < b->n && !hit; k++) hit = rb_cont_hit(rb_cont_tid(ubo_tex_id(ubo_handle(stage, b->reg, 8 * k))), att, na); break;
++                        case RB_CONT_C2_ARRAY: for (int k = 0; k < b->n && !hit; k++) hit = rb_cont_hit(rb_cont_tid((int)(c2_handle(stage, b->off + 8u * k) & 0xfffff)), att, na); break;
++                        case RB_CONT_SLOTS: for (int k = 0; k < b->n && k < 128 && !hit; k++) {
++                                uint64_t hk = S.tex[stage][k] ? S.tex[stage][k] : S.tex[stage][NVN_SEPTEX_SLOT0 + k];
++                                hit = rb_cont_hit(rb_cont_tid((int)(hk & 0xfffff)), att, na); }
++                            break;
++                        case RB_CONT_UNKNOWN: *unknown = 1; break;
++                        default: break;
++                    }
++                }
++            } else {
++                for (int ci = 0; ci < df->cont_n && !hit; ci++) {
++                    const nvn_rbind *b = &sh->rf.b[df->cont_idx[ci]];
++                    switch (df->cont_cls[ci]) {
++                        case RB_CONT_SLOT: hit = rb_cont_hit(rb_cont_tid((int)(tex_slot_h(S.tex[stage], S.img[stage], b->reg) & 0xfffff)), att, na); break;
++                        case RB_CONT_IMAGE: hit = b->reg < 32 && rb_cont_hit(rb_cont_tid((int)(S.img[stage][b->reg] & 0xfffff)), att, na); break;
++                        case RB_CONT_UBO: hit = rb_cont_hit(rb_cont_tid(ubo_tex_id(ubo_packed(stage, b))), att, na); break;
++                        case RB_CONT_UBO_ARRAY: for (int k = 0; k < b->n && !hit; k++) hit = rb_cont_hit(rb_cont_tid(ubo_tex_id(ubo_handle(stage, b->reg, 8 * k))), att, na); break;
++                        case RB_CONT_C2_ARRAY: for (int k = 0; k < b->n && !hit; k++) hit = rb_cont_hit(rb_cont_tid((int)(c2_handle(stage, b->off + 8u * k) & 0xfffff)), att, na); break;
++                        case RB_CONT_SLOTS: for (int k = 0; k < b->n && k < 128 && !hit; k++) {
++                                uint64_t hk = S.tex[stage][k] ? S.tex[stage][k] : S.tex[stage][NVN_SEPTEX_SLOT0 + k];
++                                hit = rb_cont_hit(rb_cont_tid((int)(hk & 0xfffff)), att, na); }
++                            break;
++                        default: break;
++                    }
++                }
++            }
++        }
++        pthread_mutex_unlock(&g_rmu);
++        return hit || *unknown;
++    }
+     int hit = 0;
+     pthread_mutex_lock(&g_rmu);
+     for (int st = 0; st < 5 && !hit && !*unknown; st++) {
+@@ -25684,7 +25925,19 @@ static int rb_dsnap_colour_read(NvProg *pr, unsigned cm) {   // RewindBox (patch
+ //   changed since (g_args_dirty after args_sync_dirty: bindings, pools, push constants, the texture registry, guest memory), the conditions on which encode_args_
+ //   reuses the argument block it built for that draw. Only a "reads nothing of the pass" answer is kept: a read splits the pass. The review estimated the test at a few
+ //   hundred microseconds to 2 ms a frame at 1,000 to 2,000 draws when every draw resolves its bindings. S2A_RB_RT_CONT_MEMO=0: every draw resolves them
+-static struct { uint64_t pass; __unsafe_unretained NvProg *pr; } g_rb_cont_memo;
++static struct {
++    uint64_t pass;
++    __unsafe_unretained NvProg *pr;
++    uint64_t reg_gen, pool_base_ep;
++    uint64_t other_ep[5], tex_ep[5], img_ep[5];
++    uint64_t ubo_ep[5][16];
++    uint64_t ubd_gen;
++    uint32_t sbw_gen, pend_gen, ubd_seq;
++    int      npend;
++    uint16_t ubo_dyn[5];
++    uint8_t  has_tids[5];
++    int      tids[5][RB_DF_MAX];
++} g_rb_cont_memo;
+ static uint64_t g_rb_cont_memo_hits;   // nvn_be_rt_cont_stats
+ static int rb_cont_memo_on(void) {
+     static int v = -1;
+@@ -25695,6 +25948,106 @@ static int rb_cont_memo_on(void) {
+ static int rb_cont_reads_rt_memo(NvProg *pr, int *unknown) {
+     *unknown = 0;
+     const int on = pr && rb_cont_memo_on();
++    const int fast = on && rb_draw_fast_on() && !g_defer_replaying;
++    if (fast) {
++        args_sync_dirty();
++        if (g_rb_cont_memo.pr == pr && g_rb_cont_memo.pass == g_pass.serial &&
++            g_rb_cont_memo.reg_gen == g_rb_st_reg_gen) {
++            int same = 1, any_ubo_checked = 0;
++            const int dyn_moved = g_rb_cont_memo.sbw_gen != g_sbw_gen || g_rb_cont_memo.pend_gen != g_pend_gen ||
++                                  g_rb_cont_memo.npend != g_npend || g_rb_cont_memo.ubd_gen != g_ubd_gen ||
++                                  g_rb_cont_memo.ubd_seq != g_ubd_seq;
++            for (int st = 0; st < 5 && same; st++) {
++                __unsafe_unretained NvShader *sh = pr->sh[st]; if (!sh) continue;
++                const int stage = sh->stage;
++                if (stage < 0 || stage >= 6) { same = 0; break; }
++                rb_draw_fast_info *df = rb_df_ensure_cont(sh);
++                if (!df || df->cont_has_unknown || df->cont_over) { same = 0; break; }
++                if (!df->cont_n) continue;
++                if (g_rb_other_epoch[stage] != g_rb_cont_memo.other_ep[st]) { same = 0; break; }
++                if (df->cont_uses_slots && (g_rb_tex_slot_epoch[stage] != g_rb_cont_memo.tex_ep[st] ||
++                                            g_rb_img_slot_epoch[stage] != g_rb_cont_memo.img_ep[st])) { same = 0; break; }
++                if (df->cont_ubo_mask) {
++                    if (g_rb_pool_base_epoch != g_rb_cont_memo.pool_base_ep) { same = 0; break; }
++                    int ubo_moved = (dyn_moved && (g_rb_cont_memo.ubo_dyn[st] || rb_s2_ubo_dyn_mask(stage, df->cont_ubo_mask))) ||
++                                    (g_rb_cont_memo.ubo_dyn[st] != 0);
++                    if (!ubo_moved) {
++                        uint16_t um = df->cont_ubo_mask;
++                        while (um) {
++                            int r = __builtin_ctz(um); um &= (uint16_t)(um - 1);
++                            if (g_rb_ubo_epoch[stage][r] != g_rb_cont_memo.ubo_ep[st][r]) { ubo_moved = 1; break; }
++                        }
++                    }
++                    if (ubo_moved) {
++                        any_ubo_checked = 1;
++                        if (!g_rb_cont_memo.has_tids[st]) { same = 0; break; }
++                        for (int ci = 0; ci < df->cont_n; ci++) {
++                            if (df->cont_cls[ci] != RB_CONT_UBO) continue;
++                            if (ubo_tex_id(ubo_packed(stage, &sh->rf.b[df->cont_idx[ci]])) != g_rb_cont_memo.tids[st][ci]) {
++                                same = 0; break;
++                            }
++                        }
++                    }
++                }
++            }
++            if (same) {
++                if (any_ubo_checked) {
++                    int any_dyn = 0;
++                    for (int st = 0; st < 5; st++) {
++                        __unsafe_unretained NvShader *sh = pr->sh[st];
++                        if (!sh || !sh->rb_df || !sh->rb_df->cont_ubo_mask) continue;
++                        const int stage = sh->stage;
++                        if (stage < 0 || stage >= 6) continue;
++                        uint16_t dnow = rb_s2_ubo_dyn_mask(stage, sh->rb_df->cont_ubo_mask);
++                        g_rb_cont_memo.ubo_dyn[st] = dnow;
++                        if (dnow) { any_dyn = 1; continue; }
++                        uint16_t um = sh->rb_df->cont_ubo_mask;
++                        while (um) { int r_ = __builtin_ctz(um); um &= (uint16_t)(um - 1); g_rb_cont_memo.ubo_ep[st][r_] = g_rb_ubo_epoch[stage][r_]; }
++                    }
++                    if (!any_dyn) {
++                        g_rb_cont_memo.sbw_gen = g_sbw_gen; g_rb_cont_memo.pend_gen = g_pend_gen; g_rb_cont_memo.npend = g_npend;
++                        g_rb_cont_memo.ubd_gen = g_ubd_gen; g_rb_cont_memo.ubd_seq = g_ubd_seq;
++                    }
++                }
++                g_rb_cont_memo_hits++; return 0;
++            }
++        }
++        const int r = rb_cont_reads_rt(pr, unknown);
++        if (r) {
++            g_rb_cont_memo.pr = nil;
++        } else {
++            g_rb_cont_memo.pr = pr;
++            g_rb_cont_memo.pass = g_pass.serial;
++            g_rb_cont_memo.reg_gen = g_rb_st_reg_gen;
++            g_rb_cont_memo.pool_base_ep = g_rb_pool_base_epoch;
++            g_rb_cont_memo.sbw_gen = g_sbw_gen; g_rb_cont_memo.pend_gen = g_pend_gen; g_rb_cont_memo.npend = g_npend;
++            g_rb_cont_memo.ubd_gen = g_ubd_gen; g_rb_cont_memo.ubd_seq = g_ubd_seq;
++            for (int st = 0; st < 5; st++) {
++                g_rb_cont_memo.has_tids[st] = 0;
++                g_rb_cont_memo.ubo_dyn[st] = 0;
++                __unsafe_unretained NvShader *sh = pr->sh[st]; if (!sh || sh->stage < 0 || sh->stage >= 6) continue;
++                const int stage = sh->stage;
++                rb_draw_fast_info *df = rb_df_ensure_cont(sh);
++                if (!df || df->cont_has_unknown || df->cont_over || !df->cont_n) continue;
++                g_rb_cont_memo.other_ep[st] = g_rb_other_epoch[stage];
++                g_rb_cont_memo.tex_ep[st] = g_rb_tex_slot_epoch[stage];
++                g_rb_cont_memo.img_ep[st] = g_rb_img_slot_epoch[stage];
++                if (df->cont_ubo_mask) {
++                    uint16_t um = df->cont_ubo_mask;
++                    while (um) { int r_ = __builtin_ctz(um); um &= (uint16_t)(um - 1); g_rb_cont_memo.ubo_ep[st][r_] = g_rb_ubo_epoch[stage][r_]; }
++                    g_rb_cont_memo.ubo_dyn[st] = rb_s2_ubo_dyn_mask(stage, df->cont_ubo_mask);
++                    if (!df->cont_uses_arr) {
++                        for (int ci = 0; ci < df->cont_n; ci++) {
++                            if (df->cont_cls[ci] == RB_CONT_UBO)
++                                g_rb_cont_memo.tids[st][ci] = ubo_tex_id(ubo_packed(stage, &sh->rf.b[df->cont_idx[ci]]));
++                        }
++                        g_rb_cont_memo.has_tids[st] = 1;
++                    }
++                }
++            }
++        }
++        return r;
++    }
+     if (on) {
+         args_sync_dirty();
+         int same = g_rb_cont_memo.pr == pr && g_rb_cont_memo.pass == g_pass.serial;
+@@ -28731,6 +29084,36 @@ static void fb_prepare_depth_tid(NvProg *pr, NvShader *fs, int tid, uint64_t sam
+         (unsigned long long)g_draw_seq, fs->key, (unsigned long long)sampled_ser, (unsigned long)base.width, (unsigned long)base.height, (unsigned long)base.pixelFormat, (unsigned long long)g_fb_depth);
+     PD("N %llu same-pass depth sampling: depth attachment ser=%llu sampled at slot %d; the pass ends and this draw reads a copy", g_stat_pass, (unsigned long long)sampled_ser, reg);
+ }
++static rb_draw_fast_info *rb_df_ensure_fb_texu(__unsafe_unretained NvShader *sh) {
++    rb_draw_fast_info *df = rb_df_get(sh);
++    if (!df || __builtin_expect(df->fb_ready, 1)) return df;
++    for (int i = 0; i < sh->rf.nb; i++) {
++        const nvn_rbind *b = &sh->rf.b[i];
++        if (b->kind != NVN_RB_TEXU) continue;
++        if (df->fb_n >= RB_DF_MAX) { df->fb_over = 1; break; }
++        df->fb_idx[df->fb_n++] = (uint16_t)i;
++        if (b->n) df->fb_has_arr = 1;
++        if (b->reg < 16) df->fb_ubo_mask |= (uint16_t)(1u << b->reg);
++        else df->fb_ubo_mask = 0xFFFFu;
++        if (b->pair) {
++            if (b->pair_reg < 16) df->fb_ubo_mask |= (uint16_t)(1u << b->pair_reg);
++            else df->fb_ubo_mask = 0xFFFFu;
++        }
++    }
++    df->fb_ready = 1;
++    return df;
++}
++static struct {
++    __unsafe_unretained NvShader *fs;
++    uint64_t dser, dp, dof, reg_gen, pool_base_ep, other_ep;
++    uint64_t ubo_ep[16];
++    uint64_t ubd_gen;
++    uint32_t sbw_gen, pend_gen, ubd_seq;
++    int      npend;
++    uint16_t ubo_dyn;
++    uint8_t  n;
++    int      tids[RB_DF_MAX];
++} g_rb_fb_texu_memo;
+ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_prepare (below) follows it with the fragment stage's mark
+     g_draw_seq++; g_fb_n = 0; g_fbt.on = 0; g_fbt.fn = nil; g_fb_want_load = 0;
+     fsig_tex_reset();   // RewindBox (patch 0067): the textures this draw samples are noted from here (fsig_tex_note)
+@@ -28761,12 +29144,136 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+     const tex_t *datt = R.rt.depth; uint64_t dser = datt ? datt->serial : 0;
+     uint64_t dp = datt ? (uint64_t)(uintptr_t)datt->pool : 0, dof = datt ? datt->off : 0;
+     // Bindless textures in a uniform buffer (NVN_RB_TEXU) are absent from the slot table; isolate same-pass depth sampling.
++    // RewindBox (patch 0472): negative memoization + single-lock batching across all TEXU handles of the draw.
+     if (datt && fs->fb_texu != 1) {
+         if (!fs->fb_texu) {
+             int any = 0; for (int i = 0; i < fs->rf.nb; i++) if (fs->rf.b[i].kind == NVN_RB_TEXU) { any = 1; break; }
+             fs->fb_texu = any ? 2 : 1;
+         }
+-        if (fs->fb_texu == 2) for (int i = 0; i < fs->rf.nb && g_fb_n < 4; i++) {
++        if (fs->fb_texu == 2 && rb_draw_fast_on()) {
++            rb_draw_fast_info *df = rb_df_ensure_fb_texu(fs);
++            const uint64_t reg = atomic_load_explicit(&g_reg_gen, memory_order_relaxed);
++            const uint64_t pb  = g_rb_pool_base_epoch;
++            const uint64_t oep = g_rb_other_epoch[1];
++            int memo_hit = 0;
++            if (df && !df->fb_over && !df->fb_has_arr && df->fb_n > 0 &&
++                g_rb_fb_texu_memo.fs == fs && g_rb_fb_texu_memo.dser == dser &&
++                g_rb_fb_texu_memo.dp == dp && g_rb_fb_texu_memo.dof == dof &&
++                g_rb_fb_texu_memo.reg_gen == reg && g_rb_fb_texu_memo.pool_base_ep == pb &&
++                g_rb_fb_texu_memo.other_ep == oep) {
++                int dyn_moved = g_rb_fb_texu_memo.sbw_gen != g_sbw_gen || g_rb_fb_texu_memo.pend_gen != g_pend_gen ||
++                                g_rb_fb_texu_memo.npend != g_npend || g_rb_fb_texu_memo.ubd_gen != g_ubd_gen ||
++                                g_rb_fb_texu_memo.ubd_seq != g_ubd_seq;
++                int ubo_moved = g_rb_fb_texu_memo.ubo_dyn != 0 ||
++                                (dyn_moved && rb_s2_ubo_dyn_mask(1, df->fb_ubo_mask) != 0);
++                if (!ubo_moved) {
++                    uint16_t um = df->fb_ubo_mask;
++                    while (um) {
++                        int r = __builtin_ctz(um); um &= (uint16_t)(um - 1);
++                        if (g_rb_fb_texu_memo.ubo_ep[r] != g_rb_ubo_epoch[1][r]) { ubo_moved = 1; break; }
++                    }
++                }
++                if (!ubo_moved) {
++                    memo_hit = 1;
++                } else {
++                    int same_tids = 1;
++                    for (int k = 0; k < df->fb_n; k++) {
++                        if (ubo_tex_id(ubo_packed(1, &fs->rf.b[df->fb_idx[k]])) != g_rb_fb_texu_memo.tids[k]) {
++                            same_tids = 0; break;
++                        }
++                    }
++                    if (same_tids) {
++                        memo_hit = 1;
++                        uint16_t dyn_now = rb_s2_ubo_dyn_mask(1, df->fb_ubo_mask);
++                        if (!dyn_now) {
++                            uint16_t um = df->fb_ubo_mask;
++                            while (um) { int r = __builtin_ctz(um); um &= (uint16_t)(um - 1); g_rb_fb_texu_memo.ubo_ep[r] = g_rb_ubo_epoch[1][r]; }
++                            g_rb_fb_texu_memo.sbw_gen = g_sbw_gen; g_rb_fb_texu_memo.pend_gen = g_pend_gen;
++                            g_rb_fb_texu_memo.npend = g_npend; g_rb_fb_texu_memo.ubd_gen = g_ubd_gen;
++                            g_rb_fb_texu_memo.ubd_seq = g_ubd_seq; g_rb_fb_texu_memo.ubo_dyn = 0;
++                        }
++                    }
++                }
++            }
++            if (!memo_hit) {
++                int tids[64], regs[64], ncand = 0, any_hit = 0;
++                int single_tids[RB_DF_MAX];
++                const int use_list = df && !df->fb_over;
++                const int lim = use_list ? (int)df->fb_n : fs->rf.nb;
++                for (int li = 0; li < lim && g_fb_n < 4; li++) {
++                    const nvn_rbind *b = &fs->rf.b[use_list ? (int)df->fb_idx[li] : li];
++                    if (b->kind != NVN_RB_TEXU) continue;
++                    int n = b->n ? b->n : 1;
++                    for (int k = 0; k < n && g_fb_n < 4; k++) {
++                        uint32_t h = b->n ? ubo_handle(1, b->reg, 8 * k) : ubo_packed(1, b);
++                        int tid = ubo_tex_id(h);
++                        if (use_list && !df->fb_has_arr && li < RB_DF_MAX) single_tids[li] = tid;
++                        if (tid >= 0) {
++                            tids[ncand] = tid; regs[ncand] = b->reg; ncand++;
++                            if (ncand == 64) {
++                                int mtid[4], mreg[4], mcnt = 0; uint64_t mser[4]; alias_key msamp[4];
++                                pthread_mutex_lock(&g_rmu);
++                                for (int c = 0; c < ncand && mcnt < 4; c++) {
++                                    int ct = tids[c];
++                                    if (ct < g_ntreg && g_treg[ct].ok) {
++                                        const tex_t *st = &g_treg[ct].t; uint64_t ser = st->serial;
++                                        if (ser && (dser == ser || (dp && dp == (uint64_t)(uintptr_t)st->pool && dof == st->off))) {
++                                            mtid[mcnt] = ct; mreg[mcnt] = regs[c]; mser[mcnt] = ser;
++                                            alias_key_of(&msamp[mcnt], st); mcnt++;
++                                        }
++                                    }
++                                }
++                                pthread_mutex_unlock(&g_rmu);
++                                for (int m = 0; m < mcnt && g_fb_n < 4; m++) {
++                                    any_hit = 1;
++                                    if (fb_depth_alias_match(mtid[m], mser[m], &msamp[m]))
++                                        fb_prepare_depth_tid(pr, fs, mtid[m], mser[m], mreg[m], 1, &settled);
++                                }
++                                ncand = 0;
++                            }
++                        }
++                    }
++                }
++                if (ncand > 0 && g_fb_n < 4) {
++                    int mtid[4], mreg[4], mcnt = 0; uint64_t mser[4]; alias_key msamp[4];
++                    pthread_mutex_lock(&g_rmu);
++                    for (int c = 0; c < ncand && mcnt < 4; c++) {
++                        int ct = tids[c];
++                        if (ct < g_ntreg && g_treg[ct].ok) {
++                            const tex_t *st = &g_treg[ct].t; uint64_t ser = st->serial;
++                            if (ser && (dser == ser || (dp && dp == (uint64_t)(uintptr_t)st->pool && dof == st->off))) {
++                                mtid[mcnt] = ct; mreg[mcnt] = regs[c]; mser[mcnt] = ser;
++                                alias_key_of(&msamp[mcnt], st); mcnt++;
++                            }
++                        }
++                    }
++                    pthread_mutex_unlock(&g_rmu);
++                    for (int m = 0; m < mcnt && g_fb_n < 4; m++) {
++                        any_hit = 1;
++                        if (fb_depth_alias_match(mtid[m], mser[m], &msamp[m]))
++                            fb_prepare_depth_tid(pr, fs, mtid[m], mser[m], mreg[m], 1, &settled);
++                    }
++                }
++                if (use_list && !df->fb_has_arr && df->fb_n > 0) {
++                    if (!any_hit) {
++                        g_rb_fb_texu_memo.fs = fs; g_rb_fb_texu_memo.dser = dser;
++                        g_rb_fb_texu_memo.dp = dp; g_rb_fb_texu_memo.dof = dof;
++                        g_rb_fb_texu_memo.reg_gen = reg; g_rb_fb_texu_memo.pool_base_ep = pb;
++                        g_rb_fb_texu_memo.other_ep = oep;
++                        uint16_t um = df->fb_ubo_mask;
++                        while (um) { int r = __builtin_ctz(um); um &= (uint16_t)(um - 1); g_rb_fb_texu_memo.ubo_ep[r] = g_rb_ubo_epoch[1][r]; }
++                        g_rb_fb_texu_memo.sbw_gen = g_sbw_gen; g_rb_fb_texu_memo.pend_gen = g_pend_gen;
++                        g_rb_fb_texu_memo.npend = g_npend; g_rb_fb_texu_memo.ubd_gen = g_ubd_gen;
++                        g_rb_fb_texu_memo.ubd_seq = g_ubd_seq;
++                        g_rb_fb_texu_memo.ubo_dyn = rb_s2_ubo_dyn_mask(1, df->fb_ubo_mask);
++                        g_rb_fb_texu_memo.n = df->fb_n;
++                        memcpy(g_rb_fb_texu_memo.tids, single_tids, (size_t)df->fb_n * sizeof(int));
++                    } else {
++                        g_rb_fb_texu_memo.fs = nil;
++                    }
++                }
++            }
++        } else if (fs->fb_texu == 2) for (int i = 0; i < fs->rf.nb && g_fb_n < 4; i++) {
+             const nvn_rbind *b = &fs->rf.b[i]; if (b->kind != NVN_RB_TEXU) continue;
+             int n = b->n ? b->n : 1;
+             for (int k = 0; k < n && g_fb_n < 4; k++) {
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 31bcd75..f101ced 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -184,8 +184,8 @@ int nvn_be_shutdown_session(void) {
+     nvn_hm_clear(&g_treg_ser, NULL);   // RewindBox (patch 0534): serial-to-ID links belong to the freed g_treg
+     os_unfair_lock_lock(&g_rb_th_lock); rb_th_reset(&g_rb_th); os_unfair_lock_unlock(&g_rb_th_lock);   // RewindBox (patch 0684): the freed registry holds nothing
+     for (int i = 0; i < g_nsreg; i++) if (g_sview[i]) CFRelease(g_sview[i]);
+-    free(g_sreg); free(g_sreg_ok); free(g_sview); free(g_srid);
+-    g_sreg = NULL; g_sreg_ok = NULL; g_sview = NULL; g_srid = NULL; g_nsreg = 0;
++    free(g_sreg); free(g_sreg_ok); free(g_sreg_se); free(g_sview); free(g_srid);
++    g_sreg = NULL; g_sreg_ok = NULL; g_sreg_se = NULL; g_sview = NULL; g_srid = NULL; g_nsreg = 0;
+     for (size_t i = 0; i < sizeof g_tser / sizeof *g_tser; i++) atomic_store(&g_tser[i], 0);
+     nvn_hm_clear(&g_vc, vc_set_free);
+     fit_cache_drop_all();
+@@ -327,6 +327,8 @@ int nvn_be_shutdown_session(void) {
+     for (int i = 0; i < 4; i++) { g_fb_src[i] = nil; g_fb_use[i] = nil; g_fb_rid[i] = 0; }
+     g_nbcrt = g_rtdup_n = g_ms_na = g_ts_na = g_fb_n = 0;
+     memset(&g_rb_fb_prev, 0, sizeof g_rb_fb_prev);   // RewindBox (patch 0324): no substitution carried into the next session (every stage is marked below)
++    memset(&g_rb_fb_texu_memo, 0, sizeof g_rb_fb_texu_memo);
++    memset(g_rb_se_memo, 0, sizeof g_rb_se_memo);
+     g_vt_valid = 0; g_rb_vt_chg = ~0u; g_rb_vbuf_dirty = 0xffffu; memset(g_vt_addr, 0, sizeof g_vt_addr); memset(g_args_dirty, 1, sizeof g_args_dirty);
+     memset(g_rb_args_owner, 0, sizeof g_rb_args_owner); memset(g_rb_args_causes, 0, sizeof g_rb_args_causes); memset(g_rb_args_other, 1, sizeof g_rb_args_other);
+     g_rb_ft_valid = g_rb_ct_valid = 0;   // RewindBox (patch 0073): new tables below (rb_tab_skip)

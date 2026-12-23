@@ -7,6 +7,7 @@ import 'package:flutter_localization/flutter_localization.dart';
 import 'package:provider/provider.dart';
 import 'package:neostation/providers/sqlite_config_provider.dart';
 import 'package:neostation/services/home_music_service.dart';
+import 'package:neostation/services/startup_timeline.dart';
 import 'package:neostation/widgets/rewind_startup.dart';
 import 'my_systems_section/my_systems_grid.dart';
 import 'my_systems_section/initial_setup_widget.dart';
@@ -43,9 +44,17 @@ class _SystemContentState extends State<SystemContent> {
     if (_lastHomeMusicActive == active) return;
     _lastHomeMusicActive = active;
 
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    void apply() {
       if (!mounted && active) return;
       unawaited(HomeMusicService().setMainMenuActive(active));
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (active) {
+        StartupTimeline.runAfterInteractive(apply);
+      } else {
+        apply();
+      }
     });
   }
 

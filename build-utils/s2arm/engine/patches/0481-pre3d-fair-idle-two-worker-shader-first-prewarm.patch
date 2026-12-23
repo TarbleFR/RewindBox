@@ -1,0 +1,59 @@
+# RewindBox (patch 0481): unblock 2nd hot-tier prewarm worker during pre-3D Fair idle
+# loading (Segment 54 PASS 2, IPA 958, Mario Kart World):
+# During the 24 s 2D loading screen (f=0..363, active3d=0, GPU 3 ms, thermal=1 Fair),
+# rb_run_tiers spawned workers=2 at qos=default_idle and [RB-PSO-WORKERS] logged
+# startup_limit=2, but warm_pick_row passed RB_LEASE_OPTIONAL for w=1, which
+# rb_spec_admit_startup rejected 100% under RB_SPEC_HOLD. Only 1 worker ran, finishing
+# just 1 046 / 15 623 rows before f=364 hit 243 sync MSL compiles (5 782.9 ms).
+# Grant RB_LEASE_FOREGROUND (reusing rb_spec_gate.h fg_fair 2-worker limit under
+# RB_FLOOR_HOT_TIER) strictly while idleLevel==1 && !active3d && thermal==1 && w<2,
+# stepping down immediately via rb_warm_idle_level() the instant active3d==1 or thermal>=2.
+# Opt-out via S2A_RB_WARM_FAIR_2W=0.
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 9c7782e68..3329ba7b5 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -21085,6 +21085,23 @@ static BOOL rb_registered_capacity(void) {
+ static int rb_warm_idle_default_on(void) {
+     return rb_pacing_setting(&g_rb_warm_idle_default_opt, "S2A_RB_WARM_IDLE_DEFAULT");
+ }
++// RewindBox (patch 0481): allow both workers (w=0,1) spawned by rb_run_tiers during pre-3D
++// Fair idle loading (idleLevel==1, !active3d, thermal==1, healthy memory) to use the existing
++// fg_fair 2-worker lease under RB_FLOOR_HOT_TIER. Segment 54 PASS 2 (IPA 958) proved that
++// passing RB_LEASE_OPTIONAL for w=1 left worker 1 parked for the entire 24 s loading screen
++// (completing only 1 046 / 15 623 rows before f=364 stalled 5 783 ms on 243 sync MSL compiles).
++// Both workers immediately exit and hand off to parked utility the instant active3d==1 or
++// thermal>=2. Opt-out via S2A_RB_WARM_FAIR_2W=0.
++static int rb_warm_fair_2w_on(void) {
++    static _Atomic int v = -1;
++    int x = atomic_load_explicit(&v, memory_order_relaxed);
++    if (x < 0) {
++        const char *e = getenv("S2A_RB_WARM_FAIR_2W");
++        x = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, x, memory_order_relaxed);
++    }
++    return x;
++}
+ // RewindBox (patch 0444 / 0461): accelerate hot-tier prewarm strictly outside active 3D
+ // gameplay (!active3d, !lowPower, healthy memory):
+ //   level 2: Nominal (thermal=0) -> QOS_CLASS_USER_INITIATED, 3 workers (finishes before race)
+@@ -21227,7 +21244,9 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+         }
+         // warm_prepare's foreground workers do not run inside rb_run_tiers.
+         // Its primary worker shares the nominal lease with strict verification.
+-        int startup = !background ? RB_LEASE_FOREGROUND
++        BOOL fairIdle2w = background && !required && !rb_cold_worker && rb_idle_default_worker == 1 &&
++            !active3d && rb_cached_thermal() == 1 && w >= 0 && w < 2 && rb_warm_fair_2w_on();
++        int startup = (!background || fairIdle2w) ? RB_LEASE_FOREGROUND
+                     : (rb_startup_worker || rb_warm_fair_floor) ? RB_LEASE_HOT_TIER
+                     : RB_LEASE_OPTIONAL;
+         if (i < 0 && w >= 0 && !rb_spec_take_for(w, startup, lease)) {
+@@ -22210,7 +22229,7 @@ static void rb_run_tiers(NSArray<NSString *> *paths) {
+                         rb_cold_worker = 0;
+                         rb_idle_default_worker = idleLevel;
+                         rb_hot_utility_worker = (idleLevel == 0 && canStepUp) ? 1 : 0;
+-                        rb_warm_fair_floor = (w == 0);
++                        rb_warm_fair_floor = (w == 0) || (idleLevel == 1 && w == 1 && rb_warm_fair_2w_on());
+                         warm_background_rows(tasks, &next, w, 0);
+                         rb_idle_default_worker = 0;
+                         rb_hot_utility_worker = 0;

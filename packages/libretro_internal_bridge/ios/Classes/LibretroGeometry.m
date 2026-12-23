@@ -215,15 +215,13 @@ BOOL LibretroPointerFromPoint(LibretroScreenMapping mapping, double x, double y,
   return YES;
 }
 
-LibretroDirection LibretroDPadDirections(LibretroRect frame, double x, double y) {
-  if (LibretroRectIsEmpty(frame)) return 0;
-  double dx = x - (frame.x + frame.w / 2.0);
-  double dy = y - (frame.y + frame.h / 2.0);
-  double dead = frame.w * 0.12;
-  if (dx * dx + dy * dy < dead * dead) return 0;
+LibretroDirection LibretroStickDPadDirections(double x, double y, double deadzone) {
+  if (!isfinite(x) || !isfinite(y) || !(deadzone >= 0.0)) return 0;
+  if (x == 0.0 && y == 0.0) return 0;
+  if (x * x + y * y < deadzone * deadzone) return 0;
   // Eight sectors: cardinal directions span 135 degrees, so diagonals are
   // the 45 degree overlaps (same as the historical overlay).
-  double angle = atan2(-dy, dx) * 180.0 / M_PI;
+  double angle = atan2(y, x) * 180.0 / M_PI;
   if (angle < 0.0) angle += 360.0;
   LibretroDirection directions = 0;
   if (angle < 67.5 || angle >= 292.5) directions |= LibretroDirectionRight;
@@ -231,6 +229,13 @@ LibretroDirection LibretroDPadDirections(LibretroRect frame, double x, double y)
   if (angle >= 112.5 && angle < 247.5) directions |= LibretroDirectionLeft;
   if (angle >= 202.5 && angle < 337.5) directions |= LibretroDirectionDown;
   return directions;
+}
+
+LibretroDirection LibretroDPadDirections(LibretroRect frame, double x, double y) {
+  if (LibretroRectIsEmpty(frame)) return 0;
+  double dx = x - (frame.x + frame.w / 2.0);
+  double dy = y - (frame.y + frame.h / 2.0);
+  return LibretroStickDPadDirections(dx, -dy, frame.w * 0.12);
 }
 
 void LibretroStickVector(LibretroRect frame, double x, double y, double *outX, double *outY) {

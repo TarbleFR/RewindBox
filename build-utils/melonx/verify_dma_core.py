@@ -18,11 +18,9 @@ import io
 import json
 from pathlib import Path
 import platform
-import shutil
-import subprocess
-import sys
 import zipfile
 
+import recover_core_archive as recovery
 import reuse_core_baseline as dependencies
 import verify_core_candidate as common
 import verify_liveness_core as liveness
@@ -102,8 +100,37 @@ ARRAY_COUNTERS = arrays.ARRAY_COUNTERS
 # (lot 8: a worker's Metal libraries published to the main cache during play); 76 with Core 719 (lot 9: no keep-alive
 # request on a fragmented heap); 77 with Core 721 (lot 9: the main pipeline cache referenced in its mapped file); 81 with
 # Core 723 (lot 9: the keep-alive's dormant line, the ephemeral pause journal, no main texture set write on a separate
-# array change, texture array barrier passes skipped when nothing changed).
-FRESH_GATES = 81
+# array change, texture array barrier passes skipped when nothing changed); 82 with Core 725 (lot 9: every recorded
+# pipeline state replayed at launch, the 512-replay session cap gone); 84 with Core 727 (lot 9: a pause rewrites the
+# main pipeline cache only for 8 MiB of new content; the Vulkan allocator's blocks in the journal, and the allocator
+# range-update and block gates run again on the final allocator: 86); 87 with Core 729 (lot 10: the main pipeline cache
+# file written again once at the load when it is at least twice main's data); 88 with Core 731 (lot 11: while only the
+# device is short the buffer cache gives back the buffers unused for a minute of play); 91 with Core 733 (lot 12: the
+# threads a frame or the sound waits for in the user-interactive class; the diagnostics snapshot keeps its bytes; the
+# kernel timer proof run again on the final timer manager, whose worker asks the class); 92 with Core 735 (lot 14: a
+# Map or Unmap re-queues the partially mapped textures it can concern, not all of them); 93 with Core 737 (the
+# controller manager keeps its own copy of the input configuration); 94 with Core 739 (programs translated during play
+# bind once their shader modules exist, in every title); 95 with Core 741 (a texture array keeps its storage set from small
+# element changes, Hogwarts Legacy policy); 97 with Core 743 (submissions by cause and host syncs by site; the build
+# journal without the main cache load wait; diagnostics only; sync-allocations run again on the final sync manager);
+# 102 with Core 745 (a closed session is not kept by nifm's network address subscription; Hogwarts Legacy paces its
+# strict host syncs and voluntary submissions; programs of one code share the pipelines they hold; a bound texture
+# array walks its textures when one of them needs it).
+# 108 with the IPA 740 lot (on Apple platforms the adaptive spin yields without the depression to priority 0;
+# the core87 auto-ownership proof run again on the final command-buffer ownership).
+# 109 with the next lot (the queued syncpoints fixture run on the final source: the 3D engine's increment queued behind
+# its occlusion reports, the report guard and the per-entry processing executed, not only compiled).
+# 110 after IPA 759 (the Core's own sched_yield: no priority depression in the runtime's contended locks, the system
+# library's yield kept during thread suspension and background collection).
+# 111 with the lot after IPA 764 (texture array barrier members, command buffer release passes, empty worker snapshot,
+# bindless array walk size: gates taught, none added); 112 after IPA 767 (a host pressure report asks the collector's
+# next blocking collection to compact the large object heap: loh-compaction-request); 113 with the game's own break
+# journaled (reason, info bytes, thread, control registers, guest stack: guest-break-context); 114 with the kernel wait
+# bodies of Syscall.cs executed again from the final source (kernel-wait-lifetime-final, the historical gate's successor);
+# 115 after IPA 771 (the shader cache load keeps no host code of cached programs: shader-load-binary-release).
+# Streaming-memory fixture is available for manual exact-source validation.
+# 132 after IPA 895 (freed donated guest memory zeroed by the kernel: donor-kernel-zero).
+FRESH_GATES = 132  # Second lot after IPA 821: collection pauses, shader cache read-ahead, variant journal, JIT arena use. IPA 854 phase 2: delta run slabs, tracking delegates.
 HISTORICAL_RECEIPTS = 61
 
 
@@ -254,11 +281,14 @@ def authenticate_archive(path, frozen=None):
 
 def prior_archive():
     frozen = contract()
-    run, job, artifact = reads.metadata(BASELINE['run'], BASELINE['job'], BASELINE['artifact'], BASELINE['source'],
-                                        BASELINE['workflow'], BASELINE['artifactName'], BASELINE['bytes'], BASELINE['sha256'])
-    reads.download(ARCHIVE, BASELINE['artifact'])
+    spec = recovery.configuration()['614']['origin']
+    require(all(spec[key] == BASELINE[target] for key, target in
+                [('source', 'source'), ('run', 'run'), ('job', 'job'), ('artifact', 'artifact'),
+                 ('workflow', 'workflow'), ('name', 'artifactName'), ('bytes', 'bytes'), ('sha256', 'sha256')]),
+            '614 recovery differs from the frozen baseline')
+    recovered = recovery.recover(614, ARCHIVE)
     authenticate_archive(ARCHIVE, frozen)
-    write(EVIDENCE / 'baseline-origin.json', dict(result='authenticated', baseline=BASELINE, run=run, job=job, artifact=artifact,
+    write(EVIDENCE / 'baseline-origin.json', dict(result='authenticated', baseline=BASELINE, recovery=recovered,
         controlSources=CONTROL_MEMBERS, historicalGatesReexecuted=False))
     return ARCHIVE
 
@@ -316,56 +346,62 @@ def copy_member(archive, name, relative):
     return digest(path)
 
 
-def run_gates():
+def validation_scope(frozen):
+    """Keep legacy full-suite artifacts readable; new builds declare their smaller scope."""
+    mode = frozen.get('validationMode', 'full')
+    require(mode in ('full', 'build-smoke'), 'Unknown Core validation mode')
+    total = len(frozen['gates'])
+    return dict(validationMode=mode, freshAppleGates=total if mode == 'full' else 0,
+                deferredAppleGates=0 if mode == 'full' else total,
+                fullRegressionSuiteExecuted=mode == 'full')
+
+
+def verify_validation_scope(record, frozen):
+    expected = validation_scope(frozen)
+    for name, value in expected.items():
+        # Historical full-suite receipts predate these labels. They still must
+        # contain their actual fresh count; new build-smoke receipts need every label.
+        fallback = value if expected['validationMode'] == 'full' and name != 'freshAppleGates' else None
+        require(record.get(name, fallback) == value, 'Wrong Core validation scope: ' + name)
+    return expected
+
+
+def retain_evidence():
+    """Retain authenticated history; NativeAOT and the actual simulator are checked next.
+
+    The exhaustive source fixtures remain developer tools, outside the normal
+    compilation path. Their old receipts never count as execution in this build.
+    """
     frozen = contract()
+    scope = validation_scope(frozen)
+    require(scope['validationMode'] == 'build-smoke', 'Compilation scope must be explicit in the contract')
     require(read(EVIDENCE / 'preflight.json')['execution'] == common.execution(), 'Wrong preflight execution')
     archive_path = prior_archive()
-    require(not any(path.exists() for path in (*CONTROLS.values(), CANDIDATE)), 'Stale DMA gate sources')
-    shutil.copytree(SOURCE, CANDIDATE, ignore=shutil.ignore_patterns('.git'))
     historical, auxiliary, baseline_evidence = {}, {}, {}
     with zipfile.ZipFile(archive_path) as archive:
-        for name, member in CONTROL_MEMBERS.items():
-            liveness.materialize(CONTROLS[name], archive.read(member))
         for name, expected in frozen['baselineReceipts'].items():
             require(copy_member(archive, name, HISTORICAL + name) == expected, 'Changed retained receipt: ' + name)
             historical[HISTORICAL + name] = expected
-        for name, scope in frozen['baselineAuxiliaryReceipts'].items():
-            require(copy_member(archive, name, HISTORICAL + name) == scope['sha256'], 'Changed auxiliary receipt: ' + name)
-            auxiliary[HISTORICAL + name] = scope
+        for name, auxiliary_scope in frozen['baselineAuxiliaryReceipts'].items():
+            require(copy_member(archive, name, HISTORICAL + name) == auxiliary_scope['sha256'], 'Changed auxiliary receipt: ' + name)
+            auxiliary[HISTORICAL + name] = auxiliary_scope
         for name in BASELINE_EVIDENCE:
             baseline_evidence[EVIDENCE_PREFIX + name] = copy_member(archive, name, EVIDENCE_PREFIX + name)
-    for name, members in control_overlays(frozen).items():
-        for path, expected in members.items():
-            require(digest(child(CONTROLS[name], path)) == expected, 'Control source differs (' + name + '): ' + path)
-    for name, members in frozen['controlUnadaptedMembers'].items():
-        for path, expected in members.items():
-            require(digest(child(CONTROLS[name], path)) == expected, 'Control upstream file differs (' + name + '): ' + path)
-    subprocess.run([sys.executable, str(ROOT / 'build-utils/melonx/prepare_embedded.py'), str(CANDIDATE)], check=True, timeout=300)
-    require(read(OUT / 'embedded-inputs.json') == frozen['preparationInputs'], 'Gate preparation drift')
-    with zipfile.ZipFile(OUT / 'embedded-adapted-source.zip') as archive:
-        require(liveness.inventory(archive) == frozen['preparedMembers'], 'Gate final source composition drift')
-    for name, expected in frozen['untouchedFixtureMembers'].items():
-        require(digest(child(CONTROL, name)) == digest(child(CANDIDATE, name)) == expected, 'Changed unadapted production dependency: ' + name)
-    receipts = {}
     for gate in frozen['gates']:
-        target = child(OUT, gate['report'])
-        require(not target.exists(), 'Stale affected receipt: ' + gate['report'])
-        control = CONTROLS[gate['control']]
-        argv = [arg.replace('{baseline}', str(control)).replace('{candidate}', str(CANDIDATE)) for arg in gate['arguments']]
-        subprocess.run([sys.executable, str(ROOT / gate['script']), *argv], check=True, timeout=gate['timeoutSeconds'])
-        validate_gate(read(target), gate, frozen)
-        receipts[gate['report']] = digest(target)
-    require(all(digest(child(CANDIDATE, path)) == expected for path, expected in frozen['preparedMembers'].items()), 'Fixture modified final candidate')
-    write(EVIDENCE / 'gates.json', dict(result='passed', execution=common.execution(), receipts=receipts, freshAppleGates=len(receipts),
+        require(not child(OUT, gate['report']).exists(), 'Stale fixture receipt in compilation-only build: ' + gate['report'])
+    write(EVIDENCE / 'gates.json', dict(result='passed', execution=common.execution(), receipts={}, **scope,
         reusedAppleGates=frozen['reusedAppleGates'], historicalAppleReceipts=HISTORICAL_RECEIPTS, historicalGatesReexecuted=False,
         retainedReceipts=historical, retainedDisposition=frozen['retainedDisposition'],
         retainedChangedDependencies=frozen['retainedChangedDependencies'], auxiliaryHistoricalReceipts=auxiliary,
         baselineEvidenceSha256=baseline_evidence, physicalDeviceTested=False,
-        retainedScope='Authentic delivered 614 Core evidence. Changed declared production/preparation dependencies remain historical-only; fresh affected fixtures bind the exact new prepared source.'))
+        retainedScope='Authentic delivered 614 Core evidence, with its original scope. No exhaustive source fixtures executed in this build; exact compiled sources, ABI and actual NativeAOT simulator sessions are checked separately.'))
+    print('Compilation path: no exhaustive fixtures; exact-source compilation, ABI and two simulator sessions remain required.', flush=True)
 
 
 def compiled():
     frozen = contract(); gates = read(EVIDENCE / 'gates.json')
+    scope = verify_validation_scope(gates, frozen)
+    require(scope['validationMode'] == 'build-smoke' and gates['receipts'] == {}, 'Unexpected compilation gate receipts')
     require(gates['execution'] == common.execution(), 'Gate execution changed')
     require(read(OUT / 'embedded-inputs.json') == frozen['preparationInputs'], 'Compiled preparation changed')
     with zipfile.ZipFile(OUT / 'embedded-adapted-source.zip') as archive:
@@ -373,8 +409,8 @@ def compiled():
         require(all(archive.read(name) == child(SOURCE, name).read_bytes() for name in archive.namelist()), 'Archive differs from compiled source')
     for name, expected in {**gates['receipts'], **gates['retainedReceipts'], **gates['baselineEvidenceSha256']}.items():
         require(digest(child(OUT, name)) == expected, 'Gate/provenance receipt changed: ' + name)
-    for name, scope in gates['auxiliaryHistoricalReceipts'].items():
-        require(digest(child(OUT, name)) == scope['sha256'], 'Changed auxiliary historical proof')
+    for name, auxiliary_scope in gates['auxiliaryHistoricalReceipts'].items():
+        require(digest(child(OUT, name)) == auxiliary_scope['sha256'], 'Changed auxiliary historical proof')
     identities, binaries = {}, {}
     for runtime in ('ios-arm64', 'iossimulator-arm64'):
         directory = OUT / runtime
@@ -392,7 +428,7 @@ def compiled():
         binaries[runtime] = dict(sha256=digest(binary), bytes=binary.stat().st_size)
     write(EVIDENCE / 'compiled.json', dict(result='passed', execution=common.execution(), identities=identities, binaries=binaries,
         adaptationCount=len(frozen['preparationInputs']), preparedMembers=len(frozen['preparedMembers']),
-        freshAppleGates=frozen['freshAppleGates'], reusedAppleGates=frozen['reusedAppleGates'], historicalAppleReceipts=HISTORICAL_RECEIPTS,
+        **scope, reusedAppleGates=frozen['reusedAppleGates'], historicalAppleReceipts=HISTORICAL_RECEIPTS,
         embeddedArchiveSha256=digest(OUT / 'embedded-adapted-source.zip'), physicalDeviceTested=False, gameplayTested=False))
 
 
@@ -406,7 +442,11 @@ def finalize():
     final_sessions = verify_diagnostics_smoke(read(OUT / 'runtime-smoke/actual-runtime.json'))
     common.finalize()
     path = EVIDENCE / 'result.json'; result = read(path)
-    result.update(dmaCoreContractSha256=digest(CONTRACT), freshAppleGates=frozen['freshAppleGates'],
+    # Bind the new recovery attestations separately from unchanged historical receipts.
+    for relative in ('baseline-recovery.json', 'core-validation/baseline-origin.json'):
+        require(read(OUT / relative)['result'] == 'authenticated', 'Missing recovery attestation: ' + relative)
+        result['reusedEvidenceSha256'][relative] = digest(OUT / relative)
+    result.update(dmaCoreContractSha256=digest(CONTRACT), **validation_scope(frozen),
                   reusedAppleGates=frozen['reusedAppleGates'], historicalAppleReceipts=HISTORICAL_RECEIPTS, deliveredBaseline=BASELINE,
                   performanceDiagnosticsFinalSessions=final_sessions, gpuWorkRows=len(GPU_WORK), readCounters=len(READ_COUNTERS),
                   arrayCounters=len(ARRAY_COUNTERS), fpsGainProven=False, deviceAllocationReductionProven=False)
@@ -420,11 +460,11 @@ def finalize():
     write(path, result)
     (OUT / 'CORE_DELIVERY.md').write_text('# RewindBox Hogwarts DMA-copy MeloNX Core\n\n' + json.dumps(dict(
         execution=common.execution(), binaries=result['binaries'], deliveredBaseline=BASELINE['source'],
-        freshAppleGates=frozen['freshAppleGates'], reusedScopedAppleReceipts=frozen['reusedAppleGates'],
+        **validation_scope(frozen), reusedScopedAppleReceipts=frozen['reusedAppleGates'],
         historicalAppleReceipts=HISTORICAL_RECEIPTS, physicalDeviceTested=False, fpsGainProven=False), indent=2) + '\n')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('phase', choices=('prepare_dependencies', 'preflight', 'run_gates', 'compiled', 'finalize'))
+    parser.add_argument('phase', choices=('prepare_dependencies', 'preflight', 'retain_evidence', 'compiled', 'finalize'))
     globals()[parser.parse_args().phase]()

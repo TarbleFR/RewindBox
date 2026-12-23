@@ -73,6 +73,7 @@ RU = {
     'identity.ps2Disc': 'Это диск PS2.',
     'error.zipContent': 'Эта игра загружается из ZIP-файла, а Beetle называет папку текстур по извлечённому файлу: храните игру в формате CUE/BIN, CHD, PBP или M3U, чтобы использовать HD-текстуры.',
     'error.contentName': 'Имя файла игры содержит символы, недопустимые для папки текстур.',
+    'status.metal': 'Движок: рендерер Metal',
     'status.vulkan': 'Движок: рендерер Vulkan',
     'status.opengl': 'Движок: рендерер OpenGL ES',
     'status.software': 'Движок: программный рендерер',
@@ -235,6 +236,7 @@ ID = {
     'identity.ps2Disc': 'Disk ini adalah disk PS2.',
     'error.zipContent': 'Game ini dimuat dari file ZIP, dan Beetle menamai folder teksturnya menurut file yang diekstrak: simpan game sebagai CUE/BIN, CHD, PBP, atau M3U untuk memakai tekstur HD.',
     'error.contentName': 'Nama file game berisi karakter yang tidak dapat dipakai folder tekstur.',
+    'status.metal': 'Mesin: renderer Metal',
     'status.vulkan': 'Mesin: renderer Vulkan',
     'status.opengl': 'Mesin: renderer OpenGL ES',
     'status.software': 'Mesin: renderer perangkat lunak',
@@ -328,6 +330,7 @@ ID = {
 RU.update({
     'error.missingHires': 'В корне этого HD-пакета Mesen нет файла hires.txt.',
     'error.formatTooNew': 'Этот HD-пакет создан для Mesen 2 (формат новее 106): движок Mesen в RewindBox не может его прочитать.',
+    'error.packJsonInvalid': 'Azahar не может прочитать pack.json этого HD-пакета 3DS (неверный JSON, нет нужных параметров или неверный ключ текстуры): игра останавливалась бы при каждом запуске.',
     'error.missingFiles': 'В архиве нет изображений, указанных в hires.txt этого пакета.',
     'error.memoryTooLarge': 'Этому HD-пакету нужно больше памяти, чем может выделить устройство: Mesen загружает все изображения пакета при запуске игры.',
     'error.mesenNotSelected': 'Не удалось выбрать Mesen для этой игры. Выберите Mesen в настройках игры (Эмулятор), затем включите пакет.',
@@ -340,6 +343,7 @@ RU.update({
 ID.update({
     'error.missingHires': 'Paket HD Mesen ini tidak memiliki hires.txt di akarnya.',
     'error.formatTooNew': 'Paket HD ini dibuat untuk Mesen 2 (format lebih baru dari 106): mesin Mesen di RewindBox tidak dapat membacanya.',
+    'error.packJsonInvalid': 'Azahar tidak dapat membaca pack.json paket HD 3DS ini (JSON tidak valid, opsi hilang, atau kunci tekstur tidak valid): game akan berhenti setiap kali dimulai.',
     'error.missingFiles': 'Gambar yang disebut oleh hires.txt paket ini tidak ada di arsip.',
     'error.memoryTooLarge': 'Paket HD ini memerlukan lebih banyak memori daripada yang dapat diberikan perangkat ini: Mesen memuat semua gambar paket saat game dimulai.',
     'error.mesenNotSelected': 'Mesen tidak dapat dipilih untuk game ini. Pilih Mesen di pengaturan game (Emulator), lalu aktifkan paketnya.',
@@ -348,4 +352,23 @@ ID.update({
     'firstLaunchNotice.mesen': 'Mesen memuat semua gambar paket saat game dimulai: paket yang besar memperlama awal permainan dan memakai lebih banyak memori.',
     'engineNotice.mesen': 'Paket HD NES dibaca oleh mesin Mesen; paket untuk Mesen 2 (format di atas 106) tidak. Mesin sebuah game dapat diubah di pengaturannya (Emulator).',
     'importHelp.mesen': 'Gunakan paket HD Mesen yang dibuat untuk berkas ROM ini: hires.txt dengan gambar PNG-nya (ZIP, 7z, RAR, atau folder). Dipasang di {folder}.',
+})
+
+# A PS1 game set to Beetle PSX (software renderer) moves to Beetle PSX HW for its pack; once the
+# last pack RewindBox switched on is deleted, the game is offered its earlier engine back.
+RU.update({
+    'activation.beetleHWEngine': 'При включении эта игра также будет запускаться в Beetle PSX HW: Beetle PSX, программный рендерер, выбранный для этой игры, не заменяет текстуры.',
+    'error.beetleHWNotSelected': 'Не удалось выбрать Beetle PSX HW для этой игры. Выберите Beetle PSX HW в настройках игры (Эмулятор), затем включите пакет.',
+    'restoreCoreTitle': 'Вернуть прежний движок?',
+    'restoreCoreMessage': 'RewindBox запускал эту игру в {engine}, чтобы читать её HD-пакет, который теперь удалён. Раньше она запускалась в {core}: снова запускать её в {core}?',
+    'restoreCoreAction': 'Использовать {core}',
+    'error.coreNotSelected': 'Не удалось сменить движок игры. Выберите его в настройках игры (Эмулятор).',
+})
+ID.update({
+    'activation.beetleHWEngine': 'Mengaktifkannya juga membuat game ini dimulai dengan Beetle PSX HW: Beetle PSX, perender perangkat lunak yang dipilih untuk game ini, tidak mengganti tekstur apa pun.',
+    'error.beetleHWNotSelected': 'Beetle PSX HW tidak dapat dipilih untuk game ini. Pilih Beetle PSX HW di pengaturan game (Emulator), lalu aktifkan paketnya.',
+    'restoreCoreTitle': 'Kembali ke mesin sebelumnya?',
+    'restoreCoreMessage': 'RewindBox membuat game ini dimulai dengan {engine} untuk membaca paket HD-nya, yang kini sudah dihapus. Sebelumnya game ini dimulai dengan {core}: mulai lagi dengan {core}?',
+    'restoreCoreAction': 'Gunakan {core}',
+    'error.coreNotSelected': 'Mesin game tidak dapat diubah. Pilih di pengaturan game (Emulator).',
 })

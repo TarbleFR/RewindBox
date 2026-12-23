@@ -1,0 +1,818 @@
+# RewindBox (patch 0345): Format-view upgrades in draw/dispatch, int32->float views, buffer-texture write/alias, and GPU-to-CPU/virtual-pool alias visibility.
+# Backports S2Arm upstream 0970c4204 (#768), dd5cd9d94, 4cd4f2c0e, f0e03412c (#674), 823e75a12 and 13c7706de (#2382):
+# - img_wr_prescan (cached via NvShader.has_img) runs in both draw_impl and dispatch with lc_land/rp_flush before upgrades,
+#   queueing both ShaderWrite and PixelFormatView (including int32->float) upgrades before the encoder opens.
+# - pf_int32_to_float wired across img_fit, tex_float_fit, pool_tex_update, pool_tab_new, and encode_args_ (including texture buffers).
+# - Buffer textures grant ShaderWrite by default for writable formats and share views via g_alias.
+# - GPU writes through shared/packaged/virtual-pool textures reach CPU-written (g_cpu_key) and alternate virtual-pool descriptors (g_vpw/g_vpsh).
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index a12598682..f3a7b6635 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -5155,6 +5155,21 @@ static void alias_key_of(alias_key *k, const tex_t *t) {
+ static nvn_hmap g_alias = {.klen = sizeof(alias_key)};
+ static nvn_hmap g_alias_seen = {.klen = sizeof(alias_key)};   // key → g_fence + 1 at its last lookup or creation (alias_take_over spares entries looked up lately)
+ static nvn_hmap g_alias_wrote = {.klen = sizeof(alias_key)};   // key → g_fence + 1 at its last GPU write (gpw_mark), under g_smu
++// GPU writes over a virtual pool, for the textures read through its page table there (#2382):
++//   key → the mapping generation and dirty stamp at the shared texture's last GPU write (alias_note_write), under g_smu: a sampled texture over that storage reads the shared texture
++//   while no mapping in its range changed and the CPU wrote none of its physical pages since (vpkg_gpu_shared). g_vpw_n counts keys, read without the lock to skip the lookup
++typedef struct { uint64_t gen, stamp; const void *o; uint8_t declined; } vpw_rec;   // o: the shared texture that write went to; declined: a reader took the pages since
++static uint64_t g_vpw_fresh;   // moves when a write starts a record or follows a declined one: a reader resolved from the pages earlier in the submission looks again (encode thread, under g_smu)
++static nvn_hmap g_vpw = {.klen = sizeof(alias_key)};
++static _Atomic uint64_t g_vpw_n;
++static void vpw_del_locked(const alias_key *k) { void *w = nvn_hm_del(&g_vpw, k); if (w) { free(w); atomic_fetch_sub(&g_vpw_n, 1); } }
++// Serials resolved that way → their range and the write they took: a later mapping change in the range drops the serial, so it is read from its pages again (vpsh_sweep). Under g_smu
++typedef struct { const void *pool; uint64_t a, n, gen, stamp; const void *o; uint64_t ep, fresh; } vpsh_rec;
++static nvn_hmap g_vpsh = {.klen = 8};
++static _Atomic uint64_t g_vpsh_n;
++uint64_t nvn_sparse_gen(void); int nvn_sparse_since(const void *pool, uint64_t a, uint64_t n, uint64_t gen, uint64_t stamp);
++static id pkg_tex_of(id o);
++static int pkg_unshare(id o);   // caller holds g_smu: an NvPkg whose texture is o stops sharing it; 1 if any
+ static CFMutableSetRef g_alias_set;   // Textures in the sharing table (non-owning; used to ask "is this shared")
+ static uint64_t g_alias_evicted;   // shared textures evicted on pool Finalize so far (for the memory report)
+ static int alias_has(id o) { return g_alias_set && o && CFSetContainsValue(g_alias_set, (__bridge const void *)o); }
+@@ -5181,10 +5196,10 @@ void nvn_be_alias_drop_pool(const void *pool) {
+     for (uint32_t j = 0; j < n; j++) {
+         void *old = nvn_hm_del(&g_alias, &ks[j]);
+         if (!old) continue;
+-        nvn_hm_del(&g_alias_seen, &ks[j]); nvn_hm_del(&g_alias_wrote, &ks[j]);
++        nvn_hm_del(&g_alias_seen, &ks[j]); nvn_hm_del(&g_alias_wrote, &ks[j]); vpw_del_locked(&ks[j]);
+         id o = CFBridgingRelease(old);
+         if (g_alias_set) CFSetRemoveValue(g_alias_set, (__bridge const void *)o);
+-        defer_obj_release(o);
++        if (pkg_unshare(o)) defer_obj_unref(o); else defer_obj_release(o);
+     }
+     if (n) { g_ser_gen++; g_alias_evicted += n; }
+     txr_drop_pool(pool);   // RewindBox (patch 0071)
+@@ -5219,7 +5234,7 @@ static int alias_recent(uint64_t at) {   // at: g_fence + 1 at a lookup, a creat
+ static uint64_t g_alias_taken;   // shared textures evicted when another texture took over their storage (for the memory report)
+ static nvn_hmap g_ghost;   // defined below (finalized texture serials)
+ static nvn_hmap g_ghost_active = {.klen = 8};   // finalized serials resolved while the current submission is encoded (serial → retained object), under g_smu; see ghost_finish_submission
+-static int serial_holds(nvn_hmap *m, id o) { for (uint32_t i = 0; i < m->cap; i++) if (m->vals[i] == (__bridge void *)o) return 1; return 0; }
++static int serial_holds(nvn_hmap *m, id o) { for (uint32_t i = 0; i < m->cap; i++) if (m->vals[i] && (m->vals[i] == (__bridge void *)o || pkg_tex_of((__bridge id)m->vals[i]) == o)) return 1; return 0; }
+ // Storage written over by another texture (Switch / Ryujinx semantics: textures over the same memory share its bytes; once another texture's GPU write lands there, the
+ //   earlier one's content is gone, and Ryujinx's texture cache drops the overlapped host texture). 11-05 Ocarina of Time on Switch 2: its shadow map changes size nearly
+ //   every frame and each size is a new live texture object over the same storage (429 depth textures 961x961..1280x1280 at one pool offset in a 120 s Mac run, 6 MB of
+@@ -5238,9 +5253,19 @@ static int alias_overwritten(const alias_key *a, int64_t lo, int64_t hi, uint64_
+     }
+     return 0;
+ }
++static void cpu_key_gpu_write(const alias_key *k, const tex_t *t);   // with tex_cpu_content
+ static void alias_note_write(const tex_t *t) {   // gpw_mark: the texture's storage was GPU-written now
+     alias_key ak; alias_key_of(&ak, t);
+-    pthread_mutex_lock(&g_smu); if (nvn_hm_get(&g_alias, &ak)) nvn_hm_put(&g_alias_wrote, &ak, (void *)(uintptr_t)(g_fence + 1)); pthread_mutex_unlock(&g_smu);
++    int virt = t->pool && (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL); uint64_t vg = virt ? nvn_sparse_gen() : 0, vs = virt ? nvn_dirty_now() : 0;   // taken before the lock (the page table has its own)
++    pthread_mutex_lock(&g_smu); void *sho = nvn_hm_get(&g_alias, &ak); int shared = sho != NULL; if (shared) nvn_hm_put(&g_alias_wrote, &ak, (void *)(uintptr_t)(g_fence + 1));
++    if (shared && virt) {   // over a virtual pool: what the pages held is overwritten from here on (g_vpw)
++        vpw_rec *w = nvn_hm_get(&g_vpw, &ak);
++        if (!w) { if (!(w = calloc(1, sizeof *w))) MDIE("virtual-pool GPU write table allocation failed"); nvn_hm_put(&g_vpw, &ak, w); atomic_fetch_add(&g_vpw_n, 1); }
++        if (w->o != sho || w->declined) { g_vpw_fresh++; g_ser_gen++; }
++        w->gen = vg; w->stamp = vs; w->o = sho; w->declined = 0;
++    }
++    pthread_mutex_unlock(&g_smu);
++    cpu_key_gpu_write(&ak, t);   // CPU-written textures over the same storage (g_cpu_key)
+ }
+ // RewindBox (patch 0067): EM5 of the 765 analysis. A live object's texture dropped here (g_alias_dead) is made anew at its next use, its content gone; 13,800 shared textures
+ //   were taken over by frame 5100 of the 765 test and no line said how many of them were live, nor which. The first 16 (then at powers of two) are named with the texture
+@@ -5486,7 +5511,7 @@ static void alias_take_over(const alias_key *nk) {
+     for (uint32_t j = 0; j < n; j++) {
+         void *old = nvn_hm_del(&g_alias, &ks[j]);
+         if (!old) continue;
+-        nvn_hm_del(&g_alias_seen, &ks[j]); nvn_hm_del(&g_alias_wrote, &ks[j]);
++        nvn_hm_del(&g_alias_seen, &ks[j]); nvn_hm_del(&g_alias_wrote, &ks[j]); vpw_del_locked(&ks[j]);
+         id o = CFBridgingRelease(old);
+         if (g_alias_set) CFSetRemoveValue(g_alias_set, (__bridge const void *)o);
+         uint64_t dsk[TXR_SERS]; int dn = 0, superseded = 0;   // RewindBox (patch 0071): live serials whose views wait with it while it is kept for reuse (txr_keep)
+@@ -5494,7 +5519,7 @@ static void alias_take_over(const alias_key *nk) {
+             uint64_t sk; memcpy(&sk, g_by_serial.keys + (size_t)i * g_by_serial.klen, sizeof sk); defer_obj_unref(o); hm_del_id(&g_by_serial, &sk); i = (uint32_t)-1; g_alias_dead++;   // deletion shifts entries: rescan
+             superseded = 1; ndead++; rb_alias_dead_note(sk, &ks[j], nk);   // RewindBox (patch 0067)
+             if (dn < TXR_SERS && txr_on() && rb_view_keep_on()) dsk[dn++] = sk; else alias_dead_add(&sk, 1); }   // its texture-ID views go at the end of the submission (alias_dead_views: they need g_rmu, taken before g_smu)
+-        if (serial_holds(&g_ghost, o) || serial_holds(&g_ghost_active, o)) { alias_dead_add(dsk, dn); defer_obj_unref(o); }
++        if (pkg_unshare(o) || serial_holds(&g_ghost, o) || serial_holds(&g_ghost_active, o)) { alias_dead_add(dsk, dn); defer_obj_unref(o); }
+         else if ((rb_sparse_budget_on() && (superseded || (atomic_load(&rb_gov_plan) & 3u) == RB_GOV_CRITICAL)) || !txr_keep(o, &ks[j], dsk, dn)) { alias_dead_add(dsk, dn); defer_obj_release(o); }   // RewindBox (patch 0071): kept for reuse, else released as before
+     }
+     if (n) { g_ser_gen++; g_alias_taken += n; FSIG(fc_->taken += n; fc_->dead += ndead); }   // RewindBox (patch 0059): FSIG; RewindBox (patch 0067): dead
+@@ -5591,17 +5616,20 @@ static int rb_orph_id_kept(CFSetRef ids, uint32_t i) {   // caller holds g_smu:
+ static CFMutableSetRef alias_held(void) {   // caller holds g_smu: what live objects and finalized serials still resolve to
+     CFMutableSetRef held = CFSetCreateMutable(NULL, 0, NULL);
+     nvn_hmap *hm[] = {&g_by_serial, &g_ghost, &g_ghost_active};
+-    for (int t = 0; t < 3; t++) for (uint32_t i = 0; i < hm[t]->cap; i++) if (hm[t]->vals[i]) CFSetAddValue(held, hm[t]->vals[i]);
++    for (int t = 0; t < 3; t++) for (uint32_t i = 0; i < hm[t]->cap; i++) if (hm[t]->vals[i]) {
++        CFSetAddValue(held, hm[t]->vals[i]);
++        id pt = pkg_tex_of((__bridge id)hm[t]->vals[i]); if (pt) CFSetAddValue(held, (__bridge const void *)pt);
++    }
+     return held;
+ }
+ static uint64_t alias_orph_drop(const alias_key *k, int why) {   // caller holds g_smu; why 0 never GPU-written, 1 rewritten, 2 pressure; returns the bytes let go
+     void *old = nvn_hm_del(&g_alias, k);
+     if (!old) return 0;
+-    nvn_hm_del(&g_alias_seen, k); nvn_hm_del(&g_alias_wrote, k);
++    nvn_hm_del(&g_alias_seen, k); nvn_hm_del(&g_alias_wrote, k); vpw_del_locked(k);
+     id o = CFBridgingRelease(old); uint64_t b = res_bytes(o);
+     if (why == 0) { g_alias_orph_cache++; g_alias_orph_cache_b += b; } else if (why == 1) { g_alias_orph_rw++; g_alias_orph_rw_b += b; } else { g_alias_orph_valve++; g_alias_orph_valve_b += b; }
+     if (g_alias_set) CFSetRemoveValue(g_alias_set, (__bridge const void *)o);
+-    defer_obj_release(o); g_ser_gen++;
++    if (pkg_unshare(o)) defer_obj_unref(o); else defer_obj_release(o); g_ser_gen++;
+     return b;
+ }
+ static uint64_t alias_orph_evict(void *ctx, uint64_t want) {   // the low-region ledger's give-back callback (it holds its own lock; g_smu may be held by the thread that asked: then nothing this time)
+@@ -5823,8 +5851,7 @@ static __unsafe_unretained id tex_get(uint64_t k) {
+     pthread_mutex_unlock(&g_smu);
+     return o;
+ }
+-static void tex_put(uint64_t k, id o) {   // serials from 2^62 up are external textures (mtl_ext_tex), never initialized by the game
+-    pthread_mutex_lock(&g_smu);
++static void tex_put_locked(uint64_t k, id o) {   // caller holds g_smu
+     int live = k >= (1ull << 62) || nvn_hm_get(&g_tex_live, &k);
+     id active = live ? nil : hm_get_id(&g_ghost_active, &k);
+     nvn_hmap *m = live ? &g_by_serial : active && !hm_get_id(&g_ghost, &k) ? &g_ghost_active : &g_ghost;   // evicted from the ring earlier in this submission: replaced where it is held
+@@ -5841,6 +5868,10 @@ static void tex_put(uint64_t k, id o) {   // serials from 2^62 up are external t
+     int rb_add = !old && m == &g_by_serial && !hm_get_id(&g_ghost, &k) && !hm_get_id(&g_ghost_active, &k);   // RewindBox (patch 0073): a serial no table held: every other serial resolves as before
+     hm_put_id(m, &k, o); g_ser_gen++; if (rb_add) g_rb_ser_add++; else g_rb_put_other++;   // RewindBox (patch 0320): g_rb_put_other, a count only (the texture-ID view line): a put over a held or finalized serial stays an unclassified move, after which every view resolves again; IPA 827 does not say how many of its 700 to 1,570 resolutions a frame came from these. S2A_RB_VIEW_SCOPE=0: as before
+     if (m == &g_ghost && (active || (g_cb && on_sub_thread()))) hm_put_id(&g_ghost_active, &k, o);
++}
++static void tex_put(uint64_t k, id o) {   // serials from 2^62 up are external textures (mtl_ext_tex), never initialized by the game
++    pthread_mutex_lock(&g_smu);
++    tex_put_locked(k, o);
+     pthread_mutex_unlock(&g_smu);
+ }
+ static void ghost_trim_all(void) {   // RewindBox (patch 0071 review), g_smu not held (the event handler, the 300-frame report): the ring's cap to where the memory state wants it, 256 slots a lock
+@@ -5917,13 +5948,23 @@ int nvn_be_tex_from_gl(tex_t *t, uint32_t gl_name) { @autoreleasepool {
+ // Host record of a packaged texture: the current MTLTexture, the upload stamp, and the global write generation at the last check
+ // spare: the texture the last re-upload replaced, kept resident and written by the next re-upload once the GPU has passed spare_fence (a texture the CPU rewrites every frame, a movie frame,
+ // alternates between two textures instead of allocating one per frame: Link's Awakening's title movie made and freed an 8 MB texture a frame)
+-@interface NvPkg : NSObject { @public id<MTLTexture> tex, spare, view; uint64_t stamp, seen, hash, spare_fence, vgen, vseen; const void *span; int sparse, vbase; uint64_t *ph, *pgpu; uint32_t nph; id ps; } @end   // hash: full hash of the uploaded content under DM_NVN_DIRTYCHECK; span: its tracked range (nvn_dirty_span, NULL = untracked);
++@interface NvPkg : NSObject { @public id<MTLTexture> tex, spare, view; uint64_t stamp, seen, hash, spare_fence, vgen, vseen, check_epoch, vpw_fresh; const void *span; int sparse, vbase; uint64_t *ph, *pgpu; uint32_t nph; id ps; uint8_t tex_shared; } @end   // tex_shared: tex is also the sharing table's (gpw_mark); the table's removal is then the NvPkg's own   // hash: full hash of the uploaded content under DM_NVN_DIRTYCHECK; span: its tracked range (nvn_dirty_span, NULL = untracked);
+ // sparse: in a sparse virtual pool, read through its page table (hle_nvn.c nvn_sparse_*), vgen the page table's generation at the upload and vseen at the last look; view: what it is bound as (sparse_view)
+ // ps (RewindBox patch 0028): its placement sparse texture (NvSparse, nvn_sparse_tiles.inc sparse_make), which tex is: mapped and uploaded tile by tile (sparse_sync), never uploaded whole;
+ //   view stays nil. Ported (MIT, Copyright (c) 2026 seedds) from seedds/nxnative 1d4b8e82 (dm/gfx/nvn/nvn_mtl.m:2696 / 2698 at 0c078130)
+ @implementation NvPkg
+-- (void)dealloc { res_remove(tex); if (spare) res_remove(spare); free(ph); free(pgpu); }
++- (void)dealloc { if (!tex_shared) res_remove(tex); if (spare) res_remove(spare); free(ph); free(pgpu); }
+ @end
++static id pkg_tex_of(id o) { return [o isKindOfClass:[NvPkg class]] ? ((NvPkg *)o)->tex : nil; }
++static int pkg_unshare(id o) {
++    int n = 0;
++    nvn_hmap *hm[] = {&g_by_serial, &g_ghost, &g_ghost_active};
++    for (int t = 0; t < 3; t++) for (uint32_t i = 0; i < hm[t]->cap; i++) {
++        id v = (__bridge id)hm[t]->vals[i];
++        if (v && [v isKindOfClass:[NvPkg class]] && ((NvPkg *)v)->tex == o) { ((NvPkg *)v)->tex_shared = 0; n = 1; }
++    }
++    return n;
++}
+ // A spare is the previous whole-upload destination, never the authoritative
+ // current texture. The existing upload either overwrites it completely or uses
+ // a fresh allocation. Weak owners must not keep a finalized guest texture alive.
+@@ -6212,8 +6253,22 @@ static id<MTLTexture> tex_upgrade(const tex_t *t, id<MTLTexture> asked, MTLTextu
+             enc_b_copy_texture(b, base, s, l, MTLOriginMake(0, 0, 0), MTLSizeMake(w, h, 1), upgraded, s, l, MTLOriginMake(0, 0, 0));
+     }
+     id<MTLTexture> upgraded_view = nil;
+-    if ([holder isKindOfClass:[NvPkg class]]) { id<MTLTexture> old = ((NvPkg *)holder)->tex; ((NvPkg *)holder)->tex = upgraded; defer_obj_release(old); g_ser_gen++;
+-        if (((NvPkg *)holder)->view) { defer_obj_unref(((NvPkg *)holder)->view); ((NvPkg *)holder)->view = nil; ((NvPkg *)holder)->vbase = 0; } }   // a sparse texture's view of the old one: bound whole until its next upload
++    if ([holder isKindOfClass:[NvPkg class]]) {
++        NvPkg *pk = holder; id<MTLTexture> old = pk->tex; pk->tex = upgraded;
++        if (pk->tex_shared) {
++            pthread_mutex_lock(&g_smu);
++            int shared = 0;
++            for (uint32_t i = 0; i < g_alias.cap; i++) {
++                if (g_alias.vals[i] != (__bridge void *)old) continue;
++                void *ao = g_alias.vals[i]; g_alias.vals[i] = (void *)CFBridgingRetain(upgraded); CFRelease(ao); shared = 1;
++            }
++            if (shared) { CFSetRemoveValue(g_alias_set, (__bridge const void *)old); CFSetAddValue(g_alias_set, (__bridge const void *)upgraded); }
++            else pk->tex_shared = 0;
++            g_ser_gen++;
++            pthread_mutex_unlock(&g_smu);
++        } else g_ser_gen++;
++        defer_obj_release(old);
++        if (pk->view) { defer_obj_unref(pk->view); pk->view = nil; pk->vbase = 0; } }   // a sparse texture's view of the old one: bound whole until its next upload
+     else {
+         // Every name of the old texture moves to the upgraded one (upstream reference implementation, MIT, PR #107, with 92f223a7): other serials over the same storage (live in g_by_serial,
+         //   finalized in g_ghost / g_ghost_active) and the sharing table. Only the asking serial and the sharing table moved before: the other serials kept reading the old copy while writes
+@@ -8611,7 +8666,32 @@ static void bcal_forget(uint64_t serial) {   // BC 贴图对象没了：它的
+ static void gpw_mark(const tex_t *t, unsigned level, unsigned layer0, unsigned nlayers, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+     rb_fresh_wrote(t);   // RewindBox (patch 0067): a new texture written (rb_fresh_read)
+     if (!t || !t->serial || !t->mem || !t->L.size || t->d.target == NVN_TEXTURE_TARGET_BUFFER || (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET))) return;
+-    if (tex_get(t->serial) == nil) return;
++    id cur = tex_get(t->serial);
++    if (cur == nil) return;
++    // A packaged texture written by the GPU holds live GPU-baked content over its storage; register it in g_alias so a later non-packaged texture object rebuilt over the same storage resolves to it instead of a zero-filled texture (#674)
++    if ([cur isKindOfClass:[NvPkg class]]) {
++        NvPkg *pk = cur;
++        id<MTLTexture> mt = pk->view ? nil : pk->tex;
++        if (mt && !pk->sparse && !pk->ps && t->pool && !(t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL)) {
++            alias_key ak; alias_key_of(&ak, t);
++            pthread_mutex_lock(&g_smu);
++            if (!g_alias_set) g_alias_set = CFSetCreateMutable(NULL, 0, NULL);
++            id ex = hm_get_id(&g_alias, &ak);
++            if (ex != mt) {
++                if (ex) {
++                    id o = CFBridgingRelease(nvn_hm_del(&g_alias, &ak));
++                    nvn_hm_del(&g_alias_seen, &ak); nvn_hm_del(&g_alias_wrote, &ak); vpw_del_locked(&ak);
++                    if (g_alias_set) CFSetRemoveValue(g_alias_set, (__bridge const void *)o);
++                    if (pkg_unshare(o) || serial_holds(&g_by_serial, o) || serial_holds(&g_ghost, o) || serial_holds(&g_ghost_active, o)) defer_obj_unref(o); else defer_obj_release(o);
++                }
++                alias_take_over(&ak);
++                hm_put_id(&g_alias, &ak, mt); CFSetAddValue(g_alias_set, (__bridge const void *)mt);
++                pk->tex_shared = 1; ex = mt;
++            }
++            if (ex == mt) { nvn_hm_put(&g_alias_seen, &ak, (void *)(uintptr_t)(g_fence + 1)); nvn_hm_put(&g_alias_wrote, &ak, (void *)(uintptr_t)(g_fence + 1)); }
++            pthread_mutex_unlock(&g_smu);
++        }
++    }
+     alias_note_write(t);   // its storage's earlier tenants are overwritten (alias_overwritten)
+     bcal_note(t, level);   // a block-compressed texture over the same storage reads these bytes (g_bcal)
+     if (!t->pool || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) || nvn_sparse_pool(t->pool)) { pthread_mutex_lock(&g_gpw_mu); gpw_own_note(t, 0); pthread_mutex_unlock(&g_gpw_mu); return; }   // a virtual pool's pages may be unmapped (and its fills are left out)
+@@ -8633,10 +8713,42 @@ static void gpw_mark(const tex_t *t, unsigned level, unsigned layer0, unsigned n
+     }
+     pthread_mutex_unlock(&g_gpw_mu);
+ }
++// A texture read through a virtual pool's page table (vpkg in tex_mtl_: no use flags) that the GPU draws into or stores to (#2382):
++//   what was drawn is only in its own Metal texture, and the same storage's other descriptors must read it. It stops being an NvPkg and
++//   becomes the sharing table's texture; vpkg_gpu_shared then gives it to every descriptor of the storage while no page behind it changed
++static void vpkg_gpu_written(const tex_t *t) {
++    if (!t || !t->serial || !t->mem || !t->pool || !(t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) || t->has_layout || t->d.target == NVN_TEXTURE_TARGET_BUFFER
++        || (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET))) return;
++    id cur = tex_get(t->serial); NvPkg *pk = [cur isKindOfClass:[NvPkg class]] ? cur : nil; id<MTLTexture> mt = nil;
++    if (pk) { if (pk->sparse && !pk->ps && !pk->view && !tex_cpu_written(t->serial)) mt = pk->tex; }
++    else if ([cur conformsToProtocol:@protocol(MTLTexture)] && !((id<MTLTexture>)cur).parentTexture) mt = cur;
++    if (!mt) return;
++    alias_key ak; alias_key_of(&ak, t);
++    pthread_mutex_lock(&g_smu);
++    if (!g_alias_set) g_alias_set = CFSetCreateMutable(NULL, 0, NULL);
++    __unsafe_unretained id ex = hm_get_id(&g_alias, &ak);
++    if (!pk && (!ex || ex == mt)) { pthread_mutex_unlock(&g_smu); return; }
++    if (ex != mt) {
++        if (ex) {
++            id o = CFBridgingRelease(nvn_hm_del(&g_alias, &ak));
++            nvn_hm_del(&g_alias_seen, &ak); nvn_hm_del(&g_alias_wrote, &ak); vpw_del_locked(&ak);
++            if (g_alias_set) CFSetRemoveValue(g_alias_set, (__bridge const void *)o);
++            if (pkg_unshare(o) || serial_holds(&g_by_serial, o) || serial_holds(&g_ghost, o) || serial_holds(&g_ghost_active, o)) defer_obj_unref(o); else defer_obj_release(o);
++        }
++        alias_take_over(&ak);
++        hm_put_id(&g_alias, &ak, mt); CFSetAddValue(g_alias_set, (__bridge const void *)mt);
++    }
++    nvn_hm_put(&g_alias_seen, &ak, (void *)(uintptr_t)(g_fence + 1));
++    if (pk) { pk->tex = nil; pk->tex_shared = 0; tex_put_locked(t->serial, mt); }
++    pthread_mutex_unlock(&g_smu);
++    static _Atomic uint64_t nl; if (pk && atomic_fetch_add(&nl, 1) < 4) MLOG("texture ser=%llu %ux%u format %#x read through a virtual pool's page table: the GPU writes it, shared with its storage's other descriptors (#2382)",
++                                                                           (unsigned long long)t->serial, t->d.width, t->d.height, t->d.format);
++}
+ static void gpw_mark_view(const tex_t *t, const view_t *v, int hv, int all_layers) {   // an attachment / image through its view: its base level, its first layer (all_layers: every layer it has)
+     unsigned lv = hv && v->set_levels ? v->base_level : 0, l0 = hv && v->set_layers ? v->min_layer : 0, n = all_layers ? (hv && v->set_layers && v->nlayers ? v->nlayers : tex_layers(t) - MIN(l0, tex_layers(t))) : 1;
+     // Render / image writes must also protect an existing NvPkg's GPU pages from a later partial CPU update.
+     // The global stale-byte ledger alone is only consulted when storage first becomes packaged (carry_gpu).
++    vpkg_gpu_written(t);
+     pkg_gpu_wrote(t, lv, l0, n, 0, 0, 0, 0);
+ }
+ static void gpw_forget(uint64_t serial) {   // the texture is gone: its bytes stay as they are (a later texture over that memory checks the GOBs, not the serial)
+@@ -9121,6 +9233,66 @@ static void gws_drop_pool(const pool_t *p) {   // the pool goes: its spans with
+     g_ngws -= j - i;
+     pthread_mutex_unlock(&g_gws_mu);
+ }
++// CPU-written textures (NvPkg) by the sharing table's key of their storage (#768): an NvPkg is uploaded from guest memory and never sees a GPU write made through another object.
++//   The first GPU write through the shared texture makes such an NvPkg (taken by tex_cpu_content) resolve to that texture (cpu_key_gpu_write); tex_cpu_content takes no storage the GPU
++//   already wrote that way. At most CPU_KEY_MAX objects per storage (the oldest leaves); under g_cpu_tex_mu
++enum { CPU_KEY_MAX = 8 };
++typedef struct { uint32_t n; uint64_t ser[CPU_KEY_MAX]; uint32_t flags[CPU_KEY_MAX]; uint8_t content[CPU_KEY_MAX], logged[CPU_KEY_MAX]; } cpu_key_set;
++static nvn_hmap g_cpu_key = {.klen = sizeof(alias_key)};   // alias key → cpu_key_set *
++static _Atomic uint32_t g_cpu_key_n;   // entries in g_cpu_key (the GPU-write path looks only when there are some)
++static void cpu_key_add(const tex_t *t, int content) {   // content: taken from storage by tex_cpu_content
++    alias_key k; alias_key_of(&k, t);
++    pthread_mutex_lock(&g_cpu_tex_mu);
++    cpu_key_set *s = nvn_hm_get(&g_cpu_key, &k);
++    if (!s && (s = calloc(1, sizeof *s))) { nvn_hm_put(&g_cpu_key, &k, s); atomic_fetch_add(&g_cpu_key_n, 1); }
++    if (s) { uint32_t i = 0; while (i < s->n && s->ser[i] != t->serial) i++;
++        if (i == CPU_KEY_MAX) { memmove(s->ser, s->ser + 1, (CPU_KEY_MAX - 1) * sizeof *s->ser); memmove(s->flags, s->flags + 1, (CPU_KEY_MAX - 1) * sizeof *s->flags);
++            memmove(s->content, s->content + 1, CPU_KEY_MAX - 1); memmove(s->logged, s->logged + 1, CPU_KEY_MAX - 1); i = CPU_KEY_MAX - 1; }
++        else if (i == s->n) s->n++;
++        s->ser[i] = t->serial; s->flags[i] = t->d.flags; s->content[i] = (uint8_t)content; s->logged[i] = 0; }
++    pthread_mutex_unlock(&g_cpu_tex_mu);
++}
++static uint64_t g_split_logged;
++static void split_log(const alias_key *k, uint64_t cser, uint32_t cflags, int pkg, const tex_t *g, int gpkg) {
++    static int n[2][3]; int cls = fmt_compressed(k->d.format) ? 0 : k->d.target == NVN_TEXTURE_TARGET_3D ? 1 : 2;
++    if (n[pkg][cls]++ >= 4) return;
++    g_split_logged++; const nvn_texdesc *d = &k->d;
++    MLOG("[alias] split pool=%#llx off=%#llx cpu=[ser%llu t%d f%d %ux%ux%u lv%u flags%#x %s] gpu=[ser%llu t%d f%d %ux%ux%u lv%u flags%#x %s]: one storage, two textures; the GPU write through one does not reach the other",
++         (unsigned long long)k->pool, (unsigned long long)k->off, (unsigned long long)cser, d->target, d->format, d->width, d->height, d->depth, d->levels, cflags,
++         pkg ? "CPU-written" : "own GPU texture", (unsigned long long)g->serial, g->d.target, g->d.format, g->d.width, g->d.height, g->d.depth, g->d.levels, g->d.flags, gpkg ? "CPU-written" : "shared");
++}
++static void cpu_key_gpu_write(const alias_key *k, const tex_t *t) {
++    if (!atomic_load_explicit(&g_cpu_key_n, memory_order_relaxed)) return;
++    uint64_t ser[CPU_KEY_MAX], join[CPU_KEY_MAX]; uint32_t flags[CPU_KEY_MAX]; uint8_t content[CPU_KEY_MAX]; uint32_t n = 0, nj = 0;
++    pthread_mutex_lock(&g_cpu_tex_mu);
++    cpu_key_set *s = nvn_hm_get(&g_cpu_key, k);
++    if (s) for (uint32_t i = 0; i < s->n; i++) if (!s->logged[i] && s->ser[i] != t->serial) { ser[n] = s->ser[i]; flags[n] = s->flags[i]; content[n++] = s->content[i]; }
++    pthread_mutex_unlock(&g_cpu_tex_mu);
++    if (!n) return;
++    __unsafe_unretained id w = tex_get(t->serial); int wpkg = [w isKindOfClass:[NvPkg class]];
++    pthread_mutex_lock(&g_smu); id shared = hm_get_id(&g_alias, k); pthread_mutex_unlock(&g_smu);
++    id target = wpkg ? (((NvPkg *)w)->view ? nil : w) : shared;
++    if (!wpkg && !shared) return;
++    for (uint32_t i = 0; i < n; i++) {
++        __unsafe_unretained id o = tex_get(ser[i]);
++        if (!o || o == shared || o == w) continue;
++        int pkg = [o isKindOfClass:[NvPkg class]];
++        if (target && pkg && content[i] && !((NvPkg *)o)->view) { join[nj++] = ser[i]; continue; }
++        split_log(k, ser[i], flags[i], pkg, t, wpkg);
++        pthread_mutex_lock(&g_cpu_tex_mu); if ((s = nvn_hm_get(&g_cpu_key, k))) for (uint32_t j = 0; j < s->n; j++) if (s->ser[j] == ser[i]) s->logged[j] = 1; pthread_mutex_unlock(&g_cpu_tex_mu);
++    }
++    if (!nj) return;
++    pthread_mutex_lock(&g_cpu_tex_mu);
++    for (uint32_t i = 0; i < nj; i++) {
++        if (!wpkg) { free(nvn_hm_del(&g_cpu_unc, &join[i])); if (g_cpu_tex.klen) nvn_hm_del(&g_cpu_tex, &join[i]); }
++        if ((s = nvn_hm_get(&g_cpu_key, k))) for (uint32_t j = 0; j < s->n; j++) if (s->ser[j] == join[i]) {
++            s->n--; memmove(s->ser + j, s->ser + j + 1, (s->n - j) * sizeof *s->ser); memmove(s->flags + j, s->flags + j + 1, (s->n - j) * sizeof *s->flags);
++            memmove(s->content + j, s->content + j + 1, s->n - j); memmove(s->logged + j, s->logged + j + 1, s->n - j); break; } }
++    if ((s = nvn_hm_get(&g_cpu_key, k)) && !s->n) { free(nvn_hm_del(&g_cpu_key, k)); atomic_fetch_sub(&g_cpu_key_n, 1); }
++    pthread_mutex_unlock(&g_cpu_tex_mu);
++    for (uint32_t i = 0; i < nj; i++) tex_put(join[i], target);
++    static int nl; if (nl++ < 8) MLOG("storage the GPU wrote through its shared texture ser=%llu: %u CPU-written texture(s) over it resolve to that texture from now on (#768)", (unsigned long long)t->serial, nj);
++}
+ static void pool_gpuw_drop(const void *pool) {   // the pool is finalized (nvn_be_alias_drop_pool): its address may come back as another pool
+     uint64_t k = (uint64_t)(uintptr_t)pool;
+     pthread_mutex_lock(&g_pool_gpuw_mu); if (nvn_hm_del(&g_pool_gpuw, &k)) atomic_fetch_add(&g_pool_gpuw_gen, 1); pthread_mutex_unlock(&g_pool_gpuw_mu);
+@@ -9130,13 +9302,17 @@ static void pool_gpuw_drop(const void *pool) {   // the pool is finalized (nvn_b
+         if (!u || u->pool != pool) { i++; continue; }
+         uint64_t ser; memcpy(&ser, g_cpu_unc.keys + (size_t)i * 8, 8); nvn_hm_del(&g_cpu_unc, &ser); free(u);   // deletion shifts entries: examine this slot again
+     }
++    for (uint32_t i = 0; i < g_cpu_key.cap;) {
++        alias_key ck; memcpy(&ck, g_cpu_key.keys + (size_t)i * g_cpu_key.klen, sizeof ck);
++        if (g_cpu_key.vals[i] && ck.pool == k) { free(nvn_hm_del(&g_cpu_key, &ck)); atomic_fetch_sub(&g_cpu_key_n, 1); } else i++;
++    }
+     pthread_mutex_unlock(&g_cpu_tex_mu);
+     gws_drop_pool(pool);   // RewindBox (patch 0035): upstream e2b76d4e (nvn_mtl.m:2055)
+ }
+ static void gws_session_reset(void) {   // RewindBox (patch 0035): nvn_be_shutdown_session (every guest thread joined): the session's guest-address state goes, as g_cpu_tex
+     pthread_mutex_lock(&g_gws_mu); g_ngws = 0; atomic_store(&g_gws_new, 0); pthread_mutex_unlock(&g_gws_mu);
+     pthread_mutex_lock(&g_pool_gpuw_mu); nvn_hm_clear(&g_pool_gpuw, NULL); atomic_fetch_add(&g_pool_gpuw_gen, 1); pthread_mutex_unlock(&g_pool_gpuw_mu);
+-    pthread_mutex_lock(&g_cpu_tex_mu); nvn_hm_clear(&g_cpu_unc, free); pthread_mutex_unlock(&g_cpu_tex_mu);
++    pthread_mutex_lock(&g_cpu_tex_mu); nvn_hm_clear(&g_cpu_unc, free); nvn_hm_clear(&g_cpu_key, free); atomic_store(&g_cpu_key_n, 0); pthread_mutex_unlock(&g_cpu_tex_mu);
+ }
+ // RewindBox (patch 0035): an uncompressed texture whose storage holds data is refused as GPU-owned (tex_cpu_content, submit thread): red, the first 8 with the texture, its range, the
+ //   span that decided and the GPU operation recorded there, then at powers of 2. Not for a GPU write recorded on the texture itself, nor on a texture object over exactly the same storage
+@@ -9179,6 +9355,9 @@ static int tex_cpu_content(const tex_t *t) {
+     if (!unc && bcal_has(t)) return 0;   // the GPU wrote this storage through such an image (No Man's Sky): its bytes come from there (bcal_sync), guest memory holds stale ones
+     if ((t->d.flags & (NVN_TEXTURE_FLAGS_COMPRESSIBLE | NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_SPARSE))
+         || ((t->d.flags & NVN_TEXTURE_FLAGS_IMAGE) && !fmt_compressed(t->d.format))) return 0;
++    alias_key ak; alias_key_of(&ak, t);   // the GPU wrote this storage through a shared texture (an image object over it, #768): that texture holds its content, not guest memory
++    pthread_mutex_lock(&g_smu); int gpu = nvn_hm_get(&g_alias_wrote, &ak) != NULL; pthread_mutex_unlock(&g_smu);
++    if (gpu) return 0;
+     uintptr_t lo = (uintptr_t)t->mem, hi = lo + t->L.size;
+     gws_span own;   // RewindBox (patch 0035): not over storage the GPU writes and the CPU has not rewritten since (gws_owned takes a lock: after the cheap tests)
+     if (unc && gws_owned(lo, hi, &own)) { gws_refused(t, &own); return 0; }
+@@ -9494,15 +9673,73 @@ static void sparse_view(NvPkg *pk, const tex_t *t) {
+ #include "nvn_sparse_tiles.inc"   // RewindBox (patch 0028): placement sparse textures for the packaged arrays of sparse pools (seedds/nxnative 1d4b8e82, MIT)
+ static uint64_t g_texinfo_ser[8]; static int g_texinfo_n;
+ #include "rb_cold_upload.inc"
++// A texture read through a virtual pool's page table (vpkg in tex_mtl_for_pass) over storage the GPU wrote through a shared texture (#2382, see g_vpw)
++static id vpkg_gpu_shared(const tex_t *t) {
++    if (!atomic_load_explicit(&g_vpw_n, memory_order_relaxed)) return nil;
++    alias_key ak; alias_key_of(&ak, t);
++    pthread_mutex_lock(&g_smu);
++    __unsafe_unretained id cur = hm_get_id(&g_alias, &ak); const vpw_rec *w = cur ? nvn_hm_get(&g_vpw, &ak) : NULL;
++    id sh = w && w->o == (__bridge const void *)cur ? cur : nil; vpw_rec wr = sh ? *w : (vpw_rec){0};
++    pthread_mutex_unlock(&g_smu);
++    if (!sh || ![sh conformsToProtocol:@protocol(MTLTexture)]) return nil;
++    uint64_t a = (uint64_t)(uintptr_t)t->mem, n = t->L.size;
++    if (nvn_sparse_since(t->pool, a, n, wr.gen, wr.stamp)) {   // remapped, or the CPU wrote a page behind it, after the GPU write: the pages hold the newer content
++        pthread_mutex_lock(&g_smu); vpw_rec *d = nvn_hm_get(&g_vpw, &ak); if (d && d->o == wr.o) d->declined = 1; pthread_mutex_unlock(&g_smu);
++        return nil;
++    }
++    pthread_mutex_lock(&g_smu);
++    if (hm_get_id(&g_alias, &ak) != sh) { pthread_mutex_unlock(&g_smu); return nil; }   // taken over meanwhile
++    if (hm_get_id(&g_by_serial, &t->serial) != sh) tex_put_locked(t->serial, sh);
++    nvn_hm_put(&g_alias_seen, &ak, (void *)(uintptr_t)(g_fence + 1));
++    vpsh_rec *r = nvn_hm_get(&g_vpsh, &t->serial);
++    if (!r) { if (!(r = calloc(1, sizeof *r))) MDIE("virtual-pool shared texture table allocation failed"); nvn_hm_put(&g_vpsh, &t->serial, r); atomic_fetch_add(&g_vpsh_n, 1); }
++    *r = (vpsh_rec){t->pool, a, n, wr.gen, wr.stamp, (__bridge const void *)sh, g_cb && on_sub_thread() ? g_pkg_epoch : 0, g_vpw_fresh};
++    pthread_mutex_unlock(&g_smu);
++    static _Atomic uint64_t nl; if (atomic_fetch_add(&nl, 1) < 4) MLOG("texture ser=%llu %ux%u format %#x read through a virtual pool's page table: the GPU drew over its storage through a shared texture, which it reads (#2382)",
++                                                                     (unsigned long long)t->serial, t->d.width, t->d.height, t->d.format);
++    return sh;
++}
++// A mapping change in the range of a texture vpkg_gpu_shared resolved: the serial is dropped and resolves again, from its pages if they changed (submit thread, with cpu_unc_drop)
++static void vpsh_sweep(void) {
++    static uint64_t seen;
++    if (!atomic_load_explicit(&g_vpsh_n, memory_order_relaxed)) return;
++    uint64_t g = nvn_sparse_gen(); if (g == seen) return; seen = g;
++    pthread_mutex_lock(&g_smu);
++    if (!g_vpsh.n) { pthread_mutex_unlock(&g_smu); return; }
++    uint32_t n = 0; vpsh_rec *rs = malloc((size_t)g_vpsh.n * sizeof *rs); uint64_t *ks = malloc((size_t)g_vpsh.n * sizeof *ks);
++    if (!rs || !ks) MDIE("vpsh_sweep: out of memory");
++    for (uint32_t i = 0; i < g_vpsh.cap; i++) {
++        vpsh_rec *r = g_vpsh.vals[i]; if (!r) continue;
++        uint64_t k; memcpy(&k, g_vpsh.keys + (size_t)i * 8, 8);
++        if ((__bridge const void *)hm_get_id(&g_by_serial, &k) != r->o) continue;
++        ks[n] = k; rs[n++] = *r;
++    }
++    for (uint32_t i = 0; i < g_vpsh.cap;) {
++        vpsh_rec *r = g_vpsh.vals[i]; uint64_t k; if (!r) { i++; continue; } memcpy(&k, g_vpsh.keys + (size_t)i * 8, 8);
++        if ((__bridge const void *)hm_get_id(&g_by_serial, &k) != r->o) { free(nvn_hm_del(&g_vpsh, &k)); atomic_fetch_sub(&g_vpsh_n, 1); } else i++;
++    }
++    pthread_mutex_unlock(&g_smu);
++    for (uint32_t i = 0; i < n; i++) {
++        if (!nvn_sparse_since(rs[i].pool, rs[i].a, rs[i].n, rs[i].gen, rs[i].stamp)) continue;
++        pthread_mutex_lock(&g_smu);
++        vpsh_rec *r = nvn_hm_get(&g_vpsh, &ks[i]); int same = r && r->o == rs[i].o && (__bridge const void *)hm_get_id(&g_by_serial, &ks[i]) == rs[i].o;
++        if (r) { free(nvn_hm_del(&g_vpsh, &ks[i])); atomic_fetch_sub(&g_vpsh_n, 1); }
++        pthread_mutex_unlock(&g_smu);
++        if (same) serial_del(ks[i]);
++    }
++    free(rs); free(ks);
++}
+ static id<MTLTexture> tex_mtl_for_pass(const tex_t *ct, id<MTLTexture> __strong *pendingZero) {
+     tex_t *t = (tex_t *)ct;
+     if (!t || !t->serial) return nil;
+-    if (on_sub_thread()) cpu_unc_drop();
++    if (on_sub_thread()) { cpu_unc_drop(); vpsh_sweep(); }
+     if (t->magic != MAGIC('T', 'E', 'X', 0)) { RED_ONCE(70, "texture object no longer valid (magic %#x, first case ser=%llu): no MTLTexture created", t->magic, (unsigned long long)t->serial); return nil; }
+     // A sampled texture in a sparse virtual pool holds what the CPU wrote into the physical pages mapped there (Monster Hunter Rise: the hunter's innerwear, ASTC 6x6 with no packaged
+     // layout, came out magenta, and the face black): it is read through the page table like a packaged one. Render targets, images, linear and buffer textures stay GPU textures (as ft_add)
+-    int packaged = (t->has_layout || tex_cpu_written(t->serial) || (t->pool && (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) && t->d.target != NVN_TEXTURE_TARGET_BUFFER
+-                    && !(t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_COMPRESSIBLE | NVN_TEXTURE_FLAGS_IMAGE)) && nvn_sparse_pool(t->pool))) && t->mem;
++    int cpuw = tex_cpu_written(t->serial);
++    int vpkg = t->pool && (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) && t->d.target != NVN_TEXTURE_TARGET_BUFFER
++            && !(t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_COMPRESSIBLE | NVN_TEXTURE_FLAGS_IMAGE)) && nvn_sparse_pool(t->pool);
++    int packaged = (t->has_layout || cpuw || vpkg) && t->mem;
+     const int sp_gpu_born = !packaged;   // RewindBox (patch 0030): a GPU texture by nature (off the submit thread nothing below sets packaged; the block that turns a packaged one into a GPU texture there asked sparse_off_sub as packaged)
+     {   // Diagnostic DM_NVN_TEXINFO=WxH: log storage and description of textures of that size on first resolution (to tell whether two textures share storage and why they were not merged).
+         //   DM_NVN_TEXINFO=any (or 0x0) drops the size filter: every texture is logged, all=1 on the line
+@@ -9523,7 +9760,8 @@ static id<MTLTexture> tex_mtl_for_pass(const tex_t *ct, id<MTLTexture> __strong
+     }
+     id have = tex_get(t->serial);
+     if (!packaged && !have && DM_GAME_TEX_DIRTY_UPLOAD && t->mem && on_sub_thread()) { int nvn_ft_written(const tex_t *); packaged = nvn_ft_written(t); }   // first use of a texture the CPU wrote since init without a flush (hle_nvn.c)
+-    if (!packaged && !have && on_sub_thread() && tex_cpu_content(t)) { nvn_be_tex_cpu_written(t); packaged = 1; }
++    int content = 0;   // taken from its storage (tex_cpu_content): a GPU write through a shared texture over it makes it that texture (cpu_key_gpu_write)
++    if (!packaged && !have && on_sub_thread() && tex_cpu_content(t)) { nvn_be_tex_cpu_written(t); packaged = content = 1; }
+     if (!packaged && !have && on_sub_thread() && tex_linear_needs_upload(t)) { nvn_be_tex_cpu_written(t); packaged = 1; }   // 建不了零拷贝视图的只读线性贴图：上传 + CPU 写后重传（#255 / #262）   // storage the CPU wrote before its first use (tex_cpu_content)
+     if (packaged && atomic_load(&g_sub_thread_set) && !on_sub_thread()) {
+         // S2Arm 10-25：上传批只归提交线程（up_owner_check），上屏线程等别的线程用到 CPU 写过的贴图时不上传：已传过的用现有那份（脏了留给提交线程下次用到时重传），
+@@ -9535,6 +9773,17 @@ static id<MTLTexture> tex_mtl_for_pass(const tex_t *ct, id<MTLTexture> __strong
+         if (pk0) { if (pk0->ps) rb_sp_pin(pk0->tex); return pk0->view ? pk0->view : pk0->tex; }
+         packaged = 0;
+     }
++    if (packaged && vpkg && !t->has_layout && !cpuw && !content) {   // read through the page table only for want of a CPU write: a GPU write over its storage reads as drawn (#2382)
++        NvPkg *pk0 = [have isKindOfClass:[NvPkg class]] ? have : nil;
++        if (!pk0 && have && g_cb && g_pkg_epoch) {   // resolved to the shared texture already in this check period, and no write changed whose texture that is: its pages are not walked again
++            pthread_mutex_lock(&g_smu); const vpsh_rec *r = nvn_hm_get(&g_vpsh, &t->serial); int ok = r && r->o == (__bridge const void *)have && r->ep == g_pkg_epoch && r->fresh == g_vpw_fresh; pthread_mutex_unlock(&g_smu);
++            if (ok) return have;
++        }
++        if (!pk0 || !g_cb || !g_pkg_epoch || pk0->check_epoch != g_pkg_epoch || pk0->vpw_fresh != g_vpw_fresh) {   // an uploaded one: once per submission, with its page check, and after a write that starts a record
++            if (pk0) pk0->vpw_fresh = g_vpw_fresh;
++            id sh = vpkg_gpu_shared(t); if (sh) return sh;
++        }
++    }
+     if (packaged) {
+         if (!have && on_sub_thread() && rb_tex_budget_on() && !rb_capturing_upload) have = rb_cold_claim(t);
+         NvPkg *pk = [have isKindOfClass:[NvPkg class]] ? have : nil;   // resolved as GPU-only before the CPU wrote it: dropped and rebuilt as packaged
+@@ -9598,6 +9847,7 @@ static id<MTLTexture> tex_mtl_for_pass(const tex_t *ct, id<MTLTexture> __strong
+                          (unsigned long long)t->serial, t->d.width, t->d.height, t->d.format, where, (unsigned long long)k, (unsigned long long)g_rb_cmp_n, (unsigned long long)(g_rb_cmp_bytes >> 20)); } }
+             if (clean && atomic_load_explicit(&g_up_lost_n, memory_order_relaxed) && up_lost_take(pk->tex)) { clean = 0; uint64_t k = atomic_load(&g_up_lost_redo); if (k <= 3 || !atomic_load(&g_up_lost_n)) MLOG("re-uploading a texture whose upload was dropped ser=%llu (%llu in total, %d left in the record)", (unsigned long long)t->serial, (unsigned long long)k, atomic_load(&g_up_lost_n)); }
+             if (clean) {
++                pk->check_epoch = g_pkg_epoch;
+                 if (rb_walked) t_rb_vs_clean = t->serial;   // RewindBox (patch 0320): for tex_by_id (rb_view_scope_stamp)
+                 if (dirtycheck() && !pk->sparse && full_hash(t->mem, t->L.size) != pk->hash && !g_pkg_miss++)
+                     MLOG("【红】 dirty-page miss: texture ser=%llu pool content changed but was not detected", t->serial);
+@@ -9615,15 +9865,28 @@ static id<MTLTexture> tex_mtl_for_pass(const tex_t *ct, id<MTLTexture> __strong
+             }
+             uint64_t st, vg = nvn_sparse_gen(), *nh = NULL; uint32_t nn = 0; id<MTLTexture> nt = pkg_upload(t, &st, reuse, &nh, &nn, NO);
+             if (!nt) free(nh);   // the hashes stay those of the content still uploaded
+-            if (nt) { id<MTLTexture> old = pk->tex; pk->tex = nt; free(pk->ph); pk->ph = nh; pk->nph = nn; free(pk->pgpu); pk->pgpu = NULL;   // the new texture holds guest memory only
++            if (nt) { id<MTLTexture> old = pk->tex; pk->tex = nt;
++                if (pk->tex_shared) {   // its GPU-written texture was the sharing table's (gpw_mark): the CPU rewrote the storage, so that entry is stale; the NvPkg keeps the texture (as spare)
++                    alias_key ak; alias_key_of(&ak, t);
++                    pthread_mutex_lock(&g_smu);
++                    if (hm_get_id(&g_alias, &ak) == old) {
++                        void *ao = nvn_hm_del(&g_alias, &ak);
++                        if (ao) { nvn_hm_del(&g_alias_seen, &ak); nvn_hm_del(&g_alias_wrote, &ak); vpw_del_locked(&ak);
++                                  if (g_alias_set) CFSetRemoveValue(g_alias_set, ao); CFRelease(ao); g_ser_gen++; }
++                    }
++                    pk->tex_shared = 0;
++                    pthread_mutex_unlock(&g_smu);
++                }
++                free(pk->ph); pk->ph = nh; pk->nph = nn; free(pk->pgpu); pk->pgpu = NULL;   // the new texture holds guest memory only
+                 if (pk->spare && pk->spare != nt) defer_obj_release(pk->spare);   // still in use, or of another shape: retired as before
+                 if (pk->sparse) sparse_view(pk, t);
+                 zb_report(t, pk->sparse ? (unsigned)pk->vbase : 0, "re-upload");
+-                pk->spare = old; pk->spare_fence = g_fence + 1; if (rb_tex_budget_on() && on_sub_thread()) rb_spare_record(pk); if (!pk->sparse) rb_serial_local(t->serial); else g_ser_gen++; pk->stamp = st; pk->vgen = pk->vseen = vg; pk->span = nvn_dirty_span(t->mem, t->L.size); pk->seen = nvn_dirty_now(); g_pkg_reuploads++; if (rb_tex_budget_on()) atomic_fetch_add_explicit(&rb_tex_full, 1, memory_order_relaxed); if (dirtycheck() && !pk->sparse) pk->hash = full_hash(t->mem, t->L.size); }
++                pk->spare = old; pk->spare_fence = g_fence + 1; if (rb_tex_budget_on() && on_sub_thread()) rb_spare_record(pk); if (!pk->sparse) rb_serial_local(t->serial); else g_ser_gen++; pk->stamp = st; pk->vgen = pk->vseen = vg; pk->check_epoch = g_pkg_epoch; pk->span = nvn_dirty_span(t->mem, t->L.size); pk->seen = nvn_dirty_now(); g_pkg_reuploads++; if (rb_tex_budget_on()) atomic_fetch_add_explicit(&rb_tex_full, 1, memory_order_relaxed); if (dirtycheck() && !pk->sparse) pk->hash = full_hash(t->mem, t->L.size); }
+             return pk->view ? pk->view : pk->tex;
+         }
+         if (!have && t->serial < (1ull << 62) && !nvn_be_tex_is_live(t->serial)) ghost_miss_note(t, "uploaded again from guest memory");   // RewindBox (patch 0071)
+         pk = [NvPkg new];
++        pk->check_epoch = g_pkg_epoch; pk->vpw_fresh = g_vpw_fresh;
+         pk->sparse = t->pool && nvn_sparse_pool(t->pool); pk->vgen = pk->vseen = nvn_sparse_gen();
+         uint64_t *gr = NULL, gb = 0; int gn = 0; id<MTLTexture> gfrom = nil;   // turning packaged from a GPU-only texture: its texels a GPU write left stale in guest memory (carry_gpu)
+         if (have && !pk->sparse && [have conformsToProtocol:@protocol(MTLTexture)]) { gfrom = have; gn = gpw_stale(t->mem, t->L.size, &gr, &gb); }
+@@ -9643,7 +9906,7 @@ static id<MTLTexture> tex_mtl_for_pass(const tex_t *ct, id<MTLTexture> __strong
+         if (pk->sparse) sparse_view(pk, t);
+         zb_report(t, pk->sparse ? (unsigned)pk->vbase : 0, "upload");
+         if (rb_capturing_upload && !have && !gn && !pk->sparse && pk->span) rb_cold_store(pk, t);
+-        else tex_put(t->serial, pk);
++        else { tex_put(t->serial, pk); if (!t->has_layout && !pk->sparse) cpu_key_add(t, content); }
+         if (repeated) rb_cold_uploaded(t, wasClean);
+         if (gn) carry_gpu(t, pk->tex, gfrom, gr, gn, gb);   // after tex_put: pkg_gpu_wrote notes the pages on this NvPkg
+         free(gr);
+@@ -9661,6 +9924,21 @@ static id<MTLTexture> tex_mtl_for_pass(const tex_t *ct, id<MTLTexture> __strong
+     //   on the submit thread only (on_sub_thread: not before a session's first submission either, see sparse_gpu_make)
+     if (have) { if (on_sub_thread() && sparse_gpu_any(t)) sparse_gpu_look(t, have); return have; }
+     if (t->d.target == 10) {   // Buffer texture (TARGET_BUFFER): create the texture-buffer view directly on the memory pool buffer (zero copy; the GPU reads the pool's current content at execution time, same as NVN semantics)
++        alias_key tbk; int has_tbk = t->pool != NULL;
++        int dead = t->serial < (1ull << 62);
++        if (has_tbk) {
++            alias_key_of(&tbk, t);
++            pthread_mutex_lock(&g_smu);
++            __unsafe_unretained id shared = hm_get_id(&g_alias, &tbk);
++            if (shared) nvn_hm_put(&g_alias_seen, &tbk, (void *)(uintptr_t)(g_fence + 1));
++            dead = dead && !nvn_hm_get(&g_tex_live, &t->serial);
++            pthread_mutex_unlock(&g_smu);
++            if (shared) {
++                if (dead) { g_ghost_shared++; return shared; }
++                tex_put(t->serial, shared);
++                return shared;
++            }
++        } else if (dead) { pthread_mutex_lock(&g_smu); dead = !nvn_hm_get(&g_tex_live, &t->serial); pthread_mutex_unlock(&g_smu); }
+         uint32_t pf = 0; uint8_t swz[4]; int bw, bh, bpb = nvn_fmt_bpb(t->d.format, &bw, &bh);
+         void *mb; uint64_t mo;
+         if (nvn_fmt_expanded((uint32_t)t->d.format, NULL, NULL)) return nil;   // a format the host expands (RGB32F / UI / I and the rest): no such texture buffer format, the binding expands it (tbuf_expand)
+@@ -9675,13 +9953,27 @@ static id<MTLTexture> tex_mtl_for_pass(const tex_t *ct, id<MTLTexture> __strong
+             if (mo % (uint64_t)bpb) { RED_ONCE(38, "buffer texture offset %#llx not aligned to its %d-byte elements", (unsigned long long)mo, bpb); return nil; }
+             static int once; if (!once++) MLOG("buffer texture at pool offset %#llx, below Metal's reported %lu-byte alignment: created there (element-aligned views read correctly on Apple GPUs)", (unsigned long long)mo, (unsigned long)al);
+         }
++        // Texture buffers are linear buffer views with no lossless compression: grant ShaderWrite by default for writable formats (Switch hardware does not check NVN_TEXTURE_FLAGS_IMAGE)
++        int can_write = !mtl_fmt_depth((MTLPixelFormat)pf) && !fmt_compressed(t->d.format);
+         MTLTextureDescriptor *d = [MTLTextureDescriptor textureBufferDescriptorWithPixelFormat:(MTLPixelFormat)pf width:t->d.width resourceOptions:b.resourceOptions
+-                                                                                         usage:MTLTextureUsageShaderRead | (t->d.flags & NVN_TEXTURE_FLAGS_IMAGE ? MTLTextureUsageShaderWrite : 0)];
++                                                                                         usage:MTLTextureUsageShaderRead | (can_write ? MTLTextureUsageShaderWrite : 0)];
+         size_t row = ((size_t)t->d.width * bpb + al - 1) / al * al;
+         id<MTLTexture> mt = [b newTextureWithDescriptor:d offset:mo bytesPerRow:row];
++        if (!mt && can_write) {
++            d.usage = MTLTextureUsageShaderRead;
++            mt = [b newTextureWithDescriptor:d offset:mo bytesPerRow:row];
++        }
+         if (!mt) { RED_ONCE(39, "cannot create buffer texture ser=%llu: %u elements format %#x", (unsigned long long)t->serial, t->d.width, t->d.format); return nil; }
+         res_add(mt);
+-        tex_put(t->serial, mt);
++        if (has_tbk) {
++            pthread_mutex_lock(&g_smu);
++            if (!g_alias_set) g_alias_set = CFSetCreateMutable(NULL, 0, NULL);
++            hm_put_id(&g_alias, &tbk, mt);
++            CFSetAddValue(g_alias_set, (__bridge const void *)mt);
++            nvn_hm_put(&g_alias_seen, &tbk, (void *)(uintptr_t)(g_fence + 1));
++            pthread_mutex_unlock(&g_smu);
++        }
++        if (!dead || !has_tbk) tex_put(t->serial, mt);
+         return mt;
+     }
+     alias_key ak; alias_key_of(&ak, t);
+@@ -11417,7 +11709,7 @@ static void shmap_load_once(void) {
+     uint8_t ab_ub;   // #968: that encode bound an s2a_flags.yzw copy (ub_support, an arena block of its submission): reused only within the same submission (ab_size_sub)
+     rb_bind_facts rb_bf;   // RewindBox (patch 0323): what the per-draw walks over rf.b ask, made at first use (rb_shader_facts)
+     uint8_t rb_bi;   // RewindBox (patch 0066): a vertex shader's base instance: 0 not rewritten (the library container, S2A_RB_BASE_INSTANCE=0, or the rewrite refused by Metal), 1 compiled here with no read of c0 + 0x644 in its rasterizing entries, 2 compiled here with them replaced
+-    uint8_t t3d;     // RewindBox (patch 0630): 0 unchecked, 1 no 3D texture slot, 2 has 3D texture slot (tex3d_prepare)
++    uint8_t t3d, has_img;     // RewindBox (patch 0630): t3d (tex3d_prepare); has_img: 0 unchecked, 1 no NVN_RB_IMG/IMGU, 2 has one (img_wr_prescan)
+     id<MTLLibrary> bflib; int bflib_tried; NSMutableDictionary<NSString *, id<MTLFunction>> *bffn;   // bflib: readable-tile version <key>_bf (merge B step 2)
+     uint64_t mis[4];   // mis: texture slots 0-255 already reported for a type mismatch (tex_mis_note)
+     uint64_t d2d[4];   // texture slots 0-255 whose sampler type the offline translation did not know and took as 2D (library resolution_scale_reasons "unknown_missing_fact:sampler_type:...slot=N"; audit #1534 P1-20 probe)
+@@ -13225,8 +13517,19 @@ static inline MTLTextureType rb_vmeta_tt(__unsafe_unretained id<MTLTexture> t, i
+ static inline MTLPixelFormat rb_vmeta_pf(__unsafe_unretained id<MTLTexture> t, int tid) { return rb_vmeta_rec(t, tid, 0) ? (MTLPixelFormat)g_treg[tid].view_pf : t.pixelFormat; }
+ // Memory pool Finalize: for texture IDs whose registered texture lives on this pool, drop the cached MTLTexture (view or base texture). The cache used to be released only when the ID was registered again,
+ // so a linear texture built directly on a pool kept the whole pool buffer alive (6 to 17 finalized 16 MB pool buffers stayed alive in Engage's title demo). If the ID is still used, the next lookup rebuilds it on the slow path
++static void treg_drop_im(treg_t *r) {
++    if (!r->im) return;
++    id<MTLTexture> old = (__bridge id<MTLTexture>)r->im;
++    id<MTLTexture> of = (__bridge id<MTLTexture>)r->im_of;
++    if (old.buffer) {
++        if (of && old.buffer != of.buffer) defer_obj_release(old.buffer);
++        defer_obj_release(old);
++    } else defer_obj_unref(old);
++    CFRelease(r->im); rb_th_let(&r->im, &r->im_of, &r->im_root);
++    r->im = r->im_of = r->im_root = NULL; r->im_rid = 0;
++}
+ static void treg_drop_ar(treg_t *r) { if (r->ar) { defer_obj_unref((__bridge id)r->ar); CFRelease(r->ar); rb_th_let(&r->ar, &r->ar_of, &r->ar_root); r->ar = r->ar_of = r->ar_root = NULL; r->ar_rid = 0; }
+-                                     if (r->im) { defer_obj_unref((__bridge id)r->im); CFRelease(r->im); rb_th_let(&r->im, &r->im_of, &r->im_root); r->im = r->im_of = r->im_root = NULL; r->im_rid = 0; } }   // and the image class view (img_fit)
++                                     treg_drop_im(r); }   // and the image class view (img_fit)
+ // RewindBox (patch 0630): alt is a view of the base texture (tex_fit), or a 3D texture of its own holding a copy (alt_copy, tex3d_prepare): the copy is in the residency set and leaves it here
+ static void treg_drop_alt(treg_t *r) { if (r->alt) { if (r->alt_copy) defer_obj_release((__bridge id)r->alt); else defer_obj_unref((__bridge id)r->alt);
+                                       CFRelease(r->alt); rb_th_let(&r->alt, &r->alt_of, &r->alt_root); r->alt = r->alt_of = r->alt_root = NULL; r->alt_rid = r->alt_made = 0; r->alt_copy = 0; } }
+@@ -14010,6 +14313,10 @@ static void img_fit_upgrade(void) {
+     g_imfit_npend = 0;
+     pthread_mutex_unlock(&g_rmu);
+ }
++static void img_fit_note(int tid) {   // queued for img_fit_upgrade (once). Caller holds g_rmu
++    for (int i = 0; i < g_imfit_npend; i++) if (g_imfit_pend[i] == tid) return;
++    if (g_imfit_npend < 16) g_imfit_pend[g_imfit_npend++] = tid;
++}
+ // A texture bound to an image slot that was made without the shader-write usage: the NVN object lacks NVN_TEXTURE_FLAGS_IMAGE, which the Switch's hardware does not check (Ryujinx gives
+ // every storage-capable format the storage usage). The Witcher 3 makes its 1x1 R32F eye-adaptation values with COMPRESSIBLE only and has a compute kernel write them as images: bound as
+ // the dummy, every write was lost, exposure stayed at its initial value and the direct picture was overexposed (10-26; the renderer does not overexpose). The texture is upgraded in place
+@@ -14032,24 +14339,41 @@ static void img_wr_upgrade(void) {
+ }
+ // The same view, in the texture's own class, for a swizzled view (the channel mapping of tex_by_id): Metal gives a swizzled view only the read usage (a base of usage 0x7, a view of 0x1),
+ // so an RGBX8 or RGB565 image was bound as the dummy and its writes were lost. An image takes no channel mapping, as a Vulkan storage image view must have the identity swizzle
++static MTLPixelFormat pf_int32_to_float(MTLPixelFormat pf) {
++    switch (pf) {
++        case MTLPixelFormatR32Uint: case MTLPixelFormatR32Sint: return MTLPixelFormatR32Float;
++        case MTLPixelFormatRG32Uint: case MTLPixelFormatRG32Sint: return MTLPixelFormatRG32Float;
++        case MTLPixelFormatRGBA32Uint: case MTLPixelFormatRGBA32Sint: return MTLPixelFormatRGBA32Float;
++        default: return MTLPixelFormatInvalid;
++    }
++}
+ static id<MTLTexture> img_fit(int tid, id<MTLTexture> t, int dpf, uint64_t *rid) {
+-    size_t n = mtl_pf_bytes(t.pixelFormat); int u = dpf == NVN_DPF_UINT, cls = dpf != NVN_DPF_FLOAT && mtl_pf_dpf(t.pixelFormat) != dpf;
+-    MTLPixelFormat pf = !cls ? t.pixelFormat : n == 1 ? (u ? MTLPixelFormatR8Uint : MTLPixelFormatR8Sint) : n == 2 ? (u ? MTLPixelFormatR16Uint : MTLPixelFormatR16Sint) : n == 4 ? (u ? MTLPixelFormatR32Uint : MTLPixelFormatR32Sint)
++    size_t n = mtl_pf_bytes(t.pixelFormat); int u = dpf == NVN_DPF_UINT;
++    MTLPixelFormat fpf = dpf == NVN_DPF_FLOAT ? pf_int32_to_float(t.pixelFormat) : MTLPixelFormatInvalid;
++    int cls = fpf != MTLPixelFormatInvalid || (dpf != NVN_DPF_FLOAT && mtl_pf_dpf(t.pixelFormat) != dpf);
++    MTLPixelFormat pf = fpf != MTLPixelFormatInvalid ? fpf : !cls ? t.pixelFormat : n == 1 ? (u ? MTLPixelFormatR8Uint : MTLPixelFormatR8Sint) : n == 2 ? (u ? MTLPixelFormatR16Uint : MTLPixelFormatR16Sint) : n == 4 ? (u ? MTLPixelFormatR32Uint : MTLPixelFormatR32Sint)
+                       : n == 8 ? (u ? MTLPixelFormatRG32Uint : MTLPixelFormatRG32Sint) : n == 16 ? (u ? MTLPixelFormatRGBA32Uint : MTLPixelFormatRGBA32Sint) : MTLPixelFormatInvalid;
+     id<MTLTexture> base = t.parentTexture ? t.parentTexture : t;
+     if (pf == MTLPixelFormatInvalid || tid < 0 || tid >= g_ntreg) {
+         RED_ONCE(106, "image read as %s in the shader, texture of Metal format %lu (texture ID %d): no view of that class, the slot gets the dummy image", u ? "uint" : "int", (unsigned long)t.pixelFormat, tid); return nil; }
+-    if (cls && !(base.usage & MTLTextureUsagePixelFormatView)) {   // made without the format-view usage (it costs lossless compression, so textures get it only when needed): upgraded before the next
+-        int seen = 0; for (int i = 0; i < g_imfit_npend; i++) seen |= g_imfit_pend[i] == tid;   // draw pass opens, as an upgrade copies the texture and so cannot run inside this draw's pass;
+-        if (!seen && g_imfit_npend < 16) g_imfit_pend[g_imfit_npend++] = tid;                  // until then the slot gets the dummy image
++    int is_tbuf = t.textureType == MTLTextureTypeTextureBuffer && t.buffer != nil;
++    if (cls && !is_tbuf && !(base.usage & MTLTextureUsagePixelFormatView)) {   // made without the format-view usage (it costs lossless compression, so textures get it only when needed): upgraded before the next
++        img_fit_note(tid);   // draw pass opens, as an upgrade copies the texture and so cannot run inside this draw's pass; until then the slot gets the dummy image (a dispatch upgrades its own first: img_wr_prescan)
+         return nil; }
+     treg_t *r = &g_treg[tid];
+     if (r->im && r->im_of == (__bridge void *)t && ((__bridge id<MTLTexture>)r->im).pixelFormat == pf) { *rid = r->im_rid; return (__bridge id<MTLTexture>)r->im; }
+-    if (r->im) { defer_obj_unref((__bridge id)r->im); CFRelease(r->im); rb_th_let(&r->im, &r->im_of, &r->im_root); r->im = r->im_of = r->im_root = NULL; r->im_rid = 0; }
+-    NSUInteger l0 = t.parentTexture ? t.parentRelativeLevel : 0, s0 = t.parentTexture ? t.parentRelativeSlice : 0;
+-    NSUInteger ns = t.textureType == MTLTextureType3D ? 1 : t.arrayLength * (t.textureType == MTLTextureTypeCube || t.textureType == MTLTextureTypeCubeArray ? 6 : 1);
+-    id<MTLTexture> v = [base newTextureViewWithPixelFormat:pf textureType:t.textureType levels:NSMakeRange(l0, t.mipmapLevelCount) slices:NSMakeRange(s0, ns)];
+-    if (!v) { RED_ONCE(107, "cannot create the image view of class %s (texture ID %d, Metal format %lu)", u ? "uint" : "int", tid, (unsigned long)t.pixelFormat); return nil; }
++    treg_drop_im(r);
++    id<MTLTexture> v = nil;
++    if (is_tbuf) {
++        MTLTextureDescriptor *d = [MTLTextureDescriptor textureBufferDescriptorWithPixelFormat:pf width:t.width resourceOptions:t.buffer.resourceOptions usage:t.usage];
++        v = [t.buffer newTextureWithDescriptor:d offset:t.bufferOffset bytesPerRow:t.bufferBytesPerRow];
++        if (v) res_add(v);
++    } else {
++        NSUInteger l0 = t.parentTexture ? t.parentRelativeLevel : 0, s0 = t.parentTexture ? t.parentRelativeSlice : 0;
++        NSUInteger ns = t.textureType == MTLTextureType3D ? 1 : t.arrayLength * (t.textureType == MTLTextureTypeCube || t.textureType == MTLTextureTypeCubeArray ? 6 : 1);
++        v = [base newTextureViewWithPixelFormat:pf textureType:t.textureType levels:NSMakeRange(l0, t.mipmapLevelCount) slices:NSMakeRange(s0, ns)];
++    }
++    if (!v) { RED_ONCE(107, "cannot create the image view of class %s (texture ID %d, Metal format %lu)", dpf == NVN_DPF_FLOAT ? "float" : u ? "uint" : "int", tid, (unsigned long)t.pixelFormat); return nil; }
+     { static int once; if (cls && !once++) MLOG("image read in another class than its texture: first case texture ID %d Metal format %lu → %lu", tid, (unsigned long)t.pixelFormat, (unsigned long)pf); }
+     rb_treg_hold_mark(); r->im = (void *)CFBridgingRetain(v); r->im_of = (__bridge void *)t; r->im_root = rb_tex_root(v, NULL); rb_th_take(r->im, r->im_of, r->im_root); rb_treg_hold_mark(); r->im_rid = v.gpuResourceID._impl;
+     *rid = r->im_rid; return v;
+@@ -14059,25 +14383,25 @@ static id<MTLTexture> img_fit(int tid, id<MTLTexture> t, int dpf, uint64_t *rid)
+ // bits back with as_type<int>: right on an M6, wrong light offsets reported on an M2). The slot gets the float view of the same texel size, whose reads hand the stored bits over unchanged; 8 / 16-bit
+ // integer formats have no such float format and stay as they are. Shares img_fit's view cache and its format-view upgrade (g_imfit_pend); until the upgrade it is bound as is. Caller holds g_rmu
+ static id<MTLTexture> tex_float_fit(int tid, id<MTLTexture> t, uint64_t *rid) {
+-    MTLPixelFormat pf;
+-    switch (t.pixelFormat) {
+-        case MTLPixelFormatR32Uint: case MTLPixelFormatR32Sint: pf = MTLPixelFormatR32Float; break;
+-        case MTLPixelFormatRG32Uint: case MTLPixelFormatRG32Sint: pf = MTLPixelFormatRG32Float; break;
+-        case MTLPixelFormatRGBA32Uint: case MTLPixelFormatRGBA32Sint: pf = MTLPixelFormatRGBA32Float; break;
+-        default: return nil;
+-    }
+-    if (tid < 0 || tid >= g_ntreg || t.textureType == MTLTextureTypeTextureBuffer) return nil;
++    MTLPixelFormat pf = pf_int32_to_float(t.pixelFormat);
++    if (pf == MTLPixelFormatInvalid || tid < 0 || tid >= g_ntreg) return nil;
++    int is_tbuf = t.textureType == MTLTextureTypeTextureBuffer && t.buffer != nil;
++    if (t.textureType == MTLTextureTypeTextureBuffer && !is_tbuf) return nil;
+     id<MTLTexture> base = t.parentTexture ? t.parentTexture : t;
+-    if (!(base.usage & MTLTextureUsagePixelFormatView)) {
+-        int seen = 0; for (int i = 0; i < g_imfit_npend; i++) seen |= g_imfit_pend[i] == tid;
+-        if (!seen && g_imfit_npend < 16) g_imfit_pend[g_imfit_npend++] = tid;
+-        return nil; }
++    if (!is_tbuf && !(base.usage & MTLTextureUsagePixelFormatView)) { img_fit_note(tid); return nil; }
+     treg_t *r = &g_treg[tid];
+     if (r->im && r->im_of == (__bridge void *)t && ((__bridge id<MTLTexture>)r->im).pixelFormat == pf) { *rid = r->im_rid; return (__bridge id<MTLTexture>)r->im; }
+-    if (r->im) { defer_obj_unref((__bridge id)r->im); CFRelease(r->im); rb_th_let(&r->im, &r->im_of, &r->im_root); r->im = r->im_of = r->im_root = NULL; r->im_rid = 0; }
+-    NSUInteger l0 = t.parentTexture ? t.parentRelativeLevel : 0, s0 = t.parentTexture ? t.parentRelativeSlice : 0;
+-    NSUInteger ns = t.textureType == MTLTextureType3D ? 1 : t.arrayLength * (t.textureType == MTLTextureTypeCube || t.textureType == MTLTextureTypeCubeArray ? 6 : 1);
+-    id<MTLTexture> v = [base newTextureViewWithPixelFormat:pf textureType:t.textureType levels:NSMakeRange(l0, t.mipmapLevelCount) slices:NSMakeRange(s0, ns) swizzle:t.swizzle];
++    treg_drop_im(r);
++    id<MTLTexture> v = nil;
++    if (is_tbuf) {
++        MTLTextureDescriptor *d = [MTLTextureDescriptor textureBufferDescriptorWithPixelFormat:pf width:t.width resourceOptions:t.buffer.resourceOptions usage:MTLTextureUsageShaderRead];
++        v = [t.buffer newTextureWithDescriptor:d offset:t.bufferOffset bytesPerRow:t.bufferBytesPerRow];
++        if (v) res_add(v);
++    } else {
++        NSUInteger l0 = t.parentTexture ? t.parentRelativeLevel : 0, s0 = t.parentTexture ? t.parentRelativeSlice : 0;
++        NSUInteger ns = t.textureType == MTLTextureType3D ? 1 : t.arrayLength * (t.textureType == MTLTextureTypeCube || t.textureType == MTLTextureTypeCubeArray ? 6 : 1);
++        v = [base newTextureViewWithPixelFormat:pf textureType:t.textureType levels:NSMakeRange(l0, t.mipmapLevelCount) slices:NSMakeRange(s0, ns) swizzle:t.swizzle];
++    }
+     if (!v) { RED_ONCE(103, "cannot create the float view of an integer texture (texture ID %d, Metal format %lu)", tid, (unsigned long)t.pixelFormat); return nil; }
+     { static int once; if (!once++) MLOG("integer texture sampled as float: first case texture ID %d Metal format %lu read through format %lu", tid, (unsigned long)t.pixelFormat, (unsigned long)pf); }
+     rb_treg_hold_mark(); r->im = (void *)CFBridgingRetain(v); r->im_of = (__bridge void *)t; r->im_root = rb_tex_root(v, NULL); rb_th_take(r->im, r->im_of, r->im_root); rb_treg_hold_mark(); r->im_rid = v.gpuResourceID._impl;
+@@ -14088,6 +14412,7 @@ static id<MTLTexture> tex_float_fit(int tid, id<MTLTexture> t, uint64_t *rid) {
+ // st: the NVN stage whose bindings these are (S.img / S.ubo of that stage). IMG and IMGU (handle in a uniform buffer) both: the texture ID as encode_args binds it (img_tid);
+ //   11-07 No Man's Sky's spot light lists and depth reprojection make their atomics on IMGU images (before that the translator refused them, see Dsh.cs Reflect)
+ static int img_tid(const nvn_rbind *b, int st);
++static void img_wr_prescan(NvShader *sh, int nvn_stage);
+ static int img_atomic_prepare(NvShader *sh, int st) {
+     if (!sh || !sh->rf.has_atomic_image) return 1;
+     int ok = 1;
+@@ -18214,7 +18539,14 @@ static int pool_tex_update(int id_, uint64_t limit) {
+     if (!any) return 0;
+     int left = 0; uint64_t rid = 0; void *o = want ? pool_tex_obj(id_, limit, &left, &rid) : NULL;   // an ID of a type no table holds: nothing to look up or make
+     int tt = o ? (int)rb_vmeta_tt((__bridge id<MTLTexture>)o, id_) : -1;   // RewindBox (patch 0352): rb_vmeta_tt
+-    for (int k = 0; k < POOL_TABS; k++) { const pool_tab *t = &g_ptab[k]; if (!t->samp && pool_covers(t, id_)) pool_ent_put(k, (uint32_t)(id_ - t->base), tt == t->dtt ? o : NULL, rid); }
++    for (int k = 0; k < POOL_TABS; k++) { const pool_tab *t = &g_ptab[k]; if (!t->samp && pool_covers(t, id_)) {
++        void *eo = tt == t->dtt ? o : NULL; uint64_t erid = rid;
++        if (eo && t->dpf == NVN_DPF_FLOAT && pf_int32_to_float(((__bridge id<MTLTexture>)eo).pixelFormat) != MTLPixelFormatInvalid) {
++            uint64_t r2 = 0; id<MTLTexture> v = tex_float_fit(id_, (__bridge id<MTLTexture>)eo, &r2);
++            if (v) { eo = (__bridge void *)v; erid = r2; }
++        }
++        pool_ent_put(k, (uint32_t)(id_ - t->base), eo, erid);
++    } }
+     return left;
+ }
+ static void pool_samp_update(int id_) {
+@@ -18329,7 +18661,10 @@ static int pool_tab_new(int samp, int dtt, int dpf, int base) {   // the one who
+         int id_ = base + i; uint64_t rid = 0; void *o = NULL; int lft = 0;
+         if (samp) o = pool_samp_obj(id_, &rid);
+         else if (id_ > 0 && id_ < g_ntreg && g_treg[id_].ok && g_treg[id_].tt1 && g_treg[id_].tt1 - 1 != dtt) {}   // an ID of another texture type, seen before: nothing to look up or charge
+-        else { o = pool_tex_obj(id_, limit, &lft, &rid); if (o && (int)((__bridge id<MTLTexture>)o).textureType != dtt) o = NULL; }
++        else { o = pool_tex_obj(id_, limit, &lft, &rid); if (o && (int)((__bridge id<MTLTexture>)o).textureType != dtt) o = NULL;
++            if (o && dpf == NVN_DPF_FLOAT && pf_int32_to_float(((__bridge id<MTLTexture>)o).pixelFormat) != MTLPixelFormatInvalid) {
++                uint64_t r2 = 0; id<MTLTexture> v = tex_float_fit(id_, (__bridge id<MTLTexture>)o, &r2);
++                if (v) { o = (__bridge void *)v; rid = r2; } } }
+         if (lft) { left++; pool_dset_add(&g_pleft, id_); }
+         if (o) { pool_ent_put(ti, (uint32_t)i, o, rid); real++; }
+     }
+@@ -19268,7 +19603,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+                 else { img_wr_note(tid); static int n; if (!n++) MLOG("image slot texture without shader writes (texture ID %d): upgraded before the next pass", tid); }
+                 t = nil; }
+             // A class the image needs that no view gives (or not yet: upgraded before the next pass, img_fit): the dummy image, never the texture as is (Metal reads / writes undefined)
+-            if (t && (swz_only || (b->dpf != NVN_DPF_FLOAT && mtl_pf_dpf(rb_vmeta_pf(t, tid)) != b->dpf))) { uint64_t r2 = 0; id<MTLTexture> v = img_fit(tid, t, b->dpf, &r2); if (v) { t = v; trid = r2; } else t = nil; }   // see img_fit; RewindBox (patch 0352): rb_vmeta_pf
++            if (t && (swz_only || (b->dpf != NVN_DPF_FLOAT && mtl_pf_dpf(rb_vmeta_pf(t, tid)) != b->dpf) || (b->dpf == NVN_DPF_FLOAT && pf_int32_to_float(rb_vmeta_pf(t, tid)) != MTLPixelFormatInvalid))) { uint64_t r2 = 0; id<MTLTexture> v = img_fit(tid, t, b->dpf, &r2); if (v) { t = v; trid = r2; } else if (swz_only || b->dpf != NVN_DPF_FLOAT) t = nil; }   // see img_fit; RewindBox (patch 0352): rb_vmeta_pf
+             // An image of another texture type than the shader declares: Ryujinx binds only the same dimensions (Texture.GetTargetTexture); the rest is the dummy image of the declared type
+             if (t && rb_vmeta_tt(t, tid) != (MTLTextureType)b->dtt) { uint64_t r2 = 0; id<MTLTexture> v = tex_fit(tid, t, (MTLTextureType)b->dtt, b->dpf, &r2); if (v && v.textureType == (MTLTextureType)b->dtt && (v.usage & MTLTextureUsageShaderWrite)) { t = v; trid = r2; } }   // the same-dimension views tex_fit makes (2D / 2D array, cube / cube array); RewindBox (patch 0352): rb_vmeta_tt, here and below
+             if (t && rb_vmeta_tt(t, tid) != (MTLTextureType)b->dtt) { RED_ONCE(50, "image slot: shader declares Metal type %lu, texture ID %d is type %lu: the dummy image of the declared type (Ryujinx leaves it unbound)", (unsigned long)b->dtt, tid, (unsigned long)t.textureType); t = nil; }
+@@ -24960,6 +25295,14 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+     if (!S.prog) { BAD_ERR(); RED_ONCE(18, "no program bound before the draw"); PD("Z %llu draw skipped: no program bound", g_stat_pass + !g_enc); return; }
+     __unsafe_unretained NvProg *pr = g_geo_program ? g_geo_program : prog_get(S.prog);
+     for (int stage = 0; stage < 5; stage++) if (!img_atomic_prepare(pr->sh[stage], stage)) return;
++    if (!g_defer_replaying && !g_fbc.forcing && !g_fz.active) {
++        for (int stage = 0; stage < 5; stage++) if (pr->sh[stage]) img_wr_prescan(pr->sh[stage], stage);
++        if (g_imwr_npend || g_imfit_npend) {
++            lc_land(); rp_flush();
++            if (g_imwr_npend) img_wr_upgrade();
++            if (g_imfit_npend) img_fit_upgrade();
++        }
++    }
+     draw_gs_check(pr);   // a geometry stage left with no function (see prog_fold_gs)
+     if (S.rast_discard) { if (!S.tf_on && sx_draw(pr, dw, di)) return; tf_draw(pr, dw, di); return; }   // the vertex stage only: transform feedback capture, a vertex shader's storage writes (sx_draw), or nothing (tf_draw)
+     if (g_nubd && (g_enc || ubd_lazy()) && ubd_conflict(pr, dw, di)) { g_ubd_conflicts++; rp_end(); ubd_land(); }   // land the deferred inline updates before this draw (see ubd_conflict)
+@@ -25779,16 +26122,25 @@ static id<MTL4ComputeCommandEncoder> dispatch_enc(const disp_rng *rg) {   // rg:
+     args_dirty_all();
+     return g_blit;
+ }
+-// A dispatch's own image slots holding textures made without shader writes (see img_wr_note): queued so they are upgraded before its encoder opens
++// A dispatch's or draw's own image slots holding textures made without shader writes (see img_wr_note), or read in another class than their texture's with no format-view usage (img_fit):
++//   queued so they are upgraded before its encoder opens (#768)
+ static void img_wr_prescan(NvShader *sh, int nvn_stage) {
++    if (!sh) return;
++    if (!sh->has_img) { int any = 0; for (int i = 0; i < sh->rf.nb; i++) { int k = sh->rf.b[i].kind; any |= k == NVN_RB_IMGU || (k == NVN_RB_IMG && sh->rf.b[i].reg < 32); } sh->has_img = any ? 2 : 1; }
++    if (sh->has_img != 2) return;
+     pthread_mutex_lock(&g_rmu);
+     for (int i = 0; i < sh->rf.nb; i++) { const nvn_rbind *b = &sh->rf.b[i];
+         if (b->kind != NVN_RB_IMGU && (b->kind != NVN_RB_IMG || b->reg >= 32)) continue;
+         int tid = img_tid(b, nvn_stage);
+         if (tid < 0 || tid >= g_ntreg || !g_treg[tid].ok) continue;
+-        if (b->rw && !g_treg[tid].gone) nvn_be_tex_gpu_written(&g_treg[tid].t, "a shader image store (compute)");   // before it resolves: RewindBox (patch 0035), as in encode_args
++        if (b->rw && !g_treg[tid].gone) nvn_be_tex_gpu_written(&g_treg[tid].t, nvn_stage == 5 ? "a shader image store (compute)" : "a shader image store");   // before it resolves: RewindBox (patch 0035), as in encode_args
+         id<MTLTexture> t = tex_mtl(&g_treg[tid].t); if (t.parentTexture) t = t.parentTexture;
+-        if (t && !(t.usage & MTLTextureUsageShaderWrite) && !mtl_fmt_depth(t.pixelFormat)) img_wr_note(tid); }
++        if (t && !(t.usage & MTLTextureUsageShaderWrite) && !mtl_fmt_depth(t.pixelFormat)) img_wr_note(tid);
++        size_t n = t ? mtl_pf_bytes(t.pixelFormat) : 0;   // the class views img_fit makes: same texel size, 1 / 2 / 4 / 8 / 16 bytes
++        int need_pfv = t && !(t.usage & MTLTextureUsagePixelFormatView) && (t.textureType != MTLTextureTypeTextureBuffer || !t.buffer) &&
++                       ((b->dpf != NVN_DPF_FLOAT && mtl_pf_dpf(t.pixelFormat) != b->dpf && (n == 1 || n == 2 || n == 4 || n == 8 || n == 16)) ||
++                        (b->dpf == NVN_DPF_FLOAT && pf_int32_to_float(t.pixelFormat) != MTLPixelFormatInvalid));
++        if (need_pfv) img_fit_note(tid); }
+     pthread_mutex_unlock(&g_rmu);
+ }
+ // RewindBox (patch 0662): invalidate only depth copies this compute dispatch may write.
+@@ -25906,10 +26258,11 @@ static void dispatch(const p_dispatch *dp) {
+         mtl_sub_fill(u->addr + at, 4, cs->rf.first[i].value);
+     }
+     if (g_nubd && ubd_conflict_cs(cs, dp->ind)) { g_ubd_conflicts++; ubd_land(); }   // see ubd_conflict_cs
++    rp_flush();   // a full clear with no draw after it waits for the next pass on its targets, but it comes before this dispatch (and before any tex_upgrade copy below)
+     if (!img_atomic_prepare(cs, 5)) return;
+     img_wr_prescan(cs, 5); if (g_imwr_npend) img_wr_upgrade();   // image textures made without shader writes: upgraded before this dispatch's encoder opens (img_wr_note)
++    if (g_imfit_npend) img_fit_upgrade();   // and those its image slots read through a view of another class (img_fit)
+     rb_dsnap_dispatch_writes(cs);   // RewindBox (patch 0662)
+-    rp_flush();   // a full clear with no draw after it waits for the next pass on its targets, but it comes before this dispatch, which may read or write them as images: land it first, as copy_t2t does (upstream reference implementation, MIT)
+     rs_pre_compute(cs);   // S2Arm internal resolution: scaled textures this dispatch reads / writes go back to 1 first (nvn_rscale_ops.inc)
+     tba_prepare(cs, nil, nil, nil, nil, 1);   // #309: as for draws (see tba_ent)
+     uint32_t gx = (uint32_t)dp->x, gy = (uint32_t)dp->y; wd_dispatch(cs, &gx, &gy, dp->ind != 0);   // S2Arm widen: images it writes widened, X groups to the widened width, compute constants rewritten (widen_glue.inc)
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index e7127132a..ac9f4fc56 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -210,6 +210,8 @@ int nvn_be_shutdown_session(void) {
+     g_rb_next_clear_mask = g_rb_sealed_clear_mask = 0;
+     rb_reuse_session_reset();   // RewindBox (patch 0071): the textures kept for reuse, the ring of finalized textures, the snapshot pools (nvn_mtl.m)
+     nvn_hm_clear(&g_alias_seen, NULL); nvn_hm_clear(&g_tex_live, NULL);
++    nvn_hm_clear(&g_vpw, free); atomic_store(&g_vpw_n, 0); g_vpw_fresh = 0;
++    nvn_hm_clear(&g_vpsh, free); atomic_store(&g_vpsh_n, 0);
+     if (rb_tables) nvn_hm_clear(&g_alias_wrote, NULL);   // RewindBox (patch 0629)
+     pthread_mutex_lock(&g_gpw_mu);
+     nvn_hm_clear(&g_gpw, free); nvn_hm_clear(&g_gpw_ser, free);

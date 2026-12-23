@@ -106,6 +106,8 @@ abstract final class InterfaceStyleLocale {
   static const sidePanelHint = 'sidePanelHint';
   static const systemBubbles = 'systemBubbles';
   static const systemBubblesHint = 'systemBubblesHint';
+  static const systemTitles = 'systemTitles';
+  static const systemTitlesHint = 'systemTitlesHint';
   static const previewTapHint = 'previewTapHint';
   static const previewLabelsHint = 'previewLabelsHint';
   static const revert = 'revert';
@@ -223,6 +225,9 @@ abstract final class InterfaceStyleLocale {
       systemBubbles: 'Show system bubbles',
       systemBubblesHint:
           'Off: the System Art Packs sit directly on the main menu background.',
+      systemTitles: 'Show system titles',
+      systemTitlesHint:
+          'Off: hides the console name at the bottom of system cards.',
       previewTapHint: 'Tap the value to try another style.',
       previewLabelsHint: 'Shows the tab names in the bar above.',
       revert: 'Undo changes',
@@ -342,6 +347,9 @@ abstract final class InterfaceStyleLocale {
       systemBubbles: 'Afficher les bulles des systèmes',
       systemBubblesHint:
           'Désactivé : les System Art Packs s\'affichent directement sur le fond du menu principal.',
+      systemTitles: 'Afficher les titres des systèmes',
+      systemTitlesHint:
+          'Désactivé : masque le nom de la console en bas des cartes système.',
       previewTapHint: 'Touchez la valeur pour essayer un autre style.',
       previewLabelsHint: 'Affiche le nom des onglets dans la barre ci-dessus.',
       revert: 'Annuler les modifications',
@@ -460,6 +468,9 @@ abstract final class InterfaceStyleLocale {
       systemBubbles: 'Mostrar las burbujas de los sistemas',
       systemBubblesHint:
           'Desactivado: los System Art Packs se muestran directamente sobre el fondo del menú principal.',
+      systemTitles: 'Mostrar los títulos de los sistemas',
+      systemTitlesHint:
+          'Desactivado: oculta el nombre de la consola en la parte inferior de las tarjetas de sistema.',
       previewTapHint: 'Toca el valor para probar otro estilo.',
       previewLabelsHint:
           'Muestra el nombre de las pestañas en la barra de arriba.',
@@ -581,6 +592,9 @@ abstract final class InterfaceStyleLocale {
       systemBubbles: 'Mostrar as bolhas dos sistemas',
       systemBubblesHint:
           'Desativado: os System Art Packs aparecem diretamente sobre o fundo do menu principal.',
+      systemTitles: 'Mostrar os títulos dos sistemas',
+      systemTitlesHint:
+          'Desativado: oculta o nome da consola na parte inferior dos cartões de sistema.',
       previewTapHint: 'Toque no valor para testar outro estilo.',
       previewLabelsHint: 'Mostra o nome das abas na barra acima.',
       revert: 'Desfazer alterações',
@@ -698,6 +712,9 @@ abstract final class InterfaceStyleLocale {
       systemBubbles: 'Показывать пузыри систем',
       systemBubblesHint:
           'Выключено: System Art Packs отображаются прямо на фоне главного меню.',
+      systemTitles: 'Показывать названия систем',
+      systemTitlesHint:
+          'Выключено: скрывает название консоли внизу карточек систем.',
       previewTapHint: 'Коснитесь значения, чтобы попробовать другой стиль.',
       previewLabelsHint: 'Показывает названия вкладок на панели выше.',
       revert: 'Отменить изменения',
@@ -807,6 +824,8 @@ abstract final class InterfaceStyleLocale {
       sidePanelHint: '关闭时：只有气泡浮在背景上。',
       systemBubbles: '显示系统气泡',
       systemBubblesHint: '关闭时：System Art Packs 直接显示在主菜单背景上。',
+      systemTitles: '显示系统标题',
+      systemTitlesHint: '关闭时：隐藏系统卡片底部的主机名称。',
       previewTapHint: '轻点数值即可试用其他样式。',
       previewLabelsHint: '在上方栏中显示标签名称。',
       revert: '撤销更改',
@@ -916,6 +935,8 @@ abstract final class InterfaceStyleLocale {
       sidePanelHint: '關閉時：只有泡泡浮在背景上。',
       systemBubbles: '顯示系統泡泡',
       systemBubblesHint: '關閉時：System Art Packs 直接顯示在主選單背景上。',
+      systemTitles: '顯示系統標題',
+      systemTitlesHint: '關閉時：隱藏系統卡片底部的主機名稱。',
       previewTapHint: '輕點數值即可試用其他樣式。',
       previewLabelsHint: '在上方列中顯示分頁名稱。',
       revert: '復原變更',
@@ -1036,6 +1057,9 @@ abstract final class InterfaceStyleLocale {
       systemBubbles: 'Systemblasen anzeigen',
       systemBubblesHint:
           'Aus: Die System Art Packs erscheinen direkt auf dem Hintergrund des Hauptmenüs.',
+      systemTitles: 'Systemtitel anzeigen',
+      systemTitlesHint:
+          'Aus: Blendet den Konsolennamen unten auf den Systemkarten aus.',
       previewTapHint: 'Tippe auf den Wert, um einen anderen Stil zu testen.',
       previewLabelsHint: 'Zeigt die Namen der Tabs in der Leiste oben.',
       revert: 'Änderungen verwerfen',
@@ -1155,6 +1179,9 @@ abstract final class InterfaceStyleLocale {
       systemBubbles: 'Mostra le bolle dei sistemi',
       systemBubblesHint:
           'Disattivato: i System Art Packs appaiono direttamente sullo sfondo del menu principale.',
+      systemTitles: 'Mostra i titoli dei sistemi',
+      systemTitlesHint:
+          'Disattivato: nasconde il nome della console in basso sulle schede di sistema.',
       previewTapHint: 'Tocca il valore per provare un altro stile.',
       previewLabelsHint: 'Mostra i nomi delle schede nella barra qui sopra.',
       revert: 'Annulla modifiche',
@@ -1273,6 +1300,9 @@ abstract final class InterfaceStyleLocale {
       systemBubbles: 'Tampilkan gelembung sistem',
       systemBubblesHint:
           'Nonaktif: System Art Packs tampil langsung di atas latar menu utama.',
+      systemTitles: 'Tampilkan judul sistem',
+      systemTitlesHint:
+          'Nonaktif: menyembunyikan nama konsol di bagian bawah kartu sistem.',
       previewTapHint: 'Ketuk nilainya untuk mencoba gaya lain.',
       previewLabelsHint: 'Menampilkan nama tab di bilah atas.',
       revert: 'Batalkan perubahan',
@@ -1382,6 +1412,8 @@ abstract final class InterfaceStyleLocale {
       sidePanelHint: 'オフ：背景の上にバブルだけが浮かびます。',
       systemBubbles: 'システムのバブルを表示',
       systemBubblesHint: 'オフ：System Art Packs をメインメニューの背景に直接表示します。',
+      systemTitles: 'システムのタイトルを表示',
+      systemTitlesHint: 'オフ：システムカード下部のコンソール名を非表示にします。',
       previewTapHint: '値をタップすると別のスタイルを試せます。',
       previewLabelsHint: '上のバーにタブ名を表示します。',
       revert: '変更を取り消す',
@@ -1491,6 +1523,8 @@ abstract final class InterfaceStyleLocale {
       sidePanelHint: '끄면: 배경 위에 버블만 떠 있습니다.',
       systemBubbles: '시스템 버블 표시',
       systemBubblesHint: '끄면: System Art Packs가 메인 메뉴 배경 위에 바로 표시됩니다.',
+      systemTitles: '시스템 제목 표시',
+      systemTitlesHint: '끄면: 시스템 카드 하단의 콘솔 이름을 숨깁니다.',
       previewTapHint: '값을 탭해 다른 스타일을 사용해 보세요.',
       previewLabelsHint: '위 바에 탭 이름을 표시합니다.',
       revert: '변경 취소',

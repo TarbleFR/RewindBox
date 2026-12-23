@@ -13,8 +13,295 @@ index 861c967..101b484 100644
  	};
  
  	/** A character counting stream buffer. */
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKBuffer.h b/MoltenVK/MoltenVK/GPUObjects/MVKBuffer.h
+index 9b6a735..2d75e41 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKBuffer.h
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKBuffer.h
+@@ -76,6 +76,9 @@ public:
+ 	/** Returns the GPU address for this MTLBuffer, respecting its offset. */
+ 	uint64_t getMTLBufferGPUAddress();
+ 
++	/** RewindBox (descriptor writes): the GPU address of the bound Metal buffer, read once per binding (0: none). */
++	uint64_t getMTLBufferBaseGPUAddress();
++
+ #pragma mark Construction
+ 	
+ 	MVKBuffer(MVKDevice* device, const VkBufferCreateInfo* pCreateInfo);
+@@ -95,6 +98,7 @@ protected:
+ 
+ 	VkBufferUsageFlags2 _usage;
+ 	id<MTLBuffer> _mtlBuffer = nil;
++    uint64_t _rbMTLBufferGPUAddress = 0;	// RewindBox (descriptor writes): 0 until read, cleared with the binding
+     std::mutex _lock;
+ };
+ 
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKBuffer.mm b/MoltenVK/MoltenVK/GPUObjects/MVKBuffer.mm
+index a00c09b..19ed9fc 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKBuffer.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKBuffer.mm
+@@ -76,6 +76,7 @@ VkResult MVKBuffer::getMemoryRequirements(VkMemoryRequirements2* pMemoryRequirem
+ }
+ 
+ VkResult MVKBuffer::bindDeviceMemory(MVKDeviceMemory* mvkMem, VkDeviceSize memOffset) {
++	__atomic_store_n(&_rbMTLBufferGPUAddress, (uint64_t)0, __ATOMIC_RELAXED);	// RewindBox (descriptor writes)
+ 	if (_deviceMemory) { MVKDeviceMemory::removeBuffer(&_deviceMemory, this); }
+ 	MVKResource::bindDeviceMemory(mvkMem, memOffset);
+ 
+@@ -170,7 +171,18 @@ id<MTLBuffer> MVKBuffer::getMTLBuffer() {
+ }
+ 
+ uint64_t MVKBuffer::getMTLBufferGPUAddress() {
+-	return [getMTLBuffer() gpuAddress] + getMTLBufferOffset();
++	return getMTLBufferBaseGPUAddress() + getMTLBufferOffset();
++}
++
++// RewindBox (descriptor writes): every buffer descriptor written asked the Metal buffer for its GPU address. The bound
++// buffer, and so its address, does not change until the binding does; a buffer without one reads 0 each time, as before.
++uint64_t MVKBuffer::getMTLBufferBaseGPUAddress() {
++	uint64_t addr = __atomic_load_n(&_rbMTLBufferGPUAddress, __ATOMIC_RELAXED);
++	if ( !addr ) {
++		addr = [getMTLBuffer() gpuAddress];
++		__atomic_store_n(&_rbMTLBufferGPUAddress, addr, __ATOMIC_RELAXED);
++	}
++	return addr;
+ }
+ 
+ #pragma mark Construction
+@@ -236,6 +248,7 @@ void MVKBuffer::destroy() {
+ 
+ // Potentially called twice, from destroy() and destructor, so ensure everything is nulled out.
+ void MVKBuffer::detachMemory() {
++	__atomic_store_n(&_rbMTLBufferGPUAddress, (uint64_t)0, __ATOMIC_RELAXED);	// RewindBox (descriptor writes)
+ 	if (_deviceMemory) { MVKDeviceMemory::removeBuffer(&_deviceMemory, this); }
+ 	MVKLiveResourceSet& live = _device->getLiveResources();
+ 	if (id<MTLBuffer> buf = _mtlBuffer) {
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDescriptorSet.mm b/MoltenVK/MoltenVK/GPUObjects/MVKDescriptorSet.mm
+index 3cdc623..20cec50 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDescriptorSet.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDescriptorSet.mm
+@@ -913,13 +913,15 @@ template <> struct MVKArgBufEncoder<MVKArgumentBufferMode::Metal3> {
+ 	void setNullSampler(size_t index = 0) { dst[index].resource = {}; }
+ 	void setNullBuffer (size_t index = 0) { dst[index].gpuAddress = 0; }
+ 	void setTexture(MVKImageView* img, size_t index = 0) { setTexture(img ? img->getMTLTexture() : nil, index); }
+-	void setSampler(MVKSampler* samp, size_t index = 0) { setSampler(samp ? samp->getMTLSamplerState() : nil, index); }
++	// RewindBox (descriptor writes): the sampler's resource ID and the buffer's GPU address, read once by their objects.
++	void setSampler(MVKSampler* samp, size_t index = 0) { dst[index].resource = samp ? samp->getMTLSamplerResourceID() : MTLResourceID{}; }
+ 	void setBuffer(const VkDescriptorBufferInfo* info, size_t index = 0) {
+ 		uint64_t addr = 0;
+ 		if (MVKBuffer* buf = reinterpret_cast<MVKBuffer*>(info->buffer))
+-			addr = buf->getMTLBuffer().gpuAddress + buf->getMTLBufferOffset() + info->offset;
++			addr = buf->getMTLBufferBaseGPUAddress() + buf->getMTLBufferOffset() + info->offset;
+ 		dst[index].gpuAddress = addr;
+ 	}
++	void setBufferOf(MVKBuffer* buf, uint64_t offset, size_t index = 0) { dst[index].gpuAddress = buf->getMTLBufferBaseGPUAddress() + offset; }
+ };
+ 
+ /** Argument buffer encoder for argument encoder encoding */
+@@ -952,6 +954,7 @@ template <> struct MVKArgBufEncoder<MVKArgumentBufferMode::ArgEncoder> {
+ 	void setSampler(MVKSampler* samp, size_t index = 0) {
+ 		[enc setSamplerState:samp ? samp->getMTLSamplerState() : nil atIndex:base + index];
+ 	}
++	void setBufferOf(MVKBuffer* buf, uint64_t offset, size_t index = 0) { setBuffer(buf->getMTLBuffer(), offset, index); }
+ };
+ 
+ static constexpr size_t descriptorGPUStride(MVKArgumentBufferMode argBufMode, MVKDescriptorGPULayout layout) {
+@@ -1053,7 +1056,7 @@ static void writeDescriptorSetGPUBuffer(
+ 				auto* info = static_cast<const VkDescriptorBufferInfo*>(src);
+ 				auto* buf = reinterpret_cast<MVKBuffer*>(info->buffer);
+ 				if (buf) {
+-					enc.setBuffer(buf->getMTLBuffer(), buf->getMTLBufferOffset() + info->offset);
++					enc.setBufferOf(buf, buf->getMTLBufferOffset() + info->offset);	// RewindBox (descriptor writes)
+ 					VkDeviceSize size = info->range == VK_WHOLE_SIZE ? buf->getByteCount() - info->offset : info->range;
+ 					reinterpret_cast<uint32_t*>(base + auxOffsets[binding.auxIndex])[i] = static_cast<uint32_t>(size);
+ 				} else {
+@@ -2007,6 +2010,7 @@ MVKDescriptorPool* MVKDescriptorPool::Create(MVKDevice* device, const VkDescript
+ 			ret->_gpuBuffer = { static_cast<char*>(hostOnlyGPUBuffer), gpuSize };
+ 		} else @autoreleasepool {
+ 			ret->_gpuBufferObject = [device->getPhysicalDevice()->getMTLDevice() newBufferWithLength:gpuSize options:MTLResourceStorageModeShared];
++			if (ret->_gpuBufferObject) { rewindbox::descriptorPoolBuffers.add((int64_t)ret->_gpuBufferObject.allocatedSize); }	// RewindBox Metal memory census
+ 			ret->_gpuBuffer = { static_cast<char*>([ret->_gpuBufferObject contents]), gpuSize };
+ 			if (argBufMode == MVKArgumentBufferMode::Metal3)
+ 				ret->_gpuBufferGPUAddress = ret->_gpuBufferObject.gpuAddress;
+@@ -2018,6 +2022,7 @@ MVKDescriptorPool* MVKDescriptorPool::Create(MVKDevice* device, const VkDescript
+ }
+ 
+ MVKDescriptorPool::~MVKDescriptorPool() {
++	if (_gpuBufferObject) { rewindbox::descriptorPoolBuffers.remove((int64_t)_gpuBufferObject.allocatedSize); }	// RewindBox Metal memory census
+ 	[_gpuBufferObject release];
+ }
+ 
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.h b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.h
+index 534a414..2c61654 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.h
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.h
+@@ -34,6 +34,29 @@
+ 
+ #import <Metal/Metal.h>
+ #import <QuartzCore/CAMetalLayer.h>
++#include <atomic>
++
++// RewindBox Metal memory census (eleventh part, measurement only): the allocations a device makes resident, by kind,
++// and the Metal buffers MoltenVK allocates for descriptor pools and visibility results outside its residency set,
++// counted as they are created and released (count, bytes, and how many were ever added); written with MoltenVK's
++// performance summary. On Apple GPUs MoltenVK places each VkDeviceMemory in a Metal heap of its size (placement
++// heaps, MVK_CONFIG_USE_MTLHEAP where safe): the heaps are counted as such. A texture made on a buffer or a heap, or a
++// buffer made on a heap, shares memory counted elsewhere: it is counted apart, as an alias.
++namespace rewindbox {
++	struct MetalCensus {
++		std::atomic<int64_t> count{0}, bytes{0}, added{0};
++		void add(int64_t size) {
++			count.fetch_add(1, std::memory_order_relaxed);
++			bytes.fetch_add(size, std::memory_order_relaxed);
++			added.fetch_add(1, std::memory_order_relaxed);
++		}
++		void remove(int64_t size) {
++			count.fetch_sub(1, std::memory_order_relaxed);
++			bytes.fetch_sub(size, std::memory_order_relaxed);
++		}
++	};
++	extern MetalCensus heaps, residentTextures, residentBuffers, residentAliases, residentOther, descriptorPoolBuffers, visibilityBuffers;
++}
+ 
+ class MVKInstance;
+ class MVKDevice;
+@@ -985,6 +1008,7 @@ public:
+ 			[_residencySet addAllocation: allocation];
+ 			[_residencySet commit];
+ 		}
++		rbCensusResident(allocation, true);	// RewindBox Metal memory census
+ 	}
+ #endif
+ 
+@@ -996,6 +1020,22 @@ public:
+ 			[_residencySet removeAllocation:allocation];
+ 			[_residencySet commit];
+ 		}
++		rbCensusResident(allocation, false);	// RewindBox Metal memory census
++	}
++
++	// RewindBox Metal memory census: a resident allocation counted by kind, with its allocated size.
++	static void rbCensusResident(id<MTLAllocation> allocation, bool added) {
++		if ( !allocation ) { return; }
++		id object = (id)allocation;
++		int64_t size = (int64_t)((id<MTLResource>)object).allocatedSize;	// MoltenVK makes buffers and textures resident
++		rewindbox::MetalCensus* census = &rewindbox::residentOther;
++		if ([object conformsToProtocol: @protocol(MTLTexture)]) {
++			id<MTLTexture> texture = (id<MTLTexture>)object;
++			census = (texture.buffer || texture.heap) ? &rewindbox::residentAliases : &rewindbox::residentTextures;
++		} else if ([object conformsToProtocol: @protocol(MTLBuffer)]) {
++			census = ((id<MTLBuffer>)object).heap ? &rewindbox::residentAliases : &rewindbox::residentBuffers;
++		}
++		if (added) { census->add(size); } else { census->remove(size); }
+ 	}
+ #endif
+ 
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+index 9772757..92ddf18 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+@@ -3778,6 +3778,7 @@ MVKVisibilityBuffer::MVKVisibilityBuffer(id<MTLDevice> device, NSUInteger size,
+ 		MTLResourceOptions options = MTLResourceHazardTrackingModeUntracked | MTLResourceStorageModePrivate;
+ 		_buffer = [device newBufferWithLength:_halfSize * 2 options:options];
+ 		if (_buffer) {
++			rewindbox::visibilityBuffers.add((int64_t)_buffer.allocatedSize);	// RewindBox Metal memory census
+ 			[_buffer setLabel:[NSString stringWithFormat:@"Metal Visibility Result Buffer %d", nameIdx]];
+ 			for (uint32_t gid = 0; gid < std::size(_fences); gid++) {
+ 				for (uint32_t lohi = 0; lohi < std::size(_fences[0]); lohi++) {
+@@ -3791,6 +3792,7 @@ MVKVisibilityBuffer::MVKVisibilityBuffer(id<MTLDevice> device, NSUInteger size,
+ 
+ MVKVisibilityBuffer::~MVKVisibilityBuffer() {
+ 	if (_buffer) {
++		rewindbox::visibilityBuffers.remove((int64_t)_buffer.allocatedSize);	// RewindBox Metal memory census
+ 		[_buffer release];
+ 		for (auto& groups : _fences)
+ 			for (auto& fence : groups)
+@@ -4710,12 +4712,43 @@ void MVKDevice::logActivityByteCount(MVKPerformanceTracker& activity, MVKPerform
+ 			   activity.count);
+ }
+ 
++__attribute__((used)) static const char kRewindBoxMetalMemoryCensus[] =
++	"RewindBox Metal memory census: heaps, allocations made resident, descriptor pool and visibility buffers counted by kind";
++
++namespace rewindbox {
++	MetalCensus heaps, residentTextures, residentBuffers, residentAliases, residentOther, descriptorPoolBuffers, visibilityBuffers;
++}
++
+ void MVKDevice::logPerformanceSummary() {
+ 
+ 	// Get a copy to minimize time under lock
+ 	MVKPerformanceStatistics perfStats;
+ 	getPerformanceStatistics(&perfStats);
+ 
++	// RewindBox Metal memory census (eleventh part): what the device's allocated size is made of, from counters kept as
++	// allocations are created and released (no walk of the residency set). Aliases share memory counted elsewhere: they
++	// are shown, not taken from the device's size.
++	{
++		auto mib = [](int64_t bytes) { return (long long)(bytes / (1 << 20)); };
++		auto n = [](const rewindbox::MetalCensus& c) { return (long long)c.count.load(std::memory_order_relaxed); };
++		auto b = [](const rewindbox::MetalCensus& c) { return c.bytes.load(std::memory_order_relaxed); };
++		auto a = [](const rewindbox::MetalCensus& c) { return (long long)c.added.load(std::memory_order_relaxed); };
++		const auto& hp = rewindbox::heaps;
++		const auto& tx = rewindbox::residentTextures;
++		const auto& bf = rewindbox::residentBuffers;
++		const auto& al = rewindbox::residentAliases;
++		const auto& ot = rewindbox::residentOther;
++		const auto& dp = rewindbox::descriptorPoolBuffers;
++		const auto& vb = rewindbox::visibilityBuffers;
++		int64_t device = (int64_t)_physicalDevice->getCurrentAllocatedSize();
++		int64_t counted = b(hp) + b(tx) + b(bf) + b(ot) + b(dp) + b(vb);
++		MVKLogInfo("RewindBox Metal memory: device %lld MiB; heaps %lld (%lld MiB, %lld added); made resident: textures %lld (%lld MiB, %lld added), "
++				   "buffers %lld (%lld MiB, %lld added), aliases %lld (%lld MiB, %lld added), other %lld (%lld MiB); descriptor pool buffers "
++				   "%lld (%lld MiB, %lld added); visibility buffers %lld (%lld MiB); the rest %lld MiB",
++				   mib(device), n(hp), mib(b(hp)), a(hp), n(tx), mib(b(tx)), a(tx), n(bf), mib(b(bf)), a(bf), n(al), mib(b(al)), a(al),
++				   n(ot), mib(b(ot)), n(dp), mib(b(dp)), a(dp), n(vb), mib(b(vb)), mib(device - counted));
++	}
++
+ #define logDuration(s)   logActivityDuration(perfStats.s, perfStats)
+ #define logByteCount(s)  logActivityByteCount(perfStats.s, perfStats)
+ 
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.h b/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.h
+index b349d6e..f4221bc 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.h
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.h
+@@ -177,6 +177,7 @@ protected:
+ 		id<MTLTexture> _mtlTexture;
+ 	};
+ 	id<MTLHeap> _mtlHeap = nil;
++	int64_t _rbCensusHeapBytes = 0;	// RewindBox Metal memory census: the size of the heap this memory created
+ 	void* _pMemory = nullptr;
+ 	void* _pHostMemory = nullptr;
+ 	VkMemoryPropertyFlags _vkMemPropFlags;
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.mm b/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.mm
+index e6e7786..7f4e109 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.mm
+@@ -228,6 +228,8 @@ bool MVKDeviceMemory::ensureMTLHeap() {
+ 	_mtlHeap = [getMTLDevice() newHeapWithDescriptor: heapDesc];	// retained
+ 	[heapDesc release];
+ 	if (!_mtlHeap) { return false; }
++	_rbCensusHeapBytes = (int64_t)_mtlHeap.size;	// RewindBox Metal memory census
++	rewindbox::heaps.add(_rbCensusHeapBytes);
+ 
+ 	propagateDebugName();
+ 
+@@ -380,6 +382,7 @@ MVKDeviceMemory::MVKDeviceMemory(MVKDevice* device,
+ 				_externalMemoryHandleType = pImportInfo->handleType;
+ 				// This handle type will only be exposed to the user if we actually are supporting heaps
+ 				if (pImportInfo->handleType & VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLHEAP_BIT_EXT) {
++					if (_rbCensusHeapBytes) { rewindbox::heaps.remove(_rbCensusHeapBytes); _rbCensusHeapBytes = 0; }	// RewindBox Metal memory census
+ 					[_mtlHeap release];
+ 					_mtlHeap = [((id<MTLHeap>)pImportInfo->handle) retain];
+ 					_mtlStorageMode = _mtlHeap.storageMode;
+@@ -518,6 +521,7 @@ MVKDeviceMemory::~MVKDeviceMemory() {
+ 		[buf release];
+ 	}
+ 
++	if (_rbCensusHeapBytes) { rewindbox::heaps.remove(_rbCensusHeapBytes); _rbCensusHeapBytes = 0; }	// RewindBox Metal memory census
+ 	[_mtlHeap release];
+ 	_mtlHeap = nil;
+ 
 diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKImage.h b/MoltenVK/MoltenVK/GPUObjects/MVKImage.h
-index 45ddd3a..f31b2df 100644
+index 45ddd3a..5c9249c 100644
 --- a/MoltenVK/MoltenVK/GPUObjects/MVKImage.h
 +++ b/MoltenVK/MoltenVK/GPUObjects/MVKImage.h
 @@ -499,6 +499,8 @@ protected:
@@ -34,11 +321,62 @@ index 45ddd3a..f31b2df 100644
  	id<MTLTexture> _mtlTextureHeadless = nil;
  	MVKSwapchainImageAvailability _availability;
  	MVKSmallVector<MVKSwapchainSignaler, 1> _availabilitySignalers;
+@@ -564,12 +567,22 @@ protected:
+     id<MTLTexture> newMTLTexture();
+     id<MTLTexture> newMTLTextureFromBaseMTLTexture(id<MTLTexture> baseMTLTexture);
+     bool matchesMTLTextureViewBase(id<MTLTexture> mtlTexture);
++    bool rbRecordMatch(id<MTLTexture> view, id<MTLTexture> base, uint64_t generation);
++    void rbWriteBegin();
++    void rbWriteEnd();
+     VkResult initSwizzledMTLPixelFormat(const VkImageViewCreateInfo* pCreateInfo);
+     MVKImageViewPlane(MVKImageView* imageView, uint8_t planeIndex, MTLPixelFormat mtlPixFmt, const VkImageViewCreateInfo* pCreateInfo);
+ 
+     friend MVKImageView;
+     MVKImageView* _imageView;
+ 	id<MTLTexture> _mtlTexture;
++	// RewindBox (descriptor writes): the current view and the texture it is a view of (its own base, which it retains).
++	// Written only between rbWriteBegin() and rbWriteEnd() (_rbViewGeneration odd while a write is in progress), and
++	// cleared in the same write as the view's release; read without the lock by getMTLTexture(), which uses them only
++	// from reads made at one even generation, and then skips matchesMTLTextureViewBase().
++	void* _rbMatchedBaseMTLTexture = nullptr;	// id<MTLTexture>, not retained
++	void* _rbMatchedMTLTexture = nullptr;		// id<MTLTexture>, not retained (_mtlTexture holds it)
++	uint64_t _rbViewGeneration = 0;
+ 	VkComponentMapping _componentSwizzle;
+     MTLPixelFormat _mtlPixFmt;
+ 	uint8_t _planeIndex;
+@@ -717,6 +730,9 @@ public:
+ 
+ 	/** Returns the Metal sampler state. */
+ 	id<MTLSamplerState> getMTLSamplerState() { return _mtlSamplerState; }
++
++	/** RewindBox (descriptor writes): the GPU resource ID of the Metal sampler state, read once. */
++	MTLResourceID getMTLSamplerResourceID();
+     
+     /** Returns the number of planes if this is a ycbcr conversion or 0 otherwise. */
+     uint8_t getPlaneCount() { return (_ycbcrConversion) ? _ycbcrConversion->getPlaneCount() : 0; }
+@@ -749,6 +765,7 @@ protected:
+ 	void detachMemory();
+ 
+ 	id<MTLSamplerState> _mtlSamplerState;
++	uint64_t _rbSamplerResourceID = 0;	// RewindBox (descriptor writes): MTLResourceID bits, 0 until read
+ 	SPIRV_CROSS_NAMESPACE::MSLConstexprSampler _constExprSampler;
+ 	MVKSamplerYcbcrConversion* _ycbcrConversion;
+ 	bool _requiresConstExprSampler;
 diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm b/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
-index ef8ca60..5115676 100644
+index ef8ca60..771cebe 100644
 --- a/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
 +++ b/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
-@@ -1564,9 +1564,12 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
+@@ -42,7 +42,8 @@ static id<MTLTexture> mvkGetRootMTLTexture(id<MTLTexture> tex) {
+ }
+ 
+ static id<MTLTexture> mvkGetBaseMTLTexture(id<MTLTexture> tex) {
+-    return tex.parentTexture ? tex.parentTexture : tex;
++    id<MTLTexture> parent = tex.parentTexture;	// RewindBox: read once
++    return parent ? parent : tex;
+ }
+ 
+ static uint32_t mvkGetMTLTextureIOSurfaceID(id<MTLTexture> tex) {
+@@ -1564,9 +1565,12 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
  
  VkResult MVKPresentableSwapchainImage::acquireAndSignalWhenAvailable(MVKSemaphore* semaphore, MVKFence* fence) {
  
@@ -54,7 +392,7 @@ index ef8ca60..5115676 100644
  
  	lock_guard<mutex> lock(_availabilityLock);
  
-@@ -1602,32 +1605,69 @@ VkResult MVKPresentableSwapchainImage::acquireAndSignalWhenAvailable(MVKSemaphor
+@@ -1602,32 +1606,69 @@ VkResult MVKPresentableSwapchainImage::acquireAndSignalWhenAvailable(MVKSemaphor
  	return getConfigurationResult();
  }
  
@@ -142,7 +480,7 @@ index ef8ca60..5115676 100644
  }
  
  // If not headless, retrieve the MTLTexture directly from the CAMetalDrawable.
-@@ -1639,13 +1679,14 @@ id<MTLTexture> MVKPresentableSwapchainImage::getMTLTexture(uint8_t planeIndex) {
+@@ -1639,13 +1680,14 @@ id<MTLTexture> MVKPresentableSwapchainImage::getMTLTexture(uint8_t planeIndex) {
  // Pass MVKImagePresentInfo by value because it may not exist when the callback runs.
  VkResult MVKPresentableSwapchainImage::presentCAMetalDrawable(id<MTLCommandBuffer> mtlCmdBuff,
  															  MVKImagePresentInfo presentInfo) {
@@ -159,7 +497,7 @@ index ef8ca60..5115676 100644
  	MVKSwapchainSignaler signaler = getPresentationSignaler();
  	[mtlCmdBuff addScheduledHandler: ^(id<MTLCommandBuffer> mcb) {
  
-@@ -1670,7 +1711,7 @@ VkResult MVKPresentableSwapchainImage::presentCAMetalDrawable(id<MTLCommandBuffe
+@@ -1670,7 +1712,7 @@ VkResult MVKPresentableSwapchainImage::presentCAMetalDrawable(id<MTLCommandBuffe
  	// from this callback, because the last one or two presentation completion
  	// callbacks can occasionally stall.
  	retain();
@@ -168,7 +506,7 @@ index ef8ca60..5115676 100644
  	auto* fence = presentInfo.fence;
  	if (fence) { fence->retain(); }
  	[mtlCmdBuff addCompletedHandler: ^(id<MTLCommandBuffer> mcb) {
-@@ -1760,8 +1801,13 @@ void MVKPresentableSwapchainImage::endPresentation(const MVKImagePresentInfo& pr
+@@ -1760,8 +1802,13 @@ void MVKPresentableSwapchainImage::endPresentation(const MVKImagePresentInfo& pr
  
  // Releases the CAMetalDrawable underlying this image.
  void MVKPresentableSwapchainImage::releaseMetalDrawable() {
@@ -184,11 +522,152 @@ index ef8ca60..5115676 100644
  }
  
  // Signal, untrack, and release any signalers that are tracking.
+@@ -1868,11 +1915,64 @@ void MVKImageViewPlane::propagateDebugName() { _imageView->setMetalObjectLabel(_
+ 
+ #pragma mark Metal
+ 
++// RewindBox (descriptor writes): a descriptor write asks a view for its texture once for its CPU copy and once for the
++// argument buffer, and each time matchesMTLTextureViewBase() sent two parentTexture messages to compare the view's base
++// with the image's current texture. IPA 764, Hogwarts Legacy courtyard: 37 of the render thread's 221 running samples
++// were inside mvkUpdateDescriptorSetWithTemplate, 16 of them under this function and 12 in that comparison. A view whose
++// own base is the image's texture (the first test of matchesMTLTextureViewBase()) is now remembered with that texture:
++// the same texture again returns the same view at once. The view retains its base, so that pointer cannot name another
++// texture while the view is remembered; a view is remembered only if it is still the current one and nothing was
++// released since it was checked (generation), and it is forgotten in the same write as its release. The pair is read
++// without the lock from one state: an even generation that did not change during the reads. A view matched any other
++// way (same IOSurface, same root texture), another texture, or a view being created or released goes the checked way.
++__attribute__((used)) static const char kRewindBoxDescriptorWrites[] =
++	"RewindBox descriptor writes: a view's matched base and a buffer's GPU address are read once";
++
++// Writers hold _imageView->_lock, or run at construction or destruction: one at a time.
++void MVKImageViewPlane::rbWriteBegin() {
++    __atomic_store_n(&_rbViewGeneration, _rbViewGeneration + 1, __ATOMIC_RELAXED);	// odd: a write in progress
++    __atomic_thread_fence(__ATOMIC_RELEASE);
++}
++
++void MVKImageViewPlane::rbWriteEnd() {
++    __atomic_store_n(&_rbViewGeneration, _rbViewGeneration + 1, __ATOMIC_RELEASE);	// even: the write is done
++}
++
++bool MVKImageViewPlane::rbRecordMatch(id<MTLTexture> view, id<MTLTexture> base, uint64_t generation) {
++    lock_guard<mutex> lock(_imageView->_lock);
++    if (_mtlTexture != view || __atomic_load_n(&_rbViewGeneration, __ATOMIC_RELAXED) != generation) { return false; }
++    rbWriteBegin();
++    __atomic_store_n(&_rbMatchedBaseMTLTexture, (void*)base, __ATOMIC_RELAXED);
++    __atomic_store_n(&_rbMatchedMTLTexture, (void*)view, __ATOMIC_RELAXED);
++    rbWriteEnd();
++    return true;
++}
++
+ id<MTLTexture> MVKImageViewPlane::getMTLTexture() {
+     // If we can use a Metal texture view, lazily create it, otherwise use the image texture directly.
+     if (_useMTLTextureView) {
+         id<MTLTexture> baseMTLTexture = _imageView->_image->getMTLTexture(_planeIndex);
+ 
++        // RewindBox (descriptor writes): the current view, already found to be a view of this same texture.
++        uint64_t generation = __atomic_load_n(&_rbViewGeneration, __ATOMIC_ACQUIRE);
++        if ( !(generation & 1) ) {
++            void* matchedView = __atomic_load_n(&_rbMatchedMTLTexture, __ATOMIC_RELAXED);
++            void* matchedBase = __atomic_load_n(&_rbMatchedBaseMTLTexture, __ATOMIC_RELAXED);
++            void* currentView = __atomic_load_n((void**)&_mtlTexture, __ATOMIC_RELAXED);
++            __atomic_thread_fence(__ATOMIC_ACQUIRE);
++            if (matchedView && matchedView == currentView && matchedBase == (void*)baseMTLTexture &&
++                __atomic_load_n(&_rbViewGeneration, __ATOMIC_RELAXED) == generation) {
++                return (id<MTLTexture>)matchedView;
++            }
++
++            // The current view, checked to be a view of this texture and still current: remembered and returned.
++            id<MTLTexture> checkedView = (id<MTLTexture>)currentView;
++            if (checkedView && mvkGetBaseMTLTexture(checkedView) == baseMTLTexture &&
++                rbRecordMatch(checkedView, baseMTLTexture, generation)) {
++                return checkedView;
++            }
++        }
++
+         if (_mtlTexture && !matchesMTLTextureViewBase(baseMTLTexture)) {
+             lock_guard<mutex> lock(_imageView->_lock);
+             if (_mtlTexture && !matchesMTLTextureViewBase(baseMTLTexture)) {
+@@ -2188,11 +2288,15 @@ VkResult MVKImageViewPlane::initSwizzledMTLPixelFormat(const VkImageViewCreateIn
+ }
+ 
+ void MVKImageViewPlane::releaseMTLTexture() {
++	rbWriteBegin();	// RewindBox (descriptor writes): the remembered view is forgotten in the same write as its release
++	__atomic_store_n(&_rbMatchedMTLTexture, (void*)nullptr, __ATOMIC_RELAXED);
++	__atomic_store_n(&_rbMatchedBaseMTLTexture, (void*)nullptr, __ATOMIC_RELAXED);
+ 	if (id<MTLTexture> tex = _mtlTexture) {
+ 		getDevice()->getLiveResources().remove(tex);
+ 		[tex release];
+ 		_mtlTexture = nil;
+ 	}
++	rbWriteEnd();
+ }
+ 
+ MVKImageViewPlane::~MVKImageViewPlane() {
+@@ -2542,6 +2646,21 @@ MTLSamplerDescriptor* MVKSampler::newMTLSamplerDescriptor(const VkSamplerCreateI
+ 	return mtlSampDesc;
+ }
+ 
++MTLResourceID MVKSampler::getMTLSamplerResourceID() {
++	// RewindBox (descriptor writes): the sampler state is fixed for this object's life, and so is its resource ID.
++	static_assert(sizeof(MTLResourceID) == sizeof(uint64_t), "MTLResourceID is one 64-bit word");
++	MTLResourceID rid;
++	uint64_t bits = __atomic_load_n(&_rbSamplerResourceID, __ATOMIC_RELAXED);
++	if ( !bits ) {
++		rid = _mtlSamplerState.gpuResourceID;
++		memcpy(&bits, &rid, sizeof(bits));
++		__atomic_store_n(&_rbSamplerResourceID, bits, __ATOMIC_RELAXED);
++		return rid;
++	}
++	memcpy(&rid, &bits, sizeof(rid));
++	return rid;
++}
++
+ MVKSampler::MVKSampler(MVKDevice* device, const VkSamplerCreateInfo* pCreateInfo) : MVKVulkanAPIDeviceObject(device) {
+     _ycbcrConversion = NULL;
+     for (const auto* next = (const VkBaseInStructure*)pCreateInfo->pNext; next; next = next->pNext) {
+@@ -2672,5 +2791,6 @@ void MVKSampler::detachMemory() {
+ 			_device->getLiveResources().remove(_mtlSamplerState);
+ 		[_mtlSamplerState release];
+ 		_mtlSamplerState = nil;
++		__atomic_store_n(&_rbSamplerResourceID, (uint64_t)0, __ATOMIC_RELAXED);	// RewindBox (descriptor writes)
+ 	}
+ }
 diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.h b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.h
-index e385e9b..fb99f6c 100644
+index e385e9b..9cebc49 100644
 --- a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.h
 +++ b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.h
-@@ -510,6 +510,7 @@ protected:
+@@ -28,6 +28,7 @@
+ #include "MVKBitArray.h"
+ #include "MVKInlineArray.h"
+ #include <MoltenVKShaderConverter/SPIRVReflection.h>
++#include <string>
+ #include <MoltenVKShaderConverter/SPIRVToMSLConverter.h>
+ #include <unordered_map>
+ #include <unordered_set>
+@@ -334,6 +335,8 @@ protected:
+ 	typedef MVKSmallVector<mvk::SPIRVShaderInterfaceVariable, 32> SPIRVShaderInputs;
+ 
+     id<MTLRenderPipelineState> getOrCompilePipeline(MTLRenderPipelineDescriptor* plDesc, id<MTLRenderPipelineState>& plState);
++    id<MTLRenderPipelineState> getOrSharePipeline(MTLRenderPipelineDescriptor* plDesc, id<MTLRenderPipelineState>& plState);	// RewindBox
++    void rbReleaseSharedPipelineState();	// RewindBox
+     id<MTLComputePipelineState> getOrCompilePipeline(MTLComputePipelineDescriptor* plDesc, id<MTLComputePipelineState>& plState, const char* compilerType);
+ 	bool compileTessVertexStageState(MTLComputePipelineDescriptor* vtxPLDesc, MVKMTLFunction* pVtxFunctions, VkPipelineCreationFeedback* pVertexFB);
+ 	bool compileTessControlStageState(MTLComputePipelineDescriptor* tcPLDesc, VkPipelineCreationFeedback* pTessCtlFB);
+@@ -413,6 +416,13 @@ protected:
+ 	bool _isTessellationPipeline = false;
+ 	bool _inputAttachmentIsDSAttachment = false;
+ 	bool _hasRemappedAttachmentLocations = false;
++
++	// RewindBox shared pipeline states: the code identities of the vertex and fragment functions of this pipeline's
++	// render pipeline descriptor, and the key of the shared render pipeline state it holds (empty: one of its own).
++	uint64_t _rbVertexCodeKey[2] = {0, 0};
++	uint64_t _rbFragmentCodeKey[2] = {0, 0};
++	bool _rbFragmentAbsent = true;
++	std::string _rbSharedStateKey;
+ };
+ 
+ 
+@@ -510,6 +520,7 @@ protected:
  	MVKShaderLibraryCache* getShaderLibraryCache(MVKShaderModuleKey smKey);
  	void readData(const VkPipelineCacheCreateInfo* pCreateInfo);
  	void writeData(std::ostream& outstream, bool isCounting = false);
@@ -197,10 +676,251 @@ index e385e9b..fb99f6c 100644
  										   MVKShaderModule* shaderModule,
  										   MVKPipeline* pipeline,
 diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
-index 7eae64c..779c6c9 100644
+index 7eae64c..b9d78c3 100644
 --- a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
 +++ b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
-@@ -2630,6 +2630,7 @@ protected:
+@@ -27,6 +27,11 @@
+ #include "mvk_datatypes.hpp"
+ #include <sys/stat.h>
+ #include <sstream>
++#include <atomic>
++#include <cstdlib>
++#include <mutex>
++#include <string>
++#include <unordered_map>
+ 
+ #ifndef MVK_USE_CEREAL
+ #define MVK_USE_CEREAL (1)
+@@ -994,6 +999,146 @@ void MVKGraphicsPipeline::populateRenderingAttachmentInfo(const VkGraphicsPipeli
+ 	_hasRemappedAttachmentLocations = (attCnt && pColorAttLocs);
+ }
+ 
++#pragma mark RewindBox shared pipeline states
++
++// RewindBox shared pipeline states (tenth part): IPA 833, Hogwarts Legacy (pid 24974): 5,032 Metal pipeline states
++// compiled in one session; of the 508 states new to their program in play, 203 differed from a state their program
++// already had only in what MoltenVK applies outside the Metal pipeline state (cull mode 54, depth compare 13, stencil
++// 136): the same descriptor, compiled and kept again. A render pipeline without tessellation or multiview now takes
++// the Metal render pipeline state of an earlier pipeline whose descriptor it equals in every property this MoltenVK
++// sets, its functions compared by the code of their libraries (rbCodeKey: compressed MSL and entry point; a
++// specialized function or a library without MSL is never shared). Rasterization, depth and stencil states stay
++// applied per pipeline by the command encoder, as before. A state is shared while one of its pipelines lives.
++__attribute__((used)) static const char kRewindBoxSharedPipelineStates[] =
++	"RewindBox shared pipeline states: a Metal render pipeline state is shared by pipelines whose Metal descriptors are identical";
++
++namespace {
++	struct RBSharedPipelineState { id<MTLRenderPipelineState> state; uint32_t users; };
++
++	std::mutex& rbSharedStatesLock() { static auto* lock = new std::mutex(); return *lock; }
++	std::unordered_map<std::string, RBSharedPipelineState>& rbSharedStates() {
++		static auto* states = new std::unordered_map<std::string, RBSharedPipelineState>();
++		return *states;
++	}
++	std::atomic<uint64_t> rbStatesShared{0}, rbStatesCompiled{0}, rbStatesUnkeyed{0};
++
++	// MVK_CONFIG_REWINDBOX_UNSHARED_PIPELINE_STATES in the environment: every pipeline compiles its own state (the
++	// control of test/melonx_cache_keys/run_cache_keys.py; nothing sets it in the app).
++	bool rbSharingDisabled() {
++		static const bool disabled = getenv("MVK_CONFIG_REWINDBOX_UNSHARED_PIPELINE_STATES") != nullptr;
++		return disabled;
++	}
++
++	template<typename T> void rbPut(std::string& key, T value) { key.append((const char*)&value, sizeof(value)); }
++
++	// Every property of a render pipeline descriptor this MoltenVK sets (MVKGraphicsPipeline::newMTLRenderPipelineDescriptor
++	// and what it calls), in a fixed order, the functions by their code identities; the label is not part of the state.
++	bool rbRenderPipelineKey(MTLRenderPipelineDescriptor* d, id<MTLDevice> device, const uint64_t vertex[2],
++							 bool fragmentAbsent, const uint64_t fragment[2], std::string& key) {
++		if ( !d.vertexFunction || (vertex[0] | vertex[1]) == 0 ) { return false; }
++		if (fragmentAbsent != (d.fragmentFunction == nil)) { return false; }
++		if ( !fragmentAbsent && (fragment[0] | fragment[1]) == 0 ) { return false; }
++		key.reserve(2048);
++		rbPut(key, (uint64_t)(uintptr_t)device);
++		rbPut(key, vertex[0]); rbPut(key, vertex[1]);
++		rbPut(key, (uint8_t)fragmentAbsent);
++		rbPut(key, fragmentAbsent ? 0ULL : fragment[0]); rbPut(key, fragmentAbsent ? 0ULL : fragment[1]);
++		MTLVertexDescriptor* vd = d.vertexDescriptor;
++		for (NSUInteger i = 0; i < 31; i++) {
++			MTLVertexBufferLayoutDescriptor* l = vd.layouts[i];
++			rbPut(key, (uint64_t)l.stride); rbPut(key, (uint64_t)l.stepFunction); rbPut(key, (uint64_t)l.stepRate);
++		}
++		for (NSUInteger i = 0; i < 31; i++) {
++			MTLVertexAttributeDescriptor* a = vd.attributes[i];
++			rbPut(key, (uint64_t)a.format); rbPut(key, (uint64_t)a.offset); rbPut(key, (uint64_t)a.bufferIndex);
++		}
++		for (NSUInteger i = 0; i < kMVKMaxColorAttachmentCount; i++) {
++			MTLRenderPipelineColorAttachmentDescriptor* c = d.colorAttachments[i];
++			rbPut(key, (uint64_t)c.pixelFormat); rbPut(key, (uint8_t)c.blendingEnabled);
++			rbPut(key, (uint64_t)c.sourceRGBBlendFactor); rbPut(key, (uint64_t)c.destinationRGBBlendFactor);
++			rbPut(key, (uint64_t)c.rgbBlendOperation); rbPut(key, (uint64_t)c.sourceAlphaBlendFactor);
++			rbPut(key, (uint64_t)c.destinationAlphaBlendFactor); rbPut(key, (uint64_t)c.alphaBlendOperation);
++			rbPut(key, (uint64_t)c.writeMask);
++		}
++		rbPut(key, (uint64_t)d.depthAttachmentPixelFormat); rbPut(key, (uint64_t)d.stencilAttachmentPixelFormat);
++		rbPut(key, (uint64_t)d.rasterSampleCount);
++		rbPut(key, (uint8_t)d.alphaToCoverageEnabled); rbPut(key, (uint8_t)d.alphaToOneEnabled);
++		rbPut(key, (uint8_t)d.rasterizationEnabled); rbPut(key, (uint64_t)d.inputPrimitiveTopology);
++		rbPut(key, (uint64_t)d.sampleMaskMVK); rbPut(key, (uint8_t)d.logicOperationEnabledMVK); rbPut(key, (uint64_t)d.logicOperationMVK);
++		rbPut(key, (uint64_t)d.maxTessellationFactor); rbPut(key, (uint8_t)d.tessellationFactorScaleEnabled);
++		rbPut(key, (uint64_t)d.tessellationFactorFormat); rbPut(key, (uint64_t)d.tessellationControlPointIndexType);
++		rbPut(key, (uint64_t)d.tessellationFactorStepFunction); rbPut(key, (uint64_t)d.tessellationOutputWindingOrder);
++		rbPut(key, (uint64_t)d.tessellationPartitionMode);
++		rbPut(key, (uint8_t)d.supportIndirectCommandBuffers);
++		for (NSUInteger i = 0; i < 31; i++) {
++			rbPut(key, (uint64_t)d.vertexBuffers[i].mutability); rbPut(key, (uint64_t)d.fragmentBuffers[i].mutability);
++		}
++		rbPut(key, (uint64_t)d.maxVertexAmplificationCount);
++		return true;
++	}
++
++	size_t rbSharedStatesInUse() {
++		std::lock_guard<std::mutex> lock(rbSharedStatesLock());
++		return rbSharedStates().size();
++	}
++}
++
++// RewindBox shared pipeline states: the state of an earlier pipeline whose descriptor equals this one, else a new one
++// compiled and offered to the next pipelines with the same descriptor.
++id<MTLRenderPipelineState> MVKGraphicsPipeline::getOrSharePipeline(MTLRenderPipelineDescriptor* plDesc,
++																	id<MTLRenderPipelineState>& plState) {
++	if (plState || rbSharingDisabled()) { return getOrCompilePipeline(plDesc, plState); }
++	std::string key;
++	if ( !rbRenderPipelineKey(plDesc, getMTLDevice(), _rbVertexCodeKey, _rbFragmentAbsent, _rbFragmentCodeKey, key) ) {
++		rbStatesUnkeyed.fetch_add(1, std::memory_order_relaxed);
++		return getOrCompilePipeline(plDesc, plState);
++	}
++	{
++		std::lock_guard<std::mutex> lock(rbSharedStatesLock());
++		auto found = rbSharedStates().find(key);
++		if (found != rbSharedStates().end()) {
++			plState = [found->second.state retain];	// retained
++			found->second.users++;
++			_rbSharedStateKey = std::move(key);
++		}
++	}
++	if (plState) {
++		uint64_t shared = rbStatesShared.fetch_add(1, std::memory_order_relaxed) + 1;
++		if (shared == 1 || (shared & 255) == 0) {
++			MVKLogInfo("RewindBox shared pipeline states: %llu shared, %llu compiled, %llu not shareable (process totals), %zu states in use",
++					   (unsigned long long)shared, (unsigned long long)rbStatesCompiled.load(std::memory_order_relaxed),
++					   (unsigned long long)rbStatesUnkeyed.load(std::memory_order_relaxed), rbSharedStatesInUse());
++		}
++		return plState;
++	}
++
++	getOrCompilePipeline(plDesc, plState);
++	if ( !plState ) { return plState; }
++	rbStatesCompiled.fetch_add(1, std::memory_order_relaxed);
++	std::lock_guard<std::mutex> lock(rbSharedStatesLock());
++	auto inserted = rbSharedStates().emplace(key, RBSharedPipelineState{plState, 1});
++	if ( !inserted.second ) {
++		// Another pipeline compiled the same state meanwhile: hold that one, drop this copy.
++		[plState release];
++		plState = [inserted.first->second.state retain];	// retained
++		inserted.first->second.users++;
++	}
++	_rbSharedStateKey = std::move(key);
++	return plState;
++}
++
++// RewindBox shared pipeline states: this pipeline no longer uses its shared state (its own reference is released by
++// the destructor right after); the state leaves the table with its last pipeline.
++void MVKGraphicsPipeline::rbReleaseSharedPipelineState() {
++	if (_rbSharedStateKey.empty()) { return; }
++	std::lock_guard<std::mutex> lock(rbSharedStatesLock());
++	auto found = rbSharedStates().find(_rbSharedStateKey);
++	if (found != rbSharedStates().end() && found->second.state == _mtlPipelineState && --found->second.users == 0) {
++		rbSharedStates().erase(found);
++	}
++	_rbSharedStateKey.clear();
++}
++
+ // Either returns an existing pipeline state or compiles a new one.
+ id<MTLRenderPipelineState> MVKGraphicsPipeline::getOrCompilePipeline(MTLRenderPipelineDescriptor* plDesc,
+ 																	 id<MTLRenderPipelineState>& plState) {
+@@ -1126,7 +1271,7 @@ void MVKGraphicsPipeline::initMTLRenderPipelineState(const VkGraphicsPipelineCre
+ 					}
+ 				}
+ 			} else {
+-				getOrCompilePipeline(plDesc, _mtlPipelineState);
++				getOrSharePipeline(plDesc, _mtlPipelineState);	// RewindBox shared pipeline states
+ 			}
+ 			[plDesc release];																				// temp release
+ 		} else {
+@@ -1180,7 +1325,7 @@ MTLRenderPipelineDescriptor* MVKGraphicsPipeline::newMTLRenderPipelineDescriptor
+ 
+ 	SPIRVShaderOutputs vtxOutputs;
+ 	std::string errorLog;
+-	if (!getShaderOutputs(_vertexModule->getSPIRV(), spv::ExecutionModelVertex, pVertexSS->pName, vtxOutputs, errorLog) ) {
++	if (!_vertexModule->getShaderInterfaceVariables(spv::StorageClassOutput, spv::ExecutionModelVertex, pVertexSS->pName, vtxOutputs, errorLog) ) {
+ 		setConfigurationResult(reportError(VK_ERROR_INITIALIZATION_FAILED, "Failed to get vertex outputs: %s", errorLog.c_str()));
+ 		return nil;
+ 	}
+@@ -1219,7 +1364,7 @@ MTLComputePipelineDescriptor* MVKGraphicsPipeline::newMTLTessVertexStageDescript
+ 
+ 	SPIRVShaderInputs tcInputs;
+ 	std::string errorLog;
+-	if (!getShaderInputs(_tessCtlModule->getSPIRV(), spv::ExecutionModelTessellationControl, pTessCtlSS->pName, tcInputs, errorLog) ) {
++	if (!_tessCtlModule->getShaderInterfaceVariables(spv::StorageClassInput, spv::ExecutionModelTessellationControl, pTessCtlSS->pName, tcInputs, errorLog) ) {
+ 		setConfigurationResult(reportError(VK_ERROR_INITIALIZATION_FAILED, "Failed to get tessellation control inputs: %s", errorLog.c_str()));
+ 		return nil;
+ 	}
+@@ -1361,11 +1506,11 @@ MTLComputePipelineDescriptor* MVKGraphicsPipeline::newMTLTessControlStageDescrip
+ 	SPIRVShaderOutputs vtxOutputs;
+ 	SPIRVShaderInputs teInputs;
+ 	std::string errorLog;
+-	if (!getShaderOutputs(_vertexModule->getSPIRV(), spv::ExecutionModelVertex, pVertexSS->pName, vtxOutputs, errorLog) ) {
++	if (!_vertexModule->getShaderInterfaceVariables(spv::StorageClassOutput, spv::ExecutionModelVertex, pVertexSS->pName, vtxOutputs, errorLog) ) {
+ 		setConfigurationResult(reportError(VK_ERROR_INITIALIZATION_FAILED, "Failed to get vertex outputs: %s", errorLog.c_str()));
+ 		return nil;
+ 	}
+-	if (!getShaderInputs(_tessEvalModule->getSPIRV(), spv::ExecutionModelTessellationEvaluation, pTessEvalSS->pName, teInputs, errorLog) ) {
++	if (!_tessEvalModule->getShaderInterfaceVariables(spv::StorageClassInput, spv::ExecutionModelTessellationEvaluation, pTessEvalSS->pName, teInputs, errorLog) ) {
+ 		setConfigurationResult(reportError(VK_ERROR_INITIALIZATION_FAILED, "Failed to get tessellation evaluation inputs: %s", errorLog.c_str()));
+ 		return nil;
+ 	}
+@@ -1405,11 +1550,11 @@ MTLRenderPipelineDescriptor* MVKGraphicsPipeline::newMTLTessRasterStageDescripto
+ 	SPIRVShaderOutputs tcOutputs, teOutputs;
+ 	SPIRVShaderInputs teInputs;
+ 	std::string errorLog;
+-	if (!getShaderOutputs(_tessCtlModule->getSPIRV(), spv::ExecutionModelTessellationControl, pTessCtlSS->pName, tcOutputs, errorLog) ) {
++	if (!_tessCtlModule->getShaderInterfaceVariables(spv::StorageClassOutput, spv::ExecutionModelTessellationControl, pTessCtlSS->pName, tcOutputs, errorLog) ) {
+ 		setConfigurationResult(reportError(VK_ERROR_INITIALIZATION_FAILED, "Failed to get tessellation control outputs: %s", errorLog.c_str()));
+ 		return nil;
+ 	}
+-	if (!getShaderOutputs(_tessEvalModule->getSPIRV(), spv::ExecutionModelTessellationEvaluation, pTessEvalSS->pName, teOutputs, errorLog) ) {
++	if (!_tessEvalModule->getShaderInterfaceVariables(spv::StorageClassOutput, spv::ExecutionModelTessellationEvaluation, pTessEvalSS->pName, teOutputs, errorLog) ) {
+ 		setConfigurationResult(reportError(VK_ERROR_INITIALIZATION_FAILED, "Failed to get tessellation evaluation outputs: %s", errorLog.c_str()));
+ 		return nil;
+ 	}
+@@ -1511,6 +1656,8 @@ bool MVKGraphicsPipeline::addVertexShaderToPipeline(MTLRenderPipelineDescriptor*
+ 	MVKMTLFunction func = getMTLFunction(shaderConfig, pVertexSS, pVertexFB, _vertexModule, "Vertex");
+ 	id<MTLFunction> mtlFunc = func.getMTLFunction();
+ 	plDesc.vertexFunction = mtlFunc;
++	_rbVertexCodeKey[0] = func.rbCodeKey[0];	// RewindBox shared pipeline states
++	_rbVertexCodeKey[1] = func.rbCodeKey[1];
+ 	if ( !mtlFunc ) { return false; }
+ 
+ 	auto& funcRslts = func.shaderConversionResults;
+@@ -1695,6 +1842,9 @@ bool MVKGraphicsPipeline::addFragmentShaderToPipeline(MTLRenderPipelineDescripto
+ 		MVKMTLFunction func = getMTLFunction(shaderConfig, pFragmentSS, pFragmentFB, _fragmentModule, "Fragment");
+ 		id<MTLFunction> mtlFunc = func.getMTLFunction();
+ 		plDesc.fragmentFunction = mtlFunc;
++		_rbFragmentAbsent = false;	// RewindBox shared pipeline states
++		_rbFragmentCodeKey[0] = func.rbCodeKey[0];
++		_rbFragmentCodeKey[1] = func.rbCodeKey[1];
+ 		if ( !mtlFunc ) { return false; }
+ 
+ 		auto& funcRslts = func.shaderConversionResults;
+@@ -2393,6 +2543,7 @@ MVKMTLFunction MVKGraphicsPipeline::getMTLFunction(SPIRVToMSLConversionConfigura
+ 
+ MVKGraphicsPipeline::~MVKGraphicsPipeline() {
+ 	@synchronized (getMTLDevice()) {
++		rbReleaseSharedPipelineState();	// RewindBox shared pipeline states
+ 		[_mtlTessVertexStageState release];
+ 		[_mtlTessVertexStageIndex16State release];
+ 		[_mtlTessVertexStageIndex32State release];
+@@ -2630,6 +2781,7 @@ protected:
  	SPIRVToMSLConversionConfiguration& getShaderConversionConfig() { return _pSLCache->_shaderLibraries[_index].first; }
  	MVKCompressor<std::string>& getCompressedMSL() { return _pSLCache->_shaderLibraries[_index].second->getCompressedMSL(); }
  	SPIRVToMSLConversionResultInfo& getShaderConversionResultInfo() { return _pSLCache->_shaderLibraries[_index].second->_shaderConversionResultInfo; }
@@ -208,7 +928,7 @@ index 7eae64c..779c6c9 100644
  	MVKShaderCacheIterator(MVKShaderLibraryCache* pSLCache) : _pSLCache(pSLCache) {}
  
  	MVKShaderLibraryCache* _pSLCache;
-@@ -2669,10 +2670,7 @@ VkResult MVKPipelineCache::writeDataImpl(size_t* pDataSize, void* pData) {
+@@ -2669,10 +2821,7 @@ VkResult MVKPipelineCache::writeDataImpl(size_t* pDataSize, void* pData) {
  			}
  		} else {
  			if (_dataSize == 0) {
@@ -220,7 +940,7 @@ index 7eae64c..779c6c9 100644
  			}
  			*pDataSize = _dataSize;
  			return VK_SUCCESS;
-@@ -2731,6 +2729,68 @@ void MVKPipelineCache::writeData(ostream& outstream, bool isCounting) {
+@@ -2731,6 +2880,71 @@ void MVKPipelineCache::writeData(ostream& outstream, bool isCounting) {
  #endif
  }
  
@@ -238,6 +958,9 @@ index 7eae64c..779c6c9 100644
 +
 +__attribute__((used)) static const char kRewindBoxCacheEntrySizes[] =
 +	"RewindBox cache size: entry sizes counted once and kept on each shader library";
++
++__attribute__((used)) static const char kRewindBoxCacheLoadLine[] =
++	"RewindBox cache load line: libraries read, MSL copied or referenced, pNext types seen";
 +
 +size_t MVKPipelineCache::countData() {
 +#if MVK_USE_CEREAL
@@ -289,7 +1012,7 @@ index 7eae64c..779c6c9 100644
  // Loads any data indicated by the creation info.
  // This is the compliment of the writeData() function. The two must be kept aligned.
  void MVKPipelineCache::readData(const VkPipelineCacheCreateInfo* pCreateInfo) {
-@@ -2747,6 +2807,14 @@ void MVKPipelineCache::readData(const VkPipelineCacheCreateInfo* pCreateInfo) {
+@@ -2747,6 +2961,25 @@ void MVKPipelineCache::readData(const VkPipelineCacheCreateInfo* pCreateInfo) {
  		istream inStream(&mb);
  		cereal::BinaryInputArchive reader(inStream);
  
@@ -297,14 +1020,25 @@ index 7eae64c..779c6c9 100644
 +		// (a read-only mapping of the cache file) instead of being copied: the caller keeps that data mapped and
 +		// unchanged until this cache, and every cache its libraries are merged into, is destroyed.
 +		bool referenceData = false;
++		// RewindBox: the first pNext structure types seen and the libraries read, for the load line below.
++		char chainTypes[64] = "";
++		size_t chainLength = 0;
++		uint32_t chainCount = 0;
++		uint32_t librariesRead = 0;
++		// RewindBox: the resource bindings the data holds and those kept in the cache (cache keys), for the same line.
++		size_t bindingsRead = 0, bindingsKept = 0;
 +		for (const auto* next = (const VkBaseInStructure*)pCreateInfo->pNext; next; next = next->pNext) {
 +			if ((uint32_t)next->sType == kRewindBoxMappedCacheDataSType) { referenceData = true; }
++			if (chainCount++ < 4 && chainLength < sizeof(chainTypes)) {
++				int written = snprintf(chainTypes + chainLength, sizeof(chainTypes) - chainLength, " 0x%08x", (uint32_t)next->sType);
++				if (written > 0) { chainLength += (size_t)written; }
++			}
 +		}
 +
  		// Read the data header...and ensure correct byte-order.
  		uint32_t hdrComponent;
  		uint8_t pcUUID[VK_UUID_SIZE];
-@@ -2784,7 +2852,17 @@ void MVKPipelineCache::readData(const VkPipelineCacheCreateInfo* pCreateInfo) {
+@@ -2784,12 +3017,25 @@ void MVKPipelineCache::readData(const VkPipelineCacheCreateInfo* pCreateInfo) {
  					reader(resultInfo);
  
  					MVKCompressor<std::string> compressedMSL;
@@ -323,7 +1057,31 @@ index 7eae64c..779c6c9 100644
  
  					// Add the shader library to the staging cache.
  					MVKShaderLibraryCache* slCache = getShaderLibraryCache(smKey);
-@@ -3063,11 +3141,23 @@ void serialize(Archive & archive, MVKShaderModuleKey& k) {
+ 					addPerformanceInterval(getPerformanceStats().pipelineCache.readPipelineCache, startTime);
+ 					slCache->addShaderLibrary(&shaderConversionConfig, resultInfo, compressedMSL);
++					librariesRead++;
++					bindingsRead += shaderConversionConfig.resourceBindings.size();
++					bindingsKept += slCache->_shaderLibraries.back().first.resourceBindings.size();
+ 
+ 					break;
+ 				}
+@@ -2801,6 +3047,15 @@ void MVKPipelineCache::readData(const VkPipelineCacheCreateInfo* pCreateInfo) {
+ 			}
+ 		}
+ 
++		// RewindBox: one line per cache loaded from data, so a journal says how the driver took it (IPA 724: the
++		// footprint of a load meant to be referenced was that of a copied one, and nothing said which it was).
++		if (librariesRead > 0) {
++			MVKLogInfo("RewindBox pipeline cache load: %u shader libraries from %zu bytes, resource bindings %zu read %zu kept; "
++					   "compressed MSL %s; pNext types%s.",
++					   librariesRead, byteCount, bindingsRead, bindingsKept,
++					   referenceData ? "referenced in the caller's data" : "copied", chainCount ? chainTypes : " none");
++		}
++
+ 	} catch (cereal::Exception& ex) {
+ 		setConfigurationResult(reportError(VK_ERROR_INITIALIZATION_FAILED, "Error reading pipeline cache data: %s", ex.what()));
+ 	}
+@@ -3063,11 +3318,23 @@ void serialize(Archive & archive, MVKShaderModuleKey& k) {
  			k.codeHash);
  }
  
@@ -349,17 +1107,599 @@ index 7eae64c..779c6c9 100644
  
  
 diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.h b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.h
-index c5b7499..596d9ec 100644
+index c5b7499..6322fd5 100644
 --- a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.h
 +++ b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.h
-@@ -154,6 +154,7 @@ protected:
+@@ -23,7 +23,9 @@
+ #include "MVKCodec.h"
+ #include "MVKSmallVector.h"
+ #include <MoltenVKShaderConverter/SPIRVToMSLConverter.h>
++#include <MoltenVKShaderConverter/SPIRVReflection.h>
+ #include <mutex>
++#include <atomic>
+ 
+ #import <Metal/Metal.h>
+ 
+@@ -39,6 +41,9 @@ class MVKShaderModule;
+ typedef struct MVKMTLFunction {
+   mvk::SPIRVToMSLConversionResultInfo shaderConversionResults;
+ 	MTLSize threadGroupSize;
++	// RewindBox shared pipeline states: the identity of this function's code (its library's MSL and entry point), both
++	// words zero when unknown (a specialized function, a library without MSL of its own): never shared then.
++	uint64_t rbCodeKey[2] = {0, 0};
+ 	id<MTLFunction> getMTLFunction() { return _mtlFunction; }
+ 
+ 	MVKMTLFunction(id<MTLFunction> mtlFunc, const mvk::SPIRVToMSLConversionResultInfo scRslts, MTLSize tgSize);
+@@ -122,7 +127,8 @@ public:
+ 	MVKShaderLibrary(MVKVulkanAPIDeviceObject* owner,
+ 					 const mvk::SPIRVToMSLConversionResultInfo& resultInfo,
+ 					 const MVKCompressor<std::string> compressedMSL,
+-					 const std::vector<std::pair<uint32_t, MVKShaderMacroValue>>* specializationMacroDef = nullptr);
++					 const std::vector<std::pair<uint32_t, MVKShaderMacroValue>>* specializationMacroDef = nullptr,
++					 bool deferCompile = false);	// RewindBox: compiled at its first use (a library read from cache data)
+ 
+ 	MVKShaderLibrary(MVKVulkanAPIDeviceObject* owner,
+ 					 const void* mslCompiledCodeData,
+@@ -149,11 +155,22 @@ protected:
+ 	void compressMSL(const std::string& msl);
+ 	void decompressMSL(std::string& msl);
+ 	MVKCompressor<std::string>& getCompressedMSL() { return _compressedMSL; }
++	void ensureCompiled();	// RewindBox: compiles a library whose compilation was deferred; any thread
+ 
+ 	MVKVulkanAPIDeviceObject* _owner;
  	id<MTLLibrary> _mtlLibrary;
  	MVKCompressor<std::string> _compressedMSL;
  	mvk::SPIRVToMSLConversionResultInfo _shaderConversionResultInfo;
 +	size_t _pipelineCacheEntrySize = 0;	// RewindBox: serialized size of this library's pipeline cache entry, 0 until counted
++	// RewindBox lazy cache libraries: the Metal library is not compiled yet (_mtlLibrary is nil until the first use);
++	// _compileLock serializes that compilation and a copy taken while it runs.
++	mutable std::mutex _compileLock;
++	std::atomic<bool> _compilePending{false};
++	// RewindBox shared pipeline states: the identity of this library's code, computed once, under the device lock of
++	// getMTLFunction(); a copy computes its own (the same bytes give the same identity).
++	uint64_t _rbCodeKey[2] = {0, 0};
++	bool _rbCodeKeyDone = false;
++	void rbFillCodeKey(uint64_t key[2]);
  
  	/** When true, representing a library created with source, but never specialized */
  	bool _maySpecializeWithMacro;
+@@ -257,8 +274,20 @@ public:
+ 	bool convert(mvk::SPIRVToMSLConversionConfiguration* pShaderConfig,
+                mvk::SPIRVToMSLConversionResult& conversionResult);
+ 
+-	/** Returns the original SPIR-V code that was specified when this object was created. */
+-	const std::vector<uint32_t>& getSPIRV() { return _spvConverter.getSPIRV(); }
++	/**
++	 * Returns the original SPIR-V code that was specified when this object was created.
++	 * RewindBox: a copy, decompressed from what this module keeps (see setSPIRV()).
++	 */
++	std::vector<uint32_t> getSPIRV();
++
++	/**
++	 * RewindBox: the interface variables of a storage class (input or output) of an entry point, as getShaderInputs() and
++	 * getShaderOutputs() of SPIRVReflection.h give them from this module's SPIR-V, into the same container type as
++	 * MVKGraphicsPipeline's. Reflected once per storage class, stage and entry point name, then copied from what this
++	 * module keeps. Returns false with the error in errorLog when the reflection fails; nothing is kept then.
++	 */
++	bool getShaderInterfaceVariables(spv::StorageClass storage, spv::ExecutionModel model, const std::string& entryName,
++									 MVKSmallVector<mvk::SPIRVShaderInterfaceVariable, 32>& vars, std::string& errorLog);
+ 
+     /** Sets the number of threads in a single compute kernel workgroup, per dimension. */
+     void setWorkgroupSize(uint32_t x, uint32_t y, uint32_t z);
+@@ -274,9 +303,24 @@ protected:
+ 	friend MVKShaderCacheIterator;
+ 
+ 	void propagateDebugName() override {}
++	void setSPIRV(const uint32_t* spirvCode, size_t wordCount);
++
++	// RewindBox: what one reflection of a stage interface gave.
++	struct ReflectedInterface {
++		spv::StorageClass storage;
++		spv::ExecutionModel model;
++		std::string entryName;
++		std::vector<mvk::SPIRVShaderInterfaceVariable> vars;
++	};
+ 
+ 	MVKShaderLibraryCache _shaderLibraryCache;
+-	mvk::SPIRVToMSLConverter _spvConverter;
++	std::vector<uint8_t> _spirvData;	// RewindBox: the SPIR-V, compressed with _spirvAlgorithm (NONE: the words as given)
++	size_t _spirvWordCount = 0;
++	MVKConfigCompressionAlgorithm _spirvAlgorithm = MVK_CONFIG_COMPRESSION_ALGORITHM_NONE;
++	uint64_t _spirvOffset = UINT64_MAX;	// RewindBox: where the stored bytes are in the spill file (UINT64_MAX: in _spirvData)
++	size_t _spirvStoredSize = 0;	// RewindBox: how many stored bytes the spill file holds for this module
++	std::vector<ReflectedInterface> _reflectedInterfaces;	// RewindBox: guarded by _reflectionLock
++	std::mutex _reflectionLock;
+ 	MVKShaderLibrary* _directMSLLibrary;
+ 	MVKShaderModuleKey _key;
+     std::mutex _accessLock;
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm
+index 3aa44a4..0fc2234 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm
+@@ -20,6 +20,11 @@
+ #include "MVKPipeline.h"
+ #include "MVKFoundation.h"
+ #include <sys/stat.h>
++#include <cstdlib>
++#include <cstring>
++#include <atomic>
++#include <cerrno>
++#include <unistd.h>
+ 
+ using namespace std;
+ using namespace mvk;
+@@ -34,6 +39,8 @@ MVKMTLFunction::MVKMTLFunction(const MVKMTLFunction& other) {
+ 	_mtlFunction = [other._mtlFunction retain];		// retained
+ 	shaderConversionResults = other.shaderConversionResults;
+ 	threadGroupSize = other.threadGroupSize;
++	rbCodeKey[0] = other.rbCodeKey[0];
++	rbCodeKey[1] = other.rbCodeKey[1];
+ }
+ 
+ MVKMTLFunction& MVKMTLFunction::operator=(const MVKMTLFunction& other) {
+@@ -44,6 +51,8 @@ MVKMTLFunction& MVKMTLFunction::operator=(const MVKMTLFunction& other) {
+ 
+ 	shaderConversionResults = other.shaderConversionResults;
+ 	threadGroupSize = other.threadGroupSize;
++	rbCodeKey[0] = other.rbCodeKey[0];
++	rbCodeKey[1] = other.rbCodeKey[1];
+ 	return *this;
+ }
+ 
+@@ -73,6 +82,8 @@ MVKMTLFunction MVKShaderLibrary::getMTLFunction(const VkSpecializationInfo* pSpe
+ 												VkPipelineCreationFeedback* pShaderFeedback,
+ 												MVKShaderModule* shaderModule) {
+ 
++	ensureCompiled();	// RewindBox lazy cache libraries: a library read from cache data is compiled here, once
++
+ 	if ( !_mtlLibrary ) { return MVKMTLFunctionNull; }
+ 
+ 	id<MTLLibrary> lib = _mtlLibrary;
+@@ -112,6 +123,7 @@ MVKMTLFunction MVKShaderLibrary::getMTLFunction(const VkSpecializationInfo* pSpe
+ 
+ 	@synchronized (getMTLDevice()) {
+ 		@autoreleasepool {
++			bool rbSpecialized = false;	// RewindBox shared pipeline states: function constants applied
+ 			NSString* mtlFuncName = @(_shaderConversionResultInfo.entryPoint.mtlFunctionName.c_str());
+ 
+ 			uint64_t startTime = pShaderFeedback ? mvkGetTimestamp() : getPerformanceTimestamp();
+@@ -130,6 +142,7 @@ MVKMTLFunction MVKShaderLibrary::getMTLFunction(const VkSpecializationInfo* pSpe
+ 				// the unspecialized Metal function.
+ 				NSArray<MTLFunctionConstant*>* mtlFCs = mtlFunc.functionConstantsDictionary.allValues;
+ 				if (mtlFCs.count > 0) {
++					rbSpecialized = true;
+ 					// The Metal shader contains function constants and expects to be specialized.
+ 					// Populate the Metal function constant values from the Vulkan specialization info.
+ 					MTLFunctionConstantValues* mtlFCVals = [[MTLFunctionConstantValues new] autorelease];
+@@ -167,13 +180,55 @@ MVKMTLFunction MVKShaderLibrary::getMTLFunction(const VkSpecializationInfo* pSpe
+ 			_owner->setMetalObjectLabel(mtlFunc, dbName);
+ 
+ 			auto& wgSize = _shaderConversionResultInfo.entryPoint.workgroupSize;
+-			return MVKMTLFunction(mtlFunc, _shaderConversionResultInfo, MTLSizeMake(getWorkgroupDimensionSize(wgSize.width, pSpecializationInfo),
++			MVKMTLFunction rbFunc(mtlFunc, _shaderConversionResultInfo, MTLSizeMake(getWorkgroupDimensionSize(wgSize.width, pSpecializationInfo),
+ 																					getWorkgroupDimensionSize(wgSize.height, pSpecializationInfo),
+ 																					getWorkgroupDimensionSize(wgSize.depth, pSpecializationInfo)));
++			// RewindBox shared pipeline states: an unspecialized function of this library's own MSL is known by its code.
++			if (mtlFunc && !rbSpecialized && lib == _mtlLibrary) { rbFillCodeKey(rbFunc.rbCodeKey); }
++			return rbFunc;
+ 		}
+ 	}
+ }
+ 
++// RewindBox shared pipeline states: two independent 64-bit hashes of the compressed MSL (its algorithm, sizes and
++// bytes) and of the entry point name. Equal libraries compiled from the same MSL give the same functions.
++void MVKShaderLibrary::rbFillCodeKey(uint64_t key[2]) {
++	if ( !_rbCodeKeyDone ) {
++		_rbCodeKeyDone = true;
++		const uint8_t* bytes = _compressedMSL.compressedData();
++		size_t size = _compressedMSL.compressedSize();
++		const std::string& name = _shaderConversionResultInfo.entryPoint.mtlFunctionName;
++		if (bytes && size && _compressedMSL._uncompressedSize && !name.empty()) {
++			uint64_t fnv = 0xcbf29ce484222325ULL, mix = 0x9e3779b97f4a7c15ULL ^ size;
++			auto addByte = [&](uint8_t b) { fnv = (fnv ^ b) * 0x100000001b3ULL; };
++			auto addWord = [&](uint64_t w) {
++				mix ^= w * 0xbf58476d1ce4e5b9ULL;
++				mix = ((mix << 31) | (mix >> 33)) * 0x94d049bb133111ebULL;
++			};
++			uint64_t header[3] = {(uint64_t)_compressedMSL._algorithm, (uint64_t)_compressedMSL._uncompressedSize, (uint64_t)size};
++			for (uint64_t w : header) { addWord(w); for (int i = 0; i < 8; i++) { addByte((uint8_t)(w >> (i * 8))); } }
++			size_t at = 0;
++			for (; at + 8 <= size; at += 8) {
++				uint64_t w;
++				memcpy(&w, bytes + at, 8);
++				addWord(w);
++				for (int i = 0; i < 8; i++) { addByte(bytes[at + i]); }
++			}
++			uint64_t tail = 0;
++			for (size_t i = 0; at + i < size; i++) { tail |= (uint64_t)bytes[at + i] << (i * 8); addByte(bytes[at + i]); }
++			addWord(tail ^ ((uint64_t)(size - at) << 56));
++			uint64_t nameWord = 0x6e616d65ULL;
++			for (char c : name) { addByte((uint8_t)c); nameWord = (nameWord * 31) ^ (uint8_t)c; }
++			addWord(nameWord ^ name.size());
++			mix ^= mix >> 30; mix *= 0xbf58476d1ce4e5b9ULL; mix ^= mix >> 27; mix *= 0x94d049bb133111ebULL; mix ^= mix >> 31;
++			_rbCodeKey[0] = fnv ? fnv : 1;
++			_rbCodeKey[1] = mix ? mix : 1;
++		}
++	}
++	key[0] = _rbCodeKey[0];
++	key[1] = _rbCodeKey[1];
++}
++
+ void MVKShaderLibrary::setEntryPointName(string& funcName) {
+ 	_shaderConversionResultInfo.entryPoint.mtlFunctionName = funcName;
+ }
+@@ -213,18 +268,73 @@ MVKShaderLibrary::MVKShaderLibrary(MVKVulkanAPIDeviceObject* owner,
+ MVKShaderLibrary::MVKShaderLibrary(MVKVulkanAPIDeviceObject* owner,
+ 								   const SPIRVToMSLConversionResultInfo& resultInfo,
+ 								   const MVKCompressor<std::string> compressedMSL,
+-								   const vector<pair<uint32_t, MVKShaderMacroValue> >* specializationMacroDef) :
++								   const vector<pair<uint32_t, MVKShaderMacroValue> >* specializationMacroDef,
++								   bool deferCompile) :
+ 	MVKBaseDeviceObject(owner->getDevice()),
+ 	_owner(owner),
++	_mtlLibrary(nil),
+ 	_maySpecializeWithMacro(specializationMacroDef == nullptr) {
+ 
+ 	_shaderConversionResultInfo = resultInfo;
+ 	_compressedMSL = compressedMSL;
++	if (deferCompile && !specializationMacroDef) {
++		// RewindBox lazy cache libraries: nothing is decompressed or compiled until a pipeline asks for a function.
++		_compilePending.store(true, memory_order_release);
++		return;
++	}
+ 	string msl;
+ 	decompressMSL(msl);
+ 	compileLibrary(msl, specializationMacroDef);
+ }
+ 
++// RewindBox: MVKPipelineCache::readData() compiled every shader library of the data with Metal's compiler while the
++// cache was being created: one newLibraryWithSource per library, thousands for a game, before the cache could serve a
++// single lookup. IPA 816-820 (22 Nov 2026): the load of the main snapshot of Super Smash Bros. Ultimate and of Hogwarts
++// Legacy never completed within a session (49 to 169 s seen, the loading thread still inside the driver), where it took
++// 2.3 s and 1.3 s on IPA 786 with Metal's own library cache warm; the engine's workers then converted and compiled again
++// 89 to 98 % of the pipelines the snapshot held, and the load's compilations (31 to 52 % of those of the session) went
++// through the same compiler as the ones a draw waited for. A library read from cache data now keeps its compressed MSL
++// and is compiled the first time a pipeline asks it for a function (getMTLFunction), on that thread, once
++// (_compileLock); a library no pipeline uses in the session is never compiled. A compilation that produces no library
++// (Metal's compiler failed or timed out) leaves the library pending: the pipeline being created fails as it does when
++// a compilation fails, and the next use tries again. The data read and written, the keys and the lookups are unchanged.
++// MVK_CONFIG_REWINDBOX_EAGER_CACHE_LIBRARIES in the environment compiles at load as before (the control of the
++// benches; nothing sets it in the app).
++__attribute__((used)) static const char kRewindBoxLazyCacheLibraries[] =
++	"RewindBox lazy cache libraries: a library read from cache data is compiled at its first use, not at load";
++
++static std::atomic<uint64_t> rewindBoxLazyCompiles{0};
++static std::atomic<uint64_t> rewindBoxLazyCompileNanos{0};
++static std::atomic<uint64_t> rewindBoxLazyCompileFailures{0};
++
++void MVKShaderLibrary::ensureCompiled() {
++	if ( !_compilePending.load(memory_order_acquire) ) { return; }
++
++	lock_guard<mutex> lock(_compileLock);
++	if ( !_compilePending.load(memory_order_relaxed) ) { return; }
++
++	uint64_t startTime = mvkGetTimestamp();
++	string msl;
++	decompressMSL(msl);
++	compileLibrary(msl);
++	uint64_t nanos = mvkGetElapsedNanoseconds(startTime);
++
++	if (_mtlLibrary) {
++		_compilePending.store(false, memory_order_release);
++	} else {
++		rewindBoxLazyCompileFailures.fetch_add(1, memory_order_relaxed);
++	}
++
++	// One line every 256 compilations: how many libraries of cache data the session has used, and at what cost.
++	uint64_t total = rewindBoxLazyCompileNanos.fetch_add(nanos, memory_order_relaxed) + nanos;
++	uint64_t count = rewindBoxLazyCompiles.fetch_add(1, memory_order_relaxed) + 1;
++	if ((count & 255) == 0 || count == 1) {
++		MVKLogInfo("RewindBox lazy cache libraries: %llu compiled at first use in %llu ms (process totals), %llu without a library",
++				   (unsigned long long)count, (unsigned long long)(total / 1000000),
++				   (unsigned long long)rewindBoxLazyCompileFailures.load(memory_order_relaxed));
++	}
++}
++
+ void MVKShaderLibrary::compileLibrary(const string& msl,
+ 									  const vector<pair<uint32_t, MVKShaderMacroValue> >* specializationMacroDef) {
+ 	MVKShaderLibraryCompiler* slc = new MVKShaderLibraryCompiler(_owner);
+@@ -273,16 +383,33 @@ MVKShaderLibrary::MVKShaderLibrary(const MVKShaderLibrary& other) :
+ 	_maySpecializeWithMacro(other._maySpecializeWithMacro),
+ 	_specializationVariants(other._specializationVariants) {
+ 
+-	_mtlLibrary = [other._mtlLibrary retain];
++	// RewindBox lazy cache libraries: a copy (a merge into another cache) of a library not compiled yet is pending
++	// too and compiles on its own; one taken while the other compiles does not wait for it.
++	if (other._compilePending.load(memory_order_acquire)) {
++		unique_lock<mutex> lock(other._compileLock, try_to_lock);
++		if (lock.owns_lock()) {
++			_mtlLibrary = [other._mtlLibrary retain];
++			_compilePending.store(other._compilePending.load(memory_order_relaxed), memory_order_release);
++		} else {
++			_mtlLibrary = nil;
++			_compilePending.store(true, memory_order_release);
++		}
++	} else {
++		_mtlLibrary = [other._mtlLibrary retain];
++	}
+ 	_shaderConversionResultInfo = other._shaderConversionResultInfo;
+ 	_compressedMSL = other._compressedMSL;
+ }
+ 
+ MVKShaderLibrary& MVKShaderLibrary::operator=(const MVKShaderLibrary& other) {
++	if (this == &other) { return *this; }
++	// RewindBox lazy cache libraries: as the copy constructor; neither library is in use by a pipeline here.
++	lock_guard<mutex> lock(other._compileLock);
+ 	if (_mtlLibrary != other._mtlLibrary) {
+ 		[_mtlLibrary release];
+ 		_mtlLibrary = [other._mtlLibrary retain];
+ 	}
++	_compilePending.store(other._compilePending.load(memory_order_relaxed), memory_order_release);
+ 	_owner = other._owner;
+ 	_shaderConversionResultInfo = other._shaderConversionResultInfo;
+ 	_compressedMSL = other._compressedMSL;
+@@ -357,11 +484,28 @@ MVKShaderLibrary* MVKShaderLibraryCache::findShaderLibrary(SPIRVToMSLConversionC
+ 	return nullptr;
+ }
+ 
++// RewindBox: a library is kept under its configuration's cacheKey(): the resource bindings a lookup reads, not the
++// pipeline layout's whole table (SPIRVToMSLConversionConfiguration::cacheKey). A library added from a conversion, read
++// from pipeline cache data (data written before this change holds the whole table: it is read, then only the key is
++// kept, and the next save writes the key) or merged from another cache. MVK_CONFIG_REWINDBOX_FULL_CACHE_KEYS in the
++// environment keeps the whole configuration as before: the control of test/melonx_cache_keys, set by nothing else.
++__attribute__((used)) static const char kRewindBoxCacheKeys[] =
++	"RewindBox cache keys: a cached library keeps the resource bindings a lookup reads, not the layout's table";
++
++static bool rewindBoxFullCacheKeys() {
++	static const bool full = getenv("MVK_CONFIG_REWINDBOX_FULL_CACHE_KEYS") != nullptr;
++	return full;
++}
++
++static SPIRVToMSLConversionConfiguration rewindBoxCacheKey(const SPIRVToMSLConversionConfiguration& shaderConfig) {
++	return rewindBoxFullCacheKeys() ? shaderConfig : shaderConfig.cacheKey();
++}
++
+ // Adds and returns a new shader library configured from the specified conversion configuration.
+ MVKShaderLibrary* MVKShaderLibraryCache::addShaderLibrary(const SPIRVToMSLConversionConfiguration* pShaderConfig,
+ 														  const SPIRVToMSLConversionResult& conversionResult) {
+ 	MVKShaderLibrary* shLib = new MVKShaderLibrary(_owner, conversionResult);
+-	_shaderLibraries.emplace_back(*pShaderConfig, shLib);
++	_shaderLibraries.emplace_back(rewindBoxCacheKey(*pShaderConfig), shLib);
+ 	return shLib;
+ }
+ 
+@@ -369,8 +513,10 @@ MVKShaderLibrary* MVKShaderLibraryCache::addShaderLibrary(const SPIRVToMSLConver
+ MVKShaderLibrary* MVKShaderLibraryCache::addShaderLibrary(const SPIRVToMSLConversionConfiguration* pShaderConfig,
+ 														  const SPIRVToMSLConversionResultInfo& resultInfo,
+ 														  const MVKCompressor<std::string> compressedMSL) {
+-	MVKShaderLibrary* shLib = new MVKShaderLibrary(_owner, resultInfo, compressedMSL);
+-	_shaderLibraries.emplace_back(*pShaderConfig, shLib);
++	// RewindBox lazy cache libraries: read from cache data, compiled at its first use.
++	static const bool eager = getenv("MVK_CONFIG_REWINDBOX_EAGER_CACHE_LIBRARIES") != nullptr;
++	MVKShaderLibrary* shLib = new MVKShaderLibrary(_owner, resultInfo, compressedMSL, nullptr, !eager);
++	_shaderLibraries.emplace_back(rewindBoxCacheKey(*pShaderConfig), shLib);
+ 	return shLib;
+ }
+ 
+@@ -379,7 +525,7 @@ void MVKShaderLibraryCache::merge(MVKShaderLibraryCache* other) {
+ 	if ( !other ) { return; }
+ 	for (auto& otherPair : other->_shaderLibraries) {
+ 		if ( !findShaderLibrary(&otherPair.first) ) {
+-			_shaderLibraries.emplace_back(otherPair.first, new MVKShaderLibrary(*otherPair.second));
++			_shaderLibraries.emplace_back(rewindBoxCacheKey(otherPair.first), new MVKShaderLibrary(*otherPair.second));
+ 			_shaderLibraries.back().second->_owner = _owner;
+ 		}
+ 	}
+@@ -393,6 +539,177 @@ MVKShaderLibraryCache::~MVKShaderLibraryCache() {
+ #pragma mark -
+ #pragma mark MVKShaderModule
+ 
++// RewindBox: a shader module keeps its SPIR-V compressed (LZ4, Apple's codec through mvkCompress) and decompresses a copy
++// for each use: a conversion to MSL (a library no cache holds) and a reflection of a stage interface, made once per
++// module, storage class, stage and entry point (getShaderInterfaceVariables) where MVKGraphicsPipeline made it for every
++// pipeline. IPA 764, Super Smash Bros. Ultimate (11 145 programs): 695 MiB of the 1 350 MiB of live native heap were the
++// words this constructor copied (SPIRVToMSLConverter::setSPIRV). MVK_CONFIG_REWINDBOX_RAW_SPIRV in the environment keeps
++// the words as given (the control; nothing sets it in the app); the reflection is kept either way.
++__attribute__((used)) static const char kRewindBoxSPIRVStore[] =
++	"RewindBox SPIR-V store: a shader module keeps its SPIR-V compressed and reflects each stage interface once";
++
++static bool rewindBoxRawSPIRV() {
++	static const bool raw = getenv("MVK_CONFIG_REWINDBOX_RAW_SPIRV") != nullptr;
++	return raw;
++}
++
++// RewindBox (eighth part): the compressed SPIR-V of a module goes to an unlinked temporary file of the process and is read
++// back for each use (the same uses as above), instead of staying in the heap. IPA 767, Super Smash Bros. Ultimate (22 490
++// modules, 177 conversions in the session): the compressed words were still the first allocation site of the native heap,
++// 358 of 1 023 MiB live; Hogwarts Legacy is ended by iOS in the castle courtyard with the device at 4 % available. Pages
++// of a file are not part of the process footprint and the system can drop them; the file is unlinked as soon as it is
++// created, so the system frees it when the process ends. Writes go at offsets taken atomically (pwrite), reads with pread:
++// any thread. When the file cannot be created, written or would pass 4 GiB, a module keeps its bytes in memory as the
++// sixth part does. MVK_CONFIG_REWINDBOX_SPIRV_IN_MEMORY in the environment keeps them in memory (the control; nothing sets
++// it in the app); the MVK_CONFIG_REWINDBOX_RAW_SPIRV control keeps the words in memory as given.
++__attribute__((used)) static const char kRewindBoxSPIRVSpill[] =
++	"RewindBox SPIR-V spill: a shader module's compressed SPIR-V is kept in an unlinked temporary file, not in the heap";
++
++namespace {
++	class RewindBoxSPIRVSpill {
++	public:
++		static constexpr uint64_t kLimit = 4ull << 30;
++		static constexpr uint64_t kNotSpilled = UINT64_MAX;
++
++		RewindBoxSPIRVSpill() {
++			if (getenv("MVK_CONFIG_REWINDBOX_SPIRV_IN_MEMORY") || getenv("MVK_CONFIG_REWINDBOX_RAW_SPIRV")) { return; }
++			@autoreleasepool {
++				NSString* dir = NSTemporaryDirectory();
++				std::string path = dir ? std::string(dir.fileSystemRepresentation) : std::string("/tmp");
++				if (path.empty() || path.back() != '/') { path += '/'; }
++				path += "rewindbox-spirv-XXXXXX";
++				std::vector<char> name(path.begin(), path.end());
++				name.push_back('\0');
++				int fd = mkstemp(name.data());
++				if (fd >= 0) {
++					unlink(name.data());
++					_fd = fd;
++					MVKBaseObject::reportMessage(nullptr, MVK_CONFIG_LOG_LEVEL_INFO,
++												 "RewindBox SPIR-V spill: compressed SPIR-V kept in an unlinked file of %s.", dir ? dir.UTF8String : "/tmp");
++				} else {
++					MVKBaseObject::reportMessage(nullptr, MVK_CONFIG_LOG_LEVEL_INFO,
++												 "RewindBox SPIR-V spill: no temporary file (errno %d); SPIR-V kept in memory.", errno);
++				}
++			}
++		}
++
++		/** The offset where all of the bytes were written, or kNotSpilled when they stay in memory. */
++		uint64_t write(const uint8_t* data, size_t size) {
++			if (_fd < 0 || size == 0) { return kNotSpilled; }
++			uint64_t offset = _next.fetch_add(size);
++			if (offset + size > kLimit) { return kNotSpilled; }
++			size_t done = 0;
++			while (done < size) {
++				ssize_t n = pwrite(_fd, data + done, size - done, (off_t)(offset + done));
++				if (n < 0 && errno == EINTR) { continue; }
++				if (n <= 0) { return kNotSpilled; }
++				done += (size_t)n;
++			}
++			return offset;
++		}
++
++		bool read(uint64_t offset, uint8_t* data, size_t size) {
++			size_t done = 0;
++			while (done < size) {
++				ssize_t n = pread(_fd, data + done, size - done, (off_t)(offset + done));
++				if (n < 0 && errno == EINTR) { continue; }
++				if (n <= 0) { return false; }
++				done += (size_t)n;
++			}
++			return true;
++		}
++
++	private:
++		int _fd = -1;
++		std::atomic<uint64_t> _next{0};
++	};
++
++	RewindBoxSPIRVSpill& rewindBoxSPIRVSpill() {
++		static RewindBoxSPIRVSpill spill;
++		return spill;
++	}
++}
++
++void MVKShaderModule::setSPIRV(const uint32_t* spirvCode, size_t wordCount) {
++	size_t byteCount = wordCount * sizeof(uint32_t);
++	_spirvWordCount = wordCount;
++	_spirvData.resize(byteCount);
++	size_t stored = 0;
++	if ( !rewindBoxRawSPIRV() ) {
++		stored = mvkCompress((const uint8_t*)spirvCode, byteCount, _spirvData.data(), byteCount, MVK_CONFIG_COMPRESSION_ALGORITHM_LZ4);
++	}
++	if (stored) {
++		_spirvAlgorithm = MVK_CONFIG_COMPRESSION_ALGORITHM_LZ4;
++	} else {
++		// The control, or words LZ4 does not make smaller: kept as given.
++		_spirvAlgorithm = MVK_CONFIG_COMPRESSION_ALGORITHM_NONE;
++		if (byteCount) { memcpy(_spirvData.data(), spirvCode, byteCount); }
++		stored = byteCount;
++	}
++	_spirvData.resize(stored);
++	// RewindBox (eighth part): the stored bytes to the spill file; kept here when they cannot go there.
++	_spirvOffset = rewindBoxSPIRVSpill().write(_spirvData.data(), stored);
++	if (_spirvOffset != RewindBoxSPIRVSpill::kNotSpilled) {
++		_spirvStoredSize = stored;
++		std::vector<uint8_t>().swap(_spirvData);
++	} else {
++		_spirvData.shrink_to_fit();
++	}
++}
++
++std::vector<uint32_t> MVKShaderModule::getSPIRV() {
++	std::vector<uint32_t> spirv(_spirvWordCount);
++	if (_spirvWordCount) {
++		size_t byteCount = _spirvWordCount * sizeof(uint32_t);
++		std::vector<uint8_t> spilled;
++		const std::vector<uint8_t>* stored = &_spirvData;
++		if (_spirvOffset != RewindBoxSPIRVSpill::kNotSpilled) {
++			spilled.resize(_spirvStoredSize);
++			if ( !rewindBoxSPIRVSpill().read(_spirvOffset, spilled.data(), _spirvStoredSize) ) {
++				reportError(VK_ERROR_INITIALIZATION_FAILED, "RewindBox SPIR-V spill: %zu bytes of SPIR-V not read back (errno %d).", _spirvStoredSize, errno);
++				spirv.clear();
++				return spirv;
++			}
++			stored = &spilled;
++		}
++		size_t read = mvkDecompress(stored->data(), stored->size(), (uint8_t*)spirv.data(), byteCount, _spirvAlgorithm);
++		if (read != byteCount) {
++			reportError(VK_ERROR_INITIALIZATION_FAILED, "RewindBox SPIR-V store: %zu of %zu bytes of SPIR-V decompressed.", read, byteCount);
++			spirv.clear();
++		}
++	}
++	return spirv;
++}
++
++bool MVKShaderModule::getShaderInterfaceVariables(spv::StorageClass storage, spv::ExecutionModel model, const string& entryName,
++												  MVKSmallVector<SPIRVShaderInterfaceVariable, 32>& vars, string& errorLog) {
++	{
++		lock_guard<mutex> lock(_reflectionLock);
++		for (const auto& reflected : _reflectedInterfaces) {
++			if (reflected.storage == storage && reflected.model == model && reflected.entryName == entryName) {
++				vars.clear();
++				for (const auto& var : reflected.vars) { vars.push_back(var); }
++				return true;
++			}
++		}
++	}
++
++	// Reflected without the lock, into the caller's container type: two threads may reflect the same interface at once,
++	// and they find the same variables; the first one kept stays.
++	auto spirv = getSPIRV();
++	bool wasReflected = (storage == spv::StorageClassOutput
++						 ? getShaderOutputs(spirv, model, entryName, vars, errorLog)
++						 : getShaderInputs(spirv, model, entryName, vars, errorLog));
++	if ( !wasReflected ) { return false; }
++
++	lock_guard<mutex> lock(_reflectionLock);
++	for (const auto& reflected : _reflectedInterfaces) {
++		if (reflected.storage == storage && reflected.model == model && reflected.entryName == entryName) { return true; }
++	}
++	_reflectedInterfaces.push_back({storage, model, entryName, std::vector<SPIRVShaderInterfaceVariable>(vars.begin(), vars.end())});
++	return true;
++}
++
+ MVKMTLFunction MVKShaderModule::getMTLFunction(SPIRVToMSLConversionConfiguration* pShaderConfig,
+ 											   const VkSpecializationInfo* pSpecializationInfo,
+ 											   MVKPipeline* pipeline,
+@@ -421,8 +738,12 @@ bool MVKShaderModule::convert(SPIRVToMSLConversionConfiguration* pShaderConfig,
+ 	bool shouldLogCode = mvkCfg.debugMode;
+ 	bool shouldLogEstimatedGLSL = shouldLogCode && mvkCfg.shaderLogEstimatedGLSL;
+ 
++	// RewindBox: the module's SPIR-V, decompressed for this conversion only (see setSPIRV()).
++	SPIRVToMSLConverter spvConverter;
++	spvConverter.setSPIRV(getSPIRV());
++
+ 	uint64_t startTime = getPerformanceTimestamp();
+-	bool wasConverted = _spvConverter.convert(*pShaderConfig, conversionResult, shouldLogCode, shouldLogCode, shouldLogEstimatedGLSL);
++	bool wasConverted = spvConverter.convert(*pShaderConfig, conversionResult, shouldLogCode, shouldLogCode, shouldLogEstimatedGLSL);
+ 	addPerformanceInterval(getPerformanceStats().shaderCompilation.spirvToMSL, startTime);
+ 
+ 	const char* dumpDir = getMVKConfig().shaderDumpDir;
+@@ -444,7 +765,7 @@ bool MVKShaderModule::convert(SPIRVToMSLConversionConfiguration* pShaderConfig,
+ 		snprintf(path, sizeof(path), "%s/shader%s-%016zx.spv", dumpDir, type, _key.codeHash);
+ 		FILE* file = fopen(path, "wb");
+ 		if (file) {
+-			fwrite(_spvConverter.getSPIRV().data(), sizeof(uint32_t), _spvConverter.getSPIRV().size(), file);
++			fwrite(spvConverter.getSPIRV().data(), sizeof(uint32_t), spvConverter.getSPIRV().size(), file);
+ 			fclose(file);
+ 		}
+ 		snprintf(path, sizeof(path), "%s/shader%s-%016zx.metal", dumpDir, type, _key.codeHash);
+@@ -504,7 +825,7 @@ MVKShaderModule::MVKShaderModule(MVKDevice* device,
+ 			codeHash = mvkHash(pCreateInfo->pCode, spvCount);
+ 			addPerformanceInterval(getPerformanceStats().shaderCompilation.hashShaderCode, startTime);
+ 
+-			_spvConverter.setSPIRV(pCreateInfo->pCode, spvCount);
++			setSPIRV(pCreateInfo->pCode, spvCount);
+ 
+ 			break;
+ 		}
 diff --git a/MoltenVK/MoltenVK/Utility/MVKCodec.h b/MoltenVK/MoltenVK/Utility/MVKCodec.h
 index c5e1561..5ffded5 100644
 --- a/MoltenVK/MoltenVK/Utility/MVKCodec.h
@@ -393,3 +1733,76 @@ index c5e1561..5ffded5 100644
  	size_t _uncompressedSize = 0;
  	MVKConfigCompressionAlgorithm _algorithm = MVK_CONFIG_COMPRESSION_ALGORITHM_NONE;
  };
+diff --git a/MoltenVKShaderConverter/MoltenVKShaderConverter/SPIRVToMSLConverter.cpp b/MoltenVKShaderConverter/MoltenVKShaderConverter/SPIRVToMSLConverter.cpp
+index 406f4f8..68579af 100644
+--- a/MoltenVKShaderConverter/MoltenVKShaderConverter/SPIRVToMSLConverter.cpp
++++ b/MoltenVKShaderConverter/MoltenVKShaderConverter/SPIRVToMSLConverter.cpp
+@@ -245,6 +245,41 @@ MVK_PUBLIC_SYMBOL void SPIRVToMSLConversionConfiguration::alignWith(const SPIRVT
+     }
+ }
+ 
++// RewindBox: the configuration a cached shader library is kept under, without the resource bindings that decide nothing.
++// A pipeline layout lists every binding of its descriptor set layouts, for each of the five stages when Metal argument
++// buffers are used, whether a shader uses it or not; the cache then holds that whole table once per library, in memory
++// and in the pipeline cache data (MeloNX declares 130 bindings per stage: about 1 250 entries of 136 bytes per library,
++// 792 MiB of 4 669 libraries in IPA 724, read, copied at each merge and written again whole at each save).
++// What reads a cached configuration's resource bindings:
++// - matches(): only those of the entry point's stage that are used by the shader;
++// - alignWith(): a binding of the other configuration takes the used flag of the last binding here that matches it, and
++//   false when none does.
++// So a binding that is not used gives false, which is what its absence gives. It is dropped, unless a used binding before
++// it matches it: then it is the last match, its false wins over that true, and it stays. Every other member is copied.
++MVK_PUBLIC_SYMBOL SPIRVToMSLConversionConfiguration SPIRVToMSLConversionConfiguration::cacheKey() const {
++	SPIRVToMSLConversionConfiguration key;
++	key.options = options;
++	key.shaderInputs = shaderInputs;
++	key.shaderOutputs = shaderOutputs;
++	key.discreteDescriptorSets = discreteDescriptorSets;
++	key.dynamicBufferDescriptors = dynamicBufferDescriptors;
++
++	size_t usedCount = 0;
++	for (const auto& rb : resourceBindings) { if (rb.outIsUsedByShader) { usedCount++; } }
++	key.resourceBindings.reserve(usedCount);
++
++	for (const auto& rb : resourceBindings) {
++		bool keep = rb.outIsUsedByShader;
++		if ( !keep ) {
++			for (const auto& kept : key.resourceBindings) {
++				if (kept.outIsUsedByShader && kept.matches(rb)) { keep = true; break; }
++			}
++		}
++		if (keep) { key.resourceBindings.push_back(rb); }
++	}
++	return key;
++}
++
+ 
+ #pragma mark -
+ #pragma mark SPIRVToMSLConverter
+diff --git a/MoltenVKShaderConverter/MoltenVKShaderConverter/SPIRVToMSLConverter.h b/MoltenVKShaderConverter/MoltenVKShaderConverter/SPIRVToMSLConverter.h
+index bffc072..7789122 100644
+--- a/MoltenVKShaderConverter/MoltenVKShaderConverter/SPIRVToMSLConverter.h
++++ b/MoltenVKShaderConverter/MoltenVKShaderConverter/SPIRVToMSLConverter.h
+@@ -190,6 +190,12 @@ namespace mvk {
+         /** Aligns certain aspects of this configuration with the source configuration. */
+         void alignWith(const SPIRVToMSLConversionConfiguration& srcContext);
+ 
++		/**
++		 * RewindBox: the copy of this configuration a cached shader library is kept under. Everything is copied
++		 * except the resource bindings neither matches() nor alignWith() can read a result from: see the definition.
++		 */
++		SPIRVToMSLConversionConfiguration cacheKey() const;
++
+ 	} SPIRVToMSLConversionConfiguration;
+ 
+ 
+@@ -285,6 +291,9 @@ namespace mvk {
+ 		/** Sets the SPIRV code. */
+ 		void setSPIRV(const std::vector<uint32_t>& spirv) { _spirv = spirv; }
+ 
++		/** RewindBox: sets the SPIRV code, taking the vector (MVKShaderModule's decompressed copy). */
++		void setSPIRV(std::vector<uint32_t>&& spirv) { _spirv = std::move(spirv); }
++
+ 		/**
+ 		 * Sets the SPIRV code from the specified array of values.
+ 		 * The length parameter indicates the number of uint values to store.

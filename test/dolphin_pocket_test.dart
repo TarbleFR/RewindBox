@@ -249,6 +249,7 @@ void main() {
               provenance: provenance,
               client: client,
               overlayIndex: () async => '{"overlays":[]}',
+              communitySkinsIndex: () async => '{"version": 1, "skins": []}',
             );
             final archive = LibretroSkinCatalogEntry(
               id: '$console-${ranges ? 'range' : 'whole'}',

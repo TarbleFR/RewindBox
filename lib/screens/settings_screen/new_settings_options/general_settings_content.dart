@@ -659,11 +659,12 @@ class GeneralSettingsContentState extends State<GeneralSettingsContent>
                   const GlassGap(),
                   () {
                     final index = currentItemIdx++;
+                    final focused =
+                        widget.isContentFocused &&
+                        widget.selectedContentIndex == index;
                     return SettingRow(
                       key: _itemKeys[index],
-                      focused:
-                          widget.isContentFocused &&
-                          widget.selectedContentIndex == index,
+                      focused: focused,
                       title: AppLocale.allFilesAccess.getString(context),
                       subtitle: '',
                       subtitleWidget: Column(
@@ -688,9 +689,11 @@ class GeneralSettingsContentState extends State<GeneralSettingsContent>
                             AppLocale.allFilesAccessSubtitle.getString(context),
                             style: theme.textTheme.bodyMedium?.copyWith(
                               fontSize: 8.r,
-                              color: theme.colorScheme.onSurface.withValues(
-                                alpha: 0.5,
-                              ),
+                              color:
+                                  (focused
+                                          ? theme.colorScheme.surface
+                                          : theme.colorScheme.onSurface)
+                                      .withValues(alpha: focused ? 0.7 : 0.5),
                             ),
                           ),
                         ],

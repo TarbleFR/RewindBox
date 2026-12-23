@@ -1,0 +1,557 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index dd700ea22..1c49fe322 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -5523,8 +5523,10 @@ static int tex_need_pfv(MTLPixelFormat base, MTLPixelFormat view) {
+ // Cache tables on the replay hot path always use nvn_hmap (C hash, keys not boxed); the table stores CFBridgingRetain'ed objects, CFRelease'd on replace / delete
+ static void hm_rel(void *v) { CFRelease(v); }
+ static __unsafe_unretained id hm_get_id(const nvn_hmap *m, const void *k) { return (__bridge id)nvn_hm_get(m, k); }
+-static void hm_put_id(nvn_hmap *m, const void *k, id o) { void *old = nvn_hm_put(m, k, (void *)CFBridgingRetain(o)); if (old) CFRelease(old); }
+-static void hm_del_id(nvn_hmap *m, const void *k) { void *old = nvn_hm_del(m, k); if (old) CFRelease(old); }
++static void rb_hm_hook_put(nvn_hmap *m, const void *k, void *old, void *nw);
++static void rb_hm_hook_del(nvn_hmap *m, const void *k, void *old);
++static void hm_put_id(nvn_hmap *m, const void *k, id o) { void *nv = (void *)CFBridgingRetain(o); void *old = nvn_hm_put(m, k, nv); rb_hm_hook_put(m, k, old, nv); if (old) CFRelease(old); }
++static void hm_del_id(nvn_hmap *m, const void *k) { void *old = nvn_hm_del(m, k); if (old) { rb_hm_hook_del(m, k, old); CFRelease(old); } }
+ static nvn_hmap g_by_serial = {.klen = 8};     // Serial → MTLTexture / NvPkg / NvProg
+ static pthread_mutex_t g_smu = PTHREAD_MUTEX_INITIALIZER;
+ // Serial table generation: +1 when entries are added / removed or a packaged texture is replaced. Downstream caches (texture views, programs) record the generation at fetch time; if it is unchanged they can be used directly without another table lookup
+@@ -5602,6 +5604,143 @@ static void alias_key_of(alias_key *k, const tex_t *t) {
+ static nvn_hmap g_alias = {.klen = sizeof(alias_key)};
+ static nvn_hmap g_alias_seen = {.klen = sizeof(alias_key)};   // key → g_fence + 1 at its last lookup or creation (alias_take_over spares entries looked up lately)
+ static nvn_hmap g_alias_wrote = {.klen = sizeof(alias_key)};   // key → g_fence + 1 at its last GPU write (gpw_mark), under g_smu
++// RewindBox (patch 0443): per-pool compact alias index (precomputed byte spans + write fence)
++// and O(1) reverse indices for g_by_serial / g_ghost / shared NvPkg under g_smu. Eliminates
++// O(N^2) table scans and repeated nvn_tex_layout() calls during dynamic-resolution resize bursts
++// in alias_take_over(), alias_overwritten(), serial_holds(), pkg_unshare(), and init_src().
++// Opt-out via S2A_RB_ALIAS_FAST=0.
++static _Atomic int g_rb_alias_fast_opt;
++static int rb_alias_fast_on(void) { return rb_pacing_setting(&g_rb_alias_fast_opt, "S2A_RB_ALIAS_FAST"); }
++typedef struct { alias_key k; int64_t lo, hi; void *val; uint64_t wrote; } rb_alias_ent;
++typedef struct { rb_alias_ent *e; uint32_t n, cap; nvn_hmap pos; } rb_alias_pool;
++static nvn_hmap g_alias_pools = {.klen = 8};   // uint64_t pool -> rb_alias_pool *, under g_smu
++typedef struct { uint32_t n, cap; uint64_t *heap; uint64_t s[4]; } rb_ser_rev_b;
++static nvn_hmap g_rb_ser_rev = {.klen = sizeof(void *)};      // void *obj -> rb_ser_rev_b *, under g_smu
++static nvn_hmap g_rb_ghost_rev = {.klen = sizeof(void *)};    // void *obj -> (void *)(uintptr_t)count, under g_smu
++static nvn_hmap g_rb_pkg_shared = {.klen = sizeof(void *)};   // void *mtl -> (void *)(uintptr_t)count, under g_smu
++static void rb_alias_pool_free(void *v) {
++    rb_alias_pool *p = v; if (!p) return;
++    free(p->e); free(p->pos.keys); free(p->pos.vals); free(p);
++}
++static void rb_ser_rev_free(void *v) {
++    rb_ser_rev_b *b = v; if (!b) return;
++    free(b->heap); free(b);
++}
++static void rb_alias_idx_put(const alias_key *ak, void *val) {
++    uint64_t pk = ak->pool;
++    rb_alias_pool *p = nvn_hm_get(&g_alias_pools, &pk);
++    if (!p) {
++        p = calloc(1, sizeof *p);
++        if (!p) abort();
++        p->pos.klen = sizeof(alias_key);
++        nvn_hm_put(&g_alias_pools, &pk, p);
++    }
++    uintptr_t slot = (uintptr_t)nvn_hm_get(&p->pos, ak);
++    if (slot) { p->e[slot - 1].val = val; return; }
++    if (p->n == p->cap) {
++        uint32_t nc = p->cap ? p->cap * 2 : 16;
++        rb_alias_ent *ne = realloc(p->e, (size_t)nc * sizeof *ne);
++        if (!ne) abort();
++        p->e = ne; p->cap = nc;
++    }
++    nvn_texlayout L; nvn_tex_layout(&ak->d, &L);
++    uint32_t idx = p->n++;
++    p->e[idx] = (rb_alias_ent){.k = *ak, .lo = ak->off, .hi = ak->off + (int64_t)L.size, .val = val, .wrote = 0};
++    nvn_hm_put(&p->pos, ak, (void *)(uintptr_t)(idx + 1));
++}
++static void rb_alias_idx_del(const alias_key *ak) {
++    uint64_t pk = ak->pool;
++    rb_alias_pool *p = nvn_hm_get(&g_alias_pools, &pk);
++    if (!p) return;
++    uintptr_t slot = (uintptr_t)nvn_hm_del(&p->pos, ak);
++    if (!slot) return;
++    uint32_t idx = (uint32_t)(slot - 1), last = --p->n;
++    if (idx != last) {
++        p->e[idx] = p->e[last];
++        nvn_hm_put(&p->pos, &p->e[idx].k, (void *)(uintptr_t)(idx + 1));
++    }
++    if (!p->n) { nvn_hm_del(&g_alias_pools, &pk); rb_alias_pool_free(p); }
++}
++static void rb_alias_idx_wrote(const alias_key *ak, uint64_t fence) {
++    uint64_t pk = ak->pool;
++    rb_alias_pool *p = nvn_hm_get(&g_alias_pools, &pk);
++    if (!p) return;
++    uintptr_t slot = (uintptr_t)nvn_hm_get(&p->pos, ak);
++    if (slot) p->e[slot - 1].wrote = fence;
++}
++static void rb_alias_idx_replace_val(void *old_val, void *new_val) {
++    if (!old_val || old_val == new_val || !g_alias_pools.n) return;
++    for (uint32_t i = 0; i < g_alias_pools.cap; i++) {
++        rb_alias_pool *p = g_alias_pools.vals[i]; if (!p) continue;
++        for (uint32_t j = 0; j < p->n; j++) if (p->e[j].val == old_val) p->e[j].val = new_val;
++    }
++}
++static void rb_ser_rev_add(void *obj, uint64_t ser) {
++    if (!obj) return;
++    rb_ser_rev_b *b = nvn_hm_get(&g_rb_ser_rev, &obj);
++    if (!b) {
++        b = calloc(1, sizeof *b);
++        if (!b) abort();
++        b->s[0] = ser; b->n = 1;
++        nvn_hm_put(&g_rb_ser_rev, &obj, b);
++        return;
++    }
++    uint64_t *arr = b->heap ? b->heap : b->s;
++    for (uint32_t i = 0; i < b->n; i++) if (arr[i] == ser) return;
++    if (!b->heap && b->n < 4) { b->s[b->n++] = ser; return; }
++    if (!b->heap) {
++        b->cap = 8; b->heap = malloc((size_t)b->cap * sizeof(uint64_t));
++        if (!b->heap) abort();
++        memcpy(b->heap, b->s, (size_t)b->n * sizeof(uint64_t));
++    } else if (b->n == b->cap) {
++        uint32_t nc = b->cap * 2;
++        uint64_t *nh = realloc(b->heap, (size_t)nc * sizeof(uint64_t));
++        if (!nh) abort();
++        b->heap = nh; b->cap = nc;
++    }
++    b->heap[b->n++] = ser;
++}
++static void rb_ser_rev_del(void *obj, uint64_t ser) {
++    if (!obj) return;
++    rb_ser_rev_b *b = nvn_hm_get(&g_rb_ser_rev, &obj);
++    if (!b) return;
++    uint64_t *arr = b->heap ? b->heap : b->s;
++    for (uint32_t i = 0; i < b->n; i++) {
++        if (arr[i] != ser) continue;
++        arr[i] = arr[--b->n];
++        if (!b->n) { nvn_hm_del(&g_rb_ser_rev, &obj); rb_ser_rev_free(b); }
++        return;
++    }
++}
++static void rb_ser_rev_replace(void *old_obj, void *new_obj) {
++    if (!old_obj || old_obj == new_obj) return;
++    rb_ser_rev_b *b = nvn_hm_del(&g_rb_ser_rev, &old_obj);
++    if (!b) return;
++    if (!nvn_hm_get(&g_rb_ser_rev, &new_obj)) { nvn_hm_put(&g_rb_ser_rev, &new_obj, b); return; }
++    uint64_t *arr = b->heap ? b->heap : b->s;
++    for (uint32_t i = 0; i < b->n; i++) rb_ser_rev_add(new_obj, arr[i]);
++    rb_ser_rev_free(b);
++}
++static void rb_cnt_map_add(nvn_hmap *m, void *obj, int delta) {
++    if (!obj || !delta) return;
++    uintptr_t c = (uintptr_t)nvn_hm_get(m, &obj);
++    if (delta > 0) nvn_hm_put(m, &obj, (void *)(c + (uintptr_t)delta));
++    else if (c <= (uintptr_t)(-delta)) nvn_hm_del(m, &obj);
++    else nvn_hm_put(m, &obj, (void *)(c - (uintptr_t)(-delta)));
++}
++static void rb_cnt_map_replace(nvn_hmap *m, void *old_obj, void *new_obj) {
++    if (!old_obj || old_obj == new_obj) return;
++    uintptr_t c = (uintptr_t)nvn_hm_del(m, &old_obj);
++    if (!c) return;
++    uintptr_t cur = (uintptr_t)nvn_hm_get(m, &new_obj);
++    nvn_hm_put(m, &new_obj, (void *)(cur + c));
++}
++static void rb_alias_idx_clear(void) {
++    nvn_hm_clear(&g_alias_pools, rb_alias_pool_free);
++    nvn_hm_clear(&g_rb_ser_rev, rb_ser_rev_free);
++    nvn_hm_clear(&g_rb_ghost_rev, NULL);
++    nvn_hm_clear(&g_rb_pkg_shared, NULL);
++}
+ // Upstream S2Arm 66eb6fbf7: key → extra MTLTextureUsage learned from tex_upgrade (under g_smu, capped at 4096)
+ static nvn_hmap g_alias_usage = {.klen = sizeof(alias_key)};
+ static _Atomic uint32_t g_alias_usage_n;
+@@ -5651,15 +5790,25 @@ void nvn_be_alias_drop_pool(const void *pool) {
+     if (rb_pso_cap_on() || nvn_be_guest_hint_on()) rb_ra_pool_gone(pool);
+     pthread_mutex_lock(&g_smu);
+     uint32_t n = 0; alias_key *ks = NULL;
+-    for (uint32_t i = 0; i < g_alias.cap; i++) {
+-        if (!g_alias.vals[i]) continue;
+-        alias_key k; memcpy(&k, g_alias.keys + (size_t)i * g_alias.klen, sizeof k);
+-        if (k.pool != (uint64_t)(uintptr_t)pool) continue;
+-        alias_key *nk = realloc(ks, (n + 1) * sizeof *ks); if (!nk) break; ks = nk; ks[n++] = k;
++    if (rb_alias_fast_on()) {
++        uint64_t pk = (uint64_t)(uintptr_t)pool;
++        rb_alias_pool *ap = nvn_hm_get(&g_alias_pools, &pk);
++        if (ap && ap->n) {
++            ks = malloc((size_t)ap->n * sizeof *ks);
++            if (ks) { for (uint32_t i = 0; i < ap->n; i++) ks[n++] = ap->e[i].k; }
++        }
++    } else {
++        for (uint32_t i = 0; i < g_alias.cap; i++) {
++            if (!g_alias.vals[i]) continue;
++            alias_key k; memcpy(&k, g_alias.keys + (size_t)i * g_alias.klen, sizeof k);
++            if (k.pool != (uint64_t)(uintptr_t)pool) continue;
++            alias_key *nk = realloc(ks, (n + 1) * sizeof *ks); if (!nk) break; ks = nk; ks[n++] = k;
++        }
+     }
+     for (uint32_t j = 0; j < n; j++) {
+         void *old = nvn_hm_del(&g_alias, &ks[j]);
+         if (!old) continue;
++        rb_alias_idx_del(&ks[j]);
+         nvn_hm_del(&g_alias_seen, &ks[j]); nvn_hm_del(&g_alias_wrote, &ks[j]); vpw_del_locked(&ks[j]);
+         id o = CFBridgingRelease(old);
+         if (g_alias_set) CFSetRemoveValue(g_alias_set, (__bridge const void *)o);
+@@ -5699,7 +5848,18 @@ static int alias_recent(uint64_t at) {   // at: g_fence + 1 at a lookup, a creat
+ static uint64_t g_alias_taken;   // shared textures evicted when another texture took over their storage (for the memory report)
+ static nvn_hmap g_ghost;   // defined below (finalized texture serials)
+ static nvn_hmap g_ghost_active = {.klen = 8};   // finalized serials resolved while the current submission is encoded (serial → retained object), under g_smu; see ghost_finish_submission
+-static int serial_holds(nvn_hmap *m, id o) { for (uint32_t i = 0; i < m->cap; i++) if (m->vals[i] && (m->vals[i] == (__bridge void *)o || pkg_tex_of((__bridge id)m->vals[i]) == o)) return 1; return 0; }
++static int serial_holds(nvn_hmap *m, id o) {
++    if (!m->n) return 0;
++    if (rb_alias_fast_on()) {
++        void *op = (__bridge void *)o;
++        if (!g_rb_pkg_shared.n || !nvn_hm_get(&g_rb_pkg_shared, &op)) {
++            if (m == &g_by_serial) return nvn_hm_get(&g_rb_ser_rev, &op) != NULL;
++            if (m == &g_ghost) return nvn_hm_get(&g_rb_ghost_rev, &op) != NULL;
++        }
++    }
++    for (uint32_t i = 0; i < m->cap; i++) if (m->vals[i] && (m->vals[i] == (__bridge void *)o || pkg_tex_of((__bridge id)m->vals[i]) == o)) return 1;
++    return 0;
++}
+ // Storage written over by another texture (Switch / Ryujinx semantics: textures over the same memory share its bytes; once another texture's GPU write lands there, the
+ //   earlier one's content is gone, and Ryujinx's texture cache drops the overlapped host texture). 11-05 Ocarina of Time on Switch 2: its shadow map changes size nearly
+ //   every frame and each size is a new live texture object over the same storage (429 depth textures 961x961..1280x1280 at one pool offset in a 120 s Mac run, 6 MB of
+@@ -5709,6 +5869,17 @@ static int serial_holds(nvn_hmap *m, id o) { for (uint32_t i = 0; i < m->cap; i+
+ static uint64_t g_alias_dead;   // live objects' textures dropped as overwritten (alias_take_over)
+ static uint64_t *g_alias_dead_ser; static uint32_t g_alias_dead_n, g_alias_dead_cap;   // their serials, under g_smu, until alias_dead_views
+ static int alias_overwritten(const alias_key *a, int64_t lo, int64_t hi, uint64_t seen) {   // caller holds g_smu
++    if (rb_alias_fast_on()) {
++        uint64_t pk = a->pool;
++        rb_alias_pool *ap = nvn_hm_get(&g_alias_pools, &pk);
++        if (!ap) return 0;
++        for (uint32_t i = 0; i < ap->n; i++) {
++            const rb_alias_ent *e = &ap->e[i];
++            if (e->wrote <= seen || e->lo >= hi || e->hi <= lo || !memcmp(&e->k, a, sizeof *a)) continue;
++            return 1;
++        }
++        return 0;
++    }
+     for (uint32_t i = 0; i < g_alias_wrote.cap; i++) {
+         if (!g_alias_wrote.vals[i]) continue;
+         alias_key k; memcpy(&k, g_alias_wrote.keys + (size_t)i * g_alias_wrote.klen, sizeof k);
+@@ -5723,7 +5894,7 @@ static int rb_view_scope_on(void);
+ static void alias_note_write(const tex_t *t) {   // gpw_mark: the texture's storage was GPU-written now
+     alias_key ak; alias_key_of(&ak, t);
+     int virt = t->pool && (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL); uint64_t vg = virt ? nvn_sparse_gen() : 0, vs = virt ? nvn_dirty_now() : 0;   // taken before the lock (the page table has its own)
+-    pthread_mutex_lock(&g_smu); void *sho = nvn_hm_get(&g_alias, &ak); int shared = sho != NULL; if (shared) nvn_hm_put(&g_alias_wrote, &ak, (void *)(uintptr_t)(g_fence + 1));
++    pthread_mutex_lock(&g_smu); void *sho = nvn_hm_get(&g_alias, &ak); int shared = sho != NULL; if (shared) { nvn_hm_put(&g_alias_wrote, &ak, (void *)(uintptr_t)(g_fence + 1)); rb_alias_idx_wrote(&ak, g_fence + 1); }
+     if (shared && virt) {   // over a virtual pool: what the pages held is overwritten from here on (g_vpw)
+         vpw_rec *w = nvn_hm_get(&g_vpw, &ak);
+         if (!w) { if (!(w = calloc(1, sizeof *w))) MDIE("virtual-pool GPU write table allocation failed"); nvn_hm_put(&g_vpw, &ak, w); atomic_fetch_add(&g_vpw_n, 1); }
+@@ -6103,32 +6274,69 @@ static void alias_take_over(const alias_key *nk) {
+     if (!L.size) return;
+     int64_t lo = nk->off, hi = nk->off + (int64_t)L.size;
+     uint32_t n = 0; alias_key ks[16];
+-    for (uint32_t i = 0; i < g_alias.cap && n < 16; i++) {
+-        if (!g_alias.vals[i]) continue;
+-        alias_key k; memcpy(&k, g_alias.keys + (size_t)i * g_alias.klen, sizeof k);
+-        if (k.pool == nk->pool && k.off == nk->off && memcmp(&k, nk, sizeof k)) rb_alias_near_miss(&k, nk);   // RewindBox (patch 0312)
+-        if (k.pool != nk->pool || !memcmp(&k, nk, sizeof k) || k.off >= hi) continue;
+-        nvn_texlayout kl; nvn_tex_layout(&k.d, &kl);
+-        uint64_t seen = (uint64_t)(uintptr_t)nvn_hm_get(&g_alias_seen, &k);
+-        if (k.off + (int64_t)kl.size <= lo || alias_recent(seen)) continue;
+-        if (serial_holds(&g_by_serial, (__bridge id)g_alias.vals[i])) {   // a live object's content stays unless it is idle and another texture wrote over it since its own last use / write
+-            uint64_t own = (uint64_t)(uintptr_t)nvn_hm_get(&g_alias_wrote, &k), last = MAX(seen, own);   // a live object resolves through the serial table (no lookup here): its own GPU writes say it is in use
+-            if (alias_recent(own) || !alias_overwritten(&k, k.off, k.off + (int64_t)kl.size, last)) continue; }
+-        ks[n++] = k;
++    const int fast = rb_alias_fast_on();
++    if (fast) {
++        uint64_t pk = nk->pool;
++        rb_alias_pool *ap = nvn_hm_get(&g_alias_pools, &pk);
++        if (!ap) return;
++        for (uint32_t i = 0; i < ap->n && n < 16; i++) {
++            const rb_alias_ent *e = &ap->e[i];
++            if (e->lo == lo && memcmp(&e->k, nk, sizeof *nk)) rb_alias_near_miss(&e->k, nk);   // RewindBox (patch 0312)
++            if (e->lo >= hi || e->hi <= lo || !memcmp(&e->k, nk, sizeof *nk)) continue;
++            uint64_t seen = (uint64_t)(uintptr_t)nvn_hm_get(&g_alias_seen, &e->k);
++            if (alias_recent(seen)) continue;
++            if (serial_holds(&g_by_serial, (__bridge id)e->val)) {   // a live object's content stays unless it is idle and another texture wrote over it since its own last use / write
++                uint64_t own = e->wrote, last = MAX(seen, own);   // a live object resolves through the serial table (no lookup here): its own GPU writes say it is in use
++                if (alias_recent(own) || !alias_overwritten(&e->k, e->lo, e->hi, last)) continue; }
++            ks[n++] = e->k;
++        }
++    } else {
++        for (uint32_t i = 0; i < g_alias.cap && n < 16; i++) {
++            if (!g_alias.vals[i]) continue;
++            alias_key k; memcpy(&k, g_alias.keys + (size_t)i * g_alias.klen, sizeof k);
++            if (k.pool == nk->pool && k.off == nk->off && memcmp(&k, nk, sizeof k)) rb_alias_near_miss(&k, nk);   // RewindBox (patch 0312)
++            if (k.pool != nk->pool || !memcmp(&k, nk, sizeof k) || k.off >= hi) continue;
++            nvn_texlayout kl; nvn_tex_layout(&k.d, &kl);
++            uint64_t seen = (uint64_t)(uintptr_t)nvn_hm_get(&g_alias_seen, &k);
++            if (k.off + (int64_t)kl.size <= lo || alias_recent(seen)) continue;
++            if (serial_holds(&g_by_serial, (__bridge id)g_alias.vals[i])) {   // a live object's content stays unless it is idle and another texture wrote over it since its own last use / write
++                uint64_t own = (uint64_t)(uintptr_t)nvn_hm_get(&g_alias_wrote, &k), last = MAX(seen, own);   // a live object resolves through the serial table (no lookup here): its own GPU writes say it is in use
++                if (alias_recent(own) || !alias_overwritten(&k, k.off, k.off + (int64_t)kl.size, last)) continue; }
++            ks[n++] = k;
++        }
+     }
+     uint32_t local_marked = 0;
+     for (uint32_t j = 0; j < n; j++) {
+         void *old = nvn_hm_del(&g_alias, &ks[j]);
+         if (!old) continue;
++        rb_alias_idx_del(&ks[j]);
+         nvn_hm_del(&g_alias_seen, &ks[j]); nvn_hm_del(&g_alias_wrote, &ks[j]); vpw_del_locked(&ks[j]);
+         id o = CFBridgingRelease(old);
+         if (g_alias_set) CFSetRemoveValue(g_alias_set, (__bridge const void *)o);
+         uint64_t dsk[TXR_SERS]; int dn = 0, superseded = 0;   // RewindBox (patch 0071): live serials whose views wait with it while it is kept for reuse (txr_keep)
+-        for (uint32_t i = 0; i < g_by_serial.cap; i++) if (g_by_serial.vals[i] == (__bridge void *)o) {   // live objects over overwritten storage: their next use makes the texture anew (tex_mtl_)
+-            uint64_t sk; memcpy(&sk, g_by_serial.keys + (size_t)i * g_by_serial.klen, sizeof sk); defer_obj_unref(o); hm_del_id(&g_by_serial, &sk); i = (uint32_t)-1; g_alias_dead++;   // deletion shifts entries: rescan
+-            superseded = 1; ndead++; rb_alias_dead_note(sk, &ks[j], nk);   // RewindBox (patch 0067)
+-            if (rb_view_scope_on()) { rb_serial_local_locked(sk); local_marked++; }
+-            if (dn < TXR_SERS && txr_on() && rb_view_keep_on()) dsk[dn++] = sk; else alias_dead_add(&sk, 1); }   // its texture-ID views go at the end of the submission (alias_dead_views: they need g_rmu, taken before g_smu)
++        if (fast) {
++            void *op = (__bridge void *)o;
++            rb_ser_rev_b *b = nvn_hm_get(&g_rb_ser_rev, &op);
++            if (b && b->n) {
++                uint32_t sn = b->n;
++                uint64_t stk[16], *sers = sn <= 16 ? stk : malloc((size_t)sn * sizeof(uint64_t));
++                if (!sers) abort();
++                memcpy(sers, b->heap ? b->heap : b->s, (size_t)sn * sizeof(uint64_t));
++                for (uint32_t si = 0; si < sn; si++) {
++                    uint64_t sk = sers[si]; defer_obj_unref(o); hm_del_id(&g_by_serial, &sk); g_alias_dead++;
++                    superseded = 1; ndead++; rb_alias_dead_note(sk, &ks[j], nk);   // RewindBox (patch 0067)
++                    if (rb_view_scope_on()) { rb_serial_local_locked(sk); local_marked++; }
++                    if (dn < TXR_SERS && txr_on() && rb_view_keep_on()) dsk[dn++] = sk; else alias_dead_add(&sk, 1);
++                }
++                if (sers != stk) free(sers);
++            }
++        } else {
++            for (uint32_t i = 0; i < g_by_serial.cap; i++) if (g_by_serial.vals[i] == (__bridge void *)o) {   // live objects over overwritten storage: their next use makes the texture anew (tex_mtl_)
++                uint64_t sk; memcpy(&sk, g_by_serial.keys + (size_t)i * g_by_serial.klen, sizeof sk); defer_obj_unref(o); hm_del_id(&g_by_serial, &sk); i = (uint32_t)-1; g_alias_dead++;   // deletion shifts entries: rescan
++                superseded = 1; ndead++; rb_alias_dead_note(sk, &ks[j], nk);   // RewindBox (patch 0067)
++                if (rb_view_scope_on()) { rb_serial_local_locked(sk); local_marked++; }
++                if (dn < TXR_SERS && txr_on() && rb_view_keep_on()) dsk[dn++] = sk; else alias_dead_add(&sk, 1); }   // its texture-ID views go at the end of the submission (alias_dead_views: they need g_rmu, taken before g_smu)
++        }
+         if (pkg_unshare(o) || serial_holds(&g_ghost, o) || serial_holds(&g_ghost_active, o)) { alias_dead_add(dsk, dn); defer_obj_unref(o); }
+         else if ((rb_sparse_budget_on() && (superseded || (atomic_load(&rb_gov_plan) & 3u) == RB_GOV_CRITICAL)) || !txr_keep(o, &ks[j], dsk, dn)) { alias_dead_add(dsk, dn); defer_obj_release(o); }   // RewindBox (patch 0071): kept for reuse, else released as before
+     }
+@@ -6253,6 +6461,7 @@ static CFMutableSetRef alias_held(void) {   // caller holds g_smu: what live obj
+ static uint64_t alias_orph_drop(const alias_key *k, int why, int known_unheld) {   // caller holds g_smu; why 0 never GPU-written, 1 rewritten, 2 pressure; known_unheld: caller already verified !CFSetContainsValue(alias_held(), o) under g_smu; returns the bytes let go
+     void *old = nvn_hm_del(&g_alias, k);
+     if (!old) return 0;
++    rb_alias_idx_del(k);
+     nvn_hm_del(&g_alias_seen, k); nvn_hm_del(&g_alias_wrote, k); vpw_del_locked(k);
+     id o = CFBridgingRelease(old); uint64_t b = res_bytes(o);
+     if (why == 0) { g_alias_orph_cache++; g_alias_orph_cache_b += b; } else if (why == 1) { g_alias_orph_rw++; g_alias_orph_rw_b += b; } else { g_alias_orph_valve++; g_alias_orph_valve_b += b; }
+@@ -6480,6 +6689,30 @@ static void serial_del(uint64_t k) { serial_del_kind(k, NO); }
+ enum { NGHOST = 4096, NGHOST_SMALL = 512 };
+ static nvn_hmap g_tex_live = {.klen = 8};   // serial → (void *)1, under g_smu
+ static nvn_hmap g_ghost = {.klen = 8}; static uint64_t g_ghost_ring[NGHOST]; static unsigned g_ghost_next; static uint64_t g_ghost_puts;
++static void rb_hm_hook_put(nvn_hmap *m, const void *k, void *old, void *nw) {
++    if (m == &g_by_serial) {
++        if (old == nw) return;
++        uint64_t ser; memcpy(&ser, k, sizeof ser);
++        if (old) rb_ser_rev_del(old, ser);
++        rb_ser_rev_add(nw, ser);
++    } else if (m == &g_ghost) {
++        if (old == nw) return;
++        if (old) rb_cnt_map_add(&g_rb_ghost_rev, old, -1);
++        rb_cnt_map_add(&g_rb_ghost_rev, nw, 1);
++    } else if (m == &g_alias) {
++        rb_alias_idx_put((const alias_key *)k, nw);
++    }
++}
++static void rb_hm_hook_del(nvn_hmap *m, const void *k, void *old) {
++    if (m == &g_by_serial) {
++        uint64_t ser; memcpy(&ser, k, sizeof ser);
++        rb_ser_rev_del(old, ser);
++    } else if (m == &g_ghost) {
++        rb_cnt_map_add(&g_rb_ghost_rev, old, -1);
++    } else if (m == &g_alias) {
++        rb_alias_idx_del((const alias_key *)k);
++    }
++}
+ static int ghost_big_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_GHOST_RING"); v = !(e && !strcmp(e, "0")); } return v; }   // RewindBox (patch 0071)
+ static unsigned ghost_ring_n(void) { return ghost_big_on() ? NGHOST : NGHOST_SMALL; }   // RewindBox (patch 0071 review): the slots in use (2^32 is a multiple of both: the index wraps cleanly)
+ static unsigned g_ghost_cap = NGHOST;   // RewindBox (patch 0071 review), big ring, under g_smu: only the newest g_ghost_cap slots may hold a serial (NGHOST_SMALL while memory is low)
+@@ -6636,12 +6869,15 @@ static inline int rb_is_nvpkg(id o) {
+ }
+ static id pkg_tex_of(id o) { return rb_is_nvpkg(o) ? ((NvPkg *)o)->tex : nil; }
+ static int pkg_unshare(id o) {
++    void *op = (__bridge void *)o;
++    if (rb_alias_fast_on() && (!g_rb_pkg_shared.n || !nvn_hm_get(&g_rb_pkg_shared, &op))) return 0;
+     int n = 0;
+     nvn_hmap *hm[] = {&g_by_serial, &g_ghost, &g_ghost_active};
+     for (int t = 0; t < 3; t++) for (uint32_t i = 0; i < hm[t]->cap; i++) {
+         id v = (__bridge id)hm[t]->vals[i];
+         if (rb_is_nvpkg(v) && ((NvPkg *)v)->tex == o) { ((NvPkg *)v)->tex_shared = 0; n = 1; }
+     }
++    nvn_hm_del(&g_rb_pkg_shared, &op);
+     return n;
+ }
+ // A spare is the previous whole-upload destination, never the authoritative
+@@ -6941,8 +7177,8 @@ static id<MTLTexture> tex_upgrade(const tex_t *t, id<MTLTexture> asked, MTLTextu
+                 if (g_alias.vals[i] != (__bridge void *)old) continue;
+                 void *ao = g_alias.vals[i]; g_alias.vals[i] = (void *)CFBridgingRetain(upgraded); CFRelease(ao); shared = 1;
+             }
+-            if (shared) { CFSetRemoveValue(g_alias_set, (__bridge const void *)old); CFSetAddValue(g_alias_set, (__bridge const void *)upgraded); }
+-            else pk->tex_shared = 0;
++            if (shared) { CFSetRemoveValue(g_alias_set, (__bridge const void *)old); CFSetAddValue(g_alias_set, (__bridge const void *)upgraded); rb_alias_idx_replace_val((__bridge void *)old, (__bridge void *)upgraded); rb_cnt_map_replace(&g_rb_pkg_shared, (__bridge void *)old, (__bridge void *)upgraded); }
++            else { rb_cnt_map_add(&g_rb_pkg_shared, (__bridge void *)old, -1); pk->tex_shared = 0; }
+             g_ser_gen++;
+             pthread_mutex_unlock(&g_smu);
+         } else g_ser_gen++;
+@@ -6966,7 +7202,9 @@ static id<MTLTexture> tex_upgrade(const tex_t *t, id<MTLTexture> asked, MTLTextu
+             if (g_alias.vals[i] != (__bridge void *)base) continue;
+             void *old = g_alias.vals[i]; g_alias.vals[i] = (void *)CFBridgingRetain(upgraded); CFRelease(old); shared = 1;
+         }
+-        if (shared) { CFSetRemoveValue(g_alias_set, (__bridge const void *)base); CFSetAddValue(g_alias_set, (__bridge const void *)upgraded); }
++        if (shared) { CFSetRemoveValue(g_alias_set, (__bridge const void *)base); CFSetAddValue(g_alias_set, (__bridge const void *)upgraded); rb_alias_idx_replace_val((__bridge void *)base, (__bridge void *)upgraded); }
++        rb_ser_rev_replace((__bridge void *)base, (__bridge void *)upgraded);
++        rb_cnt_map_replace(&g_rb_ghost_rev, (__bridge void *)base, (__bridge void *)upgraded);
+         g_ser_gen++;
+         pthread_mutex_unlock(&g_smu);
+         if (view) {
+@@ -9659,15 +9897,17 @@ static void gpw_mark(const tex_t *t, unsigned level, unsigned layer0, unsigned n
+             if (ex != mt) {
+                 if (ex) {
+                     id o = CFBridgingRelease(nvn_hm_del(&g_alias, &ak));
++                    rb_alias_idx_del(&ak);
+                     nvn_hm_del(&g_alias_seen, &ak); nvn_hm_del(&g_alias_wrote, &ak); vpw_del_locked(&ak);
+                     if (g_alias_set) CFSetRemoveValue(g_alias_set, (__bridge const void *)o);
+                     if (pkg_unshare(o) || serial_holds(&g_by_serial, o) || serial_holds(&g_ghost, o) || serial_holds(&g_ghost_active, o)) defer_obj_unref(o); else defer_obj_release(o);
+                 }
+                 alias_take_over(&ak);
+                 hm_put_id(&g_alias, &ak, mt); CFSetAddValue(g_alias_set, (__bridge const void *)mt);
+-                pk->tex_shared = 1; ex = mt;
++                if (!pk->tex_shared) { pk->tex_shared = 1; rb_cnt_map_add(&g_rb_pkg_shared, (__bridge void *)mt, 1); }
++                ex = mt;
+             }
+-            if (ex == mt) { nvn_hm_put(&g_alias_seen, &ak, (void *)(uintptr_t)(g_fence + 1)); nvn_hm_put(&g_alias_wrote, &ak, (void *)(uintptr_t)(g_fence + 1)); }
++            if (ex == mt) { nvn_hm_put(&g_alias_seen, &ak, (void *)(uintptr_t)(g_fence + 1)); nvn_hm_put(&g_alias_wrote, &ak, (void *)(uintptr_t)(g_fence + 1)); rb_alias_idx_wrote(&ak, g_fence + 1); }
+             pthread_mutex_unlock(&g_smu);
+         }
+     }
+@@ -9710,6 +9950,7 @@ static void vpkg_gpu_written(const tex_t *t) {
+     if (ex != mt) {
+         if (ex) {
+             id o = CFBridgingRelease(nvn_hm_del(&g_alias, &ak));
++            rb_alias_idx_del(&ak);
+             nvn_hm_del(&g_alias_seen, &ak); nvn_hm_del(&g_alias_wrote, &ak); vpw_del_locked(&ak);
+             if (g_alias_set) CFSetRemoveValue(g_alias_set, (__bridge const void *)o);
+             if (pkg_unshare(o) || serial_holds(&g_by_serial, o) || serial_holds(&g_ghost, o) || serial_holds(&g_ghost_active, o)) defer_obj_unref(o); else defer_obj_release(o);
+@@ -9718,7 +9959,7 @@ static void vpkg_gpu_written(const tex_t *t) {
+         hm_put_id(&g_alias, &ak, mt); CFSetAddValue(g_alias_set, (__bridge const void *)mt);
+     }
+     nvn_hm_put(&g_alias_seen, &ak, (void *)(uintptr_t)(g_fence + 1));
+-    if (pk) { pk->tex = nil; pk->tex_shared = 0; tex_put_locked(t->serial, mt); }
++    if (pk) { if (pk->tex_shared) rb_cnt_map_add(&g_rb_pkg_shared, (__bridge void *)pk->tex, -1); pk->tex = nil; pk->tex_shared = 0; tex_put_locked(t->serial, mt); }
+     pthread_mutex_unlock(&g_smu);
+     static _Atomic uint64_t nl; if (pk && atomic_fetch_add(&nl, 1) < 4) MLOG("texture ser=%llu %ux%u format %#x read through a virtual pool's page table: the GPU writes it, shared with its storage's other descriptors (#2382)",
+                                                                            (unsigned long long)t->serial, t->d.width, t->d.height, t->d.format);
+@@ -10482,21 +10723,40 @@ static id<MTLTexture> init_src(const tex_t *t, id<MTLTexture> mt, int whole) {
+     if (!init_copy_on() || !g_cb || g_tex_peek || !on_sub_thread() || !t->pool || mt.sampleCount != 1) return nil;   // in command order of an open submission; not from the lookahead (blit() ends the pass)
+     alias_key ak; alias_key_of(&ak, t); id<MTLTexture> from = nil; uint64_t best = 0, top = 0; int ntop = 0;   // review: ntop, how many wrote in the submission of the last write
+     pthread_mutex_lock(&g_smu);
+-    for (uint32_t i = 0; i < g_alias_wrote.cap; i++) {
+-        if (!g_alias_wrote.vals[i]) continue;
+-        alias_key k; memcpy(&k, g_alias_wrote.keys + (size_t)i * g_alias_wrote.klen, sizeof k);
+-        if (k.pool != ak.pool || k.off >= ak.off + (int64_t)t->L.size) continue;
+-        nvn_texlayout kl; nvn_tex_layout(&k.d, &kl);
+-        if (k.off + (int64_t)kl.size <= ak.off) continue;
+-        uint64_t w = (uint64_t)(uintptr_t)g_alias_wrote.vals[i]; if (w > top) { top = w; ntop = 1; } else if (w == top) ntop++;   // the last GPU write over this storage by a texture still shared
+-        alias_key a; memcpy(&a, &k, sizeof a); a.d.format = ak.d.format;
+-        if (memcmp(&a, &ak, sizeof a) || kl.size != t->L.size || w < best) continue;   // the same description but its format, so the same layout
+-        id x = (__bridge id)nvn_hm_get(&g_alias, &k); if (![x conformsToProtocol:@protocol(MTLTexture)]) continue;
+-        id<MTLTexture> c = x;
+-        if (c == mt || c.parentTexture || c.sampleCount != 1 || c.textureType != mt.textureType || c.width != mt.width || c.height != mt.height || c.depth != mt.depth || c.arrayLength != mt.arrayLength
+-            || c.mipmapLevelCount != mt.mipmapLevelCount) continue;
+-        if (c.pixelFormat != mt.pixelFormat && !(whole && init_plain(c.pixelFormat) && init_plain(mt.pixelFormat) && mtl_pf_bytes(c.pixelFormat) == mtl_pf_bytes(mt.pixelFormat))) continue;
+-        from = c; best = w; }
++    if (rb_alias_fast_on()) {
++        uint64_t pk = ak.pool;
++        rb_alias_pool *ap = nvn_hm_get(&g_alias_pools, &pk);
++        int64_t hi = ak.off + (int64_t)t->L.size;
++        if (ap) for (uint32_t i = 0; i < ap->n; i++) {
++            const rb_alias_ent *e = &ap->e[i];
++            if (!e->wrote || e->lo >= hi || e->hi <= ak.off) continue;
++            uint64_t w = e->wrote; if (w > top) { top = w; ntop = 1; } else if (w == top) ntop++;
++            alias_key a; memcpy(&a, &e->k, sizeof a); a.d.format = ak.d.format;
++            if (memcmp(&a, &ak, sizeof a) || (uint64_t)(e->hi - e->lo) != t->L.size || w < best) continue;
++            id x = (__bridge id)e->val; if (![x conformsToProtocol:@protocol(MTLTexture)]) continue;
++            id<MTLTexture> c = x;
++            if (c == mt || c.parentTexture || c.sampleCount != 1 || c.textureType != mt.textureType || c.width != mt.width || c.height != mt.height || c.depth != mt.depth || c.arrayLength != mt.arrayLength
++                || c.mipmapLevelCount != mt.mipmapLevelCount) continue;
++            if (c.pixelFormat != mt.pixelFormat && !(whole && init_plain(c.pixelFormat) && init_plain(mt.pixelFormat) && mtl_pf_bytes(c.pixelFormat) == mtl_pf_bytes(mt.pixelFormat))) continue;
++            from = c; best = w;
++        }
++    } else {
++        for (uint32_t i = 0; i < g_alias_wrote.cap; i++) {
++            if (!g_alias_wrote.vals[i]) continue;
++            alias_key k; memcpy(&k, g_alias_wrote.keys + (size_t)i * g_alias_wrote.klen, sizeof k);
++            if (k.pool != ak.pool || k.off >= ak.off + (int64_t)t->L.size) continue;
++            nvn_texlayout kl; nvn_tex_layout(&k.d, &kl);
++            if (k.off + (int64_t)kl.size <= ak.off) continue;
++            uint64_t w = (uint64_t)(uintptr_t)g_alias_wrote.vals[i]; if (w > top) { top = w; ntop = 1; } else if (w == top) ntop++;   // the last GPU write over this storage by a texture still shared
++            alias_key a; memcpy(&a, &k, sizeof a); a.d.format = ak.d.format;
++            if (memcmp(&a, &ak, sizeof a) || kl.size != t->L.size || w < best) continue;   // the same description but its format, so the same layout
++            id x = (__bridge id)nvn_hm_get(&g_alias, &k); if (![x conformsToProtocol:@protocol(MTLTexture)]) continue;
++            id<MTLTexture> c = x;
++            if (c == mt || c.parentTexture || c.sampleCount != 1 || c.textureType != mt.textureType || c.width != mt.width || c.height != mt.height || c.depth != mt.depth || c.arrayLength != mt.arrayLength
++                || c.mipmapLevelCount != mt.mipmapLevelCount) continue;
++            if (c.pixelFormat != mt.pixelFormat && !(whole && init_plain(c.pixelFormat) && init_plain(mt.pixelFormat) && mtl_pf_bytes(c.pixelFormat) == mtl_pf_bytes(mt.pixelFormat))) continue;
++            from = c; best = w; }
++    }
+     pthread_mutex_unlock(&g_smu);
+     return from && best == top && ntop == 1 ? from : nil;   // only the last writer holds what the GPU wrote last; review: the writes of one submission share their stamp, so two there leave it unknown
+ }
+@@ -10850,9 +11110,10 @@ static id<MTLTexture> tex_mtl_for_pass(const tex_t *ct, id<MTLTexture> __strong
+                     pthread_mutex_lock(&g_smu);
+                     if (hm_get_id(&g_alias, &ak) == old) {
+                         void *ao = nvn_hm_del(&g_alias, &ak);
+-                        if (ao) { nvn_hm_del(&g_alias_seen, &ak); nvn_hm_del(&g_alias_wrote, &ak); vpw_del_locked(&ak);
++                        if (ao) { rb_alias_idx_del(&ak); nvn_hm_del(&g_alias_seen, &ak); nvn_hm_del(&g_alias_wrote, &ak); vpw_del_locked(&ak);
+                                   if (g_alias_set) CFSetRemoveValue(g_alias_set, ao); CFRelease(ao); g_ser_gen++; }
+                     }
++                    rb_cnt_map_add(&g_rb_pkg_shared, (__bridge void *)old, -1);
+                     pk->tex_shared = 0;
+                     pthread_mutex_unlock(&g_smu);
+                 }
+@@ -11996,6 +12257,10 @@ static int rb_swap_storage_locked(id<MTLTexture> base, id<MTLTexture> w) {
+                 uint64_t ser; memcpy(&ser, ms[0]->keys + (size_t)i * ms[0]->klen, 8); rb_swap_note_locked(ser, (__bridge const void *)base); } }   // RewindBox (lean 0339): likewise
+         }
+     if (g_alias_set && CFSetContainsValue(g_alias_set, (__bridge const void *)base)) { CFSetRemoveValue(g_alias_set, (__bridge const void *)base); CFSetAddValue(g_alias_set, (__bridge const void *)w); }
++    rb_ser_rev_replace((__bridge void *)base, (__bridge void *)w);
++    rb_cnt_map_replace(&g_rb_ghost_rev, (__bridge void *)base, (__bridge void *)w);
++    rb_alias_idx_replace_val((__bridge void *)base, (__bridge void *)w);
++    rb_cnt_map_replace(&g_rb_pkg_shared, (__bridge void *)base, (__bridge void *)w);
+     // Upstream S2Arm 63acfd271: update virtual-pool GPU-written records (g_vpw) when storage swaps
+     // (resolution scale / widen / usage upgrade) so vpkg_gpu_shared keeps matching the new storage.
+     const void *bp = (__bridge const void *)base, *wp = (__bridge const void *)w;
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 20ebb8346..a15a0dfce 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -190,6 +190,8 @@ int nvn_be_shutdown_session(void) {
+     nvn_hm_clear(&g_vc, vc_set_free);
+     nvn_hm_clear(&g_by_serial, session_resource_release);
+     nvn_hm_clear(&g_alias, session_resource_release);
++    rb_alias_idx_clear();
++    atomic_store(&g_rb_alias_fast_opt, 0);
+     nvn_hm_clear(&g_alias_usage, NULL); atomic_store_explicit(&g_alias_usage_n, 0, memory_order_relaxed);
+     g_rb_orph_skip = g_rb_orph_backoff = 0;   // RewindBox (patch 0623): the next session's first orphan passes run, whatever this one's last passes let go
+     rb_disp_clr_reset();   // RewindBox (patch 0418): display-crop clear tracker belongs to this session
+diff --git a/graphics/nvn/tests/t_nvn_alias_overwrite.m b/graphics/nvn/tests/t_nvn_alias_overwrite.m
+index 0160dc73c..18184f62c 100644
+--- a/graphics/nvn/tests/t_nvn_alias_overwrite.m
++++ b/graphics/nvn/tests/t_nvn_alias_overwrite.m
+@@ -97,6 +97,20 @@ int main(void) {
+         if (txr_on()) CHECK(j1 == j0 && g_txr_back_key == back1 + 1, "④ 复用开着：J 再用时同存储同描述拿回原来那张（taken back by key +%llu，期望 +1）", (unsigned long long)(g_txr_back_key - back1));
+         else CHECK(j1 != nil && j1 != j0 && g_txr_back_key == back1, "④ 复用关着：J 再用时建一张新的");
+         CHECK(j1 != nil && all_bytes(j1, 0), "④ 它的内容按新贴图重填（存储全 0：读回全 0，不是原来的 0xAB）");
++        // ⑤ RewindBox (patch 0443): multi-serial sharing + reverse index + per-pool alias index parity
++        static tex_t M1, M2, M3, M4;
++        make(&M1, 28 << 20, 256); make(&M2, 28 << 20, 256); make(&M3, 28 << 20, 260); make(&M4, 28 << 20, 264);
++        id<MTLTexture> m1 = use(&M1, 1), m2 = use(&M2, 0); submit();
++        CHECK(m1 != nil && m1 == m2, "⑤ two live serials share one alias texture");
++        id<MTLTexture> m3 = use(&M3, 1); submit(); idle();
++        uint64_t dead5 = g_alias_dead;
++        use(&M4, 0); submit();
++        for (int i = 0; i < 4; i++) submit();
++        nvn_be_drain();
++        CHECK(tex_get(M1.serial) == nil && tex_get(M2.serial) == nil && g_alias_dead == dead5 + 2,
++              "⑤ per-pool alias index and reverse serial map evict both aliased live serials (+%llu)",
++              (unsigned long long)(g_alias_dead - dead5));
++        CHECK(tex_get(M3.serial) == m3, "⑤ newer overlapping writer M3 stays live");
+         nvn_be_drain();
+         printf("%s t_nvn_alias_overwrite: %u checks %u failures; backend Metal%d\n", failures ? "✗" : "✓", checks, failures, g_m3 ? 3 : 4);
+         return failures != 0;

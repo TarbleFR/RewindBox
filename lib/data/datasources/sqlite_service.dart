@@ -1,8 +1,12 @@
 import 'dart:io';
 import 'dart:async';
+import 'dart:convert' show jsonEncode, utf8;
+import 'dart:typed_data' show BytesBuilder;
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart'; // Required for rootBundle
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path/path.dart' as path; // Required for path operations
 import 'package:sqlite3/sqlite3.dart' as sqlite; // sqlite3 usage
 
@@ -436,6 +440,14 @@ class SqliteService {
   // Cache for systems to avoid repeated DB/JSON reads using getSystemByFolderName
   static List<SystemModel>? _cachedSystems;
 
+  // Bounded cache for RetroAchievements MD5 -> game_id lookups to avoid
+  // repeated synchronous sqlite3 FFI queries while browsing playlists.
+  static const int _maxRaHashCacheEntries = 512;
+  static final Map<String, int?> _raHashGameIdCache = {};
+
+  /// Clears cached RetroAchievements hash -> game_id resolutions.
+  static void clearRetroAchievementsHashCache() => _raHashGameIdCache.clear();
+
   /// Injects a [DatabaseAdapter] for unit testing purposes.
   ///
   /// This bypasses normal filesystem initialization and should only be called
@@ -446,12 +458,23 @@ class SqliteService {
     instance._initialized = true;
     instance._initCompleter = null;
     _cachedSystems = null;
+    _raHashGameIdCache.clear();
   }
 
   /// Loads system definitions from JSON assets and synchronizes them with
   /// the database to maintain referential integrity.
-  static Future<List<SystemModel>> loadAndSyncSystems() async {
+  ///
+  /// [skipWhenUnchanged] (startup): the sync is skipped when it would write
+  /// nothing — the definition files, the app version and every row the sync
+  /// reads or writes are exactly as they were right after the last full sync
+  /// (see [_systemsSyncKey]). Any difference, a user's change of emulator
+  /// included, runs the full sync as before. The skipped sync returns the
+  /// list the sync would have returned.
+  static Future<List<SystemModel>> loadAndSyncSystems({
+    bool skipWhenUnchanged = false,
+  }) async {
     final configurations = await JsonConfigService.instance.loadSystems();
+    final source = JsonConfigService.instance.lastSourceFingerprint;
     // RETIRED_PORTS_BEGIN: backup_before_prune
     // The former Ports system left the bundled definitions: the sync below
     // prunes it and, by cascade, its game rows. It runs only after a checked
@@ -465,9 +488,96 @@ class SqliteService {
       ];
     }
     // RETIRED_PORTS_END: backup_before_prune
+    final db = await instance.database;
+    if (skipWhenUnchanged) {
+      final key = await _systemsSyncKey(db, source);
+      if (key != null && await _seedFingerprint(db, 'systems_sync') == key) {
+        final unchanged = await _systemsAsSynced(db, configurations);
+        if (unchanged != null) {
+          _cachedSystems = unchanged;
+          _log.i(
+            'Systems definitions and tables unchanged since the last sync '
+            '(${unchanged.length} systems): sync skipped',
+          );
+          return unchanged;
+        }
+      }
+    }
     final synced = await syncSystems(configurations);
     _cachedSystems = synced;
+    final after = await _systemsSyncKey(db, source);
+    if (after != null) await _saveSeedFingerprint(db, 'systems_sync', after);
     return synced;
+  }
+
+  /// The rows [syncSystems] reads or writes. Ordered by rowid: a row the sync
+  /// deleted and inserted again gets a new rowid, so only an untouched table
+  /// keeps the fingerprint recorded after the sync.
+  static const List<String> _systemsSyncState = [
+    'SELECT rowid, * FROM app_os ORDER BY rowid',
+    'SELECT rowid, * FROM app_systems ORDER BY rowid',
+    'SELECT rowid, * FROM app_system_folders ORDER BY rowid',
+    'SELECT rowid, * FROM app_system_extensions ORDER BY rowid',
+    'SELECT rowid, * FROM app_emulators ORDER BY rowid',
+    'SELECT rowid, * FROM user_emulator_config ORDER BY rowid',
+    'SELECT rowid, app_system_id, app_emulator_unique_id, app_emulator_os_id '
+        'FROM user_roms WHERE app_emulator_unique_id IS NOT NULL '
+        'OR app_emulator_os_id IS NOT NULL ORDER BY rowid',
+  ];
+
+  /// What a systems sync depends on: the definition files ([source]), the
+  /// app build (its sync code), the platform, and the content of every table
+  /// in [_systemsSyncState]. Null when one of them cannot be read: then the
+  /// sync always runs.
+  static Future<String?> _systemsSyncKey(
+    DatabaseAdapter db,
+    String source,
+  ) async {
+    if (source.isEmpty) return null;
+    try {
+      final info = await PackageInfo.fromPlatform();
+      final bytes = BytesBuilder(copy: false)
+        ..add(
+          utf8.encode(
+            'systems-sync-1|${info.version}+${info.buildNumber}|'
+            '${Platform.operatingSystem}|$source',
+          ),
+        );
+      for (final query in _systemsSyncState) {
+        bytes.add(utf8.encode('\n#$query'));
+        for (final row in await db.rawQuery(query)) {
+          bytes.add(utf8.encode('\n${jsonEncode(row.values.toList())}'));
+        }
+      }
+      return sha256.convert(bytes.takeBytes()).toString();
+    } catch (e) {
+      _log.w('Systems sync fingerprint unavailable, the sync runs: $e');
+      return null;
+    }
+  }
+
+  /// The list [syncSystems] returns for [configurations] when the tables
+  /// already hold its result; null when a system is missing (the sync runs).
+  static Future<List<SystemModel>?> _systemsAsSynced(
+    DatabaseAdapter db,
+    List<SystemConfiguration> configurations,
+  ) async {
+    final ids = <String, String>{};
+    for (final row in await db.rawQuery(
+      'SELECT id, folder_name FROM app_systems ORDER BY rowid',
+    )) {
+      ids.putIfAbsent(
+        row['folder_name'].toString().toLowerCase(),
+        () => row['id'].toString(),
+      );
+    }
+    final systems = <SystemModel>[];
+    for (final config in configurations) {
+      final id = ids[config.system.folderName.toLowerCase()];
+      if (id == null) return null;
+      systems.add(config.system.copyWith(id: id));
+    }
+    return systems;
   }
 
   /// Loads all registered systems directly from the database, enriching them
@@ -1227,7 +1337,12 @@ class SqliteService {
       await _onDowngrade(adapter, currentVersion, _databaseVersion);
     }
 
-    await adapter.execute('PRAGMA user_version = $_databaseVersion;');
+    if (currentVersion != _databaseVersion) {
+      await adapter.execute('PRAGMA user_version = $_databaseVersion;');
+    }
+
+    // Ensure composite lookup indexes exist on upgraded/existing databases too.
+    await _ensureHotQueryIndexes(adapter);
 
     _initialized = true;
     _log.i('Database initialized');
@@ -1972,6 +2087,8 @@ class SqliteService {
     const indexes = [
       // Indexes for user_roms
       'CREATE INDEX IF NOT EXISTS idx_user_roms_app_system_id ON user_roms(app_system_id);',
+      'CREATE INDEX IF NOT EXISTS idx_user_roms_system_filename ON user_roms(app_system_id, filename);',
+      'CREATE INDEX IF NOT EXISTS idx_user_roms_last_played ON user_roms(last_played);',
       'CREATE INDEX IF NOT EXISTS idx_user_roms_ra_hash ON user_roms(ra_hash);',
       'CREATE INDEX IF NOT EXISTS idx_user_roms_ss_hash ON user_roms(ss_hash);',
       'CREATE INDEX IF NOT EXISTS idx_user_roms_filename ON user_roms(filename);',
@@ -1981,6 +2098,7 @@ class SqliteService {
       // Indexes for user_screenscraper_metadata
       'CREATE INDEX IF NOT EXISTS idx_user_screenscraper_metadata_filename ON user_screenscraper_metadata(filename);',
       'CREATE INDEX IF NOT EXISTS idx_user_screenscraper_metadata_app_system_id ON user_screenscraper_metadata(app_system_id);',
+      'CREATE INDEX IF NOT EXISTS idx_usm_system_filename ON user_screenscraper_metadata(app_system_id, filename);',
       'CREATE INDEX IF NOT EXISTS idx_user_screenscraper_metadata_developer ON user_screenscraper_metadata(developer);',
       'CREATE INDEX IF NOT EXISTS idx_user_screenscraper_metadata_publisher ON user_screenscraper_metadata(publisher);',
       'CREATE INDEX IF NOT EXISTS idx_user_screenscraper_metadata_genre ON user_screenscraper_metadata(genre);',
@@ -1991,6 +2109,8 @@ class SqliteService {
       'CREATE INDEX IF NOT EXISTS idx_app_ra_game_list_console_id ON app_ra_game_list(console_id);',
       'CREATE INDEX IF NOT EXISTS idx_app_ra_game_list_game_id ON app_ra_game_list(game_id);',
       'CREATE INDEX IF NOT EXISTS idx_app_ra_game_list_hash ON app_ra_game_list(hash);',
+      'CREATE INDEX IF NOT EXISTS idx_app_ra_game_list_hash_nocase ON app_ra_game_list(hash COLLATE NOCASE);',
+      'CREATE INDEX IF NOT EXISTS idx_app_ra_game_list_console_hash_nocase ON app_ra_game_list(console_id, hash COLLATE NOCASE);',
       'CREATE INDEX IF NOT EXISTS idx_app_ra_game_list_title ON app_ra_game_list(title);',
 
       // 3. Indexes for app_systems (including virtual systems >= 1000)
@@ -2007,6 +2127,31 @@ class SqliteService {
       await db.execute(sql);
     }
   }
+
+  /// Ensures composite indexes used by library/metadata joins exist on already
+  /// initialized databases without altering schema version.
+  Future<void> _ensureHotQueryIndexes(DatabaseExecutorAdapter db) async {
+    const hotIndexes = [
+      'CREATE INDEX IF NOT EXISTS idx_user_roms_system_filename ON user_roms(app_system_id, filename);',
+      'CREATE INDEX IF NOT EXISTS idx_user_roms_last_played ON user_roms(last_played);',
+      'CREATE INDEX IF NOT EXISTS idx_usm_system_filename ON user_screenscraper_metadata(app_system_id, filename);',
+      'CREATE INDEX IF NOT EXISTS idx_app_ra_game_list_hash_nocase ON app_ra_game_list(hash COLLATE NOCASE);',
+      'CREATE INDEX IF NOT EXISTS idx_app_ra_game_list_console_hash_nocase ON app_ra_game_list(console_id, hash COLLATE NOCASE);',
+    ];
+    for (final sql in hotIndexes) {
+      try {
+        await db.execute(sql);
+      } catch (e) {
+        _log.w('Could not ensure hot index ($sql): $e');
+      }
+    }
+  }
+
+  /// Exposes [_ensureHotQueryIndexes] for database regression tests.
+  @visibleForTesting
+  static Future<void> ensureHotQueryIndexesForTesting(
+    DatabaseExecutorAdapter db,
+  ) => instance._ensureHotQueryIndexes(db);
 
   /// Populates the database with initial seed data from SQL assets.
   Future<void> _insertInitialData(DatabaseAdapter db) async {
@@ -2170,6 +2315,7 @@ class SqliteService {
 
   /// Closes the database connection and resets state.
   Future<void> close() async {
+    _raHashGameIdCache.clear();
     if (_database != null) {
       await _database!.close();
       _database = null;
@@ -2439,6 +2585,37 @@ class SqliteService {
   /// a transaction opened while another is open inside it, so two concurrent
   /// saves interleaved their delete and inserts (UNIQUE constraint failed:
   /// user_rom_folders.path). A path listed twice is stored once.
+  // LIBRARY_RELOCATION_BEGIN: rows_follow_folder
+  /// The statement and its arguments that move the game rows of the library
+  /// folder [from] to [to]: the same row, the new path. A row whose new path
+  /// already exists is left where it is (`OR IGNORE`).
+  static ({String sql, List<Object?> arguments}) romPathRelocation(
+    String from,
+    String to,
+  ) {
+    final prefix = from.endsWith('/') ? from : '$from/';
+    final target = to.endsWith('/') ? to : '$to/';
+    // SQLite counts characters where Dart counts UTF-16 code units.
+    final characters = prefix.runes.length;
+    return (
+      sql:
+          'UPDATE OR IGNORE user_roms SET rom_path = ? || substr(rom_path, ?) '
+          'WHERE substr(rom_path, 1, ?) = ?',
+      arguments: <Object?>[target, characters + 1, characters, prefix],
+    );
+  }
+
+  /// Moves the game rows of a library folder that iOS gave a new path
+  /// ([from] -> [to]); returns the rows moved. Play time, favourites and
+  /// scraped data stay on their game.
+  static Future<int> relocateRomPaths(String from, String to) async {
+    if (from.isEmpty || to.isEmpty || from == to) return 0;
+    final db = await instance.database;
+    final statement = romPathRelocation(from, to);
+    return db.rawUpdate(statement.sql, statement.arguments);
+  }
+  // LIBRARY_RELOCATION_END: rows_follow_folder
+
   static Future<void> saveUserRomFolders(List<String> folders) {
     final snapshot = List<String>.of(folders);
     final write = _romFoldersWrite.then(
@@ -2452,14 +2629,29 @@ class SqliteService {
 
   static Future<void> _replaceUserRomFolders(List<String> folders) async {
     final db = await instance.database;
+    final desired = <String>[];
+    final seen = <String>{};
+    for (final folder in folders) {
+      if (folder.isNotEmpty && seen.add(folder)) {
+        desired.add(folder);
+      }
+    }
+    final existingRows = await db.query(
+      'user_rom_folders',
+      columns: ['path'],
+      orderBy: 'id ASC',
+    );
+    final existing = [
+      for (final row in existingRows) row['path']?.toString() ?? '',
+    ];
+    if (listEquals(existing, desired)) return;
+
     await db.transaction((txn) async {
       await txn.delete('user_rom_folders');
-      for (final folder in folders) {
-        if (folder.isNotEmpty) {
-          await txn.insert('user_rom_folders', {
-            'path': folder,
-          }, conflictAlgorithm: ConflictAlgorithm.ignore);
-        }
+      for (final folder in desired) {
+        await txn.insert('user_rom_folders', {
+          'path': folder,
+        }, conflictAlgorithm: ConflictAlgorithm.ignore);
       }
     });
   }
@@ -2504,6 +2696,41 @@ class SqliteService {
   }) async {
     final db = await instance.database;
     return db.transaction<bool>((txn) async {
+      if (appSystemId == 'switch2') {
+        final keys = <String>{
+          filename,
+          if (!filename.toLowerCase().endsWith('.npdm'))
+            '$filename.npdm'
+          else if (filename.length > 5)
+            filename.substring(0, filename.length - 5),
+        };
+        final placeholders = List.filled(keys.length, '?').join(', ');
+        final keyArgs = keys.toList(growable: false);
+        await txn.delete(
+          'user_roms',
+          where: 'app_system_id = ? AND rom_path = ? AND filename IN ($placeholders)',
+          whereArgs: [appSystemId, romPath, ...keyArgs],
+        );
+        // Also ensure deletion if the row was registered with an empty/alternate
+        // rom_path vs exact match on rom_path alone.
+        await txn.delete(
+          'user_roms',
+          where: 'app_system_id = ? AND rom_path = ?',
+          whereArgs: [appSystemId, romPath],
+        );
+        final remaining = await txn.rawQuery(
+          'SELECT 1 FROM user_roms WHERE app_system_id = ? AND filename IN ($placeholders) LIMIT 1',
+          [appSystemId, ...keyArgs],
+        );
+        if (remaining.isNotEmpty) return false;
+        await txn.delete(
+          'user_screenscraper_metadata',
+          where: 'app_system_id = ? AND filename IN ($placeholders)',
+          whereArgs: [appSystemId, ...keyArgs],
+        );
+        return true;
+      }
+
       await txn.delete(
         'user_roms',
         where: 'app_system_id = ? AND filename = ? AND rom_path = ?',
@@ -2807,6 +3034,20 @@ class SqliteService {
     return {};
   }
 
+  /// Retrieves settings for all systems in a single query, keyed by app_system_id.
+  static Future<Map<String, Map<String, dynamic>>> getAllSystemSettings() async {
+    final db = await instance.database;
+    final results = await db.query('user_system_settings');
+    final map = <String, Map<String, dynamic>>{};
+    for (final row in results) {
+      final sid = row['app_system_id']?.toString();
+      if (sid != null && sid.isNotEmpty) {
+        map[sid] = row;
+      }
+    }
+    return map;
+  }
+
   static Future<void> _updateSystemSetting(
     String systemId,
     String column,
@@ -2964,7 +3205,7 @@ class SqliteService {
 
     final results = await db.rawQuery('''
       SELECT s.*, uds.actual_folder_name,
-             (SELECT COUNT(*) FROM user_roms ur WHERE ur.app_system_id = s.id) as rom_count,
+             COALESCE(rc.rom_count, 0) as rom_count,
              ss.recursive_scan,
              ss.hide_extension,
              ss.hide_parentheses,
@@ -2976,9 +3217,14 @@ class SqliteService {
       FROM app_systems s
       LEFT JOIN user_detected_systems uds ON s.id = uds.app_system_id
       LEFT JOIN user_system_settings ss ON s.id = ss.app_system_id
+      LEFT JOIN (
+        SELECT app_system_id, COUNT(*) AS rom_count
+        FROM user_roms
+        GROUP BY app_system_id
+      ) rc ON s.id = rc.app_system_id
       WHERE uds.app_system_id IS NOT NULL
-         OR (SELECT COUNT(*) FROM user_roms ur WHERE ur.app_system_id = s.id) > 0
-         OR (s.folder_name = 'favorites' AND (SELECT COUNT(*) FROM user_roms WHERE is_favorite = 1 AND app_system_id != 'music') > 0)
+         OR COALESCE(rc.rom_count, 0) > 0
+         OR (s.folder_name = 'favorites' AND EXISTS (SELECT 1 FROM user_roms WHERE is_favorite = 1 AND app_system_id != 'music'))
       ORDER BY s.real_name ASC
     ''');
 
@@ -3030,6 +3276,38 @@ class SqliteService {
       'app_system_id': systemId,
       'actual_folder_name': actualFolderName,
     }, conflictAlgorithm: ConflictAlgorithm.ignore);
+  }
+
+  /// Ensures all [systems] exist in `user_detected_systems` with a single read
+  /// fast-path (zero write transactions when already persisted) and one atomic
+  /// transaction only for genuinely missing rows.
+  static Future<void> ensureDetectedSystemsBatch(
+    List<SystemModel> systems,
+  ) async {
+    if (systems.isEmpty) return;
+    final db = await instance.database;
+    final existingRows = await db.query(
+      'user_detected_systems',
+      columns: ['app_system_id'],
+    );
+    final existingIds = <String>{
+      for (final row in existingRows)
+        if (row['app_system_id'] != null) row['app_system_id'].toString(),
+    };
+    final missing = <SystemModel>[
+      for (final system in systems)
+        if (!existingIds.contains(system.id.toString())) system,
+    ];
+    if (missing.isEmpty) return;
+
+    await db.transaction((txn) async {
+      for (final system in missing) {
+        await txn.insert('user_detected_systems', {
+          'app_system_id': system.id.toString(),
+          'actual_folder_name': system.folderName,
+        }, conflictAlgorithm: ConflictAlgorithm.ignore);
+      }
+    });
   }
 
   /// Removes a system from the detected systems registry.
@@ -3884,33 +4162,37 @@ class SqliteService {
       final osId = int.tryParse(osRow.first['id']?.toString() ?? '');
       if (osId == null) return;
 
+      // Load all emulators for this OS in a single query instead of 2 queries
+      // per system (~160 queries on every cold boot).
+      final allEmulators = await db.rawQuery(
+        '''
+        SELECT e.system_id, e.unique_identifier, e.is_standalone, e.is_default,
+               e.is_default_core, e.is_default_standalone, uc.is_user_default
+        FROM app_emulators e
+        LEFT JOIN user_emulator_config uc ON e.unique_identifier = uc.emulator_unique_id
+        WHERE e.os_id = ?
+        ORDER BY e.name ASC
+        ''',
+        [osId],
+      );
+
+      final coresBySystem = <String, List<Map<String, Object?>>>{};
+      final standalonesBySystem = <String, List<Map<String, Object?>>>{};
+      for (final row in allEmulators) {
+        final sid = row['system_id']?.toString();
+        if (sid == null) continue;
+        if (row['is_standalone'] == 1) {
+          standalonesBySystem.putIfAbsent(sid, () => []).add(row);
+        } else {
+          coresBySystem.putIfAbsent(sid, () => []).add(row);
+        }
+      }
+
       for (final system in systems) {
         final systemId = system['id'].toString();
+        final cores = coresBySystem[systemId] ?? const [];
+        final standalones = standalonesBySystem[systemId] ?? const [];
 
-        final cores = await db.rawQuery(
-          'SELECT * FROM app_emulators '
-          'WHERE system_id = ? AND is_standalone = 0 AND os_id = ? '
-          'ORDER BY name ASC',
-          [systemId, osId],
-        );
-        final standalones = await db.rawQuery(
-          '''
-          SELECT e.*, uc.is_user_default
-          FROM app_emulators e
-          LEFT JOIN user_emulator_config uc ON e.unique_identifier = uc.emulator_unique_id
-          WHERE e.system_id = ? AND e.is_standalone = 1 AND e.os_id = ?
-          ORDER BY e.name ASC
-          ''',
-          [systemId, osId],
-        );
-
-        // "Is anything already designated for this (system, os)?" — and a
-        // standalone counts. Asking only the cores made every all-standalone
-        // system (switch, xbox360) look undesignated on every single database
-        // open, so the seeding below ran again and flagged the alphabetically
-        // first standalone *alongside* the one the systems JSON had chosen:
-        // AX360e next to AX360e (Free), Benji-SC next to Eden. That is where
-        // the duplicate defaults v108 repairs came from.
         final hasAppDefault =
             cores.any((c) => c['is_default'] == 1) ||
             standalones.any((s) => s['is_default'] == 1);
@@ -3933,12 +4215,6 @@ class SqliteService {
 
         if (hasAppDefault) continue;
 
-        // Nothing designated at all — seed the app-level default. Preference:
-        // the core the systems JSON marks as canonical, then the standalone it
-        // marks, then any standalone (more likely to work out of the box than
-        // an unverifiable core), then any core. Falling straight to "any
-        // standalone" meant an alphabetical guess overrode a seed that had a
-        // perfectly good answer — the paid AX360e ahead of AX360e (Free).
         final seed =
             cores.where((c) => c['is_default_core'] == 1).firstOrNull ??
             standalones
@@ -3963,19 +4239,17 @@ class SqliteService {
   /// Flags well-known standalone emulators as compatible with RetroAchievements.
   Future<void> _fixAchievementCompatibility(DatabaseExecutorAdapter db) async {
     try {
-      final emuNames = [
-        'PPSSPP Standalone',
-        'NetherSX2 Standalone',
-        'DuckStation Standalone',
-        'PCSX2 Standalone',
-      ];
-
-      for (final name in emuNames) {
-        await db.rawUpdate(
-          'UPDATE app_emulators SET is_ra_compatible = 1 WHERE name = ?',
-          [name],
-        );
-      }
+      await db.rawUpdate(
+        'UPDATE app_emulators SET is_ra_compatible = 1 '
+        'WHERE (is_ra_compatible IS NULL OR is_ra_compatible != 1) '
+        'AND name IN (?, ?, ?, ?)',
+        [
+          'PPSSPP Standalone',
+          'NetherSX2 Standalone',
+          'DuckStation Standalone',
+          'PCSX2 Standalone',
+        ],
+      );
     } catch (e) {
       _log.e('Failed to flag achievement-compatible emulators', error: e);
     }
@@ -4072,7 +4346,7 @@ class SqliteService {
         ur.app_emulator_unique_id as emulator_name,
         s.id as system_id, s.real_name as system_real_name, s.folder_name as system_folder_name,
         s.short_name as system_short_name,
-        COALESCE(usm.real_name, CASE WHEN s.folder_name = 'android' OR LOWER(ur.rom_path) LIKE 'melonx://%' OR LOWER(ur.rom_path) LIKE 'rpcs3-library://%' THEN ur.title_name END, ur.filename) as game_display_name,
+        COALESCE(usm.real_name, CASE WHEN s.folder_name = 'android' OR s.folder_name = 'switch2' OR LOWER(ur.rom_path) LIKE 'melonx://%' OR LOWER(ur.rom_path) LIKE 'rpcs3-library://%' THEN ur.title_name END, ur.filename) as game_display_name,
         usm.real_name as ss_real_name,
         COALESCE(usm.description_en, CASE WHEN s.folder_name IN ('android') THEN ur.description END) as description,
         usm.description_en, usm.description_es, usm.description_fr, usm.description_de, usm.description_it, usm.description_pt,
@@ -4115,7 +4389,7 @@ class SqliteService {
         ur.app_emulator_unique_id as emulator_name,
         s.id as system_id, s.real_name as system_real_name, s.folder_name as system_folder_name,
         s.short_name as system_short_name,
-        COALESCE(usm.real_name, CASE WHEN s.folder_name = 'android' OR LOWER(ur.rom_path) LIKE 'melonx://%' OR LOWER(ur.rom_path) LIKE 'rpcs3-library://%' THEN ur.title_name END, ur.filename) as game_display_name,
+        COALESCE(usm.real_name, CASE WHEN s.folder_name = 'android' OR s.folder_name = 'switch2' OR LOWER(ur.rom_path) LIKE 'melonx://%' OR LOWER(ur.rom_path) LIKE 'rpcs3-library://%' THEN ur.title_name END, ur.filename) as game_display_name,
         usm.real_name as ss_real_name,
         COALESCE(usm.description_en, CASE WHEN s.folder_name IN ('android') THEN ur.description END) as description,
         usm.description_en, usm.description_es, usm.description_fr, usm.description_de, usm.description_it, usm.description_pt,
@@ -4147,7 +4421,7 @@ class SqliteService {
         ur.app_emulator_unique_id as emulator_name,
         s.id as system_id, s.real_name as system_real_name, s.folder_name as system_folder_name,
         s.short_name as system_short_name,
-        COALESCE(usm.real_name, CASE WHEN s.folder_name = 'android' OR LOWER(ur.rom_path) LIKE 'melonx://%' OR LOWER(ur.rom_path) LIKE 'rpcs3-library://%' THEN ur.title_name END, ur.filename) as game_display_name,
+        COALESCE(usm.real_name, CASE WHEN s.folder_name = 'android' OR s.folder_name = 'switch2' OR LOWER(ur.rom_path) LIKE 'melonx://%' OR LOWER(ur.rom_path) LIKE 'rpcs3-library://%' THEN ur.title_name END, ur.filename) as game_display_name,
         usm.real_name as ss_real_name,
         COALESCE(usm.description_en, CASE WHEN s.folder_name IN ('android') THEN ur.description END) as description,
         usm.description_en, usm.description_es, usm.description_fr, usm.description_de, usm.description_it, usm.description_pt,
@@ -4183,7 +4457,7 @@ class SqliteService {
         ur.app_emulator_unique_id as emulator_name,
         s.id as system_id, s.real_name as system_real_name, s.folder_name as system_folder_name,
         s.short_name as system_short_name,
-        COALESCE(usm.real_name, CASE WHEN s.folder_name = 'android' OR LOWER(ur.rom_path) LIKE 'melonx://%' OR LOWER(ur.rom_path) LIKE 'rpcs3-library://%' THEN ur.title_name END, ur.filename) as game_display_name,
+        COALESCE(usm.real_name, CASE WHEN s.folder_name = 'android' OR s.folder_name = 'switch2' OR LOWER(ur.rom_path) LIKE 'melonx://%' OR LOWER(ur.rom_path) LIKE 'rpcs3-library://%' THEN ur.title_name END, ur.filename) as game_display_name,
         usm.real_name as ss_real_name,
         COALESCE(usm.description_en, CASE WHEN s.folder_name IN ('android') THEN ur.description END) as description,
         usm.description_en, usm.description_es, usm.description_fr, usm.description_de, usm.description_it, usm.description_pt,
@@ -4464,6 +4738,22 @@ class SqliteService {
     return game.getDescriptionForLanguage(lang);
   }
 
+  /// Retrieves ROM counts for all systems in a single GROUP BY query, keyed by app_system_id.
+  static Future<Map<String, int>> getRomCountsBySystemId() async {
+    final db = await instance.database;
+    final results = await db.rawQuery(
+      'SELECT app_system_id, COUNT(*) as count FROM user_roms GROUP BY app_system_id',
+    );
+    final counts = <String, int>{};
+    for (final row in results) {
+      final sid = row['app_system_id']?.toString();
+      if (sid != null && sid.isNotEmpty) {
+        counts[sid] = (row['count'] as int?) ?? 0;
+      }
+    }
+    return counts;
+  }
+
   /// Retrieves the set of valid file extensions for a specific system.
   static Future<Set<String>> getExtensionsForSystem(String systemId) async {
     final db = await instance.database;
@@ -4475,6 +4765,21 @@ class SqliteService {
     return results
         .map((row) => (row['extension'].toString()).toLowerCase())
         .toSet();
+  }
+
+  /// Generates a mapping of system IDs to their lowercase supported extensions in one query.
+  static Future<Map<String, Set<String>>> getExtensionsBySystemIdMap() async {
+    final db = await instance.database;
+    final results = await db.query('app_system_extensions');
+    final Map<String, Set<String>> extensionMap = {};
+    for (final row in results) {
+      final sid = row['system_id']?.toString();
+      if (sid == null || sid.isEmpty) continue;
+      extensionMap
+          .putIfAbsent(sid, () => {})
+          .add((row['extension'].toString()).toLowerCase());
+    }
+    return extensionMap;
   }
 
   /// Generates a mapping of system folder names to their supported file extensions.
@@ -4571,20 +4876,59 @@ class SqliteService {
     );
   }
 
+  static void _storeRaHashCache(String key, int? value) {
+    if (_raHashGameIdCache.length >= _maxRaHashCacheEntries) {
+      _raHashGameIdCache.remove(_raHashGameIdCache.keys.first);
+    }
+    _raHashGameIdCache[key] = value;
+  }
+
+  /// Resolves the RetroAchievements game ID by MD5 hash across all consoles.
+  static Future<int?> findRetroAchievementsGameIdByHash(String md5Hash) async {
+    final normalized = md5Hash.trim().toLowerCase();
+    if (normalized.isEmpty) return null;
+    final cacheKey = 'any|$normalized';
+    if (_raHashGameIdCache.containsKey(cacheKey)) {
+      return _raHashGameIdCache[cacheKey];
+    }
+    final db = await instance.database;
+    final results = await db.rawQuery(
+      '''
+      SELECT game_id
+      FROM app_ra_game_list
+      WHERE hash COLLATE NOCASE = ?
+      LIMIT 1
+      ''',
+      [md5Hash],
+    );
+    final resolved = results.isEmpty
+        ? null
+        : (int.tryParse(results.first['game_id']?.toString() ?? '0') ?? 0);
+    _storeRaHashCache(cacheKey, resolved);
+    return resolved;
+  }
+
   /// Resolves the RetroAchievements game ID based on its hash and console ID.
   static Future<int?> getRetroAchievementsGameIdByHash(
     String raHash,
     String raConsoleId,
   ) async {
+    final normalized = raHash.trim().toLowerCase();
+    if (normalized.isEmpty) return null;
+    final cacheKey = '$raConsoleId|$normalized';
+    if (_raHashGameIdCache.containsKey(cacheKey)) {
+      return _raHashGameIdCache[cacheKey];
+    }
     final db = await instance.database;
     final results = await db.rawQuery(
       'SELECT game_id FROM app_ra_game_list WHERE hash COLLATE NOCASE = ? AND console_id = ? LIMIT 1',
       [raHash, raConsoleId],
     );
-    if (results.isNotEmpty) {
-      return int.tryParse(results.first['game_id']?.toString() ?? '');
-    }
-    return null;
+    final resolved = results.isNotEmpty
+        ? int.tryParse(results.first['game_id']?.toString() ?? '')
+        : null;
+    _storeRaHashCache(cacheKey, resolved);
+    return resolved;
   }
 
   /// Retrieves high-level statistics about the local library (total games and systems).
@@ -4784,23 +5128,46 @@ class SqliteService {
     return cores.map((e) => e.toMap()).toList();
   }
 
+  /// Bundled SQL seed of [refreshRetroAchievementsData].
+  static const String _raSeedAsset = 'assets/data/ra_insert.sql';
+
   /// Refreshes the local RetroAchievements game database from bundled SQL assets.
+  ///
+  /// The table is rebuilt only when it was not built from this exact seed:
+  /// a SHA-256 of the bundled file (computed off the UI isolate) and the row
+  /// count it produced are kept in `app_seed_fingerprints`. Rebuilding it at
+  /// every launch parsed 6 MB of SQL and ran 17,819 inserts on the UI
+  /// isolate (the database is synchronous FFI) for an identical result. A new
+  /// seed (an app update), a missing marker, or a table whose row count no
+  /// longer matches rebuilds it exactly as before.
   Future<void> refreshRetroAchievementsData() async {
     try {
       final db = await database;
+      final seed = (await rootBundle.load(_raSeedAsset)).buffer.asUint8List();
+      final seedHash = await compute(_sha256Hex, seed);
+      final current = await _raGameCount(db);
+      final stored = await _seedFingerprint(db, 'ra_insert');
+      if (current > 0 && stored == '$seedHash:$current') {
+        _log.i(
+          'RetroAchievements database already current ($current games): refresh skipped',
+        );
+        return;
+      }
       await db.transaction((txn) async {
         _log.i('Refreshing local RetroAchievements game database...');
 
         // Purge existing data to ensure a clean sync.
         await txn.execute('DELETE FROM app_ra_game_list');
+        _raHashGameIdCache.clear();
 
         // Batch insert data from the SQL seed file.
-        await _executeSqlFileOptimized(
-          txn,
-          'assets/data/ra_insert.sql',
-          'ra_insert',
-        );
+        await _executeSqlFileOptimized(txn, _raSeedAsset, 'ra_insert');
       });
+      await _saveSeedFingerprint(
+        db,
+        'ra_insert',
+        '$seedHash:${await _raGameCount(db)}',
+      );
       _log.i('RetroAchievements database synchronized successfully.');
     } catch (e, stackTrace) {
       _log.e(
@@ -4811,4 +5178,43 @@ class SqliteService {
       // Non-critical: allow initialization to proceed even if this sync fails.
     }
   }
+
+  static Future<int> _raGameCount(DatabaseAdapter db) async {
+    final rows = await db.rawQuery('SELECT COUNT(*) AS n FROM app_ra_game_list');
+    return rows.isEmpty ? 0 : (rows.first['n'] as int? ?? 0);
+  }
+
+  /// Fingerprint of the bundled data last written into a table of this
+  /// database, by name; null when none was recorded. Kept in the database
+  /// itself, so a restored or moved database carries its own record.
+  static Future<String?> _seedFingerprint(
+    DatabaseAdapter db,
+    String name,
+  ) async {
+    await db.execute(_seedFingerprintTable);
+    final rows = await db.rawQuery(
+      'SELECT fingerprint FROM app_seed_fingerprints WHERE name = ?',
+      [name],
+    );
+    return rows.isEmpty ? null : rows.first['fingerprint']?.toString();
+  }
+
+  static Future<void> _saveSeedFingerprint(
+    DatabaseAdapter db,
+    String name,
+    String fingerprint,
+  ) async {
+    await db.execute(_seedFingerprintTable);
+    await db.rawInsert(
+      'INSERT OR REPLACE INTO app_seed_fingerprints (name, fingerprint) VALUES (?, ?)',
+      [name, fingerprint],
+    );
+  }
+
+  static const String _seedFingerprintTable =
+      'CREATE TABLE IF NOT EXISTS app_seed_fingerprints '
+      '(name TEXT PRIMARY KEY, fingerprint TEXT NOT NULL)';
 }
+
+/// SHA-256 of [bytes] in hexadecimal; run through `compute`, off the UI isolate.
+String _sha256Hex(Uint8List bytes) => sha256.convert(bytes).toString();

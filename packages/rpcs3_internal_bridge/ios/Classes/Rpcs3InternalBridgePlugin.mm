@@ -17,6 +17,7 @@
 #import "RPCS3TouchControls.h"
 #import <neo_touch_layout/NeoTouchLayout.h>
 #import "RPCS3PerformanceOverlay.h"
+#import "RPCS3UnifiedPerformanceHud.h"
 #include "RPCS3OverlayButtonLayout.h"
 #include "RPCS3PerformanceSnapshot.h"
 #include "RPCS3FrameRateHold.h"
@@ -24,6 +25,7 @@
 #include "NeoSwapUsagePolicy.h"
 #import "RPCS3InGameLocalization.h"
 #import "Rpcs3SessionMenu.h"
+#import <rewind_translation/RewindTranslation.h>
 #import "RPCS3UnifiedCheats.h"
 // NEOSTATION_RPCS3_RETROACHIEVEMENTS_V1: central RetroAchievements session,
 // shared toasts and the PS3 rcheevos client (optional Core hooks via dlsym).
@@ -263,10 +265,12 @@ static UIViewController* RPCS3RootViewController(void) {
 @property(nonatomic, readonly) CAMetalLayer* metalLayer;
 @property(nonatomic, strong) RPCS3GameInputController* inputController;
 @property(nonatomic, strong) RPCS3PerformanceOverlay* performanceOverlay;
+@property(nonatomic, strong, nullable) RBPerformanceHudView* unifiedPerformanceHud;
 @property(nonatomic, strong) UIButton* menuButton;
 @property(nonatomic, strong) UIButton* performanceButton;
 @property(nonatomic, assign) BOOL showingPerformance;
 @property(nonatomic, copy) NSString* uiLocale;
+@property(nonatomic, strong, nullable) RBTranslationSessionHandle* translationSession;
 @end
 
 @implementation RPCS3GameViewController
@@ -285,7 +289,7 @@ static UIViewController* RPCS3RootViewController(void) {
   // container never leaves the iPhone (host of the virtual pad, action rail
   // and performance overlay); only the Metal view may move to the TV, with a
   // transform and no change of its drawable (fixedDrawable).
-  UIView* view = [[UIView alloc] initWithFrame:UIScreen.mainScreen.bounds];
+  UIView* view = [[UIView alloc] initWithFrame:RBFoldableInitialBoundsForView(nil)];
   view.backgroundColor = UIColor.blackColor;
   view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
   RPCS3MetalView* metal = [[RPCS3MetalView alloc] initWithFrame:view.bounds];
@@ -295,7 +299,7 @@ static UIViewController* RPCS3RootViewController(void) {
   layer.device = MTLCreateSystemDefaultDevice();
   layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
   layer.framebufferOnly = NO;
-  layer.contentsScale = UIScreen.mainScreen.scale;
+  layer.contentsScale = RBFoldableNativeScaleForView(nil);
   [view insertSubview:metal atIndex:0];
   self.metalView = metal;
   self.view = view;
@@ -329,6 +333,14 @@ static UIViewController* RPCS3RootViewController(void) {
   self.performanceOverlay.translatesAutoresizingMaskIntoConstraints = NO;
   self.performanceOverlay.hidden = YES;
   [view addSubview:self.performanceOverlay];
+
+  self.unifiedPerformanceHud = [[RBPerformanceHudView alloc] initWithFrame:CGRectZero];
+  self.unifiedPerformanceHud.engineName = @"RPCS3";
+  self.unifiedPerformanceHud.localeIdentifier = self.uiLocale;
+  self.unifiedPerformanceHud.accessibilityIdentifier = @"rpcs3.performance.hud";
+  self.unifiedPerformanceHud.translatesAutoresizingMaskIntoConstraints = YES;
+  self.unifiedPerformanceHud.hidden = YES;
+  [view addSubview:self.unifiedPerformanceHud];
 
   // Frames come from rpcs3_overlay::compute (see layoutOverlayButtons).
   menu.translatesAutoresizingMaskIntoConstraints = YES;
@@ -374,10 +386,37 @@ static CGRect RPCS3ToCG(const rpcs3_overlay::Rect& r) { return CGRectMake(r.x, r
   self.menuButton.frame = RPCS3ToCG(layout.menu);
   self.performanceButton.frame = RPCS3ToCG(layout.performanceButton);
   self.performanceOverlay.frame = RPCS3ToCG(layout.panel);
+  CGRect panelRect = RPCS3ToCG(layout.panel);
+  const CGFloat maxHudW = MAX(184.0, CGRectGetMaxX(panelRect) - (safe.left + 10.0));
+  const CGFloat hudW = MIN(264.0, maxHudW);
+  const CGFloat hudH = 102.0;
+  const CGFloat hudX = MAX(safe.left + 10.0, CGRectGetMaxX(panelRect) - hudW);
+  const CGFloat maxHudY = MAX(safe.top + 10.0, self.view.bounds.size.height - safe.bottom - 10.0 - hudH);
+  const CGFloat hudY = MIN(panelRect.origin.y, maxHudY);
+  const RBFoldableDisplayLayout fold = RBFoldableLayoutForView(root);
+  const CGRect safeBounds = CGRectMake(safe.left, safe.top,
+                                       MAX(1.0, root.bounds.size.width - safe.left - safe.right),
+                                       MAX(1.0, root.bounds.size.height - safe.top - safe.bottom));
+  CGRect hudFrame = CGRectMake(hudX, hudY, hudW, hudH);
+  hudFrame = RBFoldableAvoidRect(hudFrame, fold.divisionRect, safeBounds);
+  hudFrame = RBFoldableAvoidRect(hudFrame, fold.occlusionRect, safeBounds);
+  self.unifiedPerformanceHud.frame = hudFrame;
 }
 - (void)viewSafeAreaInsetsDidChange {
   [super viewSafeAreaInsetsDidChange];
   [self.view setNeedsLayout];
+}
+- (void)viewWillTransitionToSize:(CGSize)size
+       withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
+  [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
+  __weak __typeof__(self) weakSelf = self;
+  [coordinator animateAlongsideTransition:nil
+                               completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> ctx) {
+                                 __strong __typeof__(weakSelf) s = weakSelf;
+                                 if (s == nil) return;
+                                 [s.view setNeedsLayout];
+                                 [s.view layoutIfNeeded];
+                               }];
 }
 - (void)viewDidAppear:(BOOL)animated {
   [super viewDidAppear:animated];
@@ -385,11 +424,13 @@ static CGRect RPCS3ToCG(const rpcs3_overlay::Rect& r) { return CGRectMake(r.x, r
 }
 - (void)viewDidLayoutSubviews {
   [super viewDidLayoutSubviews];
+  [self.translationSession setNeedsLayoutUpdate];
   [self.inputController layoutControlsInBounds:self.view.bounds safeAreaInsets:self.view.safeAreaInsets];
   [self layoutOverlayButtons];
   // The virtual pad is installed after loadView; preserve the independent
   // action rail's hit testing above it without sharing any pad geometry.
   [self.view bringSubviewToFront:self.performanceOverlay];
+  [self.view bringSubviewToFront:self.unifiedPerformanceHud];
   [self.view bringSubviewToFront:self.menuButton];
   [self.view bringSubviewToFront:self.performanceButton];
   // Build 484: the touch-layout editor covers the action rail while it is open.
@@ -406,7 +447,9 @@ static CGRect RPCS3ToCG(const rpcs3_overlay::Rect& r) { return CGRectMake(r.x, r
   self.showingPerformance = !self.showingPerformance;
   [self layoutOverlayButtons];  // controller visibility may have changed since the last layout
   [self.performanceOverlay reset];
-  self.performanceOverlay.hidden = !self.showingPerformance;
+  self.performanceOverlay.hidden = YES;
+  [self.unifiedPerformanceHud reset];
+  self.unifiedPerformanceHud.hidden = !self.showingPerformance;
   self.performanceButton.tintColor = self.showingPerformance ? UIColor.systemGreenColor : UIColor.whiteColor;
   self.performanceButton.accessibilityValue = RPCS3LocalizedString(
       self.showingPerformance ? @"enabled" : @"disabled", self.uiLocale);
@@ -822,6 +865,7 @@ static NSString* RPCS3Build487MilestoneText(const char* message) {
 // effective values of the last boot and which of them are test overrides.
 static os_unfair_lock gRPCS3RsxConfigLock = OS_UNFAIR_LOCK_INIT;
 static std::string gRPCS3RsxConfigLine;
+static std::atomic<bool> gRPCS3ActiveMetal4{false};
 
 static void RPCS3RememberRsxConfig(const char* message) {
   const char* line = strstr(message, "CONFIG_LAYERS part=rsx");
@@ -832,13 +876,26 @@ static void RPCS3RememberRsxConfig(const char* message) {
   os_unfair_lock_unlock(&gRPCS3RsxConfigLock);
 }
 
-// key=value tokens of the last line (values percent-decoded), or nil when the
-// last boot that reported one was another title.
-static NSDictionary<NSString*, NSString*>* RPCS3RsxConfigSnapshot(NSString* title) {
-  std::string line;
+// REWINDBOX_MENU_RESOLUTION_729: the other CONFIG_LAYERS line of the boot (the
+// settings layers: rsx_res and the source of each value). Builds 724 and 725 ran
+// God of War III at rsx_res=100 while the menu showed no value at all: the 75 %
+// of builds 674-723 came from the retired full custom file, not from a per-game
+// choice, and nothing on screen said so. The menu now shows the value the last
+// boot applied and checks it in the list.
+static std::string gRPCS3TitleConfigLine;
+
+static void RPCS3RememberTitleConfig(const char* message) {
+  const char* line = strstr(message, "CONFIG_LAYERS title=");
+  if (!line) return;
+  std::string copy(line, strnlen(line, 2048));
   os_unfair_lock_lock(&gRPCS3RsxConfigLock);
-  line = gRPCS3RsxConfigLine;
+  gRPCS3TitleConfigLine.swap(copy);
   os_unfair_lock_unlock(&gRPCS3RsxConfigLock);
+}
+
+// key=value tokens of one remembered line (values percent-decoded), or nil when
+// the line is empty or names another title.
+static NSDictionary<NSString*, NSString*>* RPCS3ConfigLineValues(const std::string& line, NSString* title) {
   NSString* text = line.empty() ? nil : [[NSString alloc] initWithBytes:line.data() length:line.size()
                                                                 encoding:NSUTF8StringEncoding];
   if (!text.length || !title.length) return nil;
@@ -850,6 +907,23 @@ static NSDictionary<NSString*, NSString*>* RPCS3RsxConfigSnapshot(NSString* titl
     values[[token substringToIndex:equal.location]] = value.stringByRemovingPercentEncoding ?: value;
   }
   return [values[@"title"] isEqualToString:title] ? values : nil;
+}
+
+// The values of the last boot of `title`: the settings line (rsx_res, ...) and
+// the RSX line (whose keys win), each only when it names that title; nil when
+// the last boot that reported them was another title.
+static NSDictionary<NSString*, NSString*>* RPCS3RsxConfigSnapshot(NSString* title) {
+  std::string line, titled;
+  os_unfair_lock_lock(&gRPCS3RsxConfigLock);
+  line = gRPCS3RsxConfigLine;
+  titled = gRPCS3TitleConfigLine;
+  os_unfair_lock_unlock(&gRPCS3RsxConfigLock);
+  NSDictionary<NSString*, NSString*>* rsx = RPCS3ConfigLineValues(line, title);
+  NSDictionary<NSString*, NSString*>* layers = RPCS3ConfigLineValues(titled, title);
+  if (!rsx && !layers) return nil;
+  NSMutableDictionary<NSString*, NSString*>* values = [NSMutableDictionary dictionaryWithDictionary:layers ?: @{}];
+  [values addEntriesFromDictionary:rsx ?: @{}];
+  return values;
 }
 
 // REWINDBOX_GRAPHICS_TESTS_612: the only keys and values the accuracy test page
@@ -887,7 +961,6 @@ static NSDictionary<NSString*, NSArray<NSString*>*>* RPCS3TestSettingValues(void
       @"experimental.texture_lookup_memo": @[@"Enabled", @"Disabled"],
       @"experimental.zcull_depth_guard": @[@"Enabled", @"Disabled"],
       @"experimental.ppu_grace": @[@"Enabled", @"Disabled"],
-      @"experimental.metal_renderer": @[@"Enabled", @"Disabled"],
       // Core 912: PUT horizon A/B and the two captures started by closing the menu.
       @"experimental.put_epoch_horizon": @[@"Enabled", @"Disabled"],
       @"experimental.heavy_putllc_trace": @[@"Enabled", @"Disabled"],
@@ -973,7 +1046,11 @@ static void RPCS3Log(void* context, int32_t level, const char* message) {
   Rpcs3InternalBridgePlugin* bridge = (__bridge Rpcs3InternalBridgePlugin*)context;
   if (!bridge || !message) return;
   // REWINDBOX_GRAPHICS_TESTS_612: kept for the accuracy test page (one line per boot).
+  if (strstr(message, "RSX renderer: native Metal 4 on ") != nullptr) {
+    gRPCS3ActiveMetal4.store(true, std::memory_order_relaxed);
+  }
   if (strstr(message, "CONFIG_LAYERS part=rsx") != nullptr) RPCS3RememberRsxConfig(message);
+  else if (strstr(message, "CONFIG_LAYERS title=") != nullptr) RPCS3RememberTitleConfig(message);  // REWINDBOX_MENU_RESOLUTION_729
   const std::string executable=RPCS3PPUIdentityFromLog(message);
   if(!executable.empty()) { @synchronized(bridge) {
     if(bridge.observePPUIdentity && !bridge.ppuIdentityConflict) {
@@ -1515,6 +1592,15 @@ static void RPCS3Progress(void* context,
                                            relayGuestMeasured:relayGuestMeasured
                                    processFootprintBytes:processFootprintBytes
                                                timestamp:timestamp];
+        owner.performanceOverlay.hidden = YES;
+        [owner.unifiedPerformanceHud rb_updateRpcs3Metrics:&metrics
+                                                 hostValid:hostValid
+                                                      host:hostValid ? &host : nullptr
+                                  relayGuestPublishedBytes:relayGuestPublishedBytes
+                                        relayGuestMeasured:relayGuestMeasured
+                                     processFootprintBytes:processFootprintBytes
+                                        graphicsApi:(gRPCS3ActiveMetal4.load(std::memory_order_relaxed) ? @"M4" : @"MVK")
+                                                    locale:owner.uiLocale];
       });
     });
     dispatch_resume(timer);
@@ -1675,6 +1761,7 @@ static void RPCS3Progress(void* context,
   if (++_performanceEpoch == 0) ++_performanceEpoch;
   _performanceSnapshot.begin(_performanceEpoch);
   _performanceDisplayEpoch.store(_performanceEpoch, std::memory_order_release);
+  gRPCS3ActiveMetal4.store(false, std::memory_order_relaxed);
 }
 
 - (rpcs3_ios_status)bootTitleForCore:(const char*)title savestate:(const char*)identifier {
@@ -1772,7 +1859,9 @@ static void RPCS3CollectSavestate(void* context, const rpcs3_ios_savestate_info*
     BOOL visible = [value boolValue];
     controller.showingPerformance = visible;
     [controller.performanceOverlay reset];
-    controller.performanceOverlay.hidden = !visible;
+    controller.performanceOverlay.hidden = YES;
+    [controller.unifiedPerformanceHud reset];
+    controller.unifiedPerformanceHud.hidden = !visible;
     controller.performanceButton.tintColor = visible ? UIColor.systemGreenColor : UIColor.whiteColor;
     controller.performanceButton.accessibilityValue =
         RPCS3LocalizedString(visible ? @"enabled" : @"disabled", controller.uiLocale);
@@ -1835,6 +1924,9 @@ static void RPCS3CollectSavestate(void* context, const rpcs3_ios_savestate_info*
   } else if ([command isEqual:@"stretch"]) {
     setting = @"gpu.stretch_to_display";
     settingValue = [value boolValue] ? @"true" : @"false";
+  } else if ([command isEqual:@"metalRenderer"]) {
+    setting = @"experimental.metal_renderer";
+    settingValue = [value boolValue] ? @"Enabled" : @"@inherit";
   } else if ([command isEqual:@"language"] && [value isKindOfClass:NSString.class]) {
     setting = @"system.language";
     settingValue = value;
@@ -2220,6 +2312,34 @@ static UIView* RPCS3AchievementSurface(UIViewController* owner) {
           active.achievementConfiguration == configuration && [configuration[@"notifications"] boolValue];
     });
   };
+  achievements.progress = ^(NSUInteger achievementID, NSString* title, NSString* description,
+                            NSString* measuredProgress) {
+    Rpcs3InternalBridgePlugin* bridge = weakSelf;
+    RPCS3GameViewController* owner = weakOwner;
+    if (!bridge || !owner || bridge.gameController != owner || bridge.achievementConfiguration != configuration ||
+        ![configuration[@"notifications"] boolValue]) return;
+    RBAchievementPresent(owner, (NSInteger)achievementID, title, description, measuredProgress ?: @"",
+                         2.2, 2, ^UIView* {
+      return RPCS3AchievementSurface(weakOwner);
+    }, ^BOOL {
+      Rpcs3InternalBridgePlugin* active = weakSelf;
+      return active && weakOwner && active.gameController == weakOwner &&
+          active.achievementConfiguration == configuration && [configuration[@"notifications"] boolValue];
+    });
+  };
+  achievements.challenge = ^(NSUInteger achievementID, BOOL active, NSString* title, NSString* description) {
+    Rpcs3InternalBridgePlugin* bridge = weakSelf;
+    RPCS3GameViewController* owner = weakOwner;
+    if (!bridge || !owner || bridge.gameController != owner || bridge.achievementConfiguration != configuration) return;
+    if (active && ![configuration[@"notifications"] boolValue]) return;
+    RBAchievementChallenge(owner, (NSInteger)achievementID, active, title, description, ^UIView* {
+      return RPCS3AchievementSurface(weakOwner);
+    }, ^BOOL {
+      Rpcs3InternalBridgePlugin* current = weakSelf;
+      return current && weakOwner && current.gameController == weakOwner &&
+          current.achievementConfiguration == configuration && [configuration[@"notifications"] boolValue];
+    });
+  };
   self.achievements = achievements;
   [achievements startWithSavestateBoot:savestateBoot cheatsEnabled:[self titleHasEnabledCheats:titleId]];
 }
@@ -2227,6 +2347,8 @@ static UIView* RPCS3AchievementSurface(UIViewController* owner) {
 // Any queue; idempotent. The client stops before the Core memory goes away,
 // then the central ticket of this launch is released.
 - (void)endAchievementSession {
+  RPCS3GameViewController* controller = self.gameController;
+  if (controller != nil) RBAchievementClearChallenges(controller);
   Rpcs3Achievements* achievements = self.achievements;
   self.achievements = nil;
   [achievements shutdown];
@@ -2332,13 +2454,67 @@ static UIView* RPCS3AchievementSurface(UIViewController* owner) {
     // the same dismissal asks nothing.
     const BOOL wasOpen = bridge.hostMenuOpen;
     bridge.hostMenuOpen = NO;
+    weakController.inputController.hostMenuOpen = NO;
+    [RBMenuGamepadNavigator detachFromMenuRoot:nil];
+    [weakController.translationSession setPaused:NO];
     [bridge publishHostState];
     if (wasOpen) [bridge requestEnabledCaptures];
   };
   menu.shareReport = ^(UIViewController* presenter) {
     [weakSelf presentIncidentReportFrom:presenter];
   };
+  [controller.translationSession setPaused:YES];
+  if (controller.translationSession != nil) {
+    NSString* trGameId = self.activeTitleId.length ? self.activeTitleId : menu.gameTitle;
+    NSString* trLocale = menu.localeIdentifier;
+    __weak Rpcs3SessionMenu* weakTrMenu = menu;
+    menu.makeTranslationSettings = ^UIViewController* {
+      return [weakController.translationSession
+          makeSettingsViewControllerWithOnDismiss:nil
+                                 onCloseAndResume:^{
+                                   RPCS3GameViewController* owner = weakController;
+                                   Rpcs3SessionMenu* m = weakTrMenu;
+                                   if (owner.presentedViewController) {
+                                     [owner dismissViewControllerAnimated:YES completion:^{
+                                       if (m.menuDismissed) m.menuDismissed();
+                                     }];
+                                   } else if (m.menuDismissed) {
+                                     m.menuDismissed();
+                                   }
+                                 }];
+    };
+    menu.readTranslationSummary = ^NSString* {
+      return RBTranslationMenuSummary(trGameId, trLocale);
+    };
+  }
+  if (self.achievements != nil && [self.achievementConfiguration[@"enabled"] boolValue]) {
+    NSString* raLocale = menu.localeIdentifier;
+    NSString* raGameTitle = menu.gameTitle;
+    __weak Rpcs3SessionMenu* weakRaMenu = menu;
+    menu.achievementsTitle = RBAchievementMenuTitle(raLocale);
+    menu.readAchievementsSummary = ^NSString* {
+      Rpcs3Achievements* ra = weakSelf.achievements;
+      if (!ra || !ra.gameLoaded || ra.totalCount == 0) return nil;
+      return [NSString stringWithFormat:@"%u/%u", ra.unlockedCount, ra.totalCount];
+    };
+    menu.makeAchievementsList = ^UIViewController* {
+      Rpcs3Achievements* ra = weakSelf.achievements;
+      NSArray<NSDictionary*>* items = ra ? [ra snapshotAchievementItems] : @[];
+      return RBAchievementCreateListController(raGameTitle ?: @"", nil, items, raLocale, ^{
+        RPCS3GameViewController* owner = weakController;
+        Rpcs3SessionMenu* m = weakRaMenu;
+        if (owner.presentedViewController) {
+          [owner dismissViewControllerAnimated:YES completion:^{
+            if (m.menuDismissed) m.menuDismissed();
+          }];
+        } else if (m.menuDismissed) {
+          m.menuDismissed();
+        }
+      });
+    };
+  }
   self.hostMenuOpen = YES;
+  controller.inputController.hostMenuOpen = YES;
   [self publishHostState];
 
   UINavigationController* navigation =
@@ -2346,6 +2522,11 @@ static UIView* RPCS3AchievementSurface(UIViewController* owner) {
   navigation.modalPresentationStyle = UIModalPresentationOverFullScreen;
   navigation.modalInPresentation = YES;
   [controller presentViewController:navigation animated:YES completion:nil];
+  __weak Rpcs3SessionMenu* weakNavMenu = menu;
+  [RBMenuGamepadNavigator attachToMenuRoot:navigation onRequestClose:^{
+    Rpcs3SessionMenu* m = weakNavMenu;
+    if (m.resumeGame) m.resumeGame();
+  }];
 }
 
 - (void)handleMethodCall:(FlutterMethodCall*)call result:(FlutterResult)result {
@@ -2544,6 +2725,18 @@ static UIView* RPCS3AchievementSurface(UIViewController* owner) {
       controller.menuHandler = ^{ [weakSelf showGameMenu]; };
       controller.performanceToggleHandler = ^(BOOL visible) { [weakSelf setPerformanceSamplingEnabled:visible]; };
       [controller loadViewIfNeeded];
+      __weak RPCS3GameViewController* weakTrController = controller;
+      controller.translationSession = [RBTranslationSessionHandle
+          attachWithEngineId:@"rpcs3"
+                      gameId:titleId.length ? titleId : @"RPCS3"
+                   gameTitle:titleId.length ? titleId : @"RPCS3"
+                      locale:controller.uiLocale
+            overlayContainer:controller.view
+          renderViewProvider:^UIView* {
+            RPCS3GameViewController* strongOwner = weakTrController;
+            return strongOwner.metalView;
+          }
+          screenDescriptorsProvider:nil];
       controller.inputController = [[RPCS3GameInputController alloc] initWithHostView:controller.view api:&self->_api
                                                                                 locale:controller.uiLocale];
       // Build 484: the per-game touch layout key is the PS3 title ID.
@@ -2568,6 +2761,8 @@ static UIView* RPCS3AchievementSurface(UIViewController* owner) {
       // No game was submitted to the Core. Release the just-presented view
       // directly so a later user launch is not rejected as already running.
       [controller.inputController stop];
+      [controller.translationSession invalidate];
+      controller.translationSession = nil;
       [controller dismissViewControllerAnimated:NO completion:nil];
       self.gameController = nil;
       self.activeTitleId = nil;
@@ -2763,6 +2958,8 @@ static UIView* RPCS3AchievementSurface(UIViewController* owner) {
     dispatch_async(dispatch_get_main_queue(), ^{
       RPCS3GameViewController* controller = self.gameController;
       [controller.inputController stop];
+      [controller.translationSession invalidate];
+      controller.translationSession = nil;
       controller.performanceToggleHandler = nil;
       self.gameController = nil;
       [controller dismissViewControllerAnimated:NO completion:nil];

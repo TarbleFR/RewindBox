@@ -387,6 +387,42 @@ static NSDictionary *ValidatedPack(id value) {
   });
 }
 
+- (void)applyManifestData:(NSData *)data completion:(void (^)(NSDictionary *, NSError *))completion {
+  dispatch_async(_queue, ^{
+    [self loadLocked];
+    NSError *error = nil;
+    NSDictionary *index = [NeoTextureCatalog validatedIndex:data error:&error];
+    if (!index) {
+      NSDictionary *snapshot = [self snapshotLocked];
+      dispatch_async(dispatch_get_main_queue(), ^{
+        if (completion) completion(snapshot, error ?: CatalogError(1, @"catalogueInvalid", @"Invalid HD texture index"));
+      });
+      return;
+    }
+    BOOL isNewer = !self->_index ||
+      (![NeoTexString(index[@"revision"]) isEqualToString:NeoTexString(self->_index[@"revision"])] &&
+       [NeoTexString(index[@"generated_at"]) compare:NeoTexString(self->_index[@"generated_at"])] != NSOrderedAscending);
+    if (isNewer) {
+      if (NeoTexWriteAtomic(data, self.cachedIndexPath, &error)) {
+        self->_index = index;
+        self->_origin = @"downloaded";
+        NSMutableDictionary *state = [self->_state mutableCopy] ?: [NSMutableDictionary dictionary];
+        state[@"refreshed_at"] = @((long long)NSDate.date.timeIntervalSince1970);
+        [state removeObjectForKey:@"refresh_error"];
+        [state removeObjectForKey:@"failed_at"];
+        [self writeState:state];
+      }
+    }
+    NSDictionary *snapshot = [self snapshotLocked];
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (completion) completion(snapshot, error);
+      if (isNewer && !error) {
+        [[NSNotificationCenter defaultCenter] postNotificationName:NeoTextureCatalogDidChangeNotification object:self userInfo:@{@"catalogue": @YES}];
+      }
+    });
+  });
+}
+
 - (void)announce:(NSDictionary *)info {
   dispatch_async(dispatch_get_main_queue(), ^{
     [[NSNotificationCenter defaultCenter] postNotificationName:NeoTextureCatalogDidChangeNotification object:self userInfo:info];
@@ -477,10 +513,12 @@ static NSDictionary *ValidatedPack(id value) {
     // The same game in another region or revision: never assumed compatible,
     // only offered for an explicit confirmation when the titles agree.
     NSString *title = NeoTexFoldTitle(entry[@"title"]);
+    // A 3DS Title ID is exact for each region: a pack naming other Title IDs is offered only for the
+    // same title, never for a title it begins with ("Shin Megami Tensei IV" is not "... IV: Apocalypse").
+    const BOOL exactIDs = differentID && declared[@"title_id|3ds-title-id"] && wanted[@"title_id|3ds-title-id"];
     BOOL titleMatches = title.length >= 4 && gameTitle.length >= 4 &&
-        ([title isEqualToString:gameTitle] || [title hasPrefix:gameTitle] || [gameTitle hasPrefix:title]);
+        ([title isEqualToString:gameTitle] || (!exactIDs && ([title hasPrefix:gameTitle] || [gameTitle hasPrefix:title])));
     if (titleMatches || sameID) candidate = YES;
-    (void)differentID;
   }
   return candidate ? @"candidate" : nil;
 }

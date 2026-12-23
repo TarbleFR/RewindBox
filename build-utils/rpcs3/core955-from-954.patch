@@ -1,0 +1,2701 @@
+diff --git a/rpcs3/Emu/CPU/CPUThread.cpp b/rpcs3/Emu/CPU/CPUThread.cpp
+index 8b964f2..6330a8f 100644
+--- a/rpcs3/Emu/CPU/CPUThread.cpp
++++ b/rpcs3/Emu/CPU/CPUThread.cpp
+@@ -18,6 +18,7 @@
+ #include "ios/IOSLightLoad941.h" // REWINDBOX_LIGHT_LOAD_941
+ #include "ios/IOSSchedCensus943.h" // REWINDBOX_SCHED_CENSUS_943
+ #include "ios/IOSFrameInterval943.h" // REWINDBOX_FRAME_INTERVAL_943
++#include "ios/IOSThermalGovernor955.h" // REWINDBOX_THERMAL_GOVERNOR_955
+ #include "ios/RPCS3IOSExperimentalPolicy.h"
+ #endif
+ 
+@@ -682,6 +683,7 @@ void cpu_thread::operator()()
+ 		~ios_frame_interval_guard()
+ 		{
+ 			rpcs3::ios::frame_interval943::leave_current();
++			rpcs3::ios::thermal_governor955::reset_thread_state();
+ 		}
+ 	} ios_frame_interval_leave;
+ 
+@@ -689,6 +691,11 @@ void cpu_thread::operator()()
+ 	{
+ 		rpcs3::ios::frame_interval943::join_current();
+ 	}
++	else if (get_class() == thread_class::spu)
++	{
++		rpcs3::ios::thermal_governor955::reset_thread_state();
++		rpcs3::ios::thermal_governor955::sync_spu_thread(true, id);
++	}
+ #endif
+ 
+ 	ensure(g_fxo->is_init<cpu_profiler>());
+@@ -734,6 +741,7 @@ void cpu_thread::operator()()
+ 
+ #ifdef RPCS3_IOS
+ 			rpcs3::ios::frame_interval943::leave_current(); // REWINDBOX_FRAME_INTERVAL_943
++			rpcs3::ios::thermal_governor955::reset_thread_state(); // REWINDBOX_THERMAL_GOVERNOR_955
+ #endif
+ 
+ 			if (auto ptr = vm::g_tls_locked)
+@@ -873,11 +881,18 @@ bool cpu_thread::check_state() noexcept
+ 	// REWINDBOX_LIGHT_LOAD_941 (ios/IOSLightLoad941.h): one relaxed load; a class change only when the game became
+ 	// light or stopped being light since this thread last came here; and once more when this call returns, for a
+ 	// thread that was held here (a pause, a wait) while the game changed.
+-	rpcs3::ios::light_load::sync();
++	const bool ios_is_spu = get_class() == thread_class::spu;
++	const u32 ios_tid = id;
++	rpcs3::ios::thermal_governor955::sync_with_light_load(ios_is_spu, ios_tid);
+ 	const struct ios_light_load_at_return
+ 	{
+-		~ios_light_load_at_return() { rpcs3::ios::light_load::sync(); }
+-	} ios_light_load_resync{};
++		bool is_spu;
++		u32 tid;
++		~ios_light_load_at_return()
++		{
++			rpcs3::ios::thermal_governor955::sync_with_light_load(is_spu, tid);
++		}
++	} ios_light_load_resync{ios_is_spu, ios_tid};
+ #endif
+ 	bool cpu_sleep_called = false;
+ 	bool cpu_memory_checked = false;
+diff --git a/rpcs3/Emu/Cell/lv2/sys_fs.cpp b/rpcs3/Emu/Cell/lv2/sys_fs.cpp
+index 16410dd..da5fdd6 100644
+--- a/rpcs3/Emu/Cell/lv2/sys_fs.cpp
++++ b/rpcs3/Emu/Cell/lv2/sys_fs.cpp
+@@ -1430,7 +1430,19 @@ error_code sys_fs_read(ppu_thread& ppu, u32 fd, vm::ptr<void> buf, u64 nbytes, v
+ 		return CELL_EIO;
+ 	}
+ 
++#ifdef RPCS3_IOS
++	const bool ios_ra_eligible = nbytes >= rpcs3::ios::io_streaming955::min_seq_read_bytes &&
++		rpcs3::ios::io_streaming955::enabled.load(std::memory_order_relaxed);
++	const u64 ios_pos_before = ios_ra_eligible ? file->file.pos() : 0u;
++#endif
+ 	const u64 read_bytes = file->op_read(buf, nbytes);
++#ifdef RPCS3_IOS
++	if (ios_ra_eligible && read_bytes >= rpcs3::ios::io_streaming955::min_seq_read_bytes && read_bytes <= 0xffffffffull)
++	{
++		const auto ios_adv = file->m_ios_readahead.on_read(ios_pos_before, static_cast<std::uint32_t>(read_bytes));
++		rpcs3::ios::io_streaming955::apply_readahead_hint(file->file.get_handle(), ios_adv);
++	}
++#endif
+ 	const bool failure = !read_bytes && file->file.pos() < file->file.size();
+ 	lock.unlock();
+ 	ppu.check_state();
+@@ -2395,9 +2407,18 @@ error_code sys_fs_fcntl(ppu_thread& ppu, u32 fd, u32 op, vm::ptr<void> _arg, u32
+ 			file->file.seek(op_pos);
+ 		}
+ 
+-		arg->out_size = op == 0x8000000a
++		const u64 ios_rw_bytes = op == 0x8000000a
+ 			? file->op_read(arg->buf, arg->size, op_pos)
+ 			: file->op_write(arg->buf, arg->size);
++		arg->out_size = ios_rw_bytes;
++#ifdef RPCS3_IOS
++		if (op == 0x8000000a && ios_rw_bytes >= rpcs3::ios::io_streaming955::min_seq_read_bytes && ios_rw_bytes <= 0xffffffffull &&
++			rpcs3::ios::io_streaming955::enabled.load(std::memory_order_relaxed))
++		{
++			const auto ios_adv = file->m_ios_readahead.on_read(op_pos, static_cast<std::uint32_t>(ios_rw_bytes));
++			rpcs3::ios::io_streaming955::apply_readahead_hint(file->file.get_handle(), ios_adv);
++		}
++#endif
+ 
+ 		if (op == 0x8000000b)
+ 		{
+diff --git a/rpcs3/Emu/Cell/lv2/sys_fs.h b/rpcs3/Emu/Cell/lv2/sys_fs.h
+index df34a0c..d60c8f3 100644
+--- a/rpcs3/Emu/Cell/lv2/sys_fs.h
++++ b/rpcs3/Emu/Cell/lv2/sys_fs.h
+@@ -5,6 +5,9 @@
+ #include "Utilities/File.h"
+ #include "Utilities/StrUtil.h"
+ #include "Utilities/mutex.h"
++#ifdef RPCS3_IOS
++#include "ios/IOSIoStreaming955.h" // REWINDBOX_IO_STREAMING_955
++#endif
+ 
+ #include <string>
+ 
+@@ -286,6 +289,9 @@ struct lv2_file final : lv2_fs_object
+ 
+ 	// Stream lock
+ 	atomic_t<u32> lock{0};
++#ifdef RPCS3_IOS
++	rpcs3::ios::io_streaming955::readahead_tracker m_ios_readahead{};
++#endif
+ 
+ 	// Some variables for convenience of data restoration
+ 	struct save_restore_t
+diff --git a/rpcs3/Emu/Memory/vm.cpp b/rpcs3/Emu/Memory/vm.cpp
+index e83b930..fbc9498 100644
+--- a/rpcs3/Emu/Memory/vm.cpp
++++ b/rpcs3/Emu/Memory/vm.cpp
+@@ -21,6 +21,7 @@
+ #include "ios/IOSWriterLockRecord931.h" // REWINDBOX_WRITER_RECORD_AFTER_RELEASE_931
+ #include "ios/IOSThermalPolicy931.h" // REWINDBOX_THERMAL_POLICY_931
+ #include "ios/IOSEventWait931.h"
++#include "ios/IOSVmLockFast955.h" // REWINDBOX_VM_LOCK_FAST_955
+ #include "ios/RPCS3IOSPerformance.h"
+ // NEOSTATION_BUILD258_CORE_ARCHITECTURE_V1
+ #endif
+@@ -528,6 +529,7 @@ namespace vm
+ 			const bool ios_event_wait = rpcs3::ios::thermal::event_waits();
+ 			static const u64 ios_spin_ticks = utils::get_tsc_freq() * 67 * 100 / 1'000'000'000;
+ 			u64 ios_spin_until = 0;
++			u64 ios_wfe_turns = 0;
+ #endif
+ 			for (u64 i = 0;; i++)
+ 			{
+@@ -546,28 +548,22 @@ namespace vm
+ 				if (i < 100)
+ 				{
+ #ifdef RPCS3_IOS
+-					// REWINDBOX_THERMAL_POLICY_931 (ios/IOSThermalPolicy931.h): when hot, the 100 spins of 67 ns become one
+-					// bound of the same clock time (6.7 us), spent waiting on the range-lock bits' line: the writer's
+-					// release of its bit ends the wait. The loop tests the pause flags and the bits again after each turn.
++					// REWINDBOX_THERMAL_POLICY_931 + REWINDBOX_VM_LOCK_FAST_955: wait on the range-lock bits'
++					// exclusive monitor line and amortize get_tsc() checks across wfe_clock_interval turns.
+ 					if (ios_event_wait)
+ 					{
+-						const u64 ios_now = utils::get_tsc();
+ 						if (!ios_spin_until)
+ 						{
+-							ios_spin_until = ios_now + ios_spin_ticks;
+-						}
+-
+-						if (ios_now < ios_spin_until)
+-						{
+-							// This thread shows cpu_flag::wait BEFORE it sleeps: the writer that holds the bit waits for
+-							// that flag, so the two can never wait for each other.
++							ios_spin_until = utils::get_tsc() + ios_spin_ticks;
+ 							if (cpu_flag::wait - cpu.state)
+ 							{
+ 								cpu.state += cpu_flag::wait;
+ 							}
++						}
+ 
+-							// Tested on the value the wait compares: bits already clear means no sleep (the loop returns at its
+-							// top), and a release after this load clears the monitor.
++						const bool check_deadline = (ios_wfe_turns & (rpcs3::ios::vm_lock_fast955::wfe_clock_interval - 1u)) == 0u;
++						if (!check_deadline || utils::get_tsc() < ios_spin_until)
++						{
+ 							const void* ios_word = &get_range_lock_bits(true).raw();
+ 							const u64 ios_seen = rpcs3::ios::event_wait::load64(ios_word);
+ 							if (ios_seen)
+@@ -575,6 +571,7 @@ namespace vm
+ 								rpcs3::ios::event_wait::once64(ios_word, ios_seen);
+ 							}
+ 							rpcs3::ios::thermal::count(rpcs3::ios::thermal::ppu_passive);
++							++ios_wfe_turns;
+ 							i = 0; // still within the bound
+ 						}
+ 						else
+@@ -736,13 +733,41 @@ namespace vm
+ 				range_lock->release(0);
+ 			}
+ 
++#ifdef RPCS3_IOS
++			constexpr u64 ios_bits_spin_limit = rpcs3::ios::vm_lock_fast955::bits_contention_wfe
++				? (rpcs3::ios::vm_lock_fast955::bits_spin_iters + rpcs3::ios::vm_lock_fast955::bits_wfe_iters)
++				: 100u;
++			if (i < ios_bits_spin_limit)
++			{
++				if (rpcs3::ios::vm_lock_fast955::bits_contention_wfe &&
++					i >= rpcs3::ios::vm_lock_fast955::bits_spin_iters &&
++					rpcs3::ios::thermal::event_waits())
++				{
++					const void* ios_word = &bits.raw();
++					const u64 ios_seen = rpcs3::ios::event_wait::load64(ios_word);
++					if (ios_seen)
++					{
++						rpcs3::ios::event_wait::once64(ios_word, ios_seen);
++					}
++				}
++				else
++				{
++					busy_wait(200);
++				}
++			}
++#else
+ 			if (i < 100)
+ 			{
+ 				busy_wait(200);
+ 			}
++#endif
+ 			else
+ 			{
++#ifdef RPCS3_IOS
++				rpcs3::ios::reservation_lock_yield();
++#else
+ 				std::this_thread::yield();
++#endif
+ 			}
+ 		}
+ 
+@@ -754,24 +779,47 @@ namespace vm
+ 		{
+ 			perf_meter<"SUSPEND"_u64> perf0{nullptr};
+ #ifdef RPCS3_IOS
+-			// REWINDBOX_WRITER_LOCK_PHASES_908: bits | ranges | park (ios/IOSWriterLockPhases.h).
++			// REWINDBOX_WRITER_LOCK_PHASES_908 + REWINDBOX_VM_LOCK_FAST_955:
++			// Single-pass g_locks scan collects exact bitmask of slots not yet in cpu_flag::wait while setting
++			// cpu_flag::memory on running threads, eliminating the second full g_locks scan.
+ 			const u64 phase_bits_end = is_spu_putllc ? utils::get_tsc() : 0;
+ 			u64 phase_flagged = 0;
+-#endif
+-
++			const u32 ios_n_ppu = static_cast<u32>(g_cfg.core.ppu_threads);
++			u64 ios_unparked_mask = 0;
++			bool ios_unparked_overflow = false;
++			if (ios_n_ppu <= 64u) [[likely]]
++			{
++				ios_unparked_mask = rpcs3::ios::vm_lock_fast955::flag_and_collect_unparked(
++					g_locks.data(), ios_n_ppu, cpu_flag::wait, cpu_flag::memory, phase_flagged);
++			}
++			else
++			{
++				ios_unparked_overflow = true;
++				for (auto lock = g_locks.cbegin(), end = lock + ios_n_ppu; lock != end; lock++)
++				{
++					if (auto ptr = +*lock; ptr && ptr->state.none_of(cpu_flag::wait + cpu_flag::memory))
++					{
++						ptr->state.test_and_set(cpu_flag::memory);
++						phase_flagged++;
++					}
++				}
++			}
++			bool ios_had_ranges = false;
++#else
+ 			for (auto lock = g_locks.cbegin(), end = lock + g_cfg.core.ppu_threads; lock != end; lock++)
+ 			{
+ 				if (auto ptr = +*lock; ptr && ptr->state.none_of(cpu_flag::wait + cpu_flag::memory))
+ 				{
+ 					ptr->state.test_and_set(cpu_flag::memory);
+-#ifdef RPCS3_IOS
+-					phase_flagged++;
+-#endif
+ 				}
+ 			}
++#endif
+ 
+ 			if (u64 to_clear = get_range_lock_bits(false); to_clear) [[unlikely]]
+ 			{
++#ifdef RPCS3_IOS
++				ios_had_ranges = true;
++#endif
+ 				u64 addr1 = addr;
+ 
+ 				if (u64 is_shared = g_shmem[addr >> 16]) [[unlikely]]
+@@ -812,59 +860,76 @@ namespace vm
+ 				}
+ 			}
+ #ifdef RPCS3_IOS
+-			const u64 phase_ranges_end = is_spu_putllc ? utils::get_tsc() : 0;
++			const u64 phase_ranges_end = is_spu_putllc
++				? rpcs3::ios::vm_lock_fast955::maybe_tsc(ios_had_ranges, phase_bits_end, [] { return utils::get_tsc(); })
++				: 0;
+ #endif
+ 
+ #ifdef RPCS3_IOS
+-			// REWINDBOX_VM_WRITER_FAST_954: fast-check passive PPU slots before loading spin/thermal policy or
+-			// constructing writer_park::waiter (~543k putllc_heavy/5s in Build 877 GTA V W25). Once the exclusive
+-			// writer bit is published above, a parked PPU thread cannot leave cpu_flag::wait until we release.
++			// REWINDBOX_VM_LOCK_FAST_955: only wait on slots actually observed unparked during the single-pass scan.
++			// Once the exclusive writer bit is published above, any parked PPU thread cannot leave cpu_flag::wait
++			// until this writer_lock releases.
+ 			bool ios_park_spent = false;
+-			auto lock = g_locks.cbegin();
+-			const auto end = lock + g_cfg.core.ppu_threads;
+-			for (; lock != end; ++lock)
+-			{
+-				if (auto ptr = +*lock; ptr && !(ptr->state & cpu_flag::wait)) [[unlikely]]
+-				{
+-					break;
+-				}
+-			}
+-			if (lock != end) [[unlikely]]
++			bool ios_waited_park = false;
++			if (ios_unparked_mask || ios_unparked_overflow) [[unlikely]]
+ 			{
+-				// REWINDBOX_WRITER_PARK_SPIN_917 (ios/IOSWriterParkSpin917.h)
++				ios_waited_park = true;
+ 				rpcs3::ios::writer_park::waiter ios_park;
+ 				const bool ios_park_spin = rpcs3::ios::writer_park::spin_enabled.load(std::memory_order_relaxed);
+ 				static const u64 ios_park_budget = utils::get_tsc_freq() / (1'000'000'000 / rpcs3::ios::writer_park::spin_budget_ns);
+-				// REWINDBOX_THERMAL_POLICY_931 (ios/IOSThermalPolicy931.h)
+ 				const bool ios_event_wait = ios_park_spin && rpcs3::ios::thermal::event_waits();
+-				for (; lock != end; ++lock)
++				const u64 ios_wfe_interval = ios_event_wait
++					? rpcs3::ios::vm_lock_fast955::wfe_clock_interval
++					: rpcs3::ios::writer_park::clock_interval;
++
++				const auto park_one = [&](cpu_thread* ptr) noexcept
+ 				{
+-					if (auto ptr = +*lock)
++					static_assert(sizeof(ptr->state.raw()) == sizeof(u32) && sizeof(bs_t<cpu_flag>) == sizeof(u32));
++					while (!(ptr->state & cpu_flag::wait) && ios_park.spin(ios_park_spin, ios_park_budget, [] { return utils::get_tsc(); }, ios_wfe_interval))
+ 					{
+-						static_assert(sizeof(ptr->state.raw()) == sizeof(u32) && sizeof(bs_t<cpu_flag>) == sizeof(u32));
+-						while (!(ptr->state & cpu_flag::wait) && ios_park.spin(ios_park_spin, ios_park_budget, [] { return utils::get_tsc(); },
+-							ios_event_wait ? 1 : rpcs3::ios::writer_park::clock_interval))
++						if (ios_event_wait)
+ 						{
+-							if (ios_event_wait)
+-							{
+-								const void* ios_word = &ptr->state.raw();
+-								const u32 ios_seen = rpcs3::ios::event_wait::load32(ios_word);
+-								bs_t<cpu_flag> ios_flags{};
+-								std::memcpy(&ios_flags, &ios_seen, sizeof(ios_seen));
+-								if (!(ios_flags & cpu_flag::wait))
+-								{
+-									rpcs3::ios::event_wait::once32(ios_word, ios_seen);
+-								}
+-								rpcs3::ios::thermal::count(rpcs3::ios::thermal::writer_park);
+-							}
+-							else
++							const void* ios_word = &ptr->state.raw();
++							const u32 ios_seen = rpcs3::ios::event_wait::load32(ios_word);
++							bs_t<cpu_flag> ios_flags{};
++							std::memcpy(&ios_flags, &ios_seen, sizeof(ios_seen));
++							if (!(ios_flags & cpu_flag::wait))
+ 							{
+-								rpcs3::ios::passive_gate::relax();
++								rpcs3::ios::event_wait::once32(ios_word, ios_seen);
+ 							}
++							rpcs3::ios::thermal::count(rpcs3::ios::thermal::writer_park);
+ 						}
+-						for (u64 wait_iteration = 0; !(ptr->state & cpu_flag::wait); wait_iteration++)
++						else
+ 						{
+-							reservation_lock_wait(wait_iteration);
++							rpcs3::ios::passive_gate::relax();
++						}
++					}
++					for (u64 wait_iteration = 0; !(ptr->state & cpu_flag::wait); wait_iteration++)
++					{
++						reservation_lock_wait(wait_iteration);
++					}
++				};
++
++				if (!ios_unparked_overflow) [[likely]]
++				{
++					u64 mask = ios_unparked_mask;
++					while (mask)
++					{
++						const u32 idx = static_cast<u32>(std::countr_zero(mask));
++						mask &= mask - 1u;
++						if (auto ptr = +g_locks[idx]; ptr && !(ptr->state & cpu_flag::wait))
++						{
++							park_one(ptr);
++						}
++					}
++				}
++				else
++				{
++					for (auto lock = g_locks.cbegin(), end = lock + ios_n_ppu; lock != end; ++lock)
++					{
++						if (auto ptr = +*lock; ptr && !(ptr->state & cpu_flag::wait))
++						{
++							park_one(ptr);
+ 						}
+ 					}
+ 				}
+@@ -872,7 +937,8 @@ namespace vm
+ 			}
+ 			if (is_spu_putllc)
+ 			{
+-				const u64 phase_park_end = utils::get_tsc();
++				const u64 phase_park_end = rpcs3::ios::vm_lock_fast955::maybe_tsc(
++					ios_waited_park, phase_ranges_end, [] { return utils::get_tsc(); });
+ 				acquired_now = phase_park_end;
+ 				static const u64 slow_threshold = utils::get_tsc_freq() / 20000; // 50 us
+ 				// REWINDBOX_WRITER_RECORD_AFTER_RELEASE_931 (ios/IOSWriterLockRecord931.h): published after the release.
+@@ -955,7 +1021,11 @@ namespace vm
+ 					return -1;
+ 				}
+ 
++#ifdef RPCS3_IOS
++				rpcs3::ios::reservation_lock_yield();
++#else
+ 				std::this_thread::yield();
++#endif
+ 			}
+ 		}
+ 	}
+diff --git a/rpcs3/Emu/RSX/Common/texture_cache.cpp b/rpcs3/Emu/RSX/Common/texture_cache.cpp
+index 508a880..95a0bff 100644
+--- a/rpcs3/Emu/RSX/Common/texture_cache.cpp
++++ b/rpcs3/Emu/RSX/Common/texture_cache.cpp
+@@ -10,6 +10,7 @@
+ #ifdef RPCS3_IOS
+ #include "ios/IOSTextureHash.h"
+ #include "ios/IOSTexturePrehash.h"
++#include "ios/IOSTextureEpochFilter955.h" // REWINDBOX_TEX_EPOCH_FILTER_955
+ #include "ios/IOSThermalPolicy931.h" // REWINDBOX_PREHASH_THERMAL_932
+ #include "ios/IOSThreadQoS.h"
+ #include "ios/RPCS3IOSExperimentalPolicy.h"
+@@ -577,6 +578,7 @@ namespace rsx
+ #ifdef RPCS3_IOS
+ 			// CELL559_TEXTURE_EPOCH: read the epoch before the bytes it covers.
+ 			const u64 epoch = rpcs3::ios::texture_validation::current_epoch();
++			rpcs3::ios::tex_epoch_filter955::global_tracker().note_validation();
+ 			mem_hash = fast_hash_internal();
+ 			validated_epoch = epoch;
+ #else
+@@ -736,6 +738,7 @@ namespace rsx
+ 		}
+ 
+ 		const u64 epoch = rpcs3::ios::texture_validation::current_epoch();
++		rpcs3::ios::tex_epoch_filter955::global_tracker().note_validation();
+ 		if (epoch && validated_epoch == epoch)
+ 		{
+ 			return true;
+@@ -758,6 +761,7 @@ namespace rsx
+ 		// CELL559_TEXTURE_EPOCH: confirmed in this epoch, nothing could have
+ 		// legitimately changed it since. Otherwise hash; only a match is kept.
+ 		const u64 epoch = rpcs3::ios::texture_validation::current_epoch();
++		rpcs3::ios::tex_epoch_filter955::global_tracker().note_validation();
+ 		if (epoch && validated_epoch == epoch)
+ 		{
+ 			rpcs3::ios::texture_validation::epoch_skips.fetch_add(1, std::memory_order_relaxed);
+@@ -770,16 +774,16 @@ namespace rsx
+ 		u64 hash = 0;
+ 		bool prehashed = false;
+ 		bool share_hash = false;
++		const bool was_bypass = prehash_bypass;
++		const auto& range = confirmed_range.valid() ? confirmed_range : cpu_range;
+ 
+ 		if (epoch && rpcs3::ios::texture_prehash::enabled.load(std::memory_order_relaxed))
+ 		{
+-			const auto& range = confirmed_range.valid() ? confirmed_range : cpu_range;
+-
+ 			if (range.length() >= rpcs3::ios::texture_prehash::min_bytes)
+ 			{
+-				share_hash = !prehash_bypass;
+-				prehashed = !prehash_bypass && rpcs3::ios::texture_prehash::lookup(range.start, range.length(), epoch, hash);
+-				rpcs3::ios::texture_prehash::record(range.start, range.length(), !prehash_bypass);
++				share_hash = !was_bypass;
++				prehashed = !was_bypass && rpcs3::ios::texture_prehash::lookup(range.start, range.length(), epoch, hash);
++				rpcs3::ios::texture_prehash::record(range.start, range.length(), !was_bypass);
+ 				(prehashed ? rpcs3::ios::texture_prehash::hits : rpcs3::ios::texture_prehash::misses).fetch_add(1, std::memory_order_relaxed);
+ 
+ 				if (prehashed)
+@@ -796,18 +800,43 @@ namespace rsx
+ 			}
+ 		}
+ 
++		// REWINDBOX_TEX_EPOCH_FILTER_955: lightweight intra-epoch range-hash deduplication
++		// for aliased/shared guest ranges >= 4 KiB (even when speculative prehash worker is off).
++		// Scoped RSX writes (was_bypass == true) never consult or publish cached hashes.
++		const bool dedup_eligible = epoch && !was_bypass &&
++			range.length() >= rpcs3::ios::tex_epoch_filter955::dedup_min_bytes &&
++			rpcs3::ios::tex_epoch_filter955::enabled.load(std::memory_order_relaxed);
++		if (!prehashed && dedup_eligible)
++		{
++			if (rpcs3::ios::tex_epoch_filter955::global_dedup().lookup(range.start, range.length(), epoch, hash))
++			{
++				prehashed = true;
++				rpcs3::ios::tex_epoch_filter955::dedup_hits.fetch_add(1, std::memory_order_relaxed);
++			}
++			else
++			{
++				rpcs3::ios::tex_epoch_filter955::dedup_misses.fetch_add(1, std::memory_order_relaxed);
++			}
++		}
++
+ 		prehash_bypass = false;
+ 
+ 		if (!prehashed)
+ 		{
+ 			hash = fast_hash_internal();
+-			if (share_hash && rpcs3::ios::texture_validation::current_epoch() == epoch)
++			if (rpcs3::ios::texture_validation::current_epoch() == epoch)
+ 			{
+-				// Another section of the same range, or the worker, can reuse
+-				// these bytes in this epoch. Scoped writes always keep their own
+-				// hash, even if another overlapping section was revalidated first.
+-				const auto& range = confirmed_range.valid() ? confirmed_range : cpu_range;
+-				rpcs3::ios::texture_prehash::publish(range.start, range.length(), epoch, hash);
++				if (share_hash)
++				{
++					// Another section of the same range, or the worker, can reuse
++					// these bytes in this epoch. Scoped writes always keep their own
++					// hash, even if another overlapping section was revalidated first.
++					rpcs3::ios::texture_prehash::publish(range.start, range.length(), epoch, hash);
++				}
++				if (dedup_eligible)
++				{
++					rpcs3::ios::tex_epoch_filter955::global_dedup().publish(range.start, range.length(), epoch, hash);
++				}
+ 			}
+ 		}
+ 
+@@ -815,7 +844,6 @@ namespace rsx
+ 		validated_epoch = unchanged ? epoch : 0;
+ 		// REWINDBOX_TEXVAL_CENSUS_943 (ios/IOSTextureValidationProfile.h): counted, not changed.
+ 		{
+-			const auto& range = confirmed_range.valid() ? confirmed_range : cpu_range;
+ 			rpcs3::ios::texture_validation::census_validation(range.start, range.length(), prehashed, unchanged);
+ 		}
+ 		return unchanged;
+diff --git a/rpcs3/Emu/RSX/Common/texture_cache.h b/rpcs3/Emu/RSX/Common/texture_cache.h
+index 0f395cb..fb5fa20 100644
+--- a/rpcs3/Emu/RSX/Common/texture_cache.h
++++ b/rpcs3/Emu/RSX/Common/texture_cache.h
+@@ -20,6 +20,7 @@
+ #include "ios/IOSDeferredCommit.h"
+ // REWINDBOX_TEXTURE_LOOKUP_MEMO_660
+ #include "ios/IOSTextureLookupMemo.h"
++#include "ios/IOSTextureEpochFilter955.h" // REWINDBOX_TEX_EPOCH_FILTER_955
+ #include <optional>
+ #endif
+ 
+@@ -856,6 +857,8 @@ namespace rsx
+ 			m_sampler_validation.invalidate(range.start, range.valid() ? u64{range.end} - range.start + 1 : 0);
+ 			// REWINDBOX_TEXTURE_LOOKUP_MEMO_660: the memo entries over `range` go with the slot bindings.
+ 			m_lookup_memo.invalidate(range.start, range.valid() ? u64{range.end} - range.start + 1 : 0);
++			// REWINDBOX_TEX_EPOCH_FILTER_955: invalidate intra-epoch range-hash cache on scoped RSX writes.
++			rpcs3::ios::tex_epoch_filter955::global_dedup().invalidate_scoped();
+ 		}
+ #endif
+ 
+@@ -880,6 +883,7 @@ namespace rsx
+ 			else
+ 			{
+ 				rpcs3::ios::texture_validation::advance_epoch(rpcs3::ios::texture_validation::epoch_source::flush);
++				rpcs3::ios::tex_epoch_filter955::global_tracker().on_epoch_started();
+ 			}
+ #endif
+ 
+@@ -1253,6 +1257,7 @@ namespace rsx
+ 			if (!cause.is_read() && !ios_scoped_commit)
+ 			{
+ 				rpcs3::ios::texture_validation::advance_epoch(rpcs3::ios::texture_validation::epoch_source::invalidate);
++				rpcs3::ios::tex_epoch_filter955::global_tracker().on_epoch_started();
+ 			}
+ #endif
+ 			address_range32 fault_range = fault_range_in.to_page_range();
+@@ -2058,6 +2063,7 @@ namespace rsx
+ 				if (!epoch_on || cur_epoch == m_ios_last_frame_end_epoch)
+ 				{
+ 					rpcs3::ios::texture_validation::advance_epoch(rpcs3::ios::texture_validation::epoch_source::frame_end);
++					rpcs3::ios::tex_epoch_filter955::global_tracker().on_epoch_started();
+ 					m_ios_last_frame_end_epoch = rpcs3::ios::texture_validation::validation_epoch.load(std::memory_order_relaxed);
+ 				}
+ 				else
+@@ -3479,6 +3485,7 @@ namespace rsx
+ 				m_sampler_validation.forget(index);
+ 				return 0;
+ 			}
++			rpcs3::ios::tex_epoch_filter955::global_tracker().note_validation();
+ 			// Use the range the lookup actually consumed, including mip/gather
+ 			// sources. Never infer a range from partially validated RSX registers.
+ 			const auto range = descriptor.external_subresource_desc.op == deferred_request_command::nop
+@@ -4054,6 +4061,7 @@ namespace rsx
+ 			}
+ 			if (found.value && !verify)
+ 			{
++				rpcs3::ios::tex_epoch_filter955::global_tracker().note_validation();
+ 				sampled_image_descriptor result = *found.value;
+ 				result.surface_cache_tag = m_rtts.write_tag;
+ 				result.ios_validation_stamp = validation_stamp;
+diff --git a/rpcs3/Emu/RSX/NV47/HW/nv406e.cpp b/rpcs3/Emu/RSX/NV47/HW/nv406e.cpp
+index 8bad736..95ef263 100644
+--- a/rpcs3/Emu/RSX/NV47/HW/nv406e.cpp
++++ b/rpcs3/Emu/RSX/NV47/HW/nv406e.cpp
+@@ -9,6 +9,7 @@
+ #include "ios/IOSTextureValidationProfile.h"
+ #include "ios/IOSSignalTrace.h"
+ #include "ios/IOSFrameTrace.h" // REWINDBOX_ZCULL_FRAME_621
++#include "ios/IOSTextureEpochFilter955.h" // REWINDBOX_TEX_EPOCH_FILTER_955
+ #endif
+ 
+ // NEOSTATION_BUILD258_RUNTIME_RESILIENCE_V1
+@@ -64,9 +65,10 @@ namespace rsx
+ 				// flip_command / sys_rsx) when already observed == 0 at entry does not publish guest CPU
+ 				// texture writes. All other guest semaphore acquires still advance the texture epoch.
+ 				const bool ios_is_flip_sema = (addr == RSX(ctx)->label_addr + 0x10 && arg == 0);
+-				if (!ios_is_flip_sema)
++				if (rpcs3::ios::tex_epoch_filter955::global_tracker().should_advance_on_acquire(addr, arg, ios_is_flip_sema))
+ 				{
+ 					rpcs3::ios::texture_validation::advance_epoch(rpcs3::ios::texture_validation::epoch_source::acquire);
++					rpcs3::ios::tex_epoch_filter955::global_tracker().on_epoch_started();
+ 				}
+ #endif
+ 				// Flip semaphore doesnt need wake-up delay
+@@ -194,6 +196,7 @@ namespace rsx
+ #ifdef RPCS3_IOS
+ 			// CELL559_TEXTURE_EPOCH: the producer released the semaphore after its writes.
+ 			rpcs3::ios::texture_validation::advance_epoch(rpcs3::ios::texture_validation::epoch_source::acquire);
++			rpcs3::ios::tex_epoch_filter955::global_tracker().on_epoch_started();
+ #endif
+ 			const u64 waited = get_system_time() - wait_started;
+ #ifdef RPCS3_IOS
+@@ -250,6 +253,9 @@ namespace rsx
+ 			if (const auto label_trace = rpcs3::ios::signal_trace::overlap(addr, 4))
+ 				rpcs3::ios::signal_trace::write_event(label_trace, rpcs3::ios::signal_trace::event_kind::rsx_release_requested,
+ 					arg, get_system_time(), addr, 4, 0, 0, reg);
++#endif
++#ifdef RPCS3_IOS
++			rpcs3::ios::tex_epoch_filter955::global_tracker().note_rsx_semaphore_release(addr, arg);
+ #endif
+ 			util::write_gcm_label<false, true>(ctx, reg, addr, arg);
+ 		}
+diff --git a/rpcs3/Emu/RSX/RSXFIFO.cpp b/rpcs3/Emu/RSX/RSXFIFO.cpp
+index f91350e..dff81ac 100644
+--- a/rpcs3/Emu/RSX/RSXFIFO.cpp
++++ b/rpcs3/Emu/RSX/RSXFIFO.cpp
+@@ -18,6 +18,8 @@
+ #include "ios/IOSTextureValidationProfile.h"
+ #include "ios/IOSRsxIdlePark.h"
+ #include "ios/IOSLightLoad941.h" // REWINDBOX_LIGHT_LOAD_941
++#include "ios/IOSFifoRecovery955.h" // REWINDBOX_FIFO_RECOVERY_955
++#include "ios/IOSTextureEpochFilter955.h" // REWINDBOX_TEX_EPOCH_FILTER_955
+ #endif
+ 
+ #include "util/asm.hpp"
+@@ -237,6 +239,7 @@ namespace rsx
+ 					(g_cfg.core.rsx_fifo_accuracy == rsx_fifo_mode::fast || g_cfg.core.rsx_fifo_accuracy == rsx_fifo_mode::atomic)))
+ 				{
+ 					validation::advance_epoch(validation::epoch_source::put);
++					rpcs3::ios::tex_epoch_filter955::global_tracker().on_epoch_started();
+ 					m_epoch_horizon.started(validation::validation_epoch.load(std::memory_order_relaxed));
+ 				}
+ 			}
+@@ -327,6 +330,15 @@ namespace rsx
+ 				{
+ 					m_cache_size = ios_horizon_size;
+ 				}
++				// REWINDBOX_FIFO_RECOVERY_955: trim to_fetch after put/horizon bounds so fetch_u32_refill
++				// never reads cache lines past the locked reservation_lock range.
++				if (const u32 ios_trimmed_mask = rpcs3::ios::fifo_recovery955::compute_fetch_mask(m_cache_size, m_cache_line_count))
++				{
++					if (const u32 masked = to_fetch & ios_trimmed_mask)
++					{
++						to_fetch = masked;
++					}
++				}
+ #endif
+ 
+ 				// Atomic FIFO debug options
+@@ -645,11 +657,19 @@ namespace rsx
+ 
+ 				if (patched && rpcs3::ios::texture_validation::put_horizon_policy::enabled.load(std::memory_order_relaxed))
+ 				{
+-					// REWINDBOX_PUT_EPOCH_FILTER_953: synchronize the PUT horizon with the patched-jump epoch
+-					// so commands already published up to the current PUT do not trigger a redundant second PUT epoch.
+-					rpcs3::ios::texture_validation::advance_epoch(rpcs3::ios::texture_validation::epoch_source::put);
+-					rpcs3::ios::texture_validation::put_patched.fetch_add(1, std::memory_order_relaxed);
+-					m_epoch_horizon.started(rpcs3::ios::texture_validation::validation_epoch.load(std::memory_order_relaxed));
++					// REWINDBOX_TEX_EPOCH_FILTER_955: coalesce back-to-back patched jumps when zero
++					// texture validations or sampler bindings occurred since the last epoch start,
++					// while always keeping m_epoch_horizon synchronized.
++					if (rpcs3::ios::tex_epoch_filter955::global_tracker().should_advance_on_put_patched(m_internal_get))
++					{
++						rpcs3::ios::texture_validation::advance_epoch(rpcs3::ios::texture_validation::epoch_source::put);
++						rpcs3::ios::tex_epoch_filter955::global_tracker().on_epoch_started();
++						rpcs3::ios::texture_validation::put_patched.fetch_add(1, std::memory_order_relaxed);
++						m_epoch_horizon.started(rpcs3::ios::texture_validation::validation_epoch.load(std::memory_order_relaxed));
++						// REWINDBOX_TEXVAL_CENSUS_943 (ios/IOSTextureValidationProfile.h): this put epoch is a patched jump.
++						rpcs3::ios::texture_validation::last_epoch_source.store(static_cast<std::uint8_t>(rpcs3::ios::texture_validation::census_patched),
++							std::memory_order_relaxed);
++					}
+ 					if (m_epoch_horizon.armed && m_epoch_horizon.deferred &&
+ 						m_internal_get >= m_epoch_horizon.get && m_epoch_horizon.seen >= m_internal_get &&
+ 						(g_cfg.core.rsx_fifo_accuracy == rsx_fifo_mode::fast || g_cfg.core.rsx_fifo_accuracy == rsx_fifo_mode::atomic))
+@@ -658,9 +678,6 @@ namespace rsx
+ 						m_epoch_horizon.get = m_internal_get;
+ 						m_epoch_horizon.deferred = false;
+ 					}
+-					// REWINDBOX_TEXVAL_CENSUS_943 (ios/IOSTextureValidationProfile.h): this put epoch is a patched jump.
+-					rpcs3::ios::texture_validation::last_epoch_source.store(static_cast<std::uint8_t>(rpcs3::ios::texture_validation::census_patched),
+-						std::memory_order_relaxed);
+ 				}
+ 			}
+ #endif
+diff --git a/rpcs3/Emu/RSX/RSXFIFO.h b/rpcs3/Emu/RSX/RSXFIFO.h
+index 5a7fa1a..4ff4d7e 100644
+--- a/rpcs3/Emu/RSX/RSXFIFO.h
++++ b/rpcs3/Emu/RSX/RSXFIFO.h
+@@ -200,6 +200,16 @@ namespace rsx
+ 			// REWINDBOX_PUT_HORIZON_910: the FIFO was repositioned (guest reset, recovery): nothing ahead is known to
+ 			// have been visible at the last epoch. RSX thread only.
+ 			void reset_epoch_horizon() { m_epoch_horizon = {}; m_spin_addr = umax; }
++			// REWINDBOX_FIFO_RECOVERY_955: clear stale memwatch/spin/cache state and publish GET on FIFO recovery.
++			void reset_recovery_state()
++			{
++				reset_epoch_horizon();
++				m_memwatch_addr = 0;
++				m_memwatch_cmp = 0;
++				invalidate_cache();
++				m_remaining_commands = 0;
++				sync_get_force();
++			}
+ 			void ios_check_chained_call_horizon(u32 next_ring_addr);
+ #endif
+ 			void idle_wait();
+diff --git a/rpcs3/Emu/RSX/RSXThread.cpp b/rpcs3/Emu/RSX/RSXThread.cpp
+index cef786c..a8401b5 100644
+--- a/rpcs3/Emu/RSX/RSXThread.cpp
++++ b/rpcs3/Emu/RSX/RSXThread.cpp
+@@ -38,6 +38,7 @@
+ #include "ios/IOSRsxSyncProfile.h"
+ #include "ios/IOSRsxIdlePark.h"
+ #include "ios/IOSLightLoad941.h" // REWINDBOX_LIGHT_LOAD_941
++#include "ios/IOSTextureEpochFilter955.h" // REWINDBOX_TEX_EPOCH_FILTER_955
+ #include "ios/IOSFlipDoneReplay.h" // REWINDBOX_FLIP_DONE_REPLAY_935
+ #include "Emu/Cell/lv2/sys_rsx.h" // RsxDriverInfo
+ #include "ios/IOSTransitionPhases.h" // REWINDBOX_TRANSITION_PHASES_610
+@@ -992,6 +993,11 @@ namespace rsx
+ 
+ 	void thread::cpu_task()
+ 	{
++#ifdef RPCS3_IOS
++		m_ios_fifo_recovery.reset();
++		rpcs3::ios::tex_epoch_filter955::global_tracker().reset();
++		rpcs3::ios::tex_epoch_filter955::global_dedup().invalidate_scoped();
++#endif
+ 		while (Emu.IsReady())
+ 		{
+ 			Emu.WaitReady();
+@@ -2816,6 +2822,12 @@ namespace rsx
+ 			}
+ 		}
+ 
++#ifdef RPCS3_IOS
++		if (info.emu_flip && m_ios_fifo_recovery.burst_attempts > 0) [[unlikely]]
++		{
++			m_ios_fifo_recovery.note_healthy(get_system_time());
++		}
++#endif
+ 		if (info.emu_flip)
+ 		{
+ 			performance_counters.sampled_frames++;
+@@ -3103,6 +3115,18 @@ namespace rsx
+ 
+ 		const u64 current_time = get_system_time();
+ 
++#ifdef RPCS3_IOS
++		// REWINDBOX_FIFO_RECOVERY_955 (ios/IOSFifoRecovery955.h): escalating bounded recovery backoff
++		// spans >1 throttled frame before declaring dead FIFO, while still aborting immediately in
++		// as_ps3 mode and deterministically on genuine dead-FIFO loops.
++		const rpcs3::ios::fifo_recovery955::decision ios_dec = m_ios_fifo_recovery.on_error(
++			current_time,
++			fifo_ctrl->last_cmd(),
++			ctrl ? static_cast<u32>(+ctrl->get) : 0u,
++			kill_itself,
++			static_cast<u32>(g_cfg.video.driver_wakeup_delay.get()));
++		kill_itself = ios_dec.fatal;
++#else
+ 		if (recovered_fifo_cmds_history.size() == 20u)
+ 		{
+ 			const auto cmd_info = recovered_fifo_cmds_history.front();
+@@ -3118,6 +3142,7 @@ namespace rsx
+ 			// Erase the last command from history, keep the size of the queue the same
+ 			recovered_fifo_cmds_history.pop();
+ 		}
++#endif
+ 
+ 		if (kill_itself)
+ 		{
+@@ -3126,12 +3151,24 @@ namespace rsx
+ 		}
+ 
+ 		// Error. Should reset the queue
++#ifdef RPCS3_IOS
++		std::atomic_thread_fence(std::memory_order_seq_cst);
++#endif
+ 		fifo_ctrl->set_get(restore_point);
+ #ifdef RPCS3_IOS
+-		fifo_ctrl->reset_epoch_horizon(); // REWINDBOX_PUT_HORIZON_910
++		fifo_ctrl->reset_recovery_state(); // REWINDBOX_FIFO_RECOVERY_955
+ #endif
+ 		fifo_ret_addr = saved_fifo_ret;
++#ifdef RPCS3_IOS
++		for (u64 remaining_us = ios_dec.sleep_us; remaining_us > 0 && !is_stopped();)
++		{
++			const u64 slice_us = std::min<u64>(remaining_us, 2'000u);
++			std::this_thread::sleep_for(std::chrono::microseconds(slice_us));
++			remaining_us -= slice_us;
++		}
++#else
+ 		std::this_thread::sleep_for(2ms);
++#endif
+ 		fifo_ctrl->abort();
+ 
+ 		if (std::exchange(in_begin_end, false) && !rsx::method_registers.current_draw_clause.empty())
+@@ -3140,6 +3177,12 @@ namespace rsx
+ 			rsx::thread::end();
+ 		}
+ 
++#ifdef RPCS3_IOS
++		if (recovered_fifo_cmds_history.size() >= 20u)
++		{
++			recovered_fifo_cmds_history.pop();
++		}
++#endif
+ 		recovered_fifo_cmds_history.push({fifo_ctrl->last_cmd(), current_time});
+ 	}
+ 
+@@ -3281,6 +3324,7 @@ namespace rsx
+ 	void thread::ios_rsx_wrote_guest_memory(u32 /*address*/, u32 /*length*/, u8 epoch_source)
+ 	{
+ 		rpcs3::ios::texture_validation::advance_epoch(static_cast<rpcs3::ios::texture_validation::epoch_source>(epoch_source));
++		rpcs3::ios::tex_epoch_filter955::global_tracker().on_epoch_started();
+ 	}
+ #endif
+ 
+diff --git a/rpcs3/Emu/RSX/RSXThread.h b/rpcs3/Emu/RSX/RSXThread.h
+index f03af11..d38ca71 100644
+--- a/rpcs3/Emu/RSX/RSXThread.h
++++ b/rpcs3/Emu/RSX/RSXThread.h
+@@ -4,6 +4,9 @@
+ #include <deque>
+ 
+ #include "RSXFIFO.h"
++#ifdef RPCS3_IOS
++#include "ios/IOSFifoRecovery955.h"
++#endif
+ #include "RSXOffload.h"
+ #include "RSXZCULL.h"
+ #include "Common/bitfield.hpp"
+@@ -379,6 +382,9 @@ namespace rsx
+ 		bool in_begin_end = false;
+ 
+ 		std::queue<desync_fifo_cmd_info> recovered_fifo_cmds_history;
++#ifdef RPCS3_IOS
++		rpcs3::ios::fifo_recovery955::state m_ios_fifo_recovery{};
++#endif
+ 		std::deque<frame_time_t> frame_times;
+ 		u32 prevent_preempt_increase_tickets = 0;
+ 		u64 preempt_fail_old_preempt_count = 0;
+diff --git a/rpcs3/Emu/RSX/VK/VKGSRender.cpp b/rpcs3/Emu/RSX/VK/VKGSRender.cpp
+index 0566b77..fcb99d4 100644
+--- a/rpcs3/Emu/RSX/VK/VKGSRender.cpp
++++ b/rpcs3/Emu/RSX/VK/VKGSRender.cpp
+@@ -33,6 +33,8 @@
+ #include "ios/IOSFrameTrace.h"
+ #include "ios/IOSGpuBackgroundGate.h"
+ #include "ios/IOSGpuTiming.h"
++#include "ios/IOSThermalPolicy931.h"
++#include "ios/IOSIoStreaming955.h" // REWINDBOX_IO_STREAMING_955
+ #include "util/sysinfo.hpp"
+ #include "util/tsc.hpp"
+ #endif
+@@ -1432,6 +1434,11 @@ void VKGSRender::on_init_thread()
+ 	if (!Emu.IsStopped() && !g_cfg.video.disable_on_disk_shader_cache &&
+ 		g_cfg.video.shadermode != shader_mode::interpreter_only)
+ 	{
++		// Record boot warm-up checkpoint timestamp (always returns true for active_gameplay == false)
++		// so periodic gameplay checkpoints in RPCS3IOSPerformance respect the cooldown window.
++		(void)rpcs3::ios::io_streaming955::global_checkpoint_gate().allow_sync_checkpoint(
++			static_cast<int>(rpcs3::ios::thermal::state.load(std::memory_order_relaxed)),
++			false, rpcs3::ios::thermal::steady_now_ns() / 1000ull);
+ 		m_device->checkpoint_pipeline_cache();
+ 		rsx_log.notice("NEOSTATION_BUILD266_SHADER_CHECKPOINT_V1: cached-shader warm-up finished; driver cache checkpoint attempted");
+ 	}
+diff --git a/rpcs3/Emu/RSX/VK/vkutils/barriers.cpp b/rpcs3/Emu/RSX/VK/vkutils/barriers.cpp
+index 385b112..88725ed 100644
+--- a/rpcs3/Emu/RSX/VK/vkutils/barriers.cpp
++++ b/rpcs3/Emu/RSX/VK/vkutils/barriers.cpp
+@@ -4,6 +4,10 @@
+ 
+ #include "../../rsx_methods.h"
+ #include "../VKRenderPass.h"
++#ifdef RPCS3_IOS
++#include "ios/IOSInPassReadTransition.h"
++#include "ios/IOSRenderPassElide955.h" // REWINDBOX_RPASS_ELIDE_955
++#endif
+ 
+ namespace vk
+ {
+@@ -16,6 +20,28 @@ namespace vk
+ 		bool preserve_renderpass,
+ 		VkFlags flags)
+ 	{
++#ifdef RPCS3_IOS
++		static_assert(static_cast<std::uint32_t>(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) == rpcs3::ios::rpass_elide955::layout_color_attachment);
++		static_assert(static_cast<std::uint32_t>(VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL) == rpcs3::ios::rpass_elide955::layout_depth_stencil_read_only);
++		static_assert(static_cast<std::uint32_t>(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) == rpcs3::ios::rpass_elide955::layout_shader_read_only);
++		static_assert(static_cast<std::uint32_t>(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) == rpcs3::ios::rpass_elide955::layout_transfer_src);
++		static_assert((static_cast<std::uint32_t>(VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
++			VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT |
++			VK_ACCESS_HOST_WRITE_BIT | VK_ACCESS_MEMORY_WRITE_BIT) == rpcs3::ios::rpass_elide955::write_mask_any));
++		if (flags == 0 && vk::is_renderpass_open(cmd) &&
++			rpcs3::ios::rpass_elide955::enabled.load(std::memory_order_relaxed) &&
++			rpcs3::ios::in_pass_read::enabled.load(std::memory_order_relaxed))
++		{
++			const bool ios_is_att = vk::classify_open_pass_image(cmd, image) != vk::open_pass_image::not_attachment;
++			if (rpcs3::ios::rpass_elide955::can_elide_ro_image_barrier(
++				static_cast<std::uint32_t>(current_layout), static_cast<std::uint32_t>(new_layout),
++				static_cast<std::uint32_t>(src_mask), ios_is_att, static_cast<std::uint32_t>(dst_mask)))
++			{
++				rpcs3::ios::rpass_elide955::barriers_elided.fetch_add(1, std::memory_order_relaxed);
++				return;
++			}
++		}
++#endif
+ 		if (!preserve_renderpass && vk::is_renderpass_open(cmd))
+ 		{
+ 			vk::end_renderpass(cmd);
+diff --git a/rpcs3/Emu/RSX/VK/vkutils/image_helpers.cpp b/rpcs3/Emu/RSX/VK/vkutils/image_helpers.cpp
+index 69ef893..9cb69ea 100644
+--- a/rpcs3/Emu/RSX/VK/vkutils/image_helpers.cpp
++++ b/rpcs3/Emu/RSX/VK/vkutils/image_helpers.cpp
+@@ -5,6 +5,7 @@
+ #include "../../Utils/color_utils.hpp"
+ #ifdef RPCS3_IOS
+ #include "ios/IOSInPassReadTransition.h" // REWINDBOX_IN_PASS_READ_TRANSITION_655
++#include "ios/IOSRenderPassElide955.h" // REWINDBOX_RPASS_ELIDE_955
+ #endif
+ 
+ namespace vk
+@@ -76,7 +77,10 @@ namespace vk
+ 			current_layout == VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
+ 		const bool from_transfer = current_layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL ||
+ 			current_layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+-		if ((!from_attachment && !from_transfer) || src_queue_family != dst_queue_family ||
++		const bool from_depth_ro = rpcs3::ios::rpass_elide955::enabled.load(std::memory_order_relaxed) &&
++			rpcs3::ios::rpass_elide955::can_keep_pass_for_depth_ro_transition(
++				static_cast<std::uint32_t>(current_layout), static_cast<std::uint32_t>(new_layout), false);
++		if ((!from_attachment && !from_transfer && !from_depth_ro) || src_queue_family != dst_queue_family ||
+ 			src_access_mask_bits != ~0u || dst_access_mask_bits != ~0u)
+ 		{
+ 			in_pass::add(c.ended_layout);
+@@ -85,6 +89,7 @@ namespace vk
+ 		switch (vk::classify_open_pass_image(cmd, image))
+ 		{
+ 		case vk::open_pass_image::not_attachment:
++			if (from_depth_ro) rpcs3::ios::rpass_elide955::depth_ro_kept.fetch_add(1, std::memory_order_relaxed);
+ 			in_pass::add(from_transfer ? c.kept_transfer : (is_color_surface ? c.kept_color : c.kept_depth));
+ 			return true;
+ 		case vk::open_pass_image::attachment:
+@@ -106,15 +111,27 @@ namespace vk
+ 		// not break an open TBDR render pass (only when in_pass_read is active and the image is not an open attachment).
+ 		// REWINDBOX_SAME_LAYOUT_ELIDE_953: extend redundant same-layout no-op barrier elision to
+ 		// strictly read-only image layouts used by RPCS3 (SHADER_READ_ONLY, TRANSFER_SRC).
+-		if (current_layout == new_layout &&
+-			(current_layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL ||
+-			 current_layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) &&
+-			src_queue_family == dst_queue_family &&
++		if (src_queue_family == dst_queue_family &&
+ 			src_access_mask_bits == ~0u && dst_access_mask_bits == ~0u &&
+-			rpcs3::ios::in_pass_read::enabled.load(std::memory_order_relaxed) &&
+-			(!vk::is_renderpass_open(cmd) || vk::classify_open_pass_image(cmd, image) == vk::open_pass_image::not_attachment))
++			rpcs3::ios::in_pass_read::enabled.load(std::memory_order_relaxed))
+ 		{
+-			return;
++			const bool ios_open = vk::is_renderpass_open(cmd);
++			const bool ios_is_att = ios_open && vk::classify_open_pass_image(cmd, image) != vk::open_pass_image::not_attachment;
++			if (rpcs3::ios::rpass_elide955::enabled.load(std::memory_order_relaxed))
++			{
++				if (rpcs3::ios::rpass_elide955::can_elide_ro_image_barrier(
++					static_cast<std::uint32_t>(current_layout), static_cast<std::uint32_t>(new_layout), 0u, ios_is_att, 0u))
++				{
++					rpcs3::ios::rpass_elide955::barriers_elided.fetch_add(1, std::memory_order_relaxed);
++					return;
++				}
++			}
++			else if (!ios_is_att && current_layout == new_layout &&
++				(current_layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL ||
++				 current_layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL))
++			{
++				return;
++			}
+ 		}
+ #endif
+ 		if (vk::is_renderpass_open(cmd))
+@@ -271,6 +288,12 @@ namespace vk
+ 			barrier.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+ 			src_stage = VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+ 			break;
++#ifdef RPCS3_IOS
++		case VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL:
++			barrier.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
++			src_stage = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
++			break;
++#endif
+ 		case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
+ 			barrier.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_INPUT_ATTACHMENT_READ_BIT;
+ 			src_stage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT;
+diff --git a/rpcs3/ios/IOSAudioPacing954.h b/rpcs3/ios/IOSAudioPacing954.h
+index 89813e0..cdf3d06 100644
+--- a/rpcs3/ios/IOSAudioPacing954.h
++++ b/rpcs3/ios/IOSAudioPacing954.h
+@@ -17,7 +17,7 @@
+ // guest pacing and MIX events untouched.
+ namespace rpcs3::ios::audio_pacing_954
+ {
+-	inline constexpr std::uint64_t low_ring_guard_blocks = 3ull;
++	inline constexpr std::uint64_t low_ring_guard_blocks = 4ull;
+ 	// Reference tempo-model parameters exercised by the host audio pacing model (cellAudio.cpp wires
+ 	// low_ring_guard_blocks / should_trigger_low_ring_mix directly; tempo control stays in IOSAudioTempo.h).
+ 	inline constexpr double min_tempo_ratio = 0.60;
+diff --git a/rpcs3/ios/IOSAudioTempo.h b/rpcs3/ios/IOSAudioTempo.h
+index cbe5082..ac84ca1 100644
+--- a/rpcs3/ios/IOSAudioTempo.h
++++ b/rpcs3/ios/IOSAudioTempo.h
+@@ -44,11 +44,11 @@ public:
+ 		const auto elapsed = now_us - m_last_update;
+ 		if (elapsed < 20'000) return m_tempo;
+ 		m_last_update = now_us;
+-		const double queue_weight = static_cast<double>(elapsed) / (100'000.0 + elapsed);
++		const double queue_weight = static_cast<double>(elapsed) / (60'000.0 + elapsed);
+ 		m_queue_us += queue_weight * (queue_us - m_queue_us);
+ 
+ 		const auto measured = now_us - m_last_measure;
+-		if (measured >= 100'000)
++		if (measured >= 80'000)
+ 		{
+ 			const double incoming = std::clamp(static_cast<double>(m_input_frames) * 1'000'000.0 / sample_rate / measured, 0.0, 2.0);
+ 			// Recover quickly from a substantial increase in available PCM.
+@@ -62,7 +62,8 @@ public:
+ 
+ 		const double inv_target = 1.0 / target_us;
+ 		const double queue_error = std::clamp((m_queue_us - target_us) * inv_target, -1.0, 1.0);
+-		const double rate_tempo = m_input_rate * (1.0 + 0.15 * queue_error);
++		const double q_gain = (queue_error < 0.0) ? 0.35 : 0.15;
++		const double rate_tempo = m_input_rate * (1.0 + q_gain * queue_error);
+ 		// Prevent cb_ringbuf overflow truncation clicks when recovered bursts refill the ring:
+ 		// target_us is 75% of desired_buffer_duration and capacity is desired + 20 ms (~1.5x target),
+ 		// so ramp desired tempo cleanly to 1.0x once instantaneous queue crosses 1.10x target.
+@@ -74,8 +75,10 @@ public:
+ 		const double up_slew = (queue_us > target_us * 1.15)
+ 			? (static_cast<double>(elapsed) / 60'000.0)
+ 			: (static_cast<double>(elapsed) / 200'000.0);
+-		const double step = std::clamp(desired - m_tempo,
+-			-static_cast<double>(elapsed) / 1'000'000.0, up_slew);
++		const double down_slew = (queue_us < target_us * 0.70)
++			? (static_cast<double>(elapsed) / 250'000.0)
++			: (static_cast<double>(elapsed) / 1'000'000.0);
++		const double step = std::clamp(desired - m_tempo, -down_slew, up_slew);
+ 		m_tempo = std::clamp(m_tempo + step, minimum_tempo, maximum_tempo);
+ 		return m_tempo;
+ 	}
+diff --git a/rpcs3/ios/IOSEarlySubmit.h b/rpcs3/ios/IOSEarlySubmit.h
+index 721f920..978cd23 100644
+--- a/rpcs3/ios/IOSEarlySubmit.h
++++ b/rpcs3/ios/IOSEarlySubmit.h
+@@ -19,8 +19,8 @@ namespace rpcs3::ios::early_submit
+ inline std::atomic<bool> enabled{false};
+ 
+ // An early submission carries at least this many draws; a frame has at most this many.
+-constexpr std::uint32_t min_draws = 20;
+-constexpr std::uint32_t max_per_frame = 6;
++constexpr std::uint32_t min_draws = 24;
++constexpr std::uint32_t max_per_frame = 4;
+ 
+ inline std::atomic<std::uint64_t> submits{0}, submitted_draws{0}, gpu_busy{0}, frame_capped{0};
+ 
+@@ -66,8 +66,8 @@ inline std::atomic<bool> at_pass_boundary{false};
+ // 32 draws: in a host model of these frames (5.9 us of recording and 20 us of GPU per draw), a window of
+ // 16 to 64 draws costs at most 0.3 ms per frame against the end-of-draw submission when a split pass
+ // costs 0.1 ms, and saves 0.5 to 1.5 ms when it costs 0.5 ms; 32 halves the passes split by early
+-// submissions there (7.0 to 4.0 per frame); tuned to 24 draws in Core 954.
+-constexpr std::uint32_t max_deferred_draws = 24;
++// submissions there (7.0 to 4.0 per frame); tuned to 48 draws / max 4 submits per frame in Core 955.
++constexpr std::uint32_t max_deferred_draws = 48;
+ 
+ // armed: submissions armed at an open pass; boundary_starts / boundary_textures: taken at
+ // the start of a draw / after its textures; fallback_submits: taken at the end of a draw
+diff --git a/rpcs3/ios/IOSFifoRecovery955.h b/rpcs3/ios/IOSFifoRecovery955.h
+new file mode 100644
+index 0000000..f8aabc2
+--- /dev/null
++++ b/rpcs3/ios/IOSFifoRecovery955.h
+@@ -0,0 +1,162 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#pragma once
++
++#include <algorithm>
++#include <array>
++#include <atomic>
++#include <cstdint>
++#include <type_traits>
++
++// REWINDBOX_FIFO_RECOVERY_955:
++// Build 878 (Core 954, PID 29157, GTA V BLES01807 on iPhone 16 Pro Max) suffered a fatal
++// "Dead FIFO commands queue state" crash at t = 713 s (W139 -> W140, 20 x 0x3df0f0f1 in 50.9 ms).
++// Two concrete causes in RSXFIFO.cpp / RSXThread.cpp:
++// 1) FIFO_control::fetch_u32_refill() trimmed m_cache_size for put and ios_horizon_size AFTER
++//    computing to_fetch, so rsx::reservation_lock only covered the trimmed range while the fetch
++//    loop still read cache lines past the locked horizon.
++// 2) rsx::thread::recover_fifo() slept a flat 2 ms x 20 (~40-50 ms total), exhausting all 20
++//    retries in less than one throttled GTA V frame (87.2 ms mean, 173.7 ms p99) before the guest
++//    PPU/SPU producer could finish updating the command ring, and did not clear stale memwatch state.
++namespace rpcs3::ios::fifo_recovery955
++{
++	inline constexpr std::uint32_t history_capacity = 20u;
++	inline constexpr std::uint32_t max_consecutive_burst_errors = 60u;
++	inline constexpr std::uint64_t burst_gap_reset_us = 400'000ull;
++	inline constexpr std::uint64_t base_forbidden_window_us = 2'000'000ull;
++	inline constexpr std::uint64_t max_sleep_us = 16'000ull;
++	inline constexpr std::uint64_t min_recovery_span_us = 200'000ull;
++
++	inline std::atomic<std::uint64_t> recoveries_total{0};
++	inline std::atomic<std::uint64_t> recoveries_survived{0};
++	inline std::atomic<std::uint64_t> recoveries_fatal{0};
++
++	// Exact overflow-free bitmask of 128-byte FIFO cache lines covered by [m_cache_addr, m_cache_addr + cache_size_bytes).
++	[[gnu::always_inline]] inline constexpr std::uint32_t compute_fetch_mask(
++		std::uint32_t cache_size_bytes, std::uint32_t max_lines) noexcept
++	{
++		if (!cache_size_bytes || !max_lines) [[unlikely]]
++		{
++			return 0u;
++		}
++		const std::uint32_t clamped_max = max_lines > 32u ? 32u : max_lines;
++		const std::uint32_t lines = std::min<std::uint32_t>(((cache_size_bytes - 1u) >> 7) + 1u, clamped_max);
++		return lines >= 32u ? ~std::uint32_t{0} : ((std::uint32_t{1} << lines) - 1u);
++	}
++
++	struct decision
++	{
++		bool fatal = false;
++		std::uint64_t sleep_us = 2'000ull;
++		std::uint32_t burst_attempt = 0u;
++	};
++
++	struct state
++	{
++		std::array<std::uint64_t, history_capacity> timestamps{};
++		std::uint32_t head = 0;
++		std::uint32_t count = 0;
++		std::uint32_t burst_attempts = 0;
++		std::uint32_t consecutive_errors = 0;
++		std::uint64_t last_error_us = 0;
++		std::uint64_t burst_start_us = 0;
++		std::uint32_t last_cmd = 0;
++		std::uint32_t last_get = 0;
++		std::uint32_t prev_get = 0;
++
++		void reset() noexcept
++		{
++			*this = state{};
++		}
++
++		// Called once healthy execution passes > burst_gap_reset_us after a recovery so fifo_surv updates promptly.
++		void note_healthy(std::uint64_t now_us) noexcept
++		{
++			if (burst_attempts > 0 && last_error_us != 0 && now_us >= last_error_us &&
++				(now_us - last_error_us) > burst_gap_reset_us)
++			{
++				recoveries_survived.fetch_add(1, std::memory_order_relaxed);
++				burst_attempts = 0;
++				consecutive_errors = 0;
++			}
++		}
++
++		decision on_error(
++			std::uint64_t now_us,
++			std::uint32_t cmd,
++			std::uint32_t get_pos,
++			bool as_ps3,
++			std::uint32_t driver_wakeup_delay_us) noexcept
++		{
++			if (as_ps3) [[unlikely]]
++			{
++				recoveries_fatal.fetch_add(1, std::memory_order_relaxed);
++				return {true, 0ull, 0u};
++			}
++
++			const bool clean_gap = !last_error_us || now_us < last_error_us || (now_us - last_error_us) > burst_gap_reset_us;
++			// Reject oscillating A<->B corrupted FIFO loops: only count progress if get_pos differs from
++			// BOTH last_get and prev_get with >100 ms elapsed AND bounded total consecutive errors.
++			const bool fifo_progressed = !clean_gap &&
++				get_pos != last_get && get_pos != prev_get &&
++				(now_us - last_error_us) > 100'000ull &&
++				consecutive_errors < max_consecutive_burst_errors;
++			if (clean_gap || fifo_progressed)
++			{
++				if (burst_attempts > 0)
++				{
++					recoveries_survived.fetch_add(1, std::memory_order_relaxed);
++				}
++				burst_attempts = 0;
++				burst_start_us = now_us;
++				if (clean_gap)
++				{
++					consecutive_errors = 0;
++				}
++			}
++
++			const std::uint64_t shrink = std::min<std::uint64_t>(
++				static_cast<std::uint64_t>(driver_wakeup_delay_us) * 700ull, 1'400'000ull);
++			const std::uint64_t forbidden_window = base_forbidden_window_us - shrink;
++
++			bool kill = (consecutive_errors >= max_consecutive_burst_errors);
++			if (count == history_capacity)
++			{
++				const std::uint64_t oldest = timestamps[head];
++				const std::uint64_t burst_span = now_us >= burst_start_us ? (now_us - burst_start_us) : 0ull;
++				if ((now_us >= oldest && (now_us - oldest) < forbidden_window) &&
++					burst_span >= min_recovery_span_us)
++				{
++					kill = true;
++				}
++				head = (head + 1u) % history_capacity;
++				--count;
++			}
++
++			if (kill)
++			{
++				recoveries_fatal.fetch_add(1, std::memory_order_relaxed);
++				return {true, 0ull, burst_attempts};
++			}
++
++			const std::uint32_t slot = (head + count) % history_capacity;
++			timestamps[slot] = now_us;
++			++count;
++
++			const std::uint32_t attempt = burst_attempts++;
++			++consecutive_errors;
++			last_error_us = now_us;
++			last_cmd = cmd;
++			prev_get = last_get;
++			last_get = get_pos;
++			recoveries_total.fetch_add(1, std::memory_order_relaxed);
++
++			static constexpr std::array<std::uint64_t, 10> kBackoffUs = {
++				2'000ull, 2'000ull, 4'000ull, 4'000ull, 8'000ull,
++				8'000ull, 12'000ull, 12'000ull, 16'000ull, max_sleep_us
++			};
++			const std::uint64_t sleep_us = kBackoffUs[attempt < kBackoffUs.size() ? attempt : (kBackoffUs.size() - 1u)];
++			return {false, sleep_us, attempt};
++		}
++	};
++	static_assert(std::is_trivially_destructible_v<state>, "fifo_recovery955::state must be trivially destructible");
++} // namespace rpcs3::ios::fifo_recovery955
+diff --git a/rpcs3/ios/IOSFrameInterval943.h b/rpcs3/ios/IOSFrameInterval943.h
+index ddb9a8c..c3926b7 100644
+--- a/rpcs3/ios/IOSFrameInterval943.h
++++ b/rpcs3/ios/IOSFrameInterval943.h
+@@ -2,6 +2,10 @@
+ #pragma once
+ 
+ #include "IOSWorkInterval940.h"
++#if __has_include("IOSThermalGovernor955.h")
++#include "IOSThermalGovernor955.h" // REWINDBOX_THERMAL_GOVERNOR_955
++#define REWINDBOX_FRAME_INTERVAL_HAVE_GOV955 1
++#endif
+ 
+ #include <array>
+ #include <atomic>
+@@ -258,14 +262,24 @@ inline void notify_flip() noexcept
+ 		return;
+ 	}
+ 
+-	const bool was_30hz = tls_cadence.is_30hz();
+-	const std::uint64_t period_ns = tls_cadence.observe_and_period_ns(mach_to_ns(dt_ticks));
+-	const bool now_30hz = tls_cadence.is_30hz();
+-	if (now_30hz != was_30hz) [[unlikely]]
++	const std::uint64_t dt_ns = mach_to_ns(dt_ticks);
++	std::uint64_t period_ns = tls_cadence.observe_and_period_ns(dt_ns);
++#ifdef REWINDBOX_FRAME_INTERVAL_HAVE_GOV955
++	// Only relax CLPC work-interval deadline to 30 Hz when the title is genuinely below ~42 FPS (dt >= 24 ms);
++	// true 50/60 FPS titles keep their 16.67 ms work-interval deadline untouched.
++	if (dt_ns >= 24'000'000ull && period_ns < cadence_tracker::period_30hz_ns &&
++		thermal_governor955::relax_clpc_active())
++	{
++		period_ns = cadence_tracker::period_30hz_ns;
++	}
++#endif
++	const bool now_30hz = (period_ns == cadence_tracker::period_30hz_ns);
++	const std::uint32_t want_period_us = now_30hz ? 33333u : 16667u;
++	if (current_period_us.load(std::memory_order_relaxed) != want_period_us) [[unlikely]]
+ 	{
+-		current_period_us.store(now_30hz ? 33333u : 16667u, std::memory_order_relaxed);
++		current_period_us.store(want_period_us, std::memory_order_relaxed);
+ 	}
+-	const std::uint64_t period = (period_ns == cadence_tracker::period_30hz_ns) ? period_30 : period_60;
++	const std::uint64_t period = now_30hz ? period_30 : period_60;
+ 	const std::uint64_t deadline = previous + period;
+ 
+ 	if (now > deadline)
+diff --git a/rpcs3/ios/IOSIoStreaming955.h b/rpcs3/ios/IOSIoStreaming955.h
+new file mode 100644
+index 0000000..adb0b1b
+--- /dev/null
++++ b/rpcs3/ios/IOSIoStreaming955.h
+@@ -0,0 +1,196 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#pragma once
++
++#include <algorithm>
++#include <atomic>
++#include <cstdint>
++#include <limits>
++#if defined(__APPLE__)
++#include <fcntl.h>
++#endif
++
++// REWINDBOX_IO_STREAMING_955:
++// Build 878 (Core 954, PID 29157, GTA V BLES01807 on iPhone 16 Pro Max):
++// - Periodic pipeline cache checkpoints can add disk/CPU pressure during elevated thermal states;
++//   boot warm-up, app-background, and shutdown checkpoints stay untouched so zero compiled shaders are lost.
++// - Gameplay window W65 suffered a 634.9 ms streaming hitch with 17.86 MiB / 595 synchronous pageins
++//   reading sequential .rpf archive blocks via cellFsRead / cellFsReadWithOffset.
++//
++// Two strictly sound mechanisms:
++// 1) pipeline_checkpoint_gate: permits checkpoints during boot/idle (active_gameplay == false)
++//    and defers periodic gameplay checkpoints under elevated thermal state (>= fair) or within cooldown.
++// 2) readahead_tracker: lock-free try-guarded per-file sequential detector (>= min_seq_read_bytes) that
++//    issues bounded Apple F_RDADVISE asynchronous read-ahead hints while strictly rejecting random I/O.
++namespace rpcs3::ios::io_streaming955
++{
++	inline std::atomic<bool> enabled{true};
++	inline std::atomic<std::uint64_t> checkpoints_deferred{0};
++	inline std::atomic<std::uint64_t> checkpoints_allowed{0};
++	inline std::atomic<std::uint64_t> readahead_hints_issued{0};
++	inline std::atomic<std::uint64_t> readahead_bytes_hinted{0};
++
++	inline constexpr std::uint64_t min_checkpoint_interval_us = 30'000'000ull; // 30 s between gameplay checkpoints
++	inline constexpr std::uint32_t min_seq_read_bytes = 64u << 10;             // 64 KiB minimum sequential chunk
++	inline constexpr std::uint32_t max_forward_gap_bytes = 4u << 10;           // tolerate up to 4 KiB header skip
++	inline constexpr std::uint32_t seq_trigger_streak = 2u;                    // require >=2 sequential reads
++	inline constexpr std::uint32_t prefetch_multiplier = 4u;                   // advise 4x chunk ahead
++	inline constexpr std::uint32_t max_prefetch_bytes = 512u << 10;            // cap single F_RDADVISE at 512 KiB
++
++	struct pipeline_checkpoint_gate
++	{
++		std::atomic<std::uint64_t> m_last_checkpoint_us{0};
++
++		bool allow_sync_checkpoint(int thermal_state, bool active_gameplay, std::uint64_t now_us) noexcept
++		{
++			if (!enabled.load(std::memory_order_relaxed))
++			{
++				return true;
++			}
++			// Boot warm-up and idle/pause transitions always persist compiled pipelines immediately
++			// and record their timestamp so periodic gameplay checkpoints respect the cooldown.
++			if (!active_gameplay)
++			{
++				m_last_checkpoint_us.store(now_us, std::memory_order_relaxed);
++				checkpoints_allowed.fetch_add(1, std::memory_order_relaxed);
++				return true;
++			}
++			// During active gameplay, defer periodic checkpoints under fair+ thermal state or within cooldown.
++			if (thermal_state >= 1)
++			{
++				checkpoints_deferred.fetch_add(1, std::memory_order_relaxed);
++				return false;
++			}
++			const std::uint64_t last_us = m_last_checkpoint_us.load(std::memory_order_relaxed);
++			if (last_us != 0 && now_us >= last_us &&
++				(now_us - last_us) < min_checkpoint_interval_us)
++			{
++				checkpoints_deferred.fetch_add(1, std::memory_order_relaxed);
++				return false;
++			}
++			m_last_checkpoint_us.store(now_us, std::memory_order_relaxed);
++			checkpoints_allowed.fetch_add(1, std::memory_order_relaxed);
++			return true;
++		}
++	};
++
++	struct readahead_advice
++	{
++		std::uint64_t prefetch_offset = 0;
++		std::uint32_t prefetch_bytes = 0;
++	};
++
++	// Thread-safe under std::shared_lock (cellFsReadWithOffset): concurrent readers contend via a non-blocking
++	// atomic try-guard and safely skip advisory tracking rather than racing on tracker state.
++	struct readahead_tracker
++	{
++		std::atomic<bool> m_busy{false};
++		std::uint64_t m_expected_offset = 0;
++		std::uint64_t m_advised_until = 0;
++		std::uint32_t m_seq_streak = 0;
++		bool m_has_prev = false;
++
++		void reset() noexcept
++		{
++			if (m_busy.exchange(true, std::memory_order_acquire))
++			{
++				return;
++			}
++			m_expected_offset = 0;
++			m_advised_until = 0;
++			m_seq_streak = 0;
++			m_has_prev = false;
++			m_busy.store(false, std::memory_order_release);
++		}
++
++		readahead_advice on_read(std::uint64_t offset, std::uint32_t size) noexcept
++		{
++			// Reject zero-size reads or offsets that would overflow uint64_t / signed 64-bit off_t.
++			constexpr std::uint64_t max_off = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
++			if (size == 0u || offset > max_off || static_cast<std::uint64_t>(size) > max_off - offset)
++			{
++				return {};
++			}
++			if (m_busy.exchange(true, std::memory_order_acquire))
++			{
++				return {};
++			}
++
++			readahead_advice adv{};
++			const std::uint64_t end_off = offset + size;
++			const bool is_seq = m_has_prev &&
++				size >= min_seq_read_bytes &&
++				offset >= m_expected_offset &&
++				(offset - m_expected_offset) <= max_forward_gap_bytes;
++			m_has_prev = true;
++			m_expected_offset = end_off;
++
++			if (!is_seq)
++			{
++				m_seq_streak = 0;
++				m_advised_until = 0;
++			}
++			else
++			{
++				if (m_seq_streak < 64u)
++				{
++					++m_seq_streak;
++				}
++				if (m_seq_streak >= seq_trigger_streak)
++				{
++					const std::uint32_t want = std::min<std::uint32_t>(
++						max_prefetch_bytes,
++						size > (max_prefetch_bytes / prefetch_multiplier) ? max_prefetch_bytes : (size * prefetch_multiplier));
++					const std::uint64_t advice_start = std::max(end_off, m_advised_until);
++					if (advice_start <= max_off && end_off <= max_off - want)
++					{
++						const std::uint64_t target_end = end_off + want;
++						if (target_end > advice_start)
++						{
++							const std::uint32_t delta = static_cast<std::uint32_t>(
++								std::min<std::uint64_t>(max_prefetch_bytes, target_end - advice_start));
++							if (advice_start <= max_off - delta)
++							{
++								m_advised_until = advice_start + delta;
++								adv = {advice_start, delta};
++							}
++						}
++					}
++				}
++			}
++
++			m_busy.store(false, std::memory_order_release);
++			return adv;
++		}
++	};
++
++	inline void apply_readahead_hint(int native_fd, const readahead_advice& adv) noexcept
++	{
++		if (!enabled.load(std::memory_order_relaxed) || adv.prefetch_bytes == 0u)
++		{
++			return;
++		}
++#if defined(__APPLE__) && defined(F_RDADVISE)
++		if (native_fd >= 0 &&
++			adv.prefetch_offset <= static_cast<std::uint64_t>(std::numeric_limits<off_t>::max()) &&
++			adv.prefetch_bytes <= static_cast<std::uint32_t>(std::numeric_limits<int>::max()))
++		{
++			struct radvisory rad{};
++			rad.ra_offset = static_cast<off_t>(adv.prefetch_offset);
++			rad.ra_count = static_cast<int>(adv.prefetch_bytes);
++			if (::fcntl(native_fd, F_RDADVISE, &rad) == 0)
++			{
++				readahead_hints_issued.fetch_add(1, std::memory_order_relaxed);
++				readahead_bytes_hinted.fetch_add(adv.prefetch_bytes, std::memory_order_relaxed);
++			}
++		}
++#else
++		static_cast<void>(native_fd);
++#endif
++	}
++
++	inline pipeline_checkpoint_gate& global_checkpoint_gate() noexcept
++	{
++		static pipeline_checkpoint_gate instance{};
++		return instance;
++	}
++} // namespace rpcs3::ios::io_streaming955
+diff --git a/rpcs3/ios/IOSJitLoad.h b/rpcs3/ios/IOSJitLoad.h
+index 40f6e77..9db28bf 100644
+--- a/rpcs3/ios/IOSJitLoad.h
++++ b/rpcs3/ios/IOSJitLoad.h
+@@ -36,10 +36,11 @@ inline std::atomic<bool> fast_load{false};      // experimental.fast_jit_load
+ inline std::atomic<bool> release_bytes{false};  // experimental.jit_object_release
+ 
+ // REWINDBOX_PPU_BOOT_PARALLEL: use all 6 cores (2P+4E on A18 Pro) during cold PPU boot verify/link
+-// before gameplay starts, and retain headroom/6 (still clamped to [32 MiB, 256 MiB]) to cut double-inflation.
++// before gameplay starts, and retain headroom/6 clamped to [32 MiB, 320 MiB] to cut GTA V boot double-inflation
++// on 8 Go iPhones while preserving strict Jetsam safety on 4-6 Go devices.
+ inline constexpr std::uint32_t link_workers = 6;
+ inline constexpr std::size_t minimum_window_bytes = 32ull << 20;
+-inline constexpr std::size_t maximum_window_bytes = 256ull << 20;
++inline constexpr std::size_t maximum_window_bytes = 320ull << 20;
+ 
+ // Inflated object bytes kept between the check pass and the link.
+ inline std::atomic<std::size_t> window_limit{minimum_window_bytes};
+diff --git a/rpcs3/ios/IOSLightLoad941.h b/rpcs3/ios/IOSLightLoad941.h
+index fac7cfc..899107e 100644
+--- a/rpcs3/ios/IOSLightLoad941.h
++++ b/rpcs3/ios/IOSLightLoad941.h
+@@ -257,6 +257,7 @@ inline void apply(controller& control, double process_cores, double busiest_thre
+ struct thread_class_state
+ {
+ 	std::uint32_t applied = 0; // the value of `wanted` this thread runs with
++	std::uint32_t home_epoch = 0; // REWINDBOX_THERMAL_GOVERNOR_955: bumped when set_native_priority() resets home QoS
+ 	bool home_known = false;
+ 	bool home_demotable = false; // user-interactive or user-initiated
+ 	int home_qos = 0;
+@@ -273,6 +274,7 @@ inline void home(int qos, int relative_priority, bool demotable) noexcept
+ 	t_class.home_qos = qos;
+ 	t_class.home_relative = relative_priority;
+ 	t_class.applied = 0;
++	++t_class.home_epoch;
+ }
+ 
+ // True while this thread runs in the utility class because the game is light.
+diff --git a/rpcs3/ios/IOSRenderPassElide955.h b/rpcs3/ios/IOSRenderPassElide955.h
+new file mode 100644
+index 0000000..ab364a7
+--- /dev/null
++++ b/rpcs3/ios/IOSRenderPassElide955.h
+@@ -0,0 +1,69 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#pragma once
++
++#include <atomic>
++#include <cstdint>
++
++// REWINDBOX_RPASS_ELIDE_955:
++// Build 878 (Core 954, PID 29157, GTA V BLES01807 on iPhone 16 Pro Max) RPASS652 top render-pass
++// break sites: image_helpers.cpp:127 (3,323/5s), barriers.cpp:95 (837/5s), barriers.cpp:21 (828/5s).
++// On Apple TBDR GPUs (A18 Pro), every unnecessary end_renderpass() forces tile-memory store + reload
++// across DRAM. Two strictly sound elisions with zero write-hazard (RAW/WAR/WAW):
++// 1) Same-layout read-only image barriers on proven non-attachment images with ZERO write bits in
++//    BOTH src_access_mask and dst_access_mask are pure read-after-read no-ops; eliding them preserves
++//    an open TBDR render pass while never suppressing WAR barriers (e.g. FSR1 compute->write).
++// 2) Transitions from DEPTH_STENCIL_READ_ONLY_OPTIMAL to SHADER_READ_ONLY_OPTIMAL on proven
++//    non-attachment images can remain inside the open render pass (with an explicit source-stage case
++//    in image_helpers.cpp when MoltenVK in-pass waits are enabled).
++namespace rpcs3::ios::rpass_elide955
++{
++	// Exact Vulkan VkImageLayout / VkAccessFlagBits values (verified via static_assert in barriers.cpp).
++	inline constexpr std::uint32_t layout_color_attachment = 2u;         // VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
++	inline constexpr std::uint32_t layout_depth_stencil_attachment = 3u; // VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
++	inline constexpr std::uint32_t layout_depth_stencil_read_only = 4u;  // VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
++	inline constexpr std::uint32_t layout_shader_read_only = 5u;         // VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
++	inline constexpr std::uint32_t layout_transfer_src = 6u;             // VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
++
++	// All Vulkan write access bits: SHADER_WRITE | COLOR_ATTACHMENT_WRITE | DEPTH_STENCIL_ATTACHMENT_WRITE |
++	// TRANSFER_WRITE | HOST_WRITE | MEMORY_WRITE.
++	inline constexpr std::uint32_t write_mask_any =
++		0x00000040u | 0x00000100u | 0x00000400u | 0x00001000u | 0x00004000u | 0x00010000u;
++
++	inline std::atomic<bool> enabled{true};
++	inline std::atomic<std::uint64_t> barriers_elided{0};
++	inline std::atomic<std::uint64_t> depth_ro_kept{0};
++
++	[[gnu::always_inline]] inline constexpr bool is_strictly_read_only_layout(std::uint32_t layout) noexcept
++	{
++		return layout == layout_shader_read_only ||
++			layout == layout_transfer_src ||
++			layout == layout_depth_stencil_read_only;
++	}
++
++	// Never elide if image is an attachment of the open pass (or unknown), if layout changes,
++	// or if any write access bit is present in src_access_mask OR dst_access_mask (preserves RAW & WAR barriers).
++	[[gnu::always_inline]] inline constexpr bool can_elide_ro_image_barrier(
++		std::uint32_t old_layout,
++		std::uint32_t new_layout,
++		std::uint32_t src_access_mask,
++		bool is_open_attachment,
++		std::uint32_t dst_access_mask = 0u) noexcept
++	{
++		return !is_open_attachment &&
++			old_layout == new_layout &&
++			(src_access_mask & write_mask_any) == 0u &&
++			(dst_access_mask & write_mask_any) == 0u &&
++			is_strictly_read_only_layout(old_layout);
++	}
++
++	// Safe in-pass retention for non-attachment DEPTH_STENCIL_READ_ONLY -> SHADER_READ_ONLY transition.
++	[[gnu::always_inline]] inline constexpr bool can_keep_pass_for_depth_ro_transition(
++		std::uint32_t old_layout,
++		std::uint32_t new_layout,
++		bool is_open_attachment) noexcept
++	{
++		return !is_open_attachment &&
++			old_layout == layout_depth_stencil_read_only &&
++			new_layout == layout_shader_read_only;
++	}
++} // namespace rpcs3::ios::rpass_elide955
+diff --git a/rpcs3/ios/IOSSpuIdleEfficiency939.h b/rpcs3/ios/IOSSpuIdleEfficiency939.h
+index e02d198..7eddb16 100644
+--- a/rpcs3/ios/IOSSpuIdleEfficiency939.h
++++ b/rpcs3/ios/IOSSpuIdleEfficiency939.h
+@@ -9,6 +9,10 @@
+ #endif
+ 
+ #include "IOSLightLoad941.h" // REWINDBOX_LIGHT_LOAD_941
++#if __has_include("IOSThermalGovernor955.h")
++#include "IOSThermalGovernor955.h" // REWINDBOX_THERMAL_GOVERNOR_955
++#define REWINDBOX_HAVE_THERMAL_GOVERNOR_955_H 1
++#endif
+ 
+ // REWINDBOX_SPU_IDLE_EFFICIENCY_939: an idle polling SPU thread sleeps in the utility class, so that iOS wakes it on an
+ // efficiency core, and takes its own class back as soon as it wakes.
+@@ -54,9 +58,11 @@ inline constexpr double enter_light_cores = 2.0;
+ inline constexpr double leave_light_cores = 3.0;
+ inline std::atomic<bool> light_load{false};
+ 
+-inline void observe_load(double process_cores) noexcept
++inline void observe_load(double process_cores, int /*thermal_state*/ = 0) noexcept
+ {
+ 	const bool light = light_load.load(std::memory_order_relaxed);
++	// Strictly honor enter_light_cores / leave_light_cores clutch protection so idle SPU pollers
++	// never starve behind USER_INITIATED workers under 4-5 core saturation.
+ 	if (!light && process_cores <= enter_light_cores)
+ 	{
+ 		light_load.store(true, std::memory_order_relaxed);
+@@ -107,6 +113,12 @@ inline bool enter() noexcept
+ 	{
+ 		return false;
+ 	}
++#ifdef REWINDBOX_HAVE_THERMAL_GOVERNOR_955_H
++	if (thermal_governor955::in_ecore_class())
++	{
++		return false;
++	}
++#endif
+ #if defined(__APPLE__)
+ 	if (pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0) == 0)
+ 	{
+diff --git a/rpcs3/ios/IOSSpuNoopSpin.h b/rpcs3/ios/IOSSpuNoopSpin.h
+index f3aede8..c2ce48a 100644
+--- a/rpcs3/ios/IOSSpuNoopSpin.h
++++ b/rpcs3/ios/IOSSpuNoopSpin.h
+@@ -58,12 +58,12 @@
+ // by the sleep. A restart that the sleep does not explain is this thread's own activity.
+ namespace rpcs3::ios::spu_noop_spin
+ {
+-inline constexpr std::uint32_t streak_threshold = 64;      // about 280 us of polling at 4.3 us per round
++inline constexpr std::uint32_t streak_threshold = 16;      // about 69 us of polling at 4.3 us per round (Core 955)
+ inline constexpr std::uint32_t rearm_rounds = 8;           // rounds between two waits, at least polled_lines
+ inline constexpr std::size_t polled_lines = 8;             // lines one polling loop can watch
+ inline constexpr std::uint64_t spin_gap_ns = 50'000;       // a longer gap means real work ran in between
+ inline constexpr std::uint64_t first_wait_ns = 80000;
+-inline constexpr std::uint64_t max_wait_ns = 160'000;
++inline constexpr std::uint64_t max_wait_ns = 120'000;
+ 
+ static_assert(polled_lines <= 8, "REWINDBOX_SPU_POLL_IDLE_939: one bit per polled line");
+ static_assert(polled_lines == 8, "SIMD 8-lane match expects polled_lines == 8");
+diff --git a/rpcs3/ios/IOSSpuPollIdle939.h b/rpcs3/ios/IOSSpuPollIdle939.h
+index 054236b..a6d3681 100644
+--- a/rpcs3/ios/IOSSpuPollIdle939.h
++++ b/rpcs3/ios/IOSSpuPollIdle939.h
+@@ -59,8 +59,8 @@
+ // Per host thread (thread_local in SPUThread.cpp: the layout of spu_thread is a code generation input).
+ namespace rpcs3::ios::spu_poll_idle
+ {
+-// REWINDBOX_SPU_POLL_IDLE_TUNED: faster idle entry (4 vs 8 waits) and 1280 us ceiling; self-validation unchanged.
+-inline constexpr std::uint32_t idle_waits = 4;            // waits in a row without a job: idle, and one more doubling
++// REWINDBOX_SPU_POLL_IDLE_TUNED: fast idle entry (2 waits, Core 955) and 2560 us ceiling; self-validation unchanged.
++inline constexpr std::uint32_t idle_waits = 2;            // waits in a row without a job: idle, and one more doubling
+ static_assert(idle_waits != 0 && (idle_waits & (idle_waits - 1)) == 0, "idle_waits must be a power of two");
+ inline constexpr std::uint32_t idle_step_shift = static_cast<std::uint32_t>(std::countr_zero(idle_waits));
+ inline constexpr std::uint32_t max_waits = idle_waits * 8;
+diff --git a/rpcs3/ios/IOSStaleTextureSweep.h b/rpcs3/ios/IOSStaleTextureSweep.h
+index fca5336..97b67f0 100644
+--- a/rpcs3/ios/IOSStaleTextureSweep.h
++++ b/rpcs3/ios/IOSStaleTextureSweep.h
+@@ -31,7 +31,7 @@ inline std::atomic<bool> enabled{false};
+ // revolution takes about 142 frames, 5 s at 28 FPS.
+ constexpr std::uint64_t bytes_per_pass = 4ull << 20;
+ // Sections looked at per pass at most, idle or not, so a pass over many small or busy sections stays short.
+-constexpr std::uint32_t sections_per_pass = 2048;
++constexpr std::uint32_t sections_per_pass = 512;
+ // A section found intact is looked at again only after this many frames (about 2 s at 30 FPS): keeps streaming
+ // texture pools strictly bounded (<= POOL + 2 MiB) while adaptive idle-revolution stride avoids empty scans.
+ constexpr std::uint64_t revisit_frames = 64;
+diff --git a/rpcs3/ios/IOSTextureEpochFilter955.h b/rpcs3/ios/IOSTextureEpochFilter955.h
+new file mode 100644
+index 0000000..c4855f4
+--- /dev/null
++++ b/rpcs3/ios/IOSTextureEpochFilter955.h
+@@ -0,0 +1,260 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#pragma once
++
++#include <array>
++#include <atomic>
++#include <cstddef>
++#include <cstdint>
++
++// REWINDBOX_TEX_EPOCH_FILTER_955:
++// Build 878 (Core 954, PID 29157, GTA V BLES01807 on iPhone 16 Pro Max) cumulative 12-min TEXVAL943:
++// - 4,611,560 texture validations -> only 1,378 changed (0.0299%), hashing 296.13 GiB of DRAM!
++// - acquire_epochs: 1.73M validations -> only 7 changed (RSX self-signaled GPU->GPU barriers).
++// - put_patched_epochs: 1.26M validations -> only 8 changed (back-to-back patched FIFO jumps with zero
++//   intervening texture validations in the current epoch).
++//
++// Three 100%-sound mechanisms with zero stale-texture hazard:
++// 1) Epoch-scoped, one-shot RSX self-release tracking: nv406e::semaphore_release records (addr, val, gen)
++//    only for non-binary semaphore values (val > 1) within the current atomic epoch generation `m_epoch_gen`.
++//    Any epoch advance (flush, invalidate, frame_end, waited acquire, PUT, RSX guest write, or boot reset)
++//    atomically increments `m_epoch_gen`, instantly invalidating all prior release entries (zero ABA / zero
++//    cross-frame or cross-boot staleness; zero data race since `m_releases` is RSX-thread-only).
++// 2) Zero-validation put_patched coalescing: a patched jump only advances validation_epoch when at least
++//    one texture validation, protection hash, or sampler binding occurred since the last epoch start,
++//    while still keeping m_epoch_horizon synchronized.
++// 3) Lock-free seqlock intra-epoch range-hash cache (intra_epoch_cache) with O(1) atomic `m_scope_gen`
++//    invalidation: invalidated immediately on every CELL573_SCOPED_RSX_WRITES (`revalidate_overlapping`),
++//    so scoped RSX writes that do not bump validation_epoch can never return a stale pre-write hash.
++namespace rpcs3::ios::tex_epoch_filter955
++{
++	inline std::atomic<bool> enabled{true};
++	inline std::atomic<std::uint64_t> acquires_elided{0};
++	inline std::atomic<std::uint64_t> put_patched_elided{0};
++	inline std::atomic<std::uint64_t> dedup_hits{0};
++	inline std::atomic<std::uint64_t> dedup_misses{0};
++
++	inline constexpr std::uint32_t dedup_min_bytes = 4096u;
++
++	struct tracker
++	{
++		static constexpr std::size_t release_slots = 16;
++
++		struct release_entry
++		{
++			std::uint64_t gen = 0;
++			std::uint32_t addr = 0;
++			std::uint32_t val = 0;
++			bool valid = false;
++		};
++
++		// Accessed exclusively on the single RSX thread.
++		std::array<release_entry, release_slots> m_releases{};
++		std::size_t m_next_slot = 0;
++		// Cross-thread safe atomics (on_epoch_started may run on PPU/SPU fault threads).
++		std::atomic<std::uint64_t> m_epoch_gen{1};
++		std::atomic<std::uint32_t> m_validations_in_epoch{0};
++
++		// RSX thread only (called at RSX boot / cpu_task start).
++		void reset() noexcept
++		{
++			for (auto& e : m_releases)
++			{
++				e = {};
++			}
++			m_next_slot = 0;
++			m_epoch_gen.fetch_add(1, std::memory_order_acq_rel);
++			m_validations_in_epoch.store(0u, std::memory_order_relaxed);
++		}
++
++		// Thread-safe: bumps atomic generation so all older RSX self-release entries expire immediately.
++		void on_epoch_started() noexcept
++		{
++			m_epoch_gen.fetch_add(1, std::memory_order_release);
++			m_validations_in_epoch.store(0u, std::memory_order_relaxed);
++		}
++
++		void note_validation() noexcept
++		{
++			if (m_validations_in_epoch.load(std::memory_order_relaxed) == 0u) [[unlikely]]
++			{
++				m_validations_in_epoch.store(1u, std::memory_order_relaxed);
++			}
++		}
++
++		void note_rsx_semaphore_release(std::uint32_t addr, std::uint32_t val) noexcept
++		{
++			// Never elide binary 0/1 ping-pong semaphores (eliminates same-epoch binary ABA).
++			if (val <= 1u)
++			{
++				for (auto& e : m_releases)
++				{
++					if (e.valid && e.addr == addr)
++					{
++						e.valid = false;
++					}
++				}
++				return;
++			}
++			const std::uint64_t gen = m_epoch_gen.load(std::memory_order_acquire);
++			for (auto& e : m_releases)
++			{
++				if (e.valid && e.addr == addr)
++				{
++					e.gen = gen;
++					e.val = val;
++					return;
++				}
++			}
++			m_releases[m_next_slot] = {gen, addr, val, true};
++			m_next_slot = (m_next_slot + 1u) & (release_slots - 1u);
++		}
++
++		bool should_advance_on_acquire(std::uint32_t addr, std::uint32_t val, bool is_flip_sema) noexcept
++		{
++			if (is_flip_sema)
++			{
++				return false;
++			}
++			if (!enabled.load(std::memory_order_relaxed) || val <= 1u)
++			{
++				return true;
++			}
++			const std::uint64_t gen = m_epoch_gen.load(std::memory_order_acquire);
++			for (auto& e : m_releases)
++			{
++				if (e.valid && e.addr == addr)
++				{
++					// Consume unconditionally; match ONLY if same epoch generation and exact value.
++					const bool exact = (e.gen == gen && e.val == val);
++					e.valid = false;
++					if (exact)
++					{
++						acquires_elided.fetch_add(1, std::memory_order_relaxed);
++						return false;
++					}
++					return true;
++				}
++			}
++			return true;
++		}
++
++		bool should_advance_on_put_patched(std::uint32_t /*addr*/) noexcept
++		{
++			if (!enabled.load(std::memory_order_relaxed))
++			{
++				return true;
++			}
++			if (m_validations_in_epoch.load(std::memory_order_relaxed) == 0u)
++			{
++				put_patched_elided.fetch_add(1, std::memory_order_relaxed);
++				return false;
++			}
++			return true;
++		}
++	};
++
++	class intra_epoch_cache
++	{
++	public:
++		static constexpr std::size_t table_size = 1024;
++		static_assert((table_size & (table_size - 1u)) == 0u, "table_size must be power of two");
++
++		// O(1) atomic invalidation called on every CELL573_SCOPED_RSX_WRITES (`revalidate_overlapping`)
++		// and RSX boot so scoped GPU->CPU writes can never observe stale pre-write hashes in the same epoch.
++		void invalidate_scoped() noexcept
++		{
++			m_scope_gen.fetch_add(1, std::memory_order_acq_rel);
++		}
++
++		bool lookup(std::uint32_t addr, std::uint32_t len, std::uint64_t epoch, std::uint64_t& out_hash) const noexcept
++		{
++			if (!epoch) [[unlikely]]
++			{
++				return false;
++			}
++			const std::uint64_t scope = m_scope_gen.load(std::memory_order_acquire);
++			const std::uint64_t key = make_key(addr, len);
++			const auto& slot = m_slots[slot_of(key)];
++			const std::uint64_t seq = slot.seq.load(std::memory_order_acquire);
++			if (seq & 1u) [[unlikely]]
++			{
++				return false;
++			}
++			if (slot.key.load(std::memory_order_relaxed) != key ||
++				slot.epoch.load(std::memory_order_relaxed) != epoch ||
++				slot.scope.load(std::memory_order_relaxed) != scope)
++			{
++				return false;
++			}
++			const std::uint64_t h = slot.hash.load(std::memory_order_relaxed);
++			std::atomic_thread_fence(std::memory_order_acquire);
++			if (slot.seq.load(std::memory_order_relaxed) != seq ||
++				m_scope_gen.load(std::memory_order_acquire) != scope) [[unlikely]]
++			{
++				return false;
++			}
++			out_hash = h;
++			return true;
++		}
++
++		void publish(std::uint32_t addr, std::uint32_t len, std::uint64_t epoch, std::uint64_t hash) noexcept
++		{
++			if (!epoch) [[unlikely]]
++			{
++				return;
++			}
++			const std::uint64_t scope = m_scope_gen.load(std::memory_order_acquire);
++			const std::uint64_t key = make_key(addr, len);
++			auto& slot = m_slots[slot_of(key)];
++			std::uint64_t seq = slot.seq.load(std::memory_order_acquire);
++			if (seq & 1u) [[unlikely]]
++			{
++				return;
++			}
++			if (!slot.seq.compare_exchange_strong(seq, seq + 1u, std::memory_order_acq_rel, std::memory_order_relaxed)) [[unlikely]]
++			{
++				return;
++			}
++			slot.key.store(key, std::memory_order_relaxed);
++			slot.epoch.store(epoch, std::memory_order_relaxed);
++			slot.scope.store(scope, std::memory_order_relaxed);
++			slot.hash.store(hash, std::memory_order_relaxed);
++			slot.seq.store(seq + 2u, std::memory_order_release);
++		}
++
++	private:
++		struct alignas(64) entry
++		{
++			std::atomic<std::uint64_t> seq{0};
++			std::atomic<std::uint64_t> key{0};
++			std::atomic<std::uint64_t> epoch{0};
++			std::atomic<std::uint64_t> scope{0};
++			std::atomic<std::uint64_t> hash{0};
++		};
++
++		static constexpr std::uint64_t make_key(std::uint32_t addr, std::uint32_t len) noexcept
++		{
++			return static_cast<std::uint64_t>(addr) | (static_cast<std::uint64_t>(len) << 32);
++		}
++
++		static constexpr std::size_t slot_of(std::uint64_t key) noexcept
++		{
++			return static_cast<std::size_t>((key * 0x9E3779B97F4A7C15ull) >> 54) & (table_size - 1u);
++		}
++
++		std::atomic<std::uint64_t> m_scope_gen{1};
++		std::array<entry, table_size> m_slots{};
++	};
++
++	inline tracker& global_tracker() noexcept
++	{
++		static tracker instance{};
++		return instance;
++	}
++
++	inline intra_epoch_cache& global_dedup() noexcept
++	{
++		static intra_epoch_cache instance{};
++		return instance;
++	}
++} // namespace rpcs3::ios::tex_epoch_filter955
+diff --git a/rpcs3/ios/IOSTextureLookupMemo.h b/rpcs3/ios/IOSTextureLookupMemo.h
+index 9d3b720..9920813 100644
+--- a/rpcs3/ios/IOSTextureLookupMemo.h
++++ b/rpcs3/ios/IOSTextureLookupMemo.h
+@@ -175,7 +175,9 @@ constexpr bool is_compressed_gcm_format(std::uint32_t gcm_format) noexcept
+ // an uncompressed local lookup nor a compressed find_texture_from_dimensions lookup can visit it).
+ inline void section_changed(bool framebuffer_only) noexcept
+ {
+-	all_generation.fetch_add(1, std::memory_order_acq_rel);
++	// REWINDBOX_TEXMEMO_FB_RELAXED_955: always called under the texture cache lock; all_generation is only
++	// consulted by RSX-thread verification (sections_equal) and profiler diagnostics, never by validity().
++	all_generation.fetch_add(1, framebuffer_only ? std::memory_order_relaxed : std::memory_order_acq_rel);
+ 	if (!framebuffer_only)
+ 	{
+ 		local_generation.fetch_add(1, std::memory_order_acq_rel);
+@@ -204,8 +206,9 @@ struct key
+ 	std::array<std::uint32_t, 6> words{}; // OFFSET FORMAT ADDRESS CONTROL1 IMAGE_RECT CONTROL3
+ 	std::uint32_t flags = 0;              // vertex_flag, bx2_flag
+ 
+-	bool operator==(const key&) const = default;
++	bool operator==(const key& o) const noexcept { return std::memcmp(this, &o, sizeof(key)) == 0; }
+ };
++static_assert(std::has_unique_object_representations_v<key> && sizeof(key) == 32, "key must have zero padding");
+ 
+ enum class miss : std::uint32_t
+ {
+diff --git a/rpcs3/ios/IOSTextureValidationProfile.h b/rpcs3/ios/IOSTextureValidationProfile.h
+index dc69f71..7ea9eae 100644
+--- a/rpcs3/ios/IOSTextureValidationProfile.h
++++ b/rpcs3/ios/IOSTextureValidationProfile.h
+@@ -77,7 +77,7 @@ class sampler_bindings
+ 		auto& word = m_unknown_bits[index >> 6];
+ 		const std::uint64_t bit = std::uint64_t{1} << (index & 63);
+ 		const std::uint64_t cur = word.load(std::memory_order_relaxed);
+-		if (!(cur & bit))
++		if (!(cur & bit)) [[unlikely]]
+ 		{
+ 			word.store(cur | bit, std::memory_order_release);
+ 		}
+diff --git a/rpcs3/ios/IOSThermalGovernor955.h b/rpcs3/ios/IOSThermalGovernor955.h
+new file mode 100644
+index 0000000..4c55af0
+--- /dev/null
++++ b/rpcs3/ios/IOSThermalGovernor955.h
+@@ -0,0 +1,322 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#pragma once
++
++#include <algorithm>
++#include <atomic>
++#include <cstdint>
++#include <type_traits>
++#if defined(__APPLE__)
++#include <pthread.h>
++#include <pthread/qos.h>
++#endif
++
++#include "IOSLightLoad941.h"
++
++// REWINDBOX_THERMAL_GOVERNOR_955:
++// Build 878 (Core 954, PID 29157, GTA V BLES01807 on iPhone 16 Pro Max, A18 Pro 2P+4E) proved:
++// - CPU power rose from 1.62 W (nominal, W16-W68) to 1.75-1.87 W (fair, W69-W139).
++// - SPU threads (QOS_CLASS_USER_INITIATED) burned 64-70% of all CPU energy: 4,661 ms on P-cores
++//   at 0.667 mJ/ms (3,110 mJ = 0.60 W alone) vs 13,437 ms on E-cores at 0.236 mJ/ms (2.84x cheaper).
++// - Simultaneously, RSX (USER_INTERACTIVE) was displaced onto E-cores 59% of the time (1,362 ms E
++//   vs 950 ms P) and threads suffered 37,954 P<->E pset_switches per 5 s window.
++//
++// This self-validating thermal governor proactively steers excess SPU threads onto the 4 E-cores
++// (QOS_CLASS_UTILITY) via graduated tiers (0..3) when SPU oversubscribes the hybrid clusters or
++// thermal state rises, keeping the 2 P-cores dedicated to PPU RenderThread, Main PPU, RSX, and
++// Audio while cutting P-core energy and cluster thrashing. An automatic FPS-floor self-validation
++// guard (anchored on an unsteered tier-0 EMA reference so 60 FPS intro -> 30 FPS gameplay never
++// oscillates) steps down immediately with exponential backoff if steering ever degrades guest FPS.
++namespace rpcs3::ios::thermal_governor955
++{
++	inline std::atomic<bool> enabled{true};
++	inline std::atomic<std::uint32_t> active_spu_tier{0};
++	inline std::atomic<bool> active_relax_clpc{false};
++	inline std::atomic<std::uint64_t> tier_promotions{0};
++	inline std::atomic<std::uint64_t> tier_demotions_fps{0};
++	inline std::atomic<std::uint64_t> spu_qos_changes{0};
++	inline std::atomic<std::uint64_t> spu_qos_failures{0};
++
++	inline constexpr double tier1_spu_cores = 1.80;
++	inline constexpr double tier1_proc_cores = 2.80;
++	inline constexpr double tier2_spu_cores = 2.50;
++	inline constexpr double tier2_p_share = 0.30;
++	inline constexpr std::uint32_t promote_streak_samples = 2u;
++	inline constexpr std::uint32_t fps_drop_streak_samples = 2u;
++	inline constexpr double fps_guard_floor = 0.88;
++	inline constexpr std::uint64_t first_hold_ms = 10'000ull;
++	inline constexpr std::uint64_t max_hold_ms = 80'000ull;
++
++	struct decision
++	{
++		std::uint32_t spu_ecore_tier = 0; // 0=none, 1=half SPUs E, 2=5/6 SPUs E, 3=all SPUs E
++		bool rsx_p_boost = false;         // true when tier >= 1 frees P-core capacity for RSX/PPU
++		bool relax_frame_clpc = false;    // advisory 30 Hz CLPC hint (applied only when dt >= 24 ms in IOSFrameInterval943)
++	};
++
++	class controller
++	{
++		std::uint32_t m_tier = 0;
++		std::uint32_t m_promote_streak = 0;
++		std::uint32_t m_drop_streak = 0;
++		std::uint32_t m_max_allowed_tier = 3;
++		double m_ref_fps = 0.0;
++		std::uint64_t m_hold_until_ms = 0;
++		std::uint64_t m_next_hold_ms = first_hold_ms;
++
++	public:
++		void reset() noexcept { *this = controller{}; }
++		std::uint32_t tier() const noexcept { return m_tier; }
++
++		decision observe(
++			double process_cores,
++			double spu_cores,
++			double p_share,
++			int thermal_state,
++			double guest_fps,
++			std::uint64_t now_ms) noexcept
++		{
++			if (!enabled.load(std::memory_order_relaxed))
++			{
++				m_tier = 0;
++				return {0u, false, false};
++			}
++
++			// Light scene guard: never steer SPU aggressively on light menus/titles (< 1.8 cores).
++			if (process_cores < 1.80 && thermal_state <= 0)
++			{
++				m_tier = 0;
++				m_promote_streak = 0;
++				m_drop_streak = 0;
++				// Do not let low-FPS loading screens clobber m_ref_fps or let 60 FPS menus latch forever.
++				if (guest_fps >= 10.0)
++				{
++					m_ref_fps = (m_ref_fps <= 0.0) ? guest_fps : (m_ref_fps * 0.85 + guest_fps * 0.15);
++				}
++				return {0u, false, false};
++			}
++
++			// Track unsteered baseline reference FPS symmetrically at tier 0 (prevents 60->30 FPS menu ratchet),
++			// and follow improvements upward while steered.
++			if (guest_fps >= 5.0)
++			{
++				if (m_ref_fps <= 0.0)
++				{
++					m_ref_fps = guest_fps;
++				}
++				else if (m_tier == 0u)
++				{
++					m_ref_fps = m_ref_fps * 0.85 + guest_fps * 0.15;
++				}
++				else if (guest_fps > m_ref_fps)
++				{
++					m_ref_fps = m_ref_fps * 0.70 + guest_fps * 0.30;
++				}
++			}
++
++			// Self-validation FPS guard: step down immediately if guest FPS drops below floor
++			if (m_tier > 0 && m_ref_fps > 5.0 && guest_fps > 0.5 && guest_fps < m_ref_fps * fps_guard_floor)
++			{
++				if (++m_drop_streak >= fps_drop_streak_samples)
++				{
++					--m_tier;
++					m_max_allowed_tier = m_tier;
++					m_drop_streak = 0;
++					m_promote_streak = 0;
++					m_hold_until_ms = now_ms + m_next_hold_ms;
++					m_next_hold_ms = std::min<std::uint64_t>(m_next_hold_ms * 2, max_hold_ms);
++					tier_demotions_fps.fetch_add(1, std::memory_order_relaxed);
++				}
++			}
++			else
++			{
++				m_drop_streak = 0;
++				if (now_ms >= m_hold_until_ms)
++				{
++					m_max_allowed_tier = 3u;
++				}
++			}
++
++			// Compute desired SPU E-core confinement tier from measured hybrid-cluster saturation + thermal state
++			std::uint32_t target = 0u;
++			if (thermal_state >= 2)
++			{
++				target = 3u;
++			}
++			else if (thermal_state >= 1 && spu_cores >= tier1_spu_cores)
++			{
++				// Fair thermal state with heavy SPU load: confine SPU to E-cores to return to Nominal!
++				target = (spu_cores >= tier2_spu_cores) ? 3u : 2u;
++			}
++			else if (spu_cores >= 2.10 && process_cores >= 3.00)
++			{
++				// Proactive Nominal preservation: heavy SPU oversubscription confines SPUs to 4 E-cores BEFORE warming to fair (FPS-guarded)!
++				target = 3u;
++			}
++			else if (spu_cores >= tier2_spu_cores && (process_cores >= tier1_proc_cores || p_share >= tier2_p_share))
++			{
++				// Proactive Nominal preservation BEFORE iPhone warms to fair!
++				target = 2u;
++			}
++			else if (spu_cores >= tier1_spu_cores && process_cores >= tier1_proc_cores)
++			{
++				target = 1u;
++			}
++
++			target = std::min(target, m_max_allowed_tier);
++
++			if (target > m_tier && now_ms >= m_hold_until_ms)
++			{
++				if (++m_promote_streak >= promote_streak_samples)
++				{
++					++m_tier;
++					m_promote_streak = 0;
++					tier_promotions.fetch_add(1, std::memory_order_relaxed);
++				}
++			}
++			else if (target < m_tier)
++			{
++				m_tier = target;
++				m_promote_streak = 0;
++			}
++			else
++			{
++				m_promote_streak = 0;
++			}
++
++			const bool rsx_boost = (m_tier >= 1u);
++			// Never request 30 Hz CLPC relaxation while Nominal on a >42 FPS title; IOSFrameInterval943
++			// additionally verifies observed frame dt >= 24 ms before relaxing the work-interval period.
++			const bool relax_clpc = (thermal_state >= 1) || (m_tier >= 2u && guest_fps > 0.0 && guest_fps < 42.0);
++			return {m_tier, rsx_boost, relax_clpc};
++		}
++	};
++
++	inline void publish(const decision& d) noexcept
++	{
++		const std::uint32_t prev = active_spu_tier.exchange(d.spu_ecore_tier, std::memory_order_relaxed);
++		active_relax_clpc.store(d.relax_frame_clpc, std::memory_order_relaxed);
++		if (prev != d.spu_ecore_tier)
++		{
++			light_load::request_state_checks();
++		}
++	}
++
++	inline bool relax_clpc_active() noexcept
++	{
++		return active_relax_clpc.load(std::memory_order_relaxed);
++	}
++
++	inline constexpr bool spu_slot_prefers_ecore(std::uint32_t tier, std::uint32_t thread_id) noexcept
++	{
++		if (tier == 0u) return false;
++		if (tier >= 3u) return true;
++		const std::uint32_t mix = (thread_id >> 24) ^ (thread_id & 0xFFFFu);
++		if (tier == 1u) return (mix & 1u) != 0u; // 50% of SPUs on E-cores
++		return (mix % 6u) != 0u;                  // exact 5/6 SPUs on E-cores (tier 2)
++	}
++
++	struct tls_spu_qos_state
++	{
++		std::uint32_t seen_home_epoch = 0;
++		std::uint8_t applied_ecore = 0; // 0=home QoS, 1=UTILITY E-core
++	};
++	static_assert(alignof(tls_spu_qos_state) <= 8, "tls_spu_qos_state must stay <= 8B aligned");
++	static_assert(std::is_trivially_destructible_v<tls_spu_qos_state>, "tls_spu_qos_state must be trivially destructible");
++
++	inline thread_local tls_spu_qos_state t_spu_qos{};
++
++	inline bool in_ecore_class() noexcept
++	{
++		return t_spu_qos.applied_ecore != 0 && t_spu_qos.seen_home_epoch == light_load::t_class.home_epoch;
++	}
++
++	inline void apply_home_qos() noexcept
++	{
++#if defined(__APPLE__)
++		if (!light_load::t_class.home_known || !light_load::t_class.home_demotable)
++		{
++			return;
++		}
++		const int err = pthread_set_qos_class_self_np(
++			static_cast<qos_class_t>(light_load::t_class.home_qos), light_load::t_class.home_relative);
++		(err ? spu_qos_failures : spu_qos_changes).fetch_add(1, std::memory_order_relaxed);
++#endif
++	}
++
++	inline void reset_thread_state() noexcept
++	{
++		const bool was_applied = in_ecore_class();
++		t_spu_qos.applied_ecore = 0;
++		t_spu_qos.seen_home_epoch = light_load::t_class.home_epoch;
++		if (was_applied && !light_load::in_light_class())
++		{
++			apply_home_qos();
++		}
++	}
++
++	// Coordinated light_load + thermal_governor955 sync for cpu_thread::check_state().
++	// Avoids opposite QoS syscalls when leaving light_load directly into active SPU E-core confinement,
++	// and strictly honors light_load::t_class.home_qos / home_relative / home_demotable.
++	inline void sync_with_light_load(bool is_spu, std::uint32_t thread_id) noexcept
++	{
++		if (t_spu_qos.seen_home_epoch != light_load::t_class.home_epoch) [[unlikely]]
++		{
++			t_spu_qos.applied_ecore = 0;
++			t_spu_qos.seen_home_epoch = light_load::t_class.home_epoch;
++		}
++		if (!is_spu) [[likely]]
++		{
++			light_load::sync();
++			return;
++		}
++
++		const std::uint32_t ll_want = light_load::wanted.load(std::memory_order_relaxed);
++		const std::uint32_t tier = active_spu_tier.load(std::memory_order_relaxed);
++		const std::uint8_t want_ecore = spu_slot_prefers_ecore(tier, thread_id) ? 1u : 0u;
++
++		// Hand off UTILITY seamlessly when light_load turns off while thermal governor still wants E-core.
++		if (ll_want == 0u && light_load::t_class.applied != 0u && want_ecore != 0u) [[unlikely]]
++		{
++			light_load::t_class.applied = 0u;
++			t_spu_qos.applied_ecore = 1u;
++			return;
++		}
++
++		// Hand off UTILITY seamlessly when light_load turns on while thermal governor already set E-core.
++		if (ll_want != 0u && light_load::t_class.applied == 0u && t_spu_qos.applied_ecore != 0u) [[unlikely]]
++		{
++			t_spu_qos.applied_ecore = 0u;
++			light_load::t_class.applied = ll_want;
++			return;
++		}
++
++		light_load::sync();
++		if (light_load::in_light_class())
++		{
++			t_spu_qos.applied_ecore = 0;
++			return;
++		}
++		if (want_ecore == t_spu_qos.applied_ecore) [[likely]]
++		{
++			return;
++		}
++		if (!light_load::t_class.home_known || !light_load::t_class.home_demotable)
++		{
++			t_spu_qos.applied_ecore = 0;
++			return;
++		}
++		t_spu_qos.applied_ecore = want_ecore;
++#if defined(__APPLE__)
++		const int err = want_ecore
++			? pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0)
++			: pthread_set_qos_class_self_np(
++				static_cast<qos_class_t>(light_load::t_class.home_qos), light_load::t_class.home_relative);
++		(err ? spu_qos_failures : spu_qos_changes).fetch_add(1, std::memory_order_relaxed);
++#endif
++	}
++
++	inline void sync_spu_thread(bool is_spu, std::uint32_t thread_id) noexcept
++	{
++		sync_with_light_load(is_spu, thread_id);
++	}
++} // namespace rpcs3::ios::thermal_governor955
+diff --git a/rpcs3/ios/IOSVmLockFast955.h b/rpcs3/ios/IOSVmLockFast955.h
+new file mode 100644
+index 0000000..048a657
+--- /dev/null
++++ b/rpcs3/ios/IOSVmLockFast955.h
+@@ -0,0 +1,125 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#pragma once
++
++#include <atomic>
++#include <bit>
++#include <cstdint>
++#include <type_traits>
++
++// REWINDBOX_VM_LOCK_FAST_955:
++// Build 878 (Core 954, PID 29157, GTA V W139) spent 552 ms/5s acquiring 636,615 vm::writer_lock
++// instances (567,521 heavy PUTLLC + 69,094 store128) and 252.6 ms/5s in PPU passive_lock waits,
++// executing 767,232 WFE turns/5s (695,842 < 2 us) and 747,492 Mach traps/5s.
++//
++// Four sound optimizations with identical lock semantics:
++// 1) Single-pass 2-way unrolled g_locks scan (works on both RPCS3 atomic_t<cpu_thread*> and std::atomic<T*>)
++//    collecting an exact 64-bit bitmask of PPU slots not yet showing cpu_flag::wait while setting
++//    cpu_flag::memory on running threads (eliminates the second full g_locks sweep; once our exclusive
++//    bit is published in g_range_lock_bits[1], no parked PPU thread can leave cpu_flag::wait until release).
++// 2) Conditional get_tsc() elision (maybe_tsc): when no range locks overlap (to_clear == 0) or
++//    all PPU threads are already parked (unparked_mask == 0), reuse the prior timestamp instead
++//    of issuing redundant CNTVCT_EL0 + ISB serializations (cuts 4 -> 2 TSC reads on fast locks).
++// 3) Per-WFE deadline checking preserved (wfe_clock_interval = 1u per IOSWriterParkSpin917.h:50-51,
++//    preventing WFE priority-inversion overshoot while holding g_range_lock_bits[1]).
++// 4) Exclusive-bit contention WFE window (bits_spin_iters..bits_spin_iters + bits_wfe_iters) +
++//    non-depressing reservation_lock_yield() fallback instead of blind std::this_thread::yield().
++namespace rpcs3::ios::vm_lock_fast955
++{
++	inline constexpr std::uint64_t wfe_clock_interval = 1u;
++	inline constexpr bool bits_contention_wfe = true;
++	inline constexpr std::uint64_t bits_spin_iters = 96u;
++	inline constexpr std::uint64_t bits_wfe_iters = 16u;
++
++	static_assert(wfe_clock_interval >= 1u && (wfe_clock_interval & (wfe_clock_interval - 1u)) == 0u,
++		"wfe_clock_interval must be a power of two");
++
++	template <typename Clock>
++	[[gnu::always_inline]] inline std::uint64_t maybe_tsc(bool needed, std::uint64_t fallback_tsc, Clock&& now) noexcept
++	{
++		return needed ? now() : fallback_tsc;
++	}
++
++	template <typename LockSlot>
++	[[gnu::always_inline]] inline auto load_slot_ptr(const LockSlot& slot) noexcept
++	{
++		if constexpr (requires(const LockSlot& s) { s.load(std::memory_order_relaxed); })
++		{
++			return slot.load(std::memory_order_relaxed);
++		}
++		else
++		{
++			return +slot;
++		}
++	}
++
++	template <typename ThreadPtr, typename FlagWait, typename FlagMem>
++	[[gnu::always_inline]] inline bool check_and_flag_thread(
++		ThreadPtr ptr, FlagWait flag_wait, FlagMem flag_mem, std::uint64_t& flagged) noexcept
++	{
++		if constexpr (requires { ptr->state.load(std::memory_order_relaxed); })
++		{
++			const auto st = ptr->state.load(std::memory_order_relaxed);
++			if (!(st & flag_wait)) [[unlikely]]
++			{
++				if (!(st & flag_mem))
++				{
++					ptr->state.fetch_or(flag_mem, std::memory_order_relaxed);
++					++flagged;
++				}
++				return true;
++			}
++		}
++		else
++		{
++			const auto st = ptr->state.load();
++			if (!(st & flag_wait)) [[unlikely]]
++			{
++				if (!(st & flag_mem))
++				{
++					ptr->state.test_and_set(flag_mem);
++					++flagged;
++				}
++				return true;
++			}
++		}
++		return false;
++	}
++
++	// Single-pass 2-way unrolled scan over passive-lock slots (max 64 slots for bitmask fast path).
++	// Works identically for both RPCS3 atomic_t<cpu_thread*> and host std::atomic<T*>.
++	template <typename LockSlot, typename FlagWait, typename FlagMem>
++	[[gnu::always_inline]] inline std::uint64_t flag_and_collect_unparked(
++		const LockSlot* locks,
++		std::uint32_t count,
++		FlagWait flag_wait,
++		FlagMem flag_mem,
++		std::uint64_t& flagged_out) noexcept
++	{
++		std::uint64_t unparked_mask = 0;
++		std::uint64_t flagged = 0;
++		const std::uint32_t n = count <= 64u ? count : 64u;
++		std::uint32_t i = 0;
++		for (; i + 1u < n; i += 2u)
++		{
++			auto* p0 = load_slot_ptr(locks[i]);
++			auto* p1 = load_slot_ptr(locks[i + 1u]);
++			if (p0 && check_and_flag_thread(p0, flag_wait, flag_mem, flagged))
++			{
++				unparked_mask |= (std::uint64_t{1} << i);
++			}
++			if (p1 && check_and_flag_thread(p1, flag_wait, flag_mem, flagged))
++			{
++				unparked_mask |= (std::uint64_t{1} << (i + 1u));
++			}
++		}
++		for (; i < n; ++i)
++		{
++			if (auto* ptr = load_slot_ptr(locks[i]); ptr && check_and_flag_thread(ptr, flag_wait, flag_mem, flagged))
++			{
++				unparked_mask |= (std::uint64_t{1} << i);
++			}
++		}
++		flagged_out = flagged;
++		return unparked_mask;
++	}
++} // namespace rpcs3::ios::vm_lock_fast955
+diff --git a/rpcs3/ios/IOSZcullEdgeFlush954.h b/rpcs3/ios/IOSZcullEdgeFlush954.h
+index 4f1dd29..1498c69 100644
+--- a/rpcs3/ios/IOSZcullEdgeFlush954.h
++++ b/rpcs3/ios/IOSZcullEdgeFlush954.h
+@@ -6,7 +6,7 @@
+ // REWINDBOX_ZCULL_EDGE_FLUSH_954: 100% Sony EDGE-safe boundary early-submission for critical ZCULL reports.
+ namespace rpcs3::ios::zcull_edge_flush954
+ {
+-	inline constexpr std::uint32_t max_submits_per_frame = 3u;
++	inline constexpr std::uint32_t max_submits_per_frame = 6u;
+ 	inline constexpr std::uint32_t min_cb_draws = 1u;
+ 	inline constexpr std::uint32_t max_deferred_draws = 16u;
+ 
+diff --git a/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp b/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp
+index 5bd1b11..e1e8a33 100644
+--- a/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp
++++ b/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp
+@@ -39,6 +39,13 @@
+ #include "IOSZcullEdgeFlush954.h" // REWINDBOX_CORE954
+ #include "IOSAudioPacing954.h" // REWINDBOX_CORE954
+ #include "IOSSpuPollIdle939.h" // REWINDBOX_CORE954
++#include "IOSSpuNoopSpin.h" // REWINDBOX_CORE955
++#include "IOSFifoRecovery955.h" // REWINDBOX_CORE955
++#include "IOSVmLockFast955.h" // REWINDBOX_CORE955
++#include "IOSThermalGovernor955.h" // REWINDBOX_CORE955
++#include "IOSTextureEpochFilter955.h" // REWINDBOX_CORE955
++#include "IOSRenderPassElide955.h" // REWINDBOX_CORE955
++#include "IOSIoStreaming955.h" // REWINDBOX_CORE955
+ #include "Utilities/File.h"
+ #include "util/asm.hpp" // NEOSTATION_BUILD487_DIAGNOSTICS_V1 (L2): utils::arm_timer_scale
+ #include "util/logs.hpp"
+@@ -640,6 +647,20 @@ void resolve_experimental_policy() noexcept
+ 		static_cast<u32>(rpcs3::ios::spu_poll_idle::idle_waits),
+ 		static_cast<u32>(rpcs3::ios::spu_poll_idle::max_shift),
+ 		static_cast<u32>(rpcs3::ios::audio_pacing_954::low_ring_guard_blocks));
++	// REWINDBOX_CORE955: log Core 955 Dead-FIFO recovery, VM lock, thermal governor, texture epoch filter,
++	// TBDR barrier elision, boot cache window, and streaming I/O parameters.
++	ios_experimental_log.notice("Resolved title policy 955: fifo_span_ms=%u vm_wfe_int=%u res_spin=%u spu_streak=%u gov_en=%u tex_filt=%u rpass_elide=%u early_def=%u sweep_sec=%u jit_win_mib=%u io_ra=%u",
++		static_cast<u32>(rpcs3::ios::fifo_recovery955::min_recovery_span_us / 1000u),
++		static_cast<u32>(rpcs3::ios::vm_lock_fast955::wfe_clock_interval),
++		static_cast<u32>(rpcs3::ios::reservation_lock_spin_iterations),
++		static_cast<u32>(rpcs3::ios::spu_noop_spin::streak_threshold),
++		rpcs3::ios::thermal_governor955::enabled.load(std::memory_order_relaxed) ? 1u : 0u,
++		rpcs3::ios::tex_epoch_filter955::enabled.load(std::memory_order_relaxed) ? 1u : 0u,
++		rpcs3::ios::rpass_elide955::enabled.load(std::memory_order_relaxed) ? 1u : 0u,
++		static_cast<u32>(rpcs3::ios::early_submit::max_deferred_draws),
++		static_cast<u32>(rpcs3::ios::stale_texture_sweep::sections_per_pass),
++		static_cast<u32>(rpcs3::ios::jit_load::maximum_window_bytes >> 20),
++		rpcs3::ios::io_streaming955::enabled.load(std::memory_order_relaxed) ? 1u : 0u);
+ }
+ 
+ void apply_spu_spin_timing_policy() noexcept
+diff --git a/rpcs3/ios/RPCS3IOSPerformance.cpp b/rpcs3/ios/RPCS3IOSPerformance.cpp
+index 73b0bd5..74a2293 100644
+--- a/rpcs3/ios/RPCS3IOSPerformance.cpp
++++ b/rpcs3/ios/RPCS3IOSPerformance.cpp
+@@ -63,6 +63,11 @@
+ #include "IOSSpuIdleBackoff935.h" // REWINDBOX_SPU_IDLE_BACKOFF_935
+ #include "IOSSpuIdleEfficiency939.h" // REWINDBOX_SPU_IDLE_EFFICIENCY_939
+ #include "IOSLightLoad941.h" // REWINDBOX_LIGHT_LOAD_941
++#include "IOSThermalGovernor955.h" // REWINDBOX_THERMAL_GOVERNOR_955
++#include "IOSFifoRecovery955.h" // REWINDBOX_FIFO_RECOVERY_955
++#include "IOSTextureEpochFilter955.h" // REWINDBOX_TEX_EPOCH_FILTER_955
++#include "IOSRenderPassElide955.h" // REWINDBOX_RPASS_ELIDE_955
++#include "IOSIoStreaming955.h" // REWINDBOX_IO_STREAMING_955
+ #include "IOSWakeCensus936.h" // REWINDBOX_WAKE_CENSUS_936
+ #include "IOSLocalProfileStore933.h" // REWINDBOX_LOCAL_PROFILE_933
+ #include "IOSEnergy931.h" // REWINDBOX_ENERGY_931
+@@ -785,6 +790,9 @@ public:
+ 		// REWINDBOX_LIGHT_LOAD_941: and not a light one either.
+ 		m_light_load_reset.store(true, std::memory_order_relaxed); // the controller belongs to the sampler thread
+ 		rpcs3::ios::light_load::wanted.store(0, std::memory_order_relaxed);
++		// REWINDBOX_THERMAL_GOVERNOR_955: start each session at tier 0 until sampler observes sustained load.
++		rpcs3::ios::thermal_governor955::active_spu_tier.store(0, std::memory_order_relaxed);
++		rpcs3::ios::thermal_governor955::active_relax_clpc.store(false, std::memory_order_relaxed);
+ 		if (!m_profile_thread.joinable())
+ 		{
+ 			m_profile_thread = std::thread([this] { sampler_main(); });
+@@ -1144,7 +1152,8 @@ private:
+ 			{
+ 				ios_process_cores += cores;
+ 			}
+-			rpcs3::ios::spu_idle_efficiency::observe_load(ios_process_cores);
++			const int ios_thermal_state = static_cast<int>(rpcs3::ios::thermal::state.load(std::memory_order_relaxed));
++			rpcs3::ios::spu_idle_efficiency::observe_load(ios_process_cores, ios_thermal_state);
+ 			// REWINDBOX_LIGHT_LOAD_941 (ios/IOSLightLoad941.h): whether the game is light (few cores, no thread near a
+ 			// whole core, a steady frame rate), from this sample and the frames presented so far.
+ 			{
+@@ -1153,15 +1162,45 @@ private:
+ 				{
+ 					ios_busiest_thread = std::max(ios_busiest_thread, row.cores);
+ 				}
+-				if (m_light_load_reset.exchange(false, std::memory_order_relaxed))
++				const bool ios_session_reset = m_light_load_reset.exchange(false, std::memory_order_relaxed);
++				if (ios_session_reset)
+ 				{
+ 					m_light_load.reset();
++					m_thermal_gov.reset();
++					m_thermal_gov_last_frames = 0;
++					m_thermal_gov_last_ms = 0;
++					m_thermal_gov_p_share = 0.0;
+ 				}
+ 				const u64 ios_now_ms = static_cast<u64>(std::chrono::duration_cast<std::chrono::milliseconds>(last_thread_sample.time_since_epoch()).count());
++				const u64 ios_guest_frames = m_guest_frames.load(std::memory_order_relaxed);
+ 				// The guest's flips: the host's presents also count the native dialogs' own frames.
+-				rpcs3::ios::light_load::apply(m_light_load, ios_process_cores, ios_busiest_thread, m_guest_frames.load(std::memory_order_relaxed), ios_now_ms,
++				rpcs3::ios::light_load::apply(m_light_load, ios_process_cores, ios_busiest_thread, ios_guest_frames, ios_now_ms,
+ 					static_cast<u64>(std::chrono::duration_cast<std::chrono::milliseconds>(thread_sample_period).count()),
+ 					rpcs3::ios::thermal::idle_backoff());
++				// REWINDBOX_THERMAL_GOVERNOR_955 (ios/IOSThermalGovernor955.h): graduated hybrid 2P+4E SPU E-core governor.
++				double ios_sample_fps = 0.0;
++				if (m_thermal_gov_last_ms != 0 && ios_now_ms > m_thermal_gov_last_ms && ios_guest_frames >= m_thermal_gov_last_frames)
++				{
++					ios_sample_fps = static_cast<double>(ios_guest_frames - m_thermal_gov_last_frames) * 1000.0 /
++						static_cast<double>(ios_now_ms - m_thermal_gov_last_ms);
++				}
++				m_thermal_gov_last_frames = ios_guest_frames;
++				m_thermal_gov_last_ms = ios_now_ms;
++				const double ios_spu_cores = usage.cores[static_cast<usz>(core_group::spu)];
++				const double ios_p_share = (m_thermal_gov_p_share > 0.0)
++					? m_thermal_gov_p_share
++					: std::min(1.0, 2.0 / std::max(2.0, ios_process_cores));
++				if (rpcs3::ios::thermal::idle_backoff())
++				{
++					const auto ios_gov_dec = m_thermal_gov.observe(
++						ios_process_cores, ios_spu_cores, ios_p_share, ios_thermal_state, ios_sample_fps, ios_now_ms);
++					rpcs3::ios::thermal_governor955::publish(ios_gov_dec);
++				}
++				else
++				{
++					m_thermal_gov.reset();
++					rpcs3::ios::thermal_governor955::publish({});
++				}
+ 			}
+ 			const auto process_memory = sample_process_memory();
+ 			bool report = false;
+@@ -2919,6 +2958,19 @@ private:
+ 			sample_cluster947(m_cluster);
+ 			// Its own continuity: the differences cover one window only after a sample of the previous window.
+ 			const bool cluster_comparable = m_cluster_session == profile_session && m_cluster_window + 1 == profile_window;
++			if (cluster_comparable && m_cluster.available && m_cluster.levels >= 2)
++			{
++				u64 p_mach = 0, e_mach = 0;
++				for (usz g = 0; g < core_group_count; ++g)
++				{
++					p_mach += m_cluster.window[g].time_mach[0];
++					e_mach += m_cluster.window[g].time_mach[1];
++				}
++				if (p_mach + e_mach > 0)
++				{
++					m_thermal_gov_p_share = static_cast<double>(p_mach) / static_cast<double>(p_mach + e_mach);
++				}
++			}
+ 			ios_core_profiler.notice("%s", format_cluster947(m_cluster, profile_session, profile_window, cluster_comparable).c_str());
+ 			m_cluster_session = profile_session;
+ 			m_cluster_window = profile_window;
+@@ -2988,6 +3040,27 @@ private:
+ 
+ 			// REWINDBOX_FRAME_INTERVAL_943 (ios/IOSFrameInterval943.h): what the frame's work interval received.
+ 			ios_core_profiler.notice("%s", rpcs3::ios::frame_interval943::take_line(profile_session, profile_window).c_str());
++			// REWINDBOX_CORE955: compact 5 s process-window telemetry for Core 955 subsystems.
++			ios_core_profiler.notice(
++				"COREPROF CORE955 session=%llu window=%llu gov_tier=%u gov_prom=%llu gov_dem_fps=%llu spu_qos_chg=%llu "
++				"fifo_rec=%llu fifo_surv=%llu acq_elided=%llu putp_elided=%llu dedup_hits=%llu dedup_misses=%llu "
++				"bar_elided=%llu depth_ro_kept=%llu ra_hints=%llu ra_kib=%llu pipe_def=%llu scope=process_window",
++				static_cast<unsigned long long>(profile_session), static_cast<unsigned long long>(profile_window),
++				rpcs3::ios::thermal_governor955::active_spu_tier.load(std::memory_order_relaxed),
++				static_cast<unsigned long long>(rpcs3::ios::thermal_governor955::tier_promotions.exchange(0, std::memory_order_relaxed)),
++				static_cast<unsigned long long>(rpcs3::ios::thermal_governor955::tier_demotions_fps.exchange(0, std::memory_order_relaxed)),
++				static_cast<unsigned long long>(rpcs3::ios::thermal_governor955::spu_qos_changes.exchange(0, std::memory_order_relaxed)),
++				static_cast<unsigned long long>(rpcs3::ios::fifo_recovery955::recoveries_total.exchange(0, std::memory_order_relaxed)),
++				static_cast<unsigned long long>(rpcs3::ios::fifo_recovery955::recoveries_survived.exchange(0, std::memory_order_relaxed)),
++				static_cast<unsigned long long>(rpcs3::ios::tex_epoch_filter955::acquires_elided.exchange(0, std::memory_order_relaxed)),
++				static_cast<unsigned long long>(rpcs3::ios::tex_epoch_filter955::put_patched_elided.exchange(0, std::memory_order_relaxed)),
++				static_cast<unsigned long long>(rpcs3::ios::tex_epoch_filter955::dedup_hits.exchange(0, std::memory_order_relaxed)),
++				static_cast<unsigned long long>(rpcs3::ios::tex_epoch_filter955::dedup_misses.exchange(0, std::memory_order_relaxed)),
++				static_cast<unsigned long long>(rpcs3::ios::rpass_elide955::barriers_elided.exchange(0, std::memory_order_relaxed)),
++				static_cast<unsigned long long>(rpcs3::ios::rpass_elide955::depth_ro_kept.exchange(0, std::memory_order_relaxed)),
++				static_cast<unsigned long long>(rpcs3::ios::io_streaming955::readahead_hints_issued.exchange(0, std::memory_order_relaxed)),
++				static_cast<unsigned long long>(rpcs3::ios::io_streaming955::readahead_bytes_hinted.exchange(0, std::memory_order_relaxed) >> 10),
++				static_cast<unsigned long long>(rpcs3::ios::io_streaming955::checkpoints_deferred.exchange(0, std::memory_order_relaxed)));
+ 			// REWINDBOX_MVK_ENCODE_QOS_943 (ios/IOSMoltenVKEncodeQoS943.h): the encoding queue's class and its raises.
+ 			ios_core_profiler.notice("%s", rpcs3::ios::mvk_encode_qos943::take_line(profile_session, profile_window).c_str());
+ 			// REWINDBOX_PPU_WAIT_FLOOR_943 (ios/IOSPpuWaitFloor943.h): the short PPU waits that were raised, and from what.
+@@ -3007,11 +3080,19 @@ private:
+ 				rpcs3::ios::background_pause::request_pause();
+ 			}
+ 
+-			// REWINDBOX_PIPELINE_CACHE_CHECKPOINT: persist newly compiled Metal shader libraries periodically
+-			// (every 30 s = 6 windows) on a utility GCD queue so iOS background kills cannot erase shader progress.
++			// REWINDBOX_PIPELINE_CACHE_CHECKPOINT + REWINDBOX_IO_STREAMING_955: persist newly compiled Metal
++			// shader libraries periodically on a utility GCD queue when nominal; defer periodic checkpoints
++			// during elevated thermal states (boot, app-background, and shutdown checkpoints stay untouched).
+ 			if (state == system_state::running && profile_window > 0 && (profile_window % 6) == 0)
+ 			{
+-				rpcs3::ios::request_async_pipeline_cache_checkpoint("periodic", 16);
++				const u64 ios_cp_now_us = rpcs3::ios::thermal::steady_now_ns() / 1000ull;
++				if (rpcs3::ios::io_streaming955::global_checkpoint_gate().allow_sync_checkpoint(
++					static_cast<int>(rpcs3::ios::thermal::state.load(std::memory_order_relaxed)),
++					m_guest_frames.load(std::memory_order_relaxed) > 0,
++					ios_cp_now_us))
++				{
++					rpcs3::ios::request_async_pipeline_cache_checkpoint("periodic", 16);
++				}
+ 			}
+ 		}
+ 
+@@ -3091,6 +3172,10 @@ private:
+     rpcs3::ios::thermal::ledger_snapshot m_thermal; // REWINDBOX_THERMAL_LEDGER_932: the previous report's snapshot, report thread only
+     rpcs3::ios::light_load::controller m_light_load; // REWINDBOX_LIGHT_LOAD_941: sampler thread only
+     std::atomic<bool> m_light_load_reset{false};     // REWINDBOX_LIGHT_LOAD_941: a new session asks the sampler for a fresh controller
++    rpcs3::ios::thermal_governor955::controller m_thermal_gov; // REWINDBOX_THERMAL_GOVERNOR_955: sampler thread only
++    u64 m_thermal_gov_last_frames = 0;
++    u64 m_thermal_gov_last_ms = 0;
++    double m_thermal_gov_p_share = 0.0;
+     u64 m_thermal_session = ~0ull;
+     u64 m_thermal_window = 0;
+     // REWINDBOX_FREEZE_EPISODE_621: sampler thread only.

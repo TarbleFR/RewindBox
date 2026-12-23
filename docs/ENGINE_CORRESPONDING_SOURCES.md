@@ -1,7 +1,13 @@
 # Engine corresponding sources
 
-See the [Build 721 review](LICENSE_REVIEW_0.0.11.md) for the public binary and
-the [engine index](LEGAL_AND_CREDITS.md#engine-licenses) for the development versions.
+## Development branch
+
+Start with the [engine index](LEGAL_AND_CREDITS.md#engine-licenses) for
+source revisions and the [modification record](../assets/legal/RewindBox-MODIFICATIONS.md)
+for RewindBox changes. Azahar and Beetle PSX have separate Metal and Libretro
+build records. The [S2Arm notices](s2arm-legal-notices.md) cover the experimental
+engine and system data. Use the [source access guide](SOURCE_CODE_ACCESS.md)
+to select a published version.
 
 <a id="current-published-build-530-source-addendum-25-october-2026"></a>
 
@@ -14,7 +20,7 @@ Its **host application source** is
 the release workflow completed in [run **40156236364**](https://github.com/TarbleFR/RewindBox/actions/runs/40156236364).
 See the [exact Build 530 release/source manifest](RELEASE_0.0.9_FIX_1_SOURCE_MANIFEST.md)
 rather than treating the older Build 499/500 and unfinished-MeloNX records
-below as the current build identities.
+below as the source records for Build 530.
 
 - **MeloNX is now embedded** in the IPA, not an external handoff or a
   future/unpackaged engine. Its patched NativeAOT core uses source
@@ -90,6 +96,8 @@ questions.
 | Azahar | [`5f3306d13cab`, 2127.0-alpha1](https://github.com/azahar-emu/azahar/tree/5f3306d13cab40bbd5cf38f2cf3ae8b6e6eedca6), [verified unified source archive](https://github.com/azahar-emu/azahar/releases/download/2127.0-alpha1/azahar-unified-source-2127.0-alpha1.tar.xz) | [Official binary release](https://github.com/azahar-emu/azahar/releases/tag/2127.0-alpha1), [recorded binary identity](evidence/build479-libretro-source-identity.json) | Unified archive includes submodule content. Upstream SBOM/attestation verification and reproducible-build proof are separate; this review does not claim them. |
 | PPSSPP | [`1bd28b0d634d`](https://github.com/hrydgard/ppsspp/tree/1bd28b0d634d4ec31acb7092563f3e1e247d1e9c) | Source-built replacement, Core 497; [dedicated source/license audit](PPSSPP_SOURCE_AND_LICENSE_AUDIT.md) | Follow that audit for FFmpeg, dependency notices and exact modified-source requirements. |
 | MeloNX / LibHac | [MeloNX `13700519f3ab`](https://starforgejo.dev/projects/MeloNX/src/commit/13700519f3abc4e6d7ed8a065b118b2cc59bcd67), [LibHac `23e402ebb6de`](https://starforgejo.dev/archive/LibHac_Ryubing/src/commit/23e402ebb6dedc517e34a98a033078dc0f6fd478), [source pins](../build-utils/melonx/source.json) | [Historical native-session receipt](evidence/melonx-native-session-2026-10-20.json) | Source-built embedded test integration: [scope and limitations](melonx-embedded-build506.md). Original MIT notice and GPLv3 README declarations preserved; physical gameplay remains unverified. |
+| XeniOS (Xbox 360) | 2.4.1, [`c60adae7b8ea`](https://github.com/xenios-jp/XeniOS/tree/c60adae7b8ea57c2a545b2e993bf180a48b6d074), [source archive](https://github.com/xenios-jp/XeniOS/archive/c60adae7b8ea57c2a545b2e993bf180a48b6d074.tar.gz) and its submodules; FFmpeg [has207 `xmaframes` `dfc5a3993b40`](https://github.com/has207/FFmpeg/tree/dfc5a3993b405f3a8b382756828cdfae06380c8b), libmspack in-tree | Recipe `build-utils/xenia/` (patch, `prepare_source.py`, `build_core.sh`) and the facade `packages/xenia_internal_bridge/core/`; pin `build-utils/xenia/core-pin.json`; delivery review [`xenios-core-delivery-declarations-2026-11-12.json`](evidence/xenios-core-delivery-declarations-2026-11-12.json) binds pin, recipe and the two LGPL libraries | No consolidated source archive is exported by the Core workflow; the XeniOS revision, its submodules and the recipe are public. Up to 2.3.2, Apple's Metal Shader Converter runtime shipped as a binary under Apple's EA1844 (not source-available); since 2.3.5 (spirv2air) the Core needs none. |
+| S2Arm (Switch 2) | S2Arm [`6b6a571553f7`](https://github.com/jhaizhou-ops/S2Arm/tree/6b6a571553f7a687af46e03e2cdbf8ef4d77f335) with RewindBox's patch series `build-utils/s2arm/engine/patches/` | Pin `build-utils/s2arm/engine-pin.json`; notices collected by `build-utils/s2arm/engine/collect_licenses.py` into `Legal/S2Arm` (Apache-2.0 LICENSE and NOTICE, .NET NativeAOT and listed third parties); [notices record](s2arm-legal-notices.md) | NuGet and archive dependencies are identified by version and digest in that record; no consolidated source archive is exported. |
 
 ### RPCS3: retain the entire patched source chain
 
@@ -207,7 +215,7 @@ rebuild or verification of upstream attestations is claimed by this inspection.
 
 <a id="every-current-libretro-core"></a>
 
-## Libretro cores in the October review
+## Libretro cores in the October 2026 audit
 
 “Exact revision” means the source identity in the retained build/release record;
 it does not mean complete dependency or license closure. “Candidate” means an
@@ -340,6 +348,33 @@ LibHac's reconstruction is not claimed byte-identical to the unavailable
 original NuGet package. The upstream MIT/GPL statement conflict and the
 controller's separate licensing also remain recorded in the
 [staged notice manifest](../assets/legal/melonx/license-sources.json).
+
+## XeniOS (Xbox 360) embedded Core (12 November 2026)
+
+- Source: `xenios-jp/XeniOS` at `c60adae7b8ea57c2a545b2e993bf180a48b6d074`
+  (BSD-3-Clause), XeniOS 2.4.1 (12502), tag `release-v2.4.1-build-12502` (18 December
+  2026; before it 2.3.5 (12326), `0761cac73`, 2.3.2 (11934), `5533fbfd1`, and
+  2.3.1, `cf7c7ee45`). FFmpeg is linked as libavutil, libavcodec, libavformat and,
+  since 2.3.2, libswresample (same has207 gitlink). Since 2.3.5 shaders are
+  compiled by spirv2air (in-tree submodule, BSD-3-Clause). Upstream's built-in
+  StikJIT helper (`third_party/StikJIT`) is disabled (`-DXENIA_IOS_BUILTIN_JIT=OFF`;
+  RewindBox ships its own `XeniaJITHelper.appex` and patched StikJIT).
+- Local modifications: `build-utils/xenia/rewindbox-core.patch` (added lines
+  only, behind `XE_NEO_EMBEDDED_CORE` or an iOS 27 SDK guard) and the facade
+  `packages/xenia_internal_bridge/core/` (RewindBox sources). The upstream
+  files the adapter depends on are pinned by digest in
+  `build-utils/xenia/upstream-files.json`.
+- Build: `.github/workflows/xenia-core.yml` (`core` job) with
+  `build-utils/xenia/build_core.sh`; the built framework is pinned by
+  `build-utils/xenia/core-pin.json` (run, artifact, binary digest, packaged
+  fingerprint) and verified by `build-utils/xenia/core_pin.py verify`.
+- Not built from source, up to XeniOS 2.3.2 only (the 2.3.5 Core loads no shader
+  converter and the app ships none): Apple's Metal Shader Converter runtime
+  (`libmetalirconverter.dylib`), Apple software under agreement EA1844,
+  fetched from the mirror pinned in `build-utils/xenia/source.json` (digest,
+  Apple code signature, signature-free digest). Its source is not available;
+  see `docs/evidence/xenia-metal-shader-converter/README.md` for the open
+  points.
 
 ## Notice corrections and next source collection
 

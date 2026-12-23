@@ -1,0 +1,16 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index b30a64ebc..f205767c4 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -11164,6 +11164,11 @@ static int clear_rect_zero(int i) {
+     if (x1 <= x0 || y1 <= y0) return 1;
+     size_t row = (size_t)(x1 - x0) * bpp, img = row * (size_t)(y1 - y0);
+     id<MTLBuffer> zb = zero_buf(img); if (!zb) return 0;
++    // RewindBox (lean 0336): the clears that still wait (lc_push) land first too, as they do before any pass opens (rp_begin_ex_): they are older than this copy. rp_flush lands only
++    //   the clears set on the bound targets, and no pass opens here, so a full clear of this texture that waited became the load action of the next pass on it (lc_take), ran after
++    //   the zeros and wiped them: full clear -> SetRenderTargets elsewhere and back -> scissored clear to 0 -> draw left the rectangle with the full clear's colour. The same order
++    //   as the Skyward Sword HD case rp_begin_ex_ names, on the path that opens no pass. Found by reading (review of this lot); no case in a log, and the newest upstream has it too
++    if (g_nlc) lc_land_why((uint32_t)RB_LC_WHY_OP | (uint32_t)OP_CLEAR_COLOR << 8);
+     rp_flush();   // a pending full clear on the same attachment must land first, or it would overwrite this one
+     enc_b_copy_buffer_texture(blit(), zb, 0, row, img, MTLSizeMake((NSUInteger)(x1 - x0), (NSUInteger)(y1 - y0), 1), mt, sl, lv, MTLOriginMake((NSUInteger)x0, (NSUInteger)y0, 0));
+     static uint64_t n; if (!n++) MLOG("scissored clear: first case %ldx%ld @%ld,%ld (target %lux%lu level %lu)", x1 - x0, y1 - y0, x0, y0, (unsigned long)mt.width, (unsigned long)mt.height, (unsigned long)lv);

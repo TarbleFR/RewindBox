@@ -225,6 +225,364 @@ class DolphinMetalShutdownTests(unittest.TestCase):
                     # interleaving, so the test demonstrates the actual race.
                     self.assertNotEqual(result.returncode, 0)
 
+    def test_framegen_completion_block_is_outside_capture_by_ref_lambda(self):
+        modern = (ROOT / 'packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc').read_text(
+            encoding='utf-8')
+        # Regression guard for Segment 12 launch crash (f3af01aa3 / IPA 925):
+        # Completed handlers capturing std::shared_ptr must live in dedicated static
+        # helpers outside any C++ [&] lambda so Clang emits copy/destroy block helpers.
+        self.assertIn('struct FGWorkCompletedState', modern)
+        self.assertIn('Metal::MetalFXFrameInterpolator::AttachFGWorkCompletedHandler(', modern)
+        self.assertIn('Metal::MetalFXFrameInterpolator::AttachFGWorkFeedbackHandler4(', modern)
+        self.assertNotIn('[c addCompletedHandler:^(id<MTLCommandBuffer> cb)', modern)
+        # Idle shader-compilation screens report native_speed <= 0.05 and must never
+        # trigger FrameGen resource allocation or offscreen rendering.
+        self.assertIn('native_speed <= 0.05 || !std::isfinite(native_fps)', modern)
+        self.assertNotIn('(native_speed <= 0.05) || (native_speed >= 0.96', modern)
+
+    def test_native_metal4_contract_and_xcode26_workflow(self):
+        modern = (ROOT / 'packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc').read_text(
+            encoding='utf-8')
+        perf = (ROOT / 'packages/dolphin_internal_bridge/core/NeoStationPerformance.inc').read_text(
+            encoding='utf-8')
+        workflow = (ROOT / '.github/workflows/achievement-translation-dolphin.yml').read_text(
+            encoding='utf-8')
+        for token in (
+            'DOL_HAS_METAL4_SDK',
+            'MTLGPUFamilyMetal4',
+            'newMTL4CommandQueue',
+            'MTLResidencySetDescriptor',
+            'MTL4ArgumentTableDescriptor',
+            'MTL4RenderPassDescriptor',
+            'MTL4CommitOptions',
+            'MTL4FXSpatialScaler',
+            'MTL4FXFrameInterpolator',
+            'neostation_dolphin_is_metal4_active',
+        ):
+            self.assertIn(token, modern)
+        self.assertIn('metalApi', perf)
+        self.assertIn('dualCore', perf)
+        self.assertIn('m4RenderPasses', perf)
+        self.assertIn('m4Barriers', perf)
+        self.assertIn('raGameId', perf)
+        self.assertIn("xcode-version: '26.3'", workflow)
+        self.assertIn('-DDEPLOYMENT_TARGET=17.4', workflow)
+        self.assertIn('Dolphin/2609.0', workflow)
+        # Ensure Metal 4 render/compute end-of-pass producer barriers were removed (consumer-only).
+        patch_src = (ROOT / 'build-utils/patch_dolphin_internal_core_v2.py').read_text(encoding='utf-8')
+        self.assertNotIn('beforeQueueStages:MTLStageAll', patch_src)
+        self.assertIn('ConsumeMetal4FragmentBarrierStages()', patch_src)
+        self.assertIn('PollLastFinishedDraw4()', patch_src)
+        self.assertIn('NOT DOLPHIN_WC_DESCRIBE MATCHES "^[0-9]{4}"', patch_src)
+        self.assertIn('m_m4_fs_tex_ids', patch_src)
+        self.assertIn('AchievementManager::MemoryPeeker', patch_src)
+        self.assertIn('cached_rp_desc', modern)
+        self.assertIn('MTLSharedEventListener', modern)
+        self.assertIn('kSlotCount = 12', modern)
+        self.assertIn('kInlineRingSize = 4u * 1024u * 1024u', modern)
+        self.assertIn('setFramebufferOnly:YES', modern)
+        self.assertIn('d4.renderTargetWidth', modern)
+        self.assertIn('residency_add_dirty', modern)
+        self.assertIn('residency_work_pending', modern)
+        self.assertIn('if (++m_consec_healthy < 60)', modern)
+        self.assertIn('ConsumeMetal4RenderPassBarrierStages(', patch_src)
+        self.assertIn('ConsumeMetal4ComputeBarrierFor(', patch_src)
+        self.assertIn('RotateDepthFreeLearningFrame()', patch_src)
+        self.assertIn('m_efb_slot_max_r_prev', patch_src)
+        self.assertIn('-mcpu=apple-a12', patch_src)
+        self.assertIn('const u32 flush_to_zero_bits = (non_ieee_mode ? FZ : 0);', patch_src)
+        self.assertNotIn('hw.optional.arm.FEAT_AFP', patch_src)
+        self.assertIn('GetHash64_ARMv8_CRC32(src, len, samples)', patch_src)
+        self.assertIn('vqmovn_s32', patch_src)
+        self.assertIn('MTLMathModeFast', patch_src)
+        self.assertIn('GetSampler4WithID(', patch_src)
+        self.assertIn('m_state_indices_gpu_addr', patch_src)
+        self.assertIn('kSmallPoolBudgetBytes', patch_src)
+        self.assertIn('ClearCodeSpaceUpTo(', patch_src)
+        self.assertIn('if (need_depth_free && !Core::IsCPUThread()', patch_src)
+        self.assertIn('last_window_ms', perf)
+        self.assertIn('neostation_dolphin_last_frame_sample', perf)
+        for token in (
+            'm4GpuMs',
+            'gpuOffscreenMs',
+            'gpuPresentMs',
+            'gpuFrameMaxMs',
+            'm4NextDrawableMs',
+            'cpuEncodeMs',
+            'cpuGpuSyncWaitMs',
+            'cpuGpuSyncCount',
+            'm4BlitTexCopies',
+            'm4BlitDownloads',
+            'm4BlitUploads',
+            'm4ComputeDispatches',
+            'rpEfb3D',
+            'rpEfbCopy',
+            'rpUtilityOther',
+            'rpPresent',
+            'dcFbfetch',
+            'dcAlphaDiscard',
+            'm4DepthFreePasses',
+            'm4SubRectPasses',
+            'm4SubRectSavedPct',
+            'm4ClearPasses',
+            'm4SelfHealSplits',
+        ):
+            self.assertIn(token, perf)
+        self.assertIn('neostation_dolphin_metal4_xray_snapshot', modern)
+        self.assertIn('neostation_dolphin_metal4_breakdown_snapshot', modern)
+        self.assertIn('Metal4RecordPassTraits', modern)
+        self.assertIn('Metal4RecordSelfHealSplit', modern)
+        self.assertIn('kMaxEfbSlots = 128u', patch_src)
+        self.assertIn('has_clear_rect', patch_src)
+        self.assertIn('m_has_enqueued', patch_src)
+        self.assertIn('template <typename InputCallback>', patch_src)
+        self.assertIn('Branchless ARM64 CSET/CSEL', patch_src)
+        self.assertIn('u16vec4 src8', patch_src)
+        self.assertNotIn('cand_w) * cand_h * 4ULL <= static_cast<u64>(fb_w) * fb_h * 3ULL', patch_src)
+        # Regression guards for Segment 25 IPA 939 crashes & TBDR split regression:
+        # 1) FrameGen must defer ReleaseResources on mid-present backoff and drain m_present_queue + queue4.
+        self.assertIn('EnterBackoffCooldown(true)', modern)
+        self.assertIn('m_pending_release', modern)
+        self.assertIn('dispatch_sync(m_present_queue, ^{', modern)
+        self.assertIn('const u64 main_tick = Metal::Metal4LastSubmittedTick();', modern)
+        # 2) Metal4 inline ring must not straddle half boundary and must stamp commit ticks; residency +3.
+        self.assertIn('if (off < half && off + size > half)', modern)
+        self.assertIn('inline_dirty_halves', modern)
+        self.assertIn('timeline_seq.load(std::memory_order_acquire) + 3', modern)
+        self.assertIn('if (drawable && valid > 1)', modern)
+        # 3) ObjectCache::GetOrCreatePipeline must re-lookup pid after wait/unlock against ShaderDestroyed.
+        self.assertIn('it = m_pipelines.find(pid);', patch_src)
+        # 4) No strict_clear_rect (caused 2-3 self-heal splits/frame); offscreen EFB/XFB decoupling enabled safely.
+        self.assertNotIn('strict_clear_rect', patch_src)
+        self.assertIn('FlushEncodersOffscreen4', patch_src)
+        self.assertNotIn('CopyTexture4(', patch_src)
+        self.assertIn('kSmallPoolKillThreshold = 3600', patch_src)
+        self.assertIn('kInitialTexUpload = 4 * 1024 * 1024', patch_src)
+        self.assertIn('kRemovalCommitCadence = 360u', modern)
+        self.assertIn('Metal4RecordDrawCalls', modern)
+        self.assertIn('RefreshMetal4HotCache', patch_src)
+        self.assertIn('CacheMetal4RenderEncoderImps', patch_src)
+        self.assertIn('m_render_used_mru', patch_src)
+        # 5) Segment 26 EFB slot associativity + deferred clear learning + SubRect shrink hold + PerfQuery depth tracking.
+        self.assertIn('m_efb_slot_sr_hold', patch_src)
+        self.assertIn('bool is_clear = false', patch_src)
+        self.assertIn('const u32 home_base = ((tag ^ (tag >> 11)) & 15u) * 8u;', patch_src)
+        self.assertIn('RecordEfbFrameExtent', patch_src)
+        self.assertIn('ApplyEfbSubRectHint', patch_src)
+        self.assertIn('track_clear_slot', patch_src)
+        self.assertIn('(draw_wants_depth || m_current_perf_query || !pipe->GetDepthFree())', patch_src)
+        self.assertIn('bool WritesColor() const', patch_src)
+        self.assertNotIn('m_current_pass_has_unknown_color_store', patch_src)
+        self.assertNotIn('m_current_pass_wrote_depth', patch_src)
+        self.assertNotIn('CurrentPassFitsInOriginRect', patch_src)
+        self.assertIn('const bool discard_depth = m_discard_depth_on_end;', patch_src)
+        self.assertNotIn('if (!m_suppress_valid_bounds && saved_slot < kMaxEfbSlots)', patch_src)
+        self.assertIn('const bool allow_frame_extent = !m_suppress_valid_bounds || req_r < fb_w || req_b < fb_h;', patch_src)
+        self.assertIn('u32 rec_r = std::max(req_r, old_rt_w);', patch_src)
+        self.assertIn('offscreen_end_ns', modern)
+        # 6) Segment 39/41 reverts & zero-overhead telemetry (no always-on counter heap or hot-path timers).
+        self.assertNotIn('single_src_8bit_alpha', patch_src)
+        self.assertNotIn('split_depth_then_color_pending', patch_src)
+        for forbidden in (
+            'MTL4CounterHeapTypeTimestamp',
+            'MTL4TimestampHeapEntry',
+            'Metal4BeginPassTimestamp',
+            'Metal4EndPassTimestamp',
+            'efb.menu3d_frame_trace',
+            'dispatch_sync(m_archive_queue',
+        ):
+            self.assertNotIn(forbidden, modern)
+        for token in (
+            'GetBinaryArchiveIoQueue',
+            'BinaryArchiveTmpSeq',
+            'struct Metal::PipelineBinaryArchive::ArchiveState',
+        ):
+            self.assertIn(token, modern)
+        for forbidden in (
+            'ScopedFifoCpuTimer',
+            'ScopedVtxFlushTimer',
+            'ScopedRaDoFrameTimer',
+            'neostation_dolphin_menu_trace_active',
+            'Metal4BeginPassTimestamp',
+            'Metal4EndPassTimestamp',
+            'copy_data.half_scale || copy_data.is_intensity_format',
+        ):
+            self.assertNotIn(forbidden, patch_src)
+        for token in (
+            'neostation_dolphin_metal4_prof_snapshot',
+            'neostation_dolphin_efb_tex_info',
+            'Metal4RecordUberDraws',
+            'Metal4RecordEfbTextureInfo',
+            'stats_barriers_dev_vis',
+            'last_gpu_wall_end_ns',
+        ):
+            self.assertIn(token, modern)
+        for token in (
+            'gpuWallMs',
+            'gpuPassTsAvail',
+            'gpuEfb3DDiscardMs',
+            'gpuEfb3DOpaqueMs',
+            'gpuEfbCopyMs',
+            'gpuUtilityMs',
+            'gpuBlitMs',
+            'gpuPresentPassMs',
+            'cpuFifoMs',
+            'cpuVtxMs',
+            'cpuRaMs',
+            'dcAlphaDiscardTex',
+            'dcAlphaDiscardRas',
+            'dcAlphaDiscardOther',
+            'dcUberShader',
+            'm4BarriersDeviceVis',
+            'neostation_dolphin_record_cpu_stage_us',
+        ):
+            self.assertIn(token, perf)
+        for token in (
+            'neostation_dolphin_log_diagnostic',
+            'metal.active_config',
+            'AlphaDiscardKind()',
+            'if ((m_m4_tex_writes[i].fs_after & read_stages) != 0)',
+            'Metal::Metal4RecordBarrier(blit_device_vis);',
+            'g_shader_cache->RetrieveAsyncShaders();',
+            'GXPipelineUidHash',
+            'SetVertexShaderUidChanged',
+            'SetPixelShaderUidChanged',
+            'm_last_vs_components',
+            'm_last_ps_bbox_enabled',
+            'FlushPendingReinterpret',
+            'ExecuteReinterpretPixelData',
+            'm_pending_reinterpret',
+            'covers_all_valid_color',
+            'GetTextureValidBounds(m_efb_color_texture.get(), &valid_bounds)',
+            'RaFrameFastPeekContext',
+            's_ra_fast_peek',
+        ):
+            self.assertIn(token, patch_src)
+        netplay = (ROOT / 'packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc').read_text(
+            encoding='utf-8')
+        self.assertIn('neostation_dolphin_netplay_is_active', netplay)
+        cir = (ROOT / 'packages/dolphin_internal_bridge/core/iCubeCachedInterpreter.cpp.inc').read_text(
+            encoding='utf-8')
+        self.assertNotIn('CI_Helper_Carry(a, carry - 1)', cir)
+        self.assertEqual(cir.count('ppc_state.SetCarry(carry != 0 || a != 0);'), 2)
+        self.assertEqual(cir.count('while (rt == rs && jj < code_block.m_num_instructions &&'), 4)
+        self.assertIn('if (!load_store_fast && !s_specialized_fp_arith && !s_dead_fprf_elim)', cir)
+        self.assertEqual(cir.count('bulk_count > (0x3FFFFFFFu / per_iter_cycles)'), 3)
+        self.assertIn('jit->InvalidateICacheLines(base, bulk_count);', cir)
+        self.assertEqual(cir.count('!loop_prefix_has_skip'), 2)
+        for cir_flag in (
+            'MAIN_CIR_SPECIALIZED_FP_LS{{System::Main, "Core", "CIRSpecializedFpLs"}, true}',
+            'MAIN_CIR_SPECIALIZED_PSQ{{System::Main, "Core", "CIRSpecializedPsq"}, true}',
+            'MAIN_CIR_SPECIALIZED_FP_ARITH{{System::Main, "Core", "CIRSpecializedFpArith"}, true}',
+            'MAIN_CIR_DYN_TARGET_CACHE{{System::Main, "Core", "CIRDynTargetCache"}, true}',
+            'MAIN_CIR_GP_COPY_FUSION{{System::Main, "Core", "CIRGatherPipeCopyFusion"}, true}',
+            'MAIN_CIR_DEAD_FLAG_ELIM{{System::Main, "Core", "CIRDeadFlagElim"}, true}',
+            'MAIN_CIR_DEAD_FPRF_ELIM{{System::Main, "Core", "CIRDeadFprfElim"}, true}',
+            'MAIN_CIR_PSQ_FASTPATH{{System::Main, "Core", "CIRPsqFastPath"}, true}',
+            'MAIN_CIR_CACHE_LOOP_FF{{System::Main, "Core", "CIRCacheLoopFF"}, true}',
+            'MAIN_CIR_STORE_LOOP_FF{{System::Main, "Core", "CIRStoreLoopFF"}, true}',
+        ):
+            self.assertIn(cir_flag, patch_src)
+        # Dual Core default (Softcore RA preserved, Hardcore single-core) + internal settings + CIR+ HUD badge.
+        ra_session = (ROOT / 'packages/dolphin_internal_bridge/core/NeoStationAchievementSession.inc').read_text(
+            encoding='utf-8')
+        self.assertNotIn('if (session.enabled)\n  {\n    // RA\'s Dolphin support requires single-core', ra_session)
+        self.assertIn('if (session.hardcore)\n  {\n    // Hardcore enforces deterministic single-core', ra_session)
+        session_inc = (ROOT / 'packages/dolphin_internal_bridge/core/NeoStationSession.inc').read_text(
+            encoding='utf-8')
+        self.assertIn('void ApplyCorePreferences()', session_inc)
+        self.assertIn('Config::MAIN_AUDIO_FILL_GAPS', session_inc)
+        self.assertIn('Config::GFX_SHADER_COMPILATION_MODE', session_inc)
+        self.assertIn('ApplyCorePreferences();', patch_src)
+        self.assertIn('__asm__ volatile("isb" ::: "memory");', patch_src)
+        self.assertIn('for (int spin = 0; spin < 32; ++spin)', patch_src)
+        self.assertNotIn('for (int spin = 0; spin < 4096; ++spin)', patch_src)
+        self.assertIn('void FifoManager::RunGpuFromGatherPipe(', patch_src)
+        self.assertNotIn('void FifoManager::RunGpuFromUnlinkedGatherPipe()', patch_src)
+        self.assertIn('void FifoManager::WakeGpuIfPending()', patch_src)
+        self.assertIn('bool IsSleeping() const', patch_src)
+        self.assertIn('pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);', patch_src)
+        self.assertIn('bulk contiguous FIFO copy for multi-chunk GX commands in Dual-Core RunGpuLoop', patch_src)
+        self.assertIn('@"internal": internal_info,', patch_src)
+        self.assertIn('const bool restarted = ((flags & 0x6) == 0x6) && ((flags & 0x9) != 0);', patch_src)
+        self.assertIn('inline PairedSingle double accessors in PowerPC.h', patch_src)
+        self.assertIn('inline UpdateFPRFDouble and UpdateFPRFSingle with dead-FPRF early-return in PowerPC.h', patch_src)
+        self.assertIn('inline ClassifyDouble and ClassifyFloat in Common/FloatUtils.h', patch_src)
+        ps_paired = (ROOT / 'packages/dolphin_internal_bridge/core/iCubeInterpreter_Paired.cpp.inc').read_text(
+            encoding='utf-8')
+        ps_mode_lines = [l for l in ps_paired.splitlines() if 'if (PsNeonModeOk(' in l]
+        self.assertEqual(len(ps_mode_lines), 11)
+        self.assertTrue(all('[[likely]]' in l and '[[unlikely]]' not in l for l in ps_mode_lines))
+        self.assertIn('vld1q_u64(&p.ps0)', ps_paired)
+        self.assertIn('StoreSinglesToPS(', ps_paired)
+        self.assertIn('vminvq_u32(', ps_paired)
+        self.assertIn('CIR_MAX_LINKED_HOPS = 4096;', cir)
+        self.assertIn('struct CIRTargetCacheSet', cir)
+        self.assertIn('CIR_ReadHostCounter(', cir)
+        self.assertIn('BuildSliceSampleReport(', cir)
+        self.assertIn('Log("cir.hot_blocks", hot_report);', perf)
+        self.assertIn('RecognizeCopyLoop(', cir)
+        self.assertIn('CachedInterpreter::CopyLoopFast(', cir)
+        self.assertIn('elem_size == 4 && (fill_start & 3u) != 0', cir)
+        self.assertIn('CI_MakePsqDForm(', cir)
+        self.assertIn('struct GpPairInfo', cir)
+        cir_h = (ROOT / 'packages/dolphin_internal_bridge/core/iCubeCachedInterpreter.h.inc').read_text(
+            encoding='utf-8')
+        self.assertIn('CI_PsqLoadHost(', cir)
+        self.assertIn('CI_PsqStoreHost(', cir)
+        self.assertIn('struct CompactInstOperands', cir_h)
+        self.assertIn('struct FastFpHandlers;', cir_h)
+        self.assertIn('struct CachedInterpreter::FastFpHandlers', cir)
+        self.assertIn('CI_SLOW_DISPATCH(', cir)
+        self.assertIn('u8 counter_reg;', cir_h)
+        self.assertIn('LoadStoreFastPsqQuantized(', cir)
+        self.assertIn('InterpretDirectDisasm(', cir)
+        self.assertIn('struct CmpBranchLinkOperands', cir_h)
+        self.assertIn('struct CondBranchLinkOperands', cir_h)
+        self.assertIn('CachedInterpreter::LinkBlockDynMiss(', cir)
+        self.assertIn('GetCmpBranchLinkCallbacks()', cir)
+        self.assertIn('GetBranchCondLinkCallbacks()', cir)
+        cir_disasm = (
+            ROOT / 'packages/dolphin_internal_bridge/core/iCubeCachedInterpreter_Disassembler.cpp.inc'
+        ).read_text(encoding='utf-8')
+        self.assertIn('GetCmpBranchLinkCallbacks()', cir_disasm)
+        self.assertIn('GetBranchCondLinkCallbacks()', cir_disasm)
+        self.assertIn('struct MtmsrLinkOperands', cir_h)
+        self.assertIn('CachedInterpreter::MfmsrFast(', cir)
+        self.assertIn('CachedInterpreter::MtmsrLink(', cir)
+        self.assertIn('CachedInterpreter::MtmsrCold(', cir)
+        self.assertIn('ppc_state.pagetable_update_pending', cir)
+        self.assertIn('AnyCallback{MtmsrLink}', cir_disasm)
+        self.assertIn('struct PairInstOperands', cir_h)
+        self.assertIn('FastFpHandlers::ClassifyPairOp(', cir)
+        self.assertIn('FastFpHandlers::PickPair(', cir)
+        self.assertIn('GetFastFpPairCallbacks()', cir)
+        self.assertIn('GetFastFpPairCallbacks()', cir_disasm)
+        self.assertIn('skip directly to next event gap in CoreTimingManager::Idle', patch_src)
+        overlay = (ROOT / 'packages/dolphin_internal_bridge/ios/Classes/DolphinPerformanceOverlay.mm').read_text(
+            encoding='utf-8')
+        self.assertIn('hud.cpuModeText = @"CIR+";', overlay)
+        menu = (ROOT / 'packages/dolphin_internal_bridge/ios/Classes/DolphinSessionMenu.mm').read_text(
+            encoding='utf-8')
+        self.assertIn('DOLMenuInternalSettings', menu)
+        self.assertIn('DOLInternalSettingsText(', menu)
+        # Segment 57 Metal 4 16-bit TEV ALU + half4 sample conversion contract
+        self.assertIn('def patch_metal_16bit_tev_shaders(root: Path) -> None:', patch_src)
+        self.assertIn('patch_metal_16bit_tev_shaders(root)', patch_src)
+        self.assertIn('tevLerp16(i16vec3 a, i16vec3 b, i16vec3 c, uint16_t bias)', patch_src)
+        self.assertIn('tevLerp16Scale(i16vec3 a, i16vec3 b, i16vec3 c, uint shift, uint bias)', patch_src)
+        self.assertIn('i16vec4(round(f16vec4(texture(tex, coords, lod_bias)) * float16_t(255.0)))', patch_src)
+        self.assertIn('ocol0.rgb = float3(prev.rgb >> i16vec3(int16_t(2))) / 63.0;', patch_src)
+        self.assertIn('ocol0.rgb = float3(f16vec3(prev.rgb) * float16_t(1.0 / 255.0));', patch_src)
+        # Segment 57 Metal 4 early discard return + uniform subgroupAll alpha-test early-out contract
+        self.assertIn('def patch_metal_early_discard_shaders(root: Path) -> None:', patch_src)
+        self.assertIn('patch_metal_early_discard_shaders(root)', patch_src)
+        self.assertIn('#extension GL_KHR_shader_subgroup_vote : enable', patch_src)
+        self.assertIn('#define SUPPORTS_SUBGROUP_VOTE 1', patch_src)
+        self.assertIn('if (api_type == APIType::Metal && !uid_data->bounding_box)', patch_src)
+        self.assertIn('FindEarlyAlphaTestStage(uid_data, &early_alpha_reg)', patch_src)
+        self.assertIn('if (subgroupAll(!( ', patch_src)
+
 
 if __name__ == '__main__':
     unittest.main()

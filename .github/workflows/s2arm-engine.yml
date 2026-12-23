@@ -1,0 +1,1281 @@
+name: S2Arm engine (iOS) build check
+# Builds S2Arm's own iOS engine at the pinned commit (`make ios`: runtime, graphics,
+# NativeAOT services, codecs, NS2Pro), with no game, with only the patches of
+# build-utils/s2arm/engine/patches applied (first one: build with an SDK older than iOS 27).
+# It proves the toolchain on GitHub's macOS
+# runners and records what the engine is made of (images, sizes, exported and undefined symbols),
+# for the common IPA's authenticated engine pin. No game, key or Nintendo file is used.
+# Claude pushes require [s2arm-engine] to compile or [s2arm-pin ...] to pin;
+# Standalone shader or thermal checks run the host suites without producing another framework.
+# A follow-up [s2arm-check-delivery] push checks out the exact preceding private IPA
+# commit. It reruns the GPU fixtures without building or publishing a second engine.
+'on':
+  workflow_dispatch:
+  push:
+    branches: [Claude]
+    paths:
+      - .github/workflows/s2arm-engine.yml
+      - build-utils/s2arm/engine/**
+      - build-utils/embed_legal_bundle.py
+      - tools/s2arm_prototype/pin.json
+      - tools/s2arm_a18pro/pipeline_driver.*
+      - tools/s2arm_a18pro/nvn2_metrics/**
+      - tools/s2arm_a18pro/parallelism/**
+      - docs/evidence/s2arm-0437-review/matrices/replay.py
+      - docs/evidence/s2arm-0437-review/homebrew/pacing/measure.*
+      - docs/evidence/s2arm-0437-review/homebrew/pacing/parallel_summary.py
+      - build-utils/s2arm/engine-pin.json
+      - build-utils/s2arm/engine_pin.py
+permissions:
+  contents: read
+concurrency:
+  # Builds and pins retain their own source identity; neither cancels an in-progress producer.
+  group: s2arm-engine-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  parallel-recheck:
+    name: Validate an existing Apple GPU capture
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[s2arm-parallel-recheck ')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify the archived capture and check all recorded frames
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run_id=$(python3 - <<'PYTHON'
+          import json, os, re
+          with open(os.environ["GITHUB_EVENT_PATH"]) as handle:
+              message = json.load(handle)["head_commit"]["message"]
+          match, = re.findall(r"\[s2arm-parallel-recheck ([0-9]+)\]", message)
+          print(match)
+          PYTHON
+          )
+          api="repos/$GITHUB_REPOSITORY/actions"
+          gh api "$api/runs/$run_id" > "$RUNNER_TEMP/source-run.json"
+          source_sha=$(jq -er --arg repo "$GITHUB_REPOSITORY" '
+            select(.path == ".github/workflows/s2arm-engine.yml" and .head_branch == "Claude" and
+                   .head_repository.full_name == $repo and .event == "push" and .status == "completed")
+            | .head_sha | select(test("^[a-f0-9]{40}$"))' "$RUNNER_TEMP/source-run.json")
+          name="s2arm-engine-macos-26-$source_sha"
+          gh api "$api/runs/$run_id/artifacts?per_page=100" > "$RUNNER_TEMP/artifacts.json"
+          read -r id digest < <(jq -er --arg name "$name" '
+            [.artifacts[] | select(.name == $name and (.expired | not))] | select(length == 1) | .[0] |
+            [.id, (.digest | select(test("^sha256:[0-9a-f]{64}$")) | sub("^sha256:";""))] | @tsv' "$RUNNER_TEMP/artifacts.json")
+          gh api "$api/artifacts/$id/zip" > "$RUNNER_TEMP/capture.zip"
+          echo "Checking original Apple run $run_id, commit $source_sha, artifact $id, SHA-256 $digest."
+          python3 -B build-utils/s2arm/engine/tests/recheck_parallel_artifact.py \
+            "$RUNNER_TEMP/capture.zip" "$RUNNER_TEMP/checked" --sha256 "$digest"
+  engine:
+    if: ${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[s2arm-engine]') || contains(github.event.head_commit.message, '[s2arm-check-delivery]') || (contains(github.event.head_commit.message, '[s2arm-shader-checks]') || (contains(github.event.head_commit.message, '[s2arm-thermal-checks]') || (contains(github.event.head_commit.message, '[s2arm-archive-check]') || (contains(github.event.head_commit.message, '[s2arm-gpu-textures]') || (contains(github.event.head_commit.message, '[s2arm-pipeline-driver]') || (contains(github.event.head_commit.message, '[s2arm-bounds-clamp]') || (contains(github.event.head_commit.message, '[s2arm-homebrew-pacing]') || contains(github.event.head_commit.message, '[s2arm-parallel-bench]') || contains(github.event.head_commit.message, '[s2arm-shadow-checks]') || contains(github.event.head_commit.message, '[s2arm-lab]'))))))))))) && !contains(github.event.head_commit.message, '[s2arm-pin ') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON((contains(github.event.head_commit.message, '[s2arm-parallel-replay]') || contains(github.event.head_commit.message, '[s2arm-check-delivery]') || ((contains(github.event.head_commit.message, '[s2arm-shader-checks]') || (contains(github.event.head_commit.message, '[s2arm-thermal-checks]') || (contains(github.event.head_commit.message, '[s2arm-archive-check]') || (contains(github.event.head_commit.message, '[s2arm-gpu-textures]') || (contains(github.event.head_commit.message, '[s2arm-pipeline-driver]') || (contains(github.event.head_commit.message, '[s2arm-bounds-clamp]') || (contains(github.event.head_commit.message, '[s2arm-homebrew-pacing]') || contains(github.event.head_commit.message, '[s2arm-parallel-bench]') || contains(github.event.head_commit.message, '[s2arm-shadow-checks]') || contains(github.event.head_commit.message, '[s2arm-lab]')))))))) && !contains(github.event.head_commit.message, '[s2arm-engine]'))) && '["macos-26"]' || '["macos-26","macos-15"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      TEST_ONLY: ${{ (contains(github.event.head_commit.message, '[s2arm-check-delivery]') || ((contains(github.event.head_commit.message, '[s2arm-shader-checks]') || (contains(github.event.head_commit.message, '[s2arm-thermal-checks]') || (contains(github.event.head_commit.message, '[s2arm-archive-check]') || (contains(github.event.head_commit.message, '[s2arm-gpu-textures]') || (contains(github.event.head_commit.message, '[s2arm-pipeline-driver]') || (contains(github.event.head_commit.message, '[s2arm-bounds-clamp]') || (contains(github.event.head_commit.message, '[s2arm-homebrew-pacing]') || contains(github.event.head_commit.message, '[s2arm-parallel-bench]') || contains(github.event.head_commit.message, '[s2arm-shadow-checks]') || contains(github.event.head_commit.message, '[s2arm-lab]')))))))) && !contains(github.event.head_commit.message, '[s2arm-engine]'))) && 'yes' || 'no' }}
+      FIRST_RACE: ${{ (contains(github.event.head_commit.message, '[s2arm-first-race]') || contains(github.event.head_commit.message, '[s2arm-check-delivery]')) && 'yes' || 'no' }}
+      CHECK_DELIVERY: ${{ contains(github.event.head_commit.message, '[s2arm-check-delivery]') && 'yes' || 'no' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ contains(github.event.head_commit.message, '[s2arm-check-delivery]') && github.event.before || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test the exported symbol list tool
+        run: python3 -B test/s2arm_engine_exports_test.py
+      - name: Fetch S2Arm at the pinned commit
+        env:
+          COMPARE_BINDINGS: ${{ matrix.os == 'macos-26' && (contains(github.event.head_commit.message, '[s2arm-compare-bindings]') || (contains(github.event.head_commit.message, '[s2arm-bounds-repeat]') || contains(github.event.head_commit.message, '[s2arm-bounds-clamp]'))) }}
+          COMPARE_UPLOAD: ${{ contains(github.event.head_commit.message, '[s2arm-compare-upload]') }}
+        run: |
+          set -euo pipefail
+          commit=$(python3 -c "import json;print(json.load(open('tools/s2arm_prototype/pin.json'))['s2arm']['commit'])")
+          repository=$(python3 -c "import json;print(json.load(open('tools/s2arm_prototype/pin.json'))['s2arm']['repository'])")
+          git init -q "$RUNNER_TEMP/s2arm"
+          for attempt in 1 2 3; do
+            if git -C "$RUNNER_TEMP/s2arm" fetch -q --depth 1 "$repository" "$commit"; then break; fi
+            if [[ "$attempt" == 3 ]]; then exit 1; fi
+            sleep "$((attempt * 3))"
+          done
+          git -C "$RUNNER_TEMP/s2arm" checkout -q FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/s2arm" rev-parse HEAD)" = "$commit"
+          mkdir -p proof
+          echo "s2arm $commit" > proof/inputs.txt
+          # RewindBox patch series against the pin (build-utils/s2arm/engine/patches, applied in order).
+          for patch in $(ls build-utils/s2arm/engine/patches/*.patch 2>/dev/null | sort); do
+            if [[ "$COMPARE_UPLOAD" == true ]]; then
+              case "$(basename "$patch")" in
+                0432-*) cp "$RUNNER_TEMP/s2arm/graphics/nvn/gfx/nvn/nvn_present_fi.inc" "$RUNNER_TEMP/fi-before-0432.inc" ;;
+                0437-*) mkdir -p "$RUNNER_TEMP/0436/graphics/nvn"
+                        cp -R "$RUNNER_TEMP/s2arm/graphics/nvn/gfx" "$RUNNER_TEMP/0436/graphics/nvn/" ;;
+              esac
+            fi
+            if [[ "$COMPARE_BINDINGS" == true && "$(basename "$patch")" == 0442-* ]]; then
+              nvn=graphics/nvn/gfx/nvn
+              mkdir -p "$RUNNER_TEMP/0441/graphics/nvn/gfx"
+              cp -R "$RUNNER_TEMP/s2arm/$nvn" "$RUNNER_TEMP/0441/graphics/nvn/gfx/"
+            fi
+            git -C "$RUNNER_TEMP/s2arm" apply --whitespace=nowarn "$GITHUB_WORKSPACE/$patch"
+            echo "patch $(basename "$patch") $(shasum -a 256 "$patch" | cut -d' ' -f1)" | tee -a proof/inputs.txt
+          done
+      - name: Verify the tested source equals the delivered engine pin
+        if: env.CHECK_DELIVERY == 'yes'
+        env:
+          DELIVERY_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$DELIVERY_SHA"
+          git log -1 --format=%s | grep -E '^\[ipa-delivery:[0-9]+\]'
+          python3 - <<'PYTHON'
+          import hashlib, json, os
+          from pathlib import Path
+          pin = json.loads(Path("build-utils/s2arm/engine-pin.json").read_bytes())
+          source = pin["identity"]["sourceIdentity"]
+          upstream = json.loads(Path("tools/s2arm_prototype/pin.json").read_bytes())["s2arm"]["commit"]
+          patches = [{"name": p.name, "sha256": hashlib.sha256(p.read_bytes()).hexdigest()}
+                     for p in sorted(Path("build-utils/s2arm/engine/patches").glob("*.patch"))]
+          assert source["s2arm_commit"] == upstream and source["patches"] == patches
+          print(f"Testing delivery {os.environ['DELIVERY_SHA']}, {len(patches)} pinned patches, engine {pin['packagedFingerprint']}")
+          PYTHON
+      - name: Select the newest installed Xcode with an iPhoneOS SDK
+        run: |
+          set -euo pipefail
+          ls -d /Applications/Xcode*.app | tee proof/xcodes.txt
+          best=
+          for app in $(ls -d /Applications/Xcode*.app | sort -V); do
+            [ -L "$app" ] && continue
+            if DEVELOPER_DIR="$app/Contents/Developer" xcrun --sdk iphoneos --show-sdk-version > /dev/null 2>&1; then best=$app; fi
+          done
+          test -n "$best"
+          echo "DEVELOPER_DIR=$best/Contents/Developer" >> "$GITHUB_ENV"
+          {
+            echo "selected $best"
+            DEVELOPER_DIR="$best/Contents/Developer" xcodebuild -version
+            echo "iphoneos SDK $(DEVELOPER_DIR="$best/Contents/Developer" xcrun --sdk iphoneos --show-sdk-version)"
+            echo "S2Arm pins: $(grep -E '^(IPHONEOS_DEPLOYMENT_TARGET|IPHONEOS_SDK_MAJOR)=' "$RUNNER_TEMP/s2arm/tools/toolchain.env" | tr '\n' ' ')"
+          } | tee -a proof/inputs.txt
+      - name: Check Zelda allocator, dispatch, probe and wake diagnostic policies
+        if: contains(github.event.head_commit.message, '[s2arm-zelda-check]')
+        run: |
+          set -euo pipefail
+          engine="$RUNNER_TEMP/s2arm"
+          xcrun --sdk macosx clang -std=gnu11 -O2 -Wall -Wextra -Werror -pthread \
+            -I"$engine/runtime/include" -I"$engine/runtime/src" -I"$engine/graphics/nvn/gfx/nvn" -I"$engine/graphics/nvn/gfx/nvn/include" \
+            build-utils/s2arm/engine/tests/zelda_diag.c -o "$RUNNER_TEMP/zelda-diag"
+          "$RUNNER_TEMP/zelda-diag" | tee proof/zelda-diag-clang.txt
+          xcrun --sdk macosx clang -std=gnu11 -O1 -fobjc-arc -fblocks \
+            -Werror=implicit-function-declaration -I"$engine/graphics/nvn/gfx/nvn" \
+            -I"$engine/graphics/nvn/tests" -I"$engine/runtime/include" \
+            build-utils/s2arm/engine/tests/test_metal_archive.m \
+            -framework Foundation -framework Metal -o "$RUNNER_TEMP/archive-error-check"
+          "$RUNNER_TEMP/archive-error-check" --error-nil | tee proof/archive-error-nil.txt
+      - name: Check adaptive shader cache changes
+        id: adaptive_shader_checks
+        continue-on-error: true
+        if: matrix.os == 'macos-26' && (contains(github.event.head_commit.message, '[s2arm-shader-checks]') || contains(github.event.head_commit.message, '[s2arm-archive-check]') || env.CHECK_DELIVERY == 'yes')
+        run: |
+          set -euo pipefail
+          source_tree="$RUNNER_TEMP/s2arm"
+          for fixture in spec_gate stage_input pso_trace archive_index local_stage look_budget working_set upload_stream file_hint pool_index registration_plan alias_key warm_order dsnap_rule; do
+            xcrun --sdk macosx clang -std=gnu11 -D_DARWIN_C_SOURCE -O2 -Wall -Wextra -pthread \
+              "$source_tree/graphics/nvn/tests/t_rb_$fixture.c" -o "$RUNNER_TEMP/t_rb_$fixture"
+            "$RUNNER_TEMP/t_rb_$fixture"
+          done
+          xcrun --sdk macosx clang -x objective-c -std=gnu11 -fblocks -pthread -framework Foundation \
+            "$source_tree/graphics/nvn/tests/t_dsh_stats.c" -o "$RUNNER_TEMP/t_dsh_stats"
+          "$RUNNER_TEMP/t_dsh_stats" --rb-stage-recovery
+          sh build-utils/s2arm/engine/tests/test_metal_archive.sh "$source_tree"
+      - name: Verify event-driven archive admission and strict reopen
+        if: matrix.os == 'macos-26' && contains(github.event.head_commit.message, '[s2arm-energy-checks]')
+        run: |
+          set -euo pipefail
+          engine="$RUNNER_TEMP/s2arm"
+          xcrun --sdk macosx clang -std=gnu11 -O1 -fobjc-arc -fblocks \
+            -mmacosx-version-min=13.0 -Werror=implicit-function-declaration \
+            -I"$engine/graphics/nvn/gfx/nvn" -I"$engine/graphics/nvn/tests" -I"$engine/runtime/include" \
+            build-utils/s2arm/engine/tests/test_metal_archive.m -framework Foundation -framework Metal \
+            -o "$RUNNER_TEMP/energy-archive"
+          for admission in poll signal fallback close race; do
+            directory="$(mktemp -d)"
+            "$RUNNER_TEMP/energy-archive" --admission-event "$directory" "$admission"
+          done
+      - name: Measure gaps across concurrent submissions and presentation
+        if: matrix.os == 'macos-26' && env.FIRST_RACE == 'yes'
+        run: |
+          set -eu
+          xcrun clang -std=c11 -O2 -Wall -Wextra -Werror "$RUNNER_TEMP/s2arm/graphics/nvn/tests/t_rb_submit_gap.c" -o "$RUNNER_TEMP/submit-gap"
+          "$RUNNER_TEMP/submit-gap"
+          python3 -B test/s2arm_shader_session_metrics_test.py
+          python3 -B "$RUNNER_TEMP/s2arm/graphics/tools/direct/tests/test_rb_mkw_external_profile.py"
+          xcrun clang -std=c11 -O2 -Wall -Wextra -Werror "$RUNNER_TEMP/s2arm/graphics/nvn/tests/t_rb_course_history.c" -o "$RUNNER_TEMP/rb-course-history"
+          "$RUNNER_TEMP/rb-course-history"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Install the build tools S2Arm's makefiles call
+        run: |
+          set -euo pipefail
+          command -v rg > /dev/null || brew install ripgrep
+          for tool in meson ninja; do command -v $tool > /dev/null || brew install $tool; done   # services/dav1d/build.sh
+          echo "meson $(meson --version) ninja $(ninja --version)" | tee -a proof/inputs.txt
+          rg --version | head -1 | tee -a proof/inputs.txt
+          # GNU timeout only (services/nxaot.sh calls it); the BSD tools stay first on PATH.
+          if ! command -v timeout > /dev/null; then
+            brew list coreutils > /dev/null 2>&1 || brew install coreutils
+            mkdir -p "$RUNNER_TEMP/shim"
+            ln -sf "$(command -v gtimeout)" "$RUNNER_TEMP/shim/timeout"
+            echo "$RUNNER_TEMP/shim" >> "$GITHUB_PATH"
+          fi
+          "$RUNNER_TEMP/shim/timeout" --version 2>/dev/null | head -1 | tee -a proof/inputs.txt || timeout --version | head -1 | tee -a proof/inputs.txt
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        id: sources-cache
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/s2arm-build-cache/sources
+          key: s2arm-sources-v1-${{ hashFiles('tools/s2arm_prototype/pin.json') }}
+      - name: Prefetch and rehash the pinned codec source archives
+        run: |
+          set -euo pipefail
+          python3 build-utils/s2arm/engine/prefetch_sources.py "$RUNNER_TEMP/s2arm" \
+            "$RUNNER_TEMP/s2arm-build-cache/sources" | tee -a proof/inputs.txt
+      - name: Locate the Metal compiler for the iOS framework
+        if: env.TEST_ONLY != 'yes' || (matrix.os == 'macos-26' && (contains(github.event.head_commit.message, '[s2arm-gpu-textures]') || contains(github.event.head_commit.message, '[s2arm-pipeline-driver]') || contains(github.event.head_commit.message, '[s2arm-homebrew-check]') || contains(github.event.head_commit.message, '[s2arm-first-draw]') || contains(github.event.head_commit.message, '[s2arm-wide-mem-check]') || contains(github.event.head_commit.message, '[s2arm-global-opt-check]') || contains(github.event.head_commit.message, '[s2arm-gpu-ab]') || contains(github.event.head_commit.message, '[s2arm-shader-metrics]') || contains(github.event.head_commit.message, '[s2arm-mesh-barrier]')))
+        run: |
+          if ! xcrun --sdk iphoneos metal --version >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+          xcrun --sdk iphoneos metal --version
+      - name: Compare texture uploads and motion-vector shaders
+        if: matrix.os == 'macos-26' && contains(github.event.head_commit.message, '[s2arm-compare-upload]')
+        run: |
+          set -euo pipefail
+          evidence=docs/evidence/s2arm-0437-review
+          engine="$RUNNER_TEMP/s2arm"
+          baseline="$RUNNER_TEMP/0436"
+          python3 "$evidence/compare.py" "$baseline" "$engine" proof/upload-times.csv | tee proof/upload-check.txt
+          fi=graphics/nvn/gfx/nvn/nvn_present_fi.inc
+          rc=0
+          python3 "$evidence/fi_motion_check.py" "$RUNNER_TEMP/fi-before-0432.inc" "$baseline/$fi" "$engine/$fi" "$RUNNER_TEMP/fi-motion" | tee proof/fi-motion.txt || rc=$?
+          case $rc in
+            0) echo "GPU parity verified" >> proof/fi-motion.txt ;;
+            77) echo "GPU comparison unavailable on this runner" >> proof/fi-motion.txt ;;
+            *) exit "$rc" ;;
+          esac
+      - name: Compare bounds writes and feedback bookkeeping on synthetic bindings
+        if: matrix.os == 'macos-26' && contains(github.event.head_commit.message, '[s2arm-compare-bindings]')
+        run: |
+          set -euo pipefail
+          evidence=docs/evidence/s2arm-0437-review
+          python3 "$evidence/feedback/replay.py" "$RUNNER_TEMP/0441" "$RUNNER_TEMP/s2arm" --csv proof/feedback.csv | tee proof/feedback.txt
+          python3 "$evidence/pipeline/replay.py" "$RUNNER_TEMP/0441" "$RUNNER_TEMP/s2arm" --csv proof/pipeline-keys.csv | tee proof/pipeline-keys.txt
+      - name: Compare arena bounds writes and cached lookups
+        if: matrix.os == 'macos-26' && (contains(github.event.head_commit.message, '[s2arm-compare-bindings]') || contains(github.event.head_commit.message, '[s2arm-bounds-repeat]'))
+        run: |
+          set -euo pipefail
+          evidence=docs/evidence/s2arm-0437-review
+          python3 "$evidence/bounds/compare_ubolen.py" "$RUNNER_TEMP/0441" "$RUNNER_TEMP/s2arm" proof/bounds
+          python3 "$evidence/bounds/report.py" proof/bounds/{forward,reverse,control}.tsv | tee proof/bounds/summary.txt
+      - name: Compare effective uniform bounds with present and changing backing sizes
+        if: matrix.os == 'macos-26' && contains(github.event.head_commit.message, '[s2arm-bounds-clamp]')
+        run: |
+          set -euo pipefail
+          python3 docs/evidence/s2arm-0437-review/bounds/clamp/compare.py "$RUNNER_TEMP/0441" "$RUNNER_TEMP/s2arm" proof/effective-bounds | tee proof/effective-bounds.txt
+      - name: Compare partial CPU writes to pitched two-dimensional textures
+        if: matrix.os == 'macos-26' && contains(github.event.head_commit.message, '[s2arm-linear-region]')
+        run: |
+          set -euo pipefail
+          src=docs/evidence/s2arm-0437-review/linear-region
+          result="$RUNNER_TEMP/cpu-region"
+          python3 "$src/run.py" "$RUNNER_TEMP/s2arm" "$result"
+          mkdir -p proof/cpu-region
+          cp "$result"/{verify.txt,edges.txt,warm0.csv,warm1.csv,cold0.csv,cold1.csv} proof/cpu-region/
+          python3 "$src/analyze.py" "$result" > proof/cpu-region/comparison.csv
+      - name: Check dirty linear texture regions with a native Metal round trip
+        if: matrix.os == 'macos-26' && contains(github.event.head_commit.message, '[s2arm-linear-pages]')
+        run: |
+          set -euo pipefail
+          python3 docs/evidence/s2arm-0437-review/linear-pages/compare.py "$RUNNER_TEMP/s2arm" "$RUNNER_TEMP/linear-pages" | tee proof/linear-pages.txt
+      - name: Compare packed and padded linear CPU texture transfers
+        if: matrix.os == 'macos-26' && contains(github.event.head_commit.message, '[s2arm-linear-copy]')
+        run: |
+          set -euo pipefail
+          evidence=docs/evidence/s2arm-0437-review/linear-textures
+          python3 "$evidence/run.py" "$RUNNER_TEMP/s2arm" "$RUNNER_TEMP/linear-copy"
+          mkdir -p proof/linear-copy
+          cp "$RUNNER_TEMP/linear-copy"/{verify.txt,timing-0.csv,timing-1.csv} proof/linear-copy/
+          cat proof/linear-copy/verify.txt
+          python3 "$evidence/report.py" proof/linear-copy/timing-{0,1}.csv | tee proof/linear-copy/summary.txt
+      - name: Compare launch widths for native Metal texture uploads
+        if: matrix.os == 'macos-26' && contains(github.event.head_commit.message, '[s2arm-gpu-textures]')
+        env:
+          CONFIRM: ${{ contains(github.event.head_commit.message, '[s2arm-texture-confirm]') }}
+        run: |
+          set -euo pipefail
+          rc=0
+          args=()
+          if [[ "$CONFIRM" == true ]]; then args+=(--confirm); fi
+          python3 docs/evidence/s2arm-0437-review/gpu-textures/compare.py "$RUNNER_TEMP/s2arm" "${args[@]}" | tee proof/gpu-texture.txt || rc=$?
+          case $rc in
+            0) echo "CPU reference matches every GPU workload" >> proof/gpu-texture.txt ;;
+            77) echo "Metal device unavailable on runner" >> proof/gpu-texture.txt ;;
+            *) exit "$rc" ;;
+          esac
+      - name: Measure CPU and GPU intervals for identical offscreen homebrew frames
+        if: matrix.os == 'macos-26' && contains(github.event.head_commit.message, '[s2arm-homebrew-pacing]')
+        env:
+          HOST_REPORT: ${{ contains(github.event.head_commit.message, '[s2arm-pacing-host]') }}
+        run: |
+          set -euo pipefail
+          rc=0
+          args=()
+          if [[ "$HOST_REPORT" == true ]]; then args+=(--host-report); fi
+          python3 docs/evidence/s2arm-0437-review/homebrew/pacing/measure.py proof/pacing-frames.csv "${args[@]}" | tee proof/pacing-summary.csv || rc=$?
+          if [[ "$rc" == 77 ]]; then echo 'No Metal device available'; elif [[ "$rc" != 0 ]]; then exit "$rc"; fi
+      - name: Measure four offscreen Metal submission policies
+        if: matrix.os == 'macos-26' && contains(github.event.head_commit.message, '[s2arm-parallel-bench]')
+        run: |
+          set -euo pipefail
+          rc=0
+          python3 docs/evidence/s2arm-0437-review/homebrew/pacing/measure.py proof/parallel-frames.csv --parallel-depths | tee proof/parallel-summary.csv || rc=$?
+          if [[ "$rc" == 77 ]]; then echo 'Metal device unavailable' | tee proof/parallel-unavailable.txt; elif [[ "$rc" != 0 ]]; then exit "$rc"; fi
+      - name: Check encoder handoff, refused Metal presentation and ordered NVN replay
+        if: matrix.os == 'macos-26' && (contains(github.event.head_commit.message, '[s2arm-parallel-bench]') || contains(github.event.head_commit.message, '[s2arm-parallel-replay]'))
+        working-directory: ${{ runner.temp }}/s2arm
+        env:
+          S2A_DEVELOPER_DIR: ${{ env.DEVELOPER_DIR }}
+          S2A_BUILD_CACHE: ${{ runner.temp }}/s2arm-build-cache
+        run: |
+          set -euo pipefail
+          tests="$GITHUB_WORKSPACE/build-utils/s2arm/engine/tests"
+          proof="$GITHUB_WORKSPACE/proof"
+          make -C graphics/nvn mac
+          make -j4 -f Makefile -f "$tests/host-tests.mk" build/tests/t_nvn_wait_event build/tests/t_nvn_gpu_halt build/tests/t_nvn_rb_replay_metrics
+          for early in 0 1; do
+            S2A_RB_REC_EARLY="$early" build/tests/t_nvn_wait_event --rb-encode-worker | tee "$proof/parallel-encode-$early.txt"
+          done
+          rc=0
+          build/tests/t_nvn_rb_replay_metrics --probe-metal || rc=$?
+          if [[ "$rc" == 77 ]]; then
+            echo "Offscreen Metal unavailable. Replay and native GPU halt checks require a device." >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$rc" != 0 ]]; then
+            exit "$rc"
+          else
+            NXGAL_BE=mtl3 build/tests/t_nvn_gpu_halt | tee "$proof/parallel-gpu-halt.txt"
+            python3 "$tests/parallel_replay.py" build/tests/t_nvn_rb_replay_metrics "$proof/parallel-replay" | tee "$proof/parallel-replay.txt"
+            backend=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["baseline"]["backend"])' "$proof/parallel-replay/parallel-validation.json")
+            if [[ "$backend" == Metal4 ]]; then
+              NXGAL_BE=mtl3 python3 "$tests/parallel_replay.py" build/tests/t_nvn_rb_replay_metrics "$proof/parallel-replay-m3" | tee "$proof/parallel-replay-m3.txt"
+            elif [[ "$backend" == Metal3 ]]; then
+              echo "Native host selected Metal 3. Metal 4 execution unavailable." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "Unrecognized replay backend: $backend" >&2
+              exit 1
+            fi
+            for arm in baseline combined; do
+              python3 "$GITHUB_WORKSPACE/tools/s2arm_a18pro/parallelism/timeline.py" "$proof/parallel-replay/${arm}_trace.diagnostic.log" --timeline "$proof/parallel-timeline-$arm.json" > "$proof/parallel-frames-$arm.json"
+            done
+          fi
+      - name: Compare translated homebrew outputs to independent Vulkan reference bytes
+        if: matrix.os == 'macos-26' && contains(github.event.head_commit.message, '[s2arm-homebrew-check]')
+        run: |
+          set -euo pipefail
+          rc=0
+          python3 docs/evidence/s2arm-0437-review/homebrew/metal_readback.py | tee proof/homebrew-readback.txt || rc=$?
+          case $rc in
+            0) echo "All three Metal outputs match the Vulkan oracle" >> proof/homebrew-readback.txt ;;
+            77) echo "Metal device unavailable on runner" >> proof/homebrew-readback.txt ;;
+            *) exit "$rc" ;;
+          esac
+      - name: Compare matrix recognition before and after NativeAOT compilation
+        if: matrix.os == 'macos-26' && contains(github.event.head_commit.message, '[s2arm-widen-matrices]')
+        env:
+          EDGE_ONLY: ${{ contains(github.event.head_commit.message, '[s2arm-widen-edge]') }}
+        run: |
+          set -euo pipefail
+          flags=()
+          if [[ "$EDGE_ONLY" == true ]]; then flags+=(--modes near-miss --peak-rss "$GITHUB_WORKSPACE/proof/matrix-rss.csv"); fi
+          python3 docs/evidence/s2arm-0437-review/matrices/replay.py "$RUNNER_TEMP/s2arm" proof/matrices.csv --variants control compatible --pairs 24 --aot osx-arm64 "${flags[@]}"
+          if [[ "$EDGE_ONLY" == true ]]; then cat proof/matrix-rss.csv; fi
+          cat proof/matrices.csv
+      - name: Measure first-use pipeline compilation with synthetic Metal stages
+        if: matrix.os == 'macos-26' && contains(github.event.head_commit.message, '[s2arm-pipeline-driver]')
+        run: |
+          set -euo pipefail
+          rc=0
+          python3 tools/s2arm_a18pro/pipeline_driver.py "$RUNNER_TEMP/s2arm" proof/pipeline-driver.csv | tee proof/pipeline-driver.txt || rc=$?
+          case $rc in
+            0) echo "Pipeline timings recorded for the Metal builder reported by the runner" >> proof/pipeline-driver.txt ;;
+            77) echo "Metal device unavailable on runner" >> proof/pipeline-driver.txt ;;
+            *) exit "$rc" ;;
+          esac
+      - name: Verify 64/128-bit wide memory shader translation and Metal execution
+        if: matrix.os == 'macos-26' && contains(github.event.head_commit.message, '[s2arm-wide-mem-check]')
+        working-directory: ${{ runner.temp }}/s2arm
+        env:
+          S2A_DEVELOPER_DIR: ${{ env.DEVELOPER_DIR }}
+          S2A_BUILD_CACHE: ${{ runner.temp }}/s2arm-build-cache
+          NUGET_PACKAGES: ${{ runner.temp }}/nuget
+        run: |
+          set -euo pipefail
+          make -C graphics/dsx "$PWD/build/dsx/libdsx.dylib"
+          dotnet build translator/dmsh_xlate/dmsh_xlate.csproj -c Release --nologo
+          dotnet build graphics/tools/direct/tests/dsh_cmp/dsh_cmp.csproj -c Release --nologo
+          python3 "$GITHUB_WORKSPACE/build-utils/s2arm/engine/tests/test_wide_mem.py" "$PWD" | tee "$GITHUB_WORKSPACE/proof/wide-mem-checks.txt"
+      - name: Replay a synthetic NVN frame and compare hardware-independent backend metrics per switch
+        continue-on-error: true
+        if: matrix.os == 'macos-26' && contains(github.event.head_commit.message, '[s2arm-replay-metrics]')
+        working-directory: ${{ runner.temp }}/s2arm
+        env:
+          S2A_DEVELOPER_DIR: ${{ env.DEVELOPER_DIR }}
+          S2A_BUILD_CACHE: ${{ runner.temp }}/s2arm-build-cache
+        run: |
+          set -euo pipefail
+          make -C graphics/nvn mac
+          make -j4 -f Makefile -f "$GITHUB_WORKSPACE/build-utils/s2arm/engine/tests/host-tests.mk" build/tests/t_nvn_rb_replay_metrics
+          mkdir -p "$GITHUB_WORKSPACE/proof/replay-metrics"
+          python3 "$GITHUB_WORKSPACE/build-utils/s2arm/engine/tests/replay_compare.py" build/tests/t_nvn_rb_replay_metrics \
+            "$GITHUB_WORKSPACE/build-utils/s2arm/engine/tests/replay_variants.txt" "$GITHUB_WORKSPACE/proof/replay-metrics" 3 12 | tee "$GITHUB_WORKSPACE/proof/replay-metrics.md"
+      - name: Measure the NVN2 shader corpus (MSL, AIR instruction counts, GPU equivalence) per switch
+        continue-on-error: true
+        if: matrix.os == 'macos-26' && contains(github.event.head_commit.message, '[s2arm-shader-metrics]')
+        working-directory: ${{ runner.temp }}/s2arm
+        env:
+          S2A_DEVELOPER_DIR: ${{ env.DEVELOPER_DIR }}
+          S2A_BUILD_CACHE: ${{ runner.temp }}/s2arm-build-cache
+          NUGET_PACKAGES: ${{ runner.temp }}/nuget
+        run: |
+          set -euo pipefail
+          test -f "$PWD/build/dsx/libdsx.dylib" || make -C graphics/dsx "$PWD/build/dsx/libdsx.dylib"
+          test -f graphics/tools/direct/tests/dsh_cmp/bin/Release/net10.0/dsh_cmp.dll || dotnet build graphics/tools/direct/tests/dsh_cmp/dsh_cmp.csproj -c Release --nologo
+          xcrun clang -O1 -fobjc-arc -Igraphics/nvn/gfx/nvn -o "$RUNNER_TEMP/frag_run" tests/ampere_isa/frag_run.m graphics/nvn/gfx/nvn/nvn_tex.c -framework Metal -framework Foundation
+          DSH_CMP_DLL="$PWD/graphics/tools/direct/tests/dsh_cmp/bin/Release/net10.0/dsh_cmp.dll" python3 "$GITHUB_WORKSPACE/build-utils/s2arm/engine/tests/test_pos_const.py" "$PWD" | tee "$GITHUB_WORKSPACE/proof/pos-const.txt"
+          mkdir -p "$GITHUB_WORKSPACE/proof/shader-metrics"
+          DSH_CMP_DLL="$PWD/graphics/tools/direct/tests/dsh_cmp/bin/Release/net10.0/dsh_cmp.dll" python3 "$GITHUB_WORKSPACE/tools/s2arm_a18pro/nvn2_metrics/shader_metrics.py" "$PWD" \
+            "$GITHUB_WORKSPACE/proof/shader-metrics" --mac "$RUNNER_TEMP/frag_run" | tee "$GITHUB_WORKSPACE/proof/shader-metrics.md"
+      - name: Time S2A.Dsh shader passes A/B on the Mac GPU (same process, output parity)
+        if: matrix.os == 'macos-26' && contains(github.event.head_commit.message, '[s2arm-gpu-ab]')
+        working-directory: ${{ runner.temp }}/s2arm
+        env:
+          S2A_DEVELOPER_DIR: ${{ env.DEVELOPER_DIR }}
+          S2A_BUILD_CACHE: ${{ runner.temp }}/s2arm-build-cache
+          NUGET_PACKAGES: ${{ runner.temp }}/nuget
+        run: |
+          set -euo pipefail
+          test -f "$PWD/build/dsx/libdsx.dylib" || make -C graphics/dsx "$PWD/build/dsx/libdsx.dylib"
+          test -f translator/dmsh_xlate/bin/Release/net10.0/dmsh_xlate || dotnet build translator/dmsh_xlate/dmsh_xlate.csproj -c Release --nologo
+          test -f graphics/tools/direct/tests/dsh_cmp/bin/Release/net10.0/dsh_cmp.dll || dotnet build graphics/tools/direct/tests/dsh_cmp/dsh_cmp.csproj -c Release --nologo
+          mkdir -p "$GITHUB_WORKSPACE/proof"
+          rc=0
+          python3 "$GITHUB_WORKSPACE/build-utils/s2arm/engine/tests/gpu_ab.py" "$PWD" "$GITHUB_WORKSPACE/proof/gpu-ab" | tee "$GITHUB_WORKSPACE/proof/gpu-ab.txt" || rc=$?
+          case $rc in 0) ;; 77) echo "Metal device unavailable on runner" >> "$GITHUB_WORKSPACE/proof/gpu-ab.txt" ;; *) exit "$rc" ;; esac
+      - name: Verify S2Arm global optimization patches (0396-0399) and Metal GPU execution
+        if: matrix.os == 'macos-26' && contains(github.event.head_commit.message, '[s2arm-global-opt-check]')
+        working-directory: ${{ runner.temp }}/s2arm
+        env:
+          S2A_DEVELOPER_DIR: ${{ env.DEVELOPER_DIR }}
+          S2A_BUILD_CACHE: ${{ runner.temp }}/s2arm-build-cache
+          NUGET_PACKAGES: ${{ runner.temp }}/nuget
+        run: |
+          set -euo pipefail
+          test -f "$PWD/build/dsx/libdsx.dylib" || make -C graphics/dsx "$PWD/build/dsx/libdsx.dylib"
+          test -f translator/dmsh_xlate/bin/Release/net10.0/dmsh_xlate || dotnet build translator/dmsh_xlate/dmsh_xlate.csproj -c Release --nologo
+          test -f graphics/tools/direct/tests/dsh_cmp/bin/Release/net10.0/dsh_cmp.dll || dotnet build graphics/tools/direct/tests/dsh_cmp/dsh_cmp.csproj -c Release --nologo
+          python3 "$GITHUB_WORKSPACE/build-utils/s2arm/engine/tests/test_global_opt.py" "$PWD" | tee "$GITHUB_WORKSPACE/proof/global-opt-checks.txt"
+          make native-test-guest_file_retry native-test-guest_file_auto
+      - name: Compile and read an iPhoneOS capture pack
+        if: matrix.os == 'macos-26' && (env.TEST_ONLY != 'yes' || contains(github.event.head_commit.message, '[s2arm-first-draw]')) && contains(github.event.head_commit.message, '[s2arm-shader-checks]')
+        run: sh build-utils/s2arm/engine/tests/check_capture_pack.sh "$RUNNER_TEMP/s2arm"
+      - name: Verify scoped startup profiles in independent processes
+        if: matrix.os == 'macos-26' && contains(github.event.head_commit.message, '[s2arm-shader-checks]')
+        working-directory: ${{ runner.temp }}/s2arm
+        run: |
+          set -euo pipefail
+          xcrun --sdk macosx clang -std=gnu11 -fobjc-arc -fblocks -framework Foundation \
+            graphics/nvn/tests/t_rb_direct_autoprofile.m -o "$RUNNER_TEMP/direct-profile-test"
+          for layout in docs/wire/synthetic graphics/synthetic; do
+            for phase in cold device bundle warm other; do
+              "$RUNNER_TEMP/direct-profile-test" "$RUNNER_TEMP/$layout" "$phase"
+            done
+          done
+      - name: Verify observed shader workers and persistent stage libraries
+        if: matrix.os == 'macos-26' && contains(github.event.head_commit.message, '[s2arm-first-draw]')
+        working-directory: ${{ runner.temp }}/s2arm
+        run: |
+          set -euo pipefail
+          xcrun --sdk macosx clang -x objective-c -std=gnu11 -fblocks -pthread -framework Foundation \
+            -DRB_TEST_OBSERVED=1 graphics/nvn/tests/t_dsh_stats.c -o "$RUNNER_TEMP/t_rb_observed"
+          "$RUNNER_TEMP/t_rb_observed" --rb-observed-workers
+          python3 -B "$GITHUB_WORKSPACE/test/s2arm_shader_session_metrics_test.py"
+          python3 -B graphics/nvn/tests/t_rb_msl_coverage.py
+          bash graphics/nvn/tests/t_rb_stage_disk.sh
+      - name: Check the presentation freeze and memory governor on macOS arm64
+        if: matrix.os == 'macos-26' && contains(github.event.head_commit.message, '[s2arm-freeze-check]')
+        working-directory: ${{ runner.temp }}/s2arm
+        env:
+          S2A_DEVELOPER_DIR: ${{ env.DEVELOPER_DIR }}
+          S2A_BUILD_CACHE: ${{ runner.temp }}/s2arm-build-cache
+        run: |
+          set -euo pipefail
+          for suite in thermal_pacing promotion present_profile upload_budget gov_stress present_mach; do
+            binary="$RUNNER_TEMP/t_rb_$suite"
+            xcrun --sdk macosx clang -std=gnu11 -O2 -Wall -Wextra -Werror -Igraphics/nvn/gfx/nvn "graphics/nvn/tests/t_rb_$suite.c" -o "$binary"
+            "$binary"
+          done
+          make -C graphics/nvn mac
+          xcrun lipo build/nvn/mac/libnvn.a -verify_arch arm64
+      - name: Compile the direct Metal backend and verify thermal policies and GPU pixels
+        id: thermal_gpu_checks
+        continue-on-error: true
+        if: matrix.os == 'macos-26' && contains(github.event.head_commit.message, '[s2arm-thermal-checks]')
+        working-directory: ${{ runner.temp }}/s2arm
+        env:
+          S2A_DEVELOPER_DIR: ${{ env.DEVELOPER_DIR }}
+          S2A_BUILD_CACHE: ${{ runner.temp }}/s2arm-build-cache
+        run: |
+          set -euo pipefail
+          for fixture in graphics/nvn/tests/t_rb_{thermal_pacing,spec_gate,archive_index,display_hold,adaptive_drs}.c runtime/tests/t_rb_guest_heat.c \
+            graphics/nvn/tests/t_rb_{view_scope,rs_retire,audit_sample,bind_facts,fb_dirty,args_ubo,report_spread,interval_trace,bind_lane,dark_probe}.c; do
+            binary="$RUNNER_TEMP/$(basename "$fixture" .c)"
+            xcrun --sdk macosx clang -std=gnu11 -D_DARWIN_C_SOURCE -O2 -Wall -Wextra -Werror -pthread "$fixture" -o "$binary"
+            "$binary"
+          done
+          # RewindBox (patch 0320): the write count per tracked pool against the page generations, with real write faults
+          make native-test-rb_dirty_range
+          make -C graphics/nvn mac
+          xcrun lipo build/nvn/mac/libnvn.a -verify_arch arm64
+          make -j4 -f Makefile -f "$GITHUB_WORKSPACE/build-utils/s2arm/engine/tests/host-tests.mk" \
+            build/tests/t_nvn_pso_batch build/tests/t_rb_clear_batch_metal
+          make -j4 -f Makefile -f "$GITHUB_WORKSPACE/build-utils/s2arm/engine/tests/host-tests.mk" build/tests/t_nvn_ubd_index
+          NXGAL_BE=mtl3 build/tests/t_nvn_ubd_index --rb-uniform-ranges
+          xcrun clang -std=c11 -O2 -Wall -Wextra -Werror graphics/nvn/tests/t_rb_ubo_versions.c -o "$RUNNER_TEMP/ubo-versions"
+          "$RUNNER_TEMP/ubo-versions"
+          for mode in 0 1; do
+            S2A_RB_INPASS_UBO_RING=$mode build/tests/t_nvn_ubd_index --inflight
+          done
+          build/tests/t_nvn_pso_batch --thermal-batch
+          make -f Makefile -f "$GITHUB_WORKSPACE/build-utils/s2arm/engine/tests/host-tests.mk" native-test-rb_sparse_retire
+          build/tests/t_rb_clear_batch_metal --selective-bindless
+          build/tests/t_rb_clear_batch_metal --nvn2-control
+          for mode in 0 1; do
+            S2A_RB_FAIR_NATIVE_TILES=$mode build/tests/t_rb_clear_batch_metal --fair-native-tiles
+          done
+          S2A_RB_NVN2_MRT_CLEARS=0 build/tests/t_rb_clear_batch_metal --nvn2-tiles
+          S2A_RB_NVN2_MRT_CLEARS=1 build/tests/t_rb_clear_batch_metal --nvn2-tiles
+          make -j4 -f Makefile -f "$GITHUB_WORKSPACE/build-utils/s2arm/engine/tests/host-tests.mk" build/tests/t_nvn_xqueue
+          for mode in 0 1; do
+            for enc in 0 1; do
+              S2A_RB_XQ_RESUME=$mode DM_NVN_ENC_THREAD=$enc build/tests/t_nvn_xqueue
+            done
+          done
+          S2A_TEST_RB_QOS_OWNER=1 S2A_RB_GUEST_QOS_TRANSITIONS=1 make native-test-thread
+          # RewindBox (patch 0317): upstream S2Arm runtime stability fixes (stale permission faults, MapMemory copy fallback, SetHeapSize, far exclusive pairs)
+          make native-test-crash native-test-svc_mem native-test-far
+          # RewindBox (patch 0318): upstream S2Arm camera context with no device (d2a28bf43)
+          make native-test-nvn2
+          # RewindBox (patch 0318): thread dumps that only make kernel calls while threads are suspended (2b1a56ca9, 39b877abd)
+          make native-test-tdump_stress
+          S2A_TEST_RB_QOS_OWNER=1 S2A_RB_GUEST_QOS_TRANSITIONS=0 build/tests/t_thread
+          for mode in 0 1; do
+            S2A_RB_SUSTAINED_IDLE=$mode S2A_TEST_SUSTAINED_IDLE=1 S2A_TEST_GENERIC_WIRE=1 \
+              S2A_TEST_RB_QOS_OWNER=1 S2A_RB_GUEST_QOS_TRANSITIONS=1 build/tests/t_thread
+          done
+          xcrun clang -fobjc-arc -framework Foundation -framework Metal \
+            graphics/nvn/tests/t_rb_clear_plane_metal.m -o "$RUNNER_TEMP/sibling-planes"
+          "$RUNNER_TEMP/sibling-planes"
+          make -j4 -f Makefile -f "$GITHUB_WORKSPACE/build-utils/s2arm/engine/tests/host-tests.mk" build/tests/t_nvn_scissored_ds
+          for mode in on off; do
+            result=0
+            build/tests/t_nvn_scissored_ds "--nvn2-sibling-$mode" || result=$?
+            if [ "$result" -eq 77 ]; then
+              echo "SKIP NVN2 sibling $mode on the direct Metal 4 queue: this GPU cannot create that queue"
+            elif [ "$result" -ne 0 ]; then
+              exit "$result"
+            fi
+          done
+      - name: Compare depth atlas snapshots and final depth/stencil planes
+        if: matrix.os == 'macos-26' && contains(github.event.head_commit.message, '[s2arm-shadow-checks]')
+        working-directory: ${{ runner.temp }}/s2arm
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/proof"
+          clang -std=c11 -O2 -Wall -Wextra -Werror graphics/nvn/tests/t_rb_dsnap_rule.c -o "$RUNNER_TEMP/shadow-rule"
+          "$RUNNER_TEMP/shadow-rule" | tee "$GITHUB_WORKSPACE/proof/shadow-rule.txt"
+          make -j4 -f Makefile -f "$GITHUB_WORKSPACE/build-utils/s2arm/engine/tests/host-tests.mk" build/tests/t_nvn_feedback_snapshot
+          for mode in 0 1; do
+            NXGAL_BE=mtl3 DM_NVN_ENC_THREAD=1 S2A_RB_SHADOW_MIP_CACHE=$mode build/tests/t_nvn_feedback_snapshot --shadow-atlas \
+              | tee "$GITHUB_WORKSPACE/proof/shadow-atlas-$mode.txt"
+          done
+          # RewindBox (patch 0536): the disjoint-level depth sampling copied again with the switch off
+          NXGAL_BE=mtl3 DM_NVN_ENC_THREAD=1 S2A_RB_DEPTH_FB_DISJOINT=0 build/tests/t_nvn_feedback_snapshot --shadow-atlas \
+            | tee "$GITHUB_WORKSPACE/proof/shadow-atlas-disjoint-off.txt"
+      - name: Verify hosted render options and sparse tile decode
+        if: matrix.os == 'macos-26' && contains(github.event.head_commit.message, '[s2arm-render-stream]')
+        working-directory: ${{ runner.temp }}/s2arm
+        env:
+          S2A_DEVELOPER_DIR: ${{ env.DEVELOPER_DIR }}
+          S2A_BUILD_CACHE: ${{ runner.temp }}/s2arm-build-cache
+        run: |
+          set -euo pipefail
+          engine_checks="$GITHUB_WORKSPACE/build-utils/s2arm/engine"
+          texture=graphics/nvn/gfx/tex
+          make -C "$texture/tests" t_tex
+          "$texture/tests/t_tex"
+          xcrun clang -O2 -I"$texture" "$engine_checks/benchmarks/sparse_tile.c" \
+            "$texture/nvn_deswizzle.c" graphics/nvn/gfx/nvn/nvn_tex.c -o "$RUNNER_TEMP/bench-sparse-tile"
+          "$RUNNER_TEMP/bench-sparse-tile" | tee "$GITHUB_WORKSPACE/proof/sparse-tile-bench.txt"
+          xcrun clang -O2 -fobjc-arc -framework Foundation -framework Metal -I"$texture" \
+            "$engine_checks/tests/sparse_tile_readback.m" "$texture/nvn_deswizzle.c" \
+            graphics/nvn/gfx/nvn/nvn_tex.c -o "$RUNNER_TEMP/sparse-tile-readback"
+          gpu_status=0
+          "$RUNNER_TEMP/sparse-tile-readback" || gpu_status=$?
+          if [[ "$gpu_status" == 77 ]]; then
+            echo "No Metal device exposed for sparse pixel readback" >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$gpu_status" != 0 ]]; then
+            exit "$gpu_status"
+          fi
+          make -j4 -f Makefile -f "$engine_checks/tests/host-tests.mk" build/tests/t_nvn_link_restart
+          build/tests/t_nvn_link_restart --render-options
+          if [[ "$gpu_status" == 0 ]]; then
+            build/tests/t_nvn_link_restart
+          fi
+      - name: Check CPU fence polling, recorded queue waits and visibility retirement
+        if: matrix.os == 'macos-26' && contains(github.event.head_commit.message, '[s2arm-sync-check]')
+        working-directory: ${{ runner.temp }}/s2arm
+        env:
+          S2A_DEVELOPER_DIR: ${{ env.DEVELOPER_DIR }}
+          S2A_BUILD_CACHE: ${{ runner.temp }}/s2arm-build-cache
+        run: |
+          set -euo pipefail
+          make -j4 -f Makefile -f "$GITHUB_WORKSPACE/build-utils/s2arm/engine/tests/host-tests.mk" \
+            build/tests/t_nvn_wait_event build/tests/t_nvn_visfold build/tests/t_nvn_link_restart
+          build/tests/t_nvn_wait_event --rb-cpu-sync | tee "$GITHUB_WORKSPACE/proof/cpu-gpu-sync-checks.txt"
+          build/tests/t_nvn_wait_event --rb-encode-worker | tee -a "$GITHUB_WORKSPACE/proof/cpu-gpu-sync-checks.txt"
+          build/tests/t_nvn_visfold | tee -a "$GITHUB_WORKSPACE/proof/cpu-gpu-sync-checks.txt"
+          build/tests/t_nvn_link_restart --render-options | tee -a "$GITHUB_WORKSPACE/proof/cpu-gpu-sync-checks.txt"
+          gpu_status=0
+          build/tests/t_nvn_wait_event --rb-metal-sync | tee -a "$GITHUB_WORKSPACE/proof/cpu-gpu-sync-checks.txt" || gpu_status=$?
+          if [[ "$gpu_status" == 77 ]]; then
+            echo "Metal 4 event queue execution unavailable on this runner" >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$gpu_status" != 0 ]]; then
+            exit "$gpu_status"
+          fi
+      - name: Compile the macOS direct Metal engine and check upload budgets, page hints and presentation
+        if: matrix.os == 'macos-26' && contains(github.event.head_commit.message, '[s2arm-upload-pacing]')
+        working-directory: ${{ runner.temp }}/s2arm
+        env:
+          S2A_DEVELOPER_DIR: ${{ env.DEVELOPER_DIR }}
+          S2A_BUILD_CACHE: ${{ runner.temp }}/s2arm-build-cache
+          NUGET_PACKAGES: ${{ runner.temp }}/nuget
+        run: |
+          set -euo pipefail
+          tests=graphics/nvn/tests
+          for suite in rb_upload_budget rb_file_hint rb_promotion rb_present_profile game_tsv; do
+            xcrun --sdk macosx clang -std=gnu11 -D_DARWIN_C_SOURCE -O2 -Wall -Wextra -Werror "$tests/t_$suite.c" -o "$RUNNER_TEMP/$suite"
+            "$RUNNER_TEMP/$suite"
+          done
+          python3 tests/game_tsv_test.py "$RUNNER_TEMP/game_tsv"
+          make -C graphics/nvn mac
+          xcrun lipo build/nvn/mac/libnvn.a -verify_arch arm64
+          make -j4 -f Makefile -f "$GITHUB_WORKSPACE/build-utils/s2arm/engine/tests/host-tests.mk" build/tests/t_nvn_up_tex_src
+          build/tests/t_nvn_up_tex_src --upload-smooth
+      - name: Build Metal 4 and verify DRS retention, thermal steps and texture extents
+        if: matrix.os == 'macos-26' && contains(github.event.head_commit.message, '[s2arm-drs-checks]')
+        working-directory: ${{ runner.temp }}/s2arm
+        env:
+          S2A_DEVELOPER_DIR: ${{ env.DEVELOPER_DIR }}
+          S2A_BUILD_CACHE: ${{ runner.temp }}/s2arm-build-cache
+        run: |
+          set -euo pipefail
+          tests=graphics/nvn/tests
+          for suite in scale_retain shadow drs_fx_extent drs_control; do
+            xcrun clang -std=c11 -O2 -Wall -Wextra -Werror -Igraphics/nvn/gfx/nvn/include "$tests/t_rb_$suite.c" -o "$RUNNER_TEMP/$suite"
+            "$RUNNER_TEMP/$suite"
+          done
+          python3 graphics/nvn/tests/t_rb_d32_tracked.py
+          xcrun clang -fobjc-arc -fblocks -framework Foundation -framework Metal -framework MetalFX "$tests/t_rb_drs_fx_descriptor.m" -o "$RUNNER_TEMP/drs-fx"
+          result=0
+          "$RUNNER_TEMP/drs-fx" || result=$?
+          if [[ "$result" == 77 ]]; then echo 'No compatible MetalFX hardware on this Mac'; elif [[ "$result" != 0 ]]; then exit "$result"; fi
+          make -j4 -f Makefile -f "$GITHUB_WORKSPACE/build-utils/s2arm/engine/tests/host-tests.mk" build/tests/t_nvn_rscale build/tests/t_rb_scale_preflight build/tests/t_rb_drs_ownership
+          build/tests/t_rb_scale_preflight
+          build/tests/t_rb_drs_ownership
+      - name: Validate attachment lifetime, tile pass fusion and MetalFX boundaries
+        if: matrix.os == 'macos-26' && contains(github.event.head_commit.message, '[s2arm-gpu-passes]')
+        working-directory: ${{ runner.temp }}/s2arm
+        env:
+          S2A_DEVELOPER_DIR: ${{ env.DEVELOPER_DIR }}
+          S2A_BUILD_CACHE: ${{ runner.temp }}/s2arm-build-cache
+          NUGET_PACKAGES: ${{ runner.temp }}/nuget
+        run: |
+          set -euo pipefail
+          tests=graphics/nvn/tests
+          for suite in attachment_liveness clear_batch fx_prefix; do
+            xcrun clang -std=c11 -O2 -Wall -Wextra -Werror -Igraphics/nvn/gfx/nvn/include "$tests/t_rb_$suite.c" -o "$RUNNER_TEMP/$suite"
+            "$RUNNER_TEMP/$suite"
+          done
+          xcrun clang -fobjc-arc -framework Foundation -framework Metal "$tests/t_rb_clear_plane_metal.m" -o "$RUNNER_TEMP/clear-planes"
+          "$RUNNER_TEMP/clear-planes"
+          make -j4 -f Makefile -f "$GITHUB_WORKSPACE/build-utils/s2arm/engine/tests/host-tests.mk" build/tests/t_rb_clear_batch_metal build/tests/t_nvn_scissored_ds
+          build/tests/t_rb_clear_batch_metal
+      - name: Verify shader-library sharing and warm priority on the Mac GPU
+        if: matrix.os == 'macos-26' && (contains(github.event.head_commit.message, '[s2arm-shader-checks]') || env.CHECK_DELIVERY == 'yes')
+        working-directory: ${{ runner.temp }}/s2arm
+        env:
+          S2A_DEVELOPER_DIR: ${{ env.DEVELOPER_DIR }}
+          S2A_BUILD_CACHE: ${{ runner.temp }}/s2arm-build-cache
+          NUGET_PACKAGES: ${{ runner.temp }}/nuget
+        run: |
+          set -euo pipefail
+          git apply "$GITHUB_WORKSPACE/build-utils/s2arm/engine/tests/tracked-metal-device.patch"
+          make -j4 -f Makefile -f "$GITHUB_WORKSPACE/build-utils/s2arm/engine/tests/host-tests.mk" \
+            build/tests/t_nvn_shader_flight build/tests/t_nvn_warmbump
+          status=0
+          build/tests/t_nvn_warmbump || status=1
+          dotnet run -c Release --project graphics/tools/direct/tests/rb_uniform_extents -- "$RUNNER_TEMP/rb-uniform-test" graphics/nvn/gfx/nvn/dmsh_chain.h
+          build/tests/t_nvn_warmbump --uniform-extents "$RUNNER_TEMP/rb-uniform-test" || status=1
+          build/tests/t_nvn_shader_flight --rb-upload-stream || status=1
+          build/tests/t_nvn_warmbump --startup-tiers || status=1
+          build/tests/t_nvn_warmbump --transition-gpu || status=1
+          build/tests/t_nvn_warmbump --fair-registered "$RUNNER_TEMP/rb-fair-registered" || status=1
+          build/tests/t_nvn_warmbump --register-library "$RUNNER_TEMP/rb-register-lib" || status=1
+          build/tests/t_nvn_warmbump --register-library-off "$RUNNER_TEMP/rb-register-off" || status=1
+          if [[ "$FIRST_RACE" == yes ]]; then
+            dotnet run --project services/tests/rb_course_reads/rb_course_reads.csproj -c Release || status=1
+            build/tests/t_nvn_warmbump --reference-gpu || status=1
+            build/tests/t_nvn_warmbump --reference-external-gpu || status=1
+            build/tests/t_nvn_warmbump --course-gpu || status=1
+          fi
+          build/tests/t_nvn_shader_flight || status=1
+          bash "$GITHUB_WORKSPACE/build-utils/s2arm/engine/tests/test_native_stage_recovery.sh" "$PWD" "$RUNNER_TEMP/t_dsh_stats" || status=1
+          exit "$status"
+      - name: Read back a texture prepared from an earlier recorded bind
+        if: matrix.os == 'macos-26' && env.FIRST_RACE == 'yes'
+        working-directory: ${{ runner.temp }}/s2arm
+        env:
+          S2A_DEVELOPER_DIR: ${{ env.DEVELOPER_DIR }}
+          S2A_BUILD_CACHE: ${{ runner.temp }}/s2arm-build-cache
+          NUGET_PACKAGES: ${{ runner.temp }}/nuget
+        run: |
+          set -euo pipefail
+          make -j4 -f Makefile -f "$GITHUB_WORKSPACE/build-utils/s2arm/engine/tests/host-tests.mk" build/tests/t_nvn_up_tex_src
+          build/tests/t_nvn_up_tex_src --recorded-upload
+      - name: Require all adaptive cache and thermal GPU checks to pass
+        if: ${{ !cancelled() && (steps.adaptive_shader_checks.outcome == 'failure' || steps.thermal_gpu_checks.outcome == 'failure') }}
+        run: exit 1
+      - name: Build S2Arm's iOS engine with no game (make ios)
+        if: env.TEST_ONLY != 'yes'
+        working-directory: ${{ runner.temp }}/s2arm
+        env:
+          S2A_DEVELOPER_DIR: ${{ env.DEVELOPER_DIR }}
+          S2A_RUN_ROOT: ${{ runner.temp }}/s2arm-run
+          S2A_BUILD_CACHE: ${{ runner.temp }}/s2arm-build-cache
+          NUGET_PACKAGES: ${{ runner.temp }}/nuget
+        shell: bash --noprofile --norc {0}
+        run: |
+          set -u
+          out="$GITHUB_WORKSPACE/proof"
+          export DOTNET="$(command -v dotnet)"
+          dotnet --info > "$out/dotnet-info.txt" 2>&1
+          head -8 "$out/dotnet-info.txt" >> "$out/inputs.txt"
+          start=$(date +%s)
+          status=0
+          make ios > "$out/make-ios.log" 2>&1 || status=$?
+          echo "make ios exit=$status seconds=$(( $(date +%s) - start ))" | tee "$out/result.txt"
+          if [ "$status" = 0 ]; then
+            start=$(date +%s)
+            make -f Makefile -f "$GITHUB_WORKSPACE/build-utils/s2arm/engine/guest.mk" ios-guest > "$out/make-ios-guest.log" 2>&1 || status=$?
+            echo "make ios-guest exit=$status seconds=$(( $(date +%s) - start ))" | tee -a "$out/result.txt"
+            tail -15 "$out/make-ios-guest.log"
+          fi
+          tail -60 "$out/make-ios.log"
+          for f in build/cs/*.err; do [ -s "$f" ] && { echo "== $f"; tail -60 "$f"; cp "$f" "$out/"; }; done
+          find "$S2A_RUN_ROOT" -name publish.log -print 2>/dev/null | while read -r f; do
+            echo "== $f"; grep -E " error |error [A-Z]+[0-9]+" "$f" | sort -u | head -40
+            cp "$f" "$out/nxaot-publish-$(basename "$(dirname "$f")").log"
+          done
+          exit $status
+      - name: Compile the opt-in FI observer for the iPhone SDK
+        if: matrix.os == 'macos-26' && contains(github.event.head_commit.message, '[s2arm-fi-observer]')
+        working-directory: ${{ runner.temp }}/s2arm
+        env:
+          S2A_DEVELOPER_DIR: ${{ env.DEVELOPER_DIR }}
+        run: |
+          set -euo pipefail
+          make -C graphics/nvn ios OUT="$RUNNER_TEMP/fi-diagnostics" S2A_RB_COMPILE_FI_STATS=1
+          archive="$RUNNER_TEMP/fi-diagnostics/ios/libnvn.a"
+          test -s "$archive"
+          xcrun strings "$archive" > "$RUNNER_TEMP/fi-diagnostic-strings"
+          grep -F '[rb-fi-present-v1]' "$RUNNER_TEMP/fi-diagnostic-strings" > "$GITHUB_WORKSPACE/proof/fi-diagnostic-format.txt"
+      - name: Compare proven tile stores on identical Metal captures
+        if: contains(github.event.head_commit.message, '[s2arm-zelda-check]')
+        working-directory: ${{ runner.temp }}/s2arm
+        run: |
+          set -euo pipefail
+          make -C graphics/nvn mac
+          make -j4 -f Makefile -f "$GITHUB_WORKSPACE/build-utils/s2arm/engine/tests/host-tests.mk" build/tests/t_rb_clear_batch_metal
+          build/tests/t_rb_clear_batch_metal --raster-clear | tee "$GITHUB_WORKSPACE/proof/raster-clear-pixels.txt"
+      - name: Inventory the engine (images, sizes, symbols)
+        if: always() && env.TEST_ONLY != 'yes'
+        working-directory: ${{ runner.temp }}/s2arm
+        shell: bash --noprofile --norc {0}
+        run: |
+          set -u
+          out="$GITHUB_WORKSPACE/proof"
+          app=build/ios/S2Arm.app
+          [ -d "$app" ] || { echo "no $app" | tee "$out/inventory.txt"; exit 0; }
+          {
+            echo "== bundle"; du -sh "$app"
+            echo "== files"; find "$app" -type f -exec ls -l {} + | awk '{print $5, $9}' | sort -k2
+            echo "== Mach-O images"
+            find "$app" -type f | while read -r f; do
+              if file "$f" | grep -q Mach-O; then echo "-- $f"; xcrun size -m "$f" | grep -E 'Segment|total' | head -12; otool -L "$f" | tail -n +2; fi
+            done
+            echo "== executable: defined external symbols"; nm -gU "$app/S2Arm" | wc -l
+            echo "== executable: undefined symbols (count, then non-system)"; nm -u "$app/S2Arm" | wc -l
+          } > "$out/inventory.txt" 2>&1
+          fw=build/ios/S2ArmEngine.framework
+          if [ -f "$fw/S2ArmEngine" ]; then
+            {
+              echo "== guest framework"; du -sh "$fw"; ls -l "$fw"
+              xcrun size -m "$fw/S2ArmEngine" | grep -E 'Segment|total' | head -12
+              otool -L "$fw/S2ArmEngine" | tail -n +2
+              echo "exports: $(nm -gU "$fw/S2ArmEngine" | wc -l)"
+              echo "undefined: $(nm -u "$fw/S2ArmEngine" | wc -l)"
+              echo "ObjC classes: $(nm -gU "$fw/S2ArmEngine" | grep -c '_OBJC_CLASS_\$_')"
+              echo "has _main: $(nm -gU "$fw/S2ArmEngine" | grep -c ' _main$')"
+              echo "S2A_Init: $(nm -gU "$fw/S2ArmEngine" | grep -c ' _S2A_Init$')"
+              echo "constructors (mod_init_func): $(otool -l "$fw/S2ArmEngine" | grep -A3 __mod_init_func | grep size | head -1)"
+            } >> "$out/inventory.txt" 2>&1
+            nm -gU "$fw/S2ArmEngine" | awk '{print $3}' | sort > "$out/framework-exports.txt"
+            nm -gU "$fw/S2ArmEngine" | grep '_OBJC_CLASS_\$_' | awk '{print $3}' | sort > "$out/framework-objc-classes.txt"
+          fi
+          nm -gU "$app/S2Arm" | awk '{print $3}' | sort > "$out/executable-exports.txt"
+          nm -u "$app/S2Arm" | sort > "$out/executable-undefined.txt"
+          lib=$(find "$S2A_RUN_ROOT" -name libs2a_cs.a 2>/dev/null | head -1)
+          if [ -n "$lib" ]; then
+            ls -l "$lib" >> "$out/inventory.txt"
+            nm -gU "$lib" | awk '{print $3}' | sort > "$out/services-exports.txt"
+            echo "services library external symbols: $(wc -l < "$out/services-exports.txt")" >> "$out/inventory.txt"
+            cat "$(dirname "$lib")/ldflags.txt" > "$out/services-ldflags.txt" 2>/dev/null || true
+          fi
+          grep -h "_S2A_\|_s2a_" "$out/executable-exports.txt" | head -400 > "$out/executable-s2a-exports.txt" || true
+          cat "$out/inventory.txt" | head -150
+        env:
+          S2A_RUN_ROOT: ${{ runner.temp }}/s2arm-run
+      - name: Check the guest entry points of the framework (patches 0003-0010)
+        if: env.TEST_ONLY != 'yes'
+        # RewindBox dlopens the framework and looks these up with dlsym; die() finds s2a_rb_guest_fatal by name.
+        # rb_s2arm_engine_loaded belongs to RewindBox's host plugin and must not come from the framework.
+        # In a guest the engine reads its own Info.plist (patch 0009): S2ACommit is its build identity (diagnostics, dguard.c).
+        working-directory: ${{ runner.temp }}/s2arm
+        shell: bash --noprofile --norc {0}
+        run: |
+          set -u
+          fw=build/ios/S2ArmEngine.framework
+          report="$GITHUB_WORKSPACE/proof/guest-entry-points.txt"
+          : > "$report"
+          status=0
+          note() { echo "$1" | tee -a "$report"; }
+          for lib in expand widen mask mask-check; do
+            if [ "$(head -c 4 "$fw/RBIndirect/$lib.metallib")" = MTLB ]; then
+              note "ok   iOS Metal library for $lib"
+            else
+              note "FAIL missing or invalid iOS Metal library for $lib"
+              status=1
+            fi
+          done
+          nm -gU "$fw/S2ArmEngine" | awk '{print $3}' | sort > "$RUNNER_TEMP/guest-exports.txt"
+          for sym in _s2a_rb_guest_prepare_graphics _s2a_rb_guest_prepare_gpu_status _s2a_rb_guest_configure _s2a_rb_guest_make_view_controller _s2a_rb_guest_start _s2a_rb_guest_stop _s2a_rb_guest_fatal \
+                     _s2a_rb_guest_parked _s2a_rb_guest_view_controller _s2a_rb_guest_resume _s2a_rb_guest_benchmark \
+                     _s2a_rb_bench_managed_snapshot _s2a_rb_bench_managed_active; do
+            if grep -qx "$sym" "$RUNNER_TEMP/guest-exports.txt"; then note "ok   exported $sym"; else note "FAIL not exported: $sym"; status=1; fi
+          done
+          # Looked up by name by the engine itself (export_list.py REQUIRED): the input pump (controller and touch), the C# clock and
+          # the window-tail allocator. Hidden, no input reached the game (IPA 746) and the C# clock ran at 19.2 MHz.
+          for sym in _s2a_vpad_read _s2a_vpad_read_ex _s2a_vpad_read_touch _s2a_vpad_touch_wanted _s2a_vpad_touch_configured \
+                     _s2a_pad_wait _s2a_pad_wake _s2a_pad_now_us _s2a_pad_record_commit _s2a_pad_get_latency \
+                     _s2a_guest_tick_hz _s2a_tail_map _s2a_tail_unmap _s2a_tail_has; do
+            if grep -qx "$sym" "$RUNNER_TEMP/guest-exports.txt"; then note "ok   exported $sym"; else note "FAIL not exported: $sym"; status=1; fi
+          done
+          if grep -qx _rb_s2arm_engine_loaded "$RUNNER_TEMP/guest-exports.txt"; then note "FAIL _rb_s2arm_engine_loaded is exported (the host plugin owns it)"; status=1; else note "ok   _rb_s2arm_engine_loaded not exported"; fi
+          # Restricted exports (guest.mk, build-utils/s2arm/engine/export_list.py): nm -gU of the framework is exactly the
+          # list the final link was given, and no glslang symbol is exported (DolphinCore's weak glslang definitions).
+          list=build/ios/S2ArmEngine.exports
+          if [ -s "$list" ] && [ -s "$list.json" ]; then
+            cp "$list" "$list.json" "$GITHUB_WORKSPACE/proof/"
+            if LC_ALL=C sort "$list" | cmp -s - <(LC_ALL=C sort "$RUNNER_TEMP/guest-exports.txt"); then
+              note "ok   nm -gU = the restricted list ($(wc -l < "$list" | tr -d ' ') symbols; $(python3 -c "import json,sys;r=json.load(open(sys.argv[1]));print(r['exportsBefore'],'before,',r['droppedGlslang'],'glslang hidden')" "$list.json"))"
+            else
+              note "FAIL nm -gU differs from the restricted list"; status=1
+              diff <(LC_ALL=C sort "$list") <(LC_ALL=C sort "$RUNNER_TEMP/guest-exports.txt") | head -20 | tee -a "$report"
+            fi
+          else
+            note "FAIL no restricted export list ($list)"; status=1
+          fi
+          glslang=$(grep -ci glslang "$RUNNER_TEMP/guest-exports.txt")
+          if [ "$glslang" = 0 ]; then note "ok   no glslang export"; else note "FAIL $glslang glslang exports"; status=1; fi
+          undefined=$(nm -u "$fw/S2ArmEngine" | grep '_s2a_rb_' | tr '\n' ' ')
+          if [ -n "$undefined" ]; then note "FAIL undefined guest symbols: $undefined"; status=1; else note "ok   no undefined _s2a_rb_ symbol"; fi
+          if cmp -s "$fw/Headers/rb_guest.h" runtime/src/rb_guest.h; then note "ok   Headers/rb_guest.h"; else note "FAIL Headers/rb_guest.h missing or not the patched runtime/src/rb_guest.h"; status=1; fi
+          for lang in en zh-Hans fr; do   # fr: the diagnostics question only (engine patch 0018); guest.mk copies every table of ios/l10n
+            if [ -f "$fw/$lang.lproj/S2ArmHost.strings" ]; then note "ok   $lang.lproj/S2ArmHost.strings"; else note "FAIL $lang.lproj/S2ArmHost.strings missing"; status=1; fi
+          done
+          pin=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['s2arm']['commit'])" "$GITHUB_WORKSPACE/tools/s2arm_prototype/pin.json")
+          commit=$(plutil -extract S2ACommit raw -o - "$fw/Info.plist" 2>/dev/null)
+          if [ -n "$pin" ] && [ "$commit" = "$pin" ]; then note "ok   Info.plist S2ACommit $commit"; else note "FAIL Info.plist S2ACommit '$commit', expected the S2Arm commit $pin"; status=1; fi
+          # The host bridge stamps each game's direct shader skeleton with this chain (S2ArmGamePreparation.m).
+          chain=$(sed -n 's/^#define DMSH_CHAIN "\([0-9a-f]*\)".*/\1/p' graphics/nvn/gfx/nvn/dmsh_chain.h)
+          shipped=$(cat "$fw/S2ArmDirectChain.txt" 2>/dev/null | tr -d '\n')
+          if [ -n "$chain" ] && [ "$shipped" = "$chain" ]; then note "ok   S2ArmDirectChain.txt $shipped"; else note "FAIL S2ArmDirectChain.txt '$shipped', expected DMSH_CHAIN '$chain'"; status=1; fi
+          exit $status
+      - name: Inventory the code the engine keeps per licensed component (blocking)
+        if: env.TEST_ONLY != 'yes'
+        # main's rule (11 Nov): a component with kept code ships its licence text, one with none is recorded as absent.
+        # Managed: symbols of the services library per package assembly; native: the final link's map. --check fails
+        # when a package with kept code has no licence entry or a linked archive matches no rule (kept_code_inventory.py);
+        # the packages with no kept code are listed in the output, which is the proof. The step runs before the collection.
+        working-directory: ${{ runner.temp }}/s2arm
+        shell: bash --noprofile --norc {0}
+        env:
+          S2A_RUN_ROOT: ${{ runner.temp }}/s2arm-run
+        run: |
+          set -u -o pipefail
+          out="$GITHUB_WORKSPACE/proof"
+          lib=$(find "$S2A_RUN_ROOT" build -name libs2a_cs.a 2>/dev/null | head -1)
+          map=build/ios/S2ArmEngine.map
+          [ -n "$lib" ] && [ -f "$map" ] || { echo "no services library or link map" | tee "$out/kept-code-inventory.txt"; exit 1; }
+          gzip -c "$map" > "$out/S2ArmEngine.map.gz"
+          nm "$lib" 2>/dev/null > "$RUNNER_TEMP/services-nm.txt" || true
+          assets=()
+          while IFS= read -r f; do assets+=(--assets "$f"); done < <(find "$S2A_RUN_ROOT" services graphics platform tests/visual -name project.assets.json -path '*obj*' 2>/dev/null | sort -u)
+          echo "assets files: ${#assets[@]}"
+          status=0
+          python3 -B "$GITHUB_WORKSPACE/build-utils/s2arm/engine/kept_code_inventory.py" --services-nm "$RUNNER_TEMP/services-nm.txt" \
+            "${assets[@]}" --link-map "$map" --nuget "$RUNNER_TEMP/nuget" --out "$out/kept-code-inventory.json" --check \
+            | tee "$out/kept-code-inventory.txt" || status=$?
+          if [ -s "$out/kept-code-inventory.json" ]; then
+            python3 -c "import json,sys;d=json.load(open(sys.argv[1]));print(json.dumps(d.get('licenceMaterial',{}),indent=1))" "$out/kept-code-inventory.json" | tee -a "$out/kept-code-inventory.txt"
+            python3 -c "import json,sys;d=json.load(open(sys.argv[1]));[print(('KEPT  ' if v['kept'] else 'none  ')+k+' '+v['version']+' '+str(sum(a['symbols'] for a in v['assemblies'].values()))) for k,v in sorted(d['managed'].items())]" "$out/kept-code-inventory.json" | tee -a "$out/kept-code-inventory.txt"
+          fi
+          exit $status
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        if: success() && env.TEST_ONLY != 'yes' && steps.sources-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/s2arm-build-cache/sources
+          key: s2arm-sources-v1-${{ hashFiles('tools/s2arm_prototype/pin.json') }}
+      - name: Collect the engine's licence and notice texts from its pinned sources
+        if: env.TEST_ONLY != 'yes'
+        # For the legal bundle of the test IPA (Legal/S2Arm, docs/s2arm-legal-notices.md): S2Arm's LICENSE, NOTICE and
+        # THIRD_PARTY_LICENSES.md and the licence texts of the third parties that reach the iPhone, read from the pinned
+        # commit (git objects, not the patched tree), from the source archives this build fetched (checked against the
+        # SHA-256 their S2Arm build scripts pin) and from the .NET packs its NativeAOT compilation restored (checked
+        # against NuGet's SHA-512), and, for the NuGet packages and the deko3d port whose code the engine keeps (the
+        # inventory step before this one proves which), from the pinned source commit over HTTPS (SHA-256 fixed in the
+        # collector), with RewindBox's notice; license-sources.json lists each with its origin and SHA-256.
+        # Nothing is copied by hand; the result passes the legal gate's own rule (embed_legal_bundle.py).
+        run: |
+          set -euo pipefail
+          python3 -B build-utils/s2arm/engine/collect_licenses.py --s2arm "$RUNNER_TEMP/s2arm" \
+            --sources "$RUNNER_TEMP/s2arm-build-cache/sources" --nuget "$RUNNER_TEMP/nuget" \
+            --out "$RUNNER_TEMP/s2arm-engine-licenses"
+          cp "$RUNNER_TEMP/s2arm-engine-licenses/license-sources.json" proof/engine-license-sources.json
+      - name: Package the guest frameworks for RewindBox's delivery (macos-26 only)
+        id: graphics-package
+        # Producer side of the test line's delivery wiring (contract): S2ArmEngine.framework.zip and NS2Pro.framework.zip
+        # (ditto -c -k --keepParent, symlinks kept), the collected licences/ (license-sources.json and its texts) and
+        # s2arm-engine-identity.json, which records the licences' manifest, uploaded below as s2arm-engine-framework-<sha>.
+        if: success() && matrix.os == 'macos-26' && env.TEST_ONLY != 'yes'
+        working-directory: ${{ runner.temp }}/s2arm
+        shell: bash --noprofile --norc {0}
+        env:
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/s2arm-engine-framework"
+          rm -rf "$out"; mkdir -p "$out"
+          for fw in S2ArmEngine NS2Pro; do
+            test -f "build/ios/$fw.framework/$fw"
+            ditto -c -k --keepParent "build/ios/$fw.framework" "$out/$fw.framework.zip"
+          done
+          cp -R "$RUNNER_TEMP/s2arm-engine-licenses" "$out/licenses"
+          xcode=$(xcodebuild -version | sed -n 1p)
+          test -n "$xcode"
+          grep '^patch ' "$GITHUB_WORKSPACE/proof/inputs.txt" > "$RUNNER_TEMP/applied-patches.txt"   # name and SHA-256, in the order applied
+          python3 - "$out" build/ios "$GITHUB_WORKSPACE/tools/s2arm_prototype/pin.json" "$xcode" "$RUNNER_TEMP/applied-patches.txt" <<'PY'
+          import hashlib, json, os, stat, sys, zipfile
+          out, build, pin_file, xcode, applied = sys.argv[1:6]
+          def sha256(path):
+              h = hashlib.sha256()
+              with open(path, 'rb') as f:
+                  for block in iter(lambda: f.read(1 << 20), b''):
+                      h.update(block)
+              return h.hexdigest()
+          files = {}
+          for name in ('S2ArmEngine', 'NS2Pro'):
+              zpath, top = os.path.join(out, name + '.framework.zip'), name + '.framework'
+              with zipfile.ZipFile(zpath) as z:
+                  entries = z.infolist()
+                  extra = {e.filename for e in entries if e.filename.startswith(('__MACOSX', '._')) or '/._' in e.filename}   # ditto's AppleDouble metadata
+                  roots = {e.filename.split('/', 1)[0] for e in entries if e.filename not in extra}
+                  links = sum(1 for e in entries if stat.S_ISLNK(e.external_attr >> 16))
+                  if roots != {top} or top + '/' + name not in z.namelist():
+                      raise SystemExit(f'{zpath}: expected one {top}/ root holding {top}/{name}, got {sorted(roots)}')
+              on_disk = sum(1 for d, dirs, fs in os.walk(os.path.join(build, top)) for n in dirs + fs if os.path.islink(os.path.join(d, n)))
+              if links != on_disk:
+                  raise SystemExit(f'{zpath}: {links} symlink entries, {on_disk} symlinks in {top}')
+              files[name + '.framework.zip'] = sha256(zpath)
+              print(f'{name}.framework.zip: {os.path.getsize(zpath)} bytes, {len(entries)} entries, {links} symlinks, AppleDouble/__MACOSX entries {len(extra)}')
+          patches = [{'name': n, 'sha256': h} for _, n, h in (line.split() for line in open(applied) if line.strip())]
+          licenses = os.path.join(out, 'licenses')
+          texts = sum(len(names) for _, _, names in os.walk(licenses))
+          identity = {'run': int(os.environ['RUN_ID']), 'attempt': int(os.environ['RUN_ATTEMPT']), 'head_sha': os.environ['HEAD_SHA'],
+                      's2arm_commit': json.load(open(pin_file))['s2arm']['commit'], 'xcode': xcode, 'patches': patches, 'files': files,
+                      'licenses': {'manifest': 'licenses/license-sources.json',
+                                   'sha256': sha256(os.path.join(licenses, 'license-sources.json')), 'files': texts}}
+          with open(os.path.join(out, 's2arm-engine-identity.json'), 'w') as f:
+              json.dump(identity, f, indent=2)
+              f.write('\n')
+          PY
+          cat "$out/s2arm-engine-identity.json"
+          cp "$out/s2arm-engine-identity.json" "$GITHUB_WORKSPACE/proof/"
+      - name: Upload the guest frameworks for RewindBox's delivery (macos-26 only)
+        if: success() && matrix.os == 'macos-26' && env.TEST_ONLY != 'yes'
+        uses: TarbleFR/RewindBox/.github/actions/upload-protected-artifact@3bd75a37a4056eb9324987c76f32b002a89d58cb
+        with:
+          name: s2arm-engine-framework-${{ github.sha }}
+          path: ${{ runner.temp }}/s2arm-engine-framework/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Compare translated task and mesh barriers and verify raster output
+        if: ${{ !cancelled() && (env.TEST_ONLY == 'yes' || steps.graphics-package.outcome == 'success') && matrix.os == 'macos-26' && contains(github.event.head_commit.message, '[s2arm-mesh-barrier]') }}
+        working-directory: ${{ runner.temp }}/s2arm
+        env:
+          S2A_DEVELOPER_DIR: ${{ env.DEVELOPER_DIR }}
+          S2A_BUILD_CACHE: ${{ runner.temp }}/s2arm-build-cache
+          NUGET_PACKAGES: ${{ runner.temp }}/nuget
+        run: |
+          set -euo pipefail
+          rc=0
+          bash "$GITHUB_WORKSPACE/build-utils/s2arm/engine/tests/mesh-barrier/run.sh" "$GITHUB_WORKSPACE/proof/mesh-barrier" || rc=$?
+          case "$rc" in
+            0) echo "Mesh raster output matched both color oracles in both variants" ;;
+            77) echo "Apple shader compilation completed. GPU mesh execution unsupported on this device." ;;
+            *) exit "$rc" ;;
+          esac
+      - name: Build the NVN2 replay for tiled subuploads and depth/stencil clears
+        id: gpu-replay-build
+        if: ${{ !cancelled() && (env.TEST_ONLY == 'yes' || steps.graphics-package.outcome == 'success') && matrix.os == 'macos-26' && contains(github.event.head_commit.message, '[s2arm-gob-clear]') }}
+        working-directory: ${{ runner.temp }}/s2arm
+        env:
+          S2A_DEVELOPER_DIR: ${{ env.DEVELOPER_DIR }}
+          S2A_BUILD_CACHE: ${{ runner.temp }}/s2arm-build-cache
+        run: |
+          set -euo pipefail
+          tests="$GITHUB_WORKSPACE/build-utils/s2arm/engine/tests"
+          make -C graphics/nvn mac
+          make -j4 -f Makefile -f "$tests/host-tests.mk" build/tests/t_nvn_rb_replay_metrics
+      - name: Check tiled subuploads against full texture readback
+        if: ${{ !cancelled() && steps.gpu-replay-build.outcome == 'success' }}
+        working-directory: ${{ runner.temp }}/s2arm
+        env:
+          S2A_DEVELOPER_DIR: ${{ env.DEVELOPER_DIR }}
+          S2A_BUILD_CACHE: ${{ runner.temp }}/s2arm-build-cache
+        run: |
+          set -euo pipefail
+          out="$GITHUB_WORKSPACE/proof/gob-clear"
+          mkdir -p "$out"
+          for mode in 0 1; do
+            for repeat in 1 2 3 4 5; do
+              S2A_RB_GOB_RECTS=$mode DM_NVN_ENC_THREAD=1 build/tests/t_nvn_rb_replay_metrics --gob-rects | tee "$out/gob-$mode-$repeat.txt"
+            done
+          done
+      - name: Read back all mip levels and array layers after a sparse tiled subupload
+        if: ${{ !cancelled() && steps.gpu-replay-build.outcome == 'success' }}
+        working-directory: ${{ runner.temp }}/s2arm
+        env:
+          S2A_DEVELOPER_DIR: ${{ env.DEVELOPER_DIR }}
+          S2A_BUILD_CACHE: ${{ runner.temp }}/s2arm-build-cache
+        run: |
+          set -euo pipefail
+          out="$GITHUB_WORKSPACE/proof/gob-clear"
+          mkdir -p "$out"
+          for mode in 0 1; do
+            for repeat in 1 2 3 4 5; do
+              S2A_RB_GOB_SUBRESOURCE=$mode DM_NVN_ENC_THREAD=1 build/tests/t_nvn_rb_replay_metrics --gob-array | tee "$out/array-$mode-$repeat.txt"
+            done
+          done
+      - name: Replay identical zero-mask depth and stencil clears
+        if: ${{ !cancelled() && steps.gpu-replay-build.outcome == 'success' }}
+        working-directory: ${{ runner.temp }}/s2arm
+        env:
+          S2A_DEVELOPER_DIR: ${{ env.DEVELOPER_DIR }}
+          S2A_BUILD_CACHE: ${{ runner.temp }}/s2arm-build-cache
+        run: |
+          set -euo pipefail
+          tests="$GITHUB_WORKSPACE/build-utils/s2arm/engine/tests"
+          out="$GITHUB_WORKSPACE/proof/gob-clear"
+          mkdir -p "$out"
+          printf '%s\n' 'baseline S2A_RB_EMPTY_DS=0' 'candidate S2A_RB_EMPTY_DS=1' > "$out/variants.txt"
+          RBM_EMPTY_DS=1 DM_NVN_CUT=0 DM_NVN_TBDR=0 S2A_RB_RT_CONT=1 python3 "$tests/replay_compare.py" build/tests/t_nvn_rb_replay_metrics "$out/variants.txt" "$out" 3 12 | tee "$out/report.txt"
+          python3 - "$out/metrics.json" <<'PYTHON'
+          import json, sys
+          runs = json.load(open(sys.argv[1]))
+          for before, after in zip(runs["baseline"], runs["candidate"], strict=True):
+              assert before["empty_ds_splits_saved"] == 0 < after["empty_ds_splits_saved"]
+              for key in ("render_encoders", "load_bytes", "store_bytes"):
+                  assert after[key] < before[key], (key, before[key], after[key])
+          PYTHON
+      - uses: TarbleFR/RewindBox/.github/actions/upload-protected-artifact@3bd75a37a4056eb9324987c76f32b002a89d58cb
+        if: always()
+        with:
+          name: s2arm-engine-${{ matrix.os }}-${{ github.sha }}
+          path: proof/
+          retention-days: 30
+  # Pins the three producer artifacts of the pinned-engine component s2arm: each is downloaded by id through the REST
+  # API, its run and artifact are authenticated, then engine_pin.py pin writes build-utils/s2arm/engine-pin.json and
+  # engine_pin.py verify runs on every real zip. The log prints the pin, its SHA-256 and its exact bytes (base64) for the
+  # component to commit. Uploads nothing. A push to this branch whose commit message contains
+  # [s2arm-pin engine=<run> prepare=<run> sysdata=<run>] and that edits build-utils/s2arm/engine-pin.json runs it.
+  pin:
+    name: Pin the S2Arm engine producers (prints engine-pin.json, uploads nothing)
+    if: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[s2arm-pin ') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Authenticate the producing runs and download their artifacts by id
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pin"
+          python3 - "$RUNNER_TEMP/pin" <<'PY'
+          import json, os, re, subprocess, sys, urllib.error, urllib.request
+          sys.path.insert(0, 'build-utils/s2arm')
+          from engine_pin import producer_branch
+          folder = sys.argv[1]
+          workflows = {'engine': '.github/workflows/s2arm-engine.yml', 'prepare': '.github/workflows/s2arm-core.yml',
+                       'sysdata': '.github/workflows/s2arm-prepare.yml'}
+          names = {'engine': 's2arm-engine-framework-{}', 'prepare': 'S2ArmPrepare-{}', 'sysdata': 's2arm-sysdata-macOS-{}'}
+          found = re.search(r'\[s2arm-pin engine=(\d+) prepare=(\d+) sysdata=(\d+)\]', os.environ['MESSAGE'])
+          if not found:
+              sys.exit('No [s2arm-pin engine=<run> prepare=<run> sysdata=<run>] in the commit message')
+          repository, token = os.environ['GITHUB_REPOSITORY'], os.environ['GH_TOKEN']
+          def api(path):
+              request = urllib.request.Request('https://api.github.com/repos/' + repository + '/' + path,
+                                               headers={'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json'})
+              with urllib.request.urlopen(request, timeout=120) as response:
+                  return json.load(response)
+          meta = {}
+          for name, run_id in zip(('engine', 'prepare', 'sysdata'), found.groups()):
+              run = api('actions/runs/' + run_id)
+              if run['path'] != workflows[name] or run['status'] != 'completed' or run['conclusion'] != 'success':
+                  sys.exit(f'run {run_id} is not a successful {workflows[name]} run')
+              branch = producer_branch({'headBranch': run['head_branch']})
+              head, wanted = run['head_sha'], names[name].format(run['head_sha'])
+              listing = [item for item in api(f'actions/runs/{run_id}/artifacts?per_page=100')['artifacts'] if item['name'] == wanted]
+              if len(listing) != 1 or listing[0]['expired'] or not str(listing[0].get('digest', '')).startswith('sha256:'):
+                  sys.exit(f'not exactly one unexpired artifact {wanted} with a digest')
+              item = listing[0]
+              # The API answers with a redirect to a signed storage URL. urllib would forward the Authorization
+              # header there, which the storage refuses (401): follow the redirect by hand, without the token.
+              class NoRedirect(urllib.request.HTTPRedirectHandler):
+                  def redirect_request(self, *args, **kwargs):
+                      return None
+              request = urllib.request.Request(f"https://api.github.com/repos/{repository}/actions/artifacts/{item['id']}/zip",
+                                               headers={'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json'})
+              try:
+                  urllib.request.build_opener(NoRedirect).open(request, timeout=120)
+                  sys.exit(f'no redirect for the {name} artifact download')
+              except urllib.error.HTTPError as error:
+                  if error.code not in (301, 302, 303, 307, 308) or not error.headers.get('Location'):
+                      raise
+                  location = error.headers['Location']
+              with urllib.request.urlopen(location, timeout=600) as response:
+                  data = response.read()
+              import hashlib
+              if 'sha256:' + hashlib.sha256(data).hexdigest() != item['digest'] or len(data) != item['size_in_bytes']:
+                  sys.exit(f'the downloaded {name} artifact differs from the API digest or size')
+              open(f'{folder}/{name}.zip', 'wb').write(data)
+              meta[name] = dict(run=run['id'], attempt=run['run_attempt'], artifact=item['id'], name=wanted,
+                                bytes=item['size_in_bytes'], sha256=item['digest'][7:], headSha=head, headBranch=branch,
+                                expiresAt=item['expires_at'])
+          json.dump(meta, open(folder + '/meta.json', 'w'), indent=2)
+          print(json.dumps(meta, indent=2))
+          PY
+      - name: Pin and verify
+        run: |
+          set -euo pipefail
+          python3 -B build-utils/s2arm/engine_pin.py pin --meta "$RUNNER_TEMP/pin/meta.json" \
+            --engine "$RUNNER_TEMP/pin/engine.zip" --prepare "$RUNNER_TEMP/pin/prepare.zip" \
+            --sysdata "$RUNNER_TEMP/pin/sysdata.zip" > /dev/null
+          for name in engine prepare sysdata; do
+            python3 -B build-utils/s2arm/engine_pin.py verify "$RUNNER_TEMP/pin/$name.zip"
+          done
+          echo "engine-pin.json SHA-256: $(sha256sum build-utils/s2arm/engine-pin.json | cut -d' ' -f1)"
+          echo "engine-pin.json base64 (exact bytes):"
+          base64 -w0 build-utils/s2arm/engine-pin.json
+          echo
+          cat build-utils/s2arm/engine-pin.json
+          echo "exportsList of the engine images (for components.s2arm):"
+          python3 -B build-utils/s2arm/engine_pin.py exports "$RUNNER_TEMP/pin/engine.zip"
+
+  race-benchmarks:
+    name: Measured race CPU and Core ML probes
+    if: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[s2arm-benchmark]') }}
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Select installed Xcode for the measured probes
+        run: |
+          set -euo pipefail
+          best=
+          for app in $(ls -d /Applications/Xcode*.app | sort -V); do
+            [ -L "$app" ] && continue
+            if DEVELOPER_DIR="$app/Contents/Developer" xcrun --sdk macosx --show-sdk-version > /dev/null 2>&1; then best=$app; fi
+          done
+          test -n "$best"
+          sudo xcode-select -s "$best/Contents/Developer"
+          xcodebuild -version
+      - name: Measure the original and candidate CPU paths
+        run: python3 build-utils/s2arm/engine/benchmarks/run_cpu.py ${{ contains(github.event.head_commit.message, '[s2arm-rec-only]') && '--rec-only' || (contains(github.event.head_commit.message, '[s2arm-rid-only]') && '--rid-only' || '') }}
+      - name: Measure identical image processing in Metal and Core ML
+        if: ${{ !contains(github.event.head_commit.message, '[s2arm-rec-only]') }}
+        run: python3 build-utils/s2arm/engine/benchmarks/run_coreml.py
+      - uses: TarbleFR/RewindBox/.github/actions/upload-protected-artifact@3bd75a37a4056eb9324987c76f32b002a89d58cb
+        if: always()
+        with:
+          name: s2arm-race-benchmarks-${{ github.sha }}
+          path: proof/race-benchmarks/
+          if-no-files-found: error
+          retention-days: 14

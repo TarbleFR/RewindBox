@@ -14,14 +14,26 @@ struct DOLAchievementConfiguration
 
 struct DOLAchievementRuntimeState
 {
+  bool logged_in = false;
   bool active = false;
   bool game_loaded = false;
   bool hardcore_active = false;
+  uint32_t game_id = 0;
+  uint32_t unlocked_count = 0;
+  uint32_t total_count = 0;
   int login_error = 0;
 };
 
 DOLAchievementConfiguration g_achievement_configuration;
 std::atomic<int> g_achievement_login_error{0};
+std::atomic<int> g_achievement_load_error{0};
+std::atomic<uint32_t> g_achievement_game_id{0};
+std::atomic<bool> g_achievement_active_cached{false};
+std::atomic<bool> g_achievement_game_loaded_cached{false};
+std::atomic<bool> g_achievement_hardcore_cached{false};
+#ifdef USE_RETRO_ACHIEVEMENTS
+Common::EventHook g_achievement_update_hook;
+#endif
 
 bool DOLHardcoreModeActive()
 {
@@ -58,14 +70,11 @@ void DOLApplyAchievementConfiguration()
   Config::SetCurrent(Config::RA_API_TOKEN, session.token);
   Config::SetCurrent(Config::RA_HARDCORE_ENABLED, session.hardcore);
   Config::SetCurrent(Config::RA_PROGRESS_ENABLED, session.notifications);
-  if (session.enabled)
-  {
-    // RA's Dolphin support requires single-core execution in both modes.
-    // This override is temporary and cannot be undone by the game's INI.
-    Config::SetCurrent(Config::MAIN_CPU_THREAD, false);
-  }
   if (session.hardcore)
   {
+    // Hardcore enforces deterministic single-core execution and blocks slowdown,
+    // free look, and cheats. Softcore preserves Dual Core by default.
+    Config::SetCurrent(Config::MAIN_CPU_THREAD, false);
     const float speed = Config::Get(Config::MAIN_EMULATION_SPEED);
     Config::SetCurrent(Config::MAIN_EMULATION_SPEED, speed < 1.0f ? 1.0f : speed);
     Config::SetCurrent(Config::FREE_LOOK_ENABLED, false);
@@ -82,10 +91,9 @@ void DOLClearAchievementOverrides()
   Config::ConfigChangeCallbackGuard guard;
   // BootManager normally clears these. A launch rejected before BootCore must
   // also release only our policy overrides, preserving the user's base values.
-  if (g_achievement_configuration.enabled)
-    Config::DeleteKey(Config::LayerType::CurrentRun, Config::MAIN_CPU_THREAD);
   if (g_achievement_configuration.hardcore)
   {
+    Config::DeleteKey(Config::LayerType::CurrentRun, Config::MAIN_CPU_THREAD);
     Config::DeleteKey(Config::LayerType::CurrentRun, Config::MAIN_EMULATION_SPEED);
     Config::DeleteKey(Config::LayerType::CurrentRun, Config::FREE_LOOK_ENABLED);
     Config::DeleteKey(Config::LayerType::CurrentRun, Config::MAIN_ENABLE_CHEATS);
@@ -100,7 +108,7 @@ void DOLConfigureAchievementSession(int32_t enabled, int32_t hardcore, int32_t n
   auto& achievements = AchievementManager::GetInstance();
   // A fresh launch cannot inherit a previous user's client or in-flight login.
   // Stop/restart ownership is enforced by the public C entry point's guards.
-  achievements.SetUpdateCallback({});
+  g_achievement_update_hook.reset();
   achievements.Shutdown();
 #endif
   DOLClearAchievementOverrides();
@@ -120,14 +128,20 @@ void DOLConfigureAchievementSession(int32_t enabled, int32_t hardcore, int32_t n
   }
   g_achievement_configuration = std::move(session);
   g_achievement_login_error = 0;
+  g_achievement_load_error = 0;
+  g_achievement_game_id = 0;
+  g_achievement_active_cached = false;
+  g_achievement_game_loaded_cached = false;
+  g_achievement_hardcore_cached = false;
   DOLApplyAchievementConfiguration();
 #ifdef USE_RETRO_ACHIEVEMENTS
   if (g_achievement_configuration.enabled)
   {
-    achievements.SetUpdateCallback([](const AchievementManager::UpdatedItems& update) {
-      if (update.failed_login_code)
-        g_achievement_login_error = update.failed_login_code;
-    });
+    g_achievement_update_hook = achievements.update_event.Register(
+        [](const AchievementManager::UpdatedItems& update) {
+          if (update.failed_login_code)
+            g_achievement_login_error = update.failed_login_code;
+        });
     // Keep Dolphin's native token login, hashing and award implementation.
     achievements.Init(nullptr);
   }
@@ -138,12 +152,17 @@ void DOLClearAchievementSession()
 {
 #ifdef USE_RETRO_ACHIEVEMENTS
   auto& achievements = AchievementManager::GetInstance();
-  achievements.SetUpdateCallback({});
+  g_achievement_update_hook.reset();
   achievements.Shutdown();
 #endif
   DOLClearAchievementOverrides();
   g_achievement_configuration = {};
   g_achievement_login_error = 0;
+  g_achievement_load_error = 0;
+  g_achievement_game_id = 0;
+  g_achievement_active_cached = false;
+  g_achievement_game_loaded_cached = false;
+  g_achievement_hardcore_cached = false;
   DOLApplyAchievementConfiguration();
 }
 
@@ -156,11 +175,28 @@ DOLAchievementRuntimeState DOLReadAchievementRuntimeState()
   auto* client = achievements.GetClient();
   const bool authenticated = g_achievement_configuration.enabled && client &&
       rc_client_get_user_info(client) != nullptr;
+  state.logged_in = authenticated;
   state.game_loaded = authenticated && achievements.IsGameLoaded();
   // A signed-in account is not a recognized/usable achievement set.
   state.active = state.game_loaded && rc_client_is_processing_required(client);
   state.hardcore_active = state.active && achievements.IsHardcoreModeActive();
-  state.login_error = authenticated ? 0 : g_achievement_login_error.load();
+  if (state.game_loaded)
+  {
+    const auto* game_info = rc_client_get_game_info(client);
+    state.game_id = (game_info && game_info->id > 0)
+                        ? game_info->id
+                        : g_achievement_game_id.load(std::memory_order_relaxed);
+    rc_client_user_game_summary_t summary{};
+    rc_client_get_user_game_summary(client, &summary);
+    state.unlocked_count = summary.num_unlocked_achievements;
+    state.total_count = summary.num_core_achievements;
+  }
+  const int login_err = authenticated ? 0 : g_achievement_login_error.load();
+  const int load_err = state.game_loaded ? 0 : g_achievement_load_error.load();
+  state.login_error = login_err ? login_err : load_err;
+  g_achievement_game_loaded_cached.store(state.game_loaded, std::memory_order_relaxed);
+  g_achievement_active_cached.store(state.active, std::memory_order_relaxed);
+  g_achievement_hardcore_cached.store(state.hardcore_active, std::memory_order_relaxed);
 #endif
   return state;
 }

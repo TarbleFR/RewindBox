@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "core": "azahar",
+  "framework": "azahar_libretro",
+  "upstream": "https://github.com/azahar-emu/azahar",
+  "tag": "2127.0-rc5",
+  "version": "2127.0-rc5",
+  "revision": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
+  "sourceArchive": {
+    "url": "https://github.com/azahar-emu/azahar/releases/download/2127.0-rc5/azahar-unified-source-2127.0-rc5.tar.xz",
+    "sha256": "09a441d9bae04c01143c393aaa3168231072bce65943cfd7b9c6565030479cb7",
+    "bytes": 43174580,
+    "root": "azahar-unified-source-2127.0-rc5"
+  },
+  "patch": "native/azahar/rewindbox-jit.patch",
+  "patchSHA256": "f3be8c3816962ecbd823abafc618c630e61f85819386b34f63202ddeae838c35",
+  "abiHeader": "packages/libretro_internal_bridge/ios/Classes/RewindBoxLibretroJit.h",
+  "abiHeaderSHA256": "84c59f2484336fa3c64bc68b51177211094083fd411f0b488fee6b79bda6bc22",
+  "abiHeaderInTree": "src/citra_libretro/RewindBoxLibretroJit.h",
+  "sourceDateEpoch": 1795224268,
+  "build": {
+    "kind": "cmake",
+    "configureUnsetEnv": [
+      "GITHUB_ACTIONS"
+    ],
+    "configure": [
+      "-DENABLE_LIBRETRO=ON",
+      "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
+      "-DCMAKE_C_FLAGS=-DIOS",
+      "-DCMAKE_CXX_FLAGS=-DIOS",
+      "-DIOS=ON",
+      "-DCMAKE_SYSTEM_NAME=iOS",
+      "-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0",
+      "-DCITRA_USE_PRECOMPILED_HEADERS=OFF",
+      "-DCMAKE_OSX_ARCHITECTURES=arm64",
+      "-DENABLE_OPT=OFF"
+    ],
+    "target": "citra_libretro",
+    "config": "Release",
+    "output": "bin/Release/azahar_libretro.dylib",
+    "strip": [
+      "-x"
+    ]
+  },
+  "expectedExports": [
+    "_rewindbox_libretro_jit_install"
+  ],
+  "expectedStrings": [
+    "2127.0-rc5",
+    "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
+    "citra_use_cpu_jit",
+    "citra_use_shader_jit",
+    "citra_use_fastinterp"
+  ],
+  "forbiddenImports": [
+    "_task_set_exception_ports",
+    "_mach_msg"
+  ],
+  "jitArenaBytes": 134217728,
+  "license": "GPL-3.0-or-later (Azahar); dynarmic 0BSD, oaknut MIT; RewindBox changes in native/azahar/rewindbox-jit.patch",
+  "noticeLicense": "GPLv3+",
+  "noticeLines": {
+    "Azahar 2127.0-alpha1 (GPLv3 or later).": "Azahar 2127.0-rc5 (GPLv3 or later).",
+    "Source and dependencies: https://github.com/azahar-emu/azahar/": "Source and dependencies: https://github.com/azahar-emu/azahar/releases/download/2127.0-rc5/azahar-unified-source-2127.0-rc5.tar.xz"
+  }
+}

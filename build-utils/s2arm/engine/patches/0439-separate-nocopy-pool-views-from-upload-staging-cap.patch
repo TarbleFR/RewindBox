@@ -1,0 +1,82 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 6b4351342..ea29d084e 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -7044,11 +7044,31 @@ static NSMutableArray *g_up_keep;
+ // up_begin flushes the batch once it holds UP_KEEP_CAP: between two texture uploads, where every recorded copy is complete; the upload commits before the open submission, so order is kept
+ #define UP_KEEP_CAP (256ull << 20)
+ #include "rb_upload_budget.h"
+-static uint64_t g_up_keep_bytes; static uint64_t g_up_cap_flushes, g_rb_upload_medium;
++static uint64_t g_up_keep_bytes; static uint64_t g_up_nocopy_bytes; static uint64_t g_up_cap_flushes, g_rb_upload_medium;
+ enum { RB_CPU_UPLOAD_BLOCK = 256 * 1024, RB_CPU_UPLOAD_BATCH = 2 * 1024 * 1024 };
+ static id<MTLBuffer> g_cpu_upload_block;
+ static NSUInteger g_cpu_upload_next;
++// RewindBox (patch 0439): zero-copy guest pool views (up_tex_src) allocate no
++// staging RAM; track them separately from g_up_keep_bytes so they do not trip
++// the tight upload staging cap or starve rb_stage_ring quota while still staying
++// retained in g_up_keep and bounded per upload CB. Opt-out: S2A_RB_UP_NOCOPY_SPLIT=0.
++static int rb_up_nocopy_split_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_UP_NOCOPY_SPLIT");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
+ static void up_keep_add(id<MTLBuffer> b) { if (!g_up_keep) g_up_keep = [NSMutableArray array]; [g_up_keep addObject:b]; g_up_keep_bytes += b.length; }
++static void up_keep_add_nocopy(id<MTLBuffer> b) {
++    if (!g_up_keep) g_up_keep = [NSMutableArray array];
++    [g_up_keep addObject:b];
++    if (rb_up_nocopy_split_on()) g_up_nocopy_bytes += b.length;
++    else g_up_keep_bytes += b.length;
++}
+ 
+ 
+ // The upload command buffer was discarded by the system (dropped along during GPU error recovery; the first frame on entering Travincal drops one every run): the objects of this batch of textures are built and the timestamps updated, but the content was never written in,
+@@ -7177,7 +7197,7 @@ static void up_flush_cause(unsigned reason) {
+     g_up_cb = nil; g_up_block = nil; g_up_block_off = g_up_block_size = 0;   // the block and the kept staging are retired by the upload's completion above
+     g_cpu_upload_block = nil;
+     g_cpu_upload_next = 0;
+-    [g_up_keep removeAllObjects]; g_up_keep_bytes = 0;
++    [g_up_keep removeAllObjects]; g_up_keep_bytes = 0; g_up_nocopy_bytes = 0;
+     up_diag();
+     g_nup_blits = 0; g_nup_decs = 0;
+     [g_up_texs removeAllObjects];
+@@ -7188,7 +7208,12 @@ static void up_begin(void) {
+     up_owner_check("up_begin");
+     uint64_t keep = UP_KEEP_CAP;
+     if (rb_gov_on()) keep = MIN(keep, MAX((uint64_t)UP_SLOT_BLOCK, rb_gov_quota(RB_GOV_UPLOAD) / MAX(1,rb_up_n())));
+-    if (g_up_cb && g_up_keep_bytes < keep) return;
++    uint64_t nocopy_cap = UP_KEEP_CAP;
++    if (rb_gov_on()) {
++        unsigned tier = atomic_load_explicit(&rb_gov_plan, memory_order_relaxed) & 3u;
++        nocopy_cap = tier == RB_GOV_NORMAL ? (64ull << 20) : (32ull << 20);
++    }
++    if (g_up_cb && g_up_keep_bytes < keep && (!rb_up_nocopy_split_on() || g_up_nocopy_bytes < nocopy_cap)) return;
+     if (g_up_cb) { up_flush_cause(UP_CAPACITY); g_up_cap_flushes++; }
+     unsigned nslots = (unsigned)rb_up_n();
+     unsigned slot = g_up_seq++ % nslots;   // RewindBox (patch 0082): rb_up_n() slots
+@@ -8534,7 +8559,7 @@ static id<MTLBuffer> up_tex_src(uint64_t addr, uint64_t len, uint64_t *off) {
+     uintptr_t pg = (uintptr_t)getpagesize(), a = (uintptr_t)addr & ~(pg - 1), b = ((uintptr_t)addr + len + pg - 1) & ~(pg - 1), ha = host + (a - base);
+     id<MTLBuffer> buf = [g_dev newBufferWithBytesNoCopy:(void *)ha length:b - a options:MTLResourceStorageModeShared deallocator:nil];
+     if (!buf) return nil;
+-    res_add(buf); up_keep_add(buf); *off = (uint64_t)addr - a;
++    res_add(buf); up_keep_add_nocopy(buf); *off = (uint64_t)addr - a;
+     g_up_src_n++; g_up_src_bytes += b - a;
+     return buf;
+ }
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 68698f6b6..7649b03a3 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -329,7 +329,7 @@ int nvn_be_shutdown_session(void) {
+     // Staging and submission arenas contain copies, but must not retain old
+     // no-copy texture owners through the upload batch or encoded commands.
+     rb_stage_retire();
+-    g_up_texs = nil; g_up_keep = nil; g_up_lost = nil; g_up_old = nil;
++    g_up_texs = nil; g_up_keep = nil; g_up_keep_bytes = 0; g_up_nocopy_bytes = 0; g_up_lost = nil; g_up_old = nil;
+     g_nup_blits = g_nup_decs = 0;
+     free(g_up_blits); g_up_blits = NULL; g_up_blitcap = 0;
+     free(g_up_decs); g_up_decs = NULL; g_up_deccap = 0;

@@ -5,10 +5,14 @@
 #include <atomic>
 #import "DolphinInternalBridgePlugin.h"
 #import "DolphinSessionMenu.h"
+#import <rewind_translation/RewindTranslation.h>
 #import "DolphinRetroAchievementsAccount.h"
 #include "DOLCheatCatalogue.h"
+#include <cmath>
 #include "NeoUnifiedNativeImport.h"
 #import "DolphinFramePacing.h"
+#import "RBLiveDiagnosticJournal.h"
+#include "DOLMetalFXCapabilities.h"
 #include "DolphinDisplayTrial.h"
 #include "DOLShaderStore.h"
 #include "DOLTextureSettings.h"
@@ -16,6 +20,7 @@
 #import "DolphinSessionLifecycle.h"
 #include "TouchController/DolphinPhoneShakeRouting.h"
 #include "TouchController/DolphinShakeAssignment.h"
+#include "TouchController/DolphinControllerProfiles.h"
 #include "DolphinPhoneShakePreferences.h"
 #import "DolphinExternalDisplay.h"
 #import "DolphinRecordingController.h"
@@ -24,6 +29,9 @@
 #import "DOLOrientationPolicy.h"
 #import "DOLSessionChromePolicy.h"
 #import "DOLOrientation.h"
+#import "DOLNetPlayIcon.h"
+#import "DOLNetPlayPreferences.h"
+#import "DolphinNetPlaySheet.h"
 #import <dolphin_internal_bridge/dolphin_internal_bridge-Swift.h>
 #import <GameController/GameController.h>
 
@@ -33,6 +41,7 @@
 #import <Security/Security.h>
 #import <UIKit/UIKit.h>
 #import <objc/message.h>
+#import <malloc/malloc.h>
 #import <poll.h>
 #import <stdio.h>
 #import <string.h>
@@ -80,6 +89,7 @@ int32_t neostation_dolphin_validate_wii_menu(const char* log_path);
 int32_t neostation_dolphin_launch_wii_menu(void* metal_layer, double metal_scale, const char* log_path);
 char* neostation_dolphin_performance_snapshot(void);
 int32_t neostation_dolphin_refresh_controllers(void);
+void neostation_dolphin_touch_event(int32_t controller, int32_t input, float value, int32_t axis);
 void neostation_dolphin_release_touches(void);
 
 void* SecTaskCreateFromSelf(CFAllocatorRef allocator);
@@ -104,6 +114,18 @@ static NSDictionary* DOLReadCheatSnapshot(void) {
   return [decoded isKindOfClass:NSDictionary.class]?decoded:nil;
 }
 
+static NSString* _Nullable DOLCalculateRAHash(NSString* path) {
+  if (!path.length) return nil;
+  using Fn = char* (*)(const char*);
+  Fn fn = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "neostation_dolphin_calculate_ra_hash"));
+  if (!fn) return nil;
+  char* raw = fn(path.fileSystemRepresentation);
+  if (!raw) return nil;
+  NSString* value = [NSString stringWithUTF8String:raw];
+  free(raw);
+  return value.length == 32 ? value.lowercaseString : nil;
+}
+
 static NSDictionary* DOLReadAchievementState(void) {
   char* text = neostation_dolphin_achievements_snapshot();
   if (!text) return nil;
@@ -111,6 +133,144 @@ static NSDictionary* DOLReadAchievementState(void) {
   free(text);
   id decoded = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
   return [decoded isKindOfClass:NSDictionary.class] ? decoded : nil;
+}
+
+static NSDictionary<NSString*, NSString*>* DOLBundledCoreIdentity(void) {
+  static NSDictionary<NSString*, NSString*>* identity = nil;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    NSString* commit = @"unknown";
+    NSString* sha256 = @"unknown";
+    NSString* path = [NSBundle.mainBundle.resourcePath
+        stringByAppendingPathComponent:@"Legal/Dolphin/identity.json"];
+    NSData* data = path.length ? [NSData dataWithContentsOfFile:path] : nil;
+    id decoded = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    if ([decoded isKindOfClass:NSDictionary.class]) {
+      if ([decoded[@"host_commit"] isKindOfClass:NSString.class] && [decoded[@"host_commit"] length])
+        commit = decoded[@"host_commit"];
+      if ([decoded[@"sha256"] isKindOfClass:NSString.class] && [decoded[@"sha256"] length])
+        sha256 = decoded[@"sha256"];
+    }
+    identity = @{@"commit": commit, @"sha256": sha256};
+  });
+  return identity;
+}
+
+// Optional NetPlay ABI symbols resolved via dlsym so older cores or isolated
+// syntax/host checks never fail to link.
+static NSDictionary* _Nullable DOLDecodeNetPlayJSON(char* _Nullable text) {
+  if (!text) return nil;
+  NSData* data = [NSData dataWithBytes:text length:strlen(text)];
+  free(text);
+  id decoded = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+  return [decoded isKindOfClass:NSDictionary.class] ? decoded : nil;
+}
+
+static NSString* DOLSerializeNetPlayJSON(NSDictionary* _Nullable payload) {
+  if (![payload isKindOfClass:NSDictionary.class]) return @"{}";
+  NSData* data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+  return data ? ([[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"{}") : @"{}";
+}
+
+static int32_t DOLNetPlayABI(void) {
+  typedef int32_t (*Fn)(void);
+  Fn fn = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "neostation_dolphin_netplay_abi"));
+  return fn ? fn() : 0;
+}
+
+static void DOLCoreSetBackgrounded(BOOL backgrounded) {
+  typedef int32_t (*Fn)(int32_t);
+  Fn fn = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "neostation_dolphin_set_backgrounded"));
+  if (fn) fn(backgrounded ? 1 : 0);
+}
+
+static NSDictionary* _Nullable DOLNetPlayVersion(void) {
+  typedef char* (*Fn)(void);
+  Fn fn = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "neostation_dolphin_netplay_version"));
+  return fn ? DOLDecodeNetPlayJSON(fn()) : nil;
+}
+
+static int32_t DOLNetPlaySetLibraryRoots(NSString* gcDir, NSString* wiiDir) {
+  typedef int32_t (*Fn)(const char*, const char*);
+  Fn fn = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "neostation_dolphin_netplay_set_library_roots"));
+  return fn ? fn(gcDir.fileSystemRepresentation, wiiDir.fileSystemRepresentation) : 0;
+}
+
+static NSDictionary* _Nullable DOLNetPlayListLocalGames(void) {
+  typedef char* (*Fn)(void);
+  Fn fn = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "neostation_dolphin_netplay_list_local_games"));
+  return fn ? DOLDecodeNetPlayJSON(fn()) : nil;
+}
+
+static NSDictionary* _Nullable DOLNetPlayIndexList(NSDictionary* _Nullable filters) {
+  typedef char* (*Fn)(const char*);
+  Fn fn = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "neostation_dolphin_netplay_index_list"));
+  return fn ? DOLDecodeNetPlayJSON(fn(DOLSerializeNetPlayJSON(filters).UTF8String)) : nil;
+}
+
+static NSDictionary* _Nullable DOLNetPlayDecryptSessionId(NSString* serverId, NSString* password) {
+  typedef char* (*Fn)(const char*, const char*);
+  Fn fn = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "neostation_dolphin_netplay_decrypt_session_id"));
+  return fn ? DOLDecodeNetPlayJSON(fn(serverId.UTF8String ?: "", password.UTF8String ?: "")) : nil;
+}
+
+static NSDictionary* _Nullable DOLNetPlayHost(NSDictionary* config) {
+  typedef char* (*Fn)(const char*);
+  Fn fn = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "neostation_dolphin_netplay_host"));
+  return fn ? DOLDecodeNetPlayJSON(fn(DOLSerializeNetPlayJSON(config).UTF8String)) : nil;
+}
+
+static NSDictionary* _Nullable DOLNetPlayJoin(NSDictionary* config) {
+  typedef char* (*Fn)(const char*);
+  Fn fn = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "neostation_dolphin_netplay_join"));
+  return fn ? DOLDecodeNetPlayJSON(fn(DOLSerializeNetPlayJSON(config).UTF8String)) : nil;
+}
+
+static NSDictionary* _Nullable DOLNetPlayState(void) {
+  typedef char* (*Fn)(void);
+  Fn fn = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "neostation_dolphin_netplay_state"));
+  return fn ? DOLDecodeNetPlayJSON(fn()) : nil;
+}
+
+static BOOL DOLNetPlayIsActiveFast(void) {
+  typedef int32_t (*Fn)(void);
+  static Fn fn = nullptr;
+  static BOOL resolved = NO;
+  if (!resolved) {
+    fn = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "neostation_dolphin_netplay_is_active"));
+    resolved = YES;
+  }
+  // Legacy cores without the lock-free flag fall back to polling DOLNetPlayState.
+  return fn ? (fn() != 0) : YES;
+}
+
+static BOOL DOLLastFrameSampleFast(double* outLastMs, double* outFps) {
+  typedef int32_t (*Fn)(double*, double*);
+  static Fn fn = nullptr;
+  static BOOL resolved = NO;
+  if (!resolved) {
+    fn = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "neostation_dolphin_last_frame_sample"));
+    resolved = YES;
+  }
+  return fn ? (fn(outLastMs, outFps) != 0) : NO;
+}
+
+static NSDictionary* _Nullable DOLNetPlayCommand(NSDictionary* command) {
+  typedef char* (*Fn)(const char*);
+  Fn fn = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "neostation_dolphin_netplay_command"));
+  return fn ? DOLDecodeNetPlayJSON(fn(DOLSerializeNetPlayJSON(command).UTF8String)) : nil;
+}
+
+static int32_t DOLNetPlayCommitBoot(void) {
+  typedef int32_t (*Fn)(void);
+  Fn fn = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "neostation_dolphin_netplay_commit_boot"));
+  return fn ? fn() : 0;
+}
+
+static int32_t DOLNetPlayLeave(void) {
+  typedef int32_t (*Fn)(void);
+  Fn fn = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "neostation_dolphin_netplay_leave"));
+  return fn ? fn() : 0;
 }
 
 static NSString* const kDolphinChannel = @"neostation/dolphin_internal";
@@ -229,14 +389,20 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
   }
 }
 
-@interface DOLDolphinViewController : UIViewController
+@interface DOLDolphinViewController : UIViewController <UIGestureRecognizerDelegate>
+/// The skin's orientations, or landscape while a controller hides the skin.
+- (UIInterfaceOrientationMask)skinOrientationMask;
 @property(nonatomic, readonly) MTKView* metalView;
 @property(nonatomic, copy, nullable) dispatch_block_t closeHandler;
 @property(nonatomic, copy, nullable) dispatch_block_t menuHandler;
+@property(nonatomic, copy, nullable) dispatch_block_t netplayHandler;
 @property(nonatomic, copy) NSString* menuLabel;
 @property(nonatomic, copy) NSDictionary<NSString*, NSString*>* labels;
 @property(nonatomic, strong) DolphinPerformanceOverlay* performanceOverlay;
 @property(nonatomic, strong) UIButton* performanceButton;
+@property(nonatomic, strong) UIButton* netplayButton;
+@property(nonatomic, strong) UIView* netplayBadge;
+@property(nonatomic, assign) BOOL netplayActive;
 @property(nonatomic, strong) UILabel* recordingIndicator;
 @property(nonatomic, assign) BOOL showingPerformance;
 @property(nonatomic, assign) NSUInteger performanceGeneration;
@@ -251,6 +417,7 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
 @property(nonatomic, assign) BOOL acceptsTouchInput;
 @property(nonatomic, strong) DolphinFramePacing* framePacing;
 @property(nonatomic, assign) NSUInteger controllerGeneration;
+@property(nonatomic, assign) NSInteger lastControlsSlot;
 // Build 442: dedicated output on an external screen; the hint replaces the
 // game image on the iPhone while the controls stay here.
 @property(nonatomic, strong, nullable) DolphinExternalDisplay* externalDisplay;
@@ -258,6 +425,8 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
 // Controller skins (docs/dolphin-skins.md): only when the console (or the
 // game) has a GameCube or Wii skin chosen in Consoles › Skins.
 @property(nonatomic, strong, nullable) DOLSkinOverlay* skinOverlay;
+@property(nonatomic, strong, nullable) RBTranslationSessionHandle* translationSession;
+@property(nonatomic, strong, nullable) RBMenuGamepadTrigger* menuGamepadTrigger;
 @property(nonatomic, assign) BOOL renderSurfaceLocked;
 @property(nonatomic, assign) CGSize lockedRenderSize;
 // The floating menu and performance buttons, and their two placements: beside
@@ -265,11 +434,15 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
 // skin's game screen (DOLSessionChromePolicy.h).
 @property(nonatomic, strong) UIButton* floatingMenuButton;
 @property(nonatomic, copy) NSArray<NSLayoutConstraint*>* chromeFloating;
+@property(nonatomic, copy) NSArray<NSLayoutConstraint*>* chromeFloatingWithNetPlay;
 @property(nonatomic, copy) NSArray<NSLayoutConstraint*>* chromeInScreen;
+@property(nonatomic, copy) NSArray<NSLayoutConstraint*>* chromeInScreenNetPlay;
 @property(nonatomic, strong) NSLayoutConstraint* performanceScreenLeading;
 @property(nonatomic, strong) NSLayoutConstraint* performanceScreenTop;
+- (void)placeSessionChrome;
 - (void)lockRenderSurface;
 - (void)placeRenderSurface;
+- (void)reloadSkinOverlay;
 - (void)syncSkinOverlay;
 - (void)refreshTouchVisibility;
 - (void)applyTouchVisibility;
@@ -279,6 +452,7 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
 
 @implementation DOLDolphinViewController {
   MTKView* _metalView;
+  UILongPressGestureRecognizer* _wiiTouchPointerGesture;
 }
 
 - (instancetype)init {
@@ -293,7 +467,7 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
 - (void)loadView {
   // Build 442: a plain container owns the Metal view (index 0) and the
   // controls above it, so the Metal view alone can move to an external screen.
-  UIView* container = [[UIView alloc] initWithFrame:UIScreen.mainScreen.bounds];
+  UIView* container = [[UIView alloc] initWithFrame:RBFoldableInitialBoundsForView(nil)];
   container.backgroundColor = UIColor.blackColor;
   container.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
   self.view = container;
@@ -306,6 +480,15 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
   _metalView.paused = YES;
   _metalView.backgroundColor = UIColor.blackColor;
   [container addSubview:_metalView];
+
+  UILongPressGestureRecognizer* wiiPointer =
+      [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleWiiTouchPointer:)];
+  wiiPointer.minimumPressDuration = 0.0;
+  wiiPointer.numberOfTouchesRequired = 1;
+  wiiPointer.cancelsTouchesInView = NO;
+  wiiPointer.delegate = self;
+  [_metalView addGestureRecognizer:wiiPointer];
+  _wiiTouchPointerGesture = wiiPointer;
 
   UILabel* hint = [UILabel new];
   hint.translatesAutoresizingMaskIntoConstraints = NO;
@@ -340,11 +523,19 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
   self.controllerMonitor = [[NeoTouchControllerMonitor alloc] initWithChangeHandler:^(__unused BOOL connected) {
     [weakController applyTouchVisibility];
   }];
+  self.menuGamepadTrigger = [RBMenuGamepadTrigger watchWithIsMenuOpen:^BOOL {
+    DOLDolphinViewController* strongController = weakController;
+    return strongController == nil || strongController.presentedViewController != nil || strongController.touchEditing;
+  } onOpenMenu:^{
+    DOLDolphinViewController* strongController = weakController;
+    if (strongController != nil) [strongController menuPressed:nil];
+  }];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(touchPreferenceChanged:)
       name:NeoTouchControllerPreferenceDidChangeNotification object:nil];
   // Controller skins (docs/dolphin-skins.md): a skin chosen for this console
   // or game replaces the DolphiniOS pad and shows the game in its screen.
-  // Without one there is no overlay and nothing below changes.
+  // Without one, Dolphin still locks and aspect-fits the Metal surface across
+  // landscape and portrait so touch overlays work in both orientations.
   DOLSkinOverlay* skin = [[DOLSkinOverlay alloc] initWithWii:self.wii gameKey:self.touchGameKey];
   if (skin.hasSkin) {
     skin.frame = container.bounds;
@@ -353,10 +544,19 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
     skin.layoutChanged = ^{ [weakController syncSkinOverlay]; };
     [container addSubview:skin];
     self.skinOverlay = skin;
-    self.touchOverlay.stateHandler = ^{ [weakController syncSkinOverlay]; };
-    // The skin places the Metal view; the container's turns no longer resize it.
-    _metalView.autoresizingMask = UIViewAutoresizingNone;
   }
+  self.touchOverlay.stateHandler = ^{
+    DOLDolphinViewController* strongController = weakController;
+    if (!strongController) return;
+    if (strongController.skinOverlay != nil) {
+      [strongController syncSkinOverlay];
+    } else {
+      [strongController placeRenderSurface];
+      [strongController syncSkinOrientation];
+    }
+  };
+  // placeRenderSurface always positions and fits the Metal view after launch.
+  _metalView.autoresizingMask = UIViewAutoresizingNone;
   self.acceptsTouchInput = YES;
   self.controllerGeneration = 1;
   for (NSString* name in @[GCKeyboardDidConnectNotification,GCKeyboardDidDisconnectNotification])
@@ -377,6 +577,33 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
   [close setImage:image forState:UIControlStateNormal];
   [close addTarget:self action:@selector(menuPressed:) forControlEvents:UIControlEventTouchUpInside];
   [self.view addSubview:close];
+
+  UIButton* netplay = [UIButton buttonWithType:UIButtonTypeSystem];
+  netplay.translatesAutoresizingMaskIntoConstraints = NO;
+  netplay.accessibilityLabel = self.labels[@"netplay.title"] ?: @"Netplay";
+  netplay.accessibilityIdentifier = @"dolphin.hud.netplay";
+  netplay.layer.cornerRadius = 18.0;
+  netplay.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.55];
+  netplay.tintColor = UIColor.whiteColor;
+  [netplay setImage:DOLNetPlayIconImage(CGSizeMake(22.0, 22.0)) forState:UIControlStateNormal];
+  [netplay addTarget:self action:@selector(netplayPressed:) forControlEvents:UIControlEventTouchUpInside];
+  UIView* badge = [UIView new];
+  badge.translatesAutoresizingMaskIntoConstraints = NO;
+  badge.backgroundColor = UIColor.systemGreenColor;
+  badge.layer.cornerRadius = 4.0;
+  badge.userInteractionEnabled = NO;
+  badge.hidden = YES;
+  [netplay addSubview:badge];
+  [NSLayoutConstraint activateConstraints:@[
+    [badge.widthAnchor constraintEqualToConstant:8.0],
+    [badge.heightAnchor constraintEqualToConstant:8.0],
+    [badge.trailingAnchor constraintEqualToAnchor:netplay.trailingAnchor constant:-6.0],
+    [badge.topAnchor constraintEqualToAnchor:netplay.topAnchor constant:6.0],
+  ]];
+  self.netplayBadge = badge;
+  self.netplayButton = netplay;
+  [self.view addSubview:netplay];
+
   UIButton* performance = [UIButton buttonWithType:UIButtonTypeSystem];
   performance.translatesAutoresizingMaskIntoConstraints = NO;
   performance.accessibilityLabel = self.labels[@"performance"] ?: @"Performance";
@@ -408,6 +635,14 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
     [self.performanceOverlay.leadingAnchor constraintEqualToAnchor:close.leadingAnchor],
     [self.performanceOverlay.topAnchor constraintEqualToAnchor:close.bottomAnchor constant:8.0],
   ];
+  self.chromeFloatingWithNetPlay = @[
+    [netplay.leadingAnchor constraintEqualToAnchor:close.trailingAnchor constant:8.0],
+    [netplay.centerYAnchor constraintEqualToAnchor:close.centerYAnchor],
+    [performance.leadingAnchor constraintEqualToAnchor:netplay.trailingAnchor constant:8.0],
+    [performance.centerYAnchor constraintEqualToAnchor:close.centerYAnchor],
+    [self.performanceOverlay.leadingAnchor constraintEqualToAnchor:close.leadingAnchor],
+    [self.performanceOverlay.topAnchor constraintEqualToAnchor:close.bottomAnchor constant:8.0],
+  ];
   self.performanceScreenLeading = [performance.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor];
   self.performanceScreenTop = [performance.topAnchor constraintEqualToAnchor:self.view.topAnchor];
   self.chromeInScreen = @[
@@ -415,23 +650,75 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
     [self.performanceOverlay.leadingAnchor constraintEqualToAnchor:performance.leadingAnchor],
     [self.performanceOverlay.topAnchor constraintEqualToAnchor:performance.bottomAnchor constant:8.0],
   ];
-  [NSLayoutConstraint activateConstraints:self.chromeFloating];
+  self.chromeInScreenNetPlay = @[
+    [netplay.leadingAnchor constraintEqualToAnchor:performance.trailingAnchor constant:8.0],
+    [netplay.centerYAnchor constraintEqualToAnchor:performance.centerYAnchor],
+  ];
   [NSLayoutConstraint activateConstraints:@[
+    [netplay.widthAnchor constraintEqualToConstant:44.0],
+    [netplay.heightAnchor constraintEqualToConstant:44.0],
     [performance.widthAnchor constraintEqualToConstant:44.0],
     [performance.heightAnchor constraintEqualToConstant:44.0],
     [self.recordingIndicator.leadingAnchor constraintEqualToAnchor:performance.trailingAnchor constant:8.0],
     [self.recordingIndicator.centerYAnchor constraintEqualToAnchor:performance.centerYAnchor],
-    [self.performanceOverlay.widthAnchor constraintEqualToConstant:300.0],
-    [self.performanceOverlay.heightAnchor constraintEqualToConstant:188.0],
+    [self.performanceOverlay.widthAnchor constraintEqualToConstant:268.0],
+    [self.performanceOverlay.heightAnchor constraintEqualToConstant:102.0],
     [close.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor constant:12.0],
     [close.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:12.0],
     [close.widthAnchor constraintEqualToConstant:44.0],
     [close.heightAnchor constraintEqualToConstant:44.0],
   ]];
+  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(netplayButtonVisibilityChanged:)
+      name:DOLNetPlayButtonVisibilityChangedNotification object:nil];
+  [self placeSessionChrome];
 }
 
 - (MTKView*)metalView {
   return _metalView;
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer*)gestureRecognizer shouldReceiveTouch:(UITouch*)touch {
+  if (gestureRecognizer != _wiiTouchPointerGesture) return YES;
+  if (!self.wii || !self.acceptsTouchInput || self.touchEditing || self.presentedViewController != nil) return NO;
+  // When touch controls or a skin are visible, they own Wii touch IR pointing.
+  // When a physical controller hides them, allow direct screen touch to steer the Wii pointer.
+  if (!self.touchOverlay.hidden) return NO;
+  if (self.skinOverlay != nil && !self.skinOverlay.hidden) return NO;
+  return touch.view == _metalView;
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer*)gestureRecognizer
+    shouldRequireFailureOfGestureRecognizer:(UIGestureRecognizer*)otherGestureRecognizer {
+  if (gestureRecognizer == _wiiTouchPointerGesture &&
+      [otherGestureRecognizer isKindOfClass:UIScreenEdgePanGestureRecognizer.class]) {
+    return YES;
+  }
+  return NO;
+}
+
+- (void)handleWiiTouchPointer:(UILongPressGestureRecognizer*)gesture {
+  if (!self.wii || !self.acceptsTouchInput || self.touchEditing || self.presentedViewController != nil) return;
+  if (gesture.state != UIGestureRecognizerStateBegan && gesture.state != UIGestureRecognizerStateChanged) return;
+  const CGRect rect = _metalView.bounds;
+  if (rect.size.width < 1.0 || rect.size.height < 1.0) return;
+  const CGPoint point = [gesture locationInView:_metalView];
+  if (!std::isfinite(point.x) || !std::isfinite(point.y)) return;
+  CGFloat gameWidth = rect.size.width;
+  CGFloat gameHeight = rect.size.height;
+  const CGFloat surfaceAR = gameWidth / gameHeight;
+  const CGFloat gameAR = 16.0 / 9.0;
+  if (gameAR <= surfaceAR) {
+    gameWidth = gameHeight * gameAR;
+  } else {
+    gameHeight = gameWidth / gameAR;
+  }
+  if (gameWidth < 1.0 || gameHeight < 1.0) return;
+  const float px = static_cast<float>(MIN(MAX((point.x - CGRectGetMidX(rect)) / (gameWidth * 0.5), -1.0), 1.0));
+  const float py = static_cast<float>(MIN(MAX((point.y - CGRectGetMidY(rect)) / (gameHeight * 0.5), -1.0), 1.0));
+  neostation_dolphin_touch_event(4, 112, py, 1);
+  neostation_dolphin_touch_event(4, 113, py, 1);
+  neostation_dolphin_touch_event(4, 114, px, 1);
+  neostation_dolphin_touch_event(4, 115, px, 1);
 }
 
 - (void)releaseTouchInput {
@@ -442,16 +729,64 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
 
 #pragma mark Controller skins (docs/dolphin-skins.md)
 
+- (void)viewWillTransitionToSize:(CGSize)size
+       withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
+  [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
+  [self.skinOverlay releaseAllInputs];
+  neostation_dolphin_release_touches();
+  __weak __typeof__(self) weakSelf = self;
+  [coordinator animateAlongsideTransition:nil
+                               completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> ctx) {
+                                 __strong __typeof__(weakSelf) s = weakSelf;
+                                 if (s == nil) return;
+                                 [s.view setNeedsLayout];
+                                 [s.view layoutIfNeeded];
+                               }];
+}
+
 - (void)viewDidLayoutSubviews {
   [super viewDidLayoutSubviews];
-  if (self.skinOverlay == nil) return;
-  [self.skinOverlay layoutIfNeeded];
-  [self syncSkinOverlay];
+  [self.translationSession setNeedsLayoutUpdate];
+  if (self.skinOverlay != nil) {
+    [self.skinOverlay layoutIfNeeded];
+    [self syncSkinOverlay];
+  } else {
+    [self placeRenderSurface];
+    [self syncSkinOrientation];
+  }
 }
 
 // The skin's art stays under a menu (only its input stops); a connected
 // controller (the console's preference) and the layout editor hide it, and
 // the DolphiniOS pad is hidden while it shows.
+- (void)reloadSkinOverlay {
+  if (self.skinOverlay != nil) {
+    [self.skinOverlay releaseAllInputs];
+    [self.skinOverlay removeFromSuperview];
+    self.skinOverlay = nil;
+  }
+  [DOLSkinOverlay clearImageCache];
+  DOLSkinOverlay* skin = [[DOLSkinOverlay alloc] initWithWii:self.wii gameKey:self.touchGameKey];
+  if (skin.hasSkin && self.touchOverlay != nil && self.touchOverlay.superview != nil) {
+    UIView* container = self.touchOverlay.superview;
+    skin.frame = container.bounds;
+    skin.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    __weak DOLDolphinViewController* weakController = self;
+    skin.menuHandler = ^{ [weakController menuPressed:nil]; };
+    skin.layoutChanged = ^{ [weakController syncSkinOverlay]; };
+    [container insertSubview:skin aboveSubview:self.touchOverlay];
+    self.skinOverlay = skin;
+    [skin layoutIfNeeded];
+    [self syncSkinOverlay];
+  } else {
+    self.touchOverlay.padHiddenBySkin = NO;
+    [self applyTouchVisibility];
+    [self placeRenderSurface];
+    [self placeSessionChrome];
+    [self syncSkinOrientation];
+  }
+}
+
 - (void)syncSkinOverlay {
   DOLSkinOverlay* skin = self.skinOverlay;
   if (skin == nil) return;
@@ -465,53 +800,131 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
   self.touchOverlay.padHiddenBySkin = shown;
   [self placeRenderSurface];
   [self placeSessionChrome];
+  [self syncSkinOrientation];
+}
+
+// The skin's orientations apply only while the skin can show. Without a skin,
+// while editing the DolphiniOS touch layout, or when a connected controller
+// hides the skin, the session rotates freely between portrait and landscape.
+// The locked Metal surface is aspect-fitted, never stretched (placeRenderSurface).
+- (UIInterfaceOrientationMask)skinOrientationMask {
+  DOLSkinOverlay* skin = self.skinOverlay;
+  if (skin == nil || self.touchEditing) return UIInterfaceOrientationMaskAllButUpsideDown;
+  if (!self.touchEditing &&
+      NeoTouchControlsShouldHide([self touchConsole], self.controllerMonitor.connected, YES, NO, NO)) {
+    return UIInterfaceOrientationMaskAllButUpsideDown;
+  }
+  return skin.supportedOrientationMask;
+}
+
+- (void)syncSkinOrientation {
+  // Only while presented: the dismissal releases the application mask (0).
+  if (self.presentingViewController == nil || self.isBeingDismissed) return;
+  const UIInterfaceOrientationMask mask = [self skinOrientationMask];
+  if (DOLOrientationGameMask() == mask) return;
+  DOLOrientationSetGameMask(mask);
+  [self setNeedsUpdateOfSupportedInterfaceOrientations];
 }
 
 // The session's floating buttons never cover the skin's controls
 // (DOLSessionChromePolicy.h): its own Menu replaces the floating one, and the
 // performance toggle moves into the corner of the skin's game screen.
+// The Netplay multiplayer button sits immediately beside the menu button and
+// can be hidden from the in-game menu.
 - (void)placeSessionChrome {
   DOLSkinOverlay* skin = self.skinOverlay;
   UIButton* menu = self.floatingMenuButton;
-  if (skin == nil || menu == nil || self.performanceButton == nil) return;
-  const BOOL shown = !skin.hidden && skin.layoutActive && !CGRectIsNull(skin.screenFrame);
+  UIButton* netplay = self.netplayButton;
+  if (menu == nil || self.performanceButton == nil) return;
+  const BOOL shown = skin != nil && !skin.hidden && skin.layoutActive && !CGRectIsNull(skin.screenFrame);
   const CGRect screen = shown ? [skin convertRect:skin.screenFrame toView:self.view] : CGRectZero;
   const DOLChromePlacement placement = DOLSessionChromePlace(
-      shown, skin.hasMenuControl,
+      shown, skin != nil && skin.hasMenuControl,
       (DOLChromeRect){screen.origin.x, screen.origin.y, screen.size.width, screen.size.height}, 44.0, 8.0);
+  const BOOL userHidesNetPlay = DOLNetPlayButtonHidden();
   // Only real changes: this runs from viewDidLayoutSubviews.
   if (menu.hidden != !placement.showMenuButton) menu.hidden = !placement.showMenuButton;
-  const BOOL inScreen = self.chromeInScreen.firstObject.active;
   if (placement.performanceInScreen) {
     if (self.performanceScreenLeading.constant != placement.performanceX)
       self.performanceScreenLeading.constant = placement.performanceX;
     if (self.performanceScreenTop.constant != placement.performanceY)
       self.performanceScreenTop.constant = placement.performanceY;
-    if (inScreen) return;
+    const BOOL showInScreenNetPlay = !userHidesNetPlay && screen.size.width >= (2 * 44.0 + 3 * 8.0);
+    if (netplay.hidden != !showInScreenNetPlay) netplay.hidden = !showInScreenNetPlay;
     [NSLayoutConstraint deactivateConstraints:self.chromeFloating];
-    [NSLayoutConstraint activateConstraints:self.chromeInScreen];
+    [NSLayoutConstraint deactivateConstraints:self.chromeFloatingWithNetPlay];
+    if (!self.chromeInScreen.firstObject.active)
+      [NSLayoutConstraint activateConstraints:self.chromeInScreen];
+    if (showInScreenNetPlay && !self.chromeInScreenNetPlay.firstObject.active)
+      [NSLayoutConstraint activateConstraints:self.chromeInScreenNetPlay];
+    else if (!showInScreenNetPlay && self.chromeInScreenNetPlay.firstObject.active)
+      [NSLayoutConstraint deactivateConstraints:self.chromeInScreenNetPlay];
   } else {
-    if (!inScreen) return;
+    const BOOL showFloatingNetPlay = !userHidesNetPlay && placement.showMenuButton;
+    if (netplay.hidden != !showFloatingNetPlay) netplay.hidden = !showFloatingNetPlay;
     [NSLayoutConstraint deactivateConstraints:self.chromeInScreen];
-    [NSLayoutConstraint activateConstraints:self.chromeFloating];
+    [NSLayoutConstraint deactivateConstraints:self.chromeInScreenNetPlay];
+    if (showFloatingNetPlay) {
+      [NSLayoutConstraint deactivateConstraints:self.chromeFloating];
+      if (!self.chromeFloatingWithNetPlay.firstObject.active)
+        [NSLayoutConstraint activateConstraints:self.chromeFloatingWithNetPlay];
+    } else {
+      [NSLayoutConstraint deactivateConstraints:self.chromeFloatingWithNetPlay];
+      if (!self.chromeFloating.firstObject.active)
+        [NSLayoutConstraint activateConstraints:self.chromeFloating];
+    }
   }
 }
 
+- (void)netplayButtonVisibilityChanged:(__unused NSNotification*)notification {
+  if (!NSThread.isMainThread) {
+    dispatch_async(dispatch_get_main_queue(), ^{ [self placeSessionChrome]; });
+    return;
+  }
+  [self placeSessionChrome];
+}
+
+- (void)setNetplayActive:(BOOL)netplayActive {
+  _netplayActive = netplayActive;
+  self.netplayBadge.hidden = !netplayActive;
+  self.netplayButton.tintColor = netplayActive ? UIColor.systemGreenColor : UIColor.whiteColor;
+}
+
 // Dolphin reads its render surface once, when the core starts. Until then
-// the Metal view takes the shape of the skin's screen; afterwards it keeps
-// that size and only a transform moves it (as on the external screen).
+// the Metal view takes the shape of the skin's screen (or the view bounds);
+// afterwards it keeps that drawable size and only a transform moves/fits it
+// across landscape, portrait, touch overlays, and skins (never stretched).
 - (void)placeRenderSurface {
   DOLSkinOverlay* skin = self.skinOverlay;
   MTKView* render = _metalView;
-  if (skin == nil || render == nil || self.externalDisplay.active || render.superview != self.view) return;
+  if (render == nil || self.externalDisplay.active || render.superview != self.view) return;
   const CGRect bounds = self.view.bounds;
   if (bounds.size.width < 1 || bounds.size.height < 1) return;
-  const BOOL inScreen = !skin.hidden && skin.layoutActive && !CGRectIsNull(skin.screenFrame) &&
+  const BOOL inScreen = skin != nil && !skin.hidden && skin.layoutActive && !CGRectIsNull(skin.screenFrame) &&
       skin.screenFrame.size.width >= 1 && skin.screenFrame.size.height >= 1;
-  const CGRect target = inScreen ? [skin convertRect:skin.screenFrame toView:self.view] : bounds;
+  const BOOL portraitWithTouchOverlay =
+      !inScreen && bounds.size.height > bounds.size.width && self.touchOverlay != nil && !self.touchOverlay.hidden;
+  const RBFoldableDisplayLayout fold = RBFoldableLayoutForView(self.view);
+  CGRect target = inScreen ? [skin convertRect:skin.screenFrame toView:self.view] : bounds;
+  if (!inScreen && fold.divisionAxis == RBFoldableDivisionAxisHorizontal &&
+      fold.primarySegmentRect.size.width >= 64.0 && fold.primarySegmentRect.size.height >= 64.0) {
+    // Clamshell / tabletop fold (e.g. iPhone Duo): keep the game picture on the
+    // upper half above the physical crease so it never straddles the fold.
+    target = fold.primarySegmentRect;
+  } else if (portraitWithTouchOverlay) {
+    const CGFloat topChrome =
+        (self.floatingMenuButton != nil && !self.floatingMenuButton.hidden) ? 56.0 : 8.0;
+    const CGFloat topInset = self.view.safeAreaInsets.top + topChrome;
+    if (bounds.size.height - topInset >= 64.0) {
+      target = CGRectMake(0.0, topInset, bounds.size.width, bounds.size.height - topInset);
+    }
+  }
   if (!self.renderSurfaceLocked) {
     render.transform = CGAffineTransformIdentity;
     render.frame = CGRectIntegral(target);
+    if (self.touchOverlay != nil) {
+      self.touchOverlay.gameScreenRect = [self.view convertRect:render.frame toView:self.touchOverlay];
+    }
     return;
   }
   const CGSize size = self.lockedRenderSize;
@@ -523,56 +936,67 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
     render.transform = CGAffineTransformIdentity;
     render.bounds = CGRectMake(0, 0, size.width, size.height);
     render.center = CGPointMake(CGRectGetMidX(whole), CGRectGetMidY(whole));
+    if (self.touchOverlay != nil) {
+      self.touchOverlay.gameScreenRect = [self.view convertRect:render.frame toView:self.touchOverlay];
+    }
     return;
   }
-  // Another place (the other orientation's screen, the whole view without the skin):
-  // fitted inside it with one scale, never stretched.
+  // Another place (the other orientation's screen, portrait above touch controls,
+  // or the whole view without a skin): fitted inside it with one scale, never stretched.
   const CGFloat scale = MIN(target.size.width / size.width, target.size.height / size.height);
   render.transform = CGAffineTransformIdentity;
   render.bounds = CGRectMake(0, 0, size.width, size.height);
-  render.center = CGPointMake(CGRectGetMidX(target), CGRectGetMidY(target));
+  const CGFloat fittedHeight = size.height * scale;
+  const CGFloat centerY = portraitWithTouchOverlay
+      ? (CGRectGetMinY(target) + fittedHeight * 0.5)
+      : CGRectGetMidY(target);
+  render.center = CGPointMake(CGRectGetMidX(target), centerY);
   render.transform = CGAffineTransformMakeScale(scale, scale);
+  if (self.touchOverlay != nil) {
+    self.touchOverlay.gameScreenRect = [self.view convertRect:render.frame toView:self.touchOverlay];
+  }
 }
 
 - (void)lockRenderSurface {
   if (self.renderSurfaceLocked) return;
   DOLSkinOverlay* skin = self.skinOverlay;
+  [self.view layoutIfNeeded];
   if (skin != nil) {
-    [self.view layoutIfNeeded];
     [skin layoutIfNeeded];
     [self syncSkinOverlay];
-    // The core reads the surface now and keeps its size, so it must have the shape of
-    // the game's place in the bounds the session SETTLES in. Right after the presentation
-    // UIKit may still give the bounds of the screen that opened the session: a phone held
-    // sideways (the RewindBox menu) opening a portrait-only skin would lock a full-screen
-    // landscape surface, later fitted into the upright skin's screen with bands above
-    // and below.
-    CGRect settled = self.view.bounds;
-    if (DOLPolicyBoundsWillTurn((unsigned)skin.supportedOrientationMask, settled.size.width, settled.size.height)) {
-      settled = CGRectMake(0, 0, settled.size.height, settled.size.width);
-    }
-    const BOOL skinShown = !self.touchEditing &&
-        !NeoTouchControlsShouldHide([self touchConsole], self.controllerMonitor.connected, YES, NO, NO);
-    CGRect target = skinShown ? [skin screenFrameForBounds:settled] : CGRectNull;
-    if (CGRectIsNull(target) || target.size.width < 1 || target.size.height < 1) target = settled;
-    if (!self.externalDisplay.active && _metalView.superview == self.view && settled.size.width >= 1 &&
-        settled.size.height >= 1) {
-      const CGSize size = CGRectIntegral(target).size;
-      _metalView.transform = CGAffineTransformIdentity;
-      _metalView.bounds = CGRectMake(0, 0, size.width, size.height);
-      [_metalView layoutIfNeeded];
-      // The drawable keeps the size Dolphin reads now, whatever moves the view.
-      _metalView.autoResizeDrawable = NO;
-      const CGFloat scale = _metalView.contentScaleFactor;
-      _metalView.drawableSize = CGSizeMake(round(size.width * scale), round(size.height * scale));
-    } else {
-      [_metalView layoutIfNeeded];
-      _metalView.autoResizeDrawable = NO;
-    }
+  }
+  // The core reads the surface now and keeps its size, so it must have the shape of
+  // the game's place in the bounds the session SETTLES in. Right after the presentation
+  // UIKit may still give the bounds of the screen that opened the session: a phone held
+  // sideways (the RewindBox menu) opening a portrait-only skin would lock a full-screen
+  // landscape surface, later fitted into the upright skin's screen with bands above
+  // and below.
+  CGRect settled = self.view.bounds;
+  if (DOLPolicyBoundsWillTurn((unsigned)[self skinOrientationMask], settled.size.width, settled.size.height)) {
+    settled = CGRectMake(0, 0, settled.size.height, settled.size.width);
+  }
+  const BOOL skinShown = skin != nil && !self.touchEditing &&
+      !NeoTouchControlsShouldHide([self touchConsole], self.controllerMonitor.connected, YES, NO, NO);
+  CGRect target = skinShown ? [skin screenFrameForBounds:settled] : CGRectNull;
+  if (CGRectIsNull(target) || target.size.width < 1 || target.size.height < 1) target = settled;
+  if (!self.externalDisplay.active && _metalView.superview == self.view && settled.size.width >= 1 &&
+      settled.size.height >= 1) {
+    const CGSize size = CGRectIntegral(target).size;
+    _metalView.autoresizingMask = UIViewAutoresizingNone;
+    _metalView.transform = CGAffineTransformIdentity;
+    _metalView.bounds = CGRectMake(0, 0, size.width, size.height);
+    [_metalView layoutIfNeeded];
+    // The drawable keeps the size Dolphin reads now, whatever moves or rotates the view.
+    _metalView.autoResizeDrawable = NO;
+    const CGFloat scale = _metalView.contentScaleFactor;
+    _metalView.drawableSize = CGSizeMake(round(size.width * scale), round(size.height * scale));
+  } else {
+    [_metalView layoutIfNeeded];
+    _metalView.autoResizeDrawable = NO;
   }
   self.lockedRenderSize = _metalView.bounds.size;
   self.renderSurfaceLocked = YES;
-  if (skin != nil) [self placeRenderSurface];
+  [self placeRenderSurface];
 }
 
 - (void)suspendTouchInput {
@@ -592,8 +1016,10 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
     dispatch_async(dispatch_get_main_queue(), ^{ [self refreshTouchVisibility]; });
     return;
   }
-  if (!self.acceptsTouchInput) return;
+  // Always record controller hotplug changes even while touch input is suspended
+  // (e.g. menu open, layout editor, or external display transition).
   [self markControllersChanged];
+  if (!self.acceptsTouchInput) return;
   [self releaseTouchInput];
   [self.controllerMonitor refresh];
   [self applyTouchVisibility];
@@ -630,8 +1056,15 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
   if (hidden && !self.touchOverlay.hidden) {
     [self.touchOverlay cancelTouchInteractions];
     [self releaseTouchInput];
+    if (self.controllerMonitor.connected) [DOLSkinOverlay clearImageCache];
   }
   self.touchOverlay.hidden = hidden;
+  if (self.skinOverlay != nil) {
+    [self syncSkinOverlay];
+  } else {
+    [self placeRenderSurface];
+    [self syncSkinOrientation];
+  }
 }
 
 - (void)beginTouchLayoutEditing:(dispatch_block_t)completion {
@@ -645,6 +1078,12 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
   [self releaseTouchInput];
   self.touchOverlay.userInteractionEnabled = NO;
   self.touchOverlay.hidden = NO;
+  if (self.skinOverlay != nil) {
+    [self syncSkinOverlay];
+  } else {
+    [self placeRenderSurface];
+    [self syncSkinOrientation];
+  }
   NeoTouchLayoutEditor* editor = [[NeoTouchLayoutEditor alloc] initWithHost:self.touchLayout
       layoutKey:self.touchLayout.layoutKey gameKey:self.touchLayout.gameKey title:self.touchGameTitle
       locale:self.labels[@"__locale"] store:NeoTouchLayoutStore.sharedStore];
@@ -662,6 +1101,7 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
 }
 
 - (void)dealloc {
+  [self.menuGamepadTrigger invalidate];
   [self.externalDisplay stop];
   [self.framePacing stop];
   [self.controllerMonitor invalidate];
@@ -686,6 +1126,10 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
   if (self.menuHandler != nil) self.menuHandler();
 }
 
+- (void)netplayPressed:(__unused id)sender {
+  if (self.netplayHandler != nil) self.netplayHandler();
+}
+
 - (BOOL)prefersHomeIndicatorAutoHidden {
   return YES;
 }
@@ -698,8 +1142,7 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
   // Portrait skins (docs/dolphin-skins.md): portrait only for a portrait-only
   // skin, both for a skin with two layouts, landscape without a skin. UIKit
   // intersects this with the application mask (DOLOrientation).
-  if (self.skinOverlay != nil) return self.skinOverlay.supportedOrientationMask;
-  return UIInterfaceOrientationMaskLandscape;
+  return [self skinOrientationMask];
 }
 
 @end
@@ -1060,11 +1503,123 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
   return YES;
 }
 
+static BOOL DOLIsGamepadSynthesizedMenuPress(UIPress* _Nullable press) {
+  if (!press) return NO;
+  if (@available(iOS 13.4, *)) {
+    if (press.key != nil) return NO;
+  }
+  switch (press.type) {
+    case UIPressTypeMenu:
+    case UIPressTypeSelect:
+    case UIPressTypeUpArrow:
+    case UIPressTypeDownArrow:
+    case UIPressTypeLeftArrow:
+    case UIPressTypeRightArrow:
+    case UIPressTypePlayPause:
+      return YES;
+    default:
+      return NO;
+  }
+}
+
+static NSSet<UIPress*>* DOLFilterGamepadMenuPresses(NSSet<UIPress*>* presses) {
+  if (presses.count == 0) return presses;
+  NSMutableSet<UIPress*>* kept = nil;
+  for (UIPress* press in presses) {
+    if (DOLIsGamepadSynthesizedMenuPress(press)) {
+      if (!kept) kept = [presses mutableCopy];
+      [kept removeObject:press];
+    }
+  }
+  return kept ?: presses;
+}
+
+static void DOLStripMenuPressRecognizers(UIView* _Nullable view) {
+  if (!view) return;
+  for (UIGestureRecognizer* gr in view.gestureRecognizers) {
+    if ([gr.allowedPressTypes containsObject:@(UIPressTypeMenu)]) {
+      NSMutableArray<NSNumber*>* kept = [NSMutableArray array];
+      for (NSNumber* type in gr.allowedPressTypes) {
+        if (type.integerValue != UIPressTypeMenu) [kept addObject:type];
+      }
+      gr.allowedPressTypes = kept;
+    }
+  }
+}
+
+@interface DOLSessionNavigationController : UINavigationController <UIAdaptivePresentationControllerDelegate>
+@property(nonatomic, assign) BOOL intentionalDismiss;
+@property(nonatomic, copy, nullable) dispatch_block_t onUnexpectedDismiss;
+- (void)markIntentionalDismiss;
+@end
+
+@implementation DOLSessionNavigationController
+
+- (void)markIntentionalDismiss {
+  self.intentionalDismiss = YES;
+  self.onUnexpectedDismiss = nil;
+}
+
+- (void)fireUnexpectedDismissIfNeeded {
+  if (self.intentionalDismiss) return;
+  dispatch_block_t callback = self.onUnexpectedDismiss;
+  self.onUnexpectedDismiss = nil;
+  if (callback) callback();
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+  [super viewDidAppear:animated];
+  DOLStripMenuPressRecognizers(self.viewIfLoaded);
+  DOLStripMenuPressRecognizers(self.viewIfLoaded.superview);
+  DOLStripMenuPressRecognizers(self.presentationController.containerView);
+}
+
+- (void)viewDidDisappear:(BOOL)animated {
+  [super viewDidDisappear:animated];
+  if (self.isBeingDismissed || (self.presentingViewController == nil && self.viewIfLoaded.window == nil)) {
+    [self fireUnexpectedDismissIfNeeded];
+  }
+}
+
+- (void)presentationControllerDidDismiss:(UIPresentationController*)presentationController {
+  (void)presentationController;
+  [self fireUnexpectedDismissIfNeeded];
+}
+
+- (void)pressesBegan:(NSSet<UIPress*>*)presses withEvent:(nullable UIPressesEvent*)event {
+  NSSet<UIPress*>* filtered = DOLFilterGamepadMenuPresses(presses);
+  if (filtered.count == 0) return;
+  [super pressesBegan:filtered withEvent:event];
+}
+
+- (void)pressesChanged:(NSSet<UIPress*>*)presses withEvent:(nullable UIPressesEvent*)event {
+  NSSet<UIPress*>* filtered = DOLFilterGamepadMenuPresses(presses);
+  if (filtered.count == 0) return;
+  [super pressesChanged:filtered withEvent:event];
+}
+
+- (void)pressesEnded:(NSSet<UIPress*>*)presses withEvent:(nullable UIPressesEvent*)event {
+  NSSet<UIPress*>* filtered = DOLFilterGamepadMenuPresses(presses);
+  if (filtered.count == 0) return;
+  [super pressesEnded:filtered withEvent:event];
+}
+
+- (void)pressesCancelled:(NSSet<UIPress*>*)presses withEvent:(nullable UIPressesEvent*)event {
+  NSSet<UIPress*>* filtered = DOLFilterGamepadMenuPresses(presses);
+  if (filtered.count == 0) return;
+  [super pressesCancelled:filtered withEvent:event];
+}
+
+@end
+
 @interface DolphinInternalBridgePlugin ()
 @property(nonatomic, strong) FlutterMethodChannel* channel;
 @property(atomic, assign) uint64_t achievementPresentationSession;
 @property(atomic, copy, nullable) NSDictionary* achievementConfiguration;
 @property(nonatomic, copy, nullable) NSDictionary* lastAchievementState;
+@property(nonatomic, strong) NSMutableDictionary<NSNumber*, NSMutableDictionary*>* achievementCatalog;
+@property(nonatomic, strong) NSMutableArray<NSNumber*>* achievementOrder;
+@property(nonatomic, assign) uint64_t achievementCatalogSession;
 // Consecutive runtime polls with a recognized game but nothing to process.
 @property(nonatomic, assign) NSUInteger achievementIdlePolls;
 @property(atomic, strong, nullable) DOLDolphinViewController* dolphinController;
@@ -1073,16 +1628,20 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
 // Build 442: 10 Hz frame-time sub-sampler on the runtime queue (trace only).
 @property(atomic, strong, nullable) dispatch_source_t frameSampler;
 @property(nonatomic, copy, nullable) NSString* activeLogPath;
-@property(nonatomic, assign) BOOL launchInProgress;
+@property(atomic, assign) BOOL launchInProgress;
 @property(atomic, assign) BOOL stopInProgress;
+@property(atomic, assign) BOOL pausedForBackground;
 @property(nonatomic, assign) BOOL monitorPollInProgress;
-@property(nonatomic, strong, nullable) UINavigationController* sessionMenu;
+@property(nonatomic, strong, nullable) DOLSessionNavigationController* sessionMenu;
+@property(nonatomic, strong, nullable) DOLSessionNavigationController* netplaySheet;
 @property(nonatomic, assign) BOOL menuOpening;
 @property(nonatomic, assign) BOOL wiiSession;
 @property(nonatomic, assign) BOOL systemMenuSession;
+@property(atomic, assign) BOOL netplayBootTransition;
 @property(nonatomic, copy, nullable) NSString* saveSessionToken;
 @property(nonatomic, copy) NSDictionary<NSString*, NSString*>* menuLabels;
 @property(nonatomic, copy) NSString* activeGameTitle;
+@property(nonatomic, copy) NSString* activeGamePath;
 @property(nonatomic, copy) NSString* activeUserDirectory;
 /// Build 450: the Sys folder of the session (official post-processing shaders).
 @property(nonatomic, copy) NSString* activeSystemDirectory;
@@ -1099,10 +1658,13 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
 @property(nonatomic, assign) BOOL recordingOperation;
 @property(nonatomic, weak, nullable) DOLDolphinViewController* recordingOwner;
 @property(nonatomic, assign) BOOL recordingFailed;
+@property(atomic, assign) uint64_t liveTelemetryGeneration;
+@property(nonatomic, assign) NSTimeInterval lastLiveTelemetryAt;
 @end
 
 @implementation DolphinInternalBridgePlugin {
   dispatch_queue_t _runtimeQueue;
+  dispatch_queue_t _netplayNetworkQueue;
 }
 
 // Invoked only from the serial runtime queue. The central publisher filters
@@ -1121,9 +1683,23 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
   // final status, not an initialization still in progress.
   self.achievementIdlePolls = (code.length == 0 && gameLoaded && !active) ? self.achievementIdlePolls + 1 : 0;
   if (self.achievementIdlePolls >= 2 && [configuration[@"enabled"] boolValue]) code = @"RA_NO_ACHIEVEMENTS";
-  NSDictionary* state = @{@"active": @(active),
+  const BOOL loggedIn = [native[@"loggedIn"] boolValue];
+  const uint32_t gameId = [native[@"gameId"] isKindOfClass:NSNumber.class]
+                              ? [native[@"gameId"] unsignedIntValue]
+                              : 0u;
+  const uint32_t unlockedCount = [native[@"unlockedCount"] isKindOfClass:NSNumber.class]
+                                     ? [native[@"unlockedCount"] unsignedIntValue]
+                                     : 0u;
+  const uint32_t totalCount = [native[@"totalCount"] isKindOfClass:NSNumber.class]
+                                  ? [native[@"totalCount"] unsignedIntValue]
+                                  : 0u;
+  NSDictionary* state = @{@"loggedIn": @(loggedIn),
+      @"active": @(active),
       @"gameLoaded": @(gameLoaded),
       @"hardcoreActive": @([native[@"hardcoreActive"] boolValue]),
+      @"gameId": @(gameLoaded ? gameId : 0u),
+      @"unlockedCount": @(unlockedCount),
+      @"totalCount": @(totalCount),
       @"errorCode": code};
   if ([self.lastAchievementState isEqual:state]) return;
   self.lastAchievementState = state;
@@ -1135,6 +1711,11 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
   self.achievementConfiguration = nil;
   self.lastAchievementState = nil;
   self.achievementIdlePolls = 0;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [self.achievementCatalog removeAllObjects];
+    [self.achievementOrder removeAllObjects];
+    self.achievementCatalogSession = 0;
+  });
   if (configuration) RBRAEndSession(configuration);
 }
 
@@ -1179,7 +1760,48 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
   NSDictionary* configuration = self.achievementConfiguration;
   if (![configuration[@"enabled"] boolValue] || ![configuration[@"supported"] boolValue] ||
       self.systemMenuSession) return;
-  if ([event[@"kind"] intValue] == 0) { RBAchievementPrefetch(@[event]); return; }
+  if (self.achievementCatalogSession != session) {
+    [self.achievementCatalog removeAllObjects];
+    [self.achievementOrder removeAllObjects];
+    self.achievementCatalogSession = session;
+  }
+  const int kind = [event[@"kind"] intValue];
+  NSNumber* achId = [event[@"id"] isKindOfClass:NSNumber.class] ? event[@"id"] : nil;
+  if (achId && achId.integerValue > 0) {
+    NSMutableDictionary* entry = self.achievementCatalog[achId];
+    if (!entry) {
+      entry = [NSMutableDictionary dictionaryWithDictionary:@{
+        @"id": achId,
+        @"title": [event[@"title"] isKindOfClass:NSString.class] ? event[@"title"] : @"",
+        @"description": [event[@"description"] isKindOfClass:NSString.class] ? event[@"description"] : @"",
+        @"points": [event[@"points"] isKindOfClass:NSNumber.class] ? event[@"points"] : @0,
+        @"unlocked": @NO,
+        @"activeChallenge": @NO,
+        @"progress": @"",
+        @"progressPercent": @0,
+        @"unofficial": @NO,
+      }];
+      self.achievementCatalog[achId] = entry;
+      [self.achievementOrder addObject:achId];
+    } else {
+      if ([event[@"title"] isKindOfClass:NSString.class] && [event[@"title"] length] > 0) {
+        entry[@"title"] = event[@"title"];
+      }
+      if ([event[@"description"] isKindOfClass:NSString.class] && [event[@"description"] length] > 0) {
+        entry[@"description"] = event[@"description"];
+      }
+      if ([event[@"points"] isKindOfClass:NSNumber.class] && [event[@"points"] integerValue] > 0) {
+        entry[@"points"] = event[@"points"];
+      }
+    }
+    if (kind == 1) {
+      entry[@"unlocked"] = @YES;
+      entry[@"progress"] = @"";
+    } else if (kind == 2 && [event[@"progress"] isKindOfClass:NSString.class]) {
+      entry[@"progress"] = event[@"progress"];
+    }
+  }
+  if (kind == 0) { RBAchievementPrefetch(@[event]); return; }
   if (![configuration[@"notifications"] boolValue]) return;
   // Unlocks show their points in the app language; progress keeps the core's
   // measured "x/y" text verbatim.
@@ -1217,7 +1839,12 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
 - (instancetype)init {
   self = [super init];
   if (self) {
-    _runtimeQueue = dispatch_queue_create("com.neogamelab.neostation.dolphin.runtime", DISPATCH_QUEUE_SERIAL);
+    _achievementCatalog = [NSMutableDictionary dictionary];
+    _achievementOrder = [NSMutableArray array];
+    _runtimeQueue = dispatch_queue_create(
+        "com.neogamelab.neostation.dolphin.runtime",
+        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
+    _netplayNetworkQueue = dispatch_queue_create("com.neogamelab.neostation.dolphin.netplay.network", DISPATCH_QUEUE_SERIAL);
     DOLPhoneShakeSetRuntimeQueue(_runtimeQueue);
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(presentAchievement:)
         name:DOLAchievementNotification object:nil];
@@ -1236,8 +1863,14 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
       DOLAppendJSONLog(bridge.activeLogPath ?: @"", @"recording.finished", @"Recording finalized.", bridge.recorder.statistics);
       if (error) DOLAppendJSONLog(bridge.activeLogPath ?: @"", @"recording.failed", error.localizedDescription, nil);
     };
-    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(recordingDidEnterBackground)
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(applicationWillResignActive)
+        name:UIApplicationWillResignActiveNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(applicationDidEnterBackground)
         name:UIApplicationDidEnterBackgroundNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(applicationWillEnterForeground)
+        name:UIApplicationWillEnterForegroundNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(applicationDidBecomeActive)
+        name:UIApplicationDidBecomeActiveNotification object:nil];
   }
   return self;
 }
@@ -1272,7 +1905,101 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
     [self finishRecordingForOwner:self.dolphinController completion:nil];
 }
 
+- (BOOL)shouldPauseForAppLifecycle {
+  DOLDolphinViewController* owner = self.dolphinController;
+  return owner != nil && !self.stopInProgress && !self.launchInProgress &&
+      !self.sessionMenu && !self.menuOpening && !self.netplaySheet && !owner.touchEditing;
+}
+
+- (void)applicationWillResignActive {
+  if (![self shouldPauseForAppLifecycle] || self.pausedForBackground) return;
+  self.pausedForBackground = YES;
+  [self.dolphinController.translationSession setPaused:YES];
+  dispatch_async(_runtimeQueue, ^{
+    if (neostation_dolphin_is_running() != 0) neostation_dolphin_set_paused(1);
+  });
+}
+
+- (void)applicationDidEnterBackground {
+  [self recordingDidEnterBackground];
+  DOLDolphinViewController* owner = self.dolphinController;
+  if (owner == nil || self.stopInProgress) return;
+  UIApplication* app = UIApplication.sharedApplication;
+  __block UIBackgroundTaskIdentifier bgTask = UIBackgroundTaskInvalid;
+  bgTask = [app beginBackgroundTaskWithName:@"DolphinBackgroundDrain" expirationHandler:^{
+    if (bgTask != UIBackgroundTaskInvalid) {
+      [app endBackgroundTask:bgTask];
+      bgTask = UIBackgroundTaskInvalid;
+    }
+  }];
+  // Immediately gate further Metal commits and drain any in-flight command buffers
+  // (including FrameGen follow-ups and NetPlay sessions) so iOS never kills the
+  // process with kIOGPUCommandBufferCallbackErrorBackgroundExecutionNotPermitted.
+  DOLCoreSetBackgrounded(YES);
+  if ([self shouldPauseForAppLifecycle] && !self.pausedForBackground) {
+    self.pausedForBackground = YES;
+    [owner.translationSession setPaused:YES];
+  }
+  if (!self.launchInProgress && self.pausedForBackground) {
+    dispatch_semaphore_t pausedDone = dispatch_semaphore_create(0);
+    dispatch_async(_runtimeQueue, ^{
+      if (neostation_dolphin_is_running() != 0) neostation_dolphin_set_paused(1);
+      dispatch_semaphore_signal(pausedDone);
+    });
+    dispatch_semaphore_wait(pausedDone, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)));
+    // Drain any final command buffer flushed while transitioning to paused state.
+    DOLCoreSetBackgrounded(YES);
+  }
+  if (bgTask != UIBackgroundTaskInvalid) {
+    [app endBackgroundTask:bgTask];
+    bgTask = UIBackgroundTaskInvalid;
+  }
+}
+
+- (void)applicationWillEnterForeground {
+  DOLCoreSetBackgrounded(NO);
+}
+
+- (void)applicationDidBecomeActive {
+  DOLCoreSetBackgrounded(NO);
+  if (!self.pausedForBackground) return;
+  self.pausedForBackground = NO;
+  if (![self shouldPauseForAppLifecycle]) return;
+  [self.dolphinController.translationSession setPaused:NO];
+  dispatch_async(_runtimeQueue, ^{
+    if (neostation_dolphin_is_running() != 0) neostation_dolphin_set_paused(0);
+  });
+}
+
 - (void)handleMethodCall:(FlutterMethodCall*)call result:(FlutterResult)result {
+  if ([call.method isEqualToString:@"retroAchievementsHash"]) {
+    NSDictionary* args = [call.arguments isKindOfClass:NSDictionary.class] ? call.arguments : @{};
+    NSString* path = [args[@"path"] isKindOfClass:NSString.class] ? args[@"path"] : nil;
+    NSNumber* console = [args[@"consoleId"] isKindOfClass:NSNumber.class] ? args[@"consoleId"] : nil;
+    const NSInteger consoleId = console ? console.integerValue : 0;
+    if (path.length == 0 || (consoleId != 16 && consoleId != 19)) {
+      result([FlutterError errorWithCode:@"RA_HASH_INPUT" message:nil details:nil]);
+      return;
+    }
+    NSString* file = [path copy];
+    dispatch_async(_runtimeQueue, ^{
+      NSString* hash = nil;
+      if (self.dolphinController == nil && !self.launchInProgress && !self.stopInProgress &&
+          neostation_dolphin_is_running() == 0) {
+        @autoreleasepool {
+          @try {
+            hash = DOLCalculateRAHash(file);
+          } @catch (NSException*) {
+            hash = nil;
+          }
+        }
+      }
+      dispatch_async(dispatch_get_main_queue(), ^{
+        result(hash.length == 32 ? hash : NSNull.null);
+      });
+    });
+    return;
+  }
   if ([call.method isEqualToString:@"saveIdentity"]) {
     NSDictionary* args = [call.arguments isKindOfClass:NSDictionary.class] ? call.arguments : @{};
     NSString* gamePath = [args[@"gamePath"] isKindOfClass:NSString.class] ? args[@"gamePath"] : @"";
@@ -1332,6 +2059,127 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
     result(DOLPhoneShakeSettingsSnapshot());
     return;
   }
+  if ([call.method isEqualToString:@"netplayAvailable"]) {
+    dispatch_async(_runtimeQueue, ^{
+      const int32_t abi = DOLNetPlayABI();
+      NSDictionary* ver = abi > 0 ? DOLNetPlayVersion() : nil;
+      NSMutableDictionary* out = [@{@"available": @(abi > 0), @"abi": @(abi)} mutableCopy];
+      if (ver) [out addEntriesFromDictionary:ver];
+      dispatch_async(dispatch_get_main_queue(), ^{ result(out); });
+    });
+    return;
+  }
+  if ([call.method isEqualToString:@"netplayEnsureReady"]) {
+    NSDictionary* args = [call.arguments isKindOfClass:NSDictionary.class] ? call.arguments : @{};
+    NSString* userDir = [args[@"userDirectory"] isKindOfClass:NSString.class] ? args[@"userDirectory"] : @"";
+    NSString* sysDir = [args[@"systemDirectory"] isKindOfClass:NSString.class] ? args[@"systemDirectory"] : @"";
+    NSString* gcDir = [args[@"gcDirectory"] isKindOfClass:NSString.class] ? args[@"gcDirectory"] : @"";
+    NSString* wiiDir = [args[@"wiiDirectory"] isKindOfClass:NSString.class] ? args[@"wiiDirectory"] : @"";
+    NSString* logPath = [args[@"logPath"] isKindOfClass:NSString.class] ? args[@"logPath"] : @"";
+    dispatch_async(_runtimeQueue, ^{
+      const int32_t abi = DOLNetPlayABI();
+      if (abi <= 0) {
+        dispatch_async(dispatch_get_main_queue(), ^{ result(@{@"available": @NO, @"abi": @0}); });
+        return;
+      }
+      if (!neostation_dolphin_is_running() && userDir.length && sysDir.length) {
+        neostation_dolphin_initialize(userDir.fileSystemRepresentation, sysDir.fileSystemRepresentation,
+                                      logPath.fileSystemRepresentation);
+      }
+      if (gcDir.length || wiiDir.length) DOLNetPlaySetLibraryRoots(gcDir, wiiDir);
+      NSDictionary* ver = DOLNetPlayVersion() ?: @{};
+      NSDictionary* games = DOLNetPlayListLocalGames() ?: @{@"games": @[]};
+      NSDictionary* st = DOLNetPlayState() ?: @{@"active": @NO};
+      dispatch_async(dispatch_get_main_queue(), ^{
+        result(@{
+          @"available": @YES,
+          @"abi": @(abi),
+          @"version": ver,
+          @"games": games[@"games"] ?: @[],
+          @"state": st,
+          @"preferences": DOLNetPlayStoredPreferences(),
+        });
+      });
+    });
+    return;
+  }
+  if ([call.method isEqualToString:@"netplayIndexList"]) {
+    NSDictionary* filters = [call.arguments isKindOfClass:NSDictionary.class] ? call.arguments : @{};
+    dispatch_async(_netplayNetworkQueue, ^{
+      NSDictionary* resp = DOLNetPlayIndexList(filters) ?: @{@"ok": @NO, @"error": @"unavailable", @"sessions": @[]};
+      dispatch_async(dispatch_get_main_queue(), ^{ result(resp); });
+    });
+    return;
+  }
+  if ([call.method isEqualToString:@"netplayDecryptSessionId"]) {
+    NSDictionary* args = [call.arguments isKindOfClass:NSDictionary.class] ? call.arguments : @{};
+    NSString* sid = [args[@"serverId"] isKindOfClass:NSString.class] ? args[@"serverId"] : @"";
+    NSString* pw = [args[@"password"] isKindOfClass:NSString.class] ? args[@"password"] : @"";
+    dispatch_async(_netplayNetworkQueue, ^{
+      NSDictionary* resp = DOLNetPlayDecryptSessionId(sid, pw) ?: @{@"ok": @NO, @"serverId": @""};
+      dispatch_async(dispatch_get_main_queue(), ^{ result(resp); });
+    });
+    return;
+  }
+  if ([call.method isEqualToString:@"netplayHost"]) {
+    NSDictionary* args = [call.arguments isKindOfClass:NSDictionary.class] ? call.arguments : @{};
+    DOLNetPlaySavePreferences(args);
+    dispatch_async(_netplayNetworkQueue, ^{
+      NSDictionary* resp = DOLNetPlayHost(args) ?: @{@"ok": @NO, @"error": @"unavailable"};
+      dispatch_async(dispatch_get_main_queue(), ^{ result(resp); });
+    });
+    return;
+  }
+  if ([call.method isEqualToString:@"netplayJoin"]) {
+    NSDictionary* args = [call.arguments isKindOfClass:NSDictionary.class] ? call.arguments : @{};
+    DOLNetPlaySavePreferences(args);
+    dispatch_async(_netplayNetworkQueue, ^{
+      NSDictionary* resp = DOLNetPlayJoin(args) ?: @{@"ok": @NO, @"error": @"unavailable"};
+      dispatch_async(dispatch_get_main_queue(), ^{ result(resp); });
+    });
+    return;
+  }
+  if ([call.method isEqualToString:@"netplayState"]) {
+    dispatch_async(_netplayNetworkQueue, ^{
+      NSDictionary* st = DOLNetPlayState() ?: @{@"active": @NO};
+      dispatch_async(dispatch_get_main_queue(), ^{ result(st); });
+    });
+    return;
+  }
+  if ([call.method isEqualToString:@"netplayCommand"]) {
+    NSDictionary* args = [call.arguments isKindOfClass:NSDictionary.class] ? call.arguments : @{};
+    dispatch_async(_netplayNetworkQueue, ^{
+      NSDictionary* resp = DOLNetPlayCommand(args) ?: @{@"ok": @NO, @"error": @"unavailable"};
+      dispatch_async(dispatch_get_main_queue(), ^{ result(resp); });
+    });
+    return;
+  }
+  if ([call.method isEqualToString:@"netplayLeave"]) {
+    dispatch_async(_netplayNetworkQueue, ^{
+      const BOOL ok = DOLNetPlayLeave() != 0;
+      dispatch_async(dispatch_get_main_queue(), ^{ result(@(ok)); });
+    });
+    return;
+  }
+  if ([call.method isEqualToString:@"netplayPreferences"]) {
+    result(DOLNetPlayStoredPreferences());
+    return;
+  }
+  if ([call.method isEqualToString:@"setNetplayPreferences"]) {
+    NSDictionary* args = [call.arguments isKindOfClass:NSDictionary.class] ? call.arguments : @{};
+    DOLNetPlaySavePreferences(args);
+    if ([args[@"buttonHidden"] isKindOfClass:NSNumber.class])
+      DOLSetNetPlayButtonHidden([args[@"buttonHidden"] boolValue]);
+    result(DOLNetPlayStoredPreferences());
+    return;
+  }
+  if ([call.method isEqualToString:@"setNetplayButtonHidden"]) {
+    NSDictionary* args = [call.arguments isKindOfClass:NSDictionary.class] ? call.arguments : @{};
+    if ([args[@"hidden"] isKindOfClass:NSNumber.class])
+      DOLSetNetPlayButtonHidden([args[@"hidden"] boolValue]);
+    result(@(DOLNetPlayButtonHidden()));
+    return;
+  }
   result(FlutterMethodNotImplemented);
 }
 
@@ -1343,6 +2191,9 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
     @"legacyHandshakeValidated" : @NO,
     @"executableMemoryValidated" : @NO,
     @"jitArm64Initialized" : @NO,
+    @"cachedInterpreterInitialized" : @NO,
+    @"cpuCore" : @"",
+    @"jitFallbackReason" : @"",
     @"metalInitialized" : @NO,
     @"imageAccepted" : @NO,
     @"gameSubmitted" : @NO,
@@ -1365,7 +2216,9 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
                           ? arguments[@"system"] : @"" lowercaseString];
   NSString* bootKind = [arguments[@"bootKind"] isKindOfClass:NSString.class] ? arguments[@"bootKind"] : @"game";
   const BOOL wiiMenu = [bootKind isEqualToString:@"wiiSystemMenu"];
+  const BOOL netplayBoot = [arguments[@"netplayBoot"] boolValue];
   self.systemMenuSession = wiiMenu;
+  self.activeGamePath = wiiMenu ? @"" : gamePath;
   self.activeGameTitle = [arguments[@"gameTitle"] isKindOfClass:NSString.class] ? arguments[@"gameTitle"] : @"";
   self.activeGameTitle = [self.activeGameTitle stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
   if (!self.activeGameTitle.length) self.activeGameTitle = gamePath.lastPathComponent.stringByDeletingPathExtension;
@@ -1384,7 +2237,7 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
   self.lastAchievementState = nil;
   self.achievementIdlePolls = 0;
   const BOOL raEnabled = [raConfiguration[@"enabled"] boolValue] &&
-      [raConfiguration[@"supported"] boolValue] && !wiiMenu;
+      [raConfiguration[@"supported"] boolValue] && !wiiMenu && !netplayBoot;
   NSString* raUsername = raEnabled && [raConfiguration[@"username"] isKindOfClass:NSString.class]
       ? raConfiguration[@"username"] : @"";
   NSString* raApiToken = raEnabled && [raConfiguration[@"token"] isKindOfClass:NSString.class]
@@ -1412,20 +2265,30 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
       fail(@"image.missing", @"The selected GameCube/Wii image is not readable.");
       return [self finishFailedLaunch:state];
     }
-    if (@available(iOS 17.4, *)) {
+    const BOOL allowJitAttempt = (arguments[@"allowJitAttempt"] == nil) || [arguments[@"allowJitAttempt"] boolValue];
+    NSString* jitSkipReason = nil;
+    NSData* pairingData = nil;
+    if (!allowJitAttempt) {
+      jitSkipReason = @"localdevvpn_unavailable";
+    } else if (@available(iOS 17.4, *)) {
+      if (!DOLHostHasGetTaskAllow()) {
+        jitSkipReason = @"entitlement_missing";
+      } else if (pairingPath.length == 0) {
+        jitSkipReason = @"pairing_missing";
+      } else {
+        pairingData = [[NSData alloc] initWithContentsOfFile:pairingPath options:NSDataReadingMappedIfSafe error:nil];
+        if (pairingData.length == 0) {
+          jitSkipReason = @"pairing_missing";
+        }
+      }
     } else {
-      fail(@"stikjit.unsupported_ios", @"Built-in StikJIT requires iOS 17.4 or newer.");
-      return [self finishFailedLaunch:state];
+      jitSkipReason = @"unsupported_ios";
     }
-    if (!DOLHostHasGetTaskAllow()) {
-      fail(@"stikjit.entitlement_missing",
-           @"This RewindBox installation does not preserve get-task-allow; Dolphin JIT is blocked.");
-      return [self finishFailedLaunch:state];
-    }
-    NSData* pairingData = [[NSData alloc] initWithContentsOfFile:pairingPath options:NSDataReadingMappedIfSafe error:nil];
-    if (pairingData.length == 0) {
-      fail(@"stikjit.pairing_missing", @"Import a readable pairing file before launching Dolphin.");
-      return [self finishFailedLaunch:state];
+    if (jitSkipReason.length > 0) {
+      state[@"jitFallbackReason"] = jitSkipReason;
+      DOLAppendJSONLog(logPath, @"jit.fallback_to_cir",
+                       @"JIT prerequisites are unavailable; launching directly with CachedInterpreter (CIR).",
+                       @{ @"reason" : jitSkipReason, @"wiiMenu" : @(wiiMenu), @"raEnabled" : @(raEnabled) });
     }
 
     // Resolve identity before startup. Only the rendering keys are temporary;
@@ -1441,6 +2304,21 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
       }
     }
     self.activeDisplayProfile=DOLFrameProfile();
+    if (DOLRestoreDisplayTrial(userDirectory)) {
+      NSArray* clearedLegacyKeys = @[];
+      const BOOL normalized = DOLNormalizeModernMetalDefaults(userDirectory, &clearedLegacyKeys);
+      NSDictionary<NSString*, NSString*>* coreIdentity = DOLBundledCoreIdentity();
+      DOLAppendJSONLog(logPath, @"metal.modern_defaults",
+                       @"Modernized native Metal backend defaults checked before boot.",
+                       @{
+                         @"normalized": @(normalized),
+                         @"clearedLegacyKeys": clearedLegacyKeys ?: @[],
+                         @"metalFxSpatialSupported": @(DOLMetalFXSpatialSupported()),
+                         @"metalFxFrameGenSupported": @(DOLMetalFXFrameGenSupported()),
+                         @"dolphinCoreCommit": coreIdentity[@"commit"] ?: @"unknown",
+                         @"dolphinCoreSha256": coreIdentity[@"sha256"] ?: @"unknown",
+                       });
+    }
     if(!DOLBeginDisplayTrial(userDirectory,self.activeDisplayGameId,self.activeDisplayProfile)) {
       fail(@"display.trial_config_failed",@"Could not safely stage or restore the reversible Dolphin display trial.");
       return [self finishFailedLaunch:state];
@@ -1461,6 +2339,12 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
                                      logPath.fileSystemRepresentation) != 1) {
       fail(@"core.initialize_failed", @"The embedded Dolphin core could not initialize.");
       return [self finishFailedLaunch:state];
+    }
+    if (DOLNetPlayABI() > 0 && userDirectory.length > 0) {
+      NSString* dolphinRoot = [userDirectory stringByDeletingLastPathComponent];
+      NSString* gcLib = [[dolphinRoot stringByAppendingPathComponent:@"Library"] stringByAppendingPathComponent:@"gc"];
+      NSString* wiiLib = [[dolphinRoot stringByAppendingPathComponent:@"Library"] stringByAppendingPathComponent:@"wii"];
+      DOLNetPlaySetLibraryRoots(gcLib, wiiLib);
     }
     // The core receives explicit policy before boot. Its native token login,
     // Wii/GameCube hash selection and award callbacks remain the authority.
@@ -1489,62 +2373,91 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
     state[@"imageAccepted"] = @YES;
     DOLAppendJSONLog(logPath, @"image.accepted", @"Dolphin accepted the image for the requested system.", nil);
 
-    NSError* helperError = nil;
-    DOLHelperSession* helper = [[DOLHelperSession alloc] initWithLogPath:logPath error:&helperError];
-    if (helper == nil) {
-      fail(@"stikjit.helper_socket_failed", helperError.localizedDescription ?: @"Could not prepare the Dolphin JIT helper.");
-      return [self finishFailedLaunch:state];
-    }
-    self.helperSession = helper;
-    [helper startReader];
-    if (!DOLLaunchHelper(helper, pairingData, logPath, &helperError)) {
-      fail(@"stikjit.helper_launch_failed", helperError.localizedDescription ?: @"Could not launch the embedded Dolphin JIT helper.");
-      return [self finishFailedLaunch:state];
-    }
-    if (![helper waitUntilConnected:kHelperLaunchTimeout]) {
-      fail(@"stikjit.not_connected", helper.finalMessage.length > 0
-                                              ? helper.finalMessage
-                                              : @"The embedded StikJIT helper did not connect.");
-      return [self finishFailedLaunch:state];
-    }
-    state[@"stikjitConnected"] = @YES;
-    DOLAppendJSONLog(logPath, @"stikjit.connected", @"Embedded StikJIT helper connected.", nil);
+    if (jitSkipReason.length == 0 && pairingData.length > 0) {
+      NSString* jitFallbackStage = nil;
+      NSString* jitFallbackMessage = nil;
+      DOLHelperSession* helper = nil;
+      do {
+        NSError* helperError = nil;
+        helper = [[DOLHelperSession alloc] initWithLogPath:logPath error:&helperError];
+        if (helper == nil) {
+          jitFallbackStage = @"stikjit.helper_socket_failed";
+          jitFallbackMessage = helperError.localizedDescription ?: @"Could not prepare the Dolphin JIT helper.";
+          break;
+        }
+        self.helperSession = helper;
+        [helper startReader];
+        if (!DOLLaunchHelper(helper, pairingData, logPath, &helperError)) {
+          jitFallbackStage = @"stikjit.helper_launch_failed";
+          jitFallbackMessage = helperError.localizedDescription ?: @"Could not launch the embedded Dolphin JIT helper.";
+          break;
+        }
+        if (![helper waitUntilConnected:kHelperLaunchTimeout]) {
+          jitFallbackStage = @"stikjit.not_connected";
+          jitFallbackMessage = helper.finalMessage.length > 0
+                                   ? helper.finalMessage
+                                   : @"The embedded StikJIT helper did not connect.";
+          break;
+        }
+        state[@"stikjitConnected"] = @YES;
+        DOLAppendJSONLog(logPath, @"stikjit.connected", @"Embedded StikJIT helper connected.", nil);
 
-    if (!DOLWaitForFreshDebuggerAttach(helper, kDebuggerAttachTimeout)) {
-      NSString* reason = helper.finalMessage.length > 0
-                             ? helper.finalMessage
-                             : @"StikJIT did not confirm a fresh attachment to this RewindBox session before timeout.";
-      fail(@"stikjit.pid_attach_failed", reason);
-      return [self finishFailedLaunch:state];
-    }
-    state[@"pidAttached"] = @YES;
-    DOLAppendJSONLog(logPath, @"stikjit.pid_attached",
-                     @"The Dolphin legacy script is attached to the RewindBox PID.",
-                     @{ @"pid" : @(getpid()) });
+        if (!DOLWaitForFreshDebuggerAttach(helper, kDebuggerAttachTimeout)) {
+          jitFallbackStage = @"stikjit.pid_attach_failed";
+          jitFallbackMessage = helper.finalMessage.length > 0
+                                   ? helper.finalMessage
+                                   : @"StikJIT did not confirm a fresh attachment to this RewindBox session before timeout.";
+          break;
+        }
+        state[@"pidAttached"] = @YES;
+        DOLAppendJSONLog(logPath, @"stikjit.pid_attached",
+                         @"The Dolphin legacy script is attached to the RewindBox PID.",
+                         @{ @"pid" : @(getpid()) });
 
-    int32_t jitFlags = neostation_dolphin_prepare_legacy_jit(logPath.fileSystemRepresentation);
-    if ((jitFlags & 0x1) != 0) state[@"legacyHandshakeValidated"] = @YES;
-    if ((jitFlags & 0x2) != 0) state[@"executableMemoryValidated"] = @YES;
+        int32_t jitFlags = neostation_dolphin_prepare_legacy_jit(logPath.fileSystemRepresentation);
+        if ((jitFlags & 0x1) != 0) state[@"legacyHandshakeValidated"] = @YES;
+        if ((jitFlags & 0x2) != 0) state[@"executableMemoryValidated"] = @YES;
 
-    if (![helper waitUntilFinished:kLegacyCompletionTimeout] || !helper.success) {
-      NSString* reason = helper.finalMessage.length > 0
-                             ? helper.finalMessage
-                             : @"StikJIT did not complete the legacy breakpoint transaction.";
-      fail(@"stikjit.legacy_completion_failed", reason);
-      state[@"logs"] = helper.logs;
-      return [self finishFailedLaunch:state];
+        const BOOL helperFinished = [helper waitUntilFinished:kLegacyCompletionTimeout] && helper.success;
+        state[@"logs"] = helper.logs ?: @[];
+        if ((jitFlags & 0x1) == 0) {
+          jitFallbackStage = helperFinished ? @"stikjit.legacy_handshake_failed" : @"stikjit.legacy_completion_failed";
+          jitFallbackMessage = helper.finalMessage.length > 0
+                                   ? helper.finalMessage
+                                   : @"The legacy BRK #0x69 handshake did not return successfully.";
+          break;
+        }
+        if ((jitFlags & 0x2) == 0) {
+          jitFallbackStage = @"jit.executable_probe_failed";
+          jitFallbackMessage = @"The executable memory probe did not execute the generated ARM64 code.";
+          break;
+        }
+        if (!helperFinished) {
+          DOLAppendJSONLog(logPath, @"stikjit.helper_close_warning",
+                           @"Executable probe passed, though StikJIT did not send a clean completion event.",
+                           @{ @"detail" : helper.finalMessage ?: @"" });
+        }
+        DOLAppendJSONLog(logPath, @"jit.executable_probe_passed",
+                         @"Executable memory returned the expected ARM64 probe value.", nil);
+      } while (NO);
+
+      if (jitFallbackStage.length > 0) {
+        if (helper != nil) {
+          state[@"logs"] = helper.logs ?: @[];
+          [helper close];
+        }
+        self.helperSession = nil;
+        state[@"jitFallbackReason"] = jitFallbackStage;
+        DOLAppendJSONLog(logPath, @"jit.fallback_to_cir",
+                         @"StikJIT did not complete; continuing with CachedInterpreter (CIR) fallback.",
+                         @{
+                           @"reason" : jitFallbackStage,
+                           @"detail" : jitFallbackMessage ?: @"",
+                           @"wiiMenu" : @(wiiMenu),
+                           @"raEnabled" : @(raEnabled),
+                         });
+      }
     }
-    state[@"logs"] = helper.logs;
-    if ((jitFlags & 0x1) == 0) {
-      fail(@"stikjit.legacy_handshake_failed", @"The legacy BRK #0x69 handshake did not return successfully.");
-      return [self finishFailedLaunch:state];
-    }
-    if ((jitFlags & 0x2) == 0) {
-      fail(@"jit.executable_probe_failed", @"The executable memory probe did not execute the generated ARM64 code.");
-      return [self finishFailedLaunch:state];
-    }
-    DOLAppendJSONLog(logPath, @"jit.executable_probe_passed",
-                     @"Executable memory returned the expected ARM64 probe value.", nil);
 
     __block DOLDolphinViewController* controller = nil;
     __block CAMetalLayer* layer = nil;
@@ -1570,6 +2483,8 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
       controller.framePacing.locale = self.menuLabels[@"__locale"] ?: @"en";
       controller.framePacing.activeProfile = self.activeDisplayProfile;
       controller.framePacing.gameId = self.activeDisplayGameId;
+      controller.framePacing.frameGenerationEnabled =
+          DOLMetalFXFrameGenSupported() && DOLReadSavedMetalFXFrameGen(self.activeUserDirectory);
       // Build 450: Display › Post-processing effect. The page lives with the
       // shader kit and is created by name, so the launch path links neither.
       NSString* shaderUser = self.activeUserDirectory ?: @"";
@@ -1593,6 +2508,7 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
       }
       __weak DolphinInternalBridgePlugin* weakSelf = self;
       controller.menuHandler = ^{ [weakSelf presentSessionMenu]; };
+      controller.netplayHandler = ^{ [weakSelf presentNetPlaySheet]; };
       controller.closeHandler = ^{
         DolphinInternalBridgePlugin* strongSelf = weakSelf;
         if (strongSelf == nil) return;
@@ -1604,19 +2520,30 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
       self.achievementPresentationSession = DOLAchievementNextSession.fetch_add(1);
       DOLSetAchievementPresenter(DOLReceiveAchievement, self.achievementPresentationSession);
       [controller loadViewIfNeeded];
+      __weak DOLDolphinViewController* weakTranslationController = controller;
+      controller.translationSession = [RBTranslationSessionHandle
+          attachWithEngineId:@"dolphin"
+                      gameId:controller.touchGameKey.length ? controller.touchGameKey : self.activeGameTitle
+                   gameTitle:self.activeGameTitle
+                      locale:self.menuLabels[@"__locale"]
+            overlayContainer:controller.view
+          renderViewProvider:^UIView* {
+            DOLDolphinViewController* strongOwner = weakTranslationController;
+            return strongOwner.metalView;
+          }
+          screenDescriptorsProvider:nil];
       metalReady = controller.metalView.device != nil && [controller.metalView.device newCommandQueue] != nil;
       layer = (CAMetalLayer*)controller.metalView.layer;
       // Use the attached frontend screen. A not-yet-presented MTKView may
       // still report a 1x layer scale before UIKit attaches it to that screen.
       metalScale = root.view.window.screen.scale;
       if (!metalReady) return;
-      // The application mask follows the session BEFORE it is presented, so a
-      // phone held sideways opens upright for a portrait-only skin. Only a
-      // session with a portrait skin changes anything; it is released in the
-      // dismissal completion (cleanupSharedResourcesAndUI), also after a failure.
-      if (controller.skinOverlay.portraitAvailable) {
-        DOLOrientationSetGameMask(controller.skinOverlay.supportedOrientationMask);
-      }
+      // The application mask follows the session BEFORE it is presented, so
+      // portrait-only skins open upright and sessions without a landscape-only
+      // skin can rotate freely between portrait and landscape (overriding
+      // RewindBox's landscape-only Flutter menu). Released in dismissal
+      // completion (cleanupSharedResourcesAndUI), also after a failure.
+      DOLOrientationSetGameMask([controller skinOrientationMask]);
       [root presentViewController:controller animated:NO completion:nil];
       metalReady = controller.presentingViewController == root && root.presentedViewController == controller;
       } @catch (NSException* exception) {
@@ -1656,28 +2583,75 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
         ? neostation_dolphin_launch_wii_menu((__bridge void*)layer, metalScale, logPath.fileSystemRepresentation)
         : neostation_dolphin_launch(gamePath.fileSystemRepresentation, system.UTF8String,
                                     (__bridge void*)layer, metalScale, logPath.fileSystemRepresentation);
-    if ((launchFlags & 0x1) != 0) state[@"jitArm64Initialized"] = @YES;
-    if ((launchFlags & 0x2) != 0) state[@"metalInitialized"] = @YES;
-    if ((launchFlags & 0x4) != 0) state[@"gameSubmitted"] = @YES;
+    const BOOL jitInitialized = (launchFlags & 0x1) != 0;
+    const BOOL metalInitialized = (launchFlags & 0x2) != 0;
+    const BOOL gameSubmitted = (launchFlags & 0x4) != 0;
+    const BOOL cirInitialized = (launchFlags & 0x8) != 0;
+    if (jitInitialized) state[@"jitArm64Initialized"] = @YES;
+    if (cirInitialized) state[@"cachedInterpreterInitialized"] = @YES;
+    if (metalInitialized) state[@"metalInitialized"] = @YES;
+    if (gameSubmitted) state[@"gameSubmitted"] = @YES;
+    NSString* activeCpuCore = jitInitialized ? @"JITARM64" : (cirInitialized ? @"CachedInterpreter (CIR)" : @"");
+    state[@"cpuCore"] = activeCpuCore;
+    if (jitInitialized) state[@"jitFallbackReason"] = @"";
 
-    if ((launchFlags & 0x1) == 0) {
-      fail(@"jit.jitarm64_failed", @"Dolphin did not initialize JITARM64; interpreter fallback is forbidden.");
+    if (!jitInitialized && !cirInitialized) {
+      fail(@"cpu.initialize_failed", @"Dolphin could not initialize JITARM64 or CachedInterpreter (CIR).");
       return [self finishFailedLaunch:state];
     }
-    if ((launchFlags & 0x2) == 0) {
+    if (!metalInitialized) {
       fail(@"metal.initialize_failed", @"Dolphin did not initialize its Metal presenter.");
       return [self finishFailedLaunch:state];
     }
-    if ((launchFlags & 0x4) == 0) {
+    if (!gameSubmitted) {
       fail(@"core.game_not_submitted", @"The validated image was not submitted to the Dolphin core.");
       return [self finishFailedLaunch:state];
     }
 
+    if (!wiiMenu) {
+      @try {
+        const bool preloaded = DOLApplyPreloadedControllerProfileIfNeededOnRuntime(self.activeDisplayGameId, self.activeGameTitle);
+        if (self.wiiSession) {
+          NSDictionary* diag = DOLReadControllerBindingsDiagnosticsOnRuntime(0);
+          if (preloaded) {
+            DOLAppendJSONLog(logPath, @"input.controller_profile_preloaded",
+                             @"Preloaded Wii controller profile for this game.",
+                             diag ?: @{ @"gameId": self.activeDisplayGameId ?: @"",
+                                        @"gameTitle": self.activeGameTitle ?: @"" });
+          } else if (diag) {
+            DOLAppendJSONLog(logPath, @"input.controller_bindings",
+                             @"Active Wii/GC physical controller bindings at launch.",
+                             diag);
+          }
+        }
+        NSDictionary* multiDiag = DOLReadMultiSlotControllerDiagnosticsOnRuntime();
+        if (multiDiag) {
+          DOLAppendJSONLog(logPath, @"input.multiplayer_state",
+                           @"Active 1-4 player GC/Wii controller assignments and ports at launch.",
+                           multiDiag);
+        }
+      } @catch (NSException* exception) {
+      }
+    }
+
     state[@"success"] = @YES;
-    state[@"message"] = @"Dolphin JITARM64 and Metal are ready; the game was submitted.";
+    state[@"message"] = jitInitialized
+        ? @"Dolphin JITARM64 and Metal are ready; the game was submitted."
+        : @"Dolphin CachedInterpreter (CIR) and Metal are ready; the game was submitted.";
     DOLAppendJSONLog(logPath, @"launch.authorized",
-                     @"All Dolphin readiness gates passed; launch authorized.",
-                     @{ @"system" : system, @"pid" : @(getpid()) });
+                     jitInitialized
+                         ? @"Dolphin launched with JITARM64 and Metal."
+                         : @"Dolphin launched with CachedInterpreter (CIR) fallback and Metal.",
+                     @{
+                       @"system" : system,
+                       @"pid" : @(getpid()),
+                       @"cpuCore" : activeCpuCore,
+                       @"jitActive" : @(jitInitialized),
+                       @"cirActive" : @(cirInitialized),
+                       @"jitFallbackReason" : state[@"jitFallbackReason"] ?: @"",
+                       @"wiiMenu" : @(wiiMenu),
+                       @"raEnabled" : @(raEnabled),
+                     });
     dispatch_sync(dispatch_get_main_queue(),^{
       [controller.framePacing startWithView:controller.view];
       controller.touchOverlay.sessionInputActive = YES;
@@ -1694,17 +2668,38 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
         DOLDolphinViewController* strong = weakController;
         strong.externalHint.hidden = !active;
         strong.framePacing.externalDisplayActive = active;
+        [strong markControllersChanged];
         // Back on the iPhone: the skin's screen takes the game again.
         if (!active) [strong placeRenderSurface];
+        NSInteger livePads = 0;
+        for (GCController* gc in [GCController controllers]) {
+          if (gc.extendedGamepad != nil || gc.microGamepad != nil) ++livePads;
+        }
         DOLAppendJSONLog(logPath, active ? @"display.external_started" : @"display.external_stopped",
                          active ? @"Game drawn on the external screen; controls stay on the iPhone."
-                                : @"Game drawn on the iPhone again.", nil);
+                                : @"Game drawn on the iPhone again.",
+                         @{ @"physicalControllers": @(livePads) });
       };
       controller.externalDisplay = external;
       [external start];
     });
     // The game is running: from now on the hub may announce its RA status.
     [self registerAchievementStatusPresenterForController:controller logPath:logPath];
+    if (self.liveTelemetryGeneration != 0) {
+      RBLiveTelemetryEndSession(self.liveTelemetryGeneration);
+      self.liveTelemetryGeneration = 0;
+    }
+    self.lastLiveTelemetryAt = 0;
+    NSString* telemetryTitleId = self.activeDisplayGameId.length
+        ? self.activeDisplayGameId
+        : (self.activeGamePath.lastPathComponent ?: @"dolphin");
+    self.liveTelemetryGeneration = RBLiveTelemetryBeginSession(
+        @"dolphin",
+        @"metal",
+        telemetryTitleId,
+        self.activeGameTitle.length ? self.activeGameTitle : telemetryTitleId,
+        @"Dolphin/Dolphin-telemetry.jsonl",
+        @"fps,vps,speed_percent,frame_time_ms,render_passes,draw_calls,thermal,memory_footprint_mb");
     [self startRunningMonitor];
     @synchronized(self) { self.launchInProgress = NO; }
     return state;
@@ -1714,10 +2709,151 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
   }
 }
 
+- (void)presentNetPlaySheet {
+  if (self.launchInProgress || self.stopInProgress || self.menuOpening || self.sessionMenu ||
+      self.netplaySheet || !self.dolphinController) return;
+  if (self.dolphinController.touchEditing) return;
+  if (DOLNetPlayABI() <= 0) return;
+  self.menuOpening = YES;
+  self.pausedForBackground = NO;
+  neostation_dolphin_release_touches();
+  self.dolphinController.touchOverlay.userInteractionEnabled = NO;
+  self.dolphinController.touchOverlay.hidden = YES;
+  DOLDolphinViewController* owner = self.dolphinController;
+  __weak DolphinInternalBridgePlugin* weakSelf = self;
+  dispatch_async(_runtimeQueue, ^{
+    NSDictionary* live = DOLNetPlayState();
+    const BOOL inNetPlayGame = [live[@"inGame"] boolValue];
+    // Pause solo gameplay while browsing/hosting Netplay; never pause an active NetPlay match.
+    if (!inNetPlayGame) neostation_dolphin_set_paused(1);
+    dispatch_async(dispatch_get_main_queue(), ^{
+      DolphinInternalBridgePlugin* strongSelf = weakSelf;
+      if (!strongSelf) return;
+      strongSelf.menuOpening = NO;
+      if (strongSelf.stopInProgress || strongSelf.dolphinController != owner) {
+        owner.touchOverlay.userInteractionEnabled = YES;
+        [owner applyTouchVisibility];
+        return;
+      }
+      DolphinNetPlaySheet* sheet = [[DolphinNetPlaySheet alloc] init];
+      sheet.labels = strongSelf.menuLabels;
+      sheet.currentGamePath = strongSelf.activeGamePath;
+      sheet.currentGameTitle = strongSelf.activeGameTitle;
+      sheet.currentWii = strongSelf.wiiSession;
+      sheet.fetchVersion = ^(void (^completion)(NSDictionary*)) {
+        DolphinInternalBridgePlugin* b = weakSelf;
+        if (!b) { completion(nil); return; }
+        dispatch_async(b->_netplayNetworkQueue, ^{ completion(DOLNetPlayVersion()); });
+      };
+      sheet.fetchLocalGames = ^(void (^completion)(NSArray<NSDictionary*>*)) {
+        DolphinInternalBridgePlugin* b = weakSelf;
+        if (!b) { completion(@[]); return; }
+        dispatch_async(b->_netplayNetworkQueue, ^{
+          NSDictionary* res = DOLNetPlayListLocalGames();
+          completion([res[@"games"] isKindOfClass:NSArray.class] ? res[@"games"] : @[]);
+        });
+      };
+      sheet.fetchPublicSessions = ^(NSDictionary* filters, void (^completion)(NSDictionary*)) {
+        DolphinInternalBridgePlugin* b = weakSelf;
+        if (!b) { completion(nil); return; }
+        dispatch_async(b->_netplayNetworkQueue, ^{ completion(DOLNetPlayIndexList(filters)); });
+      };
+      sheet.decryptSessionId = ^(NSString* sid, NSString* pw, void (^completion)(NSString*)) {
+        DolphinInternalBridgePlugin* b = weakSelf;
+        if (!b) { completion(nil); return; }
+        dispatch_async(b->_netplayNetworkQueue, ^{
+          NSDictionary* res = DOLNetPlayDecryptSessionId(sid, pw);
+          completion([res[@"ok"] boolValue] ? res[@"serverId"] : nil);
+        });
+      };
+      sheet.hostRoom = ^(NSDictionary* cfg, void (^completion)(BOOL, NSString*)) {
+        DolphinInternalBridgePlugin* b = weakSelf;
+        if (!b) { completion(NO, @"unavailable"); return; }
+        dispatch_async(b->_netplayNetworkQueue, ^{
+          NSDictionary* res = DOLNetPlayHost(cfg);
+          completion([res[@"ok"] boolValue], res[@"error"] ?: @"");
+        });
+      };
+      sheet.joinRoom = ^(NSDictionary* cfg, void (^completion)(BOOL, NSString*)) {
+        DolphinInternalBridgePlugin* b = weakSelf;
+        if (!b) { completion(NO, @"unavailable"); return; }
+        dispatch_async(b->_netplayNetworkQueue, ^{
+          NSDictionary* res = DOLNetPlayJoin(cfg);
+          completion([res[@"ok"] boolValue], res[@"error"] ?: @"");
+        });
+      };
+      sheet.readState = ^(void (^completion)(NSDictionary*)) {
+        DolphinInternalBridgePlugin* b = weakSelf;
+        if (!b) { completion(nil); return; }
+        dispatch_async(b->_netplayNetworkQueue, ^{ completion(DOLNetPlayState()); });
+      };
+      sheet.sendCommand = ^(NSDictionary* cmd, void (^completion)(BOOL, NSString*)) {
+        DolphinInternalBridgePlugin* b = weakSelf;
+        if (!b) { completion(NO, @"unavailable"); return; }
+        dispatch_async(b->_netplayNetworkQueue, ^{
+          NSDictionary* res = DOLNetPlayCommand(cmd);
+          completion([res[@"ok"] boolValue], res[@"error"] ?: @"");
+        });
+      };
+      sheet.leaveRoom = ^(void (^completion)(BOOL)) {
+        DolphinInternalBridgePlugin* b = weakSelf;
+        if (!b) { completion(NO); return; }
+        dispatch_async(b->_netplayNetworkQueue, ^{ completion(DOLNetPlayLeave() != 0); });
+      };
+      sheet.closeRequested = ^{
+        DolphinInternalBridgePlugin* b = weakSelf;
+        if (!b || !b.netplaySheet) return;
+        DOLSessionNavigationController* nav = b.netplaySheet;
+        [nav markIntentionalDismiss];
+        [RBMenuGamepadNavigator detachFromMenuRoot:nav];
+        b.netplaySheet = nil;
+        UIViewController* presenter = nav.presentingViewController;
+        [(presenter ?: nav) dismissViewControllerAnimated:YES completion:^{
+          if (b.stopInProgress || b.dolphinController != owner) return;
+          [owner refreshTouchVisibility];
+          owner.touchOverlay.userInteractionEnabled = YES;
+          [owner applyTouchVisibility];
+          dispatch_async(b->_runtimeQueue, ^{
+            if (neostation_dolphin_is_running() != 0) neostation_dolphin_set_paused(0);
+          });
+        }];
+      };
+      DOLSessionNavigationController* nav = [[DOLSessionNavigationController alloc] initWithRootViewController:sheet];
+      nav.modalPresentationStyle = UIModalPresentationOverFullScreen;
+      nav.modalInPresentation = YES;
+      nav.presentationController.delegate = nav;
+      __weak DOLSessionNavigationController* weakNav = nav;
+      nav.onUnexpectedDismiss = ^{
+        DolphinInternalBridgePlugin* b = weakSelf;
+        if (!b) return;
+        DOLSessionNavigationController* dismissedNav = weakNav;
+        if (dismissedNav) [RBMenuGamepadNavigator detachFromMenuRoot:dismissedNav];
+        if (b.netplaySheet == dismissedNav || dismissedNav == nil) b.netplaySheet = nil;
+        b.menuOpening = NO;
+        if (b.stopInProgress || b.dolphinController != owner) return;
+        [owner refreshTouchVisibility];
+        owner.touchOverlay.userInteractionEnabled = YES;
+        [owner applyTouchVisibility];
+        dispatch_async(b->_runtimeQueue, ^{
+          if (neostation_dolphin_is_running() != 0) neostation_dolphin_set_paused(0);
+        });
+      };
+      strongSelf.netplaySheet = nav;
+      [owner presentViewController:nav animated:YES completion:nil];
+      __weak DolphinNetPlaySheet* weakSheet = sheet;
+      [RBMenuGamepadNavigator attachToMenuRoot:nav onRequestClose:^{
+        DolphinNetPlaySheet* s = weakSheet;
+        if (s.closeRequested) s.closeRequested();
+      }];
+    });
+  });
+}
+
 - (void)presentSessionMenu {
-  if (self.launchInProgress || self.stopInProgress || self.menuOpening || self.sessionMenu || !self.dolphinController) return;
+  if (self.launchInProgress || self.stopInProgress || self.menuOpening || self.sessionMenu || self.netplaySheet || !self.dolphinController) return;
   if (self.dolphinController.touchEditing) return;
   self.menuOpening = YES;
+  self.pausedForBackground = NO;
   neostation_dolphin_release_touches();
   self.dolphinController.touchOverlay.userInteractionEnabled = NO;
   self.dolphinController.touchOverlay.hidden = YES;
@@ -1725,7 +2861,9 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
   DOLDolphinViewController* owner = self.dolphinController;
   __weak DolphinInternalBridgePlugin* weakSelf = self;
   dispatch_async(_runtimeQueue, ^{
-    const BOOL paused = neostation_dolphin_set_paused(1) != 0;
+    NSDictionary* npState = DOLNetPlayABI() > 0 ? DOLNetPlayState() : nil;
+    const BOOL netplayInGame = [npState[@"inGame"] boolValue];
+    const BOOL paused = netplayInGame ? YES : (neostation_dolphin_set_paused(1) != 0);
     dispatch_async(dispatch_get_main_queue(), ^{
       DolphinInternalBridgePlugin* strongSelf = weakSelf;
       if (!strongSelf) return;
@@ -1739,8 +2877,85 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
       DolphinSessionMenu* menu = [[DolphinSessionMenu alloc] init];
       menu.labels = strongSelf.menuLabels;
       menu.wii = strongSelf.wiiSession;
+      menu.slot = owner.lastControlsSlot;
+      __weak DOLDolphinViewController* weakSlotOwner = owner;
+      menu.onSlotChanged = ^(NSInteger newSlot) {
+        if (newSlot >= 0 && newSlot <= 3) weakSlotOwner.lastControlsSlot = newSlot;
+      };
       menu.gameTitle = strongSelf.activeGameTitle;
-      menu.stateActionsAvailable = !strongSelf.systemMenuSession;
+      menu.gameId = strongSelf.activeDisplayGameId;
+      menu.stateActionsAvailable = !strongSelf.systemMenuSession && !netplayInGame;
+      [owner.translationSession setPaused:YES];
+      if (owner.translationSession != nil) {
+        NSString* trGameId = owner.touchGameKey.length ? owner.touchGameKey : strongSelf.activeGameTitle;
+        NSString* trLocale = strongSelf.menuLabels[@"__locale"];
+        __weak DOLDolphinViewController* weakTrOwner = owner;
+        __weak DolphinSessionMenu* weakTrMenu = menu;
+        menu.makeTranslationSettings = ^UIViewController* {
+          return [weakTrOwner.translationSession
+              makeSettingsViewControllerWithOnDismiss:nil
+                                     onCloseAndResume:^{
+                                       DolphinSessionMenu* m = weakTrMenu;
+                                       if (m.resumeGame) m.resumeGame();
+                                     }];
+        };
+        menu.readTranslationSummary = ^NSString* {
+          return RBTranslationMenuSummary(trGameId, trLocale);
+        };
+      }
+      NSDictionary* raConfig = strongSelf.achievementConfiguration;
+      if (!strongSelf.systemMenuSession && raConfig && [raConfig[@"enabled"] boolValue] &&
+          [raConfig[@"supported"] boolValue]) {
+        NSString* raLocale = strongSelf.menuLabels[@"__locale"];
+        NSString* raGameTitle = strongSelf.activeGameTitle;
+        __weak DolphinSessionMenu* weakRaMenu = menu;
+        menu.achievementsTitle = RBAchievementMenuTitle(raLocale);
+        menu.readAchievementsSummary = ^NSString* {
+          NSDictionary* state = weakSelf.lastAchievementState;
+          NSInteger total = [state[@"totalCount"] integerValue];
+          if (total <= 0) return nil;
+          NSInteger unlocked = [state[@"unlockedCount"] integerValue];
+          return [NSString stringWithFormat:@"%ld/%ld", (long)unlocked, (long)total];
+        };
+        menu.makeAchievementsList = ^UIViewController* {
+          DolphinInternalBridgePlugin* bridge = weakSelf;
+          NSMutableArray<NSDictionary*>* items = [NSMutableArray array];
+          if (bridge) {
+            for (NSNumber* achId in bridge.achievementOrder) {
+              NSDictionary* entry = bridge.achievementCatalog[achId];
+              if (entry) [items addObject:[entry copy]];
+            }
+          }
+          NSDictionary* state = bridge.lastAchievementState;
+          NSInteger total = [state[@"totalCount"] integerValue];
+          NSInteger unlocked = [state[@"unlockedCount"] integerValue];
+          NSString* summary = total > 0
+              ? [NSString stringWithFormat:@"%ld/%ld", (long)unlocked, (long)total] : nil;
+          return RBAchievementCreateListController(raGameTitle ?: @"", summary, items, raLocale, ^{
+            DolphinSessionMenu* m = weakRaMenu;
+            if (m.resumeGame) m.resumeGame();
+          });
+        };
+      }
+      if (DOLNetPlayABI() > 0) {
+        menu.openNetPlay = ^{
+          DolphinInternalBridgePlugin* bridge = weakSelf;
+          if (!bridge || bridge.stopInProgress || bridge.menuOpening || !bridge.sessionMenu ||
+              bridge.dolphinController != owner) return;
+          bridge.menuOpening = YES;
+          DOLSessionNavigationController* nav = bridge.sessionMenu;
+          [nav markIntentionalDismiss];
+          [RBMenuGamepadNavigator detachFromMenuRoot:nav];
+          UIViewController* presenter = nav.presentingViewController;
+          [(presenter ?: nav) dismissViewControllerAnimated:YES completion:^{
+            bridge.sessionMenu = nil;
+            bridge.menuOpening = NO;
+            [bridge presentNetPlaySheet];
+          }];
+        };
+        menu.readNetPlayButtonHidden = ^BOOL { return DOLNetPlayButtonHidden(); };
+        menu.setNetPlayButtonHidden = ^(BOOL hidden) { DOLSetNetPlayButtonHidden(hidden); };
+      }
       // Build 484: Touch controls page. The editor replaces the menu while
       // the game stays paused; closing it resumes the game like Resume.
       if (owner.touchLayout) {
@@ -1749,7 +2964,11 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
           if (!bridge || bridge.stopInProgress || bridge.menuOpening || !bridge.sessionMenu ||
               bridge.dolphinController != owner) return;
           bridge.menuOpening = YES;
-          [bridge.sessionMenu dismissViewControllerAnimated:YES completion:^{
+          DOLSessionNavigationController* nav = bridge.sessionMenu;
+          [nav markIntentionalDismiss];
+          [RBMenuGamepadNavigator detachFromMenuRoot:nav];
+          UIViewController* presenter = nav.presentingViewController;
+          [(presenter ?: nav) dismissViewControllerAnimated:YES completion:^{
             bridge.sessionMenu = nil;
             bridge.menuOpening = NO;
             if (bridge.stopInProgress || bridge.dolphinController != owner) return;
@@ -1770,11 +2989,162 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
         NSString* touchConsole = owner.wii ? @"wii" : @"gc";
         menu.readTouchHideWithController = ^BOOL { return NeoTouchHidesControlsWithController(touchConsole); };
         menu.setTouchHideWithController = ^(BOOL hide) { NeoTouchSetHidesControlsWithController(touchConsole, hide); };
+        menu.readTouchHapticsEnabled = ^BOOL {
+          return [NSUserDefaults.standardUserDefaults boolForKey:@"NeoStation.Dolphin.TouchHapticsEnabled"];
+        };
+        menu.setTouchHapticsEnabled = ^(BOOL enabled) {
+          [NSUserDefaults.standardUserDefaults setBool:enabled forKey:@"NeoStation.Dolphin.TouchHapticsEnabled"];
+        };
+        NSString* skinGameKey = owner.touchGameKey;
+        NSString* skinLocale = strongSelf.menuLabels[@"__locale"] ?: @"en";
+        BOOL skinIsFr = [[skinLocale lowercaseString] hasPrefix:@"fr"];
+        __weak DOLDolphinViewController* weakSkinOwner = owner;
+        BOOL (^isValidSkinId)(NSString*) = ^BOOL(NSString* ident) {
+          if (![ident isKindOfClass:NSString.class] || ident.length == 0 || ident.length > 128) return NO;
+          if ([ident isEqualToString:@"default"]) return NO;
+          NSCharacterSet* allowed = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyz0123456789-"];
+          return [ident rangeOfCharacterFromSet:allowed.invertedSet].location == NSNotFound;
+        };
+        menu.readSkinChoices = ^NSArray<NSDictionary*>* {
+          NSString* docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+          if (!docs.length) return @[];
+          NSString* libretro = [docs stringByAppendingPathComponent:@"Libretro"];
+          NSString* selectionPath = [[libretro stringByAppendingPathComponent:@"Config/Frontend"]
+              stringByAppendingPathComponent:[touchConsole stringByAppendingString:@".json"]];
+          NSData* selData = [NSData dataWithContentsOfFile:selectionPath];
+          id selObj = selData.length ? [NSJSONSerialization JSONObjectWithData:selData options:0 error:nil] : nil;
+          NSDictionary* sel = [selObj isKindOfClass:NSDictionary.class] ? selObj : @{};
+          NSString* (^selectedFor)(NSString*) = ^NSString*(NSString* orientation) {
+            NSString* key = [@"skin." stringByAppendingString:orientation];
+            id value = nil;
+            NSDictionary* games = [sel[@"games"] isKindOfClass:NSDictionary.class] ? sel[@"games"] : nil;
+            if (skinGameKey.length && [games[skinGameKey] isKindOfClass:NSDictionary.class]) value = games[skinGameKey][key];
+            if (value == nil && [sel[@"console"] isKindOfClass:NSDictionary.class]) value = sel[@"console"][key];
+            return isValidSkinId(value) ? value : nil;
+          };
+          NSString* activePortrait = selectedFor(@"portrait");
+          NSString* activeLandscape = selectedFor(@"landscape");
+          NSString* activeId = activeLandscape ?: activePortrait;
+          NSMutableArray<NSDictionary*>* entries = [NSMutableArray array];
+          NSString* skinsDir = [libretro stringByAppendingPathComponent:@"Skins"];
+          NSFileManager* fm = NSFileManager.defaultManager;
+          for (NSString* ident in [[fm contentsOfDirectoryAtPath:skinsDir error:nil] sortedArrayUsingSelector:@selector(localizedStandardCompare:)]) {
+            if (!isValidSkinId(ident)) continue;
+            NSString* infoPath = [[skinsDir stringByAppendingPathComponent:ident] stringByAppendingPathComponent:@"info.json"];
+            NSData* infoData = [NSData dataWithContentsOfFile:infoPath];
+            id infoObj = infoData.length ? [NSJSONSerialization JSONObjectWithData:infoData options:0 error:nil] : nil;
+            if (![infoObj isKindOfClass:NSDictionary.class]) continue;
+            NSString* consoleId = DOLSkinConsoleOfGameType(infoObj[@"gameTypeIdentifier"]);
+            if (![consoleId isEqualToString:touchConsole]) continue;
+            NSDictionary* reps = [infoObj[@"representations"] isKindOfClass:NSDictionary.class] ? infoObj[@"representations"] : @{};
+            BOOL hasPortrait = NO, hasLandscape = NO;
+            for (NSString* dev in @[@"iphone", @"ipad"]) {
+              NSDictionary* byDisp = [reps[dev] isKindOfClass:NSDictionary.class] ? reps[dev] : nil;
+              for (NSString* disp in @[@"edgeToEdge", @"standard", @"splitView"]) {
+                NSDictionary* byOri = [byDisp[disp] isKindOfClass:NSDictionary.class] ? byDisp[disp] : nil;
+                if ([byOri[@"portrait"] isKindOfClass:NSDictionary.class]) hasPortrait = YES;
+                if ([byOri[@"landscape"] isKindOfClass:NSDictionary.class]) hasLandscape = YES;
+              }
+            }
+            if (!hasPortrait && !hasLandscape) continue;
+            NSString* name = ([infoObj[@"name"] isKindOfClass:NSString.class] && [infoObj[@"name"] length]) ? infoObj[@"name"] : ident;
+            NSString* oriLabel = (hasPortrait && hasLandscape)
+                ? (skinIsFr ? @"Portrait · Paysage" : @"Portrait · Landscape")
+                : (hasPortrait ? @"Portrait" : (skinIsFr ? @"Paysage" : @"Landscape"));
+            BOOL selected = (activeId != nil && ([ident isEqualToString:activePortrait] || [ident isEqualToString:activeLandscape]));
+            [entries addObject:@{
+              @"id": ident,
+              @"title": name,
+              @"subtitle": oriLabel,
+              @"selected": @(selected),
+              @"hasPortrait": @(hasPortrait),
+              @"hasLandscape": @(hasLandscape),
+            }];
+          }
+          [entries sortUsingComparator:^NSComparisonResult(NSDictionary* a, NSDictionary* b) {
+            return [a[@"title"] localizedStandardCompare:b[@"title"]];
+          }];
+          NSMutableArray<NSDictionary*>* result = [NSMutableArray arrayWithObject:@{
+            @"id": @"default",
+            @"title": skinIsFr ? @"Pad tactile par défaut" : @"Default touch pad",
+            @"subtitle": @"DolphiniOS",
+            @"selected": @(activeId == nil),
+          }];
+          [result addObjectsFromArray:entries];
+          return result;
+        };
+        menu.applySkinChoice = ^BOOL(NSString* _Nullable skinId) {
+          DolphinInternalBridgePlugin* bridge = weakSelf;
+          DOLDolphinViewController* skinOwner = weakSkinOwner;
+          if (!bridge || !skinOwner || bridge.stopInProgress || bridge.dolphinController != skinOwner) return NO;
+          NSString* docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+          if (!docs.length) return NO;
+          NSString* libretro = [docs stringByAppendingPathComponent:@"Libretro"];
+          NSString* selectionDir = [libretro stringByAppendingPathComponent:@"Config/Frontend"];
+          NSString* selectionPath = [selectionDir stringByAppendingPathComponent:[touchConsole stringByAppendingString:@".json"]];
+          NSFileManager* fm = NSFileManager.defaultManager;
+          if (![fm createDirectoryAtPath:selectionDir withIntermediateDirectories:YES attributes:nil error:nil]) return NO;
+          NSData* existingData = [NSData dataWithContentsOfFile:selectionPath];
+          id existingObj = existingData.length ? [NSJSONSerialization JSONObjectWithData:existingData options:0 error:nil] : nil;
+          NSMutableDictionary* doc = [existingObj isKindOfClass:NSDictionary.class] ? [existingObj mutableCopy] : [NSMutableDictionary dictionary];
+          NSMutableDictionary* consoleMap = [doc[@"console"] isKindOfClass:NSDictionary.class] ? [doc[@"console"] mutableCopy] : [NSMutableDictionary dictionary];
+          NSMutableDictionary* gamesMap = [doc[@"games"] isKindOfClass:NSDictionary.class] ? [doc[@"games"] mutableCopy] : [NSMutableDictionary dictionary];
+          NSString* chosen = (skinId.length && ![skinId isEqualToString:@"default"]) ? skinId : @"default";
+          if ([chosen isEqualToString:@"default"]) {
+            consoleMap[@"skin.portrait"] = @"default";
+            consoleMap[@"skin.landscape"] = @"default";
+          } else {
+            if (!isValidSkinId(chosen)) return NO;
+            NSString* infoPath = [[[libretro stringByAppendingPathComponent:@"Skins"] stringByAppendingPathComponent:chosen]
+                stringByAppendingPathComponent:@"info.json"];
+            NSData* infoData = [NSData dataWithContentsOfFile:infoPath];
+            id infoObj = infoData.length ? [NSJSONSerialization JSONObjectWithData:infoData options:0 error:nil] : nil;
+            if (![infoObj isKindOfClass:NSDictionary.class] ||
+                ![DOLSkinConsoleOfGameType(infoObj[@"gameTypeIdentifier"]) isEqualToString:touchConsole]) return NO;
+            NSDictionary* reps = [infoObj[@"representations"] isKindOfClass:NSDictionary.class] ? infoObj[@"representations"] : @{};
+            BOOL hasPortrait = NO, hasLandscape = NO;
+            for (NSString* dev in @[@"iphone", @"ipad"]) {
+              NSDictionary* byDisp = [reps[dev] isKindOfClass:NSDictionary.class] ? reps[dev] : nil;
+              for (NSString* disp in @[@"edgeToEdge", @"standard", @"splitView"]) {
+                NSDictionary* byOri = [byDisp[disp] isKindOfClass:NSDictionary.class] ? byDisp[disp] : nil;
+                if ([byOri[@"portrait"] isKindOfClass:NSDictionary.class]) hasPortrait = YES;
+                if ([byOri[@"landscape"] isKindOfClass:NSDictionary.class]) hasLandscape = YES;
+              }
+            }
+            if (!hasPortrait && !hasLandscape) return NO;
+            consoleMap[@"skin.portrait"] = hasPortrait ? chosen : @"default";
+            consoleMap[@"skin.landscape"] = hasLandscape ? chosen : @"default";
+          }
+          if (skinGameKey.length && [gamesMap[skinGameKey] isKindOfClass:NSDictionary.class]) {
+            NSMutableDictionary* gameEntry = [gamesMap[skinGameKey] mutableCopy];
+            [gameEntry removeObjectForKey:@"skin.portrait"];
+            [gameEntry removeObjectForKey:@"skin.landscape"];
+            if (gameEntry.count) gamesMap[skinGameKey] = gameEntry;
+            else [gamesMap removeObjectForKey:skinGameKey];
+          }
+          doc[@"console"] = consoleMap;
+          doc[@"games"] = gamesMap;
+          NSData* outData = [NSJSONSerialization dataWithJSONObject:doc options:NSJSONWritingSortedKeys error:nil];
+          if (!outData || ![outData writeToFile:selectionPath options:NSDataWritingAtomic error:nil]) return NO;
+          [skinOwner reloadSkinOverlay];
+          return YES;
+        };
       }
+      __weak DolphinSessionMenu* weakTexMenu = menu;
       menu.openDisplaySettings = ^{
         DolphinInternalBridgePlugin* bridge=weakSelf;
         if(!bridge || bridge.stopInProgress || bridge.dolphinController!=owner)return;
-        [bridge.sessionMenu pushViewController:[owner.framePacing settingsController] animated:YES];
+        UIViewController* page=[owner.framePacing settingsController];
+        if (page.navigationItem.rightBarButtonItem == nil) {
+          NSString* resumeTitle = bridge.menuLabels[@"resume"] ?: @"Resume";
+          page.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
+              initWithPrimaryAction:[UIAction actionWithTitle:resumeTitle image:nil identifier:nil handler:^(__unused UIAction* action) {
+                DolphinSessionMenu* m = weakTexMenu;
+                if (m.resumeGame) m.resumeGame();
+              }]];
+          page.navigationItem.rightBarButtonItem.style = UIBarButtonItemStyleDone;
+        }
+        [bridge.sessionMenu pushViewController:page animated:YES];
       };
       // Open the same post-processing page directly from Graphics. The
       // Display page keeps its shortcut; both use Dolphin's own settings.
@@ -1783,7 +3153,18 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
           DolphinInternalBridgePlugin* bridge=weakSelf;
           if(!bridge || bridge.stopInProgress || bridge.dolphinController!=owner)return;
           UIViewController* page=owner.framePacing.shaderPage();
-          if(page)[bridge.sessionMenu pushViewController:page animated:YES];
+          if(page) {
+            if (page.navigationItem.rightBarButtonItem == nil) {
+              NSString* resumeTitle = bridge.menuLabels[@"resume"] ?: @"Resume";
+              page.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
+                  initWithPrimaryAction:[UIAction actionWithTitle:resumeTitle image:nil identifier:nil handler:^(__unused UIAction* action) {
+                    DolphinSessionMenu* m = weakTexMenu;
+                    if (m.resumeGame) m.resumeGame();
+                  }]];
+              page.navigationItem.rightBarButtonItem.style = UIBarButtonItemStyleDone;
+            }
+            [bridge.sessionMenu pushViewController:page animated:YES];
+          }
         };
       }
       menu.openTextureSettings = ^{
@@ -1793,7 +3174,9 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
           NSDictionary* identity=DOLReadCheatSnapshot();
           dispatch_async(dispatch_get_main_queue(),^{
             if(bridge.stopInProgress || bridge.dolphinController!=owner || !bridge.sessionMenu)return;
-            NSString* game=NeoField(identity,@"gameId");if(!DOLTextureGame(game))return;
+            NSString* game=NeoField(identity,@"gameId");
+            if(!DOLTextureGame(game) && DOLTextureGame(bridge.activeDisplayGameId)) game=bridge.activeDisplayGameId;
+            if(!DOLTextureGame(game))return;
             NSString* locale=bridge.menuLabels[@"__locale"]?:@"en";
             // Build 486: the shared HD textures page of every embedded engine
             // (neo_texture_catalog, created by name so this pod does not link
@@ -1814,6 +3197,15 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
               legacy.userDirectory=bridge.activeUserDirectory;legacy.gameId=game;
               legacy.revision=[identity[@"revision"] integerValue];legacy.localeIdentifier=locale;
               page=legacy;
+            }
+            if (page.navigationItem.rightBarButtonItem == nil) {
+              NSString* resumeTitle = bridge.menuLabels[@"resume"] ?: @"Resume";
+              page.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
+                  initWithPrimaryAction:[UIAction actionWithTitle:resumeTitle image:nil identifier:nil handler:^(__unused UIAction* action) {
+                    DolphinSessionMenu* m = weakTexMenu;
+                    if (m.resumeGame) m.resumeGame();
+                  }]];
+              page.navigationItem.rightBarButtonItem.style = UIBarButtonItemStyleDone;
             }
             [bridge.sessionMenu pushViewController:page animated:YES];
           });
@@ -1884,11 +3276,46 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
             id decoded = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
             if ([decoded isKindOfClass:NSDictionary.class]) snapshot = decoded;
           }
+          if (slot >= 0) {
+            NSInteger liveGamepadCount = 0;
+            for (GCController* gc in [GCController controllers]) {
+              if (gc.extendedGamepad != nil || gc.microGamepad != nil) ++liveGamepadCount;
+            }
+            NSInteger snapshotMfiCount = 0;
+            id snapDevices = snapshot[@"devices"];
+            if ([snapDevices isKindOfClass:NSArray.class]) {
+              for (id item in (NSArray*)snapDevices) {
+                if ([item isKindOfClass:NSDictionary.class] &&
+                    [item[@"name"] isKindOfClass:NSString.class] &&
+                    [(NSString*)item[@"name"] hasPrefix:@"MFi/"]) {
+                  ++snapshotMfiCount;
+                }
+              }
+            }
+            if (liveGamepadCount != snapshotMfiCount) {
+              neostation_dolphin_refresh_controllers();
+              char* retryText = neostation_dolphin_menu_snapshot(wii ? 1 : 0, (int32_t)slot);
+              if (retryText) {
+                NSData* retryData = [[NSString stringWithUTF8String:retryText] dataUsingEncoding:NSUTF8StringEncoding];
+                free(retryText);
+                id retryDecoded = [NSJSONSerialization JSONObjectWithData:retryData options:0 error:nil];
+                if ([retryDecoded isKindOfClass:NSDictionary.class]) snapshot = retryDecoded;
+              }
+            }
+          }
           dispatch_async(dispatch_get_main_queue(), ^{
             if (bridge.stopInProgress || bridge.dolphinController != owner) return;
             if (wii && slot == 0) {
               for (NSDictionary* item in snapshot[@"extensions"])
                 if ([item[@"selected"] boolValue]) [owner.touchOverlay updateExtension:item[@"name"]];
+            }
+            if ([snapshot[@"graphics"] isKindOfClass:NSDictionary.class]) {
+              const BOOL fgEnabled = DOLMetalFXFrameGenSupported() &&
+                  [snapshot[@"graphics"][@"metalFxFrameGen"] boolValue];
+              if (owner.framePacing.frameGenerationEnabled != fgEnabled) {
+                owner.framePacing.frameGenerationEnabled = fgEnabled;
+                [owner.framePacing refreshPreference];
+              }
             }
             completion(snapshot);
           });
@@ -1912,10 +3339,49 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
             DOLAppendJSONLog(bridge.activeLogPath ?: @"", @"menu.shake_assignment",
                 assigned ? @"Controller shake assigned to Shake X, Y and Z." :
                     @"Controller shake assignment refused or failed; previous bindings restored.", nil);
+            if (assigned && [request[@"wii"] boolValue]) {
+              const int32_t reqSlot = (int32_t)[request[@"slot"] integerValue];
+              if (reqSlot == 0) {
+                DOLRecordExplicitControllerProfileChoice(bridge.activeDisplayGameId, bridge.activeGameTitle, @"custom");
+              } else {
+                DOLRecordExplicitControllerProfileChoiceForSlot(bridge.activeDisplayGameId, bridge.activeGameTitle, reqSlot, @"custom");
+              }
+            }
             dispatch_async(dispatch_get_main_queue(), ^{
               if (!bridge.stopInProgress && bridge.dolphinController == owner) {
                 [owner markControllersChanged];
                 completion(assigned);
+              }
+            });
+            return;
+          }
+          if (DOLIsControllerProfileRequest(request)) {
+            // Preset Wii controller profile: applies existing device/extension/binding
+            // requests with full rollback inline on this runtime queue.
+            BOOL applied = NO;
+            @try {
+              applied = !bridge.stopInProgress && bridge.dolphinController == owner &&
+                  DOLApplyControllerProfileRequestOnRuntime(request);
+            } @catch (NSException* exception) {
+              applied = NO;
+            }
+            if (applied) {
+              const int32_t reqSlot = (int32_t)[request[@"slot"] integerValue];
+              NSString* prof = [request[@"profile"] isKindOfClass:NSString.class]
+                  ? (NSString*)request[@"profile"] : nil;
+              if (reqSlot == 0) {
+                DOLRecordExplicitControllerProfileChoice(bridge.activeDisplayGameId, bridge.activeGameTitle, prof);
+              } else {
+                DOLRecordExplicitControllerProfileChoiceForSlot(bridge.activeDisplayGameId, bridge.activeGameTitle, reqSlot, prof);
+              }
+            }
+            DOLAppendJSONLog(bridge.activeLogPath ?: @"", @"menu.controller_profile",
+                applied ? @"Controller profile applied." :
+                    @"Controller profile refused or failed; previous bindings restored.", nil);
+            dispatch_async(dispatch_get_main_queue(), ^{
+              if (!bridge.stopInProgress && bridge.dolphinController == owner) {
+                [owner markControllersChanged];
+                completion(applied);
               }
             });
             return;
@@ -1929,10 +3395,25 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
           } @catch (NSException* exception) {
             success = NO;
           }
+          if (success && [request[@"kind"] isEqual:@"binding"] &&
+              ([request[@"wii"] boolValue] || bridge.wiiSession)) {
+            const int32_t reqSlot = (int32_t)[request[@"slot"] integerValue];
+            if (reqSlot == 0) {
+              DOLRecordExplicitControllerProfileChoice(bridge.activeDisplayGameId, bridge.activeGameTitle, @"custom");
+            } else {
+              DOLRecordExplicitControllerProfileChoiceForSlot(bridge.activeDisplayGameId, bridge.activeGameTitle, reqSlot, @"custom");
+            }
+          }
           if (!data) DOLAppendJSONLog(bridge.activeLogPath ?: @"", @"menu.request_rejected",
               @"Invalid Dolphin settings request rejected safely.", nil);
           dispatch_async(dispatch_get_main_queue(), ^{
             if (!bridge.stopInProgress && bridge.dolphinController == owner) {
+              if (success && [request[@"kind"] isEqual:@"graphics"] &&
+                  [request[@"key"] isEqual:@"metalFxFrameGen"]) {
+                owner.framePacing.frameGenerationEnabled =
+                    DOLMetalFXFrameGenSupported() && ([request[@"value"] integerValue] != 0);
+                [owner.framePacing refreshPreference];
+              }
               [owner markControllersChanged];
               completion(success);
             }
@@ -2093,21 +3574,33 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
         DolphinInternalBridgePlugin* bridge = weakSelf;
         if (!bridge || bridge.stopInProgress || bridge.menuOpening || !bridge.sessionMenu) return;
         bridge.menuOpening = YES;
-        [bridge.sessionMenu dismissViewControllerAnimated:YES completion:^{
+        DOLSessionNavigationController* nav = bridge.sessionMenu;
+        [nav markIntentionalDismiss];
+        [RBMenuGamepadNavigator detachFromMenuRoot:nav];
+        UIViewController* presenter = nav.presentingViewController;
+        void (^finishResume)(void) = ^{
           bridge.sessionMenu = nil;
           bridge.menuOpening = NO;
           if (bridge.stopInProgress || bridge.dolphinController != owner) return;
           [owner refreshTouchVisibility];
           owner.touchOverlay.userInteractionEnabled = YES;
           [owner applyTouchVisibility];
+          [owner.translationSession setPaused:NO];
+          [owner.framePacing refreshPreference];
           dispatch_async(bridge->_runtimeQueue, ^{ neostation_dolphin_set_paused(0); });
-        }];
+        };
+        if (presenter != nil) {
+          [presenter dismissViewControllerAnimated:YES completion:finishResume];
+        } else {
+          finishResume();
+        }
       };
       menu.quitGame = ^{
         DolphinInternalBridgePlugin* bridge = weakSelf;
         if (!bridge || bridge.stopInProgress || bridge.menuOpening) return;
         bridge.stopInProgress = YES;
         bridge.menuOpening = YES;
+        [bridge.sessionMenu markIntentionalDismiss];
         bridge.sessionMenu.view.userInteractionEnabled = NO;
         dispatch_async(bridge->_runtimeQueue, ^{ [bridge stopRuntimeWithReason:@"session_menu_quit"]; });
       };
@@ -2144,7 +3637,11 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
               [DOLRootViewController() presentViewController:alert animated:YES completion:nil];
               return;
             }
-            [bridge.sessionMenu dismissViewControllerAnimated:YES completion:^{
+            DOLSessionNavigationController* nav = bridge.sessionMenu;
+            [nav markIntentionalDismiss];
+            [RBMenuGamepadNavigator detachFromMenuRoot:nav];
+            UIViewController* presenter = nav.presentingViewController;
+            [(presenter ?: nav) dismissViewControllerAnimated:YES completion:^{
               bridge.sessionMenu = nil;
               bridge.menuOpening = NO;
               bridge.launchInProgress = NO;
@@ -2155,13 +3652,36 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
           });
         });
       };
-      UINavigationController* navigation = [[UINavigationController alloc] initWithRootViewController:menu];
+      DOLSessionNavigationController* navigation = [[DOLSessionNavigationController alloc] initWithRootViewController:menu];
       // Keep the CAMetalLayer attached to its window throughout presentation.
       navigation.modalPresentationStyle = UIModalPresentationOverFullScreen;
       navigation.modalInPresentation = YES;
+      navigation.presentationController.delegate = navigation;
+      __weak DOLSessionNavigationController* weakNavigation = navigation;
+      navigation.onUnexpectedDismiss = ^{
+        DolphinInternalBridgePlugin* bridge = weakSelf;
+        if (!bridge) return;
+        DOLSessionNavigationController* dismissedNav = weakNavigation;
+        if (dismissedNav) [RBMenuGamepadNavigator detachFromMenuRoot:dismissedNav];
+        if (bridge.sessionMenu == dismissedNav || dismissedNav == nil) bridge.sessionMenu = nil;
+        bridge.menuOpening = NO;
+        if (bridge.stopInProgress || bridge.dolphinController != owner) return;
+        DOLAppendJSONLog(bridge.activeLogPath ?: @"", @"menu.unexpected_dismiss_recovered",
+                         @"In-game menu dismissed outside resumeGame; resuming Dolphin cleanly.", nil);
+        [owner refreshTouchVisibility];
+        owner.touchOverlay.userInteractionEnabled = YES;
+        [owner applyTouchVisibility];
+        [owner.translationSession setPaused:NO];
+        [owner.framePacing refreshPreference];
+        dispatch_async(bridge->_runtimeQueue, ^{ neostation_dolphin_set_paused(0); });
+      };
       strongSelf.sessionMenu = navigation;
       [owner presentViewController:navigation animated:YES completion:^{
         DOLAppendJSONLog(strongSelf.activeLogPath ?: @"", @"menu.open.complete", @"In-game menu presented.", nil);
+      }];
+      [RBMenuGamepadNavigator attachToMenuRoot:navigation onRequestClose:^{
+        DolphinSessionMenu* m = weakMenu;
+        if (m.resumeGame) m.resumeGame();
       }];
       } @catch (NSException* exception) {
         strongSelf.sessionMenu = nil;
@@ -2206,11 +3726,16 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
     dispatch_source_set_event_handler(timer, ^{
       DolphinInternalBridgePlugin* strongSelf = weakSelf;
       if (!strongSelf || strongSelf.launchInProgress || strongSelf.stopInProgress ||
-          strongSelf.monitorPollInProgress || !strongSelf.dolphinController) return;
+          !strongSelf.dolphinController) return;
+      if (strongSelf.monitorPollInProgress) return;
       strongSelf.monitorPollInProgress = YES;
       DOLDolphinViewController* owner = strongSelf.dolphinController;
       const NSUInteger performanceGeneration = owner.performanceGeneration;
-      const BOOL samplePerformance = (owner.showingPerformance || owner.framePacing.traceEnabled) && !strongSelf.sessionMenu && !strongSelf.menuOpening;
+      const BOOL liveTelemetryActive =
+          strongSelf.liveTelemetryGeneration != 0 && RBLiveTelemetryIsCaptureActive(@"dolphin");
+      const BOOL samplePerformance =
+          (owner.showingPerformance || owner.framePacing.traceEnabled || liveTelemetryActive) &&
+          !strongSelf.sessionMenu && !strongSelf.menuOpening;
       // The upstream input scanner already signals hotplug. Avoid taking the
       // host/input locks every 500 ms when no controller/configuration changed.
       const BOOL controllersChanged = strongSelf.lastControllerGeneration != owner.controllerGeneration;
@@ -2225,7 +3750,59 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
           });
           return;
         }
+        const BOOL pollNetPlay = DOLNetPlayABI() > 0 &&
+                                 (strongSelf.netplaySheet != nil || strongSelf.netplayBootTransition ||
+                                  owner.netplayActive || DOLNetPlayIsActiveFast());
+        NSDictionary* npState = pollNetPlay ? DOLNetPlayState() : nil;
+        const BOOL npActive = [npState[@"active"] boolValue];
+        const BOOL npBootPending = [npState[@"bootPending"] boolValue];
+        if (npBootPending && !strongSelf.netplayBootTransition) {
+          strongSelf.netplayBootTransition = YES;
+          NSString* nextSystem = [npState[@"bootPendingSystem"] isKindOfClass:NSString.class] ? npState[@"bootPendingSystem"] : @"";
+          NSString* nextPath = [npState[@"bootPendingPath"] isKindOfClass:NSString.class] ? npState[@"bootPendingPath"] : @"";
+          const BOOL booted = DOLNetPlayCommitBoot() != 0;
+          strongSelf.netplayBootTransition = NO;
+          dispatch_async(dispatch_get_main_queue(), ^{
+            if (strongSelf.dolphinController != owner) return;
+            strongSelf.monitorPollInProgress = NO;
+            owner.netplayActive = npActive;
+            if (booted) {
+              if (nextPath.length) strongSelf.activeGamePath = nextPath;
+              if ([nextSystem isEqualToString:@"wii"] || [nextSystem isEqualToString:@"gc"]) {
+                strongSelf.wiiSession = [nextSystem isEqualToString:@"wii"];
+                owner.wii = strongSelf.wiiSession;
+              }
+              if (strongSelf.netplaySheet) {
+                DOLSessionNavigationController* nav = strongSelf.netplaySheet;
+                [nav markIntentionalDismiss];
+                [RBMenuGamepadNavigator detachFromMenuRoot:nav];
+                strongSelf.netplaySheet = nil;
+                UIViewController* presenter = nav.presentingViewController;
+                [(presenter ?: nav) dismissViewControllerAnimated:YES completion:^{
+                  [owner refreshTouchVisibility];
+                  owner.touchOverlay.userInteractionEnabled = YES;
+                  [owner applyTouchVisibility];
+                }];
+              }
+            }
+          });
+          return;
+        }
         if (neostation_dolphin_is_running() == 0) {
+          if (npActive || strongSelf.netplayBootTransition) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+              if (strongSelf.dolphinController != owner) return;
+              strongSelf.monitorPollInProgress = NO;
+              owner.netplayActive = npActive;
+              if ([npState[@"stopPending"] boolValue] && !strongSelf.netplaySheet && !strongSelf.sessionMenu) {
+                dispatch_async(strongSelf->_netplayNetworkQueue, ^{
+                  DOLNetPlayCommand(@{@"kind": @"clearStopPending"});
+                });
+                [strongSelf presentNetPlaySheet];
+              }
+            });
+            return;
+          }
           [strongSelf stopRuntimeWithReason:@"core_stopped"];
           return;
         }
@@ -2233,6 +3810,39 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
         const double inputStart=CACurrentMediaTime();
         const int32_t layout = refreshInput ? neostation_dolphin_refresh_controllers() : 0;
         const double inputMs=refreshInput ? (CACurrentMediaTime()-inputStart)*1000 : 0;
+        if (controllersChanged && !strongSelf.systemMenuSession && !strongSelf.stopInProgress) {
+          @try {
+            const bool preloaded = DOLApplyPreloadedControllerProfileIfNeededOnRuntime(
+                strongSelf.activeDisplayGameId, strongSelf.activeGameTitle);
+            if (strongSelf.wiiSession) {
+              NSDictionary* diag = DOLReadControllerBindingsDiagnosticsOnRuntime(0);
+              if (diag && strongSelf.activeLogPath.length) {
+                DOLAppendJSONLog(strongSelf.activeLogPath,
+                                 preloaded ? @"input.controller_profile_preloaded" : @"input.controller_bindings",
+                                 preloaded ? @"Preloaded Wii controller profile on controller change."
+                                           : @"Active Wii/GC controller bindings after controller change.",
+                                 diag);
+              }
+            }
+            NSDictionary* multiDiag = DOLReadMultiSlotControllerDiagnosticsOnRuntime();
+            if (multiDiag) {
+              if (strongSelf.activeLogPath.length) {
+                DOLAppendJSONLog(strongSelf.activeLogPath, @"input.multiplayer_state",
+                                 @"Updated 1-4 player GC/Wii controller assignments and ports.",
+                                 multiDiag);
+              }
+              if (liveTelemetryActive && [NSJSONSerialization isValidJSONObject:multiDiag]) {
+                NSData* jd = [NSJSONSerialization dataWithJSONObject:multiDiag options:0 error:nil];
+                NSString* js = jd ? [[NSString alloc] initWithData:jd encoding:NSUTF8StringEncoding] : nil;
+                if (js.length) {
+                  RBLiveTelemetryEmitEvent(strongSelf.liveTelemetryGeneration,
+                                           @"input_multiplayer_state", js, nil);
+                }
+              }
+            }
+          } @catch (NSException* exception) {
+          }
+        }
         __block NSDictionary* performance = nil;
         if (samplePerformance) {
           @autoreleasepool {
@@ -2249,6 +3859,7 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
           if (strongSelf.dolphinController != owner) return;
           strongSelf.monitorPollInProgress = NO;
           if (strongSelf.stopInProgress) return;
+          if (owner.netplayActive != npActive) owner.netplayActive = npActive;
           if (layout && strongSelf.wiiSession) {
             [owner.touchOverlay updateExtension:layout == 2 ? @"Classic" : @"Nunchuk"];
             // Legacy pacing polls every 500 ms. Only the controller-change
@@ -2256,16 +3867,98 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
             // a just-started shake or perform another settings snapshot.
             if (controllersChanged) [owner.touchOverlay refreshPhoneShakeRouting];
           }
-          if(performance && !strongSelf.sessionMenu && !strongSelf.menuOpening)
-            [owner.framePacing appendPerformance:performance inputMs:inputMs refreshed:refreshInput];
+          NSDictionary* pacingSummary = nil;
+          if (performance && !strongSelf.sessionMenu && !strongSelf.menuOpening) {
+            const double perfSpeed = [performance[@"speedPercent"] isKindOfClass:NSNumber.class]
+                ? [performance[@"speedPercent"] doubleValue] : -1.0;
+            [owner.framePacing updateFrameGenerationActive:[performance[@"metalFxFrameGenActive"] boolValue]
+                                              speedPercent:perfSpeed];
+            if (owner.showingPerformance || owner.framePacing.traceEnabled) {
+              [owner.framePacing appendPerformance:performance inputMs:inputMs refreshed:refreshInput];
+            }
+            // Reuse the existing 2 Hz sample (no extra timer or GPU readback).
+            // Persist full comparable metrics for LiveDebug with real embedded
+            // DolphinCore commit provenance.
+            NSString* path = strongSelf.activeLogPath;
+            if (path.length && owner.framePacing.traceEnabled) {
+              pacingSummary = owner.framePacing.summary;
+              NSDictionary<NSString*, NSString*>* coreIdentity = DOLBundledCoreIdentity();
+              NSMutableDictionary* row = [performance mutableCopy];
+              for (NSString* metricKey in @[
+                  @"worstFrameTimeMs", @"frameSampleTotal", @"slowSampleTotal",
+                  @"verySlowSampleTotal", @"slowFrameThresholdMs", @"verySlowFrameThresholdMs",
+                  @"frameTimeP50Ms", @"frameTimeP95Ms", @"frameTimeP99Ms",
+                  @"memoryFootprintMB", @"requestedHz", @"frameGenerationEnabled"]) {
+                if (pacingSummary[metricKey]) row[metricKey] = pacingSummary[metricKey];
+              }
+              row[@"displayLinkHz"] = pacingSummary[@"displayLinkCallbackHz"] ?: @0;
+              row[@"displayProfile"] = @(owner.framePacing.activeProfile);
+              row[@"thermalState"] = @(NSProcessInfo.processInfo.thermalState);
+              row[@"gameId"] = owner.framePacing.gameId ?: @"";
+              row[@"session"] = path.lastPathComponent;
+              row[@"inputRefreshMs"] = @(inputMs);
+              row[@"inputRefreshed"] = @(refreshInput);
+              row[@"dolphinCoreCommit"] = coreIdentity[@"commit"] ?: @"unknown";
+              row[@"dolphinCoreSha256"] = coreIdentity[@"sha256"] ?: @"unknown";
+              RBLiveDiagnosticAppend(path.stringByDeletingLastPathComponent,
+                  @"Dolphin-performance.jsonl", @"Dolphin", @"performance.sample", row);
+            }
+            if (liveTelemetryActive) {
+              const NSTimeInterval nowMono = NSProcessInfo.processInfo.systemUptime;
+              if (nowMono - strongSelf.lastLiveTelemetryAt >= 0.95) {
+                strongSelf.lastLiveTelemetryAt = nowMono;
+                if (!pacingSummary) pacingSummary = owner.framePacing.summary;
+                NSMutableDictionary* row = [performance mutableCopy];
+                for (NSString* metricKey in @[
+                    @"worstFrameTimeMs", @"frameSampleTotal", @"slowSampleTotal",
+                    @"verySlowSampleTotal", @"frameTimeP50Ms", @"frameTimeP95Ms",
+                    @"frameTimeP99Ms", @"memoryFootprintMB", @"requestedHz",
+                    @"frameGenerationEnabled"]) {
+                  if (pacingSummary[metricKey]) row[metricKey] = pacingSummary[metricKey];
+                }
+                if (pacingSummary[@"displayLinkCallbackHz"]) {
+                  row[@"displayLinkHz"] = pacingSummary[@"displayLinkCallbackHz"];
+                }
+                row[@"displayProfile"] = @(owner.framePacing.activeProfile);
+                row[@"thermalState"] = @(NSProcessInfo.processInfo.thermalState);
+                row[@"gameId"] = owner.framePacing.gameId ?: (strongSelf.activeDisplayGameId ?: @"");
+                row[@"wii"] = @(strongSelf.wiiSession);
+                row[@"inputRefreshMs"] = @(inputMs);
+                NSDictionary<NSString*, NSString*>* coreIdentity = DOLBundledCoreIdentity();
+                if (coreIdentity[@"commit"]) row[@"dolphinCoreCommit"] = coreIdentity[@"commit"];
+                if (coreIdentity[@"sha256"]) row[@"dolphinCoreSha256"] = coreIdentity[@"sha256"];
+                if ([NSJSONSerialization isValidJSONObject:row]) {
+                  NSData* jsonData = [NSJSONSerialization dataWithJSONObject:row options:0 error:nil];
+                  NSString* jsonString = jsonData ? [[NSString alloc] initWithData:jsonData encoding:NSUTF8StringEncoding] : nil;
+                  if (jsonString.length) {
+                    RBLiveTelemetryEmitEvent(strongSelf.liveTelemetryGeneration,
+                                             @"telemetry_window",
+                                             jsonString,
+                                             nil);
+                  }
+                }
+              }
+            }
+          }
           if (performance && owner.showingPerformance && owner.performanceGeneration == performanceGeneration &&
               !strongSelf.sessionMenu && !strongSelf.menuOpening) {
             // Build 442: the overlay also shows the worst sampled frame, the
             // thermal state and the memory footprint of this session.
+            if (!pacingSummary) pacingSummary = owner.framePacing.summary;
             NSMutableDictionary* enriched = [performance mutableCopy];
-            [enriched addEntriesFromDictionary:[owner.framePacing frameTimeSummary]];
+            for (NSString* metricKey in @[
+                @"worstFrameTimeMs", @"frameSampleTotal", @"slowSampleTotal",
+                @"verySlowSampleTotal", @"slowFrameThresholdMs", @"verySlowFrameThresholdMs",
+                @"frameTimeP50Ms", @"frameTimeP95Ms", @"frameTimeP99Ms", @"memoryFootprintMB"]) {
+              if (pacingSummary[metricKey]) enriched[metricKey] = pacingSummary[metricKey];
+            }
+            if (pacingSummary[@"displayLinkCallbackHz"]) {
+              enriched[@"displayLinkHz"] = pacingSummary[@"displayLinkCallbackHz"];
+            }
+            if (pacingSummary[@"displayLinkIntervalHz"]) {
+              enriched[@"displayLinkIntervalHz"] = pacingSummary[@"displayLinkIntervalHz"];
+            }
             enriched[@"thermalState"] = @(NSProcessInfo.processInfo.thermalState);
-            enriched[@"memoryFootprintMB"] = owner.framePacing.summary[@"memoryFootprintMB"] ?: @0;
             [owner.performanceOverlay appendSnapshot:enriched];
           }
         });
@@ -2295,6 +3988,15 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
     if (!owner) return;
     DolphinFramePacing* pacing = owner.framePacing;
     if (!pacing || !(pacing.traceEnabled || owner.showingPerformance)) return;
+    double frameMs = -1.0;
+    double fpsVal = 0.0;
+    if (DOLLastFrameSampleFast(&frameMs, &fpsVal)) {
+      // Lock-free zero-alloc path: no JSON serialization, malloc, or ObjC dictionary churn.
+      if (fpsVal <= 0.0 || frameMs < 0.0 || frameMs == previousFrameMs) return;
+      previousFrameMs = frameMs;
+      [pacing recordFrameTimeMs:frameMs];
+      return;
+    }
     @autoreleasepool {
       char* json = neostation_dolphin_performance_snapshot();
       if (!json) return;
@@ -2304,7 +4006,7 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
       if (![value isKindOfClass:NSDictionary.class]) return;
       id last = value[@"lastFrameTimeMs"], fps = value[@"fps"];
       if (![last isKindOfClass:NSNumber.class] || ![fps isKindOfClass:NSNumber.class]) return;
-      const double frameMs = [last doubleValue];
+      frameMs = [last doubleValue];
       // A paused core repeats its last frame; FPS decays to zero there.
       if ([fps doubleValue] <= 0 || frameMs == previousFrameMs) return;
       previousFrameMs = frameMs;
@@ -2328,12 +4030,16 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
   DOLAppendJSONLog(logPath, @"session.stop_requested", @"Stopping the Dolphin session.",
                    @{ @"reason" : reason ?: @"unknown" });
   const BOOL savesFlushed = neostation_dolphin_stop(logPath.fileSystemRepresentation) == 1;
+  if (DOLNetPlayABI() > 0) DOLNetPlayLeave();
   const BOOL displayRestored=DOLRestoreDisplayTrial(self.activeUserDirectory);
   DOLAppendJSONLog(logPath,@"display.trial_restored",@"Restored only temporary display keys; kept other settings and cheats.",@{@"success":@(displayRestored)});
   [self.helperSession close];
   self.helperSession = nil;
   [self endAchievementSession];
   [self cleanupSharedResourcesAndUI];
+  [DOLSkinOverlay clearImageCache];
+  [NSURLCache.sharedURLCache removeAllCachedResponses];
+  malloc_zone_pressure_relief(NULL, 0);
   @synchronized(self) { self.launchInProgress = NO; }
   if (saveToken.length > 0 && savesFlushed) {
     // Core shutdown/joins and resource cleanup above have completed. A mere
@@ -2349,12 +4055,19 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
 - (void)prepareSessionForStop {
   self.achievementPresentationSession = 0;
   DOLSetAchievementPresenter(nullptr, 0);
+  uint64_t telemetryGen = self.liveTelemetryGeneration;
+  if (telemetryGen != 0) {
+    self.liveTelemetryGeneration = 0;
+    RBLiveTelemetryEndSession(telemetryGen);
+  }
   // The runtime queue waits only for this short UI operation, before entering
   // any core shutdown locks. Keep the game and its Metal layer attached until
   // the real emulation thread has joined.
   dispatch_block_t prepare = ^{
     self.stopInProgress = YES;
     self.menuOpening = YES;
+    self.pausedForBackground = NO;
+    DOLCoreSetBackgrounded(NO);
     [self stopFrameSampler];
     // The Metal view returns to the iPhone before the core shuts down and the
     // controller is dismissed; the host detaches from the external-display
@@ -2366,10 +4079,14 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
       dispatch_source_cancel(self.runningTimer);
       self.runningTimer = nil;
     }
+    [self.sessionMenu markIntentionalDismiss];
+    [self.netplaySheet markIntentionalDismiss];
     self.sessionMenu.view.userInteractionEnabled = NO;
+    self.netplaySheet.view.userInteractionEnabled = NO;
     if (self.recorder.active && !self.recordingOperation)
       [self finishRecordingForOwner:self.dolphinController completion:nil];
     self.dolphinController.menuHandler = nil;
+    self.dolphinController.netplayHandler = nil;
     self.dolphinController.closeHandler = nil;
     [self.dolphinController suspendTouchInput];
     self.dolphinController.showingPerformance = NO;
@@ -2390,15 +4107,24 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
     }
     [self stopFrameSampler];
     DOLDolphinViewController* controller = self.dolphinController;
+    [RBMenuGamepadNavigator detachFromMenuRoot:nil];
+    [controller.menuGamepadTrigger invalidate];
+    controller.menuGamepadTrigger = nil;
+    [controller.translationSession invalidate];
+    controller.translationSession = nil;
     [controller.externalDisplay stop];
     controller.externalDisplay = nil;
+    [self.sessionMenu markIntentionalDismiss];
+    [self.netplaySheet markIntentionalDismiss];
     self.dolphinController = nil;
     self.sessionMenu = nil;
+    self.netplaySheet = nil;
     self.menuOpening = NO;
     self.monitorPollInProgress = NO;
     if (controller != nil) {
       controller.closeHandler = nil;
       controller.menuHandler = nil;
+      controller.netplayHandler = nil;
     }
     if (self.audioPolicyCaptured) {
       // Restore the policy used before Dolphin, instead of deactivating the

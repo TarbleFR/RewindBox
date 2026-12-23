@@ -1,5 +1,4 @@
 import '../../../widgets/console_bubble_transition.dart';
-import '../../../widgets/neo_glass_bubble.dart';
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
@@ -15,6 +14,7 @@ import '../../../providers/sqlite_config_provider.dart';
 import '../../../providers/sqlite_database_provider.dart';
 import '../../../providers/file_provider.dart';
 import '../../../themes/corner_radii.dart';
+import '../../../themes/liquid_glass_theme.dart';
 import '../../../utils/gamepad_nav.dart';
 import '../../../services/game_service.dart';
 import '../../../utils/game_launch_utils.dart';
@@ -73,6 +73,11 @@ class _MySystemsCarouselState extends State<MySystemsCarousel> {
   /// lock-step instead of lagging until the page settles.
   final ValueNotifier<double> _pageOffsetNotifier = ValueNotifier(0.0);
 
+  /// Rounded selected index for the foreground label track — only emits when
+  /// the scroll crosses a midpoint instead of rebuilding the entire Row at
+  /// 120 Hz on every fractional scroll delta.
+  final ValueNotifier<int> _selectedLabelIndexNotifier = ValueNotifier(0);
+
   /// Hardware navigation manager for this specific view layer.
   late GamepadNavigation _gamepadNav;
 
@@ -120,6 +125,7 @@ class _MySystemsCarouselState extends State<MySystemsCarousel> {
     super.initState();
     _currentIndex = widget.selectedIndex;
     _pageOffsetNotifier.value = _currentIndex.toDouble();
+    _selectedLabelIndexNotifier.value = _currentIndex;
     _initializeGamepad();
 
     if (Platform.isAndroid) {
@@ -171,9 +177,9 @@ class _MySystemsCarouselState extends State<MySystemsCarousel> {
     // Sync external index changes with internal carousel state.
     if (widget.selectedIndex != oldWidget.selectedIndex &&
         widget.selectedIndex != _currentIndex) {
-      setState(() {
-        _currentIndex = widget.selectedIndex;
-      });
+      _currentIndex = widget.selectedIndex;
+      _pageOffsetNotifier.value = _currentIndex.toDouble();
+      _selectedLabelIndexNotifier.value = _currentIndex;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _carouselKey.currentState?.jumpToPage(_currentIndex);
       });
@@ -192,6 +198,9 @@ class _MySystemsCarouselState extends State<MySystemsCarousel> {
     _tvSelectionFollower?.cancel();
     _cleanupGamepad();
     _pageOffsetNotifier.dispose();
+    _selectedLabelIndexNotifier.dispose();
+    _pullOffsetNotifier.dispose();
+    _pullProgress.dispose();
     _scrollController.dispose();
     _achievementsController.dispose();
     super.dispose();
@@ -348,11 +357,26 @@ class _MySystemsCarouselState extends State<MySystemsCarousel> {
             Provider.of<SqliteDatabaseProvider>(
               context,
               listen: false,
-            ).refresh();
+            ).refreshSystem(gameSystemModel.folderName);
           },
           onLaunchFailed: (ctx, r) async {
             _achievementsController.stop(hidePanel: true);
             if (mounted) setState(() => _isGameLaunching = false);
+            if (mounted && !r.cancelled) {
+              final detail = (r.errorMessage ?? '').trim();
+              AppNotification.showNotification(
+                context,
+                AppLocale.errorLaunchingGame
+                    .getString(context)
+                    .replaceFirst(
+                      '{error}',
+                      detail.isEmpty
+                          ? AppLocale.unknownError.getString(context)
+                          : detail,
+                    ),
+                type: NotificationType.error,
+              );
+            }
             _gamepadNav.activate();
           },
         );
@@ -372,6 +396,8 @@ class _MySystemsCarouselState extends State<MySystemsCarousel> {
     }
 
     // SCENARIO B: System Library Navigation.
+    bool needsDatabaseRefresh = true;
+
     try {
       if (systemInfo.folderName == 'all') {
         final allGamesSystem = _createAllGamesSystem(
@@ -382,11 +408,13 @@ class _MySystemsCarouselState extends State<MySystemsCarousel> {
           fileProvider: fileProvider,
         );
 
-        await ConsoleBubbleScope.open<void>(
-          context,
-          identity: systemInfo.folderName ?? systemInfo.title ?? 'all',
-          builder: (context) => targetScreen,
-        );
+        needsDatabaseRefresh =
+            await ConsoleBubbleScope.open<bool>(
+              context,
+              identity: systemInfo.folderName ?? systemInfo.title ?? 'all',
+              builder: (context) => targetScreen,
+            ) ??
+            true;
       } else if (systemInfo.folderName == 'android') {
         final systemMeta = configProvider.detectedSystems.firstWhere(
           (system) => system.folderName == 'android',
@@ -406,11 +434,13 @@ class _MySystemsCarouselState extends State<MySystemsCarousel> {
           system: systemMeta,
           fileProvider: fileProvider,
         );
-        await ConsoleBubbleScope.open<void>(
-          context,
-          identity: systemInfo.folderName ?? systemInfo.title ?? 'all',
-          builder: (context) => targetScreen,
-        );
+        needsDatabaseRefresh =
+            await ConsoleBubbleScope.open<bool>(
+              context,
+              identity: systemInfo.folderName ?? systemInfo.title ?? 'all',
+              builder: (context) => targetScreen,
+            ) ??
+            true;
       }
     } finally {
       _isOpeningPlaylist = false;
@@ -420,7 +450,7 @@ class _MySystemsCarouselState extends State<MySystemsCarousel> {
         // Ensure secondary display is synchronized upon return.
         await _updateSecondaryScreenName();
 
-        if (context.mounted) {
+        if (context.mounted && needsDatabaseRefresh) {
           Provider.of<SqliteDatabaseProvider>(context, listen: false).refresh();
         }
       }
@@ -732,12 +762,23 @@ class _MySystemsCarouselState extends State<MySystemsCarousel> {
             );
           }
 
+          if (_currentIndex >= allSystems.length) {
+            _currentIndex = allSystems.length - 1;
+            _selectedLabelIndexNotifier.value = _currentIndex;
+          } else if (_currentIndex < 0) {
+            _currentIndex = 0;
+            _selectedLabelIndexNotifier.value = 0;
+          }
+
           // Trigger background update only when the displayed index changes.
           if (_lastBackgroundBuildIndex != _currentIndex) {
             _lastBackgroundBuildIndex = _currentIndex;
+            final targetIndex = _currentIndex;
             WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted) {
-                _updateBackground(allSystems[_currentIndex]);
+              if (mounted &&
+                  targetIndex >= 0 &&
+                  targetIndex < allSystems.length) {
+                _updateBackground(allSystems[targetIndex]);
               }
             });
           }
@@ -748,7 +789,7 @@ class _MySystemsCarouselState extends State<MySystemsCarousel> {
             fontWeight: FontWeight.normal,
           );
           final selectedTextStyle = textStyle.copyWith(
-            color: theme.colorScheme.onSurface,
+            color: theme.colorScheme.onPrimary,
             fontWeight: FontWeight.bold,
           );
 
@@ -859,11 +900,22 @@ class _MySystemsCarouselState extends State<MySystemsCarousel> {
                           },
                           onPageScrolled: (page) {
                             _pageOffsetNotifier.value = page;
+                            final rounded = page.round().clamp(
+                              0,
+                              allSystems.length - 1,
+                            );
+                            if (_selectedLabelIndexNotifier.value != rounded) {
+                              _selectedLabelIndexNotifier.value = rounded;
+                            }
                             _scrollToPage(page);
                           },
                           onPageChanged: (index, reason) {
                             if (reason == CarouselPageChangeReason.manual) {
                               SfxService().playNavSound();
+                            }
+                            _lastBackgroundBuildIndex = index;
+                            if (_selectedLabelIndexNotifier.value != index) {
+                              _selectedLabelIndexNotifier.value = index;
                             }
                             setState(() {
                               _currentIndex = index;
@@ -880,117 +932,126 @@ class _MySystemsCarouselState extends State<MySystemsCarousel> {
               ),
 
               // Secondary Systems Indicator List (Bottom).
-              SizedBox(
-                height: 40.r,
-                child: SingleChildScrollView(
-                  controller: _scrollController,
-                  scrollDirection: Axis.horizontal,
-                  padding: EdgeInsets.symmetric(vertical: 6.r, horizontal: 4.r),
-                  child: Stack(
-                    children: [
-                      // Background track: every label keeps its surface shape
-                      // so unselected items still look like buttons.
-                      Row(
-                        children: allSystems.asMap().entries.map((entry) {
-                          final itemWidth = widths[entry.key];
-                          return Container(
-                            width: itemWidth,
-                            height: 32.r,
-                            margin: EdgeInsets.only(right: 4.r),
-                            decoration: BoxDecoration(
-                              color: NeoBubbleStyle.fill(
-                                context,
-                                selected: false,
+              if (LiquidGlassTheme.of(context).settings.showSystemTitles)
+                SizedBox(
+                  height: 40.r,
+                  child: SingleChildScrollView(
+                    controller: _scrollController,
+                    scrollDirection: Axis.horizontal,
+                    padding: EdgeInsets.symmetric(
+                      vertical: 6.r,
+                      horizontal: 4.r,
+                    ),
+                    child: Stack(
+                      children: [
+                        // Background track: every label keeps its surface shape
+                        // so unselected items still look like buttons.
+                        Row(
+                          children: allSystems.asMap().entries.map((entry) {
+                            final itemWidth = widths[entry.key];
+                            return Container(
+                              width: itemWidth,
+                              height: 32.r,
+                              margin: EdgeInsets.only(right: 4.r),
+                              decoration: BoxDecoration(
+                                color: Theme.of(context).colorScheme.surface,
+                                borderRadius:
+                                    Theme.of(context)
+                                        .extension<CornerRadii>()
+                                        ?.radiusExternal ??
+                                    BorderRadius.circular(14.r),
                               ),
-                              borderRadius:
-                                  Theme.of(
-                                    context,
-                                  ).extension<CornerRadii>()?.radiusExternal ??
-                                  BorderRadius.circular(14.r),
-                            ),
-                          );
-                        }).toList(),
-                      ),
+                            );
+                          }).toList(),
+                        ),
 
-                      // Focused item sliding indicator. Painted between the
-                      // backgrounds and the text so the selected label gets a
-                      // solid fill while the text stays perfectly readable.
-                      Positioned.fill(
-                        child: ValueListenableBuilder<double>(
-                          valueListenable: _pageOffsetNotifier,
-                          builder: (context, page, _) {
-                            final (left, width) = _cursorRect(page, widths);
-                            return Stack(
-                              children: [
-                                Positioned(
-                                  left: left,
-                                  top: 0,
-                                  bottom: 0,
-                                  width: width,
-                                  child: const NeoGlassBubble(
-                                    child: SizedBox.expand(),
+                        // Focused item sliding indicator. Painted between the
+                        // backgrounds and the text so the selected label gets a
+                        // primary fill and onPrimary text.
+                        Positioned.fill(
+                          child: ValueListenableBuilder<double>(
+                            valueListenable: _pageOffsetNotifier,
+                            child: Container(
+                              decoration: BoxDecoration(
+                                color: theme.colorScheme.primary,
+                                borderRadius:
+                                    Theme.of(context)
+                                        .extension<CornerRadii>()
+                                        ?.radiusExternal ??
+                                    BorderRadius.circular(14.r),
+                              ),
+                            ),
+                            builder: (context, page, indicatorChild) {
+                              final (left, width) = _cursorRect(page, widths);
+                              return Stack(
+                                children: [
+                                  Positioned(
+                                    left: left,
+                                    top: 0,
+                                    bottom: 0,
+                                    width: width,
+                                    child: indicatorChild!,
                                   ),
-                                ),
-                              ],
+                                ],
+                              );
+                            },
+                          ),
+                        ),
+
+                        // Foreground text track. Transparent background so the
+                        // selector and surface backgrounds show through, while
+                        // the selected label uses onPrimary for contrast.
+                        ValueListenableBuilder<int>(
+                          valueListenable: _selectedLabelIndexNotifier,
+                          builder: (context, rawSelectedIndex, _) {
+                            final selectedIndex = rawSelectedIndex.clamp(
+                              0,
+                              allSystems.length - 1,
+                            );
+                            return Row(
+                              children: allSystems.asMap().entries.map((entry) {
+                                final index = entry.key;
+                                final system = entry.value;
+                                final isSelected = index == selectedIndex;
+                                final itemWidth = widths[index];
+
+                                return GestureDetector(
+                                  onTap: () {
+                                    SfxService().playNavSound();
+                                    _carouselKey.currentState?.animateToPage(
+                                      index,
+                                    );
+                                  },
+                                  child: Container(
+                                    width: itemWidth,
+                                    height: 32.r,
+                                    margin: EdgeInsets.only(right: 4.r),
+                                    alignment: Alignment.center,
+                                    color: Colors.transparent,
+                                    child: Text(
+                                      (system.shortName ??
+                                              system.title ??
+                                              AppLocale.unknown.getString(
+                                                context,
+                                              ))
+                                          .toUpperCase(),
+                                      textAlign: TextAlign.center,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: isSelected
+                                          ? selectedTextStyle
+                                          : textStyle,
+                                    ),
+                                  ),
+                                );
+                              }).toList(),
                             );
                           },
                         ),
-                      ),
-
-                      // Foreground text track. Transparent background so the
-                      // selector and surface backgrounds show through, while
-                      // the selected label uses onPrimary for contrast.
-                      ValueListenableBuilder<double>(
-                        valueListenable: _pageOffsetNotifier,
-                        builder: (context, page, _) {
-                          final selectedIndex = page.round().clamp(
-                            0,
-                            allSystems.length - 1,
-                          );
-                          return Row(
-                            children: allSystems.asMap().entries.map((entry) {
-                              final index = entry.key;
-                              final system = entry.value;
-                              final isSelected = index == selectedIndex;
-                              final itemWidth = widths[index];
-
-                              return GestureDetector(
-                                onTap: () {
-                                  SfxService().playNavSound();
-                                  _carouselKey.currentState?.animateToPage(
-                                    index,
-                                  );
-                                },
-                                child: Container(
-                                  width: itemWidth,
-                                  height: 32.r,
-                                  margin: EdgeInsets.only(right: 4.r),
-                                  alignment: Alignment.center,
-                                  color: Colors.transparent,
-                                  child: Text(
-                                    (system.shortName ??
-                                            system.title ??
-                                            AppLocale.unknown.getString(
-                                              context,
-                                            ))
-                                        .toUpperCase(),
-                                    textAlign: TextAlign.center,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: isSelected
-                                        ? selectedTextStyle
-                                        : textStyle,
-                                  ),
-                                ),
-                              );
-                            }).toList(),
-                          );
-                        },
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
-              ),
             ],
           );
 

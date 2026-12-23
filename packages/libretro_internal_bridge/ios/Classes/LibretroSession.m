@@ -1,4 +1,5 @@
 #import <achievement_translation/RBAchievementTranslation.h>
+#import <rewind_translation/RewindTranslation.h>
 #import <retro_achievements_session/RBRASession.h>
 #import "LibretroSession.h"
 
@@ -6,10 +7,14 @@
 #import "LibretroAddressSpace.h"
 #import "LibretroAudioOutput.h"
 #import "LibretroChromeLayout.h"
+#import "LibretroControllerProfiles.h"
 #import "LibretroCoreHost.h"
 #import "LibretroCheatMenu.h"
 #import "LibretroCoreOptions.h"
 #import "LibretroDefaultSkins.h"
+#import <GameController/GameController.h>
+#import <QuartzCore/QuartzCore.h>
+#import <os/lock.h>
 #import "LibretroFrontendMenu.h"
 #import "LibretroFrontendStore.h"
 #import "LibretroGLRenderer.h"
@@ -18,7 +23,11 @@
 #import "LibretroInputMap.h"
 #import "LibretroInputState.h"
 #import "LibretroJit.h"
+#import "LibretroJitArena.h"
 #import "LibretroMetalPresenter.h"
+#import "LibretroNetplayEngine.h"
+#import "LibretroNetplayMenu.h"
+#import "LibretroNetplayProtocol.h"
 #import "LibretroOrientation.h"
 #import "LibretroOrientationPolicy.h"
 #import "LibretroOrientationSelection.h"
@@ -41,9 +50,14 @@
 
 #include <mach/mach_time.h>
 #import <objc/message.h>
+#include <dlfcn.h>
 #include <mach/mach.h>
+#include <malloc/malloc.h>
 #include <math.h>
+#include <os/proc.h>
+#include <pthread.h>
 #include <stdatomic.h>
+#include <unistd.h>
 
 static const NSInteger kStateSlots = 5;
 /// Quick save / quick load (frontend actions): slot 0, "<content>.state".
@@ -55,6 +69,10 @@ static const double kImportedSkinOpacity = 0.7;
 static const double kMinimumOpacity = 0.15;
 /// Redraws of the last frame used to measure a shader preset.
 static const NSUInteger kShaderMeasureIterations = 30;
+/// MetalFX upscaling: NSUserDefaults key prefix of the per-core choice, and
+/// how long the device must stay cool enough before a paused MetalFX resumes.
+static NSString *const kMetalFXDefaultsPrefix = @"libretro.metalfx.";
+static const int64_t kMetalFXResumeSeconds = 30;
 /// Startup period: the launch is reported successful once the core has run
 /// this many frames and this long (frame-to-frame time, at most 0.25 s per
 /// frame, pauses excluded). Before that, a core that stops by itself (PPSSPP
@@ -63,6 +81,17 @@ static const NSUInteger kShaderMeasureIterations = 30;
 static const NSUInteger kStartupFrames = 60;
 static const double kStartupSeconds = 5.0;
 static const double kStartupFrameCap = 0.25;
+/// The JIT mode is shown once the game has run this many frames (about a
+/// third of a second), for this long (2.5 s for a core without any JIT).
+static const NSUInteger kJitStatusFrames = 20;
+static const NSTimeInterval kJitStatusSeconds = 5.0;
+/// Longest wait for the RetroAchievements launch status before the JIT mode
+/// shows anyway (that status comes 3 s after the game view appears).
+static const NSTimeInterval kJitStatusAchievementWait = 5.0;
+/// Stall watch: a running game that produced no frame for this long is
+/// noted in the session journal, with where its emulation thread is; again
+/// at each later mark, three notes at most per stall.
+static const double kStallMarks[] = {3.0, 10.0, 30.0};
 /// Error lines of the core quoted in a LIBRETRO_CORE_STOPPED failure.
 static const NSUInteger kStartupErrorLines = 4;
 /// Changes of the produced frame size written to the session journal.
@@ -85,6 +114,78 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
   if (presenter != nil && presenter != root) [presenter setNeedsUpdateOfSupportedInterfaceOrientations];
 }
 
+/// Returns free malloc pages to the kernel and clears NSURLCache memory
+/// responses between console transitions (e.g. Switch -> 3DS), recording
+/// footprint, compressed pages, and jetsam headroom before and after.
+static void LibretroRelieveHostMemory(LibretroSessionJournal *journal, NSString *stage) {
+  task_vm_info_data_t before = {0};
+  mach_msg_type_number_t countBefore = TASK_VM_INFO_COUNT;
+  const BOOL validBefore = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&before, &countBefore) == KERN_SUCCESS;
+  const uint64_t availableBefore = (uint64_t)os_proc_available_memory();
+  [NSURLCache.sharedURLCache removeAllCachedResponses];
+  const size_t relieved = malloc_zone_pressure_relief(NULL, 0);
+  task_vm_info_data_t after = {0};
+  mach_msg_type_number_t countAfter = TASK_VM_INFO_COUNT;
+  const BOOL validAfter = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&after, &countAfter) == KERN_SUCCESS;
+  const uint64_t availableAfter = (uint64_t)os_proc_available_memory();
+  [journal note:[NSString stringWithFormat:
+      @"host-memory(%@): valid=%d->%d footprint=%llu->%llu compressed=%llu->%llu available=%llu->%llu malloc_relief=%zu",
+      stage ?: @"", validBefore ? 1 : 0, validAfter ? 1 : 0,
+      (unsigned long long)before.phys_footprint, (unsigned long long)after.phys_footprint,
+      (unsigned long long)before.compressed, (unsigned long long)after.compressed,
+      (unsigned long long)availableBefore, (unsigned long long)availableAfter, relieved]];
+}
+
+/// An address of the process for the stall journal: its image and offset,
+/// and the nearest symbol dladdr knows. A return address may carry
+/// pointer-authentication bits: without an image as is, it is tried again
+/// without them (47- then 39-bit addresses). Outside every image (JIT code,
+/// the heap) it stays a bare address.
+static NSString *LibretroDescribeAddress(uintptr_t address) {
+  if (address == 0) return @"0";
+  const uintptr_t candidates[] = {address, address & 0x00007FFFFFFFFFFFull, address & 0x0000007FFFFFFFFFull};
+  for (size_t index = 0; index < sizeof(candidates) / sizeof(candidates[0]); index++) {
+    Dl_info info;
+    if (candidates[index] == 0 || !dladdr((const void *)candidates[index], &info) || info.dli_fname == NULL) continue;
+    uintptr_t value = candidates[index];
+    NSString *image = [NSString stringWithUTF8String:info.dli_fname].lastPathComponent ?: @"?";
+    NSString *place = [NSString stringWithFormat:@"%@+0x%lx", image, (unsigned long)(value - (uintptr_t)info.dli_fbase)];
+    if (info.dli_sname == NULL || info.dli_saddr == NULL) return place;
+    return [NSString stringWithFormat:@"%@ (%s+0x%lx)", place, info.dli_sname,
+                                      (unsigned long)(value - (uintptr_t)info.dli_saddr)];
+  }
+  return [NSString stringWithFormat:@"0x%lx (no image: JIT code or data)", (unsigned long)address];
+}
+
+/// Where `thread` is, for the stall journal: its run state and CPU use, its
+/// program counter and return address. The thread is suspended only while
+/// its registers are read; nothing is allocated meanwhile (it may hold the
+/// allocator's lock), the addresses are described once it runs again.
+static NSString *LibretroThreadPlace(mach_port_t thread) {
+  if (thread == MACH_PORT_NULL) return @"not running frames";
+  NSString *state = @"state unknown";
+  thread_basic_info_data_t basic;
+  mach_msg_type_number_t basicCount = THREAD_BASIC_INFO_COUNT;
+  if (thread_info(thread, THREAD_BASIC_INFO, (thread_info_t)&basic, &basicCount) == KERN_SUCCESS) {
+    static const char *const states[] = {"?", "running", "stopped", "waiting", "uninterruptible", "halted"};
+    const int run = basic.run_state >= 1 && basic.run_state <= 5 ? basic.run_state : 0;
+    state = [NSString stringWithFormat:@"%s, cpu %.0f %%", states[run], basic.cpu_usage * 100.0 / TH_USAGE_SCALE];
+  }
+#if defined(__arm64__)
+  arm_thread_state64_t registers;
+  mach_msg_type_number_t count = ARM_THREAD_STATE64_COUNT;
+  if (thread_suspend(thread) != KERN_SUCCESS) return [state stringByAppendingString:@", not suspended"];
+  const kern_return_t got = thread_get_state(thread, ARM_THREAD_STATE64, (thread_state_t)&registers, &count);
+  thread_resume(thread);
+  if (got != KERN_SUCCESS) return [state stringByAppendingString:@", registers unreadable"];
+  const uintptr_t pc = (uintptr_t)arm_thread_state64_get_pc(registers);
+  const uintptr_t lr = (uintptr_t)arm_thread_state64_get_lr(registers);
+  return [NSString stringWithFormat:@"%@, pc %@, lr %@", state, LibretroDescribeAddress(pc), LibretroDescribeAddress(lr)];
+#else
+  return state;
+#endif
+}
+
 @implementation LibretroSessionConfiguration
 @end
 
@@ -97,7 +198,14 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
 @implementation LibretroResolutionPageState
 @end
 
-@interface LibretroSession () <LibretroCoreHostDelegate, LibretroGameViewLayoutSource, LibretroFrontendMenuHost>
+@interface LibretroCoreHost (LiveDebugSampling)
+- (void)rb_setLiveTelemetryActive:(BOOL)active;
+@end
+
+@interface LibretroSession () <LibretroCoreHostDelegate,
+                               LibretroGameViewLayoutSource,
+                               LibretroFrontendMenuHost,
+                               LibretroNetplayCoreAdapter>
 /// Beetle PSX HW: replacement files it lists in its folder, counted when its
 /// renderer is up and again once it has run (noteTextureReplacement); -1 before.
 @property(atomic) NSInteger beetleListedReplacements;
@@ -110,6 +218,7 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
   CAMetalLayer *_metalLayer;
   UINavigationController *_menu;
   LibretroMetalPresenter *_presenter;
+  RBTranslationSessionHandle *_translationSession;
   LibretroGLRenderer *_gl;
   LibretroVulkanRenderer *_vulkan;
   const struct retro_hw_render_context_negotiation_interface *_negotiation;
@@ -125,6 +234,9 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
   BOOL _stopRequested;
   /// RETRO_ENVIRONMENT_SHUTDOWN from the core.
   BOOL _coreStopRequested;
+  /// DeSmuME draws its frames into the presenter's memory
+  /// (GET_CURRENT_SOFTWARE_FRAMEBUFFER), immutable after init.
+  BOOL _offersSoftwareFramebuffer;
   // Startup period (emulation thread).
   BOOL _startupConfirmed;
   NSUInteger _startupFrames;
@@ -156,10 +268,64 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
   unsigned _diskIndex;
   NSArray<NSString *> *_diskLabels;
   BOOL _smooth;
+  // MetalFX upscaling (main thread): the core's choice, whether it is paused
+  // by heat or Low Power Mode, and the pending resume it waits for.
+  BOOL _metalFX;
+  BOOL _metalFXSuspended;
+  NSUInteger _metalFXResumeToken;
   BOOL _touchControls;
   BOOL _touchDiagnostics;
+  BOOL _netplayButtonHidden;
+  LibretroNetplayEngine *_netplay;
+  LibretroNetplayMenu *_netplayMenu;
+  uint32_t _contentCRC;
+  // Performance overlay: frames run and the time they took (emulation
+  // thread), read twice a second by performanceLines (main thread).
+  BOOL _performanceOverlay;
+  _Atomic uint64_t _perfFrames;
+  _Atomic uint64_t _perfBusyTicks;
+  uint64_t _perfLastTime;
+  uint64_t _perfLastFrames;
+  uint64_t _perfLastBusyTicks;
+  uint64_t _perfLastPresentedDrawables;
+  uint64_t _perfLastFiFrames;
+  NSArray<NSString *> *_perfLines;
+  os_unfair_lock _perfRingLock;
+  double _perfDeltaSamples[120];
+  NSUInteger _perfDeltaHead;
+  NSUInteger _perfDeltaCount;
+  // JIT mode shown at the start of the game (emulation thread).
+  BOOL _jitStatusShown;
+  // The JIT mode on screen (main thread). It shares the top centre with the
+  // RetroAchievements launch status: it waits for that status while one is
+  // expected and comes once its toasts are gone; a toast arriving while the
+  // JIT mode shows takes the place, the JIT mode comes back after it.
+  NSString *_jitStatusText;
+  NSTimeInterval _jitStatusSeconds;
+  CFTimeInterval _jitStatusWaitUntil;
+  CFTimeInterval _jitStatusVisibleUntil;
+  CFTimeInterval _achievementToastsUntil;
+  BOOL _achievementStatusSeen;
+  BOOL _jitStatusDone;
+  NSUInteger _jitStatusGeneration;
+  // Stall watch (main thread, journal only): the emulation thread's Mach
+  // port while it runs frames (threadMain), the frame count last seen, when
+  // it last changed, and the reports already written for this stall.
+  _Atomic(mach_port_t) _emulationPort;
+  NSTimer *_stallTimer;
+  uint64_t _stallFrames;
+  CFTimeInterval _stallSince;
+  NSUInteger _stallReports;
   BOOL _started;
   NSArray<NSString *> *_finalLog;
+  _Atomic uint64_t _liveTelemetryGeneration;
+  uint64_t _liveTelemetryLastTicks;
+  uint64_t _liveTelemetryLastFrames;
+  uint64_t _liveTelemetryLastBusyTicks;
+  uint64_t _liveTelemetryLastPresentedDrawables;
+  uint64_t _liveTelemetryLastFiFrames;
+  NSUInteger _mvkPollCounter;
+  NSDictionary<NSString *, id> *_lastMoltenVKStats;
 
   // Frontend: skins, screens, format, shaders, controls (main thread unless noted).
   NSString *_console;
@@ -220,6 +386,8 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
   NSUInteger _frameSizeNotes;
   BOOL _launchAccepted; // Main thread: a session object is single-use.
   BOOL _closing;        // Main thread: reject deferred layout/activation.
+  BOOL _edrRampCheckPending; // Main thread: coalesced EDR ramp re-read.
+  BOOL _lastHdrEnabled;      // Main thread: tracks HDR OFF -> ON transition.
   BOOL _legacyLandscapeOnly; // Main thread: legacy Vulkan picture keeps the game in landscape.
   NSUInteger _videoDiagnosticFrames; // Emulation thread only.
 }
@@ -228,6 +396,7 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
   self = [super init];
   if (self) {
     _configuration = configuration;
+    _offersSoftwareFramebuffer = [configuration.coreId isEqualToString:@"desmume"];
     _achievementSession = [configuration.achievementSession copy] ?: @{};
     _input = [LibretroInputState new];
     _condition = [NSCondition new];
@@ -236,6 +405,7 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
     _glFrameSemaphore = dispatch_semaphore_create(1);
     _cheats = [NSMutableArray array];
     _diskLabels = @[];
+    _perfRingLock = OS_UNFAIR_LOCK_INIT;
     _screensAndShadersAvailable = YES;
     _beetleListedReplacements = -1;
     _currentOrientation = LibretroSkinOrientationLandscape;
@@ -259,6 +429,15 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
     _touchControls =
         [defaults objectForKey:@"libretro.touchControls"] != nil ? [defaults boolForKey:@"libretro.touchControls"] : YES;
     _touchDiagnostics = [defaults boolForKey:@"libretro.touchDiagnostics"];
+    _performanceOverlay = [defaults boolForKey:@"libretro.performanceOverlay"];
+    if (configuration.hasNetplayButtonHiddenPreference) {
+      _netplayButtonHidden = configuration.netplayButtonHidden;
+      [defaults setBool:_netplayButtonHidden forKey:@"libretro.netplayButtonHidden"];
+    } else {
+      _netplayButtonHidden = [defaults boolForKey:@"libretro.netplayButtonHidden"];
+    }
+    _netplay = [LibretroNetplayEngine new];
+    _netplay.coreAdapter = self;
     _resolutionRules = [[LibretroResolutionRules alloc] initWithDictionary:configuration.resolutionRules];
   }
   return self;
@@ -299,6 +478,322 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
     (long)NSProcessInfo.processInfo.thermalState, (unsigned long long)memory.phys_footprint, status]];
 }
 
+#pragma mark - Performance overlay and JIT status
+
+/// Main thread. Turns the performance overlay on or off (menu, launch).
+- (void)setPerformanceOverlay:(BOOL)on {
+  _performanceOverlay = on;
+  // The battery level is read only while the overlay shows it.
+  if (on) UIDevice.currentDevice.batteryMonitoringEnabled = YES;
+  _perfLastTime = 0;
+  _perfLastPresentedDrawables = 0;
+  _perfLines = nil;
+  if (on) {
+    os_unfair_lock_lock(&_perfRingLock);
+    _perfDeltaHead = 0;
+    _perfDeltaCount = 0;
+    os_unfair_lock_unlock(&_perfRingLock);
+  }
+  _controller.performanceOverlayEnabled = on;
+}
+
+/// Main thread: the performance button beside the menu button. Kept for
+/// the next games, like the menu's switch.
+- (void)togglePerformanceOverlay {
+  if (_menu != nil || _closing) return;
+  BOOL on = !_performanceOverlay;
+  [self setPerformanceOverlay:on];
+  [NSUserDefaults.standardUserDefaults setBool:on forKey:@"libretro.performanceOverlay"];
+  [_journal note:[NSString stringWithFormat:@"performance: overlay %@ from its button", on ? @"on" : @"off"]];
+}
+
+#pragma mark - Stall watch
+
+/// Main thread, once the core is loaded: every second, checks that a running
+/// game still produces frames (stall notes in the session journal only).
+- (void)startStallWatch {
+  [_stallTimer invalidate];
+  _stallFrames = atomic_load(&_perfFrames);
+  _stallSince = CACurrentMediaTime();
+  _stallReports = 0;
+  __weak LibretroSession *weakSelf = self;
+  _stallTimer = [NSTimer scheduledTimerWithTimeInterval:1.0
+                                                repeats:YES
+                                                  block:^(NSTimer *timer) {
+                                                    LibretroSession *session = weakSelf;
+                                                    if (session == nil) {
+                                                      [timer invalidate];
+                                                      return;
+                                                    }
+                                                    [session watchFrames];
+                                                  }];
+}
+
+- (void)stopStallWatch {
+  [_stallTimer invalidate];
+  _stallTimer = nil;
+}
+
+/// Main thread, every second. A game paused (menu, background, controls
+/// editor, stop) or not started yet is not stalled. Otherwise no new frame
+/// for kStallMarks[n] seconds writes the n-th note: where the emulation
+/// thread is (LibretroThreadPlace); a stall that ends is noted too.
+- (void)watchFrames {
+  if (_closing) {
+    [self stopStallWatch];
+    return;
+  }
+  const uint64_t frames = atomic_load(&_perfFrames);
+  const CFTimeInterval now = CACurrentMediaTime();
+  [self syncPresenterDisplayMetrics];
+  [self sampleLiveTelemetryIfActive];
+  if (frames != _stallFrames) {
+    if (_stallReports > 0) {
+      [_journal note:[NSString stringWithFormat:@"stall: frames again after %.1f s (frame %llu)", now - _stallSince,
+                                                (unsigned long long)frames]];
+    }
+    _stallFrames = frames;
+    _stallSince = now;
+    _stallReports = 0;
+    return;
+  }
+  [_condition lock];
+  const BOOL paused = _menuPaused || _backgroundPaused || _stopRequested || _coreStopRequested;
+  [_condition unlock];
+  if (paused || _editingControls || frames == 0) {
+    _stallSince = now;
+    return;
+  }
+  const NSUInteger marks = sizeof(kStallMarks) / sizeof(kStallMarks[0]);
+  if (_stallReports >= marks || now - _stallSince < kStallMarks[_stallReports]) return;
+  _stallReports++;
+  NSString *place = LibretroThreadPlace(atomic_load(&_emulationPort));
+  [_journal note:[NSString stringWithFormat:@"stall: no frame for %.1f s after frame %llu (menu asked %d); "
+                                            @"emulation thread %@",
+                                            now - _stallSince, (unsigned long long)frames, _menuPausePending, place]];
+}
+
+/// Localized short thermal load label for the Libretro performance overlay.
+static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString *localeIdentifier) {
+  NSString *raw = [(localeIdentifier ?: NSLocale.preferredLanguages.firstObject ?: @"en") lowercaseString];
+  raw = [raw stringByReplacingOccurrencesOfString:@"-" withString:@"_"];
+  NSString *lang = [raw hasPrefix:@"zh"]
+      ? (([raw containsString:@"hant"] || [raw hasSuffix:@"_tw"] || [raw hasSuffix:@"_hk"] || [raw hasSuffix:@"_mo"])
+             ? @"zh_Hant"
+             : @"zh")
+      : ([raw componentsSeparatedByString:@"_"].firstObject ?: @"en");
+  NSDictionary<NSString *, NSArray<NSString *> *> *table = @{
+    @"en" : @[ @"Nominal", @"Fair", @"Hot", @"Critical" ],
+    @"fr" : @[ @"Normal", @"Modéré", @"Chaud", @"Critique" ],
+    @"de" : @[ @"Normal", @"Warm", @"Heiß", @"Kritisch" ],
+    @"es" : @[ @"Normal", @"Templado", @"Caliente", @"Crítico" ],
+    @"it" : @[ @"Normale", @"Tiepido", @"Caldo", @"Critico" ],
+    @"pt" : @[ @"Normal", @"Morno", @"Quente", @"Crítico" ],
+    @"id" : @[ @"Normal", @"Hangat", @"Panas", @"Kritis" ],
+    @"ru" : @[ @"Норма", @"Тёплый", @"Горячий", @"Критич." ],
+    @"ja" : @[ @"通常", @"やや高い", @"高温", @"危険" ],
+    @"ko" : @[ @"정상", @"약간 높음", @"높음", @"위험" ],
+    @"zh" : @[ @"正常", @"温热", @"过热", @"严重" ],
+    @"zh_Hant" : @[ @"正常", @"溫熱", @"過熱", @"嚴重" ],
+  };
+  NSArray<NSString *> *labels = table[lang] ?: table[@"en"];
+  NSUInteger index = (NSUInteger)MAX(0, MIN(3, (NSInteger)state));
+  return labels[index];
+}
+
+/// Main thread, twice a second while the overlay shows (game view's display
+/// link). Technical lines, not translated: frames the core ran per second and
+/// that rate against the core's own, the time the emulation thread spent on a
+/// frame ("EMU": retro_run and its presentation, the wait for the previous
+/// OpenGL frame included), the GPU time of a presented frame,
+/// the app's memory footprint, the battery, the device thermal state and the
+/// CPU engine the core reported (LibretroCoreHost.jitReportedEngine).
+- (NSArray<NSString *> *)performanceLines {
+  static mach_timebase_info_data_t timebase;
+  if (timebase.denom == 0) mach_timebase_info(&timebase);
+  const uint64_t now = mach_absolute_time();
+  const uint64_t frames = atomic_load(&_perfFrames);
+  const uint64_t busy = atomic_load(&_perfBusyTicks);
+  const double seconds = (double)(now - _perfLastTime) * timebase.numer / timebase.denom / 1e9;
+  if (_perfLastTime != 0 && seconds < 0.25 && _perfLines != nil) return _perfLines;
+  const BOOL first = _perfLastTime == 0;
+  const uint64_t ranFrames = frames - _perfLastFrames;
+  const double busyMs = (double)(busy - _perfLastBusyTicks) * timebase.numer / timebase.denom / 1e6;
+  _perfLastTime = now;
+  _perfLastFrames = frames;
+  _perfLastBusyTicks = busy;
+  NSMutableArray<NSString *> *lines = [NSMutableArray array];
+  if (first) {
+    [lines addObject:@"FPS -"];
+  } else {
+    const double fps = ranFrames / MAX(seconds, 0.001);
+    const double target = _presenter.coreFPS > 1.0f ? _presenter.coreFPS : 60.0;
+    [lines addObject:[NSString stringWithFormat:@"FPS %.1f  %.0f %%", fps, fps / target * 100.0]];
+    if (ranFrames > 0) [lines addObject:[NSString stringWithFormat:@"EMU %.1f ms", busyMs / ranFrames]];
+  }
+  const double gpu = _presenter.gpuMilliseconds;
+  if (gpu > 0) [lines addObject:[NSString stringWithFormat:@"GPU %.1f ms", gpu]];
+  task_vm_info_data_t memory = {0};
+  mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+  if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&memory, &count) == KERN_SUCCESS) {
+    NSString *size = [NSByteCountFormatter stringFromByteCount:(long long)memory.phys_footprint
+                                                    countStyle:NSByteCountFormatterCountStyleMemory];
+    [lines addObject:[@"RAM " stringByAppendingString:size]];
+  }
+  const float battery = UIDevice.currentDevice.batteryLevel;
+  if (battery >= 0) [lines addObject:[NSString stringWithFormat:@"BAT %.0f %%", battery * 100.0f]];
+  [lines addObject:[@"THM " stringByAppendingString:LibretroThermalLabel(NSProcessInfo.processInfo.thermalState, [self uiLocale])]];
+  [lines addObject:[@"JIT " stringByAppendingString:[self jitOverlayValue]]];
+  _perfLines = [lines copy];
+  return _perfLines;
+}
+
+- (double)sampledP99Ms {
+  double sorted[120];
+  os_unfair_lock_lock(&_perfRingLock);
+  const NSUInteger n = _perfDeltaCount;
+  if (n < 2u) {
+    os_unfair_lock_unlock(&_perfRingLock);
+    return -1.0;
+  }
+  const NSUInteger start = (_perfDeltaHead + 120u - n) % 120u;
+  for (NSUInteger i = 0; i < n; ++i) {
+    sorted[i] = _perfDeltaSamples[(start + i) % 120u];
+  }
+  os_unfair_lock_unlock(&_perfRingLock);
+  for (NSUInteger i = 1; i < n; ++i) {
+    const double key = sorted[i];
+    NSInteger j = (NSInteger)i - 1;
+    while (j >= 0 && sorted[j] > key) {
+      sorted[j + 1] = sorted[j];
+      j--;
+    }
+    sorted[j + 1] = key;
+  }
+  NSUInteger idx = (NSUInteger)ceil(0.99 * (double)n);
+  if (idx > 0u) idx--;
+  if (idx >= n) idx = n - 1u;
+  return sorted[idx];
+}
+
+- (RBPerformanceHudSnapshot *)performanceSnapshot {
+  static mach_timebase_info_data_t timebase;
+  if (timebase.denom == 0) mach_timebase_info(&timebase);
+  const uint64_t now = mach_absolute_time();
+  const uint64_t frames = atomic_load(&_perfFrames);
+  const uint64_t busy = atomic_load(&_perfBusyTicks);
+  const uint64_t presented = _presenter.presentedDrawableCount;
+  const uint64_t fiFrames = _presenter.fiEmittedFrameCount;
+  const double seconds = (double)(now - _perfLastTime) * timebase.numer / timebase.denom / 1e9;
+  const BOOL first = (_perfLastTime == 0);
+  const uint64_t ranFrames = frames - _perfLastFrames;
+  const uint64_t ranPresented = (presented >= _perfLastPresentedDrawables)
+                                    ? (presented - _perfLastPresentedDrawables)
+                                    : 0u;
+  const uint64_t ranFi = (fiFrames >= _perfLastFiFrames) ? (fiFrames - _perfLastFiFrames) : 0u;
+  const double busyMs = (double)(busy - _perfLastBusyTicks) * timebase.numer / timebase.denom / 1e6;
+  _perfLastTime = now;
+  _perfLastFrames = frames;
+  _perfLastBusyTicks = busy;
+  _perfLastPresentedDrawables = presented;
+  _perfLastFiFrames = fiFrames;
+
+  const BOOL fiActiveInWindow = (ranFi > 0u) || _presenter.frameInterpActive;
+  RBPerformanceHudSnapshot *snap = [[RBPerformanceHudSnapshot alloc] init];
+  snap.engineName = _host.libraryName.length > 0 ? _host.libraryName : (_configuration.coreId ?: @"Libretro");
+  snap.localeIdentifier = [self uiLocale];
+  if (!first) {
+    const double fps = ranFrames / MAX(seconds, 0.001);
+    const double presentedFps = (double)ranPresented / MAX(seconds, 0.001);
+    const double target = _presenter.coreFPS > 1.0f ? _presenter.coreFPS : 60.0;
+    snap.fps = fps;
+    snap.targetFps = target;
+    if (fiActiveInWindow && presentedFps > fps + 1.0) {
+      snap.presentedFps = presentedFps;
+    }
+    snap.speedPercent = (fps / target) * 100.0;
+    if (ranFrames > 0) {
+      snap.frameMs = busyMs / (double)ranFrames;
+    }
+  }
+  const double displayHz = _controller.observedDisplayRefreshHz;
+  if (displayHz > 1.0) {
+    snap.displayRefreshHz = displayHz;
+  }
+  const uint32_t fw = atomic_load(&_frameWidth);
+  const uint32_t fh = atomic_load(&_frameHeight);
+  const uint32_t mfxW = _presenter.metalFXOutputWidth;
+  const uint32_t mfxH = _presenter.metalFXOutputHeight;
+  NSMutableArray<NSString *> *badges = [NSMutableArray arrayWithCapacity:3];
+  if (_presenter.hdrActive) [badges addObject:@"HDR"];
+  if (_presenter.metalFXActive) [badges addObject:@"MFX"];
+  if (fiActiveInWindow) [badges addObject:@"FI"];
+  NSString *badgeSuffix = badges.count > 0 ? [@" " stringByAppendingString:[badges componentsJoinedByString:@" "]] : @"";
+  if (fw > 0 && fh > 0) {
+    if ([self isGbaMgbaSession] && mfxW > 0u && mfxH > 0u && (mfxW != fw || mfxH != fh)) {
+      snap.resolutionText = [NSString stringWithFormat:@"%u×%u→%u×%u%@", fw, fh, mfxW, mfxH, badgeSuffix];
+    } else {
+      snap.resolutionText = [NSString stringWithFormat:@"%u×%u%@", fw, fh, badgeSuffix];
+    }
+  } else if (badges.count > 0) {
+    snap.resolutionText = [badges componentsJoinedByString:@" "];
+  }
+  NSString *jitEngine = _host.jitReportedEngine ?: @"";
+  NSString *jitLower = jitEngine.lowercaseString;
+  if (_host.jitReportedActive) {
+    if ([jitLower containsString:@"cir"] || [jitLower containsString:@"cached"]) {
+      snap.cpuModeText = @"CIR";
+    } else {
+      snap.cpuModeText = @"JIT";
+    }
+  } else if ([jitLower containsString:@"cir"] || [jitLower containsString:@"cached"]) {
+    snap.cpuModeText = @"CIR";
+  } else if ([jitLower containsString:@"ir_interp"] || [jitLower isEqualToString:@"ir"]) {
+    snap.cpuModeText = @"IR";
+  } else if (jitEngine.length > 0) {
+    snap.cpuModeText = @"INT";
+  } else if (_host.jitCapable && _configuration.jitExpected) {
+    snap.cpuModeText = @"JIT";
+  } else {
+    snap.cpuModeText = @"INT";
+  }
+  NSString *baseApi = (_vulkan != nil) ? @"VK" : ((_gl != nil) ? @"GL" : @"SW");
+  snap.graphicsApiText = _presenter.metal4Active ? [baseApi stringByAppendingString:@"·M4"] : baseApi;
+  const double gpu = _presenter.gpuMilliseconds;
+  if (gpu > 0.0) {
+    snap.gpuMs = gpu;
+  }
+  snap.p99Ms = [self sampledP99Ms];
+  snap.thermalState = (NSInteger)NSProcessInfo.processInfo.thermalState;
+  return snap;
+}
+
+/// The CPU engine for the overlay: what the core reported, else what the
+/// host granted it ("granted": the core received the JIT capability but did
+/// not report its engine; "off": no JIT capability).
+- (NSString *)jitOverlayValue {
+  NSString *engine = _host.jitReportedEngine;
+  if (engine.length > 0) return engine;
+  return _host.jitCapable ? @"granted" : @"off";
+}
+
+/// The JIT status shown when the game starts (translated label, then the
+/// core and its engine as technical identifiers). The core's own report
+/// decides "active" or "inactive" (docs/PROJECT_RULES.md: arena, helper and
+/// actual JIT execution are separate facts); without a report, the
+/// capability the host gave it.
+- (NSString *)jitStatusText {
+  NSString *engine = _host.jitReportedEngine;
+  NSString *core = _host.libraryName.length > 0 ? _host.libraryName : (_configuration.coreId ?: @"");
+  if (_configuration.jitExpected && !_host.jitCapable) return [self text:@"jitInterpreterNotice"];
+  if (engine.length > 0) {
+    NSString *label = [self text:_host.jitReportedActive ? @"jitStatusActive" : @"jitStatusInactive"];
+    return [NSString stringWithFormat:@"%@ · %@ (%@)", label, core, engine];
+  }
+  return [NSString stringWithFormat:@"%@ · %@", [self text:_host.jitCapable ? @"jitStatusGranted" : @"jitStatusNone"],
+                                    core];
+}
+
 - (void)startFromViewController:(UIViewController *)presenter
                      completion:(void (^)(NSDictionary<NSString *, id> *result))completion {
   NSAssert(NSThread.isMainThread, @"Session presentation must run on main");
@@ -322,12 +817,22 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
     self, NSProcessInfo.processInfo.operatingSystemVersionString,
     NSProcessInfo.processInfo.physicalMemory, TARGET_OS_SIMULATOR]];
   [self systemDiagnostic:[NSNotification notificationWithName:@"session-start" object:nil]];
+  for (NSString *name in @[NSProcessInfoThermalStateDidChangeNotification, NSProcessInfoPowerStateDidChangeNotification]) {
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                           selector:@selector(metalFXConditionsChanged:)
+                                               name:name
+                                             object:nil];
+  }
   for (NSString *name in @[UIApplicationDidReceiveMemoryWarningNotification,
       UIApplicationWillResignActiveNotification, UIApplicationDidEnterBackgroundNotification,
       UIApplicationDidBecomeActiveNotification, UIApplicationWillTerminateNotification,
       NSProcessInfoThermalStateDidChangeNotification]) {
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(systemDiagnostic:) name:name object:nil];
   }
+  [NSNotificationCenter.defaultCenter addObserver:self
+                                         selector:@selector(displayMetricsDidChange:)
+                                             name:UIScreenBrightnessDidChangeNotification
+                                           object:nil];
   [self prepareFrontend];
   _shaderRecovery = [[LibretroShaderRecovery alloc] initWithDirectory:_configuration.frontendDirectory ?: @""];
   NSString *cacheDirectory =
@@ -341,6 +846,41 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
   _controller.allowedOrientations = [self gameOrientationMask];
   _controller.layoutSource = self;
   __weak LibretroSession *weakSelf = self;
+  _controller.performanceSnapshotProvider = ^RBPerformanceHudSnapshot * _Nullable {
+    LibretroSession *session = weakSelf;
+    return session != nil ? [session performanceSnapshot] : nil;
+  };
+  _controller.performanceLinesProvider = ^NSArray<NSString *> * {
+    LibretroSession *session = weakSelf;
+    return session != nil ? [session performanceLines] : @[];
+  };
+  _controller.performanceAccessibilityLabel = [self text:@"performanceOverlay"];
+  _controller.performanceHandler = ^{
+    [weakSelf togglePerformanceOverlay];
+  };
+  [self setPerformanceOverlay:_performanceOverlay];
+  _controller.netplayAccessibilityLabel = [self text:@"netplay"];
+  _controller.netplayButtonHidden = _netplayButtonHidden;
+  _controller.netplayActive = NO;
+  _controller.netplayHandler = ^{
+    [weakSelf openNetplaySheet];
+  };
+  _netplay.statusChangedHandler = ^(LibretroNetplayStatus *status) {
+    LibretroSession *session = weakSelf;
+    if (session == nil || session->_closing) return;
+    BOOL active = (status.state == LibretroNetplayStateConnecting ||
+                   status.state == LibretroNetplayStateHosting ||
+                   status.state == LibretroNetplayStateConnected);
+    session->_controller.netplayActive = active;
+    session->_presenter.frameInterpBypassed = atomic_load(&session->_fastForward) || active;
+    [session->_netplayMenu refreshVisiblePage];
+  };
+  _netplay.noticeHandler = ^(NSString *rawNotice) {
+    LibretroSession *session = weakSelf;
+    if (session == nil || session->_closing) return;
+    NSString *formatted = [[session ensureNetplayMenu] formatEngineNotice:rawNotice];
+    if (formatted.length > 0) [session showStatus:formatted];
+  };
   _controller.menuHandler = ^{
     [weakSelf openMenu];
   };
@@ -363,9 +903,58 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
     return;
   }
   _presenter.smooth = _smooth;
+  // Unlock configurable MetalFX Spatial resolution up to full screen strictly
+  // for GBA (mGBA); every other 2D and 3D core keeps LIBRETRO_METALFX_MAX_FACTOR (3x).
+  _presenter.metalFXFullScreenResolution = [self isGbaMgbaSession];
   _presenter.diagnosticHandler = ^(NSString *event) { [diagnosticJournal note:event]; };
+  _translationSession = [RBTranslationSessionHandle
+      attachWithEngineId:@"libretro"
+                  gameId:_configuration.gameKey.length > 0 ? _configuration.gameKey : _configuration.gameTitle
+               gameTitle:_configuration.gameTitle
+                  locale:[self uiLocale]
+        overlayContainer:_controller.view
+      renderViewProvider:nil
+      screenDescriptorsProvider:nil];
+  RBTranslationSessionHandle *translationHandle = _translationSession;
+  _presenter.rawFrameTap = ^(id<MTLTexture> texture, unsigned frameW, unsigned frameH, BOOL flipped,
+                             NSArray<NSValue *> *mappings) {
+    if (![translationHandle wantsFrameNow]) return;
+    double scaleX = (texture.width > 0 && frameW > 0 && frameW < texture.width)
+                        ? ((double)frameW / (double)texture.width)
+                        : 1.0;
+    double scaleY = (texture.height > 0 && frameH > 0 && frameH < texture.height)
+                        ? ((double)frameH / (double)texture.height)
+                        : 1.0;
+    NSMutableArray<RBTranslationScreenDescriptor *> *descriptors =
+        [NSMutableArray arrayWithCapacity:MAX((NSUInteger)1, mappings.count)];
+    NSInteger screenIdx = 0;
+    for (NSValue *val in mappings) {
+      LibretroScreenMapping m;
+      [val getValue:&m];
+      CGRect srcRect = CGRectMake(m.source.x * scaleX, m.source.y * scaleY,
+                                  m.source.w * scaleX, m.source.h * scaleY);
+      CGRect outRect = CGRectMake(m.output.x, m.output.y, m.output.w, m.output.h);
+      [descriptors addObject:[RBTranslationScreenDescriptor screenWithIndex:screenIdx++
+                                                                 sourceRect:srcRect
+                                                                 outputRect:outRect
+                                                              rotationSteps:(NSInteger)m.rotation]];
+    }
+    [translationHandle submitMetalTexture:texture
+                        verticallyFlipped:flipped
+                        screenDescriptors:descriptors];
+  };
+  [self syncPresenterDisplayMetrics];
+  [self applyVideoSettings];
+  [self updateMetalFXSuspension];
+  [_journal note:[NSString stringWithFormat:@"[rb-metalfx] supported=%d enabled=%d suspended=%d full_res=%d core=%@",
+    _presenter.metalFXSupported, _metalFX, _metalFXSuspended, _presenter.metalFXFullScreenResolution,
+    _configuration.coreId ?: @""]];
+  [_journal note:[NSString stringWithFormat:@"[rb-metal4] active=%d hdr=%d fi_mfx=%d fi_vt=%d core=%@ console=%@",
+    _presenter.metal4Active, _presenter.hdrActive, _presenter.metalFXFrameInterpSupported,
+    _presenter.videoToolboxFrameInterpSupported, _configuration.coreId ?: @"", _console ?: @""]];
   [_journal note:[NSString stringWithFormat:@"controller=%p renderer=%p presenter=%p layer=%p ready device=%@",
     _controller, _controller.skinRenderer, _presenter, _metalLayer, _presenter.device.name]];
+  [self beginLiveTelemetrySession];
   void (^actions)(LibretroFrontendAction, BOOL) = ^(LibretroFrontendAction action, BOOL pressed) {
     [weakSelf performFrontendAction:action pressed:pressed];
   };
@@ -416,11 +1005,13 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
 - (void)stopWithCompletion:(dispatch_block_t)completion {
   NSAssert(NSThread.isMainThread, @"Session stop must run on main");
   _closing = YES;
+  [self stopStallWatch];
   [_controller stopInputPolling];
   if (completion != nil) [_stopCompletions addObject:[completion copy]];
   // The picture comes back to the iPhone before the core is asked to stop.
   [self detachExternalDisplayFrom:_controller];
   if (_thread == nil) {
+    [self endLiveTelemetrySession];
     [self finishStop];
     return;
   }
@@ -432,8 +1023,14 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
 }
 
 - (void)finishStop {
+  [self endLiveTelemetrySession];
   [self endAchievementSession];
+  [NSNotificationCenter.defaultCenter removeObserver:self];
+  _presenter.rawFrameTap = nil;
+  [_translationSession invalidate];
+  _translationSession = nil;
   _closing = YES;
+  [self stopStallWatch];
   _thread = nil;
   // unloadCore retained the PSP ownership record outside the rolling log.
   if (_finalLog == nil) _finalLog = _host.recentLog;
@@ -441,12 +1038,18 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
   _controller = nil;
   _menu = nil;
   _frontendMenu = nil;
+  _netplayMenu = nil;
   _editingControls = NO;
   _input.actionHandler = nil;
   // A core that stopped by itself skipped stopWithCompletion: the Metal
   // view still returns to the game view before it is dismissed.
   [self detachExternalDisplayFrom:controller];
   [controller stopInputPolling];
+  // Drain Metal 4/Metal 3 command buffers, residency sets, MetalFX queues and
+  // dispatch semaphores while CAMetalLayer is still alive, before dismissal.
+  [_presenter shutdown];
+  _presenter = nil;
+  _metalLayer = nil;
   NSArray<dispatch_block_t> *completions = [_stopCompletions copy];
   [_stopCompletions removeAllObjects];
   BOOL notify = _started;
@@ -475,18 +1078,28 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
 }
 
 - (void)failStartWithResult:(NSDictionary<NSString *, id> *)result {
+  [self endLiveTelemetrySession];
   [self endAchievementSession];
+  [NSNotificationCenter.defaultCenter removeObserver:self];
+  _presenter.rawFrameTap = nil;
+  [_translationSession invalidate];
+  _translationSession = nil;
   _closing = YES;
+  [self stopStallWatch];
   _thread = nil;
   _finalLog = result[@"log"];
   LibretroGameViewController *controller = _controller;
   _controller = nil;
   _menu = nil;
   _frontendMenu = nil;
+  _netplayMenu = nil;
   _editingControls = NO;
   _input.actionHandler = nil;
   [self detachExternalDisplayFrom:controller];
   [controller stopInputPolling];
+  [_presenter shutdown];
+  _presenter = nil;
+  _metalLayer = nil;
   // A stop asked while the launch was failing is answered too.
   NSArray<dispatch_block_t> *completions = [_stopCompletions copy];
   [_stopCompletions removeAllObjects];
@@ -529,6 +1142,182 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
   [NeoExternalDisplayCoordinator.shared detachRenderHost:controller];
 }
 
+- (NSString *)liveTelemetryJournalRelativePath {
+  NSString *docs = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject.path;
+  NSString *diag = [docs stringByAppendingPathComponent:@"Diagnostics"];
+  NSString *logsDir = _configuration.logsDirectory ?: @"";
+  if (logsDir.length > 0 && [logsDir hasPrefix:diag]) {
+    NSString *rel = [[logsDir substringFromIndex:diag.length] stringByAppendingPathComponent:@"livedebug-telemetry.jsonl"];
+    return [rel hasPrefix:@"/"] ? [rel substringFromIndex:1] : rel;
+  }
+  NSString *sys = _console.length > 0 ? _console : @"Libretro";
+  return [NSString stringWithFormat:@"%@/Libretro/livedebug-telemetry.jsonl", sys];
+}
+
+- (NSString *)liveTelemetryBackendName {
+  const BOOL m4 = _presenter.metal4Active;
+  if (_vulkan != nil) return m4 ? @"vulkan_moltenvk_m4" : @"vulkan_moltenvk";
+  if (_gl != nil) return m4 ? @"gles_metal4" : @"gles_metal";
+  return m4 ? @"metal4_sw" : @"metal_sw";
+}
+
+- (void)beginLiveTelemetrySession {
+  NSString *backend = [self liveTelemetryBackendName];
+  NSString *titleId = _configuration.gameKey.length > 0 ? _configuration.gameKey
+      : (_configuration.contentPath.lastPathComponent ?: @"unknown");
+  NSString *caps = _vulkan != nil
+      ? @"libretro_perf,libretro_bridge,metal_present,moltenvk,signpost"
+      : @"libretro_perf,libretro_bridge,metal_present,signpost";
+  uint64_t gen = RBLiveTelemetryBeginSession(
+      @"libretro",
+      backend,
+      titleId,
+      _configuration.gameTitle ?: _configuration.contentPath.lastPathComponent,
+      [self liveTelemetryJournalRelativePath],
+      caps);
+  atomic_store(&_liveTelemetryGeneration, gen);
+  _presenter.telemetryGeneration = 0;
+  _liveTelemetryLastTicks = 0;
+  _liveTelemetryLastFrames = 0;
+  _liveTelemetryLastBusyTicks = 0;
+  _liveTelemetryLastPresentedDrawables = 0;
+  _liveTelemetryLastFiFrames = 0;
+  _mvkPollCounter = 0;
+}
+
+- (void)endLiveTelemetrySession {
+  uint64_t gen;
+  @synchronized(self) {
+    gen = atomic_exchange(&_liveTelemetryGeneration, 0);
+    [_host rb_setLiveTelemetryActive:NO];
+    _presenter.telemetryGeneration = 0;
+    _lastMoltenVKStats = nil;
+  }
+  if (gen != 0) RBLiveTelemetryEndSession(gen);
+}
+
+- (void)sampleLiveTelemetryIfActive {
+  const uint64_t gen = atomic_load(&_liveTelemetryGeneration);
+  if (gen == 0 || !_loaded || _closing) return;
+  if (!RBLiveTelemetryIsCaptureActive(@"libretro")) {
+    if (_liveTelemetryLastTicks != 0) {
+      [_host rb_setLiveTelemetryActive:NO];
+      _presenter.telemetryGeneration = 0;
+      _liveTelemetryLastTicks = 0;
+    }
+    return;
+  }
+
+  static mach_timebase_info_data_t tb;
+  static dispatch_once_t tbOnce;
+  dispatch_once(&tbOnce, ^{
+    mach_timebase_info(&tb);
+    if (tb.denom == 0) { tb.numer = 1; tb.denom = 1; }
+  });
+  const uint64_t now = mach_absolute_time();
+  const uint64_t frames = atomic_load(&_perfFrames);
+  const uint64_t busy = atomic_load(&_perfBusyTicks);
+  const uint64_t presented = _presenter.presentedDrawableCount;
+  const uint64_t fiFrames = _presenter.fiEmittedFrameCount;
+  const uint64_t previousTicks = _liveTelemetryLastTicks;
+  const uint64_t dFrames = frames >= _liveTelemetryLastFrames ? (frames - _liveTelemetryLastFrames) : frames;
+  const uint64_t dBusy = busy >= _liveTelemetryLastBusyTicks ? (busy - _liveTelemetryLastBusyTicks) : busy;
+  const uint64_t dPresented =
+      presented >= _liveTelemetryLastPresentedDrawables ? (presented - _liveTelemetryLastPresentedDrawables) : 0u;
+  const uint64_t dFi = fiFrames >= _liveTelemetryLastFiFrames ? (fiFrames - _liveTelemetryLastFiFrames) : 0u;
+  _liveTelemetryLastTicks = now;
+  _liveTelemetryLastFrames = frames;
+  _liveTelemetryLastBusyTicks = busy;
+  _liveTelemetryLastPresentedDrawables = presented;
+  _liveTelemetryLastFiFrames = fiFrames;
+
+  NSDictionary<NSString *, id> *hostSnap = nil;
+  NSDictionary<NSString *, id> *mvkSnap = nil;
+  NSNumber *audioOccupancy = nil;
+  // The host registry contains core-owned pointers, invalid after unloadCore.
+  @synchronized(self) {
+    if (gen != atomic_load(&_liveTelemetryGeneration)) return;
+    if (previousTicks == 0) {
+      // Start each observed capture at a fresh baseline, never at game launch.
+      [_host rb_setLiveTelemetryActive:YES];
+      (void)[_host snapshotTelemetryAndResetDeltas];
+      (void)RBLiveTelemetryDrainPresentationJSON(gen);
+      _lastMoltenVKStats = nil;
+      _presenter.telemetryGeneration = gen;
+      return;
+    }
+    hostSnap = [_host snapshotTelemetryAndResetDeltas];
+    if (_audio != nil) audioOccupancy = @(_audio.occupancyPercent);
+    mvkSnap = _lastMoltenVKStats;
+    _lastMoltenVKStats = nil;
+  }
+
+  const double sec = (double)(now - previousTicks) * tb.numer / tb.denom / 1e9;
+  const double fps = sec > 0.05 ? ((double)dFrames / sec) : 0.0;
+  const double presentedFps = sec > 0.05 ? ((double)dPresented / sec) : 0.0;
+  const double busyMs = dFrames > 0 ? ((double)dBusy * tb.numer / tb.denom / 1e6 / (double)dFrames) : 0.0;
+  const double displayHz = _controller.observedDisplayRefreshHz;
+  const LibretroVideoSettings videoSettings = _presenter.videoSettings;
+  NSMutableDictionary<NSString *, id> *payload = [NSMutableDictionary dictionaryWithDictionary:@{
+    @"core_id": _configuration.coreId ?: @"",
+    @"core_name": _host.libraryName ?: @"",
+    @"core_version": _host.libraryVersion ?: @"",
+    @"console": _console ?: @"",
+    @"content_crc32": _contentCRC != 0 ? [NSString stringWithFormat:@"%08x", _contentCRC] : @"",
+    @"target_fps": @(_presenter.coreFPS > 1.0f ? _presenter.coreFPS : 60.0),
+    @"fps": @(round(fps * 100.0) / 100.0),
+    @"presented_fps": @(round(presentedFps * 100.0) / 100.0),
+    @"display_hz": @(round(displayHz * 100.0) / 100.0),
+    @"emu_busy_ms": @(round(busyMs * 1000.0) / 1000.0),
+    @"gpu_ms": @(round(_presenter.gpuMilliseconds * 1000.0) / 1000.0),
+    @"metal4_active": @(_presenter.metal4Active),
+    @"hdr_active": @(_presenter.hdrActive),
+    @"edr_headroom": @(round((double)_presenter.currentEDRHeadroom * 1000.0) / 1000.0),
+    @"upscale_mode": LibretroVideoUpscaleModeIdentifier(videoSettings.upscaleMode),
+    @"metalfx_active": @(_presenter.metalFXActive),
+    @"metalfx_out_width": @(_presenter.metalFXOutputWidth),
+    @"metalfx_out_height": @(_presenter.metalFXOutputHeight),
+    @"gba_render_scale": LibretroVideoGbaRenderScaleIdentifier(videoSettings.gbaRenderScale),
+    @"color_profile": LibretroVideoColorProfileIdentifier(videoSettings.colorProfile),
+    @"fi_mode": LibretroVideoFrameInterpModeIdentifier(videoSettings.frameInterpMode),
+    @"fi_active": @((dFi > 0u) || _presenter.frameInterpActive),
+    @"fi_emitted_frames": @(dFi),
+    @"fi_status": _presenter.frameInterpStatus ?: @"off",
+    @"thermal_state": @(NSProcessInfo.processInfo.thermalState),
+    @"jit_engine": _host.jitReportedEngine ?: (_host.jitCapable ? @"granted" : @"off"),
+    @"jit_active": @(_host.jitReportedActive),
+    @"metric_source": hostSnap[@"metric_source"] ?: @"libretro_bridge",
+    @"libretro_perf_available": hostSnap[@"perf_available"] ?: @NO,
+    @"libretro_perf": hostSnap[@"perf_counters"] ?: @[],
+    @"libretro_bridge": hostSnap[@"bridge"] ?: @{},
+  }];
+  if (audioOccupancy != nil) payload[@"audio_occupancy_pct"] = audioOccupancy;
+  NSString *metalJson = RBLiveTelemetryDrainPresentationJSON(gen);
+  if (metalJson.length > 0) {
+    id metalObj = [NSJSONSerialization JSONObjectWithData:[metalJson dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+    if (metalObj) payload[@"metal_present"] = metalObj;
+  }
+
+  NSMutableArray<NSString *> *unavail = [NSMutableArray array];
+  if (![hostSnap[@"perf_available"] boolValue]) [unavail addObject:@"libretro_perf"];
+  if (_vulkan != nil) {
+    if (mvkSnap != nil) {
+      payload[@"moltenvk"] = mvkSnap;
+      if (![mvkSnap[@"available"] boolValue]) [unavail addObject:@"moltenvk_perf"];
+    } else {
+      [unavail addObject:@"moltenvk_perf"];
+    }
+  } else {
+    [unavail addObject:@"moltenvk"];
+  }
+  if (![NSJSONSerialization isValidJSONObject:payload]) return;
+  NSData *jsonData = [NSJSONSerialization dataWithJSONObject:payload options:NSJSONWritingSortedKeys error:nil];
+  NSString *jsonStr = jsonData ? [[NSString alloc] initWithData:jsonData encoding:NSUTF8StringEncoding] : nil;
+  if (jsonStr.length > 0) {
+    RBLiveTelemetryEmitEvent(gen, @"telemetry_window", jsonStr, [unavail componentsJoinedByString:@","]);
+  }
+}
+
 #pragma mark - Emulation thread
 
 - (void)threadMain {
@@ -550,10 +1339,13 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
   }
   [_journal note:[NSString stringWithFormat:@"run: %@ %@ loaded, renderer %@", _host.libraryName ?: @"",
                                             _host.libraryVersion ?: @"", [self rendererName]]];
+  atomic_store(&_emulationPort, pthread_mach_thread_np(pthread_self()));
   dispatch_async(dispatch_get_main_queue(), ^{
     [self->_controller setLoading:NO];
+    [self startStallWatch];
   });
   [self runLoop];
+  atomic_store(&_emulationPort, (mach_port_t)MACH_PORT_NULL);
   [_condition lock];
   BOOL coreStopped = _coreStopRequested && !_stopRequested;
   [_condition unlock];
@@ -622,11 +1414,101 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
     @"libraryName" : _host.libraryName ?: @"",
     @"libraryVersion" : _host.libraryVersion ?: @"",
     @"hardwareRendering" : [self rendererName],
-    @"jitCapable" : @(LibretroJitUsableByCores()),
+    @"jitCapable" : @(LibretroJitUsableByCores() || _host.jitCapable),
+    @"jitInterface" : @(_host.jitCapable && !LibretroJitUsableByCores()),
   };
+  [_journal note:[NSString stringWithFormat:@"jit: engine=%@ active=%d capable=%d expected=%d",
+                                            _host.jitReportedEngine ?: @"unreported", _host.jitReportedActive,
+                                            _host.jitCapable, _configuration.jitExpected]];
+  // Shown after kJitStatusFrames already; here only when the game was left
+  // before them (then not shown: the game is closing).
+  [self showJitStatus];
   dispatch_async(dispatch_get_main_queue(), ^{
     self->_started = YES;
     [self finishStartWithResult:success];
+  });
+}
+
+/// Emulation thread, once, as the game starts (kJitStatusFrames): the JIT
+/// mode it runs with, kJitStatusSeconds on screen. What the core reported,
+/// else the capability it was given (a core built for the JIT interface that
+/// runs on its interpreter today keeps its LocalDevVPN notice).
+- (void)showJitStatus {
+  if (_jitStatusShown) return;
+  _jitStatusShown = YES;
+  NSString *status = [self jitStatusText];
+  // A core without any JIT only says so briefly.
+  const BOOL jitCore = _host.jitReportedEngine.length > 0 || _host.jitCapable || _configuration.jitExpected;
+  const NSTimeInterval seconds = jitCore ? kJitStatusSeconds : 2.5;
+  const unsigned long frames = (unsigned long)_startupFrames;
+  [_journal note:[NSString stringWithFormat:@"jit: ready after %lu frames: %@", frames, status]];
+  __weak LibretroSession *weakSelf = self;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    LibretroSession *session = weakSelf;
+    // Not while the game is closing (left before the status came).
+    if (session == nil || session->_closing) return;
+    [session queueJitStatus:status seconds:seconds];
+  });
+}
+
+#pragma mark - JIT mode after the RetroAchievements launch status (main thread)
+
+/// The JIT mode is ready. The RetroAchievements launch status (top centre
+/// too) comes RBRAStatusInitialDelay (3 s) after the game view appears,
+/// only for players who turned RetroAchievements on or asked for it: the
+/// JIT mode waits for it at most kJitStatusAchievementWait seconds.
+- (void)queueJitStatus:(NSString *)status seconds:(NSTimeInterval)seconds {
+  _jitStatusText = [status copy];
+  _jitStatusSeconds = seconds;
+  const BOOL expected =
+      [_achievementSession[@"enabled"] boolValue] || [_achievementSession[@"requested"] boolValue];
+  _jitStatusWaitUntil = expected ? CACurrentMediaTime() + kJitStatusAchievementWait : 0;
+  [self updateJitStatus];
+}
+
+/// A RetroAchievements toast of `duration` seconds was queued on the game
+/// view: the toasts follow each other, each 1 to 8 s (AchievementToastPresenter).
+- (void)noteAchievementToast:(NSTimeInterval)duration {
+  const CFTimeInterval now = CACurrentMediaTime();
+  _achievementStatusSeen = YES;
+  _achievementToastsUntil = MAX(now, _achievementToastsUntil) + MIN(8.0, MAX(1.0, duration)) + 0.4;
+  if (!_jitStatusDone && _jitStatusVisibleUntil > now) {
+    // The toast takes the top centre: the JIT mode comes back after it.
+    [_controller hideStatusIfShowing:_jitStatusText];
+    _jitStatusVisibleUntil = 0;
+  }
+  [self updateJitStatus];
+}
+
+/// Shows the JIT mode once nothing it waits for remains, else checks again then.
+- (void)updateJitStatus {
+  if (_jitStatusText == nil || _jitStatusDone || _closing) return;
+  const CFTimeInterval now = CACurrentMediaTime();
+  if (_jitStatusVisibleUntil > now) return;
+  CFTimeInterval at = _achievementToastsUntil;
+  if (!_achievementStatusSeen) at = MAX(at, _jitStatusWaitUntil);
+  if (at > now + 0.01) {
+    [self checkJitStatusAt:at];
+    return;
+  }
+  [_controller showStatus:_jitStatusText duration:_jitStatusSeconds];
+  _jitStatusVisibleUntil = now + _jitStatusSeconds;
+  [_journal note:[@"jit: shown: " stringByAppendingString:_jitStatusText]];
+  [self checkJitStatusAt:_jitStatusVisibleUntil + 0.05];
+}
+
+- (void)checkJitStatusAt:(CFTimeInterval)when {
+  const NSUInteger generation = ++_jitStatusGeneration;
+  const double delay = MAX(0.0, when - CACurrentMediaTime());
+  __weak LibretroSession *weakSelf = self;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    LibretroSession *session = weakSelf;
+    if (session == nil || generation != session->_jitStatusGeneration) return;
+    if (session->_jitStatusVisibleUntil > 0 && CACurrentMediaTime() >= session->_jitStatusVisibleUntil - 0.01) {
+      session->_jitStatusDone = YES;
+      return;
+    }
+    [session updateJitStatus];
   });
 }
 
@@ -665,6 +1547,7 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
   *lastFrame = now;
   _startupFrames++;
   if (_host.shutdownRequested) return;
+  if (_startupFrames == kJitStatusFrames) [self showJitStatus];
   if (_startupFrames >= kStartupFrames && _startupSeconds >= kStartupSeconds) [self confirmStartup];
 }
 
@@ -757,6 +1640,15 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
                                  _touchControls && !_input.hasPhysicalController);
 }
 
+/// A controller the input polling will use (extended gamepad), already
+/// before its first poll: the session opens in the right orientation.
+static BOOL LibretroExtendedControllerConnected(void) {
+  for (GCController *controller in GCController.controllers) {
+    if (controller.extendedGamepad != nil) return YES;
+  }
+  return NO;
+}
+
 /// Orientations of the game on screen, from the skins the player CHOSE
 /// (LibretroSelectedOrientationMask): only portrait chosen, portrait only; only
 /// landscape chosen, landscape only; both or none, the usual rotation.
@@ -765,6 +1657,12 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
 /// Vulkan landscape exception wins. Main thread.
 - (UIInterfaceOrientationMask)gameOrientationMask {
   if (_legacyLandscapeOnly) return UIInterfaceOrientationMaskLandscape;
+  // No skin on screen (a controller drives the game, or touch controls off:
+  // gameOnlyRepresentation...): the chosen skins' orientations no longer
+  // apply, the game turns with the phone. The editor keeps its own lock.
+  if (!_editingControls && (!_touchControls || _input.hasPhysicalController || LibretroExtendedControllerConnected())) {
+    return UIInterfaceOrientationMaskAllButUpsideDown;
+  }
   BOOL iPad = UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad;
   __weak LibretroSession *weakSelf = self;
   return (UIInterfaceOrientationMask)LibretroSelectedOrientationMask(
@@ -777,6 +1675,12 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
       ^BOOL(LibretroSkin *skin, LibretroSkinOrientation orientation) {
         return [weakSelf skin:skin usableInOrientation:orientation iPad:iPad];
       });
+}
+
+/// The game view's controls were shown or hidden (controller connected or
+/// gone, touch controls switch): the orientation lock follows. Main thread.
+- (void)gameViewControlsHiddenDidChange:(BOOL)hidden {
+  [self refreshOrientationLock];
 }
 
 /// Applies the mask after a skin change, a refused skin or a stop of the
@@ -880,6 +1784,39 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
   _host.optionsDeclared = ^(LibretroCoreOptions *options) {
     [weakSession applyNativeResolutionDefault:options];
   };
+  // RewindBox's JIT interface (RewindBoxLibretroJit.h): the code arena the
+  // libretro helper transaction prepared before this launch goes to a core
+  // that exports its install function. That core may then generate code: its
+  // no-JIT interpreter overrides give way to its JIT settings, if any. An
+  // arena the core does not take is released at once; the answer then stays
+  // the measured legacy one (LibretroJitUsableByCores).
+  LibretroSessionJournal *jitJournal = _journal;
+  NSDictionary<NSString *, NSString *> *jitOverrides = configuration.jitOverrides;
+  const BOOL jitExpected = configuration.jitExpected;
+  NSString *jitPreparation = configuration.jitPreparation ?: @"";
+  __weak LibretroCoreHost *weakHost = _host;
+  _host.libraryOpened = ^BOOL(void *library, BOOL legacyCapable) {
+    NSString *reason = nil;
+    if (LibretroJitInstallIntoLibraryWithReason(library, &reason)) {
+      weakHost.initialSessionOverrides = jitOverrides.count > 0 ? jitOverrides : nil;
+      [jitJournal note:[@"load: JIT interface 1 installed; " stringByAppendingString:LibretroJitArenaReport()]];
+      return YES;
+    }
+    if (libretro_jit_arena_ready()) {
+      [jitJournal note:[NSString stringWithFormat:@"load: JIT arena not taken by this core (%@), released; %@",
+                                                  reason ?: @"", LibretroJitArenaReport()]];
+      libretro_jit_arena_release();
+    } else if (jitExpected) {
+      // A core built with RewindBox's JIT interface starts on its interpreter: why, never silently. The
+      // preparation ran (or stopped) before this launch on the Flutter side; its outcome comes with it.
+      [jitJournal note:[NSString stringWithFormat:@"load: JIT interface not installed: %@; preparation: %@; %@",
+                                                  reason ?: @"unknown",
+                                                  jitPreparation.length > 0 ? jitPreparation : @"not reported",
+                                                  LibretroJitArenaReport()]];
+    }
+    return legacyCapable;
+  };
+  LibretroRelieveHostMemory(_journal, @"before_core_load");
   NSError *error = nil;
   if (![_host loadCore:&error]) return [self failureFromError:error];
   [_journal noteLoadedImages];
@@ -916,6 +1853,13 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
   [self applyGeometry:av.geometry];
   _presenter.rotation = _host.rotation;
   _presenter.coreFPS = (float)(av.timing.fps > 1.0 ? av.timing.fps : 60.0);
+  // Azahar's internal resolution is usually above the screen's: its minified
+  // screens are averaged rather than decimated (the smoothing setting still
+  // decides enlargements). DeSmuME likewise: at 2560x1920 a screen is drawn
+  // 1.5 to 2 times smaller on the phone, and nearest sampling kept one of its
+  // pixels out of two to four. Other cores keep their sampling.
+  _presenter.linearMinification = [_configuration.coreId isEqualToString:@"azahar"] ||
+                                  [_configuration.coreId isEqualToString:@"desmume"];
   BOOL shadersAvailable = YES;
   if (_host.usesHardwareRendering) {
     BOOL prepared = NO;
@@ -937,10 +1881,89 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
                          bytesPerRow:bytesPerRow
                          pixelFormat:pixelFormat];
       };
+      // Preferred: the read-back memory is copied to the texture on the GPU
+      // (Azahar at 7x: 37.6 MB per frame never copied by the CPU).
+      LibretroSessionJournal *handOffJournal = _journal;
+      // Azahar: every change of path or size is noted (a resolution or
+      // composition change falls back to the copy for a few frames), not only
+      // the first frame of each path; the size is the frame's own, handed
+      // off one frame after the core drew it.
+      const BOOL azahar = [_configuration.coreId isEqualToString:@"azahar"];
+      __block BOOL noted = NO;
+      __block unsigned notedPath = 0;
+      __block unsigned notedWidth = 0;
+      __block unsigned notedHeight = 0;
+      BOOL (^handOffChanged)(unsigned, unsigned, unsigned) = ^BOOL(unsigned path, unsigned width, unsigned height) {
+        if (notedPath == path && notedWidth == width && notedHeight == height) return NO;
+        notedPath = path;
+        notedWidth = width;
+        notedHeight = height;
+        return YES;
+      };
+      _vulkan.bufferHandler = ^(id<MTLBuffer> buffer, unsigned width, unsigned height, size_t bytesPerRow,
+                                MTLPixelFormat pixelFormat, dispatch_block_t released) {
+        LibretroMetalPresenter *presenter = weakPresenter;
+        if (presenter == nil) {
+          released();
+          return;
+        }
+        if (azahar ? handOffChanged(1, width, height) : !noted) {
+          noted = YES;
+          [handOffJournal note:[NSString stringWithFormat:@"vulkan: frames reach Metal by a GPU copy (%ux%u)", width,
+                                                          height]];
+        }
+        [presenter presentBuffer:buffer
+                           width:width
+                          height:height
+                     bytesPerRow:bytesPerRow
+                     pixelFormat:pixelFormat
+                      completion:released];
+      };
+      // Best: the core's own image, sampled where it is (Azahar keeps one per
+      // frame, native/azahar): no copy at all, 76.8 MB per frame at 10x.
+      __block BOOL notedDirect = NO;
+      _vulkan.textureHandler = ^(id<MTLTexture> texture, unsigned width, unsigned height, dispatch_block_t released) {
+        LibretroMetalPresenter *presenter = weakPresenter;
+        if (presenter == nil) {
+          released();
+          return;
+        }
+        if (azahar ? handOffChanged(2, width, height) : !notedDirect) {
+          notedDirect = YES;
+          [handOffJournal note:[NSString stringWithFormat:@"vulkan: frames reach Metal directly, no copy (%ux%u)", width,
+                                                          height]];
+        }
+        [presenter presentTexture:texture width:width height:height flipped:NO completion:released];
+      };
+      {
+        // Every Vulkan core (Azahar first; Beetle PSX HW lends its frames
+        // directly too, up to 10240x7680 at 16x). Waits of the emulation
+        // thread on the GPU and on Metal after retro_run, beside the core's
+        // own [rb-perf] line when it has one.
+        _vulkan.diagnosticHandler = ^(NSString *line) {
+          [handOffJournal note:line];
+        };
+        // The first frames (before the skin's layout gives the composition
+        // scale, or before a core keeps one image per sync index) are copied
+        // at full size; once frames are lent directly, the copy buffers and
+        // the upload textures they grew are released (Beetle PSX HW at 16x:
+        // 2 x 79 MB of buffers and 3 x 79 MB of textures at 320x240, four
+        // times that at 640x480).
+        _vulkan.copyResourcesIdleHandler = ^{
+          LibretroMetalPresenter *presenter = weakPresenter;
+          const NSUInteger released = presenter != nil ? [presenter releaseIdleUploadTextures] : 0;
+          [handOffJournal note:[NSString stringWithFormat:@"vulkan: copy path idle, %.1f MB of upload textures released",
+                                                          (double)released / 1e6]];
+        };
+      }
       prepared = [_vulkan prepare:&error];
       if (prepared && !_vulkan.handsOffFrames) {
         // Legacy presentation on the layer: no screens, format or shaders.
         _vulkan.frameHandler = nil;
+        _vulkan.bufferHandler = nil;
+        _vulkan.textureHandler = nil;
+        _vulkan.diagnosticHandler = nil;
+        _vulkan.copyResourcesIdleHandler = nil;
         shadersAvailable = NO;
         NSLog(@"[Libretro] Vulkan frames cannot reach Metal: legacy presentation without screens or shaders");
         __weak LibretroSession *weakSelf = self;
@@ -1009,12 +2032,89 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
         return !stopped;
       });
     };
+    _achievements.progress = ^(NSUInteger achievementID, NSString *title, NSString *description,
+                               NSString *measuredProgress) {
+      LibretroSession *session = weakSelf;
+      if (session == nil || session->_controller == nil ||
+          ![session->_achievementSession[@"notifications"] boolValue]) return;
+      __weak LibretroGameViewController *owner = session->_controller;
+      RBAchievementPresent(session->_controller, achievementID, title, description,
+                           measuredProgress ?: @"", 2.2, 2, ^UIView* {
+        UIViewController* controller = owner;
+        NeoExternalDisplayCoordinator* display = NeoExternalDisplayCoordinator.shared;
+        if (controller && display.renderHost.placeholderView == controller.view && !display.window.hidden &&
+            display.renderHost.renderView.window == display.window && display.window != nil)
+          return display.window.rootViewController.view;
+        return controller.view;
+      }, ^BOOL {
+        LibretroSession *active = weakSelf;
+        if (active == nil || owner == nil || active->_controller != owner ||
+            atomic_load(&active->_achievementSessionEnded) ||
+            ![active->_achievementSession[@"notifications"] boolValue]) return NO;
+        [active->_condition lock];
+        BOOL stopped = active->_stopRequested || active->_coreStopRequested;
+        [active->_condition unlock];
+        return !stopped;
+      });
+    };
+    _achievements.challenge = ^(NSUInteger achievementID, BOOL active, NSString *title,
+                                NSString *description) {
+      LibretroSession *session = weakSelf;
+      if (session == nil || session->_controller == nil) return;
+      if (active && ![session->_achievementSession[@"notifications"] boolValue]) return;
+      __weak LibretroGameViewController *owner = session->_controller;
+      RBAchievementChallenge(session->_controller, achievementID, active, title, description, ^UIView* {
+        UIViewController* controller = owner;
+        NeoExternalDisplayCoordinator* display = NeoExternalDisplayCoordinator.shared;
+        if (controller && display.renderHost.placeholderView == controller.view && !display.window.hidden &&
+            display.renderHost.renderView.window == display.window && display.window != nil)
+          return display.window.rootViewController.view;
+        return controller.view;
+      }, ^BOOL {
+        LibretroSession *current = weakSelf;
+        if (current == nil || owner == nil || current->_controller != owner ||
+            atomic_load(&current->_achievementSessionEnded) ||
+            ![current->_achievementSession[@"notifications"] boolValue]) return NO;
+        [current->_condition lock];
+        BOOL stopped = current->_stopRequested || current->_coreStopRequested;
+        [current->_condition unlock];
+        return !stopped;
+      });
+    };
     [_achievements startWithContentPath:configuration.contentPath];
   } else {
     RBRAPublishSessionState(_achievementSession, @{@"active": @NO, @"gameLoaded": @NO,
         @"hardcoreActive": @NO, @"errorCode": [_achievementSession[@"enabled"] boolValue] ? @"RA_UNSUPPORTED" : @""});
   }
   _loaded = YES;
+  // Compute ROM CRC32 (capped at 64 MiB so large optical discs don't delay
+  // startup) and start Netplay automatically if requested from Flutter.
+  NSString *crcPath = _host.loadedContentPath.length > 0 ? _host.loadedContentPath : configuration.contentPath;
+  _contentCRC = LibretroNetplayComputeFileCRC32(crcPath.fileSystemRepresentation, 64u * 1024u * 1024u);
+  const uint64_t tGen = atomic_load(&_liveTelemetryGeneration);
+  if (tGen != 0) {
+    NSString *updatedBackend = [self liveTelemetryBackendName];
+    NSString *resolvedId = _configuration.gameKey.length > 0
+        ? _configuration.gameKey
+        : (_contentCRC != 0 ? [NSString stringWithFormat:@"%@:%08x", _configuration.coreId ?: @"libretro", _contentCRC]
+                            : _configuration.contentPath.lastPathComponent);
+    RBLiveTelemetryUpdateContext(tGen, updatedBackend, resolvedId, _configuration.gameTitle,
+                                 _vulkan != nil ? @"libretro_perf,libretro_bridge,metal_present,moltenvk,signpost"
+                                                : @"libretro_perf,libretro_bridge,metal_present,signpost");
+  }
+  if (configuration.netplayConfig.count > 0) {
+    LibretroNetplayConfig *np = [LibretroNetplayConfig configFromDictionary:configuration.netplayConfig];
+    if (np.role != LibretroNetplayRoleInactive) {
+      np.coreId = configuration.coreId ?: @"";
+      np.coreName = _host.libraryName ?: @"";
+      np.coreVersion = _host.libraryVersion ?: @"";
+      np.gameName = configuration.gameTitle ?: @"";
+      np.contentCRC = _contentCRC;
+      [_journal note:[NSString stringWithFormat:@"netplay: auto-starting role=%ld host=%@:%u relay=%d",
+                                                (long)np.role, np.hostAddress ?: @"", (unsigned)np.port, np.useRelay]];
+      [_netplay startWithConfig:np];
+    }
+  }
   // Stored slang activation runs on the main queue and refuses an unloaded
   // session. Publish readiness before scheduling it, after all load work.
   if (shadersAvailable) [self applyStoredShader];
@@ -1027,12 +2127,15 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
   uint64_t next = mach_absolute_time();
   // Previous frame of the startup period; 0 after a pause.
   uint64_t lastStartupFrame = 0;
+  uint64_t prevPerfFrameStart = 0;
   while (YES) {
     @autoreleasepool {
       [_condition lock];
       while ((_menuPaused || _backgroundPaused) && !_stopRequested && !_coreStopRequested && _commands.count == 0) {
         [_achievements idle];
-        [_condition waitUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.5]];
+        BOOL netplayActive = [_netplay isActive];
+        if (netplayActive) [_netplay pollWhilePaused];
+        [_condition waitUntilDate:[NSDate dateWithTimeIntervalSinceNow:netplayActive ? 0.05 : 0.5]];
       }
       NSArray<dispatch_block_t> *commands = [_commands copy];
       [_commands removeAllObjects];
@@ -1044,13 +2147,46 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
       if (paused) {
         next = mach_absolute_time();
         lastStartupFrame = 0;
+        prevPerfFrameStart = 0;
         continue;
       }
+      BOOL netplayActive = [_netplay isActive];
+      if (netplayActive) {
+        LibretroInputSnapshot localSnap;
+        [_input snapshot:&localSnap frame:_host.frameSerial];
+        if (![_netplay preFrameWithLocalInput:&localSnap]) {
+          usleep(2000);
+          next = mach_absolute_time();
+          continue;
+        }
+      }
+      uint64_t frameStart = mach_absolute_time();
+      if (prevPerfFrameStart != 0 && frameStart > prevPerfFrameStart) {
+        const double deltaMs = (double)(frameStart - prevPerfFrameStart) * timebase.numer / timebase.denom / 1e6;
+        if (deltaMs > 0.0 && deltaMs < 5000.0) {
+          os_unfair_lock_lock(&_perfRingLock);
+          _perfDeltaSamples[_perfDeltaHead] = deltaMs;
+          _perfDeltaHead = (_perfDeltaHead + 1u) % 120u;
+          if (_perfDeltaCount < 120u) _perfDeltaCount++;
+          os_unfair_lock_unlock(&_perfRingLock);
+        }
+      }
+      prevPerfFrameStart = frameStart;
       [self runOneFrame];
+      if (netplayActive) [_netplay postFrame];
+      atomic_fetch_add(&_perfBusyTicks, mach_absolute_time() - frameStart);
+      atomic_fetch_add(&_perfFrames, 1);
+      if (_vulkan != nil && (++_mvkPollCounter % 60) == 0 && _presenter.telemetryGeneration != 0) {
+        NSDictionary<NSString *, id> *mvk = [_vulkan snapshotMoltenVKPerformanceStats];
+        @synchronized(self) {
+          if (_presenter.telemetryGeneration != 0) _lastMoltenVKStats = mvk;
+        }
+      }
       if (_ppssppViewsReleased && !_ppssppMemorySettled) [self notePPSSPPMemory];
       if (!_startupConfirmed) [self countStartupFrame:&lastStartupFrame];
       double fps = _host.avInfo.timing.fps > 1.0 ? _host.avInfo.timing.fps : 60.0;
-      bool fast = atomic_load(&_fastForward);
+      bool fast = atomic_load(&_fastForward) && !netplayActive;
+      _presenter.frameInterpBypassed = fast || netplayActive;
       double seconds = 1.0 / (fps * (fast ? 3.0 : 1.0));
       uint64_t period = (uint64_t)(seconds * 1e9 * timebase.denom / timebase.numer);
       next += period;
@@ -1114,7 +2250,9 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
 /// renderer is released. Releasing the device first made the core use a
 /// destroyed VkDevice when a 3DS game was closed.
 - (void)unloadCore {
+  [self endLiveTelemetrySession];
   [_journal note:@"teardown: started"];
+  [_netplay stop];
   dispatch_block_t cancelShader = nil;
   @synchronized(self) {
     // A compilation ending after normal teardown must never create another
@@ -1155,7 +2293,13 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
     }
     if (vulkan != nil) {
       vulkan.frameHandler = nil;
+      vulkan.bufferHandler = nil;
+      vulkan.textureHandler = nil;
+      vulkan.diagnosticHandler = nil;
+      vulkan.copyResourcesIdleHandler = nil;
       [vulkan waitIdle];
+      // The last frame may be the core's own image, about to be destroyed.
+      [presenter invalidateLastFrame];
     }
     [journal note:@"teardown: context_destroy called"];
     [host hardwareContextDestroy];
@@ -1172,6 +2316,13 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
         [journal note:@"teardown: renderer released"];
       }];
   host.teardownObserver = nil;
+  // The core is closed: its code arena (if any) is released with it.
+  LibretroJitArenaStats jitStats;
+  libretro_jit_arena_stats(&jitStats);
+  if (jitStats.state != LIBRETRO_JIT_ARENA_OFF) {
+    [_journal note:[@"teardown: " stringByAppendingString:LibretroJitArenaReport()]];
+    libretro_jit_arena_release();
+  }
   if (_ppssppViewsReleased) {
     // PPSSPP unmapped its views and freed its arena in retro_unload_game.
     _ppssppViewsReleased = NO;
@@ -1185,6 +2336,8 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
   // boot diagnostics from the core's 200-line rolling buffer.
   _finalLog = _ppssppMemoryLog != nil ? [_ppssppMemoryLog arrayByAddingObjectsFromArray:_host.recentLog ?: @[]]
                                      : _host.recentLog;
+  [LibretroSkinRenderer clearMemoryCache];
+  LibretroRelieveHostMemory(journal, @"after_unload");
 }
 
 - (void)enqueue:(dispatch_block_t)command {
@@ -1195,6 +2348,8 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
 }
 
 - (void)endAchievementSession {
+  LibretroGameViewController *controller = _controller;
+  if (controller != nil) RBAchievementClearChallenges(controller);
   if (!atomic_exchange(&_achievementSessionEnded, true)) RBRAEndSession(_achievementSession);
 }
 
@@ -1211,6 +2366,8 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
     LibretroGameViewController *controller = owner;
     if (session == nil || controller == nil || session->_controller != controller) return;
     [session->_journal note:[NSString stringWithFormat:@"retroachievements: status %@", key]];
+    // The JIT mode shares the top centre: it comes after this toast.
+    [session noteAchievementToast:duration];
     RBAchievementPresent(controller, 0, title, message, @"", duration, 3, ^UIView* {
       UIViewController* surfaceOwner = owner;
       NeoExternalDisplayCoordinator* display = NeoExternalDisplayCoordinator.shared;
@@ -1243,6 +2400,7 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
            width:(unsigned)width
           height:(unsigned)height
            pitch:(size_t)pitch {
+  if (_netplay.isReplaying) return;
   if (data == RETRO_HW_FRAME_BUFFER_VALID) {
     _hwFrameValid = YES;
     _hwWidth = width;
@@ -1259,13 +2417,82 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
   if (trace) [_journal note:[NSString stringWithFormat:@"video: frame=%lu submitted", (unsigned long)_videoDiagnosticFrames]];
 }
 
+/// GET_CURRENT_SOFTWARE_FRAMEBUFFER. RewindBox's DeSmuME (native/desmume)
+/// writes both screens straight into the presenter's memory, which the GPU
+/// copies into the frame's texture: no copy of 10 to 20 MB a frame on this
+/// thread at high internal resolutions. Other cores keep their own buffers.
+- (void *)coreHost:(LibretroCoreHost *)host
+    softwareFramebufferWithWidth:(unsigned)width
+                          height:(unsigned)height
+                          format:(enum retro_pixel_format)format
+                           pitch:(size_t *)pitch {
+  if (!_offersSoftwareFramebuffer || _gl != nil || _vulkan != nil) return NULL;
+  return [_presenter softwareFramebufferWithWidth:width height:height format:format pitch:pitch];
+}
+
 - (void)coreHost:(LibretroCoreHost *)host audioFrames:(const int16_t *)frames count:(size_t)count {
-  if (atomic_load(&_fastForward)) return;
+  if (atomic_load(&_fastForward) || _netplay.isReplaying) return;
   [_audio pushFrames:frames count:count];
 }
 
 - (void)coreHost:(LibretroCoreHost *)host fillInput:(LibretroInputSnapshot *)snapshot {
+  if ([_netplay isActive]) {
+    [_netplay fillInputSnapshot:snapshot];
+    return;
+  }
   [_input snapshot:snapshot frame:host.frameSerial];
+}
+
+#pragma mark - LibretroNetplayCoreAdapter (emulation thread)
+
+- (nullable NSData *)netplaySerializeState {
+  return [_host serializeState:nil];
+}
+
+- (BOOL)netplayUnserializeState:(NSData *)state {
+  return [_host unserializeState:state error:nil];
+}
+
+- (nullable NSData *)netplayReadSaveRAM {
+  size_t size = 0;
+  void *ptr = [_host memoryDataForIdentifier:RETRO_MEMORY_SAVE_RAM size:&size];
+  if (ptr == NULL || size == 0) return nil;
+  return [NSData dataWithBytes:ptr length:size];
+}
+
+- (void)netplayWriteSaveRAM:(NSData *)sram {
+  if (sram.length == 0) return;
+  size_t size = 0;
+  void *ptr = [_host memoryDataForIdentifier:RETRO_MEMORY_SAVE_RAM size:&size];
+  if (ptr == NULL || size == 0) return;
+  memcpy(ptr, sram.bytes, MIN(sram.length, size));
+}
+
+- (void)netplayRunReplayFrame {
+  if (_gl != nil) {
+    dispatch_semaphore_wait(_glFrameSemaphore, DISPATCH_TIME_FOREVER);
+    [_gl makeCurrent];
+    [_host runFrame];
+    dispatch_semaphore_signal(_glFrameSemaphore);
+  } else if (_vulkan != nil) {
+    [_vulkan beginFrame];
+    [_host runFrame];
+    [_vulkan endFrameWithWidth:_hwWidth height:_hwHeight valid:NO];
+  } else {
+    [_host runFrame];
+  }
+}
+
+- (void)netplayResetContent {
+  [_host resetContent];
+}
+
+- (NSString *)netplayCoreName {
+  return _host.libraryName ?: @"";
+}
+
+- (NSString *)netplayCoreVersion {
+  return _host.libraryVersion ?: @"";
 }
 
 - (BOOL)coreHost:(LibretroCoreHost *)host prepareHardwareRender:(struct retro_hw_render_callback *)callback {
@@ -1310,6 +2537,13 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
   return [LibretroVulkanRenderer negotiationVersionForType:type];
 }
 
+- (unsigned)azaharCompositionScaleForCoreHost:(LibretroCoreHost *)host {
+  // Emulation thread. No other core or legacy Vulkan presentation is affected.
+  if (host != _host || ![_configuration.coreId isEqualToString:@"azahar"] ||
+      _vulkan == nil || !_vulkan.handsOffFrames || _presenter == nil) return 0;
+  return [_presenter azaharCompositionScale];
+}
+
 - (void)coreHost:(LibretroCoreHost *)host geometryChanged:(struct retro_game_geometry)geometry {
   [self applyGeometry:geometry];
 }
@@ -1340,6 +2574,12 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
 
 - (unsigned)audioBufferOccupancyForCoreHost:(LibretroCoreHost *)host {
   return _audio != nil ? _audio.occupancyPercent : 50;
+}
+
+- (void)coreHost:(LibretroCoreHost *)host diagnosticLine:(NSString *)line {
+  // At once in the session journal: a session the system ends (app closed from the switcher) still has its
+  // timings; the whole core log follows only a stop from the menu.
+  [_journal note:[@"core: " stringByAppendingString:line]];
 }
 
 #pragma mark - Pausing
@@ -1430,13 +2670,19 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
 }
 
 - (NSDictionary<NSString *, NSString *> *)gamepadRemap {
-  NSDictionary *stored = SettingDictionary([self settingValue:LibretroSettingGamepad]);
-  NSMutableDictionary<NSString *, NSString *> *remap = [NSMutableDictionary dictionary];
-  for (id element in stored) {
-    id input = stored[element];
-    if ([element isKindOfClass:NSString.class] && [input isKindOfClass:NSString.class]) remap[element] = input;
-  }
-  return remap;
+  NSString *game = [self gameScopeKey];
+  NSDictionary *gameStored =
+      game != nil ? SettingDictionary([_store storedValueForKey:LibretroSettingGamepad console:_console game:game])
+                  : nil;
+  NSDictionary *consoleStored =
+      SettingDictionary([_store storedValueForKey:LibretroSettingGamepad console:_console game:nil]);
+  NSString *path = _configuration.contentPath.length > 0 ? _configuration.contentPath : _host.loadedContentPath;
+  return [LibretroControllerProfiles resolvedOverridesForGameStored:gameStored
+                                                      consoleStored:consoleStored
+                                                            console:_console ?: @""
+                                                          gameTitle:_configuration.gameTitle
+                                                        contentPath:path
+                                                   usingGameDefault:NULL];
 }
 
 - (NSDictionary<NSString *, NSArray<NSString *> *> *)touchRemapForSkin:(LibretroSkin *)skin {
@@ -1819,6 +3065,41 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
   return representation;
 }
 
+/// The game alone while the controls are hidden (LibretroGameViewController):
+/// the selected skin stays the current one (menu, editor, readiness), only
+/// its art and controls leave the screen.
+- (LibretroSkinRepresentation *)gameOnlyRepresentationForOrientation:(LibretroSkinOrientation)orientation
+                                                            viewSize:(LibretroSize)size
+                                                          safeInsets:(LibretroInsets)insets
+                                                                iPad:(BOOL)iPad {
+  _currentOrientation = orientation;
+  _viewSize = size;
+  _safeInsets = insets;
+  _iPad = iPad;
+  _laidOutPictureAspect = [self pictureLayoutAspect];
+  NSString *arrangement = nil;
+  if ([LibretroDefaultSkins isDualScreenConsole:_console]) {
+    NSString *key = orientation == LibretroSkinOrientationPortrait ? LibretroSettingArrangementPortrait
+                                                                    : LibretroSettingArrangementLandscape;
+    NSString *stored = SettingString([self settingValue:key]);
+    if (stored != nil &&
+        [[LibretroDefaultSkins arrangementsForConsole:_console orientation:orientation] containsObject:stored]) {
+      arrangement = stored;
+    }
+  }
+  LibretroSkinRepresentation *representation =
+      [LibretroDefaultSkins gameOnlyRepresentationForConsole:_console
+                                                 orientation:orientation
+                                                    viewSize:size
+                                                  safeInsets:insets
+                                                        iPad:iPad
+                                                 arrangement:arrangement
+                                                     swapped:[self screensSwapped]
+                                                     regions:[self consoleRegions]];
+  if (!_screensAndShadersAvailable) [self adaptToLegacyPicture:representation viewSize:size];
+  return representation;
+}
+
 /// NO when the chosen skin's iPhone layout for `orientation` exists but is
 /// not playable by touch while touch controls are needed (announced once
 /// per skin). iPad: the creator's layout is kept as before.
@@ -1880,6 +3161,8 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
   }
   _presenterScreens = [screens copy];
   [_presenter setDrawableSize:drawableSize screens:_presenterScreens];
+  [self syncPresenterDisplayMetrics];
+  [_translationSession setNeedsLayoutUpdate];
   LibretroSkin *skin = representation.generated ? _defaultSkin : (_currentSkin ?: _defaultSkin);
   [_controller.overlay applyLayout:layout inputMap:_inputMap touchRemap:[self touchRemapForSkin:skin]];
   [_input setInputMap:_inputMap gamepadRemap:[self gamepadRemap]];
@@ -1950,6 +3233,14 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
 
 - (NSString *)gameKey {
   return _configuration.gameKey ?: @"";
+}
+
+- (NSString *)gameTitle {
+  return _configuration.gameTitle ?: @"";
+}
+
+- (NSString *)contentPath {
+  return _configuration.contentPath.length > 0 ? _configuration.contentPath : (_host.loadedContentPath ?: @"");
 }
 
 - (LibretroFrontendStore *)frontendStore {
@@ -2049,6 +3340,157 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
   return _input.hasPhysicalController;
 }
 
+- (BOOL)metal4Active {
+  return _presenter.metal4Active;
+}
+
+- (BOOL)metalFXSupported {
+  return _presenter.metalFXSupported;
+}
+
+- (BOOL)metalFXSuspended {
+  return _metalFXSuspended;
+}
+
+- (BOOL)hdrActive {
+  return _presenter.hdrActive;
+}
+
+- (BOOL)frameInterpSupported {
+  return _presenter.frameInterpSupported;
+}
+
+- (BOOL)metalFXFrameInterpSupported {
+  return _presenter.metalFXFrameInterpSupported;
+}
+
+- (BOOL)videoToolboxFrameInterpSupported {
+  return _presenter.videoToolboxFrameInterpSupported;
+}
+
+- (nullable NSString *)frameInterpStatus {
+  return _presenter.frameInterpStatus;
+}
+
+- (nullable NSString *)activeShaderIdentifier {
+  return _presenter.activePresetIdentifier;
+}
+
+- (BOOL)legacyMetalFXDefault {
+  return _presenter.metalFXSupported && [NSUserDefaults.standardUserDefaults boolForKey:[self metalFXDefaultsKey]];
+}
+
+- (BOOL)isGbaMgbaSession {
+  return [_configuration.coreId isEqualToString:@"mgba"] && [_console isEqualToString:@"gba"];
+}
+
+- (LibretroVideoSettings)resolveVideoSettings {
+  LibretroVideoSettings s = LibretroVideoSettingsDefault();
+  id hdr = [self settingValue:LibretroSettingVideoHDR];
+  if ([hdr isKindOfClass:NSNumber.class]) s.hdrEnabled = ((NSNumber *)hdr).boolValue;
+
+  NSString *profile = SettingString([self settingValue:LibretroSettingVideoColorProfile]);
+  if (profile != nil) s.colorProfile = LibretroVideoColorProfileFromIdentifier(profile);
+
+  id gamma = [self settingValue:LibretroSettingVideoGamma];
+  if ([gamma isKindOfClass:NSNumber.class]) s.gamma = ((NSNumber *)gamma).floatValue;
+
+  id contrast = [self settingValue:LibretroSettingVideoContrast];
+  if ([contrast isKindOfClass:NSNumber.class]) s.contrast = ((NSNumber *)contrast).floatValue;
+
+  id saturation = [self settingValue:LibretroSettingVideoSaturation];
+  if ([saturation isKindOfClass:NSNumber.class]) s.saturation = ((NSNumber *)saturation).floatValue;
+
+  id paperWhite = [self settingValue:LibretroSettingVideoHdrPaperWhite];
+  if ([paperWhite isKindOfClass:NSNumber.class]) s.hdrPaperWhiteNits = ((NSNumber *)paperWhite).floatValue;
+
+  id peakNits = [self settingValue:LibretroSettingVideoHdrPeakNits];
+  if ([peakNits isKindOfClass:NSNumber.class]) s.hdrPeakNits = ((NSNumber *)peakNits).floatValue;
+
+  NSString *upscale = SettingString([self settingValue:LibretroSettingVideoUpscaleMode]);
+  if (upscale != nil) {
+    s.upscaleMode = LibretroVideoUpscaleModeFromIdentifier(upscale);
+  } else if ([self legacyMetalFXDefault]) {
+    s.upscaleMode = LibretroVideoUpscaleModeMetalFX;
+  }
+
+  NSString *fi = SettingString([self settingValue:LibretroSettingVideoFrameInterp]);
+  if (fi != nil) s.frameInterpMode = LibretroVideoFrameInterpModeFromIdentifier(fi);
+
+  id fiHz = [self settingValue:LibretroSettingVideoFrameInterpTargetHz];
+  if ([fiHz isKindOfClass:NSNumber.class]) s.frameInterpTargetHz = ((NSNumber *)fiHz).integerValue;
+
+  id fiGuard = [self settingValue:LibretroSettingVideoFrameInterpFlickerGuard];
+  if ([fiGuard isKindOfClass:NSNumber.class]) s.frameInterpFlickerGuard = ((NSNumber *)fiGuard).boolValue;
+
+  NSString *gbaScale = SettingString([self settingValue:LibretroSettingVideoGbaRenderScale]);
+  if (gbaScale != nil) s.gbaRenderScale = LibretroVideoGbaRenderScaleFromIdentifier(gbaScale);
+
+  return LibretroVideoSettingsClamp(s);
+}
+
+- (void)displayMetricsDidChange:(NSNotification *)notification {
+  (void)notification;
+  if ([NSThread isMainThread]) {
+    [self syncPresenterDisplayMetrics];
+    return;
+  }
+  __weak LibretroSession *weakSelf = self;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [weakSelf syncPresenterDisplayMetrics];
+  });
+}
+
+- (void)syncPresenterDisplayMetrics {
+  if (_closing || _presenter == nil) return;
+  UIScreen *screen = _controller.activeRenderScreen ?: UIScreen.mainScreen;
+  float potential = 1.0f;
+  float current = 1.0f;
+  NSInteger maxRefresh = screen != nil ? MAX((NSInteger)60, screen.maximumFramesPerSecond) : 60;
+  if (@available(iOS 16.0, *)) {
+    if (screen != nil) {
+      potential = (float)fmax(1.0, screen.potentialEDRHeadroom);
+      current = (float)fmax(1.0, screen.currentEDRHeadroom);
+    }
+  }
+  [_presenter updateDisplayPotentialEDRHeadroom:potential
+                             currentEDRHeadroom:current
+                                 maxRefreshRate:maxRefresh
+                              onExternalDisplay:_controller.onExternalDisplay];
+}
+
+- (void)applyVideoSettings {
+  if (_closing || _presenter == nil) return;
+  LibretroVideoSettings s = [self resolveVideoSettings];
+  const BOOL gbaNative1x = [self isGbaMgbaSession] && s.gbaRenderScale == 1;
+  _metalFX = _presenter.metalFXSupported && !gbaNative1x && (s.upscaleMode == LibretroVideoUpscaleModeMetalFX);
+  _presenter.videoSettings = s;
+  _presenter.frameInterpBypassed = atomic_load(&_fastForward) || [_netplay isActive];
+  _controller.highRefreshRatePreferred =
+      (s.frameInterpMode != LibretroVideoFrameInterpModeOff && s.frameInterpTargetHz >= 100);
+  [self syncPresenterDisplayMetrics];
+  const BOOL hdrTransitionedOn = s.hdrEnabled && !_lastHdrEnabled;
+  _lastHdrEnabled = s.hdrEnabled;
+  if (hdrTransitionedOn && !_edrRampCheckPending) {
+    // Re-read currentEDRHeadroom shortly after wantsExtendedDynamicRangeContent
+    // engages so iOS OLED EDR ramp takes effect without waiting for the 1s timer.
+    _edrRampCheckPending = YES;
+    __weak LibretroSession *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+      LibretroSession *session = weakSelf;
+      if (session == nil) return;
+      session->_edrRampCheckPending = NO;
+      [session syncPresenterDisplayMetrics];
+    });
+  }
+}
+
+- (void)videoSettingsDidChange {
+  if (_closing) return;
+  [self applyVideoSettings];
+  [self requestRedraw];
+}
+
 - (void)frontendSettingsDidChange {
   // A deliberate menu selection can retry a repaired layout. Keep failures
   // isolated from the catalogue and preserve the user's persisted identifiers.
@@ -2066,11 +3508,13 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
     }
   }
   _availableSkins = nil;
+  [self applyVideoSettings];
   [self refreshOrientationLock];
   [_input setInputMap:_inputMap gamepadRemap:[self gamepadRemap]];
   // Layout, screens, format, touch remaps and opacity are resolved again by
   // the layout pass, which ends with a coalesced redraw.
   [_controller setNeedsSkinLayout];
+  [self requestRedraw];
 }
 
 - (void)applyShaderPreset:(NSString *)presetIdentifier
@@ -2394,6 +3838,8 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
     NSLog(@"[Libretro] controls layout %@ not saved", layoutKey);
   }
   _editingControls = NO;
+  // A controller may have been connected while editing: no skin, free turn.
+  [self refreshOrientationLock];
   [self setMenuPaused:NO];
   if (gameKey == nil && [LibretroChromeLayout game:[self gameScopeKey]
                                 hasOwnLayoutForKey:layoutKey
@@ -2557,6 +4003,7 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
 - (void)setFastForward:(BOOL)on {
   if (atomic_load(&_fastForward) == (bool)on) return;
   atomic_store(&_fastForward, on);
+  _presenter.frameInterpBypassed = on || [_netplay isActive];
   LibretroCoreHost *host = _host;
   LibretroAudioOutput *audio = _audio;
   [self enqueue:^{
@@ -2864,12 +4311,107 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
   return name.length > 0 ? name : (_configuration.coreId ?: @"");
 }
 
+- (NSString *)gbaRenderScaleLabelForValue:(NSString *)value {
+  if ([value isEqualToString:@"1"]) return [self text:@"resolutionNative"];
+  if ([value isEqualToString:@"screen"]) return [self text:@"resolutionScreenNative"];
+  const NSInteger factor = LibretroVideoGbaRenderScaleFromIdentifier(value);
+  if (factor >= 2) return [@"×" stringByAppendingString:[self factorText:(double)factor]];
+  return value ?: @"";
+}
+
+- (NSString *)selectedGbaRenderScaleForGame:(BOOL)forGame {
+  NSString *game = forGame ? [self gameScopeKey] : nil;
+  NSString *upscaleStr = nil;
+  NSString *scaleStr = nil;
+  if (forGame && game != nil) {
+    upscaleStr = SettingString([_store valueForKey:LibretroSettingVideoUpscaleMode console:_console game:game scope:NULL]);
+    scaleStr = SettingString([_store valueForKey:LibretroSettingVideoGbaRenderScale console:_console game:game scope:NULL]);
+  } else {
+    upscaleStr = SettingString([_store storedValueForKey:LibretroSettingVideoUpscaleMode console:_console game:nil]);
+    scaleStr = SettingString([_store storedValueForKey:LibretroSettingVideoGbaRenderScale console:_console game:nil]);
+  }
+  LibretroVideoUpscaleMode mode = LibretroVideoUpscaleModeStandard;
+  if (upscaleStr != nil) {
+    mode = LibretroVideoUpscaleModeFromIdentifier(upscaleStr);
+  } else if ([self legacyMetalFXDefault]) {
+    mode = LibretroVideoUpscaleModeMetalFX;
+  }
+  if (mode != LibretroVideoUpscaleModeMetalFX) return @"1";
+  return LibretroVideoGbaRenderScaleIdentifier(LibretroVideoGbaRenderScaleFromIdentifier(scaleStr));
+}
+
+- (void)selectGbaRenderScale:(NSString *)value forGame:(BOOL)forGame page:(LibretroMenuPage *)page {
+  if (_closing || _presenter == nil) return;
+  NSString *game = forGame ? [self gameScopeKey] : nil;
+  const BOOL isNative = [value isEqualToString:@"1"];
+  if (!isNative && !_presenter.metalFXSupported) return;
+  [_store setValue:value forKey:LibretroSettingVideoGbaRenderScale console:_console game:game];
+  [_store setValue:(isNative ? @"standard" : @"metalfx")
+            forKey:LibretroSettingVideoUpscaleMode
+           console:_console
+              game:game];
+  if (game == nil) {
+    [NSUserDefaults.standardUserDefaults setBool:!isNative forKey:[self metalFXDefaultsKey]];
+  }
+  [self applyVideoSettings];
+  [_journal note:[NSString stringWithFormat:@"[rb-metalfx] gba render scale=%@ scope=%@",
+                                            value, game != nil ? @"game" : @"console"]];
+  [page rebuild];
+  __weak LibretroMenuPage *weakPage = page;
+  if (!isNative) {
+    [self measureMetalFXWithCompletion:^{
+      [weakPage rebuild];
+    }];
+  } else {
+    __weak LibretroSession *weakSelf = self;
+    [self enqueue:^{
+      [weakSelf redrawLastFrameIfPaused];
+      dispatch_async(dispatch_get_main_queue(), ^{
+        [weakPage rebuild];
+      });
+    }];
+  }
+}
+
+- (void)clearGbaRenderScaleForGame:(BOOL)forGame page:(LibretroMenuPage *)page {
+  if (_closing || _presenter == nil) return;
+  NSString *game = forGame ? [self gameScopeKey] : nil;
+  if (forGame && game != nil) {
+    [_store setValue:nil forKey:LibretroSettingVideoGbaRenderScale console:_console game:game];
+    [_store setValue:nil forKey:LibretroSettingVideoUpscaleMode console:_console game:game];
+  } else {
+    [_store setValue:@"1" forKey:LibretroSettingVideoGbaRenderScale console:_console game:nil];
+    [_store setValue:@"standard" forKey:LibretroSettingVideoUpscaleMode console:_console game:nil];
+    [NSUserDefaults.standardUserDefaults setBool:NO forKey:[self metalFXDefaultsKey]];
+  }
+  [self applyVideoSettings];
+  [page rebuild];
+  __weak LibretroMenuPage *weakPage = page;
+  if (_metalFX) {
+    [self measureMetalFXWithCompletion:^{
+      [weakPage rebuild];
+    }];
+  } else {
+    __weak LibretroSession *weakSelf = self;
+    [self enqueue:^{
+      [weakSelf redrawLastFrameIfPaused];
+      dispatch_async(dispatch_get_main_queue(), ^{
+        [weakPage rebuild];
+      });
+    }];
+  }
+}
+
 - (LibretroMenuPage *)resolutionPage {
   __weak LibretroSession *weakSelf = self;
   LibretroResolutionPageState *state = [LibretroResolutionPageState new];
   LibretroResolutionCapability *capability = [self resolutionCapability];
   // Opens on this game when it has its own resolution.
-  state.gameScope = capability != nil && [_host.options gameValueForKey:capability.key] != nil;
+  NSString *gameKey = [self gameScopeKey];
+  const BOOL gbaGameOverride = [self isGbaMgbaSession] && gameKey != nil &&
+                               ([_store storedValueForKey:LibretroSettingVideoGbaRenderScale console:_console game:gameKey] != nil ||
+                                [_store storedValueForKey:LibretroSettingVideoUpscaleMode console:_console game:gameKey] != nil);
+  state.gameScope = (capability != nil && [_host.options gameValueForKey:capability.key] != nil) || gbaGameOverride;
   return [[LibretroMenuPage alloc] initWithTitle:[self text:@"resolutionPage"]
                                          builder:^NSArray<LibretroMenuSection *> * {
                                            LibretroSession *session = weakSelf;
@@ -2884,8 +4426,20 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
   LibretroResolutionCapability *capability = [self resolutionCapabilityWithOptions:options];
   NSString *coreName = [self resolutionCoreName];
   CGSize produced = self.producedFrameSize;
+  const uint32_t mfxOutW = _presenter.metalFXOutputWidth;
+  const uint32_t mfxOutH = _presenter.metalFXOutputHeight;
   LibretroMenuRow *image = [LibretroMenuRow rowWithTitle:[self text:@"resolutionCurrentImage"] action:nil];
-  image.detail = produced.width > 0 ? [self sizeTextWidth:produced.width height:produced.height] : @"—";
+  if (produced.width > 0) {
+    NSString *baseSize = [self sizeTextWidth:produced.width height:produced.height];
+    if ([self isGbaMgbaSession] && mfxOutW > 0u && mfxOutH > 0u &&
+        (mfxOutW != (uint32_t)llround(produced.width) || mfxOutH != (uint32_t)llround(produced.height))) {
+      image.detail = [NSString stringWithFormat:@"%@ → %@", baseSize, [self sizeTextWidth:mfxOutW height:mfxOutH]];
+    } else {
+      image.detail = baseSize;
+    }
+  } else {
+    image.detail = @"—";
+  }
   image.enabled = NO;
   image.identifier = @"libretro-resolution-current-image";
 
@@ -2982,6 +4536,105 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
       [status addObject:native];
     }
     [sections addObject:[LibretroMenuSection sectionWithTitle:nil rows:status]];
+  } else if ([self isGbaMgbaSession]) {
+    NSString *gameKey = [self gameScopeKey];
+    const BOOL hasGame = gameKey != nil;
+    if (!hasGame) state.gameScope = NO;
+    if (hasGame) {
+      LibretroMenuRow *everyGame =
+          [LibretroMenuRow rowWithTitle:[self text:@"resolutionScopeCore" replacing:@"{core}" with:coreName]
+                                 action:^(LibretroMenuPage *page) {
+                                   state.gameScope = NO;
+                                   [page rebuild];
+                                 }];
+      everyGame.checked = !state.gameScope;
+      everyGame.identifier = @"libretro-resolution-scope-core";
+      LibretroMenuRow *thisGame = [LibretroMenuRow rowWithTitle:[self text:@"scopeGame"]
+                                                         action:^(LibretroMenuPage *page) {
+                                                           state.gameScope = YES;
+                                                           [page rebuild];
+                                                         }];
+      thisGame.checked = state.gameScope;
+      thisGame.identifier = @"libretro-resolution-scope-game";
+      LibretroMenuSection *scope = [LibretroMenuSection sectionWithTitle:[self text:@"scopeSection"]
+                                                                    rows:@[ everyGame, thisGame ]];
+      scope.footer = [self text:@"resolutionScopeFooter"];
+      [sections addObject:scope];
+    }
+
+    const BOOL gameScope = state.gameScope;
+    const BOOL mfxSupported = _screensAndShadersAvailable && _presenter.metalFXSupported;
+    NSString *selected = [self selectedGbaRenderScaleForGame:gameScope];
+    const BOOL hasGameOverride =
+        hasGame &&
+        ([_store storedValueForKey:LibretroSettingVideoGbaRenderScale console:_console game:gameKey] != nil ||
+         [_store storedValueForKey:LibretroSettingVideoUpscaleMode console:_console game:gameKey] != nil);
+    const double baseW = produced.width > 0 ? produced.width : 240.0;
+    const double baseH = produced.height > 0 ? produced.height : 160.0;
+    NSArray<NSString *> *scaleChoices = @[ @"1", @"2", @"3", @"4", @"6", @"8", @"screen" ];
+    NSMutableArray<LibretroMenuRow *> *rows = [NSMutableArray arrayWithCapacity:scaleChoices.count];
+    for (NSString *value in scaleChoices) {
+      const BOOL isNative = [value isEqualToString:@"1"];
+      const BOOL isScreen = [value isEqualToString:@"screen"];
+      LibretroMenuRow *row = [LibretroMenuRow rowWithTitle:[self gbaRenderScaleLabelForValue:value]
+                                                    action:^(LibretroMenuPage *page) {
+                                                      [weakSelf selectGbaRenderScale:value forGame:gameScope page:page];
+                                                    }];
+      row.checked = [value isEqualToString:selected];
+      row.enabled = isNative || mfxSupported;
+      row.identifier = [@"libretro-resolution-choice-" stringByAppendingString:value];
+      if (!isNative && !mfxSupported) {
+        row.detail = [self text:@"metalFXUnavailable"];
+      } else if (isScreen) {
+        if (row.checked && mfxOutW > 0u && mfxOutH > 0u) {
+          row.detail = [self sizeTextWidth:mfxOutW height:mfxOutH];
+        }
+      } else {
+        const NSInteger factor = MAX((NSInteger)1, LibretroVideoGbaRenderScaleFromIdentifier(value));
+        row.detail = [self sizeTextWidth:baseW * (double)factor height:baseH * (double)factor];
+      }
+      [rows addObject:row];
+    }
+
+    NSMutableArray<NSString *> *footer = [NSMutableArray array];
+    if (gameScope && hasGameOverride) {
+      [footer addObject:[self text:@"valueFromGame"]];
+    } else if (![selected isEqualToString:@"1"]) {
+      [footer addObject:[self text:@"resolutionFromCore" replacing:@"{core}" with:coreName]];
+    } else {
+      [footer addObject:[self text:@"resolutionDefaultNative"]];
+    }
+    if (!gameScope && hasGameOverride) {
+      NSString *gameSel = [self selectedGbaRenderScaleForGame:YES];
+      [footer addObject:[self text:@"resolutionGameKeepsOwn"
+                         replacing:@"{value}"
+                              with:[self gbaRenderScaleLabelForValue:gameSel]]];
+    }
+    [footer addObject:[self text:@"resolutionGbaRenderFooter"]];
+    [footer addObject:[self text:@"resolutionAppliesNow"]];
+    LibretroMenuSection *choices = [LibretroMenuSection sectionWithTitle:[self text:@"settingResolution"] rows:rows];
+    choices.footer = [footer componentsJoinedByString:@" "];
+    [sections addObject:choices];
+
+    NSMutableArray<LibretroMenuRow *> *status = [NSMutableArray arrayWithObject:image];
+    if (gameScope && hasGameOverride) {
+      LibretroMenuRow *follow = [LibretroMenuRow rowWithTitle:[self text:@"resolutionUseCore"
+                                                             replacing:@"{core}"
+                                                                  with:coreName]
+                                                       action:^(LibretroMenuPage *page) {
+                                                         [weakSelf clearGbaRenderScaleForGame:YES page:page];
+                                                       }];
+      follow.identifier = @"libretro-resolution-use-core";
+      [status addObject:follow];
+    } else if (!gameScope && ![selected isEqualToString:@"1"]) {
+      LibretroMenuRow *native = [LibretroMenuRow rowWithTitle:[self text:@"resolutionRestoreNative"]
+                                                       action:^(LibretroMenuPage *page) {
+                                                         [weakSelf clearGbaRenderScaleForGame:NO page:page];
+                                                       }];
+      native.identifier = @"libretro-resolution-restore-native";
+      [status addObject:native];
+    }
+    [sections addObject:[LibretroMenuSection sectionWithTitle:nil rows:status]];
   } else {
     LibretroMenuRow *unsupported =
         [LibretroMenuRow rowWithTitle:[self text:@"resolutionUnsupported" replacing:@"{core}" with:coreName]
@@ -3003,7 +4656,8 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
   // and Shaders pages, and the catalogue's upscaling shaders.
   NSMutableArray<LibretroMenuRow *> *enlargement = [NSMutableArray array];
   NSSet<NSString *> *kept = [NSSet setWithArray:@[
-    @"libretro-menu-screen-format", @"libretro-menu-screen-layout", @"libretro-menu-shaders"
+    @"libretro-menu-screen-format", @"libretro-menu-screen-layout", @"libretro-menu-shaders",
+    @"libretro-menu-video-metal"
   ]];
   for (LibretroMenuRow *row in [_frontendMenu rootRows] ?: @[]) {
     if (![kept containsObject:row.identifier]) continue;
@@ -3043,6 +4697,20 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
                                                                     rows:@[ smooth ]];
   filtering.footer = [self text:@"resolutionFilteringFooter"];
   [sections addObject:filtering];
+
+  // MetalFX upscaling: the core's choice, shown for every core.
+  LibretroMenuRow *metalFX = [LibretroMenuRow toggleWithTitle:[self text:@"metalFXUpscaling"]
+                                                           on:_metalFX
+                                                       toggle:^(LibretroMenuPage *page, BOOL on) {
+                                                         [weakSelf setMetalFX:on];
+                                                         [page rebuild];
+                                                       }];
+  metalFX.identifier = @"libretro-resolution-metalfx";
+  metalFX.enabled = _screensAndShadersAvailable && _presenter.metalFXSupported;
+  metalFX.detail = [self metalFXStatusText];
+  LibretroMenuSection *upscaler = [LibretroMenuSection sectionWithTitle:nil rows:@[ metalFX ]];
+  upscaler.footer = _screensAndShadersAvailable ? [self text:@"metalFXFooter"] : [self text:@"shaderUnavailable"];
+  [sections addObject:upscaler];
   return sections;
 }
 
@@ -3056,7 +4724,198 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
   [self requestRedraw];
 }
 
+#pragma mark - MetalFX upscaling (main thread)
+
+/// The choice is kept per core: it suits 3D cores far more than pixel art.
+- (NSString *)metalFXDefaultsKey {
+  NSString *core = _configuration.coreId.length > 0 ? _configuration.coreId : (_host.libraryName ?: @"");
+  return [kMetalFXDefaultsPrefix stringByAppendingString:core];
+}
+
+/// Why the choice has no effect right now; nil when it applies.
+- (nullable NSString *)metalFXStatusText {
+  if (_presenter == nil || !_presenter.metalFXSupported) return [self text:@"metalFXUnavailable"];
+  if (!_metalFX) return nil;
+  if (_presenter.activePresetIdentifier != nil) return [self text:@"metalFXShaderActive"];
+  if (_metalFXSuspended) return [self text:@"metalFXPaused"];
+  return nil;
+}
+
+- (void)setMetalFX:(BOOL)on {
+  if (_presenter == nil || !_presenter.metalFXSupported) return;
+  _metalFX = on;
+  [NSUserDefaults.standardUserDefaults setBool:on forKey:[self metalFXDefaultsKey]];
+  [_store setValue:(on ? @"metalfx" : @"standard")
+            forKey:LibretroSettingVideoUpscaleMode
+           console:_console
+              game:nil];
+  if (on && [self isGbaMgbaSession]) {
+    NSString *storedScale = SettingString([_store storedValueForKey:LibretroSettingVideoGbaRenderScale
+                                                            console:_console
+                                                               game:nil]);
+    if ([storedScale isEqualToString:@"1"]) {
+      [_store setValue:@"screen" forKey:LibretroSettingVideoGbaRenderScale console:_console game:nil];
+    }
+  }
+  [self applyVideoSettings];
+  [_journal note:[NSString stringWithFormat:@"[rb-metalfx] %@ for %@ (menu) suspended=%d shader=%@",
+    on ? @"enabled" : @"disabled", _configuration.coreId ?: @"", _metalFXSuspended,
+    _presenter.activePresetIdentifier ?: @"none"]];
+  [self requestRedraw];
+  if (on) [self measureMetalFX];
+}
+
+/// Only a Critical thermal state pauses MetalFX, at once; it resumes
+/// kMetalFXResumeSeconds after the state drops below Critical. Serious is
+/// common on a warm iPhone (the DS session of IPA 825 was Serious from its
+/// start and never showed MetalFX, which costs about 2 ms of GPU there), and
+/// the user's choice wins over Low Power Mode.
+static BOOL LibretroMetalFXMustPause(NSProcessInfo *info) {
+  return info.thermalState >= NSProcessInfoThermalStateCritical;
+}
+
+- (void)metalFXConditionsChanged:(NSNotification *)notification {
+  __weak LibretroSession *weakSelf = self;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [weakSelf updateMetalFXSuspension];
+  });
+}
+
+- (void)updateMetalFXSuspension {
+  NSProcessInfo *info = NSProcessInfo.processInfo;
+  const NSProcessInfoThermalState thermal = info.thermalState;
+  const BOOL lowPower = info.lowPowerModeEnabled;
+  if (LibretroMetalFXMustPause(info)) {
+    _metalFXResumeToken++;
+    if (!_metalFXSuspended) {
+      _metalFXSuspended = YES;
+      _presenter.metalFXSuspended = YES;
+      [_journal note:[NSString stringWithFormat:@"[rb-metalfx] bypass reason=thermal thermal=%ld low_power=%d enabled=%d",
+        (long)thermal, lowPower, _metalFX]];
+    }
+    return;
+  }
+  if (!_metalFXSuspended) return;
+  const NSUInteger token = ++_metalFXResumeToken;
+  __weak LibretroSession *weakSelf = self;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kMetalFXResumeSeconds * (int64_t)NSEC_PER_SEC),
+                 dispatch_get_main_queue(), ^{
+    LibretroSession *session = weakSelf;
+    if (session == nil || token != session->_metalFXResumeToken) return;
+    NSProcessInfo *now = NSProcessInfo.processInfo;
+    if (LibretroMetalFXMustPause(now)) return;
+    session->_metalFXSuspended = NO;
+    session->_presenter.metalFXSuspended = NO;
+    [session->_journal note:[NSString stringWithFormat:@"[rb-metalfx] resumed after %llds thermal=%ld enabled=%d",
+      (long long)kMetalFXResumeSeconds, (long)now.thermalState, session->_metalFX]];
+  });
+}
+
+/// After MetalFX is switched on in the menu: the last frame's GPU time with
+/// MetalFX and with the standard picture, in the session journal.
+- (void)measureMetalFX {
+  [self measureMetalFXWithCompletion:nil];
+}
+
+- (void)measureMetalFXWithCompletion:(nullable dispatch_block_t)completion {
+  if (!_loaded || !_screensAndShadersAvailable) {
+    if (completion != nil) completion();
+    return;
+  }
+  __weak LibretroSession *weakSelf = self;
+  [self enqueue:^{
+    LibretroSession *session = weakSelf;
+    if (session == nil) return;
+    [session->_condition lock];
+    const BOOL active = !session->_backgroundPaused && !session->_stopRequested;
+    [session->_condition unlock];
+    if (!active) return;
+    const BOOL gl = session->_gl != nil;
+    if (gl) dispatch_semaphore_wait(session->_glFrameSemaphore, DISPATCH_TIME_FOREVER);
+    NSDictionary<NSString *, NSNumber *> *times = [session->_presenter measureMetalFXGPUTime:kShaderMeasureIterations];
+    if (gl) dispatch_semaphore_signal(session->_glFrameSemaphore);
+    if (times != nil) {
+      [session->_journal note:[NSString stringWithFormat:@"[rb-metalfx] gpu_ms metalfx=%.3f standard=%.3f "
+                                                         @"redraws=%lu texture_bytes=%lu",
+        times[@"metalfx"].doubleValue, times[@"standard"].doubleValue, (unsigned long)kShaderMeasureIterations,
+        (unsigned long)session->_presenter.metalFXTextureBytes]];
+    } else {
+      [session->_journal note:[NSString stringWithFormat:@"[rb-metalfx] gpu_ms not measured reason=%@",
+        session->_presenter.metalFXFailureCode ?: @"no-frame-or-shader"]];
+    }
+    // The scalers now exist: redraw immediately so the paused picture behind
+    // the menu and the live output dimensions reflect the new scaler at once.
+    [session redrawLastFrameIfPaused];
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (completion != nil) completion();
+    });
+  }];
+}
+
 #pragma mark - Menu (main thread)
+
+- (LibretroNetplayMenu *)ensureNetplayMenu {
+  if (_netplayMenu == nil) {
+    __weak LibretroSession *weakSelf = self;
+    _netplayMenu = [[LibretroNetplayMenu alloc]
+         initWithEngine:_netplay
+                 coreId:_configuration.coreId ?: @""
+               coreName:_host.libraryName ?: @""
+            coreVersion:_host.libraryVersion ?: @""
+               gameName:_configuration.gameTitle ?: @""
+             contentCRC:_contentCRC
+                   text:^NSString *(NSString *key) {
+                     return [weakSelf text:key];
+                   }
+        buttonHiddenState:^BOOL {
+          LibretroSession *session = weakSelf;
+          return session != nil ? session->_netplayButtonHidden : NO;
+        }
+          setButtonHidden:^(BOOL hidden) {
+            [weakSelf setNetplayButtonHidden:hidden];
+          }
+               showStatus:^(NSString *message) {
+                 [weakSelf showStatus:message];
+               }];
+  }
+  return _netplayMenu;
+}
+
+- (void)setNetplayButtonHidden:(BOOL)hidden {
+  _netplayButtonHidden = hidden;
+  _controller.netplayButtonHidden = hidden;
+  [NSUserDefaults.standardUserDefaults setBool:hidden forKey:@"libretro.netplayButtonHidden"];
+  [_journal note:[NSString stringWithFormat:@"netplay: HUD button %@", hidden ? @"hidden" : @"visible"]];
+}
+
+- (void)openNetplaySheet {
+  if (_menu != nil || !_loaded || _controller == nil || _editingControls || _menuPausePending || _closing) return;
+  if (_controller.presentedViewController != nil) return;
+  if (_fastForwardHeld) {
+    _fastForwardHeld = NO;
+    [self setFastForward:NO];
+  }
+  [_controller.overlay releaseAllTouches];
+  [self setMenuPaused:YES];
+  [_translationSession setPaused:YES];
+  [_input reset];
+  __weak LibretroSession *weakSelf = self;
+  LibretroMenuPage *netplayRoot = [[self ensureNetplayMenu] rootPage];
+  netplayRoot.closeTitle = [self text:@"resume"];
+  netplayRoot.closeHandler = ^{
+    [weakSelf closeMenu];
+  };
+  LibretroMenuNavigationController *navigation =
+      [[LibretroMenuNavigationController alloc] initWithRootViewController:netplayRoot];
+  navigation.modalPresentationStyle = UIModalPresentationOverFullScreen;
+  navigation.modalInPresentation = YES;
+  navigation.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+  _menu = navigation;
+  [_controller presentViewController:navigation animated:YES completion:nil];
+  [RBMenuGamepadNavigator attachToMenuRoot:navigation onRequestClose:^{
+    [weakSelf closeMenu];
+  }];
+}
 
 - (void)openMenu {
   if (_menu != nil || !_loaded || _controller == nil || _editingControls || _menuPausePending) return;
@@ -3090,6 +4949,9 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
   }
   [_controller.overlay releaseAllTouches];
   [self setMenuPaused:YES];
+  [_translationSession setPaused:YES];
+  [_journal note:[NSString stringWithFormat:@"menu: opened after frame %llu",
+                                            (unsigned long long)atomic_load(&_perfFrames)]];
   [_input reset];
   // Skins are listed again at each opening; the frontend pages live as long
   // as this menu.
@@ -3112,16 +4974,22 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
   navigation.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
   _menu = navigation;
   [_controller presentViewController:navigation animated:YES completion:nil];
+  [RBMenuGamepadNavigator attachToMenuRoot:navigation onRequestClose:^{
+    [weakSelf closeMenu];
+  }];
 }
 
 - (void)closeMenu {
   UINavigationController *menu = _menu;
   if (menu == nil) return;
+  [RBMenuGamepadNavigator detachFromMenuRoot:menu];
   [menu dismissViewControllerAnimated:YES
                            completion:^{
                              self->_menu = nil;
                              self->_frontendMenu = nil;
                              [self setMenuPaused:NO];
+                             [self->_translationSession setPaused:NO];
+                             [self->_journal note:@"menu: closed, the game resumes"];
                            }];
 }
 
@@ -3150,6 +5018,7 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
                                [session enqueue:^{
                                  [host resetContent];
                                  [achievements resetGame];
+                                 [session->_netplay notifyContentReset];
                                }];
                                [session closeMenu];
                              }];
@@ -3169,6 +5038,37 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
   load.enabled = !_host.hardcoreRestrictionsEnabled;
   if (!load.enabled) load.detail = [self achievementNotice:@"hardcoreBlocked"];
   [sections addObject:[LibretroMenuSection sectionWithTitle:nil rows:@[ save, load ]]];
+
+  LibretroNetplayStatus *npStatus = [_netplay statusSnapshot];
+  LibretroMenuRow *netplayRow = [LibretroMenuRow
+      rowWithTitle:[self text:@"netplay"]
+            action:^(LibretroMenuPage *page) {
+              LibretroSession *session = weakSelf;
+              if (session != nil) [page push:[[session ensureNetplayMenu] rootPage]];
+            }];
+  netplayRow.disclosure = YES;
+  netplayRow.identifier = @"libretro-menu-netplay";
+  if (npStatus.state == LibretroNetplayStateHosting) {
+    netplayRow.detail = [self text:@"netplayStatusHosting"];
+  } else if (npStatus.state == LibretroNetplayStateConnected) {
+    netplayRow.detail = npStatus.pingMs >= 0
+                            ? [NSString stringWithFormat:@"%@ · %ld ms", [self text:@"netplayStatusConnected"],
+                                                         (long)npStatus.pingMs]
+                            : [self text:@"netplayStatusConnected"];
+  } else if (npStatus.state == LibretroNetplayStateConnecting) {
+    netplayRow.detail = [self text:@"netplayStatusConnecting"];
+  }
+  LibretroMenuRow *netplayButtonRow = [LibretroMenuRow
+      toggleWithTitle:[self text:@"netplayButton"]
+                   on:!_netplayButtonHidden
+               toggle:^(__unused LibretroMenuPage *page, BOOL on) {
+                 [weakSelf setNetplayButtonHidden:!on];
+               }];
+  netplayButtonRow.identifier = @"libretro-netplay-button-toggle";
+  LibretroMenuSection *netplaySection =
+      [LibretroMenuSection sectionWithTitle:nil rows:@[ netplayRow, netplayButtonRow ]];
+  netplaySection.footer = [self text:@"netplayButtonFooter"];
+  [sections addObject:netplaySection];
 
   if (_diskCount > 1) {
     LibretroMenuRow *disc = [LibretroMenuRow rowWithTitle:[self text:@"changeDisc"]
@@ -3234,7 +5134,61 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
   [extras addObject:cheats];
   LibretroMenuRow *textures = [self hdTexturesRow];
   if (textures != nil) [extras addObject:textures];
+  NSString *translationGameId =
+      _configuration.gameKey.length > 0 ? _configuration.gameKey : _configuration.gameTitle;
+  LibretroMenuRow *translationRow = [LibretroMenuRow
+      rowWithTitle:RBTranslationMenuTitle([self uiLocale])
+            action:^(LibretroMenuPage *page) {
+              LibretroSession *session = weakSelf;
+              if (session == nil || session->_translationSession == nil) return;
+              UIViewController *vc = [session->_translationSession
+                  makeSettingsViewControllerWithOnDismiss:nil
+                                         onCloseAndResume:^{
+                                           [weakSelf closeMenu];
+                                         }];
+              [page.navigationController pushViewController:vc animated:YES];
+            }];
+  translationRow.disclosure = YES;
+  translationRow.identifier = @"libretro-menu-auto-translation";
+  translationRow.detail = RBTranslationMenuSummary(translationGameId, [self uiLocale]);
+  [extras addObject:translationRow];
+  if (_achievements != nil && [_achievementSession[@"enabled"] boolValue]) {
+    LibretroMenuRow *achievementsRow = [LibretroMenuRow
+        rowWithTitle:RBAchievementMenuTitle([self uiLocale])
+              action:^(LibretroMenuPage *page) {
+                LibretroSession *session = weakSelf;
+                if (session == nil || session->_achievements == nil) return;
+                NSArray<NSDictionary *> *items = [session->_achievements snapshotAchievementItems];
+                UIViewController *vc = RBAchievementCreateListController(
+                    session->_configuration.gameTitle ?: @"", nil, items, [session uiLocale], ^{
+                      [weakSelf closeMenu];
+                    });
+                [page.navigationController pushViewController:vc animated:YES];
+              }];
+    achievementsRow.disclosure = YES;
+    achievementsRow.identifier = @"libretro-menu-achievements";
+    if (_achievements.gameLoaded && _achievements.totalCount > 0) {
+      achievementsRow.detail =
+          [NSString stringWithFormat:@"%u/%u", _achievements.unlockedCount, _achievements.totalCount];
+    }
+    [extras addObject:achievementsRow];
+  }
   [sections addObject:[LibretroMenuSection sectionWithTitle:nil rows:extras]];
+
+  LibretroMenuRow *performance = [LibretroMenuRow toggleWithTitle:[self text:@"performanceOverlay"]
+                                                               on:_performanceOverlay
+                                                           toggle:^(__unused LibretroMenuPage *page, BOOL on) {
+                                                             LibretroSession *session = weakSelf;
+                                                             if (session == nil) return;
+                                                             [session setPerformanceOverlay:on];
+                                                             [NSUserDefaults.standardUserDefaults
+                                                                 setBool:on
+                                                                  forKey:@"libretro.performanceOverlay"];
+                                                           }];
+  performance.identifier = @"libretro-performance-overlay-toggle";
+  LibretroMenuSection *performanceSection = [LibretroMenuSection sectionWithTitle:nil rows:@[ performance ]];
+  performanceSection.footer = [self text:@"performanceOverlayFooter"];
+  [sections addObject:performanceSection];
 
   // Developer diagnostics of the touch chain (finger, control, command sent,
   // state the core read): a lit button is never taken as proof.

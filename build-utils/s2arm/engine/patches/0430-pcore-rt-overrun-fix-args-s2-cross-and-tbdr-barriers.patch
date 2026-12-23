@@ -1,0 +1,570 @@
+From 99caa00490407d15d10d9defc53d3290f98d811c Mon Sep 17 00:00:00 2001
+From: RewindBox <rewindbox@local>
+Date: Tue, 15 Dec 2026 01:35:36 +0100
+Subject: [PATCH] RewindBox (0430): 30Hz P-core RT step-up, cross-owner rb-args
+ epochs, and narrowed ORDER_PRIMITIVES barrier
+
+---
+ graphics/nvn/gfx/nvn/hle_nvn.c          |  67 ++++++++--
+ graphics/nvn/gfx/nvn/nvn_mtl.m          | 167 ++++++++++++++++++++----
+ graphics/nvn/gfx/nvn/nvn_rec.h          |  26 +++-
+ graphics/nvn/gfx/nvn/rb_draw_barriers.h |   5 +
+ 4 files changed, 226 insertions(+), 39 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/hle_nvn.c b/graphics/nvn/gfx/nvn/hle_nvn.c
+index d4afe7487..27aca3cea 100644
+--- a/graphics/nvn/gfx/nvn/hle_nvn.c
++++ b/graphics/nvn/gfx/nvn/hle_nvn.c
+@@ -3388,6 +3388,8 @@ static __thread struct {
+     int recovered_revocation;
+     double cpu_samples[120];
+     unsigned cpu_count, over_streak, slow_period_streak;
++    int step_30hz_ms;
++    unsigned step_over_streak;
+     uint64_t streak_frame;
+     int seen_60hz;
+ } t_rb_rt;
+@@ -3407,10 +3409,9 @@ static int rb_acquire_adaptive_rt(void) {
+ }
+ static _Atomic int g_rb_30hz_rt_comp_ms = -1;
+ static int rb_30hz_rt_comp_ms(void) {
+-    // RewindBox (patch 0399): on 30 Hz titles (period >= 25 ms), the fixed 2 ms / 4 ms
++    // RewindBox (patch 0399 / 0430): on 30 Hz titles (period >= 25 ms), the fixed 2 ms / 4 ms
+     // presentation tuple is only a 6% duty cycle and triggered continuous XNU RT overrun
+-    // demotions on A18 Pro (Fire Emblem seg 21: 0-14% P-core @ 0.90-1.46 GHz, 16.8 FPS
+-    // at thermal=0 with GPU 23.7 ms). Use a static 8 ms / 16 ms (24% duty cycle) tuple
++    // demotions on A18 Pro. Use a bounded base tuple (default 8 ms / 16 ms, step-up cap 16 ms)
+     // for period >= 25 ms only, leaving 60 Hz (16.67 ms) untouched at 2 ms / 4 ms.
+     // Opt-out via S2A_RB_30HZ_RT_COMP_MS=0.
+     int v = atomic_load_explicit(&g_rb_30hz_rt_comp_ms, memory_order_relaxed);
+@@ -3418,11 +3419,21 @@ static int rb_30hz_rt_comp_ms(void) {
+         const char *e = getenv("S2A_RB_30HZ_RT_COMP_MS");
+         v = (e && *e) ? atoi(e) : 8;
+         if (v < 0) v = 0;
+-        if (v > 12) v = 12;
++        if (v > 16) v = 16;
+         atomic_store_explicit(&g_rb_30hz_rt_comp_ms, v, memory_order_relaxed);
+     }
+     return v;
+ }
++static _Atomic int g_rb_30hz_rt_step = -1;
++static int rb_30hz_rt_step_on(void) {
++    int v = atomic_load_explicit(&g_rb_30hz_rt_step, memory_order_relaxed);
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_30HZ_RT_STEP");
++        v = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&g_rb_30hz_rt_step, v, memory_order_relaxed);
++    }
++    return v;
++}
+ static _Atomic int g_rb_active_3d_rt_comp_ms = -1;
+ static int rb_active_3d_rt_comp_ms(void) {
+     // RewindBox (patch 0410): during sustained active 3D gameplay at 60 Hz (rb_bulk_busy=1),
+@@ -3664,6 +3675,7 @@ NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsyn
+                     rt_comp_tick(rtp);
+                 } else {
+                     set_time_constraint_comp(rtp, RB_PRESENT_COMP_NS);
++                    rt_comp_tick(rtp);
+                 }
+             }
+         } else {
+@@ -4112,8 +4124,9 @@ static void tsummary(uint64_t frame) {
+ 
+     if (nvn_rb_thermal_scope()) {
+         uint64_t wake[3]; nvn_rb_link_wake_stats(wake);
+-        LOG("[rb-rt] frame=%llu debounce=1 requested_cap_ms=2.000 constraint_cap_ms=4.000 effective_cap_ms=%d.000 set_calls=%llu set_failed=%llu same=%llu deferred=%llu tick_notifications=%llu skip_no_waiter=%llu skip_not_due=%llu",
+-            (unsigned long long)frame, rb_strict_present_budget() ? 2 : 3, (unsigned long long)atomic_load(&rb_rt_calls),
++        double req_ms = g_rt_comp_ms > 0.0 ? g_rt_comp_ms : 2.0;
++        LOG("[rb-rt] frame=%llu debounce=1 requested_cap_ms=%.3f constraint_cap_ms=4.000 effective_cap_ms=%d.000 set_calls=%llu set_failed=%llu same=%llu deferred=%llu tick_notifications=%llu skip_no_waiter=%llu skip_not_due=%llu",
++            (unsigned long long)frame, req_ms, rb_strict_present_budget() ? 2 : 3, (unsigned long long)atomic_load(&rb_rt_calls),
+             (unsigned long long)atomic_load(&rb_rt_failures), (unsigned long long)atomic_load(&rb_rt_same),
+             (unsigned long long)atomic_load(&rb_rt_deferred), (unsigned long long)wake[0],
+             (unsigned long long)wake[1], (unsigned long long)wake[2]);
+@@ -4353,8 +4366,17 @@ static void set_time_constraint_comp_owner(uint64_t period_ns, uint64_t comp_ns,
+     int allow_30hz_rt = !t_rb_rt.seen_60hz || active_3d || t_rb_rt.slow_period_streak >= 60;
+     int rt_comp_ms = 0;
+     if (gated && !adaptive_rt) {
+-        if (period_ns >= 25000000ull && allow_30hz_rt) rt_comp_ms = rb_30hz_rt_comp_ms();
+-        else if (period_ns < 25000000ull && active_3d) rt_comp_ms = rb_active_3d_rt_comp_ms();
++        if (period_ns >= 25000000ull && allow_30hz_rt) {
++            int base_ms = rb_30hz_rt_comp_ms();
++            if (base_ms > 0 && rb_30hz_rt_step_on()) {
++                if (t_rb_rt.step_30hz_ms < base_ms) t_rb_rt.step_30hz_ms = base_ms;
++                if (dm_thermal_now() >= 2 && t_rb_rt.step_30hz_ms > 10) t_rb_rt.step_30hz_ms = 10;
++                if (t_rb_rt.step_30hz_ms > 16) t_rb_rt.step_30hz_ms = 16;
++                rt_comp_ms = t_rb_rt.step_30hz_ms;
++            } else {
++                rt_comp_ms = base_ms;
++            }
++        } else if (period_ns < 25000000ull && active_3d) rt_comp_ms = rb_active_3d_rt_comp_ms();
+     }
+     (void)rt_comp_ms;
+     if (!adaptive_rt) comp_ns = rb_present_budget(gated, comp_ns);
+@@ -4486,6 +4508,20 @@ static void rt_comp_tick(uint64_t period_ns) {
+     if (!last || c < last) return;
+     double sample_ms = (double)(c - last) / 1e6;
+     int adaptive_rt = nvn_rb_thermal_scope() && rb_acquire_adaptive_rt();
++    if (nvn_rb_thermal_scope() && !adaptive_rt && period_ns >= 25000000ull && rb_30hz_rt_step_on() && rb_30hz_rt_comp_ms() > 0) {
++        if (dm_thermal_now() < 2 && sample_ms > cur_comp_ms && cur_comp_ms < 16.0) {
++            if (++t_rb_rt.step_over_streak >= 6) {
++                int next_ms = (int)ceil(cur_comp_ms) + 2;
++                if (next_ms > 16) next_ms = 16;
++                if (next_ms < rb_30hz_rt_comp_ms()) next_ms = rb_30hz_rt_comp_ms();
++                t_rb_rt.step_30hz_ms = next_ms;
++                t_rb_rt.step_over_streak = 0;
++                set_time_constraint_comp(period_ns, (uint64_t)next_ms * 1000000ull);
++            }
++        } else if (sample_ms <= cur_comp_ms) {
++            t_rb_rt.step_over_streak = 0;
++        }
++    }
+     double active_p = adaptive_rt ? (t_rb_rt.last_period_ms > 0.0 ? t_rb_rt.last_period_ms : g_rt_period_ms) : 0.0;
+     uint64_t eval_period_ns = active_p > 0.0 ? (uint64_t)(active_p * 1e6 + 0.5) : period_ns;
+     if (adaptive_rt) {
+@@ -4527,6 +4563,21 @@ static void rt_comp_tick(uint64_t period_ns) {
+         }
+         return;
+     }
++    if (nvn_rb_thermal_scope() && period_ns >= 25000000ull && rb_30hz_rt_step_on() && rb_30hz_rt_comp_ms() > 0) {
++        int base_ms = rb_30hz_rt_comp_ms();
++        int cur_step = t_rb_rt.step_30hz_ms >= base_ms ? t_rb_rt.step_30hz_ms : base_ms;
++        if (dm_thermal_now() >= 2 && cur_step > 10) cur_step = 10;
++        else if (dm_thermal_now() < 2 && p90 > cur_comp_ms && cur_step < 16) {
++            cur_step = cur_step + 2 <= 16 ? cur_step + 2 : 16;
++        } else if (p90 < cur_comp_ms - 3.0 && cur_step > base_ms) {
++            cur_step = cur_step - 2 >= base_ms ? cur_step - 2 : base_ms;
++        }
++        if (cur_step != t_rb_rt.step_30hz_ms) {
++            t_rb_rt.step_30hz_ms = cur_step;
++            set_time_constraint_comp(period_ns, (uint64_t)cur_step * 1000000ull);
++        }
++        return;
++    }
+     if (rb_rt_bound()) comp = bound;
+     if (comp > cur_comp_ms * 1.15 || comp < cur_comp_ms * 0.85) {
+         set_time_constraint_comp(period_ns, (uint64_t)(comp * 1e6));
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 46d49582e..1e6cbfd96 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -2135,7 +2135,17 @@ static void img_fit_upgrade(void); static int g_imfit_npend;   // textures an im
+ #include "rb_draw_barriers.h"   // RewindBox (patch 0353): the mode, the bits rule and the entry counters (barrier_game)
+ static int g_last_end_relaxed, g_game_barrier;   // the last encoder ended on this command buffer was a draw pass with the relaxed end barrier (nothing else since); the bits of the game's nvnCommandBufferBarrier calls since the last draw pass began (RewindBox, patch 0353: bits, nxnative e7750541)
+ static uint64_t g_bar_skip, g_bar_full;            // draw entries without / with consumer (relaxed mode or proven full producer coverage)
+-static _Atomic uint64_t g_rb_dbar[RB_DBAR_COUNT], g_rb_dbar_out[2];   // RewindBox (patch 0353): draw-pass entries by rb_draw_barrier_entry; of the full ones saved by producer coverage [0], kept full for alias visibility [1] (nvn_be_draw_barrier_text)
++static _Atomic uint64_t g_rb_dbar[RB_DBAR_COUNT], g_rb_dbar_out[2], g_rb_dbar_prim_narrow;   // RewindBox (patch 0353 / 0430)
++static int rb_prim_narrow_barrier_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_PRIM_NARROW_BARRIER");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
+ static _Atomic int g_rb_dbar_game = -1;   // RewindBox (patch 0353): barrier_game's decision once made, for the residency line's thread
+ // RewindBox (patch 0353, nxnative 3a2a62f7, MIT, Copyright (c) 2026 seedds, with David Padron-Harris): every main command buffer begins its first draw pass with the full barrier.
+ //   The relaxed end barrier of the last draw pass orders only that queue's next pass; nxnative clears it when another NVN queue's work begins (mtl_queue_activate). Here each
+@@ -2316,6 +2326,13 @@ static inline void enc_full_barrier_begin(id e) {
+ API_AVAILABLE(macos(26.0), ios(26.0)) static inline void enc_frag_barrier_begin(id e) {
+     [(id<MTL4CommandEncoder>)e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageFragment visibilityOptions:rb_res_vis()];
+ }
++// RewindBox (0430): NVN_BARRIER_ORDER_PRIMITIVES_BIT orders later vertex/task/mesh stages
++// (and fragment aliases when a placement heap exists) without stalling on MTLStageAll.
++API_AVAILABLE(macos(26.0), ios(26.0)) static inline void enc_prim_barrier_begin(id e) {
++    MTLStages dst = MTLStageVertex | MTLStageObject | MTLStageMesh;
++    if (atomic_load_explicit(&g_sp_heap_n, memory_order_relaxed)) dst |= MTLStageFragment;
++    [(id<MTL4CommandEncoder>)e barrierAfterQueueStages:MTLStageAll beforeStages:dst visibilityOptions:rb_res_vis()];
++}
+ static inline void enc_full_barrier_end(id e) {
+     [(id<MTL4CommandEncoder>)e barrierAfterStages:MTLStageAll beforeQueueStages:MTLStageAll visibilityOptions:MTL4VisibilityOptionDevice];
+ }
+@@ -2430,11 +2447,12 @@ void nvn_be_draw_barrier_text(char *out, size_t n) {
+     uint64_t v[RB_DBAR_COUNT], o[2];
+     for (int i = 0; i < RB_DBAR_COUNT; i++) v[i] = atomic_exchange_explicit(&g_rb_dbar[i], 0, memory_order_relaxed);
+     for (int i = 0; i < 2; i++) o[i] = atomic_exchange_explicit(&g_rb_dbar_out[i], 0, memory_order_relaxed);
++    const uint64_t pn = atomic_exchange_explicit(&g_rb_dbar_prim_narrow, 0, memory_order_relaxed);
+     const int game = atomic_load_explicit(&g_rb_dbar_game, memory_order_relaxed);
+-    if (game > 0) snprintf(out, n, " (RewindBox patch 0353, draw_barriers game: relaxed %llu, %llu of them after game barriers the relaxed end barrier covers; not relaxed after a game barrier "
++    if (game > 0) snprintf(out, n, " (RewindBox patch 0353, draw_barriers game: relaxed %llu, %llu of them after game barriers the relaxed end barrier covers, narrowed primitives-only %llu; not relaxed after a game barrier "
+                            "ordering primitives or indirect data %llu, after other work, a wait, a new command buffer or another queue %llu, of these saved by producer coverage %llu and kept full "
+                            "for alias visibility %llu)",
+-                           (unsigned long long)(v[RB_DBAR_RELAXED] + v[RB_DBAR_RELAXED_BITS]), (unsigned long long)v[RB_DBAR_RELAXED_BITS], (unsigned long long)v[RB_DBAR_BITS],
++                           (unsigned long long)(v[RB_DBAR_RELAXED] + v[RB_DBAR_RELAXED_BITS]), (unsigned long long)v[RB_DBAR_RELAXED_BITS], (unsigned long long)pn, (unsigned long long)v[RB_DBAR_BITS],
+                            (unsigned long long)v[RB_DBAR_WORK], (unsigned long long)o[0], (unsigned long long)o[1]);
+     else snprintf(out, n, " (RewindBox patch 0353, draw_barriers %s: saved by producer coverage %llu, kept full for alias visibility %llu)", game ? "not decided yet" : "full",
+                   (unsigned long long)o[0], (unsigned long long)o[1]);
+@@ -2728,7 +2746,16 @@ static inline id enc_r_begin_pass_scoped(id d, int private_clear, id<MTLTexture>
+     int full = !relaxed;
+     atomic_fetch_add_explicit(&g_rb_dbar[entry], 1, memory_order_relaxed);
+     if (g_m3) m3_wait(e, 1, relaxed);
+-    else {
++    else if (!relaxed && entry == RB_DBAR_BITS && rb_prim_narrow_barrier_on() && rb_bar_bits_prim_only((uint32_t)g_game_barrier)) {
++        if (producer_cover_on()) {
++            g_bar_main_cb = g_cb; g_bar_main_encoder = e; g_bar_main_full = 0; g_bar_full_entry = nil;
++        }
++        if (@available(macOS 26.0, iOS 26.0, *)) enc_prim_barrier_begin(e);
++        else enc_full_barrier_begin(e);
++        atomic_fetch_add_explicit(&g_rb_dbar_prim_narrow, 1, memory_order_relaxed);
++        full = 0;
++        if (rb_pass_stats()) atomic_fetch_add_explicit(&g_rb_draw_entries[RB_ENTRY_RELAXED], 1, memory_order_relaxed);
++    } else {
+         enum rb_entry_barrier why = main_barrier_begin(e, relaxed, private_clear);
+         full = why == RB_ENTRY_NO_PROOF || why == RB_ENTRY_ALIAS;
+         if (rb_pass_stats()) atomic_fetch_add_explicit(&g_rb_draw_entries[why], 1, memory_order_relaxed);
+@@ -12942,7 +12969,7 @@ static void shmap_load_once(void) {
+     uint8_t tess_dom_red;   // hull：哪些域已判定没有可用的核并报过红（位 = 域编码 0–2，位 3 = 未定义的域值 3；tess_hull_pso）
+     // RewindBox (patch 0325): what a rebuild in part needs of the block below (encode_args_): its bytes in the frame scratch and that scratch's generation, the serial table's
+     //   generation and the check period taken before its walk, the stage it was built for; rb_ab_keeps: 0 not looked at yet, 1 no binding of the shader is kept in a partial rebuild, 2 some are
+-    const uint8_t *rb_ab_cpu; uint64_t rb_ab_agen, rb_ab_ser, rb_ab_ser_mut, rb_ab_pkg, rb_ab_ubd, rb_ab_wr, rb_ab_reg, rb_ab_dirty, rb_ab_gmem_sub, rb_ab_gmem_gen, rb_ab_gmem_rgen; uint32_t rb_ab_sbw, rb_ab_pend, rb_ab_ubd_seq; int rb_ab_npend; uint64_t rb_ab_ubcap[NVN_UBOLEN_N]; uint8_t rb_ab_stage, rb_ab_keeps, rb_ab_had_dummy, rb_ab_had_fb, rb_arg_flags;
++    const uint8_t *rb_ab_cpu; uint64_t rb_ab_agen, rb_ab_epoch, rb_ab_ser, rb_ab_ser_mut, rb_ab_pkg, rb_ab_ubd, rb_ab_wr, rb_ab_reg, rb_ab_dirty, rb_ab_gmem_sub, rb_ab_gmem_gen, rb_ab_gmem_rgen; uint32_t rb_ab_sbw, rb_ab_pend, rb_ab_ubd_seq; int rb_ab_npend; uint64_t rb_ab_ubcap[NVN_UBOLEN_N]; uint8_t rb_ab_stage, rb_ab_keeps, rb_ab_had_dummy, rb_ab_had_fb, rb_arg_flags;
+     // The argument buffer encoded last time
+     id<MTLBuffer> ab_buf; uint64_t ab_gpu; size_t ab_off; uint64_t ab_pass, ab_size_sub, ab_pgen; uint32_t ab_binst;   // ab_pgen: g_psnap_gen when it was encoded (pool table addresses, pool_gpu)   // ABI2 additionally keys reuse by the submission owning its argument/support arenas
+     uint8_t ab_ub;   // #968: that encode bound an s2a_flags.yzw copy (ub_support, an arena block of its submission): reused only within the same submission (ab_size_sub)
+@@ -16505,10 +16532,27 @@ static inline void rb_args_cause(int stage, unsigned cause) { g_rb_args_causes[s
+ static inline void rb_args_cause_all(unsigned cause) { for (int st = 0; st < 6; st++) g_rb_args_causes[st] |= (uint8_t)cause; }
+ // A deferred inline update changes what the draws after it read through the uniform bindings it overlaps (they get a shadow): the argument blocks of those stages are encoded again.
+ // Only those: marking every stage made each later draw encode all of its blocks again, which with the updates kept across passes cost about 1.5 ms a frame in Breath of the Wild
++static uint64_t g_rb_arg_epoch = 1;
++static uint64_t g_rb_ubo_epoch[6][16], g_rb_sbuf_epoch[6], g_rb_push_epoch[6], g_rb_hdl_epoch[6], g_rb_other_epoch[6];
+ static uint8_t g_args_dirty[6];
+ static void ubd_dirty(uint64_t lo, uint64_t hi) {
+-    for (int st = 0; st < 6; st++) { if (g_args_dirty[st]) continue;
+-        for (int r = 0; r < 16; r++) { const p_bind_buf *u = &S.ubo[st][r]; if (u->addr && lo < u->addr + u->size && u->addr < hi) { g_args_dirty[st] = rb_args_mark_uniform(RB_ARGS_CLEAN, rb_args_ubo_mode()); rb_args_cause(st, RB_ARGS_C_UNIFORM); break; } } }   // RewindBox (patch 0325): the stage was clean: uniform-only (1 with S2A_RB_ARGS_UBO_ONLY=0, as before)
++    for (int st = 0; st < 6; st++) {
++        uint16_t mask = 0;
++        for (int r = 0; r < 16; r++) {
++            const p_bind_buf *u = &S.ubo[st][r];
++            if (u->addr && lo < u->addr + u->size && u->addr < hi) {
++                mask |= (uint16_t)(1u << r);
++                g_rb_ubo_epoch[st][r] = ++g_rb_arg_epoch;
++            }
++        }
++        if (mask) {
++            g_rb_ubo_dirty[st] |= mask;
++            if (!g_args_dirty[st]) {
++                g_args_dirty[st] = rb_args_mark_uniform(RB_ARGS_CLEAN, rb_args_ubo_mode());
++                rb_args_cause(st, RB_ARGS_C_UNIFORM);
++            }
++        }
++    }
+ }
+ // Resolved guest streams are separate from the table cache: vconv_bind may overwrite a stream's table slot.
+ // Take the pool generation before resolving, so a concurrent pool change forces a fresh lookup next time.
+@@ -21309,9 +21353,22 @@ static uint64_t g_fb_hits, g_fb_bytes;   // draws found sampling a color attachm
+ static __unsafe_unretained id<MTLTexture> g_fb_src[4]; static __strong id<MTLTexture> g_fb_use[4]; static uint64_t g_fb_rid[4];
+ static uint8_t g_args_dirty[6] = {1, 1, 1, 1, 1, 1};
+ static uint64_t g_args_reg_seen, g_args_dirty_seen, g_rb_st_reg_gen, g_rb_st_dirty_gen;
+-static inline void args_dirty_all(void) { memset(g_args_dirty, 1, sizeof g_args_dirty); memset(g_rb_args_other, 1, sizeof g_rb_args_other); memset(g_rb_ubo_dirty, 0xff, sizeof g_rb_ubo_dirty); }
+-static inline void args_rebind_all(void) { memset(g_args_dirty, 1, sizeof g_args_dirty); }
+-static inline void args_rebind_stage(int st) { g_args_dirty[st] = 1; }
++static inline void args_dirty_all(void) {
++    memset(g_args_dirty, 1, sizeof g_args_dirty);
++    memset(g_rb_args_other, 1, sizeof g_rb_args_other);
++    memset(g_rb_ubo_dirty, 0xff, sizeof g_rb_ubo_dirty);
++    uint64_t ep = ++g_rb_arg_epoch;
++    for (int st = 0; st < 6; st++) g_rb_other_epoch[st] = ep;
++}
++static inline void args_rebind_all(void) {
++    memset(g_args_dirty, 1, sizeof g_args_dirty);
++    uint64_t ep = ++g_rb_arg_epoch;
++    for (int st = 0; st < 6; st++) g_rb_other_epoch[st] = ep;
++}
++static inline void args_rebind_stage(int st) {
++    g_args_dirty[st] = 1;
++    if ((unsigned)st < 6) g_rb_other_epoch[st] = ++g_rb_arg_epoch;
++}
+ static inline void args_sync_dirty(void) {
+     uint64_t reg = g_reg_gen, dirty = nvn_dirty_now();
+     if (reg != g_args_reg_seen || dirty != g_args_dirty_seen) {
+@@ -21319,7 +21376,9 @@ static inline void args_sync_dirty(void) {
+         // skips unaffected UBO/SSBO shaders and selectively refreshes RMU bindings only.
+         if (reg != g_args_reg_seen) { g_args_reg_seen = reg; g_rb_st_reg_gen++; }
+         if (dirty != g_args_dirty_seen) { g_args_dirty_seen = dirty; g_rb_st_dirty_gen++; }
+-        args_rebind_all();
++        memset(g_args_dirty, 1, sizeof g_args_dirty);
++        uint64_t ep = ++g_rb_arg_epoch;
++        for (int st = 0; st < 6; st++) g_rb_hdl_epoch[st] = ep;
+         rb_args_cause_all(RB_ARGS_C_REGISTRY);   // RewindBox (patch 0325): for the [rb-args] line
+     }
+ }
+@@ -22125,9 +22184,15 @@ static __unsafe_unretained NvShader *g_rb_args_owner[6];
+ static void rb_look_idle_report(uint64_t frame);   // RewindBox (lean 0328): [rb-look-window], defined after rb_look_before_load
+ static void rb_pass_why_report(uint64_t frame);   // RewindBox (lean 0329): the S2A_RB_PASS_WHY lines, defined after nvn_xqueue.inc (its piece counters)
+ static uint64_t g_rb_args_shader[7];   // RewindBox (lean 0329): [rb-args-shader], RB_ARGS_WHY_SHADER rebuilds: keeps none only / per-draw table only / both; size_abi / ab_ub / pool; only the table stops a partial one
++static uint64_t g_rb_s2_reuse, g_rb_s2_part, g_rb_s2_cross, g_rb_s2_rmu_skip, g_rb_s2_bind_skip, g_rb_s2_bind_tot;
++static int rb_args_s2_cross_on(void) {
++    static int v = -1;
++    if (v < 0) { const char *e = getenv("S2A_RB_ARGS_S2_CROSS"); v = !(e && !strcmp(e, "0")); }
++    return v;
++}
+ static uint64_t g_rb_args_n[RB_ARGS_WHY_N], g_rb_args_clean, g_rb_args_checked, g_rb_args_report_sub;   // rebuilds by reason / in part with a clean stage (the base instance alone) / compared (=check) / the submission of the last look at the line
+ static void rb_args_report(void) {   // once per submission, from its first rebuild: a line every 300 frames
+-    static uint64_t last, n0[RB_ARGS_WHY_N], clean0, checked0, reuse0;
++    static uint64_t last, n0[RB_ARGS_WHY_N], clean0, checked0, reuse0, s2r0, s2p0, s2c0, s2m0, s2bs0, s2bt0;
+     uint64_t frame = atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
+     if (frame < last) last = frame;   // a new session's frames start again
+     if (frame - last < 300) return;
+@@ -22144,9 +22209,15 @@ static void rb_args_report(void) {   // once per submission, from its first rebu
+          (unsigned long long)d[RB_ARGS_WHY_MODE], (unsigned long long)d[RB_ARGS_WHY_OFF], (unsigned long long)(g_rb_args_checked - checked0),
+          mode == RB_ARGS_MODE_OFF ? "0" : mode == RB_ARGS_MODE_CHECK ? "check" : "on",
+          mode == RB_ARGS_MODE_CHECK ? "; the partial ones were made in full and compared" : mode == RB_ARGS_MODE_ON ? "; a partial rebuild runs no P1-20 probe and no fresh-read note on the entries it keeps" : "");
++    MLOG("[rb-args-s2] frame=%llu s2_reuse=%llu s2_partial=%llu s2_cross_owner=%llu s2_rmu_skipped=%llu s2_bindings_skipped=%llu/%llu S2A_RB_ARGS_S2_CROSS=%d",
++         (unsigned long long)frame, (unsigned long long)(g_rb_s2_reuse - s2r0), (unsigned long long)(g_rb_s2_part - s2p0),
++         (unsigned long long)(g_rb_s2_cross - s2c0), (unsigned long long)(g_rb_s2_rmu_skip - s2m0),
++         (unsigned long long)(g_rb_s2_bind_skip - s2bs0), (unsigned long long)(g_rb_s2_bind_tot - s2bt0),
++         rb_args_s2_cross_on());
+     rb_look_idle_report(frame);   // RewindBox (lean 0328)
+     rb_pass_why_report(frame);   // RewindBox (lean 0329)
+     last = frame - frame % 300; clean0 = g_rb_args_clean; checked0 = g_rb_args_checked; reuse0 = g_stat_args_reuse;
++    s2r0 = g_rb_s2_reuse; s2p0 = g_rb_s2_part; s2c0 = g_rb_s2_cross; s2m0 = g_rb_s2_rmu_skip; s2bs0 = g_rb_s2_bind_skip; s2bt0 = g_rb_s2_bind_tot;
+ }
+ static int rb_args_shader_keeps(__unsafe_unretained NvShader *sh) {   // some binding of the shader is one a partial rebuild keeps (looked at once)
+     if (__builtin_expect(!sh->rb_ab_keeps, 0)) {
+@@ -22228,20 +22299,37 @@ enum {
+     RB_ARGS_S2_POOL = 1u << 9,   // sh->rf.pool table needs pool_gpu() check: re-run TEXP/SAMPP bindings only
+     RB_ARGS_S2_GMEM = 1u << 10,  // gmem_map buffer/residency changed: re-run NVN_RB_GMEM bindings only
+ };
+-static int rb_args_s2_can(__unsafe_unretained NvShader *sh, int nvn_stage, int size_abi, uint64_t ser0, uint64_t ser_mut0, uint64_t pkg0, uint16_t *out_causes, uint16_t *out_ubo_mask) {
++static int rb_args_s2_can(__unsafe_unretained NvShader *sh, int nvn_stage, int size_abi, uint64_t ser0, uint64_t ser_mut0, uint64_t pkg0, uint16_t *out_causes, uint16_t *out_ubo_mask, int *out_cross) {
+     if (rb_args_ubo_mode() != RB_ARGS_MODE_ON) return 0;
+     if (!(nvn_stage == 0 || nvn_stage == 1 || (nvn_stage == 3 && g_args_object) || nvn_stage == 4 || nvn_stage == 5)) return 0;
+     const uint8_t flags = rb_shader_arg_flags(sh);
+     if (size_abi || sh->ab_ub || (nvn_stage == 1 && (rs_on() || sh->rb_shadow_n))) return 0;
+     if (passdump() || g_res_check_on || g_td_frame >= 0 || g_wd > 0 || g_fold_any || (rs_on() && rs_retain_on() && (nvn_stage == 1 || (flags & RB_SH_RMU)))) return 0;
+     if (!sh->ab_buf || !sh->rb_ab_cpu || sh->ab_size_sub != g_sub_serial ||
+-        sh->rb_ab_agen != g_arena_gen || sh->rb_ab_stage != nvn_stage || g_rb_args_owner[nvn_stage] != sh) return 0;
+-    if (g_rb_args_other[nvn_stage]) return 0;
++        sh->rb_ab_agen != g_arena_gen || sh->rb_ab_stage != nvn_stage) return 0;
+     if (nvn_stage != 5 && sh->ab_pass != g_pass.serial && sh->size_abi && sh->size_exact) return 0;
+     if (nvn_stage == 1 && (sh->rb_ab_had_fb || (g_fb_n && g_fb_seq == g_draw_seq))) return 0;
+-    uint16_t causes = g_rb_args_causes[nvn_stage];
+-    causes &= (uint16_t)~RB_ARGS_C_PROGRAM;   // g_rb_args_owner[nvn_stage] == sh: same NvShader* last encoded this stage
+-    if (causes & ~(uint16_t)(RB_ARGS_C_UNIFORM | RB_ARGS_C_PUSH | RB_ARGS_C_STORAGE | RB_ARGS_C_HANDLES | RB_ARGS_C_REGISTRY)) return 0;
++    uint16_t causes = 0, ubo_mask = 0;
++    int cross = 0;
++    if (g_rb_args_owner[nvn_stage] == sh) {
++        if (g_rb_args_other[nvn_stage]) return 0;
++        causes = g_rb_args_causes[nvn_stage];
++        causes &= (uint16_t)~RB_ARGS_C_PROGRAM;   // g_rb_args_owner[nvn_stage] == sh: same NvShader* last encoded this stage
++        if (causes & ~(uint16_t)(RB_ARGS_C_UNIFORM | RB_ARGS_C_PUSH | RB_ARGS_C_STORAGE | RB_ARGS_C_HANDLES | RB_ARGS_C_REGISTRY)) return 0;
++        ubo_mask = (causes & RB_ARGS_C_UNIFORM) ? g_rb_ubo_dirty[nvn_stage] : 0;
++    } else {
++        if (!rb_args_s2_cross_on() || !sh->rb_ab_epoch || sh->rb_ab_epoch <= g_rb_other_epoch[nvn_stage]) return 0;
++        cross = 1;
++        for (int r = 0; r < 16; r++) {
++            if (g_rb_ubo_epoch[nvn_stage][r] > sh->rb_ab_epoch) {
++                causes |= RB_ARGS_C_UNIFORM;
++                ubo_mask |= (uint16_t)(1u << r);
++            }
++        }
++        if (g_rb_sbuf_epoch[nvn_stage] > sh->rb_ab_epoch) causes |= RB_ARGS_C_STORAGE;
++        if (g_rb_push_epoch[nvn_stage] > sh->rb_ab_epoch) causes |= RB_ARGS_C_PUSH;
++        if (g_rb_hdl_epoch[nvn_stage] > sh->rb_ab_epoch) causes |= RB_ARGS_C_HANDLES;
++    }
+     if (flags & RB_SH_RMU) {
+         if (sh->rb_ab_reg != g_rb_st_reg_gen) causes |= RB_ARGS_C_HANDLES | RB_ARGS_S2_TEX;
+         else if (sh->rb_ab_dirty != g_rb_st_dirty_gen) causes |= RB_ARGS_S2_TEX;
+@@ -22253,7 +22341,6 @@ static int rb_args_s2_can(__unsafe_unretained NvShader *sh, int nvn_stage, int s
+          sh->rb_ab_gmem_gen != g_gmem_gen || sh->rb_ab_gmem_rgen != g_gmem_built_rgen ||
+          g_gmem_gen != atomic_load(&g_pool_gen) || g_gmem_built_rgen != g_gmem_rgen))
+         causes |= RB_ARGS_S2_GMEM;
+-    uint16_t ubo_mask = (causes & RB_ARGS_C_UNIFORM) ? g_rb_ubo_dirty[nvn_stage] : 0;
+     if (g_sbw_gen != sh->rb_ab_sbw || g_pend_gen != sh->rb_ab_pend || g_npend != sh->rb_ab_npend ||
+         g_ubd_gen != sh->rb_ab_ubd || g_ubd_seq != sh->rb_ab_ubd_seq || g_wr_epoch != sh->rb_ab_wr) {
+         causes |= RB_ARGS_C_UNIFORM;
+@@ -22263,6 +22350,7 @@ static int rb_args_s2_can(__unsafe_unretained NvShader *sh, int nvn_stage, int s
+         causes |= RB_ARGS_S2_POOL;
+     *out_causes = causes;
+     *out_ubo_mask = ubo_mask;
++    if (out_cross) *out_cross = cross;
+     return 1;
+ }
+ static int rb_args_s2_skip(__unsafe_unretained NvShader *sh, int nvn_stage, const nvn_rbind *b, uint16_t causes, uint16_t ubo_mask) {
+@@ -22368,33 +22456,47 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+     const int rb_why = rb_args_decide(sh, nvn_stage, size_abi, &rb_ser0, &rb_ser_mut0, &rb_pkg0);
+     const int rb_chk = rb_why == RB_ARGS_PARTIAL && rb_args_ubo_mode() == RB_ARGS_MODE_CHECK, rb_part = rb_why == RB_ARGS_PARTIAL && !rb_chk;
+     uint16_t rb_s2_causes = 0, rb_s2_ubo_mask = 0;
+-    const int rb_s2_part = !rb_part && !rb_chk && rb_args_s2_can(sh, nvn_stage, size_abi, rb_ser0, rb_ser_mut0, rb_pkg0, &rb_s2_causes, &rb_s2_ubo_mask);
++    int rb_s2_cross = 0;
++    const int rb_s2_part = !rb_part && !rb_chk && rb_args_s2_can(sh, nvn_stage, size_abi, rb_ser0, rb_ser_mut0, rb_pkg0, &rb_s2_causes, &rb_s2_ubo_mask, &rb_s2_cross);
+     int rb_s2_need_rmu = 0;
+     uint64_t rb_s2_mask = 0;
+     const int rb_s2_fast = rb_s2_part && sh->rf.nb <= 64;
+     if (rb_s2_part) {
+         int any_work = 0;
++        uint64_t skipped_b = 0;
+         for (int i = 0; i < sh->rf.nb; i++) {
+             const nvn_rbind *b = &sh->rf.b[i];
+             if (!rb_args_s2_skip(sh, nvn_stage, b, rb_s2_causes, rb_s2_ubo_mask)) {
+                 any_work = 1;
+                 if (rb_s2_fast) rb_s2_mask |= 1ull << i;
+                 if (rb_bind_needs_rmu(b->kind)) rb_s2_need_rmu = 1;
++            } else {
++                skipped_b++;
+             }
+         }
++        g_rb_s2_bind_tot += (uint64_t)sh->rf.nb;
++        g_rb_s2_bind_skip += skipped_b;
+         if (!any_work) {   // unchanged shader inputs (e.g. pass open, compute rebind, same-NvShader program bind, or unreferenced UBO/push/baseInstance)
+             bind_args(en, nvn_stage, metal_vertex, sh->ab_buf, sh->ab_gpu, sh->ab_off, sh->rf.abi);
+             if (nvn_stage != 5) sh->ab_pass = g_pass.serial;
+             sh->ab_binst = g_draw_binst; sh->ab_pgen = g_psnap_gen;
++            sh->rb_ab_epoch = g_rb_arg_epoch;
+             sh->rb_ab_ser = rb_ser0; sh->rb_ab_ser_mut = rb_ser_mut0; sh->rb_ab_pkg = rb_pkg0;
+             sh->rb_ab_reg = g_rb_st_reg_gen; sh->rb_ab_dirty = g_rb_st_dirty_gen;
+             sh->rb_ab_gmem_sub = g_gscan_sub; sh->rb_ab_gmem_gen = g_gmem_gen; sh->rb_ab_gmem_rgen = g_gmem_built_rgen;
+             sh->rb_ab_sbw = g_sbw_gen; sh->rb_ab_pend = g_pend_gen; sh->rb_ab_npend = g_npend;
+             sh->rb_ab_ubd = g_ubd_gen; sh->rb_ab_ubd_seq = g_ubd_seq; sh->rb_ab_wr = g_wr_epoch;
++            g_rb_args_owner[nvn_stage] = sh;
+             g_args_dirty[nvn_stage] = 0; g_rb_args_causes[nvn_stage] = 0; g_rb_args_other[nvn_stage] = 0; g_rb_ubo_dirty[nvn_stage] = 0;
++            g_rb_s2_reuse++;
++            if (rb_s2_cross) g_rb_s2_cross++;
++            if (rb_shader_arg_flags(sh) & RB_SH_RMU) g_rb_s2_rmu_skip++;
+             g_stat_args_reuse++;
+             return 1;
+         }
++        g_rb_s2_part++;
++        if (rb_s2_cross) g_rb_s2_cross++;
++        if ((rb_shader_arg_flags(sh) & RB_SH_RMU) && !rb_s2_need_rmu) g_rb_s2_rmu_skip++;
+     }
+     const uint8_t *const rb_prev = (rb_why == RB_ARGS_PARTIAL || rb_s2_part) ? sh->rb_ab_cpu : NULL;
+     if (size_abi) size_abi_begin(sh, nvn_stage);
+@@ -22715,7 +22817,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+     bind_args(en, nvn_stage, metal_vertex, ab, g_cur_arena->gpu + off, off, sh->rf.abi);
+     sh->ab_buf = ab; sh->ab_gpu = g_cur_arena->gpu + off; sh->ab_off = off; sh->ab_pass = g_pass.serial; sh->ab_binst = g_draw_binst; sh->ab_size_sub = g_sub_serial; sh->ab_pgen = g_psnap_gen; sh->ab_ub = (uint8_t)ub_on; g_args_dirty[nvn_stage] = 0;
+     // RewindBox (patch 0325): what the next rebuild in part needs of this block, and whose encode cleared the stage's mark
+-    sh->rb_ab_cpu = g_cur_arena->cpu + off; sh->rb_ab_agen = g_arena_gen; sh->rb_ab_ser = rb_ser0; sh->rb_ab_ser_mut = rb_ser_mut0; sh->rb_ab_pkg = rb_pkg0;
++    sh->rb_ab_cpu = g_cur_arena->cpu + off; sh->rb_ab_agen = g_arena_gen; sh->rb_ab_epoch = g_rb_arg_epoch; sh->rb_ab_ser = rb_ser0; sh->rb_ab_ser_mut = rb_ser_mut0; sh->rb_ab_pkg = rb_pkg0;
+     sh->rb_ab_reg = g_rb_st_reg_gen; sh->rb_ab_dirty = g_rb_st_dirty_gen;
+     sh->rb_ab_gmem_sub = g_gscan_sub; sh->rb_ab_gmem_gen = g_gmem_gen; sh->rb_ab_gmem_rgen = g_gmem_built_rgen;
+     sh->rb_ab_sbw = g_sbw_gen; sh->rb_ab_pend = g_pend_gen; sh->rb_ab_npend = g_npend; sh->rb_ab_ubd = g_ubd_gen; sh->rb_ab_ubd_seq = g_ubd_seq; sh->rb_ab_wr = g_wr_epoch;
+@@ -23220,11 +23322,18 @@ static int state_op(uint32_t op, const void *a, uint32_t size) {
+             if (memcmp(dst, src, pc->size)) {   // upstream e0c0a71ba: skip dirtying when pushed bytes are unchanged
+                 memcpy(dst, src, pc->size); S.push_ver[c][pc->slot & (NVN2_PUSH_SLOTS - 1)] = ++g_push_seq;
+                 if (c) g_args_dirty[5] = 1; else memset(g_args_dirty, 1, 5);
+-                for (int st = c ? 5 : 0; st < (c ? 6 : 5); st++) rb_args_cause(st, RB_ARGS_C_PUSH);
++                uint64_t ep = ++g_rb_arg_epoch;
++                for (int st = c ? 5 : 0; st < (c ? 6 : 5); st++) { rb_args_cause(st, RB_ARGS_C_PUSH); g_rb_push_epoch[st] = ep; }
+             }
+             break; }
+         case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: { int tex = op == OP_SET_TEX_POOL, b = nvn_dpool_base(((const p_set_pool *)a)->pool, tex);
+-            if (b != (tex ? S.tex_base : S.samp_base)) { if (tex) S.tex_base = b; else S.samp_base = b; args_rebind_all(); rb_args_cause_all(RB_ARGS_C_HANDLES); }   // RewindBox (patch 0325): rb_args_cause*, for the [rb-args] line
++            if (b != (tex ? S.tex_base : S.samp_base)) {
++                if (tex) S.tex_base = b; else S.samp_base = b;
++                memset(g_args_dirty, 1, sizeof g_args_dirty);
++                uint64_t ep = ++g_rb_arg_epoch;
++                for (int st = 0; st < 6; st++) g_rb_hdl_epoch[st] = ep;
++                rb_args_cause_all(RB_ARGS_C_HANDLES);   // RewindBox (patch 0325 / 0430)
++            }
+             break; }
+         // The compute stage has a binding of its own: a compute bind used to replace the one bound program, so a draw after a dispatch found the compute program (or none) and was
+         // dropped, and a dispatch after a graphics bind found no compute shader. Hyrule Warriors: Age of Calamity interleaves them; its movie's NV12 → RGB draw was dropped and the intro played black
+@@ -23267,8 +23376,8 @@ static int state_op(uint32_t op, const void *a, uint32_t size) {
+         case OP_BIND_VSTREAM: { const p_bind_vstream *b = a; if (S.nstream != b->n || memcmp(S.stream, b->st, 8 * b->n)) { memcpy(S.stream, b->st, 8 * b->n); S.nstream = b->n; g_pso_dirty = 1; } break; }
+         case OP_BIND_VBUF: { p_bind_vbuf t; const p_bind_vbuf *b = bind_vbuf_rec(a, size, &t); if (b->n > 0 && b->first >= 0 && b->first + b->n <= 16 && memcmp(&S.vbuf[b->first], b->r, sizeof *b->r * b->n)) { memcpy(&S.vbuf[b->first], b->r, sizeof *b->r * b->n); g_rb_vbuf_dirty |= (uint16_t)(((1u << b->n) - 1u) << b->first); } break; }
+         // RewindBox (patch 0325): a uniform binding marks a clean stage RB_ARGS_UNIFORM and leaves a marked one as it is (rb_args_ubo.h); S2A_RB_ARGS_UBO_ONLY=0: 1, as before
+-        case OP_BIND_UBO: { p_bind_buf bt; const p_bind_buf *b = bb_fresh(a, &bt); if (b->stage < 6 && b->index < 16 && memcmp(&S.ubo[b->stage][b->index], b, sizeof *b)) { S.ubo[b->stage][b->index] = *b; g_args_dirty[b->stage] = rb_args_mark_uniform(g_args_dirty[b->stage], rb_args_ubo_mode()); rb_args_cause(b->stage, RB_ARGS_C_UNIFORM); g_rb_ubo_dirty[b->stage] |= (uint16_t)(1u << b->index); } break; }
+-        case OP_BIND_SSBO: { p_bind_buf bt; const p_bind_buf *b = bb_fresh(a, &bt); if (b->stage < 6 && b->index < 16 && memcmp(&S.ssbo[b->stage][b->index], b, sizeof *b)) { S.ssbo[b->stage][b->index] = *b; g_args_dirty[b->stage] = 1; rb_args_cause(b->stage, RB_ARGS_C_STORAGE); } break; }   // RewindBox (patch 0325): rb_args_cause*, for the [rb-args] line
++        case OP_BIND_UBO: { p_bind_buf bt; const p_bind_buf *b = bb_fresh(a, &bt); if (b->stage < 6 && b->index < 16 && memcmp(&S.ubo[b->stage][b->index], b, sizeof *b)) { S.ubo[b->stage][b->index] = *b; g_args_dirty[b->stage] = rb_args_mark_uniform(g_args_dirty[b->stage], rb_args_ubo_mode()); rb_args_cause(b->stage, RB_ARGS_C_UNIFORM); g_rb_ubo_dirty[b->stage] |= (uint16_t)(1u << b->index); g_rb_ubo_epoch[b->stage][b->index] = ++g_rb_arg_epoch; } break; }
++        case OP_BIND_SSBO: { p_bind_buf bt; const p_bind_buf *b = bb_fresh(a, &bt); if (b->stage < 6 && b->index < 16 && memcmp(&S.ssbo[b->stage][b->index], b, sizeof *b)) { S.ssbo[b->stage][b->index] = *b; g_args_dirty[b->stage] = 1; rb_args_cause(b->stage, RB_ARGS_C_STORAGE); g_rb_sbuf_epoch[b->stage] = ++g_rb_arg_epoch; } break; }   // RewindBox (patch 0325): rb_args_cause*, for the [rb-args] line
+         case OP_BIND_TEX: case OP_BIND_TEX1: { p_bind_handles t1; const p_bind_handles *b = bind_rec(op, a, &t1);
+             if (b->n < 0 || b->n > 32) {   // the recorder never writes more than 32 (bind_handles): the record was overwritten after it was recorded
+                 static int once; if (!once++) { const uint8_t *q = (const uint8_t *)a; char hx[3 * 96 + 1]; for (int k = 0; k < 96; k++) snprintf(hx + 3 * k, 4, "%02x ", q[k - 32]);
+@@ -23277,9 +23386,9 @@ static int state_op(uint32_t op, const void *a, uint32_t size) {
+             bh_fresh(b);
+             if (passdump()) for (int k = 0; k < b->n; k++) { int tid = (int)(b->h[k] & 0xfffff); if (tid) PD("T %llu bind st%d slot%d tid=%d sid=%d ser=%llu%s", g_stat_pass + 1, b->stage, b->first + k, tid, (int)(b->h[k] >> 20),
+                 tid < g_ntreg ? g_treg[tid].t.serial : 0ull, b->defer ? " deferred" : ""); }
+-            if (b->stage < 6 && b->first + b->n <= NTEX && memcmp(&S.tex[b->stage][b->first], b->h, 8 * b->n)) { memcpy(&S.tex[b->stage][b->first], b->h, 8 * b->n); g_args_dirty[b->stage] = 1; rb_args_cause(b->stage, RB_ARGS_C_HANDLES); } break; }   // RewindBox (patch 0325): rb_args_cause*, for the [rb-args] line
+-        case OP_BIND_SAMP: { const p_bind_handles *b = a; bh_fresh(b); if (b->stage < 6 && b->first + b->n <= 128 && memcmp(&S.samp[b->stage][b->first], b->h, 8 * b->n)) { memcpy(&S.samp[b->stage][b->first], b->h, 8 * b->n); g_args_dirty[b->stage] = 1; rb_args_cause(b->stage, RB_ARGS_C_HANDLES); } break; }   // RewindBox (patch 0325): rb_args_cause*, for the [rb-args] line
+-        case OP_BIND_IMG: { const p_bind_handles *b = a; bh_fresh(b); if (b->stage < 6 && b->first >= 0 && b->first + b->n <= 32) { if (memcmp(&S.img[b->stage][b->first], b->h, 8 * b->n)) { memcpy(&S.img[b->stage][b->first], b->h, 8 * b->n); g_args_dirty[b->stage] = 1; rb_args_cause(b->stage, RB_ARGS_C_HANDLES); } } else RED_ONCE(31, "image slots out of range stage %d first %d count %d", b->stage, b->first, b->n); break; }   // RewindBox (patch 0325): rb_args_cause*, for the [rb-args] line
++            if (b->stage < 6 && b->first + b->n <= NTEX && memcmp(&S.tex[b->stage][b->first], b->h, 8 * b->n)) { memcpy(&S.tex[b->stage][b->first], b->h, 8 * b->n); g_args_dirty[b->stage] = 1; rb_args_cause(b->stage, RB_ARGS_C_HANDLES); g_rb_hdl_epoch[b->stage] = ++g_rb_arg_epoch; } break; }   // RewindBox (patch 0325): rb_args_cause*, for the [rb-args] line
++        case OP_BIND_SAMP: { const p_bind_handles *b = a; bh_fresh(b); if (b->stage < 6 && b->first + b->n <= 128 && memcmp(&S.samp[b->stage][b->first], b->h, 8 * b->n)) { memcpy(&S.samp[b->stage][b->first], b->h, 8 * b->n); g_args_dirty[b->stage] = 1; rb_args_cause(b->stage, RB_ARGS_C_HANDLES); g_rb_hdl_epoch[b->stage] = ++g_rb_arg_epoch; } break; }   // RewindBox (patch 0325): rb_args_cause*, for the [rb-args] line
++        case OP_BIND_IMG: { const p_bind_handles *b = a; bh_fresh(b); if (b->stage < 6 && b->first >= 0 && b->first + b->n <= 32) { if (memcmp(&S.img[b->stage][b->first], b->h, 8 * b->n)) { memcpy(&S.img[b->stage][b->first], b->h, 8 * b->n); g_args_dirty[b->stage] = 1; rb_args_cause(b->stage, RB_ARGS_C_HANDLES); g_rb_hdl_epoch[b->stage] = ++g_rb_arg_epoch; } } else RED_ONCE(31, "image slots out of range stage %d first %d count %d", b->stage, b->first, b->n); break; }   // RewindBox (patch 0325): rb_args_cause*, for the [rb-args] line
+         case OP_STENCIL: {
+             const p_stencil *b = a;
+             if (b->which != 2) g_dss_dirty = 1; else rb_ed_dirty(ED_SREF);
+@@ -27281,7 +27390,7 @@ static void fb_prepare(NvProg *pr) {
+         for (int q = 0; q < cur.n; q++) { cur.src[q] = (__bridge const void *)g_fb_src[q]; cur.use[q] = (__bridge const void *)g_fb_use[q]; cur.rid[q] = g_fb_rid[q]; }
+         g_rb_fb_draws++;
+     }
+-    if (rb_fb_dirty_mask(1, &g_rb_fb_prev, &cur) & RB_FB_FRAGMENT_STAGE) { g_args_dirty[1] = 1; rb_args_cause(1, RB_ARGS_C_FEEDBACK); g_rb_fb_marks++; }
++    if (rb_fb_dirty_mask(1, &g_rb_fb_prev, &cur) & RB_FB_FRAGMENT_STAGE) { g_args_dirty[1] = 1; rb_args_cause(1, RB_ARGS_C_FEEDBACK); g_rb_other_epoch[1] = ++g_rb_arg_epoch; g_rb_fb_marks++; }
+     else if (cur.n) g_rb_fb_same++;
+     g_rb_fb_prev = cur;
+ }
+diff --git a/graphics/nvn/gfx/nvn/nvn_rec.h b/graphics/nvn/gfx/nvn/nvn_rec.h
+index 913b5f819..1fd2021b8 100644
+--- a/graphics/nvn/gfx/nvn/nvn_rec.h
++++ b/graphics/nvn/gfx/nvn/nvn_rec.h
+@@ -32,6 +32,8 @@ static int ubc_on(void) { static int v = -1; if (v < 0) { const char *e = getenv
+ static int rb_rt_us(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_ENC_RT"); v = e && *e ? atoi(e) : 3000; if (v < 0) v = 0; if (v > 20000) v = 20000; } return v; }
+ static int rb_rt_us_explicit(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_ENC_RT"); v = (e && *e) ? 1 : 0; } return v; }
+ static int rb_enc_30hz_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_30HZ_RT_COMP_MS"); v = (e && !strcmp(e, "0")) ? 0 : 1; } return v; }
++static int rb_enc_rt_step_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_ENC_RT_STEP"); v = (e && !strcmp(e, "0")) ? 0 : 1; } return v; }
++static _Atomic int g_rb_enc_30hz_us = 4500;
+ static int rb_enc_rt_bound_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_ENC_RT_BOUND"); v = (e && !strcmp(e, "0")) ? 0 : 1; } return v; }
+ __attribute__((weak)) int s2a_wg_join_thread(const char *who) { (void)who; return 0; }   // runtime/src/thread.c: 1 when this thread joined the frame workgroup (on only with S2A_WORKGROUP)
+ int nvn_be_fps_target(void);
+@@ -56,7 +58,7 @@ static void rb_rt_set(int who, int hz) {
+     // @ 30 Hz and 3.0/6.0 ms @ 60 Hz for dm-encode; 2.0/4.0 ms @ 60 Hz for dm-ub-copy).
+     // Opt-out via S2A_RB_ENC_RT_BOUND=0 (or S2A_RB_30HZ_RT_COMP_MS=0 for 30 Hz).
+     if (hz <= 35 && rb_enc_30hz_on()) {
+-        if (!who && !rb_rt_us_explicit()) comp_ns = 4500000ull;
++        if (!who && !rb_rt_us_explicit()) comp_ns = (uint64_t)atomic_load_explicit(&g_rb_enc_30hz_us, memory_order_relaxed) * 1000ull;
+         if (comp_ns > period_ns / 2) comp_ns = period_ns / 2;
+         constraint_ns = comp_ns * 2;
+         if (constraint_ns > period_ns) constraint_ns = period_ns;
+@@ -88,11 +90,31 @@ static inline int ubc_spin_budget(int state, int worker) {
+     return worker ? 2000 : 200;
+ }
+ static void rb_rt_tick(int who, uint64_t *last) {   // after a stretch of work, at most twice a second
++    static __thread uint64_t t_prev_wall, t_prev_cpu;
+     uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (now - *last < 500000000ull) return; *last = now;
+     if (who == 1) atomic_store_explicit(&g_ubc_thermal, rb_cached_thermal(), memory_order_relaxed);
+     int st = atomic_load(&g_rb_rt_st[who]); if (st != 1 && st != 2) return;
+     int hz = nvn_be_fps_target();
+-    if (st == 2 || hz != atomic_load(&g_rb_rt_hz[who])) rb_rt_set(who, hz); else rb_rt_look(who);
++    int redeclare = 0;
++    if (!who && !rb_rt_us_explicit() && rb_enc_30hz_on() && rb_enc_rt_step_on()) {
++        uint64_t cnow = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
++        if (t_prev_wall && now > t_prev_wall && cnow >= t_prev_cpu && hz <= 35) {
++            double frames = (double)(now - t_prev_wall) / 1e9 * (double)(hz > 0 ? hz : 30);
++            double cpu_per_frame_ms = frames > 0.5 ? (double)(cnow - t_prev_cpu) / 1e6 / frames : 0.0;
++            int cur_us = atomic_load_explicit(&g_rb_enc_30hz_us, memory_order_relaxed);
++            int th = rb_cached_thermal();
++            if (th < 2 && (cpu_per_frame_ms > 3.8 || st == 2) && cur_us < 7500) {
++                atomic_store_explicit(&g_rb_enc_30hz_us, 7500, memory_order_relaxed);
++                redeclare = 1;
++            } else if ((th >= 2 || cpu_per_frame_ms < 2.4) && cur_us > 4500) {
++                atomic_store_explicit(&g_rb_enc_30hz_us, 4500, memory_order_relaxed);
++                redeclare = 1;
++            }
++        }
++        t_prev_wall = now;
++        t_prev_cpu = cnow;
++    }
++    if (redeclare || st == 2 || hz != atomic_load(&g_rb_rt_hz[who])) rb_rt_set(who, hz); else rb_rt_look(who);
+ }
+ static void *ubc_thread(void *arg) {
+     (void)arg; pthread_setname_np("dm-ub-copy"); s2a_qos_set_self(S2A_QOS_UB_COPY);
+diff --git a/graphics/nvn/gfx/nvn/rb_draw_barriers.h b/graphics/nvn/gfx/nvn/rb_draw_barriers.h
+index dc3b0957e..87410a607 100644
+--- a/graphics/nvn/gfx/nvn/rb_draw_barriers.h
++++ b/graphics/nvn/gfx/nvn/rb_draw_barriers.h
+@@ -30,6 +30,11 @@
+                              RB_BAR_INVALIDATE_TEXTURE_DESCRIPTOR | RB_BAR_INVALIDATE_ZCULL)
+ // The bits of the game's barriers since the last draw pass began give the next draw pass the full barrier
+ static inline int rb_bar_bits_full(uint32_t bits) { return (bits & ~(uint32_t)RB_BAR_RELAXED_BITS) != 0; }
++// RewindBox (0430): 1 when the barrier only adds ORDER_PRIMITIVES (without ORDER_INDIRECT_DATA or unknown bits)
++static inline int rb_bar_bits_prim_only(uint32_t bits) {
++    return (bits & (uint32_t)RB_BAR_ORDER_PRIMITIVES) != 0 &&
++           (bits & ~(uint32_t)(RB_BAR_RELAXED_BITS | RB_BAR_ORDER_PRIMITIVES)) == 0;
++}
+ 
+ // The mode, 1 game / 0 full. dm: DM_NVN_BARRIER (upstream: any value that is not empty decides, game, anything else full); rb: S2A_RB_DRAW_BARRIERS (game or full, anything
+ //   else is ignored); profile: the game's draw_barriers key, 1 game, 0 full, -1 not written (or not understood: game_tsv.h). Then the RewindBox default, game.
+-- 
+2.55.0.windows.5
+

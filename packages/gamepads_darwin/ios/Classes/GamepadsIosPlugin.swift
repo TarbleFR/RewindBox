@@ -11,6 +11,19 @@ import Flutter
 public class GamepadsIosPlugin: NSObject, FlutterPlugin {
     let channel: FlutterMethodChannel
     private lazy var gamepads = GamepadsListener()
+    private var lastEmittedValues: [String: Float] = [:]
+
+    private static let analogKeys: Set<String> = [
+        "leftthumbstickx",
+        "leftthumbsticky",
+        "rightthumbstickx",
+        "rightthumbsticky",
+        "lefttrigger",
+        "righttrigger",
+    ]
+    private static let analogRestDeadzone: Float = 0.05
+    private static let analogDeltaEpsilon: Float = 0.02
+    private static let stickDigitalThreshold: Float = 0.5
 
     init(channel: FlutterMethodChannel) {
         self.channel = channel
@@ -69,6 +82,7 @@ public class GamepadsIosPlugin: NSObject, FlutterPlugin {
         case "reclaimGamepads":
             // Sent by the frontend when a game session has ended, so the
             // menu gets the controller back from the engine that used it.
+            lastEmittedValues.removeAll()
             gamepads.reclaimHandlers()
             result(nil)
         default:
@@ -77,6 +91,7 @@ public class GamepadsIosPlugin: NSObject, FlutterPlugin {
     }
 
     @objc private func applicationDidBecomeActive() {
+        lastEmittedValues.removeAll()
         gamepads.rescanConnectedControllers()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
             self?.gamepads.rescanConnectedControllers()
@@ -100,11 +115,42 @@ public class GamepadsIosPlugin: NSObject, FlutterPlugin {
         gamepad: GCExtendedGamepad,
         element: GCControllerElement
     ) {
-        for (key, value) in getValues(gamepad: gamepad, element: element) {
+        let timestamp = Int(getTimestamp(gamepad: gamepad))
+        let isAnalog = element.isAnalog
+        for (key, rawValue) in getValues(gamepad: gamepad, element: element) {
+            let value: Float
+            if Self.analogKeys.contains(key) {
+                value = abs(rawValue) < Self.analogRestDeadzone ? 0.0 : rawValue
+            } else {
+                value = rawValue
+            }
+
+            let cacheKey = "\(gamepadId):\(key)"
+            if let previous = lastEmittedValues[cacheKey] {
+                if previous == value { continue }
+                if Self.analogKeys.contains(key) && value != 0.0 && previous != 0.0 {
+                    let thresholdCrossed =
+                        (abs(previous) <= Self.stickDigitalThreshold &&
+                            abs(value) > Self.stickDigitalThreshold) ||
+                        (abs(previous) > Self.stickDigitalThreshold &&
+                            abs(value) <= Self.stickDigitalThreshold) ||
+                        (previous < 0 && value > 0) ||
+                        (previous > 0 && value < 0)
+                    if !thresholdCrossed && abs(value - previous) < Self.analogDeltaEpsilon {
+                        continue
+                    }
+                }
+            } else if value == 0.0 {
+                // Seed zero state once without flooding Flutter on initial idle dpad/axes.
+                lastEmittedValues[cacheKey] = 0.0
+                continue
+            }
+
+            lastEmittedValues[cacheKey] = value
             let arguments: [String: Any] = [
                 "gamepadId": String(gamepadId),
-                "time": Int(getTimestamp(gamepad: gamepad)),
-                "type": element.isAnalog ? "analog" : "button",
+                "time": timestamp,
+                "type": isAnalog ? "analog" : "button",
                 "key": key,
                 "value": value,
             ]

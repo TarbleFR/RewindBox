@@ -1,0 +1,208 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 12cbc93..5e6634c 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -13651,6 +13651,7 @@ typedef struct rb_draw_fast_info rb_draw_fast_info;
+     uint8_t rb_shadow_n;
+     struct { uint16_t tex, samp; } rb_shadow_bind[RB_SHADOW_MAX_CALLS];
+     uint8_t s_rec, warm_claimed;   // submit-thread first-use / prewarm handoff counters
++    _Atomic uint64_t rb_submit_stall_ns;   // RewindBox (patch 0505): last >=50 ms submit-thread library stall for .rb-priority
+     uint8_t gmem_use;   // 0 未判 / 1 不绑原始内存池表 / 2 绑（gmem_uses：动态占比计数用）
+     uint8_t tensor, tensor_log;   // S2Arm 11-05: compute shader with tensor-core matrix multiplies (Ampere HMMA): 1 = yes (stood in, nvn_tensor.inc), 2 = checked, none; 0 = not checked
+     uint16_t tensor_sq;   // S2Arm 11-05: such a shader's HMUL2 Rd, Ra, |Ra| (nvn2_hsq_count): its output is the signed square of what it reads plus the network's residual, the stand-in squares its input (nvn_tensor.inc)
+@@ -14140,6 +14141,19 @@ static int rb_pso_hot_on(void) {
+     dispatch_once(&once, ^{ const char *e = getenv("S2A_RB_PSO_HOT_FIRST"); on = !(e && !strcmp(e, "0")); });
+     return on;
+ }
++// RewindBox (patch 0505): include >=50 ms submit-thread shader library stalls in
++// pso_user.tsv.rb-priority even when the PSO binary archive hits in ~1 ms.
++// Opt-out via S2A_RB_PSO_HOT_STAGES=0.
++static int rb_pso_hot_stages_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_PSO_HOT_STAGES");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
+ static NSString *rb_pso_hot_path(void) {
+     return [pso_user_path() stringByAppendingString:@".rb-priority"];
+ }
+@@ -15946,7 +15960,11 @@ static NvShader *shader_load_submit(NSString *pc, int stage, int layer, int dept
+     // A shared load can block this frame even when another thread constructs
+     // it, and a failed attempt still consumed time. Never count a waiter as a
+     // construction; expose its time both in the frame ledger and separately.
+-    if (built) { if (shader) g_bp_lib_n++; g_bp_lib_ns += bp_now() - start; }
++    uint64_t elapsed = built ? (bp_now() - start) : 0;
++    uint64_t rb_stage_stall = built ? elapsed : wait_ns;
++    if (shader && rb_stage_stall >= RB_PSO_HOT_MS * 1000000ull)
++        atomic_store_explicit(&shader->rb_submit_stall_ns, rb_stage_stall, memory_order_relaxed);
++    if (built) { if (shader) g_bp_lib_n++; g_bp_lib_ns += elapsed; }
+     else g_bp_lib_ns += wait_ns;
+     g_bp_lib_wait_ns += wait_ns;
+     if (wait_ns) atomic_fetch_add_explicit(&g_course_library_wait_ns,wait_ns,memory_order_relaxed);
+@@ -20281,8 +20299,15 @@ static __unsafe_unretained id<MTLRenderPipelineState> pso_get_vs(NvProg *pr, NvS
+         }
+         pso_record("R\t%s\n", shex);
+         if (!rb_draw_remember(ps,&sk,NULL,0,first_use_ns,NO)) pso_user_record("R\t%s\n", shex);
+-        if (rb_pso_hot_on() && !g_pso_lmap && !g_pso_fsfn && first_use_ns >= RB_PSO_HOT_MS * 1000000ull)
+-            rb_pso_hot_note(shex); }
++        if (rb_pso_hot_on() && !g_pso_lmap && !g_pso_fsfn) {
++            uint64_t stage_stall = 0;
++            if (rb_pso_hot_stages_on()) {
++                if (vs) stage_stall += atomic_exchange_explicit(&vs->rb_submit_stall_ns, 0, memory_order_relaxed);
++                if (fs) stage_stall += atomic_exchange_explicit(&fs->rb_submit_stall_ns, 0, memory_order_relaxed);
++            }
++            if (first_use_ns >= RB_PSO_HOT_MS * 1000000ull || stage_stall >= RB_PSO_HOT_MS * 1000000ull)
++                rb_pso_hot_note(shex);
++        } }
+     quar_built(vs, fs);
+     rb_pso_store(&k, ps);
+     if (g_rb_observing && !g_pso_lmap && !k.fsfn) rb_trace_used(ps, &k, vs, fs);
+@@ -20298,7 +20323,7 @@ static NSString *warm_key(const char *s, size_t n) {
+ // shaders, so one worker builds them one after the other). The tasks keep the lists' order (a pair at its first line). shader_load shares successful objects and in-flight loads
+ // with prefetch and runtime, without negatively caching failures. After the upstream reference implementation (MIT) warm_parse / warm_task
+ #include "rb_reference.inc"
+-@interface WarmTask : NSObject { @public RBReferenceProof *reference; NSString *referenceIdentity; BOOL externalOnly, recent, drawSeen, rbSlow, rbDiskTail; uint8_t cupRank,drawRank; NSString *drawCue; uint64_t drawWait, drawFrame; int kind, stage, fc; uint32_t pad; NSString *key, *vkey, *fkey, *tkey; NSMutableArray<NSData *> *rs; } @end   // fc: a C line's sampler-emulation bits this GPU runs (#800, warm_parse)
++@interface WarmTask : NSObject { @public RBReferenceProof *reference; NSString *referenceIdentity; BOOL externalOnly, recent, drawSeen, rbSlow, rbDiskTail; uint8_t cupRank,drawRank; NSString *drawCue; uint64_t drawWait, drawFrame; uint32_t rbOrigOrder; int kind, stage, fc; uint32_t pad; NSString *key, *vkey, *fkey, *tkey; NSMutableArray<NSData *> *rs; } @end   // fc: a C line's sampler-emulation bits this GPU runs (#800, warm_parse)
+ @implementation WarmTask @end
+ static _Atomic long g_warm_done;   // lines done (the prepare step's progress)
+ static _Atomic int g_wp_why, g_wp_play; static _Atomic long g_wp_total; static _Atomic uint64_t g_wp_t0;
+@@ -21485,6 +21510,8 @@ static NSArray<WarmTask *> *warm_parse_list(NSArray<NSString *> *paths, long *li
+         }
+         free(slots); free(order); free(scratch);
+     }
++    // RewindBox (patch 0505): preserve chronological pre-clustering order for shader_first stages.
++    for (NSUInteger i = 0; i < tasks.count; ++i) tasks[i]->rbOrigOrder = (uint32_t)(i + 1);
+     if (tasks.count > 2) tasks = rb_warm_cluster_archives(tasks);
+     if (hot.count) MLOG("RewindBox (patch 0109): prewarm promoted %lu previously slow pipelines from %lu recorded priorities",
+                         (unsigned long)priority.count, (unsigned long)hot.count);
+@@ -22681,6 +22708,19 @@ static int rb_shader_first_warm_on(void) {
+     }
+     return r;
+ }
++// RewindBox (patch 0505): run rb_run_tiers() boot setup at USER_INITIATED (when thermal<=1
++// and idle), reuse warm_fb_prefill() state inside rb_inject_shader_first_tasks(), and keep
++// rest_stages in chronological pre-clustering order. Opt-out via S2A_RB_WARM_FAST_BOOT=0.
++static int rb_warm_fast_boot_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_WARM_FAST_BOOT");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
+ static NSArray<WarmTask *> *rb_inject_shader_first_tasks(NSArray<WarmTask *> *tasks, long *count) {
+     if (!tasks.count || rb_ref_path() || !rb_shader_first_warm_on() ||
+         nvn_be_stopping() || dm_gfx_session_stopping()) return tasks;
+@@ -22689,6 +22729,7 @@ static NSArray<WarmTask *> *rb_inject_shader_first_tasks(NSArray<WarmTask *> *ta
+     // they hit archives in ~1 ms each), THEN remaining manifest stages, remaining PSOs, and
+     // unlisted diskKeys at the tail. Prevents 2 400+ cold manifest stages from starving the
+     // hottest 256 PSOs for 80 s while still keeping slow_stages ahead of prefix_slow.
++    const BOOL fastBoot = rb_warm_fast_boot_on() != 0;
+     NSUInteger refPrefix = 0;
+     while (refPrefix < tasks.count && tasks[refPrefix]->reference) refPrefix++;
+     NSUInteger slowEnd = refPrefix;
+@@ -22703,17 +22744,34 @@ static NSArray<WarmTask *> *rb_inject_shader_first_tasks(NSArray<WarmTask *> *ta
+     NSMutableSet<NSString *> *seenKeys = [NSMutableSet setWithCapacity:tasks.count];
+     NSMutableArray<WarmTask *> *slowStageTasks = [NSMutableArray array];
+     NSMutableArray<WarmTask *> *restStageTasks = [NSMutableArray array];
+-    void (^noteStage)(NSString *, int, BOOL, BOOL) = ^(NSString *key, int stage, BOOL emit, BOOL isSlow) {
++    NSMutableDictionary<NSString *, WarmTask *> *restByTag = fastBoot ? [NSMutableDictionary dictionaryWithCapacity:tasks.count] : nil;
++    void (^noteStage)(NSString *, int, BOOL, BOOL, uint32_t) = ^(NSString *key, int stage, BOOL emit, BOOL isSlow, uint32_t origOrder) {
+         if (!key.length || stage < 0 || stage > 5) return;
+         BOOL newKey = ![seenKeys containsObject:key];
+         NSString *tag = [NSString stringWithFormat:@"%@|%d", key, stage];
+-        if ([seenStages containsObject:tag]) return;
++        if ([seenStages containsObject:tag]) {
++            if (fastBoot && !isSlow && origOrder > 0) {
++                WarmTask *prev = restByTag[tag];
++                if (prev && (!prev->rbOrigOrder || origOrder < prev->rbOrigOrder)) prev->rbOrigOrder = origOrder;
++            }
++            return;
++        }
+         if (!emit) {
+             [seenKeys addObject:key];
+             [seenStages addObject:tag];
+             return;
+         }
+-        if (!shader_loadable(key)) return;
++        BOOL loadable;
++        if (fastBoot) {
++            if (mtl_shlib_has(key.UTF8String)) loadable = YES;
++            else {
++                int fst = warm_fb_state(key);
++                loadable = (fst == 1) ? YES : (fst == 2) ? NO : fb_loadable(key);
++            }
++        } else {
++            loadable = shader_loadable(key);
++        }
++        if (!loadable) return;
+         if (newKey && seenKeys.count >= safeBudget) return;
+         [seenKeys addObject:key];
+         [seenStages addObject:tag];
+@@ -22721,6 +22779,10 @@ static NSArray<WarmTask *> *rb_inject_shader_first_tasks(NSArray<WarmTask *> *ta
+         st->kind = 0;
+         st->key = key;
+         st->stage = stage;
++        if (!isSlow) {
++            st->rbOrigOrder = origOrder;
++            if (restByTag) restByTag[tag] = st;
++        }
+         [isSlow ? slowStageTasks : restStageTasks addObject:st];
+     };
+     for (NSUInteger i = 0; i < tasks.count; ++i) {
+@@ -22728,20 +22790,30 @@ static NSArray<WarmTask *> *rb_inject_shader_first_tasks(NSArray<WarmTask *> *ta
+         WarmTask *t = tasks[i];
+         BOOL emit = (i >= refPrefix);
+         BOOL isSlow = (i < slowEnd);
++        uint32_t ord = t->rbOrigOrder;
+         if (t->kind == 0) {
+-            noteStage(t->key, t->stage, NO, isSlow);
++            noteStage(t->key, t->stage, NO, isSlow, ord);
+         } else if (t->kind == 2) {
+-            noteStage(t->key, 5, emit, isSlow);
++            noteStage(t->key, 5, emit, isSlow, ord);
+         } else if (t->kind == 4) {
+-            noteStage(t->tkey, 3, emit, isSlow);
+-            noteStage(t->vkey, 4, emit, isSlow);
+-            noteStage(t->fkey, 1, emit, isSlow);
++            noteStage(t->tkey, 3, emit, isSlow, ord);
++            noteStage(t->vkey, 4, emit, isSlow, ord);
++            noteStage(t->fkey, 1, emit, isSlow, ord);
+         } else if (t->kind == 1 && t->rs.count) {
+             pso_skey sk; [t->rs[0] getBytes:&sk length:sizeof sk];
+-            noteStage(t->vkey, sk.vs_stage, emit, isSlow);
+-            noteStage(t->fkey, sk.fs_stage, emit, isSlow);
++            noteStage(t->vkey, sk.vs_stage, emit, isSlow, ord);
++            noteStage(t->fkey, sk.fs_stage, emit, isSlow, ord);
+         }
+     }
++    if (fastBoot && restStageTasks.count > 1) {
++        [restStageTasks sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(WarmTask *a, WarmTask *b) {
++            uint32_t oa = a->rbOrigOrder ? a->rbOrigOrder : UINT32_MAX;
++            uint32_t ob = b->rbOrigOrder ? b->rbOrigOrder : UINT32_MAX;
++            if (oa < ob) return NSOrderedAscending;
++            if (oa > ob) return NSOrderedDescending;
++            return NSOrderedSame;
++        }];
++    }
+     unsigned long slowStages = (unsigned long)slowStageTasks.count;
+     unsigned long restStages = (unsigned long)restStageTasks.count;
+     unsigned long manifestAdded = slowStages + restStages;
+@@ -23025,7 +23097,10 @@ static void warm_start_mode(int resumed) {
+     if (rb_startup_tiers()) {
+         os_unfair_lock_lock(&g_wu_lock); g_rb_tier_binds=[NSMutableOrderedSet orderedSet]; os_unfair_lock_unlock(&g_wu_lock);
+         atomic_store(&g_wp_total,0); atomic_store(&g_wp_why,WARM_WHY_CONFIG); atomic_store(&g_wp_phase,WARM_BG);
+-        const qos_class_t tqos = rb_spec_bg_qos();
++        const BOOL fastCoord = rb_warm_fast_boot_on() && !rb_ecore_shaders_on() &&
++            rb_warm_idle_default_on() && rb_cached_thermal() <= 1 &&
++            !rb_bulk_busy() && !(rb_warm_pause_3d_on() && rb_gpu_active());
++        const qos_class_t tqos = fastCoord ? QOS_CLASS_USER_INITIATED : rb_spec_bg_qos();
+         dispatch_block_t twork = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS, tqos, 0, ^{ @autoreleasepool { rb_run_tiers(paths); } });
+         dispatch_async(dispatch_get_global_queue(tqos, 0), twork);
+ #if !__has_feature(objc_arc)

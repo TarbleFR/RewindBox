@@ -6,7 +6,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-#define NEO_ARMSX2_ABI_VERSION 9u
+#define NEO_ARMSX2_ABI_VERSION 11u
 #define NEO_ARMSX2_BOOT_DISC 1u
 #define NEO_ARMSX2_BOOT_ELF 2u
 // No ROM: use the installed BIOS and the same owned VM lifecycle.
@@ -16,6 +16,12 @@ extern "C" {
 #define NEO_ARMSX2_BLENDING_SCOPE_DEFAULT 1u
 // Game scope only: removes this game's choice; the default and the GameDB apply again.
 #define NEO_ARMSX2_BLENDING_INHERIT (-1)
+// ABI 10: Metal / Vulkan / GS settings scopes and renderer identifiers.
+#define NEO_ARMSX2_SETTING_SCOPE_GAME 0u
+#define NEO_ARMSX2_SETTING_SCOPE_GLOBAL 1u
+#define NEO_ARMSX2_RENDERER_SOFTWARE 13
+#define NEO_ARMSX2_RENDERER_VULKAN 14
+#define NEO_ARMSX2_RENDERER_METAL 17
 
 typedef void (*NeoARMSX2Event)(void* context, uint64_t transaction,
                              const char* event, const char* message);
@@ -129,7 +135,35 @@ typedef struct NeoARMSX2API {
   int (*expand_texture_archive)(const char* archive_path, const char* destination,
                                 uint64_t available_bytes, const volatile int* cancel,
                                 volatile uint64_t* consumed, char* error, size_t capacity);
+
+  // ABI 10: Complete Metal / Vulkan / GS settings read & write.
+  // JSON includes activeRenderer, configuredRenderer, moltenVKAvailable,
+  // metalFXAvailable, gameAvailable, global, game and effective maps.
+  int (*get_graphics_settings_json)(char* output, size_t capacity);
+  // Writes a whitelisted EmuCore/GS setting to PCSX2.ini (global/bootOnly) or
+  // this game's INI (game scope; empty/null value removes the override). Live
+  // keys apply immediately; bootOnly keys (Renderer, pipeline flags) apply on
+  // next launch without tearing down the active Metal/Vulkan device.
+  int (*set_graphics_setting)(uint32_t scope, const char* key, const char* value,
+                              char* error, size_t capacity);
+  int (*get_stats)(struct NeoARMSX2Stats* out);
 } NeoARMSX2API;
+
+typedef struct NeoARMSX2Stats {
+  uint32_t size;
+  float fps;
+  float vps;
+  float speed_pct;
+  float frame_ms;
+  float p99_ms;
+  float gpu_ms;
+  float gs_ms;
+  float ee_ms;
+  float upscale_multiplier;
+  int32_t renderer;
+  uint32_t jit_active;
+  uint32_t gpu_timer_ok;
+} NeoARMSX2Stats;
 
 typedef const NeoARMSX2API* (*NeoARMSX2GetAPI)(uint32_t version);
 __attribute__((visibility("default"))) const NeoARMSX2API* NeoARMSX2_GetAPI(uint32_t version);

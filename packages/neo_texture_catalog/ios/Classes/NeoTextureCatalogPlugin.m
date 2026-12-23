@@ -30,8 +30,10 @@ static UIViewController *TopViewController(void) {
 }
 
 // Asks the app to start a game with another libretro core (Mesen for an NES
-// HD pack): NeoStation's own per-game engine choice, kept by Dart. Called by
-// the page off the main thread; waits for the answer (5 s at most).
+// HD pack, Beetle PSX HW for a PS1 one, or the game's earlier core once the
+// last pack RewindBox switched on is removed): NeoStation's own per-game
+// engine choice, kept by Dart. Called by the page off the main thread; waits
+// for the answer (5 s at most).
 - (BOOL (^)(NSString *, NSString *))coreSelector {
   __weak FlutterMethodChannel *weakChannel = self.channel;
   return ^BOOL(NSString *gameKey, NSString *core) {
@@ -80,6 +82,22 @@ static UIViewController *TopViewController(void) {
     [top presentViewController:page animated:YES completion:^{ result(@YES); }];
   } else if ([call.method isEqualToString:@"snapshot"]) {
     [NeoTextureCatalog.sharedCatalog loadWithCompletion:^(NSDictionary *snapshot, NSError *error) {
+      NSMutableDictionary *summary = [NSMutableDictionary dictionary];
+      for (NSString *key in @[@"state", @"revision", @"generated_at", @"refreshed_at", @"pack_count", @"available", @"refresh_error"])
+        if (snapshot[key]) summary[key] = snapshot[key];
+      result(summary);
+    }];
+  } else if ([call.method isEqualToString:@"applyManifest"]) {
+    FlutterStandardTypedData *typed = [args[@"bytes"] isKindOfClass:FlutterStandardTypedData.class] ? args[@"bytes"] : nil;
+    if (!typed.data.length) {
+      result([FlutterError errorWithCode:@"catalogue_invalid" message:@"Missing manifest bytes" details:nil]);
+      return;
+    }
+    [NeoTextureCatalog.sharedCatalog applyManifestData:typed.data completion:^(NSDictionary *snapshot, NSError *error) {
+      if (error) {
+        result([FlutterError errorWithCode:error.userInfo[@"key"] ?: @"catalogue_apply" message:error.localizedDescription details:nil]);
+        return;
+      }
       NSMutableDictionary *summary = [NSMutableDictionary dictionary];
       for (NSString *key in @[@"state", @"revision", @"generated_at", @"refreshed_at", @"pack_count", @"available", @"refresh_error"])
         if (snapshot[key]) summary[key] = snapshot[key];

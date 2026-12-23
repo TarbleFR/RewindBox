@@ -393,6 +393,8 @@ jamais traduits.
 
 ## 4. Sous-chantier « maintenance légère » (après l'outil de mesure)
 
+27 novembre — Wiimmfi : `WiimmfiService.importBootMii` est couvert par `DolphinInternalV2Service.withSystemMutation` → `_withSystemImport` → `StorageImportActivity.run`, du sélecteur à la fin du traitement. Ses seules copies temporaires reconnues sont éliminées en `finally`, après fermeture du lecteur, avec longueur revérifiée ; aucun original ni snapshot NAND supprimé. Le contrat de source vérifie cet alias et cet appel explicites.
+
 Nouveau `lib/services/storage/storage_picker_copies.dart` :
 
 ```dart
@@ -411,6 +413,7 @@ Points d'appel exacts, **après** la vérification de longueur existante et jama
 `dolphin_internal_v2_service.dart:263-266` (`importGames`, après `sourceLength == outputLength`) ;
 `kartpad_internal_service.dart:212` (`importGame`, après `temporary.rename`) ; `dusklight_internal_service.dart:164`
 (`importGames`, après `temporary.rename`) ; `armsx2_internal_service.dart:149-153` (`_copySelection`, jeux et BIOS) ;
+`xenia_internal_service.dart` (`importFiles`, après `length == outputLength`, copies supprimées après la boucle ; playlist Xbox 360, docs/xenios-playlist.md ; `importFolder`, encapsulé dans `StorageImportActivity.run`, lit le dossier choisi en place et ne laisse aucune copie du sélecteur : inchangé) ;
 `rpcs3_internal_service.dart:608` (`importFirmware`, après `_stageFirmware`) et `rpcs3_save_exchange_service.dart:863-869`
 où `FilePicker.clearTemporaryFiles()` est **remplacé** par `StoragePickerCopies.discardAfterVerifiedImport(pickedPath)`
 pour la source ZIP (décision 4 ter). `Rpcs3InternalService.importGames()` (`:684`) et les imports « open in place »

@@ -1,9 +1,11 @@
 --- a/build-utils/build_rpcs3_embedded_core.sh
 +++ b/build-utils/build_rpcs3_embedded_core.sh
-@@ -48,23 +48,15 @@
+@@ -46,25 +46,17 @@
+ [[ -s "$IOS_COMPILER_RT" ]] || die "Xcode iOS compiler runtime is missing: $IOS_COMPILER_RT"
+
  mkdir -p "$WORK_ROOT" "$DEPS" "$OUTPUT_DIR"
- ccache --max-size=3G >/dev/null
- 
+-ccache --max-size=3G >/dev/null
+-
 -log "Provision pinned MoltenVK $MOLTENVK_VERSION for iOS"
 -MOLTENVK_LIB="$(find "$MOLTENVK_EXTRACT" -type f -path '*/MoltenVK/static/MoltenVK.xcframework/ios-arm64/libMoltenVK.a' -print -quit 2>/dev/null || true)"
 -if [[ -z "$MOLTENVK_LIB" ]]; then
@@ -18,6 +20,8 @@
 -  MOLTENVK_LIB="$(find "$MOLTENVK_EXTRACT" -type f -path '*/MoltenVK/static/MoltenVK.xcframework/ios-arm64/libMoltenVK.a' -print -quit)"
 -fi
 -[[ -n "$MOLTENVK_LIB" ]] || die "MoltenVK archive does not contain the ios-arm64 static XCFramework library"
++ccache --max-size="${CCACHE_MAXSIZE:-2G}" >/dev/null
++
 +# REWINDBOX_MVK_SOURCE_CACHE_CANDIDATE_V1: complete source-built dependency,
 +# authenticated separately from the frozen a4 prebuilt recipe.
 +[[ -n "${RPCS3_MVK_CANDIDATE_PROOF:-}" && -n "${RPCS3_MVK_CANDIDATE_PACKAGE:-}" ]] \
@@ -29,13 +33,33 @@
 -test -f "$MOLTENVK_ROOT/MoltenVK/include/vulkan/vulkan.h" || die "MoltenVK headers are missing beside the resolved package root: $MOLTENVK_ROOT"
 +MOLTENVK_LIB="$MOLTENVK_ROOT$MOLTENVK_SUFFIX"
 +test -f "$MOLTENVK_ROOT/MoltenVK/include/vulkan/vulkan.h" || die "candidate Vulkan headers are missing"
- 
+
  log "Build pinned FFmpeg $FFMPEG_VERSION statically for iOS arm64"
  if [[ ! -f "$FFMPEG_ROOT/lib/libavcodec.a" || ! -f "$FFMPEG_ROOT/include/libavutil/ffversion.h" ]]; then
-@@ -114,38 +106,15 @@
+@@ -101,11 +93,15 @@
+ rm -rf "$SRC" "$BUILD"
+ git init -q "$SRC"
+ git -C "$SRC" remote add origin "$RPCS3_REPOSITORY"
+-git -C "$SRC" fetch --depth 1 origin "$RPCS3_COMMIT"
++git -C "$SRC" fetch --depth 1 --no-tags origin "$RPCS3_COMMIT"
+ git -C "$SRC" checkout -q --detach FETCH_HEAD
+ test "$(git -C "$SRC" rev-parse HEAD)" = "$RPCS3_COMMIT" || die "RPCS3 commit mismatch"
+-git -C "$SRC" submodule sync --recursive
+-git -C "$SRC" -c submodule.fetchJobs=8 submodule update --init --recursive --depth 1
++if [[ -n "${RPCS3_LLVM_PREBUILT_ROOT:-}" ]]; then
++  python3 "$PWD/build-utils/rpcs3/fetch_ios_submodules.py" "$SRC"
++else
++  git -C "$SRC" submodule sync --recursive
++  git -C "$SRC" -c submodule.fetchJobs=8 submodule update --init --recursive --depth 1
++fi
+
+ UPSTREAM_ABI="$(sed -nE 's/^#define[[:space:]]+RPCS3_IOS_ABI_VERSION[[:space:]]+([0-9]+)u?.*/\1/p' "$SRC/rpcs3/ios/RPCS3IOS.h" | head -n1)"
+ [[ "$UPSTREAM_ABI" = "$RPCS3_IOS_ABI" ]] || die "upstream iOS ABI is $UPSTREAM_ABI, expected $RPCS3_IOS_ABI"
+@@ -113,39 +109,18 @@
+
  log "Apply the single reviewed NeoStation Core source delta"
  python3 "$PWD/build-utils/materialize_rpcs3_core.py" "$SRC"
- python3 "$PWD/build-utils/apply_rpcs3_llvm_patch.py" "$SRC"
+-python3 "$PWD/build-utils/apply_rpcs3_llvm_patch.py" "$SRC"
 -# REWINDBOX_MOLTENVK_COMPILE_QOS_V1: a Core source that defines
 -# rbx_mvk_compile_qos_queue (rpcs3/ios/RPCS3IOSPlatform.mm) links a copy of the
 -# pinned archive whose single dispatch_get_global_queue reference
@@ -68,6 +92,9 @@
 -    || die "MoltenVK archive is not the pinned encoding-queue archive"
 -fi
 -if [[ -n "${RPCS3_DEEP_NATIVE_PROOF:-}" ]]; then
++if [[ -z "${RPCS3_LLVM_PREBUILT_ROOT:-}" ]]; then
++  python3 "$PWD/build-utils/apply_rpcs3_llvm_patch.py" "$SRC"
++fi
 +# The source-built dependency calls the same two Core hooks directly.
 +# Never apply the old single-object binary rename patchers to this archive.
 +for marker in REWINDBOX_MOLTENVK_COMPILE_QOS_V1 REWINDBOX_MOLTENVK_EXEC_BARRIER_V1; do
@@ -80,13 +107,92 @@
    python3 "$PWD/.github/diagnostics/rpcs3deep_core.py" --source "$SRC" --verify-reuse "$RPCS3_DEEP_NATIVE_PROOF"
  elif [[ -n "${RPCS3_RUNTIME592_NATIVE_PROOF:-}" ]]; then
    # The delivered Core591 authenticates unchanged history; only runtime592 is new.
-@@ -321,7 +290,8 @@
- python3 "$PWD/build-utils/rpcs3_core_syntax_gate.py" "$BUILD/compile_commands.json"
- 
+@@ -283,7 +258,35 @@
+ fi
+ fi
+
+-log "Configure RPCS3Core for iPhoneOS arm64 with macOS TableGen"
++log "Configure RPCS3Core for iPhoneOS arm64"
++CMAKE_EXTRA_ARGS=()
++if [[ -n "${RPCS3_LLVM_PREBUILT_ROOT:-}" ]]; then
++  test -f "$RPCS3_LLVM_PREBUILT_ROOT/lib/cmake/llvm/LLVMConfig.cmake" \
++    || die "prebuilt LLVMConfig.cmake missing under $RPCS3_LLVM_PREBUILT_ROOT"
++  CMAKE_EXTRA_ARGS+=(
++    -DBUILD_LLVM=OFF -DWITH_LLVM=ON -DSTATIC_LINK_LLVM=ON
++    -DLLVM_TARGETS_TO_BUILD=AArch64
++    -DCMAKE_FIND_ROOT_PATH="$RPCS3_LLVM_PREBUILT_ROOT;$SDKROOT"
++    -DLLVM_DIR="$RPCS3_LLVM_PREBUILT_ROOT/lib/cmake/llvm"
++    -Dprotobuf_FORCE_FETCH_DEPENDENCIES=ON
++  )
++else
++  CMAKE_EXTRA_ARGS+=(
++    -DBUILD_LLVM=ON -DWITH_LLVM=ON
++    -DLLVM_NATIVE_TOOL_DIR="$HOST_LLVM_ROOT/bin"
++    -DLLVM_TABLEGEN="$LLVM_TABLEGEN_HOST"
++    -DLLVM_INSTALL_TOOLCHAIN_ONLY=ON
++    -DLLVM_BUILD_TOOLS=OFF -DLLVM_BUILD_UTILS=OFF -DLLVM_INCLUDE_UTILS=OFF
++    -DLLVM_TARGETS_TO_BUILD=AArch64
++    -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF
++  )
++fi
++if [[ -n "${RPCS3_LTO_CACHE_DIR:-}" ]]; then
++  mkdir -p "$RPCS3_LTO_CACHE_DIR"
++  CMAKE_EXTRA_ARGS+=(
++    "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-cache_path_lto,$RPCS3_LTO_CACHE_DIR"
++  )
++fi
+ cmake -S "$SRC" -B "$BUILD" -G Ninja \
+   -DCMAKE_SYSTEM_NAME=iOS \
+   -DCMAKE_SYSTEM_PROCESSOR=arm64 \
+@@ -293,6 +296,7 @@
+   -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
+   -DCMAKE_BUILD_TYPE=Release \
+   -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
++  -DCMAKE_CXX_SCAN_FOR_MODULES=OFF \
+   -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX" \
+   -DCMAKE_C_COMPILER_TARGET="$TARGET" -DCMAKE_CXX_COMPILER_TARGET="$TARGET" \
+   -DCMAKE_CXX_STANDARD_LIBRARIES="$IOS_COMPILER_RT" \
+@@ -300,28 +304,30 @@
+   -DRPCS3_FRONTEND=IOS \
+   -DRPCS3_MOLTENVK_ROOT="$MOLTENVK_ROOT" \
+   -DRPCS3_FFMPEG_ROOT="$FFMPEG_ROOT" \
+-  -DBUILD_LLVM=ON -DWITH_LLVM=ON \
+-  -DLLVM_NATIVE_TOOL_DIR="$HOST_LLVM_ROOT/bin" \
+-  -DLLVM_TABLEGEN="$LLVM_TABLEGEN_HOST" \
+-  -DLLVM_INSTALL_TOOLCHAIN_ONLY=ON \
+-  -DLLVM_BUILD_TOOLS=OFF -DLLVM_BUILD_UTILS=OFF -DLLVM_INCLUDE_UTILS=OFF \
+-  -DLLVM_TARGETS_TO_BUILD=AArch64 \
+-  -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF \
++  "${CMAKE_EXTRA_ARGS[@]}" \
+   -DBUILD_RPCS3_TESTS=OFF -DRUN_RPCS3_TESTS=OFF \
+   -DRPCS3_IOS_SELECTIVE_THINLTO=ON \
+   -DUSE_PRECOMPILED_HEADERS=OFF -DUSE_NATIVE_INSTRUCTIONS=OFF \
+   -DWITH_DISCORD_RPC=OFF -DWITH_FAUDIO=OFF
+
+-python3 "$PWD/test/rpcs3_build264_gow3_core_test.py" "$SRC" "$BUILD"
++if [[ -n "${RPCS3_LLVM_PREBUILT_ROOT:-}" ]]; then
++  python3 "$PWD/test/rpcs3_build264_gow3_core_test.py" "$SRC"
++  python3 "$PWD/build-utils/rpcs3/verify_prebuilt_build_graph.py" "$BUILD" "$RPCS3_LLVM_PREBUILT_ROOT"
++else
++  python3 "$PWD/test/rpcs3_build264_gow3_core_test.py" "$SRC" "$BUILD"
++fi
+
+ log "Syntax-check all modified startup units with the actual iOS toolchain"
+-# CMake's generated LLVM headers must exist before the syntax gate. These are
+-# bounded TableGen targets, not a full RPCS3 rebuild.
+-cmake --build "$BUILD" --target intrinsics_gen --parallel "$BUILD_JOBS"
+-python3 "$PWD/build-utils/rpcs3_core_syntax_gate.py" "$BUILD/compile_commands.json"
++if [[ -z "${RPCS3_LLVM_PREBUILT_ROOT:-}" ]]; then
++  # CMake's generated LLVM headers must exist before the syntax gate. These are
++  # bounded TableGen targets, not a full RPCS3 rebuild.
++  cmake --build "$BUILD" --target intrinsics_gen --parallel "$BUILD_JOBS"
++fi
++BUILD_JOBS="$BUILD_JOBS" python3 "$PWD/build-utils/rpcs3/run_syntax_gate_parallel.py" "$BUILD/compile_commands.json"
+
  log "Compile RPCS3Core only"
 -cmake --build "$BUILD" --target RPCS3Core --parallel "$BUILD_JOBS"
 +# Preserve the actually executed linker arguments for the dependency identity.
 +cmake --build "$BUILD" --target RPCS3Core --parallel "$BUILD_JOBS" --verbose -- -d keeprsp
  CORE="$(find "$BUILD" -type f \( -name 'libRPCS3Core.dylib' -o -name 'RPCS3Core.dylib' \) -print -quit)"
  [[ -n "$CORE" && -s "$CORE" ]] || { find "$BUILD" -maxdepth 6 -name '*RPCS3Core*' -print >&2 || true; die "libRPCS3Core.dylib was not produced"; }
- 
+

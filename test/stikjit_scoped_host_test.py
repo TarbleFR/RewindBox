@@ -43,6 +43,13 @@ new=(ROOT/p).read_text()
 melonx_helpers="        expected_helpers = dict(EXPECTED_HELPERS)\n        if app + '/MeloNX-native-identity.json' in names:\n            expected_helpers['MeloNXJITHelper.appex'] = {\n                'bundleSuffix': '.melonxjithelper',\n                'principalClass': 'MeloNXJITRequestHandler',\n                'marker': 'NeoStationMeloNXJITHelper',\n            }\n            if 'ramDonorSource' in json.loads(z.read(app + '/MeloNX-native-identity.json')):\n                expected_helpers['MeloNXRamDonor.appex'] = {\n                    'bundleSuffix': '.melonxramdonor', 'principalClass': 'MLXRamDonorHandler',\n                    'marker': 'RewindBoxMeloNXRamDonor',\n                }\n            for component in ('MeloNXCore', 'MeloNXMoltenVK', 'MeloNXSDL3', 'MeloNXAvCodec', 'MeloNXAvUtil', 'MeloNXJitSupport'):\n                demand(app + f'/Frameworks/{component}.framework/{component}' in names,\n                       'MeloNX identity requires the complete private runtime: ' + component)\n"
 assert new.count(melonx_helpers)==1
 new=new.replace(melonx_helpers,'')
+# Normalize only the exact identity-engine closed-set addition (c0aae729: XeniOS
+# and S2Arm helpers expected only when their identity file is packaged).
+engine_helpers=("        engine_helpers, engine_problems = identity_engine_helpers(lambda relative: app + '/' + relative in names)\n"
+                "        demand(not engine_problems, '; '.join(engine_problems))\n"
+                "        expected_helpers.update(engine_helpers)\n")
+assert new.count(engine_helpers)==1
+new=new.replace(engine_helpers,'')
 assert new.count('expected_helpers')==4
 new=new.replace('expected_helpers','EXPECTED_HELPERS')
 # The shared IPA contains the NeoSwap donor and separate guest-page relay.
@@ -52,13 +59,46 @@ replacements = (
     ('import sys\n', ''),
     ("sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'build-utils'))\n"
      'from validate_single_ipa_distribution import (\n'
-     '    DONOR_CONTRACTS, RELAY_CONTRACTS, DONOR_EXTENSION_POINT, validate as validate_distribution,\n'
+     '    DONOR_CONTRACTS, RELAY_CONTRACTS, DONOR_EXTENSION_POINT, identity_engine_helpers, validate as validate_distribution,\n'
      ')\n\n', ''),
     ('    **DONOR_CONTRACTS,\n', ''),
     ('    **RELAY_CONTRACTS,\n', ''),
     ('    validate_distribution(ipa)\n', ''),
     ("(DONOR_EXTENSION_POINT if bundle_name in DONOR_CONTRACTS or bundle_name in RELAY_CONTRACTS or bundle_name == 'MeloNXRamDonor.appex' else SHARE_EXTENSION_POINT)",
      'SHARE_EXTENSION_POINT'),
+    # Normalize the reviewed b0a8fa69b addition accepting hidden-visibility
+    # DolphinCore local defined symbols (BootCore/JitArm64).
+    ('def macho(data: bytes, *, include_local_defined: bool = False) -> dict:',
+     'def macho(data: bytes) -> dict:'),
+    ('return macho(data[offset:offset + size], include_local_defined=include_local_defined)',
+     'return macho(data[offset:offset + size])'),
+    (
+        '            if kind & 0xE0 or stringidx == 0:\n'
+        '                continue\n'
+        '            is_ext = bool(kind & 1)\n'
+        '            is_defined = (kind & 0x0E) != 0\n'
+        '            if not is_ext and not (include_local_defined and is_defined):\n'
+        '                continue\n'
+        '            demand(stringidx < strsize, \'Symbol string offset out of range\')\n'
+        '            start = stroff + stringidx\n'
+        '            end = data.find(b\'\\0\', start, stroff + strsize)\n'
+        '            demand(end >= start, \'Unterminated Mach-O symbol name\')\n'
+        '            name = data[start:end].decode(\'utf-8\', errors=\'replace\')\n'
+        '            out[\'definedSymbols\' if is_defined else \'undefinedSymbols\'].append(name)',
+        '            if kind & 0xE0 or not kind & 1 or stringidx == 0:\n'
+        '                continue\n'
+        '            demand(stringidx < strsize, \'Symbol string offset out of range\')\n'
+        '            start = stroff + stringidx\n'
+        '            end = data.find(b\'\\0\', start, stroff + strsize)\n'
+        '            demand(end >= start, \'Unterminated Mach-O symbol name\')\n'
+        '            name = data[start:end].decode(\'utf-8\', errors=\'replace\')\n'
+        '            out[\'undefinedSymbols\' if kind & 0x0E == 0 else \'definedSymbols\'].append(name)',
+    ),
+    (
+        "        if not all(any(token in s for s in core_symbols) for token in ('BootCore', 'JitArm64')):\n"
+        "            core_symbols = macho(z.read(core), include_local_defined=True)['definedSymbols']\n",
+        '',
+    ),
 )
 for added, previous in replacements:
     assert new.count(added)==1, 'Unexpected NeoSwap packaging delta: '+added

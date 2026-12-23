@@ -54,7 +54,6 @@ class _InterfaceStylePreviewState extends State<InterfaceStylePreview> {
     InterfaceStyle.classic: InterfaceStyleLocale.styleClassic,
     InterfaceStyle.minimal: InterfaceStyleLocale.styleMinimal,
     InterfaceStyle.neoStation: InterfaceStyleLocale.styleNeoStation,
-    InterfaceStyle.glacier: InterfaceStyleLocale.styleGlacier,
   };
 
   void _pickStyle(InterfaceStyle style) {
@@ -66,7 +65,7 @@ class _InterfaceStylePreviewState extends State<InterfaceStylePreview> {
 
   void _cycleStyle() {
     SfxService().playNavSound();
-    const styles = InterfaceStyle.values;
+    const styles = InterfaceStyleSettings.selectableStyles;
     _pickStyle(
       styles[(styles.indexOf(widget.settings.style) + 1) % styles.length],
     );
@@ -117,7 +116,9 @@ class _InterfaceStylePreviewState extends State<InterfaceStylePreview> {
         focused: false,
         trailing: GlassChip(
           key: const ValueKey('interface-style-preview-style-chip'),
-          label: t(_styleKeys[settings.style]!),
+          label: t(
+            _styleKeys[settings.style] ?? InterfaceStyleLocale.styleNeoStation,
+          ),
           trailingIcon: Symbols.expand_more_rounded,
           onTap: _cycleStyle,
         ),
@@ -154,14 +155,18 @@ class _InterfaceStylePreviewState extends State<InterfaceStylePreview> {
         PopupMenuButton<InterfaceStyle>(
           key: const ValueKey('interface-style-preview-menu'),
           tooltip: t(InterfaceStyleLocale.previewMenu),
-          initialValue: settings.style,
+          initialValue: InterfaceStyleSettings.selectableStyles.contains(
+            settings.style,
+          )
+              ? settings.style
+              : InterfaceStyle.neoStation,
           onOpened: () => SfxService().playEnterSound(),
           onSelected: (style) {
             SfxService().playNavSound();
             _pickStyle(style);
           },
           itemBuilder: (context) => [
-            for (final style in InterfaceStyle.values)
+            for (final style in InterfaceStyleSettings.selectableStyles)
               CheckedPopupMenuItem<InterfaceStyle>(
                 value: style,
                 checked: style == settings.style,

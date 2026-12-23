@@ -77,26 +77,97 @@ abstract final class IosLibraryRootRelocation {
     return changed ? folders : null;
   }
 
-  /// Runs once at startup, after the linked folder's bookmark was resolved
-  /// ([linkedFolder], null when none) and before the configuration provider
-  /// reads the ROM folders.
-  static Future<void> run({String? linkedFolder}) async {
+  /// The folders of [folders] that cannot come back: they do not open and
+  /// lie in an app container that is neither NeoStation's own nor a linked
+  /// folder's ([containers]). That is the path of an earlier install whose
+  /// files were carried into the current one (found again by [relocate]) or
+  /// deleted. Only meaningful when every linked folder was given back.
+  static Future<List<String>> stale(
+    List<String> folders, {
+    required List<String> containers,
+    Future<bool> Function(String folder)? exists,
+  }) async {
+    final reachable = exists ?? (folder) => Directory(folder).exists();
+    final gone = <String>[];
+    for (final folder in folders) {
+      final parts = split(folder);
+      if (parts == null || containers.contains(parts.container)) continue;
+      if (!await reachable(folder)) gone.add(folder);
+    }
+    return gone;
+  }
+
+  /// The folders of [before] that [after] holds at a new place: the same
+  /// path inside another container. A folder that was only dropped as a
+  /// duplicate of one already listed moves nowhere.
+  static List<({String from, String to})> moves(List<String> before, List<String> after) {
+    final pairs = <({String from, String to})>[];
+    final arrived = after.where((folder) => !before.contains(folder)).toList();
+    for (final folder in before) {
+      if (after.contains(folder)) continue;
+      final parts = split(folder);
+      if (parts == null) continue;
+      for (final candidate in arrived) {
+        if (split(candidate)?.relative == parts.relative) {
+          pairs.add((from: folder, to: candidate));
+          break;
+        }
+      }
+    }
+    return pairs;
+  }
+
+  /// Runs once at startup, after the linked folders' bookmarks were resolved
+  /// ([linkedFolder] for the single-slot link, [linkedFolders] for the
+  /// folders added since; none when nothing is linked) and before the
+  /// configuration provider reads the ROM folders.
+  static Future<void> run({
+    String? linkedFolder,
+    Iterable<String> linkedFolders = const <String>[],
+    bool everyLinkGivenBack = false,
+  }) async {
     try {
       final containers = <String>[];
       final own = split((await getApplicationDocumentsDirectory()).path)?.container;
       if (own != null) containers.add(own);
-      final linked = linkedFolder == null ? null : split(linkedFolder)?.container;
-      if (linked != null && !containers.contains(linked)) containers.add(linked);
+      for (final folder in <String?>[linkedFolder, ...linkedFolders]) {
+        final linked = folder == null ? null : split(folder)?.container;
+        if (linked != null && !containers.contains(linked)) containers.add(linked);
+      }
       if (containers.isEmpty) return;
       final registered = await SqliteService.getUserRomFolders();
-      final folders = await relocate(registered, containers: containers);
-      if (folders == null) return;
+      final relocated = await relocate(registered, containers: containers);
+      // A reinstall that carried its files over leaves the old container's
+      // paths behind: each would be looked for at every launch. A folder a
+      // refused link may still hold is never dropped.
+      final gone = everyLinkGivenBack
+          ? await stale(relocated ?? registered, containers: containers)
+          : const <String>[];
+      if (relocated == null && gone.isEmpty) return;
+      final folders = (relocated ?? registered).where((folder) => !gone.contains(folder)).toList();
       await SqliteService.saveUserRomFolders(folders);
+      if (gone.isNotEmpty) {
+        _log.i('Library folders of an earlier install removed: $gone');
+        if (relocated == null) return;
+      }
       relocatedThisLaunch = true;
+      // The games follow their folder: the same rows at the new path, so
+      // play time, favourites and scraped data are kept. Without this the
+      // next scan dropped every row of the old path and indexed the files
+      // again as new games.
+      var followed = 0;
+      try {
+        for (final move in moves(registered, folders)) {
+          followed += await SqliteService.relocateRomPaths(move.from, move.to);
+        }
+      } catch (error) {
+        _log.w('Games of a moved library folder keep their old rows: $error');
+      }
       _log.i(
         'Library folders found again after a container move: '
         '${registered.where((folder) => !folders.contains(folder)).toList()} -> '
-        '${folders.where((folder) => !registered.contains(folder)).toList()}',
+        '${folders.where((folder) => !registered.contains(folder)).toList()} '
+        '($followed game row(s) follow their folder)',
       );
     } catch (error) {
       _log.e('Library folder relocation failed: $error');

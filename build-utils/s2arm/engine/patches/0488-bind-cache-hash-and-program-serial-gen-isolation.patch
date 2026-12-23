@@ -1,0 +1,277 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 8df3dd05f..48e906ae1 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -6754,31 +6754,54 @@ static void rb_alias_orphan_kick(void) {
+         atomic_store_explicit(&g_rb_orph_inflight, 0, memory_order_release);
+     });
+ }
+-static _Atomic uint64_t g_rb_prog_gen;   // advances only on program serial add/replace/delete or session reset
++static _Atomic uint64_t g_rb_prog_gen;   // advances only on program serial replace/delete or session reset
++static Class g_rb_prog_cls;              // [NvProg class], set once on first program lookup/create
++// RewindBox (patch 0488): isolate program serials from g_ser_gen / g_view_epoch (texture view caches) and
++// expand g_bind_cache from 64 linear slots to a 1024-slot open-addressed hash table so per-stage bindings
++// (>64 active VS/FS pairs in Fire Emblem) never thrash composite programs or invalidate texture caches.
++// S2A_RB_BIND_CACHE_FAST=0 restores the 64-slot linear bind cache and legacy g_ser_gen bumps.
++static int rb_bind_cache_fast_on(void) {
++    static _Atomic int v = -1;
++    int cur = atomic_load_explicit(&v, memory_order_acquire);
++    if (__builtin_expect(cur < 0, 0)) {
++        const char *e = getenv("S2A_RB_BIND_CACHE_FAST");
++        int nv = !(e && !strcmp(e, "0"));
++        if (atomic_compare_exchange_strong_explicit(&v, &cur, nv, memory_order_acq_rel, memory_order_acquire)) {
++            MLOG("RewindBox (patch 0488): per-stage bind cache hash + program serial isolation %s (S2A_RB_BIND_CACHE_FAST)",
++                 nv ? "on" : "off");
++            cur = nv;
++        }
++    }
++    return cur;
++}
+ static __unsafe_unretained id serial_get(uint64_t k) { pthread_mutex_lock(&g_smu); __unsafe_unretained id o = hm_get_id(&g_by_serial, &k); pthread_mutex_unlock(&g_smu); return o; }
+ static void serial_put_kind(uint64_t k, id o, BOOL program) {
++    const int prog_iso = program && rb_bind_cache_fast_on();
+     pthread_mutex_lock(&g_smu);
+     id old = hm_get_id(&g_by_serial, &k);
+     if (old) { if (alias_has(old)) defer_obj_unref(old); else defer_obj_release(old); }
+     hm_put_id(&g_by_serial, &k, o);
+     if (program && rb_look_bounded()) atomic_fetch_add_explicit(&g_look_publication[k % RB_LOOK_NEGATIVE_SLOTS],1,memory_order_release);
+-    if (program || old) atomic_fetch_add_explicit(&g_rb_prog_gen, 1, memory_order_release);
+-    if (program) rb_serial_local_locked(k); else g_ser_gen++;
++    if (old || (program && !prog_iso)) atomic_fetch_add_explicit(&g_rb_prog_gen, 1, memory_order_release);
++    if (program) { if (!prog_iso) rb_serial_local_locked(k); } else g_ser_gen++;
+     pthread_mutex_unlock(&g_smu);
+ }
+ static void serial_del_kind(uint64_t k, BOOL program) {
++    const int prog_iso = program && rb_bind_cache_fast_on();
+     pthread_mutex_lock(&g_smu);
+     id old = hm_get_id(&g_by_serial, &k);
+     if (old) {
+         if (alias_has(old)) defer_obj_unref(old); else defer_obj_release(old);
+         hm_del_id(&g_by_serial, &k);
+-        if (program) atomic_fetch_add_explicit(&g_rb_prog_gen, 1, memory_order_release);
++        if (program || (g_rb_prog_cls && object_getClass(old) == g_rb_prog_cls)) atomic_fetch_add_explicit(&g_rb_prog_gen, 1, memory_order_release);
+         // RewindBox (patch 0320): a texture's entry leaving the table (Finalize or re-initialization, nvn_be_tex_release; a stale sRGB / linear view, tex_mtl_) changes
+         //   what this serial resolves to and no other serial's: tex_get(k') reads the entry of k' alone, and the object dropped here was either this serial's own (an
+         //   NvPkg, a buffer or twin view) or a shared texture the sharing table and its other serials keep (defer_obj_unref). Noted for its serial, as a program's is:
+         //   g_ser_gen moves by one as before (pool tables, passes and programs see the same move); the IDs of this serial's bucket resolve again, the others may
+         //   keep their view (tex_by_id). IPA 827: unclassified, it sent 700 to 1,570 views a frame down the slow path. S2A_RB_VIEW_SCOPE=0: as before
+-        if (program || rb_view_scope_on()) rb_serial_local_locked(k); else g_ser_gen++;
++        if (program) { if (!prog_iso) rb_serial_local_locked(k); }
++        else if (rb_view_scope_on()) rb_serial_local_locked(k);
++        else g_ser_gen++;
+         if (!program) g_rb_ser_final++;
+     }
+     pthread_mutex_unlock(&g_smu);
+@@ -15868,14 +15891,18 @@ static int tess_init(void) {
+     return 1;
+ }
+ static const prog_t *g_prog_last_ptr; static uint64_t g_prog_last_serial, g_prog_last_gen; static __unsafe_unretained NvProg *g_prog_last;
+-enum { RB_PROG_CACHE_N = 64 };
++enum { RB_PROG_CACHE_N = 1024 };
+ typedef struct { const prog_t *ptr; uint64_t serial; uint64_t pgen; __unsafe_unretained NvProg *prog; } rb_prog_cache_ent;
+ static rb_prog_cache_ent g_rb_prog_cache[RB_PROG_CACHE_N];
++static inline uint32_t rb_prog_cache_idx(const prog_t *p, uint64_t serial) {
++    uint64_t h = ((uintptr_t)p >> 4) ^ (serial * 0x9e3779b97f4a7c15ull);
++    return (uint32_t)((h ^ (h >> 16)) & (RB_PROG_CACHE_N - 1));
++}
+ static inline void *rb_prog_cache_get(const prog_t *p) {
+     const uint64_t pgen = atomic_load_explicit(&g_rb_prog_gen, memory_order_acquire);
+     if (__builtin_expect(p == g_prog_last_ptr && p->serial == g_prog_last_serial && g_prog_last_gen == pgen && g_prog_last, 1))
+         return (__bridge void *)g_prog_last;
+-    const rb_prog_cache_ent *ce = &g_rb_prog_cache[(((uintptr_t)p >> 4) ^ (uintptr_t)p->serial) & (RB_PROG_CACHE_N - 1)];
++    const rb_prog_cache_ent *ce = &g_rb_prog_cache[rb_prog_cache_idx(p, p->serial)];
+     if (ce->ptr == p && ce->serial == p->serial && ce->pgen == pgen && ce->prog) {
+         g_prog_last_ptr = p; g_prog_last_serial = p->serial; g_prog_last_gen = pgen; g_prog_last = ce->prog;
+         return (__bridge void *)ce->prog;
+@@ -15883,7 +15910,8 @@ static inline void *rb_prog_cache_get(const prog_t *p) {
+     return NULL;
+ }
+ static inline void rb_prog_cache_put(const prog_t *p, __unsafe_unretained NvProg *prog, uint64_t pgen) {
+-    rb_prog_cache_ent *ce = &g_rb_prog_cache[(((uintptr_t)p >> 4) ^ (uintptr_t)p->serial) & (RB_PROG_CACHE_N - 1)];
++    if (__builtin_expect(!g_rb_prog_cls, 0)) g_rb_prog_cls = [NvProg class];
++    rb_prog_cache_ent *ce = &g_rb_prog_cache[rb_prog_cache_idx(p, p->serial)];
+     ce->ptr = p; ce->serial = p->serial; ce->pgen = pgen; ce->prog = prog;
+     g_prog_last_ptr = p; g_prog_last_serial = p->serial; g_prog_last_gen = pgen; g_prog_last = prog;
+ }
+@@ -17733,8 +17761,65 @@ static const prog_t *prog_by_serial(uint64_t ser) {
+     memset(&sp[i], 0, sizeof sp[i]); sp[i].magic = MAGIC('P', 'R', 'O', 'G'); sp[i].serial = ser;
+     return &sp[i];
+ }
+-enum { NCMP = 64 };
+-static struct { prog_t cp[NCMP]; const prog_t *ck[NCMP][5]; uint64_t cs[NCMP][5]; int ncp, next; } g_bind_cache;
++enum { NCMP = 1024, NCMP_LEGACY = 64, NCMP_HTAB = 2048 };
++static struct {
++    prog_t cp[NCMP];
++    const prog_t *ck[NCMP][5];
++    uint64_t cs[NCMP][5];
++    uint16_t htab[NCMP_HTAB];   // RewindBox (patch 0488): 0 = empty, slot + 1 = index into cp[]; zero-init safe for nvn_session.inc
++    int ncp, next;
++} g_bind_cache;
++static inline uint32_t rb_bind_hash(const prog_t *const k[5], const uint64_t s[5]) {
++    uint64_t h = 0x9e3779b97f4a7c15ull;
++    for (int st = 0; st < 5; st++) {
++        h ^= (uint64_t)(uintptr_t)k[st] + (s[st] << 7) + (h >> 2);
++        h *= 0xbf58476d1ce4e5b9ull;
++    }
++    h ^= h >> 31;
++    return (uint32_t)(h & (NCMP_HTAB - 1));
++}
++static inline int rb_bind_htab_find(const prog_t *const k[5], const uint64_t s[5]) {
++    uint32_t pos = rb_bind_hash(k, s);
++    for (;;) {
++        uint16_t e = g_bind_cache.htab[pos];
++        if (!e) return -1;
++        int i = (int)e - 1;
++        if (g_bind_cache.ck[i][0] == k[0] && g_bind_cache.ck[i][1] == k[1] &&
++            g_bind_cache.ck[i][2] == k[2] && g_bind_cache.ck[i][3] == k[3] &&
++            g_bind_cache.ck[i][4] == k[4] &&
++            g_bind_cache.cs[i][0] == s[0] && g_bind_cache.cs[i][1] == s[1] &&
++            g_bind_cache.cs[i][2] == s[2] && g_bind_cache.cs[i][3] == s[3] &&
++            g_bind_cache.cs[i][4] == s[4])
++            return i;
++        pos = (pos + 1) & (NCMP_HTAB - 1);
++    }
++}
++static void rb_bind_htab_put(int slot) {
++    uint32_t pos = rb_bind_hash(g_bind_cache.ck[slot], g_bind_cache.cs[slot]);
++    while (g_bind_cache.htab[pos]) pos = (pos + 1) & (NCMP_HTAB - 1);
++    g_bind_cache.htab[pos] = (uint16_t)(slot + 1);
++}
++static void rb_bind_htab_del(int slot) {
++    uint32_t pos = rb_bind_hash(g_bind_cache.ck[slot], g_bind_cache.cs[slot]);
++    const uint16_t want = (uint16_t)(slot + 1);
++    for (;;) {
++        uint16_t e = g_bind_cache.htab[pos];
++        if (!e) return;
++        if (e == want) break;
++        pos = (pos + 1) & (NCMP_HTAB - 1);
++    }
++    uint32_t hole = pos;
++    for (;;) {
++        pos = (pos + 1) & (NCMP_HTAB - 1);
++        uint16_t e = g_bind_cache.htab[pos];
++        if (!e) { g_bind_cache.htab[hole] = 0; return; }
++        uint32_t home = rb_bind_hash(g_bind_cache.ck[e - 1], g_bind_cache.cs[e - 1]);
++        if (((hole - home) & (NCMP_HTAB - 1)) < ((pos - home) & (NCMP_HTAB - 1))) {
++            g_bind_cache.htab[hole] = e;
++            hole = pos;
++        }
++    }
++}
+ // RewindBox (patch 0040): the precompile lookahead does not load. pso_predict_rest_ replays the state of the rest of the submission, and a program bind it replays came through
+ //   bind_stages to prog_get, which translates and loads the program's shaders there and then: at the first pipeline miss of a submission the submit thread loaded the shaders of
+ //   every program bound after it, one by one, before the draw at hand went on. prog_peek took that out of the lookahead's draws (Super Mario Party, 11-02), the binds kept it.
+@@ -17914,6 +17999,7 @@ static int rb_first_stage_lazy(int st) {
+            !serial_get(S.bser[st]);
+ }
+ static void rb_look_before_load(const prog_t *p);   // RewindBox (patch 0085): defined after the lookahead (pso_predict_rest_)
++static void rb_look_before_load_cached(const prog_t *p);   // RewindBox (patch 0488): rb_async_probe only when p is already in g_rb_prog_cache
+ static const prog_t *bind_stages(const prog_t *p, int stages) {
+     // A program binds only the stages it has shaders for: Taiko no Tatsujin (0100383012646000, 10-30) makes one program per stage and binds each with
+     //   all graphics bits (0x1f), vertex then fragment, before every draw; taking every bit replaced the vertex stage with the fragment-only program and all
+@@ -17923,6 +18009,7 @@ static const prog_t *bind_stages(const prog_t *p, int stages) {
+     //   tessellation bits still unbind those stages when the program has no shader for them: Xenoblade 3 binds its UI / composite programs (vertex + fragment) with 0x1f
+     //   after a sprite program with the geometry shader 95bfab6122539993; narrowing that bit away kept 95bfab on every later draw, which turned each triangle into a quad
+     //   sized by the motion tile map (all 0 on a still screen), and the whole picture came out black (10-31)
++    const int rb_fast = rb_bind_cache_fast_on();
+     if (p && g_look) {   // RewindBox (patch 0040): the lookahead: resolved already, or its stage mask alone (prog_look_mask); nothing is loaded here
+         __unsafe_unretained NvProg *pr = prog_peek(p); int lm = 0;
+         if (pr) { if (!pr->unres && pr->smask) stages &= pr->smask | ~0x3; }
+@@ -17933,18 +18020,26 @@ static const prog_t *bind_stages(const prog_t *p, int stages) {
+     if (p) {
+         if (p==g_rb_first_live && g_rb_first_snap && p->serial!=g_rb_first_snap->serial) g_rb_first_live=g_rb_first_snap=NULL;
+         for (int st=0;st<2;st++) if (p==g_rb_first_st_live[st] && g_rb_first_st_snap[st] && p->serial!=g_rb_first_st_snap[st]->serial) g_rb_first_st_live[st]=g_rb_first_st_snap[st]=NULL;
+-        rb_look_before_load(p);
+-        const prog_t *lazy=rb_first_bind_snapshot(p,stages);
+-        if (lazy) { g_rb_first_live=p; g_rb_first_snap=lazy; g_rb_first_st_live[0]=g_rb_first_st_live[1]=g_rb_first_st_snap[0]=g_rb_first_st_snap[1]=NULL; }
+-        else {
+-            int lazy_st=-1;
+-            const prog_t *slazy=rb_first_bind_stage_snapshot(p,stages,&lazy_st);
+-            if (slazy && lazy_st>=0) {
+-                stages &= (1 << lazy_st) | ~0x3;
+-                g_rb_first_st_live[lazy_st]=p; g_rb_first_st_snap[lazy_st]=slazy;
+-            } else {
+-                __unsafe_unretained NvProg *pr=prog_get(p);
+-                if (pr && !pr->unres && pr->smask) stages &= pr->smask | ~0x3;
++        void *rb_hit = (rb_fast && p != &g_rb_first_pair_prog && p != g_rb_first_live &&
++                        !g_rb_first_st_snap[0] && !g_rb_first_st_snap[1]) ? rb_prog_cache_get(p) : NULL;
++        if (rb_hit) {
++            rb_look_before_load_cached(p);
++            __unsafe_unretained NvProg *pr = (__bridge NvProg *)rb_hit;
++            if (!pr->unres && pr->smask) stages &= pr->smask | ~0x3;
++        } else {
++            rb_look_before_load(p);
++            const prog_t *lazy=rb_first_bind_snapshot(p,stages);
++            if (lazy) { g_rb_first_live=p; g_rb_first_snap=lazy; g_rb_first_st_live[0]=g_rb_first_st_live[1]=g_rb_first_st_snap[0]=g_rb_first_st_snap[1]=NULL; }
++            else {
++                int lazy_st=-1;
++                const prog_t *slazy=rb_first_bind_stage_snapshot(p,stages,&lazy_st);
++                if (slazy && lazy_st>=0) {
++                    stages &= (1 << lazy_st) | ~0x3;
++                    g_rb_first_st_live[lazy_st]=p; g_rb_first_st_snap[lazy_st]=slazy;
++                } else {
++                    __unsafe_unretained NvProg *pr=prog_get(p);
++                    if (pr && !pr->unres && pr->smask) stages &= pr->smask | ~0x3;
++                }
+             }
+         }
+     }   // RewindBox (patch 0085): rb_look_before_load
+@@ -17965,20 +18060,41 @@ static const prog_t *bind_stages(const prog_t *p, int stages) {
+     if (!g_look && !g_rb_first_mat && !S.bst[2] && !S.bst[3] && !S.bst[4] && (rb_first_stage_lazy(0) || rb_first_stage_lazy(1)))
+         return &g_rb_first_pair_prog;
+     prog_t *cp = g_bind_cache.cp; const prog_t *(*ck)[5] = g_bind_cache.ck; uint64_t (*cs)[5] = g_bind_cache.cs; int ncp = g_bind_cache.ncp;
+-    for (int i = 0; i < ncp; i++) {
+-        int hit = 1; for (int st = 0; st < 5 && hit; st++) hit = ck[i][st] == S.bst[st] && (!S.bst[st] || cs[i][st] == S.bst[st]->serial);
+-        if (hit) return &cp[i];
++    uint64_t cur_ser[5];
++    for (int st = 0; st < 5; st++) cur_ser[st] = S.bst[st] ? S.bst[st]->serial : 0;
++    if (rb_fast) {
++        int hit = rb_bind_htab_find(S.bst, cur_ser);
++        if (hit >= 0) return &cp[hit];
++    } else {
++        for (int i = 0; i < ncp; i++) {
++            int hit = 1; for (int st = 0; st < 5 && hit; st++) hit = ck[i][st] == S.bst[st] && (!S.bst[st] || cs[i][st] == cur_ser[st]);
++            if (hit) return &cp[i];
++        }
+     }
+     // RewindBox (patch 0040): the lookahead makes a combination only of programs that are resolved; one with a stage still to load is left to its draw (NULL: no program,
+     //   the lookahead predicts nothing for the draws under it), prog_peek having started its shaders beside the submit thread
+     if (g_look) for (int st = 0; st < 5; st++) if (S.bst[st] && !prog_peek(S.bst[st])) return NULL;
+-    int i = ncp < NCMP ? g_bind_cache.ncp++ : g_bind_cache.next++ % NCMP;
+-    if (cp[i].serial) serial_del_kind(cp[i].serial, YES);
++    const int cap = rb_fast ? NCMP : NCMP_LEGACY;
++    int i = ncp < cap ? g_bind_cache.ncp++ : g_bind_cache.next++ % cap;
++    if (cp[i].serial) {
++        if (rb_fast) rb_bind_htab_del(i);
++        serial_del_kind(cp[i].serial, YES);
++    }
+     NvProg *o = [NvProg new];
+-    for (int st = 0; st < 5; st++) { ck[i][st] = S.bst[st]; cs[i][st] = S.bst[st] ? S.bst[st]->serial : 0; if (S.bst[st]) { __unsafe_unretained NvProg *src = prog_get(S.bst[st]); o->sh[st] = src ? src->sh[st] : nil; } }
++    for (int st = 0; st < 5; st++) {
++        ck[i][st] = S.bst[st]; cs[i][st] = cur_ser[st];
++        if (S.bst[st]) {
++            __unsafe_unretained NvProg *src = rb_fast ? (__bridge NvProg *)rb_prog_get_fast(S.bst[st]) : prog_get(S.bst[st]);
++            o->sh[st] = src ? src->sh[st] : nil;
++        }
++    }
+     prog_fold_gs(o);   // the geometry stage came from another program (see prog_fold_gs)
+     o->gp = S.bst[1];   // S2Arm: the guest program the fragment stage came from (pso_fout_variant finds the fragment shader's code / control there); bound for this draw, checked by pointer and serial above
+     memset(&cp[i], 0, sizeof cp[i]); cp[i].magic = MAGIC('P', 'R', 'O', 'G'); cp[i].serial = nvn_new_serial(); serial_put_kind(cp[i].serial, o, YES);
++    if (rb_fast) {
++        rb_bind_htab_put(i);
++        rb_prog_cache_put(&cp[i], o, atomic_load_explicit(&g_rb_prog_gen, memory_order_acquire));
++    }
+     { static int once; if (!once++) MLOG("per-stage program binding: first combined program (vertex %s fragment %s)", o->sh[0] ? o->sh[0]->key : "-", o->sh[1] ? o->sh[1]->key : "-"); }
+     return &cp[i];
+ }
+@@ -27945,6 +28061,10 @@ static void rb_kick_cold_submission_shaders(const prog_t *cp, unsigned cur_stage
+         }
+     }
+ }
++static void rb_look_before_load_cached(const prog_t *p) {
++    if (p && p->serial && p->nstage && !g_look && !g_exec_next && g_exec_cur && (rb_async_pso() || rb_observed_workers_on()))
++        rb_async_probe(g_exec_cur, p->serial);
++}
+ static void rb_look_before_load(const prog_t *p) {   // bind_stages, at a bind the replay reached (not the lookahead's, a redraw's, a deferred draw's or a probe's: those run under a draw, g_exec_next set)
+     if (p && p->serial && p->nstage && !g_look && !g_exec_next && g_exec_cur && (rb_async_pso() || rb_observed_workers_on()))
+         rb_async_probe(g_exec_cur,p->serial);

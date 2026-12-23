@@ -8,8 +8,10 @@ import 'package:neostation/services/sfx_service.dart';
 import 'package:neostation/utils/gamepad_nav.dart';
 import 'package:neostation/services/game_service.dart';
 import 'package:neostation/l10n/app_locale.dart';
+import 'package:neostation/l10n/physical_media_locale.dart';
 import 'package:flutter_localization/flutter_localization.dart';
 import 'glass/glass_surface.dart';
+import 'package:neostation/services/carousel_video_background.dart';
 
 class GameViewModeDropdown extends StatefulWidget {
   static final GlobalKey<GameViewModeDropdownState> globalKey =
@@ -46,7 +48,7 @@ class GameViewModeDropdownState extends State<GameViewModeDropdown> {
           opacity: animation,
           child: GameViewModeOverlay(
             offset: offset + Offset(0, size.height + 6.r),
-            width: 170.r,
+            width: 218.r,
           ),
         );
       },
@@ -66,6 +68,8 @@ class GameViewModeDropdownState extends State<GameViewModeDropdown> {
       } else if (result.startsWith('card_style_')) {
         final style = result.substring('card_style_'.length);
         await configProvider.updateGameCarouselCardStyle(style);
+      } else if (result.startsWith('video_background_')) {
+        await CarouselVideoBackground.set(result == 'video_background_on');
       }
     }
   }
@@ -84,6 +88,10 @@ class _DropdownOption {
   final bool isCardSize;
   final bool isCardStyle;
 
+  /// The carousel's background: the selected game's video or plain
+  /// ([CarouselVideoBackground]).
+  final bool isVideoBackground;
+
   _DropdownOption(
     this.value,
     this.label,
@@ -91,7 +99,10 @@ class _DropdownOption {
     required this.group,
     this.isCardSize = false,
     this.isCardStyle = false,
+    this.isVideoBackground = false,
   });
+
+  bool get isSegmented => isCardSize || isCardStyle || isVideoBackground;
 }
 
 class GameViewModeOverlay extends StatefulWidget {
@@ -116,6 +127,9 @@ class _GameViewModeOverlayState extends State<GameViewModeOverlay> {
   int _cardSizeIndex = 1;
   int _cardStyleIndex = 0;
 
+  /// 0: the game's video behind the carousel, 1: plain.
+  int _videoBackgroundIndex = CarouselVideoBackground.enabled.value ? 0 : 1;
+
   @override
   void initState() {
     super.initState();
@@ -124,7 +138,7 @@ class _GameViewModeOverlayState extends State<GameViewModeOverlay> {
     final idx = sizes.indexOf(config.gameGridColumns);
     _cardSizeIndex = idx >= 0 ? idx : 1;
 
-    final cardStyles = ['fanart', 'box'];
+    final cardStyles = ['fanart', 'box', 'support'];
     final styleIdx = cardStyles.indexOf(config.gameCarouselCardStyle);
     _cardStyleIndex = styleIdx >= 0 ? styleIdx : 0;
 
@@ -208,10 +222,16 @@ class _GameViewModeOverlayState extends State<GameViewModeOverlay> {
       _applyCardSize();
     } else if (opt.isCardStyle) {
       setState(() {
-        _cardStyleIndex = (_cardStyleIndex - 1 + 2) % 2;
+        _cardStyleIndex = (_cardStyleIndex - 1 + 3) % 3;
       });
       SfxService().playNavSound();
       _applyCardStyle();
+    } else if (opt.isVideoBackground) {
+      setState(() {
+        _videoBackgroundIndex = (_videoBackgroundIndex + 1) % 2;
+      });
+      SfxService().playNavSound();
+      _applyVideoBackground();
     }
   }
 
@@ -227,10 +247,16 @@ class _GameViewModeOverlayState extends State<GameViewModeOverlay> {
       _applyCardSize();
     } else if (opt.isCardStyle) {
       setState(() {
-        _cardStyleIndex = (_cardStyleIndex + 1) % 2;
+        _cardStyleIndex = (_cardStyleIndex + 1) % 3;
       });
       SfxService().playNavSound();
       _applyCardStyle();
+    } else if (opt.isVideoBackground) {
+      setState(() {
+        _videoBackgroundIndex = (_videoBackgroundIndex + 1) % 2;
+      });
+      SfxService().playNavSound();
+      _applyVideoBackground();
     }
   }
 
@@ -242,15 +268,27 @@ class _GameViewModeOverlayState extends State<GameViewModeOverlay> {
   }
 
   void _applyCardStyle() {
-    final styles = ['fanart', 'box'];
+    final styles = ['fanart', 'box', 'support'];
     final style = styles[_cardStyleIndex];
     final configProvider = context.read<SqliteConfigProvider>();
     configProvider.updateGameCarouselCardStyle(style);
   }
 
+  void _applyVideoBackground() {
+    CarouselVideoBackground.set(_videoBackgroundIndex == 0);
+  }
+
   void _handleSelection() {
     final List<_DropdownOption> options = _getOptions(context);
     final opt = options[_selectedIndex];
+    if (opt.isVideoBackground) {
+      _applyVideoBackground();
+      Navigator.pop(
+        context,
+        _videoBackgroundIndex == 0 ? 'video_background_on' : 'video_background_off',
+      );
+      return;
+    }
     if (opt.isCardSize) {
       _applyCardSize();
       Navigator.pop(
@@ -263,7 +301,7 @@ class _GameViewModeOverlayState extends State<GameViewModeOverlay> {
       _applyCardStyle();
       Navigator.pop(
         context,
-        'card_style_${['fanart', 'box'][_cardStyleIndex]}',
+        'card_style_${['fanart', 'box', 'support'][_cardStyleIndex]}',
       );
       return;
     }
@@ -321,6 +359,18 @@ class _GameViewModeOverlayState extends State<GameViewModeOverlay> {
           Symbols.style_rounded,
           group: AppLocale.cardStyleGroup.getString(context),
           isCardStyle: true,
+        ),
+      );
+    }
+
+    if (config.gameViewMode == 'carousel') {
+      options.add(
+        _DropdownOption(
+          'video_background',
+          '',
+          Symbols.movie_rounded,
+          group: AppLocale.carouselBackgroundGroup.getString(context),
+          isVideoBackground: true,
         ),
       );
     }
@@ -403,22 +453,42 @@ class _GameViewModeOverlayState extends State<GameViewModeOverlay> {
         currentGroup = opt.group;
       }
 
-      if (opt.isCardSize || opt.isCardStyle) {
+      if (opt.isSegmented) {
         final isSize = opt.isCardSize;
+        final isBackground = opt.isVideoBackground;
         final sizes = ['S', 'M', 'L', 'XL'];
-        final styles = ['fanart', 'box'];
+        final styles = ['fanart', 'box', 'support'];
         final styleLabels = [
           AppLocale.fanartCard.getString(context),
           AppLocale.boxCard.getString(context),
+          PhysicalMediaLocale.text(context, PhysicalMediaLocale.supportCard),
+        ];
+        final backgroundLabels = [
+          AppLocale.carouselBackgroundVideo.getString(context),
+          AppLocale.carouselBackgroundPlain.getString(context),
         ];
         final configInfo = context.read<SqliteConfigProvider>().config;
         final currentSizeIndex = sizes.indexOf(configInfo.gameGridColumns);
         final currentStyleIndex = styles.indexOf(
           configInfo.gameCarouselCardStyle,
         );
-        final items = isSize ? sizes : styleLabels;
-        final currentIdx = isSize ? currentSizeIndex : currentStyleIndex;
-        final selectedIdx = isSize ? _cardSizeIndex : _cardStyleIndex;
+        final currentBackgroundIndex =
+            CarouselVideoBackground.enabled.value ? 0 : 1;
+        final items = isSize
+            ? sizes
+            : isBackground
+            ? backgroundLabels
+            : styleLabels;
+        final currentIdx = isSize
+            ? currentSizeIndex
+            : isBackground
+            ? currentBackgroundIndex
+            : currentStyleIndex;
+        final selectedIdx = isSize
+            ? _cardSizeIndex
+            : isBackground
+            ? _videoBackgroundIndex
+            : _cardStyleIndex;
         final isFocused = i == _selectedIndex;
 
         children.add(
@@ -463,6 +533,8 @@ class _GameViewModeOverlayState extends State<GameViewModeOverlay> {
                               _selectedIndex = i;
                               if (isSize) {
                                 _cardSizeIndex = idx;
+                              } else if (isBackground) {
+                                _videoBackgroundIndex = idx;
                               } else {
                                 _cardStyleIndex = idx;
                               }
@@ -470,6 +542,8 @@ class _GameViewModeOverlayState extends State<GameViewModeOverlay> {
                             SfxService().playNavSound();
                             if (isSize) {
                               _applyCardSize();
+                            } else if (isBackground) {
+                              _applyVideoBackground();
                             } else {
                               _applyCardStyle();
                             }

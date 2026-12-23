@@ -86,8 +86,9 @@ class RetroAchievementsService {
     'gbc': 6,
     'gba': 5,
     'n64': 2,
+    'gc': 16,
     'gcn': 16,
-    'wii': 82,
+    'wii': 19,
     'nds': 18,
     // Reserved console ID, not an assertion of native achievement support.
     // The central capability policy keeps 3DS disabled until official rollout.

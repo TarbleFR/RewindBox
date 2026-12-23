@@ -55,7 +55,8 @@ void main() {
     ).readAsStringSync();
 
     expect(dialog, contains('_showsRecursiveScan'));
-    expect(dialog, contains("{'gc', 'wii', 'ps2', 'ps3'}"));
+    // Switch 2 joined the embedded libraries without a recursive scan (6d492d75).
+    expect(dialog, contains("{'gc', 'wii', 'ps2', 'ps3', 'switch2'}"));
     expect(tabs, contains('if (_showsRecursiveScan)'));
     expect(list, contains('Armsx2MultiDeleteDialog.show'));
     expect(deletion, contains('linkedArmsx2GameFolderPath'));
@@ -79,7 +80,17 @@ void main() {
       'packages/armsx2_internal_bridge/ios/Classes/Armsx2SessionMenu.mm',
     ).readAsStringSync();
 
-    expect(abi, contains('NEO_ARMSX2_ABI_VERSION 9u'));
+    expect(abi, contains('NEO_ARMSX2_ABI_VERSION 11u'));
+    // ABI 10: Metal & Vulkan graphics parameters and renderer switching.
+    expect(abi, contains('get_graphics_settings_json'));
+    expect(abi, contains('set_graphics_setting'));
+    expect(abi, contains('NEO_ARMSX2_RENDERER_METAL 17'));
+    expect(abi, contains('NEO_ARMSX2_RENDERER_VULKAN 14'));
+    expect(core, contains('ARMSX2MetalSettings.inc'));
+    expect(plugin, contains('get_graphics_settings_json'));
+    expect(plugin, contains('graphicsAvailability'));
+    expect(sessionMenu, contains('armsx2.menu.metalVulkan'));
+    expect(sessionMenu, contains('ARMSX2MenuMetalVulkan'));
     // ABI 8 (Build 485): HD replacement textures of the running game.
     expect(abi, contains('get_texture_replacements_json'));
     expect(abi, contains('set_texture_replacements'));

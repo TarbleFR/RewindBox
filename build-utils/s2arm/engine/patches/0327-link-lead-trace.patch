@@ -1,0 +1,429 @@
+diff --git a/graphics/nvn/gfx/nvn/hle_nvn.c b/graphics/nvn/gfx/nvn/hle_nvn.c
+index ff1bf06..d9e2eeb 100644
+--- a/graphics/nvn/gfx/nvn/hle_nvn.c
++++ b/graphics/nvn/gfx/nvn/hle_nvn.c
+@@ -3733,6 +3733,22 @@ static void rb_display_deadline(unsigned hold, double actual, double prev) {
+         } else g_display_run = 0;
+     }
+ }
++// RewindBox (lean 0327): the displayed causes of the frames the exact-rate display link took (nvn_mtl.m keeps each take's target and cause with its presented time,
++//   rb_link_lead.h rb_shown_note): every 300 frames, the late intervals by cause (a take after an empty callback, after a skipped callback, another late take, or
++//   shown after its target), the intervals by class and the short ones. Other titles and back ends have no target: no line. S2A_RB_LINK_LEAD_TRACE=0: no line
++#include "rb_link_lead.h"
++static int rb_link_lead_trace(void) {
++    static int v = -1;   // the game's presenting thread (the displayed block below)
++    if (v < 0) { const char *e = getenv("S2A_RB_LINK_LEAD_TRACE"); v = !(e && !strcmp(e, "0")); }
++    return v;
++}
++double nvn_be_presented_ex(uint64_t n, double *target, int *take);   // not in nvn_obj.h (a key input of the direct packing stage, nvn2_cmd.h)
++__attribute__((weak)) double nvn_be_presented_ex(uint64_t n, double *target, int *take) {   // nvn_mtl.m has the strong definition; other back ends know no target
++    if (target) *target = 0;
++    if (take) *take = 0;
++    return nvn_be_presented_time(n);
++}
++static rb_shown_causes g_rb_shown;   // the presenting thread
+ static double pres_expect_ms(unsigned hold) {
+     if (hold) return hold * (1000.0 / 60);
+     return 1000.0 * nvn_fps_period(1.0 / nvn_be_fps_target());
+@@ -4041,6 +4057,13 @@ static void tsummary(uint64_t frame) {
+       LOG("[nvn] displayed GPU deadlines up to frame %llu: paired %u, late with GPU ending before interval-derived deadline %u; this is not a requested drawable deadline",
+           frame, g_display_gpu_known, g_display_gpu_early_late);
+       g_display_gpu_known = g_display_gpu_early_late = g_display_trace_lines = 0;
++      if (g_rb_shown.known) {   // RewindBox (lean 0327)
++          const rb_shown_causes c = g_rb_shown;
++          LOG("[nvn] displayed causes up to frame %llu: late %u: take after empty callback %u, take after skipped callback %u, other late take %u, presented after target %u (p50 %g ms), unknown %u; intervals <=35/<=52/<=69/>69 ms %u/%u/%u/%u; short %u; known %u",
++              (unsigned long long)frame, c.late[0] + c.late[1] + c.late[2] + c.after_target + c.unknown, c.late[0], c.late[1], c.late[2], c.after_target, rb_lead_pct(&c.after, 50), c.unknown,
++              c.cls[0], c.cls[1], c.cls[2], c.cls[3], c.shorter, c.known);
++          g_rb_shown = (rb_shown_causes){0};
++      }
+       g_display_max_run = g_display_run;
+       g_display_run2 = g_display_run3 = g_display_run5 = g_display_missed_slots = 0;
+       g_display_covered_s = 0;
+@@ -5086,14 +5109,16 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
+     unsigned rb_fb30_cls = 0; double rb_fb30_shown = 0;   // RewindBox (patch 0349): the interval judged at this present, for rb_fb30_frame
+     if (o->presents > 9) { uint64_t n = o->presents - 8;
+         unsigned hold = rb_shown_hold(samples, n);
+-        double a_ = nvn_be_presented_time(samples->tickets[n % RB_PRESENT_HISTORY]);
+-        double b_ = nvn_be_presented_time(samples->tickets[(n - 1) % RB_PRESENT_HISTORY]);
++        const int rb_lead = rb_link_lead_trace(); double rb_ta = 0, rb_tb = 0; int rb_take = 0;   // RewindBox (lean 0327): the targets the link took both frames for, this one's take cause
++        double a_ = rb_lead ? nvn_be_presented_ex(samples->tickets[n % RB_PRESENT_HISTORY], &rb_ta, &rb_take) : nvn_be_presented_time(samples->tickets[n % RB_PRESENT_HISTORY]);
++        double b_ = rb_lead ? nvn_be_presented_ex(samples->tickets[(n - 1) % RB_PRESENT_HISTORY], &rb_tb, NULL) : nvn_be_presented_time(samples->tickets[(n - 1) % RB_PRESENT_HISTORY]);
+         if (a_ > 0 && a_ > g_visible_last) {
+             if (!g_visible_count++) g_visible_first=a_;
+             g_visible_last=a_;
+         } else if (a_ >= 0) g_visible_unknown++;
+         if (a_ < 0) trow(f - 8, "@presented_ms", -1); else if (a_ > 0 && b_ > 0) trow(f - 8, "@presented_ms", (a_ - b_) * 1e3);
+         rb_display_deadline(hold, a_, b_);
++        if (rb_lead) rb_shown_note(&g_rb_shown, hold, a_, b_, rb_ta, rb_tb, rb_take);   // RewindBox (lean 0327)
+         rb_fb30_cls = hold; rb_fb30_shown = a_ < 0 ? -1 : a_ > 0 && b_ > 0 && a_ > b_ ? (a_ - b_) * 1e3 : 0;   // RewindBox (patch 0349): as rb_display_deadline reads them
+         if (f >= 8 && a_ > b_ && b_ > 0) {
+             uint64_t gpu0, gpu1;
+@@ -6579,6 +6604,7 @@ int dm_nvn_shutdown_session(void) {
+     g_display_run = g_display_max_run = g_display_run2 = g_display_run3 = g_display_run5 = g_display_missed_slots = 0;
+     g_display_covered_s = 0;
+     g_display_gpu_known = g_display_gpu_early_late = g_display_trace_lines = 0;
++    g_rb_shown = (rb_shown_causes){0};   // RewindBox (lean 0327)
+     // 当前设备指向上一局游戏内存里的设备结构：那片内存随会话撤掉，新局 nvnDeviceInitialize 读它的标记就 SIGBUS（11-06 索尼克×夏特切到序号 1，
+     //   h_nvnDeviceInitialize+0x44 读 g_cur_dev 0x75c61bf928）。同程序进程内重启同理，新局重新登记
+     atomic_store(&g_cur_dev, NULL);
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index f9988bb..c29fab1 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -27749,7 +27749,7 @@ void ts_after(void) {
+ }
+ // Ring of actual presentation times: present sequence number -> presentedTime (seconds; -1 = dropped by the system, not presented)
+ #define PRING 1024
+-typedef struct { uint64_t n; double t; } pres_ent;
++typedef struct { uint64_t n; double t; double target; int take; } pres_ent;   // RewindBox (lean 0327): target, take: the exact-rate link take's target and cause (rb_link_lead.h), 0 otherwise
+ static pres_ent g_pres[PRING];
+ static os_unfair_lock g_pres_lock = OS_UNFAIR_LOCK_INIT;
+ // Completion callbacks, the link, the watchdog and the game sample this ring
+@@ -27757,7 +27757,13 @@ static os_unfair_lock g_pres_lock = OS_UNFAIR_LOCK_INIT;
+ static void present_store(uint64_t n, double t) {
+     os_unfair_lock_lock(&g_pres_lock);
+     pres_ent *slot = &g_pres[n % PRING];
+-    if (n >= slot->n) *slot = (pres_ent){n, t};
++    if (n >= slot->n) *slot = (pres_ent){n, t, 0, 0};   // RewindBox (lean 0327): no target
++    os_unfair_lock_unlock(&g_pres_lock);
++}
++static void present_store_ex(uint64_t n, double t, double target, int take) {   // RewindBox (lean 0327): present_store with the take's target and cause
++    os_unfair_lock_lock(&g_pres_lock);
++    pres_ent *slot = &g_pres[n % PRING];
++    if (n >= slot->n) *slot = (pres_ent){n, t, target, take};
+     os_unfair_lock_unlock(&g_pres_lock);
+ }
+ // Get the actual presentation time of the nth present (returns 0 if not ready, -1 if dropped)
+@@ -27767,6 +27773,18 @@ double nvn_be_presented_time(uint64_t n) {
+     os_unfair_lock_unlock(&g_pres_lock);
+     return n && e.n == n ? e.t : 0;
+ }
++// RewindBox (lean 0327): nvn_be_presented_time with the target the exact-rate link took the present for and the take's cause (0 when not known). Declared here and
++//   at hle_nvn.c's weak default, not in nvn_obj.h (a key input of the direct packing stage, nvn2_cmd.h)
++double nvn_be_presented_ex(uint64_t n, double *target, int *take);
++double nvn_be_presented_ex(uint64_t n, double *target, int *take) {
++    os_unfair_lock_lock(&g_pres_lock);
++    pres_ent e = g_pres[n % PRING];
++    os_unfair_lock_unlock(&g_pres_lock);
++    const int hit = n && e.n == n;
++    if (target) *target = hit ? e.target : 0;
++    if (take) *take = hit ? e.take : 0;
++    return hit ? e.t : 0;
++}
+ static _Atomic uint64_t g_drawable_ns;   // Accumulated wall clock waiting for nextDrawable in present (timing instrumentation)
+ uint64_t nvn_be_drawable_ns_take(void) { return atomic_exchange(&g_drawable_ns, 0); }
+ // Maximum refresh rate (Hz) of the screen when there is a window; returns 0 without a window. Mac uses CoreGraphics display modes (thread-safe C interface; the present configuration is read on the game thread)
+@@ -27955,12 +27973,15 @@ static int present_encode_m4(id<MTL4CommandBuffer> cb, id<MTLTexture> src, id<MT
+     return present_blit_m4_ex(cb, out, dst, NULL, g_present_uv[slot], g_present_args, NO, NO);
+ }
+ static double g_link_it_tin;   // Enqueue time of the frame the display-link callback is presenting (read and written only on the display-link thread)
++static __thread double t_rb_take_target;   // RewindBox (lean 0327): while present_now runs for an exact-rate link take with the lead trace on, the take's target (0 otherwise)
++static __thread int t_rb_take_cause;       // RewindBox (lean 0327): and that take's cause (rb_link_lead.h RB_TAKE_*), both set by the link callback
+ #if !TARGET_OS_SIMULATOR
+ static void present_note(id<CAMetalDrawable> dr, uint64_t pn) {   // pn: the game's present sequence number (ticket number)
+     uint64_t rb_generation = s2a_rb_bench_present_begin ? s2a_rb_bench_present_begin() : 0;
++    const double rb_target = t_rb_take_target; const int rb_take = t_rb_take_cause;   // RewindBox (lean 0327): they travel with the frame in the ring (hle_nvn.c's displayed causes)
+     [dr addPresentedHandler:^(id<MTLDrawable> d) {   // Actual presentation time (the time this frame is really put on screen, CACurrentMediaTime base)
+         CFTimeInterval tt = d.presentedTime;
+-        present_store(pn, tt > 0 ? tt : -1);
++        if (rb_target > 0) present_store_ex(pn, tt > 0 ? tt : -1, rb_target, rb_take); else present_store(pn, tt > 0 ? tt : -1);
+         if (rb_generation && s2a_rb_bench_presented) s2a_rb_bench_presented(rb_generation, tt);
+     }];
+ }
+@@ -28001,6 +28022,17 @@ __attribute__((weak)) int nvn_rb_fb30_holding(void) { return 0; }   // RewindBox
+ // RewindBox (patch 0351): for hle_nvn.c's [rb-speed] line: frame interpolation on (1) or not, and the interpolated and real frames it has shown (presentedTime > 0)
+ int nvn_rb_fi_shown(uint64_t *mid, uint64_t *real);
+ int nvn_rb_fi_shown(uint64_t *mid, uint64_t *real) { *mid = atomic_load(&g_fi_on_mid); *real = atomic_load(&g_fi_on_real); return atomic_load_explicit(&g_fi_state, memory_order_acquire) == 1; }
++// RewindBox (lean 0327): the exact-rate link's lead trace (rb_link_lead.h): the callback's leads to its target and commit deadline, skipped targets, the queue wait,
++//   the late takes by cause, the callback's present time and the present command buffer's GPU end against the target, appended to the [rb-link] line every 300
++//   callbacks at 30 and 60 Hz. Under promotion pacing the lead / e2e line below is off (patch 0237), and 0326's 30 FPS on the 60 Hz link wants the leads at both
++//   rates. S2A_RB_LINK_LEAD_TRACE=0: nothing measured, the lines as before
++#include "rb_link_lead.h"
++static int rb_link_lead_on(void) {
++    static int v = -1;   // the display link's thread only (the callback, and present_now when it gets a target)
++    if (v < 0) { const char *e = getenv("S2A_RB_LINK_LEAD_TRACE"); v = !(e && !strcmp(e, "0")); }
++    return v;
++}
++static rb_lead_gpu g_rb_lead_gpu[3];   // RewindBox (lean 0327): by present slot (alloc_i), the last link present's GPU end against its target; g_pq_mu
+ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t ticket, const int crop[4], id<CAMetalDrawable> supplied, double target_ts) {
+     if (mtl_gpu_halted()) { atomic_fetch_add_explicit(&g_gpu_refused, 1, memory_order_relaxed); return 0; }   // GPU 安全停：不取画布、不交上屏（调用方按「没交」把票记完成）
+     if (g_present_stall_ns) { struct timespec ts = {0, (long)g_present_stall_ns}; nanosleep(&ts, NULL); }
+@@ -28169,9 +28201,13 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
+         fb_add(o, ^(id<MTL4CommitFeedback> f) { if (!f.error) rb_dark_sampled(b, texels, layout, frame, ticket, f.GPUStartTime, f.GPUEndTime); }); }
+     NvPresentAA *aa = g_present_aa ? g_present_aa_slots[alloc_i] : nil;
+     NvPresentFX *fxs = g_present_fx ? g_present_fx_slots[alloc_i] : nil;   // 这一帧没用 MetalFX 时也标：槽里的图只要在途就不能被下一次重建换掉
++    const double lead_target = target_ts > 0 && rb_link_lead_on() && rb_promotion_on() ? target_ts : 0;   // RewindBox (lean 0327): only the exact-rate link's presents (Metal 4)
+     fb_add(o, ^(id<MTL4CommitFeedback> f) {
+         if (f.error && !mtl_gpu_cb_error(f.error, "present", ticket)) MLOG("【红】 display command buffer error: %s", f.error.description.UTF8String);
+-        pthread_mutex_lock(&g_pq_mu); g_present_slot_done[alloc_i] = ticket; if (aa) aa->busy = NO; if (fxs) fxs->busy = NO; rb_present_complete(ticket); g_pq_inflight--; pthread_cond_broadcast(&g_pq_cv); pthread_mutex_unlock(&g_pq_mu);
++        const double gpu_end = lead_target > 0 && !f.error ? f.GPUEndTime : 0;   // RewindBox (lean 0327): CACurrentMediaTime base, as the target
++        pthread_mutex_lock(&g_pq_mu); g_present_slot_done[alloc_i] = ticket; if (aa) aa->busy = NO; if (fxs) fxs->busy = NO; rb_present_complete(ticket); g_pq_inflight--;
++        if (lead_target > 0) g_rb_lead_gpu[alloc_i] = (rb_lead_gpu){ticket, gpu_end > 0 ? (lead_target - gpu_end) * 1e3 : NAN};   // RewindBox (lean 0327): in the section already locked
++        pthread_cond_broadcast(&g_pq_cv); pthread_mutex_unlock(&g_pq_mu);
+     });
+     pthread_mutex_lock(&g_pq_mu); if (aa) aa->busy = YES; if (fxs) fxs->busy = YES; g_pq_inflight++; pthread_mutex_unlock(&g_pq_mu);
+     if (g_m3) { present_m3(cb3, dr, ticket, period, target_ts); m3_commit(cb3, o, nil, 0); }
+@@ -28254,6 +28290,8 @@ typedef struct {
+     rb_display_phase _phase;
+     rb_link_window _window;
+     int _windowHz;
++    rb_link_lead _lead;              // RewindBox (lean 0327): the window's lead trace, outside rb_link_window (copied for the line only when the trace is on)
++    rb_link_lead_state _leadState;   // RewindBox (lean 0327): kept from window to window, reset with _phase
+ }
+ @end
+ 
+@@ -28319,25 +28357,37 @@ static void rb_release_link_rt(uint64_t now) {
+         _phase = (rb_display_phase){0};
+         _window = (rb_link_window){0};
+         _windowHz = exact_hz;
++        if (exact_hz && rb_link_lead_on()) _leadState = (rb_link_lead_state){0};   // RewindBox (lean 0327)
+     }
+     if (!active) exact_hz = 0;
++    const int lead = exact_hz && rb_link_lead_on();   // RewindBox (lean 0327): the lead trace, exact-rate link only
+     if (exact_hz) {
+         // Report the completed window before accounting this callback. No I/O
+         // or percentile sorting between commit, signalDrawable and present.
+         if (_window.raw == 300) {
+             const rb_link_window w = _window;
+             double hz = arrival > w.first_arrival ? w.raw * 1e9 / (arrival - w.first_arrival) : 0;
+-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
++            if (!lead) dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                 MLOG("[rb-link] requested_hz=%d callback_hz=%.2f callbacks=%u filtered=%u held=%u empty_queue=%u gpu_slot_busy=%u no_drawable=%u submitted=%u failed=%u merged=%u missed_submit_deadline=%u max_queue_ms=%.2f",
+                      exact_hz, hz, w.raw, w.filtered, w.held, w.empty, w.busy, w.missing_drawable, w.submitted, w.failed, w.merged, w.late, w.queue_max_ms);
+             });
++            else {   // RewindBox (lean 0327): the same line with the lead trace's fields at its end; their percentiles are read on the utility queue (rb_link_lead_format)
++                const rb_link_lead l = _lead;
++                dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
++                    char more[RB_LINK_LEAD_TEXT];
++                    rb_link_lead_format(more, sizeof more, &l);
++                    MLOG("[rb-link] requested_hz=%d callback_hz=%.2f callbacks=%u filtered=%u held=%u empty_queue=%u gpu_slot_busy=%u no_drawable=%u submitted=%u failed=%u merged=%u missed_submit_deadline=%u max_queue_ms=%.2f%s",
++                         exact_hz, hz, w.raw, w.filtered, w.held, w.empty, w.busy, w.missing_drawable, w.submitted, w.failed, w.merged, w.late, w.queue_max_ms, more);
++                });
++            }
+             _window = (rb_link_window){0};
+         }
+-        if (!_window.raw++) _window.first_arrival = arrival;
++        if (!_window.raw++) { _window.first_arrival = arrival; if (lead) rb_link_lead_reset(&_lead); }   // RewindBox (lean 0327): the lead trace starts with the window
+         if (!rb_display_tick(&_phase, exact_hz, update.targetPresentationTimestamp)) {
+             _window.filtered++;
+             return;
+         }
++        if (lead) rb_link_lead_callback(&_lead, &_leadState, exact_hz, update.targetPresentationTimestamp, update.targetTimestamp, arrival / 1e9);   // RewindBox (lean 0327): now_ns is CACurrentMediaTime's clock
+     }
+     double tol = 0.002;   // tol: how early a tick may come and still end a hold (below)
+     if (vp > 0) {   // virtual ticks: only the refresh nearest each slot of a steady clock at the wanted rate counts (link_range)
+@@ -28361,7 +28411,10 @@ static void rb_release_link_rt(uint64_t now) {
+     if (!g_dm_present_link || g_pq_read == g_pq_in) {
+         if (exact_hz) {
+             if (update.targetPresentationTimestamp < g_link_hold_until - tol) _window.held++;
+-            else _window.empty++;
++            else {
++                _window.empty++;
++                if (lead && g_dm_present_link) rb_link_lead_empty(&_lead, &_leadState, arrival / 1e9, g_pq_in ? g_pq[(g_pq_in - 1) % PQ].t_in : 0);   // RewindBox (lean 0327): under g_pq_mu
++            }
+         }
+         pthread_mutex_unlock(&g_pq_mu);
+         return;
+@@ -28390,9 +28443,15 @@ static void rb_release_link_rt(uint64_t now) {
+         return;
+     }
+     pq_item it = g_pq[(ticket - 1) % PQ]; g_link_it_tin = it.t_in;
++    int take_cause = RB_TAKE_UNKNOWN;   // RewindBox (lean 0327)
+     if (exact_hz) {
+         _window.merged += (unsigned)(ticket - first);
+-        _window.queue_max_ms = fmax(_window.queue_max_ms, (CACurrentMediaTime() - it.t_in) * 1000.0);
++        const double queued_ms = (CACurrentMediaTime() - it.t_in) * 1000.0;
++        _window.queue_max_ms = fmax(_window.queue_max_ms, queued_ms);
++        if (lead) {   // RewindBox (lean 0327): under g_pq_mu, g_link_hold_until still the shown frame's hold
++            take_cause = rb_link_lead_take(&_lead, &_leadState, update.targetPresentationTimestamp, g_link_hold_until, exact_hz, it.t_in, queued_ms);
++            rb_link_lead_gpu(&_lead, &_leadState, g_rb_lead_gpu);
++        }
+     }
+     g_pq_read = ticket;
+     if (ticket > first) { g_link_dropped += ticket - first; for (uint64_t k = first; k < ticket; k++) { present_store(k, -1); rb_present_complete(k); } }   // Old frames merged and dropped are recorded as "not presented", so the present statistics honestly count them as dropped frames
+@@ -28403,11 +28462,15 @@ static void rb_release_link_rt(uint64_t now) {
+     t_rb_present_hold = it.display_hold;   // RewindBox (patch 0345 review)
+     t_rb_fb30_frame = it.fb30;   // RewindBox (patch 0349)
+     t_rb_present_tin = it.t_in;   // RewindBox (patch 0675)
++    if (lead) { t_rb_take_target = update.targetPresentationTimestamp; t_rb_take_cause = take_cause; }   // RewindBox (lean 0327): for present_note
+     @autoreleasepool { submitted = present_now(&it.t, it.period, it.frame, ticket, it.crop, drawable, update.targetPresentationTimestamp); }
++    if (lead) { t_rb_take_target = 0; t_rb_take_cause = RB_TAKE_UNKNOWN; }   // RewindBox (lean 0327)
+     if (exact_hz) {
+         if (submitted) {
+             _window.submitted++;
+-            if (update.targetTimestamp > 0 && CACurrentMediaTime() > update.targetTimestamp) _window.late++;
++            const double done = update.targetTimestamp > 0 || lead ? CACurrentMediaTime() : 0;   // RewindBox (lean 0327): the clock read below, kept for the present time too
++            if (update.targetTimestamp > 0 && done > update.targetTimestamp) _window.late++;
++            if (lead) rb_lead_add(&_lead.present, (done - arrival / 1e9) * 1e3);   // RewindBox (lean 0327): from the callback's arrival to present_now's return
+         } else _window.failed++;
+     }
+     g_link_hold_until = rb_link_hold_deadline(submitted, update.targetPresentationTimestamp, it.display_hold);
+diff --git a/graphics/nvn/gfx/nvn/rb_link_lead.h b/graphics/nvn/gfx/nvn/rb_link_lead.h
+new file mode 100644
+index 0000000..dfd564c
+--- /dev/null
++++ b/graphics/nvn/gfx/nvn/rb_link_lead.h
+@@ -0,0 +1,163 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++#include <math.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++
++// RewindBox (lean 0327): the exact-rate display link's lead trace (S2A_RB_LINK_LEAD_TRACE, on unless "0"). nvn_mtl.m fills an rb_link_lead per [rb-link] window
++//   on the link's thread (no lock, I/O or allocation: a histogram add is a few compares and two increments) and appends the fields of rb_link_lead_format to that
++//   line; the percentiles are read by a bin scan in the block it dispatches to the utility queue. hle_nvn.c counts the displayed causes (rb_shown_note) on the
++//   game's presenting thread. A percentile is the floor of its bin (1 ms bins, 0.1 ms for present_ms); a value below or above a histogram's range is counted in
++//   its first or last bin: queue_wait, empty_age, enqueue_after_empty and the shown lateness 0..95 ms, lead and commit_lead -16..79 ms, blit_slack -48..47 ms,
++//   present 0..9.5 ms. A value that is not finite is not counted. An empty histogram prints RB_LEAD_NONE (-999).
++enum { RB_LEAD_BINS = 96, RB_LEAD_NONE = -999, RB_LINK_LEAD_TEXT = 768 };
++typedef struct {
++    uint16_t bin[RB_LEAD_BINS];
++    uint16_t n;        // samples; a full histogram (65535) takes no more
++    int16_t lo;        // ms at the floor of the first bin
++    uint16_t tenths;   // bin width in tenths of a ms; 0: not set up, takes nothing
++} rb_lead_hist;
++
++static inline void rb_lead_hist_init(rb_lead_hist *h, int lo, unsigned tenths) {
++    memset(h, 0, sizeof *h);
++    h->lo = (int16_t)lo;
++    h->tenths = (uint16_t)tenths;
++}
++static inline void rb_lead_add(rb_lead_hist *h, double ms) {
++    if (!h->tenths || h->n == UINT16_MAX || !isfinite(ms)) return;
++    double i = floor((ms - h->lo) * 10.0 / h->tenths);
++    if (i < 0) i = 0;
++    if (i > RB_LEAD_BINS - 1) i = RB_LEAD_BINS - 1;
++    h->bin[(int)i]++;
++    h->n++;
++}
++// Nearest rank: the floor of the bin that holds the pct-th percentile
++static inline double rb_lead_pct(const rb_lead_hist *h, unsigned pct) {
++    if (!h->n) return RB_LEAD_NONE;
++    unsigned rank = ((unsigned)h->n * pct + 99u) / 100u, seen = 0;
++    if (!rank) rank = 1;
++    for (int i = 0; i < RB_LEAD_BINS; ++i) {
++        seen += h->bin[i];
++        if (seen >= rank) return h->lo + i * h->tenths / 10.0;
++    }
++    return h->lo + (RB_LEAD_BINS - 1) * h->tenths / 10.0;
++}
++
++// Why a frame was taken after the first callback that could show it (its hold over)
++enum { RB_TAKE_UNKNOWN, RB_TAKE_ONTIME, RB_TAKE_ENQUEUE, RB_TAKE_SKIP, RB_TAKE_OTHER };
++typedef struct {
++    rb_lead_hist queue_wait, lead, commit_lead, empty_age, enqueue_after_empty, present, blit_slack;
++    unsigned after_commit, skipped, skipped_periods, late[3], blit_after, blit_unknown;   // late: by cause, RB_TAKE_ENQUEUE first
++} rb_link_lead;   // one [rb-link] window
++typedef struct {
++    double last_target, empty_at;   // the last accepted callback's target; the arrival of the first empty callback past the hold since the last take (0: none)
++    double last_take;               // the last take's target: without a hold (a frame of 25 ms or less) the next frame is due one link period after it
++    int skipped, gpu_armed;         // a target skipped since the last take; the GPU records were read once since the reset
++    uint64_t gpu_seen[3];           // the last ticket read from each present slot's GPU record
++} rb_link_lead_state;   // kept from window to window, reset with the window's rate
++typedef struct { uint64_t ticket; double slack_ms; } rb_lead_gpu;   // a link present's target less its GPU end (ms), NAN when not known
++
++static inline void rb_link_lead_reset(rb_link_lead *l) {
++    memset(l, 0, sizeof *l);
++    rb_lead_hist_init(&l->queue_wait, 0, 10);
++    rb_lead_hist_init(&l->lead, -16, 10);
++    rb_lead_hist_init(&l->commit_lead, -16, 10);
++    rb_lead_hist_init(&l->empty_age, 0, 10);
++    rb_lead_hist_init(&l->enqueue_after_empty, 0, 10);
++    rb_lead_hist_init(&l->present, 0, 1);
++    rb_lead_hist_init(&l->blit_slack, -48, 10);
++}
++// An accepted callback: tp its targetPresentationTimestamp, tt its targetTimestamp (the commit deadline), now its arrival (s, the same clock)
++static inline void rb_link_lead_callback(rb_link_lead *l, rb_link_lead_state *s, int hz, double tp, double tt, double now) {
++    if (hz <= 0 || !(tp > 0) || !isfinite(tp)) return;
++    rb_lead_add(&l->lead, (tp - now) * 1e3);
++    if (tt > 0) {
++        rb_lead_add(&l->commit_lead, (tt - now) * 1e3);
++        if (now > tt) l->after_commit++;
++    }
++    if (s->last_target > 0 && tp - s->last_target > 1.5 / hz) {
++        const long gap = lround((tp - s->last_target) * hz);
++        l->skipped++;
++        if (gap > 1) l->skipped_periods += (unsigned)(gap - 1);
++        s->skipped = 1;
++    }
++    s->last_target = tp;
++}
++// A callback past the hold that found the queue empty; newest_t_in: when the last frame was queued (0: none)
++static inline void rb_link_lead_empty(rb_link_lead *l, rb_link_lead_state *s, double now, double newest_t_in) {
++    if (newest_t_in > 0) rb_lead_add(&l->empty_age, (now - newest_t_in) * 1e3);
++    if (!(s->empty_at > 0)) s->empty_at = now;
++}
++// due: the end of the shown frame's hold, or one link period after the last take without a hold (0: not known)
++static inline int rb_take_cause(double tp, double due, double period, double empty_at, double t_in, int skipped) {
++    if (!(due > 0)) return RB_TAKE_UNKNOWN;
++    if (tp <= due + period / 2) return RB_TAKE_ONTIME;
++    if (empty_at > 0 && t_in > empty_at) return RB_TAKE_ENQUEUE;
++    if (skipped) return RB_TAKE_SKIP;
++    return RB_TAKE_OTHER;
++}
++// A take: hold_until is the hold of the frame on screen (g_link_hold_until before this take, 0 without a hold), t_in when this frame was queued
++static inline int rb_link_lead_take(rb_link_lead *l, rb_link_lead_state *s, double tp, double hold_until, int hz, double t_in, double queued_ms) {
++    const double per = hz > 0 ? 1.0 / hz : 0;
++    const double due = hold_until > 0 ? hold_until : s->last_take > 0 ? s->last_take + per : 0;
++    const int cause = rb_take_cause(tp, due, per, s->empty_at, t_in, s->skipped);
++    s->last_take = tp;
++    rb_lead_add(&l->queue_wait, queued_ms);
++    if (s->empty_at > 0 && t_in > s->empty_at) rb_lead_add(&l->enqueue_after_empty, (t_in - s->empty_at) * 1e3);
++    if (cause >= RB_TAKE_ENQUEUE && cause <= RB_TAKE_OTHER) l->late[cause - RB_TAKE_ENQUEUE]++;
++    s->empty_at = 0;
++    s->skipped = 0;
++    return cause;
++}
++// The present slots' GPU records (under the caller's g_pq_mu): each new ticket once. The first read after a reset only notes the tickets
++static inline void rb_link_lead_gpu(rb_link_lead *l, rb_link_lead_state *s, const rb_lead_gpu rec[3]) {
++    for (int i = 0; i < 3; ++i) {
++        if (rec[i].ticket <= s->gpu_seen[i]) continue;
++        s->gpu_seen[i] = rec[i].ticket;
++        if (!s->gpu_armed) continue;
++        if (!isfinite(rec[i].slack_ms)) {
++            l->blit_unknown++;
++            continue;
++        }
++        rb_lead_add(&l->blit_slack, rec[i].slack_ms);
++        if (rec[i].slack_ms < 0) l->blit_after++;
++    }
++    s->gpu_armed = 1;
++}
++// The fields appended to the [rb-link] line (utility queue)
++static inline int rb_link_lead_format(char *out, size_t size, const rb_link_lead *l) {
++    return snprintf(out, size, " queue_wait_ms_p50=%g queue_wait_ms_p95=%g lead_ms_p5=%g lead_ms_p50=%g lead_ms_p95=%g commit_lead_ms_p5=%g commit_lead_ms_p50=%g"
++                    " commit_lead_ms_p95=%g after_commit=%u skipped_targets=%u skipped_periods=%u empty_age_ms_p50=%g empty_age_ms_p95=%g late_take_after_empty=%u"
++                    " late_take_after_skip=%u late_take_other=%u enqueue_after_empty_ms_p50=%g enqueue_after_empty_ms_p95=%g present_ms_p50=%g present_ms_p95=%g"
++                    " blit_slack_ms_p5=%g blit_slack_ms_p50=%g blit_slack_ms_p95=%g blit_after_target=%u blit_unknown=%u",
++                    rb_lead_pct(&l->queue_wait, 50), rb_lead_pct(&l->queue_wait, 95), rb_lead_pct(&l->lead, 5), rb_lead_pct(&l->lead, 50),
++                    rb_lead_pct(&l->lead, 95), rb_lead_pct(&l->commit_lead, 5), rb_lead_pct(&l->commit_lead, 50), rb_lead_pct(&l->commit_lead, 95),
++                    l->after_commit, l->skipped, l->skipped_periods, rb_lead_pct(&l->empty_age, 50), rb_lead_pct(&l->empty_age, 95), l->late[0], l->late[1],
++                    l->late[2], rb_lead_pct(&l->enqueue_after_empty, 50), rb_lead_pct(&l->enqueue_after_empty, 95), rb_lead_pct(&l->present, 50),
++                    rb_lead_pct(&l->present, 95), rb_lead_pct(&l->blit_slack, 5), rb_lead_pct(&l->blit_slack, 50), rb_lead_pct(&l->blit_slack, 95),
++                    l->blit_after, l->blit_unknown);
++}
++
++// hle_nvn.c: the displayed intervals of frames the exact-rate link took (a target travels with them), by class and, when late, by cause
++typedef struct {
++    unsigned known, cls[4], shorter, late[3], after_target, unknown;   // cls: <=35, <=52, <=69, >69 ms; late: by take cause, RB_TAKE_ENQUEUE first
++    rb_lead_hist after;   // how long after its target a frame taken in time was shown (ms)
++} rb_shown_causes;
++// a, b: when this frame and the one before were shown (s); ta, tb: the targets they were taken for (0: not known); take: this frame's take cause
++static inline void rb_shown_note(rb_shown_causes *c, unsigned hold, double a, double b, double ta, double tb, int take) {
++    if (!(ta > 0) || hold < 1 || hold > 2 || !(b > 0) || !(a > b)) return;
++    if (!c->after.tenths) rb_lead_hist_init(&c->after, 0, 10);
++    const double dt = (a - b) * 1e3, per = hold * 1000.0 / 60;
++    c->known++;
++    c->cls[dt <= 35 ? 0 : dt <= 52 ? 1 : dt <= 69 ? 2 : 3]++;
++    if (dt < per - 2) c->shorter++;
++    if (!(dt > per + 0.1)) return;   // on time, by rb_display_deadline's threshold
++    if (tb > 0 && (ta - tb) * 1e3 > per + 1) {   // taken for a later target than the frame before's plus its interval: the take was late
++        if (take >= RB_TAKE_ENQUEUE && take <= RB_TAKE_OTHER) c->late[take - RB_TAKE_ENQUEUE]++;
++        else c->unknown++;
++    } else if ((a - ta) * 1e3 > 1) {   // taken in time, shown after its target
++        c->after_target++;
++        rb_lead_add(&c->after, (a - ta) * 1e3);
++    } else c->unknown++;
++}

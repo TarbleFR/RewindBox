@@ -1,0 +1,113 @@
+{
+  "mode": "cold",
+  "commit": "8f0ba807ef27ad098180ce3de2ad3ca40ddbf6fc",
+  "phases": [
+    {
+      "phase": "dart_dependencies",
+      "seconds": 23.03232304200003,
+      "exitCode": 0
+    },
+    {
+      "phase": "ruby_dependencies",
+      "seconds": 1.7817281250000292,
+      "exitCode": 0
+    },
+    {
+      "phase": "host_scaffold_and_registrant",
+      "seconds": 2.430201792000048,
+      "exitCode": 0
+    },
+    {
+      "phase": "flutter_configuration_and_first_pods",
+      "seconds": 48.12408437500005,
+      "exitCode": 0
+    },
+    {
+      "phase": "cocoa_pods",
+      "seconds": 6.716527792000079,
+      "exitCode": 0
+    },
+    {
+      "phase": "s2arm_cocoa_pods",
+      "seconds": 5.238632625000037,
+      "exitCode": 0
+    },
+    {
+      "phase": "libretro_jit_cocoa_pods",
+      "seconds": 5.225107667000088,
+      "exitCode": 0
+    },
+    {
+      "phase": "xcode_build",
+      "seconds": 568.5497737090001,
+      "exitCode": 0
+    },
+    {
+      "phase": "signature_and_ipa_export",
+      "seconds": 71.56949999999983,
+      "exitCode": 0
+    }
+  ],
+  "flutterTargets": {
+    "targets": [
+      {
+        "name": "gen_localizations",
+        "skipped": true,
+        "succeeded": true,
+        "elapsedMilliseconds": 11
+      },
+      {
+        "name": "gen_dart_plugin_registrant",
+        "skipped": false,
+        "succeeded": true,
+        "elapsedMilliseconds": 528
+      },
+      {
+        "name": "release_unpack_ios",
+        "skipped": false,
+        "succeeded": true,
+        "elapsedMilliseconds": 4180
+      },
+      {
+        "name": "build_hooks",
+        "skipped": false,
+        "succeeded": true,
+        "elapsedMilliseconds": 14867
+      },
+      {
+        "name": "kernel_snapshot_program",
+        "skipped": false,
+        "succeeded": true,
+        "elapsedMilliseconds": 80222
+      },
+      {
+        "name": "link_hooks",
+        "skipped": false,
+        "succeeded": true,
+        "elapsedMilliseconds": 2983
+      },
+      {
+        "name": "install_code_assets",
+        "skipped": false,
+        "succeeded": true,
+        "elapsedMilliseconds": 11428
+      },
+      {
+        "name": "ios_aot",
+        "skipped": false,
+        "succeeded": true,
+        "elapsedMilliseconds": 53067
+      },
+      {
+        "name": "release_ios_bundle_flutter_assets",
+        "skipped": false,
+        "succeeded": true,
+        "elapsedMilliseconds": 8776
+      }
+    ]
+  },
+  "xcodeTaskTimingSummary": "\n\nCompileC (488 tasks) | 505.333 seconds\n\nPhaseScriptExecution (24 tasks) | 217.108 seconds\n\nSwiftCompile (30 tasks) | 167.569 seconds\n\nSwiftDriver (30 tasks) | 60.483 seconds\n\nScanDependencies (358 tasks) | 43.569 seconds\n\nLd (42 tasks) | 30.371 seconds\n\nValidateEmbeddedBinary (10 tasks) | 23.268 seconds\n\nCompileStoryboard (2 tasks) | 20.017 seconds\n\nCompileAssetCatalogVariant (1 task) | 18.404 seconds\n\nGenerateDSYMFile (42 tasks) | 16.503 seconds\n\nExtractAppIntentsMetadata (30 tasks) | 6.339 seconds\n\nCopyPNGFile (66 tasks) | 6.005 seconds\n\nGenerateAssetSymbols (1 task) | 5.652 seconds\n\nCpResource (83 tasks) | 2.257 seconds\n\nCpHeader (323 tasks) | 1.217 seconds\n\nProcessInfoPlistFile (80 tasks) | 1.138 seconds\n\nWriteAuxiliaryFile (1108 tasks) | 0.901 seconds\n\nAppIntentsSSUTraining (21 tasks) | 0.844 seconds\n\nCopySwiftLibs (1 task) | 0.810 seconds\n\nCopy (210 tasks) | 0.676 seconds\n\nTouch (80 tasks) | 0.563 seconds\n\nGenerateTAPI (31 tasks) | 0.543 seconds\n\nRegisterExecutionPolicyException (80 tasks) | 0.521 seconds\n\nLibtool (20 tasks) | 0.272 seconds\n\nSwiftDriver Compilation Requirements (30 tasks) | 0.121 seconds\n\nSwiftGeneratePch (1 task) | 0.094 seconds\n\nCopyStringsFile (12 tasks) | 0.086 seconds\n\nSwiftDriver Compilation (30 tasks) | 0.072 seconds\n\nValidate (1 task) | 0.063 seconds\n\nConcatenate (44 tasks) | 0.059 seconds\n\nLinkStoryboards (1 task) | 0.025 seconds\n\nSwiftMergeGeneratedHeaders (30 tasks) | 0.023 seconds\n\nLinkAssetCatalog (1 task) | 0.008 seconds\n\nCopyPlistFile (1 task) | 0.001 seconds\n\nnote: Run script build phase 'Run Script' will be run during every build because the option to run the script phase \"Based on dependency analysis\" is unchecked. (in target 'Runner' from project 'Runner')\nnote: Run script build phase 'Thin Binary' will be run during every build because the option to run the script phase \"Based on dependency analysis\" is unchecked. (in target 'Runner' from project 'Runner')\nwarning: Run script build phase '[CP-User] Prepare StikJIT framework' will be run during every build because it does not specify any outputs. To address this issue, either add output dependencies to the script phase, or configure it to run in every build by unchecking \"Based on dependency analysis\" in the script phase. (in target 'stikjit_bridge' from project 'Pods')\n** BUILD SUCCEEDED **\n\n",
+  "archive": "SideStore exports the one sealed Payload directly; no Apple exportArchive without profiles",
+  "deviceInstallationTested": false,
+  "retroArchGameplayTested": false
+}

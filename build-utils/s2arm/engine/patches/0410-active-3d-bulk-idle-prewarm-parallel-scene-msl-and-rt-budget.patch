@@ -1,0 +1,372 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RewindBox <rewindbox@local>
+Date: Sun, 13 Dec 2026 14:40:00 +0100
+Subject: [PATCH 0410] Active 3D bulk detection, idle E-core prewarm, parallel scene MSL, and bounded RT budgets
+
+diff --git a/graphics/nvn/gfx/nvn/hle_nvn.c b/graphics/nvn/gfx/nvn/hle_nvn.c
+index a7cf78aa1..4db32a99e 100644
+--- a/graphics/nvn/gfx/nvn/hle_nvn.c
++++ b/graphics/nvn/gfx/nvn/hle_nvn.c
+@@ -3423,6 +3423,36 @@ static int rb_30hz_rt_comp_ms(void) {
+     }
+     return v;
+ }
++static _Atomic int g_rb_active_3d_rt_comp_ms = -1;
++static int rb_active_3d_rt_comp_ms(void) {
++    // RewindBox (patch 0410): during sustained active 3D gameplay at 60 Hz (rb_bulk_busy=1),
++    // the 2 ms / 4 ms presentation tuple is exceeded on 100% of frames (20-24 M cycles/frame),
++    // causing XNU RT overrun demotion to 33-58% P-core @ 1.26 GHz (MKW IPA 922 seg 23).
++    // Use a bounded static 8 ms / 16 ms (48% of 1 core, 2x constraint ratio -> zero XNU
++    // inflation) while active 3D is detected, keeping light 60 FPS menus/pause at 2 ms / 4 ms.
++    // Opt-out via S2A_RB_ACTIVE_3D_RT_COMP_MS=0.
++    int v = atomic_load_explicit(&g_rb_active_3d_rt_comp_ms, memory_order_relaxed);
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_ACTIVE_3D_RT_COMP_MS");
++        v = (e && *e) ? atoi(e) : 8;
++        if (v < 0) v = 0;
++        if (v > 8) v = 8;
++        atomic_store_explicit(&g_rb_active_3d_rt_comp_ms, v, memory_order_relaxed);
++    }
++    return v;
++}
++#if defined(__APPLE__)
++// 弱链接[host,ios,nvntest]：nvn_rb_bulk_busy (optional Metal backend)
++extern int nvn_rb_bulk_busy(void) __attribute__((weak_import));
++#endif
++static _Atomic uint64_t g_rb_frame_sub_cpu_f[64];
++static _Atomic uint64_t g_rb_frame_sub_cpu_ns[64];
++static uint64_t g_rb_prev_cum_sub_cpu_ns;
++double nvn_hle_submit_cpu_ms(uint64_t f) {
++    unsigned k = (unsigned)(f & 63u);
++    if (atomic_load_explicit(&g_rb_frame_sub_cpu_f[k], memory_order_acquire) != f) return -1.0;
++    return atomic_load_explicit(&g_rb_frame_sub_cpu_ns[k], memory_order_relaxed) / 1e6;
++}
+ static _Atomic int g_rb_split_present_rt = -1;
+ static int rb_split_present_rt(void) {
+     // RewindBox (patch 0398): opt-in OFF by default (S2A_RB_SPLIT_PRESENT_RT=1).
+@@ -4300,9 +4330,9 @@ static void set_time_constraint_comp_owner(uint64_t period_ns, uint64_t comp_ns,
+     // pinned while preserving constraint <= period.
+     int gated = nvn_rb_thermal_scope();
+     int adaptive_rt = gated && rb_acquire_adaptive_rt();
+-    // RewindBox (patch 0409): apply the 30 Hz 8/16 ms RT tuple immediately for native 30 Hz
+-    // titles (never presented at 60 Hz) or after 60 consecutive 30 Hz frames (~2 s), so
+-    // brief 1 <-> 2 interval dips on 60 Hz titles (e.g. MKW) never thrash CLPC clocks.
++    // RewindBox (patch 0409 / 0410): apply the bounded 8/16 ms RT tuple immediately for native
++    // 30 Hz titles (never presented at 60 Hz), during sustained active 3D gameplay (rb_bulk_busy),
++    // or after 60 consecutive 30 Hz frames (~2 s), keeping light 60 FPS menus/pause at 2/4 ms.
+     uint64_t rt_frame = atomic_load_explicit(&g_frame, memory_order_relaxed);
+     if (period_ns < 25000000ull) {
+         t_rb_rt.seen_60hz = 1;
+@@ -4312,9 +4342,18 @@ static void set_time_constraint_comp_owner(uint64_t period_ns, uint64_t comp_ns,
+         t_rb_rt.streak_frame = rt_frame;
+         if (t_rb_rt.slow_period_streak < 60) t_rb_rt.slow_period_streak++;
+     }
+-    int allow_30hz_rt = !t_rb_rt.seen_60hz || t_rb_rt.slow_period_streak >= 60;
+-    int rt_30hz_ms = (gated && !adaptive_rt && period_ns >= 25000000ull && allow_30hz_rt) ? rb_30hz_rt_comp_ms() : 0;
+-    (void)rt_30hz_ms;
++#if defined(__APPLE__)
++    int active_3d = (nvn_rb_bulk_busy && nvn_rb_bulk_busy()) ? 1 : 0;
++#else
++    int active_3d = 0;
++#endif
++    int allow_30hz_rt = !t_rb_rt.seen_60hz || active_3d || t_rb_rt.slow_period_streak >= 60;
++    int rt_comp_ms = 0;
++    if (gated && !adaptive_rt) {
++        if (period_ns >= 25000000ull && allow_30hz_rt) rt_comp_ms = rb_30hz_rt_comp_ms();
++        else if (period_ns < 25000000ull && active_3d) rt_comp_ms = rb_active_3d_rt_comp_ms();
++    }
++    (void)rt_comp_ms;
+     if (!adaptive_rt) comp_ns = rb_present_budget(gated, comp_ns);
+     else {
+         int hot = dm_thermal_now() >= 2;
+@@ -4341,18 +4380,18 @@ static void set_time_constraint_comp_owner(uint64_t period_ns, uint64_t comp_ns,
+                 .constraint = rb_mach_ticks(deadline, tb),
+                 .preemptible = TRUE
+             };
+-        } else if (rt_30hz_ms > 0) {
+-            uint64_t comp30 = (uint64_t)rt_30hz_ms * 1000000ull;
+-            if (comp30 > period_ns / 2) comp30 = period_ns / 2;
+-            uint64_t deadline30 = comp30 * 2;
+-            if (deadline30 > period_ns) deadline30 = period_ns;
++        } else if (rt_comp_ms > 0) {
++            uint64_t comp_b = (uint64_t)rt_comp_ms * 1000000ull;
++            if (comp_b > period_ns / 2) comp_b = period_ns / 2;
++            uint64_t deadline_b = comp_b * 2;
++            if (deadline_b > period_ns) deadline_b = period_ns;
+             p = (thread_time_constraint_policy_data_t){
+                 .period = rb_mach_ticks(period_ns, tb),
+-                .computation = rb_mach_ticks(comp30, tb),
+-                .constraint = rb_mach_ticks(deadline30, tb),
++                .computation = rb_mach_ticks(comp_b, tb),
++                .constraint = rb_mach_ticks(deadline_b, tb),
+                 .preemptible = TRUE
+             };
+-            comp_ns = comp30;
++            comp_ns = comp_b;
+         } else {
+             p = rb_mach_present_tuple(period_ns, tb);
+             comp_ns = period_ns < RB_PRESENT_COMP_NS ? period_ns : RB_PRESENT_COMP_NS;
+@@ -4404,7 +4443,7 @@ static void set_time_constraint_comp_owner(uint64_t period_ns, uint64_t comp_ns,
+     if (kr != KERN_SUCCESS) atomic_fetch_add_explicit(&rb_rt_failures,1,memory_order_relaxed);
+ #if defined(__APPLE__)
+     if (gated) {
+-        int verified = (adaptive_rt || rt_30hz_ms > 0)
++        int verified = (adaptive_rt || rt_comp_ms > 0)
+             ? (kr == KERN_SUCCESS && got && g.computation > 0 && g.computation <= p.constraint && g.constraint <= p.period)
+             : rb_mach_verified(kr == KERN_SUCCESS, got, p, g, tb, rb_strict_present_budget());
+         if (verified) rb_rt_accepted(&t_rb_rt.gate,request,(rb_rt_tuple){g.period,g.computation});
+@@ -5284,6 +5323,14 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
+             (!dm_fps_state || !__atomic_load_n((uint32_t *)(dm_fps_state + 4), __ATOMIC_RELAXED)) ? o->interval : 0);
+ #endif
+     nvn_be_set_frame(g_frame);
++    {
++        uint64_t cur = atomic_load_explicit(&g_cum_sub_cpu_ns, memory_order_relaxed);
++        uint64_t delta = (f > 1 && cur >= g_rb_prev_cum_sub_cpu_ns) ? (cur - g_rb_prev_cum_sub_cpu_ns) : 0;
++        g_rb_prev_cum_sub_cpu_ns = cur;
++        unsigned k = (unsigned)(f & 63u);
++        atomic_store_explicit(&g_rb_frame_sub_cpu_ns[k], delta, memory_order_relaxed);
++        atomic_store_explicit(&g_rb_frame_sub_cpu_f[k], f, memory_order_release);
++    }
+ #if defined(__APPLE__)
+     atomic_store(&rb_thermal_guest_hold, nvn_rb_native_thermal_interval && nvn_rb_native_thermal_interval(f));
+ #endif
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index bb45c68e0..bd6890027 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -7716,10 +7716,13 @@ static rb_thermal_interval rb_interval_heat;
+ // oscillates 1 <-> 2) and resumes automatically in menus/loading screens.
+ // Opt-out via S2A_RB_WARM_PAUSE_3D=0.
+ extern int nvn_present_fps(void) __attribute__((weak_import));
++// 弱链接[host,ios,nvntest]：nvn_hle_submit_cpu_ms (optional HLE front end)
++extern double nvn_hle_submit_cpu_ms(uint64_t f) __attribute__((weak_import));
+ static _Atomic int g_rb_bulk_busy;
+ static unsigned g_rb_bulk_votes;    // single present thread, reset on session start
+ static int g_rb_bulk_fps;
+ static void rb_spec_invalidate_and_wake(void);
++static void rb_msl_bg_wake(void);
+ static int rb_warm_pause_3d_on(void) {
+     static _Atomic int v = -1;
+     int x = atomic_load_explicit(&v, memory_order_relaxed);
+@@ -7733,12 +7736,17 @@ static int rb_warm_pause_3d_on(void) {
+ static int rb_bulk_busy(void) {
+     return atomic_load_explicit(&g_rb_bulk_busy,memory_order_relaxed);
+ }
++int nvn_rb_bulk_busy(void) {
++    return rb_bulk_busy();
++}
+ static void rb_bulk_sample(uint64_t frame) {
+     if (!nvn2_on()) return;
+     if (frame < RB_HEAT_SAMPLES + 8) {
+         g_rb_bulk_votes = 0;
+-        if (atomic_exchange_explicit(&g_rb_bulk_busy, 0, memory_order_relaxed))
++        if (atomic_exchange_explicit(&g_rb_bulk_busy, 0, memory_order_relaxed)) {
+             rb_spec_invalidate_and_wake();
++            rb_msl_bg_wake();
++        }
+         return;
+     }
+     if (frame % RB_HEAT_SAMPLES || !nvn_present_fps) return;
+@@ -7752,14 +7760,30 @@ static void rb_bulk_sample(uint64_t frame) {
+     }
+     if (fps <= 0) fps = 60;
+     const double period = 1000.0 / fps;
++    // RewindBox (patch 0410): classify active 3D gameplay from per-frame submit active CPU
++    // time (>= 5.5 ms enter, < 3.5 ms exit) plus near-budget GPU load (>= 96% / < 92% of
++    // period). 60 FPS pause/menu/map screens (submit 1.3-2.6 ms, GPU up to 14.8 ms) cleanly
++    // exit busy so E-core prewarm and disk warming drain known course shaders before races.
++    const double sub_enter_ms = 5.5;
++    const double sub_exit_ms = 3.5;
++    const double gpu_enter_ms = period * 0.96;
++    const double gpu_exit_ms = period * 0.92;
+     const double enter_ms = pause3d ? 12.0 : period * 0.90;
+     const double exit_ms = pause3d ? 8.5 : period * 0.78;
+     int busy = rb_bulk_busy(), valid = 0, votes = 0;
+     for (unsigned j = 0; j < RB_HEAT_SAMPLES; ++j) {
+         double ms = nvn_be_gpu_ms(frame - 8 - j);
+-        if (!(ms > 0)) continue;
+-        ++valid;
+-        votes += busy ? ms < exit_ms : ms >= enter_ms;
++        double sm = nvn_hle_submit_cpu_ms ? nvn_hle_submit_cpu_ms(frame - 8 - j) : -1.0;
++        if (pause3d && sm >= 0.0) {
++            ++valid;
++            int high = (sm >= sub_enter_ms) || (ms > 0.0 && ms >= gpu_enter_ms);
++            int low = (sm < sub_exit_ms) && !(ms > 0.0 && ms >= gpu_exit_ms);
++            votes += busy ? low : high;
++        } else {
++            if (!(ms > 0)) continue;
++            ++valid;
++            votes += busy ? ms < exit_ms : ms >= enter_ms;
++        }
+     }
+     // Two disjoint windows and a dead band keep single cold misses from
+     // switching the plan. A missing measurement is never a vote for recovery.
+@@ -7769,6 +7793,7 @@ static void rb_bulk_sample(uint64_t frame) {
+         g_rb_bulk_votes = 0;
+         atomic_store_explicit(&g_rb_bulk_busy,!busy,memory_order_relaxed);
+         rb_spec_invalidate_and_wake();
++        if (busy) rb_msl_bg_wake();
+     }
+ }
+ // Called by the present thread. Read completed frames, sufficiently far behind
+@@ -13189,10 +13214,14 @@ static int rb_msl_bg_limit(void) {
+         int w = shq_width();
+         return w > 2 ? w : 2;
+     }
+-    // RewindBox (patch 0395 / 0397): during active gameplay (frame >= 30), cap background
+-    // MSL compiles to 1 so background prewarm never saturates both P-cores alongside gameplay.
+-    if (atomic_load_explicit(&g_cur_frame, memory_order_relaxed) >= 30) return 1;
+-    return rb_cached_thermal() >= 1 ? 1 : 2;
++    // RewindBox (patch 0395 / 0397 / 0410): cap background MSL compiles to 1 during active
++    // 3D gameplay or Fair+ heat, while allowing 2 E-core utility compiles during idle Nominal
++    // menus/pause/loading (!rb_bulk_busy && !g_fu_waiting) so known course shaders warm fast.
++    if (rb_cached_thermal() >= 1) return 1;
++    if (atomic_load_explicit(&g_cur_frame, memory_order_relaxed) >= 30 &&
++        (rb_bulk_busy() || atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) > 0))
++        return 1;
++    return 2;
+ }
+ static void rb_msl_bg_wake(void) {
+     pthread_mutex_lock(&g_msl_bg_mu);
+@@ -18489,10 +18518,9 @@ static int rb_observed_shader_load(NSString *key, int stage, int depth, int on_w
+             uint64_t start = bp_now();
+             // A bound stage can finish translation while replay waits on a
+             // different shader or PSO. Keep one scene slot available then too,
+-            // without admitting more background work through the MSL gate.
++            // without admitting more background work through the MSL gate (patch 0400 / 0410).
+             int prev_urgent = t_rb_msl_urgent;
+-            int blocked = atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) != 0;
+-            int claimed = !prev_urgent && !blocked && rb_cached_thermal() <= 1 &&
++            int claimed = !prev_urgent && rb_cached_thermal() <= 1 &&
+                 rb_claim_scene_msl();
+             if (claimed) t_rb_msl_urgent = 1;
+             if (rb_shader_hint(key,stage,depth,NULL)) {
+@@ -19551,7 +19579,8 @@ static void warm_task_(WarmTask *t) {
+     if (skipPso) {
+         BOOL warmStages = atomic_load(&g_wp_phase) == WARM_FRONT ||
+             (dm_focus_now() == 1 && rb_ios_prewarm_headroom_ok() && rb_metal_working_room() &&
+-             rb_cached_thermal() == 0 && !atomic_load(&g_fu_waiting));
++             !atomic_load(&g_fu_waiting) &&
++             (rb_cached_thermal() == 0 || (rb_cached_thermal() == 1 && !rb_bulk_busy())));
+         if (warmStages) {
+             @autoreleasepool {
+                 if (t->kind == 2 && t->key.length) (void)warm_shader(t->key, 5);
+@@ -19652,6 +19681,7 @@ static void warm_finish(void) {
+     if (!dm_gfx_session_stopping() && !nvn_be_stopping()) warm_tick_full(atomic_load(&g_wp_total));
+     par_flush_bg();
+     atomic_store(&g_warm_running, 0);   // session drain can now tear down the old session
++    rb_spec_wake(&g_spec_gate);
+ }
+ // Wait for the background warm-up to finish (at most timeout_ms): returns how many milliseconds were actually waited, 0 if it is not running. On first install the system shader cache is fully cold; if warm-up is slower than the player entering a run,
+ // pipelines not yet warmed are compiled on the spot on the submit thread = in-run stutter; the loading screen on entering a run blocks the player anyway, so let it load a little longer (called where hle_nvn.c presents).
+@@ -24398,12 +24428,14 @@ static void rb_kick_cold_submission_shaders(const prog_t *cp, unsigned cur_stage
+             if (rb_burst_kick_stage(sk, st, dz, urgent_cap, 1, input, nctl)) break;
+         }
+     }
+-    // Step B: bounded scan of upcoming cold OP_BIND_PROGRAMs in the active submission (opt-in).
+-    // MKW, only on an actual cold miss. The current program's sibling
+-    // always gets first refusal. Respect explicit opt-in AND opt-out.
+-    const int nextOnly = !burst_on && rb_title_policy()->lookNext &&
+-        !getenv("S2A_RB_COLD_BURST") && nvn_rb_thermal_scope() && th == 0 &&
+-        !rb_ref_profile_on() && !rb_lf_reference() && !rb_bulk_busy() &&
++    // Step B: bounded scan of upcoming cold OP_BIND_PROGRAMs in the active submission.
++    // RewindBox (patch 0406 / 0410): on any actual cold miss at Nominal/Fair, allow at most
++    // 1 upcoming recorded stage (immutable nvn_prog_snap_get, 96 ops / 80 us, shared
++    // g_rb_obs_msl_active -> submit + 1 = 2 P-cores max) across all NVN2 titles so multi-shader
++    // transitions compile in parallel instead of serially.
++    const int nextOnly = !burst_on && sibling_on &&
++        !getenv("S2A_RB_COLD_BURST") && nvn_rb_thermal_scope() && th <= 1 &&
++        !rb_ref_profile_on() && !rb_lf_reference() &&
+         !atomic_load(&g_fu_waiting) && !atomic_load(&g_rb_burst_live) &&
+         !atomic_load(&g_rb_obs_msl_active) && rb_lowva_shader_ok(0) &&
+         bp_now() >= atomic_load(&g_spec_pressure_until);
+@@ -24431,12 +24463,12 @@ static void rb_kick_cold_submission_shaders(const prog_t *cp, unsigned cur_stage
+         const p_bind_program_id *bid = (const p_bind_program_id *)a;
+         if (!bid->prog || !bid->serial || bid->serial == cp->serial) continue;
+         if (nextOnly) {
+-            // First different bind only. Immutable snapshot, no guest reads,
+-            // no translation or wait here. Never infer a compute variant.
++            // Upcoming recorded binds within the 96-op / 80 us budget. Immutable
++            // snapshot, no guest reads, no translation or wait here. Never infer compute.
+             uint8_t keys[6][8], ok = 0, stages[6];
+             const prog_t *snap = nvn_prog_snap_get ?
+                 nvn_prog_snap_get(bid->serial, keys, &ok, stages) : NULL;
+-            if (!snap || snap->serial != bid->serial || !ok || snap->nstage > 6) return;
++            if (!snap || snap->serial != bid->serial || !ok || snap->nstage > 6) continue;
+             for (unsigned j = 0; j < snap->nstage; j++) @autoreleasepool {
+                 if (!(ok & (1u << j)) || stages[j] >= 5) continue;
+                 char hx[17];
+@@ -24447,7 +24479,7 @@ static void rb_kick_cold_submission_shaders(const prog_t *cp, unsigned cur_stage
+                 if (bp_now() >= deadline || atomic_load(&g_fu_waiting)) return;
+                 if (rb_burst_kick_stage(sk, stages[j], dz, urgent_cap, 1, nil, 0)) return;
+             }
+-            return;
++            continue;
+         }
+         if (rb_look_program(bid->serial)) continue;
+         p_bind_program bpt;
+diff --git a/graphics/nvn/gfx/nvn/nvn_rec.h b/graphics/nvn/gfx/nvn/nvn_rec.h
+index 97209aeca..c31e5aeab 100644
+--- a/graphics/nvn/gfx/nvn/nvn_rec.h
++++ b/graphics/nvn/gfx/nvn/nvn_rec.h
+@@ -32,6 +32,7 @@ static int ubc_on(void) { static int v = -1; if (v < 0) { const char *e = getenv
+ static int rb_rt_us(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_ENC_RT"); v = e && *e ? atoi(e) : 3000; if (v < 0) v = 0; if (v > 20000) v = 20000; } return v; }
+ static int rb_rt_us_explicit(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_ENC_RT"); v = (e && *e) ? 1 : 0; } return v; }
+ static int rb_enc_30hz_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_30HZ_RT_COMP_MS"); v = (e && !strcmp(e, "0")) ? 0 : 1; } return v; }
++static int rb_enc_rt_bound_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_ENC_RT_BOUND"); v = (e && !strcmp(e, "0")) ? 0 : 1; } return v; }
+ __attribute__((weak)) int s2a_wg_join_thread(const char *who) { (void)who; return 0; }   // runtime/src/thread.c: 1 when this thread joined the frame workgroup (on only with S2A_WORKGROUP)
+ int nvn_be_fps_target(void);
+ static _Atomic int g_rb_rt_st[2], g_rb_rt_pri[2], g_rb_rt_hz[2];   // [0 encode, 1 uniform copy] st: 0 not started, 1 real-time in effect, 2 not in effect, 3 frame workgroup, 4 off
+@@ -49,16 +50,21 @@ static void rb_rt_set(int who, int hz) {
+     mach_timebase_info_data_t tb; if (mach_timebase_info(&tb) != KERN_SUCCESS || !tb.numer || !tb.denom) tb.numer = tb.denom = 1;   // RewindBox (patch 0073, review): a local, both threads call this
+     uint64_t period_ns = (uint64_t)(1e9 / hz), comp_ns = (uint64_t)rb_rt_us() * 1000ull;
+     uint64_t constraint_ns = period_ns;
+-    // RewindBox (patch 0399): on 30 Hz titles (hz <= 35), setting constraint = period (33.33 ms)
+-    // made XNU silently inflate computation to constraint / 2 = 16.67 ms (50% duty cycle),
+-    // contributing to CLPC demotion of dm-encode to E-cores (0-10% P-core in FE seg 21).
+-    // Use 4.5 ms / 9.0 ms (13.5% duty cycle) for dm-encode and comp*2 constraint at <= 35 Hz;
+-    // leave 60 Hz (hz > 35) untouched. Opt-out via S2A_RB_30HZ_RT_COMP_MS=0.
++    // RewindBox (patch 0399 / 0410): setting constraint = period made XNU silently inflate
++    // computation to constraint / 2 (16.67 ms @ 30 Hz, 8.33 ms @ 60 Hz = 50% duty cycle each
++    // for dm-encode and dm-ub-copy). Bound constraint = comp * 2 at all refresh rates (4.5/9.0 ms
++    // @ 30 Hz and 3.0/6.0 ms @ 60 Hz for dm-encode; 2.0/4.0 ms @ 60 Hz for dm-ub-copy).
++    // Opt-out via S2A_RB_ENC_RT_BOUND=0 (or S2A_RB_30HZ_RT_COMP_MS=0 for 30 Hz).
+     if (hz <= 35 && rb_enc_30hz_on()) {
+         if (!who && !rb_rt_us_explicit()) comp_ns = 4500000ull;
+         if (comp_ns > period_ns / 2) comp_ns = period_ns / 2;
+         constraint_ns = comp_ns * 2;
+         if (constraint_ns > period_ns) constraint_ns = period_ns;
++    } else if (rb_enc_rt_bound_on()) {
++        if (who && !rb_rt_us_explicit()) comp_ns = 2000000ull;
++        if (comp_ns > period_ns / 2) comp_ns = period_ns / 2;
++        constraint_ns = comp_ns * 2;
++        if (constraint_ns > period_ns) constraint_ns = period_ns;
+     } else if (comp_ns > period_ns / 2) {
+         comp_ns = period_ns / 2;
+     }
+diff --git a/graphics/nvn/gfx/nvn/rb_stage_disk.inc b/graphics/nvn/gfx/nvn/rb_stage_disk.inc
+index 4c9e011db..9257b9803 100644
+--- a/graphics/nvn/gfx/nvn/rb_stage_disk.inc
++++ b/graphics/nvn/gfx/nvn/rb_stage_disk.inc
+@@ -126,13 +126,18 @@ static void rb_disk_launch(NSArray<WarmTask *> *tasks, BOOL prime) {
+                 if (fu_yield_on() && atomic_load(&g_fu_waiting)) fu_yield_wait();
+                 if (!rb_ios_prewarm_headroom_ok()) break;
+                 uint64_t ticket = atomic_load(&g_spec_gate.epoch);
+-                if (dm_focus_now() == 1 && !rb_bulk_busy() &&
++                int th = (int)NSProcessInfo.processInfo.thermalState;
++                int diskOk = dm_focus_now() == 1 && !rb_bulk_busy() &&
+                     atomic_load(&g_wp_phase) != WARM_FRONT &&
+                     !atomic_load(&g_fu_waiting) &&
+                     (!listed || (!rb_disk_observed_busy() &&
+                                  !atomic_load_explicit(&g_rb_registration_count, memory_order_relaxed))) &&
+-                    NSProcessInfo.processInfo.thermalState == NSProcessInfoThermalStateNominal &&
+-                    (!rb_gov_on() || rb_gov_quota(RB_GOV_PREFETCH)) && rb_spec_take(1,&lease)) break;
++                    (!rb_gov_on() || rb_gov_quota(RB_GOV_PREFETCH));
++                if (diskOk &&
++                    ((th == NSProcessInfoThermalStateNominal && rb_spec_take(1,&lease)) ||
++                     (listed && th == NSProcessInfoThermalStateFair &&
++                      !atomic_load(&g_warm_running) &&
++                      rb_spec_take_for(0, RB_LEASE_HOT_TIER, &lease)))) break;
+                 rb_spec_park_worker(ticket,1);
+             }
+             if (!lease || nvn_be_stopping() || dm_gfx_session_stopping()) { rb_spec_done(&lease); break; }

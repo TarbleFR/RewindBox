@@ -1,0 +1,122 @@
+{
+ "schema": 1,
+ "review_date": "2026-12-18",
+ "scope": "Delivery that ships XeniaCore (docs/xenios-playlist.md), chained after the Xbox 360 playlist review, whose engine_binaries_bundled is empty. It binds the engine pin (build-utils/xenia/core-pin.json: XeniOS revision, binary, packaged fingerprint, producing run), the RewindBox files compiled into that binary, and the two statically linked LGPL libraries of XeniOS, FFmpeg and libmspack: their exact sources, configuration and the relinking means chosen. Since XeniOS 2.3.5 no shader converter ships beside it: the Core compiles its shaders with spirv2air (BSD-3-Clause, in the XeniOS acknowledgements). Apple's Metal Shader Converter runtime shipped beside the Cores up to XeniOS 2.3.2 (IPAs up to 896), not built from source, under Apple's EA1844 (assets/legal/metal-shader-converter; open points 1-3 of the maintainer's dossier stay open for those builds). No package, dependency or source declaration changes. This review does not attest complete corresponding source and is not a legal clearance.",
+ "baseline_inventory": "docs/evidence/xenios-playlist-declarations-2026-11-11.json",
+ "baseline_inventory_sha256": "0e90ab79d4cd76762137babb3933dde42fc24c0e1f475a46b9ce4d5001f2742b",
+ "pubspec_lock_sha256": "6ceb0c3787c1c35c844950338e99e408ff548dbc4aacfff0270c5b1ddd285a8e",
+ "complete_corresponding_source_attested": false,
+ "dependency_changes": {
+  "external_packages_added": [],
+  "external_packages_removed": [],
+  "declarations_changed": []
+ },
+ "engine_binaries_bundled": [
+  "Frameworks/XeniaCore.framework/XeniaCore"
+ ],
+ "engine": {
+  "component": "XeniaCore (XeniOS, Xbox 360)",
+  "repository": "https://github.com/xenios-jp/XeniOS.git",
+  "revision": "c60adae7b8ea57c2a545b2e993bf180a48b6d074",
+  "license": "BSD-3-Clause (assets/legal/XeniOS-BSD-3-Clause.txt); third-party notices in assets/legal/xenios",
+  "core_pin": "build-utils/xenia/core-pin.json",
+  "core_pin_sha256": "dc9e1553682e11b824e114a0e42c754668dc7e9169e53998aa5ef2dd8c262599",
+  "producer": {
+   "workflow": ".github/workflows/xenia-core.yml",
+   "run": 50371878430,
+   "artifact": 17263990333
+  },
+  "binary_sha256": "0f804b73990360960f20e4d9a0f9617e2f46d68192d9db2303999fb31a9c0258",
+  "packaged_fingerprint": "9def0aeff469670cecda010e9f1b544d4e83d26b62ed3ef27486d49856b2e71f",
+  "recipe_sha256": {
+   "build-utils/xenia/build_core.sh": "578cba3d5d5882afc314d6fa213970a51f7f8e712684dac40ff86d7cdb729cf7",
+   "build-utils/xenia/prepare_source.py": "7f0d94e507a731136625842827962770e6fd201753e64e5365a28575762409d5",
+   "build-utils/xenia/rewindbox-core.patch": "fdf2cfb8e00c88f0df8825d6ff68d3c6c46cfce6aab4ee1cc4a6206edda001b8",
+   "build-utils/xenia/upstream-files.json": "c145acf88fbc00d2d607c86d693043d89d9bdaa5ae84e853c2624b7661566faa",
+   "packages/xenia_internal_bridge/core/XeniaCore.mm": "341fd499e3be555e91998dfb3a03c49531508997e8143bbd047483f3c464d024",
+   "packages/xenia_internal_bridge/core/XeniaCoreInput.h": "236edbf81355c7141b2ed2707b714ca41c69ad52759d7d82c40875cd68924a1d",
+   "packages/xenia_internal_bridge/core/exports.txt": "22d0dd9e29951f50f70642650e75d64133c96735195dfb564afd62e569644e02",
+   "packages/xenia_internal_bridge/core/neo_xenia_core_hooks.h": "8651cabeaee6935da4321d0647a5ca9b15eccf5975d7edd3feb18a2291f20387",
+   "packages/xenia_internal_bridge/core/target.cmake": "fcc1cf92a303f4bc9b200106bcef95aead5db6a019f0d373c760dbac18d31ad0",
+   "packages/xenia_internal_bridge/ios/Classes/XeniaCoreABI.h": "712d0ea9cc21de22d95f9a7ea6c3a7b17b04c43dcda58deffb6350bb90c8fae9"
+  },
+  "recipe_note": "These RewindBox files are compiled into, or drive the build of, the pinned binary; the collector refuses the tree if any of them differs, so the IPA's own host source archive (BUILD_SOURCE_EVIDENCE.json immutable_host_source_archive) holds the recipe that built it.",
+  "unpinned_build_inputs": "xenia-build.py fetchdata downloads the embedded game databases (xenia-manager/x360db, the xenia-canary game-compatibility release) at build time without a pinned revision; a later rebuild may embed newer data. They are data, not LGPL code."
+ },
+ "lgpl_components": [
+  {
+   "name": "FFmpeg",
+   "libraries": [
+    "libavutil",
+    "libavcodec",
+    "libavformat",
+    "libswresample"
+   ],
+   "license": "LGPL-2.1-or-later",
+   "license_evidence": "third_party/ffmpeg-xenia/config.h of the pinned revision: FFMPEG_LICENSE \"LGPL version 2.1 or later\", FFMPEG_CONFIGURATION \"xenia-custom\"; no CONFIG_GPL, CONFIG_NONFREE or CONFIG_VERSION3 define in the overlay. The LGPL-2.1 text ships in the XeniOS acknowledgements. The 13 libswresample files compiled, and the templates they include, carry FFmpeg's LGPL 2.1-or-later header at the pinned gitlink (read 14 Nov 2026).",
+   "source": {
+    "path": "third_party/FFmpeg",
+    "repository": "https://github.com/has207/FFmpeg.git",
+    "branch": "xmaframes",
+    "gitlink": "dfc5a3993b405f3a8b382756828cdfae06380c8b"
+   },
+   "configuration": {
+    "path": "third_party/ffmpeg-xenia",
+    "tree": "960c7c849d970707ff5f4adb8632fa0990568fa7",
+    "config_h_blob": "3df8db9e5cc107d058e6de37160a089bde673fab",
+    "build": "third_party/CMakeLists.txt of the pinned revision lists 146 FFmpeg source files (13 of them architecture-specific: 11 aarch64, 2 x86) for the four static libraries; libswresample (13 of them, added upstream after cf7c7ee45, used by the XMP player of xenia-apu) is new in XeniOS 2.3.2; FFmpeg's configure is not run",
+    "enabled": {
+     "decoders": [
+      "mp3float",
+      "mp3",
+      "wmapro",
+      "wmav2",
+      "xmaframes"
+     ],
+     "demuxers": [
+      "asf",
+      "mp3"
+     ]
+    }
+   },
+   "modifications": "not enumerated",
+   "modifications_note": "A fork (branch xmaframes, which adds the xmaframes decoder); its changes from upstream FFmpeg were not reviewed here. The pinned gitlink is the exact source.",
+   "linking": "static"
+  },
+  {
+   "name": "libmspack",
+   "libraries": [
+    "mspack"
+   ],
+   "license": "LGPL-2.1",
+   "license_evidence": "lzxd.c header (GNU LGPL version 2.1, (C) 2003-2013 Stuart Caie) and COPYING.LIB (blob b1e3f5a2638797271cbc9b91b856c05ed6942c8f) in the pinned revision; the text ships in the XeniOS acknowledgements.",
+   "source": {
+    "path": "third_party/mspack",
+    "tree": "91d0f9431729969b6d015dd8cd1e4168a27f74de",
+    "in_tree": true
+   },
+   "configuration": {
+    "build": "third_party/CMakeLists.txt: static library mspack from lzxd.c, system.c and logging.cc",
+    "files": {
+     "lzxd.c": "5483664095c2be0371da9170c6cadc6dcca47572",
+     "system.c": "16aa8806d0858d998ce89412b0bc757554f1e3ec",
+     "logging.cc": "65e4f015b0bcfc94be51158e25d80d82f740df80",
+     "COPYING.LIB": "b1e3f5a2638797271cbc9b91b856c05ed6942c8f"
+    }
+   },
+   "modifications": "not enumerated",
+   "modifications_note": "A vendored subset (the LZX decoder); logging.cc is Xenia's own. Its differences from an upstream libmspack release were not reviewed here.",
+   "linking": "static"
+  }
+ ],
+ "other_components": {
+  "Boost.Context": "BSL-1.0, not LGPL: make_, jump_ and ontop_arm64_aapcs_macho_gas.S of boostorg/context at d2142b69252150dafb5f6569b7eb9a42312a92a3 (assets/legal/xenios/license-sources.json provenance)",
+  "Metal Shader Converter": "Not shipped since XeniOS 2.3.5: the pinned Core loads no shader converter (spirv2air). Up to XeniOS 2.3.2 (IPAs up to 896): Apple binary, Frameworks/libmetalirconverter.dylib, bytes unchanged except the code signature; no source exists to offer (build-utils/xenia/source.json shader_converter)"
+ },
+ "relinking_means": {
+  "chosen": "LGPL-2.1 section 6(a)",
+  "statement": "The complete source of XeniaCore (XeniOS at the pinned revision with its submodules, FFmpeg at the pinned gitlink, libmspack in-tree) and the scripts that build it (the recipe files bound above, in the IPA's immutable host source archive) let a user rebuild XeniaCore.framework with a modified FFmpeg or libmspack and place it back in the app. This is the means chosen, not a statement that it satisfies the licence.",
+  "legal_clearance": false,
+  "open": "The sources are referenced by immutable revision and URL, not copied into the IPA. Whether that is the 'accompany' of 6(a) or calls for 6(c)/(d) (a written offer, or equivalent access from the same place) is the maintainer's decision; it is not settled here. Rebuilding also needs Apple's iOS SDK (no converter runtime since XeniOS 2.3.5), and re-signing the app; this review does not change that."
+ }
+}

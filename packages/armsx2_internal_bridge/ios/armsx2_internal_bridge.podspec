@@ -14,9 +14,10 @@ attached to the NeoStation PID. No standalone ARMSX2 application is embedded.
   # Build 485: the HD texture pack store, page and bridge (C++ and the two
   # unmodified upstream ARMSX2 headers) stay out of the module's umbrella header.
   s.private_header_files = 'Classes/NeoCheat*.h', 'Classes/NeoUnified*.h', 'Classes/*ManualCheatEditor.h', 'Classes/Armsx2TouchControls.h',
-                           'Classes/ARMSX2Texture*.h', 'Classes/Armsx2TextureBridge.h', 'Classes/upstream/*.h'
+                           'Classes/ARMSX2Texture*.h', 'Classes/Armsx2TextureBridge.h', 'Classes/ARMSX2MetalSettings.h', 'Classes/upstream/*.h'
   s.dependency 'Flutter'
   s.dependency 'achievement_translation'
+  s.dependency 'rewind_translation'
   s.dependency 'retro_achievements_session'
   s.dependency 'neo_cheat_catalog'
   # Build 447: the Core's render view is a NeoExternalRenderHost of the

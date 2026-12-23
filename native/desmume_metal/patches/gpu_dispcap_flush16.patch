@@ -1,0 +1,20 @@
+diff --git a/desmume/src/GPU.cpp b/desmume/src/GPU.cpp
+index 2fee1f5..ade34d8 100644
+--- a/desmume/src/GPU.cpp
++++ b/desmume/src/GPU.cpp
+@@ -12387,8 +12387,14 @@ void GPUSubsystem::RenderLine(const size_t l)
+ 				}
+ 			}
+ 			
++			// In BGR888_Rev, 256px-wide DISPCAPCNT reads CurrentRenderer->GetFramebuffer() (32-bit)
++			// directly and converts the reduced native line to 5551 (needCaptureNative=false);
++			// _3DFramebuffer16 is only read on 128x128 captures. Avoid 9.83 MiB GPU+CPU 5551 copy.
++			const bool need3DCaptureFramebuffer16 = need3DCaptureFramebuffer &&
++				((OUTPUTFORMAT != NDSColorFormat_BGR888_Rev) ||
++				 (this->_engineMain->GetIORegisterMap().DISPCAPCNT.CaptureSize == DisplayCaptureSize_128x128));
+ 			CurrentRenderer->RenderFlush(need3DDisplayFramebuffer && CurrentRenderer->GetRenderNeedsFlushMain(),
+-			                             need3DCaptureFramebuffer && CurrentRenderer->GetRenderNeedsFlush16());
++			                             need3DCaptureFramebuffer16 && CurrentRenderer->GetRenderNeedsFlush16());
+ 		}
+ 		
+ #ifdef REWINDBOX_PERF

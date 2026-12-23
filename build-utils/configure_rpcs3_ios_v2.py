@@ -48,6 +48,9 @@ def configure_runner_entitlements() -> None:
     for entitlement in RETIRED_VPN_ENTITLEMENTS:
         payload.pop(entitlement, None)
     payload.update(REQUIRED_RUNTIME_ENTITLEMENTS)
+    # Runner hosts every engine. Keep this optional signing request separate
+    # from the JIT/memory requirements checked by individual engines.
+    payload['com.apple.developer.sustained-execution'] = True
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(plistlib.dumps(payload, fmt=plistlib.FMT_XML, sort_keys=False))
 

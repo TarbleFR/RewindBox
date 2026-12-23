@@ -1,8 +1,14 @@
 import 'package:achievement_translation/achievement_translation.dart';
+import 'package:rewind_translation/rewind_translation.dart';
+import '../services/startup_timeline.dart';
 import 'dart:async';
 /* DOLPHIN_ISOLATION_BEGIN: provider_import */
 import '../services/dolphin_internal_v2_service.dart';
 import '../services/armsx2_internal_service.dart';
+import '../services/xenia_internal_service.dart';
+import '../services/s2arm_internal_service.dart';
+import '../services/switch2_export_content.dart';
+import 'package:path/path.dart' as s2arm_path;
 /* DOLPHIN_ISOLATION_END: provider_import */
 import 'dart:io';
 import 'package:flutter/foundation.dart';
@@ -213,16 +219,19 @@ class SqliteConfigProvider extends ChangeNotifier with WidgetsBindingObserver {
 
       // Establish the systems version baseline (no download — handled via dialog in app_screen).
       await SystemsUpdateService.initialize();
+      StartupTimeline.mark('database and settings');
 
       // CRITICAL: Always reload and sync system JSONs with the database at startup
       // to ensure that new cores or systems modified in assets are reflected,
       // regardless of whether ROM scanning is enabled.
       _scanStatus = 'Syncing system databases...';
       notifyListeners();
-      await SqliteService.loadAndSyncSystems();
+      await SqliteService.loadAndSyncSystems(skipWhenUnchanged: true);
+      StartupTimeline.mark('systems sync');
 
       // Refresh RetroAchievements data from SQL asset
       await SqliteService.instance.refreshRetroAchievementsData();
+      StartupTimeline.mark('RetroAchievements table');
 
       // Load initial data
       await _loadInitialData();
@@ -318,14 +327,9 @@ class SqliteConfigProvider extends ChangeNotifier with WidgetsBindingObserver {
       }
 
       // SELF-HEALING: If we have detected systems (from ROMs) but they aren't in uds table
-      // (happens when upgrading from buggy 0.1.7), ensure they are persisted.
+      // (happens when upgrading from buggy 0.1.7), ensure they are persisted in one pass.
       if (_detectedSystems.isNotEmpty) {
-        for (final system in _detectedSystems) {
-          await SystemRepository.addDetectedSystem(
-            system.id.toString(),
-            system.folderName,
-          );
-        }
+        await SystemRepository.ensureDetectedSystemsBatch(_detectedSystems);
       }
       if (_config.hideBottomScreen && Platform.isAndroid) {
         // ignore: unawaited_futures

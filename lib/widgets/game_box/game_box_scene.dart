@@ -5,9 +5,11 @@ import 'package:flutter/material.dart';
 
 import 'package:neostation/services/game_box/game_box_art_fit.dart';
 import 'package:neostation/services/game_box/game_box_profile.dart';
+import 'package:neostation/services/physical_media/physical_media_resolver.dart';
 import 'package:neostation/widgets/game_box/game_box_geometry.dart';
 import 'package:neostation/widgets/game_box/game_box_spine_design.dart';
 import 'package:neostation/widgets/game_box/game_box_surfaces.dart';
+import 'package:neostation/widgets/physical_media/physical_media_widget.dart';
 
 /// Images and texts shown on a box.
 ///
@@ -49,9 +51,14 @@ class GameBoxArt {
     this.spineAspect,
     this.spineFit = GameBoxSpineFit.trimFold,
     this.gameLogo,
+    this.physicalMedia,
   });
 
   final String title;
+
+  /// The game's resolved original physical medium (cartridge, game card, CD,
+  /// DVD, GameCube mini-DVD, Dreamcast GD-ROM, PSP UMD, Blu-ray, etc.).
+  final PhysicalMediaIdentity? physicalMedia;
 
   /// The game's own logo (the scraped "wheel"), printed on a spine drawn
   /// from its platform's template when that template takes it (§ 27).
@@ -140,6 +147,7 @@ class GameBoxArt {
     ImageProvider? front,
     Rect? backWindow,
     Rect? frontWindow,
+    PhysicalMediaIdentity? physicalMedia,
   }) =>
       GameBoxArt(
         title: title,
@@ -169,6 +177,7 @@ class GameBoxArt {
         spineAspect: spineAspect,
         spineFit: spineFit,
         gameLogo: gameLogo,
+        physicalMedia: physicalMedia ?? this.physicalMedia,
       );
 
   /// Proportions of the part of the front image that is the front.
@@ -232,7 +241,16 @@ class GameBoxScene extends StatelessWidget {
           clipBehavior: Clip.none,
           children: [
             if (groundShadow) _shadow(projector, size),
-            for (final f in faces)
+            for (final (i, f) in faces.indexed) ...[
+              // The box steps back behind the support held up to the camera
+              // (docs/game-box-3d.md § 30).
+              if (opening.supportTake > 0 && f.part.id == 'support' && (i == 0 || faces[i - 1].part.id != 'support'))
+                Positioned.fill(
+                  key: const ValueKey('game_box_support_scrim'),
+                  child: IgnorePointer(
+                    child: ColoredBox(color: Color.fromRGBO(6, 7, 10, 0.6 * _eased(opening.supportTake))),
+                  ),
+                ),
               Positioned(
                 left: 0,
                 top: 0,
@@ -246,10 +264,16 @@ class GameBoxScene extends StatelessWidget {
                   ),
                 ),
               ),
+            ],
           ],
         ),
       );
     });
+  }
+
+  static double _eased(double t) {
+    final c = t.clamp(0.0, 1.0);
+    return c * c * (3 - 2 * c);
   }
 
   Widget _shadow(BoxProjector projector, Size size) {
@@ -277,11 +301,21 @@ class GameBoxScene extends StatelessWidget {
   /// [child] under the light of its face (docs/game-box-3d.md § 20).
   Widget _lit(ProjectedFace f, Widget child) {
     final light = lightOf(f);
-    if (light.isEmpty) return child;
-    return Stack(fit: StackFit.expand, children: [
-      child,
-      IgnorePointer(child: CustomPaint(painter: light)),
-    ]);
+    final Widget lit = light.isEmpty
+        ? child
+        : Stack(fit: StackFit.expand, children: [
+            child,
+            IgnorePointer(child: CustomPaint(painter: light)),
+          ]);
+    // The light stays on the face's own outline: a disc's circle, the
+    // rounded corners of a shell or a case (docs/game-box-3d.md § 30).
+    // Clip once here rather than nesting a second ClipRRect inside _surface.
+    final surface = f.face.surface;
+    final flatSupport = surface == BoxSurface.supportFront || surface == BoxSurface.supportBack;
+    if (!light.isEmpty && flatSupport && (model.fittedSupportSize?.$4 ?? false)) return ClipOval(child: lit);
+    final r = f.face.cornerRadius * f.pxPerMm;
+    if (r > 0.5) return ClipRRect(borderRadius: BorderRadius.circular(r), child: lit);
+    return lit;
   }
 
   /// Light on [f]: the shade of its orientation, then, on the outside of
@@ -294,8 +328,14 @@ class GameBoxScene extends StatelessWidget {
   @visibleForTesting
   GameBoxFaceLight lightOf(ProjectedFace f) {
     final surface = f.face.surface;
-    final darkenBase = (1 - f.shade).clamp(0.0, 0.5).toDouble();
-    if (!_outside(surface)) return GameBoxFaceLight(darken: darkenBase);
+    double darkenOf(double shade) => (1 - shade).clamp(0.0, 0.5).toDouble();
+    final darkenBase = darkenOf(f.shade);
+    // A facet of a curved surface is lit from one border to the other
+    // (§ 29): its neighbours meet it without a step.
+    final curved = f.shadeStart != null && f.shadeEnd != null;
+    final darkenStart = curved ? darkenOf(f.shadeStart!) : darkenBase;
+    final darkenEnd = curved ? darkenOf(f.shadeEnd!) : null;
+    if (!_outside(surface)) return GameBoxFaceLight(darken: darkenStart, darkenEnd: darkenEnd);
     final side = surface != BoxSurface.front && surface != BoxSurface.back;
     final tone = _materialTone(f);
     final dark = tone == null ? 0.0 : ((0.3 - tone.computeLuminance()) / 0.3).clamp(0.0, 1.0).toDouble();
@@ -320,7 +360,8 @@ class GameBoxScene extends StatelessWidget {
     final depthAlongV = f.face.v.z.abs() > 0.9;
     final sharp = _profile.cornerRadius <= 0.01;
     return GameBoxFaceLight(
-      darken: darkenBase * (1 - 0.55 * dark),
+      darken: darkenStart * (1 - 0.55 * dark),
+      darkenEnd: darkenEnd == null ? null : darkenEnd * (1 - 0.55 * dark),
       sheen: sheen,
       rim: rim,
       rimWidth: (f.pxPerMm * 0.45).clamp(0.7, 2.2).toDouble(),
@@ -401,9 +442,9 @@ class GameBoxScene extends StatelessWidget {
     final mm = f.pxPerMm;
     switch (f.face.surface) {
       case BoxSurface.front:
-        return _rounded(f, _front(f, mm));
+        return _front(f, mm);
       case BoxSurface.back:
-        return _rounded(f, _back(f, mm));
+        return _back(f, mm);
       case BoxSurface.spine:
         return _spineLeft(f, mm);
       case BoxSurface.spineRight:
@@ -434,23 +475,25 @@ class GameBoxScene extends StatelessWidget {
         final ridged = _plasticCase && !_clear && f.face.id.endsWith('.right') && f.face.width > 6;
         return _plasticEdge(ridged: ridged, mm: mm);
       case BoxSurface.interior:
+        final media = _resolvedPhysicalMedia;
         return CustomPaint(
           painter: GameBoxInteriorPainter(
             kind: _profile.caseKind,
             color: _profile.resolvedInteriorColor,
-            hub: _profile.disc != null,
-            teeth: _profile.disc != null && !(_profile.disc!.shell),
-            cardSlot: _profile.support == GameBoxSupportKind.card,
+            hub: media != null ? media.mediumKind.isOpticalOrUmd : _profile.disc != null,
+            teeth: media != null
+                ? media.mediumKind.isOpticalDisc
+                : (_profile.disc != null && !(_profile.disc!.shell)),
+            cardSlot: media != null
+                ? media.mediumKind == PhysicalMediumKind.gameCard
+                : _profile.support == GameBoxSupportKind.card,
           ),
         );
       case BoxSurface.lidInner:
-        return _rounded(
-          f,
-          CustomPaint(
-            painter: GameBoxLidInnerPainter(
-              kind: _profile.caseKind,
-              color: _profile.resolvedInteriorColor,
-            ),
+        return CustomPaint(
+          painter: GameBoxLidInnerPainter(
+            kind: _profile.caseKind,
+            color: _profile.resolvedInteriorColor,
           ),
         );
       case BoxSurface.supportFront:
@@ -464,19 +507,10 @@ class GameBoxScene extends StatelessWidget {
       case BoxSurface.bookletSpine:
         return const CustomPaint(painter: GameBoxBookletPaperPainter(spine: true));
       case BoxSurface.supportBack:
+        return _supportBack(f);
       case BoxSurface.supportEdge:
-        if (_profile.disc != null) {
-          // The data side of a disc (PlayStation discs are black).
-          return ColoredBox(color: _profile.id == 'ps1' ? const Color(0xFF101012) : const Color(0xFFB8BDC4));
-        }
-        return ColoredBox(color: _profile.cartridge?.bodyColor ?? const Color(0xFF3A3A3E));
+        return ColoredBox(color: _supportEdgeColor);
     }
-  }
-
-  Widget _rounded(ProjectedFace f, Widget child) {
-    final r = f.face.cornerRadius * f.pxPerMm;
-    if (r <= 0.5) return child;
-    return ClipRRect(borderRadius: BorderRadius.circular(r), child: child);
   }
 
   // Front ---------------------------------------------------------------------
@@ -756,7 +790,54 @@ class GameBoxScene extends StatelessWidget {
 
   // Support -------------------------------------------------------------------
 
+  /// Resolved original physical medium metadata for this box. Uses the
+  /// game-specific identity from [art] or [model] when available, and
+  /// otherwise derives the platform's medium metadata from
+  /// [PhysicalMediaCatalog] without introducing a synthetic visual source.
+  PhysicalMediaIdentity? get _resolvedPhysicalMedia {
+    if (_profile.support == GameBoxSupportKind.none) return null;
+    final explicit = art.physicalMedia ?? model.physicalMedia;
+    if (explicit != null) return explicit;
+    if (!PhysicalMediaCatalog.hasProfile(_profile.id)) return null;
+    final consoleProfile = PhysicalMediaCatalog.profileFor(_profile.id);
+    if (consoleProfile.defaultMedium == PhysicalMediumKind.digital) return null;
+    final hasSupportArt = art.support != null;
+    final policy = hasSupportArt
+        ? PhysicalMediaSourceRegistry.policyOf(
+            PhysicalMediaSourceId.screenScraper,
+          )
+        : null;
+    return PhysicalMediaIdentity(
+      consoleProfile: consoleProfile,
+      consoleDisplayName: consoleProfile.displayName,
+      mediumKind: consoleProfile.defaultMedium,
+      mediumShape: consoleProfile.mediumShape,
+      isDigitalOnly: false,
+      editionLabel: consoleProfile.defaultMedium.shortBadge,
+      provenance: PhysicalMediaProvenance(
+        sourceId: hasSupportArt ? PhysicalMediaSourceId.screenScraper : null,
+        matchedBy: PhysicalMediaMatchBasis.platformDefault,
+        attribution: policy?.attributionLine ?? '',
+        licenseSummary: policy?.licenseSummary ?? '',
+      ),
+    );
+  }
+
   Widget _supportFront() {
+    if (_profile.support == GameBoxSupportKind.none) {
+      return const SizedBox.shrink();
+    }
+    final media = _resolvedPhysicalMedia;
+    if (media != null) {
+      return PhysicalMediaWidget(
+        identity: media,
+        title: art.title,
+        artOverride: art.support,
+        useIdentityArt: false,
+        showShadow: false,
+        fillSurface: true,
+      );
+    }
     switch (_profile.support) {
       case GameBoxSupportKind.disc:
       case GameBoxSupportKind.miniDisc:
@@ -777,6 +858,119 @@ class GameBoxScene extends StatelessWidget {
       case GameBoxSupportKind.none:
         return const SizedBox.shrink();
     }
+  }
+
+  /// The back of the support, drawn (docs/game-box-3d.md § 30): no scan of
+  /// it exists.
+  Widget _supportBack(ProjectedFace f) {
+    if (_profile.support == GameBoxSupportKind.none) {
+      return const SizedBox.shrink();
+    }
+    final media = _resolvedPhysicalMedia;
+    if (media != null) {
+      final shape = media.mediumShape;
+      if (media.mediumKind.isOpticalOrUmd) {
+        final m = f.matrix.storage;
+        final isUmd = media.mediumKind == PhysicalMediumKind.umd;
+        return GameBoxDiscDataFace(
+          style: GameBoxDiscStyle(
+            id: shape.shapeId,
+            diameter: shape.widthMm,
+            hole: isUmd ? 11 : 15,
+            shell: isUmd,
+          ),
+          black: media.consoleProfile.id == 'ps1',
+          dataSurfaceColor: shape.dataSurfaceColor,
+          dualRingGdRom: shape.dualRingGdRom,
+          sheenAngle: -math.atan2(m[1], m[0]),
+        );
+      }
+      if (media.mediumKind.isCartridgeOrCard) {
+        final style = _profile.cartridge ??
+            GameBoxCartridgeStyle(
+              id: media.mediumKind == PhysicalMediumKind.huCard
+                  ? 'hucard'
+                  : (media.mediumKind == PhysicalMediumKind.gameCard
+                        ? 'ds'
+                        : media.consoleProfile.id),
+              width: shape.widthMm,
+              height: shape.heightMm,
+              thickness: shape.thicknessMm,
+              bodyColor: shape.bodyColor,
+              cornerRadius: shape.cornerRadiusMm,
+              cutCorner: shape.cutCorner,
+            );
+        return GameBoxCartridgeBack(
+          style: style,
+          bodyColorOverride: shape.bodyColor,
+          cutCornerOverride: shape.cutCorner,
+          rightLockTab: shape.rightLockTab,
+          topArch: shape.topArch,
+          isCardOverride: media.mediumKind == PhysicalMediumKind.gameCard,
+          isHuCardOverride: media.mediumKind == PhysicalMediumKind.huCard,
+        );
+      }
+      if (media.mediumKind == PhysicalMediumKind.floppyDisk) {
+        return const GameBoxMediaBack(kind: GameBoxSupportKind.floppy);
+      }
+      if (media.mediumKind == PhysicalMediumKind.cassette) {
+        return const GameBoxMediaBack(kind: GameBoxSupportKind.cassette);
+      }
+      return DecoratedBox(
+        decoration: BoxDecoration(
+          color: shape.bodyColor,
+          border: Border.all(
+            color: shape.accentColor.withValues(alpha: 0.45),
+            width: 1,
+          ),
+        ),
+      );
+    }
+    switch (_profile.support) {
+      case GameBoxSupportKind.disc:
+      case GameBoxSupportKind.miniDisc:
+      case GameBoxSupportKind.umd:
+        // The rainbow stays toward the light: against the face's turn.
+        final m = f.matrix.storage;
+        return GameBoxDiscDataFace(
+          style: _profile.disc ?? const GameBoxDiscStyle(id: 'cd', diameter: 120),
+          // PlayStation discs are black.
+          black: _profile.id == 'ps1',
+          sheenAngle: -math.atan2(m[1], m[0]),
+        );
+      case GameBoxSupportKind.cartridge:
+      case GameBoxSupportKind.card:
+      case GameBoxSupportKind.hucard:
+        final style = _profile.cartridge;
+        if (style == null) return GameBoxMediaBack(kind: _profile.support);
+        return GameBoxCartridgeBack(style: style);
+      case GameBoxSupportKind.floppy:
+      case GameBoxSupportKind.cassette:
+        return GameBoxMediaBack(kind: _profile.support);
+      case GameBoxSupportKind.none:
+        return const SizedBox.shrink();
+    }
+  }
+
+  /// The rim of a disc (black on the first PlayStation, cobalt blue on PS2 CD),
+  /// a UMD's translucent shell, or a cartridge/card's authentic plastic.
+  Color get _supportEdgeColor {
+    final media = _resolvedPhysicalMedia;
+    if (media != null) {
+      if (media.mediumKind == PhysicalMediumKind.umd) {
+        return const Color(0xFFDCE2EC);
+      }
+      if (media.mediumKind.isOpticalDisc) {
+        return media.mediumShape.dataSurfaceColor;
+      }
+      return media.mediumShape.bodyColor;
+    }
+    final disc = _profile.disc;
+    if (disc != null) {
+      if (disc.shell) return const Color(0xFF2A2A30);
+      return _profile.id == 'ps1' ? const Color(0xFF1A1A1E) : const Color(0xFFC9CED6);
+    }
+    return _profile.cartridge?.bodyColor ?? const Color(0xFF3A3A3E);
   }
 
   // Images --------------------------------------------------------------------

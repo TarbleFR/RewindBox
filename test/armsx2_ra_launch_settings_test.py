@@ -101,7 +101,7 @@ static bool flag(const SettingsInterface& settings,const char* key) {
   bool value=false;assert(settings.GetBoolValue("Achievements",key,&value));return value;
 }
 int main() {
-  static_assert(NEO_ARMSX2_ABI_VERSION==9);
+  static_assert(NEO_ARMSX2_ABI_VERSION==11);
   using Scope=ARMSX2RALaunchSettings::Scope;
   Store disk;
   disk.SetStringValue("Achievements","Username","legacy-user");

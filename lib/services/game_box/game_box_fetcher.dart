@@ -16,6 +16,7 @@ import 'package:neostation/services/screenscraper/media_downloader.dart';
 import 'package:neostation/services/screenscraper/rom_hasher.dart';
 import 'package:neostation/services/screenscraper/screenscraper_exceptions.dart';
 import 'package:neostation/services/screenscraper_service.dart';
+import 'package:neostation/services/switch2_export_content.dart';
 
 enum GameBoxFetchStatus {
   updated,
@@ -147,8 +148,21 @@ class GameBoxMediaFetcher {
       }
       if (ssSystem == null) return const GameBoxFetchResult(GameBoxFetchStatus.systemNotMapped);
 
-      final md5 = await _romMd5(game.romPath);
+      final isSwitch2 = appSystemId == 'switch2';
+      final md5 = isSwitch2 ? null : await _romMd5(game.romPath);
       final serial = game.titleId?.trim();
+      String? switch2Name;
+      if (isSwitch2) {
+        final romPath = game.romPath ?? '';
+        switch2Name = romPath.isNotEmpty
+            ? Switch2ExportContent.authoritativeTitle(
+                romPath,
+                programId: serial,
+              )
+            : null;
+        switch2Name ??=
+            Switch2ExportContent.isGenericTitle(game.name) ? null : game.name;
+      }
       Map<String, dynamic>? info;
       var matched = GameBoxMatch.fileName;
       if (md5 != null) {
@@ -163,9 +177,12 @@ class GameBoxMediaFetcher {
         info = await ScreenScraperService.fetchGameInfo(
           ssSystem.toString(), game.romname,
           appSystemId: appSystemId, maxDailyRequests: 0,
-          serialNumber: (serial?.isEmpty ?? true) ? null : serial,
+          gameName: switch2Name,
+          serialNumber: (!isSwitch2 && (serial?.isNotEmpty ?? false)) ? serial : null,
         );
-        matched = (serial?.isNotEmpty ?? false) ? GameBoxMatch.serial : GameBoxMatch.fileName;
+        matched = isSwitch2
+            ? GameBoxMatch.title
+            : ((serial?.isNotEmpty ?? false) ? GameBoxMatch.serial : GameBoxMatch.fileName);
       }
       final jeu = info?['gameInfo'];
       if (jeu is! Map) return const GameBoxFetchResult(GameBoxFetchStatus.notFound);

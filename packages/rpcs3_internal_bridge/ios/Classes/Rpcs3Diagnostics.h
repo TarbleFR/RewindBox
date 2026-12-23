@@ -50,6 +50,8 @@ FOUNDATION_EXPORT NSString* _Nullable RPCS3TakePreviousSessionIncident(void);
 // Builds the shareable report (summary + bounded journal tails, streamed) in
 // the temporary directory; completion on the main queue, nil on failure.
 FOUNDATION_EXPORT void RPCS3BuildIncidentReport(void (^completion)(NSString* _Nullable path));
+// Returns a thread-safe snapshot of the latest COREPROF timeline row (PPU/SPU/RSX/GPUTIME621).
+FOUNDATION_EXPORT NSDictionary<NSString*, id>* _Nullable RPCS3CopyLatestCoreProfSnapshot(void);
 
 #if defined(RPCS3_DIAGNOSTICS_TESTING)
 // Native regression tests redirect Documents and explicitly drain the

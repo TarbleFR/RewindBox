@@ -1,0 +1,257 @@
+From 4ac7d012a4ae5f0ddfa5fba4b8c3acaf9b780cf1 Mon Sep 17 00:00:00 2001
+From: Tarble FR <f9wynyv9qy@privaterelay.appleid.com>
+Date: Mon, 21 Dec 2026 13:33:45 +0100
+Subject: [PATCH] RewindBox (0485): fix 30 Hz RT latch on boot-interval-1
+ titles and prefer lockless S2 partial args
+
+---
+ graphics/nvn/gfx/nvn/hle_nvn.c | 20 +++++++++-
+ graphics/nvn/gfx/nvn/nvn_mtl.m | 73 +++++++++++++++++++++++++---------
+ graphics/nvn/gfx/nvn/nvn_rec.h | 13 +++---
+ 3 files changed, 80 insertions(+), 26 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/hle_nvn.c b/graphics/nvn/gfx/nvn/hle_nvn.c
+index bbc48117a..12838068c 100644
+--- a/graphics/nvn/gfx/nvn/hle_nvn.c
++++ b/graphics/nvn/gfx/nvn/hle_nvn.c
+@@ -3391,6 +3391,8 @@ static __thread struct {
+     int step_30hz_ms;
+     unsigned step_over_streak;
+     uint64_t streak_frame;
++    unsigned fast_period_frames;
++    uint64_t fast_frame;
+     int seen_60hz;
+ } t_rb_rt;
+ static _Atomic int g_rb_acquire_adaptive_rt = -1;
+@@ -4355,8 +4357,24 @@ static void set_time_constraint_comp_owner(uint64_t period_ns, uint64_t comp_ns,
+     // 30 Hz titles (never presented at 60 Hz), during sustained active 3D gameplay (rb_bulk_busy),
+     // or after 60 consecutive 30 Hz frames (~2 s), keeping light 60 FPS menus/pause at 2/4 ms.
+     uint64_t rt_frame = atomic_load_explicit(&g_frame, memory_order_relaxed);
++    if (rt_frame < t_rb_rt.streak_frame || rt_frame < t_rb_rt.fast_frame) {
++        // RewindBox (patch 0485): reset 30/60 Hz latch across session restarts on a reused thread.
++        t_rb_rt.seen_60hz = 0;
++        t_rb_rt.fast_period_frames = 0;
++        t_rb_rt.slow_period_streak = 0;
++        t_rb_rt.streak_frame = rt_frame;
++        t_rb_rt.fast_frame = rt_frame;
++    }
+     if (period_ns < 25000000ull) {
+-        t_rb_rt.seen_60hz = 1;
++        if (!t_rb_rt.fast_period_frames || rt_frame != t_rb_rt.fast_frame) {
++            t_rb_rt.fast_frame = rt_frame;
++            if (t_rb_rt.fast_period_frames < 30u) t_rb_rt.fast_period_frames++;
++        }
++        // RewindBox (patch 0485): require >= 30 distinct 60 Hz frames (~0.5 s) before latching
++        // seen_60hz so native 30 Hz titles that boot with a few interval-1 frames (Fire Emblem
++        // Seg 55: 6 frames at 16.67 ms before locking to 33.33 ms at frame 7) still take the
++        // 8/16 ms 30 Hz RT tuple, while 60 Hz titles (MKW) latch within 0.5 s and stay on 2/4 ms.
++        if (t_rb_rt.fast_period_frames >= 30u) t_rb_rt.seen_60hz = 1;
+         t_rb_rt.slow_period_streak = 0;
+         t_rb_rt.streak_frame = rt_frame;
+     } else if (!t_rb_rt.slow_period_streak || rt_frame != t_rb_rt.streak_frame) {
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 9d3b1fa4d..300b30687 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -24105,6 +24105,7 @@ enum {
+     RB_SH_RMU         = 1 << 1,   // shader has at least one binding accessing g_treg / g_sreg / pool_gpu / lb_fill / uvx_fill
+     RB_SH_RW          = 1 << 2,   // shader has a writable SSBO / image / GMEML binding with per-draw side effects
+     RB_SH_GMEM_GEO    = 1 << 3,   // shader has NVN_RB_GMEM, NVN_RB_GMEML, or NVN_RB_GEOMETRY
++    RB_SH_UBOLEN      = 1 << 4,   // shader has NVN_RB_UBOLEN and requires per-slot ubcap tracking (patch 0485)
+ };
+ static inline int rb_bind_needs_rmu(uint8_t kind) {
+     switch (kind) {
+@@ -24191,6 +24192,7 @@ static uint8_t rb_shader_arg_flags(__unsafe_unretained NvShader *sh) {
+                 }
+                 break;
+             case NVN_RB_UBOLEN:
++                f |= RB_SH_UBOLEN;
+                 ubo_used |= (uint16_t)((1u << NVN_UBOLEN_N) - 1u);
+                 break;
+             case NVN_RB_SBSZ:
+@@ -24423,7 +24425,7 @@ static inline void rb_args_stage_clear_dirty(int st) {
+     g_rb_samp_dirty_lo[st] = 0; g_rb_samp_dirty_hi[st] = 0;
+     g_rb_img_dirty[st] = 0; g_rb_pool_base_dirty[st] = 0;
+ }
+-static int rb_args_s2_can(__unsafe_unretained NvShader *sh, int nvn_stage, int size_abi, uint64_t ser0, uint64_t ser_mut0, uint64_t pkg0, rb_s2_dirty *out_d, int *out_cross) {
++static int rb_args_s2_can(__unsafe_unretained NvShader *sh, int nvn_stage, int size_abi, uint64_t ser0, uint64_t ser_mut0, uint64_t pkg0, rb_s2_dirty *out_d, int *out_cross, uint16_t *out_dyn_now, int *out_dyn_have) {
+     if (rb_args_ubo_mode() != RB_ARGS_MODE_ON) return 0;
+     if (!(nvn_stage == 0 || nvn_stage == 1 || (nvn_stage == 3 && g_args_object) || nvn_stage == 4 || nvn_stage == 5)) return 0;
+     const uint8_t flags = rb_shader_arg_flags(sh);
+@@ -24534,7 +24536,10 @@ static int rb_args_s2_can(__unsafe_unretained NvShader *sh, int nvn_stage, int s
+     if (g_sbw_gen != sh->rb_ab_sbw || g_pend_gen != sh->rb_ab_pend || g_npend != sh->rb_ab_npend ||
+         g_ubd_gen != sh->rb_ab_ubd || g_ubd_seq != sh->rb_ab_ubd_seq || (!fine && g_wr_epoch != sh->rb_ab_wr)) {
+         if (fine) {
+-            uint16_t dyn = sh->rb_ab_ubo_dyn | rb_s2_ubo_dyn_mask(nvn_stage, sh->rb_ubo_used);
++            uint16_t dyn_now = rb_s2_ubo_dyn_mask(nvn_stage, sh->rb_ubo_used);
++            if (out_dyn_now) *out_dyn_now = dyn_now;
++            if (out_dyn_have) *out_dyn_have = 1;
++            uint16_t dyn = sh->rb_ab_ubo_dyn | dyn_now;
+             if (dyn) {
+                 d.causes |= RB_ARGS_C_UNIFORM;
+                 d.ubo_mask |= dyn;
+@@ -24543,6 +24548,10 @@ static int rb_args_s2_can(__unsafe_unretained NvShader *sh, int nvn_stage, int s
+             d.causes |= RB_ARGS_C_UNIFORM;
+             d.ubo_mask = 0xFFFFu;
+         }
++    } else if (fine && !d.ubo_mask) {
++        // Neither UBO bindings nor deferred/pending/SBW state moved since the previous encode.
++        if (out_dyn_now) *out_dyn_now = sh->rb_ab_ubo_dyn;
++        if (out_dyn_have) *out_dyn_have = 1;
+     }
+     if (sh->rf.pool && (sh->ab_pgen != g_psnap_gen || !pool_gpu_settled()))
+         d.causes |= RB_ARGS_S2_POOL;
+@@ -24677,17 +24686,24 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+     }
+     NSUInteger arg_len = sh->arg_len;
+     int size_abi = sh->size_abi && sh->size_exact && sh->nts;   // only exact ABI2 programs with texture entries build a per-draw table; without them the table follows the pass (size_abi_pass_support); legacy_1x keeps main's support buffer binding byte for byte (10-31 iPhone A/B: +6–11% CPU otherwise)
+-    // RewindBox (patch 0325): in part (the kept entries from the previous block, the walk below skips their bindings), or in full; =check: in full, then compared
++    // RewindBox (patch 0325 / 0485): prefer the O(popcount) lockless rb_s2_part path over legacy O(nb) rb_part
++    // whenever rb_args_s2_can qualifies (keeping rb_args_decide counters and S2A_RB_ARGS_UBO_ONLY=0/check intact).
+     uint64_t rb_ser0, rb_ser_mut0, rb_pkg0;
+     const int rb_why = rb_args_decide(sh, nvn_stage, size_abi, &rb_ser0, &rb_ser_mut0, &rb_pkg0);
+-    const int rb_chk = rb_why == RB_ARGS_PARTIAL && rb_args_ubo_mode() == RB_ARGS_MODE_CHECK, rb_part = rb_why == RB_ARGS_PARTIAL && !rb_chk;
++    const int rb_chk = rb_why == RB_ARGS_PARTIAL && rb_args_ubo_mode() == RB_ARGS_MODE_CHECK;
+     rb_s2_dirty rb_s2_d = {0};
+     int rb_s2_cross = 0;
+-    const int rb_s2_part = !rb_part && !rb_chk && rb_args_s2_can(sh, nvn_stage, size_abi, rb_ser0, rb_ser_mut0, rb_pkg0, &rb_s2_d, &rb_s2_cross);
++    uint16_t rb_s2_dyn_now = 0;
++    int rb_s2_dyn_have = 0;
++    const int rb_s2_part = !rb_chk && rb_args_s2_can(sh, nvn_stage, size_abi, rb_ser0, rb_ser_mut0, rb_pkg0, &rb_s2_d, &rb_s2_cross, &rb_s2_dyn_now, &rb_s2_dyn_have);
++    const int rb_part = !rb_s2_part && rb_why == RB_ARGS_PARTIAL && !rb_chk;
+     const uint8_t rb_sh_flags = rb_shader_arg_flags(sh);
+     rb_s2_sh_deps *const rb_deps = sh->rb_deps;
+-    uint32_t rb_uh_val[64] = {0};
++    uint32_t rb_uh_val[64];
+     uint64_t rb_uh_have = 0, rb_uh_set = 0;
++    const uint32_t rb_sbw0 = g_sbw_gen, rb_pend0 = g_pend_gen, rb_ubd_seq0 = g_ubd_seq;
++    const uint64_t rb_ubd0 = g_ubd_gen;
++    const int rb_npend0 = g_npend;
+     int rb_s2_need_rmu = 0;
+     uint64_t rb_s2_mask = 0;
+     const int rb_s2_fast = rb_s2_part && sh->rf.nb <= 64;
+@@ -24768,7 +24784,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+             sh->rb_ab_gmem_sub = g_gscan_sub; sh->rb_ab_gmem_gen = g_gmem_gen; sh->rb_ab_gmem_rgen = g_gmem_built_rgen;
+             sh->rb_ab_sbw = g_sbw_gen; sh->rb_ab_pend = g_pend_gen; sh->rb_ab_npend = g_npend;
+             sh->rb_ab_ubd = g_ubd_gen; sh->rb_ab_ubd_seq = g_ubd_seq; sh->rb_ab_wr = g_wr_epoch;
+-            sh->rb_ab_ubo_dyn = rb_s2_ubo_dyn_mask(nvn_stage, sh->rb_ubo_used);
++            sh->rb_ab_ubo_dyn = rb_s2_dyn_have ? rb_s2_dyn_now : rb_s2_ubo_dyn_mask(nvn_stage, sh->rb_ubo_used);
+             sh->rb_ab_had_fb = (uint8_t)(nvn_stage == 1 && g_fb_n && g_fb_seq == g_draw_seq);
+     sh->rb_ab_had_uvx = (uint8_t)(g_wd > 0 || g_wd_uvx || g_wd_uvext > 0);
+             g_rb_args_owner[nvn_stage] = sh;
+@@ -24788,8 +24804,11 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+     uint32_t ubw[3] = {0, 0, 0};   // #968: this draw's s2a_flags.y / z / w (ub_note)
+     int p65_ul = 0, p65_hit = 0, p65_reg = 0, p65_k = 0; uint64_t p65_tb = 0, p65_av = 0;
+     int ul_aid = -1; uint64_t ubcap[NVN_UBOLEN_N];
+-    if (rb_s2_part) memcpy(ubcap, sh->rb_ab_ubcap, sizeof ubcap);
+-    else for (int r = 0; r < NVN_UBOLEN_N; r++) ubcap[r] = UINT64_MAX;   // P1-65: bytes behind each uniform slot's pointer this draw (CBUF branch); the table is filled after the loop   // audit #1534 P1-65 probe: the shader has a bounds table / which risk points this table hit (1 widen copy, 2 pool end) / first hit
++    const int rb_has_ubolen = (rb_sh_flags & RB_SH_UBOLEN) != 0;
++    if (rb_has_ubolen) {
++        if (rb_s2_part) memcpy(ubcap, sh->rb_ab_ubcap, sizeof ubcap);
++        else for (int r = 0; r < NVN_UBOLEN_N; r++) ubcap[r] = UINT64_MAX;   // P1-65: bytes behind each uniform slot's pointer this draw (CBUF branch); the table is filled after the loop
++    }
+     int rb_had_dummy = (rb_part || rb_s2_part) ? sh->rb_ab_had_dummy : 0;
+     uint64_t slots[NVN_REFL_MAXARG];
+     const size_t rb_copy_len = arg_len < sizeof slots ? arg_len : sizeof slots;
+@@ -24824,9 +24843,9 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+         if (b->kind == NVN_RB_CBUF) {
+             const p_bind_buf *u = reg < 16 ? &S.ubo[nvn_stage][reg] : NULL;
+             void *mb; uint64_t mo, gpu, pav, ul; int pk;
+-            if (!cbuf_slot(sh, nvn_stage, reg, rb_need_rmu, &mb, &mo, &gpu, &pav, &ul, &pk)) { if (reg < NVN_UBOLEN_N) ubcap[reg] = UINT64_MAX; slots[aid] = zero_bank_gpu(); USE(zero_bank(), MTLResourceUsageRead); continue; }
++            if (!cbuf_slot(sh, nvn_stage, reg, rb_need_rmu, &mb, &mo, &gpu, &pav, &ul, &pk)) { if (rb_has_ubolen && reg < NVN_UBOLEN_N) ubcap[reg] = UINT64_MAX; slots[aid] = zero_bank_gpu(); USE(zero_bank(), MTLResourceUsageRead); continue; }
+             if (enc_before && g_enc != enc_before) break;
+-            if (reg < NVN_UBOLEN_N) { ubcap[reg] = pav;
++            if (rb_has_ubolen && reg < NVN_UBOLEN_N) { ubcap[reg] = pav;
+               if (pk && g_rb_audit_live) { uint64_t tb = (uint64_t)ubolen_vec4_cap(u, ubcap[reg]) * 16; if (__builtin_expect(tb > pav, 0)) { if (!p65_hit) { p65_k = pk; p65_reg = reg; p65_tb = tb; p65_av = pav; } p65_hit |= pk; } } }   // probe: the table actually written vs the bytes behind the pointer (0 once capped)   // the bounds table lets the shader read tb bytes
+             if (bl) {
+                 PD("B %llu st%d cb reg%d addr=%#llx size=%llu pool=%#llx+%#llx f=%g,%g,%g,%g", g_stat_pass, nvn_stage, reg, (unsigned long long)u->addr, (unsigned long long)u->size,
+@@ -25117,12 +25136,25 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+         }
+     }
+     if (rb_chk && sh->rb_ab_agen == g_arena_gen) rb_args_check(sh, nvn_stage, slots, rb_prev, arg_len, ub_on);   // RewindBox (patch 0325): S2A_RB_ARGS_UBO_ONLY=check (not when the walk itself cut the submission: the previous block's scratch may be in use again)
+-    __unsafe_unretained id<MTLBuffer> ab; size_t off = arena_alloc_u(arg_len, &ab);
+-    memcpy(g_cur_arena->cpu + off, slots, arg_len);
+-    bind_args(en, nvn_stage, metal_vertex, ab, g_cur_arena->gpu + off, off, sh->rf.abi);
+-    sh->ab_buf = ab; sh->ab_gpu = g_cur_arena->gpu + off; sh->ab_off = off; sh->ab_pass = g_pass.serial; sh->ab_binst = g_draw_binst; sh->ab_size_sub = g_sub_serial; sh->ab_pgen = g_psnap_gen; sh->ab_ub = (uint8_t)ub_on; g_args_dirty[nvn_stage] = 0;
++    // RewindBox (patch 0485): when partial rebuild produced identical bytes in the same arena generation,
++    // reuse sh->ab_buf directly without arena allocation or second memcpy to GPU shared memory.
++    const int rb_s2_same_bytes = rb_s2_part && !size_abi && !rb_chk && !ub_on &&
++                                 sh->rb_ab_agen == g_arena_gen && arg_len <= sizeof slots &&
++                                 !memcmp(rb_prev, slots, rb_copy_len);
++    if (rb_s2_same_bytes) {
++        bind_args(en, nvn_stage, metal_vertex, sh->ab_buf, sh->ab_gpu, sh->ab_off, sh->rf.abi);
++        if (nvn_stage != 5) sh->ab_pass = g_pass.serial;
++        sh->ab_binst = g_draw_binst; sh->ab_pgen = g_psnap_gen;
++        g_args_dirty[nvn_stage] = 0;
++    } else {
++        __unsafe_unretained id<MTLBuffer> ab; size_t off = arena_alloc_u(arg_len, &ab);
++        memcpy(g_cur_arena->cpu + off, slots, arg_len);
++        bind_args(en, nvn_stage, metal_vertex, ab, g_cur_arena->gpu + off, off, sh->rf.abi);
++        sh->ab_buf = ab; sh->ab_gpu = g_cur_arena->gpu + off; sh->ab_off = off; sh->ab_pass = g_pass.serial; sh->ab_binst = g_draw_binst; sh->ab_size_sub = g_sub_serial; sh->ab_pgen = g_psnap_gen; sh->ab_ub = (uint8_t)ub_on; g_args_dirty[nvn_stage] = 0;
++        sh->rb_ab_cpu = g_cur_arena->cpu + off; sh->rb_ab_agen = g_arena_gen;
++    }
+     // RewindBox (patch 0325): what the next rebuild in part needs of this block, and whose encode cleared the stage's mark
+-    sh->rb_ab_cpu = g_cur_arena->cpu + off; sh->rb_ab_agen = g_arena_gen; sh->rb_ab_epoch = g_rb_arg_epoch; sh->rb_ab_ser = rb_ser0; sh->rb_ab_ser_mut = rb_ser_mut0; sh->rb_ab_pkg = rb_pkg0;
++    sh->rb_ab_epoch = g_rb_arg_epoch; sh->rb_ab_ser = rb_ser0; sh->rb_ab_ser_mut = rb_ser_mut0; sh->rb_ab_pkg = rb_pkg0;
+     sh->rb_ab_reg = g_rb_st_reg_gen; sh->rb_ab_dirty = g_rb_st_dirty_gen;
+     sh->rb_ab_gmem_sub = g_gscan_sub; sh->rb_ab_gmem_gen = g_gmem_gen; sh->rb_ab_gmem_rgen = g_gmem_built_rgen;
+     sh->rb_ab_sbw = g_sbw_gen; sh->rb_ab_pend = g_pend_gen; sh->rb_ab_npend = g_npend; sh->rb_ab_ubd = g_ubd_gen; sh->rb_ab_ubd_seq = g_ubd_seq; sh->rb_ab_wr = g_wr_epoch;
+@@ -25135,13 +25167,16 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+         }
+         rb_deps->uhandle_valid |= rb_uh_set;
+     }
+-    sh->rb_ab_ubo_dyn = rb_s2_ubo_dyn_mask(nvn_stage, sh->rb_ubo_used);
+-    memcpy(sh->rb_ab_ubcap, ubcap, sizeof ubcap);
++    const int rb_dyn_unchanged = rb_s2_dyn_have && g_sbw_gen == rb_sbw0 && g_pend_gen == rb_pend0 &&
++                                 g_npend == rb_npend0 && g_ubd_gen == rb_ubd0 && g_ubd_seq == rb_ubd_seq0;
++    sh->rb_ab_ubo_dyn = rb_dyn_unchanged ? rb_s2_dyn_now : rb_s2_ubo_dyn_mask(nvn_stage, sh->rb_ubo_used);
++    if (rb_has_ubolen) memcpy(sh->rb_ab_ubcap, ubcap, sizeof ubcap);
+     sh->rb_ab_stage = (uint8_t)nvn_stage; sh->rb_ab_had_dummy = (uint8_t)rb_had_dummy;
+     sh->rb_ab_had_fb = (uint8_t)(nvn_stage == 1 && g_fb_n && g_fb_seq == g_draw_seq);
+     sh->rb_ab_had_uvx = (uint8_t)(g_wd > 0 || g_wd_uvx || g_wd_uvext > 0);
+     g_rb_args_owner[nvn_stage] = sh; rb_args_stage_clear_dirty(nvn_stage);
+-    g_stat_args_enc++;
++    if (rb_s2_same_bytes) { if (g_rb_s2_part) g_rb_s2_part--; g_rb_s2_reuse++; g_stat_args_reuse++; }
++    else g_stat_args_enc++;
+     return 1;
+ }
+ static id<MTLBuffer> g_quad_ib; static uint64_t g_quad_gpu;
+diff --git a/graphics/nvn/gfx/nvn/nvn_rec.h b/graphics/nvn/gfx/nvn/nvn_rec.h
+index f9a14f7d2..2f7552844 100644
+--- a/graphics/nvn/gfx/nvn/nvn_rec.h
++++ b/graphics/nvn/gfx/nvn/nvn_rec.h
+@@ -33,7 +33,7 @@ static int rb_rt_us(void) { static int v = -1; if (v < 0) { const char *e = gete
+ static int rb_rt_us_explicit(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_ENC_RT"); v = (e && *e) ? 1 : 0; } return v; }
+ static int rb_enc_30hz_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_30HZ_RT_COMP_MS"); v = (e && !strcmp(e, "0")) ? 0 : 1; } return v; }
+ static int rb_enc_rt_step_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_ENC_RT_STEP"); v = (e && !strcmp(e, "1")) ? 1 : 0; } return v; }
+-static _Atomic int g_rb_enc_30hz_us = 4500;
++static _Atomic int g_rb_enc_30hz_us = 6000;
+ static int rb_enc_rt_bound_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_ENC_RT_BOUND"); v = (e && !strcmp(e, "0")) ? 0 : 1; } return v; }
+ __attribute__((weak)) int s2a_wg_join_thread(const char *who) { (void)who; return 0; }   // runtime/src/thread.c: 1 when this thread joined the frame workgroup (on only with S2A_WORKGROUP)
+ int nvn_be_fps_target(void);
+@@ -52,10 +52,11 @@ static void rb_rt_set(int who, int hz) {
+     mach_timebase_info_data_t tb; if (mach_timebase_info(&tb) != KERN_SUCCESS || !tb.numer || !tb.denom) tb.numer = tb.denom = 1;   // RewindBox (patch 0073, review): a local, both threads call this
+     uint64_t period_ns = (uint64_t)(1e9 / hz), comp_ns = (uint64_t)rb_rt_us() * 1000ull;
+     uint64_t constraint_ns = period_ns;
+-    // RewindBox (patch 0399 / 0410): setting constraint = period made XNU silently inflate
++    // RewindBox (patch 0399 / 0410 / 0485): setting constraint = period made XNU silently inflate
+     // computation to constraint / 2 (16.67 ms @ 30 Hz, 8.33 ms @ 60 Hz = 50% duty cycle each
+-    // for dm-encode and dm-ub-copy). Bound constraint = comp * 2 at all refresh rates (4.5/9.0 ms
+-    // @ 30 Hz and 3.0/6.0 ms @ 60 Hz for dm-encode; 2.0/4.0 ms @ 60 Hz for dm-ub-copy).
++    // for dm-encode and dm-ub-copy). Bound constraint = comp * 2 at all refresh rates (6.0/12.0 ms
++    // @ 30 Hz to cover measured 5.37-5.41 ms encode CPU in Fire Emblem Seg 55 without overruns,
++    // and 3.0/6.0 ms @ 60 Hz for dm-encode; 2.0/4.0 ms @ 60 Hz for dm-ub-copy).
+     // Opt-out via S2A_RB_ENC_RT_BOUND=0 (or S2A_RB_30HZ_RT_COMP_MS=0 for 30 Hz).
+     if (hz <= 35 && rb_enc_30hz_on()) {
+         if (!who && !rb_rt_us_explicit()) comp_ns = (uint64_t)atomic_load_explicit(&g_rb_enc_30hz_us, memory_order_relaxed) * 1000ull;
+@@ -106,8 +107,8 @@ static void rb_rt_tick(int who, uint64_t *last) {   // after a stretch of work,
+             if (th < 2 && (cpu_per_frame_ms > 3.8 || st == 2) && cur_us < 7500) {
+                 atomic_store_explicit(&g_rb_enc_30hz_us, 7500, memory_order_relaxed);
+                 redeclare = 1;
+-            } else if ((th >= 2 || cpu_per_frame_ms < 2.4) && cur_us > 4500) {
+-                atomic_store_explicit(&g_rb_enc_30hz_us, 4500, memory_order_relaxed);
++            } else if ((th >= 2 || cpu_per_frame_ms < 2.4) && cur_us > 6000) {
++                atomic_store_explicit(&g_rb_enc_30hz_us, 6000, memory_order_relaxed);
+                 redeclare = 1;
+             }
+         }

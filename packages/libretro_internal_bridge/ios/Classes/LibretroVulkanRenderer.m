@@ -6,12 +6,14 @@
 #endif
 
 #import "LibretroVulkanRenderer.h"
+#import <rewind_translation/RewindTranslation.h>
 
 #include <vulkan/vulkan.h>
 
 #include "libretro_vulkan.h"
 
 #include <dlfcn.h>
+#include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <os/lock.h>
 #include <pthread.h>
@@ -29,6 +31,26 @@
 #define LIBRETRO_VK_HANDOFF_GROWTH ((VkDeviceSize)1024 * 1024)
 /// Read-back timings are logged every this many handed-off frames.
 #define LIBRETRO_VK_HANDOFF_LOG_INTERVAL 600
+/// Frames of one image per sync index seen before that image is lent itself.
+#define LIBRETRO_VK_DIRECT_STREAK 8
+/// Frames lent directly in a row before the copy resources are released
+/// (copyResourcesIdleHandler), about 2 s.
+#define LIBRETRO_VK_TRIM_DIRECT_FRAMES 120
+
+/// MoltenVK's vkGetMTLTextureMVK (exported by the embedded MoltenVK 1.2.8):
+/// the MTLTexture of a VkImage, not retained. Declared with void ** so that
+/// ARC never releases what MoltenVK did not retain.
+typedef void (*LibretroGetMTLTexture)(VkImage image, void **texture);
+typedef void (*LibretroMVKGetVersionStringsFn)(char *mvkVer, size_t mvkVerLen, char *vkVer, size_t vkVerLen);
+typedef void (*LibretroMVKGetPerfStatsFn)(VkDevice device, void *pPerf, size_t *pPerfSize);
+
+typedef struct {
+  uint32_t count;
+  double averageDuration;
+  double minimumDuration;
+  double maximumDuration;
+  double previousDuration;
+} LibretroMVKActivity;
 
 static NSError *VulkanError(NSString *detail) {
   return [NSError errorWithDomain:@"org.neostation.libretro.vulkan"
@@ -55,7 +77,8 @@ static BOOL ContainsName(const char *const *names, uint32_t count, const char *n
 
 /// Metal format of a core image whose bytes are handed off unchanged; NO for
 /// formats first converted to B8G8R8A8_UNORM.
-static BOOL HandOffPixelFormat(VkFormat format, MTLPixelFormat *pixelFormat) {
+static BOOL HandOffPixelFormat(VkFormat format, MTLPixelFormat *pixelFormat, size_t *bytesPerPixel) {
+  *bytesPerPixel = 4;
   switch (format) {
     case VK_FORMAT_R8G8B8A8_UNORM:
     case VK_FORMAT_R8G8B8A8_SRGB:
@@ -70,6 +93,18 @@ static BOOL HandOffPixelFormat(VkFormat format, MTLPixelFormat *pixelFormat) {
       return YES;
     case VK_FORMAT_A2R10G10B10_UNORM_PACK32:
       *pixelFormat = MTLPixelFormatBGR10A2Unorm;
+      return YES;
+    // 16-bit A1R5G5B5: MoltenVK's MTLPixelFormatBGR5A1Unorm (B in bits 0-4,
+    // G 5-9, R 10-14, A 15, the Vulkan layout). Beetle PSX HW hands its
+    // dithered 15-bit picture over in that format. Lent directly, or copied
+    // as its own 2 bytes per pixel: before, the copy path first blitted it
+    // into a B8G8R8A8 image (at 16x, 10240x7680 for 640x480i: two 315 MB
+    // conversion images, then 4-byte buffers and upload textures). Sampled,
+    // the shaders read the same normalized values (5-bit channels exactly,
+    // alpha 0 or 1) as from the converted copy.
+    case VK_FORMAT_A1R5G5B5_UNORM_PACK16:
+      *pixelFormat = MTLPixelFormatBGR5A1Unorm;
+      *bytesPerPixel = 2;
       return YES;
     default:
       return NO;
@@ -99,6 +134,13 @@ typedef struct {
   size_t bytesPerRow;
   MTLPixelFormat pixelFormat;
 } LibretroVkSlot;
+
+@interface LibretroVulkanRenderer ()
+/// Waits until the slot lent to a handler is released (2 s at most).
+- (void)reclaimSlot:(uint32_t)index;
+/// Releases the idle slot's copy resources once frames are lent directly.
+- (void)releaseCopyResourcesOfIdleSlot:(uint32_t)index;
+@end
 
 @implementation LibretroVulkanRenderer {
   CAMetalLayer *_layer;
@@ -176,6 +218,22 @@ typedef struct {
   uint32_t _slot;
   uint32_t _slotMask;
   LibretroVkSlot _slots[LIBRETRO_VK_HANDOFF_SLOTS];
+  // GPU hand-off: a Metal buffer wrapping each slot's mapped memory (nil
+  // when it cannot be wrapped), whether the slot is lent to bufferHandler,
+  // and the semaphore its release signals.
+  id<MTLDevice> _metalDevice;
+  id<MTLBuffer> _slotMetal[LIBRETRO_VK_HANDOFF_SLOTS];
+  BOOL _slotLent[LIBRETRO_VK_HANDOFF_SLOTS];
+  dispatch_semaphore_t _slotReleased[LIBRETRO_VK_HANDOFF_SLOTS];
+  BOOL _loggedHandOffPath;
+  // Direct hand-off: the core image each slot held last, the core image a
+  // slot lends (its MTLTexture), and how long the core has kept one image
+  // per sync index.
+  LibretroGetMTLTexture _getMTLTexture;
+  VkImage _slotImage[LIBRETRO_VK_HANDOFF_SLOTS];
+  id<MTLTexture> _slotTexture[LIBRETRO_VK_HANDOFF_SLOTS];
+  unsigned _directStreak;
+  BOOL _loggedDirect;
   VkPhysicalDeviceMemoryProperties _memoryProperties;
   VkFormat _loggedFormat;
   VkFormat _checkedBlitFormat;
@@ -187,6 +245,17 @@ typedef struct {
   uint64_t _statWaitTicks;
   uint64_t _statHandlerTicks;
   uint64_t _statMaxTicks;
+  // Waits at the start of endHandOffFrame (the slot's fence, then Metal's
+  // release of what it was lent) and how the frames of the window left.
+  uint32_t _statSlotFrames;
+  uint64_t _statSlotTicks;
+  uint32_t _statDirect;
+  uint32_t _statCopied;
+  // Frames lent directly in a row, slots whose copy resources were released
+  // since then, and whether copyResourcesIdleHandler ran for this run.
+  uint32_t _directRun;
+  uint32_t _trimmedSlots;
+  BOOL _copyResourcesIdle;
 
   // Legacy presentation (fallback).
   VkSwapchainKHR _swapchain;
@@ -291,6 +360,8 @@ static void LibretroVkWaitSyncIndex(void *handle) {
   if (renderer->_handOff) {
     LibretroVkSlot *slot = &renderer->_slots[renderer->_slot];
     if (slot->submitted) renderer->_waitForFences(renderer->_device, 1, &slot->fence, VK_TRUE, UINT64_MAX);
+    // The core is about to draw into this slot's image: Metal must be done with it.
+    [renderer reclaimSlot:renderer->_slot];
     return;
   }
   uint32_t index = renderer->_currentIndex;
@@ -514,6 +585,13 @@ static BOOL QueryOptimalTilingFeatures(VkFormat format, VkFormatFeatureFlags *fe
   if (_getInstanceProcAddr == NULL) {
     if (error) *error = VulkanError(@"vkGetInstanceProcAddr missing");
     return NO;
+  }
+  // Optional: without it every frame is copied.
+  _getMTLTexture = (LibretroGetMTLTexture)dlsym(library, "vkGetMTLTextureMVK");
+  // Enable MoltenVK performance tracking only when an authorized LiveDebug capture is active
+  // before vkCreateInstance (zero impact on Metal cores or normal gameplay).
+  if (RBLiveTelemetryIsCaptureActive(@"libretro")) {
+    setenv("MVK_CONFIG_PERFORMANCE_TRACKING", "1", 0);
   }
   _createInstance = (PFN_vkCreateInstance)_getInstanceProcAddr(VK_NULL_HANDLE, "vkCreateInstance");
   _enumerateInstanceExtensions = (PFN_vkEnumerateInstanceExtensionProperties)_getInstanceProcAddr(
@@ -790,6 +868,11 @@ static BOOL QueryOptimalTilingFeatures(VkFormat format, VkFormatFeatureFlags *fe
     return NO;
   }
   for (uint32_t index = 0; index < LIBRETRO_VK_HANDOFF_SLOTS; index++) _slots[index].command = commands[index];
+  _metalDevice = MTLCreateSystemDefaultDevice();
+  for (uint32_t index = 0; index < LIBRETRO_VK_HANDOFF_SLOTS; index++) {
+    _slotReleased[index] = dispatch_semaphore_create(0);
+    _slotLent[index] = NO;
+  }
   VkFenceCreateInfo fenceInfo = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
   for (uint32_t index = 0; index < LIBRETRO_VK_HANDOFF_SLOTS; index++) {
     LibretroVkSlot *slot = &_slots[index];
@@ -814,6 +897,9 @@ static BOOL QueryOptimalTilingFeatures(VkFormat format, VkFormatFeatureFlags *fe
     if (slot->submitted && slot->fence != VK_NULL_HANDLE) {
       _waitForFences(_device, 1, &slot->fence, VK_TRUE, UINT64_MAX);
     }
+    [self reclaimSlot:index];
+    _slotTexture[index] = nil;
+    _slotImage[index] = VK_NULL_HANDLE;
     [self releaseBufferOfSlot:index];
     [self releaseConvertImageOfSlot:index];
     if (slot->fence != VK_NULL_HANDLE && _destroyFence != NULL) _destroyFence(_device, slot->fence, NULL);
@@ -891,11 +977,42 @@ static BOOL QueryOptimalTilingFeatures(VkFormat format, VkFormatFeatureFlags *fe
     return NO;
   }
   slot->capacity = capacity;
+  [self wrapBufferOfSlot:index];
   return YES;
+}
+
+/// A Metal buffer over the slot's mapped memory, for the GPU hand-off. Metal
+/// wraps only page-aligned memory of whole pages; nil otherwise (the slot
+/// then goes through the CPU copy).
+- (void)wrapBufferOfSlot:(uint32_t)index {
+  LibretroVkSlot *slot = &_slots[index];
+  _slotMetal[index] = nil;
+  const uintptr_t page = (uintptr_t)vm_page_size;
+  if (_metalDevice == nil || slot->mapped == NULL || page == 0 || ((uintptr_t)slot->mapped % page) != 0 ||
+      (slot->capacity % page) != 0) {
+    return;
+  }
+  _slotMetal[index] = [_metalDevice newBufferWithBytesNoCopy:slot->mapped
+                                                      length:(NSUInteger)slot->capacity
+                                                     options:MTLResourceStorageModeShared
+                                                 deallocator:nil];
+}
+
+/// Waits until bufferHandler has released the slot it was lent (its GPU
+/// copy is done), 2 s at most: the slot's memory is about to be written
+/// or freed.
+- (void)reclaimSlot:(uint32_t)index {
+  if (!_slotLent[index]) return;
+  _slotLent[index] = NO;
+  if (dispatch_semaphore_wait(_slotReleased[index], dispatch_time(DISPATCH_TIME_NOW, 2 * (int64_t)NSEC_PER_SEC)) != 0) {
+    NSLog(@"[Libretro] Vulkan hand-off: slot %u not released after 2 s", index);
+  }
 }
 
 - (void)releaseBufferOfSlot:(uint32_t)index {
   LibretroVkSlot *slot = &_slots[index];
+  [self reclaimSlot:index];
+  _slotMetal[index] = nil;
   if (slot->mapped != NULL && slot->memory != VK_NULL_HANDLE && _unmapMemory != NULL) {
     _unmapMemory(_device, slot->memory);
   }
@@ -1314,9 +1431,18 @@ static BOOL QueryOptimalTilingFeatures(VkFormat format, VkFormatFeatureFlags *fe
   if (_device == VK_NULL_HANDLE) return;
   uint32_t index = _slot;
   LibretroVkSlot *slot = &_slots[index];
+  const uint64_t slotStart = mach_absolute_time();
   if (slot->submitted) {
     _waitForFences(_device, 1, &slot->fence, VK_TRUE, UINT64_MAX);
     slot->submitted = NO;
+  }
+  // Its previous frame may still be copied by Metal: not overwritten before.
+  [self reclaimSlot:index];
+  _statSlotTicks += mach_absolute_time() - slotStart;
+  _statSlotFrames++;
+  // Idle now (fence waited, nothing lent): its copy resources can go.
+  if (_directRun >= LIBRETRO_VK_TRIM_DIRECT_FRAMES && self.copyResourcesIdleHandler != nil) {
+    [self releaseCopyResourcesOfIdleSlot:index];
   }
   // Still pending only if it was never handed off; a newer frame has been.
   slot->pending = NO;
@@ -1328,8 +1454,10 @@ static BOOL QueryOptimalTilingFeatures(VkFormat format, VkFormatFeatureFlags *fe
       .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
   };
   _beginCommandBuffer(command, &begin);
-  // Duplicated frames copy nothing: the presenter keeps the last frame.
-  BOOL copied = valid && [self recordCopyInSlot:index width:width height:height];
+  // Duplicated frames copy nothing: the presenter keeps the last frame. The
+  // core's own image is lent when it keeps one per sync index, else copied.
+  BOOL direct = valid && [self captureDirectInSlot:index width:width height:height];
+  BOOL copied = direct || (valid && [self recordCopyInSlot:index width:width height:height]);
   _endCommandBuffer(command);
 
   // libretro_vulkan.h: no semaphore wait for duplicated frames or when the
@@ -1379,6 +1507,47 @@ static BOOL QueryOptimalTilingFeatures(VkFormat format, VkFormatFeatureFlags *fe
   [self handOffSlot:previous];
 }
 
+/// Direct hand-off of the frame in `index`: YES, with the core image's
+/// MTLTexture kept in the slot, once the core has kept one image per sync
+/// index (this slot's image is the one it had two frames ago, the other
+/// slot's differs) for LIBRETRO_VK_DIRECT_STREAK frames, in a format the
+/// presenter reads as the copies would, on our queue family. NO otherwise:
+/// the frame is copied.
+- (BOOL)captureDirectInSlot:(uint32_t)index width:(unsigned)width height:(unsigned)height {
+  _slotTexture[index] = nil;
+  VkImage image = _hasLastImage ? _lastImage.create_info.image : VK_NULL_HANDLE;
+  const uint32_t other = (index + 1) % LIBRETRO_VK_HANDOFF_SLOTS;
+  const BOOL perSyncIndex = image != VK_NULL_HANDLE && image == _slotImage[index] && image != _slotImage[other];
+  _slotImage[index] = image;
+  if (!perSyncIndex || width == 0 || height == 0) {
+    _directStreak = 0;
+    return NO;
+  }
+  if (_directStreak < LIBRETRO_VK_DIRECT_STREAK) {
+    _directStreak++;
+    return NO;
+  }
+  if (self.textureHandler == nil || _getMTLTexture == NULL) return NO;
+  const uint32_t sourceFamily = _imageSourceQueueFamily;
+  if (sourceFamily != VK_QUEUE_FAMILY_IGNORED && sourceFamily != _queueFamily) return NO;
+  const VkImageLayout layout = _lastImage.image_layout;
+  if (layout == VK_IMAGE_LAYOUT_UNDEFINED || layout == VK_IMAGE_LAYOUT_PREINITIALIZED) return NO;
+  MTLPixelFormat expected = MTLPixelFormatInvalid;
+  size_t bytesPerPixel = 4;
+  if (!HandOffPixelFormat(_lastImage.create_info.format, &expected, &bytesPerPixel)) return NO;
+  void *raw = NULL;
+  _getMTLTexture(image, &raw);
+  id<MTLTexture> texture = (__bridge id<MTLTexture>)raw;
+  // An sRGB texture would be decoded when sampled, unlike the raw copies.
+  if (texture == nil || texture.pixelFormat != expected || texture.width < width || texture.height < height) return NO;
+  LibretroVkSlot *slot = &_slots[index];
+  slot->width = width;
+  slot->height = height;
+  slot->pixelFormat = expected;
+  _slotTexture[index] = texture;
+  return YES;
+}
+
 /// Records, in the slot's command buffer being recorded, the copy of the
 /// core image (0,0,w,h) into the slot's host buffer. Returns NO, having
 /// recorded nothing, when the frame cannot be copied.
@@ -1391,17 +1560,19 @@ static BOOL QueryOptimalTilingFeatures(VkFormat format, VkFormatFeatureFlags *fe
   }
   VkFormat format = _lastImage.create_info.format;
   MTLPixelFormat pixelFormat = MTLPixelFormatInvalid;
-  BOOL convert = !HandOffPixelFormat(format, &pixelFormat);
+  size_t bytesPerPixel = 4;
+  BOOL convert = !HandOffPixelFormat(format, &pixelFormat, &bytesPerPixel);
   if (convert) {
     if (![self canConvertFormat:format]) return NO;
     pixelFormat = MTLPixelFormatBGRA8Unorm;
+    bytesPerPixel = 4;
   }
   if (format != _loggedFormat) {
     _loggedFormat = format;
     NSLog(@"[Libretro] Vulkan core image format %d, %ux%u, %@", (int)format, width, height,
           convert ? @"converted to BGRA8 before read-back" : @"read back unchanged");
   }
-  size_t bytesPerRow = (size_t)width * 4;
+  size_t bytesPerRow = (size_t)width * bytesPerPixel;
   VkDeviceSize bytes = (VkDeviceSize)bytesPerRow * height;
   if (![self ensureBufferOfSlot:index bytes:bytes]) return NO;
   if (convert && ![self ensureConvertImageOfSlot:index width:width height:height]) return NO;
@@ -1496,10 +1667,80 @@ static BOOL QueryOptimalTilingFeatures(VkFormat format, VkFormatFeatureFlags *fe
     slot->submitted = NO;
   }
   uint64_t waited = mach_absolute_time();
+  id<MTLTexture> texture = _slotTexture[index];
+  _slotTexture[index] = nil;
+  LibretroVulkanTextureHandler textureHandler = self.textureHandler;
+  if (texture != nil && textureHandler != nil) {
+    if (!_loggedDirect) {
+      _loggedDirect = YES;
+      NSLog(@"[Libretro] Vulkan frames reach Metal directly (core image, no copy), %ux%u", slot->width, slot->height);
+    }
+    if (_directRun < UINT32_MAX) _directRun++;
+    _statDirect++;
+    dispatch_semaphore_t released = _slotReleased[index];
+    _slotLent[index] = YES;
+    __block BOOL once = NO;
+    textureHandler(texture, slot->width, slot->height, ^{
+      if (once) return;
+      once = YES;
+      dispatch_semaphore_signal(released);
+    });
+    [self noteReadBackWait:waited - start handOff:mach_absolute_time() - waited];
+    return;
+  }
+  // A copied frame: the copy resources are in use again.
+  _directRun = 0;
+  _trimmedSlots = 0;
+  _copyResourcesIdle = NO;
+  _statCopied++;
+  LibretroVulkanBufferHandler bufferHandler = self.bufferHandler;
+  id<MTLBuffer> metal = _slotMetal[index];
+  if (bufferHandler != nil && metal != nil) {
+    if (!_loggedHandOffPath) {
+      _loggedHandOffPath = YES;
+      NSLog(@"[Libretro] Vulkan frames reach Metal by a GPU copy, %ux%u", slot->width, slot->height);
+    }
+    dispatch_semaphore_t released = _slotReleased[index];
+    _slotLent[index] = YES;
+    __block BOOL once = NO;
+    bufferHandler(metal, slot->width, slot->height, slot->bytesPerRow, slot->pixelFormat, ^{
+      if (once) return;
+      once = YES;
+      dispatch_semaphore_signal(released);
+    });
+    [self noteReadBackWait:waited - start handOff:mach_absolute_time() - waited];
+    return;
+  }
   LibretroVulkanFrameHandler handler = self.frameHandler;
   if (handler == nil || slot->mapped == NULL) return;
+  if (!_loggedHandOffPath) {
+    _loggedHandOffPath = YES;
+    NSLog(@"[Libretro] Vulkan frames reach Metal by a CPU copy, %ux%u", slot->width, slot->height);
+  }
   handler(slot->mapped, slot->width, slot->height, slot->bytesPerRow, slot->pixelFormat);
   [self noteReadBackWait:waited - start handOff:mach_absolute_time() - waited];
+}
+
+/// Releases the read-back buffer and conversion image of the idle slot
+/// `index` once frames are lent directly; when both slots are done, runs
+/// copyResourcesIdleHandler once for this run of direct frames.
+- (void)releaseCopyResourcesOfIdleSlot:(uint32_t)index {
+  if (_copyResourcesIdle || (_trimmedSlots & (1u << index)) != 0) return;
+  LibretroVkSlot *slot = &_slots[index];
+  VkDeviceSize bytes = slot->capacity;
+  if (slot->convertImage != VK_NULL_HANDLE) bytes += (VkDeviceSize)slot->convertWidth * slot->convertHeight * 4;
+  [self releaseBufferOfSlot:index];
+  [self releaseConvertImageOfSlot:index];
+  _trimmedSlots |= 1u << index;
+  void (^diagnostic)(NSString *) = self.diagnosticHandler;
+  if (diagnostic != nil && bytes > 0) {
+    diagnostic([NSString stringWithFormat:@"vulkan: copy resources of slot %u released after %u direct frames (%.1f MB)",
+                                          index, _directRun, (double)bytes / 1e6]);
+  }
+  if (_trimmedSlots != _slotMask) return;
+  _copyResourcesIdle = YES;
+  dispatch_block_t idle = self.copyResourcesIdleHandler;
+  if (idle != nil) idle();
 }
 
 - (void)flushPendingFrame {
@@ -1522,13 +1763,105 @@ static BOOL QueryOptimalTilingFeatures(VkFormat format, VkFormatFeatureFlags *fe
         @"%.3f ms at most",
         _statFrames, (double)_statWaitTicks * milliseconds / _statFrames,
         (double)_statHandlerTicks * milliseconds / _statFrames, (double)_statMaxTicks * milliseconds);
+  void (^diagnostic)(NSString *) = self.diagnosticHandler;
+  if (diagnostic != nil) {
+    // slot_wait: start of the frame's hand-off (GPU two frames behind, then
+    // Metal still reading that slot); fence_wait: the previous frame's GPU
+    // work, the wait that shows a GPU-bound frame; handoff: the presenter.
+    diagnostic([NSString
+        stringWithFormat:@"[rb-perf] vulkan hand-off frames=%u direct=%u copied=%u slot_wait_ms=%.3f "
+                         @"fence_wait_ms=%.3f handoff_ms=%.3f max_ms=%.3f",
+                         _statFrames, _statDirect, _statCopied,
+                         _statSlotFrames > 0 ? (double)_statSlotTicks * milliseconds / _statSlotFrames : 0.0,
+                         (double)_statWaitTicks * milliseconds / _statFrames,
+                         (double)_statHandlerTicks * milliseconds / _statFrames,
+                         (double)_statMaxTicks * milliseconds]);
+  }
   _statFrames = 0;
   _statWaitTicks = 0;
   _statHandlerTicks = 0;
   _statMaxTicks = 0;
+  _statSlotFrames = 0;
+  _statSlotTicks = 0;
+  _statDirect = 0;
+  _statCopied = 0;
 }
 
 #pragma mark - Teardown
+
+- (NSDictionary<NSString *, id> *)snapshotMoltenVKPerformanceStats {
+  void *library = LoadMoltenVK();
+  if (library == NULL || _device == VK_NULL_HANDLE) {
+    return @{ @"available": @NO, @"reason": @"vulkan_device_inactive" };
+  }
+  NSString *mvkVersion = @"unknown";
+  NSString *vkVersion = @"unknown";
+  LibretroMVKGetVersionStringsFn getVer = (LibretroMVKGetVersionStringsFn)dlsym(library, "vkGetVersionStringsMVK");
+  if (getVer != NULL) {
+    char mvkBuf[64] = {0};
+    char vkBuf[64] = {0};
+    getVer(mvkBuf, sizeof(mvkBuf), vkBuf, sizeof(vkBuf));
+    if (mvkBuf[0] != '\0') mvkVersion = [NSString stringWithUTF8String:mvkBuf] ?: @"unknown";
+    if (vkBuf[0] != '\0') vkVersion = [NSString stringWithUTF8String:vkBuf] ?: @"unknown";
+  }
+  LibretroMVKGetPerfStatsFn getPerf = (LibretroMVKGetPerfStatsFn)dlsym(library, "vkGetPerformanceStatisticsMVK");
+  if (getPerf == NULL) {
+    return @{
+      @"available": @NO,
+      @"reason": @"symbol_missing",
+      @"moltenvk_version": mvkVersion,
+      @"vulkan_version": vkVersion,
+    };
+  }
+  size_t reportedSize = 0;
+  getPerf(_device, NULL, &reportedSize);
+  const size_t entrySize = sizeof(LibretroMVKActivity);
+  if (reportedSize < entrySize || reportedSize > 4096 || (reportedSize % entrySize) != 0) {
+    return @{
+      @"available": @NO,
+      @"reason": @"struct_size_mismatch",
+      @"struct_bytes": @(reportedSize),
+      @"moltenvk_version": mvkVersion,
+      @"vulkan_version": vkVersion,
+    };
+  }
+  uint8_t *raw = (uint8_t *)calloc(1, reportedSize);
+  if (raw == NULL) {
+    return @{ @"available": @NO, @"reason": @"alloc_failed" };
+  }
+  size_t readSize = reportedSize;
+  getPerf(_device, raw, &readSize);
+  const size_t trackerCount = readSize / entrySize;
+  NSMutableArray<NSDictionary<NSString *, id> *> *activeTrackers = [NSMutableArray array];
+  uint64_t totalEvents = 0;
+  for (size_t i = 0; i < trackerCount && i < 64; i++) {
+    LibretroMVKActivity act;
+    memcpy(&act, raw + i * entrySize, entrySize);
+    if (act.count == 0) continue;
+    totalEvents += act.count;
+    if (activeTrackers.count < 24 && isfinite(act.averageDuration) && isfinite(act.maximumDuration)) {
+      [activeTrackers addObject:@{
+        @"index": @(i),
+        @"count": @(act.count),
+        @"avg_ms": @(round(act.averageDuration * 1000.0) / 1000.0),
+        @"max_ms": @(round(act.maximumDuration * 1000.0) / 1000.0),
+      }];
+    }
+  }
+  free(raw);
+  const char *trackingEnv = getenv("MVK_CONFIG_PERFORMANCE_TRACKING");
+  BOOL trackingEnabled = (trackingEnv != NULL && trackingEnv[0] == '1') || totalEvents > 0;
+  return @{
+    @"available": @(trackingEnabled),
+    @"reason": trackingEnabled ? @"ok" : @"tracking_disabled",
+    @"moltenvk_version": mvkVersion,
+    @"vulkan_version": vkVersion,
+    @"struct_bytes": @(readSize),
+    @"tracker_count": @(trackerCount),
+    @"total_events": @(totalEvents),
+    @"active_trackers": activeTrackers,
+  };
+}
 
 - (void)waitIdle {
   if (_device == VK_NULL_HANDLE) return;

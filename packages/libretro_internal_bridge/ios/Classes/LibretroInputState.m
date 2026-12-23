@@ -1,6 +1,12 @@
 #import "LibretroInputState.h"
 
 #import <GameController/GameController.h>
+#if __has_include(<rewind_translation/RewindTranslation.h>)
+#import <rewind_translation/RewindTranslation.h>
+#define RB_LIBRETRO_HAS_MENU_SHORTCUT 1
+#else
+#define RB_LIBRETRO_HAS_MENU_SHORTCUT 0
+#endif
 
 #import "LibretroInputLatch.h"
 
@@ -9,6 +15,10 @@
 
 /// Physical elements a user can remap, in LibretroGamepadElements() order.
 #define LIBRETRO_GAMEPAD_ELEMENT_LIMIT 32
+/// Deflection thresholds when right-stick directions are remapped onto buttons,
+/// actions or analog axes (for example PSP camera profiles).
+static const float kRightStickButtonThreshold = 0.30f;
+static const float kRightStickAnalogDeadzone = 0.12f;
 
 static int16_t AxisValue(float value) {
   if (value > 1.0f) value = 1.0f;
@@ -53,9 +63,13 @@ static GCControllerButtonInput *ElementButton(GCExtendedGamepad *pad, NSString *
   LibretroInputSnapshot _delivered;
   uint64_t _deliveredFrame;
   // Main thread only.
+  LibretroInputMap *_inputMap;
   NSArray<NSString *> *_elements;
   LibretroInputTarget _elementTargets[LIBRETRO_GAMEPAD_ELEMENT_LIMIT];
   NSUInteger _elementCount;
+  LibretroInputTarget _rightStickTargets[4];
+  BOOL _rightStickXRemapped;
+  BOOL _rightStickYRemapped;
   NSSet<NSNumber *> *_heldActions;
   BOOL _menuChordHeld;
   BOOL _remappedMenuHeld;
@@ -90,6 +104,7 @@ static GCControllerButtonInput *ElementButton(GCExtendedGamepad *pad, NSString *
 
 - (void)setInputMap:(LibretroInputMap *)inputMap gamepadRemap:(NSDictionary<NSString *, NSString *> *)remap {
   LibretroInputMap *map = inputMap ?: [LibretroInputMap mapForConsole:@"nes"];
+  _inputMap = map;
   // Dart null arrives as NSNull: no remap then.
   NSDictionary<NSString *, NSString *> *overrides = [remap isKindOfClass:[NSDictionary class]] ? remap : nil;
   NSArray<NSString *> *elements = LibretroGamepadElements();
@@ -99,6 +114,16 @@ static GCControllerButtonInput *ElementButton(GCExtendedGamepad *pad, NSString *
   }
   _elements = [elements subarrayWithRange:NSMakeRange(0, count)];
   _elementCount = count;
+  NSArray<NSString *> *rightStick = LibretroGamepadRightStickElements();
+  for (NSUInteger index = 0; index < 4; index++) {
+    LibretroInputTarget empty = {LibretroInputTargetNone, 0, 0, 0, 0, LibretroFrontendActionNone};
+    _rightStickTargets[index] =
+        index < rightStick.count ? [map gamepadTargetForElement:rightStick[index] overrides:overrides] : empty;
+  }
+  _rightStickYRemapped = _rightStickTargets[0].kind != LibretroInputTargetNone ||
+                         _rightStickTargets[1].kind != LibretroInputTargetNone;
+  _rightStickXRemapped = _rightStickTargets[2].kind != LibretroInputTargetNone ||
+                         _rightStickTargets[3].kind != LibretroInputTargetNone;
   os_unfair_lock_lock(&_lock);
   _blockedButtons = map.blockedButtons;
   os_unfair_lock_unlock(&_lock);
@@ -129,12 +154,19 @@ static GCControllerButtonInput *ElementButton(GCExtendedGamepad *pad, NSString *
     if (pad == nil) continue;
     if (port >= LIBRETRO_MAX_PORTS) break;
     any = YES;
-    // Sticks keep their analog role: left -> analog 0, right -> analog 1,
-    // Y inverted (libretro: positive is down).
-    analog[port][0][0] = AxisValue(pad.leftThumbstick.xAxis.value);
-    analog[port][0][1] = AxisValue(-pad.leftThumbstick.yAxis.value);
-    analog[port][1][0] = AxisValue(pad.rightThumbstick.xAxis.value);
-    analog[port][1][1] = AxisValue(-pad.rightThumbstick.yAxis.value);
+    // Sticks keep their analog role unless a right-stick axis is remapped
+    // (for example PSP camera profiles): left -> analog 0, right -> analog 1,
+    // Y inverted (libretro: positive is down). On D-pad-only consoles whose
+    // core does not claim the left stick, left-stick deflections also mirror
+    // onto the D-pad while keeping the physical D-pad active.
+    float leftX = pad.leftThumbstick.xAxis.value;
+    float leftY = pad.leftThumbstick.yAxis.value;
+    float rightX = pad.rightThumbstick.xAxis.value;
+    float rightY = pad.rightThumbstick.yAxis.value;
+    analog[port][0][0] = AxisValue(leftX);
+    analog[port][0][1] = AxisValue(-leftY);
+    analog[port][1][0] = _rightStickXRemapped ? 0 : AxisValue(rightX);
+    analog[port][1][1] = _rightStickYRemapped ? 0 : AxisValue(-rightY);
     LibretroCoreInput remapped = {0, {{0, 0}, {0, 0}}};
     for (NSUInteger index = 0; index < _elementCount; index++) {
       GCControllerButtonInput *button = ElementButton(pad, _elements[index]);
@@ -162,6 +194,37 @@ static GCControllerButtonInput *ElementButton(GCExtendedGamepad *pad, NSString *
           break;
       }
     }
+    if (_rightStickXRemapped || _rightStickYRemapped) {
+      const float deflections[4] = {
+          rightY > 0.0f ? rightY : 0.0f,   // rightStickUp
+          rightY < 0.0f ? -rightY : 0.0f,  // rightStickDown
+          rightX < 0.0f ? -rightX : 0.0f,  // rightStickLeft
+          rightX > 0.0f ? rightX : 0.0f,   // rightStickRight
+      };
+      for (NSUInteger index = 0; index < 4; index++) {
+        LibretroInputTarget target = _rightStickTargets[index];
+        if (target.kind == LibretroInputTargetNone) continue;
+        float deflection = deflections[index];
+        if (target.kind == LibretroInputTargetAnalog) {
+          if (deflection < kRightStickAnalogDeadzone) continue;
+          if (target.stick < 2 && target.axis < 2) {
+            remapped.analog[target.stick][target.axis] = AxisValue(target.sign * deflection);
+          }
+          continue;
+        }
+        if (deflection < kRightStickButtonThreshold) continue;
+        if (target.kind == LibretroInputTargetButton) {
+          if (target.identifier < 16) remapped.buttons |= (uint16_t)(1u << target.identifier);
+        } else if (target.kind == LibretroInputTargetAction) {
+          if (target.action == LibretroFrontendActionMenu) {
+            remappedMenu = YES;
+          } else if (target.action != LibretroFrontendActionNone) {
+            [actions addObject:@(target.action)];
+          }
+        }
+      }
+    }
+    remapped.buttons = [_inputMap buttonsWithMirroredLeftStickX:leftX y:leftY buttons:remapped.buttons];
     buttons[port] = remapped.buttons;
     // A button remapped to a stick direction wins over the resting stick.
     for (unsigned stick = 0; stick < 2; stick++) {
@@ -169,10 +232,14 @@ static GCControllerButtonInput *ElementButton(GCExtendedGamepad *pad, NSString *
         if (remapped.analog[stick][axis] != 0) analog[port][stick][axis] = remapped.analog[stick][axis];
       }
     }
+#if RB_LIBRETRO_HAS_MENU_SHORTCUT
+    if (RBMenuGamepadShortcutMatchesPad(pad)) menuChord = YES;
+#else
     BOOL home = pad.buttonHome.isPressed;
     BOOL options = pad.buttonOptions.isPressed;
     BOOL menu = pad.buttonMenu.isPressed;
     if (home || (options && menu)) menuChord = YES;
+#endif
     port++;
   }
 

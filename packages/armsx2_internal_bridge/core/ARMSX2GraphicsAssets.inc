@@ -51,7 +51,8 @@ int get_graphics_assets_json(char* output,size_t capacity) {
     NSString* path=shader_resolve(selected);
     NSError* failure=path && enabled ? [ARMSX2Bridge shaderChainErrorForPreset:path] : nil;
     NSData* encoded=[NSJSONSerialization dataWithJSONObject:@{
-      @"supported":@([ARMSX2Bridge isShaderChainSupported]), @"presets":presets,
+      // The embedded target requires librashader at configure and verifies it after linking.
+      @"supported":@YES, @"presets":presets,
       @"selected":enabled ? selected : @"", @"shaderError":failure.localizedDescription ?: @"",
       @"overlay":[NSNumber numberWithInt:[ARMSX2Bridge getPerGameINIInt:@"EmuCore/GS" key:@"NeoStationOsdPreset" defaultValue:0 forISO:nil]],
       @"packInstalled":@([NSFileManager.defaultManager fileExistsAtPath:
@@ -65,7 +66,6 @@ int get_graphics_assets_json(char* output,size_t capacity) {
 
 int set_shader_preset(const char* raw,char* error,size_t capacity) {
   if (!raw || !has_running_game()) return error_out("Shader selection requires an active ARMSX2 game.",error,capacity);
-  if (![ARMSX2Bridge isShaderChainSupported]) return error_out("This ARMSX2 core has no librashader runtime.",error,capacity);
   NSString* token=[NSString stringWithUTF8String:raw];
   if (!token) return error_out("Invalid shader identity.",error,capacity);
   NSString* path=token.length ? shader_resolve(token) : nil;
@@ -86,7 +86,13 @@ int set_shader_preset(const char* raw,char* error,size_t capacity) {
       si.DeleteValue("EmuCore/GS","ShaderChainPreset");
     }
     success=si.Save();
-    if (success) { VMManager::ReloadGameSettings(); [ARMSX2Bridge retryShaderChain]; }
+    if (success) {
+      VMManager::ReloadGameSettings();
+      [ARMSX2Bridge retryShaderChain];
+#ifdef NEO_ARMSX2_SOURCE_REVISION
+      armsx2_suppress_builtin_osd();
+#endif
+    }
   },true);
   return success ? 1 : error_out("Could not persist this game's shader selection.",error,capacity);
 }
@@ -105,7 +111,12 @@ int set_performance_overlay(uint32_t preset,char* error,size_t capacity) {
     for (size_t i=0;i<std::size(keys);++i) si.SetBoolValue("EmuCore/GS",keys[i],preset>=(i<4 ? 1u : (i<8 ? 2u : 3u)));
     si.SetBoolValue("EmuCore/GS","OsdShowInputRec",false);
     success=si.Save();
-    if (success) { VMManager::ReloadGameSettings(); }
+    if (success) {
+      VMManager::ReloadGameSettings();
+#ifdef NEO_ARMSX2_SOURCE_REVISION
+      armsx2_suppress_builtin_osd();
+#endif
+    }
   },true);
   return success ? 1 : error_out("Could not persist this game's performance overlay.",error,capacity);
 }

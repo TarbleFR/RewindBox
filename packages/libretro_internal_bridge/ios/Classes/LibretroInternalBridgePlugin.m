@@ -6,15 +6,23 @@
 #import "LibretroFrontendStore.h"
 #import "LibretroGeometry.h"
 #import "LibretroJit.h"
+#import "LibretroJitArena.h"
+#import "LibretroJitBridge.h"
+#import "LibretroMetal4Runtime.h"
+#import "LibretroNetplayEngine.h"
 #import "LibretroOrientation.h"
 #import "LibretroSession.h"
 #import "LibretroSkin.h"
 #import "LibretroSkinCompatibility.h"
 #import "LibretroSkinRenderer.h"
+#import "LibretroVTFrameInterpolator.h"
 
+#include <dlfcn.h>
 #include <math.h>
+#include <string.h>
 
 #include "RBDiscHashReader.h"
+#include "libretro.h"
 
 static NSString *const kLibretroChannel = @"neostation/libretro_internal";
 
@@ -82,7 +90,38 @@ static NSArray<NSString *> *LibretroRequiredUIText(void) {
     @"resolutionNextLaunch", @"resolutionUseCore", @"resolutionRestoreNative", @"resolutionUnsupported",
     @"resolutionUnsupportedFooter", @"resolutionInapplicableFooter", @"resolutionEnlargement",
     @"resolutionEnlargementFooter", @"resolutionUpscalingShaders", @"resolutionFiltering",
-    @"resolutionFilteringFooter",
+    @"resolutionFilteringFooter", @"metalFXUpscaling", @"metalFXFooter", @"metalFXUnavailable",
+    @"metalFXShaderActive", @"metalFXPaused", @"jitInterpreterNotice", @"jitStatusActive", @"jitStatusInactive",
+    @"jitStatusGranted", @"jitStatusNone", @"performanceOverlay", @"performanceOverlayFooter",
+    @"netplay", @"netplayButton", @"netplayButtonFooter", @"netplayHostRoom", @"netplayActiveRooms",
+    @"netplayJoinCodeOrIp", @"netplayNickname", @"netplayPublicRoom", @"netplayUseRelay", @"netplayRelayRegion",
+    @"netplayRelayMadrid", @"netplayRelayNyc", @"netplayRelaySaoPaulo", @"netplayRelaySingapore",
+    @"netplayRelayCustom", @"netplayPassword", @"netplayMaxPlayers", @"netplayInputLatency", @"netplayStartRoom",
+    @"netplayStatusHosting", @"netplayStatusConnected", @"netplayStatusConnecting", @"netplayStatusDisconnected",
+    @"netplayCopyInvite", @"netplayShareInvite", @"netplayInviteCopied", @"netplayPlayers", @"netplayPlayerRole",
+    @"netplaySpectatorRole", @"netplaySwitchToSpectate", @"netplaySwitchToPlay", @"netplayKickPlayer", @"netplayChat",
+    @"netplaySendMessage", @"netplayMessagePlaceholder", @"netplayLeaveRoom", @"netplayCloseRoom", @"netplayRefresh",
+    @"netplayNoRooms", @"netplayCompatibleRooms", @"netplayLanRooms", @"netplayOtherRooms", @"netplayJoinAsPlayer",
+    @"netplayJoinAsSpectator", @"netplayAddressPlaceholder", @"netplayJoinedNotice", @"netplayLeftNotice",
+    @"netplayConnectedNotice", @"netplayDisconnectedNotice", @"netplaySpectatorOnlyNotice",
+    @"netplayRelayFallbackNotice", @"netplayErrorInvalidTarget",
+    // Physical controller profiles and remappable right-stick directions (PSP).
+    @"controlsGamepadProfile", @"controlsGamepadProfileFooter", @"controlsGamepadProfilePickerFooter",
+    @"controlsGamepadProfileRecommended", @"controlsGamepadProfileCustom", @"controlsGamepadProfileSourceAuto",
+    @"padRightStickUp", @"padRightStickDown", @"padRightStickLeft", @"padRightStickRight",
+    @"pspProfileStandard", @"pspProfileStandardSummary", @"pspProfileShooter", @"pspProfileShooterSummary",
+    @"pspProfileFaceCamera", @"pspProfileFaceCameraSummary", @"pspProfileDpadCamera", @"pspProfileDpadCameraSummary",
+    @"pspProfileShoulderCamera", @"pspProfileShoulderCameraSummary",
+    // Metal 4, OLED HDR/EDR, GBA color profile, 2D smoothing and Frame Interpolation.
+    @"videoMetalPage", @"videoMetalSummary", @"videoMetalBackend", @"videoMetal4Active", @"videoMetal3Fallback",
+    @"videoHdrSection", @"videoHdrToggle", @"videoHdrFooter", @"videoHdrPaperWhite", @"videoHdrPeakNits",
+    @"videoColorSection", @"videoColorProfileOff", @"videoColorProfileGbaLcd", @"videoColorProfileGbaOled",
+    @"videoColorProfileHandheldWarm", @"videoColorFooter", @"videoContrast", @"videoSaturation", @"videoGamma",
+    @"videoUpscaleSection", @"videoUpscaleStandard", @"videoUpscaleSharp2d", @"videoUpscaleHd2d", @"videoUpscaleMetalFx",
+    @"videoUpscaleFooter", @"videoFrameInterpSection", @"videoFrameInterpOff", @"videoFrameInterpAuto",
+    @"videoFrameInterpMetalFx", @"videoFrameInterpVideoToolbox", @"videoFrameInterpTargetHz", @"videoFrameInterp120Hz",
+    @"videoFrameInterp60Hz", @"videoFrameInterpFlickerGuard", @"videoFrameInterpFooter", @"videoFrameInterpUnavailable",
+    @"resolutionScreenNative", @"resolutionGbaRenderFooter",
   ];
 }
 
@@ -155,6 +194,12 @@ static NSDictionary<NSString *, NSDictionary *> *GeometryArgument(NSDictionary *
 
 static BOOL IsAbsolutePath(NSString *path) {
   return [path hasPrefix:@"/"];
+}
+
+static BOOL ValidCoreIdentifier(NSString *identifier) {
+  NSCharacterSet *invalid =
+      [[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyz0123456789_"] invertedSet];
+  return identifier.length > 0 && [identifier rangeOfCharacterFromSet:invalid].location == NSNotFound;
 }
 
 /// Refused channel arguments: the code is the launch error Dart already
@@ -255,6 +300,33 @@ static NSDictionary<NSString *, id> *Failure(NSString *code, NSString *message) 
   return [[self frameworksDirectory] stringByAppendingPathComponent:relative];
 }
 
+/// The libretro ABI permits this static query before retro_init. Copy the
+/// strings while the signed framework is mapped; retain no handle or session.
++ (NSDictionary *)buildInfoForCore:(NSString *)identifier inspectBinary:(BOOL)inspectBinary {
+  if (!ValidCoreIdentifier(identifier)) return nil;
+  NSString *path = [self corePathForIdentifier:identifier];
+  if (![NSFileManager.defaultManager isReadableFileAtPath:path]) return nil;
+  NSMutableDictionary *details = [NSMutableDictionary dictionary];
+  if (!inspectBinary) return details;  // The collection already identifies the release.
+  void *library = dlopen(path.fileSystemRepresentation, RTLD_LAZY | RTLD_LOCAL | RTLD_FIRST);
+  if (!library) return details;  // Installed: the collection identity can supply a fallback.
+  void (*getInfo)(struct retro_system_info *) = dlsym(library, "retro_get_system_info");
+  if (getInfo) {
+    struct retro_system_info info = {0};
+    getInfo(&info);
+    if (info.library_name) {
+      details[@"name"] = [[NSString alloc] initWithBytes:info.library_name length:strlen(info.library_name)
+                                                encoding:NSUTF8StringEncoding];
+    }
+    if (info.library_version) {
+      details[@"version"] = [[NSString alloc] initWithBytes:info.library_version length:strlen(info.library_version)
+                                                   encoding:NSUTF8StringEncoding];
+    }
+  }
+  dlclose(library);
+  return details;
+}
+
 /// NEOSTATION_RA_DISC_READER_V1: the library hashes a game file with
 /// rcheevos and the same .chd/.cso reader as the in-game client, so it shows
 /// what the emulator will recognize. One file at a time, off the main thread;
@@ -310,17 +382,71 @@ static NSDictionary<NSString *, id> *Failure(NSString *code, NSString *message) 
     result([LibretroInternalBridgePlugin availableCores]);
     return;
   }
+  if ([call.method isEqualToString:@"coreBuildInfo"]) {
+    NSDictionary *arguments = [call.arguments isKindOfClass:NSDictionary.class] ? call.arguments : @{};
+    NSString *identifier = StringArgument(arguments, @"coreId");
+    BOOL inspectBinary = [arguments[@"inspectBinary"] isEqual:@YES];
+    dispatch_async(LibretroChannelQueue(), ^{
+      NSDictionary *details = [LibretroInternalBridgePlugin buildInfoForCore:identifier inspectBinary:inspectBinary];
+      dispatch_async(dispatch_get_main_queue(), ^{ result(details); });
+    });
+    return;
+  }
   if ([call.method isEqualToString:@"diagnostics"]) {
     NSString *molten = [[LibretroInternalBridgePlugin frameworksDirectory]
         stringByAppendingPathComponent:@"MoltenVK.framework/MoltenVK"];
+    id<MTLDevice> metalDev = MTLCreateSystemDefaultDevice();
+    UIScreen *mainScreen = UIScreen.mainScreen;
+    NSInteger maxRefresh = mainScreen != nil ? MAX((NSInteger)60, mainScreen.maximumFramesPerSecond) : 60;
+    BOOL hdrCapable = NO;
+    if (@available(iOS 16.0, *)) {
+      hdrCapable = mainScreen != nil && mainScreen.potentialEDRHeadroom > 1.05;
+    }
+    const BOOL m4Sup = [LibretroMetal4Runtime supportsMetal4OnDevice:metalDev];
+    const BOOL mfxSup = [LibretroMetal4Runtime supportsMetalFXSpatialOnDevice:metalDev];
+    const BOOL mfxFiSup = [LibretroMetal4Runtime supportsMetalFXFrameInterpolationOnDevice:metalDev];
+    const BOOL vtFiSup = [LibretroVTFrameInterpolator isAvailable];
     result(@{
       @"availableCores" : [LibretroInternalBridgePlugin availableCores],
       @"moltenVK" : @([NSFileManager.defaultManager isReadableFileAtPath:molten]),
       @"sessionActive" : @(self.session.active),
       @"debugged" : @(LibretroHostIsDebugged()),
       @"jitCapable" : @(LibretroJitUsableByCores()),
+      @"jitArena" : LibretroJitArenaReport(),
+      @"metal4Supported" : @(m4Sup),
+      @"metalFXSupported" : @(mfxSup),
+      @"metalFXFrameInterpSupported" : @(mfxFiSup),
+      @"videoToolboxFrameInterpSupported" : @(vtFiSup),
+      @"hdrSupported" : @(hdrCapable),
+      @"maxRefreshRate" : @(maxRefresh),
+      @"metalDevice" : metalDev.name ?: @"",
       @"log" : self.session != nil ? self.session.recentLog : (self.lastLog ?: @[]),
     });
+    return;
+  }
+  if ([call.method isEqualToString:@"prepareJit"]) {
+    // Before a launch whose core RewindBox built with its JIT interface: the
+    // libretro helper transaction prepares the session's code arena. Its
+    // facts are returned separately; a failure keeps the interpreter.
+    if (self.session.active || self.launching) {
+      result(@{@"success" : @NO, @"code" : @"RB_JIT_SESSION_ACTIVE",
+               @"message" : @"A libretro game is running."});
+      return;
+    }
+    NSDictionary *arguments = [call.arguments isKindOfClass:NSDictionary.class] ? call.arguments : @{};
+    NSString *pairing = [arguments[@"pairingFilePath"] isKindOfClass:NSString.class] ? arguments[@"pairingFilePath"] : @"";
+    NSNumber *bytes = [arguments[@"bytes"] isKindOfClass:NSNumber.class] ? arguments[@"bytes"] : nil;
+    [[LibretroJitBridge shared] prepareWithPairingFile:pairing
+                                                 bytes:bytes != nil ? bytes.unsignedLongLongValue : 0
+                                            completion:^(NSDictionary<NSString *, id> *facts) {
+                                              result(facts);
+                                            }];
+    return;
+  }
+  if ([call.method isEqualToString:@"releaseJit"]) {
+    // A prepared arena the launch did not use (launch cancelled or refused).
+    if (!self.session.active && !self.launching && ![LibretroJitBridge shared].busy) libretro_jit_arena_release();
+    result(@{@"success" : @YES, @"arena" : LibretroJitArenaReport()});
     return;
   }
   if ([call.method isEqualToString:@"stop"]) {
@@ -376,6 +502,32 @@ static NSDictionary<NSString *, id> *Failure(NSString *code, NSString *message) 
   }
   if ([call.method isEqualToString:@"forgetSkin"]) {
     [self forgetSkinWithArguments:arguments result:result];
+    return;
+  }
+  if ([call.method isEqualToString:@"netplayDiscoverLan"]) {
+    double timeout = NumberArgument(arguments, @"timeoutSeconds");
+    if (!isfinite(timeout) || timeout <= 0) timeout = 1.0;
+    [LibretroNetplayEngine discoverLanRoomsWithTimeout:timeout
+                                            completion:^(NSArray<LibretroNetplayRoom *> *rooms) {
+                                              NSMutableArray<NSDictionary *> *out =
+                                                  [NSMutableArray arrayWithCapacity:rooms.count];
+                                              for (LibretroNetplayRoom *room in rooms) {
+                                                [out addObject:[room toDictionary]];
+                                              }
+                                              result(out);
+                                            }];
+    return;
+  }
+  if ([call.method isEqualToString:@"netplayGetButtonHidden"]) {
+    BOOL hidden = [NSUserDefaults.standardUserDefaults boolForKey:@"libretro.netplayButtonHidden"];
+    result(hidden ? @YES : @NO);
+    return;
+  }
+  if ([call.method isEqualToString:@"netplaySetButtonHidden"]) {
+    id value = arguments[@"hidden"];
+    BOOL hidden = [value isKindOfClass:NSNumber.class] && [value boolValue];
+    [NSUserDefaults.standardUserDefaults setBool:hidden forKey:@"libretro.netplayButtonHidden"];
+    result(@YES);
     return;
   }
   if (![call.method isEqualToString:@"launch"]) {
@@ -608,9 +760,7 @@ static NSDictionary<NSString *, id> *Failure(NSString *code, NSString *message) 
     return;
   }
   NSString *coreId = StringArgument(arguments, @"coreId");
-  NSCharacterSet *invalid =
-      [[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyz0123456789_"] invertedSet];
-  if (coreId.length == 0 || [coreId rangeOfCharacterFromSet:invalid].location != NSNotFound) {
+  if (!ValidCoreIdentifier(coreId)) {
     result(Failure(@"LIBRETRO_CORE_MISSING", coreId));
     return;
   }
@@ -642,7 +792,7 @@ static NSDictionary<NSString *, id> *Failure(NSString *code, NSString *message) 
   }
   // NeoStation console: key of the frontend settings file and of the skins.
   NSString *console = StringArgument(arguments, @"console");
-  if (console.length == 0 || [console rangeOfCharacterFromSet:invalid].location != NSNotFound) {
+  if (!ValidCoreIdentifier(console)) {
     result(Failure(@"LIBRETRO_INVALID_REQUEST", @"console"));
     return;
   }
@@ -688,6 +838,11 @@ static NSDictionary<NSString *, id> *Failure(NSString *code, NSString *message) 
       [arguments[@"optionDefaults"] isKindOfClass:NSDictionary.class] ? arguments[@"optionDefaults"] : @{};
   configuration.noJitOverrides =
       [arguments[@"noJitOverrides"] isKindOfClass:NSDictionary.class] ? arguments[@"noJitOverrides"] : @{};
+  configuration.jitOverrides =
+      [arguments[@"jitOverrides"] isKindOfClass:NSDictionary.class] ? arguments[@"jitOverrides"] : @{};
+  configuration.jitExpected = [arguments[@"jitExpected"] boolValue];
+  configuration.jitPreparation =
+      [arguments[@"jitPreparation"] isKindOfClass:NSString.class] ? arguments[@"jitPreparation"] : @"";
   configuration.coreSettings =
       [arguments[@"coreSettings"] isKindOfClass:NSArray.class] ? arguments[@"coreSettings"] : @[];
   configuration.achievementsAllowed = [arguments[@"achievementsAllowed"] boolValue];
@@ -701,6 +856,12 @@ static NSDictionary<NSString *, id> *Failure(NSString *code, NSString *message) 
   configuration.coreId = coreId;
   configuration.resolutionRules =
       [arguments[@"resolution"] isKindOfClass:NSDictionary.class] ? arguments[@"resolution"] : @{};
+  configuration.netplayConfig =
+      [arguments[@"netplay"] isKindOfClass:NSDictionary.class] ? arguments[@"netplay"] : nil;
+  if ([arguments[@"netplayButtonHidden"] isKindOfClass:NSNumber.class]) {
+    configuration.hasNetplayButtonHiddenPreference = YES;
+    configuration.netplayButtonHidden = [arguments[@"netplayButtonHidden"] boolValue];
+  }
 
   LibretroSession *session = [[LibretroSession alloc] initWithConfiguration:configuration];
   __weak LibretroInternalBridgePlugin *weakSelf = self;

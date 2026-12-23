@@ -8,6 +8,7 @@
 @class LibretroInputState;
 @class LibretroSkinRenderer;
 @class LibretroTouchOverlay;
+@class RBPerformanceHudSnapshot;
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -22,6 +23,18 @@ NS_ASSUME_NONNULL_BEGIN
                                                     viewSize:(LibretroSize)size
                                                   safeInsets:(LibretroInsets)insets
                                                         iPad:(BOOL)iPad;
+@optional
+/// The game alone (no skin art, no control), shown instead of the selected
+/// skin while the controls are hidden outside the editor: a physical
+/// controller drives the game or the touch controls are off.
+- (LibretroSkinRepresentation *)gameOnlyRepresentationForOrientation:(LibretroSkinOrientation)orientation
+                                                            viewSize:(LibretroSize)size
+                                                          safeInsets:(LibretroInsets)insets
+                                                                iPad:(BOOL)iPad;
+/// The controls were hidden or shown again (controller, touch switch,
+/// editor): the orientation lock depends on whether a skin is on screen.
+- (void)gameViewControlsHiddenDidChange:(BOOL)hidden;
+@required
 /// User layout overrides for the shown representation.
 - (nullable NSDictionary<NSString *, NSDictionary *> *)layoutOverridesForRepresentation:
     (LibretroSkinRepresentation *)representation;
@@ -66,6 +79,14 @@ typedef NSDictionary<NSString *, NSDictionary *> * (^LibretroControlsOverridesPr
 - (instancetype)initWithInput:(LibretroInputState *)input cacheDirectory:(NSString *)cacheDirectory;
 
 @property(nonatomic, readonly) CAMetalLayer *metalLayer;
+/// YES when the render view is currently hosted on an external display (TV).
+@property(nonatomic, readonly) BOOL onExternalDisplay;
+/// Active UIScreen currently displaying the Metal render view (TV or iPhone).
+@property(nonatomic, readonly, nullable) UIScreen *activeRenderScreen;
+/// YES when opt-in 120 Hz Frame Interpolation requests ProMotion refresh cadence.
+@property(nonatomic, assign) BOOL highRefreshRatePreferred;
+/// Latest observed display refresh rate in Hz measured from CADisplayLink (0 when unknown).
+@property(atomic, readonly) double observedDisplayRefreshHz;
 /// NeoStation language of the session (LibretroSessionConfiguration
 /// .uiLocale): selects the native external-display status line
 /// (NeoExternalDisplayLabels). Set by the session before the view appears.
@@ -82,8 +103,30 @@ typedef NSDictionary<NSString *, NSDictionary *> * (^LibretroControlsOverridesPr
 /// Developer touch diagnostics (LibretroTouchDiagnosticsView) above the
 /// controls: touch areas, fingers, inputs sent and the state the core read.
 @property(nonatomic, assign) BOOL touchDiagnosticsEnabled;
+/// Performance overlay (LibretroPerformanceOverlay) at the top-left of the
+/// safe area, below the menu and performance buttons when that corner holds
+/// them. Refreshed twice a second from the display link with the lines
+/// performanceLinesProvider returns; stays on the iPhone, like the status
+/// line, while the picture is on a TV. The performance button (chart, beside
+/// the menu button, LibretroChromeLayout) shows it green while it is on.
+@property(nonatomic, assign) BOOL performanceOverlayEnabled;
+@property(nonatomic, copy, nullable) RBPerformanceHudSnapshot * _Nullable (^performanceSnapshotProvider)(void);
+@property(nonatomic, copy, nullable) NSArray<NSString *> * (^performanceLinesProvider)(void);
+/// Performance button pressed: the session turns the overlay on or off.
+@property(nonatomic, copy, nullable) void (^performanceHandler)(void);
+/// Netplay multiplayer button beside the menu button: opens the Netplay room
+/// sheet directly. Hidden when `netplayButtonHidden` is YES (the user can
+/// still open Netplay from the in-game menu). Tinted green while hosting or
+/// connected (`netplayActive`).
+@property(nonatomic, copy, nullable) void (^netplayHandler)(void);
+@property(nonatomic, assign) BOOL netplayButtonHidden;
+@property(nonatomic, assign) BOOL netplayActive;
 @property(nonatomic, assign) CGFloat controlsOpacity;
 @property(nonatomic, copy) NSString *menuAccessibilityLabel;
+/// Translated label of the performance button (VoiceOver).
+@property(nonatomic, copy) NSString *performanceAccessibilityLabel;
+/// Translated label of the Netplay button (VoiceOver).
+@property(nonatomic, copy) NSString *netplayAccessibilityLabel;
 /// Orientations allowed while the game is shown.
 @property(nonatomic, assign) UIInterfaceOrientationMask allowedOrientations;
 
@@ -112,6 +155,11 @@ typedef NSDictionary<NSString *, NSDictionary *> * (^LibretroControlsOverridesPr
                                     reset:(void (^)(void))reset;
 
 - (void)showStatus:(NSString *)message;
+/// Same, kept on screen for `seconds` (showStatus: keeps it 2.5 s).
+- (void)showStatus:(NSString *)message duration:(NSTimeInterval)seconds;
+/// Fades the status line out now when it shows `message` (another message
+/// that replaced it stays).
+- (void)hideStatusIfShowing:(NSString *)message;
 - (void)setLoading:(BOOL)loading;
 - (void)stopInputPolling;
 

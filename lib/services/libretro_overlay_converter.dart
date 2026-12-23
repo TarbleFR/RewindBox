@@ -56,16 +56,42 @@ class LibretroOverlayConverter {
     const n64 = <int, String>{0: 'a', 1: 'b', 12: 'z', 10: 'l', 11: 'r', 3: 'start'};
     const psx = <int, String>{...snes, 12: 'l2', 13: 'r2', 14: 'l3', 15: 'r3'};
     const threeDS = <int, String>{...snes, 12: 'l2', 13: 'r2'};
+    const wonderSwan = <int, String>{8: 'a', 0: 'b', 3: 'start', 13: 'r2', 11: 'r', 12: 'l2', 10: 'l', 2: 'select'};
+    const neoGeoPocket = <int, String>{0: 'a', 8: 'b', 3: 'start'};
+    const lynx = <int, String>{8: 'a', 0: 'b', 10: 'l', 11: 'r', 3: 'start'};
+    const virtualBoy = <int, String>{8: 'a', 0: 'b', 10: 'l', 11: 'r', 3: 'start', 2: 'select', 12: 'l2', 14: 'l3', 13: 'r2', 15: 'r3'};
+    const atari2600 = <int, String>{0: 'b', 2: 'select', 3: 'start'};
+    const atari7800 = <int, String>{0: 'b', 8: 'a', 2: 'select', 3: 'start', 9: 'x'};
+    const atari5200 = <int, String>{8: 'a', 0: 'b', 3: 'start', 2: 'select', 10: 'l', 1: 'y', 9: 'x'};
+    const coleco = <int, String>{0: 'b', 8: 'a', 1: 'y', 9: 'x', 10: 'l', 11: 'r', 3: 'start', 2: 'select'};
+    const pokeMini = <int, String>{8: 'a', 0: 'b', 11: 'c'};
+    const twoButtons = <int, String>{8: 'a', 0: 'b'};
+    const channelF = <int, String>{9: 'x', 8: 'a', 0: 'b', 1: 'y', 3: 'start'};
+    const intellivision = <int, String>{8: 'a', 0: 'b', 1: 'y', 10: 'l', 9: 'x', 12: 'l2', 14: 'l3', 15: 'r3', 13: 'r2', 3: 'start'};
+    const odyssey2 = <int, String>{0: 'b', 2: 'select'};
     final table = switch (console) {
-      'nes' || 'gb' || 'gbc' => nes,
+      'nes' || 'gb' || 'gbc' || 'pce' || 'tg16' || 'pccd' || 'tgcd' || 'gw' || 'duck' || 'wsv' => nes,
       'gba' => gba,
-      'snes' || 'nds' || 'psp' => snes,
+      'snes' || 'nds' || 'psp' || 'uze' || 'pcfx' => snes,
       'md' || 'mcd' || '32x' => genesis,
       'sms' || 'gg' || 'sg1000' => masterSystem,
       'arcade' => arcade,
       'n64' => n64,
       'psx' => psx,
       '3ds' => threeDS,
+      'ws' || 'wsc' => wonderSwan,
+      'ngp' || 'ngpc' => neoGeoPocket,
+      'lynx' => lynx,
+      'vb' => virtualBoy,
+      '2600' => atari2600,
+      '7800' => atari7800,
+      '5200' => atari5200,
+      'cv' => coleco,
+      'mini' => pokeMini,
+      'ard' || 'wasm4' => twoButtons,
+      'chf' => channelF,
+      'intv' => intellivision,
+      'mo2' => odyssey2,
       _ => const <int, String>{},
     };
     return <int, String>{...directions, ...table};
@@ -111,6 +137,31 @@ class LibretroOverlayConverter {
     'psx': 'public.aoshuang.game.ps1',
     'psp': 'public.aoshuang.game.psp',
     'arcade': 'public.aoshuang.game.arcade',
+    'pce': 'public.aoshuang.game.pce',
+    'tg16': 'public.aoshuang.game.pce',
+    'pccd': 'public.aoshuang.game.pce',
+    'tgcd': 'public.aoshuang.game.pce',
+    'ws': 'public.aoshuang.game.wsc',
+    'wsc': 'public.aoshuang.game.wsc',
+    'ngp': 'public.aoshuang.game.ngpc',
+    'ngpc': 'public.aoshuang.game.ngpc',
+    'lynx': 'public.aoshuang.game.lynx',
+    'vb': 'public.aoshuang.game.vb',
+    '2600': 'public.aoshuang.game.2600',
+    '7800': 'public.aoshuang.game.7800',
+    '5200': 'public.aoshuang.game.5200',
+    'cv': 'public.aoshuang.game.colecovision',
+    'mini': 'public.aoshuang.game.pokemini',
+    'gw': 'public.aoshuang.game.gw',
+    'duck': 'public.aoshuang.game.megaduck',
+    'wsv': 'public.aoshuang.game.supervision',
+    'ard': 'public.aoshuang.game.arduboy',
+    'wasm4': 'public.aoshuang.game.wasm4',
+    'uze': 'public.aoshuang.game.uzebox',
+    'chf': 'public.aoshuang.game.channelf',
+    'intv': 'public.aoshuang.game.intellivision',
+    'mo2': 'public.aoshuang.game.odyssey2',
+    'pcfx': 'public.aoshuang.game.pcfx',
   };
 
   /// Converts [cfg] (the overlay text, located at [cfgPath] in its

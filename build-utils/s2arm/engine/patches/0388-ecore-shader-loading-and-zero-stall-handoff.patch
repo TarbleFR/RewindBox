@@ -1,0 +1,405 @@
+From: RewindBox <noreply@rewindbox.local>
+Subject: [PATCH] S2Arm: route background shader loading to iOS E-cores and yield compiler on submit miss
+
+Move iOS background shader/PSO/archive work (rb_run_tiers, s2arm.nvn2.observed,
+s2a.nvn2.register, s2a.nvn2.bind, s2a.archive.open) onto QOS_CLASS_UTILITY
+(Efficiency cores) with priority donation on wait, signal g_fu_waiting during
+submit-thread shader misses, expand E-core registration throughput across 2
+utility queues, yield speculative hot-tier rows to live scene registrations,
+open known on-disk archives directly on submit LRU miss, and soft-cap open
+archives to 64 under tight iOS headroom.
+---
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index fbc10be6f..3f0b96c9c 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -12884,6 +12884,31 @@ static int rb_archive_preopen_on(void) {
+ #define RB_PAR_STORAGE_SCOPE() (RB_PAR_PREOPEN() || RB_PAR_SCOPED())
+ #if TARGET_OS_IOS
+ #define RB_PAR_PREOPEN_ROOM() (rb_ios_headroom() > (1024ull << 20))
++#define RB_PAR_PREOPEN_TIGHT_ROOM() (rb_ios_headroom() > (640ull << 20))
++#endif
++#ifndef RB_ECORE_SHADERS_DEFINED
++#define RB_ECORE_SHADERS_DEFINED 1
++// RewindBox (patch 0388): route background shader/archive preparation onto iOS
++// Efficiency cores (QOS_CLASS_UTILITY) so the 2 Performance cores stay dedicated
++// to the guest CPU and submit thread, while flight_wait_locked / par_fl_enter
++// still boost any in-flight build via priority donation if submit waits on it.
++static int rb_ecore_shaders_on(void) {
++#if TARGET_OS_IOS
++    static _Atomic int flag = -1;
++    int v = atomic_load_explicit(&flag, memory_order_relaxed);
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_ECORE_SHADERS");
++        v = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&flag, v, memory_order_relaxed);
++    }
++    return v;
++#else
++    return 0;
++#endif
++}
++static qos_class_t rb_ecore_shader_qos(void) {
++    return rb_ecore_shaders_on() ? QOS_CLASS_UTILITY : QOS_CLASS_USER_INITIATED;
++}
+ #endif
+ #define RB_PAR_BUILD() rb_par_game_build()
+ #define RB_PAR_SUBMIT_THREAD() on_sub_thread()
+@@ -13709,8 +13734,22 @@ static NvShader *shader_load(NSString *pc, int stage, int layer) {
+     return shader_load_depth(pc, stage, layer, stage_depth_moded(stage) && atomic_load(&g_depth_zero), NULL, NULL);
+ }
+ static NvShader *shader_load_submit(NSString *pc, int stage, int layer, int depth_zero) {
++    NSString *identity = shader_identity(pc, stage, layer, depth_zero);
++    os_unfair_lock_lock(&g_shader_lock);
++    NvShader *cached = g_shcache[identity];
++    os_unfair_lock_unlock(&g_shader_lock);
++    if (cached) {
++        atomic_fetch_add_explicit(&g_shader_requests, 1, memory_order_relaxed);
++        atomic_fetch_add_explicit(&g_shader_hits, 1, memory_order_relaxed);
++        return cached;
++    }
+     uint64_t start = bp_now(), wait_ns = 0; int built = 0;
++    // RewindBox (patch 0388): signal first-use wait while the submit thread
++    // resolves a missing shader library so background warm/registration workers
++    // yield MTLCompilerService instead of competing with the active frame.
++    atomic_fetch_add(&g_fu_waiting, 1);
+     NvShader *shader = shader_load_depth(pc, stage, layer, depth_zero, &built, &wait_ns);
++    rb_fu_end();
+     // A shared load can block this frame even when another thread constructs
+     // it, and a failed attempt still consumed time. Never count a waiter as a
+     // construction; expose its time both in the frame ledger and separately.
+@@ -17711,7 +17750,7 @@ static NSMutableSet<NSString *> *g_shpre_seen;
+ static os_unfair_lock g_shpre_mu = OS_UNFAIR_LOCK_INIT;
+ static _Atomic int g_shpre_stopping;
+ int nvn_be_stopping(void) { return atomic_load(&g_shpre_stopping); }   // RewindBox (patch 0069): dsh_miss.inc's start pass stops at a session stop (dm_shader_retranslate_kept)
+-#define RB_OBSERVED_IDLE() do { if (atomic_load(&rb_tier_cold_active)) rb_spec_wake(&g_spec_gate); } while (0)
++#define RB_OBSERVED_IDLE() do { if (atomic_load(&rb_tier_cold_active) || atomic_load(&g_warm_running)) rb_spec_wake(&g_spec_gate); } while (0)
+ #include "rb_observed_pool.h"
+ static rb_observed_pool g_observed = RB_OBSERVED_POOL_INIT;
+ int rb_observed_enqueue(dispatch_block_t block) {
+@@ -17985,6 +18024,7 @@ static int rb_bind_ahead_on(void) {
+ }
+ static int rb_code_set(const uint8_t *c, uint32_t n) { for (uint32_t i = 0; i < n && i < 64; i++) if (c[i]) return 1; return 0; }   // the first bytes not all zero: code the game has filled in
+ static int rb_addr_mapped(uint64_t a, uint64_t len) { a = nvn_ga2ca(a); pthread_mutex_lock(&g_mu); int i = pool_find(a, len); pthread_mutex_unlock(&g_mu); return i >= 0; }   // nvn_be_addr's lookup, without making the pool resident
++static int rb_ios_prewarm_headroom_ok(void);
+ #include "rb_registration.inc"
+ // Bind hints use owned bytes. The guest never enters map/archive initialization,
+ // the runtime map mutex, a prewarm lane, or the pipeline promotion queue.
+@@ -18090,13 +18130,18 @@ void nvn_be_prog_bound(const prog_t *p) {
+         }
+         if (reserved && os_unfair_lock_trylock(&g_shpre_mu)) {
+             if (epoch == atomic_load(&g_rb_startup_epoch) && !nvn_be_stopping()) {
++                const qos_class_t bqos = rb_ecore_shader_qos();
+                 if (!g_rb_bind_q) g_rb_bind_q = dispatch_queue_create("s2a.nvn2.bind",
+-                    dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
+-                dispatch_async(g_rb_bind_q, ^{ @autoreleasepool {
++                    dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, bqos, 0));
++                dispatch_block_t bwork = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS, bqos, 0, ^{ @autoreleasepool {
+                     if (!nvn_be_stopping()) rb_prepare_bound(stages, nstage, depth);
+                     atomic_fetch_sub(&g_rb_bind_bytes, reserved);
+                     atomic_fetch_sub(&g_rb_bind_jobs, 1);
+                 }});
++                dispatch_async(g_rb_bind_q, bwork);
++#if !__has_feature(objc_arc)
++                Block_release(bwork);
++#endif
+                 os_unfair_lock_unlock(&g_shpre_mu);
+                 return;
+             }
+@@ -18512,8 +18557,9 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+         // primary nominal startup worker to claim it through its normal lease.
+         BOOL startupPrimary = !capacity && rb_startup_worker && w == 0 &&
+                               rb_spec_nominal_startup(rb_cached_thermal(), atomic_load(&rb_gov_room));
+-        BOOL observedBusy=rb_cold_worker && (rb_disk_observed_busy() ||
+-            atomic_load_explicit(&g_rb_registration_count,memory_order_relaxed));
++        BOOL specYield = rb_cold_worker || (rb_ecore_shaders_on() && background && !required);
++        BOOL observedBusy = specYield && (rb_disk_observed_busy() ||
++            atomic_load_explicit(&g_rb_registration_count, memory_order_relaxed));
+         BOOL registered = !required && rb_spec_registered_worker(0, w) && capacity && rb_promoted_on();
+         if (registered) {
+             int thermal = rb_cached_thermal();
+@@ -18541,7 +18587,7 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+             i = g_wu_q.firstObject.longValue;
+             [g_wu_q removeObjectAtIndex:0];
+         }
+-        BOOL yieldToRegistration=rb_cold_worker && i<0 && ((w!=0 && g_wu_q.count) || observedBusy);
++        BOOL yieldToRegistration = specYield && i < 0 && ((w != 0 && g_wu_q.count) || observedBusy);
+         BOOL fairUrgentBusy = background && rb_warm_fair_floor && rb_cached_thermal() >= 1 &&
+             (atomic_load_explicit(&g_rb_fair_session_busy, memory_order_acquire) || rb_disk_observed_busy());
+         BOOL defer = (!capacity && !startupPrimary && g_wu_q.count) || yieldToRegistration || fairUrgentBusy;
+@@ -19246,18 +19292,21 @@ static void rb_run_tiers(NSArray<NSString *> *paths) {
+         if ((phase || !cold.count) && !nvn_be_stopping()) { rb_disk_launch(all,NO); all=nil; }
+         warm_urgent_index(tasks);
+         atomic_fetch_add(&g_wp_total,count);
+-        int workers=phase ? 2 : 4;
++        const int ecore = rb_ecore_shaders_on();
++        int workers = (phase || ecore) ? 2 : 4;
+         atomic_store(&rb_tier_cold_active,phase!=0);
+-        qos_class_t qos=phase ? QOS_CLASS_UTILITY : QOS_CLASS_USER_INITIATED;
++        qos_class_t qos = (phase || ecore) ? QOS_CLASS_UTILITY : QOS_CLASS_USER_INITIATED;
+         MLOG("[rb-prewarm] tier=%s rows=%ld qos=%s workers=%d",phase ? "cold":"hot",count,
+-            phase ? "utility":"userInitiated",workers);
++            qos == QOS_CLASS_UTILITY ? "utility":"userInitiated",workers);
+         __block _Atomic long next=0;
+         dispatch_group_t group=dispatch_group_create();
+         for (int w=0;w<workers;++w) {
+             dispatch_block_t work=dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS,qos,0,^{
+-                rb_startup_worker=!phase; rb_cold_worker=phase;
++                rb_startup_worker = (!phase && !ecore);
++                rb_cold_worker = phase;
++                rb_warm_fair_floor = (!phase && ecore && w == 0);
+                 warm_background_rows(tasks,&next,w,0);
+-                rb_startup_worker=0; rb_cold_worker=0;
++                rb_startup_worker=0; rb_cold_worker=0; rb_warm_fair_floor=0;
+             });
+             dispatch_group_async(group,dispatch_get_global_queue(qos,0),work);
+ #if !__has_feature(objc_arc)
+@@ -19265,7 +19314,7 @@ static void rb_run_tiers(NSArray<NSString *> *paths) {
+ #endif
+         }
+         dispatch_group_wait(group,DISPATCH_TIME_FOREVER);
+-        if (!phase && !nvn_be_stopping() && !dm_gfx_session_stopping() && !rb_ref_path() &&
++        if (!phase && !ecore && !nvn_be_stopping() && !dm_gfx_session_stopping() && !rb_ref_path() &&
+             atomic_load_explicit(&g_cur_frame, memory_order_relaxed) >= 30 &&
+             (atomic_load(&next) < (long)tasks.count || atomic_load(&g_wu_remaining) > 0)) {
+             dispatch_group_t ug = dispatch_group_create();
+@@ -19361,7 +19410,12 @@ static void warm_start_mode(int resumed) {
+     if (rb_startup_tiers()) {
+         os_unfair_lock_lock(&g_wu_lock); g_rb_tier_binds=[NSMutableSet set]; os_unfair_lock_unlock(&g_wu_lock);
+         atomic_store(&g_wp_total,0); atomic_store(&g_wp_why,WARM_WHY_CONFIG); atomic_store(&g_wp_phase,WARM_BG);
+-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{ @autoreleasepool { rb_run_tiers(paths); } });
++        const qos_class_t tqos = rb_ecore_shader_qos();
++        dispatch_block_t twork = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS, tqos, 0, ^{ @autoreleasepool { rb_run_tiers(paths); } });
++        dispatch_async(dispatch_get_global_queue(tqos, 0), twork);
++#if !__has_feature(objc_arc)
++        Block_release(twork);
++#endif
+         return;
+     }
+     // warm_bg: DM_PSO_BG_THREADS workers (default 2) at WARM_BG_QOS while the game plays: first uses (pso_pend, user-initiated) go ahead of them at the compiler service, and two
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 66a672127..0cc34dedd 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -57,6 +57,7 @@ static int session_wait_backend(void) {
+     if (g_rb_disk_q) dispatch_group_async(prefetch_done,g_rb_disk_q,^{});
+     if (g_rb_bind_q) dispatch_group_async(prefetch_done,g_rb_bind_q,^{});
+     if (g_rb_registration_q) dispatch_group_async(prefetch_done,g_rb_registration_q,^{});
++    if (g_rb_registration_q2) dispatch_group_async(prefetch_done,g_rb_registration_q2,^{});
+     if (g_rb_export_q) dispatch_group_async(prefetch_done,g_rb_export_q,^{});
+     if (g_rb_startup_q) dispatch_group_async(prefetch_done,g_rb_startup_q,^{});
+     os_unfair_lock_unlock(&g_shpre_mu);
+diff --git a/graphics/nvn/gfx/nvn/pso_archive.h b/graphics/nvn/gfx/nvn/pso_archive.h
+index 153fad0d1..249b43988 100644
+--- a/graphics/nvn/gfx/nvn/pso_archive.h
++++ b/graphics/nvn/gfx/nvn/pso_archive.h
+@@ -46,6 +46,14 @@
+ #ifndef RB_PAR_PREOPEN_ROOM
+ #define RB_PAR_PREOPEN_ROOM() 1
+ #endif
++#ifndef RB_PAR_PREOPEN_TIGHT_ROOM
++#define RB_PAR_PREOPEN_TIGHT_ROOM() 1
++#endif
++#ifndef RB_ECORE_SHADERS_DEFINED
++#define RB_ECORE_SHADERS_DEFINED 1
++static inline int rb_ecore_shaders_on(void) { return 0; }
++static inline qos_class_t rb_ecore_shader_qos(void) { return QOS_CLASS_USER_INITIATED; }
++#endif
+ #ifndef RB_PAR_MEASURE
+ #define RB_PAR_MEASURE() RB_PAR_SCOPED()
+ #endif
+@@ -415,6 +423,9 @@ static CFArrayRef rb_archive_store(NSString *key, id<MTLBinaryArchive> archive)
+     [g_rb_recent_archives removeObject:key];
+     [g_rb_recent_archives addObject:key];
+     NSUInteger limit = (RB_PAR_WARM_FRONT_ACTIVE() && RB_PAR_PREOPEN_ROOM()) ? RB_OPEN_ARCHIVES_WARM : RB_OPEN_ARCHIVES;
++#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
++    if (!RB_PAR_WARM_FRONT_ACTIVE() && !RB_PAR_PREOPEN_TIGHT_ROOM()) limit = 64;
++#endif
+     return rb_archive_limit(limit);
+ }
+ #include "rb_archive_preopen.inc"
+diff --git a/graphics/nvn/gfx/nvn/rb_archive_preopen.inc b/graphics/nvn/gfx/nvn/rb_archive_preopen.inc
+index 84fb0b03a..459592c34 100644
+--- a/graphics/nvn/gfx/nvn/rb_archive_preopen.inc
++++ b/graphics/nvn/gfx/nvn/rb_archive_preopen.inc
+@@ -17,7 +17,6 @@ static BOOL rb_archive_key(NSString *key) {
+     if (*p == 'c' && key.length == 41) ++p;
+     return strlen(p) == 40 && strspn(p, "0123456789abcdef") == 40;
+ }
+-static NSMutableSet<NSString *> *rb_open_pending;
+ static NSMutableOrderedSet<NSString *> *rb_startup_keys;
+ static _Atomic unsigned rb_preopened, rb_ready_hits, rb_cold_submit;
+ static dispatch_queue_t rb_archive_io(void) {
+@@ -25,7 +24,7 @@ static dispatch_queue_t rb_archive_io(void) {
+     static dispatch_once_t once;
+     dispatch_once(&once, ^{
+         queue = dispatch_queue_create("s2a.archive.open",
+-            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
++            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, rb_ecore_shader_qos(), 0));
+     });
+     return queue;
+ }
+@@ -51,33 +50,19 @@ static NSString *rb_archive_mapping(NSString *key, enum rb_archive_source source
+ 
+ static id<MTLBinaryArchive> rb_archive_fetch(NSString *key, enum rb_archive_source source, BOOL submit) {
+     if (!key || !atomic_load_explicit(&g_par_initialized, memory_order_acquire)) return nil;
+-    if (submit) {
+-        if (pthread_mutex_trylock(&g_par_mu)) return nil;
+-    } else pthread_mutex_lock(&g_par_mu);
+-    NSString *cache = rb_archive_mapping(key, source, NULL);
++    pthread_mutex_lock(&g_par_mu);
++    NSString *path = nil;
++    NSString *cache = rb_archive_mapping(key, source, &path);
+     id<MTLBinaryArchive> archive = cache ? rb_archive_lookup(cache) : nil;
+     if (!cache || archive) {
+         pthread_mutex_unlock(&g_par_mu);
+         if (archive && submit) atomic_fetch_add_explicit(&rb_ready_hits, 1, memory_order_relaxed);
+         return archive;
+     }
+-    if (submit) {
+-        if (!rb_open_pending) rb_open_pending = [NSMutableSet set];
+-        if (rb_open_pending.count < RB_STARTUP_KEYS && ![rb_open_pending containsObject:cache]) {
+-            [rb_open_pending addObject:cache];
+-            atomic_fetch_add_explicit(&rb_cold_submit, 1, memory_order_relaxed);
+-            dispatch_group_async(rb_archive_jobs(), rb_archive_io(), ^{ @autoreleasepool {
+-                if (!nvn_be_stopping()) rb_archive_fetch(key, source, NO);
+-                pthread_mutex_lock(&g_par_mu);
+-                [rb_open_pending removeObject:cache];
+-                pthread_mutex_unlock(&g_par_mu);
+-            }});
+-        }
+-        pthread_mutex_unlock(&g_par_mu);
+-        return nil;
+-    }
+-    NSString *path = nil;
+-    rb_archive_mapping(key, source, &path);
++    // RewindBox (patch 0388): when the submit thread hits a known on-disk archive
++    // outside the LRU cache, open it directly (~0.5-1.2 ms) instead of returning nil
++    // and forcing a cold 30-200 ms MTLCompilerService compile + duplicate batch write.
++    if (submit) atomic_fetch_add_explicit(&rb_cold_submit, 1, memory_order_relaxed);
+     pthread_mutex_unlock(&g_par_mu);
+     MTLBinaryArchiveDescriptor *desc = [MTLBinaryArchiveDescriptor new];
+     desc.url = [NSURL fileURLWithPath:path];
+@@ -182,5 +167,5 @@ static void rb_archive_preopen_retire(void) {
+     dispatch_sync(rb_archive_io(), ^{ @autoreleasepool { rb_save_startup_keys(rb_startup_keys.array); }});
+     MLOG("[rb-archive-open] preopened=%u submit_ready=%u submit_cold=%u",
+         atomic_exchange(&rb_preopened, 0), atomic_exchange(&rb_ready_hits, 0), atomic_exchange(&rb_cold_submit, 0));
+-    rb_open_started = NO; rb_open_pending = nil; rb_startup_keys = nil;
++    rb_open_started = NO; rb_startup_keys = nil;
+ }
+diff --git a/graphics/nvn/gfx/nvn/rb_observed_pool.h b/graphics/nvn/gfx/nvn/rb_observed_pool.h
+index cbee73c4f..25b74ac94 100644
+--- a/graphics/nvn/gfx/nvn/rb_observed_pool.h
++++ b/graphics/nvn/gfx/nvn/rb_observed_pool.h
+@@ -4,6 +4,19 @@
+ #include <Block.h>
+ #include <pthread.h>
+ #include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++#if defined(__APPLE__)
++#include <TargetConditionals.h>
++#endif
++
++static inline qos_class_t rb_observed_qos(void) {
++#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
++    const char *e = getenv("S2A_RB_ECORE_SHADERS");
++    if (!e || strcmp(e, "0")) return QOS_CLASS_UTILITY;
++#endif
++    return QOS_CLASS_USER_INITIATED;
++}
+ 
+ // Keep a place for new scene work even if all speculative workers are parked.
+ // Each serial queue has one active compiler and a bounded backlog.
+@@ -41,13 +54,14 @@ static inline int rb_observed_admit(rb_observed_pool *pool, dispatch_block_t job
+     unsigned lane = pool->next;
+     if (pool->outstanding[lane] > pool->outstanding[1-lane]) lane=1-lane;
+     pool->next=1-lane;
++    qos_class_t qos = rb_observed_qos();
+     if (!pool->queue[lane])
+         pool->queue[lane]=dispatch_queue_create("s2arm.nvn2.observed",
+-            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_USER_INITIATED,0));
++            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,qos,0));
+     pool->outstanding[lane]++; pool->accepted++;
+     if (++outstanding > pool->peak) pool->peak=outstanding;
+     dispatch_block_t rated=dispatch_block_create_with_qos_class(
+-        DISPATCH_BLOCK_ENFORCE_QOS_CLASS,QOS_CLASS_USER_INITIATED,0,^{
++        DISPATCH_BLOCK_ENFORCE_QOS_CLASS,qos,0,^{
+             @autoreleasepool { job(); }
+             pthread_mutex_lock(&pool->mu);
+             pool->outstanding[lane]--;
+diff --git a/graphics/nvn/gfx/nvn/rb_registration.inc b/graphics/nvn/gfx/nvn/rb_registration.inc
+index 3b20d7fcb..0dad2c08c 100644
+--- a/graphics/nvn/gfx/nvn/rb_registration.inc
++++ b/graphics/nvn/gfx/nvn/rb_registration.inc
+@@ -6,7 +6,7 @@ extern int dm_shader_prepare_registration(const char *,const uint8_t *,uint32_t,
+                                           const uint8_t *,uint32_t) __attribute__((weak_import));
+ #include "rb_registration_plan.h"
+ #include <dirent.h>
+-static dispatch_queue_t g_rb_registration_q;
++static dispatch_queue_t g_rb_registration_q, g_rb_registration_q2;
+ static NSMutableSet<NSString *> *g_rb_registering; // protected by g_shpre_mu
+ static rb_reg_known g_rb_registered;               // protected by g_shpre_mu
+ static size_t g_rb_registration_bytes;
+@@ -97,7 +97,8 @@ static void rb_register_shader(const NVNshaderData *sd, int depth) {
+     uint32_t nctl, ncode;
+     if (!rb_read_stage_header(sd, control, &nctl, &ncode) || !rb_addr_mapped(sd->data, ncode)) return;
+     if (atomic_load(&g_shpre_stopping)) return;
+-    const size_t bytes = (size_t)nctl + ncode, limit = 8u << 20;
++    const int ecore = rb_ecore_shaders_on();
++    const size_t bytes = (size_t)nctl + ncode, limit = ecore ? (16u << 20) : (8u << 20);
+     // The identity comes first: it tells a stage the lane has already served.
+     // The copy is one stage, 8 MiB at most, per registering game thread.
+     NSData *snapshot = rb_stage_snapshot(sd, control, nctl, ncode);
+@@ -122,7 +123,7 @@ static void rb_register_shader(const NVNshaderData *sd, int depth) {
+     unsigned trickle = RB_REGISTRATION_TRICKLE;
+     if (atomic_load_explicit(&g_wp_phase, memory_order_relaxed) != WARM_FRONT &&
+         rb_cached_thermal() <= 1 && rb_metal_working_room())
+-        trickle = RB_REGISTRATION_TRICKLE * 2;
++        trickle = ecore && rb_ios_prewarm_headroom_ok() ? RB_REGISTRATION_TRICKLE * 8 : RB_REGISTRATION_TRICKLE * 2;
+     int verdict = rb_reg_verdict(loaded || rb_reg_known_has(&g_rb_registered,settled_id),
+                                  [g_rb_registering containsObject:identity],
+                                  g_rb_registration_count,trickle,
+@@ -142,21 +143,28 @@ static void rb_register_shader(const NVNshaderData *sd, int depth) {
+         return;
+     }
+     g_rb_registration_bytes += bytes; ++g_rb_registration_count;
++    const qos_class_t rqos = rb_ecore_shader_qos();
+     if (!g_rb_registration_q) {
+         g_rb_registration_q = dispatch_queue_create("s2a.nvn2.register",
+-            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_USER_INITIATED,0));
++            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,rqos,0));
+         g_rb_registering = [NSMutableSet set];
+     }
++    if (ecore && !g_rb_registration_q2) {
++        g_rb_registration_q2 = dispatch_queue_create("s2a.nvn2.register.1",
++            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,rqos,0));
++    }
+     [g_rb_registering addObject:identity];
+     uint64_t queued = atomic_fetch_add(&g_rb_registration_queued,1) + 1;
+-    dispatch_async(g_rb_registration_q, ^{ @autoreleasepool {
++    dispatch_queue_t target_q = (ecore && g_rb_registration_q2 && (digest[0] & 1)) ? g_rb_registration_q2 : g_rb_registration_q;
++    dispatch_block_t work = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS, rqos, 0, ^{ @autoreleasepool {
+         // A first use the submit thread waits for goes first: the lane takes its
+         // next stage after it, as a warm worker does (fu_yield_wait).
+         if (fu_yield_on() && atomic_load(&g_fu_waiting)) fu_yield_wait();
+         // Settled: the stage is loaded, or it is one this lane never builds.
+         // A failed translation or build is tried again at the next registration.
+         BOOL settled = NO;
+-        if (!nvn_be_stopping()) {
++        const BOOL allow_spec = !ecore || (rb_cached_thermal() <= 1 && rb_ios_prewarm_headroom_ok() && rb_metal_working_room());
++        if (!nvn_be_stopping() && allow_spec) {
+             const uint8_t *ctl = snapshot.bytes, *code = ctl+nctl;
+             shmap_load_metadata();
+             NSString *stage = shmap_stage(key);
+@@ -188,6 +196,10 @@ static void rb_register_shader(const NVNshaderData *sd, int depth) {
+         os_unfair_lock_unlock(&g_shpre_mu);
+         if (idle) RB_OBSERVED_IDLE();
+     }});
++    dispatch_async(target_q, work);
++#if !__has_feature(objc_arc)
++    Block_release(work);
++#endif
+     os_unfair_lock_unlock(&g_shpre_mu);
+     if (!(queued & (queued-1))) MLOG("[rb-bind-ahead] registered=%llu variants_built=%llu msl_compiles=%llu dropped=%llu known=%llu deferred=%llu",
+         (unsigned long long)queued,(unsigned long long)atomic_load(&g_rb_registration_loaded),

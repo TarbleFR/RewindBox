@@ -5,15 +5,16 @@ import 'package:neostation/themes/app_themes.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('the fourteen built-in palettes remain available, Glacier added last', () {
-    // The saved identifiers and their order are unchanged; RewindBox Glacier's
-    // palette (2 November 2026) is appended.
+  test('the fourteen built-in palettes remain available without Glacier', () {
+    // The original NeoStation built-in palettes and their order are preserved;
+    // the retired RewindBox Glacier palette is no longer exposed.
     const names = <String>[
       'dark', 'light', 'oled', 'valentine', 'dracula', 'nord', 'coffee',
       'tokyo_night', 'retro', 'abyss', 'cyberpunk', 'aqua', 'palenight', 'horizon',
-      'glacier',
     ];
     expect(ThemeProvider.availableThemes.keys, orderedEquals(names));
+    expect(ThemeProvider.availableThemes.containsKey('glacier'), isFalse);
+    expect(ThemeProvider.themeDisplayNames.containsKey('glacier'), isFalse);
     for (final name in names) {
       expect(ThemeProvider.availableThemes[name], isNotNull);
       expect(ThemeProvider.themeDisplayNames[name], isNotEmpty);

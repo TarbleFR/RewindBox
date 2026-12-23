@@ -1,0 +1,2171 @@
+{
+  "status": "verified",
+  "packagedFingerprint": "f8dda02a0d1dfc69df589d8da4965f9ceb6b43bb5caabdfd4250882da89890cd",
+  "producers": {
+    "engine": {
+      "run": 51180172011,
+      "attempt": 1,
+      "artifact": 17600126865,
+      "name": "s2arm-engine-framework-f488521735151f2816f931a5440db8ef453338fe",
+      "bytes": 25957163,
+      "sha256": "040d054a406331e6ea8869f759ab7eb011432f1bb1593906046fcaf6ce8966cc",
+      "headSha": "f488521735151f2816f931a5440db8ef453338fe",
+      "headBranch": "Claude",
+      "expiresAt": "2027-01-21T22:11:12Z",
+      "members": {
+        "S2ArmEngine.framework.zip": "5d06f299331d069907f749180787c3e53a345ae9cf4030a8938f5a5abeed396e",
+        "NS2Pro.framework.zip": "bca41245c5ec6b92afcbadb2759594415f60e8299071f68398d6d979a336def1"
+      },
+      "unpack": [
+        "S2ArmEngine.framework.zip",
+        "NS2Pro.framework.zip"
+      ]
+    },
+    "prepare": {
+      "run": 50511168720,
+      "attempt": 1,
+      "artifact": 17318384433,
+      "name": "S2ArmPrepare-50eb890c211776ddf56c1458d7ad5b0ab56b6637",
+      "bytes": 511524,
+      "sha256": "466034b26136fd49754df7714ab67a2ee480e1de2d4fd6a97337014ba9349f26",
+      "headSha": "50eb890c211776ddf56c1458d7ad5b0ab56b6637",
+      "headBranch": "Claude",
+      "expiresAt": "2027-01-18T16:30:50Z",
+      "members": {
+        "S2ArmPrepare.xcframework.zip": "5dabe74b8951efb0970ca89e341810752a84a7957049d07d70f5992be6799008"
+      },
+      "subdir": "prepare"
+    },
+    "sysdata": {
+      "run": 50208344436,
+      "attempt": 1,
+      "artifact": 17188455788,
+      "name": "s2arm-sysdata-macOS-78b9562e0fad8faac3f27828f9dd8da73ef5c041",
+      "bytes": 11824176,
+      "sha256": "28e7c0b5f9bbf809163c2e80210ea7cea793c14afedbf3e9d2a86fae9ec5be78",
+      "headSha": "78b9562e0fad8faac3f27828f9dd8da73ef5c041",
+      "headBranch": "Claude",
+      "expiresAt": "2027-01-17T02:25:09Z",
+      "members": {
+        "SHA256SUMS": "d69cee225120276ede73c2a7710a2f40df0fc85443f498254538b24f557ace29"
+      },
+      "subdir": "sysdata",
+      "sources": {
+        "s2arm": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
+        "fonts": "pack/fonts/make_open_fonts.py sha256 d3e66820f15bbf5a4d5a8fa12b0b6dd1e292d67e2bbc3c8eeb0ef80ab00f386b; fonttools==4.67.0 skia-pathops==0.9.2",
+        "tzdata": "services/systemdata/make_tzdata.sh, IANA 2026f eefcea60c37857214e1eba768d1bbd096de2a8f5afc9a776555552922cc174b32892d7442097b699b77efcba4d85649ed7d13e752ffdbcaad1050749c6c7b5aa 26189803c8b3e903dcc467404e2feefb7d190cb1870249a23577ce31e9dcbf187e4704e0b45c8d1366d1c501bb5b53a2e80f8e2828b2163be15e532f6acab52d b917feaca500ff60391bd36583bbaadd6f21558c07c2703941ca1787f50b84d8",
+        "synthesised": "0100000000000802 0100000000000823 0400000000000849"
+      }
+    }
+  },
+  "zips": {
+    "engine": "040d054a406331e6ea8869f759ab7eb011432f1bb1593906046fcaf6ce8966cc",
+    "prepare": "466034b26136fd49754df7714ab67a2ee480e1de2d4fd6a97337014ba9349f26",
+    "sysdata": "28e7c0b5f9bbf809163c2e80210ea7cea793c14afedbf3e9d2a86fae9ec5be78"
+  },
+  "binaries": {
+    "NS2Pro.framework/Info.plist": {
+      "sha256": "44dac793ca3bc49870f56c528aefebb7cb2b7b9b44cb0c8d7f27472e0020856f",
+      "bytes": 662
+    },
+    "NS2Pro.framework/LICENSE": {
+      "sha256": "fabdc0b5765c50ec6cd12f2c64900946fd2bc990a5a9d1575400400086175c24",
+      "bytes": 1170
+    },
+    "NS2Pro.framework/NS2Pro": {
+      "sha256": "08a4abe87c8f4c940f9a81c30b85d86ac1b1c923a54c2b0622f632973629e4a4",
+      "bytes": 148512,
+      "fingerprint": "8a3320df120185bf7f88c4b46ee9ca6293fb1c10a869f38485bf02ed7ee88654"
+    },
+    "S2ArmEngine.framework/Headers/rb_guest.h": {
+      "sha256": "87f01b8b1e1a72c99a4c688a2e29af750d5f0796ace38b30c4e2ca48f65bf7fe",
+      "bytes": 7901
+    },
+    "S2ArmEngine.framework/Info.plist": {
+      "sha256": "fff7a6d26519626cd7ef3d92e1bc3b3c53bfc22cd6002559a3c2673914f0028e",
+      "bytes": 833
+    },
+    "S2ArmEngine.framework/RBIndirect/expand.metallib": {
+      "sha256": "393599e1d509b016579b36922e44ad8a976d38cf4e4920bb0f09c67e8fa593b8",
+      "bytes": 8960
+    },
+    "S2ArmEngine.framework/RBIndirect/mask-check.metallib": {
+      "sha256": "cb815a03224602197fd8f330343987c6881b60eff7a136436bc652c14aa40b86",
+      "bytes": 4222
+    },
+    "S2ArmEngine.framework/RBIndirect/mask.metallib": {
+      "sha256": "e39c8b7958d8f4f8b2ebdefbf835e97dfe1ab961e56bbb3ed0f3b74d60d2c15c",
+      "bytes": 4110
+    },
+    "S2ArmEngine.framework/RBIndirect/widen.metallib": {
+      "sha256": "6ec2f2140a580d68fae4408a74ddb0cd72712ddade32220326eebf6a70f408be",
+      "bytes": 3981
+    },
+    "S2ArmEngine.framework/S2ArmDirectChain.txt": {
+      "sha256": "f7d62a4cfac858ef5ec9a66a0c3fde00ac282d07e647bc7bd9e7b894e13c1c65",
+      "bytes": 13
+    },
+    "S2ArmEngine.framework/S2ArmEngine": {
+      "sha256": "33154d730e906ed05d30bdae1d69ae3f1166b0bc3f1edcc0576da4e0dd6a6169",
+      "bytes": 117355400,
+      "fingerprint": "f8dda02a0d1dfc69df589d8da4965f9ceb6b43bb5caabdfd4250882da89890cd"
+    },
+    "S2ArmEngine.framework/S2ArmShaderXfp.txt": {
+      "sha256": "ff27ab24225d19bbaccc9c542807f476e6aa0e04f614bd4e2dbc9f27914b1cb3",
+      "bytes": 17
+    },
+    "S2ArmEngine.framework/en.lproj/InfoPlist.strings": {
+      "sha256": "a0d7779fc0fd3092ff2eb5a3d6e548a7d0f173a3b67427d8233bc0141d6b166d",
+      "bytes": 513
+    },
+    "S2ArmEngine.framework/en.lproj/S2ArmHost.strings": {
+      "sha256": "ab2176ab6120625ed26fec53bfb35c7019221f53e37da4d8f405cff9e558fb8a",
+      "bytes": 34146
+    },
+    "S2ArmEngine.framework/fr.lproj/S2ArmHost.strings": {
+      "sha256": "c0470855b2cf94914507c58fdf2105b9140adc166a913b3841bab0c6207ad731",
+      "bytes": 1704
+    },
+    "S2ArmEngine.framework/zh-Hans.lproj/InfoPlist.strings": {
+      "sha256": "78c7f16614b9144af93c0ea52a182587046abd4fcade2d941e16f26c983d1b1d",
+      "bytes": 519
+    },
+    "S2ArmEngine.framework/zh-Hans.lproj/S2ArmHost.strings": {
+      "sha256": "1d6cf8c6915c23f42083a76ae4accfe50b61f5c435af9a8c14ef4081f3c2e15c",
+      "bytes": 30922
+    },
+    "prepare/S2ArmPrepare.xcframework.zip": {
+      "sha256": "5dabe74b8951efb0970ca89e341810752a84a7957049d07d70f5992be6799008",
+      "bytes": 523203
+    },
+    "sysdata/SHA256SUMS": {
+      "sha256": "d69cee225120276ede73c2a7710a2f40df0fc85443f498254538b24f557ace29",
+      "bytes": 85200
+    }
+  },
+  "identity": {
+    "sourceIdentity": {
+      "run": 51180172011,
+      "attempt": 1,
+      "head_sha": "f488521735151f2816f931a5440db8ef453338fe",
+      "s2arm_commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
+      "xcode": "Xcode 26.6",
+      "patches": [
+        {
+          "name": "0001-ios-sdk-older-than-27-without-scene-accessory.patch",
+          "sha256": "ee8470ec5b0d22c294ad3e390ce884b9129f5b505dc4a7f1aeea17b77fec9744"
+        },
+        {
+          "name": "0002-engine-image-header-without-mh-execute-header.patch",
+          "sha256": "3547e279bca0e9362e08bb7d35b7f83e0ed76979cf3e88af0a95a36ca3b7d020"
+        },
+        {
+          "name": "0003-guest-configure-launch-context-and-window.patch",
+          "sha256": "4355329eaa2b97b31b67086a7066eb66a2bfd55d39e989aa5ce89c7d307fb3c1"
+        },
+        {
+          "name": "0004-guest-code-pages-through-host-hook.patch",
+          "sha256": "c7b31fdca6f07c203d1157284d652ffb9c6a8fc0f00c56aa69e04c0b6507ff1c"
+        },
+        {
+          "name": "0005-guest-signal-handlers-chained.patch",
+          "sha256": "987609474f1d77b6c501cca7f0792997b16ce03d9b12487c94dd8c7b544bb31c"
+        },
+        {
+          "name": "0006-guest-session-end-instead-of-exit.patch",
+          "sha256": "953110ac9645a35981adc09c7c241da5ad0e935ee84f0020b18eb4b87a1716a4"
+        },
+        {
+          "name": "0007-guest-view-controller-and-start.patch",
+          "sha256": "d9af77f14bd58141eafe93fe2eeda5236389d967a4b3491ad1ff2374aad13458"
+        },
+        {
+          "name": "0008-guest-strings-and-game-files-from-engine-bundle.patch",
+          "sha256": "658711e4e7715810de23629aae5f093ff3d0b88d088362758dd67da30c38d229"
+        },
+        {
+          "name": "0009-guest-log-in-docs-pad-recording-off-engine-resources.patch",
+          "sha256": "c26733325ff7f2591ef15ee8395c9012a4343ce85fcc0b6e584bf14fe8b92789"
+        },
+        {
+          "name": "0010-guest-park-and-resume-the-same-game.patch",
+          "sha256": "7d6892ca6f8cfc2b0dac2fcdd038b7091ab0f43ea51630922eb8383e20928c63"
+        },
+        {
+          "name": "0011-guest-skip-the-store-emulation-self-test-under-a-debugger.patch",
+          "sha256": "f2d58c1f2177fd036e7a54ac85b97d7ec97333156a1784900ad88f0a12ac5696"
+        },
+        {
+          "name": "0012-guest-sparse-texture-layout-and-empty-mappings.patch",
+          "sha256": "b00224e7b5dd6c56c95471f940bb2e982da2ff4264ec6db354c062b7d8c99c26"
+        },
+        {
+          "name": "0013-guest-virtual-pool-arena-and-host-stacks-below-the-window.patch",
+          "sha256": "b4006ddf1fa5e380c6e8a5fcf8f5b9582e4771b509de9a031c49f22661d33f13"
+        },
+        {
+          "name": "0014-guest-romfs-index-written-at-the-first-start.patch",
+          "sha256": "aed282eff113a6d637438ad584eb7d93542f076deae60344227a9f7fc6b263f0"
+        },
+        {
+          "name": "0015-upstream-switch2-pool-addresses-frame-rate-and-gpu-time-gate.patch",
+          "sha256": "c325065265481264e8019bf23b124c6dec8e58036006944b3cfcf0692983d052"
+        },
+        {
+          "name": "0016-guest-texture-storage-read-where-the-game-holds-memory.patch",
+          "sha256": "3c1a35d1a6ff7cb4c39609d43a273d792591b17303c47111d3809005c9de6141"
+        },
+        {
+          "name": "0017-upstream-crash-names-the-faulting-memory.patch",
+          "sha256": "0940c2d0cf27c659a079b3ff258e0ef76e501b8ed0e47d02e74d63d862fa8c31"
+        },
+        {
+          "name": "0018-guest-diagnostics-question-from-the-session-marker.patch",
+          "sha256": "dfb656bf0135ab0ea24bd90f57bd893826476b8e8b7488c6ae0ea0d5ef38ce13"
+        },
+        {
+          "name": "0019-guest-host-room-for-what-the-app-takes-from-the-low-region.patch",
+          "sha256": "a05e802deb181d266e7bca200c63fce097331c61df2ec6fff30ff3f95bb3830b"
+        },
+        {
+          "name": "0020-guest-large-cpu-texture-uploads-staged-in-pieces.patch",
+          "sha256": "e6a2f3f2ee5d5a6746d5e6e44d3fcc11c265551f03919a36ed9d2960dc4b1485"
+        },
+        {
+          "name": "0021-guest-sparse-cpu-uploads-read-layer-by-layer-and-bounded-staging.patch",
+          "sha256": "b0b84adb24cd7fb2b048976ef420a05d64fe10fc9528104745357271c02ca48e"
+        },
+        {
+          "name": "0022-guest-staging-given-back-layer-by-layer-and-one-layer-window.patch",
+          "sha256": "189dc8d0c4b9c953891fc9421dcba2e4a8b277f71f1d8a4538351ed794a3221d"
+        },
+        {
+          "name": "0023-guest-placement-sparse-device-line-and-resident-top.patch",
+          "sha256": "47f92a1d8f6a40bed3196bc786ecfa6bd428506b19a7a1d013110153ebb23007"
+        },
+        {
+          "name": "0024-guest-sparse-tile-deswizzle-and-tile-shape.patch",
+          "sha256": "58fc0427bd3c300a81eef54ff0661a5005b75527548702b21c080e18896d76b6"
+        },
+        {
+          "name": "0025-guest-write-tracking-sparse-marks.patch",
+          "sha256": "94e7258ba1937291f37fa67f534cf4e93cfca334e50a7806476512cd6345f989"
+        },
+        {
+          "name": "0026-guest-virtual-pool-mapping-log-and-tile-queries.patch",
+          "sha256": "a497fc7efc522811c758946a4aca061fbf1711a225b901b0a8adc5edb0ebfa7e"
+        },
+        {
+          "name": "0027-guest-queue-block-in-the-recording-stream.patch",
+          "sha256": "a75401a9ad17fa92ddd92effeb6e0f084d2268d68efa3a91c0627b813177d33c"
+        },
+        {
+          "name": "0028-guest-placement-sparse-textures-for-packaged-arrays.patch",
+          "sha256": "a3e9e5a6767418d5d58aeedcfbe1ca02d9b506b6b48d6c62e55f83936e60e181"
+        },
+        {
+          "name": "0029-guest-placement-tiles-shared-by-physical-memory.patch",
+          "sha256": "5561c015584348bbc41592677073fad4bac64a269246f86734f38436b1ff2b08"
+        },
+        {
+          "name": "0030-guest-gpu-written-placement-sparse-textures.patch",
+          "sha256": "cb755089d777184526f7ec32bfbbfafe92cabc2631d29e56a396ca06b77c429f"
+        },
+        {
+          "name": "0031-guest-id-view-cache-follows-sparse-mappings.patch",
+          "sha256": "48579e9ad45ea01a9a48b5902e8772a820151eca1a5f4074773871e42e518da7"
+        },
+        {
+          "name": "0032-guest-placement-sparse-review-fixes-across-the-series.patch",
+          "sha256": "2eeb0fd1596e7fdfa37b6422ace269fa60aef77b3cc8aec3e832acead7fec13b"
+        },
+        {
+          "name": "0033-guest-prewarm-from-the-device-user-list-without-a-seed.patch",
+          "sha256": "4f562ae965fa6694f3b524d8c6497c8268bd973bcd55bf7dc026a917c330212c"
+        },
+        {
+          "name": "0034-guest-masked-multi-draw-encodes-covered-by-their-draw.patch",
+          "sha256": "dfd41e9d15b464cfd30e50fd6b906da0c2509307a8555b43cc0c9c8b5f920886"
+        },
+        {
+          "name": "0035-guest-gpu-written-storage-by-range-not-by-pool.patch",
+          "sha256": "cf045363484fc2062e4b7efa22c9fab2a27651ca78c6425159e2ea56ccfee6d5"
+        },
+        {
+          "name": "0036-guest-memory-in-1-gb-files-and-disk-lines.patch",
+          "sha256": "8b276cf4d19a8af4b47147d218bf57d9b33a67a4955e02982e1437a31ce2cfd0"
+        },
+        {
+          "name": "0037-upstream-attachment-snapshot-all-slots-cross-queue-buffer-lifetime-mesh-attribute-readback.patch",
+          "sha256": "243bd8c06bb11740e7c2ffe1d58abbbda01b753d50771c8fc0bb6dfef32e28f4"
+        },
+        {
+          "name": "0038-guest-mapped-region-anonymous-under-file-backing-and-upstream-recording-interning.patch",
+          "sha256": "a1b676b3aecf06c711c85b7c0febb1d4240cca7625058977e020ebb197110022"
+        },
+        {
+          "name": "0039-upstream-switch2-video-sdk19-decoder-forms-and-h264.patch",
+          "sha256": "8229f305f31602c36a742742b863d83950870e26c0745bb2eb7d40852df62814"
+        },
+        {
+          "name": "0040-guest-lookahead-loads-no-shader-and-switch2-stages-translated-ahead.patch",
+          "sha256": "ee314b4fc3498d66a82c35990c5dddd981fac81d179937134390525bd8a47225"
+        },
+        {
+          "name": "0041-upstream-task-mesh-pipelines-skip-rules-prewarm-and-typed-outputs.patch",
+          "sha256": "ecc4dde8ad8acabfdc09fa07feebb4c41ad77c7572722d0508e5e300849b5cfd"
+        },
+        {
+          "name": "0042-upstream-core3-game-threads-tier-and-guest-memory-in-files.patch",
+          "sha256": "fa8982b93a98f9f8e7bd654772c9d4934795c0f2a74599fe76a490404404facc"
+        },
+        {
+          "name": "0043-guest-review-fixes-attachment-scan-and-translation-handover.patch",
+          "sha256": "71a608c2a5f8d5dde9e4bbe994e616b498375203dde2f8a5b09b5e5a58fb2d0b"
+        },
+        {
+          "name": "0044-upstream-padded-variant-program-pick-and-review-fixes-of-mesh-pipelines.patch",
+          "sha256": "ec33043ba53b16f99375f3714493d766c8f7d326d76e709a705edadd396ecf91"
+        },
+        {
+          "name": "0045-upstream-target-dump-by-class-and-guest-screenshot-frame-capture.patch",
+          "sha256": "3ab099427fa5292fd3a6c8fa2266e29a982f58f52290327331ef49e8c8a0ea9f"
+        },
+        {
+          "name": "0046-guest-draws-over-a-depth-prepass-wait-for-their-pipeline.patch",
+          "sha256": "2d233235d8b4b1068a007e1c4e3a55cbd9aec45f061c701ef30b9cecfb07e8cd"
+        },
+        {
+          "name": "0047-upstream-packaged-layout-nibbles-and-minimal-layout.patch",
+          "sha256": "c60de838e46a38c6321f47517a7364b4c7088f36ffe63c20495ff20f8a5e4e40"
+        },
+        {
+          "name": "0048-terrain-tiles-keep-render-target-use-and-capture-of-every-draw.patch",
+          "sha256": "cba37eb23bdbda6c4e79ccba63b7f23e4e11ca5e749a57fb4c3156b4dce102a8"
+        },
+        {
+          "name": "0049-guest-review-fixes-of-0048-sticky-render-target-and-capture-sheets.patch",
+          "sha256": "e7dd5b28a5e8c54b28826304a17e51f610c2137583a0a1959151b24decc45309"
+        },
+        {
+          "name": "0050-guest-sparse-mip-tails-shared-by-memory-and-storage-textures-made-renderable.patch",
+          "sha256": "a6201daf97f728c501c2e89603b9c89068f33ca9079b385304fe98d78aaee884"
+        },
+        {
+          "name": "0051-guest-fragment-depth-register-with-partial-colour-masks-and-capture-shader-sources.patch",
+          "sha256": "e05f0d66dfea4c06895b98add4fa5c3b050296c9e28e7370c62e151f0d797f7e"
+        },
+        {
+          "name": "0052-guest-mapped-region-stays-in-the-window-files-on-the-low-memory-tier.patch",
+          "sha256": "13ca49a1cedc28738a898155791448eeef3130b5319d448ad760cec10a1089f6"
+        },
+        {
+          "name": "0053-guest-cross-queue-event-waits-park-on-events-the-game-only-sets-back.patch",
+          "sha256": "b0150dc4e002b7e5e32f40351fcc9bbbe47255f384df60277382781812dbfbde"
+        },
+        {
+          "name": "0054-guest-frame-capture-takes-a-cpu-profile-and-per-encoder-gpu-times.patch",
+          "sha256": "3eb51de0c597db7954ec993f22cdefa7df1fdcde7ff76f1f36e0a63a5be020b9"
+        },
+        {
+          "name": "0055-guest-frame-capture-leaves-out-levels-over-16-m-pixels.patch",
+          "sha256": "71ca917071b912ddde178af71d2e8f52f6f8038b8dfd0879af034c593ac0667b"
+        },
+        {
+          "name": "0056-guest-stage-bytes-kept-and-stale-translations-made-again-at-the-start.patch",
+          "sha256": "5d741a5fd096b3ab41c81e2919a875f1d8e7a11a73183080fecd2949d429135b"
+        },
+        {
+          "name": "0057-guest-snapshot-storage-kept-by-shape.patch",
+          "sha256": "ea128f6cb211a37288c020ed7f95edfd5d3ad2fef7dbc5f3a7dbca7f5f0a2e77"
+        },
+        {
+          "name": "0058-guest-shared-textures-idle-time-counted-in-game-submissions.patch",
+          "sha256": "c68cae8929764512b5a250795efc343ded42d1de79da03dc9f75eec6d9e3e5ad"
+        },
+        {
+          "name": "0059-guest-frame-signatures.patch",
+          "sha256": "ddf1d2b6f4a4c726bd0a6c7369c75ff18bd9c189073534aeb45842f7e21f3093"
+        },
+        {
+          "name": "0060-guest-storage-known-to-hold-zeros-is-not-read.patch",
+          "sha256": "51366f5851811cbf7baf5523620b6656f3193bd4eef92ca2e9ab8d917d8924df"
+        },
+        {
+          "name": "0061-guest-measurements-taken-by-the-engine-in-slow-stretches.patch",
+          "sha256": "0752ba3103f820a494748acc00da9254929f2dc2b9595b59dc58ba8da617e21c"
+        },
+        {
+          "name": "0062-guest-game-threads-user-interactive.patch",
+          "sha256": "ea06879f60f577c2192df8abb34747a3a8f01d3f59fb5b2192659a41f09f61b7"
+        },
+        {
+          "name": "0063-guest-frame-signatures-name-the-passes-and-words-that-differ.patch",
+          "sha256": "a2fb947e636a58e242eb7df547d495074f9870195a08ef8a9093268a9e958f3e"
+        },
+        {
+          "name": "0064-guest-frame-signatures-count-conditional-rendering-and-name-the-draws.patch",
+          "sha256": "836bc02e3b45cc1fa2ee12cc8329060c4551c6f9ce4f81f32155a64e873a4034"
+        },
+        {
+          "name": "0065-guest-long-frames-say-what-the-process-did-during-them.patch",
+          "sha256": "2f92d1358e5bb0f918bb52b17fbd9ea008c6371023be900b96238138b47cead2"
+        },
+        {
+          "name": "0066-guest-vertex-shaders-take-their-base-instance-from-metal.patch",
+          "sha256": "05e3effcffc2147ae2d2aafa5971d2283b188edcc517418a6a1e8fa20f849140"
+        },
+        {
+          "name": "0067-guest-frame-signatures-by-identity-base-instances-and-screen-recording-marks.patch",
+          "sha256": "c3d1d0f00b8e517e08b9441631f2ee34d9a6454c175a6073522441cf1b8ba4bf"
+        },
+        {
+          "name": "0068-guest-display-pacing-latency-and-timing-lines.patch",
+          "sha256": "bd72ddb7fb342daf2aee3ea668fd93c788f3ccc45403700b567bfe50f353ce32"
+        },
+        {
+          "name": "0069-guest-first-use-pipelines-and-translations-out-of-the-frame.patch",
+          "sha256": "38c5dc4074e09058fa0b607d26aac3b137c9afee79b533e45ca3b929a611e398"
+        },
+        {
+          "name": "0070-guest-storage-reads-read-ahead-and-red-lines-for-real-holes.patch",
+          "sha256": "58ecc20045149b79dc62f201bf6fa9b5a94b7313488e37140251420975344008"
+        },
+        {
+          "name": "0071-guest-textures-and-snapshots-reused-when-the-game-resizes.patch",
+          "sha256": "6c5147569e18ff27fcce820d7a2c6ff9075e724a1e9e8e9aec57c5fe2b79d88a"
+        },
+        {
+          "name": "0072-guest-fewer-render-pass-splits-and-submission-chunks.patch",
+          "sha256": "264c281900f0103f412cff547fe2164686e105a8d43bdd9b3198b51e1ab69749"
+        },
+        {
+          "name": "0073-guest-encoding-cost-and-gpu-work.patch",
+          "sha256": "a587e31292ec5306f73a8556e21bc61fdc8ec59e3a16a0f6bbf981d04ba88541"
+        },
+        {
+          "name": "0074-guest-waits-after-the-global-lock-yields-dirty-ranges-and-sampler.patch",
+          "sha256": "3990cc396fa576d6c7a0fa1e866fc95cc2bd6b0d1632fe2d8ae98eb271d5a481"
+        },
+        {
+          "name": "0075-guest-ios-shell-rumble-store-bench-vm-statistics-screen-capture.patch",
+          "sha256": "30c4a02e678dffb0ad2f32b5566abf46cbea29cdbe36e94896ff881b90a46401"
+        },
+        {
+          "name": "0076-guest-services-romfs-index-across-installs-gc-heartbeat-service-lines.patch",
+          "sha256": "1869dc0f0f7fb03d9774495662afdc4db88bc5473fd4b354cf6187511f8dab6c"
+        },
+        {
+          "name": "0077-guest-converted-indirect-draws-and-buffer-copies-after-pending-updates-land.patch",
+          "sha256": "d52371e25e3d36c68f669761945d363eb6c20952a054e6503d20ff9722eda720"
+        },
+        {
+          "name": "0078-guest-frame-rate-limit-changed-during-play.patch",
+          "sha256": "eb39382bd2d891b5f40a435734b05022d60adf7d8e13ceec50766db7ef9a629d"
+        },
+        {
+          "name": "0079-guest-present-depth-wait-only-while-the-game-keeps-its-pace.patch",
+          "sha256": "e206b32e7fc8afe8f426743315646c7969dde7d8ea9246965a0dd51c12b39692"
+        },
+        {
+          "name": "0080-guest-texture-read-ahead-wider-while-memory-is-not-low.patch",
+          "sha256": "b6b624afe04d2e43486655e92983df66cfc2366ad2d43e31eac72a2b0d9342f4"
+        },
+        {
+          "name": "0081-guest-precompile-lookahead-keeps-more-pipelines-in-flight.patch",
+          "sha256": "6cd148f95608b574ac1273d16ec81ebd52bd9b0b7c6630e4030f7f554ce7ab25"
+        },
+        {
+          "name": "0082-guest-upload-ring-of-eight-slots.patch",
+          "sha256": "2f4037c9e0ea249d4b6d904e6d4861a5b3e774aff3ad7eb98846aaf85ed56c1a"
+        },
+        {
+          "name": "0083-guest-dynamic-resolution-held-at-its-size.patch",
+          "sha256": "6faa0fb53e3c7c71c0814cec544d0018024488de062063612128fe86e4330130"
+        },
+        {
+          "name": "0084-guest-lighter-automatic-measurements.patch",
+          "sha256": "1f802fd2d57d388d9d0873c44fefcb202207438ea4b03f90366ff75374c1fff6"
+        },
+        {
+          "name": "0085-guest-new-shaders-start-beside-the-submit-thread.patch",
+          "sha256": "4222225185635436e519f1a68bd27f1ef093f93fef6e605dc692e429561c10de"
+        },
+        {
+          "name": "0086-guest-smaller-texture-reuse-pool.patch",
+          "sha256": "58bffed29eedf0327edce6b0c95e3646f78478ddb0de7516ed9698ccd4aa3302"
+        },
+        {
+          "name": "0087-guest-under-heat-resolution-steps-down-and-yields-back-off-sooner.patch",
+          "sha256": "fdd72d82806c05b61d70784033b9562d465fb8859eaaf04198d0fafb54d515f9"
+        },
+        {
+          "name": "0088-guest-texture-pool-as-before-workgroup-rests-under-heat-audio-lines-journaled.patch",
+          "sha256": "404373fa0f62701ff7d7039c3ae3d50db6af5e419e4d1d1619f7314158b9e8b1"
+        },
+        {
+          "name": "0089-guest-pool-read-ahead-idle-upload-slots-shrink-host-memory-by-tag.patch",
+          "sha256": "be042117f5ab114d020fb172e905e1abdaa40f60f34348244494ac56ad22978f"
+        },
+        {
+          "name": "0090-nvn2-keep-supported-vertex-attributes.patch",
+          "sha256": "40331a2c4a2112b4445ff9e46d43bb2af61365726ec6dc6b3d3e90d94c1d13d2"
+        },
+        {
+          "name": "0091-trim-idle-staging-under-memory-pressure.patch",
+          "sha256": "118966bce2b9865b50d6254993cf3be753b124ff25669ec09d8c670bba4e4987"
+        },
+        {
+          "name": "0092-report-compressed-vm-across-the-process.patch",
+          "sha256": "89f800a7664683169b7727aedba5697705553afa589369942c9e9aad71998b2b"
+        },
+        {
+          "name": "0093-guest-frame-workgroup-rests-when-cadence-is-stable.patch",
+          "sha256": "5138fc85f2c7687a15b2a90a948ed8ea058f65635ae70426c97013b142ea2566"
+        },
+        {
+          "name": "0094-guest-coalesce-gameplay-pipeline-archives.patch",
+          "sha256": "7ef760233aba3d2b307341e45c735ced3eda4481383f77472bae152d55097d09"
+        },
+        {
+          "name": "0095-guest-back-off-repeated-worker-polls-before-heating.patch",
+          "sha256": "f3cddefee344f42fd94dd97403848fbeec58a9d5448bac73dd7b8ee8c5e0c6b1"
+        },
+        {
+          "name": "0096-guest-bound-speculative-pool-reads-before-thermal-pressure.patch",
+          "sha256": "1c40ae2f52c4b52c9add2aed13ba78579f83c43c1c712a40d3c075383fb1e699"
+        },
+        {
+          "name": "0097-guest-drain-read-ahead-before-parking.patch",
+          "sha256": "275b0dcd056a4ec5a89242454e679ebda38095479294a41716351fd048da0e38"
+        },
+        {
+          "name": "0098-guest-release-controller-before-returning-to-host.patch",
+          "sha256": "16770025b09447b409561c30f0bcb2ef6dca5a627aca84cb31e49ded6aefd717"
+        },
+        {
+          "name": "0099-guest-honor-quit-during-resume.patch",
+          "sha256": "86f4f6c7c02d40305657e898315621a1e7cc426fd6477bdb9fd60177fcdd7a59"
+        },
+        {
+          "name": "0100-guest-keep-mapped-shader-stage-bytes.patch",
+          "sha256": "66e75aadf2f9635de35f7211897179b619c5f73119965169ca018a824adeada6"
+        },
+        {
+          "name": "0101-guest-coalesce-urgent-shader-loads.patch",
+          "sha256": "b583228af57f59bab5304f8df515d87af58093be922c6a7c8514e7950351590b"
+        },
+        {
+          "name": "0102-guest-update-single-pool-index-edits.patch",
+          "sha256": "e9cd962741e9f908aac1646413c171f77d2bbf3e66733da709df058b4a75e22b"
+        },
+        {
+          "name": "0103-guest-reuse-registered-texture-type-views.patch",
+          "sha256": "e9f2c1554d92fdc23ffb22313e41d30dc80e6d6ba536f0b7757f1207a803dd70"
+        },
+        {
+          "name": "0104-guest-confirm-save-import-commits.patch",
+          "sha256": "ec96e36a1d465a811bbb08741f959333fda0d3970b62bc4906144daa43fafa82"
+        },
+        {
+          "name": "0105-guest-batch-contiguous-demand-texture-probes.patch",
+          "sha256": "3e9f22bc8a02041283e7811a421042e50c1bff0afc47e6d08e6f608b57632f59"
+        },
+        {
+          "name": "0106-guest-reprime-recovered-audio-timeline.patch",
+          "sha256": "8ee7c494e2441797776aea31969362ded1a99b95eb38e9043caddb4c55497d5a"
+        },
+        {
+          "name": "0107-guest-bind-matching-color-snapshots-directly.patch",
+          "sha256": "c41b257d07d787288a1d047fec092fba83ed4469429eccb4468b2b9e12e1090b"
+        },
+        {
+          "name": "0108-guest-continue-bounded-vm-tag-samples.patch",
+          "sha256": "80e557af8491013ffce6a80271a5630d913c43b4c97181092b17d110872e7ad8"
+        },
+        {
+          "name": "0109-guest-prioritize-pipelines-that-stalled-races.patch",
+          "sha256": "3f4e9e51044e30ac5b4410cd984f5268c380dc6afd769b024f72adabb6769211"
+        },
+        {
+          "name": "0110-guest-share-urgent-translated-shader-loads.patch",
+          "sha256": "233d15c6a049012c597072b0fa37ca34a228431335503ae172653c740e75d294"
+        },
+        {
+          "name": "0111-guest-reuse-attachment-descriptions-in-pipeline-lookahead.patch",
+          "sha256": "8b5a9c823bd3522a3885481113725abe718c740b215ee30bf57ba7232e05140a"
+        },
+        {
+          "name": "0112-guest-reuse-immutable-uniform-bounds.patch",
+          "sha256": "694ef146201e5ae51274ab4e193520a5043f2207e1f9a1b7f83d2810564b7764"
+        },
+        {
+          "name": "0113-guest-space-out-unsuccessful-worker-spin-probes.patch",
+          "sha256": "ec8e03c24586c0a9364111a433a4f0fa0d1a1a404c6533583bcabd1ea548a743"
+        },
+        {
+          "name": "0114-guest-decode-frame-signature-shader-keys-once.patch",
+          "sha256": "f9855a8bfd84ad85b3dafa6baa8342843f7f76ddcea22c1ede96b1fe4c0fde9c"
+        },
+        {
+          "name": "0115-guest-keep-base-display-ticks-in-game-30-fps.patch",
+          "sha256": "f1280149e1e2bcde11704b29702dec24859b9fe6ec80bc0275bb3d86b6b6978d"
+        },
+        {
+          "name": "0116-guest-coalesce-residency-inventories-per-frame.patch",
+          "sha256": "3d1e952203368acd762834238362a3f7f8d2730935a2cd94413e939ad07f61f3"
+        },
+        {
+          "name": "0117-guest-prefetch-the-exact-bound-shader-variant.patch",
+          "sha256": "3223e295fd5a31a9708593e2e524aae152e74ad1c1ad057efec76a607b7dd4c9"
+        },
+        {
+          "name": "0118-guest-bind-imported-saves-to-their-profile.patch",
+          "sha256": "cc005a0b1d8c42d9fe72dccd7090987f1d0c4e85b6ac4115f020276f8aceb6da"
+        },
+        {
+          "name": "0119-guest-check-title-of-imported-save-slots.patch",
+          "sha256": "263316c5f33072adb924d083b0f7d3a0333566f82213d8cf11eaa4d4141fb0e8"
+        },
+        {
+          "name": "0120-guest-show-the-resolved-launch-title.patch",
+          "sha256": "f0467dd44dffef100b43692c208d3ea2aeb081caef73caab6aaf50803913465c"
+        },
+        {
+          "name": "0121-guest-hold-speculative-shader-work-under-heat-and-memory-pressure.patch",
+          "sha256": "b4284e5138f9b49d011c468f402273525b80c24f3e20a4de750cec7f1e857e05"
+        },
+        {
+          "name": "0122-guest-resume-and-drain-bounded-shader-work.patch",
+          "sha256": "12f974d2e8aa3db02dd2565ad5a13f377e4df5ec290f136798a5d1587f7435a4"
+        },
+        {
+          "name": "0123-guest-repair-stage-inputs-and-share-exact-metal-libraries.patch",
+          "sha256": "e8d7fd430c55cd8cfb3668bf3214ca056cb93e2f8c784ea1e799368b75f9666e"
+        },
+        {
+          "name": "0124-guest-learn-actual-pipeline-transitions-and-rearm-prewarm.patch",
+          "sha256": "cf4b4c4cd902f998c2ed2d322e2be6a2a8ef89b1d996b20bec225a4b67f26a2d"
+        },
+        {
+          "name": "0125-guest-recover-usable-metal-archives.patch",
+          "sha256": "327b26c126f5948428b8ccc52d36ff3d1cf26eec9ca01a7fc7f83c7ef16b223f"
+        },
+        {
+          "name": "0126-guest-prefetch-the-resumed-depth-variant.patch",
+          "sha256": "b41a1dbca133b6bf91c5084dfe76f968d9a79928fbb71be63ba7a033dc8d4da9"
+        },
+        {
+          "name": "0127-guest-synchronize-thermal-admission-and-pause-archive-batches.patch",
+          "sha256": "d700b7b42e07269642230de7a65c637f893ddf703a1dfd6ca408ea2018eaf3bd"
+        },
+        {
+          "name": "0128-guest-repair-refused-metal-and-verify-live-stage-input.patch",
+          "sha256": "c5182aec63da1e45534c41ab39c02a0cd805d542715ad4097d392c456a946e9e"
+        },
+        {
+          "name": "0129-test-real-pipeline-transitions-over-three-metal-launches.patch",
+          "sha256": "d35d3de49ee3c9de747cd4cccec533bdd647edfa9084cd2ac505191a99f7a838"
+        },
+        {
+          "name": "0130-guest-index-local-nvn2-inputs-before-warming.patch",
+          "sha256": "feea42e089968e0df3a15307ba6728364da7d23a7e80d4becc1d598dd8cb9d23"
+        },
+        {
+          "name": "0131-guest-prepare-verified-reference-stages-and-pipelines.patch",
+          "sha256": "1fc88a0158eb73c76ffd7d80b81bf11c88396b98e4bdee169874b8c54b0abef3"
+        },
+        {
+          "name": "0132-guest-advance-recorded-texture-uploads-and-measure-submit-gaps.patch",
+          "sha256": "1d441afff1d75804b2e3dbb45ef6fa77cee4fe5b132ffa744eebb53200b28904"
+        },
+        {
+          "name": "0133-guest-ship-observed-pipeline-recipes-and-resume-strict-preparation.patch",
+          "sha256": "2d33c1336e51148c16f0dd193d8a2ff4d881e5e9879be5fda10871783bf35df9"
+        },
+        {
+          "name": "0134-guest-retranslate-witnessed-stages-once-per-generation.patch",
+          "sha256": "65c9bb80090a71fd9433f52ce1deb41b968b4dc76024cc095f890b395da43e52"
+        },
+        {
+          "name": "0135-guest-count-full-frame-intervals-and-yield-texture-lookahead.patch",
+          "sha256": "efe26be30569a897b9bdf043ee42aee2ac9546ccfe705aed4c848ea7ab23ee31"
+        },
+        {
+          "name": "0136-guest-stream-large-local-shader-resources-and-report-coverage.patch",
+          "sha256": "ac6dab844f529bcc1b94c8e8d3644f5be1c776395c08a81bfc6d8b9333d25f9b"
+        },
+        {
+          "name": "0137-guest-track-reference-reuse-on-normal-launch-and-capture-first-draw.patch",
+          "sha256": "1f826698bd096cf8c11e158700dbe8e8ee482b1c28207eb05161359f2f7a86ac"
+        },
+        {
+          "name": "0138-guest-observe-thermal-admission-on-committed-profile-launch.patch",
+          "sha256": "e29c77e866e6e4e9ba72848576b91c548d0bfd825712e8799dc88f2ec79b9227"
+        },
+        {
+          "name": "0139-guest-gate-first-submit-on-mandatory-reference-proofs.patch",
+          "sha256": "d951fc511078f9911e34fd9a963df630bb7c167adcda004274e57413ffe563e2"
+        },
+        {
+          "name": "0140-guest-identify-external-stages-from-local-program-bytes.patch",
+          "sha256": "1f5891994f98a3e4afec0670763efb386696d9d664bdacaf08e1240937d5ca30"
+        },
+        {
+          "name": "0141-guest-convert-witnessed-kartnative-and-plumber-profiles.patch",
+          "sha256": "0ce1c91d5014e66cd1fecfe9998a345dcfb387da6819c4851f0318673aaa2a0c"
+        },
+        {
+          "name": "0142-guest-prepare-device-recipes-with-exact-vertex-interfaces.patch",
+          "sha256": "9d5b037a8a39bb5120f6bdcc225e04a0be44842c19e604cb291eb410b504225a"
+        },
+        {
+          "name": "0143-guest-prioritize-and-measure-observed-course-windows.patch",
+          "sha256": "6c3b73d745983e6892344aa446378973982ff0286058921ee377e0c5c544a06e"
+        },
+        {
+          "name": "0144-test-observe-converted-pipeline-before-first-draw.patch",
+          "sha256": "6cd6cd37589e0c5e19aa214ff99b68d46a615e96d75575a0f2aebee06f993abf"
+        },
+        {
+          "name": "0145-guest-keep-discovered-cup-pipelines-on-their-first-draw.patch",
+          "sha256": "b4fcb50c4c4db37bdb051a5b818964b0339ce396e2e91b1ebf74be4db8ccd77e"
+        },
+        {
+          "name": "0146-guest-report-individual-slow-frames-for-the-cup.patch",
+          "sha256": "d59f41f90f824d8205a4488303c4ce6561fee09b6fa296abf0abbda1c8675479"
+        },
+        {
+          "name": "0147-guest-learn-and-prepare-exact-first-draws.patch",
+          "sha256": "4bb6df6adb64877212e87529142de0ce1b330b8dd0df1dbb47c4c4dc68500644"
+        },
+        {
+          "name": "0148-guest-measure-complete-cup-frame-intervals.patch",
+          "sha256": "59c324d5b886dd96544a118d59b42bdb3c08af8bcd7c46a498c90911d67be730"
+        },
+        {
+          "name": "0149-guest-advance-measured-shader-and-texture-dependencies.patch",
+          "sha256": "7588bc40d60d63df430332524dcbbc13c2cea1e1ec57fb7443343da135597963"
+        },
+        {
+          "name": "0150-guest-prioritize-exact-mushroom-cup-recipes.patch",
+          "sha256": "5741091ad5ab63f0cefd58d72c1fdba7807d96fd99eeed16f60dd78d5c46083d"
+        },
+        {
+          "name": "0151-guest-retire-snapshot-views-with-their-backing.patch",
+          "sha256": "3fcbc773d6f689fbe8c5f37efcecb562fde33ec1578d2752e1d209417312496c"
+        },
+        {
+          "name": "0152-guest-keep-cup-verification-off-the-render-path.patch",
+          "sha256": "29f72f985e74c06f317b14189f0a1afbffae55c52593f934735d2174e9eeac6d"
+        },
+        {
+          "name": "0153-guest-pause-neighbour-pool-reads-under-pressure.patch",
+          "sha256": "c8042f5a62b7de80e451960b9ec57dce3027d1975a81cb9310b7d8440583e619"
+        },
+        {
+          "name": "0154-guest-stream-prewarm-rows-and-recover-draw-history.patch",
+          "sha256": "665e89a5b62df26e237aecca5f302677d5ab27d62481ebbbf291ed888a347121"
+        },
+        {
+          "name": "0155-stalls-texture-upload-and-preparation.patch",
+          "sha256": "0c1c8716bf35be762aef241631aade9d798864a7070ffff5f6777513d136d45a"
+        },
+        {
+          "name": "0156-batch-small-uploads-bound-io.patch",
+          "sha256": "951461cab789fc3466af0fa38bd7e1c7c1816ec2afc99168f27cfe8f5702f6bb"
+        },
+        {
+          "name": "0157-thermal-targeted-wakes-and-copy-parking.patch",
+          "sha256": "cb5cec74a515f075f82bd79e99fcc89449ed3471ece9322d157d4094b0edf3c4"
+        },
+        {
+          "name": "0158-batch-course-log-writes.patch",
+          "sha256": "aa0dcbae821cd0dff5fa74f9238299bb45a6300e84480f0132ac0448679a36bf"
+        },
+        {
+          "name": "0159-present-wake-and-draw-log-batches.patch",
+          "sha256": "775a40b267a942c3c2287ecc2afe7ee8e02f9aba11ee941cb9c39385f868d174"
+        },
+        {
+          "name": "0160-early-pipeline-and-texture-work.patch",
+          "sha256": "711bb175b09bb99009b51846bfe6ef0925c1baa10ead27e1359cc73c54a485c6"
+        },
+        {
+          "name": "0161-thermal-background-admission-and-writes.patch",
+          "sha256": "3af648319c91ec9ca474614d9cf0d9cef4c16250d875578419204466c18927d5"
+        },
+        {
+          "name": "0162-preserve-required-foreground-pipelines.patch",
+          "sha256": "6f4e394bb91a8e4ed67745d33eb1efbe64b9c286c49ae4345a1676c61fab1a2d"
+        },
+        {
+          "name": "0163-scoped-texture-views-and-race-pacing.patch",
+          "sha256": "6974616e1843f6d55cb5c47a5cdeefb69c057294e5196ee9c8ccf955b1bbebcd"
+        },
+        {
+          "name": "0164-ios-headroom-and-bounded-draw-checkpoint.patch",
+          "sha256": "86ddbf069828246543b626c92bf19561ef7da57795081f2ab63ddcd17b1ee20b"
+        },
+        {
+          "name": "0165-reclaim-completed-idle-staging-slots.patch",
+          "sha256": "00b093d7de4db852c3b1ca8d5b7a3dec8488d505f4696191b8c09ba7ee1489fa"
+        },
+        {
+          "name": "0166-race-bind-reuse-and-bounded-gpu-profiles.patch",
+          "sha256": "6c78f3065b9fad17cff492fd1d36602e4e3897323e4798ef5b4f605a0513bb3d"
+        },
+        {
+          "name": "0167-visible-frame-deadlines-and-cost-counters.patch",
+          "sha256": "916e0a5fbcea92a9307b22ccdfda22faa1ebfa37c091a4735ef597149e3fa0a7"
+        },
+        {
+          "name": "0168-guest-wait-producer-and-resume-timeline.patch",
+          "sha256": "c9df92e69499a4cac5d6ba8fedf68d1fbdcb7af280bcb4b9039dd634655ba7fc"
+        },
+        {
+          "name": "0169-guest-short-address-and-validated-view-paths.patch",
+          "sha256": "57f239a4cfe67ca65fb9424daad87de281037df19f1e4df6534c227a3a00ae23"
+        },
+        {
+          "name": "0170-respect-game-cadence-with-generic-fps-caps.patch",
+          "sha256": "68713db19cf04143b6b5765c21106cec8587f4eef6915aae2f950887a4d24a9f"
+        },
+        {
+          "name": "0171-generic-benchmark-and-post-window-memory-attribution.patch",
+          "sha256": "34f6887cbd40a8a75087c916b2abcba39486b4b8b41cf727ba2146c55363360b"
+        },
+        {
+          "name": "0172-periodic-malloc-zone-ledger.patch",
+          "sha256": "9acfc4201486aa273f955b24bfb5fff16143a513a277b718ee43e0188dbae962"
+        },
+        {
+          "name": "0173-account-for-host-heap-owners.patch",
+          "sha256": "cd13414c403b824a7b4b8138e20ec8ff54b67d734fa645a6f31e5398bd7e266c"
+        },
+        {
+          "name": "0174-bound-open-pipeline-archives-by-recency.patch",
+          "sha256": "365f6d7130317dbda8d6114a548bcd7111c2bdad809c5ed008e1a399d31b251b"
+        },
+        {
+          "name": "0175-free-retired-loader-translation-tables.patch",
+          "sha256": "661824d52246b14341d13dc1fa993dd86287105b8ed065d64154b5e3e0b14224"
+        },
+        {
+          "name": "0176-relieve-host-zones-on-memory-pressure.patch",
+          "sha256": "c264a659a30f1861ccdadfc30afa229b54353f52a24567f0465bccdf7aba046f"
+        },
+        {
+          "name": "0177-count-live-guest-metal-pipelines.patch",
+          "sha256": "7aa70d1413bb57a5dc2804b0727efddead5979029eab659ee77e19995bfd4eed"
+        },
+        {
+          "name": "0178-select-prewarm-from-session-binds-and-current-context.patch",
+          "sha256": "e981f0fc1cb2bcb42c3f5d2332f964b6cf725d0bc78fec54d1a68d76ab177c95"
+        },
+        {
+          "name": "0179-retire-idle-archive-backed-pipelines.patch",
+          "sha256": "7b3fa8cf73d40098af7567824b53054ca8c6160a7846e4d469e13216b8651d1c"
+        },
+        {
+          "name": "0180-measure-pipeline-waits-against-presented-frames.patch",
+          "sha256": "121bba9181bedd262f3c77fb90905e937c03d4060cac4c5f4622f57febe2a16c"
+        },
+        {
+          "name": "0181-budget-idle-metal-texture-reuse-by-ios-headroom.patch",
+          "sha256": "995c435c20bf597ba6595640abe9434bb114f3efb4e65dfde4766eb81c46d4c8"
+        },
+        {
+          "name": "0182-retire-cold-packaged-texture-spares.patch",
+          "sha256": "cfb542fcdf99a2e2bfbb82b86c555f5e6b2ca2ca9d56f3da1c9132082e8bbeb8"
+        },
+        {
+          "name": "0183-park-only-unpublished-guest-backed-texture-uploads.patch",
+          "sha256": "9e790d742d49e25db2aed7945a0b1b08a9501550395191428cf12d7cc12cf791"
+        },
+        {
+          "name": "0184-measure-texture-owners-and-post-eviction-uploads.patch",
+          "sha256": "02a4223654ef0d91367f83a99f957a4e448d5dc19231a95a700ec209b1764559"
+        },
+        {
+          "name": "0185-isolate-recorded-texture-upload-and-page-hints.patch",
+          "sha256": "c6e1fae5869a9cc0a95655f5ddd66e30d5f15179b92568ced1956079daa4f81f"
+        },
+        {
+          "name": "0186-govern-optional-memory-from-one-ios-pressure-plan.patch",
+          "sha256": "2c69862daee0c3180258063ef619471fc040e432e7d210d69aff0dd7b5752577"
+        },
+        {
+          "name": "0187-admit-speculative-page-reads-against-the-governor.patch",
+          "sha256": "2e044a8b97f46092e46543c53984125c6450f9aba23db004fb8e0444e562fe4f"
+        },
+        {
+          "name": "0188-limit-reusable-upload-staging-without-stalling-demand.patch",
+          "sha256": "134a56d2b0dc444023948516ef9f29e806273723b1196fc090f6fb7ebd483f24"
+        },
+        {
+          "name": "0189-use-the-central-quota-for-rebuildable-metal-textures.patch",
+          "sha256": "29da9fa23f5f3cbd3c722143510eb60055b3bf0d8d72c3aec4fdcb0f9553bbf6"
+        },
+        {
+          "name": "0190-limit-speculative-pipelines-and-retire-cold-archive-hits.patch",
+          "sha256": "f9c8143373848509c3a6c6c44961641ad17c879ee6f53dfd6768a970c6502e4e"
+        },
+        {
+          "name": "0191-observe-ten-minute-paging-and-system-cpu-alongside-the-benchmark.patch",
+          "sha256": "e53a790fafb8ac4029e04434cc04525dee7425f86ec20bc81184859eebcc77f7"
+        },
+        {
+          "name": "0192-attribute-successful-demand-to-issued-read-ahead-pages.patch",
+          "sha256": "d5dbcd939589419ace06db55c4120846bc2df451073b293914db2779058f8418"
+        },
+        {
+          "name": "0193-shrink-optional-read-windows-using-closed-cohorts.patch",
+          "sha256": "430c86fcb3064325a4ec9dfe5089a6c24e41bc6acf923826260a25b2cf692157"
+        },
+        {
+          "name": "0194-omit-the-second-speculative-upload-after-a-recorded-bind.patch",
+          "sha256": "cf1ca2de31338945b7f5d76ba685f72740c5bf252617d5b3c3eee0c30803c5ac"
+        },
+        {
+          "name": "0195-report-read-ahead-yield-and-process-disk-read-bytes.patch",
+          "sha256": "d276ed82c509e5c5f26a046de53b63a669bf7d01cebb38c7d7808e45716f60ff"
+        },
+        {
+          "name": "0196-correlate-demand-page-misses-with-long-presentations.patch",
+          "sha256": "db7bcdbb7216f710b1619f5e2dbf983de99076516256d006f62b2bd748184484"
+        },
+        {
+          "name": "0197-confirm-natural-reads-and-censor-retired-pool-observations.patch",
+          "sha256": "089fd89dfa89edd1a4d6452e46a2d001502837101f864799cf3476e8c2a9f9eb"
+        },
+        {
+          "name": "0198-time-exclusive-presenter-phases-on-long-frames.patch",
+          "sha256": "ff9ceb12c4b78ccb5f2f9390b70a2a3676d729afc645b7f9c2633f9301e39ca9"
+        },
+        {
+          "name": "0199-count-all-long-frame-classes-inside-the-benchmark-window.patch",
+          "sha256": "023bf0047d6f073d78675e622ca34d2986f4822a0ee09d318a2ee8cd85ab9038"
+        },
+        {
+          "name": "0200-defer-coreaudio-handbacks-to-the-existing-pacing-thread.patch",
+          "sha256": "5c9959283470fb2391d9ac0406a5ca46471d29e47c20914decbe8a218faa0b2e"
+        },
+        {
+          "name": "0201-request-residency-for-the-allocated-device-pcm-buffers.patch",
+          "sha256": "eefc83d7596d1c595d5fa8774d1955201f097c24b344cc83dcd8299327dec1b7"
+        },
+        {
+          "name": "0202-adapt-a-bounded-audio-reserve-and-fade-through-underruns.patch",
+          "sha256": "87ac0472a68f8e1c4348216a0e7449a4723291aac11881584422829a1ec80f69"
+        },
+        {
+          "name": "0203-rank-exclusive-time-against-an-instrumented-803-policy.patch",
+          "sha256": "d13c97f6b5bf3ad5db926ed9be34645f4928d2eda3f57d5c5309a2cab6550004"
+        },
+        {
+          "name": "0204-recover-a-persistently-stale-device-timeline-after-concealment.patch",
+          "sha256": "561ccf2c6f526a58b81f685a20aba80bb195b0e113991ec81fcbfcfb58cf5c3c"
+        },
+        {
+          "name": "0205-isolate-course-priority-for-two-circuit-benchmarking.patch",
+          "sha256": "d5621756b6033e8e974866f875ef8656adf1bd5083690b5e588b15a4171ccbca"
+        },
+        {
+          "name": "0206-direct-metal-terminal-attachment-discard.patch",
+          "sha256": "6ae3ae7e55347fec17c9f86a49d46f3a2eb91b609fe9c8ae87a65fc24e3a9564"
+        },
+        {
+          "name": "0207-direct-metal-same-buffer-producer-coverage.patch",
+          "sha256": "db23b6aa0b34ec0ac4566b88e13837ceb05a2c0f44d7036931e339954fd25042"
+        },
+        {
+          "name": "0208-direct-metal-fx-gpu-intervals.patch",
+          "sha256": "c2d34aeb91bf69a0828bc883cc16fb847e6b631a49476c4d620912c229d99f28"
+        },
+        {
+          "name": "0209-direct-metal-native-depth-copy-pairs.patch",
+          "sha256": "1a16722ab0e951dddea1b5cffca79ad0945caeddee1f9db77df882e226fe8763"
+        },
+        {
+          "name": "0210-compose-terminal-discards-with-bindless-safe-stores.patch",
+          "sha256": "107cd253efde37fc0ab1f3c455de58281b3ed99e2787dc32deb40a7850be5a1e"
+        },
+        {
+          "name": "0211-direct-metal-stamp-scaler-on-command-buffer.patch",
+          "sha256": "de43e7782a6ab1607cf6e611ac8eb6944490dedab369b8ff4e399da6ee2e59de"
+        },
+        {
+          "name": "0212-prove-bindless-clear-coverage-before-discard.patch",
+          "sha256": "a188399bb17b6002cc56eb31aae8d75deff0acd8f38cab00cc2635e17e9765c9"
+        },
+        {
+          "name": "0213-direct-metal-readonly-d32-region-copy.patch",
+          "sha256": "db12abcf3865b30296e1e791c95d1a7944bbfa247ad786f7ecd483919e315056"
+        },
+        {
+          "name": "0214-classify-draw-pass-entry-barriers.patch",
+          "sha256": "8753e7a338f0ef7fd15d6d96ea251deceab7336c184c4d21a61b24a781e32b0b"
+        },
+        {
+          "name": "0215-elide-stores-before-immediate-full-clear.patch",
+          "sha256": "70c55aef58ce1acddbc43f20509deda432bd951ff429dd45acc2269a8fd83b5e"
+        },
+        {
+          "name": "0216-sleep-on-guest-fence-progress.patch",
+          "sha256": "8543ceacec040eec747dfd34ba4bc7c25d8553a94fa1ac89c9a6e8364509264c"
+        },
+        {
+          "name": "0217-offer-thermal-spatial-metalfx.patch",
+          "sha256": "8fbcb809080ee1eb52bf4a270135adbc492348213d9fd47c4f807acdf9aa1dc9"
+        },
+        {
+          "name": "0218-park-invisible-brief-hud.patch",
+          "sha256": "dd3aca7d1ddb0cd80ef94deeab6df460ce74b2d6c17e222274ae0e18f40d94d8"
+        },
+        {
+          "name": "0219-record-first-fair-and-thermal-options.patch",
+          "sha256": "524e4f152cd7133c90f02c2d7ae2d707ca6724b07c4ba30440a48c660dea1c65"
+        },
+        {
+          "name": "0220-nonblocking-personal-pipeline-prewarm.patch",
+          "sha256": "006493fc11dbf72aab6d1088689f7c049fdab548fc67340606d2d97b20de5b89"
+        },
+        {
+          "name": "0221-prepare-required-render-and-compute-pipelines-ahead.patch",
+          "sha256": "f788b5f0d97f985af018e9eb31c488bb136f51a38309311d0d5a7f39ed3bd6dc"
+        },
+        {
+          "name": "0222-scope-device-pipeline-archives-and-share-results.patch",
+          "sha256": "dee9a0e0e4ea1be8a03b179c4a50cfb4a5a07167cd281fc787f55d6b763c88ea"
+        },
+        {
+          "name": "0223-canonicalize-resident-pipeline-keys.patch",
+          "sha256": "b359894168630515e837b5dec56e41041332b03c7ded84072693f11a5fd2a00e"
+        },
+        {
+          "name": "0224-measure-pipeline-compilation-per-frame.patch",
+          "sha256": "89f72ac741a2f9bb76fe9ac6e03cef005a7564d31557ae98784eff63fcf3eff8"
+        },
+        {
+          "name": "0225-prepare-exact-shader-variants-off-submit.patch",
+          "sha256": "284c819acd305f133666c6d43e92d63d58e2973ff5e06095d7a45089dd4fc07d"
+        },
+        {
+          "name": "0226-track-attachment-descriptors-and-sealed-clears.patch",
+          "sha256": "97cf786e075cc7d846b7c6d58d80cf38a3effbb0634db0f51f38e113b879b2f1"
+        },
+        {
+          "name": "0227-batch-compatible-tile-clears.patch",
+          "sha256": "eb2ac6ec7b41420e27c3e5015570020eb5a4c4e6dd77b2b3a5fe64cd48c42cc9"
+        },
+        {
+          "name": "0228-avoid-proven-redundant-metalfx-prefix.patch",
+          "sha256": "ee26a3e4e9b7b161c325b0e54fba3ca79ea5c61f9f5718a159c96caae839fbc3"
+        },
+        {
+          "name": "0229-preserve-alias-proof-across-restore-and-title-changes.patch",
+          "sha256": "d0e6186d8a07ef0cb584a0b7a8d29ee74f6d829b293221869fdbbacaa6a83f29"
+        },
+        {
+          "name": "0230-retain-proven-scene-sampling-and-active-attachments.patch",
+          "sha256": "08c04889e1ea1a370e35672ad92fba6f5a60b4131a16d75bc7a83409ddf62bc0"
+        },
+        {
+          "name": "0231-scale-proven-shadow-casters-independently.patch",
+          "sha256": "3681ab805d367dc99096aa4e4bcdcb0747c25a386db07f437865cea5771a2259"
+        },
+        {
+          "name": "0232-prepare-metalfx-inputs-by-resolution-tier.patch",
+          "sha256": "4ba5b420c5b7a34e4643ec90ab1e1166e98f803440f48c0b09d36ac7be680b4d"
+        },
+        {
+          "name": "0233-switch-prepared-scene-targets-from-completed-gpu-times.patch",
+          "sha256": "8ebd751644db1d7f5e03ad78cb24da50e110f6cb83179f2f250bbc079dea24a6"
+        },
+        {
+          "name": "0234-read-a-build-bound-presentation-profile.patch",
+          "sha256": "e97d02585bd9556925e6ab44ceb0dcc2b487e401bd65dc998dea0827b5d84abd"
+        },
+        {
+          "name": "0235-bound-file-advice-for-recorded-texture-binds.patch",
+          "sha256": "41fce7bbc4c6e732d0847fe45cbdfd327ee9b6116a6e8dcbe3fae7fb06f2197f"
+        },
+        {
+          "name": "0236-group-initial-texture-copies-and-budget-ahead-work.patch",
+          "sha256": "8fdd0f4d40ee20a49ed2f1ffc042a9803dd9b33d90a39ab398ac840c43eff2a3"
+        },
+        {
+          "name": "0237-follow-effective-display-cadence-and-measure-presented-tickets.patch",
+          "sha256": "14281ec705af57ea276b76c25d2c5d9c8eaeda8c6cec5adaefb3afd6ad666b76"
+        },
+        {
+          "name": "0238-react-to-fair-and-debounce-presentation-policy.patch",
+          "sha256": "c25ab6e32e8fd0eacc48b03819c9b2de265ebf12a9cf3a26c170860120786011"
+        },
+        {
+          "name": "0239-preserve-hot-pipelines-and-batch-archive-writes.patch",
+          "sha256": "8c0a3010773a8f9b249ba2a9cf2962bbf92f41adf77b83c65f96161f02854185"
+        },
+        {
+          "name": "0240-lower-secondary-guest-qos-on-warm-devices.patch",
+          "sha256": "a7448bb4cdf9c02746825844d1dce13401b4a344847a546417a5a80f603083f5"
+        },
+        {
+          "name": "0241-expand-proven-tile-pass-rules-to-hosted-nvn2.patch",
+          "sha256": "bc93ed9b3b17d51bb04babdf1c5319972ca88944d1bff82ef83ca424fe9ed5b8"
+        },
+        {
+          "name": "0242-preserve-normal-pipeline-capacity-and-asynchronous-boot.patch",
+          "sha256": "5a441f58aa997e418108803791d591a711b31d4d48d421585345b05072cc065d"
+        },
+        {
+          "name": "0243-check-matching-tile-pixels-in-both-control-arms.patch",
+          "sha256": "f03f2bb12b7e35ba7d2f4c5586a8d1ece82aee40e1846d5af48d554290a6abd6"
+        },
+        {
+          "name": "0244-verify-the-close-batch-through-a-fresh-archive-session.patch",
+          "sha256": "f5e131174c5b6ca547c303778ebbab9fa8068a3abc9a52c95f57a77970431365"
+        },
+        {
+          "name": "0245-bound-presentation-budget-and-debounce-host-cadence.patch",
+          "sha256": "56f758688b43f271c2f11aba2e60943969debabf314e936657ed597e15c75836"
+        },
+        {
+          "name": "0246-limit-retained-memory-under-compression-or-heat.patch",
+          "sha256": "d83eb69a5bc6fa66cab561111fc8204005a15c1f08367bf006a31303cec0acf4"
+        },
+        {
+          "name": "0247-verify-the-effective-Mach-presentation-budget.patch",
+          "sha256": "bd460fd9436f80f595e651cf40f1c3126056efa3357ff93fbc9dc5ab84217e09"
+        },
+        {
+          "name": "0248-attribute-shader-source-work-and-waits-to-submit.patch",
+          "sha256": "6b9d443e0888d937f9921ab7a0e4f990b44eca6eb8b3f7376954be126d410738"
+        },
+        {
+          "name": "0249-verify-both-effective-presentation-time-constraints.patch",
+          "sha256": "7581cd1681d6de23444aeb17545ab039e196f71231a4a37143b4e9a5ab634f0e"
+        },
+        {
+          "name": "0250-load-stage-libraries-and-prewarm-unlisted-shaders.patch",
+          "sha256": "5b4b7f49dae43984717f5c5533399b11bc1bc935a624e732c7dfdd59c0504efa"
+        },
+        {
+          "name": "0251-reserve-workers-for-observed-NVN2-shaders-and-pipelines.patch",
+          "sha256": "5378fdde3d446a284e8a13341431f6c3f8abc18d5392244a173594ae5ed561cb"
+        },
+        {
+          "name": "0252-defer-proven-first-use-geometry-before-shader-waits.patch",
+          "sha256": "af621486b4fad2cd969eaea7fe5ef911946cbecd7042c75cb9af4bcb185b9170"
+        },
+        {
+          "name": "0253-preserve-bindless-texture-feedback-during-first-use.patch",
+          "sha256": "30ec2a70b9c593d1f2fd4088cd1092d51c04d82ea34bc6453a901984d9e0004a"
+        },
+        {
+          "name": "0254-fix-first-use-stage-key-ownership-under-ARC.patch",
+          "sha256": "8ff07fc868889a197ac97dee157ddb7ff650fb196e4bd250300c0685ee07ac11"
+        },
+        {
+          "name": "0255-measure-all-direct-Metal-source-compiles.patch",
+          "sha256": "759f090b7a304d2fba2d5b4926e8aafd19d485da5d99253e0443ca96544b077d"
+        },
+        {
+          "name": "0256-finish-observed-stages-and-admit-same-pass-pipelines.patch",
+          "sha256": "67149a0bc202a8d7ee63f8045618ef5c4545b49c9d0e3cbf9450fae7675300fd"
+        },
+        {
+          "name": "0257-resolve-first-draw-stage-identities-at-replay.patch",
+          "sha256": "16fbdc712b634d32ce5c7f99ec6289ddab46a139da021cb9eafed10af280b2c1"
+        },
+        {
+          "name": "0258-sweep-listed-stages-after-pipeline-budget-skips.patch",
+          "sha256": "8135120ea005e6eb74b10b34942030e4a0ba6969e40c68a4c422cb7d3c219185"
+        },
+        {
+          "name": "0259-precompile-indirect-draw-metal-libraries-in-the-engine.patch",
+          "sha256": "5bf390d0e422f1f5cf112e3d9802669d89be7a8f56e58f4158f49adc169afbe6"
+        },
+        {
+          "name": "0260-enable-proven-packed-depth-stencil-clears-on-nvn2.patch",
+          "sha256": "f02420fe4890e4e973f60997c223490e22d6ca1cd525a891015a00a77f35aad5"
+        },
+        {
+          "name": "0261-report-verified-guest-qos-transitions-per-session.patch",
+          "sha256": "c765e0da254a81dae77b276f898f032a66d51a6cb0ff9f8706684e47d31e0fc3"
+        },
+        {
+          "name": "0262-prove-NVN2-MRT-clear-stores-and-batches-at-materialization.patch",
+          "sha256": "05e3197dcbe87d213bd2cc417f35e27fdfff71ed72a5fbc9f718eb7f71075292"
+        },
+        {
+          "name": "0263-revalidate-cross-queue-parks-and-defer-cycle-lookahead.patch",
+          "sha256": "0c5c44c1634aa1bd16698b5198d9629b203ad1b9794f03c7dfb9cf8d9c8900ae"
+        },
+        {
+          "name": "0264-apply-thermal-qos-on-owner-resume.patch",
+          "sha256": "74f4a4a6d351f46e534d08ca3aa73cb1dd40cd48be1c6156784b48a51a8849b8"
+        },
+        {
+          "name": "0265-debounce-the-display-link-hold-for-transient-guest-intervals.patch",
+          "sha256": "32538ed793658a1177c5e361a577269e51efe68b8c94406aa7f3d8d235b0000a"
+        },
+        {
+          "name": "0266-adjust-guest-drs-from-completed-gpu-frame-quantiles.patch",
+          "sha256": "4493462ba6e16153e0516512873646d00f2abc3cac6da61ed83123a62a6c2583"
+        },
+        {
+          "name": "0267-check-first-draw-pixels-and-fair-workers.patch",
+          "sha256": "922198b0eb46a396d87aae47c68ea12873d9aa284b775454148df9eafa23d571"
+        },
+        {
+          "name": "0268-drain-gameplay-archives-and-prioritize-registered-pipelines.patch",
+          "sha256": "ffc317601e3636a69dd4fce740b02d78af21b88ab08146eca190e41944378132"
+        },
+        {
+          "name": "0269-recover-observed-first-draw-stages.patch",
+          "sha256": "51b7297146de27aaf40b1cf93bcace51cbe6f0d209792a62d7591da88f8934d0"
+        },
+        {
+          "name": "0270-enable-session-caches-and-thermal-guest-workers-on-NVN2.patch",
+          "sha256": "4efa7340cbf4673b2eadc4cf22b5ac647907a46f378fefdffcb737074c8b91a8"
+        },
+        {
+          "name": "0271-load-identity-checked-nvn2-shader-packs.patch",
+          "sha256": "1f899b30632c97805ecea3058ccba8eb8597cab51afb5e73413d9800eb7af2d6"
+        },
+        {
+          "name": "0272-prove-uncovered-uniform-bytes-before-splitting-NVN2-passes.patch",
+          "sha256": "3cfbe0b0ad9d17b1c4ff47544aa0e18d27b0cc9aae531f0141fba0e0c85cb668"
+        },
+        {
+          "name": "0273-extend-NVN2-sealed-clear-and-resolved-nested-wait-proofs.patch",
+          "sha256": "41c2820148aadef5a6bf77e639f236f0170ec8e7cd822bff685c8d36481a1a3c"
+        },
+        {
+          "name": "0274-bound-registered-prewarm-when-shader-workers-are-full.patch",
+          "sha256": "3a00daf0fb8b3a68f13965a96aee42d65549e50ca3875d933e9e14a3dcf281cc"
+        },
+        {
+          "name": "0275-admit-first-prepass-and-verify-inflight-first-use.patch",
+          "sha256": "660dd0692df432f8ac94b4dc64f48f66a7c11b94f8d7868af8ef108aa4866b7c"
+        },
+        {
+          "name": "0276-version-inflight-UBOs-and-account-for-repeated-MRT-clears.patch",
+          "sha256": "70dda94c239d66b04c739417396da790447fe22ed7cb262d2ad441329d352938"
+        },
+        {
+          "name": "0277-scale-eligible-targets-in-Fair-and-elide-empty-wait-prefixes.patch",
+          "sha256": "882cd3d9884f49597f9d76baef5c8536d6531440871af580a6fc9fb748cb9396"
+        },
+        {
+          "name": "0278-bind-capture-identity-to-the-native-index.patch",
+          "sha256": "ec2c7b1c1d42139ef724a793b79ad5fead7aa0aed2bc0f2e152a8d36bcef5815"
+        },
+        {
+          "name": "0279-preserve-the-NVN2-pipeline-budget-during-promotions.patch",
+          "sha256": "fa06dea44192a121ff848529137aff2dfebbca9d009d2878103f59c826a496fd"
+        },
+        {
+          "name": "0280-resolve-overwritten-ordered-UBO-transfers-in-flight.patch",
+          "sha256": "b9576c42d56566ec14889b8d9dc23c6e4135b76a9b0e7c454cccf650641a43d9"
+        },
+        {
+          "name": "0281-allow-native-MRT-clears-in-Fair-scaling-sessions.patch",
+          "sha256": "43cc221ea9464eb4e77a53018f3fb7dd7e015a062aceb925e4253fde9caf3f6f"
+        },
+        {
+          "name": "0282-bound-sustained-secondary-polling-in-Serious.patch",
+          "sha256": "e2311c55746cf0e72ab60a799d39555362d229ce464cf4a7b5875b2310481d11"
+        },
+        {
+          "name": "0283-prepare-and-capture-nvn2-stage-libraries.patch",
+          "sha256": "26b9a7e3ff87b04d163803799c8fd0cfe3eb905094a09bb0abf4d0d3781f8d63"
+        },
+        {
+          "name": "0284-prewarm-hot-recipes-and-reserve-live-pso-lane.patch",
+          "sha256": "903a497d21ad1dd76eed45f5d80c6d4d94846cb762dec2d57f97dae071d51d9c"
+        },
+        {
+          "name": "0285-bound-per-submission-nvn2-lookahead.patch",
+          "sha256": "952ab36616afbc91a65fd0d9636fa3c75f1f24da8794dd2e9b3b8a20a8bd4887"
+        },
+        {
+          "name": "0286-preopen-scoped-startup-archives.patch",
+          "sha256": "6ca0a09a39068802a0479c01416b9a54a634e9d6faaf94909b1ebc635079b84e"
+        },
+        {
+          "name": "0287-learn-direct-profile-per-executable.patch",
+          "sha256": "0f766cf55e1acc711a7a30b0237d9d1c289e9661fb0bf75d98b0ed2a11e0dc31"
+        },
+        {
+          "name": "0288-govern-metal-working-set-and-fence-sparse-reclamation.patch",
+          "sha256": "761f9577cfa31ff6ca2d6ec0dd3cfb13728d9fff00ce27ac66399c2bffde973c"
+        },
+        {
+          "name": "0289-stream-upload-chunks-and-prefetch-guest-pages.patch",
+          "sha256": "5298dac1bd7256c2420b45c7246e506265b7b22235d2b80b3781f01ad15f0743"
+        },
+        {
+          "name": "0290-bound-runtime-uniform-slices.patch",
+          "sha256": "e51c2d0404a4849b277d6e0285d7dffcbc9eed0bd0b43c54fd927f7c45ff69ac"
+        },
+        {
+          "name": "0291-selective-tiles-and-thermal-pacing.patch",
+          "sha256": "619d6711a86622ccbb2e44bcbb3766f1d5015adafe9140c5567177e1f437f470"
+        },
+        {
+          "name": "0292-learn-device-scoped-resource-profiles.patch",
+          "sha256": "4758685f056ab806c7936c9d5697ae4070b5aa9ad0754d4eb2defeedd3643282"
+        },
+        {
+          "name": "0293-protect-recorded-clears-and-pressure-admission.patch",
+          "sha256": "1942e825bf492c51acf8f8a03fa2b6c8994e5ac85a7430a59b05b0e7025d21ba"
+        },
+        {
+          "name": "0294-nonblocking-program-bind-and-prewarm-start.patch",
+          "sha256": "d8fc96b988cc568d289be4293c43ab03f3b2ca43c573fc48ffb8f1281e705d40"
+        },
+        {
+          "name": "0295-validate-metal-budget-and-reserve-startup-lease.patch",
+          "sha256": "57ad864b9fea14e41c2ff23bf577957e0742c7945f69a87f8350bd9dc239e8cf"
+        },
+        {
+          "name": "0296-keep-hosted-bindless-stores-and-open-archives-on-demand.patch",
+          "sha256": "12e841d313ff4d706c5a899c5ca34f758bea4271c2ce9b0e533d1b66100a1bc3"
+        },
+        {
+          "name": "0298-use-governor-sample-for-staging-growth.patch",
+          "sha256": "438d353bef0b7712ca699e2aa72d8ed0ab95c46d98bb376f7305ea23620e963b"
+        },
+        {
+          "name": "0299-cover-cold-and-contended-program-binds.patch",
+          "sha256": "93d718295c6bebc0fad8b80a86004369a92eb33255f260af86e658dcf1701ccc"
+        },
+        {
+          "name": "0300-correct-startup-admission-lookahead-slots-and-shutdown-drains.patch",
+          "sha256": "5981d3418f35c910496c9463a37be9757a35e878cc85ca46836026b362acf6ba"
+        },
+        {
+          "name": "0301-name-the-archive-directory-in-the-reference-manifest.patch",
+          "sha256": "d1476419068d5c3e00eab3d0742980d55dfd686c0e3ec215a70e29833ae94aa8"
+        },
+        {
+          "name": "0302-serve-registered-pipeline-rows-through-thermal-holds.patch",
+          "sha256": "0b5104a5a6b0d3ec60cad91338ee804f76d5bca26f92d8bcf402f806094dc54a"
+        },
+        {
+          "name": "0303-bound-the-metal-working-set-sample-by-the-process-footprint.patch",
+          "sha256": "217ffbd41f98033bada4a6cd308405d4e6ea228e392aa5fb32018eebd13a8e9d"
+        },
+        {
+          "name": "0304-apply-the-pending-pool-index-edit-before-the-next-mutation.patch",
+          "sha256": "f91876b174b446f03ad302e120f0b74756d30bade94b46691646c357d6a86ddb"
+        },
+        {
+          "name": "0305-keep-the-guest-timestamp-hold-at-fair-without-measured-gpu-pressure.patch",
+          "sha256": "0f432d0fe61a0d42ee97713141d62b2d4b6fdc8e8d60b0cb8375642fa4a01d86"
+        },
+        {
+          "name": "0306-keep-more-program-registrations-waiting-and-count-refusals.patch",
+          "sha256": "0e4a21a9ac51e0dd64f12831aa070f3dd08e1d6b39889455f976dcc495abbcfc"
+        },
+        {
+          "name": "0307-end-a-size-push-once-the-game-is-at-its-smallest-size.patch",
+          "sha256": "6283dfc52738ac829a8eee6a1e70d9cf16eb1b1eb114e6b328894de9af4f9872"
+        },
+        {
+          "name": "0308-give-a-settled-or-in-flight-stage-no-place-in-the-bind-ahead-lane.patch",
+          "sha256": "fe70804277ecc35f486c5305714f0c40b8d8ffb67659a28f781f35d6ef8d1b1b"
+        },
+        {
+          "name": "0309-offer-a-game-locked-at-interval-2-the-60-fps-hold-again.patch",
+          "sha256": "1737258b5ebbc4c942f5fe542fe8dc4661168941f4bc3d986f911fae0fe0cf0e"
+        },
+        {
+          "name": "0310-learn-the-size-floor-only-from-a-push-that-shrank-the-scene.patch",
+          "sha256": "2306c498404b96f4067e969b464bcf9055fba7b53570c14d4314ff27d24c8b76"
+        },
+        {
+          "name": "0311-prepare-registered-stages-only-while-registrations-trickle.patch",
+          "sha256": "8a9d9863b5b3e9fa6f88bb618f044302cdfeb33d374cd4ac93d05029656a0300"
+        },
+        {
+          "name": "0312-keep-gpu-drawn-shared-textures-across-matching-keys-and-registered-ids.patch",
+          "sha256": "9736f3989b40603bb1c4cfd4e74008047624249ef135a663424cb412aad984f1"
+        },
+        {
+          "name": "0313-order-the-generic-prewarm-by-recorded-first-use-and-log-long-waits.patch",
+          "sha256": "f7024a298761621c10ac3e14a38ce4b22fff26545090464ef6b4052353cca8ff"
+        },
+        {
+          "name": "0314-keep-the-depth-copy-across-stencil-writes-to-its-depth-view.patch",
+          "sha256": "a2ef538292d85319700adf507b1a363ee496648e22b4f506a3198288b39fc4c4"
+        },
+        {
+          "name": "0315-read-the-clock-less-often-in-the-pipeline-lookahead-and-binds.patch",
+          "sha256": "a41963052324ea3bc12d03ed172bc05a1686ed334e6462984fda98697aa872ef"
+        },
+        {
+          "name": "0316-build-the-counter-heap-with-the-encode-thread-on.patch",
+          "sha256": "158ab7bc7fee23f583364680efaeaa00b7da88e801ef7ccd1a11db9cd521d366"
+        },
+        {
+          "name": "0317-take-upstream-runtime-and-session-stability-fixes.patch",
+          "sha256": "c4306de946742bf337a5989482aeaaaea55ecbd2fa0036e88630d78b37aca86a"
+        },
+        {
+          "name": "0318-take-upstream-camera-audio-font-quarantine-and-submit-fixes.patch",
+          "sha256": "78bb19be159eb383713d5431582436d367ef2d4d77c50b1a7b4df2fe5be91840"
+        },
+        {
+          "name": "0319-never-lock-an-alternating-game-at-30-and-drop-the-30-limit.patch",
+          "sha256": "1911b80a9d2409d520e51b1f1df5e5537d33e6ff0533f9fed099819fdee7960b"
+        },
+        {
+          "name": "0320-lean-foundation-views-cover-load-and-barriers.patch",
+          "sha256": "2842402ff62001cb668e184c6a6a0e448678c0be0767f7e3b217b1c87a7c3c29"
+        },
+        {
+          "name": "0321-lean-audio-runtime-256mb-gc-and-romfs.patch",
+          "sha256": "5fed1d1d4ec48953158becf551dbedcc1a5e3a2a0a8571ce7c9e44d12f1d10e5"
+        },
+        {
+          "name": "0322-lean-dshxfp-translator-parity.patch",
+          "sha256": "cdf8f91a42d29dece95a0b4bab602bd623cbeb87833d82798b3ee94363d9e693"
+        },
+        {
+          "name": "0323-lean-host-stability-memory-and-park-resume.patch",
+          "sha256": "d7b8e3141df988c015baa9dfd9fe4ca30d58e5242f7bc5817836427e22347ae6"
+        },
+        {
+          "name": "0324-lean-dsnap-four-slot-cache.patch",
+          "sha256": "8c41522a5485b662bee7c6ed320e0f3fd7bee9fb3569718e8974c85b168abf20"
+        },
+        {
+          "name": "0325-lean-metalfx-fg-0790-0856-and-review-fixes.patch",
+          "sha256": "3f418f3cfe58c1943ddb21bbf671f029b429b46f21a613682448b867c932a020"
+        },
+        {
+          "name": "0326-game30-base-link-with-hold.patch",
+          "sha256": "ca16f53c57220a2cd449ffe0bee50319053a1750e6cda6ed7b2d69d439e84de8"
+        },
+        {
+          "name": "0327-link-lead-trace.patch",
+          "sha256": "f451f0d78645ff8bb89ce1576b16eaf04a83e242c09efb34c510621a3732ad12"
+        },
+        {
+          "name": "0328-pso-look-scan-skipped-when-idle.patch",
+          "sha256": "cbcda7d6a57aae6777c7e507501103ca5a4cdeb4ffa29536916b36f1eee100d8"
+        },
+        {
+          "name": "0329-gpu-and-submit-cause-counters.patch",
+          "sha256": "169738745973fed392aff30ec4151b68822e1be32eba0c1254c7cd989f631424"
+        },
+        {
+          "name": "0331-gpu-hang-under-write-back-blames-no-program-pair.patch",
+          "sha256": "23514a495700b1a65595fd4aaa290cb80a0790104d4bb4e1ea9d32bb18e55fcb"
+        },
+        {
+          "name": "0332-gpu-out-of-memory-is-a-safe-stop.patch",
+          "sha256": "f8fe22800cb0eaf90ae7a51a95e95bac57861b1ea2a78e87e196da5a17477225"
+        },
+        {
+          "name": "0333-metalfx-temporal-scaler-renewed-after-idle.patch",
+          "sha256": "34547731ac3db2bad65bc0245dcf6ed357d812d9d84afcfb309764601e3ce390"
+        },
+        {
+          "name": "0334-gc-boot-survivors-tenured-at-first-present.patch",
+          "sha256": "fc1ba51700c0e2dca02348e5f3d894448fa71939f172025e7747f8ffadd87e25"
+        },
+        {
+          "name": "0335-compute-dispatches-ordered-by-game-barriers-and-ranges.patch",
+          "sha256": "842932d4d446311792d7ae15fe7df2ad86e6210715cfd85f0e38937a4c794df8"
+        },
+        {
+          "name": "0336-scissored-zero-clear-lands-waiting-clears-first.patch",
+          "sha256": "34a8349e4b0b773062386534d593cd730af45e72145dfacf1be485cce3c74ecd"
+        },
+        {
+          "name": "0337-clear-pairs-combined-while-query-counts.patch",
+          "sha256": "dbb7c5e5aae727cc00be338eb88b2523fba4ae9faf49cb73289944546592ef44"
+        },
+        {
+          "name": "0338-depth-stencil-states-keyed-on-effective-fields.patch",
+          "sha256": "d21656fe00471b5c7f701aab7a170b9b9a781d4115b06b33fab0b3577c93fbaa"
+        },
+        {
+          "name": "0339-views-of-swapped-out-storage-dropped-at-submission-end.patch",
+          "sha256": "4607bd07f05aa539427f6edc9fd9a8cf2d043503a4128987b91b4f4550654b0c"
+        },
+        {
+          "name": "0340-pipeline-archive-waits-for-named-device.patch",
+          "sha256": "b640bc022e157449b4e6382294e82594c1d9ef7c1d4534e234bf84c5a1b3a28d"
+        },
+        {
+          "name": "0341-audio-credit-window-sorted-without-allocation.patch",
+          "sha256": "a8a0f82c98a673aebdef350ec4d8d99b51eeeacd0f460059c0587a684e80ac43"
+        },
+        {
+          "name": "0342-shader-standalone-outputs-ftz-minmax-and-ampere-fixes.patch",
+          "sha256": "27c95b36a7a262bd6efaefe85429ec32ec6baacd1b079bc8d9ba8435785ed8f5"
+        },
+        {
+          "name": "0343-nvn2-compute-push-block1-and-sbufq.patch",
+          "sha256": "50de37866cf75ed66e3c2555957af9339461ff54871e7abf9827bb993a302d95"
+        },
+        {
+          "name": "0344-float-blend-zero-nonfinite-and-depth-compare-clamp.patch",
+          "sha256": "8432ebd533408757e559912983840dfd81ac8d8577bd7037babf2888e3ca0274"
+        },
+        {
+          "name": "0345-format-view-upgrades-int32-float-and-gpu-alias-visibility.patch",
+          "sha256": "c7b00d47513c214695a16ce7dbbdab6c14265561421aeb49ac251f5b92c6a7e3"
+        },
+        {
+          "name": "0346-short-ubo-zero-pad-texu-feedback-oversize-clears-and-dlss-exposure.patch",
+          "sha256": "141c4824c0f083669bd7dd87a71afb436feada5b0f2e022bb60573c2d841a9f8"
+        },
+        {
+          "name": "0347-metal-object-mesh-barriers-pass-clears-and-upload-batch.patch",
+          "sha256": "2db20b9335b79e60211b90dd9b859117edd9f372ed132c73adad51d7c27e34ce"
+        },
+        {
+          "name": "0348-lazy-clear-queue-selective-flush-and-mrt-batch.patch",
+          "sha256": "4330ba1ea98e1386fa98c38756a2dc61841b44194825fcf3c847bbb1a4336a80"
+        },
+        {
+          "name": "0349-compute-dispatch-ranges-switch2-and-texp-dsnap.patch",
+          "sha256": "be69adff09377c0e0672345405ce505f18dc95a1d16a3ce50bbc158ff5e524f5"
+        },
+        {
+          "name": "0350-dsnap-no-pre-stale-and-color-only-depth-placeholder.patch",
+          "sha256": "4cce1be9b4b1a58c5bfaa077142692c24ed8f5419a2551b47248cff377467dba"
+        },
+        {
+          "name": "0351-nvn-tex-layout-memoization-and-sbw-wide-overflow.patch",
+          "sha256": "60eec65a75c946c2075149c105e4e3ae7392fde4f9ef7399e99eb9ed0f4fb943"
+        },
+        {
+          "name": "0352-pool-hotpath-slots-seen-ptr-ptab-max-and-stack-batch.patch",
+          "sha256": "1023f8166811ecfa0725b1205f28507917ff963b2d03f0f251f4b02eccacf154"
+        },
+        {
+          "name": "0353-drv0-drv2-arena-cache-bounds-reuse-and-objc-fastpath.patch",
+          "sha256": "fa5cd151332c28a2127824890f0066a5c6ae247d8cf3012036608d9d15563031"
+        },
+        {
+          "name": "0354-switch2-push-const-dedup-and-extended-args-partial.patch",
+          "sha256": "36b4a315821a16c2aaea9e056e7af119861e5cd2ddf9b8dab6f53ad9275bb6c7"
+        },
+        {
+          "name": "0355-mesh-shader-invariant-position-and-fp-contract-off.patch",
+          "sha256": "024281a86b1da30e466d229141383d1b44dc292fde1670ab289a25a28bf1775e"
+        },
+        {
+          "name": "0356-lookahead-idle-skip-default-and-half-mask-gpu-cache.patch",
+          "sha256": "8ddb8834e7d9bd9d0403c81d904e63cd96389141d397b98ba3178b0d92f4d0b1"
+        },
+        {
+          "name": "0357-fsk-occlusion-guard-and-background-error-immunity.patch",
+          "sha256": "72a484a4872844d4ec80f830a654c543efc6064f1d053401e5ef80885a12ee87"
+        },
+        {
+          "name": "0358-metalfx-dlss-async-spare-renew-and-compiler-once.patch",
+          "sha256": "4e15babc4f48b62ce5bcc07342d8cd92ad421b8547ba6663da51a6ced89b11a8"
+        },
+        {
+          "name": "0359-dirty-gen-before-mprotect-and-thread-default-core.patch",
+          "sha256": "0dd0f1c879384416869a26cacb9ef21ea102cefd61c3d9dde069d783e6a6090e"
+        },
+        {
+          "name": "0360-recycled-texture-heaps-metal3-metal4-and-rscale.patch",
+          "sha256": "51eff259b0afe5cd1e0819abc754693dbed691af8ad8481d9e29d0b068a0adb5"
+        },
+        {
+          "name": "0361-audio-rt-qos-floor-pacer-interactive-and-native-guard-cb.patch",
+          "sha256": "fb591fccb248359b4f9ca524f65d869ced452ad20fde26a37f9a0b909fab8480"
+        },
+        {
+          "name": "0362-metalfx-dlss-sync-init-stop-renew-storm-and-spare-gate.patch",
+          "sha256": "bec5627d15587e3ad6513bd31295e100a9ae4cac0166b810621a0b9b3d03b47b"
+        },
+        {
+          "name": "0363-first-draw-accept-nvn2-sbuf-push-read-only.patch",
+          "sha256": "c42d6b64a1037a65c9479f97cb948c63f53fdbed77493790701696190266753b"
+        },
+        {
+          "name": "0364-throttle-background-prewarm-hot-tier-during-gameplay.patch",
+          "sha256": "ffe7e47f5a991fab75180eee00519e1829218fe49c59aea1eeb558f537c9fa3d"
+        },
+        {
+          "name": "0365-render-area-scissor-clip-and-present-crop-fit.patch",
+          "sha256": "98c4b8be466f7e9655b82940feaa0ed82bd975ab799d67feb75deb52b467c3f2"
+        },
+        {
+          "name": "0366-sparse-reupload-local-serial-and-ser-mut-split.patch",
+          "sha256": "ca1b1b23d281b6c9a7cffd4b0e168be15dd5eb260bc0e3c550b9b492faba9d8e"
+        },
+        {
+          "name": "0367-encode-args-lockless-rmu-stage-dirty-and-s2-partial.patch",
+          "sha256": "ac00b6c676247e655ec46f5547b4caf9d104a52d3a3b65d553b040118dbfb98e"
+        },
+        {
+          "name": "0368-first-draw-bindless-tex-pool-and-per-stage-lazy-bind.patch",
+          "sha256": "1a23deb7d4e58a8253809fe235b3dd0f111a14457689abc9d5e9d63273e807ba"
+        },
+        {
+          "name": "0369-fair-session-shader-prefetch-single-lane.patch",
+          "sha256": "9612d7a8411632080170d7a2d1f5181ac9ca0b08fe06f3fc514f3b75a5491fbf"
+        },
+        {
+          "name": "0370-lazy-clear-keep-non-conflicting-foreign-targets.patch",
+          "sha256": "93a66f06eb6a04851ac8274dbbc3eec43ad28839b5ea1bab1690b19eb0d27234"
+        },
+        {
+          "name": "0371-compute-barrier-game-order-textures-and-dyn-arrays.patch",
+          "sha256": "1678d0883f265250c674ae06795f8086abb0a8592a5d5f3dd656a7dc0406125a"
+        },
+        {
+          "name": "0372-render-area-viewport-and-display-crop.patch",
+          "sha256": "297306ec4f543b871ae5f5ce41f72946f67ea97cfaa0813c785259fc81102449"
+        },
+        {
+          "name": "0373-submit-hot-path-draw-state-and-vbuf-dirty-mask.patch",
+          "sha256": "f39438e480b9705ab155765335f612848c2a950e6dbd861e8af1ebaf7c61e18a"
+        },
+        {
+          "name": "0374-dirty-find-span-rix-logn-and-nvn-hot-o2.patch",
+          "sha256": "116c6bbc3ce65e33f3ad8392834214a0bb895bb9620b91fce62bb360e46639b5"
+        },
+        {
+          "name": "0375-dlss-spare-warm-defer-past-scene-transition.patch",
+          "sha256": "4f5b08fd49b12492a4234030488a4623423c857c6a26c9027e41e42c97b81717"
+        },
+        {
+          "name": "0376-tex3d-separate-t3-slot.patch",
+          "sha256": "7fdaffe10552d2fab6cfe50a276d07ee75515e39adc21cd6a229d591f75478ac"
+        },
+        {
+          "name": "0377-alias-usage-remember.patch",
+          "sha256": "6f573f5ab95bd14958274cf86549659182d06fc5227fe2bb47f26fc89d7f90ae"
+        },
+        {
+          "name": "0378-fix-tensor-standin-ro-fx-slots.patch",
+          "sha256": "45ca9b7a9a4e7018d6361fee385eba1de073ab6408e40607effee501011f5e7b"
+        },
+        {
+          "name": "0379-native-pre-gameplay-shader-preload.patch",
+          "sha256": "4bb7d82db8d5573f77adb69028a8010f4654d3800538030d75e41b738b6e1b77"
+        },
+        {
+          "name": "0380-harmonize-cross-patch-state-and-fair-workers.patch",
+          "sha256": "9917273a7b1d5d98ac70a7919c43b73967a7f11a9637903d3fe6dce85dc91796"
+        },
+        {
+          "name": "0381-prewarm-ux-and-submit-stalls.patch",
+          "sha256": "f32201ca61378acfe3ee5f9c69d26a30c7e9ac89929461506392c1e8e40221e1"
+        },
+        {
+          "name": "0382-gpu-passes-and-cpu-replay-hotpath.patch",
+          "sha256": "96075b3e9552d0ceccd366050f3ff1722373679dc986298e855f91896e752b3c"
+        },
+        {
+          "name": "0383-s2-args-ubo-slot-mask-and-scoped-alias-moves.patch",
+          "sha256": "c212d86c1e2f9c2722932646397f65526bb80e1caa7b4d229bf57f9550f86e38"
+        },
+        {
+          "name": "0384-ubo-version-ring-32-and-archive-warm-batch.patch",
+          "sha256": "123e69a26f45cb387eec3ee77ec172a10b28086d350a4e83a16a64bcd215414a"
+        },
+        {
+          "name": "0385-rh-heap-retention-and-selective-dispatch-clear.patch",
+          "sha256": "d5cb9b230d4c623087c560053af3a5272f9b8f206c7ba09f97818723d42b5769"
+        },
+        {
+          "name": "0386-fast-cache-prewarm-and-fluid-new-shaders.patch",
+          "sha256": "cbc5f64619f3b97c7575a752b4fc53adab67918a14f69995092733704fa4c615"
+        },
+        {
+          "name": "0387-clean-ingame-shader-loading-and-fidelity.patch",
+          "sha256": "a718ed1e7c1f5f08a840c54ba0c5abd9fd74529271fede108d470fcbe02970f4"
+        },
+        {
+          "name": "0388-ecore-shader-loading-and-zero-stall-handoff.patch",
+          "sha256": "d50f309e65e075dc0a1ba20b781237267862a5d9bf6d17de9fb779e85af614ee"
+        },
+        {
+          "name": "0389-replay-args-residency-view-buckets-and-range-fastpath.patch",
+          "sha256": "65a85d4162cd481d3a1838a728005f40b19699e620a48bc47e19f63b819d64b5"
+        },
+        {
+          "name": "0390-fallback-metallib-cleanup-urgent-qos-and-upload-slot-reuse.patch",
+          "sha256": "e40263a3dce97d35d2e8c7560187c58d0d039f09b1422bba7aea9462d15f9bfa"
+        },
+        {
+          "name": "0391-shader-qos-unpoison-warm-bg-and-adaptive-acquire-rt.patch",
+          "sha256": "9abf42193475c9bec8334ddf346bb7af4a5bb2a0b3c745148719d4e751089648"
+        },
+        {
+          "name": "0392-lowva-archive-prewarm-guard-and-cold-shader-burst.patch",
+          "sha256": "3dc5e4030d18934f36d5c01eb41a101fb55e628c7eb4c889e1579d6640e528c5"
+        },
+        {
+          "name": "0393-shader-compile-gate-qos-lowva-floor-and-rt-cap.patch",
+          "sha256": "8438123e7d9bb1a8496a9f0cf1ca1a3a2f9f7f75b1cdbe25bac6f195ef55c1e7"
+        },
+        {
+          "name": "0394-submit-msl-qos-inflight-burst-and-oscillating-rt-comp.patch",
+          "sha256": "fa5d1ae17c8f329b5d21a2ba4060d946817ff0b66cbc322cb0c08b2244c40b89"
+        },
+        {
+          "name": "0395-ios-mtl4-dlss-spatial-gov-initial-probe-and-bounded-msl-burst.patch",
+          "sha256": "89438ad6a203247dbdb97c8fe406bdb52422951cbf14f866ad4e8b7b912cac21"
+        },
+        {
+          "name": "0396-dlss-m3-bridge-idle-prewarm-alloc16-split-rt-and-view-scope.patch",
+          "sha256": "29d4874aa51e209481c73f6d34c5b9b894d9d927dd50656ee4c20ed111587e67"
+        },
+        {
+          "name": "0397-stabilize-baseline-fix-nvprog-crash-restore-rt-and-shader-qos.patch",
+          "sha256": "86ff128db534b8ea9d7001838ccb1a8cd80b88f184cccbcf3a56f0d4d0d0d1f2"
+        },
+        {
+          "name": "0398-fix-fe-cmd170-and-restore-ecore-speculative-prewarm.patch",
+          "sha256": "b0ea04d69b9076769e44d27e6b4d6b5eae92837ddabef47b53627c91ba90db4c"
+        },
+        {
+          "name": "0399-shader-flight-hedge-cold-sibling-and-30hz-rt.patch",
+          "sha256": "64071451e6a63c0576b6a19a21f1f64b638517fe083820ffdedca28571a0a551"
+        },
+        {
+          "name": "0400-bound-shader-overlap-and-recent-pso-order.patch",
+          "sha256": "15f7b4973c7ae879d4386457a1d6a751ec6b61139ee6fb38991d5e3a642b70d4"
+        },
+        {
+          "name": "0401-pipeline-registered-translation-before-metal.patch",
+          "sha256": "a0a1320debd19fa84f924b283abd357f8200c8e0c03a89f9a143f16ae3ef3d98"
+        },
+        {
+          "name": "0402-retry-contended-binds-and-index-at-first-burst.patch",
+          "sha256": "0b75487771d23a44412f086138715a2f1176963c25b36a388a5511daf44f72a8"
+        },
+        {
+          "name": "0403-retain-known-stalls-on-bind-and-constrained-archive-start.patch",
+          "sha256": "597a4655672eb2884efbdc3c4f2cb5e420143fb097579de6311b4ed202d1d5de"
+        },
+        {
+          "name": "0404-switch-compatible-hosted-titles-after-retirement.patch",
+          "sha256": "54c12bca202c6d62b6e2d9284c3886ffa2ad855239b77073221036423b48f581"
+        },
+        {
+          "name": "0405-preserve-retired-code-in-disjoint-title-ranges.patch",
+          "sha256": "20bf3865411a702498f72c6582b340c575a6d88c6542e245f9c0f40850f7ea94"
+        },
+        {
+          "name": "0406-isolate-game-policies-and-preload-one-recorded-kart-stage.patch",
+          "sha256": "43b3ad1e9bcbe1005c4aa49a95e0e9709da20a74e16f958efbb3bedd635441dc"
+        },
+        {
+          "name": "0407-scope-warm-restart-and-gpu-quarantine-to-the-loaded-pack.patch",
+          "sha256": "814672e5c2e515fc3d929561ca07e061a8f5e309bf2cb6284a2877dcc1375df6"
+        },
+        {
+          "name": "0408-invalidate-sdk-driver-scan-caches-across-title-switch.patch",
+          "sha256": "f078eef68632a3f8c514e147f948665b6e2e9c05fd73421de0a6b2454725eafc"
+        },
+        {
+          "name": "0409-pause-bulk-prewarm-in-play-msl-lru-fast-feedback-and-30hz-rt-streak.patch",
+          "sha256": "e0874f82dde56a3cdf0b9c45518703ff81c3c366accdc2f4b83a47c56bf80654"
+        },
+        {
+          "name": "0410-active-3d-bulk-idle-prewarm-parallel-scene-msl-and-rt-budget.patch",
+          "sha256": "fcf878e4ff720367cde339c2c03a88cfd574ffdf40f36ce1e28375308f946fa0"
+        },
+        {
+          "name": "0411-fix-3s-pso-deadlock-30fps-prewarm-prediscovery-and-fe-profile.patch",
+          "sha256": "f13bbf9ff27ee4d169272ebe173bccd462fc191e9229db7fabea49643f96973b"
+        },
+        {
+          "name": "0412-port-upstream-s2arm-v081-ios-metal-runtime-fixes.patch",
+          "sha256": "d477a82b5c2e65a5738911e90246298c307c4c80f5da1672a567e17c58460cc6"
+        },
+        {
+          "name": "0413-present-queue-async-orphans-and-30fps-bulk-calibration.patch",
+          "sha256": "ebca829c9b4f2347914b641130598e2ddb2e66e9ef344d72a9ff344750c2ac6d"
+        },
+        {
+          "name": "0414-fix-fe-gpu-4s-hang-xpc-compiler-congestion-and-thermal-pacing.patch",
+          "sha256": "ef18d072e81b51f7047e2afb48f530abdde4a61f92b1a83cb2764c2171591e67"
+        },
+        {
+          "name": "0415-port-upstream-s2arm-v083-gclimit-lowva-save-and-loader-fixes.patch",
+          "sha256": "ddc9eac77a793c7c68cf8161a69c585cced4ad92cd6fcab5527651f323f8f588"
+        },
+        {
+          "name": "0416-resolve-bindless-ubo-handles-in-lazy-clear-check.patch",
+          "sha256": "12204b563f0675cf070b81e3dd93df2f23a0598ce1e2b2905727275f8f1e033b"
+        },
+        {
+          "name": "0417-selective-lazy-clears-and-orphan-lock-contention.patch",
+          "sha256": "bf5e153a4431aad33c5b719ef2ea006ab252e2f7d5d3bcb5dbee635c3b672585"
+        },
+        {
+          "name": "0418-display-crop-render-area-and-drawtex-rpa.patch",
+          "sha256": "51a8b75fa8de0c25285a7d9725b1756519ea85eab0d9e08d413ea61392721186"
+        },
+        {
+          "name": "0419-display-crop-clear-store-and-lc-sync-dispatch.patch",
+          "sha256": "451919ee23ff8e4de6a7ccde637afbf2fa62a273019ae34352b2e7024bfcd7fe"
+        },
+        {
+          "name": "0420-shader-par-flight-qos-hedge-and-transitive-inversion.patch",
+          "sha256": "108761f4b5189eb51247f7ee2e8822a5951be342c56303f8a88ee3d80d31e8a6"
+        },
+        {
+          "name": "0421-immediate-clear-before-draw-store-elision.patch",
+          "sha256": "ecf4c86fa976b5406bafd6a6e5cf2dbb2b20553e028d60224dd96f66e43245fe"
+        },
+        {
+          "name": "0422-unblock-rt-cont-and-cross-submit-lazy-clears.patch",
+          "sha256": "de457ca5856c26d2660d26691b1742c8eceef3a77d75f82c1b927ca3087bb5c6"
+        },
+        {
+          "name": "0423-s2arm-nvn-lc-dispatch-drawtex-clear-batch.patch",
+          "sha256": "7e1d49922f1d68167f5a3555dce34764c99860d6567edaeb99735e42c2d37a8b"
+        },
+        {
+          "name": "0424-s2arm-nvn-cold-shader-burst-overlap.patch",
+          "sha256": "c4b2ecb18f3ad6a5d253d83aa91fcc3ef74d49e1789e9a804b519eb5624fda13"
+        },
+        {
+          "name": "0425-s2arm-nvn-hosted-pass-ds-need.patch",
+          "sha256": "c188e298ea0e77afc027c1113ae39e62be75200bdcb865d22ad1c5c2a82571b3"
+        },
+        {
+          "name": "0426-s2arm-nvn-preserve-producer-cover-barriers.patch",
+          "sha256": "c7651b02268869eab7e399c932a999839edd67659e606521c9cc19672fc0f647"
+        },
+        {
+          "name": "0427-nxnative-pso-catalog-adapter-and-incremental-recovery.patch",
+          "sha256": "e79fef2dba64fad811a255036e92465a8cedeb9cb771d1483f0100e359ffe28b"
+        },
+        {
+          "name": "0428-aot-gpu-pipeline-archive-prebake.patch",
+          "sha256": "4267ad5f028a7f292d307a85ae058e336f94ea48f4fc15c96d6186c3b66a6d19"
+        },
+        {
+          "name": "0429-apfs-ssd-data-streaming-and-apfs-readahead.patch",
+          "sha256": "cb55fb5587197db0c65e8e541d2ebc71c6081c09938faf4b71ea8b6ff0b002c6"
+        },
+        {
+          "name": "0430-pcore-rt-overrun-fix-args-s2-cross-and-tbdr-barriers.patch",
+          "sha256": "0fb7697fab2b5441f8e969562d0707c45e3fa7fe144003bcc32b599069a27513"
+        },
+        {
+          "name": "0431-shader-stall-wiring-apfs-coalesce-and-30hz-rt-fix.patch",
+          "sha256": "bdbc77619af975279762949b07a6d0924865b565e256b7d98ba75ad86df10c03"
+        },
+        {
+          "name": "0432-unify-aot-archive-prewarm-over-cap-msl-and-apfs-log.patch",
+          "sha256": "5bcf10d7014da5259127c3bc42fd1b8188a6af500f1a7aeb863eb0c935aed771"
+        },
+        {
+          "name": "0433-consolidate-pcore-rt-fluid-pso-archive-drain-and-apfs.patch",
+          "sha256": "bd5e8f46f57114e982e4524896e59390109bc391ec5e3b31001ad46c323884e0"
+        },
+        {
+          "name": "0434-harden-aot-shaders-pipelines-v2-and-apfs-ssd.patch",
+          "sha256": "2bd319a25136ffbe0ea01a5401f2aa6e46f12af2d0bc5af7f5ca8f489bb67130"
+        },
+        {
+          "name": "0435-pause-active-3d-prewarm-and-admit-ro-gmem-first-draw.patch",
+          "sha256": "5765a0616b4166eb8b65f850cd1211241698251e269e2be7e75bfccb24bc6257"
+        },
+        {
+          "name": "0436-admit-ro-const-device-uniforms-first-draw.patch",
+          "sha256": "f927ba58950c686aac1880d4dc464e8a3e9c39acd9fd1fe9823b491662f7dee4"
+        },
+        {
+          "name": "0437-singleflight-archive-open-and-async-submit-lowva.patch",
+          "sha256": "045f9cc853d3efaebfbc184457dfdbabccf087caa2550be96a5a546da3d3365d"
+        },
+        {
+          "name": "0439-separate-nocopy-pool-views-from-upload-staging-cap.patch",
+          "sha256": "3258914871723f771852c557d35a5068417a22383a37e04a080a8c51b0057e09"
+        },
+        {
+          "name": "0440-first-draw-lazy-clear-and-stencil-ro.patch",
+          "sha256": "272040a3bb1b66a46c6faaabb6968708f590c145caa1f46b5a74c3508e7c2f4b"
+        },
+        {
+          "name": "0441-first-draw-defer-observed-enqueue-to-eligible-draws.patch",
+          "sha256": "cb8ea0bd16109cb0564fee64038e5b6913b56d10c254a4844b34548547642c2b"
+        },
+        {
+          "name": "0442-session-shutdown-drop-recycled-heaps-after-deferred.patch",
+          "sha256": "5ea28dfd27399d1dd7dadcf302c1557e7b0d9ac0377b00ddf13436d320aec991"
+        },
+        {
+          "name": "0443-alias-pool-index-and-o1-serial-reverse-lookup.patch",
+          "sha256": "8b50e9f4e52894530afe77fdd468deecd7717a75a1c70128f115a8027e5d1414"
+        },
+        {
+          "name": "0444-idle-menu-default-qos-hot-prewarm.patch",
+          "sha256": "809e4e98dd1ea72d5d004669c42438b89635718950dfb3aef046c92e48995ce6"
+        },
+        {
+          "name": "0445-first-draw-base-view-relax-and-basic-breakdown.patch",
+          "sha256": "dc68fd51120a314084dd3d271f2e65414351aa4c11ad4543bc32c17b67ae7f36"
+        },
+        {
+          "name": "0446-s2-tex-fit-cache-and-args-selective-dirty.patch",
+          "sha256": "20d1f0fada38f08be50763340d964266f511ee2500c9bd136f8477a83359b438"
+        },
+        {
+          "name": "0447-compute-indirect-and-sbufu-dispatch-ranges.patch",
+          "sha256": "996abaf3c378929b912125413694d49fd0666d0b2e72bc77d738a2271705e01c"
+        },
+        {
+          "name": "0449-idle-4worker-prewarm-and-first-draw-vis-copy-unblock.patch",
+          "sha256": "57a68bf24ba6341e8b52d55d2b6213215623b0f90b64c471f2ca700f59154709"
+        },
+        {
+          "name": "0451-ram-prewarm-cap-rt-heap-tier-trim-and-tex-fit-root-cache.patch",
+          "sha256": "1e7f0f81c592f11f9fa32fec9866240984303e3d2c6a8a69f485969c10c9fcb9"
+        },
+        {
+          "name": "0452-args-s2-per-slot-ubd-cross-owner-and-fb-partial.patch",
+          "sha256": "b622de2074a2d024675093d6038c53b56c488bd0de375583c1c2b05d704cea3d"
+        },
+        {
+          "name": "0454-first-draw-multi-draw-copy-scan-and-vis-cursor.patch",
+          "sha256": "76ae55055cc0c083ed534c10032a5faae996accadf71ed7598dc74c988e68672"
+        },
+        {
+          "name": "0456-first-draw-vis-sub-scope-safe-small-quads-and-flight-window.patch",
+          "sha256": "c3cf254499e296e4f829fd0003b5117c7f7b191a7d67205341f70b1042136061"
+        },
+        {
+          "name": "0457-guest-perf-stats-export.patch",
+          "sha256": "fac3bb63b21511c56788bbdd740008a43328e760d6a6ea260dd5f03cc97b1208"
+        },
+        {
+          "name": "0458-lc-preserve-foreign-clears-on-ds-omitted-passes.patch",
+          "sha256": "3856124d7cb0a14f1591faf3a789c9d965dcae300c1ba0ee6cb5e71accbb9a1b"
+        },
+        {
+          "name": "0459-args-s2-bitmask-deps-and-ubo-handle-filter.patch",
+          "sha256": "4d761b3e159692022154415f0e41da29e7c7ac22b7f9344dbac306cebdd2da47"
+        },
+        {
+          "name": "0460-first-draw-fresh-rt-mem-and-depth-only-skip.patch",
+          "sha256": "30196a9bafb543913cc7947d193db75ca91067b1f016db58a2a0e21ac4e4d3c7"
+        },
+        {
+          "name": "0461-shader-first-prewarm-idle-tier-and-msl-cache-4096.patch",
+          "sha256": "2575fc86e766f1938348663310228194d2a404cbd89338edd5a7435efac5b951"
+        },
+        {
+          "name": "0462-decouple-submit-msl-from-speculative-urgent-queue.patch",
+          "sha256": "151e595b353c17adce2b8272349083d96d2f3d469b291673fa44c6a08a8f1338"
+        },
+        {
+          "name": "0463-sparse-mapvirtual-coalesce-and-round-prefetch.patch",
+          "sha256": "06a48983bf3f016da2a419d219d010ab4215d7768dabfa3e0c9b475b959bccd2"
+        },
+        {
+          "name": "0464-archive-legacy-migration-prune-and-microbatch-compaction.patch",
+          "sha256": "9b81c6796372dd4963defad749edfd6123b79e5cbe3ea9243219ad8789414c12"
+        },
+        {
+          "name": "0465-shader-first-disk-tail-budget-and-burst-qos-grace48.patch",
+          "sha256": "2993089c0b98ee786d15b0a2f4d15279ccaabbc26dbbdf74b5fa5b5d6cdf0aa8"
+        },
+        {
+          "name": "0470-default-submit-phases-and-energy-thread-attr.patch",
+          "sha256": "9cd338bae1f09dab4e3c0cf9f6a22956b9e68265f05611841bd0dadf3fa9188d"
+        },
+        {
+          "name": "0471-args-s2-exact-uvx-lb-deps.patch",
+          "sha256": "26dd8ae3a06401503dc5f7160c21b2f46b92adbfd02fcc7f8258a28332db8c8e"
+        },
+        {
+          "name": "0472-draw-cont-fb-se-fast-paths.patch",
+          "sha256": "1fbff4ad0f610212d4f9724b640c4bc0b1379ccffa104469837c5fce72d72498"
+        },
+        {
+          "name": "0473-prewarm-shader-first-before-slow-and-urgent-stages.patch",
+          "sha256": "10561becc42b1a920f9b218de754e882c17ed37b709fbe9037c11bb1c43ba742"
+        },
+        {
+          "name": "0474-highmem-pso-msl-caps-and-menu-prewarm.patch",
+          "sha256": "0786d325445008f22ea03e8b8efd729add33a1fb5db92e946b43fb164567cf85"
+        },
+        {
+          "name": "0475-big-batch-20-archive-compaction-and-preopen.patch",
+          "sha256": "80149c314d62c820a6844bdfbb28432b2af28aa84b14efaee1ab94de2ce1a321"
+        },
+        {
+          "name": "0476-fix-live-pso-archive-regression-and-preopen-order.patch",
+          "sha256": "b013132808c000a9dfcec3142652742ca462f5748a9526a1a890ec2236515c01"
+        },
+        {
+          "name": "0477-prewarm-slow-pso-order-fu-cooldown-and-no-3d-utility-drain.patch",
+          "sha256": "bbf3c766903e8eb46f79b40fb7aaef61445adc506f51c3f2814d17c9a0607df2"
+        },
+        {
+          "name": "0478-fix-upload-slot-busy-collision.patch",
+          "sha256": "bd551c75001609cad7370dabdc42118826c4e54b4837ad6daa1387052942ade4"
+        },
+        {
+          "name": "0479-fix-submissions-ignored-quarantine-v5-and-dead-queue-guard.patch",
+          "sha256": "60f9abde00157a6588a53ca4452ffd222428b6a0707121d90fa3eab9da152757"
+        },
+        {
+          "name": "0480-stop-active3d-serious-gcd-pcore-storm.patch",
+          "sha256": "aff6d0b3dc2c5e0280c644734b9df322d01f9d0dbddff44d819ee8f0b26d813d"
+        },
+        {
+          "name": "0481-pre3d-fair-idle-two-worker-shader-first-prewarm.patch",
+          "sha256": "678e81f3b15be2325ad36e27fe329066e42dde9efefca5707ed41118550710ca"
+        },
+        {
+          "name": "0482-s2arm-coherence-prewarm-archives-qos.patch",
+          "sha256": "1280f770216f5594b6f18b5d2d6c974a35d061e5350c6a1e98b9a3fe0da1c80b"
+        },
+        {
+          "name": "0483-retire-submit-grace-hedge-and-unblock-observed-prewarm.patch",
+          "sha256": "55407000fa9eafe9a7b58e2ba043eae331729431f5503a038fe4073835e7c843"
+        },
+        {
+          "name": "0484-first-draw-copy-clear-skip-unwritten-attachments.patch",
+          "sha256": "259dad3d889d9670067c2643dcfadee06de1dd17098aac822fcffb0bb7f37660"
+        },
+        {
+          "name": "0485-fe-30hz-rt-latch-and-args-s2-hotpath.patch",
+          "sha256": "c97fa9c6854a83f0e5e7a17ff4c1cb57353ec4427d7710f6e42c7a22611a23e0"
+        },
+        {
+          "name": "0486-ignore-benign-memorypressure-warn-above-2gb-headroom.patch",
+          "sha256": "4456a6185181d74f6292171748f55f8710fe0a6b6682771535052def236af368"
+        },
+        {
+          "name": "0487-promotion-120hz-cadisplaylink-hint-for-framegen.patch",
+          "sha256": "0a989dfde50197d2c2583d14a1572dee4c307406321f233207f1ce39aa13d29d"
+        },
+        {
+          "name": "0488-bind-cache-hash-and-program-serial-gen-isolation.patch",
+          "sha256": "633cbada489b9fa3f444d7d16684135e52bfb006a8267a137e7cec046c7ac915"
+        },
+        {
+          "name": "0489-draw-impl-args-ubolen-and-pso-hotpath.patch",
+          "sha256": "5d344c39b4e638ce98f56c34121435d058c27a190c74b8a06897a43ad3e901ee"
+        },
+        {
+          "name": "0490-first-draw-copy-clear-physical-span-and-test.patch",
+          "sha256": "01234af25dc93a5aa8fadc809e1b42778db34a1ebd987d5939841cd2ccadee9e"
+        },
+        {
+          "name": "0491-incremental-fb-prefill-30hz-menu-warm-and-urgent-hol-bypass.patch",
+          "sha256": "36874beb91ee6d8c73575d0040f45f1d527c3351c098e35655e6d72def7074c0"
+        },
+        {
+          "name": "0492-first-draw-admit-blended-non-depth-write-vfx-quads.patch",
+          "sha256": "d69ada4f9a8e6ba0ba5b71459b5103f462a5c9cc4455aa456e19b3e6720fb93f"
+        },
+        {
+          "name": "0494-guest-menu-pause-export.patch",
+          "sha256": "96c69d29c3273800d3d50fcc9301532a64e3f91520480988316d4129282750c1"
+        },
+        {
+          "name": "0495-fix-dlss-m3-gpu-timing-slot-gov-deadband-and-30hz-menu-optin.patch",
+          "sha256": "3d1131ce84924c8cd9eefddcacd4acd88a8ad4ea94f5b6f6a9ccd4b4ce08bb9a"
+        },
+        {
+          "name": "0496-energy-s2arm-gcd-queue-attribution.patch",
+          "sha256": "ad3af476d5a0a808a32a2cd9e064855f9b50afc4999ed987db81b9a20b3a7724"
+        },
+        {
+          "name": "0497-dlss-m3-skip-empty-pre-cb.patch",
+          "sha256": "587b96714923353e5069dd355369428ed4c6c7ff568552e75b0b2d23ae2a93af"
+        },
+        {
+          "name": "0499-first-draw-queued-flight-window-and-recurring-copy-clear.patch",
+          "sha256": "03cbaef8417585a41a01bb014370fa6dfbc2a215c489915aff3dd437359dfc05"
+        },
+        {
+          "name": "0500-submit-hotpath-dispatch-rmu-and-cps-cache.patch",
+          "sha256": "7857bd1f359c30094b2fc533dd4db2e3ab0252a490fae769a3b5b747ac360838"
+        },
+        {
+          "name": "0501-bind-ahead-serious-single-lane-and-2d-loading-shader-drain.patch",
+          "sha256": "bb524934f34476ef16370e6104b1b24fc02787a3864c1a1a3537513e828ae422"
+        },
+        {
+          "name": "0502-raise-midpass-cut-threshold-tbdr.patch",
+          "sha256": "45dc27d4ae3d9a3556c6fb7d6338bb89149cd68ad8ea17614e035806952b8fc3"
+        },
+        {
+          "name": "0503-args-s2-unorm-depth-lb-fastpath.patch",
+          "sha256": "9f004a408078a9b733b88a78c449a5969f75a8db4b96c78be4f6841762ad64fd"
+        },
+        {
+          "name": "0504-safe-30hz-true-menu-shader-drain.patch",
+          "sha256": "6bfbc5b1fed445cb4990ebcd5a9c60f005e9b4daac0f0a43087b60c0fa5beefb"
+        },
+        {
+          "name": "0505-s2arm-fast-boot-prewarm-chrono-shader-first-and-stage-stall-priority.patch",
+          "sha256": "2f423ced26b105161cefc3931fc729bd11c65d09f0ef1d984325df77ca5937d6"
+        },
+        {
+          "name": "0506-s2arm-fast-archive-preopen-and-legacy-dense-batches.patch",
+          "sha256": "9a8a9ea1e18a470f758356e2497f8ff4904cf203314ba396cbdb2c2a67898f74"
+        },
+        {
+          "name": "0507-s2arm-unblock-observed-promoted-prewarm-and-menu-defer-drain.patch",
+          "sha256": "69bd1fd358b4145e8510fbb4655ec9347c7f06b48d7c5524010bd470aa2f5294"
+        },
+        {
+          "name": "0509-dlss-m3-gpu-event-sync.patch",
+          "sha256": "1dc109e4c99129676f30946b91b81719d79a94e24c6e20c3cf49d1861b10dc59"
+        },
+        {
+          "name": "0510-draw-se-need-and-fb-prepare-fast-path.patch",
+          "sha256": "337a19416542478297e66c0f17d96d97cbf840582ed57325a58c033a230c6959"
+        },
+        {
+          "name": "0511-encode-args-sparse-patch-and-fast-decide.patch",
+          "sha256": "e23b017728db7ed166acd44823a4bc7434420d649d39786cb640e210a5abfdfa"
+        },
+        {
+          "name": "0512-pso-interned-cross-pass-cache.patch",
+          "sha256": "817894775bea947c24a5e6dfaa9a0e09e4e87834e2522317fe41bd7772b7218c"
+        }
+      ],
+      "files": {
+        "S2ArmEngine.framework.zip": "5d06f299331d069907f749180787c3e53a345ae9cf4030a8938f5a5abeed396e",
+        "NS2Pro.framework.zip": "bca41245c5ec6b92afcbadb2759594415f60e8299071f68398d6d979a336def1"
+      },
+      "licenses": {
+        "manifest": "licenses/license-sources.json",
+        "sha256": "845faf3aa3a1ee4418d3c7c08c8a04e04043d1fbbd875bb1b8c90e5abb526b1c",
+        "files": 36
+      }
+    },
+    "licenses": {
+      "path": "Legal/S2Arm",
+      "manifest": "license-sources.json",
+      "sha256": "845faf3aa3a1ee4418d3c7c08c8a04e04043d1fbbd875bb1b8c90e5abb526b1c",
+      "files": 36
+    },
+    "preparePatches": [
+      {
+        "name": "0001-rewriter-progress-report.patch",
+        "sha256": "748cae616d3e35e6fe657bf7cf86ac238c22df4057796fa3b8f737472ab63a91"
+      }
+    ],
+    "prepareFormatVersion": 1
+  }
+}

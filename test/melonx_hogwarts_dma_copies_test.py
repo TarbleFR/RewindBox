@@ -174,6 +174,152 @@ LOT_FILES = {
     'adapt_gc_pause_journal': [],
     'adapt_extra_array_dirty': ['src/Ryujinx.Graphics.Vulkan/DescriptorSetUpdater.cs'],
     'adapt_array_barrier_epoch': ['src/Ryujinx.Graphics.Vulkan/TextureStorage.cs', 'src/Ryujinx.Graphics.Vulkan/TextureArray.cs'],
+    # Core 725 (lot 9): every recorded pipeline state replayed at launch (the session cap is the journal's bound).
+    'adapt_variant_replay_all': ['src/Ryujinx.Graphics.Vulkan/PipelineCacheManager.cs'],
+    # Core 727 (lot 9): the pause checkpoint threshold; the Vulkan allocator's blocks in the journal.
+    'adapt_pause_checkpoint_growth': ['src/Ryujinx.Graphics.Vulkan/PipelineCacheManager.cs'],
+    'adapt_vulkan_memory_journal': ['src/Ryujinx.Graphics.Vulkan/PipelineBase.cs'],
+    'adapt_pipeline_cache_compact': ['src/Ryujinx.Graphics.Vulkan/PipelineCacheManager.cs'],
+    # Core 731 (lot 11): the buffer cache's trim while only the device is short (Buffer.cs is outside this composition).
+    'adapt_cold_buffer_trim': ['src/Ryujinx.Graphics.Gpu/Memory/BufferCache.cs'],
+    # Core 733 (lot 12): the host thread class (Common, HLE and Audio files: none is held in this composition).
+    'adapt_host_thread_class': [],
+    # Core 735 (lot 14): the remap sweep of the partially mapped textures.
+    'adapt_remap_sweep_range': ['src/Ryujinx.Graphics.Gpu/Image/TextureCache.cs'],
+    # Core 737: the controller manager's own copy of the input configuration (NpadManager.cs is outside this composition).
+    'adapt_npad_config_snapshot': [],
+    # Core 739: the play-time warm-up for every title (one assignment in Library.cs).
+    'adapt_playtime_warmup_all_titles': ['src/Ryujinx.Library/Library.cs'],
+    # Core 741 (Hogwarts lot): the texture array's storage counts.
+    'adapt_array_storage_counts': ['src/Ryujinx.Graphics.Vulkan/TextureArray.cs'],
+    # Core 743 (Hogwarts lots 2 and 3, diagnostics): the submission causes in this composition's four Vulkan files; the
+    # build journal's PipelineState.cs is outside it.
+    'adapt_submit_causes': ['src/Ryujinx.Graphics.Vulkan/PipelineBase.cs', 'src/Ryujinx.Graphics.Vulkan/PipelineFull.cs',
+                            'src/Ryujinx.Graphics.Vulkan/BufferHolder.cs', 'src/Ryujinx.Graphics.Vulkan/Window.cs'],
+    'adapt_build_journal_load_wait': [],
+    # Core 745: nifm's general service off the runtime's network address event (its journal text in Library.cs;
+    # IGeneralService.cs is outside this composition); Hogwarts' paced strict host syncs (two assignments in Library.cs;
+    # GpuContext.cs and AutoFlushCounter.cs are outside it).
+    'adapt_nifm_network_watch': ['src/Ryujinx.Library/Library.cs'],
+    'adapt_paced_strict_syncs': ['src/Ryujinx.Library/Library.cs'],
+    # Core 745: programs of one code share their pipelines (ShaderCollection.cs, in this composition).
+    'adapt_sibling_pipelines': ['src/Ryujinx.Graphics.Vulkan/ShaderCollection.cs'],
+    # Core 745: a bound texture array walks its textures when one needs it (the files of it in this composition).
+    'adapt_array_sync_epochs': [],
+    # Core 745: collections run in the user-interactive class (no file of this lot).
+    'adapt_collection_class': [],
+    # Core 745: the heap's free space given back in a presentation gap (no file of this lot).
+    'adapt_stall_compaction': [],
+    # Core 747: the renderer's work and invoke events spin only as long as it pays (ThreadedRenderer.cs in this composition).
+    'adapt_wait_spin_bound': ['src/Ryujinx.Graphics.GAL/Multithreading/ThreadedRenderer.cs'],
+    # Core 749 candidate: Apple timed waits in PreciseSleepHelper.cs (no file of this lot).
+    'adapt_darwin_timed_waits': [],
+    # IPA 736 lot: the timer thread's wake and the keep-alive's hold (no file of this lot); the buffer cache's last hit
+    # (BufferCache.cs in this composition).
+    'adapt_timer_earliest_wake': [],
+    'adapt_keepalive_memory_hold': [],
+    'adapt_buffer_last_hit': ['src/Ryujinx.Graphics.Gpu/Memory/BufferCache.cs'],
+    # IPA 736, second lot: the partition lookup without the lock (no file of this lot).
+    'adapt_partition_snapshot': [],
+    # IPA 736, second lot: the rings of signalled textures (no file of this lot).
+    'adapt_array_dirty_log': [],
+    # IPA 736, third lot: the fence state read by vkGetFenceStatus (no file of this lot).
+    'adapt_fence_status': [],
+    # IPA 740 lot: a command buffer's own references and a signalled fence's release (no file of this lot); the buffer
+    # cache's last-hit table in two-way sets (BufferCache.cs in this composition); the texture arrays' membership flag,
+    # the partitions' dispose order, the keep-alive's own decision and the Apple spin yield (no file of this lot).
+    'adapt_command_buffer_ownership': [],
+    'adapt_signalled_fence_release': [],
+    'adapt_buffer_hit_sets': ['src/Ryujinx.Graphics.Gpu/Memory/BufferCache.cs'],
+    'adapt_array_log_membership': [],
+    'adapt_partition_dispose_order': [],
+    'adapt_keepalive_hold_off': [],
+    'adapt_darwin_spin_yield': [],
+    # IPA 740 lot: a large array's slot copied from its latest slot (TextureArray.cs in this composition).
+    'adapt_pool_slot_copy': ['src/Ryujinx.Graphics.Vulkan/TextureArray.cs'],
+    # Next lot, in preparation order: the texture use clock counts play time (GpuContext.cs, outside this composition);
+    # a partition's private mappings looked up in a published snapshot (AddressSpacePartition.cs, outside it); the
+    # queries reset ahead kept across a submission (PipelineFull.cs in this composition); the merged buffer joins the list
+    # before the multi-range recreation (BufferCache.cs in this composition); the 3D engine's increments queued behind
+    # their reports (no file of this composition).
+    'adapt_texture_play_clock': [],
+    'adapt_private_span_snapshot': [],
+    'adapt_query_prereset': ['src/Ryujinx.Graphics.Vulkan/PipelineFull.cs'],
+    'adapt_merged_buffer_order': ['src/Ryujinx.Graphics.Gpu/Memory/BufferCache.cs'],
+    'adapt_queued_3d_syncpoints': [],
+    # IPA 740 compute freeze, first of the lot after adapt_queued_3d_syncpoints: a play-time compute program's warm-up
+    # demanded at once, demanded compiles to the idle demand thread (both files in this composition).
+    'adapt_compute_warmup_demand': ['src/Ryujinx.Graphics.Vulkan/ShaderCollection.cs',
+                                    'src/Ryujinx.Graphics.Vulkan/BackgroundCompilationScheduler.cs'],
+    # Variant journal lot, last in preparation order: a full variant journal gives up the first state of its eviction
+    # order not met in the session (would be dropped at the next load, then fewest sessions, longest ago, lowest ranked)
+    # and compacts a full file (PipelineCacheManager.cs in this composition); a state a skipped draw queued is recorded
+    # once built, the draws that wait for its compile are counted and the async skips are split by cause (the three
+    # files in this composition).
+    'adapt_variant_journal_room': ['src/Ryujinx.Graphics.Vulkan/PipelineCacheManager.cs'],
+    'adapt_queued_variant_record': ['src/Ryujinx.Graphics.Vulkan/PipelineBase.cs', 'src/Ryujinx.Graphics.Vulkan/ShaderCollection.cs',
+                                    'src/Ryujinx.Graphics.Vulkan/PipelineCacheManager.cs'],
+    # Plan 748 rank 2: the keep-alive's request right after an ephemeral collection (EmbeddedSession.cs, outside this
+    # composition).
+    'adapt_keepalive_after_ephemeral': [],
+    # Plan 748 rank 7: no presentation-gap compaction while the render thread is held in one drain (EmbeddedMemory.cs and
+    # the performance collector, outside this composition).
+    'adapt_stall_compaction_drain_guard': [],
+    # Plan 748 rank 10: the present pacer's margin decays, is raised only a whole refresh late and restarts after a pause
+    # (Window.cs in this composition).
+    'adapt_pacer_margin_decay': ['src/Ryujinx.Graphics.Vulkan/Window.cs'],
+    # Plan 748 rank 11: a Critical level or an escalated trim frees for real while only the device is short (BufferCache.cs
+    # in this composition: Trim's byCapacity; GpuContext.cs and AutoDeleteCache.cs outside it).
+    'adapt_device_critical_trim': ['src/Ryujinx.Graphics.Gpu/Memory/BufferCache.cs'],
+    # Plan 748 rank 16: a partition's private spans rebuilt by the first lookup after an Update (AddressSpacePartition.cs,
+    # outside this composition).
+    'adapt_private_span_lazy': [],
+    # Lot after IPA 748-751, plan 748 ranks 17 and 14: the threaded renderer's command queue allocated pinned, then one
+    # clock read per render command (ThreadedRenderer.cs in this composition); the texture arrays' membership filter
+    # (Texture.cs and TextureBindingsArrayCache.cs, outside it).
+    'adapt_pinned_command_queue': ['src/Ryujinx.Graphics.GAL/Multithreading/ThreadedRenderer.cs'],
+    'adapt_array_membership_filter': [],
+    'adapt_render_command_clock': ['src/Ryujinx.Graphics.GAL/Multithreading/ThreadedRenderer.cs'],
+    # Plan 748 rank 18: a recorded variant read with the draw's integer-format mask (PipelineState.cs, outside this
+    # composition) and the recomputes counted in the variants summary (PipelineCacheManager.cs in this composition).
+    'adapt_replay_integer_mask': ['src/Ryujinx.Graphics.Vulkan/PipelineCacheManager.cs'],
+    # Nextendo online lot (adapt_nextendo_online): its HLE files and EmbeddedContent.cs are outside this composition.
+    'adapt_nextendo_online': [],
+    # After IPA 759 (adapt_runtime_yield): Ryujinx.Library.csproj and its C file are outside this composition.
+    'adapt_runtime_yield': [],
+    # After IPA 760 (adapt_draw_wait_lanes): the draw's wait for a compile; ProgramQueue.cs is outside this composition.
+    'adapt_draw_wait_lanes': ['src/Ryujinx.Graphics.GAL/Multithreading/ThreadedRenderer.cs', 'src/Ryujinx.Graphics.Vulkan/ShaderCollection.cs',
+                              'src/Ryujinx.Graphics.Vulkan/BackgroundCompilationScheduler.cs', 'src/Ryujinx.Graphics.Vulkan/PipelineBase.cs'],
+    # After IPA 760 (adapt_mirror_copy_journal, journal only): the managed whole-buffer copies of mirror data, counted.
+    'adapt_mirror_copy_journal': ['src/Ryujinx.Graphics.Vulkan/BufferHolder.cs'],
+    # After IPA 764 (adapt_array_attachment_members): a texture array's barrier pass calls the storages that were ever
+    # attachments while none of its set became one.
+    'adapt_array_attachment_members': ['src/Ryujinx.Graphics.Vulkan/TextureStorage.cs', 'src/Ryujinx.Graphics.Vulkan/TextureArray.cs'],
+    # After IPA 764 (adapt_empty_worker_snapshot): a worker file of a cache's header alone is read as none.
+    'adapt_empty_worker_snapshot': ['src/Ryujinx.Graphics.Vulkan/PipelineCacheManager.cs'],
+    # After IPA 764 (adapt_release_passes): Auto.cs and CommandBufferPool.cs are outside this composition.
+    'adapt_release_passes': [],
+    # After IPA 764 (adapt_array_walk_size): TextureBindingsArrayCache.cs is outside this composition.
+    'adapt_array_walk_size': [],
+    # After IPA 767 (adapt_loh_compaction_request): Switch.cs is outside this composition.
+    'adapt_loh_compaction_request': [],
+    # After IPA 767 (adapt_guest_break_context): Syscall.cs is outside this composition.
+    'adapt_guest_break_context': [],
+    # After IPA 771 (adapt_shader_load_binary_release): the disk cache files are outside this composition.
+    'adapt_shader_load_binary_release': [],
+    'adapt_streaming_memory': [],
+    # Nextendo data lot (adapt_nextendo_data): Horizon's BCAT ServiceCreator.cs and ManagerServer.cs are outside this
+    # composition.
+    'adapt_nextendo_data': [],
+    'adapt_descriptor_pool_lifetime': [],
+    'adapt_descriptor_and_block_usage': ['src/Ryujinx.Graphics.Vulkan/DescriptorSetUpdater.cs'],
+    'adapt_account_cache_import': [],
+    'adapt_xci_update_identity': [],
+    'adapt_cached_shader_stages': ['src/Ryujinx.Graphics.Vulkan/ShaderCollection.cs'],
+    'adapt_buffer_mirror_windows': ['src/Ryujinx.Graphics.Vulkan/BufferHolder.cs', 'src/Ryujinx.Graphics.Vulkan/PipelineFull.cs', 'src/Ryujinx.Graphics.Vulkan/DescriptorSetUpdater.cs', 'src/Ryujinx.Graphics.Vulkan/ShaderCollection.cs'],
+    # Cheat report (adapt_cheat_report): ModLoader.cs, TamperMachine.cs, ProcessLoaderHelper.cs and EmbeddedContent.cs are
+    # outside this composition.
+    'adapt_cheat_report': [],
 }
 
 checks = 0

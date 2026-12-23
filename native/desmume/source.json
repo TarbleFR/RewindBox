@@ -1,0 +1,144 @@
+{
+  "schema": 1,
+  "core": "desmume",
+  "framework": "desmume_libretro",
+  "upstream": "https://github.com/libretro/desmume",
+  "revision": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
+  "sourceGit": {
+    "url": "https://github.com/libretro/desmume.git",
+    "revision": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
+    "root": "libretro-desmume"
+  },
+  "importFiles": {
+    "why": "The AArch64 JIT of the DeSmuME team (utils/arm_jit, byte4byte), which the libretro fork never imported; arm_emit.cpp (32-bit ARM) is not taken",
+    "sourceGit": {
+      "url": "https://github.com/TASEmulators/desmume.git",
+      "revision": "b549f71b83287f265b6d74b9e77ef5d98a617190",
+      "root": "tasemulators-desmume"
+    },
+    "files": {
+      "desmume/src/utils/arm_jit/arm_jit_arm.cpp": "6700e0f1803a006dd36499f42c23ac42d4c36f51eca9bebd4a2d7d0a0eead296",
+      "desmume/src/utils/arm_jit/emit_core.cpp": "8075d406224929d27bcc51ef2d400dcf73abce7798e06c3734e6009018bad90d",
+      "desmume/src/utils/arm_jit/arm64_emit.cpp": "0dab5449b7ded31990b6b0e6bddfd241c21c1894f39ae2136ec4ea93278e19c2"
+    }
+  },
+  "patch": "native/desmume/arm64-jit-abi.patch",
+  "patchSHA256": "50e432bd83b6b8bb0545640ed7195e3722f746c9c65abcb84ea670d6f6546001",
+  "abiHeader": "packages/libretro_internal_bridge/ios/Classes/RewindBoxLibretroJit.h",
+  "abiHeaderSHA256": "84c59f2484336fa3c64bc68b51177211094083fd411f0b488fee6b79bda6bc22",
+  "abiHeaderInTree": "desmume/src/frontend/libretro/rewindbox/RewindBoxLibretroJit.h",
+  "abiHeaderCopied": true,
+  "originalFilesSHA256": {
+    "desmume/src/MMU.cpp": "cddbeca4d137938fe45a69a9b0971d4bfbe02d6464d5fe52d02db1afc507ee2b",
+    "desmume/src/MMU.h": "1c2e960ea5ecd10bd04a20970acf524434136d83043e04c23ebbab4b5a70e9ac",
+    "desmume/src/MMU_timing.h": "9a30e5f62f63bcc12e762f605fa69858c17d05cd95f65d35c1ce7aa0f5c7f2ae",
+    "desmume/src/NDSSystem.cpp": "c1a9762febcdc6a772dd83bd199154d33e6a0b67235d62993442adfc3481be87",
+    "desmume/src/arm_jit.h": "89a63e7b89e4b596945bb5dd7aef8823dd89bb0d4a729b4a0784a4a12f3767fb",
+    "desmume/src/armcpu.cpp": "5f03fd468e3a20465940c8e6d0a2a4c9e01b68bff73ebbf0254deb31099c0389",
+    "desmume/src/frontend/libretro/Makefile.common": "217ce3844f3ac227a81e2460ba4ba3a7573e0d34eaa7e8878beb81f496d9335b",
+    "desmume/src/frontend/libretro/Makefile.libretro": "250c7ac009fd43b3fb6c8dde52278fb1fae36ec34760275976eaabe7e5c42cc9",
+    "desmume/src/frontend/libretro/libretro.cpp": "bbc2088d35e06bcbb0080e680b024d1ea8068a633bbdb0cfb41806c9f7dc6efd",
+    "desmume/src/frontend/libretro/libretro_core_options.h": "f3a5782d09dd33533679b581ff826633821cd81195065fffb51a7ce47a517521",
+    "desmume/src/thumb_instructions.cpp": "5873b60be914dff404c995cd4a32c8d2292eafa17abfd8321541a1f89bc5462b",
+    "desmume/src/GPU.cpp": "62e960190e6f6fc28bc4b3b08d3da16d256433dadba12fa9f0bb5a5cc25645dc",
+    "desmume/src/rasterize.cpp": "b291363181d5bacb94f6a216abb6b73475706927027064825b79e0cb3b00d4ca",
+    "desmume/src/rasterize.h": "c3c2d925fa2cf8a04dea08b3484ba488e2a4c4729112f860931df8f6f2c4988c",
+    "desmume/src/gfx3d.cpp": "37e4c0fb864e48042f09ef3790a2471566ea24e00943e56247d391a9c63ce5f3",
+    "desmume/src/render3D.cpp": "a83bcca4e475f6a2313dda10df021fad41f3db67654e175fe7510d021fa3db17",
+    "desmume/src/render3D.h": "48af3a8bdc5a6fd368a20fd8b0949c777cdeb7d53e2dcd8d69f83bee6f5362b2",
+    "desmume/src/GPU.h": "1ce994fe87254e3dd81188d50b788f2e61e119ec43dcbf339d6b6fd75d51e46e",
+    "desmume/src/types.h": "5fba79c7c7bd1c4c66c80f71138e2f03428a4f7c1d3782f65734a7eac37f9f36",
+    "desmume/src/utils/colorspacehandler/colorspacehandler.cpp": "ecfb30e635e90a7b51cc0dfed2652ec09af91d906005f877f004f1fa44ee055f",
+    "desmume/src/utils/colorspacehandler/colorspacehandler_SSE2.cpp": "78be1daaae889f028d384d4d80702a30a77f26c8dae8918919868f730be5f9f5",
+    "desmume/src/utils/colorspacehandler/colorspacehandler_SSE2.h": "3de3d11193549c0e5f77f7ae25b1934ad79dacdf4d8a6ee5f9c81b863246eab2",
+    "desmume/src/texcache.cpp": "0a3fa8067b05c1ea17ce3de692105725cd7093ddcae2951323fb0966ebea8617",
+    "desmume/src/texcache.h": "c8b82f6d897453af2e90499a3d93097964c2770dd9ed7a6442da53f66fdedd4d",
+    "desmume/src/gfx3d.h": "77780cf8042e4ca0ea7495bb96d2b0f7720a9278a82e0e78f8e1040b1ca456bc"
+  },
+  "sourceDateEpoch": 1795306701,
+  "buildCommands": {
+    "prepare": [
+      "copy desmume/src/utils/arm_jit/{arm_jit_arm.cpp,emit_core.cpp,arm64_emit.cpp} from TASEmulators/desmume b549f71b",
+      "git apply --check native/desmume/arm64-jit-abi.patch",
+      "git apply native/desmume/arm64-jit-abi.patch",
+      "mkdir -p desmume/src/frontend/libretro/rewindbox && cp packages/libretro_internal_bridge/ios/Classes/RewindBoxLibretroJit.h desmume/src/frontend/libretro/rewindbox/RewindBoxLibretroJit.h"
+    ],
+    "desmume": "cd desmume/src/frontend/libretro && SOURCE_DATE_EPOCH=1795306701 make -f Makefile.libretro -j$(sysctl -n hw.ncpu) platform=ios-arm64 DESMUME_JIT_A64=1 IOSMINVER=14.0 && strip -x desmume_libretro_ios.dylib",
+    "defines": "DESMUME_JIT_A64=1 adds -DHAVE_JIT -DREWINDBOX_LIBRETRO_JIT and compiles utils/arm_jit/arm_jit_arm.cpp (which includes emit_core.cpp and arm64_emit.cpp) instead of the x86 JIT"
+  },
+  "build": {
+    "kind": "make",
+    "directory": "desmume/src/frontend/libretro",
+    "makefile": "Makefile.libretro",
+    "make": [
+      "platform=ios-arm64",
+      "DESMUME_JIT_A64=1",
+      "IOSMINVER=14.0"
+    ],
+    "output": "desmume/src/frontend/libretro/desmume_libretro_ios.dylib",
+    "strip": [
+      "-x"
+    ]
+  },
+  "expectedExports": [
+    "_rewindbox_libretro_jit_install",
+    "_retro_api_version",
+    "_retro_cheat_reset",
+    "_retro_cheat_set",
+    "_retro_deinit",
+    "_retro_get_memory_data",
+    "_retro_get_memory_size",
+    "_retro_get_region",
+    "_retro_get_system_av_info",
+    "_retro_get_system_info",
+    "_retro_init",
+    "_retro_load_game",
+    "_retro_load_game_special",
+    "_retro_reset",
+    "_retro_run",
+    "_retro_serialize",
+    "_retro_serialize_size",
+    "_retro_set_audio_sample",
+    "_retro_set_audio_sample_batch",
+    "_retro_set_controller_port_device",
+    "_retro_set_environment",
+    "_retro_set_input_poll",
+    "_retro_set_input_state",
+    "_retro_set_video_refresh",
+    "_retro_unload_game",
+    "_retro_unserialize"
+  ],
+  "expectedStrings": [
+    "desmume_cpu_mode",
+    "desmume_jit_block_size",
+    "[rb-jit] desmume installed=%d",
+    "jit_exact",
+    "as many rasterizer threads as the device has cores",
+    "desmume_rb_3d_supersampling",
+    "desmume_rb_3d_async",
+    "[rb-perf] desmume frames=%llu",
+    "engB=%.2f end=%.2f over16=%llu",
+    "rcpu=%.2f t3d=%.2f defer=%llu direct=%llu",
+    "desmume_rb_raster_cores",
+    "l3d=%.2f lbg=%.2f lobj=%.2f engAd=%.2f engAn=%.2f runD=%.2f runN=%.2f rqos=%d",
+    "desmume_rb_metal_3d",
+    "l3dmode=%llu/%llu/%llu/%llu/%llu/%llu l3dblend=%llu l3dfused=%llu",
+    "l3dreuse=%llu l3dreuseobj=%llu l3dbackdrop=%llu fbwait=%.2f hostD=%.2f hostN=%.2f ecpuD=%s ecpuN=%s rcpus=%s",
+    "[rb-perf] desmume cores performance=%d efficiency=%d",
+    "r3dskip=%llu r3dsame=%llu held=%llu redge=%llu rfog=%llu polys=%llu nkeep=%llu simd=%d",
+    "r3dlate=%llu"
+  ],
+  "forbiddenImports": [
+    "_vm_protect",
+    "_mach_vm_protect",
+    "_pthread_jit_write_protect_np",
+    "_task_set_exception_ports",
+    "_mach_msg",
+    "_sys_icache_invalidate",
+    "___clear_cache"
+  ],
+  "jitArenaBytes": 67108864,
+  "license": "GPL-2.0-or-later (DeSmuME; its AArch64 JIT, utils/arm_jit, from TASEmulators/desmume b549f71b); GPL-3.0-or-later (arm_jit.h, the JIT interface of the core); ABI header MIT; RewindBox changes in native/desmume/arm64-jit-abi.patch",
+  "noticeLicense": "GPLv3 (DeSmuME GPLv2+, AArch64 JIT of TASEmulators/desmume GPLv2+, arm_jit.h GPLv3+)",
+  "identityLicense": "GPLv3"
+}

@@ -1,0 +1,1172 @@
+diff --git a/compat/tree/src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs b/compat/tree/src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs
+index 7a53fea..926b787 100644
+--- a/compat/tree/src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs
++++ b/compat/tree/src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs
+@@ -68,7 +68,11 @@ namespace Ryujinx.Audio.Backends.Apple
+         {
+             bool ok = ReadUsage(Environment.ProcessId, 0, out UsageV0 u) == 0;
+             if (ok && _pageBaseline && u.Pageins > _lastPageins && u.Pageins - _lastPageins >= 64)
++            {
+                 Volatile.Write(ref _lastRisk, now);
++                if (Environment.GetEnvironmentVariable("S2A_RB_AUDIO_PAGE_WAKE") != "0")
++                    WakePacer();
++            }
+             _pageBaseline = ok;
+             if (ok) _lastPageins = u.Pageins;
+         }
+@@ -191,6 +195,12 @@ namespace Ryujinx.Audio.Backends.Apple
+         //   S2A_AUDIO_HEAL=0 关（同包 A/B）；S2A_AUDIO_TEST_STALL_AT=<秒>：开播后到点暂停一次队列（模拟系统停播，测试用）
+         private const int StallMs = 1000;
+         private const int HealBackoffMs = 2000;
++        // Adapt nxnative e30aca5e (MIT, Copyright (c) 2026 seedds):
++        // keep queued PCM during a route change; recover only if callbacks
++        // remain absent after the device has had time to settle.
++        private const int RouteSettleMs = 250, RouteStallMs = 500;
++        private long _routeChangedTicks;
++        private static readonly bool _routeHealOn = Environment.GetEnvironmentVariable("S2A_RB_AUDIO_ROUTE_HEAL") != "0";
+         // RewindBox (patch 0106): IPA 785 caught two timeline recoveries with 960 and 1200
+         // frames in flight (20–25 ms at 48 kHz). Prime again after a successful timeline reset.
+         private static readonly bool _reprimeTimeline = Environment.GetEnvironmentVariable("S2A_RB_AUDIO_REPRIME") != "0";
+@@ -201,6 +211,18 @@ namespace Ryujinx.Audio.Backends.Apple
+         private long _lastCallbackTicks;
+         private long _lastHealTicks;
+         private bool _watchdogAwaitingActivation;
++        // Protected by _lock. A rejected AudioQueueStart is not playback.
++        private long _startRetryAt;
++        private int _startFailures;
++        private int _enqueueError;
++        private static readonly bool _enqueueHealOn = Environment.GetEnvironmentVariable("S2A_RB_AUDIO_ENQUEUE_HEAL") != "0";
++        // RewindBox (patch 0638, from upstream S2Arm b54c89986, #761): a renderer (audren) session no longer raises the driver's
++        //   update-required event for each played 5 ms block. Its only waiter, AudioManager.Worker (AudioManagers.cs), runs
++        //   AudioOutputManager.Update / AudioInputManager.Update: audout, audsmx and audin releases only. audren's game event is
++        //   signalled by AudioRenderSystem.SendCommands. Guest buffers (Data null, SampleReader set by RegisterBuffer) still raise it.
++        //   The first queued buffer decides (S2Arm's ConfigurePrimeFloor, 1a8572fb9, is not taken). S2A_RB_AUDIO_RENDERER_WAKE_GATE=0: as before
++        private static readonly bool _rendererWakeGate = Environment.GetEnvironmentVariable("S2A_RB_AUDIO_RENDERER_WAKE_GATE") != "0";
++        private bool _producerKnown, _rendererProducer;
+         private int _heals;
+         private bool _testStallDone;
+         // 测试钩子：S2A_AUDIO_TEST_PRODUCER_STALL_AT=<秒>:<毫秒> —— 开播后到点在送声音的入口（QueueBuffer）睡一次，模拟 GC 停顿卡住生产方、吃光缓冲垫
+@@ -315,6 +337,11 @@ namespace Ryujinx.Audio.Backends.Apple
+                     }
+                     else
+                     {
++                        if (_routeHealOn && OperatingSystem.IsIOS() &&
++                            (notes & S2AAudioNotes.Route) != 0 && s._started && s._queueRunning)
++                        {
++                            s._routeChangedTicks = now;
++                        }
+                         s.S2ACheckStall(now);
+                     }
+                 }
+@@ -386,9 +413,22 @@ namespace Ryujinx.Audio.Backends.Apple
+                 returned=Interlocked.Exchange(ref _realReturned,0);
+             }
+ 
++            // An enqueue can fail before the queue has started. The pump
++            // still owns that slot; only a successful synchronous Stop may
++            // reclaim it. Recover through the existing watchdog, never from
++            // the device callback or the producer's pump lock.
++            int enqueueError = Volatile.Read(ref _enqueueError);
++            if (_enqueueHealOn && _healOn && _started && enqueueError != 0 &&
++                !S2AAudioNotes.Interrupted &&
++                now - _lastHealTicks >= (long)HealBackoffMs * Stopwatch.Frequency / 1000)
++            {
++                S2ARecover($"[RB-AUDIO] rejected AudioQueue enqueue rc={enqueueError}", false, now, true);
++                return;
++            }
+             if (!_started || !_queueRunning)
+             {
+                 _timeline.Reset();
++                _routeChangedTicks = 0;
+ 
+                 return;
+             }
+@@ -403,9 +443,18 @@ namespace Ryujinx.Audio.Backends.Apple
+                 return;
+             }
+ 
+-            long stall = now - Volatile.Read(ref _lastCallbackTicks);
+-
+-            if (stall < (long)StallMs * Stopwatch.Frequency / 1000 || _pump.InFlightBytes == 0)
++            long callback = Volatile.Read(ref _lastCallbackTicks);
++            long stall = now - callback;
++            long route = _routeChangedTicks;
++            if (route != 0 && (callback >= route + (long)RouteSettleMs * Stopwatch.Frequency / 1000 ||
++                now - route >= 2 * Stopwatch.Frequency))
++            {
++                _routeChangedTicks = route = 0;
++            }
++            bool routeStalled = route != 0 && !S2AAudioNotes.Interrupted &&
++                now - route >= (long)RouteSettleMs * Stopwatch.Frequency / 1000 &&
++                stall >= (long)RouteStallMs * Stopwatch.Frequency / 1000;
++            if ((!routeStalled && stall < (long)StallMs * Stopwatch.Frequency / 1000) || _pump.InFlightBytes == 0)
+             {
+                 return;
+             }
+@@ -443,7 +492,9 @@ namespace Ryujinx.Audio.Backends.Apple
+                 }
+             }
+ 
+-            S2ARecover($"兜底：设备 {stall * 1000 / Stopwatch.Frequency} ms 没有回调{(S2AAudioNotes.Interrupted ? "（系统中断中）" : "")}，最近系统通知 {S2AAudioNotes.Last}", false, now, true);
++            _routeChangedTicks = 0;
++            S2ARecover($"[RB-AUDIO] {(routeStalled ? "route callback stall" : "device callback stall")} {stall * 1000 / Stopwatch.Frequency} ms; last note {S2AAudioNotes.Last}",
++                       false, now, true, expectedCallback: callback);
+         }
+ 
+         private static readonly bool s_stallDumpOn = Environment.GetEnvironmentVariable("S2A_AUDIO_STALL_DUMP") == "1";
+@@ -453,7 +504,7 @@ namespace Ryujinx.Audio.Backends.Apple
+         private static extern int s2a_dump_threads(string why);   // runtime/src/tdump.c：全线程宿主栈（自动玩家卡住、崩溃时同一份）
+ 
+         // 恢复输出流：iOS 重新激活会话 → 同步停队列（重置时重建）→ 收回在途 → 重新排进去 → 开播
+-        private void S2ARecover(string why, bool rebuild, long now, bool red, bool reprime = false)
++        private void S2ARecover(string why, bool rebuild, long now, bool red, bool reprime = false, long expectedCallback = -1)
+         {
+             if (!_healOn)
+             {
+@@ -464,11 +515,17 @@ namespace Ryujinx.Audio.Backends.Apple
+ 
+             lock (_lock)
+             {
+-                if (_audioQueue == nint.Zero)
++                if (_disposed || _audioQueue == nint.Zero)
+                 {
+                     return;
+                 }
+ 
++                // A callback or a Stop may have arrived after the watchdog
++                // sample, while it waited for the session lock.
++                if (expectedCallback >= 0 && (!_started || !_queueRunning ||
++                    _pump.InFlightBytes == 0 ||
++                    Volatile.Read(ref _lastCallbackTicks) != expectedCallback)) return;
++                _routeChangedTicks = 0;
+                 _lastHealTicks = now;
+                 long inFlightFrames = _pump.InFlightBytes / _bytesPerFrame;
+                 bool active = _driver.S2AReactivateSession();
+@@ -489,7 +546,11 @@ namespace Ryujinx.Audio.Backends.Apple
+                 {
+                     if (Guard || Reference) S2ABenchmarkAudio.RestartAttempt();
+                     stopRc = AudioQueueStop(_audioQueue, true);
+-                    if (Guard && stopRc == 0) Array.Clear(_handbacks);
++                    if (stopRc == 0)
++                    {
++                        if (Guard) Array.Clear(_handbacks);
++                        Interlocked.Exchange(ref _enqueueError, 0);
++                    }
+ 
+                     if (!rebuild)
+                     {
+@@ -513,6 +574,14 @@ namespace Ryujinx.Audio.Backends.Apple
+                     S2ACredit();
+                 }
+ 
++                // Restart retained the in-flight ownership on Stop failure.
++                // Do not feed or re-start that queue as if it were drained.
++                if (!rebuild && stopRc != 0)
++                {
++                    Console.Error.WriteLine($"[RB-AUDIO] output #{_diag.Index}: stop rc={stopRc}; retained in-flight buffers, retry deferred.");
++                    return;
++                }
++
+                 int startRc = -1;
+                 _recoveringTimeline = reprime && !rebuild && stopRc == 0 && _started && newRc == 0;
+ 
+@@ -529,8 +598,7 @@ namespace Ryujinx.Audio.Backends.Apple
+                     }
+                     else
+                     {
+-                        startRc = AudioQueueStart(_audioQueue, nint.Zero);
+-                        _queueRunning = startRc == 0;
++                        startRc = StartDeviceQueue(force: true);
+                     }
+                 }
+                 else
+@@ -728,9 +796,11 @@ namespace Ryujinx.Audio.Backends.Apple
+                 if (Guard && bytes >= _s._bytesPerFrame) Fade(new Span<byte>((void*)buffer->AudioData,bytes));
+                 _s.ApplyVolume(buffer->AudioData, bytes);
+                 buffer->AudioDataByteSize = (uint)bytes;
+-                _s._diag.OnSubmit(new ReadOnlySpan<byte>((void*)buffer->AudioData, bytes), InFlightBytes - bytes);
++                _s._diag.OnSubmit(new ReadOnlySpan<byte>((void*)buffer->AudioData, bytes), InFlightBytes - bytes, _padding);   // RewindBox (patch 0637): guard silence apart
+ 
+-                AudioQueueEnqueueBuffer(_s._audioQueue, bufferPtr, 0, nint.Zero);
++                int rc = AudioQueueEnqueueBuffer(_s._audioQueue, bufferPtr, 0, nint.Zero);
++                if (rc != 0 && _enqueueHealOn)
++                    Interlocked.CompareExchange(ref _s._enqueueError, rc, 0);
+             }
+ 
+             protected override void OnReturned(int bytes, long inFlightAfter)
+@@ -765,15 +835,13 @@ namespace Ryujinx.Audio.Backends.Apple
+                 }
+                 return;
+             }
+-            Ryujinx.Common.S2AThreadAlloc.Tick("CoreAudio 回调"); // S2Arm: per-thread allocation accounting
+-            Volatile.Write(ref _lastCallbackTicks, Stopwatch.GetTimestamp()); // S2Arm: 停播看门狗（S2ACheckStall）
+-
+-            if (bufferPtr == nint.Zero)
++            if (bufferPtr == nint.Zero || audioQueue != Volatile.Read(ref _audioQueue))
+                 return;
+-
+             int bufferIndex = Array.IndexOf(_audioQueueBuffers, bufferPtr);
+             if (bufferIndex < 0)
+                 return;
++            Ryujinx.Common.S2AThreadAlloc.Tick("CoreAudio 回调");
++            Volatile.Write(ref _lastCallbackTicks, Stopwatch.GetTimestamp());
+ 
+             // S2Arm: recycle every returned device buffer, but advance guest progress only for its queued-sample bytes,
+             //   one device pull ahead of the hand-backs (PlaybackCredit)
+@@ -842,6 +910,7 @@ namespace Ryujinx.Audio.Backends.Apple
+         }
+         private void PaceLoop()
+         {
++            if (Guard) Ryujinx.Common.S2ARealtime.PromoteAudioPacer();
+             while (!Volatile.Read(ref _disposed))
+             {
+                 if (Guard) DrainHandbacks();
+@@ -916,7 +985,7 @@ namespace Ryujinx.Audio.Backends.Apple
+                 }
+             }
+ 
+-            if (needUpdate)
++            if (needUpdate && !_rendererProducer)
+             {
+                 _updateRequiredEvent.Set();
+             }
+@@ -960,6 +1029,16 @@ namespace Ryujinx.Audio.Backends.Apple
+ 
+         public override void QueueBuffer(AudioBuffer buffer)
+         {
++            // RewindBox (patch 0638): before the buffer enters _queued under _queueLock, so a release that finds it also sees the decision.
++            //   Renderer only when Data holds the samples and no SampleReader was registered: any doubt keeps the wake
++            if (!_producerKnown)
++            {
++                _producerKnown = true;
++                _rendererProducer = _rendererWakeGate && buffer.Data != null && buffer.SampleReader == null;
++                if (_rendererWakeGate)
++                    Console.Error.WriteLine($"[RB-AUDIO-WAKE] output #{_diag.Index}: {(_rendererProducer ? "renderer, played blocks no longer wake" : "guest buffers, played buffers still wake")} AudioManager.Worker");
++            }
++
+             if (_testProdStall.AtS > 0 && !_testProdStallDone && _started && Stopwatch.GetTimestamp() - _startTicks >= (long)_testProdStall.AtS * Stopwatch.Frequency)
+             {
+                 _testProdStallDone = true;
+@@ -1032,7 +1111,7 @@ namespace Ryujinx.Audio.Backends.Apple
+                 if (_queueRunning)
+                 {
+                     // 从 Stop 的暂停恢复：队列已预充过，直接续播
+-                    AudioQueueStart(_audioQueue, nint.Zero);
++                    StartDeviceQueue(force: true);
+                 }
+                 else
+                 {
+@@ -1042,6 +1121,39 @@ namespace Ryujinx.Audio.Backends.Apple
+             }
+         }
+ 
++        // All ordinary, resume and recovery starts share the real OS result.
++        // Retry through the existing watchdog/producer; no new timer and no
++        // synthetic completion of guest PCM on an unsuccessful start.
++        private int StartDeviceQueue(bool force = false)
++        {
++            long now = Stopwatch.GetTimestamp();
++            if (_disposed || !_started) return -1;
++            if (_audioQueue == 0 || (_enqueueHealOn && _healOn && Volatile.Read(ref _enqueueError) != 0))
++            {
++                _queueRunning = false;
++                return -1;
++            }
++            if (!force && now < _startRetryAt) return -1;
++            int rc = AudioQueueStart(_audioQueue, nint.Zero);
++            now = Stopwatch.GetTimestamp(); // a slow OS call must not consume the retry delay
++            _queueRunning = rc == 0;
++            if (rc == 0)
++            {
++                _startRetryAt = 0;
++                _startFailures = 0;
++                Volatile.Write(ref _lastCallbackTicks, now);
++            }
++            else
++            {
++                int failures = _startFailures = Math.Min(30, _startFailures + 1);
++                int delay = Math.Min(2000, 250 << Math.Min(failures - 1, 3));
++                _startRetryAt = now + (long)delay * Stopwatch.Frequency / 1000;
++                if (failures <= 4 || (failures & (failures - 1)) == 0)
++                    Console.Error.WriteLine($"[RB-AUDIO-START] output #{_diag.Index}: rc={rc}, retry_ms={delay}, failures={failures}");
++            }
++            return rc;
++        }
++
+         // Producer and the existing watchdog retry under _lock. The pump's first-start latch
+         // stays set after a restart, so use the live in-flight depth for this recovery only.
+         private int StartRecoveredTimeline()
+@@ -1055,12 +1167,11 @@ namespace Ryujinx.Audio.Backends.Apple
+                 return -1;
+             }
+ 
+-            int result = AudioQueueStart(_audioQueue, nint.Zero);
++            if (now < _startRetryAt) return -1;
++            int result = StartDeviceQueue();
+             if (result == 0)
+             {
+-                _queueRunning = true;
+                 _recoveringTimeline = false;
+-                Volatile.Write(ref _lastCallbackTicks, now);
+             }
+ 
+             Console.Error.WriteLine($"[声] RewindBox (patch 0106): output #{_diag.Index} timeline priming: {buffered}/{target} samples, waited {elapsedMs} ms, start rc={result}");
+@@ -1089,9 +1200,7 @@ namespace Ryujinx.Audio.Backends.Apple
+ 
+             if (_pump.PrimedForStart)
+             {
+-                _queueRunning = true;
+-                Volatile.Write(ref _lastCallbackTicks, Stopwatch.GetTimestamp()); // S2Arm: 停播看门狗从真开播起算
+-                AudioQueueStart(_audioQueue, nint.Zero);
++                StartDeviceQueue(); // S2Arm: 停播看门狗从真开播起算
+             }
+         }
+ 
+@@ -1103,6 +1212,7 @@ namespace Ryujinx.Audio.Backends.Apple
+                     return;
+ 
+                 _started = false;
++                _startRetryAt = 0; _startFailures = 0;
+                 if (Guard)
+                 {
+                     _guardMs=0; _lastRisk=0; _nextPad=0; _producerTicks=0;
+@@ -1136,6 +1246,22 @@ namespace Ryujinx.Audio.Backends.Apple
+         // S2Arm: the buffer goes back to the game (Stop / FlushBuffers / Dispose) possibly before it was played: keep what it held
+         public override void UnregisterBuffer(AudioBuffer buffer) => _samples.Release(buffer);
+ 
++        // RewindBox (patch 0636): room below the prime floor (PrimeMilliseconds), for the renderer's refill (AudioProcessor.Wait).
++        //   Only while the queue plays: none before Start, in pre-roll, after Stop, or while a timeline recovery primes again.
++        //   Read without _lock on the renderer thread (a heuristic: a stale value only moves one refill by a period).
++        public override long S2ARefillRoomFrames()
++        {
++            Pump pump = _pump;
++            AudioSampleQueue samples = _samples;
++            if (_disposed || !_started || !_queueRunning || _recoveringTimeline || pump == null || samples == null || !pump.PrimedForStart)
++            {
++                return long.MinValue;
++            }
++
++            long target = (long)RequestedSampleRate * PrimeMilliseconds / 1000;
++            return target - (pump.InFlightBytes + samples.Length) / _bytesPerFrame;
++        }
++
+         protected virtual void Dispose(bool disposing)
+         {
+             if (disposing)
+diff --git a/compat/tree/src/Ryujinx.Audio.Backends.Apple/S2AOutputDiag.cs b/compat/tree/src/Ryujinx.Audio.Backends.Apple/S2AOutputDiag.cs
+index 9369b3d..18fb9d3 100644
+--- a/compat/tree/src/Ryujinx.Audio.Backends.Apple/S2AOutputDiag.cs
++++ b/compat/tree/src/Ryujinx.Audio.Backends.Apple/S2AOutputDiag.cs
+@@ -254,6 +254,10 @@ namespace Ryujinx.Audio.Backends.Apple
+         private bool _started;
+         // 真缺口: wall clock and submitted frames at the first submit after start, largest shortfall so far, gap frames total
+         private long _clockStart, _clockFrames, _maxShort, _gapFrames, _repGapFrames;
++        // RewindBox (patch 0637): the guard's synthetic silence among the frames submitted. _framesSubmitted still counts it (交设备 and
++        //   真缺口 keep their meaning); the 10 s line prints it apart. IPA 855 Zelda: 263,232-314,880 frames (5.5-6.6 s) of it in
++        //   130 s against 3,071 frames of 真缺口, and nothing in the log said so
++        private long _guardFrames, _repGuardFrames;
+ 
+         // Reporter's snapshot of the previous line (deltas per 10 s)
+         private long _repCallbacks, _repSubmitted, _repPlayed, _repUnderruns, _repPauses;
+@@ -342,7 +346,7 @@ namespace Ryujinx.Audio.Backends.Apple
+         /// <summary>
+         /// A buffer of <paramref name="data"/> was submitted; <paramref name="inFlightBefore"/> bytes were in flight before it.
+         /// </summary>
+-        public void OnSubmit(ReadOnlySpan<byte> data, long inFlightBefore)
++        public void OnSubmit(ReadOnlySpan<byte> data, long inFlightBefore, bool guard = false)
+         {
+             long now = Stopwatch.GetTimestamp();
+             int frames = data.Length / _bytesPerFrame;
+@@ -405,6 +409,10 @@ namespace Ryujinx.Audio.Backends.Apple
+             }
+ 
+             _framesSubmitted += frames;
++            if (guard)
++            {
++                _guardFrames += frames;
++            }
+             S2ABenchmarkAudio.Submitted(frames);
+ 
+             if (_latW - _latR < LatRing)
+@@ -638,8 +646,15 @@ namespace Ryujinx.Audio.Backends.Apple
+ 
+                 long skipped = Interlocked.Exchange(ref AudioProcessor.S2ASkippedPeriods, 0);
+                 long lateNs = Interlocked.Exchange(ref AudioProcessor.S2AMaxLateNs, 0);
++                long refill = Interlocked.Exchange(ref AudioProcessor.S2ARefillPeriods, 0);   // RewindBox (patch 0636)
+                 HudAudio(-1, 0, skipped);   // 渲染丢周期是整个渲染器的，不分会话：单报一次
+ 
++                if (refill > 0)
++                {
++                    // RewindBox (patch 0636): once a pass, whatever the output lines below print (no line = none)
++                    Console.Error.WriteLine($"[声] RewindBox (patch 0636)：渲染器这 10 秒补回深度 {refill} 个周期（输出在途低于预充深度时，半个周期处多渲染一拍）");
++                }
++
+                 for (int i = 0; i < MaxSessions; i++)
+                 {
+                     S2AOutputDiag d = Volatile.Read(ref _all[i]);
+@@ -649,6 +664,7 @@ namespace Ryujinx.Audio.Backends.Apple
+                         continue;
+                     }
+ 
++                    long gf = d._guardFrames;   // RewindBox (patch 0637): read before 交设备, so a window's guard frames are within its submitted frames
+                     long cb = d._callbacks, sub = d._framesSubmitted, pl = d._framesPlayed, und = d._underruns, pau = d._pauses, gap = d._gapFrames;
+ 
+                     // S2Arm (10-27 #495)：空档恢复只打一次（seq 变了才打），不等聚合行、也不会每 10 秒重复。
+@@ -695,7 +711,7 @@ namespace Ryujinx.Audio.Backends.Apple
+                     Console.Error.WriteLine(
+                         $"[声] 输出 #{d.Index} 10 秒：回调 {cb - d._repCallbacks} 次，交设备 {sub - d._repSubmitted} 帧、播完 {pl - d._repPlayed} 帧，" +
+                         $"账上在途归零 {und - d._repUnderruns} 次（最长 {maxStarveMs:F1} ms；设备交还早于播完，归零时设备内部仍有缓冲，断音看真缺口与交还迟到）、停流 {pau - d._repPauses} 次，回调后最少在途 {(minInFlight == long.MaxValue ? -1 : minInFlight)} 帧，" +
+-                        $"回调最长间隔 {maxGapMs:F1} ms；渲染丢周期 {skipped}、周期最晚 {lateNs / 1e6:F1} ms；真缺口 {gap - d._repGapFrames} 帧（{(gap - d._repGapFrames) * 1000.0 / d._rate:F1} ms）；放回提前量 {Volatile.Read(ref d._leadFrames)} 帧；交还迟到 {lb - d._repLateBursts} 次（最多比一拉晚 {lateOverMs:F1} ms）{lat}{(d._ring != null ? $"；wav 丢 {d._ringDropped} B" : "")}");
++                        $"回调最长间隔 {maxGapMs:F1} ms；渲染丢周期 {skipped}、周期最晚 {lateNs / 1e6:F1} ms；真缺口 {gap - d._repGapFrames} 帧（{(gap - d._repGapFrames) * 1000.0 / d._rate:F1} ms）；守护静音 {gf - d._repGuardFrames} 帧（{(gf - d._repGuardFrames) * 1000.0 / d._rate:F1} ms，含在交设备内）；放回提前量 {Volatile.Read(ref d._leadFrames)} 帧；交还迟到 {lb - d._repLateBursts} 次（最多比一拉晚 {lateOverMs:F1} ms）{lat}{(d._ring != null ? $"；wav 丢 {d._ringDropped} B" : "")}");
+ 
+                     HudAudio(d.Index, gap * 1000 / d._rate, 0);
+ 
+@@ -713,6 +729,7 @@ namespace Ryujinx.Audio.Backends.Apple
+                     d._repPauses = pau;
+                     d._repGapFrames = gap;
+                     d._repLateBursts = lb;
++                    d._repGuardFrames = gf;
+                 }
+             }
+         }
+diff --git a/compat/tree/src/Ryujinx.Audio/Backends/Common/HardwareDeviceSessionOutputBase.cs b/compat/tree/src/Ryujinx.Audio/Backends/Common/HardwareDeviceSessionOutputBase.cs
+index f0ee7e3..018b2de 100644
+--- a/compat/tree/src/Ryujinx.Audio/Backends/Common/HardwareDeviceSessionOutputBase.cs
++++ b/compat/tree/src/Ryujinx.Audio/Backends/Common/HardwareDeviceSessionOutputBase.cs
+@@ -65,5 +65,13 @@ namespace Ryujinx.Audio.Backends.Common
+         }
+ 
+         public virtual void UnregisterBuffer(AudioBuffer buffer) { }
++
++        /// <summary>
++        /// RewindBox (patch 0636): frames this output can still take before what it holds (in flight plus queued, internal silence
++        /// included) reaches the depth it primed to before it started playing; long.MinValue while it is not playing or does not
++        /// track that depth. A session that wraps another must pass this on (the compat layer, the host's peak meter), or the audio
++        /// renderer's refill (AudioProcessor.Wait) never sees the output.
++        /// </summary>
++        public virtual long S2ARefillRoomFrames() => long.MinValue;
+     }
+ }
+diff --git a/compat/tree/src/Ryujinx.Audio/Backends/CompatLayer/CompatLayerHardwareDeviceSession.cs b/compat/tree/src/Ryujinx.Audio/Backends/CompatLayer/CompatLayerHardwareDeviceSession.cs
+index b124a5a..3816c13 100644
+--- a/compat/tree/src/Ryujinx.Audio/Backends/CompatLayer/CompatLayerHardwareDeviceSession.cs
++++ b/compat/tree/src/Ryujinx.Audio/Backends/CompatLayer/CompatLayerHardwareDeviceSession.cs
+@@ -38,6 +38,9 @@ namespace Ryujinx.Audio.Backends.CompatLayer
+             _realSession.Dispose();
+         }
+ 
++        // RewindBox (patch 0636): frames are frames whatever the channel count and format
++        public override long S2ARefillRoomFrames() => _realSession.S2ARefillRoomFrames();
++
+         public override ulong GetPlayedSampleCount()
+         {
+             return _realSession.GetPlayedSampleCount();
+diff --git a/compat/tree/src/Ryujinx.Audio/Common/AudioDeviceSession.cs b/compat/tree/src/Ryujinx.Audio/Common/AudioDeviceSession.cs
+index 7286374..66a73fe 100644
+--- a/compat/tree/src/Ryujinx.Audio/Common/AudioDeviceSession.cs
++++ b/compat/tree/src/Ryujinx.Audio/Common/AudioDeviceSession.cs
+@@ -473,9 +473,23 @@ namespace Ryujinx.Audio.Common
+                 _hardwareDeviceSession.UnregisterBuffer(buffer);
+             }
+ 
+-            while (TryPopPlayingBuffer(out AudioBuffer buffer))
++            // RewindBox (patch 0635, from upstream S2Arm 1ee7de252): playing buffers are handed back through the Stop path's accounting
++            //   (ReleaseBuffer advances _releasedBufferIndex) and the release event is signalled. TryPopPlayingBuffer only lowered
++            //   _bufferRegisteredCount: the release ring's window fell behind the playing one, and the next GetReleasedBuffer or
++            //   ContainsBuffer read a cleared slot (a NullReferenceException on the audio service thread, which ends the host); the flushed
++            //   buffers never came back to the game either. audout, audin and the system mixer's detach share this path.
++            bool flushedPlaying = false;
++
++            while (TryGetPlayingBufferIndex(out uint playingIndex))
+             {
+-                _hardwareDeviceSession.UnregisterBuffer(buffer);
++                _hardwareDeviceSession.UnregisterBuffer(_buffers[playingIndex]);
++                ReleaseBuffer(_buffers[playingIndex]);
++                flushedPlaying = true;
++            }
++
++            if (flushedPlaying)
++            {
++                _bufferEvent.Signal();
+             }
+ 
+             if (_bufferRegisteredCount == 0 || (_bufferReleasedCount + _bufferAppendedCount) > Constants.AudioDeviceBufferCountMax)
+diff --git a/compat/tree/src/Ryujinx.Audio/Integration/HardwareDeviceImpl.cs b/compat/tree/src/Ryujinx.Audio/Integration/HardwareDeviceImpl.cs
+index 7bbbe94..39ee7c0 100644
+--- a/compat/tree/src/Ryujinx.Audio/Integration/HardwareDeviceImpl.cs
++++ b/compat/tree/src/Ryujinx.Audio/Integration/HardwareDeviceImpl.cs
+@@ -1,3 +1,4 @@
++using Ryujinx.Audio.Backends.Common;
+ using Ryujinx.Audio.Common;
+ using System;
+ using System.Runtime.InteropServices;
+@@ -16,6 +17,9 @@ namespace Ryujinx.Audio.Integration
+         // S2Arm: one AudioBuffer per tag, reused every 4 rounds (was a new one per round); all fields are re-set before queueing
+         private readonly AudioBuffer[] _audioBuffers = [new(), new(), new(), new()];
+ 
++        // RewindBox (patch 0636): buffers appended so far (renderer thread). The processor counts this output as fed when it moved.
++        public long S2AAppends;
++
+         public HardwareDeviceImpl(IHardwareDeviceDriver deviceDriver, uint channelCount, uint sampleRate)
+         {
+             _session = deviceDriver.OpenDeviceSession(IHardwareDeviceDriver.Direction.Output, null, SampleFormat.PcmInt16, sampleRate, channelCount);
+@@ -41,10 +45,14 @@ namespace Ryujinx.Audio.Integration
+             audioBuffer.PlayedTimestamp = 0;
+ 
+             _session.QueueBuffer(audioBuffer);
++            S2AAppends++;
+ 
+             _currentBufferTag %= 4;
+         }
+ 
++        // RewindBox (patch 0636): see HardwareDeviceSessionOutputBase.S2ARefillRoomFrames
++        public long S2ARefillRoomFrames() => _session is HardwareDeviceSessionOutputBase s ? s.S2ARefillRoomFrames() : long.MinValue;
++
+         public void SetVolume(float volume)
+         {
+             _session.SetVolume(volume);
+diff --git a/compat/tree/src/Ryujinx.Audio/Renderer/Dsp/AudioProcessor.cs b/compat/tree/src/Ryujinx.Audio/Renderer/Dsp/AudioProcessor.cs
+index ab90a17..1dd9a48 100644
+--- a/compat/tree/src/Ryujinx.Audio/Renderer/Dsp/AudioProcessor.cs
++++ b/compat/tree/src/Ryujinx.Audio/Renderer/Dsp/AudioProcessor.cs
+@@ -55,6 +55,32 @@ namespace Ryujinx.Audio.Renderer.Dsp
+         public static int S2ABenchmarkActive;
+         public static long S2ABenchmarkSkippedPeriods;
+ 
++        // RewindBox (patch 0636): rebuild the output cushion after a stall. The catch-up in Wait assumes the backend holds no more
++        // than the periods of its timer model, but S2Arm's output primes 64 ms before it starts playing. Every period skipped after
++        // a stall then came out of that cushion for good: the renderer went back to real time and nothing refilled it (PlaybackCredit
++        // only paces audout guests; the pump's cushion needs a device clock the iOS backend does not read). IPA 855: Fire Emblem's
++        // in-flight floor was 70-75 ms in its first six 10-s windows and 0-15 ms after the first stalls, so later stalls of 20-55 ms
++        // became gaps; Zelda's was 0 in all 14 windows. While every output fed since the last Wait that tracks its depth is at least
++        // a period below its prime depth, the loop renders one more period half way through the slot (twice the real-time rate for a
++        // while, half a period apart so the game can update in between), outside the timer model. The depth is compared with what is
++        // in flight at each period, the low point of the device's pull cycle: the floor settles about a pull below the prime depth
++        // whatever the start, so a session that never stalled can refill a few periods too. S2A_RB_AUDIO_REFILL=0: the old loop.
++        // Same diagnosis as upstream a403e14cd (pacing by output depth, not ported: it replaces this loop around RewindBox's guard).
++        private static readonly bool S2ARefillOn = Environment.GetEnvironmentVariable("S2A_RB_AUDIO_REFILL") != "0";
++        private bool _s2aRefilled;
++        // At most this many periods ahead net (refills minus periods the catch-up skipped, since an output last reached its depth):
++        // an output that hands buffers back unplayed (an iOS queue timeline ahead, until the watchdog restarts it) never fills, and
++        // must not make this loop run ahead of the wall clock without end. 16 periods = 80 ms, above the 64 ms prime depth
++        private const long S2ARefillCapPeriods = 16;
++        private long _s2aAhead;
++        // Appends seen per output at the last Wait: only outputs fed since then count (a renderer session the game never feeds is
++        // started empty by the prime fallback and would always look short)
++        private readonly long[] _s2aSeenAppends = new long[Constants.AudioRendererSessionCountMax];
++        private int _s2aBlindWaits;
++        private static int _s2aBlindLogged;
++        // Periods rendered ahead by the refill, read (and reset) by the output backend's 10 s reporter
++        public static long S2ARefillPeriods;
++
+         public AudioProcessor()
+         {
+         }
+@@ -90,6 +116,12 @@ namespace Ryujinx.Audio.Renderer.Dsp
+             _lastTime = PerformanceCounter.ElapsedNanoseconds;
+             _pauseEvent = deviceDriver.GetPauseEvent();
+ 
++            // RewindBox (patch 0636): a new run of the processor starts with no lead and no output seen
++            _s2aAhead = 0;
++            _s2aRefilled = false;
++            _s2aBlindWaits = 0;
++            Array.Clear(_s2aSeenAppends);
++
+             if (S2AInline)
+             {
+                 Console.Error.WriteLine("[S2A 声音] DSP 在管理线程同步执行（不起 AudioProcessor.Worker；S2A_AUDIO_INLINE=0 退回两线程）");
+@@ -173,6 +205,12 @@ namespace Ryujinx.Audio.Renderer.Dsp
+             long increment = Constants.AudioProcessorMaxUpdateTimeTarget;
+ 
+             long timeNow = PerformanceCounter.ElapsedNanoseconds;
++            // IPA 852 Fire Emblem: 235 dropped periods with reported peak
++            // lateness only 19 ms. Measure the missed deadline before
++            // moving _lastTime to catch up, not after erasing the backlog.
++            long s2aLate = timeNow - (_lastTime + increment);
++            if (s2aLate > Volatile.Read(ref S2AMaxLateNs))
++                Volatile.Write(ref S2AMaxLateNs,s2aLate);
+ 
+             if (timeNow > _playbackEnds)
+             {
+@@ -194,16 +232,47 @@ namespace Ryujinx.Audio.Renderer.Dsp
+             {
+                 // Skip a few frames so that we're not too far behind. (the target number of frames)
+                 _lastTime += increment * (bufferedFrames - TargetBufferedFrames);
++                _s2aAhead = Math.Max(0, _s2aAhead - (bufferedFrames - TargetBufferedFrames));   // RewindBox (patch 0636)
+                 Interlocked.Add(ref S2ASkippedPeriods, bufferedFrames - TargetBufferedFrames);
+                 if (Volatile.Read(ref S2ABenchmarkActive) != 0)
+                     Interlocked.Add(ref S2ABenchmarkSkippedPeriods, bufferedFrames - TargetBufferedFrames);
+             }
+ 
+-            long s2aLate = timeNow - (_lastTime + increment);
++            // Lateness above is captured before catch-up. Playback and
++            // dropped-period accounting retain their previous semantics.
+ 
+-            if (s2aLate > Volatile.Read(ref S2AMaxLateNs))
++            // RewindBox (patch 0636): on time (this render ended in the first half of its slot) and every output fed since the last Wait
++            // that tracks its depth short of it: render the next period half way through this slot. _lastTime stays (the slot is not
++            // used up) and the period is taken back out of the playback model, so the skip above still judges the backlog alone. At
++            // most one Wait in two: twice the real-time rate while it refills.
++            if (S2ARefillOn)
+             {
+-                Volatile.Write(ref S2AMaxLateNs, s2aLate);
++                int outputs = S2AFedOutputs();
++
++                if (outputs == 0)
++                {
++                    _s2aAhead = 0;   // a fed output reached its depth: what was rendered ahead got played
++                }
++
++                bool refill = outputs > 0 && !_s2aRefilled && _s2aAhead < S2ARefillCapPeriods && timeNow - _lastTime <= increment / 2;
++                _s2aRefilled = refill;
++
++                if (refill)
++                {
++                    _playbackEnds -= increment;
++                    _s2aAhead++;
++                    Interlocked.Increment(ref S2ARefillPeriods);
++
++                    long half = _lastTime + increment / 2;
++
++                    if (timeNow < half)
++                    {
++                        Ryujinx.Common.PreciseSleep.PreciseSleepHelper.SleepUntilTimePointSingleWake(
++                            PerformanceCounter.ElapsedTicks + (half - timeNow) * PerformanceCounter.TicksPerMillisecond / 1_000_000);
++                    }
++
++                    return;
++                }
+             }
+ 
+             // S2Arm: one sleep to the end of the period instead of polling WaitOne(1) (3.4 wakeups per 5 ms period → 1)
+@@ -216,6 +285,60 @@ namespace Ryujinx.Audio.Renderer.Dsp
+             _lastTime += increment;
+         }
+ 
++        // RewindBox (patch 0636): 1 = every output fed since the last Wait that tracks its depth has room for one more period below
++        // its prime depth, 0 = one of them is at it, -1 = none was fed or none tracks it (pre-roll, recovery, stopped, a wrapper
++        // that hides it)
++        private int S2AFedOutputs()
++        {
++            IHardwareDevice[] devices = OutputDevices;
++
++            if (devices == null)
++            {
++                return -1;
++            }
++
++            bool fed = false, tracked = false, full = false;
++
++            for (int i = 0; i < devices.Length && i < _s2aSeenAppends.Length; i++)
++            {
++                if (devices[i] is not HardwareDeviceImpl impl)
++                {
++                    continue;
++                }
++
++                long appends = impl.S2AAppends;
++
++                if (appends == _s2aSeenAppends[i])
++                {
++                    continue;
++                }
++
++                _s2aSeenAppends[i] = appends;
++                fed = true;
++
++                long room = impl.S2ARefillRoomFrames();
++
++                if (room == long.MinValue)
++                {
++                    continue;
++                }
++
++                tracked = true;
++                full |= room < Constants.TargetSampleCount;
++            }
++
++            // A fed output whose depth stays unknown for 10 s: a wrapper in the output chain does not pass the query on, and the
++            // refill is off. Said once a process, through [RB-AUDIO (patch 0634 forwards it to host.log)
++            _s2aBlindWaits = fed && !tracked ? _s2aBlindWaits + 1 : 0;
++
++            if (_s2aBlindWaits == 2000 && Interlocked.Exchange(ref _s2aBlindLogged, 1) == 0)
++            {
++                Console.Error.WriteLine("[RB-AUDIO-REFILL] RewindBox (patch 0636): no fed renderer output has reported its depth for 10 s; the output cushion refill is off");
++            }
++
++            return !tracked ? -1 : full ? 0 : 1;
++        }
++
+         private void StartThread()
+         {
+             _workerThread = new Thread(Work)
+diff --git a/compat/tree/src/Ryujinx.Audio/Renderer/Server/AudioRenderSystem.cs b/compat/tree/src/Ryujinx.Audio/Renderer/Server/AudioRenderSystem.cs
+index 054994e..bd09302 100644
+--- a/compat/tree/src/Ryujinx.Audio/Renderer/Server/AudioRenderSystem.cs
++++ b/compat/tree/src/Ryujinx.Audio/Renderer/Server/AudioRenderSystem.cs
+@@ -61,13 +61,16 @@ namespace Ryujinx.Audio.Renderer.Server
+ 
+         // S2Arm: work buffer in native memory owned by this renderer (see AudioRendererManager.OpenAudioRenderer)
+         private unsafe byte* _ownedWorkBuffer;
++        private int _ownedWorkBufferSize;      // RewindBox (patch 0633): S2AWiredBuffer
++        private bool _ownedWorkBufferWired;
+ 
+         // S2Arm: voice slot diagnostics (S2A_AUDIO_VOICE_DIAG=1), read-only; null when off
+         private S2AVoiceSlotDiag _s2aVoiceDiag;
+ 
+         public unsafe Memory<byte> AllocateOwnedWorkBuffer(int size)
+         {
+-            _ownedWorkBuffer = (byte*)System.Runtime.InteropServices.NativeMemory.AllocZeroed((nuint)Math.Max(size, 1));
++            _ownedWorkBuffer = S2AWiredBuffer.Alloc(size, out _ownedWorkBufferWired);   // RewindBox (patch 0633)
++            _ownedWorkBufferSize = size;
+ 
+             return new Ryujinx.Memory.NativeMemoryManager<byte>(_ownedWorkBuffer, size).Memory;
+         }
+@@ -76,7 +79,7 @@ namespace Ryujinx.Audio.Renderer.Server
+         {
+             if (_ownedWorkBuffer != null)
+             {
+-                System.Runtime.InteropServices.NativeMemory.Free(_ownedWorkBuffer);
++                S2AWiredBuffer.Free(_ownedWorkBuffer, _ownedWorkBufferSize, _ownedWorkBufferWired);   // RewindBox (patch 0633)
+                 _ownedWorkBuffer = null;
+             }
+         }
+diff --git a/compat/tree/src/Ryujinx.Audio/Renderer/Server/S2AWiredBuffer.cs b/compat/tree/src/Ryujinx.Audio/Renderer/Server/S2AWiredBuffer.cs
+new file mode 100644
+index 0000000..13a9668
+--- /dev/null
++++ b/compat/tree/src/Ryujinx.Audio/Renderer/Server/S2AWiredBuffer.cs
+@@ -0,0 +1,69 @@
++using System;
++using System.Runtime.InteropServices;
++
++namespace Ryujinx.Audio.Renderer.Server
++{
++    // RewindBox (patch 0633, from upstream S2Arm f397ab9c9): the DSP reads and writes the renderer work buffer (mix buffers, voice and
++    // effect state are all carved from it) on the realtime audio thread. Under memory pressure the system compresses or swaps this
++    // anonymous memory out, and the DSP then faults it back in on the realtime thread: one 5 ms period takes much longer and the
++    // output runs dry. Realtime threads must not touch pageable memory, so the buffer is page aligned and wired (mlock), and unwired
++    // before it is freed. If wiring fails (the system's wired limit) the buffer is used as is and one line is logged.
++    // S2A_RB_AUDIO_WIRE=0: allocated as before, not wired.
++    static unsafe class S2AWiredBuffer
++    {
++        private const nuint Page = 16384;
++
++        [DllImport("libc", SetLastError = true)]
++        private static extern int mlock(void* addr, nuint len);
++
++        [DllImport("libc", SetLastError = true)]
++        private static extern int munlock(void* addr, nuint len);
++
++        private static readonly bool On = Environment.GetEnvironmentVariable("S2A_RB_AUDIO_WIRE") != "0";
++
++        private static bool CanWire => On && (OperatingSystem.IsMacOS() || OperatingSystem.IsIOS() || OperatingSystem.IsTvOS() || OperatingSystem.IsLinux());
++
++        public static nuint Round(int size) => ((nuint)Math.Max(size, 1) + Page - 1) & ~(Page - 1);
++
++        public static byte* Alloc(int size, out bool wired)
++        {
++            wired = false;
++
++            if (!On)
++            {
++                return (byte*)NativeMemory.AllocZeroed((nuint)Math.Max(size, 1));
++            }
++
++            nuint n = Round(size);
++            byte* p = (byte*)NativeMemory.AlignedAlloc(n, Page);
++            NativeMemory.Clear(p, n);
++
++            if (CanWire)
++            {
++                wired = mlock(p, n) == 0;
++                Console.Error.WriteLine(wired
++                    ? $"[声] 渲染器工作缓冲 {n / 1024} KB 已锁进物理内存（实时音频线程不会因内存吃紧缺页；RewindBox 0633）"
++                    : $"[声] 【黄】渲染器工作缓冲 {n / 1024} KB 锁不进物理内存（errno {Marshal.GetLastPInvokeError()}），照常用；内存吃紧时音频可能断续（RewindBox 0633）");
++            }
++
++            return p;
++        }
++
++        public static void Free(byte* p, int size, bool wired)
++        {
++            if (!On)
++            {
++                NativeMemory.Free(p);
++
++                return;
++            }
++
++            if (wired)
++            {
++                munlock(p, Round(size));
++            }
++
++            NativeMemory.AlignedFree(p);
++        }
++    }
++}
+diff --git a/compat/tree/src/Ryujinx.Common/S2ARealtime.cs b/compat/tree/src/Ryujinx.Common/S2ARealtime.cs
+index 5ea4892..cce20a9 100644
+--- a/compat/tree/src/Ryujinx.Common/S2ARealtime.cs
++++ b/compat/tree/src/Ryujinx.Common/S2ARealtime.cs
+@@ -57,6 +57,17 @@ namespace Ryujinx.Common
+ 
+         private const uint QosClassUtility = 0x11;
+         private const uint QosClassUserInteractive = 0x21;
++        private const uint QosClassUserInitiated = 0x19;
++
++        // A mailbox consumer waiting for CoreAudio handbacks is latency
++        // sensitive, but does not need another Mach real-time reservation.
++        public static void PromoteAudioPacer()
++        {
++            if (!OperatingSystem.IsIOS() || !string.IsNullOrEmpty(Sched) ||
++                Environment.GetEnvironmentVariable("S2A_RB_AUDIO_PACE_QOS") == "0") return;
++            int rc=pthread_set_qos_class_self_np(QosClassUserInitiated,0);
++            Console.Error.WriteLine($"[RB-AUDIO-SCHED] pacer user-initiated rc={rc}");
++        }
+ 
+         // S2A_AUDIO_SCHED=utility / interactive：不设实时调度，只给该档 QoS（10-25 Spare-host 马车8 直连：utility 每 10 秒断供 25–30 次、渲染丢 285 周期，不可用）
+         private static readonly string Sched = Environment.GetEnvironmentVariable("S2A_AUDIO_SCHED");
+@@ -96,6 +107,14 @@ namespace Ryujinx.Common
+             uint self = mach_thread_self();
+             int rc = thread_policy_set(self, ThreadTimeConstraintPolicy, ref p, ThreadTimeConstraintPolicyCount);
+             mach_port_deallocate(task_self_trap(), self);
++            // A refused RT policy must not leave the renderer at ordinary
++            // priority while the guest and GPU submission threads compete.
++            if (rc != 0 && OperatingSystem.IsIOS() && string.IsNullOrEmpty(Sched) &&
++                Environment.GetEnvironmentVariable("S2A_RB_AUDIO_PACE_QOS") != "0")
++            {
++                int qrc=pthread_set_qos_class_self_np(QosClassUserInteractive,0);
++                Console.Error.WriteLine($"[RB-AUDIO-SCHED] renderer RT rc={rc}; interactive fallback rc={qrc}");
++            }
+ 
+             Console.Error.WriteLine($"[S2A 声音] {who}：实时调度{(rc == 0 ? "已设" : $"没设上（rc {rc}）")}（周期 {periodNs / 1e6:F1} ms、计算 {computationNs / 1e6:F1} ms、期限 {constraintNs / 1e6:F1} ms）");
+ 
+diff --git a/graphics/nvn/gfx/nvn/nvn_dirty.c b/graphics/nvn/gfx/nvn/nvn_dirty.c
+index 958a507..ec8496f 100644
+--- a/graphics/nvn/gfx/nvn/nvn_dirty.c
++++ b/graphics/nvn/gfx/nvn/nvn_dirty.c
+@@ -310,13 +310,20 @@ static int unprotect_span_pages(range_t *r, uintptr_t first, uintptr_t last) {
+         uint8_t st = atomic_load(&r->state[k]);
+         if (st == PG_PROT) { if (!atomic_compare_exchange_strong(&r->state[k], &st, PG_BUSY)) continue; }
+         else if (st == PG_NONE) { if (!atomic_compare_exchange_strong(&r->state[k], &st, PG_BUSY_WRITABLE)) continue; }
+-        else if (!busy_wait(r, k)) {   // 别人正在改且等超时：把已认领的页按认领前状态回退，不能留下永久 BUSY
+-            for (uintptr_t j = first; j < k; j++) {
+-                uint8_t js = atomic_load(&r->state[j]);
+-                if (js == PG_BUSY) atomic_store(&r->state[j], PG_PROT);
+-                else if (js == PG_BUSY_WRITABLE) atomic_store(&r->state[j], PG_NONE);
++        else {
++            if (!busy_wait(r, k)) {   // 别人正在改且等超时：把已认领的页按认领前状态回退，不能留下永久 BUSY
++                for (uintptr_t j = first; j < k; j++) {
++                    uint8_t js = atomic_load(&r->state[j]);
++                    if (js == PG_BUSY) atomic_store(&r->state[j], PG_PROT);
++                    else if (js == PG_BUSY_WRITABLE) atomic_store(&r->state[j], PG_NONE);
++                }
++                return 0;
+             }
+-            return 0;
++            // RewindBox (patch 0632, from upstream S2Arm d873b4eee): after waiting out another thread's busy state the page is read again and
++            //   claimed. Going on to the next page left it unclaimed: a third thread could claim it, and this span's mprotect, its final NONE
++            //   store or its timeout rollback then overwrote that claim, leaving a page marked protected while writable, whose guest CPU writes
++            //   go unseen (a stale GPU copy of a texture or buffer).
++            continue;
+         }
+         k++;
+     }
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 16daac6..4be1458 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -8077,7 +8077,8 @@ static int zp_region(uint64_t a, uint32_t *oid, uint64_t *off, int *ext, uint64_
+ // The memory object of the file behind fd, from a probe mapping of its first host page (no access, nothing is read); kept by descriptor, asked again (fresh) when a region's
+ //   object does not match what was kept (the descriptor names another file since)
+ static int zp_file_object(int fd, uint32_t *oid, int fresh) {
+-    static os_unfair_lock lk = OS_UNFAIR_LOCK_INIT; static struct { int fd; uint32_t oid; } tab[64]; static int n;
++    enum { ZP_FILES = 1024 };   // RewindBox (patch 0650): every window file can be kept (vawin.c GF_MAX); 64 before, when the window took at most 64 files of 1 GB
++    static os_unfair_lock lk = OS_UNFAIR_LOCK_INIT; static struct { int fd; uint32_t oid; } tab[ZP_FILES]; static int n;
+     os_unfair_lock_lock(&lk);
+     int k = 0; while (k < n && tab[k].fd != fd) k++;
+     if (k < n && !fresh) { *oid = tab[k].oid; os_unfair_lock_unlock(&lk); return 1; }
+@@ -8088,8 +8089,8 @@ static int zp_file_object(int fd, uint32_t *oid, int fresh) {
+     if (!ok) return 0;
+     os_unfair_lock_lock(&lk);
+     k = 0; while (k < n && tab[k].fd != fd) k++;
+-    if (k == n && n < 64) n++;
+-    if (k < 64) { tab[k].fd = fd; tab[k].oid = o; }
++    if (k == n && n < ZP_FILES) n++;
++    if (k < ZP_FILES) { tab[k].fd = fd; tab[k].oid = o; }
+     os_unfair_lock_unlock(&lk);
+     *oid = o; return 1;
+ }
+diff --git a/graphics/nvn/gfx/nvn/pso_archive.h b/graphics/nvn/gfx/nvn/pso_archive.h
+index 530b2f3..dff190f 100644
+--- a/graphics/nvn/gfx/nvn/pso_archive.h
++++ b/graphics/nvn/gfx/nvn/pso_archive.h
+@@ -136,7 +136,15 @@ static NSSet<NSString *> *par_ga_list(int own_only) {
+ //   Failed to generate machO: cannot pack / cannot read …/C//…），存档没写成、下一局重编。写存档整段（列目录、建、序列化、再列、删）在这把锁里串行，
+ //   前后两次列目录之间多出的只会是本进程的。锁文件放在第一个 gpuarchiver 目录的上一级（同一用户的宿主看到同一路径）；打不开锁照旧只用进程内锁
+ #include <sys/file.h>
++// RewindBox (patch 0628, from upstream S2Arm c4752f8eb): an iPhone or iPad app container has one host, and g_par_wmu already
++//   serialises this process's writers, so the cross-process file lock has nothing to guard there; but the archive writer runs
++//   in the background at low priority for seconds per batch, and the system kills a suspended app that still holds a file
++//   lock (RunningBoard 0xdead10cc: upstream's symbolicated report has the writer in par_write_batch -> serializeToURL inside
++//   this flock when the player left the game). No lock on iOS; the Mac keeps it. S2A_RB_ARCHIVE_NOLOCK=0: the lock as before.
+ static int par_ga_lock(void) {
++#if TARGET_OS_IPHONE
++    { const char *e = getenv("S2A_RB_ARCHIVE_NOLOCK"); if (!(e && !strcmp(e, "0"))) return -1; }
++#endif
+     static int fd = -2; static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+     pthread_mutex_lock(&mu);
+     if (fd == -2) { NSArray *d = par_ga_dirs(); fd = -1;
+diff --git a/runtime/src/gclimit.c b/runtime/src/gclimit.c
+index 9c78818..133c7cb 100644
+--- a/runtime/src/gclimit.c
++++ b/runtime/src/gclimit.c
+@@ -28,6 +28,29 @@ int s2a_gc_limit_pick(uint64_t largest) {
+     return GC_LIMIT_NONE;
+ }
+ 
++// RewindBox (patch 0620): a young-generation budget that holds a shader translation. The workstation GC derives its
++//   generation-0 budget from the processor cache (about 13 MiB on this iPhone class, as RewindBox's MeloNX bridge measured
++//   before giving its own NativeAOT runtime 64 MiB the same way: MeloNXRuntimeAPI.swift), and the on-device C# shader
++//   translator (s2a_dsh_compile) allocates more than that per stage: Zelda, IPA 855, at least 574 translations (476 of
++//   the burst lane, 98 of the kept-stage pass), 714 / 304 / 77 collections and 13,661.5 ms of pause in 140 s (9.8 %;
++//   every pause stops the managed audio renderer, the IPC servers and the file system); Mario Kart World and Fire Emblem,
++//   with no background translation, 5 and 7 collections in their sessions. S2A_RB_GC_GEN0_MB (default 32, at most 96; 0 = not set, as before) is given to
++//   DOTNET_GCgen0size, hexadecimal bytes like every DOTNET_ value, only on the tiers that set a limit (their segment is
++//   the limit; without one the 32 MB segments would cap it at half a segment) and only when DOTNET_GCgen0size is not in
++//   the environment already. The env file cannot carry it (keys are upper case only), so the engine sets it here, before
++//   the runtime starts. Upstream's note stands: a larger budget is a safety valve, not a cure (s2arm_lessons.md, GC):
++//   the default stays at 32 MB, far below the 64 MB that lengthened the worst single pause there.
++static void rb_gc_gen0_apply(void) {
++    if (getenv("DOTNET_GCgen0size")) { LOG("RewindBox: GC generation-0 budget given outside (DOTNET_GCgen0size=%s), kept", getenv("DOTNET_GCgen0size")); return; }
++    const char *v = getenv("S2A_RB_GC_GEN0_MB");
++    long mb = v && *v ? strtol(v, NULL, 10) : 32;
++    if (mb <= 0) { LOG("RewindBox: GC generation-0 budget left to the runtime (S2A_RB_GC_GEN0_MB=0)"); return; }
++    if (mb > 96) mb = 96;
++    char hex[32]; snprintf(hex, sizeof hex, "%llx", (unsigned long long)mb * MB);
++    setenv("DOTNET_GCgen0size", hex, 0);
++    LOG("RewindBox (patch 0620): GC generation-0 budget %ld MB (DOTNET_GCgen0size=%s; S2A_RB_GC_GEN0_MB, 0 = the runtime's own)", mb, hex);
++}
++
+ void s2a_gc_limit_apply(void) {
+     static const char *const vars[] = {"DOTNET_GCHeapHardLimit", "DOTNET_GCHeapHardLimitPercent", "DOTNET_GCHeapHardLimitSOH",
+                                        "DOTNET_GCHeapHardLimitLOH", "DOTNET_GCHeapHardLimitPOH"};
+@@ -49,16 +72,19 @@ void s2a_gc_limit_apply(void) {
+         setenv("DOTNET_GCHeapHardLimit", "80000000", 1);   // DOTNET_ 数值按十六进制
+         LOG("GC 上限：总 2048 MB（低区最大一块 %llu MB ≥ %llu MB；开局一次保留约 %llu MB）",
+             (unsigned long long)(largest / MB), (unsigned long long)((k_total_reserve + k_spare) / MB), (unsigned long long)(k_total_reserve / MB));
++        rb_gc_gen0_apply();
+         break;
+     case GC_LIMIT_HEAPS:
+         setenv("DOTNET_GCHeapHardLimitSOH", "60000000", 1); setenv("DOTNET_GCHeapHardLimitLOH", "20000000", 1); setenv("DOTNET_GCHeapHardLimitPOH", "8000000", 1);
+         LOG("GC 上限：分堆 SOH 1536 / LOH 512 / POH 128 MB（低区最大一块 %llu MB，放不下总上限要的 %llu MB；开局一次保留约 %llu MB）",
+             (unsigned long long)(largest / MB), (unsigned long long)((k_total_reserve + k_spare) / MB), (unsigned long long)(k_heaps_reserve / MB));
++        rb_gc_gen0_apply();
+         break;
+     case GC_LIMIT_NEED:
+         setenv("DOTNET_GCHeapHardLimitSOH", "18000000", 1); setenv("DOTNET_GCHeapHardLimitLOH", "10000000", 1); setenv("DOTNET_GCHeapHardLimitPOH", "4000000", 1);
+         LOG("GC 上限：按需 SOH 384 / LOH 256 / POH 64 MB（低区最大一块 %llu MB，放不下分堆要的 %llu MB；开局一次保留至多约 %llu MB，GC 不再运行中长新段）",
+             (unsigned long long)(largest / MB), (unsigned long long)((k_heaps_reserve + k_spare) / MB), (unsigned long long)(k_need_reserve / MB));
++        rb_gc_gen0_apply();
+         break;
+     default:
+         LOG("【黄】GC 上限：不设（低区最大一块 %llu MB、合计 %llu MB，放不下按需上限要的 %llu MB）——退回不设上限，GC 运行中扩表的那个缺陷没挡住",
+diff --git a/runtime/src/thread.c b/runtime/src/thread.c
+index 85effea..12a000e 100644
+--- a/runtime/src/thread.c
++++ b/runtime/src/thread.c
+@@ -3186,6 +3186,13 @@ static int svc_thread_impl(thr_t *me, int num, uint64_t *regs) {
+         uint64_t addr = regs[1]; int64_t r = 0;
+         if (addr & 3) { regs[0] = 0xCC01; return 1; }   // InvalidAddress：锁字要 4 字节对齐（Ryujinx IsAddressNotWordAligned）
+         tag_check(me, (uint32_t)regs[2], "ArbitrateLock", addr);
++        // RewindBox (patch 0647), after S2Arm 6674b7feb (Apache-2.0): the lock word is read once without G, and the call returns 0 at once when it no longer
++        //   reads owner | WAITERS_BIT (the owner let the lock go between the game's check and this call): Horizon's kernel does the same and the game retries
++        //   in user mode. A word that still matches is compared again under G and handled as before, so no hand-off (ArbitrateUnlock, under G) can be missed.
++        //   Upstream measured about 12,000 acquisitions of G a second on another title, 5.5 % of them waiting; every guest system call that blocks, wakes or
++        //   hands a lock over takes G. S2A_RB_ARBITRATE_FAST=0: G is always taken, as before
++        { static int fast = -1; if (fast < 0) { const char *e = getenv("S2A_RB_ARBITRATE_FAST"); fast = !(e && !strcmp(e, "0")); }
++          if (fast && ld32(addr) != ((uint32_t)regs[0] | WAITERS_BIT)) { regs[0] = 0; return 1; } }
+         glock(); int ul = 0;   // RewindBox (patch 0074): ul = block_u returned without G
+         if (ld32(addr) == ((uint32_t)regs[0] | WAITERS_BIT)) {
+             if (!h_obj((uint32_t)regs[0], S2A_OBJ_THREAD)) r = R_BAD_HANDLE;   // 持有者句柄无效：照 Ryujinx ArbitrateLock 回 InvalidHandle（原先挂上去永远等不到交锁）
+diff --git a/runtime/src/vawin.c b/runtime/src/vawin.c
+index 9f03838..8e468a8 100644
+--- a/runtime/src/vawin.c
++++ b/runtime/src/vawin.c
+@@ -69,7 +69,7 @@ static uint64_t g_gf_chunk;         // each window file's size, the last one's b
+ static uint64_t g_gf_span;          // the window size mapped from the files (g_size then; s2a_window_trim may shrink g_size later, never the files)
+ // Extra segments outside the window (s2a_guest_map_any / s2a_guest_map_fixed, far.c): one window file → past its end, as before; several → files of their own, each taking
+ //   segments until the next one would take it past the chunk size (a segment larger than that has a file to itself), and once GX_MAX are open the last one goes on growing
+-#define GX_MAX 64
++#define GX_MAX 256   // RewindBox (patch 0650): 64 before; with 256 MB files 256 of them still cover 64 GB of extra segments before the last one grows
+ static int g_gx_fd[GX_MAX]; static _Atomic int g_gx_n; static uint64_t g_gx_len;   // g_gx_len: the last extra file's size; all under g_gextra_mu (g_gx_n stored with release)
+ static char g_gf_dir[1024];         // the files' folder (TMPDIR at mapping time), for the extra files
+ // Window offset → the file holding it, the offset in that file (*in) and the bytes from there to that file's end (*room). off < g_gf_span, files on
+@@ -113,16 +113,69 @@ uint64_t s2a_guest_file_alloc(int *files, int *bad) {
+     if (bad) *bad = nb;
+     return sum;
+ }
+-// Each window file's size for a window of span bytes from S2A_GUEST_FILE_CHUNK_MB's value e (unset or empty: 1024): 0 = one file; at least GF_MIN_CHUNK, raised in whole MB so
+-//   that at most GF_MAX files make the window; not under span = one file (the result is then span). *bad = 1 when e is not a whole number of MB (the default is taken)
+-uint64_t s2a_guest_file_chunk(const char *e, uint64_t span, int *bad) {
+-    uint64_t mb = 1024; *bad = 0;
++// Each window file's size for a window of span bytes from S2A_GUEST_FILE_CHUNK_MB's value e (unset or empty: def_mb): 0 = one file; at least GF_MIN_CHUNK, raised in whole MB
++//   so that at most GF_MAX files make the window; not under span = one file (the result is then span). *bad = 1 when e is not a whole number of MB (the default is taken)
++uint64_t s2a_guest_file_chunk_def(const char *e, uint64_t span, uint64_t def_mb, int *bad) {
++    uint64_t mb = def_mb; *bad = 0;
+     if (e && *e) { char *end; errno = 0; unsigned long long v = strtoull(e, &end, 10); if (*end || errno || *e == '-') *bad = 1; else mb = v; }
+     if (!mb || !span || mb >= span >> 20) return span;
+     uint64_t c = mb << 20; if (c < GF_MIN_CHUNK) c = GF_MIN_CHUNK;
+     if ((span + c - 1) / c > GF_MAX) c = ((span + GF_MAX - 1) / GF_MAX + (1ull << 20) - 1) & ~((1ull << 20) - 1);
+     return c >= span ? span : c;
+ }
++uint64_t s2a_guest_file_chunk(const char *e, uint64_t span, int *bad) { return s2a_guest_file_chunk_def(e, span, 1024, bad); }   // patch 0036's default
++// RewindBox (patch 0650): the window files are 256 MB each on iOS, so that a file's dirty-region map can never fill. A write fault on a page of a mapped file tells the
++//   kernel's cluster layer (vm_fault -> vnode_pager_dirtied -> cluster_update_state, XNU bsd/vfs/vfs_cluster.c); past MAX_CLUSTERS clusters (4 on iOS, 8 on a Mac) a
++//   file's dirty pages are kept in its sparse map, a hash of 256 KiB regions that holds at most 2,039 of them on an iOS kernel whose max_mem is under 8 GiB
++//   (DRT_HASH_LARGE_MODULUS; the 8,179-region table needs 8 GiB, which iPhone17,2's 7,619 MB do not reach): 510 MB of one file, counted since the file's last full
++//   push (only a push clears a region). A 1 GB file whose dirty pages spread wider fills it, and from then on every newly dirtied region makes the faulting thread itself
++//   write a run of the map's pages to storage, taken in the map's fixed order (sparse_cluster_add -> sparse_cluster_push -> cluster_push_now -> vnode_pageout with
++//   UPL_MSYNC, which no pageout counter sees): the same low regions written again and again, in the game's threads and counted in the process's own disk writes.
++//   IPA 855, 10-s [写盘] lines: 1.5 to 3.2 GB written per 10 s in five consecutive windows at the start of Zelda and of Fire Emblem (17.3 and 15.3 GB over their logs),
++//   1.9 GB in Mario Kart World's first window. In those ten windows the machine paged out 0 to 589 pages (10,054 in one), and the logical writes (credited once a page at
++//   its first write mapping, vm_fault.c vmp_wpmapped, debited for dirty pages thrown away) were 2.0 and 2.1 GB against 13.2 and 11.5 GB written: pages written, dirtied
++//   again and written or dropped again. A 256 MB file spans 1,024 regions, under the limit whatever the game dirties: its dirty pages stay in memory until the system
++//   needs the memory (the pageout thread writes them then) or a sync asks for them. On a Mac the map keeps 8,179 regions from 4 GiB of memory (2 GB of a file):
++//   unchanged there. More files hold more vnodes for the session: on iOS the vnode count may run to twice the kernel's target, and near that bound the kernel kills
++//   processes (memorystatus_kill_on_vnode_exhaustion), the target coming from the device tree (kern.maxvnodes; CONFIG_VNODES is 1,024 for iOS's xsmall kernel when the
++//   device tree gives none). So 256 MB is taken only when kern.maxvnodes and kern.num_vnodes can be read, the extra files are at most 2% of the target and the count
++//   stays under it with them; otherwise 1,024 as before, and the mapping line says why. S2A_GUEST_FILE_CHUNK_MB, when set, wins; S2A_RB_GUEST_FILE_DRT=0: 1,024 MB
++static int64_t rb_gf_sysctl_num(const char *name) {   // an int or long sysctl, -1 when it cannot be read
++    uint64_t v = 0; size_t l = sizeof v;
++    if (sysctlbyname(name, &v, &l, NULL, 0)) return -1;
++    return l == sizeof(int32_t) ? (int64_t)(int32_t)(uint32_t)v : l == sizeof v ? (int64_t)v : -1;
++}
++static uint64_t rb_gf_default_mb(uint64_t span, char *why, size_t cap) {
++    if (cap) why[0] = 0;
++#ifdef __IPHONE_OS_VERSION_MIN_REQUIRED
++    const char *e = getenv("S2A_RB_GUEST_FILE_DRT");
++    if (e && !strcmp(e, "0")) { snprintf(why, cap, "S2A_RB_GUEST_FILE_DRT=0"); return 1024; }
++    const int64_t target = rb_gf_sysctl_num("kern.maxvnodes"), used = rb_gf_sysctl_num("kern.num_vnodes");
++    const uint64_t extra = (span + (256ull << 20) - 1) / (256ull << 20) - (span + (1024ull << 20) - 1) / (1024ull << 20);
++    if (target <= 0) { snprintf(why, cap, "vnode counts not readable (kern.maxvnodes %lld, kern.num_vnodes %lld): 1024 as before", (long long)target, (long long)used); return 1024; }
++    // RewindBox (patch 0660): the count in use cannot be read from an app on iOS, so patch 0650 never took 256. IPA 857, iPhone17,2, all three titles: "vnode counts
++    //   not readable (kern.maxvnodes 14000, kern.num_vnodes -1): 1024 as before", and the writes it was made against went on: 24.9 GB written in Zelda's session
++    //   (1.2 to 3.7 GB per 10 s over nine windows), 15.8 GB in Fire Emblem's, 2.5 GB in Mario Kart World's. With the count unreadable the files are judged against
++    //   the target alone: 256 MB when the extra files are at most 2% of it (117 for a 39,936 MB window, 177 for 60,416 MB, against 280), which is what the rule
++    //   below allows a process to add. The kernel reclaims vnodes past its target and kills processes only near twice the target; that margin is the system's,
++    //   not known here. S2A_RB_GUEST_FILE_VNODES=strict: 1,024 unless both counts are read, as patch 0650
++    if (used < 0) {
++        const char *strict = getenv("S2A_RB_GUEST_FILE_VNODES");
++        if ((strict && !strcmp(strict, "strict")) || extra * 50 > (uint64_t)target) {
++            snprintf(why, cap, "kern.maxvnodes %lld, kern.num_vnodes not readable, %llu more files: 1024 as before", (long long)target, (unsigned long long)extra); return 1024; }
++        snprintf(why, cap, "kern.maxvnodes %lld, kern.num_vnodes not readable, %llu more files within 2%% of the target (patch 0660)", (long long)target, (unsigned long long)extra);
++        return 256;
++    }
++    if (extra * 50 > (uint64_t)target || (uint64_t)used + extra >= (uint64_t)target) {
++        snprintf(why, cap, "kern.maxvnodes %lld, kern.num_vnodes %lld: %llu more files would pass 2%% of the target or the target: 1024 as before",
++                 (long long)target, (long long)used, (unsigned long long)extra);
++        return 1024; }
++    snprintf(why, cap, "kern.maxvnodes %lld, kern.num_vnodes %lld, %llu more files", (long long)target, (long long)used, (unsigned long long)extra);
++    return 256;
++#else
++    (void)span; return 1024;
++#endif
++}
+ // 开不开（纯函数，t_guest_file_auto 测）：e = S2A_GUEST_FILE；pool = 本款应用内存池；room = 起局时离系统给本进程的内存上限还剩多少（os_proc_available_memory，
+ //   0 = 不知道上限，Mac 恒传 0）；host = 宿主自身开销估计；margin = 余量。设了按设的（"0" 关、其余开）；没设 → 上限已知且「池 + 宿主开销 + 余量」装不下才开。
+ //   11-06 维护者：原先只比「池 > 剩余」，漏算宿主开销——DOOM Eternal 池 3285 MB、宿主约 2258 MB（Mac 同局足迹 5543 MB），足迹按池算装得下、实际已逼近上限。
+@@ -307,9 +360,11 @@ static void guest_file_map(void) {
+     //   Every file is made, unlinked and sized before any is mapped; any failure closes them all and leaves the window anonymous, as one file's did
+     //   (ported from nxnative guest_files_map, hle_svc.c:234-265)
+     const char *dir = td && *td ? td : "/tmp", *ce = getenv("S2A_GUEST_FILE_CHUNK_MB"); int cbad = 0, made = 0;
+-    uint64_t chunk = s2a_guest_file_chunk(ce, g_size, &cbad); int n = chunk ? (int)((g_size + chunk - 1) / chunk) : 0;
++    char cwhy[200] = ""; const uint64_t cdef = ce && *ce ? 1024 : rb_gf_default_mb(g_size, cwhy, sizeof cwhy);   // RewindBox (patch 0650): an explicit value wins (a bad one takes 1024)
++    char cdesc[260]; snprintf(cdesc, sizeof cdesc, "unset, %llu%s%s", (unsigned long long)cdef, cwhy[0] && !(ce && *ce) ? ": " : "", ce && *ce ? "" : cwhy);
++    uint64_t chunk = s2a_guest_file_chunk_def(ce, g_size, cdef, &cbad); int n = chunk ? (int)((g_size + chunk - 1) / chunk) : 0;
+     if (!n) { LOG("【红】RewindBox: guest files for a window of %llu bytes: nothing to map, the guest stays anonymous", (unsigned long long)g_size); return; }
+-    if (cbad) LOG("【红】RewindBox: S2A_GUEST_FILE_CHUNK_MB=%s is not a whole number of MB: the guest files take the default, 1024 MB each", ce);
++    if (cbad) LOG("【红】RewindBox: S2A_GUEST_FILE_CHUNK_MB=%s is not a whole number of MB: the guest files take the default, %llu MB each", ce, (unsigned long long)cdef);
+     char which[96] = "";
+     for (int k = 0; k < n; k++) {
+         uint64_t sz = k == n - 1 ? g_size - (uint64_t)k * chunk : chunk;
+@@ -336,9 +391,10 @@ static void guest_file_map(void) {
+     atomic_store_explicit(&g_gf_n, n, memory_order_release);
+     g_gfd = g_gf_fd[0];
+     LOG("客体内存文件后备：窗口 %#llx +%llu MB 映射到临时文件（已 unlink，稀疏），脏页不计进程实占（S2A_GUEST_FILE）", (unsigned long long)g_base, (unsigned long long)(g_size >> 20));
+-    if (n > 1) LOG("RewindBox: guest memory in %d files of %llu MB (the last %llu MB) in %s, one mapping each at contiguous addresses; S2A_GUEST_FILE_CHUNK_MB=%s (0 = one file)",
+-                   n, (unsigned long long)(chunk >> 20), (unsigned long long)((g_size - (uint64_t)(n - 1) * chunk) >> 20), dir, ce && *ce ? ce : "unset, 1024");
+-    else LOG("RewindBox: guest memory in one file (S2A_GUEST_FILE_CHUNK_MB=%s)", ce && *ce ? ce : "unset, 1024: not under the window");
++    if (n > 1) LOG("RewindBox: guest memory in %d files of %llu MB (the last %llu MB) in %s, one mapping each at contiguous addresses; S2A_GUEST_FILE_CHUNK_MB=%s (0 = one file; "
++                   "patch 0650: 256 on iOS, each file under the kernel's dirty-region limit; S2A_RB_GUEST_FILE_DRT=0: 1024)",
++                   n, (unsigned long long)(chunk >> 20), (unsigned long long)((g_size - (uint64_t)(n - 1) * chunk) >> 20), dir, ce && *ce ? ce : cdesc);
++    else LOG("RewindBox: guest memory in one file (S2A_GUEST_FILE_CHUNK_MB=%s)", ce && *ce ? ce : "unset: not under the window");
+     return;
+ undo:
+     for (int k = 0; k < made; k++) close(g_gf_fd[k]);
+diff --git a/services/S2A.Services/AudioPeak.cs b/services/S2A.Services/AudioPeak.cs
+index ac357ce..fb3fbab 100644
+--- a/services/S2A.Services/AudioPeak.cs
++++ b/services/S2A.Services/AudioPeak.cs
+@@ -254,6 +254,8 @@ namespace S2A.Services
+             public override void Stop() => _s.Stop();
+             public override void PrepareToClose() => _s.PrepareToClose();
+             public override void Dispose() => _s.Dispose();
++            // RewindBox (patch 0636): the renderer's refill reads the output's depth through this wrapper (CompatLayer → here → Apple)
++            public override long S2ARefillRoomFrames() => _s.S2ARefillRoomFrames();
+         }
+     }
+ }
+diff --git a/services/S2A.Services/Native.cs b/services/S2A.Services/Native.cs
+index 8dd5ff0..3525618 100644
+--- a/services/S2A.Services/Native.cs
++++ b/services/S2A.Services/Native.cs
+@@ -500,7 +500,12 @@ namespace S2A.Services
+ 
+         public override void WriteLine(string value)
+         {
+-            if (value != null && value.StartsWith("[声]", System.StringComparison.Ordinal))
++            // RewindBox (patch 0634): the audio threads' scheduling lines too ([S2A 声音]: the renderer's real-time policy applied or refused,
++            //   [RB-AUDIO-SCHED]: the interactive fallback of patch 0571), one or two a session: IPA 855 Fire Emblem's renderer ran 96-99 % on the
++            //   efficiency cores and nothing in host.log said whether its time-constraint policy had been granted. S2A_RB_AUDIO_LOG=0: stderr only.
++            if (value != null && (value.StartsWith("[声]", System.StringComparison.Ordinal) ||
++                                  value.StartsWith("[S2A 声音]", System.StringComparison.Ordinal) ||
++                                  value.StartsWith("[RB-AUDIO", System.StringComparison.Ordinal)))
+             {
+                 Native.RbLog(value);
+             }
+diff --git a/services/S2A.Services/RomFsIndex.cs b/services/S2A.Services/RomFsIndex.cs
+index ba7b9f5..90c1d08 100644
+--- a/services/S2A.Services/RomFsIndex.cs
++++ b/services/S2A.Services/RomFsIndex.cs
+@@ -858,15 +858,21 @@ namespace S2A.Services
+             int count = BitConverter.ToInt32(raw, 16);
+             if (raw.Length != 20 + count * 8L) throw new InvalidDataException($"RomFS 镜像对照表长度不对：{map}");
+             var handle = File.OpenHandle(image, FileMode.Open, FileAccess.Read, FileShare.Read, FileOptions.RandomAccess);
+-            if (RandomAccess.GetLength(handle) != length)
++            bool transferred = false;
++            try
+             {
+-                handle.Dispose();
+-                return null;
++                if (RandomAccess.GetLength(handle) != length) return null;
++                long[] offsets = new long[count];
++                Buffer.BlockCopy(raw, 20, offsets, 0, count * 8);
++                var storage = new IndexedStorage(Path.GetFullPath(Path.Combine(programDir, "romfs")), File.ReadAllBytes(index), index,
++                    OverlayFiles(Path.Combine(programDir, ImageOverlayDir)), handle, offsets);
++                transferred = true;
++                return storage;
++            }
++            finally
++            {
++                if (!transferred) handle.Dispose();
+             }
+-            long[] offsets = new long[count];
+-            Buffer.BlockCopy(raw, 20, offsets, 0, count * 8);
+-            return new IndexedStorage(Path.GetFullPath(Path.Combine(programDir, "romfs")), File.ReadAllBytes(index), index,
+-                OverlayFiles(Path.Combine(programDir, ImageOverlayDir)), handle, offsets);
+         }
+ 
+         public enum Source { Image, Directory, Missing }

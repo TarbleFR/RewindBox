@@ -14,6 +14,7 @@ on:
       - 'test/dolphin_cheat_catalog_test.py'
       - 'test/dolphin_memory_permissions_test.py'
       - 'test/dolphin_metal_shutdown_test.py'
+      - 'test/dolphin_netplay_contract_test.py'
       - 'test/dolphin_process_lifecycle_test.py'
       - 'test/achievement_translation_native_test.py'
   workflow_dispatch:
@@ -34,6 +35,7 @@ jobs:
     env:
       BUILD_NUMBER: '605'
       DOLPHIN_SHA: 7cac54161659421ed95c2cd1c0b0746539a4cd38
+      DOLPHIN_ENGINE_SHA: 0678b22da67efe193456c79b27a3922a826d7047
       HOMEBREW_NO_AUTO_UPDATE: '1'
       CCACHE_DIR: ${{ github.workspace }}/.dolphin-ccache
 
@@ -45,10 +47,10 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Select Xcode 16.4
+      - name: Select Xcode 26.3
         uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: '16.4'
+          xcode-version: '26.3'
 
       - name: Validate native integration contracts
         shell: bash
@@ -57,9 +59,15 @@ jobs:
           git diff --check
           python3 -m py_compile build-utils/patch_dolphin_internal_core_v2.py
           python3 test/dolphin_cheat_manager_test.py
+          python3 test/dolphin_controller_profile_test.py
           python3 test/dolphin_https_resource_test.py
           python3 test/dolphin_memory_permissions_test.py
+          python3 test/dolphin_netplay_contract_test.py
           python3 test/dolphin_process_lifecycle_test.py
+          xcrun clang++ -std=c++20 -fobjc-arc -fblocks -fsyntax-only -x objective-c++ \
+            -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" -target arm64-apple-ios18.0 \
+            -Ipackages/dolphin_internal_bridge/ios/Classes \
+            packages/dolphin_internal_bridge/ios/Classes/DolphinNetPlaySheet.mm
 
       - name: Prepare native toolchain
         shell: bash
@@ -74,10 +82,10 @@ jobs:
       - name: Restore compiler cache
         uses: actions/cache/restore@v4
         with:
-          key: dolphin-core-ccache-xcode16.4-${{ hashFiles('build-utils/patch_dolphin_internal_core_v2.py', 'packages/dolphin_internal_bridge/core/**') }}-${{ github.run_id }}
+          key: dolphin-core-master-0678b22d-ccache-xcode26.3-${{ hashFiles('build-utils/patch_dolphin_internal_core_v2.py', 'packages/dolphin_internal_bridge/core/**') }}-${{ github.run_id }}
           restore-keys: |
-            dolphin-core-ccache-xcode16.4-${{ hashFiles('build-utils/patch_dolphin_internal_core_v2.py', 'packages/dolphin_internal_bridge/core/**') }}-
-            dolphin-core-ccache-xcode16.4-
+            dolphin-core-master-0678b22d-ccache-xcode26.3-${{ hashFiles('build-utils/patch_dolphin_internal_core_v2.py', 'packages/dolphin_internal_bridge/core/**') }}-
+            dolphin-core-master-0678b22d-ccache-xcode26.3-
           path: .dolphin-ccache
 
       - name: Checkout pinned DolphiniOS source
@@ -88,11 +96,19 @@ jobs:
           rm -rf "$SRC"
           git init "$SRC"
           git -C "$SRC" remote add origin https://github.com/OatmealDome/dolphin-ios.git
-          git -C "$SRC" fetch --depth 1 origin "$DOLPHIN_SHA"
+          git -C "$SRC" remote add upstream https://github.com/dolphin-emu/dolphin.git
+          git -C "$SRC" fetch --shallow-since=2025-06-01 origin "$DOLPHIN_SHA"
           git -C "$SRC" checkout --detach FETCH_HEAD
-          git -C "$SRC" submodule update --init --recursive --depth 1
           test "$(git -C "$SRC" rev-parse HEAD)" = "$DOLPHIN_SHA"
-          printf 'host=%s\ndolphin=%s\n' "$GITHUB_SHA" "$DOLPHIN_SHA"             > build/dolphin-core-diagnostics/source.txt
+          git -C "$SRC" fetch --shallow-since=2025-06-01 upstream "$DOLPHIN_ENGINE_SHA"
+          git -C "$SRC" merge --no-commit --no-ff "$DOLPHIN_ENGINE_SHA" || true
+          python3 build-utils/patch_dolphin_internal_core_v2.py --resolve-merge "$DOLPHIN_ENGINE_SHA" "$SRC"
+          ! git -C "$SRC" ls-files -u | grep -q .
+          test "$(git -C "$SRC" rev-parse HEAD)" = "$DOLPHIN_SHA"
+          test "$(git -C "$SRC" rev-parse MERGE_HEAD)" = "$DOLPHIN_ENGINE_SHA"
+          git -C "$SRC" submodule sync --recursive
+          git -C "$SRC" submodule update --init --recursive --depth 1
+          printf 'host=%s\ndolphin=%s\ndolphin_engine=%s\n' "$GITHUB_SHA" "$DOLPHIN_SHA" "$DOLPHIN_ENGINE_SHA" > build/dolphin-core-diagnostics/source.txt
 
       - name: Patch and compile Dolphin Core
         shell: bash
@@ -101,6 +117,7 @@ jobs:
           SRC="$RUNNER_TEMP/dolphin-ios"
           python3 build-utils/patch_dolphin_internal_core_v2.py "$SRC"
           python3 test/dolphin_metal_shutdown_test.py
+          python3 test/dolphin_process_lifecycle_test.py
           python3 test/dolphin_cheat_catalog_test.py --upstream "$SRC"
           python3 test/achievement_translation_native_test.py --upstream "$SRC"
 
@@ -123,7 +140,24 @@ jobs:
           test "$(lipo -archs "$CORE")" = "arm64"
 
           nm -gU "$CORE" > build/dolphin-core-diagnostics/exports.txt
-          for symbol in             _neostation_dolphin_initialize             _neostation_dolphin_launch             _neostation_dolphin_menu_snapshot             _neostation_dolphin_cheats_snapshot             _neostation_dolphin_set_cheats_enabled             _neostation_dolphin_set_cheat_enabled             _neostation_dolphin_download_gecko_codes             _neostation_dolphin_set_achievement_presenter; do
+          nm "$CORE" > build/dolphin-core-diagnostics/symbols.txt
+          otool -l "$CORE" | grep -A5 LC_BUILD_VERSION | tee build/dolphin-core-diagnostics/build-version.txt
+          grep -q "minos 17.4" build/dolphin-core-diagnostics/build-version.txt
+          grep -q "sdk 26\." build/dolphin-core-diagnostics/build-version.txt
+          nm -m "$CORE" | grep -E 'OBJC_CLASS_\$_MTL4|MTLResidency' | tee build/dolphin-core-diagnostics/metal4-weak-imports.txt || true
+          grep -Fq 'OBJC_CLASS_$_MTL4RenderPassDescriptor' build/dolphin-core-diagnostics/symbols.txt
+          grep -Fq 'OBJC_CLASS_$_MTL4ArgumentTableDescriptor' build/dolphin-core-diagnostics/symbols.txt
+          grep -q "___copy_helper_block_.*FGWorkCompletedState" build/dolphin-core-diagnostics/symbols.txt
+          grep -q "___destroy_helper_block_.*FGWorkCompletedState" build/dolphin-core-diagnostics/symbols.txt
+          python3 - "$CORE" <<'PY'
+          import sys
+          from pathlib import Path
+          blob = Path(sys.argv[1]).read_bytes()
+          assert b'Dolphin/2609.0' in blob, 'Dolphin/2609.0 User-Agent missing from DolphinCore'
+          assert b'Dolphin/7cac5416' not in blob, 'Stale Dolphin/7cac5416 User-Agent still in DolphinCore'
+          PY
+          ! grep -q " _neostation_dolphin_wiimmfi_" build/dolphin-core-diagnostics/exports.txt
+          for symbol in             _neostation_dolphin_initialize             _neostation_dolphin_launch             _neostation_dolphin_menu_snapshot             _neostation_dolphin_cheats_snapshot             _neostation_dolphin_set_cheats_enabled             _neostation_dolphin_set_cheat_enabled             _neostation_dolphin_download_gecko_codes             _neostation_dolphin_set_achievement_presenter             _neostation_dolphin_netplay_abi             _neostation_dolphin_netplay_version             _neostation_dolphin_netplay_set_library_roots             _neostation_dolphin_netplay_list_local_games             _neostation_dolphin_netplay_index_list             _neostation_dolphin_netplay_decrypt_session_id             _neostation_dolphin_netplay_host             _neostation_dolphin_netplay_join             _neostation_dolphin_netplay_state             _neostation_dolphin_netplay_command             _neostation_dolphin_netplay_commit_boot             _neostation_dolphin_netplay_leave; do
             grep -q " $symbol$" build/dolphin-core-diagnostics/exports.txt
           done
 
@@ -145,6 +179,8 @@ jobs:
           identity = {
               'schema_version': 1,
               'repository': 'https://github.com/OatmealDome/dolphin-ios.git',
+              'dolphin_engine_repository': 'https://github.com/dolphin-emu/dolphin.git',
+              'dolphin_engine_revision': os.environ['DOLPHIN_ENGINE_SHA'],
               'host_commit': os.environ['GITHUB_SHA'],
               'source_revision': os.environ['DOLPHIN_SHA'],
               'sha256': hashlib.sha256(core.read_bytes()).hexdigest(),
@@ -153,6 +189,7 @@ jobs:
               'cheat_catalogues': ['Gecko/WiiRD', 'Action Replay/local INI'],
               'device_runtime_tested': False,
               'achievement_presenter': 1,
+              'netplay_abi': 1,
               'use_retro_achievements': True,
               'source_inputs': {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in [
                   Path('build-utils/patch_dolphin_internal_core_v2.py'),
@@ -179,7 +216,7 @@ jobs:
         if: always()
         uses: actions/cache/save@v4
         with:
-          key: dolphin-core-ccache-xcode16.4-${{ hashFiles('build-utils/patch_dolphin_internal_core_v2.py', 'packages/dolphin_internal_bridge/core/**') }}-${{ github.run_id }}
+          key: dolphin-core-master-0678b22d-ccache-xcode26.3-${{ hashFiles('build-utils/patch_dolphin_internal_core_v2.py', 'packages/dolphin_internal_bridge/core/**') }}-${{ github.run_id }}
           path: .dolphin-ccache
 
       - name: Upload diagnostics

@@ -22,6 +22,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)start;
 - (void)stop;
 @property(nonatomic, assign, getter=isTouchControlsEnabled) BOOL touchControlsEnabled;
+/// True while the RewindBox in-game pause menu is open: keeps the PS3 pad
+/// connected but neutral so menu gamepad navigation never leaks to the game.
+@property(nonatomic, assign, getter=isHostMenuOpen) BOOL hostMenuOpen;
 // Home / PS and Select+Start use the same NeoStation menu as the on-screen
 // action button. The embedded input path never opens a second native menu.
 @property(nonatomic, copy, nullable) dispatch_block_t menuRequested;

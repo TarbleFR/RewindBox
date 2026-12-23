@@ -1,0 +1,331 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 03506fe..0d257c8 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -7936,6 +7936,19 @@ static int rb_warm_pause_3d_on(void) {
+ static int rb_bulk_busy(void) {
+     return atomic_load_explicit(&g_rb_bulk_busy,memory_order_relaxed);
+ }
++static int rb_gpu_active(void) {
++    return atomic_load_explicit(&g_rb_gpu_active, memory_order_relaxed) != 0;
++}
++static int rb_ecore_warm_in_3d_on(void) {
++    static _Atomic int v = -1;
++    int x = atomic_load_explicit(&v, memory_order_relaxed);
++    if (x < 0) {
++        const char *e = getenv("S2A_RB_ECORE_WARM_IN_3D");
++        x = (e && !strcmp(e, "1")) ? 1 : 0;
++        atomic_store_explicit(&v, x, memory_order_relaxed);
++    }
++    return x;
++}
+ int nvn_rb_bulk_busy(void) {
+     return rb_bulk_busy();
+ }
+@@ -7996,7 +8009,10 @@ static void rb_bulk_sample(uint64_t frame) {
+     }
+     if (gvalid >= RB_HEAT_SAMPLES * 3 / 4 && gvotes * 4 >= gvalid * 3) {
+         atomic_store_explicit(&g_rb_gpu_active, !gactive, memory_order_relaxed);
+-        if (gactive) rb_msl_bg_wake();
++        if (gactive) {
++            rb_spec_invalidate_and_wake();
++            rb_msl_bg_wake();
++        }
+     }
+     // Two disjoint windows and a dead band keep single cold misses from
+     // switching the plan. A missing measurement is never a vote for recovery.
+@@ -8114,8 +8130,11 @@ static int rb_spec_level(void) {
+         rb_dev_compile_concurrency(th);
+         int startupFloor = RB_FLOOR_NONE;
+         if (why != RB_SPEC_LOW_MEMORY && rb_spec_nominal_startup(th, av)) startupFloor = RB_FLOOR_NOMINAL;
+-        else if (adaptive && th == 1 && (why == RB_SPEC_FAIR || why == RB_SPEC_COOLING) && !low &&
+-                 (av == UINT64_MAX || av > (1024ull << 20))) startupFloor = RB_FLOOR_HOT_TIER;
++        else if (adaptive && th == 1 && why == RB_SPEC_FAIR && !low &&
++                 (av == UINT64_MAX || av > (1024ull << 20)) &&
++                 (!rb_warm_pause_3d_on() ||
++                  atomic_load_explicit(&g_cur_frame, memory_order_relaxed) < 30 ||
++                  (!rb_bulk_busy() && !rb_gpu_active()))) startupFloor = RB_FLOOR_HOT_TIER;
+         int was = rb_spec_publish_plan(&g_spec_gate, level, strict ? 2 : 0, startupFloor);
+         if (strict) {
+             static unsigned lastStartup; // rb_kart_sample_mu
+@@ -14486,23 +14505,45 @@ static void rb_shadow_reflect(NvShader *sh, NSDictionary *json, NSString *source
+ }
+ // The translator's pool-feedback bitmap is an observable write even on a sampled read.
+ // Unknown or malformed bindings still require the exact path.
++// Host residency-feedback bitmaps (RO tex_pool -> dm_pool_mark) do not mutate guest memory.
++// Writable tex_pool elements, gmem_log, atomic/rw flags, and write/read_write accesses remain storage writes.
+ static int rb_first_stage_storage(NSDictionary *j) {
+     if (j[@"first_store"]) return 1;
+     if (![j[@"bindings"] isKindOfClass:NSArray.class]) return 0;
+     for (NSDictionary *binding in j[@"bindings"]) {
+         if (![binding isKindOfClass:NSDictionary.class]) continue;
++        NSString *kind = binding[@"kind"];
+         NSString *type = binding[@"msl_type"];
+-        if ([binding[@"kind"] isEqual:@"tex_pool"] ||
+-            ([binding[@"rw"] isKindOfClass:NSNumber.class] && [binding[@"rw"] boolValue]) ||
++        if ([kind isEqual:@"gmem_log"]) return 1;
++        if ([kind isEqual:@"tex_pool"]) {
++            NSString *elem = binding[@"elem"];
++            if (![elem isKindOfClass:NSString.class] ||
++                [elem containsString:@"access::write"] || [elem containsString:@"access::read_write"]) return 1;
++        }
++        if (([binding[@"rw"] isKindOfClass:NSNumber.class] && [binding[@"rw"] boolValue]) ||
+             ([binding[@"atomic"] isKindOfClass:NSNumber.class] && [binding[@"atomic"] boolValue]) ||
+             ([type isKindOfClass:NSString.class] &&
+              ([type containsString:@"access::write"] || [type containsString:@"access::read_write"]))) return 1;
+     }
+     return 0;
+ }
++static void rb_first_log_unsup(NSDictionary *j, int stage, const char *why, NSString *k, NSString *t) {
++    static _Atomic unsigned n;
++    if (atomic_load_explicit(&n, memory_order_relaxed) >= 8 || rb_first_stage_storage(j)) return;
++    unsigned idx = atomic_fetch_add_explicit(&n, 1, memory_order_relaxed) + 1;
++    if (idx > 8) return;
++    NSString *key = [j[@"key"] isKindOfClass:NSString.class] ? j[@"key"] : nil;
++    MLOG("[first-draw] unsupported sample (%u/8): key=%s stage=%d why=%s kind=%s type=%s",
++         idx, key ? key.UTF8String : "?", stage, why,
++         [k isKindOfClass:NSString.class] ? k.UTF8String : "-",
++         [t isKindOfClass:NSString.class] ? t.UTF8String : "-");
++}
+ static int rb_first_stage_ro(NSDictionary *j, int stage) {
+     NSDictionary *raster=j[@"raster"];
+-    if (j[@"geometry"] || j[@"first_store"]) return 0;
++    if (j[@"geometry"] || j[@"first_store"]) {
++        if (j[@"geometry"]) rb_first_log_unsup(j, stage, "geometry", nil, nil);
++        return 0;
++    }
+     // Position passthrough, vertex input count and UV interpolation say nothing
+     // about storage effects. Pass lifetime is checked against the live attachments.
+     if (!rb_first_recovery() && (![raster isKindOfClass:NSDictionary.class] ||
+@@ -14512,33 +14553,54 @@ static int rb_first_stage_ro(NSDictionary *j, int stage) {
+     if (![j[@"route"] isEqual:@"B"] || ![j[@"stage"] isEqual:(stage == 0 ? @"vs" : @"ps")] ||
+         ![j[@"bindings"] isKindOfClass:NSArray.class] || j[@"gs_slice"] || j[@"tess_mode"] || [j[@"writes_layer"] boolValue] ||
+         (!rb_first_recovery() && stage == 0 && (![j[@"vertex_inputs"] isKindOfClass:NSArray.class] ||
+-                        [j[@"vertex_inputs"] count] < 3))) return 0;
++                        [j[@"vertex_inputs"] count] < 3))) {
++        rb_first_log_unsup(j, stage, "stage_or_meta", j[@"route"], j[@"stage"]);
++        return 0;
++    }
+     for (NSDictionary *b in j[@"bindings"]) {
+-        if (![b isKindOfClass:NSDictionary.class]) return 0;
++        if (![b isKindOfClass:NSDictionary.class]) { rb_first_log_unsup(j, stage, "non_dict", nil, nil); return 0; }
+         NSString *k=b[@"kind"], *t=b[@"msl_type"];
+         if (![k isKindOfClass:NSString.class] || ![t isKindOfClass:NSString.class] ||
+             (b[@"atomic"] && (![b[@"atomic"] isKindOfClass:NSNumber.class] || [b[@"atomic"] boolValue])) ||
+-            (b[@"rw"] && (![b[@"rw"] isKindOfClass:NSNumber.class] || [b[@"rw"] boolValue]))) return 0;
++            (b[@"rw"] && (![b[@"rw"] isKindOfClass:NSNumber.class] || [b[@"rw"] boolValue]))) {
++            rb_first_log_unsup(j, stage, "atomic_or_rw_or_meta", k, t);
++            return 0;
++        }
+         // Dsh.PoolArrays emits dm_pool_mark for sampled texture pools, which only marks our host residency
+         // feedback bitmap (never guest memory). Skipping a single cold first draw leaves no guest side effect.
+         if ([k isEqual:@"tex_pool"]) {
+             t=b[@"elem"];
+-            if (![t isKindOfClass:NSString.class]) return 0;
++            if (![t isKindOfClass:NSString.class]) { rb_first_log_unsup(j, stage, "tex_pool_elem", k, b[@"elem"]); return 0; }
+             if (([t hasPrefix:@"texture"] || [t hasPrefix:@"depth"]) &&
+                 (![t containsString:@"access::"] || [t containsString:@"access::sample>"] || [t containsString:@"access::read>"]) &&
+                 ![t containsString:@"access::write"] && ![t containsString:@"access::read_write"]) continue;
++            rb_first_log_unsup(j, stage, "tex_pool_elem", k, t);
+             return 0;
+         }
+         if ([k isEqual:@"ubo_ptr"]) {
+-            if ([t hasPrefix:@"const device "] || [t hasPrefix:@"constant "]) continue;
++            if ([t hasPrefix:@"const device "] || [t hasPrefix:@"device const "] || [t hasPrefix:@"constant "]) continue;
++            rb_first_log_unsup(j, stage, "ubo_ptr_type", k, t);
++            return 0;
++        }
++        if ([k isEqual:@"gmem_map"]) {
++            if ([b[@"rw"] isKindOfClass:NSNumber.class] && ![b[@"rw"] boolValue] &&
++                ([t hasPrefix:@"const device "] || [t hasPrefix:@"device const "])) continue;
++            rb_first_log_unsup(j, stage, "gmem_map", k, t);
+             return 0;
+         }
++        NSString *nm = b[@"msl_name"];
++        if ([k isEqual:@"?"] && [nm isKindOfClass:NSString.class] && [nm hasSuffix:@"_cb0_40000000"]) {
++            if ([t hasPrefix:@"array<sampler,"]) continue;
++            if (([t hasPrefix:@"array<texture"] || [t hasPrefix:@"array<depth"]) &&
++                (![t containsString:@"access::"] || [t containsString:@"access::sample>"] || [t containsString:@"access::read>"]) &&
++                ![t containsString:@"access::write"] && ![t containsString:@"access::read_write"]) continue;
++        }
+         if ([k isEqual:@"samp_pool"]) {
+             t=b[@"elem"];
+-            if (![t isEqual:@"sampler"]) return 0;
++            if (![t isEqual:@"sampler"]) { rb_first_log_unsup(j, stage, "samp_pool_elem", k, t); return 0; }
+         }
+         // Reflection's argument-buffer and helper buffers must themselves be read-only.
+-        // Pointers to nested raw memory tables are excluded even through a const base.
++        // Pointers to nested raw memory tables require proven read-only rw=NO + const device/device const.
+         static NSSet *uniforms, *samplers, *sampled;
+         static dispatch_once_t once;
+         dispatch_once(&once,^{
+@@ -14548,13 +14610,16 @@ static int rb_first_stage_ro(NSDictionary *j, int stage) {
+         });
+         if ([uniforms containsObject:k] && [t hasPrefix:@"constant "]) continue;
+         if ([samplers containsObject:k] && ([t isEqual:@"sampler"] || [t hasPrefix:@"array<sampler,"])) continue;
+-        if (([k isEqual:@"sbuf"] || [k isEqual:@"sbuf_ubo"] || [k isEqual:@"sbuf_push"]) && [b[@"rw"] isKindOfClass:NSNumber.class] && [t hasPrefix:@"const device "]) continue;
++        if (([k isEqual:@"sbuf"] || [k isEqual:@"sbuf_ubo"] || [k isEqual:@"sbuf_push"]) &&
++            [b[@"rw"] isKindOfClass:NSNumber.class] &&
++            ([t hasPrefix:@"const device "] || [t hasPrefix:@"device const "])) continue;
+         if (rb_first_recovery() && ([k isEqual:@"img"] || [k isEqual:@"img_ubo"]) &&
+             [t hasPrefix:@"texture"] && [t hasSuffix:@", access::read>"]) continue;
+         if ([sampled containsObject:k] &&
+             ([t hasPrefix:@"texture"] || [t hasPrefix:@"depth"] || [t hasPrefix:@"array<texture"] || [t hasPrefix:@"array<depth"]) &&
+             (![t containsString:@"access::"] || [t containsString:@"access::sample>"] || [t containsString:@"access::read>"]) &&
+             ![t containsString:@"access::write"] && ![t containsString:@"access::read_write"]) continue;
++        rb_first_log_unsup(j, stage, "binding", k, t);
+         return 0;
+     }
+     return 1;
+@@ -20000,9 +20065,11 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+         }
+         if (rb_cold_worker && atomic_load(&g_fu_waiting)) continue;
+         long i = -1;
++        BOOL active3d = rb_bulk_busy() || (rb_warm_pause_3d_on() && rb_gpu_active());
+         BOOL limited = background && rb_gov_on() && rb_gov_all_nvn2();
+         BOOL capacity = !limited || rb_registered_capacity();
+         BOOL stageOnlyCap = !capacity && rb_stage_warm_over_cap_on() &&
++                            !active3d && rb_cached_thermal() == 0 &&
+                             rb_ios_prewarm_headroom_ok() && rb_metal_working_room() && rb_lowva_shader_ok(0);
+         // Even if a promoted row is over the optional cache quota, allow the
+         // primary nominal startup worker to claim it through its normal lease.
+@@ -20044,12 +20111,12 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+         }
+         BOOL yieldToRegistration = specYield && i < 0 && ((w != 0 && g_wu_q.count) || observedBusy);
+         // Preserve the cursor and the priority queue. Already registered pairs still drain,
+-        // while E-core utility workers keep warming archived PSOs and translated Metal shader
+-        // libraries at thermal <= 1 with healthy headroom instead of starving in active 3D.
+-        BOOL ecoreWarmOk = rb_cached_thermal() <= 1 &&
++        // while blind manifest scanning and speculative route hints pause during active 3D
++        // gameplay (including sustained >= 12 ms 30 Hz GPU play) unless S2A_RB_ECORE_WARM_IN_3D=1.
++        BOOL ecoreWarmOk = rb_ecore_warm_in_3d_on() && rb_cached_thermal() <= 1 &&
+             !NSProcessInfo.processInfo.isLowPowerModeEnabled &&
+             rb_ios_prewarm_headroom_ok() && rb_metal_working_room();
+-        BOOL pauseBulk = background && !required && i < 0 && rb_bulk_busy() &&
++        BOOL pauseBulk = background && !required && i < 0 && active3d &&
+             !g_wu_q.count && !rb_ref_path() && !ecoreWarmOk &&
+             (rb_warm_pause_3d_on() ||
+              (!atomic_load_explicit(&g_rb_next_row,memory_order_relaxed) &&
+@@ -20275,7 +20342,8 @@ static void warm_task_(WarmTask *t) {
+     if (!skipPso && rb_pso_cap_on() && t->kind && !t->reference && !context && !t->recent && !rb_par_task_archived(t)) {
+         skipPso = YES;
+     }
+-    if (!skipPso && t->kind && !t->reference && !context && rb_bulk_busy() && !rb_par_task_archived(t)) {
++    BOOL active3d = rb_bulk_busy() || (rb_warm_pause_3d_on() && rb_gpu_active());
++    if (!skipPso && t->kind && !t->reference && !context && active3d && !rb_par_task_archived(t)) {
+         skipPso = YES;
+     }
+     if (skipPso) {
+@@ -20283,7 +20351,8 @@ static void warm_task_(WarmTask *t) {
+             (dm_focus_now() == 1 && rb_ios_prewarm_headroom_ok() && rb_metal_working_room() &&
+              !atomic_load(&g_fu_waiting) &&
+              !NSProcessInfo.processInfo.isLowPowerModeEnabled &&
+-             rb_cached_thermal() <= 1);
++             !active3d && rb_cached_thermal() == 0 &&
++             (stageOnly || RB_PAR_PREOPEN_ROOM()));
+         if (warmStages) {
+             @autoreleasepool {
+                 if (t->kind == 2 && t->key.length) (void)warm_shader(t->key, 5);
+diff --git a/graphics/nvn/gfx/nvn/rb_spec_gate.h b/graphics/nvn/gfx/nvn/rb_spec_gate.h
+index f9d17c6..0ab8852 100644
+--- a/graphics/nvn/gfx/nvn/rb_spec_gate.h
++++ b/graphics/nvn/gfx/nvn/rb_spec_gate.h
+@@ -40,10 +40,7 @@ static inline int rb_spec_tier(int why) {
+     return why == RB_SPEC_CLEAR ? RB_SPEC_RUN : RB_SPEC_ONE;
+ }
+ static inline int rb_spec_thermal_tier(int reason, int thermal, int strict) {
+-    if (strict && thermal >= 2) return RB_SPEC_HOLD;
+-    if (strict && thermal == 1)
+-        return (reason == RB_SPEC_HOT || reason == RB_SPEC_LOW_MEMORY) ? RB_SPEC_HOLD : RB_SPEC_ONE;
+-    return rb_spec_tier(reason);
++    return strict && thermal >= 1 ? RB_SPEC_HOLD : rb_spec_tier(reason);
+ }
+ // The synchronous foreground preparation (the first submission waits for it)
+ // uses worker 0 under either startup floor. The optional background hot tier
+diff --git a/graphics/nvn/tests/rb_first_draw_flight.inc b/graphics/nvn/tests/rb_first_draw_flight.inc
+index 06e3fe0..34900bb 100644
+--- a/graphics/nvn/tests/rb_first_draw_flight.inc
++++ b/graphics/nvn/tests/rb_first_draw_flight.inc
+@@ -132,11 +132,27 @@ static void rb_test_first_draw(void) {
+         CHECK(!rb_first_stage_ro(j,st) && rb_first_stage_storage(j),"stage %d storage write is critical",st);
+         j[@"bindings"]=@[@{@"kind":@"tex_pool",@"msl_type":@"constant spvPool_t*",@"elem":@"texture2d<float>"},
+                          @{@"kind":@"ubo_ptr",@"msl_type":@"const device uint*"}];
+-        CHECK(rb_first_stage_ro(j,st),"read-only texture pool and ubo_ptr are eligible (dm_pool_mark is host residency feedback only)");
++        CHECK(rb_first_stage_ro(j,st) && !rb_first_stage_storage(j),"read-only texture pool and ubo_ptr are eligible (dm_pool_mark is host residency feedback only)");
+         j[@"bindings"]=@[@{@"kind":@"tex_pool",@"msl_type":@"constant spvPool_t*",@"elem":@"texture2d<float, access::write>"}];
+-        CHECK(!rb_first_stage_ro(j,st),"writable texture pool element is not eligible");
+-        j[@"bindings"]=@[@{@"kind":@"unknown",@"msl_type":@"constant uint*"}];
+-        CHECK(!rb_first_stage_ro(j,st),"unknown stage resource fails closed");
++        CHECK(!rb_first_stage_ro(j,st) && rb_first_stage_storage(j),"writable texture pool element is not eligible");
++        j[@"bindings"]=@[@{@"kind":@"gmem_map",@"msl_type":@"device const E*",@"rw":@NO},
++                         @{@"kind":@"gmem_map",@"msl_type":@"const device E*",@"rw":@NO}];
++        CHECK(rb_first_stage_ro(j,st) && !rb_first_stage_storage(j),"read-only gmem_map is eligible");
++        j[@"bindings"]=@[@{@"kind":@"gmem_map",@"msl_type":@"device const E*",@"rw":@YES}];
++        CHECK(!rb_first_stage_ro(j,st) && rb_first_stage_storage(j),"writable gmem_map stays critical");
++        j[@"bindings"]=@[@{@"kind":@"gmem_map",@"msl_type":@"device E*",@"rw":@NO}];
++        CHECK(!rb_first_stage_ro(j,st),"mutable pointer gmem_map fails closed");
++        j[@"bindings"]=@[@{@"kind":@"gmem_map",@"msl_type":@"device const E*"}];
++        CHECK(!rb_first_stage_ro(j,st),"gmem_map without explicit rw=@NO fails closed");
++        j[@"bindings"]=@[@{@"kind":@"gmem_log",@"msl_type":@"device atomic_uint*",@"rw":@YES}];
++        CHECK(!rb_first_stage_ro(j,st) && rb_first_stage_storage(j),"gmem_log write bitmap stays critical");
++        j[@"bindings"]=@[@{@"kind":@"?",@"msl_name":@"vp_s_cb0_40000000",@"msl_type":@"array<sampler, 8>"}];
++        CHECK(rb_first_stage_ro(j,st),"read-only dynamic _cb0_40000000 sampler array is eligible");
++        j[@"bindings"]=@[@{@"kind":@"?",@"msl_name":@"fp_other",@"msl_type":@"constant uint*"}];
++        CHECK(!rb_first_stage_ro(j,st),"untyped non-cb0_40000000 binding fails closed");
++        j[@"bindings"]=@[@{@"kind":@"tex_pool",@"msl_type":@"constant spvPool_t*",@"elem":@"texture2d<float>"},
++                         @{@"kind":@"unknown",@"msl_type":@"constant uint*"}];
++        CHECK(!rb_first_stage_ro(j,st) && !rb_first_stage_storage(j),"unknown stage resource fails closed without misclassifying RO tex_pool as storage");
+     }
+ 
+     uint64_t original_frame=atomic_load(&g_cur_frame);
+diff --git a/graphics/nvn/tests/t_rb_spec_gate.c b/graphics/nvn/tests/t_rb_spec_gate.c
+index a091bed..56de4f0 100644
+--- a/graphics/nvn/tests/t_rb_spec_gate.c
++++ b/graphics/nvn/tests/t_rb_spec_gate.c
+@@ -120,23 +120,17 @@ static void kart_limits(void) {
+     rb_spec_publish_limit(&gate,rb_spec_thermal_tier(RB_SPEC_CLEAR,0,1),2);
+     int a = rb_spec_admit(&gate,0), b = rb_spec_admit(&gate,4);
+     assert(a && b && !rb_spec_admit(&gate,0));
+-    rb_spec_publish_limit(&gate,rb_spec_thermal_tier(RB_SPEC_CLEAR,1,1),2);
+-    assert(atomic_load(&gate.level) == RB_SPEC_ONE && !rb_spec_extend_batch(&gate));
+-    for (int thermal=2; thermal<=3; thermal++) {
++    for (int thermal=1; thermal<=3; thermal++) {
+         rb_spec_publish_limit(&gate,rb_spec_thermal_tier(RB_SPEC_CLEAR,thermal,1),2);
+         assert(!rb_spec_admit(&gate,0) && !rb_spec_extend_batch(&gate));
+     }
+     rb_spec_release(&gate,&a); rb_spec_release(&gate,&b);
+     assert(!rb_spec_admit(&gate,0));
+-    rb_spec_publish_limit(&gate,rb_spec_thermal_tier(RB_SPEC_CLEAR,1,1),2);
+-    a = rb_spec_admit(&gate,0);
+-    assert(a && !rb_spec_admit(&gate,0) && !rb_spec_admit(&gate,1));
+-    rb_spec_release(&gate,&a);
+     rb_spec_publish_limit(&gate,rb_spec_thermal_tier(RB_SPEC_CLEAR,0,1),2);
+     a = rb_spec_admit(&gate,1);
+     assert(a); rb_spec_release(&gate,&a);
+     rb_spec_publish(&gate,RB_SPEC_RUN);
+-    puts("PASS 24 MiB/4096 PSOs, 300 s idle, inclusive headroom thresholds, fixed total, shared two lanes, one E-core at Fair, zero at Serious+");
++    puts("PASS 24 MiB/4096 PSOs, 300 s idle, inclusive headroom thresholds, fixed total, shared two lanes, zero at Fair+");
+ }
+ static void startup_parallelism(void) {
+     rb_spec_gate local=RB_SPEC_GATE_INITIALIZER;
+@@ -159,15 +153,13 @@ static void startup_parallelism(void) {
+     rb_spec_publish_limit(&local,RB_SPEC_HOLD,2);
+     assert(!rb_spec_admit_startup(&local,0,1));
+ }
+-// Rows the game registered are requested work. The strict policy keeps one E-core
+-// optional lane at Fair with healthy memory and parks optional work at Serious+.
++// Rows the game registered are requested work. The strict policy holds every
++// optional row from Fair on (rb_spec_thermal_tier), and these lanes are what
++// stays open beside it.
+ static void registered_lanes(void) {
+-    assert(rb_spec_thermal_tier(rb_spec_reason(0, 0, UINT64_MAX, 0), 0, 1) == RB_SPEC_RUN);
+-    assert(rb_spec_thermal_tier(rb_spec_reason(1, 0, UINT64_MAX, 0), 1, 1) == RB_SPEC_ONE);
+-    assert(rb_spec_thermal_tier(RB_SPEC_LOW_MEMORY, 1, 1) == RB_SPEC_HOLD);
+     for (int thermal = 0; thermal < 4; ++thermal) {
+-        if (thermal >= 2)
+-            assert(rb_spec_thermal_tier(rb_spec_reason(thermal, 0, UINT64_MAX, 0), thermal, 1) == RB_SPEC_HOLD);
++        assert(rb_spec_thermal_tier(rb_spec_reason(thermal, 0, UINT64_MAX, 0), thermal, 1) ==
++               (thermal ? RB_SPEC_HOLD : RB_SPEC_RUN));
+         assert(!rb_spec_registered_worker(thermal, -1));   // a caller outside the worker pool
+         assert(!rb_spec_registered_worker(thermal, 2) && !rb_spec_registered_worker(thermal, 3));
+     }

@@ -45,6 +45,8 @@ void main() {
       InterfaceStyleLocale.sectionColors,
       InterfaceStyleLocale.styleNeoStation,
       InterfaceStyleLocale.sidePanel,
+      InterfaceStyleLocale.systemBubbles,
+      InterfaceStyleLocale.systemTitles,
       InterfaceStyleLocale.apply,
       InterfaceStyleLocale.resetDefaults,
       InterfaceStyleLocale.valuePercent,

@@ -1,0 +1,284 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 3f9771497..b2ef75f9b 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -12468,7 +12468,10 @@ static nvn_hmap g_rt_seen = {.klen = 8};
+ //   fresh this frame is made again next frame whatever object views it. Key: {storage address, format}
+ typedef struct { uint64_t mem, fmt; } rt_mem_key;
+ static nvn_hmap g_rt_seen_mem = {.klen = sizeof(rt_mem_key)};
++static _Atomic int g_rb_first_fresh_mem_opt;
++static int rb_first_fresh_mem_on(void) { return rb_pacing_setting(&g_rb_first_fresh_mem_opt, "S2A_RB_FIRST_FRESH_MEM"); }
+ static nvn_hmap g_rt_fresh = {.klen = 8};   // serials started fresh in g_rt_history_frame (clear / full coverage)
++static nvn_hmap g_rt_fresh_mem = {.klen = sizeof(rt_mem_key)};   // RewindBox (patch 0460): {mem, fmt} started fresh this frame (for per-frame aliased RT serials)
+ static uint64_t g_rt_history_frame;
+ static int g_rt_history_valid;
+ // Only the serialized submit/replay thread touches these tables. Finalize is
+@@ -12483,6 +12486,7 @@ static uint32_t rt_history_frame(void) {
+              (unsigned long long)frame, g_rt_fresh.n, g_rt_fresh.cap, g_rt_seen.n, g_rt_seen.cap);
+         first_skip_window(frame); }
+     nvn_hm_clear(&g_rt_fresh, NULL);
++    nvn_hm_clear(&g_rt_fresh_mem, NULL);
+     if (!g_rt_history_valid || frame < g_rt_history_frame || ((frame + 1) >> 32) != ((g_rt_history_frame + 1) >> 32)) {
+         nvn_hm_clear(&g_rt_seen, NULL); nvn_hm_clear(&g_rt_seen_mem, NULL);   // reset / 32-bit tag wrap: rebuild the previous-frame evidence
+     } else for (int t = 0; t < 2; t++) { nvn_hmap *h = t ? &g_rt_seen_mem : &g_rt_seen;
+@@ -12500,13 +12504,22 @@ static void rt_fresh_mark(const tex_t *t) {
+     if (!t || !t->serial || !first_skip_on()) return;
+     rt_history_frame();
+     nvn_hm_put(&g_rt_fresh, &t->serial, (void *)1);   // current-frame membership; never store the empty-slot value at tag wrap
++    if (t->mem && rb_first_fresh_mem_on()) {
++        rt_mem_key mk = {(uint64_t)(uintptr_t)t->mem, t->d.format};
++        nvn_hm_put(&g_rt_fresh_mem, &mk, (void *)1);
++    }
+ }
+ // Started fresh this frame: in this pass or an earlier one (a G-buffer cleared by its first pass and loaded by the next ones is made again every frame). A temporal history or an
+ //   accumulation target is never cleared, so it never qualifies (mhrise 10-26: requiring this very pass refused 225 of 256 first uses)
+ static int rt_fresh_now(const tex_t *t) {
+     if (!t) return 1;
+     rt_history_frame();
+-    return nvn_hm_get(&g_rt_fresh, &t->serial) != NULL;
++    if (nvn_hm_get(&g_rt_fresh, &t->serial) != NULL) return 1;
++    if (t->mem && rb_first_fresh_mem_on()) {
++        rt_mem_key mk = {(uint64_t)(uintptr_t)t->mem, t->d.format};
++        return nvn_hm_get(&g_rt_fresh_mem, &mk) != NULL;
++    }
++    return 0;
+ }   // render target serial → the game frames (+1) it was last / previously attached at, packed in the high / low 32 bits (submit thread only)
+ static void rt_seen_put(nvn_hmap *h, const void *key, uint64_t f) {
+     uint64_t v = (uint64_t)(uintptr_t)nvn_hm_get(h, key);
+@@ -19043,7 +19056,7 @@ static uint64_t g_rb_first_refused[RB_FIRST_REFUSAL_COUNT];
+ static uint64_t g_rb_first_pass_why[RB_FPASS_COUNT];
+ static uint64_t g_rb_first_basic_why[RB_FBASIC_COUNT];
+ static uint32_t g_rb_first_basic_flags;
+-static _Atomic int g_rb_first_lazy_clear_opt, g_rb_first_stencil_ro_opt, g_rb_first_defer_enqueue_opt, g_rb_first_view_relax_opt, g_rb_first_vis_dead_opt, g_rb_first_copy_span_opt, g_rb_first_small_safe_opt, g_rb_first_flight_window_opt;
++static _Atomic int g_rb_first_lazy_clear_opt, g_rb_first_stencil_ro_opt, g_rb_first_defer_enqueue_opt, g_rb_first_view_relax_opt, g_rb_first_vis_dead_opt, g_rb_first_copy_span_opt, g_rb_first_small_safe_opt, g_rb_first_flight_window_opt, g_rb_first_depth_only_opt;
+ static int rb_first_lazy_clear_on(void) { return rb_pacing_setting(&g_rb_first_lazy_clear_opt, "S2A_RB_FIRST_LAZY_CLEAR"); }
+ static int rb_first_stencil_ro_on(void) { return rb_pacing_setting(&g_rb_first_stencil_ro_opt, "S2A_RB_FIRST_STENCIL_RO"); }
+ static int rb_first_defer_enqueue_on(void) { return rb_pacing_setting(&g_rb_first_defer_enqueue_opt, "S2A_RB_FIRST_DEFER_ENQUEUE"); }
+@@ -19052,6 +19065,7 @@ static int rb_first_vis_dead_on(void) { return rb_pacing_setting(&g_rb_first_vis
+ static int rb_first_copy_span_on(void) { return rb_pacing_setting(&g_rb_first_copy_span_opt, "S2A_RB_FIRST_COPY_SPAN"); }
+ static int rb_first_small_safe_on(void) { return rb_pacing_setting(&g_rb_first_small_safe_opt, "S2A_RB_FIRST_SMALL_SAFE"); }
+ static int rb_first_flight_window_on(void) { return rb_pacing_setting(&g_rb_first_flight_window_opt, "S2A_RB_FIRST_FLIGHT_WINDOW"); }
++static int rb_first_depth_only_on(void) { return rb_pacing_setting(&g_rb_first_depth_only_opt, "S2A_RB_FIRST_DEPTH_ONLY"); }
+ static int rb_first_reject(int cause) { ++g_rb_first_refused[cause]; return 0; }
+ static int rb_first_pass_no(int cause) { ++g_rb_first_pass_why[cause]; return 0; }
+ static int rb_first_basic_no(int sub, uint32_t fmask) { ++g_rb_first_basic_why[sub]; g_rb_first_basic_flags |= fmask; return rb_first_pass_no(RB_FPASS_BASIC); }
+@@ -30878,11 +30892,16 @@ static int rb_first_scene(const p_draw_idx *di) {
+                      (g_rp_layered ? 1u << 10 : 0u) |
+                      ((g_fbc.pending || g_fbc.forcing || g_fbt.on) ? 1u << 11 : 0u);
+     if (fmask) return rb_first_basic_no(RB_FBASIC_FLAG, fmask);
+-    if (!R.has_rt || R.rt.n < 1 || R.rt.n > 8) return rb_first_basic_no(RB_FBASIC_RT0, 0);
++    const int recovery=rb_first_recovery();
++    const tex_t *depth=R.has_rt ? R.rt.depth : NULL;
++    // RewindBox (patch 0460): admit dynamic per-frame cleared & recurring depth-only passes
++    // (shadow maps with R.rt.n == 0 and Z-prepasses with chmask == 0) while keeping non-writing,
++    // unseen, unfresh, fullscreen-clear, stencil-writing, and display-target passes exact.
++    const int depth_only_ok=recovery && rb_first_depth_only_on() && depth && S.ds.dw &&
++                            !(depth->d.flags & NVN_TEXTURE_FLAGS_DISPLAY);
++    if (!R.has_rt || R.rt.n > 8 || (R.rt.n < 1 && !depth_only_ok)) return rb_first_basic_no(RB_FBASIC_RT0, 0);
+     if (S.ds.st && (!rb_first_stencil_ro_on() || rb_first_stencil_writes()))
+         return rb_first_pass_no(RB_FPASS_STENCIL_WR);
+-    const int recovery=rb_first_recovery();
+-    const tex_t *depth=R.rt.depth;
+     if (!recovery && (di->ind || S.nattr < 3 || !depth || !S.ds.dt ||
+                       S.ds.df == NVN_DEPTH_FUNC_ALWAYS || S.ds.df == NVN_DEPTH_FUNC_NEVER))
+         return rb_first_basic_no(RB_FBASIC_NOREC, 0);
+@@ -30929,7 +30948,11 @@ static int rb_first_scene(const p_draw_idx *di) {
+         if (recovery && !rt_seen_steady(t)) recurring=0;
+         visible=1;
+     }
+-    if (!visible) return rb_first_pass_no(RB_FPASS_NO_VISIBLE); // Includes the actual depth-only prepass.
++    if (!visible) {
++        if (depth_only_ok)
++            return rt_seen_steady(depth) ? 1 : rb_first_pass_no(di->ind ? RB_FPASS_INDIRECT_UNSEEN : RB_FPASS_NOT_RECURRING);
++        return rb_first_pass_no(RB_FPASS_NO_VISIBLE); // Includes the actual depth-only prepass.
++    }
+     // With unknown indirect arguments, only use recurring targets. In particular
+     // a newly bound one-shot texture cannot qualify merely by being an MRT.
+     if (di->ind && !recurring) return rb_first_pass_no(RB_FPASS_INDIRECT_UNSEEN);
+@@ -31539,6 +31562,12 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+     rb_bi_note(pr->sh[0], dw, di);   // RewindBox (patch 0066): an indirect draw's base instance, read once its submission has run
+     // A draw with 0 primitives (the game does send count=0) draws no pixels, so skip encoding; Metal requires the count to be non-zero, otherwise the validation layer aborts on the spot (measured on the camp / wilderness / combat pages)
+     draw_emit(en, mp, prim, dw, di, mdx);
++    // RewindBox (patch 0460): once a full-screen covering first draw (rb_cover_load) actually emits,
++    // every covered colour slot was overwritten this frame; mark it fresh like upstream fz_load_covers.
++    if (rb_cov_wait && g_rb_cov_mask && rb_first_fresh_mem_on()) {
++        for (int i = 0; i < R.rt.n && i < 8; i++)
++            if ((g_rb_cov_mask & (1u << i)) && R.rt.color[i]) rt_fresh_mark(R.rt.color[i]);
++    }
+     if (di && di->count>6 && S.ds.dt && rb_first_draw_on() && rb_first_mrt() &&
+         pr->sh[0] && pr->sh[1] && pr->sh[0]->rb_first_ro && pr->sh[1]->rb_first_ro &&
+         pr->sh[1]->rf.color_known && __builtin_popcount(pr->sh[1]->rf.color_mask)>=2) {
+@@ -32868,6 +32897,17 @@ static int rb_d32_copy_via_scratch(const p_copy_t2t *c, id<MTLTexture> src, id<M
+     return 1;
+ }
+ 
++// RewindBox (patch 0460): propagate per-frame freshness across whole base-level resolves and copies
++// from an already-fresh source (e.g. MSAA resolve or full-target blit into a loaded follow-up RT).
++static void rb_copy_mark_fresh(const p_copy_t2t *c, const p_copy_t2t *guest, unsigned dl, unsigned dz0, int whole_resolve) {
++    if (!rb_first_fresh_mem_on() || !c || !c->src || !c->dst || c->dst == c->src || dl || dz0) return;
++    if (!whole_resolve) {
++        if (!guest || c->dst->d.target == 2 || guest->dr.xoffset || guest->dr.yoffset || guest->dr.zoffset ||
++            guest->dr.width != (int)c->dst->d.width || guest->dr.height != (int)c->dst->d.height) return;
++    }
++    if (rt_fresh_now(c->src)) rt_fresh_mark(c->dst);
++}
++
+ static void copy_t2t_(const p_copy_t2t *c, const p_copy_t2t *guest) {
+     if (fold_copy_skip(c->src, "texture copy source") || fold_copy_skip(c->dst, "texture copy destination")) return;
+     if (c->src) xv_check(c->src->serial, c->has_sv && c->sv.set_levels ? c->sv.base_level : 0, c->has_sv && c->sv.set_layers ? c->sv.min_layer : 0, "texture copy source");
+@@ -32893,6 +32933,7 @@ static void copy_t2t_(const p_copy_t2t *c, const p_copy_t2t *guest) {
+             if (rb_d32_copy_via_scratch(c, s, d, sl, sz0, dl, dz0)) {
+                 pkg_gpu_wrote(c->dst, dl, dz0 + c->dr.zoffset, 1, guest->dr.xoffset, guest->dr.yoffset,
+                               guest->dr.width, guest->dr.height);
++                rb_copy_mark_fresh(c, guest, dl, dz0, 0);
+                 ++copied;
+                 if (!(copied & (copied - 1))) MLOG("[rscale] D32 scratch copies=%llu", (unsigned long long)copied);
+                 return;
+@@ -32910,9 +32951,13 @@ static void copy_t2t_(const p_copy_t2t *c, const p_copy_t2t *guest) {
+     if (c->flags & DM_COPY_RESOLVE) {   // Downsample: multisample resolve into the single-sample destination (depth takes sample 0); with equal sample counts it is a plain whole copy
+         if (s.sampleCount == d.sampleCount && s.pixelFormat == d.pixelFormat && s.width == d.width && s.height == d.height) {
+             enc_b_copy_texture(blit(), s, sz0, sl, MTLOriginMake(0, 0, 0), MTLSizeMake(s.width, s.height, 1), d, dz0, dl, MTLOriginMake(0, 0, 0));
++            rb_copy_mark_fresh(c, guest, dl, dz0, 1);
++            return;
++        }
++        if (s.sampleCount > 1 && d.sampleCount == 1 && s.pixelFormat == d.pixelFormat && (s.width != d.width || s.height != d.height) && copy_resolve_scaled(c, s, d, sl, sz0, dl, dz0)) {
++            rb_copy_mark_fresh(c, guest, dl, dz0, 1);
+             return;
+         }
+-        if (s.sampleCount > 1 && d.sampleCount == 1 && s.pixelFormat == d.pixelFormat && (s.width != d.width || s.height != d.height) && copy_resolve_scaled(c, s, d, sl, sz0, dl, dz0)) return;
+         if (s.sampleCount <= 1 || d.sampleCount != 1 || s.pixelFormat != d.pixelFormat || s.width != d.width || s.height != d.height) {
+             RED_ONCE(72, "Downsample case not implemented: %lux%lu %lu samples format %lu → %lux%lu %lu samples format %lu", (unsigned long)s.width, (unsigned long)s.height, (unsigned long)s.sampleCount,
+                      (unsigned long)s.pixelFormat, (unsigned long)d.width, (unsigned long)d.height, (unsigned long)d.sampleCount, (unsigned long)d.pixelFormat);
+@@ -32927,6 +32972,7 @@ static void copy_t2t_(const p_copy_t2t *c, const p_copy_t2t *guest) {
+         a.loadAction = MTLLoadActionLoad; a.storeAction = MTLStoreActionStoreAndMultisampleResolve;
+         if (depth) rp.depthAttachment.depthResolveFilter = MTLMultisampleDepthResolveFilterSample0;
+         ser_gate(); id encoder=enc_r_begin(rp); gp_render_source(encoder,"msaa-resolve"); enc_r_end(encoder);
++        rb_copy_mark_fresh(c, guest, dl, dz0, 1);
+         return;
+     }
+     PD("t src=%llu lv%u sl%u xyz=%d,%d,%d dst=%llu lv%u sl%u xyz=%d,%d,%d size=%d,%d,%d", c->src->serial, sl, sz0, c->sr.xoffset, c->sr.yoffset, c->sr.zoffset,
+@@ -32940,7 +32986,7 @@ static void copy_t2t_(const p_copy_t2t *c, const p_copy_t2t *guest) {
+     if ((c->sr.width != c->dr.width || c->sr.height != c->dr.height || s.pixelFormat != d.pixelFormat || (c->flags & (NVN_COPY_FLAGS_MIRROR_X_BIT | NVN_COPY_FLAGS_MIRROR_Y_BIT))) && !s3 && !d3
+         && (c->sr.depth ? c->sr.depth : 1) == (c->dr.depth ? c->dr.depth : 1)
+         && !(c->flags & ~(NVN_COPY_FLAGS_ENGINE_2D_BIT | NVN_COPY_FLAGS_LINEAR_FILTER_BIT | NVN_COPY_FLAGS_MIRROR_X_BIT | NVN_COPY_FLAGS_MIRROR_Y_BIT))
+-        && copy_t2t_draw(s, d, sl, sz0, dl, dz0, &c->sr, &c->dr, !!(c->flags & NVN_COPY_FLAGS_LINEAR_FILTER_BIT), c->flags)) return;   // format change / scaling / mirroring: draw it (see copy_t2t_draw)
++        && copy_t2t_draw(s, d, sl, sz0, dl, dz0, &c->sr, &c->dr, !!(c->flags & NVN_COPY_FLAGS_LINEAR_FILTER_BIT), c->flags)) { rb_copy_mark_fresh(c, guest, dl, dz0, 0); return; }   // format change / scaling / mirroring: draw it (see copy_t2t_draw)
+     if (c->sr.width != c->dr.width || c->sr.height != c->dr.height || (c->sr.depth ? c->sr.depth : 1) != (c->dr.depth ? c->dr.depth : 1) || (c->flags & ~NVN_COPY_FLAGS_ENGINE_2D_BIT & ~NVN_COPY_FLAGS_LINEAR_FILTER_BIT)
+         || s.pixelFormat != d.pixelFormat || s3 != d3) {
+         RED_ONCE(33, "texture→texture copy case not implemented: %dx%dx%d→%dx%dx%d flags %#x format %lu→%lu 3D %d→%d", c->sr.width, c->sr.height, c->sr.depth, c->dr.width, c->dr.height, c->dr.depth,
+@@ -32953,6 +32999,7 @@ static void copy_t2t_(const p_copy_t2t *c, const p_copy_t2t *guest) {
+     else
+         for (int z = 0; z < nz; z++)
+             enc_b_copy_texture(b, s, sz0 + c->sr.zoffset + z, sl, MTLOriginMake(c->sr.xoffset, c->sr.yoffset, 0), MTLSizeMake(c->sr.width, c->sr.height, 1), d, dz0 + c->dr.zoffset + z, dl, MTLOriginMake(c->dr.xoffset, c->dr.yoffset, 0));
++    rb_copy_mark_fresh(c, guest, dl, dz0, 0);
+     // Diagnostic DM_NVN_T2T_TRACE=WxH:file: after each copy into an RGBA16F texture of that size, copy the result once more into a trace buffer on the GPU timeline (frame numbers kept on the CPU side); after 240 copies write the file
+     { static int on = -1; static uint32_t tw, th; static const char *tf; static id<MTLBuffer> tb; static int tn; static uint64_t tfr[240], from;
+       if (on < 0) { const char *e = getenv("DM_NVN_T2T_TRACE"), *fe = getenv("DM_NVN_T2T_FROM"); on = e && sscanf(e, "%ux%u", &tw, &th) == 2 && (tf = strchr(e, ':')) && *++tf; from = fe ? strtoull(fe, NULL, 10) : 0; }
+@@ -33087,6 +33134,8 @@ static void clear_tex_impl(const p_clear_tex *c, int track_depth) {
+         else rp.colorAttachments[0].clearColor = color;
+         ser_gate(); id encoder=enc_r_begin(rp); gp_render_source(encoder,"clear-texture"); enc_r_end(encoder);
+     }
++    // RewindBox (patch 0460): a whole-level full-mask ClearTexture at base level/slice 0 starts the target fresh.
++    if (c->tex && !lv && !l0 && !c->r.zoffset && rb_first_fresh_mem_on()) rt_fresh_mark(c->tex);
+ }
+ static void clear_tex(const p_clear_tex *c) { clear_tex_impl(c, 0); }
+ static void clear_tex_replay(const p_clear_tex *c) {
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index e35a818d2..31bcd75a6 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -278,7 +278,7 @@ int nvn_be_shutdown_session(void) {
+     os_unfair_lock_unlock(&g_pso_mtk_lock);                             //   mesh pipeline of a closed session alive for the process; a RewindBox guest's process goes on to the next session
+     [g_mtk_drawn removeAllObjects];
+     nvn_hm_clear(&g_pso_fail, hm_rel); nvn_hm_clear(&g_pso_retry, hm_rel);
+-    nvn_hm_clear(&g_ir, free); nvn_hm_clear(&g_rt_seen, NULL); nvn_hm_clear(&g_rt_seen_mem, NULL); nvn_hm_clear(&g_rt_fresh, NULL);
++    nvn_hm_clear(&g_ir, free); nvn_hm_clear(&g_rt_seen, NULL); nvn_hm_clear(&g_rt_seen_mem, NULL); nvn_hm_clear(&g_rt_fresh, NULL); nvn_hm_clear(&g_rt_fresh_mem, NULL);
+     memset(g_rt_sticky, 0, sizeof g_rt_sticky); g_rt_sticky_n = 0;   // RewindBox (patch 0049): storage drawn into belongs to this session's guest memory (rt_sticky_add)
+     g_rt_history_frame = 0; g_rt_history_valid = 0;
+     for (int i = 0; i < PSO_PEND_MAX; i++) { g_pp[i].ps = nil; g_pp[i].error = nil; g_pp[i].used = g_pp[i].done = g_pp[i].late = 0; }
+@@ -287,6 +287,7 @@ int nvn_be_shutdown_session(void) {
+     atomic_store(&g_rb_first_recovery_option,0); atomic_store(&g_rb_first_draw_option,0); g_rb_first_ro=nil; g_rb_first_indexed=NULL;
+     atomic_store(&g_rb_first_lazy_clear_opt,0); atomic_store(&g_rb_first_stencil_ro_opt,0); atomic_store(&g_rb_first_defer_enqueue_opt,0); atomic_store(&g_rb_first_view_relax_opt,0);
+     atomic_store(&g_rb_first_vis_dead_opt,0); atomic_store(&g_rb_first_copy_span_opt,0); atomic_store(&g_rb_first_small_safe_opt,0); atomic_store(&g_rb_first_flight_window_opt,0);
++    atomic_store(&g_rb_first_fresh_mem_opt,0); atomic_store(&g_rb_first_depth_only_opt,0);
+     atomic_store(&g_rb_warm_idle_default_opt,0); atomic_store(&g_rb_warm_idle_since,0);
+     g_rb_first_snap=g_rb_first_live=NULL; g_rb_first_st_live[0]=g_rb_first_st_live[1]=NULL; g_rb_first_st_snap[0]=g_rb_first_st_snap[1]=NULL;
+     memset(g_rb_first_refused,0,sizeof g_rb_first_refused);
+diff --git a/graphics/nvn/tests/rb_first_draw_flight.inc b/graphics/nvn/tests/rb_first_draw_flight.inc
+index 904623af7..436957cca 100644
+--- a/graphics/nvn/tests/rb_first_draw_flight.inc
++++ b/graphics/nvn/tests/rb_first_draw_flight.inc
+@@ -263,6 +263,39 @@ static void rb_test_first_draw(void) {
+     g_vis_counting=0; g_cnt_reset[NVN_COUNTER_TYPE_SAMPLES_PASSED]=0; g_cnt_report[NVN_COUNTER_TYPE_SAMPLES_PASSED]=0;
+     g_rb_vis_cross_sub=0; g_rb_vis_profiler_span=0; g_rb_rc_used=0;
+     g_rb_vis_span_draws=0; g_rb_vis_span_rts=0;
++    // Patch 0460: storage-aliased freshness ({mem, fmt}) and recurring cleared depth-only passes.
++    {
++        uint8_t dummy_storage[64] = {0};
++        tex_t c0_a = {.serial = 40, .mem = dummy_storage, .d = {.width = 960, .height = 540, .format = NVN_FORMAT_RGBA8}};
++        tex_t c0_b = {.serial = 41, .mem = dummy_storage, .d = {.width = 960, .height = 540, .format = NVN_FORMAT_RGBA8}};
++        tex_t c0_f = {.serial = 42, .mem = dummy_storage, .d = {.width = 960, .height = 540, .format = NVN_FORMAT_R32F}};
++        atomic_store(&g_cur_frame, 120);
++        rt_seen_mark(&c0_a); rt_fresh_mark(&c0_a);
++        atomic_store(&g_cur_frame, 121);
++        rt_seen_mark(&c0_a); rt_fresh_mark(&c0_a);
++        CHECK(rt_fresh_now(&c0_b) && rt_seen_steady(&c0_b), "same storage and format stays fresh across new RT serial");
++        CHECK(!rt_fresh_now(&c0_f), "different format over same storage is not fresh");
++        R.rt.n = 1; R.rt.color[0] = &c0_b; R.rt.depth = NULL; R.clear_c[0] = 0; R.clear_d = 0; S.ds.dw = 0;
++        CHECK(rb_first_scene(&di), "aliased fresh recurring color RT stays eligible without explicit pass clear");
++        R.rt.color[0] = &c0_f;
++        CHECK(!rb_first_scene(&di), "different format over same storage still fails color_unfresh");
++        R.rt.n = 0; R.rt.depth = &depth; R.clear_d = 1; S.ds.dw = 1;
++        CHECK(!rb_first_scene(&di), "unseen depth-only pass stays exact");
++        atomic_store(&g_cur_frame, 120); rt_seen_mark(&depth);
++        atomic_store(&g_cur_frame, 121); rt_seen_mark(&depth);
++        CHECK(rb_first_scene(&di), "recurring cleared depth-only pass (R.rt.n=0) is eligible");
++        R.rt.n = 1; R.rt.color[0] = &c0; S.chmask.mask = 0;
++        CHECK(rb_first_scene(&di), "recurring cleared depth-only prepass (chmask=0) is eligible");
++        R.clear_d = 0;
++        CHECK(!rb_first_scene(&di), "unfresh depth-only pass stays exact");
++        R.clear_d = 1; di.count = 3;
++        CHECK(!rb_first_scene(&di), "depth-only fullscreen triangle stays exact");
++        di.count = 72; S.ds.dw = 0;
++        CHECK(!rb_first_scene(&di), "depth-only pass without depth write stays exact");
++        R.rt = (p_set_rt){.n = 2, .color = {&c0, &c1}, .depth = &depth};
++        R.clear_c[0] = R.clear_c[1] = R.clear_d = 1; S.chmask.mask = 0xff; S.ds.dw = 0;
++        atomic_store(&g_cur_frame, 100);
++    }
+     // Patch 0441: a non-skippable draw does not race stage 0 on g_observed, while pipelining stage 1 when both miss.
+     rb_test_defer_enqueued[0]=rb_test_defer_enqueued[1]=0;
+     S.tf_on=1;
+diff --git a/graphics/nvn/tests/t_nvn_rt_history.m b/graphics/nvn/tests/t_nvn_rt_history.m
+index f19432534..6e9d1ded3 100644
+--- a/graphics/nvn/tests/t_nvn_rt_history.m
++++ b/graphics/nvn/tests/t_nvn_rt_history.m
+@@ -56,16 +56,18 @@ static void semantics(void) {
+ //   same storage, R32F → not steady; storage at 128 KiB → not steady
+ static void storage_steady(void) {
+     REQUIRE(!nvn_be_shutdown_session()); nvn_be_begin_session();
+-    NVNtexture f0,f1,other_fmt,other_mem; texture_at(&f0,0,NVN_FORMAT_RGBA8);
++    NVNtexture f0,f1,f1_alias,other_fmt,other_mem; texture_at(&f0,0,NVN_FORMAT_RGBA8);
+     nvn_be_set_frame(40); mark(&f0,1);
+     CHECK(!safe(&f0),"storage history: first sight of the storage is not steady");
+     nvn_be_set_frame(41); texture_at(&f1,0,NVN_FORMAT_RGBA8); mark(&f1,1);
+     CHECK(desc(&f1)->serial!=desc(&f0)->serial && safe(&f1),"new object over the same storage and format on the next frame is steady");
++    texture_at(&f1_alias,0,NVN_FORMAT_RGBA8);
++    CHECK(desc(&f1_alias)->serial!=desc(&f1)->serial && safe(&f1_alias),"same-frame new object over cleared storage and format stays fresh and steady");
+     texture_at(&other_fmt,0,NVN_FORMAT_R32F); rt_fresh_mark(desc(&other_fmt));
+     CHECK(!rt_seen_steady(desc(&other_fmt)),"same storage in another format is not steady");
+     texture_at(&other_mem,131072,NVN_FORMAT_RGBA8); rt_fresh_mark(desc(&other_mem));
+     CHECK(!rt_seen_steady(desc(&other_mem)),"another storage is not steady");
+-    API(nvnTextureFinalize)(&f0); API(nvnTextureFinalize)(&f1); API(nvnTextureFinalize)(&other_fmt); API(nvnTextureFinalize)(&other_mem);
++    API(nvnTextureFinalize)(&f0); API(nvnTextureFinalize)(&f1); API(nvnTextureFinalize)(&f1_alias); API(nvnTextureFinalize)(&other_fmt); API(nvnTextureFinalize)(&other_mem);
+ }
+ 
+ static void growth(void) {
+@@ -166,7 +168,7 @@ static void gpu_replay(void) {
+     }
+     API(nvnCommandBufferFinalize)(&cmd);
+     REQUIRE(!nvn_be_shutdown_session()); nvn_be_begin_session();
+-    CHECK(!g_rt_seen.n && !g_rt_fresh.n,"drained production session reset empties both histories");
++    CHECK(!g_rt_seen.n && !g_rt_fresh.n && !g_rt_fresh_mem.n,"drained production session reset empties both histories");
+     nvn_be_set_frame(31);
+     rt_seen_mark(&snapshot); rt_fresh_mark(&snapshot);
+     CHECK(!rt_seen_steady(&snapshot) && rt_fresh_now(&snapshot),"same frame number after session reset has no previous session evidence");

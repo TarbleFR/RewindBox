@@ -133,3 +133,85 @@ static BOOL DOLBeginDisplayTrial(NSString* user,NSString* gameId,NSInteger profi
   }
   return YES;
 }
+
+// Read persisted MetalFX Frame Generation preference without booting the core,
+// so host ProMotion 120 Hz pacing can be armed from the start of the session.
+static BOOL DOLReadSavedMetalFXFrameGen(NSString* user) {
+  if (!user.length) return NO;
+  NSFileManager* fm = NSFileManager.defaultManager;
+  NSString* sessionPath = [user stringByAppendingPathComponent:@"Config/NeoStationSession.ini"];
+  if (![fm fileExistsAtPath:sessionPath]) return NO;
+  NSDictionary* attr = [fm attributesOfItemAtPath:sessionPath error:nil];
+  if ([attr[NSFileType] isEqual:NSFileTypeSymbolicLink] ||
+      [attr[NSFileSize] unsignedLongLongValue] > 1048576) return NO;
+  NSString* text = [NSString stringWithContentsOfFile:sessionPath encoding:NSUTF8StringEncoding error:nil];
+  if (!text.length) return NO;
+  id val = DOLIniValue(text, @"Graphics", @"metalFxFrameGen");
+  if (![val isKindOfClass:NSString.class]) return NO;
+  NSString* s = DOLTrim((NSString*)val);
+  return [s isEqual:@"1"] || [s caseInsensitiveCompare:@"true"] == NSOrderedSame;
+}
+
+// Clear only stale legacy GFX.ini default entries serialized by older cores so
+// the modernized Metal backend defaults (GPU texture decoding, multi-core async
+// shader compilation, UMA direct buffer uploads) take effect automatically on
+// upgrade without resetting any user graphics, hack, cheat, or per-game setting.
+static BOOL DOLNormalizeModernMetalDefaults(NSString* user, NSArray** outClearedKeys) {
+  if (outClearedKeys) *outClearedKeys = @[];
+  if (!user.length) return YES;
+  NSFileManager* fm = NSFileManager.defaultManager;
+  NSString* gfxPath = [user stringByAppendingPathComponent:@"Config/GFX.ini"];
+  if (![fm fileExistsAtPath:gfxPath]) return YES;
+  NSDictionary* gfxAttr = [fm attributesOfItemAtPath:gfxPath error:nil];
+  if ([gfxAttr[NSFileType] isEqual:NSFileTypeSymbolicLink] ||
+      [gfxAttr[NSFileSize] unsignedLongLongValue] > 1048576) return NO;
+  NSString* original = [NSString stringWithContentsOfFile:gfxPath encoding:NSUTF8StringEncoding error:nil];
+  if (!original) return NO;
+
+  // Respect an explicit user override stored in NeoStationSession.ini.
+  BOOL hasExplicitGPUTexDecode = NO;
+  NSString* sessionPath = [user stringByAppendingPathComponent:@"Config/NeoStationSession.ini"];
+  if ([fm fileExistsAtPath:sessionPath]) {
+    NSDictionary* sAttr = [fm attributesOfItemAtPath:sessionPath error:nil];
+    if (![sAttr[NSFileType] isEqual:NSFileTypeSymbolicLink] &&
+        [sAttr[NSFileSize] unsignedLongLongValue] <= 1048576) {
+      NSString* sessionText = [NSString stringWithContentsOfFile:sessionPath encoding:NSUTF8StringEncoding error:nil];
+      if (sessionText.length) {
+        hasExplicitGPUTexDecode = (DOLIniValue(sessionText, @"Graphics", @"gpuTextureDecoding") != NSNull.null);
+      }
+    }
+  }
+
+  NSString* updated = original;
+  NSMutableArray<NSString*>* cleared = [NSMutableArray array];
+
+  if (!hasExplicitGPUTexDecode) {
+    id gpuTex = DOLIniValue(updated, @"Settings", @"EnableGPUTextureDecoding");
+    if ([gpuTex isKindOfClass:NSString.class]) {
+      NSString* v = DOLTrim((NSString*)gpuTex);
+      if ([v caseInsensitiveCompare:@"False"] == NSOrderedSame || [v isEqual:@"0"]) {
+        updated = DOLIniSet(updated, @"Settings", @"EnableGPUTextureDecoding", NSNull.null);
+        [cleared addObject:@"EnableGPUTextureDecoding"];
+      }
+    }
+  }
+
+  id compilerThreads = DOLIniValue(updated, @"Settings", @"ShaderCompilerThreads");
+  if ([compilerThreads isKindOfClass:NSString.class] && [DOLTrim((NSString*)compilerThreads) isEqual:@"1"]) {
+    updated = DOLIniSet(updated, @"Settings", @"ShaderCompilerThreads", NSNull.null);
+    [cleared addObject:@"ShaderCompilerThreads"];
+  }
+
+  id manualUpload = DOLIniValue(updated, @"Settings", @"MTLManuallyUploadBuffers");
+  if ([manualUpload isKindOfClass:NSString.class]) {
+    NSString* v = DOLTrim((NSString*)manualUpload);
+    if ([v caseInsensitiveCompare:@"True"] == NSOrderedSame || [v isEqual:@"1"]) {
+      updated = DOLIniSet(updated, @"Settings", @"MTLManuallyUploadBuffers", NSNull.null);
+      [cleared addObject:@"MTLManuallyUploadBuffers"];
+    }
+  }
+
+  if (outClearedKeys) *outClearedKeys = [cleared copy];
+  if (!cleared.count || [updated isEqual:original]) return YES;
+  return [updated writeToFile:gfxPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}

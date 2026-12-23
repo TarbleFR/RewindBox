@@ -2,9 +2,11 @@
 
 #import <external_display/NeoExternalDisplayCoordinator.h>
 #import <external_display/NeoExternalDisplayLabels.h>
+#import <rewind_translation/RewindTranslation.h>
 
 #import "LibretroChromeLayout.h"
 #import "LibretroInputState.h"
+#import "LibretroPerformanceOverlay.h"
 #import "LibretroRenderSurface.h"
 #import "LibretroSkinRenderer.h"
 #import "LibretroTouchDiagnosticsView.h"
@@ -35,14 +37,22 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   return LibretroRectMake(rect.origin.x, rect.origin.y, rect.size.width, rect.size.height);
 }
 
+@interface LibretroGameViewController ()
+@property(atomic, readwrite) double observedDisplayRefreshHz;
+@end
+
 @implementation LibretroGameViewController {
   LibretroInputState *_input;
   NSString *_cacheDirectory;
   LibretroMetalView *_metalView;
   UIButton *_menuButton;
+  UIButton *_netplayButton;
+  UIButton *_performanceButton;
   UILabel *_statusLabel;
   UIActivityIndicatorView *_spinner;
   LibretroTouchDiagnosticsView *_diagnosticsView;
+  LibretroPerformanceOverlay *_performanceOverlay;
+  CFTimeInterval _performanceRefreshed;
   CADisplayLink *_displayLink;
   NSUInteger _statusGeneration;
   BOOL _inputPollingStopped;
@@ -57,6 +67,7 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   BOOL _relayoutScheduled;
   CGSize _laidOutSize;
   UIEdgeInsets _laidOutInsets;
+  CGRect _laidOutDivisionRect;
   NSArray<NSValue *> *_lastNormalizedMappings;
   CGSize _lastMappingSize;
 
@@ -93,8 +104,10 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
     _cacheDirectory = [cacheDirectory copy];
     _touchControlsEnabled = YES;
     _controlsOpacity = 0.75;
-    // Replaced by the translated label before the view loads (LibretroSession).
+    // Replaced by the translated labels before the view loads (LibretroSession).
     _menuAccessibilityLabel = @"";
+    _performanceAccessibilityLabel = @"";
+    _netplayAccessibilityLabel = @"";
     // Replaced by the session's language before the view appears (LibretroSession).
     _uiLocale = @"en";
     _allowedOrientations = UIInterfaceOrientationMaskAllButUpsideDown;
@@ -117,18 +130,46 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   return (CAMetalLayer *)_metalView.layer;
 }
 
+- (nullable UIScreen *)activeRenderScreen {
+  if (!self.isViewLoaded) return RBFoldableScreenForView(nil);
+  return _metalView.window.windowScene.screen ?: _metalView.window.screen ?: RBFoldableScreenForView(self.view);
+}
+
+- (void)setHighRefreshRatePreferred:(BOOL)highRefreshRatePreferred {
+  if (_highRefreshRatePreferred == highRefreshRatePreferred) return;
+  _highRefreshRatePreferred = highRefreshRatePreferred;
+  [self applyDisplayLinkFrameRate];
+}
+
+- (void)applyDisplayLinkFrameRate {
+  if (_displayLink == nil) return;
+  if (@available(iOS 15.0, *)) {
+    UIScreen *screen = [self activeRenderScreen];
+    const NSInteger maxFps = screen != nil ? MAX((NSInteger)60, screen.maximumFramesPerSecond) : 60;
+    if (_highRefreshRatePreferred && maxFps >= 120) {
+      // Lock minimum = maximum = preferred = 120 Hz so iOS ProMotion does not
+      // step down to 60 Hz during low-motion frames (menus, dialogue) and stall
+      // paired 120 Hz interpolated presents on 16.67 ms VSYNC intervals.
+      _displayLink.preferredFrameRateRange = CAFrameRateRangeMake(120.0f, 120.0f, 120.0f);
+    } else {
+      _displayLink.preferredFrameRateRange = CAFrameRateRangeDefault;
+    }
+  }
+}
+
 #pragma mark - View
 
 - (void)loadView {
-  UIView *root = [[UIView alloc] initWithFrame:UIScreen.mainScreen.bounds];
+  UIView *root = [[UIView alloc] initWithFrame:RBFoldableInitialBoundsForView(nil)];
   root.backgroundColor = UIColor.blackColor;
   self.view = root;
   UIViewAutoresizing flexible = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
 
-  // Stack: picture, skin, touches, menu button, edit toolbar, status, spinner.
+  // Stack: picture, skin, touches, menu and performance buttons, edit toolbar,
+  // performance overlay, status, spinner.
   _metalView = [[LibretroMetalView alloc] initWithFrame:root.bounds];
   _metalView.autoresizingMask = flexible;
-  _metalView.contentScaleFactor = UIScreen.mainScreen.nativeScale;
+  _metalView.contentScaleFactor = RBFoldableNativeScaleForView(root);
   _metalView.backgroundColor = UIColor.blackColor;
   _metalView.userInteractionEnabled = NO;
   [root addSubview:_metalView];
@@ -165,6 +206,32 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   [_menuButton addTarget:self action:@selector(menuPressed) forControlEvents:UIControlEventTouchUpInside];
   [root addSubview:_menuButton];
 
+  // Beside the menu button (LibretroChromeLayout): quick Multiplayer/Netplay
+  // sheet using RewindBox's Network icon; green while active.
+  _netplayButton = [UIButton buttonWithType:UIButtonTypeSystem];
+  UIImage *netplayIcon = [LibretroGameViewController netplayButtonIcon];
+  [_netplayButton setImage:netplayIcon forState:UIControlStateNormal];
+  _netplayButton.imageView.contentMode = UIViewContentModeScaleAspectFit;
+  _netplayButton.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.35];
+  _netplayButton.layer.cornerRadius = 20;
+  _netplayButton.accessibilityIdentifier = @"libretro-netplay-button";
+  _netplayButton.accessibilityLabel = _netplayAccessibilityLabel;
+  [_netplayButton addTarget:self action:@selector(netplayPressed) forControlEvents:UIControlEventTouchUpInside];
+  [root addSubview:_netplayButton];
+  [self updateNetplayButton];
+
+  // Beside the menu button (LibretroChromeLayout): the performance overlay
+  // in one tap, green while it shows.
+  _performanceButton = [UIButton buttonWithType:UIButtonTypeSystem];
+  [_performanceButton setImage:[UIImage systemImageNamed:@"chart.xyaxis.line"] forState:UIControlStateNormal];
+  _performanceButton.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.35];
+  _performanceButton.layer.cornerRadius = 20;
+  _performanceButton.accessibilityIdentifier = @"libretro-performance-button";
+  _performanceButton.accessibilityLabel = _performanceAccessibilityLabel;
+  [_performanceButton addTarget:self action:@selector(performancePressed) forControlEvents:UIControlEventTouchUpInside];
+  [root addSubview:_performanceButton];
+  [self updatePerformanceButton];
+
   _statusLabel = [[UILabel alloc] initWithFrame:CGRectZero];
   _statusLabel.textColor = UIColor.whiteColor;
   _statusLabel.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.65];
@@ -187,6 +254,7 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
 - (void)viewDidLoad {
   [super viewDidLoad];
   [self applyTouchDiagnostics];
+  [self applyPerformanceOverlay];
   NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
   [center addObserver:self
              selector:@selector(applicationWillResignActive)
@@ -201,6 +269,52 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
 - (void)setMenuAccessibilityLabel:(NSString *)menuAccessibilityLabel {
   _menuAccessibilityLabel = [menuAccessibilityLabel copy];
   _menuButton.accessibilityLabel = _menuAccessibilityLabel;
+}
+
+- (void)setPerformanceAccessibilityLabel:(NSString *)performanceAccessibilityLabel {
+  _performanceAccessibilityLabel = [performanceAccessibilityLabel copy];
+  _performanceButton.accessibilityLabel = _performanceAccessibilityLabel;
+}
+
+- (void)setNetplayAccessibilityLabel:(NSString *)netplayAccessibilityLabel {
+  _netplayAccessibilityLabel = [netplayAccessibilityLabel copy];
+  _netplayButton.accessibilityLabel = _netplayAccessibilityLabel;
+}
+
+- (void)setNetplayButtonHidden:(BOOL)netplayButtonHidden {
+  _netplayButtonHidden = netplayButtonHidden;
+  if (self.isViewLoaded) [self layoutChrome];
+}
+
+- (void)setNetplayActive:(BOOL)netplayActive {
+  _netplayActive = netplayActive;
+  if (self.isViewLoaded) [self updateNetplayButton];
+}
+
++ (UIImage *)netplayButtonIcon {
+  NSBundle *podBundle = [NSBundle bundleForClass:[LibretroGameViewController class]];
+  NSURL *bundleURL = [podBundle URLForResource:@"LibretroNetplayAssets" withExtension:@"bundle"];
+  NSBundle *assetsBundle = bundleURL != nil ? [NSBundle bundleWithURL:bundleURL] : podBundle;
+  UIImage *icon = [UIImage imageNamed:@"netplay_multiplayer" inBundle:assetsBundle compatibleWithTraitCollection:nil];
+  if (icon == nil) {
+    NSURL *mainURL = [NSBundle.mainBundle URLForResource:@"LibretroNetplayAssets" withExtension:@"bundle"];
+    if (mainURL != nil) {
+      icon = [UIImage imageNamed:@"netplay_multiplayer"
+                        inBundle:[NSBundle bundleWithURL:mainURL]
+       compatibleWithTraitCollection:nil];
+    }
+  }
+  if (icon != nil) {
+    return [icon imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+  }
+  return [UIImage systemImageNamed:@"network"];
+}
+
+- (void)updateNetplayButton {
+  BOOL active = self.netplayActive;
+  _netplayButton.tintColor = active ? UIColor.systemGreenColor : [UIColor colorWithWhite:1.0 alpha:0.85];
+  _netplayButton.accessibilityTraits =
+      active ? (UIAccessibilityTraitButton | UIAccessibilityTraitSelected) : UIAccessibilityTraitButton;
 }
 
 - (void)applicationWillResignActive {
@@ -263,7 +377,10 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   __weak LibretroGameViewController *weakSelf = self;
   [coordinator animateAlongsideTransition:nil
                                completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> context) {
-                                 [weakSelf setNeedsSkinLayout];
+                                 LibretroGameViewController *controller = weakSelf;
+                                 if (controller == nil) return;
+                                 [controller applyDisplayLinkFrameRate];
+                                 [controller setNeedsSkinLayout];
                                }];
 }
 
@@ -271,7 +388,10 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   [super viewDidAppear:animated];
   if (_inputPollingStopped) return;
   if (_displayLink == nil) {
-    _displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick)];
+    UIScreen *screen = [self activeRenderScreen];
+    _displayLink = screen != nil ? [screen displayLinkWithTarget:self selector:@selector(tick)]
+                                 : [CADisplayLink displayLinkWithTarget:self selector:@selector(tick)];
+    [self applyDisplayLinkFrameRate];
     [_displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
   }
   // A phone already held in portrait rotates now (LibretroOrientation).
@@ -321,7 +441,7 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
 }
 
 - (CGFloat)layoutScale {
-  CGFloat scale = self.view.window.screen.nativeScale;
+  CGFloat scale = RBFoldableNativeScaleForView(self.isViewLoaded ? self.view : nil);
   if (scale <= 0) scale = _metalView.contentScaleFactor;
   return scale > 0 ? scale : 1;
 }
@@ -339,13 +459,16 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   CGRect bounds = self.view.bounds;
   if (bounds.size.width < 1 || bounds.size.height < 1) return;
   UIEdgeInsets insets = self.view.safeAreaInsets;
+  const RBFoldableDisplayLayout fold = RBFoldableLayoutForView(self.view);
   if (!_skinLayoutDirty && CGSizeEqualToSize(bounds.size, _laidOutSize) &&
-      UIEdgeInsetsEqualToEdgeInsets(insets, _laidOutInsets)) {
+      UIEdgeInsetsEqualToEdgeInsets(insets, _laidOutInsets) &&
+      CGRectEqualToRect(fold.divisionRect, _laidOutDivisionRect)) {
     return;
   }
   _skinLayoutDirty = NO;
   _laidOutSize = bounds.size;
   _laidOutInsets = insets;
+  _laidOutDivisionRect = fold.divisionRect;
   _inLayoutPass = YES;
 
   LibretroRenderSurface surface =
@@ -361,10 +484,21 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   LibretroSkinRepresentation *representation = nil;
   LibretroSkinLayoutResult *layout = nil;
   if (source != nil) {
-    representation = [source representationForOrientation:_currentOrientation
-                                                  viewSize:viewSize
-                                                safeInsets:safeInsets
-                                                      iPad:iPad];
+    // Controls hidden (a controller drives the game, or touch controls off):
+    // the skin goes as on the other engines and the game takes the screen.
+    if ([self controlsShouldHide] &&
+        [source respondsToSelector:@selector(gameOnlyRepresentationForOrientation:viewSize:safeInsets:iPad:)]) {
+      representation = [source gameOnlyRepresentationForOrientation:_currentOrientation
+                                                           viewSize:viewSize
+                                                         safeInsets:safeInsets
+                                                               iPad:iPad];
+    }
+    if (representation == nil) {
+      representation = [source representationForOrientation:_currentOrientation
+                                                    viewSize:viewSize
+                                                  safeInsets:safeInsets
+                                                        iPad:iPad];
+    }
     NSDictionary<NSString *, NSDictionary *> *overrides =
         _editing ? [_editOverrides copy] : [source layoutOverridesForRepresentation:representation];
     layout = [LibretroSkinLayout layoutRepresentation:representation
@@ -394,6 +528,46 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   // the controls' room on the phone) left out. The session normalizes the
   // screens by the surface's points (LibretroGameViewLayoutSource); the
   // skin, the overlay and the chrome keep the iPhone layout.
+  // On foldable displays with an active physical hinge crease (e.g. iPhone Duo
+  // tabletop/book mode), split generated dual-screen DS/3DS layouts cleanly
+  // across the hinge and keep the bottom touch-screen item 1:1 with its screen.
+  if (!surface.external && representation != nil && representation.generated &&
+      layout != nil && layout.screens.count == 2 &&
+      fold.divisionAxis != RBFoldableDivisionAxisNone &&
+      ([self controlsShouldHide] || _currentOrientation == LibretroSkinOrientationLandscape)) {
+    LibretroLaidOutScreen *firstScreen = layout.screens[0];
+    LibretroLaidOutScreen *secondScreen = layout.screens[1];
+    const BOOL is3DSRatio = fabs(firstScreen.source.w - secondScreen.source.w) > 0.05;
+    const CGSize nominal = is3DSRatio ? CGSizeMake(400.0, 480.0) : CGSizeMake(256.0, 384.0);
+    const CGSize firstAspect = CGSizeMake(MAX(1.0, firstScreen.source.w * nominal.width),
+                                          MAX(1.0, firstScreen.source.h * nominal.height));
+    const CGSize secondAspect = CGSizeMake(MAX(1.0, secondScreen.source.w * nominal.width),
+                                           MAX(1.0, secondScreen.source.h * nominal.height));
+    const RBFoldableDualScreenPlacement placement =
+        RBFoldableDualScreenPlace(fold, firstAspect, secondAspect, 4.0);
+    if (placement.splitAcrossHinge) {
+      firstScreen.container = LibretroRectMake(placement.topScreenRect.origin.x,
+                                               placement.topScreenRect.origin.y,
+                                               placement.topScreenRect.size.width,
+                                               placement.topScreenRect.size.height);
+      secondScreen.container = LibretroRectMake(placement.bottomScreenRect.origin.x,
+                                                placement.bottomScreenRect.origin.y,
+                                                placement.bottomScreenRect.size.width,
+                                                placement.bottomScreenRect.size.height);
+      LibretroLaidOutScreen *touchTarget =
+          firstScreen.touchScreen ? firstScreen : (secondScreen.touchScreen ? secondScreen : nil);
+      if (touchTarget != nil) {
+        for (LibretroLaidOutItem *laidOutItem in layout.items) {
+          if (laidOutItem.item.kind == LibretroSkinItemKindTouchScreen) {
+            laidOutItem.frame = touchTarget.container;
+            laidOutItem.hitFrame = touchTarget.container;
+            laidOutItem.assetFrame = touchTarget.container;
+          }
+        }
+      }
+    }
+  }
+
   CGSize drawableSize = LibretroRenderSurfaceDrawableSize(surface);
   NSArray<LibretroLaidOutScreen *> *pictureScreens = layout.screens ?: @[];
   _externalPlacement = LibretroRenderSurfacePlacementIdentity();
@@ -467,9 +641,13 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   if (_overlay.controlsDisabled != hidden) _overlay.controlsDisabled = hidden;
   if (hidden == _controlsHidden) return;
   _controlsHidden = hidden;
-  // The layout source may choose another skin for this orientation when a
-  // controller comes or goes (a skin not playable by touch stays in use
-  // with a controller): lay out again, which also redraws the skin.
+  id<LibretroGameViewLayoutSource> source = self.layoutSource;
+  if ([source respondsToSelector:@selector(gameViewControlsHiddenDidChange:)]) {
+    [source gameViewControlsHiddenDidChange:hidden];
+  }
+  // A controller coming or going (or the touch controls switch) swaps the
+  // skin and the game alone (gameOnlyRepresentation...): lay out again,
+  // which also redraws the skin.
   if (self.isViewLoaded && self.view.window != nil && !_inLayoutPass) {
     [self setNeedsSkinLayout];
     return;
@@ -507,15 +685,120 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   CGRect bounds = self.view.bounds;
   BOOL hidden = _editing || (_hasMenuItem && !_controlsHidden);
   _menuButton.hidden = hidden;
-  if (!hidden) {
+  BOOL netplayHidden = _editing || _netplayButtonHidden;
+  _netplayButton.hidden = netplayHidden;
+  // The performance button stays while the skin draws its own menu control:
+  // it then takes our menu button's place.
+  _performanceButton.hidden = _editing;
+  if (!_editing) {
+    LibretroSize viewSize = [self layoutViewSize];
+    LibretroInsets safeInsets = [self layoutSafeInsets];
     LibretroRect frame = [LibretroChromeLayout menuButtonFrameForLayout:_layout
-                                                               viewSize:[self layoutViewSize]
-                                                             safeInsets:[self layoutSafeInsets]
+                                                               viewSize:viewSize
+                                                             safeInsets:safeInsets
                                                         controlsVisible:!_controlsHidden];
-    _menuButton.frame = CGRectMake(frame.x, frame.y, frame.w, frame.h);
+    if (!hidden) _menuButton.frame = LibretroCGRectFromRect(frame);
+    LibretroRect netplay = LibretroRectMake(0, 0, 0, 0);
+    if (!netplayHidden) {
+      netplay = [LibretroChromeLayout netplayButtonFrameForLayout:_layout
+                                                         viewSize:viewSize
+                                                       safeInsets:safeInsets
+                                                  controlsVisible:!_controlsHidden
+                                                        menuFrame:frame
+                                                      menuVisible:!hidden];
+      _netplayButton.frame = LibretroCGRectFromRect(netplay);
+    }
+    LibretroRect performance = [LibretroChromeLayout performanceButtonFrameForLayout:_layout
+                                                                            viewSize:viewSize
+                                                                          safeInsets:safeInsets
+                                                                     controlsVisible:!_controlsHidden
+                                                                           menuFrame:frame
+                                                                         menuVisible:!hidden
+                                                                        netplayFrame:netplay
+                                                                      netplayVisible:!netplayHidden];
+    _performanceButton.frame = LibretroCGRectFromRect(performance);
   }
   _spinner.center = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
   if (_editBar != nil && !_editBar.hidden) [self layoutEditBar];
+  [self layoutPerformanceOverlay];
+}
+
+#pragma mark - Performance overlay
+
+- (void)setPerformanceOverlayEnabled:(BOOL)performanceOverlayEnabled {
+  _performanceOverlayEnabled = performanceOverlayEnabled;
+  if (self.isViewLoaded) [self applyPerformanceOverlay];
+}
+
+/// Green chart while the overlay shows, the menu button's white otherwise.
+- (void)updatePerformanceButton {
+  BOOL on = self.performanceOverlayEnabled;
+  _performanceButton.tintColor = on ? UIColor.systemGreenColor : [UIColor colorWithWhite:1.0 alpha:0.85];
+  _performanceButton.accessibilityTraits =
+      on ? (UIAccessibilityTraitButton | UIAccessibilityTraitSelected) : UIAccessibilityTraitButton;
+}
+
+- (void)applyPerformanceOverlay {
+  [self updatePerformanceButton];
+  if (!self.performanceOverlayEnabled) {
+    [_performanceOverlay removeFromSuperview];
+    _performanceOverlay = nil;
+    return;
+  }
+  if (_performanceOverlay == nil) {
+    _performanceOverlay = [[LibretroPerformanceOverlay alloc] initWithFrame:CGRectZero];
+    _performanceOverlay.localeIdentifier = self.uiLocale;
+    // Under the status line: a message stays readable over the numbers.
+    [self.view insertSubview:_performanceOverlay belowSubview:_statusLabel];
+  }
+  _performanceRefreshed = 0;
+  [_performanceOverlay reset];
+  [self refreshPerformanceOverlay];
+}
+
+/// Display link: new metrics twice a second.
+- (void)refreshPerformanceOverlay {
+  if (_performanceOverlay == nil) return;
+  CFTimeInterval now = CACurrentMediaTime();
+  if (_performanceRefreshed != 0 && now - _performanceRefreshed < 0.5) return;
+  _performanceRefreshed = now;
+  RBPerformanceHudSnapshot * _Nullable (^snapProvider)(void) = self.performanceSnapshotProvider;
+  if (snapProvider != nil) {
+    RBPerformanceHudSnapshot *snapshot = snapProvider();
+    if (snapshot != nil) {
+      [_performanceOverlay updateWithSnapshot:snapshot];
+      [self layoutPerformanceOverlay];
+      return;
+    }
+  }
+  NSArray<NSString *> * (^provider)(void) = self.performanceLinesProvider;
+  NSArray<NSString *> *lines = provider != nil ? provider() : nil;
+  [_performanceOverlay showLines:lines.count > 0 ? lines : @[ @"FPS -" ]];
+  [self layoutPerformanceOverlay];
+}
+
+/// Top-left corner of the safe area; below the menu and performance buttons
+/// when they are there (LibretroChromeLayout can move them beside a touch
+/// screen). Two passes: moving below one button can meet the other.
+- (void)layoutPerformanceOverlay {
+  if (_performanceOverlay == nil) return;
+  UIEdgeInsets insets = self.view.safeAreaInsets;
+  const CGSize viewSize = self.view.bounds.size;
+  const BOOL portrait = (viewSize.height > viewSize.width);
+  const CGFloat maxW = MAX(164.0, viewSize.width - insets.left - insets.right - 16.0);
+  const CGFloat cardW = MIN(portrait ? 296.0 : 312.0, maxW);
+  const CGFloat cardH = portrait ? 96.0 : 102.0;
+  CGRect frame = CGRectMake(insets.left + 8.0, insets.top + 8.0, cardW, cardH);
+  UIButton *buttons[] = {_menuButton, _netplayButton, _performanceButton};
+  for (int pass = 0; pass < 2; pass++) {
+    for (size_t index = 0; index < sizeof(buttons) / sizeof(buttons[0]); index++) {
+      UIButton *button = buttons[index];
+      if (button != nil && !button.hidden && CGRectIntersectsRect(CGRectInset(frame, -4, -4), button.frame)) {
+        frame.origin.y = CGRectGetMaxY(button.frame) + 8.0;
+      }
+    }
+  }
+  _performanceOverlay.frame = frame;
 }
 
 #pragma mark - Touch diagnostics
@@ -560,8 +843,13 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   self.screenMappingsProvider = nil;
   self.menuHandler = nil;
   self.activeHandler = nil;
+  self.performanceSnapshotProvider = nil;
+  self.performanceLinesProvider = nil;
+  self.performanceHandler = nil;
+  self.netplayHandler = nil;
   [_displayLink invalidate];
   _displayLink = nil;
+  self.observedDisplayRefreshHz = 0.0;
   [_overlay releaseAllTouches];
   // Renderer/image callbacks can outlive core teardown. Invalidate all
   // generations before UIKit releases the game view.
@@ -570,6 +858,12 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
 
 - (void)tick {
   if (_inputPollingStopped) return;
+  if (_displayLink != nil) {
+    const CFTimeInterval dt = _displayLink.targetTimestamp - _displayLink.timestamp;
+    if (dt > 0.002 && dt < 0.1) {
+      self.observedDisplayRefreshHz = 1.0 / dt;
+    }
+  }
   BOOL menuRequested = [_input pollControllers];
   if (_diagnosticsView != nil) {
     uint64_t frame = 0;
@@ -579,6 +873,7 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   [self updateControlsVisibility];
   NSArray<NSValue *> * (^provider)(void) = self.screenMappingsProvider;
   if (provider != nil) [self refreshTouchScreenMappings:provider()];
+  [self refreshPerformanceOverlay];
   if (menuRequested && !_editing && self.presentedViewController == nil) [self menuPressed];
 }
 
@@ -613,6 +908,19 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   if (self.presentedViewController != nil || _editing) return;
   [_overlay releaseAllTouches];
   if (self.menuHandler != nil) self.menuHandler();
+}
+
+- (void)performancePressed {
+  if (self.presentedViewController != nil || _editing) return;
+  void (^handler)(void) = self.performanceHandler;
+  if (handler != nil) handler();
+}
+
+- (void)netplayPressed {
+  if (self.presentedViewController != nil || _editing) return;
+  [_overlay releaseAllTouches];
+  void (^handler)(void) = self.netplayHandler;
+  if (handler != nil) handler();
 }
 
 #pragma mark - Controls editing
@@ -854,6 +1162,7 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   // The placement follows at the next layout; until then the touch screens
   // are converted again from the surface they are drawn in.
   _lastMappingSize = CGSizeZero;
+  [self applyDisplayLinkFrameRate];
   [self setNeedsSkinLayout];
 }
 
@@ -867,6 +1176,10 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
 #pragma mark - Status
 
 - (void)showStatus:(NSString *)message {
+  [self showStatus:message duration:2.5];
+}
+
+- (void)showStatus:(NSString *)message duration:(NSTimeInterval)seconds {
   if (message.length == 0 || !self.isViewLoaded) return;
   NSUInteger generation = ++_statusGeneration;
   _statusLabel.text = message;
@@ -875,10 +1188,16 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   CGFloat top = insets.top + 10;
   if (_editing && _editBar != nil) {
     top = CGRectGetMaxY(_editBar.frame) + 10;
-  } else if (!_menuButton.hidden && CGRectGetMinY(_menuButton.frame) <= insets.top + 10) {
-    // Below the menu button while it is in the top row (not when it moved
-    // down beside a touch screen).
-    top = CGRectGetMaxY(_menuButton.frame) + 10;
+  } else {
+    // Below the menu and performance buttons while they are in the top row
+    // (not when they moved down beside a touch screen).
+    UIButton *buttons[] = {_menuButton, _netplayButton, _performanceButton};
+    for (size_t index = 0; index < sizeof(buttons) / sizeof(buttons[0]); index++) {
+      UIButton *button = buttons[index];
+      if (button != nil && !button.hidden && CGRectGetMinY(button.frame) <= insets.top + 10) {
+        top = MAX(top, CGRectGetMaxY(button.frame) + 10);
+      }
+    }
   }
   CGSize fit = [_statusLabel sizeThatFits:CGSizeMake(bounds.size.width * 0.7, 80)];
   CGFloat width = MIN(bounds.size.width * 0.8, fit.width + 32);
@@ -888,13 +1207,26 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
                      self->_statusLabel.alpha = 1;
                    }];
   UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, message);
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
     if (generation != self->_statusGeneration) return;
     [UIView animateWithDuration:0.3
                      animations:^{
                        self->_statusLabel.alpha = 0;
                      }];
   });
+}
+
+- (void)hideStatusIfShowing:(NSString *)message {
+  if (!self.isViewLoaded || message.length == 0 || _statusLabel.alpha == 0 ||
+      ![_statusLabel.text isEqualToString:message]) {
+    return;
+  }
+  // A newer generation: the pending fade of this message does nothing.
+  ++_statusGeneration;
+  [UIView animateWithDuration:0.2
+                   animations:^{
+                     self->_statusLabel.alpha = 0;
+                   }];
 }
 
 - (void)setLoading:(BOOL)loading {

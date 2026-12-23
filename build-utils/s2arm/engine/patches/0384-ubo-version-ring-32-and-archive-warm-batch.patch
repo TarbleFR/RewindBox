@@ -1,0 +1,256 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index d6c8d3e38..108e240bf 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -1716,7 +1716,13 @@ static void rb_ub_begin_submission(void) {
+     // submission begin so a subsequently loaded NVN2 game gets its own policy.
+     const char *flag = getenv("S2A_RB_INPASS_UBO_RING");
+     int enabled = flag ? !strcmp(flag, "1") : nvn2_on();
+-    g_rb_ub_current = enabled && !g_m3 ? rb_ub_begin(&g_rb_ub_ring, g_fence + 1) : NULL;
++    if (enabled && !g_m3) {
++        pthread_mutex_lock(&g_mu);
++        uint64_t done = g_done;
++        pthread_mutex_unlock(&g_mu);
++        rb_ub_retire(&g_rb_ub_ring, done, g_fence);
++        g_rb_ub_current = rb_ub_begin(&g_rb_ub_ring, g_fence + 1);
++    } else g_rb_ub_current = NULL;
+ }
+ static void sbw_note(uint64_t lo, uint64_t n, int src) {
+     unsigned m = (unsigned)(((lo ^ (n << 20)) * 0x9E3779B97F4A7C15ull) >> 58) & (SBW_MEMO - 1);
+@@ -12866,6 +12872,7 @@ static int rb_promoted_on(void) {
+ #define RB_PAR_WRITE_MODE() rb_archive_mode()
+ #endif
+ #define RB_PAR_BATCH_POLICY() (rb_kart_option(RB_KART_BATCH) || rb_archive_enabled())
++#define RB_PAR_WARM_FRONT_ACTIVE() (atomic_load_explicit(&g_wp_phase, memory_order_relaxed) == WARM_FRONT)
+ #define RB_PAR_SCOPED() rb_async_pso()
+ #define RB_PAR_MEASURE() (rb_pso_mode() != 0)
+ static void rb_archive_seed_recipes(NSMutableOrderedSet *keys);
+@@ -18640,6 +18647,7 @@ static void warm_finish(void) {
+     if (g_par_on) MLOG("pipeline archive after the prewarm: %llu builds from the archive, %llu compiled (written beside it, in the background), %llu stale files dropped",
+                        (unsigned long long)g_par_hits, (unsigned long long)g_par_misses, (unsigned long long)g_par_stale);
+     atomic_store(&g_wp_phase, WARM_DONE);   // the host's progress (nvn_warm.h)
++    par_warm_front_ended(0);
+     warm_urgent_end();
+     if (atomic_load(&g_fu_yield_n)) MLOG("pipeline prewarm: workers held back %llu times while the submit thread waited for a first-use pipeline, %.1f ms in all", (unsigned long long)atomic_load(&g_fu_yield_n), atomic_load(&g_fu_yield_ns) / 1e6);
+     if (atomic_load(&g_wu_bumped)) MLOG("pipeline prewarm: %llu lines moved to the front when the game registered their programs, %llu of them built from the front", (unsigned long long)atomic_load(&g_wu_bumped), (unsigned long long)atomic_load(&g_wu_taken));
+@@ -18852,6 +18860,7 @@ static int warm_prepare(NSArray<WarmTask *> *tasks, long lines, BOOL referencePr
+ #endif
+           } }
+         atomic_store(&g_wp_why, late); atomic_store(&g_wp_phase, WARM_BG);
++        par_warm_front_ended(1);
+         MLOG("pipeline prepare: the first frame waited %.0f ms (%s); %ld of %ld lines done, the rest goes on in the background on %d workers", (bp_now() - t0) / 1e6,
+              migration ? "mandatory reference check finished" : late == WARM_WHY_PLAYER ? "the player chose to play now" : late == WARM_WHY_STALL ? "no line finished for DM_PSO_PREPARE_STALL_MS" :
+              late == WARM_WHY_TAIL ? "every line taken, only the ones being built left; they finish on the prepare workers" : late == WARM_WHY_CONFIG ? "thermal/memory/power guard" : "the cap, DM_PSO_PREPARE_MAX_MS",
+diff --git a/graphics/nvn/gfx/nvn/pso_archive.h b/graphics/nvn/gfx/nvn/pso_archive.h
+index 32f083de7..90a1904f4 100644
+--- a/graphics/nvn/gfx/nvn/pso_archive.h
++++ b/graphics/nvn/gfx/nvn/pso_archive.h
+@@ -49,6 +49,9 @@
+ #ifndef RB_PAR_MEASURE
+ #define RB_PAR_MEASURE() RB_PAR_SCOPED()
+ #endif
++#ifndef RB_PAR_WARM_FRONT_ACTIVE
++#define RB_PAR_WARM_FRONT_ACTIVE() 0
++#endif
+ static pthread_mutex_t g_par_init_mu = PTHREAD_MUTEX_INITIALIZER;
+ static _Atomic int g_par_initialized;
+ static NSString *g_par_legacy_dir;
+@@ -371,7 +374,7 @@ static int par_open_dir(void) {
+ }
+ // Accessed under g_par_mu. All users take strong references under this same
+ // lock. Only read-only, already serialized files enter this cache.
+-enum { RB_OPEN_ARCHIVES = 128, RB_PRESSURE_OPEN_ARCHIVES = 8 };
++enum { RB_OPEN_ARCHIVES = 128, RB_OPEN_ARCHIVES_WARM = 256, RB_PRESSURE_OPEN_ARCHIVES = 8 };
+ static NSMutableOrderedSet<NSString *> *g_rb_recent_archives;
+ static void rb_archive_forget(NSString *key)
+ {
+@@ -408,7 +411,8 @@ static CFArrayRef rb_archive_store(NSString *key, id<MTLBinaryArchive> archive)
+     if (!g_rb_recent_archives) g_rb_recent_archives = [NSMutableOrderedSet orderedSet];
+     [g_rb_recent_archives removeObject:key];
+     [g_rb_recent_archives addObject:key];
+-    return rb_archive_limit(RB_OPEN_ARCHIVES);
++    NSUInteger limit = (RB_PAR_WARM_FRONT_ACTIVE() && RB_PAR_PREOPEN_ROOM()) ? RB_OPEN_ARCHIVES_WARM : RB_OPEN_ARCHIVES;
++    return rb_archive_limit(limit);
+ }
+ #include "rb_archive_preopen.inc"
+ static id<MTLBinaryArchive> par_bundle_for(NSString *key) {   // the package's file for this key, or nil (kept open like the device's)
+@@ -688,6 +692,21 @@ static void par_schedule_locked(uint64_t ns) {
+         if (owns) par_writer();
+     });
+ }
++static void par_warm_front_ended(int to_bg) {
++    CFArrayRef retired = NULL;
++    int wake = 0;
++    pthread_mutex_lock(&g_par_mu);
++    retired = rb_archive_limit(RB_OPEN_ARCHIVES);
++    if (to_bg && g_rb_archive_coalesce && g_par_todo.count && g_par_todo.count < PAR_BATCH)
++        g_rb_archive_first = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++    if (g_par_todo.count && g_par_timer) {
++        g_par_timer = 0;
++        wake = 1;
++    }
++    pthread_mutex_unlock(&g_par_mu);
++    if (retired) CFRelease(retired);
++    if (wake) dispatch_async(s2a_qos_global(S2A_QOS_IO_BG), ^{ par_writer(); });
++}
+ static void par_begin_close(void) {
+     pthread_mutex_lock(&g_par_mu);
+     int first = !atomic_load(&g_par_close_until);
+@@ -777,10 +796,13 @@ static void par_writer(void) { @autoreleasepool {
+         if (n && !deadline && g_rb_archive_coalesce && (g_rb_archive_batch32 || !g_rb_archive_has_warm)) {
+             uint64_t age = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - g_rb_archive_first;
+             uint64_t delay = 0;
+-            uint64_t window = g_rb_archive_batch32 ? 5000000000ull : 250000000ull;
+-            if (age < 2000000000ull && atomic_load_explicit(&g_fu_waiting, memory_order_relaxed)) {
+-                delay = MIN(100000000ull, 2000000000ull - age);
++            uint64_t window = g_rb_archive_batch32 ? 15000000000ull : 250000000ull;
++            uint64_t fu_cap = g_rb_archive_batch32 ? 6000000000ull : 2000000000ull;
++            if (age < fu_cap && atomic_load_explicit(&g_fu_waiting, memory_order_relaxed)) {
++                delay = MIN(100000000ull, fu_cap - age);
+                 g_rb_archive_priority_delays++;
++            } else if (g_rb_archive_batch32 && n < PAR_BATCH && RB_PAR_WARM_FRONT_ACTIVE()) {
++                delay = 1000000000ull;
+             } else if (n < PAR_BATCH && age < window)
+                 delay = window - age;
+             if (delay) {
+diff --git a/graphics/nvn/gfx/nvn/rb_ubo_versions.h b/graphics/nvn/gfx/nvn/rb_ubo_versions.h
+index 7ef232ae1..c272ea75c 100644
+--- a/graphics/nvn/gfx/nvn/rb_ubo_versions.h
++++ b/graphics/nvn/gfx/nvn/rb_ubo_versions.h
+@@ -6,27 +6,55 @@
+ #include <stdint.h>
+ #include <string.h>
+ 
+-enum { RB_UB_FRAMES = 5, RB_UB_PAGES = 64, RB_UB_PAGE = 4096, RB_UB_SPANS = 128 };
++enum { RB_UB_FRAMES = 32, RB_UB_PAGES = 64, RB_UB_PAGE = 4096, RB_UB_SPANS = 256, RB_UB_POOL_PAGES = 512 };
++struct rb_ub_versions;
+ typedef struct {
+     uint64_t generation, page;
+-    uint8_t bytes[RB_UB_PAGE], valid[RB_UB_PAGE];
++    uint8_t owner_slot;
++    uint8_t bytes[RB_UB_PAGE];
++    uint64_t valid[RB_UB_PAGE / 64];
+ } rb_ub_page;
+ typedef struct {
++    struct rb_ub_versions *ring;
+     uint64_t fence, generation;
+     unsigned count;
+     unsigned transfer_count;
++    uint16_t npages;
++    uint16_t page_idx[RB_UB_PAGES];
++    uint8_t slot;
+     int unknown;
+     struct { uint64_t lo, hi; int transfer; } opaque[RB_UB_SPANS];
+-    rb_ub_page pages[RB_UB_PAGES];
+ } rb_ub_frame;
+-typedef struct { rb_ub_frame frames[RB_UB_FRAMES]; } rb_ub_versions;
++typedef struct rb_ub_versions {
++    rb_ub_frame frames[RB_UB_FRAMES];
++    rb_ub_page pool[RB_UB_POOL_PAGES];
++    unsigned pool_cursor;
++} rb_ub_versions;
+ 
++static inline void rb_ub_release_pages(rb_ub_versions *ring, rb_ub_frame *frame) {
++    for (unsigned i = 0; i < frame->npages; ++i) {
++        rb_ub_page *p = &ring->pool[frame->page_idx[i]];
++        if (p->owner_slot == frame->slot && p->generation == frame->generation) p->generation = 0;
++    }
++    frame->npages = 0;
++}
++static inline void rb_ub_retire(rb_ub_versions *ring, uint64_t done, uint64_t latest) {
++    for (unsigned s = 0; s < RB_UB_FRAMES; ++s) {
++        rb_ub_frame *f = &ring->frames[s];
++        if (f->npages && (f->fence <= done || f->fence > latest)) rb_ub_release_pages(ring, f);
++    }
++}
+ static rb_ub_frame *rb_ub_begin(rb_ub_versions *ring, uint64_t fence) {
+-    rb_ub_frame *frame = &ring->frames[fence % RB_UB_FRAMES];
++    uint8_t slot = (uint8_t)(fence % RB_UB_FRAMES);
++    rb_ub_frame *frame = &ring->frames[slot];
++    rb_ub_release_pages(ring, frame);
++    frame->ring = ring;
++    frame->slot = slot;
+     // Fence numbers may restart when a session is reset. A generation describes
+     // this specific opening of the slot, including a repeated fence number.
+     if (++frame->generation == 0) {
+-        for (unsigned i = 0; i < RB_UB_PAGES; ++i) frame->pages[i].generation = 0;
++        for (unsigned i = 0; i < RB_UB_POOL_PAGES; ++i)
++            if (ring->pool[i].owner_slot == slot) ring->pool[i].generation = 0;
+         frame->generation = 1;
+     }
+     frame->fence = fence;
+@@ -89,20 +117,39 @@ static void rb_ub_overwrite_transfers(rb_ub_frame *f, uint64_t lo, uint64_t hi)
+     }
+ }
+ static rb_ub_page *rb_ub_find_page(rb_ub_frame *f, uint64_t page, int create) {
+-    unsigned slot = (unsigned)((page * UINT64_C(11400714819323198485)) >> 58);
+-    for (unsigned i = 0; i < RB_UB_PAGES; i++) {
+-        rb_ub_page *p = &f->pages[(slot + i) % RB_UB_PAGES];
+-        if (p->generation != f->generation) {
+-            if (!create) return NULL;
++    if (!f || !f->ring) return NULL;
++    rb_ub_versions *ring = f->ring;
++    for (unsigned i = 0; i < f->npages; ++i) {
++        rb_ub_page *p = &ring->pool[f->page_idx[i]];
++        if (p->generation == f->generation && p->owner_slot == f->slot && p->page == page) return p;
++    }
++    if (!create || f->npages >= RB_UB_PAGES) return NULL;
++    unsigned start = ring->pool_cursor % RB_UB_POOL_PAGES;
++    for (unsigned i = 0; i < RB_UB_POOL_PAGES; ++i) {
++        unsigned idx = (start + i) % RB_UB_POOL_PAGES;
++        rb_ub_page *p = &ring->pool[idx];
++        if (p->generation == 0 || ring->frames[p->owner_slot].generation != p->generation) {
+             p->generation = f->generation;
++            p->owner_slot = f->slot;
+             p->page = page;
+             memset(p->valid, 0, sizeof p->valid);
++            f->page_idx[f->npages++] = (uint16_t)idx;
++            ring->pool_cursor = (idx + 1) % RB_UB_POOL_PAGES;
+             return p;
+         }
+-        if (p->page == page) return p;
+     }
+     return NULL;
+ }
++static inline void rb_ub_mark_valid(uint64_t valid[RB_UB_PAGE / 64], unsigned offset, size_t n) {
++    unsigned cur = offset, end = offset + (unsigned)n;
++    while (cur < end) {
++        unsigned word = cur >> 6, bit = cur & 63, take = 64 - bit;
++        if (take > end - cur) take = end - cur;
++        uint64_t mask = take == 64 ? ~UINT64_C(0) : ((UINT64_C(1) << take) - 1u) << bit;
++        valid[word] |= mask;
++        cur += take;
++    }
++}
+ static void rb_ub_capture(rb_ub_frame *f, uint64_t lo, size_t size, const uint8_t *bytes) {
+     if (!f || f->unknown || !size) return;
+     if (size > RB_UB_PAGE * RB_UB_PAGES || size > UINT64_MAX - lo) { rb_ub_opaque(f, lo, size); return; }
+@@ -113,7 +160,7 @@ static void rb_ub_capture(rb_ub_frame *f, uint64_t lo, size_t size, const uint8_
+         rb_ub_page *p = rb_ub_find_page(f, lo / RB_UB_PAGE, 1);
+         if (p) {
+             memcpy(p->bytes + offset, bytes, n);
+-            memset(p->valid + offset, 1, n);
++            rb_ub_mark_valid(p->valid, offset, n);
+             rb_ub_overwrite_transfers(f, lo, lo+n);
+         } else rb_ub_opaque(f, lo, n);
+         size -= n; bytes += n; lo += n;
+@@ -133,6 +180,7 @@ static int rb_ub_base(rb_ub_versions *ring, uint64_t done, uint64_t latest,
+             uint64_t b = hi < f->opaque[i].hi ? hi : f->opaque[i].hi;
+             if (a < b && memchr(have + (a-lo), 0, (size_t)(b-a))) return 0;
+         }
++        if (!f->npages) continue;
+         for (uint64_t pos = lo; pos < hi;) {
+             unsigned offset = pos % RB_UB_PAGE;
+             size_t n = RB_UB_PAGE - offset;
+@@ -140,8 +188,9 @@ static int rb_ub_base(rb_ub_versions *ring, uint64_t done, uint64_t latest,
+             rb_ub_page *p = rb_ub_find_page(f, pos / RB_UB_PAGE, 0);
+             if (p) for (size_t j = 0; j < n; ++j) {
+                 size_t k = (size_t)(pos-lo) + j;
+-                if (!have[k] && p->valid[offset+j]) {
+-                    out[k] = p->bytes[offset+j]; have[k] = 1;
++                unsigned bit = offset + (unsigned)j;
++                if (!have[k] && ((p->valid[bit >> 6] >> (bit & 63)) & 1u)) {
++                    out[k] = p->bytes[bit]; have[k] = 1;
+                 }
+             }
+             pos += n;

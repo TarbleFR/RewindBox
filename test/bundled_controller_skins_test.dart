@@ -81,6 +81,7 @@ void main() {
       ),
       client: offline,
       overlayIndex: () async => '{"entries": []}',
+      communitySkinsIndex: () async => '{"version": 1, "skins": []}',
       loadBundledSkins:
           loadSkins ??
           (() => BundledControllerSkin.load(loadAsset: _fileAsset)),

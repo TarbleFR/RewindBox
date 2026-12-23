@@ -1,0 +1,93 @@
+{
+ "result": "passed",
+ "physicalDeviceTested": false,
+ "sourceKind": "finalPreparationWithReversedControl",
+ "stress": {
+  "regions": 2000000,
+  "consumed": 2000000,
+  "errors": 0,
+  "checkedElements": 444312009,
+  "slabs": 212,
+  "nonNull": 0,
+  "freeCount": 8
+ },
+ "passes": [
+  {
+   "config": [
+    65536,
+    64,
+    4,
+    64
+   ],
+   "controlBytesPerPass": 3087.4,
+   "candidateBytesPerPass": 96
+  },
+  {
+   "config": [
+    65536,
+    256,
+    4,
+    64
+   ],
+   "controlBytesPerPass": 13801.4,
+   "candidateBytesPerPass": 96
+  },
+  {
+   "config": [
+    65536,
+    64,
+    16,
+    256
+   ],
+   "controlBytesPerPass": 9126.8,
+   "candidateBytesPerPass": 0
+  },
+  {
+   "config": [
+    16384,
+    128,
+    8,
+    64
+   ],
+   "controlBytesPerPass": 10800.6,
+   "candidateBytesPerPass": 0
+  },
+  {
+   "config": [
+    65536,
+    512,
+    2,
+    16
+   ],
+   "controlBytesPerPass": 19538.8,
+   "candidateBytesPerPass": 0
+  }
+ ],
+ "sourceBaseline": {
+  "src/Ryujinx.Graphics.GAL/Multithreading/Model/ThreadedArrayPool.cs": "ae8dc66ec548f6190d2785bb72b8abef090712273eb86525943fb032dd10a5a2",
+  "src/Ryujinx.Graphics.GAL/Multithreading/Resources/ThreadedTextureArray.cs": "b148489affccacf925381f67448f6ad6aeb7b7b301c14c5b5c621a5e2f9e8097",
+  "src/Ryujinx.Graphics.GAL/Multithreading/Resources/ThreadedImageArray.cs": "8072c498479204a86a40d8f20b9a15e4a4d045dfc45fa1c61ea927f5336e7909",
+  "src/Ryujinx.Graphics.GAL/Multithreading/Commands/TextureArray/TextureArraySetTexturesCommand.cs": "b2be1fafb698eb603eb4d540815abdac646c7ef387a48073c1d6bb5dad69e9c8",
+  "src/Ryujinx.Graphics.GAL/Multithreading/Commands/TextureArray/TextureArraySetSamplersCommand.cs": "1d84607a4098f775bcb912353c825263af938d6f35485d3447f9d3d5fa965903",
+  "src/Ryujinx.Graphics.GAL/Multithreading/Commands/ImageArray/ImageArraySetImagesCommand.cs": "b7afc71a94426cc33def157caa6bb3cab4b13862cb6ed742ecf80496fa3eef31",
+  "src/Ryujinx.Graphics.Vulkan/TextureArray.cs": "0156872534b7fc59f8b456a50c8581fc7e41fa958c67077f085df1c905046582",
+  "src/Ryujinx.Graphics.Vulkan/ImageArray.cs": "831986501847bc7d8bc98bada795e7a9d9f55b9399bd64f48303f334cc74b4b1"
+ },
+ "inputs": {
+  "build-utils/melonx/adapt_array_snapshot_classes.py": "0a6d8f8b3a70045839cb9b20b7529fa438a18a5e2da430cb2ad1002e50986838",
+  "tools/melonx/array_delta_alloc_bench.py": "380ae9483d179fcf095a7b4e304e94917dc7bad9b97b504c16ac27cb3b66fa1b",
+  "test/melonx_bindless_array_deltas/Program.cs": "40865e0fd1b4e7873c58b710b3ea2c53c8f33c35f6c404af43962e540ada1daa",
+  "test/melonx_array_snapshot_classes_test.py": "c6ce240c346b462b23a3ed0e7fd20a4d279f9467f7c8c2af44469b30c1332cd6",
+  "test/melonx_adapter_control.py": "62a2d3881b21c3050821c029a75f53d43449f5c0023563062bdf97c69bfc316e"
+ },
+ "postimages": {
+  "src/Ryujinx.Graphics.GAL/Multithreading/Model/ThreadedArrayPool.cs": "cb53f49c9fac1f9e0bdfeacb970c513361227bd6c8ceef92c54fd307e7a9d862",
+  "src/Ryujinx.Graphics.GAL/Multithreading/Resources/ThreadedTextureArray.cs": "8229541bb9c67b692c31d3eb9565a5ac8a0845d029cd0f4a25502be2172e5139",
+  "src/Ryujinx.Graphics.GAL/Multithreading/Resources/ThreadedImageArray.cs": "d6fe60480e0c591458e8444c699e5eb7c3ea15e1cb3bd48693758c535a73dfe5",
+  "src/Ryujinx.Graphics.GAL/Multithreading/Commands/TextureArray/TextureArraySetTexturesCommand.cs": "27450a8144e7015eee74f3d9b4f6af6a25313ff3fbc0e6201d4406ff6164b652",
+  "src/Ryujinx.Graphics.GAL/Multithreading/Commands/TextureArray/TextureArraySetSamplersCommand.cs": "676dffb5abf5092e576eb9cde0719fd69b9097073707d45afacfb28dbbf1af36",
+  "src/Ryujinx.Graphics.GAL/Multithreading/Commands/ImageArray/ImageArraySetImagesCommand.cs": "a04847c1f2a2357e3242b85c13088f28e76bafbc3ac596d702b407b00248250b",
+  "src/Ryujinx.Graphics.Vulkan/TextureArray.cs": "43a8c2057bbca1e88fa704824ed45b9e522955e5246c564ea4e3ac9953a4c51f",
+  "src/Ryujinx.Graphics.Vulkan/ImageArray.cs": "443e653afe4eb8f63080b1570bfe92a3070686bc3defc4af745a4ed18cece4af"
+ }
+}

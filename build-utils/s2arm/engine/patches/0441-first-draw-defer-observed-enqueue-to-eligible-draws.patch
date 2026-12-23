@@ -1,0 +1,129 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 2ddd142d8..dd700ea22 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -18632,9 +18632,10 @@ enum { RB_FPASS_BASIC, RB_FPASS_MDI, RB_FPASS_STENCIL_WR, RB_FPASS_DEPTH_UNFRESH
+ // Submit thread only, emitted at most once per 300 frames by first_skip_window.
+ static uint64_t g_rb_first_refused[RB_FIRST_REFUSAL_COUNT];
+ static uint64_t g_rb_first_pass_why[RB_FPASS_COUNT];
+-static _Atomic int g_rb_first_lazy_clear_opt, g_rb_first_stencil_ro_opt;
++static _Atomic int g_rb_first_lazy_clear_opt, g_rb_first_stencil_ro_opt, g_rb_first_defer_enqueue_opt;
+ static int rb_first_lazy_clear_on(void) { return rb_pacing_setting(&g_rb_first_lazy_clear_opt, "S2A_RB_FIRST_LAZY_CLEAR"); }
+ static int rb_first_stencil_ro_on(void) { return rb_pacing_setting(&g_rb_first_stencil_ro_opt, "S2A_RB_FIRST_STENCIL_RO"); }
++static int rb_first_defer_enqueue_on(void) { return rb_pacing_setting(&g_rb_first_defer_enqueue_opt, "S2A_RB_FIRST_DEFER_ENQUEUE"); }
+ static int rb_first_reject(int cause) { ++g_rb_first_refused[cause]; return 0; }
+ static int rb_first_pass_no(int cause) { ++g_rb_first_pass_why[cause]; return 0; }
+ static int rb_first_proof_failure(int proof) {
+@@ -29914,17 +29915,34 @@ static int rb_first_library_pair(rb_material_pair pair, NSString * __strong cons
+     os_unfair_lock_unlock(&g_shader_lock);
+     if (!missing[0] && !missing[1]) return 0;
+     if (!rb_first_allow(pair,0)) return 0;
+-    // A stage admitted on the observed queue owns its single-flight slot.
+-    // Start work even when the command will require an exact result below.
++    // RewindBox (patch 0441): check draw eligibility before enqueuing onto g_observed.
++    // Enqueuing stage 0 (VS) for a non-skippable draw races with the submit thread
++    // compiling VS synchronously 2 us later (causing submit_shared_wait_ms behind an
++    // E-core/USER_INITIATED worker or duplicate hedged compiles) and saturates the
++    // 32-slot observed queue. For non-skippable draws, only pipeline stage 1 (FS)
++    // when both VS and FS are missing. S2A_RB_FIRST_DEFER_ENQUEUE=0 restores eager enqueue.
++    const int defer_enq = rb_first_defer_enqueue_on();
+     int accepted=1;
+-    for (int st=0;st<2;st++)
+-        if (missing[st] && !building[st] && !enqueue(names[st],st,dz)) accepted=0;
++    if (!defer_enq) {
++        for (int st=0;st<2;st++)
++            if (missing[st] && !building[st] && !enqueue(names[st],st,dz)) accepted=0;
++    }
+     for (int st=0;st<2;st++) {
+         int proof=have[st] ? (have[st]->rb_first_ro && !have[st]->layer_out ? st :
+                              have[st]->rb_first_storage ? -2 : -3) : rb_first_reflected_stage(names[st]);
+-        if (proof!=st) return rb_first_reject(rb_first_proof_failure(proof));
++        if (proof!=st) {
++            if (defer_enq && missing[0] && missing[1] && !building[1]) (void)enqueue(names[1],1,dz);
++            return rb_first_reject(rb_first_proof_failure(proof));
++        }
++    }
++    if (!rb_first_scene(di) || !rb_first_copy_clear()) {
++        if (defer_enq && missing[0] && missing[1] && !building[1]) (void)enqueue(names[1],1,dz);
++        return rb_first_reject(RB_FIRST_PASS);
++    }
++    if (defer_enq) {
++        for (int st=0;st<2;st++)
++            if (missing[st] && !building[st] && !enqueue(names[st],st,dz)) accepted=0;
+     }
+-    if (!rb_first_scene(di) || !rb_first_copy_clear()) return rb_first_reject(RB_FIRST_PASS);
+     if (!accepted) return rb_first_reject(RB_FIRST_QUEUE);
+     if (!rb_first_allow(pair,1)) return 0;
+     atomic_fetch_add_explicit(&g_rb_first_shlib_skips,1,memory_order_relaxed);
+@@ -29971,8 +29989,11 @@ static int rb_first_skip_libraries(const p_draw_idx *di) {
+             if (!st) pair.vs = value; else pair.fs = value;
+         }
+         if (blocked >= 0) {
+-            if (rb_first_recovery()) for (int st = 0; st < 2; st++)
+-                if (names[st] && !loaded[st]) rb_observed_shader(names[st], st, atomic_load(&g_depth_zero));
++            if (rb_first_recovery()) {
++                int st0 = rb_first_defer_enqueue_on() ? 1 : 0;
++                for (int st = st0; st < 2; st++)
++                    if (names[st] && !loaded[st]) rb_observed_shader(names[st], st, atomic_load(&g_depth_zero));
++            }
+             return rb_first_reject(blocked);
+         }
+         return rb_first_library_pair(pair, names, rb_observed_shader, di);
+@@ -30008,8 +30029,11 @@ static int rb_first_skip_libraries(const p_draw_idx *di) {
+         if (!st) pair.vs=value; else pair.fs=value;
+     }
+     if (blocked>=0) {
+-        if (rb_first_recovery()) for (int st=0;st<2;st++)
+-            if (names[st]) rb_observed_shader(names[st],st,atomic_load(&g_depth_zero));
++        if (rb_first_recovery()) {
++            int st0 = rb_first_defer_enqueue_on() ? 1 : 0;
++            for (int st=st0;st<2;st++)
++                if (names[st]) rb_observed_shader(names[st],st,atomic_load(&g_depth_zero));
++        }
+         return rb_first_reject(blocked);
+     }
+     return rb_first_library_pair(pair,names,rb_observed_shader,di);
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 81c414574..ab8399ddc 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -281,7 +281,7 @@ int nvn_be_shutdown_session(void) {
+     atomic_store_explicit(&g_rb_fluid_pso, -1, memory_order_relaxed);   // RewindBox (patch 0419): next session reads S2A_RB_FLUID_PSO anew
+     g_geo_program = nil; g_pso_fsfn = nil; g_pso_lmap = NULL;
+     atomic_store(&g_rb_first_recovery_option,0); atomic_store(&g_rb_first_draw_option,0); g_rb_first_ro=nil; g_rb_first_indexed=NULL;
+-    atomic_store(&g_rb_first_lazy_clear_opt,0); atomic_store(&g_rb_first_stencil_ro_opt,0);
++    atomic_store(&g_rb_first_lazy_clear_opt,0); atomic_store(&g_rb_first_stencil_ro_opt,0); atomic_store(&g_rb_first_defer_enqueue_opt,0);
+     g_rb_first_snap=g_rb_first_live=NULL; g_rb_first_st_live[0]=g_rb_first_st_live[1]=NULL; g_rb_first_st_snap[0]=g_rb_first_st_snap[1]=NULL;
+     memset(g_rb_first_refused,0,sizeof g_rb_first_refused);
+     memset(g_rb_first_pass_why,0,sizeof g_rb_first_pass_why);
+diff --git a/graphics/nvn/tests/rb_first_draw_flight.inc b/graphics/nvn/tests/rb_first_draw_flight.inc
+index 399000050..8b5f1fc21 100644
+--- a/graphics/nvn/tests/rb_first_draw_flight.inc
++++ b/graphics/nvn/tests/rb_first_draw_flight.inc
+@@ -3,6 +3,12 @@
+ static dispatch_group_t rb_test_loads;
+ static dispatch_semaphore_t rb_test_release;
+ static int rb_test_enqueued[2];
++static int rb_test_defer_enqueued[2];
++static int rb_test_count_enqueue(NSString *key,int st,int dz) {
++    (void)key; (void)dz;
++    if (st >= 0 && st < 2) rb_test_defer_enqueued[st]++;
++    return 1;
++}
+ 
+ static int rb_test_first_enqueue(NSString *key,int st,int dz) {
+     if (rb_test_enqueued[st]++) return 1;
+@@ -210,6 +216,13 @@ static void rb_test_first_draw(void) {
+     R.rt.n=2; di.count=3; CHECK(!rb_first_scene(&di),"fullscreen triangle stays exact"); di.count=72;
+     S.tf_on=1; CHECK(!rb_first_scene(&di),"transform feedback stays exact"); S.tf_on=0;
+     g_vis_counting=1; CHECK(!rb_first_scene(&di),"visibility query stays exact"); g_vis_counting=0;
++    // Patch 0441: a non-skippable draw does not race stage 0 on g_observed, while pipelining stage 1 when both miss.
++    rb_test_defer_enqueued[0]=rb_test_defer_enqueued[1]=0;
++    S.tf_on=1;
++    CHECK(!rb_first_library_pair(pair,keys,rb_test_count_enqueue,&di),"non-skippable draw stays exact");
++    CHECK(rb_test_defer_enqueued[0]==0 && rb_test_defer_enqueued[1]==1,
++          "non-skippable draw avoids stage-0 submit race while pipelining stage 1");
++    S.tf_on=0;
+     uint64_t n=atomic_load(&g_rb_first_shlib_skips), msl=atomic_load(&g_bp_msl_n), waits=atomic_load(&g_shader_waits);
+     CHECK(rb_first_library_pair(pair,keys,rb_test_first_enqueue,&di),"missing library returns while both workers are gated");
+     atomic_store(&g_cur_frame,101);

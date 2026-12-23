@@ -6,6 +6,7 @@ import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:neostation/l10n/app_locale.dart';
 import 'package:neostation/l10n/embedded_emulator_locale.dart';
+import 'package:neostation/l10n/console_manager_locale.dart';
 import 'package:flutter_localization/flutter_localization.dart';
 import 'package:neostation/services/sfx_service.dart';
 import 'package:neostation/themes/app_themes.dart';
@@ -21,6 +22,8 @@ import '../providers/sqlite_database_provider.dart';
 import '../repositories/system_repository.dart';
 import '../repositories/emulator_repository.dart';
 import '../services/config_service.dart';
+import '../services/console_catalog.dart';
+import '../services/embedded_engine_build_info.dart';
 import '../services/system_info_catalog.dart';
 
 import 'package:neostation/services/logger_service.dart';
@@ -42,9 +45,14 @@ import '../services/permission_service.dart';
 import '../widgets/tv_directory_picker.dart';
 import '../services/libretro_internal_service.dart';
 import '../services/storage/storage_import_activity.dart';
+import '../l10n/libretro_locale.dart';
+import '../l10n/texture_catalog_locale.dart';
+import '../screens/libretro/libretro_skin_manager_screen.dart';
+import '../services/texture_catalog_service.dart';
 import 'dolphin_wii_motion_panel.dart';
 import 'embedded_touch_controls_panel.dart';
 import 'libretro_engine_panel.dart';
+import 'switch2_engine_settings_panel.dart';
 import 'glass/glass_surface.dart';
 
 part 'system_emulator_settings_dialog/gamepad_nav.dart';
@@ -98,7 +106,7 @@ class _SystemEmulatorSettingsDialogState
     // switch is misleading here and previously caused the same UI issue for
     // Dolphin/RPCS3.
     if (Platform.isIOS &&
-        const <String>{'gc', 'wii', 'ps2', 'ps3'}.contains(folder)) {
+        const <String>{'gc', 'wii', 'ps2', 'ps3', 'switch2'}.contains(folder)) {
       return false;
     }
     return true;
@@ -106,22 +114,22 @@ class _SystemEmulatorSettingsDialogState
 
   /// Product identity of the in-process engine that owns this iOS library.
   /// These systems never fall back to the generic RetroArch/standalone list.
-  String? get _iosEmbeddedEngineName {
+  ConsoleEntry? get _iosEmbeddedEngine {
     if (!Platform.isIOS) return null;
-    return switch (_system.folderName.trim().toLowerCase()) {
-      'gc' || 'wii' => 'DolphiniOS',
-      'ps2' => 'ARMSX2',
-      'ps3' => 'RPCS3',
-      'switch' => 'MeloNX',
-      _ => null,
-    };
+    final console = ConsoleCatalog.entryForSystem(_system);
+    if (console == null ||
+        !console.hasEmbeddedEngine ||
+        console.engine == ConsoleEngine.libretro) {
+      return null;
+    }
+    return console;
   }
 
   /// iOS systems run by the embedded libretro engine ("Embedded RetroArch",
   /// Build 440): the Emulators tab shows the engine panel instead of the
   /// RetroArch app row. Systems without an embedded core keep that row.
   bool get _isLibretroEngine =>
-      _iosEmbeddedEngineName == null &&
+      _iosEmbeddedEngine == null &&
       LibretroInternalService.handlesSystemModel(_system);
 
   /// Canonical catalog key of the system for the embedded engine.
@@ -427,8 +435,7 @@ class _SystemEmulatorSettingsDialogState
       }
       return;
     }
-    _cleanupGamepad();
-    Navigator.of(context).pop();
+    Navigator.of(context).maybePop();
   }
 
   Future<void> _loadCores() async {

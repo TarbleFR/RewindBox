@@ -1,0 +1,326 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 97732b28e..ce68750b2 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -12739,6 +12739,8 @@ static _Atomic int g_rb_first_fresh_mem_opt;
+ static int rb_first_fresh_mem_on(void) { return rb_pacing_setting(&g_rb_first_fresh_mem_opt, "S2A_RB_FIRST_FRESH_MEM"); }
+ static nvn_hmap g_rt_fresh = {.klen = 8};   // serials started fresh in g_rt_history_frame (clear / full coverage)
+ static nvn_hmap g_rt_fresh_mem = {.klen = sizeof(rt_mem_key)};   // RewindBox (patch 0460): {mem, fmt} started fresh this frame (for per-frame aliased RT serials)
++static nvn_hmap g_rb_copy_dst_seen = {.klen = sizeof(uint64_t)};   // RewindBox (patch 0499): full-surface level-0 OP_COPY_T2T destinations
++static nvn_hmap g_rb_copy_dst_seen_mem = {.klen = sizeof(rt_mem_key)};
+ static uint64_t g_rt_history_frame;
+ static int g_rt_history_valid;
+ // Only the serialized submit/replay thread touches these tables. Finalize is
+@@ -12756,7 +12758,9 @@ static uint32_t rt_history_frame(void) {
+     nvn_hm_clear(&g_rt_fresh_mem, NULL);
+     if (!g_rt_history_valid || frame < g_rt_history_frame || ((frame + 1) >> 32) != ((g_rt_history_frame + 1) >> 32)) {
+         nvn_hm_clear(&g_rt_seen, NULL); nvn_hm_clear(&g_rt_seen_mem, NULL);   // reset / 32-bit tag wrap: rebuild the previous-frame evidence
+-    } else for (int t = 0; t < 2; t++) { nvn_hmap *h = t ? &g_rt_seen_mem : &g_rt_seen;
++        nvn_hm_clear(&g_rb_copy_dst_seen, NULL); nvn_hm_clear(&g_rb_copy_dst_seen_mem, NULL);
++    } else for (int t = 0; t < 4; t++) {
++        nvn_hmap *h = t == 0 ? &g_rt_seen : t == 1 ? &g_rt_seen_mem : t == 2 ? &g_rb_copy_dst_seen : &g_rb_copy_dst_seen_mem;
+         for (uint32_t i = 0; i < h->cap;) {
+             uint64_t v = (uint64_t)(uintptr_t)h->vals[i], last = v >> 32;
+             if (v && (uint64_t)f - last > 2) {
+@@ -12812,6 +12816,40 @@ static int rt_seen_steady(const tex_t *t) {
+     int r = t->mem && rt_seen_had(&g_rt_seen_mem, &mk); g_rt_steady_mem += r;
+     return r;
+ }
++// RewindBox (patch 0499): full-surface level-0 OP_COPY_T2T destinations overwritten every frame.
++// A 1-frame first-use skip on the source target cannot leave persistent corruption in a private
++// non-external 2D scratch destination that is overwritten in full on consecutive frames (unless
++// a later copy in the same submission reads that destination into CPU/non-recurring storage).
++static int rb_copy_dst_full(const p_copy_t2t *c) {
++    if (!c || !c->dst || !c->dst->serial || !c->dst->pool) return 0;
++    if (c->src && c->src->serial == c->dst->serial) return 0;
++    const tex_t *d = c->dst;
++    if ((d->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) ||
++        (d->d.flags & (NVN_TEXTURE_FLAGS_DISPLAY | NVN_TEXTURE_FLAGS_VIDEO_DECODE |
++                       NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET |
++                       NVN_TEXTURE_FLAGS_SPARSE)) ||
++        xv_present(d->serial)) return 0;
++    if (d->d.target != NVN_TEXTURE_TARGET_2D || d->d.depth != 1 || !d->d.width || !d->d.height) return 0;
++    if (c->has_dv && ((c->dv.set_levels && (c->dv.base_level != 0 || c->dv.nlevels > 1)) ||
++                      (c->dv.set_layers && (c->dv.min_layer != 0 || c->dv.nlayers > 1)))) return 0;
++    return c->dr.xoffset == 0 && c->dr.yoffset == 0 && c->dr.zoffset == 0 &&
++           c->dr.width == (int)d->d.width && c->dr.height == (int)d->d.height && c->dr.depth <= 1;
++}
++static void rb_copy_dst_mark(const p_copy_t2t *c) {
++    if (!first_skip_on() || !rb_copy_dst_full(c)) return;
++    const tex_t *d = c->dst;
++    uint64_t f = rt_history_frame();
++    rt_seen_put(&g_rb_copy_dst_seen, &d->serial, f);
++    if (d->mem) { rt_mem_key mk = {(uint64_t)(uintptr_t)d->mem, d->d.format}; rt_seen_put(&g_rb_copy_dst_seen_mem, &mk, f); }
++}
++static int rb_copy_dst_steady(const p_copy_t2t *c) {
++    if (!rb_copy_dst_full(c)) return 0;
++    const tex_t *d = c->dst;
++    rt_history_frame();
++    if (rt_seen_had(&g_rb_copy_dst_seen, &d->serial)) return 1;
++    if (d->mem) { rt_mem_key mk = {(uint64_t)(uintptr_t)d->mem, d->d.format}; return rt_seen_had(&g_rb_copy_dst_seen_mem, &mk); }
++    return 0;
++}
+ // S2Arm widen: whole-level texture clears made while the storage still had the game's width, this frame (clear_tex → wd_pclr_note). When wd_widen_rts then widens that
+ //   storage, the clear is made again on the widened storage: it reaches the whole widened width and reports the target cleared, as a clear after widening does
+ static struct { uint64_t ser, frame; p_clear_tex c; } g_wd_pclr[16]; static unsigned g_wd_pclr_n;
+@@ -19769,13 +19807,14 @@ static uint64_t g_rb_first_refused[RB_FIRST_REFUSAL_COUNT];
+ static uint64_t g_rb_first_pass_why[RB_FPASS_COUNT];
+ static uint64_t g_rb_first_basic_why[RB_FBASIC_COUNT];
+ static uint32_t g_rb_first_basic_flags;
+-static _Atomic int g_rb_first_lazy_clear_opt, g_rb_first_stencil_ro_opt, g_rb_first_defer_enqueue_opt, g_rb_first_view_relax_opt, g_rb_first_vis_dead_opt, g_rb_first_copy_span_opt, g_rb_first_small_safe_opt, g_rb_first_small_nodt_opt, g_rb_first_flight_window_opt, g_rb_first_depth_only_opt;
++static _Atomic int g_rb_first_lazy_clear_opt, g_rb_first_stencil_ro_opt, g_rb_first_defer_enqueue_opt, g_rb_first_view_relax_opt, g_rb_first_vis_dead_opt, g_rb_first_copy_span_opt, g_rb_first_copy_recur_opt, g_rb_first_small_safe_opt, g_rb_first_small_nodt_opt, g_rb_first_flight_window_opt, g_rb_first_depth_only_opt;
+ static int rb_first_lazy_clear_on(void) { return rb_pacing_setting(&g_rb_first_lazy_clear_opt, "S2A_RB_FIRST_LAZY_CLEAR"); }
+ static int rb_first_stencil_ro_on(void) { return rb_pacing_setting(&g_rb_first_stencil_ro_opt, "S2A_RB_FIRST_STENCIL_RO"); }
+ static int rb_first_defer_enqueue_on(void) { return rb_pacing_setting(&g_rb_first_defer_enqueue_opt, "S2A_RB_FIRST_DEFER_ENQUEUE"); }
+ static int rb_first_view_relax_on(void) { return rb_pacing_setting(&g_rb_first_view_relax_opt, "S2A_RB_FIRST_VIEW_RELAX"); }
+ static int rb_first_vis_dead_on(void) { return rb_pacing_setting(&g_rb_first_vis_dead_opt, "S2A_RB_FIRST_VIS_DEAD"); }
+ static int rb_first_copy_span_on(void) { return rb_pacing_setting(&g_rb_first_copy_span_opt, "S2A_RB_FIRST_COPY_SPAN"); }
++static int rb_first_copy_recur_on(void) { return rb_pacing_setting(&g_rb_first_copy_recur_opt, "S2A_RB_FIRST_COPY_RECUR"); }
+ static int rb_first_small_safe_on(void) { return rb_pacing_setting(&g_rb_first_small_safe_opt, "S2A_RB_FIRST_SMALL_SAFE"); }
+ static int rb_first_small_nodt_on(void) { return rb_pacing_setting(&g_rb_first_small_nodt_opt, "S2A_RB_FIRST_SMALL_NODT"); }
+ static int rb_first_flight_window_on(void) { return rb_pacing_setting(&g_rb_first_flight_window_opt, "S2A_RB_FIRST_FLIGHT_WINDOW"); }
+@@ -19791,13 +19830,14 @@ static int rb_first_proof_failure(int proof) {
+     }
+ }
+ static nvn_hmap g_rb_first_windows = {.klen=sizeof(rb_material_pair)};
+-// RewindBox (patch 0456): keep the 4-frame window when nothing is actively compiling in flight,
+-// and extend to a bounded 16 frames only while a ShaderFlight / pending PSO / vertex-padding
+-// job is actively compiling, avoiding 250-600 ms submit_shared_wait_ms freezes right before completion.
++// RewindBox (patch 0456 / 0499): keep the 4-frame window when nothing is compiling or
++// queued in g_rb_observed_shaders, and extend to a bounded 30 frames (~1 s at 30 FPS)
++// while a ShaderFlight, g_rb_observed_shaders entry, pending PSO, or vertex-padding job
++// is actively queued/compiling, avoiding 500-1275 ms synchronous submit freezes on bursts.
+ static int rb_first_allow_ex(rb_material_pair pair, int record, int in_flight) {
+     uint64_t frame=atomic_load_explicit(&g_cur_frame,memory_order_relaxed);
+     uintptr_t v=(uintptr_t)nvn_hm_get(&g_rb_first_windows,&pair);
+-    unsigned limit = rb_first_recovery() ? ((in_flight && rb_first_flight_window_on()) ? 16u : 4u) : 2u;
++    unsigned limit = rb_first_recovery() ? ((in_flight && rb_first_flight_window_on()) ? 30u : 4u) : 2u;
+     if (v) return rb_first_window(v-1, frame, limit) || rb_first_reject(RB_FIRST_EXPIRED);
+     if (g_rb_first_windows.n>=4096 || frame==UINT64_MAX) return rb_first_reject(RB_FIRST_TABLE);
+     if (record) nvn_hm_put(&g_rb_first_windows,&pair,(void *)(uintptr_t)(frame+1));
+@@ -33063,8 +33103,12 @@ static int rb_first_scene(const p_draw_idx *di) {
+ }
+ static int rb_first_copy_clear(void) {
+     const int span_ok = rb_first_copy_span_on();
++    const int recur_ok = rb_first_copy_recur_on();
+     fz_cursor c = rb_scan_cursor_from_exec();
+     if (!c.p || c.bad) return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
++    const tex_t *tainted[8];
++    rb_attachment_span tainted_span[8];
++    int ntainted = 0;
+     const uint8_t *p; op_hdr h; const void *a;
+     for (unsigned n = 0; n < 32768; n++) {
+         if (!rb_scan_next(&c, &p, &h, &a)) return !c.bad ? 1 : rb_first_pass_no(RB_FPASS_COPY_CLEAR);
+@@ -33115,6 +33159,7 @@ static int rb_first_copy_clear(void) {
+                 return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
+             }
+         }
++        int overlap = 0;
+         for (int i=-1;i<R.rt.n;i++) {
+             const tex_t *t=i<0 ? R.rt.depth : R.rt.color[i]; if (!t) continue;
+             // RewindBox (patch 0484): a draw that cannot write depth/stencil (dw==0 and no
+@@ -33131,13 +33176,34 @@ static int rb_first_copy_clear(void) {
+             if (!rb_guest_span(t,&write) || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL))
+                 return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
+             if (virtual_src) {
+-                if ((source && source->serial == t->serial) || !rb_copy_virtual_unaliased(t, write))
+-                    return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
++                if ((source && source->serial == t->serial) || !rb_copy_virtual_unaliased(t, write)) { overlap = 1; break; }
+             } else {
+-                if ((have_span && !rb_copy_virtual_unaliased(t, write)) || !(read.last<write.first || write.last<read.first))
+-                    return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
++                if ((have_span && !rb_copy_virtual_unaliased(t, write)) || !(read.last<write.first || write.last<read.first)) { overlap = 1; break; }
+             }
+         }
++        for (int ti = 0; !overlap && ti < ntainted; ti++) {
++            const tex_t *t = tainted[ti];
++            const rb_attachment_span write = tainted_span[ti];
++            if (virtual_src) {
++                if ((source && source->serial == t->serial) || !rb_copy_virtual_unaliased(t, write)) overlap = 1;
++            } else {
++                if ((have_span && !rb_copy_virtual_unaliased(t, write)) || !(read.last<write.first || write.last<read.first)) overlap = 1;
++            }
++        }
++        if (overlap) {
++            if (h.op == OP_COPY_T2T && recur_ok) {
++                const p_copy_t2t *ct = (const p_copy_t2t *)a;
++                rb_attachment_span dspan;
++                if (rb_copy_dst_steady(ct) && rb_guest_span(ct->dst, &dspan)) {
++                    int seen = 0;
++                    for (int ti = 0; ti < ntainted; ti++)
++                        if (tainted[ti]->serial == ct->dst->serial) { seen = 1; break; }
++                    if (seen) continue;
++                    if (ntainted < 8) { tainted[ntainted] = ct->dst; tainted_span[ntainted] = dspan; ntainted++; continue; }
++                }
++            }
++            return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
++        }
+     }
+     return rb_first_pass_no(RB_FPASS_COPY_CLEAR); // unknown tail
+ }
+@@ -33167,7 +33233,7 @@ static int rb_first_reflected_stage(NSString *key) {
+ }
+ static int rb_first_library_pair(rb_material_pair pair, NSString * __strong const names[2],
+                                  int (*enqueue)(NSString *,int,int), const p_draw_idx *di) {
+-    int missing[2]={0}, building[2]={0}, dz=atomic_load_explicit(&g_depth_zero,memory_order_relaxed);
++    int missing[2]={0}, building[2]={0}, queued[2]={0}, dz=atomic_load_explicit(&g_depth_zero,memory_order_relaxed);
+     NSString *idn[2]={shader_identity(names[0],0,0,dz),shader_identity(names[1],1,0,dz)};
+     NvShader *have[2]={nil,nil};
+     os_unfair_lock_lock(&g_shader_lock);
+@@ -33178,7 +33244,14 @@ static int rb_first_library_pair(rb_material_pair pair, NSString * __strong cons
+     }
+     os_unfair_lock_unlock(&g_shader_lock);
+     if (!missing[0] && !missing[1]) return 0;
+-    const int in_flight = (building[0] || building[1]);
++    if ((missing[0] && !building[0]) || (missing[1] && !building[1])) {
++        os_unfair_lock_lock(&g_shpre_mu);
++        for (int st = 0; st < 2; st++)
++            if (missing[st] && !building[st] && g_rb_observed_shaders)
++                queued[st] = [g_rb_observed_shaders containsObject:idn[st]] ? 1 : 0;
++        os_unfair_lock_unlock(&g_shpre_mu);
++    }
++    const int in_flight = (building[0] || building[1] || queued[0] || queued[1]);
+     if (!rb_first_allow_ex(pair,0,in_flight)) return 0;
+     // RewindBox (patch 0441): check draw eligibility before enqueuing onto g_observed.
+     // Enqueuing stage 0 (VS) for a non-skippable draw races with the submit thread
+@@ -33190,23 +33263,23 @@ static int rb_first_library_pair(rb_material_pair pair, NSString * __strong cons
+     int accepted=1;
+     if (!defer_enq) {
+         for (int st=0;st<2;st++)
+-            if (missing[st] && !building[st] && !enqueue(names[st],st,dz)) accepted=0;
++            if (missing[st] && !building[st] && !queued[st] && !enqueue(names[st],st,dz)) accepted=0;
+     }
+     for (int st=0;st<2;st++) {
+         int proof=have[st] ? (have[st]->rb_first_ro && !have[st]->layer_out ? st :
+                              have[st]->rb_first_storage ? -2 : -3) : rb_first_reflected_stage(names[st]);
+         if (proof!=st) {
+-            if (defer_enq && missing[0] && missing[1] && !building[1]) (void)enqueue(names[1],1,dz);
++            if (defer_enq && missing[0] && missing[1] && !building[1] && !queued[1]) (void)enqueue(names[1],1,dz);
+             return rb_first_reject(rb_first_proof_failure(proof));
+         }
+     }
+     if (!rb_first_scene(di) || !rb_first_copy_clear()) {
+-        if (defer_enq && missing[0] && missing[1] && !building[1]) (void)enqueue(names[1],1,dz);
++        if (defer_enq && missing[0] && missing[1] && !building[1] && !queued[1]) (void)enqueue(names[1],1,dz);
+         return rb_first_reject(RB_FIRST_PASS);
+     }
+     if (defer_enq) {
+         for (int st=0;st<2;st++)
+-            if (missing[st] && !building[st] && !enqueue(names[st],st,dz)) accepted=0;
++            if (missing[st] && !building[st] && !queued[st] && !enqueue(names[st],st,dz)) accepted=0;
+     }
+     if (!accepted) return rb_first_reject(RB_FIRST_QUEUE);
+     if (!rb_first_allow_ex(pair,1,in_flight)) return 0;
+@@ -34908,6 +34981,7 @@ static uint64_t g_wd_copy_full, g_wd_copy_part;
+ static void copy_t2t_(const p_copy_t2t *c, const p_copy_t2t *guest);
+ static void dlss_eval(const p_dlss *d, uint32_t size);   // nvn_dlss.inc
+ static void copy_t2t(const p_copy_t2t *c) {
++    rb_copy_dst_mark(c);
+     // GPU 写出的贴图拷到别处，目标也是 GPU 内容，不当 16:9 原比例页的来源（核心按 src 判：CPU 供图拷来拷去仍是图片；10-26 八方2 场景图）
+     if (g_wd > 0 && c->src && c->dst) { pthread_mutex_lock(&g_wd_mu); s2a_widen_gpu_wrote((uint32_t)c->dst->serial, (uint32_t)c->src->serial); pthread_mutex_unlock(&g_wd_mu); }
+     if (rs_on() && c->dst && (c->flags & DM_COPY_RESOLVE) && rs_state(tex_mtl(c->dst)) == RS_SCALED) rs_rescale(tex_mtl(c->dst), 0, "多重采样解析的目标");   // S2Arm internal resolution: a resolve needs equal sizes (multisample storages are never scaled)
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 80d933190..50624655a 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -281,6 +281,7 @@ int nvn_be_shutdown_session(void) {
+     [g_mtk_drawn removeAllObjects];
+     nvn_hm_clear(&g_pso_fail, hm_rel); nvn_hm_clear(&g_pso_retry, hm_rel);
+     nvn_hm_clear(&g_ir, free); nvn_hm_clear(&g_rt_seen, NULL); nvn_hm_clear(&g_rt_seen_mem, NULL); nvn_hm_clear(&g_rt_fresh, NULL); nvn_hm_clear(&g_rt_fresh_mem, NULL);
++    nvn_hm_clear(&g_rb_copy_dst_seen, NULL); nvn_hm_clear(&g_rb_copy_dst_seen_mem, NULL);
+     memset(g_rt_sticky, 0, sizeof g_rt_sticky); g_rt_sticky_n = 0;   // RewindBox (patch 0049): storage drawn into belongs to this session's guest memory (rt_sticky_add)
+     g_rt_history_frame = 0; g_rt_history_valid = 0;
+     for (int i = 0; i < PSO_PEND_MAX; i++) { g_pp[i].ps = nil; g_pp[i].error = nil; g_pp[i].used = g_pp[i].done = g_pp[i].late = 0; }
+@@ -288,7 +289,7 @@ int nvn_be_shutdown_session(void) {
+     g_geo_program = nil; g_pso_fsfn = nil; g_pso_lmap = NULL;
+     atomic_store(&g_rb_first_recovery_option,0); atomic_store(&g_rb_first_draw_option,0); g_rb_first_ro=nil; g_rb_first_indexed=NULL;
+     atomic_store(&g_rb_first_lazy_clear_opt,0); atomic_store(&g_rb_first_stencil_ro_opt,0); atomic_store(&g_rb_first_defer_enqueue_opt,0); atomic_store(&g_rb_first_view_relax_opt,0);
+-    atomic_store(&g_rb_first_vis_dead_opt,0); atomic_store(&g_rb_first_copy_span_opt,0); atomic_store(&g_rb_first_small_safe_opt,0); atomic_store(&g_rb_first_small_nodt_opt,0); atomic_store(&g_rb_first_flight_window_opt,0);
++    atomic_store(&g_rb_first_vis_dead_opt,0); atomic_store(&g_rb_first_copy_span_opt,0); atomic_store(&g_rb_first_copy_recur_opt,0); atomic_store(&g_rb_first_small_safe_opt,0); atomic_store(&g_rb_first_small_nodt_opt,0); atomic_store(&g_rb_first_flight_window_opt,0);
+     atomic_store(&g_rb_first_fresh_mem_opt,0); atomic_store(&g_rb_first_depth_only_opt,0);
+     atomic_store(&g_rb_warm_idle_default_opt,0); atomic_store(&g_rb_warm_idle_since,0);
+     g_rb_first_snap=g_rb_first_live=NULL; g_rb_first_st_live[0]=g_rb_first_st_live[1]=NULL; g_rb_first_st_snap[0]=g_rb_first_st_snap[1]=NULL;
+diff --git a/graphics/nvn/tests/rb_first_draw_flight.inc b/graphics/nvn/tests/rb_first_draw_flight.inc
+index d98674147..079f0b4a2 100644
+--- a/graphics/nvn/tests/rb_first_draw_flight.inc
++++ b/graphics/nvn/tests/rb_first_draw_flight.inc
+@@ -333,6 +333,42 @@ static void rb_test_first_draw(void) {
+         CHECK(rb_first_copy_clear(), "copy of masked-off color slot does not block draw");
+         S.chmask.mask = 0xff;
+         CHECK(!rb_first_copy_clear(), "copy of written color slot still blocks draw");
++        // Patch 0499: full-surface recurring private 2D OP_COPY_T2T admits skip, while one-shot,
++        // partial, display, or transitively readback-tainted copies still block.
++        {
++            tex_t crecur = {.serial = 53, .pool = &copy_pool, .off = 768, .mem = backing + 768, .L = {.size = 256},
++                            .d = {.target = NVN_TEXTURE_TARGET_2D, .width = 960, .height = 540, .depth = 1, .levels = 1, .format = NVN_FORMAT_RGBA8}};
++            p_copy_t2t full_ct = {.src = &cc1, .dst = &crecur, .dr = {.width = 960, .height = 540, .depth = 1}};
++            memcpy(copy_stream + 8, &full_ct, sizeof full_ct);
++            atomic_store(&g_cur_frame, 100);
++            rb_copy_dst_mark(&full_ct);
++            CHECK(!rb_first_copy_clear(), "one-shot full OP_COPY_T2T still blocks draw");
++            atomic_store(&g_cur_frame, 101);
++            rb_copy_dst_mark(&full_ct);
++            CHECK(rb_first_copy_clear(), "recurring full-surface private 2D OP_COPY_T2T admits skip");
++            full_ct.dr.width = 480;
++            memcpy(copy_stream + 8, &full_ct, sizeof full_ct);
++            CHECK(!rb_first_copy_clear(), "partial OP_COPY_T2T to recurring dst still blocks draw");
++            full_ct.dr.width = 960;
++            memcpy(copy_stream + 8, &full_ct, sizeof full_ct);
++            crecur.d.flags = NVN_TEXTURE_FLAGS_DISPLAY;
++            CHECK(!rb_first_copy_clear(), "full OP_COPY_T2T to DISPLAY dst still blocks draw");
++            crecur.d.flags = 0;
++            // Transitive chain: render(cc1) -> full recurring OP_COPY_T2T(cc1 -> crecur) -> OP_COPY_T2B(crecur)
++            const size_t t2b_rec = (8 + sizeof(p_copy_b2t) + 7u) & ~7u;
++            uint8_t chain_stream[512]; memset(chain_stream, 0, sizeof chain_stream);
++            REQUIRE(t2t_rec + t2b_rec + 8 <= sizeof chain_stream);
++            op_hdr t2bh = {.op = OP_COPY_T2B, .size = (uint32_t)t2b_rec};
++            p_copy_b2t t2b = {.tex = &crecur};
++            memcpy(chain_stream, &ch, 8); memcpy(chain_stream + 8, &full_ct, sizeof full_ct);
++            memcpy(chain_stream + t2t_rec, &t2bh, 8); memcpy(chain_stream + t2t_rec + 8, &t2b, sizeof t2b);
++            memcpy(chain_stream + t2t_rec + t2b_rec, &ce, 8);
++            g_exec_next = chain_stream;
++            CHECK(!rb_first_copy_clear(), "transitive OP_COPY_T2T -> OP_COPY_T2B readback chain still blocks draw");
++            g_exec_next = copy_stream;
++            atomic_store(&g_cur_frame, 100);
++            nvn_hm_clear(&g_rb_copy_dst_seen, NULL); nvn_hm_clear(&g_rb_copy_dst_seen_mem, NULL);
++        }
+         // Patch 0490: DISPLAY / LINEAR_RENDER_TARGET physical attachments are not falsely rejected
+         // by rb_live_span_ok when unmapped by virtual pools; overlapping spans, SPARSE, and mapped
+         // g_rb_virtual_bytes still block.
+@@ -385,17 +421,31 @@ static void rb_test_first_draw(void) {
+     CHECK(!rb_first_library_pair(pair,keys,rb_test_first_enqueue,&di),"fifth frame requires the exact path");
+     CHECK(atomic_load(&g_rb_first_shlib_skips)==n+4 && atomic_load(&g_bp_msl_n)==msl &&
+           atomic_load(&g_shader_waits)==waits,"four real omissions, zero submit source builds and zero waits");
+-    // Patch 0456: active in-flight compile extends bounded window from 4 to 16 frames only while in_flight=1.
++    // Patch 0456 / 0499: active in-flight or queued compile extends bounded window from 4 to 30 frames only while in_flight=1.
+     rb_material_pair fpair={0x1111222233334444ull,0x5555666677778888ull};
+     atomic_store(&g_cur_frame,100);
+     CHECK(rb_first_allow_ex(fpair,1,1),"active flight records initial window frame");
+     atomic_store(&g_cur_frame,104);
+     CHECK(!rb_first_allow_ex(fpair,0,0),"inactive flight still expires on frame 5");
+     CHECK(rb_first_allow_ex(fpair,0,1),"active flight extends window past frame 4");
+-    atomic_store(&g_cur_frame,115);
+-    CHECK(rb_first_allow_ex(fpair,0,1),"active flight holds through frame 16");
+-    atomic_store(&g_cur_frame,116);
+-    CHECK(!rb_first_allow_ex(fpair,0,1),"active flight window bounds cleanly at frame 17");
++    atomic_store(&g_cur_frame,129);
++    CHECK(rb_first_allow_ex(fpair,0,1),"active flight holds through frame 30");
++    atomic_store(&g_cur_frame,130);
++    CHECK(!rb_first_allow_ex(fpair,0,1),"active flight window bounds cleanly at frame 31");
++    // Patch 0499: shader queued in g_rb_observed_shaders counts as in_flight in rb_first_library_pair.
++    {
++        NSString *qid = shader_identity(keys[0], 0, 0, atomic_load_explicit(&g_depth_zero, memory_order_relaxed));
++        os_unfair_lock_lock(&g_shpre_mu);
++        if (!g_rb_observed_shaders) g_rb_observed_shaders = [NSMutableSet set];
++        [g_rb_observed_shaders addObject:qid];
++        os_unfair_lock_unlock(&g_shpre_mu);
++        atomic_store(&g_cur_frame, 104);
++        CHECK(rb_first_library_pair(pair, keys, rb_test_first_enqueue, &di),
++              "queued shader in g_rb_observed_shaders extends flight window past frame 4");
++        os_unfair_lock_lock(&g_shpre_mu);
++        [g_rb_observed_shaders removeObject:qid];
++        os_unfair_lock_unlock(&g_shpre_mu);
++    }
+     dispatch_semaphore_signal(rb_test_release); dispatch_semaphore_signal(rb_test_release);
+     REQUIRE(!dispatch_group_wait(rb_test_loads,dispatch_time(DISPATCH_TIME_NOW,30*NSEC_PER_SEC)));
+     rb_fixture_next_frames(keys,&di);

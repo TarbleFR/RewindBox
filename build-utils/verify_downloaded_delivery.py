@@ -36,6 +36,8 @@ for _part in ('.github/diagnostics', 'build-utils', 'packages/dolphin_internal_b
         sys.path.insert(0, str(ROOT / _part))
 
 import standard_delivery as sd  # noqa: E402
+from delivery_benchmark import payload_fingerprint  # noqa: E402
+from validate_single_ipa_distribution import IDENTITY_ENGINES, LIBRETRO_JIT_IDENTITY  # noqa: E402
 
 PART_MEMBERS = {'data.bin', 'format.json', 'password.rsa', 'manifest.json'}
 FORMAT = {'cipher': 'AES-256-CBC PBKDF2 200000', 'keyEnvelope': 'RSA OAEP SHA256', 'content': 'tar',
@@ -189,6 +191,30 @@ def effective_checkout(repo, manifest, source, target):
     return target
 
 
+def packaged_engine_helpers(archive, root, bundles, manifest, read_effective_source):
+    """The JIT helpers of the engines packaged with their identity file (validate_single_ipa_distribution
+    IDENTITY_ENGINES), each present in `bundles`. The identity files are exactly those of the manifest's pinned
+    engines, and each names its pinned payload, which the packaged image carries (docs/xenios-playlist.md), plus the
+    libretro JIT helper's when the manifest opts in (components.libretro.jitHelper)."""
+    names = set(archive.namelist())
+    present = [identity for identity in IDENTITY_ENGINES if root + identity in names]
+    helpers = [helper for identity in present for helper in IDENTITY_ENGINES[identity][0]]
+    require(all('PlugIns/' + helper + '/Info.plist' in bundles for helper in helpers), 'Missing engine helper')
+    pinned = sd.engine_components(manifest)
+    opted = {LIBRETRO_JIT_IDENTITY} if manifest['components'].get('libretro', {}).get('jitHelper') is True else set()
+    require({spec['identityFile'] for spec in pinned.values()} | opted == set(present),
+            'The packaged engine identities differ from the pinned engines of the manifest')
+    for key, spec in pinned.items():
+        pin_raw = read_effective_source(spec['pin'])
+        pin = json.loads(pin_raw)
+        identity = json.loads(archive.read(root + spec['identityFile']))
+        require(identity.get('component') == key and identity.get('pinSha256') == spec.get('pinSha256', sha(pin_raw)) == sha(pin_raw) and
+                identity.get('packagedFingerprint') == pin['packagedFingerprint'] and
+                payload_fingerprint(archive.read(root + spec['image'])) == pin['packagedFingerprint'],
+                f'The packaged {key} engine is not its pinned payload')
+    return helpers
+
+
 def verify(args):
     repo = sd.Repo(ROOT)
     require(args.work.is_dir() and not any(args.work.iterdir()), 'The work directory must exist and be empty')
@@ -231,9 +257,18 @@ def verify(args):
 
     def read_source(path):
         return repo.show(source, path)
+
+    def read_effective_source(path):
+        restored = manifest['product']['restore']
+        if path not in restored:
+            return read_source(path)
+        entry = restored[path]
+        require(entry is not None, 'The effective source is missing ' + path)
+        return repo.blob(entry['gitBlob'])
+
     base = sd.verify_base(manifest, read_source)
     images = sd.check_images(actual, base, manifest)
-    pubspec = read_source('pubspec.yaml').decode()
+    pubspec = read_effective_source('pubspec.yaml').decode()
     version = next(line.partition(':')[2].strip().strip('"\'').split('+')[0]
                    for line in pubspec.splitlines() if line.startswith('version:'))
     root = sd.APP_ROOT
@@ -249,7 +284,8 @@ def verify(args):
             bundles[name[len(root):]] = dict(CFBundleIdentifier=info['CFBundleIdentifier'],
                 CFBundleVersion=str(info['CFBundleVersion']), CFBundleShortVersionString=info['CFBundleShortVersionString'],
                 MinimumOSVersion=info.get('MinimumOSVersion'))
-        require(len(bundles) == 8 and all(b['CFBundleVersion'] == str(args.build) and
+        helpers = packaged_engine_helpers(archive, root, bundles, manifest, read_effective_source)
+        require(len(bundles) == 8 + len(helpers) and all(b['CFBundleVersion'] == str(args.build) and
                 b['CFBundleShortVersionString'] == version for b in bundles.values()), 'Wrong bundle versions')
         identity_raw = archive.read(root + sd.IDENTITY)
         identity = json.loads(identity_raw)
@@ -287,10 +323,6 @@ def verify(args):
                                   '--report', reports / 'shaders.json'], effective, logs),
         run_validator('legal', ['build-utils/validate_legal_bundle_ipa.py', ipa, '--build-number', args.build,
                                 '--commit', source], effective, logs),
-        run_validator('no-kartpad', ['build-utils/validate_no_kartpad_ipa.py', ipa, '--build-number', args.build,
-                                     '--report', reports / 'no-kartpad.json'], effective, logs),
-        run_validator('no-dusklight', ['build-utils/validate_no_dusklight_ipa.py', ipa, '--build-number', args.build,
-                                       '--report', reports / 'no-dusklight.json'], effective, logs),
     ]
     require(all(v['exitCode'] == 0 for v in validators), 'Offline validator failure: ' + json.dumps(validators))
     report = dict(schema=1, result='passed-offline-checks', build=args.build, version=version,

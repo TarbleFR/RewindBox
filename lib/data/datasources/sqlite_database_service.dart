@@ -10,12 +10,17 @@ import 'package:neostation/services/android_service.dart';
 import 'package:neostation/services/saf_directory_service.dart';
 import 'package:neostation/services/logger_service.dart';
 import 'package:neostation/services/config_service.dart';
+import 'package:neostation/services/ios_library_root_relocation.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:neostation/services/xenia_content.dart';
+import 'package:neostation/services/switch2_export_content.dart';
 
 import 'dart:io';
 import 'dart:convert';
 
 import 'package:path/path.dart' as path;
 import 'package:flutter/foundation.dart';
+import '../../services/multi_disc_playlists.dart';
 
 /// Summary report of a ROM scanning operation for a specific system.
 class ScanSummary {
@@ -72,11 +77,28 @@ class SqliteDatabaseService {
   static Future<Map<String, List<DatabaseGameModel>>> loadDatabase() async {
     try {
       final detectedSystems = await SqliteService.getUserDetectedSystems();
-      final database = <String, List<DatabaseGameModel>>{};
+      final database = <String, List<DatabaseGameModel>>{
+        for (final system in detectedSystems)
+          system.folderName: <DatabaseGameModel>[],
+      };
 
-      for (final system in detectedSystems) {
-        final games = await SqliteService.getRomsForSystem(system.folderName);
-        database[system.folderName] = games;
+      if (database.isEmpty) return database;
+
+      final folderBySystemId = <String, String>{
+        for (final system in detectedSystems)
+          if (system.id != null) system.id!: system.folderName,
+      };
+
+      // Load all games in a single SQLite JOIN instead of N*(system+folders+extensions+roms) queries.
+      final allGames = await SqliteService.getAllGames();
+      for (final game in allGames) {
+        final folder =
+            (game.appSystemId != null
+                ? folderBySystemId[game.appSystemId!]
+                : null) ??
+            game.systemFolderName;
+        if (folder == null) continue;
+        database[folder]?.add(game);
       }
 
       return database;
@@ -131,6 +153,17 @@ class SqliteDatabaseService {
 
     // Support for metadata-only .steam files
     validExtensionsSet.add('steam');
+    // The embedded XeniOS playlist also lists the `.god` package headers its
+    // folder import writes (docs/xenios-playlist.md § Folder import).
+    if ((Platform.isIOS || xeniaLibraryRulesForTesting) &&
+        system.folderName.toLowerCase() == 'xbox360') {
+      validExtensionsSet.addAll(XeniaContent.gameExtensions);
+    }
+    // The embedded S2Arm playlist lists a Switch 2 export by its base NPDM
+    // (docs/s2arm-switch2-library.md § Library).
+    if (Platform.isIOS && system.folderName.toLowerCase() == 'switch2') {
+      validExtensionsSet.add('npdm');
+    }
 
     return await Future.any([
       _performSystemScan(
@@ -187,12 +220,7 @@ class SqliteDatabaseService {
     // GameCube system, so walking each alias in turn finds every file twice and
     // stores it under two different rom_path spellings.
     final scanTargets =
-        <({
-          String dirPath,
-          String canonicalPath,
-          bool useSaf,
-          bool isAlias,
-        })>[];
+        <({String dirPath, String canonicalPath, bool useSaf, bool isAlias})>[];
 
     for (final romFolder in romFolders) {
       final bool useSaf =
@@ -205,7 +233,22 @@ class SqliteDatabaseService {
           system.folderName.toLowerCase() == 'ps2' &&
           armsx2GameDir != null &&
           path.normalize(romFolder) == path.normalize(armsx2GameDir);
-      if (isDirectArmsx2Ps2Root) {
+      // The Xbox 360 playlist's own XeniOS/Games root is scanned as is,
+      // like the ARMSX2 root (docs/xenios-playlist.md § Library).
+      final xeniaGameDir = ConfigService.linkedXeniaGameFolderPath;
+      final isDirectXeniaRoot =
+          Platform.isIOS &&
+          system.folderName.toLowerCase() == 'xbox360' &&
+          xeniaGameDir != null &&
+          path.normalize(romFolder) == path.normalize(xeniaGameDir);
+      // Likewise the Switch 2 playlist's own S2Arm/Games root.
+      final s2armGameDir = ConfigService.linkedS2ArmGameFolderPath;
+      final isDirectS2ArmRoot =
+          Platform.isIOS &&
+          system.folderName.toLowerCase() == 'switch2' &&
+          s2armGameDir != null &&
+          path.normalize(romFolder) == path.normalize(s2armGameDir);
+      if (isDirectArmsx2Ps2Root || isDirectXeniaRoot || isDirectS2ArmRoot) {
         scanTargets.add((
           dirPath: romFolder,
           canonicalPath: await _canonicalScanPath(romFolder, useSaf: false),
@@ -290,6 +333,21 @@ class SqliteDatabaseService {
       final bool useSaf =
           Platform.isAndroid &&
           romFolders.any((f) => f.startsWith('content://'));
+      // A game on several discs gets its playlist, which then hides the
+      // discs below (MultiDiscPlaylists; local folders only).
+      if (!useSaf) {
+        for (final created in await MultiDiscPlaylists.createMissing(
+          romEntries.map((entry) => entry.path),
+        )) {
+          romEntries.add(
+            RomEntry(
+              path: created,
+              filename: path.basename(created),
+              size: await File(created).length(),
+            ),
+          );
+        }
+      }
       final m3uFiltered = await _filterM3uReferencedFiles(romEntries, useSaf);
       romEntries
         ..clear()
@@ -300,11 +358,44 @@ class SqliteDatabaseService {
     romEntries
       ..clear()
       ..addAll(deduplicatedEntries);
+    // XeniOS: one entry per title folder (its default.xex), none inside a
+    // Games on Demand `.data` folder, each under its own library name.
+    if ((Platform.isIOS || xeniaLibraryRulesForTesting) &&
+        system.folderName.toLowerCase() == 'xbox360') {
+      romEntries.retainWhere(
+        (entry) => XeniaFolderContent.isLibraryEntry(entry.path),
+      );
+      await _assignXeniaLibraryFileNames(system.id!, romEntries);
+    }
+    // S2Arm: one entry per export folder (base/exefs/main.npdm), none under
+    // updates/ or dlc/.
+    if (Platform.isIOS && system.folderName.toLowerCase() == 'switch2') {
+      romEntries.retainWhere(
+        (entry) => Switch2ExportContent.isLibraryEntry(entry.path),
+      );
+    }
+
+    // LIBRARY_ROOT_UNREACHABLE_BEGIN: keep_rows
+    // iOS reads a library folder outside the app's container only through
+    // its saved access, and may not give it back at a launch (after an
+    // update, a restore…). The folder is then not gone: the games it holds
+    // keep their rows (play time, favourites, scraped data) until the folder
+    // opens again or the user removes it in the settings.
+    // A folder of RewindBox's own container needs no saved access: when it
+    // is missing it was really deleted, and its games go as before.
+    final unreachableRoots = Platform.isIOS
+        ? await unreachableLibraryRoots(
+            romFolders,
+            ownContainer: await _ownIosContainer(),
+          )
+        : const <String>[];
+    // LIBRARY_ROOT_UNREACHABLE_END: keep_rows
 
     // Clean orphaned entries (files deleted from disk)
     final cleanup = await _cleanupOrphanedRomsOptimized(
       system.id!,
       romEntries.map((e) => e.path).toSet(),
+      protectedRoots: unreachableRoots,
     );
     final removedCount = cleanup.removed;
 
@@ -323,11 +414,16 @@ class SqliteDatabaseService {
     // 399 transactions around them) into zero work. Entries whose row is
     // populated from the file itself are always re-upserted so a previously
     // failed extraction still gets another chance.
+    // A Switch 2 export is read again only until its title id is stored.
+    final identified = Platform.isIOS && system.id == 'switch2'
+        ? await _pathsWithTitleId(system.id!)
+        : const <String>{};
     final entriesToWrite = romEntries
         .where(
           (e) =>
               !cleanup.knownPaths.contains(e.path) ||
-              _needsMetadataExtraction(system.id!, e),
+              (_needsMetadataExtraction(system.id!, e) &&
+                  !identified.contains(e.path)),
         )
         .toList();
 
@@ -372,6 +468,74 @@ class SqliteDatabaseService {
       total: finalCount,
       systemName: system.realName,
     );
+  }
+
+  /// The iOS-only XeniOS scan rules on a test host.
+  @visibleForTesting
+  static bool xeniaLibraryRulesForTesting = false;
+
+  /// Gives every XeniOS title folder its own library `filename` (see
+  /// XeniaFolderContent.libraryFileNames) and renames, once, the rows of
+  /// this system still stored as `default.xex`. ISO and `.god` rows are not
+  /// touched; a metadata row stored under `default.xex` is left as it was
+  /// (it was shared, so the games are scraped again under their own name).
+  static Future<void> _assignXeniaLibraryFileNames(
+    String systemId,
+    List<RomEntry> entries,
+  ) async {
+    if (!entries.any(
+      (entry) =>
+          path.basename(entry.path).toLowerCase() ==
+          XeniaFolderContent.executableName,
+    )) {
+      return;
+    }
+    final db = await SqliteService.getDatabase();
+    final rows = await db.rawQuery(
+      'SELECT rom_path, filename FROM user_roms WHERE app_system_id = ?',
+      [systemId],
+    );
+    final stored = <String, String>{
+      for (final row in rows)
+        row['rom_path'].toString(): row['filename'].toString(),
+    };
+    final names = XeniaFolderContent.libraryFileNames(
+      entries.map((entry) => entry.path),
+      stored: stored,
+    );
+    final storedByPath = <String, String>{
+      for (final entry in stored.entries) entry.key.toLowerCase(): entry.value,
+    };
+    final batch = db.batch();
+    var renamed = 0;
+    for (var index = 0; index < entries.length; index++) {
+      final entry = entries[index];
+      final name = names[entry.path];
+      if (name == null) continue;
+      if (name != entry.filename) {
+        entries[index] = RomEntry(
+          path: entry.path,
+          filename: name,
+          size: entry.size,
+        );
+      }
+      final previous = storedByPath[entry.path.toLowerCase()];
+      if (previous != null &&
+          previous.toLowerCase() == XeniaFolderContent.executableName) {
+        batch.rawUpdate(
+          'UPDATE user_roms SET filename = ? '
+          "WHERE app_system_id = ? AND rom_path = ? AND lower(filename) = 'default.xex'",
+          [name, systemId, entry.path],
+        );
+        renamed++;
+      }
+    }
+    if (renamed > 0) {
+      await batch.commit(noResult: true);
+      _log.i(
+        'XeniOS library: $renamed default.xex row(s) given their own name.',
+      );
+    }
   }
 
   /// Toggles the favorite status of a game.
@@ -510,8 +674,19 @@ class SqliteDatabaseService {
   /// keys — is retried later instead of being frozen out by the path diff.
   static bool _needsMetadataExtraction(String systemId, RomEntry entry) {
     if (systemId == 'switch' || systemId == 'nintendo-switch') return true;
+    if (Platform.isIOS && systemId == 'switch2') return true;
     final lower = entry.filename.toLowerCase();
     return lower.endsWith('.psvita') || lower.endsWith('.steam');
+  }
+
+  static Future<Set<String>> _pathsWithTitleId(String systemId) async {
+    final db = await SqliteService.getDatabase();
+    final rows = await db.rawQuery(
+      "SELECT rom_path FROM user_roms WHERE app_system_id = ? "
+      "AND title_id IS NOT NULL AND trim(title_id) != ''",
+      [systemId],
+    );
+    return rows.map((row) => row['rom_path'].toString()).toSet();
   }
 
   /// Calculates a tuned batch size for insertions based on the total file count.
@@ -536,6 +711,10 @@ class SqliteDatabaseService {
     final system = await SqliteService.getSystemByFolderName(systemFolderName);
     final systemId = system.id!;
     final isSwitch = systemId == 'switch' || systemId == 'nintendo-switch';
+    final isXbox360 =
+        (Platform.isIOS || xeniaLibraryRulesForTesting) &&
+        systemId == 'xbox360';
+    final isSwitch2 = Platform.isIOS && systemId == 'switch2';
 
     if (isSwitch) await SwitchTitleExtractor.loadKeys();
 
@@ -578,6 +757,18 @@ class SqliteDatabaseService {
 
         if (entry.filename.toLowerCase().endsWith('.psvita')) {
           titleId = await VitaTitleExtractor.extractTitleId(entry.path);
+        }
+
+        if (isXbox360 && !entry.path.startsWith('content://')) {
+          titleName = XeniaFolderContent.libraryTitle(entry.path);
+        }
+
+        if (isSwitch2 && !entry.path.startsWith('content://')) {
+          titleId = Switch2ExportContent.titleId(entry.path);
+          titleName = Switch2ExportContent.resolvedTitle(
+            entry.path,
+            programId: titleId,
+          );
         }
 
         if (entry.filename.toLowerCase().endsWith('.steam')) {
@@ -639,7 +830,12 @@ class SqliteDatabaseService {
 
         batch.rawInsert(sql, [
           systemId,
-          entry.filename,
+          // Switch 2: every entry is a `main.npdm`; each game gets its own
+          // stored name so scraped metadata and media never collide
+          // (Switch2ExportContent.libraryFileName).
+          isSwitch2 && !entry.path.startsWith('content://')
+              ? Switch2ExportContent.libraryFileName(entry.path, titleId)
+              : entry.filename,
           entry.path,
           titleId,
           titleName,
@@ -782,11 +978,69 @@ class SqliteDatabaseService {
         lowerPath.startsWith('rpcs3-library://');
   }
 
+  // LIBRARY_ROOT_UNREACHABLE_BEGIN: helpers
+  static Future<String?>? _ownIosContainerLookup;
+
+  /// The data container of the app on iOS (`…/Application/<UUID>`).
+  static Future<String?> _ownIosContainer() =>
+      _ownIosContainerLookup ??= () async {
+        try {
+          final documents = (await getApplicationDocumentsDirectory()).path;
+          return IosLibraryRootRelocation.split(documents)?.container;
+        } catch (error) {
+          _log.w('Own container not resolved for the library scan: $error');
+          return null;
+        }
+      }();
+
+  /// The plain-path library folders of [roots] that do not open right now
+  /// and lie outside [ownContainer] (the app's own data container, where a
+  /// missing folder is a deleted folder).
+  static Future<List<String>> unreachableLibraryRoots(
+    Iterable<String> roots, {
+    String? ownContainer,
+    Future<bool> Function(String folder)? exists,
+  }) async {
+    final reachable = exists ?? (folder) => Directory(folder).exists();
+    // iOS spells the same container with or without the /private prefix.
+    String? container(String folder) => IosLibraryRootRelocation.split(
+      folder,
+    )?.container.replaceFirst(RegExp(r'^/private'), '');
+    final own = ownContainer == null ? null : container(ownContainer);
+    final unreachable = <String>[];
+    for (final root in roots) {
+      if (root.isEmpty || root.contains('://')) continue;
+      if (own != null && container(root) == own) continue;
+      try {
+        if (!await reachable(root)) unreachable.add(root);
+      } on FileSystemException {
+        unreachable.add(root);
+      }
+    }
+    return unreachable;
+  }
+
+  /// Whether [romPath] is a file of one of the library folders [roots].
+  static bool isUnderLibraryRoot(String romPath, Iterable<String> roots) {
+    final file = path.posix.normalize(romPath);
+    for (final root in roots) {
+      final folder = path.posix.normalize(root);
+      if (file.length > folder.length + 1 &&
+          file.startsWith(folder) &&
+          file.codeUnitAt(folder.length) == 0x2F) {
+        return true;
+      }
+    }
+    return false;
+  }
+  // LIBRARY_ROOT_UNREACHABLE_END: helpers
+
   static Future<({int removed, Set<String> knownPaths})>
   _cleanupOrphanedRomsOptimized(
     String systemId,
-    Set<String> existingRomPaths,
-  ) async {
+    Set<String> existingRomPaths, {
+    List<String> protectedRoots = const <String>[],
+  }) async {
     try {
       final db = await SqliteService.getDatabase();
       final existingRoms = await db.rawQuery(
@@ -813,6 +1067,10 @@ class SqliteDatabaseService {
         }
 
         if (existingRomPaths.contains(path)) {
+          knownPaths.add(path);
+        } else if (protectedRoots.isNotEmpty &&
+            isUnderLibraryRoot(path, protectedRoots)) {
+          // LIBRARY_ROOT_UNREACHABLE: the folder does not open right now.
           knownPaths.add(path);
         } else {
           romsToDelete.add(path);
@@ -1213,10 +1471,7 @@ class SqliteDatabaseService {
   /// target as an alias.
   static Future<bool> _isDirectSymbolicLink(String dirPath) async {
     try {
-      return await FileSystemEntity.type(
-            dirPath,
-            followLinks: false,
-          ) ==
+      return await FileSystemEntity.type(dirPath, followLinks: false) ==
           FileSystemEntityType.link;
     } catch (_) {
       return false;
@@ -1362,9 +1617,9 @@ class SqliteDatabaseService {
   }) async {
     final entries = <RomEntry>[];
     try {
-      final entities = await Directory(pathStr)
-          .list(recursive: recursive, followLinks: false)
-          .toList();
+      final entities = await Directory(
+        pathStr,
+      ).list(recursive: recursive, followLinks: false).toList();
       for (final entity in entities) {
         if (await _shouldSkipStandardEntity(
           entity,

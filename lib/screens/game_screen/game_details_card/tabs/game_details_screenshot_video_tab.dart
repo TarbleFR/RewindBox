@@ -4,12 +4,15 @@ import 'package:material_symbols_icons/symbols.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:provider/provider.dart';
 import 'package:video_player/video_player.dart';
+import '../../../../providers/file_provider.dart';
 import '../../../../providers/sqlite_config_provider.dart';
 import '../../../../services/sfx_service.dart';
 import '../../../../themes/corner_radii.dart';
 
 class GameDetailsScreenshotVideoTab extends StatefulWidget {
   final String screenshotPath;
+  final FileProvider? fileProvider;
+  final bool isVisible;
   final bool isVideoDelayActive;
   final VideoPlayerController? videoController;
   final int imageVersion;
@@ -18,6 +21,8 @@ class GameDetailsScreenshotVideoTab extends StatefulWidget {
   const GameDetailsScreenshotVideoTab({
     super.key,
     required this.screenshotPath,
+    this.fileProvider,
+    this.isVisible = true,
     required this.isVideoDelayActive,
     this.videoController,
     required this.imageVersion,
@@ -32,20 +37,41 @@ class GameDetailsScreenshotVideoTab extends StatefulWidget {
 class _GameDetailsScreenshotVideoTabState
     extends State<GameDetailsScreenshotVideoTab> {
   final Map<String, double> _imageAspectRatios = {};
+  static const int _maxAspectRatioCacheEntries = 64;
+  String? _checkedExistsKey;
+  bool _checkedExists = false;
+  String? _measuringKey;
 
   ImageStream? _currentImageStream;
   ImageStreamListener? _currentImageListener;
 
-  void _loadImageAspectRatio(String path) {
-    if (_imageAspectRatios.containsKey(path) || path.isEmpty) return;
+  bool _screenshotExists(String path) {
+    if (path.isEmpty) return false;
+    final fp = widget.fileProvider;
+    if (fp != null) return fp.cachedFileExists(path);
+    final key = '$path|${widget.imageVersion}';
+    if (_checkedExistsKey == key) return _checkedExists;
+    _checkedExistsKey = key;
+    return _checkedExists = File(path).existsSync();
+  }
 
-    final File file = File(path);
-    if (!file.existsSync()) return;
+  void _loadImageAspectRatio(String path) {
+    final key = '$path|${widget.imageVersion}';
+    if (path.isEmpty ||
+        _imageAspectRatios.containsKey(key) ||
+        _measuringKey == key) {
+      return;
+    }
+
+    if (!_screenshotExists(path)) return;
+    _measuringKey = key;
 
     _removeImageListener();
 
-    final Image image = Image.file(file);
-    final ImageStream stream = image.image.resolve(const ImageConfiguration());
+    // Share the exact ResizeImage(height: 640) cache key with Image.file below
+    // so the screenshot is never decoded twice (full-res + resized).
+    final provider = ResizeImage(FileImage(File(path)), height: 640);
+    final ImageStream stream = provider.resolve(const ImageConfiguration());
 
     final listener = ImageStreamListener((
       ImageInfo info,
@@ -53,13 +79,16 @@ class _GameDetailsScreenshotVideoTabState
     ) {
       if (!mounted) return;
       final double aspectRatio = info.image.width / info.image.height;
-      if (aspectRatio <= 0 || (_imageAspectRatios[path] == aspectRatio)) {
+      if (aspectRatio <= 0 || (_imageAspectRatios[key] == aspectRatio)) {
         return;
       }
 
       void update() {
         setState(() {
-          _imageAspectRatios[path] = aspectRatio;
+          if (_imageAspectRatios.length >= _maxAspectRatioCacheEntries) {
+            _imageAspectRatios.clear();
+          }
+          _imageAspectRatios[key] = aspectRatio;
         });
       }
 
@@ -93,6 +122,14 @@ class _GameDetailsScreenshotVideoTabState
 
   @override
   Widget build(BuildContext context) {
+    // When another details tab is active (Wheel, Box, Info, Achievements), skip
+    // disk existence checks and screenshot decoding for every browsed game.
+    if (!widget.isVisible) {
+      _removeImageListener();
+      _measuringKey = null;
+      return const SizedBox.shrink();
+    }
+
     final screenshotPath = widget.screenshotPath;
 
     final bool hasVideo =
@@ -105,10 +142,11 @@ class _GameDetailsScreenshotVideoTabState
 
     double mediaAspectRatio = 16 / 9;
 
+    final aspectKey = '$screenshotPath|${widget.imageVersion}';
     if (!widget.isVideoDelayActive && hasVideo) {
       mediaAspectRatio = widget.videoController!.value.aspectRatio;
-    } else if (_imageAspectRatios.containsKey(screenshotPath)) {
-      mediaAspectRatio = _imageAspectRatios[screenshotPath]!;
+    } else if (_imageAspectRatios.containsKey(aspectKey)) {
+      mediaAspectRatio = _imageAspectRatios[aspectKey]!;
     }
 
     if (mediaAspectRatio <= 0 ||
@@ -182,12 +220,8 @@ class _GameDetailsScreenshotVideoTabState
                           widget.videoController!.value.isInitialized &&
                           widget.videoController!.value.size.width > 0 &&
                           widget.videoController!.value.size.height > 0) ...[
-                        Consumer<SqliteConfigProvider>(
-                          builder: (context, config, child) {
-                            return VideoPlayer(widget.videoController!);
-                          },
-                        ),
-                      ] else if (File(screenshotPath).existsSync()) ...[
+                        VideoPlayer(widget.videoController!),
+                      ] else if (_screenshotExists(screenshotPath)) ...[
                         Image.file(
                           File(screenshotPath),
                           height: double.infinity,
@@ -231,10 +265,10 @@ class _GameDetailsScreenshotVideoTabState
                                     horizontal: 8.r,
                                     vertical: 4.r,
                                   ),
-                                  child: Consumer<SqliteConfigProvider>(
-                                    builder: (context, configProvider, child) {
-                                      final isMuted =
-                                          !configProvider.config.videoSound;
+                                  child: Selector<SqliteConfigProvider, bool>(
+                                    selector: (_, provider) =>
+                                        !provider.config.videoSound,
+                                    builder: (context, isMuted, child) {
                                       return Icon(
                                         isMuted
                                             ? Symbols.volume_off_rounded

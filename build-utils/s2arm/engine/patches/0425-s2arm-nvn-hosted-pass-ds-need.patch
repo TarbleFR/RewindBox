@@ -1,0 +1,119 @@
+From 62773ae91968bb30b77b44302cabbdb116cb1b97 Mon Sep 17 00:00:00 2001
+From: RewindBox <rewindbox@local>
+Date: Mon, 14 Dec 2026 22:19:24 +0100
+Subject: [PATCH] RewindBox (patch 0425): enable depth/stencil pass-need
+ lookahead on hosted titles and shadow depth-only mode
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m | 74 +++++++++++++++++++++-------------
+ 1 file changed, 46 insertions(+), 28 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 6127cf2a7..3557158cb 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -12136,7 +12136,7 @@ static int rb_shadow_transfer(id<MTLTexture> dst,int mode) {
+ }
+ static int g_wd; // Defined with its initializer in widen_glue.inc.
+ static void rb_shadow_attach(MTL4RenderPassDescriptor *pd,int clear_only) {
+-    if (clear_only || !g_rb_shadow_draw_ok || g_rb_shadow_failed || !rb_shadow_on() ||
++    if ((clear_only != 0 && clear_only != 4) || !g_rb_shadow_draw_ok || g_rb_shadow_failed || !rb_shadow_on() ||
+         !R.clear_d || R.rt.has_dview || g_rp_layered || g_rlane || g_wd>0 || g_vis_on || tbdr_on() ||
+         pd.stencilAttachment.texture || pd.depthAttachment.loadAction != MTLLoadActionClear ||
+         pd.depthAttachment.resolveTexture || pd.depthAttachment.level || pd.depthAttachment.slice) return;
+@@ -22862,32 +22862,6 @@ static int defer_next(int at_q_only, uint64_t after) {   // Slot number of the n
+ static void defer_release_one(defer_t *d) { if (d->active) { g_defer_nact--; if (d->at_q) g_defer_natq--; if (d->in_p) g_defer_pend = NULL; } for (int i = 0; i < d->n; i++) free(d->snap[i].S_); memset(d, 0, sizeof *d); }
+ static void defer_clear_all(void) { for (int i = 0; i < 4; i++) defer_release_one(&g_defer_slots[i]); g_defer_nact = g_defer_natq = 0; g_defer_pend = NULL; }
+ static int hoist_take(const uint8_t *p) { for (int i = 0; i < g_hoist_n; i++) if (g_hoist_skip[i] == p) { g_hoist_skip[i] = g_hoist_skip[--g_hoist_n]; return 1; } return 0; }
+-enum { DS_FREE = 0, DS_USED = 1, DS_RET = 2 };
+-static int g_ds_why; static int g_ds_scanned; static int g_ds_need;   // g_ds_need: need accumulated during the scan, 1 depth 2 stencil   // Diagnostics: the opcode that triggered the 'used' verdict (for a draw, records 1000 + dt*100 + dw*10 + st), and the number of ops scanned
+-static int ds_scan(const uint8_t *p, ds_st *ds, int depth) {
+-    for (int guard = 0; guard < 1000000; guard++) {
+-        op_hdr h; memcpy(&h, p, sizeof h);
+-        if (rec_bad(h)) { rec_bad_red("depth-stencil lookahead", p, h, NULL, NULL); return DS_USED; }
+-        const void *a = p + 8; g_ds_scanned++;
+-        if (g_hoist_n && hoist_skipped(p)) { p += h.size; continue; }   // Clear pass already executed early
+-        switch (h.op) {
+-            case OP_END: return DS_RET;
+-            case OP_JUMP: { const uint8_t *t; memcpy(&t, a, 8); p = t; continue; }
+-            case OP_CALL: { uint64_t t; memcpy(&t, a, 8); if (depth >= 8) return DS_USED;
+-                int r = ds_scan((const uint8_t *)t, ds, depth + 1); if (r != DS_RET) return r; break; }
+-            case OP_UPDATE_UB: if (ubd_on()) break; return DS_FREE;   // deferred in-pass updates (ubd_on) no longer end the pass: keep scanning, or a later draw in this pass that needs depth would find it unattached
+-            case OP_SET_RT: case OP_COPY_B2B: case OP_CLEAR_BUF: case OP_COPY_B2T: case OP_COPY_T2B: case OP_COPY_T2T: case OP_CLEAR_TEX: case OP_DISPATCH: case OP_DLSS: return DS_FREE;
+-            case OP_CLEAR_COLOR: case OP_CLEAR_DS: case OP_DRAW_TEX: g_ds_why = h.op; return DS_USED;   // DrawTexture: not analysed, the pass keeps its depth / stencil
+-            case OP_BIND_STATE: { const p_bind_state *b = a; if (b->kind == 5) memcpy(ds, b->bytes, sizeof *ds); break; }
+-            case OP_DRAW: case OP_DRAW_IDX: case OP_MULTI_DRAW:   // Depth test / write → depth needed; stencil test → stencil needed; can stop once both are needed
+-                g_ds_need |= (ds->dt || ds->dw ? 1 : 0) | (ds->st ? 2 : 0);
+-                if (g_ds_need == 3) { g_ds_why = 1000 + ds->dt * 100 + ds->dw * 10 + ds->st; return DS_USED; } break;
+-            default: break;
+-        }
+-        p += h.size;
+-    }
+-    return DS_USED;
+-}
+ // Store lookahead decision (command by command, in real replay order):
+ //   Redundant: after being set as an attachment again and before any draw, it is cleared in full (color: all four channels of that index written; depth: depth clear; stencil: all 8 stencil bits cleared. Depth and stencil are decided separately and their write-back is set separately)
+ //   Needed: at a draw / dispatch it is bound to a texture or image slot of any stage (including ones already bound when the scan starts); used as copy source / copy destination / texture-clear target; drawn before cleared after becoming an attachment again (load)
+@@ -24070,6 +24044,50 @@ static uint32_t pass_color_unwritten(NvProg *pr0) {
+ }
+ // The whole render pass's need for depth / stencil (bits: 1 depth 2 stencil; 3 = both needed or cannot be proven). Starting from the draw that opens the render pass, scan in real replay order to the end of the render pass:
+ // the attached clears and this draw's state are counted first; later draws accumulate by their depth-stencil state; anything unprovable such as a mid-pass clear or nesting too deep is treated as both needed
++static int rb_pass_ds_need_on(void) {
++    static int v = -1;
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_PASS_DS_NEED");
++        v = !(e && !strcmp(e, "0"));
++        MLOG("RewindBox (patch 0425): hosted-title depth/stencil pass-need lookahead (omit unused depth/stencil load+store): %s (S2A_RB_PASS_DS_NEED%s)",
++             v ? "on" : "off", v ? "=0 disables" : "=0");
++    }
++    return v;
++}
++enum { DS_FREE = 0, DS_USED = 1, DS_RET = 2 };
++static int g_ds_why; static int g_ds_scanned; static int g_ds_need;   // g_ds_need: need accumulated during the scan, 1 depth 2 stencil   // Diagnostics: the opcode that triggered the 'used' verdict (for a draw, records 1000 + dt*100 + dw*10 + st), and the number of ops scanned
++static int ds_scan(const uint8_t *p, ds_st *ds, int depth) {
++    for (int guard = 0; guard < 1000000; guard++) {
++        op_hdr h; memcpy(&h, p, sizeof h);
++        if (rec_bad(h)) { rec_bad_red("depth-stencil lookahead", p, h, NULL, NULL); return DS_USED; }
++        const void *a = p + 8; g_ds_scanned++;
++        if (g_hoist_n && hoist_skipped(p)) { p += h.size; continue; }   // Clear pass already executed early
++        switch (h.op) {
++            case OP_END: return DS_RET;
++            case OP_JUMP: { const uint8_t *t; memcpy(&t, a, 8); p = t; continue; }
++            case OP_CALL: { uint64_t t; memcpy(&t, a, 8); if (depth >= 8) return DS_USED;
++                int r = ds_scan((const uint8_t *)t, ds, depth + 1); if (r != DS_RET) return r; break; }
++            case OP_UPDATE_UB: if (ubd_on()) break; return DS_FREE;   // deferred in-pass updates (ubd_on) no longer end the pass: keep scanning, or a later draw in this pass that needs depth would find it unattached
++            case OP_SET_RT: {
++                if (rb_cont_mode()) {
++                    p_set_rt rtb; const p_set_rt *rq = set_rt_rec(a, h.size, &rtb);
++                    op_hdr nq; memcpy(&nq, p + h.size, sizeof nq);
++                    if (rt_same(&R.rt, rq) && rb_cont_scan_continues(1, 0, 1, nq.op == OP_CLEAR_COLOR || nq.op == OP_CLEAR_DS, rb_cont_external(rq))) break;
++                }
++                return DS_FREE;
++            }
++            case OP_COPY_B2B: case OP_CLEAR_BUF: case OP_COPY_B2T: case OP_COPY_T2B: case OP_COPY_T2T: case OP_CLEAR_TEX: case OP_DISPATCH: case OP_DLSS: return DS_FREE;
++            case OP_CLEAR_COLOR: case OP_CLEAR_DS: case OP_DRAW_TEX: g_ds_why = h.op; return DS_USED;   // DrawTexture: not analysed, the pass keeps its depth / stencil
++            case OP_BIND_STATE: { const p_bind_state *b = a; if (b->kind == 5) memcpy(ds, b->bytes, sizeof *ds); break; }
++            case OP_DRAW: case OP_DRAW_IDX: case OP_MULTI_DRAW:   // Depth test / write → depth needed; stencil test → stencil needed; can stop once both are needed
++                g_ds_need |= (ds->dt || ds->dw ? 1 : 0) | (ds->st ? 2 : 0);
++                if (g_ds_need == 3) { g_ds_why = 1000 + ds->dt * 100 + ds->dw * 10 + ds->st; return DS_USED; } break;
++            default: break;
++        }
++        p += h.size;
++    }
++    return DS_USED;
++}
+ static int pass_ds_need(void) {
+     int need = (R.clear_d || S.ds.dt || S.ds.dw ? 1 : 0) | (R.clear_s || S.ds.st ? 2 : 0);
+     if (!R.rt.depth || need == 3 || !g_exec_next || g_ret_n > 16) {
+@@ -29633,7 +29651,7 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+     // The deferral decision comes after hoist_try: hoisted pure-clear render passes are skipped in the lookahead, and only then can P's same-target continuation segment be recognized
+     if (!g_enc && tbdr_on() && !g_geo_program && !g_fb_want_load && !defer_has_in_p() && !g_defer_replaying && !g_fz.active && !g_fz_checking && g_exec_next) { defer_try(dw, di); if (g_defer_cur->active && g_defer_cur->in_p) return; }
+     if (!g_enc && tbdr_on() && !g_fz_checking && !g_geo_program && !g_fb_want_load) fuse_try();   // Readable tile render pass merge is on by default; when the structure / same-pixel proof does not hold it still falls back to a normal render pass, and it is not re-entered during the CHECK redraw
+-    int need = g_enc || !tbdr_on() ? 3 : pass_ds_need(), mode = defer_q_draw ? 0 : need == 0 ? 2 : need == 2 ? 3 : need == 1 ? 4 : 0;   // 2 attach neither, 3 attach stencil only, 4 attach depth only
++    int need = g_enc || (!tbdr_on() && !rb_pass_ds_need_on()) ? 3 : pass_ds_need(), mode = defer_q_draw ? 0 : need == 0 ? 2 : need == 2 ? 3 : need == 1 ? 4 : 0;   // 2 attach neither, 3 attach stencil only, 4 attach depth only
+     int skip_d = mode != 0;
+     if (!g_enc) { g_fd_dw = dw; g_fd_di = di; }
+     g_rp_layered = pr->sh[0] && pr->sh[0]->layer_out;
+-- 
+2.55.0.windows.5
+

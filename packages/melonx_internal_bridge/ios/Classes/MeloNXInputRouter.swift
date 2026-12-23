@@ -2,30 +2,58 @@ import Foundation
 import SwiftUI
 import GameController
 import CryptoKit
+#if canImport(rewind_translation)
+import rewind_translation
+#endif
+#if canImport(neo_touch_layout)
+import neo_touch_layout
+#endif
 
 /// Routes both the original Melo-Controller and iOS controllers into the same
 /// generation-bound native Npad ABI. Slots are integers, never object pointers.
 final class MeloNXInputRouter: ObservableObject, Controller {
+    private static let hideWithControllerKey = "NeoStation.TouchControls.switch.HideWhenControllerConnected"
+    private static let hidePreferenceNotification = Notification.Name("NeoTouchControllerPreferenceDidChangeNotification")
+    private static func readHideWithController() -> Bool {
+        #if canImport(neo_touch_layout)
+        return NeoTouchHidesControlsWithController("switch")
+        #else
+        return UserDefaults.standard.object(forKey: hideWithControllerKey) as? Bool ?? true
+        #endif
+    }
+    private static func writeHideWithController(_ hide: Bool) {
+        #if canImport(neo_touch_layout)
+        NeoTouchSetHidesControlsWithController("switch", hide)
+        #else
+        UserDefaults.standard.set(hide, forKey: hideWithControllerKey)
+        #endif
+    }
     @Published private(set) var controllerCount = 0
-    @Published var hideWithController = UserDefaults.standard.object(forKey: "rewindbox.melonx.hideTouch") as? Bool ?? true {
+    @Published var hideWithController = MeloNXInputRouter.readHideWithController() {
         didSet {
-            UserDefaults.standard.set(hideWithController, forKey: "rewindbox.melonx.hideTouch"); if hideWithController && controllerCount > 0 { releaseTouch() }
+            if !syncingHidePreference { Self.writeHideWithController(hideWithController) }
+            if hideWithController && controllerCount > 0 { releaseTouch() }
+            onOverlayVisibilityChanged?()
             journalState("hideWithController")
         }
     }
     private let legacyGameID: String
+    private var syncingHidePreference = false
     let gameID: String
     let gameName: String
     var onMenu: (() -> Void)?
+    var onOverlayVisibilityChanged: (() -> Void)?
     private let runtime: MeloNXRuntimeAPI
     private let generation: Int64
     private var closed = false
     private var suspended = false
+    private var menuChordHeld = false
     private var epoch = 0
     private var observers: [NSObjectProtocol] = []
     private var restoreHandlers: [() -> Void] = []
     private var pads: Set<Int32> = [1]
     private var buttons: [Int32: [String: Set<Int32>]] = [:]
+    private var appliedSticks: [Int32: [Int32: (Float, Float)]] = [:]
     private var axes: [Int32: [String: [Int32: (Float, Float)]]] = [:]
     // pad -> stick (1 left, 2 right) -> the source ("touch"/"physical") that last took it.
     private var stickOwners: [Int32: [Int32: String]] = [:]
@@ -54,6 +82,14 @@ final class MeloNXInputRouter: ObservableObject, Controller {
         for name in [Notification.Name.GCControllerDidConnect, .GCControllerDidDisconnect] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.reconnect() })
         }
+        observers.append(NotificationCenter.default.addObserver(forName: Self.hidePreferenceNotification, object: nil, queue: .main) { [weak self] note in
+            guard let self, (note.userInfo?["console"] as? String) == "switch" else { return }
+            let hide = (note.userInfo?["hide"] as? Bool) ?? Self.readHideWithController()
+            guard hide != self.hideWithController else { return }
+            self.syncingHidePreference = true
+            defer { self.syncingHidePreference = false }
+            self.hideWithController = hide
+        })
         let counters = self.counters
         MeloNXPerfJournal.setInput(owner: self) { counters.take() }
         reconnect()
@@ -104,7 +140,14 @@ final class MeloNXInputRouter: ObservableObject, Controller {
         let owner = Self.stickOwner(current: stickOwners[pad]?[stick], source: source, previous: previous, values: values, stick: stick)
         stickOwners[pad, default: [:]][stick] = owner
         let value = Self.stickValue(owner: owner, values: values, stick: stick)
-        let code = runtime.stick(generation, pad: pad, stick: stick, x: value.0, y: value.1)
+        let code: Int32
+        if let last = appliedSticks[pad]?[stick], last == value {
+            code = 0 // The engine already has this value. Count the source event below.
+        } else {
+            code = runtime.stick(generation, pad: pad, stick: stick, x: value.0, y: value.1)
+            if code == 0 { appliedSticks[pad, default: [:]][stick] = value }
+            else { appliedSticks[pad]?[stick] = nil }
+        }
         counters.stick(source: source, stick: stick, value: (x, y), sent: value, code: code)
     }
 
@@ -138,7 +181,7 @@ final class MeloNXInputRouter: ObservableObject, Controller {
     func suspend(_ value: Bool) {
         guard !closed else { return }
         for pad in pads { runtime.reset(generation, pad: pad) }
-        buttons.removeAll(); axes.removeAll(); stickOwners.removeAll(); suspended = value
+        buttons.removeAll(); axes.removeAll(); stickOwners.removeAll(); appliedSticks.removeAll(); suspended = value
         // Releasing a menu/editor never replays inputs held before it opened.
         // A resume follows every layout edit, mapping save and menu toggle.
         if !value { journalState("resume") }
@@ -151,7 +194,7 @@ final class MeloNXInputRouter: ObservableObject, Controller {
         observers.removeAll()
         restoreHandlers.reversed().forEach { $0() }; restoreHandlers.removeAll()
         for pad in pads { runtime.reset(generation, pad: pad); runtime.detach(generation, pad: pad) }
-        pads.removeAll(); buttons.removeAll(); axes.removeAll(); stickOwners.removeAll(); controllers.removeAll()
+        pads.removeAll(); buttons.removeAll(); axes.removeAll(); stickOwners.removeAll(); appliedSticks.removeAll(); controllers.removeAll()
     }
 
     func reconnect() {
@@ -159,7 +202,7 @@ final class MeloNXInputRouter: ObservableObject, Controller {
         epoch += 1
         restoreHandlers.reversed().forEach { $0() }; restoreHandlers.removeAll()
         for pad in pads { runtime.reset(generation, pad: pad); if pad > 1 { runtime.detach(generation, pad: pad) } }
-        pads = [1]; buttons.removeAll(); axes.removeAll(); stickOwners.removeAll()
+        pads = [1]; buttons.removeAll(); axes.removeAll(); stickOwners.removeAll(); appliedSticks.removeAll()
         controllers = Array(GCController.controllers().filter { $0.extendedGamepad != nil }.prefix(8))
         controllerCount = controllers.count
         for (index, controller) in controllers.enumerated() {
@@ -168,6 +211,7 @@ final class MeloNXInputRouter: ObservableObject, Controller {
             install(controller, pad: slot, mapping: mapping(for: controller))
         }
         if hideWithController && controllerCount > 0 { releaseTouch() }
+        onOverlayVisibilityChanged?()
         if journaled != nil { journalState("controllers") }
     }
 
@@ -217,9 +261,35 @@ final class MeloNXInputRouter: ObservableObject, Controller {
             restoreHandlers.append { element.valueChangedHandler = previous }
             element.valueChangedHandler = { [weak self] _, value, pressed in
                 guard let self, !self.closed, self.epoch == token else { return }
+                #if canImport(rewind_translation)
+                let chord = RBMenuGamepadShortcutMatchesPad(profile)
+                let chordEdge = chord && !self.menuChordHeld
+                self.menuChordHeld = chord
+                if chordEdge && !self.suspended {
+                    self.onMenu?()
+                    return
+                }
+                #else
+                if input == .options || input == .menu {
+                    let chord = (profile.buttonOptions?.isPressed == true) && profile.buttonMenu.isPressed
+                    let chordEdge = chord && !self.menuChordHeld
+                    self.menuChordHeld = chord
+                    if chordEdge && !self.suspended {
+                        self.onMenu?()
+                        return
+                    }
+                }
+                #endif
                 let down = input.isTrigger ? value >= mapping.triggerThreshold : pressed
                 for target in mapping.emulatedButtons(for: input) {
-                    if target.id == VirtualControllerButton.guide.id { if down { self.onMenu?() }; continue }
+                    if target.id == VirtualControllerButton.guide.id {
+                        #if canImport(rewind_translation)
+                        if input != .home && down && !self.suspended { self.onMenu?() }
+                        #else
+                        if down && !self.suspended { self.onMenu?() }
+                        #endif
+                        continue
+                    }
                     self.setButton(pad: pad, source: "physical", index: Int32(target.rawValue), pressed: down)
                 }
             }

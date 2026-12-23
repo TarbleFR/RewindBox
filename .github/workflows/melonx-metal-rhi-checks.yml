@@ -1,0 +1,185 @@
+name: MeloNX Metal RHI checks
+
+on:
+  push:
+    branches:
+      - Claude
+    paths:
+      - .github/workflows/melonx-metal-rhi-checks.yml
+      - native/melonx/**
+      - native/melonx_metal/**
+      - build-utils/melonx/adapt_metal_rhi_foundation.py
+      - build-utils/melonx/prepare_embedded.py
+      - build-utils/melonx/build_core.sh
+      - build-utils/melonx/source.json
+      - test/melonx_metal_rhi_contract_test.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  metal-rhi:
+    name: Metal RHI contract, macOS GPU probe, iOS/sim archives, and .NET build
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Metal RHI contract test
+        run: python3 test/melonx_metal_rhi_contract_test.py
+
+      - name: Fetch and verify pinned SPIRV-Cross source
+        run: |
+          set -euo pipefail
+          COMMIT='6c09849fe88c48eaed08413aa022aaa136a3a057'
+          EXPECTED_SHA='b81b9956289950570953738e666a031ca32ff64e4fc925eba89f227c42109518'
+          DIR='.native-sources/spirv-cross'
+          ARCHIVE="$DIR/SPIRV-Cross-$COMMIT.tar.gz"
+          mkdir -p "$DIR"
+          curl -fsSL --retry 4 --retry-delay 5 -o "$ARCHIVE" \
+            "https://github.com/KhronosGroup/SPIRV-Cross/archive/$COMMIT.tar.gz"
+          ACTUAL_SHA="$(shasum -a 256 "$ARCHIVE" | cut -d ' ' -f 1)"
+          if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+            echo "SPIRV-Cross SHA mismatch: got $ACTUAL_SHA, expected $EXPECTED_SHA" >&2
+            exit 1
+          fi
+          rm -rf "$DIR/SPIRV-Cross-$COMMIT"
+          tar -xzf "$ARCHIVE" -C "$DIR"
+          echo "REWINDBOX_SPIRV_CROSS_ROOT=$(pwd)/$DIR/SPIRV-Cross-$COMMIT" >> "$GITHUB_ENV"
+
+      - name: Compile and run macOS GPU probe (Phases 0-4)
+        run: |
+          set -euo pipefail
+          mkdir -p build/melonx-metal-rhi-macos
+          objs=()
+          for src in \
+            spirv_cross.cpp \
+            spirv_parser.cpp \
+            spirv_cross_parsed_ir.cpp \
+            spirv_cfg.cpp \
+            spirv_glsl.cpp \
+            spirv_msl.cpp; do
+            obj="build/melonx-metal-rhi-macos/${src%.cpp}.o"
+            clang++ -x c++ -std=c++17 -O2 -fvisibility=hidden -fexceptions \
+              -DSPIRV_CROSS_NAMESPACE_OVERRIDE=rbx_spirv_cross -w \
+              -I"$REWINDBOX_SPIRV_CROSS_ROOT" -c "$REWINDBOX_SPIRV_CROSS_ROOT/$src" -o "$obj"
+            objs+=("$obj")
+          done
+          clang++ -x objective-c++ -std=c++20 -fobjc-arc -O2 -fexceptions \
+            -DSPIRV_CROSS_NAMESPACE_OVERRIDE=rbx_spirv_cross \
+            -Wall -Wextra -Wno-unused-parameter \
+            -Inative/melonx_metal/rhi/include \
+            -I"$REWINDBOX_SPIRV_CROSS_ROOT" \
+            native/melonx_metal/rhi/src/rbx_metal_device.mm \
+            native/melonx_metal/rhi/src/rbx_metal_memory.mm \
+            native/melonx_metal/rhi/src/rbx_metal_shader.mm \
+            native/melonx_metal/rhi/src/rbx_metal_bindless.mm \
+            native/melonx_metal/rhi/src/rbx_metal_command.mm \
+            native/melonx_metal/rhi/src/rbx_metal_present.mm \
+            native/melonx_metal/rhi/src/rbx_metal_telemetry.mm \
+            native/melonx_metal/tests/rbx_metal_rhi_probe.mm \
+            -x none "${objs[@]}" \
+            -framework Metal -framework QuartzCore -framework Foundation \
+            -o build/melonx-metal-rhi-macos/rbx_metal_rhi_probe
+          ./build/melonx-metal-rhi-macos/rbx_metal_rhi_probe
+
+      - name: Compile iOS and simulator static archives + symbol check (13 objects)
+        run: |
+          set -euo pipefail
+          for spec in \
+            "iphoneos:-miphoneos-version-min=18.0:arm64-apple-ios18.0" \
+            "iphonesimulator:-mios-simulator-version-min=18.0:arm64-apple-ios18.0-simulator"; do
+            IFS=':' read -r sdk minflag target <<< "$spec"
+            outdir="build/melonx-metal-rhi-$sdk"
+            mkdir -p "$outdir"
+            sdk_path="$(xcrun --sdk "$sdk" --show-sdk-path)"
+            objs=()
+            for src in \
+              native/melonx_metal/rhi/src/rbx_metal_device.mm \
+              native/melonx_metal/rhi/src/rbx_metal_memory.mm \
+              native/melonx_metal/rhi/src/rbx_metal_shader.mm \
+              native/melonx_metal/rhi/src/rbx_metal_bindless.mm \
+              native/melonx_metal/rhi/src/rbx_metal_command.mm \
+              native/melonx_metal/rhi/src/rbx_metal_present.mm \
+              native/melonx_metal/rhi/src/rbx_metal_telemetry.mm; do
+              obj="$outdir/$(basename "${src%.mm}").o"
+              xcrun --sdk "$sdk" clang++ --target="$target" -isysroot "$sdk_path" \
+                -x objective-c++ -O2 -std=c++20 -fobjc-arc -fvisibility=hidden -fexceptions \
+                -DSPIRV_CROSS_NAMESPACE_OVERRIDE=rbx_spirv_cross \
+                -Wall -Wextra -Wno-unused-parameter "$minflag" \
+                -Inative/melonx_metal/rhi/include -I"$REWINDBOX_SPIRV_CROSS_ROOT" \
+                -c "$src" -o "$obj"
+              objs+=("$obj")
+            done
+            for src in \
+              spirv_cross.cpp \
+              spirv_parser.cpp \
+              spirv_cross_parsed_ir.cpp \
+              spirv_cfg.cpp \
+              spirv_glsl.cpp \
+              spirv_msl.cpp; do
+              obj="$outdir/${src%.cpp}.o"
+              xcrun --sdk "$sdk" clang++ --target="$target" -isysroot "$sdk_path" \
+                -x c++ -O2 -std=c++17 -fvisibility=hidden -fexceptions \
+                -DSPIRV_CROSS_NAMESPACE_OVERRIDE=rbx_spirv_cross -w "$minflag" \
+                -I"$REWINDBOX_SPIRV_CROSS_ROOT" \
+                -c "$REWINDBOX_SPIRV_CROSS_ROOT/$src" -o "$obj"
+              objs+=("$obj")
+            done
+            lib="$outdir/libRewindBoxMetalRhi.a"
+            xcrun libtool -static -no_warning_for_no_symbols -o "$lib" "${objs[@]}"
+            xcrun lipo "$lib" -verify_arch arm64
+            if ! grep -aq 'RewindBoxMetalRhi 1: native Metal RHI static library' "$lib"; then
+              echo "Missing marker in $sdk libRewindBoxMetalRhi.a" >&2
+              exit 1
+            fi
+            probe_dylib="$outdir/probe.dylib"
+            xcrun --sdk "$sdk" clang++ --target="$target" -isysroot "$sdk_path" "$minflag" \
+              -dynamiclib -Wl,-force_load,"$lib" -lc++ -framework Metal -framework QuartzCore -framework Foundation \
+              -o "$probe_dylib"
+            if xcrun nm -gU "$probe_dylib" | grep -Eq '_rbx_metal_|rbx_spirv_cross'; then
+              echo "Unexpected global rbx_metal_ / rbx_spirv_cross export in $sdk probe.dylib" >&2
+              exit 1
+            fi
+            echo "Verified $sdk arm64 libRewindBoxMetalRhi.a (13 objects, marker ok, symbols hidden)"
+          done
+
+      - name: Restore exact authenticated core743 envelope for LibHac
+        id: cache-core743
+        continue-on-error: true
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: .native-sources/melonx-core743-recovery.zip.republished.zip
+          key: melonx-envelope-v1-5657daf09a4b18c4d2e26b3179fd43f8a8809dad2430d9cd9633a4dbf9a419ef
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.100
+
+      - name: Prepare MeloNX source and compile Ryujinx.Library C# (.NET 10)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MELONX_AUTHENTICATED_BASELINE: ${{ github.workspace }}/.native-sources/melonx-core743-recovery.zip
+        run: |
+          set -euo pipefail
+          python3 build-utils/melonx/verify_dma_core.py prepare_dependencies
+          python3 - <<'PY'
+          import json, pathlib, subprocess
+          pin = json.loads(pathlib.Path('build-utils/melonx/source.json').read_text())
+          melonx = pathlib.Path('.native-sources/MeloNX')
+          if not melonx.exists():
+              subprocess.run(['git', 'init', str(melonx)], check=True)
+              for url in [pin['repository'], 'https://github.com/AzureDominus/melonx.git']:
+                  try:
+                      subprocess.run(['git', '-C', str(melonx), 'fetch', '--depth', '1', url, pin['revision']], check=True, timeout=600)
+                      break
+                  except subprocess.CalledProcessError:
+                      pass
+              subprocess.run(['git', '-C', str(melonx), 'checkout', '--detach', 'FETCH_HEAD'], check=True)
+          PY
+          mkdir -p .native-sources/LibHac
+          python3 build-utils/melonx/build_libhac.py .native-sources/MeloNX .native-sources/LibHac
+          python3 build-utils/melonx/prepare_embedded.py .native-sources/MeloNX
+          dotnet build .native-sources/MeloNX/src/Ryujinx.Library/Ryujinx.Library.csproj -c Release -p:ExtraDefineConstants=DISABLE_UPDATER

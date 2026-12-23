@@ -6,6 +6,8 @@ import 'package:provider/provider.dart';
 
 import '../../l10n/console_manager_locale.dart';
 import '../../l10n/libretro_locale.dart';
+import '../../l10n/texture_catalog_locale.dart';
+import '../../services/texture_catalog_service.dart';
 import '../../models/system_model.dart';
 import '../../providers/sqlite_config_provider.dart';
 import '../../repositories/system_repository.dart';
@@ -17,10 +19,20 @@ import '../../services/libretro_internal_service.dart';
 import '../../services/libretro_main_menu.dart';
 import '../../services/logger_service.dart';
 import '../../services/melonx_internal_service.dart';
+import '../../services/xenia_internal_service.dart';
+import '../../l10n/xenia_locale.dart';
+import '../../l10n/s2arm_engine_locale.dart';
+import '../../l10n/switch2_library_locale.dart';
+import '../../services/s2arm_internal_service.dart';
+import 'package:xenia_internal_bridge/xenia_internal_bridge.dart';
 import '../../widgets/confirm_action_dialog.dart';
+import '../../widgets/library_folder_report_dialog.dart';
 import '../../widgets/horizontal_swipe.dart';
 import '../../widgets/libretro_engine_panel.dart';
+import '../armsx2/armsx2_metal_settings_screen.dart';
 import 'libretro_library_actions.dart';
+import 'libretro_ds_metal_settings_screen.dart';
+import 'libretro_ps1_metal_settings_screen.dart';
 import 'libretro_skin_manager_screen.dart';
 import '../../widgets/glass/glass_banner.dart';
 
@@ -95,6 +107,13 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
   /// available.
   Set<String>? _bundled;
   bool _melonxAvailable = false;
+  bool _melonxProbed = false;
+
+  /// XeniOS on this device and build; null until known.
+  XeniaRuntimeAvailability? _xenia;
+
+  /// S2Arm (Switch 2) on this device and build; null until known.
+  S2ArmRuntimeAvailability? _s2arm;
 
   /// Captured while the page is shown, so the outcome of an operation is
   /// still announced, in the user's language, after a tab switch disposed
@@ -135,7 +154,18 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
       if (mounted && consoles != null) setState(() => _bundled = consoles);
     });
     MelonxInternalService.runtimeAvailable().then((available) {
-      if (mounted) setState(() => _melonxAvailable = available);
+      if (mounted) {
+        setState(() {
+          _melonxAvailable = available;
+          _melonxProbed = true;
+        });
+      }
+    });
+    XeniaInternalService.availability().then((availability) {
+      if (mounted) setState(() => _xenia = availability);
+    });
+    S2ArmInternalService.availability().then((availability) {
+      if (mounted) setState(() => _s2arm = availability);
     });
   }
 
@@ -184,6 +214,8 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
   /// A libretro console whose core is missing from this build.
   bool _unavailable(ConsoleEntry entry) {
     if (entry.engine == ConsoleEngine.melonx) return !_melonxAvailable;
+    if (entry.engine == ConsoleEngine.xenia) return !(_xenia?.ready ?? false);
+    if (entry.engine == ConsoleEngine.s2arm) return !(_s2arm?.ready ?? false);
     final bundled = _bundled;
     if (bundled == null || entry.engine != ConsoleEngine.libretro) return false;
     final console = entry.libretro;
@@ -191,6 +223,51 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
     // Systems of their own on a console's core (the Pico on Mega Drive).
     final binding = LibretroCoreCatalog.bindingFor(entry.importSystem);
     return binding == null || !bundled.contains(binding.console);
+  }
+
+  /// A console whose engine is known to be missing from this build: not
+  /// listed (ConsoleCatalog.listed). A probe still running hides nothing.
+  bool _knownMissing(ConsoleEntry entry) {
+    if (entry.engine == ConsoleEngine.melonx) {
+      return _melonxProbed && !_melonxAvailable;
+    }
+    return _unavailable(entry);
+  }
+
+  /// Consoles of this tab, grouped by application.
+  List<ConsoleEntry> get _listed =>
+      ConsoleCatalog.listed(isMissing: _knownMissing);
+
+  /// Why the XeniOS engine cannot run, for the Xbox 360 row.
+  String _xeniaUnavailableLine() =>
+      XeniaLocale.forLocale(_locale, switch (_xenia?.state) {
+        XeniaRuntimeState.requiresIOS26 => 'requiresIOS26',
+        XeniaRuntimeState.abiMismatch => 'abiMismatch',
+        XeniaRuntimeState.coreLoadFailed => 'coreLoadFailed',
+        XeniaRuntimeState.shaderConverterMissing => 'shaderConverterMissing',
+        XeniaRuntimeState.unsupportedPlatform => 'unsupportedPlatform',
+        _ => 'engineMissing',
+      });
+
+  /// Why the S2Arm engine cannot run, for the Switch 2 row.
+  String _s2armUnavailableLine() {
+    switch (_s2arm?.state) {
+      case S2ArmRuntimeState.requiresIOS26:
+        return Switch2LibraryLocale.forLocale(_locale, 'requiresIOS26');
+      case S2ArmRuntimeState.unsupportedDevice:
+        return Switch2LibraryLocale.forLocale(_locale, 'unsupportedDevice');
+      case S2ArmRuntimeState.systemDataMissing:
+        return S2ArmEngineLocale.text(_locale, 'systemDataMissing');
+      case S2ArmRuntimeState.jitHelperMissing:
+        return S2ArmEngineLocale.text(_locale, 'jitUnavailable');
+      case S2ArmRuntimeState.unsupportedPlatform:
+      case S2ArmRuntimeState.unknown:
+        return S2ArmEngineLocale.text(_locale, 'unavailable');
+      case S2ArmRuntimeState.ready:
+      case S2ArmRuntimeState.engineMissing:
+      case null:
+        return S2ArmEngineLocale.text(_locale, 'engineChainMissing');
+    }
   }
 
   /// The system games of [console] are imported into, from the provider's
@@ -311,10 +388,12 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
       if (result.alreadyPresent > 0) {
         _notice(_f('importAlreadyPresent', {'count': result.alreadyPresent}));
       }
-      if (result.rejected > 0) _notice(_t('gamesRejected'));
+      for (final notice in LibretroImportMessages.forImport(_locale, result)) {
+        _notice(notice);
+      }
     } catch (error) {
       _log.w('Libretro import failed for ${console.id}: $error');
-      _notice(_f('importFailed', {'error': error}));
+      _notice(LibretroImportMessages.failure(_locale, error));
     } finally {
       resumePageNavigation();
       if (mounted) setState(() => _importing = null);
@@ -348,16 +427,24 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
     try {
       final outcome = await moveLibraryIntoNeoStation(
         provider,
-        confirm: (folder) async {
+        confirm: (plan) async {
           resumePageNavigation();
-          if (!mounted) return false;
-          return ConfirmActionDialog.show(
+          if (!mounted) return LibraryMoveChoice.cancel;
+          // What the folder holds, before anything moves: each console
+          // folder and its playlist, and what stays behind with the reason.
+          final confirmed = await LibraryFolderReportDialog.show(
             context,
-            title: _t('libraryMoveConfirmTitle'),
-            body: _f('libraryMoveConfirmBody', {'folder': folder}),
-            confirmLabel: _t('libraryMoveConfirm'),
-            icon: Icons.drive_file_move_outline,
+            inspection: plan.inspection,
+            location: plan.location,
+            exampleFolders: plan.exampleFolders,
+            confirmKey: 'actionChooseAnother',
+            confirmLabel: plan.movable ? _t('libraryMoveConfirm') : null,
+            positive: plan.movable,
           );
+          if (!confirmed) return LibraryMoveChoice.cancel;
+          if (!plan.movable) return LibraryMoveChoice.another;
+          pausePageNavigation();
+          return LibraryMoveChoice.move;
         },
         onProgress: (done, total) {
           if (mounted) {
@@ -370,18 +457,10 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
       );
       if (outcome == null) return;
       final move = outcome.move;
-      _notice(
-        move.total == 0
-            ? _f('libraryMoveNothing', {'folder': outcome.source})
-            : _f('libraryMoved', {
-                'moved': move.moved + move.notRemoved,
-                'kept': move.alreadyPresent,
-                'failed': move.failed,
-              }),
-      );
+      _notice(LibretroImportMessages.forMove(_locale, move, outcome.source));
     } catch (error) {
       _log.w('Library move failed: $error');
-      _notice(_f('libraryActionFailed', {'error': error}));
+      _notice(LibretroImportMessages.failure(_locale, error, fallbackKey: 'libraryActionFailed'));
     } finally {
       resumePageNavigation();
       if (mounted) setState(() => _libraryAction = null);
@@ -501,6 +580,18 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
             'error': EmbeddedEnginePolicy.disabledPreferenceKey,
           }),
         );
+      } else if (enabled &&
+          EmbeddedEnginePolicy.defaultDisabledConsoles.contains(entry.id) &&
+          mounted) {
+        // Off by default, so absent from the main menu until switched on.
+        final provider = context.read<SqliteConfigProvider>();
+        if (LibretroMainMenu.stateOfEntry(
+          entry,
+          provider.detectedSystems,
+          provider.hiddenSystemFolders,
+        ).isAbsent) {
+          await _mainMenu.showAll(<ConsoleEntry>[entry], provider);
+        }
       }
     } finally {
       if (mounted) setState(() => _changing = null);
@@ -511,12 +602,15 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
     if (_busy) return;
     final provider = context.read<SqliteConfigProvider>();
     final missing = <ConsoleEntry>[
-      for (final entry in ConsoleCatalog.entries)
-        if (!LibretroMainMenu.stateOfEntry(
-          entry,
-          provider.detectedSystems,
-          provider.hiddenSystemFolders,
-        ).isPresent)
+      for (final entry in _listed)
+        if (((entry.engine != ConsoleEngine.xenia &&
+                    entry.engine != ConsoleEngine.s2arm) ||
+                (_policy.isConsoleEnabled(entry.id) && !_unavailable(entry))) &&
+            !LibretroMainMenu.stateOfEntry(
+              entry,
+              provider.detectedSystems,
+              provider.hiddenSystemFolders,
+            ).isPresent)
           entry,
     ];
     if (missing.isEmpty) {
@@ -563,10 +657,7 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
     if (!confirmed || !mounted) return;
     setState(() => _bulk = 'restore');
     try {
-      final result = await _mainMenu.restoreDefaults(
-        ConsoleCatalog.entries,
-        provider,
-      );
+      final result = await _mainMenu.restoreDefaults(_listed, provider);
       final engines = await _policy.enableAllConsoles();
       if (result.failed.isEmpty && engines) {
         _notice(_c(ConsoleManagerLocale.restoreDone));
@@ -596,6 +687,16 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
     );
   }
 
+  Future<void> _openTextures(ConsoleEntry entry) async {
+    final opened = await TextureCatalogService.openConsole(
+      entry.importSystem,
+      consoleKey: entry.id,
+    );
+    if (!opened && mounted) {
+      _notice(TextureCatalogLocale.text(_locale, 'openFailed'));
+    }
+  }
+
   Future<void> _open3dsSystem() => LibretroEngineSettingsPanel.pushPage(
     context,
     LibretroEnginePage.systemData3ds,
@@ -619,22 +720,22 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final provider = context.watch<SqliteConfigProvider>();
+    final listed = _listed;
     final states = <ConsoleEntry, LibretroMainMenuState>{
-      for (final entry in ConsoleCatalog.entries)
+      for (final entry in listed)
         entry: LibretroMainMenu.stateOfEntry(
           entry,
           provider.detectedSystems,
           provider.hiddenSystemFolders,
         ),
     };
-    final embedded = <ConsoleEntry>[
-      for (final entry in ConsoleCatalog.entries)
-        if (entry.hasEmbeddedEngine && _matches(states[entry]!)) entry,
-    ];
-    final external = <ConsoleEntry>[
-      for (final entry in ConsoleCatalog.entries)
-        if (!entry.hasEmbeddedEngine && _matches(states[entry]!)) entry,
-    ];
+    // One section per emulator application (RetroArch and its cores,
+    // Dolphin, ARMSX2, RPCS3, MeloNX, XeniOS), in ConsoleCatalog order.
+    final groups = <String, List<ConsoleEntry>>{};
+    for (final entry in listed) {
+      if (!_matches(states[entry]!)) continue;
+      groups.putIfAbsent(entry.application, () => <ConsoleEntry>[]).add(entry);
+    }
     final list = Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 920),
@@ -667,23 +768,15 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
               _buildToolbar(context),
               const SizedBox(height: 12),
               _buildLibrary(context),
-              if (embedded.isNotEmpty) ...[
-                _buildSection(
-                  context,
-                  _c(ConsoleManagerLocale.sectionEmbedded),
+              for (final group in groups.entries) ...[
+                KeyedSubtree(
+                  key: ValueKey('consoles-application-${group.key}'),
+                  child: _buildSection(context, group.key),
                 ),
-                for (final entry in embedded)
+                for (final entry in group.value)
                   _buildConsole(context, entry, states[entry]!),
               ],
-              if (external.isNotEmpty) ...[
-                _buildSection(
-                  context,
-                  _c(ConsoleManagerLocale.sectionExternal),
-                ),
-                for (final entry in external)
-                  _buildConsole(context, entry, states[entry]!),
-              ],
-              if (embedded.isEmpty && external.isEmpty)
+              if (groups.isEmpty)
                 Padding(
                   key: const ValueKey('consoles-no-match'),
                   padding: const EdgeInsets.all(24),
@@ -857,7 +950,11 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
       case ConsoleEngine.rpcs3:
         return _cf(ConsoleManagerLocale.engineBuiltIn, {'engine': 'RPCS3'});
       case ConsoleEngine.melonx:
-        return _cf(ConsoleManagerLocale.engineBuiltIn, {'engine': 'MeloNX'});
+        return _cf(ConsoleManagerLocale.engineBuiltIn, {'engine': 'RSwitch'});
+      case ConsoleEngine.xenia:
+        return _cf(ConsoleManagerLocale.engineBuiltIn, {'engine': 'XeniOS'});
+      case ConsoleEngine.s2arm:
+        return _cf(ConsoleManagerLocale.engineBuiltIn, {'engine': 'S2Arm'});
       case ConsoleEngine.retroarch:
         return _cf(ConsoleManagerLocale.engineExternal, {'app': 'RetroArch'});
     }
@@ -924,13 +1021,18 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
     final console = entry.libretro;
     final engineOn = _policy.isConsoleEnabled(entry.id);
     final engineAllowed = _policy.allows(entry.id);
+    final s2armDeviceBlocked =
+        entry.engine == ConsoleEngine.s2arm &&
+        _s2arm?.state == S2ArmRuntimeState.unsupportedDevice;
     final switches = <Widget>[
       _switch(
         context,
         key: ValueKey('console-visible-${entry.id}'),
         label: _c(ConsoleManagerLocale.visibleLabel),
         value: state.isPresent,
-        onChanged: busy ? null : (value) => _setVisible(entry, value),
+        onChanged: busy || (s2armDeviceBlocked && !state.isPresent)
+            ? null
+            : (value) => _setVisible(entry, value),
       ),
       if (entry.hasEmbeddedEngine)
         _switch(
@@ -986,7 +1088,11 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
         _buildStatus(
           context,
           Icons.block,
-          _c(ConsoleManagerLocale.unavailable),
+          entry.engine == ConsoleEngine.xenia
+              ? _xeniaUnavailableLine()
+              : entry.engine == ConsoleEngine.s2arm
+              ? _s2armUnavailableLine()
+              : _c(ConsoleManagerLocale.unavailable),
           key: ValueKey('console-unavailable-${entry.id}'),
         )
       else if (entry.hasEmbeddedEngine && !engineAllowed)
@@ -1012,6 +1118,30 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
             label: Text(_t('skins')),
           ),
         ),
+      if (console == null && TextureCatalogService.supports(entry.importSystem))
+        LibretroFocusRing(
+          child: OutlinedButton.icon(
+            key: ValueKey('console-textures-${entry.id}'),
+            onPressed: busy ? null : () => _openTextures(entry),
+            icon: const Icon(Icons.hd_outlined),
+            label: Text(TextureCatalogLocale.text(_locale, 'menuTitle')),
+          ),
+        ),
+      if (entry.engine == ConsoleEngine.armsx2)
+        LibretroFocusRing(
+          child: OutlinedButton.icon(
+            key: const ValueKey('armsx2-console-metal-settings'),
+            onPressed: busy
+                ? null
+                : () => Armsx2MetalSettingsScreen.open(context),
+            icon: const Icon(Icons.auto_awesome_outlined),
+            label: Text(
+              _locale.languageCode.toLowerCase().startsWith('fr')
+                  ? 'Paramètres Metal & Vulkan'
+                  : 'Metal & Vulkan Settings',
+            ),
+          ),
+        ),
       if (console != null) ...[
         LibretroFocusRing(
           child: FilledButton.tonalIcon(
@@ -1029,6 +1159,15 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
             label: Text(_t('skins')),
           ),
         ),
+        if (TextureCatalogService.supports(entry.importSystem))
+          LibretroFocusRing(
+            child: OutlinedButton.icon(
+              key: ValueKey('libretro-console-textures-${console.id}'),
+              onPressed: busy ? null : () => _openTextures(entry),
+              icon: const Icon(Icons.hd_outlined),
+              label: Text(TextureCatalogLocale.text(_locale, 'menuTitle')),
+            ),
+          ),
         LibretroFocusRing(
           child: OutlinedButton.icon(
             key: ValueKey('libretro-console-resolution-${console.id}'),
@@ -1044,6 +1183,40 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
               onPressed: busy ? null : _open3dsSystem,
               icon: const Icon(Icons.settings_applications_outlined),
               label: Text(_t('system3dsTitle')),
+            ),
+          ),
+        if (console.id == 'psx' || console.id == 'ps1')
+          LibretroFocusRing(
+            child: OutlinedButton.icon(
+              key: const ValueKey('libretro-console-metal-ps1'),
+              onPressed: busy
+                  ? null
+                  : () => Navigator.of(context).push<void>(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const LibretroPs1MetalSettingsScreen(),
+                        ),
+                      ),
+              icon: const Icon(Icons.auto_awesome_outlined),
+              label: const Text('Metal & Upscale Studio'),
+            ),
+          ),
+        if (console.id == 'nds' || console.id == 'ds')
+          LibretroFocusRing(
+            child: OutlinedButton.icon(
+              key: const ValueKey('libretro-console-metal-nds'),
+              onPressed: busy
+                  ? null
+                  : () => Navigator.of(context).push<void>(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const LibretroDsMetalSettingsScreen(),
+                        ),
+                      ),
+              icon: const Icon(Icons.auto_awesome_outlined),
+              label: Text(
+                _locale.languageCode.toLowerCase().startsWith('fr')
+                    ? 'Metal 4 & Graphismes'
+                    : 'Metal 4 & Graphics',
+              ),
             ),
           ),
       ],

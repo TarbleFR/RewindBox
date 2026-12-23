@@ -1,0 +1,141 @@
+{
+  "source": "e6a681a9ec073fdc0c1ca2ce73f796544ac4455f",
+  "run": 45596018196,
+  "scope": "CPU policies and synthetic Metal captures, not real game replay or iPhone energy",
+  "gcc": {
+    "passed": 359,
+    "fixtureSHA256": "3e46676c334cd0ec32031f54f6453913a72200e149811de3a9f1f2048b7cdf0f"
+  },
+  "negativeControl": {
+    "mutation": "Return unknown for all NVN2 early flags",
+    "result": "failed as expected",
+    "assertion": "rb_guest_early_nvn2(ctl,sizeof ctl)==1"
+  },
+  "nativeAndPixels": {
+    "macos-15": {
+      "job": 139142169551,
+      "result": "success",
+      "clangAssertions": 359,
+      "shaderObservationsAccounted": 5000,
+      "shaderObservationsLost": 0,
+      "identicalSyntheticMetalPixels": 512,
+      "realAttachmentLedgerAndCopyConsumers": "passed",
+      "artifactId": 15013444759,
+      "artifactSHA256": "a6525a16d6556001a3cde5664618ba9020f9db01b378a1f4d6674c99fd8356b2",
+      "proofFiles": {
+        "zelda-diag-clang.txt": "714709b53b8ea333822b5f882b2c17ba15dec4428a59fcd3be11ebd2d9f56bf2",
+        "raster-clear-pixels.txt": "dbd43ffdaadbeee001ae3d41d9c9ae182fce9057417cff3466b402d59933719e"
+      }
+    },
+    "macos-26": {
+      "job": 139142169435,
+      "result": "success",
+      "clangAssertions": 359,
+      "shaderObservationsAccounted": 5000,
+      "shaderObservationsLost": 0,
+      "identicalSyntheticMetalPixels": 512,
+      "realAttachmentLedgerAndCopyConsumers": "passed",
+      "artifactId": 15013753694,
+      "artifactSHA256": "3a07af19a26c0c92b8051878e2fdfbd969bd9df2a653244e37b0162bce98c15c",
+      "proofFiles": {
+        "zelda-diag-clang.txt": "714709b53b8ea333822b5f882b2c17ba15dec4428a59fcd3be11ebd2d9f56bf2",
+        "raster-clear-pixels.txt": "dbd43ffdaadbeee001ae3d41d9c9ae182fce9057417cff3466b402d59933719e"
+      }
+    }
+  },
+  "phone": {
+    "games": [
+      "Zelda 0400486024DEC000",
+      "Mario Kart World Cup Champignon 150cc",
+      "Fire Emblem"
+    ],
+    "windowsPerVariant": 3,
+    "seconds": 180,
+    "newLotMeasured": false,
+    "fpsGainProven": false
+  },
+  "translator": {
+    "baselineEngine": "0366 (local git 9f1174a)",
+    "alsoCompared": "IPA 840 engine snapshot 6e899b8 / producer c9e6d4eab0a1febd3210c079471b3207eb959c80",
+    "inputCount": 252,
+    "inputBytes": 2943682,
+    "xlateFp": "121d1bca8eb35c16",
+    "registrySHA256": "d8681bc271e5ab1426d8a470cb8e53a7cedbc562e1ccd31baf6b92168186fcfa",
+    "registryUnchanged": true,
+    "allRegisteredInputsUnchanged": true,
+    "abiHeaderUnchanged": true,
+    "method": "Explicit expansion of the unchanged DshXfpInput XML registry; source identity checked against baseline, not an MSBuild execution",
+    "changedInputPaths": []
+  },
+  "fgScope": "Frame Generation retained only for MKW, identical across A/B; no activation for Zelda or Fire Emblem",
+  "pinAttestation": {
+    "run": 45599050739,
+    "job": 139152746856,
+    "conclusion": "success",
+    "exactBytesMatch": true,
+    "sha256": "b21a941918f7c5918e09808a464ec28e1ce6ca197c56806147fbc49d19b50839"
+  },
+  "delivery": {
+    "build": 842,
+    "source": "52b7b912059e9c3cc18989a94afbc4c15b7c7d35",
+    "run": 45599445280,
+    "attempt": 1,
+    "conclusion": "success",
+    "jobs": {
+      "preflight": {
+        "id": 139154131968,
+        "conclusion": "success"
+      },
+      "application": {
+        "id": 139155303930,
+        "conclusion": "success"
+      },
+      "republish": {
+        "id": 139155303986,
+        "conclusion": "success"
+      },
+      "native": {
+        "id": 139155306308,
+        "conclusion": "skipped"
+      },
+      "flutter": {
+        "id": 139155306650,
+        "conclusion": "skipped"
+      }
+    },
+    "transportParts": [
+      {
+        "name": "part00.zip",
+        "bytes": 84050158,
+        "sha256": "d18659c6140b5bf07c7a9f6d4880655194dcf188f9748888498d9457a8b161dc",
+        "artifact": 15016597810,
+        "apiSizeAndSHA256VerifiedOnPC": true
+      },
+      {
+        "name": "part01.zip",
+        "bytes": 84050158,
+        "sha256": "f27b8017a983833e19cc72cf5e69c0646de6ba3513fb3f5a42219b2d2f8f5166",
+        "artifact": 15016847355,
+        "apiSizeAndSHA256VerifiedOnPC": true
+      },
+      {
+        "name": "part02.zip",
+        "bytes": 84050158,
+        "sha256": "51ca7c6ee71d7ca85a2250a267bc3a6831742cf1f4dc4de373c53995c1779bef",
+        "artifact": 15016772676,
+        "apiSizeAndSHA256VerifiedOnPC": true
+      },
+      {
+        "name": "part03.zip",
+        "bytes": 84050158,
+        "sha256": "32c48dec2c761d2c9249e60205d6c76247141717355c83b239ac69c5708e0d22",
+        "artifact": 15017770064,
+        "apiSizeAndSHA256VerifiedOnPC": true
+      }
+    ],
+    "offlineIPAValidation": "blocked: execution workspace unavailable; private validation file unavailable on fallback",
+    "delivered": false,
+    "physicalDeviceTested": false,
+    "fpsGainProven": false
+  }
+}

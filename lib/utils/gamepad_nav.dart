@@ -200,7 +200,47 @@ class GamepadNavigation {
   /// letter and release on it, short enough to cross the alphabet quickly.
   static const Duration _letterJumpInterval = Duration(milliseconds: 360);
 
+  /// Steps a held direction must also have taken before letter jumping
+  /// (about what [_letterJumpAfter] gives at each cadence). A hold spent
+  /// behind a frozen screen moved few items and must not start skipping
+  /// whole letters (maintainer video, 14 November 2026).
+  static const int _letterJumpMinSteps = 10;
+  static const int _letterJumpMinMenuSteps = 3;
+
+  /// A repeat that runs this much later than it was due found the event
+  /// loop blocked: the release of the button may still be queued behind it.
+  static const Duration _staleRepeatLateness = Duration(milliseconds: 100);
+
+  /// How long such a late repeat waits for that release before moving.
+  static const Duration _staleRepeatGrace = Duration(milliseconds: 120);
+
   final Map<dynamic, Timer?> _repeatTimers = {};
+
+  /// The hold each repeat belongs to: a callback left over from a released
+  /// hold never moves the selection of the next one.
+  final Map<dynamic, int> _repeatSessions = {};
+  int _repeatSessionCount = 0;
+
+  /// Whether the frame showing the last directional step has been drawn.
+  /// Repeats wait for it, so a held direction is never more than one step
+  /// ahead of the screen: during a long frame the selection no longer runs
+  /// on, unseen, and lands past the game the player let go on.
+  bool _stepShown = true;
+  int _stepCount = 0;
+
+  /// Debug view of [_stepShown], for tests.
+  @visibleForTesting
+  bool get debugStepShown => _stepShown;
+
+  void _stepTaken() {
+    final step = ++_stepCount;
+    _stepShown = false;
+    final binding = WidgetsBinding.instance;
+    binding.addPostFrameCallback((_) {
+      if (step == _stepCount) _stepShown = true;
+    });
+    binding.ensureVisualUpdate();
+  }
 
   DateTime? _lastEventTime;
   static const int _throttleDelayMs = 128;
@@ -317,15 +357,20 @@ class GamepadNavigation {
 
   String? _currentGamepadId;
 
-  final GamepadEventTranslator _translator = GamepadEventTranslator();
+  late final GamepadEventTranslator _translator = GamepadEventTranslator(
+    isNormalizedPlatformOverride: _usesNormalizedGamepad ? true : null,
+  );
 
   bool _keyboardInitialized = false;
+  int _initializationGeneration = 0;
 
   bool get isAndroid => Platform.isAndroid;
+  bool get isIOS => Platform.isIOS;
   bool get isWindows => Platform.isWindows;
   bool get isLinux => Platform.isLinux;
   bool get isDesktop =>
       Platform.isWindows || Platform.isLinux || Platform.isMacOS;
+  bool get _usesNormalizedGamepad => isWindows || isIOS;
 
   GamepadNavigation({
     this.onNavigateUp,
@@ -358,9 +403,14 @@ class GamepadNavigation {
 
   /// Starts listening for gamepad and keyboard events.
   void initialize() async {
+    final generation = ++_initializationGeneration;
     _subscription?.cancel();
+    _subscription = null;
 
     await _initializeGamepadInfo();
+    // A short-lived dialog may close while the native controller list is
+    // pending. Only the latest initialization may acquire input listeners.
+    if (generation != _initializationGeneration) return;
 
     _subscription = Gamepads.events.listen(
       (event) {
@@ -536,6 +586,7 @@ class GamepadNavigation {
       timer?.cancel();
     }
     _repeatTimers.clear();
+    _repeatSessions.clear();
   }
 
   /// Indicates if this navigator is currently processing events.
@@ -554,12 +605,12 @@ class GamepadNavigation {
 
   /// Releases resources held by the navigator.
   void dispose() {
+    ++_initializationGeneration;
+    deactivate();
     _subscription?.cancel();
     _subscription = null;
-    _resetSelectModifier(releaseSharedLayer: _isActive);
-    cancelAllRepeatTimers();
 
-    if (_keyboardInitialized && isDesktop) {
+    if (_keyboardInitialized) {
       ServicesBinding.instance.keyboard.removeHandler(_handleKeyEvent);
       _keyboardInitialized = false;
     }
@@ -672,7 +723,7 @@ class GamepadNavigation {
         final isShoulder = isShoulderInput;
 
         if (isDirectional) {
-          if (!isWindows) {
+          if (!_usesNormalizedGamepad) {
             if (_lastDirectionalEventTime != null &&
                 now.difference(_lastDirectionalEventTime!).inMilliseconds <
                     _directionalThrottleMs) {
@@ -804,7 +855,9 @@ class GamepadNavigation {
 
     bool shouldProcess;
 
-    // Directional and shoulder buttons usually fire on press.
+    // Directional and shoulder buttons fire on press.
+    // Face/system buttons fire immediately on press on mobile (Android & iOS)
+    // and on release on Desktop.
     if (event.inputType == GamepadInputType.dpadUp ||
         event.inputType == GamepadInputType.dpadDown ||
         event.inputType == GamepadInputType.dpadLeft ||
@@ -816,8 +869,7 @@ class GamepadNavigation {
         event.inputType == GamepadInputType.buttonRT) {
       shouldProcess = event.isPressed;
     } else {
-      // Standard buttons fire on press for Android, and on release for Desktop (Standard UX).
-      shouldProcess = isAndroid ? event.isPressed : !event.isPressed;
+      shouldProcess = (isAndroid || isIOS) ? event.isPressed : !event.isPressed;
     }
 
     if (!shouldProcess && !event.isReleased) return;
@@ -855,9 +907,11 @@ class GamepadNavigation {
         break;
 
       case GamepadInputType.leftStickX:
-        if (isWindows) {
-          // GameInput reports the stick axis normalized to [-1, 1], +X = right.
+        if (_usesNormalizedGamepad) {
+          // Windows GameInput and iOS GameController report the stick axis
+          // normalized to [-1, 1], +X = right.
           final normalizedValue = event.value;
+          final engageThreshold = isIOS ? 0.60 : 0.65;
 
           if (normalizedValue.abs() < 0.5) {
             _stopRepeatTimer(GamepadInputType.dpadLeft);
@@ -865,12 +919,12 @@ class GamepadNavigation {
             return;
           }
 
-          if (normalizedValue > 0.65) {
+          if (normalizedValue > engageThreshold) {
             _handleDirectionalAction(
               GamepadInputType.dpadRight,
               onNavigateRight,
             );
-          } else if (normalizedValue < -0.65) {
+          } else if (normalizedValue < -engageThreshold) {
             _handleDirectionalAction(GamepadInputType.dpadLeft, onNavigateLeft);
           } else {
             _stopRepeatTimer(GamepadInputType.dpadLeft);
@@ -889,9 +943,11 @@ class GamepadNavigation {
         break;
 
       case GamepadInputType.leftStickY:
-        if (isWindows) {
-          // GameInput reports the stick axis normalized to [-1, 1], +Y = up.
+        if (_usesNormalizedGamepad) {
+          // Windows GameInput and iOS GameController report the stick axis
+          // normalized to [-1, 1], +Y = up.
           final normalizedValue = event.value;
+          final engageThreshold = isIOS ? 0.60 : 0.65;
 
           if (normalizedValue.abs() < 0.5) {
             _stopRepeatTimer(GamepadInputType.dpadUp);
@@ -899,9 +955,9 @@ class GamepadNavigation {
             return;
           }
 
-          if (normalizedValue > 0.65) {
+          if (normalizedValue > engageThreshold) {
             _handleDirectionalAction(GamepadInputType.dpadUp, onNavigateUp);
-          } else if (normalizedValue < -0.65) {
+          } else if (normalizedValue < -engageThreshold) {
             _handleDirectionalAction(GamepadInputType.dpadDown, onNavigateDown);
           } else {
             _stopRepeatTimer(GamepadInputType.dpadUp);
@@ -1190,6 +1246,7 @@ class GamepadNavigation {
     final moved = _runNavAction(action, false);
     if (moved) {
       SfxService().playNavSound();
+      _stepTaken();
     }
 
     // Don't auto-repeat while a text field is focused. Repeating would keep
@@ -1235,34 +1292,66 @@ class GamepadNavigation {
   /// for [_letterJumpInterval] each.
   void _startRepeatTimer(dynamic key, Function action) {
     _repeatTimers[key]?.cancel();
+    final session = ++_repeatSessionCount;
+    _repeatSessions[key] = session;
+    // Guard: the key was removed (by _stopRepeatTimer or
+    // cancelAllRepeatTimers), or a new hold of it began.
+    bool live() =>
+        _repeatTimers.containsKey(key) && _repeatSessions[key] == session;
 
     final heldSince = DateTime.now();
     final bool canLetterJump =
         onLetterJump != null && _isLetterJumpKey(key) != null;
     final bool forward = _isLetterJumpKey(key) ?? false;
     var repeats = 0;
+    var waitedForRelease = false;
 
     void schedule(Duration delay) {
+      final due = DateTime.now().add(delay);
       _repeatTimers[key] = Timer(delay, () {
-        // Guard: if the key was removed (by _stopRepeatTimer or
-        // cancelAllRepeatTimers) before this callback ran, stop here.
-        if (!_repeatTimers.containsKey(key)) return;
+        if (!live()) return;
         if (!_isActive) {
           _repeatTimers.remove(key);
+          return;
+        }
+
+        // Late: the release may be queued behind this repeat. Look again
+        // once it had the time to arrive.
+        if (!waitedForRelease &&
+            DateTime.now().difference(due) > _staleRepeatLateness) {
+          waitedForRelease = true;
+          schedule(_staleRepeatGrace);
+          return;
+        }
+        waitedForRelease = false;
+
+        // The last step is not on screen yet: move again after its frame.
+        if (!_stepShown) {
+          final binding = WidgetsBinding.instance;
+          binding.addPostFrameCallback((_) {
+            if (live()) schedule(Duration.zero);
+          });
+          binding.ensureVisualUpdate();
           return;
         }
 
         final held = DateTime.now().difference(heldSince);
         if (canLetterJump &&
             held >= _letterJumpAfter &&
+            repeats >=
+                (accelerateRepeats
+                    ? _letterJumpMinSteps
+                    : _letterJumpMinMenuSteps) &&
             onLetterJump!(forward)) {
           SfxService().playNavSound();
+          _stepTaken();
           schedule(_letterJumpInterval);
           return;
         }
 
         if (_runNavAction(action, true)) {
           SfxService().playNavSound();
+          _stepTaken();
         }
         repeats++;
         schedule(
@@ -1322,6 +1411,7 @@ class GamepadNavigation {
   void _stopRepeatTimer(dynamic key) {
     _repeatTimers[key]?.cancel();
     _repeatTimers.remove(key);
+    _repeatSessions.remove(key);
   }
 }
 

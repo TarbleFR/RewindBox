@@ -1,0 +1,174 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 17cd311b1..ef84afc0b 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -18895,15 +18895,21 @@ enum { RB_FIRST_REFLECTION, RB_FIRST_PASS, RB_FIRST_EXPIRED, RB_FIRST_STORAGE,
+ enum { RB_FPASS_BASIC, RB_FPASS_MDI, RB_FPASS_STENCIL_WR, RB_FPASS_DEPTH_UNFRESH,
+        RB_FPASS_COLOR_UNFRESH, RB_FPASS_COLOR_VIEW, RB_FPASS_NO_VISIBLE, RB_FPASS_INDIRECT_UNSEEN,
+        RB_FPASS_DEPTH_EQ, RB_FPASS_NOT_RECURRING, RB_FPASS_COPY_CLEAR, RB_FPASS_PSO_STATE, RB_FPASS_COUNT };
++enum { RB_FBASIC_NODI, RB_FBASIC_PRIM, RB_FBASIC_RT0, RB_FBASIC_FLAG,
++       RB_FBASIC_SMALL, RB_FBASIC_DVIEW, RB_FBASIC_NOREC, RB_FBASIC_COUNT };
+ // Submit thread only, emitted at most once per 300 frames by first_skip_window.
+ static uint64_t g_rb_first_refused[RB_FIRST_REFUSAL_COUNT];
+ static uint64_t g_rb_first_pass_why[RB_FPASS_COUNT];
+-static _Atomic int g_rb_first_lazy_clear_opt, g_rb_first_stencil_ro_opt, g_rb_first_defer_enqueue_opt;
++static uint64_t g_rb_first_basic_why[RB_FBASIC_COUNT];
++static uint32_t g_rb_first_basic_flags;
++static _Atomic int g_rb_first_lazy_clear_opt, g_rb_first_stencil_ro_opt, g_rb_first_defer_enqueue_opt, g_rb_first_view_relax_opt;
+ static int rb_first_lazy_clear_on(void) { return rb_pacing_setting(&g_rb_first_lazy_clear_opt, "S2A_RB_FIRST_LAZY_CLEAR"); }
+ static int rb_first_stencil_ro_on(void) { return rb_pacing_setting(&g_rb_first_stencil_ro_opt, "S2A_RB_FIRST_STENCIL_RO"); }
+ static int rb_first_defer_enqueue_on(void) { return rb_pacing_setting(&g_rb_first_defer_enqueue_opt, "S2A_RB_FIRST_DEFER_ENQUEUE"); }
++static int rb_first_view_relax_on(void) { return rb_pacing_setting(&g_rb_first_view_relax_opt, "S2A_RB_FIRST_VIEW_RELAX"); }
+ static int rb_first_reject(int cause) { ++g_rb_first_refused[cause]; return 0; }
+ static int rb_first_pass_no(int cause) { ++g_rb_first_pass_why[cause]; return 0; }
++static int rb_first_basic_no(int sub, uint32_t fmask) { ++g_rb_first_basic_why[sub]; g_rb_first_basic_flags |= fmask; return rb_first_pass_no(RB_FPASS_BASIC); }
+ static int rb_first_proof_failure(int proof) {
+     switch (proof) {
+         case -2: return RB_FIRST_STORAGE;
+@@ -28606,7 +28612,9 @@ static void first_skip_window(uint64_t frame) {
+         if (g_rb_first_refused[RB_FIRST_PASS]) {
+             MLOG("[first-draw-pass] frame=%llu basic=%llu mdi=%llu stencil_wr=%llu depth_unfresh=%llu "
+                  "color_unfresh=%llu color_view=%llu no_visible=%llu ind_unseen=%llu depth_eq=%llu "
+-                 "not_recurring=%llu copy_clear=%llu pso_state=%llu",
++                 "not_recurring=%llu copy_clear=%llu pso_state=%llu "
++                 "basic_nodi=%llu basic_prim=%llu basic_rt0=%llu basic_flag=%llu basic_small=%llu "
++                 "basic_dview=%llu basic_norec=%llu basic_fmask=0x%x",
+                 (unsigned long long)frame,
+                 (unsigned long long)g_rb_first_pass_why[RB_FPASS_BASIC],
+                 (unsigned long long)g_rb_first_pass_why[RB_FPASS_MDI],
+@@ -28619,8 +28627,18 @@ static void first_skip_window(uint64_t frame) {
+                 (unsigned long long)g_rb_first_pass_why[RB_FPASS_DEPTH_EQ],
+                 (unsigned long long)g_rb_first_pass_why[RB_FPASS_NOT_RECURRING],
+                 (unsigned long long)g_rb_first_pass_why[RB_FPASS_COPY_CLEAR],
+-                (unsigned long long)g_rb_first_pass_why[RB_FPASS_PSO_STATE]);
++                (unsigned long long)g_rb_first_pass_why[RB_FPASS_PSO_STATE],
++                (unsigned long long)g_rb_first_basic_why[RB_FBASIC_NODI],
++                (unsigned long long)g_rb_first_basic_why[RB_FBASIC_PRIM],
++                (unsigned long long)g_rb_first_basic_why[RB_FBASIC_RT0],
++                (unsigned long long)g_rb_first_basic_why[RB_FBASIC_FLAG],
++                (unsigned long long)g_rb_first_basic_why[RB_FBASIC_SMALL],
++                (unsigned long long)g_rb_first_basic_why[RB_FBASIC_DVIEW],
++                (unsigned long long)g_rb_first_basic_why[RB_FBASIC_NOREC],
++                (unsigned)g_rb_first_basic_flags);
+             memset(g_rb_first_pass_why, 0, sizeof g_rb_first_pass_why);
++            memset(g_rb_first_basic_why, 0, sizeof g_rb_first_basic_why);
++            g_rb_first_basic_flags = 0;
+         }
+         memset(g_rb_first_refused,0,sizeof g_rb_first_refused);
+     }
+@@ -30115,13 +30133,23 @@ static int rb_first_mrt(void) {
+     }
+     return 0;
+ }
++// RewindBox (patch 0445): attach() ignores sampling-only view fields (dsmode, swizzle) on
++// render-target/depth attachments, and NVN nlevels==0 / nlayers==0 mean "all remaining
++// levels/layers". Accept those base-equivalent views when S2A_RB_FIRST_VIEW_RELAX != 0 while
++// continuing to reject non-zero base_level/min_layer, format reinterpretation, and target mismatches.
+ static int rb_first_base_view(const view_t *v, const tex_t *t) {
+-    const int explicitBase=rb_first_recovery();
+-    return (!v->set_levels || (explicitBase && !v->base_level && v->nlevels==1)) &&
+-           (!v->set_layers || (explicitBase && !v->min_layer && v->nlayers==1)) &&
+-           (!v->set_format || (explicitBase && v->format==t->d.format)) &&
+-           (!v->set_target || (explicitBase && v->target==t->d.target)) &&
+-           !v->set_swizzle && !v->set_dsmode;
++    const int explicitBase = rb_first_recovery();
++    const int relax = explicitBase && rb_first_view_relax_on();
++    const int levels_ok = !v->set_levels ||
++        (explicitBase && !v->base_level &&
++         (v->nlevels == 1 || (relax && (v->nlevels == 0 || v->nlevels == t->d.levels))));
++    const int layers_ok = !v->set_layers ||
++        (explicitBase && !v->min_layer &&
++         (v->nlayers == 1 || (relax && (v->nlayers == 0 || v->nlayers == tex_layers(t)))));
++    return levels_ok && layers_ok &&
++           (!v->set_format || (explicitBase && v->format == t->d.format)) &&
++           (!v->set_target || (explicitBase && v->target == t->d.target)) &&
++           (relax || (!v->set_swizzle && !v->set_dsmode));
+ }
+ // RewindBox (patch 0440): draw() evaluates rb_first_scene() before draw_impl() calls lc_take()
+ // to move matching pending clears from g_lc[] into R.clear_c[] / R.clear_d. Check g_lc[] read-only
+@@ -30152,25 +30180,34 @@ static int rb_first_stencil_writes(void) {
+     return rb_dsnap_stencil_writes(&dd, 0);
+ }
+ static int rb_first_scene(const p_draw_idx *di) {
+-    if (!di) return rb_first_pass_no(RB_FPASS_BASIC);
++    if (!di) return rb_first_basic_no(RB_FBASIC_NODI, 0);
+     if (di->mdi_cnt) return rb_first_pass_no(RB_FPASS_MDI);
+-    if ((di->prim!=4 && di->prim!=5) || S.tf_on || S.rast_discard ||
+-        g_vis_counting || g_enc_vis || g_rc_skip || g_fz.active || g_fz_checking ||
+-        g_defer_replaying || g_gr.active || g_geo_program || g_mtk.on || g_rlane ||
+-        g_rp_layered || g_fbc.pending || g_fbc.forcing || g_fbt.on ||
+-        !R.has_rt || R.rt.n<1 || R.rt.n>8) return rb_first_pass_no(RB_FPASS_BASIC);
++    if (di->prim != 4 && di->prim != 5) return rb_first_basic_no(RB_FBASIC_PRIM, 0);
++    uint32_t fmask = (S.tf_on ? 1u << 0 : 0u) | (S.rast_discard ? 1u << 1 : 0u) |
++                     ((g_vis_counting || g_enc_vis) ? 1u << 2 : 0u) | (g_rc_skip ? 1u << 3 : 0u) |
++                     ((g_fz.active || g_fz_checking) ? 1u << 4 : 0u) | (g_defer_replaying ? 1u << 5 : 0u) |
++                     (g_gr.active ? 1u << 6 : 0u) | (g_geo_program ? 1u << 7 : 0u) |
++                     (g_mtk.on ? 1u << 8 : 0u) | (g_rlane ? 1u << 9 : 0u) |
++                     (g_rp_layered ? 1u << 10 : 0u) |
++                     ((g_fbc.pending || g_fbc.forcing || g_fbt.on) ? 1u << 11 : 0u);
++    if (fmask) return rb_first_basic_no(RB_FBASIC_FLAG, fmask);
++    if (!R.has_rt || R.rt.n < 1 || R.rt.n > 8) return rb_first_basic_no(RB_FBASIC_RT0, 0);
+     if (S.ds.st && (!rb_first_stencil_ro_on() || rb_first_stencil_writes()))
+         return rb_first_pass_no(RB_FPASS_STENCIL_WR);
+     const int recovery=rb_first_recovery();
+     const tex_t *depth=R.rt.depth;
+-    if ((!recovery && (di->ind || S.nattr<3 || !depth || !S.ds.dt ||
+-                       S.ds.df==NVN_DEPTH_FUNC_ALWAYS || S.ds.df==NVN_DEPTH_FUNC_NEVER)) ||
+-        (!di->ind && (di->count<=6 || di->instances<=0))) return rb_first_pass_no(RB_FPASS_BASIC);
++    if (!recovery && (di->ind || S.nattr < 3 || !depth || !S.ds.dt ||
++                      S.ds.df == NVN_DEPTH_FUNC_ALWAYS || S.ds.df == NVN_DEPTH_FUNC_NEVER))
++        return rb_first_basic_no(RB_FBASIC_NOREC, 0);
++    if (!di->ind && (di->count <= 6 || di->instances <= 0))
++        return rb_first_basic_no(RB_FBASIC_SMALL, 0);
+     const int lc_on = !g_enc && g_nlc && rb_first_lazy_clear_on();
+     const int clear_d = R.clear_d || (lc_on && rb_lc_pending_clear_d());
+     if (depth) {
+-        if (!depth->serial || (R.rt.has_dview && !rb_first_base_view(&R.rt.dview,depth)) ||
+-            (!recovery && depth->d.width<=depth->d.height)) return rb_first_pass_no(RB_FPASS_BASIC);
++        if (!depth->serial || (R.rt.has_dview && !rb_first_base_view(&R.rt.dview,depth)))
++            return rb_first_basic_no(RB_FBASIC_DVIEW, 0);
++        if (!recovery && depth->d.width <= depth->d.height)
++            return rb_first_basic_no(RB_FBASIC_NOREC, 0);
+         if (S.ds.dw && !clear_d && !rt_fresh_now(depth)) return rb_first_pass_no(RB_FPASS_DEPTH_UNFRESH);
+     }
+     int visible=0, recurring=1;
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 6e9dbc7dc..652627cf3 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -284,11 +284,13 @@ int nvn_be_shutdown_session(void) {
+     atomic_store_explicit(&g_rb_fluid_pso, -1, memory_order_relaxed);   // RewindBox (patch 0419): next session reads S2A_RB_FLUID_PSO anew
+     g_geo_program = nil; g_pso_fsfn = nil; g_pso_lmap = NULL;
+     atomic_store(&g_rb_first_recovery_option,0); atomic_store(&g_rb_first_draw_option,0); g_rb_first_ro=nil; g_rb_first_indexed=NULL;
+-    atomic_store(&g_rb_first_lazy_clear_opt,0); atomic_store(&g_rb_first_stencil_ro_opt,0); atomic_store(&g_rb_first_defer_enqueue_opt,0);
++    atomic_store(&g_rb_first_lazy_clear_opt,0); atomic_store(&g_rb_first_stencil_ro_opt,0); atomic_store(&g_rb_first_defer_enqueue_opt,0); atomic_store(&g_rb_first_view_relax_opt,0);
+     atomic_store(&g_rb_warm_idle_default_opt,0); atomic_store(&g_rb_warm_idle_since,0);
+     g_rb_first_snap=g_rb_first_live=NULL; g_rb_first_st_live[0]=g_rb_first_st_live[1]=NULL; g_rb_first_st_snap[0]=g_rb_first_st_snap[1]=NULL;
+     memset(g_rb_first_refused,0,sizeof g_rb_first_refused);
+     memset(g_rb_first_pass_why,0,sizeof g_rb_first_pass_why);
++    memset(g_rb_first_basic_why,0,sizeof g_rb_first_basic_why);
++    g_rb_first_basic_flags=0;
+     nvn_hm_clear(&g_rb_first_windows,NULL); g_rb_first_scene_depth=0;
+     g_prog_last = nil; g_prog_last_ptr = NULL; g_prog_last_serial = g_prog_last_gen = 0;
+     memset(g_rb_prog_cache, 0, sizeof g_rb_prog_cache);
+diff --git a/graphics/nvn/tests/rb_first_draw_flight.inc b/graphics/nvn/tests/rb_first_draw_flight.inc
+index 8b5f1fc21..f9596d3ff 100644
+--- a/graphics/nvn/tests/rb_first_draw_flight.inc
++++ b/graphics/nvn/tests/rb_first_draw_flight.inc
+@@ -214,6 +214,16 @@ static void rb_test_first_draw(void) {
+     CHECK(rb_first_scene(&di),"zero stencil write mask is read-only and eligible");
+     S.ds.st=0; S.st_wmask[0]=S.st_wmask[1]=0xff; S.ds.zpass_f=RB_DSNAP_OP_KEEP;
+     R.rt.n=2; di.count=3; CHECK(!rb_first_scene(&di),"fullscreen triangle stays exact"); di.count=72;
++    // Patch 0445: base-equivalent attachment views (dsmode, swizzle, nlevels=0, nlayers=0) stay eligible,
++    // while non-zero subresource offsets or format mismatches remain exact.
++    R.rt.has_dview=1; R.rt.dview=(view_t){.set_dsmode=1,.dsmode=1,.set_levels=1,.base_level=0,.nlevels=0,.set_layers=1,.min_layer=0,.nlayers=0};
++    R.rt.has_cview[0]=1; R.rt.cview[0]=(view_t){.set_swizzle=1,.swz={2,3,4,5},.set_levels=1,.base_level=0,.nlevels=0};
++    CHECK(rb_first_scene(&di),"base-equivalent dview (dsmode/nlevels=0/nlayers=0) and cview (swizzle) stay eligible");
++    R.rt.dview.base_level=1;
++    CHECK(!rb_first_scene(&di),"non-zero depth base_level stays exact");
++    R.rt.dview.base_level=0; R.rt.dview.set_format=1; R.rt.dview.format=depth.d.format+1;
++    CHECK(!rb_first_scene(&di),"reinterpreted depth view format stays exact");
++    R.rt.has_dview=0; R.rt.has_cview[0]=0; memset(&R.rt.dview,0,sizeof R.rt.dview); memset(&R.rt.cview[0],0,sizeof R.rt.cview[0]);
+     S.tf_on=1; CHECK(!rb_first_scene(&di),"transform feedback stays exact"); S.tf_on=0;
+     g_vis_counting=1; CHECK(!rb_first_scene(&di),"visibility query stays exact"); g_vis_counting=0;
+     // Patch 0441: a non-skippable draw does not race stage 0 on g_observed, while pipelining stage 1 when both miss.

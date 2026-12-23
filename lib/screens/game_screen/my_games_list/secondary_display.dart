@@ -18,15 +18,62 @@ extension _SecondaryDisplay on _SystemGamesListState {
     if (mounted && !_previewIsSuppressed) _startVideoTimer();
   }
 
+  /// An idle interface lets the preview finish its current pass, then shows
+  /// the artwork again (music back at full volume); an input restarts it.
+  void _onUserActivity() {
+    if (!mounted) return;
+    if (UserActivityMonitor.instance.idle) {
+      final controller = _videoController;
+      if (controller == null || _idleWatchedPreview == controller) return;
+      _idleWatchedPreview?.removeListener(_idlePreviewListener);
+      _idleWatchedPreview = controller;
+      unawaited(controller.setLooping(false).catchError((Object _) {}));
+      controller.addListener(_idlePreviewListener);
+      return;
+    }
+    final watched = _idleWatchedPreview;
+    _idleWatchedPreview = null;
+    if (watched != null) {
+      watched.removeListener(_idlePreviewListener);
+      if (watched == _videoController) {
+        unawaited(watched.setLooping(true).catchError((Object _) {}));
+      }
+    }
+    if (_previewEndedWhileIdle) {
+      _previewEndedWhileIdle = false;
+      if (_selectedGame != null &&
+          !_showVideo &&
+          _videoTimer == null &&
+          !_previewIsSuppressed) {
+        _startVideoTimer();
+      }
+    }
+  }
+
+  void _onIdlePreviewTick() {
+    final controller = _idleWatchedPreview;
+    if (controller == null || controller != _videoController) return;
+    final value = controller.value;
+    if (!value.isInitialized || value.isPlaying) return;
+    if (value.duration <= Duration.zero || value.position < value.duration) {
+      return;
+    }
+    controller.removeListener(_idlePreviewListener);
+    _idleWatchedPreview = null;
+    _previewEndedWhileIdle = true;
+    _invalidateVideoPreview(updateDucking: true, fadeOut: true);
+  }
+
   /// Grid cards never expose a video-audio control and their primary preview is
   /// not visible. Keep those previews silent even when the global list/carousel
   /// preview sound preference is enabled.
   bool _previewAudioEnabled(ConfigModel config) =>
       config.videoSound && config.gameViewMode != 'grid';
 
-  /// Hard reset of the video preview system.
+  /// Hard reset of the video preview system (a move of the selection: the
+  /// carousel's background fades out).
   void _resetVideoState() {
-    _invalidateVideoPreview(updateDucking: false);
+    _invalidateVideoPreview(updateDucking: false, fadeOut: true);
   }
 
   /// Graceful termination of video resources with state synchronization.
@@ -35,6 +82,9 @@ extension _SecondaryDisplay on _SystemGamesListState {
   /// owning the audio session underneath an in-process emulator.
   Future<void> _stopVideoAndCleanup() async {
     _invalidateVideoPreview(updateDucking: true);
+    // The carousel's fade-out is only for the eye: the player goes now.
+    final linger = _backdropLinger;
+    if (linger != null && !linger.isCompleted) linger.complete();
     try {
       await _videoTransition;
     } catch (error) {
@@ -44,33 +94,103 @@ extension _SecondaryDisplay on _SystemGamesListState {
     }
   }
 
-  void _invalidateVideoPreview({required bool updateDucking}) {
+  void _invalidateVideoPreview({
+    required bool updateDucking,
+    bool fadeOut = false,
+  }) {
     _videoGeneration++;
     _videoTimer?.cancel();
     _videoTimer = null;
     final controller = _videoController;
     _videoController = null;
+    // Behind the carousel, the last picture fades out before the player goes.
+    final linger = fadeOut &&
+            controller != null &&
+            identical(_videoBackdrop.value, controller)
+        ? CarouselVideoBackdrop.linger
+        : Duration.zero;
 
     if (mounted) {
-      rebuild(() {
-        _showVideo = false;
-        _isVideoLoading = false;
-      });
+      if (_showVideo || _isVideoLoading) {
+        _videoUi(() {
+          _showVideo = false;
+          _isVideoLoading = false;
+        });
+      } else {
+        _publishVideoBackdrop();
+      }
     }
 
     if (controller != null) {
       _videoTransition = _videoTransition
           .catchError((Object _) {})
           .then(
-            (_) => _disposeVideoController(controller, reason: 'invalidate'),
+            (_) => _disposeVideoController(
+              controller,
+              reason: 'invalidate',
+              linger: linger,
+            ),
           );
     }
     if (updateDucking) _updateMusicDucking();
   }
 
+  /// Applies a change of the preview's state. The list's details panel shows
+  /// it: this screen rebuilds. Elsewhere only the carousel's background
+  /// follows it ([_videoBackdrop]); nothing else is rebuilt.
+  void _videoUi(VoidCallback change) {
+    if (!mounted) return;
+    if (_showsSelectionHere) {
+      rebuild(change);
+    } else {
+      change();
+    }
+    _publishVideoBackdrop();
+  }
+
+  /// The controller the carousel's background shows: the preview while it
+  /// plays in the carousel view, else null.
+  void _publishVideoBackdrop() {
+    final carousel = widget.system.folderName != 'music' &&
+        _configProvider.config.gameViewMode == 'carousel';
+    final next = carousel && _showVideo ? _videoController : null;
+    if (!identical(_videoBackdrop.value, next)) _videoBackdrop.value = next;
+  }
+
+  /// Whether the current view shows the selection's preview: the list's
+  /// details panel when Game Info is on; the carousel's background when that
+  /// choice is on ([CarouselVideoBackground]), outside Low Power Mode and
+  /// reduced motion; never the grid.
+  bool _previewWanted(ConfigModel config) {
+    if (config.gameViewMode == 'grid') return false;
+    if (config.gameViewMode == 'carousel' &&
+        widget.system.folderName != 'music') {
+      return CarouselVideoBackground.enabled.value &&
+          !LiquidMotionClock.instance.lowPower &&
+          LiquidGlassTheme.of(context).motionEnabled(context);
+    }
+    return config.showGameInfo;
+  }
+
+  /// The carousel's video background was switched on or off.
+  void _onCarouselVideoChoice() {
+    if (!mounted || _configProvider.config.gameViewMode != 'carousel') return;
+    if (CarouselVideoBackground.enabled.value) {
+      if (_selectedGame != null &&
+          !_showVideo &&
+          _videoTimer == null &&
+          !_previewIsSuppressed) {
+        _startVideoTimer();
+      }
+    } else {
+      _invalidateVideoPreview(updateDucking: true, fadeOut: true);
+    }
+  }
+
   Future<void> _disposeVideoController(
     VideoPlayerController controller, {
     required String reason,
+    Duration linger = Duration.zero,
   }) async {
     try {
       if (controller.value.isInitialized) {
@@ -79,6 +199,18 @@ extension _SecondaryDisplay on _SystemGamesListState {
       }
     } catch (error) {
       _SystemGamesListState._log.w('Video stop failed ($reason): $error');
+    }
+    if (linger > Duration.zero) {
+      // Paused and silent; its last picture fades out behind the carousel.
+      // A stop before a game cuts this short ([_stopVideoAndCleanup]).
+      final wait = Completer<void>();
+      _backdropLinger = wait;
+      final timer = Timer(linger, () {
+        if (!wait.isCompleted) wait.complete();
+      });
+      await wait.future;
+      timer.cancel();
+      if (identical(_backdropLinger, wait)) _backdropLinger = null;
     }
     try {
       await controller.dispose();
@@ -116,18 +248,41 @@ extension _SecondaryDisplay on _SystemGamesListState {
   void _performBackgroundOperationsForSelectedGame({bool force = false}) {
     if (_selectedGame == null || !mounted || _previewIsSuppressed) return;
 
-    // Suppress expensive operations (video, isolates) during rapid scrolling.
-    if (_isNavigatingFast && !force) {
-      _updateBackground(_selectedGame!);
-      _updateSecondaryDisplay(_selectedGame!);
+    // Nothing heavy while the selection moves: it all runs once it rests
+    // (the _fastNavEndTimer of the host calls back with force). A box
+    // correction waiting for the previous game is dropped.
+    if (!_selectionSettled && !force) {
+      GameBoxEnhance.prepareSoon(const []);
       return;
     }
 
-    _loadLocalizedDescription();
+    _prepareSharpBox(_selectedGame!);
+    // Only the list's details panel shows it (a query on this thread).
+    if (_showsSelectionHere) _loadLocalizedDescription();
     _startVideoTimer();
     _updateBackground(_selectedGame!);
     _updateSecondaryDisplay(_selectedGame!);
     _updateMusicDucking();
+  }
+
+  /// The selected game's front and back are corrected in the background
+  /// once the selection rests on it (docs/game-box-3d.md § 28): its box opens
+  /// already sharp, and the library shows the copies.
+  void _prepareSharpBox(GameModel game) {
+    if (widget.system.folderName == 'music') return;
+    final folder = GameBoxLibrary.folderFor(game, widget.system, isAllMode: _isAllModeList);
+    final mode = _configProvider.config.gameViewMode;
+    if (mode != 'carousel' && mode != 'grid') {
+      GameBoxEnhance.prepareSoon(
+        [GameBoxLibrary.mediaPath(game, folder, GameBoxMediaKind.front.folder, _fileProvider)],
+        delay: const Duration(milliseconds: 1400),
+      );
+      return;
+    }
+    GameBoxEnhance.prepareSoon([
+      GameBoxLibrary.mediaPath(game, folder, GameBoxMediaKind.front.folder, _fileProvider),
+      GameBoxLibrary.mediaPath(game, folder, GameBoxMediaKind.back.folder, _fileProvider),
+    ]);
   }
 
   /// Synchronizes selection metadata and assets with secondary hardware displays.
@@ -439,11 +594,11 @@ extension _SecondaryDisplay on _SystemGamesListState {
       'fanarts',
       _fileProvider,
     );
-    bool exists = File(imagePath).existsSync();
+    bool exists = _fileProvider.cachedFileExists(imagePath);
 
     if (!exists) {
       imagePath = game.getScreenshotPath(systemFolderName, _fileProvider);
-      exists = File(imagePath).existsSync();
+      exists = _fileProvider.cachedFileExists(imagePath);
     }
 
     final ImageProvider imageProvider;
@@ -479,20 +634,30 @@ extension _SecondaryDisplay on _SystemGamesListState {
     final scheduledGame = _selectedGame;
     if (scheduledGame == null) return;
 
+    final config = _configProvider.config;
+    if (!_previewWanted(config) &&
+        _secondaryDisplayState == null &&
+        !SecondaryDisplayBridge.instance.forwardsSelections) {
+      if (_isVideoLoading) {
+        _videoUi(() => _isVideoLoading = false);
+      }
+      return;
+    }
+
     // Keep the artwork/details stable for two seconds before AVPlayer is even
     // created. Rapid navigation therefore only resets this cancellable timer;
     // stale selections never initialize an audio/video pipeline.
     if (!_isVideoLoading) {
-      rebuild(() => _isVideoLoading = true);
+      _videoUi(() => _isVideoLoading = true);
     }
-    _videoTimer = Timer(_SystemGamesListState._videoStartDelay, () {
+    void start() {
       _videoTimer = null;
       if (!mounted || _previewIsSuppressed ||
           _isGameLaunching ||
           generation != _videoGeneration ||
           _selectedGame != scheduledGame) {
         if (mounted && generation == _videoGeneration) {
-          rebuild(() => _isVideoLoading = false);
+          _videoUi(() => _isVideoLoading = false);
         }
         return;
       }
@@ -500,7 +665,13 @@ extension _SecondaryDisplay on _SystemGamesListState {
       unawaited(
         _startVideoPreviewForSelection(scheduledGame, generation: generation),
       );
-    });
+    }
+
+    // The carousel's background starts sooner: the selection has already
+    // rested before this timer is armed.
+    _videoTimer = _configProvider.config.gameViewMode == 'carousel'
+        ? Timer(_SystemGamesListState._carouselVideoStartDelay, start)
+        : Timer(_SystemGamesListState._videoStartDelay, start);
   }
 
   Future<void> _startVideoPreviewForSelection(
@@ -520,13 +691,10 @@ extension _SecondaryDisplay on _SystemGamesListState {
       return;
     }
 
-    final showGameInfo = context
-        .read<SqliteConfigProvider>()
-        .config
-        .showGameInfo;
-    if (showGameInfo &&
-        context.read<SqliteConfigProvider>().config.gameViewMode != 'grid') {
+    if (_previewWanted(context.read<SqliteConfigProvider>().config)) {
       await _initializeVideo(scheduledGame, generation: generation);
+    } else if (mounted && generation == _videoGeneration) {
+      _videoUi(() => _isVideoLoading = false);
     }
   }
 
@@ -540,13 +708,11 @@ extension _SecondaryDisplay on _SystemGamesListState {
       return;
     }
     final config = context.read<SqliteConfigProvider>().config;
-    if (!config.showGameInfo ||
-        config.gameViewMode == 'grid' ||
-        _isGameLaunching) {
+    if (!_previewWanted(config) || _isGameLaunching) {
       return;
     }
 
-    rebuild(() => _isVideoLoading = true);
+    _videoUi(() => _isVideoLoading = true);
     final videoPath = _getVideoPath(game);
     final exists = _fileProvider.isInitialized
         ? await _fileProvider.fileExists(videoPath)
@@ -555,7 +721,7 @@ extension _SecondaryDisplay on _SystemGamesListState {
       return;
     }
     if (!exists) {
-      rebuild(() {
+      _videoUi(() {
         _showVideo = false;
         _isVideoLoading = false;
       });
@@ -602,7 +768,7 @@ extension _SecondaryDisplay on _SystemGamesListState {
         }
 
         _videoController = controller;
-        rebuild(() {
+        _videoUi(() {
           _showVideo = true;
           _isVideoLoading = false;
         });
@@ -615,7 +781,7 @@ extension _SecondaryDisplay on _SystemGamesListState {
       } catch (error) {
         await _disposeVideoController(controller, reason: 'initialize-error');
         if (mounted && generation == _videoGeneration) {
-          rebuild(() {
+          _videoUi(() {
             _showVideo = false;
             _isVideoLoading = false;
           });
@@ -628,7 +794,7 @@ extension _SecondaryDisplay on _SystemGamesListState {
     _videoTransition = transition;
     await transition;
     if (mounted && generation == _videoGeneration && !_showVideo) {
-      rebuild(() => _isVideoLoading = false);
+      _videoUi(() => _isVideoLoading = false);
     }
   }
 

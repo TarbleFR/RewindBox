@@ -50,7 +50,11 @@ final class DolphinShakeButton: UIButton {
   }
 
   @objc private func pressed() {
-    if onBegan?() == true { haptic.impactOccurred() }
+    if onBegan?() == true {
+      if UserDefaults.standard.bool(forKey: "NeoStation.Dolphin.TouchHapticsEnabled") {
+        haptic.impactOccurred()
+      }
+    }
   }
 
   @objc private func released() { onEnded?() }

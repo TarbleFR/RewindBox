@@ -461,7 +461,7 @@ static NSArray<NSString*>* TouchDefaults(void) {
                                                       requests:[NSMutableArray array]];
     UITableView* table = controls.tableView;
     XCTAssertEqual([controls numberOfSectionsInTableView:table], 3);
-    XCTAssertEqual([controls tableView:table numberOfRowsInSection:0], 6, @"Wii rows: five of Build 440 plus the sensitivity row");
+    XCTAssertEqual([controls tableView:table numberOfRowsInSection:0], 7, @"Wii rows: five of Build 440, sensitivity row, and controller profile");
     XCTAssertEqual([controls tableView:table numberOfRowsInSection:1], 1);
     XCTAssertEqual([controls tableView:table numberOfRowsInSection:2], 4);
     // Build 442: the phone-shake sensitivity row cycles a local preference and
@@ -566,6 +566,27 @@ static NSArray<NSString*>* TouchDefaults(void) {
   XCTAssertEqual(requests.count, 4U);
 }
 
+- (void)testControllerProfileRowOffersGenericMarioKartWiiPreset {
+  NSMutableArray* requests = [NSMutableArray array];
+  UINavigationController* navigation = nil;
+  DolphinSessionMenu* controls = [self controlsForWiiSession:YES labels:[self labels:@"fr"]
+                                                  navigation:&navigation requests:requests];
+  NSIndexPath* profileRow = [NSIndexPath indexPathForRow:6 inSection:0];
+  UITableViewCell* cell = [controls tableView:controls.tableView cellForRowAtIndexPath:profileRow];
+  XCTAssertEqualObjects(cell.accessibilityIdentifier, @"dolphinControllerProfile");
+  [controls tableView:controls.tableView didSelectRowAtIndexPath:profileRow];
+  Wait(0.05);
+  DolphinSessionMenu* choices = (DolphinSessionMenu*)navigation.topViewController;
+  XCTAssertEqualObjects([choices valueForKey:@"page"], @6);
+  [choices loadViewIfNeeded];
+  XCTAssertEqual([choices tableView:choices.tableView numberOfRowsInSection:0], 2);
+  [choices tableView:choices.tableView didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
+  Wait(0.05);
+  XCTAssertEqualObjects(requests.lastObject, (@{@"kind": @"controllerProfile", @"profile": @"mkwii",
+                                                @"wii": @YES, @"slot": @0}));
+  XCTAssertEqual(navigation.topViewController, controls, @"success returns to Controls");
+}
+
 - (void)testGameCubeSessionsAndPagesNeverShowTheShakeRow {
   UINavigationController* navigation = nil;
   NSMutableArray* requests = [NSMutableArray array];
@@ -578,12 +599,14 @@ static NSArray<NSString*>* TouchDefaults(void) {
   gameCube.wii = YES;
   XCTAssertEqual([gameCube numberOfSectionsInTableView:gameCube.tableView], 2);
   XCTAssertEqualObjects([gameCube tableView:gameCube.tableView titleForHeaderInSection:1], @"bindings-fr");
-  // A Wii game browsing the GameCube controller page.
+  // A Wii game browsing the GameCube controller page: no Shake row, keeps Controller profile row.
   DolphinSessionMenu* wii = [self controlsForWiiSession:YES labels:[self labels:@"fr"]
                                              navigation:&navigation requests:requests];
   wii.wii = NO;
   XCTAssertEqual([wii numberOfSectionsInTableView:wii.tableView], 2);
-  XCTAssertEqual([wii tableView:wii.tableView numberOfRowsInSection:0], 3);
+  XCTAssertEqual([wii tableView:wii.tableView numberOfRowsInSection:0], 4);
+  UITableViewCell* gcProfile = [wii tableView:wii.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:3 inSection:0]];
+  XCTAssertEqualObjects(gcProfile.accessibilityIdentifier, @"dolphinControllerProfile");
   // Pages built directly (older callers) keep their two sections.
   DolphinSessionMenu* direct = [DolphinSessionMenu new];
   direct.wii = YES;
@@ -593,6 +616,42 @@ static NSArray<NSString*>* TouchDefaults(void) {
   [direct loadViewIfNeeded];
   XCTAssertEqual([direct numberOfSectionsInTableView:direct.tableView], 2);
   XCTAssertEqual([direct tableView:direct.tableView numberOfRowsInSection:1], 4);
+  XCTAssertEqual(requests.count, 0U);
+}
+
+- (void)testVisualControllerMapperPushesShowsHotspotsAndKeepsLegacyListFallback {
+  UINavigationController* navigation = nil;
+  NSMutableArray* requests = [NSMutableArray array];
+  DolphinSessionMenu* controls = [self controlsForWiiSession:YES labels:[self labels:@"fr"]
+                                                  navigation:&navigation requests:requests];
+  UIView* header = controls.tableView.tableHeaderView;
+  XCTAssertNotNil(header, @"Controls page exposes visual controller mapper header card");
+  UIButton* launchBtn = nil;
+  for (UIView* sub in header.subviews) {
+    if ([sub isKindOfClass:UIButton.class] && [sub.accessibilityIdentifier isEqual:@"dolphinVisualControllerMapperButton"]) {
+      launchBtn = (UIButton*)sub;
+      break;
+    }
+  }
+  XCTAssertNotNil(launchBtn, @"Visual controller mapper card button must exist");
+  [launchBtn sendActionsForControlEvents:UIControlEventTouchUpInside];
+  Wait(0.05);
+  UIViewController* top = navigation.topViewController;
+  XCTAssertNotEqual(top, controls, @"Tapping visual card pushes visual controller mapper");
+  XCTAssertEqualObjects(NSStringFromClass(top.class), @"DOLVisualControllerMapperController");
+  [top loadViewIfNeeded];
+  // Legacy list button pops back cleanly to the classic list without altering bindings.
+  UIBarButtonItem* legacyItem = nil;
+  for (UIBarButtonItem* item in top.navigationItem.rightBarButtonItems) {
+    if ([item.accessibilityIdentifier isEqual:@"dolphinVisualMapperLegacyListButton"]) legacyItem = item;
+  }
+  XCTAssertNotNil(legacyItem, @"Visual mapper must expose classic list fallback button");
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+  [legacyItem.target performSelector:legacyItem.action];
+#pragma clang diagnostic pop
+  Wait(0.05);
+  XCTAssertEqual(navigation.topViewController, controls, @"Classic list button returns to legacy controls list");
   XCTAssertEqual(requests.count, 0U);
 }
 @end

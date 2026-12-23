@@ -69,8 +69,6 @@ KEYS = ('gpu.zcull_accuracy', 'debug.disable_occlusion', 'debug.emulate_depth_co
         'experimental.spu_direct_object_hits', 'experimental.texture_lookup_memo', 'experimental.zcull_depth_guard',
         # Core 664: the PPU grace after starvation.
         'experimental.ppu_grace',
-        # Metal branch: the native Metal 4 renderer.
-        'experimental.metal_renderer',
         # Core 912: A/B of the PUT horizon and the two bounded captures started by closing the menu.
         'experimental.put_epoch_horizon', 'experimental.heavy_putllc_trace', 'experimental.ppu_region_profile')
 
@@ -147,8 +145,10 @@ def app_contract() -> dict:
     # Menu wiring: the page is appended (existing pages keep their values) and reached from Graphics row 3.
     enum = block(menu, 'typedef NS_ENUM(NSInteger, RPCS3MenuPage) {', '};')
     require(re.findall(r'\n  (RPCS3Menu\w+),', enum)[-1] == 'RPCS3MenuAccuracy', 'accuracy page is not the last page value')
-    require('case RPCS3MenuGraphics: return 4;' in menu and
+    require('case RPCS3MenuGraphics: return 5;' in menu and
             'case RPCS3MenuAccuracy: return RPCS3AccuracyLevers().count + 1;' in menu, 'row counts')
+    require('[self performCommand:@"metalRenderer" value:@(![self metalRendererEnabled])];' in menu,
+            'Graphics row 3 metalRenderer toggle')
     require('[self child:RPCS3MenuAccuracy title:[self text:@"accuracyMenu"]]' in menu, 'Graphics row 3 does not open the page')
     require('@{@"key": lever[@"key"], @"value": @"@inherit"}' in menu and
             'command:@"testSetting"' in menu and '[self performCommand:@"testReset" value:nil];' in menu,
@@ -226,6 +226,8 @@ def app_contract() -> dict:
     require(tuple(sorted(tables_metal)) == tuple(sorted(LOCALES)), 'BuildMetalTranslations locales: ' + repr(list(tables_metal)))
     require(all(tables_metal[locale].get('testMetalRenderer', '').strip() for locale in LOCALES), 'testMetalRenderer translations')
     require(tables_metal['fr']['testMetalRenderer'] == 'Moteur Metal 4 natif', 'French title')
+    require(all(tables_metal[locale].get('metalRendererTitle', '').strip() for locale in LOCALES), 'metalRendererTitle translations')
+    require(tables_metal['fr']['metalRendererTitle'] == 'Moteur Metal 4 (expérimental)', 'French Metal 4 Graphics title')
     missing = sorted(key for key in used - base if key not in tables['en'] and key not in tables621['en'] and key not in tables627['en'] and
                      key not in tables630['en'] and key not in tables634['en'] and key not in tables660['en'] and
                      key not in tables664['en'] and key not in tables_metal['en'])

@@ -1,0 +1,13 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index ddb1cb170..d30e56382 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -13216,7 +13216,7 @@ static int rb_first_stage_ro(NSDictionary *j, int stage) {
+         });
+         if ([uniforms containsObject:k] && [t hasPrefix:@"constant "]) continue;
+         if ([samplers containsObject:k] && ([t isEqual:@"sampler"] || [t hasPrefix:@"array<sampler,"])) continue;
+-        if (([k isEqual:@"sbuf"] || [k isEqual:@"sbuf_ubo"]) && [b[@"rw"] isKindOfClass:NSNumber.class] && [t hasPrefix:@"const device "]) continue;
++        if (([k isEqual:@"sbuf"] || [k isEqual:@"sbuf_ubo"] || [k isEqual:@"sbuf_push"]) && [b[@"rw"] isKindOfClass:NSNumber.class] && [t hasPrefix:@"const device "]) continue;
+         if (rb_first_recovery() && ([k isEqual:@"img"] || [k isEqual:@"img_ubo"]) &&
+             [t hasPrefix:@"texture"] && [t hasSuffix:@", access::read>"]) continue;
+         if ([sampled containsObject:k] &&

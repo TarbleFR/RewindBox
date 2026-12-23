@@ -1,0 +1,239 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 79b35aff1..cddc33dfd 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -1232,21 +1232,26 @@ void mtl_init(void) {
+         g_q4 = [g_dev newMTL4CommandQueueWithDescriptor:q4d error:&re];
+         if (!g_q4) MDIE("failed to create the MTL4CommandQueue");
+         [g_q4 addResidencySet:g_res];
+-        {   // RewindBox (patch 0413): dedicated Metal 4 present queue with its own feedback queue (S2A_RB_PRESENT_QUEUE=0 disables)
+-            dispatch_queue_attr_t pfb_attr = s2a_qos_queue_attr(DISPATCH_QUEUE_SERIAL, S2A_QOS_PRESENT);
+-            g_present_feedback_q = dispatch_queue_create("dm.nvn.present-feedback", pfb_attr);
+-            MTL4CommandQueueDescriptor *pq4d = [MTL4CommandQueueDescriptor new];
+-            pq4d.feedbackQueue = g_present_feedback_q;
+-            NSError *pre = nil;
+-            g_present_q4 = [g_dev newMTL4CommandQueueWithDescriptor:pq4d error:&pre];
+-            if (g_present_q4) {
+-                [g_present_q4 addResidencySet:g_res];
+-                const char *pqe = getenv("S2A_RB_PRESENT_QUEUE");
+-                MLOG("[rb-present-q] dedicated Metal 4 present queue %s (S2A_RB_PRESENT_QUEUE; patch 0413)",
+-                     (pqe && !strcmp(pqe, "0")) ? "disabled by env" : "enabled");
++        {   // RewindBox (patch 0413/0414): dedicated Metal 4 present queue is opt-in (S2A_RB_PRESENT_QUEUE=1);
++            // default off after Segment 26 (Fire Emblem, IPA 925) showed 6x reproducible 4,020 ms GPU hang + 4,000 ms
++            // present-queue/fence stalls immediately after >= 2 s shader compilation frames on shared g_ev/g_res.
++            const char *pqe = getenv("S2A_RB_PRESENT_QUEUE");
++            if (pqe && !strcmp(pqe, "1")) {
++                dispatch_queue_attr_t pfb_attr = s2a_qos_queue_attr(DISPATCH_QUEUE_SERIAL, S2A_QOS_PRESENT);
++                g_present_feedback_q = dispatch_queue_create("dm.nvn.present-feedback", pfb_attr);
++                MTL4CommandQueueDescriptor *pq4d = [MTL4CommandQueueDescriptor new];
++                pq4d.feedbackQueue = g_present_feedback_q;
++                NSError *pre = nil;
++                g_present_q4 = [g_dev newMTL4CommandQueueWithDescriptor:pq4d error:&pre];
++                if (g_present_q4) {
++                    [g_present_q4 addResidencySet:g_res];
++                    MLOG("[rb-present-q] dedicated Metal 4 present queue enabled (S2A_RB_PRESENT_QUEUE=1; patch 0414)");
++                } else {
++                    MLOG("【黄】 [rb-present-q] dedicated Metal 4 present queue unavailable (%s); falling back to g_q4",
++                         pre ? pre.localizedDescription.UTF8String : "nil");
++                }
+             } else {
+-                MLOG("【黄】 [rb-present-q] dedicated Metal 4 present queue unavailable (%s); falling back to g_q4",
+-                     pre ? pre.localizedDescription.UTF8String : "nil");
++                MLOG("[rb-present-q] dedicated Metal 4 present queue disabled by default (S2A_RB_PRESENT_QUEUE=1 enables; patch 0414)");
+             }
+         }
+         g_alloc_n = 3;
+@@ -7813,6 +7818,7 @@ extern int nvn_present_fps(void) __attribute__((weak_import));
+ // 弱链接[host,ios,nvntest]：nvn_hle_submit_cpu_ms (optional HLE front end)
+ extern double nvn_hle_submit_cpu_ms(uint64_t f) __attribute__((weak_import));
+ static _Atomic int g_rb_bulk_busy;
++static _Atomic int g_rb_gpu_active;
+ static unsigned g_rb_bulk_votes;    // single present thread, reset on session start
+ static int g_rb_bulk_fps;
+ static void rb_spec_invalidate_and_wake(void);
+@@ -7838,6 +7844,7 @@ static void rb_bulk_sample(uint64_t frame) {
+     if (!nvn2_on()) return;
+     if (frame < RB_HEAT_SAMPLES + 8) {
+         g_rb_bulk_votes = 0;
++        atomic_store_explicit(&g_rb_gpu_active, 0, memory_order_relaxed);
+         if (atomic_exchange_explicit(&g_rb_bulk_busy, 0, memory_order_relaxed)) {
+             rb_spec_invalidate_and_wake();
+             rb_msl_bg_wake();
+@@ -7852,25 +7859,31 @@ static void rb_bulk_sample(uint64_t frame) {
+         g_rb_bulk_fps = fps;
+         g_rb_bulk_votes = 0;
+         atomic_store_explicit(&g_rb_bulk_busy,0,memory_order_relaxed);
++        atomic_store_explicit(&g_rb_gpu_active,0,memory_order_relaxed);
+         return;
+     }
+     if (fps <= 0) fps = 60;
+     const double period = 1000.0 / fps;
+-    // RewindBox (patch 0410/0411/0413): keep the proven 60 FPS thresholds (5.5 / 3.5 ms) for
+-    // 60 Hz titles (MKW), and calibrate 30 FPS titles (period >= 25 ms, e.g. Fire Emblem) to
+-    // 50% / 38% of the frame period (16.7 / 12.7 ms at 30 FPS). Segment 24 (Fire Emblem,
+-    // IPA 923) proved steady 30.0 FPS / 100% speed / thermal=0 / 0.18-0.20 W / 4.5 idle cores
+-    // runs with submit CPU = 8.84-11.08 ms on E-cores; 11.0/7.0 ms would still latch busy=1.
++    // RewindBox (patch 0410/0411/0413/0414): keep 60 FPS thresholds (5.5 / 3.5 ms, 96% / 92% GPU)
++    // for MKW, keep 50% / 38% submit CPU at 30 FPS (Fire Emblem), and tighten 30 FPS GPU thresholds
++    // to 85% / 72% (28.3 / 24.0 ms) + track active 3D GPU load (>= 12 ms / < 8 ms) so sustained-
++    // execution GPU pressure backs off speculative background work early.
+     const double sub_enter_ms = period >= 25.0 ? period * 0.50 : period * 0.33;
+     const double sub_exit_ms = period >= 25.0 ? period * 0.38 : period * 0.21;
+-    const double gpu_enter_ms = period * 0.96;
+-    const double gpu_exit_ms = period * 0.92;
++    const double gpu_enter_ms = period >= 25.0 ? period * 0.85 : period * 0.96;
++    const double gpu_exit_ms = period >= 25.0 ? period * 0.72 : period * 0.92;
+     const double enter_ms = pause3d ? 12.0 : period * 0.90;
+     const double exit_ms = pause3d ? 8.5 : period * 0.78;
+     int busy = rb_bulk_busy(), valid = 0, votes = 0;
++    int gactive = atomic_load_explicit(&g_rb_gpu_active, memory_order_relaxed);
++    int gvalid = 0, gvotes = 0;
+     for (unsigned j = 0; j < RB_HEAT_SAMPLES; ++j) {
+         double ms = nvn_be_gpu_ms(frame - 8 - j);
+         double sm = nvn_hle_submit_cpu_ms ? nvn_hle_submit_cpu_ms(frame - 8 - j) : -1.0;
++        if (ms > 0.0) {
++            ++gvalid;
++            gvotes += gactive ? (ms < 8.0) : (ms >= 12.0);
++        }
+         if (pause3d && sm >= 0.0) {
+             ++valid;
+             int high = (sm >= sub_enter_ms) || (ms > 0.0 && ms >= gpu_enter_ms);
+@@ -7882,6 +7895,10 @@ static void rb_bulk_sample(uint64_t frame) {
+             votes += busy ? ms < exit_ms : ms >= enter_ms;
+         }
+     }
++    if (gvalid >= RB_HEAT_SAMPLES * 3 / 4 && gvotes * 4 >= gvalid * 3) {
++        atomic_store_explicit(&g_rb_gpu_active, !gactive, memory_order_relaxed);
++        if (gactive) rb_msl_bg_wake();
++    }
+     // Two disjoint windows and a dead band keep single cold misses from
+     // switching the plan. A missing measurement is never a vote for recovery.
+     if (valid < RB_HEAT_SAMPLES * 3 / 4 || votes * 4 < valid * 3) {
+@@ -13316,17 +13333,29 @@ static int rb_msl_gate_on(void) {
+     }
+     return x;
+ }
++static int rb_msl_active_cap_on(void) {
++    static _Atomic int v = -1;
++    int x = atomic_load_explicit(&v, memory_order_relaxed);
++    if (x < 0) {
++        const char *e = getenv("S2A_RB_MSL_ACTIVE_CAP");
++        x = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, x, memory_order_relaxed);
++    }
++    return x;
++}
+ static int rb_msl_bg_limit(void) {
+     if (atomic_load_explicit(&g_wp_phase, memory_order_relaxed) == WARM_FRONT) {
+         int w = shq_width();
+         return w > 2 ? w : 2;
+     }
+-    // RewindBox (patch 0395 / 0397 / 0410): cap background MSL compiles to 1 during active
+-    // 3D gameplay or Fair+ heat, while allowing 2 E-core utility compiles during idle Nominal
+-    // menus/pause/loading (!rb_bulk_busy && !g_fu_waiting) so known course shaders warm fast.
++    // RewindBox (patch 0395 / 0397 / 0410 / 0414): cap background MSL compiles to 1 during active
++    // 3D gameplay (rb_bulk_busy or active 3D GPU load >= 12 ms), first-use waits, or Fair+ heat,
++    // while keeping 2 E-core utility compiles in Nominal idle menus/pause/loading.
+     if (rb_cached_thermal() >= 1) return 1;
+     if (atomic_load_explicit(&g_cur_frame, memory_order_relaxed) >= 30 &&
+-        (rb_bulk_busy() || atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) > 0))
++        (rb_bulk_busy() ||
++         (rb_msl_active_cap_on() && atomic_load_explicit(&g_rb_gpu_active, memory_order_relaxed)) ||
++         atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) > 0))
+         return 1;
+     return 2;
+ }
+@@ -13414,6 +13443,7 @@ static int rb_promoted_on(void) {
+         atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) > 0) \
+         fu_yield_wait(); \
+ } while (0)
++#define RB_PAR_FU_WAITING() (atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) > 0)
+ #define RB_PAR_SCOPED() rb_async_pso()
+ #define RB_PAR_MEASURE() (rb_pso_mode() != 0)
+ // Both orders are optional. Never reorder a reference run or raise an admission limit.
+@@ -13817,7 +13847,7 @@ static int rb_binst_copy(NSString *src, NSString *dst) {
+ // options. Keep a bounded 256-entry LRU cache (replacing the 16-slot direct-mapped
+ // table that suffered hash collisions across 1600+ compiles) and clear it on title
+ // switch in rb_drop_title_shaders. Opt-in cap via S2A_RB_MSL_CACHE_CAP.
+-enum { RB_RECENT_MSL = 256 };
++enum { RB_RECENT_MSL = 1024 };
+ static NSMutableDictionary<NSString *, id<MTLLibrary>> *g_rb_msl_cache;
+ static NSMutableOrderedSet<NSString *> *g_rb_msl_lru;
+ static NSUInteger rb_msl_cache_cap(void) {
+@@ -13922,9 +13952,11 @@ static id<MTLLibrary> rb_measure_source(id<MTLDevice> device,NSString *src,MTLCo
+                                        NSError **error,int guest) {
+     uint64_t start=bp_now();
+     int on_sub=on_sub_thread();
++    if (on_sub) atomic_fetch_add_explicit(&g_fu_waiting, 1, memory_order_acq_rel);
+     id<MTLLibrary> lib=(on_sub && rb_submit_msl_qos_on())
+         ? rb_submit_msl_compile(device,src,options,error)
+         : s2a_mtl_source(device,src,options,error);
++    if (on_sub) rb_fu_end();
+     uint64_t elapsed=bp_now()-start;
+     atomic_fetch_add_explicit(guest ? &g_rb_msl_n : &g_rb_aux_msl_n,1,memory_order_relaxed);
+     atomic_fetch_add_explicit(guest ? &g_rb_msl_ns : &g_rb_aux_msl_ns,elapsed,memory_order_relaxed);
+@@ -13976,7 +14008,10 @@ static id<MTLLibrary> rb_source_library(NSString *src, int share, NSError **erro
+         if (flight->low_qos && (on_sub_thread() || t_rb_msl_urgent) && rb_flight_hedge_on()) {
+             flight = nil;
+         } else {
++            int sub = on_sub_thread();
++            if (sub) atomic_fetch_add_explicit(&g_fu_waiting, 1, memory_order_acq_rel);
+             flight_wait_locked(flight);
++            if (sub) rb_fu_end();
+             if (flight->library) atomic_fetch_add(&g_rb_msl_shared, 1);
+             else if (error) *error = flight->libraryError;
+             return flight->library;
+@@ -14431,7 +14466,10 @@ static NvShader *rb_shader_load_depth(NSString *pc, int stage, int layer, int de
+             flight = nil;
+         } else {
+             atomic_fetch_add_explicit(&g_shader_waits, 1, memory_order_relaxed);
++            int sub = on_sub_thread();
++            if (sub) atomic_fetch_add_explicit(&g_fu_waiting, 1, memory_order_acq_rel);
+             uint64_t elapsed = flight_wait_locked(flight);
++            if (sub) rb_fu_end();
+             atomic_fetch_add_explicit(&g_shader_wait_ns, elapsed, memory_order_relaxed);
+             if (wait_ns) *wait_ns = elapsed;
+             return flight->shader;
+@@ -18687,6 +18725,7 @@ static int rb_observed_shader_load(NSString *key, int stage, int depth, int on_w
+             // without admitting more background work through the MSL gate (patch 0400 / 0410).
+             int prev_urgent = t_rb_msl_urgent;
+             int claimed = !prev_urgent && rb_cached_thermal() <= 1 &&
++                !atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) &&
+                 rb_claim_scene_msl();
+             if (claimed) t_rb_msl_urgent = 1;
+             if (rb_shader_hint(key,stage,depth,NULL)) {
+@@ -32660,7 +32699,7 @@ static __thread uint64_t t_rb_present_ev_val;        // RewindBox (patch 0413):
+ static __thread uint64_t t_rb_present_render_fence;  // RewindBox (patch 0413): g_ev fence already issued on g_q4 before this present
+ static int rb_present_q4_on(void) {
+     const char *e = getenv("S2A_RB_PRESENT_QUEUE");
+-    return !g_m3 && g_present_q4 != nil && !(e && !strcmp(e, "0"));
++    return !g_m3 && g_present_q4 != nil && (e && !strcmp(e, "1"));
+ }
+ static __thread int t_rb_fb30_frame;     // RewindBox (patch 0349): the frame was sent while hle_nvn.c's fallback held the game at 30 (pq_item fb30), set with t_rb_present_hold
+ static __thread int t_rb_fb30_enqueue;   // RewindBox (patch 0349): the frame nvn_be_present_with_hold queues is one the fallback holds, for link_sync and the queued item
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 1a376549c..ceb261d60 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -434,6 +434,7 @@ int nvn_be_shutdown_session(void) {
+     rb_interval_heat = (rb_thermal_interval){0};
+     g_rb_bulk_votes = 0; g_rb_bulk_fps = 0;
+     atomic_store(&g_rb_bulk_busy,0);
++    atomic_store(&g_rb_gpu_active,0);
+     atomic_store(&rb_apple_session,0); atomic_store(&rb_tile_policy,0);
+     par_retire_session();
+     atomic_store(&g_sub_thread_set, 0);
+diff --git a/graphics/nvn/gfx/nvn/pso_archive.h b/graphics/nvn/gfx/nvn/pso_archive.h
+index d7d56ed15..41655d759 100644
+--- a/graphics/nvn/gfx/nvn/pso_archive.h
++++ b/graphics/nvn/gfx/nvn/pso_archive.h
+@@ -661,6 +661,9 @@ static NSUInteger par_write_batch_try(NSArray<NSArray *> *items, RBArchiveSerial
+             uint64_t deadline = atomic_load(&g_par_close_until);
+             int mode = RB_PAR_WRITE_MODE();
+             if (mode == RB_ARCHIVE_PAUSE || par_close_expired(deadline, mode)) break;
++#ifdef RB_PAR_FU_WAITING
++            if (!deadline && consumed && RB_PAR_FU_WAITING()) break;
++#endif
+             // The first descriptor already owns the writer's lease. The
+             // admission point for each further descriptor observes the current
+             // tier. On ONE or close, return to the one-entry writer path.

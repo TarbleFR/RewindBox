@@ -1,0 +1,23 @@
+{
+ "schema": 1,
+ "review_date": "2026-12-10",
+ "scope": "Bump marketing version in pubspec.yaml from 0.0.8 to 0.0.12 for the next RewindBox IPA. Version metadata only: no package, dependency, asset, engine or source changes.",
+ "baseline_inventory": "docs/evidence/legal-assets-declarations-2026-11-12.json",
+ "baseline_inventory_sha256": "42d8a4ad3e5b20975cf6e5baaf4e1767a51e4e61a4da04801503fff1ee2d6ee3",
+ "pubspec_lock_sha256": "6ceb0c3787c1c35c844950338e99e408ff548dbc4aacfff0270c5b1ddd285a8e",
+ "declarations": {
+  "pubspec.yaml": {
+   "before": "c4150c0e8cd4838669566f9d510547bc2d1a212b8fc6a3261a8187cf69570f97",
+   "after": "6910d876dd227dfb204012ffe0b81eca5a23cb2cba8df67157e4cc61555a45fc"
+  }
+ },
+ "dependency_changes": {
+  "external_packages_added": [],
+  "external_packages_removed": [],
+  "marketing_version": {
+   "from": "0.0.8",
+   "to": "0.0.12"
+  }
+ },
+ "complete_corresponding_source_attested": false
+}

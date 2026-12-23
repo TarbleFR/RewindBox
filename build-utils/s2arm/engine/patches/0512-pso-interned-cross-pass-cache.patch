@@ -1,0 +1,321 @@
+From 35ec7d312608f5408d1594d53ed633d31fb881ab Mon Sep 17 00:00:00 2001
+From: scratch <scratch@local>
+Date: Tue, 22 Dec 2026 22:45:28 +0100
+Subject: [PATCH] 0512: cross-pass 2-slot interned PSO cache
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m       | 171 ++++++++++++++++++++++++---
+ graphics/nvn/gfx/nvn/nvn_session.inc |   2 +-
+ 2 files changed, 155 insertions(+), 18 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index aa0713f5f..02d1fc85c 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -11907,6 +11907,38 @@ static inline void rb_ed_dirty(unsigned bits) { g_ed_clean &= ~bits; }
+ static int g_enc_vis, g_enc_has_vis;   // This encoder's current visibility count mode (0 off / slot number + 1), and whether a visibility buffer is attached
+ static int g_pso_dirty = 1, g_dss_dirty = 1;   // Pipeline / depth-stencil related state was changed during replay
+ static uint64_t g_rb_pso_state_gen = 1;        // RewindBox (patch 0489): bumped on blend/color/chmask/ms/vattr/vstream/restore/g_pso drop (not S.poly)
++// RewindBox (patch 0512): cross-pass 2-slot render PSO cache on NvProg keyed by
++// exact interned pass-format, vertex-layout, and blend-state IDs. Separate
++// g_rb_pso_evict_gen protects __unsafe_unretained PSO pointers on eviction/reset
++// without invalidating cached entries on ordinary pass/state switches.
++// Opt-out: S2A_RB_PSO_CACHE=0 (restores patch 0489 behavior).
++static uint64_t g_rb_pso_evict_gen = 1;
++static _Atomic int g_rb_pso_cache_opt;
++static inline int rb_pso_cache_on(void) {
++    return rb_pacing_setting(&g_rb_pso_cache_opt, "S2A_RB_PSO_CACHE");
++}
++enum { RB_PSO_PFMT_CAP = 64, RB_PSO_VLAY_CAP = 128, RB_PSO_BLD_CAP = 64 };
++typedef struct { uint32_t cfmt[8], dfmt, sfmt, samples; } rb_pso_pfmt_key;
++typedef struct { uint32_t nattr, nstream; va_st attr[16]; vs_st stream[16]; } rb_pso_vlay_key;
++typedef struct { blend_st blend[8]; } rb_pso_bld_key;
++static rb_pso_pfmt_key g_rb_pso_pfmt_tab[RB_PSO_PFMT_CAP];
++static uint32_t        g_rb_pso_pfmt_n;
++static uint64_t        g_rb_pass_fmt_serial;
++static uint32_t        g_rb_pass_fmt_id;
++static rb_pso_vlay_key g_rb_pso_vlay_tab[RB_PSO_VLAY_CAP];
++static uint32_t        g_rb_pso_vlay_n;
++static int             g_rb_vlayout_dirty = 1;
++static uint32_t        g_rb_vlayout_id;
++static rb_pso_bld_key  g_rb_pso_bld_tab[RB_PSO_BLD_CAP];
++static uint32_t        g_rb_pso_bld_n;
++static int             g_rb_blend_dirty = 1;
++static uint8_t         g_rb_blend_en_last;
++static uint32_t        g_rb_blend_id;
++static void rb_pso_intern_reset(void) {
++    g_rb_pso_pfmt_n = 0; g_rb_pass_fmt_serial = 0; g_rb_pass_fmt_id = 0;
++    g_rb_pso_vlay_n = 0; g_rb_vlayout_dirty = 1; g_rb_vlayout_id = 0;
++    g_rb_pso_bld_n = 0; g_rb_blend_dirty = 1; g_rb_blend_en_last = 0; g_rb_blend_id = 0;
++}
+ static uint64_t g_stat_args_enc, g_stat_args_reuse;   // Argument buffer: new-encode / reuse counts
+ static uint64_t g_stat_draw, g_stat_pass, g_bw_load, g_bw_store, g_pass_full_rw, g_udc_saved_bytes;   // Bandwidth ledger: attachment load / store bytes, number of full load-store passes
+ // DM_NVN_PASSDUMP: records pass attachments / samples / presents one by one (textures by serial) for offline data-flow analysis; the pass numbers of P / D / R / S lines agree (= g_stat_pass after the pass is opened)
+@@ -13764,6 +13796,16 @@ static inline const rb_bind_facts *rb_shader_facts(__unsafe_unretained NvShader
+     uint32_t rb_pso_chmask;
+     uint16_t rb_pso_round;
+     uint8_t rb_pso_fc, rb_pso_blend_en, rb_pso_af, rb_pso_ms;
++    // RewindBox (patch 0512): 2-slot cross-pass interned PSO cache
++    struct {
++        __unsafe_unretained id<MTLRenderPipelineState> ps;
++        __unsafe_unretained NvShader *vs, *fs;
++        uint64_t evict_gen;
++        uint32_t pass_fmt_id, vlayout_id, blend_id, chmask;
++        uint16_t round;
++        uint8_t fc, blend_en, af, ms;
++    } rb_pso_c[2];
++    uint8_t rb_pso_lru;
+ } @end   // gp (S2Arm): the guest program, for its fragment shader's code / control at a typed-output variant (pso_fout_variant)   // geo_raster: GS output reader paired with this program's fragment stage
+ @implementation NvProg @end
+ static void rb_mt_classes(void) { g_rb_mt_cls[0] = [NvPkg class]; g_rb_mt_cls[1] = [NvProg class]; }   // RewindBox (patch 0693): the classes rb_mt_zero answers 0 for (rb_mem_tables_on)
+@@ -18515,7 +18557,7 @@ static void state_reset(void) {
+     g_rb_first_live = g_rb_first_snap = NULL;
+     g_rb_first_st_live[0] = g_rb_first_st_live[1] = NULL;
+     g_rb_first_st_snap[0] = g_rb_first_st_snap[1] = NULL;
+-    g_pso_dirty = g_dss_dirty = 1; g_rb_pso_state_gen++;
++    g_pso_dirty = g_dss_dirty = 1; g_rb_pso_state_gen++; g_rb_vlayout_dirty = g_rb_blend_dirty = 1; g_rb_pass_fmt_serial = 0;
+     for (int i = 0; i < 8; i++) S.blend[i] = (blend_st){i, NVN_BLEND_FUNC_ONE, NVN_BLEND_FUNC_ZERO, NVN_BLEND_FUNC_ONE, NVN_BLEND_FUNC_ZERO, NVN_BLEND_EQUATION_ADD, NVN_BLEND_EQUATION_ADD};
+     S.color = (color_st){0, NVN_LOGIC_OP_COPY, NVN_ALPHA_FUNC_ALWAYS}; S.chmask.mask = 0xffffffffu;
+     S.ms.enable = 1;   // NVN default (MultisampleStateSetDefaults): a game that never binds a multisample state keeps multisampling on (pso_key.msoff)
+@@ -20130,6 +20172,70 @@ static void rb_ref_capture_recipe(const pso_skey *sk, const char *hex);
+ static uint16_t g_pso_color_round;
+ #define PSO_WHY(...) snprintf(g_pso_why, sizeof g_pso_why, __VA_ARGS__)
+ static int ms_on(void);
++static inline uint32_t rb_pso_pass_fmt_id_get(void) {
++    if (__builtin_expect(g_rb_pass_fmt_serial == g_pass.serial && g_rb_pass_fmt_id != 0, 1)) return g_rb_pass_fmt_id;
++    rb_pso_pfmt_key k;
++    memcpy(k.cfmt, g_pass.cfmt, sizeof k.cfmt);
++    k.dfmt = g_pass.dfmt; k.sfmt = g_pass.sfmt; k.samples = g_pass.samples;
++    for (uint32_t i = 0; i < g_rb_pso_pfmt_n; i++) {
++        if (!memcmp(&g_rb_pso_pfmt_tab[i], &k, sizeof k)) {
++            g_rb_pass_fmt_serial = g_pass.serial;
++            return (g_rb_pass_fmt_id = i + 1);
++        }
++    }
++    if (g_rb_pso_pfmt_n >= RB_PSO_PFMT_CAP) {
++        g_rb_pass_fmt_serial = g_pass.serial;
++        return (g_rb_pass_fmt_id = 0);
++    }
++    uint32_t id = g_rb_pso_pfmt_n++;
++    g_rb_pso_pfmt_tab[id] = k;
++    g_rb_pass_fmt_serial = g_pass.serial;
++    return (g_rb_pass_fmt_id = id + 1);
++}
++static inline uint32_t rb_pso_vlayout_id_get(void) {
++    if (__builtin_expect(!g_rb_vlayout_dirty, 1)) return g_rb_vlayout_id;
++    rb_pso_vlay_key k;
++    memset(&k, 0, sizeof k);
++    uint32_t na = S.nattr < 16 ? (uint32_t)S.nattr : 16u;
++    uint32_t ns = S.nstream < 16 ? (uint32_t)S.nstream : 16u;
++    k.nattr = na; k.nstream = ns;
++    if (na) memcpy(k.attr, S.attr, na * sizeof(va_st));
++    if (ns) memcpy(k.stream, S.stream, ns * sizeof(vs_st));
++    g_rb_vlayout_dirty = 0;
++    for (uint32_t i = 0; i < g_rb_pso_vlay_n; i++) {
++        if (!memcmp(&g_rb_pso_vlay_tab[i], &k, sizeof k))
++            return (g_rb_vlayout_id = i + 1);
++    }
++    if (g_rb_pso_vlay_n >= RB_PSO_VLAY_CAP)
++        return (g_rb_vlayout_id = 0);
++    uint32_t id = g_rb_pso_vlay_n++;
++    g_rb_pso_vlay_tab[id] = k;
++    return (g_rb_vlayout_id = id + 1);
++}
++static inline uint32_t rb_pso_blend_id_get(void) {
++    uint8_t en = (uint8_t)(S.color.blend_en & 0xffu);
++    if (!en) return 0;
++    if (__builtin_expect(!g_rb_blend_dirty && g_rb_blend_en_last == en, 1)) return g_rb_blend_id;
++    rb_pso_bld_key k;
++    memset(&k, 0, sizeof k);
++    for (int i = 0; i < 8; i++) {
++        if (!(en >> i & 1)) continue;
++        k.blend[i] = S.blend[i];
++        k.blend[i].target = 0;
++        k.blend[i].adv_mode = k.blend[i].adv_overlap = k.blend[i].adv_premul = k.blend[i].adv_normdst = 0;
++    }
++    g_rb_blend_dirty = 0;
++    g_rb_blend_en_last = en;
++    for (uint32_t i = 0; i < g_rb_pso_bld_n; i++) {
++        if (!memcmp(&g_rb_pso_bld_tab[i], &k, sizeof k))
++            return (g_rb_blend_id = i + 1);
++    }
++    if (g_rb_pso_bld_n >= RB_PSO_BLD_CAP)
++        return (g_rb_blend_id = UINT32_MAX);
++    uint32_t id = g_rb_pso_bld_n++;
++    g_rb_pso_bld_tab[id] = k;
++    return (g_rb_blend_id = id + 1);
++}
+ static __unsafe_unretained id<MTLRenderPipelineState> pso_get_vs(NvProg *pr, NvShader *vs) {
+     __unsafe_unretained NvShader *fs = pr->sh[1]; g_pso_why[0] = 0;
+     g_pso_color_round = 0; g_rb_lw_take = 0;   // RewindBox (patch 0069): g_rb_lw_take, set by first_skip_ok for this draw only
+@@ -20140,7 +20246,28 @@ static __unsafe_unretained id<MTLRenderPipelineState> pso_get_vs(NvProg *pr, NvS
+     const int rb_pso_fast = rb_draw_fast_on() && !g_pso_lmap && !g_pso_fsfn && !ms_on() &&
+                             !g_rb_observing && !atomic_load_explicit(&g_course_capture, memory_order_relaxed) &&
+                             rb_skip_safe_at <= 0 && g_pass.serial != 0;
+-    if (rb_pso_fast && pr->rb_pso_ps &&
++    const int rb_pso_ic = rb_pso_fast && rb_pso_cache_on();
++    uint32_t rb_pfid = 0, rb_vlid = 0, rb_bid = 0;
++    if (rb_pso_ic) {
++        rb_pfid = rb_pso_pass_fmt_id_get();
++        rb_vlid = rb_pso_vlayout_id_get();
++        rb_bid  = rb_pso_blend_id_get();
++        if (rb_pfid && rb_vlid && rb_bid != UINT32_MAX) {
++            for (int si = 0; si < 2; si++) {
++                __typeof__(pr->rb_pso_c[0]) *e = &pr->rb_pso_c[si];
++                if (e->ps && e->evict_gen == g_rb_pso_evict_gen &&
++                    e->pass_fmt_id == rb_pfid && e->vlayout_id == rb_vlid && e->blend_id == rb_bid &&
++                    e->vs == vs && e->fs == fs && e->fc == (uint8_t)g_pso_fc &&
++                    e->chmask == S.chmask.mask && e->blend_en == (uint8_t)S.color.blend_en &&
++                    e->af == (uint8_t)S.color.alpha_func && e->ms == rb_ms_bits) {
++                    pr->rb_pso_lru = (uint8_t)si;
++                    g_pso_color_round = e->round;
++                    if (rb_pso_mode()) rb_async_note(RB_ASYNC_HIT);
++                    return e->ps;
++                }
++            }
++        }
++    } else if (rb_pso_fast && pr->rb_pso_ps &&
+         pr->rb_pso_sgen == g_rb_pso_state_gen && pr->rb_pso_pass == g_pass.serial &&
+         pr->rb_pso_vs == vs && pr->rb_pso_fs == fs && pr->rb_pso_fc == (uint8_t)g_pso_fc &&
+         pr->rb_pso_chmask == S.chmask.mask && pr->rb_pso_blend_en == (uint8_t)S.color.blend_en &&
+@@ -20171,7 +20298,17 @@ static __unsafe_unretained id<MTLRenderPipelineState> pso_get_vs(NvProg *pr, NvS
+     const pso_key *live;
+     __unsafe_unretained id<MTLRenderPipelineState> cached = rb_pso_probe(&k, &copy, &live);
+     if (cached) {
+-        if (rb_pso_fast && !ms_fn) {
++        if (rb_pso_ic && !ms_fn && rb_pfid && rb_vlid && rb_bid != UINT32_MAX) {
++            uint8_t dst_i = !pr->rb_pso_c[0].ps ? 0 : !pr->rb_pso_c[1].ps ? 1 : (uint8_t)(pr->rb_pso_lru ^ 1);
++            __typeof__(pr->rb_pso_c[0]) *e = &pr->rb_pso_c[dst_i];
++            e->ps = cached; e->vs = vs; e->fs = fs;
++            e->evict_gen = g_rb_pso_evict_gen;
++            e->pass_fmt_id = rb_pfid; e->vlayout_id = rb_vlid; e->blend_id = rb_bid;
++            e->chmask = S.chmask.mask; e->round = g_pso_color_round;
++            e->fc = (uint8_t)g_pso_fc; e->blend_en = (uint8_t)S.color.blend_en;
++            e->af = (uint8_t)S.color.alpha_func; e->ms = rb_ms_bits;
++            pr->rb_pso_lru = dst_i;
++        } else if (rb_pso_fast && !ms_fn) {
+             pr->rb_pso_ps = cached; pr->rb_pso_vs = vs; pr->rb_pso_fs = fs;
+             pr->rb_pso_sgen = g_rb_pso_state_gen; pr->rb_pso_pass = g_pass.serial;
+             pr->rb_pso_chmask = S.chmask.mask; pr->rb_pso_round = g_pso_color_round;
+@@ -26727,7 +26864,7 @@ static int state_op(uint32_t op, const void *a, uint32_t size) {
+                 memcpy(dst, b->bytes, n);
+                 if (b->kind == 5) g_dss_dirty = 1;
+                 else if (b->kind == 4) rb_ed_dirty(ED_CULL | ED_WIND | ED_FILL | ED_BIAS);
+-                else { g_pso_dirty = 1; g_rb_pso_state_gen++; }
++                else { g_pso_dirty = 1; if (b->kind == 0) g_rb_blend_dirty = 1; if (!rb_pso_cache_on()) g_rb_pso_state_gen++; }
+             }
+             break;
+         }
+@@ -26742,10 +26879,10 @@ static int state_op(uint32_t op, const void *a, uint32_t size) {
+                     else if (vconv_ncomp(f_)) vc_flags |= 4u;
+                 }
+             }
+-            if (S.nattr != b->n || memcmp(S.attr, at, 4 * b->n)) { memcpy(S.attr, at, 4 * b->n); S.nattr = b->n; g_pso_dirty = 1; g_rb_pso_state_gen++; }
++            if (S.nattr != b->n || memcmp(S.attr, at, 4 * b->n)) { memcpy(S.attr, at, 4 * b->n); S.nattr = b->n; g_pso_dirty = 1; g_rb_vlayout_dirty = 1; if (!rb_pso_cache_on()) g_rb_pso_state_gen++; }
+             S.rb_vattr_conv_flags = vc_flags;
+             break; }
+-        case OP_BIND_VSTREAM: { const p_bind_vstream *b = a; if (S.nstream != b->n || memcmp(S.stream, b->st, 8 * b->n)) { memcpy(S.stream, b->st, 8 * b->n); S.nstream = b->n; g_pso_dirty = 1; g_rb_pso_state_gen++; } break; }
++        case OP_BIND_VSTREAM: { const p_bind_vstream *b = a; if (S.nstream != b->n || memcmp(S.stream, b->st, 8 * b->n)) { memcpy(S.stream, b->st, 8 * b->n); S.nstream = b->n; g_pso_dirty = 1; g_rb_vlayout_dirty = 1; if (!rb_pso_cache_on()) g_rb_pso_state_gen++; } break; }
+         case OP_BIND_VBUF: { p_bind_vbuf t; const p_bind_vbuf *b = bind_vbuf_rec(a, size, &t); if (b->n > 0 && b->first >= 0 && b->first + b->n <= 16 && memcmp(&S.vbuf[b->first], b->r, sizeof *b->r * b->n)) { memcpy(&S.vbuf[b->first], b->r, sizeof *b->r * b->n); g_rb_vbuf_dirty |= (uint16_t)(((1u << b->n) - 1u) << b->first); } break; }
+         // RewindBox (patch 0325): a uniform binding marks a clean stage RB_ARGS_UNIFORM and leaves a marked one as it is (rb_args_ubo.h); S2A_RB_ARGS_UBO_ONLY=0: 1, as before
+         case OP_BIND_UBO: { p_bind_buf bt; const p_bind_buf *b = bb_fresh(a, &bt); if (b->stage < 6 && b->index < 16 && memcmp(&S.ubo[b->stage][b->index], b, sizeof *b)) { S.ubo[b->stage][b->index] = *b; g_args_dirty[b->stage] = rb_args_mark_uniform(g_args_dirty[b->stage], rb_args_ubo_mode()); rb_args_cause(b->stage, RB_ARGS_C_UNIFORM); g_rb_ubo_dirty[b->stage] |= (uint16_t)(1u << b->index); uint64_t ep = ++g_rb_arg_epoch; g_rb_ubo_epoch[b->stage][b->index] = ep; g_rb_ubo_any_epoch[b->stage] = ep; } break; }
+@@ -27175,7 +27312,7 @@ static void rb_look_scan(const pso_key *current) {
+         }
+     }
+ restore:
+-    memcpy(&S,&saved,sizeof S); g_ed_clean = 0; g_rb_vbuf_dirty = 0xffffu; g_pso_dirty=pdirty; g_dss_dirty=ddirty; g_rb_pso_state_gen++;
++    memcpy(&S,&saved,sizeof S); g_ed_clean = 0; g_rb_vbuf_dirty = 0xffffu; g_pso_dirty=pdirty; g_dss_dirty=ddirty; g_rb_pso_state_gen++; g_rb_vlayout_dirty = g_rb_blend_dirty = 1;
+ }
+ 
+ static void pso_predict_rest_(const pso_key *current) {
+@@ -27275,7 +27412,7 @@ static void pso_predict_rest_(const pso_key *current) {
+     for (; i < na && busy < cap; i++) { uint64_t k0 = g_pp_kicked; int past = busy >= PSO_AHEAD; pso_pend_kick(&qa[i].k, (__bridge NvShader *)qa[i].vs, (__bridge NvShader *)qa[i].fs, 0);   // RewindBox (patch 0069): 0, a guess: on the lanes
+         if (g_pp_kicked != k0) { busy++; if (past) rb_look_past_note(); } }   // RewindBox (patch 0081): past, handed where the former cap stopped
+     g_rb_look_left += (uint64_t)(na - i);   // RewindBox (patch 0081): found but left to their draw by the cap (unless queued already)
+-    memcpy(&S, &Ssave, sizeof S); g_ed_clean = 0; g_rb_vbuf_dirty = 0xffffu; R = Rsave; args_dirty_all(); g_pso_dirty = pso_dirty; g_dss_dirty = dss_dirty; g_rb_pso_state_gen++; prog_resolve();
++    memcpy(&S, &Ssave, sizeof S); g_ed_clean = 0; g_rb_vbuf_dirty = 0xffffu; R = Rsave; args_dirty_all(); g_pso_dirty = pso_dirty; g_dss_dirty = dss_dirty; g_rb_pso_state_gen++; g_rb_vlayout_dirty = g_rb_blend_dirty = 1; prog_resolve();
+     static uint64_t logged; if (g_pp_kicked > (uint64_t)kicked0 && (++logged <= 20 || !(logged & (logged - 1)))) {   // the first 20, then every power of two
+         pthread_mutex_lock(&g_pp_mu); uint64_t qn = g_ppq_now, ql = g_ppq_lane; pthread_mutex_unlock(&g_pp_mu);   // RewindBox (patch 0069)
+         MLOG("parallel precompile #%llu: %d draws left in this submission, %d pipelines handed to the background (so far kicked %llu, taken by their draw %llu, dropped untaken %llu); "
+@@ -27314,7 +27451,7 @@ static void fz_probe_cov2(const p_set_rt *r2, const uint8_t *first, const int8_t
+         (void)ser; (void)slice;
+         g_fz.cov2[j] = (uint8_t)first_draw_covers(k, tex_mtl(r2->color[k]), (NSUInteger)level);
+     }
+-    memcpy(&S, &Ssave, sizeof S); g_ed_clean = 0; g_rb_vbuf_dirty = 0xffffu; args_dirty_all(); R = Rsave; g_rb_pso_state_gen++;
++    memcpy(&S, &Ssave, sizeof S); g_ed_clean = 0; g_rb_vbuf_dirty = 0xffffu; args_dirty_all(); R = Rsave; g_rb_pso_state_gen++; g_rb_vlayout_dirty = g_rb_blend_dirty = 1;
+     g_fd_dw = fdw; g_fd_di = fdi; g_fd_why = fdwhy;
+     g_pso_dirty = pso_dirty; g_dss_dirty = dss_dirty; prog_resolve();
+ }
+@@ -27795,7 +27932,7 @@ static uint32_t pass_color_unwritten(NvProg *pr0) {
+         }
+         if (stop) break;
+     }
+-    memcpy(&S, &Ssave, sizeof S); g_ed_clean = 0; g_rb_vbuf_dirty = 0xffffu; R = Rsave; args_dirty_all(); g_pso_dirty = pso_dirty; g_dss_dirty = dss_dirty; g_rb_pso_state_gen++; prog_resolve();
++    memcpy(&S, &Ssave, sizeof S); g_ed_clean = 0; g_rb_vbuf_dirty = 0xffffu; R = Rsave; args_dirty_all(); g_pso_dirty = pso_dirty; g_dss_dirty = dss_dirty; g_rb_pso_state_gen++; g_rb_vlayout_dirty = g_rb_blend_dirty = 1; prog_resolve();
+     return proven ? want & ~need : 0;
+ }
+ // The whole render pass's need for depth / stencil (bits: 1 depth 2 stencil; 3 = both needed or cannot be proven). Starting from the draw that opens the render pass, scan in real replay order to the end of the render pass:
+@@ -28999,10 +29136,10 @@ static void fz_check_run(const fuse_t *fz) {
+     static typeof(S) Ssave; memcpy(&Ssave, &S, sizeof S); typeof(R) Rsave = R; const uint8_t *en0 = g_exec_next;
+     g_fz_checking = 1; g_exec_next = NULL;   // Turn off all lookahead during the redraw (continuation / hoisting / merging / depth-stencil on demand): normal path
+     R.rt = fz->rt2; memcpy(R.clear_c, fz->clr2, 8); memcpy(R.cc, fz->cc2, sizeof R.cc); R.clear_d = fz->cd2f; R.clear_s = fz->cs2f; R.cd = fz->cd2; R.cs = fz->cs2;
+-    for (int i = 0; i < g_nfzs; i++) { fz_snap *z = &g_fzs[i]; memcpy(&S, z->S_, sizeof S); g_ed_clean = 0; g_rb_vbuf_dirty = 0xffffu; args_dirty_all(); R.sc = z->sc; R.has_sc = z->has_sc; g_pso_dirty = g_dss_dirty = 1; g_rb_pso_state_gen++; prog_resolve();
++    for (int i = 0; i < g_nfzs; i++) { fz_snap *z = &g_fzs[i]; memcpy(&S, z->S_, sizeof S); g_ed_clean = 0; g_rb_vbuf_dirty = 0xffffu; args_dirty_all(); R.sc = z->sc; R.has_sc = z->has_sc; g_pso_dirty = g_dss_dirty = 1; g_rb_pso_state_gen++; g_rb_vlayout_dirty = g_rb_blend_dirty = 1; prog_resolve();
+         draw(z->idx ? NULL : &z->dw, z->idx ? &z->di : NULL); }
+     rp_end();
+-    memcpy(&S, &Ssave, sizeof S); g_ed_clean = 0; g_rb_vbuf_dirty = 0xffffu; args_dirty_all(); R = Rsave; g_rb_pso_state_gen++; g_exec_next = en0; g_fz_checking = 0; g_pso_dirty = g_dss_dirty = 1; prog_resolve();
++    memcpy(&S, &Ssave, sizeof S); g_ed_clean = 0; g_rb_vbuf_dirty = 0xffffu; args_dirty_all(); R = Rsave; g_rb_pso_state_gen++; g_rb_vlayout_dirty = g_rb_blend_dirty = 1; g_exec_next = en0; g_fz_checking = 0; g_pso_dirty = g_dss_dirty = 1; prog_resolve();
+     for (int a = 0; a < na; a++) {
+         id<MTLTexture> t = att[a], c = scr[a]; NSUInteger W = t.width, H = t.height, bpp = (NSUInteger)(att_bytes(t, 0) / (W * H));
+         id<MTLBuffer> b1 = [g_dev newBufferWithLength:W * H * bpp options:MTLResourceStorageModeShared], b2 = [g_dev newBufferWithLength:W * H * bpp options:MTLResourceStorageModeShared];
+@@ -29126,10 +29263,10 @@ static void defer_replay(void) {
+         g_defer_cur = d; if (d->reset_between) g_vis_counting = 0;
+         { static int once; if (!once++) MLOG("deferred pass merge: first case pass %llu, group %d replays %d draws", g_stat_pass, gi, d->n); }   // With multiple groups, several groups may already have been created before the first replay, so it cannot be judged by g_defer_n == 1
+         for (int i = 0; i < d->n; i++) { defer_snap *z = &d->snap[i]; static uint8_t lm[8]; for (int j = 0; j < 8; j++) lm[j] = d->lmap[j] == 0xff || d->lmap[j] >= 8 ? 0xff : z->pm[d->lmap[j]];
+-            memcpy(&S, z->S_, sizeof S); g_ed_clean = 0; g_rb_vbuf_dirty = 0xffffu; args_dirty_all(); R.sc = z->sc; R.has_sc = z->has_sc; g_pso_dirty = g_dss_dirty = 1; g_rb_pso_state_gen++; prog_resolve(); g_pso_lmap = lm; draw(z->idx ? NULL : &z->dw, z->idx ? &z->di : NULL); }
++            memcpy(&S, z->S_, sizeof S); g_ed_clean = 0; g_rb_vbuf_dirty = 0xffffu; args_dirty_all(); R.sc = z->sc; R.has_sc = z->has_sc; g_pso_dirty = g_dss_dirty = 1; g_rb_pso_state_gen++; g_rb_vlayout_dirty = g_rb_blend_dirty = 1; prog_resolve(); g_pso_lmap = lm; draw(z->idx ? NULL : &z->dw, z->idx ? &z->di : NULL); }
+         defer_release_one(d);
+     }
+-    g_vis_counting = vis; memcpy(&S, &save, sizeof S); g_ed_clean = 0; g_rb_vbuf_dirty = 0xffffu; args_dirty_all(); prog_resolve(); R.sc = sc; R.has_sc = has_sc; g_pso_lmap = NULL; g_pso_fsfn = nil; memset(&g_pso_fz, 0, sizeof g_pso_fz); g_pso_dirty = g_dss_dirty = 1; g_rb_pso_state_gen++; g_exec_next = en0; g_defer_replaying = 0; g_defer_cur = &g_defer_slots[0];
++    g_vis_counting = vis; memcpy(&S, &save, sizeof S); g_ed_clean = 0; g_rb_vbuf_dirty = 0xffffu; args_dirty_all(); prog_resolve(); R.sc = sc; R.has_sc = has_sc; g_pso_lmap = NULL; g_pso_fsfn = nil; memset(&g_pso_fz, 0, sizeof g_pso_fz); g_pso_dirty = g_dss_dirty = 1; g_rb_pso_state_gen++; g_rb_vlayout_dirty = g_rb_blend_dirty = 1; g_exec_next = en0; g_defer_replaying = 0; g_defer_cur = &g_defer_slots[0];
+ }
+ static void defer_fallback(void) {
+     if (g_defer_replaying || !defer_has_active()) return;
+@@ -29138,10 +29275,10 @@ static void defer_fallback(void) {
+     typeof(S) save; memcpy(&save, &S, sizeof S); p_set_rt rt = R.rt; g_defer_replaying = 1;
+     for (int gi, after = 0; (gi = defer_next(0, after)) >= 0;) { defer_t *d = &g_defer_slots[gi]; after = d->born; g_defer_cur = d; R.rt = d->p_rt; R.has_rt = 1; memcpy(R.clear_c, d->clear_c, 8); memcpy(R.cc, d->cc, sizeof R.cc);
+         R.clear_d = d->clear_d; R.clear_s = d->clear_s; R.cd = d->cd; R.cs = d->cs;
+-        for (int i = 0; i < d->n; i++) { defer_snap *z = &d->snap[i]; memcpy(&S, z->S_, sizeof S); g_ed_clean = 0; g_rb_vbuf_dirty = 0xffffu; args_dirty_all(); R.sc = z->sc; R.has_sc = z->has_sc; g_pso_dirty = g_dss_dirty = 1; g_rb_pso_state_gen++; g_pso_lmap = z->pm; draw(z->idx ? NULL : &z->dw, z->idx ? &z->di : NULL); }
++        for (int i = 0; i < d->n; i++) { defer_snap *z = &d->snap[i]; memcpy(&S, z->S_, sizeof S); g_ed_clean = 0; g_rb_vbuf_dirty = 0xffffu; args_dirty_all(); R.sc = z->sc; R.has_sc = z->has_sc; g_pso_dirty = g_dss_dirty = 1; g_rb_pso_state_gen++; g_rb_vlayout_dirty = g_rb_blend_dirty = 1; g_pso_lmap = z->pm; draw(z->idx ? NULL : &z->dw, z->idx ? &z->di : NULL); }
+         rp_end(); defer_release_one(d);
+     }
+-    memcpy(&S, &save, sizeof S); g_ed_clean = 0; g_rb_vbuf_dirty = 0xffffu; args_dirty_all(); R.rt = rt; g_rb_pso_state_gen++; g_defer_replaying = 0; g_defer_cur = &g_defer_slots[0];
++    memcpy(&S, &save, sizeof S); g_ed_clean = 0; g_rb_vbuf_dirty = 0xffffu; args_dirty_all(); R.rt = rt; g_rb_pso_state_gen++; g_rb_vlayout_dirty = g_rb_blend_dirty = 1; g_defer_replaying = 0; g_defer_cur = &g_defer_slots[0];
+ }
+ static const uint8_t *defer_cont(int *ci) {   // The next segment after a list ends (within the same submit): first the caller return stack, then the remaining handles of this submit; returns NULL when there are none left
+     for (;;) { int k = (*ci)++;
+@@ -34671,7 +34808,7 @@ static unsigned rb_pso_scan(nvn_hmap *map,unsigned lane,uint64_t now,unsigned id
+         defer_obj_unref(obj);
+         if (map==&g_pso) {
+             rb_forget_render_pointer(obj);
+-            g_rb_pso_state_gen++;
++            g_rb_pso_state_gen++; g_rb_pso_evict_gen++;
+             if (rb_heap_measure()) atomic_fetch_sub_explicit(&g_rb_pso_objects,life->bytes,memory_order_relaxed);
+         }
+         hm_del_id(map,map->keys+(size_t)slot*map->klen);
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index fe828492e..a9685be18 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -272,7 +272,7 @@ int nvn_be_shutdown_session(void) {
+     atomic_fetch_add(&g_pool_gen, 1); atomic_fetch_add(&g_reg_gen, 1); atomic_fetch_add(&g_ser_gen, 1);
+     // Keys for these caches include program/guest buffer identity. Reuse only
+     // the compiled shader cache (its keys are content hashes).
+-    nvn_hm_clear(&g_pso, hm_rel); g_rb_pso_state_gen++;
++    nvn_hm_clear(&g_pso, hm_rel); g_rb_pso_state_gen++; g_rb_pso_evict_gen++; rb_pso_intern_reset();
+     if (rb_heap_measure()) atomic_store_explicit(&g_rb_pso_objects, 0, memory_order_relaxed);
+     nvn_hm_clear(&g_cps, hm_rel);
+     rb_cps_last_clear();
+-- 
+2.55.0.windows.5
+

@@ -75,6 +75,7 @@ CODE_GENERATION = re.compile(r'dynarec|jit|recompil|cpucore|cpu_core|cpu_mode|(?
 # became the "Resolution and picture" page, fed by the RESOLUTION
 # declarations below, which the binaries must hold in the same way.
 CURATED = {
+    ('desmume', 'desmume_rb_3d_supersampling'),
     ('azahar', 'citra_region_value'),
     ('azahar', 'citra_language_value'),
     ('azahar', 'citra_is_new_3ds'),
@@ -130,6 +131,7 @@ LOCKED = {
 # offers, which the catalog must spell the same way (a misspelt choice is
 # silently ignored by the host, like a locked value).
 CURATED_CHOICES = {
+    ('desmume', 'desmume_rb_3d_supersampling'): ['disabled', '2x'],
     ('azahar', 'citra_region_value'): ['Auto', 'Japan', 'USA', 'Europe', 'Australia', 'China', 'Korea', 'Taiwan'],
     ('azahar', 'citra_language_value'): ['English', 'Japanese', 'French', 'Spanish', 'German', 'Italian', 'Dutch',
                                          'Portuguese', 'Russian', 'Korean', 'Traditional Chinese',
@@ -257,12 +259,24 @@ def main():
                                           ({declared['key']} if declared else set()))
         require(not overlap, f'{core_id}: locked options {sorted(overlap)} are also defaults or settings')
     require(all(entry['noJit'] for core_id, entry in cores.items()
-                if core_id in ('mupen64plus_next', 'ppsspp', 'desmume')),
+                if core_id in ('mupen64plus_next', 'ppsspp', 'desmume', 'mednafen_psx_hw', 'mednafen_psx')),
             'no-JIT overrides were not parsed')
     require(cores['azahar']['defaults'].get('citra_use_fastinterp') == 'enabled',
             'FastInterp must default on without locking the user choice')
-    require(not cores['azahar']['noJit'],
-            'official iOS alpha compiles both JITs off and removes those options')
+    require(cores['azahar']['noJit'] == {'citra_use_cpu_jit': 'disabled', 'citra_use_shader_jit': 'disabled'},
+            "RewindBox's Azahar build declares both JIT options: forced off without the JIT interface")
+    # RewindBox's DeSmuME (AArch64 JIT), Mupen64Plus-Next (ARM64 new_dynarec) and Beetle PSX (Lightrec) builds:
+    # generated code by default with the JIT interface, an interpreter without it.
+    require(cores['desmume']['noJit'] == {'desmume_cpu_mode': 'cached', 'desmume_jit_block_size': '12'}
+            and cores['desmume']['defaults'].get('desmume_cpu_mode') == 'jit',
+            "RewindBox's DeSmuME build: JIT by default, the cached interpreter without the JIT interface")
+    require(cores['mupen64plus_next']['noJit'] == {'mupen64plus-cpucore': 'cached_interpreter'}
+            and cores['mupen64plus_next']['defaults'].get('mupen64plus-cpucore') == 'dynamic_recompiler',
+            "RewindBox's Mupen64Plus-Next build: dynarec by default, cached interpreter without the JIT interface")
+    for core_id, prefix in (('mednafen_psx_hw', 'beetle_psx_hw'), ('mednafen_psx', 'beetle_psx')):
+        require(cores[core_id]['noJit'].get(prefix + '_cpu_dynarec') == 'disabled'
+                and cores[core_id]['defaults'].get(prefix + '_cpu_dynarec') == 'execute',
+                f"RewindBox's {core_id} build: Lightrec by default, off without the JIT interface")
     if args.cores is None:
         print('Catalog parsed:', len(cores), 'cores; binary contract needs --cores')
         return

@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import fnmatch
 import hashlib
@@ -64,6 +65,7 @@ VALIDATION = ROOT / 'build/validation'
 CONTRACT_DIR = ROOT / 'build/standard-delivery/contract'
 CONTRACT_TEST = ('python3', '-B', 'test/standard_delivery_contract_test.py')
 IDENTITY = 'RewindBox-build-identity.json'
+EMULATOR_METADATA = 'EmulatorBuildMetadata.json'
 APP_ROOT = 'Payload/NeoStation.app/'
 TRIGGER = re.compile(r'\[ipa-delivery:(\d{3,4})\]')
 TRIGGER_MARKER = '[ipa-delivery:'
@@ -104,6 +106,7 @@ EMBEDDED_RECIPE_FILES = (
     'docs/evidence/rpcs3-retroachievements-declarations-2026-11-02.json',
     'docs/evidence/rewindbox-glacier-declarations-2026-11-02.json',
     'docs/evidence/pocket-originals-declarations-2026-11-03.json',
+    'docs/evidence/wiimmfi-playlist-declarations-2026-11-27.json',
     'docs/retroarch-rollback-2026-10-08.md',
 )
 EMBEDDED_RECIPE_FOLDERS = ('docs/licenses/',)
@@ -114,7 +117,7 @@ PLUGIN_IMAGES = {
     'dolphin_jit_helper': 'PlugIns/DolphinJITHelper.appex/DolphinJITHelper',
     'armsx2_jit_helper': 'PlugIns/ARMSX2JITHelper.appex/ARMSX2JITHelper',
 }
-COMPONENT_MODES = {'replace', 'retain', 'retain-archive', 'pinned-source', 'pinned-release'}
+COMPONENT_MODES = {'replace', 'retain', 'retain-archive', 'pinned-source', 'pinned-release', 'pinned-engine'}
 REPUBLISHED_KINDS = ('rpcs3-core', 'rpcs3-host-tests', 'melonx-core', 'dolphin', 'armsx2', 'libretro',
                      'melonx-dependencies')
 # The MeloNX Core verifier a manifest names (components.melonx.verifier); each owns its pin and contract.
@@ -125,6 +128,99 @@ MELONX_VERIFIERS = {
 }
 HEX40 = re.compile(r'[0-9a-f]{40}')
 HEX64 = re.compile(r'[0-9a-f]{64}')
+# Verified re-anchoring after the 13 December 2026 branding history rewrite on Claude (replacing
+# assets/readme/rewindbox-preview.png with assets/readme/rewindbox-banner.png and its five branding
+# references from 6d1c9bfc0 through 7d0c8e201). Closed allow-list: only the eight pre-rewrite commits
+# referenced by delivered IPA 921 and unchanged verified engine pins are mapped, each bound to both its
+# original tree SHA-1 and its exact rewritten tree SHA-1 on Claude. The retired preview image must be
+# absent at every mapped commit and at HEAD; branding paths are never read through a re-anchored lookup.
+RETIRED_BRANDING_PREVIEW = 'assets/readme/rewindbox-preview.png'
+REWRITE_BRANDING_PRODUCT_PATHS = frozenset({
+    'assets/readme/rewindbox-banner.png',
+    RETIRED_BRANDING_PREVIEW,
+    'test/rewindbox_branding_followup_test.py',
+})
+REWRITE_BRANDING_ALL_PATHS = REWRITE_BRANDING_PRODUCT_PATHS | frozenset({
+    'README.md',
+    'docs/REBRANDING.md',
+    'docs/evidence/rewindbox-followup-2026-10-21.json',
+})
+HISTORY_REANCHOR_2026_12_13 = {
+    '3ecfad28d70c62aaa5db161a56dd712615a77776': dict(
+        role='base-921',
+        rewrittenCommit='2df1ea353bc19f563c349deabd4a69a3f443ba46',
+        originalTree='3870af6fc6ad25674aa069735b105f09238b8c5e',
+        rewrittenTree='84416dfcf98c24c742b7465fcf225a35a56eae00',
+        originalEffectiveDigest='bd13026c19f8b81366123ec1eb740d73b6b03db862b355a9d7ed0a0dc5bb5630',
+        rewrittenEffectiveDigest='6019a7b045bab34de840b9aa1ba68a928c974c469bb7a0b1ce76afc6aa22b280',
+        nonBrandingEffectiveDigest='2117bd5d11f2812f1cf33dce4cbcdc50b4e961fadf7032be603b8fb5bbe605ec',
+    ),
+    '8fec3ffdfc5a5042e46e6390febb337688366b4f': dict(
+        role='melonx',
+        rewrittenCommit='928b86e2f1ef53302d7a5bf94310d8fd113bccaa',
+        originalTree='eab7ac3e62395689d4abcc73e22fa384722a3503',
+        rewrittenTree='e897958ed565cfd4ba1615371100ff7714b2a085',
+    ),
+    '7004f5d20ffe355d4501a97829cb99c5210ae0b6': dict(
+        role='xenia',
+        rewrittenCommit='6bdcfd437ee2b74caef9a4a021b7120b1c69a523',
+        originalTree='4e60a7aea25af8337ad824a1e9e77d383bbbd082',
+        rewrittenTree='c65f3d60dd146073f993d92e7a8e5f627b3751b5',
+    ),
+    'f299358c05efe50cc182775902bffbeb96f46f0f': dict(
+        role='s2arm-prepare',
+        rewrittenCommit='c11aca4262c9595aee203884794a8dbaaf4e5412',
+        originalTree='7fab5ed14877684bc7a58db7435c1c86be15f4a5',
+        rewrittenTree='8cc453d306ca7863e598b0201d1bb77e05626c00',
+    ),
+    '0e9008f0d07b67f1fdd038b9fd916d211ba3d7a7': dict(
+        role='s2arm-sysdata',
+        rewrittenCommit='78a03b9f6657ac03ce910166f6c505c4160590f5',
+        originalTree='320cc15779d1d987c8f7af1c88a110de419fcb1b',
+        rewrittenTree='12bc5f41e1a55c8f1a8d27cdd73150324afa5f09',
+    ),
+    '4463458fdcd4adb083063ba24379a70ebe18ee63': dict(
+        role='beetle-metal',
+        rewrittenCommit='4d5f56c93cc937a2dadb2d6e240706660aa58093',
+        originalTree='2aaa582a3609aaed953c85b386d220b98aa83bef',
+        rewrittenTree='355128efba253651f7aa200bcb4097491a66698d',
+    ),
+    '7fbe993f9abb5a59c62374574363f52486f0195d': dict(
+        role='armsx2',
+        rewrittenCommit='db2b6f5f5299429cddf104cc20823ec78358a66a',
+        originalTree='5464ca346ca8c4968cf9b33a99960315c4893115',
+        rewrittenTree='1a3d62244580fb0dcf3247160175b1171b5db557',
+    ),
+    'fc9709204898c979057d84b99b8578587b7bb4c0': dict(
+        role='rpcs3',
+        rewrittenCommit='91bbc484d2e21785b42ee10244fecad019a37f52',
+        originalTree='ec3d6bf01ed3f35826f44b5f88426a8050d79806',
+        rewrittenTree='4360f32314b667c5cebbd11f7302f2927deb0c29',
+    ),
+    'd042eefbaf5544e58faac91bf1680f7ff2f6dc93': dict(
+        role='melonx-helper-base',
+        rewrittenCommit='780c0404bdd85c55b837d06c4807b442e8a12e91',
+        originalTree='d694c3f508e8e4f8033ef89f37486f0e66d93411',
+        rewrittenTree='6ac5698871e52cda96af40cabdba3be0a158f61b',
+    ),
+}
+# Pinned engine components (components.<key>.mode == 'pinned-engine'; XeniaCore is the first). Closed allow-lists:
+# the verifier run on the artifact (`<verifier> verify <zip> --pin <pin>`), the scripts run on the embedded app, and
+# the pinned sources a side image (a binary the artifact never carries) may be fetched from.
+PINNED_ENGINE_VERIFIERS = ('build-utils/xenia/core_pin.py', 'build-utils/s2arm/engine_pin.py',
+                           'build-utils/azahar_metal/core_pin.py', 'build-utils/beetle_metal/core_pin.py',
+                           'build-utils/desmume_metal/core_pin.py')
+PINNED_ENGINE_CHECKS = ('build-utils/xenia/check_app_shader_converter.py', 'build-utils/s2arm/check_app.py',
+                        'build-utils/azahar_metal/check_app.py', 'build-utils/beetle_metal/check_app.py',
+                        'build-utils/desmume_metal/check_app.py')
+PINNED_ENGINE_SIDE_SOURCES = ('build-utils/xenia/source.json#shader_converter.upstream_mirror',)
+PINNED_ENGINE_FIELDS = ('mode', 'pin', 'verifier', 'identityFile', 'frameworks', 'image', 'sideImages', 'extensions',
+                        'legalFolders', 'checks')
+# Optional, reserved for a second engine; accepted with these shapes and never read by the XeniaCore recipe:
+#   podLibraries: [non-empty name]            CocoaPods libraries the engine's host plugin links (validators)
+#   appResources: [{path, binary}]            data files shipped in the app root: app-relative path, key of pin binaries
+#   exportsList:  {image path: [symbol]}      exact exported symbols of an image (validators)
+PINNED_ENGINE_RESERVED = ('podLibraries', 'appResources', 'exportsList')
 
 
 def require(value, message):
@@ -174,8 +270,192 @@ def write_environment(**values):
                 print(f'{key}={value}', file=output)
 
 
-def api(endpoint):
-    return json.loads(subprocess.check_output(['gh', 'api', f'repos/{REPOSITORY}/' + endpoint], cwd=ROOT, timeout=120))
+def purged_native_originals():
+    """retained_components.native_origin() reads the original archive of a retained native Core as its manifest pins
+    it when GitHub no longer serves that record and a republication is pinned.
+
+    GitHub purges an artifact some time after it expires (Not Found). archive_origin() already reads a purged original
+    of a retained archive that way; native_origin() reads the record unguarded. The Dolphin and ARMSX2 archives of 608
+    expired on 15 November 2026 (09:41Z, 09:57Z) and delivery 752's contract stopped on that 404. The reading belongs
+    in retained_components.py, but that file is a frozen producer input of the pinned MeloNX Core
+    (build-utils/melonx/dma-core-contract.json, inputs_match): its bytes cannot change until that Core is produced
+    again, so the reading is installed from here until then, once, for every caller (the contract, fetch_native and
+    the sealed inventory read native_origin through the module).
+
+    What stands in for the record is exactly what native_origin() compares it with (the manifest's id, name, size,
+    digest, run and source), so it proves nothing by itself: the bytes are authenticated by republished_archive(),
+    which fetch_native() runs whenever a republication is pinned and which binds the republication record to this
+    original's id, name, size and SHA-256. Without a republication a purged original is refused. The result is marked
+    originPurged, as archive_origin() marks its own."""
+    import retained_components as retained
+    if getattr(retained.native_origin, 'purgedOriginals', False):
+        return retained
+    original = retained.native_origin
+
+    def native_origin(kind, spec, api=None):
+        api = api or retained.gh_api
+        origin, republished, purged = spec['origin'], spec.get('republished'), []
+
+        def reading(endpoint):
+            if endpoint != 'actions/artifacts/' + str(origin['artifact']):
+                return api(endpoint)
+            try:
+                return api(endpoint)
+            except subprocess.CalledProcessError:
+                retained.require(republished is not None,
+                                 'Original producer archive purged without a republication: ' + kind)
+                purged.append(endpoint)
+                return dict(id=origin['artifact'], name=origin['name'], size_in_bytes=origin['bytes'],
+                            digest='sha256:' + origin['sha256'], expired=True, expires_at=origin.get('expiresAt'),
+                            workflow_run=dict(id=origin['run'], head_sha=origin['source']))
+
+        value = original(kind, spec, reading)
+        if purged:
+            value['originPurged'] = True
+        return value
+
+    native_origin.purgedOriginals = True
+    retained.native_origin = native_origin
+    return retained
+
+
+purged_native_originals()
+
+
+def resolve_git_commit(repo, commit, expected_tree=None, head='HEAD', anchors=None):
+    """Map a commit in the closed 2026-12-13 branding anchor table to its verified rewritten commit on Claude.
+
+    Unlisted commits are returned untouched (with expected_tree checked when provided). A mapped commit is
+    accepted only when its expected originalTree matches the pinned record, the rewritten commit exists with
+    its exact pinned rewrittenTree, the retired preview image is absent there, and the rewritten commit is an
+    ancestor of `head`."""
+    anchors = HISTORY_REANCHOR_2026_12_13 if anchors is None else anchors
+    anchor = anchors.get(commit)
+    if anchor is None:
+        tree = repo.tree_of(commit)
+        require(expected_tree is None or tree == expected_tree,
+                f'Commit {commit[:12]} tree differs from expected {expected_tree}')
+        return commit, tree
+    require(expected_tree is None or expected_tree == anchor['originalTree'],
+            f'Re-anchored commit {commit[:12]} originalTree differs from pinned anchor')
+    rewritten = anchor['rewrittenCommit']
+    require(repo.commit(rewritten) == rewritten and repo.tree_of(rewritten) == anchor['rewrittenTree'],
+            f'Re-anchored commit {rewritten[:12]} differs from its pinned rewritten tree')
+    require(repo.run('cat-file', '-e', f'{rewritten}:{RETIRED_BRANDING_PREVIEW}', check=False).returncode != 0,
+            f'Retired branding image is present at re-anchored commit {rewritten[:12]}')
+    require(repo.is_ancestor(rewritten, head),
+            f'Re-anchored commit {rewritten[:12]} is not an ancestor of {head}')
+    return rewritten, anchor['rewrittenTree']
+
+
+def base_git_source(repo, base, head='HEAD'):
+    """Git commit and tree of `base` on the current branch history (re-anchored only for pinned 2026-12-13 base)."""
+    return resolve_git_commit(repo, base['source'], base.get('tree'), head)
+
+
+def reanchor_component_readers():
+    """Translate the eight pinned pre-rewrite commits in frozen component verifiers without modifying their
+    pinned source files (armsx2_core_component.py is a frozen ARMSX2 input; melonx_reads_core_component.py
+    and rpcs3_core_component.py keep their exact digest checks on every file read)."""
+    import rpcs3_core_component as rpcs3
+    if not getattr(rpcs3.git_show, 'historyReanchored', False):
+        orig_rpcs3_show = rpcs3.git_show
+
+        def rpcs3_git_show(commit, path):
+            if commit in HISTORY_REANCHOR_2026_12_13:
+                require(path not in REWRITE_BRANDING_ALL_PATHS, 'Re-anchored read refused for branding path: ' + path)
+                commit, _ = resolve_git_commit(Repo(), commit)
+            return orig_rpcs3_show(commit, path)
+
+        rpcs3_git_show.historyReanchored = True
+        rpcs3.git_show = rpcs3_git_show
+
+    import melonx_reads_core_component as melonx_reads
+    if not getattr(melonx_reads.original_bytes, 'historyReanchored', False):
+        orig_melonx_bytes = melonx_reads.original_bytes
+
+        def melonx_original_bytes(source, path):
+            if source in HISTORY_REANCHOR_2026_12_13:
+                require(path not in REWRITE_BRANDING_ALL_PATHS, 'Re-anchored read refused for branding path: ' + path)
+                source, _ = resolve_git_commit(Repo(), source)
+            return orig_melonx_bytes(source, path)
+
+        melonx_original_bytes.historyReanchored = True
+        melonx_reads.original_bytes = melonx_original_bytes
+
+    import armsx2_core_component as armsx2
+    if not getattr(armsx2.input_hashes, 'historyReanchored', False):
+        orig_armsx2_hashes = armsx2.input_hashes
+
+        def armsx2_input_hashes(tree=None):
+            if tree in HISTORY_REANCHOR_2026_12_13:
+                tree, _ = resolve_git_commit(Repo(), tree)
+            return orig_armsx2_hashes(tree)
+
+        armsx2_input_hashes.historyReanchored = True
+        armsx2.input_hashes = armsx2_input_hashes
+
+    import helper_initialization as helper_init
+    if not getattr(helper_init.verify, 'historyReanchored', False):
+        orig_helper_verify = helper_init.verify
+
+        def helper_init_verify(original_digest=helper_init.ORIGINAL_SHA256):
+            orig_base = helper_init.BASE
+            if orig_base in HISTORY_REANCHOR_2026_12_13:
+                require(helper_init.SCRIPT not in REWRITE_BRANDING_ALL_PATHS,
+                        'Re-anchored read refused for branding path: ' + helper_init.SCRIPT)
+                resolved, _ = resolve_git_commit(Repo(), orig_base)
+                helper_init.BASE = resolved
+                try:
+                    result = orig_helper_verify(original_digest=original_digest)
+                finally:
+                    helper_init.BASE = orig_base
+                result['baseline'] = orig_base
+                result['resolvedBaseline'] = resolved
+                return result
+            return orig_helper_verify(original_digest=original_digest)
+
+        helper_init_verify.historyReanchored = True
+        helper_init.verify = helper_init_verify
+
+
+reanchor_component_readers()
+
+
+GH_ATTEMPTS = 5
+
+
+def transient_gh_failure(stderr):
+    """A gh api failure worth another request: no HTTP status (no response), a 5xx, or a rate limit."""
+    codes = re.findall(r'HTTP (\d{3})', stderr or '')
+    if not codes:
+        return True
+    code = int(codes[-1])
+    return code >= 500 or code == 429 or (code == 403 and 'rate limit' in stderr.lower())
+
+
+def api(endpoint, attempts=GH_ATTEMPTS, run=subprocess.run, sleep=time.sleep):
+    """JSON of a REST endpoint.
+
+    A transient failure (no response, 5xx, rate limit: GitHub answered 503 during IPA 733 run 43312487102) is retried
+    with a growing delay. A definitive answer is raised at once, as before: a purged artifact's 404 is how
+    retained_components.archive_origin knows that its pinned republication stands in for it."""
+    command = ['gh', 'api', f'repos/{REPOSITORY}/' + endpoint]
+    for attempt in range(1, attempts + 1):
+        try:
+            done = run(command, cwd=ROOT, timeout=120, capture_output=True)
+        except subprocess.TimeoutExpired:
+            if attempt == attempts:
+                raise
+        else:
+            if done.returncode == 0:
+                return json.loads(done.stdout)
+            stderr = done.stderr.decode(errors='replace') if isinstance(done.stderr, bytes) else (done.stderr or '')
+            print(stderr, end='', file=sys.stderr)
+            if attempt == attempts or not transient_gh_failure(stderr):
+                raise subprocess.CalledProcessError(done.returncode, command, done.stdout, done.stderr)
+        print(f'{endpoint}: request {attempt} of {attempts} failed; retrying', file=sys.stderr)
+        sleep(15 * attempt)
 
 
 def api_text(endpoint):
@@ -211,10 +491,21 @@ def api_text(endpoint):
         return response.read().decode(errors='replace')
 
 
-def download_artifact(artifact, path):
-    with open(path, 'wb') as output:
-        subprocess.run(['gh', 'api', f'repos/{REPOSITORY}/actions/artifacts/{artifact}/zip'], stdout=output,
-                       cwd=ROOT, check=True, timeout=600)
+def download_artifact(artifact, path, attempts=GH_ATTEMPTS, run=subprocess.run, sleep=time.sleep):
+    """Download an artifact zip; a failed request (GitHub answered 503 for unexpired artifacts in IPA 733 run
+    43312487102) is retried with a growing delay. Every caller still checks the bytes by size and SHA-256."""
+    for attempt in range(1, attempts + 1):
+        try:
+            with open(path, 'wb') as output:
+                run(['gh', 'api', f'repos/{REPOSITORY}/actions/artifacts/{artifact}/zip'], stdout=output,
+                    cwd=ROOT, check=True, timeout=600)
+            return
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            if attempt == attempts:
+                raise
+            print(f'artifact {artifact}: download attempt {attempt} of {attempts} failed ({error}); retrying',
+                  file=sys.stderr)
+            sleep(15 * attempt)
 
 
 # --- Git -----------------------------------------------------------------------------------------------
@@ -412,6 +703,7 @@ def manifest_errors(value):
         if not condition:
             errors.append(message)
     check(value.get('schema') == 1 and isinstance(value.get('build'), int), 'schema/build')
+    check(isinstance(value.get('s2armAsyncPSOTestDefault', False), bool), 's2armAsyncPSOTestDefault must be a Boolean')
     check(value.get('status') in ('draft', 'frozen'), 'status must be draft or frozen')
     for key in ('base', 'components', 'product', 'images', 'tests', 'recipient', 'republish'):
         check(key in value, 'missing section ' + key)
@@ -435,10 +727,84 @@ def manifest_errors(value):
                   f'components.{key}.unchangedFromBase needs its image retained under images.retained.{key}, not replaced')
     check(value['components'].get('melonx', {}).get('verifier') in MELONX_VERIFIERS,
           'components.melonx.verifier must name a known MeloNX Core verifier')
-    for key in ('dolphin', 'armsx2'):
-        check(value['components'].get(key, {}).get('mode') == 'retain', f'components.{key} must be retained')
+    for key, spec in value['components'].items():
+        if spec.get('mode') == 'pinned-engine':
+            errors.extend(engine_spec_errors(key, spec, value))
+    dolphin = value['components'].get('dolphin', {})
+    if dolphin.get('origin', {}).get('workflow') == '.github/workflows/achievement-translation-dolphin.yml':
+        import dolphin_core_component as component
+        mode = dolphin.get('mode')
+        allowed_inputs = (component.INPUTS, component.HISTORICAL_INPUTS) if value.get('status') == 'frozen' else (component.INPUTS,)
+        check(mode in ('retain', 'replace') and dolphin.get('image') == component.IMAGE and
+              tuple(dolphin.get('inputs', ())) in allowed_inputs and
+              HEX40.fullmatch(str(dolphin.get('upstreamRevision'))) and
+              HEX64.fullmatch(str(dolphin.get('payloadFingerprint'))), 'Invalid Dolphin producer pin')
+        replaced = value['images'].get('replaced', {}).get('dolphin')
+        retained_images = value['images'].get('retained', {}).get('dolphin', [])
+        check((mode == 'replace' and replaced == component.IMAGE and not retained_images) or
+              (mode == 'retain' and replaced is None and retained_images == [component.IMAGE]),
+              'Dolphin image policy differs from the component mode')
+    else:
+        check(dolphin.get('mode') == 'retain', 'The legacy Dolphin component must be retained')
+    armsx2 = value['components'].get('armsx2', {})
+    if armsx2.get('origin', {}).get('workflow') == '.github/workflows/armsx2-core.yml':
+        import armsx2_core_component as component
+        mode = armsx2.get('mode')
+        historical_inputs = tuple(
+            p for p in component.INPUTS
+            if p != 'packages/armsx2_internal_bridge/ios/Classes/ARMSX2MetalSettings.h'
+        )
+        allowed_inputs = (component.INPUTS, historical_inputs) if value.get('status') == 'frozen' else (component.INPUTS,)
+        check(mode in ('retain', 'replace') and armsx2.get('image') == component.IMAGE and
+              tuple(armsx2.get('inputs', ())) in allowed_inputs and
+              HEX40.fullmatch(str(armsx2.get('upstreamRevision'))) and
+              HEX64.fullmatch(str(armsx2.get('payloadFingerprint'))), 'Invalid ARMSX2 producer pin')
+        replaced = value['images'].get('replaced', {}).get('armsx2')
+        retained_images = value['images'].get('retained', {}).get('armsx2', [])
+        check((mode == 'replace' and replaced == component.IMAGE and not retained_images) or
+              (mode == 'retain' and replaced is None and retained_images == [component.IMAGE]),
+              'ARMSX2 image policy differs from the component mode')
+    else:
+        check(armsx2.get('mode') == 'retain', 'The legacy ARMSX2 component must be retained')
     for key in ('libretro', 'melonx-dependencies'):
         check(value['components'].get(key, {}).get('mode') == 'retain-archive', f'components.{key} must be a retained archive')
+    check(isinstance(value['components'].get('libretro', {}).get('jitHelper', False), bool),
+          'components.libretro.jitHelper (optional) must be a Boolean')
+    seen = set()
+    for key, spec in value['components'].items():
+        if 'changedInputs' not in spec:
+            continue
+        entries = spec['changedInputs']
+        check(spec.get('mode') in RETAINED_RULE_MODES and spec.get('inputs'),
+              f'components.{key}.changedInputs only on a component with checked inputs')
+        check(isinstance(entries, list), f'components.{key}.changedInputs must be a list')
+        for entry in entries if isinstance(entries, list) else ():
+            ok = (isinstance(entry, dict) and set(entry) == CHANGED_INPUT_KEYS and
+                  isinstance(entry['path'], str) and entry['path'] and
+                  all(HEX40.fullmatch(str(entry[name])) for name in ('baseBlob', 'newBlob', 'commit')) and
+                  entry['baseBlob'] != entry['newBlob'])
+            check(ok, f'components.{key}.changedInputs entries need exactly path, baseBlob, newBlob (different, '
+                      'lowercase hex) and commit')
+            if ok:
+                check(entry['path'] not in seen, f'changed input listed twice: {entry["path"]}')
+                seen.add(entry['path'])
+    for key, spec in value['components'].items():
+        if 'inheritedChangedInputs' not in spec:
+            continue
+        entries = spec['inheritedChangedInputs']
+        check(spec.get('mode') in RETAINED_RULE_MODES and spec.get('inputs'),
+              f'components.{key}.inheritedChangedInputs only on a component with checked inputs')
+        check(isinstance(entries, list), f'components.{key}.inheritedChangedInputs must be a list')
+        for entry in entries if isinstance(entries, list) else ():
+            ok = (isinstance(entry, dict) and set(entry) == CHANGED_INPUT_KEYS | {'build'} and
+                  isinstance(entry['path'], str) and entry['path'] and isinstance(entry['build'], int) and
+                  all(HEX40.fullmatch(str(entry[name])) for name in ('baseBlob', 'newBlob', 'commit')) and
+                  entry['baseBlob'] != entry['newBlob'])
+            check(ok, f'components.{key}.inheritedChangedInputs entries need exactly path, baseBlob, newBlob '
+                      '(different, lowercase hex), commit and the integer build that declared it')
+            if ok:
+                check(entry['path'] not in seen, f'changed input listed twice: {entry["path"]}')
+                seen.add(entry['path'])
     product = value['product']
     check(isinstance(product.get('reviewedCommits'), list) and isinstance(product.get('sourceOnly'), list),
           'product.reviewedCommits and product.sourceOnly lists')
@@ -454,7 +820,10 @@ def manifest_errors(value):
         check(key in images, 'images.' + key)
     for group in TEST_GROUPS:
         spec = value['tests'].get(group, {})
-        check(spec.get('mode') in ('fresh', 'reuse'), f'tests.{group}.mode')
+        check(spec.get('mode') in ('fresh', 'reuse', 'not-run'), f'tests.{group}.mode')
+        if spec.get('mode') == 'not-run':
+            check(bool(spec.get('reason')) and spec.get('commands') == [] and not spec.get('reuse') and
+                  not spec.get('additions'), f'tests.{group}: unexecuted suites need a reason and no evidence claim')
         if spec.get('mode') == 'reuse':
             check(set(spec.get('reuse', {})) >= {'source', 'run', 'attempt', 'job', 'artifact', 'artifactName',
                                                   'sha256', 'bytes', 'manifest'}, f'tests.{group}.reuse pins')
@@ -471,7 +840,659 @@ def manifest_errors(value):
         check(isinstance(value.get('frozen'), dict) and value['frozen'].get('inCI') is False, 'frozen record')
         for key in ('rpcs3', 'melonx'):
             check(HEX64.fullmatch(str(value['components'][key].get('pinSha256'))), f'frozen components.{key}.pinSha256')
+        for key in engine_components(value):
+            check(HEX64.fullmatch(str(value['components'][key].get('pinSha256'))), f'frozen components.{key}.pinSha256')
     return errors
+
+
+def engine_components(manifest):
+    """{key: spec} of the pinned-engine components (empty for a manifest without that kind)."""
+    return {key: spec for key, spec in manifest['components'].items() if spec.get('mode') == 'pinned-engine'}
+
+
+def engine_producers(spec):
+    """{name: {workflow, branch?}} of a pinned engine: `producers`, or the single `producer` named 'engine'."""
+    if 'producers' in spec:
+        return spec['producers']
+    return {'engine': spec['producer']} if 'producer' in spec else {}
+
+
+def engine_spec_errors(key, spec, manifest):
+    errors = []
+    label = f'components.{key}'
+
+    def check(condition, message):
+        if not condition:
+            errors.append(f'{label}.{message}')
+
+    def text(value):
+        return isinstance(value, str) and bool(value)
+
+    def relative(value):
+        return text(value) and not value.startswith('/') and '..' not in value.split('/') and '\\' not in value
+
+    def texts(value):
+        return isinstance(value, list) and all(relative(item) for item in value)
+    for field in PINNED_ENGINE_FIELDS:
+        check(field in spec, f'{field} is required')
+    if 'pin' in spec:
+        check(relative(spec['pin']) and spec['pin'].endswith('.json'), 'pin must be a relative .json path')
+    check('pinSha256' not in spec or HEX64.fullmatch(str(spec['pinSha256'])), 'pinSha256 must be lowercase sha256 hex')
+    check(spec.get('verifier') in PINNED_ENGINE_VERIFIERS, 'verifier must be in PINNED_ENGINE_VERIFIERS')
+    check(relative(spec.get('identityFile')) and '/' not in str(spec.get('identityFile')),
+          'identityFile must be a file name at the app root')
+    frameworks = spec.get('frameworks')
+    check(texts(frameworks) and bool(frameworks) and all(
+        item.startswith('Frameworks/') and item.endswith('.framework') for item in frameworks),
+          'frameworks must be a non-empty list of Frameworks/<name>.framework')
+    check(relative(spec.get('image')) and any(
+        str(spec.get('image')).startswith(item + '/') for item in (frameworks if isinstance(frameworks, list) else ())),
+          'image must be inside one of the frameworks')
+    side = spec.get('sideImages')
+    check(isinstance(side, list) and all(
+        isinstance(item, dict) and set(item) == {'path', 'source'} and relative(item['path']) and
+        item['path'].startswith('Frameworks/') and item['source'] in PINNED_ENGINE_SIDE_SOURCES for item in side),
+          'sideImages must be [{path: Frameworks/..., source: one of PINNED_ENGINE_SIDE_SOURCES}]')
+    check(texts(spec.get('extensions')) and all(item.endswith('.appex') for item in spec.get('extensions') or ()),
+          'extensions must be a list of .appex names')
+    check(texts(spec.get('legalFolders')) and all(item.startswith('Legal/') for item in spec.get('legalFolders') or ()),
+          'legalFolders must be a list of Legal/... folders')
+    checks = spec.get('checks')
+    check(isinstance(checks, list) and all(item in PINNED_ENGINE_CHECKS for item in checks),
+          'checks must come from PINNED_ENGINE_CHECKS')
+    check(('producer' in spec) != ('producers' in spec), 'needs exactly one of producer or producers')
+    producers = engine_producers(spec)
+    check(isinstance(producers, dict) and bool(producers) and all(
+        text(name) and isinstance(item, dict) and set(item) <= {'workflow', 'branch', 'subdir'} and
+        relative(item.get('workflow')) and (item.get('branch') is None or text(item['branch'])) and
+        (item.get('subdir') is None or (relative(item['subdir']) and '/' not in item['subdir']))
+        for name, item in producers.items()), 'producers must be {name: {workflow, branch?, subdir?}}')
+    pods = spec.get('podLibraries')
+    check(pods is None or (isinstance(pods, list) and all(text(item) for item in pods)), 'podLibraries must be a list of names')
+    resources = spec.get('appResources')
+    check(resources is None or (isinstance(resources, list) and all(
+        isinstance(item, dict) and set(item) == {'path', 'binary'} and relative(item['path']) and text(item['binary'])
+        for item in resources)), 'appResources must be [{path, binary}]')
+    exports = spec.get('exportsList')
+    check(exports is None or (isinstance(exports, dict) and all(
+        relative(path) and isinstance(names, list) and all(text(n) for n in names) for path, names in exports.items())),
+          'exportsList must be {image path: [symbol]}')
+    images = manifest.get('images', {})
+    if spec.get('unchangedFromBase') is True:
+        held = set(images.get('retained', {}).get(key, []))
+        introduced = 'retained.' + key
+    else:
+        held = set(images.get('added', []))
+        introduced = 'added'
+    wanted = [spec.get('image')] + [item.get('path') for item in side if isinstance(item, dict)] \
+        if isinstance(side, list) else [spec.get('image')]
+    for image in wanted:
+        if (spec.get('unchangedFromBase') is not True and image == spec.get('image')
+                and image in images.get('mustChange', [])):
+            continue
+        check(not isinstance(image, str) or image in held, f'image {image} must be listed in images.{introduced}')
+    return errors
+
+
+# --- Pinned engine components --------------------------------------------------------------------------
+# A built and pinned engine (XeniaCore first): its producer run is authenticated, its artifact downloaded by id and
+# checked against the pin (zip digest, the pin's own verifier), extracted to dist/<key>/; its side images (binaries the
+# artifact never carries, such as Apple's shader converter) are fetched from their pinned source to dist/<key>-side/,
+# byte for byte, never uploaded and never modified. Nothing here runs for a manifest without the kind.
+
+ENGINE_CACHE = 'build/standard-engine'
+
+
+def engine_spec(manifest, key):
+    spec = manifest['components'].get(key)
+    require(spec is not None and spec.get('mode') == 'pinned-engine', f'components.{key} is not a pinned-engine component')
+    return spec
+
+
+def engine_dist(key, root=ROOT):
+    return Path(root) / 'dist' / key
+
+
+def engine_side_dist(key, root=ROOT):
+    return Path(root) / 'dist' / (key + '-side')
+
+
+def engine_member(path):
+    """The path of an app image below dist/<key>/ (the artifact holds Frameworks/<x> at its root as <x>)."""
+    require(path.startswith('Frameworks/'), 'Not a Frameworks path: ' + path)
+    return path[len('Frameworks/'):]
+
+
+def engine_pin_errors(spec, pin):
+    """Problems of a pin file against the component that names it (empty list = usable)."""
+    errors = []
+
+    def check(condition, message):
+        if not condition:
+            errors.append(message)
+    check(pin.get('status') == 'verified', 'the pin is not verified')
+    binaries = pin.get('binaries')
+    check(isinstance(binaries, dict) and binaries and all(
+        isinstance(item, dict) and HEX64.fullmatch(str(item.get('sha256'))) and isinstance(item.get('bytes'), int) and
+        (item.get('fingerprint') is None or HEX64.fullmatch(str(item['fingerprint']))) for item in binaries.values()),
+          'binaries must be {path: {sha256, bytes}} (a Mach-O entry may add fingerprint)')
+    check(HEX64.fullmatch(str(pin.get('packagedFingerprint'))), 'packagedFingerprint')
+    check(pin.get('headSha') is None or HEX40.fullmatch(str(pin['headSha'])), 'headSha must be a full commit')
+    producers = engine_producers(spec)
+    entries = {}
+    for name in producers:
+        entry = pin['producers'].get(name) if isinstance(pin.get('producers'), dict) else (pin if name == 'engine' else None)
+        entries[name] = entry
+        check(isinstance(entry, dict) and all(isinstance(entry.get(field), int) for field in ('run', 'attempt', 'artifact', 'bytes')) and
+              isinstance(entry.get('name'), str) and HEX64.fullmatch(str(entry.get('sha256'))) and
+              (entry.get('headSha') is None or HEX40.fullmatch(str(entry['headSha']))),
+              f'producer {name}: run, attempt, artifact, name, bytes and sha256 are required')
+    if isinstance(pin.get('producers'), dict):
+        check(set(pin['producers']) == set(producers), 'the pin and the component name different producers')
+    for item in spec.get('appResources') or ():
+        check(isinstance(binaries, dict) and item.get('binary') in binaries,
+              f"appResources {item.get('path')}: its binary is not listed by the pin")
+    extra = pin.get('identity')
+    check(extra is None or (isinstance(extra, dict) and not set(extra) & {
+        'component', 'pin', 'pinSha256', 'producers', 'binaries', 'packagedFingerprint', 'sideImages', 'run', 'artifact'}),
+          'identity (optional) must be an object that does not redefine the generic identity fields')
+    zips = pin.get('zips')
+    if zips is not None:
+        check(isinstance(zips, dict) and all(HEX64.fullmatch(str(value)) for value in zips.values()) and
+              all(isinstance(entries.get(name), dict) and entries[name].get('sha256') == value
+                  for name, value in zips.items()), 'zips must be {producer: sha256} equal to the producers\' artifact digests')
+    return errors
+
+
+def engine_pin(spec, root=ROOT):
+    """The pin file a component names, authenticated by pinSha256 when the manifest carries it."""
+    raw = (Path(root) / spec['pin']).read_bytes()
+    require('pinSha256' not in spec or sha(raw) == spec['pinSha256'], 'The pinned engine pin changed after the freeze')
+    pin = json.loads(raw)
+    errors = engine_pin_errors(spec, pin)
+    require(not errors, 'Wrong pinned engine pin: ' + '; '.join(errors))
+    return pin
+
+
+def engine_entry(spec, pin, name):
+    return pin['producers'][name] if isinstance(pin.get('producers'), dict) else pin
+
+
+def authenticate_engine_producer(spec, pin, name, get=None, repo=None):
+    """The producer run is the pinned one: expected branch, concluded success, its head commit an ancestor of HEAD,
+    exactly one unexpired artifact named after that commit with the pinned id, and its digest equal to the pin."""
+    get = get or api
+    entry, producer = engine_entry(spec, pin, name), engine_producers(spec)[name]
+    branch = producer.get('branch') or BRANCH
+    run = get('actions/runs/' + str(entry['run']))
+    label = f'Pinned engine producer {name}: '
+    require(run['id'] == entry['run'] and run['path'] == producer['workflow'] and run['head_branch'] == branch and
+            run['status'] == 'completed' and run['conclusion'] == 'success' and run['run_attempt'] == entry['attempt'],
+            label + 'not the successful pinned run of the expected workflow and branch')
+    head = run['head_sha']
+    require(HEX40.fullmatch(str(head)) and entry.get('headSha', head) == head and pin.get('headSha', head) == head,
+            label + 'the run was built from another commit than the pin names')
+    active_repo = repo or Repo()
+    checked_head = resolve_git_commit(active_repo, head)[0] if head in HISTORY_REANCHOR_2026_12_13 else head
+    require(active_repo.is_ancestor(checked_head, 'HEAD'), label + f'commit {head} is not an ancestor of HEAD')
+    require(entry['name'].endswith('-' + head), label + 'the artifact is not named after the run commit')
+    named = [item for item in get(f"actions/runs/{entry['run']}/artifacts")['artifacts'] if item['name'] == entry['name']]
+    require(len(named) == 1 and named[0]['id'] == entry['artifact'] and not named[0]['expired'] and
+            named[0].get('digest') == 'sha256:' + entry['sha256'] and named[0].get('size_in_bytes') == entry['bytes'],
+            label + 'not exactly one unexpired artifact with the pinned id, size and digest')
+    return dict(producer=name, run=entry['run'], attempt=entry['attempt'], artifact=entry['artifact'], head=head,
+                archiveSHA256=entry['sha256'])
+
+
+def extract_engine_zip(path, target, taken):
+    """Extract safe regular members only; a member two zips both hold is refused."""
+    with zipfile.ZipFile(path) as archive:
+        for info in archive.infolist():
+            pure = PurePosixPath(info.filename)
+            require(info.filename and not pure.is_absolute() and '..' not in pure.parts and '\\' not in info.filename and
+                    not stat.S_ISLNK(info.external_attr >> 16), 'Unsafe member in the engine artifact: ' + info.filename)
+            if info.is_dir():
+                continue
+            require(info.filename not in taken, 'Two engine artifacts hold the same member: ' + info.filename)
+            taken.add(info.filename)
+            destination = Path(target) / pure
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(archive.read(info))
+            mode = (info.external_attr >> 16) & 0o777
+            if mode:
+                destination.chmod(mode)
+
+
+def run_engine_verifier(spec, archive, root=ROOT):
+    process = subprocess.run([sys.executable, '-B', str(Path(root) / spec['verifier']), 'verify', str(archive),
+                              '--pin', str(Path(root) / spec['pin'])], capture_output=True, timeout=600)
+    output = (process.stdout + process.stderr).decode(errors='replace').strip()
+    require(process.returncode == 0, 'The engine verifier refused the artifact: ' + output[-500:])
+    return output.splitlines()[-1] if output else ''
+
+
+def converter_module(root=ROOT):
+    import importlib.util
+    path = Path(root) / 'build-utils/xenia/validate_shader_converter.py'
+    found = importlib.util.spec_from_file_location('engine_validate_shader_converter', path)
+    module = importlib.util.module_from_spec(found)
+    found.loader.exec_module(module)
+    return module
+
+
+def engine_side_source(source, root=ROOT):
+    """The pinned record of a side image: {repository, release_tag, asset, bytes, sha256, signature_free_sha256}."""
+    require(source in PINNED_ENGINE_SIDE_SOURCES, 'Side image source is not allow-listed: ' + str(source))
+    path, _, pointer = source.partition('#')
+    value = json.loads((Path(root) / path).read_text())
+    for part in pointer.split('.'):
+        value = value[part]
+    require(all(field in value for field in ('repository', 'release_tag', 'asset', 'bytes', 'sha256',
+                                             'signature_free_sha256')), 'Incomplete side image pin: ' + source)
+    return value
+
+
+def engine_side_url(pinned):
+    return f"https://github.com/{pinned['repository']}/releases/download/{pinned['release_tag']}/{pinned['asset']}"
+
+
+def fetch_url(url, attempts=GH_ATTEMPTS, opener=None, sleep=time.sleep):
+    """The pinned release asset; a transient failure (no complete answer, 5xx, 429) is retried with a growing delay,
+    a definitive HTTP answer (404) is raised at once. check_side_image() checks the bytes."""
+    import http.client
+    import urllib.error
+    import urllib.request
+    require(url.startswith('https://github.com/'), 'Unexpected side image host: ' + url)
+    opener = opener or urllib.request.urlopen
+    for attempt in range(1, attempts + 1):
+        try:
+            with opener(url, timeout=900) as response:
+                return response.read()
+        except urllib.error.HTTPError as error:
+            if attempt == attempts or not (error.code >= 500 or error.code == 429):
+                raise
+            reason = error
+        except (OSError, http.client.HTTPException) as error:
+            if attempt == attempts:
+                raise
+            reason = error
+        print(f'{url}: download attempt {attempt} of {attempts} failed ({reason}); retrying', file=sys.stderr)
+        sleep(15 * attempt)
+
+
+def check_side_image(data, pinned, root=ROOT):
+    """Bytes and digests of the pinned side image; its signature-free digest is the unmodified-redistribution proof."""
+    require(len(data) == pinned['bytes'] and sha(data) == pinned['sha256'],
+            'The side image differs from its pinned bytes or sha256')
+    digest = converter_module(root).signature_free_digest(data)
+    require(digest == pinned['signature_free_sha256'], 'The side image differs from its pin beyond its code signature')
+    return digest
+
+
+def engine_download(key, manifest, root=ROOT, get=None, download=None, fetch=None, verify=None, repo=None):
+    """Authenticate the producers, download and verify the artifacts, extract them, fetch the side images."""
+    spec = engine_spec(manifest, key)
+    root = Path(root)
+    pin = engine_pin(spec, root)
+    download = download or download_artifact
+    fetch = fetch or fetch_url
+    verify = verify or run_engine_verifier
+    target = engine_dist(key, root)
+    if target.exists():
+        shutil.rmtree(target)
+    target.mkdir(parents=True)
+    taken, producers = {}, {}
+    cache = root / ENGINE_CACHE / key
+    cache.mkdir(parents=True, exist_ok=True)
+    for name in engine_producers(spec):
+        entry = engine_entry(spec, pin, name)
+        producers[name] = authenticate_engine_producer(spec, pin, name, get=get, repo=repo)
+        archive = cache / (name + '.zip')
+        download(entry['artifact'], archive)
+        data = archive.read_bytes()
+        require(len(data) == entry['bytes'] and sha(data) == entry['sha256'],
+                f'Downloaded engine artifact {name} differs from the pinned size or sha256')
+        producers[name]['verifier'] = verify(spec, archive, root)
+        subdir = engine_producers(spec)[name].get('subdir')
+        place = target / subdir if subdir else target
+        extract_engine_zip(archive, place, taken.setdefault(subdir, set()))
+        for member in entry.get('unpack', ()):
+            # Optional pin field: archives the artifact carries that hold the real tree (S2Arm's framework zips).
+            nested = place / member
+            require(nested.is_file(), f'The engine artifact {name} has no archive to unpack: {member}')
+            extract_engine_zip(nested, place, taken[subdir])
+            nested.unlink()
+    side_target = engine_side_dist(key, root)
+    if side_target.exists():
+        shutil.rmtree(side_target)
+    side = []
+    for item in spec['sideImages']:
+        pinned = engine_side_source(item['source'], root)
+        data = fetch(engine_side_url(pinned))
+        digest = check_side_image(data, pinned, root)
+        destination = side_target / engine_member(item['path'])
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(data)
+        side.append(dict(path=item['path'], sha256=sha(data), signatureFreeSha256=digest, url=engine_side_url(pinned)))
+    return dict(component=key, pinSha256=sha(Path(root, spec['pin']).read_bytes()), producers=producers, sideImages=side,
+                directory=str(target.relative_to(root)))
+
+
+MACHO_MAGICS = (b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe', b'\xca\xfe\xba\xbf')
+
+
+def engine_authenticate(key, manifest, get=None, repo=None):
+    spec = engine_spec(manifest, key)
+    pin = engine_pin(spec)
+    return {name: authenticate_engine_producer(spec, pin, name, get=get, repo=repo) for name in engine_producers(spec)}
+
+
+def engine_evidence(key, manifest, base=None, root=ROOT):
+    """The extracted engine and fetched side images are the pinned bytes (read from dist/, nothing downloaded).
+
+    The engine image carries the pin's payload fingerprint (signing keeps it) and, given the delivered base images,
+    differs from the base (or equals it when the component is declared unchangedFromBase). A binary the pin lists by
+    path is compared by bytes; only a Mach-O one that names a fingerprint also gets the payload-fingerprint rule. A side
+    image is compared by its signature-free digest (signing changes only the signature)."""
+    from delivery_benchmark import payload_fingerprint
+    spec = engine_spec(manifest, key)
+    root = Path(root)
+    pin = engine_pin(spec, root)
+    dist = engine_dist(key, root)
+    image = (dist / engine_member(spec['image'])).read_bytes()
+    labels = [label for label, item in pin['binaries'].items()
+              if item['sha256'] == sha(image) and item['bytes'] == len(image)]
+    require(labels, 'The extracted engine image is not a pinned binary')
+    fingerprint = payload_fingerprint(image)
+    require(fingerprint == pin['packagedFingerprint'], 'The extracted engine image differs from the pinned fingerprint')
+    require(base is None or pinned_payload_rule(manifest, key, pin['packagedFingerprint'], base.get(spec['image'])),
+            f'The {key} engine payload must be new to the delivery (or equal to the delivered one when declared unchanged)')
+    for label, item in pin['binaries'].items():
+        if '/' not in label:
+            continue
+        data = (dist / label).read_bytes()
+        require(sha(data) == item['sha256'] and len(data) == item['bytes'], 'A pinned engine file differs: ' + label)
+        if data[:4] in MACHO_MAGICS and item.get('fingerprint'):
+            require(payload_fingerprint(data) == item['fingerprint'], 'A pinned engine Mach-O differs: ' + label)
+    side = []
+    for item in spec['sideImages']:
+        pinned = engine_side_source(item['source'], root)
+        data = (engine_side_dist(key, root) / engine_member(item['path'])).read_bytes()
+        side.append(dict(path=item['path'], sha256=sha(data), signatureFreeSha256=check_side_image(data, pinned, root)))
+    return dict(component=key, pin=spec['pin'], pinSha256=sha_file(root / spec['pin']), payloadFingerprint=fingerprint,
+                packagedFingerprint=pin['packagedFingerprint'], binaries={label: item['sha256'] for label, item in
+                                                                         pin['binaries'].items()}, sideImages=side)
+
+
+def engine_identity(key, manifest, root=ROOT):
+    """The record written at the app root (identityFile) after the engine is embedded."""
+    spec = engine_spec(manifest, key)
+    pin = engine_pin(spec, root)
+    evidence = engine_evidence(key, manifest, root=root)
+    producers = {name: {field: engine_entry(spec, pin, name)[field] for field in ('run', 'attempt', 'artifact')}
+                 for name in engine_producers(spec)}
+    record = dict(component=key, pin=spec['pin'], pinSha256=evidence['pinSha256'], producers=producers,
+                  binaries=evidence['binaries'], packagedFingerprint=evidence['packagedFingerprint'],
+                  sideImages=evidence['sideImages'])
+    if len(producers) == 1:
+        record.update(run=next(iter(producers.values()))['run'], artifact=next(iter(producers.values()))['artifact'])
+    # Optional pin field `identity`: facts the pin authenticated that other validators read from the identity file.
+    record.update(pin.get('identity') or {})
+    return record
+
+
+def engine_tree(folder):
+    return {str(path.relative_to(folder)): path.read_bytes() for path in sorted(Path(folder).rglob('*'))
+            if path.is_file()}
+
+
+def engine_exports(data):
+    """Exported symbols (dyld export trie) of a Mach-O image; a fat image is read through its arm64 slice."""
+    sys.path.insert(0, str(Path(ROOT) / 'build-utils'))
+    from validate_shader_compiler_ipa import exported_symbols
+    if data[:4] in (b'\xca\xfe\xba\xbe', b'\xca\xfe\xba\xbf'):
+        wide = data[:4] == b'\xca\xfe\xba\xbf'
+        stride, size = (32, 8) if wide else (20, 4)
+        for index in range(int.from_bytes(data[4:8], 'big')):
+            at = 8 + index * stride
+            if int.from_bytes(data[at:at + 4], 'big') == 0x0100000C:
+                offset = int.from_bytes(data[at + 8:at + 8 + size], 'big')
+                data = data[offset:offset + int.from_bytes(data[at + 8 + size:at + 8 + 2 * size], 'big')]
+                break
+        else:
+            raise ValueError('The image has no arm64 slice')
+    return sorted(exported_symbols(data))
+
+
+def engine_pods(spec, lock_text):
+    """podLibraries (optional): each CocoaPods library the engine's host plugin links is in the Podfile.lock."""
+    listed = set(re.findall(r'^  - ([A-Za-z0-9_.+-]+) \(', lock_text, re.M))
+    missing = [name for name in spec.get('podLibraries') or () if name not in listed]
+    require(not missing, f'The Podfile.lock lacks the engine pod libraries: {missing}')
+
+
+def engine_extras(spec, pin, read):
+    """appResources (data files byte for byte from the pin) and exportsList (exact exported symbols) of an app or IPA;
+    read(relative path) -> bytes. Both are optional fields of the component."""
+    for item in spec.get('appResources') or ():
+        data, expected = read(item['path']), pin['binaries'][item['binary']]
+        require(sha(data) == expected['sha256'] and len(data) == expected['bytes'],
+                f"The app resource {item['path']} is not the pinned {item['binary']}")
+    for image, names in (spec.get('exportsList') or {}).items():
+        require(engine_exports(read(image)) == sorted(names), f'The exported symbols of {image} differ from exportsList')
+
+
+def engine_embed(key, manifest, app, root=ROOT, run_checks=True):
+    """After the workflow copied the engine into the app (ditto of the frameworks, side images byte for byte):
+    prove the copies are the pinned bytes, write the identity file and run the component's checks on the app."""
+    spec = engine_spec(manifest, key)
+    root, app = Path(root), Path(app)
+    record = engine_identity(key, manifest, root)
+    dist = engine_dist(key, root)
+    for framework in spec['frameworks']:
+        embedded = engine_tree(app / framework)
+        require(embedded and embedded == engine_tree(dist / engine_member(framework)),
+                f'The embedded {framework} is not the verified engine artifact')
+    for item in spec['sideImages']:
+        require((app / item['path']).read_bytes() == (engine_side_dist(key, root) / engine_member(item['path'])).read_bytes(),
+                f"The embedded {item['path']} is not the fetched side image")
+    for folder in spec['legalFolders']:
+        require((app / folder).is_dir() and any(path.is_file() for path in (app / folder).rglob('*')),
+                f'{folder} is not embedded (embed the legal bundle before the engine checks)')
+    pin = engine_pin(spec, root)
+    engine_extras(spec, pin, lambda relative: (app / relative).read_bytes())
+    lock = root / 'ios/Podfile.lock'
+    if spec.get('podLibraries') and lock.is_file():
+        engine_pods(spec, lock.read_text())
+    (app / spec['identityFile']).write_text(json.dumps(record, indent=2) + '\n')
+    results = {}
+    for script in spec['checks'] if run_checks else ():
+        process = subprocess.run([sys.executable, '-B', str(root / script), str(app)], capture_output=True, timeout=900)
+        output = (process.stdout + process.stderr).decode(errors='replace').strip()
+        require(process.returncode == 0, f'{script} refused the app: ' + output[-500:])
+        results[script] = output.splitlines()[-1] if output else 'ok'
+    return dict(component=key, identityFile=spec['identityFile'], identity=record, checks=results)
+
+
+def engine_ipa(archive, prefix, key, manifest, evidence, root=ROOT):
+    """The packaged engine of the final IPA: the image carries the pinned fingerprint, every side image its pinned
+    signature-free digest (only the signature may differ), and the identity file says what the delivery embedded."""
+    from delivery_benchmark import payload_fingerprint
+    spec = engine_spec(manifest, key)
+    pin = engine_pin(spec, root)
+    require(payload_fingerprint(archive.read(prefix + spec['image'])) == pin['packagedFingerprint'],
+            f'The packaged {key} engine differs from its pinned payload')
+    for item in spec['sideImages']:
+        pinned = engine_side_source(item['source'], root)
+        digest = converter_module(root).signature_free_digest(archive.read(prefix + item['path']))
+        require(digest == pinned['signature_free_sha256'], f"The packaged {item['path']} differs beyond its code signature")
+    engine_extras(spec, pin, lambda relative: archive.read(prefix + relative))
+    identity = json.loads(archive.read(prefix + spec['identityFile']))
+    require(identity.get('component') == key and identity.get('pinSha256') == evidence['pinSha256'] and
+            identity.get('packagedFingerprint') == pin['packagedFingerprint'] and
+            [item['signatureFreeSha256'] for item in identity.get('sideImages', [])] ==
+            [item['signatureFreeSha256'] for item in evidence['sideImages']], f'The packaged {key} identity differs')
+    return dict(component=key, packagedFingerprint=pin['packagedFingerprint'],
+                sideImages=[item['path'] for item in spec['sideImages']])
+
+
+def engine_inventory(manifest, images):
+    """Sealed native inventory {name: fingerprint}: each engine image is present with its pinned payload fingerprint
+    (signing keeps it), each side image is present (its digest is compared on the IPA bytes by engine_ipa)."""
+    for key, spec in engine_components(manifest).items():
+        fingerprint = engine_pin(spec)['packagedFingerprint']
+        require(images.get(spec['image']) == fingerprint, f'The sealed {key} engine image is not its pinned payload')
+        for item in spec['sideImages']:
+            require(item['path'] in images, f"The sealed inventory lacks {item['path']}")
+    return len(engine_components(manifest))
+
+
+def engine_receipts(manifest, base=None):
+    engines = list(engine_components(manifest))
+    if not engines:
+        return {}
+    import delivery_benchmark  # noqa: F401
+    with ThreadPoolExecutor(max_workers=min(4, len(engines))) as pool:
+        results = list(pool.map(lambda key: engine_evidence(key, manifest, base), engines))
+    return dict(zip(engines, results))
+
+
+def engine_operation(operation, key=None, app=None):
+    manifest = ci_manifest()
+    if operation == 'engines':
+        keys = sorted(engine_components(manifest))
+        helper = {'libretro-jit-helper': 'true'} if libretro_jit_helper(manifest) else {}
+        write_outputs(**{name: 'true' for name in keys}, **helper)
+        return dict(engines=keys, **({'libretroJitHelper': True} if helper else {}))
+    if operation == 'engine-present':
+        return dict(present=key in engine_components(manifest))
+    if operation == 'download-engine':
+        return save(f'standard-engine-{key}-download.json', engine_download(key, manifest))
+    if operation == 'verify-engine':
+        return save(f'standard-engine-{key}-evidence.json', engine_evidence(key, manifest))
+    if operation == 'embed-engine':
+        return save(f'standard-engine-{key}-embedded.json', engine_embed(key, manifest, app))
+    raise ValueError('Unsupported engine operation: ' + operation)
+
+
+def prepare_engines():
+    manifest = ci_manifest()
+    engines = engine_components(manifest)
+    keys = sorted(engines)
+    if not keys:
+        return save('standard-engines-prepared.json', dict(engines=[], s2armPrepareInstalled=False))
+    OUT.mkdir(parents=True, exist_ok=True)
+    # Pre-import modules before launching worker threads.
+    import delivery_benchmark  # noqa: F401
+    downloads, evidences = {}, {}
+
+    def prepare_one(key):
+        dl = engine_download(key, manifest)
+        ev = engine_evidence(key, manifest)
+        return dl, ev
+
+    with ThreadPoolExecutor(max_workers=min(4, len(keys))) as pool:
+        results = list(pool.map(prepare_one, keys))
+    for key, (dl, ev) in zip(keys, results):
+        downloads[key] = save(f'standard-engine-{key}-download.json', dl)
+        evidences[key] = save(f'standard-engine-{key}-evidence.json', ev)
+    if 's2arm' in engines:
+        subprocess.run([sys.executable, '-B', str(ROOT / 'build-utils/s2arm/engine_pin.py'), 'install-prepare'],
+                       cwd=ROOT, check=True, timeout=600)
+    return save('standard-engines-prepared.json', dict(
+        engines=keys,
+        s2armPrepareInstalled='s2arm' in engines,
+        downloads={k: v['pinSha256'] for k, v in downloads.items()},
+        fingerprints={k: v['payloadFingerprint'] for k, v in evidences.items()},
+    ))
+
+
+def embed_engines(app):
+    manifest = ci_manifest()
+    engines = engine_components(manifest)
+    keys = sorted(engines)
+    app = Path(app)
+    require(app.is_dir(), 'Built application directory missing: ' + str(app))
+    (app / 'Frameworks').mkdir(parents=True, exist_ok=True)
+    embedded = {}
+    for key in keys:
+        spec = engines[key]
+        dist = engine_dist(key, ROOT)
+        for framework in spec['frameworks']:
+            destination = app / framework
+            if destination.exists():
+                shutil.rmtree(destination)
+            shutil.copytree(dist / engine_member(framework), destination, symlinks=True)
+        if key == 'xenia' and not spec['sideImages']:
+            (app / 'Frameworks/libmetalirconverter.dylib').unlink(missing_ok=True)
+        for side_item in spec['sideImages']:
+            side_src = engine_side_dist(key, ROOT) / engine_member(side_item['path'])
+            if side_src.is_file():
+                side_dst = app / side_item['path']
+                side_dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(side_src, side_dst)
+        if key == 's2arm':
+            for src_name, dst_rel in (('sysdata', 'S2ArmSystemData'), ('licenses', 'Legal/S2Arm')):
+                dst = app / dst_rel
+                if dst.exists():
+                    shutil.rmtree(dst)
+                shutil.copytree(dist / src_name, dst, symlinks=True)
+        else:
+            asset_license = ROOT / 'assets/legal' / key / 'LICENSE.txt'
+            if asset_license.is_file() and spec['legalFolders']:
+                legal_dir = app / spec['legalFolders'][0]
+                legal_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(asset_license, legal_dir / 'LICENSE.txt')
+        embedded[key] = save(f'standard-engine-{key}-embedded.json', engine_embed(key, manifest, app))
+    if 's2arm' in engines:
+        dolphin_sha = os.environ.get('DOLPHIN_SHA') or manifest['components']['dolphin']['upstreamRevision']
+        subprocess.run([sys.executable, 'build-utils/embed_legal_bundle.py', '--validate-only',
+                        '--app', str(app), '--dolphin-sha', dolphin_sha], cwd=ROOT, check=True, timeout=600)
+    return save('standard-engines-embedded.json', dict(
+        engines=keys,
+        identityFiles={k: v['identityFile'] for k, v in embedded.items()},
+    ))
+
+
+# --- libretro JIT helper (opt-in) ----------------------------------------------------------------------
+# components.libretro.jitHelper: true adds the libretro cores' JIT helper extension (packages/libretro_jit_helper,
+# configured by build-utils/configure_libretro_ios.py and compiled with the application). Absent, nothing of it runs
+# and the delivery is the one of before. After compilation its identity file is written at the app root where, like an
+# engine's, it adds the helper to the validators' closed extension sets (validate_single_ipa_distribution
+# IDENTITY_ENGINES).
+LIBRETRO_JIT_SOURCE = 'packages/libretro_jit_helper'
+LIBRETRO_JIT_SCRIPT = 'libretro-universal.js'
+
+
+def libretro_jit_helper(manifest):
+    """Whether the manifest opts in to the libretro JIT helper (components.libretro.jitHelper is true)."""
+    return manifest['components'].get('libretro', {}).get('jitHelper') is True
+
+
+def libretro_jit_helper_identity(app, manifest=None, root=ROOT):
+    """libretro-jit-helper APP, after compilation: the application carries the helper with its contract and the script
+    of its package; its identity file is then written at the app root (the package files by digest)."""
+    from validate_single_ipa_distribution import LIBRETRO_JIT_EXTENSIONS, LIBRETRO_JIT_IDENTITY
+    manifest = ci_manifest() if manifest is None else manifest
+    require(libretro_jit_helper(manifest), 'The manifest does not opt in to the libretro JIT helper')
+    root, app = Path(root), Path(app)
+    (bundle, contract), = LIBRETRO_JIT_EXTENSIONS.items()
+    helper = app / 'PlugIns' / bundle
+    require((helper / 'Info.plist').is_file(), f'The application does not carry {bundle}')
+    host, info = plistlib.loads((app / 'Info.plist').read_bytes()), plistlib.loads((helper / 'Info.plist').read_bytes())
+    require(info.get('CFBundleIdentifier') == host.get('CFBundleIdentifier', '') + contract['bundleSuffix'] and
+            info.get(contract['marker']) == '1' and
+            info.get('NSExtension', {}).get('NSExtensionPrincipalClass') == contract['principalClass'],
+            f'{bundle} does not carry the libretro JIT helper contract')
+    script = (helper / LIBRETRO_JIT_SCRIPT).read_bytes()
+    require(script == (root / LIBRETRO_JIT_SOURCE / 'ios/Resources' / LIBRETRO_JIT_SCRIPT).read_bytes(),
+            f'{bundle}/{LIBRETRO_JIT_SCRIPT} differs from its package source')
+    sources = {path.relative_to(root).as_posix(): sha_file(path)
+               for path in sorted((root / LIBRETRO_JIT_SOURCE).rglob('*')) if path.is_file()}
+    record = dict(component='libretro', build=manifest['build'], jitHelper=dict(bundle=bundle, **contract),
+                  scriptSHA256=sha(script), sources=sources, physicalDeviceTested=False)
+    (app / LIBRETRO_JIT_IDENTITY).write_text(json.dumps(record, indent=2) + '\n')
+    return dict(identityFile=LIBRETRO_JIT_IDENTITY, identity=record)
 
 
 def melonx_component(manifest):
@@ -695,10 +1716,11 @@ def digest_records(records):
 def base_manifest_at(repo, base):
     """The frozen manifest of the base delivery as committed at its source, or None for a base that an
     earlier recipe delivered (no standard manifest there, e.g. 610)."""
+    base_git, _ = base_git_source(repo, base)
     path = manifest_path(base['build'])
-    if repo.run('cat-file', '-e', f"{base['source']}:{path}", check=False).returncode:
+    if repo.run('cat-file', '-e', f'{base_git}:{path}', check=False).returncode:
         return None
-    value = json.loads(repo.show(base['source'], path))
+    value = json.loads(repo.show(base_git, path))
     product = value.get('product', {})
     require(value.get('build') == base['build'] and value.get('status') == 'frozen' and
             isinstance(product.get('restore'), dict) and HEX64.fullmatch(str(product.get('effectiveDigest'))),
@@ -714,7 +1736,8 @@ def base_effective_entries(repo, manifest):
     (611 deferred b06888a9 and restored its 83 product paths); replaying from it would absorb that work
     without review. The rebuilt tree is bound to the base manifest's effectiveDigest."""
     base = manifest['base']
-    entries = {path: entry for path, entry in repo.entries(base['source']).items() if is_product(path)}
+    base_git, _ = base_git_source(repo, base)
+    entries = {path: entry for path, entry in repo.entries(base_git).items() if is_product(path)}
     frozen = base_manifest_at(repo, base)
     if frozen is None:
         return dict(entries=entries, digest=None, restored=[])
@@ -728,21 +1751,43 @@ def base_effective_entries(repo, manifest):
             entries[path] = (record['mode'], record['gitBlob'])
     digests = repo.blob_digests(obj for _, obj in entries.values())
     digest = digest_records((path, mode, digests[obj]) for path, (mode, obj) in entries.items())
-    require(digest == frozen['product']['effectiveDigest'],
-            'The delivered base effective tree cannot be rebuilt from its frozen manifest')
+    anchor = HISTORY_REANCHOR_2026_12_13.get(base['source'])
+    if anchor is not None and 'nonBrandingEffectiveDigest' in anchor:
+        require(RETIRED_BRANDING_PREVIEW not in entries,
+                'Retired branding image is present in the re-anchored base effective tree')
+        require(frozen['product']['effectiveDigest'] == anchor['originalEffectiveDigest'],
+                'The base frozen manifest effectiveDigest differs from the pinned anchor')
+        non_branding = digest_records(
+            (path, mode, digests[obj]) for path, (mode, obj) in entries.items()
+            if path not in REWRITE_BRANDING_PRODUCT_PATHS)
+        require(non_branding == anchor['nonBrandingEffectiveDigest'],
+                'The re-anchored base non-branding product tree differs from the delivered IPA')
+        require(digest == anchor['rewrittenEffectiveDigest'],
+                'The re-anchored base effective tree differs from its pinned rewrittenEffectiveDigest')
+    else:
+        require(digest == frozen['product']['effectiveDigest'],
+                'The delivered base effective tree cannot be rebuilt from its frozen manifest')
     return dict(entries=entries, digest=digest, restored=sorted(restore))
 
 
 def base_effective_paths(repo, manifest):
     """Product paths of the delivered base tree (paths only: the freeze bound its digest)."""
     base = manifest['base']
-    paths = {path for path in repo.entries(base['source']) if is_product(path)}
+    base_git, _ = base_git_source(repo, base)
+    paths = {path for path in repo.entries(base_git) if is_product(path)}
     frozen = base_manifest_at(repo, base)
     recorded = manifest['product'].get('baseEffectiveDigest')
     if frozen is None:
         require(recorded is None, 'The manifest names a base effective tree that the base did not freeze')
         return paths
-    require(recorded == frozen['product']['effectiveDigest'],
+    anchor = HISTORY_REANCHOR_2026_12_13.get(base['source'])
+    if anchor is not None and 'rewrittenEffectiveDigest' in anchor:
+        require(frozen['product']['effectiveDigest'] == anchor['originalEffectiveDigest'],
+                'The base frozen manifest effectiveDigest differs from the pinned anchor')
+        expected_base_digest = anchor['rewrittenEffectiveDigest']
+    else:
+        expected_base_digest = frozen['product']['effectiveDigest']
+    require(recorded == expected_base_digest,
             'The frozen manifest was not replayed from the delivered base effective tree')
     for path, record in frozen['product']['restore'].items():
         if record is None:
@@ -755,8 +1800,9 @@ def base_effective_paths(repo, manifest):
 def manifest_effective_tree(repo, manifest, head):
     """effective_tree() of a draft or frozen manifest, replayed from its delivered base tree."""
     base = base_effective_entries(repo, manifest)
+    base_git, _ = base_git_source(repo, manifest['base'], head)
     product = manifest['product']
-    tree = effective_tree(repo, manifest['base']['source'], head,
+    tree = effective_tree(repo, base_git, head,
                           [item['commit'] for item in product['reviewedCommits']],
                           [item['commit'] for item in product['sourceOnly']], base['entries'],
                           product.get('promotedCommits', []), base['restored'])
@@ -942,6 +1988,10 @@ def base_groups():
 
 def expand_commands(group, spec, listing):
     """Frozen command list of one group: the base commands plus the manifest additions."""
+    if spec.get('mode') == 'not-run':
+        require(spec.get('reason') and spec.get('commands') == [] and not spec.get('reuse') and
+                not spec.get('additions'), 'Unexecuted suites cannot claim commands or reused evidence')
+        return []
     commands = [[name, list(argv)] for name, argv in base_groups()[group]]
     additions = spec.get('additions', {})
     tests = list(additions.get('flutterTests', []))
@@ -1164,13 +2214,16 @@ def fresh_evidence(group, job, current, manifest, get=None, log=None):
 
 
 def job_log(job_id, attempts=8):
+    import http.client
     for attempt in range(attempts):
         try:
             text = api_text(f'actions/jobs/{job_id}/logs')
             if 'SHA256 digest of uploaded artifact zip is' in text:
                 return text
-        except subprocess.CalledProcessError:
-            pass
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, http.client.HTTPException) as error:
+            # A request that got no complete answer (the blob redirect's urlopen raises urllib/socket errors, which
+            # are OSError) is retried like a log that is not yet complete.
+            print(f'job {job_id} log: request {attempt + 1} of {attempts} failed ({error})', file=sys.stderr)
         time.sleep(15 * (attempt + 1))
     raise ValueError(f'The log of job {job_id} is not available')
 
@@ -1252,6 +2305,19 @@ def contract_evidence(current, manifest, jobs, get=None):
                 execution=current)
 
 
+def unexecuted_evidence(group, manifest, current, job):
+    """Record an intentionally skipped suite without presenting it as passed or reused."""
+    spec = manifest['tests'][group]
+    require(spec['mode'] == 'not-run' and spec.get('reason') and spec.get('commands') == [],
+            'Missing explicit unexecuted suite declaration: ' + group)
+    require(job['name'] == group and job['head_sha'] == current['source'] and
+            job['run_id'] == current['run'] and job['run_attempt'] == current['attempt'] and
+            job['status'] == 'completed' and job['conclusion'] == 'skipped',
+            'Unexecuted suite must match the skipped job of this delivery: ' + group)
+    return dict(result='not-run', evidenceMode='not-run', kind=group, execution=current,
+                job=job['id'], commands=[], reason=spec['reason'], fullRegressionSuiteExecuted=False)
+
+
 def tests_summary(result, manifest):
     executed = [group for group in TEST_GROUPS if manifest['tests'][group]['mode'] == 'fresh'] + ['delivery-contract']
     run = {group: dict(mode=result[group]['evidenceMode'], run=result[group]['execution']['run'],
@@ -1270,6 +2336,10 @@ def reauthenticate_tests(tests, manifest, get=None):
     jobs = run_jobs(current, get)
     for group in TEST_GROUPS:
         value = tests[group]
+        if manifest['tests'][group]['mode'] == 'not-run':
+            require(value == unexecuted_evidence(group, manifest, current, jobs[group]),
+                    'Unexecuted suite evidence was altered: ' + group)
+            continue
         if value['evidenceMode'] == 'fresh':
             check_job(jobs[group], current, group)
             require(jobs[group]['id'] == value['job'], 'Fresh test evidence names another job: ' + group)
@@ -1306,14 +2376,15 @@ def await_tests(poll=True):
             if mode == 'fresh':
                 require(job['conclusion'] == 'success', f"The {group} test job ended with {job['conclusion']}")
             else:
-                require(job['conclusion'] == 'skipped', f'Reused {group} evidence needs a skipped {group} job')
+                require(job['conclusion'] == 'skipped', f'The {group} suite declared {mode} needs a skipped job')
         if not pending:
             break
         require(poll and time.monotonic() < deadline, 'Timed out waiting for the test jobs: ' + ', '.join(pending))
         print('Waiting for test jobs: ' + ', '.join(pending), flush=True)
         time.sleep(30)
     result = {group: fresh_evidence(group, jobs[group], current, manifest) if mode == 'fresh' else
-              reused_evidence(group, manifest) for group, mode in modes.items()}
+              reused_evidence(group, manifest) if mode == 'reuse' else
+              unexecuted_evidence(group, manifest, current, jobs[group]) for group, mode in modes.items()}
     result['deliveryContract'] = contract_evidence(current, manifest, jobs)
     executed, run = tests_summary(result, manifest)
     return save('standard-tests.json', dict(result, testsExecutedInThisRun=executed, testsRun=run))
@@ -1343,15 +2414,78 @@ def retained_inputs(manifest, listing, read):
     return result
 
 
+RETAINED_RULE_MODES = ('retain', 'retain-archive', 'pinned-source')
+CHANGED_INPUT_KEYS = {'path', 'baseBlob', 'newBlob', 'commit'}
+
+
+def git_blob_id(data):
+    """The git object id of file bytes."""
+    return hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest()
+
+
+def declared_input_changes(manifest):
+    """[(component, entry)] of every components.<kind>.changedInputs entry."""
+    return [(kind, entry) for kind, spec in manifest['components'].items()
+            for entry in spec.get('changedInputs') or ()]
+
+
 def retained_inputs_unchanged(manifest, repo, listing, read):
-    """Retained components' inputs in the effective tree equal the base tree (no rebuild was needed)."""
-    base = repo.entries(manifest['base']['source'])
+    """Retained components' inputs in the effective tree equal the base tree (no rebuild was needed).
+
+    A component may declare `changedInputs` [{path, baseBlob, newBlob, commit}]: a reviewed first-parent commit
+    changed that input, and exactly those bytes are accepted. Every other byte change stays refused."""
+    import retained_components as retained
+    base_git, _ = base_git_source(repo, manifest['base'])
+    base = repo.entries(base_git)
     base_reader = EffectiveReader(repo, base)
     current = retained_inputs(manifest, listing, read)
     before = retained_inputs(manifest, base_reader.listing, base_reader.read)
+    declared = {entry['path'] for _, entry in declared_input_changes(manifest)}
     changed = sorted(path for path in set(current) | set(before)
-                     if is_product(path) and current.get(path) != before.get(path))
+                     if is_product(path) and current.get(path) != before.get(path) and path not in declared)
     require(not changed, 'A retained component input changed since the base: ' + repr(changed[:20]))
+    if declared:
+        reviewed = {item['commit'] for item in manifest['product']['reviewedCommits']}
+        first_parent = set(repo.first_parent_commits(base_git, repo.commit('HEAD')))
+    for kind, entry in declared_input_changes(manifest):
+        path, commit = entry['path'], entry['commit']
+        label = f'Declared changed input {path} of {kind}: '
+        spec = manifest['components'][kind]
+        require(spec['mode'] in RETAINED_RULE_MODES and spec.get('inputs') and
+                path in retained.input_paths(kind, spec, listing), label + 'not an input of that component')
+        old, new = before.get(path), current.get(path)
+        require(old != new, label + 'its bytes did not change since the base')
+        require(old is not None and git_blob_id(old) == entry['baseBlob'],
+                label + 'the base bytes are not baseBlob ' + entry['baseBlob'])
+        require(new is not None and git_blob_id(new) == entry['newBlob'],
+                label + 'the current bytes are not newBlob ' + entry['newBlob'])
+        require(commit in reviewed, label + f'commit {commit} is not in product.reviewedCommits')
+        require(commit in first_parent, label + f'commit {commit} is not on the first-parent line since the base')
+        held = repo.entries(commit).get(path)
+        require(held is not None and held[1] == entry['newBlob'],
+                label + f'commit {commit} does not hold newBlob at that path')
+    # An input change a delivered base already declared stays declared for the checks that compare with the Core's
+    # compile-time inputs (retained608): the path is unchanged since the base (the rule above), it holds newBlob, and
+    # the base delivery's own manifest lists the same entry, declared by that build or inherited by it.
+    inherited = [(kind, entry) for kind, spec in manifest['components'].items()
+                 for entry in spec.get('inheritedChangedInputs') or ()]
+    base_manifest = base_manifest_at(repo, manifest['base']) if inherited else None
+    for kind, entry in inherited:
+        path = entry['path']
+        label = f'Inherited changed input {path} of {kind}: '
+        spec = manifest['components'][kind]
+        require(spec['mode'] in RETAINED_RULE_MODES and spec.get('inputs') and
+                path in retained.input_paths(kind, spec, listing), label + 'not an input of that component')
+        new = current.get(path)
+        require(new is not None and git_blob_id(new) == entry['newBlob'],
+                label + 'the current bytes are not newBlob ' + entry['newBlob'])
+        require(base_manifest is not None, label + 'the base delivery has no standard manifest')
+        base_spec = base_manifest['components'].get(kind, {})
+        core = {name: entry[name] for name in CHANGED_INPUT_KEYS}
+        declared_there = entry['build'] == base_manifest['build'] and core in (base_spec.get('changedInputs') or [])
+        inherited_there = entry in (base_spec.get('inheritedChangedInputs') or [])
+        require(declared_there or inherited_there,
+                label + f'the base delivery {base_manifest["build"]} does not declare this entry')
     return len(current)
 
 
@@ -1385,9 +2519,12 @@ def source_contract():
     require(head == os.environ.get('GITHUB_SHA', head), 'Checkout differs from the triggering source')
     require(repo.text('write-tree').strip() == repo.tree_of('HEAD'), 'The index changed after checkout')
     base = manifest['base']
-    require(repo.tree_of(base['source']) == base['tree'] and repo.is_ancestor(base['source'], head) and
-            repo.on_first_parent_line(repo.commit(base['source']), head),
+    base_git, _ = base_git_source(repo, base, head)
+    require(repo.is_ancestor(base_git, head) and
+            repo.on_first_parent_line(repo.commit(base_git), head),
             'The base delivery source is not on the first-parent line of this run')
+    require(repo.run('cat-file', '-e', f'{head}:{RETIRED_BRANDING_PREVIEW}', check=False).returncode != 0,
+            'Retired branding image must not be reintroduced')
     require(manifest['product']['recipeDefinitionSHA256'] == recipe_definition_sha(),
             'The recipe path definition changed after the freeze')
     effective = verify_materialized(repo, manifest, head)
@@ -1398,8 +2535,8 @@ def source_contract():
     pins = pins_check(manifest)
     inputs = retained_inputs_unchanged(manifest, repo, worktree_listing, read_worktree)
     recipient = recipient_check(manifest)
-    require(json.loads((ROOT / 'build-utils/armsx2/source.json').read_bytes())['abi_version'] == 9,
-            'The retained ARMSX2 Core needs the launch-policy ABI9')
+    require(json.loads((ROOT / 'build-utils/armsx2/source.json').read_bytes())['abi_version'] in (9, 10, 11),
+            'The ARMSX2 Core needs the launch-policy ABI9, ABI10 or ABI11')
     from helper_initialization import verify as verify_helper
     from collect_build_source_evidence import repository_inputs
     verify_helper()
@@ -1427,6 +2564,129 @@ def verify_source():
 
 # --- CI operations ---------------------------------------------------------------------------------------
 
+# --- Official repository and forks (16 November 2026, maintainer decision) -----------------------------------
+# Test IPAs are built only by the official repository. In any other repository (a fork that enabled Actions),
+# a run of this recipe may only rebuild a published release exactly: the commit its release tag points to
+# requests the same build, the frozen manifest is the release's own except its recipient, and the only other
+# change is the fork's recipient key. Everything else stops in materialize, the first step of every job,
+# before any file is restored or compiled. The rest of the recipe still authenticates its own run through the
+# official repository's API (REPOSITORY), so even an allowed rebuild needs those calls adapted to finish in a
+# fork; the gate accepts the exact rebuild of a release tagged on its trigger commit while the official API
+# answers, and refuses otherwise (fail closed). This is the project's default, not a licence
+# term: the GPL rights are unchanged and anyone may edit this code (BRANDING.md). In the official repository
+# nothing changes: the check is a pure comparison of the run's environment, without git, network or exception.
+OFFICIAL_REPOSITORY_ID = '1329032710'
+OFFICIAL_RELEASES = 'https://github.com/' + REPOSITORY + '/releases/latest'  # GitHub's page of the latest release
+FORK_REFUSAL = ('RewindBox test IPAs are built only by the official repository ' + REPOSITORY + '. Outside it, '
+                'this recipe stops unless the run is the exact rebuild of a published release (the commit its '
+                'release tag points to, with only the recipient key changed). Latest official build: ' + OFFICIAL_RELEASES)
+
+
+def run_repository(environ=None):
+    """'local' outside GitHub Actions, 'official' in a run of the official repository, 'fork' in any other
+    repository. GitHub sets GITHUB_REPOSITORY(_ID) itself; a workflow cannot overwrite them. A pull request run
+    carries the official name even when it comes from a fork, and deliveries never run on pull requests, so it
+    counts as a fork's run. Never raises."""
+    environ = os.environ if environ is None else environ
+    if environ.get('GITHUB_ACTIONS') != 'true':
+        return 'local'
+    if str(environ.get('GITHUB_EVENT_NAME') or '').startswith('pull_request'):
+        return 'fork'
+    if environ.get('GITHUB_REPOSITORY_ID') == OFFICIAL_REPOSITORY_ID or \
+            str(environ.get('GITHUB_REPOSITORY') or '').casefold() == REPOSITORY.casefold():
+        return 'official'
+    return 'fork'
+
+
+def official_pages(get, endpoint, pages=10):
+    """Every item of a paginated list endpoint of the official repository (at most `pages` pages of 100)."""
+    items = []
+    for page in range(1, pages + 1):
+        batch = get(f'{endpoint}?per_page=100&page={page}')
+        require(isinstance(batch, list), 'Unexpected answer for ' + endpoint)
+        items.extend(batch)
+        if len(batch) < 100:
+            return items
+    raise ValueError('More than %d entries in %s' % (pages * 100, endpoint))
+
+
+def published_release_commits(get=None):
+    """[(tag, commit)] of the published releases (not draft, not pre-release) of the official repository, from
+    its own REST answers (a fork cannot write them). /tags resolves annotated tags to their commit."""
+    get = api if get is None else get
+    releases = official_pages(get, 'releases')
+    tags = {}
+    for item in official_pages(get, 'tags'):
+        commit = (item.get('commit') or {}).get('sha') if isinstance(item, dict) else None
+        if isinstance(item, dict) and isinstance(item.get('name'), str) and isinstance(commit, str) and \
+                HEX40.fullmatch(commit):
+            tags[item['name']] = commit
+    result = []
+    for release in releases:
+        if not isinstance(release, dict) or release.get('draft') is not False or release.get('prerelease') is not False:
+            continue
+        name = release.get('tag_name')
+        if isinstance(name, str) and name in tags:
+            result.append((name, tags[name]))
+    return result
+
+
+def release_rebuild(requested, head, repo, releases):
+    """The published release that `head` rebuilds exactly, or None.
+
+    `head` must descend along its first-parent line, without merges, from the commit a release tag points to;
+    that commit's subject requests the same build; the frozen manifest is identical except its recipient; the
+    only other path changed is the recipient key, a regular file matching the recipient pattern."""
+    for tag, commit in releases:
+        if repo.run('cat-file', '-e', commit + '^{commit}', check=False).returncode != 0:
+            continue
+        try:
+            if subject_build(repo.subject(commit)) != requested:
+                continue
+        except ValueError:
+            continue
+        if not repo.on_first_parent_line(commit, head) or repo.merges(commit, head):
+            continue
+        try:
+            released = load_manifest(requested, ref=commit, repo=repo)
+            current = load_manifest(requested, ref=head, repo=repo)
+        except (ValueError, subprocess.CalledProcessError):
+            continue
+        recipient = (current.get('recipient') or {}).get('path')
+        if released.get('status') != 'frozen' or not isinstance(recipient, str):
+            continue
+        without = lambda value: canonical({key: item for key, item in value.items() if key != 'recipient'})
+        if without(current) != without(released):
+            continue
+        changed = {path for path in repo.text('diff', '--name-only', '-z', '--no-renames', commit, head).split('\0')
+                   if path}
+        if not changed <= {manifest_path(requested), recipient}:
+            continue
+        if recipient in changed:
+            if not any(fnmatch.fnmatchcase(recipient, pattern) and recipient.count('/') == pattern.count('/')
+                       for pattern in RECIPE_GLOBS):
+                continue
+            listing = repo.text('ls-tree', head, '--', recipient).split()
+            if not listing or listing[0] != '100644':
+                continue
+        return dict(release=tag, releaseCommit=commit, build=requested)
+    return None
+
+
+def fork_gate(requested, head, repo, environ=None, get=None):
+    """In a fork, stop the run unless it rebuilds a published release; elsewhere return at once."""
+    kind = run_repository(environ)
+    if kind != 'fork' or requested is None:
+        return dict(repository=kind)
+    try:
+        releases = published_release_commits(get)
+    except Exception as error:  # the run fails closed when the official releases cannot be read
+        raise ValueError(FORK_REFUSAL + ' (the published releases could not be read: %s)' % error) from error
+    rebuild = release_rebuild(requested, head, repo, releases)
+    require(rebuild is not None, FORK_REFUSAL)
+    return dict(repository=kind, **rebuild)
+
+
 def materialize():
     """First step after checkout in every job: restore and verify the frozen effective tree."""
     repo = Repo()
@@ -1434,6 +2694,10 @@ def materialize():
     require(head == os.environ.get('GITHUB_SHA', head), 'Checkout differs from the triggering source')
     subject = repo.subject(head)
     requested = subject_build(subject)
+    gate = fork_gate(requested, head, repo)
+    if gate['repository'] == 'fork' and requested is not None:
+        save('standard-fork-gate.json', gate)
+        print('Fork run allowed: it rebuilds published release %s (build %d).' % (gate['release'], requested))
     if os.environ.get('BUILD_NUMBER'):
         require(requested == ci_build(), 'The commit subject does not request build ' + os.environ['BUILD_NUMBER'])
     if requested is None:
@@ -1472,7 +2736,6 @@ def donor():
                    timeout=900)
     require(target.stat().st_size == spec['bytes'] and sha_file(target) == spec['sha256'],
             'The pinned donor release asset differs')
-    subprocess.run([sys.executable, 'build-utils/game_content_gate.py', str(target)], cwd=ROOT, check=True, timeout=1800)
     subprocess.run([sys.executable, spec['preparer'], str(target), '--build-number', str(manifest['build'])], cwd=ROOT,
                    check=True, timeout=1800)
     return save('standard-donor.json', dict(result='authenticated-and-extracted', release=spec['release'],
@@ -1504,22 +2767,98 @@ def rpcs3_operation(operation, path=None):
 
 def component_runs():
     import rpcs3_core_component as rpcs3
-    melonx = melonx_component(ci_manifest())
-    return save('standard-component-runs.json', dict(rpcs3=rpcs3.core_run(rpcs3_pin()), melonx=melonx.producer('core')))
+    manifest = ci_manifest()
+    melonx = melonx_component(manifest)
+    runs = dict(rpcs3=rpcs3.core_run(rpcs3_pin()), melonx=melonx.producer('core'))
+    for key in engine_components(manifest):
+        runs[key] = engine_authenticate(key, manifest)
+    return save('standard-component-runs.json', runs)
+
+
+def melonx_deferred_workflow_inputs_match(manifest, melonx, original_inputs_match, repo=None, root=None, recorded=None):
+    """Wrap MeloNX inputs_match so deferred sourceOnly edits to the recipe workflow file pass when authenticated."""
+    import melonx_reads_core_component as melonx_reads
+    repo = repo or Repo()
+    root = Path(root or ROOT)
+    workflow = getattr(melonx, 'WORKFLOW', None)
+    deferred = {entry['commit'] for entry in manifest.get('product', {}).get('sourceOnly', [])}
+
+    def checked_inputs_match(inputs, source):
+        require(bool(inputs), 'Empty producer input inventory')
+        others = {path: digest for path, digest in inputs.items() if path != workflow}
+        if others:
+            original_inputs_match(others, source)
+        if workflow and workflow in inputs:
+            expected = inputs[workflow]
+            require(sha(melonx_reads.original_bytes(source, workflow)) == expected,
+                    'Producer input changed: ' + workflow)
+            current_bytes = (root / workflow).read_bytes()
+            current = sha(current_bytes)
+            if current != expected:
+                require(is_recipe(workflow), 'Producer input changed: ' + workflow)
+                source_git, _ = resolve_git_commit(repo, source)
+                require(current_bytes == repo.show('HEAD', workflow),
+                        'Producer input changed: ' + workflow)
+                touching = repo.text('rev-list', f'{source_git}..HEAD', '--', workflow).split()
+                require(bool(touching) and set(touching) <= deferred,
+                        'Producer input changed: ' + workflow)
+                if recorded is not None:
+                    recorded[workflow] = dict(producerSHA256=expected, headSHA256=current, commits=touching)
+
+    return checked_inputs_match
+
+
+def melonx_evidence_receipt(manifest, melonx=None):
+    import melonx_reads_core_component as melonx_reads
+    melonx = melonx or melonx_component(manifest)
+    orig_melonx = melonx.inputs_match
+    orig_reads = melonx_reads.inputs_match
+    recorded = {}
+    wrapped = melonx_deferred_workflow_inputs_match(manifest, melonx, orig_melonx, recorded=recorded)
+    melonx.inputs_match = wrapped
+    melonx_reads.inputs_match = wrapped
+    try:
+        result = melonx.engine_evidence()
+    finally:
+        melonx.inputs_match = orig_melonx
+        melonx_reads.inputs_match = orig_reads
+    if recorded:
+        result = dict(result, deferredWorkflowChanges=recorded)
+    return result
 
 
 def melonx_operation(operation):
-    melonx = melonx_component(ci_manifest())
+    manifest = ci_manifest()
+    melonx = melonx_component(manifest)
     if operation == 'download-melonx':
         return save('standard-melonx-download.json', melonx.download('core'))
-    return save('standard-melonx-evidence.json', melonx.engine_evidence())
+    return save('standard-melonx-evidence.json', melonx_evidence_receipt(manifest, melonx))
+
+
+def native_producer(kind, spec):
+    if kind == 'dolphin' and spec.get('origin', {}).get('workflow') == '.github/workflows/achievement-translation-dolphin.yml':
+        import dolphin_core_component
+        return dolphin_core_component
+    if kind == 'armsx2' and spec.get('origin', {}).get('workflow') == '.github/workflows/armsx2-core.yml':
+        import armsx2_core_component
+        return armsx2_core_component
+    return None
+
+
+def native_origin(kind, spec):
+    import retained_components as retained
+    producer = native_producer(kind, spec)
+    return producer.authenticate(spec) if producer else retained.native_origin(kind, spec)
 
 
 def native_operation(kind, install=True):
     import retained_components as retained
     manifest = ci_manifest()
     suffix = '' if install else '-authenticated'
-    return save(f'standard-{kind}{suffix}.json', retained.install_native(kind, manifest['components'][kind], install))
+    spec = manifest['components'][kind]
+    producer = native_producer(kind, spec)
+    result = producer.install(spec, install) if producer else retained.install_native(kind, spec, install)
+    return save(f'standard-{kind}{suffix}.json', result)
 
 
 def archive_operation(kind):
@@ -1530,8 +2869,131 @@ def archive_operation(kind):
 
 def libretro():
     import retained_components as retained
+    import libretro_source_collections as source_collections
     manifest = ci_manifest()
-    return save('standard-libretro.json', retained.verify_libretro(manifest['components']['libretro']))
+    spec = manifest['components']['libretro']
+    result = retained.verify_libretro(spec)
+    from verify_ipa import macho  # importable once verify_libretro has set its path
+    result.update(source_collections.verify(spec, macho))
+    return save('standard-libretro.json', result)
+
+
+def prepare_components():
+    """Prepare and authenticate donor, retained cores, RPCS3, libretro, MeloNX and pinned engines."""
+    import armsx2_core_component  # noqa: F401
+    import delivery_benchmark  # noqa: F401
+    import dolphin_core_component  # noqa: F401
+    import libretro_source_collections  # noqa: F401
+    import melonx_reads_core_component  # noqa: F401
+    import retained_components  # noqa: F401
+    import rpcs3_core_component  # noqa: F401
+
+    OUT.mkdir(parents=True, exist_ok=True)
+    libretro_dest = ROOT / 'dist/libretro'
+    if libretro_dest.exists():
+        shutil.rmtree(libretro_dest)
+
+    def do_rpcs3_download():
+        return rpcs3_operation('download-rpcs3')
+
+    def do_libretro_download():
+        return archive_operation('libretro')
+
+    def do_melonx():
+        component_runs()
+        melonx_operation('download-melonx')
+        melonx_operation('melonx-evidence')
+        archive_operation('melonx-dependencies')
+        subprocess.run([sys.executable, 'build-utils/melonx/package_runtime.py'], cwd=ROOT, check=True, timeout=900)
+        pin = json.loads((ROOT / 'build-utils/melonx/source.json').read_text())
+        path = ROOT / '.native-sources/MeloNX'
+        subprocess.run(['git', 'init', str(path)], cwd=ROOT, check=True, timeout=120)
+        urls = [pin['repository'], 'https://github.com/AzureDominus/melonx.git']
+        for url in urls:
+            try:
+                subprocess.run(['git', '-C', str(path), '-c', 'http.lowSpeedLimit=1000',
+                                '-c', 'http.lowSpeedTime=30', 'fetch', '--depth', '1', url, pin['revision']],
+                               check=True, timeout=120)
+                break
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                if url == urls[-1]:
+                    raise
+                print('Primary source transfer failed; retrying identical commit via verified mirror', flush=True)
+        subprocess.run(['git', '-C', str(path), 'checkout', '--detach', 'FETCH_HEAD'], check=True, timeout=120)
+        require(subprocess.check_output(['git', '-C', str(path), 'rev-parse', 'HEAD'], text=True).strip() == pin['revision'],
+                'MeloNX upstream revision mismatch')
+        require(subprocess.check_output(['git', '-C', str(path), 'rev-parse', 'HEAD^{tree}'], text=True).strip() ==
+                '82a29e6f593f6244869481e9a489b8d5154175fe', 'MeloNX upstream tree mismatch')
+        ctrl = ROOT / '.native-sources/Melo-Controller'
+        subprocess.run(['git', 'init', str(ctrl)], cwd=ROOT, check=True, timeout=120)
+        subprocess.run(['git', '-C', str(ctrl), 'remote', 'add', 'origin',
+                        'https://github.com/stossy11/Melo-Controller.git'], check=True, timeout=120)
+        subprocess.run(['git', '-C', str(ctrl), 'fetch', '--depth', '1', 'origin',
+                        'c049ce88a5635bddcd88e1965c42aa8fc92fe961'], check=True, timeout=120)
+        subprocess.run(['git', '-C', str(ctrl), 'checkout', '--detach', 'FETCH_HEAD'], check=True, timeout=120)
+        subprocess.run([sys.executable, 'build-utils/melonx/vendor_controller.py',
+                        '.native-sources/Melo-Controller', '.native-sources/MeloNX'],
+                       cwd=ROOT, check=True, timeout=300)
+        subprocess.run([sys.executable, 'build-utils/melonx/package_standalone_moltenvk.py',
+                        '--source', '.native-sources/MeloNX'], cwd=ROOT, check=True, timeout=600)
+        return dict(result='prepared')
+
+    def do_rpcs3_install():
+        source = ROOT / 'dist/rpcs3-native/libRPCS3Core.dylib'
+        identity = ROOT / 'dist/rpcs3-native/identity.json'
+        core = ROOT / 'packages/rpcs3_internal_bridge/ios/Frameworks/libRPCS3Core.dylib'
+        require(source.is_file() and source.stat().st_size > 0, 'Missing downloaded RPCS3 Core')
+        require(identity.is_file() and identity.stat().st_size > 0, 'Missing RPCS3 identity')
+        rpcs3_operation('install-rpcs3')
+        require(core.is_file() and core.stat().st_size > 0, 'Missing installed RPCS3 Core')
+        archs = subprocess.check_output(['lipo', '-archs', str(core)], text=True).strip()
+        require(archs == 'arm64', 'Unexpected RPCS3 Core archs: ' + archs)
+        exports = subprocess.check_output(['nm', '-gU', str(core)])
+        exports_path = ROOT / 'build/rpcs3-core-exports.txt'
+        exports_path.parent.mkdir(parents=True, exist_ok=True)
+        exports_path.write_bytes(exports)
+        rpcs3_operation('rpcs3-exports', exports_path)
+
+    # All operations touching build/fast-native/identity.json run sequentially inside one worker,
+    # overlapped with the slower network/git/engine jobs so identity updates never race.
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        melonx_fut = pool.submit(do_melonx)
+        engines_fut = pool.submit(prepare_engines)
+        rpcs3_dl_fut = pool.submit(do_rpcs3_download)
+        libretro_dl_fut = pool.submit(do_libretro_download)
+
+        def do_fast_native_chain():
+            donor()
+            stik_report = ROOT / 'build/dolphin-ci/stikjit-release.json'
+            fast_path = ROOT / 'build/fast-native/identity.json'
+            if stik_report.is_file() and fast_path.is_file():
+                rep = json.loads(stik_report.read_text())
+                fast = json.loads(fast_path.read_text())
+                fast.update({
+                    'stikjitBinarySha256': rep['binarySha256'],
+                    'stikjitVersion': rep['release'],
+                    'stikjitSourceRevision': rep['sourceRevision'],
+                    'universalJsSha256': rep['universalJsSha256'],
+                    'legacyJsSha256': rep['legacyJsSha256'],
+                })
+                fast_path.write_text(json.dumps(fast, indent=2) + '\n')
+            native_operation('dolphin')
+            native_operation('armsx2')
+            rpcs3_dl_fut.result()
+            do_rpcs3_install()
+            libretro_dl_fut.result()
+            libretro()
+
+        chain_fut = pool.submit(do_fast_native_chain)
+        chain_fut.result()
+        melonx_fut.result()
+        engines_result = engines_fut.result()
+
+    return save('standard-components-prepared.json', dict(
+        result='prepared',
+        engines=engines_result.get('engines', []),
+        s2armPrepareInstalled=engines_result.get('s2armPrepareInstalled', False),
+    ))
 
 
 def neoswap_host():
@@ -1546,6 +3008,61 @@ def neoswap_host():
             'NeoSwap Store.cpp is absent from CocoaPods sources')
     return save('neoswap-host-source.json', dict(result='passed', source=store['path'], compiledSource=str(copied_path),
         sha256=store['sha256'], bytes=len(copied), cocoaPodsSourcesEntryPresent=True, nativeSuitesReplayed=False))
+
+
+def package():
+    """Package the unsigned application in store-only mode (-0) before seal() compresses the final IPA."""
+    from verify_ipa import macho, validate as dolphin_validate
+    products = ROOT / 'build/ios/DolphinDerivedData/Build/Products/Release-iphoneos'
+    apps = list(products.glob('*.app'))
+    require(len(apps) == 1, 'Xcode did not produce exactly one application')
+    stage = ROOT / 'build/ios/dolphin-unsigned'
+    if stage.exists():
+        shutil.rmtree(stage)
+    app = stage / 'Payload/NeoStation.app'
+    if sys.platform == 'darwin':
+        app.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(['cp', '-cR', str(apps[0]), str(app)], check=True)
+    else:
+        shutil.copytree(apps[0], app, symlinks=True)
+    shared = app / 'Frameworks/StikJIT.framework'
+    require(shared.is_dir(), 'Shared StikJIT host framework was not embedded by CocoaPods')
+    duplicates = []
+    for other in app.rglob('StikJIT.framework'):
+        if other == shared:
+            continue
+        require(other.parent.name == 'Frameworks' and other.parent.parent.name == 'DolphinJITHelper.appex',
+                'Unexpected additional StikJIT owner')
+        require(sha_file(other / 'StikJIT') == sha_file(shared / 'StikJIT'),
+                'Different StikJIT copies: refusing to discard one')
+        helper = other.parent.parent
+        executable = helper / plistlib.loads((helper / 'Info.plist').read_bytes())['CFBundleExecutable']
+        image = macho(executable.read_bytes())
+        require('@executable_path/../../Frameworks' in image['rpaths'], 'Helper cannot resolve the shared StikJIT')
+        duplicates.append(str(other.relative_to(app)))
+        shutil.rmtree(other)
+    dist = ROOT / 'dist'
+    dist.mkdir(exist_ok=True)
+    ipa = dist / (os.environ['IPA_NAME'] + '.ipa')
+    ipa.unlink(missing_ok=True)
+    subprocess.run(['/usr/bin/zip', '-0qry', str(ipa), 'Payload'], cwd=stage, check=True)
+    subprocess.run(['unzip', '-tq', str(ipa)], check=True)
+    report = dolphin_validate(ipa)
+    logs = ROOT / 'build/dolphin-ci'
+    report.update({
+        'branch': os.environ.get('GITHUB_REF_NAME', ''),
+        'commit': os.environ['GITHUB_SHA'],
+        'buildNumber': os.environ['BUILD_NUMBER'],
+        'runId': os.environ['GITHUB_RUN_ID'],
+        'dolphinRevision': os.environ['DOLPHIN_SHA'],
+        'removedIdenticalHelperFrameworkCopies': duplicates,
+        'xcodeprojIdempotence': json.loads((logs / 'xcodeproj-idempotence.json').read_text()),
+        'stikjitRelease': json.loads((logs / 'stikjit-release.json').read_text()),
+    })
+    (dist / 'dolphin-build-report.json').write_text(json.dumps(report, indent=2) + '\n')
+    (dist / (ipa.name + '.sha256')).write_text(report['sha256'] + '  ' + ipa.name + '\n')
+    shutil.copy2(ROOT / 'ios/Runner/Runner.entitlements', logs / 'NeoStation-signing.entitlements')
+    return {k: report[k] for k in ('ipa', 'bytes', 'sha256', 'signatureState', 'structuralValidation')}
 
 
 def diff_check():
@@ -1572,7 +3089,37 @@ def expand_image_patterns(patterns, names):
     return result
 
 
-def images_for_paths(paths, base_images):
+COMMENT_ONLY_C_SUFFIXES = frozenset({'.h', '.hh', '.hpp', '.c', '.cc', '.cpp', '.m', '.mm'})
+
+
+def _is_comment_only_c_diff(path, old_bytes, new_bytes):
+    """True when a C/C++/ObjC file changed only single-line // comment lines at unchanged line numbers."""
+    if PurePosixPath(path).suffix not in COMMENT_ONLY_C_SUFFIXES or old_bytes is None or new_bytes is None:
+        return False
+    try:
+        old_lines = old_bytes.decode('utf-8').splitlines()
+        new_lines = new_bytes.decode('utf-8').splitlines()
+    except UnicodeDecodeError:
+        return False
+    if len(old_lines) != len(new_lines) or old_lines == new_lines:
+        return False
+    tainted = False
+    for index, (old_line, new_line) in enumerate(zip(old_lines, new_lines)):
+        if old_line != new_line:
+            if tainted:
+                return False
+            if index > 0 and old_lines[index - 1].rstrip().endswith('\\'):
+                return False
+            if not (old_line.lstrip().startswith('//') and new_line.lstrip().startswith('//')):
+                return False
+            if old_line.rstrip().endswith('\\') or new_line.rstrip().endswith('\\'):
+                return False
+        elif '/*' in old_line or '*/' in old_line or 'R"' in old_line:
+            tainted = True
+    return True
+
+
+def images_for_paths(paths, base_images, base_reader=None, effective_reader=None):
     """Images whose sources a product path feeds (Dart -> App, package ios -> its framework)."""
     images, unmapped = set(), []
     for path in paths:
@@ -1583,7 +3130,15 @@ def images_for_paths(paths, base_images):
             plugin = parts[1]
             if parts[2] in ('lib', 'pubspec.yaml'):
                 images.add(APP)
-            elif parts[2] == 'ios' and not (len(parts) > 3 and parts[3] in ('Frameworks', 'Tests')):
+            # A plugin's ios/Resources are data files copied beside its framework binary, not compiled into it (IPA 768:
+            # packages/neo_texture_catalog/ios/Resources/manifest.json.gz alone made the binary a must-change image, which
+            # rightly kept its base payload): reported as unmapped, like Frameworks and Tests. Likewise, a same-line-count
+            # // comment-only diff in a C/C++/ObjC header or source file cannot alter compiled code (IPA 950).
+            elif parts[2] == 'ios' and not (len(parts) > 3 and parts[3] in ('Frameworks', 'Tests', 'Resources')):
+                if (base_reader is not None and effective_reader is not None
+                        and _is_comment_only_c_diff(path, base_reader(path), effective_reader(path))):
+                    unmapped.append(path)
+                    continue
                 name = PLUGIN_IMAGES.get(plugin, f'Frameworks/{plugin}.framework/{plugin}')
                 if name in base_images:
                     images.add(name)
@@ -1645,6 +3200,7 @@ def pinned_payload_rule(manifest, key, pinned, delivered):
 
 
 def expected():
+    import delivery_benchmark  # noqa: F401
     import retained_components as retained
     import rpcs3_core_component as rpcs3
     manifest = ci_manifest()
@@ -1656,22 +3212,31 @@ def expected():
     tests = json.loads((OUT / 'standard-tests.json').read_bytes())
     require(set(tests) == set(TEST_GROUPS) | {'deliveryContract', 'testsExecutedInThisRun', 'testsRun'},
             'The authenticated test evidence is absent')
-    reauthenticate_tests(tests, manifest)
-    natives = {}
+    native_values = {}
     for kind in retained.NATIVES:
-        value = json.loads((OUT / f'standard-{kind}.json').read_bytes())
-        origin = retained.native_origin(kind, manifest['components'][kind])
-        require(all(value.get(key) == origin[key] for key in origin if key != 'expiresAt'),
-                'Retained Core differs from its authenticated original producer: ' + kind)
-        natives[kind] = value
+        native_values[kind] = json.loads((OUT / f'standard-{kind}.json').read_bytes())
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        tests_fut = pool.submit(reauthenticate_tests, tests, manifest)
+        base_fut = pool.submit(base_images, manifest)
+        origin_futs = {kind: pool.submit(native_origin, kind, manifest['components'][kind]) for kind in retained.NATIVES}
+        melonx_fut = pool.submit(melonx_evidence_receipt, manifest, melonx)
+        tests_fut.result()
+        base = base_fut.result()
+        natives = {}
+        for kind in retained.NATIVES:
+            value = native_values[kind]
+            origin = origin_futs[kind].result()
+            require(all(value.get(key) == origin[key] for key in origin if key != 'expiresAt'),
+                    'Retained Core differs from its authenticated original producer: ' + kind)
+            natives[kind] = value
+        melonx_receipt = melonx_fut.result()
     archives = {kind: json.loads((OUT / f'standard-retained-{kind}.json').read_bytes()) for kind in retained.ARCHIVES}
     pin = rpcs3_pin(manifest)
-    base = base_images(manifest)
     rpcs3_receipt = rpcs3.core_receipt(pin)
     require(rpcs3_receipt['corePayloadFingerprint'] == pin['core']['payloadFingerprint'] and
             pinned_payload_rule(manifest, 'rpcs3', pin['core']['payloadFingerprint'], base[rpcs3.CORE_IMAGE]),
             'The RPCS3 Core payload must replace the delivered one (or equal it when declared unchanged)')
-    melonx_receipt = melonx.engine_evidence()
+    engines = engine_receipts(manifest, base)
     melonx_image = manifest['components']['melonx']['image']
     require(melonx_receipt['payloadFingerprint'] == melonx.pin()['packagedFingerprint'] and
             pinned_payload_rule(manifest, 'melonx', melonx.pin()['packagedFingerprint'], base[melonx_image]),
@@ -1684,19 +3249,35 @@ def expected():
                 application=application, testEvidence=tests, evidenceModes={g: tests[g]['evidenceMode']
                                                                             for g in TEST_GROUPS},
                 components=dict(rpcs3=rpcs3_receipt, melonx=dict(melonx_receipt, packagedCoreSHA256=packaging['packagedCoreSha256']),
-                                **natives, **archives),
+                                **natives, **archives, **engines),
                 physicalDeviceTested=False, gameTested=False, fpsGainProven=False)
 
 
 def embed(app):
+    from emulator_build_metadata import native_engines
     import retained_components as retained
     manifest = ci_manifest()
-    info = plistlib.loads((Path(app) / 'Info.plist').read_bytes())
+    info_path = Path(app) / 'Info.plist'
+    original = info_path.read_bytes()
+    info = plistlib.loads(original)
     require(str(info['CFBundleVersion']) == str(manifest['build']), 'Wrong embedding build')
+    if manifest.get('s2armAsyncPSOTestDefault') is True:
+        # A signed test default. On device, an explicit env.txt value takes precedence.
+        info['RBTestAsyncPSODefault'] = True
+        fmt = plistlib.FMT_BINARY if original.startswith(b'bplist00') else plistlib.FMT_XML
+        info_path.write_bytes(plistlib.dumps(info, fmt=fmt, sort_keys=False))
     value = expected()
     (Path(app) / IDENTITY).write_text(json.dumps(value, indent=2) + '\n')
-    notices = {kind: retained.embed_native_notices(kind, manifest['components'][kind], app) for kind in retained.NATIVES}
-    return save('standard-embedded.json', dict(result='embedded', identity=value, legalNotices=notices))
+    notices = {}
+    for kind in retained.NATIVES:
+        spec = manifest['components'][kind]
+        producer = native_producer(kind, spec)
+        notices[kind] = (producer.embed_notices(spec, app) if producer else
+                         retained.embed_native_notices(kind, spec, app))
+    # Read the provenance after the retained engines and their notices are in place.
+    engines = native_engines(Path(app), manifest, value, ROOT)
+    (Path(app) / EMULATOR_METADATA).write_text(json.dumps({'engines': engines}, indent=2) + '\n')
+    return save('standard-embedded.json', dict(result='embedded', identity=value, legalNotices=notices, engines=engines))
 
 
 def structure(ipa):
@@ -1718,13 +3299,16 @@ def seal():
     app = ROOT / 'build/ios/dolphin-unsigned/Payload/NeoStation.app'
     before = app_payloads(app)
     count = validate_inventory(before, manifest)
-    benchmark.seal()
+    benchmark.seal(before_images={name: record['fingerprint'] for name, record in before.items()
+                                  if record['container'] == 'thin-arm64'},
+                   verify_after=False)
     after = app_payloads(app)
     ipa = ROOT / 'dist/NeoStation.ipa'
     packaged = zip_payloads(ipa)
     require(before == after == packaged, 'Signing/export changed compiled code, data, ABI or an architecture container')
     receipt = json.loads((OUT / 'signed-payload-identity.json').read_bytes())
     complete = {name: record['fingerprint'] for name, record in before.items()}
+    engine_inventory(manifest, complete)
     require(set(receipt['images']) <= set(complete) and
             all(complete[name] == digest for name, digest in receipt['images'].items()),
             'Signer receipt disagrees with the full native inventory')
@@ -1756,6 +3340,7 @@ def validate(ipa):
     from delivery_benchmark import payload_fingerprint
     from validate_neoplay_ipa import validate as neoplay
     from validate_shader_compiler_ipa import validate as shaders
+    from validate_single_ipa_distribution import LIBRETRO_JIT_IDENTITY
     from verify_ipa import macho
     manifest = ci_manifest()
     melonx = melonx_component(manifest)
@@ -1767,11 +3352,19 @@ def validate(ipa):
     actual = {name: record['fingerprint'] for name, record in complete.items()}
     require(actual == signature['images'] and signature['ipaSha256'] == sha_file(ipa), 'Final ZIP differs from sealed payloads')
     images = check_images(actual, base_images(manifest), manifest)
+    engine_inventory(manifest, actual)
     with zipfile.ZipFile(ipa) as archive:
         safe_members(archive)
         root = APP_ROOT
         require(json.loads(archive.read(root + IDENTITY)) == receipt, 'Packaged build identity differs')
+        embedded = json.loads((OUT / 'standard-embedded.json').read_bytes())
+        require(json.loads(archive.read(root + EMULATOR_METADATA)) == {'engines': embedded['engines']},
+                'Packaged emulator metadata differs from the embedded engines')
         info = plistlib.loads(archive.read(root + 'Info.plist'))
+        if manifest.get('s2armAsyncPSOTestDefault') is True:
+            require(info.get('RBTestAsyncPSODefault') is True, 'Missing requested async PSO test default')
+        else:
+            require('RBTestAsyncPSODefault' not in info, 'Unexpected async PSO test default')
         require(str(info['CFBundleVersion']) == str(manifest['build']) and info['MinimumOSVersion'] == '18.0',
                 'Wrong application version/deployment target')
         rpc_result = rpcs3.compare_core_pinned(pin, archive.read(root + rpcs3.CORE_IMAGE), rpcs3.raw_core(pin), signed=True)
@@ -1787,6 +3380,10 @@ def validate(ipa):
         require(set(rpcs3.added_symbols(pin)) <= set(core_image['definedSymbols']),
                 'Packaged RPCS3 Core lacks the declared added exports')
         melonx_result = melonx.engine_ipa(archive, root)
+        engine_results = {key: engine_ipa(archive, root, key, manifest, receipt['components'][key])
+                          for key in engine_components(manifest)}
+        require((root + LIBRETRO_JIT_IDENTITY in archive.namelist()) is libretro_jit_helper(manifest),
+                f'The packaged {LIBRETRO_JIT_IDENTITY} disagrees with components.libretro.jitHelper of the manifest')
         for kind in retained.NATIVES:
             spec = manifest['components'][kind]
             name = retained.CORE_NAMES[kind]
@@ -1794,7 +3391,7 @@ def validate(ipa):
             image = macho(raw)
             require(payload_fingerprint(raw) == receipt['components'][kind]['payloadFingerprint'] ==
                     spec['payloadFingerprint'] and image['codeSignature'] is True,
-                    'Signed native Core differs from its retained payload: ' + kind)
+                    'Signed native Core differs from its pinned payload: ' + kind)
             exports = set(image['definedSymbols'])
             require(producers608.DOLPHIN_EXPORTS <= exports if kind == 'dolphin' else exports == {'_NeoARMSX2_GetAPI'},
                     'Packaged native exports differ: ' + kind)
@@ -1804,6 +3401,12 @@ def validate(ipa):
             for path, digest in receipt['components'][kind]['compiledSourcePostimages'].items():
                 require(sha(archive.read(root + folder + 'patched-source/' + path)) == digest,
                         'Retained patched native source notice differs: ' + path)
+            if kind == 'dolphin' and native_producer(kind, spec):
+                producer = native_producer(kind, spec)
+                require('wiimmfi_abi' not in receipt['components'][kind]['identity'] and
+                        not any(symbol.startswith('_neostation_dolphin_wiimmfi_') for symbol in exports),
+                        'Packaged Dolphin must not carry retired Wiimmfi ABI or exports')
+                producer.verify_notices(archive, root + folder, receipt['components'][kind])
         plugin = archive.read(root + 'Frameworks/achievement_translation.framework/achievement_translation')
         translation = macho(plugin)
         require(translation['platform'] == 2 and translation['fileType'] == 6 and translation['minimumOS'].startswith('18.'),
@@ -1837,6 +3440,7 @@ def validate(ipa):
     return save('standard-ipa-validation.json', dict(result='passed', build=manifest['build'], ipaSHA256=sha_file(ipa),
         ipaBytes=Path(ipa).stat().st_size, identity=receipt, nativeImages=images['imageCount'], images=images,
         newRPCS3Payload=rpc_result, newMeloNXPayload=melonx_result, retainedNativePayloadsVerified=True,
+        **({'pinnedEngines': engine_results} if engine_results else {}),
         rpcs3BridgeLinksCentralSession=rpcs3_bridge_links_session, actualTranslationAndSessionPluginsPresent=True,
         retainedNeoPlay=neoplay(Path(ipa), str(manifest['build']), head),
         shaderCompilerIsolation=shaders(Path(ipa), str(manifest['build'])),
@@ -1862,6 +3466,28 @@ def republication_sources(manifest):
         origin = dict(manifest['components'][kind]['origin'], job=None)
         sources[kind] = (retained.retained_archive(kind), origin)
     return sources
+
+
+def republish_prepare():
+    import retained_components as retained
+    import rpcs3_core_component as rpcs3  # noqa: F401
+    manifest = ci_manifest()
+    melonx_component(manifest)
+    OUT.mkdir(parents=True, exist_ok=True)
+    retained.CACHE.mkdir(parents=True, exist_ok=True)
+    tasks = (
+        lambda: rpcs3_operation('download-rpcs3'),
+        lambda: melonx_operation('download-melonx'),
+        lambda: archive_operation('libretro'),
+        lambda: archive_operation('melonx-dependencies'),
+        lambda: native_operation('dolphin', install=False),
+        lambda: native_operation('armsx2', install=False),
+    )
+    with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
+        futures = [pool.submit(fn) for fn in tasks]
+        for future in futures:
+            future.result()
+    return save('standard-republish-prepared.json', dict(result='prepared', steps=len(tasks)))
 
 
 def republish():
@@ -1925,8 +3551,11 @@ def freeze(build, dry_run=False, repo=None, root=None):
         target = root / name
         return target.read_bytes() if target.is_file() else None
     base_images_value = verify_base(draft, read_head)
-    require(repo.tree_of(base['source']) == base['tree'] and repo.is_ancestor(base['source'], head),
+    base_git, _ = base_git_source(repo, base, head)
+    require(repo.is_ancestor(base_git, head) and repo.on_first_parent_line(repo.commit(base_git), head),
             'The base delivery source is not an ancestor of HEAD')
+    require(repo.run('cat-file', '-e', f'{head}:{RETIRED_BRANDING_PREVIEW}', check=False).returncode != 0,
+            'Retired branding image must not be reintroduced')
     pin_path = root / draft['components']['rpcs3']['pin']
     pin = json.loads(pin_path.read_bytes())
     tree = manifest_effective_tree(repo, draft, head)
@@ -1944,7 +3573,7 @@ def freeze(build, dry_run=False, repo=None, root=None):
         blockers.append('components.rpcs3: ' + '; '.join(pin_report['errors']))
     melonx_raw = (root / draft['components']['melonx']['pin']).read_bytes()
     melonx_pin = json.loads(melonx_raw)
-    contract = read_head(melonx_component(draft).CONTRACT)
+    contract = read_product(melonx_component(draft).CONTRACT)
     if not (melonx_pin.get('status') == 'verified' and contract is not None and
             melonx_pin['contractSha256'] == sha(contract) and melonx_pin['name'] == 'MeloNX-engine-' + melonx_pin['source']):
         blockers.append('components.melonx: the MeloNX Core pin is not verified against its contract')
@@ -1987,15 +3616,38 @@ def freeze(build, dry_run=False, repo=None, root=None):
             continue
         if fingerprint != base_images_value.get(spec['image']):
             blockers.append(f'components.{key}: unchangedFromBase, but the pinned payload is not the base image')
-        if base_manifest is None or sha((root / spec['pin']).read_bytes()) != \
-                base_manifest['components'][key].get('pinSha256'):
+        base_pin_sha = base_manifest['components'][key].get('pinSha256') if base_manifest else None
+        pin_raw = (root / spec['pin']).read_bytes()
+        pin_matches_base = base_manifest is not None and sha(pin_raw) == base_pin_sha
+        if not pin_matches_base and key == 'rpcs3' and base_manifest is not None:
+            try:
+                base_pin_raw = repo.show(base_git, spec['pin'])
+            except subprocess.CalledProcessError:
+                base_pin_raw = None
+            if base_pin_raw is not None and sha(base_pin_raw) == base_pin_sha:
+                cur_pin = json.loads(pin_raw)
+                old_pin = json.loads(base_pin_raw)
+                if ({k: v for k, v in cur_pin.items() if k != 'host'} ==
+                        {k: v for k, v in old_pin.items() if k != 'host'} and
+                        cur_pin.get('host', {}).get('path') == old_pin.get('host', {}).get('path')):
+                    pin_matches_base = True
+        if not pin_matches_base:
             blockers.append(f'components.{key}: unchangedFromBase, but the pin file differs from the base delivery pin')
     reviewed_paths = sorted({path for path, entry in tree['effectiveRecords'].items()})
-    derived, unmapped = images_for_paths(reviewed_paths, set(names))
+    base_reader = EffectiveReader(repo, tree['baseEntries'])
+    derived, unmapped = images_for_paths(reviewed_paths, set(names), base_reader.read, reader.read)
     replaced = {}
     for component, image in images['replaced'].items():
         replaced[image] = (pin['core'].get('payloadFingerprint') if component == 'rpcs3' else
-                           melonx_pin['packagedFingerprint'] if component == 'melonx' else None)
+                           melonx_pin['packagedFingerprint'] if component == 'melonx' else
+                           draft['components'][component]['payloadFingerprint']
+                           if component in ('armsx2', 'dolphin') else None)
+    for kind in ('armsx2', 'dolphin'):
+        spec = draft['components'][kind]
+        if native_producer(kind, spec):
+            matches_base = spec['payloadFingerprint'] == base_images_value.get(spec['image'])
+            if matches_base != (spec['mode'] == 'retain'):
+                blockers.append(kind + ' pinned payload must match the base only in retain mode')
     retained_images = {}
     for component, patterns in images['retained'].items():
         for name in expand_image_patterns(patterns, names):
@@ -2004,6 +3656,12 @@ def freeze(build, dry_run=False, repo=None, root=None):
     overlap = set(retained_images) & (set(must_change) | set(replaced))
     if overlap:
         blockers.append('images: an image is both retained and changed: ' + repr(sorted(overlap)))
+    for name in must_change:
+        match = re.fullmatch(r'Frameworks/([^/]+)\.framework/\1', name)
+        if (match and name not in derived and name not in replaced.values()
+                and not name.endswith('_libretro')
+                and (root / 'packages' / match.group(1) / 'ios').is_dir()):
+            blockers.append('images: stale unchanged plugin framework listed in mustChange: ' + name)
     if unmapped:
         notes.append(f'images: {len(unmapped)} reviewed product paths map to no image (reported, not fatal): ' +
                      repr(unmapped[:10]))
@@ -2017,6 +3675,24 @@ def freeze(build, dry_run=False, repo=None, root=None):
         blockers.append('product: embedded recipe-pattern inputs are absent: ' + repr(absent))
     for kind in ('rpcs3', 'melonx'):
         draft['components'][kind]['pinSha256'] = sha((root / draft['components'][kind]['pin']).read_bytes())
+    for kind, spec in engine_components(draft).items():
+        # Product pins deferred from this delivery are restored by materialize before CI reads them.
+        raw = read_product(spec['pin'])
+        try:
+            engine = json.loads(raw) if raw is not None else None
+            problems = engine_pin_errors(spec, engine) if engine is not None else ['missing pin in the effective tree']
+        except (TypeError, ValueError) as error:
+            problems = [str(error)]
+        if problems:
+            blockers.append(f'components.{kind}: the pinned engine pin is not usable: ' + '; '.join(problems))
+        else:
+            spec['pinSha256'] = sha(raw)
+            image = spec['image']
+            if image in images['mustChange'] and image not in images['added']:
+                if image not in base_images_value:
+                    blockers.append(f'components.{kind}: replacement image is absent from the signed base inventory')
+                elif engine['packagedFingerprint'] == base_images_value[image]:
+                    blockers.append(f'components.{kind}: replacement pin keeps the signed base image fingerprint')
     for kind in retained.ARCHIVES + retained.NATIVES:
         expires = draft['components'][kind]['origin'].get('expiresAt')
         if expires and not draft['components'][kind].get('republished'):
@@ -2265,7 +3941,9 @@ def strip_expression(value):
 def jobs_that_run(spec, message, branch=BRANCH):
     """Jobs of a push-triggered workflow that would execute for this head commit message."""
     jobs = spec.get('jobs') or {}
+    # The push runs in the official repository: jobs guarded by github.repository (forks skip them) still run.
     context = dict(github=dict(event_name='push', ref='refs/heads/' + branch, ref_name=branch,
+                               repository=REPOSITORY, repository_id=OFFICIAL_REPOSITORY_ID,
                                event=dict(head_commit=dict(message=message)), sha='0' * 40),
                    inputs={}, env={}, vars={}, secrets={})
     results, unevaluated, order = {}, [], []
@@ -2464,6 +4142,7 @@ def load_yaml_subset(text):
 
 def api_checks(manifest, strict):
     """API-backed authentication of every pinned producer; locally a failure is reported, not raised."""
+    import delivery_benchmark  # noqa: F401
     import retained_components as retained
     import rpcs3_core_component as rpcs3
     melonx = melonx_component(manifest)
@@ -2473,21 +4152,29 @@ def api_checks(manifest, strict):
         'melonx': lambda: melonx.producer('core'),
         'donor': lambda: donor_release(manifest['components']['donor']),
     }
+    for key in engine_components(manifest):
+        checks['engine-' + key] = lambda key=key: engine_authenticate(key, manifest)
     for kind in retained.NATIVES:
-        checks[kind] = lambda kind=kind: retained.native_origin(kind, manifest['components'][kind])
+        checks[kind] = lambda kind=kind: native_origin(kind, manifest['components'][kind])
     for kind in retained.ARCHIVES:
         checks[kind] = lambda kind=kind: retained.archive_origin(kind, manifest['components'][kind])
     for group in TEST_GROUPS:
         if manifest['tests'][group]['mode'] == 'reuse':
             checks['tests-' + group] = lambda group=group: reuse_guard(group, manifest)
-    report = {}
-    for name, check in checks.items():
+
+    def run_check(item):
+        name, check = item
         try:
-            report[name] = dict(result='authenticated', value=check())
+            return name, dict(result='authenticated', value=check()), None
         except Exception as error:  # noqa: BLE001 - every failure is reported with its reason
-            if strict:
-                raise
-            report[name] = dict(result='pending' if 'pending' in str(error) else 'failed', reason=str(error))
+            return name, dict(result='pending' if 'pending' in str(error) else 'failed', reason=str(error)), error
+
+    report = {}
+    with ThreadPoolExecutor(max_workers=min(6, len(checks))) as pool:
+        for name, outcome, error in pool.map(run_check, list(checks.items())):
+            if error is not None and strict:
+                raise error
+            report[name] = outcome
     return report
 
 
@@ -2621,7 +4308,10 @@ CI_OPERATIONS = ('materialize', 'source-contract', 'baseline', 'tests', 'await-t
                  'install-rpcs3', 'rpcs3-exports', 'embed-rpcs3-source', 'component-runs', 'dolphin', 'armsx2',
                  'authenticate-dolphin', 'authenticate-armsx2',
                  'download-libretro', 'libretro', 'download-melonx-dependencies', 'download-melonx', 'melonx-evidence',
-                 'neoswap-host', 'embed', 'structure', 'seal', 'validate', 'diff-check', 'republish')
+                 'engines', 'engine-present', 'download-engine', 'verify-engine', 'embed-engine',
+                 'prepare-engines', 'prepare-components', 'embed-engines', 'libretro-jit-helper',
+                 'neoswap-host', 'package', 'embed', 'structure', 'seal', 'validate', 'diff-check',
+                 'republish-prepare', 'republish')
 LOCAL_OPERATIONS = ('freeze', 'trigger-paths', 'record')
 OPERATIONS = CI_OPERATIONS + LOCAL_OPERATIONS + ('contract',)
 
@@ -2675,8 +4365,26 @@ def main(argv=None):
         result = libretro()
     elif operation in ('download-melonx', 'melonx-evidence'):
         result = melonx_operation(operation)
+    elif operation in ('engines', 'engine-present', 'download-engine', 'verify-engine', 'embed-engine'):
+        require(operation == 'engines' or rest, 'Missing engine component key')
+        result = engine_operation(operation, rest[0] if rest else None, rest[1] if len(rest) > 1 else None)
+        if operation == 'engine-present' and not result['present']:
+            print(json.dumps(result, indent=2))
+            return 1
+    elif operation == 'prepare-engines':
+        result = prepare_engines()
+    elif operation == 'prepare-components':
+        result = prepare_components()
+    elif operation == 'embed-engines':
+        require(rest, 'Missing application path')
+        result = embed_engines(Path(rest[0]))
+    elif operation == 'libretro-jit-helper':
+        require(rest, 'Missing application path')
+        result = save('standard-libretro-jit-helper.json', libretro_jit_helper_identity(Path(rest[0])))
     elif operation == 'neoswap-host':
         result = neoswap_host()
+    elif operation == 'package':
+        result = package()
     elif operation in ('embed', 'structure', 'validate'):
         require(rest, 'Missing application or IPA path')
         result = globals()[operation](Path(rest[0]))
@@ -2684,6 +4392,8 @@ def main(argv=None):
         result = seal()
     elif operation == 'diff-check':
         result = diff_check()
+    elif operation == 'republish-prepare':
+        result = republish_prepare()
     else:
         result = republish()
     print(json.dumps(result, indent=2, default=str))

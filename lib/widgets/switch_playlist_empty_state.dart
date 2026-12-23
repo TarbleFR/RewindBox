@@ -5,17 +5,23 @@ import 'package:flutter_screenutil/flutter_screenutil.dart';
 import '../l10n/app_locale.dart';
 import 'core_footer.dart';
 
-/// An empty Switch library remains a playlist. Its import action is owned by
-/// the surrounding route; no scan preference or setup dialog is needed here.
+/// An empty library stays directly inside the playlist route, with its
+/// top-right import button immediately available and no legacy NeoStation
+/// recursive-scan card. Consoles with specific import instructions (Xbox 360,
+/// Switch 2, PS3) pass a localized [hint]; Switch and other consoles pass none.
 class SwitchPlaylistEmptyState extends StatelessWidget {
   const SwitchPlaylistEmptyState({
     super.key,
     required this.systemName,
     required this.onBack,
+    this.hint,
   });
 
   final String systemName;
   final VoidCallback onBack;
+
+  /// Shown under the title when not null (already localized).
+  final String? hint;
 
   @override
   Widget build(BuildContext context) => Stack(
@@ -25,15 +31,34 @@ class SwitchPlaylistEmptyState extends StatelessWidget {
       Center(
         child: Padding(
           padding: EdgeInsets.all(24.r),
-          child: Text(
-            AppLocale.noGamesFoundFor
-                .getString(context)
-                .replaceFirst('{name}', systemName),
-            textAlign: TextAlign.center,
-            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-              color: Theme.of(context).colorScheme.onSurface
-                  .withValues(alpha: .55),
-            ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                AppLocale.noGamesFoundFor
+                    .getString(context)
+                    .replaceFirst('{name}', systemName),
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                  color: Theme.of(
+                    context,
+                  ).colorScheme.onSurface.withValues(alpha: .55),
+                ),
+              ),
+              if (hint != null) ...[
+                SizedBox(height: 8.r),
+                Text(
+                  hint!,
+                  key: const ValueKey('switch-playlist-empty-hint'),
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(
+                      context,
+                    ).colorScheme.onSurface.withValues(alpha: .45),
+                  ),
+                ),
+              ],
+            ],
           ),
         ),
       ),

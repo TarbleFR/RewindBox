@@ -8,6 +8,13 @@ The October tables below describe the earlier audit. The `external_folder_access
 credits **NeoStation** and declares MIT. The original copyright line and
 standalone license text still require confirmation.
 
+The development workspace contains 27 packages. See [NeoSwap's file-level
+declarations](../packages/neo_swap/LICENSE) and the [folder access notice](../packages/external_folder_access/NOTICE.md).
+The [package manifest](../assets/legal/packages/license-sources.json) now
+includes the archive, image and Pointy Castle supplements.
+The [gamepads_platform_interface license](../packages/gamepads_platform_interface/LICENSE)
+is available in the package as well as in the central collection.
+
 ## Release preparation of 21 October 2026
 
 ## Scope and result

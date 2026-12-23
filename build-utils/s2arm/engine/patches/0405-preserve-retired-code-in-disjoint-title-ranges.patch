@@ -1,0 +1,190 @@
+diff --git a/runtime/src/svc_mem.c b/runtime/src/svc_mem.c
+--- a/runtime/src/svc_mem.c
++++ b/runtime/src/svc_mem.c
+@@ -357,6 +357,37 @@
+ __attribute__((weak)) void s2a_init_failed(int code) { (void)code; }   // 弱定义：宿主里 host_main.c 的强定义顶替（走初启失败出口、不返回）；只链本文件的单测用这份空的，返回后照旧 die
+ // 布局只算一次：模块装载（loader.c 要模块段起点）早于 s2a_mem_init，两处都经这里。只看 NPDM 与宿主占到的窗口（layout.c）
+ #if TARGET_OS_IPHONE
++// iOS can keep executable mappings for the lifetime of the process. Do
++// not overwrite those pages, or let another title's heap/stack cover them.
++// Only the hosted, module-first NVN2 layout can share a window. A park has
++// already cleared all data. Keep each module range at a stable address so
++// A -> B -> A goes through the loader's full byte comparison for A.
++typedef struct rb_module_slot {
++    uint64_t pid, off, span;
++    struct rb_module_slot *next;
++} rb_module_slot;
++static rb_module_slot rb_first_slot, *rb_last_slot;
++static int rb_multi_title, rb_slot_incompatible;
++void s2a_rb_use_title_slots(void) { rb_multi_title = 1; }
++static uint64_t rb_slot_end;    // single loader, no guest threads during setup
++static int rb_module_plan(uint64_t pid, uint64_t span, uint64_t size,
++                          uint64_t *off, uint64_t *total) {
++    if (!pid || !span || span > size || (span & ((2ull << 20) - 1))) return 0;
++    for (rb_module_slot *p = rb_last_slot; p; p = p->next) {
++        if (p->pid != pid) continue;
++        *off = p->off;
++        return p->span == span && *total <= size;
++    }
++    if (*total > size - span) return 0;
++    *off = *total;
++    *total += span;
++    return 1;
++}
++static uint64_t rb_reserved_span(void) {
++    return rb_last_slot ? rb_last_slot->off + rb_last_slot->span : 0;
++}
++uint64_t s2a_rb_module_ceiling(void) { return rb_slot_end; }
++extern int s2a_rb_retained_fit(uint64_t prefix) __attribute__((weak_import));
+ // Check the target against the reserved window using the same reduced layout
+ // as normal boot. Standard size alone would reject both measured titles.
+ int s2a_rb_title_fits(const char *dir, const char *images) {
+@@ -372,9 +403,12 @@
+     uint64_t span = s2a_module_span(dir);
+     s2a_loader_span_images(NULL,NULL,0);
+     s2a_window_get(&base,&size);
+-    int ok = span && !npdm_read(path,&t,&sr,&ms,&pid,0) && g_npdm_ounce && t == 3 &&
+-             !s2a_layout_compute(t,sr,span,alias_first_hint(path,pid),base,size,&candidate,&mod_base,&shadow) &&
+-             candidate.win_size == size;
++    uint64_t off = 0, total = rb_reserved_span();
++    int ok = !rb_slot_incompatible && total && s2a_rb_retained_fit && s2a_rb_retained_fit(total) &&
++             !npdm_read(path,&t,&sr,&ms,&pid,0) && g_npdm_ounce && t == 3 &&
++             rb_module_plan(pid,span,size,&off,&total) &&
++             !s2a_layout_compute(t,sr,total,alias_first_hint(path,pid),base,size,&candidate,&mod_base,&shadow) &&
++             mod_base == base && candidate.win_size == size;
+     g_npdm_ounce = 1; // both the source and every accepted destination are NVN2
+     return ok;
+ }
+@@ -393,6 +427,15 @@
+     }
+     if (platform_result != ENOTSUP) die("【红】平台地址布局失败：%s", detail);
+     uint64_t mod = s2a_module_span(npdm_dir(npdm));
++#if TARGET_OS_IPHONE
++    uint64_t prior = rb_reserved_span(), off = 0, extent = prior;
++    int hosted = getenv("S2A_RB_DIRECT_GAME_ID") && g_npdm_ounce && t == 3;
++    int planned = hosted && rb_module_plan(pid,mod,ws,&off,&extent);
++    if (rb_multi_title && !planned) die("Incompatible retained module layout");
++    uint64_t own_span = mod;
++    if (rb_multi_title) mod = extent;
++    else if (prior && (!planned || off || extent != prior)) rb_slot_incompatible = 1;
++#endif
+     g_lay_need = s2a_layout_need(t, sr, mod);
+     int alias_gb = alias_first_hint(npdm, pid);
+     int rc = s2a_layout_compute(t, sr, mod, alias_gb, wb, ws, &L, &g_mod_base, &g_shadow_base);
+@@ -403,6 +446,20 @@
+         s2a_init_failed(S2A_INIT_FAIL_E_DEVICE_ADDRESS);   // 宿主里不返回
+         die("窗口放不下（没链宿主的失败出口）");
+     }
++#if TARGET_OS_IPHONE
++    rb_slot_end = 0;
++    if (rb_multi_title && (g_mod_base != wb || L.win_size != ws)) die("Retained module window changed");
++    if (!rb_slot_incompatible && planned && g_mod_base == wb && L.win_size == ws) {
++        if (extent > prior) {
++            rb_module_slot *slot = prior ? calloc(1,sizeof *slot) : &rb_first_slot;
++            if (!slot) die("Cannot retain title layout");
++            *slot = (rb_module_slot){pid,off,own_span,rb_last_slot};
++            rb_last_slot = slot;
++        }
++        g_mod_base += off;
++        if (rb_last_slot->next) rb_slot_end = g_mod_base + own_span;
++    }
++#endif
+     if (L.win_size < g_lay_need && L.alias_base + L.alias_size <= L.win_base + L.win_size)   // 甲，或别名优先的乙放得下静态大区 + 余量（别名区收到窗口末，layout.c）
+         LOG("地址按需：标准布局要 %llu MB，宿主占到 %llu MB——别名区 %llu MB 整段在窗口内（静态大区 %d GB），不伸出、不开远端",
+             (unsigned long long)(g_lay_need >> 20), (unsigned long long)(L.win_size >> 20), (unsigned long long)(L.alias_size >> 20), alias_gb < 0 ? -alias_gb : alias_gb);
+diff --git a/runtime/src/vawin.c b/runtime/src/vawin.c
+--- a/runtime/src/vawin.c
++++ b/runtime/src/vawin.c
+@@ -543,7 +543,7 @@
+ //   mapping might replace. The reset then always takes the per-segment path below, which keeps code pages as it keeps signed ones, so the
+ //   new session reuses them in place (loader.c code_same). Weak default = S2Arm.app (never a guest)
+ __attribute__((weak)) int s2a_rb_guest_on(void) { return 0; }
+-static int rb_restore_window(int new_title) {
++int s2a_window_session_reset(void) {
+     if (!g_ok || !g_size) return -1;
+     int guest = s2a_rb_guest_on();
+     // RewindBox (patch 0038): the carved region goes back to the files with the rest (s2a_guest_zero maps the files over it); the next session's layout carves its own
+@@ -562,10 +562,7 @@
+         if (vm_region_recurse_64(mach_task_self(), &r, &sz, &depth, (vm_region_recurse_info_t)&info, &cnt) != KERN_SUCCESS || r >= end) break;
+         uint64_t n = r + sz > end ? end - r : sz;
+         int code = s2a_prot_is_code(info.protection, info.max_protection);
+-        // Park already returned all non-code regions. A different module layout
+-        // must never skip retained code and move modules into its own data.
+-        if (new_title && !code) { a = r + sz; continue; }
+-        if (!new_title && code) { kept++; kept_b += n; a = r + sz; continue; }   // 代码页判据见 imgpack.h（外置镜像包的文件页最大权限原是 rwx，映射时压回 r-x）
++        if (code) { kept++; kept_b += n; a = r + sz; continue; }   // 代码页判据见 imgpack.h（外置镜像包的文件页最大权限原是 rwx，映射时压回 r-x）
+         void *q = s2a_guest_zero(r, n) ? (void *)r : mmap((void *)r, n, PROT_NONE, MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0);
+         if (q != (void *)r && bad++ < 32)
+             LOG("【红】重建客体窗口：盖不掉 %#llx +%#llx（errno=%d）：权限 %d / 最大 %d、标签 %u、共享方式 %u、子映射深 %u", (unsigned long long)r, (unsigned long long)n, errno,
+@@ -577,10 +574,25 @@
+ }
+ // 窗口之外还能给宿主大映射（Metal 大缓冲等）的地址：收尾还回的那段 + 窗口所在空洞其余部分（到 2^39 的空洞）。低区账按它判设不设限（lowva.c）
+ static void holes_in(uint64_t lo, uint64_t hi, uint64_t *total, uint64_t *largest);
+-int s2a_window_session_reset(void) { return rb_restore_window(0); }
+-int s2a_rb_title_restore_window(void) {
+-    if (!s2a_rb_guest_on()) return -1;
+-    return rb_restore_window(1);
++// Acknowledged park has cleared every data mapping. Reject any retained
++// executable region outside the accounted module prefix before staging.
++// Never attempt MAP_FIXED on live signed pages (EACCES on device).
++int s2a_rb_retained_fit(uint64_t prefix) {
++    if (!s2a_rb_guest_on() || !g_ok || !prefix || prefix >= g_size) return 0;
++    vm_address_t at = g_base + prefix, end = g_base + g_size;
++    while (at < end) {
++        vm_address_t region = at;
++        vm_size_t size = 0;
++        natural_t depth = 0;
++        vm_region_submap_info_data_64_t info;
++        mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
++        if (vm_region_recurse_64(mach_task_self(), &region, &size, &depth,
++                (vm_region_recurse_info_t)&info, &count) != KERN_SUCCESS ||
++            region > at || !size || region + size <= at || info.is_submap ||
++            s2a_prot_is_code(info.protection,info.max_protection)) return 0;
++        at = region + size;
++    }
++    return 1;
+ }
+ uint64_t s2a_window_spare(void) { uint64_t t = 0, l = 0; if (!g_ok) return 0; holes_in(g_base + g_res, 1ull << 39, &t, &l); return (g_res - g_size) + t; }
+ 
+diff --git a/runtime/src/rb_guest.c b/runtime/src/rb_guest.c
+--- a/runtime/src/rb_guest.c
++++ b/runtime/src/rb_guest.c
+@@ -255,7 +255,7 @@
+ extern const char *s2a_rb_make_context(s2a_launch_ctx *,char *,size_t,const char *,const char *,
+                                         const char *,const char *,const char *,const char *,const char *);
+ extern int s2a_rb_title_fits(const char *,const char *);
+-extern int s2a_rb_title_restore_window(void);
++extern void s2a_rb_use_title_slots(void);
+ extern int s2a_rb_title_log(const char *);
+ extern int s2a_rb_publish_context(const s2a_launch_ctx *);
+ __attribute__((visibility("default"), used))
+@@ -304,11 +304,12 @@
+     // This is the coordinator's own rebuild job, not the earlier stop job.
+     if (generation != s2a_session_generation() || atomic_load(&g_term) ||
+         atomic_load(&g_ended) || !s2a_session_retirement_busy()) return -1;
+-    if (s2a_rb_title_restore_window() || s2a_rb_title_log(next.log_dir) ||
++    if (s2a_rb_title_log(next.log_dir) ||
+         s2a_rb_publish_context(&next)) {
+         LOG("RewindBox guest: failed to install new title, aborting rebuild");
+         return -1;
+     }
++    s2a_rb_use_title_slots();
+     LOG("RewindBox guest: new title %s, generation %u",next.game_id,generation);
+     return 1;
+ }
+diff --git a/runtime/src/loader.c b/runtime/src/loader.c
+--- a/runtime/src/loader.c
++++ b/runtime/src/loader.c
+@@ -684,6 +684,12 @@
+ static uint64_t mod_slot(module_t *m, uint64_t len) {
+     if (g_slot_at) { uint64_t at = g_slot_at; g_slot_at = 0; return at; }
+     if (!g_modcur) return 0;
++#if TARGET_OS_IPHONE
++    extern uint64_t s2a_rb_module_ceiling(void) __attribute__((weak_import));
++    uint64_t ceiling = s2a_rb_module_ceiling ? s2a_rb_module_ceiling() : 0;
++    if (ceiling && (!len || g_modcur > ceiling || len > ceiling - g_modcur))
++        die("Module exceeds its retained title range");
++#endif
+     uint64_t at = g_modcur; g_modcur += (len + MOD_ALIGN - 1) & ~(MOD_ALIGN - 1);
+     uint64_t wb, ws; s2a_window_get(&wb, &ws);
+     if (g_modcur > wb + ws) die("%s 映像 %#llx 字节放不进窗口里的模块段（窗口 %#llx +%#llx，游标已到 %#llx）", m->name, (unsigned long long)len, (unsigned long long)wb, (unsigned long long)ws, (unsigned long long)g_modcur);

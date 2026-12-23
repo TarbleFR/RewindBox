@@ -1,0 +1,61 @@
+# RewindBox (patch 0478): fix up_begin() busy-slot collision causing 57-93 ms upload-slot
+# stalls on Mario Kart World (Segment 51: 15 frames / 547.6 ms, max 93.5 ms; Segment 52:
+# 25 frames / 566.8 ms, f=1653 59.6 ms, f=1659 57.7 ms, f=1661 65.6 ms with slot_waits=0
+# in rb-upload-ring). Patch 0390 jumped from an empty slot (e.g. slot 7) onto idle resident
+# slot 0 without advancing g_up_seq past slot 0, so the next batch landed on slot 0 (non-nil
+# blk -> skipped scan) and blocked in up_wait_zero while up to 7 other slots were idle.
+# Now always pick an idle resident slot or ANY idle slot before blocking, and advance
+# g_up_seq = slot + 1. Opt-out: S2A_RB_UP_IDLE_PICK=0.
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index ca3397d..a820e0e 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -7458,6 +7458,22 @@ static void up_flush_cause(unsigned reason) {
+ }
+ 
+ static void rb_up_slots_maint(unsigned next);
++// RewindBox (patch 0478): when selecting an upload allocator slot in up_begin(), prefer an
++// idle slot with a resident staging block, else ANY idle slot before ever stalling on GPU
++// completion, and advance g_up_seq past the chosen slot. Fixes patch 0390's busy-slot
++// collision where jumping from an empty slot to slot 0 left g_up_seq pointing at slot 0 on
++// the very next call, blocking submit 57-93 ms while up to 7 other slots were idle.
++// Opt-out via S2A_RB_UP_IDLE_PICK=0.
++static int rb_up_idle_pick_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_UP_IDLE_PICK");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
+ static void up_begin(void) {
+     up_owner_check("up_begin");
+     uint64_t keep = UP_KEEP_CAP;
+@@ -7471,10 +7487,21 @@ static void up_begin(void) {
+     if (g_up_cb) { up_flush_cause(UP_CAPACITY); g_up_cap_flushes++; }
+     unsigned nslots = (unsigned)rb_up_n();
+     unsigned slot = g_up_seq++ % nslots;   // RewindBox (patch 0082): rb_up_n() slots
+-    // RewindBox (patch 0390): when the memory governor has trimmed idle slots,
+-    // prefer an idle slot that already owns a resident staging block instead of
+-    // cycling onto an empty slot and allocating throwaway 4 MiB buffers.
+-    if (rb_gov_on() && !g_up_slot_blk[slot]) {
++    if (rb_up_idle_pick_on()) {
++        if (atomic_load(&g_up_alloc_busy[slot]) || (rb_gov_on() && !g_up_slot_blk[slot])) {
++            int idle_resident = -1, idle_any = -1;
++            for (unsigned k = 0; k < nslots; ++k) {
++                unsigned cand = (slot + k) % nslots;
++                if (!atomic_load(&g_up_alloc_busy[cand])) {
++                    if (idle_any < 0) idle_any = (int)cand;
++                    if (g_up_slot_blk[cand]) { idle_resident = (int)cand; break; }
++                }
++            }
++            if (idle_resident >= 0) slot = (unsigned)idle_resident;
++            else if (idle_any >= 0 && atomic_load(&g_up_alloc_busy[slot])) slot = (unsigned)idle_any;
++            g_up_seq = slot + 1;
++        }
++    } else if (rb_gov_on() && !g_up_slot_blk[slot]) {
+         for (unsigned k = 1; k < nslots; ++k) {
+             unsigned cand = (slot + k) % nslots;
+             if (!atomic_load(&g_up_alloc_busy[cand]) && g_up_slot_blk[cand]) { slot = cand; break; }

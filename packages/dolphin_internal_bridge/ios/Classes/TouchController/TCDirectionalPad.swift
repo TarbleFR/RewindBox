@@ -78,7 +78,10 @@ class TCDirectionalPad: UIView
     {
       if (!self.isPressed)
       {
-        hapticGenerator.impactOccurred()
+        if UserDefaults.standard.bool(forKey: "NeoStation.Dolphin.TouchHapticsEnabled")
+        {
+          hapticGenerator.impactOccurred()
+        }
         self.isPressed = true
       }
       

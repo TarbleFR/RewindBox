@@ -1,0 +1,335 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 04d6bb2b6..4044f51e9 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -1663,6 +1663,9 @@ static int g_vis_on, g_vis_counting, g_vis_cur = -1; static uint64_t g_vis_cur_p
+ static vis_slot *g_vs; static int g_nvs, g_vscap;      // Slots since the last reset whose submission has not completed yet
+ static uint64_t g_vis_base;                            // Samples of the slots since the last reset already folded (their submission completed)
+ static uint64_t g_cnt_report[32], g_cnt_reset[32];       // Report / reset counts per counter type (diagnostics)
++static uint64_t g_rb_vis_reset_sub;                      // RewindBox (patch 0456): submission serial of last SAMPLES_PASSED reset
++static uint32_t g_rb_vis_span_draws, g_rb_vis_span_rts;  // RewindBox (patch 0456): draws / OP_SET_RT ops since last SAMPLES_PASSED reset
++static int g_rb_vis_cross_sub, g_rb_vis_profiler_span, g_rb_rc_used;
+ static void vis_clear(void) { for (int i = 0; i < g_nvs; i++) CFRelease(g_vs[i].buf); g_nvs = 0; g_vis_base = 0; g_vis_cur = -1; }
+ // Fold the slots whose submission has completed into g_vis_base (encode thread; g_done read without the lock as elsewhere: a stale value only folds less).
+ // Called before a report snapshots the table and before a ring visibility buffer is reused (sub begin), so a slot is never read after its buffer was handed to a new submission.
+@@ -19036,13 +19039,15 @@ static uint64_t g_rb_first_refused[RB_FIRST_REFUSAL_COUNT];
+ static uint64_t g_rb_first_pass_why[RB_FPASS_COUNT];
+ static uint64_t g_rb_first_basic_why[RB_FBASIC_COUNT];
+ static uint32_t g_rb_first_basic_flags;
+-static _Atomic int g_rb_first_lazy_clear_opt, g_rb_first_stencil_ro_opt, g_rb_first_defer_enqueue_opt, g_rb_first_view_relax_opt, g_rb_first_vis_dead_opt, g_rb_first_copy_span_opt;
++static _Atomic int g_rb_first_lazy_clear_opt, g_rb_first_stencil_ro_opt, g_rb_first_defer_enqueue_opt, g_rb_first_view_relax_opt, g_rb_first_vis_dead_opt, g_rb_first_copy_span_opt, g_rb_first_small_safe_opt, g_rb_first_flight_window_opt;
+ static int rb_first_lazy_clear_on(void) { return rb_pacing_setting(&g_rb_first_lazy_clear_opt, "S2A_RB_FIRST_LAZY_CLEAR"); }
+ static int rb_first_stencil_ro_on(void) { return rb_pacing_setting(&g_rb_first_stencil_ro_opt, "S2A_RB_FIRST_STENCIL_RO"); }
+ static int rb_first_defer_enqueue_on(void) { return rb_pacing_setting(&g_rb_first_defer_enqueue_opt, "S2A_RB_FIRST_DEFER_ENQUEUE"); }
+ static int rb_first_view_relax_on(void) { return rb_pacing_setting(&g_rb_first_view_relax_opt, "S2A_RB_FIRST_VIEW_RELAX"); }
+ static int rb_first_vis_dead_on(void) { return rb_pacing_setting(&g_rb_first_vis_dead_opt, "S2A_RB_FIRST_VIS_DEAD"); }
+ static int rb_first_copy_span_on(void) { return rb_pacing_setting(&g_rb_first_copy_span_opt, "S2A_RB_FIRST_COPY_SPAN"); }
++static int rb_first_small_safe_on(void) { return rb_pacing_setting(&g_rb_first_small_safe_opt, "S2A_RB_FIRST_SMALL_SAFE"); }
++static int rb_first_flight_window_on(void) { return rb_pacing_setting(&g_rb_first_flight_window_opt, "S2A_RB_FIRST_FLIGHT_WINDOW"); }
+ static int rb_first_reject(int cause) { ++g_rb_first_refused[cause]; return 0; }
+ static int rb_first_pass_no(int cause) { ++g_rb_first_pass_why[cause]; return 0; }
+ static int rb_first_basic_no(int sub, uint32_t fmask) { ++g_rb_first_basic_why[sub]; g_rb_first_basic_flags |= fmask; return rb_first_pass_no(RB_FPASS_BASIC); }
+@@ -19054,10 +19059,13 @@ static int rb_first_proof_failure(int proof) {
+     }
+ }
+ static nvn_hmap g_rb_first_windows = {.klen=sizeof(rb_material_pair)};
+-static int rb_first_allow(rb_material_pair pair, int record) {
++// RewindBox (patch 0456): keep the 4-frame window when nothing is actively compiling in flight,
++// and extend to a bounded 16 frames only while a ShaderFlight / pending PSO / vertex-padding
++// job is actively compiling, avoiding 250-600 ms submit_shared_wait_ms freezes right before completion.
++static int rb_first_allow_ex(rb_material_pair pair, int record, int in_flight) {
+     uint64_t frame=atomic_load_explicit(&g_cur_frame,memory_order_relaxed);
+     uintptr_t v=(uintptr_t)nvn_hm_get(&g_rb_first_windows,&pair);
+-    unsigned limit = rb_first_recovery() ? 4u : 2u;
++    unsigned limit = rb_first_recovery() ? ((in_flight && rb_first_flight_window_on()) ? 16u : 4u) : 2u;
+     if (v) return rb_first_window(v-1, frame, limit) || rb_first_reject(RB_FIRST_EXPIRED);
+     if (g_rb_first_windows.n>=4096 || frame==UINT64_MAX) return rb_first_reject(RB_FIRST_TABLE);
+     if (record) nvn_hm_put(&g_rb_first_windows,&pair,(void *)(uintptr_t)(frame+1));
+@@ -19255,8 +19263,16 @@ static __unsafe_unretained id<MTLRenderPipelineState> pso_get_vs(NvProg *pr, NvS
+             rb_first_pass_no(RB_FPASS_PSO_STATE);
+             rb_first_reject(RB_FIRST_PASS);
+         } else if (rb_first_scene(g_rb_first_indexed) && rb_first_copy_clear()) {
+-            if (rb_first_allow(rb_material(vs,fs),0)) {
+-                uint32_t pad=pso_pair_miss(vs,fs);
++            uint32_t pad=pso_pair_miss(vs,fs);
++            int in_flight=0;
++            if (pad && !vp_fn(vs,pad)) {
++                pthread_mutex_lock(&g_vp_mu);
++                in_flight=(vs->vp_st==SE_BUSY);
++                pthread_mutex_unlock(&g_vp_mu);
++            } else {
++                in_flight=(pso_pend_state(&k)==1);
++            }
++            if (rb_first_allow_ex(rb_material(vs,fs),0,in_flight)) {
+                 int pending=0;
+                 if (pad && !vp_fn(vs,pad)) {
+                     if (vp_request(pr->gp,vs,pad,1) && !vp_fn(vs,pad)) pending=1;
+@@ -19266,7 +19282,7 @@ static __unsafe_unretained id<MTLRenderPipelineState> pso_get_vs(NvProg *pr, NvS
+                     if (state==1) pending=2;
+                     else if (!state) rb_first_reject(RB_FIRST_QUEUE);
+                 }
+-                if (pending && rb_first_allow(rb_material(vs,fs),1)) {
++                if (pending && rb_first_allow_ex(rb_material(vs,fs),1,1)) {
+                     if (pending==1) atomic_fetch_add_explicit(&g_rb_first_shlib_skips,1,memory_order_relaxed);
+                     else atomic_fetch_add_explicit(&g_rb_first_pso_skips,1,memory_order_relaxed);
+                     rb_async_note(RB_ASYNC_SKIP); g_first_skipped=1;
+@@ -28825,6 +28841,7 @@ static int mdx_next(const p_draw *dw, const p_draw_idx *di) {
+     g_udc_precise = 1;
+     if (dw) enc_r_draw_indirect(g_enc, g_mdxc.mp, out); else enc_r_draw_indexed_indirect(g_enc, g_mdxc.mp, g_mdxc.it, g_mdxc.ig, g_mdxc.il, out);
+     g_stat_draw++; g_mdx_fast++; g_mdxc.next = g_mdx_range ? g_exec_cur : g_exec_next; g_mdxc.i = i;
++    if (g_vis_counting && g_rb_vis_span_draws < UINT32_MAX) g_rb_vis_span_draws++;
+     fsig_draw_again(dw ? dw->ind : di->ind, cnt, i);   // RewindBox (patch 0059); RewindBox (patch 0067): record, count, place
+     rb_bi_again(dw, di);   // RewindBox (patch 0066)
+     return 1;
+@@ -30428,6 +30445,7 @@ static void draw_tex(const p_draw_tex *t) {
+     enc_r_draw(en, MTLPrimitiveTypeTriangleStrip, 0, 4);
+     args_rebind_all();   // the fragment table above replaced the game's: the next draw binds its own again
+     g_stat_draw++;
++    if (g_vis_counting && g_rb_vis_span_draws < UINT32_MAX) g_rb_vis_span_draws++;
+     if (own_view) defer_obj_unref(tx);
+ }
+ // 本笔的宽屏状态：每条要上屏的编码路径（常规 draw、几何 geo_draw、曲面细分 tess_draw）在编码参数前为自己的程序算一次，不沿用上一笔的（g_wd_gpu 改写副本、g_wd_push 外推量、
+@@ -30553,10 +30571,14 @@ static int rb_first_stencil_writes(void) {
+                         {S.ds.fail_f, S.ds.zfail_f, S.ds.zpass_f, S.ds.fail_b, S.ds.zfail_b, S.ds.zpass_b}};
+     return rb_dsnap_stencil_writes(&dd, 0);
+ }
+-// RewindBox (patch 0454): check SAMPLES_PASSED occlusion query liveness across OP_CALL /
+-// OP_END / OP_MULTI_DRAW using rb_scan_next() (zskip_vis_dead() aborted on OP_CALL and ignored
+-// g_ret[]). Also treat boilerplate per-frame ResetCounter(SAMPLES_PASSED) with zero
+-// ReportCounter(SAMPLES_PASSED) in the session as dead.
++// RewindBox (patch 0454 / 0456): check SAMPLES_PASSED occlusion query liveness across OP_CALL /
++// OP_END / OP_MULTI_DRAW using rb_scan_next(). Treat as dead when:
++// (1) ResetCounter(SAMPLES_PASSED) occurs before any ReportCounter(SAMPLES_PASSED);
++// (2) clean end-of-submission (!c.bad) is reached with no ReportCounter(SAMPLES_PASSED) and
++//     either the game never reports SAMPLES_PASSED across submissions (!g_rb_vis_cross_sub)
++//     or only uses multi-pass / >=16-draw profiler spans without OP_RENDER_COND;
++// (3) a ReportCounter(SAMPLES_PASSED) is reached after >=2 render target binds or >=16 draws
++//     without OP_RENDER_COND (frame/pass-wide profiler counter, not a per-object occlusion query).
+ static int rb_first_vis_dead(void) {
+     if (!g_vis_counting && !g_enc_vis) return 1;
+     if (g_cnt_reset[NVN_COUNTER_TYPE_SAMPLES_PASSED] >= 2 &&
+@@ -30564,11 +30586,33 @@ static int rb_first_vis_dead(void) {
+     fz_cursor c = rb_scan_cursor_from_exec();
+     if (!c.p || c.bad) return 0;
+     const uint8_t *p; op_hdr h; const void *a;
++    uint32_t fwd_draws = 0, fwd_rts = 0;
+     for (unsigned n = 0; n < 32768; n++) {
+-        if (!rb_scan_next(&c, &p, &h, &a)) return 0;
+-        if ((h.op == OP_RESET_COUNTER || h.op == OP_REPORT_COUNTER) && h.size >= 16) {
++        if (!rb_scan_next(&c, &p, &h, &a)) {
++            if (c.bad) return 0;
++            if (g_cnt_reset[NVN_COUNTER_TYPE_SAMPLES_PASSED] >= 2 ||
++                g_cnt_report[NVN_COUNTER_TYPE_SAMPLES_PASSED] >= 2) {
++                if (!g_rb_vis_cross_sub) return 1;
++                if (!g_rb_rc_used &&
++                    (g_rb_vis_profiler_span ||
++                     (uint64_t)g_rb_vis_span_rts + fwd_rts >= 2 ||
++                     (uint64_t)g_rb_vis_span_draws + fwd_draws >= 16))
++                    return 1;
++            }
++            return 0;
++        }
++        if (h.op == OP_DRAW || h.op == OP_DRAW_IDX || h.op == OP_MULTI_DRAW) {
++            if (fwd_draws < UINT32_MAX) fwd_draws++;
++        } else if (h.op == OP_SET_RT) {
++            if (fwd_rts < UINT32_MAX) fwd_rts++;
++        } else if ((h.op == OP_RESET_COUNTER || h.op == OP_REPORT_COUNTER) && h.size >= 16) {
+             uint64_t t = 0; memcpy(&t, a, 8);
+-            if (t == NVN_COUNTER_TYPE_SAMPLES_PASSED) return h.op == OP_RESET_COUNTER;
++            if (t == NVN_COUNTER_TYPE_SAMPLES_PASSED) {
++                if (h.op == OP_RESET_COUNTER) return 1;
++                return !g_rb_rc_used &&
++                       ((uint64_t)g_rb_vis_span_rts + fwd_rts >= 2 ||
++                        (uint64_t)g_rb_vis_span_draws + fwd_draws >= 16);
++            }
+         }
+     }
+     return 0;
+@@ -30597,8 +30641,27 @@ static int rb_first_scene(const p_draw_idx *di) {
+     if (!recovery && (di->ind || S.nattr < 3 || !depth || !S.ds.dt ||
+                       S.ds.df == NVN_DEPTH_FUNC_ALWAYS || S.ds.df == NVN_DEPTH_FUNC_NEVER))
+         return rb_first_basic_no(RB_FBASIC_NOREC, 0);
+-    if (!di->ind && (di->count <= 6 || di->instances <= 0))
+-        return rb_first_basic_no(RB_FBASIC_SMALL, 0);
++    if (!di->ind && (di->count <= 6 || di->instances <= 0)) {
++        // RewindBox (patch 0456): admit instanced quads/particles (instances > 1) and depth-tested
++        // fully alpha-blended 3D VFX quads (count >= 4, blended on every written color slot), while
++        // keeping fullscreen triangles (count == 3), opaque quads/blits, and 2D HUD overlays exact.
++        int small_ok = 0;
++        if (recovery && rb_first_small_safe_on() && di->count >= 3 && di->instances > 0) {
++            if (di->instances > 1) {
++                small_ok = 1;
++            } else if (di->count >= 4 && depth && S.ds.dt &&
++                       S.ds.df != NVN_DEPTH_FUNC_ALWAYS && S.ds.df != NVN_DEPTH_FUNC_NEVER) {
++                int any_wr = 0, all_bl = 1;
++                for (int i = 0; i < R.rt.n; i++) {
++                    if (!R.rt.color[i] || !((S.chmask.mask >> (4 * i)) & 15)) continue;
++                    any_wr = 1;
++                    if (!(S.color.blend_en & (1u << i))) { all_bl = 0; break; }
++                }
++                if (any_wr && all_bl) small_ok = 1;
++            }
++        }
++        if (!small_ok) return rb_first_basic_no(RB_FBASIC_SMALL, 0);
++    }
+     const int lc_on = !g_enc && g_nlc && rb_first_lazy_clear_on();
+     const int clear_d = R.clear_d || (lc_on && rb_lc_pending_clear_d());
+     if (depth) {
+@@ -30744,7 +30807,8 @@ static int rb_first_library_pair(rb_material_pair pair, NSString * __strong cons
+     }
+     os_unfair_lock_unlock(&g_shader_lock);
+     if (!missing[0] && !missing[1]) return 0;
+-    if (!rb_first_allow(pair,0)) return 0;
++    const int in_flight = (building[0] || building[1]);
++    if (!rb_first_allow_ex(pair,0,in_flight)) return 0;
+     // RewindBox (patch 0441): check draw eligibility before enqueuing onto g_observed.
+     // Enqueuing stage 0 (VS) for a non-skippable draw races with the submit thread
+     // compiling VS synchronously 2 us later (causing submit_shared_wait_ms behind an
+@@ -30774,7 +30838,7 @@ static int rb_first_library_pair(rb_material_pair pair, NSString * __strong cons
+             if (missing[st] && !building[st] && !enqueue(names[st],st,dz)) accepted=0;
+     }
+     if (!accepted) return rb_first_reject(RB_FIRST_QUEUE);
+-    if (!rb_first_allow(pair,1)) return 0;
++    if (!rb_first_allow_ex(pair,1,in_flight)) return 0;
+     atomic_fetch_add_explicit(&g_rb_first_shlib_skips,1,memory_order_relaxed);
+     first_skip_note();
+     return 1;
+@@ -31163,6 +31227,7 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+         }
+     }
+     g_stat_draw++;
++    if (g_vis_counting && g_rb_vis_span_draws < UINT32_MAX) g_rb_vis_span_draws++;
+     fsig_draw((const void *)(uintptr_t)(fsig_shkey(pr->sh[0]) ^ fsig_shkey(pr->sh[3]) * 3 ^ fsig_shkey(pr->sh[4]) * 5), (const void *)(uintptr_t)fsig_shkey(pr->sh[1]),   // RewindBox (patch 0059): vertex, task and mesh stages / fragment stage
+               dw ? dw->ind : di->ind, dw ? dw->mdi_cnt : di->mdi_cnt, (uint32_t)(dw ? dw->count : di->count), (uint32_t)(dw ? dw->instances : di->instances), g_mtk.on, !dw, dw ? dw->mdi_i : di->mdi_i);   // RewindBox (patch 0067): !dw, an indexed draw; its place in a multi-draw
+     if (enc_label_on() && !g_el_draws++ && pr->sh[1]) { memcpy(g_el_key, pr->sh[1]->key, 8); g_el_key[8] = 0; }
+@@ -33243,10 +33308,14 @@ void nvn_be_exec(const uint8_t *p) {
+             case OP_REPORT_COUNTER: { uint64_t t, ad; memcpy(&t, a, 8); memcpy(&ad, (const uint8_t *)a + 8, 8); g_cnt_report[t & 31]++;
+                 PD("Q report type=%llu cmd=%p dst=%#llx", (unsigned long long)t, p, (unsigned long long)ad);
+                 if (DM_GAME_RENDER_COND) rc_note(ad, t == 0 || t == 0x10 ? 1 : 2);
+-                if (t == NVN_COUNTER_TYPE_SAMPLES_PASSED) { post((post_op){3, NULL, 0, 0, ad, (uint32_t)t, vis_snapshot()}); g_vis_cur = -1; }
++                if (t == NVN_COUNTER_TYPE_SAMPLES_PASSED) {
++                    if (g_rb_vis_reset_sub && g_rb_vis_reset_sub != g_sub_serial) g_rb_vis_cross_sub = 1;
++                    if (g_rb_vis_span_rts >= 2 || g_rb_vis_span_draws >= 16) g_rb_vis_profiler_span = 1;
++                    post((post_op){3, NULL, 0, 0, ad, (uint32_t)t, vis_snapshot()}); g_vis_cur = -1;
++                }
+                 else mtl_sub_counter(ad, (uint32_t)t);
+                 break; }
+-            case OP_RENDER_COND: { const p_render_cond *rc = a;   // recorded only with the profile key render_cond (hle_nvn.c)
++            case OP_RENDER_COND: { const p_render_cond *rc = a; g_rb_rc_used = 1;   // recorded only with the profile key render_cond (hle_nvn.c)
+                 if (rc->mode >= 2) { g_rc_skip = rc->mode == 3; PD("E %llu render enable %d", g_stat_pass, rc->mode == 2); fsig_cond(rc->mode == 3 ? 3 : 4, 0); }   // RewindBox (patch 0064): fsig_cond; RewindBox (patch 0067): 0, no reports
+                 else { uint64_t x = 0, y = 0; int known = rc_value(rc->addr, &x) & rc_value(rc->addr + 16, &y);
+                     g_rc_skip = known && (rc->mode ? x == y : x != y);
+@@ -33265,6 +33334,7 @@ void nvn_be_exec(const uint8_t *p) {
+                     rr_reset();
+ #endif
+                     g_vis_on = 1; g_vis_counting = 1; vis_clear();
++                    g_rb_vis_reset_sub = g_sub_serial; g_rb_vis_span_draws = 0; g_rb_vis_span_rts = 0;
+                     // The first reset can come inside a render pass that was begun without a visibility buffer (Octopath Traveler 0: Unreal's occlusion queries, once at boot): split the pass
+                     // here, so the continuation is begun with the buffer and its samples are counted (they used not to be: RED "occlusion query counting began in a pass without a visibility buffer")
+                     if (g_enc && !g_enc_has_vis) { PD("M %llu occlusion query counting starts: render pass split here", g_stat_pass); rp_end(); } }
+@@ -33277,6 +33347,7 @@ void nvn_be_exec(const uint8_t *p) {
+                 PD("Y update_ub cmd=%p src=%#llx dst=%#llx bytes=%llu f=%g,%g,%g,%g", p, (unsigned long long)((const uint8_t *)a + 16), (unsigned long long)d, (unsigned long long)n,
+                    n >= 4 ? ((const float *)((const uint8_t *)a + 16))[0] : 0.f, n >= 8 ? ((const float *)((const uint8_t *)a + 16))[1] : 0.f, n >= 12 ? ((const float *)((const uint8_t *)a + 16))[2] : 0.f, n >= 16 ? ((const float *)((const uint8_t *)a + 16))[3] : 0.f); mtl_sub_update((const uint8_t *)a + 16, d, n); break; }
+             case OP_SET_RT: {
++                if (g_vis_counting && g_rb_vis_span_rts < UINT32_MAX) g_rb_vis_span_rts++;
+                 unsigned terminal = discard_suffix; discard_suffix = 0;
+                 p_set_rt rb; const p_set_rt *r = set_rt_rec(a, h.size, &rb); dsnap_stale_set_rt(r);
+                 if (defer_begin_q(p)) break;
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index e133438d0..e35a818d2 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -286,6 +286,7 @@ int nvn_be_shutdown_session(void) {
+     g_geo_program = nil; g_pso_fsfn = nil; g_pso_lmap = NULL;
+     atomic_store(&g_rb_first_recovery_option,0); atomic_store(&g_rb_first_draw_option,0); g_rb_first_ro=nil; g_rb_first_indexed=NULL;
+     atomic_store(&g_rb_first_lazy_clear_opt,0); atomic_store(&g_rb_first_stencil_ro_opt,0); atomic_store(&g_rb_first_defer_enqueue_opt,0); atomic_store(&g_rb_first_view_relax_opt,0);
++    atomic_store(&g_rb_first_vis_dead_opt,0); atomic_store(&g_rb_first_copy_span_opt,0); atomic_store(&g_rb_first_small_safe_opt,0); atomic_store(&g_rb_first_flight_window_opt,0);
+     atomic_store(&g_rb_warm_idle_default_opt,0); atomic_store(&g_rb_warm_idle_since,0);
+     g_rb_first_snap=g_rb_first_live=NULL; g_rb_first_st_live[0]=g_rb_first_st_live[1]=NULL; g_rb_first_st_snap[0]=g_rb_first_st_snap[1]=NULL;
+     memset(g_rb_first_refused,0,sizeof g_rb_first_refused);
+@@ -318,6 +319,8 @@ int nvn_be_shutdown_session(void) {
+     g_sdx = g_sdx_tmp = NULL; g_sdx_op = NULL; g_rtx_seq = g_drx_seq = NULL;
+     g_sdx_n = g_sdx_cap = g_sdx_nop = g_sdx_opcap = g_rtx_n = g_rtx_cap = g_drx_n = g_drx_cap = 0; g_sdx_ok = 0;
+     vis_clear(); g_vis_on = g_vis_counting = 0;
++    g_rb_vis_reset_sub = 0; g_rb_vis_span_draws = g_rb_vis_span_rts = 0;
++    g_rb_vis_cross_sub = g_rb_vis_profiler_span = g_rb_rc_used = 0;
+     free(g_post); g_post = NULL; g_npost = g_postcap = 0;
+     for (int i = 0; i < 8; i++) { g_bcrt_sh[i] = nil; g_bcrt_buf[i] = nil; if (g_rtdup_sh[i]) res_remove(g_rtdup_sh[i]); g_rtdup_sh[i] = nil; g_rtdup[i] = (rtdup_t){0}; g_ms_att[i] = nil; g_ts_att[i] = nil; }
+     for (int i = 0; i < 4; i++) { g_fb_src[i] = nil; g_fb_use[i] = nil; g_fb_rid[i] = 0; }
+diff --git a/graphics/nvn/tests/rb_first_draw_flight.inc b/graphics/nvn/tests/rb_first_draw_flight.inc
+index f9596d3ff..904623af7 100644
+--- a/graphics/nvn/tests/rb_first_draw_flight.inc
++++ b/graphics/nvn/tests/rb_first_draw_flight.inc
+@@ -213,7 +213,20 @@ static void rb_test_first_draw(void) {
+     S.st_wmask[0]=S.st_wmask[1]=0;
+     CHECK(rb_first_scene(&di),"zero stencil write mask is read-only and eligible");
+     S.ds.st=0; S.st_wmask[0]=S.st_wmask[1]=0xff; S.ds.zpass_f=RB_DSNAP_OP_KEEP;
+-    R.rt.n=2; di.count=3; CHECK(!rb_first_scene(&di),"fullscreen triangle stays exact"); di.count=72;
++    R.rt.n=2; di.count=3; CHECK(!rb_first_scene(&di),"fullscreen triangle stays exact");
++    // Patch 0456: instanced quads and depth-tested fully blended 3D VFX quads are eligible,
++    // while opaque quads, partially blended quads, and blended fullscreen triangles stay exact.
++    di.count=6; di.instances=1; S.color.blend_en=0;
++    CHECK(!rb_first_scene(&di),"opaque small quad stays exact");
++    di.instances=4;
++    CHECK(rb_first_scene(&di),"instanced small quad is eligible");
++    di.instances=1; S.color.blend_en=3;
++    CHECK(rb_first_scene(&di),"depth-tested blended small quad is eligible");
++    S.color.blend_en=1;
++    CHECK(!rb_first_scene(&di),"partially opaque small quad stays exact");
++    di.count=3; S.color.blend_en=3;
++    CHECK(!rb_first_scene(&di),"blended fullscreen triangle stays exact");
++    di.count=72; di.instances=1; S.color.blend_en=0;
+     // Patch 0445: base-equivalent attachment views (dsmode, swizzle, nlevels=0, nlayers=0) stay eligible,
+     // while non-zero subresource offsets or format mismatches remain exact.
+     R.rt.has_dview=1; R.rt.dview=(view_t){.set_dsmode=1,.dsmode=1,.set_levels=1,.base_level=0,.nlevels=0,.set_layers=1,.min_layer=0,.nlayers=0};
+@@ -225,7 +238,31 @@ static void rb_test_first_draw(void) {
+     CHECK(!rb_first_scene(&di),"reinterpreted depth view format stays exact");
+     R.rt.has_dview=0; R.rt.has_cview[0]=0; memset(&R.rt.dview,0,sizeof R.rt.dview); memset(&R.rt.cview[0],0,sizeof R.rt.cview[0]);
+     S.tf_on=1; CHECK(!rb_first_scene(&di),"transform feedback stays exact"); S.tf_on=0;
+-    g_vis_counting=1; CHECK(!rb_first_scene(&di),"visibility query stays exact"); g_vis_counting=0;
++    g_vis_counting=1; CHECK(!rb_first_scene(&di),"visibility query stays exact");
++    // Patch 0456: submission without SAMPLES_PASSED report (when no cross-sub report was seen)
++    // and multi-draw/multi-pass profiler spans without OP_RENDER_COND are eligible, while
++    // single-draw occlusion queries and render_cond titles stay exact.
++    g_cnt_reset[NVN_COUNTER_TYPE_SAMPLES_PASSED]=2; g_cnt_report[NVN_COUNTER_TYPE_SAMPLES_PASSED]=2;
++    g_rb_vis_cross_sub=0; g_rb_vis_profiler_span=0; g_rb_rc_used=0;
++    g_rb_vis_span_draws=0; g_rb_vis_span_rts=0;
++    CHECK(rb_first_scene(&di),"submission without SAMPLES_PASSED report is dead when no cross-sub report was seen");
++    {
++        uint8_t vis_stream[32]; memset(vis_stream, 0, sizeof vis_stream);
++        op_hdr h0 = {.op = OP_REPORT_COUNTER, .size = 24};
++        uint64_t ct = NVN_COUNTER_TYPE_SAMPLES_PASSED;
++        op_hdr h1 = {.op = OP_END, .size = 8};
++        memcpy(vis_stream, &h0, 8); memcpy(vis_stream + 8, &ct, 8); memcpy(vis_stream + 24, &h1, 8);
++        g_exec_next = vis_stream;
++        CHECK(!rb_first_scene(&di),"single-draw occlusion query before ReportCounter stays exact");
++        g_rb_vis_span_draws = 16;
++        CHECK(rb_first_scene(&di),"multi-draw profiler SAMPLES_PASSED span without render_cond is eligible");
++        g_rb_rc_used = 1;
++        CHECK(!rb_first_scene(&di),"render_cond keeps SAMPLES_PASSED report exact");
++        g_exec_next = (const uint8_t *)&end;
++    }
++    g_vis_counting=0; g_cnt_reset[NVN_COUNTER_TYPE_SAMPLES_PASSED]=0; g_cnt_report[NVN_COUNTER_TYPE_SAMPLES_PASSED]=0;
++    g_rb_vis_cross_sub=0; g_rb_vis_profiler_span=0; g_rb_rc_used=0;
++    g_rb_vis_span_draws=0; g_rb_vis_span_rts=0;
+     // Patch 0441: a non-skippable draw does not race stage 0 on g_observed, while pipelining stage 1 when both miss.
+     rb_test_defer_enqueued[0]=rb_test_defer_enqueued[1]=0;
+     S.tf_on=1;
+@@ -245,6 +282,17 @@ static void rb_test_first_draw(void) {
+     CHECK(!rb_first_library_pair(pair,keys,rb_test_first_enqueue,&di),"fifth frame requires the exact path");
+     CHECK(atomic_load(&g_rb_first_shlib_skips)==n+4 && atomic_load(&g_bp_msl_n)==msl &&
+           atomic_load(&g_shader_waits)==waits,"four real omissions, zero submit source builds and zero waits");
++    // Patch 0456: active in-flight compile extends bounded window from 4 to 16 frames only while in_flight=1.
++    rb_material_pair fpair={0x1111222233334444ull,0x5555666677778888ull};
++    atomic_store(&g_cur_frame,100);
++    CHECK(rb_first_allow_ex(fpair,1,1),"active flight records initial window frame");
++    atomic_store(&g_cur_frame,104);
++    CHECK(!rb_first_allow_ex(fpair,0,0),"inactive flight still expires on frame 5");
++    CHECK(rb_first_allow_ex(fpair,0,1),"active flight extends window past frame 4");
++    atomic_store(&g_cur_frame,115);
++    CHECK(rb_first_allow_ex(fpair,0,1),"active flight holds through frame 16");
++    atomic_store(&g_cur_frame,116);
++    CHECK(!rb_first_allow_ex(fpair,0,1),"active flight window bounds cleanly at frame 17");
+     dispatch_semaphore_signal(rb_test_release); dispatch_semaphore_signal(rb_test_release);
+     REQUIRE(!dispatch_group_wait(rb_test_loads,dispatch_time(DISPATCH_TIME_NOW,30*NSEC_PER_SEC)));
+     rb_fixture_next_frames(keys,&di);

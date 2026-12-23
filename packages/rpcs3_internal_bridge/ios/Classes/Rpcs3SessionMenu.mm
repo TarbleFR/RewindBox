@@ -1,5 +1,6 @@
 #import <neo_cheat_catalog/NeoUnifiedCheatList.h>
 #import "Rpcs3SessionMenu.h"
+#import <rewind_translation/RewindTranslation.h>
 #import "RPCS3InGameLocalization.h"
 #import "RPCS3UnifiedCheatLabels.h"
 #import "RPCS3UnifiedCheats.h"
@@ -97,9 +98,6 @@ static NSArray<NSDictionary*>* RPCS3AccuracyLevers(void) {
       // Core 664: digit 17 of levers627=.
       @{@"key": @"experimental.ppu_grace", @"title": @"testPpuGrace", @"field": @"levers627", @"bit": @16,
         @"values": @[@"Enabled", @"Disabled"], @"labels": @[@"enabled", @"disabled"]},
-      // Metal branch: digit 18 of levers627= (the native Metal 4 renderer).
-      @{@"key": @"experimental.metal_renderer", @"title": @"testMetalRenderer", @"field": @"levers627", @"bit": @17,
-        @"values": @[@"Enabled", @"Disabled"], @"labels": @[@"enabled", @"disabled"]},
       // Core 912: digits 19 to 21 of levers627=. A/B of the PUT horizon (Automatic: God of War III) and two bounded
       // captures that start when the in-game menu is closed (off unless enabled).
       @{@"key": @"experimental.put_epoch_horizon", @"title": @"testPutEpochHorizon", @"field": @"levers627", @"bit": @18,
@@ -189,7 +187,8 @@ static void RPCS3MenuOnMain(dispatch_block_t block) {
 - (void)viewWillAppear:(BOOL)animated {
   [super viewWillAppear:animated];
   if (self.page == RPCS3MenuCheats) [self reloadCheats];
-  if (self.page == RPCS3MenuAccuracy) {
+  if (self.page == RPCS3MenuAccuracy || self.page == RPCS3MenuGraphics || self.page == RPCS3MenuChoices) {
+    // REWINDBOX_MENU_RESOLUTION_729: the graphics page and the resolution list show the last boot's value.
     self.accuracyState = self.readAccuracy ? self.readAccuracy() : nil;
     [self.tableView reloadData];
   }
@@ -207,12 +206,16 @@ static void RPCS3MenuOnMain(dispatch_block_t block) {
 }
 
 - (NSArray<NSString*>*)rootKeys {
+  NSMutableArray<NSString*>* keys = [NSMutableArray arrayWithArray:@[
+    @"graphicsMenu", @"systemMenu", @"controlsMenu", @"touchControls", @"cheatsMenu",
+  ]];
+  if (self.makeTranslationSettings) [keys addObject:@"translationMenu"];
+  if (self.makeAchievementsList) [keys addObject:@"achievementsMenu"];
+  [keys addObjectsFromArray:@[@"createState", @"loadState"]];
   // REWINDBOX_INCIDENT_REPORT_621: "Report a problem" before resume and quit.
-  if (self.shareReport)
-    return @[@"graphicsMenu", @"systemMenu", @"controlsMenu", @"touchControls", @"cheatsMenu",
-             @"createState", @"loadState", @"reportProblem", @"resumeGame", @"quitGame"];
-  return @[@"graphicsMenu", @"systemMenu", @"controlsMenu", @"touchControls", @"cheatsMenu",
-           @"createState", @"loadState", @"resumeGame", @"quitGame"];
+  if (self.shareReport) [keys addObject:@"reportProblem"];
+  [keys addObjectsFromArray:@[@"resumeGame", @"quitGame"]];
+  return keys;
 }
 
 - (NSString*)touchText:(NSString*)key {
@@ -240,6 +243,11 @@ static void RPCS3MenuOnMain(dispatch_block_t block) {
   child.readAccuracy = self.readAccuracy;
   child.shareReport = self.shareReport;
   child.menuDismissed = self.menuDismissed;
+  child.makeTranslationSettings = self.makeTranslationSettings;
+  child.readTranslationSummary = self.readTranslationSummary;
+  child.achievementsTitle = self.achievementsTitle;
+  child.makeAchievementsList = self.makeAchievementsList;
+  child.readAchievementsSummary = self.readAchievementsSummary;
   child.returnPage = self;
   return child;
 }
@@ -343,6 +351,22 @@ static void RPCS3MenuOnMain(dispatch_block_t block) {
   }];
 }
 
+// REWINDBOX_MENU_RESOLUTION_729: the resolution scale (percent, digits only) of
+// the title's last boot, from its CONFIG_LAYERS line; nil when unknown.
+- (BOOL)metalRendererEnabled {
+  NSString* digits = self.accuracyState[@"levers627"];
+  if (![digits isKindOfClass:NSString.class] || digits.length <= 17) return NO;
+  const NSInteger digit = [digits characterAtIndex:17] - '0';
+  return digit >= 0 && digit <= 9 && (digit & 1) != 0;
+}
+
+- (nullable NSString*)appliedResolution {
+  NSString* value = self.accuracyState[@"rsx_res"];
+  if (![value isKindOfClass:NSString.class] || !value.length || value.length > 3) return nil;
+  NSCharacterSet* digits = NSCharacterSet.decimalDigitCharacterSet;
+  return [value rangeOfCharacterFromSet:digits.invertedSet].location == NSNotFound ? value : nil;
+}
+
 - (void)pushChoiceWithTitle:(NSString*)title
                     command:(NSString*)command
                      values:(NSArray*)values
@@ -359,7 +383,7 @@ static void RPCS3MenuOnMain(dispatch_block_t block) {
 - (NSInteger)tableView:(UITableView*)tableView numberOfRowsInSection:(NSInteger)section {
   switch (self.page) {
     case RPCS3MenuRoot: return self.rootKeys.count;
-    case RPCS3MenuGraphics: return 4;
+    case RPCS3MenuGraphics: return 5;
     case RPCS3MenuAccuracy: return RPCS3AccuracyLevers().count + 1;
     case RPCS3MenuSystem: return 1;
     case RPCS3MenuControls: return 1;
@@ -391,7 +415,8 @@ static void RPCS3MenuOnMain(dispatch_block_t block) {
 // last boot's CONFIG_LAYERS part=rsx line.
 - (NSString*)accuracyDetail:(NSDictionary*)lever {
   NSDictionary<NSString*, NSString*>* state = self.accuracyState;
-  if (!state.count) return [self text:@"testUnknown"];
+  // REWINDBOX_MENU_RESOLUTION_729: the snapshot also carries the settings line; the levers read the RSX line only.
+  if (!state.count || ![state[@"part"] isEqual:@"rsx"]) return [self text:@"testUnknown"];
   NSString* key = lever[@"key"];
   NSString* label = nil;
   BOOL explicitValue = NO;
@@ -450,10 +475,20 @@ static void RPCS3MenuOnMain(dispatch_block_t block) {
 
   if (self.page == RPCS3MenuRoot) {
     NSString* key = self.rootKeys[row];
-    cell.textLabel.text = [key isEqual:@"touchControls"] ? [self touchText:key] : [self text:key];
     if ([key isEqual:@"touchControls"]) {
+      cell.textLabel.text = [self touchText:key];
       cell.detailTextLabel.text = [self touchText:@"touchControlsDetail"];
       cell.accessibilityIdentifier = @"rpcs3.menu.touchControls";
+    } else if ([key isEqual:@"translationMenu"]) {
+      cell.textLabel.text = RBTranslationMenuTitle(self.localeIdentifier);
+      cell.detailTextLabel.text = self.readTranslationSummary ? self.readTranslationSummary() : nil;
+      cell.accessibilityIdentifier = @"rpcs3.menu.autoTranslation";
+    } else if ([key isEqual:@"achievementsMenu"]) {
+      cell.textLabel.text = self.achievementsTitle.length ? self.achievementsTitle : @"Achievements";
+      cell.detailTextLabel.text = self.readAchievementsSummary ? self.readAchievementsSummary() : nil;
+      cell.accessibilityIdentifier = @"rpcs3.menu.achievements";
+    } else {
+      cell.textLabel.text = [self text:key];
     }
     if ([key isEqual:@"reportProblem"]) {
       cell.detailTextLabel.text = [self text:@"reportProblemDetail"];
@@ -465,6 +500,8 @@ static void RPCS3MenuOnMain(dispatch_block_t block) {
       @"controlsMenu": @"gamecontroller",
       @"touchControls": @"hand.tap",
       @"cheatsMenu": @"bolt.shield",
+      @"translationMenu": @"translate",
+      @"achievementsMenu": @"trophy",
       @"createState": @"square.and.arrow.down",
       @"loadState": @"square.and.arrow.up",
       @"reportProblem": @"exclamationmark.bubble",
@@ -484,7 +521,11 @@ static void RPCS3MenuOnMain(dispatch_block_t block) {
   if (self.page == RPCS3MenuGraphics) {
     if (row == 0) {
       cell.textLabel.text = [self text:@"upscaleTitle"];
-      cell.detailTextLabel.text = [self text:@"perGameRestart"];
+      // REWINDBOX_MENU_RESOLUTION_729: the scale the last boot applied, before the per-game note.
+      NSString* applied = [self appliedResolution];
+      cell.detailTextLabel.text = applied.length
+          ? [NSString stringWithFormat:@"%@%% · %@", applied, [self text:@"perGameRestart"]]
+          : [self text:@"perGameRestart"];
     } else if (row == 1) {
       cell.textLabel.text = [self text:@"stretchTitle"];
       cell.detailTextLabel.text = [self text:@"perGameRestart"];
@@ -492,6 +533,13 @@ static void RPCS3MenuOnMain(dispatch_block_t block) {
       cell.textLabel.text = [self text:@"performanceOverlay"];
       cell.detailTextLabel.text = [self text:(self.performanceVisible ? @"enabled" : @"disabled")];
       cell.accessoryType = UITableViewCellAccessoryNone;
+    } else if (row == 3) {
+      const BOOL metalOn = [self metalRendererEnabled];
+      cell.textLabel.text = [self text:@"metalRendererTitle"];
+      cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %@",
+          [self text:(metalOn ? @"enabled" : @"disabled")], [self text:@"perGameRestart"]];
+      cell.accessoryType = UITableViewCellAccessoryNone;
+      cell.accessibilityIdentifier = @"rpcs3.menu.metalRenderer";
     } else {
       cell.textLabel.text = [self text:@"accuracyMenu"];
       cell.detailTextLabel.text = [self text:@"accuracyMenuDetail"];
@@ -559,7 +607,10 @@ static void RPCS3MenuOnMain(dispatch_block_t block) {
   if (self.page == RPCS3MenuChoices) {
     NSDictionary* choice = self.choices[row];
     cell.textLabel.text = choice[@"title"];
-    cell.accessoryType = UITableViewCellAccessoryNone;
+    // REWINDBOX_MENU_RESOLUTION_729: the scale the last boot applied is checked.
+    NSString* applied = [self.choiceCommand isEqual:@"resolution"] ? [self appliedResolution] : nil;
+    const BOOL active = applied.length && [choice[@"value"] isKindOfClass:NSString.class] && [choice[@"value"] isEqual:applied];
+    cell.accessoryType = active ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
     return cell;
   }
 
@@ -613,7 +664,7 @@ static void RPCS3MenuOnMain(dispatch_block_t block) {
         } else if ([command isEqual:@"touchHideWithController"]) {
           menu.touchHideWithController = [value boolValue];
           menu.returnPage.touchHideWithController = menu.touchHideWithController;
-        } else if ([command isEqual:@"testReset"]) {
+        } else if ([command isEqual:@"testReset"] || [command isEqual:@"metalRenderer"]) {
           menu.accuracyState = menu.readAccuracy ? menu.readAccuracy() : nil;
         }
         [menu.tableView reloadData];
@@ -680,6 +731,12 @@ static void RPCS3MenuOnMain(dispatch_block_t block) {
                                            animated:YES];
     } else if ([key isEqual:@"cheatsMenu"]) {
       [self.navigationController pushViewController:[self directCheats] animated:YES];
+    } else if ([key isEqual:@"translationMenu"]) {
+      UIViewController* vc = self.makeTranslationSettings ? self.makeTranslationSettings() : nil;
+      if (vc) [self.navigationController pushViewController:vc animated:YES];
+    } else if ([key isEqual:@"achievementsMenu"]) {
+      UIViewController* vc = self.makeAchievementsList ? self.makeAchievementsList() : nil;
+      if (vc) [self.navigationController pushViewController:vc animated:YES];
     } else if ([key isEqual:@"createState"]) {
       Rpcs3SessionMenu* child = [self child:RPCS3MenuSaveStates title:[self text:key]];
       [self.navigationController pushViewController:child animated:YES];
@@ -722,6 +779,8 @@ static void RPCS3MenuOnMain(dispatch_block_t block) {
                          titles:@[[self text:@"normal"], [self text:@"stretched"]]];
     } else if (row == 2) {
       [self performCommand:@"performance" value:@(!self.performanceVisible)];
+    } else if (row == 3) {
+      [self performCommand:@"metalRenderer" value:@(![self metalRendererEnabled])];
     } else {
       [self.navigationController pushViewController:[self child:RPCS3MenuAccuracy title:[self text:@"accuracyMenu"]]
                                            animated:YES];

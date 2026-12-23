@@ -12,6 +12,7 @@ import 'package:neostation/l10n/rpcs3_library_file_locale.dart';
 import 'package:neostation/l10n/dolphin_import_locale.dart';
 import 'package:neostation/l10n/libretro_locale.dart';
 import 'package:neostation/l10n/console_manager_locale.dart';
+import 'package:neostation/l10n/launch_prerequisite_locale.dart';
 import 'package:neostation/l10n/melonx_locale.dart';
 import 'package:neostation/services/melonx_internal_service.dart';
 import 'package:path/path.dart' as path;
@@ -25,9 +26,20 @@ import 'package:neostation/services/rpcs3_launch_service.dart';
 import 'package:neostation/services/rpcs3_library_file_service.dart';
 import 'package:neostation/widgets/rpcs3_library_file_install_dialog.dart';
 import 'package:neostation/services/libretro_internal_service.dart';
+import '../azahar_metal_internal_service.dart';
+import '../beetle_metal_internal_service.dart';
+import '../desmume_metal_internal_service.dart';
+import '../xenia_internal_service.dart';
+import '../../l10n/xenia_locale.dart';
+import '../s2arm_internal_service.dart';
+import '../pairing_file_service.dart';
+import '../switch2_export_content.dart';
+import '../../l10n/switch2_library_locale.dart';
+import '../../widgets/s2arm_internal_playlist_actions.dart';
 // DOLPHIN_ISOLATION_BEGIN: launcher_import
 import '../dolphin_internal_v2_service.dart';
 // DOLPHIN_ISOLATION_END: launcher_import
+import 'package:neostation/services/launch_prerequisites.dart';
 import 'package:neostation/services/logger_service.dart';
 import 'package:neostation/services/retired_ports_backup.dart';
 
@@ -109,8 +121,22 @@ class GameLaunchService {
     GameModel game,
   ) async {
     if (Platform.isIOS && MelonxInternalService.nativeQuarantined) {
-      GameLaunchManager().markInitializationFailed(nativeStillActive: true);
-      return GameLaunchResult.failure(MelonxLaunchFailureLocale.text(Localizations.localeOf(context), 'quarantined'));
+      // Before any launch, of any engine: what the last Switch session kept is
+      // given back now if it can be, and only its native proof clears it.
+      await MelonxInternalService.refreshSessionQuarantine();
+      if (!context.mounted) return GameLaunchResult.failure('', '');
+      final switchSystem = system.folderName.toLowerCase() == 'switch';
+      if (MelonxInternalService.blocksLaunch(switchSystem: switchSystem)) {
+        GameLaunchManager().markInitializationFailed(nativeStillActive: true);
+        return GameLaunchResult.failure(MelonxLaunchFailureLocale.text(
+            Localizations.localeOf(context), switchSystem ? 'quarantined' : 'switchRestartRequired'));
+      }
+      if (MelonxInternalService.donorRetained) {
+        MelonxLaunchDiagnostics.record('memory', 'retainedOtherEngine', {
+          'system': system.folderName,
+          'diagnostic': 'MeloNX donated memory is still retained; this engine does not use it.',
+        });
+      }
     }
     final mediaOwner = Object();
     final stopMedia = FrontendMediaGate.instance.hold(mediaOwner);
@@ -219,8 +245,23 @@ class GameLaunchService {
           nativeStillActive: report['sessionActive'] == true,
         );
         final error = report['error']?.toString() ?? 'launchFailed';
+        // "JIT could not be authorized" covered a VPN that is off, a pairing
+        // file that was not chosen, an iOS that is too old and an
+        // installation that can never run JIT: each has its own sentence.
+        final prerequisite = error == 'jitPairingCancelled'
+            ? LaunchPrerequisite.pairingFile
+            : error == 'jitUnavailable'
+            ? LaunchPrerequisites.classifyText(
+                '${report['nativeStatus'] ?? ''} ${report['diagnostic'] ?? ''}',
+              )
+            : null;
         final localized = report['requiresRestart'] == true
             ? MelonxLaunchFailureLocale.text(locale, 'quarantined')
+            : prerequisite != null
+            ? LaunchPrerequisiteLocale.textFor(
+                LaunchPrerequisiteLocale.languageOf(locale),
+                prerequisite.key,
+              )
             : error == 'profileUnavailable' ||
                   report['diagnostic']?.toString().contains(
                         'profileUnavailable',
@@ -323,8 +364,16 @@ class GameLaunchService {
         );
         if (!context.mounted) return GameLaunchResult.failure('', '');
         if (!report.ready) {
+          // LocalDevVPN off, no pairing file, an installation without JIT…:
+          // the sentence that says what to do; the stage, the runtime
+          // message and the log stay in the technical details.
+          final prerequisite = LaunchPrerequisites.classifyText(
+            '${report.failedStage ?? ''} ${report.errorCode ?? ''} ${report.message}',
+          );
           return GameLaunchResult.failure(
-            DolphinImportLocale.text(context, 'launchFailed'),
+            prerequisite != null
+                ? LaunchPrerequisiteLocale.text(context, prerequisite.key)
+                : DolphinImportLocale.text(context, 'launchFailed'),
             'Dolphin stage: ${report.failedStage ?? "unknown"}\n'
             'Runtime message: ${report.message}\n'
             'Log: ${report.logPath}',
@@ -339,6 +388,136 @@ class GameLaunchService {
         return GameLaunchResult.success();
       }
       // DOLPHIN_ISOLATION_END: explicit_gc_wii_route
+
+      // XENIA_INTERNAL_BEGIN: explicit_xbox360_route
+      // Xbox 360 games run only in the embedded XeniOS engine. This block
+      // returns on success and failure alike: an Xbox 360 image never falls
+      // through to RetroArch, a deep link or the share sheet, and a missing
+      // engine or an iOS below 26 is said as such (docs/xenios-playlist.md).
+      if (Platform.isIOS &&
+          system.folderName.toLowerCase() ==
+              XeniaInternalService.systemFolder) {
+        final xeniaAllowed =
+            await EmbeddedEnginePolicy.instance.allowsSystem(system);
+        if (!context.mounted) return GameLaunchResult.failure('', '');
+        if (!xeniaAllowed) return _embeddedEngineOff(context, system);
+        final locale = Localizations.localeOf(context);
+        final outcome = await XeniaInternalService.launch(
+          romPath: game.romPath!,
+          title: game.name,
+          uiLocale: locale,
+        );
+        if (!context.mounted) return GameLaunchResult.failure('', '');
+        if (!outcome.success) {
+          return GameLaunchResult.failure(
+            XeniaLocale.forLocale(locale, XeniaLocale.launchErrorKey(outcome.error)),
+            'XeniOS: ${outcome.error}\n${outcome.detail ?? ''}',
+          );
+        }
+        GameSessionManager.registerGameLaunch(
+          system,
+          game,
+          XeniaInternalService.sessionExecutable,
+        );
+        await FavoritesService.recordGamePlayed(game);
+        return GameLaunchResult.success();
+      }
+      // XENIA_INTERNAL_END: explicit_xbox360_route
+
+      // S2ARM_INTERNAL_BEGIN: explicit_switch2_route
+      // Switch 2 games run only in the embedded S2Arm engine. This block
+      // returns on success and failure alike: a Switch 2 export never falls
+      // through to MeloNX, RetroArch, a deep link or the share sheet; a
+      // missing engine is said as such (docs/s2arm-switch2-library.md).
+      if (Platform.isIOS &&
+          system.folderName.toLowerCase() ==
+              S2ArmInternalService.systemFolder) {
+        final runtime = await S2ArmInternalService.availability();
+        if (!context.mounted) return GameLaunchResult.failure('', '');
+        if (runtime.state == S2ArmRuntimeState.unsupportedDevice) {
+          final locale = Localizations.localeOf(context);
+          return GameLaunchResult.failure(
+            s2armLaunchMessage(locale, 'unsupportedDevice'),
+            'S2Arm: unsupportedDevice\n${runtime.detail ?? ''}',
+          );
+        }
+        final s2armAllowed = await EmbeddedEnginePolicy.instance.allowsSystem(
+          system,
+        );
+        if (!context.mounted) return GameLaunchResult.failure('', '');
+        if (!s2armAllowed) return _embeddedEngineOff(context, system);
+        final locale = Localizations.localeOf(context);
+        final romPath = game.romPath;
+        final exportFolder = romPath != null &&
+                Switch2ExportContent.isLibraryEntry(romPath)
+            ? Switch2ExportContent.exportFolder(romPath)
+            : null;
+        if (exportFolder == null) {
+          return GameLaunchResult.failure(
+            S2ArmInternalService.localizedError(locale, 'notExportFolder'),
+            'S2Arm: notExportFolder\n${romPath ?? ''}',
+          );
+        }
+        // The JIT pairing file the other JIT engines use (StikJIT store).
+        final String pairingFilePath;
+        if (await PairingFileService.hasStoredPairingFile()) {
+          pairingFilePath = (await PairingFileService.storedFile()).path;
+        } else {
+          if (!context.mounted) return GameLaunchResult.failure('', '');
+          return GameLaunchResult.failure(
+            Switch2LibraryLocale.forLocale(locale, 'pairingRequired'),
+            'S2Arm: pairingRequired\n',
+          );
+        }
+        if (!context.mounted) return GameLaunchResult.failure('', '');
+        final prepareProgress = ValueNotifier<S2ArmImportProgress?>(null);
+        final launchTitle = Switch2ExportContent.resolvedTitle(
+          Switch2ExportContent.entryPath(exportFolder),
+          fallback: game.name,
+          locale: locale,
+        ) ?? 'Switch 2';
+        final navigator = Navigator.of(context, rootNavigator: true);
+        final prepareRoute = DialogRoute<void>(
+          context: context,
+          barrierDismissible: false,
+          themes: InheritedTheme.capture(from: context, to: navigator.context),
+          builder: (_) => S2ArmPrepareDialog(
+            progress: prepareProgress,
+            title: launchTitle,
+          ),
+        );
+        S2ArmLaunchOutcome outcome;
+        try {
+          navigator.push<void>(prepareRoute);
+          outcome = await S2ArmInternalService.launch(
+            exportFolder,
+            pairingFilePath: pairingFilePath,
+            onPrepareProgress: (value) => prepareProgress.value = value,
+            locale: locale,
+            displayName: launchTitle,
+          );
+        } finally {
+          if (prepareRoute.isActive) {
+            (prepareRoute.navigator ?? navigator).removeRoute(prepareRoute);
+          }
+          prepareProgress.dispose();
+        }
+        if (!context.mounted) return GameLaunchResult.failure('', '');
+        if (!outcome.success) {
+          return GameLaunchResult.failure(
+            s2armLaunchMessage(locale, outcome.error),
+            'S2Arm: ${outcome.error}\n${outcome.detail ?? ''}',
+          );
+        }
+        GameSessionManager.registerGameLaunch(
+          system,
+          game,
+          S2ArmInternalService.sessionExecutable,
+        );
+        await FavoritesService.recordGamePlayed(game);
+        return GameLaunchResult.success();
+      }
+      // S2ARM_INTERNAL_END: explicit_switch2_route
 
       // The Ports playlist and its engines left NeoStation
       // (docs/ports-removal-2026-10-20.md). A game row kept while its
@@ -431,6 +610,93 @@ class GameLaunchService {
           );
         }
 
+        // AZAHAR_METAL_INTERNAL_BEGIN: embedded_n3ds_metal_route
+        // Standalone Apple Metal 3.0 Nintendo 3DS engine (coexists alongside
+        // Libretro Azahar, sharing Documents/Libretro/Saves/Azahar/Azahar).
+        if (AzaharMetalInternalService.isNintendo3dsSystem(system) &&
+            await EmbeddedEnginePolicy.instance.allowsSystem(system) &&
+            await AzaharMetalInternalService.shouldLaunchMetalNative(system)) {
+          final locale = Localizations.localeOf(context);
+          final outcome = await AzaharMetalInternalService.launch(
+            system: system,
+            game: game,
+            locale: locale,
+          );
+          if (!context.mounted) return GameLaunchResult.failure('', '');
+          if (!outcome.success) {
+            return GameLaunchResult.failure(
+              outcome.errorMessage ?? 'Échec du démarrage Azahar Metal.',
+              outcome.technicalDetails,
+            );
+          }
+          GameSessionManager.registerGameLaunch(
+            system,
+            game,
+            AzaharMetalInternalService.sessionExecutable,
+          );
+          await FavoritesService.recordGamePlayed(game);
+          return GameLaunchResult.success();
+        }
+        // AZAHAR_METAL_INTERNAL_END: embedded_n3ds_metal_route
+
+        // BEETLE_METAL_INTERNAL_BEGIN: embedded_ps1_metal_route
+        // Standalone Apple Metal 3.0 PlayStation engine (coexists alongside
+        // Libretro Beetle PSX HW Vulkan & SW, sharing canonical PS1 BIOS/Saves/States/HD packs).
+        if (BeetleMetalInternalService.isPlayStation1System(system) &&
+            await EmbeddedEnginePolicy.instance.allowsSystem(system) &&
+            await BeetleMetalInternalService.shouldLaunchMetalNative(system)) {
+          final locale = Localizations.localeOf(context);
+          final outcome = await BeetleMetalInternalService.launch(
+            system: system,
+            game: game,
+            locale: locale,
+          );
+          if (!context.mounted) return GameLaunchResult.failure('', '');
+          if (!outcome.success) {
+            return GameLaunchResult.failure(
+              outcome.errorMessage ?? 'Échec du démarrage Beetle PSX Metal.',
+              outcome.technicalDetails,
+            );
+          }
+          GameSessionManager.registerGameLaunch(
+            system,
+            game,
+            BeetleMetalInternalService.sessionExecutable,
+          );
+          await FavoritesService.recordGamePlayed(game);
+          return GameLaunchResult.success();
+        }
+        // BEETLE_METAL_INTERNAL_END: embedded_ps1_metal_route
+
+        // DESMUME_METAL_INTERNAL_BEGIN: embedded_nds_metal_route
+        // Standalone Apple Metal 4 Nintendo DS engine (default for Nintendo DS;
+        // coexists with Libretro DeSmuME backup sharing canonical DS saves/states/BIOS).
+        if (DesmumeMetalInternalService.isNintendoDsSystem(system) &&
+            await EmbeddedEnginePolicy.instance.allowsSystem(system) &&
+            await DesmumeMetalInternalService.shouldLaunchMetalNative(system)) {
+          final locale = Localizations.localeOf(context);
+          final outcome = await DesmumeMetalInternalService.launch(
+            system: system,
+            game: game,
+            locale: locale,
+          );
+          if (!context.mounted) return GameLaunchResult.failure('', '');
+          if (!outcome.success) {
+            return GameLaunchResult.failure(
+              outcome.errorMessage ?? 'Échec du démarrage DeSmuME Metal 4.',
+              outcome.technicalDetails,
+            );
+          }
+          GameSessionManager.registerGameLaunch(
+            system,
+            game,
+            DesmumeMetalInternalService.sessionExecutable,
+          );
+          await FavoritesService.recordGamePlayed(game);
+          return GameLaunchResult.success();
+        }
+        // DESMUME_METAL_INTERNAL_END: embedded_nds_metal_route
+
         // LIBRETRO_INTERNAL_BEGIN: embedded_route
         // Systems whose libretro core ships with NeoStation run inside the
         // app, with no RetroArch deep link. A game switched to the RetroArch
@@ -451,7 +717,7 @@ class GameLaunchService {
             if (!context.mounted) return GameLaunchResult.failure('', '');
             if (!outcome.success) {
               return GameLaunchResult.failure(
-                LibretroLocale.launchError(locale, outcome.errorCode, outcome.technicalDetails),
+                LibretroLocale.launchError(locale, outcome.errorCode, outcome.messageFiles),
                 outcome.technicalDetails,
               );
             }
@@ -533,11 +799,19 @@ class GameLaunchService {
             if (isArmsx2OwnedRom || isArmsx2VirtualRom) {
               final nativeError = Armsx2LibraryService.lastLaunchError?.trim();
               if (!context.mounted) return failExternal(GameLaunchResult.failure('', ''));
+              final launchLocaleNow = Localizations.localeOf(context);
+              // What is missing and what to do (no BIOS, LocalDevVPN off, no
+              // pairing file, …) when the launch stopped for a known reason;
+              // the technical text stays in the details.
+              final prerequisite = Armsx2LibraryService.lastLaunchPrerequisite(
+                LaunchPrerequisiteLocale.languageOf(launchLocaleNow),
+              );
               return failExternal(GameLaunchResult.failure(
-                ConsoleManagerLocale.forLocale(
-                  Localizations.localeOf(context),
-                  ConsoleManagerLocale.launchArmsx2Failed,
-                ),
+                prerequisite ??
+                    ConsoleManagerLocale.forLocale(
+                      launchLocaleNow,
+                      ConsoleManagerLocale.launchArmsx2Failed,
+                    ),
                 nativeError != null && nativeError.isNotEmpty
                     ? nativeError
                     : game.romPath,
@@ -2048,7 +2322,7 @@ class GameLaunchService {
     if (GameSessionManager.isGameLaunched) {
       if (Platform.isLinux) return;
       // Embedded runtimes own their native lifetime, not iOS foreground edges.
-      if (Platform.isIOS && EmbeddedIOSSessionStatus.handles(
+      if (Platform.isIOS && EmbeddedIOSSessionStatus.isEmbedded(
           GameSessionManager.launchedEmulatorExe)) {
         return;
       }

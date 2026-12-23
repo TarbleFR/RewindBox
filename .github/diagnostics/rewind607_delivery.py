@@ -4,6 +4,7 @@ The fresh Core and host proof belong to their own successful producers. The
 achievement suite and retained engines keep historical attribution.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 import os
@@ -91,19 +92,23 @@ def payload_record(raw):
 
 
 def app_payloads(app):
-    records = {}
+    candidates = []
     for path in app.rglob('*'):
         if not path.is_file():
             continue
         with path.open('rb') as source:
             magic = source.read(4)
         if magic in MACHO_MAGICS:
-            records[path.relative_to(app).as_posix()] = payload_record(path.read_bytes())
-    return records
+            candidates.append((path.relative_to(app).as_posix(), path))
+    if not candidates:
+        return {}
+    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as pool:
+        records = pool.map(lambda item: payload_record(item[1].read_bytes()), candidates)
+        return {name: record for (name, _), record in zip(candidates, records)}
 
 
 def zip_payloads(ipa):
-    records = {}
+    items = []
     with zipfile.ZipFile(ipa) as archive:
         engine.safe_members(archive)
         root = 'Payload/NeoStation.app/'
@@ -114,8 +119,12 @@ def zip_payloads(ipa):
                 magic = source.read(4)
             if magic in MACHO_MAGICS:
                 require(entry.filename.startswith(root), 'Mach-O outside the single application')
-                records[entry.filename[len(root):]] = payload_record(archive.read(entry))
-    return records
+                items.append((entry.filename[len(root):], archive.read(entry)))
+    if not items:
+        return {}
+    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as pool:
+        records = pool.map(lambda item: payload_record(item[1]), items)
+        return {name: record for (name, _), record in zip(items, records)}
 
 
 def seal():

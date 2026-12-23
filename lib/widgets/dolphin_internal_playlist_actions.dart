@@ -1,11 +1,11 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:provider/provider.dart';
 
 import '../l10n/console_manager_locale.dart';
 import '../l10n/dolphin_import_locale.dart';
+import '../l10n/dolphin_netplay_locale.dart';
 import '../l10n/libretro_locale.dart';
 import '../l10n/texture_catalog_locale.dart';
 import '../providers/sqlite_config_provider.dart';
@@ -17,6 +17,9 @@ import '../services/embedded_engine_policy.dart';
 import '../services/home_music_service.dart';
 import '../services/texture_catalog_service.dart';
 import '../services/logger_service.dart';
+import 'dolphin_netplay_icon.dart';
+import 'dolphin_netplay_sheet.dart';
+import 'playlist_import_button.dart';
 
 /// An action inside the existing media tab pill, never a positioned overlay.
 class DolphinInternalPlaylistActions extends StatefulWidget {
@@ -126,10 +129,14 @@ class _DolphinInternalPlaylistActionsState
       ) ??
       false;
 
-  void _notice(String message) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
+  void _notice(String message, {bool long = false}) {
+    if (!mounted || message.isEmpty) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        duration: Duration(seconds: long ? 10 : 4),
+      ),
+    );
   }
 
   // Build 486: the console's HD textures page (GameCube, Wii).
@@ -158,8 +165,24 @@ class _DolphinInternalPlaylistActionsState
     }
   }
 
+  Future<void> _openNetPlay() async {
+    _interaction(true);
+    try {
+      await DolphinNetPlaySheet.open(
+        context,
+        systemFolder: widget.systemFolder,
+      );
+    } finally {
+      if (mounted) _interaction(false);
+    }
+  }
+
   Future<void> _selected(String action) async {
     if (_busy) return;
+    if (action == 'netplay') {
+      await _openNetPlay();
+      return;
+    }
     if (action == 'textures') {
       await _openTextures();
       return;
@@ -208,12 +231,16 @@ class _DolphinInternalPlaylistActionsState
         final result = await DolphinSmartImportService.importGames(
           requestedSystem: widget.systemFolder,
         );
-        if (result.imported > 0) {
-          await _refreshChangedSystems(result.changedSystems);
+        // A file already on disk but missing from the list is shown too.
+        if (result.imported > 0 || result.alreadyPresent > 0) {
+          await _refreshChangedSystems(
+            result.changedSystems.isEmpty
+                ? <String>{widget.systemFolder.toLowerCase()}
+                : result.changedSystems,
+          );
         }
         if (!mounted) return;
-        if (result.rejected > 0) _notice(_text('failed'));
-        if (result.imported > 0) count = result.imported;
+        _notice(result.summary(_text), long: true);
       } else if (action.startsWith('ipl:')) {
         final region = DolphinIplRegion.values.byName(action.substring(4));
         if (await DolphinInternalV2Service.importIpl(region)) count = 1;
@@ -253,15 +280,19 @@ class _DolphinInternalPlaylistActionsState
       LoggerService.instance.w('Dolphin playlist action failed: $error');
       if (!mounted) return;
       final code = error is DolphinSystemFilesException ? error.code : '';
+      final entry =
+          error is DolphinSystemFilesException ? error.detail : null;
       final key = switch (code) {
-        'invalidWii' => 'invalidWii',
+        'invalidWii' => entry == null ? 'invalidWii' : 'invalidWiiEntry',
+        'copyFailed' => 'copyFailedSystem',
+        'unsafePath' => 'unsafePathSystem',
         'invalidWiiFile' => 'filesHelp',
         'invalidIpl' || 'invalidGameCube' => 'invalidIpl',
         'busy' => 'busy',
         'wiiMenuMissing' => 'wiiMenuMissing',
         _ => error is FormatException ? 'invalidIpl' : 'failed',
       };
-      _notice(_text(key));
+      _notice(_text(key).replaceAll('{entry}', entry ?? ''), long: true);
     } finally {
       if (mounted) {
         setState(() => _busy = false);
@@ -276,75 +307,62 @@ class _DolphinInternalPlaylistActionsState
         !DolphinInternalV2Service.isDolphinSystem(widget.systemFolder)) {
       return const SizedBox.shrink();
     }
-    final scheme = Theme.of(context).colorScheme;
-
-    final button = SizedBox(
-      width: 36.r,
-      height: 36.r,
-      child: PopupMenuButton<String>(
-        key: const ValueKey('dolphin-import-menu'),
-        tooltip: _text('import'),
-        enabled: !_busy,
-        padding: EdgeInsets.zero,
-        onOpened: _opened,
-        onCanceled: () => _interaction(false),
-        onSelected: _selected,
-        icon: _busy
-            ? SizedBox(
-                width: 18.r,
-                height: 18.r,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: scheme.onTertiaryFixed,
-                ),
-              )
-            : Icon(
-                Icons.file_upload_outlined,
-                size: 18.r,
-                color: scheme.onTertiaryFixed,
+    return PlaylistImportButton(
+      menuKey: const ValueKey('dolphin-import-menu'),
+      tooltip: _text('import'),
+      busy: _busy,
+      embedded: widget.embedded,
+      onOpened: _opened,
+      onCanceled: () => _interaction(false),
+      onSelected: _selected,
+      items: (context) => [
+        PopupMenuItem(value: 'games', child: Text(_text('games'))),
+        PopupMenuItem(
+          key: const ValueKey('dolphin-netplay'),
+          value: 'netplay',
+          child: Row(
+            children: [
+              DolphinNetPlayIcon(
+                size: 20,
+                color: Theme.of(context).colorScheme.onSurface,
               ),
-        itemBuilder: (context) => [
-          PopupMenuItem(value: 'games', child: Text(_text('games'))),
-          const PopupMenuDivider(),
-          if (!_isGameCube) ...[
-            PopupMenuItem(
-              value: 'wiiMenu',
-              child: Text(_text('launchWiiMenu')),
-            ),
-            const PopupMenuDivider(),
-            PopupMenuItem(value: 'folder', child: Text(_text('wiiFolder'))),
-            PopupMenuItem(value: 'wiiFiles', child: Text(_text('wiiFiles'))),
-          ] else ...[
-            PopupMenuItem(value: 'folder', child: Text(_text('gcFolder'))),
-            for (final region in DolphinIplRegion.values)
-              PopupMenuItem(
-                value: 'ipl:${region.name}',
-                child: Text(
-                  '${_regions.contains(region) ? '✓ ' : ''}${_text('ipl').replaceAll('{region}', region.name.toUpperCase())}',
-                ),
-              ),
-          ],
-          const PopupMenuDivider(),
-          PopupMenuItem(value: 'shared', child: Text(_text('shared'))),
-          PopupMenuItem(
-            key: const ValueKey('dolphin-skins'),
-            value: 'skins',
-            child: Text(LibretroLocale.text(context, 'skins')),
+              const SizedBox(width: 10),
+              Text(DolphinNetPlayLocale.text(context, 'title')),
+            ],
           ),
-          if (TextureCatalogService.supports(widget.systemFolder))
+        ),
+        const PopupMenuDivider(),
+        if (!_isGameCube) ...[
+          PopupMenuItem(
+            value: 'wiiMenu',
+            child: Text(_text('launchWiiMenu')),
+          ),
+          const PopupMenuDivider(),
+          PopupMenuItem(value: 'folder', child: Text(_text('wiiFolder'))),
+          PopupMenuItem(value: 'wiiFiles', child: Text(_text('wiiFiles'))),
+        ] else ...[
+          PopupMenuItem(value: 'folder', child: Text(_text('gcFolder'))),
+          for (final region in DolphinIplRegion.values)
             PopupMenuItem(
-              value: 'textures',
-              child: Text(TextureCatalogLocale.text(Localizations.localeOf(context), 'menuTitle')),
+              value: 'ipl:${region.name}',
+              child: Text(
+                '${_regions.contains(region) ? '✓ ' : ''}${_text('ipl').replaceAll('{region}', region.name.toUpperCase())}',
+              ),
             ),
         ],
-      ),
-    );
-    if (widget.embedded) return button;
-    return Material(
-      color: scheme.tertiaryFixed,
-      borderRadius: BorderRadius.circular(10.r),
-      elevation: 2,
-      child: button,
+        const PopupMenuDivider(),
+        PopupMenuItem(value: 'shared', child: Text(_text('shared'))),
+        PopupMenuItem(
+          key: const ValueKey('dolphin-skins'),
+          value: 'skins',
+          child: Text(LibretroLocale.text(context, 'skins')),
+        ),
+        if (TextureCatalogService.supports(widget.systemFolder))
+          PopupMenuItem(
+            value: 'textures',
+            child: Text(TextureCatalogLocale.text(Localizations.localeOf(context), 'menuTitle')),
+          ),
+      ],
     );
   }
 }

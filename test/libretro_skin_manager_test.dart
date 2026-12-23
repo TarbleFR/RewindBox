@@ -482,6 +482,7 @@ void main() {
       provenance: LibretroSkinCatalogService(cacheDirectory: path.join(root.path, 'Cache'), skins: service, client: client),
       client: client,
       overlayIndex: () async => '{"version": 1, "sources": {}, "entries": []}',
+      communitySkinsIndex: () async => '{"version": 1, "skins": []}',
     );
     addTearDown(catalogs.dispose);
     tester.view.physicalSize = const Size(1200, 2400);
@@ -566,7 +567,8 @@ void main() {
     });
     final catalogs = LibretroSkinCatalogs(skins: service,
       provenance: LibretroSkinCatalogService(cacheDirectory: service.cacheDirectory, skins: service, client: client),
-      client: client, overlayIndex: () async => '{"sources":{},"entries":[]}');
+      client: client, overlayIndex: () async => '{"sources":{},"entries":[]}',
+      communitySkinsIndex: () async => '{"version": 1, "skins": []}');
     addTearDown(catalogs.dispose);
     tester.view.physicalSize = const Size(1200, 2400);
     tester.view.devicePixelRatio = 2;
@@ -607,6 +609,7 @@ void main() {
       provenance: LibretroSkinCatalogService(cacheDirectory: path.join(root.path, 'Cache'), skins: service, client: client),
       client: client,
       overlayIndex: () async => '{"version": 1, "sources": {}, "entries": []}',
+      communitySkinsIndex: () async => '{"version": 1, "skins": []}',
     );
     addTearDown(catalogs.dispose);
     // iPhone held sideways: 844 x 390 points.

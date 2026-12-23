@@ -251,7 +251,7 @@ static BOOL NCLAppend(NSDictionary *program, NSDictionary *index, NSMutableSet *
   });
 }
 - (void)showFailure { self.navigationItem.prompt=[self text:@"importFailed"]; [self.tableView reloadData]; }
-- (void)rebuild {
+- (NSArray *)buildRowsFromState {
   NSMutableDictionary *native=[NSMutableDictionary dictionary];
   for (NSDictionary *item in NCLArray(self.state[@"items"])) if (NCLString(item[@"key"]).length) native[item[@"key"]]=item;
   NSMutableSet *used=[NSMutableSet set]; NSMutableArray *rows=[NSMutableArray array];
@@ -264,7 +264,128 @@ static BOOL NCLAppend(NSDictionary *program, NSDictionary *index, NSMutableSet *
   }
   for (NSDictionary *item in NCLArray(self.state[@"items"])) if (![used containsObject:NCLString(item[@"key"])])
     [rows addObject:@{@"key":NCLString(item[@"key"]),@"name":NCLString(item[@"name"]),@"native":item}];
-  self.rows=rows; [self.tableView reloadData];
+  return rows;
+}
+- (void)rebuild {
+  self.rows=[self buildRowsFromState];
+  [self.tableView reloadData];
+}
+- (void)configureCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)path {
+  cell.textLabel.numberOfLines=0; cell.detailTextLabel.numberOfLines=0;
+  cell.detailTextLabel.text=nil; cell.accessibilityIdentifier=nil;
+  if (path.section==0) {
+    cell.accessoryView=nil;
+    NSString *downloadKey=!self.catalogueStateKnown ? @"loading" : self.downloading ? @"downloading" : self.catalogueInstalled ? @"installedReady" : self.cataloguePartial ? @"resumeDownload" : @"downloadAll";
+    cell.textLabel.text=[self text:path.row==0 ? downloadKey : @"directImport"];
+    if (path.row==0) {
+      cell.detailTextLabel.text=self.downloadStatus;
+      if (self.downloading) { UIActivityIndicatorView *spinner=[[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium]; [spinner startAnimating]; cell.accessoryView=spinner; }
+    }
+    cell.accessibilityIdentifier=path.row==0 ? @"directCheats.downloadAll" : @"directCheats.import";
+    if(path.row==1 && [self.engine isEqual:@"rpcs3"])cell.detailTextLabel.text=@"RPCS3 · JSON";
+  } else {
+    NSDictionary *row=self.rows[path.row],*item=row[@"native"];
+    cell.textLabel.text=row[@"name"];
+    cell.detailTextLabel.text=item ? NCLString(item[@"detail"]) : NCLString(row[@"game"][@"revision"]);
+    NSDictionary *program=NCLArray(row[@"programs"]).lastObject;
+    NSString *notes=NCLString(row[@"source_notes"]);
+    if(!notes.length && [program[@"feature"] isEqual:@"60fps"])notes=NCLString(program[@"notes"]);
+    if(notes.length)cell.detailTextLabel.text=[@[cell.detailTextLabel.text ?: @"",notes] componentsJoinedByString:@"\n"];
+    UISwitch *existing=[cell.accessoryView isKindOfClass:UISwitch.class] ? (UISwitch *)cell.accessoryView : nil;
+    NSString *existingKey=existing ? objc_getAssociatedObject(existing,&NCLSwitchRowKey) : nil;
+    UISwitch *toggle=(existing && [existingKey isEqual:row[@"key"]]) ? existing : [UISwitch new];
+    BOOL wantOn=[item[@"enabled"] boolValue];
+    if (toggle!=existing || toggle.on!=wantOn) toggle.on=wantOn;
+    toggle.tag=path.row;
+    toggle.enabled=!self.busy && [self.state[@"available"] boolValue] && ![self.state[@"hardcore"] boolValue] && ![item[@"readOnly"] boolValue];
+    toggle.accessibilityLabel=row[@"name"]; toggle.accessibilityIdentifier=@"directCheats.toggle";
+    if (toggle!=existing) {
+      objc_setAssociatedObject(toggle,&NCLSwitchRowKey,row[@"key"],OBJC_ASSOCIATION_COPY_NONATOMIC);
+      [toggle addTarget:self action:@selector(toggle:) forControlEvents:UIControlEventValueChanged];
+      cell.accessoryView=toggle;
+    }
+  }
+  cell.userInteractionEnabled=!self.busy && !(path.section==0 && path.row==0 && (self.downloading || self.catalogueInstalled || !self.catalogueStateKnown));
+}
+- (void)updateVisibleCellsInteractivity {
+  if (!self.isViewLoaded) return;
+  BOOL canToggle=!self.busy && [self.state[@"available"] boolValue] && ![self.state[@"hardcore"] boolValue];
+  for (NSIndexPath *path in self.tableView.indexPathsForVisibleRows) {
+    UITableViewCell *cell=[self.tableView cellForRowAtIndexPath:path];
+    if (!cell) continue;
+    cell.userInteractionEnabled=!self.busy && !(path.section==0 && path.row==0 && (self.downloading || self.catalogueInstalled || !self.catalogueStateKnown));
+    if (path.section==1 && path.row>=0 && path.row<(NSInteger)self.rows.count && [cell.accessoryView isKindOfClass:UISwitch.class]) {
+      NSDictionary *item=self.rows[path.row][@"native"];
+      ((UISwitch *)cell.accessoryView).enabled=canToggle && ![item[@"readOnly"] boolValue];
+    }
+  }
+}
+- (void)rebuildPreservingScroll {
+  NSArray *oldRows=self.rows;
+  NSArray *rows=[self buildRowsFromState];
+  BOOL sameOrder=(oldRows.count==rows.count);
+  for (NSUInteger i=0;sameOrder && i<rows.count;i++) {
+    if (![NCLString(oldRows[i][@"key"]) isEqualToString:NCLString(rows[i][@"key"])]) sameOrder=NO;
+  }
+  BOOL shouldRestore=self.isViewLoaded && self.tableView.window!=nil && oldRows.count>0 && rows.count>0;
+  CGPoint savedOffset=shouldRestore ? self.tableView.contentOffset : CGPointZero;
+  self.rows=rows;
+  if (sameOrder && self.isViewLoaded) {
+    NSArray<NSIndexPath *> *visible=self.tableView.indexPathsForVisibleRows;
+    if (visible.count>0) {
+      BOOL detailChanged=NO;
+      for (NSIndexPath *path in visible) {
+        UITableViewCell *cell=[self.tableView cellForRowAtIndexPath:path];
+        if (!cell) continue;
+        NSString *beforeDetail=cell.detailTextLabel.text ?: @"";
+        [self configureCell:cell forRowAtIndexPath:path];
+        if (![beforeDetail isEqualToString:cell.detailTextLabel.text ?: @""]) detailChanged=YES;
+      }
+      if (detailChanged) {
+        [UIView performWithoutAnimation:^{ [self.tableView beginUpdates]; [self.tableView endUpdates]; }];
+      }
+      if (shouldRestore) {
+        CGFloat minY=-self.tableView.adjustedContentInset.top;
+        CGFloat maxY=MAX(minY,self.tableView.contentSize.height-self.tableView.bounds.size.height+self.tableView.adjustedContentInset.bottom);
+        CGPoint clamped=CGPointMake(savedOffset.x,MIN(maxY,MAX(minY,savedOffset.y)));
+        if (fabs(self.tableView.contentOffset.y-clamped.y)>0.5) [self.tableView setContentOffset:clamped animated:NO];
+      }
+      return;
+    }
+  }
+  if (shouldRestore) {
+    [UIView performWithoutAnimation:^{
+      [self.tableView reloadData];
+      [self.tableView layoutIfNeeded];
+      CGFloat minY=-self.tableView.adjustedContentInset.top;
+      CGFloat maxY=MAX(minY,self.tableView.contentSize.height-self.tableView.bounds.size.height+self.tableView.adjustedContentInset.bottom);
+      CGPoint clamped=CGPointMake(savedOffset.x,MIN(maxY,MAX(minY,savedOffset.y)));
+      if (fabs(self.tableView.contentOffset.y-clamped.y)>0.5) [self.tableView setContentOffset:clamped animated:NO];
+    }];
+  } else {
+    [self.tableView reloadData];
+  }
+}
+- (void)refreshStateInPlace {
+  if (!self.readState || self.busy || self.closed) return;
+  NSUInteger generation=self.generation;
+  __weak typeof(self) weakSelf=self;
+  self.readState(^(NSDictionary *state) {
+    dispatch_async(dispatch_get_main_queue(),^{
+      NeoUnifiedCheatList *menu=weakSelf;
+      if (!menu || menu.closed || menu.generation!=generation) return;
+      menu.state=state ?: @{};
+      NSData *scope=[NSJSONSerialization dataWithJSONObject:@{@"engine":menu.engine ?: @"",@"identity":state[@"identity"] ?: @{}}
+          options:NSJSONWritingSortedKeys error:nil];
+      NSString *nextScope=[@"NeoStation.DirectCheats." stringByAppendingString:[scope base64EncodedStringWithOptions:0] ?: @""];
+      if (menu.scope.length && ![menu.scope isEqualToString:nextScope]) { [menu reloadCheats]; return; }
+      menu.scope=nextScope;
+      NSDictionary *stored=[NSUserDefaults.standardUserDefaults dictionaryForKey:menu.scope];
+      if (stored) menu.links=[stored mutableCopy];
+      else if (!menu.links) menu.links=[NSMutableDictionary dictionary];
+      [menu rebuildPreservingScroll];
+    });
+  });
 }
 - (NSString *)detectedEdition {
   NSDictionary *identity=self.state[@"identity"];
@@ -367,46 +488,25 @@ static BOOL NCLAppend(NSDictionary *program, NSDictionary *index, NSMutableSet *
   return [details componentsJoinedByString:@"\n"];
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path {
-  UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
-  cell.textLabel.numberOfLines=0; cell.detailTextLabel.numberOfLines=0;
-  if (path.section==0) {
-    NSString *downloadKey=!self.catalogueStateKnown ? @"loading" : self.downloading ? @"downloading" : self.catalogueInstalled ? @"installedReady" : self.cataloguePartial ? @"resumeDownload" : @"downloadAll";
-    cell.textLabel.text=[self text:path.row==0 ? downloadKey : @"directImport"];
-    if (path.row==0) {
-      cell.detailTextLabel.text=self.downloadStatus;
-      if (self.downloading) { UIActivityIndicatorView *spinner=[[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium]; [spinner startAnimating]; cell.accessoryView=spinner; }
-    }
-    cell.accessibilityIdentifier=path.row==0 ? @"directCheats.downloadAll" : @"directCheats.import";
-    if(path.row==1 && [self.engine isEqual:@"rpcs3"])cell.detailTextLabel.text=@"RPCS3 · JSON";
-  } else {
-    NSDictionary *row=self.rows[path.row],*item=row[@"native"];
-    cell.textLabel.text=row[@"name"];
-    cell.detailTextLabel.text=item ? NCLString(item[@"detail"]) : NCLString(row[@"game"][@"revision"]);
-    NSDictionary *program=NCLArray(row[@"programs"]).lastObject;
-    NSString *notes=NCLString(row[@"source_notes"]);
-    if(!notes.length && [program[@"feature"] isEqual:@"60fps"])notes=NCLString(program[@"notes"]);
-    if(notes.length)cell.detailTextLabel.text=[@[cell.detailTextLabel.text ?: @"",notes] componentsJoinedByString:@"\n"];
-    UISwitch *toggle=[UISwitch new]; toggle.on=[item[@"enabled"] boolValue]; toggle.tag=path.row;
-    toggle.enabled=!self.busy && [self.state[@"available"] boolValue] && ![self.state[@"hardcore"] boolValue] && ![item[@"readOnly"] boolValue];
-    toggle.accessibilityLabel=row[@"name"]; toggle.accessibilityIdentifier=@"directCheats.toggle";
-    objc_setAssociatedObject(toggle,&NCLSwitchRowKey,row[@"key"],OBJC_ASSOCIATION_COPY_NONATOMIC);
-    [toggle addTarget:self action:@selector(toggle:) forControlEvents:UIControlEventValueChanged]; cell.accessoryView=toggle;
-  }
-  cell.userInteractionEnabled=!self.busy && !(path.section==0 && path.row==0 && (self.downloading || self.catalogueInstalled || !self.catalogueStateKnown)); return cell;
+  NSString *reuseId=path.section==0 ? @"NCLActionCell" : @"NCLCheatCell";
+  UITableViewCell *cell=[tableView dequeueReusableCellWithIdentifier:reuseId];
+  if (!cell) cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:reuseId];
+  [self configureCell:cell forRowAtIndexPath:path];
+  return cell;
 }
 - (void)applyRow:(NSDictionary *)row enabled:(BOOL)enabled {
   if (self.busy || self.closed || !self.setEnabled || ![self.state[@"available"] boolValue] ||
       [self.state[@"hardcore"] boolValue] || [row[@"native"][@"readOnly"] boolValue]) return;
-  self.busy=YES; [self.tableView reloadData];
+  self.busy=YES; [self updateVisibleCellsInteractivity];
   NSUInteger generation=self.generation; __weak typeof(self) weakSelf=self;
   void (^activate)(NSDictionary *,NSError *)=^(NSDictionary *item,NSError *error) {
     NeoUnifiedCheatList *menu=weakSelf; if (!menu || menu.closed || menu.generation!=generation || menu.navigationController.topViewController!=menu || !menu.viewIfLoaded.window || menu.navigationController.isBeingDismissed) return;
-    if (!item || error) { menu.busy=NO; [menu showFailure]; [menu reloadCheats]; return; }
+    if (!item || error) { menu.busy=NO; [menu showFailure]; [menu refreshStateInPlace]; return; }
     if (row[@"game"]) { menu.links[row[@"key"]]=item[@"key"];for(NSString *alias in row[@"alias_keys"])menu.links[alias]=item[@"key"];
       [NSUserDefaults.standardUserDefaults setObject:menu.links forKey:menu.scope]; }
     menu.setEnabled(item,enabled,^(BOOL success) { dispatch_async(dispatch_get_main_queue(),^{
       NeoUnifiedCheatList *current=weakSelf; if (!current || current.closed || current.generation!=generation) return;
-      current.busy=NO; if (!success) [current showFailure]; [current reloadCheats];
+      current.busy=NO; if (!success) [current showFailure]; [current refreshStateInPlace];
     }); });
   };
   if (row[@"native"]) activate(row[@"native"],nil);

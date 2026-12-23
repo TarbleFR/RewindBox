@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:neostation/l10n/app_locale.dart';
 import 'package:neostation/l10n/game_box_locale.dart';
+import 'package:neostation/l10n/physical_media_locale.dart';
 import 'package:flutter_localization/flutter_localization.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 
@@ -8,7 +9,7 @@ import '../../settings_screen/new_settings_options/settings_title.dart';
 
 import 'package:neostation/widgets/custom_toggle_switch.dart';
 import 'package:neostation/utils/adaptive_scroll.dart';
-import '../../../widgets/glass/glass_surface.dart';
+import '../../settings_screen/new_settings_options/widgets/setting_row.dart';
 
 class MediaContent extends StatefulWidget {
   final bool isContentFocused;
@@ -38,6 +39,9 @@ class MediaContentState extends State<MediaContent> {
     'manuel',
     // Back, spine and support of the 3D boxes (docs/game-box-3d.md § 5).
     'boxFaces',
+    // Original physical media scan (cartridge, card, CD, DVD, mini-DVD,
+    // GD-ROM, UMD) via ScreenScraper (`support-2D`).
+    'support-2D',
   ];
 
   /// Number of media rows, for the screen's gamepad navigation.
@@ -97,6 +101,11 @@ class MediaContentState extends State<MediaContent> {
         return AppLocale.manual.getString(context);
       case 'boxFaces':
         return GameBoxLocale.text(context, GameBoxLocale.scrapeBoxFaces);
+      case 'support-2D':
+        return PhysicalMediaLocale.text(
+          context,
+          PhysicalMediaLocale.scrapeSupport,
+        );
       default:
         return key;
     }
@@ -118,6 +127,11 @@ class MediaContentState extends State<MediaContent> {
         return AppLocale.scrapeManualDesc.getString(context);
       case 'boxFaces':
         return GameBoxLocale.text(context, GameBoxLocale.scrapeBoxFacesDesc);
+      case 'support-2D':
+        return PhysicalMediaLocale.text(
+          context,
+          PhysicalMediaLocale.scrapeSupportDesc,
+        );
       default:
         return '';
     }
@@ -143,71 +157,27 @@ class MediaContentState extends State<MediaContent> {
             final isFocused =
                 widget.isContentFocused && widget.selectedContentIndex == index;
 
-            return Container(
+            return Padding(
               key: _itemKeys[index],
-              padding: EdgeInsets.only(
-                left: 12.r,
-                right: 12.r,
-                top: 6.r,
-                bottom: 6.r,
-              ),
-              decoration: BoxDecoration(
-                color: LiquidGlassTheme.of(
-                  context,
-                ).fill(context, GlassRole.bubble),
-                borderRadius: BorderRadius.circular(8.r),
-                border: Border.all(
-                  color: isFocused
-                      ? theme.colorScheme.primary
-                      : Colors.transparent,
-                  width: 2,
+              padding: EdgeInsets.only(bottom: 8.r),
+              child: SettingRow(
+                focused: isFocused,
+                title: _title(key, context),
+                subtitle: _description(key, context),
+                onTap: () => selectItem(index),
+                trailing: CustomToggleSwitch(
+                  value: isChecked,
+                  onChanged: (value) {
+                    final types = List<String>.from(widget.enabledTypes);
+                    if (value) {
+                      if (!types.contains(key)) types.add(key);
+                    } else {
+                      types.remove(key);
+                    }
+                    widget.onEnabledTypesChanged(types);
+                  },
+                  activeColor: theme.colorScheme.primary,
                 ),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          _title(key, context),
-                          style: theme.textTheme.bodyLarge?.copyWith(
-                            fontSize: 12.r,
-                            fontWeight: FontWeight.w500,
-                            color: isFocused
-                                ? theme.colorScheme.primary
-                                : theme.colorScheme.onSurface,
-                          ),
-                        ),
-                        SizedBox(height: 4.r),
-                        Text(
-                          _description(key, context),
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            fontSize: 9.r,
-                            color: theme.colorScheme.onSurface.withValues(
-                              alpha: 0.6,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  CustomToggleSwitch(
-                    value: isChecked,
-                    onChanged: (value) {
-                      final types = List<String>.from(widget.enabledTypes);
-                      if (value) {
-                        types.add(key);
-                      } else {
-                        types.remove(key);
-                      }
-                      widget.onEnabledTypesChanged(types);
-                    },
-                    activeColor: theme.colorScheme.primary,
-                  ),
-                ],
               ),
             );
           }),

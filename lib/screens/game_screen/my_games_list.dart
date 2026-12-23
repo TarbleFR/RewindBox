@@ -7,6 +7,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_localization/flutter_localization.dart';
 import 'package:neostation/l10n/app_locale.dart';
 import 'package:neostation/l10n/rpcs3_ui_locale.dart';
+import 'package:neostation/l10n/xenia_locale.dart';
+import 'package:neostation/l10n/switch2_library_locale.dart';
 import 'package:neostation/services/logger_service.dart';
 import 'package:neostation/providers/theme_provider.dart';
 import 'package:neostation/providers/neo_assets_provider.dart';
@@ -30,6 +32,8 @@ import 'package:neostation/services/dolphin_internal_v2_service.dart';
 import 'package:neostation/widgets/rpcs3_internal_playlist_actions.dart';
 import 'package:neostation/widgets/melonx_internal_playlist_actions.dart';
 import 'package:neostation/widgets/armsx2_internal_playlist_actions.dart';
+import 'package:neostation/widgets/xenia_internal_playlist_actions.dart';
+import 'package:neostation/widgets/s2arm_internal_playlist_actions.dart';
 import 'package:neostation/widgets/libretro_internal_playlist_actions.dart';
 import 'package:neostation/services/libretro_internal_service.dart';
 
@@ -73,12 +77,18 @@ import '../../widgets/switch_playlist_empty_state.dart';
 import '../../constants/system_folder_names.dart';
 import '../../utils/artwork_cache.dart';
 import '../../utils/game_list_update.dart';
+import '../../services/game_box/game_box_enhance.dart';
+import '../../services/game_box/game_box_media.dart';
 import '../../widgets/game_box/game_box_library.dart';
 
 import 'package:neostation/themes/chrome_surface.dart';
 
 import '../../themes/corner_radii.dart';
 import '../../widgets/glass/glass_surface.dart';
+import '../../services/user_activity_monitor.dart';
+import '../../services/carousel_video_background.dart';
+import '../../widgets/carousel_video_backdrop.dart';
+import '../../widgets/liquid_motion_clock.dart';
 
 part 'my_games_list/gamepad_nav.dart';
 part 'my_games_list/favorites_reorder.dart';
@@ -107,6 +117,71 @@ class SystemGamesList extends StatefulWidget {
     this.initialRomPath,
   });
 
+  /// Resolves the canonical key of an embedded iOS system even when the
+  /// detected folder uses different casing or an official alias (e.g.
+  /// `Switch`, `Nintendo Switch`, `GameCube`, `PlayStation 2`).
+  @visibleForTesting
+  static String canonicalEmbeddedSystemKey(SystemModel system) {
+    const embeddedKeys = <String>{
+      'switch',
+      'switch2',
+      'xbox360',
+      'ps2',
+      'ps3',
+      'gc',
+      'wii',
+    };
+    final id = system.id?.trim().toLowerCase();
+    if (id != null && embeddedKeys.contains(id)) return id;
+
+    String? matchAlias(String raw) {
+      switch (raw.trim().toLowerCase()) {
+        case 'switch':
+        case 'nintendo switch':
+          return 'switch';
+        case 'switch2':
+        case 'nintendo switch 2':
+          return 'switch2';
+        case 'xbox360':
+        case 'xbox 360':
+        case 'microsoft xbox 360':
+        case '360':
+          return 'xbox360';
+        case 'ps2':
+        case 'playstation 2':
+        case 'sony playstation 2':
+          return 'ps2';
+        case 'ps3':
+        case 'playstation 3':
+        case 'sony playstation 3':
+          return 'ps3';
+        case 'gc':
+        case 'ngc':
+        case 'gamecube':
+        case 'nintendo gamecube':
+          return 'gc';
+        case 'wii':
+        case 'nintendo wii':
+          return 'wii';
+        default:
+          return null;
+      }
+    }
+
+    final fromFolder = matchAlias(system.folderName);
+    if (fromFolder != null) return fromFolder;
+
+    final fromPrimary = matchAlias(system.primaryFolderName);
+    if (fromPrimary != null) return fromPrimary;
+
+    for (final alias in system.folders) {
+      final matched = matchAlias(alias);
+      if (matched != null) return matched;
+    }
+
+    return system.folderName.trim().toLowerCase();
+  }
+
   @override
   State<SystemGamesList> createState() => _SystemGamesListState();
 }
@@ -123,10 +198,22 @@ class _SystemGamesListState extends State<SystemGamesList> {
   bool _isLoading = true;
   bool _isLoadingGames = false; // Prevents redundant reload triggers.
   bool _rpcs3FirmwareReady = false;
+  String get _canonicalSystemKey =>
+      SystemGamesList.canonicalEmbeddedSystemKey(widget.system);
   bool get _isRpcs3Library =>
-      Platform.isIOS && widget.system.folderName.toLowerCase() == 'ps3';
+      Platform.isIOS && _canonicalSystemKey == 'ps3';
   bool get _isArmsx2Library =>
-      Platform.isIOS && widget.system.folderName.toLowerCase() == 'ps2';
+      Platform.isIOS && _canonicalSystemKey == 'ps2';
+  bool get _isXeniaLibrary =>
+      Platform.isIOS && _canonicalSystemKey == 'xbox360';
+  bool get _isS2ArmLibrary =>
+      Platform.isIOS && _canonicalSystemKey == 'switch2';
+  bool get _isDolphinLibrary =>
+      Platform.isIOS &&
+      DolphinInternalV2Service.isDolphinSystem(_canonicalSystemKey);
+  bool get _isSwitchLibrary =>
+      defaultTargetPlatform == TargetPlatform.iOS &&
+      _canonicalSystemKey == 'switch';
   bool get _isLibretroLibrary =>
       LibretroInternalService.handlesSystemModel(widget.system);
   int _selectedGameIndex = 0;
@@ -184,9 +271,23 @@ class _SystemGamesListState extends State<SystemGamesList> {
   // Task orchestration timers.
   Timer? _musicExtractionTimer;
   Timer? _fastNavEndTimer; // Detects the end of rapid scrolling.
+  Timer? _letterClearTimer; // Clears letter overlay after a letter-jump burst.
 
   // Rapid navigation state.
   bool _isNavigatingFast = false;
+
+  // False from a move of the selection until it rests for _fastNavEndDelay.
+  // While it moves, only the light work runs (highlight, scroll, the
+  // details panel's screenshot); the background art, the description, the
+  // RetroAchievements lookup, the TV and the preview come once it rests, so
+  // their decoding and I/O never fall in the middle of a scroll (maintainer
+  // video of the DS playlist, 14 November 2026: 0.1-0.9 s freezes at each
+  // game shown for the first time).
+  bool _selectionSettled = true;
+
+  // The game whose art is behind the panels: the one left until the
+  // selection rests.
+  GameModel? _backgroundGame;
 
   // True only while a held direction is skipping letter-to-letter. The letter
   // overlay is tied to this rather than to _isNavigatingFast: an ordinary fast
@@ -205,6 +306,35 @@ class _SystemGamesListState extends State<SystemGamesList> {
 
   // Media controllers.
   VideoPlayerController? _videoController;
+
+  /// The preview behind the carousel (CarouselVideoBackdrop): the controller
+  /// while it plays in the carousel view, else null. Only that layer listens,
+  /// so the preview starting or stopping never rebuilds the carousel.
+  final ValueNotifier<VideoPlayerController?> _videoBackdrop =
+      ValueNotifier<VideoPlayerController?>(null);
+
+  /// The carousel shows the preview sooner than the list's panel: the
+  /// selection has already rested [_fastNavEndDelay] when this starts.
+  static const Duration _carouselVideoStartDelay = Duration(milliseconds: 900);
+
+  /// A reload of the games asked while the selection moved, done once it
+  /// rests (a reload reads every game of the playlist on this thread).
+  bool _gamesReloadPending = false;
+
+  /// The wait of a preview fading out behind the carousel before its player
+  /// is disposed; a stop before a game completes it at once.
+  Completer<void>? _backdropLinger;
+
+  /// Idle interface: the preview plays to its end instead of looping, then
+  /// gives the screen back to the artwork (no decoding or frames for nobody).
+  /// The next input starts it again.
+  VideoPlayerController? _idleWatchedPreview;
+  bool _previewEndedWhileIdle = false;
+
+  // Class methods (not the extension's): their tear-offs compare equal, so
+  // removeListener finds them again.
+  void _userActivityListener() => _onUserActivity();
+  void _idlePreviewListener() => _onIdlePreviewTick();
 
   // Scraping state.
   final Set<String> _scrapingGameRomnames = {};
@@ -233,17 +363,26 @@ class _SystemGamesListState extends State<SystemGamesList> {
       context.read<RetroAchievementsProvider>();
 
   // Memoized providers for lifecycle management.
+  static int _lastInvalidatedArtworkRevision = 0;
+
   late SqliteConfigProvider _configProvider;
   late SqliteDatabaseProvider _databaseProvider;
   late ScrapingProvider _scrapingProvider;
   int _lastArtworkRevision = 0;
+
+  /// Whether a local mutation (favorite, edit, delete, import, scrape) wrote to
+  /// SQLite since the last full [SqliteDatabaseProvider.refresh]. Returned on
+  /// pop so [MySystems] skips redundant full-database reloads after pure
+  /// browsing or after a game session that already refreshed the provider.
+  bool _databaseDirty = false;
+  bool _suppressNextDbReload = false;
 
   @override
   void initState() {
     super.initState();
     _fileProvider = widget.fileProvider;
     _backButtonFocusNode = FocusNode(skipTraversal: true);
-    _loadGames();
+    _loadGames(markDirty: false);
     _initializeGamepad();
 
     // Attach persistent listeners to global providers.
@@ -257,15 +396,22 @@ class _SystemGamesListState extends State<SystemGamesList> {
     _lastArtworkRevision = _scrapingProvider.artworkRevision;
     _scrapingProvider.addListener(_onScrapingUpdated);
     _artworkVersion = _lastArtworkRevision;
-    _invalidateArtworkCaches();
+    if (_lastArtworkRevision != _lastInvalidatedArtworkRevision) {
+      _invalidateArtworkCaches();
+    }
 
     GameLegendVisibility.hidden.addListener(_onLegendVisibilityChanged);
+    CarouselVideoBackground.enabled.addListener(_onCarouselVideoChoice);
+    unawaited(CarouselVideoBackground.load());
 
     _lastShowInfo = _configProvider.config.showGameInfo;
 
     MusicPlayerService().addListener(_onMusicPlayerStateChanged);
     FrontendMediaGate.instance.register(this, _stopVideoAndCleanup);
     FrontendMediaGate.instance.addListener(_onFrontendMediaGateChanged);
+    UserActivityMonitor.instance
+      ..ensureStarted()
+      ..addListener(_userActivityListener);
 
     if (Platform.isAndroid) {
       _secondaryDisplayState = SecondaryDisplayState.instance;
@@ -300,14 +446,20 @@ class _SystemGamesListState extends State<SystemGamesList> {
 
   @override
   void dispose() {
+    // A box correction still waiting for the selection is dropped.
+    GameBoxEnhance.prepareSoon(const []);
     FrontendMediaGate.instance.unregister(this);
     FrontendMediaGate.instance.removeListener(_onFrontendMediaGateChanged);
+    UserActivityMonitor.instance.removeListener(_userActivityListener);
+    _idleWatchedPreview?.removeListener(_idlePreviewListener);
+    _idleWatchedPreview = null;
     // Detach listeners before disposal.
     _configProvider.removeListener(_onConfigChanged);
     _databaseProvider.removeListener(_onDatabaseUpdated);
     _scrapingProvider.removeListener(_onScrapingUpdated);
     MusicPlayerService().removeListener(_onMusicPlayerStateChanged);
     GameLegendVisibility.hidden.removeListener(_onLegendVisibilityChanged);
+    CarouselVideoBackground.enabled.removeListener(_onCarouselVideoChoice);
 
     // Shared singleton — detach our listener, never dispose the instance.
     _secondaryDisplayState?.removeListener(_onSecondaryDisplayChanged);
@@ -315,6 +467,7 @@ class _SystemGamesListState extends State<SystemGamesList> {
     _achievementsController.dispose();
 
     _cleanupResources();
+    _videoBackdrop.dispose();
     _backButtonFocusNode.dispose();
     super.dispose();
   }
@@ -332,6 +485,8 @@ class _SystemGamesListState extends State<SystemGamesList> {
   }
 
   void _invalidateArtworkCaches() {
+    _lastInvalidatedArtworkRevision = _lastArtworkRevision;
+    FileProvider.invalidateAllMediaCaches();
     GamesGrid.evictArtworkCaches(const []);
     GamesCarousel.evictArtworkCaches(const []);
     final imageCache = PaintingBinding.instance.imageCache;
@@ -371,9 +526,15 @@ class _SystemGamesListState extends State<SystemGamesList> {
       // policy is derived from the newly selected view mode.
       if (previousGameViewMode != null) {
         _resetVideoState();
-        if (_selectedGame != null && newShowInfo && !_isGameLaunching) {
-          _updateSecondaryDisplay(_selectedGame!);
-          _startVideoTimer();
+        if (_selectedGame != null && !_isGameLaunching) {
+          if (newShowInfo) _updateSecondaryDisplay(_selectedGame!);
+          // The carousel shows its preview behind the boxes, Game Info or not.
+          if (newShowInfo || gameViewMode == 'carousel') _startVideoTimer();
+          // The list's details panel shows the description the other views
+          // did not load.
+          if (_showsSelectionHere && _localizedDescription == null) {
+            _loadLocalizedDescription();
+          }
         }
       }
     }
@@ -416,8 +577,14 @@ class _SystemGamesListState extends State<SystemGamesList> {
 
   /// Responds to SQLite database updates by reloading the game list.
   void _onDatabaseUpdated() {
-    if (mounted && !_isLoadingGames) {
-      _loadGames();
+    if (mounted && !_isLoadingGames && !_suppressNextDbReload) {
+      // Never in the middle of a move: it reads every game of the playlist on
+      // this thread. It comes once the selection rests.
+      if (!_selectionSettled) {
+        _gamesReloadPending = true;
+        return;
+      }
+      _loadGames(markDirty: false);
     }
   }
 
@@ -446,10 +613,17 @@ class _SystemGamesListState extends State<SystemGamesList> {
 
   /// Terminates all active multimedia and background processing tasks.
   void _cleanupResources() {
-    GamepadNavigationManager.popLayer('system_games_list');
+    if (GamepadNavigationManager.hasLayer('system_games_list')) {
+      GamepadNavigationManager.popLayer('system_games_list');
+    }
 
     _videoTimer?.cancel();
     _musicExtractionTimer?.cancel();
+    _fastNavEndTimer?.cancel();
+    _letterClearTimer?.cancel();
+    _videoBackdrop.value = null;
+    final linger = _backdropLinger;
+    if (linger != null && !linger.isCompleted) linger.complete();
 
     if (_videoController != null) {
       final controller = _videoController!;
@@ -484,13 +658,26 @@ class _SystemGamesListState extends State<SystemGamesList> {
     if (mounted) setState(() {});
   }
 
+  /// Whether this screen draws the selection itself: the list view (its
+  /// highlight, details panel and art) and the music system. The carousel and
+  /// the grid draw their own; a move there rebuilds nothing here.
+  bool get _showsSelectionHere {
+    if (widget.system.folderName == 'music') return true;
+    final mode = _configProvider.config.gameViewMode;
+    return mode != 'grid' && mode != 'carousel';
+  }
+
   /// Core logic for updating selection and managing rapid-scrolling UI state.
   ///
   /// [forceFast] keeps the rapid-scroll UI (deferred heavy loading) engaged
   /// regardless of timing, and raises the letter overlay — used by letter
   /// jumps, whose dwell between hops is deliberately longer than
   /// [_fastNavThreshold].
-  void _updateSelectedGame(int newIndex, {bool forceFast = false}) {
+  void _updateSelectedGame(
+    int newIndex, {
+    bool forceFast = false,
+    bool rebuildNow = true,
+  }) {
     _resetVideoState();
 
     final now = DateTime.now();
@@ -503,17 +690,35 @@ class _SystemGamesListState extends State<SystemGamesList> {
     }
     _lastNavTime = now;
 
-    // Resolve current alphabetical letter for navigation overlays.
+    // Resolve current alphabetical letter only for letter-jump bursts.
     final game = _games[newIndex];
-    final letter = LetterJump.letterFor(game);
+    final letter = forceFast ? LetterJump.letterFor(game) : null;
+    _letterClearTimer?.cancel();
+    _letterClearTimer = null;
 
-    setState(() {
+    void select() {
+      // The art shown so far stays until the selection rests.
+      if (_selectionSettled) _backgroundGame = _selectedGame;
+      _selectionSettled = false;
       _selectedGameIndex = newIndex;
       _selectedGame = game;
+      _localizedDescription = null;
       _isNavigatingFast = isFast;
       _isLetterJumping = forceFast;
-      _currentLetter = letter;
-    });
+      if (forceFast) {
+        _currentLetter = letter;
+      } else {
+        _currentLetter = null;
+      }
+    }
+
+    // The carousel and the grid already show the move: nothing here to
+    // rebuild for it ([_followBrowsedGame]).
+    if (rebuildNow && _showsSelectionHere) {
+      setState(select);
+    } else {
+      select();
+    }
 
     // Debounce rapid navigation end to resume heavy resource loading. Letter
     // jumps dwell longer than this debounce, so they get a window wider than
@@ -524,17 +729,37 @@ class _SystemGamesListState extends State<SystemGamesList> {
       forceFast ? _letterJumpEndDelay : _fastNavEndDelay,
       () {
         if (mounted) {
-          setState(() {
+          void settle() {
             _isNavigatingFast = false;
             _isLetterJumping = false;
-          });
+            _selectionSettled = true;
+            _backgroundGame = _selectedGame;
+          }
+
+          if (_showsSelectionHere) {
+            setState(settle);
+          } else {
+            settle();
+          }
+          if (_gamesReloadPending) {
+            _gamesReloadPending = false;
+            _loadGames(markDirty: false);
+          }
           _performBackgroundOperationsForSelectedGame(force: true);
 
-          Timer(const Duration(milliseconds: 200), () {
-            if (mounted && !_isNavigatingFast) {
-              setState(() => _currentLetter = null);
-            }
-          });
+          if (_currentLetter != null) {
+            _letterClearTimer?.cancel();
+            _letterClearTimer = Timer(const Duration(milliseconds: 200), () {
+              _letterClearTimer = null;
+              if (mounted && !_isNavigatingFast && _currentLetter != null) {
+                if (_showsSelectionHere) {
+                  setState(() => _currentLetter = null);
+                } else {
+                  _currentLetter = null;
+                }
+              }
+            });
+          }
         }
       },
     );
@@ -558,8 +783,12 @@ class _SystemGamesListState extends State<SystemGamesList> {
     if (!mounted) return;
 
     // Release current input layers.
-    GamepadNavigationManager.popLayer('games_grid');
-    GamepadNavigationManager.popLayer('system_games_list');
+    if (GamepadNavigationManager.hasLayer('games_grid')) {
+      GamepadNavigationManager.popLayer('games_grid');
+    }
+    if (GamepadNavigationManager.hasLayer('system_games_list')) {
+      GamepadNavigationManager.popLayer('system_games_list');
+    }
 
     // Restore secondary display to original system branding. Resolve the logo
     // and background the same way the systems grid does (custom → active-theme
@@ -649,7 +878,7 @@ class _SystemGamesListState extends State<SystemGamesList> {
     // Defer navigation to the next frame to ensure PopScope validates [_canPop].
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
-        Navigator.of(context).pop();
+        Navigator.of(context).pop(_databaseDirty);
 
         // CRITICAL: Re-establish input focus for the previous system screen layers.
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -732,17 +961,31 @@ class _SystemGamesListState extends State<SystemGamesList> {
     if (!handled && mounted) await _selectCurrentGame();
   }
 
+  /// A tap on a row of the list (or a box opened from it). Same path as a
+  /// step of the gamepad: the highlight and the scroll follow at once, the
+  /// rest of the game once the selection rests. Before, a tap loaded
+  /// everything in the frame of the tap (art, description,
+  /// RetroAchievements, box correction, preview), in the middle of the list's
+  /// scroll: the 70-120 ms freezes of the touch video of 6 December 2026.
   Future<void> _selectGame(GameModel game) async {
     final index = _gameIndexMap[game] ?? _games.indexOf(game);
-    if (index != -1) {
-      _resetVideoState();
-      setState(() {
-        _selectedGameIndex = index;
-        _selectedGame = game;
-      });
-      _scrollToSelectedItem();
-      _performBackgroundOperationsForSelectedGame();
-    }
+    if (index == -1) return;
+    if (index == _selectedGameIndex && identical(game, _selectedGame)) return;
+    _updateSelectedGame(index);
+    _scrollToSelectedItem();
+  }
+
+  /// The carousel and the grid report each game they move to: they draw the
+  /// move themselves, so this screen only follows it (the game Play starts,
+  /// the one the gamepad's actions use) without rebuilding, and does the rest
+  /// once the selection rests, as the list does. Before, each page of the
+  /// carousel rebuilt the whole screen several times and read the database
+  /// and the files of the game in the frames of the move.
+  void _followBrowsedGame(GameModel game) {
+    final index = _gameIndexMap[game] ?? _games.indexOf(game);
+    if (index == -1) return;
+    if (index == _selectedGameIndex && identical(game, _selectedGame)) return;
+    _updateSelectedGame(index, rebuildNow: false);
   }
 
   /// Centers the currently selected item within the viewport.
@@ -782,15 +1025,16 @@ class _SystemGamesListState extends State<SystemGamesList> {
                     ? _buildLoadingState()
                     : _games.isEmpty
                     ? _buildEmptyState()
-                    : Consumer<SqliteConfigProvider>(
-                        builder: (context, configProvider, child) {
+                    : Selector<SqliteConfigProvider, String>(
+                        selector: (_, configProvider) =>
+                            configProvider.config.gameViewMode,
+                        builder: (context, gameViewMode, child) {
                           if (widget.system.folderName == 'music') {
                             return _buildGamesList();
                           }
-                          if (configProvider.config.gameViewMode == 'grid') {
+                          if (gameViewMode == 'grid') {
                             return _buildGamesGrid();
-                          } else if (configProvider.config.gameViewMode ==
-                              'carousel') {
+                          } else if (gameViewMode == 'carousel') {
                             return _buildGamesCarousel();
                           }
                           return _buildGamesList();
@@ -804,11 +1048,7 @@ class _SystemGamesListState extends State<SystemGamesList> {
             if (!_isRpcs3Library || _rpcs3FirmwareReady) GameViewModeDropdown(),
 
             // DOLPHIN_ISOLATION_BEGIN: playlist_actions
-            if (!_isGameLaunching &&
-                Platform.isIOS &&
-                DolphinInternalV2Service.isDolphinSystem(
-                  widget.system.folderName,
-                ))
+            if (!_isGameLaunching && _isDolphinLibrary)
               Consumer<SqliteConfigProvider>(
                 builder: (context, config, child) {
                   final mode = config.config.gameViewMode;
@@ -857,6 +1097,44 @@ class _SystemGamesListState extends State<SystemGamesList> {
                   );
                 },
               ),
+            // Xbox 360 (XeniOS): same place and visibility rule as ARMSX2.
+            if (!_isGameLaunching && _isXeniaLibrary)
+              Consumer<SqliteConfigProvider>(
+                builder: (context, config, child) {
+                  final mode = config.config.gameViewMode;
+                  if (!_isLoading &&
+                      _games.isNotEmpty &&
+                      _selectedGame != null &&
+                      mode != 'grid' &&
+                      mode != 'carousel') {
+                    return const SizedBox.shrink();
+                  }
+                  return Positioned(
+                    top: 8.r,
+                    right: 10.r,
+                    child: SafeArea(child: _buildXeniaImportAction()),
+                  );
+                },
+              ),
+            // Switch 2 (S2Arm): same place and visibility rule as XeniOS.
+            if (!_isGameLaunching && _isS2ArmLibrary)
+              Consumer<SqliteConfigProvider>(
+                builder: (context, config, child) {
+                  final mode = config.config.gameViewMode;
+                  if (!_isLoading &&
+                      _games.isNotEmpty &&
+                      _selectedGame != null &&
+                      mode != 'grid' &&
+                      mode != 'carousel') {
+                    return const SizedBox.shrink();
+                  }
+                  return Positioned(
+                    top: 8.r,
+                    right: 10.r,
+                    child: SafeArea(child: _buildS2ArmImportAction()),
+                  );
+                },
+              ),
             // LIBRETRO_INTERNAL_BEGIN: playlist_actions
             if (!_isGameLaunching && _isLibretroLibrary)
               Consumer<SqliteConfigProvider>(
@@ -884,8 +1162,7 @@ class _SystemGamesListState extends State<SystemGamesList> {
               ),
             // LIBRETRO_INTERNAL_END: playlist_actions
             if (!_isGameLaunching &&
-                defaultTargetPlatform == TargetPlatform.iOS &&
-                widget.system.folderName == 'switch' &&
+                _isSwitchLibrary &&
                 (_isLoading ||
                     _games.isEmpty ||
                     _selectedGame == null ||
@@ -942,6 +1219,48 @@ class _SystemGamesListState extends State<SystemGamesList> {
     );
   }
 
+  Widget _buildXeniaImportAction({bool embedded = false}) =>
+      XeniaInternalPlaylistActions(
+    embedded: embedded,
+    onInteractionChanged: (active) {
+      if (!mounted) return;
+      if (active) {
+        _gamepadNav.deactivate();
+      } else {
+        _gamepadNav.activate();
+      }
+    },
+    onLibraryChanged: () async {
+      if (!mounted) return;
+      await context.read<SqliteConfigProvider>().refreshXeniaInternalLibrary();
+      if (mounted) await _loadGames();
+    },
+  );
+
+  Widget _buildS2ArmImportAction({bool embedded = false}) =>
+      S2ArmInternalPlaylistActions(
+        embedded: embedded,
+        appSystemId: _selectedGame?.systemId ?? widget.system.id,
+        gameName: _selectedGame?.name,
+        romName: _selectedGame?.romname,
+        romPath: _selectedGame?.romPath,
+        onInteractionChanged: (active) {
+          if (!mounted) return;
+          if (active) {
+            _gamepadNav.deactivate();
+          } else {
+            _gamepadNav.activate();
+          }
+        },
+        onLibraryChanged: () async {
+          if (!mounted) return;
+          await context
+              .read<SqliteConfigProvider>()
+              .refreshS2ArmInternalLibrary();
+          if (mounted) await _loadGames();
+        },
+      );
+
   Widget _buildMelonxImportAction({bool embedded = false}) =>
       MelonxInternalPlaylistActions(
         embedded: embedded,
@@ -958,6 +1277,8 @@ class _SystemGamesListState extends State<SystemGamesList> {
               },
         gamePath: _selectedGame?.romPath,
         titleId: _selectedGame?.titleId,
+        game: _selectedGame,
+        system: widget.system,
         onInteractionChanged: (active) {
           if (!mounted) return;
           if (active) {
@@ -973,7 +1294,7 @@ class _SystemGamesListState extends State<SystemGamesList> {
 
   // DOLPHIN_ISOLATION_BEGIN: import_action_builder
   Widget _buildDolphinImportAction() => DolphinInternalPlaylistActions(
-    systemFolder: widget.system.folderName,
+    systemFolder: _canonicalSystemKey,
     onInteractionChanged: (active) {
       if (!mounted) return;
       if (active) {
@@ -985,14 +1306,15 @@ class _SystemGamesListState extends State<SystemGamesList> {
     onLibraryChanged: () async {
       if (!mounted) return;
       await context.read<SqliteConfigProvider>().refreshDolphinInternalLibrary(
-        widget.system.folderName,
+        _canonicalSystemKey,
       );
+      if (mounted) await _loadGames();
     },
   );
 
   Widget _buildEmbeddedDolphinImportAction() => DolphinInternalPlaylistActions(
     embedded: true,
-    systemFolder: widget.system.folderName,
+    systemFolder: _canonicalSystemKey,
     onInteractionChanged: (active) {
       if (!mounted) return;
       if (active) {
@@ -1004,8 +1326,9 @@ class _SystemGamesListState extends State<SystemGamesList> {
     onLibraryChanged: () async {
       if (!mounted) return;
       await context.read<SqliteConfigProvider>().refreshDolphinInternalLibrary(
-        widget.system.folderName,
+        _canonicalSystemKey,
       );
+      if (mounted) await _loadGames();
     },
   );
 
@@ -1074,6 +1397,8 @@ class _SystemGamesListState extends State<SystemGamesList> {
     onInteractionChanged: _libretroInteraction,
     onLibraryChanged: _refreshLibretroLibrary,
     libraryFolders: _libretroLibraryFolders,
+    gamesProvider: () => _games,
+    selectedGameProvider: () => _selectedGame,
   );
 
   Widget _buildEmbeddedLibretroImportAction() =>
@@ -1083,6 +1408,8 @@ class _SystemGamesListState extends State<SystemGamesList> {
         onInteractionChanged: _libretroInteraction,
         onLibraryChanged: _refreshLibretroLibrary,
         libraryFolders: _libretroLibraryFolders,
+        gamesProvider: () => _games,
+        selectedGameProvider: () => _selectedGame,
       );
   // LIBRETRO_INTERNAL_END: import_action_builder
 
@@ -1148,377 +1475,71 @@ class _SystemGamesListState extends State<SystemGamesList> {
     );
   }
 
-  /// specialized view for systems with zero detected media files.
-  /// includes controls for recursive scanning and directory management.
+  /// Empty library state shared by every playlist: stays directly inside the
+  /// playlist route so the top-right import button is immediately usable,
+  /// without the legacy NeoStation recursive-scan card.
   Widget _buildEmptyState() {
-    if (widget.system.folderName == 'switch') {
-      return SwitchPlaylistEmptyState(
-        systemName: widget.system.shortName ?? widget.system.realName,
-        onBack: _goBack,
-      );
-    }
-    final isRpcs3Library =
-        Platform.isIOS && widget.system.folderName.toLowerCase() == 'ps3';
-    bool currentScanValue = widget.system.recursiveScan;
-
-    return Center(
-      child: Container(
-        constraints: BoxConstraints(maxWidth: 600.r),
-        padding: EdgeInsets.symmetric(horizontal: 24.r, vertical: 16.r),
-        margin: EdgeInsets.all(32.r),
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [
-              Theme.of(context).colorScheme.primary.withValues(alpha: 0.5),
-              Theme.of(context).colorScheme.secondary.withValues(alpha: 0.45),
-            ],
-          ),
-          borderRadius: BorderRadius.circular(16.r),
-          boxShadow: [
-            BoxShadow(
-              color: Theme.of(
-                context,
-              ).colorScheme.shadow.withValues(alpha: 0.3),
-              blurRadius: 16.r,
-              offset: const Offset(0, 8),
-            ),
-            BoxShadow(
-              color: Theme.of(
-                context,
-              ).colorScheme.shadow.withValues(alpha: 0.1),
-              blurRadius: 32.r,
-              offset: const Offset(0, 16),
-            ),
-          ],
-          border: Border.all(
-            color: Theme.of(
-              context,
-            ).colorScheme.outline.withValues(alpha: 0.15),
-            width: 1.r,
-          ),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              AppLocale.noGamesFoundFor
-                  .getString(context)
-                  .replaceFirst(
-                    '{name}',
-                    widget.system.shortName ?? widget.system.realName,
-                  ),
-              style: TextStyle(
-                fontSize: 16.r,
-                fontWeight: FontWeight.w600,
-                color: Theme.of(context).colorScheme.onSurface,
-                letterSpacing: 0.3,
-              ),
-              textAlign: TextAlign.center,
-            ),
-            SizedBox(height: 4.r),
-            Text(
-              isRpcs3Library
-                  ? Rpcs3UiLocale.text(context, 'emptyLibrary')
-                  : AppLocale.checkRomFiles.getString(context),
-              style: TextStyle(
-                fontSize: 11.r,
-                fontWeight: FontWeight.w400,
-                color: Theme.of(
-                  context,
-                ).colorScheme.onSurface.withValues(alpha: 0.5),
-                letterSpacing: 0.2,
-              ),
-              textAlign: TextAlign.center,
-            ),
-            SizedBox(height: 16.r),
-
-            // PS3 content is managed by the embedded RPCS3 engine. Recursive
-            // ROM scanning is not a meaningful onboarding step for this system;
-            // firmware/import actions live in the dedicated RPCS3 menu instead.
-            if (!isRpcs3Library)
-              StatefulBuilder(
-                builder: (context, setStateBuilder) {
-                  return Column(
-                    children: [
-                      Container(
-                        margin: EdgeInsets.only(bottom: 12.r),
-                        padding: EdgeInsets.symmetric(
-                          horizontal: 12.r,
-                          vertical: 8.r,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.2),
-                          borderRadius: BorderRadius.circular(12.r),
-                          border: Border.all(
-                            color: Colors.white.withValues(alpha: 0.05),
-                          ),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Symbols.folder_shared_rounded,
-                              color: Colors.white.withValues(alpha: 0.7),
-                              size: 16.r,
-                            ),
-                            SizedBox(width: 8.r),
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  AppLocale.recursiveScan.getString(context),
-                                  style: TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 12.r,
-                                    fontWeight: FontWeight.w500,
-                                  ),
-                                ),
-                                Text(
-                                  AppLocale.recursiveScanSubtitle.getString(
-                                    context,
-                                  ),
-                                  style: TextStyle(
-                                    color: Colors.white.withValues(alpha: 0.5),
-                                    fontSize: 10.r,
-                                  ),
-                                ),
-                              ],
-                            ),
-                            SizedBox(width: 16.r),
-                            Switch(
-                              value: currentScanValue,
-                              activeThumbColor: Theme.of(
-                                context,
-                              ).colorScheme.primary,
-                              onChanged: (value) async {
-                                final oldSystem = widget.system;
-                                setStateBuilder(() {
-                                  currentScanValue = value;
-                                });
-
-                                try {
-                                  await SystemRepository.setRecursiveScan(
-                                    oldSystem.id!,
-                                    value,
-                                  );
-
-                                  if (!context.mounted) return;
-                                  final configProvider = context
-                                      .read<SqliteConfigProvider>();
-
-                                  await configProvider.scanSystems();
-                                  if (!context.mounted) return;
-
-                                  await Provider.of<SqliteDatabaseProvider>(
-                                    context,
-                                    listen: false,
-                                  ).loadDatabase();
-                                  if (!context.mounted) return;
-
-                                  await _loadGames();
-                                } catch (e) {
-                                  _log.e('Error toggling recursive scan: $e');
-                                  if (!context.mounted) return;
-                                  AppNotification.showNotification(
-                                    context,
-                                    AppLocale.failedToSaveSetting.getString(
-                                      context,
-                                    ),
-                                    type: NotificationType.error,
-                                  );
-                                }
-                              },
-                            ),
-                          ],
-                        ),
-                      ),
-
-                      // Real-time Scan Progress Feedback.
-                      Consumer<SqliteConfigProvider>(
-                        builder: (context, provider, child) {
-                          if (!provider.isScanning ||
-                              provider.totalSystemsToScan <= 0) {
-                            return const SizedBox.shrink();
-                          }
-
-                          return Container(
-                            width: 320.r,
-                            margin: EdgeInsets.only(bottom: 12.r),
-                            padding: EdgeInsets.all(12.r),
-                            decoration: BoxDecoration(
-                              color: Colors.black.withValues(alpha: 0.2),
-                              borderRadius: BorderRadius.circular(12.r),
-                              border: Border.all(
-                                color: Theme.of(
-                                  context,
-                                ).colorScheme.primary.withValues(alpha: 0.2),
-                                width: 1.r,
-                              ),
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.spaceBetween,
-                                  children: [
-                                    Text(
-                                      provider.scanStatus,
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .titleSmall
-                                          ?.copyWith(
-                                            fontWeight: FontWeight.bold,
-                                            fontSize: 10.r,
-                                            color: Theme.of(
-                                              context,
-                                            ).colorScheme.primary,
-                                          ),
-                                    ),
-                                    Text(
-                                      '${(provider.scanProgress * 100).toInt()}%',
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .bodySmall
-                                          ?.copyWith(
-                                            fontWeight: FontWeight.bold,
-                                            fontSize: 10.r,
-                                            color: Theme.of(
-                                              context,
-                                            ).colorScheme.primary,
-                                          ),
-                                    ),
-                                  ],
-                                ),
-                                SizedBox(height: 8.r),
-                                ClipRRect(
-                                  borderRadius: BorderRadius.circular(4.r),
-                                  child: LinearProgressIndicator(
-                                    value: provider.scanProgress,
-                                    minHeight: 6.r,
-                                    backgroundColor: Theme.of(context)
-                                        .colorScheme
-                                        .primary
-                                        .withValues(alpha: 0.1),
-                                    valueColor: AlwaysStoppedAnimation<Color>(
-                                      Theme.of(context).colorScheme.primary,
-                                    ),
-                                  ),
-                                ),
-                                SizedBox(height: 4.r),
-                                Text(
-                                  AppLocale.scanningSystemOf
-                                      .getString(context)
-                                      .replaceFirst(
-                                        '{current}',
-                                        provider.scannedSystemsCount.toString(),
-                                      )
-                                      .replaceFirst(
-                                        '{total}',
-                                        provider.totalSystemsToScan.toString(),
-                                      ),
-                                  style: Theme.of(context).textTheme.bodySmall
-                                      ?.copyWith(
-                                        fontSize: 9.r,
-                                        color: Colors.white.withValues(
-                                          alpha: 0.6,
-                                        ),
-                                      ),
-                                ),
-                              ],
-                            ),
-                          );
-                        },
-                      ),
-                    ],
-                  );
-                },
-              ),
-
-            // Navigation Component: Exit Action.
-            Material(
-              color: Colors.transparent,
-              child: InkWell(
-                onTap: () {
-                  SfxService().playBackSound();
-                  _goBack();
-                },
-                borderRadius: BorderRadius.circular(8.r),
-                child: MouseRegion(
-                  cursor: SystemMouseCursors.click,
-                  child: Container(
-                    padding: EdgeInsets.only(
-                      top: 4.r,
-                      bottom: 4.r,
-                      left: 8.r,
-                      right: 12.r,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Theme.of(
-                        context,
-                      ).colorScheme.primary.withValues(alpha: 0.9),
-                      borderRadius: BorderRadius.circular(8.r),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Theme.of(
-                            context,
-                          ).colorScheme.primary.withValues(alpha: 0.3),
-                          blurRadius: 8.r,
-                          offset: const Offset(0, 2),
-                        ),
-                      ],
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        ColorFiltered(
-                          colorFilter: const ColorFilter.mode(
-                            Colors.white,
-                            BlendMode.srcIn,
-                          ),
-                          child: Image.asset(
-                            'assets/images/gamepad/Xbox_B_button.png',
-                            width: 18.r,
-                            height: 18.r,
-                          ),
-                        ),
-                        SizedBox(width: 6.r),
-                        Text(
-                          AppLocale.back.getString(context),
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 14.r,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
+    return SwitchPlaylistEmptyState(
+      systemName: widget.system.shortName ?? widget.system.realName,
+      onBack: _goBack,
+      // Console-specific import hint under the title (Switch and other systems: none).
+      hint: _isXeniaLibrary
+          ? XeniaLocale.text(context, 'emptyBody')
+          : _isS2ArmLibrary
+          ? Switch2LibraryLocale.text(context, 'emptyHint')
+          : _isRpcs3Library
+          ? Rpcs3UiLocale.text(context, 'emptyLibrary')
+          : null,
     );
   }
 
-  /// Builds the game carousel view with letter-based navigation.
+  /// The list panel's glass. A BackdropFilter reads and filters the whole
+  /// backdrop on every frame the list scrolls, even at sigma 0 (the blur
+  /// budget is 0 under a game or a memory warning): like GlassSurface, no
+  /// filter at all then. Keeping the BackdropFilter in its own RepaintBoundary
+  /// sibling behind the scrolling list isolates list repaints from the glass
+  /// layer.
+  Widget _listPanelBackdrop(Widget child) {
+    final sigma = ChromeSurface.glassBlur(context, GlassSurfaceRole.panel);
+    if (sigma <= 0) return child;
+    return Stack(
+      fit: StackFit.passthrough,
+      children: [
+        Positioned.fill(
+          child: IgnorePointer(
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
+              child: const SizedBox.expand(),
+            ),
+          ),
+        ),
+        RepaintBoundary(child: child),
+      ],
+    );
+  }
+
+  /// Builds the game carousel view with letter-based navigation, over the
+  /// selected game's gameplay video once the selection rests on it
+  /// ([CarouselVideoBackground]).
   Widget _buildGamesCarousel() {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Positioned.fill(
+          child: CarouselVideoBackdrop(video: _videoBackdrop),
+        ),
+        _buildGamesCarouselView(),
+      ],
+    );
+  }
+
+  Widget _buildGamesCarouselView() {
     return GamesCarousel(
       system: widget.system,
       games: _games,
       selectedIndex: _selectedGameIndex,
       fileProvider: _fileProvider,
-      onGameSelected: (game) {
-        setState(() {
-          _selectedGame = game;
-          _selectedGameIndex = _games.indexOf(game);
-        });
-        _performBackgroundOperationsForSelectedGame();
-      },
+      onGameSelected: _followBrowsedGame,
       onBack: _goBack,
       onPlay: _selectCurrentGame,
       onFavorite: _toggleFavorite,
@@ -1538,13 +1559,7 @@ class _SystemGamesListState extends State<SystemGamesList> {
       games: _games,
       selectedIndex: _selectedGameIndex,
       fileProvider: _fileProvider,
-      onGameSelected: (game) {
-        setState(() {
-          _selectedGame = game;
-          _selectedGameIndex = _games.indexOf(game);
-        });
-        _performBackgroundOperationsForSelectedGame();
-      },
+      onGameSelected: _followBrowsedGame,
       onBack: _goBack,
       onPlay: _selectCurrentGame,
       onFavorite: _toggleFavorite,
@@ -1565,10 +1580,9 @@ class _SystemGamesListState extends State<SystemGamesList> {
     final safeLeftInset = Platform.isIOS
         ? MediaQuery.viewPaddingOf(context).left
         : 0.0;
+    final padding = MediaQuery.paddingOf(context);
     final availableHeight =
-        MediaQuery.of(context).size.height -
-        MediaQuery.of(context).padding.top -
-        MediaQuery.of(context).padding.bottom;
+        MediaQuery.sizeOf(context).height - padding.top - padding.bottom;
     final isMusic = widget.system.folderName == 'music';
 
     return Stack(
@@ -1582,7 +1596,9 @@ class _SystemGamesListState extends State<SystemGamesList> {
                 fit: StackFit.expand,
                 children: [
                   _buildGameFanartBackground(
-                    _selectedGame!,
+                    _selectionSettled
+                        ? _selectedGame!
+                        : (_backgroundGame ?? _selectedGame!),
                     artworkVersion: _artworkVersion,
                   ),
                   Container(
@@ -1639,18 +1655,8 @@ class _SystemGamesListState extends State<SystemGamesList> {
                       context,
                     ).extension<CornerRadii>()?.radiusInternal ??
                     BorderRadius.circular(9.r),
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(
-                    sigmaX: ChromeSurface.glassBlur(
-                      context,
-                      GlassSurfaceRole.panel,
-                    ),
-                    sigmaY: ChromeSurface.glassBlur(
-                      context,
-                      GlassSurfaceRole.panel,
-                    ),
-                  ),
-                  child: SizedBox(
+                child: _listPanelBackdrop(
+                  SizedBox(
                     width: 200.r,
                     height: availableHeight,
                     child: _buildGamesListPanel(),
@@ -1755,10 +1761,9 @@ class _SystemGamesListState extends State<SystemGamesList> {
           'list_fanart_${game.romPath ?? game.romname}_v$artworkVersion',
         ),
         builder: (context) {
-          final file = File(fanartPath);
-          if (file.existsSync()) {
+          if (_fileProvider.cachedFileExists(fanartPath)) {
             return Image.file(
-              file,
+              File(fanartPath),
               fit: BoxFit.cover,
               width: double.infinity,
               height: double.infinity,
@@ -1893,18 +1898,20 @@ class _SystemGamesListState extends State<SystemGamesList> {
 
     return GameDetailsCardList(
       // DOLPHIN_ISOLATION_BEGIN: import_action_in_tabs
-      importAction:
-          Platform.isIOS &&
-              DolphinInternalV2Service.isDolphinSystem(widget.system.folderName)
+      importAction: _isDolphinLibrary
           ? _buildEmbeddedDolphinImportAction()
           : _isArmsx2Library
           ? _buildEmbeddedArmsx2ImportAction()
           : _isRpcs3Library && _rpcs3FirmwareReady
           ? _buildEmbeddedRpcs3ImportAction()
-          : Platform.isIOS && widget.system.folderName == 'switch'
+          : _isSwitchLibrary
           ? _buildMelonxImportAction(embedded: true)
           : _isLibretroLibrary
           ? _buildEmbeddedLibretroImportAction()
+          : _isXeniaLibrary
+          ? _buildXeniaImportAction(embedded: true)
+          : _isS2ArmLibrary
+          ? _buildS2ArmImportAction(embedded: true)
           : null,
       // DOLPHIN_ISOLATION_END: import_action_in_tabs
       game: _selectedGame!,
@@ -1924,7 +1931,8 @@ class _SystemGamesListState extends State<SystemGamesList> {
       ),
       externalScrapeProgress: _scrapeProgress[_selectedGame!.romname],
       externalScrapeStatus: _selectedScrapeStatus,
-      isNavigatingFast: _isNavigatingFast,
+      // RetroAchievements are looked up once the selection rests.
+      isNavigatingFast: _isNavigatingFast || !_selectionSettled,
       isSecondaryScreenActive:
           _secondaryDisplayState?.value?.isSecondaryActive ?? false,
       onDeactivateNavigation: () => _gamepadNav.deactivate(),
@@ -1998,6 +2006,7 @@ class _SystemGamesListState extends State<SystemGamesList> {
   /// Called after a game is permanently deleted. Removes it from the list and
   /// selects the previous game (or the next one if at the start).
   void _handleGameDeleted(String romname) {
+    _databaseDirty = true;
     if (_games.isEmpty) return;
 
     _resetVideoState();
@@ -2033,6 +2042,7 @@ class _SystemGamesListState extends State<SystemGamesList> {
 
   /// Synchronizes the selected game's metadata and refreshes the list sorting.
   Future<void> _handleGameUpdated() async {
+    _databaseDirty = true;
     if (_selectedGame == null) return;
 
     try {
@@ -2094,10 +2104,10 @@ class _SystemGamesListState extends State<SystemGamesList> {
     final game = _selectedGame;
     if (game == null || _isScrapingSelectedGame) return;
 
-    final scrapeSystemId = widget.system.id;
+    final scrapeSystemId = game.systemId == 'switch2' ? game.systemId : widget.system.id;
     if (scrapeSystemId == null) return;
 
-    if (!await ScreenScraperService.hasSavedCredentials()) {
+    if (!await ScreenScraperService.canScrapeGame(scrapeSystemId, game.titleId)) {
       if (!mounted) return;
       AppNotification.showNotification(
         context,

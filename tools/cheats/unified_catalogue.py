@@ -534,8 +534,11 @@ def build(lock_path, output, cache, offline=False, reuse_normalised=False, refre
         old_engines = old_meta.get("available_systems", [])
         if old_meta.get("normalisation_policy") != 1 or not set(old_engines).issubset(engines):
             raise FormatError("normalised cache policy or reviewed engines changed; rebuild required")
-        with sqlite3.connect(str(snapshot)) as saved:
+        saved = sqlite3.connect(str(snapshot))
+        try:
             saved.backup(database)
+        finally:
+            saved.close()
         unchanged = {s["id"] for s in sources if s["id"] not in refresh_sources
                      and old_meta.get("source_signatures", {}).get(s["id"]) == source_signature(s, old_engines)}
         changed = set(old_meta.get("source_signatures", {})) - unchanged
@@ -685,8 +688,11 @@ def build(lock_path, output, cache, offline=False, reuse_normalised=False, refre
     # while retaining the expensive DS/Libretro normalization unchanged.
     target = cache / "active-normalised.new.sqlite"
     target.unlink(missing_ok=True)
-    with sqlite3.connect(str(target)) as saved:
+    saved = sqlite3.connect(str(target))
+    try:
         database.backup(saved)
+    finally:
+        saved.close()
     os.replace(target, snapshot)
     atomic(snapshot_meta, canonical({"schema_version": 1, "normalisation_policy": 1,
         "source_signatures": signatures, "available_systems": lock.get("available_systems", sorted(SUPPORTED)), "summary": summary}))

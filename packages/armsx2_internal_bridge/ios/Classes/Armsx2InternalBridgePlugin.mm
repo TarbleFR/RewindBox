@@ -6,6 +6,7 @@
 #import "Armsx2JitBridgePlugin.h"
 #import "ARMSX2CoreABI.h"
 #import "Armsx2SessionMenu.h"
+#import <rewind_translation/RewindTranslation.h>
 #include "NeoCheatStore.h"
 #include "NeoUnifiedNativeImport.h"
 #import "ARMSX2InGameLocalization.h"
@@ -17,10 +18,15 @@
 // external_display pod (docs/external-display-universal.md § 5, row ARMSX2).
 #import <external_display/NeoExternalDisplayCoordinator.h>
 
+#import <CommonCrypto/CommonDigest.h>
 #import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
 #import <UIKit/UIKit.h>
 #import <dlfcn.h>
+#import <mach/mach.h>
+#import <malloc/malloc.h>
 #import <os/lock.h>
+#import <os/proc.h>
 #include <cmath>
 
 static NSString* const kARMSX2Channel = @"neostation/armsx2_internal";
@@ -88,7 +94,58 @@ static UIViewController* ARMSX2RootViewController(void) {
 }
 @end
 
+static NSString* ARMSX2ExtractDiscIdentity(NSString* gamePath, BOOL biosBoot) {
+  if (biosBoot || !gamePath.length) return @"PS2_BIOS";
+  NSFileHandle* fh = [NSFileHandle fileHandleForReadingAtPath:gamePath];
+  if (fh) {
+    NSData* head = [fh readDataOfLength:1024 * 1024];
+    unsigned long long fileSize = 0;
+    NSDictionary* attrs = [NSFileManager.defaultManager attributesOfItemAtPath:gamePath error:nil];
+    if (attrs[NSFileSize]) fileSize = [attrs[NSFileSize] unsignedLongLongValue];
+    [fh closeFile];
+    if (head.length > 0) {
+      NSString* ascii = [[NSString alloc] initWithData:head encoding:NSISOLatin1StringEncoding];
+      if (ascii.length) {
+        NSRegularExpression* rx = [NSRegularExpression
+            regularExpressionWithPattern:@"cdrom0:\\\\?([A-Z]{4}_[0-9]{3}\\.[0-9]{2})"
+                                 options:NSRegularExpressionCaseInsensitive
+                                   error:nil];
+        NSTextCheckingResult* match = [rx firstMatchInString:ascii options:0 range:NSMakeRange(0, ascii.length)];
+        if (match && match.numberOfRanges > 1) {
+          return [[ascii substringWithRange:[match rangeAtIndex:1]] uppercaseString];
+        }
+      }
+      NSData* sample = head.length > 65536 ? [head subdataWithRange:NSMakeRange(0, 65536)] : head;
+      uint8_t digest[CC_SHA256_DIGEST_LENGTH] = {0};
+      CC_SHA256(sample.bytes, (CC_LONG)sample.length, digest);
+      NSMutableString* hex = [NSMutableString stringWithCapacity:16];
+      for (int i = 0; i < 8; ++i) [hex appendFormat:@"%02X", digest[i]];
+      return [NSString stringWithFormat:@"PS2-%@-%llu", hex, fileSize];
+    }
+  }
+  return gamePath.lastPathComponent ?: @"armsx2";
+}
+
+static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
+  if (!api || !api->get_graphics_settings_json) return @"metal";
+  std::vector<char> json(65536);
+  if (!api->get_graphics_settings_json(json.data(), json.size())) return @"metal";
+  NSData* data = [[NSString stringWithUTF8String:json.data()] dataUsingEncoding:NSUTF8StringEncoding];
+  id decoded = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+  if (![decoded isKindOfClass:NSDictionary.class]) return @"metal";
+  NSNumber* renderer = [decoded[@"activeRenderer"] isKindOfClass:NSNumber.class]
+      ? decoded[@"activeRenderer"]
+      : ([decoded[@"configuredRenderer"] isKindOfClass:NSNumber.class] ? decoded[@"configuredRenderer"] : nil);
+  if (!renderer) return @"metal";
+  const NSInteger val = renderer.integerValue;
+  if (val == NEO_ARMSX2_RENDERER_VULKAN) return @"vulkan_moltenvk";
+  if (val == NEO_ARMSX2_RENDERER_SOFTWARE) return @"software";
+  return @"metal";
+}
+
 @interface Armsx2GameViewController : UIViewController
+/// The skin's orientations, or every one while a controller hides the skin.
+- (UIInterfaceOrientationMask)skinOrientationMask;
 @property(nonatomic, assign) const NeoARMSX2API* api;
 @property(nonatomic, assign) UIView* coreView;
 /// The external-display adapter while the session is attached to the
@@ -101,6 +158,11 @@ static UIViewController* ARMSX2RootViewController(void) {
 @property(nonatomic, strong, nullable) ARMSX2SkinOverlay* skinOverlay;
 @property(nonatomic, strong) UIButton* menuButton;
 @property(nonatomic, strong) UILabel* statusLabel;
+@property(nonatomic, strong) RBPerformanceHudView* perfHudView;
+@property(nonatomic, strong, nullable) NSTimer* perfTimer;
+@property(nonatomic, assign) double lastCpuSeconds;
+@property(nonatomic, assign) NSTimeInterval lastCpuWallTime;
+@property(nonatomic, assign) NSInteger performanceOverlayPreset;
 /// The Touch Controls switch of the in-game Controls page.
 @property(nonatomic, assign) BOOL touchControlsVisible;
 // Build 484: controller policy, stored layout and on-screen editor.
@@ -114,6 +176,8 @@ static UIViewController* ARMSX2RootViewController(void) {
 @property(nonatomic, assign) uint32_t saveStateMask;
 @property(nonatomic, assign) BOOL closing;
 @property(nonatomic, copy) NSString* uiLocale;
+@property(nonatomic, strong, nullable) RBTranslationSessionHandle* translationSession;
+@property(nonatomic, strong, nullable) RBMenuGamepadTrigger* menuGamepadTrigger;
 - (void)updateRuntimeMenuWithUpscale:(float)upscale
                               aspect:(uint32_t)aspect
                               cheats:(BOOL)cheats
@@ -122,6 +186,9 @@ static UIViewController* ARMSX2RootViewController(void) {
 - (void)resetInput;
 - (void)applyTouchVisibility;
 - (void)beginTouchLayoutEditing:(dispatch_block_t)completion;
+- (void)updatePerformanceOverlayPreset:(NSInteger)preset;
+- (void)refreshPerformanceHud;
+- (void)stopPerformanceHudTimer;
 @end
 
 @implementation Armsx2GameViewController
@@ -138,6 +205,8 @@ static UIViewController* ARMSX2RootViewController(void) {
 }
 
 - (void)dealloc {
+  [self.menuGamepadTrigger invalidate];
+  [self stopPerformanceHudTimer];
   [self.controllerMonitor invalidate];
   [NSNotificationCenter.defaultCenter removeObserver:self];
 }
@@ -147,7 +216,7 @@ static UIViewController* ARMSX2RootViewController(void) {
 }
 
 - (void)loadView {
-  UIView* root = [[UIView alloc] initWithFrame:UIScreen.mainScreen.bounds];
+  UIView* root = [[UIView alloc] initWithFrame:RBFoldableInitialBoundsForView(nil)];
   root.backgroundColor = UIColor.blackColor;
   self.view = root;
   char error[512] = {};
@@ -202,6 +271,13 @@ static UIViewController* ARMSX2RootViewController(void) {
   self.controllerMonitor = [[NeoTouchControllerMonitor alloc] initWithChangeHandler:^(__unused BOOL connected) {
     [weakSelf applyTouchVisibility];
   }];
+  self.menuGamepadTrigger = [RBMenuGamepadTrigger watchWithIsMenuOpen:^BOOL {
+    Armsx2GameViewController* strongSelf = weakSelf;
+    return strongSelf == nil || strongSelf.closing || strongSelf.presentedViewController != nil || strongSelf.touchEditing;
+  } onOpenMenu:^{
+    Armsx2GameViewController* strongSelf = weakSelf;
+    if (strongSelf != nil) [strongSelf menuPressed];
+  }];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(touchPreferenceChanged:)
       name:NeoTouchControllerPreferenceDidChangeNotification object:nil];
 
@@ -232,6 +308,19 @@ static UIViewController* ARMSX2RootViewController(void) {
   self.statusLabel.alpha = 0;
   [root addSubview:self.statusLabel];
 
+  self.perfHudView = [[RBPerformanceHudView alloc] initWithFrame:CGRectZero];
+  self.perfHudView.translatesAutoresizingMaskIntoConstraints = NO;
+  self.perfHudView.engineName = @"ARMSX2";
+  self.perfHudView.localeIdentifier = self.uiLocale;
+  self.perfHudView.systemAccessibilityIdentifier = @"armsx2-thermal-overlay";
+  self.perfHudView.hidden = YES;
+  [root addSubview:self.perfHudView];
+
+  [NSNotificationCenter.defaultCenter addObserver:self
+                                         selector:@selector(refreshPerformanceHud)
+                                             name:NSProcessInfoThermalStateDidChangeNotification
+                                           object:nil];
+
   [NSLayoutConstraint activateConstraints:@[
     [self.menuButton.leadingAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.leadingAnchor constant:12],
     [self.menuButton.topAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.topAnchor constant:12],
@@ -240,13 +329,33 @@ static UIViewController* ARMSX2RootViewController(void) {
     [self.statusLabel.centerXAnchor constraintEqualToAnchor:root.centerXAnchor],
     [self.statusLabel.topAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.topAnchor constant:14],
     [self.statusLabel.widthAnchor constraintLessThanOrEqualToAnchor:root.widthAnchor multiplier:0.62],
+    [self.perfHudView.trailingAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.trailingAnchor constant:-12],
+    [self.perfHudView.topAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.topAnchor constant:12],
+    [self.perfHudView.widthAnchor constraintEqualToConstant:248],
+    [self.perfHudView.heightAnchor constraintEqualToConstant:102],
   ]];
   [self refreshMenu];
   [self applyTouchVisibility];
 }
 
+- (void)viewWillTransitionToSize:(CGSize)size
+       withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
+  [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
+  [self.controlsView releaseAllInput];
+  [self.skinOverlay releaseAllInputs];
+  __weak __typeof__(self) weakSelf = self;
+  [coordinator animateAlongsideTransition:nil
+                               completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> ctx) {
+                                 __strong __typeof__(weakSelf) s = weakSelf;
+                                 if (s == nil) return;
+                                 [s.view setNeedsLayout];
+                                 [s.view layoutIfNeeded];
+                               }];
+}
+
 - (void)viewDidLayoutSubviews {
   [super viewDidLayoutSubviews];
+  [self.translationSession setNeedsLayoutUpdate];
   // While the coordinator shows the core view on the TV, that view is not a
   // subview of this controller and keeps the bounds, scale and transform the
   // coordinator gave it: only the iPhone layout sizes it. The touch controls
@@ -264,7 +373,15 @@ static UIViewController* ARMSX2RootViewController(void) {
   ARMSX2SkinOverlay* skin = self.skinOverlay;
   const BOOL inScreen = skin != nil && !skin.hidden && skin.layoutActive && !CGRectIsNull(skin.screenFrame) &&
       skin.screenFrame.size.width >= 1 && skin.screenFrame.size.height >= 1;
-  self.coreView.frame = inScreen ? CGRectIntegral([skin convertRect:skin.screenFrame toView:self.view]) : self.view.bounds;
+  CGRect targetFrame = inScreen ? CGRectIntegral([skin convertRect:skin.screenFrame toView:self.view]) : self.view.bounds;
+  if (!inScreen) {
+    const RBFoldableDisplayLayout fold = RBFoldableLayoutForView(self.view);
+    if (fold.divisionAxis == RBFoldableDivisionAxisHorizontal &&
+        fold.primarySegmentRect.size.width >= 64.0 && fold.primarySegmentRect.size.height >= 64.0) {
+      targetFrame = CGRectIntegral(fold.primarySegmentRect);
+    }
+  }
+  self.coreView.frame = targetFrame;
 }
 
 // The skin's art and input follow the same policy as the stock controls (the
@@ -278,7 +395,7 @@ static UIViewController* ARMSX2RootViewController(void) {
   if (skin == nil) return;
   const BOOL hiddenByPolicy = NeoTouchControlsShouldHide(@"ps2", self.controllerMonitor.connected,
                                                          self.touchControlsVisible, self.closing, self.touchEditing);
-  const BOOL shown = skin.layoutActive && !hiddenByPolicy;
+  const BOOL shown = skin.layoutActive && !hiddenByPolicy && !self.touchEditing;
   const BOOL interactive = shown && self.presentedViewController == nil && !self.closing;
   if (!interactive) [skin releaseAllInputs];
   skin.hidden = !shown;
@@ -286,14 +403,35 @@ static UIViewController* ARMSX2RootViewController(void) {
   self.menuButton.hidden = shown && skin.hasMenuControl;
   self.controlsView.hidden = hiddenByPolicy || shown;
   [self placeRenderSurface];
+  [self syncSkinOrientation];
+}
+
+// The skin's orientations apply only while the skin can show: a controller
+// (or the Touch Controls switch) hides it, then the game turns with the phone
+// as without a skin, and a portrait-only skin no longer keeps a controller
+// player upright. The editor shows the skin, so it keeps the skin's mask.
+- (UIInterfaceOrientationMask)skinOrientationMask {
+  ARMSX2SkinOverlay* skin = self.skinOverlay;
+  if (!skin.hasSkin) return UIInterfaceOrientationMaskAllButUpsideDown;
+  const BOOL hidden = NeoTouchControlsShouldHide(@"ps2", self.controllerMonitor.connected,
+                                                 self.touchControlsVisible, NO, self.touchEditing);
+  return hidden ? UIInterfaceOrientationMaskAllButUpsideDown : skin.supportedOrientationMask;
+}
+
+- (void)syncSkinOrientation {
+  // Only while presented: the dismissal releases the application mask (0).
+  if (!self.skinOverlay.hasSkin || self.closing || self.presentingViewController == nil || self.isBeingDismissed) return;
+  const UIInterfaceOrientationMask mask = [self skinOrientationMask];
+  if (ARMSX2OrientationGameMask() == mask) return;
+  ARMSX2OrientationSetGameMask(mask);
+  [self setNeedsUpdateOfSupportedInterfaceOrientations];
 }
 
 // Skins: the session follows the orientations the player chose
 // (ARMSX2SkinOverlay.supportedOrientationMask); the application mask is
 // given to ARMSX2Orientation before the presentation.
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations {
-  if (self.skinOverlay.hasSkin) return self.skinOverlay.supportedOrientationMask;
-  return UIInterfaceOrientationMaskAllButUpsideDown;
+  return [self skinOrientationMask];
 }
 
 - (void)setTouchGameKey:(NSString*)touchGameKey {
@@ -331,6 +469,7 @@ static UIViewController* ARMSX2RootViewController(void) {
   }
   self.touchEditing = YES;
   [self resetInput];
+  [self syncSkinOverlay];
   self.controlsView.userInteractionEnabled = NO;
   self.controlsView.hidden = NO;
   NeoTouchLayoutEditor* editor = [[NeoTouchLayoutEditor alloc] initWithHost:self.controlsView
@@ -361,6 +500,7 @@ static UIViewController* ARMSX2RootViewController(void) {
 - (void)closePressed {
   if (self.closing) return;
   self.closing=YES;
+  [self stopPerformanceHudTimer];
   [self resetInput];
   if (self.closeHandler) self.closeHandler();
 }
@@ -368,6 +508,92 @@ static UIViewController* ARMSX2RootViewController(void) {
   if (self.closing || !self.menuReady || self.touchEditing) return;
   [self resetInput];
   if (self.menuHandler) self.menuHandler();
+}
+
+- (void)stopPerformanceHudTimer {
+  [self.perfTimer invalidate];
+  self.perfTimer = nil;
+}
+
+- (void)updatePerformanceOverlayPreset:(NSInteger)preset {
+  self.performanceOverlayPreset = preset;
+  const BOOL show = (preset > 0);
+  self.perfHudView.hidden = !show;
+  if (!show) {
+    [self stopPerformanceHudTimer];
+    [self.perfHudView reset];
+    self.lastCpuWallTime = 0;
+    return;
+  }
+  self.lastCpuSeconds = [RBPerformanceHudView processCpuSeconds];
+  self.lastCpuWallTime = NSProcessInfo.processInfo.systemUptime;
+  [self refreshPerformanceHud];
+  if (!self.perfTimer) {
+    __weak Armsx2GameViewController* weakSelf = self;
+    self.perfTimer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer* _Nonnull timer) {
+      Armsx2GameViewController* strongSelf = weakSelf;
+      if (!strongSelf || strongSelf.closing || strongSelf.perfHudView.hidden) {
+        [timer invalidate];
+        if (strongSelf.perfTimer == timer) strongSelf.perfTimer = nil;
+        return;
+      }
+      [strongSelf refreshPerformanceHud];
+    }];
+  }
+}
+
+- (void)refreshPerformanceHud {
+  if (!NSThread.isMainThread) {
+    __weak Armsx2GameViewController* weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf refreshPerformanceHud]; });
+    return;
+  }
+  if (!self.perfHudView || self.performanceOverlayPreset <= 0 || self.closing) return;
+  NeoARMSX2Stats stats = {};
+  stats.size = sizeof(NeoARMSX2Stats);
+  const BOOL hasStats = (self.api && self.api->get_stats && self.api->get_stats(&stats) != 0);
+  RBPerformanceHudSnapshot* snap = [RBPerformanceHudSnapshot new];
+  snap.engineName = @"ARMSX2";
+  snap.localeIdentifier = self.uiLocale;
+  snap.thermalState = NSProcessInfo.processInfo.thermalState;
+  snap.ramMb = [RBPerformanceHudView processFootprintMB];
+
+  const double nowCpu = [RBPerformanceHudView processCpuSeconds];
+  const NSTimeInterval nowWall = NSProcessInfo.processInfo.systemUptime;
+  if (self.lastCpuWallTime > 0 && nowWall > self.lastCpuWallTime && nowCpu >= self.lastCpuSeconds) {
+    const NSUInteger cores = MAX((NSUInteger)1, NSProcessInfo.processInfo.activeProcessorCount);
+    const double pct = ((nowCpu - self.lastCpuSeconds) / ((nowWall - self.lastCpuWallTime) * (double)cores)) * 100.0;
+    if (std::isfinite(pct) && pct >= 0.0) {
+      snap.cpuPercent = MIN(pct, 100.0);
+    }
+  }
+  self.lastCpuSeconds = nowCpu;
+  self.lastCpuWallTime = nowWall;
+
+  const float scaleVal = (hasStats && std::isfinite(stats.upscale_multiplier) && stats.upscale_multiplier > 0.0f)
+      ? stats.upscale_multiplier
+      : (self.upscaleMultiplier > 0.0f ? self.upscaleMultiplier : 1.0f);
+  snap.resolutionText = [NSString stringWithFormat:@"%g×", round((double)scaleVal * 100.0) / 100.0];
+  if (hasStats) {
+    // Prefer console video refresh rate (50 Hz PAL / 59.94 Hz NTSC VPS) over
+    // half-rate internal game draws (25/30 FPS) for consistent user-facing HUDs.
+    const BOOL hasVps = std::isfinite(stats.vps) && stats.vps > 0.0f;
+    const BOOL hasFps = std::isfinite(stats.fps) && stats.fps >= 0.0f;
+    snap.fps = hasVps ? (double)stats.vps : (hasFps ? (double)stats.fps : -1.0);
+    snap.speedPercent = (std::isfinite(stats.speed_pct) && stats.speed_pct > 0.0f) ? (double)stats.speed_pct : -1.0;
+    snap.cpuModeText = stats.jit_active ? @"JIT" : @"INT";
+    snap.graphicsApiText = (stats.renderer == NEO_ARMSX2_RENDERER_METAL) ? @"MTL"
+        : (stats.renderer == NEO_ARMSX2_RENDERER_VULKAN ? @"MVK"
+        : (stats.renderer == NEO_ARMSX2_RENDERER_SOFTWARE ? @"SW" : @"MTL"));
+    snap.gpuMs = (stats.gpu_timer_ok && std::isfinite(stats.gpu_ms) && stats.gpu_ms >= 0.0f) ? (double)stats.gpu_ms : -1.0;
+    snap.frameMs = (std::isfinite(stats.frame_ms) && stats.frame_ms > 0.0f) ? (double)stats.frame_ms : -1.0;
+    snap.p99Ms = (std::isfinite(stats.p99_ms) && stats.p99_ms > 0.0f) ? (double)stats.p99_ms : -1.0;
+  } else {
+    snap.fps = -1.0;
+    snap.cpuModeText = @"JIT";
+    snap.graphicsApiText = @"MTL";
+  }
+  [self.perfHudView updateWithSnapshot:snap];
 }
 
 - (void)refreshMenu {
@@ -420,6 +646,8 @@ static UIViewController* ARMSX2RootViewController(void) {
 @property(nonatomic, assign) NSUInteger achievementPrefetchGameID;
 @property(nonatomic, assign) BOOL achievementPrefetchPending;
 @property(atomic, copy) NSDictionary* achievementConfiguration;
+@property(atomic, assign) uint64_t liveTelemetryGeneration;
+@property(atomic, strong, nullable) dispatch_source_t liveTelemetryTimer;
 @end
 
 @implementation Armsx2InternalBridgePlugin {
@@ -642,7 +870,9 @@ static UIViewController* ARMSX2RootViewController(void) {
       !api->get_blending_accuracy_json || !api->set_blending_accuracy ||
       !api->get_texture_replacements_json || !api->set_texture_replacements ||
       !api->reload_texture_replacements || !api->set_texture_boot_preferences ||
-      !api->expand_texture_archive) {
+      !api->expand_texture_archive ||
+      !api->get_graphics_settings_json || !api->set_graphics_setting ||
+      !api->get_stats) {
     if (error) *error = @"Embedded ARMSX2 Core ABI is incompatible.";
     return NO;
   }
@@ -691,6 +921,11 @@ static UIViewController* ARMSX2RootViewController(void) {
   // before the presentation is dismissed and before the Core releases it.
   [self detachExternalDisplayFromController:controller];
   if (controller) {
+    [RBMenuGamepadNavigator detachFromMenuRoot:nil];
+    [controller.menuGamepadTrigger invalidate];
+    controller.menuGamepadTrigger = nil;
+    [controller.translationSession invalidate];
+    controller.translationSession = nil;
     controller.menuHandler = nil;
     [controller resetInput];
   }
@@ -732,6 +967,7 @@ static UIViewController* ARMSX2RootViewController(void) {
     return;
   }
   [self detachExternalDisplayFromController:self.gameController];
+  [self stopLiveTelemetry];
   dispatch_async(_runtimeQueue, ^{
     if (self.stopInProgress) {
       dispatch_async(dispatch_get_main_queue(), ^{
@@ -754,6 +990,11 @@ static UIViewController* ARMSX2RootViewController(void) {
       if (!ok && error[0]) message = [NSString stringWithUTF8String:error] ?: @"";
     }
     ARMSX2JitAbortTransaction();
+    if (ok) {
+      [ARMSX2SkinOverlay clearImageCache];
+      [NSURLCache.sharedURLCache removeAllCachedResponses];
+      malloc_zone_pressure_relief(NULL, 0);
+    }
     dispatch_async(dispatch_get_main_queue(), ^{
       if (!ok) {
         self.operationBusy = NO;
@@ -823,6 +1064,7 @@ static UIViewController* ARMSX2RootViewController(void) {
 }
 
 - (void)failTransaction:(NSString*)message result:(FlutterResult)result {
+  [self stopLiveTelemetry];
   BOOL stopped = YES;
   if (self.api) {
     char ignored[256] = {};
@@ -943,6 +1185,50 @@ static UIViewController* ARMSX2RootViewController(void) {
   });
 }
 
+- (void)readGraphicsSettingsForController:(Armsx2GameViewController*)controller
+                               completion:(void (^)(NSDictionary<NSString*, id>* state))completion {
+  dispatch_async(_runtimeQueue, ^{
+    NSDictionary* state = nil;
+    if (self.api && self.api->get_graphics_settings_json &&
+        self.gameController == controller && !self.stopInProgress) {
+      char json[65536] = {};
+      if (self.api->get_graphics_settings_json(json, sizeof(json))) {
+        NSData* data = [NSData dataWithBytes:json length:strlen(json)];
+        id decoded = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if ([decoded isKindOfClass:NSDictionary.class]) state = decoded;
+      }
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{ if (completion) completion(state); });
+  });
+}
+
+- (void)performGraphicsSetting:(NSString*)key
+                         value:(NSString* _Nullable)value
+                         scope:(NSUInteger)scope
+                    controller:(Armsx2GameViewController*)controller
+                    completion:(void (^)(BOOL success, NSString* message))completion {
+  dispatch_async(_runtimeQueue, ^{
+    if (!self.api || !self.api->set_graphics_setting ||
+        self.gameController != controller || self.stopInProgress) {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        if (completion) completion(NO, @"ARMSX2 session is no longer active.");
+      });
+      return;
+    }
+    char error[1024] = {};
+    const char* rawValue = value ? value.UTF8String : "";
+    const BOOL ok = self.api->set_graphics_setting(
+        (uint32_t)scope, key.UTF8String, rawValue, error, sizeof(error)) != 0;
+    NSString* message = ok
+        ? [controller en:@"Graphics setting updated." fr:@"Paramètre graphique mis à jour."]
+        : (error[0] ? [NSString stringWithUTF8String:error] : @"Graphics setting update failed.");
+    if (ok) [self publishMenuStateForController:controller message:@""];
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (completion) completion(ok, message ?: @"");
+    });
+  });
+}
+
 - (void)readAvailablePatchesForController:(Armsx2GameViewController*)controller
                                   completion:(void (^)(NSDictionary<NSString*, id>* state))completion {
   dispatch_async(_runtimeQueue, ^{
@@ -1007,6 +1293,7 @@ static UIViewController* ARMSX2RootViewController(void) {
       id decoded = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
       if ([decoded isKindOfClass:NSDictionary.class]) assets = decoded;
     }
+    id overlayValue = [assets[@"overlay"] isKindOfClass:NSNumber.class] ? assets[@"overlay"] : nil;
     // ABI 7: blending accuracy layers of the running game (Build 482).
     NSDictionary* blending = nil;
     char blendingJSON[2048] = {};
@@ -1020,6 +1307,7 @@ static UIViewController* ARMSX2RootViewController(void) {
         if (completion) completion(nil);
         return;
       }
+      if (overlayValue) [controller updatePerformanceOverlayPreset:[overlayValue integerValue]];
       if (completion) completion(@{
         @"upscale": @(upscale),
         @"aspect": @(aspect),
@@ -1162,7 +1450,13 @@ static UIViewController* ARMSX2RootViewController(void) {
       ok = [value isKindOfClass:NSString.class] && self.api->set_shader_preset([value UTF8String], error, sizeof(error));
       success = [controller en:@"Shader selection saved for this game." fr:@"Shader enregistré pour ce jeu."];
     } else if ([command isEqualToString:@"overlay"]) {
-      ok = self.api->set_performance_overlay([value unsignedIntValue], error, sizeof(error)) != 0;
+      const uint32_t preset = [value unsignedIntValue];
+      ok = self.api->set_performance_overlay(preset, error, sizeof(error)) != 0;
+      if (ok) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+          if (self.gameController == controller) [controller updatePerformanceOverlayPreset:(NSInteger)preset];
+        });
+      }
       success = [controller en:@"Performance overlay updated for this game." fr:@"Overlay de performances mis à jour pour ce jeu."];
     } else if ([command isEqualToString:@"blending"]) {
       // This game's INI: -1 removes the game's choice (default + GameDB apply again).
@@ -1256,6 +1550,68 @@ static UIViewController* ARMSX2RootViewController(void) {
       Armsx2SessionMenu* menu = [Armsx2SessionMenu new];
       menu.gameTitle = controller.title.length ? controller.title : @"ARMSX2";
       menu.localeIdentifier = controller.uiLocale;
+      [controller.translationSession setPaused:YES];
+      if (controller.translationSession != nil) {
+        NSString* trGameId = controller.touchGameKey.length ? controller.touchGameKey : menu.gameTitle;
+        NSString* trLocale = controller.uiLocale;
+        __weak Armsx2GameViewController* weakTrOwner = controller;
+        __weak Armsx2SessionMenu* weakTrMenu = menu;
+        menu.makeTranslationSettings = ^UIViewController* {
+          return [weakTrOwner.translationSession
+              makeSettingsViewControllerWithOnDismiss:nil
+                                     onCloseAndResume:^{
+                                       Armsx2SessionMenu* m = weakTrMenu;
+                                       if (m.resumeGame) m.resumeGame();
+                                     }];
+        };
+        menu.readTranslationSummary = ^NSString* {
+          return RBTranslationMenuSummary(trGameId, trLocale);
+        };
+      }
+      NSDictionary* raConfig = self.achievementConfiguration;
+      if (raConfig && [raConfig[@"enabled"] boolValue] && [raConfig[@"supported"] boolValue]) {
+        NSString* raLocale = controller.uiLocale;
+        NSString* raGameTitle = menu.gameTitle;
+        __weak Armsx2InternalBridgePlugin* weakRaBridge = self;
+        __weak Armsx2SessionMenu* weakRaMenu = menu;
+        menu.achievementsTitle = RBAchievementMenuTitle(raLocale);
+        menu.readAchievementsSummary = ^NSString* {
+          Armsx2InternalBridgePlugin* bridge = weakRaBridge;
+          NSDictionary* state = [bridge decodeRetroAchievementsState];
+          if (!state || ![state[@"hasActiveGame"] boolValue]) return nil;
+          NSInteger total = [state[@"totalAchievements"] integerValue];
+          if (total <= 0) return nil;
+          NSInteger unlocked = [state[@"unlockedAchievements"] integerValue];
+          return [NSString stringWithFormat:@"%ld/%ld", (long)unlocked, (long)total];
+        };
+        menu.makeAchievementsList = ^UIViewController* {
+          Armsx2InternalBridgePlugin* bridge = weakRaBridge;
+          NSArray<NSDictionary*>* raw = bridge ? [bridge achievementSources] : @[];
+          NSMutableArray<NSDictionary*>* normalized = [NSMutableArray arrayWithCapacity:raw.count];
+          for (id entry in raw) {
+            if (![entry isKindOfClass:NSDictionary.class]) continue;
+            NSDictionary* row = entry;
+            BOOL unlocked = [row[@"unlocked"] boolValue] || [row[@"isUnlocked"] boolValue];
+            NSString* progress = [row[@"measuredProgress"] isKindOfClass:NSString.class] ? row[@"measuredProgress"]
+                : ([row[@"progress"] isKindOfClass:NSString.class] ? row[@"progress"] : @"");
+            [normalized addObject:@{
+              @"id": row[@"id"] ?: @0,
+              @"title": [row[@"title"] isKindOfClass:NSString.class] ? row[@"title"] : @"",
+              @"description": [row[@"description"] isKindOfClass:NSString.class] ? row[@"description"] : @"",
+              @"points": row[@"points"] ?: @0,
+              @"unlocked": @(unlocked),
+              @"activeChallenge": @([row[@"activeChallenge"] boolValue] || [row[@"primed"] boolValue]),
+              @"progress": progress ?: @"",
+              @"progressPercent": row[@"measuredPercent"] ?: row[@"progressPercent"] ?: @0,
+              @"unofficial": @([row[@"category"] integerValue] == 2),
+            }];
+          }
+          return RBAchievementCreateListController(raGameTitle ?: @"", nil, normalized, raLocale, ^{
+            Armsx2SessionMenu* m = weakRaMenu;
+            if (m.resumeGame) m.resumeGame();
+          });
+        };
+      }
       if (self.activeBootKind == NEO_ARMSX2_BOOT_DISC && self.activeGamePath.length && self.activeDataDirectory.length) {
         __weak Armsx2InternalBridgePlugin* weakBridge = self;
         __weak Armsx2GameViewController* weakOwner = controller;
@@ -1299,6 +1655,22 @@ static UIViewController* ARMSX2RootViewController(void) {
           return;
         }
         [bridge performGraphicsHack:key value:value controller:owner completion:completion];
+      };
+      menu.readGraphicsSettings = ^(void (^completion)(NSDictionary<NSString*, id>* state)) {
+        Armsx2InternalBridgePlugin* bridge = weakSelf;
+        Armsx2GameViewController* owner = weakController;
+        if (!bridge || !owner) { if (completion) completion(nil); return; }
+        [bridge readGraphicsSettingsForController:owner completion:completion];
+      };
+      menu.performGraphicsSetting = ^(NSString* key, NSString* _Nullable value, NSUInteger scope,
+                                      void (^completion)(BOOL success, NSString* message)) {
+        Armsx2InternalBridgePlugin* bridge = weakSelf;
+        Armsx2GameViewController* owner = weakController;
+        if (!bridge || !owner) {
+          if (completion) completion(NO, @"ARMSX2 session is no longer active.");
+          return;
+        }
+        [bridge performGraphicsSetting:key value:value scope:scope controller:owner completion:completion];
       };
       menu.readPatches = ^(void (^completion)(NSDictionary<NSString*, id>* state)) {
         Armsx2InternalBridgePlugin* bridge=weakSelf;
@@ -1369,11 +1741,14 @@ static UIViewController* ARMSX2RootViewController(void) {
         if (!bridge || !owner || bridge.stopInProgress || bridge.menuOpening || !bridge.sessionMenu) return;
         bridge.menuOpening = YES;
         UINavigationController* navigation = bridge.sessionMenu;
+        [RBMenuGamepadNavigator detachFromMenuRoot:navigation];
         [navigation dismissViewControllerAnimated:YES completion:^{
           bridge.sessionMenu = nil;
           bridge.menuOpening = NO;
           if (bridge.gameController != owner || bridge.stopInProgress) return;
           owner.controlsView.userInteractionEnabled = YES;
+          [owner applyTouchVisibility];
+          [owner.translationSession setPaused:NO];
           dispatch_async(bridge->_runtimeQueue, ^{
             if (bridge.api && bridge.gameController == owner && !bridge.stopInProgress)
               bridge.api->set_paused(0);
@@ -1401,11 +1776,40 @@ static UIViewController* ARMSX2RootViewController(void) {
       [controller presentViewController:navigation animated:YES completion:^{
         self.menuOpening = NO;
       }];
+      __weak Armsx2SessionMenu* weakNavMenu = menu;
+      [RBMenuGamepadNavigator attachToMenuRoot:navigation onRequestClose:^{
+        Armsx2SessionMenu* m = weakNavMenu;
+        if (m.resumeGame) m.resumeGame();
+      }];
     });
   });
 }
 
 - (void)handleMethodCall:(FlutterMethodCall*)call result:(FlutterResult)result {
+  if ([call.method isEqualToString:@"graphicsAvailability"]) {
+    NSString* frameworks = NSBundle.mainBundle.privateFrameworksPath ?: @"";
+    NSString* mvkPath = [frameworks stringByAppendingPathComponent:@"MoltenVK.framework/MoltenVK"];
+    const BOOL moltenVK = [NSFileManager.defaultManager isReadableFileAtPath:mvkPath];
+    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    BOOL metalFX = NO;
+    if (device) {
+      Class descriptorClass = NSClassFromString(@"MTLFXSpatialScalerDescriptor");
+      SEL sel = NSSelectorFromString(@"supportsDevice:");
+      if (descriptorClass && [descriptorClass respondsToSelector:sel]) {
+        metalFX = ((BOOL (*)(id, SEL, id))objc_msgSend)(descriptorClass, sel, device) != NO;
+      }
+    }
+    result(@{
+      @"corePresent": @([NSFileManager.defaultManager isReadableFileAtPath:[self corePath]]),
+      @"metalAvailable": @(device != nil),
+      @"gpuName": device.name ?: @"",
+      @"metalFXAvailable": @(metalFX),
+      @"moltenVKAvailable": @(moltenVK),
+      @"defaultRenderer": @(NEO_ARMSX2_RENDERER_METAL),
+    });
+    return;
+  }
+
   if ([call.method isEqualToString:@"diagnostics"]) {
     NSString* path = [self corePath];
     result(@{
@@ -1494,13 +1898,25 @@ static UIViewController* ARMSX2RootViewController(void) {
       };
       [controller loadViewIfNeeded];
       if (!controller.coreView) { controller = nil; return; }
+      __weak Armsx2GameViewController* weakTrController = controller;
+      controller.translationSession = [RBTranslationSessionHandle
+          attachWithEngineId:@"armsx2"
+                      gameId:controller.touchGameKey.length ? controller.touchGameKey : controller.title
+                   gameTitle:controller.title
+                      locale:controller.uiLocale
+            overlayContainer:controller.view
+          renderViewProvider:^UIView* {
+            Armsx2GameViewController* strongOwner = weakTrController;
+            return strongOwner.coreView;
+          }
+          screenDescriptorsProvider:nil];
       // A skin chosen for the console or game decides the orientations: the
       // application mask is set BEFORE the presentation, so a phone held
       // sideways opens upright for a portrait-only skin. Without a skin
       // nothing changes. Released in dismissGameControllerWithCompletion,
       // after a stop and after a failed launch alike.
       if (controller.skinOverlay.hasSkin) {
-        ARMSX2OrientationSetGameMask(controller.skinOverlay.supportedOrientationMask);
+        ARMSX2OrientationSetGameMask([controller skinOrientationMask]);
       }
       [root presentViewController:controller animated:NO completion:nil];
       self.gameController = controller;
@@ -1587,11 +2003,28 @@ static UIViewController* ARMSX2RootViewController(void) {
 
     self.operationBusy = NO;
     if (kind == NEO_ARMSX2_BOOT_DISC) [self.textures recordBootForAPI:self.api gamePath:gamePath dataPath:dataPath];
+    NSString* telBackend = ARMSX2BackendFromSettings(self.api);
+    NSString* telTitleId = ARMSX2ExtractDiscIdentity(gamePath, biosBoot);
+    [self startLiveTelemetryWithTitleId:telTitleId
+                              titleName:controller.title ?: telTitleId
+                                backend:telBackend];
+    NSNumber* bootOverlay = nil;
+    if (self.api->get_graphics_assets_json) {
+      std::vector<char> assetJSON(2 * 1024 * 1024);
+      if (self.api->get_graphics_assets_json(assetJSON.data(), assetJSON.size())) {
+        NSData* data = [[NSString stringWithUTF8String:assetJSON.data()] dataUsingEncoding:NSUTF8StringEncoding];
+        id decoded = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        if ([decoded isKindOfClass:NSDictionary.class] && [decoded[@"overlay"] isKindOfClass:NSNumber.class]) {
+          bootOverlay = decoded[@"overlay"];
+        }
+      }
+    }
     [self publishMenuStateForController:controller message:
         [controller en:@"ARMSX2 ready." fr:@"ARMSX2 prêt."]];
     NSString* revision = self.api->source_revision
         ? [NSString stringWithUTF8String:self.api->source_revision] : @"";
     dispatch_async(dispatch_get_main_queue(), ^{
+      if (bootOverlay) [controller updatePerformanceOverlayPreset:[bootOverlay integerValue]];
       // Presented earlier and booted with the surface the Core sized for the
       // iPhone: from here the render view may be shown on the TV.
       [self attachExternalDisplayForController:controller];
@@ -1608,6 +2041,71 @@ static UIViewController* ARMSX2RootViewController(void) {
       });
     });
   });
+}
+
+- (void)startLiveTelemetryWithTitleId:(NSString*)titleId
+                              titleName:(NSString*)titleName
+                                backend:(NSString*)backend {
+  [self stopLiveTelemetry];
+  self.liveTelemetryGeneration = RBLiveTelemetryBeginSession(
+      @"armsx2",
+      backend ?: @"metal",
+      titleId ?: @"armsx2",
+      titleName ?: @"ARMSX2",
+      @"PS2/ARMSX2-telemetry.jsonl",
+      @"renderer,upscale,aspect,thermal,memory_footprint_mb");
+  dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _runtimeQueue);
+  self.liveTelemetryTimer = t;
+  dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC),
+                            NSEC_PER_SEC, (uint64_t)(0.1 * NSEC_PER_SEC));
+  __weak Armsx2InternalBridgePlugin* weakSelf = self;
+  NSString* backendCopy = [backend copy] ?: @"metal";
+  NSString* titleCopy = [titleId copy] ?: @"armsx2";
+  dispatch_source_set_event_handler(t, ^{
+    Armsx2InternalBridgePlugin* strongSelf = weakSelf;
+    if (!strongSelf || strongSelf.stopInProgress || !strongSelf.gameController) return;
+    if (strongSelf.liveTelemetryGeneration == 0 || !RBLiveTelemetryIsCaptureActive(@"armsx2")) return;
+
+    task_vm_info_data_t vmInfo = {0};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    double footprintMB = 0.0;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vmInfo, &count) == KERN_SUCCESS) {
+      footprintMB = (double)vmInfo.phys_footprint / (1024.0 * 1024.0);
+    }
+    const double availMB = (double)os_proc_available_memory() / (1024.0 * 1024.0);
+    Armsx2GameViewController* owner = strongSelf.gameController;
+    NSDictionary* payload = @{
+      @"title_id": titleCopy,
+      @"renderer": backendCopy,
+      @"upscale_multiplier": @(owner.upscaleMultiplier),
+      @"aspect_ratio": @(owner.aspectRatio),
+      @"phys_footprint_mb": @(round(footprintMB * 10.0) / 10.0),
+      @"available_mem_mb": @(round(availMB * 10.0) / 10.0),
+      @"thermal_state": @(NSProcessInfo.processInfo.thermalState),
+      @"low_power": @(NSProcessInfo.processInfo.isLowPowerModeEnabled),
+    };
+    if ([NSJSONSerialization isValidJSONObject:payload]) {
+      NSData* data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+      NSString* jsonStr = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+      if (jsonStr.length) {
+        RBLiveTelemetryEmitEvent(
+            strongSelf.liveTelemetryGeneration,
+            @"telemetry_window",
+            jsonStr,
+            @"ee_fps,gs_gpu_ms,vu_ms,internal_frame_times,pso_compiles");
+      }
+    }
+  });
+  dispatch_resume(t);
+}
+
+- (void)stopLiveTelemetry {
+  dispatch_source_t t = self.liveTelemetryTimer;
+  self.liveTelemetryTimer = nil;
+  if (t) dispatch_source_cancel(t);
+  uint64_t gen = self.liveTelemetryGeneration;
+  self.liveTelemetryGeneration = 0;
+  if (gen != 0) RBLiveTelemetryEndSession(gen);
 }
 
 @end

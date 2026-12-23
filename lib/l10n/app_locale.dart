@@ -278,8 +278,6 @@ mixin AppLocale {
   static const String specialThanks = 'special_thanks';
   static const String forInvaluableContributions =
       'for_invaluable_contributions';
-  static const String supportOnKofi = 'support_on_kofi';
-  static const String supportOnPatreon = 'support_on_patreon';
   static const String openSourceLicense = 'open_source_license';
   static const String openSourceLicenseDesc = 'open_source_license_desc';
   static const String leadMaintainer = 'lead_maintainer';
@@ -522,6 +520,9 @@ mixin AppLocale {
   static const String cardStyleGroup = 'card_style_group';
   static const String fanartCard = 'fanart_card';
   static const String boxCard = 'box_card';
+  static const String carouselBackgroundGroup = 'carousel_background_group';
+  static const String carouselBackgroundVideo = 'carousel_background_video';
+  static const String carouselBackgroundPlain = 'carousel_background_plain';
   static const String synced = 'synced';
   static const String syncing = 'syncing';
   static const String conflict = 'conflict';

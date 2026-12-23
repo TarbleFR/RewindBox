@@ -1,0 +1,280 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index c019b978c..2ddd142d8 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -18626,9 +18626,17 @@ static int pso_fout_variant(NvProg *pr, NvShader *fs, const pso_key *k, int merg
+ }
+ enum { RB_FIRST_REFLECTION, RB_FIRST_PASS, RB_FIRST_EXPIRED, RB_FIRST_STORAGE,
+        RB_FIRST_COMPUTE, RB_FIRST_QUEUE, RB_FIRST_TABLE, RB_FIRST_UNSUPPORTED, RB_FIRST_REFUSAL_COUNT };
++enum { RB_FPASS_BASIC, RB_FPASS_MDI, RB_FPASS_STENCIL_WR, RB_FPASS_DEPTH_UNFRESH,
++       RB_FPASS_COLOR_UNFRESH, RB_FPASS_COLOR_VIEW, RB_FPASS_NO_VISIBLE, RB_FPASS_INDIRECT_UNSEEN,
++       RB_FPASS_DEPTH_EQ, RB_FPASS_NOT_RECURRING, RB_FPASS_COPY_CLEAR, RB_FPASS_PSO_STATE, RB_FPASS_COUNT };
+ // Submit thread only, emitted at most once per 300 frames by first_skip_window.
+ static uint64_t g_rb_first_refused[RB_FIRST_REFUSAL_COUNT];
++static uint64_t g_rb_first_pass_why[RB_FPASS_COUNT];
++static _Atomic int g_rb_first_lazy_clear_opt, g_rb_first_stencil_ro_opt;
++static int rb_first_lazy_clear_on(void) { return rb_pacing_setting(&g_rb_first_lazy_clear_opt, "S2A_RB_FIRST_LAZY_CLEAR"); }
++static int rb_first_stencil_ro_on(void) { return rb_pacing_setting(&g_rb_first_stencil_ro_opt, "S2A_RB_FIRST_STENCIL_RO"); }
+ static int rb_first_reject(int cause) { ++g_rb_first_refused[cause]; return 0; }
++static int rb_first_pass_no(int cause) { ++g_rb_first_pass_why[cause]; return 0; }
+ static int rb_first_proof_failure(int proof) {
+     switch (proof) {
+         case -2: return RB_FIRST_STORAGE;
+@@ -18829,31 +18837,38 @@ static __unsafe_unretained id<MTLRenderPipelineState> pso_get_vs(NvProg *pr, NvS
+     if (g_rb_first_indexed && (!vs || !fs || !vs->rb_first_ro || !fs->rb_first_ro)) {
+         rb_first_reject((vs && vs->rb_first_storage) || (fs && fs->rb_first_storage)
+                         ? RB_FIRST_STORAGE : vs && fs ? RB_FIRST_UNSUPPORTED : RB_FIRST_REFLECTION);
+-    } else if (g_rb_first_indexed && !getenv("DM_NVN_HILITE") && !ms_fn && !g_pso_lmap && !g_pso_fsfn && !g_pso_fc &&
+-        pr && !pr->unres && !pr->geo_base && !pr->geo_raster && !pr->gs_miss[0] &&
+-        !(pr->smask & ~3u) && vs && fs && vs->rb_first_ro && fs->rb_first_ro &&
+-        !vs->layer_out && !k.at && !k.msoff && !pso_fout_need(&k,fs,0) &&
+-        rb_first_scene(g_rb_first_indexed) && rb_first_copy_clear()) {
+-        if (rb_first_allow(rb_material(vs,fs),0)) {
+-            uint32_t pad=pso_pair_miss(vs,fs);
+-            int pending=0;
+-            if (pad && !vp_fn(vs,pad)) {
+-                if (vp_request(pr->gp,vs,pad,1) && !vp_fn(vs,pad)) pending=1;
+-            } else {
+-                pso_pend_kick(&k,vs,fs,1);
+-                int state=pso_pend_state(&k);
+-                if (state==1) pending=2;
+-                else if (!state) rb_first_reject(RB_FIRST_QUEUE);
+-            }
+-            if (pending && rb_first_allow(rb_material(vs,fs),1)) {
+-                if (pending==1) atomic_fetch_add_explicit(&g_rb_first_shlib_skips,1,memory_order_relaxed);
+-                else atomic_fetch_add_explicit(&g_rb_first_pso_skips,1,memory_order_relaxed);
+-                rb_async_note(RB_ASYNC_SKIP); g_first_skipped=1;
+-                PSO_WHY("scene geometry awaiting first-use %s",pending==1 ? "vertex padding" : "pipeline");
+-                return nil;
++    } else if (g_rb_first_indexed) {
++        int pso_ok = !getenv("DM_NVN_HILITE") && !ms_fn && !g_pso_lmap && !g_pso_fsfn && !g_pso_fc &&
++            pr && !pr->unres && !pr->geo_base && !pr->geo_raster && !pr->gs_miss[0] &&
++            !(pr->smask & ~3u) && vs && fs && vs->rb_first_ro && fs->rb_first_ro &&
++            !vs->layer_out && !k.at && !k.msoff && !pso_fout_need(&k,fs,0);
++        if (!pso_ok) {
++            rb_first_pass_no(RB_FPASS_PSO_STATE);
++            rb_first_reject(RB_FIRST_PASS);
++        } else if (rb_first_scene(g_rb_first_indexed) && rb_first_copy_clear()) {
++            if (rb_first_allow(rb_material(vs,fs),0)) {
++                uint32_t pad=pso_pair_miss(vs,fs);
++                int pending=0;
++                if (pad && !vp_fn(vs,pad)) {
++                    if (vp_request(pr->gp,vs,pad,1) && !vp_fn(vs,pad)) pending=1;
++                } else {
++                    pso_pend_kick(&k,vs,fs,1);
++                    int state=pso_pend_state(&k);
++                    if (state==1) pending=2;
++                    else if (!state) rb_first_reject(RB_FIRST_QUEUE);
++                }
++                if (pending && rb_first_allow(rb_material(vs,fs),1)) {
++                    if (pending==1) atomic_fetch_add_explicit(&g_rb_first_shlib_skips,1,memory_order_relaxed);
++                    else atomic_fetch_add_explicit(&g_rb_first_pso_skips,1,memory_order_relaxed);
++                    rb_async_note(RB_ASYNC_SKIP); g_first_skipped=1;
++                    PSO_WHY("scene geometry awaiting first-use %s",pending==1 ? "vertex padding" : "pipeline");
++                    return nil;
++                }
+             }
++        } else {
++            rb_first_reject(RB_FIRST_PASS);
+         }
+-    } else if (g_rb_first_indexed) rb_first_reject(RB_FIRST_PASS);
++    }
+     const int course_exact=rb_course_exact() || (rb_first_draw_on() && rb_observed_workers_on());
+     const int can_drop=async && !course_exact && first_skip_on() && !g_pso_lmap && !ms_fn &&
+                        !g_pso_fsfn && rb_pso_draw_inert(pr,vs) && skip_safe(vs,fs);
+@@ -28242,6 +28257,25 @@ static void first_skip_window(uint64_t frame) {
+             (unsigned long long)g_rb_first_refused[RB_FIRST_STORAGE],(unsigned long long)g_rb_first_refused[RB_FIRST_COMPUTE],
+             (unsigned long long)g_rb_first_refused[RB_FIRST_QUEUE],(unsigned long long)g_rb_first_refused[RB_FIRST_TABLE],
+             (unsigned long long)g_rb_first_refused[RB_FIRST_UNSUPPORTED]);
++        if (g_rb_first_refused[RB_FIRST_PASS]) {
++            MLOG("[first-draw-pass] frame=%llu basic=%llu mdi=%llu stencil_wr=%llu depth_unfresh=%llu "
++                 "color_unfresh=%llu color_view=%llu no_visible=%llu ind_unseen=%llu depth_eq=%llu "
++                 "not_recurring=%llu copy_clear=%llu pso_state=%llu",
++                (unsigned long long)frame,
++                (unsigned long long)g_rb_first_pass_why[RB_FPASS_BASIC],
++                (unsigned long long)g_rb_first_pass_why[RB_FPASS_MDI],
++                (unsigned long long)g_rb_first_pass_why[RB_FPASS_STENCIL_WR],
++                (unsigned long long)g_rb_first_pass_why[RB_FPASS_DEPTH_UNFRESH],
++                (unsigned long long)g_rb_first_pass_why[RB_FPASS_COLOR_UNFRESH],
++                (unsigned long long)g_rb_first_pass_why[RB_FPASS_COLOR_VIEW],
++                (unsigned long long)g_rb_first_pass_why[RB_FPASS_NO_VISIBLE],
++                (unsigned long long)g_rb_first_pass_why[RB_FPASS_INDIRECT_UNSEEN],
++                (unsigned long long)g_rb_first_pass_why[RB_FPASS_DEPTH_EQ],
++                (unsigned long long)g_rb_first_pass_why[RB_FPASS_NOT_RECURRING],
++                (unsigned long long)g_rb_first_pass_why[RB_FPASS_COPY_CLEAR],
++                (unsigned long long)g_rb_first_pass_why[RB_FPASS_PSO_STATE]);
++            memset(g_rb_first_pass_why, 0, sizeof g_rb_first_pass_why);
++        }
+         memset(g_rb_first_refused,0,sizeof g_rb_first_refused);
+     }
+ 
+@@ -29743,65 +29777,104 @@ static int rb_first_base_view(const view_t *v, const tex_t *t) {
+            (!v->set_target || (explicitBase && v->target==t->d.target)) &&
+            !v->set_swizzle && !v->set_dsmode;
+ }
++// RewindBox (patch 0440): draw() evaluates rb_first_scene() before draw_impl() calls lc_take()
++// to move matching pending clears from g_lc[] into R.clear_c[] / R.clear_d. Check g_lc[] read-only
++// using lc_take_matching_rt()'s exact subresource match so lazy-cleared passes stay fresh, without
++// mutating g_lc[] (if all draws in the pass are skipped, lc_land() still lands the clear).
++static int rb_lc_pending_clear_c(int slot) {
++    if (g_enc || !g_nlc || slot < 0 || slot >= R.rt.n || slot >= 8 || !R.rt.color[slot] ||
++        rt_dup_slot(&R.rt, slot) || nvn_fmt_bc(R.rt.color[slot]->d.format))
++        return 0;
++    for (int gi = g_nlc - 1; gi >= 0; gi--) {
++        const lc_group *g = &g_lc[gi];
++        for (int i = 0; i < 8; i++)
++            if (g->clear_c[i] && lc_same(&g->rt, i, &R.rt, slot)) return 1;
++    }
++    return 0;
++}
++static int rb_lc_pending_clear_d(void) {
++    if (g_enc || !g_nlc || !R.rt.depth) return 0;
++    for (int gi = g_nlc - 1; gi >= 0; gi--) {
++        const lc_group *g = &g_lc[gi];
++        if (g->clear_d && lc_same(&g->rt, 8, &R.rt, 8)) return 1;
++    }
++    return 0;
++}
++static int rb_first_stencil_writes(void) {
++    rb_dsnap_draw dd = {S.ds.dt, S.ds.dw, S.ds.st, S.st_wmask[0], S.st_wmask[1],
++                        {S.ds.fail_f, S.ds.zfail_f, S.ds.zpass_f, S.ds.fail_b, S.ds.zfail_b, S.ds.zpass_b}};
++    return rb_dsnap_stencil_writes(&dd, 0);
++}
+ static int rb_first_scene(const p_draw_idx *di) {
+-    if (!di || di->mdi_cnt || (di->prim!=4 && di->prim!=5) || S.tf_on || S.rast_discard ||
++    if (!di) return rb_first_pass_no(RB_FPASS_BASIC);
++    if (di->mdi_cnt) return rb_first_pass_no(RB_FPASS_MDI);
++    if ((di->prim!=4 && di->prim!=5) || S.tf_on || S.rast_discard ||
+         g_vis_counting || g_enc_vis || g_rc_skip || g_fz.active || g_fz_checking ||
+         g_defer_replaying || g_gr.active || g_geo_program || g_mtk.on || g_rlane ||
+         g_rp_layered || g_fbc.pending || g_fbc.forcing || g_fbt.on ||
+-        !R.has_rt || R.rt.n<1 || R.rt.n>8 || S.ds.st) return 0;
++        !R.has_rt || R.rt.n<1 || R.rt.n>8) return rb_first_pass_no(RB_FPASS_BASIC);
++    if (S.ds.st && (!rb_first_stencil_ro_on() || rb_first_stencil_writes()))
++        return rb_first_pass_no(RB_FPASS_STENCIL_WR);
+     const int recovery=rb_first_recovery();
+     const tex_t *depth=R.rt.depth;
+     if ((!recovery && (di->ind || S.nattr<3 || !depth || !S.ds.dt ||
+                        S.ds.df==NVN_DEPTH_FUNC_ALWAYS || S.ds.df==NVN_DEPTH_FUNC_NEVER)) ||
+-        (!di->ind && (di->count<=6 || di->instances<=0))) return 0;
+-    if (depth && (!depth->serial || (R.rt.has_dview && !rb_first_base_view(&R.rt.dview,depth)) ||
+-                  (!recovery && depth->d.width<=depth->d.height) ||
+-                  (S.ds.dw && !R.clear_d && !rt_fresh_now(depth)))) return 0;
++        (!di->ind && (di->count<=6 || di->instances<=0))) return rb_first_pass_no(RB_FPASS_BASIC);
++    const int lc_on = !g_enc && g_nlc && rb_first_lazy_clear_on();
++    const int clear_d = R.clear_d || (lc_on && rb_lc_pending_clear_d());
++    if (depth) {
++        if (!depth->serial || (R.rt.has_dview && !rb_first_base_view(&R.rt.dview,depth)) ||
++            (!recovery && depth->d.width<=depth->d.height)) return rb_first_pass_no(RB_FPASS_BASIC);
++        if (S.ds.dw && !clear_d && !rt_fresh_now(depth)) return rb_first_pass_no(RB_FPASS_DEPTH_UNFRESH);
++    }
+     int visible=0, recurring=1;
+     for (int i=0;i<R.rt.n;i++) {
+         const tex_t *t=R.rt.color[i];
+         if (!t) continue;
+         if (!t->serial || (R.rt.has_cview[i] && !rb_first_base_view(&R.rt.cview[i],t)) ||
+             (t->d.flags & NVN_TEXTURE_FLAGS_DISPLAY) || xv_present(t->serial) ||
+-            (depth && (t->d.width!=depth->d.width || t->d.height!=depth->d.height))) return 0;
++            (depth && (t->d.width!=depth->d.width || t->d.height!=depth->d.height))) return rb_first_pass_no(RB_FPASS_COLOR_VIEW);
+         if (!((S.chmask.mask>>(4*i))&15)) continue;
+-        if (!R.clear_c[i] && !rt_fresh_now(t)) return 0;
++        const int clear_c = R.clear_c[i] || (lc_on && rb_lc_pending_clear_c(i));
++        if (!clear_c && !rt_fresh_now(t)) return rb_first_pass_no(RB_FPASS_COLOR_UNFRESH);
+         if (recovery && !rt_seen_steady(t)) recurring=0;
+         visible=1;
+     }
+-    if (!visible) return 0; // Includes the actual depth-only prepass.
++    if (!visible) return rb_first_pass_no(RB_FPASS_NO_VISIBLE); // Includes the actual depth-only prepass.
+     // With unknown indirect arguments, only use recurring targets. In particular
+     // a newly bound one-shot texture cannot qualify merely by being an MRT.
+-    if (di->ind && !recurring) return 0;
++    if (di->ind && !recurring) return rb_first_pass_no(RB_FPASS_INDIRECT_UNSEEN);
+     if (depth && S.ds.dt && rb_first_mrt()) return 1;
+     if (depth && g_rb_first_scene_depth==depth->serial &&
+         g_rb_first_scene_frame==atomic_load_explicit(&g_cur_frame,memory_order_relaxed)) return 1;
+-    if (!recovery) return 0;
++    if (!recovery) return rb_first_pass_no(RB_FPASS_NOT_RECURRING);
+     // A single color pass can follow a depth prepass without an earlier MRT.
+     // EQUAL must read actual depth initialized this frame, not a pending clear.
+-    if (depth && S.ds.dt && !S.ds.dw && S.ds.df==NVN_DEPTH_FUNC_EQUAL)
+-        return !R.clear_d && rt_fresh_now(depth);
+-    return recurring;
++    if (depth && S.ds.dt && !S.ds.dw && S.ds.df==NVN_DEPTH_FUNC_EQUAL) {
++        if (!clear_d && rt_fresh_now(depth)) return 1;
++        return rb_first_pass_no(RB_FPASS_DEPTH_EQ);
++    }
++    return recurring ? 1 : rb_first_pass_no(RB_FPASS_NOT_RECURRING);
+ }
+ static int rb_first_copy_clear(void) {
+-    if (!g_exec_next) return 0;
++    if (!g_exec_next) return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
+     fz_cursor c=fz_cursor_from_exec(); const uint8_t *p; op_hdr h; const void *a;
+     for (unsigned n=0;n<4096;n++) {
+-        if (!fz_next(&c,&p,&h,&a)) return !c.bad;
++        if (!fz_next(&c,&p,&h,&a)) return !c.bad ? 1 : rb_first_pass_no(RB_FPASS_COPY_CLEAR);
+         const tex_t *source=NULL;
+         if (h.op==OP_COPY_T2T) source=((const p_copy_t2t*)a)->src;
+         else if (h.op==OP_COPY_T2B) source=((const p_copy_b2t*)a)->tex;
+-        else if (h.op==OP_COPY_B2B || h.op==OP_COPY_B2T) return 0; // raw GPU address can alias target memory
++        else if (h.op==OP_COPY_B2B || h.op==OP_COPY_B2T) return rb_first_pass_no(RB_FPASS_COPY_CLEAR); // raw GPU address can alias target memory
+         else continue;
+         rb_attachment_span read;
+-        if (!rb_guest_span(source,&read) || (source->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL)) return 0;
++        if (!rb_guest_span(source,&read) || (source->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL)) return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
+         for (int i=-1;i<R.rt.n;i++) {
+             const tex_t *t=i<0 ? R.rt.depth : R.rt.color[i]; if (!t) continue;
+             rb_attachment_span write;
+-            if (!rb_guest_span(t,&write) || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) || !(read.last<write.first || write.last<read.first)) return 0;
++            if (!rb_guest_span(t,&write) || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) || !(read.last<write.first || write.last<read.first)) return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
+         }
+     }
+-    return 0; // unknown tail
++    return rb_first_pass_no(RB_FPASS_COPY_CLEAR); // unknown tail
+ }
+ // Only the submit thread reads this small reflection cache. It has the same
+ // lifetime as the program/MTLLibrary maps. Failure to find reflection is never
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 7649b03a3..81c414574 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -281,8 +281,10 @@ int nvn_be_shutdown_session(void) {
+     atomic_store_explicit(&g_rb_fluid_pso, -1, memory_order_relaxed);   // RewindBox (patch 0419): next session reads S2A_RB_FLUID_PSO anew
+     g_geo_program = nil; g_pso_fsfn = nil; g_pso_lmap = NULL;
+     atomic_store(&g_rb_first_recovery_option,0); atomic_store(&g_rb_first_draw_option,0); g_rb_first_ro=nil; g_rb_first_indexed=NULL;
++    atomic_store(&g_rb_first_lazy_clear_opt,0); atomic_store(&g_rb_first_stencil_ro_opt,0);
+     g_rb_first_snap=g_rb_first_live=NULL; g_rb_first_st_live[0]=g_rb_first_st_live[1]=NULL; g_rb_first_st_snap[0]=g_rb_first_st_snap[1]=NULL;
+     memset(g_rb_first_refused,0,sizeof g_rb_first_refused);
++    memset(g_rb_first_pass_why,0,sizeof g_rb_first_pass_why);
+     nvn_hm_clear(&g_rb_first_windows,NULL); g_rb_first_scene_depth=0;
+     g_prog_last = nil; g_prog_last_ptr = NULL; g_prog_last_serial = g_prog_last_gen = 0;
+     memset(g_rb_prog_cache, 0, sizeof g_rb_prog_cache);
+diff --git a/graphics/nvn/tests/rb_first_draw_flight.inc b/graphics/nvn/tests/rb_first_draw_flight.inc
+index 7850e0972..399000050 100644
+--- a/graphics/nvn/tests/rb_first_draw_flight.inc
++++ b/graphics/nvn/tests/rb_first_draw_flight.inc
+@@ -188,7 +188,25 @@ static void rb_test_first_draw(void) {
+     CHECK(rb_first_scene(&di),"recurring fresh single-color geometry needs no MRT or depth");
+     R.clear_c[0]=0;
+     CHECK(!rb_first_scene(&di),"retained single-color contents stay exact even with read-only stages");
++    // Patch 0440: pending lazy clear in g_lc[] makes the pass fresh before draw_impl() calls lc_take().
++    g_lc[0]=(lc_group){.rt=R.rt,.clear_c={1}}; g_nlc=1;
++    CHECK(rb_first_scene(&di),"pending lazy clear in g_lc[] counts as fresh before lc_take");
++    g_nlc=0;
++    R.clear_c[0]=1; R.rt.depth=&depth; R.clear_d=0;
++    g_lc[0]=(lc_group){.rt=R.rt,.clear_d=1}; g_nlc=1;
++    CHECK(!rb_first_scene(&di),"EQUAL over a pending lazy depth clear still stays exact");
++    g_nlc=0;
++    // Patch 0440: read-only stencil test stays eligible; stencil writes stay exact.
+     R.clear_c[0]=1; R.rt.depth=&depth; R.clear_d=1; atomic_store(&g_cur_frame,100);
++    R.rt.n=2; S.ds.st=1;
++    S.st_wmask[0]=S.st_wmask[1]=0xff;
++    S.ds.fail_f=S.ds.zfail_f=S.ds.zpass_f=S.ds.fail_b=S.ds.zfail_b=S.ds.zpass_b=RB_DSNAP_OP_KEEP;
++    CHECK(rb_first_scene(&di),"read-only stencil test (all KEEP) is eligible");
++    S.ds.zpass_f=0x3; // REPLACE
++    CHECK(!rb_first_scene(&di),"stencil-writing draw stays exact");
++    S.st_wmask[0]=S.st_wmask[1]=0;
++    CHECK(rb_first_scene(&di),"zero stencil write mask is read-only and eligible");
++    S.ds.st=0; S.st_wmask[0]=S.st_wmask[1]=0xff; S.ds.zpass_f=RB_DSNAP_OP_KEEP;
+     R.rt.n=2; di.count=3; CHECK(!rb_first_scene(&di),"fullscreen triangle stays exact"); di.count=72;
+     S.tf_on=1; CHECK(!rb_first_scene(&di),"transform feedback stays exact"); S.tf_on=0;
+     g_vis_counting=1; CHECK(!rb_first_scene(&di),"visibility query stays exact"); g_vis_counting=0;

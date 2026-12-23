@@ -1,0 +1,236 @@
+# RewindBox (patch 0344): Float target SRC_ALPHA 0*NaN/Inf zeroing and fixed-point depth compare clamp.
+# Backports S2Arm upstream 20b36450d (#674), 7d38e8e37 and 102d55b37 (#529):
+# - gal_colorround.c + nvn_mtl.m: zero non-finite RGB when alpha==0 on floating-point targets blended
+#   with SRC_ALPHA (prevents 0*NaN/Inf poisoning RG11B10Float/FP16 HDR and bloom targets).
+# - Dsh.cs FsLb + nvn_mtl.m lb_fill: saturate sample_compare (including spvDepthCast form) reference to
+#   [0,1] for fixed-point depth formats (D16/D24/D24S8) hosted on Metal Depth32Float, even when g_lb_emu==0.
+diff --git a/graphics/dsx/gal_colorround.c b/graphics/dsx/gal_colorround.c
+index f88ad8d48..69a577e7e 100644
+--- a/graphics/dsx/gal_colorround.c
++++ b/graphics/dsx/gal_colorround.c
+@@ -38,6 +38,10 @@ static const char k_half_round[] =
+ "static inline float4 s2a_half_rtz(float4 x) {\n"
+ "    return float4(s2a_half_rtz(x.x), s2a_half_rtz(x.y), s2a_half_rtz(x.z), s2a_half_rtz(x.w));\n"
+ "}\n"
++"static inline float4 s2a_blend_zero_rgb(float4 x) {\n"
++"    if (x.w == 0.0f) x.xyz = select(x.xyz, float3(0.0f), (as_type<uint3>(x.xyz) & 0x7f800000u) == 0x7f800000u);\n"
++"    return x;\n"
++"}\n"
+ "#endif\n";
+ const char *gal_color_round_helpers(void) { return k_half_round; }
+ 
+@@ -197,6 +201,9 @@ char *gal_color_round_msl(const char *msl, const char *entry, char *why) {
+             lput(&o, line, indentation);
+             lfmt(&o, "    if (s2a_half_mask & %uu) %.*s.%.*s = s2a_half_rtz(%.*s.%.*s);\n", 1u << i,
+                  (int)(ve - v), v, (int)(c->ne - c->nb), c->nb, (int)(ve - v), v, (int)(c->ne - c->nb), c->nb);
++            lput(&o, line, indentation);
++            lfmt(&o, "    if (s2a_half_mask & %uu) %.*s.%.*s = s2a_blend_zero_rgb(%.*s.%.*s);\n", 256u << i,
++                 (int)(ve - v), v, (int)(c->ne - c->nb), c->nb, (int)(ve - v), v, (int)(c->ne - c->nb), c->nb);
+         }
+         lput(&o, line, indentation); lstr(&o, "    "); lput(&o, q, (size_t)(se + 1 - q));
+         lstr(&o, "\n"); lput(&o, line, indentation); lstr(&o, "}"); p = se + 1; nr++;
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index cac4fbce8..a12598682 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -43,6 +43,7 @@
+ #include "nvn_dirty.h"
+ #include "nvn_refl.h"
+ _Static_assert(NVN_REFL_PUSH_SLOTS == NVN2_PUSH_SLOTS && NVN_REFL_PUSH_BYTES == NVN2_PUSH_BYTES, "nvn_refl.h SBUFQ bounds = the NVN2 push slots");
++#include "nvn_fmt_info.h"   // #529 lb_fill：客体格式是不是定点深度
+ #include "nvn_red.h"   // sampler reduction / LOD bias where the GPU has none: the variant's function constants and table entries (se_need / se_bind)
+ #include "vp_prog_pick.h"   // #674: find the guest program that still holds a shader's code / control (vp_ask)
+ #include "../../../metal/gal_samp_caps.h"   // whether this GPU reduces / biases natively (#800; the generic path's same test)
+@@ -1053,9 +1054,9 @@ void mtl_init(void) {
+             res_add(g_present_uv[i]);
+         }
+     }
+-    g_half_masks = [g_dev newBufferWithLength:256 * sizeof(uint32_t) options:MTLResourceStorageModeShared];
++    g_half_masks = [g_dev newBufferWithLength:65536 * sizeof(uint32_t) options:MTLResourceStorageModeShared];
+     if (!g_half_masks) MDIE("failed to create the half color rounding table");
+-    for (unsigned i = 0; i < 256; i++) ((uint32_t *)g_half_masks.contents)[i] = i;
++    for (unsigned i = 0; i < 65536; i++) ((uint32_t *)g_half_masks.contents)[i] = i;
+     res_add(g_half_masks);
+     g_ev = [g_dev newSharedEvent];
+     g_keep = [NSMutableArray array];
+@@ -2492,7 +2493,7 @@ static inline int rb_tab_skip(uint64_t *addr, uint32_t *valid, uint64_t gpu, NSU
+ static inline void enc_r_args(id e, MTLRenderStages s, uint64_t gpu, NSUInteger i) {
+     if (s == MTLRenderStageVertex) enc_r_vbuf(e, i, gpu); else if (rb_tab_skip(g_rb_ft_addr, &g_rb_ft_valid, gpu, i)) return; else if (rec_on() && !g_m3) rec_table_op(RO_T_ADDR, g_ft, gpu, i); else tab_addr(g_ft, gpu, i);   // RewindBox (patch 0073): rb_tab_skip
+ }
+-static inline void enc_r_half_mask(id e, uint8_t mask) {
++static inline void enc_r_half_mask(id e, uint16_t mask) {
+     if (g_half_mask_sent == mask) return;
+     enc_r_args(e, MTLRenderStageFragment, g_half_masks.gpuAddress + (NSUInteger)mask * sizeof(uint32_t), NVN_HALF_SLOT);
+     g_half_mask_sent = mask;
+@@ -15162,15 +15163,24 @@ static uint32_t pso_fout_need(const pso_key *k, NvShader *fs, int merged) { retu
+ // Compute beside the selected key, then cache beside each draw path's cur_ps.
+ // lmap maps physical attachments to logical shader outputs; the shader's RTZ
+ // calls affect only float4 source-0 outputs, including typed mixed-output entries.
+-static uint8_t pso_color_round_mask(const pso_key *k, NvShader *fs, int merged) {
+-    if (!fs || k->a2c) return 0;
+-    uint8_t mask = 0;
++// Bits 0..7: non-blended FP16 targets needing RTZ quantization (s2a_half_rtz).
++// Bits 8..15: floating-point targets blended with SRC_ALPHA as src_rgb (Maxwell ROP treats 0 * NaN/Inf as 0,
++//   whereas Metal's hardware blender propagates IEEE-754 0 * NaN = NaN into the framebuffer, #674).
++static uint16_t pso_color_round_mask(const pso_key *k, NvShader *fs, int merged) {
++    if (!fs) return 0;
++    uint16_t mask = 0;
+     for (int i = 0; i < 8; i++) {
+         int l = merged ? k->lmap[i] : i;
+         if (l > 7 || (fs->rf.color_known && !(fs->rf.color_mask >> l & 1)) ||
+-            (k->blend_en >> l & 1) || !((k->chmask >> (4 * l)) & 15u)) continue;
++            !((k->chmask >> (4 * l)) & 15u)) continue;
+         MTLPixelFormat f = (MTLPixelFormat)k->cfmt[i];
+-        if (f == MTLPixelFormatR16Float || f == MTLPixelFormatRG16Float || f == MTLPixelFormatRGBA16Float) mask |= 1u << l;
++        int is_half = (f == MTLPixelFormatR16Float || f == MTLPixelFormatRG16Float || f == MTLPixelFormatRGBA16Float);
++        int is_flt  = is_half || f == MTLPixelFormatRG11B10Float || f == MTLPixelFormatR32Float || f == MTLPixelFormatRG32Float || f == MTLPixelFormatRGBA32Float;
++        if (!(k->blend_en >> l & 1)) {
++            if (!k->a2c && is_half) mask |= (uint16_t)(1u << l);
++        } else if (is_flt && k->blend[l].src_rgb == NVN_BLEND_FUNC_SRC_ALPHA) {
++            mask |= (uint16_t)(256u << l);
++        }
+     }
+     return mask;
+ }
+@@ -16228,7 +16238,7 @@ static char g_pso_why[200];
+ // Submit-thread only: pso_get_ (normal/GS final draw) and tess_draw are the two
+ // callers. Background prewarm builds descriptors directly, without this state.
+ static void rb_ref_capture_recipe(const pso_skey *sk, const char *hex);
+-static uint8_t g_pso_color_round;
++static uint16_t g_pso_color_round;
+ #define PSO_WHY(...) snprintf(g_pso_why, sizeof g_pso_why, __VA_ARGS__)
+ static __unsafe_unretained id<MTLRenderPipelineState> pso_get_vs(NvProg *pr, NvShader *vs) {
+     __unsafe_unretained NvShader *fs = pr->sh[1]; g_pso_why[0] = 0;
+@@ -18809,21 +18819,39 @@ static int se_want(const prog_t *p, NvShader *sh, int nvn_stage) {
+     else if (fold) RED_ONCE(140, "shader %s reads a folded linear texture, but its sampler-emulation variant cannot (made before format 4): the texture reads 0", sh->key);
+     return fc;
+ }
+-// S2Arm #800: the s2a_lb table of a pixel / compute shader (argument buffer member, NVN_RB_LB; dmsh_red.py fs_lb): one float per sampler member at its argument id, the LOD bias main0 adds
++// S2Arm #800: the s2a_lb table of a pixel / compute shader (argument buffer member, NVN_RB_LB; S2A.Dsh FsLb): one float per sampler member at its argument id, the LOD bias main0 adds
+ //   to each sample through it. Where the GPU ignores a sampler's bias (g_lb_emu: M3; the sampler carries none, samp_by_id) the bound sampler's lod_bias, else 0 (the sampler applies it:
+-//   Apple10, M4 Pro). All zero → one shared zero buffer, nothing written per draw. Caller holds g_rmu (encode_args)
++//   Apple10, M4 Pro).
++// #529: the second half, [LB_DC + argument id] (S2A.Dsh LB_DC = 192; FsLb only rewrites shaders whose members end below it), is 1 where the texture this sampler member samples with
++//   (combined handles: SAMPT, a single SAMPU, the same handle's texture part) is a fixed-point depth format to the guest (D16 / D24 / D24S8: nvn_fmt_info depth + UNORM). Its
++//   sample_compare saturates the reference to [0,1] first, the fixed-point comparison NVN gives and Metal's Depth32Float hosting of those formats does not; float depth (D32F) gets 0.
++//   All zero → one shared zero buffer, nothing written per draw. Caller holds g_rmu (encode_args)
++enum { LB_DC = 192 };
++static int dc_samp(const nvn_rbind *b, int st) {   // the guest texture this sampler member samples with is fixed-point depth (#529)
++    int tid = b->kind == NVN_RB_SAMPT ? (b->reg < NTEX ? (int)(tex_slot_h(S.tex[st], S.img[st], b->reg) & 0xfffff) : -1)
++            : b->kind == NVN_RB_SAMPU && !b->n && (!b->sid || b->pair) ? ubo_tex_id(ubo_packed(st, b)) : -1;
++    if (tid <= 0 || tid >= g_ntreg || !g_treg[tid].ok) return 0;
++    int f = g_treg[tid].t.d.format;
++    return f > 0 && f <= NVN_FMT_MAX && nvn_fmt_info_table[f].depth && nvn_fmt_info_table[f].kind == NVN_FMT_UNORM;
++}
+ static uint64_t lb_fill(NvShader *sh, int nvn_stage) {
+     static id<MTLBuffer> zero; static uint64_t zero_gpu; static float q[NVN_REFL_MAXARG];
+     if (!zero) { zero = [g_dev newBufferWithLength:sizeof q options:MTLResourceStorageModeShared]; res_add(zero); zero_gpu = zero.gpuAddress; }
+-    if (!g_lb_emu) return zero_gpu;
+-    int top = -1;
++    int top = -1, span = -1;   // q[0 .. top] written this draw (zeros between the entries that are set); span = LB_DC + the largest sampler member id: every
++    //   sample_compare of the shader reads q[LB_DC + its id] (S2A.Dsh FsLb), so a table that is not the zero buffer runs at least that far (bias-only tables used to end at top)
+     for (int i = 0; i < sh->rf.nb; i++) {
+         const nvn_rbind *b = &sh->rf.b[i]; if (!se_samp(b) || b->aid >= NVN_REFL_MAXARG) continue;
+-        int sid = bind_sid(b, nvn_stage); if (sid <= 0 || sid >= g_nsreg || !g_sreg_ok[sid] || g_sreg[sid].lod_bias == 0) continue;
+-        if (top < b->aid) { for (int k = top + 1; k <= b->aid; k++) q[k] = 0; top = b->aid; }
+-        q[b->aid] = g_sreg[sid].lod_bias;
++        if (b->aid < LB_DC && LB_DC + b->aid > span) span = LB_DC + b->aid;
++        float bias = 0; int dc = b->aid < LB_DC && dc_samp(b, nvn_stage);
++        if (g_lb_emu) { int sid = bind_sid(b, nvn_stage); if (sid > 0 && sid < g_nsreg && g_sreg_ok[sid]) bias = g_sreg[sid].lod_bias; }
++        if (bias == 0 && !dc) continue;
++        int need = dc ? LB_DC + b->aid : b->aid;
++        if (top < need) { for (int k = top + 1; k <= need; k++) q[k] = 0; top = need; }
++        if (bias != 0) q[b->aid] = bias;
++        if (dc) q[LB_DC + b->aid] = 1;
+     }
+     if (top < 0) return zero_gpu;
++    if (top < span) { for (int k = top + 1; k <= span; k++) q[k] = 0; top = span; }
+     id<MTLBuffer> ab; size_t o = arena_alloc(sizeof q[0] * (size_t)(top + 1), &ab); memcpy((uint8_t *)ab.contents + o, q, sizeof q[0] * (size_t)(top + 1));
+     return ab.gpuAddress + o;
+ }
+@@ -24514,7 +24542,7 @@ static void tess_draw(NvProg *pr, const p_draw *dw0, const p_draw_idx *di0) {
+     // 渲染管线：顶点阶段是域着色器 pr->sh[4]（不是 sh[0] 的游戏原顶点着色器）。取 sh[0] 会拿曲面前段那支去配读域输出（user(locn)）的片元着色器，
+     //   pso_pair_ok 判它不写片元读的位置，管线永远建不出来（巫师3 8 次曲面绘制全跳过，w3tess6b 10-28）
+     //   S2Arm #800：片元着色器的归约模拟位同 draw 逐笔取（se_want），换了就换管线、绘制前绑表（se_bind）
+-    static id<MTLRenderPipelineState> cur_tess_ps; static NvProg *cur_tess_pr; static NvShader *cur_tess_ds; static uint64_t cur_tess_pass; static int cur_tess_fc; static uint8_t cur_tess_round;
++    static id<MTLRenderPipelineState> cur_tess_ps; static NvProg *cur_tess_pr; static NvShader *cur_tess_ds; static uint64_t cur_tess_pass; static int cur_tess_fc; static uint16_t cur_tess_round;
+     int fc = se_want(pr->gp, fs, 1);
+     if (g_pso_dirty || pr != cur_tess_pr || ds != cur_tess_ds || cur_tess_pass != g_pass.serial || fc != cur_tess_fc) {
+         g_pso_fc = fc; cur_tess_ps = pso_get_vs(pr, ds); cur_tess_round = g_pso_color_round; g_pso_fc = 0; cur_tess_pr = pr; cur_tess_ds = ds; cur_tess_pass = g_pass.serial; cur_tess_fc = fc; g_pso_dirty = !cur_tess_ps; }
+@@ -25040,7 +25068,7 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+     if (defer_q_draw) defer_replay();
+     if (skip_d) { g_stat_ds_omit++; if (mode == 3) g_stat_s_only++; else if (mode == 4) g_stat_d_only++; }
+     // The pipeline depends only on (program, render pass targets, blend / color / write mask / multisample state, vertex layout): if these did not change, reuse the previous one
+-    static id<MTLRenderPipelineState> cur_ps; static NvProg *cur_pr; static uint64_t cur_ps_pass; static int cur_ps_fc; static uint8_t cur_ps_round;
++    static id<MTLRenderPipelineState> cur_ps; static NvProg *cur_pr; static uint64_t cur_ps_pass; static int cur_ps_fc; static uint16_t cur_ps_round;
+     if (g_fz.active && !g_defer_replaying) { g_pso_lmap = g_fz.phase == 1 ? g_fz.lmap1 : g_fz.lmap2; g_pso_fsfn = g_fz.phase == 1 ? nil : fz_fn; g_pso_fz = g_fz.phase == 1 ? (pso_fz_desc){0} : g_fz_desc; g_pso_dirty = 1; }
+     else if (g_fbt.on && g_enc && !g_defer_replaying) {   // ⑤ 遍内自采样片上读取：本笔用可读瓦片版（输出不搬位置）
+         g_pso_lmap = g_fbt.lmap; g_pso_fsfn = g_fbt.fn; memset(&g_pso_fz, 0, sizeof g_pso_fz); g_pso_fz.kind = 1; g_pso_fz.fbmask = g_fbt.fbmask;
+diff --git a/graphics/tools/direct/dsh/Dsh.cs b/graphics/tools/direct/dsh/Dsh.cs
+index 351e61f49..84d8025f5 100644
+--- a/graphics/tools/direct/dsh/Dsh.cs
++++ b/graphics/tools/direct/dsh/Dsh.cs
+@@ -1401,9 +1401,14 @@ namespace S2A.Dsh
+         const int RED_SLOT = 26;   // 它的 Metal 缓冲槽（片元与计算同号，nvn_mtl.m RED_SLOT）
+         const string LB = "s2a_lb";   // 偏置表：参数块成员，每个采样器成员一个 float，按该成员的 [[id]] 取（= dmsh_red.py LB）
+         const long LB_MAXID = 191;   // = dmsh_red.py LB_MAXID（NVN_REFL_MAXARG - 1）
++        // #529 定点深度比较：同一张 s2a_lb 表的后半段 [LB_DC + 成员 id] = 1 → 该采样器成员这次配的贴图客体是定点深度（D16 / D24 / D24S8，宿主 nvn_mtl.m lb_fill 按客体格式写），
++        //   sample_compare 的参考值先 saturate 到 [0,1] 再比（NVN 定点深度格式的比较语义；Metal 用 Depth32Float 承载它们、不会自己限制）；浮点深度（D32F 系）写 0、参考值原样
++        internal const long LB_DC = LB_MAXID + 1;
+         internal const string RED_BEGIN = "// s2a:samp-emu 4 (S2A.Dsh FsRd)\n";   // 变体格式版本 4（11-03 加折行贴图 s2a_fx：超 Metal 2D 上限的高线性贴图）；3（11-01 表项改 S2ASe、加任意边界色 / 全过滤组合归约），宿主 nvn_mtl.m SE_VERSION 认它：旧版 2 的兜底文件重出
+         static readonly Regex s_redCall = R(@"spvDescriptorSet0\.(\w+)\.sample\(");
+-        static readonly Regex s_lbCall = R(@"spvDescriptorSet0\.(\w+)\.(?:sample|sample_compare)\(");   // FsLb：比较采样同样加偏置（缺口族 31）
++        // FsLb：比较采样同样加偏置（缺口族 31）。#529 营地阴影：深度贴图按 texture2d 声明时 SPIRV-Cross 写成 spvDepthCast(spvDescriptorSet0.X).sample_compare(...)，
++        //   原先只认直接调用，这一形态的定点深度比较标志、偏置都没加上（玩家同存档实测：左下地面平均亮度 26.22 → 44.71）。贴图成员名在第 1 或第 2 组（Tx）
++        static readonly Regex s_lbCall = R(@"(?:spvDepthCast\(spvDescriptorSet0\.(\w+)\)|spvDescriptorSet0\.(\w+))\.(?:sample|sample_compare)\(");
+         static readonly Regex s_redEntry = R(@"^((?:\[\[[^\]]*\]\]\s*)*)(fragment|kernel) (\S+) main0\((.*)\)\n\{\n", RegexOptions.Multiline);
+         // 成员的 [[id(N)]] 后面可以还有别的属性（[[id(4), raster_order_group(0)]]，SPIRV-Cross 给片元同步的资源这样写；马力欧派对 超级巨星 10-30）：
+         //   三处成员正则与反射（Reflect）同一种写法，只认 [[id(N)]] 会漏掉它们——下一个 id 撞车、带第二属性的贴图不加偏置（审计 1101 18:00 P1-18）
+@@ -1440,7 +1445,7 @@ namespace S2A.Dsh
+         static List<int> Starts(string body, Dictionary<string, (string Kind, string Elem)> tex, Regex call = null)
+         {
+             var l = new List<int>();
+-            foreach (Match m in (call ?? s_redCall).Matches(body)) if (tex.ContainsKey(m.Groups[1].Value)) l.Add(m.Index);
++            foreach (Match m in (call ?? s_redCall).Matches(body)) if (tex.ContainsKey(Tx(m))) l.Add(m.Index);
+             l.Reverse(); return l;
+         }
+         /// <summary>= call_at：st 起的采样调用 → (结尾, 参数, 贴图成员)；括号不闭合返回 null</summary>
+@@ -1455,8 +1460,10 @@ namespace S2A.Dsh
+                 if ((c == ',' && depth == 1) || depth == 0) { args.Add(body[a0..i].Trim()); a0 = i + 1; }
+                 i++;
+             }
+-            return depth != 0 ? null : (i, args, m.Groups[1].Value);
++            return depth != 0 ? null : (i, args, Tx(m));
+         }
++        /// <summary>采样调用匹配里的贴图成员名：第一个匹配上的捕获组（s_lbCall 的两种形态各一组；别的调用正则只有第 1 组）</summary>
++        static string Tx(Match m) { for (int g = 1; g < m.Groups.Count; g++) if (m.Groups[g].Success) return m.Groups[g].Value; return ""; }
+         /// <summary>Materialize [st, end) with any enclosed reverse-ordered edits in edits[firstPop..] applied.</summary>
+         static string PatchSlice(string src, int st, int end, List<(int Start, int End, string Repl)> edits, int firstPop)
+         {
+@@ -1522,7 +1529,8 @@ namespace S2A.Dsh
+                     if (ca == null) continue;
+                 }
+                 var (_, args, t) = ca.Value;
+-                bool cmp = string.CompareOrdinal(main, st + "spvDescriptorSet0.".Length + t.Length, ".sample_compare(", 0, ".sample_compare(".Length) == 0;
++                string head = s_lbCall.Match(main, st).Value;   // 调用头原样（含 spvDepthCast( … ) 包法与方法名、左括号）：改写时照抄
++                bool cmp = head.EndsWith(".sample_compare(", StringComparison.Ordinal);
+                 string kind = tex[t].Kind; int k = (kind.EndsWith("_array", StringComparison.Ordinal) ? 3 : 2) + (cmp ? 1 : 0);   // 比较采样：参考值在 LOD 之前
+                 var sm = args.Count > 0 ? Full(@"spvDescriptorSet0\.(\w+)", args[0]) : null;
+                 if (sm == null || !sm.Success || !smp.ContainsKey(sm.Groups[1].Value) || args.Count < k) continue;
+@@ -1532,6 +1540,7 @@ namespace S2A.Dsh
+                 if (lods.Any(x => !Balanced(x.M.Groups[2].Value))) continue;
+                 var lod = lods.Where(x => x.M.Groups[1].Value != "min_lod_clamp").ToList();
+                 var na = new List<string>(args);
++                if (cmp) na[k - 1] = "(spvDescriptorSet0." + LB + "[" + (LB_DC + smp[sm.Groups[1].Value]) + "] != 0.0 ? saturate(" + na[k - 1] + ") : (" + na[k - 1] + "))";   // #529
+                 if (lod.Count > 0)
+                 {
+                     var (j, lm) = lod[0]; string nm = lm.Groups[1].Value, inner = lm.Groups[2].Value;
+@@ -1545,7 +1554,7 @@ namespace S2A.Dsh
+                 }
+                 else if (!frag && lods.Count > 0) { var (j, lm) = lods[0]; na[j] = "level(max(" + b + ", " + lm.Groups[2].Value + "))"; }   // 计算、只带 min_lod_clamp(m)：level(max(b, m))
+                 else na.Insert(k, frag ? "bias(" + b + ")" : "level(" + b + ")");
+-                string rw = "spvDescriptorSet0." + t + (cmp ? ".sample_compare(" : ".sample(") + string.Join(", ", na) + ")";
++                string rw = head + string.Join(", ", na) + ")";
+                 if (firstPop < edits.Count) edits.RemoveRange(firstPop, edits.Count - firstPop);
+                 edits.Add((st, origEnd, rw)); n++;
+             }

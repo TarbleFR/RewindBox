@@ -13,6 +13,7 @@ import '../services/game_file_deletion.dart';
 import '../services/rpcs3_internal_service.dart';
 import '../services/rpcs3_library_file_deletion.dart';
 import '../services/rpcs3_library_service.dart';
+import '../services/s2arm_internal_service.dart';
 
 /// Repository for game data access operations.
 class GameRepository {
@@ -79,6 +80,7 @@ class GameRepository {
     required String romBaseName,
     String? romPath,
     FileProvider? fileProvider,
+    bool deleteScrapedMedia = true,
   }) async {
     if (Platform.isIOS && systemFolderName.toLowerCase() == 'switch') {
       final extension = romPath?.split('.').last.toLowerCase();
@@ -94,6 +96,7 @@ class GameRepository {
           romBaseName: romBaseName,
           romPath: romPath,
           fileProvider: fileProvider,
+          deleteScrapedMedia: deleteScrapedMedia,
         ),
       );
     }
@@ -104,6 +107,7 @@ class GameRepository {
       romBaseName: romBaseName,
       romPath: romPath,
       fileProvider: fileProvider,
+      deleteScrapedMedia: deleteScrapedMedia,
     );
   }
 
@@ -114,6 +118,7 @@ class GameRepository {
     required String romBaseName,
     String? romPath,
     FileProvider? fileProvider,
+    bool deleteScrapedMedia = true,
   }) async {
     final log = LoggerService.instance;
 
@@ -156,6 +161,16 @@ class GameRepository {
           romPath: romPath,
         );
         log.i('GameDelete[$operation] rpcs3_library_file_complete');
+      } else if (systemFolderName.toLowerCase() == 'switch2') {
+        // The export folder (only inside RewindBox's S2Arm/Games) and the
+        // prepared data, saves kept; a linked export elsewhere loses its row only.
+        final deletedExport = await S2ArmInternalService.deleteGame(romPath);
+        log.i('GameDelete[$operation] s2arm_complete export=$deletedExport');
+        canRemoveSharedMedia = await SqliteService.deleteGame(
+          appSystemId,
+          filename,
+          romPath: romPath,
+        );
       } else {
         await GameFileDeletion.delete(romPath);
         log.i('GameDelete[$operation] filesystem_complete');
@@ -175,7 +190,7 @@ class GameRepository {
       rethrow;
     }
 
-    if (!canRemoveSharedMedia) return;
+    if (!deleteScrapedMedia || !canRemoveSharedMedia) return;
     final deletedMedia = await deleteNeoStationScrapedMedia(
       systemFolderName: systemFolderName,
       filename: filename,
@@ -283,6 +298,10 @@ class GameRepository {
           'deleteNeoStationScrapedMedia: Error deleting box editions for $filename: $e',
         );
       }
+    }
+
+    if (deletedMedia > 0) {
+      FileProvider.invalidateAllMediaCaches();
     }
 
     return deletedMedia;

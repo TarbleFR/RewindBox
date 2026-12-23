@@ -10,9 +10,12 @@ import '../../../../screens/game_box/game_box_back_editor.dart';
 import '../../../../services/game_box/game_box_media.dart';
 import '../../../../services/game_box/game_box_media_service.dart';
 import '../../../../services/game_box/game_box_preferences.dart';
+import '../../../../services/physical_media/physical_media_resolver.dart';
 import '../../../../themes/corner_radii.dart';
 import '../../../../widgets/game_box/game_box_card.dart';
 import '../../../../widgets/game_box/game_box_library.dart';
+import '../../../../widgets/physical_media/physical_media_provenance_sheet.dart';
+import '../../../../widgets/physical_media/physical_media_widget.dart';
 
 class GameDetailsBox2dTab extends StatefulWidget {
   final SystemModel system;
@@ -43,28 +46,31 @@ class GameDetailsBox2dTab extends StatefulWidget {
 
 class _GameDetailsBox2dTabState extends State<GameDetailsBox2dTab> {
   double _imageAspectRatio = 3 / 4;
+  String? _measuredKey;
 
   ImageStream? _currentImageStream;
   ImageStreamListener? _currentImageListener;
 
   void _loadImageAspectRatio(String path) {
-    if (path.isEmpty) return;
-
-    final File file = File(path);
-    if (!file.existsSync()) return;
+    final key = '$path|${widget.imageVersion}';
+    if (path.isEmpty || _measuredKey == key) return;
+    if (!widget.fileProvider.cachedFileExists(path)) return;
+    _measuredKey = key;
 
     _removeImageListener();
 
-    final Image image = Image.file(file);
-    final ImageStream stream = image.image.resolve(const ImageConfiguration());
+    final provider = ResizeImage(FileImage(File(path)), width: 768);
+    final ImageStream stream = provider.resolve(const ImageConfiguration());
 
     final listener = ImageStreamListener((
       ImageInfo info,
       bool synchronousCall,
     ) {
-      if (!mounted) return;
+      if (!mounted || _measuredKey != key) return;
       final double aspectRatio = info.image.width / info.image.height;
-      if (aspectRatio <= 0) return;
+      if (aspectRatio <= 0 || (_imageAspectRatio - aspectRatio).abs() < 0.001) {
+        return;
+      }
 
       void update() {
         setState(() {
@@ -127,6 +133,14 @@ class _GameDetailsBox2dTabState extends State<GameDetailsBox2dTab> {
       if (mounted) setState(() {});
     });
     final folder = widget.system.primaryFolderName;
+    final mediaIdentity = PhysicalMediaResolver.resolve(
+      game: widget.game,
+      system: widget.system,
+      systemId: systemId,
+      systemFolder: folder,
+      fileProvider: widget.fileProvider,
+      artworkVersion: widget.imageVersion,
+    );
     return Positioned(
       left: 18.r,
       right: 18.r,
@@ -176,6 +190,38 @@ class _GameDetailsBox2dTabState extends State<GameDetailsBox2dTab> {
               ),
             ),
             Positioned(
+              left: 0,
+              right: 0,
+              bottom: 8.r,
+              child: Center(
+                child: GestureDetector(
+                  onTap: () => PhysicalMediaProvenanceSheet.show(
+                    context,
+                    identity: mediaIdentity,
+                    title: widget.game.name.isNotEmpty
+                        ? widget.game.name
+                        : widget.game.romname,
+                  ),
+                  child: Container(
+                    padding: EdgeInsets.symmetric(horizontal: 8.r, vertical: 3.r),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.58),
+                      borderRadius: BorderRadius.circular(10.r),
+                    ),
+                    child: Text(
+                      mediaIdentity.mediumKind.shortBadge,
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 9.r,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.5,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Positioned(
               right: 8.r,
               bottom: 8.r,
               child: Container(
@@ -201,7 +247,7 @@ class _GameDetailsBox2dTabState extends State<GameDetailsBox2dTab> {
       'box2d',
       widget.fileProvider,
     );
-    final box2dExists = File(box2dPath).existsSync();
+    final box2dExists = widget.fileProvider.cachedFileExists(box2dPath);
 
     if (box2dExists && widget.onInspectBox != null) {
       return _box3d(box2dPath);
@@ -270,12 +316,30 @@ class _GameDetailsBox2dTabState extends State<GameDetailsBox2dTab> {
                           fit: BoxFit.contain,
                           cacheWidth: 768,
                         )
-                      : Center(
-                          child: Icon(
-                            Icons.inventory_2_outlined,
-                            size: 48.r,
-                            color: Colors.white24,
-                          ),
+                      : Builder(
+                          builder: (context) {
+                            final identity = PhysicalMediaResolver.resolve(
+                              game: widget.game,
+                              system: widget.system,
+                              systemFolder: imageSystemFolder,
+                              fileProvider: widget.fileProvider,
+                              artworkVersion: widget.imageVersion,
+                            );
+                            final title = widget.game.name.isNotEmpty
+                                ? widget.game.name
+                                : widget.game.romname;
+                            return PhysicalMediaCard(
+                              identity: identity,
+                              title: title,
+                              decodeWidth: 512,
+                              onShowProvenance: () =>
+                                  PhysicalMediaProvenanceSheet.show(
+                                context,
+                                identity: identity,
+                                title: title,
+                              ),
+                            );
+                          },
                         ),
                 ),
               ),

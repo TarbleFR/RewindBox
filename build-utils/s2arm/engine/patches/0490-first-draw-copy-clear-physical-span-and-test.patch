@@ -1,0 +1,76 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index bf08e1a6d..154243efb 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -2375,6 +2375,18 @@ static int rb_virtual_unaliased(const tex_t *t) {
+     os_unfair_lock_unlock(&g_rb_exposure_lock);
+     return !hit;
+ }
++// RewindBox (patch 0490): virtual-pool alias test for rb_first_copy_clear() on physical attachments.
++// Unlike rb_live_span_ok() (which excludes DISPLAY/LINEAR/LINEAR_RENDER_TARGET for TBDR private-store
++// residency), a non-sparse physical attachment can only be aliased by a virtual pool if its physical
++// byte span overlaps g_rb_virtual_bytes (populated on every vpt_set MapVirtual).
++static int rb_copy_virtual_unaliased(const tex_t *t, rb_attachment_span write) {
++    if (!t || !t->pool || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) ||
++        (t->d.flags & NVN_TEXTURE_FLAGS_SPARSE)) return 0;
++    os_unfair_lock_lock(&g_rb_exposure_lock);
++    int hit = rb_range_hits(&g_rb_virtual_bytes, write);
++    os_unfair_lock_unlock(&g_rb_exposure_lock);
++    return !hit;
++}
+ static int rb_live_class(const tex_t *t) {
+     rb_attachment_span span;
+     if (!rb_live_span_ok(t, &span)) return RB_LIVE_UNKNOWN;
+@@ -32840,10 +32852,10 @@ static int rb_first_copy_clear(void) {
+             if (!rb_guest_span(t,&write) || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL))
+                 return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
+             if (virtual_src) {
+-                if ((source && source->serial == t->serial) || !rb_virtual_unaliased(t))
++                if ((source && source->serial == t->serial) || !rb_copy_virtual_unaliased(t, write))
+                     return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
+             } else {
+-                if ((have_span && !rb_virtual_unaliased(t)) || !(read.last<write.first || write.last<read.first))
++                if ((have_span && !rb_copy_virtual_unaliased(t, write)) || !(read.last<write.first || write.last<read.first))
+                     return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
+             }
+         }
+diff --git a/graphics/nvn/tests/rb_first_draw_flight.inc b/graphics/nvn/tests/rb_first_draw_flight.inc
+index 6d5dd7ce8..a309fd570 100644
+--- a/graphics/nvn/tests/rb_first_draw_flight.inc
++++ b/graphics/nvn/tests/rb_first_draw_flight.inc
+@@ -323,6 +323,35 @@ static void rb_test_first_draw(void) {
+         CHECK(rb_first_copy_clear(), "copy of masked-off color slot does not block draw");
+         S.chmask.mask = 0xff;
+         CHECK(!rb_first_copy_clear(), "copy of written color slot still blocks draw");
++        // Patch 0490: DISPLAY / LINEAR_RENDER_TARGET physical attachments are not falsely rejected
++        // by rb_live_span_ok when unmapped by virtual pools; overlapping spans, SPARSE, and mapped
++        // g_rb_virtual_bytes still block.
++        {
++            uint8_t b2b_stream[64]; memset(b2b_stream, 0, sizeof b2b_stream);
++            op_hdr bh = {.op = OP_COPY_B2B, .size = 32};
++            uint64_t bsrc = (uint64_t)(uintptr_t)(backing + 1024), bdst = (uint64_t)(uintptr_t)(backing + 2048), bsz = 256;
++            memcpy(b2b_stream, &bh, 8);
++            memcpy(b2b_stream + 8, &bsrc, 8); memcpy(b2b_stream + 16, &bdst, 8); memcpy(b2b_stream + 24, &bsz, 8);
++            memcpy(b2b_stream + 32, &ce, 8);
++            g_exec_next = b2b_stream;
++            cc0.d.flags = NVN_TEXTURE_FLAGS_DISPLAY | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET;
++            CHECK(rb_first_copy_clear(), "disjoint physical B2B copy does not block DISPLAY/LINEAR_RENDER_TARGET attachment");
++            bsrc = (uint64_t)(uintptr_t)(backing + 128); memcpy(b2b_stream + 8, &bsrc, 8);
++            CHECK(!rb_first_copy_clear(), "overlapping physical B2B copy still blocks DISPLAY/LINEAR_RENDER_TARGET attachment");
++            bsrc = (uint64_t)(uintptr_t)(backing + 1024); memcpy(b2b_stream + 8, &bsrc, 8);
++            cc0.d.flags |= NVN_TEXTURE_FLAGS_SPARSE;
++            CHECK(!rb_first_copy_clear(), "SPARSE attachment still blocked on B2B copy");
++            cc0.d.flags = NVN_TEXTURE_FLAGS_DISPLAY;
++            os_unfair_lock_lock(&g_rb_exposure_lock);
++            rb_attachment_ranges saved_vb = g_rb_virtual_bytes;
++            rb_range_add(&g_rb_virtual_bytes, (uintptr_t)backing, 256);
++            os_unfair_lock_unlock(&g_rb_exposure_lock);
++            CHECK(!rb_first_copy_clear(), "attachment backed by g_rb_virtual_bytes still blocked on B2B copy");
++            os_unfair_lock_lock(&g_rb_exposure_lock);
++            g_rb_virtual_bytes = saved_vb;
++            os_unfair_lock_unlock(&g_rb_exposure_lock);
++            cc0.d.flags = 0;
++        }
+         g_exec_next = (const uint8_t *)&end;
+         R.rt = (p_set_rt){.n = 2, .color = {&c0, &c1}, .depth = &depth};
+         S.chmask.mask = 0xff; S.ds.dw = 0; S.ds.st = 0;

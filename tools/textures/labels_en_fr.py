@@ -74,6 +74,7 @@ EN = {
     'identity.ps2Disc': 'This disc is a PS2 disc.',
     'error.zipContent': 'This game is loaded from a ZIP file, and Beetle names its texture folder after the extracted file: keep the game as CUE/BIN, CHD, PBP or M3U to use HD textures.',
     'error.contentName': 'The game’s file name contains characters a texture folder cannot use.',
+    'status.metal': 'Engine: Metal renderer',
     'status.vulkan': 'Engine: Vulkan renderer',
     'status.opengl': 'Engine: OpenGL ES renderer',
     'status.software': 'Engine: software renderer',
@@ -236,6 +237,7 @@ FR = {
     'identity.ps2Disc': 'Ce disque est un disque PS2.',
     'error.zipContent': 'Ce jeu est chargé depuis un fichier ZIP, et Beetle nomme son dossier de textures d’après le fichier extrait : gardez le jeu en CUE/BIN, CHD, PBP ou M3U pour utiliser les textures HD.',
     'error.contentName': 'Le nom du fichier du jeu contient des caractères qu’un dossier de textures ne peut pas utiliser.',
+    'status.metal': 'Moteur : rendu Metal',
     'status.vulkan': 'Moteur : rendu Vulkan',
     'status.opengl': 'Moteur : rendu OpenGL ES',
     'status.software': 'Moteur : rendu logiciel',
@@ -329,6 +331,7 @@ FR = {
 EN.update({
     'error.missingHires': 'This Mesen HD pack has no hires.txt at its root.',
     'error.formatTooNew': 'This HD pack is made for Mesen 2 (a format newer than 106): the Mesen engine of RewindBox cannot read it.',
+    'error.packJsonInvalid': 'This 3DS HD pack’s pack.json cannot be read by Azahar (invalid JSON, missing options or an invalid texture key): it would stop the game at every start.',
     'error.missingFiles': 'Images named by this pack’s hires.txt are missing from the archive.',
     'error.memoryTooLarge': 'This HD pack needs more memory than this device can give it: Mesen loads every image of the pack when the game starts.',
     'error.mesenNotSelected': 'Mesen could not be selected for this game. Choose Mesen in the game’s settings (Emulator), then switch the pack on.',
@@ -341,6 +344,7 @@ EN.update({
 FR.update({
     'error.missingHires': 'Ce pack HD Mesen n’a pas de hires.txt à sa racine.',
     'error.formatTooNew': 'Ce pack HD est conçu pour Mesen 2 (un format plus récent que 106) : le moteur Mesen de RewindBox ne peut pas le lire.',
+    'error.packJsonInvalid': 'Le pack.json de ce pack HD 3DS est illisible pour Azahar (JSON invalide, options manquantes ou clé de texture invalide) : il arrêterait le jeu à chaque démarrage.',
     'error.missingFiles': 'Des images nommées par le hires.txt de ce pack manquent dans l’archive.',
     'error.memoryTooLarge': 'Ce pack HD demande plus de mémoire que cet appareil ne peut lui en donner : Mesen charge toutes les images du pack au démarrage du jeu.',
     'error.mesenNotSelected': 'Mesen n’a pas pu être choisi pour ce jeu. Choisissez Mesen dans les réglages du jeu (Émulateur), puis activez le pack.',
@@ -349,4 +353,23 @@ FR.update({
     'firstLaunchNotice.mesen': 'Mesen charge toutes les images du pack au démarrage du jeu : un gros pack allonge le démarrage et utilise plus de mémoire.',
     'engineNotice.mesen': 'Les packs HD NES sont lus par le moteur Mesen ; les packs conçus pour Mesen 2 (un format au-delà de 106) ne le sont pas. Le moteur d’un jeu se change dans ses réglages (Émulateur).',
     'importHelp.mesen': 'Utilisez un pack HD Mesen conçu pour ce fichier ROM : hires.txt avec ses images PNG (ZIP, 7z, RAR ou dossier). Installé dans {folder}.',
+})
+
+# A PS1 game set to Beetle PSX (software renderer) moves to Beetle PSX HW for its pack; once the
+# last pack RewindBox switched on is deleted, the game is offered its earlier engine back.
+EN.update({
+    'activation.beetleHWEngine': 'Switching on also makes this game start with Beetle PSX HW: Beetle PSX, the software renderer chosen for this game, replaces no texture.',
+    'error.beetleHWNotSelected': 'Beetle PSX HW could not be selected for this game. Choose Beetle PSX HW in the game’s settings (Emulator), then switch the pack on.',
+    'restoreCoreTitle': 'Change the engine back?',
+    'restoreCoreMessage': 'RewindBox had made this game start with {engine} to read its HD pack, now deleted. It started with {core} before: start it with {core} again?',
+    'restoreCoreAction': 'Use {core}',
+    'error.coreNotSelected': 'The game’s engine could not be changed. Choose it in the game’s settings (Emulator).',
+})
+FR.update({
+    'activation.beetleHWEngine': 'L’activation fait aussi démarrer ce jeu avec Beetle PSX HW : Beetle PSX, le rendu logiciel choisi pour ce jeu, ne remplace aucune texture.',
+    'error.beetleHWNotSelected': 'Beetle PSX HW n’a pas pu être choisi pour ce jeu. Choisissez Beetle PSX HW dans les réglages du jeu (Émulateur), puis activez le pack.',
+    'restoreCoreTitle': 'Revenir au moteur précédent ?',
+    'restoreCoreMessage': 'RewindBox avait fait démarrer ce jeu avec {engine} pour lire son pack HD, désormais supprimé. Il démarrait avant avec {core} : le faire de nouveau démarrer avec {core} ?',
+    'restoreCoreAction': 'Utiliser {core}',
+    'error.coreNotSelected': 'Le moteur du jeu n’a pas pu être changé. Choisissez-le dans les réglages du jeu (Émulateur).',
 })

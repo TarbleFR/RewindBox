@@ -46,13 +46,19 @@ not the independent upstream commits listed below.
 | RPCS3 / XITRIX, Build 499, reused in 500 | Upstream `22f1152783cef1f7e04af7b1c895173e28fd5b03`; NeoStation Core source `0b18a23460b0a9840406fda2e3d6da4c5cdb7273`, run `39472233521`; canonical patch SHA-256 `6a88c3f5046bbbbd52113ba691cc2f9074e4ebc260f195c1e73776a8c9f876e1` | [Core receipt](evidence/rpcs3audit499-core.json) records ABI 30 and compiled SHA-256 `87bd77794232fc44b61d421e55d71bae3b2829a58b87ee36b2a176730d78004f`; final signed Core SHA-256 is `49033f06bcbe5bfb635a956783f87e35934f21d9be5fd3d84b4d902adb190a63`. [Build 500 continuity](evidence/ps1rpcs3500-delivery.json) confirms the same compiled sections. Imported public RPCS3/ARMSX3-related changes and credits are documented in the [audit](build499-armsx3-rpcs3-audit.md); the supplied ARMSX3 IPA was not incorporated. |
 | MeloNX / Ryujinx, staged in October 20; **embedded in Build 530** | MeloNX `13700519f3abc4e6d7ed8a065b118b2cc59bcd67`; reconstructed LibHac source `23e402ebb6dedc517e34a98a033078dc0f6fd478`; Melo-Controller `c049ce88a5635bddcd88e1965c42aa8fc92fe961`; patched RewindBox Core `ab6d87ebb8b33d0151953b1b9ea7cefaab7a4b12` | [Source pins](../build-utils/melonx/source.json), [historical integration audit](melonx-embedded-integration-2026-10-20.md), [current release manifest](RELEASE_0.0.9_FIX_1_SOURCE_MANIFEST.md), and [successful NativeAOT / simulator CI](https://github.com/TarbleFR/RewindBox/actions/runs/40152134234). iOS disables the reported failing direct Vulkan host-memory import. LibHac's reconstructed source is **not** asserted byte-identical to its unavailable original NuGet package; complete dependency source evidence and long-session physical gameplay remain open. |
 
-The preserved 34-core record below, the Mesen addition and the PPSSPP
-replacement together establish **three current cores with exact upstream
-source-revision evidence: Nestopia, Azahar and PPSSPP**. The other **32 of 35**
-still lack that source-build attestation in the reviewed records. This is a
-count of documented evidence, not a claim of complete Corresponding Source for
-the three identified cores. No unchanged core's candidate revision is promoted
-to an attestation by this review.
+The preserved 34-core Build 479 record below, the Mesen addition and the PPSSPP
+replacement initially established **three cores with exact upstream
+source-revision evidence: Nestopia, Azahar and PPSSPP**, leaving 32 of 35
+without a reviewed source-build attestation in that October snapshot. Later
+source-built core integrations updated [the Libretro notice manifest](../assets/legal/libretro/license-sources.json)
+and [core inventory](../assets/legal/libretro/LIBRETRO_CORES.md) so that **five
+components covering six cores now carry `binary_source_revision_attested: true`:
+`desmume`, `mupen64plus_next`, `mednafen_psx_hw`, `mednafen_psx`, `ppsspp`
+(v2.0.1) and `azahar` (2127.0-rc5)** alongside Nestopia's recorded Build 479
+upstream pin (`135dfa6d`); the remaining buildbot cores still lack a
+source-build attestation. This is a count of documented evidence, not a claim of
+complete Corresponding Source for every core. No unchanged core's candidate
+revision is promoted to an attestation by this review.
 
 Dusklight and KartPad were removed after public 0.0.8; their rows below describe
 historical payloads. Retaining attribution does not reintroduce their engines
@@ -125,7 +131,7 @@ Nestopia also needs its recorded NeoStation patch (`53847d26b0f914e6fe7ae00415a9
 
 The [45 preserved core notice files](../assets/legal/libretro/LIBRETRO_CORES.md) are present in the actual 479 IPA. Their [reference revisions](../assets/legal/libretro/license-sources.json) prove where the license texts were retrieved, not which source built an unrelated buildbot artifact.
 
-**Funding remains a concrete open finding:** FBNeo’s notice prohibits donation solicitation for a project using its source, while the repository and app solicit Patreon support. [Preserved restriction](../assets/legal/libretro/fbneo-src-license.txt). Resolve the solicitation, obtain applicable permission or change the component; source credits do not resolve this condition. Other non-commercial core terms also remain applicable.
+**Funding follow-up (18 December 2026):** FBNeo’s notice prohibits donation solicitation for a project using its source ([preserved restriction](../assets/legal/libretro/fbneo-src-license.txt)). At the time of Build 479, the repository and app solicited Patreon support. On 18 December 2026, Patreon solicitation was removed from the repository (`.github/FUNDING.yml`, `.github/SUPPORT.md`) and from the app source (`AboutSettingsContent` and localization strings); this removal takes effect in the next IPA build (already delivered IPAs remain unchanged). Other non-commercial core terms also remain applicable.
 
 ### Additional binary evidence recovered in the Build 479 follow-up
 

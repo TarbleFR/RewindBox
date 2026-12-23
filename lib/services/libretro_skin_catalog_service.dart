@@ -8,12 +8,13 @@ import 'package:path/path.dart' as path;
 
 import 'dolphin_skins.dart';
 import 'libretro_internal_service.dart';
+import 'libretro_skin_remote_inspector.dart';
 import 'libretro_skin_service.dart';
 import 'logger_service.dart';
 
-/// One skin listed by the Provenance skin catalog. The catalog only links
-/// to files hosted by their authors; nothing is downloaded until the user
-/// installs an entry.
+/// One skin listed by the Provenance or community skin catalog. The catalog
+/// only links to files hosted by their authors; nothing is downloaded until
+/// the user installs an entry.
 class LibretroSkinCatalogEntry {
   const LibretroSkinCatalogEntry({
     required this.id,
@@ -22,9 +23,12 @@ class LibretroSkinCatalogEntry {
     this.systems = const <String>[],
     this.gameTypeIdentifier,
     required this.downloadURL,
+    this.archiveEntry,
     this.thumbnailURL,
     this.downloadCount,
     this.source,
+    this.origin,
+    this.license,
     this.description,
   });
 
@@ -36,11 +40,17 @@ class LibretroSkinCatalogEntry {
   final List<String> systems;
   final String? gameTypeIdentifier;
   final String downloadURL;
+
+  /// Optional `.manicskin` / `.deltaskin` member inside a multi-skin ZIP pack
+  /// hosted directly by its creator (fetched with HTTP Range requests).
+  final String? archiveEntry;
   final String? thumbnailURL;
   final int? downloadCount;
 
-  /// Where the catalog found the skin (a site or a repository).
+  /// Where the catalog found the skin (a site, source id or repository).
   final String? source;
+  final String? origin;
+  final String? license;
   final String? description;
 
   /// Null when the entry lacks an id, a name or a download link.
@@ -59,9 +69,12 @@ class LibretroSkinCatalogEntry {
       systems: systems is List ? <String>[for (final code in systems) if (code is String) code] : const <String>[],
       gameTypeIdentifier: _optionalText(json['gameTypeIdentifier']),
       downloadURL: downloadURL,
+      archiveEntry: _optionalText(json['archiveEntry']),
       thumbnailURL: _optionalText(json['thumbnailURL']),
       downloadCount: downloads is num ? downloads.toInt() : null,
       source: _optionalText(json['source']),
+      origin: _optionalText(json['origin']),
+      license: _optionalText(json['license']),
       description: _optionalText(json['description']),
     );
   }
@@ -214,13 +227,40 @@ class LibretroSkinCatalogService {
     final file = File(path.join(folder.path, '${_randomName()}.download'));
     try {
       await folder.create(recursive: true);
-      final refusal = await _fetch(uri, file);
-      if (refusal != null) return refusal;
+      final archiveEntry = entry.archiveEntry;
+      if (archiveEntry != null) {
+        final inspector = LibretroRemoteSkinInspector(
+          client: _client,
+          timeout: downloadIdleTimeout,
+          maxArchiveBytes: maxDownloadBytes,
+        );
+        final bytes = await inspector.extractEntry(uri, archiveEntry);
+        if (bytes.length > maxDownloadBytes) {
+          return LibretroSkinImportFailed(
+            LibretroSkinMessages.tooLarge,
+            parameters: <String, Object>{'limit': maxDownloadBytes ~/ (1024 * 1024)},
+          );
+        }
+        if (bytes.length < 4 || !LibretroSkinService.isZipSignature(bytes.sublist(0, 4))) {
+          return const LibretroSkinImportFailed(LibretroSkinMessages.notArchive);
+        }
+        await file.writeAsBytes(bytes, flush: true);
+      } else {
+        final refusal = await _fetch(uri, file);
+        if (refusal != null) return refusal;
+      }
       return await skins.importFromFile(
         file.path,
         source: entry.downloadURL,
         author: entry.author,
+        license: entry.license,
         targetConsole: targetConsole,
+      );
+    } on LibretroRemoteSkinInspectionException catch (error) {
+      _log.w('Skin download failed for ${entry.downloadURL}: $error');
+      return LibretroSkinImportFailed(
+        error.network ? LibretroSkinMessages.download : LibretroSkinMessages.notArchive,
+        technicalDetails: '$error',
       );
     } catch (error) {
       _log.w('Skin download failed for ${entry.downloadURL}: $error');

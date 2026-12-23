@@ -1,5 +1,17 @@
 part of '../system_emulator_settings_dialog.dart';
 
+/// Display name shown in the playlist Emulators tab for standalone embedded engines.
+String playlistEmbeddedEngineDisplayName(
+  ConsoleEntry embeddedEngine, {
+  String? metadataName,
+}) => switch (embeddedEngine.engine) {
+  ConsoleEngine.melonx => 'MelonX+',
+  ConsoleEngine.dolphin => 'Dolphin+',
+  ConsoleEngine.rpcs3 => 'RPCS3+',
+  ConsoleEngine.s2arm => 'S2Arm+',
+  _ => metadataName ?? embeddedEngine.application,
+};
+
 /// Tab bodies for the settings dialog.
 ///
 /// The General / Appearance / Emulators tab builders, the system-image &
@@ -444,6 +456,8 @@ extension _Tabs on _SystemEmulatorSettingsDialogState {
       return Image.file(
         File(path),
         fit: BoxFit.cover,
+        // 36-point thumbnail: decode a small copy only.
+        cacheWidth: 192,
         errorBuilder: (context, error, stackTrace) => Icon(
           Symbols.broken_image_rounded,
           size: 16.r,
@@ -464,6 +478,7 @@ extension _Tabs on _SystemEmulatorSettingsDialogState {
       return Image.network(
         path,
         fit: BoxFit.cover,
+        cacheWidth: 192,
         errorBuilder: (context, error, stackTrace) => Icon(
           Symbols.broken_image_rounded,
           size: 16.r,
@@ -600,21 +615,44 @@ extension _Tabs on _SystemEmulatorSettingsDialogState {
   }
 
   Widget _buildEmulatorsTab() {
-    final embeddedEngine = _iosEmbeddedEngineName;
+    final embeddedEngine = _iosEmbeddedEngine;
     if (embeddedEngine != null) {
-      final console = _system.folderName.trim().toLowerCase();
+      final console = embeddedEngine.id;
       final wii = console == 'wii';
       return ListView(
         padding: EdgeInsets.all(12.r),
         children: [
-          ListTile(
-            leading: const Icon(Symbols.sports_esports_rounded),
-            title: Text(embeddedEngine),
-            subtitle: Text(EmbeddedEmulatorLocale.integrated(context)),
-            trailing: Icon(
-              Icons.check_circle,
-              color: Theme.of(context).colorScheme.primary,
-            ),
+          FutureBuilder<Map<String, EmbeddedEngineBuild>?>(
+            future: EmbeddedEngineBuildInfo.engines,
+            builder: (context, snapshot) {
+              final builds = snapshot.data;
+              final info = builds?[embeddedEngine.engine.name];
+              final absent = builds != null && info == null;
+              final integrated = EmbeddedEmulatorLocale.integrated(context);
+              var subtitle = integrated;
+              if (info != null) {
+                final version = EmbeddedEmulatorLocale.version(context, info.version);
+                subtitle = '$integrated · $version';
+              } else if (absent) {
+                subtitle = ConsoleManagerLocale.text(context, ConsoleManagerLocale.unavailable);
+              }
+              return ListTile(
+                leading: const Icon(Symbols.sports_esports_rounded),
+                title: Text(
+                  playlistEmbeddedEngineDisplayName(
+                    embeddedEngine,
+                    metadataName: info?.name,
+                  ),
+                ),
+                subtitle: Text(subtitle),
+                trailing: absent
+                    ? null
+                    : Icon(
+                        Icons.check_circle,
+                        color: Theme.of(context).colorScheme.primary,
+                      ),
+              );
+            },
           ),
           // Build 442: phone shake on/off and sensitivity of the Wii Remote,
           // the same native preferences as the in-game Controls menu.
@@ -623,6 +661,40 @@ extension _Tabs on _SystemEmulatorSettingsDialogState {
           // for the GameCube, Wii, PS2 and PS3 embedded engines.
           if (EmbeddedTouchControlsPanel.supports(console))
             EmbeddedTouchControlsPanel(console: console),
+          if (console == 'gc' || console == 'wii') ...[
+            ListTile(
+              key: ValueKey('dolphin-settings-skins-$console'),
+              leading: const Icon(Icons.palette_outlined),
+              title: Text(LibretroLocale.text(context, 'skins')),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => LibretroSkinManagerScreen(console: console),
+                  ),
+                );
+              },
+            ),
+            if (TextureCatalogService.supports(console))
+              ListTile(
+                key: ValueKey('dolphin-settings-textures-$console'),
+                leading: const Icon(Icons.high_quality_outlined),
+                title: Text(
+                  TextureCatalogLocale.text(
+                    Localizations.localeOf(context),
+                    'menuTitle',
+                  ),
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () {
+                  TextureCatalogService.openConsole(
+                    _system.folderName,
+                    consoleKey: console,
+                  );
+                },
+              ),
+          ],
+          if (console == 'switch2') const Switch2EngineSettingsPanel(),
         ],
       );
     }

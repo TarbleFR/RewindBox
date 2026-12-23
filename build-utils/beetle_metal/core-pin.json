@@ -1,0 +1,51 @@
+{
+  "status": "verified",
+  "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
+  "release": "beetle-psx-10e4b0c6-lot30",
+  "run": 51180025350,
+  "job": 158071812853,
+  "attempt": 1,
+  "workflow": ".github/workflows/beetle-metal-core.yml",
+  "artifact": 17598946788,
+  "name": "BeetleMetalCore-724abc7ac9ecc8f950ce69f4303bce2c0b3ceb3c",
+  "bytes": 1892469,
+  "sha256": "b647850b6a23c18fd84818cf03904748980328f601e11058648e4b7688a4f29d",
+  "expiresAt": "2027-01-05T22:00:02Z",
+  "image": "Frameworks/BeetleMetalCore.framework/BeetleMetalCore",
+  "binaries": {
+    "ios-arm64": {
+      "sha256": "78f9b52f9648fb9edd0db183b7b58c8f462299501902aa81fc6bf7801f62afa7",
+      "bytes": 10265920
+    }
+  },
+  "metallib": {
+    "sha256": "6ee0c21cfab02ede268f902a7a6e41762e56f02cb96032bfab599adf91cd9403",
+    "bytes": 334388
+  },
+  "packagedFingerprint": "fda9aa46537ac7f971265e4bf7d35292f861bea3a0653152084a2eca552f89d1",
+  "minimumOS": "18.0.0",
+  "sdk": "26.5.0",
+  "dependencies": [
+    "/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox",
+    "/System/Library/Frameworks/AVFoundation.framework/AVFoundation",
+    "/System/Library/Frameworks/CoreAudio.framework/CoreAudio",
+    "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",
+    "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics",
+    "/System/Library/Frameworks/Foundation.framework/Foundation",
+    "/System/Library/Frameworks/Metal.framework/Metal",
+    "/System/Library/Frameworks/QuartzCore.framework/QuartzCore",
+    "/System/Library/Frameworks/UIKit.framework/UIKit",
+    "/usr/lib/libc++.1.dylib",
+    "/usr/lib/libz.1.dylib",
+    "/usr/lib/libSystem.B.dylib",
+    "/System/Library/Frameworks/AVFAudio.framework/AVFAudio",
+    "/usr/lib/libobjc.A.dylib"
+  ],
+  "replaces": {
+    "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
+    "run": 51098894086,
+    "artifact": 17562938338,
+    "packagedFingerprint": "3fcdd5aee8083b99c0c2ab97363a86ceff253568532befd90d34c2062af64563",
+    "reason": "Segment 44 FI 120 Hz & latency fixes: multi-coarse predictor in psx_fi_block_match_fine_comp, 3x3 L1 VMF + coherent anti-tramage smoothing + photometric bilateral upsample + 3x3 static contrast guard in psx_fi_upsample_mv_comp, 1-tap true-static fast-path + CPU-precomputed phase/mv_inv + forward-backward consistent trailing-edge limb recovery in eval_fi_quarter_rgb, and gentle 1-tick async backlog drain in OnAsyncDisplayTick"
+  }
+}

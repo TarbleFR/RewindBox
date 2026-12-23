@@ -57,6 +57,7 @@ class CornerRadii extends ThemeExtension<CornerRadii> {
   BorderRadius get radiusExternal => BorderRadius.circular(_radiusExternal.r);
   BorderRadius get radiusInternal => BorderRadius.circular(_radiusInternal.r);
 
+  double get radiusExternalRadius => _radiusExternal.r;
   double get radiusInternalRadius => _radiusInternal.r;
 
   /// Unscaled tokens, for a theme that derives a scaled copy (the Liquid

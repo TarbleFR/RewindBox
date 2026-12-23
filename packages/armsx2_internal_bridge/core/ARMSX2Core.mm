@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// NeoStation host adapter for ARMSX2 iOS 2.6.0 (9d989ca933). No application/scene delegate,
+// NeoStation host adapter for ARMSX2 iOS 2.6.1 (8bf12a1a42). No application/scene delegate,
 // URL, shortcut, VPN, interpreter fallback or detached VM worker is used.
 #define SDL_MAIN_HANDLED
 #include "ARMSX2CoreABI.h"
 #include "ARMSX2GraphicsHacks.h"
-#include "IOS/IOSRuntime.h"
-#import "IOS/ARMSX2GameView.h"
+#include "ARMSX2MetalSettings.h"
+#import <Metal/Metal.h>
+#import <objc/message.h>
+#include <unistd.h>
+#include "Runtime/IOSRuntime.h"
+#import "Runtime/ARMSX2GameView.h"
 #import "ARMSX2Bridge.h"
 #include "common/Darwin/DarwinMisc.h"
 #include "common/Error.h"
@@ -21,6 +25,7 @@
 #include "pcsx2/GameDatabase.h"
 #include "pcsx2/Achievements.h"
 #include "pcsx2/VMManager.h"
+#include "pcsx2/PerformanceMetrics.h"
 #include "pcsx2/CDVD/CDVDcommon.h"
 #include "pcsx2/ps2/BiosTools.h"
 #include "pcsx2/vtlb.h"
@@ -30,9 +35,9 @@
 #include "pcsx2/GS/Renderers/Common/GSDevice.h"
 #include "pcsx2/GS/Renderers/Common/GSRenderer.h"
 #include "pcsx2/GS/Renderers/HW/GSTextureReplacements.h"
-#include "IOS/TexturePackPaths.h"
-#include "IOS/TexturePackTar.h"
-#include "IOS/TexturePackZstd.h"
+#include "Runtime/TexturePackPaths.h"
+#include "Runtime/TexturePackTar.h"
+#include "Runtime/TexturePackZstd.h"
 #include <map>
 #include <os/proc.h>
 #include <SDL3/SDL.h>
@@ -113,7 +118,27 @@ void folder(std::string& slot, const std::string& root, const char* name) {
     throw std::runtime_error("Cannot create ARMSX2 data directory: " + slot);
 }
 void repair_shader_paths();
+void armsx2_suppress_builtin_osd() {
+  EmuConfig.GS.OsdPerformancePos = OsdOverlayPos::None;
+  EmuConfig.GS.OsdShowFPS = false;
+  EmuConfig.GS.OsdShowSpeed = false;
+  EmuConfig.GS.OsdShowCPU = false;
+  EmuConfig.GS.OsdShowVersion = false;
+  EmuConfig.GS.OsdShowVPS = false;
+  EmuConfig.GS.OsdShowGPU = false;
+  EmuConfig.GS.OsdShowResolution = false;
+  EmuConfig.GS.OsdShowIndicators = false;
+  EmuConfig.GS.OsdShowGSStats = false;
+  EmuConfig.GS.OsdShowFrameTimes = false;
+  EmuConfig.GS.OsdShowHardwareInfo = false;
+  EmuConfig.GS.OsdShowSettings = false;
+  EmuConfig.GS.OsdShowInputs = false;
+  EmuConfig.GS.OsdShowInputRec = false;
+  if (MTGS::IsOpen()) MTGS::ApplySettings();
+}
 void apply_texture_boot_preference();
+static void armsx2_configure_moltenvk_env();
+static GSRendererType armsx2_resolve_configured_renderer(INISettingsInterface& si, bool* needs_write);
 void initialize_settings() {
   auto& r=runtime();
   EmuFolders::DataRoot = r.data;
@@ -168,13 +193,16 @@ void initialize_settings() {
         });
     layers->SetLayer(LayeredSettingsInterface::LAYER_CMDLINE, r.achievement_launch.get());
   }
-  g_p44_settings_interface = s_settings_interface;
   auto& si=*s_settings_interface;
   si.SetStringValue("Folders","Bios",r.bios_directory.c_str());
   si.SetStringValue("Folders","MemoryCards",EmuFolders::MemoryCards.c_str());
   si.SetStringValue("Folders","Savestates",EmuFolders::Savestates.c_str());
   si.SetStringValue("SPU2/Output","Backend","SDL");
-  si.SetIntValue("EmuCore/GS","Renderer",static_cast<int>(GSRendererType::Metal));
+  armsx2_configure_moltenvk_env();
+  bool write_renderer=false;
+  const GSRendererType selected_renderer=armsx2_resolve_configured_renderer(si,&write_renderer);
+  if (write_renderer)
+    si.SetIntValue("EmuCore/GS","Renderer",static_cast<int>(selected_renderer));
   // RA preferences and credentials are intentionally not copied into this INI.
   // The application migrates legacy files once; every launch uses its snapshot.
   si.SetBoolValue("PINE","Enabled",false);
@@ -202,7 +230,7 @@ void initialize_settings() {
     if (name.empty() || name.find('/')!=std::string::npos) continue;
     u32 version=0,region=0; std::string description,zone;
     const std::string path=Path::Combine(r.bios_directory,name);
-    if (IsBIOS(path.c_str(),version,description,region,zone)) {
+    if (IsConsoleBIOS(path.c_str(),version,description,region,zone)) {
       r.bios_name=name; si.SetStringValue("Filenames","BIOS",name.c_str());
       EmuConfig.BaseFilenames.Bios=name; found=true; break;
     }
@@ -212,7 +240,7 @@ void initialize_settings() {
   VMManager::Internal::LoadStartupSettings();
   EmuFolders::Bios=r.bios_directory;
   EmuConfig.BaseFilenames.Bios=r.bios_name;
-  EmuConfig.GS.Renderer=GSRendererType::Metal;
+  EmuConfig.GS.Renderer=selected_renderer;
   ARMSX2ConfigureImGuiFonts("neostation");
   DarwinMisc::SetJITActivityQuery(&jit_busy);
 }
@@ -269,6 +297,7 @@ void vm_worker() {
       if (stopped()) throw std::runtime_error("ARMSX2 launch cancelled during boot.");
       // Serial and CRC are known from here: a per-game HD texture choice made in
       // the library reaches this game's INI before its first frame (ABI 8).
+      armsx2_suppress_builtin_osd();
       apply_texture_boot_preference();
       VMManager::SetState(VMState::Running);
       if (VMManager::GetState()!=VMState::Running) throw std::runtime_error("ARMSX2 did not enter Running.");
@@ -328,7 +357,6 @@ void vm_worker() {
     r.achievement_launch.reset(); r.achievement_secrets.reset(); r.achievement_base.reset();
     delete s_settings_interface; s_settings_interface=nullptr;
     delete s_secrets_settings_interface; s_secrets_settings_interface=nullptr;
-    g_p44_settings_interface=nullptr;
     { std::lock_guard lock(s_vmMutex); s_vmThreadCreated=false; }
     // Complete abandoned CPU tasks so callers cannot remain blocked on teardown.
     { std::lock_guard lock(s_cpuTaskMutex);
@@ -538,10 +566,11 @@ int get_cheats_enabled() {
 }
 int set_upscale_multiplier(float value,char* error,size_t capacity) {
   if(!has_running_game()) return error_out("ARMSX2 game settings require a running game.",error,capacity);
-  if(!std::isfinite(value) || value<1.0f || value>8.0f)
-    return error_out("ARMSX2 internal resolution must be between 1x and 8x.",error,capacity);
+  if(!std::isfinite(value) || value<0.25f || value>8.0f)
+    return error_out("ARMSX2 internal resolution must be between 0.25x and 8x.",error,capacity);
   [ARMSX2Bridge setPerGameINIFloat:@"EmuCore/GS" key:@"upscale_multiplier" value:value forISO:nil];
   [ARMSX2Bridge applyGraphicsSettingsNow];
+  Host::RunOnCPUThread([] { armsx2_suppress_builtin_osd(); }, false);
   return 1;
 }
 int set_aspect_ratio(uint32_t value,char* error,size_t capacity) {
@@ -550,6 +579,7 @@ int set_aspect_ratio(uint32_t value,char* error,size_t capacity) {
   if(value>=5) return error_out("Unsupported ARMSX2 aspect ratio.",error,capacity);
   [ARMSX2Bridge setPerGameINIString:@"EmuCore/GS" key:@"AspectRatio" value:values[value] forISO:nil];
   [ARMSX2Bridge applyGraphicsSettingsNow];
+  Host::RunOnCPUThread([] { armsx2_suppress_builtin_osd(); }, false);
   return 1;
 }
 int set_cheats_enabled(int enabled,char* error,size_t capacity) {
@@ -559,6 +589,7 @@ int set_cheats_enabled(int enabled,char* error,size_t capacity) {
     if(enabled && hardcore_restrictions_active()) { hardcore_blocked=true; return; }
     [ARMSX2Bridge setPerGameINIBool:@"EmuCore" key:@"EnableCheats" value:enabled!=0 forISO:nil];
     VMManager::ReloadGameSettings();
+    armsx2_suppress_builtin_osd();
     Patch::ReloadPatches(VMManager::GetDiscSerial(),VMManager::GetDiscCRC(),true,true,true,true);
     Patch::UpdateActivePatches(true,true,true,true);
     applied=(EmuConfig.EnableCheats==(enabled!=0));
@@ -570,6 +601,7 @@ int reload_cheats(char* error,size_t capacity) {
   if(!has_running_game()) return error_out("ARMSX2 cheats require a running game.",error,capacity);
   Host::RunOnCPUThread([] {
     VMManager::ReloadGameSettings();
+    armsx2_suppress_builtin_osd();
     Patch::ReloadPatches(VMManager::GetDiscSerial(),VMManager::GetDiscCRC(),true,true,true,true);
     Patch::UpdateActivePatches(true,true,true,true);
   },true);
@@ -697,6 +729,53 @@ int set_graphics_hack(const char* name,int value,char* error,size_t capacity) {
 #include "ARMSX2GraphicsAssets.inc"
 #include "ARMSX2BlendingAccuracy.inc"
 #include "ARMSX2TextureReplacements.inc"
+#include "ARMSX2MetalSettings.inc"
+
+int get_stats(NeoARMSX2Stats* out) {
+  if (!out || out->size < sizeof(NeoARMSX2Stats) || !has_running_game()) return 0;
+  std::memset(out, 0, sizeof(NeoARMSX2Stats));
+  out->size = sizeof(NeoARMSX2Stats);
+  auto finite_or = [](float v, float fallback) -> float {
+    return std::isfinite(v) ? v : fallback;
+  };
+  out->fps = finite_or(PerformanceMetrics::GetFPS(), -1.0f);
+  out->vps = finite_or(PerformanceMetrics::GetAvgVPS(), -1.0f);
+  out->speed_pct = finite_or(PerformanceMetrics::GetSpeed(), -1.0f);
+  out->frame_ms = finite_or(PerformanceMetrics::GetAverageFrameTime(), -1.0f);
+  const auto& hist = PerformanceMetrics::GetFrameTimeHistory();
+  std::vector<float> samples;
+  samples.reserve(PerformanceMetrics::NUM_FRAME_TIME_SAMPLES);
+  for (float ms : hist) {
+    if (std::isfinite(ms) && ms > 0.0f && ms < 10000.0f) samples.push_back(ms);
+  }
+  if (!samples.empty()) {
+    std::sort(samples.begin(), samples.end());
+    const size_t idx = std::min(samples.size() - 1,
+        (size_t)std::ceil(static_cast<double>(samples.size()) * 0.99) - 1);
+    out->p99_ms = samples[idx];
+  } else {
+    out->p99_ms = -1.0f;
+  }
+  PerformanceMetrics::WindowSnapshot win;
+  const bool has_win = PerformanceMetrics::TryGetWindowSnapshot(&win);
+  const bool timer_ok = has_win ? win.has_gpu_timer : PerformanceMetrics::HasGPUTimer();
+  out->gpu_timer_ok = timer_ok ? 1u : 0u;
+  if (timer_ok) {
+    out->gpu_ms = finite_or(has_win ? win.gpu_ms : PerformanceMetrics::GetGPUAverageTime(), -1.0f);
+  } else {
+    out->gpu_ms = -1.0f;
+  }
+  out->gs_ms = finite_or(has_win ? win.gs_ms : PerformanceMetrics::GetGSThreadAverageTime(), -1.0f);
+  out->ee_ms = finite_or(has_win ? win.ee_ms : static_cast<float>(PerformanceMetrics::GetCPUThreadAverageTime()), -1.0f);
+  out->upscale_multiplier = EmuConfig.GS.UpscaleMultiplier > 0.0f ? EmuConfig.GS.UpscaleMultiplier : 1.0f;
+  const RenderAPI api_kind = GSGetCurrentRenderAPI();
+  if (api_kind == RenderAPI::Metal) out->renderer = NEO_ARMSX2_RENDERER_METAL;
+  else if (api_kind == RenderAPI::Vulkan) out->renderer = NEO_ARMSX2_RENDERER_VULKAN;
+  else if (!GSIsHardwareRenderer()) out->renderer = NEO_ARMSX2_RENDERER_SOFTWARE;
+  else out->renderer = static_cast<int32_t>(GSGetCurrentRenderer());
+  out->jit_active = CHECK_EEREC ? 1u : 0u;
+  return 1;
+}
 
 const NeoARMSX2API api={sizeof(NeoARMSX2API),NEO_ARMSX2_ABI_VERSION,NEO_ARMSX2_SOURCE_REVISION,
   create_view,release_view,prepare,request_jit_detach,validate_jit,boot,request_stop,shutdown,paused,button,sticks,
@@ -708,7 +787,8 @@ const NeoARMSX2API api={sizeof(NeoARMSX2API),NEO_ARMSX2_ABI_VERSION,NEO_ARMSX2_S
   get_graphics_assets_json,set_shader_preset,set_performance_overlay,install_shader_pack,
   get_blending_accuracy_json,set_blending_accuracy,
   get_texture_replacements_json,set_texture_replacements,reload_texture_replacements,
-  set_texture_boot_preferences,expand_texture_archive};
+  set_texture_boot_preferences,expand_texture_archive,
+  get_graphics_settings_json,set_graphics_setting,get_stats};
 }
 extern "C" bool ARMSX2_IsIdleVMPrewarmResolved() { return false; } // No autonomous prewarm in NeoStation.
 extern "C" const NeoARMSX2API* NeoARMSX2_GetAPI(uint32_t version) {

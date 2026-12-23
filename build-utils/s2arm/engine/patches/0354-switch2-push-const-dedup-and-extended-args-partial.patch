@@ -1,0 +1,121 @@
+From 4a8f5c4ae71017592db56754877a92f95db4c6ee Mon Sep 17 00:00:00 2001
+From: dev <dev@local>
+Date: Tue, 8 Dec 2026 00:33:15 +0100
+Subject: [PATCH] nvn: deduplicate OP_PUSH_CONST bytes and extend partial arg
+ rebuild to Switch 2 stages/bindings
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m | 71 +++++++++++++++++++++++++++++++---
+ 1 file changed, 65 insertions(+), 6 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index d4a38b99e..d7f6906be 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -19951,6 +19951,51 @@ static int rb_args_decide(__unsafe_unretained NvShader *sh, int nvn_stage, int s
+     if (why == RB_ARGS_PARTIAL && g.dirty == RB_ARGS_CLEAN) g_rb_args_clean++;
+     return why;
+ }
++// Switch 2 extended partial argument rebuild (keeps rb_args_ubo.h & t_rb_args_ubo.c contracts untouched; disabled when S2A_RB_ARGS_UBO_ONLY != on):
++// Covers VS/FS/Object/Mesh stages, PUSH-only dirty draws, baseInstance without DRV0, and Switch 2 bindings (C1/SUPPORT/TEXP/SAMPP/ro-SBUFP/SBSZ/DRV2).
++static int rb_args_s2_can(__unsafe_unretained NvShader *sh, int nvn_stage, int size_abi, uint64_t ser0, uint64_t pkg0, uint8_t *out_causes) {
++    if (rb_args_ubo_mode() != RB_ARGS_MODE_ON) return 0;
++    if (!(nvn_stage == 0 || nvn_stage == 1 || (nvn_stage == 3 && g_args_object) || nvn_stage == 4)) return 0;
++    if (size_abi || sh->ab_ub || (nvn_stage == 1 && rs_on())) return 0;
++    if (passdump() || g_res_check_on || g_td_frame >= 0 || g_wd > 0 || g_fold_any || (rs_on() && rs_retain_on())) return 0;
++    if (!sh->ab_buf || !sh->rb_ab_cpu || sh->ab_pass != g_pass.serial || sh->ab_size_sub != g_sub_serial ||
++        sh->rb_ab_agen != g_arena_gen || sh->rb_ab_stage != nvn_stage || g_rb_args_owner[nvn_stage] != sh ||
++        sh->rb_ab_ser != ser0 || sh->rb_ab_pkg != pkg0) return 0;
++    uint8_t causes = (uint8_t)(g_rb_args_causes[nvn_stage] | (nvn_stage == 1 && g_fb_n && g_fb_seq == g_draw_seq ? RB_ARGS_C_FEEDBACK : 0));
++    if (causes & ~(uint8_t)(RB_ARGS_C_UNIFORM | RB_ARGS_C_PUSH)) return 0;
++    if (sh->rf.pool && (sh->ab_pgen != g_psnap_gen || !pool_gpu_settled())) return 0;
++    *out_causes = causes;
++    return 1;
++}
++static int rb_args_s2_skip(__unsafe_unretained NvShader *sh, const nvn_rbind *b, uint8_t causes) {
++    const int ubo_dirty = (causes & RB_ARGS_C_UNIFORM) != 0;
++    const int push_dirty = (causes & RB_ARGS_C_PUSH) != 0;
++    switch (b->kind) {
++        case NVN_RB_C1: case NVN_RB_SUPPORT: case NVN_RB_SAMP: case NVN_RB_SAMPT: case NVN_RB_SAMPI:
++        case NVN_RB_SAMPP: case NVN_RB_TEXP: case NVN_RB_SBSZ: case NVN_RB_DRV2: case NVN_RB_LB:
++        case NVN_RB_TEXD: case NVN_RB_SAMPD: case NVN_RB_TEXA: case NVN_RB_SAMPA: case NVN_RB_TBUF:
++            return 1;
++        case NVN_RB_TEX:
++            return !b->f1d && b->dtt != (uint8_t)MTLTextureTypeTextureBuffer;
++        case NVN_RB_SBUFP:
++            return !b->rw || (b->reg < 32 && (sh->sb_ro >> b->reg & 1));
++        case NVN_RB_IMG:
++            return !b->rw;
++        case NVN_RB_PUSH:
++            return !push_dirty;
++        case NVN_RB_SBUFQ:
++            return !push_dirty && !b->rw;
++        case NVN_RB_CBUF: case NVN_RB_UBOLEN: case NVN_RB_UBOP:
++        case NVN_RB_TEXU: case NVN_RB_SAMPU: case NVN_RB_TBUFU:
++            return !ubo_dirty;
++        case NVN_RB_IMGU: case NVN_RB_SBUFU:
++            return !ubo_dirty && !b->rw;
++        case NVN_RB_DRV0:
++            return !sh->rf.drv_read[0] || sh->ab_binst == g_draw_binst;
++        default:
++            return 0;
++    }
++}
+ // S2A_RB_ARGS_UBO_ONLY=check: the full walk's entries (slots) against the previous block's (prev) for every binding a partial rebuild would have kept, and no unnorm copy
+ //   where the previous block had none. A difference is an entry the partial rebuild would have handed to the GPU wrong: the process stops on it
+ static void rb_args_check(__unsafe_unretained NvShader *sh, int nvn_stage, const uint64_t *slots, const uint8_t *prev, NSUInteger arg_len, int ub_on) {
+@@ -19984,13 +20029,24 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+     uint64_t rb_ser0, rb_pkg0;
+     const int rb_why = rb_args_decide(sh, nvn_stage, size_abi, &rb_ser0, &rb_pkg0);
+     const int rb_chk = rb_why == RB_ARGS_PARTIAL && rb_args_ubo_mode() == RB_ARGS_MODE_CHECK, rb_part = rb_why == RB_ARGS_PARTIAL && !rb_chk;
+-    const uint8_t *const rb_prev = rb_why == RB_ARGS_PARTIAL ? sh->rb_ab_cpu : NULL;
++    uint8_t rb_s2_causes = 0;
++    const int rb_s2_part = !rb_part && !rb_chk && rb_args_s2_can(sh, nvn_stage, size_abi, rb_ser0, rb_pkg0, &rb_s2_causes);
++    if (rb_s2_part) {
++        int any_work = 0;
++        for (int i = 0; i < sh->rf.nb; i++) if (!rb_args_s2_skip(sh, &sh->rf.b[i], rb_s2_causes)) { any_work = 1; break; }
++        if (!any_work) {   // e.g. OP_PUSH_CONST dirtied this stage or baseInstance changed, but this shader reads none of those inputs
++            bind_args(en, nvn_stage, metal_vertex, sh->ab_buf, sh->ab_gpu, sh->ab_off, sh->rf.abi);
++            g_args_dirty[nvn_stage] = 0; g_rb_args_causes[nvn_stage] = 0; g_stat_args_reuse++;
++            return 1;
++        }
++    }
++    const uint8_t *const rb_prev = (rb_why == RB_ARGS_PARTIAL || rb_s2_part) ? sh->rb_ab_cpu : NULL;
+     if (size_abi) size_abi_begin(sh, nvn_stage);
+     uint32_t ubw[3] = {0, 0, 0};   // #968: this draw's s2a_flags.y / z / w (ub_note)
+     int p65_ul = 0, p65_hit = 0, p65_reg = 0, p65_k = 0; uint64_t p65_tb = 0, p65_av = 0;
+     int ul_aid = -1; uint64_t ubcap[NVN_UBOLEN_N]; for (int r = 0; r < NVN_UBOLEN_N; r++) ubcap[r] = UINT64_MAX;   // P1-65: bytes behind each uniform slot's pointer this draw (CBUF branch); the table is filled after the loop   // audit #1534 P1-65 probe: the shader has a bounds table / which risk points this table hit (1 widen copy, 2 pool end) / first hit
+     uint64_t slots[NVN_REFL_MAXARG]; memset(slots, 0, arg_len < sizeof slots ? arg_len : sizeof slots);   // only the bytes that are copied out (they used to be zeroed in full, before the reuse check too)
+-    if (rb_part) memcpy(slots, rb_prev, arg_len < sizeof slots ? arg_len : sizeof slots);   // RewindBox (patch 0325): every entry as the previous block has it; the walk writes the ones it does not keep
++    if (rb_part || rb_s2_part) memcpy(slots, rb_prev, arg_len < sizeof slots ? arg_len : sizeof slots);   // RewindBox (patch 0325 + Lot 3): copy kept entries from previous block
+     #define USE(r, u) do { (void)(u); if (__builtin_expect(g_res_check_on, 0)) res_check((r), sh->key, reg); } while (0)
+     // DM_NVN_PASSDUMP: on the first new encode per pass per stage, records the shader key (K) and the actual source of each binding (B: UBO address / length / first 4 floats, texture ID and serial, or "dummy")
+     static uint64_t bl_pass[6]; static int bl_all = -1; if (bl_all < 0) bl_all = getenv("DM_NVN_PASSDUMP_ALL") != NULL;   // Record on every new encode (otherwise only the first time per pass per stage)
+@@ -19999,7 +20055,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+     pthread_mutex_lock(&g_rmu);   // The texture / sampler registration tables may be being grown or rewritten by the game thread
+     for (int i = 0; i < sh->rf.nb; i++) {
+         const nvn_rbind *b = &sh->rf.b[i];
+-        if (rb_part && rb_args_kept(b->kind, b->f1d, b->dtt)) continue;   // RewindBox (patch 0325): a rebuild in part keeps this entry (rb_args_ubo.h): nothing it reads has changed since the block it was copied from
++        if ((rb_part && rb_args_kept(b->kind, b->f1d, b->dtt)) || (rb_s2_part && rb_args_s2_skip(sh, b, rb_s2_causes))) continue;
+         int reg = b->reg, aid = b->aid;
+         if (b->kind == NVN_RB_GEOMETRY) { slots[aid] = g_geo_bind[reg]; continue; }
+         if (b->kind == NVN_RB_UVX) { slots[aid] = uvx_fill(sh, nvn_stage); continue; }   // S2Arm widen 16:9 sampling remap (see uvx_fill)
+@@ -20808,9 +20864,12 @@ static int state_op(uint32_t op, const void *a, uint32_t size) {
+         case OP_PUSH_CONST: case OP_PUSH_CONST_PTR: { const p_push_const *pc = a; int c = pc->compute ? 1 : 0;
+             const void *src = op == OP_PUSH_CONST ? (const void *)(pc + 1) : (const void *)(uintptr_t)((const p_push_const_ptr *)a)->data;
+             if (pc->offset + pc->size > NVN2_PUSH_BYTES || !src) break;
+-            memcpy(S.push[c][pc->slot & (NVN2_PUSH_SLOTS - 1)] + pc->offset, src, pc->size); S.push_ver[c][pc->slot & (NVN2_PUSH_SLOTS - 1)] = ++g_push_seq;
+-            if (c) g_args_dirty[5] = 1; else memset(g_args_dirty, 1, 5);
+-            for (int st = c ? 5 : 0; st < (c ? 6 : 5); st++) rb_args_cause(st, RB_ARGS_C_PUSH);   // RewindBox (patch 0325): for the [rb-args] line, as the notes below
++            uint8_t *dst = S.push[c][pc->slot & (NVN2_PUSH_SLOTS - 1)] + pc->offset;
++            if (memcmp(dst, src, pc->size)) {   // upstream e0c0a71ba: skip dirtying when pushed bytes are unchanged
++                memcpy(dst, src, pc->size); S.push_ver[c][pc->slot & (NVN2_PUSH_SLOTS - 1)] = ++g_push_seq;
++                if (c) g_args_dirty[5] = 1; else memset(g_args_dirty, 1, 5);
++                for (int st = c ? 5 : 0; st < (c ? 6 : 5); st++) rb_args_cause(st, RB_ARGS_C_PUSH);
++            }
+             break; }
+         case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: { int tex = op == OP_SET_TEX_POOL, b = nvn_dpool_base(((const p_set_pool *)a)->pool, tex);
+             if (b != (tex ? S.tex_base : S.samp_base)) { if (tex) S.tex_base = b; else S.samp_base = b; args_dirty_all(); rb_args_cause_all(RB_ARGS_C_HANDLES); }   // RewindBox (patch 0325): rb_args_cause*, for the [rb-args] line
+-- 
+2.55.0.windows.5
+

@@ -1,0 +1,577 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -7664,10 +7664,46 @@
+     return atomic_load_explicit(&thermal, memory_order_relaxed);
+ }
+ static rb_thermal_interval rb_interval_heat;
++// Bulk prewarm only. Use GPU completions and the game's own period. Never
++// change presentation, guest timing, resolution, archive writes or draw waits.
++extern int nvn_present_fps(void) __attribute__((weak_import));
++static _Atomic int g_rb_bulk_busy;
++static unsigned g_rb_bulk_votes;    // single present thread, reset on session start
++static int g_rb_bulk_fps;
++static int rb_bulk_busy(void) {
++    return atomic_load_explicit(&g_rb_bulk_busy,memory_order_relaxed);
++}
++static void rb_bulk_sample(uint64_t frame) {
++    if (frame < RB_HEAT_SAMPLES + 8 || frame % RB_HEAT_SAMPLES || !nvn_present_fps || !nvn2_on()) return;
++    int fps = nvn_present_fps();
++    if (fps != g_rb_bulk_fps || fps <= 0) {
++        g_rb_bulk_fps = fps;
++        g_rb_bulk_votes = 0;
++        atomic_store_explicit(&g_rb_bulk_busy,0,memory_order_relaxed);
++        return;
++    }
++    const double period = 1000.0 / fps;
++    int busy = rb_bulk_busy(), valid = 0, votes = 0;
++    for (unsigned j = 0; j < RB_HEAT_SAMPLES; ++j) {
++        double ms = nvn_be_gpu_ms(frame - 8 - j);
++        if (!(ms > 0)) continue;
++        ++valid;
++        votes += busy ? ms < period * 0.78 : ms >= period * 0.90;
++    }
++    // Two disjoint windows and a dead band keep single cold misses from
++    // switching the plan. A missing measurement is never a vote for recovery.
++    if (valid < RB_HEAT_SAMPLES * 3 / 4 || votes * 4 < valid * 3) {
++        g_rb_bulk_votes = 0;
++    } else if (++g_rb_bulk_votes >= 2) {
++        g_rb_bulk_votes = 0;
++        atomic_store_explicit(&g_rb_bulk_busy,!busy,memory_order_relaxed);
++    }
++}
+ // Called by the present thread. Read completed frames, sufficiently far behind
+ // the current one; missing samples leave the current decision intact.
+ int nvn_rb_native_thermal_interval(uint64_t frame) {
+     if (!rb_thermal_pacing()) return 0;
++    rb_bulk_sample(frame);
+     if (frame >= RB_HEAT_SAMPLES + 4 && frame % 30 == 0) {
+         int user = nvn_fps_limit(), thermal = rb_cached_thermal();
+         double p95 = -1;
+@@ -14080,7 +14116,9 @@
+ static NvShader *shader_build(NSString *pc, int stage, int layer, int depth_zero) {
+     return shader_build_attempt(pc, stage, layer, depth_zero, 1);
+ }
+-static NvShader *shader_load_depth(NSString *pc, int stage, int layer, int depth_zero, int *built, uint64_t *wait_ns) {
++// Only consumers that need a shader object must join an existing builder.
++static NvShader *rb_shader_load_depth(NSString *pc, int stage, int layer, int depth_zero,
++                                      int *built, uint64_t *wait_ns, BOOL hint) {
+     if (built) *built = 0;
+     if (wait_ns) *wait_ns = 0;
+     NSString *identity = shader_identity(pc, stage, layer, depth_zero);
+@@ -14093,6 +14131,7 @@
+     }
+     ShaderFlight *flight = g_shader_flights[identity];
+     if (flight) {
++        if (hint) { os_unfair_lock_unlock(&g_shader_lock); return nil; }
+         if (flight->low_qos && (on_sub_thread() || t_rb_msl_urgent) && rb_flight_hedge_on()) {
+             flight = nil;
+         } else {
+@@ -14117,6 +14156,11 @@
+         }
+         flight = g_shader_flights[identity];
+         if (flight) {
++            if (hint) {
++                os_unfair_lock_unlock(&g_shader_lock);
++                rb_msl_bg_leave();
++                return nil;
++            }
+             atomic_fetch_add_explicit(&g_shader_waits, 1, memory_order_relaxed);
+             rb_msl_bg_leave();
+             uint64_t elapsed = flight_wait_locked(flight);
+@@ -14147,6 +14191,12 @@
+     os_unfair_lock_unlock(&g_shader_lock);
+     if (bg_gated) rb_msl_bg_leave();
+     return published;
++}
++static NvShader *shader_load_depth(NSString *pc, int stage, int layer, int depth_zero, int *built, uint64_t *wait_ns) {
++    return rb_shader_load_depth(pc,stage,layer,depth_zero,built,wait_ns,NO);
++}
++static NvShader *rb_shader_hint(NSString *pc, int stage, int depth, int *built) {
++    return rb_shader_load_depth(pc,stage,0,depth,built,NULL,YES);
+ }
+ static NvShader *shader_load(NSString *pc, int stage, int layer) {
+     return shader_load_depth(pc, stage, layer, stage_depth_moded(stage) && atomic_load(&g_depth_zero), NULL, NULL);
+@@ -18259,7 +18309,7 @@
+                 (!blocked || (on_worker && rb_metal_working_room() && rb_lowva_shader_ok(0))) &&
+                 rb_claim_scene_msl();
+             if (claimed) t_rb_msl_urgent = 1;
+-            if (shader_load_depth(key,stage,0,depth,NULL,NULL)) {
++            if (rb_shader_hint(key,stage,depth,NULL)) {
+                 atomic_fetch_add(&g_shurg_n,1);
+                 atomic_fetch_add(&g_shurg_ns,bp_now()-start);
+             }
+@@ -18500,6 +18550,7 @@
+ static int rb_code_set(const uint8_t *c, uint32_t n) { for (uint32_t i = 0; i < n && i < 64; i++) if (c[i]) return 1; return 0; }   // the first bytes not all zero: code the game has filled in
+ static int rb_addr_mapped(uint64_t a, uint64_t len) { a = nvn_ga2ca(a); pthread_mutex_lock(&g_mu); int i = pool_find(a, len); pthread_mutex_unlock(&g_mu); return i >= 0; }   // nvn_be_addr's lookup, without making the pool resident
+ static int rb_ios_prewarm_headroom_ok(void);
++extern int dm_shader_ahead_result(const char *, uint64_t, const void *) __attribute__((weak_import));
+ #include "rb_registration.inc"
+ // Bind hints use owned bytes. The guest never enters map/archive initialization,
+ // the runtime map mutex, a prewarm lane, or the pipeline promotion queue.
+@@ -18519,7 +18570,7 @@
+         const uint8_t *shader = ctl + snapshot.length - nvn2_code_len(ctl);
+         uint64_t code = (uint64_t)(uintptr_t)shader;
+         uint8_t md[8]; char hx[17];
+-        nvn2_key(ctl, shader, md);
++        if (!nvn2_key(ctl, shader, md)) continue;
+         for (int b = 0; b < 8; b++) snprintf(hx + 2 * b, 3, "%02x", md[b]);
+         rb_ref_stage_hint(hx);
+         NSString *k = @(hx), *packed = g_shmap[k], *stage = packed ?: shmap_rt_get(k);
+@@ -18533,9 +18584,11 @@
+                 boundMesh = [k stringByAppendingString:@"_b"];
+         }
+         if (!stage) {
+-            if (observedLive && dm_shader_ahead) {
+-                dm_shader_ahead(hx, code, ctl);
+-                atomic_fetch_add_explicit(&g_rb_bound_xl, 1, memory_order_relaxed);
++            if (observedLive && dm_shader_ahead_result) {
++                int r = dm_shader_ahead_result(hx, code, ctl);
++                if (r > 0) atomic_fetch_add_explicit(r == 1 ? &g_rb_bound_xl : &g_rb_bound_re, 1, memory_order_relaxed);
++                else if (r < 0 && rb_pacing_setting(&g_rb_register_option,"S2A_RB_REGISTER_LIBRARIES"))
++                    rb_register_snapshot(snapshot, (uint32_t)(shader - ctl), md, dz);
+             } else {
+                 int r = dm_shader_bound(hx, code, ctl);
+                 if (r) atomic_fetch_add_explicit(r == 1 ? &g_rb_bound_xl : &g_rb_bound_re, 1, memory_order_relaxed);
+@@ -19067,15 +19120,22 @@
+                 break;
+             }
+         }
+-        if (registered && g_wu_q.count) {
++        BOOL fairUrgentBusy = background && !required && rb_warm_fair_floor && rb_cached_thermal() >= 1 &&
++            (atomic_load_explicit(&g_rb_fair_session_busy, memory_order_acquire) || rb_disk_observed_busy() ||
++             atomic_load_explicit(&g_rb_burst_live, memory_order_relaxed) > 0);
++        if (registered && !fairUrgentBusy && g_wu_q.count) {
+             i = g_wu_q.firstObject.longValue;
+             [g_wu_q removeObjectAtIndex:0];
+         }
+         BOOL yieldToRegistration = specYield && i < 0 && ((w != 0 && g_wu_q.count) || observedBusy);
+-        BOOL fairUrgentBusy = background && rb_warm_fair_floor && rb_cached_thermal() >= 1 &&
+-            (atomic_load_explicit(&g_rb_fair_session_busy, memory_order_acquire) || rb_disk_observed_busy() ||
+-             atomic_load_explicit(&g_rb_burst_live, memory_order_relaxed) > 0);
+-        BOOL defer = (!capacity && !startupPrimary && g_wu_q.count) || yieldToRegistration || fairUrgentBusy;
++        // Preserve the cursor and the priority queue. Already registered
++        // pairs and predicted successors still run while the GPU is busy.
++        BOOL pauseBulk = background && !required && i < 0 && rb_bulk_busy() &&
++            !g_wu_q.count && !atomic_load_explicit(&g_rb_next_row,memory_order_relaxed) &&
++            !atomic_load_explicit(&g_rb_draw_route_pending,memory_order_relaxed) &&
++            !atomic_load_explicit(&g_course_hints,memory_order_relaxed) && !rb_ref_path();
++        BOOL defer = i < 0 && ((!capacity && !startupPrimary && g_wu_q.count) ||
++                               yieldToRegistration || fairUrgentBusy || pauseBulk);
+         int drained = required ? i < 0 && (!atomic_load(&g_wu_required_remaining) || atomic_load(next) >= n)
+                                : i < 0 && !g_wu_q.count && (atomic_load(next) >= n || (c && !atomic_load(&g_wu_remaining)));
+         os_unfair_lock_unlock(&g_wu_lock);
+@@ -23969,8 +24029,7 @@
+     NSString *idn = shader_identity(pc, st, 0, depth);
+     os_unfair_lock_lock(&g_shader_lock);
+     ShaderFlight *existing = g_shader_flights[idn];
+-    BOOL ready = g_shcache[idn] != nil ||
+-        (existing != nil && !(urgent && rb_flight_hedge_on() && existing->low_qos));
++    BOOL ready = g_shcache[idn] != nil || existing != nil;
+     os_unfair_lock_unlock(&g_shader_lock);
+     if (ready) return 0;
+     os_unfair_lock_lock(&g_shpre_mu);
+@@ -24022,10 +24081,10 @@
+                 if (urgent) {
+                     int prev_urgent = t_rb_msl_urgent;
+                     t_rb_msl_urgent = 1;
+-                    (void)shader_load_depth(pc, st, 0, depth, NULL, NULL);
++                    (void)rb_shader_hint(pc, st, depth, NULL);
+                     t_rb_msl_urgent = prev_urgent;
+                 } else {
+-                    (void)shader_load_depth(pc, st, 0, depth, NULL, NULL);
++                    (void)rb_shader_hint(pc, st, depth, NULL);
+                 }
+             }
+             os_unfair_lock_lock(&g_shpre_mu);
+diff --git a/graphics/nvn/host/dsh_miss.inc b/graphics/nvn/host/dsh_miss.inc
+--- a/graphics/nvn/host/dsh_miss.inc
++++ b/graphics/nvn/host/dsh_miss.inc
+@@ -602,7 +602,13 @@
+ //   alone). IPA 765: 5 of the 48 translations on the submit thread were compute stages (65.6 ms and 53.8 ms the longest). S2A_RB_CS_AHEAD=0: vertex and pixel only, as before
+ static int dsh_cs_ahead_on(void) { static _Atomic int v = -1; int r = atomic_load(&v); if (r < 0) { const char *e = getenv("S2A_RB_CS_AHEAD"); r = !(e && !strcmp(e, "0")); atomic_store(&v, r); } return r; }
+ static int dsh_ahead_(const char *k16, uint64_t code, const void *control, int bound);
+-void dm_shader_ahead(const char *k16, uint64_t code, const void *control) { (void)dsh_ahead_(k16, code, control, 0); }   // RewindBox (patch 0069): the lookahead (nvn_mtl.m prog_peek)
++// Keep the public hook unchanged. A bound snapshot can recover a refused
++// observed slot without queuing an unbounded legacy translation.
++__attribute__((visibility("hidden")))
++int dm_shader_ahead_result(const char *k16, uint64_t code, const void *control) {
++    return dsh_ahead_(k16, code, control, 0);
++}
++void dm_shader_ahead(const char *k16, uint64_t code, const void *control) { (void)dm_shader_ahead_result(k16, code, control); }   // RewindBox (patch 0069): the lookahead (nvn_mtl.m prog_peek)
+ int dm_shader_bound(const char *k16, uint64_t code, const void *control) { return dsh_ahead_(k16, code, control, 1); }   // RewindBox (patch 0069): the game's bind (nvn_mtl.m nvn_be_prog_bound): control and code read just now
+ // A cancelled ProgramSetShaders guess remains in the legacy "seen" history.
+ // A real command retries from its own owned bytes even if that happened at Fair.
+@@ -657,7 +663,7 @@
+         if (!dsh_observed[i].bytes && slot<0) slot=(int)i;
+     }
+     if (slot<0 || !bytes || bytes>(8u<<20)-dsh_observed_bytes) {
+-        pthread_mutex_unlock(&dsh_observed_mu); return 0;
++        pthread_mutex_unlock(&dsh_observed_mu); return -1;
+     }
+     dsh_observed[slot].bytes=bytes; memcpy(dsh_observed[slot].key,hash,8); dsh_observed_bytes+=bytes;
+     pthread_mutex_unlock(&dsh_observed_mu);
+@@ -672,6 +678,8 @@
+                 mkdir(path,0755);
+                 dsh_dump(name,data,nctl,(uint64_t)(uintptr_t)(data+nctl),ncode);
+                 dsh_comp_fn comp=dsh_comp();
++                dsh_yield_late();
++                if (nvn_be_stopping()) comp = NULL;
+                 uint64_t start=now_ns();
+                 // dsh_comp_locked rechecks the versioned files under the same translator
+                 // mutex as synchronous demand, eager binds, and optional retranslation.
+@@ -698,7 +706,7 @@
+         dsh_observed[slot].bytes=0; dsh_observed_bytes-=bytes;
+         pthread_mutex_unlock(&dsh_observed_mu);
+     } else atomic_fetch_add(&g_dsh_ahead_n,1);
+-    return accepted;
++    return accepted ? 1 : -1;
+ }
+ static int dsh_ahead_(const char *k16, uint64_t code, const void *control, int bound) {   // RewindBox (patch 0069): bound = 1 from a bind; → 1 queued, 2 an earlier run's translation taken, 0 neither
+     if (!dsh_ahead_on() || !nvn2_on()) return 0;
+@@ -774,7 +782,8 @@
+     int stored = -1;
+     if (!dsh_current_stage(out,key,&stored)) {
+         dsh_comp_fn compile = dsh_comp();
+-        if (!compile || (mkdir(out,0755) && errno != EEXIST) ||
++        dsh_yield_late();
++        if (!compile || nvn_be_stopping() || (mkdir(out,0755) && errno != EEXIST) ||
+             dsh_comp_locked(compile,key,stage,code,ncode,control,nctl,out) ||
+             !dsh_current_stage(out,key,&stored)) return 0;
+     }
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -57,6 +57,7 @@
+     if (g_rb_disk_q) dispatch_group_async(prefetch_done,g_rb_disk_q,^{});
+     if (g_rb_bind_q) dispatch_group_async(prefetch_done,g_rb_bind_q,^{});
+     if (g_rb_registration_q) dispatch_group_async(prefetch_done,g_rb_registration_q,^{});
++    if (g_rb_registration_msl_q) dispatch_group_async(prefetch_done,g_rb_registration_msl_q,^{});
+     if (g_rb_export_q) dispatch_group_async(prefetch_done,g_rb_export_q,^{});
+     if (g_rb_startup_q) dispatch_group_async(prefetch_done,g_rb_startup_q,^{});
+     os_unfair_lock_unlock(&g_shpre_mu);
+@@ -412,6 +413,8 @@
+     rb_profile_retire();
+     rb_uniform_reset();
+     rb_interval_heat = (rb_thermal_interval){0};
++    g_rb_bulk_votes = 0; g_rb_bulk_fps = 0;
++    atomic_store(&g_rb_bulk_busy,0);
+     atomic_store(&rb_apple_session,0); atomic_store(&rb_tile_policy,0);
+     par_retire_session();
+     atomic_store(&g_sub_thread_set, 0);
+diff --git a/graphics/nvn/gfx/nvn/rb_stage_disk.inc b/graphics/nvn/gfx/nvn/rb_stage_disk.inc
+--- a/graphics/nvn/gfx/nvn/rb_stage_disk.inc
++++ b/graphics/nvn/gfx/nvn/rb_stage_disk.inc
+@@ -126,7 +126,7 @@
+                 if (fu_yield_on() && atomic_load(&g_fu_waiting)) fu_yield_wait();
+                 if (!rb_ios_prewarm_headroom_ok()) break;
+                 uint64_t ticket = atomic_load(&g_spec_gate.epoch);
+-                if (dm_focus_now() == 1 &&
++                if (dm_focus_now() == 1 && !rb_bulk_busy() &&
+                     atomic_load(&g_wp_phase) != WARM_FRONT &&
+                     !atomic_load(&g_fu_waiting) &&
+                     (!listed || (!rb_disk_observed_busy() &&
+diff --git a/graphics/nvn/gfx/nvn/rb_registration.inc b/graphics/nvn/gfx/nvn/rb_registration.inc
+--- a/graphics/nvn/gfx/nvn/rb_registration.inc
++++ b/graphics/nvn/gfx/nvn/rb_registration.inc
+@@ -6,7 +6,10 @@
+                                           const uint8_t *,uint32_t) __attribute__((weak_import));
+ #include "rb_registration_plan.h"
+ #include <dirent.h>
+-static dispatch_queue_t g_rb_registration_q;
++// Only the first lane owns guest snapshots. The second takes immutable Metal
++// identities. Both enqueue under g_shpre_mu and participate in the stop drain.
++static dispatch_queue_t g_rb_registration_q, g_rb_registration_msl_q;
++static unsigned g_rb_registration_extra;   // translation only, no Metal permit
+ static NSMutableSet<NSString *> *g_rb_registering; // protected by g_shpre_mu
+ static rb_reg_known g_rb_registered;               // protected by g_shpre_mu
+ static size_t g_rb_registration_bytes;
+@@ -20,13 +23,10 @@
+ // RewindBox (patch 0311): the lane prepares a stage only while the game
+ // registers a few at a time (rb_reg_verdict). The session after patch 0308
+ // (2,048 places, two lanes) compiled 4,240 stage libraries from source,
+-// 1,905 s of compiler time at 400 to 1,300 ms each, all session long; the
+-// cold prewarm, which yields while the lane holds work, prepared no pipeline
+-// from frame 300 to 1200, and the first course compiled 60 libraries on the
+-// submit thread in one 24-second frame. A stage in a burst is left to the
+-// prewarm's recorded rows and to its first draw: counted known when its
+-// translation is on disk, deferred when not. dropped counts only the byte bound.
+-enum { RB_REGISTRATION_TRICKLE = 16 };
++// 1,905 s of compiler time. Keep that Metal budget unchanged. At most eight
++// extra cold graphics inputs can use the SAME serial translator and byte pool
++// while Metal is behind. These do not hold up the recorded PSO prewarm.
++enum { RB_REGISTRATION_TRICKLE = 16, RB_REGISTRATION_XL = 8 };
+ static _Atomic uint64_t g_rb_registration_dropped, g_rb_registration_known, g_rb_registration_deferred;
+ // Whether the stage's shader is already in the cache, whoever built it. Read
+ // only once the stage map is loaded: a registration never loads it itself.
+@@ -41,36 +41,39 @@
+     os_unfair_lock_unlock(&g_shader_lock);
+     return loaded;
+ }
+-// The translations already on disk, read once a session from the folder's
+-// names at the first burst (rb_reg_translation_name): no file is opened.
+-static rb_reg_known g_rb_translated;               // protected by g_rb_translated_mu
+-static int g_rb_translated_read;                   // protected by g_rb_translated_mu
+-static pthread_mutex_t g_rb_translated_mu = PTHREAD_MUTEX_INITIALIZER;
+-static int rb_registered_translated(const uint8_t key[8]) {
+-    pthread_mutex_lock(&g_rb_translated_mu);
+-    if (!g_rb_translated_read) {
+-        g_rb_translated_read = 1;
+-        const char *dir = getenv("DM_MSL_FALLBACK");
+-        DIR *folder = dir && *dir && strcmp(dir,"/dev/null") ? opendir(dir) : NULL;
+-        if (folder) {
+-            for (struct dirent *entry; (entry = readdir(folder));) {
+-                uint64_t id;
+-                if (rb_reg_translation_name(entry->d_name,&id)) rb_reg_known_add(&g_rb_translated,id);
+-            }
+-            closedir(folder);
+-        }
+-        MLOG("[rb-bind-ahead] translations_on_disk=%u",g_rb_translated.count);
+-    }
+-    int known = rb_reg_known_has(&g_rb_translated,rb_reg_identity(key,0));
+-    pthread_mutex_unlock(&g_rb_translated_mu);
+-    return known;
+-}
+-static void rb_registration_reset(void) {   // the session is stopped: no registration runs
++// This directory inventory is a hint, never a validity check. Build it on the
++// Metal lane, concurrently with translation. Burst accounting needs only the
++// 64-bit keys while this one scan is outstanding, never code or guest pointers.
++static rb_reg_known g_rb_translated;
++static int g_rb_translated_started, g_rb_translated_read;  // g_shpre_mu
++static uint64_t g_rb_reg_pending[4096];
++static unsigned g_rb_reg_pending_n;
++static void rb_reg_index(void) {
++    const char *dir = getenv("DM_MSL_FALLBACK");
++    DIR *folder = dir && *dir && strcmp(dir,"/dev/null") ? opendir(dir) : NULL;
++    if (folder) {
++        for (struct dirent *entry; !nvn_be_stopping() && (entry = readdir(folder));) {
++            uint64_t id;
++            if (rb_reg_translation_name(entry->d_name,&id)) rb_reg_known_add(&g_rb_translated,id);
++        }
++        closedir(folder);
++    }
++    os_unfair_lock_lock(&g_shpre_mu);
++    g_rb_translated_read = 1;
++    unsigned n = g_rb_reg_pending_n;
++    os_unfair_lock_unlock(&g_shpre_mu);
++    // After publication both tables are immutable until session drain.
++    unsigned known = 0;
++    for (unsigned i = 0; i < n; ++i) known += rb_reg_known_has(&g_rb_translated,g_rb_reg_pending[i]);
++    atomic_fetch_add(&g_rb_registration_known,known);
++    atomic_fetch_add(&g_rb_registration_deferred,n-known);
++    MLOG("[rb-bind-ahead] translations_on_disk=%u",g_rb_translated.count);
++}
++static void rb_registration_reset(void) {   // both queues drained
+     memset(&g_rb_registered, 0, sizeof g_rb_registered);
+-    pthread_mutex_lock(&g_rb_translated_mu);
+     memset(&g_rb_translated, 0, sizeof g_rb_translated);
+-    g_rb_translated_read = 0;
+-    pthread_mutex_unlock(&g_rb_translated_mu);
++    g_rb_reg_pending_n = 0;
++    g_rb_translated_read = g_rb_translated_started = 0;
+     atomic_store(&g_rb_registration_dropped, 0); atomic_store(&g_rb_registration_known, 0);
+     atomic_store(&g_rb_registration_deferred, 0);
+ }
+@@ -92,20 +95,46 @@
+     memcpy(payload, ctl, nctl);
+     return snapshot;
+ }
+-static void rb_register_shader(const NVNshaderData *sd, int depth) {
+-    uint8_t control[NVN2_CTL_COPY];
+-    uint32_t nctl, ncode;
+-    if (!rb_read_stage_header(sd, control, &nctl, &ncode) || !rb_addr_mapped(sd->data, ncode)) return;
+-    if (atomic_load(&g_shpre_stopping) || !rb_lowva_shader_ok(0)) return;
++static BOOL rb_reg_allowed(int ecore) {
++    return !nvn_be_stopping() && rb_lowva_shader_ok(0) && (!ecore ||
++        (rb_cached_thermal() <= 1 && rb_ios_prewarm_headroom_ok() && rb_metal_working_room()));
++}
++static void rb_reg_finish(NSString *identity, uint64_t settled_id, BOOL settled, BOOL extra) {
++    os_unfair_lock_lock(&g_shpre_mu);
++    [g_rb_registering removeObject:identity];
++    if (settled) rb_reg_known_add(&g_rb_registered,settled_id);
++    if (extra) --g_rb_registration_extra;
++    BOOL idle = !extra && --g_rb_registration_count == 0;
++    os_unfair_lock_unlock(&g_shpre_mu);
++    if (idle) RB_OBSERVED_IDLE();
++}
++// A failed or already in-flight build is not marked settled. The original
++// draw is still responsible for resolving exact bytes, depth and variants.
++static void rb_reg_compile(NSString *key, NSString *identity, uint64_t settled_id,
++                           int st, int depth, int ecore) {
++    if (fu_yield_on() && atomic_load(&g_fu_waiting)) fu_yield_wait();
++    BOOL settled = NO;
++    if (rb_reg_allowed(ecore)) {
++        NSString *pc = [key stringByAppendingString:@"_b"];
++        int built = 0;
++        uint64_t before = t_rb_msl_n;
++        if (shader_loadable(pc) && rb_shader_hint(pc,st,stage_depth_moded(st) && depth,&built)) {
++            settled = YES;
++            if (built) atomic_fetch_add(&g_rb_registration_loaded,1);
++        }
++        atomic_fetch_add(&g_rb_registration_msl,t_rb_msl_n-before);
++    }
++    rb_reg_finish(identity,settled_id,settled,NO);
++}
++static void rb_register_snapshot(NSData *snapshot, uint32_t nctl, const uint8_t digest[8], int depth) {
++    const size_t bytes = snapshot.length, limit = 8u << 20;
++    if (bytes <= nctl || nctl < 0xd8 || nctl > NVN2_CTL_COPY || bytes > limit ||
++        nvn_be_stopping() || !rb_lowva_shader_ok(0)) return;
++    const uint32_t ncode = (uint32_t)(bytes-nctl);
++    const uint8_t *payload = snapshot.bytes;
++    if (!payload || !nvn2_ctl(payload) || nvn2_code_len(payload) != ncode) return;
+     const int ecore = rb_ecore_shaders_on();
+-    const size_t bytes = (size_t)nctl + ncode, limit = 8u << 20;
+-    // The identity comes first: it tells a stage the lane has already served.
+-    // The copy is one stage, 8 MiB at most, per registering game thread.
+-    NSData *snapshot = rb_stage_snapshot(sd, control, nctl, ncode);
+-    const uint8_t *payload = snapshot.bytes;
+-    if (!payload) return;
+-    uint8_t digest[8];
+-    nvn2_key(payload,payload+nctl,digest);
++    const uint64_t translation_id = rb_reg_identity(digest,0);
+     char hex[17];
+     for (int i=0;i<8;++i) snprintf(hex + 2*i,3,"%02x",digest[i]);
+     NSString *key = @(hex);
+@@ -128,39 +157,55 @@
+                                  [g_rb_registering containsObject:identity],
+                                  g_rb_registration_count,trickle,
+                                  bytes,g_rb_registration_bytes,limit);
+-    if (verdict != RB_REG_ADMIT) {
++    BOOL extra = NO;
++    if (verdict == RB_REG_BURST) {
++        BOOL known = g_rb_translated_read && rb_reg_known_has(&g_rb_translated,translation_id);
++        if (!known && g_rb_translated_read && g_rb_registration_extra < RB_REGISTRATION_XL && !rb_bulk_busy() &&
++            payload[0x56] != 5 && bytes <= limit - g_rb_registration_bytes &&
++            !atomic_load(&g_fu_waiting) && rb_cached_thermal() == 0 && rb_metal_working_room() &&
++            atomic_load_explicit(&g_wp_phase,memory_order_relaxed) != WARM_FRONT) {
++            extra = YES;
++        } else {
++            if (!g_rb_translated_read && g_rb_reg_pending_n < sizeof g_rb_reg_pending / sizeof *g_rb_reg_pending)
++                g_rb_reg_pending[g_rb_reg_pending_n++] = translation_id;
++            else atomic_fetch_add(known ? &g_rb_registration_known : &g_rb_registration_deferred,1);
++            os_unfair_lock_unlock(&g_shpre_mu);
++            return;
++        }
++    } else if (verdict != RB_REG_ADMIT) {
+         unsigned waiting = g_rb_registration_count;
+         os_unfair_lock_unlock(&g_shpre_mu);
+         if (verdict == RB_REG_KNOWN) atomic_fetch_add(&g_rb_registration_known,1);
+-        else if (verdict == RB_REG_BURST) {
+-            if (rb_registered_translated(digest)) atomic_fetch_add(&g_rb_registration_known,1);
+-            else atomic_fetch_add(&g_rb_registration_deferred,1);
+-        } else if (verdict == RB_REG_FULL) {
++        else if (verdict == RB_REG_FULL) {
+             uint64_t dropped = atomic_fetch_add(&g_rb_registration_dropped,1) + 1;
+             if (!(dropped & (dropped-1))) MLOG("[rb-bind-ahead] dropped=%llu waiting=%u stage_bytes=%zu",
+                 (unsigned long long)dropped,waiting,bytes);
+         }
+         return;
+     }
+-    g_rb_registration_bytes += bytes; ++g_rb_registration_count;
++    g_rb_registration_bytes += bytes;
++    if (extra) ++g_rb_registration_extra;
++    else ++g_rb_registration_count;
+     const qos_class_t rqos = rb_ecore_shader_qos();
+     if (!g_rb_registration_q) {
+-        g_rb_registration_q = dispatch_queue_create("s2a.nvn2.register",
+-            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,rqos,0));
++        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,rqos,0);
++        g_rb_registration_q = dispatch_queue_create("s2a.nvn2.register",attr);
++        g_rb_registration_msl_q = dispatch_queue_create("s2a.nvn2.register.msl",attr);
+         g_rb_registering = [NSMutableSet set];
+     }
++    if (!g_rb_translated_started) {
++        g_rb_translated_started = 1;
++        dispatch_async(g_rb_registration_msl_q, ^{ @autoreleasepool { rb_reg_index(); } });
++    }
+     [g_rb_registering addObject:identity];
+-    uint64_t queued = atomic_fetch_add(&g_rb_registration_queued,1) + 1;
+-    dispatch_queue_t target_q = g_rb_registration_q;
++    uint64_t queued = extra ? 0 : atomic_fetch_add(&g_rb_registration_queued,1) + 1;
+     dispatch_block_t work = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS, rqos, 0, ^{ @autoreleasepool {
+-        // A first use the submit thread waits for goes first: the lane takes its
+-        // next stage after it, as a warm worker does (fu_yield_wait).
+-        if (fu_yield_on() && atomic_load(&g_fu_waiting)) fu_yield_wait();
+-        // Settled: the stage is loaded, or it is one this lane never builds.
+-        // A failed translation or build is tried again at the next registration.
+-        BOOL settled = NO;
+-        const BOOL allow_spec = rb_lowva_shader_ok(0) && (!ecore || (rb_cached_thermal() <= 1 && rb_ios_prewarm_headroom_ok() && rb_metal_working_room()));
+-        if (!nvn_be_stopping() && allow_spec) {
++        int st = -1;
++        BOOL tensor = NO;
++        // A draw waiting for translation has priority at the translator mutex.
++        // An unrelated PSO wait no longer serializes the whole translation lane.
++        if (rb_reg_allowed(ecore) && (!extra || (!rb_bulk_busy() && !atomic_load(&g_fu_waiting) &&
++            rb_cached_thermal() == 0 && rb_ios_prewarm_headroom_ok() && rb_metal_working_room()))) {
+             const uint8_t *ctl = snapshot.bytes, *code = ctl+nctl;
+             shmap_load_metadata();
+             NSString *stage = shmap_stage(key);
+@@ -168,41 +213,47 @@
+                 BOOL translated = dm_shader_prepare_registration(key.UTF8String,ctl,nctl,code,ncode);
+                 stage = translated ? shmap_stage(key) : nil;
+             }
+-            if (stage) {
+-                int st = stage_of(stage);
+-                // Tensor networks use reflection only at dispatch. A successful
+-                // speculative build must never substitute for that decision.
+-                if (st >= 0 && !(st == 5 && nvn2_hmma_count(code,ncode))) {
+-                    NSString *pc = [key stringByAppendingString:@"_b"];
+-                    int built = 0;
+-                    uint64_t before = t_rb_msl_n;
+-                    if (shader_loadable(pc) && shader_load_depth(pc,st,0,stage_depth_moded(st) && depth,&built,NULL)) {
+-                        settled = YES;
+-                        if (built) atomic_fetch_add(&g_rb_registration_loaded,1);
+-                    }
+-                    atomic_fetch_add(&g_rb_registration_msl,t_rb_msl_n-before);
+-                } else settled = st >= 0;
+-            }
++            if (stage) st = stage_of(stage);
++            tensor = st == 5 && nvn2_hmma_count(code,ncode);
+         }
+         os_unfair_lock_lock(&g_shpre_mu);
+-        [g_rb_registering removeObject:identity];
+-        if (settled) rb_reg_known_add(&g_rb_registered,settled_id);
+         g_rb_registration_bytes -= bytes;
+-        BOOL idle=--g_rb_registration_count==0;
++        BOOL handoff = !extra && st >= 0 && !tensor && !nvn_be_stopping();
++        if (handoff) {
++            // Keep the original admission until completion, without capturing
++            // the NSData in this continuation or queuing beyond a stop marker.
++            dispatch_block_t msl = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS, rqos, 0, ^{ @autoreleasepool {
++                rb_reg_compile(key,identity,settled_id,st,depth,ecore);
++            }});
++            dispatch_async(g_rb_registration_msl_q,msl);
++#if !__has_feature(objc_arc)
++            Block_release(msl);
++#endif
++        }
+         os_unfair_lock_unlock(&g_shpre_mu);
+-        if (idle) RB_OBSERVED_IDLE();
++        if (extra) atomic_fetch_add(st >= 0 ? &g_rb_registration_known : &g_rb_registration_deferred,1);
++        if (!handoff) rb_reg_finish(identity,settled_id,tensor,extra);
+     }});
+-    dispatch_async(target_q, work);
++    dispatch_async(g_rb_registration_q,work);
+ #if !__has_feature(objc_arc)
+     Block_release(work);
+ #endif
+     os_unfair_lock_unlock(&g_shpre_mu);
+-    if (!(queued & (queued-1))) MLOG("[rb-bind-ahead] registered=%llu variants_built=%llu msl_compiles=%llu dropped=%llu known=%llu deferred=%llu",
++    if (queued && !(queued & (queued-1))) MLOG("[rb-bind-ahead] registered=%llu variants_built=%llu msl_compiles=%llu dropped=%llu known=%llu deferred=%llu",
+         (unsigned long long)queued,(unsigned long long)atomic_load(&g_rb_registration_loaded),
+         (unsigned long long)atomic_load(&g_rb_registration_msl),
+         (unsigned long long)atomic_load(&g_rb_registration_dropped),
+         (unsigned long long)atomic_load(&g_rb_registration_known),
+         (unsigned long long)atomic_load(&g_rb_registration_deferred));
++}
++static void rb_register_shader(const NVNshaderData *sd, int depth) {
++    uint8_t control[NVN2_CTL_COPY], digest[8];
++    uint32_t nctl, ncode;
++    if (!rb_read_stage_header(sd,control,&nctl,&ncode) || !rb_addr_mapped(sd->data,ncode) ||
++        nvn_be_stopping() || !rb_lowva_shader_ok(0)) return;
++    NSData *snapshot = rb_stage_snapshot(sd,control,nctl,ncode);
++    const uint8_t *payload = snapshot.bytes;
++    if (payload && nvn2_key(payload,payload+nctl,digest)) rb_register_snapshot(snapshot,nctl,digest,depth);
+ }
+ // Every 300 frames when a count moved: what the lane did with the registrations.
+ static void rb_registration_report(uint64_t frame) {

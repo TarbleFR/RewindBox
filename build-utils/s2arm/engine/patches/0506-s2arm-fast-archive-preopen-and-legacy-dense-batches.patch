@@ -1,0 +1,151 @@
+diff --git a/graphics/nvn/gfx/nvn/rb_archive_preopen.inc b/graphics/nvn/gfx/nvn/rb_archive_preopen.inc
+index b5bfa4c..99033e2 100644
+--- a/graphics/nvn/gfx/nvn/rb_archive_preopen.inc
++++ b/graphics/nvn/gfx/nvn/rb_archive_preopen.inc
+@@ -213,10 +213,28 @@ static NSArray *rb_read_startup_keys(NSString *path) {
+     return [NSArray arrayWithContentsOfFile:path];
+ }
+ 
++// RewindBox (patch 0506): run startup archive preopen at USER_INITIATED (when thermal<=1)
++// and include dense (>=64 keys) legacy batch files in APFS pre-advise / bounded preopen.
++// Opt-out via S2A_RB_ARCHIVE_FAST_PREOPEN=0.
++static int rb_archive_fast_preopen_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_ARCHIVE_FAST_PREOPEN");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
++
+ static void rb_archive_preopen_start(void) {
+     if (!RB_PAR_PREOPEN() || !g_dev || g_par_harvest) return;
+     if (atomic_exchange(&rb_open_started, 1)) return;
+-    dispatch_group_async(rb_archive_jobs(), rb_archive_io(), ^{ @autoreleasepool {
++    const BOOL fastPreopen = rb_archive_fast_preopen_on() != 0;
++    const qos_class_t preopenQos = (fastPreopen && rb_cached_thermal() <= 1)
++        ? QOS_CLASS_USER_INITIATED : QOS_CLASS_UTILITY;
++    dispatch_block_t work = dispatch_block_create_with_qos_class(
++        DISPATCH_BLOCK_ENFORCE_QOS_CLASS, preopenQos, 0, ^{ @autoreleasepool {
+         if (!par_open_dir()) {
+             atomic_store(&rb_open_started, 0);
+             return;
+@@ -236,11 +254,13 @@ static void rb_archive_preopen_start(void) {
+ #endif
+         NSMutableOrderedSet<NSString *> *advPaths = [NSMutableOrderedSet orderedSet];
+         NSMutableArray<NSString *> *denseRepKeys = [NSMutableArray array];
+-        NSMutableArray<NSString *> *denseBatches = [NSMutableArray array];
++        NSMutableArray<NSString *> *denseCacheKeys = [NSMutableArray array];
++        NSMutableArray<NSNumber *> *denseSources = [NSMutableArray array];
++        NSMutableArray<NSString *> *densePaths = [NSMutableArray array];
+         pthread_mutex_lock(&g_par_mu);
+-        // RewindBox (patch 0476): always advise and open startup-archives.plist keys FIRST so
++        // RewindBox (patch 0476 / 0506): always advise and open startup-archives.plist keys FIRST so
+         // frame 0/boot archives are ready before the first draw; then preopen only genuine dense
+-        // mega-batches (>=64 keys, from offline AOT compaction) that are not already open.
++        // mega-batches (>=64 keys) across local v2 and (when fastPreopen is enabled) legacy batches.
+         for (NSUInteger i = 0; i < keys.count && i < limit && advPaths.count < 64; ++i) {
+             id key = keys[i];
+             if (!rb_archive_key(key)) continue;
+@@ -252,29 +272,56 @@ static void rb_archive_preopen_start(void) {
+                 }
+             }
+         }
+-        if (g_par_bmap.count) {
++        if (g_par_bmap.count || (fastPreopen && g_par_legacy_batches.count)) {
+             NSMutableDictionary<NSString *, NSNumber *> *bfCounts = [NSMutableDictionary dictionary];
+             NSMutableDictionary<NSString *, NSString *> *bfRep = [NSMutableDictionary dictionary];
+-            for (NSString *k in g_par_bmap) {
+-                NSString *bf = g_par_bmap[k];
+-                if (!bf.length) continue;
+-                NSUInteger c = [bfCounts[bf] unsignedIntegerValue] + 1;
+-                bfCounts[bf] = @(c);
+-                if (!bfRep[bf] && rb_archive_key(k)) bfRep[bf] = k;
++            NSMutableDictionary<NSString *, NSNumber *> *bfSrc = [NSMutableDictionary dictionary];
++            NSMutableDictionary<NSString *, NSString *> *bfPath = [NSMutableDictionary dictionary];
++            if (g_par_bmap.count && g_par_dir.length) {
++                for (NSString *k in g_par_bmap) {
++                    NSString *bf = g_par_bmap[k];
++                    if (!bf.length) continue;
++                    NSString *ck = [@"f/" stringByAppendingString:bf];
++                    NSUInteger c = [bfCounts[ck] unsignedIntegerValue] + 1;
++                    bfCounts[ck] = @(c);
++                    if (!bfRep[ck] && rb_archive_key(k)) {
++                        bfRep[ck] = k;
++                        bfSrc[ck] = @(RB_LOCAL);
++                        bfPath[ck] = [g_par_dir stringByAppendingPathComponent:bf];
++                    }
++                }
++            }
++            if (fastPreopen && g_par_legacy_batches.count && g_par_legacy_dir.length) {
++                for (NSString *k in g_par_legacy_batches) {
++                    if ([g_par_have containsObject:k]) continue;
++                    NSString *bf = g_par_legacy_batches[k];
++                    if (!bf.length) continue;
++                    NSString *ck = [@"legacy/" stringByAppendingString:bf];
++                    NSUInteger c = [bfCounts[ck] unsignedIntegerValue] + 1;
++                    bfCounts[ck] = @(c);
++                    if (!bfRep[ck] && rb_archive_key(k) && [g_par_legacy_have containsObject:k]) {
++                        bfRep[ck] = k;
++                        bfSrc[ck] = @(RB_LEGACY);
++                        bfPath[ck] = [g_par_legacy_dir stringByAppendingPathComponent:bf];
++                    }
++                }
+             }
+             NSArray<NSString *> *sortedBatches = [bfCounts keysSortedByValueUsingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) {
+                 return [b compare:a];
+             }];
+             NSUInteger denseCap = limit < 24u ? limit : 24u;
+-            for (NSString *bf in sortedBatches) {
++            for (NSString *ck in sortedBatches) {
+                 if (denseRepKeys.count >= denseCap) break;
+-                if ([bfCounts[bf] unsignedIntegerValue] < 64u) break;
+-                NSString *rep = bfRep[bf];
+-                if (!rep) continue;
++                if ([bfCounts[ck] unsignedIntegerValue] < 64u) break;
++                NSString *rep = bfRep[ck];
++                NSNumber *src = bfSrc[ck];
++                NSString *apath = bfPath[ck];
++                if (!rep || !src || !apath.length) continue;
+                 [denseRepKeys addObject:rep];
+-                [denseBatches addObject:bf];
+-                if (g_par_dir.length && advPaths.count < 64)
+-                    [advPaths addObject:[g_par_dir stringByAppendingPathComponent:bf]];
++                [denseCacheKeys addObject:ck];
++                [denseSources addObject:src];
++                [densePaths addObject:apath];
++                if (advPaths.count < 64) [advPaths addObject:apath];
+             }
+         }
+         pthread_mutex_unlock(&g_par_mu);
+@@ -294,19 +341,23 @@ static void rb_archive_preopen_start(void) {
+         unsigned denseOpened = 0;
+         for (NSUInteger di = 0; di < denseRepKeys.count; ++di) {
+             if (nvn_be_stopping()) break;
+-            NSString *fk = [@"f/" stringByAppendingString:denseBatches[di]];
++            NSString *ck = denseCacheKeys[di];
+             pthread_mutex_lock(&g_par_mu);
+-            BOOL alreadyOpen = g_par_open[fk] != nil;
+-            NSString *dpath = g_par_dir.length ? [g_par_dir stringByAppendingPathComponent:denseBatches[di]] : nil;
++            BOOL alreadyOpen = g_par_open[ck] != nil;
+             pthread_mutex_unlock(&g_par_mu);
+             if (alreadyOpen) { denseOpened++; continue; }
+             if (!RB_PAR_PREOPEN_ROOM() || !RB_PAR_PREOPEN_LOWVA_OK()) break;
+-            BOOL isAdvised = dpath && [advPaths containsObject:dpath];
+-            if (rb_archive_fetch_ex(denseRepKeys[di], RB_LOCAL, NO, isAdvised)) { atomic_fetch_add(&rb_preopened, 1); denseOpened++; }
++            BOOL isAdvised = [advPaths containsObject:densePaths[di]];
++            enum rb_archive_source src = (enum rb_archive_source)denseSources[di].intValue;
++            if (rb_archive_fetch_ex(denseRepKeys[di], src, NO, isAdvised)) { atomic_fetch_add(&rb_preopened, 1); denseOpened++; }
+         }
+         MLOG("[rb-archive-open] startup keys=%lu dense_batches=%u/%lu advised=%u ready=%u",
+              (unsigned long)keys.count, denseOpened, (unsigned long)denseRepKeys.count, advised, atomic_load(&rb_preopened));
+     }});
++    dispatch_group_async(rb_archive_jobs(), rb_archive_io(), work);
++#if !__has_feature(objc_arc)
++    Block_release(work);
++#endif
+ }
+ 
+ static id<MTLBinaryArchive> rb_archive_get(NSString *key, enum rb_archive_source source) {

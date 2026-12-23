@@ -8,11 +8,40 @@
 
 #include <dlfcn.h>
 #include <mach/mach_time.h>
+#include <math.h>
+#include <os/lock.h>
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#define LIBRETRO_MAX_PERF_COUNTERS 64
+#define LIBRETRO_RUN_SAMPLE_CAP 128
+
+typedef struct {
+  struct retro_perf_counter *counter;
+  retro_perf_tick_t lastTotal;
+  uint64_t lastCallCount;
+} LibretroPerfEntry;
+
+// Never keep references to a core's strings or counters beyond the lock.
+typedef struct {
+  char ident[128];
+  uint64_t totalTicks;
+  uint64_t callCnt;
+  uint64_t deltaTicks;
+  uint64_t deltaCalls;
+} LibretroPerfReading;
+
+static void CopyPerfReading(const struct retro_perf_counter *counter, LibretroPerfReading *reading) {
+  const char *ident = counter->ident != NULL ? counter->ident : "counter";
+  const size_t length = strnlen(ident, sizeof(reading->ident) - 1);
+  memcpy(reading->ident, ident, length);
+  reading->ident[length] = '\0';
+  reading->totalTicks = __atomic_load_n(&counter->total, __ATOMIC_RELAXED);
+  reading->callCnt = __atomic_load_n(&counter->call_cnt, __ATOMIC_RELAXED);
+}
 
 NSErrorDomain const LibretroHostErrorDomain = @"org.neostation.libretro.host";
 
@@ -21,6 +50,13 @@ NSErrorDomain const LibretroHostErrorDomain = @"org.neostation.libretro.host";
 #define ENV_BASE(command) ((command) & ~RETRO_ENVIRONMENT_EXPERIMENTAL)
 
 static const NSUInteger kRecentLogLimit = 200;
+// Lines of the core's diagnostics ([rb-perf] timings, [rb-jit] state) also sent to the session journal as
+// they come, at most this many a session.
+static const NSUInteger kDiagnosticLineLimit = 400;
+
+static BOOL LibretroIsDiagnosticLine(NSString *line) {
+  return [line rangeOfString:@"[rb-perf]"].location != NSNotFound || [line rangeOfString:@"[rb-jit]"].location != NSNotFound;
+}
 
 typedef struct {
   void (*retro_init)(void);
@@ -150,6 +186,9 @@ static bool ManagedOptionsDeclared(LibretroCoreHost *host, BOOL declared) {
   NSMutableArray<NSString *> *_log;
   NSInteger _hdTexturesRecognized;  // guarded by _log
   NSInteger _hdTexturesApplied;
+  NSString *_jitReportedEngine;      // guarded by _log
+  BOOL _jitReportedActive;
+  NSUInteger _diagnosticLinesForwarded; // guarded by _log
   BOOL _supportsAchievements;
   BOOL _shutdownRequested;
   uint64_t _serializationQuirks;
@@ -157,6 +196,24 @@ static bool ManagedOptionsDeclared(LibretroCoreHost *host, BOOL declared) {
   BOOL _hardcoreOptionsChecked;
   uint64_t _hardcoreOptionsRevision;
   NSString *_hardcoreOptionsError;
+
+  // LiveDebug performance counter registry and bridge-level fallback timings.
+  _Atomic bool _liveTelemetryActive;
+  os_unfair_lock _telemetryLock;
+  LibretroPerfEntry _perfCounters[LIBRETRO_MAX_PERF_COUNTERS];
+  NSUInteger _perfCounterCount;
+  NSUInteger _perfCounterRejected;
+  double _retroRunMsSamples[LIBRETRO_RUN_SAMPLE_CAP];
+  NSUInteger _retroRunSampleCount;
+  double _retroRunTotalMs;
+  double _retroRunMaxMs;
+  uint64_t _retroRunCalls;
+  uint64_t _videoNewFrames;
+  uint64_t _videoDupFrames;
+  uint64_t _videoHwFrames;
+  uint64_t _audioProducedFrames;
+  uint64_t _audioBatches;
+  uint64_t _inputPollCalls;
 }
 
 - (BOOL)hardcoreRestrictionsEnabled { return atomic_load(&_hardcoreRestrictionsEnabled); }
@@ -231,11 +288,86 @@ static bool ManagedOptionsDeclared(LibretroCoreHost *host, BOOL declared) {
 #pragma mark - Logging
 
 - (void)appendLog:(NSString *)line {
+  BOOL forward = NO;
+  BOOL lastForwarded = NO;
   @synchronized(_log) {
     [_log addObject:line];
     if (_log.count > kRecentLogLimit) [_log removeObjectsInRange:NSMakeRange(0, _log.count - kRecentLogLimit)];
     [self noteTextureReplacementLine:line];
+    [self noteJitLine:line];
+    if (_diagnosticLinesForwarded < kDiagnosticLineLimit && LibretroIsDiagnosticLine(line)) {
+      forward = YES;
+      lastForwarded = ++_diagnosticLinesForwarded == kDiagnosticLineLimit;
+    }
   }
+  if (!forward) return;
+  // Outside the lock: the session journal writes the line at once, so it survives a process the system ends
+  // (the core log itself reaches session.log only when the session stops).
+  id<LibretroCoreHostDelegate> delegate = self.delegate;
+  if (![delegate respondsToSelector:@selector(coreHost:diagnosticLine:)]) return;
+  [delegate coreHost:self diagnosticLine:line];
+  if (lastForwarded) {
+    [delegate coreHost:self
+        diagnosticLine:[NSString stringWithFormat:@"[HOST] %lu diagnostic lines forwarded, the next ones stay in the core log",
+                                                  (unsigned long)kDiagnosticLineLimit]];
+  }
+}
+
+// Value of `key` ("cpu=") in a log line, up to the next space; nil without it.
+static NSString *LibretroLogField(NSString *line, NSString *key) {
+  NSRange start = [line rangeOfString:key];
+  if (start.location == NSNotFound) return nil;
+  NSUInteger from = NSMaxRange(start);
+  NSRange space = [line rangeOfString:@" " options:0 range:NSMakeRange(from, line.length - from)];
+  NSUInteger to = space.location == NSNotFound ? line.length : space.location;
+  return [[line substringWithRange:NSMakeRange(from, to - from)]
+      stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+}
+
+// The CPU engine the core reports (see jitReportedEngine). Called under _log.
+- (void)noteJitLine:(NSString *)line {
+  if ([line rangeOfString:@"[rb-jit] desmume installed="].location != NSNotFound) {
+    NSString *engine = LibretroLogField(line, @"engine=");
+    if (engine.length == 0) engine = [LibretroLogField(line, @"jit=") isEqualToString:@"1"] ? @"jit" : @"interpreter";
+    _jitReportedEngine = [engine copy];
+    _jitReportedActive = [engine hasPrefix:@"jit"];
+  } else if ([line rangeOfString:@"[rb-jit] mupen64plus installed="].location != NSNotFound) {
+    NSString *engine = LibretroLogField(line, @"engine=");
+    if (engine.length == 0) return;
+    _jitReportedEngine = [engine copy];
+    _jitReportedActive = [engine isEqualToString:@"dynarec"];
+  } else if ([line rangeOfString:@"[rb-jit] ppsspp installed="].location != NSNotFound) {
+    NSString *engine = LibretroLogField(line, @"engine=");
+    if (engine.length == 0) {
+      NSString *cpu = LibretroLogField(line, @"cpu=");
+      if ([cpu isEqualToString:@"1"] || [cpu isEqualToString:@"3"]) engine = @"jit";
+      else if ([cpu isEqualToString:@"2"]) engine = @"ir_interpreter";
+      else if ([cpu isEqualToString:@"0"]) engine = @"interpreter";
+    }
+    if (engine.length == 0) return;
+    _jitReportedEngine = [engine copy];
+    _jitReportedActive = [engine isEqualToString:@"jit"];
+  } else if ([line rangeOfString:@"[rb-jit] installed="].location != NSNotFound) {
+    NSString *cpu = LibretroLogField(line, @"cpu=");
+    if (cpu.length == 0) return;
+    _jitReportedEngine = [cpu copy];
+    _jitReportedActive = [cpu isEqualToString:@"dynarmic"];
+  } else if ([line rangeOfString:@"Lightrec codebuffer runs at"].location != NSNotFound &&
+             [line rangeOfString:@"(RewindBox JIT arena)"].location != NSNotFound) {
+    _jitReportedEngine = @"lightrec";
+    _jitReportedActive = YES;
+  } else if ([line rangeOfString:@"Lightrec stopped"].location != NSNotFound) {
+    _jitReportedEngine = @"interpreter";
+    _jitReportedActive = NO;
+  }
+}
+
+- (NSString *)jitReportedEngine {
+  @synchronized(_log) { return _jitReportedEngine; }
+}
+
+- (BOOL)jitReportedActive {
+  @synchronized(_log) { return _jitReportedActive; }
 }
 
 // Beetle PSX HW's texture tracker (rhi_tt.c): "num hd textures: %d" when its
@@ -321,6 +453,20 @@ static void HostLog(enum retro_log_level level, const char *format, ...) {
 
 #pragma mark - Performance interface
 
+static uint64_t LibretroMachTicksToNs(uint64_t ticks) {
+  static mach_timebase_info_data_t info;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    mach_timebase_info(&info);
+    if (info.denom == 0) {
+      info.numer = 1;
+      info.denom = 1;
+    }
+  });
+  if (info.numer == info.denom) return ticks;
+  return (uint64_t)(((__uint128_t)ticks * (__uint128_t)info.numer) / (__uint128_t)info.denom);
+}
+
 static retro_time_t PerfTimeMicroseconds(void) { return (retro_time_t)MonotonicMicroseconds(); }
 
 static uint64_t PerfCpuFeatures(void) { return RETRO_SIMD_NEON | RETRO_SIMD_ASIMD; }
@@ -328,26 +474,87 @@ static uint64_t PerfCpuFeatures(void) { return RETRO_SIMD_NEON | RETRO_SIMD_ASIM
 static retro_perf_tick_t PerfCounter(void) { return mach_absolute_time(); }
 
 static void PerfRegister(struct retro_perf_counter *counter) {
-  if (counter != NULL) counter->registered = true;
+  if (counter == NULL) return;
+  counter->registered = true;
+  LibretroCoreHost *host = gActiveHost;
+  if (host == nil) return;
+  os_unfair_lock_lock(&host->_telemetryLock);
+  for (NSUInteger i = 0; i < host->_perfCounterCount; i++) {
+    if (host->_perfCounters[i].counter == counter) {
+      os_unfair_lock_unlock(&host->_telemetryLock);
+      return;
+    }
+  }
+  if (host->_perfCounterCount < LIBRETRO_MAX_PERF_COUNTERS) {
+    host->_perfCounters[host->_perfCounterCount++] = (LibretroPerfEntry){
+        .counter = counter,
+        .lastTotal = __atomic_load_n(&counter->total, __ATOMIC_RELAXED),
+        .lastCallCount = __atomic_load_n(&counter->call_cnt, __ATOMIC_RELAXED),
+    };
+  } else {
+    host->_perfCounterRejected++;
+  }
+  os_unfair_lock_unlock(&host->_telemetryLock);
 }
 
 static void PerfStart(struct retro_perf_counter *counter) {
-  if (counter != NULL) counter->start = mach_absolute_time();
+  if (counter != NULL) __atomic_store_n(&counter->start, mach_absolute_time(), __ATOMIC_RELAXED);
 }
 
 static void PerfStop(struct retro_perf_counter *counter) {
   if (counter == NULL) return;
-  counter->total += mach_absolute_time() - counter->start;
-  counter->call_cnt++;
+  const retro_perf_tick_t start = __atomic_load_n(&counter->start, __ATOMIC_RELAXED);
+  const retro_perf_tick_t elapsed = mach_absolute_time() - start;
+  // Libretro owns these plain integers. Keep them live between captures, and
+  // serialize the pair with the window reader only while sampling.
+  LibretroCoreHost *host = gActiveHost;
+  const bool sampling = host != nil && atomic_load_explicit(&host->_liveTelemetryActive, memory_order_relaxed);
+  if (sampling) os_unfair_lock_lock(&host->_telemetryLock);
+  __atomic_fetch_add(&counter->total, elapsed, __ATOMIC_RELAXED);
+  __atomic_fetch_add(&counter->call_cnt, 1, __ATOMIC_RELAXED);
+  if (sampling) os_unfair_lock_unlock(&host->_telemetryLock);
 }
 
-static void PerfLog(void) {}
+static void PerfLog(void) {
+  LibretroCoreHost *host = gActiveHost;
+  if (host == nil) return;
+  LibretroPerfReading readings[12];
+  NSUInteger count = 0;
+  os_unfair_lock_lock(&host->_telemetryLock);
+  for (NSUInteger i = 0; i < host->_perfCounterCount; i++) {
+    struct retro_perf_counter *c = host->_perfCounters[i].counter;
+    if (c == NULL || c->ident == NULL) continue;
+    CopyPerfReading(c, &readings[count++]);
+    if (count == sizeof(readings) / sizeof(readings[0])) break;
+  }
+  os_unfair_lock_unlock(&host->_telemetryLock);
+  NSMutableArray<NSString *> *items = [NSMutableArray arrayWithCapacity:count];
+  for (NSUInteger i = 0; i < count; i++) {
+    const double totalMs = (double)LibretroMachTicksToNs(readings[i].totalTicks) / 1e6;
+    [items addObject:[NSString stringWithFormat:@"%s:%llu/%.2fms", readings[i].ident,
+                     (unsigned long long)readings[i].callCnt, totalMs]];
+  }
+  if (items.count > 0) {
+    NSString *line = [NSString stringWithFormat:@"[rb-perf] core_perf=%@", [items componentsJoinedByString:@", "]];
+    [host appendLog:line];
+  }
+}
 
 #pragma mark - Core callbacks
 
 static void HostVideoRefresh(const void *data, unsigned width, unsigned height, size_t pitch) {
   LibretroCoreHost *host = gActiveHost;
   if (host == nil) return;
+  if (atomic_load_explicit(&host->_liveTelemetryActive, memory_order_relaxed)) {
+    os_unfair_lock_lock(&host->_telemetryLock);
+    if (data == NULL) {
+      host->_videoDupFrames++;
+    } else {
+      if (data == RETRO_HW_FRAME_BUFFER_VALID) host->_videoHwFrames++;
+      host->_videoNewFrames++;
+    }
+    os_unfair_lock_unlock(&host->_telemetryLock);
+  }
   [host->_delegate coreHost:host videoFrame:data width:width height:height pitch:pitch];
 }
 
@@ -366,22 +573,39 @@ static void AppendAudio(LibretroCoreHost *host, const int16_t *data, size_t fram
   host->_audioCount += frames;
 }
 
+static inline void CountAudioBatch(LibretroCoreHost *host, size_t frames) {
+  if (!atomic_load_explicit(&host->_liveTelemetryActive, memory_order_relaxed)) return;
+  os_unfair_lock_lock(&host->_telemetryLock);
+  host->_audioProducedFrames += frames;
+  host->_audioBatches += 1;
+  os_unfair_lock_unlock(&host->_telemetryLock);
+}
+
 static void HostAudioSample(int16_t left, int16_t right) {
   LibretroCoreHost *host = gActiveHost;
   if (host == nil) return;
+  CountAudioBatch(host, 1);
   int16_t frame[2] = {left, right};
   AppendAudio(host, frame, 1);
 }
 
 static size_t HostAudioSampleBatch(const int16_t *data, size_t frames) {
   LibretroCoreHost *host = gActiveHost;
-  if (host != nil) AppendAudio(host, data, frames);
+  if (host != nil) {
+    CountAudioBatch(host, frames);
+    AppendAudio(host, data, frames);
+  }
   return frames;
 }
 
 static void HostInputPoll(void) {
   LibretroCoreHost *host = gActiveHost;
   if (host == nil) return;
+  if (atomic_load_explicit(&host->_liveTelemetryActive, memory_order_relaxed)) {
+    os_unfair_lock_lock(&host->_telemetryLock);
+    host->_inputPollCalls++;
+    os_unfair_lock_unlock(&host->_telemetryLock);
+  }
   host->_polledThisFrame = YES;
   [host->_delegate coreHost:host fillInput:&host->_input];
 }
@@ -438,9 +662,17 @@ static void SetOutputString(void *data, const char *value) {
 
 static bool HostEnvironment(unsigned command, void *data) {
   LibretroCoreHost *host = gActiveHost;
-  if (host == nil || (command & RETRO_ENVIRONMENT_PRIVATE) != 0) return false;
-  [host enforceManagedFBNeoCheatPath];
+  if (host == nil) return false;
   id<LibretroCoreHostDelegate> delegate = host->_delegate;
+  // Versioned RewindBox private request: one unsigned output, zero = full resolution.
+  // Never expose arbitrary private commands to the shared frontend.
+  if (command == (RETRO_ENVIRONMENT_PRIVATE | 0x5241u)) {
+    if (data == NULL || ![delegate respondsToSelector:@selector(azaharCompositionScaleForCoreHost:)]) return false;
+    *(unsigned *)data = [delegate azaharCompositionScaleForCoreHost:host];
+    return true;
+  }
+  if ((command & RETRO_ENVIRONMENT_PRIVATE) != 0) return false;
+  [host enforceManagedFBNeoCheatPath];
   switch (ENV_BASE(command)) {
     case RETRO_ENVIRONMENT_SET_ROTATION:
       if (data == NULL) return false;
@@ -728,6 +960,26 @@ static bool HostEnvironment(unsigned command, void *data) {
     case ENV_BASE(RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT):
       if (data != NULL) *(enum retro_savestate_context *)data = RETRO_SAVESTATE_CONTEXT_NORMAL;
       return true;
+    case ENV_BASE(RETRO_ENVIRONMENT_GET_CURRENT_SOFTWARE_FRAMEBUFFER): {
+      // Zero copy: the frame drawn straight into memory the presenter hands to the GPU as it is.
+      struct retro_framebuffer *framebuffer = data;
+      if (framebuffer == NULL ||
+          ![delegate respondsToSelector:@selector(coreHost:softwareFramebufferWithWidth:height:format:pitch:)]) {
+        return false;
+      }
+      size_t pitch = 0;
+      void *memory = [delegate coreHost:host
+            softwareFramebufferWithWidth:framebuffer->width
+                                  height:framebuffer->height
+                                  format:host->_pixelFormat
+                                   pitch:&pitch];
+      if (memory == NULL) return false;
+      framebuffer->data = memory;
+      framebuffer->pitch = pitch;
+      framebuffer->format = host->_pixelFormat;
+      framebuffer->memory_flags = RETRO_MEMORY_TYPE_CACHED;
+      return true;
+    }
     case RETRO_ENVIRONMENT_GET_JIT_CAPABLE:
       if (data != NULL) *(bool *)data = host->_jitCapable;
       return true;
@@ -741,7 +993,12 @@ static bool HostEnvironment(unsigned command, void *data) {
 
 #pragma mark - Core loading
 
+- (BOOL)jitCapable {
+  return _jitCapable;
+}
+
 - (BOOL)loadCore:(NSError **)error {
+  [self resetTelemetryCounters];
   if (gActiveHost != nil && gActiveHost != self) {
     if (error) *error = HostError(LibretroHostErrorCoreIncompatible, @"another libretro core is still loaded");
     return NO;
@@ -799,6 +1056,10 @@ static bool HostEnvironment(unsigned command, void *data) {
     _library = NULL;
     return NO;
   }
+  // The JIT answer for this open (RewindBox's code arena handed to a core
+  // that exports its install function), before any core option is read.
+  BOOL (^libraryOpened)(void *, BOOL) = self.libraryOpened;
+  if (libraryOpened != nil) _jitCapable = libraryOpened(_library, _jitCapable);
   struct retro_system_info info;
   memset(&info, 0, sizeof(info));
   _symbols.retro_get_system_info(&info);
@@ -1131,6 +1392,134 @@ static bool HostEnvironment(unsigned command, void *data) {
   if (_usesHardwareRendering && _hwRender.context_destroy != NULL) _hwRender.context_destroy();
 }
 
+- (void)rb_setLiveTelemetryActive:(BOOL)active {
+  atomic_store_explicit(&_liveTelemetryActive, active, memory_order_relaxed);
+}
+
+- (void)resetTelemetryCounters {
+  [self rb_setLiveTelemetryActive:NO];
+  os_unfair_lock_lock(&_telemetryLock);
+  memset(_perfCounters, 0, sizeof(_perfCounters));
+  _perfCounterCount = 0;
+  _perfCounterRejected = 0;
+  memset(_retroRunMsSamples, 0, sizeof(_retroRunMsSamples));
+  _retroRunSampleCount = 0;
+  _retroRunTotalMs = 0.0;
+  _retroRunMaxMs = 0.0;
+  _retroRunCalls = 0;
+  _videoNewFrames = 0;
+  _videoDupFrames = 0;
+  _videoHwFrames = 0;
+  _audioProducedFrames = 0;
+  _audioBatches = 0;
+  _inputPollCalls = 0;
+  os_unfair_lock_unlock(&_telemetryLock);
+}
+
+- (NSDictionary<NSString *, id> *)snapshotTelemetryAndResetDeltas {
+  LibretroPerfReading readings[LIBRETRO_MAX_PERF_COUNTERS];
+  NSUInteger readingCount = 0;
+  double samples[LIBRETRO_RUN_SAMPLE_CAP];
+  NSUInteger sampleCount = 0;
+
+  os_unfair_lock_lock(&_telemetryLock);
+  const NSUInteger perfCount = _perfCounterCount;
+  const NSUInteger perfRejected = _perfCounterRejected;
+  for (NSUInteger i = 0; i < perfCount; i++) {
+    LibretroPerfEntry *entry = &_perfCounters[i];
+    struct retro_perf_counter *c = entry->counter;
+    if (c == NULL) continue;
+    LibretroPerfReading *reading = &readings[readingCount++];
+    CopyPerfReading(c, reading);
+    reading->deltaTicks = reading->totalTicks >= entry->lastTotal
+        ? reading->totalTicks - entry->lastTotal : reading->totalTicks;
+    reading->deltaCalls = reading->callCnt >= entry->lastCallCount
+        ? reading->callCnt - entry->lastCallCount : reading->callCnt;
+    entry->lastTotal = reading->totalTicks;
+    entry->lastCallCount = reading->callCnt;
+  }
+
+  sampleCount = _retroRunSampleCount;
+  if (sampleCount > 0) {
+    memcpy(samples, _retroRunMsSamples, sampleCount * sizeof(double));
+  }
+  const uint64_t runCalls = _retroRunCalls;
+  const double runTotalMs = _retroRunTotalMs;
+  const double runMaxMs = _retroRunMaxMs;
+  const uint64_t vidNew = _videoNewFrames;
+  const uint64_t vidDup = _videoDupFrames;
+  const uint64_t vidHw = _videoHwFrames;
+  const uint64_t audFrames = _audioProducedFrames;
+  const uint64_t audBatches = _audioBatches;
+  const uint64_t inPolls = _inputPollCalls;
+
+  _retroRunSampleCount = 0;
+  _retroRunTotalMs = 0.0;
+  _retroRunMaxMs = 0.0;
+  _retroRunCalls = 0;
+  _videoNewFrames = 0;
+  _videoDupFrames = 0;
+  _videoHwFrames = 0;
+  _audioProducedFrames = 0;
+  _audioBatches = 0;
+  _inputPollCalls = 0;
+  os_unfair_lock_unlock(&_telemetryLock);
+
+  NSMutableArray<NSDictionary<NSString *, id> *> *perfItems = [NSMutableArray arrayWithCapacity:readingCount];
+  for (NSUInteger i = 0; i < readingCount; i++) {
+    const LibretroPerfReading *reading = &readings[i];
+    NSString *ident = [NSString stringWithUTF8String:reading->ident] ?: @"counter";
+    [perfItems addObject:@{
+      @"name": ident,
+      @"calls_delta": @(reading->deltaCalls),
+      @"calls_total": @(reading->callCnt),
+      @"delta_ms": @(round((double)LibretroMachTicksToNs(reading->deltaTicks) / 1e3) / 1e3),
+      @"total_ms": @(round((double)LibretroMachTicksToNs(reading->totalTicks) / 1e3) / 1e3),
+    }];
+  }
+
+  double p50 = 0.0, p95 = 0.0, p99 = 0.0;
+  if (sampleCount > 0) {
+    for (NSUInteger i = 1; i < sampleCount; i++) {
+      double key = samples[i];
+      NSInteger j = (NSInteger)i - 1;
+      while (j >= 0 && samples[j] > key) {
+        samples[j + 1] = samples[j];
+        j--;
+      }
+      samples[j + 1] = key;
+    }
+    p50 = samples[(sampleCount - 1) * 50 / 100];
+    p95 = samples[(sampleCount - 1) * 95 / 100];
+    p99 = samples[(sampleCount - 1) * 99 / 100];
+  }
+  double meanMs = runCalls > 0 ? (runTotalMs / (double)runCalls) : 0.0;
+  BOOL perfAvailable = perfItems.count > 0;
+  NSString *metricSource = perfAvailable ? @"libretro_perf" : @"libretro_bridge";
+
+  return @{
+    @"metric_source": metricSource,
+    @"perf_available": @(perfAvailable),
+    @"perf_counters_registered": @(perfItems.count),
+    @"perf_counters_rejected": @(perfRejected),
+    @"perf_counters": perfItems,
+    @"bridge": @{
+      @"retro_run_calls": @(runCalls),
+      @"retro_run_mean_ms": @(round(meanMs * 1000.0) / 1000.0),
+      @"retro_run_p50_ms": @(round(p50 * 1000.0) / 1000.0),
+      @"retro_run_p95_ms": @(round(p95 * 1000.0) / 1000.0),
+      @"retro_run_p99_ms": @(round(p99 * 1000.0) / 1000.0),
+      @"retro_run_max_ms": @(round(runMaxMs * 1000.0) / 1000.0),
+      @"video_new_frames": @(vidNew),
+      @"video_dup_frames": @(vidDup),
+      @"video_hw_frames": @(vidHw),
+      @"audio_frames": @(audFrames),
+      @"audio_batches": @(audBatches),
+      @"input_polls": @(inPolls),
+    },
+  };
+}
+
 - (void)runFrame {
   if (!_contentLoaded) return;
   if (_hasFrameTime) {
@@ -1155,7 +1544,20 @@ static bool HostEnvironment(unsigned command, void *data) {
   _polledThisFrame = NO;
   [self enforceManagedFBNeoCheatPath];
   [self setFBNeoCheatsMasterEnabled:_fbneoExplicitCheatsEnabled];
+  const bool sampling = atomic_load_explicit(&_liveTelemetryActive, memory_order_relaxed);
+  const uint64_t runStart = sampling ? mach_absolute_time() : 0;
   _symbols.retro_run();
+  if (sampling && atomic_load_explicit(&_liveTelemetryActive, memory_order_relaxed)) {
+    const double runMs = (double)LibretroMachTicksToNs(mach_absolute_time() - runStart) / 1e6;
+    os_unfair_lock_lock(&_telemetryLock);
+    _retroRunCalls++;
+    _retroRunTotalMs += runMs;
+    if (runMs > _retroRunMaxMs) _retroRunMaxMs = runMs;
+    if (_retroRunSampleCount < LIBRETRO_RUN_SAMPLE_CAP) {
+      _retroRunMsSamples[_retroRunSampleCount++] = runMs;
+    }
+    os_unfair_lock_unlock(&_telemetryLock);
+  }
   [self setFBNeoCheatsMasterEnabled:_fbneoExplicitCheatsEnabled];
   if (_audioCount > 0) [_delegate coreHost:self audioFrames:_audioBuffer count:_audioCount];
 }
@@ -1480,6 +1882,7 @@ static bool HostEnvironment(unsigned command, void *data) {
     if (observer != nil) observer(@"retro_deinit", YES);
   }
   if (releaseContext != nil) releaseContext();
+  [self resetTelemetryCounters];
   [_options save];
   if (gActiveHost == self) gActiveHost = nil;
   if (_library != NULL) {

@@ -9,6 +9,7 @@ import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../l10n/library_link_locale.dart';
 import '../l10n/libretro_locale.dart';
 import '../models/game_model.dart';
 import '../models/system_model.dart';
@@ -17,9 +18,14 @@ import 'config_service.dart';
 import 'libretro_3ds_containers.dart';
 import 'libretro_3ds_language.dart';
 import 'libretro_core_catalog.dart';
+import 'libretro_netplay_service.dart';
 import 'libretro_resolution.dart';
+import 'local_dev_vpn_route_service.dart';
+import 'neostation_rom_library.dart';
+import 'pairing_file_service.dart';
 import 'retro_achievements_session_service.dart';
 import 'logger_service.dart';
+import 'libretro_bios_catalog.dart';
 import 'diagnostics_directory.dart';
 import 'storage/storage_import_activity.dart';
 import 'storage/storage_picker_copies.dart';
@@ -29,11 +35,69 @@ class LibretroLaunchOutcome {
     required this.success,
     this.errorCode,
     this.technicalDetails = '',
+    this.missingFiles,
   });
 
   final bool success;
   final String? errorCode;
   final String technicalDetails;
+
+  /// The file names the sentence of [errorCode] shows when they are not the
+  /// technical details (a conditional BIOS that is missing: the details
+  /// keep what the core answered).
+  final String? missingFiles;
+
+  /// What fills the `{files}` placeholder of the error sentence.
+  String get messageFiles => missingFiles ?? technicalDetails;
+}
+
+/// Why a picked game was not imported.
+enum LibretroRejectReason {
+  /// The file type is not one this console opens.
+  wrongType,
+
+  /// The file could not be read (not downloaded from iCloud, access lost).
+  unreadable,
+
+  /// No space left on the device, or the copy is shorter than the original.
+  noSpace,
+
+  /// Any other copy error.
+  copyFailed,
+
+  /// The picked file has no content (0 bytes).
+  empty,
+}
+
+/// One picked file that was not imported, and why.
+class LibretroRejectedFile {
+  const LibretroRejectedFile(this.name, this.reason);
+
+  final String name;
+  final LibretroRejectReason reason;
+}
+
+/// A `.cue` / `.m3u` that was imported while some of the files it names
+/// could not be copied next to it. An empty [files] means the sheet itself
+/// could not be read.
+class LibretroMissingTracks {
+  const LibretroMissingTracks(this.name, this.files);
+
+  final String name;
+  final List<String> files;
+}
+
+/// What [LibretroInternalService.copyReferencedTracks] found for one sheet.
+class LibretroTrackCopy {
+  const LibretroTrackCopy({this.missing = const <String>[], this.uncopied = const <String>[]});
+
+  /// Names that do not exist next to the sheet.
+  final List<String> missing;
+
+  /// Names that exist but whose copy failed.
+  final List<String> uncopied;
+
+  bool get isEmpty => missing.isEmpty && uncopied.isEmpty;
 }
 
 class LibretroImportResult {
@@ -44,7 +108,27 @@ class LibretroImportResult {
     this.importedPaths = const <String>[],
     this.systemFolder = '',
     this.createdLibraryRoot,
+    this.rejectedFiles = const <LibretroRejectedFile>[],
+    this.missingTracks = const <LibretroMissingTracks>[],
+    this.uncopiedTracks = const <LibretroMissingTracks>[],
+    this.acceptedExtensions = const <String>[],
+    this.noImportableType = false,
   });
+
+  /// Name and reason of each rejected file ([rejected] counts them).
+  final List<LibretroRejectedFile> rejectedFiles;
+
+  /// Imported cue sheets and playlists whose tracks are not all there.
+  final List<LibretroMissingTracks> missingTracks;
+
+  /// Imported sheets with tracks that exist next to them but failed to copy.
+  final List<LibretroMissingTracks> uncopiedTracks;
+
+  /// File types the console accepts (without the dot), sorted.
+  final List<String> acceptedExtensions;
+
+  /// The console has no file type that can be imported: nothing was asked.
+  final bool noImportableType;
 
   final int imported;
   final int rejected;
@@ -85,7 +169,27 @@ class LibretroRetroArchCopy {
     required this.states,
     required this.system,
     this.emulator3dsFolder = false,
+    this.alreadyPresent = 0,
+    this.skipped = 0,
+    this.skippedNames = const <String>[],
+    this.foundFolders = 0,
+    this.folderName = '',
   });
+
+  /// Files already in RewindBox, kept as they are.
+  final int alreadyPresent;
+
+  /// Files not copied (over the size limit, unreadable, copy error).
+  final int skipped;
+
+  /// The first of the skipped files.
+  final List<String> skippedNames;
+
+  /// How many of `saves`, `states` and `system` the chosen folder holds.
+  final int foundFolders;
+
+  /// Name of the chosen folder.
+  final String folderName;
 
   final int saves;
   final int states;
@@ -230,10 +334,109 @@ abstract final class LibretroInternalService {
     return choice != null && allowed.contains(choice) ? choice : binding.coreId;
   }
 
+  /// Code arena, in bytes, of [coreId] when this build packages it with
+  /// RewindBox's JIT interface: its record in the core collection's identity
+  /// (`Runner.app/Libretro-native-identity.json`, embedded by the delivery)
+  /// carries `jitInterface: 1` and `jitArenaBytes`, which
+  /// build-utils/libretro_source_cores.py writes for the cores RewindBox
+  /// compiles itself. 0 for every other core (official binaries), which then
+  /// never starts the JIT helper.
+  static Future<int> bundledJitArenaBytes(String coreId) async {
+    if (!Platform.isIOS) return 0;
+    final arenas = await (_jitArenas ??= bundledCollectionIdentity.then(jitArenasFromIdentity));
+    return arenas[coreId] ?? 0;
+  }
+
+  static Future<Map<String, int>>? _jitArenas;
+
+  /// Shared by the JIT configuration and the version display. The identity
+  /// is immutable for the lifetime of this installation.
+  static final Future<Object?> bundledCollectionIdentity = _readCollectionIdentity();
+
+  static Future<Object?> _readCollectionIdentity() async {
+    if (!Platform.isIOS) return null;
+    try {
+      final file = File(path.join(path.dirname(Platform.resolvedExecutable), 'Libretro-native-identity.json'));
+      return jsonDecode(await file.readAsString());
+    } catch (error) {
+      _log.i('libretro: core identity unreadable ($error)');
+      return null;
+    }
+  }
+
+  /// The code arenas a core collection identity declares, by core id: only
+  /// records with `jitInterface: 1` and a positive `jitArenaBytes`.
+  static Map<String, int> jitArenasFromIdentity(Object? identity) {
+    final cores = identity is Map ? identity['cores'] : null;
+    if (cores is! List) return const <String, int>{};
+    return <String, int>{
+      for (final core in cores)
+        if (core is Map &&
+            core['id'] is String &&
+            core['jitInterface'] == 1 &&
+            core['jitArenaBytes'] is int &&
+            (core['jitArenaBytes'] as int) > 0)
+          core['id'] as String: core['jitArenaBytes'] as int,
+    };
+  }
+
+  /// The libretro JIT helper transaction for [core], when this build packages
+  /// it with RewindBox's JIT interface ([arenaBytes] > 0, from
+  /// [bundledJitArenaBytes]): manual LocalDevVPN route, stored pairing file,
+  /// then the native transaction, whose facts are logged one by one. Never
+  /// inferred from a route or a previous launch; any missing step keeps the
+  /// core's interpreter and never blocks the game. A failure also names its
+  /// step ([LibretroJitPreparation.detail]), which the launch hands to the
+  /// session journal: the session itself never sees the steps that stopped
+  /// before the native transaction.
+  static Future<LibretroJitPreparation> _prepareJit(LibretroCore core, int arenaBytes) async {
+    if (arenaBytes <= 0 || !Platform.isIOS) return const LibretroJitPreparation.notRun();
+    try {
+      await LocalDevVpnRouteService.ensureReachable();
+    } on LocalDevVpnRouteException catch (error) {
+      _log.i('libretro JIT: LocalDevVPN route unavailable ($error); ${core.id} keeps its interpreter');
+      return LibretroJitPreparation.failed('RB_JIT_VPN ${error.code}: ${error.message}');
+    } catch (error) {
+      _log.i('libretro JIT: LocalDevVPN route unavailable ($error); ${core.id} keeps its interpreter');
+      return LibretroJitPreparation.failed('RB_JIT_VPN: $error');
+    }
+    if (!await PairingFileService.hasStoredPairingFile()) {
+      _log.i('libretro JIT: no stored pairing file; ${core.id} keeps its interpreter');
+      return const LibretroJitPreparation.failed('RB_JIT_NO_PAIRING: no stored pairing file');
+    }
+    try {
+      final pairing = await PairingFileService.storedFile();
+      final facts = await LibretroInternalBridge.prepareJit(
+        pairingFilePath: pairing.path,
+        bytes: arenaBytes,
+      );
+      final success = facts['success'] == true;
+      _log.i(
+        'libretro JIT for ${core.id}: success=$success code=${facts['code'] ?? ''} '
+        'mode=${facts['mode']} helper=${facts['helperConnected']} attached=${facts['pidAttached']} '
+        'prepared=${facts['prepared']} probe=${facts['executableProbe']} nonce=${facts['nonceProbe']} '
+        'detached=${facts['detached']} completed=${facts['helperCompleted']} '
+        'released=${facts['debuggerReleased']} capacity=${facts['capacity']} '
+        'ms=${facts['elapsedMs']} ${facts['arena'] ?? ''} ${facts['message'] ?? ''}',
+      );
+      if (success) return const LibretroJitPreparation.succeeded();
+      return LibretroJitPreparation.failed(
+        '${facts['code'] ?? 'RB_JIT_HELPER'}: ${facts['message'] ?? ''} '
+        '(helper=${facts['helperConnected']} attached=${facts['pidAttached']} prepared=${facts['prepared']} '
+        'probe=${facts['executableProbe']} nonce=${facts['nonceProbe']} detached=${facts['detached']} '
+        'completed=${facts['helperCompleted']} ms=${facts['elapsedMs']})',
+      );
+    } catch (error) {
+      _log.w('libretro JIT for ${core.id} failed ($error); interpreter kept');
+      return LibretroJitPreparation.failed('RB_JIT_EXCEPTION: $error');
+    }
+  }
+
   static Future<LibretroLaunchOutcome> launch({
     required SystemModel system,
     required GameModel game,
     required Locale locale,
+    LibretroNetplayLaunchConfig? netplay,
   }) async {
     final key = systemKey(system);
     final binding = LibretroCoreCatalog.bindingFor(key);
@@ -243,7 +446,11 @@ abstract final class LibretroInternalService {
       return const LibretroLaunchOutcome(success: false, errorCode: 'LIBRETRO_INVALID_REQUEST');
     }
     final choice = await coreChoiceFor(key, game.romname);
-    final coreId = _resolveCoreId(key, choice)!;
+    final overrideCore = netplay?.coreIdOverride;
+    final coreId = (overrideCore != null &&
+            LibretroCoreCatalog.cores.containsKey(overrideCore))
+        ? overrideCore
+        : _resolveCoreId(key, choice)!;
     final core = LibretroCoreCatalog.cores[coreId]!;
     await ensureLayout();
     final biosDirectory = await systemDirectory();
@@ -287,6 +494,11 @@ abstract final class LibretroInternalService {
         );
       }
     }
+    // RewindBox's JIT interface: a core RewindBox builds with its JIT gets the
+    // session's code arena from the libretro JIT helper before the launch.
+    final jitArenaBytes = await bundledJitArenaBytes(coreId);
+    final jitPreparation = await _prepareJit(core, jitArenaBytes);
+    final jitPrepared = jitPreparation.success;
     final raService = RetroAchievementsSessionService.shared;
     var raLaunch = await raService.prepareLaunch(engine: 'libretro', system: key,
       core: coreId, language: locale.toLanguageTag(), contentPath: romPath);
@@ -312,6 +524,9 @@ abstract final class LibretroInternalService {
       'uiText': LibretroLocale.nativeUI(locale),
       'optionDefaults': await _optionDefaultsFor(core, locale),
       'noJitOverrides': core.noJitOverrides,
+      'jitOverrides': jitPrepared ? core.jitOverrides : const <String, String>{},
+      'jitExpected': jitArenaBytes > 0,
+      'jitPreparation': jitPreparation.detail,
       'lockedOptions': core.lockedOptions,
       'coreSettings': LibretroLocale.coreSettings(locale, core),
       // Internal resolution (Build 455): how the session recognizes the
@@ -321,6 +536,8 @@ abstract final class LibretroInternalService {
       'achievementsAllowed': raLaunch['enabled'] == true,
       'achievementsConsoleId': binding.achievementsConsoleId,
       'preferredHardwareContext': core.preferredHardwareContext,
+      'netplayButtonHidden': await LibretroNetplayService.loadButtonHidden(),
+      if (netplay != null) 'netplay': netplay.toNativeMap(),
     };
     try {
       var result = await LibretroInternalBridge.launch(request);
@@ -353,6 +570,8 @@ abstract final class LibretroInternalService {
       }
       final log = result['log'];
       await raService.finishLaunch(raLaunch);
+      // A code arena prepared for a launch that did not start is not kept.
+      if (jitPrepared) await LibretroInternalBridge.releaseJit();
       final details = <String>[
         'Core: $coreId',
         'Code: ${result['code'] ?? 'unknown'}',
@@ -360,6 +579,27 @@ abstract final class LibretroInternalService {
         if (log is List && log.isNotEmpty) 'Log:\n${log.join('\n')}',
       ].join('\n');
       _log.e('Embedded libretro launch failed\n$details');
+      // The core refused or stopped: a BIOS that only some games need
+      // (Mega-CD, FDS, PC Engine CD, Neo Geo…) and that is not installed is
+      // the first thing to put right, so it is named. Never checked before a
+      // launch: such a file is not always indispensable.
+      if (conditionalBiosFailureCodes.contains(result['code'])) {
+        final missing = await _missingConditionalBios(
+          system: key,
+          romPath: romPath,
+          coreId: coreId,
+          systemDirectory: biosDirectory.path,
+        );
+        if (missing.isNotEmpty) {
+          _log.w('Conditional BIOS missing for $romPath: ${missing.join(', ')}');
+          return LibretroLaunchOutcome(
+            success: false,
+            errorCode: 'LIBRETRO_BIOS_CONDITIONAL_MISSING',
+            technicalDetails: details,
+            missingFiles: missing.join(', '),
+          );
+        }
+      }
       return LibretroLaunchOutcome(
         success: false,
         errorCode: result['code']?.toString(),
@@ -370,6 +610,122 @@ abstract final class LibretroInternalService {
       _log.e('Embedded libretro launch error: $error');
       return LibretroLaunchOutcome(success: false, technicalDetails: '$error');
     }
+  }
+
+  /// Native failure codes after which a missing conditional BIOS is looked
+  /// for: the game reached the core, which refused it or stopped.
+  static const Set<String> conditionalBiosFailureCodes = <String>{
+    'LIBRETRO_GAME_REJECTED',
+    'LIBRETRO_CORE_STOPPED',
+  };
+
+  /// Stored options of every core (`Config/*.json` `values`), as the BIOS
+  /// checker reads them; empty when unreadable.
+  static Future<Map<String, String>> _allStoredOptions() async {
+    final options = <String, String>{};
+    try {
+      final directory = await configDirectory();
+      if (!await directory.exists()) return options;
+      final files = await directory
+          .list(followLinks: false)
+          .where((entity) => entity is File && entity.path.toLowerCase().endsWith('.json'))
+          .toList();
+      files.sort((a, b) => a.path.compareTo(b.path));
+      for (final file in files) {
+        try {
+          final json = jsonDecode(await File(file.path).readAsString());
+          final values = json is Map ? json['values'] : null;
+          if (values is Map) {
+            for (final entry in values.entries) {
+              if (entry.value is String) options[entry.key.toString()] = entry.value as String;
+            }
+          }
+        } catch (_) {}
+      }
+    } catch (error) {
+      _log.w('Core options unreadable: $error');
+    }
+    return options;
+  }
+
+  static Future<List<String>> _missingConditionalBios({
+    required String system,
+    required String romPath,
+    required String coreId,
+    required String systemDirectory,
+  }) async {
+    try {
+      return await missingConditionalBios(
+        options: await _allStoredOptions(),
+        catalog: await LibretroBiosCatalog.load(),
+        system: system,
+        romPath: romPath,
+        coreId: coreId,
+        systemDirectory: systemDirectory,
+      );
+    } catch (error) {
+      // The catalogue is an aid for the message, never a reason to fail.
+      _log.w('Conditional BIOS lookup failed: $error');
+      return const <String>[];
+    }
+  }
+
+  /// The BIOS files that only some games need (catalogue level
+  /// `conditional`), that the game at [romPath] of [system] calls for with
+  /// [coreId], and that are in none of the places this core reads them
+  /// from. One line per file; the files of a group replace one another (one
+  /// per region), so a group is missing only when none of them is there.
+  @visibleForTesting
+  static Future<List<String>> missingConditionalBios({
+    required LibretroBiosCatalog catalog,
+    required String system,
+    required String romPath,
+    required String coreId,
+    required String systemDirectory,
+    Map<String, String> options = const <String, String>{},
+  }) async {
+    final extension = path.extension(romPath).replaceFirst('.', '').toLowerCase();
+    final systemKey = system.toLowerCase();
+    final groups = <String, List<LibretroBiosEntry>>{};
+    for (final entry in catalog.entries) {
+      if (entry.level != LibretroBiosLevel.conditional || !entry.cores.contains(coreId)) continue;
+      // The core option that selects another file closes this entry's gate.
+      final gates = entry.optionGates.where((gate) => gate.core == coreId);
+      if (gates.isNotEmpty && !gates.any((gate) => gate.all.every((c) => c.isOn(options)))) continue;
+      final clauses = entry.condition?.games ?? const <LibretroBiosGameClause>[];
+      final called = clauses.any((clause) =>
+          clause.systems.contains(systemKey) && (clause.extensions.isEmpty || clause.extensions.contains(extension)));
+      if (called) groups.putIfAbsent(entry.group ?? entry.id, () => <LibretroBiosEntry>[]).add(entry);
+    }
+    final missing = <String>[];
+    for (final group in groups.values) {
+      var found = false;
+      final expected = <String>[];
+      for (final entry in group) {
+        final names = entry.coreNames[coreId] ?? entry.names;
+        if (names.isNotEmpty) {
+          // Named relative to the System folder the message points to.
+          final inRoot = entry.locations.any((l) => l.subdirectory.isEmpty && !l.gameFolder);
+          final sub = entry.locations.where((l) => l.subdirectory.isNotEmpty);
+          expected.add(inRoot || sub.isEmpty ? names.first : '${sub.first.subdirectory.join('/')}/${names.first}');
+        }
+        for (final location in entry.locations) {
+          final directory = location.gameFolder
+              ? path.dirname(romPath)
+              : path.joinAll(<String>[systemDirectory, ...location.subdirectory]);
+          for (final name in names) {
+            if (await File(path.join(directory, name)).exists()) {
+              found = true;
+              break;
+            }
+          }
+          if (found) break;
+        }
+        if (found) break;
+      }
+      if (!found && expected.isNotEmpty) missing.add(expected.join(' / '));
+    }
+    return missing;
   }
 
   /// NeoStation's default layer of core options for this launch (applied
@@ -479,7 +835,7 @@ abstract final class LibretroInternalService {
     final indexed = systemExtensions ?? await _indexedExtensions(folder);
     final extensions = LibretroCoreCatalog.importExtensionsFor(folder, indexed: indexed).toList()..sort();
     if (extensions.isEmpty) {
-      return LibretroImportResult(imported: 0, rejected: 0, systemFolder: folder);
+      return LibretroImportResult(imported: 0, rejected: 0, systemFolder: folder, noImportableType: true);
     }
     final selection = await FilePicker.pickFiles(
       allowMultiple: true,
@@ -497,13 +853,22 @@ abstract final class LibretroInternalService {
     var rejected = 0;
     var alreadyPresent = 0;
     final importedPaths = <String>[];
+    final rejectedFiles = <LibretroRejectedFile>[];
+    final missingTracks = <LibretroMissingTracks>[];
+    final uncopiedTracks = <LibretroMissingTracks>[];
     // Picked path -> length its import verified (docs/storage-audit-cleanup.md § 4).
     final verifiedCopies = <String, int>{};
     for (final file in selection.files) {
       final source = file.path;
       final extension = path.extension(file.name).replaceFirst('.', '').toLowerCase();
-      if (source == null || !extensions.contains(extension)) {
+      if (source == null) {
         rejected++;
+        rejectedFiles.add(LibretroRejectedFile(file.name, LibretroRejectReason.unreadable));
+        continue;
+      }
+      if (!extensions.contains(extension)) {
+        rejected++;
+        rejectedFiles.add(LibretroRejectedFile(file.name, LibretroRejectReason.wrongType));
         continue;
       }
       try {
@@ -519,17 +884,35 @@ abstract final class LibretroInternalService {
         if (length == 0 || length != sourceLength) {
           await copied.delete();
           rejected++;
+          rejectedFiles.add(LibretroRejectedFile(
+              file.name, sourceLength == 0 ? LibretroRejectReason.empty : LibretroRejectReason.noSpace));
           continue;
         }
         imported++;
         importedPaths.add(copied.path);
         if (extension == 'cue' || extension == 'm3u') {
-          await _copyReferencedTracks(File(source), destination);
+          try {
+            final tracks = await copyReferencedTracks(File(source), destination);
+            if (tracks.missing.isNotEmpty) {
+              missingTracks.add(LibretroMissingTracks(file.name, tracks.missing));
+            }
+            if (tracks.uncopied.isNotEmpty) {
+              uncopiedTracks.add(LibretroMissingTracks(file.name, tracks.uncopied));
+            }
+          } catch (error) {
+            // The sheet is in the library: it counts once, as imported.
+            _log.w('Libretro import could not read the tracks of ${file.name}: $error');
+            missingTracks.add(LibretroMissingTracks(file.name, const <String>[]));
+          }
         }
+        // The sheet itself is verified, and its tracks were looked for next
+        // to it: the picker's copy is not read again (as before, whatever
+        // the tracks turned out to be).
         verifiedCopies[source] = length;
       } catch (error) {
         _log.w('Libretro import rejected ${file.name}: $error');
         rejected++;
+        rejectedFiles.add(LibretroRejectedFile(file.name, classifyCopyError(error)));
       }
     }
     // Once every pick is handled (a cue sheet reads its tracks from the
@@ -544,8 +927,50 @@ abstract final class LibretroInternalService {
       importedPaths: importedPaths,
       systemFolder: folder,
       createdLibraryRoot: library == null ? destination.parent.path : null,
+      rejectedFiles: rejectedFiles,
+      missingTracks: missingTracks,
+      uncopiedTracks: uncopiedTracks,
+      acceptedExtensions: extensions,
     );
   });
+
+  static int? _osCode(Object error) => error is FileSystemException ? error.osError?.errorCode : null;
+
+  static bool _isNoSpace(Object error) => _osCode(error) == 28;
+
+  static bool _isUnreadable(Object error) =>
+      error is PathNotFoundException || error is PathAccessException || const <int>{1, 2, 13}.contains(_osCode(error));
+
+  /// The reason a copy attempt that threw is reported with.
+  @visibleForTesting
+  static LibretroRejectReason classifyCopyError(Object error) {
+    if (_isNoSpace(error)) return LibretroRejectReason.noSpace;
+    if (_isUnreadable(error)) return LibretroRejectReason.unreadable;
+    return LibretroRejectReason.copyFailed;
+  }
+
+  /// Locale key of the sentence naming the cause of [error] when it is a
+  /// known one (folder access lost, no space left, source unreadable); null
+  /// otherwise, then the raw text is the last resort.
+  static String? knownFailureKey(Object error) {
+    if (error is ExternalFolderAccessException) return 'importErrorFolderAccess';
+    if (_isNoSpace(error)) return 'importErrorNoSpace';
+    final code = _osCode(error);
+    if (error is PathNotFoundException || code == 2) return null;
+    if (error is PathAccessException || code == 1 || code == 13) {
+      final target = error is FileSystemException ? error.path : null;
+      final message = error is FileSystemException ? error.message.toLowerCase() : '';
+      final known = target != null && target.isNotEmpty;
+      if (message.contains('directory listing') ||
+          (known && FileSystemEntity.typeSync(target) == FileSystemEntityType.directory)) {
+        return 'importErrorFolderAccess';
+      }
+      if (known && FileSystemEntity.typeSync(target) == FileSystemEntityType.file) {
+        return 'importErrorUnreadable';
+      }
+    }
+    return null;
+  }
 
   /// [importGames] for a system model: its canonical folder and the
   /// extensions it carries from the database.
@@ -584,8 +1009,11 @@ abstract final class LibretroInternalService {
   }
 
   /// A cue sheet or playlist only works with the files it names; copy those
-  /// that sit next to the picked file when the picker granted access.
-  static Future<void> _copyReferencedTracks(File descriptor, Directory destination) async {
+  /// that sit next to the picked file when the picker granted access. Returns
+  /// the names that are not next to the sheet (missing) and those that are
+  /// but could not be copied (uncopied).
+  @visibleForTesting
+  static Future<LibretroTrackCopy> copyReferencedTracks(File descriptor, Directory destination) async {
     final lines = await descriptor.readAsLines();
     final pattern = RegExp(r'FILE\s+"([^"]+)"', caseSensitive: false);
     final names = <String>{
@@ -594,11 +1022,24 @@ abstract final class LibretroInternalService {
       if (path.extension(descriptor.path).toLowerCase() == '.m3u')
         ...lines.map((line) => line.trim()).where((line) => line.isNotEmpty && !line.startsWith('#')),
     };
+    final missing = <String>[];
+    final uncopied = <String>[];
     for (final name in names) {
       final source = File(path.join(descriptor.parent.path, name));
       final target = File(path.join(destination.path, path.basename(name)));
-      if (await source.exists() && !await target.exists()) await source.copy(target.path);
+      if (await target.exists()) continue;
+      try {
+        if (await source.exists()) {
+          await source.copy(target.path);
+        } else {
+          missing.add(path.basename(name));
+        }
+      } catch (error) {
+        _log.w('Libretro import could not copy the track $name: $error');
+        uncopied.add(path.basename(name));
+      }
     }
+    return LibretroTrackCopy(missing: missing, uncopied: uncopied);
   }
 
   static Future<File> _uniqueDestination(Directory directory, String name) async {
@@ -613,9 +1054,10 @@ abstract final class LibretroInternalService {
     return candidate;
   }
 
-  /// Copies RetroArch's `saves`, `states` and `system` folders from a folder
-  /// the user picks (normally On My iPhone › RetroArch). Existing NeoStation
-  /// files are kept; RetroArch's files are only read.
+  /// Copies RetroArch's `saves`, `states` and `system` folders (up to 8 levels
+  /// deep) and any known BIOS files placed in nested subfolders (up to 10
+  /// levels deep) from a folder the user picks. Existing RewindBox files are
+  /// kept; source files are only read.
   static Future<LibretroRetroArchCopy?> copyRetroArchData() => StorageImportActivity.run(() async {
     final picked = await ExternalFolderAccess.pickAndActivateFolder(key: _retroArchImportKey);
     if (picked == null) return null;
@@ -624,13 +1066,174 @@ abstract final class LibretroInternalService {
     final saves = await _findFolder(root, 'saves');
     final states = await _findFolder(root, 'states');
     final system = await _findFolder(root, 'system');
+    final systemDir = await systemDirectory();
+    final savesCopy = saves == null ? const _TreeCopy() : await _copyTree(saves, await savesDirectory());
+    final statesCopy = states == null ? const _TreeCopy() : await _copyTree(states, await statesDirectory());
+    final systemCopy = system == null ? const _TreeCopy() : await _copyTree(system, systemDir);
+    final looseBiosCopy = await _copyKnownBiosFromSubfolders(
+      root,
+      systemDir,
+      skipDirectory: system,
+    );
+    final all = <_TreeCopy>[savesCopy, statesCopy, systemCopy, looseBiosCopy];
+    final looseFound =
+        looseBiosCopy.copied > 0 || looseBiosCopy.present > 0 || looseBiosCopy.skipped.isNotEmpty;
     return LibretroRetroArchCopy(
-      saves: saves == null ? 0 : await _copyTree(saves, await savesDirectory()),
-      states: states == null ? 0 : await _copyTree(states, await statesDirectory()),
-      system: system == null ? 0 : await _copyTree(system, await systemDirectory()),
+      saves: savesCopy.copied,
+      states: statesCopy.copied,
+      system: systemCopy.copied + looseBiosCopy.copied,
       emulator3dsFolder: await holds3dsUserFolder(root),
+      alreadyPresent: all.fold(0, (sum, copy) => sum + copy.present),
+      skipped: all.fold(0, (sum, copy) => sum + copy.skipped.length),
+      skippedNames: <String>[for (final copy in all) ...copy.skipped].take(3).toList(),
+      foundFolders:
+          <Directory?>[saves, states, system].where((folder) => folder != null).length +
+          (system == null && looseFound ? 1 : 0),
+      folderName: path.basename(path.normalize(picked)),
     );
   });
+
+  /// Scans [root] across nested subfolders (up to [maxDepth] levels) for any
+  /// BIOS file listed in [LibretroBiosCatalog] and copies each match into its
+  /// canonical location under [systemDestination], without overwriting
+  /// existing files.
+  @visibleForTesting
+  static Future<({int copied, int present, List<String> skipped})> copyKnownBiosFromSubfolders(
+    Directory root,
+    Directory systemDestination, {
+    LibretroBiosCatalog? catalog,
+    Directory? skipDirectory,
+    int maxDepth = 10,
+    int maxEntries = 20000,
+  }) async {
+    final result = await _copyKnownBiosFromSubfolders(
+      root,
+      systemDestination,
+      catalog: catalog,
+      skipDirectory: skipDirectory,
+      maxDepth: maxDepth,
+      maxEntries: maxEntries,
+    );
+    return (copied: result.copied, present: result.present, skipped: result.skipped);
+  }
+
+  static const Set<String> _biosScanPrunedFolders = <String>{
+    'sdmc',
+    'nintendo 3ds',
+    '__macosx',
+    '.git',
+    'shaders',
+    'cache',
+    'states',
+    'saves',
+    'screenshots',
+    'log',
+    'logs',
+  };
+
+  static Future<_TreeCopy> _copyKnownBiosFromSubfolders(
+    Directory root,
+    Directory systemDestination, {
+    LibretroBiosCatalog? catalog,
+    Directory? skipDirectory,
+    int maxDepth = 10,
+    int maxEntries = 20000,
+  }) async {
+    final LibretroBiosCatalog resolvedCatalog;
+    if (catalog != null) {
+      resolvedCatalog = catalog;
+    } else {
+      try {
+        resolvedCatalog = await LibretroBiosCatalog.load();
+      } catch (error) {
+        _log.w('BIOS subfolder scan skipped (catalog unavailable): $error');
+        return const _TreeCopy();
+      }
+    }
+    final knownByLowerName = <String, List<String>>{};
+    for (final entry in resolvedCatalog.entries) {
+      if (entry.level == LibretroBiosLevel.bundled) continue;
+      LibretroBiosLocation? systemLocation;
+      for (final loc in entry.locations) {
+        if (!loc.gameFolder && !entry.crcIgnoredLocations.contains(loc)) {
+          systemLocation = loc;
+          break;
+        }
+      }
+      if (systemLocation == null) {
+        for (final loc in entry.locations) {
+          if (!loc.gameFolder) {
+            systemLocation = loc;
+            break;
+          }
+        }
+      }
+      if (systemLocation == null) continue;
+      for (final name in entry.allNames()) {
+        knownByLowerName.putIfAbsent(
+          name.toLowerCase(),
+          () => <String>[...systemLocation!.subdirectory, name],
+        );
+      }
+    }
+    if (knownByLowerName.isEmpty) return const _TreeCopy();
+
+    final skipNorm = skipDirectory == null ? null : path.normalize(skipDirectory.path).toLowerCase();
+    var copied = 0;
+    var present = 0;
+    var seenEntries = 0;
+    final skipped = <String>[];
+
+    Future<void> visit(Directory dir, int depth) async {
+      if (seenEntries >= maxEntries) return;
+      if (skipNorm != null && path.normalize(dir.path).toLowerCase() == skipNorm) return;
+      final List<FileSystemEntity> children;
+      try {
+        children = await dir.list(followLinks: false).toList();
+      } catch (error) {
+        _log.w('BIOS subfolder scan skipped ${dir.path}: $error');
+        return;
+      }
+      for (final entity in children) {
+        if (++seenEntries > maxEntries) return;
+        final base = path.basename(entity.path);
+        if (base.isEmpty || base.startsWith('.')) continue;
+        if (entity is Link) continue;
+        if (entity is Directory) {
+          if (_biosScanPrunedFolders.contains(base.toLowerCase())) continue;
+          if (depth < maxDepth) {
+            await visit(entity, depth + 1);
+          }
+          continue;
+        }
+        if (entity is! File) continue;
+        final targetSegments = knownByLowerName[base.toLowerCase()];
+        if (targetSegments == null) continue;
+        final relative = path.relative(entity.path, from: root.path);
+        final target = File(path.joinAll(<String>[systemDestination.path, ...targetSegments]));
+        try {
+          if (await target.exists()) {
+            present++;
+            continue;
+          }
+          final length = await entity.length();
+          if (length == 0 || length > _maxSystemFileBytes) {
+            skipped.add(relative);
+            continue;
+          }
+          await target.parent.create(recursive: true);
+          await entity.copy(target.path);
+          copied++;
+        } catch (error) {
+          _log.w('BIOS subfolder copy skipped $relative: $error');
+          skipped.add(relative);
+        }
+      }
+    }
+
+    await visit(root, 1);
+    return _TreeCopy(copied: copied, present: present, skipped: skipped);
+  }
 
   /// Whether [root] is, or holds within two levels, the user folder of a
   /// Nintendo 3DS emulator (Azahar, Citra, Lime3DS): a `nand` or `sysdata`
@@ -640,7 +1243,7 @@ abstract final class LibretroInternalService {
   static Future<bool> holds3dsUserFolder(Directory root) async =>
       await _findFolder(root, 'nand', depth: 2) != null || await _findFolder(root, 'sysdata', depth: 2) != null;
 
-  static Future<Directory?> _findFolder(Directory root, String name, {int depth = 3}) async {
+  static Future<Directory?> _findFolder(Directory root, String name, {int depth = 8}) async {
     if (path.basename(root.path).toLowerCase() == name) return root;
     if (depth == 0) return null;
     try {
@@ -658,22 +1261,191 @@ abstract final class LibretroInternalService {
     return null;
   }
 
-  static Future<int> _copyTree(Directory source, Directory destination) async {
+  static Future<_TreeCopy> _copyTree(Directory source, Directory destination) async {
     var copied = 0;
+    var present = 0;
+    final skipped = <String>[];
     await for (final entity in source.list(recursive: true, followLinks: false)) {
       if (entity is! File) continue;
       final relative = path.relative(entity.path, from: source.path);
       if (relative.split(path.separator).any((part) => part.startsWith('.'))) continue;
       final target = File(path.join(destination.path, relative));
       try {
-        if (await target.exists() || await entity.length() > _maxSystemFileBytes) continue;
+        if (await target.exists()) {
+          present++;
+          continue;
+        }
+        if (await entity.length() > _maxSystemFileBytes) {
+          skipped.add(relative);
+          continue;
+        }
         await target.parent.create(recursive: true);
         await entity.copy(target.path);
         copied++;
       } catch (error) {
         _log.w('RetroArch copy skipped $relative: $error');
+        skipped.add(relative);
       }
     }
-    return copied;
+    return _TreeCopy(copied: copied, present: present, skipped: skipped);
   }
+}
+
+class _TreeCopy {
+  const _TreeCopy({this.copied = 0, this.present = 0, this.skipped = const <String>[]});
+
+  final int copied;
+  final int present;
+  final List<String> skipped;
+}
+
+/// Sentences shown to the user after an import or a library move: what was
+/// refused, and why. Texts come from [LibretroLocale].
+abstract final class LibretroImportMessages {
+  static const int _maxLines = 3;
+
+  static String _reasonText(Locale locale, LibretroRejectReason reason, List<String> extensions) => switch (reason) {
+        LibretroRejectReason.wrongType => LibretroLocale.format(locale, 'importRejectWrongType', {
+            'extensions': extensions.map((extension) => '.$extension').join(', '),
+          }),
+        LibretroRejectReason.unreadable => LibretroLocale.format(locale, 'importRejectUnreadable', const {}),
+        LibretroRejectReason.noSpace => LibretroLocale.format(locale, 'importRejectNoSpace', const {}),
+        LibretroRejectReason.copyFailed => LibretroLocale.format(locale, 'importRejectCopyFailed', const {}),
+        LibretroRejectReason.empty => LibretroLocale.format(locale, 'importRejectEmpty', const {}),
+      };
+
+  static List<String> _lines(Locale locale, List<String> lines) => <String>[
+        ...lines.take(_maxLines),
+        if (lines.length > _maxLines) LibretroLocale.format(locale, 'importAndMore', {'count': lines.length - _maxLines}),
+      ];
+
+  /// Notices about what was not imported, one per entry: the console cannot
+  /// import, rejected files with their cause, cue sheets missing tracks.
+  static List<String> forImport(Locale locale, LibretroImportResult result) {
+    final notices = <String>[];
+    if (result.noImportableType) {
+      notices.add(LibretroLocale.format(locale, 'importNoExtensions', const {}));
+    }
+    if (result.rejected > 0) {
+      if (result.rejectedFiles.isEmpty) {
+        notices.add(LibretroLocale.format(locale, 'gamesRejected', const {}));
+      } else {
+        notices.add(<String>[
+          LibretroLocale.format(locale, 'importRejectedHeader', {'count': result.rejected}),
+          ..._lines(locale, <String>[
+            for (final file in result.rejectedFiles)
+              '${file.name} — ${_reasonText(locale, file.reason, result.acceptedExtensions)}',
+          ]),
+        ].join('\n'));
+      }
+    }
+    for (final tracks in result.missingTracks.take(_maxLines)) {
+      notices.add(
+        tracks.files.isEmpty
+            ? LibretroLocale.format(locale, 'importTracksUnreadable', {'name': tracks.name})
+            : LibretroLocale.format(locale, 'importMissingTracks', {
+                'name': tracks.name,
+                'files': tracks.files.take(5).join(', ') + (tracks.files.length > 5 ? ', …' : ''),
+              }),
+      );
+    }
+    for (final tracks in result.uncopiedTracks.take(_maxLines)) {
+      notices.add(LibretroLocale.format(locale, 'importTracksNotCopied', {
+        'file': tracks.name,
+        'tracks': tracks.files.take(5).join(', ') + (tracks.files.length > 5 ? ', …' : ''),
+      }));
+    }
+    return notices;
+  }
+
+  /// The notice after "Copy RetroArch saves and BIOS" (the 3DS-folder case
+  /// stays with the caller).
+  static String forRetroArch(Locale locale, LibretroRetroArchCopy copy) {
+    final lines = <String>[];
+    if (copy.total > 0) {
+      lines.add(LibretroLocale.format(locale, 'retroArchImported', {
+        'saves': copy.saves,
+        'states': copy.states,
+        'system': copy.system,
+      }));
+    } else if (copy.foundFolders == 0 && copy.alreadyPresent == 0 && copy.skipped == 0 && copy.folderName.isNotEmpty) {
+      lines.add(LibretroLocale.format(locale, 'retroArchNothingFolder', {'folder': copy.folderName}));
+    } else if (copy.alreadyPresent == 0 && copy.skipped == 0) {
+      lines.add(LibretroLocale.format(locale, 'retroArchNothing', const {}));
+    }
+    if (copy.alreadyPresent > 0) {
+      lines.add(LibretroLocale.format(locale, 'retroArchPresent', {'count': copy.alreadyPresent}));
+    }
+    if (copy.skipped > 0) {
+      lines.add(LibretroLocale.format(locale, 'retroArchSkipped', {
+        'count': copy.skipped,
+        'names': copy.skippedNames.join(', ') + (copy.skipped > copy.skippedNames.length ? ', …' : ''),
+      }));
+    }
+    return lines.join('\n');
+  }
+
+  /// The sentence for a failed import or library action: the known cause
+  /// when there is one, else [fallbackKey] with the raw error.
+  static String failure(Locale locale, Object error, {String fallbackKey = 'importFailed'}) {
+    LoggerService.instance.e('Import or library action failed: $error', error: error);
+    if (error is ExternalFolderAccessException) {
+      return LibraryLinkLocale.failureFor(LibraryLinkLocale.languageOf(locale), error);
+    }
+    final key = LibretroInternalService.knownFailureKey(error);
+    return key != null
+        ? LibretroLocale.format(locale, key, const {})
+        : LibretroLocale.format(locale, fallbackKey, {'error': error});
+  }
+
+  /// The notice after a library move.
+  static String forMove(Locale locale, RomLibraryMove move, String source) {
+    if (move.ownLibrary) return LibretroLocale.format(locale, 'libraryMoveOwn', const {});
+    if (move.total == 0) {
+      final examples = NeoStationRomLibrary.exampleFolders().map((name) => '“$name”').join(', ');
+      final lines = <String>[
+        LibretroLocale.format(locale, 'libraryMoveNoConsole', {'folder': source, 'examples': examples}),
+        if (move.unrecognisedFolders.isNotEmpty)
+          LibretroLocale.format(locale, 'libraryMoveUnrecognised', {
+            'folders': move.unrecognisedFolders.take(5).map((name) => '“$name”').join(', ') +
+                (move.unrecognisedFolders.length > 5 ? ', …' : ''),
+          }),
+      ];
+      return lines.join('\n');
+    }
+    final head = LibretroLocale.format(locale, 'libraryMoved', {
+      'moved': move.moved + move.notRemoved,
+      'kept': move.alreadyPresent,
+      'failed': move.failed,
+    });
+    if (move.failures.isEmpty) return head;
+    String reason(RomLibraryFailureReason value) => LibretroLocale.format(locale, switch (value) {
+          RomLibraryFailureReason.icloud => 'libraryFailIcloud',
+          RomLibraryFailureReason.sizeMismatch => 'libraryFailSize',
+          RomLibraryFailureReason.copyError => 'libraryFailCopy',
+          RomLibraryFailureReason.notRemoved => 'libraryFailNotRemoved',
+        }, const {});
+    return <String>[
+      head,
+      ..._lines(locale, <String>[for (final failure in move.failures) '${failure.name} — ${reason(failure.reason)}']),
+    ].join('\n');
+  }
+}
+
+/// Outcome of the libretro JIT preparation that runs before a launch
+/// ([LibretroInternalService._prepareJit]): [detail] names the step that
+/// stopped it (`RB_JIT_VPN code: message`, `RB_JIT_NO_PAIRING: ...`, the
+/// native transaction's code and facts), empty when it succeeded or did not
+/// run. The launch request carries it as `jitPreparation`.
+class LibretroJitPreparation {
+  const LibretroJitPreparation.succeeded()
+      : success = true,
+        detail = '';
+  const LibretroJitPreparation.notRun()
+      : success = false,
+        detail = '';
+  const LibretroJitPreparation.failed(this.detail) : success = false;
+
+  final bool success;
+  final String detail;
 }

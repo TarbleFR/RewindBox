@@ -1,0 +1,148 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 45138aa6c..c1b7b7fc4 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -19020,11 +19020,13 @@ static uint64_t g_rb_first_refused[RB_FIRST_REFUSAL_COUNT];
+ static uint64_t g_rb_first_pass_why[RB_FPASS_COUNT];
+ static uint64_t g_rb_first_basic_why[RB_FBASIC_COUNT];
+ static uint32_t g_rb_first_basic_flags;
+-static _Atomic int g_rb_first_lazy_clear_opt, g_rb_first_stencil_ro_opt, g_rb_first_defer_enqueue_opt, g_rb_first_view_relax_opt;
++static _Atomic int g_rb_first_lazy_clear_opt, g_rb_first_stencil_ro_opt, g_rb_first_defer_enqueue_opt, g_rb_first_view_relax_opt, g_rb_first_vis_dead_opt, g_rb_first_copy_span_opt;
+ static int rb_first_lazy_clear_on(void) { return rb_pacing_setting(&g_rb_first_lazy_clear_opt, "S2A_RB_FIRST_LAZY_CLEAR"); }
+ static int rb_first_stencil_ro_on(void) { return rb_pacing_setting(&g_rb_first_stencil_ro_opt, "S2A_RB_FIRST_STENCIL_RO"); }
+ static int rb_first_defer_enqueue_on(void) { return rb_pacing_setting(&g_rb_first_defer_enqueue_opt, "S2A_RB_FIRST_DEFER_ENQUEUE"); }
+ static int rb_first_view_relax_on(void) { return rb_pacing_setting(&g_rb_first_view_relax_opt, "S2A_RB_FIRST_VIEW_RELAX"); }
++static int rb_first_vis_dead_on(void) { return rb_pacing_setting(&g_rb_first_vis_dead_opt, "S2A_RB_FIRST_VIS_DEAD"); }
++static int rb_first_copy_span_on(void) { return rb_pacing_setting(&g_rb_first_copy_span_opt, "S2A_RB_FIRST_COPY_SPAN"); }
+ static int rb_first_reject(int cause) { ++g_rb_first_refused[cause]; return 0; }
+ static int rb_first_pass_no(int cause) { ++g_rb_first_pass_why[cause]; return 0; }
+ static int rb_first_basic_no(int sub, uint32_t fmask) { ++g_rb_first_basic_why[sub]; g_rb_first_basic_flags |= fmask; return rb_first_pass_no(RB_FPASS_BASIC); }
+@@ -21354,6 +21356,20 @@ static void rb_warm_complete_hot(BOOL fg_completed) {
+ // A coordinator owns both indices and the shared seen set until warm_finish().
+ // A phase group includes its registered workers. Replacing g_wu_claim is safe
+ // only after those workers, and every row they handed off, have returned.
++// RewindBox (patch 0449): in idle nominal menus (thermal==0, !active3d, 6+ cores), use up to
++// 4 QOS_CLASS_DEFAULT workers for tier=hot prewarm so course/menu shaders finish before racing;
++// immediately drops back to 2 QOS_CLASS_UTILITY workers once 3D starts or thermal >= Fair.
++static int rb_warm_idle_workers(void) {
++    static int v = -1;
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_WARM_IDLE_WORKERS");
++        int n = e && *e ? atoi(e) : (NSProcessInfo.processInfo.processorCount >= 6 ? 4 : 2);
++        if (n < 1) n = 1;
++        if (n > 4) n = 4;
++        v = n;
++    }
++    return v;
++}
+ static void rb_run_tiers(NSArray<NSString *> *paths) {
+     warm_fb_prefill();
+     NSMutableArray *hot=[NSMutableArray array], *cold=[NSMutableArray array];
+@@ -21382,19 +21398,20 @@ static void rb_run_tiers(NSArray<NSString *> *paths) {
+                 BOOL canStepUp = step < 64;
+                 if (!canStepUp) idleMode = NO;
+                 qos_class_t sqos = idleMode ? QOS_CLASS_DEFAULT : QOS_CLASS_UTILITY;
++                int stepWorkers = idleMode ? rb_warm_idle_workers() : 2;
+                 atomic_store_explicit(&g_rb_warm_idle_since, 0, memory_order_relaxed);
+                 if (!step) {
+-                    MLOG("[rb-prewarm] tier=hot rows=%ld qos=%s workers=2", count,
+-                         idleMode ? "default_idle" : "utility");
++                    MLOG("[rb-prewarm] tier=hot rows=%ld qos=%s workers=%d", count,
++                         idleMode ? "default_idle" : "utility", stepWorkers);
+                 } else {
+-                    MLOG("[rb-prewarm] tier=hot handoff=%s done=%ld/%ld thermal=%d active3d=%d",
+-                         idleMode ? "default_idle" : "utility",
++                    MLOG("[rb-prewarm] tier=hot handoff=%s workers=%d done=%ld/%ld thermal=%d active3d=%d",
++                         idleMode ? "default_idle" : "utility", stepWorkers,
+                          (long)atomic_load(&g_warm_done), count,
+                          rb_cached_thermal(),
+                          (rb_bulk_busy() || (rb_warm_pause_3d_on() && rb_gpu_active())) ? 1 : 0);
+                 }
+                 dispatch_group_t g = dispatch_group_create();
+-                for (int w = 0; w < 2; ++w) {
++                for (int w = 0; w < stepWorkers; ++w) {
+                     dispatch_block_t work = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS, sqos, 0, ^{
+                         rb_startup_worker = 0;
+                         rb_cold_worker = 0;
+@@ -30425,8 +30442,13 @@ static int rb_first_scene(const p_draw_idx *di) {
+     if (!di) return rb_first_basic_no(RB_FBASIC_NODI, 0);
+     if (di->mdi_cnt) return rb_first_pass_no(RB_FPASS_MDI);
+     if (di->prim != 4 && di->prim != 5) return rb_first_basic_no(RB_FBASIC_PRIM, 0);
++    // RewindBox (patch 0449): g_vis_counting stays 1 for the entire session after the game's
++    // first ResetCounter(SAMPLES_PASSED), which previously forced RB_FBASIC_FLAG on 99.7% of
++    // MKW first-use draws. Match skip_safe() / first_skip_ok() by checking !zskip_vis_dead()
++    // (only blocks when a live SAMPLES_PASSED report can actually observe this draw).
++    const int vis_blocked = rb_first_vis_dead_on() ? !zskip_vis_dead() : (g_vis_counting || g_enc_vis);
+     uint32_t fmask = (S.tf_on ? 1u << 0 : 0u) | (S.rast_discard ? 1u << 1 : 0u) |
+-                     ((g_vis_counting || g_enc_vis) ? 1u << 2 : 0u) | (g_rc_skip ? 1u << 3 : 0u) |
++                     (vis_blocked ? 1u << 2 : 0u) | (g_rc_skip ? 1u << 3 : 0u) |
+                      ((g_fz.active || g_fz_checking) ? 1u << 4 : 0u) | (g_defer_replaying ? 1u << 5 : 0u) |
+                      (g_gr.active ? 1u << 6 : 0u) | (g_geo_program ? 1u << 7 : 0u) |
+                      (g_mtk.on ? 1u << 8 : 0u) | (g_rlane ? 1u << 9 : 0u) |
+@@ -30483,20 +30505,61 @@ static int rb_first_scene(const p_draw_idx *di) {
+ }
+ static int rb_first_copy_clear(void) {
+     if (!g_exec_next) return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
++    const int span_ok = rb_first_copy_span_on();
+     fz_cursor c=fz_cursor_from_exec(); const uint8_t *p; op_hdr h; const void *a;
+     for (unsigned n=0;n<4096;n++) {
+         if (!fz_next(&c,&p,&h,&a)) return !c.bad ? 1 : rb_first_pass_no(RB_FPASS_COPY_CLEAR);
+         const tex_t *source=NULL;
++        rb_attachment_span read = {0};
++        int have_span = 0, virtual_src = 0;
+         if (h.op==OP_COPY_T2T) source=((const p_copy_t2t*)a)->src;
+         else if (h.op==OP_COPY_T2B) source=((const p_copy_b2t*)a)->tex;
+-        else if (h.op==OP_COPY_B2B || h.op==OP_COPY_B2T) return rb_first_pass_no(RB_FPASS_COPY_CLEAR); // raw GPU address can alias target memory
+-        else continue;
+-        rb_attachment_span read;
+-        if (!rb_guest_span(source,&read) || (source->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL)) return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
++        else if (h.op==OP_COPY_B2B) {
++            if (!span_ok || h.size < 32) return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
++            uint64_t s_ = 0, sz = 0; memcpy(&s_, a, 8); memcpy(&sz, (const uint8_t *)a + 16, 8);
++            if (!sz) continue;
++            s_ = nvn_ga2ca_inline(s_);
++            if (!s_ || !rb_attachment_span_make((uintptr_t)s_, sz, &read)) return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
++            have_span = 1;
++        } else if (h.op==OP_COPY_B2T) {
++            if (!span_ok || h.size < 8 + sizeof(p_copy_b2t)) return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
++            const p_copy_b2t *cb = (const p_copy_b2t *)a;
++            if (!cb->src || !cb->tex || cb->r.width <= 0 || cb->r.height <= 0 || cb->r.depth < 0)
++                return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
++            int bw = 0, bh = 0, bpb = nvn_fmt_bpb(cb->tex->d.format, &bw, &bh);
++            if (bw <= 0 || bh <= 0 || bpb <= 0) return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
++            const uint64_t row = cb->row_stride ? (uint64_t)cb->row_stride : (((uint64_t)cb->r.width + (uint64_t)bw - 1u) / (uint64_t)bw) * (uint64_t)bpb;
++            const uint64_t rows = ((uint64_t)cb->r.height + (uint64_t)bh - 1u) / (uint64_t)bh;
++            if (rows && row > UINT64_MAX / rows) return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
++            const uint64_t img = cb->image_stride ? (uint64_t)cb->image_stride : row * rows;
++            const uint64_t nz = cb->r.depth ? (uint64_t)cb->r.depth : 1u;
++            if (!img || img > UINT64_MAX / nz) return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
++            const uint64_t bsrc = nvn_ga2ca_inline(cb->src);
++            if (!bsrc || !rb_attachment_span_make((uintptr_t)bsrc, img * nz, &read))
++                return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
++            have_span = 1;
++        } else continue;
++        if (!have_span) {
++            if (!source || !source->pool) return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
++            if (source->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) {
++                if (!span_ok) return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
++                virtual_src = 1;
++            } else if (!rb_guest_span(source,&read)) {
++                return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
++            }
++        }
+         for (int i=-1;i<R.rt.n;i++) {
+             const tex_t *t=i<0 ? R.rt.depth : R.rt.color[i]; if (!t) continue;
+             rb_attachment_span write;
+-            if (!rb_guest_span(t,&write) || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) || !(read.last<write.first || write.last<read.first)) return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
++            if (!rb_guest_span(t,&write) || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL))
++                return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
++            if (virtual_src) {
++                if (source->serial == t->serial || !rb_virtual_unaliased(t))
++                    return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
++            } else {
++                if ((have_span && !rb_virtual_unaliased(t)) || !(read.last<write.first || write.last<read.first))
++                    return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
++            }
+         }
+     }
+     return rb_first_pass_no(RB_FPASS_COPY_CLEAR); // unknown tail

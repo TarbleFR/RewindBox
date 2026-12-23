@@ -1,5 +1,6 @@
 import Flutter
 import Foundation
+import Darwin
 import UIKit
 import AVFoundation
 import CryptoKit
@@ -21,9 +22,12 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
     // Resolve it from the registrar at launch, never freeze its initial nil value.
     private var registrar: FlutterPluginRegistrar?
     private var runtime: MeloNXRuntimeAPI?
+    // libraryQueue only: configuring host logging must not load NativeAOT.
+    private var pendingCoreJournalPath: String?
     private var host: MeloNXSessionHost?
     private var sessionView: MeloNXMetalSessionViewController?
     private var starting = false
+    private var retiringMemory = false
     private var cancelling = false
     private var libraryMutation = false
     private var libraryRestartRequired = false
@@ -51,6 +55,7 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
     }
 
     public static func register(with registrar: FlutterPluginRegistrar) {
+        MeloNXOrientationInstall()
         let instance = MeloNXInternalBridgePlugin()
         instance.registrar = registrar
         instance.installAudioObservers()
@@ -73,12 +78,18 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
     }
 
     private func drainDiagnostics(_ runtime: MeloNXRuntimeAPI) {
-        let report = runtime.diagnostics()
+        // The engine builds this report in managed memory, every 300 ms, on this utility queue: in the
+        // user-interactive class for the call (MeloNXEngineCallClass).
+        let report = MeloNXEngineCallClass.interactive { runtime.diagnostics() }
         for event in report["events"] as? [[String:Any]] ?? [] {
             let sequence = (event["sequence"] as? NSNumber)?.int64Value ?? 0
             guard sequence > nativeSequence else { continue }
             nativeSequence = sequence
             MeloNXLaunchJournal.relayCore(event)
+            // The engine's own journal file stays the record; a computer listening gets a copy of each event.
+            MeloNXStdioCapture.forwardLive {
+                (try? JSONSerialization.data(withJSONObject:event,options:[.sortedKeys])).flatMap { String(data:$0,encoding:.utf8) }.map { "[MeloNX:core] " + $0 }
+            }
         }
         // One sample normally, at most preceding+final on stop. Neither is in
         // the Core's 64-event ring. Append exactly once on this utility queue.
@@ -109,6 +120,13 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
         // or this build does not carry it.
         var moltenVk = MeloNXMoltenVKChoice.preferred
         if !MeloNXMoltenVKChoice.available(moltenVk,frameworks:frameworks) { moltenVk = 0 }
+        // One NativeAOT engine per process. The Switch 2 engine exports rb_s2arm_engine_loaded (same contract as
+        // rb_melonx_core_loaded, MeloNXCoreLoaded.h): once it has begun loading, MeloNXCore is not loaded after it.
+        if let symbol = dlsym(UnsafeMutableRawPointer(bitPattern:-2), "rb_s2arm_engine_loaded"),
+           unsafeBitCast(symbol, to:(@convention(c) () -> Int32).self)() != 0 {
+            throw MeloNXHostError.load("A Switch 2 game already ran in this session of the app: restart RewindBox before starting a Switch game.")
+        }
+        rb_melonx_core_mark_loading()
         let runtime: MeloNXRuntimeAPI
         do { runtime = try MeloNXRuntimeAPI(library:frameworks.appendingPathComponent("MeloNXCore.framework/MeloNXCore"),frameworks:frameworks,root:root,moltenVk:moltenVk) }
         catch {
@@ -123,13 +141,44 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
             throw error
         }
         self.runtime = runtime
+        if let path = pendingCoreJournalPath {
+            do {
+                _ = try runtime.content(path:path,operation:9)
+                pendingCoreJournalPath = nil
+            } catch {
+                MeloNXLaunchJournal.record("journal","deferred",detail:String(describing:error))
+            }
+        }
         DispatchQueue.main.async { [weak self] in self?.contentProgress = { runtime.contentProgress() }; self?.contentCancellation = { runtime.cancelContent() } }
         return runtime
+    }
+
+    /// Whether this build can run a Switch game, answered without opening MeloNXCore and without marking the process
+    /// (ensureRuntime alone does both): the engine's framework in the bundle, no library recovery pending, no other
+    /// NativeAOT engine in the process (the Switch 2 one), whether MeloNXCore has begun loading (the flag S2Arm reads), and
+    /// the memory entitlements (read only; no RAM is committed).
+    private func runtimeAvailability() -> [String:Any] {
+        let documents = FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0]
+        let recovery = FileManager.default.fileExists(atPath:documents.appendingPathComponent("MeloNX/.rewindbox-transfer.json").path)
+        let framework = Bundle.main.privateFrameworksURL.map {
+            FileManager.default.fileExists(atPath:$0.appendingPathComponent("MeloNXCore.framework/MeloNXCore").path)
+        } ?? false
+        var switch2Engine = false
+        if let symbol = dlsym(UnsafeMutableRawPointer(bitPattern:-2), "rb_s2arm_engine_loaded") {
+            switch2Engine = unsafeBitCast(symbol, to:(@convention(c) () -> Int32).self)() != 0
+        }
+        return ["available":framework && !recovery && !switch2Engine, "framework":framework, "recoveryRequired":recovery,
+                "switch2EngineLoaded":switch2Engine, "coreLoaded":rb_melonx_core_loaded() != 0,
+                "memoryEntitlements":MeloNXMemoryEntitlements()]
     }
 
     public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
         let arguments = call.arguments as? [String:Any] ?? [:]
         switch call.method {
+        // The Consoles page asks this on every visit. Through "diagnostics" it loaded MeloNXCore and marked the process,
+        // and the Switch 2 engine then refused every launch until RewindBox restarted (IPA 728, 12 Nov). "diagnostics"
+        // still loads the engine: the launch path asks it.
+        case "availability": result(runtimeAvailability())
         case "memoryEntitlements": result(MeloNXMemoryEntitlements())
         case "storageCapacity":
             do {
@@ -169,12 +218,20 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
                     let diagnostics = documents.appendingPathComponent("Diagnostics/Switch",isDirectory:true)
                     try MeloNXLaunchJournal.configureDiagnostics(directory:diagnostics)
                     try MeloNXStdioCapture.configureDiagnostics(directory:diagnostics)
-                    let response = try ensureRuntime().content(path:MeloNXStdioCapture.coreJournalPath ?? path,operation:9)
+                    let journal = MeloNXStdioCapture.coreJournalPath ?? path
+                    pendingCoreJournalPath = journal
+                    guard runtime != nil else {
+                        DispatchQueue.main.async { result(["success":true,"deferred":true]) }
+                        return
+                    }
+                    // The resident-instance check above prevents a passive load.
+                    let response = try ensureRuntime().content(path:journal,operation:9)
+                    pendingCoreJournalPath = nil
                     DispatchQueue.main.async { result(response) }
                 } catch { DispatchQueue.main.async { result(FlutterError(code:"journalUnavailable",message:String(describing:error),details:nil)) } }
             }
         case "beginLibraryMutation":
-            guard !libraryMutation, !starting, host?.isSessionActive != true else { result(false); return }
+            guard !libraryMutation, !starting, !retiringMemory, host?.isSessionActive != true else { result(false); return }
             libraryMutation = true; result(true)
         case "endLibraryMutation": libraryMutation = false; result(nil)
         case "markLibraryRestartRequired": libraryRestartRequired = true; result(nil)
@@ -183,8 +240,30 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
             MeloNXJitAbortTransaction(); result(true)
         // The presented game. A quarantined run has ended and must not keep the
         // frontend's closing route waiting forever; it still blocks relaunch.
-        case "isSessionActive": result(starting || (host?.isSessionActive == true && !sessionQuarantined))
+        case "isSessionActive": result(starting || retiringMemory || (host?.isSessionActive == true && !sessionQuarantined))
         case "isSessionQuarantined": result(sessionQuarantined)
+        // Before any launch, of any engine: a donor the last session could not give back (its allocations were still
+        // live when the run returned, or the engine had not reached state 0) is retired again now. The answer is the
+        // native proof Dart clears its restriction on: engineQuarantined (a run whose host stayed active: guest
+        // resources may still be in use; never cleared before process exit) and donorState after this attempt.
+        case "releaseRetainedSession":
+            let engineQuarantined = sessionQuarantined || host?.isSessionActive == true
+            guard !engineQuarantined, !starting else {
+                result(["engineQuarantined":engineQuarantined,"busy":starting,"donorState":MeloNXMemoryLease.shared.snapshot()["donorState"] ?? "off"]); return
+            }
+            libraryQueue.async { [self] in
+                var retired = false
+                if let runtime, MeloNXMemoryLease.shared.isRetained {
+                    retired = MeloNXMemoryLease.shared.retire(runtime:runtime, reason:"retry before a launch")
+                }
+                if retired { releaseHostMemoryPressure(reason:"retryBeforeLaunch") }
+                let donor = MeloNXMemoryLease.shared.snapshot()
+                DispatchQueue.main.async { [self] in
+                    let quarantined = sessionQuarantined || host?.isSessionActive == true
+                    result(["engineQuarantined":quarantined,"busy":starting,"donorState":donor["donorState"] ?? "off",
+                            "donorMappedBytes":donor["donorMappedBytes"] ?? 0])
+                }
+            }
         case "stop":
             if starting, sessionView == nil {
                 if !cancelling {
@@ -202,11 +281,18 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
             libraryQueue.async { [self] in
                 do {
                     _ = try ensureRuntime()
-                    DispatchQueue.main.async { [self] in result(["available":true,"initialized":true,"sessionActive":starting || host?.isSessionActive == true,"jitArenaReady":arenaReady,"gameplayVerified":false,"lastFailure":lastFailure]) }
-                } catch { DispatchQueue.main.async { result(["available":false,"initialized":false,"diagnostic":String(describing:error)]) } }
+                    DispatchQueue.main.async { [self] in result(["available":true,"initialized":true,"sessionActive":starting || retiringMemory || host?.isSessionActive == true,"jitArenaReady":arenaReady,"gameplayVerified":false,"lastFailure":lastFailure]) }
+                } catch {
+                    var failure = runtimeAvailability()
+                    failure["available"] = false
+                    failure["initialized"] = false
+                    failure["diagnostic"] = String(describing:error)
+                    let report = failure
+                    DispatchQueue.main.async { result(report) }
+                }
             }
         case "metadata", "installFirmware", "reloadKeys", "firmwareInfo", "inspectUpdate", "inspectDlc", "storageInfo", "saveTarget", "launchPreflight", "inspectUnreal":
-            guard !starting, host?.isSessionActive != true else { result(FlutterError(code:"busy",message:"Close the current game first.",details:nil)); return }
+            guard !starting, !retiringMemory, host?.isSessionActive != true else { result(FlutterError(code:"busy",message:"Close the current game first.",details:nil)); return }
             let operation: Int32 = ["metadata":0,"installFirmware":1,"reloadKeys":2,"firmwareInfo":3,"inspectUpdate":4,"inspectDlc":5,"storageInfo":6,"saveTarget":7,"launchPreflight":8,"inspectUnreal":10][call.method]!
             var path = arguments["path"] as? String ?? ""
             if operation == 7 {
@@ -216,15 +302,32 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
             } else if operation == 4 || operation == 5 {
                 var addon: [String:Any] = ["path":path]
                 if let title = arguments["titleId"] as? String { addon["titleId"] = title }
+                if operation == 4, let stage = arguments["expandedPath"] as? String { addon["expandedPath"] = stage }
                 guard (operation == 4 || addon["titleId"] != nil),
                       let data = try? JSONSerialization.data(withJSONObject:addon),
                       let request = String(data:data,encoding:.utf8) else { result(FlutterError(code:"invalidTitle",message:"A base-game title is required.",details:nil)); return }
                 path = request
             }
             let requestPath = path
+            let loadedOnly = arguments["loadedOnly"] as? Bool == true
             libraryQueue.async { [self] in
+                // Decide on the runtime's owner queue, not from stale status.
+                if loadedOnly && runtime == nil {
+                    DispatchQueue.main.async {
+                        result(FlutterError(code:"runtimeDeferred",message:"Switch metadata needs an explicit discovery or an already loaded engine.",details:nil))
+                    }
+                    return
+                }
                 do { let response = try ensureRuntime().content(path:requestPath,operation:operation); DispatchQueue.main.async { result(response) } }
                 catch { DispatchQueue.main.async { result(FlutterError(code:"contentFailed",message:String(describing:error),details:nil)) } }
+            }
+        // After a profile change made from Dart: an engine already loaded reads the profile file again (operation 12).
+        // Never loads the engine; false when none is loaded, a game runs, or the engine has no such operation.
+        case "refreshProfiles":
+            guard let runtime, !starting, !retiringMemory, host?.isSessionActive != true else { result(false); return }
+            libraryQueue.async {
+                let refreshed = (try? runtime.content(path:"",operation:12))?["success"] as? Bool == true
+                DispatchQueue.main.async { result(refreshed) }
             }
         case "launch": launch(arguments,result:result)
         default: result(FlutterMethodNotImplemented)
@@ -277,7 +380,7 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
         guard !sessionQuarantined else {
             result(["success":false,"error":"quarantined","errorCode":"quarantined","stage":"close","sessionActive":true,"requiresRestart":true]); return
         }
-        guard !libraryMutation, !starting, host?.isSessionActive != true else { result(["success":false,"error":"busy"]); return }
+        guard !libraryMutation, !starting, !retiringMemory, host?.isSessionActive != true else { result(["success":false,"error":"busy"]); return }
         guard let path = arguments["gamePath"] as? String, path.hasPrefix("/"),
               FileManager.default.isReadableFile(atPath:path),
               ["nro","nso","nsp","xci"].contains(URL(fileURLWithPath:path).pathExtension.lowercased()),
@@ -346,9 +449,14 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
                 MeloNXLaunchJournal.record("jit", "passed", detail:"Actual engine mapping verified; selected helper transaction completed.")
                 // Cache actual one-time JIT success even if donor setup or UIKit fails.
                 DispatchQueue.main.async { [self] in arenaReady = true }
+                self.releaseHostMemoryPressure(reason:"preLaunch")
                 stage = "memory"
                 try MeloNXMemoryLease.shared.prepare(runtime:runtime,enabled:settings["donateMemory"] as? Bool ?? true,
                     isCurrent:{ [weak self] in self?.isCurrent(token) == true })
+                guard isCurrent(token) else {
+                    _ = MeloNXMemoryLease.shared.retire(runtime:runtime, reason:"cancelled after memory prepare")
+                    return
+                }
                 DispatchQueue.main.async { [self] in
                     // The arena and helper detach have succeeded independently
                     // of UIKit. A presentation failure must not reattach a helper
@@ -396,8 +504,14 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
                                 return authorized
                             },firstFrame:{ [weak self] in guard let self, self.isCurrent(token) else { return }; MeloNXLaunchJournal.record("firstFrame","passed",detail:"CAMetalDrawable presentedTime confirmed."); self.frameReady = true; self.completeLaunchIfReady() }) { [weak self] outcome in
                                 guard let self else { return }
-                                self.libraryQueue.async { _ = MeloNXMemoryLease.shared.retire(runtime:runtime) }
-                                guard self.isCurrent(token) else { return }
+                                let stillActive = self.host?.isSessionActive == true
+                                guard self.isCurrent(token) else {
+                                    self.libraryQueue.async {
+                                        _ = MeloNXMemoryLease.shared.retire(runtime:runtime)
+                                        self.releaseHostMemoryPressure(reason:"staleClose")
+                                    }
+                                    return
+                                }
                                 if self.launchReply != nil {
                                     let detail: String
                                     switch outcome { case .success: detail = "The game closed before launch authorization completed."; case .failure(let error): detail = error.description }
@@ -410,21 +524,60 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
                                         stage:native["stage"] as? String ?? "session",nativeStatus:status)
                                 }
                                 self.starting = false; self.sessionView = nil
-                                if self.host?.isSessionActive != true { self.host = nil; self.restoreAudio() }
                                 if case .failure(let error) = outcome { self.lastFailure = error.description }
                                 self.diagnosticsQueue.async { [self] in drainDiagnostics(runtime) }
                                 self.diagnosticsTimer?.cancel(); self.diagnosticsTimer = nil
                                 // The completion runs after the native run returned. A host still
                                 // active now is retained, not presented: end the frontend route.
-                                if self.host?.isSessionActive == true { self.sessionQuarantined = true }
-                                MeloNXLaunchJournal.record("close",self.host?.isSessionActive == true ? "quarantined" : "passed")
-                                _ = self.replaceToken()
+                                if stillActive {
+                                    self.sessionQuarantined = true
+                                    self.libraryQueue.async { [self] in
+                                        _ = MeloNXMemoryLease.shared.retire(runtime:runtime)
+                                        self.releaseHostMemoryPressure(reason:"quarantinedClose")
+                                    }
+                                    MeloNXLaunchJournal.record("close","quarantined")
+                                    _ = self.replaceToken()
+                                    self.diagnosticsChannel?.invokeMethod("sessionEnded",arguments:["reason":"quarantined","quarantined":true])
+                                    return
+                                }
+                                // Retire donated guest memory and return freed malloc pages to iOS
+                                // before signaling session end, so switching immediately to 3DS or
+                                // another console never overlaps donor teardown.
+                                if self.host?.isSessionActive != true { self.restoreAudio() }
+                                self.retiringMemory = true
+                                self.libraryQueue.async { [self] in
+                                    var retired = MeloNXMemoryLease.shared.retire(runtime:runtime)
+                                    if !retired && MeloNXMemoryLease.shared.isRetained {
+                                        Thread.sleep(forTimeInterval:0.1)
+                                        retired = MeloNXMemoryLease.shared.retire(runtime:runtime,reason:"post-close retry")
+                                    }
+                                    self.releaseHostMemoryPressure(reason:"close")
+                                    DispatchQueue.main.async { [self] in
+                                        self.retiringMemory = false
+                                        if self.host?.isSessionActive != true { self.host = nil; self.restoreAudio() }
+                                        let quarantined = self.host?.isSessionActive == true
+                                        if quarantined { self.sessionQuarantined = true }
+                                        MeloNXLaunchJournal.record("close",quarantined ? "quarantined" : "passed")
+                                        _ = self.replaceToken()
+                                        self.diagnosticsChannel?.invokeMethod("sessionEnded",arguments:["reason":quarantined ? "quarantined" : "closed","quarantined":quarantined,"donorRetired":retired])
+                                    }
+                                }
                             }
                         sessionView = view
+                        if view.hasSkin {
+                            MeloNXOrientationSetGameMask(view.skinOrientationMask)
+                        }
                         // The engine starts in viewDidAppear, after its Metal view is attached.
                         // Avoid putting the modal animation on every game's launch path.
                         presenter.present(view,animated:false) {
-                            guard self.isCurrent(token), view.viewIfLoaded?.window != nil else { return }
+                            guard self.isCurrent(token) else { return }
+                            guard view.viewIfLoaded?.window != nil || view.presentingViewController != nil else {
+                                MeloNXOrientationSetGameMask(UIInterfaceOrientationMask(rawValue: 0))
+                                if self.sessionView === view { self.sessionView = nil }
+                                if self.host?.isSessionActive != true { self.host = nil }
+                                self.failLaunch("presentationUnavailable", diagnostic:"UIKit did not attach the embedded MeloNX view to a live foreground window.", stage:"presentation")
+                                return
+                            }
                             MeloNXLaunchJournal.record("presentation", "passed", detail:"Embedded MeloNX view attached to the foreground application window.")
                         }
                     }
@@ -459,7 +612,12 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
     }
     private func failLaunch(_ code: String, diagnostic: String = "", stage: String = "launch", nativeStatus: Int64 = 1) {
         lastFailure = diagnostic
-        if let runtime { libraryQueue.async { _ = MeloNXMemoryLease.shared.retire(runtime:runtime) } }
+        if let runtime {
+            libraryQueue.async { [self] in
+                _ = MeloNXMemoryLease.shared.retire(runtime:runtime)
+                releaseHostMemoryPressure(reason:"failLaunch")
+            }
+        }
         if let runtime { diagnosticsQueue.sync { drainDiagnostics(runtime) } }
         let errorCode = code.isEmpty ? "launchFailed" : code
         MeloNXLaunchJournal.record(stage,"failed",code:nativeStatus,detail:errorCode + ": " + diagnostic)
@@ -468,6 +626,11 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
         if host?.isSessionActive != true { diagnosticsTimer?.cancel(); diagnosticsTimer = nil }
         reply?(["success":false,"error":errorCode,"errorCode":errorCode,"stage":stage,"nativeStatus":nativeStatus,
             "diagnostic":diagnostic,"sessionActive":host?.isSessionActive == true,"requiresRestart":host?.isSessionActive == true || errorCode == "jitRestartRequired" || (MeloNXMemoryLease.shared.snapshot()["donorState"] as? String) == "retained"])
+    }
+    private func releaseHostMemoryPressure(reason: String) {
+        URLCache.shared.removeAllCachedResponses()
+        let relieved = malloc_zone_pressure_relief(nil, 0)
+        MeloNXLaunchJournal.record("memory","pressureRelief",detail:"reason=\(reason) malloc_relief=\(relieved)")
     }
     private func acquireAudio() throws {
         let audio = AVAudioSession.sharedInstance()

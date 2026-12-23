@@ -1,0 +1,224 @@
+{
+  "schema": 1,
+  "upstream": "https://github.com/libretro/beetle-psx-libretro",
+  "revision": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
+  "sourceGit": {
+    "url": "https://github.com/libretro/beetle-psx-libretro.git",
+    "revision": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
+    "root": "beetle-psx-libretro"
+  },
+  "cherryPicks": [
+    {
+      "commit": "ed9dabc61813f51ad30a678f5746362c8dde8b9d",
+      "files": [
+        "mednafen/psx/cpu.c",
+        "mednafen/psx/gte.c"
+      ],
+      "why": "lightrec_plugin_shutdown hands the GTE bank back and clears lightrec_state/lightrec_regs: no double destroy on a second game load"
+    }
+  ],
+  "patch": "native/beetle-psx/lightrec-jit-abi.patch",
+  "patchSHA256": "1e0e31d2bffaa319810b2f75e5dd0bf314cc4e54fa3b82d6b97f4cc42b970d19",
+  "abiHeader": "packages/libretro_internal_bridge/ios/Classes/RewindBoxLibretroJit.h",
+  "abiHeaderSHA256": "84c59f2484336fa3c64bc68b51177211094083fd411f0b488fee6b79bda6bc22",
+  "abiHeaderInTree": "rewindbox/RewindBoxLibretroJit.h",
+  "abiHeaderCopied": true,
+  "originalFilesSHA256": {
+    "Makefile": "9a0f047e4843d9fc19650b5908ee23e03fd7e029e5461c77f9da15f822699543",
+    "deps/lightning/include/lightning.h.in": "8d63a5a3c27e39eb9e676051ddd90c0635c3cce48d7c713e3f8b7378f2f6cf6e",
+    "deps/lightning/include/lightning/jit_private.h": "2c4b10ac5cc4d281218cd79e204bd1a805c2aa0957d2fce7f27d2f41dab4b741",
+    "deps/lightning/lib/jit_aarch64-cpu.c": "4c84153b9385f1352315bea33ff0c331fd2e2102ae3cf0aeb06e6d028833470c",
+    "deps/lightning/lib/jit_aarch64.c": "78bad162baece3dabb8574cb1146c2fe3914310f18d5379acdbf14fac5eafa79",
+    "deps/lightning/lib/lightning.c": "af5400692f022392d0aeb4b60a8b0ac793ccc0713b4a49a8f7766d50a6b165ca",
+    "deps/lightrec/emitter.c": "0c0bea099e345179222625cf5d57b4b0e8626d50ed5643b99f13ef88e834d64a",
+    "deps/lightrec/lightrec-private.h": "a0e8fbf007a1c07189780e0b1255b0c9f1a0c8fad7e6b455030d02a7fc599485",
+    "deps/lightrec/lightrec.c": "36b83b04e99e9a00da6aa212c2564ac235dabdd3124f5a02e47f0cd4949870a6",
+    "deps/lightrec/lightrec.h": "685dc398c7f237b54586a6d1bc5e1c6bca6b6656c9b40419c9a1194b9d41ce5d",
+    "deps/lightrec/recompiler.c": "7d6d01150f07f31ec49a8a37927c082805d7fcef71208e488eac4c0484510947",
+    "deps/lightrec/regcache.c": "5ea038ce27ed6909ae93ac200e56a17a962c9314b4002186085c67405717419c",
+    "deps/lightrec/regcache.h": "2ba9f2db1c42c06de8b9f19f01cf0eaca6dc5fb6484514c45abb4c3d9f3bbe4f",
+    "include/lightning-actual.h": "f8ad552bbf6f3b6eb30be3427ed0688cc91fc49f3866be5e05ce604f7738d771",
+    "include/lightning.h": "88b576f116b3275f87f711cb35abf4abf6aade2a93175d2352d689246c03ca15",
+    "libretro.c": "9923fe0bc41904291b04c378309bb8361114d24042b2f7e46a36d2c5436dbf3d",
+    "mednafen/psx/cpu.c": "9ca50b543887aabd8615627aefad733e5a9cdcda61e0d0dbf43f19b7c408d01a",
+    "mednafen/psx/cpu.h": "e4dfe0bc1c3809be38869a2c9fc67bbd33d74b189b750e42d151d43525da3f4d",
+    "mednafen/psx/dma.c": "39d55958a86d41c0ad038d07880257f99dc4a7b788573e860c4fb818557589f9",
+    "mednafen/psx/gpu.c": "011ef916ffe957c708eb5324a1ab466cde679f655bd9c4fd22b337b02f285837",
+    "mednafen/psx/gpu_common.h": "2fbe5496c2c700941d012e374857e8579f8b2fa6712ccc60ad85417b2bfe7c42",
+    "mednafen/psx/gpu_line.c": "74425080ce11086c24a60287ba7ec054b33ff3256f1027d84f667e4d711add86",
+    "mednafen/psx/gpu_polygon.c": "82eee4e5f840ebba59fa92781f2c8fda24133128e393ec7ea0fcee0325465169",
+    "mednafen/psx/gpu_sprite.c": "76c0a052a6ca1c90a876414368d26ae98395fc9cdb0744fa714f16d3a5ad61a4",
+    "mednafen/psx/gte.c": "e7ef6b1cd9cbc8030114c8975048863e7e25513147b87bbf06e53705560f5061",
+    "mednafen/psx/mdec.c": "e5001e68cc0e32b9ebc755a56703cfd98a17e129cc7fda46900523043491aef8",
+    "mednafen/psx/psx.h": "f4993f35608748c918824c02f5c61bb9d2b37a72a811f611ee85b1a30d848eee",
+    "mednafen/psx/spu.c": "f081394befd298e1d3e70a3982009ac9555853c4dfa92162fb7bbed7d3370a99",
+    "pgxp/pgxp_cpu.c": "c4be99716edd7e77e50f5cf03edbec2a280d5f3c32c1357dcd31f01b624a4613",
+    "pgxp/pgxp_gpu.c": "9fd07f64e37b2b1b99c654c697e722a2a8e08cecb98809739910109c5947ebc3",
+    "pgxp/pgxp_gte.c": "16a2d1eba01ee058e5ce949c13968d4220ce13a7c9d3a1c765604c5fac6777be",
+    "pgxp/pgxp_mem.c": "a60fa89f4aee5990d9141c1a218c52e65f253f23690c2b54ce405e286bc8e043",
+    "pgxp/pgxp_mem.h": "c9294283d0af09cf954f617d33ef62448c14d96979ab136ccba12099ddaa9ebb",
+    "rhi/rhi_intf.c": "e8c9f9ec5d959a72a6188b822262903adc78ebf44b6099e05de3344d0aa3c401",
+    "rhi/rhi_intf.h": "c21b578547bd2715849df3a7be89bb3ec599513761fab2ec042db610924a9817",
+    "rhi/rhi_lib_vulkan.c": "f81445e4285455009686981e00f1beccf180190776899536de3fd69c1290a690",
+    "rhi/rhi_lib_vulkan.h": "b228cd4694567dc15892b7f7c320c9c385b7dd317637438cf6f3030af07bb35e",
+    "rhi/rhi_spirv_reflect.h": "8b7a31bb2ae2e863783d5749a510788d79043e7ee32589d34549b10c2d36c9ac",
+    "rhi/rhi_tt.c": "4d34d1ae1bf8d5f2da2e479d33222eec7a5b352d5a6c9d38e6349cc5823adba5",
+    "rhi/shaders_vulkan/common.h": "af3aef2f7485a4d99a100c19d49e3f3b8777cee3e273a7d14dba25607bd2e864",
+    "rhi/shaders_vulkan/dither.h": "faa6b1c8a96eb183256465855eec56000772d01ed9c6515b543bc69f26b0ce3d",
+    "rhi/shaders_vulkan/hdr.h": "b9e02a18c6f26f9fdd9b9944c884a64ebdba44165843c36782fd0f10a90d6a34",
+    "rhi/shaders_vulkan/mipmap_blur.frag": "995c090cd39ea2d442dc2610fb87415d45e10d72ba6882c7b42c1815fe19f45e",
+    "rhi/shaders_vulkan/prebuilt/feedback.flat.frag.inc": "1c8330b625e1a670ec36d50e4183258751c332a589b13425b81a03c7e2c3aabb",
+    "rhi/shaders_vulkan/prebuilt/feedback.frag.inc": "ff15525c3402384dc53e7f7cda18f1fdddb718bb90984ee6c29457abb32e0740",
+    "rhi/shaders_vulkan/prebuilt/feedback.msaa.flat.frag.inc": "d34e1bcf5c74779380912b3a62945c73031693d80e3a22c76f5d95213b094ea1",
+    "rhi/shaders_vulkan/prebuilt/feedback.msaa.frag.inc": "3ebb7f85e9be91c127d079a5029334e75ed840a2ff548ff642733272a5f5a590",
+    "rhi/shaders_vulkan/prebuilt/feedback.msaa.resolved.frag.inc": "92d711625c79d6da383d23873588be865efe2522f11bd1fe7b6af68ee7518b2d",
+    "rhi/shaders_vulkan/prebuilt/feedback.msaa.unscaled.frag.inc": "4fd373a9e43a1aeb484f74c1b586a4fd14ee553cbda7658dfedb1011ab59af06",
+    "rhi/shaders_vulkan/prebuilt/feedback.unscaled.frag.inc": "62c534206c9b02257260b9cbdd8346f818f56d92d2826028b51f28c4f55c60bf",
+    "rhi/shaders_vulkan/prebuilt/flat.ceiling.frag.inc": "abedc3cb4a547a9eace3e7b9889222ca41519ef844d953a57ad42a9c38230985",
+    "rhi/shaders_vulkan/prebuilt/flat.frag.inc": "11068bc042480be18dac166bb27fd8ecb140daa3c9c5f52318af92128e142d52",
+    "rhi/shaders_vulkan/prebuilt/mipmap.dither.resolve.frag.inc": "596faa668c7ec8d2e8e32f10e743f7a1cb1431ebe6444a3bad8e587f049d0cb7",
+    "rhi/shaders_vulkan/prebuilt/mipmap.energy.blur.frag.inc": "e5110ed6d81aa8e8d1ee8bb2bd5082a4487571acb92168cbe89472dd29a81a68",
+    "rhi/shaders_vulkan/prebuilt/mipmap.resolve.frag.inc": "d634e7fb63116f15d0574f212f3ba2b931d153375d6a20bb871f86e3837d1469",
+    "rhi/shaders_vulkan/prebuilt/resolve.unscaled.comp.inc": "b9496c8038af1b823cf8792504104c1130f58c7270bf930d188baa95bfcdeb39",
+    "rhi/shaders_vulkan/prebuilt/scaled.dither.quad.frag.inc": "cefa162c65f483c95a38a7a0323ec2091c4596bd3d3165f8de1ccd402356aff5",
+    "rhi/shaders_vulkan/prebuilt/scaled.quad.frag.inc": "c627f780440ef9d944c893b57e232b80ea4fbcd84ca7e4d739fbcd463786bbe8",
+    "rhi/shaders_vulkan/prebuilt/textured.ceiling.frag.inc": "61fc2ed7d8d36f7af5c2b853306dbc08899b9efcc5769a29d524cb57154cbb75",
+    "rhi/shaders_vulkan/prebuilt/textured.ceiling.msaa.frag.inc": "c9907cd1ee11f870b8bc32e51f68dedf4cbfe84d0dd3e06848c7aad833816a49",
+    "rhi/shaders_vulkan/prebuilt/textured.ceiling.msaa.unscaled.frag.inc": "7d8ab28dbfbe6574a2518df2f7dd8d99d1fa9ec80a733749868601ea09386fe0",
+    "rhi/shaders_vulkan/prebuilt/textured.ceiling.unscaled.frag.inc": "7d8ab28dbfbe6574a2518df2f7dd8d99d1fa9ec80a733749868601ea09386fe0",
+    "rhi/shaders_vulkan/prebuilt/textured.frag.inc": "6e5aa94401e9cb1ea8b9ff2785f37692d6064b4a9c8f1caf89771476fbd9260e",
+    "rhi/shaders_vulkan/prebuilt/textured.msaa.frag.inc": "c270fa0013b9d8797f703a434e2dae9472ca9fca9d21f1cc7ca449a9ca40d701",
+    "rhi/shaders_vulkan/prebuilt/textured.msaa.unscaled.frag.inc": "a69c94874c339e3bdf0b350319d6847ad33fccc447cda581449cf50a5075e6b2",
+    "rhi/shaders_vulkan/prebuilt/textured.unscaled.frag.inc": "a69c94874c339e3bdf0b350319d6847ad33fccc447cda581449cf50a5075e6b2",
+    "rhi/shaders_vulkan/prebuilt/unscaled.dither.quad.frag.inc": "6390eb2a4e1dc713e18173b6fe0cfcce465cd1bb56d017cd2fe62fa9420828a6",
+    "rhi/shaders_vulkan/prebuilt/unscaled.quad.frag.inc": "5945f45c06c873c1247ab7b8d2cdf584f3b5d5d97780aaaccbbb69fdb0e4c1d0",
+    "rhi/shaders_vulkan/primitive.frag": "af36cf329289f2bfc08c312c7ea0498b5c03d4375f0a7f41844b6a636d3058fd",
+    "rhi/shaders_vulkan/primitive.h": "b50642913cf620b08a41e5cf14729421cb64d9793795b0b1e27882957a32bf0a",
+    "rhi/shaders_vulkan/resolve.comp": "b7e56ae304a3ad86150bbd5b1d208e0f88e2090430797c365da2f65264b2d051",
+    "rhi/shaders_vulkan/vram.h": "e6f2aee3eb068bc56819e5a3c91aab6fa71f676b71877fb0a6047b0c1138ba62"
+  },
+  "sourceDateEpoch": 1791296138,
+  "buildCommands": {
+    "prepare": [
+      "git apply --check native/beetle-psx/lightrec-jit-abi.patch",
+      "git apply native/beetle-psx/lightrec-jit-abi.patch",
+      "mkdir -p rewindbox && cp packages/libretro_internal_bridge/ios/Classes/RewindBoxLibretroJit.h rewindbox/RewindBoxLibretroJit.h"
+    ],
+    "mednafen_psx_hw": "make -j$(sysctl -n hw.ncpu) platform=ios-arm64 HAVE_HW=1 HAVE_LIGHTREC=1 THREADED_RECOMPILER=1 LIGHTREC_CODEBUFFER_SIZE=16777216 && strip -x mednafen_psx_hw_libretro_ios.dylib",
+    "between": "make clean (or a separate tree per core: the objects differ with HAVE_HW)",
+    "mednafen_psx": "make -j$(sysctl -n hw.ncpu) platform=ios-arm64 HAVE_LIGHTREC=1 THREADED_RECOMPILER=1 LIGHTREC_CODEBUFFER_SIZE=16777216 && strip -x mednafen_psx_libretro_ios.dylib",
+    "defines": "With platform=ios-arm64 and HAVE_LIGHTREC=1 the patched Makefile adds -DREWINDBOX_LIBRETRO_JIT -DLIGHTREC_CODEBUFFER_SIZE=$(LIGHTREC_CODEBUFFER_SIZE); Makefile.common adds -DHAVE_LIGHTREC -DENABLE_THREADED_COMPILER=1. No HAVE_SHM on iOS."
+  },
+  "cores": [
+    {
+      "core": "mednafen_psx_hw",
+      "framework": "mednafen_psx_hw_libretro",
+      "build": {
+        "kind": "make",
+        "make": [
+          "platform=ios-arm64",
+          "IPHONEMINVER=-miphoneos-version-min=14.0",
+          "HAVE_HW=1",
+          "HAVE_LIGHTREC=1",
+          "THREADED_RECOMPILER=1",
+          "LIGHTREC_CODEBUFFER_SIZE=16777216"
+        ],
+        "output": "mednafen_psx_hw_libretro_ios.dylib",
+        "strip": [
+          "-x"
+        ]
+      },
+      "expectedStrings": [
+        "beetle_psx_hw_cpu_dynarec",
+        "Lightrec codebuffer runs at"
+      ],
+      "jitOverrides": {
+        "beetle_psx_hw_cpu_dynarec": "execute"
+      },
+      "noJitOverrides": {
+        "beetle_psx_hw_cpu_dynarec": "disabled"
+      }
+    },
+    {
+      "core": "mednafen_psx",
+      "framework": "mednafen_psx_libretro",
+      "build": {
+        "kind": "make",
+        "make": [
+          "platform=ios-arm64",
+          "IPHONEMINVER=-miphoneos-version-min=14.0",
+          "HAVE_LIGHTREC=1",
+          "THREADED_RECOMPILER=1",
+          "LIGHTREC_CODEBUFFER_SIZE=16777216"
+        ],
+        "output": "mednafen_psx_libretro_ios.dylib",
+        "strip": [
+          "-x"
+        ]
+      },
+      "expectedStrings": [
+        "beetle_psx_cpu_dynarec",
+        "Lightrec codebuffer runs at"
+      ],
+      "jitOverrides": {
+        "beetle_psx_cpu_dynarec": "execute"
+      },
+      "noJitOverrides": {
+        "beetle_psx_cpu_dynarec": "disabled"
+      }
+    }
+  ],
+  "expectedExports": [
+    "_rewindbox_libretro_jit_install",
+    "_retro_api_version",
+    "_retro_cheat_reset",
+    "_retro_cheat_set",
+    "_retro_deinit",
+    "_retro_get_memory_data",
+    "_retro_get_memory_size",
+    "_retro_get_region",
+    "_retro_get_system_av_info",
+    "_retro_get_system_info",
+    "_retro_init",
+    "_retro_load_game",
+    "_retro_load_game_special",
+    "_retro_reset",
+    "_retro_run",
+    "_retro_serialize",
+    "_retro_serialize_size",
+    "_retro_set_audio_sample",
+    "_retro_set_audio_sample_batch",
+    "_retro_set_controller_port_device",
+    "_retro_set_environment",
+    "_retro_set_input_poll",
+    "_retro_set_input_state",
+    "_retro_set_video_refresh",
+    "_retro_unload_game",
+    "_retro_unserialize"
+  ],
+  "forbiddenImports": [
+    "_vm_protect",
+    "_mach_vm_protect",
+    "_pthread_jit_write_protect_np",
+    "_task_set_exception_ports",
+    "_mach_msg"
+  ],
+  "jitArenaBytes": 16777216,
+  "license": "GPL-2.0 (Beetle PSX, Mednafen); Lightrec LGPL-2.1-or-later; GNU Lightning LGPL-3.0-or-later; ABI header MIT; RewindBox changes in native/beetle-psx/lightrec-jit-abi.patch",
+  "noticeLicense": "GPLv3 (Mednafen and Beetle PSX GPLv2+, Lightrec LGPL-2.1+, GNU Lightning LGPL-3.0+; license texts Lightrec-COPYING.txt, GNU-Lightning-COPYING.LESSER.txt, GNU-Lightning-COPYING.txt)",
+  "identityLicense": "GPLv3",
+  "licenseFiles": [
+    {
+      "from": "deps/lightrec/COPYING",
+      "to": "Libretro-Licenses/Lightrec-COPYING.txt"
+    },
+    {
+      "from": "deps/lightning/COPYING.LESSER",
+      "to": "Libretro-Licenses/GNU-Lightning-COPYING.LESSER.txt"
+    },
+    {
+      "from": "deps/lightning/COPYING",
+      "to": "Libretro-Licenses/GNU-Lightning-COPYING.txt"
+    }
+  ]
+}

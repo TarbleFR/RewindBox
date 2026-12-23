@@ -1,0 +1,53 @@
+{
+ "result": "passed",
+ "physicalDeviceTested": false,
+ "decisionsCompared": 20000,
+ "skipsCompared": 3408,
+ "targetCap": 3,
+ "model": {
+  "independent": {
+   "starvedMsPerMin": [
+    866.9950738916258,
+    416.15763546798036
+   ],
+   "dspSkipped": [
+    644,
+    288
+   ],
+   "adaptiveLatencyMaxMs": 51.66571474354714,
+   "latencyP50ControlCappedUncapped": [
+    18.620640127919614,
+    32.57137878317735,
+    39.769279202853795
+   ]
+  },
+  "bursts": {
+   "starvedMsPerMin": [
+    988.3743842364529,
+    517.0443349753693
+   ],
+   "dspSkipped": [
+    727,
+    361
+   ],
+   "adaptiveLatencyMaxMs": 52.98366064747097,
+   "latencyP50ControlCappedUncapped": [
+    18.11355992822064,
+    33.63675186508044,
+    40.37962819194945
+   ]
+  }
+ },
+ "sourceBaseline": {
+  "src/Ryujinx.Audio/Renderer/Dsp/AudioProcessor.cs": "508ae3106a3c746d51ea850e737f4428fa170893985ac08f274481055fa5f6b8"
+ },
+ "inputs": {
+  "build-utils/melonx/adapt_audio_catchup_bounds.py": "ca05187d4d46784da86dc80d33f5edddbc2846c6a29987e53102cc9df8d23e26",
+  "tools/melonx/audio_cushion_sim.py": "d45e8d5dd64ea2802868ba1da83c9427820afa48fce4b4b2b7b74c89a361b1c7",
+  "test/melonx_audio_catchup_bounds_test.py": "624d7cae8790a3c43aa6c1ccc2a8e747d285194516ac640c4f40045ffe490998",
+  "test/melonx_adapter_control.py": "62a2d3881b21c3050821c029a75f53d43449f5c0023563062bdf97c69bfc316e"
+ },
+ "postimages": {
+  "src/Ryujinx.Audio/Renderer/Dsp/AudioProcessor.cs": "087e526bd7e77f7367071f3aaba05ee6be5de200700d46ceb3c4ea1780b7f9ad"
+ }
+}

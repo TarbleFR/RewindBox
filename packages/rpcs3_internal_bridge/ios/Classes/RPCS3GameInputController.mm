@@ -6,6 +6,12 @@
 #import <GameController/GameController.h>
 #import <QuartzCore/QuartzCore.h>
 #import <neo_touch_layout/NeoTouchLayout.h>
+#if __has_include(<rewind_translation/RewindTranslation.h>)
+#import <rewind_translation/RewindTranslation.h>
+#define RB_RPCS3_HAS_MENU_SHORTCUT 1
+#else
+#define RB_RPCS3_HAS_MENU_SHORTCUT 0
+#endif
 #include <math.h>
 #include <stddef.h>
 
@@ -31,6 +37,7 @@ static inline void RPCS3SetBit(uint64_t* bits, uint64_t bit, BOOL pressed) {
   RPCS3EmbeddedMenuInput _menuInput;
   rpcs3_ios_pad_state _touchState;
   rpcs3_ios_pad_state _physicalState;
+  BOOL _customMenuShortcutHeld;
 }
 @property(nonatomic, weak) UIView* hostView;
 @property(nonatomic, assign) rpcs3_ios_api* api;
@@ -234,6 +241,7 @@ static inline void RPCS3SetBit(uint64_t* bits, uint64_t bit, BOOL pressed) {
   self.replacedExtendedHandler = NO;
   self.replacedMicroHandler = NO;
   self.physicalController = nil;
+  _customMenuShortcutHeld = NO;
   memset(&_physicalState, 0, sizeof(_physicalState));
   _physicalState.size = sizeof(_physicalState);
 }
@@ -249,6 +257,21 @@ static inline void RPCS3SetBit(uint64_t* bits, uint64_t bit, BOOL pressed) {
 
 - (void)updateFromExtendedGamepad:(GCExtendedGamepad*)pad {
   if (!self.started || !pad || !self.physicalController) return;
+#if RB_RPCS3_HAS_MENU_SHORTCUT
+  const BOOL shortcutHeld = RBMenuGamepadShortcutMatchesPad(pad);
+  const BOOL shortcutEdge = shortcutHeld && !_customMenuShortcutHeld;
+  _customMenuShortcutHeld = shortcutHeld;
+  if (shortcutHeld) {
+    memset(&_physicalState, 0, sizeof(_physicalState));
+    _physicalState.size = sizeof(_physicalState);
+    _physicalState.connected = 1;
+    [self sendMergedState];
+    if (shortcutEdge && !self.hostMenuOpen && self.menuRequested) {
+      self.menuRequested();
+    }
+    return;
+  }
+#endif
   rpcs3_ios_pad_state state = {};
   state.size = sizeof(state);
   state.connected = 1;
@@ -329,14 +352,24 @@ static inline void RPCS3SetBit(uint64_t* bits, uint64_t bit, BOOL pressed) {
   return !self.touchOverlay.hidden && self.touchOverlay.userInteractionEnabled && !self.editingTouchLayout;
 }
 
+- (void)setHostMenuOpen:(BOOL)hostMenuOpen {
+  if (_hostMenuOpen == hostMenuOpen) return;
+  _hostMenuOpen = hostMenuOpen;
+  if (hostMenuOpen) {
+    _menuInput.reset();
+    [self releaseTouchInput];
+  }
+  [self sendMergedState];
+}
+
 /// Touch and physical controller feed one pad (RPCS3PadMerge.h). While the
-/// editor is open the pad stays connected with nothing pressed.
+/// editor or in-game menu is open the pad stays connected with nothing pressed.
 - (void)sendMergedState {
   if (!self.started) return;
   rpcs3_ios_pad_state gameplay = {};
   gameplay.size = sizeof(gameplay);
   gameplay.connected = 1;
-  if (!self.editingTouchLayout) {
+  if (!self.editingTouchLayout && !self.hostMenuOpen) {
     gameplay = RPCS3MergePadStates(&_touchState, [self touchActive] ? 1 : 0,
                                    &_physicalState, self.physicalController != nil ? 1 : 0);
   }
@@ -346,9 +379,21 @@ static inline void RPCS3SetBit(uint64_t* bits, uint64_t bit, BOOL pressed) {
 - (void)sendState:(const rpcs3_ios_pad_state*)state {
   if (!state || !_api || !_api->set_pad_state) return;
   rpcs3_ios_pad_state gameplayState = *state;
-  const bool openMenu = _menuInput.consume(gameplayState);
+#if RB_RPCS3_HAS_MENU_SHORTCUT
+  const BOOL extendedBound = (self.physicalController != nil && self.physicalController.extendedGamepad != nil);
+  bool openMenu = false;
+  if (extendedBound) {
+    // Physical extended controller menu shortcut is evaluated via RBMenuGamepadShortcutMatchesPad;
+    // still mask the PS bit so it never opens the guest's native system menu.
+    gameplayState.buttons &= ~uint64_t(rpcs3_ios_pad_ps);
+  } else {
+    openMenu = self.hostMenuOpen ? false : _menuInput.consume(gameplayState);
+  }
+#else
+  const bool openMenu = self.hostMenuOpen ? false : _menuInput.consume(gameplayState);
+#endif
   _api->set_pad_state(0, &gameplayState);
-  if (openMenu && self.started && self.menuRequested) self.menuRequested();
+  if (openMenu && self.started && !self.hostMenuOpen && self.menuRequested) self.menuRequested();
 }
 
 - (void)clearCorePadState {

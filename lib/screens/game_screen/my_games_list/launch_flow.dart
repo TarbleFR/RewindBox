@@ -98,7 +98,18 @@ extension _LaunchFlow on _SystemGamesListState {
           _selectedGameIndex = gameIndex;
         }
       });
-      _databaseProvider.refresh();
+      _databaseDirty = false;
+      _suppressNextDbReload = true;
+      try {
+        final folder = widget.system.folderName;
+        if (folder == 'all' || folder == SystemFolderNames.favorites) {
+          await _databaseProvider.refresh();
+        } else {
+          await _databaseProvider.refreshSystem(folder);
+        }
+      } finally {
+        _suppressNextDbReload = false;
+      }
     } catch (e) {
       _SystemGamesListState._log.e(
         'Error refreshing game data after gameplay: $e',
@@ -209,7 +220,7 @@ extension _LaunchFlow on _SystemGamesListState {
         onGameClosed: _reactivateGamepadNavigation,
         onLaunchFailed: (ctx, result) async {
           // Restore memory on failed launch.
-          if (mounted) _loadGames();
+          if (mounted) _loadGames(markDirty: false);
           if (mounted && _isGameLaunching) {
             rebuild(() => _isGameLaunching = false);
           }
@@ -219,6 +230,7 @@ extension _LaunchFlow on _SystemGamesListState {
             _SystemGamesListState._log.i(
               'SystemGamesList: Game launch cancelled',
             );
+            if (mounted) _gamepadNav.activate();
             return;
           }
           _SystemGamesListState._log.e('SystemGamesList: Game launch failed');

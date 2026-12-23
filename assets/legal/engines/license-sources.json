@@ -237,6 +237,296 @@
           "exact_copy": true
         }
       ]
+    },
+    {
+      "component": "Azahar 2127.0-rc5 unified sources",
+      "repository": "https://github.com/azahar-emu/azahar",
+      "revision": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
+      "source_archive": {
+        "url": "https://github.com/azahar-emu/azahar/releases/download/2127.0-rc5/azahar-unified-source-2127.0-rc5.tar.xz",
+        "sha256": "09a441d9bae04c01143c393aaa3168231072bce65943cfd7b9c6565030479cb7",
+        "bytes": 43174580,
+        "root": "azahar-unified-source-2127.0-rc5"
+      },
+      "scope": "Selected notices from the archive. Dependency inclusion depends on build options.",
+      "files": [
+        {
+          "path": "Azahar-LICENSE.txt",
+          "sha256": "52b66866c785f554207a4685d3d6f5f067938050f61c4cdc0a05b4bf20c6e037",
+          "copied_from": "docs/licenses/azahar/LICENSE.txt",
+          "upstream_path": "LICENSE.txt"
+        },
+        {
+          "path": "Azahar-boost-LICENSE_1_0.txt",
+          "sha256": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566",
+          "copied_from": "docs/licenses/azahar/externals/boost/LICENSE_1_0.txt",
+          "upstream_path": "externals/boost/LICENSE_1_0.txt"
+        },
+        {
+          "path": "Azahar-cryptopp-LICENSE.txt",
+          "sha256": "5bb6b564ac9bb3663c0d76d18dea5a3bcd863476870a95dd3806068d65c3c4f0",
+          "copied_from": "docs/licenses/azahar/externals/cryptopp/LICENSE",
+          "upstream_path": "externals/cryptopp/LICENSE"
+        },
+        {
+          "path": "Azahar-dds-ktx-LICENSE.txt",
+          "sha256": "70c7fbd0f0df984c63a1ae6497b961745eb06672b8108d77c82af3498bf59d20",
+          "copied_from": "docs/licenses/azahar/externals/dds-ktx/LICENSE",
+          "upstream_path": "externals/dds-ktx/LICENSE"
+        },
+        {
+          "path": "Azahar-dynarmic-LICENSE.txt",
+          "sha256": "14ef8e5ce8e564bbbe28bc7a306de80c786124de34955b2b4e868cb64bbe9faa",
+          "copied_from": "docs/licenses/azahar/externals/dynarmic/LICENSE.txt",
+          "upstream_path": "externals/dynarmic/LICENSE.txt"
+        },
+        {
+          "path": "Azahar-dynarmic-externals-fmt-LICENSE.txt",
+          "sha256": "07580f2a3b35709ce703d523f447b242f6dfec7582a8c0df102c7fa2849375f8",
+          "copied_from": "docs/licenses/azahar/externals/dynarmic/externals/fmt/LICENSE",
+          "upstream_path": "externals/dynarmic/externals/fmt/LICENSE"
+        },
+        {
+          "path": "Azahar-dynarmic-externals-mcl-LICENSE.txt",
+          "sha256": "63343a4ec1a8ae9a0183dafe2663c1ea5a95eb583c1447ec2e93c9c9f02817ee",
+          "copied_from": "docs/licenses/azahar/externals/dynarmic/externals/mcl/LICENSE",
+          "upstream_path": "externals/dynarmic/externals/mcl/LICENSE"
+        },
+        {
+          "path": "Azahar-dynarmic-externals-oaknut-LICENSE.txt",
+          "sha256": "8b689195ab4141a20f92a525d1f268893a1e44d51adf2fb5b4caec8769a33dbd",
+          "copied_from": "docs/licenses/azahar/externals/dynarmic/externals/oaknut/LICENSE",
+          "upstream_path": "externals/dynarmic/externals/oaknut/LICENSE"
+        },
+        {
+          "path": "Azahar-dynarmic-externals-robin-map-LICENSE.txt",
+          "sha256": "11f2c685ba565a31aef1219f63a7a8845602c97bff70016b9e3278dfe51a2ec5",
+          "copied_from": "docs/licenses/azahar/externals/dynarmic/externals/robin-map/LICENSE",
+          "upstream_path": "externals/dynarmic/externals/robin-map/LICENSE"
+        },
+        {
+          "path": "Azahar-enet-LICENSE.txt",
+          "sha256": "a29cd246638974da7c6edf423a0a69d4a6f7d759940b7cfa9a2bc3442ac3834c",
+          "copied_from": "docs/licenses/azahar/externals/enet/LICENSE",
+          "upstream_path": "externals/enet/LICENSE"
+        },
+        {
+          "path": "Azahar-faad2-faad2-COPYING.txt",
+          "sha256": "d3baf3a54943cf12a994c85867a18dec84f810901b2f2878ddfd77efcc3c150f",
+          "copied_from": "docs/licenses/azahar/externals/faad2/faad2/COPYING",
+          "upstream_path": "externals/faad2/faad2/COPYING"
+        },
+        {
+          "path": "Azahar-fmt-LICENSE.txt",
+          "sha256": "07580f2a3b35709ce703d523f447b242f6dfec7582a8c0df102c7fa2849375f8",
+          "copied_from": "docs/licenses/azahar/externals/fmt/LICENSE",
+          "upstream_path": "externals/fmt/LICENSE"
+        },
+        {
+          "path": "Azahar-inih-inih-LICENSE.txt",
+          "sha256": "9ae3b39e83e9158e44b67733baa3bb2d84e80efdcfb14a5820210a42c7abdf7f",
+          "copied_from": "docs/licenses/azahar/externals/inih/inih/LICENSE.txt",
+          "upstream_path": "externals/inih/inih/LICENSE.txt"
+        },
+        {
+          "path": "Azahar-libyuv-LICENSE.txt",
+          "sha256": "2b2cc1180c7e6988328ad2033b04b80117419db9c4c584918bbb3cfec7e9364f",
+          "copied_from": "docs/licenses/azahar/externals/libyuv/LICENSE",
+          "upstream_path": "externals/libyuv/LICENSE"
+        },
+        {
+          "path": "Azahar-microtar-LICENSE.txt",
+          "sha256": "235ac8c3e43c67ced4a89fad8af65dc9f92a7627e5ce3e0016627b7505ead0ae",
+          "copied_from": "docs/licenses/azahar/externals/microtar/LICENSE",
+          "upstream_path": "externals/microtar/LICENSE"
+        },
+        {
+          "path": "Azahar-nihstro-license.txt",
+          "sha256": "27506f579df456adae7c4cab1264c99c895177fa1c7aa9743ab1f3bf77a66ff5",
+          "copied_from": "docs/licenses/azahar/externals/nihstro/license.txt",
+          "upstream_path": "externals/nihstro/license.txt"
+        },
+        {
+          "path": "Azahar-oaknut-LICENSE.txt",
+          "sha256": "8b689195ab4141a20f92a525d1f268893a1e44d51adf2fb5b4caec8769a33dbd",
+          "copied_from": "docs/licenses/azahar/externals/oaknut/LICENSE",
+          "upstream_path": "externals/oaknut/LICENSE"
+        },
+        {
+          "path": "Azahar-soundtouch-COPYING.TXT",
+          "sha256": "84c6d82dc7de80f5b73f231edfd3ddc5b53513908117452bfa37ea36bb4b7e0a",
+          "copied_from": "docs/licenses/azahar/externals/soundtouch/COPYING.TXT",
+          "upstream_path": "externals/soundtouch/COPYING.TXT"
+        },
+        {
+          "path": "Azahar-teakra-LICENSE.txt",
+          "sha256": "84ac887a2ae105eacfb5aeb1921502ef91e0bd230bb2e6de3e8507f79177adf5",
+          "copied_from": "docs/licenses/azahar/externals/teakra/LICENSE",
+          "upstream_path": "externals/teakra/LICENSE"
+        },
+        {
+          "path": "Azahar-xxHash-LICENSE.txt",
+          "sha256": "6ffedbc0f7878612d2b23589f1ff2ab15633e1df7963a5d9fc750ec5500c7e7a",
+          "copied_from": "docs/licenses/azahar/externals/xxHash/LICENSE",
+          "upstream_path": "externals/xxHash/LICENSE"
+        },
+        {
+          "path": "Azahar-zstd-COPYING.txt",
+          "sha256": "f9c375a1be4a41f7b70301dd83c91cb89e41567478859b77eef375a52d782505",
+          "copied_from": "docs/licenses/azahar/externals/zstd/COPYING",
+          "upstream_path": "externals/zstd/COPYING"
+        },
+        {
+          "path": "Azahar-zstd-LICENSE.txt",
+          "sha256": "7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8",
+          "copied_from": "docs/licenses/azahar/externals/zstd/LICENSE",
+          "upstream_path": "externals/zstd/LICENSE"
+        }
+      ]
+    },
+    {
+      "component": "FAAD2 decoder",
+      "files": [
+        {
+          "path": "Azahar-FAAD2-libfaad-decoder.c-NOTICE.txt",
+          "sha256": "e45474903df643f1708e95fd8f5eb369bcca0bb34f90acc1dbba237b6d4df666",
+          "source_blob_sha": "4649c6e6264ab04a671233db33fb91bf4d498777",
+          "source_url": "https://raw.githubusercontent.com/knik0/faad2/216f00e8ddba6f2c64caf481a04f1ddd78b93e78/libfaad/decoder.c",
+          "upstream_path": "libfaad/decoder.c",
+          "revision": "216f00e8ddba6f2c64caf481a04f1ddd78b93e78",
+          "scope": "Copyright and permission comment only."
+        }
+      ]
+    },
+    {
+      "component": "Beetle PSX libretro-common codecs",
+      "files": [
+        {
+          "path": "Beetle-libretro-common-encodings-encoding_rzstd.c-NOTICE.txt",
+          "sha256": "be08bcb87bef3e1081ff7f9990557d4abee752019f0daf1dbf8aa00d179d0c1b",
+          "source_blob_sha": "b85ae735d2422301b726c6f93154adde641d0b8f",
+          "source_url": "https://raw.githubusercontent.com/libretro/beetle-psx-libretro/10e4b0c6ceae20daa65ddf436a4445dddd0982d2/libretro-common/encodings/encoding_rzstd.c",
+          "upstream_path": "libretro-common/encodings/encoding_rzstd.c",
+          "revision": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
+          "scope": "Copyright and permission comment only."
+        },
+        {
+          "path": "Beetle-libretro-common-formats-bmp-rbmp.c-NOTICE.txt",
+          "sha256": "39a555d44e53c153816c8fa41451af259296cafa0735d3ac8b7566bf50315c0b",
+          "source_blob_sha": "f871002ca0420a955efa65c85c876fd0ddb5d3ab",
+          "source_url": "https://raw.githubusercontent.com/libretro/beetle-psx-libretro/10e4b0c6ceae20daa65ddf436a4445dddd0982d2/libretro-common/formats/bmp/rbmp.c",
+          "upstream_path": "libretro-common/formats/bmp/rbmp.c",
+          "revision": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
+          "scope": "Copyright and permission comment only."
+        },
+        {
+          "path": "Beetle-libretro-common-formats-chd-rchd.c-NOTICE.txt",
+          "sha256": "4353a52b1c30abd4bd11b61816e93a3869d867c5ff70a767984373802343bf77",
+          "source_blob_sha": "ec847816c07925a12d74e351e11074f8911357de",
+          "source_url": "https://raw.githubusercontent.com/libretro/beetle-psx-libretro/10e4b0c6ceae20daa65ddf436a4445dddd0982d2/libretro-common/formats/chd/rchd.c",
+          "upstream_path": "libretro-common/formats/chd/rchd.c",
+          "revision": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
+          "scope": "Copyright and permission comment only."
+        },
+        {
+          "path": "Beetle-libretro-common-formats-dds-rdds.c-NOTICE.txt",
+          "sha256": "97479a023264cdd897c738e6ef8f39323a9f303c2b374a57ac660064a22127a2",
+          "source_blob_sha": "38b1f0170167604798856f1292b8dd8878efdbe6",
+          "source_url": "https://raw.githubusercontent.com/libretro/beetle-psx-libretro/10e4b0c6ceae20daa65ddf436a4445dddd0982d2/libretro-common/formats/dds/rdds.c",
+          "upstream_path": "libretro-common/formats/dds/rdds.c",
+          "revision": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
+          "scope": "Copyright and permission comment only."
+        },
+        {
+          "path": "Beetle-libretro-common-formats-flac-rflac.c-NOTICE.txt",
+          "sha256": "6622f826e1e526110debad04b9fec7f6b542bb930690352e89536f28d31940e1",
+          "source_blob_sha": "898b2cbe5d3623af583a0bfe189552725bad4833",
+          "source_url": "https://raw.githubusercontent.com/libretro/beetle-psx-libretro/10e4b0c6ceae20daa65ddf436a4445dddd0982d2/libretro-common/formats/flac/rflac.c",
+          "upstream_path": "libretro-common/formats/flac/rflac.c",
+          "revision": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
+          "scope": "Copyright and permission comment only."
+        },
+        {
+          "path": "Beetle-libretro-common-formats-jpeg-rjpeg.c-NOTICE.txt",
+          "sha256": "ba0b600a9fa16f7e83c22a511c2af3083249efed808ce319c8905af5e742c348",
+          "source_blob_sha": "e32d1c40b3c0c3b8b1e558e24c200696729960a7",
+          "source_url": "https://raw.githubusercontent.com/libretro/beetle-psx-libretro/10e4b0c6ceae20daa65ddf436a4445dddd0982d2/libretro-common/formats/jpeg/rjpeg.c",
+          "upstream_path": "libretro-common/formats/jpeg/rjpeg.c",
+          "revision": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
+          "scope": "Copyright and permission comment only."
+        },
+        {
+          "path": "Beetle-libretro-common-formats-png-rpng.c-NOTICE.txt",
+          "sha256": "4dedbbf1254aebe522349d24fdc9941a8f0cbd701b429e1284ce2198fbc1b4ca",
+          "source_blob_sha": "b3b615698e7acdf92b1a36bcb8769f957a372e40",
+          "source_url": "https://raw.githubusercontent.com/libretro/beetle-psx-libretro/10e4b0c6ceae20daa65ddf436a4445dddd0982d2/libretro-common/formats/png/rpng.c",
+          "upstream_path": "libretro-common/formats/png/rpng.c",
+          "revision": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
+          "scope": "Copyright and permission comment only."
+        },
+        {
+          "path": "Beetle-libretro-common-formats-tga-rtga.c-NOTICE.txt",
+          "sha256": "2ced40f0abf4de1e353090aad488c9759b34e8612ca4c63a5ab62b186efe7c14",
+          "source_blob_sha": "3cfd7d3a4ada997b12ebf3201469f6315e008208",
+          "source_url": "https://raw.githubusercontent.com/libretro/beetle-psx-libretro/10e4b0c6ceae20daa65ddf436a4445dddd0982d2/libretro-common/formats/tga/rtga.c",
+          "upstream_path": "libretro-common/formats/tga/rtga.c",
+          "revision": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
+          "scope": "Copyright and permission comment only."
+        },
+        {
+          "path": "Beetle-libretro-common-formats-webp-rwebp.c-NOTICE.txt",
+          "sha256": "fdc59a3b0ed935cf47f2447a1888d9740fdd6a51adbdbc85510f8045888a61e8",
+          "source_blob_sha": "02f03f5ccf2de6b23fb9bbcaa99638186dadc544",
+          "source_url": "https://raw.githubusercontent.com/libretro/beetle-psx-libretro/10e4b0c6ceae20daa65ddf436a4445dddd0982d2/libretro-common/formats/webp/rwebp.c",
+          "upstream_path": "libretro-common/formats/webp/rwebp.c",
+          "revision": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
+          "scope": "Copyright and permission comment only."
+        }
+      ]
+    },
+    {
+      "component": "Metal presentation libraries and bridge headers",
+      "files": [
+        {
+          "path": "Beetle-smaa-LICENSE.txt",
+          "sha256": "6088dabb2126729ddb2355b179ce0598e7c246406677b30395f22220695d69fe",
+          "copied_from": "native/beetle_metal/third_party/smaa/LICENSE"
+        },
+        {
+          "path": "Beetle-fsr1-LICENSE.txt",
+          "sha256": "1240092dd06d3442770db75eb369695fd4d618f0eb57bb6aa9c50f3eff1f17cd",
+          "copied_from": "native/beetle_metal/third_party/fsr1/LICENSE"
+        },
+        {
+          "path": "AzaharMetalCoreABI-NOTICE.txt",
+          "sha256": "5ad6c80b65e44417763c9701ef1fb23895be63f111a97452b85402f6bea6c66a",
+          "original": "packages/azahar_metal_internal_bridge/ios/Classes/AzaharMetalCoreABI.h",
+          "source_sha256": "e30ab82a3b0220e923840b6cf484faee9e31970fb43f8b354f98e5a955449d0d",
+          "scope": "Leading notice. Only the ABI header has this license."
+        },
+        {
+          "path": "BeetleMetalCoreABI-NOTICE.txt",
+          "sha256": "2c51321f5dc80c7a696cb800bd35850d334d7a168e12748001e7def2ee24e3f0",
+          "original": "packages/beetle_metal_internal_bridge/ios/Classes/BeetleMetalCoreABI.h",
+          "source_sha256": "e47fc6bf1d719d65a8eedf14a2611bab996f53954521714be3a0cabaa942e693",
+          "scope": "Leading notice. Only the ABI header has this license."
+        }
+      ]
+    },
+    {
+      "component": "S2Arm offline license and attribution for the credits screen",
+      "revision": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
+      "scope": "The engine bundle also carries the full set of dependency notices in Legal/S2Arm.",
+      "files": [
+        {
+          "path": "S2Arm-NOTICE-AND-LICENSE.txt",
+          "sha256": "cae58121e54230fd2c2e1cff4399ec566795805ba07de4fc2b982e74d0513c55",
+          "originals": [
+            "docs/licenses/s2arm/S2Arm/NOTICE",
+            "docs/licenses/s2arm/S2Arm/LICENSE"
+          ]
+        }
+      ]
     }
   ],
   "unresolved_binary_dependencies": [
@@ -263,5 +553,6 @@
       "matching_source_revision_attested": false,
       "issue": "The RetroArch commit identifies the vendored framework bytes, not its exact upstream MoltenVK build source. Do not conflate this framework with RPCS3 MoltenVK 1.4.2."
     }
-  ]
+  ],
+  "supplement_review": "2026-12-12"
 }

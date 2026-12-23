@@ -1,0 +1,579 @@
+From a21bacd3186b783476a700c43fd9e84160702050 Mon Sep 17 00:00:00 2001
+From: RewindBox <rewindbox@local>
+Date: Tue, 15 Dec 2026 01:30:39 +0100
+Subject: [PATCH] RewindBox (0428): AOT GPU MTLBinaryArchive pre-baker in
+ s2a_rb_guest_sync_catalog
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m               |  28 +-
+ graphics/nvn/gfx/nvn/rb_nxnative_catalog.inc | 492 +++++++++++++++++++
+ 2 files changed, 518 insertions(+), 2 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index e97b8787f..76a600948 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -13941,9 +13941,16 @@ static NSData *json_from_pack(const char *name) {
+ }
+ // NVN depth mode (nvnDeviceSetDepthMode): every vertex library has two entry points (dmsh_build.py vs_depth): main0 rewrites z for the GL convention (near = -w, NVN's default),
+ // main0_z leaves z as is (near = 0, which Link's Awakening, 13 Sentinels and Engage set). Loading picks by the mode the game set, so no game needs a setting for it
+-static _Atomic int g_depth_zero, g_vs_loaded;
++static _Atomic int g_depth_zero, g_vs_loaded, g_rb_depth_written = -1;
+ void nvn_be_set_depth_zero(int on) {
+     if (atomic_exchange(&g_depth_zero, on) == on) return;
++    if (atomic_exchange(&g_rb_depth_written, on) != on) {
++        NSString *user = pso_user_path();
++        if (user.length) {
++            NSString *dp = [user.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"rb_depth_mode.txt"];
++            [on ? @"1\n" : @"0\n" writeToFile:dp atomically:YES encoding:NSUTF8StringEncoding error:nil];
++        }
++    }
+     MLOG("depth mode: %s", on ? "near=0, vertex shaders use the main0_z entry" : "near=-w (GL), vertex shaders use the main0 entry");
+     int n = atomic_load(&g_vs_loaded);
+     if (n) MLOG("【红】 depth mode changed after %d vertex shader constructions: already bound shaders keep the old convention; subsequent loads use the new identity (bound programs are not rebound)", n);
+@@ -19993,6 +20000,23 @@ static int rb_ios_prewarm_headroom_ok(void) {
+     return 1;
+ #endif
+ }
++static BOOL rb_par_task_archived(WarmTask *t) {
++    if (!t || !atomic_load_explicit(&g_par_initialized, memory_order_acquire)) return NO;
++    NSString *key = nil;
++    if (t->kind == 1 && t->rs.count) {
++        pso_skey sk;
++        [t->rs[0] getBytes:&sk length:sizeof sk];
++        key = par_hash(&sk, sizeof sk);
++    } else if (t->kind == 2 && t->key.length) {
++        key = [@"c" stringByAppendingString:par_hash(t->key.UTF8String, strlen(t->key.UTF8String))];
++    }
++    if (!key) return NO;
++    pthread_mutex_lock(&g_par_mu);
++    BOOL has = [g_par_have containsObject:key] || [g_par_bhave containsObject:key] ||
++               (g_par_legacy_have && [g_par_legacy_have containsObject:key]);
++    pthread_mutex_unlock(&g_par_mu);
++    return has;
++}
+ static void warm_task_(WarmTask *t) {
+     BOOL context=rb_warm_context; rb_warm_context=NO;
+     BOOL skipPso = NO;
+@@ -20003,7 +20027,7 @@ static void warm_task_(WarmTask *t) {
+         if (!nvn_rb_pso_snapshot(live) && (live[3] >= cap ||
+             live[0] + live[1] + live[2] >= rb_gov_pso_count(plan))) skipPso = YES;
+     }
+-    if (!skipPso && rb_pso_cap_on() && t->kind && !t->reference && !context && !t->recent) {
++    if (!skipPso && rb_pso_cap_on() && t->kind && !t->reference && !context && !t->recent && !rb_par_task_archived(t)) {
+         skipPso = YES;
+     }
+     if (skipPso) {
+diff --git a/graphics/nvn/gfx/nvn/rb_nxnative_catalog.inc b/graphics/nvn/gfx/nvn/rb_nxnative_catalog.inc
+index 7a576697e..a464f7952 100644
+--- a/graphics/nvn/gfx/nvn/rb_nxnative_catalog.inc
++++ b/graphics/nvn/gfx/nvn/rb_nxnative_catalog.inc
+@@ -243,6 +243,494 @@ static int rb_nxnative_materialize_file(NSString *wire, NSString *pack, rb_stage
+     return cancelled ? 1 : 0;
+ }
+ 
++static int rb_aot_bake_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_AOT_BAKE");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
++
++static int rb_aot_read_depth_mode(NSString *wire) {
++    NSString *p = [wire stringByAppendingPathComponent:@"rb_depth_mode.txt"];
++    NSString *txt = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil];
++    return txt && atoi(txt.UTF8String) != 0 ? 1 : 0;
++}
++
++static id rb_nx_aot_load_shader(id<MTLDevice> dev, NSString *shaders, NSString *pack, NSString *key,
++                                 const char *suffix, int stage, int depthZero, const char *xfp,
++                                 NSMutableDictionary *cache, NSMutableOrderedSet *lru) {
++    if (!dev || !key.length) return nil;
++    NSString *ck = [NSString stringWithFormat:@"%@%s:%d:%d", key, suffix, stage, depthZero];
++    id existing = cache[ck];
++    if (existing) {
++        [lru removeObject:ck];
++        [lru addObject:ck];
++        return existing == NSNull.null ? nil : existing;
++    }
++    if (lru.count >= 256) {
++        while (lru.count >= 192) {
++            NSString *ev = lru.firstObject;
++            [lru removeObjectAtIndex:0];
++            if (ev) [cache removeObjectForKey:ev];
++        }
++    }
++
++    NSString *leaf = [key stringByAppendingFormat:@"%s.json", suffix];
++    NSString *mleaf = [key stringByAppendingFormat:@"%s.metal", suffix];
++    NSString *bleaf = [key stringByAppendingFormat:@"%s.metallib", suffix];
++    NSString *baseDir = nil;
++    NSFileManager *fm = NSFileManager.defaultManager;
++    if ([fm fileExistsAtPath:[pack stringByAppendingPathComponent:leaf]]) baseDir = pack;
++    else if ([fm fileExistsAtPath:[shaders stringByAppendingPathComponent:leaf]]) baseDir = shaders;
++    if (!baseDir) { cache[ck] = NSNull.null; [lru addObject:ck]; return nil; }
++
++    NSData *jdata = [NSData dataWithContentsOfFile:[baseDir stringByAppendingPathComponent:leaf]];
++    NSDictionary *j = jdata ? [NSJSONSerialization JSONObjectWithData:jdata options:0 error:nil] : nil;
++    if (![j isKindOfClass:NSDictionary.class] || ![j[@"chain"] isEqual:@DMSH_CHAIN] ||
++        (xfp && ![j[@"xfp"] isEqual:@(xfp)]) || j[@"gs_slice"]) {
++        cache[ck] = NSNull.null; [lru addObject:ck]; return nil;
++    }
++    NSString *stStr = [j[@"stage"] isKindOfClass:NSString.class] ? j[@"stage"] : nil;
++    BOOL stageOk = (stage == 0 && [stStr isEqual:@"vs"]) ||
++                   (stage == 1 && ([stStr isEqual:@"fs"] || [stStr isEqual:@"ps"])) ||
++                   (stage == 3 && [stStr isEqual:@"ts"]) ||
++                   (stage == 4 && [stStr isEqual:@"ms"]) ||
++                   (stage == 5 && [stStr isEqual:@"cs"]);
++    if (!stageOk) { cache[ck] = NSNull.null; [lru addObject:ck]; return nil; }
++
++    id<MTLLibrary> lib = nil;
++    int hasLayer = 0;
++    NSString *bpath = [baseDir stringByAppendingPathComponent:bleaf];
++    NSString *mpath = [baseDir stringByAppendingPathComponent:mleaf];
++    if ([fm fileExistsAtPath:bpath]) {
++        int fd = open(bpath.fileSystemRepresentation, O_RDONLY);
++        struct stat st;
++        if (fd >= 0 && fstat(fd, &st) == 0 && st.st_size > 0) {
++            size_t len = (size_t)st.st_size;
++            void *m = mmap(NULL, len, PROT_READ, MAP_PRIVATE, fd, 0);
++            close(fd);
++            if (m != MAP_FAILED) {
++                hasLayer = memmem(m, len, "render_target_array_index", 25) != NULL;
++                dispatch_data_t dd = dispatch_data_create(m, len, s2a_qos_global(S2A_QOS_IO_BG), ^{ munmap(m, len); });
++                lib = [dev newLibraryWithData:dd error:nil];
++            }
++        } else if (fd >= 0) {
++            close(fd);
++        }
++    }
++    if (!lib && [fm fileExistsAtPath:mpath]) {
++        NSString *src0 = [NSString stringWithContentsOfFile:mpath encoding:NSUTF8StringEncoding error:nil];
++        if (src0.length) {
++            hasLayer = [src0 containsString:@"render_target_array_index"];
++            NSString *src = src0;
++            NSString *pcKey = [key stringByAppendingString:@(suffix)];
++            t_rb_binst_reads = 0; t_rb_binst_seen = 0;
++            if (stage == 0) src = rb_msl_base_instance(src0, pcKey.UTF8String);
++            unsigned biReads = t_rb_binst_reads;
++            t_rb_binst_reads = 0; t_rb_binst_seen = 0;
++            NSError *cerr = nil;
++            MTLCompileOptions *opts = dm_msl_opts();
++            lib = [dev newLibraryWithSource:src options:opts error:&cerr];
++            if (!lib && biReads && src != src0) {
++                lib = [dev newLibraryWithSource:src0 options:opts error:&cerr];
++            }
++        }
++    }
++    if (!lib) { cache[ck] = NSNull.null; [lru addObject:ck]; return nil; }
++
++    NvShader *o = [NvShader new];
++    o->gs_loc = o->lay_loc = -1;
++    o->fnpfx = [j[@"fn_prefix"] isKindOfClass:NSString.class] ? j[@"fn_prefix"] : @"";
++    char err[160];
++    if (nvn_refl_from_json(j, &o->rf, err, sizeof err) || o->rf.dyn) {
++        cache[ck] = NSNull.null; [lru addObject:ck]; return nil;
++    }
++    if ((stage == 3 || stage == 4) && [j[@"msl_entry_kind"] isKindOfClass:NSString.class] && !j[@"tess"]) {
++        int kind = [j[@"msl_entry_kind"] isEqual:@"object"] ? 1 : [j[@"msl_entry_kind"] isEqual:@"mesh"] ? 2 : 0;
++        if (kind != stage - 2) { cache[ck] = NSNull.null; [lru addObject:ck]; return nil; }
++        o->mesh_kind = (uint8_t)kind;
++        o->mesh_task = [j[@"mesh_task"] boolValue];
++        o->mesh_threads = (uint16_t)[j[@"mesh_threads"] unsignedIntValue];
++        o->mesh_payload = (uint16_t)[j[@"mesh_payload"] unsignedIntValue];
++        o->mesh_maxv = (uint16_t)[j[@"max_vertices"] unsignedIntValue];
++        o->mesh_maxp = (uint16_t)[j[@"max_primitives"] unsignedIntValue];
++        if (!o->mesh_threads || o->mesh_threads > 1024 ||
++            (kind == 2 && (o->mesh_maxv > 256 || o->mesh_maxp > 512)) ||
++            o->mesh_payload > 16384 || [j[@"spill"] unsignedIntValue]) {
++            cache[ck] = NSNull.null; [lru addObject:ck]; return nil;
++        }
++    }
++    NSString *entry = [j[@"entry"] isKindOfClass:NSString.class] ? j[@"entry"] : nil;
++    if (stage == 0 && depthZero && [j[@"entry_z"] isKindOfClass:NSString.class]) entry = j[@"entry_z"];
++    if (stage == 4 && o->mesh_kind == 2 && depthZero && [j[@"entry_z"] isKindOfClass:NSString.class]) entry = j[@"entry_z"];
++    if (!entry.length) { cache[ck] = NSNull.null; [lru addObject:ck]; return nil; }
++
++    o->fn = [lib newFunctionWithName:fnn(o, entry)];
++    if (!o->fn) { cache[ck] = NSNull.null; [lru addObject:ck]; return nil; }
++    o->stage = stage;
++    o->load_depth_zero = depthZero;
++    o->ventry = entry;
++    strlcpy(o->key, [key stringByAppendingString:@(suffix)].UTF8String, sizeof o->key);
++    if (stage == 0) {
++        o->layer_out = (o->fnpfx.length ? [j[@"writes_layer"] boolValue] : hasLayer) && !j[@"entry_layer"];
++    }
++    if (stage == 1 && [j[@"entry_u"] isKindOfClass:NSString.class]) {
++        o->u_mask = (uint8_t)[j[@"u_mask"] unsignedIntValue];
++        o->fn_u = [lib newFunctionWithName:fnn(o, j[@"entry_u"])];
++    }
++    if ([j[@"entry_geometry_capture"] isKindOfClass:NSString.class]) {
++        o->geo_fn = [lib newFunctionWithName:fnn(o, j[@"entry_geometry_capture"])
++                              constantValues:[MTLFunctionConstantValues new] error:nil];
++    }
++    if ([j[@"entry_tf"] isKindOfClass:NSString.class]) {
++        NSString *tfn = fnn(o, j[@"entry_tf"]);
++        o->tf_fn = [lib newFunctionWithName:tfn];
++        if (o->tf_fn.functionConstantsDictionary.count) {
++            o->tf_fn = [lib newFunctionWithName:tfn constantValues:[MTLFunctionConstantValues new] error:nil];
++        }
++    }
++    if (o->fn.functionConstantsDictionary.count) {
++        o->fn = [lib newFunctionWithName:fnn(o, entry) constantValues:[MTLFunctionConstantValues new] error:nil];
++        if (!o->fn) { cache[ck] = NSNull.null; [lru addObject:ck]; return nil; }
++        if (o->fn_u) {
++            o->fn_u = [lib newFunctionWithName:fnn(o, j[@"entry_u"])
++                                constantValues:[MTLFunctionConstantValues new] error:nil];
++        }
++    }
++    if (o->rf.nb) {
++        int max_aid = -1;
++        for (int i = 0; i < o->rf.nb; i++) {
++            max_aid = MAX(max_aid, o->rf.b[i].aid + (o->rf.b[i].n ? o->rf.b[i].n - 1 : 0));
++        }
++        if (max_aid < 0 || max_aid >= NVN_REFL_MAXARG) {
++            cache[ck] = NSNull.null; [lru addObject:ck]; return nil;
++        }
++        o->arg_len = (NSUInteger)(8 * (max_aid + 1));
++    }
++    cache[ck] = o;
++    [lru addObject:ck];
++    return o;
++}
++
++static NSString *rb_nx_aot_strip_sfx(const char *s2key) {
++    NSString *s = @(s2key ?: "");
++    if ([s hasSuffix:@"_b"]) return [s substringToIndex:s.length - 2];
++    if ([s hasSuffix:@"_bgv"]) return [s substringToIndex:s.length - 4];
++    return s;
++}
++
++static int rb_nxnative_aot_bake(NSString *wire, NSString *pack, rb_stage_cancel cancel,
++                                  void *ctx, rb_stage_progress progress) {
++    if (!rb_aot_bake_on() || !wire.length) return 0;
++    id<MTLDevice> dev = g_dev ?: MTLCreateSystemDefaultDevice();
++    if (!dev || !dev.name.length) {
++        MLOG("[rb-nxnative-aot] skipped: no Metal device");
++        return 0;
++    }
++    SEL maxSel = @selector(setShouldMaximizeConcurrentCompilation:);
++    if ([dev respondsToSelector:maxSel]) {
++        ((void (*)(id, SEL, BOOL))objc_msgSend)(dev, maxSel, YES);
++    }
++
++    NSFileManager *fm = NSFileManager.defaultManager;
++    NSString *pipeDir = [wire stringByAppendingPathComponent:@"pipelines"];
++    NSDictionary *current = par_identity(dev);
++    NSDictionary *stamp = par_read_identity(pipeDir);
++    if (stamp && par_stamp_conflicts(stamp, current)) {
++        (void)[fm removeItemAtPath:pipeDir error:nil];
++    }
++    if (![fm createDirectoryAtPath:pipeDir withIntermediateDirectories:YES attributes:nil error:nil]) return 0;
++    NSString *stampPath = [pipeDir stringByAppendingPathComponent:@"identity.json"];
++    if (!stamp || ![stamp isEqual:current]) {
++        NSData *sd = [NSJSONSerialization dataWithJSONObject:current options:NSJSONWritingSortedKeys error:nil];
++        if (sd) [sd writeToFile:stampPath atomically:YES];
++    }
++
++    NSMutableSet<NSString *> *have = [NSMutableSet set];
++    NSMutableDictionary<NSString *, NSString *> *batches = [NSMutableDictionary dictionary];
++    (void)par_read_inventory(pipeDir, have, batches, NULL);
++
++    NSMutableArray<NSString *> *rows = [NSMutableArray array];
++    NSMutableSet<NSString *> *rowSeen = [NSMutableSet set];
++    NSArray<NSString *> *listPaths = @[
++        [wire stringByAppendingPathComponent:@"pso_user.tsv"],
++        [wire stringByAppendingPathComponent:@"pso_nxnative.tsv"],
++    ];
++    for (NSString *lp in listPaths) {
++        FILE *f = fopen(lp.fileSystemRepresentation, "r");
++        if (!f) continue;
++        char line[4096];
++        while (fgets(line, sizeof line, f)) {
++            size_t len = strcspn(line, "\r\n");
++            line[len] = 0;
++            if (!len || line[0] == '#') continue;
++            if (line[0] != 'R' && line[0] != 'C' && line[0] != 'M') continue;
++            @autoreleasepool {
++                NSString *rowStr = @(line);
++                if (![rowSeen containsObject:rowStr]) {
++                    [rowSeen addObject:rowStr];
++                    [rows addObject:rowStr];
++                }
++            }
++        }
++        fclose(f);
++    }
++
++    const uint64_t totalRows = (uint64_t)rows.count;
++    if (!totalRows) return 0;
++
++    uint64_t t0 = bp_now();
++    __block uint64_t baked = 0, failed = 0, batchCount = 0;
++    uint64_t already = 0, skipped = 0, processed = 0;
++    const char *xfp = fb_xfp();
++    const int depthZero = rb_aot_read_depth_mode(wire);
++    NSString *shadersDir = [wire stringByAppendingPathComponent:@"shaders"];
++    NSMutableDictionary *shaderCache = [NSMutableDictionary dictionary];
++    NSMutableOrderedSet *shaderLru = [NSMutableOrderedSet orderedSet];
++    NSMutableArray<NSArray *> *batch = [NSMutableArray arrayWithCapacity:PAR_BATCH];
++    id<MTLFunction> nofragFn = nil;
++    BOOL nofragTried = NO;
++    int cancelled = 0;
++
++    void (^flushBatch)(void) = ^{
++        if (!batch.count) return;
++        NSString *name = [NSString stringWithFormat:@"batch-%llx-%d.metalarchive",
++                          (unsigned long long)clock_gettime_nsec_np(CLOCK_REALTIME) + (unsigned long long)batchCount,
++                          getpid()];
++        NSString *path = [pipeDir stringByAppendingPathComponent:name];
++        NSString *temp = [path stringByAppendingString:@".tmp"];
++        NSString *index = [pipeDir stringByAppendingPathComponent:@"batches.tsv"];
++        NSMutableArray<NSString *> *keys = [NSMutableArray arrayWithCapacity:batch.count];
++        NSError *berr = nil;
++        BOOL serialized = NO;
++        pthread_mutex_lock(&g_par_wmu);
++        int lk = par_ga_lock();
++        NSSet<NSString *> *before = par_ga_list(0);
++        @autoreleasepool {
++            id<MTLBinaryArchive> arch = [dev newBinaryArchiveWithDescriptor:[MTLBinaryArchiveDescriptor new] error:&berr];
++            for (NSArray *it in batch) {
++                NSError *aerr = nil;
++                if (arch && par_archive_add_desc(arch, it[1], &aerr)) [keys addObject:it[0]];
++                else failed++;
++            }
++            if (keys.count) {
++                serialized = [arch serializeToURL:[NSURL fileURLWithPath:temp] error:&berr] &&
++                             rename(temp.fileSystemRepresentation, path.fileSystemRepresentation) == 0;
++                if (serialized) {
++                    NSMutableString *lines = [NSMutableString string];
++                    for (NSString *k in keys) [lines appendFormat:@"%@\t%@\n", k, name];
++                    if (!rb_archive_index_append(index.fileSystemRepresentation, lines.UTF8String)) {
++                        serialized = NO;
++                    }
++                } else {
++                    unlink(temp.fileSystemRepresentation);
++                }
++            }
++            par_ga_remove_new(before);
++        }
++        par_ga_unlock(lk);
++        pthread_mutex_unlock(&g_par_wmu);
++        if (serialized) {
++            for (NSString *k in keys) [have addObject:k];
++            baked += keys.count;
++            batchCount++;
++        } else {
++            failed += keys.count;
++        }
++        [batch removeAllObjects];
++    };
++
++    if (progress) progress(ctx, 0, totalRows);
++    for (NSString *rowStr in rows) {
++        if (cancel && cancel(ctx)) { cancelled = 1; break; }
++        if ((processed & 7u) == 0) {
++            NSProcessInfoThermalState ts = NSProcessInfo.processInfo.thermalState;
++            if (ts >= NSProcessInfoThermalStateCritical) {
++                MLOG("[rb-nxnative-aot] stopping cleanly at critical thermal (%llu/%llu)",
++                     (unsigned long long)processed, (unsigned long long)totalRows);
++                break;
++            }
++            if (ts == NSProcessInfoThermalStateSerious) usleep(250000);
++            else if (ts == NSProcessInfoThermalStateFair) usleep(30000);
++#if TARGET_OS_IPHONE
++            size_t avail = os_proc_available_memory();
++            if (avail > 0 && avail < (384ull << 20)) {
++                [shaderCache removeAllObjects];
++                [shaderLru removeAllObjects];
++                avail = os_proc_available_memory();
++                if (avail > 0 && avail < (256ull << 20)) {
++                    MLOG("[rb-nxnative-aot] stopping cleanly near iOS memory headroom (%zu MB)", avail >> 20);
++                    break;
++                }
++            }
++#endif
++        }
++
++        @autoreleasepool {
++            BOOL nextRow = NO;
++            NSArray<NSString *> *c = [rowStr componentsSeparatedByString:@"\t"];
++            if (c.count >= 2 && [c[0] isEqualToString:@"C"]) {
++                int fc = c.count >= 3 ? ((int)strtol(c[2].UTF8String, NULL, 16) & se_mask()) : 0;
++                if (fc) { skipped++; nextRow = YES; }
++                NSString *rawKey = nextRow ? nil : c[1];
++                NSString *akey = rawKey ? [@"c" stringByAppendingString:par_hash(rawKey.UTF8String, strlen(rawKey.UTF8String))] : nil;
++                if (!nextRow && [have containsObject:akey]) { already++; nextRow = YES; }
++                if (!nextRow) {
++                    NSString *base = rb_nx_aot_strip_sfx(rawKey.UTF8String);
++                    NvShader *cs = rb_nx_aot_load_shader(dev, shadersDir, pack, base, "_b", 5, depthZero, xfp, shaderCache, shaderLru);
++                    if (!cs || !cs->fn || cs->tensor == 1) {
++                        skipped++;
++                    } else {
++                        MTLComputePipelineDescriptor *cd = [MTLComputePipelineDescriptor new];
++                        cd.computeFunction = cs->fn;
++                        [batch addObject:@[akey, cd]];
++                    }
++                }
++            } else if (c.count >= 2 && [c[0] isEqualToString:@"R"]) {
++                pso_skey sk;
++                if (pso_skey_parse(c[1].UTF8String, &sk) || sk.fz || sk.merged) { skipped++; nextRow = YES; }
++                if (!nextRow && (sk.k.fc & ~se_mask())) sk.k.fc &= (uint8_t)se_mask();
++                if (!nextRow && (sk.k.fc || sk.k.at || sk.k.msoff)) { skipped++; nextRow = YES; }
++                NSString *rawAkey = !nextRow ? par_hash(&sk, sizeof sk) : nil;
++                if (!nextRow && [have containsObject:rawAkey]) { already++; nextRow = YES; }
++                if (!nextRow) {
++                    NSString *vBase = rb_nx_aot_strip_sfx(sk.vs);
++                    NSString *fBase = sk.fs[0] ? rb_nx_aot_strip_sfx(sk.fs) : @"";
++                    const char *vSfx = strstr(sk.vs, "_bgv") ? "_bgv" : "_b";
++                    NvShader *vs = rb_nx_aot_load_shader(dev, shadersDir, pack, vBase, vSfx, 0, depthZero, xfp, shaderCache, shaderLru);
++                    NvShader *fs = fBase.length ? rb_nx_aot_load_shader(dev, shadersDir, pack, fBase, "_b", 1, depthZero, xfp, shaderCache, shaderLru) : nil;
++                    if (!vs || (fBase.length && !fs) || pso_pair_miss(vs, fs)) {
++                        skipped++;
++                    } else {
++                        pso_key k = sk.k;
++                        k.vs = (__bridge void *)vs;
++                        k.fs = (__bridge void *)fs;
++                        k.fsfn = NULL;
++                        pso_key_norm(&k, vs, fs, 0);
++                        uint32_t need = fs ? pso_fout_need(&k, fs, 0) : 0;
++                        int needVin = 0;
++                        if (vs->rf.has_vin && !vin_cpu()) {
++                            for (int v = 0; v < vs->rf.nv && !needVin; v++) {
++                                needVin = vin_ct(&vs->rf, v, vin_fmt(&k, vs->rf.v[v].nvn), 1) != vs->rf.v[v].ct;
++                            }
++                        }
++                        if ((need && !(fs->fn_u && need == fs->u_mask)) || needVin) {
++                            skipped++;
++                        } else {
++                            NSString *akey = par_rkey(&k, vs, fs, 0, nil);
++                            if (!akey) skipped++;
++                            else if ([have containsObject:akey]) already++;
++                            else {
++                                MTLRenderPipelineDescriptor *desc = pso_desc(&k, vs, fs, nil, 0);
++                                if (!desc || !desc.vertexFunction) skipped++;
++                                else [batch addObject:@[akey, desc]];
++                            }
++                        }
++                    }
++                }
++            } else if (c.count >= 4 && [c[0] isEqualToString:@"M"]) {
++                if (@available(macOS 15.0, iOS 18.0, *)) {
++                    pso_skey sk;
++                    uint32_t pad = (uint32_t)strtoul(c[3].UTF8String, NULL, 16);
++                    if (pad || pso_skey_parse(c[1].UTF8String, &sk) || sk.fz || sk.merged ||
++                        sk.k.fc || sk.k.at || sk.k.msoff) {
++                        skipped++; nextRow = YES;
++                    }
++                    NSString *tkey = !nextRow && ![c[2] isEqualToString:@"-"] ? c[2] : @"";
++                    NSString *rawAkey = !nextRow ? par_mkey_skey(&sk, tkey.length ? tkey : nil, 0) : nil;
++                    if (!nextRow && (!rawAkey || [have containsObject:rawAkey])) {
++                        if (rawAkey) already++; else skipped++;
++                        nextRow = YES;
++                    }
++                    if (!nextRow) {
++                        NSString *mBase = rb_nx_aot_strip_sfx(sk.vs);
++                        NSString *fBase = sk.fs[0] ? rb_nx_aot_strip_sfx(sk.fs) : @"";
++                        NSString *tBase = tkey.length ? rb_nx_aot_strip_sfx(tkey.UTF8String) : @"";
++                        NvShader *ms = rb_nx_aot_load_shader(dev, shadersDir, pack, mBase, "_b", 4, depthZero, xfp, shaderCache, shaderLru);
++                        NvShader *fs = fBase.length ? rb_nx_aot_load_shader(dev, shadersDir, pack, fBase, "_b", 1, depthZero, xfp, shaderCache, shaderLru) : nil;
++                        NvShader *ts = tBase.length ? rb_nx_aot_load_shader(dev, shadersDir, pack, tBase, "_b", 3, depthZero, xfp, shaderCache, shaderLru) : nil;
++                        if (!ms || !ms->mesh_threads || (fBase.length && !fs) || (tBase.length && (!ts || !ts->mesh_threads))) {
++                            skipped++;
++                        } else {
++                            pso_key k = sk.k;
++                            k.vs = (__bridge void *)ms;
++                            k.fs = (__bridge void *)fs;
++                            k.fsfn = NULL;
++                            pso_key_norm(&k, ms, fs, 0);
++                            uint32_t need = fs ? pso_fout_need(&k, fs, 0) : 0;
++                            NSString *akey = (need && !(fs->fn_u && need == fs->u_mask))
++                                ? nil : par_mkey(&k, ts, ms, fs, 0, 0, nil);
++                            if (!akey) skipped++;
++                            else if ([have containsObject:akey]) already++;
++                            else {
++                                MTLRenderPipelineDescriptor *d = pso_desc(&k, nil, fs, nil, 0);
++                                id<MTLFunction> ff = d ? d.fragmentFunction : nil;
++                                int nofrag = !ff;
++                                if (nofrag && fs) {
++                                    skipped++;
++                                } else {
++                                    if (nofrag && !nofragTried) {
++                                        nofragTried = YES;
++                                        id<MTLLibrary> nl = [dev newLibraryWithSource:@"#include <metal_stdlib>\nfragment void s2a_mesh_nofrag() {}\n"
++                                                                              options:nil error:nil];
++                                        nofragFn = [nl newFunctionWithName:@"s2a_mesh_nofrag"];
++                                    }
++                                    if (nofrag) ff = nofragFn;
++                                    if (!ff) {
++                                        skipped++;
++                                    } else {
++                                        MTLMeshRenderPipelineDescriptor *md = [MTLMeshRenderPipelineDescriptor new];
++                                        md.meshFunction = ms->fn;
++                                        md.fragmentFunction = ff;
++                                        md.maxTotalThreadsPerMeshThreadgroup = ms->mesh_threads;
++                                        if (ts) {
++                                            md.objectFunction = ts->fn;
++                                            md.payloadMemoryLength = ((NSUInteger)ts->mesh_payload + 15) & ~(NSUInteger)15;
++                                            md.maxTotalThreadsPerObjectThreadgroup = ts->mesh_threads;
++                                        }
++                                        md.rasterSampleCount = d.rasterSampleCount;
++                                        md.alphaToCoverageEnabled = nofrag ? NO : d.alphaToCoverageEnabled;
++                                        for (int i = 0; i < 8; i++) {
++                                            md.colorAttachments[i] = d.colorAttachments[i];
++                                            if (nofrag) { md.colorAttachments[i].writeMask = MTLColorWriteMaskNone; md.colorAttachments[i].blendingEnabled = NO; }
++                                        }
++                                        md.depthAttachmentPixelFormat = d.depthAttachmentPixelFormat;
++                                        md.stencilAttachmentPixelFormat = d.stencilAttachmentPixelFormat;
++                                        [batch addObject:@[akey, md]];
++                                    }
++                                }
++                            }
++                        }
++                    }
++                } else {
++                    skipped++;
++                }
++            } else {
++                skipped++;
++            }
++        }
++        processed++;
++        if (batch.count >= PAR_BATCH) flushBatch();
++        if (progress && ((processed & 7u) == 0)) progress(ctx, processed, totalRows);
++    }
++
++    flushBatch();
++    [shaderCache removeAllObjects];
++    [shaderLru removeAllObjects];
++    if (progress) progress(ctx, processed, totalRows);
++
++    uint64_t ms = (bp_now() - t0) / 1000000ull;
++    MLOG("[rb-nxnative-aot] baked=%llu already=%llu skipped=%llu failed=%llu batches=%llu depth=%d ms=%llu%s",
++         (unsigned long long)baked, (unsigned long long)already, (unsigned long long)skipped,
++         (unsigned long long)failed, (unsigned long long)batchCount, depthZero,
++         (unsigned long long)ms, cancelled ? " [cancelled]" : "");
++    return cancelled ? 1 : 0;
++}
++
+ __attribute__((visibility("default"), used)) int s2a_rb_guest_sync_catalog(
+         const char *gid, const char *data, const char *wire, rb_stage_cancel cancel,
+         void *ctx, uint64_t stats[8], rb_stage_inflate inflate,
+@@ -263,6 +751,10 @@ __attribute__((visibility("default"), used)) int s2a_rb_guest_sync_catalog(
+             stringByAppendingPathComponent:@"b-" DMSH_CHAIN];
+         int mrc = rb_nxnative_materialize_file(wireStr, packDir, cancel, ctx, stats);
+         if (mrc < 0) return -1;
++        if (!mrc && !rc) {
++            int brc = rb_nxnative_aot_bake(wireStr, packDir, cancel, ctx, progress);
++            if (brc > 0) return brc;
++        }
+         return rc ? rc : mrc;
+     }
+ }
+-- 
+2.55.0.windows.5
+

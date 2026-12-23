@@ -18,6 +18,12 @@ internal sealed class EmbeddedGraphicsSettings
     internal bool ShaderCache = true;
     internal bool AsyncShaders = false;
     internal VSyncMode Vsync = VSyncMode.Switch;
+    // A game mode that renders above 60 frames per second (a cheat or exefs patch such as a "120 FPS" enhancement) needs the
+    // emulated display's vblank at that rate: "vsyncFps" selects VSyncMode.Custom with that interval (Switch's
+    // UpdateVSyncInterval makes it TargetVSyncInterval, which SurfaceFlinger paces frames with). It overrides "vsync".
+    internal const int MinVsyncFps = 30, MaxVsyncFps = 240;
+    internal const string VsyncFpsRange = "RewindBox graphics vsyncFps: 30 to 240 frames per second.";
+    internal int? VsyncFps;
     internal ScalingFilter Filter = ScalingFilter.Bilinear;
     // Null leaves the base default (On, matching standalone). An explicit
     // per-game value is the escape hatch for a title that misbehaves threaded.
@@ -25,6 +31,44 @@ internal sealed class EmbeddedGraphicsSettings
     // Core-only experimental controls, off for every fresh configuration.
     internal bool OcclusionQuerySync;
     internal bool RelaxQueryFlushing;
+    // A second background pipeline compile worker, admitted by thermal state, memory headroom and load (Hogwarts Legacy
+    // only; adapt_adaptive_compile_worker). Off until a device session shows its thermal and frame-time effect.
+    internal bool SecondCompileWorker;
+    // The host render and GPU threads' Mach time constraint at Nominal or Fair (Hogwarts Legacy only;
+    // adapt_host_frame_constraint). On by default; false keeps the user-interactive class alone, as before.
+    internal bool HostFrameConstraint = true;
+    // RewindBox (adapt_host_constraint_adaptive): the constraint follows the host threads' saturation, every title.
+    internal bool HostFrameConstraintAdaptive = true;
+    // One lease per texture array and command buffer instead of a reference to each distinct view (Hogwarts Legacy only;
+    // adapt_array_reference_leases). On by default; false references every distinct view in every command buffer, as before.
+    internal bool ArrayReferenceLeases = true;
+    // Cull mode, front face, depth and stencil test as dynamic states instead of pipeline key fields (Hogwarts Legacy only;
+    // adapt_extended_dynamic_state). On by default; false keeps them in the pipeline keys, as before.
+    internal bool ExtendedDynamicState = true;
+    // The compile a draw waits for runs next, alone and at user-interactive QoS (Hogwarts Legacy only;
+    // adapt_draw_wait_priority). On by default; false keeps the delivered compile scheduling.
+    internal bool DrawWaitPriority = true;
+    // Cached descriptor sets a pipeline layout no longer needs are released, so their pools and MoltenVK argument buffers go
+    // (every title; adapt_descriptor_set_trim). On by default; false keeps every cached set for the session, as before.
+    internal bool DescriptorSetTrim = true;
+    // MoltenVK's submission thread (encoding, commits, presents) at the user-interactive QoS of the engine and guest threads,
+    // through the queue's global priority (every title; adapt_queue_global_priority). On by default; false keeps the default
+    // (medium: user-initiated) priority, as before.
+    internal bool QueueGlobalPriority = true;
+    // The render and GPU threads that leave the time constraint are set back to priority 47 through their precedence, the QoS
+    // call being refused to them (Hogwarts Legacy only; adapt_constraint_release_priority). On by default; false leaves them at
+    // the task's base priority, as before.
+    internal bool ConstraintReleasePriority = true;
+    // A bindless array already bound to its separate descriptor set is not sent to the backend again at every draw (every
+    // title; adapt_array_bind_dedup). On by default; false re-sends it at every draw, as before.
+    internal bool ArrayBindDedup = true;
+    // The GPU thread wakes the render thread once per batch of 32 queued commands instead of at every command that finds it
+    // idle (every title; adapt_render_wake_batching). On by default; false wakes it at every 0 -> 1 transition, as before.
+    internal bool RenderWakeBatching = true;
+    // Engine graphics backend selector: MoltenVK ("vulkan") remains the default and guaranteed automatic fallback.
+    // Selecting "metal" probes the native Metal RHI foundation (Phases 0-1) before Phases 2-3 draw readiness.
+    internal string GraphicsBackend = "vulkan";
+    internal bool PreferMetalBackend => string.Equals(GraphicsBackend, "metal", StringComparison.Ordinal);
 
     internal static EmbeddedGraphicsSettings Parse(string text)
     {
@@ -38,6 +82,26 @@ internal sealed class EmbeddedGraphicsSettings
             {
                 case "occlusionQuerySync": settings.OcclusionQuerySync = property.Value.GetBoolean(); break;
                 case "relaxQueryFlushing": settings.RelaxQueryFlushing = property.Value.GetBoolean(); break;
+                case "secondCompileWorker": settings.SecondCompileWorker = property.Value.GetBoolean(); break;
+                case "hostFrameConstraint": settings.HostFrameConstraint = property.Value.GetBoolean(); break;
+                case "hostFrameConstraintAdaptive": settings.HostFrameConstraintAdaptive = property.Value.GetBoolean(); break;
+                case "arrayReferenceLeases": settings.ArrayReferenceLeases = property.Value.GetBoolean(); break;
+                case "extendedDynamicState": settings.ExtendedDynamicState = property.Value.GetBoolean(); break;
+                case "drawWaitPriority": settings.DrawWaitPriority = property.Value.GetBoolean(); break;
+                case "descriptorSetTrim": settings.DescriptorSetTrim = property.Value.GetBoolean(); break;
+                case "queueGlobalPriority": settings.QueueGlobalPriority = property.Value.GetBoolean(); break;
+                case "constraintReleasePriority": settings.ConstraintReleasePriority = property.Value.GetBoolean(); break;
+                case "arrayBindDedup": settings.ArrayBindDedup = property.Value.GetBoolean(); break;
+                case "renderWakeBatching": settings.RenderWakeBatching = property.Value.GetBoolean(); break;
+                case "graphicsBackend":
+                    string backend = property.Value.GetString();
+                    if (backend != "vulkan" && backend != "metal")
+                        throw new ArgumentException("Unsupported graphics backend.");
+                    settings.GraphicsBackend = backend;
+                    break;
+                // Retired with adapt_readback_fence_queue (refuted on IPA 856): still a boolean, so a configuration that names
+                // it keeps loading; it changes nothing.
+                case "readBackFences": _ = property.Value.GetBoolean(); break;
                 case "aspectRatio":
                     settings.Aspect = (AspectRatio)property.Value.GetInt32();
                     if (!Enum.IsDefined(settings.Aspect.Value)) throw new ArgumentException("Unsupported aspect ratio.");
@@ -48,6 +112,11 @@ internal sealed class EmbeddedGraphicsSettings
                 case "shaderCache": settings.ShaderCache = property.Value.GetBoolean(); break;
                 case "asyncShaders": settings.AsyncShaders = property.Value.GetBoolean(); break;
                 case "vsync": settings.Vsync = property.Value.GetBoolean() ? VSyncMode.Switch : VSyncMode.Unbounded; break;
+                case "vsyncFps":
+                    int fps = property.Value.GetInt32();
+                    if (fps < MinVsyncFps || fps > MaxVsyncFps) throw new ArgumentOutOfRangeException("vsyncFps", VsyncFpsRange);
+                    settings.VsyncFps = fps;
+                    break;
                 case "backendThreading": settings.Threading = property.Value.GetBoolean() ? BackendThreading.On : BackendThreading.Off; break;
                 case "filter":
                     settings.Filter = property.Value.GetString() switch
@@ -62,6 +131,7 @@ internal sealed class EmbeddedGraphicsSettings
         }
         if (!float.IsFinite(settings.Resolution) || settings.Resolution < 0.5f || settings.Resolution > 2f)
             throw new ArgumentOutOfRangeException("resolution");
+        if (settings.VsyncFps.HasValue) settings.Vsync = VSyncMode.Custom;
         return settings;
     }
 
@@ -74,6 +144,8 @@ internal sealed class EmbeddedGraphicsSettings
         options.DisableShaderCache = !ShaderCache;
         options.EnableAsyncShaderCompilation = AsyncShaders;
         options.VSyncMode = Vsync;
+        // The custom interval only with "vsyncFps"; otherwise the session's own value (unused unless Custom) stays.
+        if (VsyncFps.HasValue) options.CustomVSyncInterval = VsyncFps.Value;
         options.ScalingFilter = Filter;
         // The standalone app forces BackendThreading.On before every launch and
         // never applies its saved value (default Off), so an imported personal

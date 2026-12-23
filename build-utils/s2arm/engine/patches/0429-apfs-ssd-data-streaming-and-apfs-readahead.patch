@@ -1,0 +1,364 @@
+From 00982f405cb804167d813cc00bb5b16f029001ce Mon Sep 17 00:00:00 2001
+From: RewindBox <rewindbox@local>
+Date: Tue, 15 Dec 2026 01:33:02 +0100
+Subject: [PATCH] RewindBox (0429): APFS SSD streaming (F_RDAHEAD/F_RDADVISE)
+ for RomFS, memory pools and archives
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m              |  20 +++-
+ graphics/nvn/gfx/nvn/rb_archive_preopen.inc |  30 ++++++
+ runtime/src/os.c                            |  23 +++++
+ services/S2A.Services/ApfsStream.cs         | 107 ++++++++++++++++++++
+ services/S2A.Services/Application.cs        |  17 +++-
+ services/S2A.Services/RomFsIndex.cs         |  18 +++-
+ 6 files changed, 209 insertions(+), 6 deletions(-)
+ create mode 100644 services/S2A.Services/ApfsStream.cs
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 76a600948..46d49582e 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -7594,12 +7594,28 @@ static _Thread_local int rb_bind_fd_only;
+ static _Atomic uint64_t rb_bind_advised, rb_bind_refused, rb_bind_failed;
+ #include "rb_file_hint_darwin.h"
+ 
++static int rb_apfs_readahead_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_APFS_READAHEAD");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
++
+ // A recorded bind may become stale. The hint targets only the still-open
+ // window files, never a guest pointer or any replacement anonymous mapping.
+ // Park-compatible shutdown drains this queue before the files are closed.
+ static int rb_wn_issue(uintptr_t address, size_t bytes) {
+-    if (!rb_bind_fd_only)
+-        return madvise((void *)address, bytes, MADV_WILLNEED) == 0;
++    if (!rb_bind_fd_only) {
++        int ok = madvise((void *)address, bytes, MADV_WILLNEED) == 0;
++        if (rb_apfs_readahead_on() && bytes >= (64u << 10) && !rb_mem_low() && !dm_gfx_session_stopping()) {
++            (void)rb_guest_file_advise(address, bytes);
++        }
++        return ok;
++    }
+     size_t done = rb_mem_low() || dm_gfx_session_stopping() ? 0 : rb_guest_file_advise(address, bytes);
+     atomic_fetch_add_explicit(&rb_bind_advised, done, memory_order_relaxed);
+     if (done < bytes) atomic_fetch_add_explicit(&rb_bind_failed, bytes - done, memory_order_relaxed);
+diff --git a/graphics/nvn/gfx/nvn/rb_archive_preopen.inc b/graphics/nvn/gfx/nvn/rb_archive_preopen.inc
+index df9de08a9..640fd83d3 100644
+--- a/graphics/nvn/gfx/nvn/rb_archive_preopen.inc
++++ b/graphics/nvn/gfx/nvn/rb_archive_preopen.inc
+@@ -1,6 +1,7 @@
+ // The session owns the index, opened archives and this serial I/O queue.
+ // A live lookup only inspects published mappings. A prewarm worker can open
+ // an archive itself without holding the mutex needed by other pipeline keys.
++#include <fcntl.h>
+ enum rb_archive_source { RB_BUNDLE, RB_LOCAL, RB_LEGACY };
+ enum { RB_STARTUP_KEYS = 64 };
+ static _Atomic int rb_open_started;
+@@ -48,6 +49,34 @@ static NSString *rb_archive_mapping(NSString *key, enum rb_archive_source source
+     return cache;
+ }
+ 
++static int rb_archive_apfs_advise_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_ARCHIVE_APFS_ADVISE");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
++
++static void rb_apfs_advise_file(NSString *path) {
++    if (!path.length || !rb_archive_apfs_advise_on()) return;
++    int fd = open(path.fileSystemRepresentation, O_RDONLY);
++    if (fd < 0) return;
++    struct stat st;
++    if (fstat(fd, &st) == 0 && st.st_size >= 32768 && st.st_size <= (64ll << 20)) {
++#ifdef F_RDAHEAD
++        (void)fcntl(fd, F_RDAHEAD, 1);
++#endif
++#ifdef F_RDADVISE
++        struct radvisory ra = {.ra_offset = 0, .ra_count = (int)st.st_size};
++        (void)fcntl(fd, F_RDADVISE, &ra);
++#endif
++    }
++    close(fd);
++}
++
+ static id<MTLBinaryArchive> rb_archive_fetch(NSString *key, enum rb_archive_source source, BOOL submit) {
+     if (!key || !atomic_load_explicit(&g_par_initialized, memory_order_acquire)) return nil;
+     pthread_mutex_lock(&g_par_mu);
+@@ -67,6 +96,7 @@ static id<MTLBinaryArchive> rb_archive_fetch(NSString *key, enum rb_archive_sour
+     // RewindBox (patch 0392): refuse new MTLBinaryArchive mappings when iOS low-VA
+     // headroom is tight, preserving on-disk index mappings without exhausting low-VA.
+     if (!RB_PAR_ARCHIVE_LOWVA_OK(submit)) return nil;
++    if (!submit) rb_apfs_advise_file(path);
+     MTLBinaryArchiveDescriptor *desc = [MTLBinaryArchiveDescriptor new];
+     desc.url = [NSURL fileURLWithPath:path];
+     id<MTLBinaryArchive> opened = [g_dev newBinaryArchiveWithDescriptor:desc error:nil];
+diff --git a/runtime/src/os.c b/runtime/src/os.c
+index 22f73dc6a..c053fe98d 100644
+--- a/runtime/src/os.c
++++ b/runtime/src/os.c
+@@ -399,4 +399,27 @@ int s2a_audio_guard_clock_mode(int64_t sw_now, int64_t sw_freq) {
+     }
+     return -1;
+ }
++
++// RewindBox (0429): non-variadic Darwin APFS read-ahead helpers for .NET NativeAOT
++// DirectPInvoke ("s2a_native"). Calling variadic fcntl(2) directly via C# P/Invoke
++// misplaces arguments on Darwin ARM64 ABI; keep these wrappers static/hidden.
++__attribute__((visibility("hidden"))) int s2a_apfs_set_rdahead(int fd, int on) {
++    if (fd < 0) return -1;
++#ifdef F_RDAHEAD
++    return fcntl(fd, F_RDAHEAD, on ? 1 : 0);
++#else
++    (void)on;
++    return 0;
++#endif
++}
++
++__attribute__((visibility("hidden"))) int s2a_apfs_rdadvise(int fd, int64_t offset, int32_t count) {
++    if (fd < 0 || offset < 0 || count <= 0) return -1;
++#ifdef F_RDADVISE
++    struct radvisory ra = {.ra_offset = (off_t)offset, .ra_count = (int)count};
++    return fcntl(fd, F_RDADVISE, &ra);
++#else
++    return 0;
++#endif
++}
+ #endif
+diff --git a/services/S2A.Services/ApfsStream.cs b/services/S2A.Services/ApfsStream.cs
+new file mode 100644
+index 000000000..ae13ce73f
+--- /dev/null
++++ b/services/S2A.Services/ApfsStream.cs
+@@ -0,0 +1,107 @@
++using System;
++using System.IO;
++using System.Runtime.InteropServices;
++using System.Threading;
++using Microsoft.Win32.SafeHandles;
++
++namespace S2A.Services
++{
++    // RewindBox (0429): Darwin APFS SSD streaming helpers for Switch 2 RomFS.
++    // Disables FileOptions.RandomAccess (which turns off APFS kernel read-ahead)
++    // and issues bounded non-variadic F_RDAHEAD / F_RDADVISE hints via s2a_native.
++    internal static class ApfsStream
++    {
++        internal const int DefaultMaxOpen = 128;
++        internal const int StreamMaxOpen = 256;
++
++        internal static readonly bool Enabled = InitEnabled();
++        internal static readonly int MaxOpenFiles = InitMaxOpen();
++
++        private static volatile int _nativeUnavailable;
++
++        private static bool InitEnabled()
++        {
++            if (!OperatingSystem.IsMacOS() && !OperatingSystem.IsIOS()) return false;
++            string v = Environment.GetEnvironmentVariable("S2A_RB_APFS_STREAM");
++            return !string.Equals(v, "0", StringComparison.Ordinal);
++        }
++
++        private static int InitMaxOpen()
++        {
++            string v = Environment.GetEnvironmentVariable("S2A_RB_ROMFS_MAX_OPEN");
++            if (int.TryParse(v, out int parsed))
++            {
++                return Math.Clamp(parsed, 64, 384);
++            }
++            return Enabled ? StreamMaxOpen : DefaultMaxOpen;
++        }
++
++        internal static FileOptions OpenOptions => Enabled ? FileOptions.None : FileOptions.RandomAccess;
++
++        [DllImport("s2a_native")]
++        private static extern int s2a_apfs_set_rdahead(int fd, int on);
++
++        [DllImport("s2a_native")]
++        private static extern int s2a_apfs_rdadvise(int fd, long offset, int count);
++
++        internal static void ConfigureHandle(SafeFileHandle handle)
++        {
++            if (!Enabled || _nativeUnavailable != 0 || handle == null || handle.IsInvalid || handle.IsClosed) return;
++            bool added = false;
++            try
++            {
++                handle.DangerousAddRef(ref added);
++                if (added)
++                {
++                    int fd = (int)handle.DangerousGetHandle();
++                    if (fd >= 0) _ = s2a_apfs_set_rdahead(fd, 1);
++                }
++            }
++            catch (Exception e) when (e is DllNotFoundException || e is EntryPointNotFoundException || e is ObjectDisposedException)
++            {
++                if (e is DllNotFoundException || e is EntryPointNotFoundException)
++                {
++                    Interlocked.Exchange(ref _nativeUnavailable, 1);
++                }
++            }
++            finally
++            {
++                if (added) handle.DangerousRelease();
++            }
++        }
++
++        internal static void AdviseAhead(SafeFileHandle handle, long nextOffset, long fileSize, int bytesRead, bool sequential)
++        {
++            if (!Enabled || _nativeUnavailable != 0 || handle == null || handle.IsInvalid || handle.IsClosed) return;
++            if (nextOffset < 0 || nextOffset >= fileSize || bytesRead <= 0) return;
++            if (!sequential && bytesRead < 65536) return;
++
++            long avail = fileSize - nextOffset;
++            long want = Math.Clamp((long)bytesRead * 2L, 262144L, 1048576L);
++            if (want > avail) want = avail;
++            if (want < 32768L) return;
++
++            bool added = false;
++            try
++            {
++                handle.DangerousAddRef(ref added);
++                if (added)
++                {
++                    int fd = (int)handle.DangerousGetHandle();
++                    if (fd >= 0) _ = s2a_apfs_rdadvise(fd, nextOffset, (int)want);
++                }
++            }
++            catch (Exception e) when (e is DllNotFoundException || e is EntryPointNotFoundException || e is ObjectDisposedException)
++            {
++                if (e is DllNotFoundException || e is EntryPointNotFoundException)
++                {
++                    Interlocked.Exchange(ref _nativeUnavailable, 1);
++                }
++            }
++            finally
++            {
++                if (added) handle.DangerousRelease();
++            }
++        }
++    }
++}
+diff --git a/services/S2A.Services/Application.cs b/services/S2A.Services/Application.cs
+index a68123f63..cdf79e558 100644
+--- a/services/S2A.Services/Application.cs
++++ b/services/S2A.Services/Application.cs
+@@ -291,6 +291,7 @@ namespace S2A.Services
+         private FileStream _stream;
+         private LinkedListNode<LazyHostFile> _node;
+         private int _busy;
++        private long _lastEnd = -1;
+ 
+         // 诊断（缺省关）：S2A_ROMFS_READ_MBPS=<MB/s> 时每次 RomFS 读完按「字节 ÷ 吞吐」睡在读线程上，模拟卡带读速，只作复现手段（11-05 假面骑士重复加载同一 AssetBundle），不得变成产品行为、不许用它修崩溃（维护者 11-05）
+         private static readonly double ReadDelayBytesPerSec = double.TryParse(Environment.GetEnvironmentVariable("S2A_ROMFS_READ_MBPS"), out double mbps) && mbps > 0 ? mbps * 1024 * 1024 : 0;
+@@ -321,7 +322,7 @@ namespace S2A.Services
+             {
+                 // 打开（含 stat）也在锁外：10-26 巫师3 Mac 满载局 nx-84 卡在 FileStream 构造的 FStat 里、拿着锁，游戏主线程等锁整局冻住
+                 S2ATestBeforeOpen?.Invoke(_path);
+-                FileStream opened = new(_path, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.RandomAccess);
++                FileStream opened = new(_path, FileMode.Open, FileAccess.Read, FileShare.Read, 1, ApfsStream.OpenOptions);
+ 
+                 // 长度来自目录枚举或预建索引：文件被换过（索引过期）就对不上，读出的数据会错位。
+                 //   回失败、不按索引长度补零当完整（审计 #1534 P1-6）；不缓存这个句柄，下次读再核
+@@ -334,6 +335,8 @@ namespace S2A.Services
+                     return ResultFs.HostFileDataCorrupted.Value;
+                 }
+ 
++                ApfsStream.ConfigureHandle(opened.SafeFileHandle);
++
+                 lock (_lock)
+                 {
+                     if (_stream == null)
+@@ -393,6 +396,16 @@ namespace S2A.Services
+                     return ResultFs.HostFileDataCorrupted.Value;
+                 }
+ 
++                if (bytesRead > 0)
++                {
++                    long prevEnd = System.Threading.Interlocked.Exchange(ref _lastEnd, offset + bytesRead);
++                    bool seq = prevEnd == offset;
++                    if (offset + bytesRead < _size)
++                    {
++                        ApfsStream.AdviseAhead(stream.SafeFileHandle, offset + bytesRead, _size, (int)bytesRead, seq);
++                    }
++                }
++
+                 if (ReadDelayBytesPerSec > 0 && bytesRead > 0)
+                 {
+                     if (System.Threading.Interlocked.Exchange(ref _readDelayNoted, 1) == 0)
+@@ -488,7 +501,7 @@ namespace S2A.Services
+         // 满了关最久没用、且没人正在读的那个（都在读就暂时超出上限）
+         private static FileStream DetachIdleFile()
+         {
+-            if (_lru.Count < MaxOpen)
++            if (_lru.Count < ApfsStream.MaxOpenFiles)
+             {
+                 return null;
+             }
+diff --git a/services/S2A.Services/RomFsIndex.cs b/services/S2A.Services/RomFsIndex.cs
+index 90c1d0842..b7ae8474d 100644
+--- a/services/S2A.Services/RomFsIndex.cs
++++ b/services/S2A.Services/RomFsIndex.cs
+@@ -857,11 +857,12 @@ namespace S2A.Services
+             long length = BitConverter.ToInt64(raw, 8);
+             int count = BitConverter.ToInt32(raw, 16);
+             if (raw.Length != 20 + count * 8L) throw new InvalidDataException($"RomFS 镜像对照表长度不对：{map}");
+-            var handle = File.OpenHandle(image, FileMode.Open, FileAccess.Read, FileShare.Read, FileOptions.RandomAccess);
++            var handle = File.OpenHandle(image, FileMode.Open, FileAccess.Read, FileShare.Read, ApfsStream.OpenOptions);
+             bool transferred = false;
+             try
+             {
+                 if (RandomAccess.GetLength(handle) != length) return null;
++                ApfsStream.ConfigureHandle(handle);
+                 long[] offsets = new long[count];
+                 Buffer.BlockCopy(raw, 20, offsets, 0, count * 8);
+                 var storage = new IndexedStorage(Path.GetFullPath(Path.Combine(programDir, "romfs")), File.ReadAllBytes(index), index,
+@@ -929,6 +930,7 @@ namespace S2A.Services
+             private readonly bool _measureReads;
+             private readonly string _rootPrefix;
+             private readonly long[] _imageOffset;   // 文件号 → 镜像偏移，-1 = 在覆盖层
++            private long _imgLastEnd = -1;
+ 
+             public IndexedStorage(string root, byte[] idx, string where, Dictionary<string, string> overlay, Microsoft.Win32.SafeHandles.SafeFileHandle image, long[] imageOffset)
+             {
+@@ -1060,7 +1062,8 @@ namespace S2A.Services
+                     if (_ref[i] >= 0 && _image != null && _imageOffset[_ref[i]] >= 0)
+                     {
+                         // 读不满就是镜像被截短，回失败，不补零当完整（同下面目录布局）
+-                        long at = _imageOffset[_ref[i]] + inner;
++                        long imgStart = _imageOffset[_ref[i]] + inner;
++                        long at = imgStart;
+                         Span<byte> left = destination[..count];
+ 
+                         while (!left.IsEmpty)
+@@ -1070,6 +1073,17 @@ namespace S2A.Services
+                             left = left[got..];
+                             at += got;
+                         }
++
++                        long fileRemaining = (end - offset) - count;
++                        if (fileRemaining > 0)
++                        {
++                            long prevEnd = System.Threading.Interlocked.Exchange(ref _imgLastEnd, at);
++                            bool seq = prevEnd == imgStart;
++                            if (seq || count >= 65536)
++                            {
++                                ApfsStream.AdviseAhead(_image, at, at + fileRemaining, count, seq);
++                            }
++                        }
+                     }
+                     else if (_ref[i] >= 0)
+                     {
+-- 
+2.55.0.windows.5
+

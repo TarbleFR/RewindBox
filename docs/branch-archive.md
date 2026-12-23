@@ -1,0 +1,1 @@
+Archive historique uniquement : [sauvegardes et raisonnements conservés](https://github.com/TarbleFR/RewindBox/blob/1a734455b8162ed70c7cf8e7a7fc76f85e5af69e/docs/branch-archive.md). Les règles actuelles sont dans [AGENTS.md](../AGENTS.md).

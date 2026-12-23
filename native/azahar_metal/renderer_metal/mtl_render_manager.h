@@ -1,0 +1,171 @@
+// Copyright 2026 RewindBox / Azahar Emulator Project
+// Licensed under GPLv3 or any later version.
+//
+// Apple Silicon TBDR Render Pass Manager:
+//  - Merges consecutive compatible draws into a single MTLRenderCommandEncoder
+//  - Fuses full-surface ClearTexture() calls into MTLLoadActionClear
+//  - Uses MTLStoreActionDontCare for MTLStorageModeMemoryless depth/stencil targets
+
+#pragma once
+
+#include <functional>
+
+#include "common/common_types.h"
+#include "common/math_util.h"
+#include "video_core/rasterizer_cache/pixel_format.h"
+
+#ifdef __OBJC__
+#import <Metal/Metal.h>
+#endif
+
+namespace Metal {
+
+class Instance;
+class Scheduler;
+class Framebuffer;
+class Surface;
+
+struct StencilPlan {
+    bool virtual_plane{false};
+    bool store{true};
+    u8 value{0};
+};
+
+class RenderManager {
+public:
+    explicit RenderManager(const Instance& instance, Scheduler& scheduler);
+    ~RenderManager();
+
+    RenderManager(const RenderManager&) = delete;
+    RenderManager& operator=(const RenderManager&) = delete;
+
+    /// Begins or continues an active render pass on `framebuffer`.
+    /// `color_surf` and `depth_surf` must be freshly resolved from RasterizerCache after all
+    /// slot_surfaces insertions for this draw (never cached across SlotVector::Reserve()).
+    void BeginRendering(const Framebuffer* framebuffer, Surface* color_surf, Surface* depth_surf,
+                        Common::Rectangle<u32> render_rect, bool shadow_rendering = false,
+                        const StencilPlan& stencil_plan = {}, bool keep_open_depth = false);
+
+    /// Ends the active render command encoder, if any.
+    void EndRendering();
+
+    /// Registers a callback invoked immediately after a render encoder closes (outside submit_mutex).
+    void RegisterOnEndRendering(std::function<void()> cb) { on_end_rendering = std::move(cb); }
+
+    /// Returns true if a render command encoder is currently open.
+    bool IsRendering() const noexcept { return active_encoder != nil_ptr || active_encoder4 != nil; }
+
+    /// Records a draw call on the active render pass (for LiveDebug metrics).
+    void NoteDrawCall() noexcept { ++pass_draws; }
+
+    /// Tracks how many Present boundaries the currently open pass has spanned.
+    u32 KeptOpenFrames() const noexcept { return kept_open_frames; }
+    void NoteKeptOpenFrame() noexcept { ++kept_open_frames; }
+
+    /// Temporary zero-flush 1-in-128 frame attribution probe (to be reverted after measurement).
+    void TickProbeFrame(u64 frame) noexcept;
+    bool IsProbeActive() const noexcept { return probe_active; }
+    bool ProbeHasD0() const noexcept { return probe_pass.has_d0; }
+    bool ProbeHasBl0() const noexcept { return probe_pass.has_bl0; }
+    void NoteProbeDraw(u32 vtx, bool bl_raw, bool bl_eff, bool at_raw, bool at_eff, bool zwr,
+                       bool sh2, bool fbc, const char* d0_summary, const char* bl0_summary) noexcept;
+
+#ifdef __OBJC__
+    /// Returns true if `tex` is bound as color or depth attachment of the open render pass.
+    bool UsesTexture(id<MTLTexture> tex) const noexcept;
+    /// Emits an intra-encoder Metal 4 queue barrier after a pre-pass blit/upload committed ahead
+    /// of the currently open render command encoder.
+    void EmitMidPassBlitBarrier4();
+#endif
+
+    /// Active render pass target dimensions (in pixels, at active mip level).
+    u32 CurrentWidth() const noexcept { return current_width; }
+    u32 CurrentHeight() const noexcept { return current_height; }
+    bool IsShadowPass() const noexcept { return current_shadow_pass; }
+    u64 PassGeneration() const noexcept { return pass_generation; }
+
+#ifdef __OBJC__
+    id<MTLRenderCommandEncoder> ActiveEncoder() const noexcept { return active_encoder; }
+    id ActiveEncoder4() const noexcept { return active_encoder4; }
+    id<MTLTexture> ActiveColorTexture() const noexcept { return current_color; }
+    id<MTLTexture> ActiveDepthTexture() const noexcept { return current_depth; }
+    u32 ActiveColorLevel() const noexcept { return current_color_level; }
+    u32 ActiveDepthLevel() const noexcept { return current_depth_level; }
+    MTLPixelFormat ActiveColorFormat() const noexcept { return current_color_format; }
+    MTLPixelFormat ActiveDepthFormat() const noexcept { return current_depth_format; }
+    MTLPixelFormat ActiveStencilFormat() const noexcept { return current_stencil_format; }
+    [[nodiscard]] id<MTLTexture> LastClosedDepthTexture() const noexcept {
+        return last_closed_depth_tex;
+    }
+    id<MTLTexture> ConsumeLastClosedDepthTexture() noexcept {
+        id<MTLTexture> tex = last_closed_depth_tex;
+        last_closed_depth_tex = nil;
+        return tex;
+    }
+#endif
+
+private:
+    const Instance& instance;
+    Scheduler& scheduler;
+
+#ifdef __OBJC__
+    static constexpr id<MTLRenderCommandEncoder> nil_ptr = nil;
+    id<MTLRenderCommandEncoder> active_encoder{nil};
+    id active_encoder4{nil};
+    id<MTLTexture> current_color{nil};
+    id<MTLTexture> current_depth{nil};
+    id<MTLTexture> last_closed_depth_tex{nil};
+    MTLPixelFormat current_color_format{MTLPixelFormatInvalid};
+    MTLPixelFormat current_depth_format{MTLPixelFormatInvalid};
+    MTLPixelFormat current_stencil_format{MTLPixelFormatInvalid};
+#else
+    static constexpr void* nil_ptr = nullptr;
+    void* active_encoder{nullptr};
+    void* active_encoder4{nullptr};
+    void* current_color{nullptr};
+    void* current_depth{nullptr};
+#endif
+
+    u32 current_color_level{0};
+    u32 current_depth_level{0};
+    u32 current_width{1};
+    u32 current_height{1};
+    bool current_shadow_pass{false};
+    bool current_stencil_stored{true};
+    u32 pass_draws{0};
+    u32 kept_open_frames{0};
+    u64 pass_generation{0};
+    std::function<void()> on_end_rendering;
+    bool in_end_rendering_callback{false};
+
+    struct PassProbeState {
+        u64 frame{0};
+        u32 pass_idx{0};
+        u32 w{0};
+        u32 h{0};
+        bool shadow{false};
+        char c_ls[3]{'-', '-', '\0'};
+        char d_ls[3]{'-', '-', '\0'};
+        char s_ls[3]{'-', '-', '\0'};
+        u32 drw{0};
+        u32 vtx{0};
+        u32 bl_raw{0};
+        u32 bl_eff{0};
+        u32 at_raw{0};
+        u32 at_eff{0};
+        u32 zwr{0};
+        u32 sh2{0};
+        u32 fbc{0};
+        bool has_d0{false};
+        bool has_bl0{false};
+        char d0_summary[160]{};
+        char bl0_summary[128]{};
+    };
+    bool probe_active{false};
+    u64 probe_frame{0};
+    u32 probe_pass_idx{0};
+    u32 probe_frames_emitted{0};
+    PassProbeState probe_pass{};
+};
+
+} // namespace Metal

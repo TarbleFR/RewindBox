@@ -1,0 +1,259 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 130f59ca0..b30a64ebc 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -2582,6 +2582,11 @@ static void blit_note(void);   // Per-pass dump: a copy / buffer update ended th
+ // allocator gave out overlapping blocks, see hle_nvn.c zcull_size; NVN runs copies in order for any game)
+ enum { BW_MAX = 64 };
+ static uint64_t g_bw_lo[BW_MAX], g_bw_hi[BW_MAX], g_br_lo[BW_MAX], g_br_hi[BW_MAX]; static int g_bw_n, g_br_n, g_blit_ops; static uint64_t g_blit_barriers;
++// RewindBox (lean 0335; upstream f115f47fc, c3e4aa460): what the dispatches ordered by the game's own barriers wrote / read since the last barrier inside the copy encoder (disp_note),
++//   apart from the copies' tables: a later copy, update or fill is ordered after them (blit_conflict), a later dispatch only when the game asked (g_dsp_game_bar: a game barrier, an
++//   event wait or a sync wait since the last dispatch on the shared encoder). Emptied at every barrier and every new copy encoder; not used with DM_NVN_DISPATCH_RANGE=0 / range
++enum { DW_MAX = 256 };
++static uint64_t g_dw_lo[DW_MAX], g_dw_hi[DW_MAX], g_dr_lo[DW_MAX], g_dr_hi[DW_MAX]; static int g_dw_n, g_dr_n, g_dsp_game_bar;
+ static uint64_t g_blit_splits;   // copies / buffer updates / fills that ended an open draw pass (the residency set line; a pass ended this way stores and the next one reloads its attachments)
+ uint64_t nvn_be_blit_splits(void) { return g_blit_splits; }
+ static int enc_open(void);
+@@ -2590,24 +2595,25 @@ static int g_blit_ct;   // the open copy encoder has the compute argument table
+ // encoder for dispatches (g_blit_cmp); a copy after a dispatch or a dispatch after a copy ends it and begins the other kind, ordered by g_fence3 like any two encoders
+ static int g_blit_cmp;
+ static uint64_t g_blit_splits3;   // Metal 3: copy encoders ended for a barrier inside them (blit_barrier)
+-// RewindBox (lean 0329): [rb-dispatch-order] (S2A_RB_PASS_WHY). On Metal 4 a dispatch shares the copy encoder and gets a barrier inside it whenever the encoder already
+-//   holds something (dispatch_enc). Counted there, before that barrier, by what the encoder held: nothing (first: no barrier), an indirect dispatch's count copy (this
++// RewindBox (lean 0329): [rb-dispatch-order] (S2A_RB_PASS_WHY). On Metal 4 a dispatch shares the copy encoder; it got a barrier inside it whenever the encoder already
++//   held something, and since lean 0335 only when disp_hits asks for one (dispatch_enc). Counted there, before that test, by what the encoder held: nothing (first: no barrier), an indirect dispatch's count copy (this
+ //   dispatch or the last one is indirect), a copy or another encoder since the last plain dispatch (after_other), or only the last plain dispatch, split by the game's
+-//   barriers between the two (OP_BARRIER): ordering primitives or indirect data, ordering fragments only, invalidating only, a barrier with no bits, none at all (none:
++//   barriers between the two (OP_BARRIER): ordering primitives or indirect data, ordering fragments only, invalidating only, a barrier with no bits (lean 0335: an event wait or a sync wait is counted here too, it orders the next dispatch as a barrier does), none at all (none:
+ //   the game asked for no order between them). The encoder is told apart by a generation (blit_open_k), not by its address; blit_barrier is unchanged
+ enum { RB_DO_FIRST, RB_DO_INDIRECT, RB_DO_AFTER_OTHER, RB_DO_ORDER, RB_DO_ORDER_FRAG, RB_DO_INVALIDATE, RB_DO_NO_BITS, RB_DO_NONE, RB_DO_OWN, RB_DO_N };
+ static uint64_t g_rb_do_n[RB_DO_N], g_rb_do_gen, g_rb_do_last_gen, g_rb_do_last_bar;   // dispatches by class / shared encoders opened / at the last plain dispatch: its encoder and barriers
+ static uint32_t g_rb_do_bits;   // the game's barrier bits since the last dispatch
+ static uint8_t g_rb_do_last, g_rb_do_seen, g_rb_do_ind, g_rb_do_prev_ind;   // the last dispatch was a plain one on the shared encoder / a game barrier since / this one is indirect / the last one was
++static int g_rb_do_last_ops;   // RewindBox (lean 0335): g_blit_ops when the last plain dispatch was encoded (a dispatch no longer always follows a barrier: the encoder can hold several since its last one)
+ static void rb_dispatch_order_note(void) {   // dispatch_enc (Metal 4), before its barrier test
+-    const int same = g_rb_do_last && g_rb_do_last_gen == g_rb_do_gen && g_rb_do_last_bar == g_blit_barriers && g_blit_ops == 1;
++    const int same = g_rb_do_last && g_rb_do_last_gen == g_rb_do_gen && g_rb_do_last_bar == g_blit_barriers && g_blit_ops == g_rb_do_last_ops;   // RewindBox (lean 0335): g_rb_do_last_ops (was 1): nothing but dispatches since the last plain one
+     const uint32_t ord = NVN_BARRIER_ORDER_PRIMITIVES_BIT | NVN_BARRIER_ORDER_INDIRECT_DATA_BIT, frag = NVN_BARRIER_ORDER_FRAGMENTS_BIT | NVN_BARRIER_ORDER_FRAGMENTS_TILED_BIT;
+     g_rb_do_n[!g_blit_ops ? RB_DO_FIRST : g_rb_do_ind || g_rb_do_prev_ind ? RB_DO_INDIRECT : !same ? RB_DO_AFTER_OTHER : g_rb_do_bits & ord ? RB_DO_ORDER :
+               g_rb_do_bits & frag ? RB_DO_ORDER_FRAG : g_rb_do_bits ? RB_DO_INVALIDATE : g_rb_do_seen ? RB_DO_NO_BITS : RB_DO_NONE]++;
+ }
+-static void rb_dispatch_order_mark(int own, int indirect) {   // dispatch's end, after the direct encode (the embedded-kernel and retry paths clear g_rb_do_last; a dispatch skipped after dispatch_enc leaves a barrier or a new encoder, which the note sees)
++static void rb_dispatch_order_mark(int own, int indirect) {   // dispatch's end, after the direct encode (the embedded-kernel and retry paths clear g_rb_do_last; a dispatch skipped after dispatch_enc left a barrier or a new encoder, which the note sees; since lean 0335 one with known ranges leaves g_blit_ops one higher instead, and the next dispatch is counted after_other)
+     if (own) g_rb_do_n[RB_DO_OWN]++;
+-    g_rb_do_last = !own && !indirect && !g_m3; g_rb_do_prev_ind = !own && indirect; g_rb_do_last_gen = g_rb_do_gen; g_rb_do_last_bar = g_blit_barriers; g_rb_do_seen = 0; g_rb_do_bits = 0;
++    g_rb_do_last = !own && !indirect && !g_m3; g_rb_do_prev_ind = !own && indirect; g_rb_do_last_gen = g_rb_do_gen; g_rb_do_last_bar = g_blit_barriers; g_rb_do_last_ops = g_blit_ops; g_rb_do_seen = 0; g_rb_do_bits = 0;
+ }
+ static id<MTL4ComputeCommandEncoder> blit_open_k(int cmp) {
+     if (!g_rlane) geo_run_flush();   // a geometry run's lanes go before any other encoder of the main stream (nvn_geometry.inc)
+@@ -2622,14 +2628,15 @@ static id<MTL4ComputeCommandEncoder> blit_open_k(int cmp) {
+         }
+         else { g_blit = enc_b_begin(g_cb); main_barrier_begin(g_blit, 0, 0); }
+         if (rb_pass_why_on()) g_rb_do_gen++;   // RewindBox (lean 0329): [rb-dispatch-order], a new shared encoder
+-        gp_begin(g_blit, 'C', nil); g_bw_n = g_br_n = 0; g_blit_ops = 0; g_blit_ct = 0; }
++        gp_begin(g_blit, 'C', nil); g_bw_n = g_br_n = g_dw_n = g_dr_n = 0; g_blit_ops = 0; g_blit_ct = 0; }
+     return g_blit;
+ }
+ static id<MTL4ComputeCommandEncoder> blit_open(void) { return blit_open_k(0); }
+ static void ubd_flush(void); static int g_nubd;   // the inline updates deferred (see mtl_sub_update)
+ static int g_ubd_landing;
++static uint64_t g_blit_seq;   // RewindBox (lean 0335; upstream 27fb7901c): blit_raw calls, for dispatch: whether binding its arguments encoded a copy into the shared encoder
+ static id<MTL4ComputeCommandEncoder> blit_raw(void) {
+-    blit_note(); if (enc_open()) g_blit_splits++; rp_end(); id<MTL4ComputeCommandEncoder> e = blit_open();
++    g_blit_seq++; blit_note(); if (enc_open()) g_blit_splits++; rp_end(); id<MTL4ComputeCommandEncoder> e = blit_open();
+     if (g_nubd && !g_ubd_landing) { g_ubd_landing = 1; ubd_flush(); g_ubd_landing = 0; }   // deferred inline updates come before this copy or dispatch in command order
+     (void)e; return g_blit;   // not e: on Metal 3 a barrier in the updates may have begun a new copy encoder (blit_barrier)
+ }
+@@ -2650,18 +2657,25 @@ static void blit_barrier(void) {
+     // Metal 3: compute encoders have a barrier inside them (memoryBarrierWithScope, iOS 12 on); copy encoders have none, so the copy encoder ends and a new one begins after the fence.
+     // Callers take g_blit again after this
+     else if (!off) { enc_b_end(g_blit); g_blit = nil; blit_open_k(0); g_blit_splits3++; }
+-    g_bw_n = g_br_n = 0; g_blit_ops = 0; g_blit_barriers++;
++    g_bw_n = g_br_n = g_dw_n = g_dr_n = 0; g_blit_ops = 0; g_blit_barriers++;
+ }
+ uint64_t mtl_blit_barriers(void) { return g_blit_barriers; }
+ static int bw_hit(uint64_t lo, uint64_t hi) { for (int i = 0; i < g_bw_n; i++) if (lo < g_bw_hi[i] && g_bw_lo[i] < hi) return 1; return 0; }
+ static int br_hit(uint64_t lo, uint64_t hi) { for (int i = 0; i < g_br_n; i++) if (lo < g_br_hi[i] && g_br_lo[i] < hi) return 1; return 0; }
++static int dw_hit(uint64_t lo, uint64_t hi) { for (int i = 0; i < g_dw_n; i++) if (lo < g_dw_hi[i] && g_dw_lo[i] < hi) return 1; return 0; }
++static int dr_hit(uint64_t lo, uint64_t hi) { for (int i = 0; i < g_dr_n; i++) if (lo < g_dr_hi[i] && g_dr_lo[i] < hi) return 1; return 0; }
++// RewindBox (lean 0335; upstream c3e4aa460): whether a copy / update / fill reading [rlo, rhi) and writing [wlo, whi) depends on an operation since the last barrier (or a table has
++//   no room): among copies as before, and against the dispatches ordered by the game's barriers (g_dw / g_dr), which the copies' tables do not hold
++static int blit_conflict(uint64_t rlo, uint64_t rhi, uint64_t wlo, uint64_t whi) {
++    return g_bw_n == BW_MAX || g_br_n == BW_MAX || (rhi > rlo && (bw_hit(rlo, rhi) || dw_hit(rlo, rhi))) || bw_hit(wlo, whi) || br_hit(wlo, whi) || dw_hit(wlo, whi) || dr_hit(wlo, whi);
++}
+ // buffer → buffer / fill: reads [rlo, rhi) (0, 0 when nothing is read), writes [wlo, whi)
+ static uint64_t g_wr_epoch;   // Bumped by every buffer write outside a render pass (copy / update / fill, texture → buffer, dispatch): indirect-draw conversions made before it are stale (ixc_run)
+ static uint64_t g_mdx_epoch;  // Bumped by GPU writes that can change an indirect-count multi-draw's records or count (copy, fill, texture → buffer, dispatch; see mdx_run)
+ static id<MTL4ComputeCommandEncoder> blit_buf(uint64_t rlo, uint64_t rhi, uint64_t wlo, uint64_t whi) {
+     g_wr_epoch++;
+     id<MTL4ComputeCommandEncoder> e = blit_raw();
+-    if (g_blit_ops && (g_bw_n == BW_MAX || g_br_n == BW_MAX || (rhi > rlo && bw_hit(rlo, rhi)) || bw_hit(wlo, whi) || br_hit(wlo, whi))) blit_barrier();
++    if (g_blit_ops && blit_conflict(rlo, rhi, wlo, whi)) blit_barrier();   // RewindBox (lean 0335): blit_conflict, the same test plus the dispatches' ranges
+     g_bw_lo[g_bw_n] = wlo; g_bw_hi[g_bw_n++] = whi; g_blit_ops++; g_gp_copies++;
+     if (rhi > rlo) { g_br_lo[g_br_n] = rlo; g_br_hi[g_br_n++] = rhi; }
+     (void)e; return g_blit;   // see blit_raw
+@@ -25565,7 +25579,7 @@ static void warm_claim(void) {
+     }
+ }
+ // Dispatches share the open copy encoder (a Metal 4 compute encoder) with the copies and dispatches around them, each ordered after everything the encoder already holds by a barrier inside it,
+-// as a texture copy is (blit). An encoder of their own, with full queue barriers on both sides, cost the GPU a drain per dispatch: Hyrule Warriors: Age of Calamity's battles after the first cutscene
++// as a texture copy is (blit) (RewindBox, lean 0335: a dispatch whose ranges are known is ordered by disp_hits instead, below). An encoder of their own, with full queue barriers on both sides, cost the GPU a drain per dispatch: Hyrule Warriors: Age of Calamity's battles after the first cutscene
+ // run about 1,060 small dispatches a frame, and the Mac GPU went from 6.7 to 16 ms a frame at the same draws, the iPhone's from 15 to about 50 (17 fps).
+ // DM_NVN_DISPATCH_OWN=1 gives each dispatch its own encoder again
+ static int dispatch_own(void) {
+@@ -25574,11 +25588,89 @@ static int dispatch_own(void) {
+         if (getenv("DM_NVN_PASSGPU")) MLOG("【黄】 DM_NVN_PASSGPU was removed (it never produced data on Metal 4 and changed compute encoding): use DM_NVN_GPUPROF=<first frame>-<last frame>"); }
+     return v;
+ }
+-static id<MTL4ComputeCommandEncoder> dispatch_enc(void) {
++// RewindBox (lean 0335; upstream f115f47fc, c3e4aa460 as 9f9ab5e1f left it): the barrier before a dispatch on the shared encoder is decided by what the dispatch reads and writes.
++//   There used to be one before every dispatch, recorded as "everything written". A barrier keeps what comes after it from starting before what came before it has finished, so the
++//   GPU ran the dispatches of an encoder one at a time. Fire Emblem: Fortune's Weave in town had 119 to 186 such barriers a frame for 118 to 184 dispatches, and the game had issued
++//   no barrier of its own before 100 to 120 of those ([rb-dispatch-order], iPhone session of 2026-12-07); upstream read 230 dispatches a frame in one game, encoding 6.6-9.8 -> 0.4-1.2 ms
++//   and GPU p50 9.0 -> 5.3 ms once they were ordered by the game's barriers.
++//   The ranges are known only when every binding of the program is of a kind whose range is the binding itself: storage buffer slots (read and written), uniform buffer slots (read);
++//   the host's own tables, samplers and sampled textures with storage of their own add none (such a texture is written through an image or a copy, and those record "everything
++//   written"). An image, raw pool memory, a handle whose slot is not followed, a buffer texture, a sampled texture that is a view of its memory pool (a buffer texture read as rows,
++//   a linear texture: the GPU reads the game's bytes through it, and no range here says which; review of this change), any other kind, a program with no bound buffer at all (nothing
++//   to order it by), and an indirect dispatch (it has a copy of its own in the encoder): not known, a barrier before it
++//   and "everything written" after it, as before (so a dispatch with images is still ordered on both sides: an atomic store then a plain read of the same image needs it).
++//   A dispatch with known ranges gets a barrier only when the game issued one since the last dispatch (NVN makes a dispatch's writes visible to later work only at the game's
++//   nvnCommandBufferBarrier; an event wait and a sync wait count as one), when it reads what a copy, update or fill wrote or writes what one wrote or read since the last barrier
++//   (the host's own order: uniform updates, uploads, first-invocation stores), or when its ranges do not fit the tables. Its ranges go to g_dw / g_dr: a later copy is ordered after
++//   it (blit_conflict), a later dispatch is not. The host's own dispatches are ordered on both sides as before (they do not come through here).
++//   DM_NVN_DISPATCH_RANGE=0: a barrier before every dispatch, as before. range: dispatches are ordered among themselves by their ranges too (a read of an earlier write, a write
++//   over an earlier write or read), whatever the game's barriers. The upstream counters, their log line and the alt:<N> mode are not taken
++enum { DR_MAX = 16 };
++typedef struct { int nw, nr; uint64_t wlo[DR_MAX], whi[DR_MAX], rlo[DR_MAX], rhi[DR_MAX]; } disp_rng;
++static int disp_mode(void) {   // 0 a barrier before each dispatch, 1 between dispatches by ranges, 2 by the game's barriers
++    static int mode = -1; if (mode < 0) { const char *e = getenv("DM_NVN_DISPATCH_RANGE"); mode = e && !strcmp(e, "0") ? 0 : e && !strcmp(e, "range") ? 1 : 2; }
++    return mode;
++}
++static int disp_ranges(NvShader *cs, int indirect, disp_rng *o) {   // 1 with the dispatch's ranges, 0 when they cannot be known
++    o->nw = o->nr = 0;
++    if (!cs || indirect || !disp_mode()) return 0;
++    for (int i = 0; i < cs->rf.nb; i++) { const nvn_rbind *b = &cs->rf.b[i];
++        switch (b->kind) {
++            case NVN_RB_SUPPORT: case NVN_RB_C1: case NVN_RB_UBOLEN: case NVN_RB_SBSZ: case NVN_RB_SAMP: case NVN_RB_SAMPT: case NVN_RB_PUSH: case NVN_RB_LB: case NVN_RB_DRV0: case NVN_RB_DRV2: break;   // the host's own tables, samplers
++            case NVN_RB_TEX: {   // a sampled texture: none when its storage is its own; a view of its memory pool (encode_args_: a buffer texture as rows or as a texture buffer; tex_linear) is not known
++                if (b->f1d || b->dtt == (uint8_t)MTLTextureTypeTextureBuffer) return 0;
++                pthread_mutex_lock(&g_rmu);
++                const int tid = (int)(tex_slot_h(S.tex[5], S.img[5], b->reg) & 0xfffff);
++                const tex_t *tt = tid > 0 && tid < g_ntreg && g_treg[tid].ok ? &g_treg[tid].t : NULL;
++                const int view = tt && (tt->d.target == NVN_TEXTURE_TARGET_BUFFER || (tt->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)));
++                pthread_mutex_unlock(&g_rmu);
++                if (view) return 0;
++                break; }
++            case NVN_RB_CBUF: case NVN_RB_UBOP: case NVN_RB_SBUFP: {
++                if (b->reg >= 16) return 0;
++                const p_bind_buf *u = b->kind == NVN_RB_SBUFP ? &S.ssbo[5][b->reg] : &S.ubo[5][b->reg];
++                if (!u->addr) break;                       // not bound: the shader reaches no game memory through it
++                if (!u->size || u->addr + u->size < u->addr) return 0;
++                if (o->nr == DR_MAX) return 0;
++                o->rlo[o->nr] = u->addr; o->rhi[o->nr++] = u->addr + u->size;
++                if (b->kind == NVN_RB_SBUFP) { if (o->nw == DR_MAX) return 0; o->wlo[o->nw] = u->addr; o->whi[o->nw++] = u->addr + u->size; }
++                break; }
++            default: return 0;
++        } }
++    return o->nr != 0;   // no bound buffer: not known, as before
++}
++static int disp_hits(const disp_rng *rg) {   // whether this dispatch must come after the operations since the last barrier (or its ranges do not fit the tables)
++    if (disp_mode() == 2) {   // against the dispatches before it only the game's barriers; against copies by ranges
++        if (g_dsp_game_bar) return 1;
++        if (g_dw_n + rg->nw > DW_MAX || g_dr_n + rg->nr > DW_MAX) return 1;
++        for (int i = 0; i < rg->nr; i++) if (bw_hit(rg->rlo[i], rg->rhi[i])) return 1;
++        for (int i = 0; i < rg->nw; i++) if (bw_hit(rg->wlo[i], rg->whi[i]) || br_hit(rg->wlo[i], rg->whi[i])) return 1;
++        return 0;
++    }
++    if (g_bw_n + rg->nw > BW_MAX || g_br_n + rg->nr > BW_MAX) return 1;
++    for (int i = 0; i < rg->nr; i++) if (bw_hit(rg->rlo[i], rg->rhi[i])) return 1;
++    for (int i = 0; i < rg->nw; i++) if (bw_hit(rg->wlo[i], rg->whi[i]) || br_hit(rg->wlo[i], rg->whi[i])) return 1;
++    return 0;
++}
++static void dw_put(uint64_t *lo, uint64_t *hi, int *n, uint64_t a, uint64_t b) { for (int k = 0; k < *n; k++) if (lo[k] == a && hi[k] == b) return; if (*n >= DW_MAX) return; lo[*n] = a; hi[(*n)++] = b; }   // a range already there is not put again (dispatches share their buffers)
++// This dispatch in the tables (after its barrier, if any: the ranges fit): its ranges when they are known, "everything written" otherwise (the next copy or dispatch gets a barrier)
++static void disp_note(const disp_rng *rg) {
++    if (!rg) { g_bw_lo[0] = 0; g_bw_hi[0] = ~0ull; g_bw_n = 1; g_br_n = 0; g_blit_ops = 1; return; }
++    if (disp_mode() == 2) {
++        for (int i = 0; i < rg->nw; i++) dw_put(g_dw_lo, g_dw_hi, &g_dw_n, rg->wlo[i], rg->whi[i]);
++        for (int i = 0; i < rg->nr; i++) dw_put(g_dr_lo, g_dr_hi, &g_dr_n, rg->rlo[i], rg->rhi[i]);
++        g_blit_ops++; return;
++    }
++    for (int i = 0; i < rg->nw; i++) { g_bw_lo[g_bw_n] = rg->wlo[i]; g_bw_hi[g_bw_n++] = rg->whi[i]; }
++    for (int i = 0; i < rg->nr; i++) { g_br_lo[g_br_n] = rg->rlo[i]; g_br_hi[g_br_n++] = rg->rhi[i]; }
++    g_blit_ops++;
++}
++static id<MTL4ComputeCommandEncoder> dispatch_enc(const disp_rng *rg) {   // rg: the dispatch's ranges (disp_ranges), NULL when they are not known
+     blit_open_k(1);   // Metal 3: a compute encoder (blit_open_k)
+     if (!g_m3 && rb_pass_why_on()) rb_dispatch_order_note();   // RewindBox (lean 0329): [rb-dispatch-order], before the barrier test
+-    if (g_blit_ops) blit_barrier();
+-    g_bw_lo[0] = 0; g_bw_hi[0] = ~0ull; g_bw_n = 1; g_br_n = 0; g_blit_ops = 1;   // recorded as "everything written": the next copy or dispatch gets a barrier
++    if (g_blit_ops && (!rg || disp_hits(rg))) blit_barrier();
++    disp_note(rg);
++    g_dsp_game_bar = 0;   // a game barrier holds until the next dispatch
+     if (!g_blit_ct) { enc_c_table(g_blit, g_ct); g_blit_ct = 1; }
+     args_dirty_all();
+     return g_blit;
+@@ -25721,11 +25813,13 @@ static void dispatch(const p_dispatch *dp) {
+     if (rb_pass_why_on()) g_rb_do_ind = dp->ind != 0;   // RewindBox (lean 0329): [rb-dispatch-order]
+     int own = dispatch_own();
+     if (own && g_blit) { enc_b_end(g_blit); g_blit = nil; }
+-    id<MTLComputeCommandEncoder> ce = own ? own_compute() : (id<MTLComputeCommandEncoder>)dispatch_enc();
++    disp_rng drg; int drok = !own && disp_ranges(cs, dp->ind != 0, &drg);   // RewindBox (lean 0335): this dispatch's read / write ranges, when every binding gives one (dispatch_enc)
++    id<MTLComputeCommandEncoder> ce = own ? own_compute() : (id<MTLComputeCommandEncoder>)dispatch_enc(drok ? &drg : NULL);
+     enc_c_pso(ce, ps);
+     g_dispatch_dim[0] = gx; g_dispatch_dim[1] = gy; g_dispatch_dim[2] = (uint32_t)dp->z;   // read back by the driver segment c0 (encode_args_)
+     g_c0_dim_buf = nil;
+     g_rb_icls_sh = rb_ic ? cs : nil; g_rb_icls_used = rb_ic;   // RewindBox (patch 0073): the P1-20 probe compares the classes the variant declares
++    uint64_t bseq = g_blit_seq;   // RewindBox (lean 0335; upstream 27fb7901c): copies encoded into the shared encoder while the arguments are bound (the barrier below)
+     encode_args(ce, cs, 5, 0);
+     g_rb_icls_sh = nil; g_rb_icls_used = 0;
+     if (fc) se_bind(ce, cs, 5);   // the variant reads its table at RED_SLOT, filled for this dispatch
+@@ -25740,6 +25834,12 @@ static void dispatch(const p_dispatch *dp) {
+         if (again < 2) { again++; dispatch(dp); again--; return; }
+         RED_ONCE(177, "a compute dispatch's binding ended the shared encoder again on the retry; the dispatch is skipped (shader %s)", cs->key); return;
+     }
++    // RewindBox (lean 0335; upstream 27fb7901c): binding the arguments encoded a copy into the shared encoder (here a texture upgraded for a format view, through blit(); upstream
++    //   #2347, a uniform buffer copied on the GPU: the compute shader looped over the stale value and hung the GPU). The barrier of dispatch_enc is before that copy and Metal 4 orders
++    //   nothing inside an encoder without one, so the dispatch could run with the copy and read what it has not written yet. A barrier after the copies, and the dispatch is put in
++    //   the tables again (that barrier emptied them; upstream leaves it out, and the next copy or dispatch is then not ordered after this one). On Metal 3 a copy ends the shared
++    //   encoder and the dispatch is made again above, so ce is g_blit here
++    if (!own && g_blit_seq != bseq && (!g_m3 || g_blit_cmp)) { blit_barrier(); disp_note(drok ? &drg : NULL); }
+     if (cs->spill) {   // shared memory past Apple's 32 KB, moved to device memory by the translation (dmsh_build.py spill_fix): one slice per threadgroup, discarded after this dispatch
+         // 按真正派发的组数分配：宽屏外推（wd_dispatch）可能把 X / Y 组数补到放宽宽度，核里每个线程组的切片按 threadgroups_per_grid 排（gal_prog.m spill_msl），
+         //   按原始 dp->x * dp->y 分配时补出来的线程组写穿溢出缓冲、踩 arena 里别的分配（11-01 直连缺陷线读代码查出；间接派发外推不补组数，仍按 GPU 写的组数）
+@@ -25762,7 +25862,7 @@ static void dispatch(const p_dispatch *dp) {
+             if (own) enc_c_end(ce);
+             enc_b_copy_buffer(blit_open(), (__bridge id<MTLBuffer>)ib, io, g_c0_dim_buf, g_c0_dim_off, 12);
+             if (own) { enc_b_end(g_blit); g_blit = nil; }
+-            ce = own ? own_compute() : (id<MTLComputeCommandEncoder>)dispatch_enc();
++            ce = own ? own_compute() : (id<MTLComputeCommandEncoder>)dispatch_enc(NULL);   // RewindBox (lean 0335): an indirect dispatch's ranges are not known
+             enc_c_pso(ce, ps);   // enc_c_dispatch_indirect rebinds the persistent DmTable3 on this encoder
+             static int once; if (!once++) MLOG("Metal 3 indirect dispatch: GPU counts copied to c0 through a blit encoder");
+         } else if (g_c0_dim_buf) { [(id<MTL4ComputeCommandEncoder>)ce copyFromBuffer:(__bridge id<MTLBuffer>)ib sourceOffset:io toBuffer:g_c0_dim_buf destinationOffset:g_c0_dim_off size:12];
+@@ -26797,6 +26897,7 @@ void nvn_be_exec(const uint8_t *p) {
+                 break; }
+             case OP_SIGNAL_EVENT: { if (!g_m3 && producer_cover_on()) main_barrier_reset(); volatile uint32_t *val; uint32_t m, v; memcpy(&val, a, 8); memcpy(&m, (const uint8_t *)a + 8, 4); memcpy(&v, (const uint8_t *)a + 12, 4);
+                 if (m & NVN_EV_WAIT) { PD("Y wait_event cmd=%p dst=%p mode=%u value=%u now=%u", p, val, m & ~NVN_EV_WAIT, v, val ? *val : 0);   // nvnCommandBufferWaitEvent（同一记录，见 ev_wait）
++                    g_dsp_game_bar = 1; if (rb_pass_why_on()) g_rb_do_seen = 1;   // RewindBox (lean 0335; upstream c3e4aa460): the next dispatch comes after those before the wait ([rb-dispatch-order]: as a barrier with no bits)
+                     if (ev_wait(val, m & ~NVN_EV_WAIT, v, p + h.size)) { PD("Y parked at the wait (cross-queue order)"); xq_unwind_push(p + h.size); g_exec_cur = NULL; return; }
+                     g_last_end_relaxed = 0;   // RewindBox (patch 0353): not parked, the wait may be met by a signal earlier in this command buffer (its own queue's), which only the barriers order: a draw pass begun next takes the full barrier (a pass still open ends with the relaxed one, as before)
+                     break; }
+@@ -26816,7 +26917,7 @@ void nvn_be_exec(const uint8_t *p) {
+                 break; }
+             case OP_WAIT_SYNC: { const sync_t *s; memcpy(&s, a, 8); rb_dsnap_wait_note(s); if (!g_m3 && producer_cover_on()) main_barrier_reset(); void *ev; uint64_t v;   // RewindBox (patch 0690)
+                 if (s && sync_ext(s, &ev, &v)) queue_wait_event(ev, v);
+-                g_pkg_epoch++;   // what the other queue wrote before its fence is visible after the wait: packaged textures are checked again
++                g_pkg_epoch++; g_dsp_game_bar = 1; if (rb_pass_why_on()) g_rb_do_seen = 1;   // what the other queue wrote before its fence is visible after the wait: packaged textures are checked again; RewindBox (lean 0335; upstream c3e4aa460): g_dsp_game_bar ([rb-dispatch-order]: as a barrier with no bits)
+                 PD("Y wait_sync cmd=%p sync=%p", p, (const void *)s); break; }
+             case OP_FENCE_SYNC: { if (!g_m3 && producer_cover_on()) main_barrier_reset(); sync_t *s; memcpy(&s, a, 8); uint64_t fv = g_fence + 1; sync_publish(s, fv); g_rb_fsync_n++;   // the fence value this submission (segment) commits with. RewindBox (patch 0072): g_rb_fsync_n
+                 PD("Y fence_sync cmd=%p sync=%p fence=%llu", p, (void *)s, (unsigned long long)fv); break; }
+@@ -26960,7 +27061,7 @@ void nvn_be_exec(const uint8_t *p) {
+                 PD("I %llu barrier bits %#x%s", g_stat_pass, bits, split ? ": ends the pass (shader writes)" : g_enc ? " (render pass open)" : "");
+                 if (split) { rp_end(); static int once; if (!once++) MLOG("a game barrier (bits %#x) after shader writes in a draw pass: the pass ends there (first case pass %llu)", bits, (unsigned long long)g_stat_pass); }
+                 if (rb_pass_why_on()) { g_rb_do_seen = 1; g_rb_do_bits |= (uint32_t)bits; }   // RewindBox (lean 0329): [rb-dispatch-order], kept apart from g_game_barrier
+-                if (bits) g_game_barrier |= bits; break; }   // RewindBox (patch 0353, nxnative e7750541): the bits, for rb_draw_barrier_entry
++                if (bits) { g_game_barrier |= bits; g_dsp_game_bar = 1; } break; }   // RewindBox (patch 0353, nxnative e7750541): the bits, for rb_draw_barrier_entry; RewindBox (lean 0335): g_dsp_game_bar, the next dispatch comes after those before it (disp_hits)
+             case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: state_op(h.op, a, h.size); break;
+             default: break;
+         }

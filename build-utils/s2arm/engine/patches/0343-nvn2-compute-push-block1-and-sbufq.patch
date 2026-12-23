@@ -1,0 +1,171 @@
+# RewindBox (patch 0343): NVN2 compute push-constant block 1 (+0xaa) and pushed storage buffers (NVN_RB_SBUFQ).
+# Backports S2Arm upstream 3d49f873f (2026-11-18): maps NVN2 compute control section +0xaa push block 1
+# to push slot 1 (c[25]) before uniforms/handles so compute storage buffers and image/texture slots do not shift,
+# emits sbuf_push in Dsh.cs for c[24..31], and reads pushed 64-bit GPU addresses via NVN_RB_SBUFQ in nvn_mtl.m.
+diff --git a/compat/tree/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpere.cs b/compat/tree/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpere.cs
+index 66cdae368..e7664d7fa 100644
+--- a/compat/tree/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpere.cs
++++ b/compat/tree/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpere.cs
+@@ -266,6 +266,10 @@ namespace Ryujinx.Graphics.Shader.Instructions
+         // They are mapped to the places the build's reflection and the host know: the push constants to c[24] (where the graphics stages read theirs), uniform slot r to
+         // c[0] + 0x210 + 0x10 r and storage slot s to c[0] + 0x310 + 0x10 s (NVN's compute tables), texture slot t to c[2] + 0x20 + 8 t, separate texture r to
+         // c[2] + 0x168 + 8 r, separate sampler r to c[2] + 0x568 + 8 r and image slot i to c[2] + 0x120 + 8 i (NVN's handle tables). Other offsets stay.
++        // S2Arm: layout[7] = the bytes of push block 1 (control +0xaa words x 4), laid out right after push block 0 and before the uniform entries: what the game pushes
++        // there ({address, size} storage buffer entries, or 8-byte handles), mapped to push slot 1 = c[25] (the host's push constant slots, c[24 + k]). A Switch 2 game's
++        // compute shaders (+0xb2 = 0, +0xaa = 4 x 1..7) read their storage buffers there; left out, the entries landed in the uniform and handle tables and the
++        // storage buffers had no slot (reflection "has no resolved slot number", the shader not loaded). Same layout as the MIT reference (dmsh_build.py nvn2_cs[7])
+         private static (int Bank, int Offset) AMapC0(EmitterContext context, int bank, int offset)
+         {
+             int[] layout = bank == 0 ? context.TranslatorContext.GpuAccessor.QueryAmpereComputeC0Layout() : null;
+@@ -276,7 +280,8 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             }
+ 
+             int ubos = layout[0], ssbos = layout[1], textures = layout[2], size = layout[3], push = (layout[4] + 0xf) & ~0xf;
+-            int ub = 0x10 + push;
++            int pb1 = 0x10 + push, pb1Size = layout.Length > 7 ? layout[7] : 0;
++            int ub = pb1 + pb1Size;
+             int sb = ub + 0x10 * ubos;
+             int hb = sb + 0x10 * ssbos;
+             int sepTextures = hb + 8 * textures;
+@@ -291,11 +296,16 @@ namespace Ryujinx.Graphics.Shader.Instructions
+                 return (0, 0x200 + (offset - 0x4));
+             }
+ 
+-            if (offset >= 0x10 && offset < ub)
++            if (offset >= 0x10 && offset < pb1)
+             {
+                 return (24, offset - 0x10);
+             }
+ 
++            if (offset >= pb1 && offset < ub)
++            {
++                return (25, offset - pb1);
++            }
++
+             if (offset >= ub && offset < sb)
+             {
+                 return (0, 0x210 + (offset - ub));
+diff --git a/compat/tree/src/Ryujinx.Graphics.Shader/Translation/ResourceManager.cs b/compat/tree/src/Ryujinx.Graphics.Shader/Translation/ResourceManager.cs
+index da5bfff18..45f2280ae 100644
+--- a/compat/tree/src/Ryujinx.Graphics.Shader/Translation/ResourceManager.cs
++++ b/compat/tree/src/Ryujinx.Graphics.Shader/Translation/ResourceManager.cs
+@@ -68,8 +68,8 @@ namespace Ryujinx.Graphics.Shader.Translation
+             _stage = stage;
+             _stagePrefix = GetShaderStagePrefix(stage);
+ 
+-            // Constant buffer banks 0-17 (Maxwell's), and 24: NVN2's push constants (c[24])
+-            _cbSlotToBindingMap = new SetBindingPair[25];
++            // Constant buffer banks 0-17 (Maxwell's), and 24-31: NVN2's push constant slots (c[24 + k]; S2Arm: compute push block 1 is slot 1 = c[25], InstEmitAmpere AMapC0)
++            _cbSlotToBindingMap = new SetBindingPair[32];
+             // Storage buffers the global-to-storage pass found: the stage's storage buffer table and, for compute, its uniform buffer address table (NVN 16 + 16 slots)
+             _sbSlotToBindingMap = new SetBindingPair[32];
+             _cbSlotToBindingMap.AsSpan().Fill(new(-1, -1));
+diff --git a/graphics/nvn/gfx/nvn/nvn_geometry.inc b/graphics/nvn/gfx/nvn/nvn_geometry.inc
+index e2d8f47a2..982259be3 100644
+--- a/graphics/nvn/gfx/nvn/nvn_geometry.inc
++++ b/graphics/nvn/gfx/nvn/nvn_geometry.inc
+@@ -449,7 +449,7 @@ static int geo_stage_ranges(NvShader *gs, int st, geo_rg *rd, int *nrd, geo_rg *
+                 (w ? wr : rd)[(w ? (*nwr)++ : (*nrd)++)] = (geo_rg){u->addr, u->addr + (u->size ? u->size : 1)};
+                 break; }
+             case NVN_RB_IMG: case NVN_RB_IMGA: if (b->rw) k &= ~GEO_WK; break;   // 图像写：所写贴图的内存这里不列举（读的贴图不在缓冲区间里，不影响读位）
+-            case NVN_RB_IMGU: case NVN_RB_SBUFU: k &= ~(b->rw ? GEO_WK | GEO_RK : GEO_RK); break;   // 地址在统一缓冲 / 贴图句柄里：不列举
++            case NVN_RB_IMGU: case NVN_RB_SBUFU: case NVN_RB_SBUFQ: k &= ~(b->rw ? GEO_WK | GEO_RK : GEO_RK); break;   // 地址在统一缓冲 / 贴图句柄 / 推常量里：不列举
+             case NVN_RB_TBUF: case NVN_RB_TBUFU: k &= ~GEO_RK; break;   // 贴图缓冲只读
+             case NVN_RB_GMEM:   // 原始池表（地址从内存读来）：可达任一列表里的池，读区间列举不全；写区间在预测生效时 = 学到的池（gml_take 记写的同一份），否则也不全（审计 P1-119 / 120）
+                 k &= ~GEO_RK;
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index b835f8a96..cac4fbce8 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -42,6 +42,7 @@
+ #include "nvn_builtin.h"
+ #include "nvn_dirty.h"
+ #include "nvn_refl.h"
++_Static_assert(NVN_REFL_PUSH_SLOTS == NVN2_PUSH_SLOTS && NVN_REFL_PUSH_BYTES == NVN2_PUSH_BYTES, "nvn_refl.h SBUFQ bounds = the NVN2 push slots");
+ #include "nvn_red.h"   // sampler reduction / LOD bias where the GPU has none: the variant's function constants and table entries (se_need / se_bind)
+ #include "vp_prog_pick.h"   // #674: find the guest program that still holds a shader's code / control (vp_ask)
+ #include "../../../metal/gal_samp_caps.h"   // whether this GPU reduces / biases natively (#800; the generic path's same test)
+@@ -19338,6 +19339,13 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+             else { slots[aid] = dummy_buf_gpu(); USE(dummy_buf(), MTLResourceUsageRead);
+                 if (addr) RED_ONCE(168, "storage buffer stage %d whose address sits in uniform buffer %d + %#x: address %#llx is in no memory pool: it reads / writes a dummy buffer (first case, shader %.16s)", nvn_stage, reg, b->off, (unsigned long long)addr, sh->key); }
+             if (bl) PD("B %llu st%d sbufu reg%d+%#x addr=%#llx %s", g_stat_pass, nvn_stage, reg, b->off, (unsigned long long)addr, b->rw ? "rw" : "ro");
++        } else if (b->kind == NVN_RB_SBUFQ) {   // B: a storage buffer whose GPU address the game pushed into NVN2 push slot reg (a Switch 2 game's compute push block 1: {address, size} entries)
++            uint64_t addr = 0; memcpy(&addr, S.push[nvn_stage == 5][reg & (NVN2_PUSH_SLOTS - 1)] + b->off, 8); addr = nvn_ga2ca(addr);   // nvn_refl.m keeps off + 8 within the slot
++            void *mb; uint64_t mo, gpu;
++            if (addr && mtl_gpu_addr(addr, 1, &mb, &mo, &gpu)) { slots[aid] = gpu; USE((__bridge id<MTLBuffer>)mb, b->rw ? MTLResourceUsageRead | MTLResourceUsageWrite : MTLResourceUsageRead); if (b->rw) sbw_note(addr, sbw_to_end(mb, mo), SBW_GPU); }
++            else { slots[aid] = dummy_buf_gpu(); USE(dummy_buf(), MTLResourceUsageRead);
++                if (addr) RED_ONCE(169, "storage buffer stage %d whose address sits in push slot %d + %#x: address %#llx is in no memory pool: it reads / writes a dummy buffer (first case, shader %.16s)", nvn_stage, reg, b->off, (unsigned long long)addr, sh->key); }
++            if (bl) PD("B %llu st%d sbufq push%d+%#x addr=%#llx %s", g_stat_pass, nvn_stage, reg, b->off, (unsigned long long)addr, b->rw ? "rw" : "ro");
+         } else if (b->kind == NVN_RB_GMEM) {   // B: the raw memory pool table for addresses traced to no storage buffer (gmem_map; a pool not resident has a cold entry the lookup skips, gmem_scan)
+             slots[aid] = gmem_map_gpu();
+             if (bl) PD("B %llu st%d gmem %s", g_stat_pass, nvn_stage, b->rw ? "rw" : "ro");
+diff --git a/graphics/nvn/gfx/nvn/nvn_refl.h b/graphics/nvn/gfx/nvn/nvn_refl.h
+index 1f7ba5901..59e101840 100644
+--- a/graphics/nvn/gfx/nvn/nvn_refl.h
++++ b/graphics/nvn/gfx/nvn/nvn_refl.h
+@@ -2,13 +2,16 @@
+ // Kinds added by B: SBUFP = storage buffer device pointer (NVN storage buffer slot); SUPPORT = Ryujinx auxiliary constants; C1 = the shader's own constant segment (c[1]);
+ //            DRV0 / DRV2 = NVN driver constant segments c[0] (storage buffer address table) / c[2] (texture and sampler handle table)
+ //            PUSH = NVN2 (Ampere) push-constant slot reg, read as constant bank c[24 + reg] (nvn2_cmd.h; filled from PushGraphics / ComputeConstants, nvn_mtl.m encode_args)
++//            SBUFQ = a storage buffer whose 64-bit GPU address the game pushed into NVN2 push-constant slot reg at byte off (compute push block 1 = slot 1, graphics stage i's bank
++//                    c[25 + i] = slot 1 + i; Dsh.cs sbuf_push), read like SBUFU but from the pushed bytes
+ // PC shader reflection json → fixed-length C arrays (converted once when the shader is fetched; each draw only walks the arrays and does not touch NSDictionary / NSString).
+ // Unit test tests/t_refl.m computes the expectations by hand from real reflection.
+ #pragma once
+ #include <stdint.h>
+ 
+ enum { NVN_RB_CBUF = 1, NVN_RB_SAMP, NVN_RB_TEX, NVN_RB_IMG, NVN_RB_TBUF,
+-       NVN_RB_SBUFP, NVN_RB_SUPPORT, NVN_RB_C1, NVN_RB_DRV0, NVN_RB_DRV2, NVN_RB_SAMPT, NVN_RB_UBOP, NVN_RB_TEXU, NVN_RB_SAMPU, NVN_RB_SAMPI, NVN_RB_SBUFU, NVN_RB_TEXD, NVN_RB_SAMPD, NVN_RB_IMGA, NVN_RB_TEXA, NVN_RB_SAMPA, NVN_RB_GEOMETRY, NVN_RB_UVX, NVN_RB_LB, NVN_RB_UBOLEN, NVN_RB_SBSZ, NVN_RB_PUSH, NVN_RB_TBUFU, NVN_RB_IMGU, NVN_RB_GMEM, NVN_RB_GMEML, NVN_RB_TEXP, NVN_RB_SAMPP };   // UVX: S2Arm widen 16:9 sampling remap table (dmsh_build.py fs_uvx; widen_glue.inc uvx_fill); LB: #800 sampler LOD bias table (dmsh_red.py fs_lb; nvn_mtl.m lb_fill)
++       NVN_RB_SBUFP, NVN_RB_SUPPORT, NVN_RB_C1, NVN_RB_DRV0, NVN_RB_DRV2, NVN_RB_SAMPT, NVN_RB_UBOP, NVN_RB_TEXU, NVN_RB_SAMPU, NVN_RB_SAMPI, NVN_RB_SBUFU, NVN_RB_TEXD, NVN_RB_SAMPD, NVN_RB_IMGA, NVN_RB_TEXA, NVN_RB_SAMPA, NVN_RB_GEOMETRY, NVN_RB_UVX, NVN_RB_LB, NVN_RB_UBOLEN, NVN_RB_SBSZ, NVN_RB_PUSH, NVN_RB_TBUFU, NVN_RB_IMGU, NVN_RB_GMEM, NVN_RB_GMEML, NVN_RB_TEXP, NVN_RB_SAMPP, NVN_RB_SBUFQ };
++enum { NVN_REFL_PUSH_SLOTS = 8, NVN_REFL_PUSH_BYTES = 256 };   // SBUFQ bounds: NVN2 push-constant slots and their bytes (= nvn2_cmd.h NVN2_PUSH_SLOTS / NVN2_PUSH_BYTES, asserted in nvn_mtl.m)   // UVX: S2Arm widen 16:9 sampling remap table (dmsh_build.py fs_uvx; widen_glue.inc uvx_fill); LB: #800 sampler LOD bias table (dmsh_red.py fs_lb; nvn_mtl.m lb_fill)
+ // TEXA / SAMPA: an array of n handles in the driver table c2 that the shader indexes at run time (dmsh_build.py c2_array): element k = the texture / sampler of the slot whose c2 word lies
+ // at byte off + 8k (combined, else separate); words outside both tables give the dummy. Luigi's Mansion 3's shadow cascades
+ // IMGA: SPIRV-Cross's MSL 2.3 image atomics: a device atomic_uint / atomic_int pointer (<image name>_atomic) beside the image of NVN image slot r; the replay binds the image's storage address
+@@ -63,7 +66,7 @@ static inline int nvn_sbsz_fill(const nvn_rbind *rb, int nb, nvn_sbsz_bound_fn b
+     for (int i = 0; i < nb; i++) {
+         const nvn_rbind *b = &rb[i]; uint32_t v;
+         if (b->kind == NVN_RB_SBUFP || b->kind == NVN_RB_UBOP || b->kind == NVN_RB_GMEM || b->kind == NVN_RB_GMEML) v = bound(ctx, b);
+-        else if (b->kind == NVN_RB_SBUFU) v = nolim;
++        else if (b->kind == NVN_RB_SBUFU || b->kind == NVN_RB_SBUFQ) v = nolim;
+         else if (b->kind == NVN_RB_GEOMETRY) { uint64_t z = b->reg < 5 ? geo[b->reg] : 0; v = z > nolim ? nolim : (uint32_t)z; }
+         else continue;
+         if (b->aid >= NVN_REFL_MAXARG) continue;
+diff --git a/graphics/nvn/gfx/nvn/nvn_refl.m b/graphics/nvn/gfx/nvn/nvn_refl.m
+index f642cfe3c..53eba2e41 100644
+--- a/graphics/nvn/gfx/nvn/nvn_refl.m
++++ b/graphics/nvn/gfx/nvn/nvn_refl.m
+@@ -132,6 +132,9 @@ int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
+             else if ([k isEqualToString:@"gmem_map"]) { r->kind = NVN_RB_GMEM; r->rw = [b[@"rw"] boolValue]; }   // raw memory pool table (nvn_refl.h GMEM)
+             else if ([k isEqualToString:@"gmem_log"]) { r->kind = NVN_RB_GMEML; r->rw = 1; }
+             else if ([k isEqualToString:@"sbuf_ubo"]) { r->kind = NVN_RB_SBUFU; r->rw = sbuf_rw(b); r->off = (uint16_t)[b[@"off"] intValue]; }
++            else if ([k isEqualToString:@"sbuf_push"]) { int off = [b[@"off"] intValue];   // its address pushed into NVN2 push slot reg (Dsh.cs sbuf_push; nvn_refl.h SBUFQ)
++                if (reg < 0 || reg >= NVN_REFL_PUSH_SLOTS || off < 0 || off + 8 > NVN_REFL_PUSH_BYTES) FAIL("B binding %s: push slot %d + %d outside the %d slots of %d bytes", [nm description].UTF8String, reg, off, NVN_REFL_PUSH_SLOTS, NVN_REFL_PUSH_BYTES);
++                r->kind = NVN_RB_SBUFQ; r->rw = sbuf_rw(b); r->off = (uint16_t)off; }
+             else if ([k isEqualToString:@"geometry"]) { if (reg < 0 || reg > 4) FAIL("invalid geometry helper slot"); r->kind = NVN_RB_GEOMETRY; }
+             else if ([k isEqualToString:@"support"]) r->kind = NVN_RB_SUPPORT;
+             else if ([k isEqualToString:@"uvx"]) r->kind = NVN_RB_UVX;
+diff --git a/graphics/tools/direct/dsh/Dsh.cs b/graphics/tools/direct/dsh/Dsh.cs
+index 0f17b29e6..351e61f49 100644
+--- a/graphics/tools/direct/dsh/Dsh.cs
++++ b/graphics/tools/direct/dsh/Dsh.cs
+@@ -221,7 +221,9 @@ namespace S2A.Dsh
+                 string cp = Path.Combine(W, Key + ".bin"); XIo.WriteAllBytes(cp, code);
+                 var j = new JsonObject { ["key"] = Key, ["stage"] = stage, ["code"] = cp, ["arch"] = "sm86", ["tex"] = new JsonObject(), ["img"] = new JsonObject(), ["attr"] = new JsonObject(), ["fout"] = new JsonObject(), ["c1"] = Convert.ToHexStringLower(c1) };
+                 // 计算阶段的驱动常量在 c[0] 里按程序排（推送常量字数 +0xa9，uniform / storage / 纹理项数 +0xb1..+0xb3，分离纹理 / 分离采样器项数 +0xb4 / +0xb5（图像在它们之后，上游参考实现（MIT）67f1d0055），大小 +0xba），翻译器按它映射（InstEmitAmpere.cs AMapC0）
+-                if (stage == "cs") j["nvn2_cs"] = new JsonArray(ctl[0xb1], ctl[0xb2], ctl[0xb3], BitConverter.ToUInt16(ctl, 0xba), ctl[0xa9] * 4, ctl[0xb4], ctl[0xb5]);
++                //   推常量块 1（+0xaa 字数，排在推常量块 0 之后、uniform 项之前）：游戏推进来的 {地址, 大小} 存储缓冲项或 8 字节句柄，翻译器映射到推常量槽 1 = c[25]（上游参考实现（MIT）nvn2_cs[7]）。
++                //   不给它时，一款 Switch 2 游戏的计算着色器（+0xb2 = 0、+0xaa = 4 × 1..7）把这些项读进了 uniform / 句柄表的位置，存储缓冲解不出槽、整支不载
++                if (stage == "cs") j["nvn2_cs"] = new JsonArray(ctl[0xb1], ctl[0xb2], ctl[0xb3], BitConverter.ToUInt16(ctl, 0xba), ctl[0xa9] * 4, ctl[0xb4], ctl[0xb5], ctl[0xaa] * 4);
+                 if (stage == "ds") j["tess_mode"] = (long)Nvn2.TessMode(ctl);
+                 if (stage == "hs") j["tess_mode"] = T.TessModes.Count > 0 ? (long)T.TessModes.First().Value : 1L;
+                 // RewindBox (patch 0416): Switch 2 (NVN2) fragment early_fragment_tests flag (+0x5b != 0; rollback S2A_RB_NVN2_EARLY_Z=0).
+@@ -2302,6 +2304,9 @@ namespace S2A.Dsh
+                     continue;
+                 }
+                 if (stage == "cs" && off != null && 0x210 <= off && off < 0x310 && (off - 0x210) % 16 == 0) e.Set("kind", "ubo_ptr").Set("reg", (off - 0x210) / 16);
++                // 地址在 NVN2 推常量槽里（c[24 + k]：计算阶段推常量块 1 映射到 c[25]，图形阶段 i 自己的缓冲库 c[25 + i]）：宿主从推常量槽读地址（nvn_refl.h SBUFQ）。
++                //   原先落进下一支成 sbuf_ubo reg 21..28，宿主按 uniform 槽读不到 → 哑缓冲
++                else if (b != null && b.Count > 0 && (long)b["cb_slot"] >= 24 && (long)b["cb_slot"] < 32) e.Set("kind", "sbuf_push").Set("reg", (long)b["cb_slot"] - 24).Set("off", (long)b["cb_offset"] * 4);
+                 else if (b != null && b.Count > 0 && (long)b["cb_slot"] >= 3) e.Set("kind", "sbuf_ubo").Set("reg", (long)b["cb_slot"] - 3).Set("off", (long)b["cb_offset"] * 4);
+                 else e["reg"] = off != null && bs != null && 0 <= off - bs && off - bs < 0x100 && (off - bs) % 16 == 0 ? (off - bs) / 16 : null;
+                 e["rw"] = b != null && b.Count > 0 && ((long)b["flags"] & 1) != 0;   // BufferUsageFlags.Write = bit 0（同 dmsh_build.py）

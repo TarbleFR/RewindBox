@@ -1,0 +1,1321 @@
+diff --git a/desmume/src/GPU.cpp b/desmume/src/GPU.cpp
+index ade34d8..c2d72e0 100644
+--- a/desmume/src/GPU.cpp
++++ b/desmume/src/GPU.cpp
+@@ -45,6 +45,31 @@
+ 
+ RbMetalDirect2D3DState gRbMetalDirect2D3D = {};
+ void (*gRbMetalEnsureCpuReadbackFn)(void) = NULL;
++int (*gRbMetalSyncVramBankNativeFn)(int, int, void *, void *) = NULL;
++
++static FORCEINLINE void RbClearDirectState(const bool clearVram)
++{
++	gRbMetalDirect2D3D.fallbackCooldown = 0;
++	gRbMetalDirect2D3D.captureActive = 0;
++	gRbMetalDirect2D3D.captureSrc3DOnly = 0;
++	gRbMetalDirect2D3D.captureWriteBlock = 0;
++	for (size_t i = 0; i < 2; i++)
++	{
++		gRbMetalDirect2D3D.engine[i].eligible = 0;
++		gRbMetalDirect2D3D.engine[i].used = 0;
++		gRbMetalDirect2D3D.engine[i].aborted = 0;
++		gRbMetalDirect2D3D.engine[i].sourceBlock = -1;
++		gRbMetalDirect2D3D.engine[i].isVramDisplayMode = 0;
++	}
++	if (clearVram)
++	{
++		for (size_t b = 0; b < 4; b++)
++		{
++			gRbMetalDirect2D3D.vramGpuValid[b] = 0;
++			gRbMetalDirect2D3D.vramNativeDirty[b] = 0;
++		}
++	}
++}
+ 
+ 
+ #ifdef FASTBUILD
+@@ -5482,6 +5507,16 @@ void GPUEngineBase::_RenderLine_BGExtended(GPUEngineCompositorInfo &compInfo, co
+ 		{
+ 			outUseCustomVRAM = false;
+ 			
++			const size_t rbVramPx = (size_t)((u8 *)MMU_gpu_map(compInfo.renderState.selectedBGLayer->BMPAddress) - MMU.ARM9_LCD) / sizeof(u16);
++			if (rbVramPx < (GPU_FRAMEBUFFER_NATIVE_WIDTH * GPU_VRAM_BLOCK_LINES * 4))
++			{
++				const size_t rbBlk = rbVramPx >> 16;
++				if ((gRbMetalDirect2D3D.vramGpuValid[rbBlk] != 0) || (gRbMetalDirect2D3D.vramNativeDirty[rbBlk] != 0))
++				{
++					GPU->GetEngineMain()->RbFallbackGpuVramBankToNative(rbBlk);
++				}
++			}
++			
+ 			if (!MOSAIC)
+ 			{
+ 				const bool isRotationScaled = ( (param.BGnPA.value != 0x100) ||
+@@ -5490,7 +5525,7 @@ void GPUEngineBase::_RenderLine_BGExtended(GPUEngineCompositorInfo &compInfo, co
+ 				                                (param.BGnY.value  != (0x100 * compInfo.line.indexNative)) );
+ 				if (!isRotationScaled)
+ 				{
+-					const size_t vramPixel = (size_t)((u8 *)MMU_gpu_map(compInfo.renderState.selectedBGLayer->BMPAddress) - MMU.ARM9_LCD) / sizeof(u16);
++					const size_t vramPixel = rbVramPx;
+ 					
+ 					if (vramPixel < (GPU_FRAMEBUFFER_NATIVE_WIDTH * GPU_VRAM_BLOCK_LINES * 4))
+ 					{
+@@ -6078,6 +6113,16 @@ void GPUEngineBase::_SpriteRenderPerform(GPUEngineCompositorInfo &compInfo, u16
+ 				
+ 				const u32 objAddress = this->_SpriteAddressBMP(compInfo, spriteInfo, sprSize, spriteY);
+ 				
++				const size_t rbObjVramPx = (size_t)((u8 *)MMU_gpu_map(objAddress) - MMU.ARM9_LCD) / sizeof(u16);
++				if (rbObjVramPx < (GPU_FRAMEBUFFER_NATIVE_WIDTH * GPU_VRAM_BLOCK_LINES * 4))
++				{
++					const size_t rbObjBlk = rbObjVramPx >> 16;
++					if ((gRbMetalDirect2D3D.vramGpuValid[rbObjBlk] != 0) || (gRbMetalDirect2D3D.vramNativeDirty[rbObjBlk] != 0))
++					{
++						GPU->GetEngineMain()->RbFallbackGpuVramBankToNative(rbObjBlk);
++					}
++				}
++				
+ 				this->_RenderSpriteBMP<ISDEBUGRENDER>(compInfo,
+ 													  objAddress, length, frameX, spriteX, readXStep,
+ 													  spriteInfo.PaletteIndex, OBJMode_Bitmap, prio, spriteNum,
+@@ -6085,7 +6130,7 @@ void GPUEngineBase::_SpriteRenderPerform(GPUEngineCompositorInfo &compInfo, u16
+ 				
+ 				// When rendering at a custom framebuffer size, save a copy of the OBJ address as a reference
+ 				// for reading the custom VRAM.
+-				const size_t vramPixel = (size_t)((u8 *)MMU_gpu_map(objAddress) - MMU.ARM9_LCD) / sizeof(u16);
++				const size_t vramPixel = rbObjVramPx;
+ 				if (vramPixel < (GPU_FRAMEBUFFER_NATIVE_WIDTH * GPU_VRAM_BLOCK_LINES * 4))
+ 				{
+ 					const size_t blockID   = vramPixel >> 16;
+@@ -6132,19 +6177,31 @@ void GPUEngineBase::_RenderLine_Layers(GPUEngineCompositorInfo &compInfo)
+ 	const NDSDisplayInfo &dispInfo = GPU->GetDisplayInfo();
+ 	itemsForPriority_t *item;
+ 	const size_t rbDirectLine = compInfo.line.indexNative;
++	const size_t rbEid = (this->_engineID == GPUEngineID_Main) ? 0 : 1;
++	RbMetalDirectPlane &rbPlane = gRbMetalDirect2D3D.engine[rbEid];
++	const bool rbSkipUnusedMain3D = (this->_engineID == GPUEngineID_Main) &&
++	                                (compInfo.renderState.displayOutputMode != GPUDisplayMode_Normal) &&
++	                                (gRbMetalDirect2D3D.captureActive != 0) &&
++	                                (gRbMetalDirect2D3D.captureSrc3DOnly != 0);
++	const IOREG_BG2Parameter rbSavedBG2Param = this->_IORegisterMap->BG2Param;
++	const IOREG_BG3Parameter rbSavedBG3Param = this->_IORegisterMap->BG3Param;
+ 	bool rbDirectDidSetup = false;
+ 
+ rb_direct_retry_cpu:
+-	const bool rbDirectMode = (this->_engineID == GPUEngineID_Main) &&
+-	                          (OUTPUTFORMAT == NDSColorFormat_BGR888_Rev) &&
+-	                          (gRbMetalDirect2D3D.frameEligible != 0) &&
+-	                          (gRbMetalDirect2D3D.frameAborted == 0);
++	const bool rbDirectMode = (OUTPUTFORMAT == NDSColorFormat_BGR888_Rev) &&
++	                          (rbPlane.eligible != 0) &&
++	                          (rbPlane.aborted == 0) &&
++	                          !rbSkipUnusedMain3D;
+ 	if (rbDirectMode && (compInfo.renderState.displayOutputMode != GPUDisplayMode_Normal))
+ 	{
+-		GPU->GetEngineMain()->RbAbortDirect2D3DAndMaterialize(rbDirectLine);
++		if (rbEid == 0) GPU->GetEngineMain()->RbAbortDirect2D3DAndMaterialize(rbDirectLine);
++		else GPU->GetEngineSub()->RbAbortDirectVramAndMaterialize(rbDirectLine);
++		this->_IORegisterMap->BG2Param = rbSavedBG2Param;
++		this->_IORegisterMap->BG3Param = rbSavedBG3Param;
+ 		goto rb_direct_retry_cpu;
+ 	}
+-	bool rbDirectCaptured3D = false;
++	bool rbDirectCapturedHighRes = false;
++	u8 rbCapLayerID = GPULayerID_BG0;
+ 	bool rbDirectTrackOverBlend = false;
+ 	u8 rbDirectOverEvb[GPU_FRAMEBUFFER_NATIVE_WIDTH];
+ 	u8 rbDirectPrevLayerID[GPU_FRAMEBUFFER_NATIVE_WIDTH];
+@@ -6214,18 +6271,26 @@ rb_direct_retry_cpu:
+ 					{
+ 						if ( (layerID == GPULayerID_BG0) && GPU->GetEngineMain()->WillRender3DLayer() )
+ 						{
++							if (rbSkipUnusedMain3D)
++							{
++								compInfo.renderState.previouslyRenderedLayerID = GPULayerID_BG0;
++								continue;
++							}
+ 							if (rbDirectMode)
+ 							{
+-								if (!this->isLineRenderNative[rbDirectLine])
++								if (!this->isLineRenderNative[rbDirectLine] || rbDirectCapturedHighRes ||
++								    ((rbPlane.used != 0) && (rbPlane.sourceBlock != -1)))
+ 								{
+ 									GPU->GetEngineMain()->RbAbortDirect2D3DAndMaterialize(rbDirectLine);
++									this->_IORegisterMap->BG2Param = rbSavedBG2Param;
++									this->_IORegisterMap->BG3Param = rbSavedBG3Param;
+ 									goto rb_direct_retry_cpu;
+ 								}
+ 								// Snapshot native 2D layers strictly UNDER 3D into underRgba[l], packing
+ 								// per-pixel dstBlendEnable[underLayerID] + BG0 window masks into alpha.
+ 								const u32 *__restrict srcUnder = (const u32 *)compInfo.target.lineColorHeadNative;
+ 								const u8 *__restrict srcUnderID = compInfo.target.lineLayerIDHeadNative;
+-								u32 *__restrict dstUnder = gRbMetalDirect2D3D.underRgba[rbDirectLine];
++								u32 *__restrict dstUnder = rbPlane.underRgba[rbDirectLine];
+ 								const u8 *__restrict winPassBG0 = WILLPERFORMWINDOWTEST ? this->_didPassWindowTestNative[GPULayerID_BG0] : NULL;
+ 								const u8 *__restrict winEffBG0  = WILLPERFORMWINDOWTEST ? this->_enableColorEffectNative[GPULayerID_BG0] : NULL;
+ 								for (size_t x = 0; x < GPU_FRAMEBUFFER_NATIVE_WIDTH; x++)
+@@ -6241,7 +6306,7 @@ rb_direct_retry_cpu:
+ 									dstUnder[x] = (srcUnder[x] & 0x00FFFFFFu) | (flags << 24u);
+ 								}
+ 
+-								RbMetalDirectLine3D &ln = gRbMetalDirect2D3D.line3D[rbDirectLine];
++								RbMetalDirectLine3D &ln = rbPlane.line[rbDirectLine];
+ 								ln.hofs = (int16_t)(compInfo.renderState.selectedBGLayer->xOffset & 0x1FFu);
+ 								ln.evy = (uint8_t)compInfo.renderState.blendEVY;
+ 								uint8_t lflags = RB_METAL_DIRECT_LINE_HAS_3D;
+@@ -6260,13 +6325,16 @@ rb_direct_retry_cpu:
+ 								// 2D BGs and OBJs render strictly at 256px native width into overRgba[l].
+ 								memset(compInfo.target.lineColorHeadNative, 0, GPU_FRAMEBUFFER_NATIVE_WIDTH * sizeof(u32));
+ 								memset(compInfo.target.lineLayerIDHeadNative, GPULayerID_BG0, GPU_FRAMEBUFFER_NATIVE_WIDTH);
+-								rbDirectCaptured3D = true;
++								rbDirectCapturedHighRes = true;
++								rbCapLayerID = GPULayerID_BG0;
+ 								rbDirectTrackOverBlend = compInfo.renderState.dstBlendEnable[GPULayerID_BG0];
+ 								if (rbDirectTrackOverBlend)
+ 								{
+ 									memset(rbDirectOverEvb, 0, sizeof(rbDirectOverEvb));
+ 								}
+-								gRbMetalDirect2D3D.frameUsed3D = 1;
++								rbPlane.sourceBlock = -1;
++								rbPlane.isVramDisplayMode = 0;
++								rbPlane.used = 1;
+ 								compInfo.renderState.previouslyRenderedLayerID = GPULayerID_BG0;
+ 								continue;
+ 							}
+@@ -6320,10 +6388,112 @@ rb_direct_retry_cpu:
+ 						}
+ 					}
+ 
++					if (rbDirectMode && (compInfo.renderState.selectedBGLayer->type == BGType_AffineExt_Direct) &&
++					    ((layerID == GPULayerID_BG2) || (layerID == GPULayerID_BG3)))
++					{
++						const bool bgMosaic = compInfo.renderState.selectedBGLayer->isMosaic && compInfo.renderState.isBGMosaicSet;
++						IOREG_BGnParameter *__restrict bgParams = (layerID == GPULayerID_BG2)
++						                                              ? (IOREG_BGnParameter *)&this->_IORegisterMap->BG2Param
++						                                              : (IOREG_BGnParameter *)&this->_IORegisterMap->BG3Param;
++						const bool isRotScaled = (bgParams->BGnPA.value != 0x100) ||
++						                         (bgParams->BGnPC.value != 0) ||
++						                         (bgParams->BGnX.value  != 0) ||
++						                         (bgParams->BGnY.value  != (s32)(0x100 * rbDirectLine));
++						if (!bgMosaic && !isRotScaled)
++						{
++							const size_t vramPixel = (size_t)((u8 *)MMU_gpu_map(compInfo.renderState.selectedBGLayer->BMPAddress) - MMU.ARM9_LCD) / sizeof(u16);
++							if (vramPixel < (GPU_FRAMEBUFFER_NATIVE_WIDTH * GPU_VRAM_BLOCK_LINES * 4))
++							{
++								const size_t blockID   = vramPixel >> 16;
++								const size_t blockLine = (vramPixel >> 8) & 0x000000FFu;
++								const size_t linePixel = vramPixel & 0x000000FFu;
++								GPU->GetEngineMain()->VerifyVRAMLineDidChange(blockID, rbDirectLine + blockLine);
++								if ((gRbMetalDirect2D3D.vramGpuValid[blockID] != 0) &&
++								    !GPU->GetEngineMain()->IsLineCaptureNative(blockID, rbDirectLine + blockLine))
++								{
++									const bool bgWantsBlend = (compInfo.renderState.colorEffect == ColorEffect_Blend) &&
++									                          compInfo.renderState.srcEffectEnable[layerID] &&
++									                          compInfo.renderState.dstAnyBlendEnable;
++									const bool canDirectVramBG = (blockLine == 0) && (linePixel == 0) &&
++									                             !bgWantsBlend &&
++									                             this->isLineRenderNative[rbDirectLine] &&
++									                             !rbDirectCapturedHighRes &&
++									                             ((rbPlane.used == 0) || (rbPlane.sourceBlock == (int8_t)blockID)) &&
++									                             !((this->_engineID == GPUEngineID_Main) &&
++									                               (gRbMetalDirect2D3D.captureActive != 0) &&
++									                               (gRbMetalDirect2D3D.captureSrc3DOnly == 0));
++									if (canDirectVramBG)
++									{
++										// Advance affine registers identically to _LineExtRot.
++										bgParams->BGnX.value += bgParams->BGnPB.value;
++										bgParams->BGnY.value += bgParams->BGnPD.value;
++
++										const u32 *__restrict srcUnder = (const u32 *)compInfo.target.lineColorHeadNative;
++										const u8 *__restrict srcUnderID = compInfo.target.lineLayerIDHeadNative;
++										u32 *__restrict dstUnder = rbPlane.underRgba[rbDirectLine];
++										const u8 *__restrict winPassBG = WILLPERFORMWINDOWTEST ? this->_didPassWindowTestNative[layerID] : NULL;
++										const u8 *__restrict winEffBG  = WILLPERFORMWINDOWTEST ? this->_enableColorEffectNative[layerID] : NULL;
++										for (size_t x = 0; x < GPU_FRAMEBUFFER_NATIVE_WIDTH; x++)
++										{
++											const u8 uid = srcUnderID[x];
++											u32 flags = 0;
++											if ((uid != (u8)layerID) && compInfo.renderState.dstBlendEnable[uid])
++												flags |= RB_METAL_DIRECT_UNDER_DST_BLEND;
++											if (!WILLPERFORMWINDOWTEST || (winPassBG[x] != 0))
++												flags |= RB_METAL_DIRECT_UNDER_WIN_PASS;
++											if (!WILLPERFORMWINDOWTEST || (winEffBG[x] != 0))
++												flags |= RB_METAL_DIRECT_UNDER_WIN_EFF;
++											dstUnder[x] = (srcUnder[x] & 0x00FFFFFFu) | (flags << 24u);
++										}
++
++										RbMetalDirectLine3D &ln = rbPlane.line[rbDirectLine];
++										ln.hofs = 0;
++										ln.evy = (uint8_t)compInfo.renderState.blendEVY;
++										uint8_t lflags = RB_METAL_DIRECT_LINE_HAS_3D | RB_METAL_DIRECT_LINE_NO_3D_BLEND;
++										if (compInfo.renderState.srcEffectEnable[layerID] && (ln.evy != 0))
++										{
++											if (compInfo.renderState.colorEffect == ColorEffect_IncreaseBrightness)
++												lflags |= RB_METAL_DIRECT_LINE_BRIGHT_UP;
++											else if (compInfo.renderState.colorEffect == ColorEffect_DecreaseBrightness)
++												lflags |= RB_METAL_DIRECT_LINE_BRIGHT_DOWN;
++										}
++										ln.flags = lflags;
++										ln.masterFactor = 0;
++										ln.pad0 = ln.pad1 = ln.pad2 = 0;
++
++										memset(compInfo.target.lineColorHeadNative, 0, GPU_FRAMEBUFFER_NATIVE_WIDTH * sizeof(u32));
++										memset(compInfo.target.lineLayerIDHeadNative, (u8)layerID, GPU_FRAMEBUFFER_NATIVE_WIDTH);
++										rbDirectCapturedHighRes = true;
++										rbCapLayerID = (u8)layerID;
++										rbDirectTrackOverBlend = compInfo.renderState.dstBlendEnable[layerID];
++										if (rbDirectTrackOverBlend)
++										{
++											memset(rbDirectOverEvb, 0, sizeof(rbDirectOverEvb));
++										}
++										rbPlane.sourceBlock = (int8_t)blockID;
++										rbPlane.isVramDisplayMode = 0;
++										rbPlane.used = 1;
++										compInfo.renderState.previouslyRenderedLayerID = layerID;
++										continue;
++									}
++									GPU->GetEngineMain()->RbFallbackGpuVramBankToNative(blockID);
++									if (rbPlane.used != 0)
++									{
++										if (rbEid == 0) GPU->GetEngineMain()->RbAbortDirect2D3DAndMaterialize(rbDirectLine);
++										else GPU->GetEngineSub()->RbAbortDirectVramAndMaterialize(rbDirectLine);
++										this->_IORegisterMap->BG2Param = rbSavedBG2Param;
++										this->_IORegisterMap->BG3Param = rbSavedBG3Param;
++										goto rb_direct_retry_cpu;
++									}
++								}
++							}
++						}
++					}
++
+ #ifdef REWINDBOX_PERF
+ 					const u64 rbPerfLayerBG = rb_perf_now();
+ #endif
+-					const bool rbCheckOverBGBlend = rbDirectCaptured3D && rbDirectTrackOverBlend;
++					const bool rbCheckOverBGBlend = rbDirectCapturedHighRes && rbDirectTrackOverBlend;
+ 					if (rbCheckOverBGBlend)
+ 					{
+ 						memcpy(rbDirectPrevLayerID, compInfo.target.lineLayerIDHeadNative, GPU_FRAMEBUFFER_NATIVE_WIDTH);
+@@ -6357,7 +6527,10 @@ rb_direct_retry_cpu:
+ #endif
+ 					if (rbDirectMode && !this->isLineRenderNative[rbDirectLine])
+ 					{
+-						GPU->GetEngineMain()->RbAbortDirect2D3DAndMaterialize(rbDirectLine);
++						if (rbEid == 0) GPU->GetEngineMain()->RbAbortDirect2D3DAndMaterialize(rbDirectLine);
++						else GPU->GetEngineSub()->RbAbortDirectVramAndMaterialize(rbDirectLine);
++						this->_IORegisterMap->BG2Param = rbSavedBG2Param;
++						this->_IORegisterMap->BG3Param = rbSavedBG3Param;
+ 						goto rb_direct_retry_cpu;
+ 					}
+ 					if (rbCheckOverBGBlend)
+@@ -6373,14 +6546,17 @@ rb_direct_retry_cpu:
+ 							const u8 prevID = rbDirectPrevLayerID[x];
+ 							const bool effOn = !WILLPERFORMWINDOWTEST || (winEffBG[x] != 0);
+ 							const bool didBlend = bgCanBlend && effOn && (prevID != layerID) && compInfo.renderState.dstBlendEnable[prevID];
+-							if (prevID == GPULayerID_BG0)
++							if (prevID == rbCapLayerID)
+ 							{
+ 								if (didBlend)
+ 								{
+-									// Ensure under2D pixel has matching 2nd-target bit so transparent 3D pixels match CPU exactly.
+-									if ((gRbMetalDirect2D3D.underRgba[rbDirectLine][x] & (RB_METAL_DIRECT_UNDER_DST_BLEND << 24u)) == 0)
++									// Ensure under2D pixel has matching 2nd-target bit so transparent 3D/VRAM pixels match CPU exactly.
++									if ((rbPlane.underRgba[rbDirectLine][x] & (RB_METAL_DIRECT_UNDER_DST_BLEND << 24u)) == 0)
+ 									{
+-										GPU->GetEngineMain()->RbAbortDirect2D3DAndMaterialize(rbDirectLine);
++										if (rbEid == 0) GPU->GetEngineMain()->RbAbortDirect2D3DAndMaterialize(rbDirectLine);
++										else GPU->GetEngineSub()->RbAbortDirectVramAndMaterialize(rbDirectLine);
++										this->_IORegisterMap->BG2Param = rbSavedBG2Param;
++										this->_IORegisterMap->BG3Param = rbSavedBG3Param;
+ 										goto rb_direct_retry_cpu;
+ 									}
+ 									rbDirectOverEvb[x] = bgEvb;
+@@ -6394,7 +6570,10 @@ rb_direct_retry_cpu:
+ 							{
+ 								if (didBlend)
+ 								{
+-									GPU->GetEngineMain()->RbAbortDirect2D3DAndMaterialize(rbDirectLine);
++									if (rbEid == 0) GPU->GetEngineMain()->RbAbortDirect2D3DAndMaterialize(rbDirectLine);
++									else GPU->GetEngineSub()->RbAbortDirectVramAndMaterialize(rbDirectLine);
++									this->_IORegisterMap->BG2Param = rbSavedBG2Param;
++									this->_IORegisterMap->BG3Param = rbSavedBG3Param;
+ 									goto rb_direct_retry_cpu;
+ 								}
+ 								rbDirectOverEvb[x] = 0xFFu;
+@@ -6412,10 +6591,13 @@ rb_direct_retry_cpu:
+ 		{
+ 			if (rbDirectMode && (this->vramBlockOBJAddress != 0))
+ 			{
+-				GPU->GetEngineMain()->RbAbortDirect2D3DAndMaterialize(rbDirectLine);
++				if (rbEid == 0) GPU->GetEngineMain()->RbAbortDirect2D3DAndMaterialize(rbDirectLine);
++				else GPU->GetEngineSub()->RbAbortDirectVramAndMaterialize(rbDirectLine);
++				this->_IORegisterMap->BG2Param = rbSavedBG2Param;
++				this->_IORegisterMap->BG3Param = rbSavedBG3Param;
+ 				goto rb_direct_retry_cpu;
+ 			}
+-			const bool rbCheckOverOBJBlend = rbDirectCaptured3D && rbDirectTrackOverBlend;
++			const bool rbCheckOverOBJBlend = rbDirectCapturedHighRes && rbDirectTrackOverBlend;
+ 			if (rbCheckOverOBJBlend)
+ 			{
+ 				const u8 *__restrict curID = compInfo.target.lineLayerIDHeadNative;
+@@ -6474,13 +6656,16 @@ rb_direct_retry_cpu:
+ 					const bool effOn = !WILLPERFORMWINDOWTEST || (winEffOBJ[x] != 0);
+ 					const bool didBlend = (forceBlend || (objEffBlend && effOn)) &&
+ 					                      (prevID != GPULayerID_OBJ) && compInfo.renderState.dstBlendEnable[prevID];
+-					if (prevID == GPULayerID_BG0)
++					if (prevID == rbCapLayerID)
+ 					{
+ 						if (didBlend)
+ 						{
+-							if ((gRbMetalDirect2D3D.underRgba[rbDirectLine][x] & (RB_METAL_DIRECT_UNDER_DST_BLEND << 24u)) == 0)
++							if ((rbPlane.underRgba[rbDirectLine][x] & (RB_METAL_DIRECT_UNDER_DST_BLEND << 24u)) == 0)
+ 							{
+-								GPU->GetEngineMain()->RbAbortDirect2D3DAndMaterialize(rbDirectLine);
++								if (rbEid == 0) GPU->GetEngineMain()->RbAbortDirect2D3DAndMaterialize(rbDirectLine);
++								else GPU->GetEngineSub()->RbAbortDirectVramAndMaterialize(rbDirectLine);
++								this->_IORegisterMap->BG2Param = rbSavedBG2Param;
++								this->_IORegisterMap->BG3Param = rbSavedBG3Param;
+ 								goto rb_direct_retry_cpu;
+ 							}
+ 							const u8 evb = (sAlpha != 0xFFu && sAlpha <= 16u) ? (u8)(16u - sAlpha) : compInfo.renderState.blendEVB;
+@@ -6495,7 +6680,10 @@ rb_direct_retry_cpu:
+ 					{
+ 						if (didBlend)
+ 						{
+-							GPU->GetEngineMain()->RbAbortDirect2D3DAndMaterialize(rbDirectLine);
++							if (rbEid == 0) GPU->GetEngineMain()->RbAbortDirect2D3DAndMaterialize(rbDirectLine);
++							else GPU->GetEngineSub()->RbAbortDirectVramAndMaterialize(rbDirectLine);
++							this->_IORegisterMap->BG2Param = rbSavedBG2Param;
++							this->_IORegisterMap->BG3Param = rbSavedBG3Param;
+ 							goto rb_direct_retry_cpu;
+ 						}
+ 						rbDirectOverEvb[x] = 0xFFu;
+@@ -6511,17 +6699,20 @@ rb_direct_retry_cpu:
+ 	{
+ 		if (!this->isLineRenderNative[rbDirectLine])
+ 		{
+-			GPU->GetEngineMain()->RbAbortDirect2D3DAndMaterialize(rbDirectLine);
++			if (rbEid == 0) GPU->GetEngineMain()->RbAbortDirect2D3DAndMaterialize(rbDirectLine);
++			else GPU->GetEngineSub()->RbAbortDirectVramAndMaterialize(rbDirectLine);
++			this->_IORegisterMap->BG2Param = rbSavedBG2Param;
++			this->_IORegisterMap->BG3Param = rbSavedBG3Param;
+ 			goto rb_direct_retry_cpu;
+ 		}
+-		if (rbDirectCaptured3D)
++		if (rbDirectCapturedHighRes)
+ 		{
+ 			const u32 *__restrict srcOver = (const u32 *)compInfo.target.lineColorHeadNative;
+ 			const u8 *__restrict srcOverID = compInfo.target.lineLayerIDHeadNative;
+-			u32 *__restrict dstOver = gRbMetalDirect2D3D.overRgba[rbDirectLine];
++			u32 *__restrict dstOver = rbPlane.overRgba[rbDirectLine];
+ 			for (size_t x = 0; x < GPU_FRAMEBUFFER_NATIVE_WIDTH; x++)
+ 			{
+-				if (srcOverID[x] == GPULayerID_BG0)
++				if (srcOverID[x] == rbCapLayerID)
+ 				{
+ 					dstOver[x] = 0u;
+ 				}
+@@ -6537,9 +6728,9 @@ rb_direct_retry_cpu:
+ 		}
+ 		else
+ 		{
+-			memcpy(gRbMetalDirect2D3D.underRgba[rbDirectLine], compInfo.target.lineColorHeadNative, GPU_FRAMEBUFFER_NATIVE_WIDTH * sizeof(u32));
+-			memset(gRbMetalDirect2D3D.overRgba[rbDirectLine], 0, GPU_FRAMEBUFFER_NATIVE_WIDTH * sizeof(u32));
+-			memset(&gRbMetalDirect2D3D.line3D[rbDirectLine], 0, sizeof(RbMetalDirectLine3D));
++			memcpy(rbPlane.underRgba[rbDirectLine], compInfo.target.lineColorHeadNative, GPU_FRAMEBUFFER_NATIVE_WIDTH * sizeof(u32));
++			memset(rbPlane.overRgba[rbDirectLine], 0, GPU_FRAMEBUFFER_NATIVE_WIDTH * sizeof(u32));
++			memset(&rbPlane.line[rbDirectLine], 0, sizeof(RbMetalDirectLine3D));
+ 		}
+ 	}
+ }
+@@ -8135,6 +8326,17 @@ void GPUEngineA::Reset()
+ 
+ void GPUEngineA::ResetCaptureLineStates(const size_t blockID)
+ {
++	if (blockID < 4)
++	{
++		if ((gRbMetalDirect2D3D.vramNativeDirty[blockID] != 0) && (gRbMetalSyncVramBankNativeFn != NULL))
++		{
++			gRbMetalSyncVramBankNativeFn((int)blockID, 1,
++			                             this->_VRAMNativeBlockPtr[blockID],
++			                             this->_VRAMNativeBlockCaptureCopyPtr[blockID]);
++			gRbMetalDirect2D3D.vramNativeDirty[blockID] = 0;
++		}
++		gRbMetalDirect2D3D.vramGpuValid[blockID] = 0;
++	}
+ 	if (this->_nativeLineCaptureCount[blockID] == GPU_VRAM_BLOCK_LINES)
+ 	{
+ 		return;
+@@ -8328,6 +8530,11 @@ bool GPUEngineA::VerifyVRAMLineDidChange(const size_t blockID, const size_t l)
+ 	const bool didVRAMLineChange = (memcmp(currentNativeLine, capturedNativeLine, GPU_FRAMEBUFFER_NATIVE_WIDTH * sizeof(u16)) != 0);
+ 	if (didVRAMLineChange)
+ 	{
++		if ((blockID < 4) && (gRbMetalDirect2D3D.vramGpuValid[blockID] != 0))
++		{
++			this->RbFallbackGpuVramBankToNative(blockID);
++			return true;
++		}
+ 		CopyLineExpandHinted<1, true, true, false, 2>(this->_currentCompositorInfo[l].line, this->_VRAMNativeBlockPtr[blockID], this->_VRAMNativeBlockCaptureCopyPtr[blockID]);
+ 		this->_isLineCaptureNative[blockID][l] = true;
+ 		this->_nativeLineCaptureCount[blockID]++;
+@@ -9954,6 +10161,44 @@ void GPUEngineA::_RenderLine_DisplayCapture(const GPUEngineCompositorInfo &compI
+ 	const IOREG_DISPCNT &DISPCNT = this->_IORegisterMap->DISPCNT;
+ 	const IOREG_DISPCAPCNT &DISPCAPCNT = this->_IORegisterMap->DISPCAPCNT;
+ 	
++	// GPU-Direct DISPCAPCNT -> VRAM bank (256x192, offset 0, CaptureSrc == 0):
++	// MetalPresenter renders directly into private vramCaptureTex_[wb] and reduces 256x192 5551 on GPU.
++	if ((OUTPUTFORMAT == NDSColorFormat_BGR888_Rev) &&
++	    (CAPTURELENGTH == GPU_FRAMEBUFFER_NATIVE_WIDTH) &&
++	    (gRbMetalDirect2D3D.captureActive != 0) &&
++	    (gRbMetalDirect2D3D.engine[0].aborted == 0))
++	{
++		const size_t wb = DISPCAPCNT.VRAMWriteBlock;
++		const size_t y = compInfo.line.indexNative;
++		memcpy(this->_VRAMNativeBlockCaptureCopyPtr[wb] + (y * GPU_FRAMEBUFFER_NATIVE_WIDTH),
++		       this->_VRAMNativeBlockPtr[wb] + (y * GPU_FRAMEBUFFER_NATIVE_WIDTH),
++		       GPU_FRAMEBUFFER_NATIVE_WIDTH * sizeof(u16));
++		if (this->_isLineCaptureNative[wb][y])
++		{
++			this->_isLineCaptureNative[wb][y] = false;
++			this->_nativeLineCaptureCount[wb]--;
++		}
++		if (y == 191)
++		{
++			gRbMetalDirect2D3D.vramGpuValid[wb] = 1;
++			gRbMetalDirect2D3D.vramNativeDirty[wb] = 1;
++			gRbMetalDirect2D3D.vramGpuGen[wb]++;
++		}
++		return;
++	}
++	if ((DISPCAPCNT.SrcB == 0) && (DISPCAPCNT.CaptureSrc != 0) &&
++	    (vramConfiguration.banks[DISPCNT.VRAM_Block].purpose == VramConfiguration::LCDC) &&
++	    ((gRbMetalDirect2D3D.vramGpuValid[DISPCNT.VRAM_Block] != 0) ||
++	     (gRbMetalDirect2D3D.vramNativeDirty[DISPCNT.VRAM_Block] != 0)))
++	{
++		this->RbFallbackGpuVramBankToNative(DISPCNT.VRAM_Block);
++	}
++	if ((gRbMetalDirect2D3D.vramGpuValid[DISPCAPCNT.VRAMWriteBlock] != 0) ||
++	    (gRbMetalDirect2D3D.vramNativeDirty[DISPCAPCNT.VRAMWriteBlock] != 0))
++	{
++		this->RbFallbackGpuVramBankToNative(DISPCAPCNT.VRAMWriteBlock);
++	}
++	
+ 	const size_t writeLineIndexWithOffset = (DISPCAPCNT.VRAMWriteOffset * 64) + compInfo.line.indexNative;
+ 	const size_t readLineIndexWithOffset = (this->_dispCapCnt.readOffset * 64) + compInfo.line.indexNative;
+ 	
+@@ -10918,7 +11163,46 @@ template <NDSColorFormat OUTPUTFORMAT>
+ void GPUEngineA::_HandleDisplayModeVRAM(const GPUEngineLineInfo &lineInfo)
+ {
+ 	const IOREG_DISPCNT &DISPCNT = this->_IORegisterMap->DISPCNT;
+-	this->VerifyVRAMLineDidChange(DISPCNT.VRAM_Block, lineInfo.indexNative);
++	const size_t blk = DISPCNT.VRAM_Block;
++	this->VerifyVRAMLineDidChange(blk, lineInfo.indexNative);
++	
++	RbMetalDirectPlane &eng0 = gRbMetalDirect2D3D.engine[0];
++	const bool canDirectVramDisp = (OUTPUTFORMAT == NDSColorFormat_BGR888_Rev) &&
++	                               (eng0.eligible != 0) &&
++	                               (eng0.aborted == 0) &&
++	                               ((gRbMetalDirect2D3D.captureActive == 0) || (gRbMetalDirect2D3D.captureSrc3DOnly != 0)) &&
++	                               (gRbMetalDirect2D3D.vramGpuValid[blk] != 0) &&
++	                               !this->_isLineCaptureNative[blk][lineInfo.indexNative] &&
++	                               ((eng0.used == 0) || ((eng0.isVramDisplayMode != 0) && (eng0.sourceBlock == (int8_t)blk)));
++	if (canDirectVramDisp)
++	{
++		const size_t y = lineInfo.indexNative;
++		const u32 underFlags = (RB_METAL_DIRECT_UNDER_WIN_PASS | RB_METAL_DIRECT_UNDER_WIN_EFF) << 24u;
++		u32 *__restrict dstUnder = eng0.underRgba[y];
++		for (size_t x = 0; x < GPU_FRAMEBUFFER_NATIVE_WIDTH; x++)
++		{
++			dstUnder[x] = underFlags;
++		}
++		memset(eng0.overRgba[y], 0, GPU_FRAMEBUFFER_NATIVE_WIDTH * sizeof(u32));
++		RbMetalDirectLine3D &ln = eng0.line[y];
++		ln.hofs = 0;
++		ln.evy = 0;
++		ln.flags = RB_METAL_DIRECT_LINE_HAS_3D | RB_METAL_DIRECT_LINE_NO_3D_BLEND | RB_METAL_DIRECT_LINE_IGNORE_ALPHA;
++		ln.masterFactor = 0;
++		ln.pad0 = ln.pad1 = ln.pad2 = 0;
++		eng0.sourceBlock = (int8_t)blk;
++		eng0.isVramDisplayMode = 1;
++		eng0.used = 1;
++		return;
++	}
++	if ((eng0.eligible != 0) && (eng0.used != 0) && (eng0.aborted == 0) && (eng0.isVramDisplayMode != 0))
++	{
++		this->RbAbortDirect2D3DAndMaterialize(lineInfo.indexNative);
++	}
++	if ((gRbMetalDirect2D3D.vramGpuValid[blk] != 0) || (gRbMetalDirect2D3D.vramNativeDirty[blk] != 0))
++	{
++		this->RbFallbackGpuVramBankToNative(blk);
++	}
+ 	
+ 	if (this->_isLineCaptureNative[DISPCNT.VRAM_Block][lineInfo.indexNative])
+ 	{
+@@ -11118,154 +11402,379 @@ void GPUEngineA::_LineLarge8bpp(GPUEngineCompositorInfo &compInfo)
+ 	}
+ }
+ 
+-void GPUEngineA::RbAbortDirect2D3DAndMaterialize(const size_t completedLines)
++void GPUEngineA::RbSyncGpuVramBankNativeIfReady(const size_t blockID)
+ {
+-	gRbMetalDirect2D3D.frameEligible = 0;
+-	gRbMetalDirect2D3D.frameAborted = 1;
+-	gRbMetalDirect2D3D.fallbackCooldown = 8;
+-	RbLine3DInvalidateAll();
+-
+-	if ((completedLines < GPU_FRAMEBUFFER_NATIVE_HEIGHT) && !this->isLineRenderNative[completedLines])
++	if ((blockID >= 4) || (gRbMetalDirect2D3D.vramNativeDirty[blockID] == 0) || (gRbMetalSyncVramBankNativeFn == NULL))
+ 	{
+-		this->isLineRenderNative[completedLines] = true;
+-		this->nativeLineRenderCount++;
++		return;
++	}
++	const int rc = gRbMetalSyncVramBankNativeFn((int)blockID, 0,
++	                                            this->_VRAMNativeBlockPtr[blockID],
++	                                            this->_VRAMNativeBlockCaptureCopyPtr[blockID]);
++	if (rc != 0)
++	{
++		gRbMetalDirect2D3D.vramNativeDirty[blockID] = 0;
++		if (rc == 2)
++		{
++			// ARM9 CPU/DMA overwrote scanlines in this VRAM bank since the GPU capture: fall back to native.
++			gRbMetalDirect2D3D.vramGpuValid[blockID] = 0;
++			this->_nativeLineCaptureCount[blockID] = GPU_VRAM_BLOCK_LINES;
++			for (size_t l = 0; l < GPU_VRAM_BLOCK_LINES; l++)
++			{
++				this->_isLineCaptureNative[blockID][l] = true;
++			}
++		}
+ 	}
++}
+ 
+-	if (gRbMetalEnsureCpuReadbackFn != NULL)
++void GPUEngineA::RbSyncAllGpuVramBanksNativeBlocking()
++{
++	if (gRbMetalSyncVramBankNativeFn == NULL)
+ 	{
+-		gRbMetalEnsureCpuReadbackFn();
++		return;
+ 	}
+-	if (CurrentRenderer != NULL)
++	for (size_t b = 0; b < 4; b++)
+ 	{
+-		if (CurrentRenderer->GetRenderNeedsFinish())
++		if (gRbMetalDirect2D3D.vramNativeDirty[b] != 0)
+ 		{
+-			CurrentRenderer->RenderFinish();
+-			CurrentRenderer->SetRenderNeedsFinish(false);
++			const int rc = gRbMetalSyncVramBankNativeFn((int)b, 1,
++			                                            this->_VRAMNativeBlockPtr[b],
++			                                            this->_VRAMNativeBlockCaptureCopyPtr[b]);
++			gRbMetalDirect2D3D.vramNativeDirty[b] = 0;
++			if (rc == 2)
++			{
++				gRbMetalDirect2D3D.vramGpuValid[b] = 0;
++				this->_nativeLineCaptureCount[b] = GPU_VRAM_BLOCK_LINES;
++				for (size_t l = 0; l < GPU_VRAM_BLOCK_LINES; l++)
++				{
++					this->_isLineCaptureNative[b][l] = true;
++				}
++			}
+ 		}
+-		CurrentRenderer->RenderFlush(true, false);
+ 	}
++}
+ 
+-	if ((completedLines == 0) || (gRbMetalDirect2D3D.frameUsed3D == 0))
++void GPUEngineA::RbFallbackGpuVramBankToNative(const size_t blockID)
++{
++	if (blockID >= 4)
+ 	{
+ 		return;
+ 	}
++	if ((gRbMetalDirect2D3D.vramNativeDirty[blockID] != 0) && (gRbMetalSyncVramBankNativeFn != NULL))
++	{
++		gRbMetalSyncVramBankNativeFn((int)blockID, 1,
++		                             this->_VRAMNativeBlockPtr[blockID],
++		                             this->_VRAMNativeBlockCaptureCopyPtr[blockID]);
++		gRbMetalDirect2D3D.vramNativeDirty[blockID] = 0;
++	}
++	gRbMetalDirect2D3D.vramGpuValid[blockID] = 0;
++	if (this->_nativeLineCaptureCount[blockID] != GPU_VRAM_BLOCK_LINES)
++	{
++		this->_nativeLineCaptureCount[blockID] = GPU_VRAM_BLOCK_LINES;
++		for (size_t l = 0; l < GPU_VRAM_BLOCK_LINES; l++)
++		{
++			this->_isLineCaptureNative[blockID][l] = true;
++		}
++	}
++}
+ 
+-	this->RenderLineClearAsyncFinish();
+-	const FragmentColor *__restrict fb3D = (CurrentRenderer != NULL) ? CurrentRenderer->GetFramebuffer() : NULL;
+-	const size_t limit = (completedLines < GPU_FRAMEBUFFER_NATIVE_HEIGHT) ? completedLines : GPU_FRAMEBUFFER_NATIVE_HEIGHT;
++static void RbMaterializeNativeVramPlane(u32 *__restrict nativeBuf,
++                                         const RbMetalDirectPlane &plane,
++                                         const u16 *__restrict vramNativeBlock,
++                                         const size_t limit)
++{
+ 	for (size_t y = 0; y < limit; y++)
+ 	{
+-		const RbMetalDirectLine3D &ln = gRbMetalDirect2D3D.line3D[y];
+-		const GPUEngineLineInfo &li = this->_currentCompositorInfo[y].line;
++		const RbMetalDirectLine3D &ln = plane.line[y];
++		u32 *__restrict natDst = nativeBuf + (y * GPU_FRAMEBUFFER_NATIVE_WIDTH);
+ 		if ((ln.flags & RB_METAL_DIRECT_LINE_HAS_3D) == 0)
+ 		{
+-			u32 *__restrict natDst = (u32 *)this->_nativeBuffer + (y * GPU_FRAMEBUFFER_NATIVE_WIDTH);
+-			const u32 *__restrict underSrc = gRbMetalDirect2D3D.underRgba[y];
++			const u32 *__restrict underSrc = plane.underRgba[y];
+ 			for (size_t x = 0; x < GPU_FRAMEBUFFER_NATIVE_WIDTH; x++)
+ 			{
+ 				natDst[x] = underSrc[x] | 0xFF000000u;
+ 			}
+ 			continue;
+ 		}
++		const u16 *__restrict vramLine = vramNativeBlock ? (vramNativeBlock + (y * GPU_FRAMEBUFFER_NATIVE_WIDTH)) : NULL;
++		const bool ignoreAlpha = (plane.isVramDisplayMode != 0) || ((ln.flags & RB_METAL_DIRECT_LINE_IGNORE_ALPHA) != 0);
++		for (size_t x = 0; x < GPU_FRAMEBUFFER_NATIVE_WIDTH; x++)
++		{
++			const u32 overPx = plane.overRgba[y][x];
++			const u8 overA = (u8)(overPx >> 24);
++			if (overA >= 250u)
++			{
++				natDst[x] = overPx | 0xFF000000u;
++				continue;
++			}
++			const u32 underPx = plane.underRgba[y][x];
++			const u8 uFlags = (u8)(underPx >> 24);
++			u32 r = underPx & 0xFFu;
++			u32 g = (underPx >> 8) & 0xFFu;
++			u32 b = (underPx >> 16) & 0xFFu;
++			if (vramLine && ((uFlags & RB_METAL_DIRECT_UNDER_WIN_PASS) != 0))
++			{
++				const u16 vp = vramLine[x];
++				if (ignoreAlpha || ((vp & 0x8000u) != 0))
++				{
++					const u32 p3 = COLOR555TO8888_OPAQUE(vp & 0x7FFFu);
++					u32 r3 = p3 & 0xFFu;
++					u32 g3 = (p3 >> 8) & 0xFFu;
++					u32 b3 = (p3 >> 16) & 0xFFu;
++					if (((uFlags & RB_METAL_DIRECT_UNDER_WIN_EFF) != 0) && (ln.evy != 0))
++					{
++						if ((ln.flags & RB_METAL_DIRECT_LINE_BRIGHT_UP) != 0)
++						{
++							r3 = r3 + (((255u - r3) * ln.evy) >> 4);
++							g3 = g3 + (((255u - g3) * ln.evy) >> 4);
++							b3 = b3 + (((255u - b3) * ln.evy) >> 4);
++						}
++						else if ((ln.flags & RB_METAL_DIRECT_LINE_BRIGHT_DOWN) != 0)
++						{
++							r3 = r3 - ((r3 * ln.evy) >> 4);
++							g3 = g3 - ((g3 * ln.evy) >> 4);
++							b3 = b3 - ((b3 * ln.evy) >> 4);
++						}
++					}
++					r = r3;
++					g = g3;
++					b = b3;
++				}
++			}
++			if ((overA >= 1u) && (overA <= 16u))
++			{
++				const u32 or_ = overPx & 0xFFu;
++				const u32 og  = (overPx >> 8) & 0xFFu;
++				const u32 ob  = (overPx >> 16) & 0xFFu;
++				r = or_ + ((r * overA) >> 4); if (r > 255u) r = 255u;
++				g = og  + ((g * overA) >> 4); if (g > 255u) g = 255u;
++				b = ob  + ((b * overA) >> 4); if (b > 255u) b = 255u;
++			}
++			natDst[x] = (r & 0xFFu) | ((g & 0xFFu) << 8) | ((b & 0xFFu) << 16) | 0xFF000000u;
++		}
++	}
++}
++
++void GPUEngineA::RbAbortDirect2D3DAndMaterialize(const size_t completedLines)
++{
++	RbMetalDirectPlane &eng0 = gRbMetalDirect2D3D.engine[0];
++	const bool wasCaptureActive = (gRbMetalDirect2D3D.captureActive != 0);
++	const bool capSrc3DOnly = (gRbMetalDirect2D3D.captureSrc3DOnly != 0);
++	const size_t capWriteBlock = gRbMetalDirect2D3D.captureWriteBlock;
++	const int8_t srcBlock = eng0.sourceBlock;
++
++	eng0.eligible = 0;
++	eng0.aborted = 1;
++	gRbMetalDirect2D3D.captureActive = 0;
++	gRbMetalDirect2D3D.fallbackCooldown = 8;
++	RbLine3DInvalidateAll();
++
++	if ((completedLines < GPU_FRAMEBUFFER_NATIVE_HEIGHT) && !this->isLineRenderNative[completedLines])
++	{
++		this->isLineRenderNative[completedLines] = true;
++		this->nativeLineRenderCount++;
++	}
++
++	const bool needsCpu3D = wasCaptureActive || ((eng0.used != 0) && (srcBlock < 0));
++	if (needsCpu3D)
++	{
++		if (gRbMetalEnsureCpuReadbackFn != NULL)
++		{
++			gRbMetalEnsureCpuReadbackFn();
++		}
++		if (CurrentRenderer != NULL)
++		{
++			if (CurrentRenderer->GetRenderNeedsFinish())
++			{
++				CurrentRenderer->RenderFinish();
++				CurrentRenderer->SetRenderNeedsFinish(false);
++			}
++			CurrentRenderer->RenderFlush(true, false);
++		}
++	}
+ 
+-		const size_t w = li.widthCustom;
+-		u32 *__restrict dstBase = (u32 *)this->_customBuffer + li.blockOffsetCustom;
+-		const u32 *__restrict src3DBase = fb3D ? ((const u32 *)fb3D + li.blockOffsetCustom) : NULL;
+-		const int hofsCustom = (ln.hofs < 256)
+-		                           ? (int)(((float)ln.hofs * (float)w / 256.0f) + 0.5f)
+-		                           : -(int)(((float)(512 - ln.hofs) * (float)w / 256.0f) + 0.5f);
++	if ((srcBlock >= 0) && (srcBlock < 4))
++	{
++		this->RbFallbackGpuVramBankToNative((size_t)srcBlock);
++	}
+ 
+-		for (size_t sy = 0; sy < li.renderCount; sy++)
++	const size_t limit = (completedLines < GPU_FRAMEBUFFER_NATIVE_HEIGHT) ? completedLines : GPU_FRAMEBUFFER_NATIVE_HEIGHT;
++	if ((limit > 0) && (eng0.used != 0))
++	{
++		this->RenderLineClearAsyncFinish();
++		if ((srcBlock >= 0) && (srcBlock < 4))
+ 		{
+-			u32 *__restrict dst = dstBase + (sy * w);
+-			const u32 *__restrict src3D = src3DBase ? (src3DBase + (sy * w)) : NULL;
+-			for (size_t sx = 0; sx < w; sx++)
++			RbMaterializeNativeVramPlane((u32 *)this->_nativeBuffer, eng0, this->_VRAMNativeBlockPtr[srcBlock], limit);
++		}
++		else
++		{
++			const FragmentColor *__restrict fb3D = (CurrentRenderer != NULL) ? CurrentRenderer->GetFramebuffer() : NULL;
++			for (size_t y = 0; y < limit; y++)
+ 			{
+-				const size_t nx = _gpuDstToSrcIndex ? (size_t)_gpuDstToSrcIndex[sx] : ((sx * GPU_FRAMEBUFFER_NATIVE_WIDTH) / w);
+-				const u32 overPx = gRbMetalDirect2D3D.overRgba[y][nx];
+-				const u8 overA = (u8)(overPx >> 24);
+-				if (overA >= 250u)
++				const RbMetalDirectLine3D &ln = eng0.line[y];
++				const GPUEngineLineInfo &li = this->_currentCompositorInfo[y].line;
++				if ((ln.flags & RB_METAL_DIRECT_LINE_HAS_3D) == 0)
+ 				{
+-					dst[sx] = overPx | 0xFF000000u;
++					u32 *__restrict natDst = (u32 *)this->_nativeBuffer + (y * GPU_FRAMEBUFFER_NATIVE_WIDTH);
++					const u32 *__restrict underSrc = eng0.underRgba[y];
++					for (size_t x = 0; x < GPU_FRAMEBUFFER_NATIVE_WIDTH; x++)
++					{
++						natDst[x] = underSrc[x] | 0xFF000000u;
++					}
+ 					continue;
+ 				}
+-				const u32 underPx = gRbMetalDirect2D3D.underRgba[y][nx];
+-				const u8 uFlags = (u8)(underPx >> 24);
+-				u32 r = underPx & 0xFFu;
+-				u32 g = (underPx >> 8) & 0xFFu;
+-				u32 b = (underPx >> 16) & 0xFFu;
+-				const int x3d = (int)sx + hofsCustom;
+-				if (src3D && ((uFlags & RB_METAL_DIRECT_UNDER_WIN_PASS) != 0) && (x3d >= 0) && (x3d < (int)w))
+-				{
+-					const u32 p3 = src3D[x3d];
+-					const u8 a3 = (u8)(p3 >> 24);
+-					if (a3 != 0)
++
++				const size_t w = li.widthCustom;
++				u32 *__restrict dstBase = (u32 *)this->_customBuffer + li.blockOffsetCustom;
++				const u32 *__restrict src3DBase = fb3D ? ((const u32 *)fb3D + li.blockOffsetCustom) : NULL;
++				const int hofsCustom = (ln.hofs < 256)
++				                           ? (int)(((float)ln.hofs * (float)w / 256.0f) + 0.5f)
++				                           : -(int)(((float)(512 - ln.hofs) * (float)w / 256.0f) + 0.5f);
++
++				for (size_t sy = 0; sy < li.renderCount; sy++)
++				{
++					u32 *__restrict dst = dstBase + (sy * w);
++					const u32 *__restrict src3D = src3DBase ? (src3DBase + (sy * w)) : NULL;
++					for (size_t sx = 0; sx < w; sx++)
+ 					{
+-						u32 r3 = p3 & 0xFFu;
+-						u32 g3 = (p3 >> 8) & 0xFFu;
+-						u32 b3 = (p3 >> 16) & 0xFFu;
+-						if ((uFlags & RB_METAL_DIRECT_UNDER_DST_BLEND) != 0)
++						const size_t nx = _gpuDstToSrcIndex ? (size_t)_gpuDstToSrcIndex[sx] : ((sx * GPU_FRAMEBUFFER_NATIVE_WIDTH) / w);
++						const u32 overPx = eng0.overRgba[y][nx];
++						const u8 overA = (u8)(overPx >> 24);
++						if (overA >= 250u)
+ 						{
+-							if (a3 < 255u)
+-							{
+-								const u32 a1 = (u32)a3 + 1u;
+-								const u32 ia = 256u - a1;
+-								r = (r3 * a1 + r * ia) >> 8;
+-								g = (g3 * a1 + g * ia) >> 8;
+-								b = (b3 * a1 + b * ia) >> 8;
+-							}
+-							else
+-							{
+-								r = r3;
+-								g = g3;
+-								b = b3;
+-							}
++							dst[sx] = overPx | 0xFF000000u;
++							continue;
+ 						}
+-						else
++						const u32 underPx = eng0.underRgba[y][nx];
++						const u8 uFlags = (u8)(underPx >> 24);
++						u32 r = underPx & 0xFFu;
++						u32 g = (underPx >> 8) & 0xFFu;
++						u32 b = (underPx >> 16) & 0xFFu;
++						const int x3d = (int)sx + hofsCustom;
++						if (src3D && ((uFlags & RB_METAL_DIRECT_UNDER_WIN_PASS) != 0) && (x3d >= 0) && (x3d < (int)w))
+ 						{
+-							if (((uFlags & RB_METAL_DIRECT_UNDER_WIN_EFF) != 0) && (ln.evy != 0))
++							const u32 p3 = src3D[x3d];
++							const u8 a3 = (u8)(p3 >> 24);
++							if (a3 != 0)
+ 							{
+-								if ((ln.flags & RB_METAL_DIRECT_LINE_BRIGHT_UP) != 0)
++								u32 r3 = p3 & 0xFFu;
++								u32 g3 = (p3 >> 8) & 0xFFu;
++								u32 b3 = (p3 >> 16) & 0xFFu;
++								if ((uFlags & RB_METAL_DIRECT_UNDER_DST_BLEND) != 0)
+ 								{
+-									r3 = r3 + (((255u - r3) * ln.evy) >> 4);
+-									g3 = g3 + (((255u - g3) * ln.evy) >> 4);
+-									b3 = b3 + (((255u - b3) * ln.evy) >> 4);
++									if (a3 < 255u)
++									{
++										const u32 a1 = (u32)a3 + 1u;
++										const u32 ia = 256u - a1;
++										r = (r3 * a1 + r * ia) >> 8;
++										g = (g3 * a1 + g * ia) >> 8;
++										b = (b3 * a1 + b * ia) >> 8;
++									}
++									else
++									{
++										r = r3;
++										g = g3;
++										b = b3;
++									}
+ 								}
+-								else if ((ln.flags & RB_METAL_DIRECT_LINE_BRIGHT_DOWN) != 0)
++								else
+ 								{
+-									r3 = r3 - ((r3 * ln.evy) >> 4);
+-									g3 = g3 - ((g3 * ln.evy) >> 4);
+-									b3 = b3 - ((b3 * ln.evy) >> 4);
++									if (((uFlags & RB_METAL_DIRECT_UNDER_WIN_EFF) != 0) && (ln.evy != 0))
++									{
++										if ((ln.flags & RB_METAL_DIRECT_LINE_BRIGHT_UP) != 0)
++										{
++											r3 = r3 + (((255u - r3) * ln.evy) >> 4);
++											g3 = g3 + (((255u - g3) * ln.evy) >> 4);
++											b3 = b3 + (((255u - b3) * ln.evy) >> 4);
++										}
++										else if ((ln.flags & RB_METAL_DIRECT_LINE_BRIGHT_DOWN) != 0)
++										{
++											r3 = r3 - ((r3 * ln.evy) >> 4);
++											g3 = g3 - ((g3 * ln.evy) >> 4);
++											b3 = b3 - ((b3 * ln.evy) >> 4);
++										}
++									}
++									r = r3;
++									g = g3;
++									b = b3;
+ 								}
+ 							}
+-							r = r3;
+-							g = g3;
+-							b = b3;
+ 						}
++						if ((overA >= 1u) && (overA <= 16u))
++						{
++							const u32 or_ = overPx & 0xFFu;
++							const u32 og  = (overPx >> 8) & 0xFFu;
++							const u32 ob  = (overPx >> 16) & 0xFFu;
++							r = or_ + ((r * overA) >> 4); if (r > 255u) r = 255u;
++							g = og  + ((g * overA) >> 4); if (g > 255u) g = 255u;
++							b = ob  + ((b * overA) >> 4); if (b > 255u) b = 255u;
++						}
++						dst[sx] = (r & 0xFFu) | ((g & 0xFFu) << 8) | ((b & 0xFFu) << 16) | 0xFF000000u;
+ 					}
+ 				}
+-				if ((overA >= 1u) && (overA <= 16u))
++
++				if (this->isLineRenderNative[y])
++				{
++					this->isLineRenderNative[y] = false;
++					this->nativeLineRenderCount--;
++				}
++				if (this->isLineOutputNative[y])
+ 				{
+-					const u32 or_ = overPx & 0xFFu;
+-					const u32 og  = (overPx >> 8) & 0xFFu;
+-					const u32 ob  = (overPx >> 16) & 0xFFu;
+-					r = or_ + ((r * overA) >> 4); if (r > 255u) r = 255u;
+-					g = og  + ((g * overA) >> 4); if (g > 255u) g = 255u;
+-					b = ob  + ((b * overA) >> 4); if (b > 255u) b = 255u;
++					this->isLineOutputNative[y] = false;
++					this->nativeLineOutputCount--;
+ 				}
+-				dst[sx] = (r & 0xFFu) | ((g & 0xFFu) << 8) | ((b & 0xFFu) << 16) | 0xFF000000u;
+ 			}
+ 		}
++	}
+ 
+-		if (this->isLineRenderNative[y])
+-		{
+-			this->isLineRenderNative[y] = false;
+-			this->nativeLineRenderCount--;
+-		}
+-		if (this->isLineOutputNative[y])
++	if (wasCaptureActive && (capWriteBlock < 4))
++	{
++		// Ensure any remaining lines [limit..191] of capWriteBlock are valid native if bank previously held GPU capture.
++		this->RbFallbackGpuVramBankToNative(capWriteBlock);
++		if (limit > 0)
+ 		{
+-			this->isLineOutputNative[y] = false;
+-			this->nativeLineOutputCount--;
++			const FragmentColor *__restrict fb3D = (CurrentRenderer != NULL) ? CurrentRenderer->GetFramebuffer() : NULL;
++			for (size_t y = 0; y < limit; y++)
++			{
++				const GPUEngineLineInfo &li = this->_currentCompositorInfo[y].line;
++				u32 *__restrict dstCustom = (u32 *)this->_VRAMCustomBlockPtr[capWriteBlock] + li.blockOffsetCustom;
++				if (capSrc3DOnly && fb3D)
++				{
++					memcpy(dstCustom, (const u32 *)fb3D + li.blockOffsetCustom, li.pixelCount * sizeof(u32));
++				}
++				else if (!this->isLineRenderNative[y])
++				{
++					const u32 *__restrict srcCustom = (const u32 *)this->_customBuffer + li.blockOffsetCustom;
++					for (size_t p = 0; p < li.pixelCount; p++)
++					{
++						dstCustom[p] = srcCustom[p] | 0xFF000000u;
++					}
++				}
++				else
++				{
++					const u32 *__restrict srcNat = (const u32 *)this->_nativeBuffer + (y * GPU_FRAMEBUFFER_NATIVE_WIDTH);
++					CopyLineExpandHinted<0xFFFF, true, false, false, 4>(li, srcNat, dstCustom);
++					for (size_t p = 0; p < li.pixelCount; p++)
++					{
++						dstCustom[p] |= 0xFF000000u;
++					}
++				}
++				u32 *dstNative32 = dstCustom;
++				if (li.widthCustom > GPU_FRAMEBUFFER_NATIVE_WIDTH)
++				{
++					dstNative32 = (u32 *)this->_captureWorkingA32;
++					CopyLineReduceHinted<0xFFFF, false, false, 4>(li, dstCustom, dstNative32);
++				}
++				u16 *__restrict dstNative16 = this->_VRAMNativeBlockPtr[capWriteBlock] + (y * GPU_FRAMEBUFFER_NATIVE_WIDTH);
++				ColorspaceConvertBuffer8888To5551<false, false>(dstNative32, dstNative16, GPU_FRAMEBUFFER_NATIVE_WIDTH);
++				memcpy(this->_VRAMNativeBlockCaptureCopyPtr[capWriteBlock] + (y * GPU_FRAMEBUFFER_NATIVE_WIDTH),
++				       dstNative16, GPU_FRAMEBUFFER_NATIVE_WIDTH * sizeof(u16));
++				if (this->_isLineCaptureNative[capWriteBlock][y])
++				{
++					this->_isLineCaptureNative[capWriteBlock][y] = false;
++					this->_nativeLineCaptureCount[capWriteBlock]--;
++				}
++			}
+ 		}
+ 	}
+ }
+@@ -11329,6 +11838,34 @@ void GPUEngineB::Reset()
+ 	this->SetTargetDisplayByID(NDSDisplayID_Touch);
+ }
+ 
++void GPUEngineB::RbAbortDirectVramAndMaterialize(const size_t completedLines)
++{
++	RbMetalDirectPlane &eng1 = gRbMetalDirect2D3D.engine[1];
++	const int8_t srcBlock = eng1.sourceBlock;
++	eng1.eligible = 0;
++	eng1.aborted = 1;
++
++	if ((completedLines < GPU_FRAMEBUFFER_NATIVE_HEIGHT) && !this->isLineRenderNative[completedLines])
++	{
++		this->isLineRenderNative[completedLines] = true;
++		this->nativeLineRenderCount++;
++	}
++
++	const u16 *vramNat = NULL;
++	if ((srcBlock >= 0) && (srcBlock < 4))
++	{
++		GPU->GetEngineMain()->RbFallbackGpuVramBankToNative((size_t)srcBlock);
++		vramNat = GPU->GetEngineMain()->RbGetNativeVRAMBlockPtr((size_t)srcBlock);
++	}
++
++	const size_t limit = (completedLines < GPU_FRAMEBUFFER_NATIVE_HEIGHT) ? completedLines : GPU_FRAMEBUFFER_NATIVE_HEIGHT;
++	if ((limit > 0) && (eng1.used != 0))
++	{
++		this->RenderLineClearAsyncFinish();
++		RbMaterializeNativeVramPlane((u32 *)this->_nativeBuffer, eng1, vramNat, limit);
++	}
++}
++
+ template <NDSColorFormat OUTPUTFORMAT>
+ void GPUEngineB::RenderLine(const size_t l)
+ {
+@@ -11543,10 +12080,7 @@ GPUEventHandler* GPUSubsystem::GetEventHandler()
+ void GPUSubsystem::Reset()
+ {
+ 	RbLine3DInvalidateAll(); // RewindBox: buffers cleared (RbLine3DRecord)
+-	gRbMetalDirect2D3D.frameEligible = 0;
+-	gRbMetalDirect2D3D.frameUsed3D = 0;
+-	gRbMetalDirect2D3D.frameAborted = 0;
+-	gRbMetalDirect2D3D.fallbackCooldown = 0;
++	RbClearDirectState(true);
+ 	this->_engineMain->RenderLineClearAsyncFinish();
+ 	this->_engineSub->RenderLineClearAsyncFinish();
+ 	this->AsyncSetupEngineBuffersFinish();
+@@ -12290,45 +12824,109 @@ void GPUSubsystem::RenderLine(const size_t l)
+ 		this->_engineSub->UpdateRenderStates<OUTPUTFORMAT>(l);
+ 	}
+ 	
+-	// RewindBox: asynchronous 3D and Metal 4 GPU-Direct 2D+3D composition.
++	// RewindBox: asynchronous 3D and Metal 4 GPU-Direct 2D+3D / DISPCAPCNT -> VRAM composition.
+ 	if (l == 0)
+ 	{
+ 		if (gRbMetalDirect2D3D.fallbackCooldown > 0)
+ 		{
+ 			gRbMetalDirect2D3D.fallbackCooldown--;
+ 		}
+-		const bool directOk = (gRbMetalDirect2D3D.enabled != 0) &&
+-		                      (gRbMetalDirect2D3D.fallbackCooldown == 0) &&
+-		                      (OUTPUTFORMAT == NDSColorFormat_BGR888_Rev) &&
+-		                      (CurrentRenderer != NULL) &&
+-		                      (CurrentRenderer->GetRenderID() == RENDERID_METAL) &&
+-		                      !CurrentRenderer->IsFramebufferNativeSize() &&
+-		                      !this->_willFrameSkip &&
+-		                      !isDisplayCaptureNeeded &&
+-		                      isFramebufferRenderNeeded[GPUEngineID_Main] &&
+-		                      (this->_engineMain->GetDisplayOutputModeAtLine(0) == GPUDisplayMode_Normal);
+-		gRbMetalDirect2D3D.frameEligible = directOk ? 1 : 0;
+-		gRbMetalDirect2D3D.frameUsed3D = 0;
+-		gRbMetalDirect2D3D.frameAborted = 0;
+-		gRbMetalDirect2D3D.targetDisplayID = (uint8_t)this->_engineMain->GetTargetDisplayByID();
+-
+-		if (CurrentRenderer->BeginFrame3D(isDisplayCaptureNeeded))
++		const bool baseDirectOk = (gRbMetalDirect2D3D.enabled != 0) &&
++		                          (gRbMetalDirect2D3D.fallbackCooldown == 0) &&
++		                          (OUTPUTFORMAT == NDSColorFormat_BGR888_Rev) &&
++		                          (CurrentRenderer != NULL) &&
++		                          (CurrentRenderer->GetRenderID() == RENDERID_METAL) &&
++		                          !CurrentRenderer->IsFramebufferNativeSize() &&
++		                          !this->_willFrameSkip;
++		const GPUDisplayMode mainDispMode0 = this->_engineMain->GetDisplayOutputModeAtLine(0);
++		const GPUDisplayMode subDispMode0  = this->_engineSub->GetDisplayOutputModeAtLine(0);
++		const IOREG_DISPCAPCNT &capReg0 = this->_engineMain->GetIORegisterMap().DISPCAPCNT;
++		const bool captureDirectOk = baseDirectOk &&
++		                             isDisplayCaptureNeeded &&
++		                             (capReg0.CaptureSrc == 0) &&
++		                             (capReg0.CaptureSize == DisplayCaptureSize_256x192) &&
++		                             (capReg0.VRAMWriteOffset == 0) &&
++		                             ((mainDispMode0 == GPUDisplayMode_Normal) || (capReg0.SrcA != 0));
++
++		gRbMetalDirect2D3D.captureActive     = captureDirectOk ? 1 : 0;
++		gRbMetalDirect2D3D.captureSrc3DOnly  = (captureDirectOk && (capReg0.SrcA != 0)) ? 1 : 0;
++		gRbMetalDirect2D3D.captureWriteBlock = captureDirectOk ? (uint8_t)capReg0.VRAMWriteBlock : 0;
++
++		const bool mainDirectOk = baseDirectOk &&
++		                          (!isDisplayCaptureNeeded || captureDirectOk) &&
++		                          (isFramebufferRenderNeeded[GPUEngineID_Main] || (captureDirectOk && (capReg0.SrcA == 0))) &&
++		                          ((mainDispMode0 == GPUDisplayMode_Normal) ||
++		                           ((mainDispMode0 == GPUDisplayMode_VRAM) && (!captureDirectOk || (capReg0.SrcA != 0))));
++		const bool subDirectOk  = baseDirectOk &&
++		                          isFramebufferRenderNeeded[GPUEngineID_Sub] &&
++		                          (subDispMode0 == GPUDisplayMode_Normal);
++
++		gRbMetalDirect2D3D.engine[0].eligible          = mainDirectOk ? 1 : 0;
++		gRbMetalDirect2D3D.engine[0].used              = 0;
++		gRbMetalDirect2D3D.engine[0].aborted           = 0;
++		gRbMetalDirect2D3D.engine[0].sourceBlock       = -1;
++		gRbMetalDirect2D3D.engine[0].targetDisplayID   = (uint8_t)this->_engineMain->GetTargetDisplayByID();
++		gRbMetalDirect2D3D.engine[0].isVramDisplayMode = 0;
++
++		gRbMetalDirect2D3D.engine[1].eligible          = subDirectOk ? 1 : 0;
++		gRbMetalDirect2D3D.engine[1].used              = 0;
++		gRbMetalDirect2D3D.engine[1].aborted           = 0;
++		gRbMetalDirect2D3D.engine[1].sourceBlock       = -1;
++		gRbMetalDirect2D3D.engine[1].targetDisplayID   = (uint8_t)this->_engineSub->GetTargetDisplayByID();
++		gRbMetalDirect2D3D.engine[1].isVramDisplayMode = 0;
++
++		const bool needCpuCapture3D = isDisplayCaptureNeeded && (gRbMetalDirect2D3D.captureActive == 0);
++		if (CurrentRenderer->BeginFrame3D(needCpuCapture3D))
+ 		{
+ 			CurrentRenderer->SetRenderNeedsFinish(false);
+ 			this->_event->DidRender3DEnd();
+ 		}
+-		if (gRbMetalDirect2D3D.frameEligible && (gRbMetalDirect2D3D.rendererReady == 0))
++		if (gRbMetalDirect2D3D.rendererReady == 0)
+ 		{
+-			gRbMetalDirect2D3D.frameEligible = 0;
++			gRbMetalDirect2D3D.engine[0].eligible = 0;
++			gRbMetalDirect2D3D.captureActive = 0;
+ 		}
+ 	}
+-	else if (gRbMetalDirect2D3D.frameEligible && (isDisplayCaptureNeeded || !isFramebufferRenderNeeded[GPUEngineID_Main] || (this->_engineMain->GetDisplayOutputModeAtLine(l) != GPUDisplayMode_Normal)))
+-	{
+-		this->_engineMain->RbAbortDirect2D3DAndMaterialize(l);
+-	}
+-	else if (isDisplayCaptureNeeded && CurrentRenderer->IsDisplayDeferred())
++	else
+ 	{
+-		CurrentRenderer->EndDisplayDeferral();
++		if (gRbMetalDirect2D3D.captureActive != 0)
++		{
++			const IOREG_DISPCAPCNT &capReg = this->_engineMain->GetIORegisterMap().DISPCAPCNT;
++			const GPUDisplayMode mainMode = this->_engineMain->GetDisplayOutputModeAtLine(l);
++			const bool capStillValid = isDisplayCaptureNeeded &&
++			                           (capReg.CaptureSrc == 0) &&
++			                           (capReg.CaptureSize == DisplayCaptureSize_256x192) &&
++			                           (capReg.VRAMWriteOffset == 0) &&
++			                           (capReg.VRAMWriteBlock == gRbMetalDirect2D3D.captureWriteBlock) &&
++			                           (((capReg.SrcA != 0) ? 1 : 0) == gRbMetalDirect2D3D.captureSrc3DOnly) &&
++			                           ((gRbMetalDirect2D3D.captureSrc3DOnly != 0) || (mainMode == GPUDisplayMode_Normal));
++			if (!capStillValid)
++			{
++				this->_engineMain->RbAbortDirect2D3DAndMaterialize(l);
++			}
++		}
++		if (gRbMetalDirect2D3D.engine[0].eligible != 0)
++		{
++			const GPUDisplayMode mainMode = this->_engineMain->GetDisplayOutputModeAtLine(l);
++			const bool needMainAbort = (isDisplayCaptureNeeded && (gRbMetalDirect2D3D.captureActive == 0)) ||
++			                           (!isFramebufferRenderNeeded[GPUEngineID_Main] && ((gRbMetalDirect2D3D.captureActive == 0) || (gRbMetalDirect2D3D.captureSrc3DOnly != 0))) ||
++			                           ((mainMode != GPUDisplayMode_Normal) && (mainMode != GPUDisplayMode_VRAM)) ||
++			                           ((gRbMetalDirect2D3D.engine[0].used != 0) && (gRbMetalDirect2D3D.engine[0].isVramDisplayMode == 0) && (mainMode != GPUDisplayMode_Normal)) ||
++			                           ((gRbMetalDirect2D3D.engine[0].used != 0) && (gRbMetalDirect2D3D.engine[0].isVramDisplayMode != 0) && (mainMode != GPUDisplayMode_VRAM));
++			if (needMainAbort)
++			{
++				this->_engineMain->RbAbortDirect2D3DAndMaterialize(l);
++			}
++		}
++		if ((gRbMetalDirect2D3D.engine[1].eligible != 0) &&
++		    (!isFramebufferRenderNeeded[GPUEngineID_Sub] || (this->_engineSub->GetDisplayOutputModeAtLine(l) != GPUDisplayMode_Normal)))
++		{
++			this->_engineSub->RbAbortDirectVramAndMaterialize(l);
++		}
++		if (isDisplayCaptureNeeded && (gRbMetalDirect2D3D.captureActive == 0) && CurrentRenderer->IsDisplayDeferred())
++		{
++			CurrentRenderer->EndDisplayDeferral();
++		}
+ 	}
+ 	
+ 	if ( (isFramebufferRenderNeeded[GPUEngineID_Main] || isDisplayCaptureNeeded) && !this->_willFrameSkip )
+@@ -12353,7 +12951,12 @@ void GPUSubsystem::RenderLine(const size_t l)
+ 		}
+ #endif
+ 		
+-		if ( (need3DCaptureFramebuffer || need3DDisplayFramebuffer) && !CurrentRenderer->IsDisplayDeferred() && (gRbMetalDirect2D3D.frameEligible == 0) )
++		const bool cpuNeeds3DDisplay = this->_engineMain->WillRender3DLayer() &&
++		                               (gRbMetalDirect2D3D.engine[0].eligible == 0) &&
++		                               ((this->_engineMain->GetDisplayOutputModeAtLine(l) == GPUDisplayMode_Normal) ||
++		                                (isDisplayCaptureNeeded && (this->_engineMain->GetIORegisterMap().DISPCAPCNT.SrcA == 0)));
++		const bool cpuNeeds3DCapture = need3DCaptureFramebuffer && (gRbMetalDirect2D3D.captureActive == 0);
++		if ( (cpuNeeds3DCapture || cpuNeeds3DDisplay) && !CurrentRenderer->IsDisplayDeferred() )
+ 		{
+ 			if (gRbMetalEnsureCpuReadbackFn != NULL)
+ 			{
+@@ -12469,31 +13072,40 @@ void GPUSubsystem::RenderLine(const size_t l)
+ 			this->_engineMain->UpdateMasterBrightnessDisplayInfo(this->_displayInfo);
+ 			this->_engineSub->UpdateMasterBrightnessDisplayInfo(this->_displayInfo);
+ 
+-			if ((gRbMetalDirect2D3D.frameEligible != 0) && (gRbMetalDirect2D3D.frameUsed3D != 0) && (gRbMetalDirect2D3D.frameAborted == 0))
++			bool anyDirectUsed = (gRbMetalDirect2D3D.captureActive != 0) && (gRbMetalDirect2D3D.engine[0].aborted == 0);
++			for (size_t eid = 0; eid < 2; eid++)
+ 			{
+-				const NDSDisplayID dID = (NDSDisplayID)gRbMetalDirect2D3D.targetDisplayID;
+-				for (size_t y = 0; y < GPU_FRAMEBUFFER_NATIVE_HEIGHT; y++)
++				RbMetalDirectPlane &pl = gRbMetalDirect2D3D.engine[eid];
++				if ((pl.eligible != 0) && (pl.used != 0) && (pl.aborted == 0))
+ 				{
+-					const u8 mbMode = this->_displayInfo.masterBrightnessMode[dID][y];
+-					const u8 mbInt = this->_displayInfo.masterBrightnessIntensity[dID][y];
+-					RbMetalDirectLine3D &ln = gRbMetalDirect2D3D.line3D[y];
+-					ln.flags &= (uint8_t)~(RB_METAL_DIRECT_LINE_MASTER_UP | RB_METAL_DIRECT_LINE_MASTER_DOWN);
+-					ln.masterFactor = 0;
+-					if (mbInt != 0)
++					const NDSDisplayID dID = (NDSDisplayID)pl.targetDisplayID;
++					for (size_t y = 0; y < GPU_FRAMEBUFFER_NATIVE_HEIGHT; y++)
+ 					{
+-						if (mbMode == GPUMasterBrightMode_Up)
+-						{
+-							ln.flags |= RB_METAL_DIRECT_LINE_MASTER_UP;
+-							ln.masterFactor = (mbInt >= 16u) ? 16u : mbInt;
+-						}
+-						else if (mbMode == GPUMasterBrightMode_Down)
++						const u8 mbMode = this->_displayInfo.masterBrightnessMode[dID][y];
++						const u8 mbInt = this->_displayInfo.masterBrightnessIntensity[dID][y];
++						RbMetalDirectLine3D &ln = pl.line[y];
++						ln.flags &= (uint8_t)~(RB_METAL_DIRECT_LINE_MASTER_UP | RB_METAL_DIRECT_LINE_MASTER_DOWN);
++						ln.masterFactor = 0;
++						if (mbInt != 0)
+ 						{
+-							ln.flags |= RB_METAL_DIRECT_LINE_MASTER_DOWN;
+-							ln.masterFactor = (mbInt >= 16u) ? 16u : mbInt;
++							if (mbMode == GPUMasterBrightMode_Up)
++							{
++								ln.flags |= RB_METAL_DIRECT_LINE_MASTER_UP;
++								ln.masterFactor = (mbInt >= 16u) ? 16u : mbInt;
++							}
++							else if (mbMode == GPUMasterBrightMode_Down)
++							{
++								ln.flags |= RB_METAL_DIRECT_LINE_MASTER_DOWN;
++								ln.masterFactor = (mbInt >= 16u) ? 16u : mbInt;
++							}
+ 						}
+ 					}
++					this->_displayInfo.needApplyMasterBrightness[dID] = false;
++					anyDirectUsed = true;
+ 				}
+-				this->_displayInfo.needApplyMasterBrightness[dID] = false;
++			}
++			if (anyDirectUsed)
++			{
+ 				gRbMetalDirect2D3D.directFrames++;
+ 			}
+ 			else if (this->_displayInfo.didPerformCustomRender[NDSDisplayID_Main] || this->_displayInfo.didPerformCustomRender[NDSDisplayID_Touch])
+@@ -12741,10 +13353,7 @@ void GPUSubsystem::SaveState(EMUFILE &os)
+ bool GPUSubsystem::LoadState(EMUFILE &is, int size)
+ {
+ 	RbLine3DInvalidateAll(); // RewindBox: buffers loaded (RbLine3DRecord)
+-	gRbMetalDirect2D3D.frameEligible = 0;
+-	gRbMetalDirect2D3D.frameUsed3D = 0;
+-	gRbMetalDirect2D3D.frameAborted = 0;
+-	gRbMetalDirect2D3D.fallbackCooldown = 0;
++	RbClearDirectState(true);
+ 	u32 version;
+ 	
+ 	//sigh.. shouldve used a new version number
+diff --git a/desmume/src/GPU.h b/desmume/src/GPU.h
+index ba5edb4..0d92ca6 100644
+--- a/desmume/src/GPU.h
++++ b/desmume/src/GPU.h
+@@ -1761,6 +1761,10 @@ public:
+ 	
+ 	GPUDisplayMode GetDisplayOutputModeAtLine(const size_t l) const { return this->_currentCompositorInfo[l].renderState.displayOutputMode; }
+ 	void RbAbortDirect2D3DAndMaterialize(const size_t completedLines);
++	void RbSyncGpuVramBankNativeIfReady(const size_t blockID);
++	void RbSyncAllGpuVramBanksNativeBlocking();
++	void RbFallbackGpuVramBankToNative(const size_t blockID);
++	const u16* RbGetNativeVRAMBlockPtr(const size_t blockID) const { return this->_VRAMNativeBlockPtr[blockID]; }
+ 	
+ 	virtual void Reset();
+ 	void ResetCaptureLineStates(const size_t blockID);
+@@ -1781,6 +1785,9 @@ public:
+ 	
+ 	virtual void Reset();
+ 	
++	GPUDisplayMode GetDisplayOutputModeAtLine(const size_t l) const { return this->_currentCompositorInfo[l].renderState.displayOutputMode; }
++	void RbAbortDirectVramAndMaterialize(const size_t completedLines);
++	
+ 	template<NDSColorFormat OUTPUTFORMAT> void RenderLine(const size_t l);
+ };
+ 

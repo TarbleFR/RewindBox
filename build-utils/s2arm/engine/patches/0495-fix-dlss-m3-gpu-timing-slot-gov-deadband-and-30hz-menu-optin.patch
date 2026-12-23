@@ -1,0 +1,109 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_dlss.inc b/graphics/nvn/gfx/nvn/nvn_dlss.inc
+index 8dbd4f5c9..709deac56 100644
+--- a/graphics/nvn/gfx/nvn/nvn_dlss.inc
++++ b/graphics/nvn/gfx/nvn/nvn_dlss.inc
+@@ -696,7 +696,7 @@ static void dlss_eval(const p_dlss *d, uint32_t size) {
+                     atomic_fetch_add_explicit(&g_dlss_m3_inflight, 1, memory_order_relaxed);
+                     double gpu_sub = gpu_tag_begin(cur_frame);
+                     [cb3 addCompletedHandler:^(id<MTLCommandBuffer> b) {
+-                        gpu_tag_done(cur_frame, 0, gpu_sub, b.GPUStartTime, b.GPUEndTime);
++                        gpu_tag_done(cur_frame, 2, gpu_sub, b.GPUStartTime, b.GPUEndTime);
+                         if (b.error) {
+                             if (!atomic_exchange_explicit(&g_dlss_m3_faulted, 1, memory_order_release))
+                                 MLOG("【黄】 DLSS → Metal 3 temporal bridge error on frame %llu (%s); falling back to Metal 4 spatial scaler without stopping session",
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index b5a0b508d..be6dea50d 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -4271,7 +4271,7 @@ static void gpu_frame_over(uint64_t f, uint64_t busy, double at) {   // at = 这
+ //   GPU 跟不上 CPU（作者 M4：帧 GPU 中位 21.8 ms，屏上约 20 帧/秒）时积压越深跨度越长。帧 GPU 时间改记每份的独占时间：
+ //   结束 − max(开始, 本队列上一份结束)，每个时刻在一条队列上只算一次。真挂死（GPU 真跑满 1 秒以上）独占时间同样过门，照停、不更慢
+ static _Atomic uint64_t g_gpu_start_early;
+-static _Atomic uint64_t g_gpu_qend[2];   // 各队列已回报的最晚 GPU 结束（ns）：0 = 主回放 / 分段提交（g_q4 / g_q3），1 = 旧队列（gpu_tag_f）
++static _Atomic uint64_t g_gpu_qend[3];   // 各队列已回报的最晚 GPU 结束（ns）：0 = 主回放 / 分段提交（g_q4 / g_q3），1 = 旧队列（gpu_tag_f），2 = DLSS Metal 3 桥接队列（g_dlss_m3_q，patch 0495）
+ uint64_t mtl_gpu_start_early(void) { return atomic_load(&g_gpu_start_early); }
+ static void gpu_tag_done(uint64_t f, int qi, double sub, double g0, double g1) {
+     unsigned k = f % GRING;
+@@ -4293,7 +4293,8 @@ static void gpu_tag_done(uint64_t f, int qi, double sub, double g0, double g1) {
+     }
+     if (d > 0 && g0 > 0) {   // a command buffer can complete with no start time (0, while a movie's frames upload each frame in Big Brain Academy: Brain vs. Brain), and its span would be the whole clock
+         uint64_t s0 = (uint64_t)(g0 * 1e9), s1 = (uint64_t)(g1 * 1e9), v;
+-        _Atomic uint64_t *qe = &g_gpu_qend[qi & 1]; uint64_t prev = atomic_load(qe);
++        unsigned qslot = (unsigned)qi < 3u ? (unsigned)qi : 0u;
++        _Atomic uint64_t *qe = &g_gpu_qend[qslot]; uint64_t prev = atomic_load(qe);
+         while (s1 > prev && !atomic_compare_exchange_weak(qe, &prev, s1)) {}
+         uint64_t from = s0 > prev ? s0 : prev, excl = s1 > from ? s1 - from : 0;   // 本队列上一份结束之前的那段是排队，不算
+         uint64_t busy = atomic_fetch_add(&g_gpu[k].ns, excl) + excl;
+@@ -8454,18 +8455,17 @@ static int rb_menu_shader_drain_on(void) {
+     }
+     return x;
+ }
+-// RewindBox (patch 0491): 30 Hz light menu/dialogue shader drain (opt-out S2A_RB_30HZ_MENU_WARM=0).
+-// On 30 Hz titles (period >= 25 ms, e.g. Fire Emblem), static 30.0 FPS menus/shops/dialogue hold
+-// GPU=11.4-14.0 ms (34-42% of 33.3 ms budget) and SubCPU=1.4-2.4 ms, so the 60 Hz g_rb_gpu_active
+-// threshold (< 8 ms) never clears and prewarm stays frozen for the entire session. Drain strictly
+-// manifest shader stages [sfBegin..sfAllEnd) on 1 E-core QOS_CLASS_UTILITY worker (w==0) during
+-// verified 30 Hz light menus only; 60 Hz titles (period < 25 ms) are untouched.
++// RewindBox (patch 0491 / 0495): opt-in 30 Hz light menu/dialogue shader drain (S2A_RB_30HZ_MENU_WARM=1).
++// Default OFF because Segment 58 (IPA 962, Fire Emblem f=7500) proved that firing unthrottled
++// MSL compiles during active 30 Hz world-map menus (GPU ~13.9 ms < 16.5 ms) pushes MTLCompilerService
++// to 40% CPU, collapses P-cores to 1.26 GHz, and drops 132/295 frames (p50=40.33 ms, p95=133.42 ms);
++// genuine idle/2D screens (GPU < 8 ms) already drain at USER_INITIATED via rb_warm_idle_level().
+ static int rb_30hz_menu_warm_on(void) {
+     static _Atomic int v = -1;
+     int x = atomic_load_explicit(&v, memory_order_relaxed);
+     if (x < 0) {
+         const char *e = getenv("S2A_RB_30HZ_MENU_WARM");
+-        x = !(e && !strcmp(e, "0"));
++        x = (e && !strcmp(e, "1")) ? 1 : 0;
+         atomic_store_explicit(&v, x, memory_order_relaxed);
+     }
+     return x;
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 326a21af8..8daa35da9 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -443,6 +443,7 @@ int nvn_be_shutdown_session(void) {
+     rb_drs_pool_reset();
+     rb_drs_fx_reset_session();
+     dlss_m3_reset_session();
++    for (size_t i = 0; i < sizeof g_gpu_qend / sizeof g_gpu_qend[0]; i++) atomic_store_explicit(&g_gpu_qend[i], 0, memory_order_relaxed);
+     for (size_t i = 0; i < sizeof g_dlss / sizeof g_dlss[0]; i++) g_dlss[i] = nil;
+     memset(&g_rb_dlss_thermal, 0, sizeof g_rb_dlss_thermal);
+     atomic_store_explicit(&g_rb_dlss_title, 0, memory_order_relaxed);
+diff --git a/graphics/nvn/gfx/nvn/rb_memory_governor.inc b/graphics/nvn/gfx/nvn/rb_memory_governor.inc
+index 1bf287574..6fefa6d3e 100644
+--- a/graphics/nvn/gfx/nvn/rb_memory_governor.inc
++++ b/graphics/nvn/gfx/nvn/rb_memory_governor.inc
+@@ -163,7 +163,8 @@ static void rb_gov_sample(unsigned long event) {
+     // The plan a process starts with is a placeholder for readers that come
+     // before any sample: the first sample publishes what it measured, and the
+     // ten seconds of recovery apply to tiers a sample set.
+-    if (!rb_gov_measured) { rb_gov_measured = 1; before = tier; }   // RewindBox (patch 0604): once per session
++    int first_sample = !rb_gov_measured;
++    if (first_sample) { rb_gov_measured = 1; before = tier; }   // RewindBox (patch 0604): once per session
+     if (tier < before) {
+         uint64_t floor = before == RB_GOV_CRITICAL ? (1024ull << 20) : (2304ull << 20);
+         if ((room == UINT64_MAX && !valid) || room < floor || (protect_ws && metal_room < 256 * RB_WS_MIB)) rb_gov_recover_since = 0;
+@@ -182,6 +183,21 @@ static void rb_gov_sample(unsigned long event) {
+     unsigned ceiling = rb_gov_ceiling(tier,stressed);
+     unsigned mib = room == UINT64_MAX ? 64 : (unsigned)MIN((uint64_t)ceiling,MAX(16ull,(room >> 20)/8));
+     mib = MIN(ceiling,(mib / 16) * 16);
++    // RewindBox (patch 0495): apply a 32 MiB deadband on quota-bucket jitter within the same
++    // memory tier when no OS pressure event occurred (Segment 58: 1 MiB headroom swings around
++    // 3328 MiB triggered 897 [RB-MEM-GOV] oscillations between 400 and 416 MiB and repeated
++    // quota trims every 500 ms). Tier changes, pressure events, ceiling, and low buckets
++    // (<= 32 MiB) always publish immediately. Opt-out via S2A_RB_GOV_DEADBAND=0.
++    static int rb_gov_deadband = -1;
++    if (rb_gov_deadband < 0) {
++        const char *db = getenv("S2A_RB_GOV_DEADBAND");
++        rb_gov_deadband = !(db && !strcmp(db, "0"));
++    }
++    if (rb_gov_deadband && !event && !first_sample && tier == before && was_stressed == stressed) {
++        unsigned old_mib = (old & ~RB_GOV_PSO_FLOOR) >> 2;
++        unsigned diff = mib > old_mib ? mib - old_mib : old_mib - mib;
++        if (old_mib > 0 && mib != ceiling && mib > 32 && diff < 32) mib = old_mib;
++    }
+     int protect = rb_kart_option(RB_KART_HEADROOM) ||
+                   (rb_gov_all_nvn2() && rb_pacing_setting(&rb_gov_floor_option,"S2A_RB_PSO_HEADROOM"));
+     unsigned plan = rb_gov_make_plan(mib,tier,room,protect,old);

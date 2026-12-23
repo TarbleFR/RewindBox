@@ -252,7 +252,9 @@ class ByTitle(Source):
 SOURCES = {'geckoarchive': Gecko, 'duckstation': DuckStation, 'cwcheat': Source, 'lunamoo': Source,
            'psxdatacenter_v2_478': Source, 'shadow_pnach478': Source, 'pal_pnach478': Source,
            'yuki_pnach478': Source, 'weed_sheet': ByTitle, 'mighty_mo': MightyMo, 'dillonhafer_xml': Source,
-           'delta_workbook': Source, 'mister': MiSTer, 'fbneo': FBNeo}
+           'delta_workbook': Source, 'mister': MiSTer, 'fbneo': FBNeo,
+           'cwcheat_202612': Source, 'mister_202612': MiSTer, 'tlin_psp43_202612': Source,
+           'fbneo_202612': FBNeo, 'weed_sheet_202612': ByTitle, 'duckstation_202612': DuckStation}
 
 
 def locate(raw, data, encoding):

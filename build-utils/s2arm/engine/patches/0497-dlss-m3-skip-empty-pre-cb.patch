@@ -1,0 +1,145 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_dlss.inc b/graphics/nvn/gfx/nvn/nvn_dlss.inc
+index 82eafb551..621520e00 100644
+--- a/graphics/nvn/gfx/nvn/nvn_dlss.inc
++++ b/graphics/nvn/gfx/nvn/nvn_dlss.inc
+@@ -776,6 +776,7 @@ static void dlss_eval(const p_dlss *d, uint32_t size) {
+     a[8] = rec_f(pre_exp);
+     a[9] = reset; a[10] = cw; a[11] = ch; a[12] = ss != nil; a[13] = fx_mark;
+     id scaler = ss ? (id)ss : (id)ts;
++    g_cb_has_work = 1;
+     if (rec_on()) {   // 编码线程：放大器与五张图（含可选曝光图）由记录持有到调用完
+         rec_t *r = rec_put(RO_FX, 6); memcpy(r->a, a, sizeof a);
+         r->a[0] = rec_obj(scaler); r->a[1] = rec_obj(c); r->a[2] = rec_obj(ts ? dp : nil); r->a[3] = rec_obj(ts ? mv : nil); r->a[4] = rec_obj(o); r->a[5] = rec_obj(ts ? ex : nil);
+diff --git a/graphics/nvn/gfx/nvn/nvn_geometry.inc b/graphics/nvn/gfx/nvn/nvn_geometry.inc
+index 05eb1b5e5..0ccbfa410 100644
+--- a/graphics/nvn/gfx/nvn/nvn_geometry.inc
++++ b/graphics/nvn/gfx/nvn/nvn_geometry.inc
+@@ -686,6 +686,7 @@ static void geo_run_flush(void) {
+ static void geo_run_begin(void) {
+     main_barrier_reset();
+     id rd = pass_desc(); [rd setRenderTargetWidth:1]; [rd setRenderTargetHeight:1]; [rd setDefaultRasterSampleCount:1];   // as geo_draw's capture pass
++    g_cb_has_work = 1;
+     g_gr.cap = [g_cb renderCommandEncoderWithDescriptor:rd]; g_gr.cap_pso = nil; enc_full_barrier_begin(g_gr.cap);
+     enc_r_table(g_gr.cap, g_vt, MTLRenderStageVertex); enc_r_table(g_gr.cap, g_ft, MTLRenderStageFragment); g_gr.gpc = gp_lane_begin(g_gr.cap, 'P', (uint32_t)g_gr.draws);
+     rec_lane(1); g_gr.gs = [g_cb computeCommandEncoder]; enc_full_barrier_begin(g_gr.gs); enc_c_table(g_gr.gs, g_ct); g_gr.gpk = gp_lane_begin(g_gr.gs, 'K', (uint32_t)g_gr.draws); rec_lane(0);
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 33a5b5519..d98c40f70 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -2023,6 +2023,7 @@ static int rb_current_tile_policy(void) {
+ }
+ static int rb_tbdr_bl(void) { return rb_current_tile_policy()==3; }
+ static id g_cb;
++static int g_cb_has_work;   // RewindBox (patch 0497): 1 once any encoder or MetalFX op has been recorded onto g_cb
+ static void main_barrier_reset(void);
+ static id<MTL4ComputeCommandEncoder> g_blit;
+ static NSMutableArray<dispatch_block_t> *g_commit_blocks;
+@@ -2076,6 +2077,7 @@ static uint64_t g_rb_main_cb_serial;
+ static void rb_draw_barriers_cb_begun(void);   // RewindBox (patch 0353): with the barrier state below (barrier_game)
+ static id rb_new_main_cb(void) {
+     ++g_rb_main_cb_serial;
++    g_cb_has_work = 0;
+     rb_draw_barriers_cb_begun();
+     return rec_cb_new();
+ }
+@@ -2823,6 +2825,7 @@ static inline id enc_r_begin_pass_scoped(id d, int private_clear, id<MTLTexture>
+     enc_close_blit();
+     g_half_mask_sent = -1;
+     gp_pre(d, 'R');   // Metal 3: the sample points go on the pass descriptor before the encoder is made (no-op elsewhere)
++    g_cb_has_work = 1;
+     id e = pendingZero && [g_cb isKindOfClass:DmRecCB.class]
+         ? [(DmRecCB *)g_cb rbRenderEncoder:d restoreZero:pendingZero]
+         : [g_cb renderCommandEncoderWithDescriptor:d];
+@@ -2871,6 +2874,7 @@ static inline id enc_r_begin(id d) {
+     enc_close_blit();
+     g_half_mask_sent = -1;
+     gp_pre(d, 'R');
++    g_cb_has_work = 1;
+     id e = [g_cb renderCommandEncoderWithDescriptor:d];
+     if (g_m3) m3_wait(e, 1, 0); else main_barrier_begin(e, 0, 0);
+     enc_r_table(e, g_vt, MTLRenderStageVertex); enc_r_table(e, g_ft, MTLRenderStageFragment); gp_begin(e, 'R', d); return e;
+@@ -2984,6 +2988,7 @@ static inline id enc_c_begin(MTLComputePassDescriptor *d) {
+     if (!g_rlane) geo_run_flush();
+     enc_close_blit();
+     (void)d; ubd_land_compute();
++    g_cb_has_work = 1;
+     id e;
+     if (g_m3 && gp_active() && g_gp_state < 2) {   // GPUPROF: a compute pass descriptor carries the sample points (gp_pre); the replay records the descriptor form
+         MTLComputePassDescriptor *cd = [MTLComputePassDescriptor computePassDescriptor]; gp_pre(cd, 'C');
+@@ -3071,6 +3076,7 @@ static id<MTL4ComputeCommandEncoder> blit_open_k(int cmp) {
+     if (!g_rlane) geo_run_flush();   // a geometry run's lanes go before any other encoder of the main stream (nvn_geometry.inc)
+     if (g_blit && g_m3 && g_blit_cmp != cmp) { enc_b_end(g_blit); g_blit = nil; }
+     if (!g_blit) { ser_gate();
++        g_cb_has_work = 1;
+         if (g_m3) {
+             if (cmp && gp_active() && g_gp_state < 2) {   // GPUPROF: the shared dispatch encoder samples too; a copy encoder cannot (no sample buffer attachments)
+                 MTLComputePassDescriptor *cd = [MTLComputePassDescriptor computePassDescriptor]; gp_pre(cd, 'C');
+@@ -5477,7 +5483,7 @@ uint64_t nvn_be_sub_commit(void) {
+         if (!g_rb_started || rb_piece_end_waits(&g_rb_piece)) rec_drain(); else rec_handover();   // RewindBox (patch 0337): another piece of this submit call may follow; the call's end waits (no encode thread: nothing to hand over or count)
+     }
+     g_alloc_fence[g_alloc_cur] = fence;
+-    main_barrier_reset(); g_cb = nil;
++    main_barrier_reset(); g_cb = nil; g_cb_has_work = 0;
+     g_commit_blocks = nil;
+     objc_autoreleasePoolPop(g_sub_pool); g_sub_pool = NULL;
+     wd_sub_end();
+@@ -35288,12 +35294,34 @@ static void sub_cut(void) {
+     g_cut_draw0 = g_stat_draw;
+     if (!g_cuts++) MLOG("segmented submission: first segment submitted at frame %llu pass %llu", (unsigned long long)f, (unsigned long long)g_stat_pass);
+ }
++// RewindBox (patch 0497): skip committing an empty Metal 4 command buffer before
++// the Metal 3 MTLFXTemporalScaler bridge when the current submission has not
++// recorded any GPU work yet (standalone OP_DLSS submissions). Uploads and
++// residency updates still flush before g_q4 signals the shared event.
++static int rb_dlss_skip_empty_cb_on(void) {
++    static int v = -1;
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_DLSS_SKIP_EMPTY_CB");
++        v = !(e && !strcmp(e, "0"));
++        MLOG("RewindBox (patch 0497): skip empty Metal 4 command buffer before dlss-m3 bridge: %s (S2A_RB_DLSS_SKIP_EMPTY_CB%s)",
++             v ? "on" : "off", v ? "=0 disables" : "=0");
++    }
++    return v;
++}
+ // RewindBox (patch 0396): unconditional Metal 4 segment cut used before the Metal 3
+ // MTLFXTemporalScaler bridge so all preceding render passes are committed to g_q4
+ // before g_q4 signals the shared event to g_dlss_m3_q.
+ static BOOL sub_cut_dlss(void) {
+     if (g_m3 || !g_cb || g_enc || g_rlane) return NO;
+     if (g_hoist_n || g_defer_nact || g_defer_pend || g_fz.active || g_rt_merged) return NO;
++    if (!g_cb_has_work && !g_blit && !g_npost && !g_sclk && rb_dlss_skip_empty_cb_on()) {
++        g_cut_copy = 0;
++        up_flush();
++        res_commit();
++        main_barrier_reset();
++        g_cut_draw0 = g_stat_draw;
++        return YES;
++    }
+     if (ts_on()) ts_boundary();
+     g_cut_copy = 0;
+     if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 8daa35da9..80d933190 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -316,7 +316,7 @@ int nvn_be_shutdown_session(void) {
+     memset(g_gw, 0, sizeof g_gw); g_gw_all = 0; g_gwr_live.n = 0;   // RewindBox (patch 0348): the live ranges with the page table
+     rb_ub_ranges = 0; atomic_store(&rb_ub_setting, 0);
+     rb_ub_subpage_saved = rb_ub_overlay_saved = 0;
+-    g_ixc_n = g_wide_n = g_mdx_n = g_nlc = g_lc_take_kept = 0; g_mdx_stop = NULL; g_lc_queue = NULL; g_lc_carry_sub = 0;
++    g_ixc_n = g_wide_n = g_mdx_n = g_nlc = g_lc_take_kept = 0; g_mdx_stop = NULL; g_lc_queue = NULL; g_lc_carry_sub = 0; g_cb_has_work = 0;
+     memset(&g_mdxc, 0, sizeof g_mdxc);
+     free(g_sdx); free(g_sdx_tmp); free(g_sdx_op); free(g_rtx_seq); free(g_drx_seq);
+     g_sdx = g_sdx_tmp = NULL; g_sdx_op = NULL; g_rtx_seq = g_drx_seq = NULL;
+diff --git a/graphics/nvn/gfx/nvn/nvn_tensor.inc b/graphics/nvn/gfx/nvn/nvn_tensor.inc
+index bb1502a4b..476f49085 100644
+--- a/graphics/nvn/gfx/nvn/nvn_tensor.inc
++++ b/graphics/nvn/gfx/nvn/nvn_tensor.inc
+@@ -192,6 +192,7 @@ static void tensor_standin(NvShader *cs) {
+         (void)blit(); enc_close_blit();
+     }
+     uint64_t a[15] = {0}; a[10] = rc[0]; a[11] = rc[1]; a[12] = 1;   // 输入内容宽高：有效区域（不成立 / 这一族以外 = 整张输入图）；匹配 dlss_fx_run (patch 0346)
++    g_cb_has_work = 1;
+     if (rec_on()) { rec_t *r = rec_put(RO_FX, 6); memcpy(r->a, a, sizeof a); r->a[0] = rec_obj(f->scaler); r->a[1] = rec_obj(in); r->a[2] = rec_obj(nil); r->a[3] = rec_obj(nil); r->a[4] = rec_obj(ot); r->a[5] = rec_obj(nil); }
+     else { a[0] = (uint64_t)(__bridge void *)f->scaler; a[1] = (uint64_t)(__bridge void *)in; a[4] = (uint64_t)(__bridge void *)ot; a[5] = 0; dlss_fx_run(g_cb, a); }
+     if (part) {   // 拷贝编码器开时等此前全部工作（含 MetalFX），把临时图拷到输出区域起点

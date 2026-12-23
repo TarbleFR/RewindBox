@@ -1,0 +1,125 @@
+diff --git a/ios/app.m b/ios/app.m
+index 5166b69..57ae20f 100644
+--- a/ios/app.m
++++ b/ios/app.m
+@@ -53,13 +53,14 @@ static void display_focus_publish(BOOL active) {
+     atomic_store(&display_focused, active);
+ }
+ static _Atomic int g_front_running;
++static _Atomic int g_rb_menu_paused;   // RewindBox (patch 0494): in-game menu pause holds guest execution/GPU/input
+ static void s2a_ios_suspend(int on, const char *why);
+ // 重启完成（runtime/src/session.c s2a_session_on_restart_done，启动时登记一次）：不管设置页 / 游戏 ExecuteProgram / 测试开关谁发起，
+ //   新局起来后都在这里放「重启首帧屏障」（s2a_session_guest_start_prepare 立的客体冻结 + GPU hold）。屏障防的是重建期间 App 进了后台、
+ //   新局在后台提交 GPU：所以只在 UIKit 确认前台活跃时放；不活跃就留给「回前台 / 获得焦点」那次 s2a_ios_suspend(0) 放
+ static void restart_done(unsigned generation) {
+     dispatch_async(dispatch_get_main_queue(), ^{
+-        if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive) s2a_ios_suspend(0, "重启完成");
++        if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive && !atomic_load(&g_rb_menu_paused)) s2a_ios_suspend(0, "重启完成");
+         else LOG("iOS 壳：会话 %u 重启完成，App 不在前台活跃，屏障留到回前台放", generation);
+     });
+ }
+@@ -225,7 +226,8 @@ static void s2a_ios_suspend(int on, const char *why) {
+         s2a_controller_set_foreground(0);
+         dispatch_async(dispatch_get_main_queue(), ^{
+             UIApplicationState state = UIApplication.sharedApplication.applicationState;
+-            if ((on && state == UIApplicationStateBackground) || (!on && state != UIApplicationStateBackground))
++            int want_suspend = (state == UIApplicationStateBackground) || atomic_load(&g_rb_menu_paused);
++            if ((on && want_suspend) || (!on && !want_suspend))
+                 s2a_ios_suspend(on, why);
+         });
+         return;
+@@ -652,8 +654,8 @@ static void rb_screen_capture_seen(int on, const char *how) {   // main thread:
+         display_focus_publish(NO);
+         atomic_store(&g_fg_note, now_ns()); s2a_dguard_background(0, now_ns());
+         // 回前台时可能停在失焦（浮层还在），等不到「获得焦点」：主线程下一拍状态已离开后台就放开
+-        dispatch_async(dispatch_get_main_queue(), ^{ if (UIApplication.sharedApplication.applicationState != UIApplicationStateBackground) s2a_ios_suspend(0, "回前台"); }); }];
+-    [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:nil usingBlock:^(NSNotification *n) { (void)n; display_focus_publish(UIApplication.sharedApplication.applicationState == UIApplicationStateActive); { void s2a_diag_session_fg(int); s2a_diag_session_fg(1); } s2a_ios_suspend(0, "获得焦点"); s2a_guest_run_mark(1); }];
++        dispatch_async(dispatch_get_main_queue(), ^{ if (UIApplication.sharedApplication.applicationState != UIApplicationStateBackground && !atomic_load(&g_rb_menu_paused)) s2a_ios_suspend(0, "回前台"); }); }];
++    [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:nil usingBlock:^(NSNotification *n) { (void)n; display_focus_publish(UIApplication.sharedApplication.applicationState == UIApplicationStateActive); { void s2a_diag_session_fg(int); s2a_diag_session_fg(1); } if (!atomic_load(&g_rb_menu_paused)) s2a_ios_suspend(0, "获得焦点"); s2a_guest_run_mark(1); }];
+     // RewindBox (patch 0045): the player's screenshot (side button + volume up) asks the renderer for a capture of the next frame's render targets and pass lines
+     //   (nvn_mtl.m s2a_rb_capture_request, into Documents/Diagnostics/S2Arm/captures); S2A_RB_CAPTURE=0 (RewindBox's env.txt) turns it off. One observer per process
+     { static dispatch_once_t once; dispatch_once(&once, ^{
+@@ -1149,8 +1151,39 @@ __attribute__((visibility("default"), used)) int s2a_rb_guest_resume(char *error
+     const char *no = !NSThread.isMainThread ? "not on the main thread" : !s2a_rb_guest_parked() ? "the session is not parked"
+                    : !g_rb_vc.view.window ? "the view controller is not in a window yet: present it first" : NULL;
+     if (no) { if (error && error_size) snprintf(error, error_size, "%s", no); LOG("【红】RewindBox guest: resume refused: %s", no); return -1; }
++    atomic_store(&g_rb_menu_paused, 0);
+     return s2a_rb_guest_resume_session(error, error_size);
+ }
++// RewindBox (patch 0494): pause (1) or resume (0) guest execution, Metal rendering, and controller input while RewindBox's in-game menu is open.
++int s2a_rb_guest_on(void);
++void s2a_rb_guest_clear_menu_pause(void);
++void s2a_rb_guest_clear_menu_pause(void) {
++    if (!atomic_exchange(&g_rb_menu_paused, 0)) return;
++    void (^release)(void) = ^{
++        if (UIApplication.sharedApplication.applicationState != UIApplicationStateBackground) {
++            s2a_ios_suspend(0, "RewindBox menu stop");
++            s2a_controller_set_foreground(0);
++        }
++    };
++    if (NSThread.isMainThread) release();
++    else dispatch_async(dispatch_get_main_queue(), release);
++}
++__attribute__((visibility("default"), used)) int s2a_rb_guest_set_paused(int paused) {
++    int want = paused ? 1 : 0;
++    __block int rc = 0;
++    void (^apply)(void) = ^{
++        if (!s2a_rb_guest_on() || s2a_rb_guest_session_over() || s2a_rb_guest_parked()) { rc = -1; return; }
++        if (atomic_exchange(&g_rb_menu_paused, want) == want) return;
++        if (want) {
++            s2a_ios_suspend(1, "RewindBox menu");
++        } else if (UIApplication.sharedApplication.applicationState != UIApplicationStateBackground) {
++            s2a_ios_suspend(0, "RewindBox menu resume");
++        }
++    };
++    if (NSThread.isMainThread) apply();
++    else dispatch_sync(dispatch_get_main_queue(), apply);
++    return rc;
++}
+ __attribute__((visibility("default"), used)) int s2a_rb_guest_start(char *error, size_t error_size) {
+     static int started;
+     if (error && error_size) error[0] = 0;
+@@ -1163,7 +1196,7 @@ __attribute__((visibility("default"), used)) int s2a_rb_guest_start(char *error,
+         s2a_guest_run_mark(0); s2a_rb_guest_terminating(2);
+         if (s2a_host_boot_pending()) return;
+         if (s2a_rb_guest_parked()) return;   // patch 0010: parked, the save is written and nothing runs; the process just ends
+-        s2a_controller_set_foreground(0); s2a_host_shutdown("iOS app terminating (RewindBox host)"); }];
++        atomic_store(&g_rb_menu_paused, 0); s2a_controller_set_foreground(0); s2a_host_shutdown("iOS app terminating (RewindBox host)"); }];
+     if (s2a_ios_save_management_requested()) {   // as sceneDidBecomeActive: the save manager first (over the game view), then the host
+         UIViewController *m = s2a_ios_save_manager(^{ [g_rb_vc dismissViewControllerAnimated:NO completion:^{ rb_start_host(NULL, 0); }]; });
+         m.modalPresentationStyle = UIModalPresentationFullScreen;
+diff --git a/runtime/src/rb_guest.c b/runtime/src/rb_guest.c
+index 5498f00..f89f41a 100644
+--- a/runtime/src/rb_guest.c
++++ b/runtime/src/rb_guest.c
+@@ -38,6 +38,8 @@ void s2a_host_shutdown(const char *why);      // lifecycle.c
+ extern void s2a_rb_guest_input_release(void) __attribute__((weak_import));
+ // 弱链接[host]：s2a_ios_clear_applied_graphics_settings (RewindBox: clear engine-owned global env on park before host resume profile export)
+ extern void s2a_ios_clear_applied_graphics_settings(void) __attribute__((weak_import));
++// 弱链接[host]：s2a_rb_guest_clear_menu_pause (RewindBox: patch 0494, unfreeze menu pause before park/shutdown)
++extern void s2a_rb_guest_clear_menu_pause(void) __attribute__((weak_import));
+ static void release_guest_input(void) {
+     const char *setting = getenv("S2A_RB_PARK_INPUT");
+     if (s2a_rb_guest_input_release && !(setting && !strcmp(setting, "0")))
+@@ -214,6 +216,7 @@ __attribute__((visibility("default"), used)) void s2a_rb_guest_stop(const char *
+         free((void *)dup);
+         return;
+     }
++    if (s2a_rb_guest_clear_menu_pause) s2a_rb_guest_clear_menu_pause();
+     LOG("RewindBox guest: stop requested (%s)", why);
+     // Patch 0010: park when the host can resume and the engine can rebuild in-process (S2Arm's restart retirement, no rebuild)
+     if (dup && g_cfg.session_parked && s2a_session_rebuild_supported()) {   // park_result frees dup
+diff --git a/runtime/src/rb_guest.h b/runtime/src/rb_guest.h
+index bd101b4..d0108ab 100644
+--- a/runtime/src/rb_guest.h
++++ b/runtime/src/rb_guest.h
+@@ -93,6 +93,9 @@ void *s2a_rb_guest_view_controller(void);
+ //   window (its code pages are reused, no new executable page is needed). 0 = the boot was accepted; its end comes as for a
+ //   first start (the game's frames, or session_ended on failure). -1 = refused, error holds the reason.
+ int s2a_rb_guest_resume(char *error, size_t error_size);
++// Patch 0494. Pause (1) or resume (0) guest execution, Metal rendering, and controller input while RewindBox's in-game menu is open.
++//   0 = applied; -1 = refused (not running, ended, or parked).
++int s2a_rb_guest_set_paused(int paused);
+ 
+ #ifdef __cplusplus
+ }

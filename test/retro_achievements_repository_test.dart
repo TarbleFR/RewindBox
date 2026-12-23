@@ -278,5 +278,40 @@ void main() {
       expect(result!.game.romPath, '/roms/nes/a.nes');
       expect(result.game.systemFolderName, 'nes');
     });
+
+    test('hash lookup queries use NOCASE indexes and bounded cache invalidates on clear', () async {
+      await SqliteService.ensureHotQueryIndexesForTesting(db);
+
+      final planByHash = await db.rawQuery(
+        'EXPLAIN QUERY PLAN SELECT game_id FROM app_ra_game_list WHERE hash COLLATE NOCASE = ? LIMIT 1',
+        ['deadbeef'],
+      );
+      final planByConsoleHash = await db.rawQuery(
+        'EXPLAIN QUERY PLAN SELECT game_id FROM app_ra_game_list WHERE hash COLLATE NOCASE = ? AND console_id = ? LIMIT 1',
+        ['deadbeef', '18'],
+      );
+
+      final hashDetail = planByHash.map((r) => r['detail'].toString()).join(' | ');
+      final consoleHashDetail =
+          planByConsoleHash.map((r) => r['detail'].toString()).join(' | ');
+      expect(hashDetail, contains('USING INDEX'));
+      expect(consoleHashDetail, contains('USING INDEX'));
+
+      await db.execute(
+        "INSERT INTO app_ra_game_list (hash, game_id, console_id, console_name, title) VALUES ('AbCdEf01', 9001, '18', 'Nintendo DS', 'DS Probe')",
+      );
+      expect(await RetroAchievementsRepository.findGameIdByHash('abcdef01'), 9001);
+      expect(await RetroAchievementsRepository.getGameIdByHash('ABCDEF01', '18'), 9001);
+
+      // Update DB directly without clearing cache -> cached hit stays 9001 until cleared.
+      await db.execute(
+        "UPDATE app_ra_game_list SET game_id = 9002 WHERE hash = 'AbCdEf01'",
+      );
+      expect(await RetroAchievementsRepository.findGameIdByHash('abcdef01'), 9001);
+
+      RetroAchievementsRepository.clearHashLookupCache();
+      expect(await RetroAchievementsRepository.findGameIdByHash('abcdef01'), 9002);
+      expect(await RetroAchievementsRepository.getGameIdByHash('abcdef01', '18'), 9002);
+    });
   });
 }

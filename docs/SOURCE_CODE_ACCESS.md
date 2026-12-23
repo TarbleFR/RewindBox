@@ -10,8 +10,6 @@ and [delivery record](evidence/rewind721/delivery.json).
 The [engine index](LEGAL_AND_CREDITS.md#engine-licenses) describes the
 development branch. The audits below apply to the versions they name.
 
-See also the [license and source checks for Build 721](LICENSE_REVIEW_0.0.11.md).
-
 ## Published Build 530: exact sources to inspect
 
 This section covers [**fix 0.0.9 / Build 530**](https://github.com/TarbleFR/RewindBox/releases/tag/0.0.9-fix.1).

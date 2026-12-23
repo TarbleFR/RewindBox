@@ -1,0 +1,721 @@
+diff --git a/desmume/src/GPU.cpp b/desmume/src/GPU.cpp
+index 7ac328a..a655364 100644
+--- a/desmume/src/GPU.cpp
++++ b/desmume/src/GPU.cpp
+@@ -3742,6 +3742,19 @@ FORCEINLINE void GPUEngineBase::_PixelUnknownEffectWithMask16_SSE2(GPUEngineComp
+ #ifdef ENABLE_SSSE3
+ 	dstTargetBlendEnableMask = _mm_shuffle_epi8(compInfo.renderState.dstBlendEnable_SSSE3, dstLayerID);
+ 	dstTargetBlendEnableMask = _mm_xor_si128( _mm_cmpeq_epi8(dstTargetBlendEnableMask, _mm_setzero_si128()), _mm_set1_epi32(0xFFFFFFFF) );
++#elif defined(RB_GPU_SSE2_NEON)
++	{
++		const uint8_t rbDstTbl[16] = {
++			(uint8_t)(compInfo.renderState.dstBlendEnable[GPULayerID_BG0]      ? 0xFFu : 0u),
++			(uint8_t)(compInfo.renderState.dstBlendEnable[GPULayerID_BG1]      ? 0xFFu : 0u),
++			(uint8_t)(compInfo.renderState.dstBlendEnable[GPULayerID_BG2]      ? 0xFFu : 0u),
++			(uint8_t)(compInfo.renderState.dstBlendEnable[GPULayerID_BG3]      ? 0xFFu : 0u),
++			(uint8_t)(compInfo.renderState.dstBlendEnable[GPULayerID_OBJ]      ? 0xFFu : 0u),
++			(uint8_t)(compInfo.renderState.dstBlendEnable[GPULayerID_Backdrop] ? 0xFFu : 0u),
++			0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u
++		};
++		dstTargetBlendEnableMask = rb_m_u8(vqtbl1q_u8(vld1q_u8(rbDstTbl), rb_u8(dstLayerID)));
++	}
+ #else
+ 	dstTargetBlendEnableMask =                                        _mm_and_si128(_mm_cmpeq_epi8(dstLayerID, _mm_set1_epi8(GPULayerID_BG0)), compInfo.renderState.dstBlendEnable_SSE2[GPULayerID_BG0]);
+ 	dstTargetBlendEnableMask = _mm_or_si128(dstTargetBlendEnableMask, _mm_and_si128(_mm_cmpeq_epi8(dstLayerID, _mm_set1_epi8(GPULayerID_BG1)), compInfo.renderState.dstBlendEnable_SSE2[GPULayerID_BG1]) );
+@@ -3797,6 +3810,10 @@ FORCEINLINE void GPUEngineBase::_PixelUnknownEffectWithMask16_SSE2(GPUEngineComp
+ 		case ColorEffect_IncreaseBrightness:
+ 		{
+ 			const __m128i brightnessMask8 = _mm_andnot_si128( forceDstTargetBlendMask, _mm_and_si128(srcEffectEnableMask, _mm_cmpeq_epi8(colorEffect_vec128, _mm_set1_epi8(ColorEffect_IncreaseBrightness))) );
++#ifdef RB_GPU_SSE2_NEON
++			if (vmaxvq_u8(rb_u8(brightnessMask8)) != 0)
++#endif
++			{
+ 			const __m128i brightnessMask16[2] = {_mm_unpacklo_epi8(brightnessMask8, brightnessMask8), _mm_unpackhi_epi8(brightnessMask8, brightnessMask8)};
+ 			
+ 			if (OUTPUTFORMAT == NDSColorFormat_BGR555_Rev)
+@@ -3816,12 +3833,17 @@ FORCEINLINE void GPUEngineBase::_PixelUnknownEffectWithMask16_SSE2(GPUEngineComp
+ 				tmpSrc[2] = _mm_blendv_epi8( tmpSrc[2], this->_ColorEffectIncreaseBrightness<OUTPUTFORMAT>(tmpSrc[2], evy_vec128), brightnessMask32[2] );
+ 				tmpSrc[3] = _mm_blendv_epi8( tmpSrc[3], this->_ColorEffectIncreaseBrightness<OUTPUTFORMAT>(tmpSrc[3], evy_vec128), brightnessMask32[3] );
+ 			}
++			}
+ 			break;
+ 		}
+ 			
+ 		case ColorEffect_DecreaseBrightness:
+ 		{
+ 			const __m128i brightnessMask8 = _mm_andnot_si128( forceDstTargetBlendMask, _mm_and_si128(srcEffectEnableMask, _mm_cmpeq_epi8(colorEffect_vec128, _mm_set1_epi8(ColorEffect_DecreaseBrightness))) );
++#ifdef RB_GPU_SSE2_NEON
++			if (vmaxvq_u8(rb_u8(brightnessMask8)) != 0)
++#endif
++			{
+ 			const __m128i brightnessMask16[2] = {_mm_unpacklo_epi8(brightnessMask8, brightnessMask8), _mm_unpackhi_epi8(brightnessMask8, brightnessMask8)};
+ 			
+ 			if (OUTPUTFORMAT == NDSColorFormat_BGR555_Rev)
+@@ -3841,6 +3863,7 @@ FORCEINLINE void GPUEngineBase::_PixelUnknownEffectWithMask16_SSE2(GPUEngineComp
+ 				tmpSrc[2] = _mm_blendv_epi8( tmpSrc[2], this->_ColorEffectDecreaseBrightness<OUTPUTFORMAT>(tmpSrc[2], evy_vec128), brightnessMask32[2] );
+ 				tmpSrc[3] = _mm_blendv_epi8( tmpSrc[3], this->_ColorEffectDecreaseBrightness<OUTPUTFORMAT>(tmpSrc[3], evy_vec128), brightnessMask32[3] );
+ 			}
++			}
+ 			break;
+ 		}
+ 			
+@@ -3850,10 +3873,14 @@ FORCEINLINE void GPUEngineBase::_PixelUnknownEffectWithMask16_SSE2(GPUEngineComp
+ 	
+ 	// Render the pixel using the selected color effect.
+ 	const __m128i blendMask8 = _mm_or_si128( forceDstTargetBlendMask, _mm_and_si128(_mm_and_si128(srcEffectEnableMask, dstTargetBlendEnableMask), _mm_cmpeq_epi8(colorEffect_vec128, _mm_set1_epi8(ColorEffect_Blend))) );
+-	const __m128i blendMask16[2] = {_mm_unpacklo_epi8(blendMask8, blendMask8), _mm_unpackhi_epi8(blendMask8, blendMask8)};
+ 	
+ 	if (OUTPUTFORMAT == NDSColorFormat_BGR555_Rev)
+ 	{
++#ifdef RB_GPU_SSE2_NEON
++		if (vmaxvq_u8(rb_u8(blendMask8)) != 0)
++#endif
++		{
++		const __m128i blendMask16[2] = {_mm_unpacklo_epi8(blendMask8, blendMask8), _mm_unpackhi_epi8(blendMask8, blendMask8)};
+ 		__m128i blendSrc16[2];
+ 		
+ 		switch (LAYERTYPE)
+@@ -3888,6 +3915,7 @@ FORCEINLINE void GPUEngineBase::_PixelUnknownEffectWithMask16_SSE2(GPUEngineComp
+ 		
+ 		tmpSrc[0] = _mm_blendv_epi8(tmpSrc[0], blendSrc16[0], blendMask16[0]);
+ 		tmpSrc[1] = _mm_blendv_epi8(tmpSrc[1], blendSrc16[1], blendMask16[1]);
++		}
+ 		
+ 		// Combine the final colors.
+ 		tmpSrc[0] = _mm_or_si128(tmpSrc[0], _mm_set1_epi16(0x8000));
+@@ -3898,6 +3926,11 @@ FORCEINLINE void GPUEngineBase::_PixelUnknownEffectWithMask16_SSE2(GPUEngineComp
+ 	}
+ 	else
+ 	{
++#ifdef RB_GPU_SSE2_NEON
++		if (vmaxvq_u8(rb_u8(blendMask8)) != 0)
++#endif
++		{
++		const __m128i blendMask16[2] = {_mm_unpacklo_epi8(blendMask8, blendMask8), _mm_unpackhi_epi8(blendMask8, blendMask8)};
+ 		__m128i blendSrc32[4];
+ 		
+ 		switch (LAYERTYPE)
+@@ -3956,12 +3989,13 @@ FORCEINLINE void GPUEngineBase::_PixelUnknownEffectWithMask16_SSE2(GPUEngineComp
+ 		                                 _mm_unpacklo_epi16(blendMask16[1], blendMask16[1]),
+ 		                                 _mm_unpackhi_epi16(blendMask16[1], blendMask16[1]) };
+ 		
+-		const __m128i alphaBits = _mm_set1_epi32((OUTPUTFORMAT == NDSColorFormat_BGR666_Rev) ? 0x1F000000 : 0xFF000000);
+-		
+ 		tmpSrc[0] = _mm_blendv_epi8(tmpSrc[0], blendSrc32[0], blendMask32[0]);
+ 		tmpSrc[1] = _mm_blendv_epi8(tmpSrc[1], blendSrc32[1], blendMask32[1]);
+ 		tmpSrc[2] = _mm_blendv_epi8(tmpSrc[2], blendSrc32[2], blendMask32[2]);
+ 		tmpSrc[3] = _mm_blendv_epi8(tmpSrc[3], blendSrc32[3], blendMask32[3]);
++		}
++
++		const __m128i alphaBits = _mm_set1_epi32((OUTPUTFORMAT == NDSColorFormat_BGR666_Rev) ? 0x1F000000 : 0xFF000000);
+ 		
+ 		tmpSrc[0] = _mm_or_si128(tmpSrc[0], alphaBits);
+ 		tmpSrc[1] = _mm_or_si128(tmpSrc[1], alphaBits);
+@@ -4819,9 +4853,56 @@ void GPUEngineBase::_CompositeLineDeferred(GPUEngineCompositorInfo &compInfo, co
+ 	}
+ }
+ 
++#ifdef RB_GPU_SSE2_NEON
++// Bit-exact ARM64 NEON 8-bit brightness and display-capture blend helpers for BGR888_Rev.
++static FORCEINLINE uint8x16_t RbVramBrightUp8(const uint8x16_t f, const uint8x8_t evy)
++{
++	const uint8x16_t inv = vsubq_u8(vdupq_n_u8(255), f);
++	const uint8x8_t lo = vshrn_n_u16(vmull_u8(vget_low_u8(inv), evy), 4);
++	const uint8x8_t hi = vshrn_n_u16(vmull_u8(vget_high_u8(inv), evy), 4);
++	return vaddq_u8(f, vcombine_u8(lo, hi));
++}
++
++static FORCEINLINE uint8x16_t RbVramBrightDown8(const uint8x16_t f, const uint8x8_t evy)
++{
++	const uint8x8_t lo = vshrn_n_u16(vmull_u8(vget_low_u8(f), evy), 4);
++	const uint8x8_t hi = vshrn_n_u16(vmull_u8(vget_high_u8(f), evy), 4);
++	return vsubq_u8(f, vcombine_u8(lo, hi));
++}
++
++static FORCEINLINE uint8x16_t RbDispCapBlendChan8(const uint8x16_t ca, const uint8x16_t cb, const uint8x8_t eva, const uint8x8_t evb)
++{
++	uint16x8_t lo = vmull_u8(vget_low_u8(ca), eva);
++	uint16x8_t hi = vmull_u8(vget_high_u8(ca), eva);
++	lo = vmlal_u8(lo, vget_low_u8(cb), evb);
++	hi = vmlal_u8(hi, vget_high_u8(cb), evb);
++	return vcombine_u8(vqshrn_n_u16(lo, 4), vqshrn_n_u16(hi, 4));
++}
++#endif
++
+ template<GPUCompositorMode COMPOSITORMODE, NDSColorFormat OUTPUTFORMAT, GPULayerType LAYERTYPE, bool WILLPERFORMWINDOWTEST>
+ void GPUEngineBase::_CompositeVRAMLineDeferred(GPUEngineCompositorInfo &compInfo, const void *__restrict vramColorPtr)
+ {
++	bool rbFillBackdropOnFail = false;
++#ifdef RB_GPU_SSE2_NEON
++	if ((OUTPUTFORMAT == NDSColorFormat_BGR888_Rev) &&
++	    (LAYERTYPE == GPULayerType_BG) &&
++	    this->isLineRenderNative[compInfo.line.indexNative] &&
++	    GPU->GetDisplayInfo().isCustomSizeRequested)
++	{
++		if (this->_asyncClearIsRunning)
++		{
++			this->RenderLineClearAsyncWaitForCustomLine(compInfo.line.indexNative);
++		}
++		compInfo.target.lineColorHead = compInfo.target.lineColorHeadCustom;
++		compInfo.target.lineLayerIDHead = compInfo.target.lineLayerIDHeadCustom;
++		this->isLineRenderNative[compInfo.line.indexNative] = false;
++		this->nativeLineRenderCount--;
++		this->_rbLayerIDCustomDirty = true;
++		rbFillBackdropOnFail = true;
++	}
++#endif
++
+ 	compInfo.target.xNative = 0;
+ 	compInfo.target.xCustom = 0;
+ 	compInfo.target.lineColor16 = (u16 *)compInfo.target.lineColorHead;
+@@ -4829,6 +4910,190 @@ void GPUEngineBase::_CompositeVRAMLineDeferred(GPUEngineCompositorInfo &compInfo
+ 	compInfo.target.lineLayerID = compInfo.target.lineLayerIDHead;
+ 	
+ 	size_t i = 0;
++
++#ifdef RB_GPU_SSE2_NEON
++	if ((OUTPUTFORMAT == NDSColorFormat_BGR888_Rev) &&
++	    ((COMPOSITORMODE == GPUCompositorMode_Copy) ||
++	     (COMPOSITORMODE == GPUCompositorMode_BrightUp) ||
++	     (COMPOSITORMODE == GPUCompositorMode_BrightDown)) &&
++	    ((compInfo.line.widthCustom % 16) == 0))
++	{
++		const size_t neonPixCount = compInfo.line.pixelCount & ~(size_t)15;
++		const u8 *__restrict winPtr = WILLPERFORMWINDOWTEST ? this->_didPassWindowTestCustom[compInfo.renderState.selectedLayerID] : NULL;
++		const uint8x16_t oneVec = vdupq_n_u8(1);
++		const uint8x16_t layerIDVec = vdupq_n_u8(compInfo.renderState.selectedLayerID);
++		const uint8x16_t backdropIDVec = vdupq_n_u8(GPULayerID_Backdrop);
++		const u32 backdrop32 = compInfo.renderState.workingBackdropColor32.color;
++		const uint32x4_t backdrop32Vec = vdupq_n_u32(backdrop32);
++		const uint32x4_t opaque32Vec = vdupq_n_u32(0xFF000000u);
++		const uint8x16_t opaque8Vec = vdupq_n_u8(0xFF);
++		const uint8x8_t evyVec = vdup_n_u8((u8)compInfo.renderState.blendEVY);
++		const uint8x16_t bdR = vdupq_n_u8((u8)(backdrop32 & 0xFFu));
++		const uint8x16_t bdG = vdupq_n_u8((u8)((backdrop32 >> 8) & 0xFFu));
++		const uint8x16_t bdB = vdupq_n_u8((u8)((backdrop32 >> 16) & 0xFFu));
++		const uint8x16_t bdA = vdupq_n_u8((u8)((backdrop32 >> 24) & 0xFFu));
++		const u32 *__restrict vram32 = (const u32 *)vramColorPtr;
++
++		for (; i < neonPixCount; i += 16, compInfo.target.xCustom += 16, compInfo.target.lineColor16 += 16, compInfo.target.lineColor32 += 16, compInfo.target.lineLayerID += 16)
++		{
++			if (compInfo.target.xCustom >= compInfo.line.widthCustom)
++			{
++				compInfo.target.xCustom -= compInfo.line.widthCustom;
++			}
++
++			u32 *__restrict dst32 = (u32 *)compInfo.target.lineColor32;
++			u8 *__restrict dstID = compInfo.target.lineLayerID;
++
++			if (COMPOSITORMODE == GPUCompositorMode_Copy)
++			{
++				const uint32x4_t p0 = vld1q_u32(vram32 + i + 0);
++				const uint32x4_t p1 = vld1q_u32(vram32 + i + 4);
++				const uint32x4_t p2 = vld1q_u32(vram32 + i + 8);
++				const uint32x4_t p3 = vld1q_u32(vram32 + i + 12);
++
++				uint8x16_t pass8;
++				if (LAYERTYPE != GPULayerType_OBJ)
++				{
++					const uint8x16_t ga01 = vuzp2q_u8(vreinterpretq_u8_u32(p0), vreinterpretq_u8_u32(p1));
++					const uint8x16_t ga23 = vuzp2q_u8(vreinterpretq_u8_u32(p2), vreinterpretq_u8_u32(p3));
++					const uint8x16_t a16 = vuzp2q_u8(ga01, ga23);
++					pass8 = vtstq_u8(a16, a16);
++					if (WILLPERFORMWINDOWTEST)
++					{
++						pass8 = vandq_u8(pass8, vceqq_u8(vld1q_u8(winPtr + compInfo.target.xCustom), oneVec));
++					}
++				}
++				else if (WILLPERFORMWINDOWTEST)
++				{
++					pass8 = vceqq_u8(vld1q_u8(winPtr + compInfo.target.xCustom), oneVec);
++				}
++				else
++				{
++					pass8 = opaque8Vec;
++				}
++
++				if (vminvq_u8(pass8) == 0xFFu)
++				{
++					vst1q_u32(dst32 + 0, vorrq_u32(p0, opaque32Vec));
++					vst1q_u32(dst32 + 4, vorrq_u32(p1, opaque32Vec));
++					vst1q_u32(dst32 + 8, vorrq_u32(p2, opaque32Vec));
++					vst1q_u32(dst32 + 12, vorrq_u32(p3, opaque32Vec));
++					vst1q_u8(dstID, layerIDVec);
++				}
++				else if (vmaxvq_u8(pass8) == 0u)
++				{
++					if (rbFillBackdropOnFail)
++					{
++						vst1q_u32(dst32 + 0, backdrop32Vec);
++						vst1q_u32(dst32 + 4, backdrop32Vec);
++						vst1q_u32(dst32 + 8, backdrop32Vec);
++						vst1q_u32(dst32 + 12, backdrop32Vec);
++						vst1q_u8(dstID, backdropIDVec);
++					}
++				}
++				else
++				{
++					const uint16x8_t m16Lo = vreinterpretq_u16_u8(vzip1q_u8(pass8, pass8));
++					const uint16x8_t m16Hi = vreinterpretq_u16_u8(vzip2q_u8(pass8, pass8));
++					const uint32x4_t m0 = vreinterpretq_u32_u16(vzip1q_u16(m16Lo, m16Lo));
++					const uint32x4_t m1 = vreinterpretq_u32_u16(vzip2q_u16(m16Lo, m16Lo));
++					const uint32x4_t m2 = vreinterpretq_u32_u16(vzip1q_u16(m16Hi, m16Hi));
++					const uint32x4_t m3 = vreinterpretq_u32_u16(vzip2q_u16(m16Hi, m16Hi));
++
++					const uint32x4_t u0 = rbFillBackdropOnFail ? backdrop32Vec : vld1q_u32(dst32 + 0);
++					const uint32x4_t u1 = rbFillBackdropOnFail ? backdrop32Vec : vld1q_u32(dst32 + 4);
++					const uint32x4_t u2 = rbFillBackdropOnFail ? backdrop32Vec : vld1q_u32(dst32 + 8);
++					const uint32x4_t u3 = rbFillBackdropOnFail ? backdrop32Vec : vld1q_u32(dst32 + 12);
++					const uint8x16_t uID = rbFillBackdropOnFail ? backdropIDVec : vld1q_u8(dstID);
++
++					vst1q_u32(dst32 + 0, vbslq_u32(m0, vorrq_u32(p0, opaque32Vec), u0));
++					vst1q_u32(dst32 + 4, vbslq_u32(m1, vorrq_u32(p1, opaque32Vec), u1));
++					vst1q_u32(dst32 + 8, vbslq_u32(m2, vorrq_u32(p2, opaque32Vec), u2));
++					vst1q_u32(dst32 + 12, vbslq_u32(m3, vorrq_u32(p3, opaque32Vec), u3));
++					vst1q_u8(dstID, vbslq_u8(pass8, layerIDVec, uID));
++				}
++			}
++			else
++			{
++				uint8x16x4_t px = vld4q_u8((const u8 *)(vram32 + i));
++				uint8x16_t pass8;
++				if (LAYERTYPE != GPULayerType_OBJ)
++				{
++					pass8 = vtstq_u8(px.val[3], px.val[3]);
++					if (WILLPERFORMWINDOWTEST)
++					{
++						pass8 = vandq_u8(pass8, vceqq_u8(vld1q_u8(winPtr + compInfo.target.xCustom), oneVec));
++					}
++				}
++				else if (WILLPERFORMWINDOWTEST)
++				{
++					pass8 = vceqq_u8(vld1q_u8(winPtr + compInfo.target.xCustom), oneVec);
++				}
++				else
++				{
++					pass8 = opaque8Vec;
++				}
++
++				if (vmaxvq_u8(pass8) == 0u)
++				{
++					if (rbFillBackdropOnFail)
++					{
++						vst1q_u32(dst32 + 0, backdrop32Vec);
++						vst1q_u32(dst32 + 4, backdrop32Vec);
++						vst1q_u32(dst32 + 8, backdrop32Vec);
++						vst1q_u32(dst32 + 12, backdrop32Vec);
++						vst1q_u8(dstID, backdropIDVec);
++					}
++					continue;
++				}
++
++				if (COMPOSITORMODE == GPUCompositorMode_BrightUp)
++				{
++					px.val[0] = RbVramBrightUp8(px.val[0], evyVec);
++					px.val[1] = RbVramBrightUp8(px.val[1], evyVec);
++					px.val[2] = RbVramBrightUp8(px.val[2], evyVec);
++				}
++				else
++				{
++					px.val[0] = RbVramBrightDown8(px.val[0], evyVec);
++					px.val[1] = RbVramBrightDown8(px.val[1], evyVec);
++					px.val[2] = RbVramBrightDown8(px.val[2], evyVec);
++				}
++				px.val[3] = opaque8Vec;
++
++				if (vminvq_u8(pass8) == 0xFFu)
++				{
++					vst4q_u8((u8 *)dst32, px);
++					vst1q_u8(dstID, layerIDVec);
++				}
++				else
++				{
++					uint8x16x4_t under;
++					uint8x16_t uID;
++					if (rbFillBackdropOnFail)
++					{
++						under.val[0] = bdR;
++						under.val[1] = bdG;
++						under.val[2] = bdB;
++						under.val[3] = bdA;
++						uID = backdropIDVec;
++					}
++					else
++					{
++						under = vld4q_u8((const u8 *)dst32);
++						uID = vld1q_u8(dstID);
++					}
++					px.val[0] = vbslq_u8(pass8, px.val[0], under.val[0]);
++					px.val[1] = vbslq_u8(pass8, px.val[1], under.val[1]);
++					px.val[2] = vbslq_u8(pass8, px.val[2], under.val[2]);
++					px.val[3] = vbslq_u8(pass8, px.val[3], under.val[3]);
++					vst4q_u8((u8 *)dst32, px);
++					vst1q_u8(dstID, vbslq_u8(pass8, layerIDVec, uID));
++				}
++			}
++		}
++	}
++#endif
+ 	
+ #ifdef RB_GPU_SSE2
+ 	const size_t ssePixCount = (compInfo.line.pixelCount - (compInfo.line.pixelCount % 16));
+@@ -4842,7 +5107,8 @@ void GPUEngineBase::_CompositeVRAMLineDeferred(GPUEngineCompositorInfo &compInfo
+ 		}
+ 		
+ 		__m128i passMask8;
+-		int passMaskValue;
++		bool didAnyPass;
++		bool didAllPixelsPass;
+ 		
+ 		if (WILLPERFORMWINDOWTEST)
+ 		{
+@@ -4850,16 +5116,18 @@ void GPUEngineBase::_CompositeVRAMLineDeferred(GPUEngineCompositorInfo &compInfo
+ 			passMask8 = _mm_cmpeq_epi8( _mm_load_si128((__m128i *)(this->_didPassWindowTestCustom[compInfo.renderState.selectedLayerID] + compInfo.target.xCustom)), _mm_set1_epi8(1) );
+ 			
+ 			// If none of the pixels within the vector pass, then reject them all at once.
+-			passMaskValue = _mm_movemask_epi8(passMask8);
+-			if (passMaskValue == 0)
++			if (rb_mask8_none(passMask8))
+ 			{
+ 				continue;
+ 			}
++			didAnyPass = true;
++			didAllPixelsPass = rb_mask8_all(passMask8);
+ 		}
+ 		else
+ 		{
+ 			passMask8 = _mm_set1_epi8(0xFF);
+-			passMaskValue = 0xFFFF;
++			didAnyPass = true;
++			didAllPixelsPass = true;
+ 		}
+ 		
+ 		__m128i src[4];
+@@ -4877,7 +5145,8 @@ void GPUEngineBase::_CompositeVRAMLineDeferred(GPUEngineCompositorInfo &compInfo
+ 					tempPassMask = _mm_cmpeq_epi8(tempPassMask, _mm_set1_epi8(1));
+ 					
+ 					passMask8 = _mm_and_si128(tempPassMask, passMask8);
+-					passMaskValue = _mm_movemask_epi8(passMask8);
++					didAnyPass = !rb_mask8_none(passMask8);
++					didAllPixelsPass = didAnyPass && rb_mask8_all(passMask8);
+ 				}
+ 				break;
+ 			}
+@@ -4898,7 +5167,8 @@ void GPUEngineBase::_CompositeVRAMLineDeferred(GPUEngineCompositorInfo &compInfo
+ 					tempPassMask = _mm_cmpeq_epi8(tempPassMask, _mm_set1_epi8(1));
+ 					
+ 					passMask8 = _mm_and_si128(tempPassMask, passMask8);
+-					passMaskValue = _mm_movemask_epi8(passMask8);
++					didAnyPass = !rb_mask8_none(passMask8);
++					didAllPixelsPass = didAnyPass && rb_mask8_all(passMask8);
+ 				}
+ 				break;
+ 			}
+@@ -4916,20 +5186,20 @@ void GPUEngineBase::_CompositeVRAMLineDeferred(GPUEngineCompositorInfo &compInfo
+ 					tempPassMask = _mm_cmpeq_epi8(tempPassMask, _mm_setzero_si128());
+ 					
+ 					passMask8 = _mm_andnot_si128(tempPassMask, passMask8);
+-					passMaskValue = _mm_movemask_epi8(passMask8);
++					didAnyPass = !rb_mask8_none(passMask8);
++					didAllPixelsPass = didAnyPass && rb_mask8_all(passMask8);
+ 				}
+ 				break;
+ 			}
+ 		}
+ 		
+ 		// If none of the pixels within the vector pass, then reject them all at once.
+-		if (passMaskValue == 0)
++		if (!didAnyPass)
+ 		{
+ 			continue;
+ 		}
+ 		
+ 		// Write out the pixels.
+-		const bool didAllPixelsPass = (passMaskValue == 0xFFFF);
+ 		this->_PixelComposite16_SSE2<COMPOSITORMODE, OUTPUTFORMAT, LAYERTYPE, WILLPERFORMWINDOWTEST>(compInfo,
+ 																									 didAllPixelsPass,
+ 																									 passMask8,
+@@ -5239,7 +5509,20 @@ void GPUEngineBase::_RenderLine_BGExtended(GPUEngineCompositorInfo &compInfo, co
+ 			}
+ 			else
+ 			{
+-				if ((OUTPUTFORMAT != NDSColorFormat_BGR888_Rev) || GPU->GetDisplayInfo().isCustomSizeRequested)
++#ifdef RB_GPU_SSE2_NEON
++				const bool rbFusedVramBackdrop = (OUTPUTFORMAT == NDSColorFormat_BGR888_Rev) &&
++				                                 GPU->GetDisplayInfo().isCustomSizeRequested &&
++				                                 this->isLineRenderNative[compInfo.line.indexNative] &&
++				                                 (compInfo.renderState.previouslyRenderedLayerID == GPULayerID_Backdrop) &&
++				                                 ((COMPOSITORMODE == GPUCompositorMode_Copy) ||
++				                                  (COMPOSITORMODE == GPUCompositorMode_BrightUp) ||
++				                                  (COMPOSITORMODE == GPUCompositorMode_BrightDown)) &&
++				                                 ((compInfo.line.widthCustom % 16) == 0) &&
++				                                 ((compInfo.line.pixelCount % 16) == 0);
++#else
++				const bool rbFusedVramBackdrop = false;
++#endif
++				if (!rbFusedVramBackdrop && ((OUTPUTFORMAT != NDSColorFormat_BGR888_Rev) || GPU->GetDisplayInfo().isCustomSizeRequested))
+ 				{
+ 					this->_TransitionLineNativeToCustom<OUTPUTFORMAT>(compInfo);
+ 				}
+@@ -6428,7 +6711,85 @@ void GPUEngineBase::_RenderLine_LayerOBJ(GPUEngineCompositorInfo &compInfo, item
+ 			if (useCustomVRAM)
+ 			{
+ 				const void *__restrict vramColorPtr = GPU->GetCustomVRAMAddressUsingMappedAddress<OUTPUTFORMAT>(this->vramBlockOBJAddress, 0);
+-				
++#ifdef RB_GPU_SSE2_NEON
++				if ((OUTPUTFORMAT == NDSColorFormat_BGR888_Rev) &&
++				    (item->nbPixelsX > 0) &&
++				    ((compInfo.line.widthCustom % 16) == 0) &&
++				    (compInfo.line.pixelCount == (compInfo.line.widthCustom * compInfo.line.renderCount)))
++				{
++					if (!this->_rbSprLineCustomReady)
++					{
++						this->_rbSprLineCustomReady = true;
++						CopyLineExpandHinted<0xFFFF, false, false, false, 2>(compInfo.line, this->_sprColor, this->_sprColorCustom);
++						CopyLineExpandHinted<0xFFFF, false, false, false, 1>(compInfo.line, this->_sprAlpha[compInfo.line.indexNative], this->_sprAlphaCustom);
++						CopyLineExpandHinted<0xFFFF, false, false, false, 1>(compInfo.line, this->_sprType[compInfo.line.indexNative], this->_sprTypeCustom);
++					}
++
++					CACHE_ALIGN u8 passNative[GPU_FRAMEBUFFER_NATIVE_WIDTH];
++					memset(passNative, 0, sizeof(passNative));
++					for (size_t i = 0; i < item->nbPixelsX; i++)
++					{
++						passNative[item->PixelsX[i]] = 1;
++					}
++					CopyLineExpandHinted<0xFFFF, false, false, false, 1>(compInfo.line, passNative, this->_rbSprPassCustom);
++
++					const size_t w = compInfo.line.widthCustom;
++					const size_t lineCount = compInfo.line.renderCount;
++					const size_t firstX = item->PixelsX[0];
++					const size_t lastX = item->PixelsX[item->nbPixelsX - 1];
++					const size_t xBegin = (size_t)_gpuDstPitchIndex[firstX] & ~(size_t)15;
++					const size_t xEnd = std::min<size_t>(w, ((size_t)_gpuDstPitchIndex[lastX] + (size_t)_gpuDstPitchCount[lastX] + 15) & ~(size_t)15);
++					const FragmentColor *__restrict vramBase = (const FragmentColor *)vramColorPtr;
++					u16 *const color16Head = (u16 *)dstColorPtr;
++					FragmentColor *const color32Head = (FragmentColor *)dstColorPtr;
++					u8 *const layerIDHead = dstLayerIDPtr;
++					const __m128i srcEffectEnableMask = compInfo.renderState.srcEffectEnable_SSE2[compInfo.renderState.selectedLayerID];
++					const u8 *__restrict passWindow = this->_didPassWindowTestCustom[GPULayerID_OBJ];
++					const u8 *__restrict enableColorEffect = this->_enableColorEffectCustom[GPULayerID_OBJ];
++
++					compInfo.target.xNative = 0;
++					for (size_t x = xBegin; x < xEnd; x += 16)
++					{
++						const __m128i idxZero = _mm_cmpeq_epi8(_mm_load_si128((__m128i *)(this->_rbSprPassCustom + x)), _mm_setzero_si128());
++						__m128i passMask8;
++						if (WILLPERFORMWINDOWTEST)
++						{
++							const __m128i winPass = _mm_cmpeq_epi8(_mm_load_si128((__m128i *)(passWindow + x)), _mm_set1_epi8(1));
++							passMask8 = _mm_andnot_si128(idxZero, winPass);
++						}
++						else
++						{
++							passMask8 = _mm_xor_si128(idxZero, _mm_set1_epi32(0xFFFFFFFF));
++						}
++						if (rb_mask8_none(passMask8))
++						{
++							continue;
++						}
++						const bool didAllPixelsPass = rb_mask8_all(passMask8);
++						compInfo.target.xCustom = x;
++						for (size_t line = 0; line < lineCount; line++)
++						{
++							const size_t offset = (line * w) + x;
++							const __m128i s0 = _mm_load_si128((__m128i *)(vramBase + offset + 0));
++							const __m128i s1 = _mm_load_si128((__m128i *)(vramBase + offset + 4));
++							const __m128i s2 = _mm_load_si128((__m128i *)(vramBase + offset + 8));
++							const __m128i s3 = _mm_load_si128((__m128i *)(vramBase + offset + 12));
++							compInfo.target.lineColor16 = color16Head + offset;
++							compInfo.target.lineColor32 = color32Head + offset;
++							compInfo.target.lineLayerID = layerIDHead + offset;
++							this->_PixelComposite16_SSE2<COMPOSITORMODE, OUTPUTFORMAT, GPULayerType_OBJ, WILLPERFORMWINDOWTEST>(compInfo,
++							                                                                                                      didAllPixelsPass,
++							                                                                                                      passMask8,
++							                                                                                                      s3, s2, s1, s0,
++							                                                                                                      srcEffectEnableMask,
++							                                                                                                      enableColorEffect + x,
++							                                                                                                      this->_sprAlphaCustom + x,
++							                                                                                                      this->_sprTypeCustom + x);
++						}
++					}
++				}
++				else
++#endif
+ 				for (size_t line = 0; line < compInfo.line.renderCount; line++)
+ 				{
+ 					compInfo.target.lineColor16 = (u16 *)dstColorPtr;
+@@ -6638,7 +6999,27 @@ void GPUEngineBase::ApplyMasterBrightness(void *dst, const size_t pixCount, cons
+ 					case NDSColorFormat_BGR666_Rev:
+ 					case NDSColorFormat_BGR888_Rev:
+ 					{
++#ifdef RB_GPU_SSE2_NEON
++						if (OUTPUTFORMAT == NDSColorFormat_BGR888_Rev)
++						{
++							const uint8x8_t vEvy = vdup_n_u8(intensityClamped);
++							const uint8x16_t vOpaque = vdupq_n_u8(0xFF);
++							const size_t neonPixCount = pixCount & ~(size_t)15;
++							u8 *__restrict dst8 = (u8 *)dst;
++							for (; i < neonPixCount; i += 16)
++							{
++								uint8x16x4_t px = vld4q_u8(dst8 + (i * 4));
++								px.val[0] = RbVramBrightUp8(px.val[0], vEvy);
++								px.val[1] = RbVramBrightUp8(px.val[1], vEvy);
++								px.val[2] = RbVramBrightUp8(px.val[2], vEvy);
++								px.val[3] = vOpaque;
++								vst4q_u8(dst8 + (i * 4), px);
++							}
++						}
++						else
++#endif
+ #ifdef RB_GPU_SSE2
++						{
+ 						const __m128i intensity_vec128 = _mm_set1_epi16(intensityClamped);
+ 						
+ 						const size_t ssePixCount = pixCount - (pixCount % 4);
+@@ -6649,6 +7030,7 @@ void GPUEngineBase::ApplyMasterBrightness(void *dst, const size_t pixCount, cons
+ 							dstColor_vec128 = _mm_or_si128(dstColor_vec128, _mm_set1_epi32((OUTPUTFORMAT == NDSColorFormat_BGR666_Rev) ? 0x1F000000 : 0xFF000000));
+ 							_mm_store_si128((__m128i *)((FragmentColor *)dst + i), dstColor_vec128);
+ 						}
++						}
+ #endif
+ 						
+ #ifdef RB_GPU_SSE2
+@@ -6726,7 +7108,27 @@ void GPUEngineBase::ApplyMasterBrightness(void *dst, const size_t pixCount, cons
+ 					case NDSColorFormat_BGR666_Rev:
+ 					case NDSColorFormat_BGR888_Rev:
+ 					{
++#ifdef RB_GPU_SSE2_NEON
++						if (OUTPUTFORMAT == NDSColorFormat_BGR888_Rev)
++						{
++							const uint8x8_t vEvy = vdup_n_u8(intensityClamped);
++							const uint8x16_t vOpaque = vdupq_n_u8(0xFF);
++							const size_t neonPixCount = pixCount & ~(size_t)15;
++							u8 *__restrict dst8 = (u8 *)dst;
++							for (; i < neonPixCount; i += 16)
++							{
++								uint8x16x4_t px = vld4q_u8(dst8 + (i * 4));
++								px.val[0] = RbVramBrightDown8(px.val[0], vEvy);
++								px.val[1] = RbVramBrightDown8(px.val[1], vEvy);
++								px.val[2] = RbVramBrightDown8(px.val[2], vEvy);
++								px.val[3] = vOpaque;
++								vst4q_u8(dst8 + (i * 4), px);
++							}
++						}
++						else
++#endif
+ #ifdef RB_GPU_SSE2
++						{
+ 						const __m128i intensity_vec128 = _mm_set1_epi16(intensityClamped);
+ 						
+ 						const size_t ssePixCount = pixCount - (pixCount % 4);
+@@ -6737,6 +7139,7 @@ void GPUEngineBase::ApplyMasterBrightness(void *dst, const size_t pixCount, cons
+ 							dstColor_vec128 = _mm_or_si128(dstColor_vec128, _mm_set1_epi32((OUTPUTFORMAT == NDSColorFormat_BGR666_Rev) ? 0x1F000000 : 0xFF000000));
+ 							_mm_store_si128((__m128i *)((FragmentColor *)dst + i), dstColor_vec128);
+ 						}
++						}
+ #endif
+ 						
+ #ifdef RB_GPU_SSE2
+@@ -7013,7 +7416,7 @@ FORCEINLINE void GPUEngineBase::_RenderLine_LayerBG_Final(GPUEngineCompositorInf
+ 	// If compositing at the native size, each pixel is composited immediately. However, if
+ 	// compositing at a custom size, pixel gathering and pixel compositing are split up into
+ 	// separate steps. If compositing at a custom size, composite the entire line now.
+-	if ( (COMPOSITORMODE != GPUCompositorMode_Debug) && (WILLDEFERCOMPOSITING || !this->isLineRenderNative[compInfo.line.indexNative] || (useCustomVRAM && (OUTPUTFORMAT == NDSColorFormat_BGR888_Rev) && !GPU->GetDisplayInfo().isCustomSizeRequested)) )
++	if ( (COMPOSITORMODE != GPUCompositorMode_Debug) && (WILLDEFERCOMPOSITING || !this->isLineRenderNative[compInfo.line.indexNative] || (useCustomVRAM && (OUTPUTFORMAT == NDSColorFormat_BGR888_Rev))) )
+ 	{
+ 		if (useCustomVRAM)
+ 		{
+@@ -9983,6 +10386,31 @@ void GPUEngineA::_RenderLine_DispCapture_Copy(const GPUEngineLineInfo &lineInfo,
+ 					case NDSColorFormat_BGR666_Rev:
+ 					case NDSColorFormat_BGR888_Rev:
+ 					{
++#ifdef RB_GPU_SSE2_NEON
++						if (SOURCESWITCH != 0)
++						{
++							memcpy(dst, src, pixCountExt * sizeof(u32));
++							i = pixCountExt;
++						}
++						else
++						{
++							const uint32x4_t alphaVec = vdupq_n_u32(alphaBit32);
++							const u32 *__restrict s32 = (const u32 *)src;
++							u32 *__restrict d32 = (u32 *)dst;
++							const size_t neonPixCount = pixCountExt & ~(size_t)15;
++							for (; i < neonPixCount; i += 16)
++							{
++								const uint32x4_t v0 = vld1q_u32(s32 + i + 0);
++								const uint32x4_t v1 = vld1q_u32(s32 + i + 4);
++								const uint32x4_t v2 = vld1q_u32(s32 + i + 8);
++								const uint32x4_t v3 = vld1q_u32(s32 + i + 12);
++								vst1q_u32(d32 + i + 0, vorrq_u32(v0, alphaVec));
++								vst1q_u32(d32 + i + 4, vorrq_u32(v1, alphaVec));
++								vst1q_u32(d32 + i + 8, vorrq_u32(v2, alphaVec));
++								vst1q_u32(d32 + i + 12, vorrq_u32(v3, alphaVec));
++							}
++						}
++#endif
+ 						const size_t ssePixCount = pixCountExt - (pixCountExt % 4);
+ 						for (; i < ssePixCount; i += 4)
+ 						{
+@@ -10045,6 +10473,31 @@ void GPUEngineA::_RenderLine_DispCapture_Copy(const GPUEngineLineInfo &lineInfo,
+ 						case NDSColorFormat_BGR666_Rev:
+ 						case NDSColorFormat_BGR888_Rev:
+ 						{
++#ifdef RB_GPU_SSE2_NEON
++							if (SOURCESWITCH != 0)
++							{
++								memcpy(dst, src, captureLengthExt * sizeof(u32));
++								i = captureLengthExt;
++							}
++							else
++							{
++								const uint32x4_t alphaVec = vdupq_n_u32(alphaBit32);
++								const u32 *__restrict s32 = (const u32 *)src;
++								u32 *__restrict d32 = (u32 *)dst;
++								const size_t neonPixCount = captureLengthExt & ~(size_t)15;
++								for (; i < neonPixCount; i += 16)
++								{
++									const uint32x4_t v0 = vld1q_u32(s32 + i + 0);
++									const uint32x4_t v1 = vld1q_u32(s32 + i + 4);
++									const uint32x4_t v2 = vld1q_u32(s32 + i + 8);
++									const uint32x4_t v3 = vld1q_u32(s32 + i + 12);
++									vst1q_u32(d32 + i + 0, vorrq_u32(v0, alphaVec));
++									vst1q_u32(d32 + i + 4, vorrq_u32(v1, alphaVec));
++									vst1q_u32(d32 + i + 8, vorrq_u32(v2, alphaVec));
++									vst1q_u32(d32 + i + 12, vorrq_u32(v3, alphaVec));
++								}
++							}
++#endif
+ #ifdef RB_GPU_SSE2
+ 							const size_t ssePixCount = captureLengthExt - (captureLengthExt % 4);
+ 							for (; i < ssePixCount; i += 4)
+@@ -10285,6 +10738,29 @@ void GPUEngineA::_RenderLine_DispCapture_BlendToCustomDstBuffer(const void *srcA
+ 		const FragmentColor *srcB_32 = (const FragmentColor *)srcB;
+ 		FragmentColor *dst32 = (FragmentColor *)dst;
+ 		
++#ifdef RB_GPU_SSE2_NEON
++		{
++			const uint8x8_t vEva = vdup_n_u8(blendEVA);
++			const uint8x8_t vEvb = vdup_n_u8(blendEVB);
++			const size_t neonPixCount = length & ~(size_t)15;
++			const u8 *__restrict a8 = (const u8 *)srcA_32;
++			const u8 *__restrict b8 = (const u8 *)srcB_32;
++			u8 *__restrict d8 = (u8 *)dst32;
++			for (; i < neonPixCount; i += 16)
++			{
++				const uint8x16x4_t pa = vld4q_u8(a8 + (i * 4));
++				const uint8x16x4_t pb = vld4q_u8(b8 + (i * 4));
++				const uint8x16_t maskA = vtstq_u8(pa.val[3], pa.val[3]);
++				const uint8x16_t maskB = vtstq_u8(pb.val[3], pb.val[3]);
++				uint8x16x4_t out;
++				out.val[0] = RbDispCapBlendChan8(vandq_u8(pa.val[0], maskA), vandq_u8(pb.val[0], maskB), vEva, vEvb);
++				out.val[1] = RbDispCapBlendChan8(vandq_u8(pa.val[1], maskA), vandq_u8(pb.val[1], maskB), vEva, vEvb);
++				out.val[2] = RbDispCapBlendChan8(vandq_u8(pa.val[2], maskA), vandq_u8(pb.val[2], maskB), vEva, vEvb);
++				out.val[3] = vorrq_u8(maskA, maskB);
++				vst4q_u8(d8 + (i * 4), out);
++			}
++		}
++#endif
+ #ifdef RB_GPU_SSE2
+ 		const size_t ssePixCount = length - (length % 4);
+ 		for (; i < ssePixCount; i+=4)

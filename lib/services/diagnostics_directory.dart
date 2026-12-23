@@ -38,6 +38,8 @@ class DiagnosticsDirectory {
     final value = path.basename(name).toLowerCase();
     if (value.startsWith('rpcs3')) return 'PS3';
     if (value.startsWith('armsx2')) return 'PS2';
+    if (value.contains('beetle_metal') || value.contains('beetlemetal')) return 'PS1';
+    if (value.contains('desmume_metal') || value.contains('desmumemetal')) return 'NintendoDS';
     if (value.startsWith('melonx') || value.startsWith('ryujinx')) return 'Switch';
     if (value.contains('3ds') || value.startsWith('azahar')) return 'Nintendo3DS';
     if (value.startsWith('ppsspp')) return 'PSP';
@@ -47,6 +49,8 @@ class DiagnosticsDirectory {
     if (value.startsWith('controller')) return 'System/Controllers';
     if (value.startsWith('storage')) return 'System/Storage';
     if (value.contains('scraper') || value.startsWith('game-id')) return 'System/Scraper';
+    if (value.startsWith('rewind_translation')) return 'System/Translation';
+    if (value.startsWith('livedebug')) return 'System/LiveDebug';
     if (value.startsWith('libretro') || value.startsWith('retroarch')) return 'System/Libretro';
     return 'System/Application';
   }
@@ -98,7 +102,9 @@ class DiagnosticsDirectory {
         if (entity is! File) continue;
         final name = path.basename(entity.path), lower = path.basename(entity.path).toLowerCase();
         if (!(lower.endsWith('_debug.txt') || lower.endsWith('-debug.txt') || lower.startsWith('diagnostic-') ||
-            RegExp(r'^(rpcs3|armsx2|melonx|dolphin|neoswap|neoplay|libretro|controller)[^/]*\.(log|jsonl)(\.[a-z0-9]+)?$').hasMatch(lower))) continue;
+            RegExp(r'^(rpcs3|armsx2|melonx|dolphin|neoswap|neoplay|libretro|controller)[^/]*\.(log|jsonl)(\.[a-z0-9]+)?$').hasMatch(lower))) {
+          continue;
+        }
         legacy.add({'pathFromDocuments': path.relative(entity.path, from: documents.path),
           'system': categoryForFile(name), 'present': true, 'retainedInPlace': true});
       }
@@ -109,17 +115,21 @@ class DiagnosticsDirectory {
         'Switch': ['MeloNX-core.log', 'MeloNX-launch.log', 'MeloNX-performance.log', 'MeloNX-stderr.log'],
         'PS3': ['RPCS3 host, performance, timeline and load diagnostics'],
         'PS2': ['ARMSX2 host and JIT diagnostics'],
+        'PS1/BeetleMetal': ['session.log', 'previous-session.log'],
+        'NintendoDS/DesmumeMetal': ['session.log', 'previous-session.log'],
         'GameCube/Dolphin': ['per-session Dolphin journals'],
         'Wii/Dolphin': ['per-session Dolphin journals'],
         'Dolphin': ['process-wide Dolphin host journal'],
         '<console>/Libretro': ['session.log', 'previous-session.log', 'unfinished-session.log'],
         'System/Libretro': ['process-wide fatal breadcrumb; console not inferred'],
-        'System/Application': ['app.log', 'app.log.old'],
+        'System/Application': ['app.log', 'app.log.old', 'app-health.jsonl', 'app-health.jsonl.previous'],
+        'System/LiveDebug': ['leases', 'ack', 'live-telemetry.jsonl', 'metrickit-seen.json'],
         'System/NeoSwap': ['NeoSwap diagnostics'],
         'System/NeoPlay': ['NeoPlay.jsonl', 'NeoPlay.jsonl.previous'],
         'System/Storage': ['storage journals'], 'System/Controllers': ['controller_battery.log'],
         'System/Scraper': ['scraper diagnostics'],
         'System/RetroArch': ['RetroArch launch and library diagnostics'],
+        'System/Translation': ['rewind_translation_live.log', 'rewind_translation_live.log.old'],
       },
       'legacy': legacy,
       'legacyOtherContainers': [

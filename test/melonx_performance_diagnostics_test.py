@@ -137,7 +137,38 @@ with tempfile.TemporaryDirectory(prefix='melonx-performance-diagnostics-') as te
     # (applied after the guard, latest first); their gates (gc-pause-journal, gc-keepalive-dormant) bind them.
     import adapt_gc_keepalive_dormant as _dormant
     import adapt_gc_pause_journal as _pause
-    for _module in (_pause, _dormant):
+    # Core 745: adapt_collection_class's replacements (the class at the file's end, the keep-alive's registration, poll
+    # and journal line) are undone before those (applied last); its gate (collection-class) binds them.
+    import adapt_collection_class as _collection
+    # Core 745: then adapt_stall_compaction's two lines in this file (the poll and the stop request), applied after it.
+    import adapt_stall_compaction as _stall
+    # IPA 736 lot: then adapt_keepalive_memory_hold's replacements (its class, the keep-alive's decision and summary
+    # line), applied after it and undone first.
+    import adapt_keepalive_memory_hold as _hold
+    # IPA 740 lot: adapt_keepalive_hold_off's line (the keep-alive's own decision again), applied after the hold and
+    # undone before it.
+    import adapt_keepalive_hold_off as _hold_off
+    # Plan 748 rank 2: adapt_keepalive_after_ephemeral's replacements in the keep-alive (the instant of its request and two
+    # summary counts), applied last and undone first; the bgc-keepalive gate executes them.
+    import adapt_keepalive_after_ephemeral as _after
+    # After IPA 895: adapt_keepalive_no_collection's replacements in the keep-alive (no request any more), applied after
+    # it and undone first; the bgc-keepalive gate reads the final class.
+    import adapt_keepalive_no_collection as _no_collection
+    for _old, _new in reversed(_no_collection.PAIRS):
+        assert session_core.count(_new) <= 1
+        session_core = session_core.replace(_new, _old)
+    for _old, _new in reversed(_after.PAIRS):
+        assert session_core.count(_new) <= 1
+        session_core = session_core.replace(_new, _old)
+    assert session_core.count(_hold_off.LOOP_NEW) <= 1
+    session_core = session_core.replace(_hold_off.LOOP_NEW, _hold_off.LOOP_OLD)
+    for _old, _new in reversed(_hold.PAIRS):
+        assert session_core.count(_new) <= 1
+        session_core = session_core.replace(_new, _old)
+    for _old, _new in reversed(_stall.FILE_PAIRS[_stall.SESSION]):
+        assert session_core.count(_new) <= 1
+        session_core = session_core.replace(_new, _old)
+    for _module in (_collection, _pause, _dormant):
         for _old, _new in reversed(_module.PAIRS):
             assert session_core.count(_new) <= 1
             session_core = session_core.replace(_new, _old)

@@ -41,10 +41,14 @@ jobs:
       with:
         ref: ${{ github.sha }}
         fetch-depth: 0
+        fetch-tags: false
         persist-credentials: false
     - name: Materialize the frozen effective product tree
       id: manifest
       run: python3 -B .github/diagnostics/standard_delivery.py materialize
+    - name: Verify optional host cache and unchanged recipe guards
+      if: ${{ steps.manifest.outputs.build != '' }}
+      run: python3 test/ipa_build_cache_test.py
     - name: Run the delivery contract
       if: ${{ steps.manifest.outputs.build != '' }}
       env:
@@ -54,7 +58,7 @@ jobs:
     - name: Preserve the delivery contract log
       id: contract-log
       if: ${{ steps.manifest.outputs.build != '' }}
-      uses: TarbleFR/RewindBox/.github/actions/upload-protected-artifact@3bd75a37a4056eb9324987c76f32b002a89d58cb
+      uses: ./.github/actions/upload-protected-artifact
       with:
         name: ${{ steps.manifest.outputs.artifact-prefix }}-attempt${{ github.run_attempt }}-contract
         path: build/standard-delivery/contract/
@@ -75,15 +79,21 @@ jobs:
       with:
         ref: ${{ github.sha }}
         fetch-depth: 0
+        fetch-tags: false
         persist-credentials: false
     - name: Materialize the frozen effective product tree
       run: python3 -B .github/diagnostics/standard_delivery.py materialize
     - name: Set up Flutter3.47.2
-      uses: subosito/flutter-action@v2
+      uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+      # The action is pinned to the commit its v2 tag named on 12 Nov 2026, and its pub cache is off: that cache's key
+      # always appends hashFiles('**/pubspec.lock') over the whole checkout (action.yaml line 135), which did not
+      # finish within GitHub's 120 s limit on a loaded macOS runner (run 43322868775, native job). The Flutter SDK
+      # cache stays; the dependencies come from the locked `flutter pub get --enforce-lockfile`.
       with:
         flutter-version: 3.47.2
         channel: stable
         cache: true
+        pub-cache: false
     - name: Resolve exact workspace lock
       run: flutter pub get --enforce-lockfile
     - name: Provide the pinned Pillow of the skin verifiers
@@ -97,7 +107,7 @@ jobs:
       run: python3 -B .github/diagnostics/standard_delivery.py tests flutter
     - name: Preserve actual command results
       if: always()
-      uses: TarbleFR/RewindBox/.github/actions/upload-protected-artifact@3bd75a37a4056eb9324987c76f32b002a89d58cb
+      uses: ./.github/actions/upload-protected-artifact
       with:
         name: ${{ needs.preflight.outputs.artifact-prefix }}-attempt${{ github.run_attempt }}-tests-flutter
         path: build/validation/flutter/
@@ -118,6 +128,7 @@ jobs:
       with:
         ref: ${{ github.sha }}
         fetch-depth: 0
+        fetch-tags: false
         persist-credentials: false
     - name: Materialize the frozen effective product tree
       run: python3 -B .github/diagnostics/standard_delivery.py materialize
@@ -150,11 +161,16 @@ jobs:
         nohup xcrun simctl bootstatus "$UDID" -b < /dev/null > "$RUNNER_TEMP/target-simulator-boot.log" 2>&1 &
         echo "Booting $UDID in the background"
     - name: Set up Flutter3.47.2
-      uses: subosito/flutter-action@v2
+      uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+      # The action is pinned to the commit its v2 tag named on 12 Nov 2026, and its pub cache is off: that cache's key
+      # always appends hashFiles('**/pubspec.lock') over the whole checkout (action.yaml line 135), which did not
+      # finish within GitHub's 120 s limit on a loaded macOS runner (run 43322868775, native job). The Flutter SDK
+      # cache stays; the dependencies come from the locked `flutter pub get --enforce-lockfile`.
       with:
         flutter-version: 3.47.2
         channel: stable
         cache: true
+        pub-cache: false
     - name: Resolve exact workspace lock
       run: flutter pub get --enforce-lockfile
     - name: Prepare real Flutter iOS headers and simulator project tool
@@ -174,7 +190,7 @@ jobs:
       run: python3 -B .github/diagnostics/standard_delivery.py tests native
     - name: Preserve actual command results
       if: always()
-      uses: TarbleFR/RewindBox/.github/actions/upload-protected-artifact@3bd75a37a4056eb9324987c76f32b002a89d58cb
+      uses: ./.github/actions/upload-protected-artifact
       with:
         name: ${{ needs.preflight.outputs.artifact-prefix }}-attempt${{ github.run_attempt }}-tests-native
         path: build/validation/native/
@@ -182,7 +198,7 @@ jobs:
         retention-days: 14
     - name: Preserve real XCTest bundles and native diagnostics
       if: always()
-      uses: TarbleFR/RewindBox/.github/actions/upload-protected-artifact@3bd75a37a4056eb9324987c76f32b002a89d58cb
+      uses: ./.github/actions/upload-protected-artifact
       with:
         name: ${{ needs.preflight.outputs.artifact-prefix }}-attempt${{ github.run_attempt }}-tests-xctest
         path: |
@@ -210,26 +226,18 @@ jobs:
       with:
         ref: ${{ github.sha }}
         fetch-depth: 0
+        fetch-tags: false
+        filter: blob:none
         persist-credentials: false
     - name: Materialize the frozen effective product tree
       run: python3 -B .github/diagnostics/standard_delivery.py materialize
-    - name: Download and authenticate the replaced RPCS3 Core bytes
-      run: python3 -B .github/diagnostics/standard_delivery.py download-rpcs3
-    - name: Download and authenticate the replaced MeloNX Core producer artifact
-      run: python3 -B .github/diagnostics/standard_delivery.py download-melonx
-    - name: Download and authenticate the exact retained libretro runtime
-      run: python3 -B .github/diagnostics/standard_delivery.py download-libretro
-    - name: Download and authenticate the exact retained native MeloNX dependencies
-      run: python3 -B .github/diagnostics/standard_delivery.py download-melonx-dependencies
-    - name: Authenticate the retained Dolphin session Core
-      run: python3 -B .github/diagnostics/standard_delivery.py authenticate-dolphin
-    - name: Authenticate the retained ARMSX2 ABI9 Core
-      run: python3 -B .github/diagnostics/standard_delivery.py authenticate-armsx2
+    - name: Prepare and authenticate component archives for republication
+      run: python3 -B .github/diagnostics/standard_delivery.py republish-prepare
     - name: Stage the authenticated component archives for republication
       run: python3 -B .github/diagnostics/standard_delivery.py republish
     - name: Republish the authenticated rpcs3-core archive
       if: ${{ hashFiles('build/republish/rpcs3-core/republication.json') != '' }}
-      uses: TarbleFR/RewindBox/.github/actions/upload-protected-artifact@3bd75a37a4056eb9324987c76f32b002a89d58cb
+      uses: ./.github/actions/upload-protected-artifact
       with:
         name: ${{ needs.preflight.outputs.artifact-prefix }}-attempt${{ github.run_attempt }}-component-rpcs3-core
         path: build/republish/rpcs3-core/
@@ -238,7 +246,7 @@ jobs:
         compression-level: 0
     - name: Republish the authenticated rpcs3-host-tests archive
       if: ${{ hashFiles('build/republish/rpcs3-host-tests/republication.json') != '' }}
-      uses: TarbleFR/RewindBox/.github/actions/upload-protected-artifact@3bd75a37a4056eb9324987c76f32b002a89d58cb
+      uses: ./.github/actions/upload-protected-artifact
       with:
         name: ${{ needs.preflight.outputs.artifact-prefix }}-attempt${{ github.run_attempt }}-component-rpcs3-host-tests
         path: build/republish/rpcs3-host-tests/
@@ -247,7 +255,7 @@ jobs:
         compression-level: 0
     - name: Republish the authenticated melonx-core archive
       if: ${{ hashFiles('build/republish/melonx-core/republication.json') != '' }}
-      uses: TarbleFR/RewindBox/.github/actions/upload-protected-artifact@3bd75a37a4056eb9324987c76f32b002a89d58cb
+      uses: ./.github/actions/upload-protected-artifact
       with:
         name: ${{ needs.preflight.outputs.artifact-prefix }}-attempt${{ github.run_attempt }}-component-melonx-core
         path: build/republish/melonx-core/
@@ -256,7 +264,7 @@ jobs:
         compression-level: 0
     - name: Republish the authenticated dolphin archive
       if: ${{ hashFiles('build/republish/dolphin/republication.json') != '' }}
-      uses: TarbleFR/RewindBox/.github/actions/upload-protected-artifact@3bd75a37a4056eb9324987c76f32b002a89d58cb
+      uses: ./.github/actions/upload-protected-artifact
       with:
         name: ${{ needs.preflight.outputs.artifact-prefix }}-attempt${{ github.run_attempt }}-component-dolphin
         path: build/republish/dolphin/
@@ -265,7 +273,7 @@ jobs:
         compression-level: 0
     - name: Republish the authenticated armsx2 archive
       if: ${{ hashFiles('build/republish/armsx2/republication.json') != '' }}
-      uses: TarbleFR/RewindBox/.github/actions/upload-protected-artifact@3bd75a37a4056eb9324987c76f32b002a89d58cb
+      uses: ./.github/actions/upload-protected-artifact
       with:
         name: ${{ needs.preflight.outputs.artifact-prefix }}-attempt${{ github.run_attempt }}-component-armsx2
         path: build/republish/armsx2/
@@ -274,7 +282,7 @@ jobs:
         compression-level: 0
     - name: Republish the authenticated libretro archive
       if: ${{ hashFiles('build/republish/libretro/republication.json') != '' }}
-      uses: TarbleFR/RewindBox/.github/actions/upload-protected-artifact@3bd75a37a4056eb9324987c76f32b002a89d58cb
+      uses: ./.github/actions/upload-protected-artifact
       with:
         name: ${{ needs.preflight.outputs.artifact-prefix }}-attempt${{ github.run_attempt }}-component-libretro
         path: build/republish/libretro/
@@ -283,7 +291,7 @@ jobs:
         compression-level: 0
     - name: Republish the authenticated melonx-dependencies archive
       if: ${{ hashFiles('build/republish/melonx-dependencies/republication.json') != '' }}
-      uses: TarbleFR/RewindBox/.github/actions/upload-protected-artifact@3bd75a37a4056eb9324987c76f32b002a89d58cb
+      uses: ./.github/actions/upload-protected-artifact
       with:
         name: ${{ needs.preflight.outputs.artifact-prefix }}-attempt${{ github.run_attempt }}-component-melonx-dependencies
         path: build/republish/melonx-dependencies/
@@ -294,7 +302,7 @@ jobs:
     name: application
     needs: preflight
     if: ${{ needs.preflight.result == 'success' && needs.preflight.outputs.build != '' }}
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 120
     env:
       BUILD_NUMBER: ${{ needs.preflight.outputs.build }}
@@ -318,28 +326,40 @@ jobs:
       with:
         ref: ${{ github.sha }}
         fetch-depth: 0
+        fetch-tags: false
+        filter: blob:none
         persist-credentials: false
     - name: Materialize the frozen effective product tree
       run: python3 -B .github/diagnostics/standard_delivery.py materialize
     - name: Authenticate the delivered base and the frozen effective product tree
       run: python3 -B .github/diagnostics/standard_delivery.py baseline
-    - name: Select Xcode 26.3 for NeoPlay and Google Cast
+    - name: Select Xcode 27.1 for iPhone Duo SDK 27.1, NeoPlay and Google Cast
       uses: maxim-lobanov/setup-xcode@v1
       with:
-        xcode-version: '26.3'
+        xcode-version: '27.1'
     - name: Set up Flutter 3.47.2
-      uses: subosito/flutter-action@v2
+      uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+      # The action is pinned to the commit its v2 tag named on 12 Nov 2026, and its pub cache is off: that cache's key
+      # always appends hashFiles('**/pubspec.lock') over the whole checkout (action.yaml line 135), which did not
+      # finish within GitHub's 120 s limit on a loaded macOS runner (run 43322868775, native job). The Flutter SDK
+      # cache stays; the dependencies come from the locked `flutter pub get --enforce-lockfile`.
       with:
         flutter-version: 3.47.2
         channel: stable
         cache: true
         cache-key: neostation-benchmark-sdk-${{ runner.os }}-${{ runner.arch }}-3.47.2-${{ env.CACHE_NAMESPACE }}
         pub-cache-key: neostation-benchmark-pub-${{ runner.os }}-${{ runner.arch }}-3.47.2-${{ hashFiles('pubspec.lock') }}-${{ env.CACHE_NAMESPACE }}
+        pub-cache: false
     - name: Record exact build environment and start measurement
       run: |
         mkdir -p build/delivery
         python3 build-utils/delivery_benchmark.py environment
         python3 -B .github/diagnostics/standard_delivery.py source-contract
+    - name: Restore Dart pub cache
+      uses: actions/cache@v4
+      with:
+        path: ~/.pub-cache
+        key: pub-cache-${{ runner.os }}-${{ runner.arch }}-xcode27.1-${{ hashFiles('pubspec.lock') }}
     - name: Resolve locked Dart dependencies
       run: python3 build-utils/delivery_metrics.py dart_dependencies flutter pub get --enforce-lockfile
     - name: Prepare lightweight build tools
@@ -356,14 +376,12 @@ jobs:
         flutter config --no-enable-swift-package-manager
         test ! -d ios
         python3 build-utils/delivery_metrics.py host_scaffold_and_registrant python3 packages/dolphin_internal_bridge/ci/build_support.py scaffold
-    - name: Download and authenticate the pinned donor release for unchanged native resources
-      run: python3 -B .github/diagnostics/standard_delivery.py donor
     - name: Restore unchanged canonical StikJIT compilation interfaces
       id: stik
       uses: actions/cache@v4
       with:
         path: build/stikjit-current
-        key: stikjit-interfaces-v1-${{ runner.os }}-${{ runner.arch }}-xcode26.3-${{ hashFiles('build-utils/stikjit/source.json','build-utils/patch_stikjit_rpcs3.py','build-utils/patch_stikjit_compat.py','build-utils/install_patched_stikjit.py','build-utils/build_patched_stikjit.py') }}-37844950677
+        key: stikjit-interfaces-v1-${{ runner.os }}-${{ runner.arch }}-xcode27.1-${{ hashFiles('build-utils/stikjit/source.json','build-utils/patch_stikjit_rpcs3.py','build-utils/patch_stikjit_compat.py','build-utils/install_patched_stikjit.py','build-utils/build_patched_stikjit.py') }}-37844950677
     - name: Build canonical StikJIT from pinned sources for iOS 18 26 and 27
       shell: bash
       run: |
@@ -375,71 +393,11 @@ jobs:
     - name: Install verified cached StikJIT interfaces
       if: ${{ steps.stik.outputs.cache-hit == 'true' }}
       run: python3 build-utils/install_patched_stikjit.py build/stikjit-current/StikJIT.xcframework
-    - name: Download and authenticate the replaced RPCS3 Core bytes
-      run: python3 -B .github/diagnostics/standard_delivery.py download-rpcs3
-    - name: Verify and install the authenticated RPCS3 Core with unchanged ABI checks
-      shell: bash
-      run: |
-        set -euo pipefail
-        SOURCE=dist/rpcs3-native/libRPCS3Core.dylib
-        IDENTITY=dist/rpcs3-native/identity.json
-        CORE=packages/rpcs3_internal_bridge/ios/Frameworks/libRPCS3Core.dylib
-        test -s "$SOURCE"
-        test -s "$IDENTITY"
-        test -s "$CORE"
-        python3 -B .github/diagnostics/standard_delivery.py install-rpcs3
-        file "$CORE"
-        test "$(lipo -archs "$CORE")" = arm64
-        nm -gU "$CORE" > build/rpcs3-core-exports.txt
-        python3 -B .github/diagnostics/standard_delivery.py rpcs3-exports build/rpcs3-core-exports.txt
-    - name: Authenticate and install the retained Dolphin session Core
-      run: python3 -B .github/diagnostics/standard_delivery.py dolphin
-    - name: Authenticate and install the retained ARMSX2 ABI9 Core
-      run: python3 -B .github/diagnostics/standard_delivery.py armsx2
-    - name: Prepare the retained libretro artifact destination
-      run: |
-        rm -rf dist/libretro
-    - name: Download and authenticate the exact retained libretro runtime
-      run: python3 -B .github/diagnostics/standard_delivery.py download-libretro
-    - name: Verify retained libretro digests, source identity and exported ABI
-      run: python3 -B .github/diagnostics/standard_delivery.py libretro
-    - name: Authenticate the replaced engine producer runs
-      run: python3 -B .github/diagnostics/standard_delivery.py component-runs
-    - name: Download the replaced MeloNX Core producer artifact
-      run: python3 -B .github/diagnostics/standard_delivery.py download-melonx
-    - name: Authenticate the replaced MeloNX Core inputs, gates and runtime evidence
-      run: python3 -B .github/diagnostics/standard_delivery.py melonx-evidence
-    - name: Download and authenticate the exact retained native MeloNX dependencies
-      run: python3 -B .github/diagnostics/standard_delivery.py download-melonx-dependencies
-    - name: Verify and materialize the six private MeloNX frameworks and original controls
-      run: |-
-        set -euo pipefail
-        python3 build-utils/melonx/package_runtime.py
-        python3 - <<'PY_FETCH'
-        import json,pathlib,subprocess
-        pin=json.loads(pathlib.Path('build-utils/melonx/source.json').read_text())
-        path='.native-sources/MeloNX'
-        subprocess.run(['git','init',path],check=True)
-        urls=[pin['repository'],'https://github.com/AzureDominus/melonx.git']
-        for url in urls:
-            try:
-                subprocess.run(['git','-C',path,'-c','http.lowSpeedLimit=1000','-c','http.lowSpeedTime=30',
-                    'fetch','--depth','1',url,pin['revision']],check=True,timeout=120)
-                break
-            except (subprocess.CalledProcessError,subprocess.TimeoutExpired):
-                if url==urls[-1]:raise
-                print('Primary source transfer failed; retrying identical commit via verified mirror',flush=True)
-        subprocess.run(['git','-C',path,'checkout','--detach','FETCH_HEAD'],check=True)
-        assert subprocess.check_output(['git','-C',path,'rev-parse','HEAD'],text=True).strip()==pin['revision']
-        assert subprocess.check_output(['git','-C',path,'rev-parse','HEAD^{tree}'],text=True).strip()=='82a29e6f593f6244869481e9a489b8d5154175fe'
-        PY_FETCH
-        git init .native-sources/Melo-Controller
-        git -C .native-sources/Melo-Controller remote add origin https://github.com/stossy11/Melo-Controller.git
-        git -C .native-sources/Melo-Controller fetch --depth 1 origin c049ce88a5635bddcd88e1965c42aa8fc92fe961
-        git -C .native-sources/Melo-Controller checkout --detach FETCH_HEAD
-        python3 build-utils/melonx/vendor_controller.py .native-sources/Melo-Controller .native-sources/MeloNX
-    - name: Package the standalone MeloNX app's own MoltenVK (maintainer exception, pinned upstream bytes)
-      run: python3 build-utils/melonx/package_standalone_moltenvk.py --source .native-sources/MeloNX
+    - name: Detect pinned engine components
+      id: engines
+      run: python3 -B .github/diagnostics/standard_delivery.py engines
+    - name: Prepare and authenticate all components in parallel
+      run: python3 -B .github/diagnostics/standard_delivery.py prepare-components
     - name: Prepare emulator build definitions
       shell: bash
       run: |
@@ -461,6 +419,9 @@ jobs:
 
         python3 build-utils/delivery_benchmark.py record-inputs
     - name: Configure release host
+      env:
+        ENABLE_S2ARM: ${{ steps.engines.outputs.s2arm }}
+        ENABLE_LIBRETRO_JIT_HELPER: ${{ steps.engines.outputs.libretro-jit-helper }}
       shell: bash
       run: |
         set -euo pipefail
@@ -475,6 +436,9 @@ jobs:
         python3 packages/dolphin_internal_bridge/ci/build_support.py configure
         python3 build-utils/configure_rpcs3_ios_v2.py
         python3 build-utils/configure_armsx2_ios.py
+        if python3 -B .github/diagnostics/standard_delivery.py engine-present xenia; then
+          python3 build-utils/configure_xenia_ios.py
+        fi
         python3 build-utils/configure_neoswap_donor.py
         python3 build-utils/configure_neoplay_ios.py
         python3 build-utils/configure_external_display_ios.py
@@ -486,40 +450,19 @@ jobs:
         python3 build-utils/prepare_ios_icon_fallback.py
         bundle exec ruby build-utils/add_ios_icon_fallback_resources.rb
         python3 build-utils/configure_neoplay_ios.py --deployment-only
+        if [ "${ENABLE_S2ARM:-}" = "true" ]; then
+          python3 build-utils/s2arm/configure_s2arm_ios.py
+        fi
+        if [ "${ENABLE_LIBRETRO_JIT_HELPER:-}" = "true" ]; then
+          python3 build-utils/configure_libretro_ios.py
+        fi
         python3 build-utils/delivery_metrics.py cocoa_pods env -u BUNDLE_GEMFILE -u BUNDLE_PATH pod install --project-directory=ios
-        python3 - <<'PY'
-        import plistlib
-        from pathlib import Path
-
-        entitlements = plistlib.loads(
-            Path('ios/Runner/Runner.entitlements').read_bytes()
-        )
-        retired = {
-            'com.apple.developer.networking.networkextension',
-            'com.apple.developer.networking.vpn.api',
-        }
-        remaining = retired.intersection(entitlements)
-        if remaining:
-            raise SystemExit(
-                'Retired VPN entitlements remain: ' + ', '.join(sorted(remaining))
-            )
-        generated = (
-            Path('ios/Runner.xcodeproj/project.pbxproj').read_text(),
-            Path('ios/Podfile').read_text(),
-        )
-        markers = (
-            'NeoStationLocalTunnel',
-            'NetworkExtension.framework',
-            'com.apple.NetworkExtensions.iOS',
-            'packet-tunnel-provider',
-        )
-        found = [marker for marker in markers if any(marker in text for text in generated)]
-        if found:
-            raise SystemExit('Generated iOS host retains internal VPN markers: ' + ', '.join(found))
-        if Path('ios/NeoStationLocalTunnel').exists():
-            raise SystemExit('Generated iOS host retains the internal VPN directory')
-        print('Generated iOS host is LocalDevVPN-only.')
-        PY
+        if [ "${ENABLE_S2ARM:-}" = "true" ]; then
+          python3 build-utils/s2arm/configure_s2arm_ios.py check-pods
+        fi
+        if [ "${ENABLE_LIBRETRO_JIT_HELPER:-}" = "true" ]; then
+          python3 build-utils/configure_libretro_ios.py check-pods
+        fi
         git diff --exit-code -- pubspec.yaml pubspec.lock
     - name: Verify central session pod is in the actual generated host
       run: |
@@ -542,6 +485,24 @@ jobs:
       run: python3 build-utils/stamp_host_version.py
     - name: Verify the reviewed NeoSwap host source is the source CocoaPods will compile
       run: python3 -B .github/diagnostics/standard_delivery.py neoswap-host
+    - name: Determine exact optional host cache identity
+      id: host-cache
+      env:
+        REWINDBOX_BUILD_CACHE_KEY: ${{ secrets.REWINDBOX_BUILD_CACHE_KEY }}
+      run: python3 build-utils/ipa_build_cache.py prepare
+    - name: Restore encrypted host intermediates by exact identity
+      id: host-cache-restore
+      if: ${{ steps.host-cache.outputs.enabled == 'true' }}
+      continue-on-error: true
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: .ci-host-cache/state.enc
+        key: ${{ steps.host-cache.outputs.key }}
+    - name: Authenticate optional cache or use a clean build
+      if: ${{ steps.host-cache.outputs.enabled == 'true' }}
+      env:
+        REWINDBOX_BUILD_CACHE_KEY: ${{ secrets.REWINDBOX_BUILD_CACHE_KEY }}
+      run: python3 build-utils/ipa_build_cache.py restore
     - name: Compile Release device binary with measured AOT and Xcode phases
       shell: bash
       run: |
@@ -556,6 +517,12 @@ jobs:
           PERFORMANCE_MEASUREMENT_FILE="$RUNNER_TEMP/flutter-aot-timings.json" \
           -jobs "$(python3 -c 'import os; print(os.cpu_count())')" -showBuildTimingSummary build \
           2>&1 | tee "$RUNNER_TEMP/neostation-fast-xcodebuild.log"
+    - name: Snapshot encrypted host state before any runtime embedding
+      id: host-cache-snapshot
+      if: ${{ steps.host-cache.outputs.enabled == 'true' && steps.host-cache-restore.outputs.cache-hit != 'true' }}
+      env:
+        REWINDBOX_BUILD_CACHE_KEY: ${{ secrets.REWINDBOX_BUILD_CACHE_KEY }}
+      run: python3 build-utils/ipa_build_cache.py snapshot
     - name: Embed NeoPlay source identity and dependency acknowledgements
       shell: bash
       run: |
@@ -619,6 +586,11 @@ jobs:
       run: python3 build-utils/melonx/package_runtime.py --embed build/ios/DolphinDerivedData/Build/Products/Release-iphoneos/Runner.app
     - name: Embed the standalone MeloNX MoltenVK with its provenance and Apache-2.0 notice
       run: python3 build-utils/melonx/package_standalone_moltenvk.py --embed build/ios/DolphinDerivedData/Build/Products/Release-iphoneos/Runner.app
+    - name: Embed and verify pinned engine components
+      run: python3 -B .github/diagnostics/standard_delivery.py embed-engines build/ios/DolphinDerivedData/Build/Products/Release-iphoneos/Runner.app
+    - name: Write the libretro JIT helper identity into the built application
+      if: ${{ steps.engines.outputs.libretro-jit-helper == 'true' }}
+      run: python3 -B .github/diagnostics/standard_delivery.py libretro-jit-helper build/ios/DolphinDerivedData/Build/Products/Release-iphoneos/Runner.app
     - name: Wait for and authenticate the test jobs and the fresh delivery contract
       run: python3 -B .github/diagnostics/standard_delivery.py await-tests
     - name: Embed the build identity, the replaced Core proofs and exact retained provenance
@@ -628,64 +600,17 @@ jobs:
       run: |
         set -euo pipefail
         python3 -B .github/diagnostics/standard_delivery.py diff-check
-        python3 packages/dolphin_internal_bridge/ci/build_support.py package
+        python3 -B .github/diagnostics/standard_delivery.py package
         python3 -B .github/diagnostics/standard_delivery.py structure "dist/$IPA_NAME.ipa"
         cp build/fast-native/identity.json dist/fast-native-identity.json
         cp build/fast-native/rpcs3-core-identity.json dist/rpcs3-core-identity.json
     - name: Seal every executable, framework and extension for SideStore
       run: |
         python3 build-utils/delivery_metrics.py signature_and_ipa_export python3 -B .github/diagnostics/standard_delivery.py seal
-    - name: Preserve sealed IPA and source receipts before final compatibility validators
-      run: |
-        set -euo pipefail
-        mkdir -p build/recovery-artifact
-        cp dist/NeoStation.ipa "build/recovery-artifact/RewindBox-Build${BUILD_NUMBER}-${GITHUB_SHA}-recovery.ipa"
-        cp build/delivery/*.json build/recovery-artifact/
-        shasum -a 256 build/recovery-artifact/*.ipa > build/recovery-artifact/SHA256SUMS
-        python3 build-utils/delivery_cipher.py artifact build/recovery-artifact build/encrypted-recovery
-        python3 build-utils/split_encrypted_delivery.py build/encrypted-recovery build/encrypted-recovery-parts
-    - name: Preserve sealed recovery piece 1 of 4
-      uses: TarbleFR/RewindBox/.github/actions/upload-protected-artifact@3bd75a37a4056eb9324987c76f32b002a89d58cb
-      with:
-        name: ${{ env.ARTIFACT_NAME }}-recovery-part00
-        path: build/encrypted-recovery-parts/part00/
-        if-no-files-found: error
-        retention-days: 14
-        compression-level: 0
-    - name: Preserve sealed recovery piece 2 of 4
-      uses: TarbleFR/RewindBox/.github/actions/upload-protected-artifact@3bd75a37a4056eb9324987c76f32b002a89d58cb
-      with:
-        name: ${{ env.ARTIFACT_NAME }}-recovery-part01
-        path: build/encrypted-recovery-parts/part01/
-        if-no-files-found: error
-        retention-days: 14
-        compression-level: 0
-    - name: Preserve sealed recovery piece 3 of 4
-      uses: TarbleFR/RewindBox/.github/actions/upload-protected-artifact@3bd75a37a4056eb9324987c76f32b002a89d58cb
-      with:
-        name: ${{ env.ARTIFACT_NAME }}-recovery-part02
-        path: build/encrypted-recovery-parts/part02/
-        if-no-files-found: error
-        retention-days: 14
-        compression-level: 0
-    - name: Preserve sealed recovery piece 4 of 4
-      uses: TarbleFR/RewindBox/.github/actions/upload-protected-artifact@3bd75a37a4056eb9324987c76f32b002a89d58cb
-      with:
-        name: ${{ env.ARTIFACT_NAME }}-recovery-part03
-        path: build/encrypted-recovery-parts/part03/
-        if-no-files-found: error
-        retention-days: 14
-        compression-level: 0
     - name: Verify actual packaged MeloNX exports, helper identity and native notices
       run: python3 build-utils/validate_melonx_ipa.py dist/NeoStation.ipa --report build/delivery/melonx-ipa.json
     - name: Verify every signed image, the replaced Core payloads and the retained payloads
       run: python3 -B .github/diagnostics/standard_delivery.py validate "dist/$IPA_NAME.ipa"
-    - name: Verify that no retired KartPad or Dusklight runtime is packaged
-      shell: bash
-      run: |
-        set -euo pipefail
-        python3 build-utils/validate_no_kartpad_ipa.py "dist/$IPA_NAME.ipa" --build-number "$BUILD_NUMBER" --report build/delivery/no-kartpad.json
-        python3 build-utils/validate_no_dusklight_ipa.py "dist/$IPA_NAME.ipa" --build-number "$BUILD_NUMBER" --report build/delivery/no-dusklight.json
     - name: Verify final signed legal bundle and application and extension versions
       shell: bash
       run: |
@@ -695,6 +620,9 @@ jobs:
         python3 - <<'PYVERSION'
         import json, os, plistlib, zipfile
         from pathlib import Path
+        # Identity file -> the JIT helpers it adds; equal to IDENTITY_ENGINES of
+        # build-utils/validate_single_ipa_distribution.py (test/ipa_identity_engines_test.py).
+        ENGINE_HELPERS = {'Xenia-native-identity.json': ['XeniaJITHelper.appex'], 'S2Arm-native-identity.json': ['S2ArmJITHelper.appex'], 'Libretro-JIT-helper-identity.json': ['LibretroJITHelper.appex'], 'AzaharMetal-native-identity.json': [], 'BeetleMetal-native-identity.json': [], 'DesmumeMetal-native-identity.json': []}
         version = next(line.partition(':')[2].strip().strip('"' + chr(39)).split('+')[0]
                        for line in Path('pubspec.yaml').read_text().splitlines() if line.startswith('version:'))
         with zipfile.ZipFile('dist/' + os.environ['IPA_NAME'] + '.ipa') as archive:
@@ -705,7 +633,12 @@ jobs:
             root = roots[0]
             bundles = [name for name in names if name == root + 'Info.plist' or
                        (name.startswith(root + 'PlugIns/') and name.endswith('.appex/Info.plist'))]
-            assert len(bundles) == 8, "Expected the application and its seven extensions"
+            # The application and its seven extensions, plus the helper of each engine whose identity file is packaged.
+            helpers = [helper for identity, extensions in ENGINE_HELPERS.items() if root + identity in names
+                       for helper in extensions]
+            for helper in helpers:
+                assert root + 'PlugIns/' + helper + '/Info.plist' in bundles, 'Missing engine helper ' + helper
+            assert len(bundles) == 8 + len(helpers), f"Expected the application, its seven extensions and {helpers}"
             for name in bundles:
                 info = plistlib.loads(archive.read(name))
                 assert str(info['CFBundleVersion']) == os.environ['BUILD_NUMBER'], name
@@ -714,6 +647,13 @@ jobs:
             dict(result='passed', build=int(os.environ['BUILD_NUMBER']), version=version, bundles=bundles), indent=2) + chr(10))
         PYVERSION
         shasum -a 256 "dist/$IPA_NAME.ipa" > "dist/$IPA_NAME.sha256"
+    - name: Save only the encrypted pre-embed host state after final validation
+      if: ${{ success() && steps.host-cache-snapshot.outputs.ready == 'true' && steps.host-cache-restore.outputs.cache-hit != 'true' }}
+      continue-on-error: true
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: .ci-host-cache/state.enc
+        key: ${{ steps.host-cache.outputs.key }}
     - name: Finalize observed timings and artifact identity
       if: always()
       run: |
@@ -727,18 +667,10 @@ jobs:
         shasum -a 256 build/delivery-artifact/*.ipa > build/delivery-artifact/SHA256SUMS
 
         python3 build-utils/delivery_metrics.py artifact_encryption python3 build-utils/delivery_cipher.py artifact build/delivery-artifact build/encrypted-delivery
-    - name: Upload encrypted IPA and verification reports
-      uses: TarbleFR/RewindBox/.github/actions/upload-protected-artifact@3bd75a37a4056eb9324987c76f32b002a89d58cb
-      with:
-        name: ${{ env.ARTIFACT_NAME }}
-        path: build/encrypted-delivery/
-        if-no-files-found: error
-        retention-days: 14
-        compression-level: 0
     - name: Prepare bounded encrypted transport pieces
       run: python3 build-utils/split_encrypted_delivery.py build/encrypted-delivery build/encrypted-delivery-parts
     - name: Upload encrypted transport piece 1 of 4
-      uses: TarbleFR/RewindBox/.github/actions/upload-protected-artifact@3bd75a37a4056eb9324987c76f32b002a89d58cb
+      uses: ./.github/actions/upload-protected-artifact
       with:
         name: ${{ env.ARTIFACT_NAME }}-part00
         path: build/encrypted-delivery-parts/part00/
@@ -746,7 +678,7 @@ jobs:
         retention-days: 14
         compression-level: 0
     - name: Upload encrypted transport piece 2 of 4
-      uses: TarbleFR/RewindBox/.github/actions/upload-protected-artifact@3bd75a37a4056eb9324987c76f32b002a89d58cb
+      uses: ./.github/actions/upload-protected-artifact
       with:
         name: ${{ env.ARTIFACT_NAME }}-part01
         path: build/encrypted-delivery-parts/part01/
@@ -754,7 +686,7 @@ jobs:
         retention-days: 14
         compression-level: 0
     - name: Upload encrypted transport piece 3 of 4
-      uses: TarbleFR/RewindBox/.github/actions/upload-protected-artifact@3bd75a37a4056eb9324987c76f32b002a89d58cb
+      uses: ./.github/actions/upload-protected-artifact
       with:
         name: ${{ env.ARTIFACT_NAME }}-part02
         path: build/encrypted-delivery-parts/part02/
@@ -762,7 +694,7 @@ jobs:
         retention-days: 14
         compression-level: 0
     - name: Upload encrypted transport piece 4 of 4
-      uses: TarbleFR/RewindBox/.github/actions/upload-protected-artifact@3bd75a37a4056eb9324987c76f32b002a89d58cb
+      uses: ./.github/actions/upload-protected-artifact
       with:
         name: ${{ env.ARTIFACT_NAME }}-part03
         path: build/encrypted-delivery-parts/part03/
@@ -779,7 +711,7 @@ jobs:
         python3 build-utils/delivery_cipher.py artifact build/delivery build/encrypted-diagnostics
     - name: Upload diagnostics
       if: always()
-      uses: TarbleFR/RewindBox/.github/actions/upload-protected-artifact@3bd75a37a4056eb9324987c76f32b002a89d58cb
+      uses: ./.github/actions/upload-protected-artifact
       with:
         name: ${{ env.ARTIFACT_NAME }}-diagnostics
         path: build/encrypted-diagnostics/

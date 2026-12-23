@@ -1,4 +1,4 @@
-# NeoStation iOS — Third-Party Notices
+# RewindBox (iOS fork of NeoStation) — Third-Party Notices
 
 These notices are used by the RewindBox build packager. Updates to this directory
 apply to subsequent builds and do not rewrite previously published IPAs.
@@ -6,17 +6,18 @@ The complete 35-core development reference collection is in `libretro/`; the pos
 packager verifies its hashes and embeds it under `Legal/Libretro/`.
 
 The full maintained attribution record is:
-https://github.com/TarbleFR/neostation-ios/blob/Claude/docs/LEGAL_AND_CREDITS.md
+https://github.com/TarbleFR/RewindBox/blob/Claude/docs/LEGAL_AND_CREDITS.md
 
 The exact 0.0.1 source/binary identity manifest is:
 https://github.com/TarbleFR/neostation-ios/blob/main/docs/RELEASE_0.0.1_SOURCE_MANIFEST.md
 
-Primary credited projects include NeoStation, Dolphin/DolphiniOS, RPCS3,
+Primary credited projects include NeoStation, Dolphin/DolphiniOS, Provenance-Emu/iCube, RPCS3,
 XITRIX, ARMSX3, ARMSX2/PCSX2, StikJIT, RetroArch/libretro, Mesen,
 PPSSPP, libarchive, the LZMA SDK, ps2ktxpak, GameDB/GameDB-PS3, ScreenScraper
-and RetroAchievements. Credits for the embedded integration include MeloNX,
-Ryujinx, LibHac and Melo-Controller. See Legal/MeloNX in Build 721.
-KartPad/WiiCompiled and Dusklight (with Aurora and Borealis), embedded in earlier builds only, are
+and RetroAchievements. The engine notices also credit MeloNX/Ryujinx,
+LibHac, Melo-Controller, XeniOS/Xenia, S2Arm, Azahar/Citra, Mednafen,
+DeSmuME, Mupen64Plus and the other Libretro projects. KartPad/WiiCompiled
+and Dusklight (with Aurora and Borealis), embedded in earlier builds only, are
 no longer included.
 
 Each component remains under its own applicable license and copyright notices.
@@ -25,7 +26,10 @@ or datasets.
 
 The second source-rights review records unresolved permission, FBNeo/Patreon,
 source-correspondence and overlay-notice findings:
-https://github.com/TarbleFR/neostation-ios/blob/main/docs/SOURCE_RIGHTS_REVIEW_2026-10-18.md
+https://github.com/TarbleFR/RewindBox/blob/main/docs/SOURCE_RIGHTS_REVIEW_2026-10-18.md
+On 18 December 2026, Patreon solicitation was removed from the repository
+(`.github/FUNDING.yml`, `.github/SUPPORT.md`) and app source (`AboutSettingsContent`),
+taking effect in the next IPA build (historical IPAs remain unchanged).
 Credits and included license texts do not establish complete redistribution
 clearance. Additional verified upstream cheat notices are archived in the
 source repository at `docs/licenses/cheats/`. The next-release packager copies
@@ -33,16 +37,71 @@ them to `Legal/Cheats/` and includes the catalogue/creator registers in
 `Legal/Catalogs/`; it also checks the new reader/dependency notice hashes.
 These changes do not attest that the additions are present in an already
 delivered IPA. The preparation record is:
-https://github.com/TarbleFR/neostation-ios/blob/Claude/docs/RELEASE_NEXT_LICENSE_REVIEW.md
+https://github.com/TarbleFR/RewindBox/blob/Claude/docs/RELEASE_NEXT_LICENSE_REVIEW.md
 
 Exact package archive sources, local modifications and engine source records:
-https://github.com/TarbleFR/neostation-ios/blob/Claude/docs/SOURCE_CODE_ACCESS.md
+https://github.com/TarbleFR/RewindBox/blob/Claude/docs/SOURCE_CODE_ACCESS.md
 The continued review adds native package notices under `Legal/Packages/`,
 identified engine dependency notices under `Legal/Engines/` and source/build
 resolution evidence under `Legal/Sources/`. The existing
 Flutter notice collection and CocoaPods acknowledgements are retained. A
 Dart wrapper's license does not replace the licenses or terms of its native
 dependencies; the package-specific inventory preserves that distinction.
+
+`RewindBox-MODIFICATIONS.md` identifies the source revisions and changes
+for the engines and their iOS integrations. See `azahar_metal/LICENSE.txt`
+and `beetle_metal/LICENSE.txt` for the standalone Metal builds, `libretro/`
+for the cores, `xenios/` for XeniOS and `Legal/S2Arm` for the experimental
+S2Arm engine in builds that include it. The source and license index is
+https://github.com/TarbleFR/RewindBox/blob/Claude/docs/LEGAL_AND_CREDITS.md#engine-licenses
+
+Package notices follow each package's own terms. NeoSwap has MIT,
+GPL-2.0-or-later and GPL-3.0-or-later headers. See `Legal/Packages` for its
+file list and for the NeoStation `external_folder_access` MIT declaration,
+whose original copyright notice still needs confirmation. The Gamepads
+forks retain their MIT notices. flutter_7zip and Xenia carry separate terms.
+
+Code from FAAD2 is copyright (c) Nero AG, www.nero.com
+
+See `Legal/Engines` for the Azahar dependencies, FAAD2, the Beetle codecs,
+Metal presentation libraries and bridge headers. `Legal/Libretro` includes
+the Avery Lee Altirra notice and the dependency records in license-sources.json.
+
+## Dolphin Cached Interpreter (CIR) and PsNeon (Provenance-Emu/iCube)
+
+Dolphin's automatic JIT-less fallback uses the optimized Cached Interpreter
+("CIR": direct-threaded tail-call record chaining, specialized micro-ops,
+micro-op fusion/pairs, BAT-table direct-pointer loads/stores, static/dynamic
+block linking, branchless performance monitor, Memcheck fast-path) and ARM64
+NEON paired-single math (`PsNeon`) adapted from **Provenance-Emu/iCube**:
+
+- Repository: https://github.com/Provenance-Emu/iCube
+- Pinned source commit: `13cb37e214e45c55b57bff1a7c40be30e5218716`
+- Authors / Copyright: Dolphin Emulator Project contributors; **Joseph Mattiello**
+  and **Provenance-Emu / iCube** contributors
+- License: **GPL-2.0-or-later** (per-file SPDX headers preserved in
+  `packages/dolphin_internal_bridge/core/iCube*.inc` and applied via
+  `build-utils/patch_dolphin_internal_core_v2.py`; full GPL-2.0 text in
+  `Dolphin-COPYING.txt` and `engines/Dolphin-GPL-2.0-or-later.txt`).
+
+## Mario Kart Wii Wiimmfi patch data (Wiimms SZS Tools — earlier builds only)
+
+Earlier builds carrying Dolphin Wiimmfi ABI 8 used data derived from Wiimms
+SZS Tools 2.42a by Dirk Clemens (Wiimm),
+https://github.com/Wiimm/wiimms-szs-tools, `project/src/lib-staticr.c` at
+`246fdb38d7c2fb3054b8f8528e11dc8f17691750`, GPL-2.0-or-later. Wiimmfi and its
+patcher were removed from DolphiniOS on 10 December 2026; this notice is kept
+for the earlier builds that embedded it.
+
+## RetroAchievements disc reader (libchdr)
+
+So that RetroAchievements identifies .chd and .cso images, the libretro bridge
+compiles a pinned copy of libchdr (https://github.com/rtissera/libchdr,
+`47d794151b2b64f6aba60304e6480f4f5a2bc24b`, BSD-3-Clause) with its LZMA SDK
+decoder (public domain) and the single-file Zstandard decoder (BSD, the option
+taken of zstd's BSD or GPLv2 choice). Their texts are in
+`libretro/RA-disc-reader-NOTICES.txt`; dr_flac, which libchdr includes, is
+public domain or MIT-0. rcheevos (MIT) is in `libretro/rcheevos-LICENSE.txt`.
 
 
 ## Bundled System Art: RewindBox Glacier
@@ -52,8 +111,10 @@ Glacier menu background and navigation glyphs are embedded in the application
 and installed offline. The portraits are AI-assisted studio illustrations;
 BAXY / baxysquare Systematic views (MIT, https://github.com/baxysquare/baxy-retroarch-themes)
 and the libretro retroarch-assets Systematic renders (CC BY 4.0,
-https://github.com/libretro/retroarch-assets) guided some silhouettes; no
-third-party file is redistributed. See `RewindBox-Glacier-ATTRIBUTION.md` and
+https://github.com/libretro/retroarch-assets) guided some silhouettes. The pack omits the original
+BAXY and Libretro reference images. The separate Switch 2 tile uses the
+Nintendo logo supplied by the maintainer. The CC BY 4.0 credit does not
+apply to that logo. See `RewindBox-Glacier-ATTRIBUTION.md` and
 the pack's own `CREDITS.md`, `credits-silhouettes.json`, `BAXY-README.md` and
 `CC-BY-4.0.txt`. Console and product names identify the systems; trademarks
 belong to their owners.
@@ -150,7 +211,7 @@ creator's work. The source does not specify a disc revision.
 
 ## ARMSX2 2.6 shader runtime and presets
 
-ARMSX2 iOS `iOSv2.6.0` uses **librashader 0.12.0** for its native Metal shader
+ARMSX2 iOS `iOSv2.6.1` uses **librashader 0.12.0** for its native Metal shader
 chains. librashader is by **Ronny Chan / SnowflakePowered and contributors**.
 The embedded C API is pinned to commit
 `87e8a97b50516d997defeaa168173dcd185d4022`; its upstream package declares
@@ -184,12 +245,11 @@ SHA-256 in `ThirdParty/*/SOURCE.txt`):
   are MIT. Both texts: `assets/legal/SPIRV-Cross-Apache-2.0.txt`.
   https://github.com/KhronosGroup/SPIRV-Cross
 
-The application bundles **catalogs**, not shader files: `slang-catalog.json`
-lists presets of **libretro/slang-shaders** (commit
-`e1d75632a205c70f14a4cc947c46d5abb7b3f7f1`) with the size and SHA-256 of
-every file. A preset's files are downloaded only when the player chooses
-it, from that commit, and each file remains under its own license as its
-header states; author and license lines are shown as written. Previews come
+The shader catalogue records 982 presets from `libretro/slang-shaders`
+at `e1d75632a205c70f14a4cc947c46d5abb7b3f7f1` and five additions at
+`9230b1f24a6d0f28febe61711c0b255c4926b231`. Selected files are fetched
+from the recorded revision and checked against the catalogue. The authors
+and file-specific licenses in the shader headers still apply. Previews come
 from **libretro/shader-previews** (commit
 `2adabb17c594c0eafd58bac2d3c93a1a9d4e7631`) when the player opens a preset.
 `dolphin-catalog.json` lists Dolphin's own post-processing shaders, shipped
@@ -283,16 +343,85 @@ package (MIT), and EPUB/XHTML parsing uses the Dart
 [html](https://pub.dev/packages/html) (BSD-3-Clause) and
 [xml](https://pub.dev/packages/xml) (MIT) packages.
 
-## Azahar 2127.0-alpha1 — embedded Nintendo 3DS core
+## Azahar 2127.0-rc5 — embedded Nintendo 3DS core, built by RewindBox
 
-NeoStation Build 453 replaces its 3DS libretro core with the unmodified official
-iOS ARM64 release of [Azahar](https://github.com/azahar-emu/azahar/releases/tag/2127.0-alpha1).
-This version is licensed under **GPLv3 or later**, with the license included in
-the application under `Libretro-Licenses/Azahar-LICENSE.txt`.
-Source revision: `5f3306d13cab40bbd5cf38f2cf3ae8b6e6eedca6`.
-The release provides the complete source archive with dependencies:
-[azahar-unified-source-2127.0-alpha1.tar.xz](https://github.com/azahar-emu/azahar/releases/download/2127.0-alpha1/azahar-unified-source-2127.0-alpha1.tar.xz).
+RewindBox builds its 3DS libretro core from the official source of
+[Azahar 2127.0-rc5](https://github.com/azahar-emu/azahar/releases/tag/2127.0-rc5)
+(source revision `6f293a24daa292bd02b4ffee1a2adb5435e1ae00`) with the modifications in
+`native/azahar/rewindbox-jit.patch` of the RewindBox source repository: the
+RewindBox JIT interface, through which the core takes its code buffers from the
+executable memory the application prepares and runs its CPU and shader JIT only
+when that interface is installed. This version is licensed under **GPLv3 or
+later**, with the license included in the application under
+`Libretro-Licenses/Azahar-LICENSE.txt`. The release provides the complete source
+archive with dependencies (dynarmic 0BSD, oaknut MIT among them):
+[azahar-unified-source-2127.0-rc5.tar.xz](https://github.com/azahar-emu/azahar/releases/download/2127.0-rc5/azahar-unified-source-2127.0-rc5.tar.xz).
 FastInterp is credited to warmenhoven and the Azahar contributors.
+
+## DeSmuME — embedded Nintendo DS core, built by RewindBox
+
+RewindBox builds its Nintendo DS libretro core from
+[libretro/desmume](https://github.com/libretro/desmume/tree/95b4d798731caa809125b6c3c11d17cc332ff6ef)
+(source revision `95b4d798731caa809125b6c3c11d17cc332ff6ef`) with the AArch64 JIT
+of the DeSmuME team (`desmume/src/utils/arm_jit`, by Patrick Herlihy of byte4byte
+and the DeSmuME team) taken from
+[TASEmulators/desmume](https://github.com/TASEmulators/desmume/tree/b549f71b83287f265b6d74b9e77ef5d98a617190)
+(revision `b549f71b83287f265b6d74b9e77ef5d98a617190`), and the modifications in
+`native/desmume/arm64-jit-abi.patch` of the RewindBox source repository: the
+RewindBox JIT interface, through which the JIT writes its code into the executable
+memory the application prepares and runs only when that interface is installed,
+and corrections to the JIT and the interpreter. DeSmuME's files are licensed under
+GPLv2 or later and `arm_jit.h` under GPLv3 or later, so this build is distributed
+under **GPLv3**; the license texts are in `Libretro-Licenses/` and
+`assets/legal/libretro/desmume-license.txt`.
+
+## Beetle PSX and Beetle PSX HW — embedded PlayStation cores, built by RewindBox
+
+RewindBox builds both PlayStation libretro cores from
+[libretro/beetle-psx-libretro](https://github.com/libretro/beetle-psx-libretro/tree/10e4b0c6ceae20daa65ddf436a4445dddd0982d2)
+(source revision `10e4b0c6ceae20daa65ddf436a4445dddd0982d2`) with its Lightrec
+dynarec (Paul Cercueil, LGPL-2.1-or-later) and GNU Lightning (Free Software
+Foundation, LGPL-3.0-or-later), and the modifications in
+`native/beetle-psx/lightrec-jit-abi.patch` of the RewindBox source repository: the
+RewindBox JIT interface, through which Lightrec writes its code into the executable
+memory the application prepares and runs only when that interface is installed.
+Beetle PSX and Mednafen are licensed under GPLv2 or later; with GNU Lightning these
+builds are distributed under **GPLv3**. The texts of Lightrec and GNU Lightning
+are in `Libretro-Licenses/` and `assets/legal/libretro/` (Lightrec's upstream
+`COPYING` holds the LGPL 2.0 text; `LGPL-2.1.txt` is included for its
+LGPL-2.1-or-later source headers).
+
+## Beetle Metal Native Core (PlayStation) — standalone Metal 4 engine, built by RewindBox
+
+RewindBox also builds a standalone native Apple Metal 4 PlayStation engine
+(`BeetleMetalCore.framework`, with automatic Metal 3 fallback on iOS 18–25) from
+the same [libretro/beetle-psx-libretro](https://github.com/libretro/beetle-psx-libretro/tree/10e4b0c6ceae20daa65ddf436a4445dddd0982d2)
+base (`10e4b0c6ceae20daa65ddf436a4445dddd0982d2`, Lightrec + GNU Lightning,
+`native/beetle-psx/lightrec-jit-abi.patch`) with RewindBox's native Metal GPU
+renderer, presentation pipeline, CoreAudio sink and iOS bridge (`native/beetle_metal`,
+`build-utils/beetle_metal`, `packages/beetle_metal_internal_bridge`), distributed
+under **GPL-3.0-or-later** (`beetle_metal/LICENSE.txt`). It incorporates the
+MIT-licensed SMAA lookup tables (`AreaTex.h`/`SearchTex.h`, Jimenez et al. 2013,
+`engines/Beetle-smaa-LICENSE.txt`), AMD FidelityFX FSR 1 (EASU/RCAS) and CAS
+MIT algorithms (`engines/Beetle-fsr1-LICENSE.txt`), `libretro-common` codec
+notices (`engines/Beetle-libretro-common-*`), `rcheevos` v12.5.0 (MIT,
+`libretro/rcheevos-LICENSE.txt`), and the MIT `BeetleMetalCoreABI.h` header
+(`engines/BeetleMetalCoreABI-NOTICE.txt`). Optional Core ML upscaling models
+imported by the player are not bundled and retain their own licenses.
+
+## Mupen64Plus-Next — embedded Nintendo 64 core, built by RewindBox
+
+RewindBox builds its Nintendo 64 libretro core from
+[libretro/mupen64plus-libretro-nx](https://github.com/libretro/mupen64plus-libretro-nx/tree/8623e490a8773fcb6c10f424cebbdb0ac44e88ea)
+(source revision `8623e490a8773fcb6c10f424cebbdb0ac44e88ea`) with its ARM64
+`new_dynarec` enabled on the RewindBox JIT interface and the modifications in
+`native/mupen64plus-next/arm64-jit-abi.patch` of the RewindBox source
+repository: the JIT writes code into the 32 MiB dual-mapped arena the
+application prepares, runs by default when that interface is installed, and
+falls back to the cached interpreter otherwise; ParaLLEl-RSP (GNU Lightning) is
+disabled while HLE RSP and CXD4 LLE RSP remain enabled. This build is
+distributed under **GPLv2**; the license text is in `Libretro-Licenses/` and
+`assets/legal/libretro/mupen64plus_next-LICENSE`.
 The other embedded libretro cores retain their existing versions and licenses.
 
 
@@ -330,13 +459,27 @@ from the software licenses above. The creator supplement also preserves
 verified author names where frozen catalogue fields are incomplete:
 https://github.com/TarbleFR/neostation-ios/blob/Claude/docs/HD_TEXTURE_SOURCES_AND_CREDITS.md
 
-## Rebuilt PPSSPP core and dependency notices
+## PPSSPP 2.0.1
 
-The rebuilt PSP core uses PPSSPP revision
+PPSSPP by Henrik Rydgård and contributors is integrated at tag `v2.0.1`,
+revision `267700baf996270cbc17dc8df31d6f817f6a25b2`. See
+`libretro/ppsspp-LICENSE.TXT` for the core and `native/ppsspp/source.json`
+in the source repository for the build inputs. Selected dependency notices
+and checksums for the 2.0 series are at
+https://github.com/TarbleFR/RewindBox/tree/Claude/docs/licenses/ppsspp-2.0
+
+The `Legal/PPSSPP` manifest identifies the v2.0 notices and the texts
+shared with the historical collection. The v2.0 FFmpeg configuration
+declares LGPL 2.1 or later. The libkirk source has its own GPLv3-or-later
+notice. See the separate file records for conditions and scope.
+
+## Rebuilt PPSSPP core and dependency notices (historical Build 497)
+
+The earlier rebuilt PSP core used PPSSPP revision
 `1bd28b0d634d4ec31acb7092563f3e1e247d1e9c`, by Henrik Rydgård and
 contributors. Its original GPL-2.0-or-later and PSPSDK notices are preserved
 alongside notices for the pinned FFmpeg and other reviewed dependency sources
-in `ppsspp/license-sources.json`. Future packaging includes the collection in
+in `ppsspp/license-sources.json`. The reference collection is retained in
 `Legal/PPSSPP/` with its exact source references and hashes.
 
 This software is based in part on the work of the Independent JPEG Group.
@@ -350,12 +493,64 @@ in this notice inventory does not assert that each reaches the executable.
 
 ## MeloNX integration references
 
-Build 721 contains the embedded integration. See the [upstream
-declarations](melonx/SCOPE.md) and Legal/MeloNX in the public package.
-MeloNX's pinned root MIT notice and README GPLv3
-statement are both recorded; the separately pinned Melo-Controller is GPLv3.
+The embedded integration uses MeloNX, LibHac and Melo-Controller.
+See `melonx/SCOPE.md` for the root MIT notice and the GPLv3 statement
+in the README at the same revision. The discrepancy remains unresolved.
+The separately pinned Melo-Controller is GPLv3.
 An upstream list does not prove which source/configuration produced a bundled
 native dependency. See the next-release review before binary distribution.
+
+## XeniOS (Xbox 360) and Apple Metal Shader Converter
+
+The Xbox 360 playlist embeds XeniaCore, built from XeniOS (Xenia for iOS,
+https://github.com/xenios-jp/XeniOS) at `c60adae7b8ea57c2a545b2e993bf180a48b6d074`
+with RewindBox's guarded adaptation patch (`build-utils/xenia/`). XeniOS is
+BSD-3-Clause (`XeniOS-BSD-3-Clause.txt`); its third-party notices are in
+`xenios/XeniOS-Acknowledgements.json` and inside `XeniaCore.framework`. Its
+DXBC checksum entry has an empty text there: `XeniOS-DXBC-notices.txt`
+completes it with AMD's MIT licence (GPUOpen-Archive/common-src-ShaderUtils
+at 545195d7) and the RSA Data Security, Inc. 1990 MD5 notice; the code is
+derived from the RSA Data Security, Inc. MD5 Message Digest Algorithm, and
+XeniOS's DXBCChecksum.cpp is adapted from AMD's, not identical to it.
+Boost.Context (BSL-1.0, text in the acknowledgements) reaches the Core through
+`make_`, `jump_` and `ontop_arm64_aapcs_macho_gas.S` of boostorg/context at
+d2142b69 (Edward Nevill and Oliver Kowalke, 2015). Howard Hinnant's date
+library (MIT per file, XeniOS `third_party/date` at f94b8f36), compiled into
+the Core through `src/xenia/base/chrono.h`, is not in XeniOS's
+acknowledgements: `xenios/date-LICENSE.txt` and `xenios/date-notices.txt`
+complete them. miniaudio (public domain or MIT-0) and microprofile
+(unlicense.org), also compiled, need no notice.
+
+FFmpeg (libavutil, libavcodec, libavformat, libswresample; LGPL version 2.1
+or later, as its build configuration states) and libmspack (LGPL version
+2.1) are linked statically into XeniaCore; their licence texts are in
+`xenios/XeniOS-Acknowledgements.json`. Their exact sources, at the XeniOS
+revision above: FFmpeg from https://github.com/has207/FFmpeg (branch
+`xmaframes`) at `dfc5a3993b405f3a8b382756828cdfae06380c8b`, configured by
+XeniOS's `third_party/ffmpeg-xenia`; libmspack in XeniOS's
+`third_party/mspack`. With them, the XeniOS sources and RewindBox's build
+recipe (`build-utils/xenia/` and `packages/xenia_internal_bridge/core/` in
+this app's source archive), XeniaCore.framework can be rebuilt with a
+modified FFmpeg or libmspack and put back in the app.
+
+Up to XeniOS 2.3.2, XeniaCore used Apple's Metal Shader Converter runtime
+(`Frameworks/libmetalirconverter.dylib`) only to convert Xbox 360 shaders,
+and RewindBox shipped it beside the Core. Since XeniOS 2.3.5 the Core
+compiles its shaders with spirv2air (BSD-3-Clause, in the acknowledgements)
+and loads no shader converter: a build with that Core ships none. For the
+builds that shipped it: it is Apple software under Apple's « Software License Agreement for Metal
+Shader Converter » (EA1844, 5/31/2023; `metal-shader-converter/`), with
+Apple's acknowledgements for the components it contains (zlib/libpng, MIT,
+BSD-2-Clause, LLVM/NCSA). The headers alone are Apache-2.0. The runtime is
+shipped with its bytes unchanged apart from the code signature iOS requires,
+for free private builds only; it is not sold, rented, hosted or sublicensed.
+EA1844 is the licence of Apple's official Metal Shader Converter 4.0 beta 3
+package; that package's iOS library is another build than the shipped one
+(same code and data, different build identity), so the exact Apple installer
+of the shipped bytes is not identified. Open points recorded by the
+maintainer's dossier (`docs/evidence/xenia-metal-shader-converter/README.md`)
+are not resolved by this notice: point 1 is partly answered, the provenance
+of the shipped bytes and re-signing under clause 2.E remain open.
 
 ## Game boxes, cover scans and manuals
 

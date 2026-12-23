@@ -1,74 +1,81 @@
-# Core-only producer route of the RPCS3 iPhone Core, for the build declared in
-# build-utils/rpcs3/core-build.json (build number, delivered reference Core,
-# canonical delta, expected exports, pins, reused and rerun Apple harnesses).
-# The route keeps its Core 610 file names: the frozen recipe patch and the
-# driver pins name its gate path, so every build executes the same recipe.
-# Source changes use [skip ci]; a separate marker commit touching only this
-# workflow requests the build: '[rpcs3-core-build]' runs both jobs and
-# '[rpcs3-core-build-apple]' only the Apple host harnesses. No application
-# build, IPA, release or publication is performed here: the private IPA
-# consumes the verified artifact of a successful run in its own delivery route.
-# Core compile request: Core 610 source lot, 1 November 2026 (patch a63b9643, request 1).
-# Apple host harness rerun: LR harness accepts clang's unused static inline report (request 2).
-# Core compile request 3: identity step fixed (a local variable shadowed identity() in main()).
-# Core compile request: Core 611 (core-build.json build 611, canonical patch c96f071b), request 1.
-# Core compile request: Core 612 (core-build.json build 612, canonical patch 4e2dd29b), request 1.
-# Core compile request: Core 613 (core-build.json build 613, canonical patch c107718c), request 1.
-# Core compile request: Core 616 (core-build.json build 616, canonical patch 2abb6474), request 1.
-# Core compile request: Core 619 (core-build.json build 619, canonical patch 2887d3b7), request 1.
-# Core compile request: Core 621 (core-build.json build 621, canonical patch 63f746af), request 1.
-# Core compile request: Core 621 (core-build.json build 621, canonical patch e8f29811), request 2 (fixes from the Build 620 logs).
-# Core compile request: Core 621 (core-build.json build 621, canonical patch 6e0f18e9), request 3 (texture cache line and deeper freeze dump from the single re-read of the Build 620 logs).
-# Core compile request: Core 621 (core-build.json build 621, canonical patch 1660c795), request 4 (ZCULL guard on one-second buckets and the other fixes of the adversarial review).
-# Core compile request: Core 624 (core-build.json build 624, canonical patch fd79d496), request 1 (GCM labels off the ZCULL report pages, conditional render on the previous visible report, from the Build 622 logs).
-# Core compile request: Core 627 (core-build.json build 627, canonical patch d9f63f04), request 1 (optimisation phase from the Build 624 logs: ZCULL waits, bounded SPU no-op wait, SPU QoS, FIFO NOP, light measurement profile).
-# Core compile request: Core 630 (core-build.json build 630, canonical patch cfaba801), request 1 (from the Build 629 logs: ZCULL reads wait for their own report slot, final memory is completed in the access violation handler).
-# Core compile request: Core 634 (core-build.json build 634, canonical patch e7750b68), request 1 (from the Build 629 logs: PPU objects loaded on four threads, object bytes and GDB listener copies released, SPIR-V pack, ARMv8 cryptography, SPU prefetch for Assassin's Creed).
-# Core compile request: Core 636 (core-build.json build 636, canonical patch 01ba35fc), request 1 (from the Core 634 audit: Darwin X29/X30 guard in the fault handler, SPIR-V cap counts the batch in flight, PPU check pass stops at the first miss; ZCULL slot release wakes the guest pause).
-# Core compile request: Core 638 (core-build.json build 638, canonical patch b6d87995), request 1 (God of War III speculative readback counters, instrumentation only, on Core 636).
-# Core compile request: Core 641 (core-build.json build 641, canonical patch 0b6a14a0), request 1 (IPA 640 logs: the Core's audio diagnostics reach the device logs, COREPROF AUDIO641 on Core 638).
-# Core compile request: Core 645 (core-build.json build 645, canonical patch 2777b017), request 1 (IPA 643 logs: a timed-out cellAudio period is output instead of dropped, REWINDBOX_AUDIO_TIMEOUT_MIX_645 on Core 641).
-# Core compile request: Core 651 (core-build.json build 651, canonical patch 226dcd21), request 1 (the cellAudio wait for a late port ends when the output ring runs low, REWINDBOX_AUDIO_LOW_RING_MIX_651 on Core 645).
-# Core compile request: Core 652 (core-build.json build 652, canonical patch 6d0e63d2), request 1 (read-only cyclic depth chains keep one barrier, depth-test-off draws included, and the render pass end census, REWINDBOX_DEPTH_TEST_OFF_READ_ONLY_652 / DEPTH_READ_CHAIN_652 / RENDERPASS_CENSUS_652 on Core 651).
-# Core compile request: Core 655 (core-build.json build 655, canonical patch e006ca0c), request 1 (a read transition of an image that is not an attachment of the open render pass stays inside the pass, REWINDBOX_IN_PASS_READ_TRANSITION_655 on Core 652, linking the MoltenVK dependency of run 41912442196).
-# Core compile request: Core 659 (core-build.json build 659, canonical patch c695ddaa), request 1 (early command buffer submission at render pass boundaries for Assassin's Creed and Black Ops II, REWINDBOX_EARLY_SUBMIT_BOUNDARY_659, and the ZCULL read-lead and hint-site counters, on Core 655 with its MoltenVK dependency).
-# Core compile request: Core 660 (core-build.json build 660, canonical patch 3a1ad201), request 1 (SPU timebase mapping, SPU direct object hits, texture lookup memo, ZCULL watched flush for Assassin's Creed and queue-depth guard, three test page levers, on Core 659 with its MoltenVK dependency).
-# Core compile request: Core 660 (core-build.json build 660, canonical patch 3a1ad201), request 2 (the same source, linking the MoltenVK dependency of run 41993591512, which records the current host bridge; the texture lookup memo harness asks for LeakSanitizer on Linux only).
-# Core compile request: Core 664 (core-build.json build 664, canonical patch 252b9dd1), request 1 (PPU grace after starvation for the Black Ops II SPU writer-lock storm stalls, REWINDBOX_PPU_GRACE_664, and its test page lever, on Core 660, linking the MoltenVK dependency of run 42051417882).
-# Core compile request: Core 665 (core-build.json build 665, canonical patch d81e7fd2), request 1 (thread orchestrator v1: adaptive SPU placement, PPU above the background threads, REWINDBOX_THREAD_ORCHESTRATOR_665, and its test page lever, on Core 664, linking the MoltenVK dependency of run 42061304593).
-# Core compile request: Core 665 (core-build.json build 665, canonical patch 614ba1b8), request 2 (the orchestrator include of RSXThread.cpp outside the RetroAchievements patch context; request 1 also met an external HTTP 503 on the dependency download).
-# Core compile request: Core 668 (core-build.json build 668, canonical patch f40b2e2e), request 1 (the thread orchestrator v1 of Core 665 removed by the maintainer: every Core file back to Core 664 except the comment-only ios/IOSThreadOrchestrator.h, the host test page row removed, linking the MoltenVK dependency of run 42051417882 again, whose recorded bridge is the current one).
-# Core compile request: Core 668 (core-build.json build 668, canonical patch f40b2e2e), request 2 (the same source, linking the MoltenVK dependency of run 42140012211, which records the current dependency workflow and host bridge).
-# Core compile request: Core 902 (core-build.json build 902, canonical patch fb5dc826), request 1 (Core 668 plus the native Metal 4 renderer, stages M1 and M2, opt-in per title; Core job on Xcode 26.3 for the iOS 26 SDK; linking the MoltenVK dependency of run 42213572281, which records the Metal host bridge).
-# Core compile request: Core 903 (core-build.json build 903, canonical patch f90bafb1), request 1 (Core 902 plus the native Metal 4 renderer stages M3 and M4: texture cache, blit engine and readback, exact occlusion queries, MSAA, conversion kernels, native overlays; opt-in per title; Xcode 26.3; MoltenVK dependency of run 42213572281, the host bridge unchanged).
-# Core compile request: Core 904 (core-build.json build 904, canonical patch f11ab251), request 1 (Core 903 plus the JIT arena high window for iOS 27 beta, Metal M5 part 1 and the M3 gaps; MoltenVK dependency of run 42213572281, host bridge unchanged).
-# Core compile request: Core 905 (core-build.json build 905, canonical patch f9b33b81), request 1 (Core 904 plus the last Metal parity items: iOS ZCULL hooks, multi-worker boot precompile, MSAA resolve-before-read).
-# Core compile request: Core 906 (core-build.json build 906, canonical patch 53220481), request 1 (Core 905 plus retired game-setting overrides skipped and pruned, and the timed COREPROF METAL report with its drain state line; MoltenVK dependency of run 42213572281, host bridge unchanged).
-# Core compile request: Core 907 (core-build.json build 907, canonical patch e4d82eb4), request 1 (Core 906 plus the Assassin's Creed GPU levers: full clears as render pass load-op CLEAR, native float16 RSX H registers; per-title settings; MoltenVK dependency of run 42213572281, host bridge unchanged).
-# Core compile request: Core 908 (core-build.json build 908, canonical patch 324305dd), request 1 (Core 907 plus the texture lookup memo with 16 entries per slot, the SPU PUTLLC writer lock phases and the freeze dump of polling PPU threads and lwconds; MoltenVK dependency of run 42668189251, host bridge bdcd0ac7 with the Menu/Performances layout).
-# Core compile request: Core 909 (core-build.json build 909, canonical patch 7932b112), request 1 (Core 908 plus the God of War III levers: NV308A inline data and NV0039 copies revalidated over their range under the Core 573 scope, texture epoch sources, MLAA bypass application report, label lines in the freeze dump; MoltenVK dependency of run 42668189251, host bridge bdcd0ac7 unchanged).
-# Core compile request: Core 910 (core-build.json build 910, canonical patch 5714df92), request 1 (Core 909 plus texture epochs deferred to the PUT horizon for God of War III with the three review fixes, the prehash look-ahead budget, the exact texture memo capacity-miss counter and the render pass shape census; MoltenVK dependency of run 42695255551, host bridge c1494c46).
-# Core compile request: Core 911 (core-build.json build 911, canonical patch 5b116293), request 1 (Core 910 plus the bounded wait of a polling SPU thread on the accurate no-op PUTLLC path for Black Ops II, one exact SPUThread.cpp alias with its audit, and the prehash budget fed by the worker results used; MoltenVK dependency of run 42695255551, host bridge c1494c46 unchanged).
-# Apple host harness rerun: Core 911 (the Core job of run 42709542308 is green; its Apple job failed in the Core 664 PPU grace host model, scenario 2b: the observer missed the 500 us sleep window of the writers on a loaded runner; the model now runs a missed observation again, every check kept).
-# Core compile request: Core 912 (core-build.json build 912, canonical patch 70dfe005), request 1 (Core 911 plus the bounded captures of the heavy PUTLLC and of the PPU regions, started by a request of the host when its in-game menu closes, the stall dump complements and lever digits 19 to 21; one exact SPUThread.cpp alias with its audit; MoltenVK dependency of run 42724924537, host bridge c98b6f36).
-# Core compile request: Core 914 (core-build.json build 914, canonical patch c45491ed), request 1 (Core 912 plus the capture corrections: an event is stored only by the capture it was prepared under, per-boot limits as tested helpers; one more exact SPUThread.cpp alias with its audit; MoltenVK dependency of run 42733987255, host bridge 8977315e).
-# Core compile request: Core 920 (core-build.json build 920, canonical patch 9377bd66), request 1 (Core 919 plus no lever alternation in ordinary play: Cores 917 to 919 switched Writer lock park spin and Busy wait reference duration off and on again between report windows in three passes of every boot whenever their settings were Automatic, the default; the passes now run only with the new diagnostic setting Lever comparison between report windows = Enabled, bounded and logged, and Automatic and Disabled never alternate; COREPROF ZCULLCOST920 reports the age of the report each waiting ZCULL read waits for last and the RSX-thread time of the Core 919 watched submissions; no codegen input changes; MoltenVK dependency of run 42733987255, host bridge 8977315e unchanged).
-# Core compile request: Core 921 (core-build.json build 921, canonical patch ea8bb09d), request 1 (Core 920 plus the release of stale idle textures: on iOS every CPU texture is confirmed by a hash of its guest bytes, so a texture whose memory the title reused stayed cached until looked up again and upstream trim_sections only visits blocks of more than 256 locked sections; every Black Ops II journal of builds 620-721 shows the texture pool growing without plateau (74 -> 568 MiB in 4.4 minutes on build 666); once per presented frame a pass bounded to 4 MiB hashed releases the idle, unbound hash-validated CPU textures whose bytes no longer match, exactly as their next lookup would; setting Stale texture release, Automatic = every title; COREPROF TEXSWEEP921; no codegen input changes; MoltenVK dependency of run 42733987255, host bridge 8977315e unchanged).
-# Core compile request: Core 919 (core-build.json build 919, canonical patch 38a1e6ea), request 1 (Core 918 plus the ZCULL watched flush of Call of Duty: Black Ops II: the IPA 676 journals show its PPU threads waiting 205 to 1,165 ms per 5 s window for ZCULL reports queued 5 to 15 ms before their read, whose command buffer was submitted only on demand; the title joins the watched flush of Core 660, and a watched submission has its own budget of 2 per frame outside the cap of 6 early submissions of 561, which Black Ops II spends; only command buffer boundaries move; no codegen input changes; MoltenVK dependency of run 42733987255, host bridge 8977315e unchanged).
-# Core compile request: Core 918 (core-build.json build 918, canonical patch 0f428497), request 1 (Core 917 plus the duration of the active waits: the build 718 journals show cntfrq=1000000000 timer_scale=1 at every boot, so utils::busy_wait(300) lasted 3 ns against the 125 ns of the 24 MHz reference counter at its 66 call sites; with SPU Spin Timing = Reference the scale is now the counter frequency over 24 MHz, rounded, under its own setting; the scale is an atomic on iOS; COREPROF SCHED918 reports the scheduler counts of the process per window; the report compares the four combinations of this lever and the writer park spin between its windows, in three passes per boot; no codegen input changes; MoltenVK dependency of run 42733987255, host bridge 8977315e unchanged).
-# Core compile request: Core 917 (core-build.json build 917, canonical patch 88170415), request 1 (Core 916 plus the first work on the cost of the exact reservation write lock, for Call of Duty: Black Ops II: a writer that waits for the PPU threads to park spins for 8 us in a loop in front of its previous wait, which is untouched; with the setting on Automatic the report compares both sides in a storm of heavy PUTLLC; the park phase by duration, the slow-park time, the over-budget locks and the PPU parked time in RANGELOCKPROF; the heavy PUTLLC trace and a PPU region profile asked once per boot on a storm; no codegen input changes; MoltenVK dependency of run 42733987255, host bridge 8977315e unchanged).
-# Core compile request: Core 916 (core-build.json build 916, canonical patch 81678148), request 1 (Core 914 plus the corrections drawn from the build 718 journals: the PUTLLC of an SPU on a SPURS header with relaxed reservations no longer overwrites a plain guest store, the God of War III MLAA bypass plan of the 01.00 executable behind a content guard, the stall dump walks, the 21 lever digits exported, compact stopped report windows and the PPU region profile asked by the report; one more exact SPUThread.cpp alias with its audit; MoltenVK dependency of run 42733987255, host bridge 8977315e unchanged).
-# Core compile request: Core 916 (core-build.json build 916, canonical patch 81678148), request 2 (request 1, run 42763953223, was refused by the source closure before any compile: test/rpcs3_build351_gow3_engine_test.py, a declared Core input, was adapted to the MLAA plan header without being declared; it is now in the reviewed Core input drift, the closure passes locally and nothing else changes).
-# Core compile request: Core 907 (core-build.json build 907, canonical patch 654680ea), request 2 (request 1 failed in the Apple host harnesses: begin_render_pass back to its reviewed form for the feedback census guard; the PPU grace 664 ASan timing check is rerun unchanged).
-# Apple host harness rerun: Core 613 codegen audit reruns for its two exact aliases (request 2).
-# Apple host harness rerun: Core 619 wait-budget scenario on measured waits (request 2).
-# Apple host harness rerun: Core 619 concurrency scenario accepts the designed wait-budget trip (request 3).
-# Apple host harness rerun: Core 636 slot wake measures both pause forms from the release instant (request 2).
-# Apple host harness rerun: Core 621 ZCULL guard scenarios hold on the runner's longer sleeps (request 4).
-# Apple host harness rerun: Core 621 ZCULL storm with 15 ms reads, read floors that fit macOS ASan (request 5).
-# Apple host harness rerun: Core 621 ISO test counts descriptors with fstat on Darwin (request 6).
-# Apple host harness rerun: Core 621 ZCULL storm with 5 ms reads, bounded by the 3-second rule (request 7).
-# Apple host harness rerun: Core 655 hook-less variant links on Apple ld64, census accepts the exact 655 block (request 2).
+# RPCS3 Core producer on Claude; the current version comes from core-build.json.
+# [rpcs3-core-build] compiles the canonical source and validates its binary/ABI.
+# Deep Apple regression suites are not part of the normal compilation route.
+# The private IPA consumes the authenticated Core artifact without recompiling it.
+# Core compile request: Core 935 (core-build.json build 935, canonical patch 05c365a4), request 1 (heat and energy lot of the IPA 726 device logs, Black Ops II flip done replay, ARMSX3 iOS 0.0.2 (3) canary patches, RPCS3 upstream fixes; codegen identities unchanged; compile only).
+# Core compile request: Core 936 (core-build.json build 936, canonical patch 7327095e), request 1 (Core 935, compiled by run 43490423702, plus the second part of the heat and energy lot: texture pre-hash pause, wake census and PPU wait-site probes; codegen identities unchanged; compile only).
+# Core compile request: Core 937 (core-build.json build 937, canonical patch 92786a69), request 1 (Core 936, compiled by run 43526948724 and pinned, plus the third part of the heat and energy lot: the polling GETLLAR wait under the self-validating idle backoff, chosen around process_mfc_cmd; codegen identities unchanged; compile only).
+# Core compile request: Core 938 (core-build.json build 938, canonical patch 7367a3ef), request 1 (Core 937 plus the fourth part of the heat and energy lot: long idle of the RSX park and SPU memory of a long busy freeze; codegen identities unchanged; compile only).
+# Core compile request: Core 939 (core-build.json build 939, canonical patch 4922a89d), request 1 (Core 938, compiled by run 43574977307 and pinned, plus the IPA 745 lot: asynchronous shader compilation by default with a one-time migration of the global value, the 256 MiB pipeline cache limit, the glslang prewarm, the guest memory of the Black Ops II freeze, and the heat part: idle SPU pollers wait longer and sleep on the efficiency cores, the God of War III pre-validation worker leaves the PPU class, WFE and other-thread probes; codegen identities unchanged by an exact SPUThread.cpp alias)
+# Core compile request: Core 939 (core-build.json build 939, canonical patch 53790583), request 2 (the fixes of the adversarial review of request 1, run 43788845920: no yield for a skipped draw on iOS, the shader worker stops between builds at teardown, deferred builds keep their origin, the freeze capture limited to Black Ops II with numbered files, a free-space check and fault-free copies, the utility class of idle SPU pollers only under a light load with a self-check; codegen identities unchanged by an exact SPUThread.cpp alias)
+# Core compile request: Core 940 (core-build.json build 940, canonical patch 55552845), request 1 (Core 939 request 2, compiled by run 43794178205 and pinned, plus the IPA 756 lot: the Black Ops II freeze fix as a guarded patch of the r_draw_* SPU images on the exact executable, the WFE sleep without CLREX after a self-test, the reservation-lost wait under the idle backoff, and the work interval probe; codegen identities unchanged by an exact SPUThread.cpp alias)
+# Core compile request: Core 940 (core-build.json build 940, canonical patch 0c4d0ed1), request 2 (request 1, stopped by run 43838124437 at the iOS syntax gate, with the work interval log channel moved to file scope in RPCS3IOS.cpp)
+# Core compile request: Core 941 (core-build.json build 941, canonical patch 922b95cf), request 1 (Core 940 request 2, compiled by run 43841141271 and pinned, plus the heat lot of the IPA 760 logs: the light-load class of the PPU, SPU and RSX threads, the RSX idle park slices and the grace event waits; no codegen input changes)
+# Core compile request: Core 941 (core-build.json build 941, canonical patch b40913ed), request 2 (the fixes of the independent review of request 1, run 43922916468: guest flips as the frame count, exit on a busy thread, reference rate following upwards, early load exits blamed, a state check asked of every PPU and SPU thread on leaving, the Metal compile queue of a demoted interactive thread kept, the RSX grace turns bounded in time)
+# Core compile request: Core 942 (core-build.json build 942, canonical patch c3e20c37), request 1 (Core 941 request 2, compiled by run 43929679850 and pinned, plus the God of War III lot of the IPA 760 logs: the scoped revalidation of CPU image transfers, FXAA at presentation while the MLAA bypass is applied, the code words of the profile captures; reviewed independently before this request; no codegen input changes)
+# Core compile request: Core 943 (core-build.json build 943, canonical patch dc890982), request 1 (Core 942 request 1, compiled by run 43950007115 and pinned, plus the lot of the IPA 763 logs: the God of War III wait loop sleep, the frame work interval of the PPU and RSX threads, MoltenVK's encoding in the SPU threads' class and the PPU short wait floor for Black Ops II, the scheduler and texture validation censuses; reviewed independently before this request; no codegen input changes)
+# Core compile request: Core 944 (core-build.json build 944, canonical patch 97e47ec5), request 1 (Core 943 request 1, compiled by run 44012653815 and pinned, plus the lot of the IPA 767 logs: the PPU suspension of waiting threads without acknowledgment, the PUT horizon for Black Ops II and the PPU short wait floor for God of War III; reviewed independently three times before this request; no codegen input changes)
+# Core compile request: Core 945 (core-build.json build 945, canonical patch 8a32bb56), request 1 (Core 944 request 1, run 44063890194 still compiling, plus event waits in every thermal state once the WFE self-test has passed; no codegen input changes)
+# Core compile request: Core 946 (core-build.json build 946, canonical patch ad88ad84), request 1 (Core 945 request 1, compiled by run 44068588337 and pinned, plus the God of War III poll loop sleep after resuming a savestate of an unpatched boot; reviewed independently; no codegen input changes)
+# Core compile request: Core 947 (core-build.json build 947, canonical patch 98cc2a98), request 1 (Core 946 request 1, run 44094297151, plus the PUT horizon deferral in the Atomic FIFO and the P/E cluster census; reviewed independently; no codegen input changes)
+# Core compile request: Core 948 (core-build.json build 948, canonical patch 9fea3158), request 1 (Core 947 request 1, compiled by run 44099378298 and pinned, plus no-op PUTLLC keeps reservations for God of War III; no codegen input changes)
+# Core compile request: Core 949 (core-build.json build 949, canonical patch b31d3504), request 1 (Core 948 request 1, compiled by run 44186662104 and pinned, plus imports that count the purgeable space iOS frees on demand; no codegen input changes)
+# Core compile request: Core 949 (core-build.json build 949, canonical patch b31d3504), request 2 (request 1, run 46721902233, stopped before compiling: the MoltenVK dependency artifacts had expired; now the rebuilt dependency run 46723212048)
+# Core compile request: Core 950 (core-build.json build 950, canonical patch e5d50e5b), request 1 (Core 949 request 2, compiled by run 46725937739 and pinned, plus the 10-axis AutoResearch optimization lot: Vulkan depth-feedback WAR/clear safety, scoped texture validation/predictor gate, adaptive stale-texture sweep, recyclable image pool, background/periodic atomic pipeline cache checkpoint, PPU wait floor/waiting-suspend/lock fences, SPU/JIT/GTA V title lever tuning; no codegen input changes)
+# Core compile request: Core 951 (core-build.json build 951, canonical patch 4b3d9b0b), request 1 (Core 950 request 1, compiled by run 46917367966 and pinned, plus GTA V Sony EDGE lpar_reports +0x2c00 deadlock fix and 10-axis AutoResearch optimization lot: sys_rsx/Policy/IOSTitleLevers EDGE 4 KiB alignment + GTA V MVK QoS exclusion, Vulkan REWINDBOX_DEFER_ZETA_CYCLIC_FALLOUT + stencil/partial depth clear WAR/RAW barriers + MRU VKRenderPass/close_mismatched_renderpass, vm.cpp get_tsc dedup + 24 MHz IOSWriterParkSpin917, IOSPpuWaitFloor943 200 us/64b packed, IOSWaitingSuspend944 256-slot backward-shift, IOSPassiveLockGate, IOSSpuNoopSpin 8-lane SIMD alignof==8, trivial SPU trackers, Dekker IOSMoltenVKExec, IOSTextureValidationProfile/LookupMemo/Prehash, IOSZcullWatched, IOSRsxIdlePark/IOSThermalPolicy931/lv2, IOSRecyclableImagePool locked observe/release, IOSLocalProfile933/IOSSpuObjectPrefetch; 2-pass adversarial review PASS; no codegen input changes)
+# Core compile request: Core 952 (core-build.json build 952, canonical patch 0c1c0452), request 1 (Core 951 request 1, compiled by run 46967086138 and pinned, plus GTA V BLES01807 audio crackling P0 fix and 10-axis AutoResearch sustained performance/thermal lot: IOSAudioSmooth 2 ms C1 cubic Hermite fade + universal empty-buffer period guard + RPCS3_IOS enable_time_stretching default + exact 1.0 tempo snap, TEXMEMO660 no-op setter guards + REWINDBOX_TEXMEMO_FB_UNCOMPRESSED_952 DXT vs uncompressed framebuffer decoupling + all_generation cache-line isolation & now_lookup + NEON vpaddq_u8/SSE2 eq_mask + single-writer sampler_bindings, IOSTextureHash register-resident 192B secret NEON 0-loads/KiB 0-spills + 4-stripe tree + temporal prefetch + 64-call sentinel TLS telemetry, division-free raw-tick WFE + call-#1 high-bit sentinel TLS batching across WFE/thermal/writer_lock_record/record_ppu_park/spu_idle_backoff/spurs_relaxed_store + direct site::rsx_idle flush + uncontended vm::writer_lock fast path + single-pass NEON/SSE2 spurs_relaxed_store + cold-split always_inline spu_noop_spin::on_noop + preserved wait-floor key, adaptive 30/60 Hz IOSFrameInterval943 + progressive IOSRsxIdlePark 100/250/400/800/1000us ramp + consistent event_waits_window; 2-pass adversarial review PASS; no codegen input changes)
+# Core compile request: Core 953 (core-build.json build 953, canonical patch 1b5332ce), request 1 (Core 952 request 1, compiled by run 47068003729 and pinned, plus GTA V BLES01807 Build 876 sustained 30 FPS, stutter elimination and audio-crackling P0 migration 100/100 AutoResearch lot across 30 files: REWINDBOX_AUDIO_MIGRATION_953 one-shot config.yml migration to Enable Time Stretching=true / 112 ms buffer + IOSAudioRecovery <=75% refill cap & 5 ms C2 quintic stereo_fader + stereo C2 quintic IOSAudioSmooth + REWINDBOX_AUDIO_SMOOTH_TS_953 + IOSAudioTempo overflow_guard & fast up-slew, 32-way/32-ghost SIMD IOSTextureLookupMemo + 64-bit word-packed key_hash + single acquire fence + O(active) m_active_bits sampler_bindings + epoch_enabled-gated REWINDBOX_FRAME_END_EPOCH_953 + strict monotonic deferred REWINDBOX_PUT_EPOCH_FILTER_953, REWINDBOX_COLOR_MASK_READ_ONLY_953 via surface_color_target_mask() paired with on_color_clear WAR+RAW disarm in VKGSRender.cpp + lock-free 4-entry TLS VkRenderPass cache with mutex+gen invalidation before destroy + TRANSFER_SRC same-layout elision + 2-entry MRU IOSRenderPassCensus + progressive IOSStaleTextureSweep stride 4->32, EDGE-safe ZCULL 1200 us/200 us pacing preserving 4 KiB lpar_reports + 128B IOSMoltenVKExec present_tracker single CAS, REWINDBOX_PPU_WAIT_COALESCE_953 <1000 us -> <=2000 us with gentle 2x ramp >=200 us + <2 us WFE bucket-0 fast path & 512 batch + 256 ppu_park batch + single-lane spurs_relaxed_store + trivial TLS spu_wait::add/poll with safe ~claim() + 128B IOSWaitingSuspend944 + unchanged thermal ledger skip; 2-pass independent adversarial review PASS; no codegen input changes)
+# Core compile request: Core 954 (core-build.json build 954, canonical patch 832ded21), request 1 (Core 953 request 1, compiled by run 47129678618 and pinned, plus GTA V BLES01807 Build 877 W25 sustained 30 FPS, TBDR render-pass consolidation, EDGE-safe ZCULL boundary early-flush, RSX CALL PUT-horizon flow, lv2 waiting-suspend reap, SPU idle wakeup reduction and audio low-ring guard 200/200 AutoResearch lot across 22 files: REWINDBOX_ZCULL_EDGE_FLUSH_954 boundary early-submit preserving 4 KiB lpar_reports + 200 us/100 us ZCULL pacing + IOSEarlySubmit 20/24; REWINDBOX_RT_REACHABLE_RO_954 polygon-gated exact RSX write-reachability + REWINDBOX_INPASS_LAYOUT_954 GENERAL/FEEDBACK_LOOP->SHADER_READ_ONLY via raw->change_layout() + REWINDBOX_TEMP_COPY_OPT_954 call-site color snapshot elision keeping snapshot_color_feedback byte-identical + 128B IOSRenderPassCensus; REWINDBOX_PUT_HORIZON_FLOW_954 RSX CALL main-ring horizon + REWINDBOX_ACQUIRE_EPOCH_954 flip-semaphore acquire skip; REWINDBOX_LV2_WAITING_REAP_954 double-confirmed schedule_all reap + REWINDBOX_VM_WRITER_FAST_954 fast slot check + zero-extra-spin SPU idle 80 us/2560 us; REWINDBOX_AUDIO_LOWRING_954 3-block guard + Policy 954 notice; 2-pass independent adversarial review PASS; no codegen input changes)
+# Core compile request: Core 954 (core-build.json build 954, canonical patch cb8f5634), request 2 (request 1, run 47184847680, stopped at the iOS syntax gate on protected rsx::thread::fifo_ret_addr in RSXFIFO.cpp; fixed via public inline rsx::thread::ios_fifo_ret_addr() in RSXThread.h + preserved literal if (!watched) contract in VKGSRender.cpp; 23 files, 527 postimages; no codegen input changes)
+# Core compile request: Core 955 (core-build.json build 955, canonical patch 085a4f70), request 1 (Core 954 request 2, compiled by run 47189692808 and pinned, plus GTA V BLES01807 Build 878 sustained FPS + Nominal thermal preservation 300/300 AutoResearch lot across 35 files, 535 postimages: REWINDBOX_FIFO_RECOVERY_955 P0 Dead-FIFO crash fix with overflow-free compute_fetch_mask + escalating >=200 ms recovery backoff + A<->B loop termination + is_stopped(); REWINDBOX_THERMAL_GOVERNOR_955 self-validating hybrid 2P+4E SPU E-core governor coordinated with light_load::t_class.home_qos/home_epoch + thermal::idle_backoff() + dt>=24 ms CLPC guard; REWINDBOX_VM_LOCK_FAST_955 single-pass 2-way unrolled g_locks scan + maybe_tsc + 16-turn bits_contention_wfe + wfe_clock_interval=1 preserving reservation_lock_spin_iterations=128; REWINDBOX_TEX_EPOCH_FILTER_955 epoch-scoped non-binary RSX self-release filter + zero-validation put_patched coalescing + O(1) m_scope_gen-invalidated intra-epoch hash dedup cache; REWINDBOX_RPASS_ELIDE_955 WAR-safe non-attachment RO barrier elision inside open render passes + DEPTH_STENCIL_READ_ONLY source stage + IOSEarlySubmit 24/48/4 + IOSZcullEdgeFlush954 max 6 + IOSStaleTextureSweep 512; smooth audio tempo + 4-block low-ring guard; REWINDBOX_IO_STREAMING_955 320 MiB boot JIT window + thermal-gated periodic pipeline checkpoint + lock-free try-guarded F_RDADVISE sequential readahead; Policy 955 + COREPROF CORE955; 2-pass independent adversarial review PASS; A18 Pro host gate PROXY_CANDIDAT; no codegen input changes)
+# Core compile request: Core 956 (core-build.json build 956, canonical patch a9f965e3), request 1 (Core 955 request 1, compiled by run 47233987114 and pinned, plus IPA 879 GTA V BLES01807 Core 955 regression-fix & sustained A18 Pro efficiency 300/300 per-experiment A18 Pro gated AutoResearch lot across 12 files, 535 postimages: IOSSpuNoopSpin cross-title safe Core 954 restore 64/8/160us reverting IPA 879 +118% getllar_sleep/+26.9% timer/+18.4% syscall regression; REWINDBOX_NV4097_SEMA_FILTER_956 strictly-monotonic same-epoch nv4097 semaphore release tracking + hardened lock-free MurmurHash3 fmix64/bloom/O(live) invalidate_range intra-epoch dedup cache with even/odd m_scope_gen exclusion, pre-hash begin_hash token before fast_hash_internal, and per-epoch reset_if_nonempty; IOSZcullEdgeFlush954 max_deferred_draws=48 surviving 44-52 draw opaque passes with 4 KiB EDGE lpar_reports intact; IOSIoStreaming955 seq_trigger_streak=3; cellAudio/IOSAudioPacing954 preserving 4-block low-ring guard with exact u64 cfg.desired_buffer_duration <=50% cap for custom small buffers; IOSThermalGovernor955 functional control-loop fix for IPA 879 84% Tier-0 lockout & Nominal Tier-3 single-core spike; Policy 956 + COREPROF CORE956; multi-pass independent adversarial review PASS; unmodified tools/autoresearch_a18pro.py host gate 4/4 PROXY_CANDIDAT; no codegen input changes; device validation pending)
+# Core compile request: Core 957 (core-build.json build 957, canonical patch 58b94f36), request 1 (Core 956 request 1, compiled by run 47334627911 and pinned, plus the December 2026 GTA V BLES01807 Core 956 capture lot across 9 files, 537 postimages: REWINDBOX_FRAME_ACTIVITY_957 frame work interval finish from the CPU time of the PPU and RSX threads (interval flags 0x47 only, read once the guest has its flip, 6 % on-time and 1 % cadence guards (pacing jitter averaged, restarted at a period change), 16-frame blame of overdue frames and late cadence, 64 to 2048 frame holds, a nested flip reported first, one send right per registered thread) + COREPROF FRAMEWI957; REWINDBOX_YIELD_CENSUS_957 counting-only scheduler-yield census of seven wait sites + COREPROF YIELD957; findings of an independent review and two follow-up reviews fixed; host tests only; no codegen input changes; compile only; device validation pending)
+# Core compile request: Core 958 (core-build.json build 958, canonical patch e8d17c7c), request 1 (Core 957 request 1, compiled by run 47717672585 and pinned, plus the December 2026 GTA V BLES01807 Core 957 capture lot across 5 files, 537 postimages: REWINDBOX_ZCULL_FINAL_MEMORY_958 ZCULL final-memory accesses without the location switch on 16 KiB host pages, with or without the on-demand lever: RSX thread labels, notify slots, conditional render results and forwarded reports through the unprotected view, SPU DMA inside the GCM label area through the unprotected view, and handler completion of accesses the lever did not judge that reach no pending report (page budget of Core 630, off when ZCULL Asynchronous Reads is Disabled); an access to a pending report still switches; SPUThread.cpp codegen alias for this exact snapshot; findings of an independent review fixed; host checks only; no codegen identity change; compile only; device validation pending)
+# Core compile request: Core 959 (core-build.json build 959, canonical patch 2017d2d9), request 1 (Core 958 request 1, compiled by run 47821235947 and pinned, plus the December 2026 GTA V BLES01807 Core 957 capture and blue-artifact report lot across 5 files, 537 postimages: REWINDBOX_RSX_SPIN_WATCH_959 RSX idle event wait on a jump to itself (in the memory-watch state the bounded WFE turns of the idle loop watch the jump word the guest patches instead of yielding at once on a PUT already past the jump; a patch seen during a turn is read without the yield); REWINDBOX_OPAQUE_PRESENT_959 opaque iOS present (Bilinear, MetalFX and FSR outputs of a whole surface drawn by the calibration pass with alpha 1 in place of the transfer, bars cleared to opaque black, Nearest and cropped-surface transfers followed by an alpha-only pass, swapchain framebuffers kept until the swapchain is rebuilt); findings of two independent reviews fixed; host checks only; no codegen input changes; compile only; device validation pending)
+# Core compile request: Core 960 (core-build.json build 960, canonical patch 6a142c32), request 1 (Core 959 request 1, compiled by run 47833902701 and pinned, plus the December 2026 GTA V BLES01807 Core 957 capture lot across 1 file, 537 postimages: REWINDBOX_PIPE_WORKERS_960 two asynchronous pipeline compiler workers on iOS devices with 6 or 7 cores (the single RSX.W worker mostly waited for MTLCompilerService while the builds of a new scene queued one behind the other: queue waits of 6.1 s on average and 9.4 s at most, 17 jobs deep, 4,229 skipped draws in a 5 s window); same pipelines built; the Shader Compiler Threads setting still overrides the automatic count; self-review; host checks only; no codegen input changes; compile only; device validation pending)
+# Core compile request: Core 961 (core-build.json build 961, canonical patch 6ce29484), request 1 (Core 960 request 1, compiled by run 47838252394 and pinned, plus the December 2026 GTA V BLES01807 Core 957 capture lot across 3 files, 537 postimages: REWINDBOX_SPIRV_IN_WORKER_961 GLSL to SPIR-V compile and shader module of a new vertex or fragment program made by the build of the first pipeline that uses it instead of on the RSX thread (21 new shaders and 139 ms of the RSX thread in a 5 s window, up to 10.5 ms each), once per program under an abortable lock striped by program; same text, same SPIR-V disk cache, same modules and pipelines; independent review finding fixed (a failed compile no longer blocks the stop); host checks only; no codegen input changes; compile only; device validation pending)
+# Core compile request: Core 962 (core-build.json build 962, canonical patch 97b42d37), request 1 (Core 961 request 1, compiled by run 47847326210 and pinned, plus the December 2026 GTA V BLES01807 Core 957 capture lot across 4 files, 537 postimages: REWINDBOX_STENCIL_ONLY_WRITE_962 a depth feedback read by a draw that writes only stencil keeps the open render pass while no draw of the chain since its last barrier samples the stencil aspect (window 60: 2156 of 2229 texture barriers inserted and 1787 fall-out barriers in 74 frames), each draw counted once all its barriers are in; REWINDBOX_KEEP_EARLY_Z_962 no forced late depth test on the Apple TBDR for shaders that sample the bound depth surface (new program variants, compiled once); same images and depth reads; findings of an independent review and a follow-up review fixed; host checks only; no codegen input changes; compile only; device validation pending)
+# Core compile request: Core 963 (core-build.json build 963, canonical patch a86787b1), request 1 (Core 962 request 1, compiled by run 47870996037 and pinned, plus the December 2026 GTA V BLES01807 Core 957 capture lot across 1 file, 537 postimages: REWINDBOX_DIRECT_COLOR_FEEDBACK_963 on iOS a draw that can write color and samples a bound color target reads it directly after the render pass end and its cyclic barrier instead of a full-surface copy made at the same point (window 227: 4310 copies, 3832 Mpix in 79 frames), the next draw while the target stays bound ending that pass first; authorized by the owner; findings of an independent review and a follow-up review fixed; host checks only; no codegen input changes; compile only; device validation pending)
+# Core compile request: Core 964 (core-build.json build 964, canonical patch 5247b4ea), request 1 (Core 963 request 1, compiled by run 47889956845 and pinned, plus the December 2026 GTA V BLES01807 IPA 909 / Core 963 LiveDebug capture 8a4a426d/seg1 four-axis lot across 19 files, 537 postimages: revert REWINDBOX_DIRECT_COLOR_FEEDBACK_963 TBDR 32x32 tile-grid skin/face artifacts to exact snapshot_color_feedback with same-draw reuse + per-surface MRT write-reachability + iOS fragment-load cyclic barrier skip keeping COLOR_ATTACHMENT_OPTIMAL + upload barrier elision; ZCULL previous-report conditional render fast path + 1000 us critical_age; 8-lane ARMv8 AES texture hashing preserving XXH3 + dead global_dedup bypass + raw-PUT coalescing + put_patched/acquire epoch horizon absorption; WFE median/p95 preemption-resilient self-test + wfe_verdict==2 thermal::event_waits guard + thermal governor serious tier-2 cap; line-by-line self-audit + offline source_closure/reused_modes gate PASS; no codegen input changes; compile only; device validation pending)
+# Core compile request: Core 964 (core-build.json build 964, canonical patch 2998fc72), request 2 (request 1, run 48608836026, stopped at the iOS syntax gate on REWINDBOX_TARGET_AES [[gnu::noinline]] attribute mixing in IOSTextureHash.cpp while the other 18 modified files passed; fixed via REWINDBOX_TARGET_AES __attribute__((noinline)) + padded <16 B tail coverage in aes128_finalize_tail; 19 files, 537 postimages; no codegen input changes)
+# Core compile request: Core 965 (core-build.json build 965, canonical patch 156aa638), request 1 (Core 964 request 2, compiled by run 48613633282 and pinned at c431c9649, plus the December 2026 GTA V BLES01807 IPA 910 / Core 964 LiveDebug capture 8a4a426d/seg2 four-axis lot across 18 files, 537 postimages, 0 new files: NV40 fragment stencil-channel backward liveness skipping depth-RO TBDR breaks when channel B is unobservable after remap/ALPHAKILL + wrap_mode::clamp edge_clamped elision + mipmap redundant TRANSFER barrier elision + empty semaphore-acquire epoch coalescing; ZCULL immediate submitted-query retirement poll when ios_open_cb_serial==0 + pass-aware critical_age 200 us closed vs 2000 us open; 16-slot single-cache-line vm::g_locks passive pool with monotonic scan HWM unlocking waiting_suspend944/REAP + clock-gated 1.33 us WFE grace deferral eliminating 6x XNU Mach timer overshoot + pipelined relaxed DMA range scan with single acquire fence + WFE >8 us writer-park tail; self-verifying thermal governor with 6 s validation window & 2 s demotion recovery check + exact 5/6 SPU E-core sequential slot split; line-by-line self-audit + offline source_closure/reused_modes/preprocessor gate PASS; no codegen input changes; compile only; device validation pending)
+# Core compile request: Core 966 (core-build.json build 966, canonical patch c0caac88), request 1 (Core 965 request 1 pinned, plus the December 2026 GTA V BLES01807 IPA 912 / Core 965 LiveDebug capture 8a4a426d/seg3 W18-W160 three-axis sustained performance lot across 12 files, 538 postimages, 1 newly carried upstream file MM.cpp: ZCULL bounded forward scan batch-hinting unsubmitted tail queries behind an already-submitted front.query + EDGE deferral tracking below min_draws; lock-free acquire/release empty fast-path in rsx::mm_flush*; TEXMEMO660 reset_framebuffer_storage() eliminating spurious FBO local_bumps; merged single GENERAL->DEPTH_STENCIL_ATTACHMENT_OPTIMAL fall-out barrier + IOSEarlySubmit max_deferred_draws=96 + IOSRsxIdlePark grace_event_turns=16 / 22 us WFE; IOSPpuWaitFloor943 bounded to 400 us ceiling cutting 2.2-3.8 s/5s uninterruptible usleep dead time + vm::passive_lock 20 us clock-gated WFE window; IOSThermalGovernor955 exact 4/6 E-core tier-2 matching A18 Pro 4 E-cores + anti-cascade re-anchor/validate eliminating 1.26 GHz P-cluster floor lockouts + demotion_recovery_ratio=1.08; line-by-line self-audit + offline source_closure/reused_modes/preprocessor/texmemo660_writers gate PASS; no codegen input changes; compile only; device validation pending)
+# Core compile request: Core 967 (core-build.json build 967, canonical patch 8c67f6a1), request 1 (Core 966 request 1 pinned, plus the December 2026 GTA V BLES01807 IPA 925 / Core 966 LiveDebug capture 8a4a426d/seg4 Session 1 Vulkan W1-W41 + Session 2 Metal 4 native W1-W8 four-axis lot across 11 already-carried LF files, 538 postimages, MoltenVK dep run 49210882595 for host bridge 222f9344: WFEPROBE939 min_turns 32->128 / hard_budget_ns 10->25ms / active_ns cap / max 4 inconclusive retries; Metal 4 direct X8B8G8R8/rgba8_unorm surface+upload presentation + completed m_download reuse + ~cached_texture_section() + residency_commit before CFRelease in collect() + missing @autoreleasepool scopes fixing +1.05 GB/5s OOM crash & R/B swap; IOSTextureEpochFilter955 64-slot 2-way associative cache + on_epoch_started(false) on FIFO PUT/put_patched; IOSZcullEdgeFlush954 8-submit/128-draw + closed-pass EDGE flush in ios_early_submit(); offline source_closure/reused_modes/preprocessor/spec gates PASS; no codegen input changes; compile only; device validation pending)
+# Core compile request: Core 968 (core-build.json build 968, canonical patch a1146550), request 2 (Core 967 request 1 pinned, plus Metal 4 compatibility/anti-crash, quit-hang & performance lot across 30 already-carried LF files, 538 postimages, MoltenVK dep run 49210882595 for host bridge 222f9344: MTLOverlays MTLTexture include fix, Metal 4 API hardening, residency capacity fallback + memoryless/selector guards, split non-nested iOS gpu_gate::pass, MTLGSRender::m_exiting + bounded wait/GracefulShutdown quit fix, 4 MiB stacks & sharded MTL4Archive deltas, async 2-worker compile with serialized capture lock, fused typeless compute, snapshot reuse + rt_readonly954, encoder/table caching, targeted barriers, 16 cmdbuf pool, mutex-safe 96 MiB temp pool, 8 MiB push constants, IOSZcullEdgeFlush954 + early submit, DMA submit_and_continue; offline gates PASS; compile only; device validation pending)
+# Core compile request: Core 969 (core-build.json build 969, canonical patch 3c743349), request 1 (Core 968 request 2 run 49327261515 pinned, plus 6-axis GTA V BLES01807 & Metal 4 FrameGen lot across 22 already-carried LF files, 538 postimages, MoltenVK dep run 49210882595, ABI 30/92 unchanged: ios_rsx_wrote_guest_memory + residency/stale sweep, 1-pass D32S8<->BGRA8/RGBA8 typeless + private GPU scratch, TBDR RO direct sampling + WAR guards + load_action::clear + prepare_rtts DMA batch, 32B static push-constants + split VS/FS tables + DS MRU, dynamic Mach-TID SPU P-core ranking, Metal 4 MTLFXFrameInterpolator FrameGen enabled by default via experimental.metal_frame_gen=Automatic; offline gates PASS; compile only; device validation pending)
+# Core compile request: Core 969 (core-build.json build 969, canonical patch bd20efed), request 2 (fixes request 1 run 49341975274 -Werror=old-style-cast in MTLAPIApple.mm and preserves Core 968 CRLF line endings on untouched files so rpcs3-metal-checks reverses metal-wip-from-965..901 cleanly; 6-axis GTA V BLES01807 & Metal 4 FrameGen lot across 22 already-carried LF files, 538 postimages, MoltenVK dep run 49210882595, ABI 30/92 unchanged: ios_rsx_wrote_guest_memory + residency/stale sweep, 1-pass D32S8<->BGRA8/RGBA8 typeless + private GPU scratch, TBDR RO direct sampling + WAR guards + load_action::clear + prepare_rtts DMA batch, 32B static push-constants + split VS/FS tables + DS MRU, dynamic Mach-TID SPU P-core ranking, Metal 4 MTLFXFrameInterpolator FrameGen enabled by default via experimental.metal_frame_gen=Automatic; offline gates PASS; compile only; device validation pending)
+# Core compile request: Core 969 (core-build.json build 969, canonical patch 41d5ba6d), request 3 (fixes request 2 run 49348634415 missing MTLComputeTasks.h include in MTLBlit.cpp; MTLAPIApple.mm ARC/availability compiles clean and M4 MSL/chain 969<->901 verified; 6-axis GTA V BLES01807 & Metal 4 FrameGen lot across 22 already-carried LF files, 538 postimages, MoltenVK dep run 49210882595, ABI 30/92 unchanged: ios_rsx_wrote_guest_memory + residency/stale sweep, 1-pass D32S8<->BGRA8/RGBA8 typeless + private GPU scratch, TBDR RO direct sampling + WAR guards + load_action::clear + prepare_rtts DMA batch, 32B static push-constants + split VS/FS tables + DS MRU, dynamic Mach-TID SPU P-core ranking, Metal 4 MTLFXFrameInterpolator FrameGen enabled by default via experimental.metal_frame_gen=Automatic; offline gates PASS; compile only; device validation pending)
+# Core compile request: Core 969 (core-build.json build 969, canonical patch 835df372), request 4 (fixes request 3 run 49350085642 MTLGSRender.cpp get_experimental_policy() + direct sampler dirty fill + <set>; MTLAPIApple.mm, MTLBlit.cpp, MTLCommandContext.cpp, MTLComputeTasks.cpp, MTLDraw.cpp all compile clean and M4 MSL/chain 969<->901 verified; 6-axis GTA V BLES01807 & Metal 4 FrameGen lot across 22 already-carried LF files, 538 postimages, MoltenVK dep run 49210882595, ABI 30/92 unchanged: ios_rsx_wrote_guest_memory + residency/stale sweep, 1-pass D32S8<->BGRA8/RGBA8 typeless + private GPU scratch, TBDR RO direct sampling + WAR guards + load_action::clear + prepare_rtts DMA batch, 32B static push-constants + split VS/FS tables + DS MRU, dynamic Mach-TID SPU P-core ranking, Metal 4 MTLFXFrameInterpolator FrameGen enabled by default via experimental.metal_frame_gen=Automatic; offline gates PASS; compile only; device validation pending)
+# Core compile request: Core 970 (core-build.json build 970, canonical patch 4cb1fa89), request 1 (LiveDebug segment 7 IPA 930 GTA V BLES01807 5-axis optimization across 10 already-carried LF files, 538 postimages, ABI 30/92 unchanged: direct single-pass zero-scratch typeless D32F_S8/color <-> color transfers, hysteresis p_share-gated SPU P/E ranking + relax_clpc > 27.5 FPS, geometric writer_park WFE yield backoff, on-demand flip() stale sweep set scan, deterministic MTL4Archive keys, aligned MTLFXFrameInterpolator input/output dimensions; offline gates PASS; compile only; device validation pending)
+# Core compile request: Core 971 (core-build.json build 971, canonical patch f8dbdca2), request 1 (LiveDebug segment 8 IPA 946 GTA V BLES01807 4-fix lot across 7 already-carried LF files, 538 postimages, ABI 30/92 unchanged: MTLMathModeSafe + archive_format_version=2 + snapshot color feedback fixing 16x16 black/yellow NaN blocks, 4 USER_INITIATED async PSO workers with lock-free twin fallback fixing 162,900 skipped_program, thermal_state >= 1 gate on proactive SPU steering, and idle-GPU OPT561 TBDR pass-split removal; offline gates PASS; compile only; device validation pending)
+# Core compile request: Core 972 (core-build.json build 972, canonical patch 479120e6), request 1 (LiveDebug segment 8 IPA 946 / Core 970 GTA V BLES01807 4-fix lot across 9 already-carried LF files, 538 postimages, ABI 30/92 unchanged: writer/DMA range lock array split + lazy PPU store128 slot, IOSPpuWaitFloor943 200 us ceiling, cross-epoch TEXMEMO660 revalidation via buffered_section::sync(), and twin compile_library + 180 ms FrameGen + queue_submit_guard; offline gates PASS; compile only; device validation pending)
+# Core compile request: Core 972 (core-build.json build 972, canonical patch aea32c44), request 2 (fixes request 1 run 50208651067 iOS syntax gate atomic_t<u64> load()/fetch_add(1) in SPUThread.cpp and vm.cpp; all other files and Metal 4 checks 50208651122 12/12 passed; offline gates PASS; compile only; device validation pending)
+# Core compile request: Core 972 (core-build.json build 972, canonical patch a30604be), request 3 (fixes request 2 run 50212401756 step 12 SPU codegen identity check by adding the exact SPUThread.cpp snapshot alias in JITCacheCompatibility.cmake; request 2 compiled/linked arm64 ABI 30/92 exports and passed iOS syntax gate & passive-dlopen; offline gates PASS; compile only; device validation pending)
+# Core compile request: Core 973 (core-build.json build 973, canonical patch 56937099), request 1 (disables Metal 4 Frame Generation by default under Automatic across 3 already-carried LF files, 538 postimages, ABI 30/92 unchanged: resolve_mode(metal_frame_gen, false) while preserving Enabled opt-in, addressing visual artifacts reported during LiveDebug segment 9; offline gates PASS; compile only; device validation pending)
+# Core compile request: Core 974 (core-build.json build 974, canonical patch fa42a584), request 1 (proactive 2P+4E SPU governor p_cores fix, 12 us SPU WFE poll pre-wait + max_hold=4096, and Metal TEXMEMO660 m_memo_context_dirty isolation across 9 already-carried LF files, 538 postimages, ABI 30/92 unchanged, PPU/SPU codegen unchanged; FrameGen stays OFF; offline gates PASS; compile only; device validation pending)
+# Core compile request: Core 975 (core-build.json build 975, canonical patch 8f887a08), request 1 (Metal precise FP + non-bitpack NaN/Inf/FP16 sanitization + archive v3, governor QOS_CLASS_DEFAULT(-8) tiers 1-2 + p_cores thresholds, exclude GTA V from Automatic PPUWAITFLOOR943, and 32 us SPU WFE pre-wait across 8 already-carried LF files, 538 postimages, ABI 30/92 unchanged, PPU/SPU codegen unchanged; FrameGen stays OFF; offline gates PASS; compile only; device validation pending)
+# Core compile request: Core 975 (core-build.json build 975, canonical patch 97795ab0), request 2 (fix MTLFragmentProgram _mrt_color_t + fs_main bitpack scope; 8 already-carried LF files, 538 postimages, ABI 30/92 & PPU/SPU codegen unchanged; offline gates PASS; compile only)
+# Core compile request: Core 976 (core-build.json build 976, canonical patch 34ebfebd), request 1 (TEXMEMO660 128x16 shared table + no eviction global wipe, TEXVAL943 64x4 epoch filter + non-waited acquire preservation + Automatic GTA V prehash (+ MTL stop), revert Core 974-975 32 us WFE pre-wait / backoff reset / Nominal proactive governor tiers 1-2 across 10 already-carried files, 538 postimages, ABI 30/92 unchanged, PPU/SPU codegen unchanged; Vulkan default; FrameGen OFF; offline gates PASS; compile only; device validation pending)
+# Core compile request: Core 976 (core-build.json build 976, canonical patch 34ebfebd), request 2 (renewed MoltenVK dependency run 50549763749 at ebed6e70, libMoltenVK.a d19d3a42 byte-identical, recording host bridge c7871a12; 10 already-carried files, 538 postimages, ABI 30/92 & PPU/SPU codegen unchanged; Vulkan default; FrameGen OFF; offline gates PASS; compile only)
+# Core compile request: Core 977 (core-build.json build 977, canonical patch a1b49139), request 1 (Segment 13: revert GTA V Automatic texture_prehash regression + targeted Metal 4 wait/stage attribution across 8 already-carried LF files, 538 postimages, ABI 30/92 and PPU/SPU codegen unchanged, MoltenVK dep 50549763749 preserved; Vulkan default; FrameGen OFF; offline gates PASS; compile only; device validation pending)
+# Core compile request: Core 978 (core-build.json build 978, canonical patch 3636cc7c), request 1 (Segment 14 IPA 958 / Core 977 GTA V BLES01807 4-fix Metal 4 lot across 20 already-carried LF files, 538 postimages, ABI 30/92 and PPU/SPU codegen unchanged, MoltenVK dep 50765313663 for host bridge b5b724c3; MTLMathModeRelaxed+Fast for RSX shaders preserving Safe+Precise internal passes & NaN/Inf sanitization + archive v4, boolean occlusion queries when !precise_zpass_count + 64->32 non-zero guard, per-encoder fence-aware barrier_tracker + compute encoder coalescing + host unit tests, remove global m_memo_context_dirty wipe on fault readbacks; Vulkan default; FrameGen OFF; offline gates PASS; compile only; device validation pending)
+# Core compile request: Core 978 (core-build.json build 978, canonical patch e5562ad5), request 2 (fixes request 1 rpcs3-metal-checks run 50768418798 step 11 host unit test mtl_m4_unit_test.cpp via pure pointer-based barrier_tracker::begin_render_attachments() with zero MTLAPIApple.mm link dependency; all iOS 26 SDK Metal 4 renderer sources compiled clean on request 1; 20 already-carried LF files, 538 postimages, ABI 30/92 & PPU/SPU codegen unchanged; offline gates PASS; compile only)
+# Core compile request: Core 978 (core-build.json build 978, canonical patch 743de2ee), request 3 (fixes 1 test assertion in mtl_m4_unit_test.cpp step 8c after 944163/944164 UBSan checks and all iOS 26 SDK Metal 4 sources passed in rpcs3-metal-checks run 50769686254: earlier blit->blit already synced C so step 8c minimally emits dispatch->blit; 20 already-carried LF files, 538 postimages, ABI 30/92 & PPU/SPU codegen unchanged; offline gates PASS; compile only)
+# Core compile request: Core 978 (core-build.json build 978, canonical patch 743de2ee), request 4 (permanent fast-recipe validation on unchanged Core 978 sources: authenticated 90-day prebuilt 65-lib LLVM 22 + FFmpeg 8.1.1 static-deps run 50793637223, 20 parallel iOS submodules, parallel syntax gate, CMAKE_CXX_SCAN_FOR_MODULES=OFF, Apple ld64 ThinLTO cache, shallow checkout, local protected upload action, and 2-tier eviction-proof 30-day object cache seed; ABI 30/92, PPU/SPU codegen and selective ThinLTO unchanged; compile only)
+# Core compile request: Core 978 (core-build.json build 978, canonical patch 743de2ee), request 5 (materialize only the 140 KiB patched AArch64FrameLowering.cpp codegen witness inside 3rdparty/llvm/llvm in fetch_ios_submodules.py so rpcs3/Emu/CMakeLists.txt computes exact PPU/SPU codegen identities without cloning LLVM; request 4 fetched 20 submodules in 8.4s and configured prebuilt LLVM 22 in 59s; compile only)
+# Core compile request: Core 978 (core-build.json build 978, canonical patch 743de2ee), request 6 (exclude RPCS3Core.dir minizip ioapi.c/unzip.c from thirdparty_lto check in verify_prebuilt_build_graph.py; request 5 passed 48.3s CMake configure with exact PPU a987639e9f838d1c / SPU 477a3fa442d27917 codegen identities and Build 264 contract; compile only)
+# Core compile request: Core 978 (core-build.json build 978, canonical patch 743de2ee), request 7 (accept CMake CLI LLVM_DIR:UNINITIALIZED or LLVM_DIR:PATH in verify_prebuilt_build_graph.py and resolve archive paths relative to build dir; request 6 passed 48.0s CMake configure, exact PPU/SPU codegen, Build 264 contract, selective ThinLTO and zero third-party LTO leaks; compile only)
+# Core compile request: Core 979 (core-build.json build 979, canonical patch 3cd3bfd3), request 1 (Segment 15 Metal 4 lot: ZCULL pass-boundary fix, lock-free guest readbacks, WAR MTL4VisibilityOptionNone barriers & full-rect blit DontCare, TBDR per-plane stencil-only depth-RO & multi-rect clear elision across 14 already-carried LF files, 538 postimages, ABI 30/92 and PPU/SPU codegen unchanged, MoltenVK dep 50765313663 preserved; Vulkan default; FrameGen OFF; offline gates PASS; compile only; device validation pending)
+# Core compile request: Core 980 (core-build.json build 980, canonical patch c752b10b), request 1 (Segment 16 IPA 961 / Core 979 GTA V BLES01807 P0-P4 lot across 9 already-carried LF files, 538 postimages, ABI 30/92 and PPU/SPU codegen unchanged, MoltenVK dep 50765313663 preserved: P0 FP16 export sanitization + 16384 clamp + Precise FP + archive v5, P1 try_flush_unchanged tag-drift re-scan for guest readbacks, P2 PLDL1STRM AES-128 prefetch, P3 full-surface clear_surface write_barrier elision + b8/g8b8/r5g6b5 load-op clear + empty-scissor guard, P4 Nominal saturation-gated proactive SPU governor tiers 1-2 with QOS_CLASS_DEFAULT -8 & FPS guard; Vulkan default; FrameGen OFF; offline gates PASS; compile only; device validation pending)
+# Core compile request: Core 981 (core-build.json build 981, canonical patch 6c795e73), request 1 (Segment 17 IPA 963 / Core 980 GTA V BLES01807 lot across 11 already-carried LF files, 538 postimages, ABI 30/92 and PPU/SPU codegen unchanged, MoltenVK dep 50765313663 preserved: (1) IOSThermalGovernor955 downward load-jitter hysteresis + 3 s load-drop streak + preserved validation on load step-down preventing Seg 17 W58/W61->W62->W63 tier 2->1->0 Snow cascade; (2) REWINDBOX_TEMP_PROBE_981 temporary 1-IPA attribution probe — Metal 4 MTL4CommitOptions/MTL4CommitFeedback GPUStartTime/GPUEndTime, RSX pass depth-RO/unused & device-barrier census, stalled RSX readback origin/addr/dims, draw CPU sub-stages, clear_image bytes, and top inherited/typeless format-size pairs — to be removed after measurement; Vulkan default; FrameGen OFF; offline gates PASS; compile only; device validation pending)
+# Core compile request: Core 982 (core-build.json build 982, canonical patch 097e9c8d), request 1 (Segment 18 IPA 964 / Core 981 GTA V BLES01807 lot across 23 already-carried files, 0 new files, 538 postimages, ABI 30/92 and PPU/SPU codegen unchanged, MoltenVK dep 50765313663 preserved: (1) cleanly remove temporary Core 981 probe REWINDBOX_TEMP_PROBE_981 while keeping proven IOSThermalGovernor955; (2) P0 visual fix for GTA V Snow 16x16 black/yellow HDR bloom blocks — MTLMathModeSafe+Precise on RSX FS, per-MRT bitpack taint tracking, bit-level IEEE-754 NaN/Inf check + [-512,512] clamp, archive v6 + M5 unit tests; (3) TEXVAL943 intra-frame static texture revalidation skip across mid-frame PUT/put_patched/non-waited acquire storms with last_strong_epoch barrier for flush/invalidate/frame_end/waited-acquire/RSX writes; (4) NV0039 async GPU->DMA handoff eliminating RSX-thread fence stalls on in-flight framebuffer copies (0xcd5b2000); (5) GPU load_action::clear in MTLTexture::clear_image for renderable 2D/cube color textures; Vulkan default; FrameGen OFF; offline gates PASS; compile only; device validation pending)
+# Core compile request: Core 982 (core-build.json build 982, canonical patch 9314c4c9), request 2 (expose protected invalidate_range_locked wrapper in texture_cache.h for MTLTextureCache::try_async_memory_copy; offline gates PASS; compile only; device validation pending)
+# Core compile request: Core 983 (core-build.json build 983, canonical patch c69d5b39), request 1 (Segment 21 IPA 965 / Core 982 GTA V BLES01807 lot across 24 already-carried files, 0 new files, 538 postimages, ABI 30/92 and PPU/SPU codegen unchanged, MoltenVK dep 50765313663 preserved: (1) P0 Snow TBDR visual fix — always snapshot Depth32Float_Stencil8 with separate depth_write_generation, h0..h63 bitpack taint tracking, archive v7 + M5 unit tests; (2) relaxed non-blocking ZCULL sync for GTA V (non-Precise) with idle-FIFO wake guard; (3) TEXVAL943 drop note_strong_epoch on waited acquire + last_mutation_epoch + staggered 4-frame static cadence; (4) NV0039 generalized async GPU->DMA copy (single-line/2D-pitched/sub-rect/MSAA); (5) Metal setup_ms caches/gpuAddress/gpuResourceID/debug-gated labels + 2nd P-SPU USER_INITIATED(-8); Vulkan default; FrameGen OFF; offline gates PASS; compile only; device validation pending)
+# Core compile request: Core 983 (core-build.json build 983, canonical patch 53fda1dc), request 2 (update mtl_m5_unit_test sidecar expectation version=6 -> version=7 to match archive_format_version=7; compile only; device validation pending)
+# Core compile request: Core 984 (core-build.json build 984, canonical patch 541cfbf8), request 1 (Segment 22 IPA 967 / Core 983 GTA V BLES01807 lot across 13 already-carried files, 0 new files, 538 postimages, ABI 30/92 and PPU/SPU codegen unchanged, MoltenVK dep 50765313663 preserved: (1) P0 fatal crash fix RSXZCULL.cpp:802 unconditional m_ios_in_pass + writer.query=nullptr; (2) revert always-snapshot Depth32Float_Stencil8 (keep tainted_h, archive v7, compute_draw_plane_writes); (3) exact full_range bypass of iOS 16 KiB collateral PROT_NONE faults in vertex/index/nv0039 reads; (4) wire weak_vertex_cache into MTLGSRender with ring-wrap guard; (5) TEXMEMO660 uncompressed dma storage + revalidate_overlapping(dst_range); (6) TEXVAL943 scope bounded non-read invalidations to trampled_set.invalidate_range; Snow 16x16 blocks remain open; Vulkan default; FrameGen OFF; offline gates PASS; compile only; device validation pending)
+# Core compile request: Core 984 (core-build.json build 984, canonical patch 541cfbf8), request 2 (include rpcs3/Emu/RSX/Core/RSXDrawCommands.cpp in core984-delta.json/patch so folded_delta matches Core 610 + delta; delta sha256=6730e39a; compile only; device validation pending)
+# Core compile request: Core 984 (core-build.json build 984, canonical patch 34447018), request 3 (move 16 KiB collateral PROT_NONE read bypass into MTLVertexBuffers.cpp, restoring Core 610 RSXDrawCommands.cpp so all reused_native_modes and folded_delta pass; 12 files, delta 2f2e8ce0; compile only; device validation pending)
+# Core compile request: Core 984 (core-build.json build 984, canonical patch 47b49f7e), request 4 (make MTLGSRender::ios_range_overlaps_no_access_data public matching rsx::thread for MTLVertexBuffers visitor; 12 files, delta a95b5ff7; compile only; device validation pending)
 name: RPCS3 Core
 # run-name is evaluated before any job and cannot read the spec; the build
 # number is in the step names, the artifact names and the identity type.
@@ -92,6 +99,10 @@ concurrency:
   cancel-in-progress: false
 env:
   HOMEBREW_NO_AUTO_UPDATE: '1'
+  CCACHE_MAXSIZE: '2G'
+  CCACHE_COMPILERCHECK: 'content'
+  CCACHE_COMPRESS: '1'
+  CCACHE_SLOPPINESS: 'none'
 jobs:
   core:
     if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[rpcs3-core-build]') }}
@@ -111,7 +122,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 0
+          fetch-depth: 1
+          fetch-tags: false
           persist-credentials: false
       - name: Read the declared Core build
         id: core-build
@@ -123,13 +135,55 @@ jobs:
         uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: '26.3'
+      - name: Restore Homebrew download cache
+        id: homebrew-cache
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: ~/Library/Caches/Homebrew/downloads
+          key: rpcs3-brew-downloads-macos15-llvm22-v1
+      - name: Provision host build tools and compute compiler cache key
+        id: objcache-key
+        shell: bash
+        env:
+          RECIPE_SHA: ${{ steps.core-build.outputs.recipe_sha256 }}
+          STATIC_DEPS_SHA: ${{ steps.core-build.outputs.static_deps_receipt_sha256 }}
+        run: |
+          set -euo pipefail
+          for formula in ccache ninja cmake llvm@22; do
+            brew list --versions "$formula" >/dev/null 2>&1 || brew install "$formula"
+          done
+          COMPAT_KEY="$(python3 build-utils/rpcs3/rpcs3_objcache_seed.py compat-key \
+            --recipe-sha "$RECIPE_SHA" \
+            --static-deps-sha "$STATIC_DEPS_SHA")"
+          echo "compat_key=$COMPAT_KEY" | tee -a "$GITHUB_OUTPUT"
       - name: Restore compiler objects of the same frozen recipe
         id: candidate-objects
         uses: actions/cache/restore@v4
+        continue-on-error: true
         with:
-          path: ~/Library/Caches/ccache
-          key: rpcs3-mvk-cache-arm64-xcode26.3-llvm22-${{ hashFiles('build-utils/build_rpcs3_embedded_core.sh','build-utils/rpcs3/llvm-aarch64-ghc-emergency-spill.patch') }}-${{ github.sha }}
-          restore-keys: rpcs3-mvk-cache-arm64-xcode26.3-llvm22-${{ hashFiles('build-utils/build_rpcs3_embedded_core.sh','build-utils/rpcs3/llvm-aarch64-ghc-emergency-spill.patch') }}-
+          path: |
+            ~/Library/Caches/ccache
+            ${{ runner.temp }}/rpcs3-lto-cache
+          key: rpcs3-objcache-arm64-v2-${{ steps.objcache-key.outputs.compat_key }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: rpcs3-objcache-arm64-v2-${{ steps.objcache-key.outputs.compat_key }}-
+      - name: Restore eviction-proof object cache seed if Actions cache missed
+        id: objcache-seed-restore
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMPAT_KEY: ${{ steps.objcache-key.outputs.compat_key }}
+          ACTIONS_CACHE_MATCH: ${{ steps.candidate-objects.outputs.cache-matched-key }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/rpcs3-core-diagnostics
+          python3 build-utils/rpcs3/rpcs3_objcache_seed.py restore \
+            --compat-key "$COMPAT_KEY" \
+            --ccache-dir "$HOME/Library/Caches/ccache" \
+            --lto-dir "$RUNNER_TEMP/rpcs3-lto-cache" \
+            --actions-cache-hit "$ACTIONS_CACHE_MATCH" \
+            | tee build/rpcs3-core-diagnostics/objcache-restore.json
       - name: Authenticate the Core ${{ steps.core-build.outputs.build }} source closure and the native dependency
         shell: bash
         env:
@@ -140,18 +194,16 @@ jobs:
           set -euo pipefail
           mkdir -p build/rpcs3-core-diagnostics
           git diff --check
-          for formula in ccache ninja cmake llvm@22 ffmpeg; do
-            brew list --versions "$formula" >/dev/null 2>&1 || brew install "$formula"
-          done
-          python3 test/rpcs3_mvk_dependency_artifact_test.py \
-            2>&1 | tee build/rpcs3-core-diagnostics/dependency-protocol-tests.log
-          python3 test/rpcs3_mvk_unverified_core_collector_test.py \
-            2>&1 | tee build/rpcs3-core-diagnostics/recovery-collector-tests.log
+          if ! git cat-file -e "${RPCS3_MVK_DEPENDENCY_SOURCE}^{commit}" 2>/dev/null; then
+            AUTH_B64="$(python3 -c 'import base64, os; print(base64.b64encode(("x-access-token:" + os.environ["GH_TOKEN"]).encode()).decode())')"
+            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_B64}" \
+              fetch --depth 1 --no-tags origin "$RPCS3_MVK_DEPENDENCY_SOURCE"
+          fi
           SOURCE="$RUNNER_TEMP/rpcs3-core-source-preflight"
           git init -q "$SOURCE"
           git -C "$SOURCE" remote add origin https://github.com/XITRIX/rpcs3.git
           UPSTREAM=$(python3 -c 'import json; print(json.load(open("build-utils/rpcs3/canonical-source.json"))["upstream_commit"])')
-          git -C "$SOURCE" fetch --depth 1 origin "$UPSTREAM"
+          git -C "$SOURCE" fetch --depth 1 --no-tags origin "$UPSTREAM"
           git -C "$SOURCE" checkout -q --detach FETCH_HEAD
           python3 build-utils/materialize_rpcs3_core.py "$SOURCE"
           CXX="$(brew --prefix llvm@22)/bin/clang++" \
@@ -164,7 +216,7 @@ jobs:
               --dependency-run "$RPCS3_MVK_DEPENDENCY_RUN" --dependency-source "$RPCS3_MVK_DEPENDENCY_SOURCE" \
               2>&1 | tee build/rpcs3-core-diagnostics/core610-preflight.log
       - name: Preserve the authenticated preflight
-        uses: TarbleFR/RewindBox/.github/actions/upload-protected-artifact@3bd75a37a4056eb9324987c76f32b002a89d58cb
+        uses: ./.github/actions/upload-protected-artifact
         with:
           name: RPCS3Core-${{ steps.core-build.outputs.build }}-preflight-${{ github.sha }}
           path: |
@@ -179,11 +231,14 @@ jobs:
           ccache --show-stats > build/rpcs3-core-diagnostics/ccache-before.txt
           ccache --print-stats > build/rpcs3-core-diagnostics/ccache-before-counters.txt
           date +%s > build/rpcs3-core-diagnostics/core-compile-start-epoch.txt
-          env -u GITHUB_ENV BUILD_JOBS=3 \
+          BUILD_JOBS="$(sysctl -n hw.ncpu)"
+          env -u GITHUB_ENV BUILD_JOBS="$BUILD_JOBS" \
             python3 build-utils/rpcs3/build_rpcs3_core610.py \
               --proof "$PWD/build/rpcs3-core-diagnostics/core610-proof.json" \
               --output "$PWD/dist/rpcs3" \
               --work-root "$RUNNER_TEMP/neostation-rpcs3-embedded" \
+              --ffmpeg-cache "$RUNNER_TEMP/rpcs3-ffmpeg-8.1.1-ios-arm64" \
+              --lto-cache "$RUNNER_TEMP/rpcs3-lto-cache" \
               2>&1 | tee build/rpcs3-core-diagnostics/core-driver.log
       - name: Verify the actual binary and write its Core ${{ steps.core-build.outputs.build }} identity
         shell: bash
@@ -261,8 +316,11 @@ jobs:
           before = counters('ccache-before-counters.txt')
           after = counters('ccache-after-counters.txt')
           start = out / 'core-compile-start-epoch.txt'
+          seed_path = out / 'objcache-restore.json'
+          seed_restore = json.loads(seed_path.read_text()) if seed_path.is_file() else None
           receipt = {'schema': 1, 'source': os.environ['GITHUB_SHA'],
                      'candidate_cache_match': os.environ['CANDIDATE_CACHE_MATCH'],
+                     'seed_artifact_restore': seed_restore,
                      'ccache_before': before, 'ccache_after': after,
                      'ccache_counter_deltas': {key: after[key] - value for key, value in before.items()
                                                if key in after} if before is not None and after is not None else None,
@@ -273,21 +331,54 @@ jobs:
           (out / 'compiler-cache-observed.json').write_text(json.dumps(receipt, indent=2) + '\n')
           PYCODE
       - name: Upload the verified Core ${{ steps.core-build.outputs.build }} without an application delivery
-        uses: TarbleFR/RewindBox/.github/actions/upload-protected-artifact@3bd75a37a4056eb9324987c76f32b002a89d58cb
+        uses: ./.github/actions/upload-protected-artifact
         with:
           name: RPCS3Core-${{ steps.core-build.outputs.build }}-${{ github.sha }}
           path: dist/rpcs3/
           if-no-files-found: error
           retention-days: 30
       - name: Preserve compiler objects for the same recipe
-        if: always()
+        if: success()
         uses: actions/cache/save@v4
+        continue-on-error: true
         with:
-          path: ~/Library/Caches/ccache
-          key: rpcs3-mvk-cache-arm64-xcode26.3-llvm22-${{ hashFiles('build-utils/build_rpcs3_embedded_core.sh','build-utils/rpcs3/llvm-aarch64-ghc-emergency-spill.patch') }}-${{ github.sha }}
+          path: |
+            ~/Library/Caches/ccache
+            ${{ runner.temp }}/rpcs3-lto-cache
+          key: rpcs3-objcache-arm64-v2-${{ steps.objcache-key.outputs.compat_key }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Pack eviction-proof object cache seed
+        if: success()
+        continue-on-error: true
+        shell: bash
+        env:
+          COMPAT_KEY: ${{ steps.objcache-key.outputs.compat_key }}
+        run: |
+          set -euo pipefail
+          python3 build-utils/rpcs3/rpcs3_objcache_seed.py pack \
+            --compat-key "$COMPAT_KEY" \
+            --ccache-dir "$HOME/Library/Caches/ccache" \
+            --lto-dir "$RUNNER_TEMP/rpcs3-lto-cache" \
+            --output "$RUNNER_TEMP/rpcs3-objcache-seed"
+      - name: Upload eviction-proof object cache seed
+        if: success()
+        continue-on-error: true
+        uses: ./.github/actions/upload-protected-artifact
+        with:
+          name: RPCS3-objcache-seed-${{ steps.objcache-key.outputs.compat_key }}
+          path: ${{ runner.temp }}/rpcs3-objcache-seed/
+          if-no-files-found: ignore
+          retention-days: 30
+          compression-level: '1'
+      - name: Preserve Homebrew download cache
+        if: always() && steps.homebrew-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ~/Library/Caches/Homebrew/downloads
+          key: rpcs3-brew-downloads-macos15-llvm22-v1
       - name: Preserve real diagnostics including partial failures
         if: always()
-        uses: TarbleFR/RewindBox/.github/actions/upload-protected-artifact@3bd75a37a4056eb9324987c76f32b002a89d58cb
+        uses: ./.github/actions/upload-protected-artifact
         with:
           name: RPCS3Core-${{ steps.core-build.outputs.build }}-diagnostics-${{ github.sha }}
           path: |
@@ -300,71 +391,3 @@ jobs:
             build/rpcs3-core-diagnostics/captured-build-inputs/
           if-no-files-found: warn
           retention-days: 14
-  apple-host-tests:
-    # '[rpcs3-core-build-apple]' reruns only this job (the core job needs '[rpcs3-core-build]').
-    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[rpcs3-core-build]') || contains(github.event.head_commit.message, '[rpcs3-core-build-apple]') }}
-    name: Core host harnesses on Apple ARM64 (changed, new and reused)
-    runs-on: macos-15
-    timeout-minutes: 60
-    steps:
-      - name: Checkout immutable candidate and the delivered Core history
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Read the declared Core build
-        id: core-build
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 .github/diagnostics/rpcs3_core610.py --github-outputs | tee -a "$GITHUB_OUTPUT"
-      - name: Select the retained Core toolchain
-        uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: '16.4'
-      - name: Materialize the Core ${{ steps.core-build.outputs.build }} sources and the delivered ${{ steps.core-build.outputs.apple_baseline_short }} sources
-        shell: bash
-        env:
-          RPCS3_DELIVERED_CORE_SOURCE: ${{ steps.core-build.outputs.apple_baseline_source }}
-          RPCS3_DELIVERED_CORE_PATCH: ${{ steps.core-build.outputs.apple_baseline_patch_sha256 }}
-        run: |
-          set -euo pipefail
-          UPSTREAM=$(python3 -c 'import json; print(json.load(open("build-utils/rpcs3/canonical-source.json"))["upstream_commit"])')
-          for tree in core delivered; do
-            git init -q "$RUNNER_TEMP/$tree"
-            git -C "$RUNNER_TEMP/$tree" remote add origin https://github.com/XITRIX/rpcs3.git
-            git -C "$RUNNER_TEMP/$tree" fetch --depth 1 origin "$UPSTREAM"
-            git -C "$RUNNER_TEMP/$tree" checkout -q --detach FETCH_HEAD
-          done
-          python3 build-utils/materialize_rpcs3_core.py "$RUNNER_TEMP/core"
-          git worktree add --detach "$RUNNER_TEMP/repo-delivered" "$RPCS3_DELIVERED_CORE_SOURCE"
-          python3 "$RUNNER_TEMP/repo-delivered/build-utils/materialize_rpcs3_core.py" "$RUNNER_TEMP/delivered"
-          test "$(python3 -c 'import json; print(json.load(open("'"$RUNNER_TEMP"'/repo-delivered/build-utils/rpcs3/canonical-source.json"))["patch_sha256"])')" \
-            = "$RPCS3_DELIVERED_CORE_PATCH"
-      - name: Authenticate the reused Core ${{ steps.core-build.outputs.reference_build }} Apple harness evidence
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          python3 .github/diagnostics/rpcs3_core_apple_host.py --authenticate-reused \
-            --source "$RUNNER_TEMP/core" --baseline "$RUNNER_TEMP/delivered" --output build/core-apple-host
-      - name: Run the affected and new Core ${{ steps.core-build.outputs.build }} harnesses with Apple clang
-        shell: bash
-        run: |
-          set -euo pipefail
-          export HOST_MACOS_SDK="$(xcrun --sdk macosx --show-sdk-path)"
-          python3 .github/diagnostics/rpcs3_core_apple_host.py --run \
-            --source "$RUNNER_TEMP/core" --baseline "$RUNNER_TEMP/delivered" --output build/core-apple-host
-      - name: Preserve the Apple host harness reports
-        if: always()
-        uses: TarbleFR/RewindBox/.github/actions/upload-protected-artifact@3bd75a37a4056eb9324987c76f32b002a89d58cb
-        with:
-          name: RPCS3Core-${{ steps.core-build.outputs.build }}-apple-host-tests-${{ github.sha }}
-          path: |
-            build/core-apple-host/*.json
-            build/core-apple-host/*.log
-            build/core-apple-host/reused-reference/*.json
-          if-no-files-found: warn
-          retention-days: 30

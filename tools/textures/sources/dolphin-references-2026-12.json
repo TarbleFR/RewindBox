@@ -1,0 +1,1305 @@
+[
+ {
+  "id": "gc-ref-prime2-gravity-suit-beam-hd-interface",
+  "system": "gc",
+  "engine": "dolphin",
+  "title": "Metroid Prime 2: Echoes — Gravity Suit, Beams and HD Interface",
+  "version": "2026-02",
+  "games": [
+   {
+    "title": "Metroid Prime 2: Echoes",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-game-id",
+      "value": "G2ME01"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "MegaManZX2245"
+  ],
+  "page_url": "https://gamebanana.com/mods/649522",
+  "source_id": "gamebanana:649522",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/649522"
+  },
+  "family": "gc-ref-prime2-gravity-suit-beam-hd-interface",
+  "notes": "Gravity Suit colours, Metroid Prime 1 beam textures and HD interface textures for Prime 2. The zip holds one G2ME01 folder of PNGs. Listed via simplysanatori/gc-wii-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "gc-ref-path-of-radiance-hd-thorn",
+  "system": "gc",
+  "engine": "dolphin",
+  "title": "Fire Emblem: Path of Radiance — HD Textures (Thorn)",
+  "version": "2020-12",
+  "games": [
+   {
+    "title": "Fire Emblem: Path of Radiance",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-game-id",
+      "value": "GFEE01"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "Thorn"
+  ],
+  "page_url": "https://forums.dolphin-emu.org/Thread-fire-emblem-path-of-radiance-hd-texture-pack",
+  "source_id": "dolphin-forum:path-of-radiance-hd-thorn",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://forums.dolphin-emu.org/Thread-fire-emblem-path-of-radiance-hd-texture-pack"
+  },
+  "family": "gc-ref-path-of-radiance-hd-thorn",
+  "notes": "For 4:3 only: at 16:9 backgrounds and portraits stretch. Upscaled textures for the US disc. Author's settings: 3x internal, 2x MSAA, no texture filtering. Listed via simplysanatori/gc-wii-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "gc-ref-fzero-gx-hd-venomalia",
+  "system": "gc",
+  "engine": "dolphin",
+  "title": "F-Zero GX — F-Zero GX HD (DDS-BC7)",
+  "version": "2026-11-24",
+  "games": [
+   {
+    "title": "F-Zero GX",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-game-id",
+      "value": "GFZE01"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "Venomalia"
+  ],
+  "page_url": "https://forums.dolphin-emu.org/Thread-f-zero-gx-hd-05-01-2022",
+  "source_id": "dolphin-forum:fzero-gx-hd-venomalia",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://forums.dolphin-emu.org/Thread-f-zero-gx-hd-05-01-2022"
+  },
+  "family": "gc-ref-fzero-gx-hd-venomalia",
+  "notes": "DDS-BC7 textures. Download is on MEGA. The author says modified copies may be shared. Listed via simplysanatori/gc-wii-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "gc-ref-tpde-plus-2-1",
+  "system": "gc",
+  "engine": "dolphin",
+  "title": "The Legend of Zelda: Twilight Princess — Definitive Edition+ 2.1",
+  "version": "2026-09-20",
+  "games": [
+   {
+    "title": "The Legend of Zelda: Twilight Princess",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-game-id",
+      "value": "GZ2E01"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "Gossip Geist"
+  ],
+  "page_url": "https://gamebanana.com/mods/714018",
+  "source_id": "creator:Gossip Geist",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/714018"
+  },
+  "family": "gc-ref-tpde-plus-2-1",
+  "notes": "HD DDS texture pack for the GameCube version. Four GameBanana parts: merge parts 2 to 4 into the main folder, then put it in the GZ2 texture folder. Listed via simplysanatori/gc-wii-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "wii-ref-prime3-gravity-suit-ped-hd-interface",
+  "system": "wii",
+  "engine": "dolphin",
+  "title": "Metroid Prime 3: Corruption — Gravity Suit, PED Suit and HD Interface",
+  "version": "2026-03",
+  "games": [
+   {
+    "title": "Metroid Prime 3: Corruption",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-game-id",
+      "value": "RM3E01"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "MegaManZX2245"
+  ],
+  "page_url": "https://gamebanana.com/mods/659441",
+  "source_id": "gamebanana:659441",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/659441"
+  },
+  "family": "wii-ref-prime3-gravity-suit-ped-hd-interface",
+  "notes": "Gravity Suit colours, a reversed 50% PED Suit and HD interface textures for Prime 3. The zip holds one RM3E01 folder of PNGs. Listed via simplysanatori/gc-wii-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "wii-ref-mkw-hd-remaster-koolkreate",
+  "system": "wii",
+  "engine": "dolphin",
+  "title": "Mario Kart Wii — Mario Kart Wii HD Remaster (GameBanana)",
+  "version": "2020-09-20",
+  "games": [
+   {
+    "title": "Mario Kart Wii",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-game-id",
+      "value": "RMCE01"
+     },
+     {
+      "type": "game_id",
+      "scheme": "dolphin-game-id",
+      "value": "RMCP01"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "koolkreate"
+  ],
+  "page_url": "https://gamebanana.com/mods/49179",
+  "source_id": "creator:koolkreate",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/49179"
+  },
+  "family": "wii-ref-mkw-hd-remaster-koolkreate",
+  "notes": "Two 7z downloads on GameBanana (main file 426 MB). Contents not opened here. Non-commercial, no derivatives licence. Listed via simplysanatori/gc-wii-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "wii-ref-last-story-uhd-lunarecho21",
+  "system": "wii",
+  "engine": "dolphin",
+  "title": "The Last Story — UHD Texture Pack",
+  "version": "2026-11-24",
+  "games": [
+   {
+    "title": "The Last Story",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-game-id",
+      "value": "SLSEXJ"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "lunarEcho21"
+  ],
+  "page_url": "https://forums.dolphin-emu.org/Thread-the-last-story-uhd-texture-pack",
+  "source_id": "dolphin-forum:last-story-uhd-lunarecho21",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://forums.dolphin-emu.org/Thread-the-last-story-uhd-texture-pack"
+  },
+  "family": "wii-ref-last-story-uhd-lunarecho21",
+  "notes": "UHD textures on MEGA in two parts (4.0 GB and 2.86 GB) plus a 4.6 MB patch. The author says to unzip, and does not name the format. Listed via simplysanatori/gc-wii-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "wii-ref-nsmbw-hd-textures",
+  "system": "wii",
+  "engine": "dolphin",
+  "title": "New Super Mario Bros. Wii — HD Texture Pack v2.81",
+  "version": "2023-09-19",
+  "games": [
+   {
+    "title": "New Super Mario Bros. Wii",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-game-id",
+      "value": "SMNE01"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "Bighead"
+  ],
+  "page_url": "https://forums.dolphin-emu.org/showthread.php?tid=36005",
+  "source_id": "dolphin-forum:nsmbw-hd-textures",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://forums.dolphin-emu.org/showthread.php?tid=36005"
+  },
+  "family": "wii-ref-nsmbw-hd-textures",
+  "notes": "DDS (uncompressed) main pack, v2.81, from the forum thread linked by the Dolphin wiki. A PNG 7z is also on the thread. File size not stated. Listed via simplysanatori/gc-wii-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "wii-ref-xenoblade-hd-bighead",
+  "system": "wii",
+  "engine": "dolphin",
+  "title": "Xenoblade Chronicles — HD Texture Pack v8.52",
+  "version": "2018-08-21",
+  "games": [
+   {
+    "title": "Xenoblade Chronicles",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-game-id",
+      "value": "SX4E01"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "Bighead"
+  ],
+  "page_url": "https://forums.dolphin-emu.org/showthread.php?tid=35298",
+  "source_id": "dolphin-forum:xenoblade-hd-bighead",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://forums.dolphin-emu.org/showthread.php?tid=35298"
+  },
+  "family": "wii-ref-xenoblade-hd-bighead",
+  "notes": "Version 8.52. Core textures are DDS, with Google Drive, MediaFire and MEGA mirrors. Needs Dolphin 5.0-6199 or newer. Archives are password protected; the password is on the thread. Listed via simplysanatori/gc-wii-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "gc-gb-406291-animal-crossing-hd-texture-pack-latest",
+  "system": "gc",
+  "engine": "dolphin",
+  "title": "Animal Crossing — Animal Crossing HD Texture Pack (Latest)",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Animal Crossing",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-region-free-id",
+      "value": "GAF"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "WhoDaDev"
+  ],
+  "page_url": "https://gamebanana.com/mods/406291",
+  "source_id": "gamebanana:406291",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/406291"
+  },
+  "family": "gc-gb-406291-animal-crossing-hd-texture-pack-latest",
+  "notes": "GameBanana mod (ac_hd_texture_pack_-_jan_26_2022.zip (89,280,289 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "gc-gb-339813-sonic-heroes-a-i-textures-ported-no-glos",
+  "system": "gc",
+  "engine": "dolphin",
+  "title": "Sonic Heroes — Sonic Heroes A.I Textures ported/No Gloss Included",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Sonic Heroes",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-region-free-id",
+      "value": "G9S"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Hime6564"
+  ],
+  "page_url": "https://gamebanana.com/mods/339813",
+  "source_id": "gamebanana:339813",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/339813"
+  },
+  "family": "gc-gb-339813-sonic-heroes-a-i-textures-ported-no-glos",
+  "notes": "GameBanana mod (spinning_ring_icon_ai_texture.zip (351,476 bytes), item_icons_alt__fd044.zip (1,465,757 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "gc-gb-715287-wwhd-hud-and-gameplay-for-gamecube",
+  "system": "gc",
+  "engine": "dolphin",
+  "title": "The Legend of Zelda: The Wind Waker — WWHD Hud and Gameplay for Gamecube",
+  "version": "0.5",
+  "games": [
+   {
+    "title": "The Legend of Zelda: The Wind Waker",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-region-free-id",
+      "value": "GZL"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Hyrule Hysteria"
+  ],
+  "page_url": "https://gamebanana.com/mods/715287",
+  "source_id": "gamebanana:715287",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/715287"
+  },
+  "family": "gc-gb-715287-wwhd-hud-and-gameplay-for-gamecube",
+  "notes": "GameBanana mod (wind-waker-wwhd_dpad.zip (2,283,235 bytes), wwhhdhud.zip (2,246,310 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "gc-gb-313671-xbox-and-playstation-button-prompts",
+  "system": "gc",
+  "engine": "dolphin",
+  "title": "The Legend of Zelda: The Wind Waker — Xbox and Playstation button Prompts",
+  "version": "4.1",
+  "games": [
+   {
+    "title": "The Legend of Zelda: The Wind Waker",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-region-free-id",
+      "value": "GZL"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "coryrj19951"
+  ],
+  "page_url": "https://gamebanana.com/mods/313671",
+  "source_id": "gamebanana:313671",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/313671"
+  },
+  "family": "gc-gb-313671-xbox-and-playstation-button-prompts",
+  "notes": "GameBanana mod (wind_waker_prompts_v4.zip (344,008 bytes), release_v4_1_menu.zip (449,239 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "gc-gb-737724-shadow-05-modern-controller-gui-hd",
+  "system": "gc",
+  "engine": "dolphin",
+  "title": "Shadow the Hedgehog — Shadow '05 Modern controller GUI [HD]",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Shadow the Hedgehog",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-region-free-id",
+      "value": "GUP"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "starkiller660"
+  ],
+  "page_url": "https://gamebanana.com/mods/737724",
+  "source_id": "gamebanana:737724",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/737724"
+  },
+  "family": "gc-gb-737724-shadow-05-modern-controller-gui-hd",
+  "notes": "GameBanana mod (shadow_modern_controller_gui.zip (59,379,716 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "gc-gb-376183-rayman-3-s-evil-hd-mod-major-update",
+  "system": "gc",
+  "engine": "dolphin",
+  "title": "Rayman 3: Hoodlum Havoc — Rayman 3's Evil + HD Mod (MAJOR UPDATE)",
+  "version": "1.2",
+  "games": [
+   {
+    "title": "Rayman 3: Hoodlum Havoc",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-region-free-id",
+      "value": "GRH"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Marvstalgia"
+  ],
+  "page_url": "https://gamebanana.com/mods/376183",
+  "source_id": "gamebanana:376183",
+  "licence": {
+   "summary": "CC BY 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/376183"
+  },
+  "family": "gc-gb-376183-rayman-3-s-evil-hd-mod-major-update",
+  "notes": "GameBanana mod (mista_d_s_fav_version_of_rayman.rar (114,718,505 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "gc-gb-346685-hd-xbox-button-prompts-replacement",
+  "system": "gc",
+  "engine": "dolphin",
+  "title": "Sonic Riders — HD Xbox Button Prompts Replacement",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Sonic Riders",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-region-free-id",
+      "value": "GXE"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "TroboTicTac"
+  ],
+  "page_url": "https://gamebanana.com/mods/346685",
+  "source_id": "gamebanana:346685",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/346685"
+  },
+  "family": "gc-gb-346685-hd-xbox-button-prompts-replacement",
+  "notes": "GameBanana mod (srdx-xbo-prompts.zip (227,965 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "gc-gb-346076-playstation-button-prompts-replacement",
+  "system": "gc",
+  "engine": "dolphin",
+  "title": "Sonic Riders — Playstation Button Prompts Replacement",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Sonic Riders",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-region-free-id",
+      "value": "GXE"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "TroboTicTac"
+  ],
+  "page_url": "https://gamebanana.com/mods/346076",
+  "source_id": "gamebanana:346076",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/346076"
+  },
+  "family": "gc-gb-346076-playstation-button-prompts-replacement",
+  "notes": "GameBanana mod (srdx-ps-prompts.zip (238,703 bytes), srdx-ps-v2.zip (243,759 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "gc-gb-727237-sunshine-reimagined-texture-pack",
+  "system": "gc",
+  "engine": "dolphin",
+  "title": "Super Mario Sunshine — Sunshine Reimagined Texture Pack",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Super Mario Sunshine",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-region-free-id",
+      "value": "GMS"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "OrlandoUltraTextures"
+  ],
+  "page_url": "https://gamebanana.com/mods/727237",
+  "source_id": "gamebanana:727237",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/727237"
+  },
+  "family": "gc-gb-727237-sunshine-reimagined-texture-pack",
+  "notes": "GameBanana mod (sunshine-reimagined-clickable-download.zip (1,192 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "gc-gb-637272-twilight-princess-vibrance",
+  "system": "gc",
+  "engine": "dolphin",
+  "title": "The Legend of Zelda: Twilight Princess — Twilight Princess Vibrance",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "The Legend of Zelda: Twilight Princess",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-region-free-id",
+      "value": "GZ2"
+     },
+     {
+      "type": "game_id",
+      "scheme": "dolphin-region-free-id",
+      "value": "RZD"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Buppie"
+  ],
+  "page_url": "https://gamebanana.com/mods/637272",
+  "source_id": "gamebanana:637272",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/637272"
+  },
+  "family": "gc-gb-637272-twilight-princess-vibrance",
+  "notes": "GameBanana mod (twilight_princess_vibrance_4e585.zip (10,142 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "gc-gb-355394-improved-hd-coin-icons",
+  "system": "gc",
+  "engine": "dolphin",
+  "title": "Super Mario Sunshine — Improved HD Coin Icons",
+  "version": "1.0",
+  "games": [
+   {
+    "title": "Super Mario Sunshine",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-region-free-id",
+      "value": "GMS"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "rileychan6"
+  ],
+  "page_url": "https://gamebanana.com/mods/355394",
+  "source_id": "gamebanana:355394",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/355394"
+  },
+  "family": "gc-gb-355394-improved-hd-coin-icons",
+  "notes": "GameBanana mod (improved_hd_coin_icons.zip (173,858 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "wii-gb-361737-hd-overhaul-pack",
+  "system": "wii",
+  "engine": "dolphin",
+  "title": "Sonic Unleashed — HD OVERHAUL PACK",
+  "version": "2024",
+  "games": [
+   {
+    "title": "Sonic Unleashed",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-region-free-id",
+      "value": "RSV"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "GabiShy"
+  ],
+  "page_url": "https://gamebanana.com/mods/361737",
+  "source_id": "gamebanana:361737",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/361737"
+  },
+  "family": "wii-gb-361737-hd-overhaul-pack",
+  "notes": "GameBanana mod (hd_overhaul_9240f.7z (644,817,907 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "wii-gb-321343-alternative-textures-for-sonic-unleashed",
+  "system": "wii",
+  "engine": "dolphin",
+  "title": "Sonic Unleashed — Alternative Textures for Sonic Unleashed Wii",
+  "version": "1.5",
+  "games": [
+   {
+    "title": "Sonic Unleashed",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-region-free-id",
+      "value": "RSV"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Rokotanana"
+  ],
+  "page_url": "https://gamebanana.com/mods/321343",
+  "source_id": "gamebanana:321343",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/321343"
+  },
+  "family": "wii-gb-321343-alternative-textures-for-sonic-unleashed",
+  "notes": "GameBanana mod (suwii_alttexture_v15_e32b7.zip (5,739,590 bytes), suwii_alttexture_v11.zip (4,521,380 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "wii-gb-372351-mkwii-texture-hack",
+  "system": "wii",
+  "engine": "dolphin",
+  "title": "Mario Kart Wii — MKWii Texture Hack",
+  "version": "1.0",
+  "games": [
+   {
+    "title": "Mario Kart Wii",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-region-free-id",
+      "value": "RMC"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "soccerboy"
+  ],
+  "page_url": "https://gamebanana.com/mods/372351",
+  "source_id": "gamebanana:372351",
+  "licence": {
+   "summary": "CC BY-SA 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/372351"
+  },
+  "family": "wii-gb-372351-mkwii-texture-hack",
+  "notes": "GameBanana mod (mkwii_texture_hack.zip (11,598,489 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "wii-gb-706596-nmeade-s-mario-kart-wii-dark-night-textu",
+  "system": "wii",
+  "engine": "dolphin",
+  "title": "Mario Kart Wii — NMeade's Mario Kart Wii Dark/Night Texture Pack",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Mario Kart Wii",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-region-free-id",
+      "value": "RMC"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "chekle"
+  ],
+  "page_url": "https://gamebanana.com/mods/706596",
+  "source_id": "gamebanana:706596",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/706596"
+  },
+  "family": "wii-gb-706596-nmeade-s-mario-kart-wii-dark-night-textu",
+  "notes": "GameBanana mod (dark_theme_texture_pack.zip (51,784,288 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "wii-gb-614218-mario-kart-world-texture-pack",
+  "system": "wii",
+  "engine": "dolphin",
+  "title": "Mario Kart Wii — Mario Kart World Texture Pack",
+  "version": "3",
+  "games": [
+   {
+    "title": "Mario Kart Wii",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-region-free-id",
+      "value": "RMC"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "LuanPG21092011"
+  ],
+  "page_url": "https://gamebanana.com/mods/614218",
+  "source_id": "gamebanana:614218",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/614218"
+  },
+  "family": "wii-gb-614218-mario-kart-world-texture-pack",
+  "notes": "GameBanana mod (insane_kart_wii_91cb8.zip (36,674,411 bytes), mario_kart_wii_deluxe_x_76d58.zip (16,760,725 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "wii-gb-34062-dynamic-controller-hud-for-dolphin",
+  "system": "wii",
+  "engine": "dolphin",
+  "title": "Sonic Colors — Dynamic Controller HUD for Dolphin",
+  "version": "1.9",
+  "games": [
+   {
+    "title": "Sonic Colors",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-region-free-id",
+      "value": "SNC"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "TheA_Gamer554"
+  ],
+  "page_url": "https://gamebanana.com/mods/34062",
+  "source_id": "gamebanana:34062",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/34062"
+  },
+  "family": "wii-gb-34062-dynamic-controller-hud-for-dolphin",
+  "notes": "GameBanana mod (sc_dynamic_input_5d73a.zip (1,198,088 bytes), sc_dynamic_input_ps3_6efdb.zip (1,182,580 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "wii-gb-605810-shine-s-promo-quality-hud-icons",
+  "system": "wii",
+  "engine": "dolphin",
+  "title": "New Super Mario Bros. Wii — Shine's Promo-Quality HUD Icons",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "New Super Mario Bros. Wii",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-region-free-id",
+      "value": "SMN"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "ShineSpritee"
+  ],
+  "page_url": "https://gamebanana.com/mods/605810",
+  "source_id": "gamebanana:605810",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/605810"
+  },
+  "family": "wii-gb-605810-shine-s-promo-quality-hud-icons",
+  "notes": "GameBanana mod (promo_quality_hud_icons.rar (4,079,041 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "wii-gb-469046-new-super-mario-bors-wonder-texture-pack",
+  "system": "wii",
+  "engine": "dolphin",
+  "title": "New Super Mario Bros. Wii — NEW Super Mario bors wonder texture pack",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "New Super Mario Bros. Wii",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-region-free-id",
+      "value": "SMN"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "redfireymario"
+  ],
+  "page_url": "https://gamebanana.com/mods/469046",
+  "source_id": "gamebanana:469046",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/469046"
+  },
+  "family": "wii-gb-469046-new-super-mario-bors-wonder-texture-pack",
+  "notes": "GameBanana mod (super_mario_bros_wonder_wii_e5c8b.rar (5,111,674 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "wii-gb-659032-ssbb-definitive-texture-pack",
+  "system": "wii",
+  "engine": "dolphin",
+  "title": "Super Smash Bros. Brawl — SSBB Definitive Texture Pack",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Super Smash Bros. Brawl",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-region-free-id",
+      "value": "RSB"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Chris_Cole3"
+  ],
+  "page_url": "https://gamebanana.com/mods/659032",
+  "source_id": "gamebanana:659032",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/659032"
+  },
+  "family": "wii-gb-659032-ssbb-definitive-texture-pack",
+  "notes": "GameBanana mod (intructions_87fd0.zip (277 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "wii-gb-514753-xbox-playstation-and-switch-ui-for-smg2",
+  "system": "wii",
+  "engine": "dolphin",
+  "title": "Super Mario Galaxy 2 — XBOX, PlayStation and Switch UI for SMG2",
+  "version": "v1.1",
+  "games": [
+   {
+    "title": "Super Mario Galaxy 2",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-region-free-id",
+      "value": "SB4"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "FloweyGaming"
+  ],
+  "page_url": "https://gamebanana.com/mods/514753",
+  "source_id": "gamebanana:514753",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/514753"
+  },
+  "family": "wii-gb-514753-xbox-playstation-and-switch-ui-for-smg2",
+  "notes": "GameBanana mod (xbox_ui_for_smg2.zip (3,338,887 bytes), playstation_ui_for_smg2.zip (3,476,323 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "wii-gb-621857-glxy-smg-repainted-dolphin-edition",
+  "system": "wii",
+  "engine": "dolphin",
+  "title": "Super Mario Galaxy — GLXY: SMG Repainted (Dolphin Edition)",
+  "version": "1.01",
+  "games": [
+   {
+    "title": "Super Mario Galaxy",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-region-free-id",
+      "value": "RMG"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Kramer Repaints"
+  ],
+  "page_url": "https://gamebanana.com/mods/621857",
+  "source_id": "gamebanana:621857",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/621857"
+  },
+  "family": "wii-gb-621857-glxy-smg-repainted-dolphin-edition",
+  "notes": "GameBanana mod (useless_junk.zip (2,479,271 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "wii-gb-634831-hd-texture-pack-60fps",
+  "system": "wii",
+  "engine": "dolphin",
+  "title": "Sonic and the Secret Rings — HD texture pack + 60fps",
+  "version": "1",
+  "games": [
+   {
+    "title": "Sonic and the Secret Rings",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-region-free-id",
+      "value": "RSR"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "anaccountmadetouploadthismod"
+  ],
+  "page_url": "https://gamebanana.com/mods/634831",
+  "source_id": "gamebanana:634831",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/634831"
+  },
+  "family": "wii-gb-634831-hd-texture-pack-60fps",
+  "notes": "GameBanana mod (download_link_e6594.rar (120 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "wii-gb-466666-wii-sports-pro",
+  "system": "wii",
+  "engine": "dolphin",
+  "title": "Wii Sports — Wii Sports Pro",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Wii Sports",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-region-free-id",
+      "value": "RSP"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Laggamer20xx"
+  ],
+  "page_url": "https://gamebanana.com/mods/466666",
+  "source_id": "gamebanana:466666",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/466666"
+  },
+  "family": "wii-gb-466666-wii-sports-pro",
+  "notes": "GameBanana mod (rspe01_bc241.zip (264,483,711 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "gc-gh-shoopkid-skies-of-arcadia-hd",
+  "system": "gc",
+  "engine": "dolphin",
+  "title": "Skies of Arcadia Legends HD Textures Pack",
+  "version": "v0.3.1",
+  "games": [
+   {
+    "title": "Skies of Arcadia Legends",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-region-free-id",
+      "value": "GEA"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "shoopkid"
+  ],
+  "page_url": "https://github.com/shoopkid/Skies-of-Arcadia-Legends-HD-Textures-Pack",
+  "source_id": "github:shoopkid/Skies-of-Arcadia-Legends-HD-Textures-Pack",
+  "licence": {
+   "summary": "See LICENSE in repository",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://github.com/shoopkid/Skies-of-Arcadia-Legends-HD-Textures-Pack"
+  },
+  "family": "gc-gh-shoopkid-skies-of-arcadia-hd",
+  "notes": "Dolphin HD texture pack for Skies of Arcadia Legends (modular 7z releases). Reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "gc-gh-sugarbutterbuns-spatula-reforged",
+  "system": "gc",
+  "engine": "dolphin",
+  "title": "Spatula Reforged HD Textures Pack (PNG & DDS)",
+  "version": "v1.0",
+  "games": [
+   {
+    "title": "SpongeBob SquarePants: Battle for Bikini Bottom",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-region-free-id",
+      "value": "GQP"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "SugarButterBuns"
+  ],
+  "page_url": "https://github.com/SugarButterBuns/spatula-reforged-hd-textures-pack",
+  "source_id": "github:SugarButterBuns/spatula-reforged-hd-textures-pack",
+  "licence": {
+   "summary": "No licence stated; credits Joey Ballentine's HD pack as base",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://github.com/SugarButterBuns/spatula-reforged-hd-textures-pack"
+  },
+  "family": "gc-gh-sugarbutterbuns-spatula-reforged",
+  "notes": "Dolphin HD texture pack (PNG and DDS editions) for SpongeBob: Battle for Bikini Bottom. Reviewed 2026-12-21."
+ },
+ {
+  "id": "gc-gh-moh-frontline-4x-hd",
+  "system": "gc",
+  "engine": "dolphin",
+  "title": "Medal of Honor: Frontline 4x AI-Upscaled HD Texture Pack",
+  "version": "v1.0.0",
+  "games": [
+   {
+    "title": "Medal of Honor: Frontline",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-game-id",
+      "value": "GMFE69"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "TheOnePersonYouHate"
+  ],
+  "page_url": "https://github.com/TheOnePersonYouHate/Medal-Of-Honor-Front-Line-Dolphin-HD-Texture-Pack",
+  "source_id": "github:TheOnePersonYouHate/Medal-Of-Honor-Front-Line-Dolphin-HD-Texture-Pack",
+  "licence": {
+   "summary": "No licence stated; see NOTICE.md in repository",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://github.com/TheOnePersonYouHate/Medal-Of-Honor-Front-Line-Dolphin-HD-Texture-Pack"
+  },
+  "family": "gc-gh-moh-frontline-4x-hd",
+  "notes": "Dolphin 4x AI-upscaled HD texture pack for Medal of Honor: Frontline (NTSC-U, GMFE69). Reviewed 2026-12-21."
+ },
+ {
+  "id": "wii-gh-reaverxiii-umbrella-chronicles",
+  "system": "wii",
+  "engine": "dolphin",
+  "title": "Resident Evil: The Umbrella Chronicles HD Textures",
+  "version": "latest",
+  "games": [
+   {
+    "title": "Resident Evil: The Umbrella Chronicles",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-game-id",
+      "value": "RBUE08"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "ReaverXIII"
+  ],
+  "page_url": "https://github.com/ReaverXIII/Dolphin-HD-Textures/releases/tag/latest",
+  "source_id": "github:ReaverXIII/Dolphin-HD-Textures",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://github.com/ReaverXIII/Dolphin-HD-Textures/releases/tag/latest"
+  },
+  "family": "wii-gh-reaverxiii-umbrella-chronicles",
+  "notes": "Dolphin Wii HD texture pack (multi-part ZIP release) for RBUE08. Reviewed 2026-12-21."
+ }
+]

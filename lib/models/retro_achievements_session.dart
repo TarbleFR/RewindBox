@@ -54,6 +54,16 @@ abstract final class RetroAchievementsCapabilities {
       return system == 'ps3'
           ? RetroAchievementsCapability.supported : RetroAchievementsCapability.unsupported;
     }
+    if (engine == 'beetle_metal') {
+      // Standalone native Metal PlayStation engine (rcheevos v12.5.0 via get_main_ram).
+      return system == 'ps1'
+          ? RetroAchievementsCapability.supported : RetroAchievementsCapability.unsupported;
+    }
+    if (engine == 'desmume_metal') {
+      // Standalone native Metal 4 Nintendo DS engine (rcheevos v12.5.0 via get_main_ram).
+      return const {'ds', 'nds'}.contains(system)
+          ? RetroAchievementsCapability.supported : RetroAchievementsCapability.unsupported;
+    }
     if (engine != 'libretro') return RetroAchievementsCapability.unsupported;
     if (const {'3ds', '5200', 'gw', 'pico'}.contains(system) ||
         const {'azahar', 'a5200', 'gw', 'nestopia'}.contains(core)) {
@@ -104,7 +114,6 @@ class RetroAchievementsSessionState {
   /// Achievement counts observed in the engine (0 until the set is loaded).
   int get unlockedCount => (values['unlockedCount'] as num?)?.toInt() ?? 0;
   int get totalCount => (values['totalCount'] as num?)?.toInt() ?? 0;
-  /// RetroAchievements id of the game the engine loaded (0 until then; not
-  /// reported by Dolphin).
+  /// RetroAchievements id of the game the engine loaded (0 until then).
   int get gameId => (values['gameId'] as num?)?.toInt() ?? 0;
 }

@@ -52,6 +52,7 @@ class _MainMenuTabStripState extends State<MainMenuTabStrip>
   String _segment = 'PnW';
   (double, double, double) _carry = (0, 0, 0);
   bool _foreground = true;
+  bool _lastLowPower = LiquidMotionClock.instance.lowPower;
   int get _slot => inNavTabDisplayOrder(
     widget.tabs,
   ).indexOf(widget.selected).clamp(0, widget.tabs.length - 1);
@@ -98,11 +99,20 @@ class _MainMenuTabStripState extends State<MainMenuTabStrip>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     FrontendMediaGate.instance.addListener(_suspend);
-    LiquidMotionClock.instance.addListener(_suspend);
+    LiquidMotionClock.instance.addListener(_onClockChanged);
+  }
+
+  void _onClockChanged() {
+    final lowPower = LiquidMotionClock.instance.lowPower;
+    if (lowPower == _lastLowPower) return;
+    _lastLowPower = lowPower;
+    _suspend();
   }
 
   void _suspend() {
-    if (mounted && _reduced) setState(_settle);
+    if (!mounted || !_reduced) return;
+    if (_motion.value == 1 && _from == _to && _carry == (0.0, 0.0, 0.0)) return;
+    setState(_settle);
   }
 
   void _settle() {
@@ -149,7 +159,7 @@ class _MainMenuTabStripState extends State<MainMenuTabStrip>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     FrontendMediaGate.instance.removeListener(_suspend);
-    LiquidMotionClock.instance.removeListener(_suspend);
+    LiquidMotionClock.instance.removeListener(_onClockChanged);
     _motion.dispose();
     super.dispose();
   }
@@ -311,8 +321,18 @@ class _MainMenuTabStripState extends State<MainMenuTabStrip>
         : classic
         ? glass.rim(context, GlassRole.chrome)
         : Colors.white.withValues(alpha: (.23 * effect).clamp(0.0, 0.6));
-    final shadows = classic || glass.depthScale <= 0
+    final shadows = glass.depthScale <= 0
         ? const <BoxShadow>[]
+        : classic
+        ? [
+            BoxShadow(
+              color: theme.colorScheme.shadow.withValues(
+                alpha: (0.10 * glass.depthScale).clamp(0.0, 0.35),
+              ),
+              blurRadius: 4.r,
+              offset: Offset(2.0.r, 2.0.r),
+            ),
+          ]
         : [
             BoxShadow(
               color: Colors.black.withValues(
@@ -529,10 +549,13 @@ class _MainMenuTabStripState extends State<MainMenuTabStrip>
             : BumperGlyph(isLeft: left, size: cell * .75),
       ),
     );
-    return Row(
-      key: const ValueKey('main-menu-tab-bumpers'),
-      mainAxisSize: MainAxisSize.min,
-      children: [bumper(true), strip, bumper(false)],
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Row(
+        key: const ValueKey('main-menu-tab-bumpers'),
+        mainAxisSize: MainAxisSize.min,
+        children: [bumper(true), strip, bumper(false)],
+      ),
     );
   }
 }

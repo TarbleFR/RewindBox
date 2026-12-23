@@ -5,6 +5,7 @@ All API calls are fakes. These tests do not contact GitHub or delete anything.
 
 from __future__ import annotations
 
+import base64
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import importlib.util
@@ -56,6 +57,8 @@ def context():
 class FakeAPI:
     def __init__(self, runs):
         self.runs = {r["id"]: deepcopy(r) for r in runs}
+        self.trees = {}
+        self.blobs = {}
         self.deleted = []
         self.requests = []
         self.responses = {}
@@ -65,6 +68,16 @@ class FakeAPI:
 
     def get_json(self, path):
         self.requests.append(("GET", path))
+        if '/git/trees/' in path:
+            return deepcopy(self.trees[path.split('/git/trees/')[1].split('?')[0]])
+        if '/git/blobs/' in path:
+            return deepcopy(self.blobs[path.rsplit('/', 1)[1]])
+        if '/artifacts?' in path:
+            return {'total_count': 0, 'artifacts': []}
+        if '/jobs?' in path:
+            run_id = int(path.split('/runs/')[1].split('/')[0])
+            return {'total_count': 1, 'jobs': [{'id': run_id * 10, 'run_id': run_id,
+                    'status': 'completed', 'conclusion': 'skipped', 'steps': []}]}
         if path == cleanup.PREFIX + "/git/ref/heads/Claude":
             return {"object": {"sha": self.claude_sha}}
         if path == cleanup.PREFIX + "/git/ref/heads/main":
@@ -89,7 +102,406 @@ class FakeAPI:
         pass
 
 
+PLAN_PATH = "build-utils/maintenance/actions-cleanup-test.json"
+
+
+def large_records(count):
+    """records() with 11-digit IDs, the size of real run IDs that the reference guard reads."""
+    runs = records(count)
+    for run in runs:
+        run["id"] += 45000000000 - 100000
+    return runs
+
+
+def tree(**files):
+    return {"truncated": False, "tree": [{"path": path, "type": "blob", "sha": sha}
+                                         for path, sha in files.items()]}
+
+
+def blob(sha, text):
+    data = text.encode()
+    return {"sha": sha, "encoding": "base64", "size": len(data), "content": base64.b64encode(data).decode()}
+
+
+class ReferenceGuardTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+
+    def guarded(self, count=320, artifacts=None):
+        runs = large_records(count)
+        plan = plan_for(runs, keep_recent=300,
+                        reference_guard={"plan_path": PLAN_PATH, "target_artifacts": artifacts or {}})
+        api = FakeAPI(runs)
+        api.trees[EXEC_SHA] = tree(**{PLAN_PATH: "1" * 40, "README.md": "2" * 40})
+        return runs, plan, api
+
+    def run_cleanup(self, api, plan):
+        env, ev = context()
+        journal = cleanup.Journal(Path(self.directory.name), "f" * 64, True)
+        return cleanup.run_cleanup(api, plan, journal, execute=True, environment=env, event=ev)
+
+    def advance(self, api, files, after):
+        """Claude moves to a new head after `after` deletions; `files` are its changed blobs."""
+        head = "e" * 40
+        listing = dict({PLAN_PATH: "1" * 40, "README.md": "2" * 40})
+        for index, (path, text) in enumerate(files.items()):
+            sha = format(index + 3, "x") * 40
+            listing[path] = sha
+            api.blobs[sha] = blob(sha, text)
+        api.trees[head] = tree(**listing)
+        api.after_delete = lambda a, rid: setattr(a, "claude_sha", head) if len(a.deleted) == after else None
+
+    def test_claude_may_advance_but_newly_cited_targets_are_kept(self):
+        runs, plan, api = self.guarded(artifacts={"14000000001": None})
+        targets = [r["id"] for r in runs[300:]]
+        plan["reference_guard"]["target_artifacts"] = {"14000000001": targets[0]}
+        cited_run, cited_by_artifact = targets[3], targets[0]
+        self.advance(api, {"build-utils/xenia/core-pin.json": f'{{"run": {cited_run}}}',
+                           "docs/note.md": "artifact 14000000001, unrelated 12345678901 and job 137566720848"},
+                     after=0)
+        api.after_delete = None
+        api.claude_sha = "e" * 40  # Claude moved before the first DELETE.
+        result = self.run_cleanup(api, plan)
+        self.assertEqual(result["status"], "completed")
+        self.assertIn(cited_run, api.runs)
+        self.assertIn(cited_by_artifact, api.runs)
+        self.assertEqual(sorted(api.deleted), sorted(set(targets) - {cited_run, cited_by_artifact}))
+        self.assertTrue(all(run["id"] in api.runs for run in runs[:300]))
+        events = (Path(self.directory.name) / "progress.jsonl").read_text()
+        self.assertIn("protected_new_reference", events)
+
+    def test_reference_found_at_a_later_check_preserves_the_rest_of_the_chunk(self):
+        runs, plan, api = self.guarded(count=420)
+        targets = sorted((r["id"] for r in runs[300:]))  # Oldest first: the deletion order.
+        cited = targets[-1]
+        self.advance(api, {"build-utils/rpcs3/core-pin.json": str(cited)}, after=50)
+        result = self.run_cleanup(api, plan)
+        self.assertEqual(result["status"], "completed")
+        self.assertIn(cited, api.runs)
+        self.assertEqual(len(api.deleted), len(targets) - 1)
+        self.assertEqual(api.deleted[:50], targets[:50])
+
+    def test_citations_the_reviewed_file_already_held_do_not_protect(self):
+        runs, plan, api = self.guarded()
+        targets = sorted(r["id"] for r in runs[300:])
+        old, new = targets[2], targets[5]
+        api.blobs["2" * 40] = blob("2" * 40, f"see run {old}")
+        head = "e" * 40
+        api.blobs["7" * 40] = blob("7" * 40, f"see run {old}, then run {new}")
+        api.trees[head] = tree(**{PLAN_PATH: "1" * 40, "README.md": "7" * 40})
+        api.claude_sha = head
+        result = self.run_cleanup(api, plan)
+        self.assertEqual(result["status"], "completed")
+        self.assertIn(new, api.runs)
+        self.assertNotIn(old, api.runs)
+        self.assertEqual(len(api.deleted), len(targets) - 1)
+
+    def test_unchanged_claude_reads_no_blob_and_deletes_every_target(self):
+        runs, plan, api = self.guarded()
+        result = self.run_cleanup(api, plan)
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(len(api.deleted), 20)
+        self.assertFalse([path for method, path in api.requests if "/git/blobs/" in str(path)])
+
+    def test_changed_or_removed_plan_and_incomplete_reads_stop(self):
+        for change in ("plan", "removed", "truncated", "size", "main"):
+            with self.subTest(change=change):
+                runs, plan, api = self.guarded(count=400)
+                head = "e" * 40
+                files = {PLAN_PATH: "9" * 40, "README.md": "2" * 40}
+                if change == "removed":
+                    files.pop(PLAN_PATH)
+                if change == "size":
+                    files = {PLAN_PATH: "1" * 40, "README.md": "8" * 40}
+                    api.blobs["8" * 40] = dict(blob("8" * 40, "text"), size=99)
+                api.trees[head] = tree(**files)
+                if change == "truncated":
+                    api.trees[head]["truncated"] = True
+                def move(a, rid):
+                    if len(a.deleted) == 50:
+                        if change == "main":
+                            a.main_sha = "e" * 40
+                        else:
+                            a.claude_sha = head
+                api.after_delete = move
+                with self.assertRaises(cleanup.SafetyError):
+                    self.run_cleanup(api, plan)
+                self.assertEqual(len(api.deleted), 50)
+
+    def test_guard_configuration_is_exact(self):
+        runs = large_records(305)
+        targets = [r["id"] for r in runs[300:]]
+        base = {"plan_path": PLAN_PATH, "target_artifacts": {"14000000001": targets[0]}}
+        cleanup.validate_plan(plan_for(runs, reference_guard=deepcopy(base)))
+        bad = [dict(base, plan_path="docs/plan.json"), dict(base, extra=True),
+               dict(base, target_artifacts={"1400000000": targets[0]}),
+               dict(base, target_artifacts={"14000000001": 1})]
+        for guard in bad:
+            with self.subTest(guard=guard), self.assertRaises(cleanup.SafetyError):
+                cleanup.validate_plan(plan_for(runs, reference_guard=guard))
+        protected = plan_for(runs, reference_guard=deepcopy(base),
+                             protected_runs=[{"id": targets[0], "reasons": ["dependency"]}])
+        with self.assertRaises(cleanup.SafetyError):
+            cleanup.validate_plan(protected)
+        for policy in ({"skipped_only": True}, {"preserve_artifacts": True}):
+            with self.subTest(policy=policy), self.assertRaises(cleanup.SafetyError):
+                cleanup.validate_plan(plan_for(runs, reference_guard=deepcopy(base), **policy))
+
+    def test_plan_keeps_at_least_300_and_may_keep_500(self):
+        runs = records(505)
+        api = FakeAPI(runs)
+        result = self.run_cleanup(api, plan_for(runs, keep_recent=500))
+        self.assertEqual(sorted(api.deleted), [r["id"] for r in runs[500:]][::-1])
+        self.assertEqual(result["deleted_run_ids"], sorted(r["id"] for r in runs[500:]))
+        self.assertTrue(all(run["id"] in api.runs for run in runs[:500]))
+        with self.assertRaisesRegex(cleanup.SafetyError, "at least the newest 300"):
+            cleanup.validate_plan(plan_for(runs, keep_recent=299))
+
+
 class CleanupSafetyTest(unittest.TestCase):
+    def completed_plan(self, count=301, **changes):
+        runs = records(count)
+        for run in runs:
+            run['conclusion'] = 'success'
+        return runs, plan_for(runs, preserve_artifacts=True, **changes)
+
+    def test_preserve_artifacts_allows_old_completed_executed_job_without_data(self):
+        runs, plan = self.completed_plan()
+        api = FakeAPI(runs)
+        original = api.get_json
+        def completed_job(path):
+            response = original(path)
+            if '/jobs?' in path:
+                response['jobs'][0].update(conclusion='success', steps=[{'status': 'completed'}])
+            return response
+        api.get_json = completed_job
+        result = self.run_cleanup(api, plan)
+        self.assertEqual(result['deleted_run_ids'], [runs[-1]['id']])
+        self.assertEqual(len([p for m, p in api.requests if m == 'GET' and p.endswith('/100001')]), 2)
+        self.assertTrue(all(run['id'] in api.runs for run in runs[:300]))
+
+    def test_preserve_artifacts_keeps_expired_and_metadata_only_artifacts(self):
+        for response in ({'total_count': 1, 'artifacts': [{'id': 1, 'expired': True}]},
+                         {'total_count': 0, 'artifacts': [{'name': 'metadata'}]},
+                         {'total_count': 101, 'artifacts': []}):
+            with self.subTest(response=response):
+                runs, plan = self.completed_plan()
+                api = FakeAPI(runs)
+                original = api.get_json
+                api.get_json = lambda path: deepcopy(response) if '/artifacts?' in path else original(path)
+                result = self.run_cleanup(api, plan)
+                self.assertEqual(api.deleted, [])
+                self.assertIn(runs[-1]['id'], result['protected_run_ids'])
+
+    def test_preserve_artifacts_keeps_each_individual_run_identity_change(self):
+        mutations = {'id': 7654, 'created_at': '2026-01-02T00:00:00Z', 'head_sha': 'e'*40,
+                     'path': '.github/workflows/other.yml', 'status': 'in_progress',
+                     'conclusion': 'failure', 'run_attempt': 2, 'updated_at': '2026-01-02T00:00:00Z'}
+        for field, value in mutations.items():
+            with self.subTest(field=field):
+                runs, plan = self.completed_plan()
+                api = FakeAPI(runs)
+                original = api.get_json
+                def changed(path):
+                    response = original(path)
+                    if path == cleanup.PREFIX + '/actions/runs/100001':
+                        response[field] = value
+                    return response
+                api.get_json = changed
+                self.run_cleanup(api, plan)
+                self.assertEqual(api.deleted, [])
+
+    def test_preserve_artifacts_keeps_changes_during_evidence_reads(self):
+        runs, plan = self.completed_plan()
+        api = FakeAPI(runs)
+        original = api.get_json
+        def changed(path):
+            response = original(path)
+            if '/jobs?' in path:
+                api.runs[100001]['run_attempt'] = 2
+            return response
+        api.get_json = changed
+        self.run_cleanup(api, plan)
+        self.assertEqual(api.deleted, [])
+
+    def test_preserve_artifacts_paginates_all_attempts_and_preserves_active_jobs(self):
+        for active in (False, True):
+            with self.subTest(active=active):
+                runs, plan = self.completed_plan()
+                runs[-1]['run_attempt'] = plan['snapshot_runs'][-1]['run_attempt'] = 2
+                api = FakeAPI(runs)
+                original = api.get_json
+                jobs = [{'id': i, 'run_id': 100001, 'run_attempt': 1,
+                         'status': 'completed', 'conclusion': 'success'} for i in range(1, 102)]
+                if active:
+                    jobs[-1].update(status='in_progress', conclusion=None)
+                def paginated(path):
+                    if '/jobs?' in path:
+                        api.requests.append(('GET', path))
+                        page = int(path.rsplit('=', 1)[1])
+                        return {'total_count': len(jobs), 'jobs': deepcopy(jobs[(page-1)*100:page*100])}
+                    return original(path)
+                api.get_json = paginated
+                self.run_cleanup(api, plan)
+                self.assertEqual(api.deleted, [] if active else [100001])
+                self.assertTrue(any('filter=all&per_page=100&page=2' in p for m, p in api.requests if m == 'GET'))
+
+    def test_preserve_artifacts_malformed_evidence_fails_closed(self):
+        cases = [('artifacts', None), ('artifacts', {}),
+                 ('artifacts', {'total_count': False, 'artifacts': []}),
+                 ('jobs', []), ('jobs', {'total_count': 1, 'jobs': []}),
+                 ('jobs', {'total_count': 1, 'jobs': [None]}),
+                 ('jobs', {'total_count': 1, 'jobs': [{'id': 1, 'run_id': 100001, 'status': 'completed', 'conclusion': []}]}),
+                 ('jobs', {'total_count': 1, 'jobs': [{'id': 1, 'run_id': 2, 'status': 'completed', 'conclusion': 'success'}]}),
+                 ('jobs', {'total_count': 0, 'jobs': [{'id': 1}]}),
+                 ('jobs', {'total_count': 1001, 'jobs': []})]
+        for endpoint, response in cases:
+            with self.subTest(endpoint=endpoint, response=response):
+                runs, plan = self.completed_plan()
+                api = FakeAPI(runs)
+                original = api.get_json
+                api.get_json = lambda path: deepcopy(response) if f'/{endpoint}?' in path else original(path)
+                self.run_cleanup(api, plan)
+                self.assertEqual(api.deleted, [])
+
+    def test_preserve_artifacts_rejects_shifted_or_duplicate_job_pagination(self):
+        for mutation in ('count', 'duplicate', 'first_page'):
+            with self.subTest(mutation=mutation):
+                api = FakeAPI([])
+                calls = []
+                jobs = [{'id': i, 'run_id': 100001, 'status': 'completed', 'conclusion': 'success'} for i in range(101)]
+                def get(path):
+                    if '/artifacts?' in path:
+                        return {'total_count': 0, 'artifacts': []}
+                    page = int(path.rsplit('=', 1)[1])
+                    calls.append(page)
+                    rows = deepcopy(jobs[(page-1)*100:page*100])
+                    count = len(jobs)
+                    if mutation == 'count' and page == 2:
+                        count += 1
+                    if mutation == 'duplicate' and page == 2:
+                        rows[0] = deepcopy(jobs[0])
+                    if mutation == 'first_page' and len(calls) == 3:
+                        rows.reverse()
+                    return {'total_count': count, 'jobs': rows}
+                api.get_json = get
+                self.assertTrue(cleanup.has_artifact_or_active_job(api, 100001))
+
+    def test_preserve_artifacts_protects_new_runs_and_explicit_dependencies(self):
+        runs, plan = self.completed_plan(304, protected_runs=[{'id': 100002, 'reasons': ['retained producer']}])
+        current = deepcopy(runs)
+        new = dict(current[0], id=999998, created_at='2027-01-01T00:00:00Z')
+        current.insert(0, new)
+        api = FakeAPI(current)
+        result = self.run_cleanup(api, plan)
+        self.assertEqual(api.deleted, [100001, 100003, 100004, 100005])
+        self.assertIn(new['id'], result['protected_run_ids'])
+        self.assertIn(100002, api.runs)
+        self.assertTrue(all(run['id'] in api.runs for run in current[:300]))
+
+    def test_preserve_artifacts_malformed_individual_run_is_kept(self):
+        for response in (None, [], {}, {'id': 100001},
+                         dict(records(1)[0], conclusion=[])):
+            with self.subTest(response=response):
+                runs, plan = self.completed_plan()
+                api = FakeAPI(runs)
+                original = api.get_json
+                api.get_json = lambda path: deepcopy(response) if path.endswith('/runs/100001') else original(path)
+                self.run_cleanup(api, plan)
+                self.assertEqual(api.deleted, [])
+
+    def test_preserve_artifacts_requires_opt_in_complete_snapshot_and_branch_lease(self):
+        runs, plan = self.completed_plan()
+        for changes in ({'preserve_artifacts': 'true'}, {'skipped_only': True}):
+            with self.subTest(changes=changes), self.assertRaises(cleanup.SafetyError):
+                cleanup.validate_plan(dict(plan, **changes))
+        for field in cleanup.RUN_IDENTITY_FIELDS:
+            incomplete = deepcopy(plan)
+            incomplete['snapshot_runs'][-1].pop(field)
+            with self.subTest(field=field), self.assertRaises(cleanup.SafetyError):
+                cleanup.validate_plan(incomplete)
+        api = FakeAPI(runs)
+        api.claude_sha = 'e'*40
+        with self.assertRaisesRegex(cleanup.SafetyError, 'Claude SHA changed'):
+            self.run_cleanup(api, plan)
+        self.assertEqual(api.deleted, [])
+
+    def test_preserve_artifacts_rechecks_artifacts_after_delete_quota_pause(self):
+        runs, plan = self.completed_plan()
+        backing = FakeAPI(runs)
+        delete_requests = []
+        class Server:
+            def open(inner, request, timeout):
+                path = request.full_url.removeprefix(cleanup.API_URL)
+                if request.method == 'DELETE':
+                    delete_requests.append(path)
+                    raise urllib.error.HTTPError(request.full_url, 429, 'test', {'Retry-After': '1'}, io.BytesIO(b''))
+                response = backing.get_json(path)
+                if '/artifacts?' in path and delete_requests:
+                    response = {'total_count': 1, 'artifacts': [{'id': 1, 'expired': True}]}
+                stream = io.BytesIO(json.dumps(response).encode())
+                stream.status, stream.headers = 200, {}
+                return stream
+        api = cleanup.GitHubAPI('unit-test-placeholder', opener=Server(), sleep=lambda _: None,
+                                progress=lambda *a, **k: None)
+        with self.assertRaisesRegex(cleanup.SafetyError, 'preservation evidence after the quota pause'):
+            self.run_cleanup(api, plan)
+        self.assertEqual(len(delete_requests), 1)
+        self.assertEqual(backing.deleted, [])
+
+    def test_skipped_evidence_checks_pass_through_real_request_boundary(self):
+        runs = records(301)
+        for run in runs:
+            run['conclusion'] = 'skipped'
+        backing = FakeAPI(runs)
+        class Server:
+            def open(inner, request, timeout):
+                path = request.full_url.removeprefix(cleanup.API_URL)
+                if request.method == 'DELETE':
+                    status = backing.delete_run(int(path.rsplit('/', 1)[1]))
+                    response = io.BytesIO(b'')
+                else:
+                    status = 200
+                    response = io.BytesIO(json.dumps(backing.get_json(path)).encode())
+                response.status, response.headers = status, {}
+                return response
+        api = cleanup.GitHubAPI('unit-test-placeholder', opener=Server(), sleep=lambda _: None)
+        with tempfile.TemporaryDirectory() as tmp:
+            env, event = context()
+            result = cleanup.run_cleanup(api, plan_for(runs, skipped_only=True),
+                cleanup.Journal(Path(tmp)), execute=True, environment=env, event=event)
+        self.assertEqual(result['status'], 'completed')
+        self.assertEqual(backing.deleted, [runs[-1]['id']])
+        self.assertTrue(any('/artifacts?' in path for method, path in backing.requests if method == 'GET'))
+        self.assertTrue(any('/jobs?' in path for method, path in backing.requests if method == 'GET'))
+
+    def test_skipped_run_with_execution_or_artifact_is_preserved(self):
+        for evidence in ('artifact', 'executed', 'incomplete', 'unknown'):
+            with self.subTest(evidence=evidence):
+                runs = records(301)
+                for r in runs:
+                    r['conclusion'] = 'skipped'
+                class EvidenceAPI(FakeAPI):
+                    def get_json(self, path):
+                        if '/artifacts?' in path and evidence == 'artifact':
+                            return {'total_count': 1, 'artifacts': [{'id': 1}]}
+                        if '/jobs?' in path:
+                            if evidence == 'executed':
+                                return {'total_count': 1, 'jobs': [{'status': 'completed', 'conclusion': 'success', 'steps': []}]}
+                            if evidence == 'incomplete':
+                                return {'total_count': 101, 'jobs': []}
+                            if evidence == 'unknown':
+                                return {}
+                        return super().get_json(path)
+                api = EvidenceAPI(runs)
+                with tempfile.TemporaryDirectory() as tmp:
+                    env, event = context()
+                    result = cleanup.run_cleanup(api, plan_for(runs, skipped_only=True),
+                        cleanup.Journal(Path(tmp)), execute=True, environment=env, event=event)
+                self.assertEqual(api.deleted, [])
+                self.assertEqual(result['status'], 'completed')
+
     def test_skipped_only_policy_protects_executed_jobs_and_allows_product_push(self):
         runs = records(302)
         for r in runs:
@@ -234,6 +646,28 @@ class CleanupSafetyTest(unittest.TestCase):
         second = self.run_cleanup(api, plan_for(runs))
         self.assertEqual(second["deleted_run_ids"], [])
 
+    def test_delete_server_error_keeps_that_run_and_continues(self):
+        runs = records(305)
+        api = FakeAPI(runs)
+        failing = runs[-2]["id"]
+        api.responses[failing] = 500
+        result = self.run_cleanup(api, plan_for(runs))
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(result["server_error_run_ids"], [failing])
+        self.assertIn(failing, api.runs)
+        self.assertEqual(sorted(result["deleted_run_ids"]), sorted(r["id"] for r in runs[300:] if r["id"] != failing))
+        self.assertEqual(api.deleted.count(failing), 1)
+
+    def test_repeated_server_errors_stop_the_cleanup(self):
+        runs = records(320)
+        api = FakeAPI(runs)
+        for run in runs[300:]:
+            api.responses[run["id"]] = 503
+        with self.assertRaisesRegex(cleanup.SafetyError, "Repeated GitHub server errors"):
+            self.run_cleanup(api, plan_for(runs))
+        self.assertEqual(len(api.deleted), cleanup.MAX_SERVER_ERROR_RUNS + 1)
+        self.assertEqual(len(api.runs), 320)
+
     def test_candidate_limit_fails_closed_instead_of_truncating(self):
         runs = records(304)
         api = FakeAPI(runs)
@@ -288,12 +722,37 @@ class CleanupSafetyTest(unittest.TestCase):
                         response["total_count"] += 1
                     if path.endswith("page=1"):
                         first_calls[0] += 1
-                        if kind == "first_page" and first_calls[0] == 2:
+                        if kind == "first_page" and first_calls[0] % 2 == 0:
                             response["workflow_runs"] = response["workflow_runs"][1:]
                     return response
                 api.get_json = moved
                 with self.assertRaises(cleanup.SafetyError):
                     self.run_cleanup(api, plan_for(runs))
+                self.assertEqual(api.deleted, [])
+                # Every attempt is a complete new read; none of them is used.
+                self.assertEqual(first_calls[0], cleanup.LISTING_ATTEMPTS * (2 if kind == "first_page" else 1))
+
+    def test_a_listing_moved_once_is_read_again_in_full(self):
+        runs = records(301)
+        for kind in ("count", "first_page", "duplicate"):
+            with self.subTest(kind=kind):
+                api = FakeAPI(runs)
+                original = api.get_json
+                pages = []
+                def moved(path):
+                    response = original(path)
+                    pages.append(path.rsplit("=", 1)[-1])
+                    if len(pages) == 2 and kind == "count":
+                        response["total_count"] += 1
+                    if len(pages) == 2 and kind == "duplicate":
+                        response["workflow_runs"][0] = deepcopy(runs[99])
+                    if len(pages) == 5 and kind == "first_page":
+                        response["workflow_runs"] = response["workflow_runs"][1:]
+                    return response
+                api.get_json = moved
+                result = self.run_cleanup(api, plan_for(runs), execute=False)
+                self.assertEqual(result["initial_candidate_count"], 1)
+                self.assertGreater(pages.count("1"), 2)
                 self.assertEqual(api.deleted, [])
 
     def test_expired_plan_and_invalid_host_fail_before_network(self):
@@ -406,6 +865,24 @@ class RateLimitTest(unittest.TestCase):
         self.assertEqual(revalidated, [100001])
         self.assertEqual(opener.calls, 2)
 
+    def test_server_errors_are_retried_with_bounded_pauses(self):
+        api, pauses, opener = self.client([(500, {}, b""), (502, {}, b""), (204, {}, b"")])
+        self.assertEqual(api.delete_run(100001), 204)
+        self.assertEqual(pauses, [15.0, 30.0])
+        api, pauses, opener = self.client([(503, {}, b""), (200, {}, b"{}")])
+        self.assertEqual(api.get_json(cleanup.PREFIX + "/git/ref/heads/main"), {})
+        self.assertEqual(pauses, [15.0])
+        api, pauses, opener = self.client([(500, {}, b"")] * 4)
+        self.assertEqual(api.delete_run(100001), 500)
+        self.assertEqual((pauses, opener.calls), ([15.0, 30.0, 45.0], 4))
+        api, pauses, opener = self.client([(504, {}, b"")] * 4)
+        with self.assertRaisesRegex(cleanup.SafetyError, "GET failed with HTTP 504"):
+            api.get_json(cleanup.PREFIX + "/git/ref/heads/main")
+        api, pauses, opener = self.client([(501, {}, b"")])
+        with self.assertRaisesRegex(cleanup.SafetyError, "HTTP 501"):
+            api.delete_run(100001)
+        self.assertEqual(opener.calls, 1)
+
     def test_retry_after_is_respected_and_permission_error_is_not_retried(self):
         api, pauses, opener = self.client([(429, {"Retry-After": "90"}, b""), (200, {}, b"{}")])
         self.assertEqual(api.get_json(cleanup.PREFIX + "/git/ref/heads/main"), {})
@@ -432,7 +909,11 @@ class RateLimitTest(unittest.TestCase):
         for method, path in (("DELETE", cleanup.PREFIX + "/actions/artifacts/1"),
                              ("POST", cleanup.PREFIX + "/actions/runs/1"),
                              ("DELETE", "/repos/Other/repo/actions/runs/1"),
-                             ("DELETE", cleanup.PREFIX + "/actions/runs/1?other=1")):
+                             ("DELETE", cleanup.PREFIX + "/actions/runs/1?other=1"),
+                             ("DELETE", cleanup.PREFIX + "/git/blobs/" + "a" * 40),
+                             ("GET", cleanup.PREFIX + "/git/trees/" + "a" * 40),
+                             ("GET", cleanup.PREFIX + "/git/trees/Claude?recursive=1"),
+                             ("GET", cleanup.PREFIX + "/git/blobs/" + "a" * 39)):
             with self.subTest(path=path), self.assertRaises(cleanup.SafetyError):
                 api.request(method, path)
         self.assertEqual(opener.calls, 0)
@@ -454,3 +935,4 @@ class RateLimitTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

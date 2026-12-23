@@ -35,12 +35,20 @@ class DolphinProcessLifecycleTests(unittest.TestCase):
             self.skipTest('C++ compiler required')
         source = bridge_source()
         harness = r'''
+#include <algorithm>
 #include <atomic>
+#include <array>
 #include <cassert>
+#include <cctype>
 #include <cstdint>
+#include <cstring>
+#include <initializer_list>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 int ui_init=0, controllers_init=0, process_shutdown=0, joins=0, host_depth=0, achievement_clears=0;
 bool uninitialized=true, stop_requested=false, achievement_configuration_active=false;
@@ -48,7 +56,7 @@ std::vector<std::string> stages;
 std::mutex g_state_mutex;
 std::atomic<bool> g_initialized{false}, g_running{false}, g_cleanup_started{false};
 std::atomic<bool> g_jit_handshake{false}, g_executable_probe{false}, g_devices_changed{false};
-std::atomic<int> g_boot_language{-1};
+std::atomic<int> g_boot_language{-1}, g_boot_dual_core{-1}, g_boot_sync_gpu{-1}, g_boot_mmu{-1}, g_boot_dsp_hle{-1};
 std::string g_user_directory, g_system_directory, g_log_path, g_validated_game, g_validated_system;
 std::string g_game_id, g_gametdb_id;
 uint16_t g_game_revision=0;
@@ -98,6 +106,8 @@ struct StateManager {
 };
 }
 void ApplyConsolePreferences() { assert(host_depth); }
+int netplay_prestops=0;
+void DOLNetPlayBeforeCoreStop() { assert(!host_depth); ++netplay_prestops; }
 // The RA implementation is exercised separately by dolphin_ra_session_test.
 // This lifecycle boundary proves it runs on the host queue after the VM join,
 // including a launch that obtained credentials but never started a game.
@@ -129,7 +139,7 @@ int main() {
    assert(!g_running && !g_jit_handshake && !g_executable_probe);
    assert(g_validated_game.empty() && g_validated_system.empty() && !g_validated_wii_menu);
    assert(g_game_id.empty() && g_gametdb_id.empty() && g_game_revision==0);
-   assert(g_metal_surface==nullptr && g_boot_language==-1);
+   assert(g_metal_surface==nullptr && g_boot_language==-1 && g_boot_dual_core==-1 && g_boot_sync_gpu==-1 && g_boot_mmu==-1 && g_boot_dsp_hle==-1);
    assert(neostation_dolphin_initialize("anotherUser","Sys","bad")==0);
    assert(g_log_path==logfile && g_user_directory=="User");
    g_validated_system=cycle%2 ? "gc" : "wii";
@@ -138,7 +148,7 @@ int main() {
    achievement_configuration_active=true;
    g_jit_handshake=true; g_executable_probe=true;
    g_metal_surface=reinterpret_cast<void*>(uintptr_t{42});
-   g_boot_language=3;
+   g_boot_language=3; g_boot_dual_core=1; g_boot_sync_gpu=1; g_boot_mmu=1; g_boot_dsp_hle=0;
    g_capture_previous_scale=4; current_scale=2;
    assert(neostation_dolphin_initialize("User","Sys","overlap")==0);
    assert(g_log_path==logfile);
@@ -148,6 +158,7 @@ int main() {
    assert(g_metal_surface==nullptr && g_validated_game.empty());
    assert(current_scale==0 && !g_capture_previous_scale);
    assert(joins==cycle+1);
+   assert(netplay_prestops==cycle+1);
    assert(achievement_clears==cycle+1 && !achievement_configuration_active);
  }
  // An aborted launch has no running core. Cleanup remains safe and permits

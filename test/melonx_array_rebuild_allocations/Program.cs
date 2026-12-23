@@ -923,6 +923,36 @@ namespace Ryujinx.Graphics.Gpu.Image
         public int InvalidatedSequence;
         public TestRange Range;
         public bool Scaled, Disposed, StepSynced, StepSignaled, PendingUpload;
+        // Core 745 (adapt_array_sync_epochs): the final cache walks an array's textures only when one was signalled
+        // dirty, invalidated or added: the double carries Texture._dirty (a new texture is dirty) and the members the
+        // final cache reads. StepSynced records a synchronisation that had something to do.
+        public bool Dirty = true;
+        internal static int DirtyEpoch, DirtyWriters, InvalidationWriters;
+        // IPA 736, second lot (adapt_array_dirty_log): the rings the final cache reads when an epoch moved; the double
+        // keeps the textures themselves. A writer appends after its flag (or sequence) and before its epoch.
+        internal const int ChangeLogSize = 1024;
+        internal static long DirtyLogCount, InvalidationLogCount;
+        static readonly Texture[] DirtyRing = new Texture[ChangeLogSize], InvalidationRing = new Texture[ChangeLogSize];
+        internal static void LogDirty(Texture texture) { long i = System.Threading.Interlocked.Increment(ref DirtyLogCount) - 1; DirtyRing[i & (ChangeLogSize - 1)] = texture; }
+        internal static void LogInvalidation(Texture texture) { long i = System.Threading.Interlocked.Increment(ref InvalidationLogCount) - 1; InvalidationRing[i & (ChangeLogSize - 1)] = texture; }
+        internal static bool TryReadDirtyLog(long index, out Texture texture) { texture = DirtyRing[index & (ChangeLogSize - 1)]; return texture != null; }
+        internal static bool TryReadInvalidationLog(long index, out Texture texture) { texture = InvalidationRing[index & (ChangeLogSize - 1)]; return texture != null; }
+        // IPA 740 lot (adapt_array_log_membership): set by the final cache when it puts the texture into an array.
+        internal bool InBindlessArray;
+        // Plan 748 rank 14 (adapt_array_membership_filter): the texture's bit in the arrays' membership filter, drawn as the
+        // production texture draws it (read by the final cache).
+        static int _arrayFilterSeed;
+        internal readonly byte ArrayFilterBit =
+            (byte)(unchecked((uint)System.Threading.Interlocked.Increment(ref _arrayFilterSeed) * 2654435761u) >> 24);
+        internal int ContextUseEpoch => 0; // no use clock in this fixture
+        public void SignalGroupDirty()
+        {
+            System.Threading.Interlocked.Increment(ref DirtyWriters);
+            Dirty = true;
+            LogDirty(this);
+            System.Threading.Interlocked.Increment(ref DirtyEpoch);
+            System.Threading.Interlocked.Decrement(ref DirtyWriters);
+        }
         public string Name => World.Describe(Host);
         public string SignalName => Parent == null ? "t" + Key : "a" + Key + "." + Format;
         public Texture(World world, ITexture host, int key, int format, Texture parent)
@@ -932,11 +962,13 @@ namespace Ryujinx.Graphics.Gpu.Image
         }
         void Use() { if (Disposed) _world.Violations++; }
         internal static int InvalidationEpoch;
-        public void Invalidate() { InvalidatedSequence++; System.Threading.Interlocked.Increment(ref InvalidationEpoch); }
+        public void Invalidate() { InvalidatedSequence++; LogInvalidation(this); System.Threading.Interlocked.Increment(ref InvalidationEpoch); }
         public ITexture GetTargetTexture(Target target) { Use(); return Host; }
         public void SynchronizeMemory()
         {
             Use();
+            if (Target == Target.TextureBuffer || !Dirty) return;
+            Dirty = false;
             StepSynced = true;
             if (PendingUpload)
             {

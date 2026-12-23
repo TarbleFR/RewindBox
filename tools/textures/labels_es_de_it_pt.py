@@ -73,6 +73,7 @@ ES = {
     'identity.ps2Disc': 'Este disco es un disco de PS2.',
     'error.zipContent': 'Este juego se carga desde un archivo ZIP, y Beetle nombra su carpeta de texturas según el archivo extraído: conserva el juego en CUE/BIN, CHD, PBP o M3U para usar texturas HD.',
     'error.contentName': 'El nombre del archivo del juego contiene caracteres que una carpeta de texturas no puede usar.',
+    'status.metal': 'Motor: renderizado Metal',
     'status.vulkan': 'Motor: renderizado Vulkan',
     'status.opengl': 'Motor: renderizado OpenGL ES',
     'status.software': 'Motor: renderizado por software',
@@ -235,6 +236,7 @@ DE = {
     'identity.ps2Disc': 'Diese Disc ist eine PS2-Disc.',
     'error.zipContent': 'Dieses Spiel wird aus einer ZIP-Datei geladen, und Beetle benennt seinen Texturordner nach der entpackten Datei: Behalte das Spiel als CUE/BIN, CHD, PBP oder M3U, um HD-Texturen zu nutzen.',
     'error.contentName': 'Der Dateiname des Spiels enthält Zeichen, die ein Texturordner nicht verwenden kann.',
+    'status.metal': 'Engine: Metal-Renderer',
     'status.vulkan': 'Engine: Vulkan-Renderer',
     'status.opengl': 'Engine: OpenGL-ES-Renderer',
     'status.software': 'Engine: Software-Renderer',
@@ -397,6 +399,7 @@ IT = {
     'identity.ps2Disc': 'Questo disco è un disco PS2.',
     'error.zipContent': 'Questo gioco viene caricato da un file ZIP e Beetle dà alla sua cartella di texture il nome del file estratto: conserva il gioco in CUE/BIN, CHD, PBP o M3U per usare le texture HD.',
     'error.contentName': 'Il nome del file del gioco contiene caratteri che una cartella di texture non può usare.',
+    'status.metal': 'Motore: rendering Metal',
     'status.vulkan': 'Motore: rendering Vulkan',
     'status.opengl': 'Motore: rendering OpenGL ES',
     'status.software': 'Motore: rendering software',
@@ -559,6 +562,7 @@ PT = {
     'identity.ps2Disc': 'Este disco é um disco de PS2.',
     'error.zipContent': 'Este jogo é carregado de um arquivo ZIP, e o Beetle nomeia sua pasta de texturas pelo arquivo extraído: mantenha o jogo em CUE/BIN, CHD, PBP ou M3U para usar texturas HD.',
     'error.contentName': 'O nome do arquivo do jogo contém caracteres que uma pasta de texturas não pode usar.',
+    'status.metal': 'Motor: renderização Metal',
     'status.vulkan': 'Motor: renderização Vulkan',
     'status.opengl': 'Motor: renderização OpenGL ES',
     'status.software': 'Motor: renderização por software',
@@ -652,6 +656,7 @@ PT = {
 ES.update({
     'error.missingHires': 'Este paquete HD de Mesen no tiene hires.txt en su raíz.',
     'error.formatTooNew': 'Este paquete HD está hecho para Mesen 2 (un formato más reciente que 106): el motor Mesen de RewindBox no puede leerlo.',
+    'error.packJsonInvalid': 'Azahar no puede leer el pack.json de este paquete HD de 3DS (JSON no válido, opciones que faltan o una clave de textura no válida): detendría el juego en cada inicio.',
     'error.missingFiles': 'Faltan en el archivo imágenes que nombra el hires.txt de este paquete.',
     'error.memoryTooLarge': 'Este paquete HD necesita más memoria de la que este dispositivo puede darle: Mesen carga todas las imágenes del paquete al iniciar el juego.',
     'error.mesenNotSelected': 'No se pudo elegir Mesen para este juego. Elige Mesen en los ajustes del juego (Emulador) y luego activa el paquete.',
@@ -664,6 +669,7 @@ ES.update({
 DE.update({
     'error.missingHires': 'Diesem Mesen-HD-Paket fehlt die hires.txt im Hauptordner.',
     'error.formatTooNew': 'Dieses HD-Paket ist für Mesen 2 gemacht (ein neueres Format als 106): Die Mesen-Engine von RewindBox kann es nicht lesen.',
+    'error.packJsonInvalid': 'Azahar kann die pack.json dieses 3DS-HD-Pakets nicht lesen (ungültiges JSON, fehlende Optionen oder ein ungültiger Texturschlüssel): Das Spiel würde bei jedem Start abbrechen.',
     'error.missingFiles': 'Im Archiv fehlen Bilder, die die hires.txt dieses Pakets nennt.',
     'error.memoryTooLarge': 'Dieses HD-Paket braucht mehr Speicher, als dieses Gerät ihm geben kann: Mesen lädt beim Spielstart alle Bilder des Pakets.',
     'error.mesenNotSelected': 'Mesen konnte für dieses Spiel nicht gewählt werden. Wähle Mesen in den Spieleinstellungen (Emulator) und schalte dann das Paket ein.',
@@ -676,6 +682,7 @@ DE.update({
 IT.update({
     'error.missingHires': 'Questo pacchetto HD di Mesen non ha hires.txt nella cartella principale.',
     'error.formatTooNew': 'Questo pacchetto HD è fatto per Mesen 2 (un formato più recente di 106): il motore Mesen di RewindBox non può leggerlo.',
+    'error.packJsonInvalid': 'Azahar non può leggere il pack.json di questo pacchetto HD 3DS (JSON non valido, opzioni mancanti o una chiave texture non valida): il gioco si fermerebbe a ogni avvio.',
     'error.missingFiles': 'Nell’archivio mancano immagini indicate dal hires.txt di questo pacchetto.',
     'error.memoryTooLarge': 'Questo pacchetto HD richiede più memoria di quanta questo dispositivo possa dargli: Mesen carica tutte le immagini del pacchetto all’avvio del gioco.',
     'error.mesenNotSelected': 'Impossibile scegliere Mesen per questo gioco. Scegli Mesen nelle impostazioni del gioco (Emulatore), poi attiva il pacchetto.',
@@ -688,6 +695,7 @@ IT.update({
 PT.update({
     'error.missingHires': 'Este pacote HD do Mesen não tem hires.txt na raiz.',
     'error.formatTooNew': 'Este pacote HD foi feito para o Mesen 2 (um formato mais novo que 106): o motor Mesen do RewindBox não consegue lê-lo.',
+    'error.packJsonInvalid': 'O Azahar não consegue ler o pack.json deste pacote HD de 3DS (JSON inválido, opções ausentes ou uma chave de textura inválida): o jogo pararia a cada início.',
     'error.missingFiles': 'Faltam no arquivo imagens citadas pelo hires.txt deste pacote.',
     'error.memoryTooLarge': 'Este pacote HD precisa de mais memória do que este dispositivo pode lhe dar: o Mesen carrega todas as imagens do pacote ao iniciar o jogo.',
     'error.mesenNotSelected': 'Não foi possível escolher o Mesen para este jogo. Escolha o Mesen nos ajustes do jogo (Emulador) e depois ative o pacote.',
@@ -696,4 +704,39 @@ PT.update({
     'firstLaunchNotice.mesen': 'O Mesen carrega todas as imagens do pacote ao iniciar o jogo: um pacote grande deixa o início mais lento e usa mais memória.',
     'engineNotice.mesen': 'Os pacotes HD de NES são lidos pelo motor Mesen; os feitos para o Mesen 2 (um formato acima de 106) não. O motor de um jogo pode ser trocado nos ajustes dele (Emulador).',
     'importHelp.mesen': 'Use um pacote HD do Mesen feito para este arquivo ROM: hires.txt com suas imagens PNG (um ZIP, 7z, RAR ou pasta). Instalado em {folder}.',
+})
+
+# A PS1 game set to Beetle PSX (software renderer) moves to Beetle PSX HW for its pack; once the
+# last pack RewindBox switched on is deleted, the game is offered its earlier engine back.
+ES.update({
+    'activation.beetleHWEngine': 'Al activarlo, este juego también se iniciará con Beetle PSX HW: Beetle PSX, el renderizado por software elegido para este juego, no reemplaza ninguna textura.',
+    'error.beetleHWNotSelected': 'No se pudo elegir Beetle PSX HW para este juego. Elige Beetle PSX HW en los ajustes del juego (Emulador) y luego activa el paquete.',
+    'restoreCoreTitle': '¿Volver al motor anterior?',
+    'restoreCoreMessage': 'RewindBox había hecho que este juego se iniciara con {engine} para leer su paquete HD, ya eliminado. Antes se iniciaba con {core}: ¿volver a iniciarlo con {core}?',
+    'restoreCoreAction': 'Usar {core}',
+    'error.coreNotSelected': 'No se pudo cambiar el motor del juego. Elígelo en los ajustes del juego (Emulador).',
+})
+DE.update({
+    'activation.beetleHWEngine': 'Beim Einschalten startet dieses Spiel auch mit Beetle PSX HW: Beetle PSX, der für dieses Spiel gewählte Software-Renderer, ersetzt keine Texturen.',
+    'error.beetleHWNotSelected': 'Beetle PSX HW konnte für dieses Spiel nicht gewählt werden. Wähle Beetle PSX HW in den Spieleinstellungen (Emulator) und schalte dann das Paket ein.',
+    'restoreCoreTitle': 'Zur vorherigen Engine zurückkehren?',
+    'restoreCoreMessage': 'RewindBox hatte dieses Spiel mit {engine} starten lassen, um sein inzwischen gelöschtes HD-Paket zu lesen. Vorher startete es mit {core}: wieder mit {core} starten?',
+    'restoreCoreAction': '{core} verwenden',
+    'error.coreNotSelected': 'Die Engine des Spiels konnte nicht geändert werden. Wähle sie in den Spieleinstellungen (Emulator).',
+})
+IT.update({
+    'activation.beetleHWEngine': 'Attivandolo, questo gioco si avvierà anche con Beetle PSX HW: Beetle PSX, il rendering software scelto per questo gioco, non sostituisce alcuna texture.',
+    'error.beetleHWNotSelected': 'Impossibile scegliere Beetle PSX HW per questo gioco. Scegli Beetle PSX HW nelle impostazioni del gioco (Emulatore), poi attiva il pacchetto.',
+    'restoreCoreTitle': 'Tornare al motore precedente?',
+    'restoreCoreMessage': 'RewindBox aveva fatto avviare questo gioco con {engine} per leggere il suo pacchetto HD, ora eliminato. Prima si avviava con {core}: avviarlo di nuovo con {core}?',
+    'restoreCoreAction': 'Usa {core}',
+    'error.coreNotSelected': 'Impossibile cambiare il motore del gioco. Sceglilo nelle impostazioni del gioco (Emulatore).',
+})
+PT.update({
+    'activation.beetleHWEngine': 'Ao ativar, este jogo também passa a iniciar com o Beetle PSX HW: o Beetle PSX, renderizador por software escolhido para este jogo, não substitui nenhuma textura.',
+    'error.beetleHWNotSelected': 'Não foi possível escolher o Beetle PSX HW para este jogo. Escolha o Beetle PSX HW nos ajustes do jogo (Emulador) e depois ative o pacote.',
+    'restoreCoreTitle': 'Voltar ao motor anterior?',
+    'restoreCoreMessage': 'O RewindBox tinha feito este jogo iniciar com o {engine} para ler o pacote HD dele, agora excluído. Antes ele iniciava com o {core}: iniciar com o {core} de novo?',
+    'restoreCoreAction': 'Usar {core}',
+    'error.coreNotSelected': 'Não foi possível trocar o motor do jogo. Escolha-o nos ajustes do jogo (Emulador).',
 })

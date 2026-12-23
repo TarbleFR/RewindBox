@@ -1,0 +1,51 @@
+{
+  "status": "verified",
+  "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
+  "release": "2127.0-rc5",
+  "run": 51175679442,
+  "job": 158056700974,
+  "attempt": 1,
+  "workflow": ".github/workflows/azahar-metal-core.yml",
+  "artifact": 17597685554,
+  "name": "AzaharMetalCore-241ff419cb9120797a0d302cba97c61a2b4d38d2",
+  "bytes": 8175586,
+  "sha256": "c679d4ea1d43559642f68ba72bde6abc20e5e2d976579b73148af10eb56e2d99",
+  "expiresAt": "2027-01-05T21:38:04Z",
+  "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
+  "binaries": {
+    "ios-arm64": {
+      "sha256": "bf334412cc98d8741f552c749d79b7611584ffb111045e89068fde42da34522f",
+      "bytes": 31757824
+    }
+  },
+  "metallib": {
+    "sha256": "870c8cf66b73bc98f77168033657717a38d6a5a54a831a322cb7761c2115a0be",
+    "bytes": 144806
+  },
+  "packagedFingerprint": "8c618db8e0b534756c3f9da8104d571f8fb65aa3c4b9422797149cf5442a8eda",
+  "minimumOS": "18.0.0",
+  "sdk": "26.5.0",
+  "dependencies": [
+    "/usr/lib/libz.1.dylib",
+    "/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox",
+    "/System/Library/Frameworks/AVFoundation.framework/AVFoundation",
+    "/System/Library/Frameworks/CoreAudio.framework/CoreAudio",
+    "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",
+    "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics",
+    "/System/Library/Frameworks/Foundation.framework/Foundation",
+    "/System/Library/Frameworks/Metal.framework/Metal",
+    "/System/Library/Frameworks/QuartzCore.framework/QuartzCore",
+    "/System/Library/Frameworks/UIKit.framework/UIKit",
+    "/usr/lib/libc++.1.dylib",
+    "/usr/lib/libSystem.B.dylib",
+    "/System/Library/Frameworks/AVFAudio.framework/AVFAudio",
+    "/usr/lib/libobjc.A.dylib"
+  ],
+  "replaces": {
+    "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
+    "run": 51141129028,
+    "artifact": 17583605069,
+    "packagedFingerprint": "fc9f9976d67a5c6d1a4990d39511d5e1904519cb7393b5423f5571cdec74407e",
+    "reason": "rc68: fix custom_textures disabling opaque-texture constant alpha + fold constant-alpha/blend states for TBDR HSR + temp zero-flush 1/128 pass/blend/fbc/clear attribution probe"
+  }
+}

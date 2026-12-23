@@ -1,0 +1,620 @@
+# RewindBox (patch 0474): lift PSO & MTLLibrary cache caps on high-RAM iOS devices
+# (>= 6 GiB physical RAM with increased-memory-limit / extended-virtual-addressing,
+# room >= 1536 MiB: 16384 MTLLibrary LRU + 16384 PSO / 64 MiB shallow, automatic
+# fallback under 1536 MiB or WARN/CRITICAL, disk_tail guarded by >= 1024 MiB free),
+# eliminate the 1.8-3.1 s cold-boot warm_fb_prefill stall via a validated
+# .rb-meta/fb-prefill-v1.tsv metadata index (also feeding rb_inject_shader_first_tasks
+# without a second directory/JSON walk), and let 1 utility worker (w==0) finish
+# draining the manifest shader_first prefix during light 3D menus (!rb_bulk_busy,
+# thermal <= 1) while stopping immediately in heavy gameplay/races.
+# Opt-outs: S2A_RB_PSO_HIGHMEM=0, S2A_RB_FB_PREFILL_CACHE=0, S2A_RB_MENU_SHADER_DRAIN=0.
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 5454b49..2041c6d 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -13,6 +13,7 @@
+ #include <mach/mach.h>
+ #include <dlfcn.h>
+ #include <sys/stat.h>
++#include <dirent.h>
+ #include <sys/mman.h>
+ #include <fcntl.h>
+ #include <sched.h>
+@@ -8250,6 +8251,31 @@ static int rb_ecore_warm_in_3d_on(void) {
+     }
+     return x;
+ }
++// RewindBox (patch 0474): allow 1 utility worker (w==0) to finish draining the manifest
++// shader_first prefix (kind=0, zero archive mmaps) during light 3D menus (!rb_bulk_busy,
++// thermal <= 1) without running during heavy gameplay/races (rb_bulk_busy == 1).
++// Opt-out via S2A_RB_MENU_SHADER_DRAIN=0.
++static _Atomic long g_rb_shader_first_begin;
++static _Atomic long g_rb_shader_first_end;
++static _Atomic long g_rb_shader_first_cursor;
++static int rb_menu_shader_drain_on(void) {
++    static _Atomic int v = -1;
++    int x = atomic_load_explicit(&v, memory_order_relaxed);
++    if (x < 0) {
++        const char *e = getenv("S2A_RB_MENU_SHADER_DRAIN");
++        x = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, x, memory_order_relaxed);
++    }
++    return x;
++}
++static int rb_menu_shader_drain_pending(void) {
++    if (!rb_menu_shader_drain_on() || atomic_load_explicit(&rb_tier_cold_active, memory_order_relaxed)) return 0;
++    long begin = atomic_load_explicit(&g_rb_shader_first_begin, memory_order_acquire);
++    long end = atomic_load_explicit(&g_rb_shader_first_end, memory_order_acquire);
++    if (end <= begin) return 0;
++    long cur = atomic_load_explicit(&g_rb_shader_first_cursor, memory_order_relaxed);
++    return cur >= begin && cur < end;
++}
+ int nvn_rb_bulk_busy(void) {
+     return rb_bulk_busy();
+ }
+@@ -8435,7 +8461,7 @@ static int rb_spec_level(void) {
+                  (av == UINT64_MAX || av > (1024ull << 20)) &&
+                  (!rb_warm_pause_3d_on() ||
+                   atomic_load_explicit(&g_cur_frame, memory_order_relaxed) < 30 ||
+-                  (!rb_bulk_busy() && !rb_gpu_active()))) startupFloor = RB_FLOOR_HOT_TIER;
++                  (!rb_bulk_busy() && (!rb_gpu_active() || rb_menu_shader_drain_pending())))) startupFloor = RB_FLOOR_HOT_TIER;
+         int was = rb_spec_publish_plan(&g_spec_gate, level, strict ? 2 : 0, startupFloor);
+         if (strict) {
+             static unsigned lastStartup; // rb_kart_sample_mu
+@@ -14556,12 +14582,41 @@ static int rb_binst_copy(NSString *src, NSString *dst) {
+     if (w) { fputs(o, w); fprintf(w, "\n// RewindBox (patch 0066): as compiled on the device: %u reads of c0 + 0x644 in %u entry points replaced by Metal's base instance, %u kept (a source Metal refused so is built as translated: see the journal)\n", r, en, l); ok = !fclose(w); }
+     free(o); return ok ? 2 : 0;
+ }
+-// RewindBox (patch 0123 / 0409 / 0461). Depth/layer select different functions in the same
++// RewindBox (patch 0123 / 0409 / 0461 / 0474). Depth/layer select different functions in the same
+ // library. Share only the exact post-rewrite MSL, with the same device and compile
+-// options. Keep a 4096-entry LRU cache (replacing 1024, which evicted and recompiled
+-// 41+ unique _b shaders mid-session on MKW and 22+ on FE) and clear it on title
+-// switch in rb_drop_title_shaders. Opt-in cap via S2A_RB_MSL_CACHE_CAP.
+-enum { RB_RECENT_MSL = 4096 };
++// options. Default 4096 entries (16384 on >= 6 GiB iOS devices with increased-memory-limit
++// headroom >= 1536 MiB so MKW 6818 / FE 8897 fallback shaders never evict mid-session).
++// Opt-out via S2A_RB_PSO_HIGHMEM=0; explicit cap override via S2A_RB_MSL_CACHE_CAP (up to 32768).
++enum { RB_RECENT_MSL = 4096, RB_RECENT_MSL_HIGHMEM = 16384 };
++#if TARGET_OS_IPHONE
++static int rb_pso_highmem_on(void) {
++    static _Atomic int v = -1;
++    int x = atomic_load_explicit(&v, memory_order_relaxed);
++    if (x < 0) {
++        const char *e = getenv("S2A_RB_PSO_HIGHMEM");
++        x = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, x, memory_order_relaxed);
++    }
++    return x;
++}
++#endif
++static void rb_effective_pso_budget(unsigned plan, uint64_t room,
++                                    uint64_t *capBytesOut, uint64_t *countLimitOut) {
++    uint64_t cap = rb_gov_share(plan, RB_GOV_PIPELINE);
++    uint64_t limit = rb_gov_pso_count(plan);
++#if TARGET_OS_IPHONE
++    if (rb_pso_highmem_on() && (plan & 3u) == RB_GOV_NORMAL &&
++        room != UINT64_MAX && room >= (1536ull << 20) &&
++        NSProcessInfo.processInfo.physicalMemory >= (6ull << 30)) {
++        if (cap < (64ull << 20)) cap = (64ull << 20);
++        if (limit < 16384u) limit = 16384u;
++    }
++#else
++    (void)room;
++#endif
++    if (capBytesOut) *capBytesOut = cap;
++    if (countLimitOut) *countLimitOut = limit;
++}
+ static NSMutableDictionary<NSString *, id<MTLLibrary>> *g_rb_msl_cache;
+ static NSMutableOrderedSet<NSString *> *g_rb_msl_lru;
+ static NSUInteger rb_msl_cache_cap(void) {
+@@ -14569,8 +14624,20 @@ static NSUInteger rb_msl_cache_cap(void) {
+     int v = atomic_load_explicit(&cap, memory_order_relaxed);
+     if (v < 0) {
+         const char *e = getenv("S2A_RB_MSL_CACHE_CAP");
+-        long n = e && *e ? atol(e) : RB_RECENT_MSL;
+-        v = n < 16 ? 16 : n > 8192 ? 8192 : (int)n;
++        long n = RB_RECENT_MSL;
++        if (e && *e) {
++            n = atol(e);
++        } else {
++#if TARGET_OS_IPHONE
++            uint64_t room = rb_ios_headroom();
++            if (rb_pso_highmem_on() &&
++                NSProcessInfo.processInfo.physicalMemory >= (6ull << 30) &&
++                (room == UINT64_MAX || room >= (1536ull << 20))) {
++                n = RB_RECENT_MSL_HIGHMEM;
++            }
++#endif
++        }
++        v = n < 16 ? 16 : n > 32768 ? 32768 : (int)n;
+         atomic_store_explicit(&cap, v, memory_order_relaxed);
+     }
+     return (NSUInteger)v;
+@@ -19542,6 +19609,7 @@ static void warm_tick_full(long total);   // the front end's (total, total) tick
+ // derived profile: Hollow Knight: Silksong's 1.0.30000 list named 16 shaders its base game 1.0.27776 does not have), or a device's pso_user.tsv kept across a game update.
+ // A line with a key the shader map does not have is dropped quietly (counted in the "prewarm done" line); the game never draws with it
+ static int fb_loadable(NSString *pc);
++static int fb_loadable_stage(NSString *pc, int *stage);
+ // RewindBox (patch 0056): the host's translation of a stage from the bytes kept beside an earlier one (graphics/nvn/host/dsh_miss.inc). Weak definitions: the graphics unit
+ //   tests that do not link host_adapt.m keep nothing and translate nothing
+ __attribute__((weak)) int dm_shader_kept(const char *k16) { (void)k16; return 0; }
+@@ -19560,6 +19628,7 @@ static int rb_stage_key(NSString *pc, char k16[17]) {   // a stage's library nam
+ static uint64_t g_warm_rekept;   // keys of the prewarm lists whose translation is an earlier translator's with its bytes kept (warm_stale)
+ static NSMutableSet<NSString *> *g_warm_fb_ok;   // keys found current in the fallback directory (warm_stale reads each key's json once)
+ static NSSet<NSString *> *g_warm_fb_seen;        // non-current readable json keys scanned in parallel by warm_fb_prefill (upstream 6fe9791c4)
++static NSMutableDictionary<NSString *, NSNumber *> *g_warm_fb_stage; // RewindBox (patch 0474): cached stage 0..5 for current fallback keys (cleared on warm_fb_seen_drop)
+ static os_unfair_lock g_warm_fb_lk = OS_UNFAIR_LOCK_INIT;
+ static void warm_fb_ok_add(NSString *key) {
+     os_unfair_lock_lock(&g_warm_fb_lk);
+@@ -19576,37 +19645,174 @@ static int warm_fb_state(NSString *key) {
+ static void warm_fb_seen_drop(void) {
+     os_unfair_lock_lock(&g_warm_fb_lk);
+     g_warm_fb_seen = nil;
++    g_warm_fb_stage = nil;
+     os_unfair_lock_unlock(&g_warm_fb_lk);
+ }
+-// Upstream S2Arm 6fe9791c4: pre-scan DM_MSL_FALLBACK json metadata in parallel across cores
+-// before parsing pso_user.tsv so warm_stale skips thousands of serial per-key JSON reads.
++static int rb_fb_prefill_cache_on(void) {
++    static _Atomic int v = -1;
++    int x = atomic_load_explicit(&v, memory_order_relaxed);
++    if (x < 0) {
++        const char *e = getenv("S2A_RB_FB_PREFILL_CACHE");
++        x = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, x, memory_order_relaxed);
++    }
++    return x;
++}
++// Upstream S2Arm 6fe9791c4 + RewindBox (patch 0474): pre-scan DM_MSL_FALLBACK json metadata
++// with a validated metadata index (<fb>/.rb-meta/fb-prefill-v1.tsv, keyed by DMSH_CHAIN, xfp,
++// json_count, and directory mtime) so cold boot skips 1.8-3.1 s of repeated per-key JSON reads
++// and starts shader_first immediately without stalling menu launch.
+ static void warm_fb_prefill(void) {
+     const char *off = getenv("S2A_WARM_FB_PAR");
+     if (off && *off == '0') return;
+     const char *fb = getenv("DM_MSL_FALLBACK");
+-    if (!fb || !*fb) return;
++    if (!fb || !*fb || !strcmp(fb, "/dev/null")) return;
+     uint64_t t0 = bp_now();
++    const char *xfp = fb_xfp() ?: "";
++    struct stat dst;
++    BOOL hasStat = (stat(fb, &dst) == 0 && S_ISDIR(dst.st_mode));
++    DIR *dp = opendir(fb);
++    if (!dp) return;
+     NSMutableArray<NSString *> *keys = [NSMutableArray array];
+-    for (NSString *nm in [NSFileManager.defaultManager contentsOfDirectoryAtPath:@(fb) error:nil] ?: @[])
+-        if ([nm hasSuffix:@".json"]) [keys addObject:[nm substringToIndex:nm.length - 5]];
++    struct dirent *ent;
++    while ((ent = readdir(dp))) {
++        const char *nm = ent->d_name;
++        size_t len = strlen(nm);
++        if (len > 5 && !strcmp(nm + len - 5, ".json")) {
++            NSString *k = [[NSString alloc] initWithBytes:nm length:len - 5 encoding:NSUTF8StringEncoding];
++            if (k) [keys addObject:k];
++        }
++    }
++    closedir(dp);
+     size_t n = keys.count;
+     if (!n) return;
+-    uint8_t *hit = calloc(n, 1);
+-    if (!hit) return;
+-    dispatch_apply(n, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t i) { @autoreleasepool {
+-        hit[i] = fb_loadable(keys[i]) ? 1 : !access([NSString stringWithFormat:@"%s/%@.json", fb, keys[i]].fileSystemRepresentation, R_OK) ? 2 : 0;
++    BOOL useCache = rb_fb_prefill_cache_on() && hasStat && *xfp;
++    NSString *metaDir = [NSString stringWithFormat:@"%s/.rb-meta", fb];
++    NSString *cachePath = [metaDir stringByAppendingPathComponent:@"fb-prefill-v1.tsv"];
++    if (useCache) {
++        struct stat cst;
++        FILE *fp = (stat(cachePath.fileSystemRepresentation, &cst) == 0 && S_ISREG(cst.st_mode) &&
++                    (cst.st_mtimespec.tv_sec > dst.st_mtimespec.tv_sec ||
++                     (cst.st_mtimespec.tv_sec == dst.st_mtimespec.tv_sec &&
++                      cst.st_mtimespec.tv_nsec >= dst.st_mtimespec.tv_nsec)))
++            ? fopen(cachePath.fileSystemRepresentation, "r") : NULL;
++        if (fp) {
++            char line[512];
++            char expectedHdr[320];
++            snprintf(expectedHdr, sizeof expectedHdr, "#v1\t%s\t%s\t%zu\t%lld\t%ld",
++                     DMSH_CHAIN, xfp, n, (long long)dst.st_mtimespec.tv_sec, (long)dst.st_mtimespec.tv_nsec);
++            BOOL hdrOk = NO;
++            if (fgets(line, sizeof line, fp)) {
++                size_t hl = strlen(line);
++                while (hl && (line[hl - 1] == '\n' || line[hl - 1] == '\r')) line[--hl] = 0;
++                hdrOk = !strcmp(line, expectedHdr);
++            }
++            if (hdrOk) {
++                NSMutableSet<NSString *> *okSet = [NSMutableSet setWithCapacity:n];
++                NSMutableSet<NSString *> *seenSet = [NSMutableSet set];
++                NSMutableDictionary<NSString *, NSNumber *> *stageMap = [NSMutableDictionary dictionaryWithCapacity:n];
++                BOOL parseOk = YES;
++                size_t entries = 0;
++                while (fgets(line, sizeof line, fp)) {
++                    size_t ll = strlen(line);
++                    while (ll && (line[ll - 1] == '\n' || line[ll - 1] == '\r')) line[--ll] = 0;
++                    if (!ll) continue;
++                    char *tab = strchr(line, '\t');
++                    if (!tab || tab == line) { parseOk = NO; break; }
++                    *tab = 0;
++                    int st = atoi(tab + 1);
++                    NSString *k = [NSString stringWithUTF8String:line];
++                    if (!k) { parseOk = NO; break; }
++                    if (st >= 0 && st < 6) {
++                        [okSet addObject:k];
++                        stageMap[k] = @(st);
++                    } else if (st == 6) {
++                        [okSet addObject:k];
++                    } else if (st == -1) {
++                        [seenSet addObject:k];
++                    } else {
++                        parseOk = NO; break;
++                    }
++                    entries++;
++                }
++                fclose(fp);
++                if (parseOk && entries <= n && (okSet.count > 0 || seenSet.count > 0)) {
++                    os_unfair_lock_lock(&g_warm_fb_lk);
++                    if (!g_warm_fb_ok) g_warm_fb_ok = okSet;
++                    else [g_warm_fb_ok unionSet:okSet];
++                    g_warm_fb_seen = seenSet;
++                    g_warm_fb_stage = stageMap;
++                    os_unfair_lock_unlock(&g_warm_fb_lk);
++                    MLOG("[rb-prewarm] warm_fb_prefill cached scanned=%zu current=%lu in %.3f s",
++                         n, (unsigned long)okSet.count, (bp_now() - t0) / 1e9);
++                    return;
++                }
++            } else {
++                fclose(fp);
++            }
++        }
++    }
++    int8_t *stArr = malloc(n);
++    if (!stArr) return;
++    memset(stArr, -2, n);
++    dispatch_apply(n, dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^(size_t i) { @autoreleasepool {
++        int st = -1;
++        if (fb_loadable_stage(keys[i], &st)) {
++            stArr[i] = (st >= 0 && st < 6) ? (int8_t)st : 6;
++        } else if (!access([NSString stringWithFormat:@"%s/%@.json", fb, keys[i]].fileSystemRepresentation, R_OK)) {
++            stArr[i] = -1;
++        }
+     }});
+     NSMutableSet<NSString *> *seen = [NSMutableSet set];
++    NSMutableDictionary<NSString *, NSNumber *> *stageMap = [NSMutableDictionary dictionaryWithCapacity:n];
+     long ok = 0;
+     os_unfair_lock_lock(&g_warm_fb_lk);
+-    if (!g_warm_fb_ok) g_warm_fb_ok = [NSMutableSet set];
++    if (!g_warm_fb_ok) g_warm_fb_ok = [NSMutableSet setWithCapacity:n];
+     for (size_t i = 0; i < n; i++) {
+-        if (hit[i] == 1) { [g_warm_fb_ok addObject:keys[i]]; ok++; }
+-        else if (hit[i] == 2) [seen addObject:keys[i]];
++        int8_t st = stArr[i];
++        if (st >= 0) {
++            [g_warm_fb_ok addObject:keys[i]];
++            if (st < 6) stageMap[keys[i]] = @(st);
++            ok++;
++        } else if (st == -1) {
++            [seen addObject:keys[i]];
++        }
+     }
+     g_warm_fb_seen = seen;
++    g_warm_fb_stage = stageMap;
+     os_unfair_lock_unlock(&g_warm_fb_lk);
+-    free(hit);
++    if (useCache) {
++        struct stat dstAfter;
++        if (stat(fb, &dstAfter) == 0 &&
++            dstAfter.st_mtimespec.tv_sec == dst.st_mtimespec.tv_sec &&
++            dstAfter.st_mtimespec.tv_nsec == dst.st_mtimespec.tv_nsec) {
++            int mk = mkdir(metaDir.fileSystemRepresentation, 0755);
++            BOOL metaOk = (mk == 0 || errno == EEXIST);
++            struct stat dstWrite = dstAfter;
++            if (mk == 0 && stat(fb, &dstWrite) != 0) metaOk = NO;
++            if (metaOk) {
++                NSString *tmpPath = [metaDir stringByAppendingPathComponent:@"fb-prefill-v1.tsv.tmp"];
++                FILE *out = fopen(tmpPath.fileSystemRepresentation, "w");
++                if (out) {
++                    fprintf(out, "#v1\t%s\t%s\t%zu\t%lld\t%ld\n",
++                            DMSH_CHAIN, xfp, n,
++                            (long long)dstWrite.st_mtimespec.tv_sec,
++                            (long)dstWrite.st_mtimespec.tv_nsec);
++                    for (size_t i = 0; i < n; i++) {
++                        const char *ks = keys[i].UTF8String;
++                        if (ks && stArr[i] >= -1) fprintf(out, "%s\t%d\n", ks, (int)stArr[i]);
++                    }
++                    if (!fclose(out)) {
++                        if (rename(tmpPath.fileSystemRepresentation, cachePath.fileSystemRepresentation) != 0)
++                            unlink(tmpPath.fileSystemRepresentation);
++                    } else {
++                        unlink(tmpPath.fileSystemRepresentation);
++                    }
++                }
++            }
++        }
++    }
++    free(stArr);
+     MLOG("[rb-prewarm] warm_fb_prefill scanned=%zu current=%ld in %.3f s", n, ok, (bp_now() - t0) / 1e9);
+ }
+ static int warm_stale(NSString *key, NSMutableSet<NSString *> *stale) {
+@@ -19640,6 +19846,9 @@ static _Atomic uint64_t g_cold_skips;
+ static int fb_loadable(NSString *pc) {
+     return rb_translation_available(getenv("DM_MSL_FALLBACK"), pc, fb_xfp(), 1, NULL);
+ }
++static int fb_loadable_stage(NSString *pc, int *stage) {
++    return rb_translation_available(getenv("DM_MSL_FALLBACK"), pc, fb_xfp(), 1, stage);
++}
+ static int shader_loadable(NSString *pc) { return mtl_shlib_has(pc.UTF8String) || fb_loadable(pc); }
+ static NvShader *warm_shader(NSString *key, int stage) {
+     // A published exact variant already passed the loader's reflection and translator checks.
+@@ -19736,6 +19945,14 @@ static void rb_drop_title_shaders(void) {
+     os_unfair_lock_lock(&g_shpre_mu);
+     g_shpre_seen = [NSMutableSet set];
+     os_unfair_lock_unlock(&g_shpre_mu);
++    os_unfair_lock_lock(&g_warm_fb_lk);
++    g_warm_fb_ok = nil;
++    g_warm_fb_seen = nil;
++    g_warm_fb_stage = nil;
++    os_unfair_lock_unlock(&g_warm_fb_lk);
++    atomic_store_explicit(&g_rb_shader_first_begin, 0, memory_order_relaxed);
++    atomic_store_explicit(&g_rb_shader_first_end, 0, memory_order_relaxed);
++    atomic_store_explicit(&g_rb_shader_first_cursor, 0, memory_order_relaxed);
+ }
+ static _Atomic int g_shpre_stopping;
+ static _Atomic int g_rb_burst_live;
+@@ -20682,8 +20899,14 @@ static int rb_disk_observed_busy(void);
+ static BOOL rb_registered_capacity(void) {
+     uint64_t live[4];
+     rb_gov_sample(0);
+-    return !nvn_rb_pso_snapshot(live) && rb_gov_admit_registered(
+-        atomic_load(&rb_gov_plan), atomic_load(&rb_gov_room), live[3], live[0]+live[1]+live[2]);
++    if (nvn_rb_pso_snapshot(live)) return NO;
++    unsigned plan = atomic_load(&rb_gov_plan);
++    uint64_t room = atomic_load(&rb_gov_room);
++    uint64_t cap = 0, limit = 0;
++    rb_effective_pso_budget(plan, room, &cap, &limit);
++    uint64_t count = live[0] + live[1] + live[2];
++    return room != UINT64_MAX && room >= (1000ull << 20) && (plan & 3u) != RB_GOV_CRITICAL &&
++           count < limit && limit - count > 2 && live[3] < cap && cap - live[3] > 2u * 4096;
+ }
+ static int rb_warm_idle_default_on(void) {
+     return rb_pacing_setting(&g_rb_warm_idle_default_opt, "S2A_RB_WARM_IDLE_DEFAULT");
+@@ -20795,8 +21018,18 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+         BOOL ecoreWarmOk = rb_ecore_warm_in_3d_on() && rb_cached_thermal() <= 1 &&
+             !NSProcessInfo.processInfo.isLowPowerModeEnabled &&
+             rb_ios_prewarm_headroom_ok() && rb_metal_working_room();
++        long sfBegin = atomic_load_explicit(&g_rb_shader_first_begin, memory_order_acquire);
++        long sfEnd = atomic_load_explicit(&g_rb_shader_first_end, memory_order_acquire);
++        long curNext = atomic_load_explicit(next, memory_order_relaxed);
++        BOOL menuShaderDrainOk = rb_menu_shader_drain_on() && w == 0 && !rb_cold_worker &&
++            !rb_bulk_busy() && rb_cached_thermal() <= 1 &&
++            !NSProcessInfo.processInfo.isLowPowerModeEnabled &&
++            !atomic_load(&g_fu_waiting) &&
++            rb_ios_prewarm_headroom_ok() && rb_metal_working_room() && rb_lowva_shader_ok(0) &&
++            sfEnd > sfBegin && curNext >= sfBegin && curNext < sfEnd;
++        BOOL menuDrainOnly = active3d && !ecoreWarmOk && menuShaderDrainOk;
+         BOOL pauseBulk = background && !required && i < 0 && active3d &&
+-            !g_wu_q.count && !rb_ref_path() && !ecoreWarmOk &&
++            !g_wu_q.count && !rb_ref_path() && !ecoreWarmOk && !menuShaderDrainOk &&
+             (rb_warm_pause_3d_on() ||
+              (!atomic_load_explicit(&g_rb_next_row,memory_order_relaxed) &&
+               !atomic_load_explicit(&g_rb_draw_route_pending,memory_order_relaxed) &&
+@@ -20834,7 +21067,7 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+         }
+         int urgent = i >= 0;
+         long routeHint=0; int coursePick=0;
+-        if (!required && !urgent && w >= 0 && !atomic_load(&g_fu_waiting)) {
++        if (!required && !urgent && !menuDrainOnly && w >= 0 && !atomic_load(&g_fu_waiting)) {
+             int mode=rb_cup_trial();
+             if (mode>=0 && (atomic_load_explicit(&g_rb_draw_route_pending,memory_order_relaxed) ||
+                             atomic_load_explicit(&g_course_hints,memory_order_relaxed)))
+@@ -20846,14 +21079,45 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+             }
+             if (!routeHint) routeHint=rb_ref_take_hint();
+         }
+-        long hint=routeHint ? routeHint : (!required && !urgent && w >= 0 ? atomic_exchange(&g_rb_next_row,0) : 0);
++        long hint=routeHint ? routeHint : (!required && !urgent && !menuDrainOnly && w >= 0 ? atomic_exchange(&g_rb_next_row,0) : 0);
+         if (hint && (atomic_load(&g_fu_waiting) || !c || hint > cn || hint > n)) hint = 0;
+         if (hint) {
+             i = hint - 1;
+             uint8_t freeRow = RB_ROW_FREE;
+             if (!atomic_compare_exchange_strong(&c[i], &freeRow, RB_ROW_CLAIMED)) { rb_spec_done(lease); continue; }
+         } else if (!urgent) {
+-            i = atomic_fetch_add(next, 1);
++            if (menuDrainOnly) {
++                long begin = atomic_load_explicit(&g_rb_shader_first_begin, memory_order_acquire);
++                long end = atomic_load_explicit(&g_rb_shader_first_end, memory_order_acquire);
++                long cur = atomic_load_explicit(next, memory_order_relaxed);
++                for (;;) {
++                    if (cur < begin || cur >= end) {
++                        if (cur >= end) {
++                            atomic_store_explicit(&g_rb_shader_first_cursor, end, memory_order_release);
++                            atomic_store_explicit(&g_spec_sampled, 0, memory_order_relaxed);
++                        }
++                        rb_spec_done(lease);
++                        rb_spec_park_worker(ticket, w);
++                        cur = -1;
++                        break;
++                    }
++                    if (atomic_compare_exchange_weak_explicit(next, &cur, cur + 1, memory_order_acq_rel, memory_order_relaxed)) break;
++                }
++                if (cur < 0) continue;
++                i = cur;
++            } else {
++                i = atomic_fetch_add(next, 1);
++            }
++            if (background && !rb_cold_worker) {
++                long end = atomic_load_explicit(&g_rb_shader_first_end, memory_order_relaxed);
++                long cur = i + 1;
++                if (end > 0 && cur >= end && i < end) {
++                    atomic_store_explicit(&g_rb_shader_first_cursor, end, memory_order_release);
++                    atomic_store_explicit(&g_spec_sampled, 0, memory_order_relaxed);
++                } else if (end > 0 && cur > atomic_load_explicit(&g_rb_shader_first_cursor, memory_order_relaxed)) {
++                    atomic_store_explicit(&g_rb_shader_first_cursor, cur, memory_order_relaxed);
++                }
++            }
+             if (i >= n) { rb_spec_done(lease); rb_spec_wake(&g_spec_gate); return -1; }
+         }
+         uint8_t freeRow = RB_ROW_FREE;
+@@ -21012,11 +21276,11 @@ static void warm_task_(WarmTask *t) {
+     BOOL stageOnly = rb_picked_stage_only; rb_picked_stage_only = NO;
+     BOOL skipPso = stageOnly;
+     if (rb_gov_on() && t->kind && !t->reference && !context) {
+-        uint64_t live[4];
++        uint64_t live[4], cap = 0, limit = 0;
+         unsigned plan = atomic_load(&rb_gov_plan);
+-        uint64_t cap = rb_gov_share(plan,RB_GOV_PIPELINE);
++        rb_effective_pso_budget(plan, atomic_load(&rb_gov_room), &cap, &limit);
+         if (!nvn_rb_pso_snapshot(live) && (live[3] >= cap ||
+-            live[0] + live[1] + live[2] >= rb_gov_pso_count(plan))) skipPso = YES;
++            live[0] + live[1] + live[2] >= limit)) skipPso = YES;
+     }
+     if (!skipPso && rb_pso_cap_on() && t->kind && !t->reference && !context && !t->recent && !rb_par_task_archived(t)) {
+         skipPso = YES;
+@@ -21052,6 +21316,10 @@ static void warm_task_(WarmTask *t) {
+         if (t->kind == 0) {
+             if (!t->reference && !rb_ios_prewarm_headroom_ok()) { g_warm_done++; return; }
+             if (t->rbDiskTail) {
++#if TARGET_OS_IPHONE
++                uint64_t tailRoom = rb_ios_headroom();
++                if (tailRoom != UINT64_MAX && tailRoom < (1024ull << 20)) { g_warm_done++; return; }
++#endif
+                 NSUInteger cap = rb_msl_cache_cap();
+                 NSUInteger tailCap = cap > 256 ? cap - 256 : cap;
+                 if (rb_msl_cache_count() >= tailCap) { g_warm_done++; return; }
+@@ -21648,22 +21916,49 @@ static NSArray<WarmTask *> *rb_inject_shader_first_tasks(NSArray<WarmTask *> *ta
+     if (diskBudget > 0 && rb_ios_prewarm_headroom_ok() &&
+         fbPath && *fbPath && strcmp(fbPath, "/dev/null") != 0 &&
+         !nvn_be_stopping() && !dm_gfx_session_stopping()) {
+-        NSString *root = @(fbPath);
+-        NSUInteger orphans = 0;
+-        NSArray<NSString *> *diskKeys = rb_disk_stage_candidates(root, seenKeys, NO, &orphans,
+-            ^BOOL{ return nvn_be_stopping() || dm_gfx_session_stopping(); });
+         static const int host[] = {0, 1, 5, 2, 3, 4}; // reflection order: vs, ps, cs, gs, ts, ms
+-        const char *xfp = fb_xfp();
+-        for (NSString *key in diskKeys) {
+-            if (diskTasks.count >= diskBudget || nvn_be_stopping() || dm_gfx_session_stopping()) break;
+-            int st = -1;
+-            if (!rb_translation_available(root.fileSystemRepresentation, key, xfp, 1, &st) || st < 0 || st >= 6) continue;
+-            WarmTask *wt = [WarmTask new];
+-            wt->kind = 0;
+-            wt->rbDiskTail = YES;
+-            wt->key = key;
+-            wt->stage = host[st];
+-            [diskTasks addObject:wt];
++        NSDictionary<NSString *, NSNumber *> *cachedStages = nil;
++        os_unfair_lock_lock(&g_warm_fb_lk);
++        if (g_warm_fb_stage.count) cachedStages = [g_warm_fb_stage copy];
++        os_unfair_lock_unlock(&g_warm_fb_lk);
++        if (cachedStages.count) {
++            NSMutableArray<NSString *> *diskKeys = [NSMutableArray arrayWithCapacity:cachedStages.count];
++            for (NSString *key in cachedStages) {
++                if (key.length == 18 && [key hasSuffix:@"_b"] &&
++                    strspn(key.UTF8String, "0123456789abcdef") == 16 &&
++                    ![seenKeys containsObject:key]) {
++                    [diskKeys addObject:key];
++                }
++            }
++            [diskKeys sortUsingSelector:@selector(compare:)];
++            for (NSString *key in diskKeys) {
++                if (diskTasks.count >= diskBudget || nvn_be_stopping() || dm_gfx_session_stopping()) break;
++                int st = cachedStages[key].intValue;
++                if (st < 0 || st >= 6) continue;
++                WarmTask *wt = [WarmTask new];
++                wt->kind = 0;
++                wt->rbDiskTail = YES;
++                wt->key = key;
++                wt->stage = host[st];
++                [diskTasks addObject:wt];
++            }
++        } else {
++            NSString *root = @(fbPath);
++            NSUInteger orphans = 0;
++            NSArray<NSString *> *diskKeys = rb_disk_stage_candidates(root, seenKeys, NO, &orphans,
++                ^BOOL{ return nvn_be_stopping() || dm_gfx_session_stopping(); });
++            const char *xfp = fb_xfp();
++            for (NSString *key in diskKeys) {
++                if (diskTasks.count >= diskBudget || nvn_be_stopping() || dm_gfx_session_stopping()) break;
++                int st = -1;
++                if (!rb_translation_available(root.fileSystemRepresentation, key, xfp, 1, &st) || st < 0 || st >= 6) continue;
++                WarmTask *wt = [WarmTask new];
++                wt->kind = 0;
++                wt->rbDiskTail = YES;
++                wt->key = key;
++                wt->stage = host[st];
++                [diskTasks addObject:wt];
++            }
+         }
+     }
+     unsigned long diskAdded = (unsigned long)diskTasks.count;
+@@ -21674,8 +21969,11 @@ static NSArray<WarmTask *> *rb_inject_shader_first_tasks(NSArray<WarmTask *> *ta
+     if (refPrefix < tasks.count) [merged addObjectsFromArray:[tasks subarrayWithRange:NSMakeRange(refPrefix, tasks.count - refPrefix)]];
+     if (diskTasks.count) [merged addObjectsFromArray:diskTasks];
+     if (count) *count += (long)(manifestTasks.count + diskTasks.count);
+-    MLOG("[rb-prewarm] shader_first=%lu (manifest=%lu, slow_stages=%lu) disk_tail=%lu (budget=%lu) prefix_slow=%lu",
+-         manifestAdded, manifestAdded, slowStages, diskAdded, (unsigned long)diskBudget, (unsigned long)slowPrefix);
++    atomic_store_explicit(&g_rb_shader_first_begin, (long)refPrefix, memory_order_relaxed);
++    atomic_store_explicit(&g_rb_shader_first_cursor, (long)refPrefix, memory_order_relaxed);
++    atomic_store_explicit(&g_rb_shader_first_end, (long)(refPrefix + manifestTasks.count), memory_order_release);
++    MLOG("[rb-prewarm] shader_first=%lu (manifest=%lu, slow_stages=%lu) disk_tail=%lu (budget=%lu, msl_cap=%lu) prefix_slow=%lu",
++         manifestAdded, manifestAdded, slowStages, diskAdded, (unsigned long)diskBudget, (unsigned long)cacheCap, (unsigned long)slowPrefix);
+     return merged;
+ }
+ static void rb_run_tiers(NSArray<NSString *> *paths) {
+@@ -21690,6 +21988,9 @@ static void rb_run_tiers(NSArray<NSString *> *paths) {
+         long count=0;
+         NSArray *list=phase ? cold : hot;
+         if (phase && !list.count) break;
++        atomic_store_explicit(&g_rb_shader_first_begin, 0, memory_order_relaxed);
++        atomic_store_explicit(&g_rb_shader_first_end, 0, memory_order_relaxed);
++        atomic_store_explicit(&g_rb_shader_first_cursor, 0, memory_order_relaxed);
+         NSArray *tasks=warm_parse_list(list,&count,seen,reference,!phase,phase);
+         if (!phase) tasks = rb_inject_shader_first_tasks(tasks, &count);
+         if (phase || !cold.count) warm_fb_seen_drop();
+@@ -21788,6 +22089,9 @@ static void rb_run_tiers(NSArray<NSString *> *paths) {
+         }
+     }
+     atomic_store(&rb_tier_cold_active,0);
++    atomic_store_explicit(&g_rb_shader_first_begin, 0, memory_order_relaxed);
++    atomic_store_explicit(&g_rb_shader_first_end, 0, memory_order_relaxed);
++    atomic_store_explicit(&g_rb_shader_first_cursor, 0, memory_order_relaxed);
+     MLOG("[rb-prewarm] prewarm_yields=%llu",(unsigned long long)atomic_load(&g_fu_yield_n));
+     warm_finish();
+ }
+@@ -32809,21 +33113,32 @@ static unsigned rb_pso_scan(nvn_hmap *map,unsigned lane,uint64_t now,unsigned id
+ static void rb_pso_maintain(void) {
+     uint64_t now=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+     static unsigned applied;
++    static uint64_t applied_limit;
+     unsigned plan = rb_gov_on() ? atomic_load(&rb_gov_plan) : 0;
+-    if (plan == applied && now<rb_next_scan) return;
++    uint64_t curRoom = atomic_load(&rb_gov_room);
++    uint64_t effCap = 0, effLimit = 0;
++    if (plan) rb_effective_pso_budget(plan, curRoom, &effCap, &effLimit);
++    if (plan == applied && effLimit == applied_limit && now<rb_next_scan) return;
+     rb_next_scan=now+50*NSEC_PER_MSEC;
+     rb_flush_binds(NO,now);
+     unsigned idle = RB_IDLE_SECONDS, drops = 3 * RB_SCAN_DROPS;
+     if (plan) {
+         uint64_t live[4]; nvn_rb_pso_snapshot(live);
+-        uint64_t cap = rb_gov_share(plan,RB_GOV_PIPELINE), count = live[0]+live[1]+live[2];
+-        uint64_t limit = rb_gov_pso_count(plan);
+-        idle = rb_gov_pso_idle(plan,live[3],count);
+-        drops = rb_gov_pso_drops(plan,live[3],count,drops);
+-        if (applied != plan) MLOG("[RB-MEM-GOV] owner=pipeline shallow_cap_bytes=%llu object_limit=%llu shallow_live_bytes=%llu live=%llu eligible_idle_s=%u",
++        uint64_t cap = effCap, count = live[0]+live[1]+live[2];
++        uint64_t limit = effLimit;
++        if (plan & RB_GOV_PSO_FLOOR) {
++            idle = 300;
++            if (live[3] <= cap) {
++                drops = count <= limit ? 0 : (unsigned)MIN((uint64_t)drops, count - limit);
++            }
++        } else {
++            idle = ((plan & 3u) || live[3] > cap || count > limit) ? ((plan & 3u) == RB_GOV_CRITICAL ? 15 : 60) : 300;
++        }
++        if (applied != plan || applied_limit != limit) MLOG("[RB-MEM-GOV] owner=pipeline shallow_cap_bytes=%llu object_limit=%llu shallow_live_bytes=%llu live=%llu eligible_idle_s=%u",
+             (unsigned long long)cap,(unsigned long long)limit,(unsigned long long)live[3],(unsigned long long)count,idle);
+     }
+     applied = plan;
++    applied_limit = effLimit;
+     drops -= rb_pso_scan(&g_pso,0,now,idle,MIN(drops,(unsigned)RB_SCAN_DROPS));
+     drops -= rb_pso_scan(&g_cps,1,now,idle,MIN(drops,(unsigned)RB_SCAN_DROPS));
+     rb_pso_scan(&g_cps_se,2,now,idle,MIN(drops,(unsigned)RB_SCAN_DROPS));

@@ -1,0 +1,55 @@
+From 6f324cdc10fabfe20caeb7667525060e8daecf67 Mon Sep 17 00:00:00 2001
+From: dev <dev@local>
+Date: Tue, 8 Dec 2026 00:39:14 +0100
+Subject: [PATCH] nvn: enable S2A_RB_LOOK_IDLE by default and cache
+ g_half_masks gpuAddress
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index d7f6906be..139db5d53 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -149,6 +149,7 @@ int nvn_rb_bench_memory(uint64_t *allocated) {
+ // command replay. Fragment slot 27 is the shared GAL half-rounding ABI.
+ enum { NVN_HALF_SLOT = 27 };
+ static id<MTLBuffer> g_half_masks;
++static uint64_t g_half_masks_gpu;
+ static int g_half_mask_sent = -1;
+ extern int dm_gfx_session_stopping(void);
+ static id<MTLLibrary> rb_compile_auxiliary(id<MTLDevice>,NSString *,MTLCompileOptions *,NSError **);
+@@ -1057,6 +1058,7 @@ void mtl_init(void) {
+     g_half_masks = [g_dev newBufferWithLength:65536 * sizeof(uint32_t) options:MTLResourceStorageModeShared];
+     if (!g_half_masks) MDIE("failed to create the half color rounding table");
+     for (unsigned i = 0; i < 65536; i++) ((uint32_t *)g_half_masks.contents)[i] = i;
++    g_half_masks_gpu = g_half_masks.gpuAddress;
+     res_add(g_half_masks);
+     g_ev = [g_dev newSharedEvent];
+     g_keep = [NSMutableArray array];
+@@ -2555,7 +2557,7 @@ static inline void enc_r_args(id e, MTLRenderStages s, uint64_t gpu, NSUInteger
+ }
+ static inline void enc_r_half_mask(id e, uint16_t mask) {
+     if (g_half_mask_sent == mask) return;
+-    enc_r_args(e, MTLRenderStageFragment, g_half_masks.gpuAddress + (NSUInteger)mask * sizeof(uint32_t), NVN_HALF_SLOT);
++    enc_r_args(e, MTLRenderStageFragment, g_half_masks_gpu + (NSUInteger)mask * sizeof(uint32_t), NVN_HALF_SLOT);
+     g_half_mask_sent = mask;
+ }
+ static void udc_encode(void);   // every draw encode: the unwritten-attachment ledger (see udc_note_draw)
+@@ -21060,10 +21062,10 @@ static int rb_look_idle_on(void) {
+     int v = atomic_load_explicit(&g_look_idle_option, memory_order_relaxed);
+     if (!v) {
+         const char *e = getenv("S2A_RB_LOOK_IDLE");
+-        v = e && !strcmp(e, "1") ? 2 : 1;   // off unless "1"
++        v = e && !strcmp(e, "0") ? 1 : 2;   // on by default (opt-out with S2A_RB_LOOK_IDLE=0)
+         atomic_store_explicit(&g_look_idle_option, v, memory_order_relaxed);
+         if (v == 2) MLOG("RewindBox (lean 0328): the bind lookahead is skipped after 16 bind scans in a row that found nothing to start, until a pipeline is started, built, "
+-                         "awaited or skipped or a library is published (S2A_RB_LOOK_IDLE=1)");
++                         "awaited or skipped or a library is published (S2A_RB_LOOK_IDLE=0 disables)");
+     }
+     return v == 2;
+ }
+-- 
+2.55.0.windows.5
+

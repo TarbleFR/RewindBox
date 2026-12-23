@@ -1,0 +1,113 @@
+diff --git a/runtime/src/gclimit.c b/runtime/src/gclimit.c
+index 133c7cbd0..601ab5e5f 100644
+--- a/runtime/src/gclimit.c
++++ b/runtime/src/gclimit.c
+@@ -17,13 +17,18 @@
+ 
+ #define MB (1ull << 20)
+ enum { GC_LIMIT_NONE, GC_LIMIT_TOTAL, GC_LIMIT_HEAPS, GC_LIMIT_NEED };
+-static const uint64_t k_total_reserve = 10240 * MB, k_heaps_reserve = 2688 * MB, k_spare = 1024 * MB;
++// Upstream S2Arm v0.8.3 (11-16, D-A9PE): reserve 5 GB of low VA for the iOS host (Metal,
++// VideoToolbox video decode, malloc, thread stacks) before selecting GC_LIMIT_TOTAL (10 GB)
++// or GC_LIMIT_HEAPS (2.7 GB). GC_LIMIT_NEED (SOH 384 / LOH 256 / POH 64 MB, <= 870 MB)
++// suffices for every Switch 2 game (measured Fire Emblem peak 93 MB; upstream 46-title max
++// 170/177/28 MB) and keeps k_spare (1 GB) so low VA does not drop to unguarded GC_LIMIT_NONE.
++static const uint64_t k_total_reserve = 10240 * MB, k_heaps_reserve = 2688 * MB, k_spare = 1024 * MB, k_host_big = 5120 * MB;
+ // 按需档保留量上界：按分堆档实测保留 / 上限比 2688 / 2176 折 704 MB 上限 ≈ 870 MB（异度3 416 MB 上限实测只占 358 MB，比值更小，这里取保守）
+ static const uint64_t k_need_reserve = 870 * MB;
+ 
+ int s2a_gc_limit_pick(uint64_t largest) {
+-    if (largest >= k_total_reserve + k_spare) return GC_LIMIT_TOTAL;
+-    if (largest >= k_heaps_reserve + k_spare) return GC_LIMIT_HEAPS;
++    if (largest >= k_total_reserve + k_host_big) return GC_LIMIT_TOTAL;
++    if (largest >= k_heaps_reserve + k_host_big) return GC_LIMIT_HEAPS;
+     if (largest >= k_need_reserve + k_spare) return GC_LIMIT_NEED;
+     return GC_LIMIT_NONE;
+ }
+@@ -71,19 +76,19 @@ void s2a_gc_limit_apply(void) {
+     case GC_LIMIT_TOTAL:
+         setenv("DOTNET_GCHeapHardLimit", "80000000", 1);   // DOTNET_ 数值按十六进制
+         LOG("GC 上限：总 2048 MB（低区最大一块 %llu MB ≥ %llu MB；开局一次保留约 %llu MB）",
+-            (unsigned long long)(largest / MB), (unsigned long long)((k_total_reserve + k_spare) / MB), (unsigned long long)(k_total_reserve / MB));
++            (unsigned long long)(largest / MB), (unsigned long long)((k_total_reserve + k_host_big) / MB), (unsigned long long)(k_total_reserve / MB));
+         rb_gc_gen0_apply();
+         break;
+     case GC_LIMIT_HEAPS:
+         setenv("DOTNET_GCHeapHardLimitSOH", "60000000", 1); setenv("DOTNET_GCHeapHardLimitLOH", "20000000", 1); setenv("DOTNET_GCHeapHardLimitPOH", "8000000", 1);
+         LOG("GC 上限：分堆 SOH 1536 / LOH 512 / POH 128 MB（低区最大一块 %llu MB，放不下总上限要的 %llu MB；开局一次保留约 %llu MB）",
+-            (unsigned long long)(largest / MB), (unsigned long long)((k_total_reserve + k_spare) / MB), (unsigned long long)(k_heaps_reserve / MB));
++            (unsigned long long)(largest / MB), (unsigned long long)((k_total_reserve + k_host_big) / MB), (unsigned long long)(k_heaps_reserve / MB));
+         rb_gc_gen0_apply();
+         break;
+     case GC_LIMIT_NEED:
+         setenv("DOTNET_GCHeapHardLimitSOH", "18000000", 1); setenv("DOTNET_GCHeapHardLimitLOH", "10000000", 1); setenv("DOTNET_GCHeapHardLimitPOH", "4000000", 1);
+         LOG("GC 上限：按需 SOH 384 / LOH 256 / POH 64 MB（低区最大一块 %llu MB，放不下分堆要的 %llu MB；开局一次保留至多约 %llu MB，GC 不再运行中长新段）",
+-            (unsigned long long)(largest / MB), (unsigned long long)((k_heaps_reserve + k_spare) / MB), (unsigned long long)(k_need_reserve / MB));
++            (unsigned long long)(largest / MB), (unsigned long long)((k_heaps_reserve + k_host_big) / MB), (unsigned long long)(k_need_reserve / MB));
+         rb_gc_gen0_apply();
+         break;
+     default:
+diff --git a/runtime/src/loader.c b/runtime/src/loader.c
+index fa4fe5e67..d4461d9ff 100644
+--- a/runtime/src/loader.c
++++ b/runtime/src/loader.c
+@@ -357,7 +357,8 @@ static void register_gates_text(module_t *m, struct loader_text *text) {
+         char tail; int used = 0;
+         if (sscanf(line, "%lx %15s %d %lx %n%c", &ret, kind, &arg, &orig, &used, &tail) != 4)
+             die("%s: 门表行格式错误", text->what);
+-        if (!s2a_in_patch(m, (uint64_t)m->base + ret) || orig >= m->text_end || (ret & 3) || (orig & 3))   // 返回点在任一补丁岛里
++        // Upstream S2Arm v0.8.2 (676e5aab1): allow gate origin in trailing code-to-rodata padding (community FPS patches).
++        if (!s2a_in_patch(m, (uint64_t)m->base + ret) || orig >= (m->ro_off > m->text_end ? m->ro_off : m->text_end) || (ret & 3) || (orig & 3))   // 返回点在任一补丁岛里
+             die("%s: 门返回点或原址越界", text->what);
+ #endif
+         if (count == 4) {
+diff --git a/runtime/tests/t_gclimit.c b/runtime/tests/t_gclimit.c
+index 19aa78f64..0e7b39cdd 100644
+--- a/runtime/tests/t_gclimit.c
++++ b/runtime/tests/t_gclimit.c
+@@ -18,8 +18,8 @@ static const char *ev(const char *n) { const char *v = getenv(n); return v ? v :
+ int main(void) {
+     const uint64_t MBy = 1ull << 20;
+     struct { uint64_t mb; int want; const char *why; } p[] = {
+-        {30392, 1, "Mac 动森不设上限时的最大一块"}, {11264, 1, "总上限边界 10240 + 1024"}, {11263, 2, "差 1 MB 落分堆"},
+-        {3712, 2, "分堆边界 2688 + 1024"}, {3711, 3, "差 1 MB 落按需档"}, {3072, 3, "异度3 / 时之笛真机低区最大一块"},
++        {30392, 1, "Mac 动森不设上限时的最大一块"}, {15360, 1, "总上限边界 10240 + 5120"}, {15359, 2, "差 1 MB 落分堆"},
++        {7808, 2, "分堆边界 2688 + 5120"}, {7807, 3, "差 1 MB 落按需档"}, {3712, 3, "原分堆边界现落按需档，省出 ~2 GB 给宿主"},
+         {1894, 3, "按需边界 870 + 1024"}, {1893, 0, "差 1 MB 不设"}, {1251, 0, "巫师3 真机低区最大一块"}, {0, 0, "低区没有空洞"}};
+     for (unsigned i = 0; i < sizeof p / sizeof *p; i++) {
+         int got = s2a_gc_limit_pick(p[i].mb * MBy);
+@@ -28,7 +28,7 @@ int main(void) {
+     clear(); g_largest = 30392 * MBy; s2a_gc_limit_apply();
+     CHECK(!strcmp(ev("DOTNET_GCHeapHardLimit"), "80000000") && !strcmp(ev("DOTNET_GCHeapHardLimitSOH"), "-"),
+           "总上限档：应只设 DOTNET_GCHeapHardLimit=80000000，实 总 %s / SOH %s", ev("DOTNET_GCHeapHardLimit"), ev("DOTNET_GCHeapHardLimitSOH"));
+-    clear(); g_largest = 5000 * MBy; s2a_gc_limit_apply();
++    clear(); g_largest = 9000 * MBy; s2a_gc_limit_apply();
+     CHECK(!strcmp(ev("DOTNET_GCHeapHardLimit"), "-") && !strcmp(ev("DOTNET_GCHeapHardLimitSOH"), "60000000")
+           && !strcmp(ev("DOTNET_GCHeapHardLimitLOH"), "20000000") && !strcmp(ev("DOTNET_GCHeapHardLimitPOH"), "8000000"),
+           "分堆档：应设 SOH 60000000 / LOH 20000000 / POH 8000000、不设总上限，实 总 %s / SOH %s / LOH %s / POH %s",
+diff --git a/services/S2A.Services/SaveTransferArchive.cs b/services/S2A.Services/SaveTransferArchive.cs
+index a011a4ff9..379f3533a 100644
+--- a/services/S2A.Services/SaveTransferArchive.cs
++++ b/services/S2A.Services/SaveTransferArchive.cs
+@@ -143,11 +143,19 @@ public static partial class SaveTransfer
+         node["deviceSettings"] = Settings(node["deviceSettings"]);
+         return (JsonObject)node;
+     }
++    // Upstream S2Arm v0.8.2 (372d5cd0c, #3126): compare version + contentIdentity, falling back to
++    // the contents list (or version-only for legacy identities without contents) when contentIdentity
++    // differs due to hash algorithm differences for the same game package.
++    private static bool SameContents(JsonNode a, JsonNode b)
++    {
++        if (a["version"].GetValue<long>() != b["version"].GetValue<long>()) return false;
++        if (Str(a, "contentIdentity") == Str(b, "contentIdentity")) return true;
++        return a["contents"] is not JsonArray x || b["contents"] is not JsonArray y || JsonNode.DeepEquals(x, y);
++    }
+     private static void Identity(Context c, JsonNode manifest)
+     {
+         Require(string.Equals(Str(manifest["game"], "id"), Str(c.Game, "id"), StringComparison.OrdinalIgnoreCase), T("备份属于另一款游戏。", "The backup belongs to a different game."), "save_wrong_game");
+-        Require(manifest["game"]["version"].GetValue<long>() == c.Game["version"].GetValue<long>() &&
+-            Str(manifest["game"], "contentIdentity") == Str(c.Game, "contentIdentity"), T("备份的游戏版本或 DLC 组合不符。", "The backup’s game version or DLC combination doesn’t match."), "save_version");
++        Require(SameContents(manifest["game"], c.Game), T("备份的游戏版本或 DLC 组合不符。", "The backup’s game version or DLC combination doesn’t match."), "save_version");
+         var scan = Scan(c.Root);
+         if (!scan.Files.Keys.Any(n => n.StartsWith("bis/user/save/", StringComparison.Ordinal))) return;
+         var target = Entries(name => SmallFile(Path.Combine(c.Root, name)), scan.Files.Keys, scan.Directories);

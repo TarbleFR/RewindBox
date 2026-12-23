@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/services.dart';
 import 'package:neostation/services/logger_service.dart';
 import 'package:neostation/services/systems_update_service.dart';
@@ -18,9 +19,18 @@ class JsonConfigService {
 
   static final _log = LoggerService.instance;
 
+  /// SHA-256 of the definition files read by the last [loadSystems] call
+  /// (each file name with the digest of its exact content, bundled or
+  /// downloaded); empty when that call failed. Startup compares it to the
+  /// fingerprint recorded after the last systems sync.
+  String get lastSourceFingerprint => _lastSourceFingerprint;
+  String _lastSourceFingerprint = '';
+
   /// Loads all system configurations, preferring cached (updated) versions
   /// over bundled assets. Also picks up new systems added by remote updates.
   Future<List<SystemConfiguration>> loadSystems() async {
+    _lastSourceFingerprint = '';
+    final sources = <String, String>{};
     try {
       final manifest = await AssetManifest.loadFromAssetBundle(rootBundle);
 
@@ -65,11 +75,22 @@ class JsonConfigService {
           } else {
             content = await rootBundle.loadString('assets/systems/$fileName');
           }
+          sources[fileName] = sha256.convert(utf8.encode(content)).toString();
 
           final Map<String, dynamic> jsonMap = json.decode(content);
 
           if (jsonMap.containsKey('system')) {
             final systemData = jsonMap['system'];
+
+            final systemId = systemData['id']?.toString().toLowerCase();
+            final rawRaId = systemData['ids']?['retroachievements'];
+            // Preserve Wii RetroAchievements console ID (19) even when an older
+            // upstream systems cache file still reports null.
+            final resolvedRaId =
+                (rawRaId == null || rawRaId.toString() == '0' || rawRaId.toString().isEmpty) &&
+                    systemId == 'wii'
+                ? 19
+                : rawRaId;
 
             final flatMap = <String, dynamic>{
               'id': _generateId(systemData['id']),
@@ -81,7 +102,7 @@ class JsonConfigService {
               'manufacturer': systemData['details']?['manufacturer'],
               'type': systemData['details']?['type'],
               'screenscraperId': systemData['ids']?['screenscraper'],
-              'raId': systemData['ids']?['retroachievements'],
+              'raId': resolvedRaId,
               'iconImage': 'assets/images/systems/${systemData['id']}-icon.png',
               'backgroundImage':
                   'assets/images/systems/${systemData['id']}-bg.jpg',
@@ -108,9 +129,19 @@ class JsonConfigService {
 
             if (emulatorsKey != null) {
               final playersList = jsonMap[emulatorsKey] as List;
-              emulators = playersList
-                  .map((e) => EmulatorDefinition.fromJson(e))
-                  .toList();
+              emulators = playersList.map((e) {
+                if (e is Map<String, dynamic>) {
+                  final uid = e['unique_id']?.toString();
+                  if ((uid == 'gc.ios.dolphinios' || uid == 'wii.ios.dolphinios') &&
+                      e['is_retroachievements_compatible'] != true) {
+                    return EmulatorDefinition.fromJson({
+                      ...e,
+                      'is_retroachievements_compatible': true,
+                    });
+                  }
+                }
+                return EmulatorDefinition.fromJson(e);
+              }).toList();
             }
 
             systems.add(
@@ -122,6 +153,10 @@ class JsonConfigService {
         }
       }
 
+      final names = sources.keys.toList()..sort();
+      _lastSourceFingerprint = sha256
+          .convert(utf8.encode(names.map((n) => '$n:${sources[n]}').join('\n')))
+          .toString();
       return systems;
     } catch (e) {
       _log.e('Error loading system configurations: $e');

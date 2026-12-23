@@ -7,6 +7,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:path/path.dart' as path;
 
 import '../data/datasources/sqlite_service.dart';
+import '../l10n/melonx_transfer_locale.dart';
 import '../providers/file_provider.dart';
 import '../providers/sqlite_config_provider.dart';
 import '../repositories/system_repository.dart';
@@ -40,12 +41,75 @@ abstract final class MelonxEmbeddedLibraryService {
     final picked = selection?.files.single;
     if (picked?.path == null) return null;
     final file = File(picked!.path!);
-    if (!extensions.contains(
-          path.extension(file.path).substring(1).toLowerCase(),
-        ) ||
-        !await file.exists() ||
-        await file.length() <= 0) {
-      throw const FormatException('A readable local file is required.');
+    final exists = await file.exists();
+    final failure = validatePicked(
+      file.path,
+      extensions,
+      exists: exists,
+      length: exists ? await file.length() : 0,
+    );
+    if (failure != null) throw FormatException(failure);
+    return file;
+  }
+
+  /// Pure check of a picked file. Returns the MelonxTransferLocale key to
+  /// report (`wrongExtension:` carries the accepted extensions) or null.
+  static String? validatePicked(
+    String filePath,
+    Set<String> extensions, {
+    required bool exists,
+    required int length,
+  }) {
+    final raw = path.extension(filePath);
+    final extension = raw.length > 1 ? raw.substring(1).toLowerCase() : '';
+    if (!extensions.contains(extension)) {
+      final accepted = (extensions.toList()..sort()).map((e) => '.$e');
+      return 'wrongExtension:${accepted.join(', ')}';
+    }
+    if (!exists) return 'fileUnreadable';
+    if (length <= 0) return 'emptyFile';
+    return null;
+  }
+
+  /// What the add-on report stores for a refused file: the key of its
+  /// reason, followed by `:detail` when only a technical text explains it
+  /// (the report dialog shows that text after the generic sentence).
+  static String refusalCode(Object error) {
+    if (error is MelonxContentException) {
+      return error.code != 'failed' &&
+              MelonxTransferLocale.values['en']!.containsKey(error.code)
+          ? error.code
+          : 'failed:${error.message.trim()}';
+    }
+    if (error is FormatException) return error.message;
+    return 'failed:$error';
+  }
+
+  /// Disk-full becomes the existing 'insufficientSpace' key; other file errors
+  /// keep the OS text as the detail of 'copyFailed'.
+  static FormatException copyFailure(FileSystemException error) {
+    if (error.osError?.errorCode == 28) {
+      return const FormatException('insufficientSpace');
+    }
+    final detail = error.osError?.message.isNotEmpty == true
+        ? error.osError!.message
+        : error.message;
+    return FormatException('copyFailed:$detail');
+  }
+
+  static Future<File> _freeDestination(Directory destination, String name) async {
+    await destination.create(recursive: true);
+    var file = File(path.join(destination.path, name));
+    for (var index = 2; await file.exists(); index++) {
+      if (index > 10000) {
+        throw const FileSystemException('No free import filename.');
+      }
+      file = File(
+        path.join(
+          destination.path,
+          '${path.basenameWithoutExtension(name)} ($index)${path.extension(name)}',
+        ),
+      );
     }
     return file;
   }
@@ -55,19 +119,7 @@ abstract final class MelonxEmbeddedLibraryService {
     Directory destination, {
     void Function(int, int)? progress,
   }) async {
-    await destination.create(recursive: true);
-    final name = path.basename(source.path);
-    var file = File(path.join(destination.path, name));
-    for (var index = 2; await file.exists(); index++) {
-      if (index > 10000)
-        throw const FileSystemException('No free import filename.');
-      file = File(
-        path.join(
-          destination.path,
-          '${path.basenameWithoutExtension(name)} ($index)${path.extension(name)}',
-        ),
-      );
-    }
+    final file = await _freeDestination(destination, path.basename(source.path));
     final temporary = File('${file.path}.importing');
     try {
       final expected = await source.length();
@@ -101,8 +153,9 @@ abstract final class MelonxEmbeddedLibraryService {
         throw const FormatException('incompleteTransfer');
       }
       return await temporary.rename(file.path);
-    } catch (_) {
+    } catch (error) {
       if (await temporary.exists()) await temporary.delete();
+      if (error is FileSystemException) throw copyFailure(error);
       rethrow;
     }
   }
@@ -380,7 +433,7 @@ abstract final class MelonxEmbeddedLibraryService {
       onProgress?.call(const MelonxImportProgress('choosingFiles'));
       final selection = await FilePicker.pickFiles(
         type: FileType.custom,
-        allowedExtensions: ['nsp'],
+        allowedExtensions: dlc ? ['nsp'] : ['nsp', 'nsz'],
         withData: false,
         allowMultiple: dlc,
       );
@@ -406,7 +459,7 @@ abstract final class MelonxEmbeddedLibraryService {
 
         try {
           if (picked.path == null ||
-              path.extension(picked.path!).toLowerCase() != '.nsp') {
+              !{'.nsp', if (!dlc) '.nsz'}.contains(path.extension(picked.path!).toLowerCase())) {
             throw const FormatException('invalidContent');
           }
           final source = File(picked.path!);
@@ -429,11 +482,7 @@ abstract final class MelonxEmbeddedLibraryService {
             'MeloNX import ${dlc ? 'DLC' : 'update'} completed: $name',
           );
         } catch (error, stack) {
-          refused[name] = error is MelonxContentException
-              ? error.code
-              : error is FormatException
-              ? error.message
-              : 'failed';
+          refused[name] = refusalCode(error);
           LoggerService.instance.e(
             'MeloNX import ${dlc ? 'DLC' : 'update'} failed: $name',
             error: error,
@@ -451,74 +500,97 @@ abstract final class MelonxEmbeddedLibraryService {
     required bool dlc,
     required void Function(String, [int, int]) progress,
   }) async {
-    final info = await MelonxInternalService.content(
-      dlc ? 'inspectDlc' : 'inspectUpdate',
-      filePath: source.path,
-      titleId: selectedTitle,
-    );
-    final title = baseTitleId(info['baseTitleId']?.toString() ?? '');
-    if (selectedTitle != null && title != selectedTitle) {
-      throw const FormatException('addonWrongGame');
-    }
-    // A playlist-wide update targets an installed local base game using the
-    // inspected package ID, never the name of the selected NSP.
-    final gameName = selectedTitle == null
-        ? await _installedGameName(title)
+    final compressed = !dlc && path.extension(source.path).toLowerCase() == '.nsz';
+    final sourceLength = await source.length();
+    final staging = compressed
+        ? await Directory.systemTemp.createTemp('rewindbox-nsz-')
         : null;
-    final root = await MelonxInternalService.rootDirectory();
-    final output = await _copyUnique(
-      source,
-      Directory(path.join(root.path, 'addons', title)),
-      progress: (done, total) => progress('copying', done, total),
-    );
-    progress('installing');
-    final relative = path.relative(output.path, from: root.path);
-    final configuration = File(
-      path.join(root.path, 'games', title, dlc ? 'dlc.json' : 'updates.json'),
-    );
+    final expanded = staging == null
+        ? null
+        : File(path.join(staging.path, '${path.basenameWithoutExtension(source.path)}.nsp'));
     try {
-      if (dlc) {
-        final previous = await configuration.exists()
-            ? jsonDecode(await configuration.readAsString()) as List
-            : <dynamic>[];
-        await _writeJson(configuration, [
-          ...previous,
-          {'path': relative, 'dlc_nca_list': info['dlc_nca_list']},
-        ]);
-      } else {
-        final previous = await configuration.exists()
-            ? jsonDecode(await configuration.readAsString()) as Map
-            : <String, dynamic>{};
-        await _writeJson(configuration, {
-          'selected': relative,
-          'paths': <dynamic>{
-            ...(previous['paths'] as List? ?? []),
-            relative,
-          }.toList(),
-        });
+      final info = await MelonxInternalService.content(
+        dlc ? 'inspectDlc' : 'inspectUpdate',
+        filePath: source.path,
+        titleId: selectedTitle,
+        expandedPath: expanded?.path,
+      );
+      if (expanded != null && (!await expanded.exists() || await source.length() != sourceLength)) {
+        throw const FormatException('incompleteTransfer');
       }
-    } catch (_) {
-      await output.delete();
-      rethrow;
+      final title = baseTitleId(info['baseTitleId']?.toString() ?? '');
+      if (selectedTitle != null && title != selectedTitle) {
+        throw const FormatException('addonWrongGame');
+      }
+      // A playlist-wide update targets an installed local base game using the
+      // inspected package ID, never the name of the selected NSP.
+      final gameName = selectedTitle == null
+          ? await _installedGameName(title)
+          : null;
+      final root = await MelonxInternalService.rootDirectory();
+      final destination = Directory(path.join(root.path, 'addons', title));
+      final output = expanded == null
+          ? await _copyUnique(
+              source, destination,
+              progress: (done, total) => progress('copying', done, total),
+            )
+          : await expanded.rename(
+              (await _freeDestination(destination, path.basename(expanded.path))).path,
+            );
+      progress('installing');
+      final relative = path.relative(output.path, from: root.path);
+      final configuration = File(
+        path.join(root.path, 'games', title, dlc ? 'dlc.json' : 'updates.json'),
+      );
+      try {
+        if (dlc) {
+          final previous = await configuration.exists()
+              ? jsonDecode(await configuration.readAsString()) as List
+              : <dynamic>[];
+          await _writeJson(configuration, [
+            ...previous,
+            {'path': relative, 'dlc_nca_list': info['dlc_nca_list']},
+          ]);
+        } else {
+          final previous = await configuration.exists()
+              ? jsonDecode(await configuration.readAsString()) as Map
+              : <String, dynamic>{};
+          await _writeJson(configuration, {
+            'selected': relative,
+            'paths': <dynamic>{
+              ...(previous['paths'] as List? ?? []),
+              relative,
+            }.toList(),
+          });
+        }
+      } catch (_) {
+        await output.delete();
+        rethrow;
+      }
+      await StoragePickerCopies.discardAfterVerifiedImport(
+        source.path,
+        expectedLength: expanded == null ? await output.length() : sourceLength,
+      );
+      return gameName;
+    } finally {
+      if (staging != null && await staging.exists()) {
+        await staging.delete(recursive: true);
+      }
     }
-    await StoragePickerCopies.discardAfterVerifiedImport(
-      source.path,
-      expectedLength: await output.length(),
-    );
-    return gameName;
   }
 
   static Future<String> _installedGameName(String title) async {
-    final system = await SystemRepository.getSystemByFolderName('switch');
-    if (system?.id == null) throw const FormatException('updateGameMissing');
+    final systemId = (await SystemRepository.getSystemByFolderName('switch'))?.id;
+    if (systemId == null) throw const FormatException('updateGameMissing');
     final db = await SqliteService.getDatabase();
     final rows = await db.query(
       'user_roms',
       columns: ['rom_path', 'filename', 'title_id', 'title_name'],
       where: 'app_system_id = ?',
-      whereArgs: [system!.id],
+      whereArgs: [systemId],
     );
-    final unknown = <Map<String, Object?>>[];
+    final matches = <({String game, Map<String, Object?> row})>[];
+    final toInspect = <({String game, Map<String, Object?> row})>[];
     String label(Map<String, Object?> row) {
       final name = row['title_name']?.toString().trim();
       return name != null && name.isNotEmpty
@@ -527,38 +599,48 @@ abstract final class MelonxEmbeddedLibraryService {
     }
 
     for (final row in rows) {
-      final game = row['rom_path']?.toString() ?? '';
-      if (!path.isAbsolute(game) || !await File(game).exists()) continue;
-      final id = row['title_id']?.toString() ?? '';
-      if (!RegExp(r'^[0-9a-fA-F]{16}$').hasMatch(id)) {
-        unknown.add(row);
-      } else if (baseTitleId(id) == title) {
+      final storedPath = row['rom_path']?.toString() ?? '';
+      if (!path.isAbsolute(storedPath)) continue;
+      final extension = path.extension(storedPath).toLowerCase();
+      if (extension.isEmpty ||
+          !MelonxInternalService.gameExtensions.contains(extension.substring(1))) {
+        continue;
+      }
+      final game = await MelonxInternalService.inCurrentDocuments(storedPath);
+      if (!await File(game).exists()) continue;
+      final cachedTitle = row['title_id']?.toString() ?? '';
+      final cachedBase = RegExp(r'^[0-9a-fA-F]{16}$').hasMatch(cachedTitle)
+          ? baseTitleId(cachedTitle)
+          : null;
+      final cartridge = extension == '.xci';
+      if (cachedBase == title && !cartridge) {
         return label(row);
       }
+      if (cachedBase == title) {
+        matches.add((game: game, row: row));
+      } else if (cartridge || cachedBase == null || cachedBase == '0000000000000000') {
+        toInspect.add((game: game, row: row));
+      }
     }
-    // Older/moved playlist entries may lack a title ID. Read their native
-    // metadata only; do not hash, copy or rescan the library's game contents.
-    for (final row in unknown) {
-      final game = row['rom_path'].toString();
-      final extension = path.extension(game).toLowerCase();
-      if (extension.isEmpty ||
-          !MelonxInternalService.gameExtensions.contains(
-            extension.substring(1),
-          ))
-        continue;
+    // Older XCI rows may hold an account or save ID that looks like a title ID.
+    // Verify plausible matches first, then recover stale rows from native metadata.
+    for (final candidate in [...matches, ...toInspect]) {
       try {
         final info = await MelonxInternalService.content(
           'metadata',
-          filePath: game,
+          filePath: candidate.game,
         );
         final id = baseTitleId(info['titleId']?.toString() ?? '');
-        await db.update(
-          'user_roms',
-          {'title_id': id},
-          where: 'rom_path = ?',
-          whereArgs: [game],
-        );
-        if (id == title) return label(row);
+        if (id == '0000000000000000') continue;
+        if (candidate.row['title_id'] != id) {
+          await db.update(
+            'user_roms',
+            {'title_id': id},
+            where: 'app_system_id = ? AND rom_path = ?',
+            whereArgs: [systemId, candidate.row['rom_path']],
+          );
+        }
+        if (id == title) return label(candidate.row);
       } catch (error) {
         LoggerService.instance.w(
           'MeloNX update target metadata unavailable: $error',

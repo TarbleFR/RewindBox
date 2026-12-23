@@ -1,0 +1,9 @@
+/*
+ * Versioned C ABI between RewindBox's Flutter/iOS bridge and AzaharMetalCore.framework
+ * (RewindBox's standalone native Apple Metal Nintendo 3DS engine).
+ *
+ * Only `NeoAzaharMetal_GetAPI` is exported by AzaharMetalCore.framework so all Azahar,
+ * Boost, Dynarmic, Oaknut, Crypto++, Teakra and FAAD2 symbols stay hidden from other engines.
+ *
+ * License: MIT (this ABI header only) so host bridge and GPLv3+ core can both include it cleanly.
+ */

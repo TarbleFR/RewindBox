@@ -54,6 +54,8 @@ typedef struct {
 /// get_proc_address in `callback`.
 - (BOOL)coreHost:(LibretroCoreHost *)host prepareHardwareRender:(struct retro_hw_render_callback *)callback;
 - (unsigned)preferredHardwareContextForCoreHost:(LibretroCoreHost *)host;
+/// Private RewindBox Azahar composition-scale query v1. Zero preserves full output.
+- (unsigned)azaharCompositionScaleForCoreHost:(LibretroCoreHost *)host;
 - (const struct retro_hw_render_interface *_Nullable)hardwareRenderInterfaceForCoreHost:(LibretroCoreHost *)host;
 - (BOOL)coreHost:(LibretroCoreHost *)host
     setNegotiationInterface:(const struct retro_hw_render_context_negotiation_interface *)negotiation;
@@ -69,6 +71,18 @@ typedef struct {
 - (void)coreHost:(LibretroCoreHost *)host message:(NSString *)message durationMilliseconds:(unsigned)duration;
 - (void)coreHostRequestedShutdown:(LibretroCoreHost *)host;
 - (unsigned)audioBufferOccupancyForCoreHost:(LibretroCoreHost *)host;
+/// A line of the core's log that diagnoses the session ([rb-perf] timings, [rb-jit] state), as the core
+/// writes it, on the thread that logs (usually the emulation thread); at most 400 a session.
+- (void)coreHost:(LibretroCoreHost *)host diagnosticLine:(NSString *)line;
+/// GET_CURRENT_SOFTWARE_FRAMEBUFFER, emulation thread: memory the core may
+/// draw its next software frame of width x height into, in `format` (the
+/// core's pixel format), then hand to video_refresh as it is. NULL when the
+/// receiver gives none; `pitch` receives its stride in bytes.
+- (nullable void *)coreHost:(LibretroCoreHost *)host
+    softwareFramebufferWithWidth:(unsigned)width
+                          height:(unsigned)height
+                          format:(enum retro_pixel_format)format
+                           pitch:(size_t *)pitch;
 @end
 
 /// Portable libretro frontend core: loads one core library, answers its
@@ -113,6 +127,16 @@ typedef struct {
 /// defaults given then with `applyDefaultsBeforeInit:` reach a core that
 /// reads its options only in retro_init.
 @property(nonatomic, copy, nullable) void (^optionsDeclared)(LibretroCoreOptions *options);
+/// Called by `loadCore:` right after dlopen, the symbols and the API version
+/// check, before the option store, retro_set_environment and retro_init, on
+/// the loading thread, with the core's dlopen handle and the JIT answer given
+/// at init. Returns what RETRO_ENVIRONMENT_GET_JIT_CAPABLE reports for this
+/// open (a core that accepted RewindBox's JIT interface may generate code);
+/// it may also set `initialSessionOverrides`. Nil keeps the init value.
+@property(nonatomic, copy, nullable) BOOL (^libraryOpened)(void *library, BOOL jitCapable);
+/// What RETRO_ENVIRONMENT_GET_JIT_CAPABLE reports: the init value, or the
+/// answer `libraryOpened` gave for this open.
+@property(nonatomic, readonly) BOOL jitCapable;
 
 /// dlopen, symbol resolution, API version check, callbacks, retro_init.
 - (BOOL)loadCore:(NSError *_Nullable *_Nullable)error;
@@ -201,6 +225,19 @@ typedef struct {
 /// (see textureReplacementFilesInSaveFolder:).
 @property(nonatomic, readonly) NSInteger hdTexturesRecognized;
 @property(nonatomic, readonly) NSInteger hdTexturesApplied;
+/// The CPU engine the core itself reports in its log, never inferred from
+/// the arena or the options: nil until it reported. DeSmuME's "[rb-jit]
+/// desmume ..." line ("jit", "jit_exact", "jit_fast", "cached" or
+/// "interpreter"; "jit" or "interpreter" from its jit= field before engine=
+/// existed), Mupen64Plus-Next's "[rb-jit] mupen64plus ..." line ("dynarec",
+/// "cached_interpreter" or "pure_interpreter"), PPSSPP's "[rb-jit] ppsspp ..."
+/// line ("jit", "ir_interpreter" or "interpreter"), Azahar's "[rb-jit]
+/// installed=... cpu=..." line ("dynarmic" or "interpreter"), Beetle PSX's
+/// Lightrec lines ("lightrec" when its code buffer is in the RewindBox arena,
+/// "interpreter" once Lightrec stopped).
+@property(nonatomic, copy, readonly, nullable) NSString *jitReportedEngine;
+/// YES when that engine runs generated code.
+@property(nonatomic, readonly) BOOL jitReportedActive;
 /// Replacement files Beetle PSX HW lists in `folder` of the core's save
 /// directory, by its own rule (rhi_tt.c read_texture_directory: a flat folder
 /// of "<hex>-<hex>.<ext>", ext png, dds, webp, jpg, jpeg, bmp or tga in any
@@ -227,6 +264,10 @@ typedef struct {
 - (const struct retro_memory_descriptor *_Nullable)memoryDescriptors:(unsigned *)count;
 
 @property(nonatomic, copy, readonly) NSArray<NSString *> *recentLog;
+
+/// LiveDebug v2 telemetry snapshot of core `retro_perf_interface` counters (when provided by the core)
+/// and host/bridge fallback counters (`retro_run`, video, audio, input), resetting interval deltas.
+- (NSDictionary<NSString *, id> *)snapshotTelemetryAndResetDeltas;
 
 @end
 

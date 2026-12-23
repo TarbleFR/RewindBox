@@ -4,6 +4,7 @@ import 'package:neostation/providers/theme_provider.dart';
 import 'package:neostation/repositories/config_repository.dart';
 import 'package:neostation/services/startup_theme_cache.dart';
 import 'package:neostation/themes/app_themes.dart';
+import 'package:neostation/themes/interface_style.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'database_test_helper.dart';
@@ -119,5 +120,30 @@ void main() {
       // The stale name is rewritten so the warning isn't logged every launch.
       expect(await ConfigRepository.getThemeName(), 'system');
     });
+
+    test(
+      'migrates retired Glacier theme and interface style to NeoStation defaults',
+      () async {
+        await ConfigRepository.updateThemeName('glacier');
+        SharedPreferences.setMockInitialValues({
+          ThemeProvider.interfaceStylePreferenceKey:
+              '{"v":3,"style":"glacier","tabBarStyle":"floating","tabIndicator":"glacier","showClock":false}',
+        });
+
+        final provider = await ThemeProvider.create();
+
+        expect(provider.currentThemeName, 'system');
+        expect(await ConfigRepository.getThemeName(), 'system');
+        expect(provider.interfaceStyle.style, InterfaceStyle.neoStation);
+        expect(provider.interfaceStyle.tabBarStyle, TabBarStyle.classic);
+        expect(provider.interfaceStyle.tabIndicator, TabIndicatorStyle.solid);
+        expect(provider.interfaceStyle.showClock, isFalse);
+        final prefs = await SharedPreferences.getInstance();
+        expect(
+          prefs.getString(ThemeProvider.interfaceStylePreferenceKey),
+          isNot(contains('"glacier"')),
+        );
+      },
+    );
   });
 }

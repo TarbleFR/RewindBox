@@ -33,7 +33,7 @@ class RetroAchievementsSessionService extends ChangeNotifier {
 
   /// NEOSTATION_RA_IDENTIFICATION_V1: an emulator that loaded the set
   /// recognized the file itself; the library then shows its achievements
-  /// whatever its format (Dolphin excepted: it reports no RetroAchievements id).
+  /// whatever its format.
   static Future<void> _rememberLaunchIdentity(String contentPath, int gameId) =>
       RetroAchievementsHashService.identityStore.saveGameId(contentPath, gameId, source: 'launch');
 

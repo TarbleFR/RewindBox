@@ -391,9 +391,12 @@ void main() {
 
   test('cores that generate machine code fall back to interpreters without JIT', () {
     final cores = LibretroCoreCatalog.cores;
-    // Both JITs are compiled off in the official iOS alpha. The packaging
-    // check pins that binary and rejects the removed JIT option keys.
-    expect(cores['azahar']!.noJitOverrides, isEmpty);
+    // RewindBox's Azahar build declares both JIT options; without the JIT
+    // interface they are forced off and FastInterp runs.
+    expect(cores['azahar']!.noJitOverrides, <String, String>{
+      'citra_use_cpu_jit': 'disabled',
+      'citra_use_shader_jit': 'disabled',
+    });
     expect(cores['azahar']!.optionDefaults['citra_use_fastinterp'], 'enabled');
     final fast = cores['azahar']!.settings.singleWhere(
       (setting) => setting.key == 'citra_use_fastinterp',
@@ -403,7 +406,31 @@ void main() {
     expect(cores['azahar']!.lockedOptions.containsKey(fast.key), isFalse);
     expect(cores['mupen64plus_next']!.noJitOverrides,
         <String, String>{'mupen64plus-cpucore': 'cached_interpreter'});
+    expect(cores['mupen64plus_next']!.optionDefaults['mupen64plus-cpucore'],
+        'dynamic_recompiler');
     expect(cores['ppsspp']!.noJitOverrides, <String, String>{'ppsspp_cpu_core': 'IR JIT'});
-    expect(cores['desmume']!.noJitOverrides, <String, String>{'desmume_cpu_mode': 'interpreter'});
+    // RewindBox's DeSmuME and Beetle PSX builds generate code only with the
+    // JIT interface, and then by default; without it an interpreter runs
+    // (DeSmuME's cached interpreter).
+    expect(cores['desmume']!.noJitOverrides, <String, String>{
+      'desmume_cpu_mode': 'cached',
+      'desmume_jit_block_size': '12',
+    });
+    expect(cores['desmume']!.optionDefaults['desmume_cpu_mode'], 'jit');
+    for (final prefix in <String, String>{
+      'mednafen_psx_hw': 'beetle_psx_hw',
+      'mednafen_psx': 'beetle_psx',
+    }.entries) {
+      final p = prefix.value;
+      expect(cores[prefix.key]!.noJitOverrides, <String, String>{
+        '${p}_cpu_dynarec': 'disabled',
+        '${p}_dynarec_invalidate': 'full',
+        '${p}_dynarec_eventcycles': '128',
+        '${p}_dynarec_spu_samples': '1',
+        '${p}_dynarec_spgp_opt': 'disabled',
+        '${p}_dynarec_op_cycles': '2',
+      }, reason: prefix.key);
+      expect(cores[prefix.key]!.optionDefaults['${p}_cpu_dynarec'], 'execute', reason: prefix.key);
+    }
   });
 }

@@ -1,0 +1,847 @@
+diff --git a/compat/tree/src/Ryujinx.HLE/HOS/Services/Am/AppletOE/ApplicationProxyService/ApplicationProxy/IApplicationFunctions.cs b/compat/tree/src/Ryujinx.HLE/HOS/Services/Am/AppletOE/ApplicationProxyService/ApplicationProxy/IApplicationFunctions.cs
+index e8e731a77..8634a1153 100644
+--- a/compat/tree/src/Ryujinx.HLE/HOS/Services/Am/AppletOE/ApplicationProxyService/ApplicationProxy/IApplicationFunctions.cs
++++ b/compat/tree/src/Ryujinx.HLE/HOS/Services/Am/AppletOE/ApplicationProxyService/ApplicationProxy/IApplicationFunctions.cs
+@@ -123,6 +123,7 @@ namespace Ryujinx.HLE.HOS.Services.Am.AppletOE.ApplicationProxyService.Applicati
+             ApplicationId applicationId = new(process.Identity.ApplicationId);
+ 
+             ApplicationControlProperty nacp = process.ApplicationControlProperties;
++            if (S2AHooks.SaveDataOwner != null) nacp.SaveDataOwnerId = S2AHooks.SaveDataOwner(nacp.SaveDataOwnerId);
+ 
+             LibHac.HorizonClient hos = context.Device.System.LibHacHorizonManager.AmClient;
+             LibHac.Result result = hos.Fs.EnsureApplicationSaveData(out long requiredSize, applicationId, in nacp, in userId);
+@@ -306,6 +307,7 @@ namespace Ryujinx.HLE.HOS.Services.Am.AppletOE.ApplicationProxyService.Applicati
+             ApplicationId applicationId = new(process.Identity.ApplicationId);
+ 
+             ApplicationControlProperty nacp = process.ApplicationControlProperties;
++            if (S2AHooks.SaveDataOwner != null) nacp.SaveDataOwnerId = S2AHooks.SaveDataOwner(nacp.SaveDataOwnerId);
+ 
+             LibHac.Result result = _horizon.Fs.CreateApplicationCacheStorage(out long requiredSize,
+                 out CacheStorageTargetMedia storageTarget, applicationId, in nacp, index, saveSize, journalSize);
+diff --git a/compat/tree/src/Ryujinx.HLE/Loaders/Processes/ProcessLoaderHelper.cs b/compat/tree/src/Ryujinx.HLE/Loaders/Processes/ProcessLoaderHelper.cs
+index a2b7d0ddf..3d214ad45 100644
+--- a/compat/tree/src/Ryujinx.HLE/Loaders/Processes/ProcessLoaderHelper.cs
++++ b/compat/tree/src/Ryujinx.HLE/Loaders/Processes/ProcessLoaderHelper.cs
+@@ -97,6 +97,19 @@ namespace Ryujinx.HLE.Loaders.Processes
+         {
+             Logger.Info?.Print(LogClass.Application, "Ensuring required savedata exists.");
+ 
++            // Upstream S2Arm c96a1ead3 (D-6BQ7): resolve SaveDataOwnerId via program FS ACL on a local copy.
++            if (S2AHooks.SaveDataOwner != null && !LibHac.Common.Utilities.IsZeros(applicationControlProperty.ByteSpan))
++            {
++                ulong owner = S2AHooks.SaveDataOwner(applicationControlProperty.Value.SaveDataOwnerId);
++                if (owner != applicationControlProperty.Value.SaveDataOwnerId)
++                {
++                    var owned = new BlitStruct<ApplicationControlProperty>(1);
++                    applicationControlProperty.ByteSpan.CopyTo(owned.ByteSpan);
++                    owned.Value.SaveDataOwnerId = owner;
++                    applicationControlProperty = owned;
++                }
++            }
++
+             ref ApplicationControlProperty control = ref applicationControlProperty.Value;
+ 
+             if (LibHac.Common.Utilities.IsZeros(applicationControlProperty.ByteSpan))
+diff --git a/compat/tree/src/Ryujinx.HLE/S2AHooks.cs b/compat/tree/src/Ryujinx.HLE/S2AHooks.cs
+index d58cac1a8..f57d9584e 100644
+--- a/compat/tree/src/Ryujinx.HLE/S2AHooks.cs
++++ b/compat/tree/src/Ryujinx.HLE/S2AHooks.cs
+@@ -46,6 +46,8 @@ namespace Ryujinx.HLE
+ 
+         // Upstream silently defaulted on missing data in a few places; those now report through here (S2Arm red list)
+         public static System.Action<string> Red;
++        // Upstream S2Arm c96a1ead3 (D-6BQ7): owner to create the running application's saves with, given NACP SaveDataOwnerId.
++        public static System.Func<ulong, ulong> SaveDataOwner;
+ 
+         // Platform JPEG encoding; null preserves the existing Skia implementation on default hosts.
+         public static Ryujinx.HLE.UI.ScreenshotJpegEncoder EncodeScreenshotJpeg;
+diff --git a/graphics/nvn/gfx/nvn/hle_nvn.c b/graphics/nvn/gfx/nvn/hle_nvn.c
+index 4db32a99e..d4afe7487 100644
+--- a/graphics/nvn/gfx/nvn/hle_nvn.c
++++ b/graphics/nvn/gfx/nvn/hle_nvn.c
+@@ -3505,6 +3505,9 @@ __attribute__((weak)) void nvn_be_blocked_ns(uint64_t out[4]) { memset(out, 0, 4
+ __attribute__((weak)) double nvn_be_gpu_probe_ms(void) { return -1; }   // RewindBox (patch 0068): nvn_mtl.m; none elsewhere
+ static uint64_t g_fs_start, g_fs_wait;   // frame step (fstep_tick): when the first acquire after a present returned (the frame's start, 0 = none yet), and its pacing wait
+ uint64_t dm_nvn_frame_count(void) { return g_frame; }
++// Upstream S2Arm e07c5203d (#2402): register strong dm_nvn_frame_count with nvn2.c so
++// vi::GetLatestFrameNumber / vi::ListFrameHistory bypass nvn2.c's same-TU weak stub.
++__attribute__((constructor)) static void nvn2_frames_reg(void) { nvn2_vi_frames_register(dm_nvn_frame_count); }
+ // RewindBox (patch 0328): a bounded trace of the frames around the game's requests for present interval 2 (rb_interval_trace.h). IPA 827 (Mario Kart World, iPhone 16
+ //   Pro Max): out of a race, at 11.5 ms of GPU time, the game asks for interval 2 for one present every 6 to 8 frames (445 of 487 stays lasted one present), each costs
+ //   a display tick, and the log has nothing per frame but the time from one present to the next. Noted here: when each frame began (rb_itv_acquired), its present, its
+diff --git a/graphics/nvn/gfx/nvn/nvn2.c b/graphics/nvn/gfx/nvn/nvn2.c
+index 0cc8b3fcb..30b332461 100644
+--- a/graphics/nvn/gfx/nvn/nvn2.c
++++ b/graphics/nvn/gfx/nvn/nvn2.c
+@@ -441,9 +441,40 @@ static uint32_t vi_hdr_bezier(void *layer, float a, float b, float c) { (void)la
+ static uint32_t vi_hdr_tonemap(void *layer, int m) { (void)layer; (void)m; return 0; }
+ static uint32_t vi_layer_clear(void *layer) { (void)layer; return 0; }
+ // 图层的帧号：Unreal 按它定节奏（参考实现 记八方旅人 0）；宿主的帧号 = 游戏已上屏的帧数（hle_nvn.c；单测不链它，弱定义回 0）。帧历史宿主不留：0 项
++// Upstream S2Arm e07c5203d (#2402): return real frame count & frame history (capacity 8,
++// status=2 displayed for handed-over frames) so UE5/Switch 2 games do not stall on frame 1.
+ __attribute__((weak)) uint64_t dm_nvn_frame_count(void) { return 0; }
+-static uint32_t vi_frame_no(uint64_t *out, const void *layer) { (void)layer; if (out) *out = dm_nvn_frame_count(); return 0; }
+-static int vi_frame_hist(void *out, int n, const void *layer) { (void)out; (void)layer; static _Atomic int s; if (!atomic_exchange(&s, 1)) LOG("vi::ListFrameHistory（要 %d 项）：宿主不留帧历史，回 0 项", n); return 0; }
++static uint64_t (*g_host_frames)(void);
++void nvn2_vi_frames_register(uint64_t (*f)(void)) { g_host_frames = f; }
++static uint64_t host_frames(void) { return g_host_frames ? g_host_frames() : dm_nvn_frame_count(); }
++static uint32_t vi_frame_no(uint64_t *out, const void *layer) {
++    (void)layer; uint64_t f = host_frames();
++    static _Atomic int s1; if (!atomic_exchange(&s1, 1)) LOG("vi::GetLatestFrameNumber: host frame = %llu", (unsigned long long)f);
++    if (out) *out = f; return 0;
++}
++static int vi_frame_hist(void *out, int n, const void *layer) {
++    (void)layer;
++    if (n <= 0) return 8;
++    if (!out) return 0;
++    uint64_t latest = host_frames();
++    if (!latest) return 0;
++    int maxn = n < 8 ? n : 8;
++    int k = 0;
++    for (int i = 0; i < maxn; i++) {
++        uint64_t no = latest - (uint64_t)i;
++        if (!no) break;
++        uint8_t *e = (uint8_t *)out + (size_t)k * 0x28;
++        *(uint64_t *)(e + 0x00) = 2;
++        *(uint64_t *)(e + 0x08) = no;
++        *(uint64_t *)(e + 0x10) = no;
++        *(uint64_t *)(e + 0x18) = no;
++        *(uint64_t *)(e + 0x20) = no;
++        k++;
++    }
++    static _Atomic int s;
++    if (!atomic_exchange(&s, 1)) LOG("vi::ListFrameHistory (want %d): returned %d items, latest frame %llu, status 2", n, k, (unsigned long long)latest);
++    return k;
++}
+ // 图层用户数据（SDK 22，随下一帧交给系统合成器）：宿主合成不读它
+ static uint32_t vi_user_data(void *layer, uint64_t v) { (void)layer; (void)v; return 0; }
+ // 图层的 vi2 内部图层：sdk 回 图层 + 8（vi2::LayerType）；宿主图层没有 vi2 对象——回空，谁拿去用谁当场空指针
+diff --git a/graphics/nvn/gfx/nvn/nvn2.h b/graphics/nvn/gfx/nvn/nvn2.h
+index bbe1032ff..1597b657a 100644
+--- a/graphics/nvn/gfx/nvn/nvn2.h
++++ b/graphics/nvn/gfx/nvn/nvn2.h
+@@ -66,6 +66,7 @@ int nvn2_device_integer(unsigned item, int *out);
+ // nvnDeviceInitialize 时调：贴图 GOB 内次序切到 Switch 2（gfx/tex/nvn_deswizzle.h nvn_gob_switch2），记一行日志
+ void nvn2_device_init(void);
+ void nvn2_vi_vsync_register(void *f);   // nvn2_codec.c 构造函数登记 vi::GetDisplayVsyncEvent 的实现（nvn2.c 不对视频解码有链接依赖）
++void nvn2_vi_frames_register(uint64_t (*f)(void));   // hle_nvn.c constructor registers dm_nvn_frame_count (upstream e07c5203d)
+ void nvn2_sev_attach_register(uint64_t (*f)(void *sev, int autoclear));   // nvn2_codec.c 构造函数登记「宿主事件挂到游戏 SystemEvent」（nn::chat 的 Attach*ChangedEvent 用；同上，无链接依赖）
+ 
+ // ---------- 宿主做不到的 SDK 函数：红桩（nvn2.c）----------
+diff --git a/graphics/nvn/gfx/nvn/nvn_first_use.c b/graphics/nvn/gfx/nvn/nvn_first_use.c
+index 805a7c67c..3ef4e07cf 100644
+--- a/graphics/nvn/gfx/nvn/nvn_first_use.c
++++ b/graphics/nvn/gfx/nvn/nvn_first_use.c
+@@ -22,6 +22,20 @@ static struct s2a_fu_slot g_seen_mem[S2A_FU_RT_CAP];/* {mem,fmt} → last two fr
+ static uint64_t g_rt_frame;                          /* last ticked frame */
+ static int g_rt_valid;
+ 
++/* Upstream S2Arm 073fe2228: 64-entry direct-mapped cache for same-frame rt_seen writes. */
++enum { S2A_FU_SEEN_CACHE_N = 64 };
++static struct s2a_fu_seen_cache_entry {
++    uint64_t epoch, serial, storage_key, fmt;
++} g_seen_cache[S2A_FU_SEEN_CACHE_N];
++static uint64_t g_seen_cache_epoch;
++
++static void s2a_fu_seen_cache_advance(void) {
++    if (!++g_seen_cache_epoch) {
++        memset(g_seen_cache, 0, sizeof g_seen_cache);
++        g_seen_cache_epoch = 1;
++    }
++}
++
+ static uint32_t s2a_fu_tag(uint64_t frame) { return (uint32_t)(frame + 1); }   /* +1：0 留给空槽/未画 */
+ 
+ static uint32_t s2a_fu_hash(uint64_t k1, uint64_t k2) {
+@@ -55,6 +69,7 @@ void s2a_fu_rt_reset(void) {
+     memset(g_seen, 0, sizeof g_seen);
+     memset(g_seen_mem, 0, sizeof g_seen_mem);
+     g_rt_valid = 0;
++    s2a_fu_seen_cache_advance();
+ }
+ 
+ void s2a_fu_rt_tick(uint64_t frame) {
+@@ -79,6 +94,7 @@ void s2a_fu_rt_tick(uint64_t frame) {
+     }
+     g_rt_frame = frame;
+     g_rt_valid = 1;
++    s2a_fu_seen_cache_advance();
+ }
+ 
+ void s2a_fu_rt_mark_fresh(uint64_t serial, uint64_t frame) {
+@@ -88,17 +104,28 @@ void s2a_fu_rt_mark_fresh(uint64_t serial, uint64_t frame) {
+     if (s) s->last = s2a_fu_tag(frame);
+ }
+ 
+-void s2a_fu_rt_mark_seen(uint64_t serial, uint64_t storage_key, uint64_t fmt, uint64_t frame) {
+-    if (!serial) return;
++static __attribute__((noinline)) void s2a_fu_rt_mark_seen_slow(uint64_t serial, uint64_t storage_key, uint64_t fmt,
++                                                              uint64_t frame, struct s2a_fu_seen_cache_entry *e) {
+     s2a_fu_rt_tick(frame);
+     const uint32_t f = s2a_fu_tag(frame);
+     struct s2a_fu_slot *s = s2a_fu_insert(g_seen, serial, 0);
+     /* iOS rt_seen_put：同帧重复 mark 不滚动 prev。 */
+     if (s && s->last != f) { s->prev = s->last; s->last = f; }
++    struct s2a_fu_slot *m = NULL;
+     if (storage_key) {
+-        struct s2a_fu_slot *m = s2a_fu_insert(g_seen_mem, storage_key, fmt);
++        m = s2a_fu_insert(g_seen_mem, storage_key, fmt);
+         if (m && m->last != f) { m->prev = m->last; m->last = f; }
+     }
++    if (s && (!storage_key || m)) *e = (struct s2a_fu_seen_cache_entry){g_seen_cache_epoch, serial, storage_key, fmt};
++}
++
++void s2a_fu_rt_mark_seen(uint64_t serial, uint64_t storage_key, uint64_t fmt, uint64_t frame) {
++    if (!serial) return;
++    const unsigned i = (unsigned)(serial ^ (serial >> 6)) & (S2A_FU_SEEN_CACHE_N - 1);
++    struct s2a_fu_seen_cache_entry *e = &g_seen_cache[i];
++    if (g_rt_valid && frame == g_rt_frame && e->epoch == g_seen_cache_epoch &&
++        e->serial == serial && e->storage_key == storage_key && e->fmt == fmt) return;
++    s2a_fu_rt_mark_seen_slow(serial, storage_key, fmt, frame, e);
+ }
+ 
+ int s2a_fu_rt_fresh_now(uint64_t serial, uint64_t frame) {
+diff --git a/graphics/nvn/gfx/nvn/nvn_geometry.inc b/graphics/nvn/gfx/nvn/nvn_geometry.inc
+index fc6bf8238..05eb1b5e5 100644
+--- a/graphics/nvn/gfx/nvn/nvn_geometry.inc
++++ b/graphics/nvn/gfx/nvn/nvn_geometry.inc
+@@ -176,15 +176,36 @@ static void mtk_publish(void) {   // pace on, submit thread, before a mesh draw
+     for (NSArray *r in done) MLOG("task / mesh pipeline delivered (pace %d) at frame %llu: %s; still building %d, built and held %lu", pace, (unsigned long long)f,
+                                   mtk_name(r[1]), fly, (unsigned long)left);
+ }
++// Upstream S2Arm 09a5cf3c7 (#351): Metal aborts inside newRenderPipelineStateWithMeshDescriptor
++// when fragmentFunction is nil. Depth-only mesh pipelines attach an empty fragment function with
++// zero color write mask and blending disabled; a missing function for a present fragment shader
++// skips the draw cleanly instead of crashing.
++static id<MTLFunction> mtk_nofrag_fn(void) {
++    static id<MTLFunction> fn; static dispatch_once_t once;
++    dispatch_once(&once, ^{
++        NSError *e = nil;
++        id<MTLLibrary> l = [g_dev newLibraryWithSource:@"#include <metal_stdlib>\nfragment void s2a_mesh_nofrag() {}\n" options:nil error:&e];
++        fn = [l newFunctionWithName:@"s2a_mesh_nofrag"];
++        if (!fn) MLOG("【红】 task / mesh: the empty fragment function failed to build: %s", e.localizedDescription.UTF8String);
++    });
++    return fn;
++}
+ // The pipeline descriptor of a task / mesh draw: the fragment function variant and the attachments as a vertex draw's (pso_desc, no vertex stage); pf: the padded mesh variant (#674) or nil.
+ //   Shared by the draw (mtk_pso) and the prewarm (mtk_warm), so a pipeline the prewarm built is the one the draw would build
+ static MTLMeshRenderPipelineDescriptor *mtk_desc(pso_key *k, NvShader *ts, NvShader *ms, NvShader *fs, id<MTLFunction> pf, int merged, id<MTLFunction> fsfn) {
+     MTLRenderPipelineDescriptor *d = pso_desc(k, nil, fs, fsfn, merged);
++    id<MTLFunction> ff = d.fragmentFunction;
++    int nofrag = !ff;
++    if (nofrag && (fs || fsfn)) return nil;
++    if (nofrag && !(ff = mtk_nofrag_fn())) return nil;
+     MTLMeshRenderPipelineDescriptor *m = [MTLMeshRenderPipelineDescriptor new];
+-    m.meshFunction = pf ?: ms->fn; m.fragmentFunction = d.fragmentFunction; m.maxTotalThreadsPerMeshThreadgroup = ms->mesh_threads;
++    m.meshFunction = pf ?: ms->fn; m.fragmentFunction = ff; m.maxTotalThreadsPerMeshThreadgroup = ms->mesh_threads;
+     if (ts) { m.objectFunction = ts->fn; m.payloadMemoryLength = ((NSUInteger)ts->mesh_payload + 15) & ~(NSUInteger)15; m.maxTotalThreadsPerObjectThreadgroup = ts->mesh_threads; }   // RewindBox (patch 0041): S2Arm 06e2e8e9 (a payload over 16 KB relayed through device memory, a translator change) is not taken: the payload length as at the pin
+-    m.rasterSampleCount = d.rasterSampleCount; m.alphaToCoverageEnabled = d.alphaToCoverageEnabled;
+-    for (int i = 0; i < 8; i++) m.colorAttachments[i] = d.colorAttachments[i];
++    m.rasterSampleCount = d.rasterSampleCount; m.alphaToCoverageEnabled = nofrag ? NO : d.alphaToCoverageEnabled;
++    for (int i = 0; i < 8; i++) {
++        m.colorAttachments[i] = d.colorAttachments[i];
++        if (nofrag) { m.colorAttachments[i].writeMask = MTLColorWriteMaskNone; m.colorAttachments[i].blendingEnabled = NO; }
++    }
+     m.depthAttachmentPixelFormat = d.depthAttachmentPixelFormat; m.stencilAttachmentPixelFormat = d.stencilAttachmentPixelFormat;
+     return m;
+ }
+@@ -253,9 +274,11 @@ static id mtk_warm(const pso_skey *sk, NSString *mkey, NSString *fkey, NSString
+     if (pad && !(pf = vp_fn(ms, pad)) && !(pf = rb_warm_mesh_pad(ms, pad))) return nil;
+     mtk_key mk; mtk_warm_key(sk, ts, ms, fs, pad, &mk);
+     if (mk.k.fc && fs && !se_warm(fs, mk.k.fc)) return nil;   // a sampler-emulation variant this device has not made yet (as R rows)
++    MTLMeshRenderPipelineDescriptor *m = mtk_desc(&mk.k, ts, ms, fs, pf, 0, nil);
++    if (!m) return nil;
+     NSError *e = nil; uint64_t t0 = bp_now();
+     NSString *akey = par_mkey(&mk.k, ts, ms, fs, pad, 0, nil);
+-    id<MTLRenderPipelineState> p = par_mesh(mtk_desc(&mk.k, ts, ms, fs, pf, 0, nil), akey, &e);
++    id<MTLRenderPipelineState> p = par_mesh(m, akey, &e);
+     if (!p) { MLOG("【红】 prewarm: task / mesh pipeline refused (task %s mesh %s fragment %s): %s", ts ? ts->key : "-", ms->key, fs ? fs->key : "-", e.localizedDescription.UTF8String); return nil; }
+     NSString *names = [NSString stringWithFormat:@"task %s mesh %s%s fragment %s", ts ? ts->key : "-", ms->key, pf ? " (padded)" : "", fs ? fs->key : "-"];
+     os_unfair_lock_lock(&g_pso_mtk_lock); if (!g_mtk_names) g_mtk_names = [NSMapTable strongToStrongObjectsMapTable]; [g_mtk_names setObject:names forKey:p]; os_unfair_lock_unlock(&g_pso_mtk_lock);
+@@ -412,6 +435,11 @@ static id<MTLRenderPipelineState> mtk_pso(NvProg *raster) {
+         //   take (pso_desc picks it first). S2Arm's main (678247bc) has the same gap
+         if (fs && !g_pso_fsfn) { uint32_t need = pso_fout_need(k, fs, merged); if (need && !(fs->fn_u && need == fs->u_mask)) pso_fout_variant(raster, fs, k, merged); }
+         MTLMeshRenderPipelineDescriptor *m = mtk_desc(k, ts, ms, fs, pf, merged, g_pso_fsfn);
++        if (!m) {
++            os_unfair_lock_lock(&g_pso_mtk_lock); hm_put_id(&g_pso_mtk, &mk, NSNull.null); os_unfair_lock_unlock(&g_pso_mtk_lock);
++            MLOG("【红】 task / mesh pipeline (task %s mesh %s fragment %s): the fragment shader has no function, not built; its draws are skipped", ts ? ts->key : "-", ms->key, fs ? fs->key : "-");
++            return nil;
++        }
+         NSString *names = [NSString stringWithFormat:@"task %s mesh %s%s fragment %s", ts ? ts->key : "-", ms->key, pf ? " (padded)" : "", fs ? fs->key : "-"];
+         NSString *akey = par_mkey(k, ts, ms, fs, mk.pad, merged, g_pso_fsfn);
+         mtk_kick(m, names, &mk, akey);
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 0306aaa38..4028baa3b 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -7164,6 +7164,43 @@ static void rb_up_slots_maint(unsigned next) {
+              (unsigned long long)g_rb_up_recreated, (unsigned long long)g_rb_up_regrown);
+     }
+ }
++static uint64_t g_up_block_retry_ok, g_up_block_fail;
++static void up_room_line(char *o, size_t cap) {
++    const s2a_lowva_api *lv = rb_lowva_api();
++    int k = 0;
++    if (lv) {
++        uint64_t t = 0, b = 0, r = 0, u = 0, tr = 0; lv->snapshot(&t, &b, &r, &u, &tr);
++        k = snprintf(o, cap, "lowva_free=%lluMB largest=%lluMB reserved=%lluMB untracked=%lluMB tracked=%lluMB; ",
++                     (unsigned long long)(t >> 20), (unsigned long long)(b >> 20), (unsigned long long)(r >> 20),
++                     (unsigned long long)(u >> 20), (unsigned long long)(tr >> 20));
++        if (k < 0 || (size_t)k >= cap) k = 0;
++    }
++    snprintf(o + k, cap - (size_t)k, "metal_allocated=%lluMB", (unsigned long long)(g_dev.currentAllocatedSize >> 20));
++}
++static int up_buf_log_due(uint64_t n) { return n <= 8 || !(n & (n - 1)); }
++// Upstream S2Arm edf549d30 (D-BFH9 / D-5Q49): on staging/param buffer OOM, wait for
++// pending upload batches, drain deferred releases, retry full then minimal size, and
++// fall back to CPU upload instead of aborting the session with MDIE.
++static id<MTLBuffer> up_buf_new(const char *what, size_t sz, size_t need, MTLResourceOptions opt) {
++    id<MTLBuffer> b = [g_dev newBufferWithLength:sz options:opt];
++    if (b) return b;
++    char room[320]; up_room_line(room, sizeof room);
++    up_wait_zero(&g_up_pending); defer_drain();
++    b = [g_dev newBufferWithLength:sz options:opt];
++    if (!b && need < sz) b = [g_dev newBufferWithLength:need options:opt];
++    if (b) {
++        g_up_block_retry_ok++;
++        if (up_buf_log_due(g_up_block_retry_ok))
++            MLOG("【黄】%s %#zx retry succeeded (%s %#zx; count=%llu) | %s", what, sz,
++                 b.length < sz ? "minimal" : "full", (size_t)b.length, (unsigned long long)g_up_block_retry_ok, room);
++        return b;
++    }
++    g_up_block_fail++;
++    if (up_buf_log_due(g_up_block_fail))
++        MLOG("【黄】%s OOM (want=%#zx need=%#zx; count=%llu): falling back to CPU upload | %s",
++             what, sz, need, (unsigned long long)g_up_block_fail, room);
++    return nil;
++}
+ static id<MTLBuffer> up_alloc(size_t n, size_t *off) {
+     // up_tex_src may have reserved source storage in this command buffer.
+     // It and the deswizzle output must remain in the same upload batch.
+@@ -7202,8 +7239,8 @@ static id<MTLBuffer> up_alloc(size_t n, size_t *off) {
+             }
+         }
+         if (!*sb) {
+-            *sb = [g_dev newBufferWithLength:want options:MTLResourceStorageModePrivate];
+-            if (!*sb) MDIE("failed to create the swizzled-upload staging block %#zx", want);
++            *sb = up_buf_new("swizzled-upload staging block", want, need, MTLResourceStorageModePrivate);
++            if (!*sb) return nil;
+             res_add(*sb);
+             g_up_blocks_new++;
+             unsigned slot_bit = 1u << g_up_cur_slot;
+@@ -7224,8 +7261,9 @@ static id<MTLBuffer> up_alloc(size_t n, size_t *off) {
+             if (!leak && g_up_block != g_up_slot_blk[g_up_cur_slot]) up_keep_add(g_up_block); }   // the slot's block is not retired: it stays for the slot's later batches
+         g_up_block_size = n > UP_BLOCK_SIZE ? need : UP_BLOCK_SIZE;
+         if (rb_gov_on()) g_up_block_size = MAX(need, MIN(g_up_block_size, MAX((uint64_t)UP_SLOT_BLOCK,retainPerSlot)));
+-        g_up_block = [g_dev newBufferWithLength:g_up_block_size options:MTLResourceStorageModePrivate];
+-        if (!g_up_block) MDIE("failed to create the swizzled-upload staging block %#zx", g_up_block_size);
++        g_up_block = up_buf_new("swizzled-upload staging block", g_up_block_size, need, MTLResourceStorageModePrivate);
++        if (!g_up_block) { g_up_block_size = 0; return nil; }
++        g_up_block_size = g_up_block.length;
+         res_add(g_up_block);
+         g_up_block_off = 0;
+     }
+@@ -7241,9 +7279,10 @@ static id<MTLBuffer> up_alloc(size_t n, size_t *off) {
+ static id<MTLBuffer> g_up_pblock; static size_t g_up_pblock_off;
+ static id<MTLBuffer> up_param_alloc(size_t *off) {
+     if (!g_up_pblock || g_up_pblock_off + 64 > g_up_pblock.length) {
++        id<MTLBuffer> nb = up_buf_new("deswizzle parameter block", 64 << 10, 64 << 10, MTLResourceStorageModeShared);
++        if (!nb) return nil;
+         if (g_up_pblock) defer_obj_release(g_up_pblock);
+-        g_up_pblock = [g_dev newBufferWithLength:64 << 10 options:MTLResourceStorageModeShared];
+-        if (!g_up_pblock) MDIE("failed to create the deswizzle parameter block");
++        g_up_pblock = nb;
+         res_add(g_up_pblock); g_up_pblock_off = 0;
+     }
+     *off = g_up_pblock_off; g_up_pblock_off += 64;
+@@ -8704,16 +8743,17 @@ static id<MTLTexture> pkg_upload_(const tex_t *t, uint64_t *stamp, id<MTLTexture
+     if (use_gpu) {
+         // The GPU reads the memory pool at execution time, which is closer to a real Switch than a snapshot at CPU upload time; the dirty-page stamp is still taken before encoding, and later writes still trigger a re-upload.
+         // The batch was opened above (up_begin): opening it again here could flush it at UP_KEEP_CAP and retire upsrc before the copies that read it
+-        size_t stg_off;
++        size_t stg_off = 0;
+         id<MTLBuffer> stg = up_alloc(gdec ? (ctotal ? ctotal : 16) : total ? total : 16, &stg_off);
+-        if (!g_up_ce) {
++        int nomem = (stg == nil);
++        if (!nomem && !g_up_ce) {
+             g_up_ce = [g_up_cb computeCommandEncoder];
+             if (g_up_ce) {
+                 if (g_m3) m3_wait(g_up_ce, 0, 0);
+                 else { enc_full_barrier_begin(g_up_ce); enc_c_table(g_up_ce, g_up_ct); }
+             }
+         }
+-        size_t off = 0; int enc_ok = g_up_ce != nil, nb0 = g_nup_blits, nd0 = g_nup_decs;
++        size_t off = 0; int enc_ok = !nomem && g_up_ce != nil, nb0 = g_nup_blits, nd0 = g_nup_decs;
+         for (unsigned l = 0; enc_ok && l < d.mipmapLevelCount; l++) {
+             uint32_t w = MAX(t->d.width >> l, 1u), h = MAX(t->d.height >> l, 1u), z = t->d.target == 2 ? MAX(t->d.depth >> l, 1u) : 1;
+             size_t pitch = (size_t)((w + bw - 1) / bw) * bpb, rows = (h + bh - 1) / bh;
+@@ -8722,6 +8762,7 @@ static id<MTLTexture> pkg_upload_(const tex_t *t, uint64_t *stamp, id<MTLTexture
+                 if (g_m3) rc = nvn_deswz_gpu_encode(g_up_ce, (__bridge id<MTLBuffer>)mb, mo, &t->d, l, y, stg, stg_off + off, pitch);   // Metal 3: parameters through setBytes, no argument table
+                 else {   // Metal 4 has no setBytes: the parameter block of each deswizzle is cut from a shared block (no new GPU buffer each time)
+                     size_t poff; id<MTLBuffer> params = up_param_alloc(&poff);
++                    if (!params) { nomem = 1; enc_ok = 0; break; }
+                     rc = nvn_deswz_gpu_encode_m4(g_up_ce, g_up_ct, params, poff, (__bridge id<MTLBuffer>)mb, mo, &t->d, l, y, stg, stg_off + off, pitch);
+                 }
+                 if (rc) { enc_ok = 0; break; }
+@@ -8729,6 +8770,7 @@ static id<MTLTexture> pkg_upload_(const tex_t *t, uint64_t *stamp, id<MTLTexture
+                     MTLPixelFormat vf = mt.pixelFormat == MTLPixelFormatRGBA8Unorm_sRGB ? MTLPixelFormatRGBA8Unorm : mt.pixelFormat;
+                     id<MTLTexture> v = [mt newTextureViewWithPixelFormat:vf textureType:MTLTextureType2D levels:NSMakeRange(l, 1) slices:NSMakeRange(y, 1)];
+                     size_t qoff; id<MTLBuffer> q = up_param_alloc(&qoff);
++                    if (!q) { if (v) defer_obj_unref(v); nomem = 1; enc_ok = 0; break; }
+                     if (!v) { enc_ok = 0; break; }
+                     uint32_t *pp = (uint32_t *)((uint8_t *)q.contents + qoff); pp[0] = (uint32_t)(stg_off + off); pp[1] = (uint32_t)pitch; pp[2] = w; pp[3] = h; pp[4] = (uint32_t)bcd_fmt(t->d.format); pp[5] = 0;
+                     if (g_nup_decs == g_up_deccap) { size_t c = g_up_deccap ? g_up_deccap * 2 : 256; if (GROW(g_up_decs, c * sizeof *g_up_decs, "BC decode list")) g_up_deccap = c; }
+@@ -8749,7 +8791,7 @@ static id<MTLTexture> pkg_upload_(const tex_t *t, uint64_t *stamp, id<MTLTexture
+         }
+         g_nup_blits = nb0; g_nup_decs = nd0;   // Roll back the copies / decompressions already recorded for this texture: the already-encoded deswizzle only writes the staging area and is harmless; this texture takes the CPU path below instead
+         if (!g_cb) up_flush();
+-        RED_ONCE(41, "GPU deswizzle does not support format %#x target %d; falling back to the CPU", t->d.format, t->d.target);
++        if (!nomem) RED_ONCE(41, "GPU deswizzle does not support format %#x target %d; falling back to the CPU", t->d.format, t->d.target);
+     }
+ 
+     // A sparse pool's texture is read through a copy gathered from its page table, unmapped pages as 0 (a mip tail at a 4 KB offset has no host alias; reading the alias stopped the host with SIGBUS)
+@@ -11711,6 +11753,10 @@ static int rb_swap_storage_locked(id<MTLTexture> base, id<MTLTexture> w) {
+                 uint64_t ser; memcpy(&ser, ms[0]->keys + (size_t)i * ms[0]->klen, 8); rb_swap_note_locked(ser, (__bridge const void *)base); } }   // RewindBox (lean 0339): likewise
+         }
+     if (g_alias_set && CFSetContainsValue(g_alias_set, (__bridge const void *)base)) { CFSetRemoveValue(g_alias_set, (__bridge const void *)base); CFSetAddValue(g_alias_set, (__bridge const void *)w); }
++    // Upstream S2Arm 63acfd271: update virtual-pool GPU-written records (g_vpw) when storage swaps
++    // (resolution scale / widen / usage upgrade) so vpkg_gpu_shared keeps matching the new storage.
++    const void *bp = (__bridge const void *)base, *wp = (__bridge const void *)w;
++    for (uint32_t i = 0; i < g_vpw.cap; i++) { vpw_rec *r = (vpw_rec *)g_vpw.vals[i]; if (r && r->o == bp) r->o = wp; }
+     g_ser_gen++;
+     return n;
+ }
+@@ -18349,6 +18395,56 @@ static int rb_stage_key(NSString *pc, char k16[17]) {   // a stage's library nam
+ }
+ static uint64_t g_warm_rekept;   // keys of the prewarm lists whose translation is an earlier translator's with its bytes kept (warm_stale)
+ static NSMutableSet<NSString *> *g_warm_fb_ok;   // keys found current in the fallback directory (warm_stale reads each key's json once)
++static NSSet<NSString *> *g_warm_fb_seen;        // non-current readable json keys scanned in parallel by warm_fb_prefill (upstream 6fe9791c4)
++static os_unfair_lock g_warm_fb_lk = OS_UNFAIR_LOCK_INIT;
++static void warm_fb_ok_add(NSString *key) {
++    os_unfair_lock_lock(&g_warm_fb_lk);
++    if (!g_warm_fb_ok) g_warm_fb_ok = [NSMutableSet set];
++    [g_warm_fb_ok addObject:key];
++    os_unfair_lock_unlock(&g_warm_fb_lk);
++}
++static int warm_fb_state(NSString *key) {
++    os_unfair_lock_lock(&g_warm_fb_lk);
++    int r = [g_warm_fb_ok containsObject:key] ? 1 : [g_warm_fb_seen containsObject:key] ? 2 : 0;
++    os_unfair_lock_unlock(&g_warm_fb_lk);
++    return r;
++}
++static void warm_fb_seen_drop(void) {
++    os_unfair_lock_lock(&g_warm_fb_lk);
++    g_warm_fb_seen = nil;
++    os_unfair_lock_unlock(&g_warm_fb_lk);
++}
++// Upstream S2Arm 6fe9791c4: pre-scan DM_MSL_FALLBACK json metadata in parallel across cores
++// before parsing pso_user.tsv so warm_stale skips thousands of serial per-key JSON reads.
++static void warm_fb_prefill(void) {
++    const char *off = getenv("S2A_WARM_FB_PAR");
++    if (off && *off == '0') return;
++    const char *fb = getenv("DM_MSL_FALLBACK");
++    if (!fb || !*fb) return;
++    uint64_t t0 = bp_now();
++    NSMutableArray<NSString *> *keys = [NSMutableArray array];
++    for (NSString *nm in [NSFileManager.defaultManager contentsOfDirectoryAtPath:@(fb) error:nil] ?: @[])
++        if ([nm hasSuffix:@".json"]) [keys addObject:[nm substringToIndex:nm.length - 5]];
++    size_t n = keys.count;
++    if (!n) return;
++    uint8_t *hit = calloc(n, 1);
++    if (!hit) return;
++    dispatch_apply(n, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t i) { @autoreleasepool {
++        hit[i] = fb_loadable(keys[i]) ? 1 : !access([NSString stringWithFormat:@"%s/%@.json", fb, keys[i]].fileSystemRepresentation, R_OK) ? 2 : 0;
++    }});
++    NSMutableSet<NSString *> *seen = [NSMutableSet set];
++    long ok = 0;
++    os_unfair_lock_lock(&g_warm_fb_lk);
++    if (!g_warm_fb_ok) g_warm_fb_ok = [NSMutableSet set];
++    for (size_t i = 0; i < n; i++) {
++        if (hit[i] == 1) { [g_warm_fb_ok addObject:keys[i]]; ok++; }
++        else if (hit[i] == 2) [seen addObject:keys[i]];
++    }
++    g_warm_fb_seen = seen;
++    os_unfair_lock_unlock(&g_warm_fb_lk);
++    free(hit);
++    MLOG("[rb-prewarm] warm_fb_prefill scanned=%zu current=%ld in %.3f s", n, ok, (bp_now() - t0) / 1e9);
++}
+ static int warm_stale(NSString *key, NSMutableSet<NSString *> *stale) {
+     // library names are <map key>_b; a geometry-emulation stage's are <map key>_bgv / _bg<i> (lp_kind_of): their map key is the same 16 digits. 11-05 Switch Sports: only _b was stripped,
+     //   so the menu transitions' geometry pipelines (pso_user.tsv R rows with a _bgv vertex key) counted as "another game version" and were built on the submit thread every run
+@@ -18357,16 +18453,18 @@ static int warm_stale(NSString *key, NSMutableSet<NSString *> *stale) {
+     // S2Arm 11-06: a library this device translated before (DM_MSL_FALLBACK, same chain and translator: fb_loadable) is this game's, not another version's. pso_user.tsv lists the pipelines
+     //   built with it; dropping them left the library and its pipelines to the submit thread at their first draw in every run (DRAGON BALL Sparking! ZERO, 测试设备1: all 25 libraries loaded
+     //   from the fallback directory in a run were outside the package's map, and the prewarm counted 429 stale keys)
+-    if ([g_warm_fb_ok containsObject:key]) return 0;
++    int fst = warm_fb_state(key);
++    if (fst == 1) return 0;
+     if (![stale containsObject:key]) {
+-        if (fb_loadable(key)) { if (!g_warm_fb_ok) g_warm_fb_ok = [NSMutableSet set]; [g_warm_fb_ok addObject:key]; return 0; }
++        if (fst != 2 && fb_loadable(key)) { warm_fb_ok_add(key); return 0; }
+         // RewindBox (patch 0056): a library an earlier translator made on this device, whose stage bytes were kept beside it (dsh_miss.inc dsh_in_save), is this game's too: its
+         //   lines stay in the list and warm_shader translates the stage again on a prewarm worker before loading it. They were dropped as "another game version", so the
+         //   first run after an update whose translator changed built nothing ahead (IPA 762: 0 shaders of 2,668 keys; 2,500 the run before) and every stage was translated
+         //   and compiled at its first draw. Only the file's presence is asked here (the list is parsed on the thread that starts the prewarm)
+-        { char k16[17]; if (rb_stage_key(key, k16) && dm_shader_kept(k16) == 2) { if (!g_warm_fb_ok) g_warm_fb_ok = [NSMutableSet set]; [g_warm_fb_ok addObject:key]; g_warm_rekept++; return 0; } }
++        { char k16[17]; if (rb_stage_key(key, k16) && dm_shader_kept(k16) == 2) { warm_fb_ok_add(key); g_warm_rekept++; return 0; } }
+         [stale addObject:key]; g_warm_skip_stale++;
+-        { const char *fb = getenv("DM_MSL_FALLBACK"); if (fb && *fb && [NSFileManager.defaultManager fileExistsAtPath:[NSString stringWithFormat:@"%s/%@.json", fb, key]]) g_warm_stale_old++; }   // RewindBox (patch 0069)
++        if (fst == 2) g_warm_stale_old++;
++        else { const char *fb = getenv("DM_MSL_FALLBACK"); if (fb && *fb && [NSFileManager.defaultManager fileExistsAtPath:[NSString stringWithFormat:@"%s/%@.json", fb, key]]) g_warm_stale_old++; }   // RewindBox (patch 0069)
+     }
+     g_warm_stale_lines++;   // RewindBox (patch 0069): the caller leaves its line out
+     return 1;
+@@ -20103,6 +20201,7 @@ static void rb_warm_complete_hot(BOOL fg_completed) {
+ // A phase group includes its registered workers. Replacing g_wu_claim is safe
+ // only after those workers, and every row they handed off, have returned.
+ static void rb_run_tiers(NSArray<NSString *> *paths) {
++    warm_fb_prefill();
+     NSMutableArray *hot=[NSMutableArray array], *cold=[NSMutableArray array];
+     rb_split_manifests(paths,hot,cold);
+     NSMutableSet *seen=[NSMutableSet set];
+@@ -20114,6 +20213,7 @@ static void rb_run_tiers(NSArray<NSString *> *paths) {
+         NSArray *list=phase ? cold : hot;
+         if (phase && !list.count) break;
+         NSArray *tasks=warm_parse_list(list,&count,seen,reference,!phase,phase);
++        if (phase || !cold.count) warm_fb_seen_drop();
+         [all addObjectsFromArray:tasks];
+         if ((phase || !cold.count) && !nvn_be_stopping()) { rb_disk_launch(all,NO); all=nil; }
+         warm_urgent_index(tasks);
+@@ -20212,6 +20312,7 @@ static void warm_start_mode(int resumed) {
+     if (rb_ref_path() || (!resumed && prepare_on())) {
+         long lines = 0; NSArray<WarmTask *> *tasks = nil;
+         g_rb_prep_hot_tasks = nil; g_rb_prep_cold_paths = nil; g_rb_prep_seen = nil; g_rb_prep_ref = nil;
++        warm_fb_prefill();
+         if (!rb_ref_path() && rb_startup_tiers()) {
+             NSMutableArray *hot = [NSMutableArray array], *cold = [NSMutableArray array];
+             rb_split_manifests(paths, hot, cold);
+@@ -20219,6 +20320,7 @@ static void warm_start_mode(int resumed) {
+             NSString *ref = [hot.firstObject lastPathComponent];
+             NSString *reference = [ref isEqual:@"pso_reference.tsv"] ? hot.firstObject : nil;
+             NSMutableArray<WarmTask *> *hotTasks = [warm_parse_list(hot, &lines, seen, reference, YES, NO) mutableCopy];
++            warm_fb_seen_drop();
+             rb_append_disk_shaders(hotTasks, &lines);
+             tasks = hotTasks;
+             warm_urgent_index(tasks);
+@@ -20227,7 +20329,7 @@ static void warm_start_mode(int resumed) {
+             g_rb_prep_seen = seen;
+             g_rb_prep_ref = reference;
+         } else {
+-            tasks = warm_parse(paths, &lines); warm_urgent_index(tasks); rb_disk_launch(tasks, NO);
++            tasks = warm_parse(paths, &lines); warm_fb_seen_drop(); warm_urgent_index(tasks); rb_disk_launch(tasks, NO);
+         }
+         if (!lines) { MLOG("pipeline prepare: the prewarm lists hold nothing to build"); rb_warm_complete_hot(YES); }
+         else {
+diff --git a/graphics/nvn/gfx/nvn/rb_fg.h b/graphics/nvn/gfx/nvn/rb_fg.h
+index df65c9bcd..e013651d9 100644
+--- a/graphics/nvn/gfx/nvn/rb_fg.h
++++ b/graphics/nvn/gfx/nvn/rb_fg.h
+@@ -215,7 +215,11 @@ static inline int rb_fg_set_rate(rb_fg *s, int mode) {
+ }
+ static inline double rb_fg_cost_ms(const rb_fg *s) { return s->cost_min > 0 ? s->cost_min : RB_FG_COST_PRIOR_MS; }
+ static inline double rb_fg_cost_reprobe_s(const rb_fg *s) {
+-    return s->cost_probes >= RB_FG_COST_PROBES ? INFINITY : RB_FG_COST_REPROBE * (double)(1u << s->cost_probes);
++    // Upstream #3041 spirit: cap cost reprobe backoff at 60 s instead of INFINITY so
++    // startup/compile GPU contention spikes never permanently lock frame generation off.
++    const unsigned shift = s->cost_probes < 3u ? s->cost_probes : 3u;
++    const double wait = RB_FG_COST_REPROBE * (double)(1u << shift);
++    return wait > 60.0 ? 60.0 : wait;
+ }
+ static inline int rb_fg_cost_gave_up(const rb_fg *s) {
+     if (!s->restricted) return 0;   // RewindBox: unrestricted mode never abandons generation for cost
+diff --git a/runtime/include/s2a_native.h b/runtime/include/s2a_native.h
+index 429e57c39..3785ad3bb 100644
+--- a/runtime/include/s2a_native.h
++++ b/runtime/include/s2a_native.h
+@@ -55,9 +55,11 @@ const char *s2a_cheats_dir(void);      // 金手指目录 <文档根>/cheats；
+ 
+ // ---------- §4.2 句柄表 ----------
+ enum { S2A_OBJ_NONE, S2A_OBJ_THREAD, S2A_OBJ_EVENT_R, S2A_OBJ_EVENT_W, S2A_OBJ_SESSION,
+-       S2A_OBJ_SHMEM, S2A_OBJ_TMEM, S2A_OBJ_PORT, S2A_OBJ_CS_OTHER, S2A_OBJ_PROCESS };   // PROCESS：只由 s2a_handle_get(0xFFFF8001) 回，表里不存
++       S2A_OBJ_SHMEM, S2A_OBJ_TMEM, S2A_OBJ_PORT, S2A_OBJ_CS_OTHER, S2A_OBJ_PROCESS };   // PROCESS：客体自身，cookie 为客体进程号
+ #define S2A_H_CUR_THREAD  0xFFFF8000u
+ #define S2A_H_CUR_PROCESS 0xFFFF8001u
++uint32_t s2a_process_handle_new(void);  // Upstream S2Arm 172e6665f: closable handle to current guest process
++int      s2a_process_handle_is(uint32_t h);  // true for current process real or pseudo handle
+ 
+ // 返回值约定（全表）：返回句柄 / 事件号的，0 = 失败；返回 int 的「查 / 关」类，1 = 成功、0 = 无此对象；例外：s2a_register_cs 0 = 成功、s2a_mem_query 恒回 0（结果在出参）
+ uint32_t s2a_handle_new(uint32_t kind, uint64_t cookie);              // 只许 C# 种类：SESSION / PORT / CS_OTHER
+diff --git a/runtime/src/loader.c b/runtime/src/loader.c
+index 7b5d2e326..fa4fe5e67 100644
+--- a/runtime/src/loader.c
++++ b/runtime/src/loader.c
+@@ -498,9 +498,10 @@ static void relocate(module_t *m) {
+     for (int t = 0; t < 2; t++)
+         for (uint64_t i = 0; i < sizes[t] / sizeof(Elf64_Rela); i++) {
+             const Elf64_Rela *r = &tabs[t][i];
+-            uint64_t *where = (uint64_t *)(m->base + r->r_offset);
+             unsigned type = ELF64_R_TYPE(r->r_info), si = ELF64_R_SYM(r->r_info);
+             enum reloc_class rc = reloc_class(type);
++            if (rc == RELOC_NONE) continue;
++            uint64_t *where = (uint64_t *)(m->base + r->r_offset);
+             if (rc == RELOC_RELATIVE) { *where = (uint64_t)m->base + r->r_addend; cnt[0]++; continue; }
+             if (rc == RELOC_TLS_LEFT) { ntls++; continue; }   // 同任天堂 rtld：TLS 重定位留给游戏 sdk 的 __nnmusl_init_dso（reloc_class.h）
+             if (rc == RELOC_UNKNOWN) die("%s: 不认识的重定位类型 %u", m->name, type);
+diff --git a/runtime/src/reloc_class.h b/runtime/src/reloc_class.h
+index 75936e63b..9237582b9 100644
+--- a/runtime/src/reloc_class.h
++++ b/runtime/src/reloc_class.h
+@@ -5,8 +5,9 @@
+ //   旧装载器报「不认识的重定位类型 1031」整局起不来；rtld / sdk 反汇编核过）。其余类型不认识：装载报红中止，不猜
+ #pragma once
+ enum { R_AARCH64_ABS64 = 257, R_AARCH64_GLOB_DAT = 1025, R_AARCH64_JUMP_SLOT = 1026, R_AARCH64_RELATIVE = 1027, R_AARCH64_TLS_DTPMOD64 = 1028 };
+-enum reloc_class { RELOC_RELATIVE, RELOC_SYMBOL, RELOC_TLS_LEFT, RELOC_UNKNOWN };
++enum reloc_class { RELOC_NONE, RELOC_RELATIVE, RELOC_SYMBOL, RELOC_TLS_LEFT, RELOC_UNKNOWN };
+ static inline enum reloc_class reloc_class(unsigned type) {
++    if (type == 0 || type == 256) return RELOC_NONE;   // Upstream S2Arm b3707500b (AAELF64 §5.7.3.1 R_AARCH64_NONE)
+     if (type == R_AARCH64_RELATIVE) return RELOC_RELATIVE;
+     if (type == R_AARCH64_ABS64 || type == R_AARCH64_GLOB_DAT || type == R_AARCH64_JUMP_SLOT) return RELOC_SYMBOL;
+     if ((type & ~3u) == R_AARCH64_TLS_DTPMOD64) return RELOC_TLS_LEFT;   // 1028–1031：留给 nnmusl（同 rtld 跳过）
+diff --git a/runtime/src/svc_mem.c b/runtime/src/svc_mem.c
+index fc7881cab..3bf8ee460 100644
+--- a/runtime/src/svc_mem.c
++++ b/runtime/src/svc_mem.c
+@@ -1007,7 +1007,7 @@ enum { I_CoreMask = 0, I_PriorityMask = 1, I_AliasAddr = 2, I_AliasSize = 3, I_H
+        I_SysResTotal = 16, I_SysResUsed = 17, I_ProgramId = 18, I_UserExcAddr = 20, I_TotalNonSys = 21, I_UsedNonSys = 22, I_IsApplication = 23,
+        I_FreeThreadCount = 24, I_ThreadTickCount = 25, I_IsSvcPermitted = 26, I_AliasExtraSize = 28,
+        I_RemoteAddr = 29, I_RemoteSize = 30, I_RemoteUsage = 31, I_RemoteUsagePeak = 32, I_PageSize = 33,   // Switch 2（switchbrew SVC [S2]）
+-       I_ThreadTickCountOld = 0xF0000002 };   // 25 是 4.0.0 起的正式号，0xF0000002 是旧号
++       I_MesosphereCurrentProcess = 65001, I_ThreadTickCountOld = 0xF0000002 };   // 25 是 4.0.0 起的正式号，0xF0000002 是旧号
+ 
+ static uint64_t heap_region(void) { return L.heap_size; }
+ // ---------- 资源上限对象（系统调用批 B，照 Ryujinx KResourceLimit / ProcessLoaderHelper）----------
+@@ -2036,9 +2036,9 @@ static int svc_mem_impl(int num, uint64_t *regs, uint64_t orig) {
+     }
+     case 0x07: session_guest_end("游戏调 ExitProcess"); s2a_host_shutdown("游戏调 ExitProcess"); for (;;) pause();
+     case 0x1E: { uint64_t s2a_det_tick(uint64_t); regs[0] = s2a_det_tick(guest_tick()); return 1; }   // GetSystemTick：x0 = 计数（无 Result）
+-    case 0x24: {  // GetProcessId(→x1; w1 句柄)：只认本进程 / 本线程伪句柄
+-        uint32_t h = (uint32_t)regs[1]; uint64_t s2a_process_id(void);
+-        if (h != S2A_H_CUR_PROCESS && h != S2A_H_CUR_THREAD) { svc_fail_log(num, 0xE401, "句柄不是本进程 / 本线程伪句柄"); regs[0] = 0xE401; return 1; }
++    case 0x24: {  // GetProcessId(→x1; w1 句柄)：当前客体进程或当前线程伪句柄
++        uint32_t h = (uint32_t)regs[1];
++        if (h != S2A_H_CUR_THREAD && !s2a_process_handle_is(h)) { svc_fail_log(num, 0xE401, "句柄不是本进程或本线程伪句柄"); regs[0] = 0xE401; return 1; }
+         regs[0] = 0; regs[1] = s2a_process_id(); return 1;
+     }
+     case 0x26: {  // Break(x0 原因, x1 指针, x2 大小)：SDK 致命中止
+@@ -2247,8 +2247,14 @@ static int svc_mem_impl(int num, uint64_t *regs, uint64_t orig) {
+         case I_TotalNonSys: case I_UsedNonSys: case I_IsApplication: case I_FreeThreadCount: case I_AliasExtraSize:
+         case I_RemoteAddr: case I_RemoteSize: case I_RemoteUsage: case I_RemoteUsagePeak: case I_PageSize:
+             if (sub != 0) { regs[0] = 0xE801; regs[1] = 0; return 1; }
+-            if (hd != 0xFFFF8001u) { regs[0] = 0xE401; regs[1] = 0; return 1; }
++            if (!s2a_process_handle_is(hd)) { regs[0] = 0xE401; regs[1] = 0; return 1; }
+             break;
++        case I_MesosphereCurrentProcess:   // Upstream S2Arm 172e6665f (Atmosphere extension)
++            if (hd) { regs[0] = 0xE401; regs[1] = 0; return 1; }
++            if (sub != 0) { regs[0] = 0xE801; regs[1] = 0; return 1; }
++            regs[1] = s2a_process_handle_new();
++            regs[0] = regs[1] ? 0 : 0xD201;
++            return 1;
+         case I_DebuggerAttached: case I_ResourceLimit:
+             if (hd) { regs[0] = 0xE401; regs[1] = 0; return 1; }
+             if (sub != 0) { regs[0] = 0xE801; regs[1] = 0; return 1; }
+diff --git a/runtime/src/thread.c b/runtime/src/thread.c
+index 21e10c174..a57fd5c16 100644
+--- a/runtime/src/thread.c
++++ b/runtime/src/thread.c
+@@ -2203,11 +2203,12 @@ void s2a_guest_freeze(int on) { glock(); atomic_store(&g_frz, on ? 1 : 0); if (!
+ // ---------- 同步对象 ----------
+ static int sig_obj(uint32_t h, int *bad, uintptr_t *object) {   // 1 = 已触发（持 G）
+     *object = 0;
+-    if (h == S2A_H_CUR_THREAD) return 0;
++    if (h == S2A_H_CUR_THREAD || h == S2A_H_CUR_PROCESS) return 0;
+     int i = h_idx(h); if (!i) { *bad = 1; return 0; }
+     *object = (uintptr_t)g_h[i].obj;
+     switch (g_h[i].kind) {
+     case S2A_OBJ_THREAD: return ((thr_t *)g_h[i].obj)->exited;
++    case S2A_OBJ_PROCESS: return 0;   // Upstream S2Arm 172e6665f: current guest process never signals while threads run
+     case S2A_OBJ_EVENT_R: { event_t *e = g_h[i].obj;
+ #ifndef S2A_UNIT_TEST
+         if (!e->did && s2a_det_in_turn()) ev_expose(e);   // 确定性档：游戏第一次等它 = 第一次对游戏可见（异步建、建时就把句柄给了游戏的事件）
+@@ -2670,7 +2671,15 @@ static uint32_t thr_pause(thr_t *t) {
+             return R_BAD_STATE;
+         }
+         pthread_mutex_lock(&g_susp_mu); thread_resume(t->mport); pthread_mutex_unlock(&g_susp_mu);
+-        if (now_ns() - t0 > 2000000000ull) die("【红】SetThreadActivity：线程 %#x 2 秒内没停到游戏代码或系统调用里（重试 %d 次）", t->handle, k);
++        if (now_ns() - t0 > 2000000000ull) {
++            // Upstream S2Arm c5370db54: re-check settled state under G before declaring fatal
++            // 2s SetThreadActivity timeout (target may have parked or entered SVC mid-iteration).
++            glock();
++            const int settled = t->exited || !atomic_load(&t->pause) || atomic_load_explicit(&t->paused_ack, memory_order_acquire) || atomic_load(&t->in_svc);
++            pthread_mutex_unlock(&G);
++            if (settled) continue;
++            die("【红】SetThreadActivity：线程 %#x 2 秒内没停到游戏代码或系统调用里（重试 %d 次）", t->handle, k);
++        }
+         usleep(20);
+     }
+ }
+@@ -3376,10 +3385,11 @@ static int svc_thread_impl(thr_t *me, int num, uint64_t *regs) {
+         for (int i = 0; i < n && !bad; i++) {
+             uint32_t handle = hs[i];
+             me->sync_handles[i] = handle; me->sync_objects[i] = 0;
+-            if (handle == S2A_H_CUR_THREAD) continue;
++            if (handle == S2A_H_CUR_THREAD || handle == S2A_H_CUR_PROCESS) continue;
+             int ix = h_idx(handle); uint32_t kind = ix ? g_h[ix].kind : 0;
+             if (kind == S2A_OBJ_EVENT_R) { pin[i] = g_h[ix].obj; pin[i]->refs++; me->sync_objects[i] = (uintptr_t)pin[i]; }
+             else if (kind == S2A_OBJ_THREAD) me->sync_objects[i] = (uintptr_t)g_h[ix].obj;
++            else if (kind == S2A_OBJ_PROCESS) continue;
+             else {
+                 bad = 1; bad_i = i; bad_h = handle;
+                 unsigned raw_i = handle & 0x7fff;
+@@ -3484,6 +3494,15 @@ void s2a_svc_ctx_done(void) { thr_t *t = thread_current_or_null(); if (t) {
+ 
+ // ---------- §4 C# 用的 C 接口 ----------
+ uint64_t s2a_process_id(void) { return 0x51; }   // 应用进程号（Ryujinx 首个应用进程同取 0x51 起；GetProcessId 与 C# 两边同值）
++uint32_t s2a_process_handle_new(void) {
++    glock(); uint32_t h = h_new(S2A_OBJ_PROCESS, NULL, s2a_process_id()); pthread_mutex_unlock(&G);
++    return h;
++}
++int s2a_process_handle_is(uint32_t h) {
++    if (h == S2A_H_CUR_PROCESS) return 1;
++    uint32_t kind; uint64_t cookie;
++    return s2a_handle_get(h, &kind, &cookie) && kind == S2A_OBJ_PROCESS;
++}
+ // 原生层内部对象的句柄（svc_mem.c 的资源上限 / 代码内存）：种类号不进 s2a_native.h，C# 不发不认。obj 首字段是 int 引用计数，发句柄加一、关句柄减一，到 0 释放
+ uint32_t s2a_native_handle_new(uint32_t sub, void *obj) { glock(); ++*(int *)obj; uint32_t h = h_new(S2A_OBJ_NATIVE_REF, obj, sub); if (!h) --*(int *)obj; pthread_mutex_unlock(&G); return h; }
+ void *s2a_native_handle_obj(uint32_t h, uint32_t sub) { glock(); int i = h_idx(h); void *o = i && g_h[i].kind == S2A_OBJ_NATIVE_REF && g_h[i].cookie == sub ? g_h[i].obj : NULL; pthread_mutex_unlock(&G); return o; }
+diff --git a/runtime/tests/t_svc_mem.c b/runtime/tests/t_svc_mem.c
+index 4ce883df8..4b5cc54d1 100644
+--- a/runtime/tests/t_svc_mem.c
++++ b/runtime/tests/t_svc_mem.c
+@@ -39,6 +39,9 @@ void s2a_mem_test_sysres(uint64_t v, uint64_t heap_region); uint64_t s2a_mem_tes
+ // svc_mem.c 的其余外部依赖（本单测不走到）
+ void s2a_backtrace(uint64_t fp) { (void)fp; } int s2a_det_shmem_map(uint64_t ga, const void *h, uint64_t n, uint64_t sp, int pr) { (void)ga; (void)h; (void)n; (void)sp; (void)pr; return 0; } uint64_t s2a_det_tick(uint64_t t) { return t; } uint64_t s2a_entropy64(void) { return 0; }
+ void s2a_host_shutdown(const char *w) { (void)w; }
++static uint32_t g_process_handle;
++uint32_t s2a_process_handle_new(void) { return g_process_handle; }
++int s2a_process_handle_is(uint32_t h) { return h == S2A_H_CUR_PROCESS || (g_process_handle && h == g_process_handle); }
+ void s2a_low_holes(uint64_t *t, uint64_t *l) { *t = *l = 0; } uint64_t s2a_process_id(void) { return 0x51; } static uint8_t *g_shm; static uint64_t g_shm_n; void *s2a_shmem_lookup(uint32_t h, uint64_t *s) { if (h != 0x77 || !g_shm) return NULL; *s = g_shm_n; return g_shm; }   // 换页事务单测配
+ void s2a_svc_frame(uint64_t pc) { (void)pc; } static int g_red_n; void s2a_svc_red(int n, const uint64_t *r, uint64_t o, const char *w) { (void)n; (void)r; (void)o; (void)w; g_red_n++; }   // 族 25 单测数报红次数
+ // 族 28：s2a_thread_cpu_ns 替身——当前线程伪句柄 0xFFFF8000 累计 625 µs（= 12000 个 19.2 MHz 计数），其余句柄无效
+diff --git a/services/S2A.Services/Application.cs b/services/S2A.Services/Application.cs
+index a8e9a7cc0..a68123f63 100644
+--- a/services/S2A.Services/Application.cs
++++ b/services/S2A.Services/Application.cs
+@@ -50,6 +50,7 @@ namespace S2A.Services
+         internal static void Reset()
+         {
+             ProgramId = 0;
++            SaveOwner.Reset();
+             LazyHostFile.CloseAll();
+         }
+ 
+@@ -93,6 +94,7 @@ namespace S2A.Services
+             Native.Mark("服务：npdm / NACP 读、等 Horizon 服务就绪\0"u8);
+ 
+             device.System.LibHacHorizonManager.InitializeApplicationClient(new ProgramId(ProgramId), in npdm);
++            SaveOwner.Set(ProgramId, applicationId, npdm.FsAccessControlData, npdm.FsAccessControlDescriptor);
+             RegisterProgramMap(device, applicationId, ProgramCount(gameDir), requireSuccess);
+ 
+             ref readonly Meta meta = ref npdm.Meta;
+@@ -167,6 +169,7 @@ namespace S2A.Services
+             Saves.SelectUser(device);
+             SaveFolder.SelectImportProfile(device, applicationId);
+             Result saveResult = ProcessLoaderHelper.EnsureSaveData(device, new ApplicationId(applicationId), nacp);
++            SaveOwner.Repair(device.System.LibHacHorizonManager.RyujinxClient, applicationId, nacp.Value.SaveDataOwnerId);
+             if (requireSuccess) saveResult.ThrowIfFailure();
+             Saves.Seed(device, applicationId);
+             if (Saves.Dir() == null) SaveFolder.ReadIn(device, applicationId);   // 存档位置 SaveData：玩家放了新存档就读进来（SaveFolder.cs）；测试 / 导入种子局不读
+diff --git a/services/S2A.Services/SaveOwner.cs b/services/S2A.Services/SaveOwner.cs
+new file mode 100644
+index 000000000..3056cdb66
+--- /dev/null
++++ b/services/S2A.Services/SaveOwner.cs
+@@ -0,0 +1,94 @@
++using LibHac;
++using LibHac.Common;
++using LibHac.Fs;
++using LibHac.Fs.Shim;
++using LibHac.FsSrv.Impl;
++using System;
++using Ryujinx.HLE;
++
++namespace S2A.Services
++{
++    // Upstream S2Arm c96a1ead3 (D-6BQ7): resolve SaveDataOwnerId against the program's NPDM FS AccessControl
++    // so saves created for the running title are always mountable by the game (fixes 2002-6400 PermissionDenied)
++    // and repair previously created saves whose OwnerId was outside the ACL without modifying save contents.
++    internal static class SaveOwner
++    {
++        private static AccessControl _access;
++        private static ulong _programId, _applicationId;
++        private static bool _told;
++
++        internal static void Set(ulong programId, ulong applicationId, ReadOnlySpan<byte> aci, ReadOnlySpan<byte> acid)
++        {
++            _access = new AccessControl(null, aci, acid, ulong.MaxValue);
++            _programId = programId;
++            _applicationId = applicationId;
++            _told = false;
++            S2AHooks.SaveDataOwner = Resolve;
++        }
++
++        internal static void Reset()
++        {
++            _access = null;
++            _programId = _applicationId = 0;
++            _told = false;
++            S2AHooks.SaveDataOwner = null;
++        }
++
++        internal static bool Accessible(ulong owner)
++        {
++            if (owner == 0 || _access == null) return false;
++            if (owner == _programId) return true;
++            Accessibility a = _access.GetAccessibilitySaveDataOwnedBy(owner);
++            return a.CanRead || a.CanWrite;
++        }
++
++        internal static ulong Resolve(ulong nacpOwner)
++        {
++            if (_access == null || Accessible(nacpOwner)) return nacpOwner;
++            ulong owner = Accessible(_applicationId) ? _applicationId : _programId;
++            if (!_told)
++            {
++                _told = true;
++                Console.Error.WriteLine($"【黄】SaveOwner: NACP SaveDataOwnerId 0x{nacpOwner:X16} is not permitted by program 0x{_programId:X16} FS ACL; using 0x{owner:X16}");
++            }
++            return owner;
++        }
++
++        internal static int Repair(HorizonClient hc, ulong applicationId, ulong nacpOwner)
++        {
++            if (_access == null) return 0;
++            int fixedCount = 0;
++            ulong owner = Resolve(nacpOwner);
++            Span<SaveDataInfo> infos = stackalloc SaveDataInfo[8];
++            foreach (SaveDataSpaceId space in new[] { SaveDataSpaceId.User, SaveDataSpaceId.SdUser })
++            {
++                SaveDataFilter filter = SaveDataFilter.Make(programId: applicationId, saveType: default, userId: default, saveDataId: default, index: default);
++                using var it = new UniqueRef<SaveDataIterator>();
++                if (hc.Fs.OpenSaveDataIterator(ref it.Ref, space, in filter).IsFailure()) continue;
++                while (true)
++                {
++                    Result r = it.Get.ReadSaveDataInfo(out long n, infos);
++                    if (r.IsFailure()) { Red.Report("SaveOwner: ReadSaveDataInfo failed", r.ToStringWithName()); return fixedCount; }
++                    if (n == 0) break;
++                    for (int i = 0; i < n; i++)
++                    {
++                        SaveDataInfo info = infos[i];
++                        if (info.Type is not (SaveDataType.Account or SaveDataType.Device or SaveDataType.Cache)) continue;
++                        r = hc.Fs.Impl.ReadSaveDataFileSystemExtraData(out SaveDataExtraData extra, info.SpaceId, info.SaveDataId);
++                        if (r.IsFailure()) { Red.Report("SaveOwner: ReadSaveDataFileSystemExtraData failed", $"{info.SaveDataId:X16}, {r.ToStringWithName()}"); continue; }
++                        if (Accessible(extra.OwnerId)) continue;
++                        ulong was = extra.OwnerId;
++                        extra.OwnerId = owner;
++                        SaveDataExtraData mask = default;
++                        mask.OwnerId = ulong.MaxValue;
++                        r = hc.Fs.Impl.WriteSaveDataFileSystemExtraData(info.SpaceId, info.SaveDataId, in extra, in mask);
++                        if (r.IsFailure()) { Red.Report("SaveOwner: WriteSaveDataFileSystemExtraData failed", $"{info.SaveDataId:X16}, {r.ToStringWithName()}"); continue; }
++                        fixedCount++;
++                        Console.Error.WriteLine($"【黄】SaveOwner: repaired save {info.SaveDataId:X16} ({info.Type}) owner 0x{was:X16} -> 0x{owner:X16}");
++                    }
++                }
++            }
++            return fixedCount;
++        }
++    }
++}

@@ -5,6 +5,7 @@ publish_to: "none" # Remove this line if you wish to publish to pub.dev
 
 workspace:
   - packages/achievement_translation
+  - packages/rewind_translation
   - packages/retro_achievements_session
   - packages/external_folder_access
   - packages/flutter_7zip
@@ -19,6 +20,7 @@ workspace:
   - packages/neoplay_bridge
   - packages/libretro_internal_bridge
   - packages/melonx_internal_bridge
+  - packages/xenia_internal_bridge
   - packages/ui_refresh_rate
   - packages/external_display
   - packages/neo_shader_kit
@@ -26,14 +28,20 @@ workspace:
   - packages/neo_touch_layout
   - packages/neo_texture_catalog
   - packages/neo_box_reader
+  - packages/s2arm_engine_bridge
+  - packages/azahar_metal_internal_bridge
+  - packages/beetle_metal_internal_bridge
+  - packages/desmume_metal_internal_bridge
 
-version: 0.0.8+480
+version: 0.0.12+480
 environment:
   sdk: '>=3.9.2'
 
 dependencies:
   achievement_translation:
     path: packages/achievement_translation
+  rewind_translation:
+    path: packages/rewind_translation
   retro_achievements_session:
     path: packages/retro_achievements_session
   flutter:
@@ -61,6 +69,16 @@ dependencies:
     path: packages/neoplay_bridge
   melonx_internal_bridge:
     path: packages/melonx_internal_bridge
+  xenia_internal_bridge:
+    path: packages/xenia_internal_bridge
+  s2arm_engine_bridge:
+    path: packages/s2arm_engine_bridge
+  azahar_metal_internal_bridge:
+    path: packages/azahar_metal_internal_bridge
+  beetle_metal_internal_bridge:
+    path: packages/beetle_metal_internal_bridge
+  desmume_metal_internal_bridge:
+    path: packages/desmume_metal_internal_bridge
   libretro_internal_bridge:
     path: packages/libretro_internal_bridge
   ui_refresh_rate:
@@ -150,6 +168,13 @@ flutter:
     - assets/sounds/
     - assets/legal/
     - assets/legal/libretro/
+    # Notices the Legal and credits dialog opens offline (MeloNX, engines, XeniOS).
+    - assets/legal/engines/
+    - assets/legal/melonx/
+    - assets/legal/xenios/
+    - assets/legal/azahar_metal/
+    - assets/legal/beetle_metal/
+    - assets/legal/desmume_metal/
   shaders:
     - assets/shaders/stripes.frag
     - assets/shaders/fluid.frag

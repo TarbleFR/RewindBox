@@ -110,8 +110,8 @@ void main() {
       )!;
     });
 
-    test('121 plain canonical ids, every key owned by one of them', () {
-      expect(table.canonicalIds, hasLength(121));
+    test('122 plain canonical ids, every key owned by one of them', () {
+      expect(table.canonicalIds, hasLength(122));
       for (final id in table.canonicalIds) {
         expect(
           RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]*$').hasMatch(id),
@@ -120,6 +120,13 @@ void main() {
         );
         expect(table.resolve(id), id);
       }
+    });
+
+    test('Switch 2 has its own tile, distinct from the Switch', () {
+      expect(table.resolve('switch2'), 'switch2');
+      expect(table.resolve('Nintendo Switch 2'), 'switch2');
+      expect(table.resolve('switch'), 'switch');
+      expect(table.resolve('Nintendo Switch'), 'switch');
     });
 
     test('exact canonical id first: PSP Minis is not PSP', () {
@@ -163,7 +170,7 @@ void main() {
           jsonDecode(await rootBundle.loadString(BundledSystemArt.indexAsset))
               as Map<String, dynamic>;
       final files = (index['files'] as List).cast<Map>();
-      expect(files, hasLength(128));
+      expect(files, hasLength(129));
       for (final file in files) {
         final installed = File(path.join(pack(), file['path'] as String));
         expect(
@@ -278,16 +285,13 @@ void main() {
     );
 
     test(
-      'the picker lists the embedded pack first, offline, with a local preview',
+      'the picker omits the retired Glacier pack even after offline extraction',
       () async {
+        expect(await BundledSystemArt.ensureInstalled(), isTrue);
         final listed = await NeoAssetsService.fetchThemes();
-        expect(listed.first.folder, BundledSystemArt.folder);
-        expect(listed.first.name, 'RewindBox Glacier');
-        expect(listed.first.isBundled, isTrue);
-        expect(listed.first.previewAsset, BundledSystemArt.previewAsset);
         expect(
-          listed.where((t) => t.folder == BundledSystemArt.folder),
-          hasLength(1),
+          listed.where((t) => BundledSystemArt.isBundled(t.folder)),
+          isEmpty,
         );
       },
     );
@@ -333,6 +337,7 @@ void main() {
         const mine = InterfaceStyleSettings(
           motion: MotionLevel.reduced,
           showSystemBubbles: false,
+          showSystemTitles: false,
           density: InterfaceDensity.comfortable,
           tabIconSize: TabIconSize.large,
           showClock: false,
@@ -344,10 +349,21 @@ void main() {
         expect(glacier.showTabBumpers, isTrue);
         expect(glacier.motion, MotionLevel.reduced);
         expect(glacier.showSystemBubbles, isFalse);
+        expect(glacier.showSystemTitles, isFalse);
         expect(glacier.density, InterfaceDensity.comfortable);
         expect(glacier.tabIconSize, TabIconSize.large);
         expect(glacier.showClock, isFalse);
-        expect(InterfaceStyleSettings.decode(glacier.encode()), glacier);
+        final migrated = InterfaceStyleSettings.decode(glacier.encode());
+        expect(migrated.style, InterfaceStyle.neoStation);
+        expect(migrated.tabBarStyle, TabBarStyle.classic);
+        expect(migrated.tabIndicator, TabIndicatorStyle.solid);
+        expect(migrated.tabLabels, TabLabelMode.hidden);
+        expect(migrated.motion, MotionLevel.reduced);
+        expect(migrated.showSystemBubbles, isFalse);
+        expect(migrated.showSystemTitles, isFalse);
+        expect(migrated.density, InterfaceDensity.comfortable);
+        expect(migrated.tabIconSize, TabIconSize.large);
+        expect(migrated.showClock, isFalse);
       },
     );
 
@@ -423,7 +439,7 @@ void main() {
   });
 
   testWidgets(
-    'Settings › Themes applies the whole Glacier look, then restores the previous one',
+    'Settings › Themes hides the retired Glacier preset and palette while keeping System and User interface',
     (tester) async {
       SharedPreferences.setMockInitialValues({});
       await FlutterLocalization.instance.ensureInitialized();
@@ -431,8 +447,8 @@ void main() {
         mapLocales: [MapLocale('fr', AppLocale.fr)],
         initLanguageCode: 'fr',
       );
-      final theme = ThemeProvider.testing(themeName: 'dark');
-      final assets = NeoAssetsProvider()..debugSetActiveTheme('some-pack');
+      final theme = ThemeProvider.testing(themeName: 'system');
+      final assets = NeoAssetsProvider();
       final config = SqliteConfigProvider();
       addTearDown(theme.dispose);
       addTearDown(assets.dispose);
@@ -463,42 +479,16 @@ void main() {
         ),
       );
       await tester.pump();
-      final card = find.byKey(const ValueKey('glacier-preset-card'));
-      expect(card, findsOneWidget);
-      expect(find.text('RewindBox Glacier'), findsOneWidget);
+      expect(find.byKey(const ValueKey('glacier-preset-card')), findsNothing);
+      expect(find.text('RewindBox Glacier'), findsNothing);
+      expect(find.text('Glacier'), findsNothing);
+      expect(find.text(AppLocale.systemTheme.getString(
+        tester.element(find.byType(ThemesSettingsContent)),
+      )), findsOneWidget);
       expect(
-        find.text(GlacierLocale.values['fr']![GlacierLocale.presetSubtitle]!),
+        find.text(InterfaceStyleLocale.values['fr']![InterfaceStyleLocale.title]!),
         findsOneWidget,
       );
-
-      await tester.runAsync(() async {
-        expect(await GlacierPreset.apply(theme: theme, assets: assets), isTrue);
-      });
-      await tester.pump();
-      expect(GlacierPreset.isActive(theme, assets), isTrue);
-      expect(theme.currentThemeName, 'glacier');
-      expect(theme.interfaceStyle.style, InterfaceStyle.glacier);
-      expect(assets.activeThemeFolder, BundledSystemArt.folder);
-      expect(
-        find.text(GlacierLocale.values['fr']![GlacierLocale.presetRestore]!),
-        findsOneWidget,
-      );
-
-      await tester.runAsync(() async {
-        expect(
-          await GlacierPreset.restorePrevious(
-            theme: theme,
-            assets: assets,
-            systemFolders: const [],
-          ),
-          isTrue,
-        );
-      });
-      await tester.pump();
-      expect(theme.currentThemeName, 'dark');
-      expect(theme.interfaceStyle.style, InterfaceStyle.liquidGlass);
-      expect(GlacierPreset.isActive(theme, assets), isFalse);
-      expect(await GlacierPreset.previousLook(), isNull);
       expect(tester.takeException(), isNull);
     },
   );

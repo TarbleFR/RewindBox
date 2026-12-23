@@ -33,8 +33,18 @@ func MeloNXJitWaitForDetach(_ timeout: Double, _ message: inout NSString?) -> Bo
 func MeloNXJitAbortTransaction() {}
 enum MeloNXJitBridgePlugin { static func register(with registrar: FlutterPluginRegistrar) {} }
 enum MeloNXStrings { static var locale="en" }
+// MeloNXCoreLoaded.h: the plugin marks the process before it loads MeloNXCore. Declared here as the bridging header of
+// this test is the registrar's.
+var coreMarkedLoading = 0
+func rb_melonx_core_mark_loading() { coreMarkedLoading += 1 }
+// The exported flag S2Arm reads: set once the process has begun loading MeloNXCore.
+func rb_melonx_core_loaded() -> Int32 { coreMarkedLoading > 0 ? 1 : 0 }
+// MeloNXOrientation.h: per-session orientation mask for portrait/dual Switch skins.
+func MeloNXOrientationInstall() {}
+func MeloNXOrientationSetGameMask(_ mask: UIInterfaceOrientationMask) {}
 enum MeloNXLaunchJournal {
     static var sink: (([String:Any])->Void)?
+    static var path: String? { nil }
     static func configure(path:String) {}
     static func configureDiagnostics(directory:URL) throws {}
     static func relayCore(_ event:[String:Any]) {}
@@ -47,7 +57,9 @@ enum MeloNXHostError: Error {
 final class SessionAPI {}
 final class MeloNXRuntimeAPI {
     let session=SessionAPI()
-    init(library:URL,frameworks:URL,root:URL,moltenVk:Int32=0) throws {}
+    // Every construction is a load of MeloNXCore in production (the plugin's ensureRuntime).
+    static var constructed=0
+    init(library:URL,frameworks:URL,root:URL,moltenVk:Int32=0) throws { MeloNXRuntimeAPI.constructed += 1 }
     func content(path:String="",operation:Int32) throws -> [String:Any] {
         if operation == 9 { Probe.setJournal(path) }
         return operation == 8 ? ["success":true,"titleId":"0100AAAA00000000"] : ["success":true]
@@ -67,6 +79,8 @@ final class MeloNXMetalSessionViewController:UIViewController {
     let beforeRun:()->Bool
     let firstFrame:()->Void
     let finished:(Result<Void,MeloNXHostError>)->Void
+    var hasSkin:Bool { false }
+    var skinOrientationMask:UIInterfaceOrientationMask { .landscape }
     init(host:MeloNXSessionHost,game:URL,locale:String,runtime:MeloNXRuntimeAPI,titleID:String?,settings:[String:Any] = [:],
          saveSettings:@escaping([String:Any],@escaping(Bool)->Void)->Void = {_,done in done(false)},
          beforeRun:@escaping()->Bool,firstFrame:@escaping()->Void,
@@ -99,5 +113,12 @@ final class MeloNXMemoryLease {
     func prepare(runtime:MeloNXRuntimeAPI,enabled:Bool,isCurrent:@escaping()->Bool) throws {
         if retained {throw MeloNXHostError.load("Retained donor reservation fixture")}
     }
-    func retire(runtime:MeloNXRuntimeAPI)->Bool {true}
+    var isRetained:Bool { retained }
+    @discardableResult func retire(runtime:MeloNXRuntimeAPI, reason:String = "")->Bool {true}
+}
+
+// The engine call class (MeloNXPerfJournal.swift) runs the call on a user-interactive thread; this fixture checks
+// presentation and registration only, so the call runs in place.
+enum MeloNXEngineCallClass {
+    static func interactive<T>(_ call: () -> T) -> T { call() }
 }

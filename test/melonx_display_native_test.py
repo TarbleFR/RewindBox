@@ -8,6 +8,7 @@ source=Path(sys.argv[1])
 # Core gate form (Core 661): <control> --candidate-source <final preparation>. The final EmbeddedMemory.cs (the native
 # file plus adapt_safe_point_compaction's EmbeddedHeapCompaction class) is compiled instead of the native copy, and its
 # digest is bound; the class's two dependencies are stubbed (HostMemoryBudget, EmbeddedLaunchDiagnostics.Record).
+# adapt_streaming_memory (after it) reads HostMemoryBudget.AvailableBytes too: stubbed at 0 (no process limit).
 CANDIDATE=Path(sys.argv[sys.argv.index('--candidate-source')+1]) if '--candidate-source' in sys.argv else None
 FINAL_MEMORY='src/Ryujinx.Library/EmbeddedMemory.cs'
 if CANDIDATE:
@@ -17,6 +18,28 @@ if CANDIDATE:
  # compared without it (once, exactly), and compiled against a no-op Library.RecordRetentionChain stub.
  from adapt_retention_chain import FIRST_FRAME_OLD,FIRST_FRAME_NEW
  final=(CANDIDATE/FINAL_MEMORY).read_text(encoding='utf-8-sig');native=(ROOT/'native/melonx/EmbeddedMemory.cs').read_text(encoding='utf-8-sig')
+ # Core 745 (adapt_stall_compaction) adds the presentation-gap entry point to that class and one line to its resume
+ # and session-end steps: it is compared without them (each once, exactly); what is compiled is the final file.
+ from adapt_stall_compaction import FILE_PAIRS as STALL_PAIRS,MEMORY as STALL_MEMORY
+ # Plan 748 (adapt_stall_compaction_drain_guard, after it) adds the drain guard to that entry point and to the compaction:
+ # compared without it (each once, exactly, first); the final file is compiled against the collector's accessor (stubbed).
+ sys.path.insert(0,str(ROOT/'test'))
+ from melonx_adapter_control import ORDER
+ # adapt_streaming_memory (after the drain guard) rewrites the gap compaction's admission and drain test in
+ # EmbeddedMemory.cs: reversed first (the latest edit first), with melonx_adapter_control on that file alone.
+ if 'adapt_streaming_memory' in ORDER:
+  from melonx_adapter_control import reverse_present
+  with tempfile.TemporaryDirectory(prefix='melonx-display-streaming-') as t:
+   (Path(t)/FINAL_MEMORY).parent.mkdir(parents=True);(Path(t)/FINAL_MEMORY).write_text(final,encoding='utf-8')
+   assert reverse_present(Path(t),'adapt_streaming_memory',only=[FINAL_MEMORY])==[FINAL_MEMORY]
+   final=(Path(t)/FINAL_MEMORY).read_text(encoding='utf-8-sig')
+ DRAIN_GUARD='adapt_stall_compaction_drain_guard' in ORDER
+ if DRAIN_GUARD:
+  from adapt_stall_compaction_drain_guard import FILE_PAIRS as GUARD_PAIRS,MEMORY as GUARD_MEMORY
+  assert all(final.count(new)==1 for old,new in GUARD_PAIRS[GUARD_MEMORY]),'final EmbeddedMemory holds the drain guard once'
+  for old,new in reversed(GUARD_PAIRS[GUARD_MEMORY]):final=final.replace(new,old,1)
+ if all(final.count(new)==1 for old,new in STALL_PAIRS[STALL_MEMORY]):
+  for old,new in reversed(STALL_PAIRS[STALL_MEMORY]):final=final.replace(new,old,1)
  RETENTION_CHAIN=final.count(FIRST_FRAME_NEW)==1
  if RETENTION_CHAIN:final=final.replace(FIRST_FRAME_NEW,FIRST_FRAME_OLD,1)
  assert final.count(COMPACTION_CLASS)==1 and final.replace(COMPACTION_CLASS,'',1).rstrip()==native.rstrip(),'final EmbeddedMemory is the native file plus the compaction class only'
@@ -47,10 +70,14 @@ with tempfile.TemporaryDirectory(prefix='melonx-display-') as d:
   fields.append('public '+m[1]+' '+name+' {get;set;}')
  (w/'test.csproj').write_text('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><AllowUnsafeBlocks>true</AllowUnsafeBlocks></PropertyGroup></Project>')
  (w/'Stubs.cs').write_text('''using System;using Ryujinx.Common.Configuration;
-namespace Ryujinx.Memory {static class MemoryBlock {public static ulong GetPageSize()=>16384;}'''+('''static class HostMemoryBudget {public static bool IsConstrained=>false;public static ulong FootprintBytes=>0;public static int DeviceAvailablePercent=>100;}''' if CANDIDATE else '')+'''}
-namespace Ryujinx.Common.Logging {enum LogClass {Cpu} class Log {public void Print(LogClass c,string s){}} static class Logger {public static Log Warning=new();}}
+namespace Ryujinx.Memory {static class MemoryBlock {public static ulong GetPageSize()=>16384;}
+// The donated allocator's kernel requests (adapt_uma_donor_and_diskcache_p20: discard and reuse; adapt_donor_kernel_zero:
+// madvise). On this host the allocator asks the kernel nothing (not a Darwin kernel): the doubles refuse.
+static class MemoryManagement {public static bool TryDiscard(nint address,ulong size)=>false;public static bool TryUndiscard(nint address,ulong size)=>false;}
+static class MemoryManagerUnixHelper {public static int madvise(nint address,ulong size,int advice)=>-1;}'''+('''static class HostMemoryBudget {public static bool IsConstrained=>false;public static ulong FootprintBytes=>0;public static int DeviceAvailablePercent=>100;public static ulong AvailableBytes=>0;}''' if CANDIDATE else '')+'''}
+namespace Ryujinx.Common.Logging {enum LogClass {Cpu} class Log {public void Print(LogClass c,string s){}} static class Logger {public static Log Warning=new();public static Log Info=new();}}
 namespace Ryujinx.Common.Configuration {'''+''.join(enums)+'''}
-namespace Ryujinx.Common {static class EmbeddedLaunchDiagnostics {public static void Fail(string a,string b,Exception e){}'''+('''public static void Record(string stage,string status,int code=0,string detail="",long performanceGeneration=0){}''' if CANDIDATE else '')+'''}}'''+('''
+namespace Ryujinx.Common {static class EmbeddedLaunchDiagnostics {public static void Fail(string a,string b,Exception e){}'''+('''public static void Record(string stage,string status,int code=0,string detail="",long performanceGeneration=0){}''' if CANDIDATE else '')+'''}'''+('''static class EmbeddedPerformanceDiagnostics {public static long RenderDrainInFlightMs()=>-1;}''' if CANDIDATE and DRAIN_GUARD else '')+'''}'''+('''
 namespace Ryujinx.Library {static partial class Library {public static void RecordRetentionChain(string when){}}}''' if CANDIDATE and RETENTION_CHAIN else '')+'''
 namespace Ryujinx.Library {
 public class Options {'''+''.join(fields)+'''}
@@ -77,6 +104,12 @@ unsafe class Program {static void Main(){
 int checks=0;void Check(bool v){if(!v)throw new Exception("display assertion "+checks);checks++;}
 var defaults=EmbeddedGraphicsSettings.Parse("{}");Check(!defaults.OcclusionQuerySync&&!defaults.RelaxQueryFlushing);
 var experiments=EmbeddedGraphicsSettings.Parse("{\"occlusionQuerySync\":true,\"relaxQueryFlushing\":true}");Check(experiments.OcclusionQuerySync&&experiments.RelaxQueryFlushing);
+// adapt_adaptive_compile_worker: the second compile worker is off by default and only an explicit true turns it on.
+Check(!defaults.SecondCompileWorker&&!experiments.SecondCompileWorker);
+Check(EmbeddedGraphicsSettings.Parse("{\"secondCompileWorker\":true}").SecondCompileWorker&&!EmbeddedGraphicsSettings.Parse("{\"secondCompileWorker\":false}").SecondCompileWorker);
+// adapt_readback_fence_queue was withdrawn (IPA 856): "readBackFences" still parses as a boolean and changes nothing.
+EmbeddedGraphicsSettings.Parse("{\"readBackFences\":true}");EmbeddedGraphicsSettings.Parse("{\"readBackFences\":false}");
+try{EmbeddedGraphicsSettings.Parse("{\"readBackFences\":1}");Check(false);}catch(InvalidOperationException){Check(true);}
 Check(!EmbeddedGraphicsSettings.Parse("{}").OcclusionQuerySync);
 string identityFile=System.IO.Path.GetTempFileName();try{
 GameInfoLoader.NextTitle="0100f7e00c70e000";Check(Library.TestHogwarts(identityFile));
@@ -116,6 +149,21 @@ var threadedOff=EmbeddedGraphicsSettings.Parse("{\"backendThreading\":false}").A
 Check(threadedOff.BackendThreading==BackendThreading.Off);
 var threadedOn=EmbeddedGraphicsSettings.Parse("{\"backendThreading\":true}").Apply(new(){BackendThreading=BackendThreading.Off});
 Check(threadedOn.BackendThreading==BackendThreading.On);
+// A game mode above 60 fps (a "120 FPS" exefs patch): "vsyncFps" is the emulated display's vblank rate through
+// VSyncMode.Custom and CustomVSyncInterval, whatever "vsync" says and in either order; without it the base interval stays.
+var fps120=EmbeddedGraphicsSettings.Parse("{\"vsyncFps\":120}").Apply(new(){VSyncMode=VSyncMode.Switch,CustomVSyncInterval=60});
+Check(fps120.VSyncMode==VSyncMode.Custom && fps120.CustomVSyncInterval==120);
+var fpsOverOff=EmbeddedGraphicsSettings.Parse("{\"vsync\":false,\"vsyncFps\":90}").Apply(new());
+Check(fpsOverOff.VSyncMode==VSyncMode.Custom && fpsOverOff.CustomVSyncInterval==90);
+var fpsBeforeOn=EmbeddedGraphicsSettings.Parse("{\"vsyncFps\":240,\"vsync\":true}").Apply(new());
+Check(fpsBeforeOn.VSyncMode==VSyncMode.Custom && fpsBeforeOn.CustomVSyncInterval==240);
+var noFps=EmbeddedGraphicsSettings.Parse("{\"vsync\":true}").Apply(new(){CustomVSyncInterval=120});
+Check(noFps.VSyncMode==VSyncMode.Switch && noFps.CustomVSyncInterval==120);
+var unbounded=EmbeddedGraphicsSettings.Parse("{\"vsync\":false}").Apply(new());
+Check(unbounded.VSyncMode==VSyncMode.Unbounded);
+foreach(var text in new[]{"{\"vsyncFps\":29}","{\"vsyncFps\":241}","{\"vsyncFps\":\"120\"}","{\"vsyncFps\":120.5}","{\"vsyncFps\":null}"}) {
+ bool rejected=false;try{EmbeddedGraphicsSettings.Parse(text);}catch(Exception){rejected=true;}Check(rejected);
+}
 foreach(var text in new[]{"{\"aspectRatio\":-1}","{\"aspectRatio\":6}","{\"aspectRatio\":1.5}","{\"aspectRatio\":\"stretch\"}","{\"hostMemoryBudget\":1}","{\"textureRecompression\":null}","{\"showRamGraph\":true}","{\"backendThreading\":1}"}) {
  bool rejected=false;try{EmbeddedGraphicsSettings.Parse(text);}catch(Exception){rejected=true;}Check(rejected);
 }

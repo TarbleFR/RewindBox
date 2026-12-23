@@ -1,0 +1,98 @@
+# Build once per pinned upstream/LLVM/FFmpeg/toolchain change and store for 90 days.
+# Immune to GitHub Actions' 10 GiB repository cache eviction pool.
+# Consumed and cryptographically authenticated by rpcs3-core610.yml so Core builds
+# never recompile LLVM 22 (~30 min) or FFmpeg 8.1.1 (~3 min) on cache eviction.
+name: RPCS3 Static Dependencies (LLVM 22 + FFmpeg 8.1.1)
+run-name: "RPCS3 Static Dependencies • ${{ github.sha }}"
+'on':
+  push:
+    branches: [Claude]
+    paths:
+      - '.github/workflows/rpcs3-static-deps.yml'
+      - 'build-utils/rpcs3/build_rpcs3_static_deps.py'
+      - 'build-utils/rpcs3/llvm-aarch64-ghc-emergency-spill.patch'
+      - 'build-utils/apply_rpcs3_llvm_patch.py'
+  workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: Exact full commit SHA, equal to the selected workflow ref
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: rewindbox-rpcs3-static-deps-${{ github.sha }}
+  cancel-in-progress: false
+env:
+  HOMEBREW_NO_AUTO_UPDATE: '1'
+jobs:
+  static-deps:
+    if: ${{ github.repository == 'TarbleFR/RewindBox' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[rpcs3-static-deps-build]')) }}
+    name: Build pinned iOS arm64 LLVM 22 and FFmpeg 8.1.1
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: Bind request to exact commit SHA
+        shell: bash
+        env:
+          CANDIDATE_SHA: ${{ inputs.candidate_sha || github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$CANDIDATE_SHA" == "$GITHUB_SHA" ]]
+      - name: Checkout immutable source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          fetch-tags: false
+          persist-credentials: false
+      - name: Select Xcode 26.3
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '26.3'
+      - name: Restore Homebrew download cache
+        id: homebrew-cache
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: ~/Library/Caches/Homebrew/downloads
+          key: rpcs3-brew-downloads-macos15-llvm22-v1
+      - name: Provision required host tools (ninja, cmake, llvm@22)
+        shell: bash
+        run: |
+          set -euo pipefail
+          for formula in ninja cmake llvm@22; do
+            brew list --versions "$formula" >/dev/null 2>&1 || brew install "$formula"
+          done
+      - name: Build and smoke-test static iOS arm64 LLVM 22 and FFmpeg 8.1.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUILD_JOBS="$(sysctl -n hw.ncpu)"
+          export BUILD_JOBS
+          python3 build-utils/rpcs3/build_rpcs3_static_deps.py \
+            --work-root "$RUNNER_TEMP/rpcs3-static-deps-work" \
+            --output "$PWD/dist/rpcs3-static-deps"
+      - name: Upload authenticated 90-day static dependency bundle
+        uses: ./.github/actions/upload-protected-artifact
+        with:
+          name: RPCS3-static-deps-${{ github.sha }}
+          path: dist/rpcs3-static-deps/
+          if-no-files-found: error
+          retention-days: 90
+      - name: Preserve logs on failure
+        if: failure()
+        uses: ./.github/actions/upload-protected-artifact
+        with:
+          name: RPCS3-static-deps-failure-${{ github.sha }}
+          path: dist/rpcs3-static-deps/logs/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Preserve Homebrew download cache
+        if: always() && steps.homebrew-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ~/Library/Caches/Homebrew/downloads
+          key: rpcs3-brew-downloads-macos15-llvm22-v1

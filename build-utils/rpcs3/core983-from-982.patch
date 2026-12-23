@@ -1,0 +1,2134 @@
+diff --git a/rpcs3/Emu/RSX/Common/texture_cache.cpp b/rpcs3/Emu/RSX/Common/texture_cache.cpp
+index 3850962..74107c8 100644
+--- a/rpcs3/Emu/RSX/Common/texture_cache.cpp
++++ b/rpcs3/Emu/RSX/Common/texture_cache.cpp
+@@ -547,6 +547,7 @@ namespace rsx
+ 		prehash_bypass = false;
+ 		validated_frame = 0;
+ 		clean_frames = 0;
++		ios_ever_changed = false;
+ #endif
+ 	}
+ 
+@@ -798,6 +799,20 @@ namespace rsx
+ 			return true;
+ 		}
+ 
++		// Core 983: proven-static hashed textures (!ios_ever_changed && clean_frames >= 4) revalidate on a
++		// deterministic staggered 4-frame cadence. Any memory mutation epoch, prehash_bypass, or mismatch forces
++		// an immediate full hash; validated_frame is NOT bumped on skip so the 4-frame bound is strict.
++		if (epoch && !prehash_bypass && !ios_ever_changed && clean_frames >= 4 &&
++			validated_frame != 0 && cur_frame > validated_frame && (cur_frame - validated_frame) < 4u &&
++			rpcs3::ios::texture_validation::cross_frame_static_skip_allowed(validated_epoch) &&
++			(((cur_frame + (get_section_base() >> 12)) & 3u) != 0u))
++		{
++			validated_epoch = epoch;
++			rpcs3::ios::texture_validation::epoch_skips.fetch_add(1, std::memory_order_relaxed);
++			rpcs3::ios::texture_validation::epoch_skip_bytes.fetch_add(get_confirmed_range().length(), std::memory_order_relaxed);
++			return true;
++		}
++
+ 		// CELL581_TEXTURE_PREHASH: a completed hash of this range taken in this epoch,
+ 		// unless an RSX write inside the epoch revalidates the section.
+ 		u64 hash = 0;
+@@ -862,6 +877,7 @@ namespace rsx
+ 		}
+ 		else
+ 		{
++			ios_ever_changed = true;
+ 			validated_frame = 0;
+ 			clean_frames = 0;
+ 		}
+diff --git a/rpcs3/Emu/RSX/Common/texture_cache_utils.h b/rpcs3/Emu/RSX/Common/texture_cache_utils.h
+index 7238cdc..c8d3070 100644
+--- a/rpcs3/Emu/RSX/Common/texture_cache_utils.h
++++ b/rpcs3/Emu/RSX/Common/texture_cache_utils.h
+@@ -1044,6 +1044,7 @@ namespace rsx
+ 		// Core 982: last frame in which mem_hash was confirmed and count of consecutive distinct clean frames.
+ 		mutable u64 validated_frame = 0;
+ 		mutable u16 clean_frames = 0;
++		mutable bool ios_ever_changed = false;
+ #endif
+ 
+ 		bool locked = false;
+diff --git a/rpcs3/Emu/RSX/Metal/MTLAPI.h b/rpcs3/Emu/RSX/Metal/MTLAPI.h
+index d41c392..406f993 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLAPI.h
++++ b/rpcs3/Emu/RSX/Metal/MTLAPI.h
+@@ -522,6 +522,7 @@ namespace mtl
+ 	// multiple of texture_buffer_alignment(device, format).
+ 	object new_texture_buffer(const object& buffer, pixel_format format, u64 offset, u64 length);
+ 	u64 texture_buffer_alignment(const object& device, pixel_format format);
++	u64 buffer_gpu_address(const object& buffer) noexcept;
+ 	void* buffer_contents(const object& buffer);
+ 	u64 buffer_length(const object& buffer);
+ 
+@@ -532,17 +533,25 @@ namespace mtl
+ 	object new_texture_view(const object& texture, const texture_view_descriptor& descriptor);
+ 	void texture_replace_region(const object& texture, const region& area, u32 level, u32 slice, const void* bytes, u32 bytes_per_row, u32 bytes_per_image);
+ 	void texture_get_bytes(const object& texture, void* bytes, u32 bytes_per_row, u32 bytes_per_image, const region& area, u32 level, u32 slice);
++	u64 texture_resource_id(const object& texture) noexcept;
+ 	size3 texture_size(const object& texture);
+ 	pixel_format texture_format(const object& texture);
+ 
+ 	// Samplers (created usable from argument tables).
+ 	object new_sampler(const object& device, const sampler_descriptor& descriptor);
++	u64 sampler_resource_id(const object& sampler) noexcept;
+ 
+ 	// Argument tables: resources are bound by GPU address or resource ID and captured at each draw.
+ 	object new_argument_table(const object& device, u32 max_buffers, u32 max_textures, u32 max_samplers);
+ 	void table_set_buffer(const object& table, const object& buffer, u64 offset, u32 index);
++	void table_set_address(const object& table, u64 gpu_address, u32 index);
+ 	void table_set_texture(const object& table, const object& texture, u32 index);
++	void table_set_texture_id(const object& table, u64 resource_id, u32 index);
+ 	void table_set_sampler(const object& table, const object& sampler, u32 index);
++	void table_set_sampler_id(const object& table, u64 resource_id, u32 index);
++
++	// Core 983: avoid allocating NSString encoder/command-buffer labels on hot paths unless debug output is enabled.
++	void set_debug_labels_enabled(bool enabled) noexcept;
+ 
+ 	// The Metal 4 compiler. A failure returns an empty object and fills error.
+ 	object new_compiler(const object& device);
+@@ -575,6 +584,8 @@ namespace mtl
+ 	void draw_primitives(const object& encoder, primitive_type type, u32 vertex_start, u32 vertex_count, u32 instance_count = 1);
+ 	void draw_indexed_primitives(const object& encoder, primitive_type type, u32 index_count, index_type indices, const object& index_buffer,
+ 		u64 index_offset, u64 index_length, u32 instance_count = 1);
++	void draw_indexed_primitives_address(const object& encoder, primitive_type type, u32 index_count, index_type indices,
++		u64 index_gpu_address, u64 index_length, u32 instance_count = 1);
+ 
+ 	// Compute command encoders: the Metal 4 home of copies and fills.
+ 	object begin_compute(const object& command_buffer, std::string_view label = {});
+diff --git a/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm b/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
+index 4e7bfe4..8326a6d 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
++++ b/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
+@@ -21,6 +21,7 @@
+ 
+ #include <algorithm>
+ #include <atomic>
++#include <bit>
+ #include <cmath>
+ #include <cstring>
+ #include <dlfcn.h>
+@@ -480,6 +481,16 @@ namespace mtl
+ 		}
+ 	}
+ 
++	namespace
++	{
++		std::atomic<bool> g_debug_labels_enabled{false};
++	}
++
++	void set_debug_labels_enabled(bool enabled) noexcept
++	{
++		g_debug_labels_enabled.store(enabled, std::memory_order_relaxed);
++	}
++
+ 	RBX_METAL4 void begin_command_buffer(const object& command_buffer, const object& allocator, std::string_view label)
+ 	{
+ 		@autoreleasepool
+@@ -492,7 +503,7 @@ namespace mtl
+ 			{
+ 				const id<MTL4CommandBuffer> buffer = as<id<MTL4CommandBuffer>>(command_buffer);
+ 				[buffer beginCommandBufferWithAllocator:as<id<MTL4CommandAllocator>>(allocator)];
+-				if (!label.empty())
++				if (g_debug_labels_enabled.load(std::memory_order_relaxed) && !label.empty())
+ 				{
+ 					buffer.label = string(label);
+ 				}
+@@ -971,21 +982,55 @@ namespace mtl
+ 		}
+ 	}
+ 
++	RBX_METAL4 u64 buffer_gpu_address(const object& buffer) noexcept
++	{
++		return buffer ? as<id<MTLBuffer>>(buffer).gpuAddress : 0;
++	}
++
++	RBX_METAL4 u64 texture_resource_id(const object& texture) noexcept
++	{
++		static_assert(sizeof(MTLResourceID) == sizeof(u64));
++		return texture ? std::bit_cast<u64>(as<id<MTLTexture>>(texture).gpuResourceID) : 0;
++	}
++
++	RBX_METAL4 u64 sampler_resource_id(const object& sampler) noexcept
++	{
++		static_assert(sizeof(MTLResourceID) == sizeof(u64));
++		return sampler ? std::bit_cast<u64>(as<id<MTLSamplerState>>(sampler).gpuResourceID) : 0;
++	}
++
+ 	RBX_METAL4 void table_set_buffer(const object& table, const object& buffer, u64 offset, u32 index)
+ 	{
+ 		[as<id<MTL4ArgumentTable>>(table) setAddress:as<id<MTLBuffer>>(buffer).gpuAddress + offset atIndex:index];
+ 	}
+ 
++	RBX_METAL4 void table_set_address(const object& table, u64 gpu_address, u32 index)
++	{
++		[as<id<MTL4ArgumentTable>>(table) setAddress:gpu_address atIndex:index];
++	}
++
+ 	RBX_METAL4 void table_set_texture(const object& table, const object& texture, u32 index)
+ 	{
+ 		[as<id<MTL4ArgumentTable>>(table) setTexture:as<id<MTLTexture>>(texture).gpuResourceID atIndex:index];
+ 	}
+ 
++	RBX_METAL4 void table_set_texture_id(const object& table, u64 resource_id, u32 index)
++	{
++		static_assert(sizeof(MTLResourceID) == sizeof(u64));
++		[as<id<MTL4ArgumentTable>>(table) setTexture:std::bit_cast<MTLResourceID>(resource_id) atIndex:index];
++	}
++
+ 	RBX_METAL4 void table_set_sampler(const object& table, const object& sampler, u32 index)
+ 	{
+ 		[as<id<MTL4ArgumentTable>>(table) setSamplerState:as<id<MTLSamplerState>>(sampler).gpuResourceID atIndex:index];
+ 	}
+ 
++	RBX_METAL4 void table_set_sampler_id(const object& table, u64 resource_id, u32 index)
++	{
++		static_assert(sizeof(MTLResourceID) == sizeof(u64));
++		[as<id<MTL4ArgumentTable>>(table) setSamplerState:std::bit_cast<MTLResourceID>(resource_id) atIndex:index];
++	}
++
+ 	RBX_METAL4 object new_compiler(const object& device)
+ 	{
+ 		return new_compiler(device, object{});
+@@ -1495,7 +1540,7 @@ namespace mtl
+ 				desc.defaultRasterSampleCount = descriptor.default_raster_sample_count;
+ 
+ 				const id<MTL4RenderCommandEncoder> encoder = [as<id<MTL4CommandBuffer>>(command_buffer) renderCommandEncoderWithDescriptor:desc];
+-				if (encoder && !label.empty())
++				if (encoder && g_debug_labels_enabled.load(std::memory_order_relaxed) && !label.empty())
+ 				{
+ 					encoder.label = string(label);
+ 				}
+@@ -1612,6 +1657,14 @@ namespace mtl
+ 			indexBufferLength:index_length instanceCount:instance_count];
+ 	}
+ 
++	RBX_METAL4 void draw_indexed_primitives_address(const object& encoder, primitive_type type, u32 index_count, index_type indices,
++		u64 index_gpu_address, u64 index_length, u32 instance_count)
++	{
++		[as<id<MTL4RenderCommandEncoder>>(encoder) drawIndexedPrimitives:static_cast<MTLPrimitiveType>(type) indexCount:index_count
++			indexType:static_cast<MTLIndexType>(indices) indexBuffer:index_gpu_address
++			indexBufferLength:index_length instanceCount:instance_count];
++	}
++
+ 	RBX_METAL4 object begin_compute(const object& command_buffer, std::string_view label)
+ 	{
+ 		@autoreleasepool
+@@ -1623,7 +1676,7 @@ namespace mtl
+ 			@try
+ 			{
+ 				const id<MTL4ComputeCommandEncoder> encoder = [as<id<MTL4CommandBuffer>>(command_buffer) computeCommandEncoder];
+-				if (encoder && !label.empty())
++				if (encoder && g_debug_labels_enabled.load(std::memory_order_relaxed) && !label.empty())
+ 				{
+ 					encoder.label = string(label);
+ 				}
+diff --git a/rpcs3/Emu/RSX/Metal/MTLDataHeap.h b/rpcs3/Emu/RSX/Metal/MTLDataHeap.h
+index bb306e9..afe9a8f 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLDataHeap.h
++++ b/rpcs3/Emu/RSX/Metal/MTLDataHeap.h
+@@ -20,6 +20,7 @@ namespace mtl
+ 	{
+ 	public:
+ 		object buffer;
++		u64 gpu_address = 0;
+ 
+ 		// Called with the requested size when an allocation would reach memory in use by the GPU. Returns true
+ 		// once the whole heap is free again (the renderer submitted its work and waited for it).
+@@ -29,6 +30,7 @@ namespace mtl
+ 		{
+ 			init(size, name, guard);
+ 			buffer = new_buffer(device, size, storage_mode::shared);
++			gpu_address = buffer_gpu_address(buffer);
+ 			m_host = static_cast<u8*>(buffer_contents(buffer));
+ 			ensure(m_host, "Metal ring buffer allocation failed");
+ 		}
+@@ -36,6 +38,7 @@ namespace mtl
+ 		void destroy()
+ 		{
+ 			buffer.reset();
++			gpu_address = 0;
+ 			m_host = nullptr;
+ 		}
+ 
+diff --git a/rpcs3/Emu/RSX/Metal/MTLDraw.cpp b/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
+index ae93749..1da9faf 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
+@@ -158,82 +158,81 @@ fragment clear_out_4 clear_fragment_4(constant clear_params& p [[buffer(0)]]) {
+ 	}
+ 
+ #ifdef RPCS3_IOS
+-	rpcs3::ios::rt_readonly954::state make_readonly_base_state(bool is_depth)
++	struct draw_plane_writes
+ 	{
++		bool depth = true;
++		bool stencil = true;
++		bool color = true;
++	};
++
++	// Core 983: direct single-pass write-reachability check over rsx::method_registers matching
++	// IOSRenderTargetReadOnly954 bit-for-bit without allocating/zeroing multiple state structs per draw.
++	draw_plane_writes compute_draw_plane_writes() noexcept
++	{
++		namespace ro = rpcs3::ios::rt_readonly954;
+ 		const auto& regs = rsx::method_registers;
+-		rpcs3::ios::rt_readonly954::state st{};
+-		st.is_depth = is_depth;
+-		st.depth_test = regs.depth_test_enabled();
+-		st.depth_write = regs.depth_write_enabled();
+-		if (st.depth_test) st.depth_func = static_cast<u32>(regs.depth_func());
+-		st.stencil_test = regs.stencil_test_enabled();
+-		st.two_sided_stencil = regs.two_sided_stencil_test_enabled();
+-		if (st.stencil_test)
+-		{
+-			st.front_stencil_func = static_cast<u32>(regs.stencil_func());
+-			st.front_stencil_mask = regs.stencil_mask();
+-			st.front_sfail = static_cast<u32>(regs.stencil_op_fail());
+-			st.front_zfail = static_cast<u32>(regs.stencil_op_zfail());
+-			st.front_zpass = static_cast<u32>(regs.stencil_op_zpass());
+-			if (st.two_sided_stencil)
+-			{
+-				st.back_stencil_func = static_cast<u32>(regs.back_stencil_func());
+-				st.back_stencil_mask = regs.back_stencil_mask();
+-				st.back_sfail = static_cast<u32>(regs.back_stencil_op_fail());
+-				st.back_zfail = static_cast<u32>(regs.back_stencil_op_zfail());
+-				st.back_zpass = static_cast<u32>(regs.back_stencil_op_zpass());
++		const bool is_polygon = regs.current_draw_clause.primitive >= rsx::primitive_type::triangles;
++		const bool cull_on = is_polygon && regs.cull_face_enabled();
++		const u32 cull_face = cull_on ? static_cast<u32>(regs.cull_face_mode()) : ro::cull_back;
++		if (cull_on && cull_face == ro::cull_front_and_back) [[unlikely]]
++		{
++			return { false, false, false };
++		}
++
++		const bool front_active = !(cull_on && cull_face == ro::cull_front);
++		const bool back_active = !(cull_on && cull_face == ro::cull_back);
++		const bool depth_test = regs.depth_test_enabled();
++		const u32 depth_func = depth_test ? static_cast<u32>(regs.depth_func()) : ro::cmp_always;
++		const bool depth_pass = !depth_test || (depth_func != ro::cmp_never);
++		const bool stencil_test = regs.stencil_test_enabled();
++		const bool two_sided = regs.two_sided_stencil_test_enabled();
++		const u32 front_fn = stencil_test ? static_cast<u32>(regs.stencil_func()) : ro::cmp_always;
++		const u32 back_fn = (stencil_test && two_sided) ? static_cast<u32>(regs.back_stencil_func()) : front_fn;
++		const bool f_st_pass = !stencil_test || (front_fn != ro::cmp_never);
++		const bool b_st_pass = !stencil_test || (back_fn != ro::cmp_never);
++		const bool any_st_pass = (front_active && f_st_pass) || (back_active && b_st_pass);
++
++		const bool depth_write = depth_test && regs.depth_write_enabled() && depth_pass && any_st_pass;
++
++		bool stencil_write = false;
++		if (stencil_test)
++		{
++			const bool depth_fail = depth_test && (depth_func != ro::cmp_always);
++			const u32 f_mask = regs.stencil_mask();
++			const u32 f_sf = static_cast<u32>(regs.stencil_op_fail());
++			const u32 f_zf = static_cast<u32>(regs.stencil_op_zfail());
++			const u32 f_zp = static_cast<u32>(regs.stencil_op_zpass());
++			if (!two_sided)
++			{
++				stencil_write = ro::face_can_write_stencil(front_active || back_active, front_fn, f_mask, f_sf, f_zf, f_zp, depth_fail, depth_pass);
++			}
++			else
++			{
++				const bool fw = ro::face_can_write_stencil(front_active, front_fn, f_mask, f_sf, f_zf, f_zp, depth_fail, depth_pass);
++				const bool bw = ro::face_can_write_stencil(back_active, back_fn, regs.back_stencil_mask(),
++					static_cast<u32>(regs.back_stencil_op_fail()), static_cast<u32>(regs.back_stencil_op_zfail()),
++					static_cast<u32>(regs.back_stencil_op_zpass()), depth_fail, depth_pass);
++				stencil_write = fw || bw;
+ 			}
+ 		}
+-		const bool is_polygon = regs.current_draw_clause.primitive >= rsx::primitive_type::triangles;
+-		st.cull_enabled = is_polygon && regs.cull_face_enabled();
+-		if (st.cull_enabled) st.cull_face = static_cast<u32>(regs.cull_face_mode());
+-		return st;
+-	}
+-#endif
+ 
+-	bool draw_is_depth_plane_read_only()
+-	{
+-#ifdef RPCS3_IOS
+-		auto st = make_readonly_base_state(true);
+-		if (rpcs3::ios::rt_readonly954::is_attachment_read_only(st))
++		bool color_write = false;
++		if (depth_pass && any_st_pass)
+ 		{
+-			return true;
++			const u32 target_mask = regs.surface_color_target_mask();
++			for (int ci = 0; ci < 4; ++ci)
++			{
++				if ((target_mask & (1u << ci)) && regs.color_write_enabled(ci))
++				{
++					color_write = true;
++					break;
++				}
++			}
+ 		}
+-		st.stencil_test = false;
+-		return rpcs3::ios::rt_readonly954::is_attachment_read_only(st);
+-#else
+-		return false;
+-#endif
+-	}
+ 
+-	bool draw_is_stencil_plane_read_only()
+-	{
+-#ifdef RPCS3_IOS
+-		auto st = make_readonly_base_state(true);
+-		st.depth_write = false;
+-		return rpcs3::ios::rt_readonly954::is_attachment_read_only(st);
+-#else
+-		return false;
+-#endif
++		return { depth_write, stencil_write, color_write };
+ 	}
+-
+-	bool draw_is_color_read_only()
+-	{
+-#ifdef RPCS3_IOS
+-		auto st = make_readonly_base_state(false);
+-		const auto& regs = rsx::method_registers;
+-		st.color_target_mask = regs.surface_color_target_mask();
+-		u32 cw = 0;
+-		for (int ci = 0; ci < 4; ++ci)
+-		{
+-			if ((st.color_target_mask & (1u << ci)) && regs.color_write_enabled(ci)) cw |= (1u << ci);
+-		}
+-		st.color_write_mask = cw;
+-		return rpcs3::ios::rt_readonly954::is_attachment_read_only(st);
+-#else
+-		return false;
+ #endif
+-	}
+ }
+ 
+ void MTLGSRender::begin()
+@@ -353,12 +352,6 @@ void MTLGSRender::prepare_rtts(rsx::framebuffer_creation_context context)
+ 		m_commands.collect();
+ 		invalidate_environment();
+ 		m_render_pass_dirty = true;
+-		m_depth_plane_written_in_pass = false;
+-		m_stencil_plane_written_in_pass = false;
+-		m_color_written_in_pass = false;
+-		m_depth_plane_sampled_directly_in_pass = false;
+-		m_stencil_plane_sampled_directly_in_pass = false;
+-		m_color_sampled_directly_in_pass = false;
+ #ifdef RPCS3_IOS
+ 		ios_on_submit();
+ 		rpcs3::ios::deferred_commit::submits.fetch_add(1, std::memory_order_relaxed);
+@@ -477,6 +470,8 @@ void MTLGSRender::prepare_rtts(rsx::framebuffer_creation_context context)
+ 	}
+ 
+ 	m_draw_buffers_stale = false;
++	m_cached_attachment_layout = compute_attachment_layout();
++	m_attachment_layout_valid = true;
+ 	m_render_pass_dirty = true;
+ 
+ 	// As VKGSRender::set_scissor: the scissor changes only when get_scissor recomputed it.
+@@ -488,7 +483,7 @@ void MTLGSRender::prepare_rtts(rsx::framebuffer_creation_context context)
+ 	on_framebuffer_layout_updated();
+ }
+ 
+-mtl::attachment_layout MTLGSRender::current_attachment_layout() const
++mtl::attachment_layout MTLGSRender::compute_attachment_layout() const
+ {
+ 	mtl::attachment_layout layout{};
+ 	for (u8 index : m_draw_buffers)
+@@ -523,6 +518,11 @@ mtl::attachment_layout MTLGSRender::current_attachment_layout() const
+ 	return layout;
+ }
+ 
++mtl::attachment_layout MTLGSRender::current_attachment_layout() const
++{
++	return m_attachment_layout_valid ? m_cached_attachment_layout : compute_attachment_layout();
++}
++
+ void MTLGSRender::open_render_pass(bool /*vertex_reads_gpu*/)
+ {
+ 	if (!m_render_pass_dirty && m_commands.kind() == mtl::command_context::encoder_kind::render &&
+@@ -582,12 +582,6 @@ void MTLGSRender::open_render_pass(bool /*vertex_reads_gpu*/)
+ 	m_commands.begin_render(pass, ++m_render_pass_serial, "RSX pass", false);
+ 	m_render_pass_dirty = false;
+ 	m_encoder_state_dirty = true;
+-	m_depth_plane_written_in_pass = false;
+-	m_stencil_plane_written_in_pass = false;
+-	m_color_written_in_pass = false;
+-	m_depth_plane_sampled_directly_in_pass = m_pending_depth_plane_direct_sample;
+-	m_stencil_plane_sampled_directly_in_pass = m_pending_stencil_plane_direct_sample;
+-	m_color_sampled_directly_in_pass = m_pending_color_direct_sample;
+ 	m_bound_state.reset();
+ 	m_vertex_table_cache.reset();
+ 	m_fragment_table_cache.reset();
+@@ -921,7 +915,9 @@ void MTLGSRender::load_texture_env()
+ 			continue;
+ 		}
+ 
+-		m_fs_sampler_handles[i] = get_sampler(desc);
++		const auto& smp = get_sampler(desc);
++		m_fs_sampler_handles[i] = smp.handle;
++		m_fs_sampler_ids[i] = smp.resource_id;
+ 		m_fs_sampler_keys[i] = key;
+ 	}
+ 
+@@ -1020,14 +1016,16 @@ void MTLGSRender::load_texture_env()
+ 			continue;
+ 		}
+ 
+-		m_vs_sampler_handles[i] = get_sampler(desc);
++		const auto& smp = get_sampler(desc);
++		m_vs_sampler_handles[i] = smp.handle;
++		m_vs_sampler_ids[i] = smp.resource_id;
+ 		m_vs_sampler_keys[i] = key;
+ 	}
+ 
+ 	m_samplers_dirty.store(false);
+ }
+ 
+-const mtl::object& MTLGSRender::get_sampler(mtl::sampler_descriptor desc)
++const MTLGSRender::sampler_entry& MTLGSRender::get_sampler(mtl::sampler_descriptor desc)
+ {
+ 	if (desc.lod_bias != 0.f && !m_device_info.sampler_lod_bias)
+ 	{
+@@ -1041,8 +1039,9 @@ const mtl::object& MTLGSRender::get_sampler(mtl::sampler_descriptor desc)
+ 	auto [it, inserted] = m_sampler_pool.try_emplace(key);
+ 	if (inserted)
+ 	{
+-		it->second = mtl::new_sampler(m_device, desc);
+-		ensure(it->second, "Metal: sampler creation failed");
++		it->second.handle = mtl::new_sampler(m_device, desc);
++		ensure(it->second.handle, "Metal: sampler creation failed");
++		it->second.resource_id = mtl::sampler_resource_id(it->second.handle);
+ 		mtl::get_texture_counters().samplers_created++;
+ 	}
+ 	return it->second;
+@@ -1081,57 +1080,74 @@ mtl::image_view* MTLGSRender::snapshot_if_attachment(mtl::image_view* view, bool
+ 	}
+ 	// M4 end
+ 
+-	// Core 969 (Axis C) + Core 971 + Core 979 (port of VK REWINDBOX_STENCIL_ONLY_WRITE_962 / 965):
+-	// TBDR read-only direct sampling for depth-stencil attachments per-plane. Stencil-only writes (depth_plane_ro)
+-	// while sampling ONLY the depth plane (!samples_stencil) stay in the open TBDR pass with zero snapshot copy.
+-	if (attached_ds)
++	// Core 983: ALWAYS sample bound attachments (including Depth32Float_Stencil8) through a pooled snapshot.
++	// On Apple Silicon TBDR, sampling a live Depth32Float_Stencil8 attachment with store_action::store
++	// (or simultaneous stencil writes) causes 16x16 hardware tile aliasing (GTA V Snow checkerboard/stripes).
++	// For depth-only reads (!samples_stencil), key the pool hit on depth_write_generation() so one snapshot copy
++	// serves all subsequent stencil-only-write deferred passes with zero copies, zero pass splits, and zero aliasing.
++	const u64 source_uid = source->uid();
++	const u64 source_gen = source->write_generation();
++	const u64 source_depth_gen = source->depth_write_generation();
++	const bool depth_only_match = attached_ds && !samples_stencil;
++
++	mtl::image* copy = nullptr;
++	usz existing_draw_idx = umax;
++	bool need_refresh_existing = false;
++	for (usz i = 0; i < m_draw_snapshots.size(); ++i)
+ 	{
+-		const bool depth_plane_ro = draw_is_depth_plane_read_only();
+-		const bool stencil_plane_ro = draw_is_stencil_plane_read_only();
+-		if (depth_plane_ro && (!samples_stencil || stencil_plane_ro))
++		if (m_draw_snapshots[i].source == source)
+ 		{
+-			if (m_commands.kind() == mtl::command_context::encoder_kind::render &&
+-				(m_depth_plane_written_in_pass || (samples_stencil && m_stencil_plane_written_in_pass)))
+-			{
+-				m_commands.end_encoder();
+-				m_render_pass_dirty = true;
+-			}
+-			m_pending_depth_plane_direct_sample = true;
+-			if (samples_stencil)
++			existing_draw_idx = i;
++			copy = m_draw_snapshots[i].copy;
++			if (samples_stencil && !m_draw_snapshots[i].stencil_fresh)
+ 			{
+-				m_pending_stencil_plane_direct_sample = true;
++				need_refresh_existing = true;
+ 			}
+-			return view;
++			break;
+ 		}
+ 	}
+ 
+-	mtl::image* copy = nullptr;
+-	for (const auto& [from, to] : m_draw_snapshots)
++	if (need_refresh_existing && copy)
+ 	{
+-		if (from == source)
++		const auto full_box = mtl::texture_box::make(0, 0, 0, 0, 0, source->width(), source->height());
++		const mtl::object& enc = m_commands.compute_blit("feedback snapshot",
++			source->texture.get(), &full_box, copy->texture.get(), &full_box);
++		if (enc)
+ 		{
+-			copy = to;
+-			break;
++			mtl::copy_texture(enc, source->texture, 0, 0, { { 0, 0, 0 }, { source->width(), source->height(), 1 } },
++				copy->texture, 0, 0, {});
+ 		}
++		for (auto& entry : m_snapshot_pool)
++		{
++			if (entry.image.get() == copy)
++			{
++				entry.source_uid = source_uid;
++				entry.source_gen = source_gen;
++				entry.source_depth_gen = source_depth_gen;
++				entry.last_used = ++m_snapshot_use_clock;
++				break;
++			}
++		}
++		m_draw_snapshots[existing_draw_idx].stencil_fresh = true;
++		mtl::get_texture_counters().feedback_snapshots++;
+ 	}
+-
+-	if (!copy)
++	else if (!copy)
+ 	{
+-		const u64 source_uid = source->uid();
+-		const u64 source_gen = source->write_generation();
+ 		usz matched_idx = umax;
+ 		u64 oldest_used = umax;
+ 		bool need_copy = true;
++		bool stencil_fresh = true;
+ 
+ 		const auto in_draw_use = [&](const mtl::image* img)
+ 		{
+ 			return std::any_of(m_draw_snapshots.begin(), m_draw_snapshots.end(), [&](const auto& entry)
+ 			{
+-				return entry.second == img;
++				return entry.copy == img;
+ 			});
+ 		};
+ 
+-		// First try an exact (uid, write_generation) snapshot hit already holding up-to-date contents.
++		// First try an exact pool hit: (uid, depth_write_generation) when attached_ds && !samples_stencil,
++		// otherwise full (uid, write_generation).
+ 		for (usz idx = 0; idx < m_snapshot_pool.size(); ++idx)
+ 		{
+ 			const auto& entry = m_snapshot_pool[idx];
+@@ -1139,13 +1155,17 @@ mtl::image_view* MTLGSRender::snapshot_if_attachment(mtl::image_view* view, bool
+ 			{
+ 				continue;
+ 			}
+-			if (entry.source_uid == source_uid && entry.source_gen == source_gen &&
++			const bool gen_match = depth_only_match
++				? (entry.source_depth_gen == source_depth_gen)
++				: (entry.source_gen == source_gen);
++			if (entry.source_uid == source_uid && gen_match &&
+ 				entry.image->format() == source->format() && entry.image->width() == source->width() &&
+ 				entry.image->height() == source->height())
+ 			{
+ 				matched_idx = idx;
+ 				copy = entry.image.get();
+ 				need_copy = false;
++				stencil_fresh = (entry.source_gen == source_gen);
+ 				break;
+ 			}
+ 		}
+@@ -1190,6 +1210,7 @@ mtl::image_view* MTLGSRender::snapshot_if_attachment(mtl::image_view* view, bool
+ 			entry.image = std::move(created);
+ 			entry.source_uid = source_uid;
+ 			entry.source_gen = source_gen;
++			entry.source_depth_gen = source_depth_gen;
+ 			entry.last_used = ++m_snapshot_use_clock;
+ 			copy = entry.image.get();
+ 			matched_idx = m_snapshot_pool.size();
+@@ -1197,8 +1218,12 @@ mtl::image_view* MTLGSRender::snapshot_if_attachment(mtl::image_view* view, bool
+ 		}
+ 		else
+ 		{
+-			m_snapshot_pool[matched_idx].source_uid = source_uid;
+-			m_snapshot_pool[matched_idx].source_gen = source_gen;
++			if (need_copy)
++			{
++				m_snapshot_pool[matched_idx].source_uid = source_uid;
++				m_snapshot_pool[matched_idx].source_gen = source_gen;
++				m_snapshot_pool[matched_idx].source_depth_gen = source_depth_gen;
++			}
+ 			m_snapshot_pool[matched_idx].last_used = ++m_snapshot_use_clock;
+ 		}
+ 
+@@ -1214,9 +1239,10 @@ mtl::image_view* MTLGSRender::snapshot_if_attachment(mtl::image_view* view, bool
+ 				mtl::copy_texture(enc, source->texture, 0, 0, { { 0, 0, 0 }, { source->width(), source->height(), 1 } },
+ 					copy->texture, 0, 0, {});
+ 			}
++			stencil_fresh = true;
+ 			mtl::get_texture_counters().feedback_snapshots++;
+ 		}
+-		m_draw_snapshots.emplace_back(source, copy);
++		m_draw_snapshots.push_back({ source, copy, stencil_fresh });
+ 	}
+ 
+ 	// The same view (format, swizzle, aspect) of the copy.
+@@ -1244,9 +1270,6 @@ void MTLGSRender::prepare_texture_bindings()
+ 	m_fs_stencil_views = {};
+ 	m_vs_views = {};
+ 	m_frag_depth_view = nullptr;
+-	m_pending_depth_plane_direct_sample = false;
+-	m_pending_stencil_plane_direct_sample = false;
+-	m_pending_color_direct_sample = false;
+ 
+ 	for (u32 textures_ref = current_fp_metadata.referenced_textures_mask; textures_ref; textures_ref &= textures_ref - 1)
+ 	{
+@@ -1365,7 +1388,7 @@ std::pair<bool, bool> MTLGSRender::bind_textures_cached()
+ 	bool fs_changed = false;
+ 
+ 	const auto set_tex = [&](const mtl::object& table, table_slot_cache& cache, u32 slot, const mtl::object& tex,
+-		const void* root_tex, u64 stage, bool& stage_changed)
++		u64 tex_id, const void* root_tex, u64 stage, bool& stage_changed)
+ 	{
+ 		const void* ptr = tex.get();
+ 		if (slot < mtl::max_texture_slots)
+@@ -1380,11 +1403,18 @@ std::pair<bool, bool> MTLGSRender::bind_textures_cached()
+ 		{
+ 			m_commands.use_render_texture(root_tex, stage);
+ 		}
+-		mtl::table_set_texture(table, tex, slot);
++		if (tex_id)
++		{
++			mtl::table_set_texture_id(table, tex_id, slot);
++		}
++		else
++		{
++			mtl::table_set_texture(table, tex, slot);
++		}
+ 		stage_changed = true;
+ 	};
+ 
+-	const auto set_smp = [&](const mtl::object& table, table_slot_cache& cache, u32 slot, const mtl::object& smp, bool& stage_changed)
++	const auto set_smp = [&](const mtl::object& table, table_slot_cache& cache, u32 slot, const mtl::object& smp, u64 smp_id, bool& stage_changed)
+ 	{
+ 		const void* ptr = smp.get();
+ 		if (slot < mtl::max_sampler_slots)
+@@ -1395,17 +1425,24 @@ std::pair<bool, bool> MTLGSRender::bind_textures_cached()
+ 			}
+ 			cache.samplers[slot] = ptr;
+ 		}
+-		mtl::table_set_sampler(table, smp, slot);
++		if (smp_id)
++		{
++			mtl::table_set_sampler_id(table, smp_id, slot);
++		}
++		else
++		{
++			mtl::table_set_sampler(table, smp, slot);
++		}
+ 		stage_changed = true;
+ 	};
+ 
+-	const auto null_for = [&](rsx::texture_dimension_extended dimension) -> const mtl::object&
++	const auto null_index_for = [](rsx::texture_dimension_extended dimension) -> u32
+ 	{
+ 		switch (dimension)
+ 		{
+-		case rsx::texture_dimension_extended::texture_dimension_cubemap: return m_null_textures[2];
+-		case rsx::texture_dimension_extended::texture_dimension_3d: return m_null_textures[3];
+-		default: return m_null_textures[1];
++		case rsx::texture_dimension_extended::texture_dimension_cubemap: return 2;
++		case rsx::texture_dimension_extended::texture_dimension_3d: return 3;
++		default: return 1;
+ 		}
+ 	};
+ 
+@@ -1422,14 +1459,17 @@ std::pair<bool, bool> MTLGSRender::bind_textures_cached()
+ 		const bool shadow = !!(current_fragment_program.texture_state.shadow_textures & (1 << i));
+ 		if (const u32 slot = slots.fragment_texture_slot(location); slot != umax)
+ 		{
+-			const mtl::object& tex_obj = view ? view->handle() :
+-				(shadow ? m_null_depth_texture : null_for(current_fragment_program.get_texture_dimension(i)));
++			const u32 null_idx = null_index_for(current_fragment_program.get_texture_dimension(i));
++			const mtl::object& tex_obj = view ? view->handle() : (shadow ? m_null_depth_texture : m_null_textures[null_idx]);
++			const u64 tex_id = view ? view->resource_id() : (shadow ? m_null_depth_texture_id : m_null_texture_ids[null_idx]);
+ 			const void* root_tex = (view && view->image()) ? view->image()->texture.get() : tex_obj.get();
+-			set_tex(m_fragment_table, m_fragment_table_cache, slot, tex_obj, root_tex, mtl::barrier_fragment, fs_changed);
++			set_tex(m_fragment_table, m_fragment_table_cache, slot, tex_obj, tex_id, root_tex, mtl::barrier_fragment, fs_changed);
+ 		}
+ 		if (const u32 slot = slots.fragment_sampler_slot(location); slot != umax)
+ 		{
+-			set_smp(m_fragment_table, m_fragment_table_cache, slot, (view && m_fs_sampler_handles[i]) ? m_fs_sampler_handles[i] : m_null_sampler, fs_changed);
++			const bool use_fs = view && m_fs_sampler_handles[i];
++			set_smp(m_fragment_table, m_fragment_table_cache, slot, use_fs ? m_fs_sampler_handles[i] : m_null_sampler,
++				use_fs ? m_fs_sampler_ids[i] : m_null_sampler_id, fs_changed);
+ 		}
+ 
+ 		if (current_fragment_program.texture_state.redirected_textures & (1 << i))
+@@ -1439,8 +1479,9 @@ std::pair<bool, bool> MTLGSRender::bind_textures_cached()
+ 			{
+ 				const auto stencil_view = m_fs_stencil_views[i];
+ 				const mtl::object& tex_obj = stencil_view ? stencil_view->handle() : m_null_stencil_texture;
++				const u64 tex_id = stencil_view ? stencil_view->resource_id() : m_null_stencil_texture_id;
+ 				const void* root_tex = (stencil_view && stencil_view->image()) ? stencil_view->image()->texture.get() : tex_obj.get();
+-				set_tex(m_fragment_table, m_fragment_table_cache, slot, tex_obj, root_tex, mtl::barrier_fragment, fs_changed);
++				set_tex(m_fragment_table, m_fragment_table_cache, slot, tex_obj, tex_id, root_tex, mtl::barrier_fragment, fs_changed);
+ 			}
+ 		}
+ 	}
+@@ -1457,13 +1498,17 @@ std::pair<bool, bool> MTLGSRender::bind_textures_cached()
+ 		const auto view = m_vs_views[i];
+ 		if (const u32 slot = slots.vertex_texture_slot(location); slot != umax)
+ 		{
+-			const mtl::object& tex_obj = view ? view->handle() : null_for(current_vertex_program.get_texture_dimension(i));
++			const u32 null_idx = null_index_for(current_vertex_program.get_texture_dimension(i));
++			const mtl::object& tex_obj = view ? view->handle() : m_null_textures[null_idx];
++			const u64 tex_id = view ? view->resource_id() : m_null_texture_ids[null_idx];
+ 			const void* root_tex = (view && view->image()) ? view->image()->texture.get() : tex_obj.get();
+-			set_tex(m_vertex_table, m_vertex_table_cache, slot, tex_obj, root_tex, mtl::barrier_vertex, vs_changed);
++			set_tex(m_vertex_table, m_vertex_table_cache, slot, tex_obj, tex_id, root_tex, mtl::barrier_vertex, vs_changed);
+ 		}
+ 		if (const u32 slot = slots.vertex_sampler_slot(location); slot != umax)
+ 		{
+-			set_smp(m_vertex_table, m_vertex_table_cache, slot, (view && m_vs_sampler_handles[i]) ? m_vs_sampler_handles[i] : m_null_sampler, vs_changed);
++			const bool use_vs = view && m_vs_sampler_handles[i];
++			set_smp(m_vertex_table, m_vertex_table_cache, slot, use_vs ? m_vs_sampler_handles[i] : m_null_sampler,
++				use_vs ? m_vs_sampler_ids[i] : m_null_sampler_id, vs_changed);
+ 		}
+ 	}
+ 
+@@ -1473,8 +1518,9 @@ std::pair<bool, bool> MTLGSRender::bind_textures_cached()
+ 		if (const u32 slot = location != umax ? slots.fragment_texture_slot(location) : umax; slot != umax)
+ 		{
+ 			const mtl::object& tex_obj = m_frag_depth_view ? m_frag_depth_view->handle() : m_null_depth_texture;
++			const u64 tex_id = m_frag_depth_view ? m_frag_depth_view->resource_id() : m_null_depth_texture_id;
+ 			const void* root_tex = (m_frag_depth_view && m_frag_depth_view->image()) ? m_frag_depth_view->image()->texture.get() : tex_obj.get();
+-			set_tex(m_fragment_table, m_fragment_table_cache, slot, tex_obj, root_tex, mtl::barrier_fragment, fs_changed);
++			set_tex(m_fragment_table, m_fragment_table_cache, slot, tex_obj, tex_id, root_tex, mtl::barrier_fragment, fs_changed);
+ 		}
+ 	}
+ 
+@@ -1741,7 +1787,9 @@ std::pair<bool, bool> MTLGSRender::bind_vertex_streams_cached(const mtl::vertex_
+ 		const u32 slot = slots.vertex_texture_slot(location);
+ 		if (slot != umax)
+ 		{
+-			const mtl::object& tex = (base != umax && window.view) ? window.view : m_null_texture_buffer;
++			const bool has_win = (base != umax && window.view);
++			const mtl::object& tex = has_win ? window.view : m_null_texture_buffer;
++			const u64 tex_id = has_win ? window.resource_id : m_null_texture_buffer_id;
+ 			const void* ptr = tex.get();
+ 			if (slot < mtl::max_texture_slots)
+ 			{
+@@ -1751,14 +1799,21 @@ std::pair<bool, bool> MTLGSRender::bind_vertex_streams_cached(const mtl::vertex_
+ 				}
+ 				m_vertex_table_cache.textures[slot] = ptr;
+ 			}
+-			mtl::table_set_texture(table, tex, slot);
++			if (tex_id)
++			{
++				mtl::table_set_texture_id(table, tex_id, slot);
++			}
++			else
++			{
++				mtl::table_set_texture(table, tex, slot);
++			}
+ 			vs_changed = true;
+ 		}
+ 	};
+ 	bind_stream(binding.vertex_buffers_location, m_persistent_window, info.persistent_window_offset);
+ 	bind_stream(binding.vertex_buffers_location + 1, m_volatile_window, info.volatile_window_offset);
+ 
+-	const auto bind_ring_slot = [&](const mtl::object& target_table, table_slot_cache& cache, u32 slot, const mtl::object& buf, usz offset, bool& stage_changed)
++	const auto bind_ring_slot = [&](const mtl::object& target_table, table_slot_cache& cache, u32 slot, const mtl::object& buf, u64 gpu_addr, usz offset, bool& stage_changed)
+ 	{
+ 		if (slot == umax)
+ 		{
+@@ -1774,16 +1829,25 @@ std::pair<bool, bool> MTLGSRender::bind_vertex_streams_cached(const mtl::vertex_
+ 			cache.buffers[slot] = ptr;
+ 			cache.buffer_offsets[slot] = offset;
+ 		}
+-		mtl::table_set_buffer(target_table, buf, offset, slot);
++		if (gpu_addr)
++		{
++			mtl::table_set_address(target_table, gpu_addr + offset, slot);
++		}
++		else
++		{
++			mtl::table_set_buffer(target_table, buf, offset, slot);
++		}
+ 		stage_changed = true;
+ 	};
+ 
+ 	const auto bind_ring = [&](const mtl::object& target_table, table_slot_cache& cache, u32 slot, ring_id ring, usz offset, bool& stage_changed)
+ 	{
+-		bind_ring_slot(target_table, cache, slot, m_rings[ring].buffer, offset, stage_changed);
++		bind_ring_slot(target_table, cache, slot, m_rings[ring].buffer, m_rings[ring].gpu_address, offset, stage_changed);
+ 	};
+ 
++	const bool use_static_push = (m_push_constants_buf == &m_static_push_constants);
+ 	const mtl::object& push_buf = m_push_constants_buf ? *m_push_constants_buf : m_rings[ring_push_constants].buffer;
++	const u64 push_addr = use_static_push ? m_static_push_constants_gpu_address : m_rings[ring_push_constants].gpu_address;
+ 
+ 	// Vertex stage buffers
+ 	bind_ring(table, m_vertex_table_cache, slots.vertex_buffer_slot(binding.vertex_buffers_location + 2), ring_vertex_layout, m_vertex_layout_offset, vs_changed);
+@@ -1797,7 +1861,7 @@ std::pair<bool, bool> MTLGSRender::bind_vertex_streams_cached(const mtl::vertex_
+ 		bind_ring(table, m_vertex_table_cache, slots.vertex_buffer_slot(binding.instanced_lut_buffer_location), ring_instancing, m_instancing_lut_offset, vs_changed);
+ 		bind_ring(table, m_vertex_table_cache, slots.vertex_buffer_slot(binding.instanced_cbuf_location), ring_instancing, m_instancing_constants_offset, vs_changed);
+ 	}
+-	bind_ring_slot(table, m_vertex_table_cache, mtl::push_constant_buffer_slot, push_buf, m_push_constants_offset, vs_changed);
++	bind_ring_slot(table, m_vertex_table_cache, mtl::push_constant_buffer_slot, push_buf, push_addr, m_push_constants_offset, vs_changed);
+ 
+ 	// Fragment stage buffers
+ 	const auto& fragment = m_fragment_prog->binding_table;
+@@ -1808,15 +1872,21 @@ std::pair<bool, bool> MTLGSRender::bind_vertex_streams_cached(const mtl::vertex_
+ 	{
+ 		bind_ring(m_fragment_table, m_fragment_table_cache, slots.fragment_buffer_slot(fragment.cbuf_location), ring_fragment_constants, m_fragment_constants_offset, fs_changed);
+ 	}
+-	bind_ring_slot(m_fragment_table, m_fragment_table_cache, mtl::push_constant_buffer_slot, push_buf, m_push_constants_offset, fs_changed);
++	bind_ring_slot(m_fragment_table, m_fragment_table_cache, mtl::push_constant_buffer_slot, push_buf, push_addr, m_push_constants_offset, fs_changed);
+ 	return { vs_changed, fs_changed };
+ }
+ 
+ const mtl::object& MTLGSRender::get_depth_stencil_state(const mtl::depth_stencil_key& key)
+ {
++	if (m_has_last_ds_key && m_last_ds_state && key == m_last_ds_key)
++	{
++		return *m_last_ds_state;
++	}
+ 	const u64 hash = rpcs3::hash_struct(key);
+ 	if (m_last_ds_state && m_last_ds_hash == hash)
+ 	{
++		m_last_ds_key = key;
++		m_has_last_ds_key = true;
+ 		return *m_last_ds_state;
+ 	}
+ 	auto [it, inserted] = m_depth_stencil_states.try_emplace(hash);
+@@ -1824,6 +1894,8 @@ const mtl::object& MTLGSRender::get_depth_stencil_state(const mtl::depth_stencil
+ 	{
+ 		it->second = mtl::new_depth_stencil_state(m_device, key.descriptor());
+ 	}
++	m_last_ds_key = key;
++	m_has_last_ds_key = true;
+ 	m_last_ds_hash = hash;
+ 	m_last_ds_state = &it->second;
+ 	return it->second;
+@@ -1969,9 +2041,6 @@ void MTLGSRender::emit_geometry(u32 sub_index)
+ 
+ 	// Uploads may have submitted (full ring): reopen the pass and reset the encoder state if needed.
+ 	open_render_pass(current_vp_metadata.referenced_textures_mask != 0);
+-	m_depth_plane_sampled_directly_in_pass = m_depth_plane_sampled_directly_in_pass || m_pending_depth_plane_direct_sample;
+-	m_stencil_plane_sampled_directly_in_pass = m_stencil_plane_sampled_directly_in_pass || m_pending_stencil_plane_direct_sample;
+-	m_color_sampled_directly_in_pass = m_color_sampled_directly_in_pass || m_pending_color_direct_sample;
+ 	const auto& encoder = m_commands.encoder();
+ 	if (!encoder)
+ 	{
+@@ -2051,17 +2120,33 @@ void MTLGSRender::emit_geometry(u32 sub_index)
+ 	{
+ 		const auto [offset, type] = *upload_info.index_info;
+ 		const u32 index_size = (type == mtl::index_type::uint16) ? 2 : 4;
+-		const auto& index_buffer = m_rings[ring_index].buffer;
++		const u64 index_addr = m_rings[ring_index].gpu_address;
+ 
+ 		if (draw_call.is_trivial_instanced_draw)
+ 		{
+-			mtl::draw_indexed_primitives(encoder, upload_info.primitive, upload_info.vertex_draw_count, type, index_buffer,
+-				offset, static_cast<u64>(upload_info.vertex_draw_count) * index_size, draw_call.pass_count());
++			if (index_addr)
++			{
++				mtl::draw_indexed_primitives_address(encoder, upload_info.primitive, upload_info.vertex_draw_count, type,
++					index_addr + offset, static_cast<u64>(upload_info.vertex_draw_count) * index_size, draw_call.pass_count());
++			}
++			else
++			{
++				mtl::draw_indexed_primitives(encoder, upload_info.primitive, upload_info.vertex_draw_count, type, m_rings[ring_index].buffer,
++					offset, static_cast<u64>(upload_info.vertex_draw_count) * index_size, draw_call.pass_count());
++			}
+ 		}
+ 		else if (draw_call.is_single_draw())
+ 		{
+-			mtl::draw_indexed_primitives(encoder, upload_info.primitive, upload_info.vertex_draw_count, type, index_buffer,
+-				offset, static_cast<u64>(upload_info.vertex_draw_count) * index_size, 1);
++			if (index_addr)
++			{
++				mtl::draw_indexed_primitives_address(encoder, upload_info.primitive, upload_info.vertex_draw_count, type,
++					index_addr + offset, static_cast<u64>(upload_info.vertex_draw_count) * index_size, 1);
++			}
++			else
++			{
++				mtl::draw_indexed_primitives(encoder, upload_info.primitive, upload_info.vertex_draw_count, type, m_rings[ring_index].buffer,
++					offset, static_cast<u64>(upload_info.vertex_draw_count) * index_size, 1);
++			}
+ 		}
+ 		else
+ 		{
+@@ -2070,8 +2155,16 @@ void MTLGSRender::emit_geometry(u32 sub_index)
+ 			for (const auto& range : subranges)
+ 			{
+ 				const auto count = get_index_count(draw_call.primitive, range.count);
+-				mtl::draw_indexed_primitives(encoder, upload_info.primitive, count, type, index_buffer,
+-					offset + static_cast<u64>(first_index) * index_size, static_cast<u64>(count) * index_size, 1);
++				if (index_addr)
++				{
++					mtl::draw_indexed_primitives_address(encoder, upload_info.primitive, count, type,
++						index_addr + offset + static_cast<u64>(first_index) * index_size, static_cast<u64>(count) * index_size, 1);
++				}
++				else
++				{
++					mtl::draw_indexed_primitives(encoder, upload_info.primitive, count, type, m_rings[ring_index].buffer,
++						offset + static_cast<u64>(first_index) * index_size, static_cast<u64>(count) * index_size, 1);
++				}
+ 				first_index += count;
+ 			}
+ 		}
+@@ -2079,26 +2172,24 @@ void MTLGSRender::emit_geometry(u32 sub_index)
+ 
+ 	m_frame_stats.draw_exec_time += m_profiler.duration();
+ 
+-	const bool writes_depth_plane = !draw_is_depth_plane_read_only();
+-	const bool writes_stencil_plane = !draw_is_stencil_plane_read_only();
+-	if (writes_depth_plane)
+-	{
+-		m_depth_plane_written_in_pass = true;
+-	}
+-	if (writes_stencil_plane)
+-	{
+-		m_stencil_plane_written_in_pass = true;
+-	}
+-	if (writes_depth_plane || writes_stencil_plane)
++#ifdef RPCS3_IOS
++	const auto plane_writes = compute_draw_plane_writes();
++	if (plane_writes.depth || plane_writes.stencil)
+ 	{
+ 		if (auto ds = std::get<1>(m_rtts.m_bound_depth_stencil))
+ 		{
+-			ds->mark_modified();
++			if (plane_writes.depth)
++			{
++				ds->mark_depth_modified();
++			}
++			else
++			{
++				ds->mark_stencil_modified();
++			}
+ 		}
+ 	}
+-	if (!draw_is_color_read_only())
++	if (plane_writes.color)
+ 	{
+-		m_color_written_in_pass = true;
+ 		for (u8 index : m_draw_buffers)
+ 		{
+ 			if (auto surface = std::get<1>(m_rtts.m_bound_render_targets[index]))
+@@ -2107,6 +2198,19 @@ void MTLGSRender::emit_geometry(u32 sub_index)
+ 			}
+ 		}
+ 	}
++#else
++	if (auto ds = std::get<1>(m_rtts.m_bound_depth_stencil))
++	{
++		ds->mark_depth_modified();
++	}
++	for (u8 index : m_draw_buffers)
++	{
++		if (auto surface = std::get<1>(m_rtts.m_bound_render_targets[index]))
++		{
++			surface->mark_modified();
++		}
++	}
++#endif
+ 
+ 	mtl::counters().draws_rendered.fetch_add(1, std::memory_order_relaxed);
+ 	m_subdraw_id++;
+@@ -2171,14 +2275,6 @@ void MTLGSRender::end()
+ 		// A barrier above encoded copies or clears: the render pass must be reopened after them.
+ 		m_render_pass_dirty = true;
+ 	}
+-	else if ((!draw_is_depth_plane_read_only() && m_depth_plane_sampled_directly_in_pass) ||
+-		(!draw_is_stencil_plane_read_only() && m_stencil_plane_sampled_directly_in_pass) ||
+-		(!draw_is_color_read_only() && m_color_sampled_directly_in_pass))
+-	{
+-		// Cross-tile WAR guard: an earlier read-only draw sampled the written plane directly inside this open pass.
+-		m_commands.end_encoder();
+-		m_render_pass_dirty = true;
+-	}
+ 
+ 	m_subdraw_id = 0;
+ 	auto& draw_call = rsx::method_registers.current_draw_clause;
+@@ -2352,9 +2448,13 @@ bool MTLGSRender::try_clear_as_load_op(u32 color_write_mask, bool clear_depth, b
+ 			}
+ 			pass.stencil.store = mtl::store_action::store;
+ 		}
+-		if (clear_depth || clear_stencil)
++		if (clear_depth)
+ 		{
+-			ds->mark_modified();
++			ds->mark_depth_modified();
++		}
++		else if (clear_stencil)
++		{
++			ds->mark_stencil_modified();
+ 		}
+ 	}
+ 
+@@ -2368,15 +2468,6 @@ bool MTLGSRender::try_clear_as_load_op(u32 color_write_mask, bool clear_depth, b
+ 	m_commands.begin_render(pass, ++m_render_pass_serial, "RSX pass (clear)", false);
+ 	m_render_pass_dirty = false;
+ 	m_encoder_state_dirty = true;
+-	m_depth_plane_written_in_pass = clear_depth;
+-	m_stencil_plane_written_in_pass = clear_stencil;
+-	m_color_written_in_pass = (color_write_mask != 0);
+-	m_depth_plane_sampled_directly_in_pass = false;
+-	m_stencil_plane_sampled_directly_in_pass = false;
+-	m_color_sampled_directly_in_pass = false;
+-	m_pending_depth_plane_direct_sample = false;
+-	m_pending_stencil_plane_direct_sample = false;
+-	m_pending_color_direct_sample = false;
+ 	m_bound_state.reset();
+ 	m_vertex_table_cache.reset();
+ 	m_fragment_table_cache.reset();
+@@ -2444,30 +2535,37 @@ void MTLGSRender::clear_attachments(u32 color_write_mask, bool clear_depth, bool
+ 	scissor.height = std::min(scissor.height, m_render_pass_size.height - scissor.y);
+ 	mtl::set_scissor(encoder, scissor);
+ 
+-	mtl::table_set_buffer(m_vertex_table, m_rings[ring_push_constants].buffer, offset, 0);
+-	mtl::table_set_buffer(m_fragment_table, m_rings[ring_push_constants].buffer, offset, 0);
+-	mtl::set_argument_table(encoder, m_vertex_table, mtl::stage_vertex);
+-	mtl::set_argument_table(encoder, m_fragment_table, mtl::stage_fragment);
+-	mtl::draw_primitives(encoder, mtl::primitive_type::triangle, 0, 3);
+-
+-	if (clear_depth)
++	const u64 push_addr = m_rings[ring_push_constants].gpu_address;
++	if (push_addr)
+ 	{
+-		m_depth_plane_written_in_pass = true;
++		mtl::table_set_address(m_vertex_table, push_addr + offset, 0);
++		mtl::table_set_address(m_fragment_table, push_addr + offset, 0);
+ 	}
+-	if (clear_stencil)
++	else
+ 	{
+-		m_stencil_plane_written_in_pass = true;
++		mtl::table_set_buffer(m_vertex_table, m_rings[ring_push_constants].buffer, offset, 0);
++		mtl::table_set_buffer(m_fragment_table, m_rings[ring_push_constants].buffer, offset, 0);
+ 	}
++	mtl::set_argument_table(encoder, m_vertex_table, mtl::stage_vertex);
++	mtl::set_argument_table(encoder, m_fragment_table, mtl::stage_fragment);
++	mtl::draw_primitives(encoder, mtl::primitive_type::triangle, 0, 3);
++
+ 	if (clear_depth || clear_stencil)
+ 	{
+ 		if (auto ds_surface = std::get<1>(m_rtts.m_bound_depth_stencil))
+ 		{
+-			ds_surface->mark_modified();
++			if (clear_depth)
++			{
++				ds_surface->mark_depth_modified();
++			}
++			else
++			{
++				ds_surface->mark_stencil_modified();
++			}
+ 		}
+ 	}
+ 	if (color_write_mask != 0)
+ 	{
+-		m_color_written_in_pass = true;
+ 		for (u8 index : m_draw_buffers)
+ 		{
+ 			if (auto surface = std::get<1>(m_rtts.m_bound_render_targets[index]))
+@@ -2693,13 +2791,6 @@ void MTLGSRender::clear_surface(u32 mask)
+ 	{
+ 		m_render_pass_dirty = true;
+ 	}
+-	else if ((clear_depth && m_depth_plane_sampled_directly_in_pass) ||
+-		(clear_stencil && m_stencil_plane_sampled_directly_in_pass) ||
+-		(update_color && m_color_sampled_directly_in_pass))
+-	{
+-		m_commands.end_encoder();
+-		m_render_pass_dirty = true;
+-	}
+ 
+ 	if (update_color || update_z)
+ 	{
+diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
+index 9a5a88a..4852ff5 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
+@@ -140,6 +140,7 @@ u64 MTLGSRender::get_cycles()
+ void MTLGSRender::on_init_thread()
+ {
+ 	m_exiting.store(false, std::memory_order_release);
++	mtl::set_debug_labels_enabled(!!g_cfg.video.debug_output);
+ #ifdef RPCS3_IOS
+ 	m_ios_armed_draws = 0;
+ 	m_ios_draws_since_submit = 0;
+@@ -227,6 +228,7 @@ void MTLGSRender::on_init_thread()
+ 		std::memset(mtl::buffer_contents(m_null_zeros_buffer), 0, 4096);
+ 		m_commands.make_resident(m_null_zeros_buffer);
+ 		m_null_texture_buffer = mtl::new_texture_buffer(m_null_zeros_buffer, mtl::pixel_format::r8_uint, 0, 4096);
++		m_null_texture_buffer_id = mtl::texture_resource_id(m_null_texture_buffer);
+ 		m_commands.make_resident(m_null_texture_buffer);
+ 		// The buffer stays alive through the texture view.
+ 
+@@ -242,6 +244,7 @@ void MTLGSRender::on_init_thread()
+ 			desc.storage = mtl::storage_mode::shared;
+ 			m_null_textures[index] = mtl::new_texture(m_device, desc);
+ 			ensure(m_null_textures[index], "Metal neutral texture");
++			m_null_texture_ids[index] = mtl::texture_resource_id(m_null_textures[index]);
+ 			const u32 black[6] = {};
+ 			const u32 faces = desc.type == mtl::texture_type::type_cube ? 6 : 1;
+ 			for (u32 face = 0; face < faces; ++face)
+@@ -259,6 +262,7 @@ void MTLGSRender::on_init_thread()
+ 			desc.storage = mtl::storage_mode::shared;
+ 			m_null_stencil_texture = mtl::new_texture(m_device, desc);
+ 			ensure(m_null_stencil_texture, "Metal neutral stencil texture");
++			m_null_stencil_texture_id = mtl::texture_resource_id(m_null_stencil_texture);
+ 			const u32 zero = 0;
+ 			mtl::texture_replace_region(m_null_stencil_texture, {{0, 0, 0}, {1, 1, 1}}, 0, 0, &zero, 1, 1);
+ 			m_commands.make_resident(m_null_stencil_texture);
+@@ -268,17 +272,20 @@ void MTLGSRender::on_init_thread()
+ 			desc.storage = mtl::storage_mode::private_;
+ 			m_null_depth_texture = mtl::new_texture(m_device, desc);
+ 			ensure(m_null_depth_texture, "Metal neutral depth texture");
++			m_null_depth_texture_id = mtl::texture_resource_id(m_null_depth_texture);
+ 			m_commands.make_resident(m_null_depth_texture);
+ 		}
+ 
+ 		mtl::sampler_descriptor sampler{};
+ 		m_null_sampler = mtl::new_sampler(m_device, sampler);
+ 		ensure(m_null_texture_buffer && m_null_sampler, "Metal neutral resources");
++		m_null_sampler_id = mtl::sampler_resource_id(m_null_sampler);
+ 
+ 		m_static_push_constants = mtl::new_buffer(m_device, 32, mtl::storage_mode::shared);
+ 		if (m_static_push_constants)
+ 		{
+ 			std::memset(mtl::buffer_contents(m_static_push_constants), 0, 32);
++			m_static_push_constants_gpu_address = mtl::buffer_gpu_address(m_static_push_constants);
+ 			m_commands.make_resident(m_static_push_constants);
+ 			m_push_constants_buf = &m_static_push_constants;
+ 		}
+@@ -428,7 +435,9 @@ void MTLGSRender::on_exit()
+ 	m_draw_snapshots.clear();
+ 	m_sampler_pool.clear();
+ 	m_fs_sampler_handles = {};
++	m_fs_sampler_ids = {};
+ 	m_vs_sampler_handles = {};
++	m_vs_sampler_ids = {};
+ 	m_rtts.destroy();
+ 	mtl::set_upload_heap(nullptr);
+ 	destroy_m4();  // M4
+@@ -438,9 +447,12 @@ void MTLGSRender::on_exit()
+ 	m_clear_library.reset();
+ 	m_last_ds_state = nullptr;
+ 	m_last_ds_hash = 0;
++	m_has_last_ds_key = false;
++	m_attachment_layout_valid = false;
+ 	m_depth_stencil_states.clear();
+ 	m_push_constants_buf = nullptr;
+ 	m_static_push_constants.reset();
++	m_static_push_constants_gpu_address = 0;
+ 	m_persistent_window = {};
+ 	m_volatile_window = {};
+ 
+@@ -460,11 +472,16 @@ void MTLGSRender::on_exit()
+ 	spirv::finalize_compiler_context();
+ 
+ 	m_null_textures = {};
++	m_null_texture_ids = {};
+ 	m_null_stencil_texture.reset();
++	m_null_stencil_texture_id = 0;
+ 	m_null_depth_texture.reset();
++	m_null_depth_texture_id = 0;
+ 	m_null_texture_buffer.reset();
++	m_null_texture_buffer_id = 0;
+ 	m_null_zeros_buffer.reset();
+ 	m_null_sampler.reset();
++	m_null_sampler_id = 0;
+ 	m_vertex_table.reset();
+ 	m_fragment_table.reset();
+ 	m_present_pipeline.reset();
+@@ -1403,17 +1420,24 @@ bool MTLGSRender::scaled_image_from_memory(const rsx::blit_src_info& src, const
+ 	return false;
+ }
+ 
+-bool MTLGSRender::try_async_memory_copy(u32 src_address, u32 dst_address, u32 length)
++bool MTLGSRender::try_async_memory_copy(u32 src_address, u32 dst_address, u32 line_length, u32 line_count, u32 in_pitch, u32 out_pitch)
+ {
+-	if (!length || !m_commands.recording() ||
+-		u64{src_address} + length > (1ull << 32) ||
+-		u64{dst_address} + length > (1ull << 32))
++	if (!line_length || !line_count || !in_pitch || !out_pitch || !m_commands.recording())
+ 	{
+ 		return false;
+ 	}
+ 
+-	const auto src_range = utils::address_range32::start_length(src_address, length);
+-	const auto dst_range = utils::address_range32::start_length(dst_address, length);
++	const u64 src_len64 = (line_count == 1) ? u64{line_length} : (u64{in_pitch} * (line_count - 1) + line_length);
++	const u64 dst_len64 = (line_count == 1) ? u64{line_length} : (u64{out_pitch} * (line_count - 1) + line_length);
++	if (!src_len64 || !dst_len64 ||
++		u64{src_address} + src_len64 > (1ull << 32) ||
++		u64{dst_address} + dst_len64 > (1ull << 32))
++	{
++		return false;
++	}
++
++	const auto src_range = utils::address_range32::start_length(src_address, static_cast<u32>(src_len64));
++	const auto dst_range = utils::address_range32::start_length(dst_address, static_cast<u32>(dst_len64));
+ 	const auto src_pages = src_range.to_page_range();
+ 	const auto dst_pages = dst_range.to_page_range();
+ 	if (src_pages.overlaps(dst_pages))
+@@ -1441,14 +1465,14 @@ bool MTLGSRender::try_async_memory_copy(u32 src_address, u32 dst_address, u32 le
+ 		return false;
+ 	}
+ 
+-	if (!m_texture_cache.try_async_memory_copy(m_commands, src_range, dst_range))
++	if (!m_texture_cache.try_async_memory_copy(m_commands, src_range, dst_range, line_length, line_count, in_pitch, out_pitch))
+ 	{
+ 		return false;
+ 	}
+ 
+ 	m_rtts.invalidate_range(dst_range);
+ #ifdef RPCS3_IOS
+-	ios_rsx_wrote_guest_memory(dst_address, length, static_cast<u8>(rpcs3::ios::texture_validation::epoch_source::memory_copy));
++	ios_rsx_wrote_guest_memory(dst_address, static_cast<u32>(dst_len64), static_cast<u8>(rpcs3::ios::texture_validation::epoch_source::memory_copy));
+ #endif
+ 	{
+ 		std::lock_guard lock(m_sampler_mutex);
+diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.h b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
+index 824d256..11a0cb3 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLGSRender.h
++++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
+@@ -130,7 +130,7 @@ protected:
+ 	// The blit engine (NV3089 image in, M3.2): through the texture cache (VKGSRender::scaled_image_from_memory).
+ 	bool scaled_image_from_memory(const rsx::blit_src_info& src, const rsx::blit_dst_info& dst, bool interpolate) override;
+ 	// Core 982: async GPU->DMA handoff for NV0039 block copies from in-flight GPU framebuffer sections.
+-	bool try_async_memory_copy(u32 src_address, u32 dst_address, u32 length) override;
++	bool try_async_memory_copy(u32 src_address, u32 dst_address, u32 line_length, u32 line_count, u32 in_pitch, u32 out_pitch) override;
+ 
+ 	// M4: ZCULL occlusion queries on Metal visibility results, with the Vulkan renderer's semantics (MTLQueries.cpp).
+ 	void begin_occlusion_query(rsx::reports::occlusion_query_info* query) override;
+@@ -195,6 +195,7 @@ private:
+ 	struct texel_window
+ 	{
+ 		mtl::object view;
++		u64 resource_id = 0;
+ 		u64 base = 0;
+ 		u64 length = 0;
+ 	};
+@@ -221,6 +222,7 @@ private:
+ 	void init_buffers(rsx::framebuffer_creation_context context);
+ 	void prepare_rtts(rsx::framebuffer_creation_context context);
+ 	void open_render_pass(bool vertex_reads_gpu = false);
++	mtl::attachment_layout compute_attachment_layout() const;
+ 	mtl::attachment_layout current_attachment_layout() const;
+ 
+ 	// Draws
+@@ -233,7 +235,12 @@ private:
+ 	void update_texel_window(texel_window& window, u32& range_base, u64 required);
+ 	void prepare_texture_bindings();
+ 	mtl::image_view* snapshot_if_attachment(mtl::image_view* view, bool samples_stencil = false);
+-	const mtl::object& get_sampler(mtl::sampler_descriptor desc);
++	struct sampler_entry
++	{
++		mtl::object handle;
++		u64 resource_id = 0;
++	};
++	const sampler_entry& get_sampler(mtl::sampler_descriptor desc);
+ 	bool flush_pending_requests();          // true when a request or the offloader deadlock was pending
+ 	bool wait_for_offloader_recovery(bool is_writing);
+ 	void update_draw_state(const mtl::raster_state& raster);
+@@ -285,10 +292,15 @@ private:
+ 	mtl::object m_fragment_table;
+ 	mtl::object m_null_zeros_buffer;
+ 	mtl::object m_null_texture_buffer;
++	u64 m_null_texture_buffer_id = 0;
+ 	std::array<mtl::object, 4> m_null_textures;  // by rsx::texture_dimension_extended: 1D (as 2D), 2D, cube, 3D
++	std::array<u64, 4> m_null_texture_ids{};
+ 	mtl::object m_null_stencil_texture;          // R8Uint, for stencil mirrors (usampler2D) of units without a texture
++	u64 m_null_stencil_texture_id = 0;
+ 	mtl::object m_null_depth_texture;            // Depth32Float, for shadow units (depth2d) without a texture
++	u64 m_null_depth_texture_id = 0;
+ 	mtl::object m_null_sampler;
++	u64 m_null_sampler_id = 0;
+ 
+ 	// M3.1: textures
+ 	mtl::blit_engine m_blit_engine;
+@@ -298,11 +310,13 @@ private:
+ #ifdef RPCS3_IOS
+ 	atomic_t<bool> m_memo_context_dirty = { true };
+ #endif
+-	std::unordered_map<mtl::sampler_key, mtl::object, mtl::sampler_key_hash> m_sampler_pool;
++	std::unordered_map<mtl::sampler_key, sampler_entry, mtl::sampler_key_hash> m_sampler_pool;
+ 	std::array<mtl::sampler_key, rsx::limits::fragment_textures_count> m_fs_sampler_keys{};
+ 	std::array<mtl::object, rsx::limits::fragment_textures_count> m_fs_sampler_handles;
++	std::array<u64, rsx::limits::fragment_textures_count> m_fs_sampler_ids{};
+ 	std::array<mtl::sampler_key, rsx::limits::vertex_textures_count> m_vs_sampler_keys{};
+ 	std::array<mtl::object, rsx::limits::vertex_textures_count> m_vs_sampler_handles;
++	std::array<u64, rsx::limits::vertex_textures_count> m_vs_sampler_ids{};
+ 
+ 	// The views this draw binds (resolved before the render pass opens: copies and snapshots end it).
+ 	std::array<mtl::image_view*, rsx::limits::fragment_textures_count> m_fs_views{};
+@@ -311,16 +325,23 @@ private:
+ 	mtl::image_view* m_frag_depth_view = nullptr;
+ 
+ 	// Copies of bound attachments a draw samples (same-pass feedback), cached by (source uid, write generation)
+-	// and reused across read-only / unmodified draws without breaking the render pass or copying again.
++	// and reused across read-only / stencil-only-write draws without breaking the render pass or copying again.
+ 	struct snapshot_entry
+ 	{
+ 		std::unique_ptr<mtl::image> image;
+ 		u64 source_uid = 0;
+ 		u64 source_gen = 0;
++		u64 source_depth_gen = 0;
+ 		u64 last_used = 0;
+ 	};
++	struct draw_snapshot_entry
++	{
++		mtl::image* source = nullptr;
++		mtl::image* copy = nullptr;
++		bool stencil_fresh = false;
++	};
+ 	std::vector<snapshot_entry> m_snapshot_pool;
+-	std::vector<std::pair<mtl::image*, mtl::image*>> m_draw_snapshots;   // this draw: attachment -> copy
++	std::vector<draw_snapshot_entry> m_draw_snapshots;   // this draw: attachment -> copy
+ 	u64 m_snapshot_use_clock = 0;
+ 
+ 	struct encoder_bound_state
+@@ -396,10 +417,15 @@ private:
+ 	const mtl::vertex_program* m_vertex_prog = nullptr;
+ 	const mtl::fragment_program* m_fragment_prog = nullptr;
+ 	mtl::pipeline_props m_pipeline_properties{};
++	mtl::attachment_layout m_cached_attachment_layout{};
++	bool m_attachment_layout_valid = false;
+ 	std::unordered_map<u64, mtl::object> m_depth_stencil_states;
++	mtl::depth_stencil_key m_last_ds_key{};
++	bool m_has_last_ds_key = false;
+ 	u64 m_last_ds_hash = 0;
+ 	const mtl::object* m_last_ds_state = nullptr;
+ 	mtl::object m_static_push_constants;
++	u64 m_static_push_constants_gpu_address = 0;
+ 	const mtl::object* m_push_constants_buf = nullptr;
+ 	rsx::vertex_input_layout m_vertex_layout;
+ 	std::vector<u8> m_draw_buffers;
+@@ -412,15 +438,6 @@ private:
+ 	bool m_render_pass_dirty = true;
+ 	bool m_draw_buffers_stale = true;
+ 	bool m_encoder_state_dirty = true;
+-	bool m_depth_plane_written_in_pass = false;
+-	bool m_stencil_plane_written_in_pass = false;
+-	bool m_color_written_in_pass = false;
+-	bool m_depth_plane_sampled_directly_in_pass = false;
+-	bool m_stencil_plane_sampled_directly_in_pass = false;
+-	bool m_color_sampled_directly_in_pass = false;
+-	bool m_pending_depth_plane_direct_sample = false;
+-	bool m_pending_stencil_plane_direct_sample = false;
+-	bool m_pending_color_direct_sample = false;
+ 	u64 m_render_pass_serial = 0;
+ 	struct { u32 width = 0, height = 0; } m_render_pass_size;
+ 	u32 m_subdraw_id = 0;
+diff --git a/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h b/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
+index 162df01..88a41a5 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
++++ b/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
+@@ -44,7 +44,7 @@ namespace mtl::pipeline_cache
+ 	// -----------------------------------------------------------------------------------------------------------------
+ 	// Archive identity
+ 
+-	constexpr u32 archive_format_version = 6;  // Core 982: bump to reject pre-982 archives (MTLMathModeSafe FS + per-MRT bitpack taint + bit-level FP16 clamp 512)
++	constexpr u32 archive_format_version = 7;  // Core 983: bump to reject pre-983 archives (h0..h63 bitpack taint + snapshot-only Depth32Float_Stencil8 sampling)
+ 	constexpr std::string_view archive_prefix = "pipelines-";
+ 	// A Metal binary archive keeps the metallib extension Metal's archives use; a temporary file keeps the final
+ 	// extension too (".partial" before it), in case the serializer or the loader goes by the extension.
+@@ -376,9 +376,9 @@ namespace mtl::pipeline_cache
+ 			return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+ 		};
+ 
+-		const auto parse_r_reg = [](std::string_view tok) noexcept -> int
++		const auto parse_temp_reg = [](std::string_view tok) noexcept -> int
+ 		{
+-			if (tok.size() < 2 || tok.size() > 3 || tok[0] != 'r')
++			if (tok.size() < 2 || tok.size() > 3 || (tok[0] != 'r' && tok[0] != 'h'))
+ 			{
+ 				return -1;
+ 			}
+@@ -391,24 +391,28 @@ namespace mtl::pipeline_cache
+ 				}
+ 				val = val * 10 + (tok[i] - '0');
+ 			}
+-			return (val >= 0 && val < 64) ? val : -1;
++			if (val < 0 || val >= 64)
++			{
++				return -1;
++			}
++			return (tok[0] == 'r') ? val : (64 + val);
+ 		};
+ 
+-		const auto expr_reads_tainted = [&](std::string_view expr, u64 tainted) noexcept -> bool
++		const auto expr_reads_tainted = [&](std::string_view expr, u64 tainted_r, u64 tainted_h) noexcept -> bool
+ 		{
+ 			if (expr.find("uintBitsToFloat(") != std::string_view::npos ||
+ 				expr.find("_builtin_pkg(") != std::string_view::npos)
+ 			{
+ 				return true;
+ 			}
+-			if (tainted == 0ull)
++			if (tainted_r == 0ull && tainted_h == 0ull)
+ 			{
+ 				return false;
+ 			}
+ 			const usz n = expr.size();
+ 			for (usz i = 0; i < n; ++i)
+ 			{
+-				if (expr[i] != 'r')
++				if (expr[i] != 'r' && expr[i] != 'h')
+ 				{
+ 					continue;
+ 				}
+@@ -421,10 +425,16 @@ namespace mtl::pipeline_cache
+ 				{
+ 					++j;
+ 				}
+-				const int reg = parse_r_reg(expr.substr(i, j - i));
+-				if (reg >= 0 && (tainted & (1ull << reg)) != 0ull)
++				const int reg = parse_temp_reg(expr.substr(i, j - i));
++				if (reg >= 0)
+ 				{
+-					return true;
++					const bool is_tainted = (reg < 64)
++						? ((tainted_r & (1ull << reg)) != 0ull)
++						: ((tainted_h & (1ull << (reg - 64))) != 0ull);
++					if (is_tainted)
++					{
++						return true;
++					}
+ 				}
+ 				i = j - 1;
+ 			}
+@@ -433,7 +443,7 @@ namespace mtl::pipeline_cache
+ 
+ 		struct assign_stmt
+ 		{
+-			u8 dst_reg = 0xFFu; // 0..63 for rN, 0xFF for non-rN escape check
++			u8 dst_reg = 0xFFu; // 0..63 for rN, 64..127 for hN, 0xFF for non-rN/hN escape check
+ 			std::string_view rhs;
+ 		};
+ 
+@@ -441,7 +451,8 @@ namespace mtl::pipeline_cache
+ 		constexpr usz max_stmts = 1024;
+ 		assign_stmt stmts[max_stmts];
+ 		usz stmt_count = 0;
+-		u64 tainted = 0ull;
++		u64 tainted_r = 0ull;
++		u64 tainted_h = 0ull;
+ 
+ 		usz pos = 0;
+ 		while (pos < fs_body.size())
+@@ -529,12 +540,19 @@ namespace mtl::pipeline_cache
+ 					break;
+ 				}
+ 
+-				const int reg = parse_r_reg(lhs);
++				const int reg = parse_temp_reg(lhs);
+ 				if (reg >= 0)
+ 				{
+-					if (expr_reads_tainted(rhs, 0ull))
++					if (expr_reads_tainted(rhs, 0ull, 0ull))
+ 					{
+-						tainted |= (1ull << reg);
++						if (reg < 64)
++						{
++							tainted_r |= (1ull << reg);
++						}
++						else
++						{
++							tainted_h |= (1ull << (reg - 64));
++						}
+ 					}
+ 					if (stmt_count >= max_stmts)
+ 					{
+@@ -544,7 +562,7 @@ namespace mtl::pipeline_cache
+ 				}
+ 				else
+ 				{
+-					if (expr_reads_tainted(rhs, 0ull))
++					if (expr_reads_tainted(rhs, 0ull, 0ull))
+ 					{
+ 						return 0xFu;
+ 					}
+@@ -557,20 +575,34 @@ namespace mtl::pipeline_cache
+ 			}
+ 		}
+ 
+-		// Monotone fixed-point propagation through rN registers (flow-insensitive, handles loops/branches).
++		// Monotone fixed-point propagation through rN and hN registers (flow-insensitive, handles loops/branches).
+ 		for (u32 iter = 0; iter < 16; ++iter)
+ 		{
+ 			bool changed = false;
+ 			for (usz i = 0; i < stmt_count; ++i)
+ 			{
+ 				const u8 dst = stmts[i].dst_reg;
+-				if (dst >= 64u || (tainted & (1ull << dst)) != 0ull)
++				if (dst >= 128u)
+ 				{
+ 					continue;
+ 				}
+-				if (expr_reads_tainted(stmts[i].rhs, tainted))
++				const bool already = (dst < 64u)
++					? ((tainted_r & (1ull << dst)) != 0ull)
++					: ((tainted_h & (1ull << (dst - 64u))) != 0ull);
++				if (already)
+ 				{
+-					tainted |= (1ull << dst);
++					continue;
++				}
++				if (expr_reads_tainted(stmts[i].rhs, tainted_r, tainted_h))
++				{
++					if (dst < 64u)
++					{
++						tainted_r |= (1ull << dst);
++					}
++					else
++					{
++						tainted_h |= (1ull << (dst - 64u));
++					}
+ 					changed = true;
+ 				}
+ 			}
+@@ -580,12 +612,12 @@ namespace mtl::pipeline_cache
+ 			}
+ 		}
+ 
+-		// Fail closed if any tainted rN register escaped into a non-rN variable.
+-		if (tainted != 0ull)
++		// Fail closed if any tainted rN or hN register escaped into a non-register variable.
++		if (tainted_r != 0ull || tainted_h != 0ull)
+ 		{
+ 			for (usz i = 0; i < stmt_count; ++i)
+ 			{
+-				if (stmts[i].dst_reg == 0xFFu && expr_reads_tainted(stmts[i].rhs, tainted))
++				if (stmts[i].dst_reg == 0xFFu && expr_reads_tainted(stmts[i].rhs, tainted_r, tainted_h))
+ 				{
+ 					return 0xFu;
+ 				}
+@@ -593,10 +625,10 @@ namespace mtl::pipeline_cache
+ 		}
+ 
+ 		u32 out_mask = 0u;
+-		if (tainted & (1ull << 0)) out_mask |= (1u << 0); // r0 -> col0
+-		if (tainted & (1ull << 2)) out_mask |= (1u << 1); // r2 -> col1
+-		if (tainted & (1ull << 3)) out_mask |= (1u << 2); // r3 -> col2
+-		if (tainted & (1ull << 4)) out_mask |= (1u << 3); // r4 -> col3
++		if (tainted_r & (1ull << 0)) out_mask |= (1u << 0); // r0 -> col0
++		if (tainted_r & (1ull << 2)) out_mask |= (1u << 1); // r2 -> col1
++		if (tainted_r & (1ull << 3)) out_mask |= (1u << 2); // r3 -> col2
++		if (tainted_r & (1ull << 4)) out_mask |= (1u << 3); // r4 -> col3
+ 		return out_mask;
+ 	}
+ }
+diff --git a/rpcs3/Emu/RSX/Metal/MTLTexture.cpp b/rpcs3/Emu/RSX/Metal/MTLTexture.cpp
+index f4a7cbd..edd387c 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLTexture.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLTexture.cpp
+@@ -74,6 +74,7 @@ namespace mtl
+ 	image_view::image_view(mtl::image* owner, object handle, const texture_view_descriptor& desc, u32 aspect, u64 key)
+ 		: m_owner(owner), m_handle(std::move(handle)), m_desc(desc), m_aspect(aspect), m_key(key)
+ 	{
++		m_resource_id = m_handle ? texture_resource_id(m_handle) : 0;
+ 		if (m_handle && g_command_context)
+ 		{
+ 			g_command_context->make_resident(m_handle);
+@@ -144,6 +145,7 @@ namespace mtl
+ 		m_storage = desc.storage;
+ 		m_uid = g_next_image_uid.fetch_add(1, std::memory_order_relaxed);
+ 		m_write_generation = 1;
++		m_depth_write_generation = 1;
+ 		{
+ 			const bool compressed = is_compressed_format(native_format);
+ 			const u64 unit = compressed ? get_block_size(native_format) : std::max(get_texel_size(native_format), 4u);
+diff --git a/rpcs3/Emu/RSX/Metal/MTLTexture.h b/rpcs3/Emu/RSX/Metal/MTLTexture.h
+index 91f392a..bb1d71f 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLTexture.h
++++ b/rpcs3/Emu/RSX/Metal/MTLTexture.h
+@@ -101,6 +101,7 @@ namespace mtl
+ 
+ 		mtl::image* image() const { return m_owner; }
+ 		const object& handle() const { return m_handle; }
++		u64 resource_id() const noexcept { return m_resource_id; }
+ 		pixel_format format() const { return m_desc.format; }
+ 		u32 aspect() const { return m_aspect; }
+ 		const texture_view_descriptor& descriptor() const { return m_desc; }
+@@ -114,6 +115,7 @@ namespace mtl
+ 	private:
+ 		mtl::image* m_owner = nullptr;
+ 		object m_handle;
++		u64 m_resource_id = 0;
+ 		texture_view_descriptor m_desc{};
+ 		u32 m_aspect = aspect_color;
+ 		u64 m_key = 0;
+@@ -156,7 +158,10 @@ namespace mtl
+ 		storage_mode storage() const noexcept { return m_storage; }
+ 		u64 uid() const noexcept { return m_uid; }
+ 		u64 write_generation() const noexcept { return m_write_generation; }
+-		void mark_modified() const noexcept { ++m_write_generation; }
++		u64 depth_write_generation() const noexcept { return m_depth_write_generation; }
++		void mark_modified() const noexcept { ++m_write_generation; ++m_depth_write_generation; }
++		void mark_depth_modified() const noexcept { ++m_write_generation; ++m_depth_write_generation; }
++		void mark_stencil_modified() const noexcept { ++m_write_generation; }
+ 		u64 estimated_byte_size() const noexcept { return m_estimated_bytes; }
+ 		bool matches_descriptor(const texture_descriptor& d) const noexcept;
+ 		u32 aspect() const;
+@@ -184,6 +189,7 @@ namespace mtl
+ 		u64 m_last_view_key = 0;
+ 		u64 m_uid = 0;
+ 		mutable u64 m_write_generation = 1;
++		mutable u64 m_depth_write_generation = 1;
+ 		storage_mode m_storage = storage_mode::private_;
+ 		u64 m_estimated_bytes = 0;
+ 	};
+diff --git a/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
+index fc9da54..ac970b3 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
+@@ -1576,7 +1576,8 @@ namespace mtl
+ 		});
+ 	}
+ 
+-	bool texture_cache::try_async_memory_copy(command_context& cmd, const utils::address_range32& src_range, const utils::address_range32& dst_range)
++	bool texture_cache::try_async_memory_copy(command_context& cmd, const utils::address_range32& src_range, const utils::address_range32& dst_range,
++		u32 line_length, u32 line_count, u32 in_pitch, u32 out_pitch)
+ 	{
+ 		reader_lock lock(m_cache_mutex);
+ 
+@@ -1610,16 +1611,13 @@ namespace mtl
+ 			src_sec->get_protection() != utils::protection::no ||
+ 			src_sec->get_context() != rsx::texture_upload_context::framebuffer_storage ||
+ 			!src_sec->exists() || src_sec->is_dirty() || src_sec->is_flushed() ||
+-			src_sec->is_swizzled() ||
+-			src_sec->get_section_range() != src_range ||
+-			src_sec->get_confirmed_range() != src_range)
++			src_sec->is_swizzled())
+ 		{
+ 			return false;
+ 		}
+ 
+ 		mtl::render_target* rtt = src_sec->get_render_target();
+ 		if (!rtt || !rtt->texture ||
+-			rtt->samples() != 1 ||
+ 			rtt->aspect() != aspect_color ||
+ 			rtt->width() != src_sec->get_width() ||
+ 			rtt->height() != src_sec->get_height() ||
+@@ -1632,11 +1630,61 @@ namespace mtl
+ 		const u32 pitch = src_sec->get_rsx_pitch();
+ 		const u16 w = src_sec->get_width();
+ 		const u16 h = src_sec->get_height();
+-		if (!bpp || !w || !h || pitch != u32{w} * bpp || u64{pitch} * h != src_range.length())
++		if (!bpp || !w || !h || pitch < u32{w} * bpp)
+ 		{
+ 			return false;
+ 		}
+ 
++		areai src_rect{};
++		u32 dst_pitch = 0;
++		u16 dst_w = 0;
++		u16 dst_h = 0;
++		bool dst_full_overwrite = false;
++
++		if (line_count == 1)
++		{
++			const u64 full_len = u64{pitch} * h;
++			const u64 tight_len = u64{pitch} * (h - 1) + u32{w} * bpp;
++			if (src_range.start != src_sec->get_section_base() ||
++				!src_range.inside(src_sec->get_confirmed_range()) ||
++				(line_length != full_len && line_length != tight_len))
++			{
++				return false;
++			}
++			src_rect = { 0, 0, static_cast<s32>(w), static_cast<s32>(h) };
++			dst_pitch = pitch;
++			dst_w = w;
++			dst_h = h;
++			dst_full_overwrite = (pitch == u32{w} * bpp);
++		}
++		else
++		{
++			if (line_count > 0xFFFFu || in_pitch != pitch || out_pitch < line_length ||
++				line_length < bpp || (line_length % bpp) != 0 ||
++				!src_range.inside(src_sec->get_confirmed_range()))
++			{
++				return false;
++			}
++			const u32 rel = src_range.start - src_sec->get_section_base();
++			const u32 y = rel / pitch;
++			const u32 x_bytes = rel % pitch;
++			if ((x_bytes % bpp) != 0)
++			{
++				return false;
++			}
++			const u32 x = x_bytes / bpp;
++			const u32 copy_w = line_length / bpp;
++			if (!copy_w || copy_w > 0xFFFFu || x + copy_w > w || y + line_count > h)
++			{
++				return false;
++			}
++			src_rect = { static_cast<s32>(x), static_cast<s32>(y), static_cast<s32>(x + copy_w), static_cast<s32>(y + line_count) };
++			dst_pitch = out_pitch;
++			dst_w = static_cast<u16>(copy_w);
++			dst_h = static_cast<u16>(line_count);
++			dst_full_overwrite = (out_pitch == line_length);
++		}
++
+ 		// If a speculative GPU readback of src_sec has already completed, let NV0039 perform the immediate CPU memcpy.
+ 		if (src_sec->is_synchronized() && !src_sec->readback_keeps_memory())
+ 		{
+@@ -1669,7 +1717,7 @@ namespace mtl
+ 		if (dst_has_locked_overlap)
+ 		{
+ #ifdef RPCS3_IOS
+-			const rpcs3::ios::full_overwrite::RangeScope ios_full_overwrite(true, dst_range.start, dst_range.length());
++			const rpcs3::ios::full_overwrite::RangeScope ios_full_overwrite(dst_full_overwrite, dst_range.start, dst_range.length());
+ #endif
+ 			invalidate_range_locked(cmd, dst_range, rsx::invalidation_cause::cause_is_write | rsx::invalidation_cause::cause_uses_strict_data_bounds);
+ 			if (!src_sec->is_locked() || src_sec->get_protection() != utils::protection::no || src_sec->is_dirty() || !src_sec->exists())
+@@ -1687,9 +1735,9 @@ namespace mtl
+ 
+ 		const rsx::image_section_attributes_t attrs =
+ 		{
+-			.pitch = pitch,
+-			.width = w,
+-			.height = h,
++			.pitch = dst_pitch,
++			.width = dst_w,
++			.height = dst_h,
+ 			.bpp = static_cast<u8>(bpp)
+ 		};
+ 		auto* dst_sec = create_nul_section(cmd, dst_range, attrs, {}, false);
+@@ -1699,8 +1747,7 @@ namespace mtl
+ 		update_cache_tag();
+ 		notify_surface_changed(dst_range);
+ 
+-		const areai full_src = { 0, 0, static_cast<s32>(w), static_cast<s32>(h) };
+-		dst_sec->dma_transfer(cmd, src_img, full_src, dst_range, pitch);
++		dst_sec->dma_transfer(cmd, src_img, src_rect, dst_range, dst_pitch);
+ 		return true;
+ 	}
+ 
+diff --git a/rpcs3/Emu/RSX/Metal/MTLTextureCache.h b/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
+index 7777ea6..388ce4a 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
++++ b/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
+@@ -215,8 +215,9 @@ namespace mtl
+ 		// Core 979: lock-free guest readback wait & direct flush for already-synchronized speculative copies.
+ 		bool inspect_synchronized_readback_fence(const command_context& cmd, const thrashed_set& data, u64& out_max_fence);
+ 		bool try_flush_completed_on_caller(command_context& cmd, thrashed_set& data);
+-		// Core 982: async GPU->DMA handoff for NV0039 block transfers reading an in-flight GPU framebuffer section.
+-		bool try_async_memory_copy(command_context& cmd, const utils::address_range32& src_range, const utils::address_range32& dst_range);
++		// Core 982/983: async GPU->DMA handoff for NV0039 linear/2D-pitched transfers reading an in-flight GPU framebuffer section.
++		bool try_async_memory_copy(command_context& cmd, const utils::address_range32& src_range, const utils::address_range32& dst_range,
++			u32 line_length, u32 line_count, u32 in_pitch, u32 out_pitch);
+ #ifdef RPCS3_IOS
+ 		bool evict_idle_textures(const std::set<u32>& exclusion_list);
+ 		bool release_stale_textures(const std::set<u32>& exclusion_list);
+diff --git a/rpcs3/Emu/RSX/Metal/MTLVertexBuffers.cpp b/rpcs3/Emu/RSX/Metal/MTLVertexBuffers.cpp
+index 0dc2568..069cb55 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLVertexBuffers.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLVertexBuffers.cpp
+@@ -158,10 +158,12 @@ void MTLGSRender::update_texel_window(texel_window& window, u32& range_base, u64
+ 	window.view = mtl::new_texture_buffer(m_rings[ring_attrib].buffer, mtl::pixel_format::r8_uint, base, length);
+ 	if (!window.view)
+ 	{
++		window.resource_id = 0;
+ 		rsx_log.error("Metal: texel-buffer view creation failed");
+ 		range_base = umax;
+ 		return;
+ 	}
++	window.resource_id = mtl::texture_resource_id(window.view);
+ 	m_commands.make_resident(window.view);
+ 	window.base = base;
+ 	window.length = length;
+diff --git a/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
+index a214e7b..9b4db2f 100644
+--- a/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
++++ b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
+@@ -98,7 +98,7 @@ namespace
+ 		a.device = "Apple A17 Pro GPU";
+ 		a.system = "Version 26.1 (Build 23B85)";
+ 		check(a.version == archive_format_version, "the identity carries the archive format version");
+-		check(identity_text(a) == "RPCS3 Metal 4 pipeline archive\nversion=6\ndevice=Apple A17 Pro GPU\nsystem=Version 26.1 (Build 23B85)\n",
++		check(identity_text(a) == "RPCS3 Metal 4 pipeline archive\nversion=7\ndevice=Apple A17 Pro GPU\nsystem=Version 26.1 (Build 23B85)\n",
+ 			"sidecar text: one field per line");
+ 
+ 		const std::string base = archive_base_name(a);
+@@ -524,6 +524,25 @@ namespace
+ 		// has_pkg without recognizable token fails closed.
+ 		check(bitpack_tainted_outputs("void fs_main()\n{\n\tr0 = vec4(1.0);\n}\n", true, true) == 0xFu,
+ 			"unrecognized pkg token fails closed to 0xF");
++		// Core 983: hN temp register tracking avoids fail-closed 0xF when uintBitsToFloat feeds hN then r3 (col2).
++		check(bitpack_tainted_outputs(
++			"void fs_main()\n{\n"
++			"\tr0 = hdr_color;\n"
++			"\th4.x = uintBitsToFloat(bits);\n"
++			"\tr3.x = h4.x;\n"
++			"\tr2 = vec4(0.5);\n"
++			"}\n", true, false) == (1u << 2),
++			"bitpack via h4 temp taints only col2 (r3)");
++		// hN escape to non-register variable still fails closed.
++		check(bitpack_tainted_outputs(
++			"void fs_main()\n{\n"
++			"\th4.x = uintBitsToFloat(bits);\n"
++			"\tfloat escaped = h4.x;\n"
++			"\tr0.x = escaped;\n"
++			"}\n", true, false) == 0xFu,
++			"non-register escape from h4 fails closed to 0xF");
++		// Archive format version bumped for Core 983.
++		check(archive_format_version == 7, "archive format version bumped to 7 for Core 983");
+ 	}
+ }
+ 
+diff --git a/rpcs3/Emu/RSX/NV47/HW/nv0039.cpp b/rpcs3/Emu/RSX/NV47/HW/nv0039.cpp
+index 2163cfc..0b31677 100644
+--- a/rpcs3/Emu/RSX/NV47/HW/nv0039.cpp
++++ b/rpcs3/Emu/RSX/NV47/HW/nv0039.cpp
+@@ -125,8 +125,16 @@ namespace rsx
+ 				 (dst_offset >= src_offset && dst_offset < src_max);
+ 			}();
+ 
+-			if (is_block_transfer && !is_overlapping && read_length == write_length &&
+-				RSX(ctx)->try_async_memory_copy(read_address, write_address, read_length))
++			const bool can_async_copy =
++				in_format == 1 && out_format == 1 && !is_overlapping &&
++				(line_count == 1 || (in_pitch > 0 && out_pitch > 0 &&
++					static_cast<u32>(in_pitch) >= line_length &&
++					static_cast<u32>(out_pitch) >= line_length));
++
++			if (can_async_copy &&
++				RSX(ctx)->try_async_memory_copy(read_address, write_address, line_length, line_count,
++					line_count == 1 ? line_length : static_cast<u32>(in_pitch),
++					line_count == 1 ? line_length : static_cast<u32>(out_pitch)))
+ 			{
+ 				RSX(ctx)->write_barrier(write_address, write_length);
+ 				return;
+diff --git a/rpcs3/Emu/RSX/NV47/HW/nv406e.cpp b/rpcs3/Emu/RSX/NV47/HW/nv406e.cpp
+index 62d2357..c36ed4b 100644
+--- a/rpcs3/Emu/RSX/NV47/HW/nv406e.cpp
++++ b/rpcs3/Emu/RSX/NV47/HW/nv406e.cpp
+@@ -214,8 +214,6 @@ namespace rsx
+ 					RSX(ctx)->fifo_ctrl->ios_absorb_put_epoch(ios_put_before_epoch);
+ 				}
+ 			}
+-			// Core 982: a blocking producer->RSX acquire is a strong synchronization boundary (never skipped intra-frame).
+-			rpcs3::ios::texture_validation::note_strong_epoch();
+ #endif
+ 			const u64 waited = get_system_time() - wait_started;
+ #ifdef RPCS3_IOS
+diff --git a/rpcs3/Emu/RSX/RSXThread.cpp b/rpcs3/Emu/RSX/RSXThread.cpp
+index b504ce8..4393016 100644
+--- a/rpcs3/Emu/RSX/RSXThread.cpp
++++ b/rpcs3/Emu/RSX/RSXThread.cpp
+@@ -1327,7 +1327,11 @@ namespace rsx
+ 			// Update sub-units every 64 cycles. The local handler is invoked for other functions externally on-demand anyway.
+ 			// This avoids expensive calls to check timestamps which involves reading some values from TLS storage on windows.
+ 			// If something is going on in the backend that requires an update, set the interrupt bit explicitly.
+-			if ((m_cycles_counter++ & 63) == 0 || m_eng_interrupt_mask)
++			if ((m_cycles_counter++ & 63) == 0 || m_eng_interrupt_mask
++#ifdef RPCS3_IOS
++				|| (performance_counters.state == FIFO::state::empty && async_tasks_pending > 0)
++#endif
++			)
+ 			{
+ #ifdef RPCS3_IOS
+ 				// NEOSTATION_BUILD487_DIAGNOSTICS_V1: close the approximate-load window
+diff --git a/rpcs3/Emu/RSX/RSXThread.h b/rpcs3/Emu/RSX/RSXThread.h
+index c4f7de2..449cf3a 100644
+--- a/rpcs3/Emu/RSX/RSXThread.h
++++ b/rpcs3/Emu/RSX/RSXThread.h
+@@ -514,10 +514,10 @@ namespace rsx
+ 		virtual bool scaled_image_from_memory(const blit_src_info& /*src_info*/, const blit_dst_info& /*dst_info*/, bool /*interpolate*/) { return false; }
+ 
+ 		/**
+-		 * Core 982: asynchronous GPU->DMA handoff for NV0039 linear block transfers whose source is an in-flight
++		 * Core 982/983: asynchronous GPU->DMA handoff for NV0039 linear transfers whose source is an in-flight
+ 		 * GPU-resident framebuffer section (eliminating RSX-thread fence stalls while preserving exact bytes on read).
+ 		 */
+-		virtual bool try_async_memory_copy(u32 /*src_address*/, u32 /*dst_address*/, u32 /*length*/) { return false; }
++		virtual bool try_async_memory_copy(u32 /*src_address*/, u32 /*dst_address*/, u32 /*line_length*/, u32 /*line_count*/, u32 /*in_pitch*/, u32 /*out_pitch*/) { return false; }
+ 
+ 
+ 		// Program public "get" handlers
+diff --git a/rpcs3/Emu/RSX/RSXZCULL.cpp b/rpcs3/Emu/RSX/RSXZCULL.cpp
+index b456d98..9b9fe18 100644
+--- a/rpcs3/Emu/RSX/RSXZCULL.cpp
++++ b/rpcs3/Emu/RSX/RSXZCULL.cpp
+@@ -502,7 +502,12 @@ namespace rsx
+ #ifdef RPCS3_IOS
+ 			if (!m_ios_force_sync) // REWINDBOX_ZCULL_ON_DEMAND_619
+ #endif
+-			if (g_cfg.video.relaxed_zcull_sync)
++			if (g_cfg.video.relaxed_zcull_sync
++#ifdef RPCS3_IOS
++				|| (!g_cfg.video.precise_zpass_count && !ios_on_demand_enabled() && !ptimer->is_stopped() &&
++					rpcs3::ios::get_experimental_policy().zcull_relaxed_sync)
++#endif
++			)
+ 			{
+ 				update(ptimer, 0, true);
+ 				return;
+diff --git a/rpcs3/ios/IOSTextureValidationProfile.h b/rpcs3/ios/IOSTextureValidationProfile.h
+index aa0df31..ed0604d 100644
+--- a/rpcs3/ios/IOSTextureValidationProfile.h
++++ b/rpcs3/ios/IOSTextureValidationProfile.h
+@@ -321,6 +321,9 @@ inline std::atomic<std::uint8_t> last_epoch_source{0};
+ // acquire forces immediate re-hashing even within the same frame (and cannot be masked by a later put_patched).
+ inline std::atomic<std::uint64_t> validation_frame{1};
+ inline std::atomic<std::uint64_t> last_strong_epoch{0};
++// Core 983: tracks only actual memory-mutation epochs (excludes put, acquire, and frame_end) so
++// proven-static textures (!ios_ever_changed && clean_frames >= 4) can revalidate on a staggered 4-frame cadence.
++inline std::atomic<std::uint64_t> last_mutation_epoch{0};
+ 
+ inline std::uint64_t current_validation_frame() noexcept
+ {
+@@ -345,6 +348,12 @@ inline bool intra_frame_static_skip_allowed(std::uint64_t section_validated_epoc
+ 	return section_validated_epoch != 0 &&
+ 		section_validated_epoch >= last_strong_epoch.load(std::memory_order_acquire);
+ }
++
++inline bool cross_frame_static_skip_allowed(std::uint64_t section_validated_epoch) noexcept
++{
++	return section_validated_epoch != 0 &&
++		section_validated_epoch >= last_mutation_epoch.load(std::memory_order_acquire);
++}
+ inline std::array<std::atomic<std::uint64_t>, census_slots> census_hashed{};
+ inline std::array<std::atomic<std::uint64_t>, census_slots> census_changed{};
+ inline std::atomic<std::uint64_t> census_prehashed{0}, census_hashed_bytes{0}, census_changed_bytes{0};
+@@ -377,6 +386,10 @@ inline void advance_epoch(epoch_source source = epoch_source::other) noexcept
+ 		if (source != epoch_source::put && source != epoch_source::acquire)
+ 		{
+ 			last_strong_epoch.store(new_epoch, std::memory_order_release);
++			if (source != epoch_source::frame_end)
++			{
++				last_mutation_epoch.store(new_epoch, std::memory_order_release);
++			}
+ 		}
+ 	}
+ 	// Observing this revision also observes the preceding hash epoch and writes.
+diff --git a/rpcs3/ios/IOSThermalGovernor955.h b/rpcs3/ios/IOSThermalGovernor955.h
+index cf2dc84..913292e 100644
+--- a/rpcs3/ios/IOSThermalGovernor955.h
++++ b/rpcs3/ios/IOSThermalGovernor955.h
+@@ -111,21 +111,26 @@ namespace rpcs3::ios::thermal_governor955
+ 		p_preferred_count.store(top_n, std::memory_order_release);
+ 	}
+ 
+-	inline bool is_spu_p_preferred(std::uint64_t mach_tid) noexcept
++	inline int spu_p_preferred_rank(std::uint64_t mach_tid) noexcept
+ 	{
+ 		if (mach_tid == 0u)
+ 		{
+-			return false;
++			return -1;
+ 		}
+ 		const std::uint32_t n = std::min(p_preferred_count.load(std::memory_order_acquire), max_p_preferred_spus);
+ 		for (std::uint32_t i = 0; i < n; ++i)
+ 		{
+ 			if (p_preferred_mach_tids[i].load(std::memory_order_relaxed) == mach_tid)
+ 			{
+-				return true;
++				return static_cast<int>(i);
+ 			}
+ 		}
+-		return false;
++		return -1;
++	}
++
++	inline bool is_spu_p_preferred(std::uint64_t mach_tid) noexcept
++	{
++		return spu_p_preferred_rank(mach_tid) >= 0;
+ 	}
+ 
+ 	inline constexpr double tier1_spu_cores = 1.80;
+@@ -498,7 +503,7 @@ namespace rpcs3::ios::thermal_governor955
+ 	{
+ 		std::uint64_t mach_tid = 0;
+ 		std::uint32_t seen_home_epoch = 0;
+-		std::uint8_t applied_ecore = 0; // 0=home QoS, 1=DEFAULT(-8) tier 1-2, 2=UTILITY(0) tier 3 critical
++		std::uint8_t applied_ecore = 0; // 0=home QoS, 1=DEFAULT(-8) tier 1-2, 2=UTILITY(0) tier 3 critical, 3=USER_INITIATED(-8) tier 2 2nd P-preferred
+ 	};
+ 	static_assert(alignof(tls_spu_qos_state) <= 8, "tls_spu_qos_state must stay <= 8B aligned");
+ 	static_assert(std::is_trivially_destructible_v<tls_spu_qos_state>, "tls_spu_qos_state must be trivially destructible");
+@@ -507,7 +512,8 @@ namespace rpcs3::ios::thermal_governor955
+ 
+ 	inline bool in_ecore_class() noexcept
+ 	{
+-		return t_spu_qos.applied_ecore != 0 && t_spu_qos.seen_home_epoch == light_load::t_class.home_epoch;
++		return (t_spu_qos.applied_ecore == 1u || t_spu_qos.applied_ecore == 2u) &&
++			t_spu_qos.seen_home_epoch == light_load::t_class.home_epoch;
+ 	}
+ 
+ 	inline void apply_home_qos() noexcept
+@@ -525,7 +531,7 @@ namespace rpcs3::ios::thermal_governor955
+ 
+ 	inline void reset_thread_state() noexcept
+ 	{
+-		const bool was_applied = in_ecore_class();
++		const bool was_applied = (t_spu_qos.applied_ecore != 0u && t_spu_qos.seen_home_epoch == light_load::t_class.home_epoch);
+ 		t_spu_qos.applied_ecore = 0;
+ 		t_spu_qos.seen_home_epoch = light_load::t_class.home_epoch;
+ 		if (was_applied && !light_load::in_light_class())
+@@ -567,7 +573,21 @@ namespace rpcs3::ios::thermal_governor955
+ 		{
+ 			if (p_preferred_count.load(std::memory_order_acquire) > 0u && t_spu_qos.mach_tid != 0u)
+ 			{
+-				want_ecore = is_spu_p_preferred(t_spu_qos.mach_tid) ? 0u : 1u;
++				const int rank = spu_p_preferred_rank(t_spu_qos.mach_tid);
++				if (rank < 0)
++				{
++					want_ecore = 1u; // exact 4/6 E-core confinement (QOS_CLASS_DEFAULT, -8)
++				}
++				else if (tier >= 2u && rank > 0)
++				{
++					// Core 983: keep the 2nd P-preferred SPU P-core eligible (no E-cluster oversubscription)
++					// while ordering it strictly below RSX (USER_INTERACTIVE), PPU (-1), and hottest SPU (rank 0).
++					want_ecore = 3u;
++				}
++				else
++				{
++					want_ecore = 0u;
++				}
+ 			}
+ 			else
+ 			{
+@@ -614,8 +634,10 @@ namespace rpcs3::ios::thermal_governor955
+ 			? pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0)
+ 			: (want_ecore == 1u)
+ 				? pthread_set_qos_class_self_np(QOS_CLASS_DEFAULT, -8)
+-				: pthread_set_qos_class_self_np(
+-					static_cast<qos_class_t>(light_load::t_class.home_qos), light_load::t_class.home_relative);
++				: (want_ecore == 3u)
++					? pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, -8)
++					: pthread_set_qos_class_self_np(
++						static_cast<qos_class_t>(light_load::t_class.home_qos), light_load::t_class.home_relative);
+ 		(err ? spu_qos_failures : spu_qos_changes).fetch_add(1, std::memory_order_relaxed);
+ #endif
+ 	}
+diff --git a/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp b/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp
+index c120320..7925405 100644
+--- a/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp
++++ b/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp
+@@ -445,6 +445,7 @@ void resolve_experimental_policy() noexcept
+ 	// assumption) and causing a 100% deadlock on GTA V (IPA 872, BLES01807, frame 1418) and other EDGE titles.
+ 	const bool zcull_auto = rpcs3::ios::title_levers::requires_zcull_on_demand(title_id);
+ 	resolved.zcull_on_demand = resolve_mode(g_cfg.ios_experimental.zcull_on_demand, zcull_auto);
++	resolved.zcull_relaxed_sync = rpcs3::ios::title_levers::is_gta_v_title(title_id) && !g_cfg.video.precise_zpass_count;
+ 	// REWINDBOX_ZCULL_WAIT_GUARD_627: verified titles run without the guest-wait rules; other titles keep the guard on.
+ 	resolved.zcull_wait_guard = resolve_mode(g_cfg.ios_experimental.zcull_wait_guard,
+ 		!rpcs3::ios::title_levers::requires_zcull_on_demand(title_id));
+@@ -680,6 +681,8 @@ void resolve_experimental_policy() noexcept
+ 		static_cast<u32>(rpcs3::ios::audio_pacing_954::low_ring_guard_blocks),
+ 		static_cast<u32>(rpcs3::ios::io_streaming955::seq_trigger_streak),
+ 		static_cast<u32>(rpcs3::ios::thermal_governor955::max_proactive_tier));
++	// REWINDBOX_CORE983: non-blocking relaxed ZCULL sync policy for GTA V (non-Precise).
++	ios_experimental_log.notice("Resolved title policy 983: zcull_relaxed_sync=%d", resolved.zcull_relaxed_sync);
+ }
+ 
+ void apply_spu_spin_timing_policy() noexcept
+diff --git a/rpcs3/ios/RPCS3IOSExperimentalPolicy.h b/rpcs3/ios/RPCS3IOSExperimentalPolicy.h
+index 9cee29d..a4cea34 100644
+--- a/rpcs3/ios/RPCS3IOSExperimentalPolicy.h
++++ b/rpcs3/ios/RPCS3IOSExperimentalPolicy.h
+@@ -89,6 +89,9 @@ struct experimental_policy
+ 	// report page waits for its reports instead of every label waiting for all of
+ 	// them. Title scoped, without a setting; read by the RSX ZCULL unit.
+ 	bool zcull_on_demand = false;
++	// Core 983: non-blocking ZCULL sync() for GTA V when on-demand ZCULL and Precise ZCULL are off,
++	// keeping read_barrier() and forced/shutdown flushes exact while retiring queries asynchronously.
++	bool zcull_relaxed_sync = false;
+ 	// REWINDBOX_ZCULL_WAIT_GUARD_627 (ios/IOSZcullOnDemand.h): guest waits may trip the lever.
+ 	bool zcull_wait_guard = true;
+ 	// REWINDBOX_ZCULL_COND_NO_WAIT_627 (ios/IOSZcullLabelPage.h): with the lever, a conditional

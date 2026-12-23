@@ -7,16 +7,15 @@ import 'package:neostation/services/music_player_service.dart';
 import 'package:neostation/services/sfx_service.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:provider/provider.dart';
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import '../../../l10n/glacier_locale.dart';
 import '../../../themes/glacier_theme.dart';
 import '../../../themes/corner_radii.dart';
-import '../../../themes/chrome_surface.dart';
 import '../../../themes/liquid_glass_theme.dart';
 import '../../../widgets/neo_glass.dart';
-import '../../../widgets/neo_glass_bubble.dart';
 import '../../../widgets/console_bubble_transition.dart';
 import '../../../widgets/shaders/shader_gif_widget.dart';
 import '../../../widgets/shaders/music_card_shader_background.dart';
@@ -63,6 +62,31 @@ class SystemCard extends StatefulWidget {
   State<SystemCard> createState() => _SystemCardState();
 }
 
+/// Corners of a grid system card around its art.
+///
+/// The art sits [artInset] inside the card and is rounded with the theme's
+/// internal radius (the Corners setting). A card clip or bubble rounder than
+/// that radius plus the inset cuts across the art's top corners: a wide arc
+/// over a few pixels, which reads as a straight bevel, while the bottom
+/// corners, above the logo, keep their round. The card and its bubble are
+/// therefore never rounder than the art plus its inset, so the four corners
+/// of the art are alike.
+abstract final class SystemCardCorners {
+  /// Space between the card's edge and its art (top, left and right).
+  static double get artInset => 4.r;
+
+  /// Corner radius of the art, as the card draws it.
+  static double art(BuildContext context) =>
+      Theme.of(context).extension<CornerRadii>()?.radiusInternalRadius ?? 9.r;
+
+  /// Clip of the card.
+  static double clip(BuildContext context) => art(context);
+
+  /// Outer NeoStation bubble/card radius of the card and grid focus frame.
+  static double bubble(BuildContext context) =>
+      Theme.of(context).extension<CornerRadii>()?.radiusExternalRadius ?? 14.r;
+}
+
 class _SystemCardState extends State<SystemCard> {
   late final FocusNode _focusNode;
   late final GlobalKey _contentStackKey;
@@ -73,10 +97,16 @@ class _SystemCardState extends State<SystemCard> {
   bool _isResolvingMusicCover = false;
   String? _coverResolutionPath;
   String? _lastActiveTrackPath;
+  bool _listeningToMusic = false;
 
   String? _themeBackgroundPath;
   bool _themeBackgroundExists = false;
   String _lastThemeFolder = '';
+
+  /// The art is the embedded pack's image, shown because the active pack has
+  /// none for this system; it is inset by [NeoAssetsProvider.fallbackInset].
+  bool _themeBackgroundIsFallback = false;
+  double _fallbackInset = 0;
 
   /// Cached wheel file and existence check — computed once, not on every build.
   File? _cachedWheelFile;
@@ -96,9 +126,23 @@ class _SystemCardState extends State<SystemCard> {
     _contentStackKey = GlobalKey(
       debugLabel: 'system_card_${widget.info.title}',
     );
-    _musicPlayerService.addListener(_handleMusicStateChanged);
-    _handleMusicStateChanged();
+    _syncMusicListener();
     _resolveWheelFile();
+  }
+
+  void _syncMusicListener() {
+    final wantsMusic = widget.info.folderName == 'music';
+    if (wantsMusic == _listeningToMusic) return;
+    _listeningToMusic = wantsMusic;
+    if (wantsMusic) {
+      _musicPlayerService.addListener(_handleMusicStateChanged);
+      _handleMusicStateChanged();
+    } else {
+      _musicPlayerService.removeListener(_handleMusicStateChanged);
+      _resolvedMusicCoverBytes = null;
+      _coverResolutionPath = null;
+      _lastActiveTrackPath = null;
+    }
   }
 
   void _resolveWheelFile() {
@@ -124,6 +168,9 @@ class _SystemCardState extends State<SystemCard> {
       _themeBackgroundPath = null;
       _lastThemeFolder = '';
     }
+    if (oldWidget.info.folderName != widget.info.folderName) {
+      _syncMusicListener();
+    }
     if (oldWidget.info.customWheelImage != widget.info.customWheelImage ||
         folderChanged) {
       _resolveWheelFile();
@@ -132,7 +179,10 @@ class _SystemCardState extends State<SystemCard> {
 
   @override
   void dispose() {
-    _musicPlayerService.removeListener(_handleMusicStateChanged);
+    if (_listeningToMusic) {
+      _musicPlayerService.removeListener(_handleMusicStateChanged);
+      _listeningToMusic = false;
+    }
     _focusNode.dispose();
     super.dispose();
   }
@@ -211,6 +261,9 @@ class _SystemCardState extends State<SystemCard> {
     final themeFolder = context.select<NeoAssetsProvider, String>(
       (p) => p.activeThemeFolder,
     );
+    final fallbackInset = context.select<NeoAssetsProvider, double>(
+      (p) => p.fallbackInset,
+    );
 
     if (!widget.info.isGame && themeFolder != _lastThemeFolder) {
       _lastThemeFolder = themeFolder;
@@ -227,11 +280,27 @@ class _SystemCardState extends State<SystemCard> {
       final themePath = _themeBackgroundPath;
       _themeBackgroundExists =
           themePath != null && themePath.isNotEmpty && File(themePath).existsSync();
+      _themeBackgroundIsFallback =
+          _themeBackgroundExists &&
+          themePath == neoAssets.defaultBackgroundForSystemSync(folderName);
+      // Measured after this frame, once per pack; 0 until then.
+      if (_themeBackgroundIsFallback) {
+        unawaited(neoAssets.ensureFallbackInsetMeasured());
+      }
     }
+    _fallbackInset = _themeBackgroundIsFallback ? fallbackInset : 0;
 
     if (widget.carouselArtworkOnly) return _buildCarouselArtwork(context);
     final glacierRadius = widget.glacierRadius;
     if (glacierRadius != null) return _buildGlacierCard(context, glacierRadius);
+
+    final styleSettings = LiquidGlassTheme.of(context).settings;
+    final showSystemTitles = styleSettings.showSystemTitles;
+    final hasSystemArt =
+        widget.info.customBackgroundPath?.isNotEmpty == true ||
+        _themeBackgroundExists ||
+        _shouldShowMusicPlaybackBackground;
+    final systemTitle = widget.info.title ?? widget.info.shortName ?? '';
 
     final card = Padding(
       padding: EdgeInsets.all(2.r),
@@ -242,7 +311,7 @@ class _SystemCardState extends State<SystemCard> {
             borderRadius: widget.info.isGame
                 ? Theme.of(context).extension<CornerRadii>()?.radiusInternal ??
                       BorderRadius.circular(9.r)
-                : BorderRadius.circular(27.r),
+                : BorderRadius.circular(SystemCardCorners.clip(context)),
             child: InkWell(
               focusNode: _focusNode,
               onTap: () {
@@ -262,12 +331,14 @@ class _SystemCardState extends State<SystemCard> {
               highlightColor: Colors.transparent,
               splashColor: Colors.transparent,
               child: Padding(
-                padding: EdgeInsets.only(
-                  top: 4.r,
-                  bottom: 0.r,
-                  left: 4.r,
-                  right: 4.r,
-                ),
+                padding: (!widget.info.isGame && !showSystemTitles)
+                    ? EdgeInsets.all(SystemCardCorners.artInset)
+                    : EdgeInsets.only(
+                        top: SystemCardCorners.artInset,
+                        bottom: 0.r,
+                        left: SystemCardCorners.artInset,
+                        right: SystemCardCorners.artInset,
+                      ),
                 child: widget.info.isGame
                     ? Column(
                         children: [
@@ -283,7 +354,8 @@ class _SystemCardState extends State<SystemCard> {
                           _buildGameFooter(context),
                         ],
                       )
-                    : Column(
+                    : showSystemTitles
+                    ? Column(
                         children: [
                           AspectRatio(
                             aspectRatio: 1,
@@ -294,6 +366,41 @@ class _SystemCardState extends State<SystemCard> {
                           ),
                           _buildSystemFooter(context),
                         ],
+                      )
+                    : Semantics(
+                        key: ValueKey(
+                          'system-card-art-only-${widget.info.folderName}',
+                        ),
+                        label: systemTitle.isEmpty ? null : systemTitle,
+                        child: Stack(
+                          key: _contentStackKey,
+                          fit: StackFit.expand,
+                          children: [
+                            _buildSystemBackground(),
+                            if (!hasSystemArt)
+                              Center(
+                                child: Padding(
+                                  padding: EdgeInsets.all(14.r),
+                                  child: FittedBox(
+                                    fit: BoxFit.contain,
+                                    child: _buildSystemLogo(
+                                      _resolveSystemLogoPath(),
+                                      height: 48.r,
+                                      color:
+                                          (widget.isSelected &&
+                                              styleSettings.showSystemBubbles)
+                                          ? Theme.of(
+                                              context,
+                                            ).colorScheme.onSecondary
+                                          : Theme.of(
+                                              context,
+                                            ).colorScheme.onSurface,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
                       ),
               ),
             ),
@@ -305,11 +412,7 @@ class _SystemCardState extends State<SystemCard> {
     return ConsoleBubbleAnchor(
       identity: widget.info.folderName ?? widget.info.title ?? 'all',
       selected: widget.isSelected,
-      child: NeoBubbleMotion(
-        selected: widget.isSelected,
-        float: true,
-        child: card,
-      ),
+      child: card,
     );
   }
 
@@ -324,7 +427,9 @@ class _SystemCardState extends State<SystemCard> {
     final game = info.isGame;
     final title = info.title ?? info.shortName ?? '';
     final recent = GlacierLocale.text(context, GlacierLocale.recent);
-    final bubbles = LiquidGlassTheme.of(context).settings.showSystemBubbles;
+    final styleSettings = LiquidGlassTheme.of(context).settings;
+    final bubbles = styleSettings.showSystemBubbles;
+    final showTitle = game || styleSettings.showSystemTitles;
     final hasArt =
         info.customBackgroundPath?.isNotEmpty == true ||
         _themeBackgroundExists ||
@@ -393,7 +498,9 @@ class _SystemCardState extends State<SystemCard> {
                   art,
                   if (!hasArt && !game)
                     Align(
-                      alignment: const Alignment(0, -.2),
+                      alignment: showTitle
+                          ? const Alignment(0, -.2)
+                          : Alignment.center,
                       child: FractionallySizedBox(
                         widthFactor: .7,
                         heightFactor: .45,
@@ -407,65 +514,71 @@ class _SystemCardState extends State<SystemCard> {
                       ),
                     ),
                   // Legibility gradient under the name.
-                  const IgnorePointer(
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          stops: [.45, 1],
-                          colors: [Color(0x00000000), Color(0xC6050709)],
+                  if (showTitle)
+                    const IgnorePointer(
+                      child: DecoratedBox(
+                        key: ValueKey('glacier-card-title-scrim'),
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            stops: [.45, 1],
+                            colors: [Color(0x00000000), Color(0xC6050709)],
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                  Positioned(
-                    left: 6.r,
-                    right: 6.r,
-                    bottom: 5.r,
-                    child: game
-                        ? Row(
-                            children: [
-                              Icon(
-                                Symbols.history,
-                                size: 11.r,
-                                color: GlacierColors.text,
-                              ),
-                              SizedBox(width: 5.r),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Text(
-                                      title,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: nameStyle.copyWith(fontSize: 7.5.r),
-                                    ),
-                                    Text(
-                                      recent,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: nameStyle.copyWith(
-                                        fontSize: 6.5.r,
-                                        fontWeight: FontWeight.w500,
-                                        color: GlacierColors.secondaryText,
-                                      ),
-                                    ),
-                                  ],
+                  if (showTitle)
+                    Positioned(
+                      left: 6.r,
+                      right: 6.r,
+                      bottom: 5.r,
+                      child: game
+                          ? Row(
+                              children: [
+                                Icon(
+                                  Symbols.history,
+                                  size: 11.r,
+                                  color: GlacierColors.text,
                                 ),
-                              ),
-                            ],
-                          )
-                        : Text(
-                            title,
-                            maxLines: 2,
-                            textAlign: TextAlign.center,
-                            overflow: TextOverflow.ellipsis,
-                            style: nameStyle,
-                          ),
-                  ),
+                                SizedBox(width: 5.r),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        title,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: nameStyle.copyWith(
+                                          fontSize: 7.5.r,
+                                        ),
+                                      ),
+                                      Text(
+                                        recent,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: nameStyle.copyWith(
+                                          fontSize: 6.5.r,
+                                          fontWeight: FontWeight.w500,
+                                          color: GlacierColors.secondaryText,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            )
+                          : Text(
+                              title,
+                              maxLines: 2,
+                              textAlign: TextAlign.center,
+                              overflow: TextOverflow.ellipsis,
+                              style: nameStyle,
+                            ),
+                    ),
                   if (bubbles)
                     IgnorePointer(
                       child: DecoratedBox(
@@ -494,9 +607,50 @@ class _SystemCardState extends State<SystemCard> {
   }
 
   Widget _buildCarouselArtwork(BuildContext context) {
+    final theme = Theme.of(context);
+    final radii = theme.extension<CornerRadii>();
+    final outerRadius = radii?.radiusExternal ?? BorderRadius.circular(14.r);
+    final outerRadiusPx = radii?.radiusExternalRadius ?? 14.r;
+    final showBubbles = LiquidGlassTheme.of(context).settings.showSystemBubbles;
     final hasArtwork =
         widget.info.customBackgroundPath?.isNotEmpty == true ||
         _themeBackgroundPath?.isNotEmpty == true;
+    final artworkBody = ClipRRect(
+      borderRadius: outerRadius,
+      child: Material(
+        color: showBubbles ? theme.colorScheme.surface : Colors.transparent,
+        child: InkWell(
+          canRequestFocus: false,
+          onTap: () {
+            if (widget.isSelected) {
+              SfxService().playEnterSound();
+            } else {
+              SfxService().playNavSound();
+            }
+            widget.onTap?.call();
+          },
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              _buildSystemBackground(),
+              if (widget.info.isGame)
+                _buildGameMainContent(context)
+              else if (!hasArtwork)
+                Center(
+                  child: Padding(
+                    padding: EdgeInsets.all(18.r),
+                    child: _buildSystemLogo(
+                      widget.info.svgSrc ?? 'assets/images/logos/unknown.webp',
+                      height: 56.r,
+                      color: theme.colorScheme.onSurface,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
     return Semantics(
       key: ValueKey('console-artwork-${widget.info.folderName}'),
       button: true,
@@ -505,93 +659,59 @@ class _SystemCardState extends State<SystemCard> {
       child: ConsoleBubbleAnchor(
         identity: widget.info.folderName ?? widget.info.title ?? 'all',
         selected: widget.isSelected,
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(24.r),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(
-                  alpha: widget.isSelected ? .42 : .22,
-                ),
-                blurRadius: 18.r,
-                offset: Offset(0, 8.r),
-              ),
-            ],
-          ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(24.r),
-            child: Material(
-              color: Theme.of(context).colorScheme.surface,
-              child: InkWell(
-                canRequestFocus: false,
-                onTap: () {
-                  if (widget.isSelected) {
-                    SfxService().playEnterSound();
-                  } else {
-                    SfxService().playNavSound();
-                  }
-                  widget.onTap?.call();
-                },
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    _buildSystemBackground(),
-                    if (widget.info.isGame)
-                      _buildGameMainContent(context)
-                    else if (!hasArtwork)
-                      Center(
-                        child: Padding(
-                          padding: EdgeInsets.all(18.r),
-                          child: _buildSystemLogo(
-                            widget.info.svgSrc ??
-                                'assets/images/logos/unknown.webp',
-                            height: 56.r,
-                          ),
-                        ),
+        child: showBubbles
+            ? NeoGlassRim(
+                cornerRadius: outerRadiusPx,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.surface,
+                    borderRadius: outerRadius,
+                    boxShadow: [
+                      BoxShadow(
+                        color: theme.colorScheme.shadow.withValues(alpha: 0.1),
+                        blurRadius: 4.r,
+                        offset: Offset(2.0.r, 2.0.r),
                       ),
-                    IgnorePointer(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(24.r),
-                          border: Border.all(
-                            color: Colors.white.withValues(
-                              alpha: widget.isSelected ? .7 : .18,
-                            ),
-                            width: widget.isSelected ? 1.5 : .7,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
+                    ],
+                  ),
+                  child: artworkBody,
                 ),
-              ),
-            ),
-          ),
-        ),
+              )
+            : artworkBody,
       ),
     );
   }
 
   Widget _surface({required Widget child}) {
-    if (widget.info.isGame) {
-      return NeoGlass(
-        role: GlassSurfaceRole.card,
-        enableBackdropBlur: false,
-        showSheen: false,
-        borderRadius:
-            Theme.of(context).extension<CornerRadii>()?.radiusExternal ??
-            BorderRadius.circular(14.r),
-        child: child,
-      );
+    // Without system bubbles the art pack sits on the menu background as is:
+    // no NeoStation card frame, rim, or shadow. The grid's selection marker
+    // still shows which system is focused.
+    if (!widget.info.isGame &&
+        !LiquidGlassTheme.of(context).settings.showSystemBubbles) {
+      return child;
     }
-    // Without system bubbles the art pack sits on the menu background as
-    // is: no rim, fill or lens. The grid's selection marker and the float of
-    // [NeoBubbleMotion] still show which system is focused.
-    if (!LiquidGlassTheme.of(context).settings.showSystemBubbles) return child;
-    return NeoGlassBubble(
-      selected: widget.isSelected,
-      radius: 30.r,
-      child: child,
+    final theme = Theme.of(context);
+    final radii = theme.extension<CornerRadii>();
+    final outerRadius = radii?.radiusExternal ?? BorderRadius.circular(14.r);
+    final outerRadiusPx = radii?.radiusExternalRadius ?? 14.r;
+    return NeoGlassRim(
+      cornerRadius: outerRadiusPx,
+      child: Container(
+        decoration: BoxDecoration(
+          color: widget.isSelected
+              ? theme.colorScheme.secondary
+              : theme.colorScheme.surface,
+          borderRadius: outerRadius,
+          boxShadow: [
+            BoxShadow(
+              color: theme.colorScheme.shadow.withValues(alpha: 0.1),
+              blurRadius: 4.r,
+              offset: Offset(2.0.r, 2.0.r),
+            ),
+          ],
+        ),
+        child: child,
+      ),
     );
   }
 
@@ -642,7 +762,7 @@ class _SystemCardState extends State<SystemCard> {
         child: ClipRRect(
           borderRadius:
               Theme.of(context).extension<CornerRadii>()?.radiusInternal ??
-              BorderRadius.circular(widget.info.isGame ? 9.r : 25.r),
+              BorderRadius.circular(9.r),
           child: Container(
             color: Theme.of(context).colorScheme.surface,
             child: ShaderGifWidget(
@@ -660,7 +780,7 @@ class _SystemCardState extends State<SystemCard> {
         child: ClipRRect(
           borderRadius:
               Theme.of(context).extension<CornerRadii>()?.radiusInternal ??
-              BorderRadius.circular(widget.info.isGame ? 9.r : 25.r),
+              BorderRadius.circular(9.r),
           child: Container(
             color: Theme.of(context).colorScheme.surface,
             child: ShaderGifWidget(
@@ -677,23 +797,46 @@ class _SystemCardState extends State<SystemCard> {
     // SCENARIO C: Static image (Custom or Theme-provided).
     final activeBgPath = hasCustomBg ? customBgPath : _themeBackgroundPath;
     final hasActiveBg = activeBgPath != null && activeBgPath.isNotEmpty;
+    final borderRadius =
+        Theme.of(context).extension<CornerRadii>()?.radiusInternal ??
+        BorderRadius.circular(9.r);
+    final art = hasActiveBg
+        ? Image.file(
+            File(activeBgPath),
+            key: ValueKey('${activeBgPath}_${widget.info.imageVersion}'),
+            fit: BoxFit.cover,
+            cacheWidth: widget.backgroundCacheWidth,
+            errorBuilder: (context, error, stackTrace) =>
+                _buildBundledBackground(),
+          )
+        : _buildBundledBackground();
 
+    // The embedded fallback under a pack whose tiles sit inside a transparent
+    // margin: the same margin, and the corner radius scaled with the tile, so
+    // it is the size of its neighbours. Every other art is drawn as before.
+    final inset = !hasCustomBg && hasActiveBg ? _fallbackInset : 0.0;
+    if (inset > 0) {
+      return Positioned.fill(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final side = constraints.biggest.shortestSide;
+            if (!side.isFinite) {
+              return ClipRRect(borderRadius: borderRadius, child: art);
+            }
+            return Padding(
+              key: const ValueKey('system-art-fallback-inset'),
+              padding: EdgeInsets.all(side * inset),
+              child: ClipRRect(
+                borderRadius: borderRadius * (1 - 2 * inset),
+                child: art,
+              ),
+            );
+          },
+        ),
+      );
+    }
     return Positioned.fill(
-      child: ClipRRect(
-        borderRadius:
-            Theme.of(context).extension<CornerRadii>()?.radiusInternal ??
-            BorderRadius.circular(widget.info.isGame ? 9.r : 25.r),
-        child: hasActiveBg
-            ? Image.file(
-                File(activeBgPath),
-                key: ValueKey('${activeBgPath}_${widget.info.imageVersion}'),
-                fit: BoxFit.cover,
-                cacheWidth: widget.backgroundCacheWidth,
-                errorBuilder: (context, error, stackTrace) =>
-                    _buildBundledBackground(),
-              )
-            : _buildBundledBackground(),
-      ),
+      child: ClipRRect(borderRadius: borderRadius, child: art),
     );
   }
 
@@ -786,7 +929,7 @@ class _SystemCardState extends State<SystemCard> {
               color: Theme.of(context).colorScheme.secondary,
               borderRadius:
                   Theme.of(context).extension<CornerRadii>()?.radiusInternal ??
-                  BorderRadius.circular(widget.info.isGame ? 9.r : 25.r),
+                  BorderRadius.circular(9.r),
             ),
             child: Text(
               AppLocale.recentBadge.getString(context),
@@ -822,6 +965,7 @@ class _SystemCardState extends State<SystemCard> {
 
   /// Renders a footer for game cards, matching the system card footer style.
   Widget _buildGameFooter(BuildContext context) {
+    final theme = Theme.of(context);
     return Container(
       height: 32.r,
       alignment: Alignment.center,
@@ -843,7 +987,9 @@ class _SystemCardState extends State<SystemCard> {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              color: Theme.of(context).colorScheme.onSurface,
+              color: widget.isSelected
+                  ? theme.colorScheme.onSecondary
+                  : theme.colorScheme.onSurface,
               fontSize: 10.r,
               fontWeight: FontWeight.w800,
               letterSpacing: 1.0,
@@ -860,6 +1006,13 @@ class _SystemCardState extends State<SystemCard> {
   /// and the logo is auto-sized to fit while keeping its aspect ratio.
   Widget _buildSystemFooter(BuildContext context) {
     final assetLogoPath = _resolveSystemLogoPath();
+    final theme = Theme.of(context);
+    final styleSettings = LiquidGlassTheme.of(context).settings;
+    final highlighted = widget.isSelected && styleSettings.showSystemBubbles;
+    final foregroundColor = highlighted
+        ? theme.colorScheme.onSecondary
+        : theme.colorScheme.onSurface;
+    final title = widget.info.title ?? widget.info.shortName ?? '';
 
     return Expanded(
       child: Container(
@@ -873,18 +1026,18 @@ class _SystemCardState extends State<SystemCard> {
                 child: _buildSystemLogo(
                   assetLogoPath,
                   height: 128.r,
-                  color: Theme.of(context).colorScheme.onSurface,
+                  color: foregroundColor,
                 ),
               ),
             ),
             Padding(
               padding: EdgeInsets.only(bottom: 3.r, left: 5.r, right: 5.r),
               child: Text(
-                widget.info.title ?? widget.info.shortName ?? '',
+                title,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: Theme.of(context).colorScheme.onSurface,
+                  color: foregroundColor,
                   fontSize: 8.r,
                   fontWeight: FontWeight.w600,
                 ),

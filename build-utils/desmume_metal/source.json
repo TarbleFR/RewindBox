@@ -1,0 +1,24 @@
+{
+  "engine": "desmume_metal",
+  "framework": "DesmumeMetalCore.framework",
+  "repository": "https://github.com/libretro/desmume",
+  "release": "desmume-95b4d798-metal4",
+  "revision": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
+  "jit_import": {
+    "repository": "https://github.com/TASEmulators/desmume",
+    "revision": "b549f71b83287f265b6d74b9e77ef5d98a617190",
+    "files": {
+      "desmume/src/utils/arm_jit/arm_jit_arm.cpp": "6700e0f1803a006dd36499f42c23ac42d4c36f51eca9bebd4a2d7d0a0eead296",
+      "desmume/src/utils/arm_jit/emit_core.cpp": "8075d406224929d27bcc51ef2d400dcf73abce7798e06c3734e6009018bad90d",
+      "desmume/src/utils/arm_jit/arm64_emit.cpp": "0dab5449b7ded31990b6b0e6bddfd241c21c1894f39ae2136ec4ea93278e19c2"
+    }
+  },
+  "jit_patch": "native/desmume/arm64-jit-abi.patch",
+  "jit_patch_sha256": "50e432bd83b6b8bb0545640ed7195e3722f746c9c65abcb84ea670d6f6546001",
+  "abi_header": "packages/libretro_internal_bridge/ios/Classes/RewindBoxLibretroJit.h",
+  "abi_version": 1,
+  "minimum_ios": "18.0",
+  "jit_arena_bytes": 67108864,
+  "license": "GPL-3.0-or-later",
+  "notes": "Standalone native Apple Metal 4 Nintendo DS Core for RewindBox (automatic Metal 3 fallback on iOS 18-25). Preserves AArch64 64 MiB dual-mapped W^X JIT (jit_exact), Cached Interpreter fallback, MetalFX Spatial upscaling, and MetalFX Frame Interpolation (iOS 26+). Zero OpenGL, zero Vulkan, zero MoltenVK, zero Libretro runtime."
+}

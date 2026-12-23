@@ -1,0 +1,160 @@
+From 10d9bdbbcc6be9e9aca7f2ca7badbe1bf7ce1198 Mon Sep 17 00:00:00 2001
+From: Tarble FR <f9wynyv9qy@privaterelay.appleid.com>
+Date: Mon, 21 Dec 2026 13:36:09 +0100
+Subject: [PATCH] RewindBox (0487): keep ProMotion 120 Hz active via
+ CADisplayLink hint during 120 Hz Frame Generation
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m          |  2 +
+ graphics/nvn/gfx/nvn/nvn_present_fi.inc | 58 ++++++++++++++++++++++++-
+ graphics/nvn/gfx/nvn/nvn_session.inc    |  2 +
+ graphics/nvn/gfx/nvn/rb_fg_host.inc     |  6 +++
+ 4 files changed, 67 insertions(+), 1 deletion(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index b60851e1d..8df3dd05f 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -19,6 +19,7 @@
+ #include <sched.h>
+ #include <TargetConditionals.h>
+ #if TARGET_OS_IPHONE
++#import <QuartzCore/CADisplayLink.h>
+ #include <os/proc.h>   // os_proc_available_memory: for the memory readout line
+ #endif
+ #include "nvn_mtl.h"
+@@ -37652,6 +37653,7 @@ static void link_sync(double period) {   // Called every frame by the game's pre
+ // waiting as-is for "the present queue to empty" would wait forever, the enter-background callback would not return, and the system would kill the process (the process disappears within 22 seconds after switching to another App).
+ // These frames will not be seen anyway: discard them directly (accounted as dropped frames) and only wait for the one present already submitted to the GPU to finish.
+ static void present_drop_for_suspend(void) {
++    rb_fg_promotion_hint_set(0);
+     rb_fg_host_clear_wait();
+     pthread_mutex_lock(&g_pq_mu);
+     if (g_link_owns_layer) {
+diff --git a/graphics/nvn/gfx/nvn/nvn_present_fi.inc b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+index d90f42154..ac2b86e06 100644
+--- a/graphics/nvn/gfx/nvn/nvn_present_fi.inc
++++ b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+@@ -108,6 +108,61 @@ __attribute__((visibility("default"))) void s2a_fi_set_live(int on) { atomic_sto
+ // 显示链跟着「这一帧补不补」走（审计 P1-188）：补 → 0（补帧任务自己取画布）；玩家局中关补帧 / 社区帧率补丁接手 → 回到不补帧时的出图方式（g_link_base），
+ //   原出图路径照旧有显示链。补丁要的 120 Hz 链（2）归补丁管（runtime/src/cpatch.c fps_link），这里不动。切换由 link_sync 每帧对齐，
+ //   显示链挂图层前等经典出图与在途补帧都交完（g_link_owns_layer，#ee56e7）
++// RewindBox (patch 0487): ProMotion 120 Hz display-rate hint during Frame Generation.
++// When rb_fg enters RB_FG_GEN on grid 120 Hz, fi_link_follow(1) detaches CAMetalDisplayLink so
++// fi_job can call [layer nextDrawable] without throwing CAMetalLayerInvalidOperation. Without any
++// active CADisplayLink requesting preferredFrameRateRange >= 120 Hz, iOS ProMotion drops to 60 Hz
++// (Segment 55 MKW L569-614/L1037: 25/25 intervals at 16.67 ms -> false RB_FG_WHY_SCREEN60 latch
++// locking screen_hz=60 for the remaining 184 s). A zero-work CADisplayLink on the main run loop
++// does NOT attach to CAMetalLayer and signals CoreAnimation's ProMotion arbiter to keep 120 Hz
++// active while generating on the 120 Hz grid; it is invalidated immediately on exit/suspend/reset.
++// Opt-out: S2A_RB_FG_PROMOTION_HINT=0.
++#if TARGET_OS_IPHONE
++@interface RbFgRateHintTarget : NSObject
++- (void)rbFgTick:(CADisplayLink *)link;
++@end
++@implementation RbFgRateHintTarget
++- (void)rbFgTick:(CADisplayLink *)link { (void)link; }
++@end
++static _Atomic int g_rb_fg_hint_hz;
++static int rb_fg_promotion_hint_on(void) {
++    static int v = -1;
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_FG_PROMOTION_HINT");
++        v = !(e && !strcmp(e, "0"));
++    }
++    return v;
++}
++static void rb_fg_promotion_hint_set(int want_hz) {
++    const int target_hz = (want_hz >= 120 && rb_fg_promotion_hint_on()) ? 120 : 0;
++    if (atomic_exchange_explicit(&g_rb_fg_hint_hz, target_hz, memory_order_acq_rel) == target_hz) return;
++    dispatch_async(dispatch_get_main_queue(), ^{
++        static CADisplayLink *link;
++        static RbFgRateHintTarget *target;
++        const int cur = atomic_load_explicit(&g_rb_fg_hint_hz, memory_order_acquire);
++        if (cur >= 120) {
++            if (!link) {
++                if (!target) target = [RbFgRateHintTarget new];
++                link = [CADisplayLink displayLinkWithTarget:target selector:@selector(rbFgTick:)];
++                if (@available(iOS 15.0, *)) {
++                    link.preferredFrameRateRange = CAFrameRateRangeMake(80.0f, 120.0f, 120.0f);
++                }
++                [link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
++                static _Atomic uint64_t armed_n;
++                if (atomic_fetch_add_explicit(&armed_n, 1, memory_order_relaxed) < 8)
++                    MLOG("[rb-fg] ProMotion 120 Hz CADisplayLink hint active (80-120 Hz; S2A_RB_FG_PROMOTION_HINT=0 disables; patch 0487)");
++            } else {
++                link.paused = NO;
++            }
++        } else if (link) {
++            [link invalidate];
++            link = nil;
++        }
++    });
++}
++#else
++static inline void rb_fg_promotion_hint_set(int want_hz) { (void)want_hz; }
++#endif
+ static void fi_link_follow(int fi) {
+     if (g_dm_present_link == 2) return;
+     int want = fi ? 0 : g_link_base;
+@@ -227,6 +282,7 @@ static int fi_wanted_for(double fp, id<MTLTexture> src, const int crop[4]) {   /
+         g_rb_fi_ok_since=0;   // RewindBox (patch 0624): the streak stays; it ends after 3 s of interpolation
+     }
+     if (atomic_load_explicit(&g_fi_state, memory_order_acquire) == 1) fi_link_follow(tier);
++    rb_fg_promotion_hint_set(tier && rb_fg_mode() ? rb_fg_host_active_grid_hz() : 0);
+     // RewindBox (fixup of 0708, review C2b NEW-2): a frame no interpolator serves, kept in the episode (rb_fg.h presents it as without generation), breaks the pair
+     //   as a frame off the path does: the next served frame paired with the one before it, and MetalFX interpolated across the frame shown between, its generated
+     //   frame shown after it with that interval (a step back at each such frame: review C2b, 120 in 10 min with a 4:3 frame every 5 s, 200 with a refused crop
+@@ -314,7 +370,7 @@ static void fi_release(NvPresentFI *f) {
+     for (size_t i = 0; i < sizeof rs / sizeof *rs; i++) if (rs[i]) res_remove(rs[i]);
+     res_commit();
+ }
+-static void fi_off(const char *why) { if (@available(macOS 26.0, iOS 26.0, *)) fi_release(g_fi); atomic_store_explicit(&g_fi_state, -2, memory_order_release); g_fi = nil; if (why) MLOG("【红】 present frame interpolation turned off: %s; presenting as before", why); fi_link_follow(0); }   // 整段回退：显示链设回（审计 P1-188）
++static void fi_off(const char *why) { if (@available(macOS 26.0, iOS 26.0, *)) fi_release(g_fi); atomic_store_explicit(&g_fi_state, -2, memory_order_release); g_fi = nil; if (why) MLOG("【红】 present frame interpolation turned off: %s; presenting as before", why); rb_fg_promotion_hint_set(0); fi_link_follow(0); }   // 整段回退：显示链设回（审计 P1-188）
+                                                                                                     //   RewindBox (fixup of 0708, review C2b NEW-5): why NULL: said where it was found (the build queue)
+ 
+ API_AVAILABLE(macos(26.0), ios(26.0))
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index d8e2abd00..ac7a01cca 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -14,6 +14,7 @@ int nvn_be_request_stop(void) {
+     par_begin_close();
+     atomic_store(&g_present_discard, 1);
+     atomic_store(&g_link_stop, 1);
++    rb_fg_promotion_hint_set(0);
+     pthread_mutex_lock(&g_pq_mu);
+     g_pq_read = g_pq_in; // queued frames have not been submitted and can be dropped
+     pthread_cond_broadcast(&g_pq_cv); pthread_mutex_unlock(&g_pq_mu);
+@@ -553,6 +554,7 @@ void nvn_be_begin_session(void) {
+     atomic_store_explicit(&g_rb_fi_req, requested < 0 ? -1 : requested > 0, memory_order_release);
+     atomic_store_explicit(&g_fi_live, requested != 0, memory_order_release);
+     { int st = atomic_load_explicit(&g_fi_state, memory_order_acquire); if (st >= 0) atomic_store_explicit(&g_fi_state, -1, memory_order_release); }
++    rb_fg_promotion_hint_set(0);
+     rb_fg_host_session();   // RewindBox (patch 0675/0856): switches read again, nothing pairs with the session before
+     const char *e = getenv("DM_PRESENT_LINK"); g_dm_present_link = e ? atoi(e) : 1;
+     if (g_dm_present_link < 0 || g_dm_present_link > 2) g_dm_present_link = 1;
+diff --git a/graphics/nvn/gfx/nvn/rb_fg_host.inc b/graphics/nvn/gfx/nvn/rb_fg_host.inc
+index dbb6cc396..8cfd9fbce 100644
+--- a/graphics/nvn/gfx/nvn/rb_fg_host.inc
++++ b/graphics/nvn/gfx/nvn/rb_fg_host.inc
+@@ -37,6 +37,11 @@ static _Atomic uint64_t g_rb_fg_tier_sample_n;   // RewindBox: frame sample coun
+ static _Atomic uint64_t g_rb_fg_wait_ns;         // RewindBox (patch 0781/0788): max single CAMetalLayer nextDrawable wait on previous FI frame (ns)
+ static _Atomic int rb_parked_rate = -1;
+ static _Atomic int g_rb_fg_rate_override = -1;   // RewindBox (0856): live display-rate override (-1: read S2A_RB_DISPLAY_RATE)
++static _Atomic int g_rb_fg_active_grid_hz;       // RewindBox (patch 0487): active RB_FG_GEN grid Hz (0 when not generating)
++
++static inline int rb_fg_host_active_grid_hz(void) {
++    return atomic_load_explicit(&g_rb_fg_active_grid_hz, memory_order_relaxed);
++}
+ 
+ static inline void rb_fg_host_note_wait_ns(uint64_t ns) {
+     uint64_t cur = atomic_load_explicit(&g_rb_fg_wait_ns, memory_order_relaxed);
+@@ -60,6 +65,7 @@ static inline void rb_fg_host_sync_atomics_locked(void) {
+     const double idle_at = (g_rb_fg.state != RB_FG_GEN && !wants && g_rb_fg.wanted_at > 0)
+                          ? (g_rb_fg.wanted_at + RB_FG_IDLE_RELEASE) : 0.0;
+     atomic_store_explicit(&g_rb_fg_idle_until_bits, rb_fg_d2u(idle_at), memory_order_relaxed);
++    atomic_store_explicit(&g_rb_fg_active_grid_hz, g_rb_fg.state == RB_FG_GEN ? g_rb_fg.grid_hz : 0, memory_order_relaxed);
+     atomic_store_explicit(&g_rb_fg_rel_static, r_static, memory_order_release);
+ }
+ 

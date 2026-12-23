@@ -23,6 +23,10 @@ import 'package:neostation/services/libretro_engine_choices.dart';
 import 'package:neostation/services/libretro_internal_service.dart';
 import 'package:neostation/widgets/libretro_engine_panel.dart';
 import 'package:neostation/widgets/armsx2_texture_panel.dart';
+import 'package:neostation/screens/armsx2/armsx2_metal_settings_screen.dart';
+import 'package:neostation/l10n/xenia_locale.dart';
+import 'package:neostation/screens/xenia/xenia_settings_screen.dart';
+import 'package:neostation/services/xenia_settings_service.dart';
 
 /// Per-game emulator override tab for [GameSettingsDialog].
 ///
@@ -67,7 +71,9 @@ class GameSettingsEmulatorTabState extends State<GameSettingsEmulatorTab> {
     return switch (_systemFolder) {
       'ps2' => 'ARMSX2',
       'ps3' => 'RPCS3',
-      'switch' => 'MeloNX',
+      'switch' => 'RSwitch',
+      'xbox360' => 'XeniOS',
+      'switch2' => 'S2Arm',
       _ => null,
     };
   }
@@ -215,6 +221,8 @@ class GameSettingsEmulatorTabState extends State<GameSettingsEmulatorTab> {
       : _activeEmulatorId as String?;
 
   // ARMSX2_HD_TEXTURES_BEGIN: Build 485, HD texture packs of a PS2 game.
+  bool get _hasArmsx2MetalSettings => _iosEmbeddedEngineName == 'ARMSX2';
+
   /// A physical PS2 image (the retired armsx2:// rows have no file).
   bool get _hasTexturePanel =>
       _iosEmbeddedEngineName == 'ARMSX2' &&
@@ -222,10 +230,34 @@ class GameSettingsEmulatorTabState extends State<GameSettingsEmulatorTab> {
   final GlobalKey<Armsx2TexturePanelState> _texturePanelKey =
       GlobalKey<Armsx2TexturePanelState>();
   int get _textureRows => _texturePanelKey.currentState?.rows.length ?? 0;
+
+  Future<void> _openArmsx2MetalSettings() async {
+    await Armsx2MetalSettingsScreen.open(context);
+  }
   // ARMSX2_HD_TEXTURES_END
 
+  // XENIA_INTERNAL_BEGIN: per-game settings entry
+  bool get _hasXeniaSettings =>
+      _iosEmbeddedEngineName == 'XeniOS' && widget.game.romPath != null;
+
+  Future<void> _openXeniaSettings() async {
+    final romPath = widget.game.romPath;
+    if (romPath == null) return;
+    final gameKey = await XeniaSettingsService.gameKeyForFile(romPath);
+    if (!mounted) return;
+    await XeniaSettingsScreen.open(
+      context,
+      gameKey: gameKey,
+      gameTitle: widget.game.name,
+    );
+  }
+  // XENIA_INTERNAL_END
+
   int get _totalItems {
-    if (_hasTexturePanel) return _textureRows;
+    if (_hasXeniaSettings) return 1;
+    if (_hasArmsx2MetalSettings) {
+      return 1 + (_hasTexturePanel ? _textureRows : 0);
+    }
     if (_isLibretroSystem) return _libretroChoices.length;
     if (_availableEmulators.isEmpty) return 0;
     // iOS exposes exactly one supported external emulator app per system
@@ -279,8 +311,19 @@ class GameSettingsEmulatorTabState extends State<GameSettingsEmulatorTab> {
   void trigger() {
     if (_totalItems == 0) return;
 
-    if (_hasTexturePanel) {
-      _texturePanelKey.currentState?.activateRow(_selectedIndex);
+    if (_hasXeniaSettings) {
+      _openXeniaSettings();
+      return;
+    }
+
+    if (_hasArmsx2MetalSettings) {
+      if (_selectedIndex == 0) {
+        _openArmsx2MetalSettings();
+        return;
+      }
+      if (_hasTexturePanel) {
+        _texturePanelKey.currentState?.activateRow(_selectedIndex - 1);
+      }
       return;
     }
 
@@ -359,31 +402,69 @@ class GameSettingsEmulatorTabState extends State<GameSettingsEmulatorTab> {
           color: Theme.of(context).colorScheme.primary,
         ),
       );
-      if (!_hasTexturePanel) {
-        return Padding(padding: EdgeInsets.all(12.r), child: identity);
+      if (_hasXeniaSettings) {
+        return Padding(
+          padding: EdgeInsets.all(12.r),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              identity,
+              EmulatorRow(
+                key: const ValueKey('xenia-game-settings'),
+                isSelected: _selectedIndex == 0,
+                label: XeniaLocale.text(context, 'gameSettings'),
+                isActive: false,
+                onTap: () {
+                  SfxService().playNavSound();
+                  _openXeniaSettings();
+                },
+              ),
+            ],
+          ),
+        );
       }
-      return SingleChildScrollView(
-        controller: _scrollController,
-        padding: EdgeInsets.all(12.r),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            identity,
-            Armsx2TexturePanel(
-              key: _texturePanelKey,
-              gamePath: widget.game.romPath!,
-              selectedRow: _selectedIndex,
-              onRowsChanged: () {
-                if (!mounted) return;
-                setState(() {
-                  final rows = _textureRows;
-                  _selectedIndex = rows == 0 ? 0 : _selectedIndex.clamp(0, rows - 1);
-                });
-              },
-            ),
-          ],
-        ),
-      );
+      if (_hasArmsx2MetalSettings) {
+        final isFr = Localizations.localeOf(context)
+            .languageCode
+            .toLowerCase()
+            .startsWith('fr');
+        return SingleChildScrollView(
+          controller: _scrollController,
+          padding: EdgeInsets.all(12.r),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              identity,
+              EmulatorRow(
+                key: const ValueKey('armsx2-metal-settings'),
+                isSelected: _selectedIndex == 0,
+                label: isFr
+                    ? 'Paramètres Metal & Vulkan'
+                    : 'Metal & Vulkan Settings',
+                isActive: false,
+                onTap: () {
+                  SfxService().playNavSound();
+                  _openArmsx2MetalSettings();
+                },
+              ),
+              if (_hasTexturePanel)
+                Armsx2TexturePanel(
+                  key: _texturePanelKey,
+                  gamePath: widget.game.romPath!,
+                  selectedRow: _selectedIndex - 1,
+                  onRowsChanged: () {
+                    if (!mounted) return;
+                    setState(() {
+                      final total = 1 + _textureRows;
+                      _selectedIndex = _selectedIndex.clamp(0, total - 1);
+                    });
+                  },
+                ),
+            ],
+          ),
+        );
+      }
+      return Padding(padding: EdgeInsets.all(12.r), child: identity);
     }
     // DOLPHIN_ISOLATION_END: embedded_emulator_label
     if (_isLibretroSystem) return _buildLibretroChoices(context);

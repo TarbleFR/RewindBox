@@ -1,5 +1,11 @@
 import Foundation
 import Darwin
+#if os(iOS) && canImport(MetricKit)
+import MetricKit
+#endif
+#if canImport(rewind_translation)
+import rewind_translation
+#endif
 
 // Host behaviour carried over from the standalone MeloNX app.
 
@@ -32,11 +38,30 @@ enum MeloNXStdioCapture {
     private static var diagnosticsDirectory: URL?
     private static var pendingContext: [String:String] = [:]
     private static var contexts: [Int64:[String:String]] = [:]
+    // MeloNXLiveCapture's copy of every journal line for a computer on the local network (nil: none). The closure only
+    // queues the line and never blocks; it is called outside this file's locks.
+    private static var liveTee: ((String) -> Void)?
+    private static var liveWanted: (() -> Bool)?
+    static func setLiveTee(_ tee: ((String) -> Void)?, wanted: (() -> Bool)? = nil) {
+        routeLock.lock(); liveTee = tee; liveWanted = wanted; routeLock.unlock()
+    }
+    /// A line that is in no journal file of this writer (the engine keeps its own): built and queued only while a
+    /// computer is listening.
+    static func forwardLive(_ line: () -> String?) {
+        routeLock.lock(); let tee = liveTee; let wanted = liveWanted; routeLock.unlock()
+        guard let tee, wanted?() == true, let text = line() else { return }
+        tee(text)
+    }
 
     static func configureDiagnostics(directory: URL) throws {
         try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
         routeLock.lock(); diagnosticsDirectory = directory; routeLock.unlock()
         armCrashJournal()
+        // How the previous process's game session ended, and the system's own exit reports (MeloNXSessionExit).
+        MeloNXSessionExit.reportPrevious(directory:directory, crashJournal:crashJournalPath)
+        #if os(iOS) && canImport(MetricKit)
+        MeloNXSessionExit.subscribeSystemReports(crashJournal:crashJournalPath)
+        #endif
     }
     private static func diagnosticPath(_ name: String) -> String? {
         routeLock.lock(); defer { routeLock.unlock() }
@@ -254,11 +279,13 @@ enum MeloNXStdioCapture {
         let line = Array((text + "\n").utf8)
         guard Int64(line.count) <= limit else { return false }
         routeLock.lock()
+        let tee = liveTee
         let categorized = diagnosticsDirectory.map { directory in
             URL(fileURLWithPath:path).deletingLastPathComponent().standardizedFileURL == directory.standardizedFileURL &&
             ["MeloNX-stderr.log", "MeloNX-performance.log"].contains(URL(fileURLWithPath:path).lastPathComponent)
         } ?? false
         routeLock.unlock()
+        tee?(text)
         appendLock.lock(); defer { appendLock.unlock() }
         if categorized,
            let size = (try? FileManager.default.attributesOfItem(atPath:path)[.size]) as? NSNumber,
@@ -356,4 +383,264 @@ enum MeloNXCrashJournalLink {
     static func install(_ path: String) { path.withCString { installFunction?($0) } }
     static func setStderrSource(_ fd: Int32) { sourceFunction?(fd) }
     static func note(_ text: String) { text.withCString { noteFunction?($0) } }
+}
+
+// How a game session ended, written by the app itself (MeloNX-crash.log).
+//
+// IPA 771, Hogwarts Legacy: the session ended in the castle grounds with no fatal signal and no last line; the player
+// sees the app restart and go to the background, and the phone's analytics hold no JetsamEvent report. Nothing in the
+// journals said why. So:
+// - while a session runs, a small file (MeloNX-session-open.json, next to the journals) holds its identity and, every
+//   2 s, its last second: footprint/headroom/device/donors, whether the app was in the foreground or the background
+//   (and since when), the memory warnings so far, the last stalled engine call;
+// - a session that ends normally removes it (the journal's stop);
+// - at the next launch (when the diagnostics directory is configured) a file still there means the process was ended
+//   during that session: one "[MeloNX:crash] previous session ..." line says when, in which state, and whether this
+//   journal recorded a fatal signal or an exit call for that process;
+// - on iOS, MetricKit's reports (the system's own exit counts by reason: memory pressure, memory limit, watchdog,
+//   crash, and its crash and hang diagnostics) are written as "[MeloNX:crash] metrickit ..." lines when iOS delivers
+//   them (at the next launch for diagnostics, about once a day for exit counts).
+// Measurement only: nothing here changes a session.
+enum MeloNXSessionExit {
+    static let fileName = "MeloNX-session-open.json"
+    static let backgroundName = Notification.Name("UIApplicationDidEnterBackgroundNotification")
+    static let foregroundName = Notification.Name("UIApplicationWillEnterForegroundNotification")
+
+    private static let lock = NSLock()
+    // Confined to the lock.
+    private static var markerPath: String?
+    private static var markerOwner: UUID?
+    private static var record: [String: String] = [:]
+    private static var lastWrite = 0.0
+    private static var started = 0.0
+    private static var warnings = 0
+    private static var observers: [NSObjectProtocol] = []
+
+    /// When a session's journal starts (MeloNXPerfJournal.start): the session is open until `end`.
+    static func begin(journalPath: String, context: [String: String], owner: UUID) {
+        let path = URL(fileURLWithPath: journalPath).deletingLastPathComponent().appendingPathComponent(fileName).path
+        lock.lock()
+        markerPath = path
+        markerOwner = owner
+        let previousObservers = observers
+        observers = []
+        started = ProcessInfo.processInfo.systemUptime
+        warnings = 0
+        record = ["session": context["session"] ?? "-", "pid": String(ProcessInfo.processInfo.processIdentifier),
+                  "titleId": context["titleId"] ?? "-", "build": context["build"] ?? "-",
+                  "startedAt": ISO8601DateFormatter().string(from: Date()), "seconds": "0", "state": "foreground"]
+        writeLocked(force: true)
+        lock.unlock()
+        let center = NotificationCenter.default
+        previousObservers.forEach { center.removeObserver($0) }
+        let tokens = [
+            center.addObserver(forName: backgroundName, object: nil, queue: nil) { _ in state("background", owner: owner) },
+            center.addObserver(forName: foregroundName, object: nil, queue: nil) { _ in state("foreground", owner: owner) },
+            center.addObserver(forName: Notification.Name("UIApplicationDidReceiveMemoryWarningNotification"), object: nil, queue: nil) { _ in warning(owner: owner) },
+        ]
+        lock.lock()
+        let current = markerOwner == owner
+        if current { observers = tokens }
+        lock.unlock()
+        if !current { tokens.forEach { center.removeObserver($0) } }
+    }
+
+    /// Every journal second: the last known state, written at most every 2 s.
+    static func update(seconds: Int, memory: String?, owner: UUID, stall: String? = nil) {
+        lock.lock(); defer { lock.unlock() }
+        guard markerOwner == owner else { return }
+        record["seconds"] = String(seconds)
+        if let memory { record["memory"] = memory }
+        if let stall { record["stall"] = stall }
+        record["lastAt"] = ISO8601DateFormatter().string(from: Date())
+        writeLocked(force: false)
+    }
+
+    /// The session ended normally (the journal's stop): nothing to report at the next launch.
+    static func end(owner: UUID) {
+        lock.lock()
+        guard markerOwner == owner else { lock.unlock(); return }
+        if let path = markerPath { try? FileManager.default.removeItem(atPath: path) }
+        markerPath = nil; markerOwner = nil; record = [:]
+        let tokens = observers; observers = []
+        lock.unlock()
+        tokens.forEach { NotificationCenter.default.removeObserver($0) }
+    }
+
+    private static func state(_ value: String, owner: UUID) {
+        lock.lock(); defer { lock.unlock() }
+        guard markerOwner == owner else { return }
+        let seconds = Int((ProcessInfo.processInfo.systemUptime - started).rounded())
+        record["state"] = value
+        record["stateSince"] = String(seconds)
+        writeLocked(force: true)
+    }
+
+    private static func warning(owner: UUID) {
+        lock.lock(); defer { lock.unlock() }
+        guard markerOwner == owner else { return }
+        warnings += 1
+        record["memoryWarnings"] = String(warnings)
+        record["lastWarningAt"] = String(Int((ProcessInfo.processInfo.systemUptime - started).rounded()))
+        writeLocked(force: true)
+    }
+
+    private static func writeLocked(force: Bool) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard let path = markerPath, force || now - lastWrite >= 2 else { return }
+        lastWrite = now
+        guard let data = try? JSONSerialization.data(withJSONObject: record, options: [.sortedKeys]) else { return }
+        // Written whole and renamed into place, so a process ended in the middle leaves the previous version.
+        let temporary = path + ".tmp"
+        if FileManager.default.createFile(atPath: temporary, contents: data) {
+            _ = rename(temporary, path)
+        }
+    }
+
+    /// At launch, once the diagnostics directory is known: a session the previous process left open is reported in the
+    /// crash journal, then forgotten. Returns the line written (nil when there was none).
+    @discardableResult
+    static func reportPrevious(directory: URL, crashJournal: String?) -> String? {
+        let path = directory.appendingPathComponent(fileName).path
+        lock.lock()
+        guard markerPath != path,
+              let data = FileManager.default.contents(atPath: path),
+              let previous = (try? JSONSerialization.jsonObject(with: data)) as? [String: String],
+              previous["pid"] != String(ProcessInfo.processInfo.processIdentifier) else {
+            lock.unlock()
+            return nil
+        }
+        try? FileManager.default.removeItem(atPath: path)
+        lock.unlock()
+        let pid = previous["pid"] ?? "-"
+        var fatal = false
+        if let crashJournal, let text = try? String(contentsOfFile: crashJournal, encoding: .utf8) {
+            fatal = text.contains("fatal signal pid \(pid) ") || text.contains("exit() called pid \(pid) ")
+        }
+        let session: String = previous["session"] ?? "-"
+        let title: String = previous["titleId"] ?? "-"
+        let build: String = previous["build"] ?? "-"
+        let startedAt: String = previous["startedAt"] ?? "-"
+        let seconds: String = previous["seconds"] ?? "-"
+        let lastAt: String = previous["lastAt"] ?? "-"
+        var state: String = "app " + (previous["state"] ?? "-")
+        if let since = previous["stateSince"] { state += " since t=" + since }
+        var warned: String = "memory warnings " + (previous["memoryWarnings"] ?? "0")
+        if let last = previous["lastWarningAt"] { warned += " (last at t=" + last + ")" }
+        var parts: [String] = []
+        parts.append("previous session " + session + " pid " + pid + " title " + title + " build " + build)
+        parts.append("ended without closing: started " + startedAt + ", last second t=" + seconds + " at " + lastAt)
+        parts.append(state)
+        parts.append(warned)
+        if let memory = previous["memory"] { parts.append("last mem=" + memory) }
+        if let stall = previous["stall"] { parts.append("last stall " + stall) }
+        parts.append(fatal ? "a fatal signal or explicit exit of that process is in this journal"
+                           : "no fatal signal or explicit exit recorded for this process; termination reason unknown")
+        let line = "[MeloNX:crash] " + parts.joined(separator: "; ")
+        if let crashJournal {
+            _ = MeloNXStdioCapture.appendLine(line, to: crashJournal)
+        }
+        return line
+    }
+
+    #if os(iOS) && canImport(MetricKit)
+    private static var subscriber: AnyObject?
+
+    /// At launch: the system's own reports, written to the crash journal as iOS delivers them.
+    static func subscribeSystemReports(crashJournal: String?) {
+        guard let crashJournal else { return }
+        lock.lock(); defer { lock.unlock() }
+        guard subscriber == nil else { return }
+        let reports = SystemReports(path: crashJournal)
+        subscriber = reports
+        MXMetricManager.shared.add(reports)
+        if #available(iOS 14.0, *) { reports.didReceive(MXMetricManager.shared.pastDiagnosticPayloads) }
+    }
+
+    private final class SystemReports: NSObject, MXMetricManagerSubscriber {
+        let path: String
+        init(path: String) { self.path = path }
+
+        func didReceive(_ payloads: [MXMetricPayload]) {
+            for payload in payloads {
+                let range = Self.range(payload.timeStampBegin, payload.timeStampEnd)
+                #if canImport(rewind_translation)
+                if !RBLiveTelemetryClaimMetricKitFingerprint("melonx:metric:\(range)") {
+                    continue
+                }
+                #endif
+                var line = "[MeloNX:crash] metrickit exits \(range)"
+                if #available(iOS 14.0, *), let exits = payload.applicationExitMetrics {
+                    let f = exits.foregroundExitData, b = exits.backgroundExitData
+                    var counts: [String] = []
+                    counts.append("foreground: normal \(f.cumulativeNormalAppExitCount)")
+                    counts.append("memory limit \(f.cumulativeMemoryResourceLimitExitCount)")
+                    counts.append("watchdog \(f.cumulativeAppWatchdogExitCount)")
+                    counts.append("abnormal \(f.cumulativeAbnormalExitCount)")
+                    counts.append("bad access \(f.cumulativeBadAccessExitCount)")
+                    counts.append("illegal instruction \(f.cumulativeIllegalInstructionExitCount)")
+                    counts.append("background: normal \(b.cumulativeNormalAppExitCount)")
+                    counts.append("memory pressure \(b.cumulativeMemoryPressureExitCount)")
+                    counts.append("memory limit \(b.cumulativeMemoryResourceLimitExitCount)")
+                    counts.append("watchdog \(b.cumulativeAppWatchdogExitCount)")
+                    counts.append("suspended with locked file \(b.cumulativeSuspendedWithLockedFileExitCount)")
+                    counts.append("background task timeout \(b.cumulativeBackgroundTaskAssertionTimeoutExitCount)")
+                    counts.append("CPU limit \(b.cumulativeCPUResourceLimitExitCount)")
+                    counts.append("abnormal \(b.cumulativeAbnormalExitCount)")
+                    line += "; " + counts.joined(separator: ", ")
+                } else {
+                    line += "; no exit counts"
+                }
+                if let peak = payload.memoryMetrics?.peakMemoryUsage {
+                    line += "; peak memory \(Int(peak.converted(to: .megabytes).value)) MB"
+                }
+                _ = MeloNXStdioCapture.appendLine(line + "; deferred=1 attached_to_frame=0", to: path)
+            }
+        }
+
+        @available(iOS 14.0, *)
+        func didReceive(_ payloads: [MXDiagnosticPayload]) {
+            for payload in payloads {
+                let range = Self.range(payload.timeStampBegin, payload.timeStampEnd)
+                for (idx, crash) in (payload.crashDiagnostics ?? []).enumerated() {
+                    #if canImport(rewind_translation)
+                    if !RBLiveTelemetryClaimMetricKitFingerprint("melonx:crash:\(range):\(idx)") {
+                        continue
+                    }
+                    #endif
+                    var line = "[MeloNX:crash] metrickit crash \(range)"
+                    if let type = crash.exceptionType { line += "; exception type \(type)" }
+                    if let code = crash.exceptionCode { line += "; code \(code)" }
+                    if let signal = crash.signal { line += "; signal \(signal)" }
+                    if let reason = crash.terminationReason { line += "; termination \(reason.prefix(300))" }
+                    if let region = crash.virtualMemoryRegionInfo { line += "; region \(region.prefix(200))" }
+                    _ = MeloNXStdioCapture.appendLine(line + "; deferred=1 attached_to_frame=0", to: path)
+                }
+                for (idx, hang) in (payload.hangDiagnostics ?? []).enumerated() {
+                    #if canImport(rewind_translation)
+                    if !RBLiveTelemetryClaimMetricKitFingerprint("melonx:hang:\(range):\(idx)") {
+                        continue
+                    }
+                    #endif
+                    let seconds = hang.hangDuration.converted(to: .seconds).value
+                    _ = MeloNXStdioCapture.appendLine("[MeloNX:crash] metrickit hang \(range); \(String(format: "%.1f", seconds)) s; deferred=1 attached_to_frame=0", to: path)
+                }
+                for (idx, cpu) in (payload.cpuExceptionDiagnostics ?? []).enumerated() {
+                    #if canImport(rewind_translation)
+                    if !RBLiveTelemetryClaimMetricKitFingerprint("melonx:cpu:\(range):\(idx)") {
+                        continue
+                    }
+                    #endif
+                    let seconds = cpu.totalCPUTime.converted(to: .seconds).value
+                    _ = MeloNXStdioCapture.appendLine("[MeloNX:crash] metrickit cpu exception \(range); \(String(format: "%.0f", seconds)) s of CPU; deferred=1 attached_to_frame=0", to: path)
+                }
+            }
+        }
+
+        private static func range(_ begin: Date, _ end: Date) -> String {
+            let format = ISO8601DateFormatter()
+            return format.string(from: begin) + ".." + format.string(from: end)
+        }
+    }
+    #endif
 }

@@ -1,0 +1,404 @@
+diff --git a/graphics/nvn/gfx/nvn/hle_nvn.c b/graphics/nvn/gfx/nvn/hle_nvn.c
+index 6d42c0d4a..a7cf78aa1 100644
+--- a/graphics/nvn/gfx/nvn/hle_nvn.c
++++ b/graphics/nvn/gfx/nvn/hle_nvn.c
+@@ -3387,7 +3387,9 @@ static __thread struct {
+     double last_comp_ms, last_period_ms;
+     int recovered_revocation;
+     double cpu_samples[120];
+-    unsigned cpu_count, over_streak;
++    unsigned cpu_count, over_streak, slow_period_streak;
++    uint64_t streak_frame;
++    int seen_60hz;
+ } t_rb_rt;
+ static _Atomic int g_rb_acquire_adaptive_rt = -1;
+ static int rb_acquire_adaptive_rt(void) {
+@@ -4298,7 +4300,20 @@ static void set_time_constraint_comp_owner(uint64_t period_ns, uint64_t comp_ns,
+     // pinned while preserving constraint <= period.
+     int gated = nvn_rb_thermal_scope();
+     int adaptive_rt = gated && rb_acquire_adaptive_rt();
+-    int rt_30hz_ms = (gated && !adaptive_rt && period_ns >= 25000000ull) ? rb_30hz_rt_comp_ms() : 0;
++    // RewindBox (patch 0409): apply the 30 Hz 8/16 ms RT tuple immediately for native 30 Hz
++    // titles (never presented at 60 Hz) or after 60 consecutive 30 Hz frames (~2 s), so
++    // brief 1 <-> 2 interval dips on 60 Hz titles (e.g. MKW) never thrash CLPC clocks.
++    uint64_t rt_frame = atomic_load_explicit(&g_frame, memory_order_relaxed);
++    if (period_ns < 25000000ull) {
++        t_rb_rt.seen_60hz = 1;
++        t_rb_rt.slow_period_streak = 0;
++        t_rb_rt.streak_frame = rt_frame;
++    } else if (!t_rb_rt.slow_period_streak || rt_frame != t_rb_rt.streak_frame) {
++        t_rb_rt.streak_frame = rt_frame;
++        if (t_rb_rt.slow_period_streak < 60) t_rb_rt.slow_period_streak++;
++    }
++    int allow_30hz_rt = !t_rb_rt.seen_60hz || t_rb_rt.slow_period_streak >= 60;
++    int rt_30hz_ms = (gated && !adaptive_rt && period_ns >= 25000000ull && allow_30hz_rt) ? rb_30hz_rt_comp_ms() : 0;
+     (void)rt_30hz_ms;
+     if (!adaptive_rt) comp_ns = rb_present_budget(gated, comp_ns);
+     else {
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 5e550bcdc..bb45c68e0 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -4212,6 +4212,7 @@ static void gpu_hang_inject(void) {
+ typedef struct { _Atomic uint64_t frame; uint64_t hash; _Atomic uint64_t ghash, gsum, ts0, ts1; uint32_t draws, ind, mdi, mesh, skipped, passes, pieces, disp, texnew, taken, w, h, gwords, dur, rcn, rcoff, rcunk, rcclr, rcdrw; uint64_t rchash;
+                  uint32_t dead, fresh; _Atomic uint64_t khash, bhash; _Atomic uint32_t wzero, binz, mdxn, mdxdiff, wlate; uint32_t wlost, wextra, wmoved, plost, pextra, pmoved; uint64_t svs, sfs; uint8_t has_detail; } fsig_t;   // frame: its number + 1 (0 = empty); dur (patch 0061): microseconds from its first replayed command to the next frame's; dead to sfs: RewindBox (patch 0067), see fsig_snap_write; wlate (RewindBox (patch 0067), integration review): fsig_wlate
+ static int fsig_capture_active(void);
++static int fsig_frame_capture_active(void);
+ static void rb_auto_probe(uint64_t f, uint32_t dur_us, uint32_t draws);   // RewindBox (patch 0061), defined with the frame capture
+ enum { FSIG_N = 1024, FSIG_ADDR = 2048 };
+ static fsig_t g_fsig[FSIG_N];
+@@ -4762,9 +4763,11 @@ static fsig_t *fsig_cur(void) {   // the record of the frame being replayed, for
+         static uint64_t t_prev; uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); fsig_t *pr = f ? fsig_at(f - 1) : NULL;   // RewindBox (patch 0061): the frame before this one is whole
+         if (pr && t_prev) pr->dur = (uint32_t)MIN((now - t_prev) / 1000, (uint64_t)UINT32_MAX);
+         t_prev = now;
+-        // Keep draw totals and complete interval data. Detailed comparisons and GPU-word
+-        // readbacks belong to captures or an explicit diagnostic run on this profile.
+-        int full = !rb_course_exact() || fsig_full_requested() || fsig_capture_active();
++        // Keep draw totals and complete interval data. Detailed per-frame pass/word comparisons
++        // and GPU-word readbacks belong to explicit frame captures or S2A_RB_FSIG=1 — never
++        // triggered continuously by iOS screen mirroring / LiveDebug video recording (g_rec_f0)
++        // or non-reference titles (patch 0409).
++        int full = fsig_full_requested() || fsig_frame_capture_active();
+         c->has_detail = full;
+         if (full) fpd_open(f);
+         atomic_store(&c->frame, f + 1);
+@@ -5153,8 +5156,8 @@ static id<MTLBuffer> g_mdxchk_buf;   // the slots, CPU-visible (mdx_run makes it
+ static int rb_mdxchk_on(void) {
+     const char *mode = getenv("S2A_RB_MDX_CHECK");
+     // This optional check uses an extra blit and full barrier after a replay piece.
+-    // Its kernel has the same masking rule, but the extra readback is diagnostic.
+-    int enabled = mode ? strcmp(mode, "0") != 0 : !rb_course_exact() || fsig_full_requested();
++    // Its kernel has the same masking rule, but the extra readback is diagnostic (patch 0409: opt-in).
++    int enabled = mode ? strcmp(mode, "0") != 0 : fsig_full_requested();
+     if (rb_course_exact())
+         MLOG("RewindBox cup indirect-count verification %s (S2A_RB_MDX_CHECK)", enabled ? "enabled" : "disabled");
+     return enabled;
+@@ -5240,6 +5243,16 @@ uint64_t nvn_be_sub_commit(void) {
+             else { uint64_t t = rb_itv_hold(gpu_f, ops[i].type, rep_ticks(&ops[i], sc, seg_last, c0, c1, gpu_f)), rec[2] = {(ops[i].type == 0 || ops[i].type == 0x10) && !DM_GAME_RENDER_COND ? t : 0, t}; memcpy((void *)ops[i].addr, rec, sizeof rec);   // render_cond: a timestamp report's counter field is 0, as on the GPU (see rc_value)  RewindBox (patch 0068): gpu_f; RewindBox (patch 0083): rb_drs_hold; RewindBox (patch 0328): through rb_itv_hold, which notes the report
+                 if (ops[i].type == 0 || ops[i].type == 0x10) fsig_ts(gpu_f, t, ops[i].type == 0x10); }   // RewindBox (patch 0059)
+         }
++        free(ops); seg_clk_put(sc);
++        // RewindBox (patch 0409): advance g_done and wake nvnSyncWait immediately once guest-visible
++        // ops have landed, before optional diagnostic readbacks (fsig/mdxchk) or deferred releases.
++        pthread_mutex_lock(&g_mu);
++        if (fence > g_done) {
++            g_done = fence;
++            rb_fence_advanced_locked(&g_guest_fences, g_done);
++        }
++        pthread_cond_broadcast(&g_cv);
++        pthread_mutex_unlock(&g_mu);
+         if (fsa) {   // RewindBox (patch 0059): the words the GPU wrote for this piece's indirect draws, as they are now that it has run
+             int base = fsig_base_on(), byid = fsig_id_on();   // RewindBox (patch 0067)
+             uint64_t sum = 0, gh = 0, kh = 0, bh = 0, wf = ~0ull; uint32_t nz = 0, bnz = 0; fpd_t *fd = NULL; fsig_t *r = NULL;   // RewindBox (patch 0067): kh to bnz; wf, fd, r: the frame of the words at hand
+@@ -5278,14 +5291,6 @@ uint64_t nvn_be_sub_commit(void) {
+                                                     v, (unsigned long long)k, (unsigned long long)atomic_load(&g_mdxchk_all)); }
+             free(mcl);
+         }
+-        free(ops); seg_clk_put(sc);
+-        pthread_mutex_lock(&g_mu);
+-        if (fence > g_done) {
+-            g_done = fence;
+-            rb_fence_advanced_locked(&g_guest_fences, g_done);
+-        }
+-        pthread_cond_broadcast(&g_cv);
+-        pthread_mutex_unlock(&g_mu);
+         defer_drain();
+     });
+     void arena_commit(uint64_t fence); arena_commit(fence);
+@@ -7706,31 +7711,55 @@ static int rb_cached_thermal(void) {
+     return atomic_load_explicit(&thermal, memory_order_relaxed);
+ }
+ static rb_thermal_interval rb_interval_heat;
+-// Bulk prewarm only. Use GPU completions and the game's own period. Never
+-// change presentation, guest timing, resolution, archive writes or draw waits.
++// Bulk prewarm only. Use GPU completions and sustained 3D load so speculative
++// manifest prewarm yields during active 3D gameplay (even when present interval
++// oscillates 1 <-> 2) and resumes automatically in menus/loading screens.
++// Opt-out via S2A_RB_WARM_PAUSE_3D=0.
+ extern int nvn_present_fps(void) __attribute__((weak_import));
+ static _Atomic int g_rb_bulk_busy;
+ static unsigned g_rb_bulk_votes;    // single present thread, reset on session start
+ static int g_rb_bulk_fps;
++static void rb_spec_invalidate_and_wake(void);
++static int rb_warm_pause_3d_on(void) {
++    static _Atomic int v = -1;
++    int x = atomic_load_explicit(&v, memory_order_relaxed);
++    if (x < 0) {
++        const char *e = getenv("S2A_RB_WARM_PAUSE_3D");
++        x = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, x, memory_order_relaxed);
++    }
++    return x;
++}
+ static int rb_bulk_busy(void) {
+     return atomic_load_explicit(&g_rb_bulk_busy,memory_order_relaxed);
+ }
+ static void rb_bulk_sample(uint64_t frame) {
+-    if (frame < RB_HEAT_SAMPLES + 8 || frame % RB_HEAT_SAMPLES || !nvn_present_fps || !nvn2_on()) return;
++    if (!nvn2_on()) return;
++    if (frame < RB_HEAT_SAMPLES + 8) {
++        g_rb_bulk_votes = 0;
++        if (atomic_exchange_explicit(&g_rb_bulk_busy, 0, memory_order_relaxed))
++            rb_spec_invalidate_and_wake();
++        return;
++    }
++    if (frame % RB_HEAT_SAMPLES || !nvn_present_fps) return;
++    const int pause3d = rb_warm_pause_3d_on();
+     int fps = nvn_present_fps();
+-    if (fps != g_rb_bulk_fps || fps <= 0) {
++    if (!pause3d && (fps != g_rb_bulk_fps || fps <= 0)) {
+         g_rb_bulk_fps = fps;
+         g_rb_bulk_votes = 0;
+         atomic_store_explicit(&g_rb_bulk_busy,0,memory_order_relaxed);
+         return;
+     }
++    if (fps <= 0) fps = 60;
+     const double period = 1000.0 / fps;
++    const double enter_ms = pause3d ? 12.0 : period * 0.90;
++    const double exit_ms = pause3d ? 8.5 : period * 0.78;
+     int busy = rb_bulk_busy(), valid = 0, votes = 0;
+     for (unsigned j = 0; j < RB_HEAT_SAMPLES; ++j) {
+         double ms = nvn_be_gpu_ms(frame - 8 - j);
+         if (!(ms > 0)) continue;
+         ++valid;
+-        votes += busy ? ms < period * 0.78 : ms >= period * 0.90;
++        votes += busy ? ms < exit_ms : ms >= enter_ms;
+     }
+     // Two disjoint windows and a dead band keep single cold misses from
+     // switching the plan. A missing measurement is never a vote for recovery.
+@@ -7739,6 +7768,7 @@ static void rb_bulk_sample(uint64_t frame) {
+     } else if (++g_rb_bulk_votes >= 2) {
+         g_rb_bulk_votes = 0;
+         atomic_store_explicit(&g_rb_bulk_busy,!busy,memory_order_relaxed);
++        rb_spec_invalidate_and_wake();
+     }
+ }
+ // Called by the present thread. Read completed frames, sufficiently far behind
+@@ -7777,6 +7807,10 @@ static uint64_t rb_pa_queue_limit(void) {
+ static rb_spec_gate g_spec_gate = RB_SPEC_GATE_INITIALIZER;
+ int nvn_be_stopping(void);
+ static _Atomic uint64_t g_spec_sampled, g_spec_changes, g_spec_parks, g_spec_parked_ns;
++static void rb_spec_invalidate_and_wake(void) {
++    atomic_store_explicit(&g_spec_sampled, 0, memory_order_relaxed);
++    rb_spec_wake(&g_spec_gate);
++}
+ static _Atomic int g_spec_why;
+ static _Atomic uint64_t g_spec_last_hot;
+ static const char *const k_spec_why[] = {"no reason", "the fair thermal state", "Low Power Mode", "the serious or critical thermal state", "little memory left before the process limit", "thermal recovery"};
+@@ -7838,7 +7872,10 @@ static int rb_spec_level(void) {
+         rb_dev_compile_concurrency(th);
+         int startupFloor = RB_FLOOR_NONE;
+         if (why != RB_SPEC_LOW_MEMORY && rb_spec_nominal_startup(th, av)) startupFloor = RB_FLOOR_NOMINAL;
+-        else if (adaptive && th == 1 && why == RB_SPEC_FAIR && !low) startupFloor = RB_FLOOR_HOT_TIER;
++        else if (adaptive && th == 1 && why == RB_SPEC_FAIR && !low &&
++                 (!rb_warm_pause_3d_on() ||
++                  atomic_load_explicit(&g_cur_frame, memory_order_relaxed) < 30 ||
++                  !rb_bulk_busy())) startupFloor = RB_FLOOR_HOT_TIER;
+         int was = rb_spec_publish_plan(&g_spec_gate, level, strict ? 2 : 0, startupFloor);
+         if (strict) {
+             static unsigned lastStartup; // rb_kart_sample_mu
+@@ -13136,6 +13173,7 @@ static _Atomic unsigned g_msl_bg_waiters;
+ static _Thread_local int t_rb_msl_urgent;
+ static int shq_width(void);
+ static int fu_yield_on(void);
++static void fu_yield_wait(void);
+ static int rb_msl_gate_on(void) {
+     static _Atomic int v = -1;
+     int x = atomic_load_explicit(&v, memory_order_relaxed);
+@@ -13234,6 +13272,11 @@ static int rb_promoted_on(void) {
+ #endif
+ #define RB_PAR_BATCH_POLICY() (rb_kart_option(RB_KART_BATCH) || rb_archive_enabled())
+ #define RB_PAR_WARM_FRONT_ACTIVE() (atomic_load_explicit(&g_wp_phase, memory_order_relaxed) == WARM_FRONT)
++#define RB_PAR_BG_YIELD() do { \
++    if (!on_sub_thread() && !RB_PAR_WARM_FRONT_ACTIVE() && fu_yield_on() && \
++        atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) > 0) \
++        fu_yield_wait(); \
++} while (0)
+ #define RB_PAR_SCOPED() rb_async_pso()
+ #define RB_PAR_MEASURE() (rb_pso_mode() != 0)
+ // Both orders are optional. Never reorder a reference run or raise an admission limit.
+@@ -13632,14 +13675,25 @@ static int rb_binst_copy(NSString *src, NSString *dst) {
+     if (w) { fputs(o, w); fprintf(w, "\n// RewindBox (patch 0066): as compiled on the device: %u reads of c0 + 0x644 in %u entry points replaced by Metal's base instance, %u kept (a source Metal refused so is built as translated: see the journal)\n", r, en, l); ok = !fclose(w); }
+     free(o); return ok ? 2 : 0;
+ }
+-// RewindBox (patch 0123). Depth/layer select different functions in the same
++// RewindBox (patch 0123 / 0409). Depth/layer select different functions in the same
+ // library. Share only the exact post-rewrite MSL, with the same device and compile
+-// options. Keep at most 16 recent libraries; the ordinary NvShader cache still owns
+-// the distinct functions. The existing flight lock and priority donation protect
+-// builds with overlapping requests. Failed Metal calls are never cached.
+-enum { RB_RECENT_MSL = 16 };
+-static NSString *g_rb_msl_keys[RB_RECENT_MSL];
+-static id<MTLLibrary> g_rb_msl_libraries[RB_RECENT_MSL];
++// options. Keep a bounded 256-entry LRU cache (replacing the 16-slot direct-mapped
++// table that suffered hash collisions across 1600+ compiles) and clear it on title
++// switch in rb_drop_title_shaders. Opt-in cap via S2A_RB_MSL_CACHE_CAP.
++enum { RB_RECENT_MSL = 256 };
++static NSMutableDictionary<NSString *, id<MTLLibrary>> *g_rb_msl_cache;
++static NSMutableOrderedSet<NSString *> *g_rb_msl_lru;
++static NSUInteger rb_msl_cache_cap(void) {
++    static _Atomic int cap = -1;
++    int v = atomic_load_explicit(&cap, memory_order_relaxed);
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_MSL_CACHE_CAP");
++        long n = e && *e ? atol(e) : RB_RECENT_MSL;
++        v = n < 16 ? 16 : n > 2048 ? 2048 : (int)n;
++        atomic_store_explicit(&cap, v, memory_order_relaxed);
++    }
++    return (NSUInteger)v;
++}
+ 
+ static uint64_t flight_wait_locked(ShaderFlight *flight);
+ 
+@@ -13771,13 +13825,14 @@ static id<MTLLibrary> rb_source_library(NSString *src, int share, NSError **erro
+     if (!bytes) return rb_compile_source(src, error);
+     NSString *identity = [NSString stringWithFormat:@"lib/%p/%@", (__bridge void *)g_dev,
+                           par_hash(bytes, [src lengthOfBytesUsingEncoding:NSUTF8StringEncoding])];
+-    unsigned slot = (unsigned)(identity.hash % RB_RECENT_MSL);
+     os_unfair_lock_lock(&g_shader_lock);
+-    if ([g_rb_msl_keys[slot] isEqual:identity]) {
+-        id<MTLLibrary> lib = g_rb_msl_libraries[slot];
++    id<MTLLibrary> cachedLib = g_rb_msl_cache[identity];
++    if (cachedLib) {
++        [g_rb_msl_lru removeObject:identity];
++        [g_rb_msl_lru addObject:identity];
+         os_unfair_lock_unlock(&g_shader_lock);
+         atomic_fetch_add(&g_rb_msl_shared, 1);
+-        return lib;
++        return cachedLib;
+     }
+     ShaderFlight *flight = g_shader_flights[identity];
+     if (flight) {
+@@ -13800,18 +13855,32 @@ static id<MTLLibrary> rb_source_library(NSString *src, int share, NSError **erro
+     os_unfair_lock_unlock(&g_shader_lock);
+ 
+     id<MTLLibrary> lib = rb_compile_source(src, error);
++    id<MTLLibrary> evicted = nil;
+     os_unfair_lock_lock(&g_shader_lock);
+-    id<MTLLibrary> existing = [g_rb_msl_keys[slot] isEqual:identity] ? g_rb_msl_libraries[slot] : nil;
++    id<MTLLibrary> existing = g_rb_msl_cache[identity];
+     id<MTLLibrary> published = existing ?: lib;
+     flight->library = published;
+     if (!published && error) flight->libraryError = *error;
+     if (lib && !existing) {
+-        g_rb_msl_keys[slot] = identity;
+-        g_rb_msl_libraries[slot] = lib;
++        if (!g_rb_msl_cache) {
++            g_rb_msl_cache = [NSMutableDictionary dictionary];
++            g_rb_msl_lru = [NSMutableOrderedSet orderedSet];
++        }
++        g_rb_msl_cache[identity] = lib;
++        [g_rb_msl_lru removeObject:identity];
++        [g_rb_msl_lru addObject:identity];
++        NSUInteger cap = rb_msl_cache_cap();
++        if (g_rb_msl_lru.count > cap) {
++            NSString *oldest = g_rb_msl_lru.firstObject;
++            evicted = g_rb_msl_cache[oldest];
++            [g_rb_msl_cache removeObjectForKey:oldest];
++            [g_rb_msl_lru removeObjectAtIndex:0];
++        }
+     }
+     if (g_shader_flights[identity] == flight) [g_shader_flights removeObjectForKey:identity];
+     dispatch_group_leave(flight->done);
+     os_unfair_lock_unlock(&g_shader_lock);
++    (void)evicted;
+     return published;
+ }
+ static id<MTLLibrary> rb_stage_library(NSString *src, int stage, NSError **error) {
+@@ -18357,6 +18426,8 @@ static void rb_drop_title_shaders(void) {
+     pthread_mutex_unlock(&g_shmap_rt_mu);
+     os_unfair_lock_lock(&g_shader_lock);
+     g_shcache = nil;
++    g_rb_msl_cache = nil;
++    g_rb_msl_lru = nil;
+     g_rb_rejected_msl = nil;
+     os_unfair_lock_unlock(&g_shader_lock);
+     os_unfair_lock_lock(&g_shpre_mu);
+@@ -18421,8 +18492,7 @@ static int rb_observed_shader_load(NSString *key, int stage, int depth, int on_w
+             // without admitting more background work through the MSL gate.
+             int prev_urgent = t_rb_msl_urgent;
+             int blocked = atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) != 0;
+-            int claimed = !prev_urgent && rb_cached_thermal() <= 1 &&
+-                (!blocked || (on_worker && rb_metal_working_room() && rb_lowva_shader_ok(0))) &&
++            int claimed = !prev_urgent && !blocked && rb_cached_thermal() <= 1 &&
+                 rb_claim_scene_msl();
+             if (claimed) t_rb_msl_urgent = 1;
+             if (rb_shader_hint(key,stage,depth,NULL)) {
+@@ -18888,8 +18958,10 @@ static NSString *rb_warm_task_archive_key(WarmTask *t) {
+ // unarchived/library rows preserve their relative order. S2A_RB_WARM_ARCHIVE_CLUSTER=0 disables.
+ static NSMutableArray<WarmTask *> *rb_warm_cluster_archives(NSMutableArray<WarmTask *> *tasks) {
+     static int enabled = -1;
+-    // RewindBox (patch 0387): preserve exact first-use order by default (opt-in via S2A_RB_WARM_ARCHIVE_CLUSTER=1).
+-    if (enabled < 0) { const char *e = getenv("S2A_RB_WARM_ARCHIVE_CLUSTER"); enabled = e && !strcmp(e, "1"); }
++    // RewindBox (patch 0409): cluster background prewarm tasks by batch-*.metalarchive in
++    // first-appearance order by default so each batch archive is opened once instead of
++    // thrashing the 128/64-entry LRU across 748+ files. Opt-out via S2A_RB_WARM_ARCHIVE_CLUSTER=0.
++    if (enabled < 0) { const char *e = getenv("S2A_RB_WARM_ARCHIVE_CLUSTER"); enabled = !(e && !strcmp(e, "0")); }
+     if (!enabled || tasks.count < 3 || !g_dev || !par_open_dir() || !g_par_on) return tasks;
+     pthread_mutex_lock(&g_par_mu);
+     BOOL hasBatches = g_par_bmap.count > 0;
+@@ -19278,12 +19350,15 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+             [g_wu_q removeObjectAtIndex:0];
+         }
+         BOOL yieldToRegistration = specYield && i < 0 && ((w != 0 && g_wu_q.count) || observedBusy);
+-        // Preserve the cursor and the priority queue. Already registered
+-        // pairs and predicted successors still run while the GPU is busy.
++        // Preserve the cursor and the priority queue. Already registered pairs still drain,
++        // while blind manifest scanning and speculative route hints pause during active 3D
++        // gameplay so MTLCompilerService stays free for live scene draws (patch 0409).
+         BOOL pauseBulk = background && !required && i < 0 && rb_bulk_busy() &&
+-            !g_wu_q.count && !atomic_load_explicit(&g_rb_next_row,memory_order_relaxed) &&
+-            !atomic_load_explicit(&g_rb_draw_route_pending,memory_order_relaxed) &&
+-            !atomic_load_explicit(&g_course_hints,memory_order_relaxed) && !rb_ref_path();
++            !g_wu_q.count && !rb_ref_path() &&
++            (rb_warm_pause_3d_on() ||
++             (!atomic_load_explicit(&g_rb_next_row,memory_order_relaxed) &&
++              !atomic_load_explicit(&g_rb_draw_route_pending,memory_order_relaxed) &&
++              !atomic_load_explicit(&g_course_hints,memory_order_relaxed)));
+         BOOL defer = i < 0 && ((!capacity && !startupPrimary && g_wu_q.count) ||
+                                yieldToRegistration || fairUrgentBusy || pauseBulk);
+         int drained = required ? i < 0 && (!atomic_load(&g_wu_required_remaining) || atomic_load(next) >= n)
+@@ -31641,6 +31716,9 @@ static int fsig_capture_active(void) {
+            atomic_load_explicit(&g_rec_f0, memory_order_relaxed) ||
+            atomic_load_explicit(&g_rec_want, memory_order_relaxed);
+ }
++static int fsig_frame_capture_active(void) {
++    return cap_all() || atomic_load_explicit(&g_cap_req, memory_order_relaxed);
++}
+ static int rb_rec_on(void) { static int v = -1; if (v < 0) v = rb_env_on("S2A_RB_SCREEN_REC"); return v; }
+ void nvn_be_rb_screen_capture(int on) {   // any thread, at any time, before the back end starts too (frame 0): atomics and a log line
+     if (!rb_rec_on()) return;
+diff --git a/graphics/nvn/gfx/nvn/pso_archive.h b/graphics/nvn/gfx/nvn/pso_archive.h
+index c56a6a6a5..dfc87131c 100644
+--- a/graphics/nvn/gfx/nvn/pso_archive.h
++++ b/graphics/nvn/gfx/nvn/pso_archive.h
+@@ -1193,6 +1193,9 @@ static id<MTLRenderPipelineState> par_render_(MTLRenderPipelineDescriptor *d, NS
+         pthread_mutex_unlock(&g_par_mu);
+     }
+     if (key && g_par_on) { par_count(0); par_scope_result(0, 0); }
++#ifdef RB_PAR_BG_YIELD
++    RB_PAR_BG_YIELD();
++#endif
+     uint64_t started = RB_PAR_MEASURE() ? bp_now() : 0, rb_c0 = bp_now();
+     id<MTLRenderPipelineState> ps = [g_dev newRenderPipelineStateWithDescriptor:d error:e];
+     rb_par_last_way = 2; rb_par_last_compile_ns = bp_now() - rb_c0;
+@@ -1236,6 +1239,9 @@ static id<MTLComputePipelineState> par_compute_(id<MTLFunction> fn, NSString *ke
+         pthread_mutex_unlock(&g_par_mu);
+     }
+     if (key && g_par_on) { par_count(0); par_scope_result(1, 0); }
++#ifdef RB_PAR_BG_YIELD
++    RB_PAR_BG_YIELD();
++#endif
+     uint64_t started = RB_PAR_MEASURE() ? bp_now() : 0;
+     id<MTLComputePipelineState> ps = [g_dev newComputePipelineStateWithDescriptor:d options:MTLPipelineOptionNone reflection:nil error:e];
+     par_scope_build(1, started);
+@@ -1278,6 +1284,9 @@ static id<MTLRenderPipelineState> par_mesh_(MTLMeshRenderPipelineDescriptor *m,
+             pthread_mutex_unlock(&g_par_mu);
+         }
+         if (key && g_par_on) { par_count(0); par_scope_result(0, 0); }
++#ifdef RB_PAR_BG_YIELD
++        RB_PAR_BG_YIELD();
++#endif
+         uint64_t started = RB_PAR_MEASURE() ? bp_now() : 0;
+         id<MTLRenderPipelineState> ps = [g_dev newRenderPipelineStateWithMeshDescriptor:m options:MTLPipelineOptionNone reflection:nil error:e];
+         par_scope_build(0, started);

@@ -16,6 +16,7 @@ import 'package:neostation/l10n/libretro_locale.dart';
 import 'package:neostation/screens/libretro/libretro_resolution_screen.dart';
 import 'package:neostation/services/libretro_core_option_store.dart';
 import 'package:neostation/services/libretro_resolution_service.dart';
+import 'package:neostation/services/libretro_video_settings_service.dart';
 import 'package:path/path.dart' as p;
 
 const _gamepads = MethodChannel('xyz.luan/gamepads');
@@ -82,7 +83,12 @@ void main() {
     fail('the page did not settle');
   }
 
-  Future<void> pumpPage(WidgetTester tester, String console, {Locale locale = const Locale('en')}) async {
+  Future<void> pumpPage(
+    WidgetTester tester,
+    String console, {
+    Locale locale = const Locale('en'),
+    LibretroVideoSettingsService? videoService,
+  }) async {
     tester.view.physicalSize = const Size(1200, 3000);
     tester.view.devicePixelRatio = 2;
     addTearDown(tester.view.reset);
@@ -90,7 +96,7 @@ void main() {
       locale: locale,
       supportedLocales: <Locale>[locale],
       localizationsDelegates: const <LocalizationsDelegate<Object?>>[_materialTexts, _cupertinoTexts],
-      home: LibretroResolutionScreen(console: console, service: service()),
+      home: LibretroResolutionScreen(console: console, service: service(), videoService: videoService),
     ));
     await settle(tester, () => find.byType(CircularProgressIndicator).evaluate().isEmpty);
   }
@@ -110,10 +116,12 @@ void main() {
       for (final value in <String>['1x(native)', '2x', '4x', '8x']) {
         expect(chip(core, value), findsOneWidget, reason: '$core $value');
       }
-      // 16x is declared by the core but needs about 600 MiB.
-      expect(chip(core, '16x'), findsNothing, reason: core);
       expect(selected(tester, core, '1x(native)'), isTrue, reason: core);
     }
+    // 16x: Beetle PSX HW with Vulkan, its default renderer; the software core
+    // keeps the 8x limit (16x needs about 600 MiB in software).
+    expect(chip('mednafen_psx_hw', '16x'), findsOneWidget);
+    expect(chip('mednafen_psx', '16x'), findsNothing);
     expect(find.text('Native'), findsNWidgets(2));
     expect(find.text('×2'), findsNWidgets(2));
     expect(find.text(t('en', 'resolutionInGameHint')), findsOneWidget);
@@ -194,5 +202,51 @@ void main() {
     expect(find.text('Résolution et image · Nintendo 64'), findsOneWidget);
     expect(find.text('×4,5 · 1440 × 1080'), findsOneWidget);
     expect(find.text(t('fr', 'resolutionInGameHint')), findsOneWidget);
+  });
+
+  testWidgets('GBA (mGBA) unlocks Metal 4 / MetalFX target resolution selector and shows output size',
+      (tester) async {
+    final stored = <String, Object?>{};
+    final videoSvc = LibretroVideoSettingsService(
+      frontendDirectory: () async => root,
+      readSnapshot: ({required String directory, required String console}) async => <String, dynamic>{
+        'console': Map<String, Object?>.from(stored),
+        'games': <String, Object?>{},
+      },
+      writeSetting: ({
+        required String directory,
+        required String console,
+        String? game,
+        required String key,
+        Object? value,
+      }) async {
+        stored[key] = value;
+        return true;
+      },
+      readDiagnostics: () async => <String, dynamic>{'metalFXSupported': true},
+      isSessionActive: () async => active,
+    );
+
+    await pumpPage(tester, 'gba', locale: const Locale('fr'), videoService: videoSvc);
+    expect(find.byKey(const ValueKey('libretro-resolution-unsupported-mgba')), findsNothing);
+    expect(selected(tester, 'mgba', '1'), isTrue);
+    expect(find.textContaining('240 × 160'), findsWidgets);
+
+    await tester.tap(chip('mgba', '4'));
+    await settle(tester, () => selected(tester, 'mgba', '4'));
+    expect(stored[LibretroVideoSettings.keyGbaRenderScale], '4');
+    expect(stored[LibretroVideoSettings.keyUpscaleMode], 'metalfx');
+    expect(find.textContaining('240 × 160 → 960 × 640'), findsOneWidget);
+
+    await tester.tap(chip('mgba', 'screen'));
+    await settle(tester, () => selected(tester, 'mgba', 'screen'));
+    expect(stored[LibretroVideoSettings.keyGbaRenderScale], 'screen');
+    expect(stored[LibretroVideoSettings.keyUpscaleMode], 'metalfx');
+    expect(find.textContaining('240 × 160 → ${t('fr', 'resolutionScreenNative')}'), findsOneWidget);
+
+    active = true;
+    await tester.tap(chip('mgba', '2'));
+    await settle(tester, () => find.text(t('fr', 'resolutionSessionActive')).evaluate().isNotEmpty);
+    expect(stored[LibretroVideoSettings.keyGbaRenderScale], 'screen');
   });
 }

@@ -1,0 +1,26 @@
+{
+  "result": "passed",
+  "sdk": "10.0.100",
+  "finalPreparationBound": true,
+  "physicalDeviceTested": false,
+  "behaviourChanged": false,
+  "sourceChecks": 12,
+  "probe": {
+    "checks": 247,
+    "failed": [],
+    "exit": 0
+  },
+  "postimages": {
+    "src/Ryujinx.Graphics.Gpu/Memory/Buffer.cs": "c330e4582f608d8db4228e60c958b3bca3371f958947eac2aa62d738ab059125",
+    "src/Ryujinx.Graphics.Gpu/Memory/BufferModifiedRangeList.cs": "5ab8210332288574414a7b5e1ac3f91f120edc6de9be954d51dc6cbfc5e00a74",
+    "src/Ryujinx.Graphics.Gpu/Image/TextureGroupHandle.cs": "0de5cf236ba800abf2860c72812d5e6526c3ed5e4949dadff10d19891d52d343"
+  },
+  "inputs": {
+    "test/melonx_guest_flush_wait_attribution_test.py": "f3f8524987662c4a82fd765720631632afbac3ba91d9f430f52dd19582060233",
+    "test/melonx_guest_flush_wait_attribution/Probe.cs": "25945f7b1612e8cfa902441e4d491754411a1671c12ced51d89189351273e858",
+    "build-utils/melonx/adapt_guest_flush_wait_attribution.py": "2a673fa756df818b07b45c79a47ec72b2dfe430681b2eeb4183c49f41076f7f5",
+    "test/melonx_adapter_control.py": "ef243a7348e757c57717e70ec0415871d3c8ba6c452a7f2f067c9f0d8b277458",
+    "tools/melonx/frame_report.py": "d7afb34ae0d05d21a66d9d9bdb59b13eea4729e724f7326fd7642501cd22ab99"
+  },
+  "limitation": "Source structure of the final files and the attribution class of the built assembly. Which buffers, textures and threads hold the waits in Hogwarts Legacy is known only from a device run."
+}

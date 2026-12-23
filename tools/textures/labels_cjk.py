@@ -73,6 +73,7 @@ ZH = {
     'identity.ps2Disc': '此光盘是 PS2 光盘。',
     'error.zipContent': '此游戏从 ZIP 文件加载，而 Beetle 会按解压后的文件命名纹理文件夹：请将游戏保留为 CUE/BIN、CHD、PBP 或 M3U 格式以使用高清纹理。',
     'error.contentName': '游戏文件名包含纹理文件夹无法使用的字符。',
+    'status.metal': '引擎：Metal 渲染',
     'status.vulkan': '引擎：Vulkan 渲染',
     'status.opengl': '引擎：OpenGL ES 渲染',
     'status.software': '引擎：软件渲染',
@@ -235,6 +236,7 @@ ZH_HANT = {
     'identity.ps2Disc': '此光碟是 PS2 光碟。',
     'error.zipContent': '此遊戲從 ZIP 檔載入，而 Beetle 會依解壓後的檔案命名材質資料夾：請將遊戲保留為 CUE/BIN、CHD、PBP 或 M3U 格式以使用高畫質材質。',
     'error.contentName': '遊戲檔名包含材質資料夾無法使用的字元。',
+    'status.metal': '引擎：Metal 算繪',
     'status.vulkan': '引擎：Vulkan 算繪',
     'status.opengl': '引擎：OpenGL ES 算繪',
     'status.software': '引擎：軟體算繪',
@@ -397,6 +399,7 @@ JA = {
     'identity.ps2Disc': 'このディスクは PS2 のディスクです。',
     'error.zipContent': 'このゲームは ZIP ファイルから読み込まれますが、Beetle は展開後のファイル名でテクスチャフォルダを決めます：HD テクスチャを使うには CUE/BIN、CHD、PBP、M3U 形式のままにしてください。',
     'error.contentName': 'ゲームのファイル名に、テクスチャフォルダで使えない文字が含まれています。',
+    'status.metal': 'エンジン：Metal レンダラー',
     'status.vulkan': 'エンジン：Vulkan レンダラー',
     'status.opengl': 'エンジン：OpenGL ES レンダラー',
     'status.software': 'エンジン：ソフトウェアレンダラー',
@@ -559,6 +562,7 @@ KO = {
     'identity.ps2Disc': '이 디스크는 PS2 디스크입니다.',
     'error.zipContent': '이 게임은 ZIP 파일에서 불러오며, Beetle은 압축을 푼 파일 이름으로 텍스처 폴더 이름을 정합니다: HD 텍스처를 쓰려면 게임을 CUE/BIN, CHD, PBP 또는 M3U로 두세요.',
     'error.contentName': '게임 파일 이름에 텍스처 폴더가 쓸 수 없는 문자가 있습니다.',
+    'status.metal': '엔진: Metal 렌더러',
     'status.vulkan': '엔진: Vulkan 렌더러',
     'status.opengl': '엔진: OpenGL ES 렌더러',
     'status.software': '엔진: 소프트웨어 렌더러',
@@ -652,6 +656,7 @@ KO = {
 ZH.update({
     'error.missingHires': '此 Mesen 高清包的根目录中没有 hires.txt。',
     'error.formatTooNew': '此高清包是为 Mesen 2 制作的（格式新于 106）：RewindBox 的 Mesen 引擎无法读取。',
+    'error.packJsonInvalid': 'Azahar 无法读取此 3DS 高清包的 pack.json（JSON 无效、缺少选项或纹理键无效）：游戏每次启动都会停止。',
     'error.missingFiles': '归档中缺少此包的 hires.txt 列出的图像。',
     'error.memoryTooLarge': '此高清包所需的内存超出此设备能提供的范围：Mesen 会在游戏启动时载入包中的全部图像。',
     'error.mesenNotSelected': '无法为此游戏选择 Mesen。请在游戏设置（模拟器）中选择 Mesen，然后开启此包。',
@@ -664,6 +669,7 @@ ZH.update({
 ZH_HANT.update({
     'error.missingHires': '此 Mesen 高畫質包的根目錄中沒有 hires.txt。',
     'error.formatTooNew': '此高畫質包是為 Mesen 2 製作的（格式新於 106）：RewindBox 的 Mesen 引擎無法讀取。',
+    'error.packJsonInvalid': 'Azahar 無法讀取此 3DS 高畫質包的 pack.json（JSON 無效、缺少選項或材質鍵無效）：遊戲每次啟動都會停止。',
     'error.missingFiles': '封存檔中缺少此包的 hires.txt 所列出的影像。',
     'error.memoryTooLarge': '此高畫質包所需的記憶體超出這部裝置能提供的範圍：Mesen 會在遊戲啟動時載入包內的所有影像。',
     'error.mesenNotSelected': '無法為此遊戲選擇 Mesen。請在遊戲設定（模擬器）中選擇 Mesen，然後開啟此包。',
@@ -676,6 +682,7 @@ ZH_HANT.update({
 JA.update({
     'error.missingHires': 'このMesen HDパックのルートにhires.txtがありません。',
     'error.formatTooNew': 'このHDパックはMesen 2用です（106より新しい形式）：RewindBoxのMesenエンジンでは読み込めません。',
+    'error.packJsonInvalid': 'Azaharはこの3DS HDパックのpack.jsonを読み込めません（無効なJSON、オプションの欠落、または無効なテクスチャキー）：起動するたびにゲームが停止します。',
     'error.missingFiles': 'このパックのhires.txtが指定している画像がアーカイブにありません。',
     'error.memoryTooLarge': 'このHDパックには、このデバイスが割り当てられる以上のメモリが必要です：Mesenはゲーム起動時にパックのすべての画像を読み込みます。',
     'error.mesenNotSelected': 'このゲームにMesenを選択できませんでした。ゲームの設定（エミュレーター）でMesenを選んでから、パックをオンにしてください。',
@@ -688,6 +695,7 @@ JA.update({
 KO.update({
     'error.missingHires': '이 Mesen HD 팩의 최상위 폴더에 hires.txt가 없습니다.',
     'error.formatTooNew': '이 HD 팩은 Mesen 2용입니다(106보다 새로운 형식). RewindBox의 Mesen 엔진은 읽을 수 없습니다.',
+    'error.packJsonInvalid': 'Azahar가 이 3DS HD 팩의 pack.json을 읽을 수 없습니다(잘못된 JSON, 누락된 옵션 또는 잘못된 텍스처 키). 시작할 때마다 게임이 멈춥니다.',
     'error.missingFiles': '이 팩의 hires.txt가 지정한 이미지가 압축 파일에 없습니다.',
     'error.memoryTooLarge': '이 HD 팩에는 이 기기가 내줄 수 있는 것보다 많은 메모리가 필요합니다. Mesen은 게임을 시작할 때 팩의 모든 이미지를 불러옵니다.',
     'error.mesenNotSelected': '이 게임에 Mesen을 선택할 수 없습니다. 게임 설정(에뮬레이터)에서 Mesen을 선택한 다음 팩을 켜세요.',
@@ -696,4 +704,39 @@ KO.update({
     'firstLaunchNotice.mesen': 'Mesen은 게임을 시작할 때 팩의 모든 이미지를 불러옵니다. 큰 팩일수록 시작이 오래 걸리고 메모리를 더 사용합니다.',
     'engineNotice.mesen': 'NES HD 팩은 Mesen 엔진이 읽습니다. Mesen 2용 팩(106보다 높은 형식)은 읽지 않습니다. 게임의 엔진은 해당 설정(에뮬레이터)에서 바꿀 수 있습니다.',
     'importHelp.mesen': '이 ROM 파일용으로 만든 Mesen HD 팩을 사용하세요: hires.txt와 PNG 이미지(ZIP, 7z, RAR 또는 폴더). {folder}에 설치됩니다.',
+})
+
+# A PS1 game set to Beetle PSX (software renderer) moves to Beetle PSX HW for its pack; once the
+# last pack RewindBox switched on is deleted, the game is offered its earlier engine back.
+ZH.update({
+    'activation.beetleHWEngine': '开启后，此游戏也将使用 Beetle PSX HW 启动：为此游戏选择的软件渲染器 Beetle PSX 不会替换任何纹理。',
+    'error.beetleHWNotSelected': '无法为此游戏选择 Beetle PSX HW。请在游戏设置（模拟器）中选择 Beetle PSX HW，然后开启此包。',
+    'restoreCoreTitle': '恢复之前的引擎？',
+    'restoreCoreMessage': 'RewindBox 曾让此游戏使用 {engine} 启动以读取其高清包，该包现已删除。此游戏之前使用 {core} 启动：要重新使用 {core} 启动吗？',
+    'restoreCoreAction': '使用 {core}',
+    'error.coreNotSelected': '无法更改游戏的引擎。请在游戏设置（模拟器）中选择。',
+})
+ZH_HANT.update({
+    'activation.beetleHWEngine': '開啟後，此遊戲也會改用 Beetle PSX HW 啟動：為此遊戲選擇的軟體算繪器 Beetle PSX 不會取代任何材質。',
+    'error.beetleHWNotSelected': '無法為此遊戲選擇 Beetle PSX HW。請在遊戲設定（模擬器）中選擇 Beetle PSX HW，然後開啟此包。',
+    'restoreCoreTitle': '恢復先前的引擎？',
+    'restoreCoreMessage': 'RewindBox 曾讓此遊戲改用 {engine} 啟動以讀取其高畫質包，該包現已刪除。此遊戲先前以 {core} 啟動：要再次以 {core} 啟動嗎？',
+    'restoreCoreAction': '改用 {core}',
+    'error.coreNotSelected': '無法變更遊戲的引擎。請在遊戲設定（模擬器）中選擇。',
+})
+JA.update({
+    'activation.beetleHWEngine': 'オンにすると、このゲームはBeetle PSX HWで起動するようにもなります：このゲームに選ばれているソフトウェアレンダラーのBeetle PSXはテクスチャを置き換えません。',
+    'error.beetleHWNotSelected': 'このゲームにBeetle PSX HWを選択できませんでした。ゲームの設定（エミュレーター）でBeetle PSX HWを選んでから、パックをオンにしてください。',
+    'restoreCoreTitle': '以前のエンジンに戻しますか？',
+    'restoreCoreMessage': 'RewindBoxは、このゲームのHDパック（削除済み）を読み込むため、{engine}で起動するようにしていました。以前は{core}で起動していました：再び{core}で起動しますか？',
+    'restoreCoreAction': '{core}を使う',
+    'error.coreNotSelected': 'ゲームのエンジンを変更できませんでした。ゲームの設定（エミュレーター）で選んでください。',
+})
+KO.update({
+    'activation.beetleHWEngine': '켜면 이 게임은 Beetle PSX HW로 시작하게도 됩니다. 이 게임에 선택된 소프트웨어 렌더러인 Beetle PSX는 텍스처를 교체하지 않습니다.',
+    'error.beetleHWNotSelected': '이 게임에 Beetle PSX HW를 선택할 수 없습니다. 게임 설정(에뮬레이터)에서 Beetle PSX HW를 선택한 다음 팩을 켜세요.',
+    'restoreCoreTitle': '이전 엔진으로 되돌릴까요?',
+    'restoreCoreMessage': 'RewindBox는 이 게임의 HD 팩(이제 삭제됨)을 읽기 위해 {engine}(으)로 시작하도록 했습니다. 이전에는 {core}(으)로 시작했습니다. 다시 {core}(으)로 시작할까요?',
+    'restoreCoreAction': '{core} 사용',
+    'error.coreNotSelected': '게임의 엔진을 바꿀 수 없습니다. 게임 설정(에뮬레이터)에서 선택하세요.',
 })

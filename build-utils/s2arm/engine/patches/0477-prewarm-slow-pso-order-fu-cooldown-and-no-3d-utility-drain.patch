@@ -1,0 +1,267 @@
+# RewindBox (patch 0477): fix Segment 52 (IPA 957) prewarm ordering, burst-gap contention,
+# and active-3D [gcd:p20] P-core DVFS drag (1.38-1.54 GHz at thermal=0):
+# - rb_inject_shader_first_tasks: emit slow_stages (368) immediately followed by prefix_slow
+#   PSOs (256 hottest pipelines) BEFORE the remaining 2 425 manifest stages, so the hottest
+#   PSOs prewarm within the first few seconds instead of starving 80 s behind cold stages.
+# - rb_fu_burst_active / fu_yield_wait / rb_msl_bg_enter / RB_PAR_FU_WAITING: add a 150 ms
+#   iOS burst cooldown after g_fu_waiting drops to 0 (0 ms on macOS tests; override via
+#   S2A_RB_FU_COOLDOWN_MS) so background workers do not wake up in the sub-ms gaps between
+#   consecutive pipelines of a frame 0 / frame 147 / track-load burst and clog MTLCompilerService.
+# - rb_menu_shader_drain_on: default OFF (opt-in S2A_RB_MENU_SHADER_DRAIN=1) so active 3D
+#   (rb_gpu_active=1) never runs a continuous QOS_CLASS_UTILITY [gcd:p20] worker that drags
+#   A18 Pro P-cores down from 2.2-2.4 GHz to 1.38-1.54 GHz; true idle menus (!active3d)
+#   already drain fast at USER_INITIATED via rb_warm_idle_level().
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 9bd9d55..ca3397d 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -8251,10 +8251,11 @@ static int rb_ecore_warm_in_3d_on(void) {
+     }
+     return x;
+ }
+-// RewindBox (patch 0474): allow 1 utility worker (w==0) to finish draining the manifest
+-// shader_first prefix (kind=0, zero archive mmaps) during light 3D menus (!rb_bulk_busy,
+-// thermal <= 1) without running during heavy gameplay/races (rb_bulk_busy == 1).
+-// Opt-out via S2A_RB_MENU_SHADER_DRAIN=0.
++// RewindBox (patch 0474 / 0477): opt-in utility menu shader drain (S2A_RB_MENU_SHADER_DRAIN=1).
++// Default OFF because Segment 52 (IPA 957, A18 Pro, thermal=0) proved that running [gcd:p20]
++// QOS_CLASS_UTILITY continuously during active 3D menus/play (f=440..1530) drops P-core DVFS
++// from 2.2-2.4 GHz down to 1.38-1.54 GHz; genuine idle menus (!active3d) already drain fast
++// at USER_INITIATED via rb_warm_idle_level().
+ static _Atomic long g_rb_shader_first_begin;
+ static _Atomic long g_rb_shader_first_end;
+ static _Atomic long g_rb_shader_first_cursor;
+@@ -8263,7 +8264,7 @@ static int rb_menu_shader_drain_on(void) {
+     int x = atomic_load_explicit(&v, memory_order_relaxed);
+     if (x < 0) {
+         const char *e = getenv("S2A_RB_MENU_SHADER_DRAIN");
+-        x = !(e && !strcmp(e, "0"));
++        x = (e && !strcmp(e, "1")) ? 1 : 0;
+         atomic_store_explicit(&v, x, memory_order_relaxed);
+     }
+     return x;
+@@ -14011,6 +14012,37 @@ static int rb_msl_active_cap_on(void) {
+     }
+     return x;
+ }
++// RewindBox (patch 0477): 150 ms hysteresis cooldown after g_fu_waiting drops to 0 on iOS
++// (0 ms on macOS unit tests; override via S2A_RB_FU_COOLDOWN_MS) so background prewarm and
++// par_writer do not wake up in the sub-millisecond gaps between consecutive pipelines of a
++// boot/scene-load burst (e.g. MKW frame 0 / frame 147 98-PSO burst) and clog MTLCompilerService.
++static _Atomic uint64_t g_rb_fu_last_end_ns;
++static uint64_t rb_fu_cooldown_ns(void) {
++    static _Atomic int64_t v = -1;
++    int64_t r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_FU_COOLDOWN_MS");
++#if TARGET_OS_IPHONE
++        long ms = (e && *e) ? atol(e) : 150L;
++#else
++        long ms = (e && *e) ? atol(e) : 0L;
++#endif
++        if (ms < 0L) ms = 0L;
++        if (ms > 1000L) ms = 1000L;
++        r = (int64_t)ms * 1000000ll;
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return (uint64_t)r;
++}
++static int rb_fu_burst_active(void) {
++    if (atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) > 0) return 1;
++    uint64_t cd = rb_fu_cooldown_ns();
++    if (!cd) return 0;
++    uint64_t last = atomic_load_explicit(&g_rb_fu_last_end_ns, memory_order_relaxed);
++    if (!last) return 0;
++    uint64_t now = bp_now();
++    return now >= last && now - last < cd;
++}
+ static int rb_msl_bg_limit(void) {
+     if (atomic_load_explicit(&g_wp_phase, memory_order_relaxed) == WARM_FRONT) {
+         int w = shq_width();
+@@ -14022,7 +14054,7 @@ static int rb_msl_bg_limit(void) {
+     // like Fire Emblem complete prewarm before gameplay).
+     int th = rb_cached_thermal();
+     if (th >= 2) return 1;
+-    if (atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) > 0) return 1;
++    if (rb_fu_burst_active()) return 1;
+     if (atomic_load_explicit(&g_cur_frame, memory_order_relaxed) >= 30 &&
+         (rb_bulk_busy() ||
+          (rb_msl_active_cap_on() && atomic_load_explicit(&g_rb_gpu_active, memory_order_relaxed))))
+@@ -14048,7 +14080,7 @@ static int rb_msl_bg_enter(void) {
+         int front = atomic_load_explicit(&g_wp_phase, memory_order_relaxed) == WARM_FRONT;
+         uint64_t now = bp_now();
+         int yield = !front && fu_yield_on() &&
+-                    atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) > 0 &&
++                    rb_fu_burst_active() &&
+                     now < yield_deadline;
+         int lim = rb_msl_bg_limit();
+         if (!yield && g_msl_bg_active < lim) {
+@@ -14076,6 +14108,7 @@ static void rb_fu_wake(void) {
+     rb_msl_bg_wake();
+ }
+ static void rb_fu_end(void) {
++    atomic_store_explicit(&g_rb_fu_last_end_ns, bp_now(), memory_order_relaxed);
+     if (atomic_fetch_sub(&g_fu_waiting, 1) == 1) {
+         if (atomic_load(&g_fu_waiters)) rb_fu_wake();
+         else if (atomic_load(&g_msl_bg_waiters)) rb_msl_bg_wake();
+@@ -14113,10 +14146,10 @@ static int rb_promoted_on(void) {
+ #define RB_PAR_URGENT_THREAD() (t_rb_msl_urgent != 0)
+ #define RB_PAR_BG_YIELD() do { \
+     if (!on_sub_thread() && !t_rb_msl_urgent && !RB_PAR_WARM_FRONT_ACTIVE() && fu_yield_on() && \
+-        atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) > 0) \
++        rb_fu_burst_active()) \
+         fu_yield_wait(); \
+ } while (0)
+-#define RB_PAR_FU_WAITING() (atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) > 0)
++#define RB_PAR_FU_WAITING() (rb_fu_burst_active() != 0)
+ static int rb_par_compact_idle_ok(void) {
+     if (rb_bulk_busy() || rb_cached_thermal() > 1) return 0;
+ #if TARGET_OS_IPHONE
+@@ -19034,9 +19067,20 @@ static void fu_yield_wait(void) {
+     atomic_fetch_add(&g_fu_yield_n, 1);
+     pthread_mutex_lock(&g_fu_mu);
+     atomic_fetch_add(&g_fu_waiters, 1);
+-    while (atomic_load(&g_fu_waiting) && !dm_gfx_session_stopping() && !nvn_be_stopping()) {
++    while (!dm_gfx_session_stopping() && !nvn_be_stopping()) {
++        int waiting = atomic_load(&g_fu_waiting) > 0;
+         uint64_t now = bp_now();
+-        if (now >= deadline || rb_cond_wait_for(&g_fu_cv, &g_fu_mu, deadline - now) != 0) break;
++        if (now >= deadline) break;
++        uint64_t wait_ns = deadline - now;
++        if (!waiting) {
++            uint64_t cd = rb_fu_cooldown_ns();
++            uint64_t last = cd ? atomic_load_explicit(&g_rb_fu_last_end_ns, memory_order_relaxed) : 0;
++            if (!last || now < last || now - last >= cd) break;
++            uint64_t rem = cd - (now - last);
++            if (rem < wait_ns) wait_ns = rem;
++        }
++        int rc = rb_cond_wait_for(&g_fu_cv, &g_fu_mu, wait_ns);
++        if (waiting && rc != 0) break;
+     }
+     atomic_fetch_sub(&g_fu_waiters, 1);
+     pthread_mutex_unlock(&g_fu_mu);
+@@ -19962,6 +20006,7 @@ static void rb_drop_title_shaders(void) {
+     atomic_store_explicit(&g_rb_shader_first_begin, 0, memory_order_relaxed);
+     atomic_store_explicit(&g_rb_shader_first_end, 0, memory_order_relaxed);
+     atomic_store_explicit(&g_rb_shader_first_cursor, 0, memory_order_relaxed);
++    atomic_store_explicit(&g_rb_fu_last_end_ns, 0, memory_order_relaxed);
+ }
+ static _Atomic int g_shpre_stopping;
+ static _Atomic int g_rb_burst_live;
+@@ -20941,7 +20986,7 @@ static BOOL rb_warm_idle_default_ok(void) {
+ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL required, BOOL background) {
+     *lease = 0;
+     for (;;) {
+-        if ((fu_yield_on() || rb_cold_worker) && atomic_load(&g_fu_waiting)) fu_yield_wait();
++        if ((fu_yield_on() || rb_cold_worker) && rb_fu_burst_active()) fu_yield_wait();
+         uint64_t ticket = atomic_load(&g_spec_gate.epoch);
+         if (dm_gfx_session_stopping() || nvn_be_stopping()) return -1;
+         // Pause speculative background prewarm while the app is not foreground.
+@@ -21359,7 +21404,7 @@ static void warm_task_(WarmTask *t) {
+         for (NSData *row in t->rs) { @autoreleasepool {
+             if (dm_gfx_session_stopping() || nvn_be_stopping()) break;
+             if (!t->reference && !rb_ios_prewarm_headroom_ok()) { g_warm_done++; continue; }
+-            if ((fu_yield_on() || rb_cold_worker) && atomic_load(&g_fu_waiting)) fu_yield_wait();
++            if ((fu_yield_on() || rb_cold_worker) && rb_fu_burst_active()) fu_yield_wait();
+             [row getBytes:&sk length:sizeof sk];
+             if (!vs || (t->fkey.length && !fs) || !rb_warm_pair(vs,fs,t->referenceIdentity)) {
+                 if (t->reference) MLOG("RewindBox reference rejected %s: %s", t->referenceIdentity.UTF8String,
+@@ -21860,11 +21905,11 @@ static int rb_shader_first_warm_on(void) {
+ static NSArray<WarmTask *> *rb_inject_shader_first_tasks(NSArray<WarmTask *> *tasks, long *count) {
+     if (!tasks.count || rb_ref_path() || !rb_shader_first_warm_on() ||
+         nvn_be_stopping() || dm_gfx_session_stopping()) return tasks;
+-    // RewindBox (patch 0465 / 0473): place unique pso_user.tsv stages (kind=0) AT THE VERY FRONT
+-    // of tier=hot (slowPrefix stages first, then remaining manifest stages), strictly bounded under
+-    // rb_msl_cache_cap() - 256 so boot/menu idle actually warms MTLLibrary objects (fixing shaders=0
+-    // when slowPrefix PSOs consumed the entire idle window before active3d parked sequential scan).
+-    // Keep unlisted diskKeys AFTER all pso_user.tsv PSOs (at the tail of tier=hot).
++    // RewindBox (patch 0465 / 0473 / 0477): emit slowPrefix stages FIRST, immediately followed
++    // by the prefix_slow PSOs (256 hottest pipelines, whose stages are already warm in RAM so
++    // they hit archives in ~1 ms each), THEN remaining manifest stages, remaining PSOs, and
++    // unlisted diskKeys at the tail. Prevents 2 400+ cold manifest stages from starving the
++    // hottest 256 PSOs for 80 s while still keeping slow_stages ahead of prefix_slow.
+     NSUInteger refPrefix = 0;
+     while (refPrefix < tasks.count && tasks[refPrefix]->reference) refPrefix++;
+     NSUInteger slowEnd = refPrefix;
+@@ -21877,8 +21922,9 @@ static NSArray<WarmTask *> *rb_inject_shader_first_tasks(NSArray<WarmTask *> *ta
+     NSUInteger safeBudget = cacheCap > 256 ? cacheCap - 256 : cacheCap;
+     NSMutableSet<NSString *> *seenStages = [NSMutableSet setWithCapacity:tasks.count];
+     NSMutableSet<NSString *> *seenKeys = [NSMutableSet setWithCapacity:tasks.count];
+-    NSMutableArray<WarmTask *> *manifestTasks = [NSMutableArray array];
+-    void (^noteStage)(NSString *, int, BOOL) = ^(NSString *key, int stage, BOOL emit) {
++    NSMutableArray<WarmTask *> *slowStageTasks = [NSMutableArray array];
++    NSMutableArray<WarmTask *> *restStageTasks = [NSMutableArray array];
++    void (^noteStage)(NSString *, int, BOOL, BOOL) = ^(NSString *key, int stage, BOOL emit, BOOL isSlow) {
+         if (!key.length || stage < 0 || stage > 5) return;
+         BOOL newKey = ![seenKeys containsObject:key];
+         NSString *tag = [NSString stringWithFormat:@"%@|%d", key, stage];
+@@ -21896,29 +21942,30 @@ static NSArray<WarmTask *> *rb_inject_shader_first_tasks(NSArray<WarmTask *> *ta
+         st->kind = 0;
+         st->key = key;
+         st->stage = stage;
+-        [manifestTasks addObject:st];
++        [isSlow ? slowStageTasks : restStageTasks addObject:st];
+     };
+-    unsigned long slowStages = 0;
+     for (NSUInteger i = 0; i < tasks.count; ++i) {
+         if (nvn_be_stopping() || dm_gfx_session_stopping()) return tasks;
+         WarmTask *t = tasks[i];
+         BOOL emit = (i >= refPrefix);
++        BOOL isSlow = (i < slowEnd);
+         if (t->kind == 0) {
+-            noteStage(t->key, t->stage, NO);
++            noteStage(t->key, t->stage, NO, isSlow);
+         } else if (t->kind == 2) {
+-            noteStage(t->key, 5, emit);
++            noteStage(t->key, 5, emit, isSlow);
+         } else if (t->kind == 4) {
+-            noteStage(t->tkey, 3, emit);
+-            noteStage(t->vkey, 4, emit);
+-            noteStage(t->fkey, 1, emit);
++            noteStage(t->tkey, 3, emit, isSlow);
++            noteStage(t->vkey, 4, emit, isSlow);
++            noteStage(t->fkey, 1, emit, isSlow);
+         } else if (t->kind == 1 && t->rs.count) {
+             pso_skey sk; [t->rs[0] getBytes:&sk length:sizeof sk];
+-            noteStage(t->vkey, sk.vs_stage, emit);
+-            noteStage(t->fkey, sk.fs_stage, emit);
++            noteStage(t->vkey, sk.vs_stage, emit, isSlow);
++            noteStage(t->fkey, sk.fs_stage, emit, isSlow);
+         }
+-        if (i + 1 == slowEnd) slowStages = (unsigned long)manifestTasks.count;
+     }
+-    unsigned long manifestAdded = (unsigned long)manifestTasks.count;
++    unsigned long slowStages = (unsigned long)slowStageTasks.count;
++    unsigned long restStages = (unsigned long)restStageTasks.count;
++    unsigned long manifestAdded = slowStages + restStages;
+     NSMutableArray<WarmTask *> *diskTasks = [NSMutableArray array];
+     NSUInteger diskBudget = seenKeys.count < safeBudget ? safeBudget - seenKeys.count : 0;
+     const char *fbPath = getenv("DM_MSL_FALLBACK");
+@@ -21972,17 +22019,20 @@ static NSArray<WarmTask *> *rb_inject_shader_first_tasks(NSArray<WarmTask *> *ta
+     }
+     unsigned long diskAdded = (unsigned long)diskTasks.count;
+     if (!manifestAdded && !diskAdded) return tasks;
+-    NSMutableArray<WarmTask *> *merged = [NSMutableArray arrayWithCapacity:tasks.count + manifestTasks.count + diskTasks.count];
++    NSMutableArray<WarmTask *> *merged = [NSMutableArray arrayWithCapacity:tasks.count + slowStageTasks.count + restStageTasks.count + diskTasks.count];
+     if (refPrefix) [merged addObjectsFromArray:[tasks subarrayWithRange:NSMakeRange(0, refPrefix)]];
+-    if (manifestTasks.count) [merged addObjectsFromArray:manifestTasks];
+-    if (refPrefix < tasks.count) [merged addObjectsFromArray:[tasks subarrayWithRange:NSMakeRange(refPrefix, tasks.count - refPrefix)]];
++    if (slowStageTasks.count) [merged addObjectsFromArray:slowStageTasks];
++    if (slowEnd > refPrefix) [merged addObjectsFromArray:[tasks subarrayWithRange:NSMakeRange(refPrefix, slowEnd - refPrefix)]];
++    if (restStageTasks.count) [merged addObjectsFromArray:restStageTasks];
++    if (slowEnd < tasks.count) [merged addObjectsFromArray:[tasks subarrayWithRange:NSMakeRange(slowEnd, tasks.count - slowEnd)]];
+     if (diskTasks.count) [merged addObjectsFromArray:diskTasks];
+-    if (count) *count += (long)(manifestTasks.count + diskTasks.count);
++    if (count) *count += (long)(slowStageTasks.count + restStageTasks.count + diskTasks.count);
++    NSUInteger drainSpan = slowStageTasks.count ? slowStageTasks.count : restStageTasks.count;
+     atomic_store_explicit(&g_rb_shader_first_begin, (long)refPrefix, memory_order_relaxed);
+     atomic_store_explicit(&g_rb_shader_first_cursor, (long)refPrefix, memory_order_relaxed);
+-    atomic_store_explicit(&g_rb_shader_first_end, (long)(refPrefix + manifestTasks.count), memory_order_release);
+-    MLOG("[rb-prewarm] shader_first=%lu (manifest=%lu, slow_stages=%lu) disk_tail=%lu (budget=%lu, msl_cap=%lu) prefix_slow=%lu",
+-         manifestAdded, manifestAdded, slowStages, diskAdded, (unsigned long)diskBudget, (unsigned long)cacheCap, (unsigned long)slowPrefix);
++    atomic_store_explicit(&g_rb_shader_first_end, (long)(refPrefix + drainSpan), memory_order_release);
++    MLOG("[rb-prewarm] shader_first=%lu (slow_stages=%lu, prefix_slow=%lu, rest_stages=%lu) disk_tail=%lu (budget=%lu, msl_cap=%lu)",
++         manifestAdded, slowStages, (unsigned long)slowPrefix, restStages, diskAdded, (unsigned long)diskBudget, (unsigned long)cacheCap);
+     return merged;
+ }
+ static void rb_run_tiers(NSArray<NSString *> *paths) {

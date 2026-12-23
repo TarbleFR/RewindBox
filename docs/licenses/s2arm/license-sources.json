@@ -1,0 +1,598 @@
+{
+ "schema": 1,
+ "engine": "S2Arm",
+ "s2arm": {
+  "repository": "https://github.com/jhaizhou-ops/S2Arm",
+  "commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335"
+ },
+ "collector": "build-utils/s2arm/engine/collect_licenses.py",
+ "components": [
+  {
+   "component": "RewindBox notice for the S2Arm engine",
+   "license": "GPL-3.0 (RewindBox)",
+   "files": [
+    {
+     "path": "RewindBox-S2Arm-NOTICE.txt",
+     "sha256": "5c7598ee9b02a1f0c9a26313b2f07e5805b271c0225d6313bec6f058f110fa67",
+     "bytes": 14072,
+     "source": {
+      "kind": "rewindbox",
+      "path": "build-utils/s2arm/engine/RewindBox-S2Arm-NOTICE.txt"
+     }
+    }
+   ]
+  },
+  {
+   "component": "S2Arm",
+   "license": "Apache-2.0",
+   "files": [
+    {
+     "path": "S2Arm/LICENSE",
+     "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+     "bytes": 11358,
+     "source": {
+      "kind": "s2arm",
+      "commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
+      "path": "LICENSE"
+     }
+    },
+    {
+     "path": "S2Arm/NOTICE",
+     "sha256": "7fc568359adf247c6123db42f81ec47ff79dd48fcab52e1782aca90a73241a2d",
+     "bytes": 4982,
+     "source": {
+      "kind": "s2arm",
+      "commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
+      "path": "NOTICE"
+     }
+    },
+    {
+     "path": "S2Arm/THIRD_PARTY_LICENSES.md",
+     "sha256": "1563a416ff6037e81af1c9413538d68f761350d10f7036a09c827f6a214665f7",
+     "bytes": 16380,
+     "source": {
+      "kind": "s2arm",
+      "commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
+      "path": "THIRD_PARTY_LICENSES.md"
+     }
+    }
+   ]
+  },
+  {
+   "component": "ns2pro-bridge",
+   "license": "MIT",
+   "files": [
+    {
+     "path": "ns2pro-bridge/LICENSE",
+     "sha256": "fabdc0b5765c50ec6cd12f2c64900946fd2bc990a5a9d1575400400086175c24",
+     "bytes": 1170,
+     "source": {
+      "kind": "s2arm",
+      "commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
+      "path": "runtime/ns2pro/LICENSE"
+     }
+    }
+   ]
+  },
+  {
+   "component": "Ryujinx",
+   "license": "MIT",
+   "files": [
+    {
+     "path": "Ryujinx/LICENSE.txt",
+     "sha256": "781bbdf040b7d0286c47cca6bffdb9148dfe751c0c9cabdf1a1752412a2e56b4",
+     "bytes": 1081,
+     "source": {
+      "kind": "s2arm",
+      "commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
+      "path": "compat/tree/LICENSE.txt"
+     }
+    }
+   ]
+  },
+  {
+   "component": "SPIRV-Cross",
+   "license": "Apache-2.0",
+   "files": [
+    {
+     "path": "SPIRV-Cross/LICENSE",
+     "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+     "bytes": 11358,
+     "source": {
+      "kind": "s2arm",
+      "commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
+      "path": "graphics/third_party/spirv_cross/LICENSE"
+     }
+    }
+   ]
+  },
+  {
+   "component": "bcdec",
+   "license": "MIT or The Unlicense",
+   "files": [
+    {
+     "path": "bcdec/LICENSE",
+     "sha256": "2414c782587f6e96661cb0d19d752432ddecfcc1a221b4cb12bc2253a54dc5ac",
+     "bytes": 2564,
+     "source": {
+      "kind": "s2arm",
+      "commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
+      "path": "graphics/nvn/third_party/bcdec/LICENSE"
+     }
+    }
+   ]
+  },
+  {
+   "component": "S2Arm direct graphics layer parts",
+   "license": "MIT",
+   "files": [
+    {
+     "path": "direct-graphics-layer/LICENSE",
+     "sha256": "a65554a74de59bf4d2210f3d4381c67d6fc6fa78f237f83c85543773319efa7b",
+     "bytes": 1063,
+     "source": {
+      "kind": "s2arm",
+      "commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
+      "path": "graphics/nvn/LICENSE"
+     }
+    }
+   ]
+  },
+  {
+   "component": "MacNativeGames (nvn_bcdec, parts of nvn_mtl.m)",
+   "license": "MIT",
+   "files": [
+    {
+     "path": "MacNativeGames/LICENSE",
+     "sha256": "a035ee21f927d2247f30bedc8964c95b3a4d794f76c78cad178b68731815a79a",
+     "bytes": 1084,
+     "source": {
+      "kind": "s2arm",
+      "commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
+      "path": "graphics/nvn/third_party/macnativegames/LICENSE"
+     }
+    }
+   ]
+  },
+  {
+   "component": "SMAA shaders (through Ryujinx)",
+   "license": "MIT",
+   "files": [
+    {
+     "path": "SMAA/AA-LICENSE.txt",
+     "sha256": "4617ce2dd087efcedf4d112ab6214aca124ee1fdbe7665541607121decc19d22",
+     "bytes": 2177,
+     "source": {
+      "kind": "s2arm",
+      "commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
+      "path": "graphics/metal/shaders/AA-LICENSE.txt"
+     }
+    }
+   ]
+  },
+  {
+   "component": "Capstone (preparation library)",
+   "license": "BSD-3-Clause",
+   "files": [
+    {
+     "path": "Capstone/capstone.txt",
+     "sha256": "65e9ed46a59976eda8f5bd1ea79a680dea38dd299c760bc9a8d87a764ef5029b",
+     "bytes": 1687,
+     "source": {
+      "kind": "s2arm",
+      "commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
+      "path": "runtime/rewriter/LICENSES/capstone.txt"
+     }
+    },
+    {
+     "path": "Capstone/capstone-llvm.txt",
+     "sha256": "dfdca2d7fdbabfd937f9dc41b7f61647b0e6cb1f9ee767ecb4520f979ebe91da",
+     "bytes": 3331,
+     "source": {
+      "kind": "s2arm",
+      "commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
+      "path": "runtime/rewriter/LICENSES/capstone-llvm.txt"
+     }
+    }
+   ]
+  },
+  {
+   "component": "LZ4 (preparation library)",
+   "license": "BSD-2-Clause",
+   "files": [
+    {
+     "path": "LZ4/lz4.txt",
+     "sha256": "5cb67d02bd1e097f35ba61c38b34fee2fa314571db86ec1aa8edee513e229aa4",
+     "bytes": 1598,
+     "source": {
+      "kind": "s2arm",
+      "commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
+      "path": "runtime/rewriter/LICENSES/lz4.txt"
+     }
+    }
+   ]
+  },
+  {
+   "component": "nvn.h (h1k421)",
+   "license": "MIT",
+   "files": [
+    {
+     "path": "nvn.h/NOTICE.txt",
+     "sha256": "ba6210e6e7f81f423585c4c26549476da7ae35575fcd73c9af37ed18e7181597",
+     "bytes": 1111,
+     "source": {
+      "kind": "s2arm",
+      "commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
+      "path": "graphics/nvn/gfx/nvn/include/nvn.h",
+      "lines": [
+       1,
+       21
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "component": "D3D11 fixed-function tessellator reference (through Mesa)",
+   "license": "MIT",
+   "files": [
+    {
+     "path": "D3D11-tessellator/NOTICE.txt",
+     "sha256": "dac731ef1afb542ed08b0ac890c9ad24cb635de9c4ec9864377c26c014fc21b7",
+     "bytes": 1118,
+     "source": {
+      "kind": "s2arm",
+      "commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
+      "path": "graphics/metal/gal_tess_d3d.h",
+      "lines": [
+       30,
+       47
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "component": "libvpx",
+   "license": "BSD-3-Clause, with its additional patent grant",
+   "files": [
+    {
+     "path": "libvpx/LICENSE",
+     "sha256": "8267348d5af1262c11d1a08de2f5afc77457755f1ac658627dd9acf71011d615",
+     "bytes": 1537,
+     "source": {
+      "kind": "archive",
+      "script": "services/vpx/build.sh",
+      "version": "1.17.0",
+      "archive": "libvpx-1.17.0.tar.gz",
+      "archiveSHA256": "1020f184046187baa2985dbde38e0691f49c44088bca7a1842b0236c6081dc0a",
+      "url": "https://github.com/webmproject/libvpx/archive/refs/tags/v1.17.0.tar.gz",
+      "member": "libvpx-1.17.0/LICENSE"
+     }
+    },
+    {
+     "path": "libvpx/PATENTS",
+     "sha256": "cc3273e0694ea5896145e0677699b53471b03ea43021ddc50e7923fbb9f5023c",
+     "bytes": 1436,
+     "source": {
+      "kind": "archive",
+      "script": "services/vpx/build.sh",
+      "version": "1.17.0",
+      "archive": "libvpx-1.17.0.tar.gz",
+      "archiveSHA256": "1020f184046187baa2985dbde38e0691f49c44088bca7a1842b0236c6081dc0a",
+      "url": "https://github.com/webmproject/libvpx/archive/refs/tags/v1.17.0.tar.gz",
+      "member": "libvpx-1.17.0/PATENTS"
+     }
+    }
+   ]
+  },
+  {
+   "component": "Opus (libopus)",
+   "license": "BSD-3-Clause, with its patent licences",
+   "files": [
+    {
+     "path": "opus/COPYING",
+     "sha256": "01e1167d54a096d123cf6dfbbeb19587278845c6481d2d66d545669846079551",
+     "bytes": 1945,
+     "source": {
+      "kind": "archive",
+      "script": "services/opus/build.sh",
+      "version": "1.6.1",
+      "archive": "opus-1.6.1.tar.gz",
+      "archiveSHA256": "6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1",
+      "url": "https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz",
+      "member": "opus-1.6.1/COPYING"
+     }
+    }
+   ]
+  },
+  {
+   "component": "dav1d",
+   "license": "BSD-2-Clause",
+   "files": [
+    {
+     "path": "dav1d/COPYING",
+     "sha256": "dd92c3c2247c5651606fc23a5e2d6a1ebc5ace9a3e49cbde0e12f05ad1cb1ee5",
+     "bytes": 1317,
+     "source": {
+      "kind": "archive",
+      "script": "services/dav1d/build.sh",
+      "version": "1.5.4",
+      "archive": "dav1d-1.5.4.tar.xz",
+      "archiveSHA256": "686616b7c69eb88d44459391ab25cac13b6647a3b288835c5784e71c1514a5c5",
+      "url": "https://downloads.videolan.org/pub/videolan/dav1d/1.5.4/dav1d-1.5.4.tar.xz",
+      "member": "dav1d-1.5.4/COPYING"
+     }
+    }
+   ]
+  },
+  {
+   "component": "glslang",
+   "license": "BSD-3-Clause and the other licences of its LICENSE.txt",
+   "files": [
+    {
+     "path": "glslang/LICENSE.txt",
+     "sha256": "17e70c676e1521ff3e4686f04a2053d93a7e28a33be8de7ec37ab0ff72feb677",
+     "bytes": 54615,
+     "source": {
+      "kind": "archive",
+      "script": "graphics/third_party/glslang/build.sh",
+      "version": "16.6.0",
+      "archive": "glslang-16.6.0.tar.gz",
+      "archiveSHA256": "9c09b901149c729df745057dafa815278aaa101b84d2b6e14f16a42de52f97f2",
+      "url": "https://github.com/KhronosGroup/glslang/archive/refs/tags/16.6.0.tar.gz",
+      "member": "glslang-16.6.0/LICENSE.txt"
+     }
+    }
+   ]
+  },
+  {
+   "component": ".NET runtime, NativeAOT for ios-arm64 (compiled into the engine) 10.0.15",
+   "license": "MIT",
+   "files": [
+    {
+     "path": "dotnet/Microsoft.NETCore.App.Runtime.NativeAOT.ios-arm64/LICENSE.TXT",
+     "sha256": "cfc21f5e8bd655ae997eec916138b707b1d290b83272c02a95c9f821b8c87310",
+     "bytes": 1116,
+     "source": {
+      "kind": "nuget",
+      "package": "Microsoft.NETCore.App.Runtime.NativeAOT.ios-arm64",
+      "version": "10.0.15",
+      "member": "LICENSE.TXT",
+      "nupkgSHA512": "tcEil1aiEdLT/VAA/kjryLo6xcKHuZvypXDL8GjhLyX1LyCqfaNTUS9Yu3qPDL3IfH//8lSgLvH7OtD4IdCoQw==",
+      "versionFrom": "services/aot/obj/project.assets.json"
+     }
+    },
+    {
+     "path": "dotnet/Microsoft.NETCore.App.Runtime.NativeAOT.ios-arm64/THIRD-PARTY-NOTICES.TXT",
+     "sha256": "66f1d4e44973185519bb4aa8a9718eb22fc7af2cc532e3ae9cfc4c127ee7fc54",
+     "bytes": 76623,
+     "source": {
+      "kind": "nuget",
+      "package": "Microsoft.NETCore.App.Runtime.NativeAOT.ios-arm64",
+      "version": "10.0.15",
+      "member": "THIRD-PARTY-NOTICES.TXT",
+      "nupkgSHA512": "tcEil1aiEdLT/VAA/kjryLo6xcKHuZvypXDL8GjhLyX1LyCqfaNTUS9Yu3qPDL3IfH//8lSgLvH7OtD4IdCoQw==",
+      "versionFrom": "services/aot/obj/project.assets.json"
+     }
+    }
+   ]
+  },
+  {
+   "component": ".NET ILCompiler (the NativeAOT compiler) 10.0.15",
+   "license": "MIT",
+   "files": [
+    {
+     "path": "dotnet/Microsoft.DotNet.ILCompiler/THIRD-PARTY-NOTICES.TXT",
+     "sha256": "6d15e10a101c6bfff2ab4429ed061bf76c456fc4b23ad6b03e0d0f8377148a21",
+     "bytes": 78041,
+     "source": {
+      "kind": "nuget",
+      "package": "Microsoft.DotNet.ILCompiler",
+      "version": "10.0.15",
+      "member": "THIRD-PARTY-NOTICES.TXT",
+      "nupkgSHA512": "cZNLf6PwbHrXOabWzdqJ53E/kuDNoaB0V/VP6tk79KBPRH93QRMsCPJMP18qb71VW2PvbQWIIHAJkIdfSbn9ig==",
+      "versionFrom": "services/aot/obj/project.assets.json"
+     }
+    }
+   ]
+  },
+  {
+   "component": "Gommon (kept in the engine) 2.8.1.2",
+   "license": "MIT",
+   "files": [
+    {
+     "path": "dotnet/Gommon/content/LICENSE",
+     "sha256": "7c4d2d326bad3f254fc09dfce4db3c38a9ca8e587d1acf698f9ab65e338c3fa9",
+     "bytes": 1088,
+     "source": {
+      "kind": "nuget",
+      "package": "Gommon",
+      "version": "2.8.1.2",
+      "member": "content/LICENSE",
+      "nupkgSHA512": "Qa/y0woOZ0BwHGiVPLgDCmGGuC+lu/3rJQsW1cWol+kUTTk2MsHoJosdsmmCh6cuzGbK1XiRoYrTp7vmg+dCCg==",
+      "versionFrom": "services/aot/obj/project.assets.json"
+     }
+    }
+   ]
+  },
+  {
+   "component": "Open.Nat.V2 (kept in the engine) 3.2.1",
+   "license": "MIT",
+   "files": [
+    {
+     "path": "dotnet/Open.Nat.V2/LICENSE",
+     "sha256": "cf0902709b93b7c88309a7151946dadc0e5e0ca3fcb3d49d87b9bbcd06432625",
+     "bytes": 1200,
+     "source": {
+      "kind": "nuget",
+      "package": "Open.Nat.V2",
+      "version": "3.2.1",
+      "member": "LICENSE",
+      "nupkgSHA512": "2quaLHaDFWP2Bh9S3v/Ilxs7aHU1Rv+6HdtrCmt2RdKYMeXUsLM67gabxXLg8jz2tybCyISguZJhZm/5trs5Ew==",
+      "versionFrom": "services/aot/obj/project.assets.json"
+     }
+    }
+   ]
+  },
+  {
+   "component": "Ryujinx.LibHac (kept in the engine) 0.21.0-alpha.133",
+   "license": "MIT, ISC (hactool), XTSSharp notice",
+   "files": [
+    {
+     "path": "dotnet/Ryujinx.LibHac/LICENSE",
+     "sha256": "d3de3d08d5eec419a09f2236d57e2c4df47f1770597f04f59d3d20c39de69c24",
+     "bytes": 3483,
+     "source": {
+      "kind": "nuget",
+      "package": "Ryujinx.LibHac",
+      "version": "0.21.0-alpha.133",
+      "member": "LICENSE",
+      "nupkgSHA512": "Yvuwdo+us8XvmxxNBXcrDelXXyzY6ceiaX/I72VM+RVL9ng0A994usncH3ERkIxhR+qnmI3S9OCORXoCqCgSzQ==",
+      "versionFrom": "services/aot/obj/project.assets.json"
+     }
+    }
+   ]
+  },
+  {
+   "component": "System.IO.Hashing (kept in the engine) 10.0.9",
+   "license": "MIT",
+   "files": [
+    {
+     "path": "dotnet/System.IO.Hashing/THIRD-PARTY-NOTICES.TXT",
+     "sha256": "6d15e10a101c6bfff2ab4429ed061bf76c456fc4b23ad6b03e0d0f8377148a21",
+     "bytes": 78041,
+     "source": {
+      "kind": "nuget",
+      "package": "System.IO.Hashing",
+      "version": "10.0.9",
+      "member": "THIRD-PARTY-NOTICES.TXT",
+      "nupkgSHA512": "7BuKa/Ce4EYdOoZEfrg3lxSkXa/wcyHuSfxhTH/yBUfaDsJkNd3ZPLf6oEuLAXTj3fMAVOCtG7bQaUvZ6Ia9QQ==",
+      "versionFrom": "services/aot/obj/project.assets.json"
+     }
+    }
+   ]
+  },
+  {
+   "component": ".NET ILCompiler for its host (runtime.osx-arm64.Microsoft.DotNet.ILCompiler) 10.0.15",
+   "license": "MIT",
+   "files": [
+    {
+     "path": "dotnet/runtime.osx-arm64.Microsoft.DotNet.ILCompiler/THIRD-PARTY-NOTICES.TXT",
+     "sha256": "66f1d4e44973185519bb4aa8a9718eb22fc7af2cc532e3ae9cfc4c127ee7fc54",
+     "bytes": 76623,
+     "source": {
+      "kind": "nuget",
+      "package": "runtime.osx-arm64.Microsoft.DotNet.ILCompiler",
+      "version": "10.0.15",
+      "member": "THIRD-PARTY-NOTICES.TXT",
+      "nupkgSHA512": "OZd0v8M+UrTCS9Ly2rz5uebluA12p+i52jmPzb8w9Wed9FnQKVBf3Pbv1PdxP4BbAffoD/PJhekRYa22rUX9Cg==",
+      "versionFrom": "services/aot/obj/project.assets.json"
+     }
+    }
+   ]
+  },
+  {
+   "component": "Humanizer.Core 3.0.10 (kept in the engine)",
+   "license": "MIT",
+   "files": [
+    {
+     "path": "Humanizer/license.txt",
+     "sha256": "e24ec7f2eea5c5f4b3e2c08308109ba99b49b4b56ea7ff0e0a178f2bdd4bbce8",
+     "bytes": 1565,
+     "source": {
+      "kind": "pinned-url",
+      "url": "https://raw.githubusercontent.com/Humanizr/Humanizer/90f0cb1d7427635f38b46350bb1dc5fca2164f2d/license.txt",
+      "sha256": "e24ec7f2eea5c5f4b3e2c08308109ba99b49b4b56ea7ff0e0a178f2bdd4bbce8",
+      "commit": "90f0cb1d7427635f38b46350bb1dc5fca2164f2d"
+     }
+    }
+   ]
+  },
+  {
+   "component": "Microsoft.IO.RecyclableMemoryStream 3.0.1 (kept in the engine)",
+   "license": "MIT",
+   "files": [
+    {
+     "path": "RecyclableMemoryStream/LICENSE",
+     "sha256": "7d6aa3550cf7aeb25ef542f616d8ead585633e3b607c65e1db4aa804e4971a91",
+     "bytes": 1093,
+     "source": {
+      "kind": "pinned-url",
+      "url": "https://raw.githubusercontent.com/Microsoft/Microsoft.IO.RecyclableMemoryStream/e29a28387da9018fa9605a1dcb3f7a0435aa9974/LICENSE",
+      "sha256": "7d6aa3550cf7aeb25ef542f616d8ead585633e3b607c65e1db4aa804e4971a91",
+      "commit": "e29a28387da9018fa9605a1dcb3f7a0435aa9974"
+     }
+    }
+   ]
+  },
+  {
+   "component": "NetCoreServer 8.0.7 (kept in the engine)",
+   "license": "MIT",
+   "files": [
+    {
+     "path": "NetCoreServer/LICENSE",
+     "sha256": "c3b066857b02a103e45b683cc97a95cd49e5cca6bedd8fbc5de489d3e7caa632",
+     "bytes": 1078,
+     "source": {
+      "kind": "pinned-url",
+      "url": "https://raw.githubusercontent.com/chronoxor/NetCoreServer/cb58a43ba0bbce6182d9a5259388c75763d63db7/LICENSE",
+      "sha256": "c3b066857b02a103e45b683cc97a95cd49e5cca6bedd8fbc5de489d3e7caa632",
+      "commit": "cb58a43ba0bbce6182d9a5259388c75763d63db7"
+     }
+    }
+   ]
+  },
+  {
+   "component": "MsgPack.Cli 1.0.1 (kept in the engine)",
+   "license": "Apache-2.0",
+   "files": [
+    {
+     "path": "MsgPack.Cli/LICENSE.txt",
+     "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+     "bytes": 11357,
+     "source": {
+      "kind": "pinned-url",
+      "url": "https://raw.githubusercontent.com/msgpack/msgpack-cli/e1b574a0814e4cd8e2f18de04223e46e4f47ea75/LICENSE.txt",
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "commit": "e1b574a0814e4cd8e2f18de04223e46e4f47ea75"
+     }
+    }
+   ]
+  },
+  {
+   "component": "System.IO.Hashing 10.0.9 (kept in the engine)",
+   "license": "MIT",
+   "files": [
+    {
+     "path": "System.IO.Hashing/LICENSE.TXT",
+     "sha256": "ae48df11a335dc1a615f4f938b69cba73bcf4485c4f97af49b38efb0f216353b",
+     "bytes": 1115,
+     "source": {
+      "kind": "pinned-url",
+      "url": "https://raw.githubusercontent.com/dotnet/dotnet/901ca941248413c79832d2fdbd709da0c4386353/LICENSE.TXT",
+      "sha256": "ae48df11a335dc1a615f4f938b69cba73bcf4485c4f97af49b38efb0f216353b",
+      "commit": "901ca941248413c79832d2fdbd709da0c4386353"
+     }
+    }
+   ]
+  },
+  {
+   "component": "deko3d texture layout (port in nvn_tex.c, linked in libnvn.a)",
+   "license": "zlib, Copyright (C) 2018-2020 fincs",
+   "files": [
+    {
+     "path": "deko3d/LICENSE",
+     "sha256": "a0b4cee8af79009481c8dd619bf51c1c909f92893b44c51e0b6dfb27fb7edd83",
+     "bytes": 853,
+     "source": {
+      "kind": "pinned-url",
+      "url": "https://raw.githubusercontent.com/devkitPro/deko3d/373bfd43d8b2d805fa2eb7d406dbb823032df958/LICENSE",
+      "sha256": "a0b4cee8af79009481c8dd619bf51c1c909f92893b44c51e0b6dfb27fb7edd83",
+      "commit": "373bfd43d8b2d805fa2eb7d406dbb823032df958"
+     }
+    }
+   ]
+  }
+ ]
+}

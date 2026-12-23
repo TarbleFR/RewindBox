@@ -30,6 +30,11 @@ class AudioPolicyService with WidgetsBindingObserver {
 
   bool _initialized = false;
   Future<void> _serial = Future<void>.value();
+  DateTime? _lastSharedEngineAppliedAt;
+
+  static const Duration _sharedEngineCoalesceWindow = Duration(
+    milliseconds: 300,
+  );
 
   bool get isInitialized => _initialized;
 
@@ -62,9 +67,21 @@ class AudioPolicyService with WidgetsBindingObserver {
     final completer = Completer<void>();
     _serial = _serial.catchError((Object _) {}).then((_) async {
       try {
+        final isSharedEngineInit = reason.startsWith(
+          'shared-engine-initialized:',
+        );
+        if (isSharedEngineInit) {
+          final last = _lastSharedEngineAppliedAt;
+          if (last != null &&
+              DateTime.now().difference(last) < _sharedEngineCoalesceWindow) {
+            return;
+          }
+        }
         final applied =
             await ExternalFolderAccess.configureAudioSessionForSilentMode();
-        if (applied != true) {
+        if (applied == true && isSharedEngineInit) {
+          _lastSharedEngineAppliedAt = DateTime.now();
+        } else if (applied != true) {
           _log.w(
             '[AudioPolicy] Native ambient session was not applied: '
             '$reason',

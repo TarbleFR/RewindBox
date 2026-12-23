@@ -14,11 +14,13 @@ import 'package:neostation/screens/libretro/libretro_3ds_system_screen.dart';
 import 'package:neostation/screens/libretro/libretro_bios_checker_screen.dart';
 import 'package:neostation/screens/libretro/libretro_resolution_screen.dart';
 import 'package:neostation/screens/libretro/libretro_skin_manager_screen.dart';
+import 'package:neostation/services/console_catalog.dart';
 import 'package:neostation/services/libretro_core_catalog.dart';
 import 'package:neostation/services/libretro_engine_choices.dart';
 import 'package:neostation/services/libretro_internal_service.dart';
 import 'package:neostation/services/sfx_service.dart';
 import 'package:neostation/widgets/libretro_engine_panel.dart';
+import 'package:neostation/widgets/system_emulator_settings_dialog.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Loads the default (English) Material or Cupertino texts for any locale,
@@ -233,7 +235,7 @@ void main() {
         expect(
           find.text(
             '${EmbeddedEmulatorLocale.integrated(element)} · '
-            '${_t(code, 'coreDefault').replaceAll('{core}', 'Beetle PSX HW')}',
+            '${_t(code, 'coreDefault').replaceAll('{core}', 'Beetle PSX HW+')}',
           ),
           findsOneWidget,
         );
@@ -247,6 +249,77 @@ void main() {
         expect(find.text('內建於 RewindBox · Snes9x'), findsOneWidget);
       });
     }
+
+    testWidgets('enhanced libretro systems append + in playlist identity tile', (tester) async {
+      await _pump(tester, const LibretroEngineIdentityTile(systemKey: 'ds'), locale: const Locale('fr'));
+      expect(find.text('Embarqué dans RewindBox · DeSmuME+'), findsOneWidget);
+
+      await _pump(tester, const LibretroEngineIdentityTile(systemKey: 'n64'), locale: const Locale('fr'));
+      expect(find.text('Embarqué dans RewindBox · Mupen64Plus-Next+'), findsOneWidget);
+
+      await _pump(tester, const LibretroEngineIdentityTile(systemKey: 'ps1'), locale: const Locale('fr'));
+      expect(find.text('Embarqué dans RewindBox · Beetle PSX HW+ (par défaut)'), findsOneWidget);
+
+      await _pump(tester, const LibretroEngineIdentityTile(systemKey: '3ds'), locale: const Locale('fr'));
+      expect(find.text('Embarqué dans RewindBox · Azahar+'), findsOneWidget);
+
+      expect(LibretroEngineIdentityTile.displayCoreName('azahar', 'Azahar'), 'Azahar+');
+      expect(LibretroEngineIdentityTile.displayCoreName('desmume', 'DeSmuME'), 'DeSmuME+');
+      expect(LibretroEngineIdentityTile.displayCoreName('desmume', 'DeSmuME+'), 'DeSmuME+');
+      expect(LibretroEngineIdentityTile.displayCoreName('mupen64plus_next', 'Mupen64Plus-Next'), 'Mupen64Plus-Next+');
+      expect(LibretroEngineIdentityTile.displayCoreName('mednafen_psx_hw', 'Beetle PSX HW'), 'Beetle PSX HW+');
+      expect(LibretroEngineIdentityTile.displayCoreName('mednafen_psx', 'Beetle PSX'), 'Beetle PSX+');
+      expect(LibretroEngineIdentityTile.displayCoreName('snes9x', 'Snes9x'), 'Snes9x');
+    });
+
+    test('standalone playlist emulator names show MelonX+ and + suffixes', () {
+      expect(
+        playlistEmbeddedEngineDisplayName(
+          ConsoleCatalog.byId('switch')!,
+          metadataName: 'RSwitch (MeloNX)',
+        ),
+        'MelonX+',
+      );
+      expect(
+        playlistEmbeddedEngineDisplayName(
+          ConsoleCatalog.byId('gc')!,
+          metadataName: 'DolphiniOS',
+        ),
+        'Dolphin+',
+      );
+      expect(
+        playlistEmbeddedEngineDisplayName(ConsoleCatalog.byId('wii')!),
+        'Dolphin+',
+      );
+      expect(
+        playlistEmbeddedEngineDisplayName(
+          ConsoleCatalog.byId('ps3')!,
+          metadataName: 'RPCS3',
+        ),
+        'RPCS3+',
+      );
+      expect(
+        playlistEmbeddedEngineDisplayName(
+          ConsoleCatalog.byId('switch2')!,
+          metadataName: 'S2Arm',
+        ),
+        'S2Arm+',
+      );
+      expect(
+        playlistEmbeddedEngineDisplayName(
+          ConsoleCatalog.byId('ps2')!,
+          metadataName: 'ARMSX2',
+        ),
+        'ARMSX2',
+      );
+      expect(
+        playlistEmbeddedEngineDisplayName(
+          ConsoleCatalog.byId('xbox360')!,
+          metadataName: 'XeniOS',
+        ),
+        'XeniOS',
+      );
+    });
   });
 
   group('engine settings panel', () {

@@ -52,17 +52,20 @@ class RightsTests(unittest.TestCase):
    if s['id']=='pokemonfrance':self.assertFalse(s['publication']['enabled'])
    if s.get('local_path')=='unified-curated.json':self.assertEqual(s['sha256'],digest(data))
  def test_overlay_layouts_and_image_lists_unchanged(self):
-  before=json.loads(original('assets/data/libretro_skin_overlays.json'));after=json.loads((ROOT/'assets/data/libretro_skin_overlays.json').read_text())
-  self.assertEqual(len(before['entries']),len(after['entries']))
-  for a,b in zip(before['entries'],after['entries']):
+  before=json.loads(original('assets/data/libretro_skin_overlays.json'));after=json.loads((ROOT/'assets/data/libretro_skin_overlays.json').read_text(encoding='utf-8'))
+  self.assertGreaterEqual(len(after['entries']),len(before['entries']))
+  after_by_id={e['id']:e for e in after['entries']}
+  for a in before['entries']:
+   self.assertIn(a['id'],after_by_id,a['path'])
+   b=after_by_id[a['id']]
    for k,v in a.items():self.assertEqual(b[k],v,(a['path'],k))
  def test_original_overlay_creators_and_notices(self):
-  m=json.loads((ROOT/'assets/data/libretro_skin_overlays.json').read_text());entries={e['path']:e for e in m['entries']}
+  m=json.loads((ROOT/'assets/data/libretro_skin_overlays.json').read_text(encoding='utf-8'));entries={e['path']:e for e in m['entries']}
   self.assertEqual(entries['gamepads/rgpad/rgpad_modern.cfg']['author'],'DJM')
   self.assertEqual(entries['gamepads/quadpad/quadpad.cfg']['author'],'DJM')
   self.assertEqual(entries['misc/gb-portrait/gb.cfg']['author'],'ZilogZ92')
   self.assertIn('Piixel',entries['gamepads/Piixel-Gamepads/Retropad/Piixel Retropad.cfg']['author'])
   for e in m['entries']:
    self.assertTrue(e['notice_files'],e['path'])
-   if e['source']=='libretro-overlays':self.assertIn('COPYING',e['notice_files'])
+   if e['source'] in ('libretro-overlays','libretro-clean-outline'):self.assertIn('COPYING',e['notice_files'])
 if __name__=='__main__':unittest.main()

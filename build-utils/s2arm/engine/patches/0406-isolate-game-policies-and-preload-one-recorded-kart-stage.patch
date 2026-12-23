@@ -1,0 +1,452 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -162,6 +162,44 @@
+ // The main command buffer's encoders are the old ones (D3-2 #278); the argument tables are DmTable3 (D3-3 #279, m3_table_apply)
+ static int g_m3;
+ // Set by the host before the first guest submission. Re-read on a title change.
++// Profile values are selected once per hosted launch, including a parked
++// title switch. Only matching IDs inherit title-specific optimisations.
++// Explicit bridge settings still win. The generic profile keeps engine defaults.
++typedef struct {
++    const char *title;
++    const char *name;
++    int kart, emblem, link30, lookNext;
++} RBTitlePolicy;
++static const RBTitlePolicy rb_title_policies[] = {
++    {NULL,                 "default",          0,0,0,0},
++    {"0400C3F00006E000",   "mario-kart-world", 1,0,1,1},
++    {"04007EF01F8AE000",   "fire-emblem",      0,1,1,0},
++    {"0400486024DEC000",   "zelda-oot-remake", 0,0,0,0},
++    {"040041E0212AE000",   "fast-fusion",      0,0,0,0}
++};
++static _Atomic unsigned rb_title_slot;
++static const RBTitlePolicy *rb_title_policy(void) {
++    unsigned slot = atomic_load_explicit(&rb_title_slot,memory_order_relaxed);
++    if (!slot) {
++        const char *game = getenv("S2A_RB_DIRECT_GAME_ID");
++        if (!game || !*game) return rb_title_policies;
++        slot = 1;
++        for (unsigned i=1;i<sizeof rb_title_policies/sizeof *rb_title_policies;i++)
++            if (!strcasecmp(game,rb_title_policies[i].title)) { slot=i+1; break; }
++        atomic_store_explicit(&rb_title_slot,slot,memory_order_relaxed);
++    }
++    return &rb_title_policies[slot-1];
++}
++static _Atomic int rb_session_kart = -1, rb_session_link30 = -1;
++static int rb_title_flag(_Atomic int *flag,const char *name,int fallback) {
++    int value=atomic_load_explicit(flag,memory_order_relaxed);
++    if (value<0) {
++        const char *e=getenv(name);
++        value=e ? !strcmp(e,"1") : fallback;
++        atomic_store_explicit(flag,value,memory_order_relaxed);
++    }
++    return value;
++}
+ static _Atomic int rb_pso_session_mode;
+ static int rb_pso_mode(void) {
+ #if TARGET_OS_IOS
+@@ -172,7 +210,7 @@
+         const char *option = getenv("DM_NVN_ASYNC_PSO");
+         if (!title || !*title) return 0;
+         value = 1;
+-        if (!strcasecmp(title, "04007EF01F8AE000")) {
++        if (rb_title_policy()->emblem) {
+             // The private test IPA can request a default. A configured 0/1
+             // from the scheme or the game's env.txt always takes precedence.
+             BOOL enabled = option ? !strcmp(option, "1") :
+@@ -206,7 +244,7 @@
+         const char *legacy = key == RB_KART_WORKERS ? getenv("S2A_RB_SPEC_GOVERN") :
+                              key == RB_KART_BATCH ? getenv("S2A_RB_PSO_ARCHIVE_COALESCE") : NULL;
+         cached = rb_808_on() && !rb_lf_reference() && (!legacy || strcmp(legacy,"0")) &&
+-                 !strcasecmp(title,"0400C3F00006E000") && (!value || !strcmp(value,"1")) ? 2 : 1;
++                 rb_title_policy()->kart && (!value || !strcmp(value,"1")) ? 2 : 1;
+         atomic_store_explicit(&rb_kart_settings[key], cached, memory_order_relaxed);
+     }
+     return cached == 2;
+@@ -301,9 +339,9 @@
+     atomic_store_explicit(&rb_apple_session, 1, memory_order_relaxed);
+     return 1;
+ }
++static _Atomic int rb_session_thermal;
+ static int rb_thermal_pacing(void) {
+-    static _Atomic int option;
+-    return rb_direct_apple() && rb_pacing_setting(&option, "S2A_RB_THERMAL_PACING");
++    return rb_direct_apple() && rb_pacing_setting(&rb_session_thermal, "S2A_RB_THERMAL_PACING");
+ }
+ static _Atomic int g_rb_tiers_option, g_rb_live_option;
+ static _Thread_local int rb_startup_worker, rb_cold_worker, rb_warm_fair_floor;
+@@ -1068,7 +1106,7 @@
+     const char *option = getenv("S2A_RB_GUEST_QOS_THERMAL");
+     const char *all = getenv("S2A_RB_NVN2_GUEST_QOS");
+     int generic = nvn2_on() && (!all || !strcmp(all, "1"));
+-    if (g_m3 || !title || !*title || (!generic && strcasecmp(title, "0400C3F00006E000")) ||
++    if (g_m3 || !title || !*title || (!generic && !rb_title_policy()->kart) ||
+         (!generic && ![g_dev.name isEqualToString:@"Apple A18 Pro GPU"]) || !s2a_guest_heat_publish) return;
+     if (!option || strcmp(option,"1")) {   // RewindBox (patch 0335): the monitor is installed only when S2A_RB_GUEST_QOS_THERMAL=1 asks for it (runtime/src/rb_guest_heat.h rb_guest_qos_thermal_asked)
+         if (!option) MLOG("[RB-GUEST-QOS] off (patch 0335): guest threads keep their class at every thermal state and the Serious idle delays stay off; S2A_RB_GUEST_QOS_THERMAL=1 turns them on as in IPA 829");
+@@ -2108,7 +2146,7 @@
+         const char *title = getenv("S2A_RB_DIRECT_GAME_ID");
+         if ((key == RB_DEVICE_SHADOW || key == RB_DEVICE_RETAIN) && !g_dev) return 0;
+         int requested = value && (key == RB_DEVICE_SHADOW ? (!strcmp(value, "0.75") || !strcmp(value, "0.750")) : !strcmp(value, "1"));
+-        cached = requested && title && !strcasecmp(title, "04007EF01F8AE000") &&
++        cached = requested && title && rb_title_policy()->emblem &&
+                  !g_m3 && [g_dev.name isEqualToString:@"Apple A18 Pro GPU"] ? 2 : 1;
+         atomic_store_explicit(&g_rb_device_options[key], cached, memory_order_relaxed);
+     }
+@@ -3665,17 +3703,19 @@
+ //   that advances by its interval runs at half speed. The presenting thread
+ int nvn_rb_picks_own_interval(void);
+ int nvn_rb_picks_own_interval(void) {
+-    static int kart = -1;
+-    if (kart < 0) { const char *e = getenv("S2A_RB_DRS_NO_LOCK"); kart = e && !strcmp(e, "1"); }
++    int kart = rb_title_flag(&rb_session_kart,"S2A_RB_DRS_NO_LOCK",rb_title_policy()->kart);
+     return kart || atomic_load_explicit(&g_rb_drs_alternates, memory_order_relaxed);
+ }
++static _Atomic int rb_title_seen = -1;
+ static int rb_no_lock_seen_on(void) {
+-    static int v = -1;   // completion handlers; the same value whoever reads it first
++    int v = atomic_load_explicit(&rb_title_seen,memory_order_relaxed);
++    if (v>=0) return v;   // completion handlers; the same value whoever reads it first
+     if (v < 0 && !rb_no_lock_guard_wanted()) v = 0;   // RewindBox (patch 0351): off unless S2A_RB_NO_LOCK_GUARD=1
+     if (v < 0) { const char *e = getenv("S2A_RB_NO_LOCK_SEEN"), *id = getenv("S2A_LAUNCH_GAME_ID"); const int listed = rb_no_lock_seen_listed(getenv("S2A_RB_NO_LOCK_SEEN_OFF"), id);
+         v = !(e && !strcmp(e, "0")) && !listed;
+         MLOG("[rb-guest-drs] no-lock guard for a game seen to alternate its interval: %s (S2A_RB_NO_LOCK_SEEN%s; patch 0344)", v ? "on" : listed ? "off for this game (S2A_RB_NO_LOCK_SEEN_OFF lists it)" : "off",
+              v ? "=0 turns it off, S2A_RB_NO_LOCK_SEEN_OFF=<program id> for one game" : listed ? "_OFF" : "=0"); }
++    atomic_store_explicit(&rb_title_seen,v,memory_order_relaxed);
+     return v;
+ }
+ static int rb_drs_guard_active(void) {
+@@ -3745,8 +3785,10 @@
+ // RewindBox (patch 0319): the no-lock guard for a game that alternates intervals 1 and 2 (rb_adaptive_drs.h, rb_drs_escape_step). The bridge sets
+ //   S2A_RB_DRS_NO_LOCK=1 for Mario Kart World. hle_nvn.c provides the interval of the game's last present.
+ __attribute__((weak)) int nvn_rb_game_interval(void) { return 1; }
++static _Atomic int rb_title_guard = -1;
+ static int rb_drs_guard_on(void) {
+-    static int v = -1;   // completion handlers; the same value whoever reads it first
++    int v = atomic_load_explicit(&rb_title_guard,memory_order_relaxed);
++    if (v>=0) return v;   // completion handlers; the same value whoever reads it first
+     if (v < 0 && !rb_no_lock_guard_wanted()) v = 0;   // RewindBox (patch 0351): off unless S2A_RB_NO_LOCK_GUARD=1, whatever S2A_RB_DRS_NO_LOCK says
+     if (v < 0) {
+         const char *e = getenv("S2A_RB_DRS_NO_LOCK");
+@@ -3755,6 +3797,7 @@
+              "interval 2 reads the 60 fps hold until the game is back at 1 (%d frames at most, a rest of %d to %d frames after %d failures or a growing scene)",
+              v ? "on" : "off", RB_DRS_SPIKE_RUN, RB_DRS_ESCAPE_FRAMES, RB_DRS_ESCAPE_REST, RB_DRS_ESCAPE_REST_MAX, RB_DRS_ESCAPE_FAILS);
+     }
++    atomic_store_explicit(&rb_title_guard,v,memory_order_relaxed);
+     return v;
+ }
+ static rb_drs_escape g_rb_drs_escape;   // g_rb_floor_lock
+@@ -13015,16 +13058,17 @@
+ }
+ // The lines already recorded (the seed manifest beside the shader map, then this machine's pso_user.tsv): read once. warm_start reads them on a background queue,
+ //   so the first pipeline the submit thread records no longer reads them there (1 MB / 2280 lines took 5 ms on an M5 Max, 10 MB 43 ms; 11-13). A record before
+-//   that read is done waits for it in dispatch_once, as it read them itself before
+-static dispatch_once_t g_pso_user_seen_once;
+-static void pso_user_seen_load(void) {
+-    dispatch_once(&g_pso_user_seen_once, ^{ @autoreleasepool {
++//   that read is done waits for it under the manifest mutex, as it read them itself before
++static _Atomic uint64_t rb_manifest_epoch;
++static void pso_user_seen_locked(void) {
++    if (g_pso_user_seen) return;
++    @autoreleasepool {
+         NSMutableSet<NSString *> *seen = [NSMutableSet set];
+         NSString *seed = g_shmap_path ? [g_shmap_path.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"pso_manifest.tsv"] : nil;
+         NSMutableArray<NSString *> *paths = [NSMutableArray array]; if (seed) [paths addObject:seed]; NSString *user = pso_user_path(); if (user) [paths addObject:user];
+         for (NSString *path in paths) { NSString *txt = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+             for (NSString *old in [txt componentsSeparatedByString:@"\n"]) if (old.length && ![old hasPrefix:@"#"]) [seen addObject:old]; }
+-        g_pso_user_seen = seen; } });
++        g_pso_user_seen = seen; }
+ }
+ static void rb_pso_user_flush(void) {
+     if (!atomic_load_explicit(&g_pso_user_dirty, memory_order_acquire)) return;
+@@ -13055,8 +13099,8 @@
+     NSString *row = [[NSString alloc] initWithBytes:line length:(size_t)n - 1 encoding:NSUTF8StringEncoding];
+     if (!row) return;
+ 
+-    pso_user_seen_load();
+     pthread_mutex_lock(&g_pso_user_mu);
++    pso_user_seen_locked();
+     if (![g_pso_user_seen containsObject:row]) {
+         FILE *f = pso_user_file();
+         if (f && fputs(line, f) >= 0) {
+@@ -13410,11 +13454,14 @@
+ //   宿主（host_adapt.m s2a_direct_program_switch）先把 DM_MSL_DIR / DM_NVN_SHMAP 改到那里再调这里：映射表、c1_full、cb_extent 重读，库容器按新目录重开，预热按新表的清单再起。
+ //   只在会话之间调（客体线程都已收回、预热 / 预载已停，nvn_session.inc）。已建好的着色器对象按内容键缓存，两支程序同键 = 同一份翻译，不清。
+ //   回 1 = 换了；0 = 映射表路径没变，什么都不动
++static NSMutableDictionary<NSString *, id<MTLLibrary>> *rb_pack_libraries;
++static void rb_drop_title_shaders(void);
+ int nvn_be_reload_direct_library(void) {
+     shmap_load_metadata();
+     NSString *np = shmap_path();
+     if (g_shmap_path && [np isEqualToString:g_shmap_path]) return 0;
+     NSString *old = g_shmap_path;
++    if (old) rb_drop_title_shaders();
+     lp_pack_get();   // 同理：让库容器的 once 先走过（旧目录），下面按新目录重开
+     if (g_libpack.idx) munmap((void *)g_libpack.idx, g_libpack.idx_len);
+     memset(&g_libpack, 0, sizeof g_libpack); g_libpack_ok = 0;
+@@ -13920,13 +13967,13 @@
+     }
+     NSString *lp = [NSString stringWithFormat:@"%@/%@.metallib", dir, pc];
+     // a batched library (json fn_lib, dmsh_build.py unity_flush): every key of the batch has the same library, built once and kept (by its name; in the container all those keys' records are one slice)
+-    static NSMutableDictionary<NSString *, id<MTLLibrary>> *ulibs; static os_unfair_lock ulock = OS_UNFAIR_LOCK_INIT;
++    static os_unfair_lock ulock = OS_UNFAIR_LOCK_INIT;
+     NSString *ul = dir == g_msl_dir && [j[@"fn_lib"] isKindOfClass:[NSString class]] ? j[@"fn_lib"] : nil;
+     id<MTLLibrary> lib = nil;
+-    if (ul) { os_unfair_lock_lock(&ulock); lib = ulibs[ul]; os_unfair_lock_unlock(&ulock); }
++    if (ul) { os_unfair_lock_lock(&ulock); lib = rb_pack_libraries[ul]; os_unfair_lock_unlock(&ulock); }
+     BOOL captured = g_rb_capture_bin && dir == g_msl_dir;
+     if (!lib && !captured) lib = dir == g_msl_dir ? lib_from_pack(pc.UTF8String, &e) : rb_fallback_metallib_ok(dir, pc, lp) ? lib_from_file(lp, &e) : nil;
+-    if (lib && ul) { os_unfair_lock_lock(&ulock); if (!ulibs) ulibs = [NSMutableDictionary dictionary]; if (!ulibs[ul]) ulibs[ul] = lib; else lib = ulibs[ul]; os_unfair_lock_unlock(&ulock); }
++    if (lib && ul) { os_unfair_lock_lock(&ulock); if (!rb_pack_libraries) rb_pack_libraries = [NSMutableDictionary dictionary]; if (!rb_pack_libraries[ul]) rb_pack_libraries[ul] = lib; else lib = rb_pack_libraries[ul]; os_unfair_lock_unlock(&ulock); }
+     NSString *rb_src = nil;   // RewindBox (patch 0073): a compute shader's fallback source compiled here (NvShader rb_msl, rb_icls_pick)
+     NSString *fallbackPath = nil, *original = nil, *refused = nil, *digest = nil;
+     if (captured) {
+@@ -17537,14 +17584,17 @@
+     }
+     return v != 0;
+ }
++static _Atomic int rb_title_fluid_ms = -1;
+ static int rb_fluid_pso_ms(void) {
+-    static int v = -1;
++    int v = atomic_load_explicit(&rb_title_fluid_ms,memory_order_relaxed);
++    if (v>=0) return v;
+     if (v < 0) {
+         const char *e = getenv("S2A_RB_FLUID_PSO_MS");
+         v = e && *e ? atoi(e) : 12;
+         if (v < 1) v = 1;
+         if (v > 200) v = 200;
+     }
++    atomic_store_explicit(&rb_title_fluid_ms,v,memory_order_relaxed);
+     return v;
+ }
+ static int64_t rb_fluid_budget_left_ms(void) {
+@@ -18277,6 +18327,21 @@
+ static shq_t g_shpre, g_shurg;   // the prefetch at ProgramSetShaders (utility QoS) / the lookahead's loads for this submission (user-initiated, shader_urgent)
+ static NSMutableSet<NSString *> *g_shpre_seen;
+ static os_unfair_lock g_shpre_mu = OS_UNFAIR_LOCK_INIT;
++// Only from the loader between drained generations. Leave disk caches and
++// content-addressed Metal libraries intact, including same-game resumes.
++static void rb_drop_title_shaders(void) {
++    rb_pack_libraries = nil;
++    pthread_mutex_lock(&g_shmap_rt_mu);
++    g_shmap_rt = nil;
++    pthread_mutex_unlock(&g_shmap_rt_mu);
++    os_unfair_lock_lock(&g_shader_lock);
++    g_shcache = nil;
++    g_rb_rejected_msl = nil;
++    os_unfair_lock_unlock(&g_shader_lock);
++    os_unfair_lock_lock(&g_shpre_mu);
++    g_shpre_seen = [NSMutableSet set];
++    os_unfair_lock_unlock(&g_shpre_mu);
++}
+ static _Atomic int g_shpre_stopping;
+ static _Atomic int g_rb_burst_live;
+ static _Atomic int g_rb_burst_urgent_live;
+@@ -19980,7 +20045,12 @@
+         const char *build = s2a_main_build_id ? s2a_main_build_id() : NULL;
+         rb_profile_begin(pso_user_path(), s2a_nvn_game_id(), build);
+     }
+-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ pso_user_seen_load(); });   // the record's dedupe set, off the submit thread (pso_user_seen_load)
++    uint64_t manifestEpoch = atomic_load(&rb_manifest_epoch);
++    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
++        pthread_mutex_lock(&g_pso_user_mu);
++        if (manifestEpoch == atomic_load(&rb_manifest_epoch)) pso_user_seen_locked();
++        pthread_mutex_unlock(&g_pso_user_mu);
++    });   // the record's dedupe set, off the submit thread
+     rb_disk_launch(nil, YES);
+     NSArray<NSString *> *paths = warm_paths(1);
+     if (!paths) {
+@@ -24233,7 +24303,15 @@
+         }
+     }
+     // Step B: bounded scan of upcoming cold OP_BIND_PROGRAMs in the active submission (opt-in).
+-    if (!burst_on) return;
++    // MKW, only on an actual cold miss. The current program's sibling
++    // always gets first refusal. Respect explicit opt-in AND opt-out.
++    const int nextOnly = !burst_on && rb_title_policy()->lookNext &&
++        !getenv("S2A_RB_COLD_BURST") && nvn_rb_thermal_scope() && th == 0 &&
++        !rb_ref_profile_on() && !rb_lf_reference() && !rb_bulk_busy() &&
++        !atomic_load(&g_fu_waiting) && !atomic_load(&g_rb_burst_live) &&
++        !atomic_load(&g_rb_obs_msl_active) && rb_lowva_shader_ok(0) &&
++        bp_now() >= atomic_load(&g_spec_pressure_until);
++    if (!burst_on && !nextOnly) return;
+     if (g_look || g_fz_checking || g_defer_replaying || g_rc_skip) return;
+     if (atomic_load_explicit(&g_rb_burst_live, memory_order_relaxed) >= bg_cap) return;
+     const uint8_t *start = g_exec_next;
+@@ -24244,9 +24322,9 @@
+     if (!start || g_ret_n < 0 || g_ret_n > (int)(sizeof(g_ret) / sizeof(*g_ret))) return;
+     fz_cursor cur = {.p = start, .ret_n = g_ret_n};
+     memcpy(cur.ret, g_ret, sizeof(*g_ret) * (size_t)g_ret_n);
+-    const int max_ops = th <= 1 ? 512 : 128;
+-    const int max_kicks = th <= 1 ? 2 : 1;
+-    const uint64_t deadline = bp_now() + (th <= 1 ? 300000ull : 150000ull);
++    const int max_ops = nextOnly ? 96 : th <= 1 ? 512 : 128;
++    const int max_kicks = nextOnly ? 1 : th <= 1 ? 2 : 1;
++    const uint64_t deadline = bp_now() + (nextOnly ? 80000ull : th <= 1 ? 300000ull : 150000ull);
+     const uint8_t *q; op_hdr h; const void *a;
+     int ops = 0, kicked = 0;
+     while (kicked < max_kicks && ops++ < max_ops &&
+@@ -24256,6 +24334,25 @@
+         if (h.op != OP_BIND_PROGRAM || h.size != 8 + sizeof(p_bind_program_id)) continue;
+         const p_bind_program_id *bid = (const p_bind_program_id *)a;
+         if (!bid->prog || !bid->serial || bid->serial == cp->serial) continue;
++        if (nextOnly) {
++            // First different bind only. Immutable snapshot, no guest reads,
++            // no translation or wait here. Never infer a compute variant.
++            uint8_t keys[6][8], ok = 0, stages[6];
++            const prog_t *snap = nvn_prog_snap_get ?
++                nvn_prog_snap_get(bid->serial, keys, &ok, stages) : NULL;
++            if (!snap || snap->serial != bid->serial || !ok || snap->nstage > 6) return;
++            for (unsigned j = 0; j < snap->nstage; j++) @autoreleasepool {
++                if (!(ok & (1u << j)) || stages[j] >= 5) continue;
++                char hx[17];
++                for (int b = 0; b < 8; b++) snprintf(hx + 2*b, 3, "%02x", keys[j][b]);
++                NSString *sk = @(hx);
++                NSString *sn = shmap_stage(sk);
++                if (!sn || stage_of(sn) != stages[j]) continue;
++                if (bp_now() >= deadline || atomic_load(&g_fu_waiting)) return;
++                if (rb_burst_kick_stage(sk, stages[j], dz, urgent_cap, 1, nil, 0)) return;
++            }
++            return;
++        }
+         if (rb_look_program(bid->serial)) continue;
+         p_bind_program bpt;
+         const p_bind_program *bp = bind_program_rec(a, h.size, &bpt);
+@@ -32844,9 +32941,7 @@
+ // reached 79.17 ms. Keep the display at its base rate in automatic game-30 mode,
+ // as for a user cap in patch 0068. The guest still waits a 33.33 ms period.
+ static int rb_link_game30_on(void) {
+-    static int v = -1;   // present thread only
+-    if (v < 0) { const char *e = getenv("S2A_RB_LINK_GAME30"); v = e && !strcmp(e, "1"); }
+-    return v;
++    return rb_title_flag(&rb_session_link30,"S2A_RB_LINK_GAME30",rb_title_policy()->link30);
+ }
+ // RewindBox (lean 0326): with the base link asked for game-30 mode (S2A_RB_LINK_GAME30=1, the bridge's Fire Emblem and Mario Kart World profiles), a promotion title's
+ //   own 30 FPS period stays on the 60 Hz exact link with the frame's 33.3 ms hold, as patch 0349 keeps the fallback's frames there; patch 0237 otherwise took it to the
+diff --git a/graphics/nvn/gfx/nvn/hle_nvn.c b/graphics/nvn/gfx/nvn/hle_nvn.c
+--- a/graphics/nvn/gfx/nvn/hle_nvn.c
++++ b/graphics/nvn/gfx/nvn/hle_nvn.c
+@@ -2317,14 +2317,9 @@
+ // Its second run logged 8 rejects and 3788 suppressed repeats of BindVertexAttribState n=32.
+ // Keep the prefix the renderer can bind; the old path discarded every attribute, including position.
+ static int rb_nvn2_vattr_prefix_on(void) {
+-    static _Atomic int enabled = -1;
+-    int value = atomic_load_explicit(&enabled, memory_order_relaxed);
+-    if (value < 0) {
+-        const char *setting = getenv("S2A_RB_NVN2_VATTR_PREFIX");
+-        value = !(setting && !strcmp(setting, "0"));
+-        atomic_store_explicit(&enabled, value, memory_order_relaxed);
+-    }
+-    return value;
++    // Rare over-limit case. A different game may have launched since the last call.
++    const char *setting = getenv("S2A_RB_NVN2_VATTR_PREFIX");
++    return !(setting && !strcmp(setting, "0"));
+ }
+ NVN(nvnCommandBufferBindVertexAttribState, void, NVNcommandBuffer *c, int n, const NVNvertexAttribState *st) {
+     enum { host_limit = sizeof(((p_bind_vattr *)0)->st) / sizeof(uint32_t), nvn2_limit = 32 };
+diff --git a/graphics/nvn/gfx/nvn/nvn_present_fi.inc b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+--- a/graphics/nvn/gfx/nvn/nvn_present_fi.inc
++++ b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+@@ -1024,10 +1024,16 @@
+ //   0 = off, 1 = classic (30 fps games only), 2 = adaptive (all games via rb_fg.h).
+ //   Returns 0 = applied from the next frame (even if session started with S2A_RB_FI=0 on Metal 4; rb_fg.h keeps the display link
+ //   active while the interpolator builds asynchronously on rb.fi.build); -2 = device/backend cannot interpolate (Metal 3 or fi_off).
++// The bridge applies stored choices to a parked engine BEFORE begin_session.
++static _Atomic int rb_parked_fi = -1;
+ __attribute__((visibility("default"), used)) int s2a_rb_guest_set_frame_interp(int on) {
+     if (g_m3) return -2;
+     int st = atomic_load_explicit(&g_fi_state, memory_order_acquire);
+     if (st == -2) return -2;
++    if (atomic_load(&g_shpre_stopping)) {
++        atomic_store(&rb_parked_fi, on <= 0 ? 0 : on >= 2 ? 2 : 1);
++        return 0;
++    }
+     if (on > 0) {
+         atomic_store_explicit(&g_fi_all, on >= 2 ? 1 : 0, memory_order_relaxed);
+         s2a_fi_set_live(1);
+diff --git a/graphics/nvn/gfx/nvn/rb_fg_host.inc b/graphics/nvn/gfx/nvn/rb_fg_host.inc
+--- a/graphics/nvn/gfx/nvn/rb_fg_host.inc
++++ b/graphics/nvn/gfx/nvn/rb_fg_host.inc
+@@ -35,6 +35,7 @@
+ static _Atomic uint64_t g_rb_fg_idle_until_bits; // RewindBox: cached idle-release deadline (wanted_at + RB_FG_IDLE_RELEASE, or 0)
+ static _Atomic uint64_t g_rb_fg_tier_sample_n;   // RewindBox: frame sample counter so rb_fg_tier samples outside g_rb_fg_mu once
+ static _Atomic uint64_t g_rb_fg_wait_ns;         // RewindBox (patch 0781/0788): max single CAMetalLayer nextDrawable wait on previous FI frame (ns)
++static _Atomic int rb_parked_rate = -1;
+ static _Atomic int g_rb_fg_rate_override = -1;   // RewindBox (0856): live display-rate override (-1: read S2A_RB_DISPLAY_RATE)
+ 
+ static inline void rb_fg_host_note_wait_ns(uint64_t ns) {
+@@ -142,7 +143,7 @@
+     g_rb_fg_low_power = 0; g_rb_fg_memory = 0; g_rb_fg_mem_mb = -1;
+     atomic_store_explicit(&g_rb_fg_tier_sample_n, 0, memory_order_relaxed);
+     atomic_store_explicit(&g_rb_fg_wait_ns, 0, memory_order_relaxed);
+-    atomic_store_explicit(&g_rb_fg_rate_override, -1, memory_order_relaxed);
++    atomic_store_explicit(&g_rb_fg_rate_override, atomic_exchange(&rb_parked_rate, -1), memory_order_relaxed);
+     rb_fg_host_sync_atomics_locked();
+     atomic_store_explicit(&g_rb_fg_mode, 0, memory_order_release);
+     pthread_mutex_unlock(&g_rb_fg_mu);
+@@ -261,6 +262,12 @@
+     if (atomic_load_explicit(&g_fi_state, memory_order_acquire) == -2) return -1;
+ #endif
+     if (!rb_fg_enabled(getenv("S2A_RB_FG"), 1)) return -1;
++#ifdef RB_FG_HAS_FI_STATE
++    if (atomic_load(&g_shpre_stopping)) {
++        atomic_store(&rb_parked_rate, mode);
++        return 0;
++    }
++#endif
+     pthread_mutex_lock(&g_rb_fg_mu);
+     atomic_store_explicit(&g_rb_fg_rate_override, mode, memory_order_release);
+     if (atomic_load_explicit(&g_rb_fg_mode, memory_order_relaxed) != 2) {
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -138,6 +138,16 @@
+     // consumes the old prefetch handoff before its pipeline maps are cleared.
+     warm_claim();
+     rb_pso_user_flush();
++    // Warmup and submission have drained. A delayed preloader must not
++    // hydrate the next generation with the retired game's manifest.
++    pthread_mutex_lock(&g_pso_user_mu);
++    atomic_fetch_add(&rb_manifest_epoch, 1);
++    int closeError = g_pso_user && fclose(g_pso_user) != 0 ? errno : 0;
++    g_pso_user = NULL;
++    g_pso_user_checked = 0;
++    g_pso_user_seen = nil;
++    pthread_mutex_unlock(&g_pso_user_mu);
++    if (closeError) MLOG("[rb-profile] pipeline manifest close failed %d", closeError);
+     rb_ref_abort(); nvn_hm_clear(&g_rb_seed_objects,hm_rel);
+     rb_flush_binds(YES,0);
+     rb_trace_end();
+@@ -432,6 +442,15 @@
+     return 0;
+ }
+ void nvn_be_begin_session(void) {
++    atomic_store(&rb_title_slot,0);
++    atomic_store(&rb_session_kart,-1);
++    atomic_store(&rb_session_link30,-1);
++    atomic_store(&rb_session_thermal,0);
++    atomic_store(&rb_title_guard,-1);
++    atomic_store(&rb_title_seen,-1);
++    atomic_store(&rb_title_fluid_ms,-1);
++    g_rb_fluid_frame = g_rb_fluid_ns = 0;
++    g_pp_bud_frame = g_pp_bud_ns = 0;
+     // The previous session has drained. A collection can reload its profile during boot,
+     // so resolve both options on first use. Discard only unreported barrier reasons;
+     // the texture counters are cumulative and the sampler retains its baselines.
+@@ -487,9 +506,13 @@
+     atomic_store(&g_rb_fi_native_pace, 0);
+     atomic_store(&g_rb_fi_budget_option, 0); g_rb_fi_native_until = g_rb_fi_budget_holds = 0;
+     atomic_store(&g_rb_fi_backoff_option, 0); g_rb_fi_hold_streak = 0; g_rb_fi_ok_since = 0; g_rb_fi_rearmed = 0;
+-    atomic_store_explicit(&g_rb_fi_req, -1, memory_order_release);
+-    atomic_store_explicit(&g_fi_live, 1, memory_order_release);
++    int requested = atomic_exchange(&rb_parked_fi, -1);
++    atomic_store_explicit(&g_fi_all, requested < 0 ? -1 : requested >= 2, memory_order_release);
++    atomic_store_explicit(&g_rb_fi_req, requested < 0 ? -1 : requested > 0, memory_order_release);
++    atomic_store_explicit(&g_fi_live, requested != 0, memory_order_release);
+     { int st = atomic_load_explicit(&g_fi_state, memory_order_acquire); if (st >= 0) atomic_store_explicit(&g_fi_state, -1, memory_order_release); }
++    MLOG("[rb-profile] policy=%s parked_fi=%d parked_rate=%d",
++         rb_title_policy()->name, requested, atomic_load(&rb_parked_rate));
+     rb_fg_host_session();   // RewindBox (patch 0675/0856): switches read again, nothing pairs with the session before
+     const char *e = getenv("DM_PRESENT_LINK"); g_dm_present_link = e ? atoi(e) : 1;
+     if (g_dm_present_link < 0 || g_dm_present_link > 2) g_dm_present_link = 1;

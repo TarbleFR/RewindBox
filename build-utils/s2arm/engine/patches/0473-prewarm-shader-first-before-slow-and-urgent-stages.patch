@@ -1,0 +1,142 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 9521c92..83d62cb 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -20549,9 +20549,44 @@ static void rb_queue_bound_locked(NSNumber *row) {
+     }
+     [g_wu_q insertObject:row atIndex:lo];
+ }
++static int rb_urgent_stage_promote_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_URGENT_STAGE_PROMOTE");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
++static uint64_t rb_promote_stage_locked(NSString *stageKey, BOOL *wake) {
++    if (!stageKey.length) return 0;
++    NSString *sk = [@"stage|" stringByAppendingString:stageKey];
++    NSArray<NSNumber *> *rows = g_wu_pairs[sk];
++    if (!rows) return 0;
++    uint64_t added = 0;
++    for (NSNumber *r in rows) if (r.longValue < g_wu_n && rb_promote_row(&g_wu_claim[r.longValue])) {
++        rb_queue_bound_locked(r); added++;
++        if (r.longValue < g_wu_required_rows) *wake = YES;
++    }
++    [g_wu_pairs removeObjectForKey:sk];
++    return added;
++}
+ static uint64_t rb_promote_pair_locked(NSString *k,BOOL *wake) {
+-    NSArray<NSNumber *> *rows=g_wu_pairs[k];
+     uint64_t added=0;
++    if (rb_urgent_stage_promote_on() && k.length) {
++        if ([k hasPrefix:@"compute|"]) {
++            added += rb_promote_stage_locked([k substringFromIndex:8], wake);
++        } else {
++            NSString *rest = [k hasPrefix:@"mesh|"] ? [k substringFromIndex:5] : k;
++            NSRange sep = [rest rangeOfString:@"|"];
++            if (sep.location != NSNotFound) {
++                added += rb_promote_stage_locked([rest substringToIndex:sep.location], wake);
++                added += rb_promote_stage_locked([rest substringFromIndex:sep.location + 1], wake);
++            }
++        }
++    }
++    NSArray<NSNumber *> *rows=g_wu_pairs[k];
+     for (NSNumber *r in rows) if (r.longValue<g_wu_n && rb_promote_row(&g_wu_claim[r.longValue])) {
+         rb_queue_bound_locked(r); added++;
+         if (r.longValue<g_wu_required_rows) *wake=YES;
+@@ -20561,14 +20596,23 @@ static uint64_t rb_promote_pair_locked(NSString *k,BOOL *wake) {
+ }
+ static void warm_urgent_index(NSArray<WarmTask *> *tasks) {
+     NSMutableDictionary<NSString *, NSMutableArray<NSNumber *> *> *m = [NSMutableDictionary dictionary];
+-    long slow = 0;
++    long shaderPrefix = 0;
++    while ((NSUInteger)shaderPrefix < tasks.count && tasks[(NSUInteger)shaderPrefix]->kind == 0 && !tasks[(NSUInteger)shaderPrefix]->rbDiskTail)
++        ++shaderPrefix;
++    long slow = shaderPrefix;
+     if (rb_slow_order_on()) {
+-        while ((NSUInteger)slow < tasks.count && slow < RB_PSO_HOT_HISTORY && tasks[(NSUInteger)slow]->rbSlow) ++slow;
++        while ((NSUInteger)slow < tasks.count && (slow - shaderPrefix) < RB_PSO_HOT_HISTORY && tasks[(NSUInteger)slow]->rbSlow) ++slow;
+     }
++    const int stagePromote = rb_urgent_stage_promote_on();
+     long lateRows[2]={0,0}, cupRows[128]={0};
+     NSMutableDictionary<NSString *,NSMutableArray<NSNumber *> *> *routes=[NSMutableDictionary dictionary];
+     for (NSUInteger i = 0; i < tasks.count; i++) {
+         WarmTask *t=tasks[i];
++        if (t->kind == 0 && !t->rbDiskTail && t->key.length && stagePromote) {
++            NSString *sk = [@"stage|" stringByAppendingString:t->key];
++            NSMutableArray *a = m[sk]; if (!a) m[sk] = a = [NSMutableArray array]; [a addObject:@(i)];
++            continue;
++        }
+         if (t->drawCue.length && ![t->drawCue hasSuffix:@"_asset"] && t->drawWait) {
+             NSMutableArray *rows=routes[t->drawCue];
+             if (!rows) routes[t->drawCue]=rows=[NSMutableArray array];
+@@ -21539,15 +21583,19 @@ static int rb_shader_first_warm_on(void) {
+ static NSArray<WarmTask *> *rb_inject_shader_first_tasks(NSArray<WarmTask *> *tasks, long *count) {
+     if (!tasks.count || rb_ref_path() || !rb_shader_first_warm_on() ||
+         nvn_be_stopping() || dm_gfx_session_stopping()) return tasks;
+-    NSUInteger slowPrefix = 0;
++    // RewindBox (patch 0465 / 0473): place unique pso_user.tsv stages (kind=0) AT THE VERY FRONT
++    // of tier=hot (slowPrefix stages first, then remaining manifest stages), strictly bounded under
++    // rb_msl_cache_cap() - 256 so boot/menu idle actually warms MTLLibrary objects (fixing shaders=0
++    // when slowPrefix PSOs consumed the entire idle window before active3d parked sequential scan).
++    // Keep unlisted diskKeys AFTER all pso_user.tsv PSOs (at the tail of tier=hot).
++    NSUInteger refPrefix = 0;
++    while (refPrefix < tasks.count && tasks[refPrefix]->reference) refPrefix++;
++    NSUInteger slowEnd = refPrefix;
+     if (rb_slow_order_on()) {
+-        while (slowPrefix < tasks.count && slowPrefix < (NSUInteger)RB_PSO_HOT_HISTORY && tasks[slowPrefix]->rbSlow)
+-            slowPrefix++;
++        while (slowEnd < tasks.count && (slowEnd - refPrefix) < (NSUInteger)RB_PSO_HOT_HISTORY && tasks[slowEnd]->rbSlow)
++            slowEnd++;
+     }
+-    // RewindBox (patch 0465): keep ONLY unique pso_user.tsv stages right after slowPrefix,
+-    // strictly bounded under rb_msl_cache_cap() (reserving 256 slots of runtime headroom so
+-    // g_rb_msl_cache never evicts freshly warmed manifest shaders). Move unlisted diskKeys
+-    // AFTER all pso_user.tsv PSOs (at the tail of tier=hot) within the remaining cache budget.
++    NSUInteger slowPrefix = slowEnd - refPrefix;
+     NSUInteger cacheCap = rb_msl_cache_cap();
+     NSUInteger safeBudget = cacheCap > 256 ? cacheCap - 256 : cacheCap;
+     NSMutableSet<NSString *> *seenStages = [NSMutableSet setWithCapacity:tasks.count];
+@@ -21573,10 +21621,11 @@ static NSArray<WarmTask *> *rb_inject_shader_first_tasks(NSArray<WarmTask *> *ta
+         st->stage = stage;
+         [manifestTasks addObject:st];
+     };
++    unsigned long slowStages = 0;
+     for (NSUInteger i = 0; i < tasks.count; ++i) {
+         if (nvn_be_stopping() || dm_gfx_session_stopping()) return tasks;
+         WarmTask *t = tasks[i];
+-        BOOL emit = (i >= slowPrefix);
++        BOOL emit = (i >= refPrefix);
+         if (t->kind == 0) {
+             noteStage(t->key, t->stage, NO);
+         } else if (t->kind == 2) {
+@@ -21590,6 +21639,7 @@ static NSArray<WarmTask *> *rb_inject_shader_first_tasks(NSArray<WarmTask *> *ta
+             noteStage(t->vkey, sk.vs_stage, emit);
+             noteStage(t->fkey, sk.fs_stage, emit);
+         }
++        if (i + 1 == slowEnd) slowStages = (unsigned long)manifestTasks.count;
+     }
+     unsigned long manifestAdded = (unsigned long)manifestTasks.count;
+     NSMutableArray<WarmTask *> *diskTasks = [NSMutableArray array];
+@@ -21619,13 +21669,13 @@ static NSArray<WarmTask *> *rb_inject_shader_first_tasks(NSArray<WarmTask *> *ta
+     unsigned long diskAdded = (unsigned long)diskTasks.count;
+     if (!manifestAdded && !diskAdded) return tasks;
+     NSMutableArray<WarmTask *> *merged = [NSMutableArray arrayWithCapacity:tasks.count + manifestTasks.count + diskTasks.count];
+-    if (slowPrefix) [merged addObjectsFromArray:[tasks subarrayWithRange:NSMakeRange(0, slowPrefix)]];
++    if (refPrefix) [merged addObjectsFromArray:[tasks subarrayWithRange:NSMakeRange(0, refPrefix)]];
+     if (manifestTasks.count) [merged addObjectsFromArray:manifestTasks];
+-    if (slowPrefix < tasks.count) [merged addObjectsFromArray:[tasks subarrayWithRange:NSMakeRange(slowPrefix, tasks.count - slowPrefix)]];
++    if (refPrefix < tasks.count) [merged addObjectsFromArray:[tasks subarrayWithRange:NSMakeRange(refPrefix, tasks.count - refPrefix)]];
+     if (diskTasks.count) [merged addObjectsFromArray:diskTasks];
+     if (count) *count += (long)(manifestTasks.count + diskTasks.count);
+-    MLOG("[rb-prewarm] shader_first=%lu (manifest=%lu) disk_tail=%lu (budget=%lu) prefix_slow=%lu",
+-         manifestAdded, manifestAdded, diskAdded, (unsigned long)diskBudget, (unsigned long)slowPrefix);
++    MLOG("[rb-prewarm] shader_first=%lu (manifest=%lu, slow_stages=%lu) disk_tail=%lu (budget=%lu) prefix_slow=%lu",
++         manifestAdded, manifestAdded, slowStages, diskAdded, (unsigned long)diskBudget, (unsigned long)slowPrefix);
+     return merged;
+ }
+ static void rb_run_tiers(NSArray<NSString *> *paths) {

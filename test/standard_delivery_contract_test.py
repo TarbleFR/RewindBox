@@ -14,9 +14,11 @@ checked for everything a draft carries and the pending RPCS3 Core pin is reporte
 from __future__ import annotations
 
 import ast
+import contextlib
 import copy
 from functools import lru_cache
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -33,6 +35,7 @@ sys.path.insert(0, str(ROOT / '.github/diagnostics'))
 
 import standard_delivery as sd  # noqa: E402
 import retained_components as retained  # noqa: E402
+import libretro_source_collections as source_collections  # noqa: E402
 import rpcs3_core_component as rpcs3  # noqa: E402
 
 try:
@@ -49,11 +52,9 @@ REVIEWED_RA = '6f4244a006cb1a445feb199f77980e178b3171b7'
 GAME_BOX = 'cdba032126fff1b583b4a7cd2e75847f0ff851a4'
 # Application steps of the delivered 610 workflow that the standard workflow keeps byte-identical.
 UNCHANGED_610_STEPS = (
-    'Select Xcode 26.3 for NeoPlay and Google Cast', 'Set up Flutter 3.47.2', 'Resolve locked Dart dependencies',
-    'Prepare lightweight build tools', 'Generate iOS host', 'Restore unchanged canonical StikJIT compilation interfaces',
+    'Set up Flutter 3.47.2', 'Resolve locked Dart dependencies',
+    'Prepare lightweight build tools', 'Generate iOS host',
     'Build canonical StikJIT from pinned sources for iOS 18 26 and 27', 'Install verified cached StikJIT interfaces',
-    'Prepare the retained libretro artifact destination',
-    "Package the standalone MeloNX app's own MoltenVK (maintainer exception, pinned upstream bytes)",
     'Prepare emulator build definitions', 'Configure release host',
     'Align application and extension versions to the pubspec version',
     'Compile Release device binary with measured AOT and Xcode phases',
@@ -61,12 +62,9 @@ UNCHANGED_610_STEPS = (
     'Embed lazy-loaded ARMSX2 Core framework', 'Embed lazy-loaded libretro cores, MoltenVK and system assets',
     'Embed legal, license and source notices', 'Embed verified MeloNX runtime and actual build-source notices',
     'Embed the standalone MeloNX MoltenVK with its provenance and Apache-2.0 notice',
-    'Preserve sealed IPA and source receipts before final compatibility validators',
-    'Preserve sealed recovery piece 1 of 4', 'Preserve sealed recovery piece 2 of 4',
-    'Preserve sealed recovery piece 3 of 4', 'Preserve sealed recovery piece 4 of 4',
     'Verify actual packaged MeloNX exports, helper identity and native notices',
     'Finalize observed timings and artifact identity', 'Prepare encrypted delivery and evidence',
-    'Upload encrypted IPA and verification reports', 'Prepare bounded encrypted transport pieces',
+    'Prepare bounded encrypted transport pieces',
     'Upload encrypted transport piece 1 of 4', 'Upload encrypted transport piece 2 of 4',
     'Upload encrypted transport piece 3 of 4', 'Upload encrypted transport piece 4 of 4',
     'Collect diagnostic evidence', 'Upload diagnostics', 'Remove temporary secrets',
@@ -77,6 +75,24 @@ UNCHANGED_TEST_STEPS = ('Set up Flutter3.47.2', 'Resolve exact workspace lock', 
 RUN_STEPS = {'flutter': 'Run source contracts and Flutter behavior',
              'native': 'Run actual Xcode16.4 tests and host compilation'}
 PIL_IMPORT = re.compile(r'^\s*(?:from PIL\b|import PIL\b)', re.M)
+# The two changes to the delivered 610 Flutter setup steps (test jobs and application). The action is pinned to the
+# commit its v2 tag named on 12 Nov 2026, and its pub cache is off: that cache's key always appends
+# hashFiles('**/pubspec.lock') over the whole checkout, which did not finish within GitHub's 120 s limit on a loaded
+# macOS runner (run 43322868775, native job). Exactly these two changes are accepted; anything else still fails.
+FLUTTER_STEPS = ('Set up Flutter3.47.2', 'Set up Flutter 3.47.2')
+FLUTTER_ACTION_PIN = 'subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2'
+
+
+def flutter_step_as_delivered(step_value):
+    if step_value.get('name') not in FLUTTER_STEPS:
+        return step_value
+    if step_value.get('uses') != FLUTTER_ACTION_PIN:
+        raise AssertionError(f"{step_value.get('name')}: the Flutter action is not the pinned commit: "
+                             f"{step_value.get('uses')}")
+    if step_value.get('with', {}).get('pub-cache') is not False:
+        raise AssertionError(f"{step_value.get('name')}: the pub cache (workspace-wide hashFiles) is not off")
+    return dict(step_value, uses='subosito/flutter-action@v2',
+                **{'with': {k: v for k, v in step_value['with'].items() if k != 'pub-cache'}})
 
 
 def sha(data: bytes) -> str:
@@ -195,8 +211,9 @@ class ManifestSchema(unittest.TestCase):
         images = sd.verify_base(manifest)
         base = manifest['base']
         self.assertEqual(len(images), base['identity']['images'])
-        self.assertEqual(REPO.tree_of(base['source']), base['tree'])
-        self.assertTrue(REPO.is_ancestor(base['source'], 'HEAD'))
+        base_git, base_tree = sd.base_git_source(REPO, base)
+        self.assertEqual(REPO.tree_of(base_git), base_tree)
+        self.assertTrue(REPO.is_ancestor(base_git, 'HEAD'))
         receipt = json.loads((ROOT / base['receipt']['path']).read_bytes())
         self.assertEqual(len(receipt['proofFiles']), base['receipt']['proofFiles'])
         self.assertIn('jobs', receipt['execution'], 'The base receipt uses the 610 schema (execution.jobs)')
@@ -256,8 +273,14 @@ class ManifestSchema(unittest.TestCase):
                 (root / sd.MANIFESTS).mkdir(parents=True)
                 shutil.copy2(ROOT / sd.manifest_path(chosen), root / sd.manifest_path(chosen))
                 folder = root / f'docs/evidence/rewind{chosen}'
-                shutil.copytree(ROOT / f'docs/evidence/rewind{chosen}', folder)
-                (folder / 'delivery.json').unlink()
+                # Reconstruct the evidence as it existed when the receipt was written.
+                # Later device and GPU qualification reports can share this directory.
+                source = ROOT / f'docs/evidence/rewind{chosen}'
+                for name, digest in committed['proofFiles'].items():
+                    relative = sd.safe_relative(name)
+                    self.assertEqual(sd.sha_file(source / relative), digest, name)
+                    (folder / relative).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(source / relative, folder / relative)
                 verification = folder / f'download{chosen}-verification.json'
                 api = folder / 'api'
                 if verification_outside:
@@ -329,11 +352,29 @@ class ManifestSchema(unittest.TestCase):
                 self.assertNotIn(key, images['replaced'], key)
                 self.assertIn(spec['image'], sd.expand_image_patterns(images['retained'][key], sorted(base)), key)
         self.assertEqual(len(retained_names), len(set(retained_names)))
-        self.assertEqual(sum(n.endswith('_libretro') for n in retained_names), 35)
+        # Every libretro core is retained, except those a reviewed source-built collection compiled: they must change,
+        # unless the collection rebuilt one byte-identical to the base; that one may stay retained, since the build
+        # then proves its payload equals the base fingerprint.
+        collection = source_collections.collection(manifest['components']['libretro'])
+        rebuilt = {f'Frameworks/{core}_libretro.framework/{core}_libretro' for core in (collection or {}).get('cores', ())}
+        changing = rebuilt - set(retained_names)
+        keys = ('artifact', 'run', 'source', 'name', 'bytes', 'sha256')
+        base_spec = manifests().get(manifest['base']['build'], {}).get('components', {}).get('libretro', {})
+        if collection is not None and all(base_spec.get('origin', {}).get(k) == manifest['components']['libretro']['origin'][k]
+                                          for k in keys):
+            # The base delivery's own collection: its compiled cores are already the base images, so none may change.
+            self.assertFalse(changing)
+        else:
+            self.assertTrue(changing or not rebuilt)
+        self.assertLessEqual(changing, set(images['mustChange']))
+        self.assertEqual(sum(n.endswith('_libretro') for n in retained_names) + len(changing), 35)
         self.assertFalse(set(retained_names) & set(images['mustChange']))
         self.assertTrue(set(images['replaced'].values()) <= set(base) and set(images['mustChange']) <= set(base))
         tree = effective_of_head()
-        derived, _ = sd.images_for_paths(sorted(tree['effectiveRecords']), set(base))
+        base_reader = sd.EffectiveReader(REPO, tree['baseEntries'])
+        eff_reader = sd.EffectiveReader(REPO, tree['effective'])
+        derived, _ = sd.images_for_paths(sorted(tree['effectiveRecords']), set(base),
+                                         base_reader.read, eff_reader.read)
         self.assertLessEqual(set(derived), set(images['mustChange']) | set(images.get('derivedMustChange', [])))
         if manifest['status'] == 'frozen':
             self.assertEqual(images['baseImages'], sorted(base))
@@ -351,6 +392,19 @@ class ManifestSchema(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sd.check_images(actual, base, manifest)
 
+    def test_comment_only_header_diff_does_not_force_must_change(self):
+        path = 'packages/foo/ios/Classes/Bar.h'
+        base_images = {'Frameworks/foo.framework/foo'}
+        old = b'// header line 1\n// old comment\nint f(void);\n'
+        new_comment = b'// header line 1\n// new comment\nint f(void);\n'
+        new_extra_line = b'// header line 1\n// new comment\n// extra\nint f(void);\n'
+        new_code = b'// header line 1\n// old comment\nint g(void);\n'
+        self.assertEqual(sd.images_for_paths([path], base_images, lambda _: old, lambda _: new_comment), ([], [path]))
+        self.assertEqual(sd.images_for_paths([path], base_images, lambda _: old, lambda _: new_extra_line),
+                         (['Frameworks/foo.framework/foo'], []))
+        self.assertEqual(sd.images_for_paths([path], base_images, lambda _: old, lambda _: new_code),
+                         (['Frameworks/foo.framework/foo'], []))
+
 
 class Components(unittest.TestCase):
     def test_melonx_verifier_comes_from_the_manifest(self):
@@ -366,13 +420,19 @@ class Components(unittest.TestCase):
     def test_melonx_pin_is_verified_and_bound_to_its_contract(self):
         _, manifest = current_manifest()
         melonx = sd.melonx_component(manifest)
-        pin = melonx.pin()
+        pin_bytes = (ROOT / melonx.PIN).read_bytes()
+        pin = json.loads(pin_bytes)
         self.assertEqual(manifest['components']['melonx']['pin'], melonx.PIN)
-        self.assertEqual(pin['contractSha256'], sha((ROOT / melonx.CONTRACT).read_bytes()))
+        self.assertEqual(pin['status'], 'verified')
+        self.assertEqual(pin['workflow'], melonx.WORKFLOW)
+        contract = product_reader()(melonx.CONTRACT)
+        self.assertIsNotNone(contract)
+        self.assertEqual(pin['contractSha256'], sha(contract))
         self.assertEqual(pin['name'], 'MeloNX-engine-' + pin['source'])
-        self.assertTrue(REPO.is_ancestor(pin['source'], 'HEAD'))
+        melonx_git, _ = sd.resolve_git_commit(REPO, pin['source'])
+        self.assertTrue(REPO.is_ancestor(melonx_git, 'HEAD'))
         if manifest['status'] == 'frozen':
-            self.assertEqual(manifest['components']['melonx']['pinSha256'], sha((ROOT / melonx.PIN).read_bytes()))
+            self.assertEqual(manifest['components']['melonx']['pinSha256'], sha(pin_bytes))
 
     def test_rpcs3_pin(self):
         _, manifest = current_manifest()
@@ -405,6 +465,11 @@ class Components(unittest.TestCase):
         source = 'a' * 40
         pin['status'] = 'verified'
         pin['producer']['workflow'] = '.github/workflows/rpcs3-core611.yml'
+        # The synthetic pin is a complete full-mode pin whatever the real one is: a compilation-only pin (Core 936)
+        # labels its host suites {'mode': 'not-run'} and has no host test producer to fill in.
+        pin['producer']['validationMode'] = 'full'
+        if pin['producer'].get('hostTests') == {'mode': 'not-run'}:
+            pin['producer']['hostTests'] = {}
         for part in ('core', 'hostTests'):
             pin['producer'][part].update(jobName=part, steps=['step'], source=source, run=1, attempt=1, job=2,
                                          artifact=3, name='RPCS3Core-611-' + source, bytes=10, sha256='b' * 64,
@@ -445,6 +510,29 @@ class Components(unittest.TestCase):
         for kind in retained.NATIVES:
             spec, pin = components[kind], delivered609.REUSED_ARTIFACTS[kind]
             origin = spec['origin']
+            producer = sd.native_producer(kind, spec)
+            if producer:
+                self.assertEqual(origin['workflow'], producer.WORKFLOW)
+                if kind == 'dolphin' and manifest['status'] == 'frozen':
+                    expected_inputs = (producer.INPUTS, producer.HISTORICAL_INPUTS)
+                elif kind == 'armsx2' and manifest['status'] == 'frozen':
+                    expected_inputs = (
+                        producer.INPUTS,
+                        tuple(p for p in producer.INPUTS
+                              if p != 'packages/armsx2_internal_bridge/ios/Classes/ARMSX2MetalSettings.h'),
+                    )
+                else:
+                    expected_inputs = (producer.INPUTS,)
+                self.assertIn(tuple(spec['inputs']), expected_inputs)
+                origin_git, origin_tree = sd.resolve_git_commit(REPO, origin['source'], origin['tree'])
+                self.assertEqual(REPO.tree_of(origin_git), origin_tree)
+                if kind == 'dolphin':
+                    workflow = sd.load_yaml_subset(REPO.show(origin_git, producer.WORKFLOW).decode())
+                    self.assertEqual(workflow['jobs']['build']['env']['DOLPHIN_SHA'], spec['upstreamRevision'])
+                else:
+                    self.assertEqual(json.loads(REPO.show(origin_git, 'build-utils/armsx2/source.json'))['revision'],
+                                     spec['upstreamRevision'])
+                continue
             self.assertEqual((origin['job'], origin['artifact'], origin['bytes'], origin['sha256']),
                              (pin['job'], pin['artifact'], pin['bytes'], pin['sha256']))
             self.assertEqual(origin['jobName'], producers608.JOBS[kind])
@@ -455,10 +543,18 @@ class Components(unittest.TestCase):
             self.assertEqual(sha((ROOT / spec['consumedBy']['receipt']).read_bytes()), spec['consumedBy']['sha256'])
             self.assertTrue(retained.same_definition_as_producers608(kind))
         self.assertEqual(components['dolphin']['upstreamRevision'], producers608.DOLPHIN_SOURCE)
-        self.assertEqual(components['armsx2']['upstreamRevision'],
-                         json.loads((ROOT / 'build-utils/armsx2/source.json').read_bytes())['revision'])
+        armsx2 = components['armsx2']
+        tree = effective_of_head()
+        reader = sd.EffectiveReader(REPO, tree['effective'])
+        self.assertEqual(armsx2['upstreamRevision'],
+                         json.loads(reader.read('build-utils/armsx2/source.json'))['revision'])
         for kind in retained.ARCHIVES:
             origin, pin = components[kind]['origin'], delivered609.RETAINED_ARCHIVES[kind]
+            collection = source_collections.collection(components[kind]) if kind == 'libretro' else None
+            if collection is not None:
+                # A reviewed collection rebuilt from the 609 one by the source-cores route.
+                pin = dict(collection, artifact=origin['artifact'], destination=pin['destination'])
+                self.assertNotIn('republished', components[kind])
             self.assertEqual({k: origin[k] for k in ('artifact', 'run', 'source', 'name', 'bytes', 'sha256')},
                              {k: pin[k] for k in ('artifact', 'run', 'source', 'name', 'bytes', 'sha256')})
             self.assertEqual(components[kind]['destination'], pin['destination'])
@@ -481,6 +577,356 @@ class Components(unittest.TestCase):
         self.assertGreater(sd.retained_inputs_unchanged(manifest, REPO, reader.listing, reader.read), 0)
         if CI_BUILD:
             sd.retained_inputs_unchanged(manifest, REPO, sd.worktree_listing, sd.read_worktree)
+
+    def test_melonx_evidence_allows_only_source_only_workflow_changes(self):
+        import types
+        from unittest.mock import patch
+        import melonx_reads_core_component as melonx_reads
+
+        workflow = '.github/workflows/melonx-core.yml'
+        other = 'build-utils/melonx/build_core.sh'
+        producer_wf = b'workflow v1\n'
+        head_wf = b'workflow v2\n'
+        other_bytes = b'build script\n'
+        expected_wf = sha(producer_wf)
+        expected_other = sha(other_bytes)
+        source_sha = 'a' * 40
+        deferred_sha = 'b' * 40
+        other_commit = 'c' * 40
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / workflow).parent.mkdir(parents=True, exist_ok=True)
+            (root / workflow).write_bytes(head_wf)
+            (root / other).parent.mkdir(parents=True, exist_ok=True)
+            (root / other).write_bytes(other_bytes)
+
+            class FakeRepo:
+                def __init__(self, touching_commits):
+                    self.touching = list(touching_commits)
+
+                def tree_of(self, commit):
+                    return '1' * 40
+
+                def show(self, commit, path):
+                    if commit == 'HEAD' and path == workflow:
+                        return head_wf
+                    raise KeyError((commit, path))
+
+                def text(self, *args):
+                    if args[:2] == ('rev-list', f'{source_sha}..HEAD') and args[2:] == ('--', workflow):
+                        return '\n'.join(self.touching) + '\n'
+                    raise ValueError(args)
+
+            def orig_inputs_match(inputs, source):
+                for path, expected in inputs.items():
+                    if path == other and sha((root / path).read_bytes()) == expected:
+                        continue
+                    raise ValueError('Producer input changed: ' + path)
+
+            manifest = {'product': {'sourceOnly': [{'commit': deferred_sha, 'targetBuild': 925, 'note': 'test'}]}}
+            melonx = types.SimpleNamespace(WORKFLOW=workflow)
+
+            orig_bytes_fn = melonx_reads.original_bytes
+            try:
+                melonx_reads.original_bytes = lambda src, path: producer_wf if (src, path) == (source_sha, workflow) else other_bytes
+                recorded = {}
+                checker = sd.melonx_deferred_workflow_inputs_match(
+                    manifest, melonx, orig_inputs_match, repo=FakeRepo([deferred_sha]), root=root, recorded=recorded)
+                checker({workflow: expected_wf, other: expected_other}, source_sha)
+                self.assertEqual(recorded, {workflow: {
+                    'producerSHA256': expected_wf,
+                    'headSHA256': sha(head_wf),
+                    'commits': [deferred_sha],
+                }})
+
+                with self.assertRaisesRegex(ValueError, 'Producer input changed:'):
+                    sd.melonx_deferred_workflow_inputs_match(
+                        manifest, melonx, orig_inputs_match, repo=FakeRepo([deferred_sha, other_commit]),
+                        root=root)({workflow: expected_wf}, source_sha)
+
+                (root / workflow).write_bytes(b'dirty\n')
+                with self.assertRaisesRegex(ValueError, 'Producer input changed:'):
+                    sd.melonx_deferred_workflow_inputs_match(
+                        manifest, melonx, orig_inputs_match, repo=FakeRepo([deferred_sha]),
+                        root=root)({workflow: expected_wf}, source_sha)
+                (root / workflow).write_bytes(head_wf)
+
+                melonx_reads.original_bytes = lambda src, path: b'wrong producer\n'
+                with self.assertRaisesRegex(ValueError, 'Producer input changed:'):
+                    sd.melonx_deferred_workflow_inputs_match(
+                        manifest, melonx, orig_inputs_match, repo=FakeRepo([deferred_sha]),
+                        root=root)({workflow: expected_wf}, source_sha)
+
+                melonx_reads.original_bytes = lambda src, path: producer_wf
+                (root / other).write_bytes(b'modified script\n')
+                with self.assertRaisesRegex(ValueError, 'Producer input changed:'):
+                    sd.melonx_deferred_workflow_inputs_match(
+                        manifest, melonx, orig_inputs_match, repo=FakeRepo([deferred_sha]),
+                        root=root)({workflow: expected_wf, other: expected_other}, source_sha)
+
+                (root / other).write_bytes(other_bytes)
+                orig_reads_match = melonx_reads.inputs_match
+                melonx_engine = types.SimpleNamespace(
+                    WORKFLOW=workflow,
+                    inputs_match=orig_inputs_match,
+                    engine_evidence=lambda: (
+                        melonx_engine.inputs_match({workflow: expected_wf, other: expected_other}, source_sha),
+                        melonx_reads.inputs_match({workflow: expected_wf, other: expected_other}, source_sha),
+                        {'result': 'passed'},
+                    )[2],
+                )
+                with patch.object(sd, 'Repo', return_value=FakeRepo([deferred_sha])), patch.object(sd, 'ROOT', root):
+                    receipt = sd.melonx_evidence_receipt(manifest, melonx=melonx_engine)
+                self.assertEqual(receipt['result'], 'passed')
+                self.assertEqual(receipt['deferredWorkflowChanges'][workflow]['commits'], [deferred_sha])
+                self.assertIs(melonx_engine.inputs_match, orig_inputs_match)
+                self.assertIs(melonx_reads.inputs_match, orig_reads_match)
+            finally:
+                melonx_reads.original_bytes = orig_bytes_fn
+
+
+VERIFY_IPA = 'packages/dolphin_internal_bridge/ci/verify_ipa.py'
+DOLPHIN_CORE = 'packages/dolphin_internal_bridge/core/dolphin_core.cpp'
+BASE_CONTRACT_COMMIT = '56037dfb0437a70d38e23f24a6792f8acc20b5ef'
+
+
+def git_blob(data: bytes) -> str:
+    return hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest()
+
+
+class DeclaredInputChanges(unittest.TestCase):
+    """components.<retained>.changedInputs: one reviewed first-parent change of an input is accepted, exactly."""
+    V1, V2 = b'verify v1\n', b'verify v2\n'
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.git = g = Git(self.directory.name)
+        g.write(VERIFY_IPA, self.V1)
+        g.write(DOLPHIN_CORE, 'core\n')
+        g.write('packages/dolphin_internal_bridge/ci/build_support.py', 'support\n')
+        self.base = g.commit('base')
+        g.write('NOTES', 'unrelated\n')
+        self.unrelated = g.commit('unrelated')
+        g.write(VERIFY_IPA, self.V2)
+        self.change = g.commit('verify')
+        self.repo = sd.Repo(self.directory.name)
+
+    def manifest(self, commit=None, reviewed=None, **entry):
+        item = dict(path=VERIFY_IPA, baseBlob=git_blob(self.V1), newBlob=git_blob(self.V2),
+                    commit=commit or self.change)
+        item.update(entry)
+        return dict(base=dict(source=self.base), product=dict(reviewedCommits=[
+            dict(commit=c) for c in (reviewed if reviewed is not None else [self.unrelated, self.change])]),
+            components=dict(dolphin=dict(mode='retain', inputs='rewind608_producers.input_paths',
+                                         changedInputs=[item])))
+
+    def run_rule(self, manifest, module=sd):
+        reader = sd.EffectiveReader(self.repo, self.repo.entries('HEAD'))
+        return module.retained_inputs_unchanged(manifest, self.repo, reader.listing, reader.read)
+
+    def inputs(self):
+        return len(retained.input_paths('dolphin', {'inputs': 'rewind608_producers.input_paths'},
+                                        sd.EffectiveReader(self.repo, self.repo.entries('HEAD')).listing))
+
+    def unchanged_verifier(self):
+        self.git.run('reset', '-q', '--hard', self.unrelated)
+
+    def refused(self, manifest, text):
+        with self.assertRaises(ValueError) as caught:
+            self.run_rule(manifest)
+        self.assertIn(text, str(caught.exception))
+
+    def test_the_declared_change_is_accepted(self):
+        self.assertEqual(self.run_rule(self.manifest()), self.inputs())
+
+    def test_an_undeclared_change_next_to_a_declaration_is_refused(self):
+        self.git.write(DOLPHIN_CORE, 'core changed\n')
+        self.git.commit('core')
+        self.refused(self.manifest(), 'A retained component input changed since the base: ' + repr([DOLPHIN_CORE]))
+
+    def test_other_bytes_for_the_declared_path_are_refused(self):
+        self.git.write(VERIFY_IPA, 'verify v3\n')
+        self.git.commit('again')
+        self.refused(self.manifest(), 'the current bytes are not newBlob')
+
+    def test_a_wrong_base_blob_is_refused(self):
+        self.refused(self.manifest(baseBlob='1' * 40), 'the base bytes are not baseBlob')
+
+    def test_a_declared_file_that_did_not_change_is_refused(self):
+        self.unchanged_verifier()
+        self.refused(self.manifest(path=DOLPHIN_CORE, baseBlob=git_blob(b'core\n'), newBlob=git_blob(b'x')),
+                     'its bytes did not change since the base')
+
+    def test_a_path_outside_the_component_inputs_is_refused(self):
+        self.unchanged_verifier()
+        self.refused(self.manifest(path='NOTES', baseBlob=git_blob(b'x'), newBlob=git_blob(b'unrelated\n')),
+                     'not an input of that component')
+
+    def test_an_unreviewed_commit_is_refused(self):
+        self.refused(self.manifest(reviewed=[self.unrelated]), 'is not in product.reviewedCommits')
+
+    def test_a_commit_off_the_first_parent_line_is_refused(self):
+        g = self.git
+        g.run('checkout', '-q', '-b', 'side', self.base)
+        g.write(VERIFY_IPA, self.V2)
+        side = g.commit('side verify')
+        g.run('checkout', '-q', 'Claude')
+        g.run('reset', '-q', '--hard', self.base)
+        g.run('merge', '--no-ff', '-q', '-m', 'merge side', 'side')
+        merge = g.run('rev-parse', 'HEAD')
+        self.assertEqual(self.run_rule(self.manifest(commit=merge, reviewed=[merge])), self.inputs())
+        self.refused(self.manifest(commit=side, reviewed=[side]), 'not on the first-parent line')
+
+    def test_a_commit_whose_tree_lacks_the_new_blob_is_refused(self):
+        self.refused(self.manifest(commit=self.unrelated), 'does not hold newBlob')
+
+    def test_manifest_shape_refusals(self):
+        _, manifest = current_manifest()
+        good = copy.deepcopy(manifest)
+        # This contract exercises the legacy retained-input exception, never a replaced Core.
+        good['components']['dolphin'] = copy.deepcopy(sd.load_manifest(847)['components']['dolphin'])
+        good['images']['replaced'].pop('dolphin', None)
+        good['images']['retained']['dolphin'] = [good['components']['dolphin']['image']]
+        good['components']['dolphin'].pop('inheritedChangedInputs', None)
+        good['components']['dolphin']['changedInputs'] = [
+            dict(path=VERIFY_IPA, baseBlob='a' * 40, newBlob='b' * 40, commit='c' * 40)]
+        self.assertEqual(sd.manifest_errors(good), [])
+
+        def errors(change):
+            value = copy.deepcopy(good)
+            change(value['components'])
+            return sd.manifest_errors(value)
+        entry = lambda c: c['dolphin']['changedInputs'][0]
+        self.assertTrue(errors(lambda c: entry(c).update(extra=1)))
+        self.assertTrue(errors(lambda c: entry(c).pop('commit')))
+        self.assertTrue(errors(lambda c: entry(c).update(newBlob='A' * 40)))
+        self.assertTrue(errors(lambda c: entry(c).update(baseBlob=entry(c)['newBlob'])))
+        self.assertTrue(errors(lambda c: entry(c).update(commit='abc')))
+        self.assertTrue(errors(lambda c: c['dolphin'].update(changedInputs={})))
+        self.assertTrue(errors(lambda c: c['dolphin']['changedInputs'].append(dict(entry(c)))))
+        self.assertTrue(errors(lambda c: c['rpcs3'].update(changedInputs=[dict(entry(c))])))
+
+    def test_without_the_field_the_rule_is_what_it_was(self):
+        import importlib.util
+        source = subprocess.run(['git', 'show', BASE_CONTRACT_COMMIT + ':.github/diagnostics/standard_delivery.py'],
+                                cwd=ROOT, check=True, capture_output=True).stdout
+        folder = Path(self.directory.name) / 'old'
+        folder.mkdir()
+        (folder / 'old_standard_delivery.py').write_bytes(source)
+        spec = importlib.util.spec_from_file_location('old_standard_delivery', folder / 'old_standard_delivery.py')
+        old = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(old)
+        plain = self.manifest()
+        del plain['components']['dolphin']['changedInputs']
+        with self.assertRaises(ValueError) as before:
+            self.run_rule(plain, old)
+        with self.assertRaises(ValueError) as after:
+            self.run_rule(plain)
+        self.assertEqual(str(before.exception), str(after.exception))
+        self.assertIn(repr([VERIFY_IPA]), str(after.exception))
+        # Without the verify change both return the same count.
+        self.unchanged_verifier()
+        self.assertEqual(self.run_rule(plain, old), self.run_rule(plain))
+
+
+class InheritedInputChanges(unittest.TestCase):
+    """components.<retained>.inheritedChangedInputs: a change a delivered base declared stays declared (728 after 727:
+    verify_ipa.py is unchanged since 727 but still differs from what the retained608 Core recorded)."""
+    V1, V2 = b'verify v1\n', b'verify v2\n'
+    BASE_BUILD = 9727
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.git = g = Git(self.directory.name)
+        g.write(VERIFY_IPA, self.V1)
+        g.write(DOLPHIN_CORE, 'core\n')
+        g.write('packages/dolphin_internal_bridge/ci/build_support.py', 'support\n')
+        g.commit('older')
+        g.write(VERIFY_IPA, self.V2)
+        self.change = g.commit('verify')
+        self.declared = dict(path=VERIFY_IPA, baseBlob=git_blob(self.V1), newBlob=git_blob(self.V2),
+                             commit=self.change)
+        self.repo = sd.Repo(self.directory.name)
+
+    def deliver_base(self, base_spec):
+        """Commit the base delivery's frozen manifest at the base source, with the given dolphin entries."""
+        value = dict(build=self.BASE_BUILD, status='frozen', product=dict(restore={}, effectiveDigest='a' * 64),
+                     components=dict(dolphin=dict(mode='retain', inputs='rewind608_producers.input_paths', **base_spec)))
+        self.git.write(sd.manifest_path(self.BASE_BUILD), json.dumps(value))
+        self.base = self.git.commit('base delivery')
+        self.git.write('NOTES', 'after the base\n')
+        self.git.commit('later')
+
+    def manifest(self, **entry):
+        item = dict(self.declared, build=self.BASE_BUILD)
+        item.update(entry)
+        return dict(base=dict(source=self.base, build=self.BASE_BUILD), product=dict(reviewedCommits=[]),
+                    components=dict(dolphin=dict(mode='retain', inputs='rewind608_producers.input_paths',
+                                                 inheritedChangedInputs=[item])))
+
+    def run_rule(self, manifest):
+        reader = sd.EffectiveReader(self.repo, self.repo.entries('HEAD'))
+        return sd.retained_inputs_unchanged(manifest, self.repo, reader.listing, reader.read)
+
+    def refused(self, manifest, text):
+        with self.assertRaises(ValueError) as caught:
+            self.run_rule(manifest)
+        self.assertIn(text, str(caught.exception))
+
+    def test_declared_by_the_base_is_accepted(self):
+        self.deliver_base(dict(changedInputs=[self.declared]))
+        self.assertGreater(self.run_rule(self.manifest()), 0)
+
+    def test_inherited_by_the_base_is_accepted(self):
+        self.deliver_base(dict(inheritedChangedInputs=[dict(self.declared, build=self.BASE_BUILD)]))
+        self.assertGreater(self.run_rule(self.manifest()), 0)
+
+    def test_a_base_that_does_not_declare_it_refuses(self):
+        self.deliver_base({})
+        self.refused(self.manifest(), f'the base delivery {self.BASE_BUILD} does not declare this entry')
+
+    def test_a_different_entry_than_the_base_refuses(self):
+        self.deliver_base(dict(changedInputs=[self.declared]))
+        self.refused(self.manifest(commit='c' * 40), 'does not declare this entry')
+        self.refused(self.manifest(build=self.BASE_BUILD - 1), 'does not declare this entry')
+
+    def test_other_current_bytes_refuse(self):
+        self.deliver_base(dict(changedInputs=[self.declared]))
+        self.refused(self.manifest(newBlob=git_blob(b'other\n')), 'the current bytes are not newBlob')
+
+    def test_a_change_since_the_base_stays_refused(self):
+        self.deliver_base(dict(changedInputs=[self.declared]))
+        self.git.write(VERIFY_IPA, 'verify v3\n')
+        self.git.commit('again')
+        self.refused(self.manifest(), 'A retained component input changed since the base: ' + repr([VERIFY_IPA]))
+
+    def test_manifest_shape_refusals(self):
+        _, manifest = current_manifest()
+        good = copy.deepcopy(manifest)
+        # Keep this fixture on the legacy retained route when the current build replaces Dolphin.
+        good['components']['dolphin'] = copy.deepcopy(sd.load_manifest(847)['components']['dolphin'])
+        good['images']['replaced'].pop('dolphin', None)
+        good['images']['retained']['dolphin'] = [good['components']['dolphin']['image']]
+        good['components']['dolphin'].pop('changedInputs', None)
+        good['components']['dolphin']['inheritedChangedInputs'] = [
+            dict(path=VERIFY_IPA, baseBlob='a' * 40, newBlob='b' * 40, commit='c' * 40, build=727)]
+        self.assertEqual(sd.manifest_errors(good), [])
+
+        def errors(change):
+            value = copy.deepcopy(good)
+            change(value['components'])
+            return sd.manifest_errors(value)
+        entry = lambda c: c['dolphin']['inheritedChangedInputs'][0]
+        self.assertTrue(errors(lambda c: entry(c).pop('build')))
+        self.assertTrue(errors(lambda c: entry(c).update(build='727')))
+        self.assertTrue(errors(lambda c: entry(c).update(extra=1)))
+        self.assertTrue(errors(lambda c: entry(c).update(baseBlob=entry(c)['newBlob'])))
+        self.assertTrue(errors(lambda c: c['dolphin'].update(changedInputs=[
+            {k: v for k, v in entry(c).items() if k != 'build'}])))
+        self.assertTrue(errors(lambda c: c['rpcs3'].update(inheritedChangedInputs=[dict(entry(c))])))
 
 
 class Workflow(unittest.TestCase):
@@ -510,7 +956,11 @@ class Workflow(unittest.TestCase):
         for job in sd.JOB_NAMES:
             first, second = steps(job)[:2]
             self.assertEqual(first['uses'], 'actions/checkout@v4', job)
-            self.assertEqual(first['with'], {'ref': '${{ github.sha }}', 'fetch-depth': 0, 'persist-credentials': False})
+            expected_with = {'ref': '${{ github.sha }}', 'fetch-depth': 0, 'fetch-tags': False,
+                             'persist-credentials': False}
+            if job in ('republish', 'application'):
+                expected_with['filter'] = 'blob:none'
+            self.assertEqual(first['with'], expected_with, job)
             self.assertEqual(second['name'], sd.MATERIALIZE_STEP)
             self.assertEqual(second['run'], 'python3 -B .github/diagnostics/standard_delivery.py materialize')
             self.assertEqual(sum(s.get('uses', '').startswith('actions/checkout') for s in steps(job)), 1, job)
@@ -567,8 +1017,7 @@ class Workflow(unittest.TestCase):
         embed = next(i for i, r in enumerate(runs) if 'standard_delivery.py embed build/' in r)
         seal = next(i for i, r in enumerate(runs) if 'standard_delivery.py seal' in r)
         encrypted = [i for i, r in enumerate(runs) if 'delivery_cipher.py artifact' in r and 'build/delivery ' not in r]
-        uploads = [i for i, s in enumerate(steps('application')) if s.get('uses', '').startswith(
-                       'TarbleFR/RewindBox/.github/actions/upload-protected-artifact@')
+        uploads = [i for i, s in enumerate(steps('application')) if s.get('uses') == './.github/actions/upload-protected-artifact'
                    and s['name'] != 'Upload diagnostics' and not s['name'].startswith('Republish ')]
         self.assertFalse(any(s.get('uses', '').startswith('actions/upload-artifact')
                              for s in steps('application')), 'Every artifact must pass the IPA upload boundary')
@@ -580,13 +1029,15 @@ class Workflow(unittest.TestCase):
         self.assertNotIn('if', steps('application')[awaited])
 
     def test_test_jobs_come_from_the_fresh_610_jobs(self):
-        old = sd.load_yaml_subset(REPO.show('6d17e6d', '.github/workflows/rewind610-delivery.yml').decode())
+        # Rewritten Claude commit corresponding to pre-rewrite 6d17e6d (byte-identical rewind610-delivery.yml).
+        old = sd.load_yaml_subset(REPO.show('3c45749cfa3420d19d7392d4c274e62f2252f35e',
+                                            '.github/workflows/rewind610-delivery.yml').decode())
         for group in sd.TEST_GROUPS:
             before = {s['name']: s for s in old['jobs'][group]['steps']}
             after = {s['name']: s for s in steps(group)}
             for name in UNCHANGED_TEST_STEPS:
                 if name in before:
-                    self.assertEqual(after[name], before[name], name)
+                    self.assertEqual(flutter_step_as_delivered(after[name]), before[name], name)
             self.assertEqual(workflow()['jobs'][group]['runs-on'], old['jobs'][group]['runs-on'])
             self.assertEqual(workflow()['jobs'][group]['timeout-minutes'], old['jobs'][group]['timeout-minutes'])
             self.assertEqual(step(group, RUN_STEPS[group])['run'],
@@ -627,7 +1078,8 @@ class Workflow(unittest.TestCase):
                            for argument in arguments
                            if argument.endswith('.py') and (ROOT / argument).is_file() and
                            PIL_IMPORT.search((ROOT / argument).read_text(encoding='utf-8'))})
-        failed = json.loads(REPO.show('b9a451fbf93ab0d4d4848770456e9aaebe8ce859', sd.manifest_path(718)))
+        # Rewritten Claude commit corresponding to pre-rewrite b9a451fb (byte-identical 718.json).
+        failed = json.loads(REPO.show('91163e21caa224883ce9e39520f5b97f8407c7f8', sd.manifest_path(718)))
         self.assertEqual(importers(failed), ['test/pocket_skin_input_chain_test.py'])
         self.assertNotIn('Provide the pinned Pillow of the skin verifiers', [s['name'] for s in steps('native')])
         for build, manifest in manifests().items():
@@ -682,25 +1134,63 @@ class Workflow(unittest.TestCase):
         old = {s['name']: s for s in sd.load_yaml_subset(WORKFLOW610.read_text())['jobs']['application']['steps']}
         new = {s['name']: s for s in steps('application')}
         for name in UNCHANGED_610_STEPS:
-            self.assertEqual(new[name], old[name], name)
+            if name == 'Configure release host':
+                text = new[name]['run']
+                self.assertEqual(new[name].get('env'), {
+                    'ENABLE_S2ARM': '${{ steps.engines.outputs.s2arm }}',
+                    'ENABLE_LIBRETRO_JIT_HELPER': '${{ steps.engines.outputs.libretro-jit-helper }}',
+                })
+                for marker in (
+                    'configure_neoswap_storage.py', 'configure_rpcs3_ios_v2.py',
+                    'configure_armsx2_ios.py', ENGINE_GUARD, 'configure_neoswap_donor.py',
+                    'configure_neoplay_ios.py', 'configure_external_display_ios.py',
+                    'configure_melonx_ios.py', 'configure_rewind_launch.py',
+                    'configure_s2arm_ios.py', 'configure_libretro_ios.py',
+                    'pod install --project-directory=ios',
+                    'git diff --exit-code -- pubspec.yaml pubspec.lock',
+                ):
+                    self.assertIn(marker, text, marker)
+                self.assertNotIn('NeoStationLocalTunnel', text)
+                continue
+            normalized = flutter_step_as_delivered(new[name])
+            if normalized.get('uses') == './.github/actions/upload-protected-artifact':
+                normalized = dict(normalized, uses=old[name]['uses'])
+            self.assertEqual(normalized, old[name], name)
         environment = workflow()['jobs']['application']['env']
+        self.assertNotIn('NEXTENDO_SERVER_IP', environment)
+        self.assertNotIn('NEXTENDO_NAT_IP', environment)
         old_environment = sd.load_yaml_subset(WORKFLOW610.read_text())['jobs']['application']['env']
         for key in ('IPA_NAME', 'HOMEBREW_NO_AUTO_UPDATE', 'BUNDLE_GEMFILE', 'SCREENSCRAPER_DEV_ID',
                     'SCREENSCRAPER_DEV_PASSWORD', 'DELIVERY_METRICS', 'CACHE_NAMESPACE', 'GH_TOKEN', 'BUNDLE_PATH',
                     'DELIVERY_MODE'):
             self.assertEqual(environment[key], old_environment[key], key)
-        self.assertEqual(workflow()['jobs']['application']['runs-on'], 'macos-15')
+        xcode_step = new['Select Xcode 27.1 for iPhone Duo SDK 27.1, NeoPlay and Google Cast']
+        self.assertEqual(xcode_step['uses'], 'maxim-lobanov/setup-xcode@v1')
+        self.assertEqual(xcode_step['with'], {'xcode-version': '27.1'})
+        stik_step = new['Restore unchanged canonical StikJIT compilation interfaces']
+        self.assertEqual(stik_step['id'], 'stik')
+        self.assertEqual(stik_step['uses'], 'actions/cache@v4')
+        self.assertEqual(stik_step['with']['path'], 'build/stikjit-current')
+        self.assertEqual(
+            stik_step['with']['key'],
+            old['Restore unchanged canonical StikJIT compilation interfaces']['with']['key'].replace('-xcode26.3-', '-xcode27.1-'),
+        )
+        self.assertEqual(workflow()['jobs']['application']['runs-on'], 'xcode-27')
 
     def test_validators_pods_and_retention(self):
         text = run_text('application')
-        for validator in ('validate_melonx_ipa.py', 'validate_legal_bundle_ipa.py', 'validate_no_kartpad_ipa.py',
-                          'validate_no_dusklight_ipa.py', 'standard_delivery.py validate', 'standard_delivery.py structure'):
+        for validator in ('validate_melonx_ipa.py', 'validate_legal_bundle_ipa.py',
+                          'standard_delivery.py validate', 'standard_delivery.py structure'):
             self.assertIn(validator, text)
+        for retired in ('validate_no_kartpad_ipa.py', 'validate_no_dusklight_ipa.py'):
+            self.assertNotIn(retired, text)
+            self.assertNotIn(retired, (ROOT / 'build-utils/verify_downloaded_delivery.py').read_text())
+        self.assertNotIn('game_content_gate.py', (ROOT / '.github/diagnostics/standard_delivery.py').read_text())
         pods = step('application', 'Verify central session pod is in the actual generated host')['run']
         self.assertIn("rpcs3_internal_bridge.podspec.json", pods)
         self.assertIn("{'retro_achievements_session', 'achievement_translation'}", pods)
-        uploads = [item for item in steps('application') if item.get('uses', '').startswith(
-            'TarbleFR/RewindBox/.github/actions/upload-protected-artifact@')]
+        uploads = [item for item in steps('application')
+                   if item.get('uses') == './.github/actions/upload-protected-artifact']
         self.assertTrue(uploads, 'The retention assertion must inspect real guarded uploads')
         for item in uploads:
             expected = 90 if item['name'].startswith('Republish ') else 14
@@ -721,11 +1211,9 @@ class Workflow(unittest.TestCase):
         self.assertEqual(order.index('Materialize the frozen effective product tree'), 1)
         self.assertTrue(set(manifest['republish']) <= set(sd.REPUBLISHED_KINDS))
         stage = order.index('Stage the authenticated component archives for republication')
-        for operation in ('download-rpcs3', 'download-melonx', 'download-libretro', 'download-melonx-dependencies',
-                          'authenticate-dolphin', 'authenticate-armsx2'):
-            index = next(i for i, s in enumerate(steps('republish'))
-                         if s.get('run', '').endswith('standard_delivery.py ' + operation))
-            self.assertLess(index, stage)
+        prepare = next(i for i, s in enumerate(steps('republish'))
+                       if s.get('run', '').endswith('standard_delivery.py republish-prepare'))
+        self.assertLess(prepare, stage)
         for kind in sd.REPUBLISHED_KINDS:
             item = names[retained.republish_step(kind)]
             self.assertEqual(item['with']['path'], f'build/republish/{kind}/')
@@ -1025,6 +1513,713 @@ class UnchangedPinnedComponent(unittest.TestCase):
         self.assertFalse(sd.pinned_payload_rule(unchanged, 'melonx', 'a', 'b'))
 
 
+XENIA_PIN = 'build-utils/xenia/core-pin.json'
+XENIA_IMAGE = 'Frameworks/XeniaCore.framework/XeniaCore'
+XENIA_DYLIB = 'Frameworks/libmetalirconverter.dylib'
+XENIA_SOURCE = 'build-utils/xenia/source.json#shader_converter.upstream_mirror'
+
+
+def xenia_spec(**overrides):
+    spec = {
+        'mode': 'pinned-engine', 'pin': XENIA_PIN, 'pinSha256': 'a' * 64,
+        'verifier': 'build-utils/xenia/core_pin.py', 'identityFile': 'Xenia-native-identity.json',
+        'frameworks': ['Frameworks/XeniaCore.framework'], 'image': XENIA_IMAGE,
+        'sideImages': [{'path': XENIA_DYLIB, 'source': XENIA_SOURCE}],
+        'extensions': ['XeniaJITHelper.appex'],
+        'legalFolders': ['Legal/XeniOS', 'Legal/MetalShaderConverter'],
+        'checks': ['build-utils/xenia/check_app_shader_converter.py'],
+        'producers': {'engine': {'workflow': '.github/workflows/xenia-core.yml',
+                                 'branch': 'work/playlists-xenios-20261110'}},
+    }
+    spec.update(overrides)
+    return {k: v for k, v in spec.items() if v is not None}
+
+
+def xenia_manifest(**overrides):
+    """The frozen 726 manifest with a XeniaCore component that introduces its two images."""
+    value = copy.deepcopy(manifests()[726])
+    value['components']['xenia'] = xenia_spec(**overrides)
+    value['images']['added'] = list(value['images']['added']) + [XENIA_IMAGE, XENIA_DYLIB]
+    return value
+
+
+class PinnedEngineSchema(unittest.TestCase):
+    def errors(self, **overrides):
+        return sd.manifest_errors(xenia_manifest(**overrides))
+
+    def test_a_valid_xenia_component_is_accepted(self):
+        self.assertEqual(self.errors(), [])
+        self.assertEqual(self.errors(producers=None, producer={'workflow': '.github/workflows/xenia-core.yml'}), [])
+        self.assertIn('pinned-engine', sd.COMPONENT_MODES)
+        self.assertEqual(list(sd.engine_components(xenia_manifest())), ['xenia'])
+        # several producers, and the reserved optional fields of a second engine
+        two = {'engine': {'workflow': '.github/workflows/xenia-core.yml'}, 'second': {'workflow': 'a.yml', 'branch': 'x'}}
+        self.assertEqual(self.errors(producers=two, podLibraries=['Pod'], exportsList={XENIA_IMAGE: ['_a']},
+                                     appResources=[{'path': 'a.bin', 'binary': 'k'}]), [])
+
+    def test_the_closed_lists_hold_the_xenia_recipe(self):
+        # XeniaCore's entries first, then S2Arm's (the second instance of the kind); the lists stay closed.
+        self.assertEqual(sd.PINNED_ENGINE_VERIFIERS, ('build-utils/xenia/core_pin.py', 'build-utils/s2arm/engine_pin.py',
+                                                      'build-utils/azahar_metal/core_pin.py',
+                                                      'build-utils/beetle_metal/core_pin.py',
+                                                      'build-utils/desmume_metal/core_pin.py'))
+        self.assertEqual(sd.PINNED_ENGINE_CHECKS, ('build-utils/xenia/check_app_shader_converter.py',
+                                                   'build-utils/s2arm/check_app.py',
+                                                   'build-utils/azahar_metal/check_app.py',
+                                                   'build-utils/beetle_metal/check_app.py',
+                                                   'build-utils/desmume_metal/check_app.py'))
+        self.assertEqual(sd.PINNED_ENGINE_SIDE_SOURCES, (XENIA_SOURCE,))
+        for path in sd.PINNED_ENGINE_VERIFIERS + sd.PINNED_ENGINE_CHECKS:
+            self.assertTrue((ROOT / path).is_file(), path)
+
+    def test_refusals(self):
+        refused = {
+            'verifier': dict(verifier='build-utils/xenia/other.py'),
+            'check': dict(checks=['build-utils/xenia/other.py']),
+            'side source': dict(sideImages=[{'path': XENIA_DYLIB, 'source': 'build-utils/xenia/source.json#other'}]),
+            'side image shape': dict(sideImages=[{'path': XENIA_DYLIB}]),
+            'identity at a sub path': dict(identityFile='Legal/x.json'),
+            'framework': dict(frameworks=['XeniaCore.framework']),
+            'image outside the frameworks': dict(image='Frameworks/Other.framework/Other'),
+            'pin type': dict(pin=7), 'unsafe pin': dict(pin='../pin.json'),
+            'pinSha256 not hex': dict(pinSha256='xyz'),
+            'extensions type': dict(extensions='XeniaJITHelper.appex'),
+            'legal folder': dict(legalFolders=['Docs/XeniOS']),
+            'both producer forms': dict(producer={'workflow': 'w.yml'}),
+            'no producer': dict(producers=None),
+            'empty producers': dict(producers={}),
+            'producer key': dict(producers={'engine': {'workflow': 'w.yml', 'extra': 1}}),
+            'pods': dict(podLibraries='Pod'), 'resources': dict(appResources=[{'path': 'a'}]),
+            'exports': dict(exportsList={XENIA_IMAGE: 'x'}),
+        }
+        for name, overrides in refused.items():
+            self.assertTrue(self.errors(**overrides), name)
+        for field in sd.PINNED_ENGINE_FIELDS:
+            if field != 'mode':
+                self.assertTrue(self.errors(**{field: None}), 'missing ' + field)
+        value = xenia_manifest()
+        value['components']['xenia']['mode'] = 'pinned-enginee'
+        self.assertTrue(sd.manifest_errors(value))
+
+    def test_the_images_must_be_added(self):
+        for missing in (XENIA_IMAGE, XENIA_DYLIB):
+            value = xenia_manifest()
+            value['images']['added'].remove(missing)
+            self.assertTrue([e for e in sd.manifest_errors(value) if missing in e], missing)
+
+    def test_unchanged_engine_keeps_its_images_retained(self):
+        value = xenia_manifest(unchangedFromBase=True)
+        self.assertTrue([e for e in sd.manifest_errors(value) if 'images.retained.xenia' in e])
+        value['images']['retained']['xenia'] = [XENIA_IMAGE, XENIA_DYLIB]
+        self.assertEqual(sd.manifest_errors(value), [])
+
+    def test_frozen_needs_the_pin_digest(self):
+        value = xenia_manifest(pinSha256=None)
+        self.assertEqual(value['status'], 'frozen')
+        self.assertTrue([e for e in sd.manifest_errors(value) if 'pinSha256' in e])
+        draft = copy.deepcopy(value)
+        draft['status'] = 'draft'
+        self.assertFalse([e for e in sd.manifest_errors(draft) if 'xenia' in e])
+
+    def test_a_manifest_without_the_kind_is_what_it_was(self):
+        # Every manifest up to 726 was written before the kind existed; 727 is the first to declare pinned engines.
+        for build, manifest in manifests().items():
+            if build <= 726:
+                self.assertEqual(sd.engine_components(manifest), {}, build)
+        self.assertEqual(sd.manifest_errors(manifests()[726]), [])
+        self.assertEqual(sd.manifest_errors(xenia_manifest()), [])
+        self.assertEqual(sd.engine_producers({}), {})
+
+
+def load_module(name, path):
+    import importlib.util
+    found = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(found)
+    found.loader.exec_module(module)
+    return module
+
+
+core_pin_test = load_module('xenia_core_pin_test_for_delivery', ROOT / 'test/xenia_core_pin_test.py')
+converter_test = core_pin_test.generator
+NEXT_HEAD = REPO.commit('HEAD')
+XENIA_BRANCH = 'work/playlists-xenios-20261110'
+
+
+class EngineFixture(unittest.TestCase):
+    """A synthetic XeniaCore artifact, pin and side image in a temporary root (no XeniOS or Apple bytes)."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        xenia = self.root / 'build-utils/xenia'
+        xenia.mkdir(parents=True)
+        for name in ('core_pin.py', 'validate_shader_converter.py'):
+            shutil.copy(ROOT / 'build-utils/xenia' / name, xenia / name)
+        shutil.copy(ROOT / 'build-utils/delivery_benchmark.py', self.root / 'build-utils/delivery_benchmark.py')
+        (self.root / 'packages').symlink_to(ROOT / 'packages')  # the Mach-O reader of payload_fingerprint
+        source = json.loads((ROOT / 'build-utils/xenia/source.json').read_text())
+        self.image = converter_test.ShaderConverterValidator.signed_image()
+        mirror = source['shader_converter']['upstream_mirror']
+        mirror.update(bytes=len(self.image), sha256=sha(self.image),
+                      signature_free_sha256=sd.converter_module().signature_free_digest(self.image))
+        self.mirror = mirror
+        (xenia / 'source.json').write_text(json.dumps(source))
+        self.binary = core_pin_test.core_binary()
+        self.zip = core_pin_test.artifact(self.root, self.binary)
+        self.name = 'XeniaCore-' + NEXT_HEAD
+        module = load_module('core_pin_in_fixture', xenia / 'core_pin.py')
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(module.main(['pin', str(self.zip), '--run', '1', '--job', '2', '--attempt', '1', '--artifact', '3',
+                                          '--name', self.name, '--expires', '2026-11-25T00:00:00Z']), 0)
+        self.pin_path = xenia / 'core-pin.json'
+        self.manifest = self.make_manifest()
+
+    def make_manifest(self, **overrides):
+        return xenia_manifest(pinSha256=sha(self.pin_path.read_bytes()), **overrides)
+
+    def rewrite_pin(self, **changes):
+        pin = json.loads(self.pin_path.read_text())
+        pin.update(changes)
+        self.pin_path.write_text(json.dumps(pin, indent=2))
+        self.manifest = self.make_manifest()
+
+    def api(self, branch=XENIA_BRANCH, conclusion='success', artifacts=None, head=NEXT_HEAD, path=None):
+        run = {'id': 1, 'path': path or '.github/workflows/xenia-core.yml', 'head_branch': branch, 'status': 'completed',
+               'conclusion': conclusion, 'run_attempt': 1, 'head_sha': head}
+        listing = artifacts if artifacts is not None else [
+            {'id': 3, 'name': self.name, 'expired': False, 'digest': 'sha256:' + sha(self.zip.read_bytes()),
+             'size_in_bytes': self.zip.stat().st_size},
+            {'id': 4, 'name': 'XeniaCore-diagnostics-' + NEXT_HEAD, 'expired': False, 'digest': 'sha256:' + '0' * 64,
+             'size_in_bytes': 1}]
+        return lambda endpoint: run if endpoint == 'actions/runs/1' else {'artifacts': listing}
+
+    def download(self, **options):
+        calls, image = [], options.pop('image', self.image)
+
+        def fetch(url):
+            calls.append(url)
+            return image
+        arguments = dict(root=self.root, get=self.api(), download=lambda artifact, path: shutil.copy(self.zip, path),
+                         fetch=fetch, repo=REPO)
+        arguments.update(options)
+        manifest = arguments.pop('manifest', self.manifest)
+        result = sd.engine_download('xenia', manifest, **arguments)
+        return result, calls
+
+
+class PinnedEngineDownload(EngineFixture):
+    def test_the_pinned_artifact_is_downloaded_verified_and_extracted(self):
+        result, calls = self.download()
+        framework = self.root / 'dist/xenia/XeniaCore.framework/XeniaCore'
+        self.assertEqual(framework.read_bytes(), self.binary)
+        self.assertEqual(result['producers']['engine']['artifact'], 3)
+        self.assertIn('XeniaCore pin: OK', result['producers']['engine']['verifier'])
+        side = self.root / 'dist/xenia-side/libmetalirconverter.dylib'
+        self.assertEqual(side.read_bytes(), self.image, 'the side image is stored byte for byte')
+        self.assertEqual(calls, ['https://github.com/xenios-jp/metal-shader-converter/releases/download/ios-4.0.3/'
+                                 'libmetalirconverter.dylib'])
+        self.assertEqual(result['sideImages'][0]['signatureFreeSha256'], self.mirror['signature_free_sha256'])
+        self.assertFalse((self.root / 'dist/xenia/libmetalirconverter.dylib').exists())
+
+    def test_the_real_verifier_refuses_an_artifact_that_is_not_the_pinned_one(self):
+        other = self.root / 'other'
+        other.mkdir()
+        changed = core_pin_test.artifact(other, core_pin_test.core_binary(
+            dependencies=('/usr/lib/libSystem.B.dylib', '@rpath/libmetalirconverter.dylib', '/usr/lib/libc++.1.dylib')))
+        self.rewrite_pin(sha256=sha(changed.read_bytes()), bytes=changed.stat().st_size)
+        with self.assertRaisesRegex(ValueError, 'engine verifier refused'):
+            self.download(get=self.api(artifacts=[{'id': 3, 'name': self.name, 'expired': False, 'size_in_bytes':
+                                                   changed.stat().st_size, 'digest': 'sha256:' + sha(changed.read_bytes())}]),
+                          download=lambda artifact, path: shutil.copy(changed, path))
+
+    def test_producer_authentication_refusals(self):
+        cases = {
+            'branch': dict(get=self.api(branch='Claude')),
+            'workflow': dict(get=self.api(path='.github/workflows/other.yml')),
+            'conclusion': dict(get=self.api(conclusion='failure')),
+            'head differs from the artifact name': dict(get=self.api(head='1' * 40)),
+            'two artifacts': dict(get=self.api(artifacts=[
+                {'id': 3, 'name': self.name, 'expired': False, 'digest': 'sha256:' + sha(self.zip.read_bytes()),
+                 'size_in_bytes': self.zip.stat().st_size}] * 2)),
+            'no artifact': dict(get=self.api(artifacts=[])),
+            'other artifact id': dict(get=self.api(artifacts=[
+                {'id': 9, 'name': self.name, 'expired': False, 'digest': 'sha256:' + sha(self.zip.read_bytes()),
+                 'size_in_bytes': self.zip.stat().st_size}])),
+            'expired': dict(get=self.api(artifacts=[
+                {'id': 3, 'name': self.name, 'expired': True, 'digest': 'sha256:' + sha(self.zip.read_bytes()),
+                 'size_in_bytes': self.zip.stat().st_size}])),
+            'no digest': dict(get=self.api(artifacts=[
+                {'id': 3, 'name': self.name, 'expired': False, 'size_in_bytes': self.zip.stat().st_size}])),
+            'digest differs': dict(get=self.api(artifacts=[
+                {'id': 3, 'name': self.name, 'expired': False, 'digest': 'sha256:' + '0' * 64,
+                 'size_in_bytes': self.zip.stat().st_size}])),
+        }
+        for label, options in cases.items():
+            with self.subTest(label), self.assertRaises(ValueError):
+                self.download(**options)
+
+        class Detached:
+            def is_ancestor(self, *_):
+                return False
+        with self.assertRaisesRegex(ValueError, 'not an ancestor'):
+            self.download(repo=Detached())
+        # a named producer branch is what is required; absent, the delivery branch
+        value = self.make_manifest(producers={'engine': {'workflow': '.github/workflows/xenia-core.yml'}})
+        self.download(manifest=value, get=self.api(branch=sd.BRANCH))
+        with self.assertRaises(ValueError):
+            self.download(manifest=value)
+
+    def test_head_sha_of_the_pin_must_be_the_run_commit(self):
+        self.rewrite_pin(headSha=NEXT_HEAD)
+        self.download()
+        self.rewrite_pin(headSha='2' * 40)
+        with self.assertRaises(ValueError):
+            self.download()
+
+    def test_the_artifact_bytes_the_pin_and_the_verifier_are_checked(self):
+        other = self.root / 'tampered.zip'
+        other.write_bytes(self.zip.read_bytes() + b'x')
+        with self.assertRaisesRegex(ValueError, 'pinned size or sha256'):
+            self.download(download=lambda artifact, path: shutil.copy(other, path))
+        with self.assertRaisesRegex(ValueError, 'changed after the freeze'):
+            self.download(manifest=xenia_manifest())
+        with self.assertRaises(ValueError):
+            self.download(verify=lambda *a: sd.require(False, 'refused'))
+        self.rewrite_pin(status='pending')
+        with self.assertRaisesRegex(ValueError, 'not verified'):
+            self.download()
+
+    def test_the_side_image_must_be_the_pinned_one(self):
+        patched = bytearray(self.image)
+        patched[100] ^= 1
+        with self.assertRaisesRegex(ValueError, 'pinned bytes or sha256'):
+            self.download(image=bytes(patched))
+        with self.assertRaisesRegex(ValueError, 'pinned bytes or sha256'):
+            self.download(image=self.image + b'\0')
+        # the right sha256 of a modified image is not enough: the signature-free digest is pinned as well
+        modified = converter_test.ShaderConverterValidator.signed_image(payload=b'code' * 63 + b'cod3')
+        source = json.loads((self.root / 'build-utils/xenia/source.json').read_text())
+        source['shader_converter']['upstream_mirror'].update(bytes=len(modified), sha256=sha(modified))
+        (self.root / 'build-utils/xenia/source.json').write_text(json.dumps(source))
+        with self.assertRaisesRegex(ValueError, 'beyond its code signature'):
+            self.download(image=modified)
+        with self.assertRaises(ValueError):
+            sd.engine_side_source('build-utils/xenia/source.json#shader_converter', self.root)
+
+    def test_unsafe_and_overlapping_members_are_refused(self):
+        for member in ('../escape', '/absolute', 'a\\b'):
+            bad = self.root / 'bad.zip'
+            with zipfile.ZipFile(bad, 'w') as archive:
+                archive.writestr(member, 'x')
+            with self.assertRaisesRegex(ValueError, 'Unsafe member'):
+                sd.extract_engine_zip(bad, self.root / 'out', set())
+        with self.assertRaisesRegex(ValueError, 'same member'):
+            sd.extract_engine_zip(self.zip, self.root / 'out', set(sd.PINNED_ENGINE_CHECKS) | {'XeniaCore.json'})
+
+    def test_several_producers_and_pin_shapes(self):
+        pin = json.loads(self.pin_path.read_text())
+        entry = {key: pin[key] for key in ('run', 'attempt', 'artifact', 'name', 'bytes', 'sha256')}
+        second = dict(entry, artifact=5)
+        spec = xenia_spec(producers={'engine': {'workflow': 'w.yml'}, 'second': {'workflow': 'w.yml'}})
+        multi = dict(pin, producers={'engine': entry, 'second': second}, zips={'engine': entry['sha256']})
+        self.assertEqual(sd.engine_pin_errors(spec, multi), [])
+        self.assertTrue(sd.engine_pin_errors(spec, pin), 'a single-producer pin does not feed two producers')
+        self.assertTrue(sd.engine_pin_errors(spec, dict(multi, zips={'engine': '0' * 64})))
+        self.assertTrue(sd.engine_pin_errors(spec, dict(multi, producers={'engine': entry})))
+        self.assertEqual(sd.engine_pin_errors(xenia_spec(), dict(pin, headSha=NEXT_HEAD, zips={'engine': entry['sha256']})), [])
+        self.assertTrue(sd.engine_pin_errors(xenia_spec(), dict(pin, headSha='abc')))
+        data = dict(pin, binaries=dict(pin['binaries'], **{'Resources/data.bin': {'sha256': 'b' * 64, 'bytes': 2}}))
+        self.assertEqual(sd.engine_pin_errors(xenia_spec(), data), [])
+        self.assertTrue(sd.engine_pin_errors(xenia_spec(), dict(pin, binaries={'x': {'sha256': 'b'}})))
+
+    def test_an_absent_component_is_refused_and_726_has_none(self):
+        with self.assertRaises(ValueError):
+            sd.engine_download('xenia', manifests()[726], root=self.root)
+
+
+PROTECTED_UPLOAD = './.github/actions/upload-protected-artifact'
+ENGINE_GUARD = ('if python3 -B .github/diagnostics/standard_delivery.py engine-present xenia; then\n'
+                '  python3 build-utils/configure_xenia_ios.py\n'
+                'fi\n')
+ENGINE_STEPS = {
+    'detect': 'Detect pinned engine components',
+    'prepare': 'Prepare and authenticate all components in parallel',
+    'embed': 'Embed and verify pinned engine components',
+}
+
+
+class PinnedEngineWorkflow(unittest.TestCase):
+    def order(self):
+        return [item['name'] for item in steps('application')]
+
+    def test_the_steps_exist_once_and_only_in_the_application_job(self):
+        for name in ENGINE_STEPS.values():
+            self.assertEqual(self.order().count(name), 1, name)
+            for job in sd.JOB_NAMES:
+                if job != 'application':
+                    self.assertNotIn(name, [item['name'] for item in steps(job)])
+        self.assertEqual(step('application', ENGINE_STEPS['detect'])['id'], 'engines')
+        self.assertEqual(step('application', ENGINE_STEPS['detect'])['run'],
+                         'python3 -B .github/diagnostics/standard_delivery.py engines')
+
+    def test_every_engine_step_is_conditional_on_the_component(self):
+        self.assertNotIn('if', step('application', ENGINE_STEPS['detect']))
+        self.assertTrue(set(sd.CI_OPERATIONS) >= {'engines', 'engine-present', 'download-engine', 'verify-engine',
+                                                  'embed-engine', 'prepare-engines', 'prepare-components',
+                                                  'embed-engines', 'republish-prepare'})
+        self.assertIn('standard_delivery.py prepare-components', step('application', ENGINE_STEPS['prepare'])['run'])
+        self.assertIn('standard_delivery.py embed-engines ', step('application', ENGINE_STEPS['embed'])['run'])
+
+    def test_the_order(self):
+        order = self.order()
+        index = order.index
+        # prepare (download + verify) before the host is configured (configure_xenia_ios.py reads dist/xenia)
+        self.assertLess(index('Install verified cached StikJIT interfaces'), index(ENGINE_STEPS['detect']))
+        self.assertLess(index(ENGINE_STEPS['detect']), index(ENGINE_STEPS['prepare']))
+        self.assertLess(index(ENGINE_STEPS['prepare']), index('Configure release host'))
+        # embedded after the ARMSX2 and libretro dittos and the legal bundle (the checks read Legal/), before the
+        # identity, the packaging, the signing and the sealing
+        for earlier in ('Embed lazy-loaded ARMSX2 Core framework', 'Embed lazy-loaded libretro cores, MoltenVK and system assets',
+                        'Embed legal, license and source notices', 'Compile Release device binary with measured AOT and Xcode phases'):
+            self.assertLess(index(earlier), index(ENGINE_STEPS['embed']), earlier)
+        for later in ('Wait for and authenticate the test jobs and the fresh delivery contract',
+                      'Embed the build identity, the replaced Core proofs and exact retained provenance',
+                      'Package the rebuilt application and retain current component identities',
+                      'Seal every executable, framework and extension for SideStore'):
+            self.assertGreater(index(later), index(ENGINE_STEPS['embed']), later)
+
+    def test_the_jit_helper_is_configured_right_after_armsx2_and_only_with_the_component(self):
+        text = step('application', 'Configure release host')['run']
+        armsx2 = 'python3 build-utils/configure_armsx2_ios.py\n'
+        self.assertEqual(text.count('configure_xenia_ios.py'), 1)
+        self.assertIn(armsx2 + ENGINE_GUARD, text)
+        self.assertLess(text.index('standard_delivery.py engine-present xenia'), text.index('configure_xenia_ios.py'))
+        self.assertLess(text.index('configure_s2arm_ios.py\n'), text.index('pod install --project-directory=ios'))
+        self.assertLess(text.index('configure_libretro_ios.py\n'), text.index('pod install --project-directory=ios'))
+        self.assertLess(text.index('pod install --project-directory=ios'), text.index('configure_s2arm_ios.py check-pods'))
+        self.assertLess(text.index('pod install --project-directory=ios'), text.index('configure_libretro_ios.py check-pods'))
+        self.assertTrue((ROOT / 'build-utils/configure_xenia_ios.py').is_file())
+
+    def test_the_embed_copies_byte_for_byte_and_never_rewrites_or_uploads_the_converter(self):
+        run = step('application', ENGINE_STEPS['embed'])['run']
+        self.assertIn('standard_delivery.py embed-engines build/ios/DolphinDerivedData/Build/Products/Release-iphoneos/Runner.app', run)
+        helper_text = (ROOT / '.github/diagnostics/standard_delivery.py').read_text(encoding='utf-8')
+        self.assertIn('def embed_engines(app):', helper_text)
+        for tool in ('install_name_tool', 'strip ', 'lipo', 'codesign', 'vtool'):
+            self.assertNotIn(tool, '\n'.join(step('application', name)['run'] for name in ENGINE_STEPS.values()))
+        for item in steps('application'):
+            if 'uses' in item and 'upload' in item['uses']:
+                self.assertEqual(item['uses'], PROTECTED_UPLOAD, item['name'])
+                self.assertNotIn('dist/xenia', str(item.get('with', {}).get('path')), item['name'])
+                self.assertNotIn('libmetalirconverter', str(item.get('with', {}).get('path')), item['name'])
+        self.assertEqual(sd.ENGINE_CACHE, 'build/standard-engine')
+        for item in steps('application'):
+            self.assertNotIn('upload-artifact@', item.get('uses', ''))
+
+    def test_the_protection_checker_accepts_the_workflows(self):
+        process = subprocess.run([sys.executable, '.github/ipa-protection/check_workflows.py'], cwd=ROOT,
+                                 capture_output=True, timeout=300)
+        self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+
+    def test_the_embed_step_matches_the_component_spec(self):
+        spec = xenia_spec()
+        source = (ROOT / '.github/diagnostics/standard_delivery.py').read_text(encoding='utf-8')
+        block = source.split('def embed_engines(app):', 1)[1].split('\ndef ', 1)[0]
+        self.assertIn("spec['frameworks']", block)
+        self.assertIn("spec['sideImages']", block)
+        self.assertIn('engine_embed(key, manifest, app)', block)
+        self.assertTrue(spec['frameworks'])
+
+    def test_embed_rpcs3_core_lazy_detects_macho_headers(self):
+        import importlib.util
+        lazy_spec = importlib.util.spec_from_file_location('embed_rpcs3_core_lazy', ROOT / 'build-utils/embed_rpcs3_core_lazy.py')
+        lazy = importlib.util.module_from_spec(lazy_spec)
+        lazy_spec.loader.exec_module(lazy)
+        with tempfile.TemporaryDirectory() as tmp:
+            macho_file = Path(tmp) / 'Core'
+            text_file = Path(tmp) / 'Info.plist'
+            macho_file.write_bytes(b'\xcf\xfa\xed\xfe\x0c\x00\x00\x01')
+            text_file.write_text('{"ok":true}')
+            self.assertTrue(lazy.is_macho(macho_file))
+            self.assertFalse(lazy.is_macho(text_file))
+
+    def test_prepare_and_embed_engines_unified_helpers(self):
+        from unittest import mock
+        fake_manifest = {
+            'components': {
+                'dolphin': {'upstreamRevision': 'rev123'},
+                'azahar_metal': {
+                    'mode': 'pinned-engine',
+                    'frameworks': ['Frameworks/AzaharMetalCore.framework'],
+                    'image': 'Frameworks/AzaharMetalCore.framework/AzaharMetalCore',
+                    'sideImages': [],
+                    'legalFolders': ['Legal/AzaharMetal'],
+                },
+                'xenia': {
+                    'mode': 'pinned-engine',
+                    'frameworks': ['Frameworks/XeniaCore.framework'],
+                    'image': 'Frameworks/XeniaCore.framework/XeniaCore',
+                    'sideImages': [],
+                    'legalFolders': ['Legal/XeniOS'],
+                },
+            }
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app = root / 'Runner.app'
+            app.mkdir()
+            (app / 'Frameworks/libmetalirconverter.dylib').parent.mkdir(parents=True)
+            (app / 'Frameworks/libmetalirconverter.dylib').write_bytes(b'old-side')
+            (root / 'dist/azahar_metal/AzaharMetalCore.framework').mkdir(parents=True)
+            (root / 'dist/azahar_metal/AzaharMetalCore.framework/AzaharMetalCore').write_bytes(b'azahar-bin')
+            (root / 'dist/xenia/XeniaCore.framework').mkdir(parents=True)
+            (root / 'dist/xenia/XeniaCore.framework/XeniaCore').write_bytes(b'xenia-bin')
+            (root / 'assets/legal/azahar_metal').mkdir(parents=True)
+            (root / 'assets/legal/azahar_metal/LICENSE.txt').write_text('GPLv2')
+            out = root / 'out'
+            with mock.patch.object(sd, 'ROOT', root), \
+                 mock.patch.object(sd, 'OUT', out), \
+                 mock.patch.object(sd, 'ci_manifest', return_value=fake_manifest), \
+                 mock.patch.object(sd, 'engine_download', side_effect=lambda k, m: {'pinSha256': f'{k}-pin'}) as dl, \
+                 mock.patch.object(sd, 'engine_evidence', side_effect=lambda k, m: {'payloadFingerprint': f'{k}-fp'}) as ev, \
+                 mock.patch.object(sd, 'engine_embed', side_effect=lambda k, m, a: {'identityFile': f'{k}.json'}) as emb:
+                prep = sd.prepare_engines()
+                self.assertEqual(prep['engines'], ['azahar_metal', 'xenia'])
+                self.assertFalse(prep['s2armPrepareInstalled'])
+                self.assertEqual(dl.call_count, 2)
+                self.assertEqual(ev.call_count, 2)
+                emb_res = sd.embed_engines(app)
+                self.assertEqual(emb_res['engines'], ['azahar_metal', 'xenia'])
+                self.assertEqual(emb.call_count, 2)
+                self.assertEqual((app / 'Frameworks/AzaharMetalCore.framework/AzaharMetalCore').read_bytes(), b'azahar-bin')
+                self.assertEqual((app / 'Frameworks/XeniaCore.framework/XeniaCore').read_bytes(), b'xenia-bin')
+                self.assertEqual((app / 'Legal/AzaharMetal/LICENSE.txt').read_text(), 'GPLv2')
+                self.assertFalse((app / 'Frameworks/libmetalirconverter.dylib').exists())
+
+
+class PinnedEngineEmbed(EngineFixture):
+    """Embedding, the app checks, the sealed inventory and the final IPA of a synthetic engine."""
+
+    def setUp(self):
+        super().setUp()
+        self.download()
+        shutil.copy(ROOT / 'build-utils/xenia/check_app_shader_converter.py', self.root / 'build-utils/xenia')
+        (self.root / 'assets').symlink_to(ROOT / 'assets')
+        self.app = self.root / 'Runner.app'
+        shutil.copytree(self.root / 'dist/xenia/XeniaCore.framework', self.app / 'Frameworks/XeniaCore.framework')
+        (self.app / 'Frameworks/libmetalirconverter.dylib').write_bytes(self.image)  # copied before signing
+        (self.app / 'Runner').write_bytes(converter_test.dylib())
+        for path in (ROOT / 'assets/legal/metal-shader-converter').iterdir():
+            if path.name != 'license-sources.json':
+                (self.app / 'Legal/MetalShaderConverter').mkdir(parents=True, exist_ok=True)
+                (self.app / 'Legal/MetalShaderConverter' / path.name).write_bytes(path.read_bytes())
+        (self.app / 'Legal/XeniOS').mkdir(parents=True)
+        (self.app / 'Legal/XeniOS/LICENSE').write_text('BSD-3-Clause')
+
+    def embed(self, **options):
+        return sd.engine_embed('xenia', self.manifest, self.app, root=self.root, **options)
+
+    def current(self):
+        """The shape of the XeniOS 2.3.5 Core: no side image, no converter, the XeniOS notices only."""
+        self.manifest = self.make_manifest(sideImages=[], legalFolders=['Legal/XeniOS'])
+        (self.app / 'Frameworks/libmetalirconverter.dylib').unlink()
+        shutil.rmtree(self.app / 'Legal/MetalShaderConverter')
+
+    def test_the_embedded_engine_is_checked_and_its_identity_written(self):
+        self.current()
+        result = self.embed()
+        identity = json.loads((self.app / 'Xenia-native-identity.json').read_text())
+        pin = json.loads(self.pin_path.read_text())
+        self.assertEqual(identity, result['identity'])
+        self.assertEqual(identity['component'], 'xenia')
+        self.assertEqual(identity['pin'], 'build-utils/xenia/core-pin.json')
+        self.assertEqual(identity['pinSha256'], sha(self.pin_path.read_bytes()))
+        self.assertEqual((identity['run'], identity['artifact']), (1, 3))
+        self.assertEqual(identity['producers'], {'engine': {'run': 1, 'attempt': 1, 'artifact': 3}})
+        self.assertEqual(identity['binaries'], {'ios-arm64': pin['binaries']['ios-arm64']['sha256']})
+        self.assertEqual(identity['packagedFingerprint'], pin['packagedFingerprint'])
+        self.assertEqual(identity['sideImages'], [])
+        self.assertEqual(result['checks']['build-utils/xenia/check_app_shader_converter.py'],
+                         'Shader converter use: OK (none shipped or loaded)')
+
+    def test_a_side_image_is_embedded_byte_for_byte_and_recorded(self):
+        # The manifests up to IPA 896 named Apple's shader converter as a side image; the mechanism stays.
+        result = self.embed(run_checks=False)
+        identity = json.loads((self.app / 'Xenia-native-identity.json').read_text())
+        side = identity['sideImages'][0]
+        self.assertEqual((side['path'], side['signatureFreeSha256']),
+                         ('Frameworks/libmetalirconverter.dylib', self.mirror['signature_free_sha256']))
+        self.assertEqual(side['sha256'], sha(self.image), 'the identity records the fetched bytes (before signing)')
+        self.assertEqual(result['checks'], {})
+
+    def test_refusals(self):
+        framework = self.app / 'Frameworks/XeniaCore.framework/XeniaCore'
+        original = framework.read_bytes()
+        framework.write_bytes(original + b'\0')
+        with self.assertRaisesRegex(ValueError, 'not the verified engine artifact'):
+            self.embed()
+        framework.write_bytes(original)
+        (self.app / 'Frameworks/libmetalirconverter.dylib').write_bytes(self.image[:-1])
+        with self.assertRaisesRegex(ValueError, 'not the fetched side image'):
+            self.embed()
+        (self.app / 'Frameworks/libmetalirconverter.dylib').write_bytes(self.image)
+        shutil.rmtree(self.app / 'Legal/MetalShaderConverter')
+        with self.assertRaisesRegex(ValueError, 'embed the legal bundle'):
+            self.embed()
+
+    def test_the_app_check_refuses_a_modified_side_image_a_shipped_converter_and_a_loader(self):
+        modified = converter_test.ShaderConverterValidator.signed_image(payload=b'code' * 63 + b'cod3')
+        (self.app / 'Frameworks/libmetalirconverter.dylib').write_bytes(modified)
+        with self.assertRaisesRegex(ValueError, 'not the fetched side image'):
+            self.embed(run_checks=False)
+        self.current()
+        self.embed()
+        (self.app / 'Frameworks/libmetalirconverter.dylib').write_bytes(self.image)
+        with self.assertRaisesRegex(ValueError, 'ships no shader converter'):
+            self.embed()
+        (self.app / 'Frameworks/libmetalirconverter.dylib').unlink()
+        (self.app / 'PlugIns/Other.appex').mkdir(parents=True)
+        (self.app / 'PlugIns/Other.appex/Other').write_bytes(core_pin_test.core_binary(
+            dependencies=('/usr/lib/libSystem.B.dylib', '@rpath/libmetalirconverter.dylib')))
+        with self.assertRaisesRegex(ValueError, 'Other loads the shader converter'):
+            self.embed()
+
+    def test_the_payload_rule_and_the_evidence(self):
+        pin = json.loads(self.pin_path.read_text())
+        image = XENIA_IMAGE
+        evidence = sd.engine_evidence('xenia', self.manifest, {}, root=self.root)
+        self.assertEqual(evidence['payloadFingerprint'], pin['packagedFingerprint'])
+        self.assertEqual(sd.engine_evidence('xenia', self.manifest, {image: 'other'}, root=self.root)['pinSha256'],
+                         evidence['pinSha256'])
+        with self.assertRaisesRegex(ValueError, 'new to the delivery'):
+            sd.engine_evidence('xenia', self.manifest, {image: pin['packagedFingerprint']}, root=self.root)
+        unchanged = self.make_manifest(unchangedFromBase=True)
+        unchanged['images']['retained']['xenia'] = [XENIA_IMAGE, XENIA_DYLIB]
+        sd.engine_evidence('xenia', unchanged, {image: pin['packagedFingerprint']}, root=self.root)
+        with self.assertRaises(ValueError):
+            sd.engine_evidence('xenia', unchanged, {image: 'other'}, root=self.root)
+        # a file that is not the pinned one
+        (self.root / 'dist/xenia/XeniaCore.framework/XeniaCore').write_bytes(self.binary + b'\0')
+        with self.assertRaisesRegex(ValueError, 'not a pinned binary'):
+            sd.engine_evidence('xenia', self.manifest, root=self.root)
+        (self.root / 'dist/xenia/XeniaCore.framework/XeniaCore').write_bytes(self.binary)
+        # a changed side image is refused by its digests
+        (self.root / 'dist/xenia-side/libmetalirconverter.dylib').write_bytes(self.image[:-1])
+        with self.assertRaisesRegex(ValueError, 'pinned bytes or sha256'):
+            sd.engine_evidence('xenia', self.manifest, root=self.root)
+
+    def test_data_files_of_the_pin_are_compared_by_bytes_and_only_macho_gets_the_fingerprint_rule(self):
+        pin = json.loads(self.pin_path.read_text())
+        data = b'plain data'
+        (self.root / 'dist/xenia/Resources').mkdir()
+        (self.root / 'dist/xenia/Resources/table.bin').write_bytes(data)
+        binaries = dict(pin['binaries'], **{'Resources/table.bin': {'sha256': sha(data), 'bytes': len(data),
+                                                                    'fingerprint': 'c' * 64}})
+        self.rewrite_pin(binaries=binaries)
+        sd.engine_evidence('xenia', self.manifest, root=self.root)  # not a Mach-O: no fingerprint rule
+        (self.root / 'dist/xenia/Resources/table.bin').write_bytes(data + b'!')
+        with self.assertRaisesRegex(ValueError, 'pinned engine file differs'):
+            sd.engine_evidence('xenia', self.manifest, root=self.root)
+        macho = core_pin_test.core_binary()
+        (self.root / 'dist/xenia/Resources/table.bin').write_bytes(macho)
+        binaries['Resources/table.bin'] = {'sha256': sha(macho), 'bytes': len(macho), 'fingerprint': 'c' * 64}
+        self.rewrite_pin(binaries=binaries)
+        with self.assertRaisesRegex(ValueError, 'Mach-O differs'):
+            sd.engine_evidence('xenia', self.manifest, root=self.root)
+
+    def sealed(self):
+        pin = json.loads(self.pin_path.read_text())
+        return {XENIA_IMAGE: pin['packagedFingerprint'], XENIA_DYLIB: 'd' * 64, 'Runner': 'e' * 64}
+
+    def test_the_sealed_inventory_rule(self):
+        original = sd.engine_pin
+        sd.engine_pin = lambda spec, root=ROOT: original(spec, self.root)
+        self.addCleanup(setattr, sd, 'engine_pin', original)
+        self.assertEqual(sd.engine_inventory(self.manifest, self.sealed()), 1)
+        for broken in ({**self.sealed(), XENIA_IMAGE: 'f' * 64},
+                       {k: v for k, v in self.sealed().items() if k != XENIA_DYLIB},
+                       {k: v for k, v in self.sealed().items() if k != XENIA_IMAGE}):
+            with self.assertRaises(ValueError):
+                sd.engine_inventory(self.manifest, broken)
+        self.assertEqual(sd.engine_inventory(manifests()[726], self.sealed()), 0)
+
+    def test_the_inventory_names_come_from_images_added(self):
+        names = (set(self.manifest['images']['baseImages']) - set(self.manifest['images']['removed'])) | \
+            set(self.manifest['images']['added'])
+        self.assertLessEqual({XENIA_IMAGE, XENIA_DYLIB}, names)
+        self.assertEqual(sd.validate_inventory(sorted(names), self.manifest), len(names))
+        with self.assertRaises(ValueError):
+            sd.validate_inventory(sorted(names - {XENIA_DYLIB}), self.manifest)
+
+    def archive(self, image=None, side=None, identity=None):
+        buffer = io.BytesIO()
+        prefix = sd.APP_ROOT
+        pin = json.loads(self.pin_path.read_text())
+        if identity is None:
+            identity = sd.engine_identity('xenia', self.manifest, self.root)
+        with zipfile.ZipFile(buffer, 'w') as archive:
+            archive.writestr(prefix + XENIA_IMAGE, image or self.binary)
+            archive.writestr(prefix + XENIA_DYLIB, side or converter_test.ShaderConverterValidator.signed_image(
+                signature=b'Z' * 4096, linkedit_size=0x5000))
+            archive.writestr(prefix + 'Xenia-native-identity.json', json.dumps(identity))
+        self.assertTrue(pin)
+        return zipfile.ZipFile(io.BytesIO(buffer.getvalue()))
+
+    def test_the_final_ipa(self):
+        original = sd.engine_pin
+        sd.engine_pin = lambda spec, root=ROOT: original(spec, self.root)
+        self.addCleanup(setattr, sd, 'engine_pin', original)
+        converter = sd.converter_module(self.root)
+        original_converter = sd.converter_module
+        sd.converter_module = lambda root=ROOT: converter
+        self.addCleanup(setattr, sd, 'converter_module', original_converter)
+        evidence = sd.engine_evidence('xenia', self.manifest, root=self.root)
+        original_side = sd.engine_side_source
+        sd.engine_side_source = lambda source, root=ROOT: original_side(source, self.root)
+        self.addCleanup(setattr, sd, 'engine_side_source', original_side)
+        result = sd.engine_ipa(self.archive(), sd.APP_ROOT, 'xenia', self.manifest, evidence, self.root)
+        self.assertEqual(result['sideImages'], [XENIA_DYLIB])
+        modified = converter_test.ShaderConverterValidator.signed_image(payload=b'code' * 63 + b'cod3')
+        refused = {
+            'side image': dict(side=modified),
+            'engine image': dict(image=core_pin_test.core_binary(exports=['_NeoXenia_GetAPI', '_x'])),
+            'identity': dict(identity={'component': 'xenia'}),
+        }
+        for label, options in refused.items():
+            with self.subTest(label), self.assertRaises(ValueError):
+                sd.engine_ipa(self.archive(**options), sd.APP_ROOT, 'xenia', self.manifest, evidence, self.root)
+
+
+class PinnedEngineAbsent(unittest.TestCase):
+    """A manifest without a pinned-engine component behaves as before."""
+
+    def test_726_is_untouched(self):
+        manifest = manifests()[726]
+        self.assertEqual(sd.manifest_errors(manifest), [])
+        self.assertEqual(sd.engine_components(manifest), {})
+        self.assertEqual(sd.engine_receipts(manifest, {}), {})
+        self.assertEqual(sd.engine_inventory(manifest, {}), 0)
+        self.assertEqual(set(sd.image_expectations(manifest)), {'retained', 'replaced', 'mustChange', 'added', 'removed'})
+        self.assertNotIn('xenia', manifest['components'])
+        self.assertNotIn('pinned-engine', {spec['mode'] for spec in manifest['components'].values()})
+
+    def test_decisions_do_not_depend_on_the_kind(self):
+        manifest = manifests()[726]
+        names = set(manifest['images']['baseImages']) - set(manifest['images']['removed']) | set(manifest['images']['added'])
+        self.assertEqual(sd.validate_inventory(sorted(names), manifest), len(names))
+        self.assertEqual(sd.pinned_payload_rule(manifest, 'melonx', 'a', 'b'), True)
+        for build, other in manifests().items():
+            if build <= 726:  # manifests written before the kind existed (727 is the first to declare it)
+                self.assertEqual(sd.engine_components(other), {}, build)
+            self.assertEqual(sd.manifest_errors(other), [], build) if other['status'] == 'frozen' else None
+
+    def test_the_engine_operations_exist_but_need_the_component(self):
+        self.assertTrue({'engines', 'engine-present', 'download-engine', 'verify-engine', 'embed-engine'} <=
+                        set(sd.OPERATIONS))
+        with self.assertRaises(ValueError):
+            sd.engine_embed('xenia', manifests()[726], Path('/nonexistent'))
+
+
 class EffectiveTree611(unittest.TestCase):
     def test_replay_of_the_build_history(self):
         _, manifest = current_manifest()
@@ -1122,11 +2317,13 @@ class PocketSkinRevisionReview(unittest.TestCase):
     review binds every rebuilt pack to the identity an earlier review gave it. 722: PR 169 rebuilt the same six packs
     again; a second revision review binds each to the identity of the first, and only the last revision is checked
     against the catalog. 724: PR 170 rebuilt four of them a third time (precise pressed states); a third revision
-    review binds each to the identity of the second."""
+    review binds each to the identity of the second. 725: PR 171 rebuilt the two rendered packs (pressed buttons on
+    their drawn outline); a fourth revision review binds each to the identity the third kept for it."""
 
     REVIEWS = ('docs/evidence/pocket-skins-framing-press-declarations-2026-11-10.json',
                'docs/evidence/pocket-skins-native-ratio-declarations-2026-11-10.json',
-               'docs/evidence/pocket-skins-press-precision-declarations-2026-11-10.json')
+               'docs/evidence/pocket-skins-press-precision-declarations-2026-11-10.json',
+               'docs/evidence/pocket-skins-pocket-press-declarations-2026-11-11.json')
     CATALOG = 'assets/skins/pocket/catalog.json'
 
     def setUp(self):
@@ -1199,9 +2396,16 @@ class PocketSkinRevisionReview(unittest.TestCase):
         # A revision that does not name the identity the earlier review gave the pack binds nothing.
         bound = sorted(set(bundle['revised_skins']) & {'switch-pocket', 'ps2-pocket-original', 'wii-pocket-original',
                                                        'gamecube-pocket-original'})
-        self.assertTrue(bound, 'no rebuilt pack carries an earlier identity review')
-        with self.assertRaisesRegex(SystemExit, 'does not bind the reviewed pack: ' + bound[0]):
-            self.collect(changed_review(lambda b: b['revised_skins'][bound[0]]['previous'].update(sha256='0' * 64)))
+        if bound:
+            with self.assertRaisesRegex(SystemExit, 'does not bind the reviewed pack: ' + bound[0]):
+                self.collect(changed_review(lambda b: b['revised_skins'][bound[0]]['previous'].update(sha256='0' * 64)))
+        else:
+            # 725: the two rendered packs are in no added-pack review; their identity is the one the revision before
+            # kept for them, and that revision refuses another one.
+            self.assertGreater(len(self.present), 1, 'a first revision must rebuild a pack with an identity review')
+            bound = sorted(bundle['revised_skins'])
+            with self.assertRaisesRegex(SystemExit, 'packs differ from the review'):
+                self.collect(changed_review(lambda b: b['revised_skins'][bound[0]]['previous'].update(sha256='0' * 64)))
         # A pack the catalog holds at another identity than the revision reviewed.
         with self.assertRaisesRegex(SystemExit, 'differ'):
             self.collect(changed_review(lambda b: b['revised_skins'][bound[0]].update(size=1)))
@@ -1251,6 +2455,25 @@ class PocketSkinRevisionReview(unittest.TestCase):
 
 
 class Groups(unittest.TestCase):
+
+    def test_unexecuted_suites_cannot_claim_success_or_reused_evidence(self):
+        current = dict(source='a' * 40, run=11, attempt=1)
+        job = dict(name='native', head_sha=current['source'], run_id=11, run_attempt=1,
+                   status='completed', conclusion='skipped', id=22)
+        spec = dict(mode='not-run', reason='Maintainer requested build only', commands=[])
+        manifest = dict(tests={'native': spec})
+        receipt = sd.unexecuted_evidence('native', manifest, current, job)
+        self.assertEqual(receipt['result'], 'not-run')
+        self.assertFalse(receipt['fullRegressionSuiteExecuted'])
+        self.assertNotIn('artifact', receipt)
+        self.assertEqual(sd.expand_commands('native', spec, lambda _: []), [])
+        for changed in (dict(job, conclusion='success'), dict(job, head_sha='b' * 40)):
+            with self.assertRaises(ValueError):
+                sd.unexecuted_evidence('native', manifest, current, changed)
+        with self.assertRaises(ValueError):
+            sd.expand_commands('native', dict(spec, reuse={'run': 11}), lambda _: [])
+
+
     def test_base_commands_are_the_610_groups(self):
         import rewind610_checks as checks610
         groups = sd.base_groups()
@@ -1310,7 +2533,7 @@ class Groups(unittest.TestCase):
         same script in the other group stays allowed (another runner and toolchain)."""
         listing = lambda prefix: []
         for frozen in (sd.manifest_path(694), sd.manifest_path(718)):
-            old = json.loads(REPO.show('b9a451fbf93ab0d4d4848770456e9aaebe8ce859', frozen))
+            old = json.loads(REPO.show('91163e21caa224883ce9e39520f5b97f8407c7f8', frozen))
             with self.assertRaisesRegex(ValueError, 'rpcs3-timeline-616-foundation repeats the identical command '
                                                     'rpcs3-timeline-613-foundation'):
                 sd.expand_commands('native', old['tests']['native'], listing)
@@ -1333,6 +2556,10 @@ class Groups(unittest.TestCase):
         for group in sd.TEST_GROUPS:
             commands = sd.expand_commands(group, manifest['tests'][group], reader.listing)
             reads = sd.recipe_reads(REPO, 'HEAD', commands)
+            if manifest['tests'][group]['mode'] == 'not-run':
+                self.assertEqual(commands, [])
+                self.assertEqual(reads, [])
+                continue
             self.assertEqual(reads, sorted(set(reads)))
             self.assertTrue(all(sd.is_recipe(path) for path in reads))
             for excluded in ('test/standard_delivery_contract_test.py', '.github/diagnostics/standard_delivery.py',
@@ -1665,6 +2892,160 @@ class TriggerCommit(unittest.TestCase):
         self.assertFalse(sd.push_triggers({'tags': ['v*']}, 'Claude', ['a']))
         self.assertTrue(sd.push_triggers({'branches-ignore': ['main']}, 'Claude', ['a']))
 
+
+
+class TransientGitHubAnswers(unittest.TestCase):
+    """IPA 733 run 43312487102: GitHub answered 503 for unexpired artifacts twice. Every read of the recipe retries a
+    transient failure (no answer, 5xx, rate limit) a bounded number of times and raises a definitive answer at once:
+    a purged artifact's 404 must still reach archive_origin(), which then requires its pinned republication."""
+
+    class Done:
+        def __init__(self, code, out=b'', err=b''):
+            self.returncode, self.stdout, self.stderr = code, out, err
+
+    @staticmethod
+    def scripted(*answers):
+        calls = []
+
+        def run(command, **_):
+            answer = answers[len(calls)]
+            calls.append(command)
+            if isinstance(answer, BaseException):
+                raise answer
+            return answer
+        return run, calls
+
+    def test_api_reads_retry_transient_failures_only(self):
+        quiet = contextlib.redirect_stderr(io.StringIO())
+        for read in (sd.api, retained.gh_api):
+            with self.subTest(read=read.__module__), quiet:
+                run, calls = self.scripted(self.Done(1, err=b'gh: HTTP 503\n'), subprocess.TimeoutExpired('gh', 120),
+                                           self.Done(1, err=b'gh: API rate limit exceeded (HTTP 403)\n'),
+                                           self.Done(0, out=b'{"id": 7}'))
+                self.assertEqual(read('actions/runs/7', run=run, sleep=lambda _: None), {'id': 7})
+                self.assertEqual(len(calls), 4)
+                for definitive in (b'gh: Not Found (HTTP 404)\n', b'gh: Resource not accessible (HTTP 403)\n'):
+                    run, calls = self.scripted(self.Done(1, err=definitive))
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        read('actions/artifacts/1', run=run, sleep=lambda _: None)
+                    self.assertEqual(len(calls), 1, definitive)
+                run, calls = self.scripted(*[self.Done(1, err=b'gh: HTTP 502\n')] * 5)
+                with self.assertRaises(subprocess.CalledProcessError):
+                    read('actions/runs/7', run=run, sleep=lambda _: None)
+                self.assertEqual(len(calls), 5, 'bounded: the fifth failure is raised')
+
+    def test_artifact_downloads_retry_and_stay_bounded(self):
+        quiet = contextlib.redirect_stderr(io.StringIO())
+        for download in (sd.download_artifact, retained.gh_download):
+            with self.subTest(download=download.__module__), quiet, tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / 'a.zip'
+                calls = []
+
+                def flaky(command, stdout=None, **_):
+                    calls.append(command)
+                    if len(calls) < 3:
+                        raise subprocess.CalledProcessError(1, command)
+                    stdout.write(b'zip')
+                download(5, path, run=flaky, sleep=lambda _: None)
+                self.assertEqual((len(calls), path.read_bytes()), (3, b'zip'))
+
+                def broken(command, **_):
+                    raise subprocess.CalledProcessError(1, command)
+                with self.assertRaises(subprocess.CalledProcessError):
+                    download(5, path, run=broken, sleep=lambda _: None)
+
+    def test_the_pinned_release_asset_retries_transient_failures_only(self):
+        import http.client
+        import urllib.error
+
+        class Answer(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+        url = 'https://github.com/owner/name/releases/download/tag/asset'
+
+        def opener(*answers):
+            calls = []
+
+            def open_url(_, timeout):
+                answer = answers[len(calls)]
+                calls.append(timeout)
+                if isinstance(answer, BaseException):
+                    raise answer
+                return Answer(answer)
+            return open_url, calls
+        with contextlib.redirect_stderr(io.StringIO()):
+            open_url, calls = opener(urllib.error.HTTPError(url, 503, 'busy', {}, None), urllib.error.URLError('reset'),
+                                     http.client.IncompleteRead(b''), b'bytes')
+            self.assertEqual(sd.fetch_url(url, opener=open_url, sleep=lambda _: None), b'bytes')
+            self.assertEqual(len(calls), 4)
+            open_url, calls = opener(urllib.error.HTTPError(url, 404, 'gone', {}, None))
+            with self.assertRaises(urllib.error.HTTPError):
+                sd.fetch_url(url, opener=open_url, sleep=lambda _: None)
+            self.assertEqual(len(calls), 1)
+
+    def test_a_job_log_request_without_a_complete_answer_is_retried(self):
+        import urllib.error
+        answers = [urllib.error.URLError('reset'), TimeoutError('read'), 'SHA256 digest of uploaded artifact zip is x']
+
+        def answer(_):
+            value = answers.pop(0)
+            if isinstance(value, BaseException):
+                raise value
+            return value
+        with mock_attribute(sd, 'api_text', answer), mock_attribute(sd.time, 'sleep', lambda _: None), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertIn('SHA256 digest', sd.job_log(1))
+
+
+class HistoryReanchor20261213(unittest.TestCase):
+    """Verified re-anchoring after the 13 Dec 2026 branding rewrite on Claude: closed allow-list,
+    exact tree binding, retired preview image forbidden, and branding paths refused on re-anchored reads."""
+
+    def test_every_pinned_anchor_resolves_to_exact_tree_without_retired_preview(self):
+        self.assertNotEqual(REPO.run('cat-file', '-e', 'HEAD:' + sd.RETIRED_BRANDING_PREVIEW, check=False).returncode, 0)
+        for original, anchor in sd.HISTORY_REANCHOR_2026_12_13.items():
+            resolved, tree = sd.resolve_git_commit(REPO, original, anchor['originalTree'])
+            self.assertEqual(resolved, anchor['rewrittenCommit'])
+            self.assertEqual(tree, anchor['rewrittenTree'])
+            self.assertTrue(REPO.is_ancestor(resolved, 'HEAD'))
+            self.assertNotEqual(
+                REPO.run('cat-file', '-e', f'{resolved}:{sd.RETIRED_BRANDING_PREVIEW}', check=False).returncode, 0)
+
+    def test_unlisted_commit_wrong_tree_and_branding_reads_are_refused(self):
+        import melonx_reads_core_component as melonx_reads
+        import rpcs3_core_component as rpcs3
+        base_old = '3ecfad28d70c62aaa5db161a56dd712615a77776'
+        with self.assertRaisesRegex(ValueError, 'originalTree differs'):
+            sd.resolve_git_commit(REPO, base_old, '0' * 40)
+        tampered = copy.deepcopy(sd.HISTORY_REANCHOR_2026_12_13)
+        tampered[base_old]['rewrittenTree'] = '0' * 40
+        with self.assertRaisesRegex(ValueError, 'pinned rewritten tree'):
+            sd.resolve_git_commit(REPO, base_old, tampered[base_old]['originalTree'], anchors=tampered)
+        with self.assertRaises(subprocess.CalledProcessError):
+            sd.resolve_git_commit(REPO, 'f' * 40)
+        for path in sorted(sd.REWRITE_BRANDING_ALL_PATHS):
+            with self.assertRaisesRegex(ValueError, 'branding path'):
+                rpcs3.git_show('fc9709204898c979057d84b99b8578587b7bb4c0', path)
+            with self.assertRaisesRegex(ValueError, 'branding path'):
+                melonx_reads.original_bytes('8fec3ffdfc5a5042e46e6390febb337688366b4f', path)
+        import helper_initialization as helper_init
+        verified = helper_init.verify()
+        self.assertTrue(verified['exactBlockRelocation'])
+        self.assertEqual(verified['baseline'], 'd042eefbaf5544e58faac91bf1680f7ff2f6dc93')
+        self.assertEqual(verified['resolvedBaseline'], '780c0404bdd85c55b837d06c4807b442e8a12e91')
+
+
+@contextlib.contextmanager
+def mock_attribute(owner, name, value):
+    saved = getattr(owner, name)
+    setattr(owner, name, value)
+    try:
+        yield
+    finally:
+        setattr(owner, name, saved)
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

@@ -1,0 +1,153 @@
+diff --git a/rpcs3/ios/FirmwareInstaller.cpp b/rpcs3/ios/FirmwareInstaller.cpp
+index d5b8067..fca1c92 100644
+--- a/rpcs3/ios/FirmwareInstaller.cpp
++++ b/rpcs3/ios/FirmwareInstaller.cpp
+@@ -1,4 +1,5 @@
+ #include "stdafx.h"
++#include "RPCS3IOSPlatform.h" // REWINDBOX_IMPORT_CAPACITY_949
+ 
+ #include "FirmwareInstaller.h"
+ 
+@@ -92,11 +93,13 @@ firmware_install_result install_firmware(const std::string& path, const firmware
+ 	{
+ 		return installation_failed("Unable to determine free space for the firmware installation");
+ 	}
+-	if (device.avail_free < update_files_size)
++	// REWINDBOX_IMPORT_CAPACITY_949: purgeable space iOS frees on demand counts as free.
++	const u64 free_space = rpcs3::ios::import_free_space(dev_flash, device.avail_free);
++	if (free_space < update_files_size)
+ 	{
+ 		return installation_failed(fmt::format(
+ 			"Not enough free space to install the firmware (need at least %u more bytes)",
+-			update_files_size - device.avail_free));
++			update_files_size - free_space));
+ 	}
+ 
+ 	tar_object update_files(update_files_file);
+diff --git a/rpcs3/ios/GameLibrary.cpp b/rpcs3/ios/GameLibrary.cpp
+index ef2bf6a..d1807ae 100644
+--- a/rpcs3/ios/GameLibrary.cpp
++++ b/rpcs3/ios/GameLibrary.cpp
+@@ -1,5 +1,6 @@
+ #include "GameLibrary.h"
+ #include "RPCS3IOSSettings.h"
++#include "RPCS3IOSPlatform.h" // REWINDBOX_IMPORT_CAPACITY_949
+ #include "GameArchiveContract.h"
+ #include "GameFolderContract.h"
+ #include "GamePatchContract.h"
+@@ -1199,11 +1200,13 @@ game_package_install_result install_game_package(
+ 		return installation_failed(
+ 			"Unable to determine free space for package installation", title_id, title);
+ 	}
+-	if (device.avail_free < required_size)
++	// REWINDBOX_IMPORT_CAPACITY_949: purgeable space iOS frees on demand counts as free.
++	const u64 free_space = rpcs3::ios::import_free_space(hdd0_path, device.avail_free);
++	if (free_space < required_size)
+ 	{
+ 		return installation_failed(fmt::format(
+ 			"Not enough free space to install the package (need at least %u more bytes)",
+-			required_size - device.avail_free), title_id, title);
++			required_size - free_space), title_id, title);
+ 	}
+ 
+ 	if (progress)
+@@ -1368,11 +1371,13 @@ game_iso_install_result install_game_iso(
+ 	{
+ 		return iso_installation_failed("Unable to determine free space for ISO installation");
+ 	}
+-	if (device.avail_free < total_size)
++	// REWINDBOX_IMPORT_CAPACITY_949: purgeable space iOS frees on demand counts as free.
++	const u64 free_space = rpcs3::ios::import_free_space(root, device.avail_free);
++	if (free_space < total_size)
+ 	{
+ 		return iso_installation_failed(fmt::format(
+ 			"Not enough free space to install the ISO (need at least %s more)",
+-			formatted_byte_size(total_size - device.avail_free)));
++			formatted_byte_size(total_size - free_space)));
+ 	}
+ 	static std::atomic<u64> import_counter{0};
+ 	temporary_directory temporary{
+@@ -1562,11 +1567,13 @@ game_zip_install_result install_game_zip(
+ 	{
+ 		return zip_installation_failed("Unable to determine free space for ZIP installation");
+ 	}
+-	if (device.avail_free < required_size)
++	// REWINDBOX_IMPORT_CAPACITY_949: purgeable space iOS frees on demand counts as free.
++	const u64 free_space = rpcs3::ios::import_free_space(root, device.avail_free);
++	if (free_space < required_size)
+ 	{
+ 		return zip_installation_failed(fmt::format(
+ 			"Not enough free space to extract the ZIP (need at least %s more)",
+-			formatted_byte_size(required_size - device.avail_free)));
++			formatted_byte_size(required_size - free_space)));
+ 	}
+ 
+ 	static std::atomic<u64> import_counter{0};
+@@ -1732,11 +1739,13 @@ game_folder_install_result install_game_folder(
+ 		return folder_installation_failed(
+ 			"Unable to determine free space for folder installation", title_id, title);
+ 	}
+-	if (device.avail_free < required_size)
++	// REWINDBOX_IMPORT_CAPACITY_949: purgeable space iOS frees on demand counts as free.
++	const u64 free_space = rpcs3::ios::import_free_space(root, device.avail_free);
++	if (free_space < required_size)
+ 	{
+ 		return folder_installation_failed(fmt::format(
+ 			"Not enough free space to copy the game folder (need at least %s more)",
+-			formatted_byte_size(required_size - device.avail_free)), title_id, title);
++			formatted_byte_size(required_size - free_space)), title_id, title);
+ 	}
+ 
+ 	static std::atomic<u64> import_counter{0};
+diff --git a/rpcs3/ios/RPCS3IOSPlatform.h b/rpcs3/ios/RPCS3IOSPlatform.h
+index 7e62705..cfa4eeb 100644
+--- a/rpcs3/ios/RPCS3IOSPlatform.h
++++ b/rpcs3/ios/RPCS3IOSPlatform.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include <cstddef>
++#include <cstdint>
+ #include <string>
+ #include <string_view>
+ 
+@@ -13,6 +14,11 @@ std::string preferred_language_identifier();
+ // iOS the guest's sudo view is unmapped with the page, vm.cpp _page_unmap) makes it return false instead of faulting.
+ // Diagnostic readers of a running guest only.
+ bool copy_if_mapped(void* destination, const void* source, std::size_t size) noexcept;
++// REWINDBOX_IMPORT_CAPACITY_949: the free bytes a user-requested import into `path` may use. iOS counts as available
++// the purgeable space it frees on demand (NSURLVolumeAvailableCapacityForImportantUsageKey, the figure Settings shows);
++// statfs does not, so a phone with tens of GB free in Settings refused an 18 GB ISO. Returns the larger of the two;
++// `statfs_free` when the volume gives no answer.
++std::uint64_t import_free_space(const std::string& path, std::uint64_t statfs_free) noexcept;
+ std::string localized_application_string(
+ 	std::string_view language_tag,
+ 	std::string_view localization_key,
+diff --git a/rpcs3/ios/RPCS3IOSPlatform.mm b/rpcs3/ios/RPCS3IOSPlatform.mm
+index 3c41931..4335dc0 100644
+--- a/rpcs3/ios/RPCS3IOSPlatform.mm
++++ b/rpcs3/ios/RPCS3IOSPlatform.mm
+@@ -232,6 +232,23 @@ void enable_display_sleep(bool enable) noexcept
+ #endif
+ }
+ 
++std::uint64_t import_free_space(const std::string& path, std::uint64_t statfs_free) noexcept
++{
++	// REWINDBOX_IMPORT_CAPACITY_949
++	@autoreleasepool
++	{
++		NSURL* url = [NSURL fileURLWithFileSystemRepresentation:path.c_str() isDirectory:YES relativeToURL:nil];
++		NSNumber* capacity = nil;
++		if (!url || ![url getResourceValue:&capacity forKey:NSURLVolumeAvailableCapacityForImportantUsageKey error:nil] ||
++			!capacity)
++		{
++			return statfs_free;
++		}
++		const long long value = capacity.longLongValue;
++		return value > 0 && static_cast<std::uint64_t>(value) > statfs_free ? static_cast<std::uint64_t>(value) : statfs_free;
++	}
++}
++
+ std::string preferred_language_identifier()
+ {
+ 	@autoreleasepool

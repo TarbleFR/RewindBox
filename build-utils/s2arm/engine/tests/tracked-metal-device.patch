@@ -1,0 +1,110 @@
+--- a/graphics/nvn/tests/t_nvn_shader_flight.m
++++ b/graphics/nvn/tests/t_nvn_shader_flight.m
+@@ -44,6 +44,22 @@
+ static NvShader *prefetch(NSString *key) {
+     uint8_t md[8]; const char *s=key.UTF8String;
+     for(int i=0;i<8;i++) { unsigned v; REQUIRE(sscanf(s+2*i,"%2x",&v)==1); md[i]=(uint8_t)v; }
++#ifdef NVN_SHADER_FLIGHT_IMPL
++    // 0160 publishes shader_load_depth's result directly in the owning cache.
++    // A previous warm request may have populated that cache before this call.
++    int stage = stage_of(shmap_stage([key substringToIndex:16]));
++    REQUIRE(stage >= 0);
++    NSString *identity = shader_identity(key, stage, 0, atomic_load(&g_depth_zero));
++    uint64_t completed = atomic_load(&g_shpre_n);
++    nvn_be_shader_prefetch(md);
++    shpre_sync();
++    REQUIRE(atomic_load(&g_shpre_n) == completed + 1);
++    os_unfair_lock_lock(&g_shader_lock);
++    NvShader *found = g_shcache[identity];
++    os_unfair_lock_unlock(&g_shader_lock);
++    REQUIRE(found && found->fn && found->stage == stage);
++    return found;
++#else
+     nvn_be_shader_prefetch(md);
+     uint64_t deadline=bp_now()+10000000000ull;
+     while(bp_now()<deadline) {
+@@ -55,18 +71,50 @@
+         usleep(1000);
+     }
+     REQUIRE(0 && "prefetch must enqueue a real shader"); return nil;
++#endif
++}
++// These shader tests submit ordinary Metal commands with tracked resources.
++// A paravirtual device can run all of them without the guest renderer's residency sets.
++static void fixture_device(void) {
++    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
++    REQUIRE(device);
++    NSError *error = nil;
++    MTLResidencySetDescriptor *descriptor = [MTLResidencySetDescriptor new];
++    descriptor.initialCapacity = 4096;  // probe the same request as mtl_init
++    if ([device respondsToSelector:@selector(newResidencySetWithDescriptor:error:)] &&
++        [device newResidencySetWithDescriptor:descriptor error:&error]) {
++        mtl_init();
++        return;
++    }
++    s2a_mtl_slot_take("shader-flight fixture");
++    g_dev = device;
++    g_m3 = 1;  // real session retirement rebuilds its argument tables via DmTable3
++    g_q = [device newCommandQueue];
++    REQUIRE(g_q);
++    g_q3 = g_q;
++    printf("Shader fixture using tracked Metal command resources on %s (%s)\n",
++           device.name.UTF8String, error.localizedDescription.UTF8String ?: "residency sets unavailable");
+ }
+ static void compute_gpu(NvShader *shader) {
+     REQUIRE(shader && shader->fn);
+     NSError *error=nil; id<MTLComputePipelineState> p=[g_dev newComputePipelineStateWithFunction:shader->fn error:&error]; REQUIRE(p);
+     id<MTLBuffer> out=[g_dev newBufferWithLength:4 options:MTLResourceStorageModeShared]; REQUIRE(out); *(uint32_t *)out.contents=0;
+     REQUIRE(shader->arg_len==8);   // 参数块按反射算长度、每个编号 8 字节放 GPU 地址（与生产 encode_args 同法；不再向 Metal 要编码器对象，nvn_mtl.m shader_args_init）
+-    id<MTLBuffer> arguments=[g_dev newBufferWithLength:shader->arg_len options:MTLResourceStorageModeShared]; REQUIRE(arguments);
+-    *(uint64_t *)arguments.contents=out.gpuAddress;
+-    id<MTLCommandQueue> q=[g_dev newCommandQueue]; id<MTLCommandBuffer> cb=[q commandBuffer];
++    id<MTLBuffer> arguments;
++    if (g_dev.argumentBuffersSupport == MTLArgumentBuffersTier2 && out.gpuAddress) {
++        arguments = [g_dev newBufferWithLength:shader->arg_len options:MTLResourceStorageModeShared]; REQUIRE(arguments);
++        *(uint64_t *)arguments.contents = out.gpuAddress;
++    } else {
++        // Tier 1 exposes its argument-buffer layout through MTLArgumentEncoder.
++        id<MTLArgumentEncoder> encoder = [shader->fn newArgumentEncoderWithBufferIndex:0]; REQUIRE(encoder);
++        arguments = [g_dev newBufferWithLength:encoder.encodedLength options:MTLResourceStorageModeShared]; REQUIRE(arguments);
++        [encoder setArgumentBuffer:arguments offset:0];
++        [encoder setBuffer:out offset:0 atIndex:0];
++    }
++    id<MTLCommandBuffer> cb=[g_q commandBuffer];
+     id<MTLComputeCommandEncoder> e=[cb computeCommandEncoder]; [e setComputePipelineState:p]; [e useResource:out usage:MTLResourceUsageWrite];
+     [e setBuffer:arguments offset:0 atIndex:0];
+-    [e dispatchThreads:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(1,1,1)]; [e endEncoding];
++    [e dispatchThreadgroups:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(1,1,1)]; [e endEncoding];
+     [cb commit]; [cb waitUntilCompleted]; REQUIRE(cb.status==MTLCommandBufferStatusCompleted);
+     CHECK(*(uint32_t *)out.contents==0x1234abcd,"compute GPU uint expected=0x1234abcd actual=0x%08x",*(uint32_t *)out.contents);
+ }
+@@ -84,7 +132,7 @@
+     MTLRenderPassDescriptor *rp=[MTLRenderPassDescriptor renderPassDescriptor]; rp.renderTargetArrayLength=layer?2:1;
+     rp.colorAttachments[0].texture=target; rp.colorAttachments[0].loadAction=MTLLoadActionClear;
+     rp.colorAttachments[0].storeAction=MTLStoreActionStore; rp.colorAttachments[0].clearColor=MTLClearColorMake(-1,-1,-1,-1);
+-    id<MTLCommandQueue> q=[g_dev newCommandQueue]; id<MTLCommandBuffer> cb=[q commandBuffer];
++    id<MTLCommandBuffer> cb=[g_q commandBuffer];
+     id<MTLRenderCommandEncoder> e=[cb renderCommandEncoderWithDescriptor:rp]; [e setRenderPipelineState:p];
+     [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3]; [e endEncoding];
+     id<MTLBuffer> out=[g_dev newBufferWithLength:512 options:MTLResourceStorageModeShared]; REQUIRE(out);
+@@ -238,7 +286,7 @@
+     setenv("DM_NVN_SHMAP",map.fileSystemRepresentation,1); setenv("DM_MSL_DIR",root.fileSystemRepresentation,1);
+     setenv("DM_MSL_FALLBACK",fallback.fileSystemRepresentation,1); setenv("DM_PSO_MANIFEST","off",1);
+     setenv("DM_PSO_ARCHIVE","0",1); setenv("DM_PSO_USER",[root stringByAppendingPathComponent:@"user.tsv"].fileSystemRepresentation,1);
+-    mtl_init(); shmap_load(); printf("GPU %s; backend %s\n",g_dev.name.UTF8String,g_m3?"Metal3":"Metal4");
++    fixture_device(); shmap_load(); printf("GPU %s; backend %s\n",g_dev.name.UTF8String,g_m3?"Metal3":"Metal4");
+ #ifndef NVN_SHADER_FLIGHT_IMPL
+     g_warm_dict=[NSMutableDictionary dictionary];
+ #endif
+--- a/graphics/nvn/tests/rb_reference_gpu.inc
++++ b/graphics/nvn/tests/rb_reference_gpu.inc
+@@ -161,6 +161,9 @@ static void reference_check(NSString *root,NSString *mode) {
+         GPU_CHECK([NSFileManager.defaultManager removeItemAtPath:[dir stringByAppendingPathComponent:[reference_vertex_b stringByAppendingPathExtension:@"metal"]] error:nil]);
+     }
+     if (active) {
++        // The tracked Mac GPU fixture is outside hosted NVN2 scope. Model its
++        // Fair registered-row lane, while unrelated work stays under HOLD.
++        registered_rows_enabled = 1;
+         reference_active_hold=YES; rb_spec_publish(&g_spec_gate,RB_SPEC_HOLD);
+         setenv("RB_TEST_GAME_BUILD",rb_ref_build,1); unsetenv("S2A_RB_PREPARE_PROFILE");
+         unsetenv("S2A_RB_GPU_GENERATION");

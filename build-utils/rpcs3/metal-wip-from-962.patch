@@ -1,0 +1,94 @@
+diff --git a/rpcs3/Emu/RSX/VK/VKDraw.cpp b/rpcs3/Emu/RSX/VK/VKDraw.cpp
+index fdf04ad..c927cd9 100644
+--- a/rpcs3/Emu/RSX/VK/VKDraw.cpp
++++ b/rpcs3/Emu/RSX/VK/VKDraw.cpp
+@@ -223,6 +223,42 @@ namespace
+ 			}
+ 		}
+ 	}
++
++	// REWINDBOX_DIRECT_COLOR_FEEDBACK_963: a draw that can write color and samples a bound color target (the views
++	// snapshot_color_feedback copied: color aspect, one sample, the image of a bound target of one sample per pixel)
++	// reads the target itself. The snapshot ended the render pass to copy the whole surface, about 55 full-screen copies
++	// per frame in GTA V (December 2026 capture of Core 957: 4310 copies, 3832 Mpix in 5 s), and the draw sampled the
++	// copy. The same pass end now comes first, through the target's cyclic barrier (render_target::texture_barrier: an
++	// attachment-write to shader-read barrier, feedback layout), and the draw samples the target in the next render pass.
++	// On the Apple TBDR a texture read returns what the last store left in memory: in the tile being shaded, the surface
++	// as it was before the draw, as in the copy; in a tile the GPU has already stored during this pass, or flushed by a
++	// partial render, what this draw wrote there. An offset or filtered read that crosses such a tile edge sees this
++	// draw's own output, as an immediate-mode GPU does for pixels already shaded. The barrier arms the cyclic tracker:
++	// the next draw while the target stays bound ends this pass first (the fall-out barrier, post_texture_barrier, as
++	// does a color clear), so no later draw's write reaches these reads, which the copy guaranteed by itself. When that
++	// next draw does not sample the target, whatever it writes, that is one pass end more than the copy needed (same
++	// traffic as the copy when the target is the pass's only attachment, more when depth or other targets are
++	// attached); a following feedback draw needs that pass end anyway. Counted in TEXCACHE621 feedback_barriers and
++	// post_barriers; FEEDBACK610 snapshot_* stay at 0.
++	void rewindbox_direct_color_feedback_963(vk::command_buffer& cmd, vk::surface_cache& rtts, vk::image_view* view)
++	{
++		if (view->info.subresourceRange.aspectMask != VK_IMAGE_ASPECT_COLOR_BIT || view->image()->samples() != 1)
++		{
++			return;
++		}
++
++		for (const auto& [address, surface] : rtts.m_bound_render_targets)
++		{
++			if (!surface || surface != view->image() || surface->spp != 1)
++			{
++				continue;
++			}
++
++			surface->read_barrier(cmd);
++			surface->texture_barrier(cmd);
++			return;
++		}
++	}
+ }
+ #endif
+ 
+@@ -908,7 +944,8 @@ void VKGSRender::load_texture_env()
+ // REWINDBOX_TEMP_COPY_OPT_954: if this draw cannot write any active color attachment pixel (exact
+ // RSX write-reachability check), sampling a bound color target cannot create a write-after-read or
+ // read-after-write hazard; skip snapshot_color_feedback() at its call sites (keeping snapshot_color_feedback
+-// itself byte-identical to the delivered Core 610 color-feedback reuse harness input).
++// itself byte-identical to the delivered Core 610 color-feedback reuse harness input). Since Core 963 those call
++// sites end the render pass instead of copying (REWINDBOX_DIRECT_COLOR_FEEDBACK_963); such a draw skips that too.
+ static bool rewindbox_color_draw_read_only_954()
+ {
+ 	const auto& regs = rsx::method_registers;
+@@ -1044,11 +1081,16 @@ bool VKGSRender::bind_texture_env()
+ 
+ #ifdef RPCS3_IOS
+ 		vk::image_view* const census_before = view;
+-#endif
++		if (view && !ios_color_ro)
++		{
++			rewindbox_direct_color_feedback_963(*m_current_command_buffer, m_rtts, view); // REWINDBOX_DIRECT_COLOR_FEEDBACK_963
++		}
++#else
+ 		if (view && !ios_color_ro && !(view = snapshot_color_feedback(i, view)))
+ 		{
+ 			out_of_memory = true;
+ 		}
++#endif
+ #ifdef RPCS3_IOS
+ 		if (census_before && view)
+ 		{
+@@ -1338,12 +1380,17 @@ bool VKGSRender::bind_interpreter_texture_env()
+ 
+ #ifdef RPCS3_IOS
+ 		vk::image_view* const census_before = view;
+-#endif
++		if (!ios_color_ro)
++		{
++			rewindbox_direct_color_feedback_963(*m_current_command_buffer, m_rtts, view); // REWINDBOX_DIRECT_COLOR_FEEDBACK_963
++		}
++#else
+ 		if (!ios_color_ro && !(view = snapshot_color_feedback(i, view)))
+ 		{
+ 			out_of_memory = true;
+ 			continue;
+ 		}
++#endif
+ #ifdef RPCS3_IOS
+ 		if (census_before && view)
+ 		{

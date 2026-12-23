@@ -1,4 +1,5 @@
 import 'package:flutter_screenutil/flutter_screenutil.dart';
+import 'package:neostation/services/startup_timeline.dart';
 import '../widgets/header_layout.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -334,9 +335,11 @@ class AppScreenState extends State<AppScreen> with WidgetsBindingObserver {
 
       _runUpdateSequence();
 
-      // Ambient music (Build 448): one voice for every section, from the
-      // first frame of the frontend.
-      unawaited(HomeMusicService().attachFrontend());
+      // Ambient music (Build 448): one voice for every section, started once
+      // the startup opening fade finishes so SoLoud init never stalls it.
+      StartupTimeline.runAfterInteractive(() {
+        if (mounted) unawaited(HomeMusicService().attachFrontend());
+      });
     });
 
     // Secondary-display theme sync is attached in didChangeDependencies, where
@@ -377,8 +380,17 @@ class AppScreenState extends State<AppScreen> with WidgetsBindingObserver {
       // A default launcher may be started before removable storage has mounted.
       // Let the startup scan wait for it rather than interpreting an empty SD
       // card as a library whose ROMs were deleted.
-      initialScan = configProvider.scanSystems(waitForAndroidStorage: true);
+      final scanStartedAt = StartupTimeline.elapsed;
+      final scan = configProvider.scanSystems(waitForAndroidStorage: true);
+      initialScan = scan;
       _log.i('AppScreen: initial startup scan started');
+      // Logged only; a failed scan is reported where the scan is awaited.
+      unawaited(
+        scan.then(
+          (_) => StartupTimeline.span('startup ROM scan', scanStartedAt),
+          onError: (Object _) {},
+        ),
+      );
     }
 
     unawaited(_fixRetroarchAndroidDefault());
@@ -707,14 +719,10 @@ class AppScreenState extends State<AppScreen> with WidgetsBindingObserver {
   }
 
   void _onSystemCardTapped(int index) {
+    if (_selectedSystemIndex == index) return;
     setState(() {
       _selectedSystemIndex = index;
     });
-    _showSystemSelection();
-  }
-
-  void _showSystemSelection() {
-    setState(() {});
   }
 
   /// Handles tab selection lifecycle including state updates and UI side-effects.
@@ -798,83 +806,85 @@ class AppScreenState extends State<AppScreen> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    return Consumer2<SqliteConfigProvider, ThemeProvider>(
-      builder: (context, configProvider, themeProvider, child) {
-        _ensureSelectedTabVisible(configProvider.config);
-        final customBackgroundPath = themeProvider.customBackgroundPath;
+    final config = context.select<SqliteConfigProvider, ConfigModel>(
+      (p) => p.config,
+    );
+    final showHeader = context.select<SqliteConfigProvider, bool>(
+      (p) => p.initialized || !p.isLoading,
+    );
+    final showFooter = context.select<SqliteConfigProvider, bool>(
+      (p) => p.hasRomFolder && !p.isLoading && !p.isScanning,
+    );
+    final customBackgroundPath = context.select<ThemeProvider, String?>(
+      (p) => p.customBackgroundPath,
+    );
+    _ensureSelectedTabVisible(config);
 
-        return PopScope(
-          canPop: false, // Intercept hardware back button to maintain app flow.
-          child: Scaffold(
-            body: Stack(
-              children: [
-                // Background Layer: the glass backdrop (scaffold colour with
-                // a soft tone and, in the glass style, two faint accent
-                // glows). Static, never blurred; custom backgrounds sit above.
-                const Positioned.fill(child: GlassBackdrop()),
+    return PopScope(
+      canPop: false, // Intercept hardware back button to maintain app flow.
+      child: Scaffold(
+        body: Stack(
+          children: [
+            // Background Layer: the glass backdrop (scaffold colour with
+            // a soft tone and, in the glass style, two faint accent
+            // glows). Static, never blurred; custom backgrounds sit above.
+            const Positioned.fill(child: GlassBackdrop()),
 
-                // Keep the Systems custom background mounted while switching
-                // top-level tabs. Offstage stops it painting on other tabs, while
-                // retaining the decoded image so returning to Systems cannot
-                // expose the theme background for a frame.
-                if (customBackgroundPath != null)
-                  Positioned.fill(
-                    child: TickerMode(
-                      enabled: _selectedTabIndex == AppTabs.systems,
-                      child: Offstage(
-                        offstage: _selectedTabIndex != AppTabs.systems,
-                        child: CustomMainMenuBackground(
-                          path: customBackgroundPath,
-                        ),
-                      ),
+            // Keep the Systems custom background mounted while switching
+            // top-level tabs. Offstage stops it painting on other tabs, while
+            // retaining the decoded image so returning to Systems cannot
+            // expose the theme background for a frame.
+            if (customBackgroundPath != null)
+              Positioned.fill(
+                child: TickerMode(
+                  enabled: _selectedTabIndex == AppTabs.systems,
+                  child: Offstage(
+                    offstage: _selectedTabIndex != AppTabs.systems,
+                    child: CustomMainMenuBackground(
+                      path: customBackgroundPath,
                     ),
                   ),
-
-                // Main Content Layer. The ancestor horizontal recognizer
-                // only wins when no nested horizontal control (carousel,
-                // PageView, slider...) claims the gesture, so touch tab
-                // switching does not steal those interactions. LB/RB continues
-                // to call the same cycle methods below.
-                Positioned.fill(
-                  child: MainMenuChromeLayout(
-                    baseClearance: 46.r,
-                    body: HorizontalSwipe(
-                      key: ValueKey('main-tab-swipe-$_selectedTabIndex'),
-                      onSwipeLeft: _navigateToNextTab,
-                      onSwipeRight: _navigateToPreviousTab,
-                      distanceThreshold: 64,
-                      velocityThreshold: 450,
-                      dragFeedback: true,
-                      child: _buildCurrentTabContent(),
-                    ),
-                    header:
-                        (configProvider.initialized ||
-                            !configProvider.isLoading)
-                        ? FixedHeader(
-                            selectedTabIndex: _selectedTabIndex,
-                            onTabSelected: _onTabSelected,
-                          )
-                        : const SizedBox.shrink(),
-                  ),
                 ),
+              ),
 
-                // Global Footer Placeholder.
-                Positioned(
-                  bottom: 0,
-                  left: 0,
-                  right: 0,
-                  child:
-                      configProvider.hasRomFolder &&
-                          !configProvider.isLoading &&
-                          !configProvider.isScanning
-                      ? _buildFooterForCurrentTab()
-                      : const SizedBox.shrink(),
+            // Main Content Layer. The ancestor horizontal recognizer
+            // only wins when no nested horizontal control (carousel,
+            // PageView, slider...) claims the gesture, so touch tab
+            // switching does not steal those interactions. LB/RB continues
+            // to call the same cycle methods below.
+            Positioned.fill(
+              child: MainMenuChromeLayout(
+                baseClearance: 46.r,
+                body: HorizontalSwipe(
+                  key: ValueKey('main-tab-swipe-$_selectedTabIndex'),
+                  onSwipeLeft: _navigateToNextTab,
+                  onSwipeRight: _navigateToPreviousTab,
+                  distanceThreshold: 64,
+                  velocityThreshold: 450,
+                  dragFeedback: true,
+                  child: _buildCurrentTabContent(),
                 ),
-              ],
+                header: showHeader
+                    ? FixedHeader(
+                        selectedTabIndex: _selectedTabIndex,
+                        onTabSelected: _onTabSelected,
+                      )
+                    : const SizedBox.shrink(),
+              ),
             ),
-          ),
-        );
-      },
+
+            // Global Footer Placeholder.
+            Positioned(
+              bottom: 0,
+              left: 0,
+              right: 0,
+              child: showFooter
+                  ? _buildFooterForCurrentTab()
+                  : const SizedBox.shrink(),
+            ),
+          ],
+        ),
+      ),
     );
   }
 

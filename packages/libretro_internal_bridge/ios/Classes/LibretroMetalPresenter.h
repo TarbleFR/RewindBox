@@ -3,6 +3,7 @@
 #import <QuartzCore/QuartzCore.h>
 
 #import "LibretroGeometry.h"
+#import "LibretroVideoConfig.h"
 
 #include "libretro.h"
 
@@ -44,12 +45,64 @@ NS_ASSUME_NONNULL_BEGIN
 /// the emulation thread, retained through outstanding command completions.
 @property(nonatomic, copy, nullable) void (^diagnosticHandler)(NSString *event);
 
+/// Optional raw pre-interpolation texture tap (used by RewindTranslation).
+/// Nil when inactive; invoked without blocking the emulation thread.
+@property(atomic, copy, nullable) void (^rawFrameTap)(id<MTLTexture> texture,
+                                                      unsigned width,
+                                                      unsigned height,
+                                                      BOOL flipped,
+                                                      NSArray<NSValue *> *mappings);
+
+/// LiveDebug telemetry generation (0 when inactive). Enables non-blocking GPU & `presentedTime` capture
+/// only while an authorized LiveDebug lease is active.
+@property(atomic, assign) uint64_t telemetryGeneration;
+
 - (nullable instancetype)initWithLayer:(CAMetalLayer *)layer;
 
 @property(nonatomic, readonly) id<MTLDevice> device;
+/// YES when the Metal 4 command path (iOS 26+ / MTLGPUFamilyMetal4) is active;
+/// NO on Metal 3 fallback (iOS 18-25, Simulator, or after fault recovery).
+@property(atomic, readonly) BOOL metal4Active;
+/// Thread-safe video presentation settings (OLED HDR/EDR, GBA color profile,
+/// color grading, 2D sharp scaling / MetalFX, opt-in Frame Interpolation).
+@property(atomic, assign) LibretroVideoSettings videoSettings;
+/// YES when the layer is currently configured for 16-bit RGBA16Float EDR.
+@property(atomic, readonly) BOOL hdrActive;
+/// Latest observed current EDR headroom of the active display (>= 1.0).
+@property(atomic, readonly) float currentEDRHeadroom;
+/// Main thread: updates active display EDR headroom and refresh capability
+/// (called on launch, screen move to/from external TV, and brightness changes).
+- (void)updateDisplayPotentialEDRHeadroom:(float)potentialHeadroom
+                       currentEDRHeadroom:(float)currentHeadroom
+                           maxRefreshRate:(NSInteger)maxRefreshRate
+                        onExternalDisplay:(BOOL)onExternalDisplay;
+/// YES when either MetalFX Frame Interpolation or VideoToolbox Low-Latency FI
+/// is available at runtime (iOS 26+).
+@property(nonatomic, readonly) BOOL frameInterpSupported;
+@property(nonatomic, readonly) BOOL metalFXFrameInterpSupported;
+@property(nonatomic, readonly) BOOL videoToolboxFrameInterpSupported;
+/// Any thread: bypasses Frame Interpolation during fast-forward or netplay.
+@property(atomic, assign) BOOL frameInterpBypassed;
+/// YES when the last presented frame emitted an interpolated midpoint frame.
+@property(atomic, readonly) BOOL frameInterpActive;
+/// Monotonic count of game drawables submitted for presentation (1 per frame
+/// normally, 2 per frame while Frame Interpolation emits an intermediate frame).
+@property(atomic, readonly) uint64_t presentedDrawableCount;
+/// Monotonic count of native frames for which Frame Interpolation emitted a
+/// paired 2-drawable presentation (real interpolated midpoint or 120 Hz hold).
+@property(atomic, readonly) uint64_t fiEmittedFrameCount;
+/// Diagnostic status of the last frame's interpolation path ("off",
+/// "active:metalfx_ios26", "active:videotoolbox_ios26", "bypass:thermal", ...).
+@property(atomic, copy, readonly) NSString *frameInterpStatus;
 /// Linear (YES) or nearest (NO) sampling when no preset is active; a preset
 /// uses its own filter.
 @property(atomic, assign) BOOL smooth;
+/// NO (the default): `smooth` decides for every screen. YES (Azahar and
+/// DeSmuME): a screen of the standard picture drawn smaller than its texels
+/// along both of its axes is sampled linearly whatever `smooth`, which then
+/// decides enlargements only. Nearest sampling would keep one internal-resolution
+/// pixel out of several and drop the others instead of averaging them.
+@property(atomic, assign) BOOL linearMinification;
 /// Display aspect of the whole core image (retro_game_geometry).
 @property(atomic, assign) float aspectRatio;
 @property(atomic, assign) unsigned rotation;
@@ -64,6 +117,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// Main thread: drawable size and screens in one locked update, so no frame
 /// mixes a new size with an old layout (rotation).
 - (void)setDrawableSize:(CGSize)size screens:(NSArray<LibretroPresenterScreen *> *)screens;
+
+/// Emulation thread, standard 3DS stacked 400x480 source. The smallest
+/// integer composition scale with 25% headroom for every drawn screen.
+/// Zero when layout is unknown or a shader needs the full-resolution source.
+- (unsigned)azaharCompositionScale;
 
 /// Where each screen was drawn for the last presented frame, normalized to
 /// the drawable (output) with its source and the rotation: input for touch
@@ -127,6 +185,46 @@ NS_ASSUME_NONNULL_BEGIN
 /// GPU memory held by the slang chains (diagnostics), bytes.
 @property(atomic, readonly) NSUInteger slangTextureBytes;
 
+/// MetalFX spatial upscaling (Build of 23 November 2026). Each screen's part
+/// of the frame is copied into a private texture, enlarged by its own
+/// MTLFXSpatialScaler towards the screen's place (LibretroMetalFXPolicy.h),
+/// then composed like the standard picture (rotation, format, touch mapping
+/// unchanged). Never combined with a shader: an active built-in preset or
+/// slang program draws as before. Scalers are built off the emulation
+/// thread; until one is ready its screen shows the standard picture.
+
+/// YES when this GPU offers MetalFX spatial upscaling (never in the
+/// Simulator or on the CI's paravirtual GPU).
+@property(nonatomic, readonly) BOOL metalFXSupported;
+/// Any thread; takes effect at the next draw. Ignored when unsupported.
+@property(atomic, assign) BOOL metalFXEnabled;
+/// Any thread. While YES (device hot, Low Power Mode) the standard picture is
+/// drawn and the MetalFX textures are released; the choice is kept.
+@property(atomic, assign) BOOL metalFXSuspended;
+/// Any thread. When YES (enabled strictly for GBA / mGBA), unlocks MetalFX
+/// Spatial output up to the actual screen viewport resolution (with automatic
+/// step-down fallback if MTLFXSpatialScaler rejects a high scale ratio).
+/// Default NO keeps the standard LIBRETRO_METALFX_MAX_FACTOR (3x) cap.
+@property(atomic, assign) BOOL metalFXFullScreenResolution;
+/// YES when the last frame drew at least one screen through MetalFX.
+@property(atomic, readonly) BOOL metalFXActive;
+/// Actual GPU output dimensions of the active MetalFX Spatial scaler for screen 0
+/// (0 when MetalFX Spatial did not draw on the last frame).
+@property(atomic, readonly) uint32_t metalFXOutputWidth;
+@property(atomic, readonly) uint32_t metalFXOutputHeight;
+/// Why the last frame with MetalFX enabled drew a screen without it
+/// (METALFX_PENDING, METALFX_RATIO, METALFX_CREATE, METALFX_MEMORY,
+/// METALFX_SCREENS); nil when every screen used it. Log and status only.
+@property(atomic, copy, readonly, nullable) NSString *metalFXFailureCode;
+/// GPU memory held by the MetalFX scalers' textures (diagnostics), bytes.
+@property(atomic, readonly) NSUInteger metalFXTextureBytes;
+/// Emulation thread, game paused: builds the scalers the last frame needs at
+/// once, then returns the median GPU time of the last frame drawn
+/// `iterations` times with MetalFX ("metalfx") and with the standard picture
+/// ("standard"), in milliseconds. nil when there is no frame, MetalFX is
+/// unsupported, a shader is active, or no screen can use it.
+- (nullable NSDictionary<NSString *, NSNumber *> *)measureMetalFXGPUTime:(NSUInteger)iterations;
+
 /// Median GPU time of the presenter's command buffers over the last 120
 /// frames, in milliseconds; 0 until measured.
 @property(atomic, readonly) double gpuMilliseconds;
@@ -147,6 +245,19 @@ NS_ASSUME_NONNULL_BEGIN
                        pitch:(size_t)pitch
                       format:(enum retro_pixel_format)format;
 
+/// Emulation thread, GET_CURRENT_SOFTWARE_FRAMEBUFFER: memory for the next
+/// RGB565 software frame of width x height (shared with the GPU, cached). A
+/// core that draws its frame there and hands the same pointer and pitch to
+/// presentSoftwareFrame has it copied into the upload texture by the GPU, in
+/// the command buffer that draws it: no copy on the emulation thread. Two
+/// buffers in turn; each is given again only once the GPU has read it.
+/// NULL without B5G6R5 textures or for another format; `pitch` receives the
+/// stride in bytes (the width's bytes rounded up to 64).
+- (nullable void *)softwareFramebufferWithWidth:(unsigned)width
+                                         height:(unsigned)height
+                                         format:(enum retro_pixel_format)format
+                                          pitch:(size_t *)pitch;
+
 /// `flipped` is YES for OpenGL frames whose origin is the bottom-left.
 /// `completion` runs once the GPU has finished reading the texture.
 - (void)presentTexture:(id<MTLTexture>)texture
@@ -163,6 +274,18 @@ NS_ASSUME_NONNULL_BEGIN
           bytesPerRow:(size_t)bytesPerRow
           pixelFormat:(MTLPixelFormat)pixelFormat;
 
+/// Same frame as presentPixels, in a Metal buffer that aliases the Vulkan
+/// read-back memory: copied into the upload texture on the GPU, in the
+/// command buffer that draws it (no CPU copy). `completion` runs exactly
+/// once, after that command buffer has completed or at once when the frame
+/// is dropped: the buffer may be written again from then on.
+- (void)presentBuffer:(id<MTLBuffer>)source
+                width:(unsigned)width
+               height:(unsigned)height
+          bytesPerRow:(size_t)bytesPerRow
+          pixelFormat:(MTLPixelFormat)pixelFormat
+           completion:(dispatch_block_t)completion;
+
 /// Draws the last frame again with the current screens, format and preset
 /// (paused game, rotation, menu changes). Emulation thread, only while the
 /// application is active. Returns NO when no frame is kept. `completion` as
@@ -175,8 +298,18 @@ NS_ASSUME_NONNULL_BEGIN
 /// the session must hold its GL frame semaphore while re-presenting it.
 @property(atomic, readonly) BOOL lastFrameIsSharedTexture;
 
+/// Emulation thread. Releases the upload textures that do not hold the kept
+/// frame (frames now arrive as the core's own textures); a later uploaded
+/// frame recreates them. Returns the bytes released.
+- (NSUInteger)releaseIdleUploadTextures;
+
 /// Clears the layer, for instance while content is loading.
 - (void)presentBlack;
+
+/// Idempotent teardown: drains async MetalFX builds, waits for in-flight
+/// Metal 4/Metal 3 frames and feedback handlers, restores dispatch semaphores
+/// and releases residency sets & GPU objects before CAMetalLayer dismissal.
+- (void)shutdown;
 
 @end
 

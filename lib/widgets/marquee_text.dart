@@ -9,6 +9,9 @@ class MarqueeText extends StatelessWidget {
   final TextAlign? textAlign;
   final double? height;
 
+  static final Map<int, double> _lineHeightCache = <int, double>{};
+  static const int _maxLineHeightCacheEntries = 64;
+
   const MarqueeText({
     super.key,
     required this.text,
@@ -18,9 +21,65 @@ class MarqueeText extends StatelessWidget {
     this.height,
   });
 
+  static double _cachedLineHeight(
+    TextStyle style,
+    TextScaler textScaler,
+  ) {
+    final key = Object.hash(
+      style.fontFamily,
+      style.fontSize,
+      style.fontWeight,
+      style.height,
+      textScaler,
+    );
+    final cached = _lineHeightCache[key];
+    if (cached != null) return cached;
+    final painter = TextPainter(
+      text: TextSpan(text: 'Ag', style: style),
+      maxLines: 1,
+      textDirection: TextDirection.ltr,
+      textScaler: textScaler,
+    )..layout(maxWidth: double.infinity);
+    final measured = painter.size.height;
+    painter.dispose();
+    if (_lineHeightCache.length >= _maxLineHeightCacheEntries) {
+      _lineHeightCache.clear();
+    }
+    _lineHeightCache[key] = measured;
+    return measured;
+  }
+
   @override
   Widget build(BuildContext context) {
     final effectiveStyle = style ?? DefaultTextStyle.of(context).style;
+    final textScaler = MediaQuery.textScalerOf(context);
+
+    // Fast path for unselected rows: never scrolls, so avoid LayoutBuilder and
+    // per-item full-string TextPainter layout on every visible list row.
+    if (!isActive) {
+      final double contentHeight;
+      if (height != null) {
+        contentHeight = height!;
+      } else {
+        final textHeight = _cachedLineHeight(effectiveStyle, textScaler);
+        final descenderGuard = (effectiveStyle.fontSize ?? textHeight) * 0.2;
+        contentHeight = textHeight + descenderGuard;
+      }
+      return SizedBox(
+        width: double.infinity,
+        height: contentHeight,
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: Text(
+            text,
+            style: effectiveStyle,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: textAlign,
+          ),
+        ),
+      );
+    }
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -30,10 +89,12 @@ class MarqueeText extends StatelessWidget {
           text: TextSpan(text: text, style: effectiveStyle),
           maxLines: 1,
           textDirection: TextDirection.ltr,
+          textScaler: textScaler,
         )..layout(maxWidth: double.infinity);
 
         final bool overflows = textPainter.size.width > constraints.maxWidth;
         final double textHeight = textPainter.size.height;
+        textPainter.dispose();
         // Some display fonts draw descenders (y, g, p) below their reported
         // metric line height. The Marquee branch below scrolls inside a
         // ListView, which clips to this box, so a box sized to exactly
@@ -47,22 +108,24 @@ class MarqueeText extends StatelessWidget {
         return SizedBox(
           width: double.infinity,
           height: contentHeight,
-          child: (overflows && isActive)
-              ? Marquee(
-                  text: text,
-                  style: effectiveStyle,
-                  scrollAxis: Axis.horizontal,
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  blankSpace:
-                      24.r, // Space between the end and the start of the text
-                  velocity: 50.0, // Smooth scrolling speed
-                  pauseAfterRound: const Duration(
-                    seconds: 3,
-                  ), // Pause at the end of each round
-                  accelerationDuration: const Duration(seconds: 1),
-                  accelerationCurve: Curves.linear,
-                  decelerationDuration: const Duration(milliseconds: 500),
-                  decelerationCurve: Curves.easeOut,
+          child: overflows
+              ? RepaintBoundary(
+                  child: Marquee(
+                    text: text,
+                    style: effectiveStyle,
+                    scrollAxis: Axis.horizontal,
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    blankSpace:
+                        24.r, // Space between the end and the start of the text
+                    velocity: 50.0, // Smooth scrolling speed
+                    pauseAfterRound: const Duration(
+                      seconds: 3,
+                    ), // Pause at the end of each round
+                    accelerationDuration: const Duration(seconds: 1),
+                    accelerationCurve: Curves.linear,
+                    decelerationDuration: const Duration(milliseconds: 500),
+                    decelerationCurve: Curves.easeOut,
+                  ),
                 )
               : Align(
                   alignment: Alignment.centerLeft,

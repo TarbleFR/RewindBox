@@ -115,4 +115,19 @@ void main() {
     expect(RetroAchievementsCapabilities.forEngine('libretro', system: 'ps3', core: 'mgba'), unsupported);
     expect(RetroAchievementsCapabilities.forEngine('armsx2', system: 'ps3'), unsupported);
   });
+
+  test('Beetle Metal supports PS1 titles only, never a system menu', () {
+    expect(RetroAchievementsCapabilities.forEngine('beetle_metal', system: 'ps1'), supported);
+    expect(RetroAchievementsCapabilities.forEngine('beetle_metal', system: 'ps1', systemMenu: true), unsupported);
+    expect(RetroAchievementsCapabilities.forEngine('beetle_metal', system: 'ps2'), unsupported);
+    expect(RetroAchievementsCapabilities.forEngine('beetle_metal', system: 'psp'), unsupported);
+  });
+
+  test('DeSmuME Metal supports Nintendo DS titles only, never a system menu', () {
+    expect(RetroAchievementsCapabilities.forEngine('desmume_metal', system: 'ds'), supported);
+    expect(RetroAchievementsCapabilities.forEngine('desmume_metal', system: 'nds'), supported);
+    expect(RetroAchievementsCapabilities.forEngine('desmume_metal', system: 'ds', systemMenu: true), unsupported);
+    expect(RetroAchievementsCapabilities.forEngine('desmume_metal', system: '3ds'), unsupported);
+    expect(RetroAchievementsCapabilities.forEngine('desmume_metal', system: 'gba'), unsupported);
+  });
 }

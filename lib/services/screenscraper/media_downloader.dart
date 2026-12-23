@@ -10,6 +10,7 @@ import 'rom_hasher.dart';
 import 'media_placeholder.dart';
 import 'media_resolver.dart';
 import 'screenscraper_client.dart';
+import '../nintendo_eshop_catalogue.dart';
 
 /// Media asset downloader for ScreenScraper.
 ///
@@ -98,12 +99,19 @@ class ScreenscraperMediaDownloader {
         }
       }
 
-      final response = await ScreenscraperClient.httpGetWithRetry(
-        Uri.parse(url),
-        timeout: const Duration(seconds: 60),
-        maxRetries: 2,
-        maxDailyRequests: maxDailyRequests,
-      );
+      final uri = Uri.parse(url);
+      // Pictures from Nintendo's catalogues and the publisher entries are
+      // fetched directly, never through ScreenScraper's client and quota.
+      final publisherMedia = uri.scheme == 'https' &&
+          NintendoEshopCatalogue.pictureHosts.contains(uri.host);
+      final response = publisherMedia
+          ? await NintendoEshopCatalogue.fetchPicture(uri)
+          : await ScreenscraperClient.httpGetWithRetry(
+              uri,
+              timeout: const Duration(seconds: 60),
+              maxRetries: 2,
+              maxDailyRequests: maxDailyRequests,
+            );
       if (response.statusCode != 200) {
         _log.e('Error downloading media (${response.statusCode}): $url');
         return (success: false, wasExisting: false, replaced: false);

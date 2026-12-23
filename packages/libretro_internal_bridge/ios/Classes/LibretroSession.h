@@ -21,6 +21,19 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, copy) NSDictionary<NSString *, NSString *> *optionDefaults;
 /// Interpreter settings forced while cores cannot use JIT.
 @property(nonatomic, copy) NSDictionary<NSString *, NSString *> *noJitOverrides;
+/// Session settings that select the core's code generator, applied only when
+/// the core accepted RewindBox's JIT interface for this session
+/// (LibretroJitInstallIntoLibrary); empty for cores that switch by
+/// themselves.
+@property(nonatomic, copy) NSDictionary<NSString *, NSString *> *jitOverrides;
+/// YES for a core RewindBox builds with its JIT interface: a session that
+/// starts without it says so once (jitInterpreterNotice).
+@property(nonatomic, assign) BOOL jitExpected;
+/// For such a core: the outcome of the libretro JIT preparation that ran
+/// before this launch, as RewindBox's Flutter side saw it ("code: message",
+/// e.g. "RB_JIT_VPN localdevvpn_route_probe_timeout: ..."); empty when it
+/// succeeded or never ran. Journaled when the core starts without its JIT.
+@property(nonatomic, copy) NSString *jitPreparation;
 /// Curated, translated settings: [{key, label, values: [{value, label}]}].
 @property(nonatomic, copy) NSArray<NSDictionary *> *coreSettings;
 @property(nonatomic, assign) BOOL achievementsAllowed;
@@ -62,6 +75,13 @@ NS_ASSUME_NONNULL_BEGIN
 /// Internal resolution rules (Dart `LibretroResolution.nativeRules()`, see
 /// LibretroResolutionRules); empty: the core's resolution is not offered.
 @property(nonatomic, copy) NSDictionary *resolutionRules;
+/// Optional RetroArch-compatible Netplay configuration (host/client/spectator)
+/// passed by Flutter when launching directly into or creating a room.
+@property(nonatomic, copy, nullable) NSDictionary *netplayConfig;
+/// Initial visibility of the in-game Netplay shortcut button beside the menu
+/// button (synced with NSUserDefaults `libretro.netplayButtonHidden`).
+@property(nonatomic, assign) BOOL hasNetplayButtonHiddenPreference;
+@property(nonatomic, assign) BOOL netplayButtonHidden;
 @end
 
 /// One embedded game: core host on its own emulation thread, presentation,

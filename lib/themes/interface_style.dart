@@ -58,22 +58,22 @@ enum FocusIndicatorStyle { ring, glow, ringGlow }
 @immutable
 class InterfaceStyleSettings {
   const InterfaceStyleSettings({
-    this.style = InterfaceStyle.liquidGlass,
-    this.tabBarStyle = TabBarStyle.floating,
-    this.tabIndicator = TabIndicatorStyle.lens,
+    this.style = InterfaceStyle.neoStation,
+    this.tabBarStyle = TabBarStyle.classic,
+    this.tabIndicator = TabIndicatorStyle.solid,
     this.tabIconSize = TabIconSize.medium,
     this.tabLabels = TabLabelMode.hidden,
     this.tabEffectIntensity = 0.5,
-    this.glassIntensity = 0.5,
-    this.transparency = 0.5,
-    this.blur = 0.5,
+    this.glassIntensity = 0.35,
+    this.transparency = 0.3,
+    this.blur = 0.0,
     this.tint = GlassTint.neutral,
-    this.contrast = 0.5,
+    this.contrast = 0.55,
     this.cornerRadius = 0.5,
     this.density = InterfaceDensity.regular,
-    this.depth = 0.5,
+    this.depth = 0.3,
     this.motion = MotionLevel.full,
-    this.showTabBumpers = false,
+    this.showTabBumpers = true,
     this.showClock = true,
     this.showNotifications = true,
     this.showDeviceBattery = true,
@@ -82,10 +82,27 @@ class InterfaceStyleSettings {
     this.focusIndicator = FocusIndicatorStyle.ring,
     this.showSideMenuPanel = false,
     this.showSystemBubbles = true,
+    this.showSystemTitles = true,
   });
 
-  static const int schemaVersion = 2;
+  static const int schemaVersion = 3;
   static const InterfaceStyleSettings defaults = InterfaceStyleSettings();
+
+  /// Styles offered in Settings › Themes › User interface.
+  static const List<InterfaceStyle> selectableStyles = [
+    InterfaceStyle.liquidGlass,
+    InterfaceStyle.classic,
+    InterfaceStyle.minimal,
+    InterfaceStyle.neoStation,
+  ];
+
+  /// Tab selection indicators offered in Settings › Themes › User interface.
+  static const List<TabIndicatorStyle> selectableTabIndicators = [
+    TabIndicatorStyle.lens,
+    TabIndicatorStyle.pill,
+    TabIndicatorStyle.underline,
+    TabIndicatorStyle.solid,
+  ];
 
   final InterfaceStyle style;
   final TabBarStyle tabBarStyle;
@@ -137,6 +154,13 @@ class InterfaceStyleSettings {
   /// the artwork sits directly on the menu background and only a discreet
   /// marker follows the selection. Other menus keep their bubbles either way.
   final bool showSystemBubbles;
+
+  /// Console name displayed at the bottom of main-menu system cards. Off,
+  /// system cards hide their bottom label/footer (including the classic card
+  /// logo footer and carousel name strip, and the Glacier text scrim), falling
+  /// back to a centered logo only when a card has no artwork; the recent-game
+  /// card keeps its title and screen readers still announce the system name.
+  final bool showSystemTitles;
 
   /// A general style sets its surfaces, its navigation bar and its motion;
   /// labels, icon size, density, tint, colours and the status pill are kept.
@@ -252,6 +276,7 @@ class InterfaceStyleSettings {
     FocusIndicatorStyle? focusIndicator,
     bool? showSideMenuPanel,
     bool? showSystemBubbles,
+    bool? showSystemTitles,
   }) => InterfaceStyleSettings(
     style: style ?? this.style,
     tabBarStyle: tabBarStyle ?? this.tabBarStyle,
@@ -277,6 +302,7 @@ class InterfaceStyleSettings {
     focusIndicator: focusIndicator ?? this.focusIndicator,
     showSideMenuPanel: showSideMenuPanel ?? this.showSideMenuPanel,
     showSystemBubbles: showSystemBubbles ?? this.showSystemBubbles,
+    showSystemTitles: showSystemTitles ?? this.showSystemTitles,
   );
 
   Map<String, Object> toJson() => <String, Object>{
@@ -305,6 +331,7 @@ class InterfaceStyleSettings {
     'focusIndicator': focusIndicator.name,
     'showSideMenuPanel': showSideMenuPanel,
     'showSystemBubbles': showSystemBubbles,
+    'showSystemTitles': showSystemTitles,
   };
 
   String encode() => jsonEncode(toJson());
@@ -334,27 +361,62 @@ class InterfaceStyleSettings {
     }
 
     const d = defaults;
+    final rawVersion = json['v'];
+    final version = rawVersion is int ? rawVersion : 0;
+    final parsedStyle = pick('style', InterfaceStyle.values, d.style);
+    final parsedTabBarStyle = pick(
+      'tabBarStyle',
+      TabBarStyle.values,
+      d.tabBarStyle,
+    );
+    final parsedTabIndicator = pick(
+      'tabIndicator',
+      TabIndicatorStyle.values,
+      d.tabIndicator,
+    );
+    final parsedBumpers = flag('showTabBumpers', d.showTabBumpers);
+    // Migrate untouched pre-v3 default Liquid Glass HUD preferences and
+    // retired RewindBox Glacier preferences to the standard NeoStation look
+    // while preserving every personal toggle (clock, batteries, accent,
+    // density, bubbles, titles, side panel…).
+    final migrateLegacyDefaultHud =
+        version < schemaVersion &&
+        parsedStyle == InterfaceStyle.liquidGlass &&
+        parsedTabBarStyle == TabBarStyle.floating &&
+        parsedTabIndicator == TabIndicatorStyle.lens &&
+        !parsedBumpers;
+    final migrateRetiredGlacier = parsedStyle == InterfaceStyle.glacier;
+    final resetHudToDefaults =
+        migrateLegacyDefaultHud || migrateRetiredGlacier;
+    final effectiveTabIndicator =
+        (resetHudToDefaults || parsedTabIndicator == TabIndicatorStyle.glacier)
+        ? d.tabIndicator
+        : parsedTabIndicator;
     return InterfaceStyleSettings(
-      style: pick('style', InterfaceStyle.values, d.style),
-      tabBarStyle: pick('tabBarStyle', TabBarStyle.values, d.tabBarStyle),
-      tabIndicator: pick(
-        'tabIndicator',
-        TabIndicatorStyle.values,
-        d.tabIndicator,
-      ),
+      style: resetHudToDefaults ? d.style : parsedStyle,
+      tabBarStyle: resetHudToDefaults ? d.tabBarStyle : parsedTabBarStyle,
+      tabIndicator: effectiveTabIndicator,
       tabIconSize: pick('tabIconSize', TabIconSize.values, d.tabIconSize),
-      tabLabels: pick('tabLabels', TabLabelMode.values, d.tabLabels),
+      tabLabels: migrateRetiredGlacier
+          ? d.tabLabels
+          : pick('tabLabels', TabLabelMode.values, d.tabLabels),
       tabEffectIntensity: fraction('tabEffectIntensity', d.tabEffectIntensity),
-      glassIntensity: fraction('glassIntensity', d.glassIntensity),
-      transparency: fraction('transparency', d.transparency),
-      blur: fraction('blur', d.blur),
+      glassIntensity: resetHudToDefaults
+          ? d.glassIntensity
+          : fraction('glassIntensity', d.glassIntensity),
+      transparency: resetHudToDefaults
+          ? d.transparency
+          : fraction('transparency', d.transparency),
+      blur: resetHudToDefaults ? d.blur : fraction('blur', d.blur),
       tint: pick('tint', GlassTint.values, d.tint),
-      contrast: fraction('contrast', d.contrast),
+      contrast: resetHudToDefaults
+          ? d.contrast
+          : fraction('contrast', d.contrast),
       cornerRadius: fraction('cornerRadius', d.cornerRadius),
       density: pick('density', InterfaceDensity.values, d.density),
-      depth: fraction('depth', d.depth),
+      depth: resetHudToDefaults ? d.depth : fraction('depth', d.depth),
       motion: pick('motion', MotionLevel.values, d.motion),
-      showTabBumpers: flag('showTabBumpers', d.showTabBumpers),
+      showTabBumpers: resetHudToDefaults ? d.showTabBumpers : parsedBumpers,
       showClock: flag('showClock', d.showClock),
       showNotifications: flag('showNotifications', d.showNotifications),
       showDeviceBattery: flag('showDeviceBattery', d.showDeviceBattery),
@@ -370,6 +432,7 @@ class InterfaceStyleSettings {
       ),
       showSideMenuPanel: flag('showSideMenuPanel', d.showSideMenuPanel),
       showSystemBubbles: flag('showSystemBubbles', d.showSystemBubbles),
+      showSystemTitles: flag('showSystemTitles', d.showSystemTitles),
     );
   }
 
@@ -409,7 +472,8 @@ class InterfaceStyleSettings {
       other.accent == accent &&
       other.focusIndicator == focusIndicator &&
       other.showSideMenuPanel == showSideMenuPanel &&
-      other.showSystemBubbles == showSystemBubbles;
+      other.showSystemBubbles == showSystemBubbles &&
+      other.showSystemTitles == showSystemTitles;
 
   @override
   int get hashCode => Object.hashAll([
@@ -437,6 +501,7 @@ class InterfaceStyleSettings {
     focusIndicator,
     showSideMenuPanel,
     showSystemBubbles,
+    showSystemTitles,
   ]);
 
   @override

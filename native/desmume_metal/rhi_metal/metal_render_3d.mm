@@ -1,0 +1,2182 @@
+// Copyright 2026 RewindBox
+// Licensed under GPLv3 or any later version.
+//
+// Native Apple Metal 4 Hardware 3D Renderer for Nintendo DS (`MetalRender3D : public Render3D`),
+// with automatic Metal 3 fallback on iOS 18..25 and zero-copy UMA readback into GPUEngineA.
+
+#import "metal_render_3d.h"
+#include "rhi_metal/metal_direct_2d3d.h"
+
+#define BOOL desmume_BOOL
+#include "GPU.h"
+#include "MMU.h"
+#include "NDSSystem.h"
+#include "gfx3d.h"
+#include "texcache.h"
+#ifdef REWINDBOX_PERF
+#include "utils/rb_perf.h"
+#endif
+#undef BOOL
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstddef>
+#include <cstring>
+#include <mutex>
+#include <unordered_map>
+#include <vector>
+
+namespace DesmumeMetal {
+
+namespace {
+
+// Exact 32-byte 16-byte-aligned vertex layout matching MSL Nds3DVertex with zero implicit padding.
+struct alignas(16) Nds3DVertex {
+    float position[4];   // offset  0 (MSL float4)
+    float texCoord[2];   // offset 16 (MSL float2, pre-normalized)
+    uint32_t colorRgba8; // offset 24 (MSL uchar4: R=bits 0..7, G=8..15, B=16..23, A=24..31)
+    uint32_t polyFlags;  // offset 28 (MSL uint)
+};
+static_assert(sizeof(Nds3DVertex) == 32, "Nds3DVertex must match MSL 32-byte stride");
+static_assert(offsetof(Nds3DVertex, texCoord) == 16, "Nds3DVertex.texCoord offset");
+static_assert(offsetof(Nds3DVertex, colorRgba8) == 24, "Nds3DVertex.colorRgba8 offset");
+static_assert(offsetof(Nds3DVertex, polyFlags) == 28, "Nds3DVertex.polyFlags offset");
+
+struct alignas(16) Nds3DFrameUniforms {
+    uint32_t enableTexturing;
+    uint32_t enableAlphaTest;
+    uint32_t enableFog;
+    uint32_t enableFogAlphaOnly;
+    uint32_t enableEdgeMark;
+    uint32_t shadingMode;
+    uint32_t useWBuffer;
+    uint32_t clearPolyID;
+    float alphaTestRef;
+    float clearDepth;
+    float fogOffset;
+    float fogStep;
+    uint32_t fbWidth;
+    uint32_t fbHeight;
+    uint32_t texSmoothing;
+    uint32_t write5551;
+    float fogColor[4];
+    float toonTable[32][4];
+    float edgeColor[8][4];
+    float fogDensity[32];
+};
+static_assert(sizeof(Nds3DFrameUniforms) == 848, "Nds3DFrameUniforms must match MSL layout");
+
+struct DrawBatch {
+    uint32_t firstVertex = 0;
+    uint32_t vertexCount = 0;
+    id<MTLTexture> texture = nil;
+    uint32_t viewportVal = 0;
+    uint8_t cullMode = 3; // 0=both, 1=front, 2=back, 3=none
+    uint8_t polyID = 0;   // 0..63 (used for stencil polyID & shadow mask/render distinction)
+    bool isShadow = false;
+    bool isTranslucent = false; // DS translucent pass membership (stencil bit 0x40)
+    bool blend = false;         // Color blending enabled (isTranslucent && alphaBlendGlobal)
+    bool depthEqual = false;
+    bool depthWrite = true;
+    bool wireframe = false;
+    bool noDiscard = false;
+};
+
+struct CachedMetalTex {
+    id<MTLTexture> texture = nil;
+    id<MTLTexture> altTexture = nil;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t scale = 1;
+    uint64_t lastUsedFrame = 0;
+    bool isOpaque = false;
+};
+
+class MetalRender3D;
+static MetalRender3D* gActiveRender3D = nullptr;
+static void EnsureMetal3DCpuReadbackBridge();
+
+static MetalRuntime* gRuntime = nullptr;
+static id<MTLLibrary> gLibrary = nil;
+static id<MTLBinaryArchive> gArchive = nil;
+static std::mutex gSettingsMutex;
+static Metal3DSettings gSettings{};
+static std::atomic<uint32_t> gLastPolyCount{0};
+static std::atomic<bool> gPressureFlush{false};
+static std::atomic<uint64_t> gMetalDisplayToken{1};
+
+static inline void Unpack555ToFloat4(u16 c, float out[4], float alpha = 1.0f) {
+    out[0] = float((c >> 0) & 0x1F) / 31.0f;
+    out[1] = float((c >> 5) & 0x1F) / 31.0f;
+    out[2] = float((c >> 10) & 0x1F) / 31.0f;
+    out[3] = alpha;
+}
+
+class MetalRender3D : public Render3D {
+public:
+    MetalRender3D() : Render3D() {
+        _deviceInfo.renderID = RENDERID_METAL;
+        _deviceInfo.renderName = "Apple Metal 4";
+        _deviceInfo.isTexturingSupported = true;
+        _deviceInfo.isEdgeMarkSupported = true;
+        _deviceInfo.isFogSupported = true;
+        _deviceInfo.isTextureSmoothingSupported = true;
+        _deviceInfo.maxAnisotropy = 1.0f;
+        _deviceInfo.maxSamples = 1;
+
+        _internalRenderingFormat = NDSColorFormat_BGR888_Rev;
+        _outputFormat = NDSColorFormat_BGR888_Rev;
+
+        EnsurePipelines();
+        EnsureTargets(_framebufferWidth, _framebufferHeight);
+        gActiveRender3D = this;
+        gRbMetalEnsureCpuReadbackFn = &EnsureMetal3DCpuReadbackBridge;
+        gRbMetalDirect2D3D.rendererReady = 0;
+    }
+
+    ~MetalRender3D() {
+        if (gActiveRender3D == this) {
+            gActiveRender3D = nullptr;
+            gRbMetalEnsureCpuReadbackFn = nullptr;
+        }
+        gRbMetalDirect2D3D.rendererReady = 0;
+        if (gRuntime) gRuntime->WaitIdle();
+        ReleaseTextureCache();
+        ReleaseTargets();
+        for (int i = 0; i < 2; ++i) {
+            if (vertexBuf_[i] && gRuntime) gRuntime->UntrackAndDeferRelease(vertexBuf_[i]);
+            if (clearColorTex_[i] && gRuntime) gRuntime->UntrackAndDeferRelease(clearColorTex_[i]);
+            if (clearDepthTex_[i] && gRuntime) gRuntime->UntrackAndDeferRelease(clearDepthTex_[i]);
+            if (clearFogTex_[i] && gRuntime) gRuntime->UntrackAndDeferRelease(clearFogTex_[i]);
+        }
+        if (whiteTex_ && gRuntime) gRuntime->UntrackAndDeferRelease(whiteTex_);
+    }
+
+    Metal3DDirectOutput GetDirectOutput() const {
+        Metal3DDirectOutput out{};
+        if (!hasValidDisp_) return out;
+        const uint32_t s = dispSlot_ & 1u;
+        id<MTLTexture> tex = (slotUsedPostTex_[s] && postColorTex_[s]) ? postColorTex_[s] : colorTex_[s];
+        if (!tex || targetW_ == 0 || targetH_ == 0) return out;
+        out.colorTex = tex;
+        out.width = uint32_t(targetW_);
+        out.height = uint32_t(targetH_);
+        out.slot = int32_t(s);
+        out.readyEventVal = slotReadyEventVal_[s];
+        return out;
+    }
+
+    void EnsureCpuReadbackForActiveSlot() {
+        const uint32_t targetSlot = pendingFinish_ ? drawSlot_ : dispSlot_;
+        EnsureCpuReadbackForSlot(targetSlot);
+    }
+
+    void EnsureCpuReadbackForSlot(uint32_t slot) {
+        slot &= 1u;
+        cpuReadbackCooldown_ = 4u;
+        if (!gRuntime || !gRuntime->Device() || targetW_ == 0 || targetH_ == 0) return;
+        // Fast path: the GPU 3D submission already encoded a CPU copy into outColor8888Buf_[slot].
+        // When pendingFinish_ is true, RenderFinish() immediately following will synchronize and
+        // record wait3d; otherwise wait here if the slot is still in flight.
+        if (slotHasCpuCopy_[slot] && outColor8888Buf_[slot]) {
+            if (!pendingFinish_ && slotSeq_[slot] > 0 && !gRuntime->Is3DComplete(slotSeq_[slot])) {
+#ifdef REWINDBOX_PERF
+                const u64 t0 = rb_perf_now();
+#endif
+                gRuntime->Wait3D(slotSeq_[slot], 250u);
+#ifdef REWINDBOX_PERF
+                rb_perf.wait3d += rb_perf_now() - t0;
+#endif
+            }
+            return;
+        }
+        if (slotSeq_[slot] > 0 && !gRuntime->Is3DComplete(slotSeq_[slot])) {
+#ifdef REWINDBOX_PERF
+            const u64 t0 = rb_perf_now();
+#endif
+            gRuntime->Wait3D(slotSeq_[slot], 250u);
+#ifdef REWINDBOX_PERF
+            rb_perf.wait3d += rb_perf_now() - t0;
+#endif
+        }
+        id<MTLTexture> srcTex = (slotUsedPostTex_[slot] && postColorTex_[slot]) ? postColorTex_[slot] : colorTex_[slot];
+        if (!srcTex) return;
+        EnsureOut8888Buffer(slot);
+        id<MTLBuffer> dstBuf = outColor8888Buf_[slot];
+        if (!dstBuf || !postCopyFastPso_) return;
+
+        Nds3DFrameUniforms copyU{};
+        copyU.fbWidth = uint32_t(targetW_);
+        copyU.fbHeight = uint32_t(targetH_);
+        copyU.write5551 = 0u;
+
+        @autoreleasepool {
+            Frame3DPacket pkt = gRuntime->Begin3DFrame(slot, @"DesmumeMetal.3D.CpuFallbackCopy");
+            UniformSlice uSlice = gRuntime->Alloc3DUniform(slot, sizeof(copyU));
+            if (uSlice.cpuPtr) {
+                std::memcpy(uSlice.cpuPtr, &copyU, sizeof(copyU));
+            }
+            const size_t xGroups = ((targetW_ + 3u) / 4u + 15u) / 16u;
+            const size_t yGroups = (targetH_ + 15u) / 16u;
+#if DM_HAS_METAL4_SDK
+            if (pkt.useMetal4 && pkt.m4CmdBuf && uSlice.cpuPtr) {
+                if (@available(iOS 26.0, *)) {
+                    id<MTL4ComputeCommandEncoder> cenc =
+                        [static_cast<id<MTL4CommandBuffer>>(pkt.m4CmdBuf) computeCommandEncoder];
+                    if (cenc) {
+                        cenc.label = @"DesmumeMetal.3D.FallbackCopy4";
+                        id<MTL4ArgumentTable> tc = pkt.m4ArgTableC;
+                        [cenc setArgumentTable:tc];
+                        [cenc setComputePipelineState:postCopyFastPso_];
+                        [tc setTexture:srcTex.gpuResourceID atIndex:0];
+                        [tc setAddress:dstBuf.gpuAddress atIndex:0];
+                        [tc setAddress:dstBuf.gpuAddress atIndex:1];
+                        [tc setAddress:uSlice.gpuAddress atIndex:2];
+                        [cenc dispatchThreadgroups:MTLSizeMake(xGroups, yGroups, 1)
+                             threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+                        [cenc endEncoding];
+                    }
+                    uint64_t readyVal = 0;
+                    gRuntime->Commit3DFrame(pkt, &readyVal);
+                    slotSeq_[slot] = pkt.seq;
+                    slotReadyEventVal_[slot] = readyVal;
+#ifdef REWINDBOX_PERF
+                    const u64 t1 = rb_perf_now();
+#endif
+                    gRuntime->Wait3D(pkt.seq, 250u);
+#ifdef REWINDBOX_PERF
+                    rb_perf.wait3d += rb_perf_now() - t1;
+#endif
+                    slotHasCpuCopy_[slot] = true;
+                    return;
+                }
+            }
+#endif
+            if (pkt.m3CmdBuf) {
+                id<MTLComputeCommandEncoder> cenc = [pkt.m3CmdBuf computeCommandEncoder];
+                if (cenc) {
+                    cenc.label = @"DesmumeMetal.3D.FallbackCopy3";
+                    [cenc setComputePipelineState:postCopyFastPso_];
+                    [cenc setTexture:srcTex atIndex:0];
+                    [cenc setBuffer:dstBuf offset:0 atIndex:0];
+                    [cenc setBuffer:dstBuf offset:0 atIndex:1];
+                    [cenc setBytes:&copyU length:sizeof(copyU) atIndex:2];
+                    [cenc dispatchThreadgroups:MTLSizeMake(xGroups, yGroups, 1)
+                         threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+                    [cenc endEncoding];
+                }
+                uint64_t readyVal = 0;
+                gRuntime->Commit3DFrame(pkt, &readyVal);
+                slotSeq_[slot] = pkt.seq;
+                slotReadyEventVal_[slot] = readyVal;
+#ifdef REWINDBOX_PERF
+                const u64 t1 = rb_perf_now();
+#endif
+                gRuntime->Wait3D(pkt.seq, 250u);
+#ifdef REWINDBOX_PERF
+                rb_perf.wait3d += rb_perf_now() - t1;
+#endif
+                slotHasCpuCopy_[slot] = true;
+            }
+        }
+    }
+
+    ClipperMode GetPreferredPolygonClippingMode() const override {
+        return ClipperMode_FullColorInterpolate;
+    }
+
+    NDSColorFormat RequestColorFormat(NDSColorFormat colorFormat) override {
+        // Keep full 32-bit RGBA8888 internally and externally for crisp Metal 4 composition.
+        _internalRenderingFormat = NDSColorFormat_BGR888_Rev;
+        _outputFormat = (colorFormat == NDSColorFormat_BGR555_Rev)
+                            ? NDSColorFormat_BGR666_Rev
+                            : NDSColorFormat_BGR888_Rev;
+        return _outputFormat;
+    }
+
+    FragmentColor* GetFramebuffer() override {
+        if (_outputFormat == NDSColorFormat_BGR888_Rev) {
+            if (!slotHasCpuCopy_[dispSlot_] || !outColor8888Buf_[dispSlot_]) {
+                EnsureCpuReadbackForSlot(dispSlot_);
+            }
+            if (outColor8888Buf_[dispSlot_]) {
+                return reinterpret_cast<FragmentColor*>(outColor8888Buf_[dispSlot_].contents);
+            }
+        }
+        return Render3D::GetFramebuffer();
+    }
+
+    u64 GetDisplayCacheToken() const override {
+        if (_outputFormat != NDSColorFormat_BGR888_Rev || !hasValidDisp_ ||
+            !slotHasCpuCopy_[dispSlot_] || !outColor8888Buf_[dispSlot_]) {
+            return 0;
+        }
+        if (pendingFinish_ && drawSlot_ == dispSlot_) {
+            return 0;
+        }
+        return slotToken_[dispSlot_];
+    }
+
+    bool BeginFrame3D(const bool willDisplayCapture) override {
+        asyncFrameCounter_++;
+        if (willDisplayCapture) {
+            lastCaptureFrame_ = asyncFrameCounter_;
+        }
+        displayDeferred_ = false;
+
+        // GPU-Direct 2D+3D / GPU-Direct DISPCAPCNT path: hand over the private 3D render target to
+        // MetalPresenter immediately with 0 ms CPU wait and 0-frame 3D deferral lag (GPU-to-GPU sync).
+        if ((gRbMetalDirect2D3D.engine[0].eligible || gRbMetalDirect2D3D.captureActive) &&
+            !willDisplayCapture &&
+            _outputFormat == NDSColorFormat_BGR888_Rev &&
+            (colorTex_[0] != nil || colorTex_[1] != nil)) {
+            if (pendingFinish_) {
+                pendingFinish_ = false;
+                dispSlot_ = drawSlot_;
+                hasValidDisp_ = (colorTex_[dispSlot_] != nil);
+                dispShown_ = true;
+                slotToken_[dispSlot_] = hasValidDisp_
+                    ? gMetalDisplayToken.fetch_add(1, std::memory_order_relaxed) : 0;
+                _renderNeedsFinish = false;
+                gRbMetalDirect2D3D.rendererReady = hasValidDisp_ ? 1 : 0;
+                return true;
+            }
+            hasValidDisp_ = hasValidDisp_ && (colorTex_[dispSlot_] != nil);
+            if (hasValidDisp_) {
+                dispShown_ = true;
+            }
+            gRbMetalDirect2D3D.rendererReady = hasValidDisp_ ? 1 : 0;
+            return false;
+        }
+
+        if (!pendingFinish_) {
+            if (hasValidDisp_) {
+                if (!slotHasCpuCopy_[dispSlot_]) {
+                    EnsureCpuReadbackForSlot(dispSlot_);
+                }
+                dispShown_ = true;
+            }
+            return false;
+        }
+        // Steady 1-frame CPU pipeline (fallback path when GPU-direct is disabled/ineligible).
+        const bool dispHasCpu = hasValidDisp_ && slotHasCpuCopy_[dispSlot_] && (outColor8888Buf_[dispSlot_] != nil);
+        const bool canDefer = !willDisplayCapture && dispHasCpu && drawSlot_ != dispSlot_ &&
+                              (asyncFrameCounter_ - lastCaptureFrame_) >= 2u;
+        if (canDefer && !dispShown_) {
+            displayDeferred_ = true;
+            dispShown_ = true;
+#ifdef REWINDBOX_PERF
+            rb_perf.deferredFrames++;
+#endif
+            return false;
+        }
+        if (gRuntime && gRuntime->Is3DComplete(pendingTimelineVal_)) {
+            if (!slotHasCpuCopy_[drawSlot_]) {
+                EnsureCpuReadbackForSlot(drawSlot_);
+            }
+            RenderFinish();
+            dispShown_ = true;
+            return true;
+        }
+        if (canDefer) {
+            displayDeferred_ = true;
+            dispShown_ = true;
+#ifdef REWINDBOX_PERF
+            rb_perf.deferredFrames++;
+#endif
+            return false;
+        }
+        return false;
+    }
+
+    bool IsDisplayDeferred() const override {
+        return displayDeferred_;
+    }
+
+    void EndDisplayDeferral() override {
+        lastCaptureFrame_ = asyncFrameCounter_;
+        displayDeferred_ = false;
+    }
+
+    bool CanRenderStayInFlight() const override {
+        return hasValidDisp_ && slotHasCpuCopy_[dispSlot_] && (drawSlot_ != dispSlot_);
+    }
+
+    bool IsRenderDoneInFlight() const override {
+        return pendingFinish_ && CanRenderStayInFlight() && gRuntime &&
+               gRuntime->Is3DComplete(pendingTimelineVal_);
+    }
+
+    bool WaitRenderBeforeNext() override {
+        return true;
+    }
+
+    void ShowLatestRender() override {
+        if (pendingFinish_) {
+            RenderFinish();
+        }
+        displayDeferred_ = false;
+        if (hasValidDisp_) {
+            EnsureCpuReadbackForSlot(dispSlot_);
+            if (outColor8888Buf_[dispSlot_]) {
+                dispShown_ = true;
+                slotToken_[dispSlot_] = gMetalDisplayToken.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+    }
+
+    Render3DError RenderPowerOff() override {
+        if (pendingFinish_) {
+            RenderFinish();
+        }
+        for (int i = 0; i < 2; ++i) {
+            if (outColor8888Buf_[i]) {
+                std::memset(outColor8888Buf_[i].contents, 0, outColor8888Buf_[i].length);
+            }
+            slotToken_[i] = 0;
+            slotSeq_[i] = 0;
+            slotReadyEventVal_[i] = 0;
+            slotHasCpuCopy_[i] = false;
+            slotUsedPostTex_[i] = false;
+        }
+        hasValidDisp_ = false;
+        dispShown_ = false;
+        displayDeferred_ = false;
+        drawSlot_ = 0;
+        dispSlot_ = 0;
+        cpuReadbackCooldown_ = 0;
+        gRbMetalDirect2D3D.rendererReady = 0;
+        return Render3D::RenderPowerOff();
+    }
+
+    Render3DError SetFramebufferSize(size_t w, size_t h) override {
+        Render3DError err = Render3D::SetFramebufferSize(w, h);
+        if (err != RENDER3DERROR_NOERR) return err;
+        EnsureTargets(_framebufferWidth, _framebufferHeight);
+        return RENDER3DERROR_NOERR;
+    }
+
+    Render3DError Reset() override {
+        if (gRuntime) gRuntime->WaitIdle();
+        ReleaseTextureCache();
+        for (int i = 0; i < 2; ++i) {
+            if (outColor8888Buf_[i]) {
+                std::memset(outColor8888Buf_[i].contents, 0, outColor8888Buf_[i].length);
+            }
+            slotToken_[i] = 0;
+            slotSeq_[i] = 0;
+            slotReadyEventVal_[i] = 0;
+            slotHasCpuCopy_[i] = false;
+            slotUsedPostTex_[i] = false;
+        }
+        if (outColor5551Buf_) {
+            std::memset(outColor5551Buf_.contents, 0, outColor5551Buf_.length);
+        }
+        pendingFinish_ = false;
+        displayDeferred_ = false;
+        hasValidDisp_ = false;
+        dispShown_ = false;
+        drawSlot_ = 0;
+        dispSlot_ = 0;
+        lastCaptureFrame_ = 0;
+        asyncFrameCounter_ = 0;
+        flush16Cooldown_ = 0;
+        cpuReadbackCooldown_ = 0;
+        didWrite5551ThisFrame_ = false;
+        gRbMetalDirect2D3D.rendererReady = 0;
+        return Render3D::Reset();
+    }
+
+    Render3DError VramReconfigureSignal() override {
+        // Let DeSmuME's TextureCache mark cached entries suspected-invalid so
+        // GetTexture() compares VRAM/palette bytes and sets IsLoadNeeded() only
+        // for textures that actually changed (avoiding full GPU cache rebuilds).
+        return Render3D::VramReconfigureSignal();
+    }
+
+    Render3DError ApplyRenderingSettings(const GFX3D_State& renderState) override {
+        Metal3DSettings s{};
+        {
+            std::lock_guard<std::mutex> lk(gSettingsMutex);
+            s = gSettings;
+        }
+        CommonSettings.GFX3D_Texture = true;
+        CommonSettings.GFX3D_EdgeMark = s.edgeMarking;
+        CommonSettings.GFX3D_Fog = s.fogEnabled;
+        CommonSettings.GFX3D_Renderer_TextureSmoothing = s.textureSmoothing;
+        CommonSettings.GFX3D_Renderer_TextureScalingFactor = int(s.textureScaling);
+        return Render3D::ApplyRenderingSettings(renderState);
+    }
+
+    Render3DError BeginRender(const GFX3D& engine) override {
+        if (!gRuntime || !gRuntime->Device() || !EnsurePipelines()) {
+            return RENDER3DERROR_NOERR;
+        }
+        // Ensure any in-flight 3D GPU submission has completed before we overwrite
+        // shared vertex buffers, clear-image textures, or updated cached textures.
+        if (pendingFinish_) {
+            RenderFinish();
+        }
+        if (gPressureFlush.exchange(false, std::memory_order_acq_rel)) {
+            ReleaseTextureCache();
+        }
+        EnsureTargets(_framebufferWidth, _framebufferHeight);
+        drawSlot_ = hasValidDisp_ ? (1u - dispSlot_) : 0u;
+        // Wait ONLY if this exact drawSlot_ (2 frames ago) is still active on queue3D,
+        // ensuring vertexBuf_[drawSlot_], clear*Tex_[drawSlot_], and altTexture are safe to write.
+        gRuntime->Wait3DSlot(drawSlot_, 250u);
+
+        frameCounter_++;
+        _clippedPolyList = engine.clippedPolyList;
+        _clippedPolyCount = engine.clippedPolyCount;
+        _clippedPolyOpaqueCount = engine.clippedPolyOpaqueCount;
+        gLastPolyCount.store(uint32_t(_clippedPolyCount), std::memory_order_relaxed);
+
+        ApplyRenderingSettings(engine.renderState);
+        SetTextureProcessingProperties();
+
+        std::memset(&uniforms_, 0, sizeof(uniforms_));
+        uniforms_.enableTexturing = _enableTextureSampling ? 1u : 0u;
+        uniforms_.enableAlphaTest = engine.renderState.enableAlphaTest ? 1u : 0u;
+        uniforms_.enableFog = _enableFog ? 1u : 0u;
+        uniforms_.enableFogAlphaOnly = engine.renderState.enableFogAlphaOnly ? 1u : 0u;
+        uniforms_.enableEdgeMark = _enableEdgeMark ? 1u : 0u;
+        uniforms_.shadingMode = engine.renderState.shading;
+        uniforms_.useWBuffer = engine.renderState.wbuffer ? 1u : 0u;
+        uniforms_.clearPolyID = _clearAttributes.opaquePolyID;
+        uniforms_.alphaTestRef = float(engine.renderState.alphaTestRef) / 31.0f;
+        uniforms_.clearDepth = float(_clearAttributes.depth & 0xFFFFFFu) / 16777215.0f;
+        uniforms_.fbWidth = uint32_t(_framebufferWidth);
+        uniforms_.fbHeight = uint32_t(_framebufferHeight);
+        uniforms_.texSmoothing = _enableTextureSmoothing ? 1u : 0u;
+
+        useClearImage_ = false;
+        clearColor_[0] = float(_clearColor6665.r) / 63.0f;
+        clearColor_[1] = float(_clearColor6665.g) / 63.0f;
+        clearColor_[2] = float(_clearColor6665.b) / 63.0f;
+        clearColor_[3] = float(_clearColor6665.a) / 31.0f;
+        clearDepth_ = double(_clearAttributes.depth & 0xFFFFFFu) / 16777215.0;
+        clearFogBit_ = _clearAttributes.isFogged ? 1.0 : 0.0;
+
+        return RENDER3DERROR_NOERR;
+    }
+
+    Render3DError UpdateToonTable(const u16* toonTableBuffer) override {
+        if (!toonTableBuffer) return RENDER3DERROR_NOERR;
+        for (int i = 0; i < 32; ++i) {
+            Unpack555ToFloat4(LE_TO_LOCAL_16(toonTableBuffer[i]), uniforms_.toonTable[i], 1.0f);
+        }
+        return RENDER3DERROR_NOERR;
+    }
+
+    Render3DError ClearUsingImage(const u16* __restrict colorBuffer,
+                                  const u32* __restrict depthBuffer,
+                                  const u8* __restrict fogBuffer,
+                                  const u8 opaquePolyID) override {
+        if (!gRuntime || !gRuntime->Device() || !colorBuffer || !depthBuffer || !fogBuffer) {
+            return RENDER3DERROR_NOERR;
+        }
+        EnsureClearImageTextures(drawSlot_);
+        id<MTLTexture> cCol = clearColorTex_[drawSlot_];
+        id<MTLTexture> cDep = clearDepthTex_[drawSlot_];
+        id<MTLTexture> cFog = clearFogTex_[drawSlot_];
+        if (!cCol || !cDep || !cFog) return RENDER3DERROR_NOERR;
+
+        constexpr size_t kN = GPU_FRAMEBUFFER_NATIVE_WIDTH * GPU_FRAMEBUFFER_NATIVE_HEIGHT;
+        clearRgbaScratch_.resize(kN);
+        clearDepthScratch_.resize(kN);
+        clearFogScratch_.resize(kN);
+
+        for (size_t i = 0; i < kN; ++i) {
+            const u16 c = colorBuffer[i];
+            const uint8_t r = uint8_t(((c >> 0) & 0x1F) * 255u / 31u);
+            const uint8_t g = uint8_t(((c >> 5) & 0x1F) * 255u / 31u);
+            const uint8_t b = uint8_t(((c >> 10) & 0x1F) * 255u / 31u);
+            const uint8_t a = (c & 0x8000u) ? 255u : 0u;
+            clearRgbaScratch_[i] = uint32_t(r) | (uint32_t(g) << 8) | (uint32_t(b) << 16) | (uint32_t(a) << 24);
+            clearDepthScratch_[i] = float(depthBuffer[i] & 0xFFFFFFu) / 16777215.0f;
+            clearFogScratch_[i] = fogBuffer[i] ? 255u : 0u;
+        }
+
+        [cCol replaceRegion:MTLRegionMake2D(0, 0, GPU_FRAMEBUFFER_NATIVE_WIDTH, GPU_FRAMEBUFFER_NATIVE_HEIGHT)
+                mipmapLevel:0
+                  withBytes:clearRgbaScratch_.data()
+                bytesPerRow:GPU_FRAMEBUFFER_NATIVE_WIDTH * 4u];
+        [cDep replaceRegion:MTLRegionMake2D(0, 0, GPU_FRAMEBUFFER_NATIVE_WIDTH, GPU_FRAMEBUFFER_NATIVE_HEIGHT)
+                mipmapLevel:0
+                  withBytes:clearDepthScratch_.data()
+                bytesPerRow:GPU_FRAMEBUFFER_NATIVE_WIDTH * 4u];
+        [cFog replaceRegion:MTLRegionMake2D(0, 0, GPU_FRAMEBUFFER_NATIVE_WIDTH, GPU_FRAMEBUFFER_NATIVE_HEIGHT)
+                mipmapLevel:0
+                  withBytes:clearFogScratch_.data()
+                bytesPerRow:GPU_FRAMEBUFFER_NATIVE_WIDTH];
+
+        uniforms_.clearPolyID = opaquePolyID;
+        useClearImage_ = true;
+        return RENDER3DERROR_NOERR;
+    }
+
+    Render3DError ClearUsingValues(const FragmentColor& clearColor6665,
+                                   const FragmentAttributes& clearAttributes) override {
+        useClearImage_ = false;
+        clearColor_[0] = float(clearColor6665.r) / 63.0f;
+        clearColor_[1] = float(clearColor6665.g) / 63.0f;
+        clearColor_[2] = float(clearColor6665.b) / 63.0f;
+        clearColor_[3] = float(clearColor6665.a) / 31.0f;
+        clearDepth_ = double(clearAttributes.depth & 0xFFFFFFu) / 16777215.0;
+        clearFogBit_ = clearAttributes.isFogged ? 1.0 : 0.0;
+        uniforms_.clearPolyID = clearAttributes.opaquePolyID;
+        return RENDER3DERROR_NOERR;
+    }
+
+    Render3DError RenderGeometry(const GFX3D_State& renderState,
+                                 const POLYLIST* /*polyList*/,
+                                 const INDEXLIST* /*indexList*/) override {
+        batches_.clear();
+        if (!_clippedPolyList || _clippedPolyCount == 0 || !gRuntime || !gRuntime->Device()) {
+            return RENDER3DERROR_NOERR;
+        }
+
+        // Fast prepass for exact vertex count so vertices write straight into WriteCombined GPU
+        // memory without an intermediate std::vector allocation or memcpy in EndRender().
+        size_t totalVerts = 0;
+        for (size_t i = 0; i < _clippedPolyCount; ++i) {
+            const CPoly& cpoly = _clippedPolyList[i];
+            const int vCount = static_cast<int>(cpoly.type);
+            if (!cpoly.poly || vCount < 3 || vCount > MAX_CLIPPED_VERTS) continue;
+            const POLY& poly = *cpoly.poly;
+            if (poly.attribute.SurfaceCullingMode == 0) continue;
+            const bool isShadow = (poly.attribute.Mode == POLYGON_MODE_SHADOW);
+            const bool isWireframe = poly.isWireframe() && !isShadow;
+            totalVerts += isWireframe ? (size_t(vCount) * 2u) : (size_t(vCount - 2) * 3u);
+        }
+        if (totalVerts == 0) {
+            if ((frameCounter_ & 31u) == 0u) {
+                texCache.Evict();
+            }
+            return RENDER3DERROR_NOERR;
+        }
+
+        const size_t neededBytes = totalVerts * sizeof(Nds3DVertex);
+        id<MTLBuffer> __strong& vBuf = vertexBuf_[drawSlot_];
+        if (!vBuf || vBuf.length < neededBytes) {
+            if (vBuf) gRuntime->UntrackAndDeferRelease(vBuf);
+            const size_t cap = std::max<size_t>(neededBytes, 1024u * 1024u);
+            vBuf = [gRuntime->Device()
+                newBufferWithLength:cap
+                            options:MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined];
+            if (vBuf) {
+                vBuf.label = (drawSlot_ == 0) ? @"DesmumeMetal.3D.Vertices.0" : @"DesmumeMetal.3D.Vertices.1";
+                gRuntime->TrackResource(vBuf);
+            }
+        }
+        if (!vBuf) return RENDER3DERROR_NOERR;
+        Nds3DVertex* __restrict dstVerts = static_cast<Nds3DVertex*>(vBuf.contents);
+        size_t vtxWrite = 0;
+
+        static constexpr float k63To255 = 255.0f / 63.0f;
+        static constexpr float k31To255 = 255.0f / 31.0f;
+
+        const bool alphaBlendGlobal = renderState.enableAlphaBlending != 0;
+        batches_.reserve(std::min<size_t>(_clippedPolyCount, 1024u));
+
+        uint32_t lastTexParam = UINT32_MAX;
+        uint32_t lastTexPal = UINT32_MAX;
+        id<MTLTexture> lastTex = nil;
+        bool lastTexOpaque = false;
+        float lastInvW = 1.0f;
+        float lastInvH = 1.0f;
+
+        for (size_t i = 0; i < _clippedPolyCount; ++i) {
+            const CPoly& cpoly = _clippedPolyList[i];
+            const int vCount = static_cast<int>(cpoly.type);
+            if (!cpoly.poly || vCount < 3 || vCount > MAX_CLIPPED_VERTS) continue;
+            const POLY& poly = *cpoly.poly;
+            const uint8_t cullMode = poly.attribute.SurfaceCullingMode;
+            if (cullMode == 0) continue; // Cull front & back
+
+            const bool isShadow = (poly.attribute.Mode == POLYGON_MODE_SHADOW);
+            const uint8_t polyID = uint8_t(poly.attribute.PolygonID & 0x3Fu);
+            const bool isTranslucent = (i >= _clippedPolyOpaqueCount);
+            const bool isWireframe = poly.isWireframe() && !isShadow;
+            const bool polyEnableTex = _enableTextureSampling && !isShadow && (poly.texParam.PackedFormat != TEXMODE_NONE);
+
+            id<MTLTexture> tex = whiteTex_;
+            bool texIsOpaque = true;
+            float invW = 1.0f;
+            float invH = 1.0f;
+            if (polyEnableTex) {
+                const uint32_t tp = poly.texParam.value;
+                const uint32_t pal = poly.texPalette;
+                if (lastTex && tp == lastTexParam && pal == lastTexPal) {
+                    tex = lastTex;
+                    texIsOpaque = lastTexOpaque;
+                    invW = lastInvW;
+                    invH = lastInvH;
+                } else {
+                    tex = ResolveMetalTexture(poly, &texIsOpaque);
+                    const uint32_t tw = 8u << poly.texParam.SizeShiftS;
+                    const uint32_t th = 8u << poly.texParam.SizeShiftT;
+                    invW = 1.0f / float(std::max(1u, tw));
+                    invH = 1.0f / float(std::max(1u, th));
+                    lastTexParam = tp;
+                    lastTexPal = pal;
+                    lastTex = tex;
+                    lastTexOpaque = texIsOpaque;
+                    lastInvW = invW;
+                    lastInvH = invH;
+                }
+            }
+
+            const uint32_t wrapS = poly.texParam.RepeatS_Enable
+                                       ? (poly.texParam.MirroredRepeatS_Enable ? 2u : 1u)
+                                       : 0u;
+            const uint32_t wrapT = poly.texParam.RepeatT_Enable
+                                       ? (poly.texParam.MirroredRepeatT_Enable ? 2u : 1u)
+                                       : 0u;
+            const bool singleBitAlpha =
+                (poly.texParam.PackedFormat == TEXMODE_I2 ||
+                 poly.texParam.PackedFormat == TEXMODE_I4 ||
+                 poly.texParam.PackedFormat == TEXMODE_I8 ||
+                 poly.texParam.PackedFormat == TEXMODE_4X4 ||
+                 poly.texParam.PackedFormat == TEXMODE_16BPP);
+
+            const uint32_t polyFlags =
+                (uint32_t(poly.attribute.PolygonID & 0x3Fu) << 0u) |
+                (uint32_t(poly.attribute.Mode & 0x03u) << 6u) |
+                (polyEnableTex ? (1u << 8u) : 0u) |
+                (poly.attribute.Fog_Enable ? (1u << 9u) : 0u) |
+                (isWireframe ? (1u << 10u) : 0u) |
+                (poly.attribute.DepthEqualTest_Enable ? (1u << 11u) : 0u) |
+                (singleBitAlpha ? (1u << 12u) : 0u) |
+                (wrapS << 15u) |
+                (wrapT << 17u);
+
+            const uint32_t polyAlpha8 =
+                isWireframe ? 255u : std::min<uint32_t>(255u, uint32_t(float(poly.attribute.Alpha) * k31To255 + 0.5f));
+            const uint32_t alphaShift = polyAlpha8 << 24u;
+            const bool depthWrite = !isTranslucent || (poly.attribute.TranslucentDepthWrite_Enable != 0);
+            const bool depthEqual = (poly.attribute.DepthEqualTest_Enable != 0);
+            const bool blend = isTranslucent && alphaBlendGlobal;
+            // Solid opaque polygon guaranteed to have outCol.a == 1.0 everywhere: safe to use
+            // the discard-free Z-buffer shader so Apple Silicon TBDR enables hardware HSR/Early-Z.
+            const bool noDiscard = !isShadow && !isTranslucent && !blend &&
+                                   (poly.attribute.Alpha == 31u || isWireframe) &&
+                                   (!polyEnableTex || texIsOpaque);
+
+            const uint32_t firstVtx = uint32_t(vtxWrite);
+            auto emitVert = [&](const VERT& v) {
+                if (vtxWrite >= totalVerts) return;
+                Nds3DVertex& mv = dstVerts[vtxWrite++];
+                mv.position[0] = v.coord[0];
+                mv.position[1] = v.coord[1];
+                mv.position[2] = v.coord[2];
+                mv.position[3] = v.coord[3];
+                mv.texCoord[0] = v.texcoord[0] * invW;
+                mv.texCoord[1] = v.texcoord[1] * invH;
+                // ClipperMode_FullColorInterpolate writes interpolated colors to fcolor[0..2] (0..63),
+                // leaving integer color[0..2] uninitialized on newly clipped edge vertices.
+                const uint32_t r8 = uint32_t(std::clamp(v.fcolor[0] * k63To255 + 0.5f, 0.0f, 255.0f));
+                const uint32_t g8 = uint32_t(std::clamp(v.fcolor[1] * k63To255 + 0.5f, 0.0f, 255.0f));
+                const uint32_t b8 = uint32_t(std::clamp(v.fcolor[2] * k63To255 + 0.5f, 0.0f, 255.0f));
+                mv.colorRgba8 = r8 | (g8 << 8u) | (b8 << 16u) | alphaShift;
+                mv.polyFlags = polyFlags;
+            };
+
+            if (isWireframe) {
+                for (int k = 0; k < vCount; ++k) {
+                    emitVert(cpoly.clipVerts[k]);
+                    emitVert(cpoly.clipVerts[(k + 1) % vCount]);
+                }
+            } else {
+                // Triangulate clipped convex polygon fan (0, k, k+1)
+                for (int k = 1; k + 1 < vCount; ++k) {
+                    emitVert(cpoly.clipVerts[0]);
+                    emitVert(cpoly.clipVerts[k]);
+                    emitVert(cpoly.clipVerts[k + 1]);
+                }
+            }
+
+            const uint32_t addedVerts = uint32_t(vtxWrite) - firstVtx;
+            if (addedVerts == 0) continue;
+
+            // Merge consecutive batches with identical pipeline/stencil/texture/viewport state
+            if (!batches_.empty()) {
+                DrawBatch& prev = batches_.back();
+                if (prev.texture == tex &&
+                    prev.viewportVal == poly.viewport &&
+                    prev.cullMode == cullMode &&
+                    prev.polyID == polyID &&
+                    prev.isShadow == isShadow &&
+                    prev.isTranslucent == isTranslucent &&
+                    prev.blend == blend &&
+                    prev.depthEqual == depthEqual &&
+                    prev.depthWrite == depthWrite &&
+                    prev.wireframe == isWireframe &&
+                    prev.noDiscard == noDiscard) {
+                    prev.vertexCount += addedVerts;
+                    continue;
+                }
+            }
+
+            DrawBatch b{};
+            b.firstVertex = firstVtx;
+            b.vertexCount = addedVerts;
+            b.texture = tex;
+            b.viewportVal = poly.viewport;
+            b.cullMode = cullMode;
+            b.polyID = polyID;
+            b.isShadow = isShadow;
+            b.isTranslucent = isTranslucent;
+            b.blend = blend;
+            b.depthEqual = depthEqual;
+            b.depthWrite = depthWrite;
+            b.wireframe = isWireframe;
+            b.noDiscard = noDiscard;
+            batches_.push_back(b);
+        }
+
+        // Keep DeSmuME's CPU TextureCache bounded (amortized every 32 frames) and evict stale GPU textures
+        if ((frameCounter_ & 31u) == 0u) {
+            texCache.Evict();
+        }
+        if ((frameCounter_ & 127u) == 0u && texMap_.size() > 256u) {
+            EvictOldTextures();
+        }
+        return RENDER3DERROR_NOERR;
+    }
+
+    Render3DError RenderEdgeMarking(const u16* colorTable, const bool /*useAntialias*/) override {
+        if (!colorTable) return RENDER3DERROR_NOERR;
+        for (int i = 0; i < 8; ++i) {
+            Unpack555ToFloat4(LE_TO_LOCAL_16(colorTable[i]), uniforms_.edgeColor[i], 1.0f);
+        }
+        return RENDER3DERROR_NOERR;
+    }
+
+    Render3DError RenderFog(const u8* densityTable,
+                            const u32 color,
+                            const u16 offset,
+                            const u8 shift,
+                            const bool alphaOnly) override {
+        const u32 c = LE_TO_LOCAL_32(color);
+        Unpack555ToFloat4(u16(c & 0x7FFFu), uniforms_.fogColor, float((c >> 16) & 0x1Fu) / 31.0f);
+        uniforms_.enableFogAlphaOnly = alphaOnly ? 1u : 0u;
+        uniforms_.fogOffset = float(uint32_t(offset & 0x7FFFu) << 9u) / 16777215.0f;
+        const uint32_t stepInt = (0x400u >> std::min<uint8_t>(shift, 10u)) << 9u;
+        uniforms_.fogStep = float(stepInt) / 16777215.0f;
+        if (densityTable) {
+            for (int i = 0; i < 32; ++i) {
+                uniforms_.fogDensity[i] = float(densityTable[i] & 0x7Fu) / 127.0f;
+            }
+        }
+        return RENDER3DERROR_NOERR;
+    }
+
+    Render3DError EndRender(const u64 /*frameCount*/) override {
+        const uint32_t slot = drawSlot_ & 1u;
+        id<MTLTexture> cTex = colorTex_[slot];
+        if (!gRuntime || !gRuntime->Device() || !cTex || !polyInfoTex_ || !depthTex_ || !stencilTex_) {
+            return RENDER3DERROR_NOERR;
+        }
+
+        @autoreleasepool {
+            bool wantCpuCopy = (gRbMetalDirect2D3D.enabled == 0) ||
+                               (gRbMetalDirect2D3D.fallbackCooldown > 0) ||
+                               (cpuReadbackCooldown_ > 0) ||
+                               (flush16Cooldown_ > 0) ||
+                               (_outputFormat != NDSColorFormat_BGR888_Rev) ||
+                               IsFramebufferNativeSize();
+            if (cpuReadbackCooldown_ > 0u) {
+                cpuReadbackCooldown_--;
+            }
+
+            const bool needPostAux = (uniforms_.enableEdgeMark != 0u) || (uniforms_.enableFog != 0u) ||
+                                     (wantCpuCopy && !postCopyFastPso_);
+            if (needPostAux && auxMemoryless_) {
+                UpgradeAuxTargetsToPrivate();
+                if (!polyInfoTex_ || !depthTex_) return RENDER3DERROR_NOERR;
+            }
+
+            const bool fogOnlyPost = (uniforms_.enableFog != 0u) && (uniforms_.enableEdgeMark == 0u);
+            id<MTLComputePipelineState> activePostTexPso =
+                (fogOnlyPost && postFogOnlyTexPso_) ? postFogOnlyTexPso_ : postComputeTexPso_;
+            id<MTLComputePipelineState> activePostCpuPso =
+                (fogOnlyPost && postFogOnlyPso_) ? postFogOnlyPso_ : postComputePso_;
+
+            bool useDirectPostTex = (!wantCpuCopy && needPostAux && (activePostTexPso != nil));
+            id<MTLTexture> postTex = nil;
+            if (useDirectPostTex) {
+                EnsurePostColorTex(slot);
+                postTex = postColorTex_[slot];
+                if (!postTex) {
+                    useDirectPostTex = false;
+                    wantCpuCopy = true;
+                }
+            } else if (!wantCpuCopy && needPostAux) {
+                wantCpuCopy = true;
+            }
+
+            id<MTLBuffer> outBuf = nil;
+            if (wantCpuCopy) {
+                EnsureOut8888Buffer(slot);
+                outBuf = outColor8888Buf_[slot];
+                if (!outBuf) return RENDER3DERROR_NOERR;
+            }
+
+            const bool want5551 = wantCpuCopy && (flush16Cooldown_ > 0u);
+            if (flush16Cooldown_ > 0u) {
+                flush16Cooldown_--;
+            }
+            if (want5551) {
+                EnsureOut5551Buffer();
+            }
+            const bool actualWrite5551 = want5551 && (outColor5551Buf_ != nil);
+            uniforms_.write5551 = actualWrite5551 ? 1u : 0u;
+            didWrite5551ThisFrame_ = actualWrite5551;
+            id<MTLBuffer> out16Buf = actualWrite5551 ? outColor5551Buf_ : outBuf;
+            id<MTLBuffer> vBuf = vertexBuf_[slot];
+            id<MTLTexture> cClr = clearColorTex_[slot];
+            id<MTLTexture> cDep = clearDepthTex_[slot];
+            id<MTLTexture> cFog = clearFogTex_[slot];
+
+            Frame3DPacket pkt = gRuntime->Begin3DFrame(slot, @"DesmumeMetal.3D");
+
+            UniformSlice uSlice = gRuntime->Alloc3DUniform(slot, sizeof(uniforms_));
+            if (uSlice.cpuPtr) {
+                std::memcpy(uSlice.cpuPtr, &uniforms_, sizeof(uniforms_));
+            }
+
+            const bool use1Mrt = !needPostAux &&
+                                 geomOpaque1MrtPso_ && geomBlend1MrtPso_ && geomShadowStencil1MrtPso_ &&
+                                 geomOpaqueZBuf1MrtPso_ && geomBlendZBuf1MrtPso_ && geomShadowStencilZBuf1MrtPso_ &&
+                                 clearImage1MrtPso_;
+            const bool useZBufFast = (uniforms_.useWBuffer == 0u) &&
+                                     (use1Mrt
+                                          ? (geomOpaqueZBuf1MrtPso_ && geomBlendZBuf1MrtPso_ && geomShadowStencilZBuf1MrtPso_)
+                                          : (geomOpaqueZBufPso_ && geomBlendZBufPso_ && geomShadowStencilZBufPso_));
+            id<MTLRenderPipelineState> activeOpaquePso =
+                use1Mrt ? (useZBufFast ? geomOpaqueZBuf1MrtPso_ : geomOpaque1MrtPso_)
+                        : (useZBufFast ? geomOpaqueZBufPso_ : geomOpaquePso_);
+            id<MTLRenderPipelineState> activeOpaqueNoDiscardPso =
+                use1Mrt ? ((useZBufFast && geomOpaqueZBufNoDiscard1MrtPso_) ? geomOpaqueZBufNoDiscard1MrtPso_ : activeOpaquePso)
+                        : ((useZBufFast && geomOpaqueZBufNoDiscardPso_) ? geomOpaqueZBufNoDiscardPso_ : activeOpaquePso);
+            id<MTLRenderPipelineState> activeBlendPso =
+                use1Mrt ? (useZBufFast ? geomBlendZBuf1MrtPso_ : geomBlend1MrtPso_)
+                        : (useZBufFast ? geomBlendZBufPso_ : geomBlendPso_);
+            id<MTLRenderPipelineState> activeShadowPso =
+                use1Mrt ? (useZBufFast ? geomShadowStencilZBuf1MrtPso_ : geomShadowStencil1MrtPso_)
+                        : (useZBufFast ? geomShadowStencilZBufPso_ : geomShadowStencilPso_);
+            id<MTLRenderPipelineState> activeClearImagePso = use1Mrt ? clearImage1MrtPso_ : clearImagePso_;
+
+            auto makeViewport = [&](uint32_t vpVal) -> MTLViewport {
+                VIEWPORT vp{};
+                vp.decode(vpVal);
+                const double sx = double(_framebufferWidth) / double(GPU_FRAMEBUFFER_NATIVE_WIDTH);
+                const double sy = double(_framebufferHeight) / double(GPU_FRAMEBUFFER_NATIVE_HEIGHT);
+                const double w = std::max(1.0, double(vp.width) * sx);
+                const double h = std::max(1.0, double(vp.height) * sy);
+                const double x = double(vp.x) * sx;
+                // DS viewport y=0 is bottom of 192-line display; convert to Metal top-down originY
+                const double topDs = double(GPU_FRAMEBUFFER_NATIVE_HEIGHT) - double(vp.y + vp.height);
+                const double y = std::clamp(topDs * sy, 0.0, double(_framebufferHeight) - 1.0);
+                MTLViewport mv{};
+                mv.originX = std::clamp(x, 0.0, double(_framebufferWidth) - 1.0);
+                mv.originY = y;
+                mv.width = std::min(w, double(_framebufferWidth) - mv.originX);
+                mv.height = std::min(h, double(_framebufferHeight) - mv.originY);
+                mv.znear = 0.0;
+                mv.zfar = 1.0;
+                return mv;
+            };
+
+            auto selectOpaqueDss = [&](bool depthEqual, bool depthWrite) -> id<MTLDepthStencilState> {
+                const int idx = (depthEqual ? 2 : 0) | (depthWrite ? 1 : 0);
+                return dssOpaque_[idx];
+            };
+
+            auto selectTranslucentDss = [&](bool depthEqual, bool depthWrite) -> id<MTLDepthStencilState> {
+                const int idx = (depthEqual ? 2 : 0) | (depthWrite ? 1 : 0);
+                return dssTranslucent_[idx];
+            };
+
+            auto selectShadowPass5Dss = [&](bool depthEqual, bool depthWrite) -> id<MTLDepthStencilState> {
+                const int idx = (depthEqual ? 2 : 0) | (depthWrite ? 1 : 0);
+                return dssShadowPass5_[idx];
+            };
+
+            auto selectCull = [&](uint8_t dsCull) -> MTLCullMode {
+                // DS SurfaceCullingMode: 1=cull front, 2=cull back, 3=none
+                if (dsCull == 1) return MTLCullModeFront;
+                if (dsCull == 2) return MTLCullModeBack;
+                return MTLCullModeNone;
+            };
+
+#if DM_HAS_METAL4_SDK
+            if (pkt.useMetal4 && pkt.m4CmdBuf && uSlice.cpuPtr) {
+                if (@available(iOS 26.0, *)) {
+                    id<MTL4CommandBuffer> cb4 = pkt.m4CmdBuf;
+                    MTL4RenderPassDescriptor* rp = [MTL4RenderPassDescriptor new];
+                    rp.colorAttachments[0].texture = cTex;
+                    rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+                    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+                    rp.colorAttachments[0].clearColor =
+                        MTLClearColorMake(clearColor_[0], clearColor_[1], clearColor_[2], clearColor_[3]);
+
+                    if (!use1Mrt) {
+                        rp.colorAttachments[1].texture = polyInfoTex_;
+                        rp.colorAttachments[1].loadAction = MTLLoadActionClear;
+                        rp.colorAttachments[1].storeAction = needPostAux ? MTLStoreActionStore : MTLStoreActionDontCare;
+                        rp.colorAttachments[1].clearColor = MTLClearColorMake(
+                            double(uniforms_.clearPolyID) / 63.0, 0.0, clearFogBit_, 1.0);
+                    }
+
+                    rp.depthAttachment.texture = depthTex_;
+                    rp.depthAttachment.loadAction = MTLLoadActionClear;
+                    rp.depthAttachment.storeAction = needPostAux ? MTLStoreActionStore : MTLStoreActionDontCare;
+                    rp.depthAttachment.clearDepth = clearDepth_;
+
+                    rp.stencilAttachment.texture = stencilTex_;
+                    rp.stencilAttachment.loadAction = MTLLoadActionClear;
+                    rp.stencilAttachment.storeAction = MTLStoreActionDontCare;
+                    rp.stencilAttachment.clearStencil = uniforms_.clearPolyID & 0x3Fu;
+
+                    id<MTL4RenderCommandEncoder> enc = [cb4 renderCommandEncoderWithDescriptor:rp];
+                    if (enc) {
+                        enc.label = @"DesmumeMetal.3D.Geom4";
+                        [enc setFrontFacingWinding:MTLWindingCounterClockwise];
+                        id<MTL4ArgumentTable> tv = pkt.m4ArgTableV;
+                        id<MTL4ArgumentTable> tf = pkt.m4ArgTableF;
+                        [enc setArgumentTable:tv atStages:MTLRenderStageVertex];
+                        [enc setArgumentTable:tf atStages:MTLRenderStageFragment];
+
+                        if (useClearImage_ && activeClearImagePso && cClr && cDep && cFog) {
+                            [enc setRenderPipelineState:activeClearImagePso];
+                            [enc setDepthStencilState:dssAlwaysWrite_];
+                            [enc setStencilReferenceValue:(uniforms_.clearPolyID & 0x3Fu)];
+                            [enc setCullMode:MTLCullModeNone];
+                            [tf setTexture:cClr.gpuResourceID atIndex:0];
+                            [tf setTexture:cDep.gpuResourceID atIndex:1];
+                            if (!use1Mrt) {
+                                [tf setTexture:cFog.gpuResourceID atIndex:2];
+                                [tf setAddress:uSlice.gpuAddress atIndex:0];
+                            }
+                            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+                        }
+
+                        if (!batches_.empty() && vBuf) {
+                            [tv setAddress:vBuf.gpuAddress atIndex:0];
+                            [tf setAddress:uSlice.gpuAddress atIndex:0];
+
+                            uint32_t lastVp = UINT32_MAX;
+                            uint8_t lastCullDs = 0xFFu;
+                            id<MTLRenderPipelineState> lastPso = nil;
+                            id<MTLDepthStencilState> lastDss = nil;
+                            uint32_t lastStencilRef = UINT32_MAX;
+                            id<MTLTexture> lastTex = nil;
+                            auto bindPso = [&](id<MTLRenderPipelineState> pso) {
+                                if (pso && pso != lastPso) {
+                                    [enc setRenderPipelineState:pso];
+                                    lastPso = pso;
+                                }
+                            };
+                            auto bindDss = [&](id<MTLDepthStencilState> dss) {
+                                if (dss && dss != lastDss) {
+                                    [enc setDepthStencilState:dss];
+                                    lastDss = dss;
+                                }
+                            };
+                            auto bindStencil = [&](uint32_t ref) {
+                                if (ref != lastStencilRef) {
+                                    [enc setStencilReferenceValue:ref];
+                                    lastStencilRef = ref;
+                                }
+                            };
+                            auto bindTex = [&](id<MTLTexture> tex) {
+                                if (tex && tex != lastTex) {
+                                    [tf setTexture:tex.gpuResourceID atIndex:0];
+                                    lastTex = tex;
+                                }
+                            };
+
+                            for (const DrawBatch& b : batches_) {
+                                if (b.viewportVal != lastVp) {
+                                    [enc setViewport:makeViewport(b.viewportVal)];
+                                    lastVp = b.viewportVal;
+                                }
+                                if (b.cullMode != lastCullDs) {
+                                    [enc setCullMode:selectCull(b.cullMode)];
+                                    lastCullDs = b.cullMode;
+                                }
+                                const MTLPrimitiveType prim =
+                                    b.wireframe ? MTLPrimitiveTypeLine : MTLPrimitiveTypeTriangle;
+
+                                if (b.isShadow) {
+                                    const int de = b.depthEqual ? 1 : 0;
+                                    if (!activeShadowPso) continue;
+                                    if (b.polyID == 0u) {
+                                        // Pass 1: Shadow volume mask — set stencil bit 0x80 on depth-fail only (no color)
+                                        bindPso(activeShadowPso);
+                                        bindDss(dssShadowMask_[de]);
+                                        bindStencil(0x80u);
+                                        [enc drawPrimitives:prim vertexStart:b.firstVertex vertexCount:b.vertexCount];
+                                    } else {
+                                        // Pass 2: Reject self-shadowing (dstPolyID == polyID -> clear bit 0x80)
+                                        bindPso(activeShadowPso);
+                                        bindDss(dssShadowPass2_[de]);
+                                        bindStencil(b.polyID);
+                                        [enc drawPrimitives:prim vertexStart:b.firstVertex vertexCount:b.vertexCount];
+
+                                        // Pass 3: Reject translucent same-polyID overlap
+                                        if (b.isTranslucent) {
+                                            bindDss(dssShadowPass3_[de]);
+                                            bindStencil(0xC0u | b.polyID);
+                                            [enc drawPrimitives:prim vertexStart:b.firstVertex vertexCount:b.vertexCount];
+                                        }
+
+                                        // Pass 4: Update stencil polyID + translucent flag inside shadow volume mask
+                                        bindDss(dssShadowPass4_[de]);
+                                        bindStencil((b.isTranslucent ? 0xC0u : 0x80u) | b.polyID);
+                                        [enc drawPrimitives:prim vertexStart:b.firstVertex vertexCount:b.vertexCount];
+
+                                        // Pass 5: Draw shadow color only where bit 0x80 is set, then clear bit 0x80
+                                        id<MTLRenderPipelineState> colorPso = b.blend ? activeBlendPso : activeOpaquePso;
+                                        if (!colorPso) continue;
+                                        bindPso(colorPso);
+                                        bindDss(selectShadowPass5Dss(b.depthEqual, b.depthWrite));
+                                        bindStencil(0x80u);
+                                        bindTex(whiteTex_);
+                                        [enc drawPrimitives:prim vertexStart:b.firstVertex vertexCount:b.vertexCount];
+                                    }
+                                } else {
+                                    id<MTLRenderPipelineState> pso =
+                                        b.blend ? activeBlendPso
+                                                : (b.noDiscard ? activeOpaqueNoDiscardPso : activeOpaquePso);
+                                    if (!pso) continue;
+                                    bindPso(pso);
+                                    if (b.isTranslucent) {
+                                        bindDss(selectTranslucentDss(b.depthEqual, b.depthWrite));
+                                        bindStencil(0x40u | b.polyID);
+                                    } else {
+                                        bindDss(selectOpaqueDss(b.depthEqual, b.depthWrite));
+                                        bindStencil(b.polyID);
+                                    }
+                                    bindTex(b.texture ?: whiteTex_);
+                                    [enc drawPrimitives:prim vertexStart:b.firstVertex vertexCount:b.vertexCount];
+                                }
+                            }
+                        }
+                        [enc endEncoding];
+                    }
+
+                    // Post-3D compute:
+                    //   - GPU-Direct & !needPostAux: ZERO compute pass (-39.3 MiB/frame DRAM!)
+                    //   - GPU-Direct & needPostAux: Fog-only or EdgeMark+Fog directly into private postTex
+                    //   - CPU fallback: fast copy, Fog-only, or EdgeMark+Fog into shared UMA outBuf
+                    if (useDirectPostTex && postTex && activePostTexPso) {
+                        id<MTL4ComputeCommandEncoder> cenc = [cb4 computeCommandEncoder];
+                        if (cenc) {
+                            cenc.label = fogOnlyPost ? @"DesmumeMetal.3D.PostFogTex4" : @"DesmumeMetal.3D.PostTex4";
+                            [cenc barrierAfterQueueStages:MTLStageFragment
+                                             beforeStages:MTLStageDispatch
+                                        visibilityOptions:MTL4VisibilityOptionDevice];
+                            id<MTL4ArgumentTable> tc = pkt.m4ArgTableC;
+                            [cenc setArgumentTable:tc];
+                            [cenc setComputePipelineState:activePostTexPso];
+                            [tc setTexture:cTex.gpuResourceID atIndex:0];
+                            [tc setTexture:polyInfoTex_.gpuResourceID atIndex:1];
+                            [tc setTexture:depthTex_.gpuResourceID atIndex:2];
+                            [tc setTexture:postTex.gpuResourceID atIndex:3];
+                            [tc setAddress:uSlice.gpuAddress atIndex:0];
+                            [cenc dispatchThreadgroups:MTLSizeMake((_framebufferWidth + 15u) / 16u,
+                                                                   (_framebufferHeight + 15u) / 16u, 1)
+                                 threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+                            [cenc endEncoding];
+                        }
+                    } else if (wantCpuCopy && outBuf && (postCopyFastPso_ || activePostCpuPso)) {
+                        id<MTL4ComputeCommandEncoder> cenc = [cb4 computeCommandEncoder];
+                        if (cenc) {
+                            cenc.label = needPostAux ? (fogOnlyPost ? @"DesmumeMetal.3D.PostFog4" : @"DesmumeMetal.3D.Post4")
+                                                     : @"DesmumeMetal.3D.Copy4";
+                            [cenc barrierAfterQueueStages:MTLStageFragment
+                                             beforeStages:MTLStageDispatch
+                                        visibilityOptions:MTL4VisibilityOptionDevice];
+                            id<MTL4ArgumentTable> tc = pkt.m4ArgTableC;
+                            [cenc setArgumentTable:tc];
+                            if (!needPostAux && postCopyFastPso_) {
+                                [cenc setComputePipelineState:postCopyFastPso_];
+                                [tc setTexture:cTex.gpuResourceID atIndex:0];
+                                [tc setAddress:outBuf.gpuAddress atIndex:0];
+                                [tc setAddress:out16Buf.gpuAddress atIndex:1];
+                                [tc setAddress:uSlice.gpuAddress atIndex:2];
+                                const size_t xGroups = ((_framebufferWidth + 3u) / 4u + 15u) / 16u;
+                                [cenc dispatchThreadgroups:MTLSizeMake(xGroups, (_framebufferHeight + 15u) / 16u, 1)
+                                     threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+                            } else if (activePostCpuPso) {
+                                [cenc setComputePipelineState:activePostCpuPso];
+                                [tc setTexture:cTex.gpuResourceID atIndex:0];
+                                [tc setTexture:polyInfoTex_.gpuResourceID atIndex:1];
+                                [tc setTexture:depthTex_.gpuResourceID atIndex:2];
+                                [tc setAddress:outBuf.gpuAddress atIndex:0];
+                                [tc setAddress:out16Buf.gpuAddress atIndex:1];
+                                [tc setAddress:uSlice.gpuAddress atIndex:2];
+                                [cenc dispatchThreadgroups:MTLSizeMake((_framebufferWidth + 15u) / 16u,
+                                                                       (_framebufferHeight + 15u) / 16u, 1)
+                                     threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+                            }
+                            [cenc endEncoding];
+                        }
+                    }
+
+                    uint64_t readyVal = 0;
+                    pendingTimelineVal_ = pkt.seq;
+                    slotSeq_[slot] = pkt.seq;
+                    slotUsedPostTex_[slot] = (useDirectPostTex && postTex != nil);
+                    slotHasCpuCopy_[slot] = wantCpuCopy;
+                    gRuntime->Commit3DFrame(pkt, &readyVal);
+                    slotReadyEventVal_[slot] = readyVal;
+                    pendingFinish_ = true;
+                    _renderNeedsFinish = true;
+                    _renderNeedsFlushMain = true;
+                    _renderNeedsFlush16 = true;
+                    return RENDER3DERROR_NOERR;
+                }
+            }
+#endif
+            // Metal 3 fallback path
+            if (pkt.m3CmdBuf) {
+                MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+                rp.colorAttachments[0].texture = cTex;
+                rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+                rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+                rp.colorAttachments[0].clearColor =
+                    MTLClearColorMake(clearColor_[0], clearColor_[1], clearColor_[2], clearColor_[3]);
+
+                if (!use1Mrt) {
+                    rp.colorAttachments[1].texture = polyInfoTex_;
+                    rp.colorAttachments[1].loadAction = MTLLoadActionClear;
+                    rp.colorAttachments[1].storeAction = needPostAux ? MTLStoreActionStore : MTLStoreActionDontCare;
+                    rp.colorAttachments[1].clearColor = MTLClearColorMake(
+                        double(uniforms_.clearPolyID) / 63.0, 0.0, clearFogBit_, 1.0);
+                }
+
+                rp.depthAttachment.texture = depthTex_;
+                rp.depthAttachment.loadAction = MTLLoadActionClear;
+                rp.depthAttachment.storeAction = needPostAux ? MTLStoreActionStore : MTLStoreActionDontCare;
+                rp.depthAttachment.clearDepth = clearDepth_;
+
+                rp.stencilAttachment.texture = stencilTex_;
+                rp.stencilAttachment.loadAction = MTLLoadActionClear;
+                rp.stencilAttachment.storeAction = MTLStoreActionDontCare;
+                rp.stencilAttachment.clearStencil = uniforms_.clearPolyID & 0x3Fu;
+
+                id<MTLRenderCommandEncoder> enc = [pkt.m3CmdBuf renderCommandEncoderWithDescriptor:rp];
+                if (enc) {
+                    enc.label = @"DesmumeMetal.3D.Geom3";
+                    [enc setFrontFacingWinding:MTLWindingCounterClockwise];
+
+                    if (useClearImage_ && activeClearImagePso && cClr && cDep && cFog) {
+                        [enc setRenderPipelineState:activeClearImagePso];
+                        [enc setDepthStencilState:dssAlwaysWrite_];
+                        [enc setStencilReferenceValue:(uniforms_.clearPolyID & 0x3Fu)];
+                        [enc setCullMode:MTLCullModeNone];
+                        [enc setFragmentTexture:cClr atIndex:0];
+                        [enc setFragmentTexture:cDep atIndex:1];
+                        if (!use1Mrt) {
+                            [enc setFragmentTexture:cFog atIndex:2];
+                            [enc setFragmentBytes:&uniforms_ length:sizeof(uniforms_) atIndex:0];
+                        }
+                        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+                    }
+
+                    if (!batches_.empty() && vBuf) {
+                        [enc setVertexBuffer:vBuf offset:0 atIndex:0];
+                        [enc setFragmentBytes:&uniforms_ length:sizeof(uniforms_) atIndex:0];
+
+                        uint32_t lastVp = UINT32_MAX;
+                        uint8_t lastCullDs = 0xFFu;
+                        id<MTLRenderPipelineState> lastPso = nil;
+                        id<MTLDepthStencilState> lastDss = nil;
+                        uint32_t lastStencilRef = UINT32_MAX;
+                        id<MTLTexture> lastTex = nil;
+                        auto bindPso = [&](id<MTLRenderPipelineState> pso) {
+                            if (pso && pso != lastPso) {
+                                [enc setRenderPipelineState:pso];
+                                lastPso = pso;
+                            }
+                        };
+                        auto bindDss = [&](id<MTLDepthStencilState> dss) {
+                            if (dss && dss != lastDss) {
+                                [enc setDepthStencilState:dss];
+                                lastDss = dss;
+                            }
+                        };
+                        auto bindStencil = [&](uint32_t ref) {
+                            if (ref != lastStencilRef) {
+                                [enc setStencilReferenceValue:ref];
+                                lastStencilRef = ref;
+                            }
+                        };
+                        auto bindTex = [&](id<MTLTexture> tex) {
+                            if (tex && tex != lastTex) {
+                                [enc setFragmentTexture:tex atIndex:0];
+                                lastTex = tex;
+                            }
+                        };
+
+                        for (const DrawBatch& b : batches_) {
+                            if (b.viewportVal != lastVp) {
+                                [enc setViewport:makeViewport(b.viewportVal)];
+                                lastVp = b.viewportVal;
+                            }
+                            if (b.cullMode != lastCullDs) {
+                                [enc setCullMode:selectCull(b.cullMode)];
+                                lastCullDs = b.cullMode;
+                            }
+                            const MTLPrimitiveType prim =
+                                b.wireframe ? MTLPrimitiveTypeLine : MTLPrimitiveTypeTriangle;
+
+                            if (b.isShadow) {
+                                const int de = b.depthEqual ? 1 : 0;
+                                if (!activeShadowPso) continue;
+                                if (b.polyID == 0u) {
+                                    bindPso(activeShadowPso);
+                                    bindDss(dssShadowMask_[de]);
+                                    bindStencil(0x80u);
+                                    [enc drawPrimitives:prim vertexStart:b.firstVertex vertexCount:b.vertexCount];
+                                } else {
+                                    bindPso(activeShadowPso);
+                                    bindDss(dssShadowPass2_[de]);
+                                    bindStencil(b.polyID);
+                                    [enc drawPrimitives:prim vertexStart:b.firstVertex vertexCount:b.vertexCount];
+
+                                    if (b.isTranslucent) {
+                                        bindDss(dssShadowPass3_[de]);
+                                        bindStencil(0xC0u | b.polyID);
+                                        [enc drawPrimitives:prim vertexStart:b.firstVertex vertexCount:b.vertexCount];
+                                    }
+
+                                    bindDss(dssShadowPass4_[de]);
+                                    bindStencil((b.isTranslucent ? 0xC0u : 0x80u) | b.polyID);
+                                    [enc drawPrimitives:prim vertexStart:b.firstVertex vertexCount:b.vertexCount];
+
+                                    id<MTLRenderPipelineState> colorPso = b.blend ? activeBlendPso : activeOpaquePso;
+                                    if (!colorPso) continue;
+                                    bindPso(colorPso);
+                                    bindDss(selectShadowPass5Dss(b.depthEqual, b.depthWrite));
+                                    bindStencil(0x80u);
+                                    bindTex(whiteTex_);
+                                    [enc drawPrimitives:prim vertexStart:b.firstVertex vertexCount:b.vertexCount];
+                                }
+                            } else {
+                                id<MTLRenderPipelineState> pso =
+                                    b.blend ? activeBlendPso
+                                            : (b.noDiscard ? activeOpaqueNoDiscardPso : activeOpaquePso);
+                                if (!pso) continue;
+                                bindPso(pso);
+                                if (b.isTranslucent) {
+                                    bindDss(selectTranslucentDss(b.depthEqual, b.depthWrite));
+                                    bindStencil(0x40u | b.polyID);
+                                } else {
+                                    bindDss(selectOpaqueDss(b.depthEqual, b.depthWrite));
+                                    bindStencil(b.polyID);
+                                }
+                                bindTex(b.texture ?: whiteTex_);
+                                [enc drawPrimitives:prim vertexStart:b.firstVertex vertexCount:b.vertexCount];
+                            }
+                        }
+                    }
+                    [enc endEncoding];
+                }
+
+                if (useDirectPostTex && postTex && activePostTexPso) {
+                    id<MTLComputeCommandEncoder> cenc = [pkt.m3CmdBuf computeCommandEncoder];
+                    if (cenc) {
+                        cenc.label = fogOnlyPost ? @"DesmumeMetal.3D.PostFogTex3" : @"DesmumeMetal.3D.PostTex3";
+                        [cenc setComputePipelineState:activePostTexPso];
+                        [cenc setTexture:cTex atIndex:0];
+                        [cenc setTexture:polyInfoTex_ atIndex:1];
+                        [cenc setTexture:depthTex_ atIndex:2];
+                        [cenc setTexture:postTex atIndex:3];
+                        [cenc setBytes:&uniforms_ length:sizeof(uniforms_) atIndex:0];
+                        [cenc dispatchThreadgroups:MTLSizeMake((_framebufferWidth + 15u) / 16u,
+                                                               (_framebufferHeight + 15u) / 16u, 1)
+                             threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+                        [cenc endEncoding];
+                    }
+                } else if (wantCpuCopy && outBuf && (postCopyFastPso_ || activePostCpuPso)) {
+                    id<MTLComputeCommandEncoder> cenc = [pkt.m3CmdBuf computeCommandEncoder];
+                    if (cenc) {
+                        cenc.label = needPostAux ? (fogOnlyPost ? @"DesmumeMetal.3D.PostFog3" : @"DesmumeMetal.3D.Post3")
+                                                 : @"DesmumeMetal.3D.Copy3";
+                        if (!needPostAux && postCopyFastPso_) {
+                            [cenc setComputePipelineState:postCopyFastPso_];
+                            [cenc setTexture:cTex atIndex:0];
+                            [cenc setBuffer:outBuf offset:0 atIndex:0];
+                            [cenc setBuffer:out16Buf offset:0 atIndex:1];
+                            [cenc setBytes:&uniforms_ length:sizeof(uniforms_) atIndex:2];
+                            const size_t xGroups = ((_framebufferWidth + 3u) / 4u + 15u) / 16u;
+                            [cenc dispatchThreadgroups:MTLSizeMake(xGroups, (_framebufferHeight + 15u) / 16u, 1)
+                                 threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+                        } else if (activePostCpuPso) {
+                            [cenc setComputePipelineState:activePostCpuPso];
+                            [cenc setTexture:cTex atIndex:0];
+                            [cenc setTexture:polyInfoTex_ atIndex:1];
+                            [cenc setTexture:depthTex_ atIndex:2];
+                            [cenc setBuffer:outBuf offset:0 atIndex:0];
+                            [cenc setBuffer:out16Buf offset:0 atIndex:1];
+                            [cenc setBytes:&uniforms_ length:sizeof(uniforms_) atIndex:2];
+                            [cenc dispatchThreadgroups:MTLSizeMake((_framebufferWidth + 15u) / 16u,
+                                                                   (_framebufferHeight + 15u) / 16u, 1)
+                                 threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+                        }
+                        [cenc endEncoding];
+                    }
+                }
+
+                uint64_t readyVal = 0;
+                pendingTimelineVal_ = pkt.seq;
+                slotSeq_[slot] = pkt.seq;
+                slotUsedPostTex_[slot] = (useDirectPostTex && postTex != nil);
+                slotHasCpuCopy_[slot] = wantCpuCopy;
+                gRuntime->Commit3DFrame(pkt, &readyVal);
+                slotReadyEventVal_[slot] = readyVal;
+                pendingFinish_ = true;
+                _renderNeedsFinish = true;
+                _renderNeedsFlushMain = true;
+                _renderNeedsFlush16 = true;
+            }
+        }
+        return RENDER3DERROR_NOERR;
+    }
+
+    Render3DError RenderFinish() override {
+        if (!pendingFinish_) return RENDER3DERROR_NOERR;
+        pendingFinish_ = false;
+        if (gRuntime && pendingTimelineVal_ > 0) {
+#ifdef REWINDBOX_PERF
+            const u64 t0 = rb_perf_now();
+#endif
+            gRuntime->Wait3D(pendingTimelineVal_, 250u);
+#ifdef REWINDBOX_PERF
+            rb_perf.wait3d += rb_perf_now() - t0;
+#endif
+        }
+        dispSlot_ = drawSlot_;
+        hasValidDisp_ = (colorTex_[dispSlot_] != nil);
+        dispShown_ = false;
+        slotToken_[dispSlot_] = hasValidDisp_ ? gMetalDisplayToken.fetch_add(1, std::memory_order_relaxed) : 0;
+        displayDeferred_ = false;
+        _renderNeedsFinish = false;
+        gRbMetalDirect2D3D.rendererReady = hasValidDisp_ ? 1 : 0;
+        return RENDER3DERROR_NOERR;
+    }
+
+    Render3DError RenderFlush(bool willFlushBuffer32, bool willFlushBuffer16) override {
+        if (pendingFinish_) {
+            RenderFinish();
+        }
+        if ((willFlushBuffer32 || willFlushBuffer16) && hasValidDisp_ && !slotHasCpuCopy_[dispSlot_]) {
+            EnsureCpuReadbackForSlot(dispSlot_);
+        }
+        id<MTLBuffer> dispBuf = outColor8888Buf_[dispSlot_];
+        if (willFlushBuffer32 && dispBuf) {
+            dispShown_ = true;
+            if (_outputFormat == NDSColorFormat_BGR888_Rev) {
+                // Zero-copy UMA path: GetFramebuffer() already points to outColor8888Buf_[dispSlot_].contents!
+                _renderNeedsFlushMain = false;
+            } else {
+                FragmentColor* dstMain = GPU->GetEngineMain()->Get3DFramebufferMain();
+                if (dstMain) {
+                    ColorspaceConvertBuffer8888To6665<false, false>(
+                        reinterpret_cast<const u32*>(dispBuf.contents),
+                        reinterpret_cast<u32*>(dstMain),
+                        _framebufferPixCount);
+                }
+                _renderNeedsFlushMain = false;
+            }
+        }
+        if (willFlushBuffer16) {
+            u16* dst16 = GPU->GetEngineMain()->Get3DFramebuffer16ForWriting();
+            if (dst16) {
+                if (didWrite5551ThisFrame_ && outColor5551Buf_) {
+                    std::memcpy(dst16, outColor5551Buf_.contents, _framebufferPixCount * sizeof(u16));
+                } else if (dispBuf) {
+                    // First frame of a DISPCAPCNT 16-bit capture: convert RGBA8888 -> RGBA5551 on CPU
+                    // and arm lazy GPU 5551 output for the next 120 frames.
+                    const uint32_t* __restrict src = static_cast<const uint32_t*>(dispBuf.contents);
+                    for (size_t i = 0; i < _framebufferPixCount; ++i) {
+                        const uint32_t p = src[i];
+                        const uint16_t r5 = uint16_t((p >> 3u) & 0x1Fu);
+                        const uint16_t g5 = uint16_t((p >> 11u) & 0x1Fu);
+                        const uint16_t b5 = uint16_t((p >> 19u) & 0x1Fu);
+                        const uint16_t a1 = (p & 0xFF000000u) ? 0x8000u : 0x0000u;
+                        dst16[i] = a1 | (b5 << 10u) | (g5 << 5u) | r5;
+                    }
+                }
+            }
+            flush16Cooldown_ = 120u;
+            _renderNeedsFlush16 = false;
+        }
+        return RENDER3DERROR_NOERR;
+    }
+
+private:
+    bool EnsurePipelines() {
+        if (pipelinesReady_) return geomOpaquePso_ != nil;
+        pipelinesReady_ = true;
+        if (!gRuntime || !gRuntime->Device() || !gLibrary) return false;
+        id<MTLDevice> dev = gRuntime->Device();
+
+        NSError* err = nil;
+        id<MTLFunction> vGeom = [gLibrary newFunctionWithName:@"nds3d_geometry_vertex"];
+        id<MTLFunction> fGeom = [gLibrary newFunctionWithName:@"nds3d_geometry_fragment"];
+        id<MTLFunction> fGeomZ = [gLibrary newFunctionWithName:@"nds3d_geometry_fragment_zbuf"];
+        id<MTLFunction> fGeomZOpq = [gLibrary newFunctionWithName:@"nds3d_geometry_fragment_zbuf_opaque"];
+        id<MTLFunction> fShdw = [gLibrary newFunctionWithName:@"nds3d_shadow_stencil_fragment"];
+        id<MTLFunction> fShdwZ = [gLibrary newFunctionWithName:@"nds3d_shadow_stencil_fragment_zbuf"];
+        id<MTLFunction> fGeom1 = [gLibrary newFunctionWithName:@"nds3d_geometry_fragment_1mrt"];
+        id<MTLFunction> fGeomZ1 = [gLibrary newFunctionWithName:@"nds3d_geometry_fragment_zbuf_1mrt"];
+        id<MTLFunction> fGeomZOpq1 = [gLibrary newFunctionWithName:@"nds3d_geometry_fragment_zbuf_opaque_1mrt"];
+        id<MTLFunction> fShdw1 = [gLibrary newFunctionWithName:@"nds3d_shadow_stencil_fragment_1mrt"];
+        id<MTLFunction> fShdwZ1 = [gLibrary newFunctionWithName:@"nds3d_shadow_stencil_fragment_zbuf_1mrt"];
+        id<MTLFunction> vFull = [gLibrary newFunctionWithName:@"nds3d_fullscreen_vertex"];
+        id<MTLFunction> fClr  = [gLibrary newFunctionWithName:@"nds3d_clear_image_fragment"];
+        id<MTLFunction> fClr1 = [gLibrary newFunctionWithName:@"nds3d_clear_image_fragment_1mrt"];
+        id<MTLFunction> cPost = [gLibrary newFunctionWithName:@"nds3d_post_edgemark_fog"];
+        id<MTLFunction> cPostTex = [gLibrary newFunctionWithName:@"nds3d_post_edgemark_fog_tex"];
+        id<MTLFunction> cFogOnly = [gLibrary newFunctionWithName:@"nds3d_post_fog_only"];
+        id<MTLFunction> cFogOnlyTex = [gLibrary newFunctionWithName:@"nds3d_post_fog_only_tex"];
+        id<MTLFunction> cFast = [gLibrary newFunctionWithName:@"nds3d_post_copy_fast"];
+        if (!vGeom || !fGeom || !fShdw || !vFull || !fClr || !cPost) return false;
+
+        auto makeGeomPair = [&](id<MTLFunction> fragFn,
+                                bool twoMrt,
+                                id<MTLRenderPipelineState> __strong& outOpaque,
+                                id<MTLRenderPipelineState> __strong& outBlend) {
+            if (!fragFn) return;
+            MTLRenderPipelineDescriptor* desc = [MTLRenderPipelineDescriptor new];
+            desc.vertexFunction = vGeom;
+            desc.fragmentFunction = fragFn;
+            desc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+            if (twoMrt) {
+                desc.colorAttachments[1].pixelFormat = MTLPixelFormatRGBA8Unorm;
+            }
+            desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+            desc.stencilAttachmentPixelFormat = MTLPixelFormatStencil8;
+            outOpaque = gRuntime->NewRenderPSO(desc, gArchive, &err);
+
+            desc.colorAttachments[0].blendingEnabled = YES;
+            desc.colorAttachments[0].rgbBlendOperation = MTLBlendOperationAdd;
+            desc.colorAttachments[0].alphaBlendOperation = MTLBlendOperationMax;
+            desc.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+            desc.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+            desc.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
+            desc.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOne;
+            if (twoMrt) {
+                // Preserve underlying opaque polyID/fog when blending translucent fragments (out.polyInfo.a == 0)
+                desc.colorAttachments[1].blendingEnabled = YES;
+                desc.colorAttachments[1].rgbBlendOperation = MTLBlendOperationAdd;
+                desc.colorAttachments[1].alphaBlendOperation = MTLBlendOperationMax;
+                desc.colorAttachments[1].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+                desc.colorAttachments[1].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+                desc.colorAttachments[1].sourceAlphaBlendFactor = MTLBlendFactorOne;
+                desc.colorAttachments[1].destinationAlphaBlendFactor = MTLBlendFactorOne;
+            }
+            outBlend = gRuntime->NewRenderPSO(desc, gArchive, &err);
+        };
+
+        auto makeOpaqueOnlyPso = [&](id<MTLFunction> fragFn, bool twoMrt) -> id<MTLRenderPipelineState> {
+            if (!fragFn) return nil;
+            MTLRenderPipelineDescriptor* opqDesc = [MTLRenderPipelineDescriptor new];
+            opqDesc.vertexFunction = vGeom;
+            opqDesc.fragmentFunction = fragFn;
+            opqDesc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+            if (twoMrt) {
+                opqDesc.colorAttachments[1].pixelFormat = MTLPixelFormatRGBA8Unorm;
+            }
+            opqDesc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+            opqDesc.stencilAttachmentPixelFormat = MTLPixelFormatStencil8;
+            return gRuntime->NewRenderPSO(opqDesc, gArchive, &err);
+        };
+
+        auto makeShadowPso = [&](id<MTLFunction> fragFn, bool twoMrt) -> id<MTLRenderPipelineState> {
+            if (!fragFn) return nil;
+            MTLRenderPipelineDescriptor* shdwDesc = [MTLRenderPipelineDescriptor new];
+            shdwDesc.vertexFunction = vGeom;
+            shdwDesc.fragmentFunction = fragFn;
+            shdwDesc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+            shdwDesc.colorAttachments[0].writeMask = MTLColorWriteMaskNone;
+            if (twoMrt) {
+                shdwDesc.colorAttachments[1].pixelFormat = MTLPixelFormatRGBA8Unorm;
+                shdwDesc.colorAttachments[1].writeMask = MTLColorWriteMaskNone;
+            }
+            shdwDesc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+            shdwDesc.stencilAttachmentPixelFormat = MTLPixelFormatStencil8;
+            return gRuntime->NewRenderPSO(shdwDesc, gArchive, &err);
+        };
+
+        auto makeClearPso = [&](id<MTLFunction> fragFn, bool twoMrt) -> id<MTLRenderPipelineState> {
+            if (!fragFn) return nil;
+            MTLRenderPipelineDescriptor* clrDesc = [MTLRenderPipelineDescriptor new];
+            clrDesc.vertexFunction = vFull;
+            clrDesc.fragmentFunction = fragFn;
+            clrDesc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+            if (twoMrt) {
+                clrDesc.colorAttachments[1].pixelFormat = MTLPixelFormatRGBA8Unorm;
+            }
+            clrDesc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+            clrDesc.stencilAttachmentPixelFormat = MTLPixelFormatStencil8;
+            return gRuntime->NewRenderPSO(clrDesc, gArchive, &err);
+        };
+
+        // 2-MRT pipelines (when Edge Marking or Distance Fog needs polyInfoTex_)
+        makeGeomPair(fGeom, true, geomOpaquePso_, geomBlendPso_);
+        makeGeomPair(fGeomZ, true, geomOpaqueZBufPso_, geomBlendZBufPso_);
+        geomOpaqueZBufNoDiscardPso_ = makeOpaqueOnlyPso(fGeomZOpq, true);
+        geomShadowStencilPso_ = makeShadowPso(fShdw, true);
+        geomShadowStencilZBufPso_ = makeShadowPso(fShdwZ, true);
+        clearImagePso_ = makeClearPso(fClr, true);
+
+        // 1-MRT pipelines (when Edge Marking and Fog are inactive: omits color(1) to halve TBDR tile color SRAM)
+        makeGeomPair(fGeom1, false, geomOpaque1MrtPso_, geomBlend1MrtPso_);
+        makeGeomPair(fGeomZ1, false, geomOpaqueZBuf1MrtPso_, geomBlendZBuf1MrtPso_);
+        geomOpaqueZBufNoDiscard1MrtPso_ = makeOpaqueOnlyPso(fGeomZOpq1, false);
+        geomShadowStencil1MrtPso_ = makeShadowPso(fShdw1, false);
+        geomShadowStencilZBuf1MrtPso_ = makeShadowPso(fShdwZ1, false);
+        clearImage1MrtPso_ = makeClearPso(fClr1, false);
+
+        postComputePso_ = gRuntime->NewComputePSO(cPost, &err);
+        postComputeTexPso_ = cPostTex ? gRuntime->NewComputePSO(cPostTex, &err) : nil;
+        postFogOnlyPso_ = cFogOnly ? gRuntime->NewComputePSO(cFogOnly, &err) : nil;
+        postFogOnlyTexPso_ = cFogOnlyTex ? gRuntime->NewComputePSO(cFogOnlyTex, &err) : nil;
+        postCopyFastPso_ = cFast ? gRuntime->NewComputePSO(cFast, &err) : nil;
+
+        auto makeDss = [&](MTLCompareFunction depthCmp, bool depthWrite,
+                           MTLCompareFunction stencilCmp, uint32_t readMask, uint32_t writeMask,
+                           MTLStencilOperation sfail, MTLStencilOperation dpfail, MTLStencilOperation dppass) {
+            MTLStencilDescriptor* st = [MTLStencilDescriptor new];
+            st.stencilCompareFunction = stencilCmp;
+            st.readMask = readMask;
+            st.writeMask = writeMask;
+            st.stencilFailureOperation = sfail;
+            st.depthFailureOperation = dpfail;
+            st.depthStencilPassOperation = dppass;
+            MTLDepthStencilDescriptor* dd = [MTLDepthStencilDescriptor new];
+            dd.depthCompareFunction = depthCmp;
+            dd.depthWriteEnabled = depthWrite ? YES : NO;
+            dd.frontFaceStencil = st;
+            dd.backFaceStencil = st;
+            return [dev newDepthStencilStateWithDescriptor:dd];
+        };
+
+        // DS Stencil layout (matches DeSmuME OGLRender):
+        //   bits 0..5 (0x3F): PolygonID
+        //   bit  6    (0x40): Translucent fragment flag
+        //   bit  7    (0x80): Shadow volume mask bit
+        for (int i = 0; i < 4; ++i) {
+            const MTLCompareFunction cmp = (i & 2) ? MTLCompareFunctionLessEqual : MTLCompareFunctionLess;
+            const bool dw = (i & 1) != 0;
+            // Opaque non-shadow: write polyID, clear translucent & shadow mask bits
+            dssOpaque_[i] = makeDss(cmp, dw, MTLCompareFunctionAlways, 0x3Fu, 0xFFu,
+                                    MTLStencilOperationKeep, MTLStencilOperationKeep, MTLStencilOperationReplace);
+            // Translucent non-shadow: reject same-polyID translucent overlap, write 0x40|polyID & clear bit 0x80
+            dssTranslucent_[i] = makeDss(cmp, dw, MTLCompareFunctionNotEqual, 0x7Fu, 0xFFu,
+                                         MTLStencilOperationKeep, MTLStencilOperationKeep, MTLStencilOperationReplace);
+            // Shadow Pass 5: draw shadow color only where bit 0x80 is set, clear bit 0x80 on draw/sfail
+            dssShadowPass5_[i] = makeDss(cmp, dw, MTLCompareFunctionEqual, 0x80u, 0x80u,
+                                         MTLStencilOperationZero, MTLStencilOperationKeep, MTLStencilOperationZero);
+        }
+        for (int de = 0; de < 2; ++de) {
+            const MTLCompareFunction cmp = de ? MTLCompareFunctionLessEqual : MTLCompareFunctionLess;
+            // Shadow Pass 1 (polyID == 0): set bit 0x80 on depth-fail only
+            dssShadowMask_[de] = makeDss(cmp, false, MTLCompareFunctionAlways, 0x80u, 0x80u,
+                                         MTLStencilOperationKeep, MTLStencilOperationReplace, MTLStencilOperationKeep);
+            // Shadow Pass 2 (polyID != 0): clear bit 0x80 when dstPolyID == shadowPolyID
+            dssShadowPass2_[de] = makeDss(cmp, false, MTLCompareFunctionNotEqual, 0x3Fu, 0x80u,
+                                          MTLStencilOperationZero, MTLStencilOperationKeep, MTLStencilOperationKeep);
+            // Shadow Pass 3 (translucent): clear bit 0x80 when dst translucent polyID == shadowPolyID
+            dssShadowPass3_[de] = makeDss(cmp, false, MTLCompareFunctionNotEqual, 0x7Fu, 0x80u,
+                                          MTLStencilOperationZero, MTLStencilOperationKeep, MTLStencilOperationKeep);
+            // Shadow Pass 4: update bits 0..6 with shadow polyID/translucent flag inside bit 0x80 mask
+            dssShadowPass4_[de] = makeDss(cmp, false, MTLCompareFunctionEqual, 0x80u, 0x7Fu,
+                                          MTLStencilOperationKeep, MTLStencilOperationKeep, MTLStencilOperationReplace);
+        }
+        dssAlwaysWrite_ = makeDss(MTLCompareFunctionAlways, true, MTLCompareFunctionAlways, 0xFFu, 0xFFu,
+                                  MTLStencilOperationKeep, MTLStencilOperationKeep, MTLStencilOperationReplace);
+
+        // 1x1 opaque white fallback texture
+        MTLTextureDescriptor* wt =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                               width:1
+                                                              height:1
+                                                           mipmapped:NO];
+        wt.storageMode = MTLStorageModeShared;
+        wt.usage = MTLTextureUsageShaderRead;
+        whiteTex_ = [dev newTextureWithDescriptor:wt];
+        if (whiteTex_) {
+            const uint32_t white = 0xFFFFFFFFu;
+            [whiteTex_ replaceRegion:MTLRegionMake2D(0, 0, 1, 1)
+                         mipmapLevel:0
+                           withBytes:&white
+                         bytesPerRow:4];
+            gRuntime->TrackResource(whiteTex_);
+        }
+        return geomOpaquePso_ != nil && geomBlendPso_ != nil && geomShadowStencilPso_ != nil && postComputePso_ != nil;
+    }
+
+    void EnsureTargets(size_t w, size_t h) {
+        if (!gRuntime || !gRuntime->Device()) return;
+        w = std::clamp<size_t>(w, GPU_FRAMEBUFFER_NATIVE_WIDTH, 2560);
+        h = std::clamp<size_t>(h, GPU_FRAMEBUFFER_NATIVE_HEIGHT, 1920);
+        if (colorTex_[0] && colorTex_[1] && targetW_ == w && targetH_ == h) return;
+
+        ReleaseTargets();
+        id<MTLDevice> dev = gRuntime->Device();
+
+        auto makeTex = [&](MTLPixelFormat fmt, MTLTextureUsage usage, NSString* lbl) -> id<MTLTexture> {
+            MTLTextureDescriptor* td =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt
+                                                                   width:w
+                                                                  height:h
+                                                               mipmapped:NO];
+            td.storageMode = MTLStorageModePrivate;
+            td.usage = usage;
+            id<MTLTexture> t = [dev newTextureWithDescriptor:td];
+            if (t) {
+                t.label = lbl;
+                gRuntime->TrackResource(t);
+            }
+            return t;
+        };
+
+        auto makeMemorylessTex = [&](MTLPixelFormat fmt, NSString* lbl) -> id<MTLTexture> {
+            MTLTextureDescriptor* td =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt
+                                                                   width:w
+                                                                  height:h
+                                                               mipmapped:NO];
+            td.storageMode = MTLStorageModeMemoryless;
+            td.usage = MTLTextureUsageRenderTarget;
+            id<MTLTexture> t = [dev newTextureWithDescriptor:td];
+            if (t) {
+                t.label = lbl;
+            }
+            return t;
+        };
+
+        const MTLTextureUsage rtRead = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        // Double-buffered private compressed color targets for zero-stall GPU-Direct 2D+3D composition.
+        // outColor8888Buf_[2], postColorTex_[2], and outColor5551Buf_ are allocated lazily on demand.
+        colorTex_[0] = makeTex(MTLPixelFormatRGBA8Unorm, rtRead, @"DesmumeMetal.3D.Color.0");
+        colorTex_[1] = makeTex(MTLPixelFormatRGBA8Unorm, rtRead, @"DesmumeMetal.3D.Color.1");
+        if (postCopyFastPso_) {
+            polyInfoTex_ = makeMemorylessTex(MTLPixelFormatRGBA8Unorm, @"DesmumeMetal.3D.PolyInfo.Tile");
+            depthTex_    = makeMemorylessTex(MTLPixelFormatDepth32Float, @"DesmumeMetal.3D.Depth.Tile");
+            auxMemoryless_ = (polyInfoTex_ != nil && depthTex_ != nil);
+        } else {
+            polyInfoTex_ = makeTex(MTLPixelFormatRGBA8Unorm, rtRead, @"DesmumeMetal.3D.PolyInfo");
+            depthTex_    = makeTex(MTLPixelFormatDepth32Float, rtRead, @"DesmumeMetal.3D.Depth");
+            auxMemoryless_ = false;
+        }
+        stencilTex_ = makeMemorylessTex(MTLPixelFormatStencil8, @"DesmumeMetal.3D.Stencil");
+
+        for (int i = 0; i < 2; ++i) {
+            postColorTex_[i] = nil;
+            outColor8888Buf_[i] = nil;
+            slotToken_[i] = 0;
+            slotSeq_[i] = 0;
+            slotReadyEventVal_[i] = 0;
+            slotHasCpuCopy_[i] = false;
+            slotUsedPostTex_[i] = false;
+        }
+        outColor5551Buf_ = nil;
+        pendingFinish_ = false;
+        displayDeferred_ = false;
+        hasValidDisp_ = false;
+        dispShown_ = false;
+        drawSlot_ = 0;
+        dispSlot_ = 0;
+        didWrite5551ThisFrame_ = false;
+        cpuReadbackCooldown_ = 0;
+        gRbMetalDirect2D3D.rendererReady = 0;
+        targetW_ = w;
+        targetH_ = h;
+    }
+
+    void EnsureOut8888Buffer(uint32_t slot) {
+        slot &= 1u;
+        if (outColor8888Buf_[slot] || !gRuntime || !gRuntime->Device() || targetW_ == 0 || targetH_ == 0) return;
+        outColor8888Buf_[slot] = [gRuntime->Device() newBufferWithLength:(targetW_ * targetH_ * 4u)
+                                                                 options:MTLResourceStorageModeShared];
+        if (outColor8888Buf_[slot]) {
+            outColor8888Buf_[slot].label = (slot == 0) ? @"DesmumeMetal.3D.Out8888.0" : @"DesmumeMetal.3D.Out8888.1";
+            std::memset(outColor8888Buf_[slot].contents, 0, outColor8888Buf_[slot].length);
+            gRuntime->TrackResource(outColor8888Buf_[slot]);
+        }
+    }
+
+    void EnsurePostColorTex(uint32_t slot) {
+        slot &= 1u;
+        if (postColorTex_[slot] || !gRuntime || !gRuntime->Device() || targetW_ == 0 || targetH_ == 0) return;
+        MTLTextureDescriptor* td =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                               width:targetW_
+                                                              height:targetH_
+                                                           mipmapped:NO];
+        td.storageMode = MTLStorageModePrivate;
+        td.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+        postColorTex_[slot] = [gRuntime->Device() newTextureWithDescriptor:td];
+        if (postColorTex_[slot]) {
+            postColorTex_[slot].label = (slot == 0) ? @"DesmumeMetal.3D.PostColor.0" : @"DesmumeMetal.3D.PostColor.1";
+            gRuntime->TrackResource(postColorTex_[slot]);
+        }
+    }
+
+    void UpgradeAuxTargetsToPrivate() {
+        if (!auxMemoryless_ || !gRuntime || !gRuntime->Device() || targetW_ == 0 || targetH_ == 0) return;
+        id<MTLDevice> dev = gRuntime->Device();
+        if (polyInfoTex_) gRuntime->UntrackAndDeferRelease(polyInfoTex_);
+        if (depthTex_) gRuntime->UntrackAndDeferRelease(depthTex_);
+        auto makePriv = [&](MTLPixelFormat fmt, NSString* lbl) -> id<MTLTexture> {
+            MTLTextureDescriptor* td =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt
+                                                                   width:targetW_
+                                                                  height:targetH_
+                                                               mipmapped:NO];
+            td.storageMode = MTLStorageModePrivate;
+            td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+            id<MTLTexture> t = [dev newTextureWithDescriptor:td];
+            if (t) {
+                t.label = lbl;
+                gRuntime->TrackResource(t);
+            }
+            return t;
+        };
+        polyInfoTex_ = makePriv(MTLPixelFormatRGBA8Unorm, @"DesmumeMetal.3D.PolyInfo");
+        depthTex_    = makePriv(MTLPixelFormatDepth32Float, @"DesmumeMetal.3D.Depth");
+        auxMemoryless_ = false;
+    }
+
+    void EnsureOut5551Buffer() {
+        if (outColor5551Buf_ || !gRuntime || !gRuntime->Device() || targetW_ == 0 || targetH_ == 0) return;
+        outColor5551Buf_ = [gRuntime->Device() newBufferWithLength:(targetW_ * targetH_ * 2u)
+                                                           options:MTLResourceStorageModeShared];
+        if (outColor5551Buf_) {
+            outColor5551Buf_.label = @"DesmumeMetal.3D.Out5551";
+            std::memset(outColor5551Buf_.contents, 0, outColor5551Buf_.length);
+            gRuntime->TrackResource(outColor5551Buf_);
+        }
+    }
+
+    void ReleaseTargets() {
+        gRbMetalDirect2D3D.rendererReady = 0;
+        if (!gRuntime) return;
+        gRuntime->WaitIdle();
+        for (int i = 0; i < 2; ++i) {
+            if (colorTex_[i]) gRuntime->UntrackAndDeferRelease(colorTex_[i]);
+            if (postColorTex_[i]) gRuntime->UntrackAndDeferRelease(postColorTex_[i]);
+            if (outColor8888Buf_[i]) gRuntime->UntrackAndDeferRelease(outColor8888Buf_[i]);
+            colorTex_[i] = nil;
+            postColorTex_[i] = nil;
+            outColor8888Buf_[i] = nil;
+            slotToken_[i] = 0;
+            slotSeq_[i] = 0;
+            slotReadyEventVal_[i] = 0;
+            slotHasCpuCopy_[i] = false;
+            slotUsedPostTex_[i] = false;
+        }
+        if (polyInfoTex_) gRuntime->UntrackAndDeferRelease(polyInfoTex_);
+        if (depthTex_) gRuntime->UntrackAndDeferRelease(depthTex_);
+        if (stencilTex_) gRuntime->UntrackAndDeferRelease(stencilTex_);
+        if (outColor5551Buf_) gRuntime->UntrackAndDeferRelease(outColor5551Buf_);
+        polyInfoTex_ = nil;
+        depthTex_ = nil;
+        stencilTex_ = nil;
+        outColor5551Buf_ = nil;
+        auxMemoryless_ = false;
+        hasValidDisp_ = false;
+        dispShown_ = false;
+        displayDeferred_ = false;
+        drawSlot_ = 0;
+        dispSlot_ = 0;
+        cpuReadbackCooldown_ = 0;
+        targetW_ = targetH_ = 0;
+    }
+
+    void EnsureClearImageTextures(uint32_t slot) {
+        slot &= 1u;
+        if (clearColorTex_[slot] || !gRuntime || !gRuntime->Device()) return;
+        id<MTLDevice> dev = gRuntime->Device();
+        auto mk = [&](MTLPixelFormat fmt, NSString* lbl) -> id<MTLTexture> {
+            MTLTextureDescriptor* td =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt
+                                                                   width:GPU_FRAMEBUFFER_NATIVE_WIDTH
+                                                                  height:GPU_FRAMEBUFFER_NATIVE_HEIGHT
+                                                               mipmapped:NO];
+            td.storageMode = MTLStorageModeShared;
+            td.usage = MTLTextureUsageShaderRead;
+            id<MTLTexture> t = [dev newTextureWithDescriptor:td];
+            if (t) {
+                t.label = lbl;
+                gRuntime->TrackResource(t);
+            }
+            return t;
+        };
+        clearColorTex_[slot] = mk(MTLPixelFormatRGBA8Unorm, @"DesmumeMetal.3D.ClearColor");
+        clearDepthTex_[slot] = mk(MTLPixelFormatR32Float, @"DesmumeMetal.3D.ClearDepth");
+        clearFogTex_[slot]   = mk(MTLPixelFormatR8Unorm, @"DesmumeMetal.3D.ClearFog");
+    }
+
+    id<MTLTexture> ResolveMetalTexture(const POLY& poly, bool* outIsOpaque) {
+        TextureStore* item = texCache.GetTexture(poly.texParam, poly.texPalette);
+        if (!item) {
+            // TextureCache::GetTexture() is lookup-only and returns NULL on cache miss;
+            // allocate and register the TextureStore (mirroring OGLRender / SoftRasterizer).
+            item = new TextureStore(poly.texParam, poly.texPalette);
+            texCache.Add(item);
+        }
+        item->ResetCacheAge();
+        item->IncreaseCacheUsageCount(1);
+
+        const uint32_t w = item->GetWidth();
+        const uint32_t h = item->GetHeight();
+        if (w == 0 || h == 0 || w > 1024 || h > 1024) {
+            if (outIsOpaque) *outIsOpaque = true;
+            return whiteTex_;
+        }
+
+        const TextureCacheKey key = item->GetCacheKey();
+        auto it = texMap_.find(key);
+        const bool needReload = (it == texMap_.end()) || item->IsLoadNeeded() ||
+                                it->second.width != w || it->second.height != h;
+
+        if (!needReload) {
+            it->second.lastUsedFrame = frameCounter_;
+            if (outIsOpaque) *outIsOpaque = it->second.isOpaque;
+            return it->second.texture ?: whiteTex_;
+        }
+
+        const size_t n = size_t(w) * h;
+        unpackScratch_.resize(n);
+        // TextureStore::Load unpacks TexFormat_32bpp into RGBA8888 (FragmentColor) and clears isLoadNeeded
+        item->Load(unpackScratch_.data());
+
+        // Scan unpacked alpha bytes once on upload to classify fully opaque textures for Early-Z/HSR.
+        uint32_t alphaAnd = 0xFF000000u;
+        const u32* __restrict px = unpackScratch_.data();
+        for (size_t k = 0; k < n; ++k) {
+            alphaAnd &= px[k];
+        }
+        const bool isOpaque = (alphaAnd == 0xFF000000u);
+
+        auto makeSharedTex = [&]() -> id<MTLTexture> {
+            MTLTextureDescriptor* td =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                   width:w
+                                                                  height:h
+                                                               mipmapped:NO];
+            td.storageMode = MTLStorageModeShared;
+            td.usage = MTLTextureUsageShaderRead;
+            id<MTLTexture> t = [gRuntime->Device() newTextureWithDescriptor:td];
+            if (t && gRuntime) {
+                gRuntime->TrackResource(t);
+            }
+            return t;
+        };
+
+        id<MTLTexture> mtlTex = nil;
+        id<MTLTexture> altTex = nil;
+        if (it != texMap_.end() && it->second.texture && it->second.width == w && it->second.height == h) {
+            const bool prev3DBusy = hasValidDisp_ && slotSeq_[dispSlot_] > 0 &&
+                                    gRuntime && !gRuntime->Is3DComplete(slotSeq_[dispSlot_]);
+            if (prev3DBusy) {
+                // Ping-pong to altTexture so animated texture reloads never stall or tear an in-flight 3D frame.
+                altTex = it->second.texture;
+                mtlTex = it->second.altTexture ?: makeSharedTex();
+            } else {
+                mtlTex = it->second.texture;
+                altTex = it->second.altTexture;
+            }
+        } else {
+            if (it != texMap_.end() && gRuntime) {
+                if (it->second.texture) gRuntime->UntrackAndDeferRelease(it->second.texture);
+                if (it->second.altTexture) gRuntime->UntrackAndDeferRelease(it->second.altTexture);
+            }
+            mtlTex = makeSharedTex();
+        }
+        if (!mtlTex) {
+            if (outIsOpaque) *outIsOpaque = true;
+            return whiteTex_;
+        }
+
+        [mtlTex replaceRegion:MTLRegionMake2D(0, 0, w, h)
+                  mipmapLevel:0
+                    withBytes:unpackScratch_.data()
+                  bytesPerRow:w * 4u];
+
+        CachedMetalTex entry{};
+        entry.texture = mtlTex;
+        entry.altTexture = altTex;
+        entry.width = w;
+        entry.height = h;
+        entry.scale = 1;
+        entry.lastUsedFrame = frameCounter_;
+        entry.isOpaque = isOpaque;
+        texMap_[key] = entry;
+        if (outIsOpaque) *outIsOpaque = isOpaque;
+        return mtlTex;
+    }
+
+    void EvictOldTextures() {
+        for (auto it = texMap_.begin(); it != texMap_.end();) {
+            if (frameCounter_ - it->second.lastUsedFrame > 180u) {
+                if (gRuntime) {
+                    if (it->second.texture) gRuntime->UntrackAndDeferRelease(it->second.texture);
+                    if (it->second.altTexture) gRuntime->UntrackAndDeferRelease(it->second.altTexture);
+                }
+                it = texMap_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    void ReleaseTextureCache() {
+        for (auto& kv : texMap_) {
+            if (gRuntime) {
+                if (kv.second.texture) gRuntime->UntrackAndDeferRelease(kv.second.texture);
+                if (kv.second.altTexture) gRuntime->UntrackAndDeferRelease(kv.second.altTexture);
+            }
+        }
+        texMap_.clear();
+    }
+
+    bool pipelinesReady_ = false;
+    id<MTLRenderPipelineState> geomOpaquePso_ = nil;
+    id<MTLRenderPipelineState> geomBlendPso_ = nil;
+    id<MTLRenderPipelineState> geomShadowStencilPso_ = nil;
+    id<MTLRenderPipelineState> geomOpaqueZBufPso_ = nil;
+    id<MTLRenderPipelineState> geomOpaqueZBufNoDiscardPso_ = nil;
+    id<MTLRenderPipelineState> geomBlendZBufPso_ = nil;
+    id<MTLRenderPipelineState> geomShadowStencilZBufPso_ = nil;
+    id<MTLRenderPipelineState> clearImagePso_ = nil;
+    id<MTLRenderPipelineState> geomOpaque1MrtPso_ = nil;
+    id<MTLRenderPipelineState> geomBlend1MrtPso_ = nil;
+    id<MTLRenderPipelineState> geomShadowStencil1MrtPso_ = nil;
+    id<MTLRenderPipelineState> geomOpaqueZBuf1MrtPso_ = nil;
+    id<MTLRenderPipelineState> geomOpaqueZBufNoDiscard1MrtPso_ = nil;
+    id<MTLRenderPipelineState> geomBlendZBuf1MrtPso_ = nil;
+    id<MTLRenderPipelineState> geomShadowStencilZBuf1MrtPso_ = nil;
+    id<MTLRenderPipelineState> clearImage1MrtPso_ = nil;
+    id<MTLComputePipelineState> postComputePso_ = nil;
+    id<MTLComputePipelineState> postComputeTexPso_ = nil;
+    id<MTLComputePipelineState> postFogOnlyPso_ = nil;
+    id<MTLComputePipelineState> postFogOnlyTexPso_ = nil;
+    id<MTLComputePipelineState> postCopyFastPso_ = nil;
+    id<MTLDepthStencilState> dssOpaque_[4] = {nil, nil, nil, nil};
+    id<MTLDepthStencilState> dssTranslucent_[4] = {nil, nil, nil, nil};
+    id<MTLDepthStencilState> dssShadowMask_[2] = {nil, nil};
+    id<MTLDepthStencilState> dssShadowPass2_[2] = {nil, nil};
+    id<MTLDepthStencilState> dssShadowPass3_[2] = {nil, nil};
+    id<MTLDepthStencilState> dssShadowPass4_[2] = {nil, nil};
+    id<MTLDepthStencilState> dssShadowPass5_[4] = {nil, nil, nil, nil};
+    id<MTLDepthStencilState> dssAlwaysWrite_ = nil;
+
+    id<MTLTexture> whiteTex_ = nil;
+    id<MTLTexture> colorTex_[2] = {nil, nil};
+    id<MTLTexture> postColorTex_[2] = {nil, nil};
+    id<MTLTexture> polyInfoTex_ = nil;
+    id<MTLTexture> depthTex_ = nil;
+    id<MTLTexture> stencilTex_ = nil;
+    id<MTLBuffer> outColor8888Buf_[2] = {nil, nil};
+    id<MTLBuffer> outColor5551Buf_ = nil;
+    bool auxMemoryless_ = false;
+    uint32_t drawSlot_ = 0;
+    uint32_t dispSlot_ = 0;
+    bool hasValidDisp_ = false;
+    bool dispShown_ = false;
+    bool displayDeferred_ = false;
+    uint64_t slotToken_[2] = {0, 0};
+    uint64_t slotSeq_[2] = {0, 0};
+    uint64_t slotReadyEventVal_[2] = {0, 0};
+    bool slotHasCpuCopy_[2] = {false, false};
+    bool slotUsedPostTex_[2] = {false, false};
+    uint32_t cpuReadbackCooldown_ = 0;
+    uint64_t asyncFrameCounter_ = 0;
+    uint64_t lastCaptureFrame_ = 0;
+    size_t targetW_ = 0;
+    size_t targetH_ = 0;
+
+    id<MTLTexture> clearColorTex_[2] = {nil, nil};
+    id<MTLTexture> clearDepthTex_[2] = {nil, nil};
+    id<MTLTexture> clearFogTex_[2] = {nil, nil};
+    std::vector<uint32_t> clearRgbaScratch_;
+    std::vector<float> clearDepthScratch_;
+    std::vector<uint8_t> clearFogScratch_;
+
+    id<MTLBuffer> vertexBuf_[2] = {nil, nil};
+    std::vector<DrawBatch> batches_;
+    std::vector<u32> unpackScratch_;
+    std::unordered_map<TextureCacheKey, CachedMetalTex> texMap_;
+
+    Nds3DFrameUniforms uniforms_{};
+    float clearColor_[4] = {0, 0, 0, 0};
+    double clearDepth_ = 1.0;
+    double clearFogBit_ = 0.0;
+    bool useClearImage_ = false;
+
+    uint64_t frameCounter_ = 0;
+    uint64_t pendingTimelineVal_ = 0;
+    bool pendingFinish_ = false;
+    uint32_t flush16Cooldown_ = 0;
+    bool didWrite5551ThisFrame_ = false;
+};
+
+static void EnsureMetal3DCpuReadbackBridge() {
+    if (gActiveRender3D) {
+        gActiveRender3D->EnsureCpuReadbackForActiveSlot();
+    }
+}
+
+static Render3D* Metal3DInit() {
+    return new MetalRender3D();
+}
+
+static void Metal3DClose() {
+    Render3DBaseDestroy();
+}
+
+} // namespace
+
+void SetMetal3DRuntime(MetalRuntime* runtime, id<MTLLibrary> library, id<MTLBinaryArchive> archive) {
+    gRuntime = runtime;
+    gLibrary = library;
+    gArchive = archive;
+}
+
+void ApplyMetal3DSettings(const Metal3DSettings& settings) {
+    std::lock_guard<std::mutex> lk(gSettingsMutex);
+    gSettings = settings;
+}
+
+uint32_t GetMetal3DLastPolyCount() {
+    return gLastPolyCount.load(std::memory_order_relaxed);
+}
+
+void NotifyMetal3DMemoryPressure() {
+    gPressureFlush.store(true, std::memory_order_release);
+}
+
+Metal3DDirectOutput GetMetal3DDirectOutput() {
+    return gActiveRender3D ? gActiveRender3D->GetDirectOutput() : Metal3DDirectOutput{};
+}
+
+} // namespace DesmumeMetal
+
+GPU3DInterface gpu3DMetal = {
+    "Apple Metal 4",
+    DesmumeMetal::Metal3DInit,
+    DesmumeMetal::Metal3DClose
+};

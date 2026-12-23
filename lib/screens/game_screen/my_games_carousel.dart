@@ -31,7 +31,10 @@ import 'package:neostation/services/retro_achievements_helper.dart';
 import 'package:neostation/screens/game_screen/game_details_card/dialogs/game_achievements_dialog.dart';
 import 'package:neostation/screens/game_box/game_box_inspector.dart';
 import 'package:neostation/services/game_box/game_box_preferences.dart';
+import 'package:neostation/services/physical_media/physical_media_resolver.dart';
 import 'package:neostation/widgets/game_box/game_box_card.dart';
+import 'package:neostation/widgets/physical_media/physical_media_provenance_sheet.dart';
+import 'package:neostation/widgets/physical_media/physical_media_widget.dart';
 import 'package:neostation/l10n/game_box_locale.dart';
 
 class GamesCarousel extends StatefulWidget {
@@ -52,6 +55,8 @@ class GamesCarousel extends StatefulWidget {
 
   /// Clears artwork dimension caches after files are added or overwritten.
   static void evictArtworkCaches(Iterable<String> paths) {
+    FileProvider.invalidateAllMediaCaches();
+    PhysicalMediaResolver.evictAll();
     if (paths.isEmpty) {
       _GamesCarouselState._imgSizeCache.clear();
       return;
@@ -200,11 +205,24 @@ class _GamesCarouselState extends State<GamesCarousel> {
 
   static const String _favoritesLabel = '★';
 
-  bool get _hasFavoriteGames => widget.games.any((g) => g.isFavorite == true);
+  List<GameModel>? _cachedLettersSource;
+  List<String>? _cachedUniqueLetters;
 
-  List<String> get _uniqueLetters {
+  void _ensureLetterCache() {
+    if (identical(_cachedLettersSource, widget.games) &&
+        _cachedUniqueLetters != null) {
+      return;
+    }
+    _cachedLettersSource = widget.games;
+    var hasFav = false;
+    for (final game in widget.games) {
+      if (game.isFavorite == true) {
+        hasFav = true;
+        break;
+      }
+    }
     final letters = <String>[];
-    if (_hasFavoriteGames) {
+    if (hasFav) {
       letters.add(_favoritesLabel);
     }
     for (final game in widget.games) {
@@ -218,7 +236,12 @@ class _GamesCarouselState extends State<GamesCarousel> {
         letters.add(letter);
       }
     }
-    return letters;
+    _cachedUniqueLetters = letters;
+  }
+
+  List<String> get _uniqueLetters {
+    _ensureLetterCache();
+    return _cachedUniqueLetters!;
   }
 
   String _getLetterForGame(GameModel game) {
@@ -254,6 +277,7 @@ class _GamesCarouselState extends State<GamesCarousel> {
     GameLegendVisibility.hidden.addListener(_onLegendVisibilityChanged);
     _loadBoxPreferences();
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       _scrollToCurrentLetter();
       _updateBackground();
       _loadAchievementsForSelectedGame();
@@ -263,28 +287,41 @@ class _GamesCarouselState extends State<GamesCarousel> {
   @override
   void didUpdateWidget(GamesCarousel oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.games != oldWidget.games) {
+      _letterWidthCache.clear();
+      _cachedLettersSource = null;
+      _cachedUniqueLetters = null;
+      _chromeSig = null;
+      if (widget.games.isEmpty) {
+        _currentIndex = 0;
+        _settledIndex = 0;
+      } else {
+        if (_currentIndex >= widget.games.length) {
+          _currentIndex = widget.games.length - 1;
+        }
+        if (_settledIndex >= widget.games.length) {
+          _settledIndex = _currentIndex;
+        }
+      }
+    }
     if (widget.selectedIndex != oldWidget.selectedIndex &&
         widget.selectedIndex != _currentIndex) {
-      setState(() {
-        _currentIndex = widget.selectedIndex.clamp(0, _gamesLength - 1);
-        _settledIndex = _currentIndex; // external jump: settle immediately
-      });
+      _currentIndex = _gamesLength > 0
+          ? widget.selectedIndex.clamp(0, _gamesLength - 1)
+          : 0;
+      _settledIndex = _currentIndex; // external jump: settle immediately
       _settleTimer?.cancel();
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
         _carouselKey.currentState?.jumpToPage(_currentIndex);
         _scrollToCurrentLetter();
         _updateBackground();
       });
       _scheduleAchievementsLoad();
     }
-    if (widget.games != oldWidget.games) {
-      _letterWidthCache.clear();
-      if (_currentIndex >= widget.games.length) {
-        _currentIndex = 0;
-      }
-    }
     if (widget.artworkVersion != oldWidget.artworkVersion) {
       _fileExistsCache.clear();
+      widget.fileProvider.invalidateMediaCache();
       _lastBgIndex = -1;
       // A scrape can add a preview video to the settled game, which changes
       // whether the footer's mute pill applies — the cache above no longer
@@ -715,9 +752,17 @@ class _GamesCarouselState extends State<GamesCarousel> {
       imageType,
       widget.fileProvider,
     );
-    if (File(path).existsSync()) return path;
+    if (_cachedExists(path)) return path;
     return '';
   }
+
+  /// Existence of an artwork file, asked once per path: the visible cards are
+  /// rebuilt on every selection move, each with a synchronous stat on the UI
+  /// thread. The cache is emptied when the artwork changes (artworkVersion).
+  bool _cachedExists(String path) => _fileExistsCache.putIfAbsent(
+    path,
+    () => widget.fileProvider.cachedFileExists(path),
+  );
 
   Widget _withRainbowSelection({
     required Widget child,
@@ -751,14 +796,16 @@ class _GamesCarouselState extends State<GamesCarousel> {
   Widget _buildFanartCard(GameModel game, bool isSelected) {
     final theme = Theme.of(context);
     final folder = _folderForGame(game);
-    final screenshotPath = game.getScreenshotPath(folder, widget.fileProvider);
-    final hasScreenshot = File(screenshotPath).existsSync();
     final fanartPath = game.getImagePath(
       folder,
       'fanarts',
       widget.fileProvider,
     );
-    final hasFanart = File(fanartPath).existsSync();
+    final hasFanart = _cachedExists(fanartPath);
+    final screenshotPath = hasFanart
+        ? ''
+        : game.getScreenshotPath(folder, widget.fileProvider);
+    final hasScreenshot = !hasFanart && _cachedExists(screenshotPath);
     final bgPath = hasFanart
         ? fanartPath
         : (hasScreenshot ? screenshotPath : '');
@@ -1073,7 +1120,94 @@ class _GamesCarouselState extends State<GamesCarousel> {
   }
 
   Widget _buildBoxFallback(GameModel game, ThemeData theme) {
-    return _buildFallbackCard(game, theme);
+    final identity = PhysicalMediaResolver.resolve(
+      game: game,
+      system: widget.system,
+      systemId: _boxSystemId(game),
+      systemFolder: _folderForGame(game),
+      fileProvider: widget.fileProvider,
+      artworkVersion: widget.artworkVersion,
+    );
+    if (!identity.hasVisualArt) {
+      return _buildFallbackCard(game, theme);
+    }
+    final title = game.name.isNotEmpty ? game.name : game.realname;
+    return PhysicalMediaCard(
+      identity: identity,
+      title: title,
+      isFavorite: false,
+      decodeWidth: 512,
+      onShowProvenance: () => PhysicalMediaProvenanceSheet.show(
+        context,
+        identity: identity,
+        title: title,
+      ),
+    );
+  }
+
+  Widget _buildSupportCard(GameModel game, bool isSelected) {
+    final identity = PhysicalMediaResolver.resolve(
+      game: game,
+      system: widget.system,
+      systemId: _boxSystemId(game),
+      systemFolder: _folderForGame(game),
+      fileProvider: widget.fileProvider,
+      artworkVersion: widget.artworkVersion,
+    );
+    final title = game.name.isNotEmpty ? game.name : game.realname;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final ratio = identity.hasVisualArt
+            ? identity.mediumShape.aspectRatio.clamp(0.62, 1.55)
+            : 1.0;
+        final maxW = constraints.maxWidth * 0.88;
+        final maxH = constraints.maxHeight * 0.88;
+        double cardW;
+        double cardH;
+        if (maxW / ratio <= maxH) {
+          cardW = maxW;
+          cardH = maxW / ratio;
+        } else {
+          cardH = maxH;
+          cardW = maxH * ratio;
+        }
+        return Center(
+          child: SizedBox(
+            width: cardW + 12.r,
+            height: cardH + 12.r,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Positioned.fill(
+                  child: PhysicalMediaCard(
+                    key: ValueKey('support_${game.romname}_${widget.artworkVersion}'),
+                    identity: identity,
+                    title: title,
+                    isSelected: isSelected,
+                    isFavorite: game.isFavorite == true,
+                    decodeWidth: 512,
+                    onShowProvenance: isSelected
+                        ? () => PhysicalMediaProvenanceSheet.show(
+                              context,
+                              identity: identity,
+                              title: title,
+                            )
+                        : null,
+                  ),
+                ),
+                if (widget.scrapingGameRomnames.contains(game.romname))
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    child: _buildScrapeProgress(game),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   // 3D box ------------------------------------------------------------------
@@ -1176,7 +1310,10 @@ class _GamesCarouselState extends State<GamesCarousel> {
     }
 
     final config = context.watch<SqliteConfigProvider>().config;
-    final isFanart = config.gameCarouselCardStyle != 'box';
+    final cardStyle = config.gameCarouselCardStyle;
+    final isBox = cardStyle == 'box';
+    final isSupport = cardStyle == 'support';
+    final isFanart = !isBox && !isSupport;
     final theme = Theme.of(context);
     final currentGame =
         widget.games[_currentIndex.clamp(0, widget.games.length - 1)];
@@ -1220,7 +1357,7 @@ class _GamesCarouselState extends State<GamesCarousel> {
               // tapping the centred one plays it, so touch users
               // never need the footer's A button.
               onTap: () {
-                if (isCentred && !isFanart && _hasBoxFront(game)) {
+                if (isCentred && isBox && _hasBoxFront(game)) {
                   // The box view examines the box; "Play" opens it.
                   SfxService().playEnterSound();
                   _inspect(game);
@@ -1232,9 +1369,11 @@ class _GamesCarouselState extends State<GamesCarousel> {
                   _carouselKey.currentState?.animateToPage(index);
                 }
               },
-              child: isFanart
-                  ? _buildFanartCard(game, isCentred)
-                  : _buildBoxCard(game, isCentred),
+              child: isSupport
+                  ? _buildSupportCard(game, isCentred)
+                  : isFanart
+                      ? _buildFanartCard(game, isCentred)
+                      : _buildBoxCard(game, isCentred),
             ),
           );
         },

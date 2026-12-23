@@ -97,6 +97,27 @@ class UiRefreshRateService extends ChangeNotifier with WidgetsBindingObserver {
   /// Native state, null until the first [refresh] completes.
   UiRefreshRateState? get state => _state;
 
+  /// Whether the current device display supports ProMotion 120 Hz.
+  /// Returns `true` on non-iOS hosts, while unprobed, when `screenMaxHz > 60`,
+  /// or while Low Power Mode temporarily masks a ProMotion display at 60 Hz.
+  /// Returns `false` on iOS when the display is confirmed at 60 Hz or below.
+  bool get supportsProMotion120Hz {
+    if (!isSupportedPlatform) return true;
+    final current = _state;
+    if (current == null || current.screenMaxHz <= 0) return true;
+    return current.screenSupportsHighRate || current.screenCapabilityUnknown;
+  }
+
+  /// Ensures native display refresh capability has been read at least once and
+  /// returns [supportsProMotion120Hz].
+  Future<bool> probeSupportsProMotion120Hz() async {
+    if (!isSupportedPlatform) return true;
+    if (_state == null) {
+      await refresh();
+    }
+    return supportsProMotion120Hz;
+  }
+
   bool get saving => _saving;
 
   /// Last action error (cleared by the next successful action).
@@ -289,11 +310,44 @@ class UiRefreshRateService extends ChangeNotifier with WidgetsBindingObserver {
     _postGameDeadline = _clock().add(postGameWindow);
   }
 
+  /// A frame of the interface this long is written to the log, with where
+  /// its time went: waiting for the UI thread (vsync overhead: event
+  /// handlers, timers, synchronous I/O), building, or rasterizing. Freezes
+  /// seen on the device (DS playlist, 14 November 2026) can then be placed.
+  /// 50 ms since 6 December 2026: the hitches of the DS playlist browsed by
+  /// touch lasted 70-120 ms and never reached the former 250 ms.
+  static const Duration longFrame = Duration(milliseconds: 50);
+  DateTime? _lastLongFrameLog;
+  int _longFramesUnlogged = 0;
+
+  void _logLongFrame(FrameTiming timing) {
+    if (timing.totalSpan < longFrame) return;
+    final now = _clock();
+    final last = _lastLongFrameLog;
+    if (last != null && now.difference(last) < const Duration(seconds: 1)) {
+      _longFramesUnlogged++;
+      return;
+    }
+    _lastLongFrameLog = now;
+    int ms(Duration d) => d.inMilliseconds;
+    final more = _longFramesUnlogged == 0
+        ? ''
+        : ' (+$_longFramesUnlogged long frames in the last second)';
+    _longFramesUnlogged = 0;
+    _log.w(
+      'UI long frame: total ${ms(timing.totalSpan)} ms, '
+      'waiting ${ms(timing.vsyncOverhead)} ms, '
+      'build ${ms(timing.buildDuration)} ms, '
+      'raster ${ms(timing.rasterDuration)} ms$more',
+    );
+  }
+
   void _onTimings(List<FrameTiming> timings) {
     if (_gateBlocked) {
       _framesDuringGame += timings.length;
     } else {
       for (final timing in timings) {
+        _logLongFrame(timing);
         _estimator.add(
           vsyncStartMicros: timing.timestampInMicroseconds(
             FramePhase.vsyncStart,

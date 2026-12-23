@@ -1,0 +1,72 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index d30e56382..08980fa80 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -18048,6 +18048,13 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+         if ((fu_yield_on() || rb_cold_worker) && atomic_load(&g_fu_waiting)) fu_yield_wait();
+         uint64_t ticket = atomic_load(&g_spec_gate.epoch);
+         if (dm_gfx_session_stopping() || nvn_be_stopping()) return -1;
++        // Once active gameplay begins (frame >= 30), hand off hot-tier prewarm from
++        // the 4 startup UserInitiated workers to 2 thermally-governed Utility workers.
++        if (rb_startup_worker && background && !required && !rb_ref_path() &&
++            atomic_load_explicit(&g_cur_frame, memory_order_relaxed) >= 30) {
++            rb_spec_wake(&g_spec_gate);
++            return -1;
++        }
+         if (rb_cold_worker && atomic_load(&g_fu_waiting)) continue;
+         long i = -1;
+         BOOL limited = background && rb_gov_on() && rb_gov_all_nvn2();
+@@ -18269,6 +18276,8 @@ static void warm_task_(WarmTask *t) {
+         pso_skey sk; [t->rs[0] getBytes:&sk length:sizeof sk];
+         NvShader *vs = warm_shader(t->vkey, sk.vs_stage), *fs = t->fkey.length ? warm_shader(t->fkey, sk.fs_stage) : nil;
+         for (NSData *row in t->rs) {
++            if (dm_gfx_session_stopping() || nvn_be_stopping()) break;
++            if ((fu_yield_on() || rb_cold_worker) && atomic_load(&g_fu_waiting)) fu_yield_wait();
+             [row getBytes:&sk length:sizeof sk];
+             if (!vs || (t->fkey.length && !fs) || !rb_warm_pair(vs,fs,t->referenceIdentity)) {
+                 if (t->reference) MLOG("RewindBox reference rejected %s: %s", t->referenceIdentity.UTF8String,
+@@ -18641,6 +18650,22 @@ static void rb_run_tiers(NSArray<NSString *> *paths) {
+ #endif
+         }
+         dispatch_group_wait(group,DISPATCH_TIME_FOREVER);
++        if (!phase && !nvn_be_stopping() && !dm_gfx_session_stopping() && !rb_ref_path() &&
++            atomic_load_explicit(&g_cur_frame, memory_order_relaxed) >= 30 &&
++            (atomic_load(&next) < (long)tasks.count || atomic_load(&g_wu_remaining) > 0)) {
++            dispatch_group_t ug = dispatch_group_create();
++            for (int w = 0; w < 2; ++w) {
++                dispatch_block_t work = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS, QOS_CLASS_UTILITY, 0, ^{
++                    rb_startup_worker = 0; rb_cold_worker = 0;
++                    warm_background_rows(tasks, &next, w, 0);
++                });
++                dispatch_group_async(ug, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), work);
++#if !__has_feature(objc_arc)
++                Block_release(work);
++#endif
++            }
++            dispatch_group_wait(ug, DISPATCH_TIME_FOREVER);
++        }
+     }
+     atomic_store(&rb_tier_cold_active,0);
+     MLOG("[rb-prewarm] prewarm_yields=%llu",(unsigned long long)atomic_load(&g_fu_yield_n));
+diff --git a/graphics/nvn/host/dsh_miss.inc b/graphics/nvn/host/dsh_miss.inc
+index 0a15ae164..56ba275d4 100644
+--- a/graphics/nvn/host/dsh_miss.inc
++++ b/graphics/nvn/host/dsh_miss.inc
+@@ -273,6 +273,7 @@ static uint8_t *dsh_read_input(const char *out, const char *k, uint32_t h[4], in
+     return b;
+ }
+ int dm_shader_retranslate(const char *k16) {
++    if (nvn_be_stopping()) return 0;
+     const char *out = getenv("DM_MSL_FALLBACK"); char k[17]; snprintf(k, sizeof k, "%.16s", k16);
+     if (!out || !*out || strlen(k) != 16) return 0;
+     if (dsh_have(out, k)) return 1;
+@@ -280,6 +281,9 @@ int dm_shader_retranslate(const char *k16) {
+     uint32_t h[4]; uint8_t *b = dsh_read_input(out,k,h,nvn2_on());
+     if (!b) return 0;
+     dsh_yield_late();   // RewindBox (patch 0069)
++    for (uint64_t wy = now_ns(); atomic_load(&g_dsh_bg_q) > 0 && !nvn_be_stopping() && now_ns() - wy < 2000000000ull; )
++        usleep(5000);
++    if (nvn_be_stopping()) { free(b); return 0; }
+     uint64_t t0 = now_ns();
+     int rc = dsh_translate_locked(comp, k, (int)h[1], b + h[2], h[3], b, h[2], out, 1);
+     free(b);

@@ -1,0 +1,204 @@
+# RewindBox (patch 0480): eliminate the active-3D + Serious (thermal >= 2) GCD P-core
+# storm proven in Segment 54 PASS 2 (IPA 958, Mario Kart World, A18 Pro):
+# During active 3D at thermal=2 (f=600..1088), 6 unnamed GCD worker threads
+# ([gcd:p47/p37/p31/p20]) consumed 0.50 W / 0.81 cores (~70% P-core) out of the
+# 0.72-0.95 W sustained budget, forcing P-cores down to 1.72-1.93 GHz (< E-cores
+# 2.08-2.18 GHz) and starving guest CPU (guest_wait_ms p50 = 61.9 ms, 22.6 FPS):
+# - warm_pick_row: park g_wu_q registered rows during active3d && thermal >= 2
+#   instead of compiling 1 403 promoted rows on [gcd:p20] at 70% P-core.
+# - rb_look_queue: drop dead-on-arrival non-same-pass lookahead kicks when spec
+#   gate is HOLD and !rb_session_fair_ok() (eliminates ~514 wasted ppq_lane p37
+#   wakeups at thermal=2 that ppq_lane immediately discarded).
+# - rb_registration.inc: gate rb_reg_allowed / rb_register_snapshot during
+#   active3d && thermal >= 2 (closing the ecore==0 bypass) and use rb_fu_burst_active().
+# - rb_observed_pool.h + rb_observed_enqueue: serialize observed workers onto 1
+#   USER_INITIATED lane during active3d && thermal >= 2 (preserving USER_INITIATED
+#   XPC vouchers with zero priority inversion while freeing the second P-core).
+# - rb_prepare_bound + shader_prefetch: skip dead-on-arrival g_shpre dispatches
+#   during active3d && thermal >= 2 and use rb_fu_burst_active().
+# Opt-out via S2A_RB_ACTIVE3D_THERMAL_GUARD=0.
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 4876c30ed..9c7782e68 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -8331,6 +8331,29 @@ static int rb_bulk_busy(void) {
+ static int rb_gpu_active(void) {
+     return atomic_load_explicit(&g_rb_gpu_active, memory_order_relaxed) != 0;
+ }
++// RewindBox (patch 0480): during active 3D gameplay at Serious+ heat (thermal >= 2),
++// Segment 54 PASS 2 (IPA 958, A18 Pro) proved 6 concurrent GCD worker threads
++// ([gcd:p47/p37/p31/p20]) consumed 0.50 W / 0.81 cores (~70% P-core) out of the
++// 0.72-0.95 W sustained budget, throttling P-cores to 1.72-1.93 GHz (< E-cores 2.18 GHz)
++// and starving guest CPU (guest_wait_ms p50 = 61.9 ms, 22.6 FPS). Park speculative
++// background shader/PSO work and serialize observed workers to 1 USER_INITIATED lane
++// while active3d && thermal >= 2 so P-cores stay free for nx-83/guest threads without
++// introducing UTILITY XPC priority inversion. Opt-out via S2A_RB_ACTIVE3D_THERMAL_GUARD=0.
++static int rb_active3d_serious_guard_on(void) {
++    static _Atomic int v = -1;
++    int x = atomic_load_explicit(&v, memory_order_relaxed);
++    if (x < 0) {
++        const char *e = getenv("S2A_RB_ACTIVE3D_THERMAL_GUARD");
++        x = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, x, memory_order_relaxed);
++    }
++    return x;
++}
++static int rb_active3d_serious(void) {
++    return rb_active3d_serious_guard_on() &&
++           rb_cached_thermal() >= 2 &&
++           (rb_bulk_busy() || (rb_warm_pause_3d_on() && rb_gpu_active()));
++}
+ static int rb_ecore_warm_in_3d_on(void) {
+     static _Atomic int v = -1;
+     int x = atomic_load_explicit(&v, memory_order_relaxed);
+@@ -20110,8 +20133,9 @@ int nvn_be_stopping(void) { return atomic_load(&g_shpre_stopping); }   // Rewind
+ #include "rb_observed_pool.h"
+ static rb_observed_pool g_observed = RB_OBSERVED_POOL_INIT;
+ int rb_observed_enqueue(dispatch_block_t block) {
+-    if (g_look_try_only) return rb_observed_admit(&g_observed,block,RB_OBSERVED_TRY_LOCK);
+-    return rb_observed_submit(&g_observed,block);
++    int single = rb_active3d_serious();
++    if (g_look_try_only) return rb_observed_admit_ex(&g_observed,block,RB_OBSERVED_TRY_LOCK,single);
++    return rb_observed_admit_ex(&g_observed,block,0,single);
+ }
+ static void shpre_sync(void) { dispatch_group_t g = dispatch_group_create(); os_unfair_lock_lock(&g_shpre_mu); shq_mark(&g_shpre, g); shq_mark(&g_shurg, g); os_unfair_lock_unlock(&g_shpre_mu); dispatch_group_wait(g, DISPATCH_TIME_FOREVER); }   // unit tests: wait for every queued load
+ // The lookahead (prog_peek) found a stage of a draw later in this submission not loaded: load it now on the urgent lanes, beside the submit thread, instead of when its draw reaches
+@@ -20353,7 +20377,7 @@ static void shader_prefetch(NSString *k, int stage_hint, int depth) {
+             st = stage ? stage_of(stage) : -1;
+         }
+         if (st < 0) return;
+-        if (fu_yield_on() && atomic_load(&g_fu_waiting)) fu_yield_wait();
++        if (fu_yield_on() && rb_fu_burst_active()) fu_yield_wait();
+         if (atomic_load(&g_shpre_stopping)) return;
+         int lease = 0, fair_slot = 0;
+         if (!rb_session_try_worker(&lease, &fair_slot, 1)) {
+@@ -20477,13 +20501,17 @@ static void rb_prepare_bound(NSArray<NSData *> *stages, unsigned nstage, int dz)
+             // did not produce this shader identity for the current depth mode.
+             const BOOL launchDependency = (st == 0 && !strcmp(hx, "75b0a189d13f7c32")) ||
+                                           (st == 1 && !strcmp(hx, "cb89a2ea73e04933"));
+-            if (launchDependency && rb_course_exact() && rb_spec_level() == RB_SPEC_RUN)
++            if (launchDependency && rb_course_exact() && rb_spec_level() == RB_SPEC_RUN) {
+                 mtl_shader_ahead_load(hx, stage.UTF8String);
+-            else if (observedLive && (st != 5 || !nvn2_hmma_count(shader, nvn2_code_len(ctl))) &&
+-                     rb_observed_shader([k stringByAppendingString:@"_b"], st, stage_depth_moded(st) && dz)) {}
+-            else if (rb_bound_exact_on()) shader_prefetch(k, st, stage_depth_moded(st) && dz);
+-            else nvn_be_shader_prefetch(md);
+-            atomic_fetch_add_explicit(&g_rb_bound_pre, 1, memory_order_relaxed);
++                atomic_fetch_add_explicit(&g_rb_bound_pre, 1, memory_order_relaxed);
++            } else if (observedLive && (st != 5 || !nvn2_hmma_count(shader, nvn2_code_len(ctl))) &&
++                     rb_observed_shader([k stringByAppendingString:@"_b"], st, stage_depth_moded(st) && dz)) {
++                atomic_fetch_add_explicit(&g_rb_bound_pre, 1, memory_order_relaxed);
++            } else if (!rb_active3d_serious()) {
++                if (rb_bound_exact_on()) shader_prefetch(k, st, stage_depth_moded(st) && dz);
++                else nvn_be_shader_prefetch(md);
++                atomic_fetch_add_explicit(&g_rb_bound_pre, 1, memory_order_relaxed);
++            }
+         }
+     }
+     if (boundVertex && (boundFragment || nstage == 1))
+@@ -21136,7 +21164,10 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+             // Registration has a fast path before rb_spec_take. Keep the
+             // same memory test here. A real draw retains its dedicated lane.
+             if (rb_working_set_on()) rb_gov_sample(0);
+-            registered = rb_spec_registered_worker(thermal, w) && (!stageOnlyCap || thermal <= 1) && rb_metal_working_room() && rb_lowva_shader_ok(0) && bp_now() >= atomic_load(&g_spec_pressure_until);
++            registered = rb_spec_registered_worker(thermal, w) &&
++                !(active3d && thermal >= 2 && rb_active3d_serious_guard_on()) &&
++                (!stageOnlyCap || thermal <= 1) && rb_metal_working_room() &&
++                rb_lowva_shader_ok(0) && bp_now() >= atomic_load(&g_spec_pressure_until);
+         }
+         os_unfair_lock_lock(&g_wu_lock);
+         _Atomic(uint8_t) *c = g_wu_claim;
+@@ -21174,8 +21205,9 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+             rb_ios_prewarm_headroom_ok() && rb_metal_working_room() && rb_lowva_shader_ok(0) &&
+             sfEnd > sfBegin && curNext >= sfBegin && curNext < sfEnd;
+         BOOL menuDrainOnly = active3d && !ecoreWarmOk && menuShaderDrainOk;
++        BOOL seriousPark3d = active3d && rb_cached_thermal() >= 2 && rb_active3d_serious_guard_on();
+         BOOL pauseBulk = background && !required && i < 0 && active3d &&
+-            !g_wu_q.count && !rb_ref_path() && !ecoreWarmOk && !menuShaderDrainOk &&
++            (!g_wu_q.count || seriousPark3d) && !rb_ref_path() && !ecoreWarmOk && !menuShaderDrainOk &&
+             (rb_warm_pause_3d_on() ||
+              (!atomic_load_explicit(&g_rb_next_row,memory_order_relaxed) &&
+               !atomic_load_explicit(&g_rb_draw_route_pending,memory_order_relaxed) &&
+@@ -25909,6 +25941,9 @@ static int rb_look_formats(const p_set_rt *rt, uint32_t cf[8], uint32_t *df,
+ // releases its Metal object after g_pp_mu; never wait for a compiler mutex here.
+ static void rb_look_queue(const pso_key *key,NvShader *vs,NvShader *fs,int same_pass) {
+     if (pso_pair_miss(vs,fs) || !rb_pso_lanes()) return;
++    if (!same_pass && rb_active3d_serious_guard_on() && rb_kart_thermal_workers() &&
++        atomic_load_explicit(&g_spec_gate.level, memory_order_relaxed) == RB_SPEC_HOLD &&
++        !rb_session_fair_ok()) return;
+     pso_key copy;
+     const pso_key *live;
+     if (rb_pso_probe(key,&copy,&live)) return;
+diff --git a/graphics/nvn/gfx/nvn/rb_observed_pool.h b/graphics/nvn/gfx/nvn/rb_observed_pool.h
+index 10b421ac4..2a6e2296e 100644
+--- a/graphics/nvn/gfx/nvn/rb_observed_pool.h
++++ b/graphics/nvn/gfx/nvn/rb_observed_pool.h
+@@ -33,7 +33,7 @@ typedef struct {
+ #define RB_OBSERVED_POOL_INIT { .mu = PTHREAD_MUTEX_INITIALIZER, .room = PTHREAD_COND_INITIALIZER }
+ 
+ enum { RB_OBSERVED_TRY_LOCK = -1 }; // optional submit-thread prediction cannot wait even on admission
+-static inline int rb_observed_admit(rb_observed_pool *pool, dispatch_block_t job, int wait_for_slot) {
++static inline int rb_observed_admit_ex(rb_observed_pool *pool, dispatch_block_t job, int wait_for_slot, int single_lane) {
+     if (wait_for_slot==RB_OBSERVED_TRY_LOCK) { if (pthread_mutex_trylock(&pool->mu)) return 0; }
+     else pthread_mutex_lock(&pool->mu);
+     unsigned outstanding = pool->outstanding[0]+pool->outstanding[1];
+@@ -51,9 +51,12 @@ static inline int rb_observed_admit(rb_observed_pool *pool, dispatch_block_t job
+         pthread_mutex_unlock(&pool->mu);
+         return 0;
+     }
+-    unsigned lane = pool->next;
+-    if (pool->outstanding[lane] > pool->outstanding[1-lane]) lane=1-lane;
+-    pool->next=1-lane;
++    unsigned lane = 0;
++    if (!single_lane) {
++        lane = pool->next;
++        if (pool->outstanding[lane] > pool->outstanding[1-lane]) lane=1-lane;
++        pool->next=1-lane;
++    }
+     qos_class_t qos = rb_observed_qos();
+     if (!pool->queue[lane])
+         pool->queue[lane]=dispatch_queue_create("s2arm.nvn2.observed",
+@@ -81,6 +84,9 @@ static inline int rb_observed_admit(rb_observed_pool *pool, dispatch_block_t job
+     pthread_mutex_unlock(&pool->mu);
+     return 1;
+ }
++static inline int rb_observed_admit(rb_observed_pool *pool, dispatch_block_t job, int wait_for_slot) {
++    return rb_observed_admit_ex(pool,job,wait_for_slot,0);
++}
+ static inline int rb_observed_submit(rb_observed_pool *pool, dispatch_block_t job) {
+     // Draw/translation callers never wait for queue admission.
+     return rb_observed_admit(pool,job,0);
+diff --git a/graphics/nvn/gfx/nvn/rb_registration.inc b/graphics/nvn/gfx/nvn/rb_registration.inc
+index 62fc0cd0b..c4b7b8aca 100644
+--- a/graphics/nvn/gfx/nvn/rb_registration.inc
++++ b/graphics/nvn/gfx/nvn/rb_registration.inc
+@@ -102,8 +102,9 @@ static NSData *rb_stage_snapshot(const NVNshaderData *sd, const uint8_t *ctl, ui
+     return snapshot;
+ }
+ static BOOL rb_reg_allowed(int ecore) {
+-    return !nvn_be_stopping() && rb_lowva_shader_ok(0) && (!ecore ||
+-        (rb_cached_thermal() <= 1 && rb_ios_prewarm_headroom_ok() && rb_metal_working_room()));
++    if (nvn_be_stopping() || !rb_lowva_shader_ok(0)) return NO;
++    if (rb_active3d_serious()) return NO;
++    return !ecore || (rb_cached_thermal() <= 1 && rb_ios_prewarm_headroom_ok() && rb_metal_working_room());
+ }
+ static void rb_reg_compile(NSString *key, NSString *identity, uint64_t settled_id,
+                            int st, int depth, int ecore);
+@@ -175,7 +176,7 @@ static void rb_reg_finish(NSString *identity, uint64_t settled_id, BOOL settled,
+ // draw is still responsible for resolving exact bytes, depth and variants.
+ static void rb_reg_compile(NSString *key, NSString *identity, uint64_t settled_id,
+                            int st, int depth, int ecore) {
+-    if (fu_yield_on() && atomic_load(&g_fu_waiting)) fu_yield_wait();
++    if (fu_yield_on() && rb_fu_burst_active()) fu_yield_wait();
+     BOOL settled = NO;
+     if (rb_reg_allowed(ecore)) {
+         NSString *pc = [key stringByAppendingString:@"_b"];
+@@ -192,7 +193,7 @@ static void rb_reg_compile(NSString *key, NSString *identity, uint64_t settled_i
+ static void rb_register_snapshot(NSData *snapshot, uint32_t nctl, const uint8_t digest[8], int depth) {
+     const size_t bytes = snapshot.length, limit = 8u << 20;
+     if (bytes <= nctl || nctl < 0xd8 || nctl > NVN2_CTL_COPY || bytes > limit ||
+-        nvn_be_stopping() || !rb_lowva_shader_ok(0)) return;
++        nvn_be_stopping() || !rb_lowva_shader_ok(0) || rb_active3d_serious()) return;
+     const uint32_t ncode = (uint32_t)(bytes-nctl);
+     const uint8_t *payload = snapshot.bytes;
+     if (!payload || !nvn2_ctl(payload) || nvn2_code_len(payload) != ncode) return;

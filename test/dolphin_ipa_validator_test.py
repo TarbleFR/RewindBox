@@ -61,6 +61,20 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(parsed['definedSymbols'], ['_bridge_defined'])
         self.assertEqual(parsed['undefinedSymbols'], ['_bridge_imported'])
 
+    def test_hidden_visibility_local_defined_symbols_are_opt_in(self):
+        strings = b'\0_bridge_defined\0__ZN11BootManager8BootCoreEv\0_bridge_imported\0'
+        symbols = struct.pack('<IBBHQ', strings.index(b'_bridge_defined'), 0x0F, 1, 0, 0x1000)
+        symbols += struct.pack('<IBBHQ', strings.index(b'__ZN11BootManager8BootCoreEv'), 0x0E, 1, 0, 0x2000)
+        symbols += struct.pack('<IBBHQ', strings.index(b'_bridge_imported'), 0x01, 0, 0, 0)
+        symcmd = struct.pack('<IIIIII', 2, 24, 56, 3, 104, len(strings))
+        blob = image([symcmd], symbols + strings)
+        default = verifier.macho(blob)
+        self.assertEqual(default['definedSymbols'], ['_bridge_defined'])
+        self.assertEqual(default['undefinedSymbols'], ['_bridge_imported'])
+        with_local = verifier.macho(blob, include_local_defined=True)
+        self.assertEqual(with_local['definedSymbols'], ['_bridge_defined', '__ZN11BootManager8BootCoreEv'])
+        self.assertEqual(with_local['undefinedSymbols'], ['_bridge_imported'])
+
     def test_malformed_fat_slice_is_rejected(self):
         data = struct.pack('>IIIIIII', 0xCAFEBABE, 1, verifier.ARM64, 0, 200, 50, 0)
         with self.assertRaises(ValueError):

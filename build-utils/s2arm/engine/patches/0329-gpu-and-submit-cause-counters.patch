@@ -1,0 +1,826 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 0d08a6c..e1e8387 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -1696,7 +1696,32 @@ static _Atomic int g_rb_dsnap_gl_depth;   // a depth or stencil texture shared w
+ static int rb_dsnap_keep_submit_on(void);
+ static void rb_fair_sample(void);
+ static void rb_audit_sub_begin(void);   // RewindBox (patch 0322): whether the audit probes run in this submission (defined with them, before encode_args)
++// RewindBox (lean 0329): DIAG-GPU and DIAG-SUBMIT-PHASES, observation only: no load / store action, clear, barrier, argument rebuild or pipeline changes. S2A_RB_PASS_WHY
++//   (on by default; =0: none of it runs and no line, as before) gives six lines every 300 frames: their window is copied after [rb-args] (rb_args_report, submit
++//   thread) and formatted on a utility queue; the first window after a teardown (a later session's) only takes the bases. [rb-lc-why] why waiting clears land in
++//   clear-only passes, [rb-dispatch-order] what stands before a dispatch's barrier on the shared encoder, [rb-disp-crop] the display passes' attachment traffic
++//   (logical: whole attachments, an upper bound) and its part outside the presented crop, [rb-fb-depth] the feedback depth copies' real bytes, [rb-args-shader] why a
++//   shader's argument blocks are always made in full, [rb-submit-phases] the submission pieces' timers, the submit thread's time blocked inside them and the calls'
++//   end waits per frame (no clock read of its own: those of xq_piece and rec_drain). S2A_RB_SUBMIT_PHASES=1 (off by default: not one clock read more on the game's
++//   path) also times, in frames 150-153 of each 300 (the frames begun within 64 timed submissions, each whole), the submit thread's time by phase: the replayed operation's kind, or a step scoped below (pipelines, arguments, encode, pass begin / end,
++//   feedback copies, lookahead, commit; a step inside another counts in the inner one). Clocks are read only at a phase change in those submissions
++//   (the switch and the phase functions are defined just before nvn_xqueue.inc's include, with the piece counters, the lines just after it; RB_PH_SCOPE before rp_end, its first user)
++static atomic_int g_rb_pass_why_option;   // 0 unread, 1 off, 2 on; read again after teardown (rb_compute_drain)
++static atomic_int g_rb_submit_phases_option;   // S2A_RB_SUBMIT_PHASES: 0 unread, 1 off, 2 on; read again after teardown (rb_compute_drain)
++static atomic_int g_rb_why_fresh;   // set by the teardown (rb_compute_drain): the next report only takes the bases
++static uint64_t g_rb_ph_call_end_ns;   // the submit calls' end waits (rb_piece_call_end's rec_drain, after the pieces), for [rb-submit-phases]
++static int rb_pass_why_on(void);
++enum { RB_PH_BEGIN, RB_PH_STATE, RB_PH_PROGRAM, RB_PH_DRAW, RB_PH_RT, RB_PH_DISPATCH, RB_PH_COPY, RB_PH_SYNC, RB_PH_FLOW, RB_PH_PSO, RB_PH_ARGS, RB_PH_ENCODE,
++       RB_PH_PASS, RB_PH_FEEDBACK, RB_PH_LOOK, RB_PH_COMMIT, RB_PH_N };
++enum { RB_PH_SUBS_MAX = 64 };   // no frame begun once a window of 300 frames timed this many submissions
++static atomic_int g_rb_ph_on; static atomic_uintptr_t g_rb_ph_owner; static int g_rb_ph_cur;   // a submission is timed / by that thread / its current phase
++static uint64_t g_rb_ph_t, g_rb_ph_t0, g_rb_ph_cpu0, g_rb_ph_ticks[RB_PH_N], g_rb_ph_marks[RB_PH_N];   // the last mark, the submission's start (mach ticks), its thread CPU (ns) / ticks and entries by phase
++static uint64_t g_rb_ph_ops, g_rb_ph_reads, g_rb_ph_wall, g_rb_ph_cpu_ns, g_rb_ph_subs, g_rb_ph_frames, g_rb_ph_frame, g_rb_ph_win, g_rb_ph_win_subs;   // since the last line, and the window's
++static inline int rb_ph_mine(void); static int rb_ph_to(int ph); static inline int rb_ph_enter(int ph); static inline void rb_ph_back(const int *was);
++static void rb_ph_op(uint32_t op); static void rb_ph_sub_begin(void); static void rb_ph_sub_end(void);
++#define RB_PH_AT(ph) do { if (rb_ph_mine()) rb_ph_to(ph); } while (0)   // the phase from here on
+ void nvn_be_sub_begin(void) {
++    rb_ph_sub_begin();   // RewindBox (lean 0329): [rb-submit-phases], when this submission's frame is sampled
+     rb_sub_open(1);   // RewindBox (patch 0071): a submission is open (waits for the pressure handler's idle release, rb_press_release)
+     if (rb_dsnap_keep_submit_on()) dsnap_flush_after();   // RewindBox (patch 0655): only the last draw's depth/stencil write mark applies
+     else dsnap_stale_why(3);   // #387 / patch 0654: RB_DSW_SUBMIT (3)
+@@ -2546,6 +2571,25 @@ static int g_blit_ct;   // the open copy encoder has the compute argument table
+ // encoder for dispatches (g_blit_cmp); a copy after a dispatch or a dispatch after a copy ends it and begins the other kind, ordered by g_fence3 like any two encoders
+ static int g_blit_cmp;
+ static uint64_t g_blit_splits3;   // Metal 3: copy encoders ended for a barrier inside them (blit_barrier)
++// RewindBox (lean 0329): [rb-dispatch-order] (S2A_RB_PASS_WHY). On Metal 4 a dispatch shares the copy encoder and gets a barrier inside it whenever the encoder already
++//   holds something (dispatch_enc). Counted there, before that barrier, by what the encoder held: nothing (first: no barrier), an indirect dispatch's count copy (this
++//   dispatch or the last one is indirect), a copy or another encoder since the last plain dispatch (after_other), or only the last plain dispatch, split by the game's
++//   barriers between the two (OP_BARRIER): ordering primitives or indirect data, ordering fragments only, invalidating only, a barrier with no bits, none at all (none:
++//   the game asked for no order between them). The encoder is told apart by a generation (blit_open_k), not by its address; blit_barrier is unchanged
++enum { RB_DO_FIRST, RB_DO_INDIRECT, RB_DO_AFTER_OTHER, RB_DO_ORDER, RB_DO_ORDER_FRAG, RB_DO_INVALIDATE, RB_DO_NO_BITS, RB_DO_NONE, RB_DO_OWN, RB_DO_N };
++static uint64_t g_rb_do_n[RB_DO_N], g_rb_do_gen, g_rb_do_last_gen, g_rb_do_last_bar;   // dispatches by class / shared encoders opened / at the last plain dispatch: its encoder and barriers
++static uint32_t g_rb_do_bits;   // the game's barrier bits since the last dispatch
++static uint8_t g_rb_do_last, g_rb_do_seen, g_rb_do_ind, g_rb_do_prev_ind;   // the last dispatch was a plain one on the shared encoder / a game barrier since / this one is indirect / the last one was
++static void rb_dispatch_order_note(void) {   // dispatch_enc (Metal 4), before its barrier test
++    const int same = g_rb_do_last && g_rb_do_last_gen == g_rb_do_gen && g_rb_do_last_bar == g_blit_barriers && g_blit_ops == 1;
++    const uint32_t ord = NVN_BARRIER_ORDER_PRIMITIVES_BIT | NVN_BARRIER_ORDER_INDIRECT_DATA_BIT, frag = NVN_BARRIER_ORDER_FRAGMENTS_BIT | NVN_BARRIER_ORDER_FRAGMENTS_TILED_BIT;
++    g_rb_do_n[!g_blit_ops ? RB_DO_FIRST : g_rb_do_ind || g_rb_do_prev_ind ? RB_DO_INDIRECT : !same ? RB_DO_AFTER_OTHER : g_rb_do_bits & ord ? RB_DO_ORDER :
++              g_rb_do_bits & frag ? RB_DO_ORDER_FRAG : g_rb_do_bits ? RB_DO_INVALIDATE : g_rb_do_seen ? RB_DO_NO_BITS : RB_DO_NONE]++;
++}
++static void rb_dispatch_order_mark(int own, int indirect) {   // dispatch's end, after the direct encode (the embedded-kernel and retry paths clear g_rb_do_last; a dispatch skipped after dispatch_enc leaves a barrier or a new encoder, which the note sees)
++    if (own) g_rb_do_n[RB_DO_OWN]++;
++    g_rb_do_last = !own && !indirect && !g_m3; g_rb_do_prev_ind = !own && indirect; g_rb_do_last_gen = g_rb_do_gen; g_rb_do_last_bar = g_blit_barriers; g_rb_do_seen = 0; g_rb_do_bits = 0;
++}
+ static id<MTL4ComputeCommandEncoder> blit_open_k(int cmp) {
+     if (!g_rlane) geo_run_flush();   // a geometry run's lanes go before any other encoder of the main stream (nvn_geometry.inc)
+     if (g_blit && g_m3 && g_blit_cmp != cmp) { enc_b_end(g_blit); g_blit = nil; }
+@@ -2558,6 +2602,7 @@ static id<MTL4ComputeCommandEncoder> blit_open_k(int cmp) {
+             g_blit_cmp = cmp; m3_wait(g_blit, 0, 0);
+         }
+         else { g_blit = enc_b_begin(g_cb); main_barrier_begin(g_blit, 0, 0); }
++        if (rb_pass_why_on()) g_rb_do_gen++;   // RewindBox (lean 0329): [rb-dispatch-order], a new shared encoder
+         gp_begin(g_blit, 'C', nil); g_bw_n = g_br_n = 0; g_blit_ops = 0; g_blit_ct = 0; }
+     return g_blit;
+ }
+@@ -3744,6 +3789,16 @@ static void alias_dead_views(void);
+ static void snp_maint(void);   // RewindBox (patch 0071 review): the snapshot pools' sweep and pressure release (defined with fb_prepare)
+ static const char *cctx_snap(void);   // What is in this submission (printed into the failure line on error; defined before nvn_be_exec)
+ static void lc_land(void); static int g_nlc;   // lazy clears waiting (lc_push; fb_prepare lands them before a feedback read)
++// RewindBox (lean 0329): [rb-lc-why] (S2A_RB_PASS_WHY). Why waiting clears (lc_push) land in clear-only passes of their own (lc_land) instead of becoming a later pass's
++//   load action: the caller names the cause (lc_land_why), lc_land takes it first and counts the passes it opened (g_lc_landed, combined pairs included) and their stored
++//   bytes (g_bw_store, after sd_finish). Feedback: fb_prepare_ and the 3D copies it asks for (tex3d_prepare). Callers in the .inc files count as other
++enum { RB_LC_WHY_OTHER, RB_LC_WHY_SUB_END, RB_LC_WHY_LIST_END, RB_LC_WHY_OP, RB_LC_WHY_PASS, RB_LC_WHY_FEEDBACK, RB_LC_WHY_FULL, RB_LC_WHY_NOPROG, RB_LC_WHY_BINDLESS,
++       RB_LC_WHY_SAMPLED, RB_LC_WHY_FOREIGN, RB_LC_WHY_TESS, RB_LC_WHY_N };
++static uint32_t g_rb_lc_cause;   // the next lc_land's cause (RB_LC_WHY_*; RB_LC_WHY_OP with the operation << 8), taken and cleared by it
++static uint64_t g_rb_lc_why[RB_LC_WHY_N], g_rb_lc_op[OP_NVN2_END_], g_rb_lc_attach[3], g_rb_lc_bytes;   // passes by cause / by operation / draws that sampled, whose pass had a target waiting / bytes
++static uint64_t g_rb_lc_flushed;   // clear-only passes rp_flush opened: clears set on the pass with no draw, which never waited (lc_push) or were not landed by lc_land
++static void lc_land_why(uint32_t why) { if (rb_pass_why_on()) g_rb_lc_cause = why; lc_land(); }
++static void rb_lc_landed(uint32_t why, uint64_t landed, uint64_t stored) { const uint32_t cause = why & 0xff, op = why >> 8; g_rb_lc_why[cause < RB_LC_WHY_N ? cause : RB_LC_WHY_OTHER] += landed; g_rb_lc_bytes += stored; if (cause == RB_LC_WHY_OP && op < OP_NVN2_END_) g_rb_lc_op[op] += landed; }
+ static _Atomic int g_seg_inflight;   // main command buffers committed and not reported back yet (sub_cut)
+ // 诊断开关 DM_TEST_GPU_HANG=<帧号>（只为验证 GPU 安全停，玩家包不设）：到这一帧往旧队列交一个死循环计算核，人为造出本进程的 GPU 挂死；
+ //   驱动恢复时报 Hang / Timeout，之后同进程的提交被牵连 —— 同 11-07 测试设备2 金刚那局，但可控、能在 Duo 上复现
+@@ -4749,10 +4804,12 @@ static void rb_piece_call_begin(void) { rb_piece_option(); rb_piece_call_enter(&
+ static void rb_piece_call_end(void) {
+     if (!rb_piece_call_leave(&g_rb_piece)) return;
+     uint64_t b0 = t_rb_blk[1]; rec_drain(); g_rb_piece_wait_ns += t_rb_blk[1] - b0;
++    if (rb_pass_why_on()) g_rb_ph_call_end_ns += t_rb_blk[1] - b0;   // RewindBox (lean 0329): [rb-submit-phases] call_end_wait
+ }
+ uint64_t nvn_be_sub_commit(void) {
++    RB_PH_AT(RB_PH_COMMIT);   // RewindBox (lean 0329): [rb-submit-phases]
+     gpu_hang_inject();
+-    lc_land();   // clears still waiting (the command list ends with them)
++    lc_land_why(RB_LC_WHY_SUB_END);   // clears still waiting (the command list ends with them); RewindBox (lean 0329): the cause, for [rb-lc-why]
+     defer_fallback();   // Deferred merged pass: at the end of the submission there are still P draws not replayed (the normal path never gets here)
+     rp_flush(); ubd_land();
+     rt_keep_state();   // bound descriptors outlive the command records consumed by this submission
+@@ -4873,6 +4930,7 @@ uint64_t nvn_be_sub_commit(void) {
+     objc_autoreleasePoolPop(g_sub_pool); g_sub_pool = NULL;
+     wd_sub_end();
+     rb_sub_open(0);   // RewindBox (patch 0071): no submission open (rb_press_release)
++    rb_ph_sub_end();   // RewindBox (lean 0329): [rb-submit-phases]
+     return fence;
+ }
+ 
+@@ -8062,6 +8120,19 @@ static size_t mtl_pf_bytes(MTLPixelFormat pf) {
+     }
+     return 0;
+ }
++// RewindBox (lean 0329): [rb-fb-depth] (S2A_RB_PASS_WHY). mtl_pf_bytes knows no depth or stencil format (0), so fb_prepare counts a depth snapshot copy as 1 byte a texel in
++//   g_fb_bytes. These are the bytes it moves: Depth16 2, Depth32Float 4, Stencil8 1, Depth24_Stencil8 4, Depth32Float_Stencil8 and its X32_Stencil8 view 5, X24_Stencil8 4
++//   (numbers: some names exist only on macOS). mtl_pf_bytes, g_fb_bytes and the 64 MB test are unchanged
++static size_t rb_pf_traffic_bytes(MTLPixelFormat pf) {
++    const int v = (int)pf;
++    if (v == 253) return 1;
++    if (v == 250) return 2;
++    if (v == 252 || v == 255 || v == 262) return 4;
++    if (v == 260 || v == 261) return 5;
++    const size_t n = mtl_pf_bytes(pf); return n ? n : 1;
++}
++static uint64_t g_rb_fb_depth_n, g_rb_fb_depth_counted, g_rb_fb_depth_bytes;   // depth / stencil level copies, the bytes g_fb_bytes counts for them, the bytes they move
++static void rb_fb_depth_note(MTLPixelFormat pf, uint64_t texels) { if (!rb_tex_oob_fmt(pf)) return; g_rb_fb_depth_n++; g_rb_fb_depth_counted += texels * MAX(mtl_pf_bytes(pf), 1u); g_rb_fb_depth_bytes += texels * rb_pf_traffic_bytes(pf); }
+ // Shared all-zero buffer (for zeroing new textures and scissored zero clears): replaced by a bigger one when too small; the old one is released after in-flight submissions finish
+ static id<MTLBuffer> fill_buf(size_t need, int poison) {   // bytes of 0, or of 0x3c (S2A_WIDEN_POISON)
+     static id<MTLBuffer> zb[2]; static size_t zn[2];
+@@ -10248,13 +10319,49 @@ static void defer_fallback(void);
+ static int g_el_w, g_el_h, g_el_draws; static char g_el_key[12];
+ static int enc_label_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_ENC_LABEL"); v = e && atoi(e); } return v; }
+ static int g_nbcrt; static void bcrt_flush(void);   // shadows of block-compressed render targets used by the open pass (see bcrt_attach)
++// RewindBox (lean 0329): [rb-disp-crop] (S2A_RB_PASS_WHY). Passes drawing a display texture (NVN_TEXTURE_FLAGS_DISPLAY, or a window texture larger than the crop presented
++//   from it, xv_present): their color attachments by load / store action, their loaded and stored bytes (att_bytes), and the part outside the last presented crop (pro rata
++//   of the area). Fire Emblem draws into 3840x2160 window textures and presents a 1920x1080 crop of them. The crop is published after wd_present; none under the widen core
++static atomic_ullong g_rb_crop_xywh;   // the last presented crop, x << 48 | y << 32 | w << 16 | h (0: none); stored by the presenting thread
++static uint64_t rb_crop_pack(const int xywh[4]) { uint64_t v = 0; for (int j = 0; j < 4; j++) v = v << 16 | (uint64_t)(xywh[j] < 0 ? 0 : xywh[j] > 65535 ? 65535 : xywh[j]); return v; }
++static uint8_t g_rb_disp_mask, g_rb_disp_la[8];   // the open pass's display color attachments / their load action (0 load, 1 clear, 2 don't care)
++static uint64_t g_rb_disp_b[8], g_rb_disp_ob[8];   // their bytes / the part outside the crop
++static uint64_t g_rb_disp_passes, g_rb_disp_att[3][2], g_rb_disp_bytes[2], g_rb_disp_out[2];   // passes / attachments by load action and store (0 stored, 1 don't care) / loaded, stored bytes / outside
++static uint32_t g_rb_disp_w, g_rb_disp_h;   // the largest display attachment since the last line
++static uint64_t rb_disp_inside(uint32_t w, uint32_t h, uint64_t xywh) {   // texels of a w x h attachment inside the crop xywh
++    const uint64_t x0 = xywh >> 48, y0 = xywh >> 32 & 0xffff, x1 = x0 + (xywh >> 16 & 0xffff), y1 = y0 + (xywh & 0xffff), xe = x1 < w ? x1 : w, ye = y1 < h ? y1 : h;
++    return xe > x0 && ye > y0 ? (xe - x0) * (ye - y0) : 0;
++}
++static int rb_disp_larger(uint32_t w, uint32_t h) {   // a crop is set and a w x h attachment reaches past it
++    const uint64_t xywh = atomic_load_explicit(&g_rb_crop_xywh, memory_order_relaxed);
++    return (xywh >> 16 & 0xffff) && (xywh & 0xffff) && rb_disp_inside(w, h, xywh) < (uint64_t)w * h;
++}
++static void rb_disp_note(int i, uint32_t w, uint32_t h, int cls, uint64_t nb) {   // rb_disp_ledger: a display color attachment of the pass opening, its load class (0 load, 1 clear, 2 don't care), bytes
++    const uint64_t xywh = atomic_load_explicit(&g_rb_crop_xywh, memory_order_relaxed), all = (uint64_t)w * h;
++    const uint64_t out = all && (xywh >> 16 & 0xffff) && (xywh & 0xffff) ? all - rb_disp_inside(w, h, xywh) : 0, ob = all ? (uint64_t)((double)nb * (double)out / (double)all) : 0;
++    if (!g_rb_disp_mask) g_rb_disp_passes++;
++    g_rb_disp_mask |= (uint8_t)(1u << i); g_rb_disp_la[i] = (uint8_t)cls; g_rb_disp_b[i] = nb; g_rb_disp_ob[i] = ob;
++    if (!cls) { g_rb_disp_bytes[0] += nb; g_rb_disp_out[0] += ob; }
++    if (all > (uint64_t)g_rb_disp_w * g_rb_disp_h) { g_rb_disp_w = w; g_rb_disp_h = h; }
++}
++static void rb_disp_ledger(int i, uint64_t nb, int loaded);   // defined with the phase functions, before nvn_xqueue.inc's include (it reads the pass's targets)
++static void rb_disp_store(int i, int dead) {   // sd_finish: the attachment's store action (dead: don't care)
++    if (i < 0 || i > 7 || !(g_rb_disp_mask >> i & 1)) return;
++    g_rb_disp_mask &= (uint8_t)~(1u << i); g_rb_disp_att[g_rb_disp_la[i]][dead ? 1 : 0]++;
++    if (!dead) { g_rb_disp_bytes[1] += g_rb_disp_b[i]; g_rb_disp_out[1] += g_rb_disp_ob[i]; }
++}
++static void rb_disp_flush(void) { for (int i = 0; i < 8; i++) if (g_rb_disp_mask >> i & 1) rb_disp_store(i, 0); }   // rp_end: those sd_finish did not decide are stored
++// RewindBox (lean 0329): [rb-submit-phases], the phase to the end of the enclosing block, then the one before (rb_ph_enter / rb_ph_back: one relaxed load when no submission is timed)
++#define RB_PH_SCOPE(ph) const int rb_ph_was __attribute__((cleanup(rb_ph_back))) = rb_ph_enter(ph)
+ static void rp_end(void) { if (!g_rlane) geo_run_flush(); if (g_enc) { AP_B;
++    RB_PH_SCOPE(RB_PH_PASS);   // RewindBox (lean 0329): [rb-submit-phases]
+     if (enc_label_on()) { static uint64_t lf = ~0ull, base; uint64_t f = atomic_load(&g_cur_frame); if (f != lf) { lf = f; base = g_stat_pass - 1; }   // Intra-frame serial: the same pass has the same name every frame, so the table can aggregate by name
+         [(id)g_enc setLabel:[NSString stringWithFormat:@"p%02llu %dx%d %s d%d", (unsigned long long)(g_stat_pass - base), g_el_w, g_el_h, g_el_key[0] ? g_el_key : "-", g_el_draws]]; }
+ #ifdef NVN_RT_RANGE_TEST
+     int ranged=g_rt_range_active && !g_rt_range_pending;
+ #endif
+     sd_finish();
++    if (g_rb_disp_mask) rb_disp_flush();   // RewindBox (lean 0329): [rb-disp-crop]
+     if (g_rb_all_loaded) g_rb_final_rw++;
+     g_rb_all_loaded = 0; g_rb_discard_mask = 0; g_rb_next_clear_mask = 0; g_rb_sealed_clear_mask = 0; g_rb_cov_mask = 0;
+     enc_r_end_pass(g_enc); zskip_commit_clears(); g_enc = nil; g_rt_merged = 0; g_rt_range_active = g_rt_range_pending = 0;
+@@ -10702,10 +10809,11 @@ static int rb_private_clear_pass(MTL4RenderPassDescriptor *pd) {
+ }
+ static id rp_begin_ex_(int clear_only) {
+     if (g_enc) return g_enc;
++    RB_PH_SCOPE(RB_PH_PASS);   // RewindBox (lean 0329): [rb-submit-phases]
+     // Clears still waiting (lc_push) land before any pass opens: they are older than whatever this pass writes. Only a draw used to collect them (lc_take), so a pass opened
+     //   by a triangle clear (clear_color_tri / clear_ds_tri) or another writer left them waiting until the submission's end, where they wiped what the pass had drawn
+     //   (11-06 The Legend of Zelda: Skyward Sword HD: full clear to 0 → SetRenderTargets → scissored clear → video quad, the whole screen black). lc_land sets g_nlc to 0 first
+-    if (g_nlc) lc_land();
++    if (g_nlc) lc_land_why(RB_LC_WHY_PASS);   // RewindBox (lean 0329): the cause, for [rb-lc-why]
+     memset(g_zskip_cand_ok, 0, sizeof g_zskip_cand_ok);
+     g_enc_mode = clear_only; g_pass_swrite = 0; memset(g_fb_dirty, 0, sizeof g_fb_dirty); g_fb_loaded = 0;
+     if (!R.has_rt) { RED_ONCE(3, "no render target set before the draw"); return nil; }
+@@ -10855,10 +10963,13 @@ static id rp_begin_ex_(int clear_only) {
+     if (g_rb_clear_expected && !rb_clear_desc_matches(pd)) return nil;
+     // Bandwidth ledger: attachments with Load count as load, all attachments count as store (currently always Store)
+     int nload = 0, natt = 0;
++    if (g_rb_disp_mask) g_rb_disp_mask = 0;   // RewindBox (lean 0329): [rb-disp-crop], a pass that did not open
+     for (int i = 0; i < R.rt.n; i++) {
+         MTLRenderPassColorAttachmentDescriptor *c = pd.colorAttachments[i];
+         if (!c.texture) continue;
++        const int rb_nl = nload;   // RewindBox (lean 0329): [rb-disp-crop], whether the line below counts this attachment as loaded (no new message send)
+         uint64_t b = att_bytes(c.texture, c.level); natt++; g_bw_store += b; if (c.loadAction == MTLLoadActionLoad) { g_bw_load += b; nload++; }
++        if (rb_pass_why_on() && i < 8) rb_disp_ledger(i, b, nload != rb_nl);   // RewindBox (lean 0329): [rb-disp-crop], a display attachment (the flag, or larger than the crop presented from it)
+         if (R.rt.has_cview[i] && R.rt.cview[i].set_format) PD("V %llu c%d view format %#x (base texture NVN format %#x)", g_stat_pass + 1, i, R.rt.cview[i].format, R.rt.color[i]->d.format);
+         PD("P %llu c%d ser=%llu fmt=%lu %lux%lu ms%lu lv%lu sl%lu %s mtl=%p", g_stat_pass + 1, i, R.rt.color[i]->serial, (unsigned long)c.texture.pixelFormat,
+            (unsigned long)c.texture.width, (unsigned long)c.texture.height, (unsigned long)c.texture.sampleCount, (unsigned long)c.level, (unsigned long)c.slice,
+@@ -10996,7 +11107,7 @@ static void rt_dims(NSUInteger *tw, NSUInteger *th) {
+ static void rp_flush(void) {
+     int pend = R.clear_d || R.clear_s;
+     for (int i = 0; i < 8; i++) pend |= R.clear_c[i];
+-    if (pend && !g_enc && g_cb) rp_begin_ex(1);
++    if (pend && !g_enc && g_cb) { if (rb_pass_why_on()) g_rb_lc_flushed++; rp_begin_ex(1); }   // RewindBox (lean 0329): [rb-lc-why] flushed
+     rp_end();
+ }
+ static int scissor_full(const tex_t *t, const view_t *v, int has_v) {
+@@ -15975,7 +16086,7 @@ static int pso_err_transient(NSError *e) {
+     NSString *d = e.localizedDescription;
+     return d && ([d containsString:@"XPC_ERROR_CONNECTION_INTERRUPTED"] || [d containsString:@"XPC_ERROR_CONNECTION_INVALID"] || [d containsString:@"interrupted connection"] || [d containsString:@"timed out"]);
+ }
+-static __unsafe_unretained id<MTLRenderPipelineState> pso_get(NvProg *pr, MTLRenderPassDescriptor *unused) { AP_B; __unsafe_unretained id<MTLRenderPipelineState> r = pso_get_(pr, unused); AP_E(2); return r; }
++static __unsafe_unretained id<MTLRenderPipelineState> pso_get(NvProg *pr, MTLRenderPassDescriptor *unused) { AP_B; RB_PH_SCOPE(RB_PH_PSO); __unsafe_unretained id<MTLRenderPipelineState> r = pso_get_(pr, unused); AP_E(2); return r; }
+ static __unsafe_unretained id<MTLRenderPipelineState> pso_get_vs(NvProg *pr, NvShader *vs);
+ static __unsafe_unretained id<MTLRenderPipelineState> pso_get_(NvProg *pr, MTLRenderPassDescriptor *unused) { (void)unused; return pso_get_vs(pr, pr->sh[0]); }
+ // S2Arm tessellation: the vertex stage is given explicitly. A normal draw's is sh[0]; the tessellation render pass's (tess_draw ④) is the domain shader sh[4], a plain vertex function
+@@ -18757,7 +18868,7 @@ static void audit_probe_report(uint64_t frame) {
+          (unsigned long long)g_p20_checked, (unsigned long long)g_p20_type, (unsigned long long)g_p20_type_d2d, (unsigned long long)g_p20_cls, rb_sampled);
+ }
+ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, int metal_vertex);
+-static int encode_args(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, int metal_vertex) { AP_B; int r = encode_args_(en, sh, nvn_stage, metal_vertex); AP_E(3); return r; }
++static int encode_args(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, int metal_vertex) { AP_B; RB_PH_SCOPE(RB_PH_ARGS); int r = encode_args_(en, sh, nvn_stage, metal_vertex); AP_E(3); return r; }
+ // RewindBox (patch 0325): a stage's argument block rebuilt in part (rb_args_ubo.h; the marks are with ubd_dirty and in state_op). IPA 827 (Mario Kart World, iPhone A18
+ //   Pro, in a race): about 40,000 submit-thread instructions per draw; a marked stage walked every binding, 1.28 to 1.43 full walks per draw, although most marks came from
+ //   uniform bindings alone. When rb_args_decide answers RB_ARGS_PARTIAL, encode_args_ starts from the bytes of the shader's previous block (still in this generation's
+@@ -18776,6 +18887,8 @@ _Static_assert((int)RB_AK_SAMP == (int)NVN_RB_SAMP && (int)RB_AK_TEX == (int)NVN
+                (int)RB_AK_TYPE_TBUF == (int)MTLTextureTypeTextureBuffer, "rb_args_ubo.h constants");
+ static __unsafe_unretained NvShader *g_rb_args_owner[6];
+ static void rb_look_idle_report(uint64_t frame);   // RewindBox (lean 0328): [rb-look-window], defined after rb_look_before_load
++static void rb_pass_why_report(uint64_t frame);   // RewindBox (lean 0329): the S2A_RB_PASS_WHY lines, defined after nvn_xqueue.inc (its piece counters)
++static uint64_t g_rb_args_shader[7];   // RewindBox (lean 0329): [rb-args-shader], RB_ARGS_WHY_SHADER rebuilds: keeps none only / per-draw table only / both; size_abi / ab_ub / pool; only the table stops a partial one
+ static uint64_t g_rb_args_n[RB_ARGS_WHY_N], g_rb_args_clean, g_rb_args_checked, g_rb_args_report_sub;   // rebuilds by reason / in part with a clean stage (the base instance alone) / compared (=check) / the submission of the last look at the line
+ static void rb_args_report(void) {   // once per submission, from its first rebuild: a line every 300 frames
+     static uint64_t last, n0[RB_ARGS_WHY_N], clean0, checked0, reuse0;
+@@ -18796,6 +18909,7 @@ static void rb_args_report(void) {   // once per submission, from its first rebu
+          mode == RB_ARGS_MODE_OFF ? "0" : mode == RB_ARGS_MODE_CHECK ? "check" : "on",
+          mode == RB_ARGS_MODE_CHECK ? "; the partial ones were made in full and compared" : mode == RB_ARGS_MODE_ON ? "; a partial rebuild runs no P1-20 probe and no fresh-read note on the entries it keeps" : "");
+     rb_look_idle_report(frame);   // RewindBox (lean 0328)
++    rb_pass_why_report(frame);   // RewindBox (lean 0329)
+     last = frame - frame % 300; clean0 = g_rb_args_clean; checked0 = g_rb_args_checked; reuse0 = g_stat_args_reuse;
+ }
+ static int rb_args_shader_keeps(__unsafe_unretained NvShader *sh) {   // some binding of the shader is one a partial rebuild keeps (looked at once)
+@@ -18827,6 +18941,9 @@ static int rb_args_decide(__unsafe_unretained NvShader *sh, int nvn_stage, int s
+     }
+     const int why = rb_args_why(&g);
+     g_rb_args_n[why]++;
++    if (why == RB_ARGS_WHY_SHADER && rb_pass_why_on()) {   // RewindBox (lean 0329): [rb-args-shader]; rb_args_why is pure, the gate a copy
++        g_rb_args_shader[!g.per_draw ? 0 : g.kept ? 1 : 2]++; g_rb_args_shader[3] += size_abi != 0; g_rb_args_shader[4] += sh->ab_ub != 0; g_rb_args_shader[5] += sh->rf.pool != 0;
++        if (g.per_draw && g.kept) { rb_args_gate h = g; h.per_draw = 0; g_rb_args_shader[6] += rb_args_why(&h) == RB_ARGS_PARTIAL; } }
+     if (why == RB_ARGS_PARTIAL && g.dirty == RB_ARGS_CLEAN) g_rb_args_clean++;
+     return why;
+ }
+@@ -19467,6 +19584,7 @@ static void sd_finish(void) {
+                     (unsigned long long)t->ser, (unsigned long long)g_stat_pass, (unsigned long long)g_noload_wrong, w->wwhy, w->prec, (unsigned long long)w->pass, (unsigned long long)w->draw, w->vs, w->fs, w->gs, w->geo, w->run, w->wd, w->wdm, g_pass_geo);
+                 else if (!(g_noload_wrong & (g_noload_wrong - 1))) MLOG("【红】 color attachments not loaded but written (lookahead wrong): %llu so far", (unsigned long long)g_noload_wrong); }
+             if (t->depth == 1) [g_enc setDepthStoreAction:sa]; else if (t->depth == 2) [g_enc setStencilStoreAction:sa]; else [g_enc setColorStoreAction:sa atIndex:(NSUInteger)t->idx];
++            if (!t->depth && g_rb_disp_mask) rb_disp_store(t->idx, dead);   // RewindBox (lean 0329): [rb-disp-crop]
+             g_sd_n_all++; if (dead) { g_sd_n_dead++; g_sd_dead_bytes += t->bytes; g_bw_store -= t->bytes; if (unwritten) g_udc_saved_bytes += t->bytes; }
+             PD("Z %llu %s ser=%llu lv%u sl%u %s load=%d wrote=%d wwhy=%d (TBDR set off)", g_stat_pass, t->depth == 1 ? "d" : t->depth == 2 ? "s" : "c", (unsigned long long)t->ser, t->lv, t->sl, dead ? "dontcare" : "store", t->load, t->wrote, t->wwhy); }
+         g_nsd = 0; return; }
+@@ -19489,6 +19607,7 @@ static void sd_finish(void) {
+         MTLStoreAction sa = dead ? MTLStoreActionDontCare : MTLStoreActionStore;
+         if (xvdead) { xv_set(t->ser, t->lv, t->sl, XV_INVALID, xtag); g_xv_dc++; }
+         if (t->depth == 1) [g_enc setDepthStoreAction:sa]; else if (t->depth == 2) [g_enc setStencilStoreAction:sa]; else [g_enc setColorStoreAction:sa atIndex:(NSUInteger)t->idx];
++        if (!t->depth && g_rb_disp_mask) rb_disp_store(t->idx, dead);   // RewindBox (lean 0329): [rb-disp-crop]
+         g_sd_n_all++; if (dead) { g_sd_n_dead++; g_sd_dead_bytes += t->bytes; g_bw_store -= t->bytes; if (udc_dead) g_udc_saved_bytes += t->bytes; }
+         if (!t->state) t->why = 5;
+         PD("Z %llu %s ser=%llu lv%u sl%u %s why=%d by=%s slot=%d", g_stat_pass, t->depth == 1 ? "d" : t->depth == 2 ? "s" : "c", (unsigned long long)t->ser, t->lv, t->sl, xvdead ? "dontcare-xv" : dead ? "dontcare" : "store", dead ? 0 : t->why, t->why == 1 && t->wkey ? t->wkey : "-", t->wslot);
+@@ -19883,6 +20002,8 @@ static void rb_look_scan(const pso_key *current);
+ static uint64_t g_look_scan_libs;
+ static uint64_t g_look_memo_hits, g_look_refused, g_look_max_ns, g_look_overruns;
+ static uint64_t g_look_total_ns, g_look_scans_n;   // RewindBox (patch 0315): every bounded scan's time on the submit thread
++static int g_rb_look_from;   // RewindBox (lean 0329): who asks for the next scan (1 a probe, 2 a pipeline miss, 3 a bind; 0 other), taken by pso_predict_rest
++static uint64_t g_rb_look_by[4][2];   // RewindBox (lean 0329): bounded scans that ran / pipelines they started, by who asked ([rb-submit-phases])
+ // RewindBox (lean 0328): CPU-LOOK-IDLE. Fire Emblem's city on the A18 Pro (session B): 65,091 bounded scans, 1.437 ms a frame of the submit thread (game thread nx-81,
+ //   the city's limit in 25 of 36 windows); [pso-window] counted no pipeline queued, skipped or built in 29 of those windows. Once RB_LOOK_IDLE_RUN bind scans in a row ran to
+ //   the end of their submission within the budget, met no draw whose pipeline the pending table had to start, pump or refuse (rb_look_queue counts those) and moved
+@@ -19920,12 +20041,16 @@ static uint64_t rb_look_idle_sig(void) {   // a sum of counters that only grow:
+            atomic_load_explicit(&g_async_activity[RB_ASYNC_CRITICAL_JOIN], memory_order_relaxed);
+ }
+ static void pso_predict_rest(const pso_key *current) {
++    const int rb_from = g_rb_look_from & 3; if (rb_from) g_rb_look_from = 0;   // RewindBox (lean 0329): who asked, for [rb-submit-phases]
+     if (!g_exec_next) return;
++    RB_PH_SCOPE(RB_PH_LOOK);   // RewindBox (lean 0329): [rb-submit-phases], to every return
+     uint64_t t0 = bp_now(), x0 = g_tex_mtl_n;
+     if (rb_look_bounded()) {
+         if (!rb_look_begin(&g_look_budget,g_sub_serial,t0,rb_look_again_on())) { g_look_refused++; return; }
+         g_look_scan_libs=atomic_load_explicit(&g_rb_lib_done,memory_order_relaxed);
++        const uint64_t rb_k0 = g_pp_kicked;   // RewindBox (lean 0329)
+         g_look_try_only=1; rb_look_scan(current); g_look_try_only=0;
++        if (rb_pass_why_on()) { g_rb_look_by[rb_from][0]++; g_rb_look_by[rb_from][1] += g_pp_kicked - rb_k0; }   // RewindBox (lean 0329): [rb-submit-phases]
+         uint64_t t1=bp_now(); g_look_total_ns+=t1-g_look_budget.start; g_look_scans_n++;   // RewindBox (patch 0315)
+         rb_look_finish(&g_look_budget,t1);
+         if (g_look_budget.spent > g_look_max_ns) g_look_max_ns=g_look_budget.spent;
+@@ -21104,6 +21229,7 @@ static void rb_async_probe(const uint8_t *record, uint64_t serial) {
+     if (serial) g_async_seen_programs[slot]|=mask;
+     g_async_frame_probes++;
+     g_async_early=1; g_exec_next=record;
++    if (rb_pass_why_on()) g_rb_look_from = 1;   // RewindBox (lean 0329): [rb-submit-phases], a probe
+     pso_predict_rest(NULL);
+     g_exec_next=NULL; g_async_early=0;
+ }
+@@ -21112,7 +21238,7 @@ static void rb_look_at_miss(const pso_key *current) {   // pso_get_vs, at a pipe
+     uint64_t libs = atomic_load_explicit(&g_rb_lib_done, memory_order_relaxed);
+     if (rb_look_bounded()) {
+         if (g_look_budget.submission!=g_sub_serial || !g_look_budget.scans ||
+-            (g_look_budget.scans<2 && libs!=g_look_scan_libs && rb_look_again_on())) pso_predict_rest(current);
++            (g_look_budget.scans<2 && libs!=g_look_scan_libs && rb_look_again_on())) { if (rb_pass_why_on()) g_rb_look_from = 2; pso_predict_rest(current); }   // RewindBox (lean 0329): a miss
+         return;
+     }
+     if (g_pp_submit_mark != g_sub_serial) { g_pp_submit_mark = g_sub_serial; g_rb_look_sub_n = 0; g_rb_look_libs = libs; pso_predict_rest(current); return; }
+@@ -21133,6 +21259,7 @@ static void rb_look_idle_bind(void) {
+     }
+     const uint64_t n0 = g_look_scans_n, t0 = g_look_total_ns, o0 = g_look_idle_open;
+     const int rc = g_rc_skip;   // rb_look_scan returns at once inside a false render-enable block
++    if (rb_pass_why_on()) g_rb_look_from = 3;   // RewindBox (lean 0329): [rb-submit-phases], a bind
+     g_exec_next=g_exec_cur; pso_predict_rest(NULL); g_exec_next=NULL;   // as before
+     if (g_look_scans_n == n0) return;   // refused by the budget: the run neither grows nor ends
+     const uint64_t sig1 = rb_look_idle_sig();
+@@ -21156,6 +21283,7 @@ static void rb_look_before_load(const prog_t *p) {   // bind_stages, at a bind t
+         if (p==g_prog_last_ptr && p->serial==g_prog_last_serial &&
+             g_ser_gen==g_prog_last_gen && g_prog_last) return;
+         if (rb_look_idle_on()) { rb_look_idle_bind(); return; }   // RewindBox (lean 0328)
++        if (rb_pass_why_on()) g_rb_look_from = 3;   // RewindBox (lean 0329): [rb-submit-phases], a bind
+         g_exec_next=g_exec_cur; pso_predict_rest(NULL); g_exec_next=NULL;
+         return;
+     }
+@@ -22776,6 +22904,7 @@ static void tex3d_prepare(NvProg *pr) {
+         if (!keep) { if (!made) defer_obj_release(have); continue; }
+         src[n] = t; dst[n] = have; n++; }
+     if (!n) return;
++    if (g_nlc && rb_pass_why_on()) g_rb_lc_cause = RB_LC_WHY_FEEDBACK;   // RewindBox (lean 0329): the cause, for [rb-lc-why] (clears waiting: pend is set and lc_land takes it)
+     { int pend = g_nlc || R.clear_d || R.clear_s; for (int c = 0; c < 8; c++) pend |= R.clear_c[c]; if (pend) { lc_land(); rp_flush(); memset(g_fb_dirty, 0, sizeof g_fb_dirty); } }
+     if (g_enc) rp_end();
+     id e = blit();
+@@ -22913,12 +23042,14 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+                 int rb_wait = pend && !rb_dsnap_copy_lands_clears(rb_dsnap_settle_on(), g_enc != nil, g_nlc, R.clear_d, R.clear_s, rb_cm);
+                 if (rb_wait && rb_dsnap_colour_read(pr, rb_cm)) { rb_wait = 0; g_rb_dsnap_settle_read++; }
+                 if (rb_wait) g_rb_dsnap_settle_kept++;
+-                else { settled = 1; if (pend) { lc_land(); rp_flush(); memset(g_fb_dirty, 0, sizeof g_fb_dirty); } } }
++                else { settled = 1; if (pend) { lc_land_why(RB_LC_WHY_FEEDBACK); rp_flush(); memset(g_fb_dirty, 0, sizeof g_fb_dirty); } } }   // RewindBox (lean 0329): lc_land_why
+             if (g_enc) rp_end();
+             id e = blit();
++            const MTLPixelFormat rb_bpf = base.pixelFormat;   // RewindBox (lean 0329): read once, for g_fb_bytes and [rb-fb-depth]
+             for (NSUInteger l = 0; l < nl; l++) { NSUInteger w = mip_extent(base.width, tl + l), h = mip_extent(base.height, tl + l);
+                 enc_b_copy_texture(e, base, ts, tl + l, MTLOriginMake(0, 0, 0), MTLSizeMake(w, h, 1), snap, 0, l, MTLOriginMake(0, 0, 0));
+-                g_fb_bytes += (uint64_t)w * h * (uint64_t)MAX(mtl_pf_bytes(base.pixelFormat), 1u); }
++                if (rb_pass_why_on()) rb_fb_depth_note(rb_bpf, (uint64_t)w * h);   // RewindBox (lean 0329): [rb-fb-depth]
++                g_fb_bytes += (uint64_t)w * h * (uint64_t)MAX(mtl_pf_bytes(rb_bpf), 1u); }
+             id<MTLTexture> use = nil;
+             if (rb_fb_direct_snap_on() && t.pixelFormat == snap.pixelFormat &&
+                 t.width == snap.width && t.height == snap.height && nl == snap.mipmapLevelCount) {
+@@ -23022,7 +23153,7 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+             // A clear still waiting (this draw's own targets' load-action clears, or lazy clears of earlier targets) has not reached memory yet: land it first, then the layers below
+             // see memory as the Switch does (② would read what was there before the clear, ④ would copy it: xy0v0 ae42eb856 measured (0,0,0) for a pending clear color)
+             if (!settled) { int pend = g_nlc || R.clear_d || R.clear_s; for (int c = 0; c < 8; c++) pend |= R.clear_c[c];
+-                settled = 1; if (pend) { lc_land(); rp_flush(); memset(g_fb_dirty, 0, sizeof g_fb_dirty); } }
++                settled = 1; if (pend) { lc_land_why(RB_LC_WHY_FEEDBACK); rp_flush(); memset(g_fb_dirty, 0, sizeof g_fb_dirty); } }   // RewindBox (lean 0329): lc_land_why
+             int self_write = listed || ((fs->rf.color_mask >> k & 1) && ((S.chmask.mask >> (4 * k)) & 0xf));
+             // ② unchanged memory is safe to sample only if this draw does not also write that slot (the diagnostic override restores the old self-read).
+             if (!g_fb_dirty[k] && !listed && (g_fb_selfread || !self_write)) { g_fb_l2++; continue; }
+@@ -23060,10 +23191,12 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+                 snap = fb_snap_shape(storage_type, base.pixelFormat, base.width, base.height, tl, nl, nsh, ncopy); if (!snap) continue;
+                 if (g_enc) rp_end();
+                 id<MTL4ComputeCommandEncoder> e = blit();
++                const MTLPixelFormat rb_bpf = base.pixelFormat;   // RewindBox (lean 0329): read once, for g_fb_bytes and [rb-fb-depth]
+                 for (NSUInteger l = 0; l < nl; l++) {
+                     NSUInteger w = mip_extent(base.width, tl + l), h = mip_extent(base.height, tl + l);
+                     for (NSUInteger s = 0; s < nsh; s++) enc_b_copy_texture(e, base, ts + s, tl + l, MTLOriginMake(0, 0, 0), MTLSizeMake(w, h, 1), snap, s, l, MTLOriginMake(0, 0, 0));
+-                    g_fb_bytes += (uint64_t)w * h * nsh * (uint64_t)MAX(mtl_pf_bytes(base.pixelFormat), 1u); }
++                    if (rb_pass_why_on()) rb_fb_depth_note(rb_bpf, (uint64_t)w * h * nsh);   // RewindBox (lean 0329): [rb-fb-depth]
++                    g_fb_bytes += (uint64_t)w * h * nsh * (uint64_t)MAX(mtl_pf_bytes(rb_bpf), 1u); }
+                 cbase[ncopy] = base; csnap[ncopy] = snap; ckey[ncopy][0] = tl; ckey[ncopy][1] = nl; ckey[ncopy][2] = ts; ckey[ncopy][3] = nsh; ncopy++; g_fb_count++; }   // g_fb_count: ④ copies (one per real subresource and draw)
+             MTLTextureType stp = tt == MTLTextureType2D ? MTLTextureType2D : vt;   // the view the draw needs (cube / cube array on the snapshot's 2D array storage)
+             id<MTLTexture> use = nil;
+@@ -23892,9 +24025,11 @@ static int rb_clear_combine(const lc_group *first, const lc_group *second) {
+ }
+ // Land every waiting clear, oldest first, each group in a pass of its own (rp_flush's way)
+ static void lc_land(void) {
++    const uint32_t rb_why = g_rb_lc_cause; if (rb_why) g_rb_lc_cause = RB_LC_WHY_OTHER;   // RewindBox (lean 0329): the cause its caller named (lc_land_why), taken before anything returns
+     if (!g_nlc) return;
+     if (g_enc) rp_end();
+     int n = g_nlc; g_nlc = 0;
++    const uint64_t rb_l0 = g_lc_landed, rb_b0 = g_bw_store;   // RewindBox (lean 0329): [rb-lc-why]
+     typeof(R) save = R;
+     for (int gi = 0; gi < n; gi++) { const lc_group *g = &g_lc[gi]; int any = g->clear_d || g->clear_s; for (int i = 0; i < 8; i++) any |= g->clear_c[i];
+         if (!any || !g_cb) continue;
+@@ -23902,10 +24037,11 @@ static void lc_land(void) {
+         lc_apply(g);
+         rp_begin_ex(1); rp_end(); g_lc_landed++; }
+     R = save;
++    if (rb_pass_why_on()) rb_lc_landed(rb_why, g_lc_landed - rb_l0, g_bw_store >= rb_b0 ? g_bw_store - rb_b0 : 0);   // RewindBox (lean 0329): [rb-lc-why]
+ }
+ // SetRenderTargets with clears pending and no draw since: the clears wait instead of opening a pass
+ static void lc_push(void) {
+-    if (g_nlc == LC_MAX) lc_land();
++    if (g_nlc == LC_MAX) lc_land_why(RB_LC_WHY_FULL);   // RewindBox (lean 0329): the cause, for [rb-lc-why]
+     lc_group *g = &g_lc[g_nlc];
+     g->rt = R.rt; memcpy(g->clear_c, R.clear_c, sizeof g->clear_c); memcpy(g->cc, R.cc, sizeof g->cc); g->clear_d = R.clear_d; g->clear_s = R.clear_s; g->cd = R.cd; g->cs = R.cs;
+     for (int gi = 0; gi < g_nlc; gi++) { lc_group *o = &g_lc[gi];   // older clears of the same subresources are overwritten
+@@ -23920,18 +24056,28 @@ static void lc_push(void) {
+ static int lc_sampled(NvProg *pr) {
+     if (!pr) return 1;
+     for (int st = 0; st < 5; st++) { __unsafe_unretained NvShader *sh = pr->sh[st]; if (!sh || sh->stage >= 6) continue;
+-        if (sh->rf.bindless || sh->rf.dyn) return 1;
++        if (sh->rf.bindless || sh->rf.dyn) return 2;   // RewindBox (lean 0329): 1 no program, 2 bindless / dynamic handles, 3 a texture with a waiting clear (lc_take tests only for 0)
+         for (int i = 0; i < sh->rf.nb; i++) { const nvn_rbind *b = &sh->rf.b[i]; uint64_t h;
+             if (b->kind == NVN_RB_IMG) h = b->reg < 32 ? S.img[sh->stage][b->reg] : 0; else if (b->kind == NVN_RB_TEX || b->kind == NVN_RB_TBUF) h = tex_slot_h(S.tex[sh->stage], S.img[sh->stage], b->reg); else continue;
+             uint64_t ser = h ? h_ser(h) : 0; if (!ser) continue;
+             for (int gi = 0; gi < g_nlc; gi++) { const lc_group *g = &g_lc[gi];
+-                for (int k = 0; k < 8; k++) if (g->clear_c[k] && g->rt.color[k] && g->rt.color[k]->serial == ser) return 1;
+-                if ((g->clear_d || g->clear_s) && g->rt.depth && g->rt.depth->serial == ser) return 1; } } }
++                for (int k = 0; k < 8; k++) if (g->clear_c[k] && g->rt.color[k] && g->rt.color[k]->serial == ser) return 3;
++                if ((g->clear_d || g->clear_s) && g->rt.depth && g->rt.depth->serial == ser) return 3; } } }
+     return 0;
+ }
++// RewindBox (lean 0329): [rb-lc-why]. lc_take's match, read only: whether a waiting clear is of one of this pass's attachments, so the pass would have taken it as its load
++//   action had lc_sampled not landed them all first (counted by why lc_sampled did)
++static int rb_lc_would_take(void) {
++    for (int gi = g_nlc - 1; gi >= 0; gi--) { const lc_group *g = &g_lc[gi];
++        for (int i = 0; i < 8; i++) if (g->clear_c[i])
++            for (int j = 0; j < R.rt.n && j < 8; j++) if (R.rt.color[j] && !rt_dup_slot(&R.rt, j) && !nvn_fmt_bc(R.rt.color[j]->d.format) && lc_same(&g->rt, i, &R.rt, j)) return 1;
++        if ((g->clear_d || g->clear_s) && R.rt.depth && lc_same(&g->rt, 8, &R.rt, 8)) return 1; }
++    return 0;
++}
++static void rb_lc_sampled_note(int s) { g_rb_lc_cause = s == 1 ? RB_LC_WHY_NOPROG : s == 2 ? RB_LC_WHY_BINDLESS : RB_LC_WHY_SAMPLED; if (s >= 1 && s <= 3 && rb_lc_would_take()) g_rb_lc_attach[s - 1]++; }
+ // The draw about to open a pass: its attachments take the waiting clears of the same subresources (the newest one; the pass's own pending clear is newer still), the rest land first
+ static void lc_take(NvProg *pr) {
+-    if (lc_sampled(pr)) { lc_land(); return; }
++    { const int rb_s = lc_sampled(pr); if (rb_s) { if (rb_pass_why_on()) rb_lc_sampled_note(rb_s); lc_land(); return; } }   // RewindBox (lean 0329): why, for [rb-lc-why]
+     for (int gi = g_nlc - 1; gi >= 0; gi--) { lc_group *g = &g_lc[gi];
+         for (int i = 0; i < 8; i++) if (g->clear_c[i])
+             for (int j = 0; j < R.rt.n && j < 8; j++) if (R.rt.color[j] && !rt_dup_slot(&R.rt, j) && !nvn_fmt_bc(R.rt.color[j]->d.format) && lc_same(&g->rt, i, &R.rt, j)) {
+@@ -23941,7 +24087,7 @@ static void lc_take(NvProg *pr) {
+             if (g->clear_d) { if (!R.clear_d) { R.clear_d = 1; R.cd = g->cd; } g->clear_d = 0; }
+             if (g->clear_s) { if (!R.clear_s) { R.clear_s = 1; R.cs = g->cs; } g->clear_s = 0; }
+             g_lc_taken++; } }
+-    lc_land();
++    lc_land_why(RB_LC_WHY_FOREIGN);   // RewindBox (lean 0329): clears of other subresources, for [rb-lc-why]
+ }
+ // The operations a waiting clear can wait across: they neither read nor write textures
+ static int lc_keeps(uint32_t op) {
+@@ -24090,7 +24236,7 @@ static void tess_draw(NvProg *pr, const p_draw *dw0, const p_draw_idx *di0) {
+     for (int i = 0; i < 16; i++) if (S.vbuf[i].size && pend_hits(S.vbuf[i].address, S.vbuf[i].size)) wait = 1;
+     for (int i = 0; i < vs->rf.nv; i++) if (vconv_wanted(&vs->rf, i, NULL, 0)) wait = 1;
+     if (defer_has_active()) defer_fallback();
+-    lc_land(); rp_flush(); rp_end(); ubd_land();
++    lc_land_why(RB_LC_WHY_TESS); rp_flush(); rp_end(); ubd_land();   // RewindBox (lean 0329): lc_land_why, for [rb-lc-why]
+     if (wait) { mdi_wait(); if (g_mdi_ev.signaledValue < g_mdi_v) { TESS_SKIP("patch draw: the GPU did not finish before the CPU read; draw skipped"); return; } memset(g_vconv, 0, sizeof g_vconv); }
+     if (ind) {   // 间接绘制：先读参数（照 geo_draw 121–129）
+         uint32_t a[5] = {0}; size_t n = dw0 ? 16 : 20;
+@@ -24593,6 +24739,7 @@ static const p_draw_idx *rb_first_shape(const p_draw *dw, const p_draw_idx *di,
+ }
+ static void draw_impl(const p_draw *dw, const p_draw_idx *di);
+ static void draw(const p_draw *dw, const p_draw_idx *di) {
++    RB_PH_SCOPE(RB_PH_DRAW);   // RewindBox (lean 0329): [rb-submit-phases], to every return
+     p_draw_idx shape;
+     if (g_rb_first_snap && rb_first_draw_on() && rb_observed_workers_on() &&
+         rb_first_skip_libraries(rb_first_shape(dw,di,&shape))) {
+@@ -24711,7 +24858,7 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+         g_fz_fallback++; rp_end(); }
+ 
+ 
+-    fb_prepare(pr);   // same-pass feedback sampling: copy the snapshot first (see fb_prepare)
++    { RB_PH_SCOPE(RB_PH_FEEDBACK); fb_prepare(pr); }   // same-pass feedback sampling: copy the snapshot first (see fb_prepare); RewindBox (lean 0329): its phase
+     if (R.has_sc && !g_enc) {
+         NSUInteger tw0 = 0, th0 = 0; rt_dims(&tw0, &th0);
+         long x0 = R.sc.x < 0 ? 0 : R.sc.x, y0 = R.sc.y < 0 ? 0 : R.sc.y, x1 = (long)R.sc.x + R.sc.w, y1 = (long)R.sc.y + R.sc.h;
+@@ -24871,6 +25018,7 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+     udc_note_draw(pr);
+     swrite_note(pr);
+     fb_note_draw(pr);
++    RB_PH_AT(RB_PH_ENCODE);   // RewindBox (lean 0329): [rb-submit-phases], the draw's encode, to its end
+     if (g_mtk.on) { mtk_encode(en); return; }   // a task / mesh draw (nvn_geometry.inc)
+     if (g_geo_program) {
+         enc_r_draw_indexed_indirect(en, mp, MTLIndexTypeUInt32, g_geo_indices, g_geo_index_bytes, g_geo_args); g_pass_geo++;
+@@ -25235,6 +25383,8 @@ static int rb_compute_drain(const struct timespec *deadline) {
+         atomic_load(&g_cur_frame) ? g_look_total_ns/1e6/(double)atomic_load(&g_cur_frame) : 0., rb_idle);
+     atomic_store(&g_look_budget_option,0);
+     atomic_store(&g_look_idle_option,0); g_look_idle_sig=g_look_idle_skip_sub=0; g_look_idle_run=g_look_idle_closed=0; atomic_store(&g_look_idle_fresh,1);   // RewindBox (lean 0328)
++    atomic_store(&g_rb_pass_why_option,0); atomic_store(&g_rb_submit_phases_option,0); atomic_store(&g_rb_ph_on,0); atomic_store(&g_rb_crop_xywh,0); atomic_store(&g_rb_why_fresh,1);   // RewindBox (lean 0329): S2A_RB_PASS_WHY and S2A_RB_SUBMIT_PHASES read again; no submission timed, no crop; the next report only takes the bases
++    memset(g_rb_ph_ticks,0,sizeof g_rb_ph_ticks); memset(g_rb_ph_marks,0,sizeof g_rb_ph_marks); g_rb_ph_ops=g_rb_ph_reads=g_rb_ph_wall=g_rb_ph_cpu_ns=g_rb_ph_subs=g_rb_ph_frames=g_rb_ph_frame=g_rb_ph_win=g_rb_ph_win_subs=0;   // RewindBox (lean 0329): no sampled phase sum carried into the next session (its first report may run inside a timed submission)
+     g_look_budget=(rb_look_budget){0};
+     memset(g_look_missing,0,sizeof g_look_missing);
+     memset(g_look_attachment,0,sizeof g_look_attachment);
+@@ -25367,6 +25517,7 @@ static int dispatch_own(void) {
+ }
+ static id<MTL4ComputeCommandEncoder> dispatch_enc(void) {
+     blit_open_k(1);   // Metal 3: a compute encoder (blit_open_k)
++    if (!g_m3 && rb_pass_why_on()) rb_dispatch_order_note();   // RewindBox (lean 0329): [rb-dispatch-order], before the barrier test
+     if (g_blit_ops) blit_barrier();
+     g_bw_lo[0] = 0; g_bw_hi[0] = ~0ull; g_bw_n = 1; g_br_n = 0; g_blit_ops = 1;   // recorded as "everything written": the next copy or dispatch gets a barrier
+     if (!g_blit_ct) { enc_c_table(g_blit, g_ct); g_blit_ct = 1; }
+@@ -25428,6 +25579,7 @@ static void rb_dsnap_dispatch_writes(NvShader *cs) {
+ }
+ static void tensor_standin(NvShader *cs);   // nvn_tensor.inc
+ static void dispatch(const p_dispatch *dp) {
++    RB_PH_SCOPE(RB_PH_DISPATCH);   // RewindBox (lean 0329): [rb-submit-phases], to every return
+     int descriptor_scope __attribute__((cleanup(rs_descriptor_scope_end))) = rs_descriptor_scope_begin();
+     int prior_rs_scope __attribute__((cleanup(rs_restore_draw_scope))) = g_rs_native_draw;
+     if (rs_on() && rs_retain_on() && !rs_prepare_work(S.cprog ? prog_get(S.cprog) : nil, 1)) return;
+@@ -25480,6 +25632,7 @@ static void dispatch(const p_dispatch *dp) {
+                  m ? (unsigned long long)(dp->caller - (uint64_t)m->base) : (unsigned long long)dp->caller, dp->x, dp->y, dp->z, *(uint32_t *)u->addr);
+         }
+         rp_end(); if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
++        if (rb_pass_why_on()) g_rb_do_last = 0;   // RewindBox (lean 0329): [rb-dispatch-order], the snapshot cleared: an embedded kernel, on an encoder of its own (not counted)
+         id<MTLComputeCommandEncoder> ce = own_compute();
+         enc_c_pso(ce, ps);
+         enc_c_args(ce, ((__bridge id<MTLBuffer>)ub).gpuAddress + uo, 0); enc_c_args(ce, ((__bridge id<MTLBuffer>)sb).gpuAddress + so, 1); enc_c_args(ce, ((__bridge id<MTLBuffer>)db).gpuAddress + dof, 2);   // Built-in compute kernel: cold path, take the addresses directly
+@@ -25506,6 +25659,7 @@ static void dispatch(const p_dispatch *dp) {
+     tba_prepare(cs, nil, nil, nil, nil, 1);   // #309: as for draws (see tba_ent)
+     uint32_t gx = (uint32_t)dp->x, gy = (uint32_t)dp->y; wd_dispatch(cs, &gx, &gy, dp->ind != 0);   // S2Arm widen: images it writes widened, X groups to the widened width, compute constants rewritten (widen_glue.inc)
+     uint64_t rb_ic = 0; if (!fc && cs->rb_msl) { id<MTLComputePipelineState> v = rb_icls_pick(cs, &rb_ic); if (v) ps = v; else rb_ic = 0; }   // RewindBox (patch 0073): an integer image declared float: its variant (rb_icls_pick)
++    if (rb_pass_why_on()) g_rb_do_ind = dp->ind != 0;   // RewindBox (lean 0329): [rb-dispatch-order]
+     int own = dispatch_own();
+     if (own && g_blit) { enc_b_end(g_blit); g_blit = nil; }
+     id<MTLComputeCommandEncoder> ce = own ? own_compute() : (id<MTLComputeCommandEncoder>)dispatch_enc();
+@@ -25522,6 +25676,7 @@ static void dispatch(const p_dispatch *dp) {
+     //   reproduced on the Mac with NXGAL_BE=mtl3). Metal 4 copies on the same compute encoder, so ce stays. Dispatch again: the texture is upgraded now, so the second binding does not copy
+     if (!own && ce != (id<MTLComputeCommandEncoder>)g_blit) {
+         static int again; static uint64_t nretry;
++        if (rb_pass_why_on()) g_rb_do_last = 0;   // RewindBox (lean 0329): [rb-dispatch-order], the snapshot cleared on the retry (the dispatch below sets it again once encoded)
+         if (!nretry++) MLOG("compute dispatch: its binding ended the shared encoder (texture upgrade copy on Metal 3); dispatched again on a new encoder (first case shader %s)", cs->key);
+         if (again < 2) { again++; dispatch(dp); again--; return; }
+         RED_ONCE(177, "a compute dispatch's binding ended the shared encoder again on the retry; the dispatch is skipped (shader %s)", cs->key); return;
+@@ -25556,6 +25711,7 @@ static void dispatch(const p_dispatch *dp) {
+         if (!own) g_gp_disp++;
+         enc_c_dispatch_indirect(ce, ig, MTLSizeMake(tg[0], tg[1], tg[2]));
+     } else { if (!own) g_gp_disp++; enc_c_dispatch(ce, MTLSizeMake(gx, gy, dp->z), MTLSizeMake(tg[0], tg[1], tg[2])); }
++    if (rb_pass_why_on()) rb_dispatch_order_mark(own, dp->ind != 0);   // RewindBox (lean 0329): [rb-dispatch-order], after the encode
+     if (own) enc_c_end(ce);
+ }
+ // GPU: texture -> buffer (row stride taken from SetCopyRowStride, layer stride from SetCopyImageStride, 0 = tightly packed)
+@@ -26530,6 +26686,7 @@ void nvn_be_exec(const uint8_t *p) {
+     for (;;) {
+         op_hdr h; memcpy(&h, p, sizeof h);
+         if (rec_bad(h)) { rec_bad_red("replay", p, h, list, prev); g_exec_cur = NULL; return; }   // ends this list as its END would; the caller goes on after its CALL
++        if (__builtin_expect(atomic_load_explicit(&g_rb_ph_on, memory_order_relaxed), 0)) rb_ph_op(h.op);   // RewindBox (lean 0329): [rb-submit-phases], timed submissions only
+         // DrawTexture, multi-draw helpers, copies, clears, fences and returned
+         // command buffers all see the native image before their own operation.
+         if (g_rb_shadow_native) switch (h.op) {
+@@ -26563,7 +26720,7 @@ void nvn_be_exec(const uint8_t *p) {
+             p += h.size;
+             continue;
+         }
+-        if (g_nlc && !lc_keeps(h.op) && !(h.op == OP_END && g_ret_n)) lc_land();   // see lc_keeps (a sub-list's end returns to its caller)
++        if (g_nlc && !lc_keeps(h.op) && !(h.op == OP_END && g_ret_n)) lc_land_why(h.op == OP_END ? (uint32_t)RB_LC_WHY_LIST_END : (uint32_t)RB_LC_WHY_OP | (uint32_t)h.op << 8);   // see lc_keeps (a sub-list's end returns to its caller); RewindBox (lean 0329): the cause
+         if (g_gr.active && !geo_run_keeps(h.op)) geo_run_flush();   // only state settings and draws stay inside a geometry run (nvn_geometry.inc ①)
+         switch (h.op) {
+             case OP_END: g_exec_cur = NULL;
+@@ -26743,6 +26900,7 @@ void nvn_be_exec(const uint8_t *p) {
+                 int split = g_enc && g_pass_swrite && (bits & (NVN_BARRIER_ORDER_FRAGMENTS_BIT | NVN_BARRIER_ORDER_FRAGMENTS_TILED_BIT));
+                 PD("I %llu barrier bits %#x%s", g_stat_pass, bits, split ? ": ends the pass (shader writes)" : g_enc ? " (render pass open)" : "");
+                 if (split) { rp_end(); static int once; if (!once++) MLOG("a game barrier (bits %#x) after shader writes in a draw pass: the pass ends there (first case pass %llu)", bits, (unsigned long long)g_stat_pass); }
++                if (rb_pass_why_on()) { g_rb_do_seen = 1; g_rb_do_bits |= (uint32_t)bits; }   // RewindBox (lean 0329): [rb-dispatch-order], kept apart from g_game_barrier
+                 if (bits) g_game_barrier |= bits; break; }   // RewindBox (patch 0353, nxnative e7750541): the bits, for rb_draw_barrier_entry
+             case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: state_op(h.op, a, h.size); break;
+             default: break;
+@@ -26811,7 +26969,230 @@ static int nvn_mem_fmt_class(MTLPixelFormat pf) {
+ #if TARGET_OS_IPHONE
+ #include <os/proc.h>
+ #endif
++// RewindBox (lean 0329): S2A_RB_PASS_WHY, and the submit phases of [rb-submit-phases] (declared before nvn_be_sub_begin)
++static int rb_pass_why_on(void) {
++    int v = atomic_load_explicit(&g_rb_pass_why_option, memory_order_relaxed);
++    if (__builtin_expect(!v, 0)) {
++        const char *e = getenv("S2A_RB_PASS_WHY");
++        const int want = e && !strcmp(e, "0") ? 1 : 2;
++        if (atomic_compare_exchange_strong(&g_rb_pass_why_option, &v, want)) {   // whichever thread reads it first (the present thread stores the crop)
++            v = want;
++            if (want == 2) MLOG("RewindBox (lean 0329): [rb-lc-why], [rb-dispatch-order], [rb-disp-crop], [rb-fb-depth], [rb-args-shader] and [rb-submit-phases] every 300 "
++                                "frames, formatted on a utility queue (S2A_RB_PASS_WHY; =0: none of it and no line, as before)");
++        }
++    }
++    return v == 2;
++}
++static int rb_submit_phases_on(void) {   // S2A_RB_SUBMIT_PHASES=1: the sampled phase timing below (off by default: no clock read added)
++    int v = atomic_load_explicit(&g_rb_submit_phases_option, memory_order_relaxed);
++    if (__builtin_expect(!v, 0)) {
++        const char *e = getenv("S2A_RB_SUBMIT_PHASES");
++        const int want = e && !strcmp(e, "1") ? 2 : 1;
++        if (atomic_compare_exchange_strong(&g_rb_submit_phases_option, &v, want)) {
++            v = want;
++            MLOG("RewindBox (lean 0329): %s (S2A_RB_SUBMIT_PHASES)", want == 2 ? "the submit phases timed in frames 150-153 of each 300 (the frames begun within 64 timed submissions, each whole), in [rb-submit-phases]" :
++                 "no submit phase timed: no clock read added (=1 times them in [rb-submit-phases])");
++        }
++    }
++    return v == 2;
++}
++static inline int rb_ph_mine(void) {   // this thread is timing a submission (one relaxed load when no submission is)
++    if (__builtin_expect(!atomic_load_explicit(&g_rb_ph_on, memory_order_relaxed), 1)) return 0;
++    atomic_thread_fence(memory_order_acquire);
++    return atomic_load_explicit(&g_rb_ph_owner, memory_order_relaxed) == (uintptr_t)pthread_self();
++}
++static int rb_ph_to(int ph) {   // the time since the last mark goes to the current phase; returns the phase left
++    const int was = g_rb_ph_cur;
++    if (ph != was) { const uint64_t now = mach_absolute_time(); g_rb_ph_ticks[was] += now - g_rb_ph_t; g_rb_ph_t = now; g_rb_ph_cur = ph; g_rb_ph_marks[ph]++; g_rb_ph_reads++; }
++    return was;
++}
++static inline int rb_ph_enter(int ph) { return rb_ph_mine() ? rb_ph_to(ph) : -1; }
++static inline void rb_ph_back(const int *was) { if (*was >= 0 && rb_ph_mine()) rb_ph_to(*was); }
++static int rb_ph_of_op(uint32_t op) {
++    switch (op) {
++        case OP_END: case OP_JUMP: case OP_BEGIN: case OP_CALL: return RB_PH_FLOW;
++        case OP_SIGNAL_EVENT: case OP_REPORT_COUNTER: case OP_RESET_COUNTER: case OP_FENCE_SYNC: case OP_WAIT_SYNC: case OP_BARRIER: case OP_RENDER_COND: return RB_PH_SYNC;
++        case OP_COPY_B2B: case OP_UPDATE_UB: case OP_COPY_B2T: case OP_COPY_T2B: case OP_COPY_T2T: case OP_CLEAR_BUF: case OP_DLSS: return RB_PH_COPY;
++        case OP_SET_RT: case OP_CLEAR_COLOR: case OP_CLEAR_DS: case OP_CLEAR_TEX: return RB_PH_RT;
++        case OP_BIND_PROGRAM: return RB_PH_PROGRAM;
++        case OP_DRAW: case OP_DRAW_IDX: case OP_MULTI_DRAW: case OP_DRAW_TEX: return RB_PH_DRAW;
++        case OP_DISPATCH: return RB_PH_DISPATCH;
++        default: return RB_PH_STATE;
++    }
++}
++static void rb_ph_op(uint32_t op) { if (!rb_ph_mine()) return; g_rb_ph_ops++; rb_ph_to(rb_ph_of_op(op)); }   // nvn_be_exec, each operation of a timed submission
++static void rb_ph_sub_begin(void) {   // nvn_be_sub_begin: time this submission when its frame is sampled
++    if (!rb_pass_why_on() || !rb_submit_phases_on()) return;   // off by default: g_rb_ph_on stays 0 and every hook below is one relaxed load
++    const uint64_t f = atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
++    if (f / 300 != g_rb_ph_win) { g_rb_ph_win = f / 300; g_rb_ph_win_subs = 0; }
++    if (f < 300 || f % 300 < 150 || f % 300 > 153 || (g_rb_ph_win_subs >= RB_PH_SUBS_MAX && f != g_rb_ph_frame)) { atomic_store_explicit(&g_rb_ph_on, 0, memory_order_relaxed); return; }   // a frame begun is timed whole
++    g_rb_ph_win_subs++; g_rb_ph_subs++;
++    if (f != g_rb_ph_frame) { g_rb_ph_frame = f; g_rb_ph_frames++; }
++    atomic_store_explicit(&g_rb_ph_owner, (uintptr_t)pthread_self(), memory_order_relaxed);
++    g_rb_ph_cur = RB_PH_BEGIN; g_rb_ph_cpu0 = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
++    g_rb_ph_t = g_rb_ph_t0 = mach_absolute_time(); g_rb_ph_reads += 2;
++    atomic_store_explicit(&g_rb_ph_on, 1, memory_order_release);
++}
++static void rb_ph_sub_end(void) {   // nvn_be_sub_commit's end
++    if (!rb_ph_mine()) return;
++    const uint64_t now = mach_absolute_time();
++    g_rb_ph_ticks[g_rb_ph_cur] += now - g_rb_ph_t; g_rb_ph_wall += now - g_rb_ph_t0;
++    g_rb_ph_cpu_ns += clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - g_rb_ph_cpu0; g_rb_ph_reads += 2;
++    atomic_store_explicit(&g_rb_ph_on, 0, memory_order_relaxed);
++}
++static void rb_disp_ledger(int i, uint64_t nb, int loaded) {   // [rb-disp-crop]: rp_begin_ex_'s ledger, a color attachment of the pass opening (loaded: as the ledger counts it)
++    const tex_t *t = R.rt.color[i];
++    if (!t || !((t->d.flags & NVN_TEXTURE_FLAGS_DISPLAY) || (rb_disp_larger(t->d.width, t->d.height) && xv_present(t->serial)))) return;
++    rb_disp_note(i, t->d.width, t->d.height, loaded ? 0 : R.clear_c[i] ? 1 : 2, nb);   // not loaded: cleared, else don't care (DM_NVN_LOADPROBE's sentinel clears too)
++}
++// RewindBox (lean 0329): [rb-submit-phases]. xq_piece's timers summed here, never reset (xq_stats zeroes g_rb_pc_* when it prints), and the time the piece's own thread
++//   spent blocked inside it (t_rb_blk's growth since the piece began: fence, encode, readback; owed waits are never inside a piece), so the report reads no thread-local
++static uint64_t g_rb_ph_pieces, g_rb_ph_piece_ns[5], g_rb_ph_blk[3];   // pieces / begin, store index, replay, commit, residency (of the commit) ns / blocked in them ns
++static void rb_ph_piece(uint64_t ns_begin, uint64_t ns_index, uint64_t ns_replay, uint64_t ns_commit, uint64_t ns_res, const uint64_t blk0[3]) {   // xq_piece, after its commit
++    g_rb_ph_pieces++; g_rb_ph_piece_ns[0] += ns_begin; g_rb_ph_piece_ns[1] += ns_index; g_rb_ph_piece_ns[2] += ns_replay; g_rb_ph_piece_ns[3] += ns_commit; g_rb_ph_piece_ns[4] += ns_res;
++    for (int k = 0; k < 3; k++) g_rb_ph_blk[k] += t_rb_blk[k] - blk0[k];
++}
+ #include "nvn_xqueue.inc"   // cross-queue event ordering: nvn_be_submit
++// RewindBox (lean 0329): the S2A_RB_PASS_WHY lines. rb_args_report's 300-frame block (submit thread) copies the window: each count is a difference since the last
++//   report (rb_look_win: a counter that went back after a teardown reads as a new start), over the frames since then (integer counts: totals over those frames, as in
++//   [rb-look-window]); the first window after a teardown, or frames that went back, only takes the bases. A utility queue formats and writes the lines (rb_why_print),
++//   each only when it has something
++typedef struct {
++    uint64_t frame, frames;
++    uint64_t lc_w[RB_LC_WHY_N], lc_sum, lc_top[3], lc_att[3], lc_landed, lc_taken, lc_bytes, lc_flushed; int lc_topop[3];
++    uint64_t do_n[RB_DO_N], do_sum, do_bars;
++    uint64_t dc_passes, dc_att[3][2], dc_by[2], dc_out[2], dc_crop; uint32_t dc_w, dc_h;
++    uint64_t fd_n, fd_counted, fd_real, as[7];
++    uint64_t sp_calls, sp_pieces, sp_ns[5], sp_blk[3], sp_end, sp_look, sp_scans, sp_refused, sp_overruns, sp_kicked, sp_by[4][2], sp_pso, sp_pso_n, sp_demand, sp_lib, sp_libw, sp_up;
++    int ph_mode;   // 0: S2A_RB_SUBMIT_PHASES off, 1: on and nothing timed since the last line, 2: the timed submissions below
++    uint64_t ph_frames, ph_subs, ph_ops, ph_reads, ph_wall, ph_cpu, ph_ticks[RB_PH_N], ph_marks[RB_PH_N]; uint32_t tb_numer, tb_denom;
++} rb_why_snap;
++static void rb_why_print(const rb_why_snap *s) {
++    const double frames = (double)s->frames, mb = 1048576. * frames, ms = 1e6 * frames;
++    const unsigned long long frame = (unsigned long long)s->frame;
++    if (s->lc_sum || s->lc_landed || s->lc_flushed) {   // [rb-lc-why]
++        const uint64_t *w = s->lc_w;
++        char ops[96] = ""; size_t n = 0;
++        for (int k = 0; k < 3 && s->lc_top[k] && n < sizeof ops; k++) { const int r = snprintf(ops + n, sizeof ops - n, "%s%d:%.2f", n ? "," : "", s->lc_topop[k], s->lc_top[k] / frames); if (r > 0) n += (size_t)r; }
++        MLOG("[rb-lc-why] frame=%llu frames=%.0f landed=%.2f by_cause=%.2f landed_mb=%.2f taken_attachments=%.2f flushed=%.2f submission_end=%.2f list_end=%.2f operation=%.2f "
++             "operation_top=%s pass_open=%.2f feedback=%.2f queue_full=%.2f draw_no_program=%.2f draw_bindless=%.2f draw_samples_cleared=%.2f other_targets=%.2f "
++             "tessellation=%.2f other=%.2f draw_pass_had_one_waiting: no_program=%.2f bindless=%.2f samples_cleared=%.2f (S2A_RB_PASS_WHY, lean 0329)",
++             frame, frames, s->lc_landed / frames, s->lc_sum / frames, s->lc_bytes / mb, s->lc_taken / frames, s->lc_flushed / frames, w[RB_LC_WHY_SUB_END] / frames,
++             w[RB_LC_WHY_LIST_END] / frames, w[RB_LC_WHY_OP] / frames, n ? ops : "-", w[RB_LC_WHY_PASS] / frames, w[RB_LC_WHY_FEEDBACK] / frames, w[RB_LC_WHY_FULL] / frames,
++             w[RB_LC_WHY_NOPROG] / frames, w[RB_LC_WHY_BINDLESS] / frames, w[RB_LC_WHY_SAMPLED] / frames, w[RB_LC_WHY_FOREIGN] / frames, w[RB_LC_WHY_TESS] / frames,
++             w[RB_LC_WHY_OTHER] / frames, s->lc_att[0] / frames, s->lc_att[1] / frames, s->lc_att[2] / frames);
++    }
++    if (s->do_sum) MLOG("[rb-dispatch-order] frame=%llu frames=%.0f dispatches=%.2f first=%.2f indirect=%.2f after_other=%.2f order=%.2f order_fragments=%.2f invalidate=%.2f "
++                        "no_bits=%.2f none=%.2f own_encoder=%.2f encoder_barriers=%.2f (S2A_RB_PASS_WHY, lean 0329)",
++                        frame, frames, s->do_sum / frames, s->do_n[RB_DO_FIRST] / frames, s->do_n[RB_DO_INDIRECT] / frames, s->do_n[RB_DO_AFTER_OTHER] / frames,
++                        s->do_n[RB_DO_ORDER] / frames, s->do_n[RB_DO_ORDER_FRAG] / frames, s->do_n[RB_DO_INVALIDATE] / frames, s->do_n[RB_DO_NO_BITS] / frames,
++                        s->do_n[RB_DO_NONE] / frames, s->do_n[RB_DO_OWN] / frames, s->do_bars / frames);
++    if (s->dc_passes) {   // [rb-disp-crop]
++        const uint64_t c = s->dc_crop;
++        char crop[48] = "none";
++        if ((c >> 16 & 0xffff) && (c & 0xffff)) snprintf(crop, sizeof crop, "%u,%u,%ux%u", (unsigned)(c >> 48), (unsigned)(c >> 32 & 0xffff), (unsigned)(c >> 16 & 0xffff), (unsigned)(c & 0xffff));
++        MLOG("[rb-disp-crop] frame=%llu frames=%.0f display_passes=%.2f largest=%ux%u crop=%s load_store=%.2f load_dontcare=%.2f clear_store=%.2f clear_dontcare=%.2f "
++             "dontcare_store=%.2f dontcare_dontcare=%.2f load_mb=%.2f store_mb=%.2f outside_crop_load_mb=%.2f outside_crop_store_mb=%.2f (logical bytes: whole attachments, "
++             "an upper bound of the traffic; S2A_RB_PASS_WHY, lean 0329)",
++             frame, frames, s->dc_passes / frames, (unsigned)s->dc_w, (unsigned)s->dc_h, crop, s->dc_att[0][0] / frames, s->dc_att[0][1] / frames, s->dc_att[1][0] / frames,
++             s->dc_att[1][1] / frames, s->dc_att[2][0] / frames, s->dc_att[2][1] / frames, s->dc_by[0] / mb, s->dc_by[1] / mb, s->dc_out[0] / mb, s->dc_out[1] / mb);
++    }
++    if (s->fd_n) MLOG("[rb-fb-depth] frame=%llu frames=%.0f depth_level_copies=%.2f counted_mb=%.2f real_mb=%.2f (counted: as the same-pass feedback line counts them; "
++                      "S2A_RB_PASS_WHY, lean 0329)", frame, frames, s->fd_n / frames, s->fd_counted / mb, s->fd_real / mb);
++    const uint64_t *as = s->as;
++    if (as[0] + as[1] + as[2]) MLOG("[rb-args-shader] frame=%llu frames=%.0f full_for_shader=%.2f keeps_none_only=%.2f per_draw_table_only=%.2f both=%.2f size_abi=%.2f "
++                                    "ab_ub=%.2f pool=%.2f only_the_table_stops_partial=%.2f (S2A_RB_PASS_WHY, lean 0329)", frame, frames, (as[0] + as[1] + as[2]) / frames,
++                                    as[0] / frames, as[1] / frames, as[2] / frames, as[3] / frames, as[4] / frames, as[5] / frames, as[6] / frames);
++    if (s->sp_calls || s->sp_pieces) {   // [rb-submit-phases]
++        char sp[768] = " sampled_frames=off";   // S2A_RB_SUBMIT_PHASES is not 1: nothing timed
++        if (s->ph_mode == 1) snprintf(sp, sizeof sp, " sampled_frames=0");
++        else if (s->ph_mode == 2) {
++            static const char *const names[RB_PH_N] = { "begin", "state", "program", "draw", "rt", "dispatch", "copy", "sync", "flow", "pipelines", "arguments", "encode", "pass",
++                                                        "feedback", "lookahead", "commit" };
++            const double fr = (double)s->ph_frames, us = (double)s->tb_numer / s->tb_denom / 1e3 / fr;   // mach ticks to us per sampled frame
++            int n = snprintf(sp, sizeof sp, " sampled_frames=%llu submissions=%llu ops=%.0f clock_reads=%.0f wall_us=%.1f cpu_us=%.1f us/entries:", (unsigned long long)s->ph_frames,
++                             (unsigned long long)s->ph_subs, s->ph_ops / fr, s->ph_reads / fr, s->ph_wall * us, s->ph_cpu / 1e3 / fr);
++            for (int k = 0; k < RB_PH_N && n > 0 && (size_t)n < sizeof sp; k++) n += snprintf(sp + n, sizeof sp - (size_t)n, " %s=%.1f/%.0f", names[k], s->ph_ticks[k] * us, s->ph_marks[k] / fr);
++        }
++        MLOG("[rb-submit-phases] frame=%llu frames=%.0f calls=%.2f pieces=%.2f ms/frame, pieces: begin=%.3f store_index=%.3f replay=%.3f commit=%.3f (of it residency=%.3f); "
++             "blocked inside the pieces: fence=%.3f encode=%.3f readback=%.3f; after the pieces: call_end_wait=%.3f; parts of the times above, not added: lookahead=%.3f "
++             "scans=%.2f refused=%llu overruns=%llu kicked=%llu scans/kicked: probe=%llu/%llu miss=%llu/%llu bind=%llu/%llu other=%llu/%llu, pipelines=%.3f n=%llu demand_n=%llu "
++             "libraries=%.3f library_wait=%.3f uploads=%.3f;%s (S2A_RB_PASS_WHY, lean 0329)",
++             frame, frames, s->sp_calls / frames, s->sp_pieces / frames, s->sp_ns[0] / ms, s->sp_ns[1] / ms, s->sp_ns[2] / ms, s->sp_ns[3] / ms, s->sp_ns[4] / ms,
++             s->sp_blk[0] / ms, s->sp_blk[1] / ms, s->sp_blk[2] / ms, s->sp_end / ms, s->sp_look / ms, s->sp_scans / frames, (unsigned long long)s->sp_refused,
++             (unsigned long long)s->sp_overruns, (unsigned long long)s->sp_kicked, (unsigned long long)s->sp_by[1][0], (unsigned long long)s->sp_by[1][1],
++             (unsigned long long)s->sp_by[2][0], (unsigned long long)s->sp_by[2][1], (unsigned long long)s->sp_by[3][0], (unsigned long long)s->sp_by[3][1],
++             (unsigned long long)s->sp_by[0][0], (unsigned long long)s->sp_by[0][1], s->sp_pso / ms, (unsigned long long)s->sp_pso_n, (unsigned long long)s->sp_demand,
++             s->sp_lib / ms, s->sp_libw / ms, s->sp_up / ms, sp);
++    }
++}
++static void rb_why_print_job(void *p) { rb_why_print(p); free(p); }
++static void rb_pass_why_report(uint64_t frame) {
++    if (!rb_pass_why_on()) return;
++    static uint64_t f0;
++    const int fresh = atomic_exchange_explicit(&g_rb_why_fresh, 0, memory_order_relaxed) || frame < f0;   // a later session, or frames that went back: only the bases
++    rb_why_snap s; memset(&s, 0, sizeof s);
++    s.frame = frame; s.frames = frame > f0 ? frame - f0 : 1;
++    f0 = frame;
++    {   // [rb-lc-why]
++        static uint64_t why0[RB_LC_WHY_N], op0[OP_NVN2_END_], att0[3], landed0, taken0, bytes0, flushed0;
++        for (int k = 0; k < RB_LC_WHY_N; k++) { s.lc_w[k] = rb_look_win(g_rb_lc_why[k], &why0[k]); s.lc_sum += s.lc_w[k]; }
++        for (int o = 0; o < OP_NVN2_END_; o++) {   // the three operations that landed the most
++            uint64_t x = rb_look_win(g_rb_lc_op[o], &op0[o]); int q = o;
++            for (int k = 0; k < 3 && x; k++) if (x > s.lc_top[k]) { const uint64_t tx = s.lc_top[k]; const int tq = s.lc_topop[k]; s.lc_top[k] = x; s.lc_topop[k] = q; x = tx; q = tq; }
++        }
++        for (int k = 0; k < 3; k++) s.lc_att[k] = rb_look_win(g_rb_lc_attach[k], &att0[k]);
++        s.lc_landed = rb_look_win(g_lc_landed, &landed0); s.lc_taken = rb_look_win(g_lc_taken, &taken0); s.lc_bytes = rb_look_win(g_rb_lc_bytes, &bytes0);
++        s.lc_flushed = rb_look_win(g_rb_lc_flushed, &flushed0);
++    }
++    {   // [rb-dispatch-order]
++        static uint64_t n0[RB_DO_N], bar0;
++        for (int k = 0; k < RB_DO_N; k++) { s.do_n[k] = rb_look_win(g_rb_do_n[k], &n0[k]); s.do_sum += s.do_n[k]; }
++        s.do_bars = rb_look_win(g_blit_barriers, &bar0);
++    }
++    {   // [rb-disp-crop]
++        static uint64_t p0, att0[3][2], by0[2], out0[2];
++        s.dc_passes = rb_look_win(g_rb_disp_passes, &p0);
++        for (int l = 0; l < 3; l++) for (int k = 0; k < 2; k++) s.dc_att[l][k] = rb_look_win(g_rb_disp_att[l][k], &att0[l][k]);
++        for (int k = 0; k < 2; k++) { s.dc_by[k] = rb_look_win(g_rb_disp_bytes[k], &by0[k]); s.dc_out[k] = rb_look_win(g_rb_disp_out[k], &out0[k]); }
++        s.dc_crop = atomic_load_explicit(&g_rb_crop_xywh, memory_order_relaxed); s.dc_w = g_rb_disp_w; s.dc_h = g_rb_disp_h;
++        g_rb_disp_w = g_rb_disp_h = 0;
++    }
++    {   // [rb-fb-depth]
++        static uint64_t n0, c0, b0;
++        s.fd_n = rb_look_win(g_rb_fb_depth_n, &n0); s.fd_counted = rb_look_win(g_rb_fb_depth_counted, &c0); s.fd_real = rb_look_win(g_rb_fb_depth_bytes, &b0);
++    }
++    {   // [rb-args-shader]
++        static uint64_t s0[7];
++        for (int k = 0; k < 7; k++) s.as[k] = rb_look_win(g_rb_args_shader[k], &s0[k]);
++    }
++    {   // [rb-submit-phases]
++        static uint64_t call0, pc0, pn0[5], blk0[3], end0, lkn0, lkt0, lkr0, lko0, lkk0, by0[4][2], psot0, pson0, dem0, libt0, libw0, upt0;
++        s.sp_calls = rb_look_win(g_rb_pc_call, &call0); s.sp_pieces = rb_look_win(g_rb_ph_pieces, &pc0);
++        for (int k = 0; k < 5; k++) s.sp_ns[k] = rb_look_win(g_rb_ph_piece_ns[k], &pn0[k]);
++        for (int k = 0; k < 3; k++) s.sp_blk[k] = rb_look_win(g_rb_ph_blk[k], &blk0[k]);
++        for (int o = 0; o < 4; o++) for (int k = 0; k < 2; k++) s.sp_by[o][k] = rb_look_win(g_rb_look_by[o][k], &by0[o][k]);
++        s.sp_end = rb_look_win(g_rb_ph_call_end_ns, &end0); s.sp_look = rb_look_win(g_look_total_ns, &lkt0); s.sp_pso = rb_look_win(g_bp_pso_ns, &psot0);
++        s.sp_lib = rb_look_win(g_bp_lib_ns, &libt0); s.sp_libw = rb_look_win(g_bp_lib_wait_ns, &libw0); s.sp_up = rb_look_win(g_up_total_ns, &upt0);
++        s.sp_scans = rb_look_win(g_look_scans_n, &lkn0); s.sp_refused = rb_look_win(g_look_refused, &lkr0); s.sp_overruns = rb_look_win(g_look_overruns, &lko0);
++        s.sp_kicked = rb_look_win(g_pp_kicked, &lkk0); s.sp_pso_n = rb_look_win(g_bp_pso_n, &pson0);
++        s.sp_demand = rb_look_win(atomic_load_explicit(&g_rb_demand_n, memory_order_relaxed), &dem0);
++        s.ph_mode = rb_submit_phases_on();
++        if (!atomic_load_explicit(&g_rb_ph_on, memory_order_relaxed) && g_rb_ph_frames) {   // the timed submissions (frames 150-153), once they are over
++            static mach_timebase_info_data_t tb; if (!tb.denom) mach_timebase_info(&tb);
++            s.ph_mode = 2; s.tb_numer = tb.numer; s.tb_denom = tb.denom;
++            s.ph_frames = g_rb_ph_frames; s.ph_subs = g_rb_ph_subs; s.ph_ops = g_rb_ph_ops; s.ph_reads = g_rb_ph_reads; s.ph_wall = g_rb_ph_wall; s.ph_cpu = g_rb_ph_cpu_ns;
++            memcpy(s.ph_ticks, g_rb_ph_ticks, sizeof s.ph_ticks); memcpy(s.ph_marks, g_rb_ph_marks, sizeof s.ph_marks);
++            memset(g_rb_ph_ticks, 0, sizeof g_rb_ph_ticks); memset(g_rb_ph_marks, 0, sizeof g_rb_ph_marks);
++            g_rb_ph_ops = g_rb_ph_reads = g_rb_ph_wall = g_rb_ph_cpu_ns = g_rb_ph_subs = g_rb_ph_frames = g_rb_ph_frame = 0;
++        }
++    }
++    if (fresh) return;   // the bases are taken: no line
++    rb_why_snap *p = malloc(sizeof *p);
++    if (!p) { rb_why_print(&s); return; }   // no copy: the lines are printed here
++    *p = s;
++    dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), p, rb_why_print_job);
++}
+ static int rb_inside_piece(void) { return g_xq_cur && !g_xq_unwind; }
+ static int rb_last_submit_handle(void) {
+     // xq_piece calls nvn_be_sub_commit immediately after its last top-level
+@@ -28931,6 +29312,7 @@ uint64_t nvn_be_present_with_hold(const tex_t *t, double period, const int crop[
+     int c[4] = {0};
+     if (crop) memcpy(c, crop, sizeof c);
+     wd_present(t, c);
++    if (rb_pass_why_on()) atomic_store_explicit(&g_rb_crop_xywh, wd_on() > 0 ? 0 : rb_crop_pack(c), memory_order_relaxed);   // RewindBox (lean 0329): [rb-disp-crop], after wd_present
+     t_rb_fb30_enqueue = nvn_rb_fb30_holding();   // RewindBox (patch 0349): link_sync and the queued item see whether hle_nvn.c's fallback holds this frame at 30
+     uint64_t tk = present_enqueue(t, period, crop || c[2] || c[3] ? c : NULL, 0, display_hold);
+     t_rb_fb30_enqueue = 0;
+diff --git a/graphics/nvn/gfx/nvn/nvn_xqueue.inc b/graphics/nvn/gfx/nvn/nvn_xqueue.inc
+index e0f22f2..ff83659 100644
+--- a/graphics/nvn/gfx/nvn/nvn_xqueue.inc
++++ b/graphics/nvn/gfx/nvn/nvn_xqueue.inc
+@@ -284,6 +284,7 @@ static int rb_xq_park_prefix(void *q, const uint64_t *h, int n) {
+ // One piece: replay streams h[0..n) of queue q as a submission; returns 1 if it parked (the rest is in q's entry)
+ static int xq_piece(void *q, const uint64_t *h, int n, const void *state) {
+     uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), w0 = g_rb_qwait_n, v0 = g_rb_evwait_n, f0 = g_rb_fsync_n, m0 = g_mdi_waits;   // RewindBox (patch 0072)
++    uint64_t rb_blk0[3] = {0, 0, 0}; const int rb_why = rb_pass_why_on(); if (rb_why) memcpy(rb_blk0, t_rb_blk, sizeof rb_blk0);   // RewindBox (lean 0329): [rb-submit-phases], blocked so far
+     int follows = g_rb_pc_last == g_rb_pc_call; g_rb_pc_last = g_rb_pc_call;
+     nvn_hle_queue_enter(q);
+     if (!state && rb_xq_park_prefix(q,h,n)) return 1;
+@@ -340,6 +341,7 @@ static int xq_piece(void *q, const uint64_t *h, int n, const void *state) {
+     xq_state_deactivate();
+     xq_t *e = xq_find(q);
+     g_rb_pc_n++; g_rb_pc_begin += t1 - t0; g_rb_pc_index += t2 - t1; g_rb_pc_enc += t3 - t2; g_rb_pc_commit += t4 - t3; g_rb_pc_res += t_rb_res_ns - r3;   // RewindBox (patch 0072)
++    if (rb_why) rb_ph_piece(t1 - t0, t2 - t1, t3 - t2, t4 - t3, t_rb_res_ns - r3, rb_blk0);   // RewindBox (lean 0329): [rb-submit-phases], sums never reset (nvn_mtl.m rb_ph_piece)
+     if (follows) { g_rb_pc_follow++; if (g_rb_fsync_n != f0 || (e && e->nowed && !g_xq_unwind)) g_rb_pc_fence++; if (g_rb_qwait_n != w0) g_rb_pc_qwait++; if (g_rb_evwait_n != v0) g_rb_pc_ewait++; if (g_mdi_waits != m0) g_rb_pc_cwait++; }
+     if (!g_xq_unwind) { if (e) { xq_publish_owed(e, fence); if (!e->ncont && !e->parked) xq_drop(e); } return 0; }
+     g_xq_unwind = 0;

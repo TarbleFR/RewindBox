@@ -104,9 +104,12 @@ class _UiRefreshRateSettingRowState extends State<UiRefreshRateSettingRow>
       <String, Object?>{'hz': value},
     );
 
+    final rowInk = widget.focused
+        ? theme.colorScheme.surface
+        : theme.colorScheme.onSurface;
     final muted = theme.textTheme.bodyMedium?.copyWith(
       fontSize: 9.r,
-      color: theme.colorScheme.onSurface.withValues(alpha: 0.6),
+      color: rowInk.withValues(alpha: widget.focused ? 0.72 : 0.6),
     );
     final warning = theme.textTheme.bodyMedium?.copyWith(
       fontSize: 9.r,
@@ -121,7 +124,7 @@ class _UiRefreshRateSettingRowState extends State<UiRefreshRateSettingRow>
     final technical = theme.textTheme.bodySmall?.copyWith(
       fontSize: 8.r,
       fontFamily: 'monospace',
-      color: theme.colorScheme.onSurface.withValues(alpha: 0.45),
+      color: rowInk.withValues(alpha: widget.focused ? 0.6 : 0.45),
     );
 
     final lines = <Widget>[
@@ -230,9 +233,20 @@ class _UiRefreshRateSettingRowState extends State<UiRefreshRateSettingRow>
               onTap: service.measuring ? null : _runMeasurement,
               child: Opacity(
                 opacity: service.measuring ? 0.5 : 1,
-                child: SettingValueChip(
-                  text: text(UiRefreshRateLocale.measureAction),
-                ),
+                child: widget.focused
+                    ? Theme(
+                        data: theme.copyWith(
+                          colorScheme: theme.colorScheme.copyWith(
+                            primary: theme.colorScheme.surface,
+                          ),
+                        ),
+                        child: SettingValueChip(
+                          text: text(UiRefreshRateLocale.measureAction),
+                        ),
+                      )
+                    : SettingValueChip(
+                        text: text(UiRefreshRateLocale.measureAction),
+                      ),
               ),
             ),
           ),

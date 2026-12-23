@@ -32,13 +32,16 @@ final class MeloNXSkinSession {
     var controlsView: () -> UIView? = { nil }
     /// No menu or editor is presented, the session is not paused or closing.
     var interactive: () -> Bool = { true }
+    /// Called whenever controller presence or layout may alter allowed orientations.
+    var orientationChanged: (() -> Void)?
     private var noticeLabel: UILabel?
     private(set) var shown = false
+    var hiddenByController: Bool { router.hideWithController && router.controllerCount > 0 }
 
     /// nil when no skin is chosen for the Switch (the session is then unchanged).
-    init?(game: URL, router: MeloNXInputRouter, host: UIView, surface: UIView,
+    init?(game: URL, preloadedOverlay: MeloNXSkinOverlay? = nil, router: MeloNXInputRouter, host: UIView, surface: UIView,
           surfaceFill: [NSLayoutConstraint], menuButton: UIView, menu: @escaping () -> Void) {
-        let overlay = MeloNXSkinOverlay(gameKey: game.lastPathComponent)
+        let overlay = preloadedOverlay ?? MeloNXSkinOverlay(gameKey: game.lastPathComponent)
         guard overlay.hasSkin else { return nil }
         self.overlay = overlay; self.router = router; self.host = host; self.surface = surface
         self.surfaceFill = surfaceFill; self.menuButton = menuButton
@@ -69,9 +72,12 @@ final class MeloNXSkinSession {
         if !interactive { overlay.releaseAllInputs() }
         overlay.isHidden = !shown
         overlay.isUserInteractionEnabled = interactive
-        controlsView()?.isHidden = shown
+        let hideTouchControls = shown || hiddenByController
+        controlsView()?.isHidden = hideTouchControls
+        controlsView()?.isUserInteractionEnabled = !hideTouchControls
         menuButton?.isHidden = shown && overlay.hasMenuControl
         placeSurface(in: host)
+        orientationChanged?()
     }
 
     /// The layout pass of the session view: the overlay fills it, the game goes
@@ -124,5 +130,6 @@ final class MeloNXSkinSession {
         overlay.releaseAllInputs()
         observers.removeAll()
         overlay.removeFromSuperview()
+        MeloNXSkinOverlay.clearImageCache()
     }
 }

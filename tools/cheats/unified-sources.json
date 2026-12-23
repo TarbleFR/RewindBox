@@ -42806,6 +42806,613 @@
         "enabled": false,
         "reason": "Withheld: no licence to redistribute the codes and no written permission recorded (rights review of 28 October 2026); historical credits retained."
       }
+    },
+    {
+      "id": "rpcs3_wiki_202612",
+      "name": "RPCS3 Official Wiki Patch Database (Dec 2026)",
+      "url": "https://github.com/illusionyy/rpcs3-game-patch",
+      "revision": "43218cbedcbccb3a5fe85239de7c0196e888565c",
+      "sha256": "019b6e5a3d8c3b36bf5923b61c944dc42e88149caf4d655d524e81e77e7b4ac5",
+      "download_url": "https://raw.githubusercontent.com/illusionyy/rpcs3-game-patch/43218cbedcbccb3a5fe85239de7c0196e888565c/patch.yml",
+      "license": "CC BY-SA 4.0 (RPCS3 Wiki contributors and named patch authors; https://creativecommons.org/licenses/by-sa/4.0/). Verified identical to official RPCS3 patch.yml.",
+      "research_id": 86,
+      "status": "available",
+      "import_scope": "Complete authored native PPU documents verified byte-identical to official RPCS3 Wiki patch.yml (CC BY-SA 4.0); configurable/unsupported patches excluded",
+      "publication": {
+        "enabled": true,
+        "reason": "Complete authored native PPU documents verified byte-identical to official RPCS3 Wiki patch.yml (CC BY-SA 4.0); configurable/unsupported patches excluded"
+      },
+      "format": "rpcs3-yaml"
+    },
+    {
+      "id": "libretro_202612",
+      "name": "Libretro Database (Dec 2026 delta + FDS/Satellaview/SuperGrafx/N64)",
+      "url": "https://github.com/libretro/libretro-database",
+      "revision": "2e90a30e1d9c97d254d4a8cf1a73c0c92a33c6d8",
+      "sha256": "eb8beeacb0f23a7975e75a9244c5512d4fdb7640a51651811cf31e1faf49b1a1",
+      "download_url": "https://codeload.github.com/libretro/libretro-database/tar.gz/2e90a30e1d9c97d254d4a8cf1a73c0c92a33c6d8",
+      "license": "CC BY-SA 4.0 (libretro-database data), original source attribution retained",
+      "research_id": 87,
+      "status": "available",
+      "import_scope": "Delta of genuinely new complete programs from libretro-database@2e90a30e1d9c (including FDS, Satellaview, SuperGrafx, N64 iQue/Unreleased), deduplicated globally per system against existing catalogue",
+      "publication": {
+        "enabled": true,
+        "reason": "Delta of genuinely new complete programs from libretro-database@2e90a30e1d9c (including FDS, Satellaview, SuperGrafx, N64 iQue/Unreleased), deduplicated globally per system against existing catalogue"
+      },
+      "archive": "tar.gz",
+      "members": [
+        {
+          "glob": "*/cht/Nintendo - Nintendo Entertainment System/*.cht",
+          "format": "retroarch-cht",
+          "system": "nes",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Nintendo - Super Nintendo Entertainment System/*.cht",
+          "format": "retroarch-cht",
+          "system": "snes",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Nintendo - Game Boy/*.cht",
+          "format": "retroarch-cht",
+          "system": "gb",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Nintendo - Game Boy Color/*.cht",
+          "format": "retroarch-cht",
+          "system": "gbc",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Nintendo - Game Boy Advance/*.cht",
+          "format": "retroarch-cht",
+          "system": "gba",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Nintendo - Nintendo DS/*.cht",
+          "format": "retroarch-cht",
+          "system": "nds",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Nintendo - Nintendo 64/*.cht",
+          "format": "retroarch-cht",
+          "system": "n64",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Sony - PlayStation/*.cht",
+          "format": "retroarch-cht",
+          "system": "psx",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Sony - PlayStation Portable/*.cht",
+          "format": "retroarch-cht",
+          "system": "psp",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Sega - Mega Drive - Genesis/*.cht",
+          "format": "retroarch-cht",
+          "system": "md",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Sega - Mega-CD - Sega CD/*.cht",
+          "format": "retroarch-cht",
+          "system": "mcd",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Sega - 32X/*.cht",
+          "format": "retroarch-cht",
+          "system": "32x",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Sega - Master System - Mark III/*.cht",
+          "format": "retroarch-cht",
+          "system": "sms",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Sega - Game Gear/*.cht",
+          "format": "retroarch-cht",
+          "system": "gg",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Sega - SG-1000/*.cht",
+          "format": "retroarch-cht",
+          "system": "sg1000",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/NEC - PC Engine - TurboGrafx 16/*.cht",
+          "format": "retroarch-cht",
+          "system": "pce",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/NEC - PC Engine CD - TurboGrafx-CD/*.cht",
+          "format": "retroarch-cht",
+          "system": "pccd",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/NEC - PC-FX/*.cht",
+          "format": "retroarch-cht",
+          "system": "pcfx",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Bandai - WonderSwan/*.cht",
+          "format": "retroarch-cht",
+          "system": "ws",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Bandai - WonderSwan Color/*.cht",
+          "format": "retroarch-cht",
+          "system": "wsc",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/SNK - Neo Geo Pocket/*.cht",
+          "format": "retroarch-cht",
+          "system": "ngp",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/SNK - Neo Geo Pocket Color/*.cht",
+          "format": "retroarch-cht",
+          "system": "ngpc",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Atari - Lynx/*.cht",
+          "format": "retroarch-cht",
+          "system": "lynx",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Nintendo - Virtual Boy/*.cht",
+          "format": "retroarch-cht",
+          "system": "vb",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Atari - 2600/*.cht",
+          "format": "retroarch-cht",
+          "system": "2600",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Atari - 5200/*.cht",
+          "format": "retroarch-cht",
+          "system": "5200",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Atari - 7800/*.cht",
+          "format": "retroarch-cht",
+          "system": "7800",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Coleco - ColecoVision/*.cht",
+          "format": "retroarch-cht",
+          "system": "cv",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Mattel - Intellivision/*.cht",
+          "format": "retroarch-cht",
+          "system": "intv",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/FBNeo - Arcade Games/*.cht",
+          "format": "retroarch-cht",
+          "system": "arcade",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Nintendo - Family Computer Disk System/*.cht",
+          "format": "retroarch-cht",
+          "system": "nes",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Nintendo - Satellaview/*.cht",
+          "format": "retroarch-cht",
+          "system": "snes",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/NEC - PC Engine SuperGrafx/*.cht",
+          "format": "retroarch-cht",
+          "system": "pce",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Nintendo - Nintendo 64 (iQue)/*.cht",
+          "format": "retroarch-cht",
+          "system": "n64",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Nintendo - Nintendo 64 (Unreleased)/*.cht",
+          "format": "retroarch-cht",
+          "system": "n64",
+          "title_from_filename": true
+        }
+      ],
+      "identity_index_directory": "../../packages/libretro_internal_bridge/ios/Resources/Cheats"
+    },
+    {
+      "id": "mpn_202612",
+      "name": "Dolphin Mario Party Netplay GameSettings",
+      "url": "https://github.com/MarioPartyNetplay/Dolphin-MPN",
+      "revision": "54d89595b3b947fa9f2c310b1e515cbc993483b7",
+      "sha256": "1db61c087097cfc63634f71889b4f4232e5aae2c4de2138b072d359364278ae8",
+      "download_url": "https://codeload.github.com/MarioPartyNetplay/Dolphin-MPN/tar.gz/54d89595b3b947fa9f2c310b1e515cbc993483b7",
+      "license": "GPL-2.0-or-later (Dolphin / MarioPartyNetplay contributors); original authors retained",
+      "research_id": 88,
+      "status": "available",
+      "import_scope": "Complete Gecko/Action Replay programs from Data/Sys/GameSettings/*.ini",
+      "publication": {
+        "enabled": true,
+        "reason": "Complete Gecko/Action Replay programs from Data/Sys/GameSettings/*.ini"
+      },
+      "archive": "tar.gz",
+      "members": [
+        {
+          "glob": "*/Data/Sys/GameSettings/*.ini",
+          "format": "dolphin-ini"
+        }
+      ]
+    },
+    {
+      "id": "irish_ps2_202612",
+      "name": "IRISHDEVELOPERDEV PCSX2 Tested Cheats",
+      "url": "https://github.com/IRISHDEVELOPERDEV/pcsx2-cheats",
+      "revision": "f722f657bbabc2dc4700f9e23226a2fe01f9760e",
+      "sha256": "d96e22fa26f58e45ead4958a30acd620cf0b668719057f9ca69e3313e4397848",
+      "download_url": "https://codeload.github.com/IRISHDEVELOPERDEV/pcsx2-cheats/tar.gz/f722f657bbabc2dc4700f9e23226a2fe01f9760e",
+      "license": "CC0-1.0 (IRISHDEVELOPERDEV)",
+      "research_id": 89,
+      "status": "available",
+      "import_scope": "Complete edition-pinned PCSX2 .pnach cheat programs (<SERIAL>_<CRC>.pnach)",
+      "publication": {
+        "enabled": true,
+        "reason": "Complete edition-pinned PCSX2 .pnach cheat programs (<SERIAL>_<CRC>.pnach)"
+      },
+      "archive": "tar.gz",
+      "members": [
+        {
+          "glob": "*/*.pnach",
+          "format": "edition-pnach"
+        },
+        {
+          "glob": "*/*/*.pnach",
+          "format": "edition-pnach"
+        }
+      ]
+    },
+    {
+      "id": "dospamu_rpcs3_202612",
+      "name": "DoSpamu RPCS3-to-Artemis PS3 Static Patches",
+      "url": "https://github.com/DoSpamu/RPCS3toArtemisPatches",
+      "revision": "33bc23fe984210c605936eb1adf8c66b96c245b5",
+      "sha256": "eb0c2de4866dab62dcc06ce9e77c83df20505ceb3acd862596f144f607f33356",
+      "download_url": "https://codeload.github.com/DoSpamu/RPCS3toArtemisPatches/tar.gz/33bc23fe984210c605936eb1adf8c66b96c245b5",
+      "license": "MIT (Copyright (c) 2026 DoSpamu); original RPCS3/PSXPlace patch authors retained",
+      "research_id": 90,
+      "status": "available",
+      "import_scope": "Complete mode-0 aligned 32-bit static PPU programs with explicit source serial and version; runtime PPU binding and edition confirmation required",
+      "publication": {
+        "enabled": true,
+        "reason": "Complete mode-0 aligned 32-bit static PPU programs with explicit source serial and version; runtime PPU binding and edition confirmation required"
+      },
+      "archive": "tar.gz",
+      "members": [
+        {
+          "glob": "*/*.ncl",
+          "format": "static-ppu-ncl"
+        },
+        {
+          "glob": "*/*/*.ncl",
+          "format": "static-ppu-ncl"
+        }
+      ]
+    },
+    {
+      "id": "cookie_ccc_202612",
+      "name": "CookiePLMonster (Silent) Console Cheat Codes",
+      "url": "https://github.com/CookiePLMonster/Console-Cheat-Codes",
+      "revision": "f63492f8ce9bbbf8eba57b2616fed3bc17c0740f",
+      "sha256": "83a48778438bab0fddcc63b611dc1a74f29234a9ef30f6d672c28c1bbc2317e9",
+      "download_url": "https://codeload.github.com/CookiePLMonster/Console-Cheat-Codes/tar.gz/f63492f8ce9bbbf8eba57b2616fed3bc17c0740f",
+      "license": "MIT (Copyright (c) 2020-2023 Adrian Zdanowicz / Silent); original contributors retained",
+      "research_id": 91,
+      "status": "available",
+      "import_scope": "Complete edition-pinned PS2 .pnach cheat programs",
+      "publication": {
+        "enabled": true,
+        "reason": "Complete edition-pinned PS2 .pnach cheat programs"
+      },
+      "archive": "tar.gz",
+      "members": [
+        {
+          "glob": "*/*.pnach",
+          "format": "edition-pnach"
+        },
+        {
+          "glob": "*/*/*.pnach",
+          "format": "edition-pnach"
+        },
+        {
+          "glob": "*/*/*/*.pnach",
+          "format": "edition-pnach"
+        }
+      ]
+    },
+    {
+      "id": "ishiiruka_202612",
+      "name": "Ishiiruka-Dolphin GameSettings",
+      "url": "https://github.com/Tinob/Ishiiruka",
+      "revision": "cba6d7279b44894297d8c1dde1effdbba3605c32",
+      "sha256": "1050707f321cb2caeb06b800098bcd6c0e37500f81085fb1015af191120dc5b4",
+      "download_url": "https://codeload.github.com/Tinob/Ishiiruka/tar.gz/cba6d7279b44894297d8c1dde1effdbba3605c32",
+      "license": "GPL-2.0-or-later (Dolphin / Ishiiruka contributors); original authors retained",
+      "research_id": 92,
+      "status": "available",
+      "import_scope": "Complete Gecko/Action Replay programs from Data/Sys/GameSettings/*.ini",
+      "publication": {
+        "enabled": true,
+        "reason": "Complete Gecko/Action Replay programs from Data/Sys/GameSettings/*.ini"
+      },
+      "archive": "tar.gz",
+      "members": [
+        {
+          "glob": "*/Data/Sys/GameSettings/*.ini",
+          "format": "dolphin-ini"
+        }
+      ]
+    },
+    {
+      "id": "aero_ps2_202612",
+      "name": "AeroWidescreen PCSX2 Cheats",
+      "url": "https://github.com/AeroWidescreen/PCSX2-Cheats",
+      "revision": "ab043ba5adb9e65837fd451d207e6c7c2731c3b1",
+      "sha256": "64df80291332086124f519924f115a1faa6d04f5a524e3c7e65ba176d5e52c22",
+      "download_url": "https://codeload.github.com/AeroWidescreen/PCSX2-Cheats/tar.gz/ab043ba5adb9e65837fd451d207e6c7c2731c3b1",
+      "license": "MIT (Copyright (c) 2023 Aero_); original authors retained",
+      "research_id": 93,
+      "status": "available",
+      "import_scope": "Complete edition-pinned PS2 .pnach programs",
+      "publication": {
+        "enabled": true,
+        "reason": "Complete edition-pinned PS2 .pnach programs"
+      },
+      "archive": "tar.gz",
+      "members": [
+        {
+          "glob": "*/*.pnach",
+          "format": "edition-pnach"
+        },
+        {
+          "glob": "*/*/*.pnach",
+          "format": "edition-pnach"
+        }
+      ]
+    },
+    {
+      "id": "artemisrpcs3_202612",
+      "name": "Artemis Patch Collection RPCS3 (Dec 2026 delta)",
+      "url": "https://github.com/chidreams/Artemis-Patch-Collection-RPCS3",
+      "revision": "fd267a65759a2f1dcae31e362d318de7a6e16594",
+      "sha256": "f056798f074c2ff5b6e6069f7189a4b7b7893dd13d95a3c2a5e3844b24297d90",
+      "download_url": "https://codeload.github.com/chidreams/Artemis-Patch-Collection-RPCS3/tar.gz/fd267a65759a2f1dcae31e362d318de7a6e16594",
+      "license": "MIT (Copyright (c) 2023 chidreams); original hacker attribution retained",
+      "research_id": 94,
+      "status": "available",
+      "import_scope": "Delta of newly authored native PPU YAML documents since 21fc0ee86578",
+      "publication": {
+        "enabled": true,
+        "reason": "Delta of newly authored native PPU YAML documents since 21fc0ee86578"
+      },
+      "archive": "tar.gz",
+      "members": [
+        {
+          "glob": "*/*.yml",
+          "format": "rpcs3-yaml"
+        },
+        {
+          "glob": "*/*/*.yml",
+          "format": "rpcs3-yaml"
+        }
+      ]
+    },
+    {
+      "id": "usrcheat_mkds_202612",
+      "name": "real-F-00 Mario Kart DS usrcheat additions",
+      "url": "https://github.com/real-F-00/usrcheat-mkds",
+      "revision": "c0f4b13d9982add3e155ba99cd9cbeb9ab933f59",
+      "sha256": "c54af8cef6ffdd1495b3bc2a97b2f083ce626b5f15fce0a5ca2255b61df01b5f",
+      "download_url": "https://raw.githubusercontent.com/real-F-00/usrcheat-mkds/c0f4b13d9982add3e155ba99cd9cbeb9ab933f59/usrcheat.dat",
+      "license": "Unlicense (real-F-00); original DeadSkullzJr credits retained",
+      "research_id": 95,
+      "status": "available",
+      "import_scope": "Delta of additional Mario Kart DS Action Replay programs not present in dsj baseline",
+      "publication": {
+        "enabled": true,
+        "reason": "Delta of additional Mario Kart DS Action Replay programs not present in dsj baseline"
+      },
+      "format": "usrcheat-dat"
+    },
+    {
+      "id": "artemis_static_202612",
+      "name": "ArtemisPS3 complete static PPU programs (Dec 2026 delta)",
+      "url": "https://github.com/bucanero/ArtemisPS3/tree/da8d1e31fda8611cdfb3dd0f634bc898b04abd46/docs/codes",
+      "revision": "da8d1e31fda8611cdfb3dd0f634bc898b04abd46",
+      "sha256": "fc35ea91b70ad1ddf111048d92deeb713a2b29e55c0c76027a3072b7887bb2a4",
+      "download_url": "https://codeload.github.com/bucanero/ArtemisPS3/tar.gz/da8d1e31fda8611cdfb3dd0f634bc898b04abd46",
+      "license": "MIT repository licence (bucanero/ArtemisPS3); original authors retain rights",
+      "research_id": 96,
+      "status": "available",
+      "import_scope": "Delta of newly added complete mode-0 aligned 32-bit static PPU programs since d79b41e525e2",
+      "publication": {
+        "enabled": true,
+        "reason": "Delta of newly added complete mode-0 aligned 32-bit static PPU programs since d79b41e525e2"
+      },
+      "archive": "tar.gz",
+      "members": [
+        {
+          "glob": "*/docs/codes/*.ncl",
+          "format": "static-ppu-ncl"
+        }
+      ]
+    },
+    {
+      "id": "cwcheat_202612",
+      "name": "CWCheat Database Plus (Dec 2026 delta)",
+      "url": "https://github.com/Saramagrean/CWCheat-Database-Plus-",
+      "revision": "c8578fc0097b25f8c0b47e86f3a88176d9a96240",
+      "sha256": "8fdba3bf1eedb476ecb4b8b8d444e754d11c98bc4cfd7bc6eb9869d4bd183ad1",
+      "download_url": "https://raw.githubusercontent.com/Saramagrean/CWCheat-Database-Plus-/c8578fc0097b25f8c0b47e86f3a88176d9a96240/cheat.db",
+      "license": "Unspecified; preserve original author rights and source notices",
+      "research_id": 97,
+      "status": "available",
+      "import_scope": "Delta of newly added complete PSP CWCheat programs since 40f6c429be63; origin-only recipes in v2",
+      "publication": {
+        "enabled": true,
+        "reason": "Delta of newly added complete PSP CWCheat programs since 40f6c429be63; origin-only recipes in v2"
+      },
+      "format": "cwcheat-db"
+    },
+    {
+      "id": "mister_202612",
+      "name": "MiSTer Cheats (Dec 2026 delta)",
+      "url": "https://github.com/MiSTer-devel/Cheats_MiSTer",
+      "revision": "ba9d34130bbd63b0f550aedd740ae42c3db51312",
+      "sha256": "90026a8fcc2e85afd5325308ccf41cacb151c08c82b13b3fbc7f1fb66a973015",
+      "download_url": "https://codeload.github.com/MiSTer-devel/Cheats_MiSTer/tar.gz/ba9d34130bbd63b0f550aedd740ae42c3db51312",
+      "license": "Unspecified; preserve original author rights and source notices",
+      "research_id": 98,
+      "status": "available",
+      "import_scope": "Delta of newly added converted NES/PSX/GBA programs since 56eb5194c6a6; origin-only recipes in v2",
+      "publication": {
+        "enabled": true,
+        "reason": "Delta of newly added converted NES/PSX/GBA programs since 56eb5194c6a6; origin-only recipes in v2"
+      },
+      "archive": "tar.gz",
+      "members": [
+        {
+          "glob": "*/Cheats/NES/*.zip",
+          "format": "mister-adapted-zip"
+        },
+        {
+          "glob": "*/Cheats/PSX/*.zip",
+          "format": "mister-adapted-zip"
+        },
+        {
+          "glob": "*/Cheats/GBA/*.zip",
+          "format": "mister-adapted-zip"
+        }
+      ]
+    },
+    {
+      "id": "tlin_psp43_202612",
+      "name": "PPSSPP 4:3 Ratio & CWCheat Supplement (TLin-Y)",
+      "url": "https://github.com/TLin-Y/ppsspp-cheat-db-4-3-ratio-patch",
+      "revision": "d17212607d3a4c1c9b73d23944872145e3c3c923",
+      "sha256": "bdacd9b2ad8a0a6d8d881ec48a9047c0beccee9bfdf89d6b7ce349db790b64b7",
+      "download_url": "https://raw.githubusercontent.com/TLin-Y/ppsspp-cheat-db-4-3-ratio-patch/d17212607d3a4c1c9b73d23944872145e3c3c923/cheat-43.db",
+      "license": "Unspecified; preserve original author rights and source notices",
+      "research_id": 99,
+      "status": "available",
+      "import_scope": "Delta of complete PSP CWCheat programs not present in CWCheat Database Plus; origin-only recipes in v2",
+      "publication": {
+        "enabled": true,
+        "reason": "Delta of complete PSP CWCheat programs not present in CWCheat Database Plus; origin-only recipes in v2"
+      },
+      "format": "cwcheat-db"
+    },
+    {
+      "id": "fbneo_202612",
+      "name": "FBNeo cheats (Dec 2026 delta)",
+      "url": "https://github.com/finalburnneo/FBNeo-cheats",
+      "revision": "c72c882746580b38d8e93da27bbc41999024c08f",
+      "sha256": "cfb7b3f03bdb70744e226459cac2553fced26663841e95297330cf7cba3a9f0f",
+      "download_url": "https://codeload.github.com/finalburnneo/FBNeo-cheats/tar.gz/c72c882746580b38d8e93da27bbc41999024c08f",
+      "license": "Unspecified; preserve original author rights and source notices",
+      "research_id": 100,
+      "status": "available",
+      "import_scope": "Delta of newly added reviewed native FBNeo INI programs since 084b13ed7a4d; origin-only recipes in v2",
+      "publication": {
+        "enabled": true,
+        "reason": "Delta of newly added reviewed native FBNeo INI programs since 084b13ed7a4d; origin-only recipes in v2"
+      },
+      "archive": "tar.gz",
+      "members": [
+        {
+          "glob": "*/cheats/*.ini",
+          "format": "fbneo-ini",
+          "options": {}
+        }
+      ]
+    },
+    {
+      "id": "weed_sheet_202612",
+      "name": "Weed Sheet — Sly Cooper (Dec 2026 delta)",
+      "url": "https://github.com/zzamizz/weed-sheet",
+      "revision": "f86cd3025c0e58d0649cbea81a73d10222484b2b",
+      "sha256": "c2f41bd223047b6b620753159e56ea3a2b97ee63dccefe15ddc3fbaa666d09a2",
+      "download_url": "https://codeload.github.com/zzamizz/weed-sheet/tar.gz/f86cd3025c0e58d0649cbea81a73d10222484b2b",
+      "license": "Unspecified; preserve original author rights and source notices",
+      "research_id": 101,
+      "status": "available",
+      "import_scope": "Delta of newly added complete PNACH programs since 7dedab5f6ca4; origin-only recipes in v2",
+      "publication": {
+        "enabled": true,
+        "reason": "Delta of newly added complete PNACH programs since 7dedab5f6ca4; origin-only recipes in v2"
+      },
+      "archive": "tar.gz",
+      "members": [
+        {
+          "glob": "*/*.pnach",
+          "format": "pnach"
+        }
+      ]
+    },
+    {
+      "id": "duckstation_202612",
+      "name": "DuckStation chtdb (Dec 2026 delta)",
+      "url": "https://github.com/duckstation/chtdb",
+      "revision": "9e5b52552f85520a7bbf5a79757b981109859d65",
+      "sha256": "99b67c03ef761e429c6794f805ed8877bec8fb07538ba04b125c697f4242dffe",
+      "download_url": "https://codeload.github.com/duckstation/chtdb/tar.gz/9e5b52552f85520a7bbf5a79757b981109859d65",
+      "license": "Scripts MIT; cheat-code rights remain with original authors (upstream LICENSE)",
+      "research_id": 102,
+      "status": "available",
+      "import_scope": "Delta of newly added complete PS1 GameShark programs since 8b2f1dd257ab; origin-only recipes in v2",
+      "publication": {
+        "enabled": true,
+        "reason": "Delta of newly added complete PS1 GameShark programs since 8b2f1dd257ab; origin-only recipes in v2"
+      },
+      "archive": "tar.gz",
+      "members": [
+        {
+          "glob": "*/cheats/*.cht",
+          "format": "duckstation-cht"
+        }
+      ]
     }
   ],
   "publication_policy": "Only available programs for reviewed current adapters; incomplete identities are edition candidates requiring confirmation. Historical references and failed/pending adaptations stay in the audit, not the active download."

@@ -1,0 +1,44 @@
+diff --git a/graphics/nvn/gfx/nvn/pso_archive.h b/graphics/nvn/gfx/nvn/pso_archive.h
+index dff190fa7..32f083de7 100644
+--- a/graphics/nvn/gfx/nvn/pso_archive.h
++++ b/graphics/nvn/gfx/nvn/pso_archive.h
+@@ -290,6 +290,14 @@ static void par_init_dir(void) {
+     NSDictionary *current = par_identity(g_dev);
+     NSDictionary *stamp = par_read_identity(g_par_dir);
+     BOOL scoped = !g_par_harvest && RB_PAR_STORAGE_SCOPE();
++    // RewindBox (lean 0340; upstream 3e716672c): a stored identity whose GPU is "?" was written before the device existed, by an earlier build. The folder is in this device's
++    //   app container and its GPU does not change: the stamp is taken as this device's GPU and written again, and the archive is kept instead of removed and compiled again
++    //   (upstream player reports: 7 such removals in 0.6.11 to 0.6.13)
++    BOOL restamp = NO;
++    if ([stamp[@"gpu"] isEqual:@"?"] && [current[@"gpu"] isKindOfClass:NSString.class] && ![current[@"gpu"] isEqual:@"?"]) {
++        NSMutableDictionary *m = [stamp mutableCopy]; m[@"gpu"] = current[@"gpu"]; stamp = m; restamp = !scoped;
++        MLOG("pipeline archive: the stored identity had no GPU name (written before the device existed): taken as this device's %s, kept", [current[@"gpu"] UTF8String]);
++    }
+     if (scoped) {
+         NSDictionary *scope = par_scoped_identity(current);
+         if (!scope) { MLOG("pipeline archive: scoped game/device identity incomplete; package probes only"); return; }
+@@ -322,7 +330,7 @@ static void par_init_dir(void) {
+     }
+     if (![fm createDirectoryAtPath:g_par_dir withIntermediateDirectories:YES attributes:nil error:nil]) return;
+     NSString *stamp_path = [g_par_dir stringByAppendingPathComponent:@"identity.json"];
+-    if (![stamp isEqual:current] &&
++    if ((restamp || ![stamp isEqual:current]) &&   // RewindBox (lean 0340): restamp, the "?" stamp taken as this device's
+         ![[NSJSONSerialization dataWithJSONObject:current options:NSJSONWritingSortedKeys error:nil] writeToFile:stamp_path atomically:YES] &&
+         scoped) return;
+     g_par_have = [NSMutableSet set]; g_par_open = [NSMutableDictionary dictionary];
+@@ -335,6 +343,15 @@ static void par_init_dir(void) {
+ }
+ static int par_open_dir(void) {
+     if (atomic_load_explicit(&g_par_initialized, memory_order_acquire)) return 1;
++    // RewindBox (lean 0340; upstream a5e0576ba, 3e716672c): the archive's identity (par_identity) holds the GPU name. Opened before the Metal device exists (or while its name
++    //   reads empty), the identity said "?", which differs from the stored one: the legacy path removed the whole archive and wrote "?", and the next session, with the device,
++    //   found it changed and removed it again; every pipeline compiled again each time. Until the device has a name this call answers as if there were no archive, computes no
++    //   identity, writes and removes nothing; a later call opens it
++    if (!g_dev || !g_dev.name.length) {
++        static _Atomic int said;
++        if (!atomic_exchange(&said, 1)) MLOG("pipeline archive: no Metal device yet, opened once the device exists (its identity needs the GPU name)");
++        return 0;
++    }
+     pthread_mutex_lock(&g_par_init_mu);
+     if (!atomic_load_explicit(&g_par_initialized, memory_order_relaxed)) {
+         if (!g_par_harvest && RB_PAR_STORAGE_SCOPE()) {

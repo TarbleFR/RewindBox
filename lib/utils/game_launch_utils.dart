@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:gamepads/gamepads.dart';
 import '../models/game_model.dart';
 import '../models/system_model.dart';
 import '../providers/file_provider.dart';
@@ -31,6 +32,15 @@ Future<void> launchGameWithDialog({
   Future<void> Function(BuildContext context, GameLaunchResult result)?
   onLaunchFailed,
 }) async {
+  // Capture platform before async gaps; on iOS RewindBox runs embedded engines
+  // in-process so there is no Android activity-backgrounding window to wait out.
+  final isIOS = Theme.of(context).platform == TargetPlatform.iOS;
+
+  // Release decoded browsing artwork from RAM uniformly across every launch
+  // entry point (playlist, recent games, search, manage dialog).
+  PaintingBinding.instance.imageCache.clear();
+  PaintingBinding.instance.imageCache.clearLiveImages();
+
   // Open the launch-pending window immediately so a transient app resume during
   // the dialog/handoff can't clear the Now Playing state (see
   // GameService.isGameLaunchInProgress). Closed by _registerGameLaunch on
@@ -76,15 +86,30 @@ Future<void> launchGameWithDialog({
     }
   }
 
+  Future<void> reclaimIosControllersOnFailure() async {
+    if (!isIOS) return;
+    try {
+      await Gamepads.reclaim();
+    } catch (_) {
+      // Best-effort: never mask the launch error if reclaim is unavailable.
+    }
+  }
+
   try {
-    await Future.delayed(const Duration(seconds: 2));
+    await Future.delayed(
+      isIOS ? const Duration(milliseconds: 120) : const Duration(seconds: 2),
+    );
     if (!context.mounted || !dialogRoute.isActive) {
       GameService.clearLaunchPending();
       closeLaunchDialog();
       return;
     }
 
-    final result = await GameService.launchGame(context, system, game);
+    final result = await GameService.launchGame(
+      context,
+      system,
+      game,
+    );
     // A late result cannot close another route or update a replacement session.
     if (!dialogRoute.isActive) return;
 
@@ -95,6 +120,7 @@ Future<void> launchGameWithDialog({
     } else {
       GameService.clearLaunchPending();
       closeLaunchDialog();
+      await reclaimIosControllersOnFailure();
       if (onLaunchFailed != null && context.mounted) {
         await onLaunchFailed(context, result);
       }
@@ -102,6 +128,7 @@ Future<void> launchGameWithDialog({
   } catch (_) {
     GameService.clearLaunchPending();
     closeLaunchDialog();
+    await reclaimIosControllersOnFailure();
     rethrow;
   }
 }

@@ -8,6 +8,8 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import '../../l10n/libretro_locale.dart';
+import '../../l10n/metal_fx_interpolation_locale.dart';
+import '../../services/azahar_metal_internal_service.dart';
 import '../../services/libretro_3ds_language.dart';
 import '../../services/libretro_3ds_system_data_service.dart';
 import '../../services/libretro_core_catalog.dart';
@@ -15,6 +17,7 @@ import '../../services/libretro_core_option_store.dart';
 import '../../services/logger_service.dart';
 import '../../services/rpcs3_save_exchange_service.dart' show Rpcs3SaveExchangeService;
 import '../../services/storage/storage_import_activity.dart';
+import '../../services/ui_refresh_rate_service.dart';
 import '../../widgets/confirm_action_dialog.dart';
 import 'libretro_library_actions.dart' show libretroLibraryLocation;
 import 'libretro_skin_manager_screen.dart';
@@ -803,6 +806,8 @@ class _Libretro3dsSystemScreenState extends State<Libretro3dsSystemScreen>
                       text: _technical(_loadError),
                       padding: const EdgeInsets.only(bottom: 12),
                     ),
+                  const _AzaharMetalEngineCard(),
+                  const SizedBox(height: 12),
                   _buildSystem(context),
                   _buildData(context),
                 ],
@@ -1006,6 +1011,15 @@ class _Libretro3dsSystemScreenState extends State<Libretro3dsSystemScreen>
                 present: inventory.titleCount > 0,
               ),
               _InventoryRow(
+                id: 'mii',
+                title: _t('system3dsMiiData'),
+                paths: const [Libretro3dsSystemDataService.miiDataTitleTarget],
+                status: inventory.miiDataPresent ? _t('system3dsPresent') : _t('system3dsAbsent'),
+                present: inventory.miiDataPresent,
+                optional: true,
+                note: inventory.miiDataPresent ? null : _t('system3dsMiiDataMissing'),
+              ),
+              _InventoryRow(
                 id: 'fonts',
                 title: _t('system3dsFonts'),
                 paths: [
@@ -1147,7 +1161,7 @@ class _ChoiceDialog extends StatelessWidget {
       ));
 }
 
-enum _ImportSource { zip, folder, files }
+enum _ImportSource { folder, zip, files }
 
 /// Step 1 of the import assistant: where the files come from.
 class _SourceDialog extends StatelessWidget {
@@ -1170,10 +1184,10 @@ class _SourceDialog extends StatelessWidget {
                   radius: 8,
                   child: ListTile(
                     key: ValueKey('3ds-import-${source.name}'),
-                    autofocus: source == _ImportSource.zip,
+                    autofocus: source == _ImportSource.folder,
                     leading: Icon(switch (source) {
-                      _ImportSource.zip => Icons.folder_zip_outlined,
                       _ImportSource.folder => Icons.folder_open_outlined,
+                      _ImportSource.zip => Icons.folder_zip_outlined,
                       _ImportSource.files => Icons.description_outlined,
                     }),
                     title: Text(labels[source]!),
@@ -1230,8 +1244,15 @@ class _PlanDialog extends StatefulWidget {
 }
 
 class _PlanDialogState extends State<_PlanDialog> {
+  final ScrollController _scrollController = ScrollController();
   bool _includeConsole = false;
   bool _includeKeys = false;
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
 
   Libretro3dsImportPlan get _plan => widget.plan;
   _Libretro3dsSystemScreenState get _page => widget.page;
@@ -1322,69 +1343,101 @@ class _PlanDialogState extends State<_PlanDialog> {
     final confirmLabel = _page._f('system3dsConfirm', {'count': _selected});
     final optedIn = plan.recognized.where(_optedIn);
     return _dialogShell(AlertDialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+      titlePadding: const EdgeInsets.fromLTRB(20, 14, 20, 6),
+      contentPadding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
+      actionsPadding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
       title: Text(_page._t('system3dsImport')),
       content: SizedBox(
         width: 560,
-        child: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (nothing)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Text(
-                    _page._t('system3dsNothingRecognized'),
-                    key: const ValueKey('3ds-plan-nothing'),
-                    style: theme.textTheme.bodyMedium?.copyWith(color: scheme.error),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: Scrollbar(
+                controller: _scrollController,
+                thumbVisibility: true,
+                child: SingleChildScrollView(
+                  controller: _scrollController,
+                  padding: const EdgeInsets.only(right: 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (nothing)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Text(
+                            _page._t('system3dsNothingRecognized'),
+                            key: const ValueKey('3ds-plan-nothing'),
+                            style: theme.textTheme.bodyMedium?.copyWith(color: scheme.error),
+                          ),
+                        ),
+                      _group(context, 'create', _page._t('system3dsPlanCreate'),
+                          optedIn.where((item) => item.action == Libretro3dsPlanAction.create)),
+                      _group(context, 'replace', _page._t('system3dsPlanReplace'),
+                          optedIn.where((item) => item.action == Libretro3dsPlanAction.replace),
+                          retired: plan.retiredTargets),
+                      // Keys and console data stay out until their box is checked.
+                      _group(context, 'excluded', _page._t('system3dsPlanExcluded'),
+                          plan.installable.where((item) => !_optedIn(item))),
+                      _group(context, 'identical', _page._t('system3dsPlanIdentical'),
+                          plan.recognized.where((item) => item.action == Libretro3dsPlanAction.skipIdentical)),
+                      // Files the core never reads (boot ROMs, key sector, the
+                      // essential.exefs sections other than the console files) apart
+                      // from the files nobody recognized.
+                      _group(context, 'notneeded', _page._t('system3dsPlanNotNeeded'),
+                          plan.ignored.where((item) => item.ignoreReason == Libretro3dsIgnoreReason.notNeeded)),
+                      _group(context, 'ignored', _page._t('system3dsPlanIgnored'),
+                          plan.ignored.where((item) => item.ignoreReason != Libretro3dsIgnoreReason.notNeeded)),
+                      _group(context, 'rejected', _page._t('system3dsFailed'), plan.rejected, rejected: true),
+                    ],
                   ),
                 ),
-              _group(context, 'create', _page._t('system3dsPlanCreate'),
-                  optedIn.where((item) => item.action == Libretro3dsPlanAction.create)),
-              _group(context, 'replace', _page._t('system3dsPlanReplace'),
-                  optedIn.where((item) => item.action == Libretro3dsPlanAction.replace),
-                  retired: plan.retiredTargets),
-              // Keys and console data stay out until their box is checked.
-              _group(context, 'excluded', _page._t('system3dsPlanExcluded'),
-                  plan.installable.where((item) => !_optedIn(item))),
-              _group(context, 'identical', _page._t('system3dsPlanIdentical'),
-                  plan.recognized.where((item) => item.action == Libretro3dsPlanAction.skipIdentical)),
-              // Files the core never reads (boot ROMs, key sector, the
-              // essential.exefs sections other than the console files) apart
-              // from the files nobody recognized.
-              _group(context, 'notneeded', _page._t('system3dsPlanNotNeeded'),
-                  plan.ignored.where((item) => item.ignoreReason == Libretro3dsIgnoreReason.notNeeded)),
-              _group(context, 'ignored', _page._t('system3dsPlanIgnored'),
-                  plan.ignored.where((item) => item.ignoreReason != Libretro3dsIgnoreReason.notNeeded)),
-              _group(context, 'rejected', _page._t('system3dsFailed'), plan.rejected, rejected: true),
-              if (!nothing) ...[
-                LibretroFocusRing(
-                  radius: 8,
-                  child: CheckboxListTile(
-                    key: const ValueKey('3ds-include-console'),
-                    value: _includeConsole,
-                    onChanged: _hasConsoleUnique ? (value) => setState(() => _includeConsole = value ?? false) : null,
-                    controlAffinity: ListTileControlAffinity.leading,
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(_page._t('system3dsIncludeConsoleData')),
-                    subtitle: Text(_page._t('system3dsIncludeConsoleDataHelp')),
+              ),
+            ),
+            // Opt-in checkboxes stay pinned below the scrollable file list so
+            // they remain immediately visible on iPhone landscape without
+            // having to guess to scroll down.
+            if (!nothing) ...[
+              const Divider(height: 10),
+              LibretroFocusRing(
+                radius: 8,
+                child: CheckboxListTile(
+                  key: const ValueKey('3ds-include-console'),
+                  dense: true,
+                  visualDensity: const VisualDensity(vertical: -3),
+                  value: _includeConsole,
+                  onChanged: _hasConsoleUnique ? (value) => setState(() => _includeConsole = value ?? false) : null,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(_page._t('system3dsIncludeConsoleData')),
+                  subtitle: Text(
+                    _page._t('system3dsIncludeConsoleDataHelp'),
+                    style: theme.textTheme.bodySmall,
                   ),
                 ),
-                LibretroFocusRing(
-                  radius: 8,
-                  child: CheckboxListTile(
-                    key: const ValueKey('3ds-include-keys'),
-                    value: _includeKeys,
-                    onChanged: _hasKeys ? (value) => setState(() => _includeKeys = value ?? false) : null,
-                    controlAffinity: ListTileControlAffinity.leading,
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(_page._t('system3dsIncludeKeys')),
-                    subtitle: Text(_page._t('system3dsIncludeKeysHelp')),
+              ),
+              LibretroFocusRing(
+                radius: 8,
+                child: CheckboxListTile(
+                  key: const ValueKey('3ds-include-keys'),
+                  dense: true,
+                  visualDensity: const VisualDensity(vertical: -3),
+                  value: _includeKeys,
+                  onChanged: _hasKeys ? (value) => setState(() => _includeKeys = value ?? false) : null,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(_page._t('system3dsIncludeKeys')),
+                  subtitle: Text(
+                    _page._t('system3dsIncludeKeysHelp'),
+                    style: theme.textTheme.bodySmall,
                   ),
                 ),
-              ],
+              ),
             ],
-          ),
+          ],
         ),
       ),
       actions: [
@@ -1670,6 +1723,275 @@ class _MonoLine extends StatelessWidget {
       child: SelectableText(
         text,
         style: theme.textTheme.bodySmall?.copyWith(fontFamily: 'monospace', color: theme.colorScheme.onSurfaceVariant),
+      ),
+    );
+  }
+}
+
+/// Coexistence selector & settings card for the standalone native Apple Metal
+/// Nintendo 3DS engine (`AzaharMetalCore.framework`) vs Libretro Azahar.
+class _AzaharMetalEngineCard extends StatefulWidget {
+  const _AzaharMetalEngineCard();
+
+  @override
+  State<_AzaharMetalEngineCard> createState() => _AzaharMetalEngineCardState();
+}
+
+class _AzaharMetalEngineCardState extends State<_AzaharMetalEngineCard> {
+  AzaharMetalSettings _settings = AzaharMetalSettings.defaults;
+  bool _frameworkAvailable = false;
+  bool _metal4Supported = false;
+  bool _metalfxSpatialSupported = false;
+  bool _metalfxFiSupported = false;
+  bool _supports120Hz = true;
+  String _metalDevice = '';
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    final settings = await AzaharMetalInternalService.loadSettings();
+    final avail = await AzaharMetalInternalService.availability();
+    final supports120 = await UiRefreshRateService.instance.probeSupportsProMotion120Hz();
+    if (!mounted) return;
+    setState(() {
+      _settings = settings;
+      _frameworkAvailable = avail.available;
+      _metal4Supported = avail.metal4Supported;
+      _metalfxSpatialSupported = avail.metalfxSpatialSupported;
+      _metalfxFiSupported = avail.metalfxFiSupported;
+      _supports120Hz = supports120;
+      _metalDevice = avail.metalDevice;
+    });
+  }
+
+  Future<void> _selectBackend(N3dsEngineBackend backend) async {
+    await AzaharMetalInternalService.setBackend(backend);
+    await _load();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isMetal = _settings.backend == N3dsEngineBackend.metalNative;
+    return Card(
+      key: const ValueKey('3ds-metal-engine-card'),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.bolt_rounded, color: scheme.primary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Moteur Nintendo 3DS',
+                    style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: (_frameworkAvailable ? Colors.green : Colors.orange).withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: Text(
+                      _frameworkAvailable
+                          ? '${_metal4Supported ? 'Metal 4' : 'Metal'} natif prêt${_metalDevice.isNotEmpty ? ' · $_metalDevice' : ''}'
+                          : 'Core Metal non embarqué (fallback Libretro)',
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: _frameworkAvailable ? Colors.green.shade700 : Colors.orange.shade800,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Les deux moteurs partagent les mêmes sauvegardes, NAND, SDMC, clés et données système (Saves/Azahar/Azahar).',
+              style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+            const SizedBox(height: 12),
+            SegmentedButton<N3dsEngineBackend>(
+              segments: const [
+                ButtonSegment<N3dsEngineBackend>(
+                  value: N3dsEngineBackend.metalNative,
+                  label: Text('Azahar Metal natif'),
+                  icon: Icon(Icons.memory_rounded),
+                ),
+                ButtonSegment<N3dsEngineBackend>(
+                  value: N3dsEngineBackend.libretro,
+                  label: Text('Azahar Libretro'),
+                  icon: Icon(Icons.layers_outlined),
+                ),
+              ],
+              selected: <N3dsEngineBackend>{_settings.backend},
+              onSelectionChanged: (sel) {
+                if (sel.isNotEmpty) unawaited(_selectBackend(sel.first));
+              },
+            ),
+            if (isMetal) ...[
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Résolution interne Metal : ${_settings.resolutionScale}×',
+                      style: theme.textTheme.bodyMedium,
+                    ),
+                  ),
+                  DropdownButton<int>(
+                    value: _settings.resolutionScale,
+                    items: const [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+                        .map((s) => DropdownMenuItem<int>(value: s, child: Text('$s×')))
+                        .toList(),
+                    onChanged: (v) async {
+                      if (v == null) return;
+                      await AzaharMetalInternalService.setResolutionScale(v);
+                      await _load();
+                    },
+                  ),
+                ],
+              ),
+              SwitchListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Multiplication shader précise (fidélité PICA)'),
+                value: _settings.shadersAccurateMul,
+                onChanged: (v) async {
+                  await AzaharMetalInternalService.setShadersAccurateMul(v);
+                  await _load();
+                },
+              ),
+              SwitchListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Compilation asynchrone des shaders Metal'),
+                value: _settings.asyncShaders,
+                onChanged: (v) async {
+                  await AzaharMetalInternalService.setAsyncShaders(v);
+                  await _load();
+                },
+              ),
+              SwitchListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Profondeur TBDR Memoryless (économie bande passante/RAM)'),
+                value: _settings.memorylessDepth,
+                onChanged: (v) async {
+                  await AzaharMetalInternalService.setMemorylessDepth(v);
+                  await _load();
+                },
+              ),
+              SwitchListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Afficher HUD de performances Metal'),
+                value: _settings.showHud,
+                onChanged: (v) async {
+                  await AzaharMetalInternalService.setShowHud(v);
+                  await _load();
+                },
+              ),
+              const Divider(),
+              SwitchListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: Text(MetalFxInterpolationLocale.text(context, 'n3dsMetalFxTitle')),
+                subtitle: Text(
+                  (!_frameworkAvailable || _metalfxSpatialSupported)
+                      ? MetalFxInterpolationLocale.text(context, 'n3dsMetalFxSubtitle')
+                      : MetalFxInterpolationLocale.text(context, 'n3dsMetalFxUnavailable'),
+                ),
+                value: _settings.metalfxSpatial,
+                onChanged: (!_frameworkAvailable || _metalfxSpatialSupported)
+                    ? (v) async {
+                        await AzaharMetalInternalService.setMetalFxSpatial(v);
+                        await _load();
+                      }
+                    : null,
+              ),
+              const SizedBox(height: 8),
+              DropdownButtonFormField<int>(
+                key: ValueKey('n3ds_fi_${_settings.frameInterpMode}'),
+                initialValue: _settings.frameInterpMode != 0 ? 1 : 0,
+                decoration: InputDecoration(
+                  labelText: MetalFxInterpolationLocale.text(context, 'n3dsFiLabel'),
+                ),
+                items: [
+                  DropdownMenuItem(
+                    value: 0,
+                    child: Text(MetalFxInterpolationLocale.text(context, 'n3dsFiOff')),
+                  ),
+                  DropdownMenuItem(
+                    value: 1,
+                    child: Text(
+                      (!_frameworkAvailable || _metalfxFiSupported)
+                          ? MetalFxInterpolationLocale.text(context, 'n3dsFiOn')
+                          : MetalFxInterpolationLocale.text(context, 'n3dsFiUnavailable'),
+                    ),
+                  ),
+                ],
+                onChanged: (v) async {
+                  if (v == null) return;
+                  await AzaharMetalInternalService.setFrameInterpMode(v);
+                  await _load();
+                },
+              ),
+              if (_settings.frameInterpMode != 0) ...[
+                const SizedBox(height: 8),
+                DropdownButtonFormField<int>(
+                  key: ValueKey('n3ds_fi_hz_${_supports120Hz ? _settings.frameInterpTargetHz : 60}_$_supports120Hz'),
+                  initialValue: (_supports120Hz && _settings.frameInterpTargetHz >= 100) ? 120 : 60,
+                  decoration: InputDecoration(
+                    labelText: MetalFxInterpolationLocale.text(context, 'n3dsFiTargetHzLabel'),
+                  ),
+                  items: [
+                    DropdownMenuItem(
+                      value: 120,
+                      enabled: _supports120Hz,
+                      child: Text(
+                        _supports120Hz
+                            ? MetalFxInterpolationLocale.text(context, 'n3dsFi120Hz')
+                            : '${MetalFxInterpolationLocale.text(context, 'n3dsFi120Hz')} — ${MetalFxInterpolationLocale.text(context, 'proMotionUnsupportedPhone')}',
+                        style: _supports120Hz ? null : TextStyle(color: theme.disabledColor),
+                      ),
+                    ),
+                    DropdownMenuItem(
+                      value: 60,
+                      child: Text(MetalFxInterpolationLocale.text(context, 'n3dsFi60Hz')),
+                    ),
+                  ],
+                  onChanged: (v) async {
+                    if (v == null || (v >= 100 && !_supports120Hz)) return;
+                    await AzaharMetalInternalService.setFrameInterpTargetHz(v);
+                    await _load();
+                  },
+                ),
+              ],
+              const SizedBox(height: 6),
+              Text(
+                MetalFxInterpolationLocale.text(context, 'n3dsFiFooter'),
+                style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Modèle (${_settings.isNew3ds ? 'New 3DS' : 'Old 3DS'}), région, langue et Fast Interpreter sont repris automatiquement depuis la section Système 3DS (Config/Azahar.json).',
+                style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }

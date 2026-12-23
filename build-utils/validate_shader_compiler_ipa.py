@@ -87,7 +87,9 @@ def validate(ipa, build_number):
         dolphin_data = archive.read(app + 'Frameworks/DolphinCore.framework/DolphinCore')
         dolphin = exported_symbols(dolphin_data)
         old_weak = [name for name, flags in dolphin.items() if 'glslang' in name and 'addSwizzle' in name and flags & 4]
-        if len(old_weak) != 2:
+        dolphin_glslang_hidden = ('_neostation_dolphin_initialize' in dolphin and
+                                  not any('glslang' in name for name in dolphin))
+        if len(old_weak) != 2 and not dolphin_glslang_hidden:
             raise ValueError('The expected pinned Dolphin compiler image is absent')
         return {'build': build_number, 'kitSha256': hashlib.sha256(kit_data).hexdigest(),
                 'publicExportCount': len(kit), 'compilerExports': 0, 'oldDolphinWeakSwizzles': old_weak,

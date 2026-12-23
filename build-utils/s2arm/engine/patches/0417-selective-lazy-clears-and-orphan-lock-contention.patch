@@ -1,0 +1,272 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index a53044099..cb616da0e 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -15,6 +15,7 @@
+ #include <sys/stat.h>
+ #include <sys/mman.h>
+ #include <fcntl.h>
++#include <sched.h>
+ #include <TargetConditionals.h>
+ #if TARGET_OS_IPHONE
+ #include <os/proc.h>   // os_proc_available_memory: for the memory readout line
+@@ -4189,6 +4190,8 @@ static void lc_land(void); static int g_nlc;   // lazy clears waiting (lc_push;
+ static int g_lc_take_kept;   // draw_impl's lc_take kept non-conflicting foreign clears queued for later passes
+ static void lc_land_tex(const tex_t *t1, const tex_t *t2, uint32_t why);
+ static void lc_land_rt(const p_set_rt *rt, uint32_t why);
++static int rb_lc_selective_on(void);
++static void rb_lc_feedback_settle(void);
+ // RewindBox (lean 0329): [rb-lc-why] (S2A_RB_PASS_WHY). Why waiting clears (lc_push) land in clear-only passes of their own (lc_land) instead of becoming a later pass's
+ //   load action: the caller names the cause (lc_land_why), lc_land takes it first and counts the passes it opened (g_lc_landed, combined pairs included) and their stored
+ //   bytes (g_bw_store, after sd_finish). Feedback: fb_prepare_ and the 3D copies it asks for (tex3d_prepare). Callers in the .inc files count as other
+@@ -6087,6 +6090,20 @@ static uint64_t g_rb_orph_passes;   // the frame hook's passes (its thread), for
+ static unsigned g_rb_orph_skip, g_rb_orph_backoff;   // the frame hook's thread
+ static uint64_t g_rb_orph_skipped;
+ static int rb_orph_backoff_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_ORPHAN_BACKOFF"); v = !(e && !strcmp(e, "0")); } return v; }
++// RewindBox (patch 0417): allow backoff up to 16 idle orphan passes (S2A_RB_ORPHAN_BACKOFF_MAX=4 restores legacy cap)
++// and yield periodically while checking GPU-written candidates under normal memory/controller headroom.
++static unsigned rb_orph_backoff_max(void) {
++    static int v = -1;
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_ORPHAN_BACKOFF_MAX");
++        long x = e && *e ? strtol(e, NULL, 10) : 16L;
++        if (x < 1L) x = 1L;
++        if (x > 32L) x = 32L;
++        v = (int)x;
++    }
++    return (unsigned)v;
++}
++static int rb_orph_async_on(void);
+ static const s2a_lowva_api *g_orph_lv; static int g_orph_lv_me; static int64_t g_orph_noted;   // the low-region ledger (NULL: unit tests / replay), our user number, the bytes noted to it
+ static int alias_orph_cand(uint32_t i, CFSetRef held, alias_key *k) {   // caller holds g_smu: entry i is unreferenced, idle, not display / video
+     if (!g_alias.vals[i] || CFSetContainsValue(held, g_alias.vals[i])) return 0;
+@@ -6241,6 +6258,10 @@ static void alias_orphan_pass(void) {
+         if (rb_early) n = gpw_any_stale(wr[j].mem, wr[j].size);   // RewindBox (patch 0350): some stale GOB or none, from the first one found
+         else { uint64_t *runs = NULL, b = 0; n = gpw_stale(wr[j].mem, wr[j].size, &runs, &b); free(runs); }
+         if (n == 0) wr[nr++] = wr[j];
++        if (rb_orph_async_on() && (j & 7u) == 7u &&
++            (atomic_load_explicit(&rb_gov_plan, memory_order_acquire) & 3u) == RB_GOV_NORMAL && !rb_mem_low()) {
++            sched_yield();
++        }
+     }
+     const uint64_t rb_t2 = bp_now();   // RewindBox (patch 0350)
+     uint32_t rb_dropped = 0;   // RewindBox (patch 0623): GPU-written candidates really let go
+@@ -6267,7 +6288,7 @@ static void alias_orphan_pass(void) {
+         CFRelease(h2); if (i2) CFRelease(i2); pthread_mutex_unlock(&g_smu); }
+     if (g_orph_lv) { pthread_mutex_lock(&g_smu); int64_t d = wbytes - g_orph_noted; g_orph_noted = wbytes; pthread_mutex_unlock(&g_smu); if (d) g_orph_lv->note(g_orph_lv_me, d); }   // attribution: the ledger asks the largest holders first
+     if (nc || rb_dropped) g_rb_orph_backoff = 0;   // RewindBox (patch 0623)
+-    else if (nw) g_rb_orph_backoff = g_rb_orph_backoff ? MIN(g_rb_orph_backoff * 2, 4u) : 1;
++    else if (nw) g_rb_orph_backoff = g_rb_orph_backoff ? MIN(g_rb_orph_backoff * 2, rb_orph_backoff_max()) : 1;
+     g_rb_orph_skip = rb_orph_backoff_on() ? g_rb_orph_backoff : 0;
+     {   // RewindBox (patch 0350): where the pass's time goes, for the first passes and any pass of 2 ms or more
+         const uint64_t rb_t3 = bp_now(), pass = ++g_rb_orph_passes;
+@@ -26517,7 +26538,7 @@ static void fb_prepare_depth_tid(NvProg *pr, NvShader *fs, int tid, uint64_t sam
+         int rb_wait = pend && !rb_dsnap_copy_lands_clears(rb_dsnap_settle_on(), g_enc != nil, g_nlc, R.clear_d, R.clear_s, rb_cm);
+         if (rb_wait && rb_dsnap_colour_read(pr, rb_cm)) { rb_wait = 0; g_rb_dsnap_settle_read++; }
+         if (rb_wait) g_rb_dsnap_settle_kept++;
+-        else { *settled = 1; if (pend) { lc_land_why(RB_LC_WHY_FEEDBACK); rp_flush(); memset(g_fb_dirty, 0, sizeof g_fb_dirty); } } }
++        else { *settled = 1; if (pend) rb_lc_feedback_settle(); } }
+     if (g_enc) rp_end();
+     id e = blit();
+     const MTLPixelFormat rb_bpf = base.pixelFormat;
+@@ -26727,7 +26748,7 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+             // A clear still waiting (this draw's own targets' load-action clears, or lazy clears of earlier targets) has not reached memory yet: land it first, then the layers below
+             // see memory as the Switch does (② would read what was there before the clear, ④ would copy it: xy0v0 ae42eb856 measured (0,0,0) for a pending clear color)
+             if (!settled) { int pend = g_nlc || R.clear_d || R.clear_s; for (int c = 0; c < 8; c++) pend |= R.clear_c[c];
+-                settled = 1; if (pend) { lc_land_why(RB_LC_WHY_FEEDBACK); rp_flush(); memset(g_fb_dirty, 0, sizeof g_fb_dirty); } }   // RewindBox (lean 0329): lc_land_why
++                settled = 1; if (pend) rb_lc_feedback_settle(); }   // RewindBox (lean 0329 / patch 0417)
+             int self_write = listed || ((fs->rf.color_mask >> k & 1) && ((S.chmask.mask >> (4 * k)) & 0xf));
+             // ② unchanged memory is safe to sample only if this draw does not also write that slot (the diagnostic override restores the old self-read).
+             if (!g_fb_dirty[k] && !listed && (g_fb_selfread || !self_write)) { g_fb_l2++; continue; }
+@@ -27761,14 +27782,37 @@ static int lc_group_hits_rt(const lc_group *g, const p_set_rt *rt) {
+ }
+ // Selectively land waiting clear groups overlapping any attachment in rt (with transitive alias closure),
+ // leaving unrelated foreign target clears queued so their own render passes can adopt them as MTLLoadActionClear.
+-static void lc_land_rt(const p_set_rt *rt, uint32_t why) {
+-    if (!g_nlc) return;
++static int lc_land_rt_check(const p_set_rt *rt, uint32_t why) {
++    if (!g_nlc) return 0;
+     uint8_t hit[LC_MAX] = {0}; int any = 0;
+     for (int gi = 0; gi < g_nlc; gi++) {
+         if (lc_group_hits_rt(&g_lc[gi], rt)) { hit[gi] = 1; any = 1; }
+     }
+-    if (!any) return;
++    if (!any) return 0;
+     lc_land_selected(hit, why);
++    return 1;
++}
++static void lc_land_rt(const p_set_rt *rt, uint32_t why) {
++    (void)lc_land_rt_check(rt, why);
++}
++static void rb_lc_feedback_settle(void) {
++    if (!rb_lc_selective_on()) {
++        lc_land_why(RB_LC_WHY_FEEDBACK);
++        rp_flush();
++        memset(g_fb_dirty, 0, sizeof g_fb_dirty);
++        return;
++    }
++    int own_pend = R.clear_d || R.clear_s;
++    for (int c = 0; c < 8; c++) own_pend |= R.clear_c[c];
++    int did = g_nlc ? lc_land_rt_check(&R.rt, RB_LC_WHY_FEEDBACK) : 0;
++    if (own_pend) {
++        lc_group keep[LC_MAX]; int nk = g_nlc;
++        if (nk) { memcpy(keep, g_lc, (size_t)nk * sizeof keep[0]); g_nlc = 0; }
++        rp_flush();
++        if (nk) { memcpy(g_lc, keep, (size_t)nk * sizeof keep[0]); g_nlc = nk; }
++        did = 1;
++    }
++    if (did) memset(g_fb_dirty, 0, sizeof g_fb_dirty);
+ }
+ // Selectively land waiting clear groups whose texture serial or backing range can be read/written by this compute dispatch;
+ // fall back conservatively on bindless/dynamic/unknown bindings, builtin/tensor kernels, or unbounded ranges.
+@@ -27900,6 +27944,19 @@ static int rb_lc_bindless_resolve_on(void) {
+     }
+     return v;
+ }
++// RewindBox (patch 0417): land only the waiting clear groups actually sampled/written by a draw
++// or overlapping feedback RTs, and keep waiting clears across intra-submission multi-handle OP_END.
++// S2A_RB_LC_SELECTIVE=0 restores whole-queue lc_land() at those sites.
++static int rb_lc_selective_on(void) {
++    static int v = -1;
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_LC_SELECTIVE");
++        v = !(e && !strcmp(e, "0"));
++        MLOG("RewindBox (patch 0417): selective lazy-clear landing (sampled/writes/feedback/sub-list): %s (S2A_RB_LC_SELECTIVE%s)",
++             v ? "on" : "off", v ? "=0 disables" : "=0");
++    }
++    return v;
++}
+ // Whether the program samples a texture with a waiting clear (a program with bindless or dynamic handles counts as sampling)
+ static int lc_sampled(NvProg *pr) {
+     if (!pr) return 1;
+@@ -27947,9 +28004,119 @@ static int rb_lc_would_take(void) {
+ static void rb_lc_sampled_note(int s) { g_rb_lc_cause = s == 1 ? RB_LC_WHY_NOPROG : s == 2 ? RB_LC_WHY_BINDLESS : RB_LC_WHY_SAMPLED; if (s >= 1 && s <= 3 && rb_lc_would_take()) g_rb_lc_attach[s - 1]++; }
+ // The draw about to open a pass: its attachments take the waiting clears of the same subresources (the newest one; the pass's own pending clear is newer still);
+ // non-overlapping foreign clears stay queued for their own target passes unless the draw samples/writes arbitrary memory or special replay/TBDR modes are active.
++static int lc_group_hits_current_rt(const lc_group *g) {
++    for (int i = 0; i < 8; i++) if (g->clear_c[i])
++        for (int j = 0; j < R.rt.n && j < 8; j++) if (R.rt.color[j] && !rt_dup_slot(&R.rt, j) && !nvn_fmt_bc(R.rt.color[j]->d.format) && lc_same(&g->rt, i, &R.rt, j)) return 1;
++    if ((g->clear_d || g->clear_s) && R.rt.depth && lc_same(&g->rt, 8, &R.rt, 8)) return 1;
++    return 0;
++}
++static void lc_mark_tid_hit(int tid, uint8_t hit[LC_MAX], int *any) {
++    pthread_mutex_lock(&g_rmu);
++    const tex_t *tt = tid > 0 && tid < g_ntreg && g_treg[tid].ok ? &g_treg[tid].t : NULL;
++    if (tt) {
++        for (int gi = 0; gi < g_nlc; gi++)
++            if (!hit[gi] && lc_group_hits_tex(&g_lc[gi], tt)) { hit[gi] = 1; *any = 1; }
++    }
++    pthread_mutex_unlock(&g_rmu);
++}
++static int lc_mark_range_hit(uint64_t addr, uint64_t sz, uint8_t hit[LC_MAX], int *any) {
++    if (!addr) return 1;
++    if (!sz) {
++        void *mb; uint64_t mo, gpu;
++        if (!mtl_gpu_addr(addr, 1, &mb, &mo, &gpu)) return 1;
++        sz = sbw_to_end(mb, mo);
++    }
++    if (!sz || addr + sz < addr) return 0;
++    for (int gi = 0; gi < g_nlc; gi++)
++        if (!hit[gi] && lc_group_hits_range(&g_lc[gi], addr, addr + sz)) { hit[gi] = 1; *any = 1; }
++    return 1;
++}
++static void lc_land_prog_sampled(NvProg *pr) {
++    if (!g_nlc) return;
++    if (!pr) { if (rb_pass_why_on()) rb_lc_sampled_note(1); lc_land(); return; }
++    for (int st = 0; st < 5; st++) {
++        __unsafe_unretained NvShader *sh = pr->sh[st];
++        if (sh && sh->stage < 6 && sh->rf.dyn) { if (rb_pass_why_on()) rb_lc_sampled_note(2); lc_land(); return; }
++    }
++    uint8_t hit[LC_MAX] = {0}; int any = 0;
++    for (int gi = 0; gi < g_nlc; gi++) {
++        const lc_group *g = &g_lc[gi];
++        rb_cont_tex att[9]; int na = 0;
++        for (int k = 0; k < 8; k++)
++            if (g->clear_c[k] && g->rt.color[k] && na < 9) att[na++] = (rb_cont_tex){g->rt.color[k]->serial, g->rt.color[k]->mem};
++        if ((g->clear_d || g->clear_s) && g->rt.depth && na < 9) att[na++] = (rb_cont_tex){g->rt.depth->serial, g->rt.depth->mem};
++        if (!na) continue;
++        int unknown = 0;
++        if (rb_cont_reads_att(pr, att, na, &unknown)) {
++            if (unknown) { if (rb_pass_why_on()) rb_lc_sampled_note(2); lc_land(); return; }
++            hit[gi] = 1; any = 1;
++        }
++    }
++    if (!any) return;
++    if (rb_pass_why_on()) {
++        for (int gi = 0; gi < g_nlc; gi++) if (hit[gi] && lc_group_hits_current_rt(&g_lc[gi])) { g_rb_lc_attach[2]++; break; }
++    }
++    lc_land_selected(hit, RB_LC_WHY_SAMPLED);
++}
++static void lc_land_prog_writes(NvProg *pr) {
++    if (!g_nlc) return;
++    if (!pr) { lc_land_why(RB_LC_WHY_SAMPLED); return; }
++    uint8_t hit[LC_MAX] = {0}; int any = 0;
++    for (int st = 0; st < 5; st++) {
++        __unsafe_unretained NvShader *sh = pr->sh[st];
++        if (!sh || sh->stage >= 6) continue;
++        const int stage = sh->stage;
++        for (int i = 0; i < sh->rf.nb; i++) {
++            const nvn_rbind *b = &sh->rf.b[i];
++            if (b->kind == NVN_RB_TEXA || b->kind == NVN_RB_IMGA || b->kind == NVN_RB_GMEML) { lc_land_why(RB_LC_WHY_SAMPLED); return; }
++            if (b->kind == NVN_RB_IMGU) {
++                if (b->n) { lc_land_why(RB_LC_WHY_SAMPLED); return; }
++                lc_mark_tid_hit(img_tid(b, stage), hit, &any);
++                continue;
++            }
++            if (!b->rw) continue;
++            switch (b->kind) {
++                case NVN_RB_IMG:
++                    if (b->reg >= 32) { lc_land_why(RB_LC_WHY_SAMPLED); return; }
++                    lc_mark_tid_hit(img_tid(b, stage), hit, &any);
++                    break;
++                case NVN_RB_SBUFP:
++                    if (b->reg < 32 && (sh->sb_ro >> b->reg & 1)) break;
++                    if (b->reg >= 16) { lc_land_why(RB_LC_WHY_SAMPLED); return; }
++                    if (!lc_mark_range_hit(S.ssbo[stage][b->reg].addr, S.ssbo[stage][b->reg].size, hit, &any)) {
++                        lc_land_why(RB_LC_WHY_SAMPLED); return;
++                    }
++                    break;
++                case NVN_RB_SBUFU: {
++                    uint64_t addr = 0; ubo_read(stage, b->reg, b->off, 8, &addr);
++                    if (!lc_mark_range_hit(nvn_ga2ca(addr), 0, hit, &any)) { lc_land_why(RB_LC_WHY_SAMPLED); return; }
++                    break;
++                }
++                case NVN_RB_SBUFQ: {
++                    if (b->off + 8 > NVN2_PUSH_BYTES) { lc_land_why(RB_LC_WHY_SAMPLED); return; }
++                    uint64_t addr = 0;
++                    memcpy(&addr, S.push[stage == 5][b->reg & (NVN2_PUSH_SLOTS - 1)] + b->off, 8);
++                    if (!lc_mark_range_hit(nvn_ga2ca(addr), 0, hit, &any)) { lc_land_why(RB_LC_WHY_SAMPLED); return; }
++                    break;
++                }
++                default:
++                    lc_land_why(RB_LC_WHY_SAMPLED);
++                    return;
++            }
++        }
++    }
++    if (any) lc_land_selected(hit, RB_LC_WHY_SAMPLED);
++}
+ static void lc_take(NvProg *pr) {
+-    { const int rb_s = lc_sampled(pr); if (rb_s) { if (rb_pass_why_on()) rb_lc_sampled_note(rb_s); lc_land(); return; } }   // RewindBox (lean 0329): why, for [rb-lc-why]
+-    if (lc_pr_writes_mem(pr)) { lc_land_why(RB_LC_WHY_SAMPLED); return; }
++    if (rb_lc_selective_on() && rb_lc_bindless_resolve_on()) {
++        lc_land_prog_sampled(pr);
++        if (!g_nlc) return;
++        lc_land_prog_writes(pr);
++        if (!g_nlc) return;
++    } else {
++        { const int rb_s = lc_sampled(pr); if (rb_s) { if (rb_pass_why_on()) rb_lc_sampled_note(rb_s); lc_land(); return; } }   // RewindBox (lean 0329): why, for [rb-lc-why]
++        if (lc_pr_writes_mem(pr)) { lc_land_why(RB_LC_WHY_SAMPLED); return; }
++    }
+     for (int gi = g_nlc - 1; gi >= 0; gi--) { lc_group *g = &g_lc[gi];
+         for (int i = 0; i < 8; i++) if (g->clear_c[i])
+             for (int j = 0; j < R.rt.n && j < 8; j++) if (R.rt.color[j] && !rt_dup_slot(&R.rt, j) && !nvn_fmt_bc(R.rt.color[j]->d.format) && lc_same(&g->rt, i, &R.rt, j)) {
+@@ -30961,7 +31128,7 @@ void nvn_be_exec(const uint8_t *p) {
+             p += h.size;
+             continue;
+         }
+-        if (g_nlc && !lc_keeps(h.op) && !(h.op == OP_END && g_ret_n)) lc_land_why(h.op == OP_END ? (uint32_t)RB_LC_WHY_LIST_END : (uint32_t)RB_LC_WHY_OP | (uint32_t)h.op << 8);   // see lc_keeps (a sub-list's end returns to its caller); RewindBox (lean 0329): the cause
++        if (g_nlc && !lc_keeps(h.op) && !(h.op == OP_END && (g_ret_n || (rb_lc_selective_on() && g_nrest)))) lc_land_why(h.op == OP_END ? (uint32_t)RB_LC_WHY_LIST_END : (uint32_t)RB_LC_WHY_OP | (uint32_t)h.op << 8);   // see lc_keeps (a sub-list's or non-final handle's end keeps clears queued); RewindBox (lean 0329 / patch 0417)
+         if (g_gr.active && !geo_run_keeps(h.op)) geo_run_flush();   // only state settings and draws stay inside a geometry run (nvn_geometry.inc ①)
+         switch (h.op) {
+             case OP_END: g_exec_cur = NULL;

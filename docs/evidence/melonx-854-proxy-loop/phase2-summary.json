@@ -1,0 +1,702 @@
+{
+ "note": "Phase 2 host proxies (tools/melonx/replay_bench and audio_cushion_sim): medians and paired deltas over seeds; models and host timings, not iPhone measurements.",
+ "replayCounterReview": {
+  "trees": {
+   "control": "IPA 854 lot (fe002c79 + adapt_replay_active_programs)",
+   "candidate": "control + adapt_replay_budget_accounting (PrebuildBurst 4 in this run; only queued-warmups depends on it)"
+  },
+  "seeds": 5,
+  "regimes": {
+   "calibrated": {
+    "renderStallMs": {
+     "control": 7361,
+     "candidate": 7361,
+     "pairedDelta": 0
+    },
+    "renderStalls33": {
+     "control": 57,
+     "candidate": 57,
+     "pairedDelta": 0
+    },
+    "renderStalls100": {
+     "control": 20,
+     "candidate": 20,
+     "pairedDelta": 0
+    },
+    "readyBeforeUse": {
+     "control": 201,
+     "candidate": 201,
+     "pairedDelta": 0
+    },
+    "latePlanned": {
+     "control": 167,
+     "candidate": 167,
+     "pairedDelta": 0
+    },
+    "replayMs": {
+     "control": 136381,
+     "candidate": 136381,
+     "pairedDelta": 0
+    },
+    "replayUnusedMs": {
+     "control": 119944,
+     "candidate": 119925,
+     "pairedDelta": 0
+    },
+    "warmupJoins": {
+     "control": 0,
+     "candidate": 0,
+     "pairedDelta": 0
+    },
+    "offerHostMs": {
+     "control": 259.39,
+     "candidate": 27.12
+    },
+    "noteLateP95Us": {
+     "control": 74.12,
+     "candidate": 48.22
+    }
+   },
+   "cheap-worker": {
+    "renderStallMs": {
+     "control": 7120,
+     "candidate": 7120,
+     "pairedDelta": 0
+    },
+    "renderStalls33": {
+     "control": 62,
+     "candidate": 62,
+     "pairedDelta": 0
+    },
+    "renderStalls100": {
+     "control": 16,
+     "candidate": 16,
+     "pairedDelta": 0
+    },
+    "readyBeforeUse": {
+     "control": 225,
+     "candidate": 225,
+     "pairedDelta": 0
+    },
+    "latePlanned": {
+     "control": 178,
+     "candidate": 178,
+     "pairedDelta": 0
+    },
+    "replayMs": {
+     "control": 128981,
+     "candidate": 128981,
+     "pairedDelta": 0
+    },
+    "replayUnusedMs": {
+     "control": 119924,
+     "candidate": 119904,
+     "pairedDelta": 0
+    },
+    "warmupJoins": {
+     "control": 0,
+     "candidate": 0,
+     "pairedDelta": 0
+    },
+    "offerHostMs": {
+     "control": 239.74,
+     "candidate": 28.08
+    },
+    "noteLateP95Us": {
+     "control": 58.24,
+     "candidate": 55.06
+    }
+   },
+   "slow-worker": {
+    "renderStallMs": {
+     "control": 11977,
+     "candidate": 11977,
+     "pairedDelta": 0
+    },
+    "renderStalls33": {
+     "control": 97,
+     "candidate": 97,
+     "pairedDelta": 0
+    },
+    "renderStalls100": {
+     "control": 28,
+     "candidate": 28,
+     "pairedDelta": 0
+    },
+    "readyBeforeUse": {
+     "control": 122,
+     "candidate": 122,
+     "pairedDelta": 0
+    },
+    "latePlanned": {
+     "control": 297,
+     "candidate": 297,
+     "pairedDelta": 0
+    },
+    "replayMs": {
+     "control": 133798,
+     "candidate": 133798,
+     "pairedDelta": 0
+    },
+    "replayUnusedMs": {
+     "control": 117260,
+     "candidate": 117260,
+     "pairedDelta": 0
+    },
+    "warmupJoins": {
+     "control": 0,
+     "candidate": 0,
+     "pairedDelta": 0
+    },
+    "offerHostMs": {
+     "control": 254.89,
+     "candidate": 26.47
+    },
+    "noteLateP95Us": {
+     "control": 55.54,
+     "candidate": 51.76
+    }
+   },
+   "late-cache": {
+    "renderStallMs": {
+     "control": 9071,
+     "candidate": 9071,
+     "pairedDelta": 0
+    },
+    "renderStalls33": {
+     "control": 77,
+     "candidate": 77,
+     "pairedDelta": 0
+    },
+    "renderStalls100": {
+     "control": 23,
+     "candidate": 23,
+     "pairedDelta": 0
+    },
+    "readyBeforeUse": {
+     "control": 158,
+     "candidate": 158,
+     "pairedDelta": 0
+    },
+    "latePlanned": {
+     "control": 244,
+     "candidate": 244,
+     "pairedDelta": 0
+    },
+    "replayMs": {
+     "control": 133607,
+     "candidate": 133607,
+     "pairedDelta": 0
+    },
+    "replayUnusedMs": {
+     "control": 120011,
+     "candidate": 120011,
+     "pairedDelta": 0
+    },
+    "warmupJoins": {
+     "control": 0,
+     "candidate": 0,
+     "pairedDelta": 0
+    },
+    "offerHostMs": {
+     "control": 242.18,
+     "candidate": 26.2
+    },
+    "noteLateP95Us": {
+     "control": 63.73,
+     "candidate": 49.14
+    }
+   },
+   "scattered": {
+    "renderStallMs": {
+     "control": 9192,
+     "candidate": 9192,
+     "pairedDelta": 0
+    },
+    "renderStalls33": {
+     "control": 80,
+     "candidate": 80,
+     "pairedDelta": 0
+    },
+    "renderStalls100": {
+     "control": 22,
+     "candidate": 22,
+     "pairedDelta": 0
+    },
+    "readyBeforeUse": {
+     "control": 192,
+     "candidate": 192,
+     "pairedDelta": 0
+    },
+    "latePlanned": {
+     "control": 231,
+     "candidate": 231,
+     "pairedDelta": 0
+    },
+    "replayMs": {
+     "control": 135655,
+     "candidate": 135641,
+     "pairedDelta": -14
+    },
+    "replayUnusedMs": {
+     "control": 119941,
+     "candidate": 119927,
+     "pairedDelta": -14
+    },
+    "warmupJoins": {
+     "control": 0,
+     "candidate": 0,
+     "pairedDelta": 0
+    },
+    "offerHostMs": {
+     "control": 252.9,
+     "candidate": 30.73
+    },
+    "noteLateP95Us": {
+     "control": 74.55,
+     "candidate": 49.47
+    }
+   },
+   "queued-warmups": {
+    "renderStallMs": {
+     "control": 23338,
+     "candidate": 22733,
+     "pairedDelta": -455
+    },
+    "renderStalls33": {
+     "control": 217,
+     "candidate": 207,
+     "pairedDelta": -6
+    },
+    "renderStalls100": {
+     "control": 135,
+     "candidate": 131,
+     "pairedDelta": -8
+    },
+    "readyBeforeUse": {
+     "control": 152,
+     "candidate": 134,
+     "pairedDelta": -18
+    },
+    "latePlanned": {
+     "control": 249,
+     "candidate": 267,
+     "pairedDelta": 18
+    },
+    "replayMs": {
+     "control": 133822,
+     "candidate": 100056,
+     "pairedDelta": -38065
+    },
+    "replayUnusedMs": {
+     "control": 120335,
+     "candidate": 84932,
+     "pairedDelta": -35403
+    },
+    "warmupJoins": {
+     "control": 131,
+     "candidate": 115,
+     "pairedDelta": -15
+    },
+    "offerHostMs": {
+     "control": 263.97,
+     "candidate": 37.37
+    },
+    "noteLateP95Us": {
+     "control": 77.34,
+     "candidate": 70.96
+    }
+   },
+   "queued-warmups, PrebuildBurst 2 (delivered)": {
+    "renderStallMs": {
+     "control": 23338,
+     "candidate": 22148,
+     "pairedDelta": -594
+    },
+    "renderStalls33": {
+     "control": 217,
+     "candidate": 205,
+     "pairedDelta": -12
+    },
+    "renderStalls100": {
+     "control": 135,
+     "candidate": 125,
+     "pairedDelta": -13
+    },
+    "readyBeforeUse": {
+     "control": 152,
+     "candidate": 123,
+     "pairedDelta": -38
+    },
+    "latePlanned": {
+     "control": 249,
+     "candidate": 288,
+     "pairedDelta": 31
+    },
+    "replayMs": {
+     "control": 133822,
+     "candidate": 70744,
+     "pairedDelta": -66616
+    },
+    "replayUnusedMs": {
+     "control": 120335,
+     "candidate": 59684,
+     "pairedDelta": -60651
+    },
+    "warmupJoins": {
+     "control": 131,
+     "candidate": 102,
+     "pairedDelta": -27
+    }
+   }
+  }
+ },
+ "prebuildBurstSweepAgainstFe002c79": {
+  "regime": "queued-warmups",
+  "seeds": 5,
+  "pairedMedianDeltas": {
+   "1": {
+    "renderStallMs": -2022,
+    "renderStalls33": -21,
+    "renderStalls100": -12,
+    "readyBeforeUse": 39,
+    "latePlanned": -49,
+    "replayMs": -83867,
+    "replayUnusedMs": -81134,
+    "warmupJoins": -37
+   },
+   "2": {
+    "renderStallMs": -2470,
+    "renderStalls33": -23,
+    "renderStalls100": -7,
+    "readyBeforeUse": 84,
+    "latePlanned": -89,
+    "replayMs": -49314,
+    "replayUnusedMs": -51142,
+    "warmupJoins": -26
+   },
+   "3": {
+    "renderStallMs": -2431,
+    "renderStalls33": -22,
+    "renderStalls100": -5,
+    "readyBeforeUse": 92,
+    "latePlanned": -98,
+    "replayMs": -30508,
+    "replayUnusedMs": -34983,
+    "warmupJoins": -20
+   },
+   "4": {
+    "renderStallMs": -1859,
+    "renderStalls33": -18,
+    "renderStalls100": 1,
+    "readyBeforeUse": 97,
+    "latePlanned": -106,
+    "replayMs": -20330,
+    "replayUnusedMs": -25838,
+    "warmupJoins": -14
+   },
+   "phase1": {
+    "renderStallMs": -1512,
+    "renderStalls33": -10,
+    "renderStalls100": 6,
+    "readyBeforeUse": 109,
+    "latePlanned": -118,
+    "replayMs": 13647,
+    "replayUnusedMs": 9778,
+    "warmupJoins": 1
+   }
+  }
+ },
+ "secondWorkerModel": {
+  "scenario": "calibrated unless named (bg=3,ready=20,launch=25)",
+  "seeds": 5,
+  "contention": "n compiles at once each progress at 1/(1+c(n-1))",
+  "againstOneWorkerSameContention": {
+   "c0 always": {
+    "stallPct": -53.7,
+    "stalls100": -11,
+    "readyBeforeUse": 112,
+    "compileCpuPct": 5.6,
+    "bothBusyS": 118
+   },
+   "c0 backlog 8/2": {
+    "stallPct": -46.9,
+    "stalls100": -8,
+    "readyBeforeUse": 91,
+    "compileCpuPct": 4.0,
+    "bothBusyS": 51
+   },
+   "c0.3 always": {
+    "stallPct": -34.9,
+    "stalls100": -8,
+    "readyBeforeUse": 83,
+    "compileCpuPct": 19.5,
+    "bothBusyS": 133
+   },
+   "c0.3 backlog 8/2": {
+    "stallPct": -28.5,
+    "stalls100": -6,
+    "readyBeforeUse": 67,
+    "compileCpuPct": 16.0,
+    "bothBusyS": 67
+   },
+   "c0.6 always": {
+    "stallPct": -11.3,
+    "stalls100": -2,
+    "readyBeforeUse": 23,
+    "compileCpuPct": 29.4,
+    "bothBusyS": 146
+   },
+   "c0.6 yield": {
+    "stallPct": -11.3,
+    "stalls100": -2,
+    "readyBeforeUse": 23,
+    "compileCpuPct": 29.4,
+    "bothBusyS": 146
+   },
+   "c0.6 suspended after 60 s": {
+    "stallPct": -14.2,
+    "stalls100": -2,
+    "readyBeforeUse": 30,
+    "compileCpuPct": 20.6,
+    "bothBusyS": 60
+   },
+   "c0.6 backlog 8/2": {
+    "stallPct": -17.8,
+    "stalls100": -3,
+    "readyBeforeUse": 39,
+    "compileCpuPct": 26.9,
+    "bothBusyS": 82
+   },
+   "c1.0 always": {
+    "stallPct": 33.1,
+    "stalls100": 6,
+    "readyBeforeUse": -59,
+    "compileCpuPct": 44.5,
+    "bothBusyS": 165
+   },
+   "c1.0 backlog 8/2": {
+    "stallPct": 1.4,
+    "stalls100": 0,
+    "readyBeforeUse": -3,
+    "compileCpuPct": 42.3,
+    "bothBusyS": 103
+   },
+   "c0.6 sigma 1.5 always": {
+    "stallPct": 11.4,
+    "stalls100": -1,
+    "readyBeforeUse": -21,
+    "compileCpuPct": 29.0,
+    "bothBusyS": 147
+   },
+   "c0.6 sigma 1.5 backlog 8/2": {
+    "stallPct": -6.9,
+    "stalls100": -5,
+    "readyBeforeUse": 18,
+    "compileCpuPct": 26.1,
+    "bothBusyS": 86
+   },
+   "slow worker c0.6 yield": {
+    "stallPct": 7.3,
+    "stalls100": 0,
+    "readyBeforeUse": -69,
+    "compileCpuPct": 26.8,
+    "bothBusyS": 98
+   },
+   "slow worker c0.6 backlog 32/4": {
+    "stallPct": -0.8,
+    "stalls100": 0,
+    "readyBeforeUse": 8,
+    "compileCpuPct": 27.7,
+    "bothBusyS": 95
+   },
+   "queued warm-ups c0.6 backlog 32/4": {
+    "stallPct": 12.6,
+    "stalls100": -9,
+    "readyBeforeUse": -72,
+    "compileCpuPct": 92.7,
+    "bothBusyS": 232
+   }
+  }
+ },
+ "audioPolicies": {
+  "seeds": 5,
+  "seconds": 203,
+  "policies": {
+   "independent": {
+    "control": {
+     "starvedMsPerMin": 867.0,
+     "dspSkipped": 644,
+     "latencyP50": 18.6,
+     "latencyP99": 28.0,
+     "latencyMax": 29.3
+    },
+    "dsp 5/3 lead 20 adaptive +5 decay 20 s": {
+     "starvedMsPerMin": 346.8,
+     "dspSkipped": 239,
+     "latencyP50": 39.8,
+     "latencyP99": 52.2,
+     "latencyMax": 52.7
+    },
+    "dsp 5/3 lead 20 adaptive +5 decay 20 s target +3": {
+     "starvedMsPerMin": 416.2,
+     "dspSkipped": 288,
+     "latencyP50": 32.6,
+     "latencyP99": 51.3,
+     "latencyMax": 51.7
+    },
+    "dsp 5/3 lead 20 adaptive +5 decay 20 s target +2": {
+     "starvedMsPerMin": 444.5,
+     "dspSkipped": 316,
+     "latencyP50": 32.3,
+     "latencyP99": 53.2,
+     "latencyMax": 53.7
+    },
+    "dsp 5/3 lead 20 adaptive +5 decay 20 s target +1": {
+     "starvedMsPerMin": 474.5,
+     "dspSkipped": 343,
+     "latencyP50": 33.4,
+     "latencyP99": 52.1,
+     "latencyMax": 52.7
+    },
+    "dsp 5/3 lead 20 adaptive +6 decay 20 s target +2": {
+     "starvedMsPerMin": 414.6,
+     "dspSkipped": 292,
+     "latencyP50": 36.3,
+     "latencyP99": 56.2,
+     "latencyMax": 56.3
+    },
+    "dsp 5/3 lead 20 adaptive +6 decay 20 s target +3": {
+     "starvedMsPerMin": 383.1,
+     "dspSkipped": 263,
+     "latencyP50": 35.5,
+     "latencyP99": 55.2,
+     "latencyMax": 57.7
+    },
+    "dsp 5/3 lead 20 adaptive +7 decay 20 s target +2": {
+     "starvedMsPerMin": 368.9,
+     "dspSkipped": 257,
+     "latencyP50": 40.7,
+     "latencyP99": 61.9,
+     "latencyMax": 62.0
+    }
+   },
+   "bursts 0.7/0.15/8": {
+    "control": {
+     "starvedMsPerMin": 988.4,
+     "dspSkipped": 727,
+     "latencyP50": 18.1,
+     "latencyP99": 28.6,
+     "latencyMax": 29.0
+    },
+    "dsp 5/3 lead 20 adaptive +5 decay 20 s": {
+     "starvedMsPerMin": 430.3,
+     "dspSkipped": 298,
+     "latencyP50": 40.4,
+     "latencyP99": 52.2,
+     "latencyMax": 52.3
+    },
+    "dsp 5/3 lead 20 adaptive +5 decay 20 s target +3": {
+     "starvedMsPerMin": 517.0,
+     "dspSkipped": 361,
+     "latencyP50": 33.6,
+     "latencyP99": 51.0,
+     "latencyMax": 53.0
+    },
+    "dsp 5/3 lead 20 adaptive +5 decay 20 s target +2": {
+     "starvedMsPerMin": 559.6,
+     "dspSkipped": 393,
+     "latencyP50": 34.5,
+     "latencyP99": 50.3,
+     "latencyMax": 51.0
+    },
+    "dsp 5/3 lead 20 adaptive +5 decay 20 s target +1": {
+     "starvedMsPerMin": 602.2,
+     "dspSkipped": 426,
+     "latencyP50": 31.9,
+     "latencyP99": 51.0,
+     "latencyMax": 52.3
+    },
+    "dsp 5/3 lead 20 adaptive +6 decay 20 s target +2": {
+     "starvedMsPerMin": 537.5,
+     "dspSkipped": 375,
+     "latencyP50": 39.1,
+     "latencyP99": 55.5,
+     "latencyMax": 56.0
+    },
+    "dsp 5/3 lead 20 adaptive +6 decay 20 s target +3": {
+     "starvedMsPerMin": 491.8,
+     "dspSkipped": 346,
+     "latencyP50": 38.4,
+     "latencyP99": 54.1,
+     "latencyMax": 54.3
+    },
+    "dsp 5/3 lead 20 adaptive +7 decay 20 s target +2": {
+     "starvedMsPerMin": 477.6,
+     "dspSkipped": 333,
+     "latencyP50": 40.1,
+     "latencyP99": 58.5,
+     "latencyMax": 61.7
+    }
+   },
+   "bursts 0.85/0.1/5": {
+    "control": {
+     "starvedMsPerMin": 988.4,
+     "dspSkipped": 725,
+     "latencyP50": 18.2,
+     "latencyP99": 27.1,
+     "latencyMax": 28.7
+    },
+    "dsp 5/3 lead 20 adaptive +5 decay 20 s": {
+     "starvedMsPerMin": 381.5,
+     "dspSkipped": 260,
+     "latencyP50": 40.3,
+     "latencyP99": 50.4,
+     "latencyMax": 53.0
+    },
+    "dsp 5/3 lead 20 adaptive +5 decay 20 s target +3": {
+     "starvedMsPerMin": 457.1,
+     "dspSkipped": 317,
+     "latencyP50": 32.0,
+     "latencyP99": 49.9,
+     "latencyMax": 53.3
+    },
+    "dsp 5/3 lead 20 adaptive +5 decay 20 s target +2": {
+     "starvedMsPerMin": 496.6,
+     "dspSkipped": 347,
+     "latencyP50": 30.4,
+     "latencyP99": 49.7,
+     "latencyMax": 53.0
+    },
+    "dsp 5/3 lead 20 adaptive +5 decay 20 s target +1": {
+     "starvedMsPerMin": 529.7,
+     "dspSkipped": 378,
+     "latencyP50": 30.4,
+     "latencyP99": 50.4,
+     "latencyMax": 52.6
+    },
+    "dsp 5/3 lead 20 adaptive +6 decay 20 s target +2": {
+     "starvedMsPerMin": 490.2,
+     "dspSkipped": 341,
+     "latencyP50": 31.8,
+     "latencyP99": 52.3,
+     "latencyMax": 57.0
+    },
+    "dsp 5/3 lead 20 adaptive +6 decay 20 s target +3": {
+     "starvedMsPerMin": 450.8,
+     "dspSkipped": 312,
+     "latencyP50": 32.6,
+     "latencyP99": 52.3,
+     "latencyMax": 57.0
+    },
+    "dsp 5/3 lead 20 adaptive +7 decay 20 s target +2": {
+     "starvedMsPerMin": 449.3,
+     "dspSkipped": 313,
+     "latencyP50": 34.3,
+     "latencyP99": 60.0,
+     "latencyMax": 61.3
+    }
+   }
+  }
+ }
+}

@@ -42,6 +42,10 @@ typedef void (^NeoTextureFetch)(NSURL *url, NSUInteger maximumBytes,
 /// keeps it for offline use. On failure the previous index stays in effect
 /// and the error is recorded in the snapshot.
 - (void)refreshWithCompletion:(void (^)(NSDictionary *snapshot, NSError *_Nullable error))completion;
+/// Validates [data] (JSON or gzip) and stores it atomically as the active
+/// downloaded index when it is at least as recent as the loaded index.
+- (void)applyManifestData:(NSData *)data
+               completion:(void (^)(NSDictionary *snapshot, NSError *_Nullable error))completion;
 
 /// Packs for one console and engine, sorted by game title then pack title.
 - (NSArray<NSDictionary *> *)packsForSystem:(NSString *)system engine:(NSString *)engine;

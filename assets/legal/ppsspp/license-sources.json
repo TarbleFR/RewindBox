@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "scope": "Notice inventory for PPSSPP Build 497 source-build inputs; conditional code is identified without claiming it all reaches the shipped executable. The FFmpeg license/configuration inconsistency remains open.",
+  "scope": "Build 497 records are historical. See scope_2_0 and also_verified_at_2_0 for version 2.0. The historical FFmpeg discrepancy applies to Build 497.",
   "source_build": {
     "repository": "https://github.com/hrydgard/ppsspp",
     "revision": "1bd28b0d634d4ec31acb7092563f3e1e247d1e9c",
@@ -1643,6 +1643,292 @@
           "scope_note": "Retrieval instructions and audited provenance, not a whole-application licensing clearance."
         }
       ]
+    },
+    {
+      "component": "PPSSPP 2.0 dependencies and per-file terms",
+      "repository": "https://github.com/hrydgard/ppsspp",
+      "revision": "30ac244e064748164c2ea4a135a597761aa1ab63",
+      "source_record": "native/ppsspp/source.json",
+      "files": [
+        {
+          "path": "v2.0-ext-jpge-README.md",
+          "sha256": "7622ce3e49d203e6818b068de68c7e9a71f7f9dea19c92d85810c94e9d6d1814",
+          "upstream_path": "ext/jpge/README.md",
+          "source_url": "https://raw.githubusercontent.com/hrydgard/ppsspp/30ac244e064748164c2ea4a135a597761aa1ab63/ext/jpge/README.md",
+          "source_blob_sha": "98786710a4d06f53555cac33e52ea15d56494dc3",
+          "source_revision": "30ac244e064748164c2ea4a135a597761aa1ab63",
+          "scope": "Complete upstream README with license terms."
+        },
+        {
+          "path": "v2.0-ext-libdeflate-COPYING.txt",
+          "sha256": "5d246dd2537307b80fed9ba5fdddf5d0fe7a8f023393a071182b9daed56b40fe",
+          "upstream_path": "ext/libdeflate/COPYING",
+          "source_url": "https://github.com/hrydgard/ppsspp/blob/30ac244e064748164c2ea4a135a597761aa1ab63/ext/libdeflate/COPYING",
+          "source_blob_sha": "1f1b81cd5af5998a5d19c00ce49fa9fa67e156f3",
+          "source_revision": "30ac244e064748164c2ea4a135a597761aa1ab63",
+          "scope": "Complete upstream notice. Source reference only. Component use depends on the build."
+        },
+        {
+          "path": "v2.0-ext-libkirk-kirk_engine.c.txt",
+          "sha256": "14dd13d7fd43f3c508f6565670fb0734cb1ff12f213164d75a20161ae39f2042",
+          "upstream_path": "ext/libkirk/kirk_engine.c",
+          "source_url": "https://raw.githubusercontent.com/hrydgard/ppsspp/30ac244e064748164c2ea4a135a597761aa1ab63/ext/libkirk/kirk_engine.c",
+          "source_blob_sha": "45b3ab71cf3d30f81df986f5224ecb662d9c5417",
+          "source_revision": "30ac244e064748164c2ea4a135a597761aa1ab63",
+          "scope": "Leading copyright and license comments, lines 1-25."
+        },
+        {
+          "path": "v2.0-ext-libpng17-png.h.txt",
+          "sha256": "e44559529168c628b8ef9bec16cf5116e8e13b78fe3164b3152e661203134d6c",
+          "upstream_path": "ext/libpng17/png.h",
+          "source_url": "https://raw.githubusercontent.com/hrydgard/ppsspp/30ac244e064748164c2ea4a135a597761aa1ab63/ext/libpng17/png.h",
+          "source_blob_sha": "5a5dd576478b82e467302bd25b33935f522a32a8",
+          "source_revision": "30ac244e064748164c2ea4a135a597761aa1ab63",
+          "scope": "Leading copyright and license comments, lines 1-142."
+        },
+        {
+          "path": "v2.0-ext-libzip-zip_open.c.txt",
+          "sha256": "6c28a79b40890064e1bbf7878e849fb5978d6e2fbb4f6932a520dfe1451de5b3",
+          "upstream_path": "ext/libzip/zip_open.c",
+          "source_url": "https://raw.githubusercontent.com/hrydgard/ppsspp/30ac244e064748164c2ea4a135a597761aa1ab63/ext/libzip/zip_open.c",
+          "source_blob_sha": "019cd987b8b70a063b867e2e381687b526a4a5e5",
+          "source_revision": "30ac244e064748164c2ea4a135a597761aa1ab63",
+          "scope": "Leading copyright and license comments, lines 1-32."
+        },
+        {
+          "path": "v2.0-ext-naett-lib-LICENSE.txt",
+          "sha256": "48b79daf8988912a6c2dadffdbbba99f514817dddf11cebf3605a5f0dbfafa94",
+          "upstream_path": "ext/naett-lib/LICENSE",
+          "source_url": "https://github.com/hrydgard/ppsspp/blob/30ac244e064748164c2ea4a135a597761aa1ab63/ext/naett-lib/LICENSE",
+          "source_blob_sha": "a37fb793ec6bacb1ea3ab82a2dedc1a095534722",
+          "source_revision": "30ac244e064748164c2ea4a135a597761aa1ab63",
+          "scope": "Complete upstream notice. Source reference only. Component use depends on the build."
+        },
+        {
+          "path": "v2.0-ext-portable-file-dialogs-COPYING.txt",
+          "sha256": "d20ad7990610153b563c52681da860b8302afcf0778f75237f8815c07d05141f",
+          "upstream_path": "ext/portable-file-dialogs/COPYING",
+          "source_url": "https://github.com/hrydgard/ppsspp/blob/30ac244e064748164c2ea4a135a597761aa1ab63/ext/portable-file-dialogs/COPYING",
+          "source_blob_sha": "8b014d64ae1d2cb2fa8570ac329640d011d66079",
+          "source_revision": "30ac244e064748164c2ea4a135a597761aa1ab63",
+          "scope": "Complete upstream notice. Source reference only. Component use depends on the build."
+        },
+        {
+          "path": "v2.0-ext-xxhash.c.txt",
+          "sha256": "eaa3e808352aac057ea5d45308d81d3f3667965589a00e549d48782830cb448e",
+          "upstream_path": "ext/xxhash.c",
+          "source_url": "https://raw.githubusercontent.com/hrydgard/ppsspp/30ac244e064748164c2ea4a135a597761aa1ab63/ext/xxhash.c",
+          "source_blob_sha": "e60cc37f13c27ff0668ec2535937df3f4c097ec2",
+          "source_revision": "30ac244e064748164c2ea4a135a597761aa1ab63",
+          "scope": "Leading copyright and license comments, lines 1-33."
+        },
+        {
+          "path": "v2.0-ext-zlib-LICENSE.txt",
+          "sha256": "e32ff4e00d9d94930537635291da39e7e612703334bf6fde8c7f1686fe8a45a2",
+          "upstream_path": "ext/zlib/LICENSE",
+          "source_url": "https://github.com/hrydgard/ppsspp/blob/30ac244e064748164c2ea4a135a597761aa1ab63/ext/zlib/LICENSE",
+          "source_blob_sha": "b7a69d058e616651eae27b3f90c0b7fd36c099b2",
+          "source_revision": "30ac244e064748164c2ea4a135a597761aa1ab63",
+          "scope": "Complete upstream notice. Source reference only. Component use depends on the build."
+        },
+        {
+          "path": "v2.0-ext-OpenXR-SDK-COPYING.adoc",
+          "sha256": "56e17fd90cc5ff1d930db979bfbfcffeb7f311a57068f435e14e4f0548b3a4fc",
+          "copied_from": "docs/licenses/ppsspp-2.0/ext/OpenXR-SDK/COPYING.adoc",
+          "source_url": "https://github.com/KhronosGroup/OpenXR-SDK/blob/be392bf6949adeeabad5082aa79d12aacbda781f/COPYING.adoc",
+          "scope": "complete file"
+        },
+        {
+          "path": "v2.0-ext-aemu_postoffice-ext-tinyalloc-master-LICENSE.txt",
+          "sha256": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1",
+          "copied_from": "docs/licenses/ppsspp-2.0/ext/aemu_postoffice/ext/tinyalloc-master/LICENSE",
+          "source_url": "https://github.com/Kethen/aemu_postoffice/blob/5605688fa5b5c8d44934b726a01e0a4cb938bb50/ext/tinyalloc-master/LICENSE",
+          "scope": "complete file"
+        },
+        {
+          "path": "v2.0-ext-libchdr-LICENSE.txt",
+          "sha256": "e3989a7aee74a91b8cdbdfe204a6b8d03288863ec7533a21c51f1a987ba73539",
+          "copied_from": "docs/licenses/ppsspp-2.0/ext/libchdr/LICENSE.txt",
+          "source_url": "https://github.com/rtissera/libchdr/blob/47d794151b2b64f6aba60304e6480f4f5a2bc24b/LICENSE.txt",
+          "scope": "complete file"
+        },
+        {
+          "path": "v2.0-ext-libchdr-deps-lzma-26.02-LICENSE.txt",
+          "sha256": "06721414a6decad6d6677feb470f01f47126e154d895d85bc1e17628697715e5",
+          "copied_from": "docs/licenses/ppsspp-2.0/ext/libchdr/deps/lzma-26.02/LICENSE",
+          "source_url": "https://github.com/rtissera/libchdr/blob/47d794151b2b64f6aba60304e6480f4f5a2bc24b/deps/lzma-26.02/LICENSE",
+          "scope": "complete file"
+        },
+        {
+          "path": "v2.0-ext-miniupnp-LICENSE.txt",
+          "sha256": "7480ae23b082c05ad9823896163d78f3a96f1beadce51f29c96cf898545c27e5",
+          "copied_from": "docs/licenses/ppsspp-2.0/ext/miniupnp/LICENSE",
+          "source_url": "https://github.com/miniupnp/miniupnp/blob/27d13ca9beeb5541f5fbf11959dced03dac39972/LICENSE",
+          "scope": "complete file"
+        },
+        {
+          "path": "v2.0-ext-rcheevos-LICENSE.txt",
+          "sha256": "bf820c034966a3b6be050bb85f94ec841a0b972bd5d477e362337d0574b5c219",
+          "copied_from": "docs/licenses/ppsspp-2.0/ext/rcheevos/LICENSE",
+          "source_url": "https://github.com/RetroAchievements/rcheevos/blob/eea6461f172d37d36b0d56568f13a505e0a9fd86/LICENSE",
+          "scope": "complete file"
+        },
+        {
+          "path": "v2.0-ext-zstd-COPYING.txt",
+          "sha256": "f9c375a1be4a41f7b70301dd83c91cb89e41567478859b77eef375a52d782505",
+          "copied_from": "docs/licenses/ppsspp-2.0/ext/zstd/COPYING",
+          "source_url": "https://github.com/facebook/zstd/blob/916e8e70b33317d469a41ee837e47317807815c8/COPYING",
+          "scope": "complete file"
+        },
+        {
+          "path": "v2.0-ext-zstd-LICENSE.txt",
+          "sha256": "7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8",
+          "copied_from": "docs/licenses/ppsspp-2.0/ext/zstd/LICENSE",
+          "source_url": "https://github.com/facebook/zstd/blob/916e8e70b33317d469a41ee837e47317807815c8/LICENSE",
+          "scope": "complete file"
+        },
+        {
+          "path": "v2.0-ext-lua-lua.h.NOTICE.txt",
+          "sha256": "20584b66351c900fd72b27ae60cabdd23d5ad547a3de8d909da35fac46e81bd6",
+          "copied_from": "docs/licenses/ppsspp-2.0/ext/lua/lua.h.NOTICE.txt",
+          "source_url": "https://github.com/hrydgard/ppsspp-lua/blob/7648485f14e8e5ee45e8e39b1eb4d3206dbd405a/lua.h",
+          "scope": "copyright and permission notice, bytes 14677..15938 inclusive"
+        },
+        {
+          "path": "v2.0-libretro-libretro-common-include-libretro.h.NOTICE.txt",
+          "sha256": "afb0d152bb4fef973a365ac8bc3d2045dd02734eec128b03f4b2ebcbdd42c06e",
+          "copied_from": "docs/licenses/ppsspp-2.0/libretro/libretro-common/include/libretro.h.NOTICE.txt",
+          "source_url": "https://github.com/libretro/libretro-common/blob/4ed412f88fedd38750c898f75178b4f7d15274fb/include/libretro.h",
+          "scope": "copyright and permission notice, bytes 0..1433 inclusive"
+        }
+      ]
+    },
+    {
+      "component": "Dear ImGui 1.92.9b in PPSSPP 2.0",
+      "revision": "f1cc2ae15e53a861a874c3034aae6798fde194ab",
+      "scope": "Reference for the version declared by ext/imgui/imgui.cpp at the PPSSPP pin. No byte identity claim for the vendored code.",
+      "files": [
+        {
+          "path": "v2.0-Dear-ImGui-LICENSE.txt",
+          "sha256": "173506a2d6f7fb67990d257fb2507f188690eca39060c39469ae7bef43aae2a3",
+          "source_url": "https://github.com/ocornut/imgui/blob/f1cc2ae15e53a861a874c3034aae6798fde194ab/LICENSE.txt"
+        }
+      ]
     }
-  ]
+  ],
+  "also_verified_at_2_0": [
+    {
+      "path": "cityhash-COPYING.txt",
+      "sha256": "3ed00dd93c75655599456c83cba2f69c6824fd53f24fc24206ba27b65057709d",
+      "upstream_path": "ext/cityhash/COPYING",
+      "source_url": "https://github.com/hrydgard/ppsspp/blob/30ac244e064748164c2ea4a135a597761aa1ab63/ext/cityhash/COPYING",
+      "source_blob_sha": "bf15194dd5a08b1a9bdac71ae19a3271d600089e",
+      "source_revision": "30ac244e064748164c2ea4a135a597761aa1ab63",
+      "scope": "Complete upstream notice. Source reference only. Component use depends on the build."
+    },
+    {
+      "path": "FFmpeg-COPYING.LGPLv2.1.txt",
+      "sha256": "b634ab5640e258563c536e658cad87080553df6f34f62269a21d554844e58bfe",
+      "upstream_path": "ext/ffmpeg/COPYING.LGPLv2.1",
+      "source_url": "https://github.com/hrydgard/ppsspp/blob/30ac244e064748164c2ea4a135a597761aa1ab63/ext/ffmpeg/COPYING.LGPLv2.1",
+      "source_blob_sha": "58af0d3787aec7d6f8d833535d64879156e7ec23",
+      "source_revision": "30ac244e064748164c2ea4a135a597761aa1ab63",
+      "scope": "Complete upstream notice. Source reference only. Component use depends on the build."
+    },
+    {
+      "path": "FFmpeg-LICENSE.md",
+      "sha256": "2e06d5375e3ec10363d38f4ba0680d311ff4f2024ee7f9ddb1c7a2e2bb8a5585",
+      "upstream_path": "ext/ffmpeg/LICENSE.md",
+      "source_url": "https://github.com/hrydgard/ppsspp/blob/30ac244e064748164c2ea4a135a597761aa1ab63/ext/ffmpeg/LICENSE.md",
+      "source_blob_sha": "0c53d0f5a9a71b0e85e5192bd6d6d513881455d5",
+      "source_revision": "30ac244e064748164c2ea4a135a597761aa1ab63",
+      "scope": "Complete upstream notice. Source reference only. Component use depends on the build."
+    },
+    {
+      "path": "gason-LICENSE.txt",
+      "sha256": "a9a5c0646d67d9cc2596fab2ee1cac35bdcd4057d9dea7745425bd3cfcab40f0",
+      "upstream_path": "ext/gason/LICENSE",
+      "source_url": "https://github.com/hrydgard/ppsspp/blob/30ac244e064748164c2ea4a135a597761aa1ab63/ext/gason/LICENSE",
+      "source_blob_sha": "0c4133a47ed3866e2ef3f2fbb682c8901338f232",
+      "source_revision": "30ac244e064748164c2ea4a135a597761aa1ab63",
+      "scope": "Complete upstream notice. Source reference only. Component use depends on the build."
+    },
+    {
+      "path": "snappy-AUTHORS.txt",
+      "sha256": "710c0a3a4681c8c40f5a59eb794f61093fa142935c647c92f46ea595f0591833",
+      "upstream_path": "ext/snappy/AUTHORS",
+      "source_url": "https://github.com/hrydgard/ppsspp/blob/30ac244e064748164c2ea4a135a597761aa1ab63/ext/snappy/AUTHORS",
+      "source_blob_sha": "4858b377c74b1de6389be2f57e768310a162f5bb",
+      "source_revision": "30ac244e064748164c2ea4a135a597761aa1ab63",
+      "scope": "Complete upstream notice. Source reference only. Component use depends on the build."
+    },
+    {
+      "path": "snappy-COPYING.txt",
+      "sha256": "5221a36a801b981fbdfda7b87db64cff231a3b88223a066c325411b539df796f",
+      "upstream_path": "ext/snappy/COPYING",
+      "source_url": "https://github.com/hrydgard/ppsspp/blob/30ac244e064748164c2ea4a135a597761aa1ab63/ext/snappy/COPYING",
+      "source_blob_sha": "8d6bd9fed4e437af46e342ff161cb2bc11fa0c61",
+      "source_revision": "30ac244e064748164c2ea4a135a597761aa1ab63",
+      "scope": "Complete upstream notice. Source reference only. Component use depends on the build."
+    },
+    {
+      "path": "udis86-LICENSE.txt",
+      "sha256": "1070640aab24327354da44507627d1db6c67482a6facc8375a758796a05e3dff",
+      "upstream_path": "ext/udis86/LICENSE",
+      "source_url": "https://github.com/hrydgard/ppsspp/blob/30ac244e064748164c2ea4a135a597761aa1ab63/ext/udis86/LICENSE",
+      "source_blob_sha": "580f35987f661f49431120ffaa66ab7448ef79b9",
+      "source_revision": "30ac244e064748164c2ea4a135a597761aa1ab63",
+      "scope": "Complete upstream notice. Source reference only. Component use depends on the build."
+    },
+    {
+      "path": "OpenXR-LICENSE.txt",
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "copied_from": "docs/licenses/ppsspp-2.0/ext/OpenXR-SDK/LICENSE",
+      "source_url": "https://github.com/KhronosGroup/OpenXR-SDK/blob/be392bf6949adeeabad5082aa79d12aacbda781f/LICENSE",
+      "scope": "complete file"
+    },
+    {
+      "path": "OpenXR-LICENSE.txt",
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "copied_from": "docs/licenses/ppsspp-2.0/ext/SPIRV-Cross/LICENSE",
+      "source_url": "https://github.com/KhronosGroup/SPIRV-Cross/blob/f11ba9f0b21ba8fc15153d50a2a1ae31ab1cf8f7/LICENSE",
+      "scope": "complete file"
+    },
+    {
+      "path": "aemu-postoffice-LICENSE.txt",
+      "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
+      "copied_from": "docs/licenses/ppsspp-2.0/ext/aemu_postoffice/LICENSE",
+      "source_url": "https://github.com/Kethen/aemu_postoffice/blob/5605688fa5b5c8d44934b726a01e0a4cb938bb50/LICENSE",
+      "scope": "complete file"
+    },
+    {
+      "path": "armips-LICENSE.txt",
+      "sha256": "791ff46884cdf62188f17cabf0f099b462e92ec68986033bab243b26573b7573",
+      "copied_from": "docs/licenses/ppsspp-2.0/ext/armips/LICENSE.txt",
+      "source_url": "https://github.com/Kingcom/armips/blob/62adab4ef30da765f5cf22a451eb08a59c54dc8b/LICENSE.txt",
+      "scope": "complete file"
+    },
+    {
+      "path": "cpu_features-LICENSE.txt",
+      "sha256": "af272c1b4dd08dd61d43e001d3134119d03ca7a2b057a64f7355fdf27fbea3dd",
+      "copied_from": "docs/licenses/ppsspp-2.0/ext/cpu_features/LICENSE",
+      "source_url": "https://github.com/google/cpu_features/blob/fd4ffc1632db7b4e763bd28ffa6fc9d761cf3587/LICENSE",
+      "scope": "complete file"
+    },
+    {
+      "path": "glslang-LICENSE.txt",
+      "sha256": "adb783e734e906d1f46db5df29991dbde84bdb0ceab502ac2febb44fe3c2b5f4",
+      "copied_from": "docs/licenses/ppsspp-2.0/ext/glslang/LICENSE.txt",
+      "source_url": "https://github.com/hrydgard/glslang/blob/50e0708ec3a5c16020c4f845c654b80b8edb80bd/LICENSE.txt",
+      "scope": "complete file"
+    },
+    {
+      "path": "rapidjson-LICENSE.txt",
+      "sha256": "a140e5d46fe734a1c78f1a3c3ef207871dd75648be71fdda8e309b23ab8b1f32",
+      "copied_from": "docs/licenses/ppsspp-2.0/ext/rapidjson/license.txt",
+      "source_url": "https://github.com/Tencent/rapidjson/blob/73063f5002612c6bf64fe24f851cd5cc0d83eef9/license.txt",
+      "scope": "complete file"
+    }
+  ],
+  "scope_2_0": "The original Build 497 records remain historical. New entries cover selected files at v2.0 and in its pinned submodules. Byte-identical files already listed above are reused. Inclusion in this reference set does not establish linkage."
 }

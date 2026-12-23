@@ -1,7 +1,9 @@
 # RewindBox — component rules
 
-Read only the sections relevant to the current task, together with the latest
-source and receipts linked from [AGENTS.md](../AGENTS.md). These are retained
+> **Règle active (6 décembre 2026).** Appliquer [AGENTS.md §6](../AGENTS.md#6-optimisations-directes--preuve-sur-appareil) : optimisations directes à partir des moteurs actuels et des nouveaux journaux physiques, sans réutiliser les anciens résultats de recherche. Les tests de justesse et reçus de livraison restent indépendants.
+
+Read only the section relevant to the current task, together with the latest
+source and receipts linked from the [current dashboard](AI_TASK_BOARD.md). For navigation see [README](README.md). These are retained
 engineering constraints, not new build/publication permissions. The complete
 pre-cleanup record is preserved in [history](history/README.md).
 
@@ -41,6 +43,19 @@ pre-cleanup record is preserved in [history](history/README.md).
   the second Flutter engine's logo-only external display. App version comes
   from `pubspec.yaml`; app and extension versions must agree.
 
+## S2Arm
+
+- Priorité : contre-expertise de régression des lots 0790–0825 avant toute nouvelle optimisation de performance. Isoler les changements de MetalFX/cadence (0798–0807), échelle (0811–0812), attentes CPU (0813–0815), purge UMA (0814), profondeur (0816), PSO/uploads (0818–0819), cache shaders (0821) et synchronisation (0823). Ce sont des suspects, pas des régressions prouvées. Comparer à configuration et qualité identiques ; conserver les correctifs de justesse et rendre les candidats incertains réversibles, sans rollback global aveugle.
+
+Use 1× as the reference for internal rendering. S2Arm may apply the same scale
+to width and height, from 0.75× to 1× inclusive, when an on-device comparison
+shows a benefit in frame pacing, sustained performance or energy use. Prefer
+the highest scale that delivers the measured benefit.
+Keep output resolution, textures, shadows, effects, emulation speed and audio
+quality intact. This allowance applies only to the internal render resolution.
+Follow the [S2Arm comparison protocol](s2arm-benchmark-protocol.md#échelle-de-rendu-interne)
+to distinguish the benefit of rendering fewer pixels from engine improvements.
+
 ## MeloNX
 
 - Keep the embedded Switch engine. Runtime readiness, the native report and
@@ -74,11 +89,13 @@ pre-cleanup record is preserved in [history](history/README.md).
   negative hot-path timings. Read the
   [descriptor/cache investigation](melonx-descriptor-cache-2026-10-29.md).
 
-Current evidence: [guard crash and completed source work](melonx-build603-guard-crash-2026-10-30.md),
+Historical background: [guard crash and completed source work](melonx-build603-guard-crash-2026-10-30.md),
 [launch investigation](melonx-hogwarts-launch-2026-10-30.md),
 [steady-state work](melonx-steady-state-2026-10-29.md),
 [owned-session design](melonx-native-session-2026-10-20.md).
 The older design's “not packaged yet” status is historical, not current readiness.
+Consult the [preserved MeloNX findings](https://github.com/TarbleFR/RewindBox/blob/1a734455b8162ed70c7cf8e7a7fc76f85e5af69e/docs/AI_TASK_BOARD.md#melonx-fps-memory-black-launch-and-artifacts--existing-owner)
+for prior reasoning, then verify the current Core and delivery status.
 
 ## RPCS3
 
@@ -99,6 +116,13 @@ The older design's “not packaged yet” status is historical, not current read
   evidence and an applicable maintainer decision authorize a change. Do not
   restore the God of War III 30-FPS cap; its profile uses `Auto`, with explicit
   per-game user choices applied last. A VBlank change is not an established fix.
+- Since Core 939 the iOS default Shader Mode is the Async Recompiler
+  (`REWINDBOX_ASYNC_SHADERS_939`; maintainer decision of 15 November 2026, « Le
+  Mode asynchrone pour tous les jeux le nécessitant ! », on the IPA 745 evidence:
+  every Black Ops II frame over 100 ms was a first pipeline build). A title's
+  RPCS3 database Shader Mode and the user's per-game choice still apply over
+  it; the global value migrates once (marker beside config.yml), so a later
+  global choice stays. Do not make the shader interpreter a default.
 - Use existing `RPCS3-diagnostic.log` and `RPCS3-performance.log` counters for
   title-lever decisions; do not add diagnostics for that tuning exercise.
   Keep player settings minimal: optimizations belong in the Core/title profile,
@@ -134,12 +158,14 @@ its matching Core record. Enabled/Disabled remain unchanged. First-use SPU/PPU
 compilation and Metal pipeline bursts are not automatically lever failures:
 compare a second launch of the same mode using cache-hit and stall counters.
 
-Read [latest Core verification](rpcs3-device601-core-2026-10-30.md),
+Read [historical Core verification](rpcs3-device601-core-2026-10-30.md),
 [open issues](rpcs3-open-issues-2026-10-30.md),
 [device601 source follow-up](rpcs3-device601-followup-2026-10-30.md),
 [prior runtime log analysis](rpcs3-runtime-log-followup-2026-10-29.md) and
 [title-lever background](rpcs3-cell575.md). BO2/GOW3/AC physical recovery must
 be established from device evidence, not the source or compilation alone.
+The [preserved RPCS3 task](https://github.com/TarbleFR/RewindBox/blob/1a734455b8162ed70c7cf8e7a7fc76f85e5af69e/docs/AI_TASK_BOARD.md#rpcs3-fps-stability-and-audio--main-claude-code)
+records its then-current Core and next work; the dated documents above are background.
 
 ## Dolphin, NeoSwap and retired ports
 
@@ -149,8 +175,8 @@ be established from device evidence, not the source or compilation alone.
   support through the actual app bridge or a working online race.
 - Retro Rewind assets are not bundled or rehosted. Official-CDN download needs
   the recorded written permission; otherwise preserve player import. Wiimmfi
-  uses a player-patched image. See the
-  [Dolphin online audit](dolphin-retro-rewind-online-audit-2026-10-20.md).
+  integration was removed from DolphiniOS on 10 December 2026 (historical
+  [Dolphin online audit](dolphin-retro-rewind-online-audit-2026-10-20.md)).
 - NeoSwap remains bounded by actual free system memory and its admission policy;
   it is not extra physical RAM. Prepared, assigned, donated and footprint
   counters are distinct. Do not migrate already-published FILE objects or

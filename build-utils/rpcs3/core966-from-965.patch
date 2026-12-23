@@ -1,0 +1,566 @@
+diff --git a/rpcs3/Emu/Memory/vm.cpp b/rpcs3/Emu/Memory/vm.cpp
+index 8e73d55..f9b57d9 100644
+--- a/rpcs3/Emu/Memory/vm.cpp
++++ b/rpcs3/Emu/Memory/vm.cpp
+@@ -615,7 +615,11 @@ namespace vm
+ 				}
+ 			} ppu_park{cpu, wait_entry_tsc};
+ 			const bool ios_event_wait = rpcs3::ios::thermal::event_waits();
+-			static const u64 ios_spin_ticks = utils::get_tsc_freq() * 67 * 100 / 1'000'000'000;
++			// REWINDBOX_PASSIVE_WFE_WINDOW_966: with clock-gated hardware WFE active (~1.33 us/turn),
++			// extend the pre-futex WFE window from 6.7 us to 20 us (~15 WFE turns) so PPU threads catch
++			// E-core SPU writer_lock releases (typically 8-18 us) without falling into 50 us ulock_wait
++			// kernel sleeps (Seg 3 WAITPROF527: 1,400-1,884 vm_range_episode / 122-292 ms per 5 s).
++			static const u64 ios_spin_ticks = utils::get_tsc_freq() * 20 / 1'000'000;
+ 			u64 ios_spin_until = 0;
+ 			u64 ios_wfe_turns = 0;
+ #endif
+diff --git a/rpcs3/Emu/RSX/Common/texture_cache.h b/rpcs3/Emu/RSX/Common/texture_cache.h
+index 4dd659b..9636997 100644
+--- a/rpcs3/Emu/RSX/Common/texture_cache.h
++++ b/rpcs3/Emu/RSX/Common/texture_cache.h
+@@ -1571,7 +1571,11 @@ namespace rsx
+ 			if (!region.is_locked() || region.can_be_reused())
+ 			{
+ 				// New region, we must prepare it
++#ifdef RPCS3_IOS
++				region.reset_framebuffer_storage(rsx_range); // REWINDBOX_TEXMEMO_FBO_RESET_966
++#else
+ 				region.reset(rsx_range);
++#endif
+ 				no_access_range = region.get_min_max(no_access_range, rsx::section_bounds::locked_range);
+ 				region.set_context(texture_upload_context::framebuffer_storage);
+ 				region.set_image_type(rsx::texture_dimension_extended::texture_dimension_2d);
+diff --git a/rpcs3/Emu/RSX/Common/texture_cache_utils.h b/rpcs3/Emu/RSX/Common/texture_cache_utils.h
+index ce1abb3..5de4a43 100644
+--- a/rpcs3/Emu/RSX/Common/texture_cache_utils.h
++++ b/rpcs3/Emu/RSX/Common/texture_cache_utils.h
+@@ -1251,6 +1251,7 @@ namespace rsx
+ 		bool speculatively_flushed = false;
+ #ifdef RPCS3_IOS
+ 		bool deferred_commit = false; // CELL560_DEFERRED_COMMIT: synchronized bytes owed to guest memory
++		bool ios_reset_as_fbo = false; // REWINDBOX_TEXMEMO_FBO_RESET_966: scoped reset() target context
+ #endif
+ 
+ 		rsx::memory_read_flags readback_behaviour = rsx::memory_read_flags::flush_once;
+@@ -1317,8 +1318,15 @@ namespace rsx
+ 			AUDIT(memory_range.valid());
+ 			AUDIT(!is_locked());
+ #ifdef RPCS3_IOS
+-			// REWINDBOX_TEXTURE_LOOKUP_MEMO_660: new range and fields; the context becomes shader_read.
+-			rpcs3::ios::texture_lookup_memo::section_changed(false);
++			// REWINDBOX_TEXTURE_LOOKUP_MEMO_660 + REWINDBOX_TEXMEMO_FBO_RESET_966:
++			// When resetting an empty or already uncompressed framebuffer_storage slot directly into
++			// framebuffer_storage (lock_memory_region_impl), bump only all_generation (not local_generation)
++			// so uncompressed local texture lookups keep their TEXMEMO660 entries intact.
++			const bool target_fbo = std::exchange(ios_reset_as_fbo, false);
++			const bool fb_only_reset = target_fbo &&
++				(!valid_range() || (context == rsx::texture_upload_context::framebuffer_storage &&
++					!rpcs3::ios::texture_lookup_memo::is_compressed_gcm_format(gcm_format)));
++			rpcs3::ios::texture_lookup_memo::section_changed(fb_only_reset);
+ #endif
+ 
+ 			// Destroy if necessary
+@@ -1364,7 +1372,11 @@ namespace rsx
+ 
+ 			readback_behaviour = rsx::memory_read_flags::flush_once;
+ 			view_flags = rsx::component_order::default_;
++#ifdef RPCS3_IOS
++			context = target_fbo ? rsx::texture_upload_context::framebuffer_storage : rsx::texture_upload_context::shader_read;
++#else
+ 			context = rsx::texture_upload_context::shader_read;
++#endif
+ 			image_type = rsx::texture_dimension_extended::texture_dimension_2d;
+ 
+ 			flush_exclusions.clear();
+@@ -1376,6 +1388,18 @@ namespace rsx
+ 			notify_range_valid();
+ 		}
+ 
++#ifdef RPCS3_IOS
++		// REWINDBOX_TEXMEMO_FBO_RESET_966: reset directly into framebuffer_storage so lock_memory_region_impl
++		// avoids 3-4 spurious TEXMEMO660 local_generation wipes per FBO section reset while keeping reset()'s
++		// exact signature and full invalidation semantics whenever an existing non-FBO/compressed slot is reused.
++		void reset_framebuffer_storage(const address_range32& memory_range)
++		{
++			ios_reset_as_fbo = true;
++			reset(memory_range);
++			ios_reset_as_fbo = false;
++		}
++#endif
++
+ 		void create_dma_only(u16 width, u16 height, u32 pitch)
+ 		{
+ #ifdef RPCS3_IOS
+diff --git a/rpcs3/Emu/RSX/Host/MM.cpp b/rpcs3/Emu/RSX/Host/MM.cpp
+index 2533f93..e5481f0 100644
+--- a/rpcs3/Emu/RSX/Host/MM.cpp
++++ b/rpcs3/Emu/RSX/Host/MM.cpp
+@@ -9,11 +9,18 @@
+ #include <Emu/system_config.h>
+ #include <Utilities/address_range.h>
+ #include <Utilities/mutex.h>
++#include <atomic>
+ 
+ namespace rsx
+ {
+ 	rsx::simple_array<MM_block> g_deferred_mprotect_queue;
+ 	shared_mutex g_mprotect_queue_lock;
++#ifdef RPCS3_IOS
++	// REWINDBOX_MM_FLUSH_LOCKFREE_966: updated under g_mprotect_queue_lock with release ordering so
++	// hot empty mm_flush() calls (e.g. 100k+/5s nv4097 semaphore releases under iOS hash protection)
++	// return lock-free without acquiring shared_mutex g_mprotect_queue_lock.
++	std::atomic<u32> g_deferred_mprotect_count{0};
++#endif
+ 
+ 	void mm_sanitize_queue_internal()
+ 	{
+@@ -28,6 +35,9 @@ namespace rsx
+ 			g_deferred_mprotect_queue[w++] = block;
+ 		}
+ 		g_deferred_mprotect_queue.resize(w);
++#ifdef RPCS3_IOS
++		g_deferred_mprotect_count.store(w, std::memory_order_release);
++#endif
+ 	}
+ 
+ 	void mm_flush_mprotect_queue_internal(u32 count)
+@@ -47,6 +57,9 @@ namespace rsx
+ 		if (!remaining)
+ 		{
+ 			g_deferred_mprotect_queue.clear();
++#ifdef RPCS3_IOS
++			g_deferred_mprotect_count.store(0u, std::memory_order_release);
++#endif
+ 			return;
+ 		}
+ 
+@@ -122,6 +135,9 @@ namespace rsx
+ 		}
+ 
+ 		g_deferred_mprotect_queue.push_back({ range, prot, rsx::get_shared_tag() });
++#ifdef RPCS3_IOS
++		g_deferred_mprotect_count.store(g_deferred_mprotect_queue.size(), std::memory_order_release);
++#endif
+ 	}
+ 
+ 	void mm_protect(void* ptr, u64 length, utils::protection prot)
+@@ -171,12 +187,24 @@ namespace rsx
+ 
+ 	void mm_flush()
+ 	{
++#ifdef RPCS3_IOS
++		if (g_deferred_mprotect_count.load(std::memory_order_acquire) == 0u) [[likely]]
++		{
++			return;
++		}
++#endif
+ 		std::lock_guard lock(g_mprotect_queue_lock);
+ 		mm_flush_mprotect_queue_internal(g_deferred_mprotect_queue.size());
+ 	}
+ 
+ 	void mm_flush(u32 vm_address)
+ 	{
++#ifdef RPCS3_IOS
++		if (g_deferred_mprotect_count.load(std::memory_order_acquire) == 0u) [[likely]]
++		{
++			return;
++		}
++#endif
+ 		std::lock_guard lock(g_mprotect_queue_lock);
+ 		if (g_deferred_mprotect_queue.empty())
+ 		{
+@@ -192,6 +220,12 @@ namespace rsx
+ 
+ 	void mm_flush(const rsx::simple_array<utils::address_range64>& ranges)
+ 	{
++#ifdef RPCS3_IOS
++		if (ranges.empty() || g_deferred_mprotect_count.load(std::memory_order_acquire) == 0u) [[likely]]
++		{
++			return;
++		}
++#endif
+ 		std::lock_guard lock(g_mprotect_queue_lock);
+ 		if (g_deferred_mprotect_queue.empty() || ranges.empty())
+ 		{
+@@ -207,6 +241,12 @@ namespace rsx
+ 
+ 	void mm_flush_lazy()
+ 	{
++#ifdef RPCS3_IOS
++		if (g_deferred_mprotect_count.load(std::memory_order_acquire) == 0u) [[likely]]
++		{
++			return;
++		}
++#endif
+ 		if (!g_cfg.video.multithreaded_rsx)
+ 		{
+ 			mm_flush();
+@@ -225,6 +265,12 @@ namespace rsx
+ 
+ 	void mm_flush_partial(u64 last_tag)
+ 	{
++#ifdef RPCS3_IOS
++		if (g_deferred_mprotect_count.load(std::memory_order_acquire) == 0u) [[likely]]
++		{
++			return;
++		}
++#endif
+ 		std::lock_guard lock(g_mprotect_queue_lock);
+ 
+ 		u32 count = 0;
+diff --git a/rpcs3/Emu/RSX/RSXZCULL.cpp b/rpcs3/Emu/RSX/RSXZCULL.cpp
+index c0b11c6..b456d98 100644
+--- a/rpcs3/Emu/RSX/RSXZCULL.cpp
++++ b/rpcs3/Emu/RSX/RSXZCULL.cpp
+@@ -688,31 +688,81 @@ namespace rsx
+ #endif
+ 
+ 					// Schedule a queue flush if needed
+-					if (!g_cfg.video.relaxed_zcull_sync && m_critical_reports_in_flight &&
+-						front.query && front.query->num_draws && front.query->sync_tag > m_sync_tag)
+-					{
+ #ifdef RPCS3_IOS
+-						// REWINDBOX_ZCULL_SUBMITTED_POLL_965: if an early/boundary/regular flush already submitted
+-						// front.query to the GPU, advance m_sync_tag immediately and fall through to poll/retire
+-						// ready queries instead of stalling background retirement behind critical_age.
+-						if (ios_open_cb_serial(front.query) == 0u)
++					if (!g_cfg.video.relaxed_zcull_sync && m_critical_reports_in_flight)
++					{
++						const bool front_unsubmitted_before = front.query && front.query->num_draws &&
++							front.query->sync_tag > m_sync_tag && ios_open_cb_serial(front.query) != 0u;
++						if (front.query && front.query->num_draws && front.query->sync_tag > m_sync_tag &&
++							!front_unsubmitted_before)
+ 						{
++							// REWINDBOX_ZCULL_SUBMITTED_POLL_965: if an early/boundary/regular flush already submitted
++							// front.query to the GPU, advance m_sync_tag immediately and fall through to poll/retire
++							// ready queries instead of stalling background retirement behind critical_age.
+ 							m_sync_tag = std::max(m_sync_tag, front.query->sync_tag);
+ 						}
+-						else
++
++						// REWINDBOX_ZCULL_UNSUBMITTED_TAIL_966: an already-submitted front.query waiting on the GPU
++						// must not starve newer critical queries sitting unsubmitted in the open command buffer.
++						// Scan forward (bounded) for the oldest unsubmitted query with draws in the open CB; once
++						// its age passes pass-aware critical_age, hint the newest unsubmitted query in that same
++						// open CB so one submission flushes the entire pending batch without premature pass splits.
++						rsx::reports::occlusion_query_info* oldest_open = nullptr;
++						rsx::reports::occlusion_query_info* newest_open = nullptr;
++						u64 open_serial = 0u;
++						u32 scanned = 0u;
++						for (auto& w : m_pending_writes)
+ 						{
+-							const auto elapsed = m_tsc - front.query->timestamp;
++							if (!w.sink || ++scanned > 64u)
++							{
++								break;
++							}
++							if (!w.query || !w.query->num_draws || w.query->sync_tag <= m_sync_tag)
++							{
++								continue;
++							}
++							const u64 serial = ios_open_cb_serial(w.query);
++							if (!serial)
++							{
++								if (!oldest_open)
++								{
++									m_sync_tag = std::max(m_sync_tag, w.query->sync_tag);
++								}
++								continue;
++							}
++							if (!oldest_open)
++							{
++								oldest_open = w.query;
++								open_serial = serial;
++							}
++							if (serial == open_serial)
++							{
++								newest_open = w.query;
++							}
++						}
++
++						if (oldest_open)
++						{
++							const u64 elapsed = (m_tsc > oldest_open->timestamp) ? (m_tsc - oldest_open->timestamp) : 0ull;
+ 							// REWINDBOX_ZCULL_CRITICAL_AGE_953: pass-aware EDGE-safe pacing (200 us closed, 2000 us open).
+ 							if (rpcs3::ios::zcull_policy_953::should_critical_age_hint(elapsed, ios_is_renderpass_open()))
+ 							{
++								auto* target_query = newest_open ? newest_open : oldest_open;
+ 								rpcs3::ios::rsx_sync::zcull_hint_site = rpcs3::ios::rsx_sync::hint_critical_age; // REWINDBOX_ZCULL_HINT_SITES_659
+-								ptimer->sync_hint(FIFO::interrupt_hint::zcull_sync, { .query = front.query });
+-								ensure(front.query->sync_tag <= m_sync_tag);
++								ptimer->sync_hint(FIFO::interrupt_hint::zcull_sync, { .query = target_query });
++								ensure(target_query->sync_tag <= m_sync_tag);
+ 							}
++						}
+ 
++						if (front_unsubmitted_before)
++						{
+ 							return;
+ 						}
++					}
+ #else
++					if (!g_cfg.video.relaxed_zcull_sync && m_critical_reports_in_flight &&
++						front.query && front.query->num_draws && front.query->sync_tag > m_sync_tag)
++					{
+ 						const auto elapsed = m_tsc - front.query->timestamp;
+ 						if (elapsed > max_zcull_delay_us)
+ 						{
+@@ -721,8 +771,8 @@ namespace rsx
+ 						}
+ 
+ 						return;
+-#endif
+ 					}
++#endif
+ 				}
+ 			}
+ 
+diff --git a/rpcs3/Emu/RSX/VK/VKDraw.cpp b/rpcs3/Emu/RSX/VK/VKDraw.cpp
+index 8b23bc7..49cc24c 100644
+--- a/rpcs3/Emu/RSX/VK/VKDraw.cpp
++++ b/rpcs3/Emu/RSX/VK/VKDraw.cpp
+@@ -1890,6 +1890,22 @@ void VKGSRender::end()
+ 	bool defer_zeta_cyclic_barrier = false;
+ 	if (auto ds = std::get<1>(m_rtts.m_bound_depth_stencil))
+ 	{
++#ifdef RPCS3_IOS
++		// REWINDBOX_MERGE_ZETA_FALLOUT_BARRIER_966: when a non-cyclic draw is about to restore
++		// DEPTH_STENCIL_ATTACHMENT_OPTIMAL (not deferred), fold the cyclic fall-out WAR barrier and
++		// layout transition into one vkCmdPipelineBarrier instead of emitting GENERAL->GENERAL
++		// followed immediately by GENERAL->DEPTH_STENCIL_ATTACHMENT_OPTIMAL.
++		if (ds->value &&
++			m_graphics_state.test(rsx::zeta_address_cyclic_barrier) &&
++			!m_graphics_state.test(rsx::zeta_address_is_cyclic) &&
++			ds->current_layout == VK_IMAGE_LAYOUT_GENERAL &&
++			!((!m_framebuffer_layout.zeta_write_enabled || ds->rewindbox_stencil_only_write_962()) && ds->is_cyclic_read_only()))
++		{
++			ds->change_layout(*m_current_command_buffer, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
++			ds->reset_surface_counters();
++			invalidate_render_pass();
++		}
++#endif
+ 		ds->write_barrier(*m_current_command_buffer);
+ 
+ 		if (m_graphics_state.test(rsx::zeta_address_cyclic_barrier) &&
+diff --git a/rpcs3/Emu/RSX/VK/VKGSRender.cpp b/rpcs3/Emu/RSX/VK/VKGSRender.cpp
+index 4dcf572..0cc78d7 100644
+--- a/rpcs3/Emu/RSX/VK/VKGSRender.cpp
++++ b/rpcs3/Emu/RSX/VK/VKGSRender.cpp
+@@ -3127,21 +3127,11 @@ void VKGSRender::ios_early_submit()
+ 		return;
+ 	}
+ 
+-	if (++m_ios_draws_since_submit < early::min_draws)
+-	{
+-		return;
+-	}
+-
+-	// A submission in progress, an offloader fault or uninterruptible recording keep the current boundaries.
+-	if ((m_queue_status & flush_queue_state::flushing) || (m_queue_status & flush_queue_state::deadlock) ||
+-		vk::is_uninterruptible())
+-	{
+-		return;
+-	}
++	const u32 draws_since_submit = ++m_ios_draws_since_submit;
+ 
+ 	// REWINDBOX_ZCULL_EDGE_FLUSH_954: an EDGE-safe ZCULL boundary submit never splits an open render pass;
+-	// if no clean pass boundary arrives within max_deferred_draws, disarm it so CELL561/659 early_submit and
+-	// watched ZCULL are never starved inside long open passes.
++	// track its deferral window even below early::min_draws so it disarms cleanly after max_deferred_draws
++	// without starving CELL561/659 early_submit or watched ZCULL inside long open passes.
+ 	if (m_ios_early_armed_edge && m_ios_early_armed_draws)
+ 	{
+ 		if (++m_ios_early_armed_draws > rpcs3::ios::zcull_edge_flush954::max_deferred_draws)
+@@ -3154,6 +3144,19 @@ void VKGSRender::ios_early_submit()
+ 			return;
+ 		}
+ 	}
++
++	if (draws_since_submit < early::min_draws)
++	{
++		return;
++	}
++
++	// A submission in progress, an offloader fault or uninterruptible recording keep the current boundaries.
++	if ((m_queue_status & flush_queue_state::flushing) || (m_queue_status & flush_queue_state::deadlock) ||
++		vk::is_uninterruptible())
++	{
++		return;
++	}
++
+ 	// REWINDBOX_EARLY_SUBMIT_BOUNDARY_659: an armed submission waits for a point without an
+ 	// open render pass, then is taken at the end of a draw.
+ 	switch (early::at_draw_end(m_ios_early_armed_draws ? ++m_ios_early_armed_draws : 0))
+diff --git a/rpcs3/Emu/RSX/VK/vkutils/image_helpers.cpp b/rpcs3/Emu/RSX/VK/vkutils/image_helpers.cpp
+index 9cb69ea..1d9d3a6 100644
+--- a/rpcs3/Emu/RSX/VK/vkutils/image_helpers.cpp
++++ b/rpcs3/Emu/RSX/VK/vkutils/image_helpers.cpp
+@@ -249,6 +249,15 @@ namespace vk
+ 				// Finish reading before writing
+ 				barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
+ 				src_stage = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT;
++#ifdef RPCS3_IOS
++				if (new_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL && !is_color_surface)
++				{
++					// REWINDBOX_MERGE_ZETA_FALLOUT_BARRIER_966: also make prior depth/stencil writes in GENERAL
++					// visible so VKDraw.cpp can fold post_texture_barrier + change_layout into one pipeline barrier.
++					barrier.srcAccessMask |= VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
++					src_stage |= VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
++				}
++#endif
+ 			}
+ 			else
+ 			{
+diff --git a/rpcs3/ios/IOSEarlySubmit.h b/rpcs3/ios/IOSEarlySubmit.h
+index 978cd23..f8c447f 100644
+--- a/rpcs3/ios/IOSEarlySubmit.h
++++ b/rpcs3/ios/IOSEarlySubmit.h
+@@ -66,8 +66,9 @@ inline std::atomic<bool> at_pass_boundary{false};
+ // 32 draws: in a host model of these frames (5.9 us of recording and 20 us of GPU per draw), a window of
+ // 16 to 64 draws costs at most 0.3 ms per frame against the end-of-draw submission when a split pass
+ // costs 0.1 ms, and saves 0.5 to 1.5 ms when it costs 0.5 ms; 32 halves the passes split by early
+-// submissions there (7.0 to 4.0 per frame); tuned to 48 draws / max 4 submits per frame in Core 955.
+-constexpr std::uint32_t max_deferred_draws = 48;
++// submissions there (7.0 to 4.0 per frame); tuned to 48 in Core 955 and 96 in Core 966 after Seg 3
++// GTA V (Core 965) showed 172-263 mid-pass fallback_submits/5s splitting long G-buffer/shadow TBDR passes.
++constexpr std::uint32_t max_deferred_draws = 96;
+ 
+ // armed: submissions armed at an open pass; boundary_starts / boundary_textures: taken at
+ // the start of a draw / after its textures; fallback_submits: taken at the end of a draw
+diff --git a/rpcs3/ios/IOSPpuWaitFloor943.h b/rpcs3/ios/IOSPpuWaitFloor943.h
+index bd1fefb..c62e044 100644
+--- a/rpcs3/ios/IOSPpuWaitFloor943.h
++++ b/rpcs3/ios/IOSPpuWaitFloor943.h
+@@ -41,12 +41,15 @@
+ // 200 us thinning out.
+ namespace rpcs3::ios::ppu_wait_floor943
+ {
+-// REWINDBOX_PPU_WAIT_COALESCE_953: Build 876 GTA V WAKE936 shows 13,283 timed-out lv2 waits in [200 us, 2000 us]
+-// vs only 202 early-signalled (98.5% timed out polling loops like usleep(250)/usleep(500)/sem(300)).
+-// Coalesce strictly repeated consecutive timed-out waits up to input_limit_us with a gentle 2x initial ramp
+-// for >=200 us waits and a hard floor_us ceiling; 1st wait of any key and any signalled wake stay 100% untouched.
+-inline constexpr std::uint64_t floor_us = 2000;
+-inline constexpr std::uint64_t input_limit_us = 1000;
++// REWINDBOX_PPU_WAIT_COALESCE_953 + REWINDBOX_PPU_WAIT_CAP_966:
++// Segment 3 (Core 965, GTA V BLES01807, W18-W160) showed PPUWAITFLOOR943 stretching 1,280-2,592
++// sys_timer_usleep (syscall 141) calls per 5 s from ~173-209 us to 1,399-1,692 us avg (2.2-3.8 s of
++// uninterruptible sleep/5 s on [RAGE]_RenderThread, starving RSX FIFO by 628-911 ms/5 s).
++// Bound ceiling strictly to floor_us=400 / input_limit_us=400 without runaway 32x doubling:
++// <100 us micro-polls cap at min(4*t, 200 us) (preserving exact GOW3 30->120 us and BO2 50->200 us
++// wakeup reduction), while [100, 400) us polls cap at min(2*t, 400 us) (5x less overshoot on 250 us).
++inline constexpr std::uint64_t floor_us = 400;
++inline constexpr std::uint64_t input_limit_us = 400;
+ inline constexpr std::uint64_t stretch = 4;
+ 
+ inline std::atomic<bool> enabled{false}; // resolved at boot (RPCS3IOSExperimentalPolicy.cpp)
+@@ -213,14 +216,15 @@ RPCS3_IOS_WF_ALWAYS_INLINE inline std::uint64_t apply(std::uint64_t timeout, con
+ 	}
+ 
+ 	const std::uint32_t t32 = static_cast<std::uint32_t>(timeout);
+-	// Gentle 2x initial ramp for >= 200 us waits (e.g. 250 -> 500 -> 1000 -> 2000 us); keep 4x for < 200 us micro-polls.
+-	const std::uint32_t seed_div2 = (t32 >= 200u) ? ((t32 + 1u) >> 1) : t32;
++	// Bounded continuous cap: <100 us micro-polls ramp 4x up to 200 us; [100, 400) us polls ramp 2x up to 400 us.
++	const std::uint32_t seed_div2 = (t32 >= 100u) ? ((t32 + 1u) >> 1) : t32;
+ 	if (s.timeout != t32 || s.object != object || s.syscall != syscall || s.thread != thread)
+ 	{
+ 		s.timeout = t32;
+ 		s.granted_armed = streak_state::flag_armed | seed_div2;
+-		const std::uint32_t max_g2 = t32 << 4;
+-		s.max_granted_div2 = max_g2 < streak_state::floor_div2 ? max_g2 : streak_state::floor_div2;
++		const std::uint32_t cap_div2 = (t32 < 100u) ? std::uint32_t{100u} : streak_state::floor_div2;
++		const std::uint32_t max_g2 = (t32 < 100u) ? (t32 << 1) : t32;
++		s.max_granted_div2 = max_g2 < cap_div2 ? max_g2 : cap_div2;
+ 		s.thread = thread;
+ 		s.syscall = syscall;
+ 		s.object = object;
+@@ -244,8 +248,8 @@ RPCS3_IOS_WF_ALWAYS_INLINE inline std::uint64_t apply(std::uint64_t timeout, con
+ 		return timeout;
+ 	}
+ 
+-	// Progressive bounded backoff for consecutive timed-out waits on the same key:
+-	// <200 us: 4x/8x/16x/32x; >=200 us: 2x/4x/8x/16x; always strictly <= floor_us (2000 us).
++	// Bounded backoff for consecutive timed-out waits on the same key:
++	// <100 us: 4x capped at 200 us; [100, 400) us: 2x capped at floor_us (400 us).
+ 	s.granted_armed = ga | streak_state::flag_armed;
+ 	const std::uint32_t granted_div2 = ga & streak_state::value_mask;
+ 
+diff --git a/rpcs3/ios/IOSRsxIdlePark.h b/rpcs3/ios/IOSRsxIdlePark.h
+index c562ab7..4361191 100644
+--- a/rpcs3/ios/IOSRsxIdlePark.h
++++ b/rpcs3/ios/IOSRsxIdlePark.h
+@@ -87,8 +87,11 @@ constexpr std::uint64_t slice_for(std::uint64_t idle_us, bool lengthen = false)
+ // at most grace_event_turns turns and grace_event_budget_ns between two yields (the verdict admits turns of up to
+ // 20 us on another device; a flush request posted by another thread is seen at the yield, as before). Off with
+ // "Event Waits When Hot" Disabled; without the verdict the wait is the Core 940 one.
+-inline constexpr std::uint32_t grace_event_turns = 6;
+-inline constexpr std::uint64_t grace_event_budget_ns = 8'000;
++// Core 966: raise clock-gated WFE turns between RSX FIFO grace-period yields from 6 (8 us) to 16 (22 us);
++// hardware WFE still wakes immediately on guest PUT or jump-word patch while cutting YIELD957 rsx_fifo
++// Mach traps ~2.6x (Seg 3 W120-W158: 41k-54k Mach traps / 5 s) and reducing fake P-core busy time.
++inline constexpr std::uint32_t grace_event_turns = 16;
++inline constexpr std::uint64_t grace_event_budget_ns = 22'000;
+ 
+ inline bool grace_event_waits_always() noexcept
+ {
+diff --git a/rpcs3/ios/IOSThermalGovernor955.h b/rpcs3/ios/IOSThermalGovernor955.h
+index 460cb08..3576997 100644
+--- a/rpcs3/ios/IOSThermalGovernor955.h
++++ b/rpcs3/ios/IOSThermalGovernor955.h
+@@ -46,14 +46,14 @@ namespace rpcs3::ios::thermal_governor955
+ 	inline constexpr std::uint32_t hold_decay_healthy_samples = 30u; // Core 956: 15 s healthy resets exponential holdoff
+ 	inline constexpr std::uint32_t validation_window_samples = 12u;  // Core 965: 6 s post-promotion validation window
+ 	inline constexpr std::uint32_t verify_demotion_samples = 4u;     // Core 965: 2 s verification that demotion helped
+-	inline constexpr double demotion_recovery_ratio = 1.05;          // Core 965: +5% FPS confirms real steering drop
++	inline constexpr double demotion_recovery_ratio = 1.08;          // Core 966: +8% FPS confirms real -12% steering regression (rejects +/-5% scene jitter)
+ 	inline constexpr double fps_guard_floor = 0.88;
+ 	inline constexpr std::uint64_t first_hold_ms = 10'000ull;
+ 	inline constexpr std::uint64_t max_hold_ms = 80'000ull;
+ 
+ 	struct decision
+ 	{
+-		std::uint32_t spu_ecore_tier = 0; // 0=none, 1=half SPUs E, 2=5/6 SPUs E, 3=all SPUs E
++		std::uint32_t spu_ecore_tier = 0; // 0=none, 1=half SPUs E, 2=4/6 SPUs E (exact 4 E-cores), 3=all SPUs E
+ 		bool rsx_p_boost = false;         // true when tier >= 1 frees P-core capacity for RSX/PPU
+ 		bool relax_frame_clpc = false;    // advisory 30 Hz CLPC hint (applied only when dt >= 24 ms in IOSFrameInterval943)
+ 	};
+@@ -184,6 +184,17 @@ namespace rpcs3::ios::thermal_governor955
+ 							m_max_allowed_tier = 3u;
+ 							m_ref_fps = m_post_demote_fps;
+ 						}
++						else
++						{
++							// REWINDBOX_GOV_NO_CASCADE_966: genuine recovery at the lower tier — re-anchor m_ref_fps
++							// to this tier's proven FPS and mark m_tier validated (if > 0) so a valid 2 -> 1 demotion
++							// cannot immediately cascade 1 -> 0 against an older scene's stale m_ref_fps.
++							m_ref_fps = m_post_demote_fps;
++							if (m_tier > 0u)
++							{
++								m_tier_validated = true;
++							}
++						}
+ 					}
+ 				}
+ 				else if (m_tier > 0u && !m_tier_validated && m_ref_fps > 5.0 && m_steered_fps < m_ref_fps * fps_guard_floor)
+@@ -333,13 +344,15 @@ namespace rpcs3::ios::thermal_governor955
+ 	{
+ 		if (tier == 0u) return false;
+ 		if (tier >= 3u) return true;
+-		// REWINDBOX_GOV_EXACT_5OF6_965: SPU cpu_thread IDs are sequential (0x02000000 + k).
+-		// Prior XOR `(thread_id >> 24) ^ (thread_id & 0xFFFFu)` mapped k=2 -> 0 and k=4 -> 6 (both == 0 mod 6),
+-		// leaving 2/6 SPUs on P-cores (spu_qos_chg=4 on 6-SPU GTA V). Use the sequential low-16 slot directly
+-		// for exact 3/6 (tier 1) and 5/6 (tier 2) E-core confinement.
++		// REWINDBOX_GOV_EXACT_4OF6_966: SPU cpu_thread IDs are sequential (0x02000000 + k).
++		// Segment 3 (Core 965, GTA V BLES01807, W50-W160) proved 5/6 E-core confinement oversubscribed
++		// A18 Pro's 4 physical E-cores (5 > 4 -> 18 gov_dem_fps demotions, cascading into tier 0 where
++		// 1.97 busy P-cores clamped P-cluster DVFS to 1.26 GHz and evicted 55% of RSX to E-cores).
++		// Map tier 2 to exact 4/6 E-core confinement (slots 1,2,4,5 on the 4 physical E-cores;
++		// slots 0,3 P-core capable) for zero E-cluster oversubscription and high P-cluster headroom.
+ 		const std::uint32_t slot = thread_id & 0xFFFFu;
+-		if (tier == 1u) return (slot & 1u) != 0u; // exact 50% of SPUs on E-cores
+-		return (slot % 6u) != 0u;                 // exact 5/6 SPUs on E-cores (tier 2)
++		if (tier == 1u) return (slot & 1u) != 0u; // exact 3/6 SPUs on E-cores (tier 1)
++		return (slot % 3u) != 0u;                 // exact 4/6 SPUs on E-cores (tier 2)
+ 	}
+ 
+ 	struct tls_spu_qos_state

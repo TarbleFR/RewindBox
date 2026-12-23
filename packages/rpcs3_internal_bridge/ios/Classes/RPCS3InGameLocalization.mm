@@ -40,6 +40,11 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* Translations() {
         @"memoryDevice": @"App RAM",
         @"memoryUnitGB": @"GB",
         @"memoryNeoSwap": @"NeoSwap donated",
+        @"thermal": @"Thermal",
+        @"thermalNominal": @"Nominal",
+        @"thermalFair": @"Fair",
+        @"thermalSerious": @"Hot",
+        @"thermalCritical": @"Critical",
       },
       @"fr": @{
         @"stateDone": @"Savestate créée et rechargée.", @"stateFailed": @"Échec de l’opération de savestate.",
@@ -74,6 +79,11 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* Translations() {
         @"memoryDevice": @"RAM de l’app",
         @"memoryUnitGB": @"Go",
         @"memoryNeoSwap": @"Donné par NeoSwap",
+        @"thermal": @"Thermique",
+        @"thermalNominal": @"Normal",
+        @"thermalFair": @"Modéré",
+        @"thermalSerious": @"Chaud",
+        @"thermalCritical": @"Critique",
       },
       @"de": @{
         @"stateDone": @"Spielstand erstellt und wiederhergestellt.", @"stateFailed": @"Spielstandvorgang fehlgeschlagen.",
@@ -108,6 +118,11 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* Translations() {
         @"memoryDevice": @"RAM der App",
         @"memoryUnitGB": @"GB",
         @"memoryNeoSwap": @"Von NeoSwap gespendet",
+        @"thermal": @"Wärme",
+        @"thermalNominal": @"Normal",
+        @"thermalFair": @"Warm",
+        @"thermalSerious": @"Heiß",
+        @"thermalCritical": @"Kritisch",
       },
       @"es": @{
         @"stateDone": @"Estado creado y restaurado.", @"stateFailed": @"Falló la operación del estado de guardado.",
@@ -142,6 +157,11 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* Translations() {
         @"memoryDevice": @"RAM de la app",
         @"memoryUnitGB": @"GB",
         @"memoryNeoSwap": @"Donado por NeoSwap",
+        @"thermal": @"Térmica",
+        @"thermalNominal": @"Normal",
+        @"thermalFair": @"Templado",
+        @"thermalSerious": @"Caliente",
+        @"thermalCritical": @"Crítico",
       },
       @"it": @{
         @"stateDone": @"Stato creato e ripristinato.", @"stateFailed": @"Operazione sullo stato non riuscita.",
@@ -176,6 +196,11 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* Translations() {
         @"memoryDevice": @"RAM dell’app",
         @"memoryUnitGB": @"GB",
         @"memoryNeoSwap": @"Donato da NeoSwap",
+        @"thermal": @"Termico",
+        @"thermalNominal": @"Normale",
+        @"thermalFair": @"Tiepido",
+        @"thermalSerious": @"Caldo",
+        @"thermalCritical": @"Critico",
       },
       @"pt": @{
         @"stateDone": @"Estado criado e restaurado.", @"stateFailed": @"A operação do estado falhou.",
@@ -210,6 +235,11 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* Translations() {
         @"memoryDevice": @"RAM do app",
         @"memoryUnitGB": @"GB",
         @"memoryNeoSwap": @"Doado pelo NeoSwap",
+        @"thermal": @"Térmico",
+        @"thermalNominal": @"Normal",
+        @"thermalFair": @"Morno",
+        @"thermalSerious": @"Quente",
+        @"thermalCritical": @"Crítico",
       },
       @"id": @{
         @"stateDone": @"Status permainan dibuat dan dipulihkan.", @"stateFailed": @"Operasi status permainan gagal.",
@@ -244,6 +274,11 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* Translations() {
         @"memoryDevice": @"RAM aplikasi",
         @"memoryUnitGB": @"GB",
         @"memoryNeoSwap": @"Disumbangkan NeoSwap",
+        @"thermal": @"Termal",
+        @"thermalNominal": @"Normal",
+        @"thermalFair": @"Hangat",
+        @"thermalSerious": @"Panas",
+        @"thermalCritical": @"Kritis",
       },
       @"ru": @{
         @"stateDone": @"Состояние сохранено и восстановлено.", @"stateFailed": @"Операция с сохранением состояния не удалась.",
@@ -278,6 +313,11 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* Translations() {
         @"memoryDevice": @"ОЗУ приложения",
         @"memoryUnitGB": @"ГБ",
         @"memoryNeoSwap": @"Передано NeoSwap",
+        @"thermal": @"Нагрев",
+        @"thermalNominal": @"Норма",
+        @"thermalFair": @"Тёплый",
+        @"thermalSerious": @"Горячий",
+        @"thermalCritical": @"Критич.",
       },
       @"ja": @{
         @"stateDone": @"ステートを保存して復元しました。", @"stateFailed": @"ステート操作に失敗しました。",
@@ -312,6 +352,11 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* Translations() {
         @"memoryDevice": @"アプリのRAM",
         @"memoryUnitGB": @"GB",
         @"memoryNeoSwap": @"NeoSwapからの提供量",
+        @"thermal": @"温度",
+        @"thermalNominal": @"通常",
+        @"thermalFair": @"やや高い",
+        @"thermalSerious": @"高温",
+        @"thermalCritical": @"危険",
       },
       @"ko": @{
         @"stateDone": @"상태를 저장하고 복원했습니다.", @"stateFailed": @"상태 저장 작업에 실패했습니다.",
@@ -346,6 +391,11 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* Translations() {
         @"memoryDevice": @"앱 RAM",
         @"memoryUnitGB": @"GB",
         @"memoryNeoSwap": @"NeoSwap 기증 메모리",
+        @"thermal": @"발열",
+        @"thermalNominal": @"정상",
+        @"thermalFair": @"약간 높음",
+        @"thermalSerious": @"높음",
+        @"thermalCritical": @"위험",
       },
       @"zh": @{
         @"stateDone": @"即时存档已创建并恢复。", @"stateFailed": @"即时存档操作失败。",
@@ -380,6 +430,11 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* Translations() {
         @"memoryDevice": @"应用内存",
         @"memoryUnitGB": @"GB",
         @"memoryNeoSwap": @"NeoSwap 已捐赠",
+        @"thermal": @"温度",
+        @"thermalNominal": @"正常",
+        @"thermalFair": @"温热",
+        @"thermalSerious": @"过热",
+        @"thermalCritical": @"严重",
       },
       @"zh_Hant": @{
         @"stateDone": @"即時存檔已建立並還原。", @"stateFailed": @"即時存檔操作失敗。",
@@ -414,6 +469,11 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* Translations() {
         @"memoryDevice": @"App 記憶體",
         @"memoryUnitGB": @"GB",
         @"memoryNeoSwap": @"NeoSwap 已捐贈",
+        @"thermal": @"溫度",
+        @"thermalNominal": @"正常",
+        @"thermalFair": @"溫熱",
+        @"thermalSerious": @"過熱",
+        @"thermalCritical": @"嚴重",
       },
     };
   });
@@ -1741,6 +1801,7 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* BuildMetalTranslat
     values = @{
       @"en": @{
         @"testMetalRenderer": @"Native Metal 4 renderer",
+        @"metalRendererTitle": @"Metal 4 Engine (Experimental)",
         // Core 912: the PUT horizon A/B row and the two captures started by closing the menu.
         @"testPutEpochHorizon": @"Texture recheck at the PUT horizon",
         @"testHeavyPutllcTrace": @"Capture: heavy PUTLLC (after closing the menu)",
@@ -1748,6 +1809,7 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* BuildMetalTranslat
       },
       @"es": @{
         @"testMetalRenderer": @"Renderizador Metal 4 nativo",
+        @"metalRendererTitle": @"Motor Metal 4 (experimental)",
         // Core 912: the PUT horizon A/B row and the two captures started by closing the menu.
         @"testPutEpochHorizon": @"Revisión de texturas en el horizonte PUT",
         @"testHeavyPutllcTrace": @"Captura: PUTLLC pesados (al cerrar el menú)",
@@ -1755,6 +1817,7 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* BuildMetalTranslat
       },
       @"ru": @{
         @"testMetalRenderer": @"Нативный рендерер Metal 4",
+        @"metalRendererTitle": @"Движок Metal 4 (эксперимент.)",
         // Core 912: the PUT horizon A/B row and the two captures started by closing the menu.
         @"testPutEpochHorizon": @"Проверка текстур на горизонте PUT",
         @"testHeavyPutllcTrace": @"Захват: тяжёлые PUTLLC (после закрытия меню)",
@@ -1762,6 +1825,7 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* BuildMetalTranslat
       },
       @"zh": @{
         @"testMetalRenderer": @"原生 Metal 4 渲染器",
+        @"metalRendererTitle": @"Metal 4 引擎（实验性）",
         // Core 912: the PUT horizon A/B row and the two captures started by closing the menu.
         @"testPutEpochHorizon": @"在 PUT 边界重新检查纹理",
         @"testHeavyPutllcTrace": @"采集:重型 PUTLLC(关闭菜单后)",
@@ -1769,6 +1833,7 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* BuildMetalTranslat
       },
       @"zh_Hant": @{
         @"testMetalRenderer": @"原生 Metal 4 渲染器",
+        @"metalRendererTitle": @"Metal 4 引擎（實驗性）",
         // Core 912: the PUT horizon A/B row and the two captures started by closing the menu.
         @"testPutEpochHorizon": @"在 PUT 邊界重新檢查紋理",
         @"testHeavyPutllcTrace": @"擷取:重型 PUTLLC(關閉選單後)",
@@ -1776,6 +1841,7 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* BuildMetalTranslat
       },
       @"pt": @{
         @"testMetalRenderer": @"Renderizador Metal 4 nativo",
+        @"metalRendererTitle": @"Motor Metal 4 (experimental)",
         // Core 912: the PUT horizon A/B row and the two captures started by closing the menu.
         @"testPutEpochHorizon": @"Reverificação de texturas no horizonte PUT",
         @"testHeavyPutllcTrace": @"Captura: PUTLLC pesados (ao fechar o menu)",
@@ -1783,6 +1849,7 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* BuildMetalTranslat
       },
       @"fr": @{
         @"testMetalRenderer": @"Moteur Metal 4 natif",
+        @"metalRendererTitle": @"Moteur Metal 4 (expérimental)",
         // Core 912: the PUT horizon A/B row and the two captures started by closing the menu.
         @"testPutEpochHorizon": @"Revérification des textures à l’horizon PUT",
         @"testHeavyPutllcTrace": @"Capture : PUTLLC lourds (à la fermeture du menu)",
@@ -1790,6 +1857,7 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* BuildMetalTranslat
       },
       @"de": @{
         @"testMetalRenderer": @"Nativer Metal-4-Renderer",
+        @"metalRendererTitle": @"Metal-4-Engine (experimentell)",
         // Core 912: the PUT horizon A/B row and the two captures started by closing the menu.
         @"testPutEpochHorizon": @"Texturprüfung am PUT-Horizont",
         @"testHeavyPutllcTrace": @"Aufzeichnung: schwere PUTLLC (nach Schließen des Menüs)",
@@ -1797,6 +1865,7 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* BuildMetalTranslat
       },
       @"it": @{
         @"testMetalRenderer": @"Renderer Metal 4 nativo",
+        @"metalRendererTitle": @"Motore Metal 4 (sperimentale)",
         // Core 912: the PUT horizon A/B row and the two captures started by closing the menu.
         @"testPutEpochHorizon": @"Riverifica delle texture all’orizzonte PUT",
         @"testHeavyPutllcTrace": @"Cattura: PUTLLC pesanti (alla chiusura del menu)",
@@ -1804,6 +1873,7 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* BuildMetalTranslat
       },
       @"id": @{
         @"testMetalRenderer": @"Perender Metal 4 native",
+        @"metalRendererTitle": @"Mesin Metal 4 (eksperimental)",
         // Core 912: the PUT horizon A/B row and the two captures started by closing the menu.
         @"testPutEpochHorizon": @"Pemeriksaan ulang tekstur di batas PUT",
         @"testHeavyPutllcTrace": @"Rekam: PUTLLC berat (setelah menu ditutup)",
@@ -1811,6 +1881,7 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* BuildMetalTranslat
       },
       @"ja": @{
         @"testMetalRenderer": @"ネイティブ Metal 4 レンダラー",
+        @"metalRendererTitle": @"Metal 4 エンジン（実験的）",
         // Core 912: the PUT horizon A/B row and the two captures started by closing the menu.
         @"testPutEpochHorizon": @"PUT 境界でのテクスチャ再検査",
         @"testHeavyPutllcTrace": @"記録:重い PUTLLC(メニューを閉じた後)",
@@ -1818,6 +1889,7 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* BuildMetalTranslat
       },
       @"ko": @{
         @"testMetalRenderer": @"네이티브 Metal 4 렌더러",
+        @"metalRendererTitle": @"Metal 4 엔진(실험적)",
         // Core 912: the PUT horizon A/B row and the two captures started by closing the menu.
         @"testPutEpochHorizon": @"PUT 경계에서 텍스처 재검사",
         @"testHeavyPutllcTrace": @"캡처: 무거운 PUTLLC(메뉴를 닫은 후)",

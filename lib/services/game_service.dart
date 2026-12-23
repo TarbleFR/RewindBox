@@ -172,5 +172,9 @@ class GameService {
     BuildContext context,
     SystemModel system,
     GameModel game,
-  ) => GameLaunchService.launchGame(context, system, game);
+  ) => GameLaunchService.launchGame(
+    context,
+    system,
+    game,
+  );
 }

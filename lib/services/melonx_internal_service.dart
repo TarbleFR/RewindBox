@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
 
@@ -26,12 +27,57 @@ abstract final class MelonxInternalService {
   static final libraryEditing = ValueNotifier(false);
   static bool get _editing => libraryEditing.value;
   static bool _diagnosticsInstalled = false;
-  static bool nativeQuarantined = false;
+  static final StreamController<Map<String, dynamic>> _sessionEvents =
+      StreamController<Map<String, dynamic>>.broadcast();
+
+  /// Emits once a native MeloNX session finishes teardown and donor retirement.
+  static Stream<Map<String, dynamic>> get sessionEvents {
+    _installDiagnostics();
+    return _sessionEvents.stream;
+  }
+
+  /// A run returned while its native host stayed active: guest resources may
+  /// still be in use. No engine starts until RewindBox restarts (never cleared).
+  static bool engineQuarantined = false;
+
+  /// MeloNX's JIT transaction cannot be done again in this process: no
+  /// embedded engine starts until RewindBox restarts (never cleared).
+  static bool jitRestartRequired = false;
+
+  /// The last session could not give back MeloNX's donated memory (its
+  /// allocations were still live, or the engine had not stopped). Only a
+  /// Switch session is refused, and only until the native side proves the
+  /// donor released ([refreshSessionQuarantine], which retries it).
+  static bool donorRetained = false;
+
+  /// Any of the three: the Switch engine cannot start now.
+  static bool get nativeQuarantined => engineQuarantined || jitRestartRequired || donorRetained;
+  static set nativeQuarantined(bool value) {
+    engineQuarantined = value;
+    jitRestartRequired = value;
+    donorRetained = value;
+  }
+
+  /// Whether a launch of this system must be refused now. A retained donor
+  /// concerns MeloNX only: its region and donor processes are MeloNX's own (the
+  /// "MeloNX RAM" extension, not NeoSwap's ".neoswapdonor" ones) and no other
+  /// engine reads them.
+  static bool blocksLaunch({required bool switchSystem}) =>
+      engineQuarantined || jitRestartRequired || (switchSystem && donorRetained);
 
   static void _installDiagnostics() {
     if (_diagnosticsInstalled) return;
     _diagnosticsInstalled = true;
     channel.setMethodCallHandler((call) async {
+      if (call.method == 'sessionEnded') {
+        final arguments = call.arguments;
+        _sessionEvents.add(
+          arguments is Map
+              ? Map<String, dynamic>.from(arguments)
+              : const <String, dynamic>{'reason': 'closed'},
+        );
+        return null;
+      }
       if (call.method == 'saveGameGraphics' && call.arguments is Map) {
         final values = Map<String, dynamic>.from(call.arguments as Map);
         final game = values['gamePath'];
@@ -44,9 +90,10 @@ abstract final class MelonxInternalService {
       }
       if (call.method == 'launchDiagnostic'  && call.arguments is Map) {
         final event = Map<String, dynamic>.from(call.arguments as Map);
-        // Retained donor mappings also block other embedded engines until restart.
+        // A retained donor refuses the next Switch session until the native side
+        // proves it released (refreshSessionQuarantine retries it).
         if (event['stage'] == 'memory' && event['status'] == 'retained') {
-          nativeQuarantined = true;
+          donorRetained = true;
         }
         MelonxLaunchDiagnostics.record(
           event['stage']?.toString() ?? 'native',
@@ -57,13 +104,27 @@ abstract final class MelonxInternalService {
     });
   }
 
-  /// A run can return while its native resources stay retained until RewindBox
-  /// restarts (failed or unproven teardown). The game has ended, but no other
-  /// Switch session may start. Unknown answers never clear a known quarantine.
+  /// A run can return while its native resources stay retained (failed or
+  /// unproven teardown). The native side retires a retained donor again and
+  /// answers with its proof: whether a host stayed active (engineQuarantined,
+  /// never cleared before RewindBox restarts) and the donor's state after that
+  /// attempt. Only that answer clears [donorRetained]; an unknown, refused or
+  /// busy answer never clears a known restriction.
   static Future<bool> refreshSessionQuarantine() async {
     try {
-      if (await channel.invokeMethod<Object?>('isSessionQuarantined') == true) {
-        nativeQuarantined = true;
+      final answer = await channel.invokeMethod<Object?>('releaseRetainedSession');
+      if (answer is Map) {
+        if (answer['engineQuarantined'] == true) engineQuarantined = true;
+        final donorState = answer['donorState']?.toString();
+        if (answer['busy'] != true && answer['engineQuarantined'] == false && donorState != null) {
+          final wasRetained = donorRetained;
+          donorRetained = donorState == 'retained';
+          if (wasRetained && !donorRetained) {
+            MelonxLaunchDiagnostics.record('memory', 'retainedCleared', {'donorState': donorState});
+          }
+        } else if (donorState == 'retained') {
+          donorRetained = true;
+        }
       }
     } on PlatformException {
       // Keep the current state.
@@ -100,15 +161,30 @@ abstract final class MelonxInternalService {
     return root;
   }
 
+  /// Tells an engine already loaded in this process that the Switch profile
+  /// file changed. It never loads the engine and never fails: an engine
+  /// without the operation, or none loaded, reads the file at the next launch.
+  static Future<void> refreshProfiles() async {
+    try {
+      await channel.invokeMethod<Object?>('refreshProfiles');
+    } on Object {
+      // The next launch reads the file.
+    }
+  }
+
   static Future<Map<String, dynamic>> content(
     String method, {
     String? filePath,
     String? titleId,
+    String? expandedPath,
+    bool loadedOnly = false,
   }) async {
     _installDiagnostics();
     final report = await channel.invokeMapMethod<String, dynamic>(method, {
       'path': filePath ?? '',
+      if (loadedOnly) 'loadedOnly': true,
       if (titleId != null) 'titleId': titleId,
+      if (expandedPath != null) 'expandedPath': expandedPath,
     });
     if (report == null) throw StateError('Missing MeloNX content response');
     if (report['success'] != true)
@@ -158,7 +234,40 @@ abstract final class MelonxInternalService {
     }
   }
 
-  static Future<Map<String, dynamic>> graphicsForGame(String gamePath) async {
+  /// The game's graphics as the player chose them. For a launch
+  /// ([forLaunch]), an FPS code that is on for the build that runs also sets
+  /// the engine's refresh (`vsyncFps`, only for an engine that takes it; see
+  /// MelonxEnhancementAdapter.launchRefresh). That key is never stored: off,
+  /// the player's VSync choice applies again.
+  static Future<Map<String, dynamic>> graphicsForGame(
+    String gamePath, {
+    bool forLaunch = false,
+    String? verifiedTitleId,
+    bool loadedOnly = false,
+  }) async {
+    final settings = Map<String, dynamic>.from(await _storedGraphics(
+      gamePath,
+      verifiedTitleId: verifiedTitleId,
+      loadedOnly: loadedOnly,
+    ))
+      ..remove(MelonxEnhancementAdapter.refreshKey);
+    if (!forLaunch) return settings;
+    final refresh = await engineRefresh(gamePath);
+    if (refresh == null) return settings;
+    MelonxLaunchDiagnostics.record('graphics', 'engineRefresh', {
+      'diagnostic': 'an FPS code is on for the installed build: engine refresh $refresh Hz (vsyncFps)',
+    });
+    return {...settings, MelonxEnhancementAdapter.refreshKey: refresh};
+  }
+
+  /// The engine refresh of a launch (tests replace it).
+  static Future<int?> Function(String gamePath) engineRefresh = MelonxEnhancementAdapter.launchRefresh;
+
+  static Future<Map<String, dynamic>> _storedGraphics(
+    String gamePath, {
+    String? verifiedTitleId,
+    bool loadedOnly = false,
+  }) async {
     final prefs = await SharedPreferences.getInstance();
     final key = _graphicsKey(gamePath);
     var text = prefs.getString(key);
@@ -194,8 +303,13 @@ abstract final class MelonxInternalService {
         );
       }
       if (await configurations.exists()) {
-        final info = await content('metadata', filePath: gamePath);
-        final title = info['titleId']?.toString();
+        // Discovery already validated this title's metadata. Do not reopen
+        // its old file or start the runtime just to preserve its settings.
+        var title = verifiedTitleId;
+        if (title == null && !loadedOnly) {
+          final info = await content('metadata', filePath: gamePath);
+          title = info['titleId']?.toString();
+        }
         if (title != null && RegExp(r'^[a-fA-F0-9]{16}$').hasMatch(title)) {
           final file = File(
             path.join(configurations.path, '${title}_config.json'),
@@ -276,7 +390,9 @@ abstract final class MelonxInternalService {
     Map<String, dynamic> settings,
   ) async {
     final key = _graphicsKey(gamePath);
-    final text = jsonEncode(settings);
+    // The engine refresh of an FPS code belongs to the launch, not to the
+    // player's choice (the in-game menu saves the session's settings back).
+    final text = jsonEncode(Map<String, dynamic>.from(settings)..remove(MelonxEnhancementAdapter.refreshKey));
     if (!await (await SharedPreferences.getInstance()).setString(key, text)) {
       throw StateError('Graphics configuration could not be saved');
     }
@@ -296,11 +412,14 @@ abstract final class MelonxInternalService {
     return moved != gamePath && await File(moved).exists() ? moved : gamePath;
   }
 
+  /// Whether this build embeds the Switch framework. A loaded Switch 2
+  /// runtime can block launching Switch games while their library stays visible.
+  /// Use the read-only probe: 'diagnostics' loads the engine (IPA 728).
   static Future<bool> runtimeAvailable() async {
     _installDiagnostics();
     try {
-      final report = await channel.invokeMethod<Object?>('diagnostics');
-      return report is Map && report['available'] == true;
+      final report = await channel.invokeMethod<Object?>('availability');
+      return report is Map && (report['framework'] ?? report['available']) == true;
     } on MissingPluginException {
       return false;
     } on PlatformException {
@@ -383,7 +502,17 @@ abstract final class MelonxInternalService {
       locale: locale,
       context: context,
     );
-    if (result['requiresRestart'] == true) nativeQuarantined = true;
+    // This service's own refusal (restrictedHere) restates a known restriction;
+    // only a native answer classifies a new one.
+    if (result['requiresRestart'] == true && result['restrictedHere'] != true) {
+      if (result['sessionActive'] == true) {
+        engineQuarantined = true;
+      } else if (result['error'] == 'jitRestartRequired') {
+        jitRestartRequired = true;
+      } else {
+        donorRetained = true;
+      }
+    }
     MelonxLaunchDiagnostics.record(
       result['stage']?.toString() ?? 'launchResult',
       result['success'] == true ? 'passed' : 'failed',
@@ -398,13 +527,17 @@ abstract final class MelonxInternalService {
     BuildContext? context,
   }) async {
     if (_launching || _editing) return {'success': false, 'error': 'busy'};
+    // A donor the last session kept is retired again first: only a native proof
+    // that it is released lets this session start.
+    if (nativeQuarantined) await refreshSessionQuarantine();
     if (nativeQuarantined)
       return {
         'success': false,
         'error': 'quarantined',
         'stage': 'close',
-        'sessionActive': true,
+        'sessionActive': engineQuarantined,
         'requiresRestart': true,
+        'restrictedHere': true,
       };
     _launching = true;
     var nativeTransaction = false;
@@ -439,13 +572,17 @@ abstract final class MelonxInternalService {
       final report = await channel.invokeMapMethod<String, dynamic>(
         'diagnostics',
       );
-      if (report?['available'] != true)
+      if (report?['available'] != true) {
+        final switch2Loaded = report?['framework'] == true &&
+            report?['recoveryRequired'] != true &&
+            report?['switch2EngineLoaded'] == true;
         return {
           'success': false,
-          'error': 'runtimeUnavailable',
+          'error': switch2Loaded ? 'switch2EngineLoaded' : 'runtimeUnavailable',
           'diagnostic': report?['diagnostic'],
           'stage': 'runtime',
         };
+      }
       MelonxLaunchDiagnostics.record('runtime', 'passed');
       // The native launch worker owns the complete content preflight. Running
       // it here as well reloaded keys and inspected the same game/firmware twice.
@@ -508,7 +645,7 @@ abstract final class MelonxInternalService {
         'gamePath': gamePath,
         'locale': locale,
         'jitBackend': 'builtin',
-        'graphics': await graphicsForGame(gamePath),
+        'graphics': await graphicsForGame(gamePath, forLaunch: true),
       });
       final result = response is Map
           ? Map<String, dynamic>.from(response)

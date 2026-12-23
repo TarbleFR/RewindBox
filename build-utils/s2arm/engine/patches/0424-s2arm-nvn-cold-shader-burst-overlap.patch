@@ -1,0 +1,212 @@
+From db08dd605f3a944a608ed9afed408778111d5436 Mon Sep 17 00:00:00 2001
+From: RewindBox <rewindbox@local>
+Date: Mon, 14 Dec 2026 22:10:31 +0100
+Subject: [PATCH] RewindBox (patch 0424): dedicated urgent MSL queue and
+ next-bind cold snapshot overlap
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m | 137 +++++++++++++++++++++++++--------
+ 1 file changed, 107 insertions(+), 30 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 6ea865850..6127cf2a7 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -14075,18 +14075,36 @@ static int rb_submit_msl_qos_on(void) {
+     if (v < 0) { const char *e = getenv("S2A_RB_SUBMIT_MSL_QOS"); v = (e && !strcmp(e, "0")) ? 0 : 1; }
+     return v;
+ }
+-static id<MTLLibrary> rb_submit_msl_compile(id<MTLDevice> device, NSString *src,
+-                                            MTLCompileOptions *options, NSError **error) {
++static int rb_obs_msl_qos_on(void) {
++    // RewindBox (patch 0424): default ON (opt-out via S2A_RB_OBS_MSL_QOS=0).
++    // Give the single admitted urgent observed/sibling shader compile its own serial
++    // USER_INTERACTIVE queue rb.urgent.msl (distinct from rb.submit.msl so submit never
++    // serializes behind it) while thermal <= 1.
++    static int v = -1;
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_OBS_MSL_QOS");
++        v = (e && !strcmp(e, "0")) ? 0 : 1;
++        MLOG("RewindBox (patch 0424): dedicated USER_INTERACTIVE queue rb.urgent.msl for urgent observed compiles: %s (S2A_RB_OBS_MSL_QOS%s)",
++             v ? "on" : "off", v ? "=0 disables" : "=0");
++    }
++    return v;
++}
++static id<MTLLibrary> rb_high_qos_msl_compile(id<MTLDevice> device, NSString *src,
++                                              MTLCompileOptions *options, NSError **error,
++                                              int is_submit) {
+     qos_class_t qc = QOS_CLASS_UNSPECIFIED;
+     int rp = 0;
+     pthread_get_qos_class_np(pthread_self(), &qc, &rp);
+     if (qc == QOS_CLASS_USER_INTERACTIVE) return s2a_mtl_source(device, src, options, error);
+-    static dispatch_queue_t q;
++    static dispatch_queue_t submit_q, urgent_q;
+     static dispatch_once_t once;
+     dispatch_once(&once, ^{
+-        q = dispatch_queue_create("rb.submit.msl",
++        submit_q = dispatch_queue_create("rb.submit.msl",
++            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
++        urgent_q = dispatch_queue_create("rb.urgent.msl",
+             dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+     });
++    dispatch_queue_t q = is_submit ? submit_q : urgent_q;
+     if (!q) return s2a_mtl_source(device, src, options, error);
+     dispatch_semaphore_t done = dispatch_semaphore_create(0);
+     if (!done) return s2a_mtl_source(device, src, options, error);
+@@ -14133,8 +14151,10 @@ static id<MTLLibrary> rb_measure_source(id<MTLDevice> device,NSString *src,MTLCo
+     uint64_t start=bp_now();
+     int on_sub=on_sub_thread();
+     if (on_sub) atomic_fetch_add_explicit(&g_fu_waiting, 1, memory_order_acq_rel);
+-    id<MTLLibrary> lib=(on_sub && rb_submit_msl_qos_on())
+-        ? rb_submit_msl_compile(device,src,options,error)
++    int use_high_qos = (on_sub && rb_submit_msl_qos_on()) ||
++                       (!on_sub && t_rb_msl_urgent && rb_obs_msl_qos_on() && rb_cached_thermal() <= 1);
++    id<MTLLibrary> lib = use_high_qos
++        ? rb_high_qos_msl_compile(device,src,options,error,on_sub)
+         : s2a_mtl_source(device,src,options,error);
+     if (on_sub) rb_fu_end();
+     uint64_t elapsed=bp_now()-start;
+@@ -24837,7 +24857,9 @@ static int rb_burst_kick_stage(NSString *k, int st, int dz, int cap, int urgent,
+     }
+     atomic_fetch_add_explicit(&g_rb_burst_live, 1, memory_order_relaxed);
+     if (urgent) atomic_fetch_add_explicit(&g_rb_burst_urgent_live, 1, memory_order_relaxed);
+-    qos_class_t qos = urgent ? QOS_CLASS_USER_INITIATED : rb_spec_bg_qos();
++    qos_class_t qos = urgent
++        ? ((rb_obs_msl_qos_on() && rb_cached_thermal() <= 1) ? QOS_CLASS_USER_INTERACTIVE : QOS_CLASS_USER_INITIATED)
++        : rb_spec_bg_qos();
+     dispatch_block_t task = dispatch_block_create_with_qos_class(
+         DISPATCH_BLOCK_ENFORCE_QOS_CLASS, qos, 0, ^{ @autoreleasepool {
+             // The sibling may be missing its translation, not just its Metal
+@@ -24877,6 +24899,39 @@ static int rb_burst_kick_stage(NSString *k, int st, int dz, int cap, int urgent,
+     os_unfair_lock_unlock(&g_shpre_mu);
+     return 1;
+ }
++static int rb_cold_next_snapshot_on(void) {
++    static int v = -1;
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_COLD_NEXT_SNAPSHOT");
++        v = !(e && !strcmp(e, "0"));
++        MLOG("RewindBox (patch 0424): safe guest snapshot for untranslated stages in next-bind cold overlap: %s (S2A_RB_COLD_NEXT_SNAPSHOT%s)",
++             v ? "on" : "off", v ? "=0 disables" : "=0");
++    }
++    return v;
++}
++static int rb_cold_stage_snapshot(const prog_t *cp, const prog_t *snap, const prog_t *live,
++                                  unsigned j, uint8_t md[8], NSData **out_input,
++                                  uint32_t *out_nctl, int *out_st) {
++    uint8_t ctl[NVN2_CTL_COPY];
++    uint32_t nctl = 0, ncode = 0;
++    NVNshaderData sd = live->sd[j];
++    if (!nvn2_on() || (snap && sd.data != snap->sd[j].data) ||
++        !rb_read_stage_header(&sd, ctl, &nctl, &ncode) ||
++        ncode > (1u << 20) || !rb_addr_mapped_try(sd.data, ncode)) return 0;
++    int st = rb_cold_stage_guess(ctl);
++    if (st < 0 || st == 5) return 0;
++    NSData *input = rb_stage_snapshot(&sd, ctl, nctl, ncode);
++    if (!input || input.length != (size_t)nctl + ncode) return 0;
++    const uint8_t *bytes = input.bytes;
++    prog_t now;
++    if (!rb_first_read(cp, &now, sizeof now) || now.magic != live->magic ||
++        now.serial != live->serial || now.nstage != live->nstage ||
++        memcmp(&now.sd[j], &sd, sizeof sd) || !nvn2_key(bytes, bytes + nctl, md)) return 0;
++    *out_input = input;
++    *out_nctl = nctl;
++    *out_st = st;
++    return 1;
++}
+ static void rb_kick_cold_submission_shaders(const prog_t *cp, unsigned cur_stage) {
+     const int sibling_on = rb_cold_sibling_on();
+     const int burst_on = rb_cold_burst_on();
+@@ -24911,22 +24966,8 @@ static void rb_kick_cold_submission_shaders(const prog_t *cp, unsigned cur_stage
+             int st = -1;
+             if (ok & (1u << j)) {
+                 memcpy(md, keys[j], sizeof md);
+-            } else {
+-                uint8_t ctl[NVN2_CTL_COPY];
+-                uint32_t ncode;
+-                NVNshaderData sd = live.sd[j];
+-                if (!nvn2_on() || (snap && sd.data != snap->sd[j].data) ||
+-                    !rb_read_stage_header(&sd, ctl, &nctl, &ncode) ||
+-                    ncode > (1u << 20) || !rb_addr_mapped_try(sd.data, ncode)) continue;
+-                st = rb_cold_stage_guess(ctl);
+-                if (st < 0 || st == 5) continue;
+-                input = rb_stage_snapshot(&sd, ctl, nctl, ncode);
+-                if (!input || input.length != (size_t)nctl + ncode) continue;
+-                const uint8_t *bytes = input.bytes;
+-                prog_t now;
+-                if (!rb_first_read(cp, &now, sizeof now) || now.magic != live.magic ||
+-                    now.serial != live.serial || now.nstage != live.nstage ||
+-                    memcmp(&now.sd[j], &sd, sizeof sd) || !nvn2_key(bytes, bytes + nctl, md)) continue;
++            } else if (!rb_cold_stage_snapshot(cp, snap, &live, j, md, &input, &nctl, &st)) {
++                continue;
+             }
+             char hx[17];
+             for (int b = 0; b < 8; ++b) snprintf(hx + 2 * b, 3, "%02x", md[b]);
+@@ -24976,21 +25017,57 @@ static void rb_kick_cold_submission_shaders(const prog_t *cp, unsigned cur_stage
+         const p_bind_program_id *bid = (const p_bind_program_id *)a;
+         if (!bid->prog || !bid->serial || bid->serial == cp->serial) continue;
+         if (nextOnly) {
+-            // Upcoming recorded binds within the 96-op / 80 us budget. Immutable
+-            // snapshot, no guest reads, no translation or wait here. Never infer compute.
++            // Upcoming recorded binds within the 96-op / 80 us budget. Prefer immutable
++            // snapshot keys; when an upcoming bind lacks a key or disk translation, take
++            // a safe bounded vm_read snapshot before kicking to avoid serial cold stalls.
++            const int snap_fb = rb_cold_next_snapshot_on() && nvn2_on();
+             uint8_t keys[6][8], ok = 0, stages[6];
+             const prog_t *snap = nvn_prog_snap_get ?
+                 nvn_prog_snap_get(bid->serial, keys, &ok, stages) : NULL;
+-            if (!snap || snap->serial != bid->serial || !ok || snap->nstage > 6) continue;
++            if (!snap || snap->serial != bid->serial || snap->nstage > 6 || (!ok && !snap_fb)) continue;
++            prog_t live;
++            int live_checked = 0, live_valid = 0;
+             for (unsigned j = 0; j < snap->nstage; j++) @autoreleasepool {
+-                if (!(ok & (1u << j)) || stages[j] >= 5) continue;
++                if (bp_now() >= deadline || atomic_load(&g_fu_waiting)) return;
++                uint8_t md[8];
++                NSData *input = nil;
++                uint32_t nctl = 0;
++                int st = -1;
++                if (ok & (1u << j)) {
++                    if (stages[j] >= 5) continue;
++                    memcpy(md, keys[j], sizeof md);
++                    st = stages[j];
++                    char hx[17];
++                    for (int b = 0; b < 8; b++) snprintf(hx + 2*b, 3, "%02x", md[b]);
++                    NSString *sk = @(hx);
++                    NSString *sn = shmap_stage(sk);
++                    if (sn) {
++                        if (stage_of(sn) != st) continue;
++                        if (rb_burst_kick_stage(sk, st, dz, urgent_cap, 1, nil, 0)) return;
++                        continue;
++                    }
++                    if (!snap_fb) continue;
++                } else if (!snap_fb) {
++                    continue;
++                }
++                if (!live_checked) {
++                    live_checked = 1;
++                    live_valid = rb_first_read(bid->prog, &live, sizeof live) &&
++                        live.magic == MAGIC('P','R','O','G') &&
++                        live.serial == bid->serial && live.nstage == snap->nstage;
++                }
++                if (!live_valid) continue;
++                if (!rb_cold_stage_snapshot(bid->prog, snap, &live, j, md, &input, &nctl, &st)) continue;
+                 char hx[17];
+-                for (int b = 0; b < 8; b++) snprintf(hx + 2*b, 3, "%02x", keys[j][b]);
++                for (int b = 0; b < 8; b++) snprintf(hx + 2*b, 3, "%02x", md[b]);
+                 NSString *sk = @(hx);
+                 NSString *sn = shmap_stage(sk);
+-                if (!sn || stage_of(sn) != stages[j]) continue;
++                if (sn) {
++                    int mapped = stage_of(sn);
++                    if (mapped != st) continue;
++                }
+                 if (bp_now() >= deadline || atomic_load(&g_fu_waiting)) return;
+-                if (rb_burst_kick_stage(sk, stages[j], dz, urgent_cap, 1, nil, 0)) return;
++                if (rb_burst_kick_stage(sk, st, dz, urgent_cap, 1, input, nctl)) return;
+             }
+             continue;
+         }
+-- 
+2.55.0.windows.5
+

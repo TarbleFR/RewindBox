@@ -62,6 +62,23 @@ CORE_FIELDS = ('type', 'dylibBytes', 'dylibSha256', 'identitySha256', 'proofMemb
 HEX64 = re.compile(r'[0-9a-f]{64}')
 HEX40 = re.compile(r'[0-9a-f]{40}')
 CANARY_MARKER = re.compile(rb'rewindbox-mvk-async-[0-9]+\.txt')
+# Core 927 (REWINDBOX_MVK_ASYNC_DEFINITIVE_927, maintainer's order of 11 November 2026) removed the boot record of
+# asynchronous MoltenVK submits. A Core that carries the 927 policy line must carry none of the record's markers and
+# every marker of what replaced it; an earlier Core must carry the record's markers, as before.
+BOOT_RECORD_MARKERS = (
+    b'canary=%s confirmed=%u exec_queues=%u',
+    b'MoltenVK asynchronous submits stay off for %s: its last asynchronous boot did not finish (crash or forced exit)',
+)
+DEFINITIVE_927 = b'Resolved title policy 927: mvk_async=%d rule=%s texture_streaming=%d boot_record=none'
+DEFINITIVE_927_MARKERS = (
+    b'boot_record=none exec_queues=%u',                   # COREPROF OPT587 without the record fields
+    b'fence_encode_waits=%llu:%.3f:%.3f',                 # waits for a submission to be encoded
+    b'automatic_every_title',                             # the Automatic rule
+)
+# The GPU gate reports under the number of the Core that gave it its rule: closed by the background notification
+# (Core 927), closed when the application is deactivated (REWINDBOX_GPU_DEACTIVATION_GATE_928, from Core 928). A Core
+# without boot record carries exactly one of the two lines.
+GATE_MARKERS = (b'COREPROF GPUGATE927', b'COREPROF GPUGATE928')
 
 
 def require(value, message):
@@ -100,12 +117,18 @@ def added_symbols(pin):
     return sorted('_' + name for name in pin['exports']['added'])
 
 
+def compilation_only(pin):
+    return pin.get('producer', {}).get('validationMode') == 'build-only'
+
+
 def missing_values(pin):
     """Dotted names of every pin value still unknown (null)."""
     missing = []
     if pin.get('producer', {}).get('workflow') is None:
         missing.append('producer.workflow')
     for part, fields in PRODUCER_FIELDS.items():
+        if part == 'hostTests' and compilation_only(pin):
+            continue
         values = pin.get('producer', {}).get(part, {})
         missing += [f'producer.{part}.{field}' for field in fields if values.get(field) is None]
     missing += [f'core.{field}' for field in CORE_FIELDS if pin.get('core', {}).get(field) is None]
@@ -128,6 +151,9 @@ def pin_errors(pin, read=None):
 
     check(pin.get('schema') == 1 and pin.get('component') == 'rpcs3', 'Wrong RPCS3 Core pin schema')
     check(pin.get('status') in ('pending', 'verified'), 'Unknown RPCS3 Core pin status')
+    check(pin.get('producer', {}).get('validationMode', 'full') in ('full', 'build-only'), 'Unknown RPCS3 validation mode')
+    if compilation_only(pin):
+        check(pin['producer'].get('hostTests') == {'mode': 'not-run'}, 'Unexecuted host suites must be labeled not-run')
     exports = pin.get('exports', {})
     base, added = list(exports.get('base', [])), list(exports.get('added', []))
     check(base == sorted(set(base)) and all(name.startswith('_') for name in base), 'Base exports unsorted or duplicated')
@@ -149,20 +175,23 @@ def pin_errors(pin, read=None):
     check(pin['canonical'].get('upstreamCommit') == manifest.get('upstream_commit'), 'Wrong upstream RPCS3 commit')
     check(bool(pin.get('runtimeMarkers')) and bool(pin.get('cachePath')) and
           not Path(pin.get('cachePath', '/')).is_absolute(), 'Missing runtime markers or cache path')
-    if pin.get('status') == 'verified':
+    if pin.get('status') == 'verified' and missing_values(pin):
+        errors.append('A verified pin has unknown values: ' + ', '.join(missing_values(pin)))
+    if pin.get('status') == 'verified' and not missing_values(pin):
         check(not missing_values(pin), 'A verified pin has unknown values: ' + ', '.join(missing_values(pin)))
         patch = read(PATCH)
         check(pin['canonical']['patchSha256'] == manifest.get('patch_sha256') and patch is not None and
               sha(patch) == pin['canonical']['patchSha256'], 'Canonical Core patch differs from the pin')
         check(pin['canonical']['postimages'] == len(manifest.get('files_sha256', {})), 'Canonical postimage count differs')
-        for part in ('core', 'hostTests'):
+        for part in (('core',) if compilation_only(pin) else ('core', 'hostTests')):
             value = pin['producer'][part]
             check(HEX40.fullmatch(str(value['source'])) and HEX64.fullmatch(str(value['sha256'])) and
                   str(value['name']).endswith(str(value['source'])) and isinstance(value['run'], int) and
                   isinstance(value['job'], int) and isinstance(value['artifact'], int) and
                   isinstance(value['bytes'], int) and value['steps'], 'Malformed producer pin: ' + part)
-        check(isinstance(pin['producer']['hostTests']['names'], list) and pin['producer']['hostTests']['names'],
-              'Missing host test names')
+        if not compilation_only(pin):
+            check(isinstance(pin['producer']['hostTests']['names'], list) and pin['producer']['hostTests']['names'],
+                  'Missing host test names')
         check(all(HEX64.fullmatch(str(pin['core'][key])) for key in
                   ('dylibSha256', 'identitySha256', 'proofSha256', 'payloadFingerprint')), 'Malformed Core digests')
     return dict(status=pin.get('status'), missing=missing_values(pin), errors=errors)
@@ -210,6 +239,9 @@ def same_core_sources(pin, commit):
 def core_run(pin):
     pinned(pin)
     core = _job(pin, 'core', 'RPCS3 Core')
+    if compilation_only(pin):
+        return dict(core=core, appleHostTests=dict(result='not-run'), validationMode='build-only',
+                    coreRecompiledForDelivery=False, nativeSuitesExecutedByDelivery=0)
     tests = _job(pin, 'hostTests', 'RPCS3 Core Apple host test')
     same_core_sources(pin, pin['producer']['hostTests']['source'])
     return dict(core=core, appleHostTests=tests, coreRecompiledForDelivery=False, nativeSuitesExecutedByDelivery=0)
@@ -246,8 +278,10 @@ def cache(pin):
 
 def archives(pin):
     """The authenticated producer archives this delivery downloaded (republished afterwards)."""
-    return {'rpcs3-core': (cache(pin) / 'core-artifact.zip', pin['producer']['core']),
-            'rpcs3-host-tests': (cache(pin) / 'apple-host-tests.zip', pin['producer']['hostTests'])}
+    result = {'rpcs3-core': (cache(pin) / 'core-artifact.zip', pin['producer']['core'])}
+    if not compilation_only(pin):
+        result['rpcs3-host-tests'] = (cache(pin) / 'apple-host-tests.zip', pin['producer']['hostTests'])
+    return result
 
 
 def bundle(pin):
@@ -296,32 +330,41 @@ def _bundle(pin_text):
     for marker in pin['runtimeMarkers']:
         require(marker.encode() in raw, 'RPCS3 Core runtime marker absent: ' + marker)
     require(payload_fingerprint(raw) == info['payloadFingerprint'], 'RPCS3 Core payload fingerprint differs from the pin')
-    tests = pin['producer']['hostTests']
-    tests_path = _download(tests, archives(pin)['rpcs3-host-tests'][0])
-    with zipfile.ZipFile(tests_path) as z:
-        _members(z)
-        host_tests = json.loads(z.read('apple-host-tests.json'))
-    require(host_tests['result'] == 'passed' and host_tests['source'] == tests['source'] and
-            host_tests['run'] == tests['run'] and [c['name'] for c in host_tests['commands']] == list(tests['names']) and
-            all(c['exit_code'] == 0 for c in host_tests['commands']), 'RPCS3 Core Apple host tests did not all pass')
-    reused_pin = tests.get('reused')
-    require(isinstance(reused_pin, dict) and reused_pin.get('names') and reused_pin.get('reference'),
-            'The RPCS3 Core pin lacks its reused Apple harness evidence')
-    reused = host_tests.get('reused') or {}
-    with zipfile.ZipFile(tests_path) as z:
-        receipt_raw = z.read(reused.get('receipt', 'reused-apple-evidence.json'))
-    reference = reused.get('reference') or {}
-    pinned_reference = reused_pin['reference']
-    require(sha(receipt_raw) == reused.get('receipt_sha256') and
-            all(reference.get(key) == pinned_reference[key] for key in ('run', 'attempt', 'job', 'source')) and
-            (reference.get('artifact') or {}).get('id') == pinned_reference['artifact'] and
-            (reference.get('artifact') or {}).get('sha256') == pinned_reference['sha256'],
-            'Reused RPCS3 Apple harness evidence differs from the pinned Core 610 reference')
-    reused_names = sorted(_reused_names(reused))
-    require(reused_names == sorted(reused_pin['names']), 'Reused RPCS3 Apple harnesses differ from the pin: ' + repr(reused_names))
-    covered = set(tests['names']) | set(reused_names)
-    require(set(reused_pin['requiredCoverage']) <= covered,
-            'RPCS3 Apple harnesses neither rerun nor reused: ' + repr(sorted(set(reused_pin['requiredCoverage']) - covered)))
+    if compilation_only(pin):
+        require(identity.get('validation_mode') == 'build-only' and
+                identity.get('native_modes_executed_in_core_job') == 0 and
+                identity.get('apple_host_tests', {}).get('full_regression_suite_executed') is False and
+                json.loads(proof).get('validation_mode') == 'build-only',
+                'Compilation-only pin does not match the actual producer scope')
+        host_tests = dict(result='not-run', commands=[], validationMode='build-only',
+                          fullRegressionSuiteExecuted=False)
+    else:
+        tests = pin['producer']['hostTests']
+        tests_path = _download(tests, archives(pin)['rpcs3-host-tests'][0])
+        with zipfile.ZipFile(tests_path) as z:
+            _members(z)
+            host_tests = json.loads(z.read('apple-host-tests.json'))
+        require(host_tests['result'] == 'passed' and host_tests['source'] == tests['source'] and
+                host_tests['run'] == tests['run'] and [c['name'] for c in host_tests['commands']] == list(tests['names']) and
+                all(c['exit_code'] == 0 for c in host_tests['commands']), 'RPCS3 Core Apple host tests did not all pass')
+        reused_pin = tests.get('reused')
+        require(isinstance(reused_pin, dict) and reused_pin.get('names') and reused_pin.get('reference'),
+                'The RPCS3 Core pin lacks its reused Apple harness evidence')
+        reused = host_tests.get('reused') or {}
+        with zipfile.ZipFile(tests_path) as z:
+            receipt_raw = z.read(reused.get('receipt', 'reused-apple-evidence.json'))
+        reference = reused.get('reference') or {}
+        pinned_reference = reused_pin['reference']
+        require(sha(receipt_raw) == reused.get('receipt_sha256') and
+                all(reference.get(key) == pinned_reference[key] for key in ('run', 'attempt', 'job', 'source')) and
+                (reference.get('artifact') or {}).get('id') == pinned_reference['artifact'] and
+                (reference.get('artifact') or {}).get('sha256') == pinned_reference['sha256'],
+                'Reused RPCS3 Apple harness evidence differs from the pinned Core 610 reference')
+        reused_names = sorted(_reused_names(reused))
+        require(reused_names == sorted(reused_pin['names']), 'Reused RPCS3 Apple harnesses differ from the pin: ' + repr(reused_names))
+        covered = set(tests['names']) | set(reused_names)
+        require(set(reused_pin['requiredCoverage']) <= covered,
+                'RPCS3 Apple harnesses neither rerun nor reused: ' + repr(sorted(set(reused_pin['requiredCoverage']) - covered)))
     return dict(raw=raw, identity=identity, identity_raw=identity_raw, proof=proof, source=source, abi=abi,
                 origin=origin, host_tests=host_tests)
 
@@ -379,6 +422,28 @@ def validate_rpc_core_identity(pin, identity):
     require(identity == bundle(pin)['identity'], 'RPCS3 Core identity differs')
 
 
+def check_runtime_markers(packaged, markers):
+    """The runtime markers of a packaged Core. Returns whether the Core is one without a boot record (927 or later)."""
+    definitive = DEFINITIVE_927 in packaged
+    for marker in markers:
+        file_name = bool(CANARY_MARKER.fullmatch(marker))
+        if definitive and (file_name or marker in BOOT_RECORD_MARKERS):
+            require(not (CANARY_MARKER.search(packaged) if file_name else marker in packaged),
+                    'A Core without boot record still carries a marker of it: ' + repr(marker))
+        elif file_name:
+            # The MoltenVK asynchronous-submit canary file is named after the Core that sets it (Cores 587-624:
+            # rewindbox-mvk-async-587.txt; Core 627: rewindbox-mvk-async-627.txt), so a new Core starts a fresh canary.
+            require(CANARY_MARKER.search(packaged), 'Core runtime marker missing: the MoltenVK async canary file name')
+        else:
+            require(marker in packaged, 'Core runtime marker missing: ' + repr(marker))
+    if definitive:
+        for marker in DEFINITIVE_927_MARKERS:
+            require(marker in packaged, 'Core runtime marker missing: ' + repr(marker))
+        require(sum(marker in packaged for marker in GATE_MARKERS) == 1,
+                'Core runtime marker missing or doubled: the GPU gate report line ' + repr(GATE_MARKERS))
+    return definitive
+
+
 def compare_core_pinned(pin, packaged, raw, signed):
     """validate_rpcs3_core604_ipa.compare_core with the export set bound to this pin.
 
@@ -400,13 +465,7 @@ def compare_core_pinned(pin, packaged, raw, signed):
     require(fingerprint == candidate.payload_fingerprint(raw) == pin['core']['payloadFingerprint'],
             'Signing/packaging changed Core code, data or ABI metadata')
     metadata = core604.compare_signature_metadata(raw, packaged) if signed or packaged != raw else {}
-    for marker in candidate.CORE_MARKERS:
-        if CANARY_MARKER.fullmatch(marker):
-            # The MoltenVK asynchronous-submit canary file is named after the Core that sets it (Cores 587-624:
-            # rewindbox-mvk-async-587.txt; Core 627: rewindbox-mvk-async-627.txt), so a new Core starts a fresh canary.
-            require(CANARY_MARKER.search(packaged), 'Core runtime marker missing: the MoltenVK async canary file name')
-        else:
-            require(marker in packaged, 'Core runtime marker missing: ' + repr(marker))
+    check_runtime_markers(packaged, candidate.CORE_MARKERS)
     return dict(compiledPayloadFingerprint=fingerprint, installName=after['id'],
                 signed=after['codeSignature'], definedSymbols=len(after['definedSymbols']), metadata=metadata)
 
@@ -473,7 +532,7 @@ def install(pin):
     source = ROOT / DOWNLOAD / 'libRPCS3Core.dylib'
     identity_path = ROOT / DOWNLOAD / 'identity.json'
     destination = ROOT / INSTALLED
-    require(source.is_file() and identity_path.is_file() and destination.is_file(), 'RPCS3 Core install inputs missing')
+    require(source.is_file() and identity_path.is_file(), 'RPCS3 Core install inputs missing')
     data = source.read_bytes()
     identity = core_identity_verifier(pin)(data, identity_path, pin['producer']['core']['source'])
     validate_core(data)
@@ -481,6 +540,7 @@ def install(pin):
     validate_rpc_core_identity(pin, identity)
     passive = validate_passive_dlopen(data)
     require(passive['forbiddenReachability'] is False, 'RPCS3 Core dyld initializer can reach JIT setup')
+    destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, destination)
     destination.chmod(0o755)
     require(destination.read_bytes() == data, 'RPCS3 Core installation changed artifact bytes')

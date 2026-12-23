@@ -30,14 +30,32 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 ---
 
-## Release notices
+## Engine notices
 
-[Latest release](https://github.com/TarbleFR/RewindBox/releases/latest) · [0.0.11 / Build 721 notice review](docs/LICENSE_REVIEW_0.0.11.md) · [Engine licenses](docs/LEGAL_AND_CREDITS.md#engine-licenses)
+The [engine index](docs/LEGAL_AND_CREDITS.md#engine-licenses) links to the
+license texts, credits and source records for this branch. See the
+[integration and modification record](assets/legal/RewindBox-MODIFICATIONS.md)
+for changes by RewindBox in 2026.
 
-[0.0.10 / Build 559](https://github.com/TarbleFR/RewindBox/releases/tag/0.0.10)
-used recipe `fb0a80e7da6ecade04f0503a48ffaab507263dc4` and internal app version 0.0.8.
-See the [Build 559 delivery record](https://github.com/TarbleFR/RewindBox/blob/9e7bed794e71afde8817c6201cfdf4c72b1ae761/docs/evidence/rpcs3-cell559-delivery.json).
-The Build 530 source records
+- Dolphin + — Dolphin Emulator contributors, OatmealDome / DolphiniOS contributors, and [Provenance-Emu/iCube](https://github.com/Provenance-Emu/iCube) contributors (Joseph Mattiello et al., CIR Cached Interpreter & PsNeon). [Dolphin COPYING](assets/legal/Dolphin-COPYING.txt) · [GPL-2.0-or-later](assets/legal/engines/Dolphin-GPL-2.0-or-later.txt) · [Third-party notices](assets/legal/THIRD_PARTY_NOTICES.md)
+- S2Arm + (experimental) — Copyright 2026 S2Arm contributors.
+  RewindBox adapted the engine for iOS. [Apache-2.0](docs/licenses/s2arm/S2Arm/LICENSE) · [NOTICE](docs/licenses/s2arm/S2Arm/NOTICE) · [Changes and dependencies](docs/licenses/s2arm/RewindBox-S2Arm-NOTICE.txt)
+- Azahar + — [Metal renderer](assets/legal/azahar_metal/LICENSE.txt) · [Azahar 2127.0-rc5 and dependencies](docs/licenses/azahar/)
+- Beetle PSX + — [Metal renderer](assets/legal/beetle_metal/LICENSE.txt) · [Libretro components](assets/legal/libretro/LIBRETRO_CORES.md#credits-and-license-texts)
+- PPSSPP 2.0.1 — [Core](assets/legal/libretro/ppsspp-LICENSE.TXT) · [Dependency notices](docs/licenses/ppsspp-2.0/)
+- XeniOS 2.4.1 — [License](assets/legal/xenios/XeniOS-LICENSE.txt) · [Acknowledgements](assets/legal/xenios/XeniOS-Acknowledgements.json)
+
+[Public Build 721 notice review](docs/LICENSE_REVIEW_0.0.11.md)
+
+## Published versions
+
+[Latest release](https://github.com/TarbleFR/RewindBox/releases/latest) · [0.0.11 / Build 721](docs/releases/0.0.11.md) · [Delivery record](docs/evidence/rewind721/delivery.json)
+
+HISTORICAL PUBLIC RELEASE — 0.0.10 / BUILD 559
+
+https://github.com/TarbleFR/RewindBox/releases/tag/0.0.10
+Build 559 recipe: fb0a80e7da6ecade04f0503a48ffaab507263dc4.
+Its internal app version was 0.0.8. See the [Build 559 delivery record](https://github.com/TarbleFR/RewindBox/blob/9e7bed794e71afde8817c6201cfdf4c72b1ae761/docs/evidence/rpcs3-cell559-delivery.json). The Build 530 source records
 below and the linked historical source audits are release-specific; they
 do not attest complete source or rights clearance for later builds.
 
@@ -135,6 +153,9 @@ docs/EMBEDDED_RUNTIME_PROVENANCE.md. Existing IPAs are unchanged.
 docs/SOURCE_RIGHTS_REVIEW_2026-10-18.md records unresolved data permissions,
 the FBNeo donation restriction alongside Patreon solicitations, exact binary
 source correspondence, and preservation of individual overlay notices.
+On 18 December 2026, Patreon solicitation was removed from the repository
+(.github/FUNDING.yml, .github/SUPPORT.md) and app source (AboutSettingsContent),
+taking effect in the next IPA build; historical IPAs remain unchanged.
 Credits are not a clearance of these findings. Verified upstream cheat
 notices supplement the frozen catalogue metadata and are archived under
 docs/licenses/cheats/. This documentation does not change existing IPAs.
@@ -164,11 +185,25 @@ https://github.com/TarbleFR/RewindBox/issues; entries are removed promptly.
   choices, filtered.
   The adapted RPCS3 entries in native/enhancements/catalogue/ are distributed
   under CC BY-SA 4.0. RPCS3 is a trademark of its owners; no affiliation.
+- chidreams/Artemis-Patch-Collection-RPCS3 fd267a65759a2f1dcae31e362d318de7a6e16594
+  and PaauloSilva/Artemis-Patch-Collection-RPCS3_PKG
+  471bde6f857fe1ed9a717f7468e9dc91bc53a500: MIT, Copyright (c) 2023 chidreams.
+  Cheats of Aldo's PS3 cheat database ported to RPCS3 patches by ChiDreams;
+  each patch's Author is kept. Converted to RewindBox JSON.
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to
+  deal in the Software without restriction, including without limitation the
+  rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
+  sell copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions: The above copyright
+  notice and this permission notice shall be included in all copies or
+  substantial portions of the Software. THE SOFTWARE IS PROVIDED "AS IS",
+  WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED.
 - ARMSX2 patches.zip (ARMSX2/ARMSX2 9d989ca933a85bb2f1d111fd3b9e5742ac7d2fbe,
   the PCSX2 patch set the embedded engine already ships): referenced by patch
   name and author credit only, to enable a patch in the per-game settings. No
   patch body or description is redistributed.
-- CookiePLMonster/Console-Cheat-Codes 26e407a754e0a2b2c73f55ad4f9261b32cfb42cd:
+- CookiePLMonster/Console-Cheat-Codes f63492f8ce9bbbf8eba57b2616fed3bc17c0740f:
   MIT, Copyright (c) 2020-2023 Adrian Zdanowicz (Silent).
 - AeroWidescreen/PCSX2-Cheats ab043ba5adb9e65837fd451d207e6c7c2731c3b1:
   MIT, Copyright (c) 2023 Aero_.
@@ -176,13 +211,15 @@ https://github.com/TarbleFR/RewindBox/issues; entries are removed promptly.
   copyright and permission notice in its comments.
 - Dolphin GameSettings, GPL-2.0-or-later: OatmealDome/dolphin-ios
   7cac54161659421ed95c2cd1c0b0746539a4cd38 (names only, bodies ship with the
-  engine); dolphin-emu/dolphin 3eb30c7620b4475b2e0404228ba0d2b238a132f1;
+  engine); dolphin-emu/dolphin c5069249b473da2427c89a698f1338aeb4011034;
   Tinob/Ishiiruka cba6d7279b44894297d8c1dde1effdbba3605c32;
-  project-slippi/Ishiiruka d6779e03dcfd8dab4bb9b6634eb8f9b393c9d195;
+  project-slippi/Ishiiruka 07b2d287a1f074942811d13b3c990fa29401ba7c;
   MarioPartyNetplay/Dolphin-MPN cb414b1d65213869928ccb2b6fd0d2406d04bfe0.
   Code credits ([Ralf], [gamemasterplc]...) are kept in each label.
 - Admentus64/Enhancement-Codes f8e9ad12d90460e316b552fdf73052eb308e9ab9:
   GPL-3.0 (GameCube disc files only).
+- FlagBrew/Sharkive aeab5fd3b001ed22c013efd1a02b092575d825ed: GPL-3.0
+  (3DS Gateway codes of `3ds/`, credited to the Sharkive contributors).
 
 Removed on 28 October 2026 because they grant no licence to redistribute
 their codes: exefer/gbatemp-matias3ds-cheats ("All rights belong to the
@@ -190,6 +227,30 @@ original cheat authors"), blawar/titledb cheats.json (uncredited codes), the
 pcsx2_patches bodies (only names of the copy ARMSX2 ships are referenced),
 Gabominated/PCSX2, PeterDelta/PCSX2 and three other cheat and mod
 collections. None of their codes is distributed.
+
+Read by reference since 16 November 2026 (not hosted, not in the IPA): the
+catalogue lists the names and author credits of patch groups of
+PCSX2/pcsx2_patches b919d7fb5849feeb30b2da07d02f6dc662f28ba5 (groups the
+embedded engine does not already ship), PeterDelta/PCSX2
+8ee633941cfdfb233a772e2d28b1a6006624d392, Gabominated/PCSX2
+24eaa108d39a63aec5d53e19b4962bb239f145ef and Saramagrean/NetherSX2-cheats
+52187122e0adf73a50869b52ce9143e878ab4129, with pointers (byte ranges) into
+their files; and the names of the exefs patches of
+KeatonTheBot/switch-pchtxt-mods e882d7a8273783a981efcb2eeb38a580307bbce4,
+StevensND/switch-port-mods 774e7f7c85561ddd865c1cab555f2a335054d522 and
+StevensND/ue4-emuswitch-60fps 53c69bf93c2f79a6a0e6e7a46f26ea0f0010f06c
+(with the credits their readmes state), with pointers to their patch files. The application downloads a game's
+original file from the source repository at that revision, checks its
+SHA-256 and writes the selected groups or patches. These sources state no
+licence; each patch belongs to the author its file names
+(docs/ENHANCEMENTS.md, "Origin download" and "Rights").
+
+On 18 November 2026 the Switch catalogue added references to ExeFS patches
+and Atmosphère codes published by Fl4sh9174 and the contributors credited
+in the original archives. The application downloads the author's ZIP archive
+at the pinned revision and verifies its SHA-256 before reading the selected
+files. Game records contain names, executable IDs and file references.
+https://github.com/Fl4sh9174/Switch-Emulator-Ultrawide-FPS-Mods/tree/5eed21701e8091389e2e746f073f694ea2ad4ec6
 
 UNIFIED CHEAT CATALOGUE (native/cheats/) — 28 OCTOBER 2026 WITHDRAWAL
 
@@ -316,6 +377,22 @@ packages/dolphin_internal_bridge/ and related native helper code.
 
 ---
 
+WIIMMS SZS TOOLS (WSTRT) — MARIO KART WII WIIMMFI PATCH DATA (EARLIER BUILDS ONLY)
+
+Copyright Dirk Clemens (Wiimm) and contributors.
+
+Source (SZS 2.42a):
+https://github.com/Wiimm/wiimms-szs-tools/tree/246fdb38d7c2fb3054b8f8528e11dc8f17691750
+
+GPL-2.0-or-later ("either version 2 of the License, or (at your option) any
+later version"). Earlier RewindBox builds carrying Dolphin Wiimmfi ABI 8
+included `packages/dolphin_internal_bridge/core/NeoStationWiimmfiPatch.inc`
+with data derived from `project/src/lib-staticr.c`. Wiimmfi integration and
+this file were removed from DolphiniOS on 10 December 2026; credit is retained
+for the earlier builds that embedded it.
+
+---
+
 RPCS3 / XITRIX RPCS3 IOS — EMBEDDED PLAYSTATION 3 ENGINE
 
 NeoStation's canonical RPCS3 materialization path uses the XITRIX RPCS3 fork
@@ -427,7 +504,11 @@ commercial game content.
 
 ---
 
-MELONX / RYUJINX — EMBEDDED ENGINE
+MeloNX + (formerly RSwitch) — EMBEDDED ENGINE
+
+RewindBox uses MeloNX + for its modified version of MeloNX 2.7, based on Ryujinx.
+The name RSwitch appears in earlier records from 16 November 2026 onward.
+RewindBox is independent of the MeloNX, Ryujinx and Ryubing projects.
 
 Pinned source:
 https://starforgejo.dev/projects/MeloNX/src/commit/13700519f3abc4e6d7ed8a065b118b2cc59bcd67
@@ -665,16 +746,67 @@ package (MIT), and EPUB/XHTML parsing uses the Dart
 [html](https://pub.dev/packages/html) (BSD-3-Clause) and
 [xml](https://pub.dev/packages/xml) (MIT) packages.
 
-## Azahar 2127.0-alpha1 — embedded Nintendo 3DS core
+## Azahar 2127.0-rc5 — embedded Nintendo 3DS core, built by RewindBox
 
-NeoStation Build 453 replaces its 3DS libretro core with the unmodified official
-iOS ARM64 release of [Azahar](https://github.com/azahar-emu/azahar/releases/tag/2127.0-alpha1).
-This version is licensed under **GPLv3 or later**, with the license included in
-the application under `Libretro-Licenses/Azahar-LICENSE.txt`.
-Source revision: `5f3306d13cab40bbd5cf38f2cf3ae8b6e6eedca6`.
-The release provides the complete source archive with dependencies:
-[azahar-unified-source-2127.0-alpha1.tar.xz](https://github.com/azahar-emu/azahar/releases/download/2127.0-alpha1/azahar-unified-source-2127.0-alpha1.tar.xz).
+RewindBox builds its 3DS libretro core from the official source of
+[Azahar 2127.0-rc5](https://github.com/azahar-emu/azahar/releases/tag/2127.0-rc5)
+(source revision `6f293a24daa292bd02b4ffee1a2adb5435e1ae00`) with the modifications in
+`native/azahar/rewindbox-jit.patch` of the RewindBox source repository: the
+RewindBox JIT interface, through which the core takes its code buffers from the
+executable memory the application prepares and runs its CPU and shader JIT only
+when that interface is installed. This version is licensed under **GPLv3 or
+later**, with the license included in the application under
+`Libretro-Licenses/Azahar-LICENSE.txt`. The release provides the complete source
+archive with dependencies (dynarmic 0BSD, oaknut MIT among them):
+[azahar-unified-source-2127.0-rc5.tar.xz](https://github.com/azahar-emu/azahar/releases/download/2127.0-rc5/azahar-unified-source-2127.0-rc5.tar.xz).
 FastInterp is credited to warmenhoven and the Azahar contributors.
+
+## DeSmuME — embedded Nintendo DS core, built by RewindBox
+
+RewindBox builds its Nintendo DS libretro core from
+[libretro/desmume](https://github.com/libretro/desmume/tree/95b4d798731caa809125b6c3c11d17cc332ff6ef)
+(source revision `95b4d798731caa809125b6c3c11d17cc332ff6ef`) with the AArch64 JIT
+of the DeSmuME team (`desmume/src/utils/arm_jit`, by Patrick Herlihy of byte4byte
+and the DeSmuME team) taken from
+[TASEmulators/desmume](https://github.com/TASEmulators/desmume/tree/b549f71b83287f265b6d74b9e77ef5d98a617190)
+(revision `b549f71b83287f265b6d74b9e77ef5d98a617190`), and the modifications in
+`native/desmume/arm64-jit-abi.patch` of the RewindBox source repository: the
+RewindBox JIT interface, through which the JIT writes its code into the executable
+memory the application prepares and runs only when that interface is installed,
+and corrections to the JIT and the interpreter. DeSmuME's files are licensed under
+GPLv2 or later and `arm_jit.h` under GPLv3 or later, so this build is distributed
+under **GPLv3**; the license texts are in `Libretro-Licenses/` and
+`assets/legal/libretro/desmume-license.txt`.
+
+## Beetle PSX and Beetle PSX HW — embedded PlayStation cores, built by RewindBox
+
+RewindBox builds both PlayStation libretro cores from
+[libretro/beetle-psx-libretro](https://github.com/libretro/beetle-psx-libretro/tree/10e4b0c6ceae20daa65ddf436a4445dddd0982d2)
+(source revision `10e4b0c6ceae20daa65ddf436a4445dddd0982d2`) with its Lightrec
+dynarec (Paul Cercueil, LGPL-2.1-or-later) and GNU Lightning (Free Software
+Foundation, LGPL-3.0-or-later), and the modifications in
+`native/beetle-psx/lightrec-jit-abi.patch` of the RewindBox source repository: the
+RewindBox JIT interface, through which Lightrec writes its code into the executable
+memory the application prepares and runs only when that interface is installed.
+Beetle PSX and Mednafen are licensed under GPLv2 or later; with GNU Lightning these
+builds are distributed under **GPLv3**. The texts of Lightrec and GNU Lightning
+are in `Libretro-Licenses/` and `assets/legal/libretro/` (Lightrec's upstream
+`COPYING` holds the LGPL 2.0 text; `LGPL-2.1.txt` is included for its
+LGPL-2.1-or-later source headers).
+
+## Mupen64Plus-Next — embedded Nintendo 64 core, built by RewindBox
+
+RewindBox builds its Nintendo 64 libretro core from
+[libretro/mupen64plus-libretro-nx](https://github.com/libretro/mupen64plus-libretro-nx/tree/8623e490a8773fcb6c10f424cebbdb0ac44e88ea)
+(source revision `8623e490a8773fcb6c10f424cebbdb0ac44e88ea`) with its ARM64
+`new_dynarec` enabled on the RewindBox JIT interface and the modifications in
+`native/mupen64plus-next/arm64-jit-abi.patch` of the RewindBox source
+repository: the JIT writes code into the 32 MiB dual-mapped arena the
+application prepares, runs by default when that interface is installed, and
+falls back to the cached interpreter otherwise; ParaLLEl-RSP (GNU Lightning) is
+disabled while HLE RSP and CXD4 LLE RSP remain enabled. This build is
+distributed under **GPLv2**; the license text is in `Libretro-Licenses/` and
+`assets/legal/libretro/mupen64plus_next-LICENSE`.
 The other embedded libretro cores retain their existing versions and licenses.
 
 ## Shader kit, menu music and controller catalogs

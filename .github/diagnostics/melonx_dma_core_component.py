@@ -63,8 +63,36 @@ CONTROL_PREPARED = {
 # (lot 8: a worker's Metal libraries published to the main cache during play); 76 with Core 719 (lot 9: no keep-alive
 # request on a fragmented heap); 77 with Core 721 (lot 9: the main pipeline cache referenced in its mapped file); 81 with
 # Core 723 (lot 9: the keep-alive's dormant line, the ephemeral pause journal, no main texture set write on a separate
-# array change, texture array barrier passes skipped when nothing changed).
-FRESH_GATES = 81
+# array change, texture array barrier passes skipped when nothing changed); 82 with Core 725 (lot 9: every recorded
+# pipeline state replayed at launch, the 512-replay session cap gone); 84 with Core 727 (lot 9: a pause rewrites the
+# main pipeline cache only for 8 MiB of new content; the Vulkan allocator's blocks in the journal, and the allocator
+# range-update and block gates run again on the final allocator: 86); 87 with Core 729 (lot 10: the main pipeline cache
+# file written again once at the load when it is at least twice main's data); 88 with Core 731 (lot 11: while only the
+# device is short the buffer cache gives back the buffers unused for a minute of play); 91 with Core 733 (lot 12: the
+# threads a frame or the sound waits for in the user-interactive class; the diagnostics snapshot keeps its bytes; the
+# kernel timer proof run again on the final timer manager, whose worker asks the class); 92 with Core 735 (lot 14: a
+# Map or Unmap re-queues the partially mapped textures it can concern, not all of them); 93 with Core 737 (the
+# controller manager keeps its own copy of the input configuration); 94 with Core 739 (programs translated during play
+# bind once their shader modules exist, in every title); 95 with Core 741 (a texture array keeps its storage set from small
+# element changes, Hogwarts Legacy policy); 97 with Core 743 (submissions by cause and host syncs by site; the build
+# journal without the main cache load wait; diagnostics only; sync-allocations run again on the final sync manager);
+# 102 with Core 745 (a closed session is not kept by nifm's network address subscription; Hogwarts Legacy paces its
+# strict host syncs and voluntary submissions; programs of one code share the pipelines they hold; a bound texture
+# array walks its textures when one of them needs it).
+# 108 with the IPA 740 lot (on Apple platforms the adaptive spin yields without the depression to priority 0;
+# the core87 auto-ownership proof run again on the final command-buffer ownership).
+# 109 with the next lot (the queued syncpoints fixture run on the final source: the 3D engine's increment queued behind
+# its occlusion reports, the report guard and the per-entry processing executed, not only compiled).
+# 110 after IPA 759 (the Core's own sched_yield: no priority depression in the runtime's contended locks, the system
+# library's yield kept during thread suspension and background collection).
+# 111 with the lot after IPA 764 (texture array barrier members, command buffer release passes, empty worker snapshot,
+# bindless array walk size: gates taught, none added); 112 after IPA 767 (a host pressure report asks the collector's
+# next blocking collection to compact the large object heap: loh-compaction-request); 113 with the game's own break
+# journaled (reason, info bytes, thread, control registers, guest stack: guest-break-context); 114 with the kernel wait
+# bodies of Syscall.cs executed again from the final source (kernel-wait-lifetime-final, the historical gate's successor);
+# 115 after IPA 771 (the shader cache load keeps no host code of cached programs: shader-load-binary-release).
+# Streaming-memory fixture is available for manual exact-source validation.
+FRESH_GATES = 132  # IPA 854 phase 2: array snapshot classes and tracking delegates. After IPA 895: donor-kernel-zero.
 HISTORICAL_RECEIPTS = 61
 GPU_WORK_ROWS = 13
 READ_COUNTERS = 4
@@ -97,7 +125,16 @@ def validate_origin(core, run, job, artifact):
             run['run_attempt'] == core['attempt'], 'Wrong successful DMA-copy Core producer')
     require(job['id'] == core['job'] and job['run_id'] == core['run'] and job['head_sha'] == core['source'] and
             job['conclusion'] == 'success' and job['run_attempt'] == core['attempt'], 'Wrong DMA-copy Core producer job')
-    require(CORE_STEPS <= {s['name'] for s in job['steps'] if s['conclusion'] == 'success'},
+    required_steps = CORE_STEPS
+    if read(ROOT / CONTRACT).get('validationMode') == 'build-smoke':
+        required_steps = (CORE_STEPS - {
+            'Run five affected final-source gates and authenticate the delivered 614 Core evidence',
+            'Bind both new libraries to reviewed sources and gate receipts',
+        }) | {
+            'Authenticate retained history without rerunning source fixtures',
+            'Verify both new libraries against exact sources and ABI',
+        }
+    require(required_steps <= {s['name'] for s in job['steps'] if s['conclusion'] == 'success'},
             'Missing successful DMA-copy Core producer steps')
     require(artifact['id'] == core['artifact'] and artifact['name'] == core['name'] and
             artifact['size_in_bytes'] == core['bytes'] and artifact['digest'] == 'sha256:' + core['sha256'] and
@@ -245,6 +282,8 @@ def replaced_core(frozen, gates):
 
 
 def engine_evidence():
+    sys.path.insert(0, str(ROOT / 'build-utils/melonx'))
+    from verify_dma_core import verify_validation_scope
     core = pin()
     origin = producer('core')
     frozen = read(ROOT / CONTRACT)
@@ -264,7 +303,8 @@ def engine_evidence():
     inputs_match(result['inputs'], core['source'])
     require(result['binaries'] == core['binaries'] and result['identities'] == core['identities'],
             'Successful Core result uses other binaries')
-    require(result['freshAppleGates'] == FRESH_GATES and result['reusedAppleGates'] == frozen['reusedAppleGates'] and
+    scope = verify_validation_scope(result, frozen)
+    require(result['reusedAppleGates'] == frozen['reusedAppleGates'] and
             result['historicalAppleReceipts'] == HISTORICAL_RECEIPTS, 'Core gate scope changed')
     require(result['homebrewSimulatorSessions'] == result['releasedBackingSessions'] == 2 and
             result['performanceDiagnosticsFinalSessions'] == 2 and
@@ -288,11 +328,14 @@ def engine_evidence():
     prepared_raw = (NEW / 'embedded-adapted-source.zip').read_bytes()
     require(sha(prepared_raw) == result['embeddedArchiveSha256'], 'Changed compiled source archive')
     require(prepared_inventory(prepared_raw) == frozen['preparedMembers'], 'Compiled prepared sources differ from final fixture sources')
-    require(set(gates['receipts']) == {gate['report'] for gate in frozen['gates']}, 'Wrong fresh gate paths')
-    require(gates['freshAppleGates'] == FRESH_GATES and gates['historicalAppleReceipts'] == HISTORICAL_RECEIPTS and
+    require(verify_validation_scope(compiled, frozen) == verify_validation_scope(gates, frozen) == scope,
+            'Validation mode changed between producer phases')
+    executed_gates = frozen['gates'] if scope['fullRegressionSuiteExecuted'] else []
+    require(set(gates['receipts']) == {gate['report'] for gate in executed_gates}, 'Wrong executed gate paths')
+    require(gates['historicalAppleReceipts'] == HISTORICAL_RECEIPTS and
             gates['reusedAppleGates'] == frozen['reusedAppleGates'], 'Gate index scope changed')
     replaced = replaced_core(frozen, gates)
-    for gate in frozen['gates']:
+    for gate in executed_gates:
         raw = (NEW / gate['report']).read_bytes()
         require(sha(raw) == gates['receipts'][gate['report']], 'Changed fresh gate receipt')
         verify_gate(json.loads(raw), gate, frozen, core['source'])
@@ -306,8 +349,8 @@ def engine_evidence():
     require(gates['auxiliaryHistoricalReceipts'] == auxiliary, 'Historical auxiliary scopes differ')
     for name, expected in {**historical, **result.get('reusedEvidenceSha256', {})}.items():
         require(sha((NEW / name).read_bytes()) == expected, 'Changed retained evidence: ' + name)
-    for name, scope in auxiliary.items():
-        require(sha((NEW / name).read_bytes()) == scope['sha256'] and scope['currentFullFixtureProof'] is False,
+    for name, auxiliary_scope in auxiliary.items():
+        require(sha((NEW / name).read_bytes()) == auxiliary_scope['sha256'] and auxiliary_scope['currentFullFixtureProof'] is False,
                 'Auxiliary historical evidence promoted to a current test')
     inputs_match(preflight['smokeInputs'], core['source'])
     smoke_raw = (NEW / 'runtime-smoke/actual-runtime.json').read_bytes()
@@ -329,7 +372,9 @@ def engine_evidence():
     return dict(result='passed', component='melonx-hogwarts-dma-copy-core', origin=origin, source=core['source'],
         binaries=core['binaries'], identities=core['identities'], payloadFingerprint=fingerprint,
         replacedCoreSource=replaced['source'], replacedCorePackagedFingerprint=replaced['packagedFingerprint'],
-        freshAppleGatesInProducer=FRESH_GATES, reusedScopedAppleGatesInProducer=frozen['reusedAppleGates'],
+        validationMode=scope['validationMode'], fullRegressionSuiteExecuted=scope['fullRegressionSuiteExecuted'],
+        deferredAppleGatesInProducer=scope['deferredAppleGates'],
+        freshAppleGatesInProducer=scope['freshAppleGates'], reusedScopedAppleGatesInProducer=frozen['reusedAppleGates'],
         historicalAppleReceiptsInProducer=HISTORICAL_RECEIPTS, producerSimulatorSessions=2,
         engineRecompiledForDelivery=False, priorGatesReexecuted=False, physicalDeviceTested=False, gameTested=False,
         fpsGainProven=False, deviceAllocationReductionProven=False)

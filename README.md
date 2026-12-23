@@ -24,8 +24,8 @@ RewindBox is an independent iOS and iPadOS fork of
 
 ## Systems
 
-This list describes the [development version](https://github.com/TarbleFR/RewindBox/tree/2911edea89dce8398519c69daa20db343ab49dfa).
-See the [release notes](https://github.com/TarbleFR/RewindBox/releases/latest) for the systems included in the public download.
+The list below describes this development branch. For the systems available
+in a published build, check its [release notes](https://github.com/TarbleFR/RewindBox/releases/latest).
 
 <details>
 <summary>Systems and emulators</summary>
@@ -46,10 +46,10 @@ names, credits and licenses.
 | PlayStation | Beetle PSX + |
 | PlayStation 2 | ARMSX2 |
 | PlayStation 3 | RPCS3 + |
-| PSP | PPSSPP 2.0 |
+| PSP | PPSSPP 2.0.1 |
 | Xbox 360 | XeniOS |
 
-The [Libretro inventory](https://github.com/TarbleFR/RewindBox/blob/2911edea89dce8398519c69daa20db343ab49dfa/assets/legal/libretro/LIBRETRO_CORES.md) covers the
+The [Libretro inventory](assets/legal/libretro/LIBRETRO_CORES.md) covers the
 full set of 35 cores, including additional handheld, arcade and home systems.
 Some systems have both a native Metal renderer and a Libretro core.
 
@@ -99,21 +99,15 @@ across the app and helper processes using the device's existing RAM.
 
 The original frontend is by **Miguel Soto (misobadev)**, **androosio**,
 **ItsRetroPup** and the NeoStation contributors. RewindBox is independent of
-the emulator projects and console manufacturers. Trademarks and third-party
-artwork belong to their respective owners.
+the emulator projects and console manufacturers.
 
-[Frontend license](LICENSE.md) · [Engine licenses and sources](docs/LEGAL_AND_CREDITS.md#engine-licenses) · [Notices](NOTICE.md) · [Name and logo](https://github.com/TarbleFR/RewindBox/blob/2911edea89dce8398519c69daa20db343ab49dfa/BRANDING.md)
+[Frontend license](LICENSE.md) · [Engine licenses and sources](docs/LEGAL_AND_CREDITS.md#engine-licenses) · [Notices](NOTICE.md) · [Name and logo](BRANDING.md)
 
 Some cores have non-commercial licenses. The [license review](docs/LEGAL_AND_CREDITS.md#current-release-and-license-review)
 lists outstanding source and permission questions.
-See the [redistribution review](docs/SOURCE_RIGHTS_REVIEW_2026-10-18.md) and
-[follow-up](docs/SOURCE_RIGHTS_FOLLOWUP_2026-10-18.md).
 
 <details>
 <summary>Artwork, community contributions and catalogs</summary>
-
-Thanks to the emulator, Libretro, StikJIT, RetroAchievements, ScreenScraper,
-GameDB, texture, skin, shader, reading library and memory research contributors.
 
 ### Unified cheats and patches
 
@@ -132,24 +126,24 @@ Use the tag for the release you want to inspect. The
 combines source files with verified components.
 
 <details>
-<summary>Published example · 0.0.11 (Build 721)</summary>
+<summary>Published example · 0.0.12 (Build 968)</summary>
 
 ```bash
 git clone https://github.com/TarbleFR/RewindBox.git
 cd RewindBox
-git checkout 0.0.11
+git checkout 0.0.12
 ```
 
-[Release 0.0.11](https://github.com/TarbleFR/RewindBox/releases/tag/0.0.11)
-uses [source recorded as `cfb5642`](https://github.com/TarbleFR/RewindBox/tree/2eff04d0831c6b62f3b417182b18bcb96a65b33e),
-Flutter 3.47.2 and Xcode 26.3. The internal app version is 0.0.8.
-Use the [frozen manifest](https://github.com/TarbleFR/RewindBox/blob/2eff04d0831c6b62f3b417182b18bcb96a65b33e/build-utils/delivery/721.json)
-with its [workflow](https://github.com/TarbleFR/RewindBox/blob/2eff04d0831c6b62f3b417182b18bcb96a65b33e/.github/workflows/standard-delivery.yml)
+[Release 0.0.12](https://github.com/TarbleFR/RewindBox/releases/tag/0.0.12)
+uses [source recorded as `2b4ce1f45`](https://github.com/TarbleFR/RewindBox/tree/2b4ce1f45b397c6b03d7169088a300eae18aa38e),
+Flutter 3.47.2 and Xcode 27.1 (iOS 27.1 SDK). The internal app version is 0.0.12.
+Use the [frozen manifest](https://github.com/TarbleFR/RewindBox/blob/2b4ce1f45b397c6b03d7169088a300eae18aa38e/build-utils/delivery/968.json)
+with its [workflow](https://github.com/TarbleFR/RewindBox/blob/2b4ce1f45b397c6b03d7169088a300eae18aa38e/.github/workflows/standard-delivery.yml)
 to identify the inputs and preparation steps. Forks may need to adapt the
-repository-specific build checks described in [BRANDING.md](https://github.com/TarbleFR/RewindBox/blob/2911edea89dce8398519c69daa20db343ab49dfa/BRANDING.md).
+repository-specific build checks described in [BRANDING.md](BRANDING.md).
 
-[Download the 0.0.11 IPA](https://github.com/TarbleFR/RewindBox/releases/download/0.0.11/RewindBox-0.0.11.ipa) · [Changelog](docs/releases/0.0.11.md) · [Checksums](https://github.com/TarbleFR/RewindBox/releases/download/0.0.11/SHA256SUMS) · [Delivery receipt](docs/evidence/rewind721/delivery.json) · [Download verification](docs/evidence/release-0.0.11-public-download.json)
+[Changelog](docs/releases/0.0.12.md) · [Checksums](https://github.com/TarbleFR/RewindBox/releases/download/0.0.12/SHA256SUMS) · [Delivery receipt](docs/evidence/rewind968/delivery.json)
 
 </details>
 
-[Source access](https://github.com/TarbleFR/RewindBox/blob/2911edea89dce8398519c69daa20db343ab49dfa/docs/SOURCE_CODE_ACCESS.md) · [Documentation](https://github.com/TarbleFR/RewindBox/blob/2911edea89dce8398519c69daa20db343ab49dfa/docs/README.md)
+[Source access](docs/SOURCE_CODE_ACCESS.md) · [Documentation](docs/README.md)

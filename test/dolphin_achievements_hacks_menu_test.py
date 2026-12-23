@@ -43,7 +43,11 @@ for token in [
 for token in [
     "UITableViewStyleInsetGrouped", "configureWithOpaqueBackground",
     "secondarySystemGroupedBackgroundColor", "wrench.and.screwdriver",
+    "DOLMenuInternalSettings", "DOLInternalSettingsText", '"internalSettings"',
 ]:
     assert token in menu, token
 
-print("Dolphin achievements, hacks and modern menu contract: OK")
+overlay = (root / "packages/dolphin_internal_bridge/ios/Classes/DolphinPerformanceOverlay.mm").read_text(encoding="utf-8")
+assert 'hud.cpuModeText = @"CIR+";' in overlay
+
+print("Dolphin achievements, hacks, internal settings and modern menu contract: OK")

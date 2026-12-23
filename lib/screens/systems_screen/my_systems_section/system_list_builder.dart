@@ -17,7 +17,7 @@ List<SystemInfo> buildSystemsList({
   const recentCount = 1;
   final hideRecent = configProvider.config.hideRecentCard;
   final recentDbGames = hideRecent
-      ? dbProvider.getRecentlyPlayedGames(0)
+      ? const []
       : dbProvider.getRecentlyPlayedGames(recentCount);
 
   final recentGames = recentDbGames

@@ -1,0 +1,102 @@
+From 122ed3412b5e3e7fdb0a811f6c82c7e840aebb3e Mon Sep 17 00:00:00 2001
+From: Tarble FR <f9wynyv9qy@privaterelay.appleid.com>
+Date: Mon, 21 Dec 2026 13:34:55 +0100
+Subject: [PATCH] RewindBox (0486): ignore benign OS MEMORYPRESSURE_WARN when
+ >= 2 GiB process headroom and >= 512 MiB Metal room remain
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m       | 35 +++++++++++++++++++++++++++-
+ graphics/nvn/gfx/nvn/rb_gov_plan.h   | 11 +++++++++
+ graphics/nvn/tests/t_rb_gov_stress.c | 12 ++++++++++
+ 3 files changed, 57 insertions(+), 1 deletion(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 300b30687..b60851e1d 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -6174,10 +6174,43 @@ static void rb_gov_before_submit(void) {
+         if (rb_gov_tier_now() >= 1u) rh_trim();
+     }
+ }
++#if TARGET_OS_IOS
++static int rb_warn_headroom_filter_on(void) {
++    static int v = -1;
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_WARN_HEADROOM_FILTER");
++        v = !(e && !strcmp(e, "0"));
++    }
++    return v;
++}
++#endif
+ static int rb_mem_low(void) {
+     static dispatch_once_t once;
+     dispatch_once(&once, ^{ g_rb_press_src = dispatch_source_create(DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0, DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+-        if (g_rb_press_src) { dispatch_source_set_event_handler(g_rb_press_src, ^{ unsigned long pflags = dispatch_source_get_data(g_rb_press_src); if (rb_gov_on()) rb_gov_sample(pflags); rb_low_from(atomic_load_explicit(&g_cur_frame, memory_order_relaxed), 1); rb_press_release(); if (rb_heap_on()) rb_heap_pressure_relief(pflags); }); dispatch_resume(g_rb_press_src); } });
++        if (g_rb_press_src) { dispatch_source_set_event_handler(g_rb_press_src, ^{
++            unsigned long pflags = dispatch_source_get_data(g_rb_press_src);
++#if TARGET_OS_IOS
++            if (rb_warn_headroom_filter_on()) {
++                if (rb_gov_on()) rb_gov_sample(0);
++                uint64_t room = rb_ios_headroom();
++                uint64_t mroom = rb_metal_working_room();
++                if (rb_gov_warn_event_benign(pflags, DISPATCH_MEMORYPRESSURE_CRITICAL, room, mroom, rb_lowva_archive_ok(0))) {
++                    size_t released = malloc_zone_pressure_relief(NULL, 0);
++                    static _Atomic uint64_t benign_n;
++                    uint64_t k = atomic_fetch_add_explicit(&benign_n, 1, memory_order_relaxed) + 1;
++                    if (k <= 8 || !(k & (k - 1)))
++                        MLOG("[RB-MEM-GOV] benign WARN ignored #%llu (event=%lu headroom_MiB=%lld metal_room_MiB=%lld allocator_released=%zu; S2A_RB_WARN_HEADROOM_FILTER=0 restores)",
++                             (unsigned long long)k, pflags, (long long)(room >> 20),
++                             mroom == UINT64_MAX ? -1ll : (long long)(mroom >> 20), released);
++                    return;
++                }
++            }
++#endif
++            if (rb_gov_on()) rb_gov_sample(pflags);
++            rb_low_from(atomic_load_explicit(&g_cur_frame, memory_order_relaxed), 1);
++            rb_press_release();
++            if (rb_heap_on()) rb_heap_pressure_relief(pflags);
++        }); dispatch_resume(g_rb_press_src); } });
+     uint64_t f = atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
+ #if TARGET_OS_IPHONE
+     static _Atomic uint64_t looked = UINT64_MAX;
+diff --git a/graphics/nvn/gfx/nvn/rb_gov_plan.h b/graphics/nvn/gfx/nvn/rb_gov_plan.h
+index 8084ba26d..4cf5d0181 100644
+--- a/graphics/nvn/gfx/nvn/rb_gov_plan.h
++++ b/graphics/nvn/gfx/nvn/rb_gov_plan.h
+@@ -87,3 +87,14 @@ static inline unsigned rb_gov_pso_idle(unsigned plan, uint64_t bytes, uint64_t c
+     return ((plan & 3u) || bytes > rb_gov_share(plan,RB_GOV_PIPELINE) || count > rb_gov_pso_count(plan)) ?
+            ((plan & 3u) == RB_GOV_CRITICAL ? 15 : 60) : 300;
+ }
++// RewindBox (patch 0486): on iOS with increased-memory-limit (Segment 55 MKW: headroom 2394-2727 MiB,
++// Metal graphics ledger room 1434 MiB, thermal=0), non-critical OS WARN notifications reflect background
++// app compression rather than process shortage. Ignore WARN only when process headroom >= 2048 MiB,
++// Metal working-set room >= 512 MiB, and low-VA headroom is healthy. CRITICAL events and real shortage
++// (< 2048 MiB process room, < 512 MiB Metal room, or low-VA pressure) remain 100% enforced.
++static inline int rb_gov_warn_event_benign(unsigned long event, unsigned long crit_bit,
++                                           uint64_t room, uint64_t metal_room, int lowva_ok) {
++    if (!event || (event & crit_bit)) return 0;
++    return room != UINT64_MAX && room >= (2048ull << 20) &&
++           metal_room >= (512ull << 20) && lowva_ok;
++}
+diff --git a/graphics/nvn/tests/t_rb_gov_stress.c b/graphics/nvn/tests/t_rb_gov_stress.c
+index 753ba677b..f34adad32 100644
+--- a/graphics/nvn/tests/t_rb_gov_stress.c
++++ b/graphics/nvn/tests/t_rb_gov_stress.c
+@@ -34,5 +34,17 @@ int main(void) {
+         for (unsigned i=0;i<4;i++) sum+=rb_gov_share(plan,i);
+         assert(sum==96*mib);
+     }
++    // RewindBox (patch 0486): benign non-critical WARN filter at >= 2048 MiB process room & >= 512 MiB Metal room.
++    const unsigned long warn_bit = 2ul, crit_bit = 4ul;
++    assert(rb_gov_warn_event_benign(warn_bit, crit_bit, 2394*mib, 1434*mib, 1));
++    assert(rb_gov_warn_event_benign(warn_bit, crit_bit, 2048*mib, 512*mib, 1));
++    assert(rb_gov_warn_event_benign(warn_bit, crit_bit, 2727*mib, UINT64_MAX, 1));
++    assert(!rb_gov_warn_event_benign(warn_bit, crit_bit, 2048*mib - 1, 1434*mib, 1));
++    assert(!rb_gov_warn_event_benign(warn_bit, crit_bit, 2394*mib, 512*mib - 1, 1));
++    assert(!rb_gov_warn_event_benign(warn_bit, crit_bit, 2394*mib, 1434*mib, 0));
++    assert(!rb_gov_warn_event_benign(warn_bit, crit_bit, UINT64_MAX, 1434*mib, 1));
++    assert(!rb_gov_warn_event_benign(crit_bit, crit_bit, 4096*mib, 4096*mib, 1));
++    assert(!rb_gov_warn_event_benign(warn_bit | crit_bit, crit_bit, 4096*mib, 4096*mib, 1));
++    assert(!rb_gov_warn_event_benign(0ul, crit_bit, 4096*mib, 4096*mib, 1));
+     puts("PASS memory governor compression only, recovery and owner quotas");
+ }

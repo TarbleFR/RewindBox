@@ -68,22 +68,47 @@ def member(text, signature):
 temporary = tempfile.TemporaryDirectory(prefix='melonx-evicted-buffer-recreate-')
 WORK = Path(temporary.name).resolve()
 CONTROL = WORK / 'control'
+# Core 731: adapt_cold_buffer_trim edits BufferCache.cs after this adapter (a stamp in AddBuffer and Touch, the end of
+# Trim, added members). POST is this adapter's own postimage (the later adapters reversed); the static comparison reads
+# it; the executed candidate is the final preparation, which must still hold this adapter's three replacements.
+POST = WORK / 'post'
+LATER = control_tools.postimage('adapt_evicted_buffer_recreate', FINAL_SOURCE, POST)
+# IPA 736 lot: adapt_buffer_last_hit edits it after that (a memo of the last buffers returned, read by GetOrCreateBuffer
+# and emptied by RemoveBufferTracking): the executed candidate takes the members it adds with the real ones.
+import adapt_buffer_last_hit as _hit  # noqa: E402
+# IPA 740 lot: adapt_buffer_hit_sets then turns that memo into two-way sets emptied per removed buffer.
+import adapt_buffer_hit_sets as _sets  # noqa: E402
+check(LATER in ([], ['adapt_cold_buffer_trim'], ['adapt_cold_buffer_trim', 'adapt_buffer_last_hit'],
+                ['adapt_cold_buffer_trim', 'adapt_buffer_last_hit', 'adapt_buffer_hit_sets'],
+                # Next lot: adapt_merged_buffer_order (the merge overload adds the merged buffer; no member compiled here).
+                ['adapt_cold_buffer_trim', 'adapt_buffer_last_hit', 'adapt_buffer_hit_sets', 'adapt_merged_buffer_order'],
+                # Plan 748 rank 11: adapt_device_critical_trim (Trim's byCapacity; Trim is not compiled here).
+                ['adapt_cold_buffer_trim', 'adapt_buffer_last_hit', 'adapt_buffer_hit_sets', 'adapt_merged_buffer_order',
+                 'adapt_device_critical_trim']),
+      'the later adapters sharing the file are known: %s' % LATER)
+_ADDED = _hit.ADDED.replace(_sets.TABLE_OLD, _sets.TABLE_NEW) if 'adapt_buffer_hit_sets' in LATER else _hit.ADDED
+check(_sets.TABLE_OLD in _hit.ADDED, 'the two-way sets replace the last-hit members')
 for name in adapter.BASELINE:
     (CONTROL / name).parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(FINAL_SOURCE / name, CONTROL / name)
+    shutil.copyfile(POST / name, CONTROL / name)
 
 # --- Control: the adapter reversed must be the Core 675 bytes; forward reproduces the final preparation ---
 control_tools._reverse('adapt_evicted_buffer_recreate', CONTROL)
 for name, expected in adapter.BASELINE.items():
     check(sha(CONTROL / name) == expected, 'control is the Core 675 postimage: ' + name)
 forward = WORK / 'forward'
+shutil.copytree(POST, forward)
 for name in adapter.BASELINE:
-    (forward / name).parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(CONTROL / name, forward / name)
 changed = sorted(str(p.relative_to(forward)) for p in adapter.apply(forward))
 check(changed == sorted(adapter.BASELINE), 'the adapter changes only its files')
 for name in adapter.BASELINE:
-    check((forward / name).read_bytes() == (FINAL_SOURCE / name).read_bytes(), 'final preparation is the adapter: ' + name)
+    check((forward / name).read_bytes() == (POST / name).read_bytes(), 'the postimage is the adapter: ' + name)
+for later in LATER:
+    __import__(later).apply(forward)
+for path in sorted(p for p in forward.rglob('*') if p.is_file()):
+    name = str(path.relative_to(forward))
+    check(path.read_bytes() == (FINAL_SOURCE / name).read_bytes(), 'final preparation is the adapter and the later ones: ' + name)
 drift = WORK / 'drift'
 (drift / CACHE).parent.mkdir(parents=True, exist_ok=True)
 (drift / CACHE).write_bytes((CONTROL / CACHE).read_bytes() + b'\n// unreviewed drift\n')
@@ -95,7 +120,9 @@ except AssertionError:
 check(drift_refused, 'a drifted BufferCache.cs is refused')
 
 # --- Static: the exact scope ---
-final, control = read(FINAL_SOURCE, CACHE), read(CONTROL, CACHE)
+final, control, shipped = read(POST, CACHE), read(CONTROL, CACHE), read(FINAL_SOURCE, CACHE)
+for new in (adapter.MULTI_NEW, adapter.LOOKUP_NEW, adapter.SPARSE_NEW):
+    check(shipped.count(new) == 1, 'the final preparation holds this adapter\'s replacement')
 check(control.count('GraphicsConfig.EnableHostMemoryBudgetTracking') == 5 and final.count('GraphicsConfig.EnableHostMemoryBudgetTracking') == 2,
       'only the three lookup/suppression conditions are removed')
 check('EnableHostMemoryBudgetTracking' in member(final, 'public ulong Trim(MemoryPressureLevel level)') and
@@ -114,10 +141,13 @@ check(restored == control, 'BufferCache.cs differs only by the three replacement
 environment = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT='1', DOTNET_NOLOGO='1', DOTNET_SKIP_FIRST_TIME_EXPERIENCE='1')
 reports, compiled = {}, {}
 for variant in ('control', 'candidate'):
-    text = control if variant == 'control' else final
+    text = control if variant == 'control' else shipped
     fixture = WORK / ('fixture-' + variant)
     fixture.mkdir()
     members = '\n\n'.join(member(text, signature) for signature in MEMBERS)
+    if variant == 'candidate' and 'adapt_buffer_last_hit' in LATER:
+        check(shipped.count(_ADDED) == 1, 'the final preparation holds the last-hit members once')
+        members += '\n' + _ADDED
     (fixture / 'Members.cs').write_text(
         'using Ryujinx.Memory.Range;\nusing System;\nusing System.Collections.Generic;\n\n'
         'namespace Ryujinx.Graphics.Gpu.Memory\n{\n    public partial class BufferCache\n    {\n' + members + '\n    }\n}\n')

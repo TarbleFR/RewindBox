@@ -1,0 +1,69 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index afed9c2..d30daef 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -34063,15 +34063,15 @@ static int rb_pass_why_on(void) {
+     }
+     return v == 2;
+ }
+-static int rb_submit_phases_on(void) {   // S2A_RB_SUBMIT_PHASES=1: the sampled phase timing below (off by default: no clock read added)
++static int rb_submit_phases_on(void) {   // RewindBox (lean 0329 / patch 0470): sampled 4/300 frames phase timing on by default (=0 disables; 296/300 frames add zero clock reads)
+     int v = atomic_load_explicit(&g_rb_submit_phases_option, memory_order_relaxed);
+     if (__builtin_expect(!v, 0)) {
+         const char *e = getenv("S2A_RB_SUBMIT_PHASES");
+-        const int want = e && !strcmp(e, "1") ? 2 : 1;
++        const int want = e && !strcmp(e, "0") ? 1 : 2;
+         if (atomic_compare_exchange_strong(&g_rb_submit_phases_option, &v, want)) {
+             v = want;
+-            MLOG("RewindBox (lean 0329): %s (S2A_RB_SUBMIT_PHASES)", want == 2 ? "the submit phases timed in frames 150-153 of each 300 (the frames begun within 64 timed submissions, each whole), in [rb-submit-phases]" :
+-                 "no submit phase timed: no clock read added (=1 times them in [rb-submit-phases])");
++            MLOG("RewindBox (lean 0329 / patch 0470): %s (S2A_RB_SUBMIT_PHASES)", want == 2 ? "the submit phases timed in frames 150-153 of each 300 (the frames begun within 64 timed submissions, each whole), in [rb-submit-phases] (=0 disables)" :
++                 "no submit phase timed: no clock read added (=0 set; unset or =1 times them in [rb-submit-phases])");
+         }
+     }
+     return v == 2;
+diff --git a/runtime/src/energy.c b/runtime/src/energy.c
+index 025e1b5..d1ff434 100644
+--- a/runtime/src/energy.c
++++ b/runtime/src/energy.c
+@@ -68,7 +68,7 @@ static int th_slot(s2a_thslot *tab, uint64_t tid) {
+     for (int k = 0; k < TN; k++, h = (h + 1) % TN) if (!tab[h].tid || tab[h].tid == tid) return (int)h;
+     return -1;
+ }
+-typedef struct { uint64_t tid, dnj, dpt, dt; char name[32]; } s2a_tdelta;
++typedef struct { uint64_t tid, dnj, dpt, dt; char name[48]; } s2a_tdelta;
+ static int thread_deltas(s2a_tdelta *top, int ntop) {
+     thread_act_array_t ths; mach_msg_type_number_t n; int got = 0;
+     if (task_threads(mach_task_self(), &ths, &n) != KERN_SUCCESS) return 0;
+@@ -85,7 +85,14 @@ static int thread_deltas(s2a_tdelta *top, int ntop) {
+                 int seen = h >= 0 && g_th[h].tid;
+                 s2a_tdelta d = { id.thread_id, seen ? nj - g_th[h].nj : 0, seen ? pt - g_th[h].pt : 0, seen ? t - g_th[h].t : 0, "" };
+                 g_th_next[w] = (s2a_thslot){ id.thread_id, nj, pt, t };
+-                pthread_t p = pthread_from_mach_thread_np(ths[i]); if (!p || pthread_getname_np(p, d.name, sizeof d.name) != 0 || !d.name[0]) snprintf(d.name, sizeof d.name, "#%llu", (unsigned long long)id.thread_id);
++                pthread_t p = pthread_from_mach_thread_np(ths[i]);
++                if (!p || pthread_getname_np(p, d.name, sizeof d.name) != 0 || !d.name[0]) {
++                    thread_extended_info_data_t xi; mach_msg_type_number_t xc = THREAD_EXTENDED_INFO_COUNT;
++                    int okx = thread_info(ths[i], THREAD_EXTENDED_INFO, (thread_info_t)&xi, &xc) == KERN_SUCCESS;
++                    if (okx && xi.pth_name[0]) snprintf(d.name, sizeof d.name, "%.*s", (int)sizeof xi.pth_name, xi.pth_name);
++                    else if (okx) snprintf(d.name, sizeof d.name, "#%llu[%sp%d]", (unsigned long long)id.thread_id, id.dispatch_qaddr ? "gcd:" : "", xi.pth_curpri);
++                    else snprintf(d.name, sizeof d.name, "#%llu%s", (unsigned long long)id.thread_id, id.dispatch_qaddr ? "[gcd]" : "");
++                }
+                 // 插入排序进前 ntop（按能耗降序）；表满时比不过末位就不进（表没满时末位还没写，不能拿来比）
+                 int full = got == ntop, j = full ? ntop - 1 : got++;
+                 if (full && d.dnj <= top[j].dnj) goto next;
+@@ -138,9 +145,12 @@ int s2a_energy_capture(char *out, size_t n) {
+     double pnj = (double)(s.pnj - g_last.pnj), enj = (double)(s.nj - g_last.nj) - pnj;
+     double pcyc = (double)(s.pcyc - g_last.pcyc), ecyc = (double)(s.cyc - g_last.cyc) - pcyc;
+     if (ecpu < 0) ecpu = 0; if (enj < 0) enj = 0; if (ecyc < 0) ecyc = 0;   // 两个累计量相减的舍入
+-    char tl[512] = "", gl[96] = "读不到"; size_t o = 0;
+-    for (int i = 0; i < nt && o < sizeof tl - 64; i++)
+-        o += (size_t)snprintf(tl + o, sizeof tl - o, "%s%s %.2f W（%.2f 核，性能核 %.0f%%）", i ? "、" : "", top[i].name, top[i].dnj / dt, top[i].dt / dt, top[i].dt ? 100.0 * top[i].dpt / top[i].dt : 0.0);
++    char tl[768] = "", gl[96] = "读不到"; size_t o = 0;
++    for (int i = 0; i < nt && o + 1 < sizeof tl; i++) {
++        int w = snprintf(tl + o, sizeof tl - o, "%s%s %.2f W（%.2f 核，性能核 %.0f%%）", i ? "、" : "", top[i].name, top[i].dnj / dt, top[i].dt / dt, top[i].dt ? 100.0 * top[i].dpt / top[i].dt : 0.0);
++        if (w <= 0) break;
++        o += (size_t)w < sizeof tl - o ? (size_t)w : sizeof tl - o - 1;
++    }
+     if (s.ok_g && g_last.ok_g) snprintf(gl, sizeof gl, "忙 %.1f ms/s（时间，非能耗）", (s.gpu_ms - g_last.gpu_ms) * 1e9 / dt);
+     snprintf(out, n, "近 %.1f 秒：CPU %.2f W（性能核 %.2f W / 能效核 %.2f W；性能核 %.2f 核 @%.2f GHz、能效核 %.2f 核 @%.2f GHz）；GPU %s；唤醒 中断 %.0f/秒、空闲 %.0f/秒；耗能前 %d 线程：%s",
+         dt / 1e9, (pnj + enj) / dt, pnj / dt, enj / dt, pcpu / dt, pcpu ? pcyc / pcpu : 0.0, ecpu / dt, ecpu ? ecyc / ecpu : 0.0, gl,

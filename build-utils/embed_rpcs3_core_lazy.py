@@ -18,12 +18,20 @@ PRODUCTS = ROOT / 'build/ios/DolphinDerivedData/Build/Products/Release-iphoneos'
 CORE = ROOT / 'packages/rpcs3_internal_bridge/ios/Frameworks/libRPCS3Core.dylib'
 
 
+MACHO_MAGICS = frozenset({
+    b'\xcf\xfa\xed\xfe', b'\xfe\xed\xfa\xcf',
+    b'\xce\xfa\xed\xfe', b'\xfe\xed\xfa\xce',
+    b'\xca\xfe\xba\xbe', b'\xca\xfe\xba\xbf',
+    b'\xbe\xba\xfe\xca', b'\xbf\xba\xfe\xca',
+})
+
+
 def is_macho(path: Path) -> bool:
     try:
-        output = subprocess.check_output(['file', str(path)], text=True, stderr=subprocess.DEVNULL)
-    except subprocess.CalledProcessError:
+        with path.open('rb') as handle:
+            return handle.read(4) in MACHO_MAGICS
+    except OSError:
         return False
-    return 'Mach-O' in output
 
 
 def dependencies(path: Path) -> str:

@@ -1,6 +1,13 @@
 #import "Rpcs3Diagnostics.h"
 
 #import <Foundation/Foundation.h>
+#import <os/lock.h>
+#if !defined(RPCS3_DIAGNOSTICS_TESTING) && __has_include(<rewind_translation/RewindTranslation.h>)
+#import <rewind_translation/RewindTranslation.h>
+#define RB_RPCS3_HAS_TELEMETRY 1
+#else
+#define RB_RPCS3_HAS_TELEMETRY 0
+#endif
 #include "Rpcs3CoreLogAdmission.h"
 #include "Rpcs3IncidentReport.h"
 #include <sys/stat.h>
@@ -8,6 +15,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
@@ -31,6 +39,14 @@ static const unsigned long long kRPCS3RestoreTraceLimit = 1024 * 1024;
 // CELL546: one compact row per Core report window (~5 s, ~1.9 KiB): each
 // generation holds ~1100 windows (~90 min); with the previous one, ~3 h.
 static const unsigned long long kRPCS3TimelineLimit = 2 * 1024 * 1024;
+static os_unfair_lock gRPCS3CoreProfLock = OS_UNFAIR_LOCK_INIT;
+static NSDictionary<NSString*, id>* gRPCS3LatestCoreProf = nil;
+static void RPCS3ClearLatestCoreProf(void) {
+  os_unfair_lock_lock(&gRPCS3CoreProfLock);
+  gRPCS3LatestCoreProf = nil;
+  os_unfair_lock_unlock(&gRPCS3CoreProfLock);
+}
+
 static uint64_t RPCS3MonotonicUs() {
   return std::chrono::duration_cast<std::chrono::microseconds>(
       std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -230,6 +246,10 @@ static void RPCS3WriteAdmissionLines(const std::string& text) {
   unsigned long long _diagnosticLength;
   NSFileHandle* _restoreTraceFile;
   unsigned long long _restoreTraceLength;
+  // REWINDBOX_LOG_APPEND_HANDLES_936: the bounded appends (performance, causes,
+  // timeline) keep their file open, like the diagnostic journal above. Owned by
+  // the serial diagnostic queue; indexed by RPCS3LogFile.
+  NSFileHandle* _appendFiles[kRPCS3LogFileCount];
   // CELL546 compact timeline, owned by the diagnostic queue.
   NSMutableDictionary* _timelineRow;
   NSMutableDictionary<NSString*, NSNumber*>* _timelineStallStages;
@@ -256,6 +276,10 @@ static void RPCS3WriteAdmissionLines(const std::string& text) {
   rpcs3_host::session_record _session;
   BOOL _sessionActive;
   NSTimeInterval _sessionWrittenAt;
+  uint64_t _liveTelemetryGeneration;
+  NSString* _liveTelemetryTitle;
+  NSString* _liveTelemetryBackend;
+  NSString* _liveTelemetryAppliedBackend;
 #if defined(RPCS3_DIAGNOSTICS_TESTING)
   NSString* _testDirectory;
 #endif
@@ -420,8 +444,27 @@ static void RPCS3WriteAdmissionLines(const std::string& text) {
                monotonicEnd:now];
 }
 
+- (void)closeAppendFile:(RPCS3LogFile)index {
+  @try {
+    [_appendFiles[index] closeFile];
+  } @catch (__unused NSException* exception) {
+  }
+  _appendFiles[index] = nil;
+}
+
 // Bounded append with one previous generation. No extra RAM cache, allocation
 // reserve or synchronous flush.
+// REWINDBOX_LOG_APPEND_HANDLES_936 (iPhone logs of IPA 726, COREPROF ENERGY931):
+// this method used to open, write and close the file for every line. About 90
+// lines per 5 s window cost 1.5 to 1.9 MiB of disk writes for about 67 KiB of
+// text (18.6 KiB per line, R2 0.99 over 55 windows; a window of 468 lines cost
+// 9.5 MiB): the same 16 KiB tail page was written to the flash once per line.
+// The file now stays open, as RPCS3-diagnostic.log always did. Each line is
+// still one write(2) at the end of the file, so it is in the kernel before the
+// next line and survives the end of the process; the system writes the page
+// when it flushes, not once per line. The handle is dropped when it is no
+// longer the file at `path` (rotation, deletion, a test directory) and after
+// a failed call; the next line then opens the file again, as before.
 - (void)appendLine:(NSData*)line
               name:(NSString*)name
              limit:(unsigned long long)limit
@@ -431,26 +474,39 @@ static void RPCS3WriteAdmissionLines(const std::string& text) {
   if (!directory.length) return;
   NSString* path = [directory stringByAppendingPathComponent:name];
   NSFileManager* files = NSFileManager.defaultManager;
-  unsigned long long size = [[files attributesOfItemAtPath:path error:nil] fileSize];
-  NSData* marker = nil;
-  if (size + line.length > limit) {
-    const BOOL rotated = RPCS3RotateLog(path);
-    if (!rotated) {
-      // Rotation failure retains a bounded current file, as the main writer.
-      NSFileHandle* old = [NSFileHandle fileHandleForWritingAtPath:path];
-      [old truncateFileAtOffset:0]; [old closeFile];
+  if (_appendFiles[index] && !RPCS3HandleOwnsPath(_appendFiles[index], path)) [self closeAppendFile:index];
+  @try {
+    unsigned long long size = _appendFiles[index]
+        ? [_appendFiles[index] seekToEndOfFile]
+        : [[files attributesOfItemAtPath:path error:nil] fileSize];
+    NSData* marker = nil;
+    if (size + line.length > limit) {
+      [self closeAppendFile:index];
+      const BOOL rotated = RPCS3RotateLog(path);
+      if (!rotated) {
+        // Rotation failure retains a bounded current file, as the main writer.
+        NSFileHandle* old = [NSFileHandle fileHandleForWritingAtPath:path];
+        [old truncateFileAtOffset:0]; [old closeFile];
+      }
+      gRPCS3Rotations[index].fetch_add(1, std::memory_order_relaxed);
+      if (index == kRPCS3TimelineFile || index == kRPCS3CauseFile)
+        marker = [self rotationLineForFile:path rotated:rotated index:index];
     }
-    gRPCS3Rotations[index].fetch_add(1, std::memory_order_relaxed);
-    if (index == kRPCS3TimelineFile || index == kRPCS3CauseFile)
-      marker = [self rotationLineForFile:path rotated:rotated index:index];
+    if (!_appendFiles[index]) {
+      if (![files fileExistsAtPath:path]) [files createFileAtPath:path contents:nil attributes:nil];
+      _appendFiles[index] = [NSFileHandle fileHandleForWritingAtPath:path];
+      [_appendFiles[index] seekToEndOfFile];
+    }
+    NSFileHandle* file = _appendFiles[index];
+    // An unusually large complete record wins over the optional marker, so
+    // adding a rotation header can never exceed the file's byte limit.
+    if (marker && marker.length + line.length <= limit) [file writeData:marker];
+    [file writeData:line];
+  } @catch (NSException* exception) {
+    // Same outcome for the caller as before, without keeping a failed handle.
+    [self closeAppendFile:index];
+    @throw exception;
   }
-  if (![files fileExistsAtPath:path]) [files createFileAtPath:path contents:nil attributes:nil];
-  NSFileHandle* file = [NSFileHandle fileHandleForWritingAtPath:path];
-  [file seekToEndOfFile];
-  // An unusually large complete record wins over the optional marker, so
-  // adding a rotation header can never exceed the file's byte limit.
-  if (marker && marker.length + line.length <= limit) [file writeData:marker];
-  [file writeData:line]; [file closeFile];
 }
 
 - (void)writeRuntimeHistory:(NSData*)line {
@@ -553,6 +609,19 @@ static void RPCS3WriteAdmissionLines(const std::string& text) {
     _timelineConfig = nil;
   }
   row[@"scope"] = @"core_report_window_values_not_additive";
+  {
+    NSMutableDictionary<NSString*, id>* snap = [NSMutableDictionary dictionary];
+    if (row[@"summary"]) snap[@"summary"] = [row[@"summary"] copy];
+    if (row[@"gpu_time"]) snap[@"gpu_time"] = [row[@"gpu_time"] copy];
+    if (row[@"rsx_frame"]) snap[@"rsx_frame"] = [row[@"rsx_frame"] copy];
+    if (row[@"spu_wait"]) snap[@"spu_wait"] = [row[@"spu_wait"] copy];
+    if (_timelineTitle.length) snap[@"title"] = [_timelineTitle copy];
+    snap[@"timestamp"] = @(timestamp);
+    NSDictionary<NSString*, id>* frozenSnap = [snap copy];
+    os_unfair_lock_lock(&gRPCS3CoreProfLock);
+    gRPCS3LatestCoreProf = complete && _timelineTitle.length ? frozenSnap : nil;
+    os_unfair_lock_unlock(&gRPCS3CoreProfLock);
+  }
   [self resetTimelineAccumulators];
   NSData* json = [NSJSONSerialization dataWithJSONObject:row
                                                  options:NSJSONWritingSortedKeys
@@ -582,6 +651,90 @@ static void RPCS3WriteAdmissionLines(const std::string& text) {
       _hostThermalMax = std::max(_hostThermalMax, strtoll(thermal.UTF8String, nullptr, 10));
     }
     _hostSwap = RPCS3TimelineFamily(line, @[@"swap_attempts", @"swap_successes", @"swap_failures", @"donor_lost"]);
+#if RB_RPCS3_HAS_TELEMETRY
+    NSString* telTitle = RPCS3TokenValue(line, "title") ?: (_causeTitle ?: (_timelineTitle ?: @"rpcs3"));
+    NSString* telBackend = _liveTelemetryBackend ?: @"vulkan_moltenvk";
+    if (telTitle.length > 0) {
+      if (_liveTelemetryGeneration == 0) {
+        _liveTelemetryGeneration = RBLiveTelemetryBeginSession(
+            @"rpcs3",
+            telBackend,
+            telTitle,
+            telTitle,
+            @"PS3/RPCS3-telemetry.jsonl",
+            @"fps,guest_frames,cpu_pct,rsx_pct,coreprof_ppu_ms,coreprof_spu_ms,coreprof_rsx_ms,gputime_valid,memory_bytes,thermal");
+        _liveTelemetryTitle = [telTitle copy];
+        _liveTelemetryAppliedBackend = [telBackend copy];
+      } else if (![telTitle isEqualToString:_liveTelemetryTitle] ||
+                 ![telBackend isEqualToString:_liveTelemetryAppliedBackend]) {
+        RBLiveTelemetryUpdateContext(_liveTelemetryGeneration, telBackend, telTitle, telTitle, nil);
+        _liveTelemetryTitle = [telTitle copy];
+        _liveTelemetryAppliedBackend = [telBackend copy];
+      }
+    }
+    if (_liveTelemetryGeneration != 0 && RBLiveTelemetryIsCaptureActive(@"rpcs3")) {
+      NSMutableArray<NSString*>* unavail = [NSMutableArray array];
+      NSMutableDictionary<NSString*, id>* telPayload = [NSMutableDictionary dictionary];
+      telPayload[@"title_id"] = telTitle ?: @"rpcs3";
+      NSString* fpsStr = RPCS3TokenValue(line, "fps");
+      if (fpsStr.length && ![fpsStr isEqualToString:@"unavailable"] && ![fpsStr isEqualToString:@"-"]) {
+        char* endPtr = nullptr;
+        const double fpsVal = strtod(fpsStr.UTF8String, &endPtr);
+        if (endPtr && endPtr != fpsStr.UTF8String && std::isfinite(fpsVal)) {
+          telPayload[@"fps"] = @(fpsVal);
+        } else {
+          [unavail addObject:@"fps"];
+        }
+      } else {
+        [unavail addObject:@"fps"];
+      }
+      if (NSString* gf = RPCS3TokenValue(line, "guest_frames")) {
+        if (![gf isEqualToString:@"-"]) {
+          telPayload[@"guest_frames_delta"] = @(strtoull(gf.UTF8String, nullptr, 10));
+        }
+      }
+      if (NSString* cpu = RPCS3TokenValue(line, "cpu")) telPayload[@"cpu_pct"] = @(strtod(cpu.UTF8String, nullptr));
+      if (NSString* rsx = RPCS3TokenValue(line, "rsx")) telPayload[@"rsx_pct"] = @(strtod(rsx.UTF8String, nullptr));
+      if (NSString* mem = RPCS3TokenValue(line, "memory")) {
+        NSArray<NSString*>* parts = [mem componentsSeparatedByString:@"/"];
+        if (parts.count >= 2) {
+          telPayload[@"memory_used_bytes"] = @(strtoull(parts[0].UTF8String, nullptr, 10));
+          telPayload[@"memory_total_bytes"] = @(strtoull(parts[1].UTF8String, nullptr, 10));
+        }
+      }
+      if (NSString* avail = RPCS3TokenValue(line, "available")) telPayload[@"available_bytes"] = @(strtoull(avail.UTF8String, nullptr, 10));
+      if (NSString* res = RPCS3TokenValue(line, "process_resident")) telPayload[@"process_resident_bytes"] = @(strtoull(res.UTF8String, nullptr, 10));
+      if (NSString* th = RPCS3TokenValue(line, "thermal")) telPayload[@"thermal"] = @(strtoll(th.UTF8String, nullptr, 10));
+      if (NSString* ep = RPCS3TokenValue(line, "sample_epoch")) telPayload[@"sample_epoch"] = @(strtoull(ep.UTF8String, nullptr, 10));
+      if (NSString* age = RPCS3TokenValue(line, "sample_age_ms")) telPayload[@"sample_age_ms"] = @(strtod(age.UTF8String, nullptr));
+      if (NSString* emuState = RPCS3TokenValue(line, "emu_state")) telPayload[@"emu_state"] = emuState;
+      if (NSString* bootProg = RPCS3TokenValue(line, "boot_progress")) telPayload[@"boot_progress"] = bootProg;
+      if (NSString* natUi = RPCS3TokenValue(line, "native_ui")) telPayload[@"native_ui"] = natUi;
+      NSDictionary<NSString*, id>* coreprof = RPCS3CopyLatestCoreProfSnapshot();
+      BOOL gpuTimeValid = NO;
+      if (coreprof && [coreprof[@"title"] isEqualToString:telTitle]) {
+        telPayload[@"coreprof"] = coreprof;
+        NSDictionary* gpuTime = [coreprof[@"gpu_time"] isKindOfClass:NSDictionary.class] ? coreprof[@"gpu_time"] : nil;
+        NSString* gtState = [gpuTime[@"state"] isKindOfClass:NSString.class] ? [gpuTime[@"state"] lowercaseString] : @"";
+        if ([gtState isEqualToString:@"on"] || [gtState isEqualToString:@"enabled"] || [gtState isEqualToString:@"active"]) {
+          gpuTimeValid = YES;
+        }
+      }
+      telPayload[@"gputime_valid"] = @(gpuTimeValid);
+      if (!gpuTimeValid) [unavail addObject:@"gputime"];
+      if ([NSJSONSerialization isValidJSONObject:telPayload]) {
+        NSData* data = [NSJSONSerialization dataWithJSONObject:telPayload options:0 error:nil];
+        NSString* jsonStr = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+        if (jsonStr.length) {
+          RBLiveTelemetryEmitEvent(
+              _liveTelemetryGeneration,
+              @"telemetry_window",
+              jsonStr,
+              unavail.count ? [unavail componentsJoinedByString:@","] : nil);
+        }
+      }
+    }
+#endif
     return;
   }
   if ([stage isEqualToString:@"neoswap_guest_sample"]) {
@@ -589,6 +742,26 @@ static void RPCS3WriteAdmissionLines(const std::string& text) {
     return;
   }
   if (![stage isEqualToString:@"core_log"]) return;
+  if (strstr(line, "RSX renderer: native Metal 4 on ") != nullptr ||
+      strstr(line, "COREPROF METAL frames=") != nullptr) {
+    _liveTelemetryBackend = @"metal4";
+#if RB_RPCS3_HAS_TELEMETRY
+    if (_liveTelemetryGeneration != 0 && ![_liveTelemetryBackend isEqualToString:_liveTelemetryAppliedBackend]) {
+      NSString* curTitle = _liveTelemetryTitle ?: (_causeTitle ?: (_timelineTitle ?: @"rpcs3"));
+      RBLiveTelemetryUpdateContext(_liveTelemetryGeneration, _liveTelemetryBackend, curTitle, curTitle, nil);
+      _liveTelemetryAppliedBackend = [_liveTelemetryBackend copy];
+    }
+#endif
+  } else if (strstr(line, "RSX renderer: native Metal 4 requested, but") != nullptr) {
+    _liveTelemetryBackend = @"vulkan_moltenvk";
+#if RB_RPCS3_HAS_TELEMETRY
+    if (_liveTelemetryGeneration != 0 && ![_liveTelemetryBackend isEqualToString:_liveTelemetryAppliedBackend]) {
+      NSString* curTitle = _liveTelemetryTitle ?: (_causeTitle ?: (_timelineTitle ?: @"rpcs3"));
+      RBLiveTelemetryUpdateContext(_liveTelemetryGeneration, _liveTelemetryBackend, curTitle, curTitle, nil);
+      _liveTelemetryAppliedBackend = [_liveTelemetryBackend copy];
+    }
+#endif
+  }
   if (strstr(line, "COREPROF FRAMEPROF527 ") != nullptr) {
     // A window without its closing summary is still exported, marked incomplete.
     if (_timelineRow) [self emitTimelineRowAt:timestamp complete:NO];
@@ -609,7 +782,12 @@ static void RPCS3WriteAdmissionLines(const std::string& text) {
     return;
   }
   if (strstr(line, "CONFIG_LAYERS ") != nullptr) {
-    _timelineTitle = RPCS3TokenValue(line, "title");
+    NSString* configTitle = RPCS3TokenValue(line, "title");
+    if (configTitle.length && ![configTitle isEqualToString:_timelineTitle]) {
+      if (_timelineRow) [self emitTimelineRowAt:timestamp complete:NO];
+      RPCS3ClearLatestCoreProf();
+    }
+    _timelineTitle = configTitle;
     _timelineConfig = RPCS3TimelineFamily(line, @[@"database", @"legacy_custom", @"sparse_overrides",
         @"inherited", @"kept", @"shader_mode", @"frame_limit", @"rsx_res", @"wcb", @"spu_block",
         @"accurate_res", @"mt_rsx", @"spu_spin", @"mlaa_bypass", @"max_spurs"]);
@@ -863,6 +1041,24 @@ static void RPCS3WriteAdmissionLines(const std::string& text) {
 - (void)beginIncidentSession:(NSString*)message timestamp:(NSTimeInterval)timestamp {
   NSString* title = [message componentsSeparatedByString:@" "].firstObject ?: @"";
   NSString* build = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"unknown";
+  // This queue is also used for timeline snapshots. A second boot can occur
+  // without terminating the process, even for the same title.
+  if (_timelineRow) [self emitTimelineRowAt:timestamp complete:NO];
+  RPCS3ClearLatestCoreProf();
+  _timelineTitle = [title copy];
+  _timelineConfig = nil;
+  _hostSwap = nil;
+  _hostNeoSwap = nil;
+  [self resetTimelineAccumulators];
+#if RB_RPCS3_HAS_TELEMETRY
+  if (_liveTelemetryGeneration != 0) {
+    RBLiveTelemetryEndSession(_liveTelemetryGeneration);
+    _liveTelemetryGeneration = 0;
+    _liveTelemetryTitle = nil;
+    _liveTelemetryAppliedBackend = nil;
+  }
+#endif
+  _liveTelemetryBackend = nil;
   _incidents.begin_session(RPCS3StdString(title), RPCS3StdString(build), "", timestamp);
   _session = rpcs3_host::session_record{};
   _session.state = "running";
@@ -962,6 +1158,16 @@ static void RPCS3WriteAdmissionLines(const std::string& text) {
         self->_session.state = "stopped";
         [self writeSessionRecordAt:timestamp force:YES];
         self->_sessionActive = NO;
+        RPCS3ClearLatestCoreProf();
+#if RB_RPCS3_HAS_TELEMETRY
+        if (self->_liveTelemetryGeneration != 0) {
+          RBLiveTelemetryEndSession(self->_liveTelemetryGeneration);
+          self->_liveTelemetryGeneration = 0;
+          self->_liveTelemetryTitle = nil;
+          self->_liveTelemetryAppliedBackend = nil;
+        }
+#endif
+        self->_liveTelemetryBackend = nil;
       } @catch (__unused NSException* exception) {
       }
     }
@@ -1259,6 +1465,7 @@ static void RPCS3WriteAdmissionLines(const std::string& text) {
   NSString* directoryCopy = [directory copy];
   dispatch_sync(_diagnosticQueue, ^{
     [self closeDiagnosticFile];
+    for (size_t index = 0; index < kRPCS3LogFileCount; ++index) [self closeAppendFile:(RPCS3LogFile)index];
     self->_testDirectory = directoryCopy;
     self->_diagnosticPath = nil;
     self->_causeTitle = self->_causeSession = self->_causeBootKind = nil;
@@ -1343,6 +1550,13 @@ NSString* _Nullable RPCS3TakePreviousSessionIncident(void) {
 
 void RPCS3BuildIncidentReport(void (^completion)(NSString* _Nullable path)) {
   [RPCS3SharedDiagnosticsWriter() buildReport:completion];
+}
+
+NSDictionary<NSString*, id>* _Nullable RPCS3CopyLatestCoreProfSnapshot(void) {
+  os_unfair_lock_lock(&gRPCS3CoreProfLock);
+  NSDictionary<NSString*, id>* copy = gRPCS3LatestCoreProf;
+  os_unfair_lock_unlock(&gRPCS3CoreProfLock);
+  return copy;
 }
 
 #if defined(RPCS3_DIAGNOSTICS_TESTING)

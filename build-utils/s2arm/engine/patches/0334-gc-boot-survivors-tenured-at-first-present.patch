@@ -1,0 +1,34 @@
+diff --git a/graphics/metal/cs/NxFrames.cs b/graphics/metal/cs/NxFrames.cs
+index 46a719d48..9312653eb 100644
+--- a/graphics/metal/cs/NxFrames.cs
++++ b/graphics/metal/cs/NxFrames.cs
+@@ -127,12 +127,29 @@ namespace NxGal
+             {
+                 o[0] = GC.GetTotalAllocatedBytes(false); o[1] = GC.CollectionCount(0); o[2] = GC.CollectionCount(1); o[3] = GC.CollectionCount(2);
+                 o[4] = GC.GetTotalPauseDuration().Ticks / 10;   // 不取本线程分配：上屏线程没有托管分配（见 host_adapt.m）
++                if (c == 1) TenureBootSurvivors();
+                 if ((int)o[1] != _gcN && c > 1) GcLine((long)c);
+                 _gcN = (int)o[1];
+             }
+             catch (Exception e) { N.s2a_direct_frame_sample_set(null); Console.Error.WriteLine($"[gal] 【红】直连分配 / GC 采样出错、停采：{e}"); }
+         }
+ 
++        // 起局存活对象首帧就晋升进 gen2（12-06，main 分配闸门红「GC 停顿可玩段最长 > 8.3 ms」）：
++        //   起局（服务、音频、直连层托管侧初始化）留下的长寿对象被起局时的几次 gen0 抬进 gen1 后就停在那里，直到可玩段里第一次 gen1 回收才整批复制进 gen2。
++        //   01007EF00011E000 iPhone 固定输入局（main 47e7e6098，iPhone 实机）：gen1 一直 10.9 MB，第 3606 帧那次 gen1 压缩晋升 7.9 MB、停顿 14.94 ms（10-23 记过同款 13.6 ms）；
++        //   单次停顿跟存活 / 晋升量走、不跟分配量走（GcLine 注释），把每帧分配压到 2.4 KB 也躲不开这一次。首帧上屏时游戏还在自己的加载画面：
++        //   在这里做一次阻塞的 gen1 回收，起局存活的一批当场进 gen2，之后可玩段的 gen1 只剩首帧以后的存活。只做 gen1：gen2 / 大对象堆不动（压它们要几十 ms，也不是这次的账）
++        static void TenureBootSurvivors()
++        {
++            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
++            GC.Collect(1, GCCollectionMode.Forced, blocking: true, compacting: true);
++            GCMemoryInfo gi = GC.GetGCMemoryInfo(GCKind.Any);
++            // 可玩段不做阻塞的 gen2：01007EF00011E000 复核局（首帧晋升后）第 10984 帧一次 gen2 阻塞压缩停顿 11.23 ms。持续低延迟模式下 gen2 只走并发（后台）回收，
++            //   系统内存吃紧时运行时仍会做阻塞的完整回收；gen0 / gen1 照旧阻塞（iOS NativeAOT 只有 gen2 有后台回收）
++            System.Runtime.GCSettings.LatencyMode = System.Runtime.GCLatencyMode.SustainedLowLatency;
++            Console.Error.WriteLine($"[gc] 首帧上屏：起局存活晋升进 gen2（gen1 阻塞回收）晋升 {gi.PromotedBytes / 1024} KB，用时 {System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds:F2} ms；延迟模式 {System.Runtime.GCSettings.LatencyMode}");
++        }
++
+         static int U(Span<byte> b, int n, ulong v, char sep) { Utf8Formatter.TryFormat(v, b[n..], out int w); n += w; b[n++] = (byte)sep; return n; }
+ 
+         static void Init()

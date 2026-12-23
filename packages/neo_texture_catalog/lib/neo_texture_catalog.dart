@@ -36,4 +36,11 @@ class NeoTextureCatalog {
   /// downloaded), pack counts per system, last refresh.
   static Future<Map<String, dynamic>> snapshot() async =>
       Map<String, dynamic>.from(await _channel.invokeMethod<Map>('snapshot') ?? {});
+
+  /// Validates and atomically stores a downloaded manifest payload (JSON or gzip)
+  /// into the shared native texture catalogue, returning its updated snapshot.
+  static Future<Map<String, dynamic>> applyManifest(Uint8List bytes) async =>
+      Map<String, dynamic>.from(
+        await _channel.invokeMethod<Map>('applyManifest', {'bytes': bytes}) ?? {},
+      );
 }

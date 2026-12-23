@@ -52,6 +52,14 @@ class LibretroInternalBridge {
     return cores ?? const <String>[];
   }
 
+  /// A null result means the core is absent. When its collection already
+  /// identifies the release, just check the executable without loading it.
+  static Future<Map<String, String>?> coreBuildInfo(String coreId, {required bool inspectBinary}) =>
+      _channel.invokeMapMethod<String, String>('coreBuildInfo', {
+        'coreId': coreId,
+        'inspectBinary': inspectBinary,
+      });
+
   static Future<Map<String, dynamic>> diagnostics() async =>
       Map<String, dynamic>.from(
         await _channel.invokeMapMethod<String, dynamic>('diagnostics') ??
@@ -93,6 +101,31 @@ class LibretroInternalBridge {
           const <String, dynamic>{},
     );
   }
+
+  /// Before a launch whose core RewindBox built with its JIT interface: the
+  /// libretro JIT helper transaction prepares the session's code arena of
+  /// [bytes]. The answer lists each fact separately (helperConnected,
+  /// pidAttached, prepared, executableProbe, nonceProbe, detached,
+  /// helperCompleted, debuggerReleased, capacity); `success` only when all
+  /// of them hold. A failure keeps the core's interpreter.
+  static Future<Map<String, dynamic>> prepareJit({
+    required String pairingFilePath,
+    required int bytes,
+  }) async =>
+      Map<String, dynamic>.from(
+        await _channel.invokeMapMethod<String, dynamic>('prepareJit', <String, Object?>{
+              'pairingFilePath': pairingFilePath,
+              'bytes': bytes,
+            }) ??
+            const <String, dynamic>{},
+      );
+
+  /// Releases a prepared code arena the launch did not use.
+  static Future<Map<String, dynamic>> releaseJit() async =>
+      Map<String, dynamic>.from(
+        await _channel.invokeMapMethod<String, dynamic>('releaseJit') ??
+            const <String, dynamic>{},
+      );
 
   static Future<Map<String, dynamic>> stop() async =>
       Map<String, dynamic>.from(
@@ -196,5 +229,53 @@ class LibretroInternalBridge {
       'skinDirectory': skinDirectory,
       'cacheDirectory': cacheDirectory,
     });
+  }
+
+  /// Discovers RetroArch-compatible Netplay hosts on the local network (LAN
+  /// UDP 55435 `RANQ`/`RANS`). Returns an empty list on unsupported platforms.
+  static Future<List<Map<String, dynamic>>> netplayDiscoverLan({
+    double timeoutSeconds = 1.0,
+  }) async {
+    try {
+      final raw = await _channel.invokeListMethod<Object?>(
+        'netplayDiscoverLan',
+        <String, Object?>{'timeoutSeconds': timeoutSeconds},
+      );
+      if (raw == null) return const <Map<String, dynamic>>[];
+      return raw
+          .whereType<Map>()
+          .map((entry) => Map<String, dynamic>.from(entry))
+          .toList(growable: false);
+    } on MissingPluginException {
+      return const <Map<String, dynamic>>[];
+    } on PlatformException {
+      return const <Map<String, dynamic>>[];
+    }
+  }
+
+  /// Reads whether the user chose to hide the in-game Netplay shortcut button.
+  static Future<bool> netplayGetButtonHidden() async {
+    try {
+      final value = await _channel.invokeMethod<Object?>('netplayGetButtonHidden');
+      return value is bool ? value : false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// Persists whether the in-game Netplay shortcut button is hidden.
+  static Future<void> netplaySetButtonHidden(bool hidden) async {
+    try {
+      await _channel.invokeMethod<Object?>(
+        'netplaySetButtonHidden',
+        <String, Object?>{'hidden': hidden},
+      );
+    } on MissingPluginException {
+      return;
+    } on PlatformException {
+      return;
+    }
   }
 }

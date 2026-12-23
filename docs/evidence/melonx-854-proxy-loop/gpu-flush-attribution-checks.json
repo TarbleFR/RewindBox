@@ -1,0 +1,25 @@
+{
+  "result": "passed",
+  "sdk": "10.0.100",
+  "finalPreparationBound": true,
+  "physicalDeviceTested": false,
+  "behaviourChanged": false,
+  "sourceChecks": 14,
+  "probe": {
+    "checks": 29,
+    "failed": [],
+    "exit": 0
+  },
+  "postimages": {
+    "src/Ryujinx.Graphics.Gpu/Image/TextureGroup.cs": "9215e21a0e84350d0a15c3ac3ed8b861996cc4c1b52cab9c970405599b24b2b3",
+    "src/Ryujinx.Graphics.Gpu/Engine/Dma/DmaClass.cs": "45f580a132cad63a06a49553c2e6d6837d7c5ad2f4b84271a66c7e73be894be0"
+  },
+  "inputs": {
+    "test/melonx_gpu_flush_attribution_test.py": "e1c92d3cf4f4f090aab02a0f2ccbc9937128d3c0820cc92b4bad0729ebbe4fd9",
+    "test/melonx_gpu_flush_attribution/Probe.cs": "4b9cd34b8288cb95b982b7a8965f78675c507ed9e11bb800147780a35b8d42d3",
+    "build-utils/melonx/adapt_gpu_flush_attribution.py": "5bedf1b5843bb922e222941121855baf9b2143eb402156ebc96bbc601b79528c",
+    "test/melonx_adapter_control.py": "ef243a7348e757c57717e70ec0415871d3c8ba6c452a7f2f067c9f0d8b277458",
+    "tools/melonx/frame_report.py": "d7afb34ae0d05d21a66d9d9bdb59b13eea4729e724f7326fd7642501cd22ab99"
+  },
+  "limitation": "Source structure of the final files and the attribution helpers of the built assembly. The flushes themselves, and which DMA access runs them in Hogwarts Legacy, are known only from a device run."
+}

@@ -45,6 +45,7 @@ class LibretroCore {
     this.preferredHardwareContext = LibretroHardwareContext.none,
     this.optionDefaults = const <String, String>{},
     this.noJitOverrides = const <String, String>{},
+    this.jitOverrides = const <String, String>{},
     this.lockedOptions = const <String, String>{},
     this.settings = const <LibretroCuratedSetting>[],
     this.resolution,
@@ -68,6 +69,15 @@ class LibretroCore {
   final int preferredHardwareContext;
   final Map<String, String> optionDefaults;
   final Map<String, String> noJitOverrides;
+
+  /// Session values that select the core's code generator, applied only when
+  /// the core accepted RewindBox's JIT interface (RewindBoxLibretroJit.h);
+  /// they then replace [noJitOverrides]. Cores that decide by themselves
+  /// once the interface is installed need none. Whether a packaged core has
+  /// the interface, and the arena it needs, comes from the core collection's
+  /// identity (`LibretroInternalService.bundledJitArenaBytes`), never from
+  /// this catalog.
+  final Map<String, String> jitOverrides;
 
   /// Core options NeoStation imposes for the whole session, before
   /// `retro_init`, and shows read-only: the screen crop, the touch screen and
@@ -211,7 +221,15 @@ abstract final class LibretroCoreCatalog {
       id: 'desmume',
       displayName: 'DeSmuME',
       extensions: {'nds', 'ids', 'bin'},
-      noJitOverrides: {'desmume_cpu_mode': 'interpreter'},
+      // RewindBox builds DeSmuME from source with the AArch64 JIT of
+      // TASEmulators/desmume on its JIT interface (native/desmume): the JIT
+      // runs only when the libretro JIT helper prepared the code arena and the
+      // core installed it, and is then the default. Without the JIT the cached
+      // interpreter is forced for the session (the interpreter's results,
+      // faster) and the block size keeps its default. The core reads both
+      // options when the game starts.
+      optionDefaults: {'desmume_cpu_mode': 'jit'},
+      noJitOverrides: {'desmume_cpu_mode': 'cached', 'desmume_jit_block_size': '12'},
       resolution: LibretroResolutionDeclaration(
         libraryName: 'DeSmuME',
         key: 'desmume_internal_resolution',
@@ -231,12 +249,31 @@ abstract final class LibretroCoreCatalog {
         'desmume_pointer_type': 'touch',
         'desmume_pointer_mouse': 'enabled',
       },
+      // RewindBox's DeSmuME (native/desmume): the 3D drawn at twice the
+      // internal resolution on each axis and averaged, the 2D and the frame at
+      // the internal resolution. 5x with it looks like 10x on an iPhone screen
+      // (at most ~5x per DS screen in portrait) for a quarter of the 2D work;
+      // the core keeps it off above 5x. Applied at once.
+      settings: [
+        LibretroCuratedSetting(
+          'desmume_rb_3d_supersampling',
+          'setting3dSupersampling',
+          ['disabled', '2x'],
+          valueLabelKeys: {'disabled': 'supersamplingOff', '2x': 'supersampling2x'},
+        ),
+      ],
     ),
     'mupen64plus_next': LibretroCore(
       id: 'mupen64plus_next',
       displayName: 'Mupen64Plus-Next',
       extensions: {'n64', 'v64', 'z64', 'ndd', 'bin', 'u1'},
       preferredHardwareContext: LibretroHardwareContext.openGLES3,
+      // RewindBox builds Mupen64Plus-Next from source with its ARM64 dynarec
+      // on the RewindBox JIT interface (native/mupen64plus-next): the dynarec
+      // is the default when the JIT arena is prepared and installed; without
+      // it the session falls back to the cached interpreter (both via
+      // noJitOverrides and inside the core's run_r4300 guard).
+      optionDefaults: {'mupen64plus-cpucore': 'dynamic_recompiler'},
       noJitOverrides: {'mupen64plus-cpucore': 'cached_interpreter'},
       // GLideN64's 4:3 viewport, read when the game starts. Build 455: the
       // "Resolution and picture" page replaces the curated setting.
@@ -276,10 +313,22 @@ abstract final class LibretroCoreCatalog {
         'beetle_psx_hw_hd_cache_vram_budget': '512',
         'beetle_psx_hw_hd_cache_ram_budget': '512',
       },
-      // No no-JIT override: the pinned iOS builds of both Beetle PSX cores
-      // have no Lightrec dynarec option, and test/libretro_core_options_test.py
-      // flags one if a future core build adds it. Build 455: the "Resolution
-      // and picture" page replaces the curated resolution setting.
+      // RewindBox builds both Beetle PSX cores from source with Lightrec on its
+      // JIT interface (native/beetle-psx): the dynarec runs only when the
+      // libretro JIT helper prepared the code arena and the core installed it,
+      // and is then the default (execute). Without the JIT it is forced off for
+      // the session and the dynarec tuning options keep their defaults.
+      optionDefaults: {'beetle_psx_hw_cpu_dynarec': 'execute'},
+      noJitOverrides: {
+        'beetle_psx_hw_cpu_dynarec': 'disabled',
+        'beetle_psx_hw_dynarec_invalidate': 'full',
+        'beetle_psx_hw_dynarec_eventcycles': '128',
+        'beetle_psx_hw_dynarec_spu_samples': '1',
+        'beetle_psx_hw_dynarec_spgp_opt': 'disabled',
+        'beetle_psx_hw_dynarec_op_cycles': '2',
+      },
+      // Build 455: the "Resolution and picture" page replaces the curated
+      // resolution setting.
       resolution: LibretroResolutionDeclaration(
         libraryName: 'Beetle PSX HW',
         key: 'beetle_psx_hw_internal_resolution',
@@ -292,6 +341,16 @@ abstract final class LibretroCoreCatalog {
       displayName: 'Beetle PSX',
       extensions: {'cue', 'toc', 'm3u', 'ccd', 'exe', 'pbp', 'chd', 'bin'},
       biosAnyOf: ['scph5500.bin', 'scph5501.bin', 'scph5502.bin'],
+      // Lightrec as for Beetle PSX HW (native/beetle-psx).
+      optionDefaults: {'beetle_psx_cpu_dynarec': 'execute'},
+      noJitOverrides: {
+        'beetle_psx_cpu_dynarec': 'disabled',
+        'beetle_psx_dynarec_invalidate': 'full',
+        'beetle_psx_dynarec_eventcycles': '128',
+        'beetle_psx_dynarec_spu_samples': '1',
+        'beetle_psx_dynarec_spgp_opt': 'disabled',
+        'beetle_psx_dynarec_op_cycles': '2',
+      },
       // The software renderer scales the picture too.
       resolution: LibretroResolutionDeclaration(
         libraryName: 'Beetle PSX',
@@ -327,10 +386,14 @@ abstract final class LibretroCoreCatalog {
         'app',
       },
       preferredHardwareContext: LibretroHardwareContext.vulkan,
-      // Official 2127.0-alpha1 iOS builds compile CPU and shader JIT off;
-      // they no longer declare either JIT option. FastInterp uses no JIT.
-      // A stored disabled choice wins over this default on the next launch.
+      // RewindBox builds Azahar 2127.0-rc5 from source with its JIT interface
+      // (native/azahar): the CPU (dynarmic) and shader JIT run only when the
+      // libretro JIT helper prepared the code arena and the core installed it;
+      // both options then keep the user's choice (enabled by default). Without
+      // the JIT they are forced off for the session and FastInterp runs, which
+      // uses no JIT. A stored disabled FastInterp choice wins over its default.
       optionDefaults: {'citra_use_fastinterp': 'enabled'},
+      noJitOverrides: {'citra_use_cpu_jit': 'disabled', 'citra_use_shader_jit': 'disabled'},
       resolution: LibretroResolutionDeclaration(
         libraryName: 'Azahar',
         key: 'citra_resolution_factor',
@@ -653,7 +716,7 @@ abstract final class LibretroCoreCatalog {
       width: 320,
       height: 224,
       importSystem: 'md',
-      catalogSystems: ['genesis'],
+      catalogSystems: ['genesis', 'megadrive', 'md'],
     ),
     'mcd': LibretroConsole(
       id: 'mcd',
@@ -661,7 +724,7 @@ abstract final class LibretroCoreCatalog {
       width: 320,
       height: 224,
       importSystem: 'mcd',
-      catalogSystems: ['genesis', 'segacd'],
+      catalogSystems: ['genesis', 'segacd', 'megacd', 'mcd'],
     ),
     '32x': LibretroConsole(
       id: '32x',
@@ -677,7 +740,7 @@ abstract final class LibretroCoreCatalog {
       width: 256,
       height: 192,
       importSystem: 'sms',
-      catalogSystems: ['mastersystem'],
+      catalogSystems: ['mastersystem', 'sms', 'ms'],
     ),
     'gg': LibretroConsole(
       id: 'gg',
@@ -685,7 +748,7 @@ abstract final class LibretroCoreCatalog {
       width: 160,
       height: 144,
       importSystem: 'gg',
-      catalogSystems: ['gamegear'],
+      catalogSystems: ['gamegear', 'gg'],
     ),
     'sg1000': LibretroConsole(
       id: 'sg1000',
@@ -701,7 +764,7 @@ abstract final class LibretroCoreCatalog {
       width: 0,
       height: 0,
       importSystem: 'arc',
-      catalogSystems: ['mame'],
+      catalogSystems: ['mame', 'arcade', 'fbneo'],
     ),
     'nds': LibretroConsole(
       id: 'nds',
@@ -709,7 +772,7 @@ abstract final class LibretroCoreCatalog {
       width: 256,
       height: 384,
       importSystem: 'ds',
-      catalogSystems: ['nds'],
+      catalogSystems: ['nds', 'ds'],
       regions: {
         'top': [0, 0, 1, 0.5],
         'bottom': [0, 0.5, 1, 0.5],
@@ -729,7 +792,7 @@ abstract final class LibretroCoreCatalog {
       width: 320,
       height: 240,
       importSystem: 'ps1',
-      catalogSystems: ['psx'],
+      catalogSystems: ['psx', 'ps1'],
     ),
     'psp': LibretroConsole(
       id: 'psp',
@@ -763,7 +826,7 @@ abstract final class LibretroCoreCatalog {
       width: 0,
       height: 0,
       importSystem: 'pce',
-      catalogSystems: ['pce'],
+      catalogSystems: ['pce', 'pcengine', 'tg16', 'turbografx16', 'turbografx'],
     ),
     'tg16': LibretroConsole(
       id: 'tg16',
@@ -771,7 +834,7 @@ abstract final class LibretroCoreCatalog {
       width: 0,
       height: 0,
       importSystem: 'tg16',
-      catalogSystems: ['pce'],
+      catalogSystems: ['pce', 'pcengine', 'tg16', 'turbografx16', 'turbografx'],
     ),
     'pccd': LibretroConsole(
       id: 'pccd',
@@ -779,7 +842,7 @@ abstract final class LibretroCoreCatalog {
       width: 0,
       height: 0,
       importSystem: 'pccd',
-      catalogSystems: ['pce'],
+      catalogSystems: ['pce', 'pcengine', 'pcecd', 'pccd', 'pcenginecd', 'tgcd', 'turbografxcd'],
     ),
     'tgcd': LibretroConsole(
       id: 'tgcd',
@@ -787,7 +850,7 @@ abstract final class LibretroCoreCatalog {
       width: 0,
       height: 0,
       importSystem: 'tgcd',
-      catalogSystems: ['pce'],
+      catalogSystems: ['pce', 'pcengine', 'pcecd', 'pccd', 'pcenginecd', 'tgcd', 'turbografxcd'],
     ),
     'ws': LibretroConsole(
       id: 'ws',
@@ -795,6 +858,7 @@ abstract final class LibretroCoreCatalog {
       width: 224,
       height: 144,
       importSystem: 'ws',
+      catalogSystems: ['ws', 'wsc', 'wonderswan', 'wonderswancolor'],
     ),
     'wsc': LibretroConsole(
       id: 'wsc',
@@ -802,6 +866,7 @@ abstract final class LibretroCoreCatalog {
       width: 224,
       height: 144,
       importSystem: 'wsc',
+      catalogSystems: ['ws', 'wsc', 'wonderswan', 'wonderswancolor'],
     ),
     'ngp': LibretroConsole(
       id: 'ngp',
@@ -809,6 +874,7 @@ abstract final class LibretroCoreCatalog {
       width: 160,
       height: 152,
       importSystem: 'ngp',
+      catalogSystems: ['ngp', 'ngpc', 'neogeopocket', 'neogeopocketcolor'],
     ),
     'ngpc': LibretroConsole(
       id: 'ngpc',
@@ -816,6 +882,7 @@ abstract final class LibretroCoreCatalog {
       width: 160,
       height: 152,
       importSystem: 'ngpc',
+      catalogSystems: ['ngp', 'ngpc', 'neogeopocket', 'neogeopocketcolor'],
     ),
     'lynx': LibretroConsole(
       id: 'lynx',
@@ -823,7 +890,7 @@ abstract final class LibretroCoreCatalog {
       width: 160,
       height: 102,
       importSystem: 'lynx',
-      catalogSystems: ['lynx'],
+      catalogSystems: ['lynx', 'atarilynx'],
     ),
     'vb': LibretroConsole(
       id: 'vb',
@@ -831,7 +898,7 @@ abstract final class LibretroCoreCatalog {
       width: 384,
       height: 224,
       importSystem: 'vb',
-      catalogSystems: ['virtualboy'],
+      catalogSystems: ['virtualboy', 'vb'],
     ),
     // Stella: 228 lines in NTSC, 274 in PAL.
     '2600': LibretroConsole(
@@ -840,6 +907,7 @@ abstract final class LibretroCoreCatalog {
       width: 0,
       height: 0,
       importSystem: '2600',
+      catalogSystems: ['2600', 'atari2600'],
     ),
     // ProSystem: 223 lines in NTSC, 272 in PAL.
     '7800': LibretroConsole(
@@ -848,6 +916,7 @@ abstract final class LibretroCoreCatalog {
       width: 0,
       height: 0,
       importSystem: '7800',
+      catalogSystems: ['7800', 'atari7800'],
     ),
     '5200': LibretroConsole(
       id: '5200',
@@ -855,6 +924,7 @@ abstract final class LibretroCoreCatalog {
       width: 320,
       height: 224,
       importSystem: '5200',
+      catalogSystems: ['5200', 'atari5200'],
     ),
     'cv': LibretroConsole(
       id: 'cv',
@@ -862,6 +932,7 @@ abstract final class LibretroCoreCatalog {
       width: 256,
       height: 192,
       importSystem: 'cv',
+      catalogSystems: ['cv', 'coleco', 'colecovision'],
     ),
     // PokeMini draws 96 x 64 scaled four times.
     'mini': LibretroConsole(
@@ -870,6 +941,7 @@ abstract final class LibretroCoreCatalog {
       width: 96,
       height: 64,
       importSystem: 'mini',
+      catalogSystems: ['pokemini', 'pokemonmini'],
     ),
     // Each Game & Watch game has its own background size.
     'gw': LibretroConsole(
@@ -878,6 +950,7 @@ abstract final class LibretroCoreCatalog {
       width: 0,
       height: 0,
       importSystem: 'gw',
+      catalogSystems: ['gw', 'gameandwatch'],
     ),
     'duck': LibretroConsole(
       id: 'duck',
@@ -885,6 +958,7 @@ abstract final class LibretroCoreCatalog {
       width: 160,
       height: 144,
       importSystem: 'duck',
+      catalogSystems: ['megaduck', 'duck'],
     ),
     'wsv': LibretroConsole(
       id: 'wsv',
@@ -892,6 +966,7 @@ abstract final class LibretroCoreCatalog {
       width: 160,
       height: 160,
       importSystem: 'wsv',
+      catalogSystems: ['supervision', 'wsv'],
     ),
     'ard': LibretroConsole(
       id: 'ard',
@@ -899,6 +974,7 @@ abstract final class LibretroCoreCatalog {
       width: 128,
       height: 64,
       importSystem: 'ard',
+      catalogSystems: ['arduboy', 'ard'],
     ),
     'wasm4': LibretroConsole(
       id: 'wasm4',
@@ -906,6 +982,7 @@ abstract final class LibretroCoreCatalog {
       width: 160,
       height: 160,
       importSystem: 'wasm4',
+      catalogSystems: ['wasm4'],
     ),
     // Uzem draws 720 x 224 frames shown at 630:448.
     'uze': LibretroConsole(
@@ -914,6 +991,7 @@ abstract final class LibretroCoreCatalog {
       width: 0,
       height: 0,
       importSystem: 'uze',
+      catalogSystems: ['uzebox', 'uze'],
     ),
     // Lot 2. FreeChaF draws the 102 x 64 picture three times larger.
     'chf': LibretroConsole(
@@ -922,6 +1000,7 @@ abstract final class LibretroCoreCatalog {
       width: 306,
       height: 192,
       importSystem: 'chf',
+      catalogSystems: ['channelf', 'fairchildchannelf', 'chf'],
     ),
     'intv': LibretroConsole(
       id: 'intv',
@@ -929,6 +1008,7 @@ abstract final class LibretroCoreCatalog {
       width: 352,
       height: 224,
       importSystem: 'intv',
+      catalogSystems: ['intellivision', 'intv'],
     ),
     // O2EM crops the overscan or not (option).
     'mo2': LibretroConsole(
@@ -937,6 +1017,7 @@ abstract final class LibretroCoreCatalog {
       width: 0,
       height: 0,
       importSystem: 'mo2',
+      catalogSystems: ['odyssey2', 'magnavoxodyssey2', 'videopac', 'mo2'],
     ),
     // The PC-FX changes its dot clock between games.
     'pcfx': LibretroConsole(
@@ -945,6 +1026,7 @@ abstract final class LibretroCoreCatalog {
       width: 0,
       height: 0,
       importSystem: 'pcfx',
+      catalogSystems: ['pcfx'],
     ),
   };
 

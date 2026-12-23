@@ -3,16 +3,21 @@
 #include <math.h>
 
 #import "LibretroChromeLayout.h"
+#import "LibretroControllerProfiles.h"
 #import "LibretroDefaultSkins.h"
 #import "LibretroSkinPressure.h"
 #import "LibretroGeometry.h"
 #import "LibretroShaderLibrary.h"
 #import "LibretroSlangShaders.h"
 #import "LibretroShaderRecovery.h"
+#import "LibretroVideoConfig.h"
 
 #import <neo_shader_kit/NeoShaderCatalog.h>
 #import <neo_shader_kit/NeoShaderStorage.h>
 #import <neo_shader_kit/NeoSlangRenderer.h>
+#if __has_include(<rewind_translation/RewindTranslation.h>)
+#import <rewind_translation/RewindTranslation.h>
+#endif
 
 /// "Commandes › Opacité": range and step of the slider, and the values used
 /// while nothing is stored, as LibretroSession draws the controls:
@@ -275,6 +280,10 @@ static CGSize PreviewSize(LibretroSize reference, LibretroSkinOrientation orient
   if ([element isEqualToString:@"dpadDown"]) return [self text:@"padDpadDown"];
   if ([element isEqualToString:@"dpadLeft"]) return [self text:@"padDpadLeft"];
   if ([element isEqualToString:@"dpadRight"]) return [self text:@"padDpadRight"];
+  if ([element isEqualToString:@"rightStickUp"]) return [self text:@"padRightStickUp"];
+  if ([element isEqualToString:@"rightStickDown"]) return [self text:@"padRightStickDown"];
+  if ([element isEqualToString:@"rightStickLeft"]) return [self text:@"padRightStickLeft"];
+  if ([element isEqualToString:@"rightStickRight"]) return [self text:@"padRightStickRight"];
   return element;
 }
 
@@ -392,6 +401,34 @@ static CGSize PreviewSize(LibretroSize reference, LibretroSkinOrientation orient
   [_host frontendSettingsDidChange];
 }
 
+/// Notifies the host that only `video.*` presentation settings changed, avoiding
+/// an unnecessary full skin relayout on slider drags and video toggles.
+- (void)notifyVideoSettingsChanged {
+  id<LibretroFrontendMenuHost> host = _host;
+  if (host == nil) return;
+  if ([host respondsToSelector:@selector(videoSettingsDidChange)]) {
+    [host videoSettingsDidChange];
+  } else {
+    [host frontendSettingsDidChange];
+  }
+}
+
+/// Writes one `video.*` key, then updates presenter video settings directly.
+- (void)applyVideoValue:(id)value forKey:(NSString *)key state:(LibretroFrontendPageState *)state {
+  [self storeValue:value forKey:key state:state];
+  if ([key isEqualToString:LibretroSettingVideoUpscaleMode] && [value isKindOfClass:NSString.class] &&
+      [(NSString *)value isEqualToString:@"metalfx"]) {
+    id<LibretroFrontendMenuHost> host = _host;
+    if (host != nil && [host.console isEqualToString:@"gba"]) {
+      NSString *scale = [self settingForKey:LibretroSettingVideoGbaRenderScale ofClass:NSString.class scope:NULL];
+      if ([scale isEqualToString:@"1"]) {
+        [self storeValue:@"screen" forKey:LibretroSettingVideoGbaRenderScale state:state];
+      }
+    }
+  }
+  [self notifyVideoSettingsChanged];
+}
+
 /// Dictionary a change starts from: at game scope what is in effect (the
 /// game's, else the console's, so the console's other entries are kept);
 /// at console scope the console's own value.
@@ -416,7 +453,11 @@ static CGSize PreviewSize(LibretroSize reference, LibretroSkinOrientation orient
   id<LibretroFrontendMenuHost> host = _host;
   if (host == nil) return;
   [host.frontendStore resetConsole:host.console game:[self gameKeyForState:state] prefixes:prefixes];
-  [host frontendSettingsDidChange];
+  if (prefixes.count == 1 && [prefixes.firstObject isEqualToString:@"video."]) {
+    [self notifyVideoSettingsChanged];
+  } else {
+    [host frontendSettingsDidChange];
+  }
 }
 
 - (LibretroScreenFormat)currentFormatWithScope:(LibretroSettingScope *)scope {
@@ -595,6 +636,17 @@ static CGSize PreviewSize(LibretroSize reference, LibretroSkinOrientation orient
   shaders.disclosure = YES;
   shaders.identifier = @"libretro-menu-shaders";
   [rows addObject:shaders];
+
+  LibretroMenuRow *videoMetal = [LibretroMenuRow rowWithTitle:[self text:@"videoMetalPage"]
+                                                       action:^(LibretroMenuPage *page) {
+                                                         LibretroMenuPage *next = [weakSelf videoSettingsPage];
+                                                         if (next != nil) [page push:next];
+                                                       }];
+  videoMetal.detail = [self videoSettingsSummaryForHost:host];
+  videoMetal.disclosure = YES;
+  videoMetal.enabled = host.screensAndShadersAvailable;
+  videoMetal.identifier = @"libretro-menu-video-metal";
+  [rows addObject:videoMetal];
 
   LibretroMenuRow *controls = [LibretroMenuRow rowWithTitle:[self text:@"controls"]
                                                      action:^(LibretroMenuPage *page) {
@@ -2151,6 +2203,13 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
                                                       LibretroMenuPage *next = [weakSelf gamepadPage];
                                                       if (next != nil) [page push:next];
                                                     }];
+  if ([LibretroControllerProfiles profilesForConsole:host.console].count > 0) {
+    NSDictionary *effective = [self effectiveGamepadOverridesWithHost:host scope:NULL usingGameDefault:NULL];
+    LibretroControllerProfile *profile = [LibretroControllerProfiles matchingProfileForOverrides:effective
+                                                                                         console:host.console
+                                                                                        inputMap:host.inputMap];
+    gamepad.detail = profile != nil ? [self text:profile.nameKey] : [self text:@"controlsGamepadProfileCustom"];
+  }
   gamepad.disclosure = YES;
   gamepad.identifier = @"libretro-controls-gamepad";
 
@@ -2238,12 +2297,78 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
 
 #pragma mark Controller
 
+- (nullable NSString *)hostGameTitle:(id<LibretroFrontendMenuHost>)host {
+  return [host respondsToSelector:@selector(gameTitle)] ? host.gameTitle : nil;
+}
+
+- (nullable NSString *)hostContentPath:(id<LibretroFrontendMenuHost>)host {
+  return [host respondsToSelector:@selector(contentPath)] ? host.contentPath : nil;
+}
+
+- (NSDictionary<NSString *, NSString *> *)effectiveGamepadOverridesWithHost:(id<LibretroFrontendMenuHost>)host
+                                                                      scope:(nullable LibretroSettingScope *)scope
+                                                           usingGameDefault:(nullable BOOL *)usingGameDefault {
+  if (scope != NULL) *scope = LibretroSettingScopeDefault;
+  if (usingGameDefault != NULL) *usingGameDefault = NO;
+  NSString *game = [self currentGameKey];
+  id rawGame = game != nil ? [host.frontendStore storedValueForKey:LibretroSettingGamepad
+                                                           console:host.console
+                                                              game:game]
+                           : nil;
+  NSDictionary *gameStored = [rawGame isKindOfClass:[NSDictionary class]] ? rawGame : nil;
+  id rawConsole = [host.frontendStore storedValueForKey:LibretroSettingGamepad console:host.console game:nil];
+  NSDictionary *consoleStored = [rawConsole isKindOfClass:[NSDictionary class]] ? rawConsole : nil;
+  BOOL isGameDefault = NO;
+  NSDictionary<NSString *, NSString *> *resolved =
+      [LibretroControllerProfiles resolvedOverridesForGameStored:gameStored
+                                                   consoleStored:consoleStored
+                                                         console:host.console
+                                                       gameTitle:[self hostGameTitle:host]
+                                                     contentPath:[self hostContentPath:host]
+                                                usingGameDefault:&isGameDefault];
+  if (usingGameDefault != NULL) *usingGameDefault = isGameDefault;
+  if (scope != NULL) {
+    if (gameStored != nil) {
+      *scope = LibretroSettingScopeGame;
+    } else if (isGameDefault) {
+      *scope = LibretroSettingScopeDefault;
+    } else if (consoleStored != nil) {
+      *scope = LibretroSettingScopeConsole;
+    }
+  }
+  return resolved;
+}
+
+/// Starting dictionary when editing a single button or stick direction: keeps
+/// the game's active default profile intact if nothing was saved yet.
+- (NSDictionary *)gamepadDictionaryToEditForState:(LibretroFrontendPageState *)state {
+  id<LibretroFrontendMenuHost> host = _host;
+  if (host == nil) return @{};
+  if ([self gameKeyForState:state] != nil) {
+    return [self effectiveGamepadOverridesWithHost:host scope:NULL usingGameDefault:NULL];
+  }
+  id stored = [host.frontendStore storedValueForKey:LibretroSettingGamepad console:host.console game:nil];
+  return [stored isKindOfClass:[NSDictionary class]] ? stored : @{};
+}
+
+- (void)applyGamepadProfile:(LibretroControllerProfile *)profile state:(LibretroFrontendPageState *)state {
+  // Always persist the dictionary (including empty {} for Standard) so an
+  // explicit choice overrides any built-in per-game default profile.
+  [self applyValue:[profile.overrides copy] forKey:LibretroSettingGamepad state:state];
+}
+
 - (LibretroMenuPage *)gamepadPage {
   LibretroFrontendPageState *state = [self stateForPrefixes:@[ LibretroSettingGamepad ]];
+  id<LibretroFrontendMenuHost> host = _host;
+  if (!state.gameScope && host != nil && [self currentGameKey] != nil) {
+    BOOL usingGameDefault = NO;
+    [self effectiveGamepadOverridesWithHost:host scope:NULL usingGameDefault:&usingGameDefault];
+    if (usingGameDefault) state.gameScope = YES;
+  }
   return [self pageWithTitle:[self text:@"controlsGamepad"]
                     previews:NO
-                    sections:^(LibretroFrontendMenu *menu, id<LibretroFrontendMenuHost> host) {
-                      return [menu gamepadSectionsWithHost:host state:state];
+                    sections:^(LibretroFrontendMenu *menu, id<LibretroFrontendMenuHost> pageHost) {
+                      return [menu gamepadSectionsWithHost:pageHost state:state];
                     }];
 }
 
@@ -2280,43 +2405,145 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
   return nil;
 }
 
+- (LibretroMenuRow *)rowForGamepadElement:(NSString *)element
+                                overrides:(NSDictionary *)overrides
+                                      map:(LibretroInputMap *)map
+                                    state:(LibretroFrontendPageState *)state {
+  __weak LibretroFrontendMenu *weakSelf = self;
+  NSString *title = [self titleForGamepadElement:element];
+  BOOL passthrough = NO;
+  NSString *input = [self gamepadInputForElement:element overrides:overrides map:map passthrough:&passthrough];
+  LibretroMenuRow *row =
+      [LibretroMenuRow rowWithTitle:title
+                             action:^(LibretroMenuPage *page) {
+                               LibretroMenuPage *next = [weakSelf gamepadChoicePageForElement:element state:state];
+                               if (next != nil) [page push:next];
+                             }];
+  if (input != nil) {
+    row.detail = [self labelForInput:input map:map];
+    NSString *spoken = [self spokenLabelForInput:input map:map];
+    if (spoken != nil) row.spokenLabel = [NSString stringWithFormat:@"%@, %@", title, spoken];
+  } else if (passthrough) {
+    row.detail = [self text:@"controlsCoreDefault"];
+  } else {
+    row.detail = [self text:@"controlsUnassigned"];
+  }
+  row.disclosure = YES;
+  row.identifier = [@"libretro-gamepad-" stringByAppendingString:element];
+  return row;
+}
+
+- (LibretroMenuPage *)gamepadProfilePageWithState:(LibretroFrontendPageState *)state {
+  return [self pageWithTitle:[self text:@"controlsGamepadProfile"]
+                    previews:NO
+                    sections:^(LibretroFrontendMenu *menu, id<LibretroFrontendMenuHost> host) {
+                      return [menu gamepadProfileSectionsWithHost:host state:state];
+                    }];
+}
+
+- (NSArray<LibretroMenuSection *> *)gamepadProfileSectionsWithHost:(id<LibretroFrontendMenuHost>)host
+                                                             state:(LibretroFrontendPageState *)state {
+  __weak LibretroFrontendMenu *weakSelf = self;
+  NSArray<LibretroControllerProfile *> *profiles = [LibretroControllerProfiles profilesForConsole:host.console];
+  NSDictionary *effective = [self effectiveGamepadOverridesWithHost:host scope:NULL usingGameDefault:NULL];
+  LibretroControllerProfile *active = [LibretroControllerProfiles matchingProfileForOverrides:effective
+                                                                                      console:host.console
+                                                                                     inputMap:host.inputMap];
+  LibretroControllerProfile *recommended =
+      [LibretroControllerProfiles recommendedProfileForConsole:host.console
+                                                     gameTitle:[self hostGameTitle:host]
+                                                   contentPath:[self hostContentPath:host]];
+  NSMutableArray<LibretroMenuRow *> *rows = [NSMutableArray arrayWithCapacity:profiles.count];
+  for (LibretroControllerProfile *profile in profiles) {
+    LibretroMenuRow *row = [LibretroMenuRow rowWithTitle:[self text:profile.nameKey]
+                                                  action:^(LibretroMenuPage *page) {
+                                                    LibretroFrontendMenu *menu = weakSelf;
+                                                    if (menu == nil) return;
+                                                    [menu applyGamepadProfile:profile state:state];
+                                                    [page rebuild];
+                                                    [page.navigationController popViewControllerAnimated:YES];
+                                                  }];
+    NSString *summary = [self text:profile.summaryKey];
+    if (recommended != nil && [recommended.identifier isEqualToString:profile.identifier]) {
+      row.detail = [NSString stringWithFormat:@"%@ · %@", [self text:@"controlsGamepadProfileRecommended"], summary];
+    } else {
+      row.detail = summary;
+    }
+    row.stackedText = YES;
+    row.checked = active != nil && [active.identifier isEqualToString:profile.identifier];
+    row.identifier = [@"libretro-gamepad-profile-" stringByAppendingString:profile.identifier];
+    [rows addObject:row];
+  }
+  LibretroMenuSection *section = [LibretroMenuSection sectionWithTitle:nil rows:rows];
+  section.footer = [self text:@"controlsGamepadProfilePickerFooter"];
+  return @[ section ];
+}
+
 - (NSArray<LibretroMenuSection *> *)gamepadSectionsWithHost:(id<LibretroFrontendMenuHost>)host
                                                       state:(LibretroFrontendPageState *)state {
   __weak LibretroFrontendMenu *weakSelf = self;
   LibretroInputMap *map = host.inputMap;
   LibretroSettingScope scope = LibretroSettingScopeDefault;
-  NSDictionary *overrides = [self settingForKey:LibretroSettingGamepad ofClass:[NSDictionary class] scope:&scope];
+  BOOL usingGameDefault = NO;
+  NSDictionary *overrides = [self effectiveGamepadOverridesWithHost:host
+                                                              scope:&scope
+                                                   usingGameDefault:&usingGameDefault];
+  NSArray<LibretroControllerProfile *> *profiles = [LibretroControllerProfiles profilesForConsole:host.console];
+  NSMutableArray<LibretroMenuSection *> *sections =
+      [NSMutableArray arrayWithObject:[self scopeSectionWithState:state]];
+
+  if (profiles.count > 0) {
+    LibretroControllerProfile *active = [LibretroControllerProfiles matchingProfileForOverrides:overrides
+                                                                                        console:host.console
+                                                                                       inputMap:map];
+    LibretroMenuRow *profileRow = [LibretroMenuRow rowWithTitle:[self text:@"controlsGamepadProfile"]
+                                                         action:^(LibretroMenuPage *page) {
+                                                           LibretroMenuPage *next =
+                                                               [weakSelf gamepadProfilePageWithState:state];
+                                                           if (next != nil) [page push:next];
+                                                         }];
+    profileRow.detail = active != nil ? [self text:active.nameKey] : [self text:@"controlsGamepadProfileCustom"];
+    profileRow.disclosure = YES;
+    profileRow.identifier = @"libretro-gamepad-profile";
+    LibretroMenuSection *profileSection = [LibretroMenuSection sectionWithTitle:nil rows:@[ profileRow ]];
+    NSString *source = usingGameDefault ? [self text:@"controlsGamepadProfileSourceAuto"]
+                                        : [self sourceTextForScope:scope];
+    profileSection.footer = JoinedText(source, [self text:@"controlsGamepadProfileFooter"],
+                                       host.physicalControllerConnected ? nil : [self text:@"controlsNoController"],
+                                       nil);
+    [sections addObject:profileSection];
+  }
+
+  BOOL hasRightStickOverride = NO;
+  for (NSString *element in LibretroGamepadRightStickElements()) {
+    if ([self gamepadOverrideForElement:element overrides:overrides map:map] != nil) {
+      hasRightStickOverride = YES;
+      break;
+    }
+  }
+  if (profiles.count > 0 || hasRightStickOverride) {
+    NSMutableArray<LibretroMenuRow *> *stickRows = [NSMutableArray array];
+    for (NSString *element in LibretroGamepadRightStickElements()) {
+      [stickRows addObject:[self rowForGamepadElement:element overrides:overrides map:map state:state]];
+    }
+    [sections addObject:[LibretroMenuSection sectionWithTitle:[self text:@"inputRightStick"] rows:stickRows]];
+  }
+
   NSMutableArray<LibretroMenuRow *> *rows = [NSMutableArray array];
   for (NSString *element in LibretroGamepadElements()) {
-    NSString *title = [self titleForGamepadElement:element];
-    BOOL passthrough = NO;
-    NSString *input = [self gamepadInputForElement:element overrides:overrides map:map passthrough:&passthrough];
-    LibretroMenuRow *row =
-        [LibretroMenuRow rowWithTitle:title
-                               action:^(LibretroMenuPage *page) {
-                                 LibretroMenuPage *next = [weakSelf gamepadChoicePageForElement:element state:state];
-                                 if (next != nil) [page push:next];
-                               }];
-    if (input != nil) {
-      row.detail = [self labelForInput:input map:map];
-      NSString *spoken = [self spokenLabelForInput:input map:map];
-      if (spoken != nil) row.spokenLabel = [NSString stringWithFormat:@"%@, %@", title, spoken];
-    } else if (passthrough) {
-      row.detail = [self text:@"controlsCoreDefault"];
-    } else {
-      row.detail = [self text:@"controlsUnassigned"];
-    }
-    row.disclosure = YES;
-    row.identifier = [@"libretro-gamepad-" stringByAppendingString:element];
-    [rows addObject:row];
+    [rows addObject:[self rowForGamepadElement:element overrides:overrides map:map state:state]];
   }
   LibretroMenuSection *elements = [LibretroMenuSection sectionWithTitle:nil rows:rows];
-  elements.footer = JoinedText([self sourceTextForScope:scope], [self text:@"controlsGamepadFooter"],
-                               host.physicalControllerConnected ? nil : [self text:@"controlsNoController"], nil);
-  return @[
-    [self scopeSectionWithState:state], elements,
-    [self resetSectionWithTitle:[self text:@"resetSettings"] state:state prefixes:@[ LibretroSettingGamepad ] after:nil]
-  ];
+  if (profiles.count == 0) {
+    elements.footer = JoinedText([self sourceTextForScope:scope], [self text:@"controlsGamepadFooter"],
+                                 host.physicalControllerConnected ? nil : [self text:@"controlsNoController"], nil);
+  }
+  [sections addObject:elements];
+  [sections addObject:[self resetSectionWithTitle:[self text:@"resetSettings"]
+                                            state:state
+                                         prefixes:@[ LibretroSettingGamepad ]
+                                            after:nil]];
+  return sections;
 }
 
 /// Console buttons (and directions when `directions`) the map can send.
@@ -2372,7 +2599,7 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
                                                               state:(LibretroFrontendPageState *)state {
   __weak LibretroFrontendMenu *weakSelf = self;
   LibretroInputMap *map = host.inputMap;
-  NSDictionary *overrides = [self settingForKey:LibretroSettingGamepad ofClass:[NSDictionary class] scope:NULL];
+  NSDictionary *overrides = [self effectiveGamepadOverridesWithHost:host scope:NULL usingGameDefault:NULL];
   NSString *chosen = [self gamepadOverrideForElement:element overrides:overrides map:map];
   void (^choose)(LibretroMenuPage *, NSString *) = ^(LibretroMenuPage *page, NSString *input) {
     LibretroFrontendMenu *menu = weakSelf;
@@ -2382,18 +2609,24 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
     [page.navigationController popViewControllerAnimated:YES];
   };
 
-  // No override: the console's default input, else the historical RetroPad id.
-  LibretroMenuRow *coreDefault = [LibretroMenuRow rowWithTitle:[self text:@"controlsCoreDefault"]
+  // No override: the console's default input, else the historical RetroPad id
+  // (or unassigned for remappable right-stick directions on consoles without
+  // a native right stick).
+  NSString *defaultInput = [map defaultInputForGamepadElement:element];
+  BOOL rightStickElement = [LibretroGamepadRightStickElements() containsObject:element];
+  NSString *defaultRowTitle =
+      (rightStickElement && defaultInput == nil) ? [self text:@"controlsUnassigned"]
+                                                 : [self text:@"controlsCoreDefault"];
+  LibretroMenuRow *coreDefault = [LibretroMenuRow rowWithTitle:defaultRowTitle
                                                         action:^(LibretroMenuPage *page) {
                                                           choose(page, nil);
                                                         }];
   coreDefault.checked = chosen == nil;
-  NSString *defaultInput = [map defaultInputForGamepadElement:element];
   if (defaultInput != nil) {
     coreDefault.detail = [self labelForInput:defaultInput map:map];
     NSString *spoken = [self spokenLabelForInput:defaultInput map:map];
     if (spoken != nil) {
-      coreDefault.spokenLabel = [NSString stringWithFormat:@"%@, %@", [self text:@"controlsCoreDefault"], spoken];
+      coreDefault.spokenLabel = [NSString stringWithFormat:@"%@, %@", defaultRowTitle, spoken];
     }
   }
   coreDefault.identifier = @"libretro-input-core-default";
@@ -2421,13 +2654,22 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
 }
 
 - (void)setGamepadElement:(NSString *)element input:(NSString *)input state:(LibretroFrontendPageState *)state {
-  NSMutableDictionary *overrides = [[self dictionaryToEditForKey:LibretroSettingGamepad state:state] mutableCopy];
+  id<LibretroFrontendMenuHost> host = _host;
+  if (host == nil) return;
+  NSMutableDictionary *overrides = [[self gamepadDictionaryToEditForState:state] mutableCopy];
   if (input != nil) {
     overrides[element] = input;
   } else {
     [overrides removeObjectForKey:element];
   }
-  [self applyDictionary:overrides forKey:LibretroSettingGamepad state:state];
+  if ([LibretroControllerProfiles profilesForConsole:host.console].count > 0) {
+    // Keep explicit {} on profile-enabled consoles so clearing the last
+    // custom binding stays Standard instead of re-enabling auto-recommendation
+    // (Reset settings removes the stored key and restores auto-recommendation).
+    [self applyValue:[overrides copy] forKey:LibretroSettingGamepad state:state];
+  } else {
+    [self applyDictionary:overrides forKey:LibretroSettingGamepad state:state];
+  }
 }
 
 #pragma mark Touch buttons
@@ -2583,6 +2825,398 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
     overrides[itemId] = [inputs copy];
   }
   [self applyDictionary:overrides forKey:key state:state];
+}
+
+#pragma mark - Metal 4 & Picture (HDR/EDR, GBA colors, 2D smoothing, MetalFX, Frame Interpolation)
+
+- (LibretroVideoSettings)resolvedVideoSettingsForHost:(id<LibretroFrontendMenuHost>)host
+                                                scope:(nullable LibretroSettingScope *)outScope {
+  LibretroVideoSettings s = LibretroVideoSettingsDefault();
+  LibretroSettingScope highest = LibretroSettingScopeDefault;
+  LibretroSettingScope sc = LibretroSettingScopeDefault;
+
+  NSNumber *hdr = [self settingForKey:LibretroSettingVideoHDR ofClass:NSNumber.class scope:&sc];
+  if (hdr != nil) { s.hdrEnabled = hdr.boolValue; highest = MaxScope(highest, sc); }
+
+  NSString *profile = [self settingForKey:LibretroSettingVideoColorProfile ofClass:NSString.class scope:&sc];
+  if (profile != nil) {
+    s.colorProfile = LibretroVideoColorProfileFromIdentifier(profile);
+    highest = MaxScope(highest, sc);
+  }
+
+  NSNumber *gamma = [self settingForKey:LibretroSettingVideoGamma ofClass:NSNumber.class scope:&sc];
+  if (gamma != nil) { s.gamma = gamma.floatValue; highest = MaxScope(highest, sc); }
+
+  NSNumber *contrast = [self settingForKey:LibretroSettingVideoContrast ofClass:NSNumber.class scope:&sc];
+  if (contrast != nil) { s.contrast = contrast.floatValue; highest = MaxScope(highest, sc); }
+
+  NSNumber *saturation = [self settingForKey:LibretroSettingVideoSaturation ofClass:NSNumber.class scope:&sc];
+  if (saturation != nil) { s.saturation = saturation.floatValue; highest = MaxScope(highest, sc); }
+
+  NSNumber *paperWhite = [self settingForKey:LibretroSettingVideoHdrPaperWhite ofClass:NSNumber.class scope:&sc];
+  if (paperWhite != nil) { s.hdrPaperWhiteNits = paperWhite.floatValue; highest = MaxScope(highest, sc); }
+
+  NSNumber *peakNits = [self settingForKey:LibretroSettingVideoHdrPeakNits ofClass:NSNumber.class scope:&sc];
+  if (peakNits != nil) { s.hdrPeakNits = peakNits.floatValue; highest = MaxScope(highest, sc); }
+
+  NSString *upscale = [self settingForKey:LibretroSettingVideoUpscaleMode ofClass:NSString.class scope:&sc];
+  if (upscale != nil) {
+    s.upscaleMode = LibretroVideoUpscaleModeFromIdentifier(upscale);
+    highest = MaxScope(highest, sc);
+  } else if ([host respondsToSelector:@selector(legacyMetalFXDefault)] && host.legacyMetalFXDefault) {
+    s.upscaleMode = LibretroVideoUpscaleModeMetalFX;
+  }
+
+  NSString *fi = [self settingForKey:LibretroSettingVideoFrameInterp ofClass:NSString.class scope:&sc];
+  if (fi != nil) {
+    s.frameInterpMode = LibretroVideoFrameInterpModeFromIdentifier(fi);
+    highest = MaxScope(highest, sc);
+  }
+
+  NSNumber *fiHz = [self settingForKey:LibretroSettingVideoFrameInterpTargetHz ofClass:NSNumber.class scope:&sc];
+  if (fiHz != nil) { s.frameInterpTargetHz = fiHz.integerValue; highest = MaxScope(highest, sc); }
+
+  NSNumber *fiGuard = [self settingForKey:LibretroSettingVideoFrameInterpFlickerGuard ofClass:NSNumber.class scope:&sc];
+  if (fiGuard != nil) { s.frameInterpFlickerGuard = fiGuard.boolValue; highest = MaxScope(highest, sc); }
+
+  NSString *gbaScale = [self settingForKey:LibretroSettingVideoGbaRenderScale ofClass:NSString.class scope:&sc];
+  if (gbaScale != nil) {
+    s.gbaRenderScale = LibretroVideoGbaRenderScaleFromIdentifier(gbaScale);
+    highest = MaxScope(highest, sc);
+  }
+
+  if (outScope != NULL) *outScope = highest;
+  return LibretroVideoSettingsClamp(s);
+}
+
+- (NSString *)videoSettingsSummaryForHost:(id<LibretroFrontendMenuHost>)host {
+  LibretroVideoSettings s = [self resolvedVideoSettingsForHost:host scope:NULL];
+  NSMutableArray<NSString *> *parts = [NSMutableArray array];
+  if ([host respondsToSelector:@selector(metal4Active)] && host.metal4Active) {
+    [parts addObject:@"Metal 4"];
+  }
+  if (s.hdrEnabled) [parts addObject:@"HDR"];
+  if (s.colorProfile == LibretroVideoColorProfileGBALcd || s.colorProfile == LibretroVideoColorProfileGBAOled) {
+    [parts addObject:@"GBA"];
+  }
+  if (s.upscaleMode == LibretroVideoUpscaleModeMetalFX) {
+    [parts addObject:@"MetalFX"];
+  } else if (s.upscaleMode == LibretroVideoUpscaleModeHD2D) {
+    [parts addObject:@"HD 2D"];
+  } else if (s.upscaleMode == LibretroVideoUpscaleModeSharp2D) {
+    [parts addObject:@"2D"];
+  }
+  if (s.frameInterpMode != LibretroVideoFrameInterpModeOff) {
+    [parts addObject:[NSString stringWithFormat:@"%ld Hz", (long)s.frameInterpTargetHz]];
+  }
+  return parts.count > 0 ? [parts componentsJoinedByString:@" · "] : [self text:@"videoMetalSummary"];
+}
+
+- (LibretroMenuPage *)videoSettingsPage {
+  LibretroFrontendPageState *state = [self stateForPrefixes:@[ @"video." ]];
+  return [self pageWithTitle:[self text:@"videoMetalPage"]
+                    previews:YES
+                    sections:^(LibretroFrontendMenu *menu, id<LibretroFrontendMenuHost> host) {
+                      return [menu videoSectionsWithHost:host state:state];
+                    }];
+}
+
+- (NSArray<LibretroMenuSection *> *)videoSectionsWithHost:(id<LibretroFrontendMenuHost>)host
+                                                    state:(LibretroFrontendPageState *)state {
+  __weak LibretroFrontendMenu *weakSelf = self;
+  LibretroSettingScope scope = LibretroSettingScopeDefault;
+  LibretroVideoSettings s = [self resolvedVideoSettingsForHost:host scope:&scope];
+
+  const BOOL m4 = [host respondsToSelector:@selector(metal4Active)] && host.metal4Active;
+  const BOOL mfxSupported = [host respondsToSelector:@selector(metalFXSupported)] && host.metalFXSupported;
+  const BOOL mfxSuspended = [host respondsToSelector:@selector(metalFXSuspended)] && host.metalFXSuspended;
+  const BOOL fiSupported = [host respondsToSelector:@selector(frameInterpSupported)] && host.frameInterpSupported;
+  const BOOL mfxFiSupported =
+      [host respondsToSelector:@selector(metalFXFrameInterpSupported)] && host.metalFXFrameInterpSupported;
+  const BOOL vtFiSupported =
+      [host respondsToSelector:@selector(videoToolboxFrameInterpSupported)] && host.videoToolboxFrameInterpSupported;
+  NSString *activeShader = [host respondsToSelector:@selector(activeShaderIdentifier)] ? host.activeShaderIdentifier : nil;
+  NSString *fiStatus = [host respondsToSelector:@selector(frameInterpStatus)] ? host.frameInterpStatus : nil;
+
+  NSMutableArray<LibretroMenuSection *> *sections = [NSMutableArray arrayWithObject:[self scopeSectionWithState:state]];
+
+  // 1. Active graphics backend status.
+  LibretroMenuRow *backendRow = [LibretroMenuRow rowWithTitle:[self text:@"videoMetalBackend"] action:nil];
+  backendRow.detail = [self text:m4 ? @"videoMetal4Active" : @"videoMetal3Fallback"];
+  backendRow.enabled = NO;
+  backendRow.identifier = @"libretro-video-backend";
+  LibretroMenuSection *statusSection = [LibretroMenuSection sectionWithTitle:nil rows:@[ backendRow ]];
+  statusSection.footer = [self sourceTextForScope:scope];
+  [sections addObject:statusSection];
+
+  // 2. OLED HDR / EDR 16-bit.
+  NSMutableArray<LibretroMenuRow *> *hdrRows = [NSMutableArray array];
+  LibretroMenuRow *hdrToggle =
+      [LibretroMenuRow toggleWithTitle:[self text:@"videoHdrToggle"]
+                                    on:s.hdrEnabled
+                                toggle:^(LibretroMenuPage *page, BOOL on) {
+                                  [weakSelf applyVideoValue:@(on) forKey:LibretroSettingVideoHDR state:state];
+                                  [weakSelf rebuildSoon:page];
+                                }];
+  hdrToggle.identifier = @"libretro-video-hdr-toggle";
+  [hdrRows addObject:hdrToggle];
+  if (s.hdrEnabled) {
+    NSNumberFormatter *intFmt = [self formatterWithStyle:NSNumberFormatterDecimalStyle
+                                   minimumFractionDigits:0
+                                   maximumFractionDigits:0];
+    LibretroMenuRow *paperRow = [LibretroMenuRow
+        sliderWithTitle:[self text:@"videoHdrPaperWhite"]
+                  value:s.hdrPaperWhiteNits
+                minimum:100.0f
+                maximum:400.0f
+                   step:20.0f
+              formatter:^NSString *(float value) {
+                return [NSString stringWithFormat:@"%@ nits", [intFmt stringFromNumber:@(roundf(value))] ?: @"200"];
+              }
+                changed:^(LibretroMenuPage *page, float value, BOOL finished) {
+                  state.dragging = !finished;
+                  [weakSelf applyVideoValue:@(roundf(value)) forKey:LibretroSettingVideoHdrPaperWhite state:state];
+                  if (finished) [weakSelf rebuildSoon:page];
+                }];
+    paperRow.identifier = @"libretro-video-hdr-paper-white";
+    [hdrRows addObject:paperRow];
+
+    LibretroMenuRow *peakRow = [LibretroMenuRow
+        sliderWithTitle:[self text:@"videoHdrPeakNits"]
+                  value:s.hdrPeakNits
+                minimum:400.0f
+                maximum:1600.0f
+                   step:100.0f
+              formatter:^NSString *(float value) {
+                return [NSString stringWithFormat:@"%@ nits", [intFmt stringFromNumber:@(roundf(value))] ?: @"1000"];
+              }
+                changed:^(LibretroMenuPage *page, float value, BOOL finished) {
+                  state.dragging = !finished;
+                  [weakSelf applyVideoValue:@(roundf(value)) forKey:LibretroSettingVideoHdrPeakNits state:state];
+                  if (finished) [weakSelf rebuildSoon:page];
+                }];
+    peakRow.identifier = @"libretro-video-hdr-peak-nits";
+    [hdrRows addObject:peakRow];
+  }
+  LibretroMenuSection *hdrSection = [LibretroMenuSection sectionWithTitle:[self text:@"videoHdrSection"] rows:hdrRows];
+  hdrSection.footer = [self text:@"videoHdrFooter"];
+  [sections addObject:hdrSection];
+
+  // 3. Color profile (GBA LCD / GBA OLED / Handheld) & grading sliders.
+  NSMutableArray<LibretroMenuRow *> *colorRows = [NSMutableArray array];
+  NSArray<NSArray<NSString *> *> *profiles = @[
+    @[ @"off", @"videoColorProfileOff" ],
+    @[ @"gba_lcd", @"videoColorProfileGbaLcd" ],
+    @[ @"gba_oled", @"videoColorProfileGbaOled" ],
+    @[ @"handheld_warm", @"videoColorProfileHandheldWarm" ],
+  ];
+  NSString *currentProfile = LibretroVideoColorProfileIdentifier(s.colorProfile);
+  for (NSArray<NSString *> *entry in profiles) {
+    NSString *ident = entry[0];
+    LibretroMenuRow *row = [LibretroMenuRow rowWithTitle:[self text:entry[1]]
+                                                  action:^(LibretroMenuPage *page) {
+                                                    [weakSelf applyVideoValue:ident
+                                                                       forKey:LibretroSettingVideoColorProfile
+                                                                        state:state];
+                                                    [page rebuild];
+                                                  }];
+    row.checked = [currentProfile isEqualToString:ident];
+    row.identifier = [@"libretro-video-color-" stringByAppendingString:ident];
+    [colorRows addObject:row];
+  }
+  NSNumberFormatter *decFmt = [self formatterWithStyle:NSNumberFormatterDecimalStyle
+                                 minimumFractionDigits:2
+                                 maximumFractionDigits:2];
+  LibretroMenuRow *gammaRow = [LibretroMenuRow
+      sliderWithTitle:[self text:@"videoGamma"]
+                value:s.gamma
+              minimum:0.70f
+              maximum:1.50f
+                 step:0.05f
+            formatter:^NSString *(float value) {
+              return [decFmt stringFromNumber:@(round(value * 100.0) / 100.0)] ?: @"1.00";
+            }
+              changed:^(LibretroMenuPage *page, float value, BOOL finished) {
+                state.dragging = !finished;
+                [weakSelf applyVideoValue:@(round(value * 100.0) / 100.0) forKey:LibretroSettingVideoGamma state:state];
+                if (finished) [weakSelf rebuildSoon:page];
+              }];
+  gammaRow.identifier = @"libretro-video-gamma";
+  [colorRows addObject:gammaRow];
+
+  LibretroMenuRow *contrastRow = [LibretroMenuRow
+      sliderWithTitle:[self text:@"videoContrast"]
+                value:s.contrast
+              minimum:0.75f
+              maximum:1.35f
+                 step:0.05f
+            formatter:^NSString *(float value) {
+              return [decFmt stringFromNumber:@(round(value * 100.0) / 100.0)] ?: @"1.00";
+            }
+              changed:^(LibretroMenuPage *page, float value, BOOL finished) {
+                state.dragging = !finished;
+                [weakSelf applyVideoValue:@(round(value * 100.0) / 100.0) forKey:LibretroSettingVideoContrast state:state];
+                if (finished) [weakSelf rebuildSoon:page];
+              }];
+  contrastRow.identifier = @"libretro-video-contrast";
+  [colorRows addObject:contrastRow];
+
+  LibretroMenuRow *satRow = [LibretroMenuRow
+      sliderWithTitle:[self text:@"videoSaturation"]
+                value:s.saturation
+              minimum:0.50f
+              maximum:1.50f
+                 step:0.05f
+            formatter:^NSString *(float value) {
+              return [decFmt stringFromNumber:@(round(value * 100.0) / 100.0)] ?: @"1.00";
+            }
+              changed:^(LibretroMenuPage *page, float value, BOOL finished) {
+                state.dragging = !finished;
+                [weakSelf applyVideoValue:@(round(value * 100.0) / 100.0) forKey:LibretroSettingVideoSaturation state:state];
+                if (finished) [weakSelf rebuildSoon:page];
+              }];
+  satRow.identifier = @"libretro-video-saturation";
+  [colorRows addObject:satRow];
+
+  LibretroMenuSection *colorSection =
+      [LibretroMenuSection sectionWithTitle:[self text:@"videoColorSection"] rows:colorRows];
+  colorSection.footer = [self text:@"videoColorFooter"];
+  [sections addObject:colorSection];
+
+  // 4. Upscaling & 2D sharp smoothing / HD 2D (xBRZ) / MetalFX Spatial.
+  NSMutableArray<LibretroMenuRow *> *upRows = [NSMutableArray array];
+  NSArray<NSArray<NSString *> *> *upscalers = @[
+    @[ @"standard", @"videoUpscaleStandard" ],
+    @[ @"sharp_2d", @"videoUpscaleSharp2d" ],
+    @[ @"hd_2d", @"videoUpscaleHd2d" ],
+    @[ @"metalfx", @"videoUpscaleMetalFx" ],
+  ];
+  NSString *currentUp = LibretroVideoUpscaleModeIdentifier(s.upscaleMode);
+  for (NSArray<NSString *> *entry in upscalers) {
+    NSString *ident = entry[0];
+    const BOOL isMfx = [ident isEqualToString:@"metalfx"];
+    const BOOL isHd2d = [ident isEqualToString:@"hd_2d"];
+    LibretroMenuRow *row = [LibretroMenuRow rowWithTitle:[self text:entry[1]]
+                                                  action:^(LibretroMenuPage *page) {
+                                                    [weakSelf applyVideoValue:ident
+                                                                       forKey:LibretroSettingVideoUpscaleMode
+                                                                        state:state];
+                                                    [page rebuild];
+                                                  }];
+    row.checked = [currentUp isEqualToString:ident];
+    row.identifier = [@"libretro-video-upscale-" stringByAppendingString:ident];
+    if (isMfx) {
+      row.enabled = mfxSupported;
+      if (!mfxSupported) {
+        row.detail = [self text:@"metalFXUnavailable"];
+      } else if (activeShader != nil) {
+        row.detail = [self text:@"metalFXShaderActive"];
+      } else if (mfxSuspended) {
+        row.detail = [self text:@"metalFXPaused"];
+      }
+    } else if (isHd2d && activeShader != nil) {
+      row.detail = [self text:@"metalFXShaderActive"];
+    }
+    [upRows addObject:row];
+  }
+  LibretroMenuSection *upSection =
+      [LibretroMenuSection sectionWithTitle:[self text:@"videoUpscaleSection"] rows:upRows];
+  upSection.footer = [self text:@"videoUpscaleFooter"];
+  [sections addObject:upSection];
+
+  // 5. Frame Interpolation (ProMotion 60 -> 120 Hz, OFF by default).
+  NSMutableArray<LibretroMenuRow *> *fiRows = [NSMutableArray array];
+  NSArray<NSArray<NSString *> *> *fiModes = @[
+    @[ @"off", @"videoFrameInterpOff" ],
+    @[ @"auto", @"videoFrameInterpAuto" ],
+    @[ @"metalfx", @"videoFrameInterpMetalFx" ],
+    @[ @"videotoolbox", @"videoFrameInterpVideoToolbox" ],
+  ];
+  NSString *currentFi = LibretroVideoFrameInterpModeIdentifier(s.frameInterpMode);
+  for (NSArray<NSString *> *entry in fiModes) {
+    NSString *ident = entry[0];
+    LibretroMenuRow *row = [LibretroMenuRow rowWithTitle:[self text:entry[1]]
+                                                  action:^(LibretroMenuPage *page) {
+                                                    [weakSelf applyVideoValue:ident
+                                                                       forKey:LibretroSettingVideoFrameInterp
+                                                                        state:state];
+                                                    [page rebuild];
+                                                  }];
+    row.checked = [currentFi isEqualToString:ident];
+    row.identifier = [@"libretro-video-fi-" stringByAppendingString:ident];
+    if ([ident isEqualToString:@"auto"] && !fiSupported) {
+      row.enabled = NO;
+      row.detail = [self text:@"videoFrameInterpUnavailable"];
+    } else if ([ident isEqualToString:@"metalfx"] && !mfxFiSupported) {
+      row.enabled = NO;
+      row.detail = [self text:@"videoFrameInterpUnavailable"];
+    } else if ([ident isEqualToString:@"videotoolbox"] && !vtFiSupported) {
+      row.enabled = NO;
+      row.detail = [self text:@"videoFrameInterpUnavailable"];
+    } else if (![ident isEqualToString:@"off"] && row.checked && fiStatus.length > 0 &&
+               ![fiStatus isEqualToString:@"off"]) {
+      row.detail = fiStatus;
+    }
+    [fiRows addObject:row];
+  }
+  if (s.frameInterpMode != LibretroVideoFrameInterpModeOff) {
+#if __has_include(<rewind_translation/RewindTranslation.h>)
+    const BOOL screen120 = RBFoldableSupportsProMotion120Hz(nil);
+    NSString *incompatibleLabel = RBFoldableIncompatibleIPhoneLabel(_host.uiLocale);
+#else
+    const BOOL screen120 = YES;
+    NSString *incompatibleLabel = @"iPhone non compatible";
+#endif
+    LibretroMenuRow *hz120 = [LibretroMenuRow rowWithTitle:[self text:@"videoFrameInterp120Hz"]
+                                                    action:^(LibretroMenuPage *page) {
+                                                      if (!screen120) return;
+                                                      [weakSelf applyVideoValue:@(120)
+                                                                         forKey:LibretroSettingVideoFrameInterpTargetHz
+                                                                          state:state];
+                                                      [page rebuild];
+                                                    }];
+    hz120.enabled = screen120;
+    hz120.checked = screen120 && (s.frameInterpTargetHz >= 100);
+    if (!screen120) {
+      hz120.detail = incompatibleLabel;
+    }
+    hz120.identifier = @"libretro-video-fi-hz-120";
+    [fiRows addObject:hz120];
+
+    LibretroMenuRow *hz60 = [LibretroMenuRow rowWithTitle:[self text:@"videoFrameInterp60Hz"]
+                                                   action:^(LibretroMenuPage *page) {
+                                                     [weakSelf applyVideoValue:@(60)
+                                                                        forKey:LibretroSettingVideoFrameInterpTargetHz
+                                                                         state:state];
+                                                     [page rebuild];
+                                                   }];
+    hz60.checked = !screen120 || (s.frameInterpTargetHz < 100);
+    hz60.identifier = @"libretro-video-fi-hz-60";
+    [fiRows addObject:hz60];
+
+    LibretroMenuRow *guardRow =
+        [LibretroMenuRow toggleWithTitle:[self text:@"videoFrameInterpFlickerGuard"]
+                                      on:s.frameInterpFlickerGuard
+                                  toggle:^(LibretroMenuPage *page, BOOL on) {
+                                    [weakSelf applyVideoValue:@(on)
+                                                       forKey:LibretroSettingVideoFrameInterpFlickerGuard
+                                                        state:state];
+                                    [weakSelf rebuildSoon:page];
+                                  }];
+    guardRow.identifier = @"libretro-video-fi-flicker-guard";
+    [fiRows addObject:guardRow];
+  }
+  LibretroMenuSection *fiSection =
+      [LibretroMenuSection sectionWithTitle:[self text:@"videoFrameInterpSection"] rows:fiRows];
+  fiSection.footer = [self text:@"videoFrameInterpFooter"];
+  [sections addObject:fiSection];
+
+  // 6. Restore defaults for video.* at the chosen scope.
+  [sections addObject:[self resetSectionWithTitle:[self text:@"resetSettings"]
+                                            state:state
+                                         prefixes:@[ @"video." ]
+                                            after:nil]];
+  return sections;
 }
 
 @end

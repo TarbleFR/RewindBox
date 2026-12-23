@@ -15,6 +15,8 @@ import 'package:neostation/repositories/game_repository.dart';
 import 'package:neostation/screens/settings_screen/new_settings_options/widgets/setting_row.dart';
 import 'package:neostation/services/dolphin_internal_v2_service.dart';
 import 'package:neostation/services/melonx_internal_service.dart';
+import 'package:neostation/l10n/switch2_library_locale.dart';
+import 'package:neostation/services/s2arm_internal_service.dart';
 import 'package:neostation/l10n/enhancements_locale.dart';
 import 'package:neostation/l10n/texture_catalog_locale.dart';
 import 'package:neostation/screens/enhancements/enhancements_screen.dart';
@@ -65,17 +67,21 @@ class GameSettingsManageTabState extends State<GameSettingsManageTab> {
   GlobalKey _itemKey(int navIndex) =>
       _itemKeys.putIfAbsent(navIndex, () => GlobalKey());
 
-  // Cheats & Enhancements of the game's embedded engine first, then the
-  // HD textures page (Build 486).
+  // Cheats & Enhancements first, then the HD textures page (Build 486).
+  // Switch (embedded MeloNX): Cheats & Enhancements moved to the MeloNX menu,
+  // under the game's graphics, with its Mods (17 November 2026).
   bool get _hasEnhancements =>
       EnhancementService.instance.supports(_targetSystemFolder) &&
+      _targetSystemFolder.toLowerCase() != 'switch' &&
       (widget.game.romPath?.startsWith('/') ?? false);
   int get _enhancementsIdx => _hasEnhancements ? 0 : -1;
   bool get _hasTextures =>
       TextureCatalogService.supports(_targetSystemFolder) &&
       (widget.game.romPath?.startsWith('/') ?? false);
-  int get _texturesIdx => _hasTextures ? _enhancementsIdx + 1 : -1;
-  int get _playTimeIdx => (_hasEnhancements ? 1 : 0) + (_hasTextures ? 1 : 0);
+  int get _texturesIdx =>
+      _hasTextures ? (_hasEnhancements ? 1 : 0) : -1;
+  int get _playTimeIdx =>
+      (_hasEnhancements ? 1 : 0) + (_hasTextures ? 1 : 0);
   int get _deleteIdx => _playTimeIdx + 1;
   int get _totalItems => _deleteIdx + 1;
 
@@ -260,6 +266,11 @@ class GameSettingsManageTabState extends State<GameSettingsManageTab> {
           mounted) {
         await context.read<SqliteConfigProvider>().refreshDetectedSystems();
       }
+      if (Platform.isIOS &&
+          _targetSystemFolder.toLowerCase() == 'switch2' &&
+          mounted) {
+        await context.read<SqliteConfigProvider>().refreshS2ArmInternalLibrary();
+      }
       deleted = true;
     } catch (e) {
       _log.e('Game deletion failed: $e');
@@ -270,6 +281,9 @@ class GameSettingsManageTabState extends State<GameSettingsManageTab> {
               ? (e.toString().contains('libraryBusy')
                     ? MelonxTransferLocale.text(context, 'libraryBusy')
                     : '${MelonxTransferLocale.text(context, 'deleteFailed')}\n$e')
+              : _targetSystemFolder.toLowerCase() == 'switch2' &&
+                    e is S2ArmDeleteException
+              ? Switch2LibraryLocale.text(context, e.code)
               : e.toString(),
           type: NotificationType.error,
         );

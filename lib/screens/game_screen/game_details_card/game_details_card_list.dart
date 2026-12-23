@@ -175,10 +175,7 @@ class GameDetailsCardList extends StatefulWidget {
   State<GameDetailsCardList> createState() => _GameDetailsCardListState();
 }
 
-class _GameDetailsCardListState extends State<GameDetailsCardList>
-    with TickerProviderStateMixin {
-  late AnimationController _animationController;
-
+class _GameDetailsCardListState extends State<GameDetailsCardList> {
   static final _log = LoggerService.instance;
 
   // Local state for the game model to reflect dynamic updates (e.g., scraping).
@@ -188,6 +185,7 @@ class _GameDetailsCardListState extends State<GameDetailsCardList>
   GameInfoAndUserProgress? _currentGameInfo;
   RetroAchievementsIdentity? _currentIdentity;
   bool _isLoadingAchievements = false;
+  int _achievementsLoadGen = 0;
 
   // Media playback configuration state.
   bool _isLoadingVideoConfig = true;
@@ -283,7 +281,10 @@ class _GameDetailsCardListState extends State<GameDetailsCardList>
       if (!mounted) return;
       if (restoredTab == DetailTab.wheel) {
         // Reset primary UI 'Game Info' overlay to ensure clean state transitions.
-        context.read<SqliteConfigProvider>().updateShowGameInfo(false);
+        final config = context.read<SqliteConfigProvider>();
+        if (config.config.showGameInfo) {
+          config.updateShowGameInfo(false);
+        }
       } else {
         _setTab(restoredTab, persist: false);
       }
@@ -295,10 +296,6 @@ class _GameDetailsCardListState extends State<GameDetailsCardList>
       );
     }
 
-    _animationController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 300),
-    );
     // Trigger achievement hydration unless the user is rapidly scrolling through the library.
     if (!widget.isNavigatingFast) {
       _loadAchievementsForGame();
@@ -372,7 +369,6 @@ class _GameDetailsCardListState extends State<GameDetailsCardList>
     );
     widget.onRegisterTriggerAction?.call(_handleTriggerAction);
     widget.onRegisterSecondaryAction?.call(_handleSecondaryAction);
-    widget.onRegisterCloseOverlays?.call(_closeAllOverlays);
 
     _loadVideoConfig();
 
@@ -412,18 +408,17 @@ class _GameDetailsCardListState extends State<GameDetailsCardList>
         oldWidget.game.name != widget.game.name ||
         oldWidget.game.showRomFileNameSubtitle !=
             widget.game.showRomFileNameSubtitle) {
-      setState(() {
-        _game = widget.game;
-        _currentGameInfo = null;
-        _currentIdentity = null;
-        _isLoadingAchievements = false;
+      _game = widget.game;
+      _currentGameInfo = null;
+      _currentIdentity = null;
+      _isLoadingAchievements = false;
+      _achievementsLoadGen++;
 
-        if (_effectiveSystem.folderName == 'android') {
-          _androidAppIconFuture = AndroidService.getAppIcon(
-            widget.game.romPath ?? '',
-          );
-        }
-      });
+      if (_effectiveSystem.folderName == 'android') {
+        _androidAppIconFuture = AndroidService.getAppIcon(
+          widget.game.romPath ?? '',
+        );
+      }
 
       if (!widget.isNavigatingFast) {
         _loadAchievementsForGame(forceRefresh: false);
@@ -475,9 +470,9 @@ class _GameDetailsCardListState extends State<GameDetailsCardList>
 
   @override
   void dispose() {
+    _achievementsLoadGen++;
     widget.retroAchievementsProvider.removeListener(_onRAProviderChanged);
     _secondaryState?.removeListener(_onSecondaryStateChanged);
-    _animationController.dispose();
     _videoDelayTimer?.cancel();
     _muteButtonFocusNode.dispose();
     _achievementsButtonFocusNode.dispose();
@@ -521,11 +516,17 @@ class _GameDetailsCardListState extends State<GameDetailsCardList>
 
   /// Loads RetroAchievements data for the current game, including MD5 hash generation.
   Future<void> _loadAchievementsForGame({bool forceRefresh = false}) async {
-    final gameTarget = widget.game;
-
-    if (_isLoadingAchievements) {
-      // Concurrent load protection: prevents redundant API calls for the same entity.
+    if (!_hasRetroAchievements || !widget.retroAchievementsProvider.isConnected) {
+      if (_isLoadingAchievements && mounted) {
+        setState(() {
+          _isLoadingAchievements = false;
+        });
+      }
+      return;
     }
+
+    final gameTarget = widget.game;
+    final int requestGen = ++_achievementsLoadGen;
 
     setState(() {
       _isLoadingAchievements = true;
@@ -540,22 +541,26 @@ class _GameDetailsCardListState extends State<GameDetailsCardList>
         forceRefresh: forceRefresh,
       );
 
-      if (widget.game.romname != gameTarget.romname) return;
-
-      if (mounted && widget.game.romname == gameTarget.romname) {
-        if (forceRefresh) {
-          RetroAchievementsHelper.evictBadgeCache(_currentGameInfo);
-        }
-
-        setState(() {
-          _currentGameInfo = gameInfo;
-          _currentIdentity = identity;
-          _isLoadingAchievements = false;
-        });
+      if (!mounted ||
+          requestGen != _achievementsLoadGen ||
+          widget.game.romname != gameTarget.romname) {
+        return;
       }
+
+      if (forceRefresh) {
+        RetroAchievementsHelper.evictBadgeCache(_currentGameInfo);
+      }
+
+      setState(() {
+        _currentGameInfo = gameInfo;
+        _currentIdentity = identity;
+        _isLoadingAchievements = false;
+      });
     } catch (e) {
       _log.e('Error loading achievements for game ${gameTarget.name}: $e');
-      if (mounted && widget.game.romname == gameTarget.romname) {
+      if (mounted &&
+          requestGen == _achievementsLoadGen &&
+          widget.game.romname == gameTarget.romname) {
         setState(() {
           _currentGameInfo = null;
           _isLoadingAchievements = false;
@@ -683,6 +688,8 @@ class _GameDetailsCardListState extends State<GameDetailsCardList>
             maintainInteractivity: true,
             child: GameDetailsScreenshotVideoTab(
               screenshotPath: screenshotPath,
+              fileProvider: widget.fileProvider,
+              isVisible: _currentTab == DetailTab.screenshotVideo,
               isVideoDelayActive: _isVideoDelayActive,
               videoController: widget.videoController,
               imageVersion: _artworkImageVersion,

@@ -1,7 +1,11 @@
+import Darwin
 import UIKit
 import Metal
 import QuartzCore
 import SwiftUI
+#if canImport(rewind_translation)
+import rewind_translation
+#endif
 
 private final class MeloNXObservedMetalLayer: CAMetalLayer {
     private let observationLock = NSLock()
@@ -10,6 +14,8 @@ private final class MeloNXObservedMetalLayer: CAMetalLayer {
     private var lastAcquired: CFTimeInterval = 0
     private var pacing = MeloNXPerfJournal.Presentation()
     var firstPresentation: (() -> Void)?
+    var translationWantsFrame: (() -> Bool)?
+    var translationFrameTap: ((MTLTexture) -> Void)?
     var frameCount: UInt64 { observationLock.lock(); defer { observationLock.unlock() }; return presentedFrames }
     // Gaps between presentations and between drawable requests for the
     // performance journal; the longest gap and wait and both lists reset on
@@ -27,6 +33,10 @@ private final class MeloNXObservedMetalLayer: CAMetalLayer {
     // A pause is not a held frame: the next presentation starts a new gap.
     func restartPacing() { observationLock.lock(); lastPresented = 0; lastAcquired = 0; observationLock.unlock() }
     override func nextDrawable() -> CAMetalDrawable? {
+        let wantsTranslation = translationWantsFrame?() == true
+        if framebufferOnly == wantsTranslation {
+            framebufferOnly = !wantsTranslation
+        }
         // Measurement only: the host time the engine asked for a drawable, read
         // before CAMetalLayer waits for a free one (the display or compositor
         // may hold them all), and the longest such wait. Only requests that
@@ -43,11 +53,15 @@ private final class MeloNXObservedMetalLayer: CAMetalLayer {
         }
         lastAcquired = requested
         observationLock.unlock()
+        MeloNXLiveCapture.shared.noteAcquire(time:requested, waitMs:waitMs)
+        let tex = drawable.texture
         drawable.addPresentedHandler { [weak self] value in
             guard let self, value.presentedTime > 0 else { return }
+            self.translationFrameTap?(tex)
             self.observationLock.lock()
             self.presentedFrames += 1
             let first = self.presentedFrames == 1
+            let presented = self.presentedFrames
             if self.lastPresented > 0, value.presentedTime > self.lastPresented {
                 let gap = (value.presentedTime - self.lastPresented) * 1000
                 self.pacing.maxGapMs = max(self.pacing.maxGapMs, gap)
@@ -61,6 +75,7 @@ private final class MeloNXObservedMetalLayer: CAMetalLayer {
             }
             self.lastPresented = max(self.lastPresented, value.presentedTime)
             self.observationLock.unlock()
+            MeloNXLiveCapture.shared.notePresented(time:value.presentedTime, frame:presented)
             if first { DispatchQueue.main.async { [weak self] in self?.firstPresentation?() } }
         }
         return drawable
@@ -72,7 +87,8 @@ private final class MeloNXMetalSurface: UIView {
     var metalLayer: MeloNXObservedMetalLayer { layer as! MeloNXObservedMetalLayer }
     override func layoutSubviews() {
         super.layoutSubviews()
-        let scale = window?.screen.scale ?? traitCollection.displayScale
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let scale = max(1, window?.windowScene?.screen.scale ?? traitCollection.displayScale)
         metalLayer.contentsScale = scale
         metalLayer.drawableSize = CGSize(width: bounds.width * scale, height: bounds.height * scale)
     }
@@ -89,6 +105,10 @@ private struct MeloNXTouchOverlay: View {
 
 private final class MeloNXEditorHost: UIHostingController<AnyView> {
     var closed: (() -> Void)?
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        let mask = MeloNXOrientationGameMask()
+        return mask.rawValue != 0 ? mask : super.supportedInterfaceOrientations
+    }
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         if presentingViewController == nil { let callback = closed; closed = nil; callback?() }
@@ -99,6 +119,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
     private let host: MeloNXSessionHost
     private let runtime: MeloNXRuntimeAPI?
     private let titleID: String?
+    private var isHogwarts: Bool { titleID?.uppercased() == MeloNXHogwartsGraphics.titleID }
     private let game: URL
     private let locale: String
     private let beforeRun: (() -> Bool)?
@@ -109,21 +130,33 @@ final class MeloNXMetalSessionViewController: UIViewController {
     private var generation: Int64?
     private var saving = false
     private var memoryGraph: MeloNXMemoryGraph?
+    #if canImport(rewind_translation)
+    private var perfHud: RBPerformanceHudView?
+    private var perfHudTimer: DispatchSourceTimer?
+    private var lastHudCpuSample: (time: Double, seconds: Double)?
+    #endif
     private var visible = false
     private var started = false
     private var ready = false
     private var closing = false
     private var pauseReasons = Set<String>()
+    private var lastAppliedPaused: Bool?
     private var observers: [NSObjectProtocol] = []
+    private var backgroundDrainTask: UIBackgroundTaskIdentifier = .invalid
+    private var ssdSweepTimer: DispatchSourceTimer?
     private let surface = MeloNXMetalSurface()
     private let spinner = UIActivityIndicatorView(style:.large)
     private let menuButton = UIButton(type:.system)
     private var router: MeloNXInputRouter?
     private var controls: UIHostingController<AnyView>?
     // The player's Switch controller skin, when one is chosen (MeloNXSkinSession).
+    private var initialSkinOverlay: MeloNXSkinOverlay?
     private var skinSession: MeloNXSkinSession?
     private var surfaceFill: [NSLayoutConstraint] = []
     private var perf: MeloNXPerfJournal?
+    #if canImport(rewind_translation)
+    private var translationSession: RBTranslationSwiftSession?
+    #endif
     private let diagnosticContext = MeloNXStdioCapture.sessionContext
     var presentedFrameCount: UInt64 { surface.metalLayer.frameCount }
 
@@ -138,8 +171,29 @@ final class MeloNXMetalSessionViewController: UIViewController {
         self.runtime = runtime; self.beforeRun = beforeRun
         self.settings = settings; self.saveSettings = saveSettings
         self.firstFrame = firstFrame; self.finished = finished
+        let candidateSkin = MeloNXSkinOverlay(gameKey: game.lastPathComponent)
+        self.initialSkinOverlay = candidateSkin.hasSkin ? candidateSkin : nil
         super.init(nibName:nil,bundle:nil)
         modalPresentationStyle = .fullScreen; isModalInPresentation = true
+    }
+
+    var hasSkin: Bool { (skinSession?.overlay ?? initialSkinOverlay)?.hasSkin == true }
+
+    var skinOrientationMask: UIInterfaceOrientationMask {
+        guard let skin = skinSession?.overlay ?? initialSkinOverlay, skin.hasSkin else { return .landscape }
+        let hidden = skinSession?.hiddenByController ?? (router.map { $0.hideWithController && $0.controllerCount > 0 } ?? false)
+        return hidden ? .allButUpsideDown : skin.supportedOrientationMask
+    }
+
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { skinOrientationMask }
+
+    private func syncSkinOrientation() {
+        guard hasSkin, !closing, presentingViewController != nil, !isBeingDismissed else { return }
+        let mask = skinOrientationMask
+        if MeloNXOrientationGameMask() != mask {
+            MeloNXOrientationSetGameMask(mask)
+            if #available(iOS 16.0, *) { setNeedsUpdateOfSupportedInterfaceOrientations() }
+        }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
@@ -148,7 +202,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
         surface.backgroundColor = .black
         surface.metalLayer.device = MTLCreateSystemDefaultDevice()
         surface.metalLayer.pixelFormat = .bgra8Unorm
-        surface.metalLayer.framebufferOnly = false
+        surface.metalLayer.framebufferOnly = true
         surface.metalLayer.isOpaque = true
         surface.metalLayer.firstPresentation = { [weak self] in
             guard let self, !self.closing else { return }
@@ -171,12 +225,13 @@ final class MeloNXMetalSessionViewController: UIViewController {
         view.addSubview(menuButton)
         NSLayoutConstraint.activate([menuButton.widthAnchor.constraint(equalToConstant:44),menuButton.heightAnchor.constraint(equalToConstant:44),menuButton.topAnchor.constraint(equalTo:view.safeAreaLayoutGuide.topAnchor,constant:8),menuButton.trailingAnchor.constraint(equalTo:view.safeAreaLayoutGuide.trailingAnchor,constant:-8)])
         let graph = MeloNXMemoryGraph()
+        graph.numberLocale = Locale(identifier:MeloNXStrings.canonical(MeloNXStrings.locale))
         graph.sample = { [weak self] in
-            var values = MeloNXMemorySnapshot() as? [String:Any] ?? [:]
+            var values = MeloNXMemoryGraph.processSample()
             for (key,value) in MeloNXMemoryLease.shared.snapshot() { values[key] = value }
             for (key,value) in self?.runtime?.memorySnapshot() ?? [:] { values[key] = value }
             if let self, let runtime = self.runtime, let generation = self.generation, !self.closing {
-                for (key,value) in runtime.performanceSnapshot(generation:generation) { values[key] = value }
+                for (key,value) in Self.sanitizedPerformanceSnapshot(runtime:runtime,generation:generation) { values[key] = value }
             }
             return values
         }
@@ -185,11 +240,75 @@ final class MeloNXMetalSessionViewController: UIViewController {
         NSLayoutConstraint.activate([
             graph.leadingAnchor.constraint(equalTo:view.safeAreaLayoutGuide.leadingAnchor,constant:8),
             graph.topAnchor.constraint(equalTo:view.safeAreaLayoutGuide.topAnchor,constant:8),
-            graph.widthAnchor.constraint(equalToConstant:240),graph.heightAnchor.constraint(equalToConstant:152)
+            graph.widthAnchor.constraint(equalToConstant:MeloNXMemoryGraph.barSize.width),
+            graph.heightAnchor.constraint(equalToConstant:MeloNXMemoryGraph.barSize.height)
         ])
+        #if canImport(rewind_translation)
+        let hud = RBPerformanceHudView(frame:.zero)
+        hud.engineName = "MeloNX"
+        hud.localeIdentifier = MeloNXStrings.canonical(MeloNXStrings.locale)
+        hud.accessibilityIdentifier = "melonx.performance.hud"
+        hud.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(hud)
+        perfHud = hud
+        NSLayoutConstraint.activate([
+            hud.leadingAnchor.constraint(equalTo:view.safeAreaLayoutGuide.leadingAnchor,constant:8),
+            hud.topAnchor.constraint(equalTo:view.safeAreaLayoutGuide.topAnchor,constant:8),
+            hud.widthAnchor.constraint(equalToConstant:264),
+            hud.heightAnchor.constraint(equalToConstant:102)
+        ])
+        #endif
         updateMemoryGraph()
-        for (name, pause) in [(UIApplication.willResignActiveNotification,true),(UIApplication.didBecomeActiveNotification,false)] {
-            observers.append(NotificationCenter.default.addObserver(forName:name,object:nil,queue:.main) { [weak self] _ in self?.setPause("application",enabled:pause); self?.updateMemoryGraph() })
+        #if canImport(rewind_translation)
+        let gameName = game.deletingPathExtension().lastPathComponent
+        let trSession = RBTranslationSwiftSession(
+            engineId: "melonx",
+            gameId: titleID ?? gameName,
+            gameTitle: gameName,
+            locale: MeloNXStrings.locale,
+            overlayContainer: view,
+            renderViewProvider: { [weak self] in self?.surface },
+            screenDescriptorsProvider: nil
+        )
+        translationSession = trSession
+        surface.metalLayer.translationWantsFrame = { [weak trSession] in trSession?.wantsFrameNow() ?? false }
+        surface.metalLayer.translationFrameTap = { [weak trSession] texture in
+            guard let trSession, trSession.wantsFrameNow() else { return }
+            trSession.submitMetalTexture(texture, verticallyFlipped: false, screens: nil)
+        }
+        #endif
+        for (name, reason, pause) in [(UIApplication.willResignActiveNotification,"application",true),
+                                      (UIApplication.didBecomeActiveNotification,"application",false),
+                                      (UIApplication.didEnterBackgroundNotification,"background",true),
+                                      (UIApplication.willEnterForegroundNotification,"background",false)] {
+            observers.append(NotificationCenter.default.addObserver(forName:name,object:nil,queue:.main) { [weak self] _ in
+                guard let self, !self.closing else { return }
+                if name == UIApplication.didEnterBackgroundNotification {
+                    self.beginBackgroundDrainTask()
+                } else if name == UIApplication.willEnterForegroundNotification || name == UIApplication.didBecomeActiveNotification {
+                    self.endBackgroundDrainTask()
+                }
+                if name == UIApplication.didBecomeActiveNotification { self.pauseReasons.remove("background") }
+                self.setPause(reason,enabled:pause); self.updateMemoryGraph()
+            })
+        }
+        for (name, reason, pause) in [(UIScene.willDeactivateNotification,"application",true),
+                                      (UIScene.didActivateNotification,"application",false),
+                                      (UIScene.didEnterBackgroundNotification,"background",true),
+                                      (UIScene.willEnterForegroundNotification,"background",false)] {
+            observers.append(NotificationCenter.default.addObserver(forName:name,object:nil,queue:.main) { [weak self] event in
+                guard let self, !self.closing,
+                      let scene = event.object as? UIScene,
+                      let myScene = self.view.window?.windowScene,
+                      scene === myScene else { return }
+                if name == UIScene.didEnterBackgroundNotification {
+                    self.beginBackgroundDrainTask()
+                } else if name == UIScene.willEnterForegroundNotification || name == UIScene.didActivateNotification {
+                    self.endBackgroundDrainTask()
+                }
+                if name == UIScene.didActivateNotification { self.pauseReasons.remove("background") }
+                self.setPause(reason,enabled:pause); self.updateMemoryGraph()
+            })
         }
         // One app.log line per transition, appended before the handler returns
         // (MeloNXLaunchJournal.persist). A journal ending after
@@ -203,8 +322,14 @@ final class MeloNXMetalSessionViewController: UIViewController {
                               (UIApplication.willEnterForegroundNotification,"willEnterForeground"),
                               (UIApplication.didBecomeActiveNotification,"didBecomeActive"),
                               (UIApplication.didReceiveMemoryWarningNotification,"memoryWarning")] {
-            observers.append(NotificationCenter.default.addObserver(forName:name,object:nil,queue:.main) { _ in
+            observers.append(NotificationCenter.default.addObserver(forName:name,object:nil,queue:.main) { [weak self] _ in
+                guard let self, !self.closing else { return }
                 MeloNXLaunchJournal.record("lifecycle",event,detail:"memory " + MeloNXMetalSessionViewController.memoryField())
+                if name == UIApplication.didReceiveMemoryWarningNotification {
+                    DispatchQueue.global(qos: .utility).async {
+                        Self.applyDirectSsdNoCacheToOpenGameFiles()
+                    }
+                }
             })
         }
         // Screen recording, mirroring or AirPlay of this screen (isCaptured):
@@ -230,26 +355,54 @@ final class MeloNXMetalSessionViewController: UIViewController {
         let router = MeloNXInputRouter(runtime:runtime,generation:generation,game:game,titleID:titleID)
         self.router = router
         router.onMenu = { [weak self] in self?.showMenu() }
+        router.onOverlayVisibilityChanged = { [weak self] in
+            self?.skinSession?.sync()
+            self?.syncTouchOverlayVisibility()
+        }
         refreshControls()
-        if let skin = MeloNXSkinSession(game:game,router:router,host:view,surface:surface,surfaceFill:surfaceFill,menuButton:menuButton,menu:{ [weak self] in self?.showMenu() }) {
+        if let skin = MeloNXSkinSession(game:game,preloadedOverlay:initialSkinOverlay,router:router,host:view,surface:surface,surfaceFill:surfaceFill,menuButton:menuButton,menu:{ [weak self] in self?.showMenu() }) {
+            initialSkinOverlay = nil
             skin.controlsView = { [weak self] in self?.controls?.view }
             skin.interactive = { [weak self] in guard let self else { return false }; return self.presentedViewController == nil && !self.closing && self.pauseReasons.isEmpty }
+            skin.orientationChanged = { [weak self] in self?.syncSkinOrientation() }
             skinSession = skin; skin.sync()
         }
-        if UIApplication.shared.applicationState != .active { pauseReasons.insert("application") }
+        syncTouchOverlayVisibility()
+        let sceneState = view.window?.windowScene?.activationState
+        let appState = UIApplication.shared.applicationState
+        if sceneState == .background || appState == .background {
+            pauseReasons.insert("background")
+            pauseReasons.insert("application")
+        } else if (sceneState != nil && sceneState != .foregroundActive) || appState != .active {
+            pauseReasons.insert("application")
+            pauseReasons.remove("background")
+        } else {
+            pauseReasons.remove("application")
+            pauseReasons.remove("background")
+        }
+        lastAppliedPaused = nil
         applyPause()
     }
     // One "[MeloNX:perf]" line per second in app.log (MeloNXPerfJournal).
     private func startPerfJournal(runtime: MeloNXRuntimeAPI, generation: Int64) {
         guard perf == nil, let path = MeloNXStdioCapture.journalPath else { return }
         let layer = surface.metalLayer
+        let preferMetal = (settings["graphicsBackend"] as? String)?.lowercased() == "metal"
+        let telemetryBackend = preferMetal ? "metal_native" : (runtime.moltenVk == 1 ? "vulkan_moltenvk_standalone" : "vulkan_moltenvk")
         let journal = MeloNXPerfJournal(path:path,context:MeloNXStdioCapture.context(generation:generation),
-            fps:{ runtime.performanceSnapshot(generation:generation) },
+            profileOnlyWhenCool:isHogwarts && MeloNXLiveCapture.preferred.isEmpty,
+            liveTelemetryBackend:telemetryBackend,
+            liveTelemetryTitleId:titleID ?? game.deletingPathExtension().lastPathComponent,
+            liveTelemetryTitleName:game.deletingPathExtension().lastPathComponent,
+            liveTelemetryEngineGeneration:generation,
+            fps:{ Self.sanitizedPerformanceSnapshot(runtime:runtime,generation:generation) },
             presentation:{ layer.presentation() },
             audio:{ runtime.audioPacing() },
             memory:{ MeloNXMetalSessionViewController.memoryField() })
         perf = journal
         journal.start()
+        // Freeze records and the optional live copy to a computer (MeloNXLiveCapture.swift): this session's, until it ends.
+        MeloNXLiveCapture.shared.start(path:path, context:MeloNXStdioCapture.context(generation:generation), conserveLocalPower:isHogwarts, owner:ObjectIdentifier(self))
     }
     // "footprint MiB/headroom MiB/device %/donors": phys_footprint, the
     // headroom to this process's jetsam limit (os_proc_available_memory), the
@@ -257,6 +410,18 @@ final class MeloNXMetalSessionViewController: UIViewController {
     // .NET GC's memory load; -1 if unreadable) and live RamDonor processes.
     // Headroom near 0 is this process's limit; device % near 0 with headroom
     // left is system-wide pressure; a donor count drop is a donor killed.
+    private static func sanitizedPerformanceSnapshot(runtime: MeloNXRuntimeAPI, generation: Int64) -> [String:Any] {
+        var snapshot = runtime.performanceSnapshot(generation:generation)
+        guard !snapshot.isEmpty else { return snapshot }
+        let rawFps = snapshot["gameFps"] as? Double ?? 0
+        let safeFps = (rawFps.isFinite && rawFps > 0) ? rawFps : 0
+        let rawFrameMs = snapshot["gameFrameTimeMs"] as? Double ?? 0
+        let safeFrameMs = (safeFps > 0 && rawFrameMs.isFinite && rawFrameMs > 0 && rawFrameMs <= 60_000) ? rawFrameMs : 0
+        snapshot["gameFps"] = safeFps
+        snapshot["gameFrameTimeMs"] = safeFrameMs
+        return snapshot
+    }
+
     static func memoryField() -> String {
         let memory = MeloNXMemorySnapshot() as? [String:Any] ?? [:]
         func mib(_ key: String) -> String { (memory[key] as? NSNumber).map { String($0.uint64Value >> 20) } ?? "-" }
@@ -276,14 +441,27 @@ final class MeloNXMetalSessionViewController: UIViewController {
         NSLayoutConstraint.activate([child.view.leadingAnchor.constraint(equalTo:view.safeAreaLayoutGuide.leadingAnchor),child.view.trailingAnchor.constraint(equalTo:view.safeAreaLayoutGuide.trailingAnchor),child.view.topAnchor.constraint(equalTo:view.safeAreaLayoutGuide.topAnchor),child.view.bottomAnchor.constraint(equalTo:view.safeAreaLayoutGuide.bottomAnchor)])
         child.didMove(toParent:self); controls = child
         skinSession?.sync()
+        syncTouchOverlayVisibility()
+    }
+    private func syncTouchOverlayVisibility() {
+        let hiddenByController = router.map { $0.hideWithController && $0.controllerCount > 0 } ?? false
+        let skinShown = skinSession?.shown == true
+        let hideTouchControls = skinShown || hiddenByController
+        controls?.view.isHidden = hideTouchControls
+        controls?.view.isUserInteractionEnabled = !hideTouchControls
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         visible = true; updateMemoryGraph()
+        syncSkinOrientation()
+        if #available(iOS 16.0, *), hasSkin { setNeedsUpdateOfSupportedInterfaceOrientations() }
         guard !started else { return }; started = true
         if closing {
-            dismiss(animated:true) { [finished] in finished(.success(())) }
+            dismiss(animated:false) { [finished] in
+                MeloNXOrientationSetGameMask(UIInterfaceOrientationMask(rawValue: 0))
+                finished(.success(()))
+            }
             return
         }
         recordCapture(nil)
@@ -293,23 +471,56 @@ final class MeloNXMetalSessionViewController: UIViewController {
         // process's stderr (MoltenVK's reports) goes to the journal.
         UIApplication.shared.isIdleTimerDisabled = true
         MeloNXStdioCapture.begin()
+        // Heap attribution intercepts malloc/free across the process (global os_unfair_lock + backtrace walk);
+        // keep disabled on Hogwarts even during Live Capture to avoid locking threads on streaming allocations.
+        if !isHogwarts {
+            MeloNXHeapSample.shared.begin(path:MeloNXStdioCapture.journalPath,context:MeloNXStdioCapture.sessionContext)
+        }
         do {
             try host.start(game:game,locale:locale,
                 width:Int32(max(1,min(16384,size.width))),height:Int32(max(1,min(16384,size.height))),
                 surface:surface.metalLayer,pointer:Unmanaged.passUnretained(surface.metalLayer).toOpaque(),
                 prepared:{ [weak self] id in self?.installControls(generation:id) },beforeRun:beforeRun) { [weak self, finished] result in
                     self?.perf?.stop(); self?.perf = nil
+                    if let self { MeloNXLiveCapture.shared.stop(owner:ObjectIdentifier(self)) }
+                    MeloNXHeapSample.shared.end()
                     MeloNXStdioCapture.end(); UIApplication.shared.isIdleTimerDisabled = false
-                    self?.skinSession?.close(); self?.skinSession = nil
+                    self?.skinSession?.close(); self?.skinSession = nil; self?.initialSkinOverlay = nil
                     self?.router?.close(); MeloNXTextInput.shared.detach(self); self?.closing = true; self?.updateMemoryGraph()
-                    if let self, self.presentingViewController != nil {
-                        self.dismiss(animated:true) { finished(result) }
-                    } else { finished(result) }
+                    DispatchQueue.main.async { [weak self] in self?.stopDirectSsdSweeper() }
+                    if let self, let presenter = self.presentingViewController {
+                        presenter.dismiss(animated:false) {
+                            MeloNXOrientationSetGameMask(UIInterfaceOrientationMask(rawValue: 0))
+                            finished(result)
+                        }
+                    } else {
+                        MeloNXOrientationSetGameMask(UIInterfaceOrientationMask(rawValue: 0))
+                        finished(result)
+                    }
                 }
+            startDirectSsdSweeper()
         } catch {
+            MeloNXHeapSample.shared.end()
             MeloNXStdioCapture.end(); UIApplication.shared.isIdleTimerDisabled = false
             let failure = error as? MeloNXHostError ?? .load(String(describing:error))
-            dismiss(animated:true) { [finished] in finished(.failure(failure)) }
+            dismiss(animated:false) { [finished] in
+                MeloNXOrientationSetGameMask(UIInterfaceOrientationMask(rawValue: 0))
+                finished(.failure(failure))
+            }
+        }
+    }
+
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+            guard let self else { return }
+            self.view.setNeedsLayout()
+            self.view.layoutIfNeeded()
+            self.skinSession?.layout()
+            self.applyPresentTarget()
+            #if canImport(rewind_translation)
+            self.translationSession?.setNeedsLayoutUpdate()
+            #endif
         }
     }
 
@@ -317,6 +528,9 @@ final class MeloNXMetalSessionViewController: UIViewController {
         super.viewDidLayoutSubviews()
         skinSession?.layout()
         applyPresentTarget()
+        #if canImport(rewind_translation)
+        translationSession?.setNeedsLayoutUpdate()
+        #endif
     }
     // Standalone MeloNX sends its screen's maximum rate on every layout.
     private func applyPresentTarget() {
@@ -329,10 +543,17 @@ final class MeloNXMetalSessionViewController: UIViewController {
         applyPause()
     }
     private func applyPause() {
+        let paused = !pauseReasons.isEmpty
+        let changed = lastAppliedPaused != paused
+        lastAppliedPaused = paused
         perf?.setPaused(!pauseReasons.isEmpty)
-        surface.metalLayer.restartPacing()
-        router?.suspend(!pauseReasons.isEmpty)
-        if let skinSession, pauseReasons.isEmpty {
+        MeloNXLiveCapture.shared.setPaused(!pauseReasons.isEmpty)
+        if changed { surface.metalLayer.restartPacing() }
+        #if canImport(rewind_translation)
+        translationSession?.setPaused(paused)
+        #endif
+        router?.suspend(paused)
+        if let skinSession, !paused {
             // A menu action can run while its sheet is still being dismissed: the
             // skin is synced again once the sheet has gone (MeloNXSkinInteraction.h),
             // so its touches answer the first contact after the menu.
@@ -345,8 +566,42 @@ final class MeloNXMetalSessionViewController: UIViewController {
         } else {
             skinSession?.sync()
         }
-        host.setPaused(!pauseReasons.isEmpty)
+        if changed || generation != nil { host.setPaused(!pauseReasons.isEmpty) }
     }
+    private func presentGamepadMenu(_ controller: UIViewController, onClose: (() -> Void)? = nil) {
+        present(controller, animated: true)
+        #if canImport(rewind_translation)
+        _ = RBMenuGamepadNavigator.attach(toMenuRoot: controller, onRequestClose: onClose)
+        #endif
+    }
+
+    // The computer that receives the performance journal while the game runs (tools/melonx/live_capture.py prints the
+    // address to enter). Private IPv4 addresses only; empty turns the copy off. The journal files stay complete either way.
+    private func showLiveCapture() {
+        let alert = UIAlertController(title:MeloNXText("Live capture"),
+            message:MeloNXText("Address of the computer running live_capture.py, for example 192.168.1.20:47800. Empty: off."),preferredStyle:.alert)
+        alert.addTextField { field in
+            field.text = MeloNXLiveCapture.preferred
+            field.placeholder = "192.168.1.20:47800"
+            field.keyboardType = .numbersAndPunctuation
+            field.autocorrectionType = .no
+        }
+        alert.addAction(UIAlertAction(title:MeloNXText("Cancel"),style:.cancel) { [weak self] _ in self?.setPause("menu",enabled:false) })
+        alert.addAction(UIAlertAction(title:MeloNXText("Done"),style:.default) { [weak self, weak alert] _ in
+            let text = alert?.textFields?.first?.text ?? ""
+            MeloNXLiveCapture.preferred = text
+            if !text.trimmingCharacters(in:.whitespaces).isEmpty && MeloNXLiveCapture.preferred.isEmpty {
+                let refused = UIAlertController(title:MeloNXText("Not a private IPv4 address."),message:nil,preferredStyle:.alert)
+                refused.addAction(UIAlertAction(title:MeloNXText("Done"),style:.default) { [weak self] _ in self?.setPause("menu",enabled:false) })
+                self?.presentGamepadMenu(refused)
+                return
+            }
+            MeloNXLiveCapture.shared.restart()
+            self?.setPause("menu",enabled:false)
+        })
+        presentGamepadMenu(alert)
+    }
+
     @objc private func showMenu() {
         guard presentedViewController == nil, !closing, !saving else { return }
         setPause("menu",enabled:true)
@@ -357,7 +612,32 @@ final class MeloNXMetalSessionViewController: UIViewController {
             self.saveOption("showRamGraph",value:!(self.settings["showRamGraph"] as? Bool ?? true))
         })
         menu.addAction(UIAlertAction(title:MeloNXText("Memory status"),style:.default) { [weak self] _ in self?.showMemoryStatus() })
+        menu.addAction(UIAlertAction(title:MeloNXText("Live capture") + ": " + (MeloNXLiveCapture.preferred.isEmpty ? MeloNXText("Off") : MeloNXLiveCapture.preferred),style:.default) { [weak self] _ in self?.showLiveCapture() })
         menu.addAction(UIAlertAction(title:MeloNXText("Emulation priority") + ": " + MeloNXText(Self.priorityNames[Int(MeloNXEmulationPriority.applied ?? 0)]),style:.default) { [weak self] _ in self?.showPriority() })
+        #if canImport(rewind_translation)
+        if let trSession = translationSession {
+            let gameIdKey = titleID ?? game.deletingPathExtension().lastPathComponent
+            let trTitle = RBTranslationBridgeFacade.menuTitle(locale: MeloNXStrings.locale)
+            let trSummary = RBTranslationBridgeFacade.menuSummary(gameId: gameIdKey, locale: MeloNXStrings.locale)
+            menu.addAction(UIAlertAction(title: "\(trTitle): \(trSummary)", style: .default) { [weak self, weak trSession] _ in
+                guard let self, let trSession else { return }
+                trSession.presentSettings(from: self, onDismiss: { [weak self] in
+                    self?.setPause("menu", enabled: false)
+                }, onCloseAndResume: { [weak self] in
+                    self?.dismiss(animated: true) { [weak self] in
+                        self?.setPause("menu", enabled: false)
+                    }
+                })
+                if let presented = self.presentedViewController {
+                    _ = RBMenuGamepadNavigator.attach(toMenuRoot: presented, onRequestClose: { [weak self] in
+                        self?.dismiss(animated: true) { [weak self] in
+                            self?.setPause("menu", enabled: false)
+                        }
+                    })
+                }
+            })
+        }
+        #endif
         if ready {
             menu.addAction(UIAlertAction(title:MeloNXText("Screen format"),style:.default) { [weak self] _ in self?.showFormats() })
         }
@@ -377,13 +657,105 @@ final class MeloNXMetalSessionViewController: UIViewController {
         menu.addAction(UIAlertAction(title:MeloNXText("Close game"),style:.destructive) { [weak self] _ in self?.requestClose() })
         menu.popoverPresentationController?.sourceView = menuButton
         menu.popoverPresentationController?.sourceRect = menuButton.bounds
-        present(menu,animated:true)
+        presentGamepadMenu(menu)
     }
     private func updateMemoryGraph() {
         let enabled = settings["showRamGraph"] as? Bool ?? true
+        let active = enabled && visible && !closing && !pauseReasons.contains("background") && UIApplication.shared.applicationState == .active
+        #if canImport(rewind_translation)
+        memoryGraph?.isHidden = true
+        memoryGraph?.setSampling(false)
+        perfHud?.isHidden = !enabled
+        updatePerfHudSampling(active)
+        #else
         memoryGraph?.isHidden = !enabled
-        memoryGraph?.setSampling(enabled && visible && !closing && UIApplication.shared.applicationState == .active)
+        memoryGraph?.setSampling(active)
+        #endif
     }
+    #if canImport(rewind_translation)
+    private func updatePerfHudSampling(_ active: Bool) {
+        if !active {
+            perfHudTimer?.cancel()
+            perfHudTimer = nil
+            lastHudCpuSample = nil
+            if !(settings["showRamGraph"] as? Bool ?? true) {
+                perfHud?.reset()
+            }
+            return
+        }
+        guard perfHudTimer == nil else { return }
+        lastHudCpuSample = nil
+        let sampleRuntime = self.runtime
+        let procCount = max(1, ProcessInfo.processInfo.processorCount)
+        let localeId = MeloNXStrings.canonical(MeloNXStrings.locale)
+        let preferMetal = (settings["graphicsBackend"] as? String)?.lowercased() == "metal"
+        let parseScale: ([String: Any]) -> String? = { cfg in
+            let raw = cfg["resolutionScale"] ?? cfg["resScale"]
+            let val: Double?
+            if let num = raw as? NSNumber {
+                val = num.doubleValue
+            } else if let str = raw as? String {
+                val = Double(str)
+            } else {
+                val = nil
+            }
+            guard let s = val, s.isFinite && s > 0 else { return nil }
+            if abs(s.rounded() - s) < 0.01 { return "\(Int(s.rounded()))×" }
+            return String(format: "%.2g×", s)
+        }
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        timer.schedule(deadline: .now(), repeating: .milliseconds(500), leeway: .milliseconds(100))
+        timer.setEventHandler { [weak self] in
+            var values = MeloNXMemoryGraph.processSample()
+            for (key, value) in MeloNXMemoryLease.shared.snapshot() { values[key] = value }
+            for (key, value) in sampleRuntime?.memorySnapshot() ?? [:] { values[key] = value }
+            let now = CACurrentMediaTime()
+            let cpuSec = RBPerformanceHudView.processCpuSeconds()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let hud = self.perfHud, !hud.isHidden, !self.closing else { return }
+                let snap = RBPerformanceHudSnapshot()
+                snap.engineName = "MeloNX"
+                snap.localeIdentifier = localeId
+                snap.resolutionText = parseScale(self.settings)
+                snap.cpuModeText = "JIT"
+                let mvk = sampleRuntime?.moltenVk == 1
+                snap.graphicsApiText = preferMetal ? "MTL" : (mvk ? "MVK" : "VK")
+                if let gen = self.generation, let runtime = self.runtime {
+                    let perfMap = Self.sanitizedPerformanceSnapshot(runtime: runtime, generation: gen)
+                    if let fpsNum = perfMap["gameFps"] as? NSNumber {
+                        let fpsVal = fpsNum.doubleValue
+                        if fpsVal.isFinite && fpsVal >= 0 { snap.fps = fpsVal }
+                    }
+                    if let frameNum = perfMap["gameFrameTimeMs"] as? NSNumber {
+                        let ms = frameNum.doubleValue
+                        if ms.isFinite && ms > 0 {
+                            snap.frameMs = ms
+                            hud.recordFrameTimeMs(ms)
+                        }
+                    }
+                }
+                if let prev = self.lastHudCpuSample, now > prev.time, cpuSec >= prev.seconds {
+                    let pct = ((cpuSec - prev.seconds) / ((now - prev.time) * Double(procCount))) * 100.0
+                    if pct.isFinite && pct >= 0 { snap.cpuPercent = min(pct, 100.0) }
+                }
+                self.lastHudCpuSample = (now, cpuSec)
+                if let fp = (values["footprintBytes"] as? NSNumber)?.uint64Value, fp > 0 {
+                    snap.ramMb = Double(fp) / (1024.0 * 1024.0)
+                }
+                if let donor = (values["donorUsedBytes"] as? NSNumber)?.uint64Value, donor > 0 {
+                    let go = Double(donor) / 1e9
+                    let unit = localeId.lowercased().hasPrefix("en") ? "GB" : "Go"
+                    snap.secondarySystemText = String(format: "Donor %.2f %@", go, unit)
+                    snap.highlightSecondarySystem = true
+                }
+                snap.thermalState = ProcessInfo.processInfo.thermalState.rawValue
+                hud.update(with: snap)
+            }
+        }
+        perfHudTimer = timer
+        timer.resume()
+    }
+    #endif
     private func showFormats() {
         guard !closing else { return }
         let menu = UIAlertController(title:MeloNXText("Screen format"),message:nil,preferredStyle:.actionSheet)
@@ -394,7 +766,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
         menu.addAction(UIAlertAction(title:MeloNXText("Cancel"),style:.cancel) { [weak self] _ in self?.setPause("menu",enabled:false) })
         menu.popoverPresentationController?.sourceView = menuButton
         menu.popoverPresentationController?.sourceRect = menuButton.bounds
-        present(menu,animated:true)
+        presentGamepadMenu(menu)
     }
     private func saveOption(_ key:String, value:Any) {
         guard !closing, !saving else { return }
@@ -419,7 +791,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
     private func settingsFailed() {
         let alert = UIAlertController(title:MeloNXText("Settings could not be saved."),message:nil,preferredStyle:.alert)
         alert.addAction(UIAlertAction(title:MeloNXText("Done"),style:.default) { [weak self] _ in self?.setPause("menu",enabled:false) })
-        present(alert,animated:true)
+        presentGamepadMenu(alert)
     }
     private static let priorityNames = ["High (RewindBox)","Default (MeloNX app)"] // by choice
     // The engine's threads already run; a choice applies when the next game starts.
@@ -435,25 +807,28 @@ final class MeloNXMetalSessionViewController: UIViewController {
                 guard choice != applied else { self.setPause("menu",enabled:false); return }
                 let alert = UIAlertController(title:MeloNXText("Applies when the next game starts."),message:nil,preferredStyle:.alert)
                 alert.addAction(UIAlertAction(title:MeloNXText("Done"),style:.default) { [weak self] _ in self?.setPause("menu",enabled:false) })
-                self.present(alert,animated:true)
+                self.presentGamepadMenu(alert)
             })
         }
         menu.addAction(UIAlertAction(title:MeloNXText("Cancel"),style:.cancel) { [weak self] _ in self?.setPause("menu",enabled:false) })
         menu.popoverPresentationController?.sourceView = menuButton
         menu.popoverPresentationController?.sourceRect = menuButton.bounds
-        present(menu,animated:true)
+        presentGamepadMenu(menu)
     }
     private func showMemoryStatus() {
         let access = MeloNXMemoryEntitlements()
         let state = MeloNXText(access["increasedMemoryLimit"] as? Bool == true ? "Granted" : "Unavailable")
         let donorState = MeloNXMemoryLease.shared.snapshot()["donorState"] as? String ?? "unavailable"
-        let message = MeloNXText("Extended memory") + ": " + state + "\nRamDonor: " + MeloNXText("Donor " + donorState) + "\n\n" + MeloNXText("RamDonor lends memory through the bundled extension. If unavailable, MeloNX uses normal memory.")
+        let message = MeloNXText("Extended memory") + ": " + state + "\nRamDonor: " + MeloNXText("Donor " + donorState) + "\n\n" + MeloNXText("RamDonor lends memory through the bundled extension. If unavailable, RSwitch uses normal memory.")
         let alert = UIAlertController(title:MeloNXText("Memory status"),message:message,preferredStyle:.alert)
         alert.addAction(UIAlertAction(title:MeloNXText("Done"),style:.default) { [weak self] _ in self?.setPause("menu",enabled:false) })
-        present(alert,animated:true)
+        presentGamepadMenu(alert)
     }
     private func editLayout() {
         guard let router else { setPause("menu",enabled:false); return }
+        #if canImport(rewind_translation)
+        RBMenuGamepadNavigator.detach(fromMenuRoot: nil)
+        #endif
         let editor = MeloNXEditorHost(rootView:AnyView(ControllerView(controller:router,isEditing:true,gameId:router.gameID,gameName:router.gameName)))
         editor.modalPresentationStyle = .overFullScreen; editor.isModalInPresentation = true
         editor.view.backgroundColor = UIColor.black.withAlphaComponent(0.45)
@@ -462,13 +837,94 @@ final class MeloNXMetalSessionViewController: UIViewController {
     }
     private func editMapping() {
         guard let router else { setPause("menu",enabled:false); return }
+        #if canImport(rewind_translation)
+        RBMenuGamepadNavigator.detach(fromMenuRoot: nil)
+        #endif
         let editor = MeloNXEditorHost(rootView:AnyView(MeloNXMappingView(router:router)))
         editor.modalPresentationStyle = .fullScreen
         editor.closed = { [weak self] in self?.setPause("menu",enabled:false) }
         present(editor,animated:true)
     }
+    private func beginBackgroundDrainTask() {
+        endBackgroundDrainTask()
+        var task = UIBackgroundTaskIdentifier.invalid
+        task = UIApplication.shared.beginBackgroundTask(withName: "MeloNX.GPUDrain") { [weak self] in
+            DispatchQueue.main.async {
+                guard let self, self.backgroundDrainTask == task else { return }
+                self.endBackgroundDrainTask()
+            }
+        }
+        backgroundDrainTask = task
+        guard task != .invalid else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard let self, self.backgroundDrainTask == task else { return }
+            self.endBackgroundDrainTask()
+        }
+    }
+
+    private func endBackgroundDrainTask() {
+        let task = backgroundDrainTask
+        guard task != .invalid else { return }
+        backgroundDrainTask = .invalid
+        UIApplication.shared.endBackgroundTask(task)
+    }
+
+    private static func applyDirectSsdNoCacheToOpenGameFiles() {
+        var pathBuf = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        for fd in Int32(3)..<Int32(512) {
+            let fl = Darwin.fcntl(fd, F_GETFL)
+            guard fl >= 0 else { continue }
+            let accMode = fl & O_ACCMODE
+            guard accMode == O_RDONLY || accMode == O_RDWR else { continue }
+            guard Darwin.fcntl(fd, F_GETPATH, &pathBuf) == 0 else { continue }
+            var st = stat()
+            guard Darwin.fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { continue }
+            let sizeBytes = Int64(st.st_size)
+            let path = String(cString: pathBuf).lowercased()
+            let isStagesSpill = sizeBytes >= (1 * 1024 * 1024) && path.hasSuffix("stages_v1.bin")
+            if accMode == O_RDWR && !isStagesSpill { continue }
+            let isGameContainer = sizeBytes >= (4 * 1024 * 1024) &&
+                (path.hasSuffix(".nsp") || path.hasSuffix(".xci") || path.hasSuffix(".nca") || path.hasSuffix(".nsz"))
+            let isArchiveShard: Bool = {
+                guard let r = path.range(of: ".mtlarchive.s", options: .backwards) else { return false }
+                let suffix = path[r.upperBound...]
+                return !suffix.isEmpty && suffix.allSatisfy { $0.isNumber }
+            }()
+            let isCacheFile = isStagesSpill || (sizeBytes >= (1 * 1024 * 1024) &&
+                (path.hasSuffix("guest.data") || path.hasSuffix("shared.data") || path.hasSuffix(".mtlarchive") || isArchiveShard))
+            if isGameContainer || isCacheFile {
+                _ = Darwin.fcntl(fd, F_NOCACHE, 1)
+            }
+        }
+    }
+
+    private func startDirectSsdSweeper() {
+        stopDirectSsdSweeper()
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        timer.schedule(deadline: .now() + 1.5, repeating: 5.0, leeway: .seconds(1))
+        timer.setEventHandler {
+            MeloNXMetalSessionViewController.applyDirectSsdNoCacheToOpenGameFiles()
+        }
+        ssdSweepTimer = timer
+        timer.resume()
+    }
+
+    private func stopDirectSsdSweeper() {
+        ssdSweepTimer?.cancel()
+        ssdSweepTimer = nil
+    }
+
     func requestClose() {
         guard !closing else { return }; closing = true
+        stopDirectSsdSweeper()
+        endBackgroundDrainTask()
+        #if canImport(rewind_translation)
+        RBMenuGamepadNavigator.detach(fromMenuRoot: nil)
+        surface.metalLayer.translationWantsFrame = nil
+        surface.metalLayer.translationFrameTap = nil
+        translationSession?.invalidate()
+        translationSession = nil
+        #endif
         // A guest thread waiting for text would hold the stop: answer it first.
         router?.close(); MeloNXTextInput.shared.detach(self); host.requestStop(); updateMemoryGraph()
         spinner.startAnimating(); menuButton.isEnabled = false
@@ -477,10 +933,37 @@ final class MeloNXMetalSessionViewController: UIViewController {
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         visible = false; updateMemoryGraph()
-        if isBeingDismissed || presentingViewController == nil { router?.close(); MeloNXTextInput.shared.detach(self); host.requestStop() }
+        if isBeingDismissed || presentingViewController == nil {
+            closing = true
+            #if canImport(rewind_translation)
+            surface.metalLayer.translationFrameTap = nil
+            translationSession?.invalidate()
+            translationSession = nil
+            #endif
+        }
+        if isBeingDismissed || presentingViewController == nil {
+            stopDirectSsdSweeper(); endBackgroundDrainTask(); router?.close(); MeloNXTextInput.shared.detach(self); host.requestStop()
+        }
     }
     deinit {
+        ssdSweepTimer?.cancel()
+        ssdSweepTimer = nil
+        #if canImport(rewind_translation)
+        perfHudTimer?.cancel()
+        perfHudTimer = nil
+        #endif
         perf?.stop()
+        if backgroundDrainTask != .invalid {
+            let task = backgroundDrainTask
+            backgroundDrainTask = .invalid
+            UIApplication.shared.endBackgroundTask(task)
+        }
+        #if canImport(rewind_translation)
+        surface.metalLayer.translationWantsFrame = nil
+        surface.metalLayer.translationFrameTap = nil
+        translationSession?.invalidate()
+        #endif
+        MeloNXLiveCapture.shared.stop(owner:ObjectIdentifier(self))
         memoryGraph?.setSampling(false)
         observers.forEach { NotificationCenter.default.removeObserver($0) }
         router?.close(); MeloNXTextInput.shared.detach(self); host.requestStop()

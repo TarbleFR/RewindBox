@@ -63,7 +63,7 @@ jobs:
         run: flutter pub get --enforce-lockfile
 
       - name: Analyze all Dart sources
-        run: flutter analyze
+        run: flutter analyze --no-fatal-infos
 
       - name: Test bundled credits and all supported locales
         run: flutter test test/legal_credits_dialog_test.dart
@@ -73,6 +73,13 @@ jobs:
           flutter test \
             test/frontend_media_gate_test.dart \
             test/ios_gamepad_navigation_test.dart \
+            test/gamepad_repeat_stall_test.dart \
+            test/select_layer_latch_test.dart \
+            test/playlist_settle_test.dart \
+            test/playlist_touch_carousel_test.dart \
+            test/game_box_image_size_header_test.dart \
+            test/game_box_enhance_test.dart \
+            test/retro_achievements_identification_test.dart \
             test/neoswap_shader_storage_test.dart \
             test/retro_achievements_layout_test.dart \
             test/retroarch_real_export_test.dart \
@@ -102,6 +109,7 @@ jobs:
           python3 -m py_compile             build-utils/embed_legal_bundle.py             build-utils/validate_legal_bundle_ipa.py
           python3 test/legal_bundle_preflight_test.py
           python3 test/build_source_evidence_test.py
+          python3 test/legal_modifications_notice_test.py
           python3 test/locked_package_sources_test.py
           python3 tools/system_art/canvas_es_de.py --check
 

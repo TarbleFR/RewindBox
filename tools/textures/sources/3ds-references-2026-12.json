@@ -1,0 +1,2190 @@
+[
+ {
+  "id": "3ds-ref-oot3d-sse-controller-ui-xbox",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "The Legend of Zelda: Ocarina of Time 3D — SSE Controller UI (Xbox)",
+  "version": "2026-10",
+  "games": [
+   {
+    "title": "The Legend of Zelda: Ocarina of Time 3D",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000033500"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "chubbycubby"
+  ],
+  "page_url": "https://gamebanana.com/mods/701929",
+  "source_id": "gamebanana:701929",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/701929"
+  },
+  "family": "3ds-ref-oot3d-sse-controller-ui-xbox",
+  "notes": "Rearranges the button prompts of the Single Screen Experience into the Xbox controller layout, as 4K textures for the USA version. It needs Single Screen Experience and Henriko's Ocarina of Time 3D 4K texture pack, and the buttons must be remapped as the mod page describes. The download is about 450 MB, and the pack's one message file (sys8.qbf) is not installed. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "3ds-ref-oot3d-touchless-layout-vanilla",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "The Legend of Zelda: Ocarina of Time 3D — Touchless Layout UI",
+  "version": "2026-07",
+  "games": [
+   {
+    "title": "The Legend of Zelda: Ocarina of Time 3D",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000033500"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000033600"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000033400"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "HardDanX"
+  ],
+  "page_url": "https://gamebanana.com/mods/567711",
+  "source_id": "gamebanana:567711",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/567711"
+  },
+  "family": "3ds-ref-oot3d-touchless-layout-vanilla",
+  "notes": "Redraws the button prompts for Xbox, DualShock, Nintendo or SNES-colour controllers so the touch screen is not needed, for the original UI. Each layout is its own pack, and the one named Unedited textures is the stock reference set, not a layout. It needs the controller remapping and the sensor map described on the mod page. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "3ds-ref-oot3d-1998-npc-overhaul",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "The Legend of Zelda: Ocarina of Time 3D — 1998 NPC Overhaul",
+  "version": "2026-07",
+  "games": [
+   {
+    "title": "The Legend of Zelda: Ocarina of Time 3D",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000033500"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000033600"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "HugAMuffin"
+  ],
+  "page_url": "https://gamebanana.com/mods/643864",
+  "source_id": "gamebanana:643864",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/643864"
+  },
+  "family": "3ds-ref-oot3d-1998-npc-overhaul",
+  "notes": "Redraws the textures of the main NPCs to look closer to the 1998 official art, sorted into folders by character. The page does not name a region and the textures are not in a region folder, so Japan is left out. The author recommends it together with Better Remaster Experience. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-ref-mm3d-expressive-face-textures",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "The Legend of Zelda: Majora's Mask 3D — Expressive Face Textures for Link",
+  "version": "2021-07",
+  "games": [
+   {
+    "title": "The Legend of Zelda: Majora's Mask 3D",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000125500"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "LochNessHamster"
+  ],
+  "page_url": "https://gamebanana.com/mods/250766",
+  "source_id": "gamebanana:250766",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/250766"
+  },
+  "family": "3ds-ref-mm3d-expressive-face-textures",
+  "notes": "High-resolution face textures that make Link more expressive, for the USA version. The tunic recolour in the screenshots is part of the Majora's Mask 3D HD project and is not included. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-ref-mm3d-project-restoration-ui",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "The Legend of Zelda: Majora's Mask 3D — Project Restoration UI",
+  "version": "2020-02",
+  "games": [
+   {
+    "title": "The Legend of Zelda: Majora's Mask 3D",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000125500"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000125600"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "HugAMuffin"
+  ],
+  "page_url": "https://gamebanana.com/mods/34052",
+  "source_id": "gamebanana:34052",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/34052"
+  },
+  "family": "3ds-ref-mm3d-project-restoration-ui",
+  "notes": "Adds prompts for the controls that Project Restoration introduces, such as swim speed, arrow swapping and the song screen, with an Xbox One layout. It needs Project Restoration, was made for Citra, and the new prompts are small on a shrunk touch screen. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "3ds-ref-mm3d-omni-ui-project-restoration",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "The Legend of Zelda: Majora's Mask 3D — Omni UI for Project Restoration",
+  "version": "2026-04",
+  "games": [
+   {
+    "title": "The Legend of Zelda: Majora's Mask 3D",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000125500"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000125600"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "HardDanX"
+  ],
+  "page_url": "https://gamebanana.com/mods/569317",
+  "source_id": "gamebanana:569317",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/569317"
+  },
+  "family": "3ds-ref-mm3d-omni-ui-project-restoration",
+  "notes": "Controller prompts for Project Restoration in Xbox, DualShock, Nintendo or SNES-colour styles, for the USA and Europe versions. It needs Project Restoration and the controller remapping in the ReadMe, and each style is its own pack. Ignore the Unedited textures pack, and the N64 Patch pack only holds changed files for the Xbox or DualShock style. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "3ds-ref-mm3d-non-intrusive-bottom-screen-hud",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "The Legend of Zelda: Majora's Mask 3D — Non-Intrusive Bottom Screen HUD",
+  "version": "2026-06",
+  "games": [
+   {
+    "title": "The Legend of Zelda: Majora's Mask 3D",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000125500"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000125600"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "vladone97"
+  ],
+  "page_url": "https://gamebanana.com/mods/688429",
+  "source_id": "gamebanana:688429",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/688429"
+  },
+  "family": "3ds-ref-mm3d-non-intrusive-bottom-screen-hud",
+  "notes": "Removes most of the bottom screen's graphics so both screens can be laid over one display, with the lower one set to about 20% transparency. It was made for the Europe version, and the author has not tested the others. Non-paused maps are not removed. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "3ds-ref-pokemon-xy-5x-redrawn-ui",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "Pokemon X / Pokemon Y — 5X Redrawn UI HD",
+  "version": "2025-04",
+  "games": [
+   {
+    "title": "Pokemon X / Pokemon Y",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000055D00"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000055E00"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "blivveries"
+  ],
+  "page_url": "https://gamebanana.com/mods/578206",
+  "source_id": "gamebanana:578206",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/578206"
+  },
+  "family": "3ds-ref-pokemon-xy-5x-redrawn-ui",
+  "notes": "Hand-redrawn and 5x-upscaled HUD, menus, fonts, type icons and Pokemon sprites for the USA, Europe and Japan versions, as custom textures only. The author tested it with Vulkan at 5x resolution and says any Texture Filter option must be turned off or the game can crash. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "3ds-ref-pokemon-xy-modern-sprites",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "Pokemon X / Pokemon Y — Modern Pokemon Sprites",
+  "version": "2026-06",
+  "games": [
+   {
+    "title": "Pokemon X / Pokemon Y",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000055D00"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000055E00"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "stingflyer"
+  ],
+  "page_url": "https://gamebanana.com/mods/627411",
+  "source_id": "gamebanana:627411",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/627411"
+  },
+  "family": "3ds-ref-pokemon-xy-modern-sprites",
+  "notes": "Replaces every Pokemon sprite, including forms and Megas, with modern artwork from the later games. The author tested it on Azahar only and warns that texture filters must be off. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-ref-pokemon-oras-modern-sprites",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "Pokemon Omega Ruby / Pokemon Alpha Sapphire — Modern Pokemon Sprites",
+  "version": "2026-06",
+  "games": [
+   {
+    "title": "Pokemon Omega Ruby / Pokemon Alpha Sapphire",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "000400000011C400"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "000400000011C500"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "stingflyer"
+  ],
+  "page_url": "https://gamebanana.com/mods/629004",
+  "source_id": "gamebanana:629004",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/629004"
+  },
+  "family": "3ds-ref-pokemon-oras-modern-sprites",
+  "notes": "Replaces the sprites of every Pokemon, including forms and Megas, with modern artwork at 8x resolution; Cosplay Pikachu is not included. The author tested it on Azahar only and has not tried a console. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-ref-pokemon-oras-5x-redrawn-ui",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "Pokemon Omega Ruby / Pokemon Alpha Sapphire — 5X Redrawn UI (Incomplete Port)",
+  "version": "2025-11",
+  "games": [
+   {
+    "title": "Pokemon Omega Ruby / Pokemon Alpha Sapphire",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "000400000011C400"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "000400000011C500"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "stingflyer"
+  ],
+  "page_url": "https://gamebanana.com/mods/634437",
+  "source_id": "gamebanana:634437",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/634437"
+  },
+  "family": "3ds-ref-pokemon-oras-5x-redrawn-ui",
+  "notes": "An unfinished port of the 5X Redrawn UI textures from X and Y to Omega Ruby and Alpha Sapphire, at 8x resolution. Only the parts that carried over work, so some of the HUD stays at the original resolution. The author tested it on Azahar only. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "3ds-ref-pokemon-oras-ghibli-style",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "Pokemon Omega Ruby / Pokemon Alpha Sapphire — Ghibli Style Textures",
+  "version": "2026-10",
+  "games": [
+   {
+    "title": "Pokemon Omega Ruby / Pokemon Alpha Sapphire",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "000400000011C400"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "000400000011C500"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "Pandaa shiverian"
+  ],
+  "page_url": "https://gamebanana.com/mods/726809",
+  "source_id": "gamebanana:726809",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/726809"
+  },
+  "family": "3ds-ref-pokemon-oras-ghibli-style",
+  "notes": "Gives the game a Studio Ghibli look inspired by Howl's Moving Castle; the first three towns are nearly done and it is still in progress. It is made for the European version and all languages except Japanese and Korean, and the author cannot promise it works on the USA version. The notes are in Spanish. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-ref-persona-q2-hd-skill-icons",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "Persona Q2: New Cinema Labyrinth — HD Skill Icons",
+  "version": "2023-08",
+  "games": [
+   {
+    "title": "Persona Q2: New Cinema Labyrinth",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "00040000001D7100"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "Century_"
+  ],
+  "page_url": "https://gamebanana.com/mods/371330",
+  "source_id": "gamebanana:371330",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/371330"
+  },
+  "family": "3ds-ref-persona-q2-hd-skill-icons",
+  "notes": "Redraws every skill icon at 4x resolution as one custom texture for the USA version. It replaces the same texture as the P5 Skill Icons pack, so use only one of them. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-ref-persona-q2-p5-skill-icons",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "Persona Q2: New Cinema Labyrinth — P5 Skill Icons (HD)",
+  "version": "2022-04",
+  "games": [
+   {
+    "title": "Persona Q2: New Cinema Labyrinth",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "00040000001D7100"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "rabbitgirlkris"
+  ],
+  "page_url": "https://gamebanana.com/mods/336082",
+  "source_id": "gamebanana:336082",
+  "licence": {
+   "summary": "CC BY 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/336082"
+  },
+  "family": "3ds-ref-persona-q2-p5-skill-icons",
+  "notes": "Redraws the battle skill icons in the Persona 5 style as a single HD texture, for use with the HD icon pack. It replaces the same texture as the HD Skill Icons pack. The page lists no region, so the USA folder is assumed; the base-resolution version needs a PC tool and is not included. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-ref-luigis-mansion-dark-moon-marios-mansion",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "Luigi's Mansion: Dark Moon — Mario's Mansion",
+  "version": "2024-02",
+  "games": [
+   {
+    "title": "Luigi's Mansion: Dark Moon",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000055F00"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000076500"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000076400"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "Zelda mystery"
+  ],
+  "page_url": "https://gamebanana.com/mods/495362",
+  "source_id": "gamebanana:495362",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/495362"
+  },
+  "family": "3ds-ref-luigis-mansion-dark-moon-marios-mansion",
+  "notes": "Lets you play as Mario in Dark Moon by replacing Luigi's textures; it is texture-only, with just a few files. The page does not say which regions it was made for, so other versions are untested. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-ref-mario-luigi-paper-jam-4x-texture-pack",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "Mario & Luigi: Paper Jam — 4x Texture Pack",
+  "version": "2026-05",
+  "games": [
+   {
+    "title": "Mario & Luigi: Paper Jam",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000132700"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "zillaHD"
+  ],
+  "page_url": "https://gamebanana.com/mods/679668",
+  "source_id": "gamebanana:679668",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/679668"
+  },
+  "family": "3ds-ref-mario-luigi-paper-jam-4x-texture-pack",
+  "notes": "A 4x upscale of the game textures by zillaHD, mixing hand-redrawn UI and text with AI upscaling, which turns the character pixel art into smoother 3D-looking art. The download is about 1.4 GB, and GameBanana has not finished scanning it. It is made for the USA version. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-ref-mario-luigi-paper-jam-4x-pixelart-plus",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "Mario & Luigi: Paper Jam — 4x PixelArt+ Texture Pack",
+  "version": "2026-05",
+  "games": [
+   {
+    "title": "Mario & Luigi: Paper Jam",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000132700"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "zillaHD"
+  ],
+  "page_url": "https://gamebanana.com/mods/680601",
+  "source_id": "gamebanana:680601",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/680601"
+  },
+  "family": "3ds-ref-mario-luigi-paper-jam-4x-pixelart-plus",
+  "notes": "The alternate version of the 4x texture pack that keeps and sharpens the character pixel art instead of converting it to 3D. The download is about 1 GB. It is made for the USA version, and it replaces the same textures as the other 4x pack. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-ref-toa-genei-lategothic-v2",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "Tales of the Abyss 3D — TOA GenEi LateGo v2 (Font and UI)",
+  "version": "2026-10-23",
+  "games": [
+   {
+    "title": "Tales of the Abyss 3D",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000061300"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "rikimtasu"
+  ],
+  "page_url": "https://github.com/rikimtasu/toa-3ds-fontcustomtex",
+  "source_id": "github:rikimtasu/toa-3ds-fontcustomtex",
+  "licence": {
+   "summary": "Not stated; fan-made, credit the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://github.com/rikimtasu/toa-3ds-fontcustomtex"
+  },
+  "family": "3ds-ref-toa-genei-lategothic-v2",
+  "notes": "Replaces the game's font and UI textures with a sharper GenEi LateGo Japanese-Latin font. It is made for the North American version only. The zip is committed to the author's repository rather than published as a release, so it is downloaded from there. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "3ds-ref-pkmn-usum-modern-sprites",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "Pokémon Ultra Sun / Pokémon Ultra Moon — Modern Pokémon Sprites",
+  "version": "2026-06",
+  "games": [
+   {
+    "title": "Pokémon Ultra Sun / Pokémon Ultra Moon",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "00040000001B5000"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "00040000001B5100"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "stingflyer"
+  ],
+  "page_url": "https://gamebanana.com/mods/629003",
+  "source_id": "gamebanana:629003",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/629003"
+  },
+  "family": "3ds-ref-pkmn-usum-modern-sprites",
+  "notes": "Replaces every Pokémon sprite, including variants and Megas, with modern art at 8x resolution, about 1,000 textures. It does not cover Poké Pelago. Turn off texture filtering, which the author warns can break the sprites; it is tested on Azahar only. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-ref-pkmn-usum-hd-types",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "Pokémon Ultra Sun / Pokémon Ultra Moon — Faithful HD Pokémon Types",
+  "version": "2025-11",
+  "games": [
+   {
+    "title": "Pokémon Ultra Sun / Pokémon Ultra Moon",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "00040000001B5000"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "00040000001B5100"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "MetalTxus"
+  ],
+  "page_url": "https://gamebanana.com/mods/635130",
+  "source_id": "gamebanana:635130",
+  "licence": {
+   "summary": "CC BY-NC 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/635130"
+  },
+  "family": "3ds-ref-pkmn-usum-hd-types",
+  "notes": "One replacement texture that redraws the type icons at 5x size on a 5-pixel grid, so they scale cleanly. It changes nothing else. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-ref-pkmn-usum-hd-fonts-ui",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "Pokémon Ultra Sun / Pokémon Ultra Moon — Faithful HD Fonts and UI (WIP)",
+  "version": "2026-07",
+  "games": [
+   {
+    "title": "Pokémon Ultra Sun / Pokémon Ultra Moon",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "00040000001B5000"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "00040000001B5100"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "Motorblade"
+  ],
+  "page_url": "https://gamebanana.com/mods/691013",
+  "source_id": "gamebanana:691013",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/691013"
+  },
+  "family": "3ds-ref-pkmn-usum-hd-fonts-ui",
+  "notes": "A work in progress that upscales the fonts and some UI by 4x, covering English text, most Japanese characters, the cursor, most Poké Ball and Z-Crystal icons and some battle UI. It is made by hand without AI, and much is still unfinished. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "3ds-ref-msr-hd-samus",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "Metroid: Samus Returns — HD Samus",
+  "version": "2026-04",
+  "games": [
+   {
+    "title": "Metroid: Samus Returns",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "00040000001BB200"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "00040000001BFB00"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "00040000001BFC00"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "HugAMuffin"
+  ],
+  "page_url": "https://gamebanana.com/mods/428781",
+  "source_id": "gamebanana:428781",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/428781"
+  },
+  "family": "3ds-ref-msr-hd-samus",
+  "notes": "Upscaled textures for Samus's Power, Varia and Gravity suits and the arm cannon, with extra hand-drawn detail that an upscaler would miss. It was made for Citra with the USA title ID. Its Gravity Suit textures clash with the separate HD Gravity Suit pack. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-ref-msr-hd-gravity-suit",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "Metroid: Samus Returns — HD Gravity Suit",
+  "version": "2025-02",
+  "games": [
+   {
+    "title": "Metroid: Samus Returns",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "00040000001BB200"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "00040000001BFB00"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "00040000001BFC00"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "sabre230"
+  ],
+  "page_url": "https://gamebanana.com/mods/573526",
+  "source_id": "gamebanana:573526",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/573526"
+  },
+  "family": "3ds-ref-msr-hd-gravity-suit",
+  "notes": "Hand-drawn textures for the Gravity Suit, based on the original concept art. It changes only the suit itself, not the arm cannon or morph ball. The textures sit in the USA title ID folder. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-ref-sg-definitive-character-textures",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "Sonic Generations — Definitive Character Textures",
+  "version": "2023-12",
+  "games": [
+   {
+    "title": "Sonic Generations",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000062300"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "Sonic Beyond"
+  ],
+  "page_url": "https://gamebanana.com/mods/478937",
+  "source_id": "gamebanana:478937",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/478937"
+  },
+  "family": "3ds-ref-sg-definitive-character-textures",
+  "notes": "Retextures Classic Sonic, Modern Sonic and Tails to match their HD Generations looks, with seven textures. It is a small pack and the page names no region. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-ref-yw3-redefined",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "YO-KAI WATCH 3 — Redefined",
+  "version": "2025-05",
+  "games": [
+   {
+    "title": "YO-KAI WATCH 3",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "00040000001D6C00"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "00040000001D6700"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "hotcapa"
+  ],
+  "page_url": "https://gamebanana.com/mods/597836",
+  "source_id": "gamebanana:597836",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/597836"
+  },
+  "family": "3ds-ref-yw3-redefined",
+  "notes": "Retouches the backgrounds, menus and some scenery textures to be cleaner and more detailed while keeping the original style (99 large textures). The author says it is a beta and works only on the Spanish version of the game; the folder is named for title ID 1D6C00, which is not in the usual lists, so the USA ID is listed as well but not confirmed. The page is in Spanish and the download is 367 MB. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-ref-smt4-persona-5-x-demon-portraits",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "Shin Megami Tensei IV — Persona 5 X Demon Portraits",
+  "version": "2024-08",
+  "games": [
+   {
+    "title": "Shin Megami Tensei IV",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "00040000000E5C00"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "Pascali"
+  ],
+  "page_url": "https://gamebanana.com/mods/537150",
+  "source_id": "gamebanana:537150",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/537150"
+  },
+  "family": "3ds-ref-smt4-persona-5-x-demon-portraits",
+  "notes": "Swaps 113 demon portraits (223 counting bosses and conversations) for the ones from Persona 5: The Phantom X. It can be combined with an HD texture pack if you let this one replace the portrait files. The download is 206 MB. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-ref-mgs3-no-gyro-balance-icons",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "Metal Gear Solid: Snake Eater 3D — No Gyro Balance Icons",
+  "version": "2026-09",
+  "games": [
+   {
+    "title": "Metal Gear Solid: Snake Eater 3D",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000081E00"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000082400"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "HugAMuffin"
+  ],
+  "page_url": "https://gamebanana.com/mods/34055",
+  "source_id": "gamebanana:34055",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/34055"
+  },
+  "family": "3ds-ref-mgs3-no-gyro-balance-icons",
+  "notes": "Removes the gyro control icon from the balance screens, since Citra and Azahar do not use gyro controls there. It is seven small textures. The author made it for Citra. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-ref-mgs3-subtle-button-prompts",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "Metal Gear Solid: Snake Eater 3D — Subtle Button Prompts",
+  "version": "2026-09",
+  "games": [
+   {
+    "title": "Metal Gear Solid: Snake Eater 3D",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000081E00"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000082400"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "HugAMuffin"
+  ],
+  "page_url": "https://gamebanana.com/mods/34054",
+  "source_id": "gamebanana:34054",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/34054"
+  },
+  "family": "3ds-ref-mgs3-subtle-button-prompts",
+  "notes": "Makes the on-screen button prompts semi-transparent so they are less intrusive without being removed, with 30 small textures at 80% transparency. It is a tiny download, and the author made it for Citra. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-ref-fates-hd-additions",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "Fire Emblem Fates (USA) — Fates HD Additions",
+  "version": "2024-07",
+  "games": [
+   {
+    "title": "Fire Emblem Fates (USA)",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000179800"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000179400"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000179600"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "L498"
+  ],
+  "page_url": "https://gamebanana.com/mods/403826",
+  "source_id": "gamebanana:403826",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/403826"
+  },
+  "family": "3ds-ref-fates-hd-additions",
+  "notes": "HD UI, icons and font that go on top of the Combined HD Pack, for the USA version. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-ref-awakening-aa3d",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "Fire Emblem Awakening — Amateur Awakening 3D",
+  "version": "2026-01",
+  "games": [
+   {
+    "title": "Fire Emblem Awakening",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "00040000000A0500"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "L498"
+  ],
+  "page_url": "https://gamebanana.com/mods/548234",
+  "source_id": "gamebanana:548234",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/548234"
+  },
+  "family": "3ds-ref-awakening-aa3d",
+  "notes": "3D model textures in the same style, for the USA version; works with Amateur Awakening HD. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-ref-awakening-project-reawakening-eur",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "Fire Emblem Awakening — Project reAwakening v0.3",
+  "version": "2020-06",
+  "games": [
+   {
+    "title": "Fire Emblem Awakening",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "000400000009F100"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "rdnc"
+  ],
+  "page_url": "https://gamebanana.com/mods/9944",
+  "source_id": "gamebanana:9944",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/9944"
+  },
+  "family": "3ds-ref-awakening-project-reawakening-eur",
+  "notes": "The HD texture pack for the Europe and Australia versions, last updated in 2020. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-ref-oot3d-expressive-face-young-link",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "The Legend of Zelda: Ocarina of Time 3D — Expressive Face Textures for Young Link",
+  "version": "2021-06",
+  "games": [
+   {
+    "title": "The Legend of Zelda: Ocarina of Time 3D",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000033500"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000033600"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000033400"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "LochNessHamster"
+  ],
+  "page_url": "https://gamebanana.com/mods/250773",
+  "source_id": "gamebanana:250773",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/250773"
+  },
+  "family": "3ds-ref-oot3d-expressive-face-young-link",
+  "notes": "Higher-resolution face textures that make Young Link more expressive. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-ref-oot3d-art-accurate-link",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "The Legend of Zelda: Ocarina of Time 3D — Art-Accurate Link",
+  "version": "2021-06",
+  "games": [
+   {
+    "title": "The Legend of Zelda: Ocarina of Time 3D",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000033500"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000033600"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000033400"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "LochNessHamster"
+  ],
+  "page_url": "https://gamebanana.com/mods/250774",
+  "source_id": "gamebanana:250774",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/250774"
+  },
+  "family": "3ds-ref-oot3d-art-accurate-link",
+  "notes": "Redraws Link to match the official art; the author says to install it after the Link Skin Pack. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-ref-oot3d-enhanced-hd-link",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "The Legend of Zelda: Ocarina of Time 3D — Enhanced HD Link",
+  "version": "2023-12",
+  "games": [
+   {
+    "title": "The Legend of Zelda: Ocarina of Time 3D",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000033500"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "Darky57"
+  ],
+  "page_url": "https://gamebanana.com/mods/482884",
+  "source_id": "gamebanana:482884",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/482884"
+  },
+  "family": "3ds-ref-oot3d-enhanced-hd-link",
+  "notes": "A hand-made HD Link for the USA version, meant to go over the Henriko HD pack. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-ref-oot3d-vanilla-brightness-tweaks",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "The Legend of Zelda: Ocarina of Time 3D — Vanilla Brightness Tweaks",
+  "version": "2026-05",
+  "games": [
+   {
+    "title": "The Legend of Zelda: Ocarina of Time 3D",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000033500"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000033600"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000033400"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "lmfaoman1217"
+  ],
+  "page_url": "https://gamebanana.com/mods/657902",
+  "source_id": "gamebanana:657902",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/657902"
+  },
+  "family": "3ds-ref-oot3d-vanilla-brightness-tweaks",
+  "notes": "Darkens the overbright areas, with one folder per area so each can be turned off. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-ref-oot3d-redrawn-hd-minimaps",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "The Legend of Zelda: Ocarina of Time 3D — Redrawn HD Minimaps",
+  "version": "2024-05",
+  "games": [
+   {
+    "title": "The Legend of Zelda: Ocarina of Time 3D",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000033500"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000033600"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000033400"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "MistSonata"
+  ],
+  "page_url": "https://gamebanana.com/mods/515850",
+  "source_id": "gamebanana:515850",
+  "licence": {
+   "summary": "CC BY 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/515850"
+  },
+  "family": "3ds-ref-oot3d-redrawn-hd-minimaps",
+  "notes": "Hand-drawn minimaps made for 4K, without the dungeon maps. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-ref-oot3d-og-ganon-fight",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "The Legend of Zelda: Ocarina of Time 3D — OG Ganon Fight Texture Pack",
+  "version": "2020-11",
+  "games": [
+   {
+    "title": "The Legend of Zelda: Ocarina of Time 3D",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000033500"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000033600"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000033400"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "YaBoiMikey"
+  ],
+  "page_url": "https://gamebanana.com/mods/250778",
+  "source_id": "gamebanana:250778",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/250778"
+  },
+  "family": "3ds-ref-oot3d-og-ganon-fight",
+  "notes": "Textures that bring the Ganon fight closer to the original. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-ref-oot3d-hd-master-sword",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "The Legend of Zelda: Ocarina of Time 3D — HD Hand-Drawn Master Sword",
+  "version": "2021-06",
+  "games": [
+   {
+    "title": "The Legend of Zelda: Ocarina of Time 3D",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000033500"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000033600"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000033400"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "LochNessHamster"
+  ],
+  "page_url": "https://gamebanana.com/mods/250769",
+  "source_id": "gamebanana:250769",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/250769"
+  },
+  "family": "3ds-ref-oot3d-hd-master-sword",
+  "notes": "A hand-drawn HD Master Sword and scabbard. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-ref-mm3d-mirror-shield-alternatives",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "The Legend of Zelda: Majora's Mask 3D — Mirror Shield Alternatives",
+  "version": "2023-02",
+  "games": [
+   {
+    "title": "The Legend of Zelda: Majora's Mask 3D",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000125500"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000125600"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "Rikster"
+  ],
+  "page_url": "https://gamebanana.com/mods/384697",
+  "source_id": "gamebanana:384697",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/384697"
+  },
+  "family": "3ds-ref-mm3d-mirror-shield-alternatives",
+  "notes": "Alternative looks for the Mirror Shield, including the Hero's Shield. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-ref-mm3d-vanilla-brightness-tweaks",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "The Legend of Zelda: Majora's Mask 3D — Vanilla Brightness Tweaks",
+  "version": "2026-05",
+  "games": [
+   {
+    "title": "The Legend of Zelda: Majora's Mask 3D",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000125500"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000125600"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "lmfaoman1217"
+  ],
+  "page_url": "https://gamebanana.com/mods/666038",
+  "source_id": "gamebanana:666038",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/666038"
+  },
+  "family": "3ds-ref-mm3d-vanilla-brightness-tweaks",
+  "notes": "Darkens the overbright areas, with one folder per area so each can be turned off. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-ref-mm3d-prg-gui-3ds",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "The Legend of Zelda: Majora's Mask 3D — PRG GUI for Project Restoration (3DS)",
+  "version": "2026-03",
+  "games": [
+   {
+    "title": "The Legend of Zelda: Majora's Mask 3D",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000125500"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000125600"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "PRG"
+  ],
+  "page_url": "https://gamebanana.com/mods/569069",
+  "source_id": "gamebanana:569069",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/569069"
+  },
+  "family": "3ds-ref-mm3d-prg-gui-3ds",
+  "notes": "Button prompts in the 3DS style for Project Restoration, which must be installed. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "3ds-ref-pokemon-xy-faithful-hd-types",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "Pokemon X / Pokemon Y — Faithful HD Pokemon Types",
+  "version": "2025-11",
+  "games": [
+   {
+    "title": "Pokemon X / Pokemon Y",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000055D00"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000055E00"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "MetalTxus"
+  ],
+  "page_url": "https://gamebanana.com/mods/633609",
+  "source_id": "gamebanana:633609",
+  "licence": {
+   "summary": "CC BY-NC 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/633609"
+  },
+  "family": "3ds-ref-pokemon-xy-faithful-hd-types",
+  "notes": "Redraws the type and status icons at 5x on a 5-pixel grid; it goes on top of the 5X Redrawn UI. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-ref-pokemon-xy-modern-items-sprites",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "Pokemon X / Pokemon Y — Modern Items Sprites",
+  "version": "2025-11",
+  "games": [
+   {
+    "title": "Pokemon X / Pokemon Y",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000055D00"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000055E00"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "stingflyer"
+  ],
+  "page_url": "https://gamebanana.com/mods/634399",
+  "source_id": "gamebanana:634399",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/634399"
+  },
+  "family": "3ds-ref-pokemon-xy-modern-items-sprites",
+  "notes": "Replaces the item sprites in the bag with the modern Gen 9 art, plus the Global Link sprites for items not redrawn. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-ref-oot3d-4k-ui-translated-ps5-layout",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "The Legend of Zelda: Ocarina of Time 3D — 4K UI (Translated, PS5 Layout)",
+  "version": "2026-10",
+  "games": [
+   {
+    "title": "The Legend of Zelda: Ocarina of Time 3D",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000033500"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000033600"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000033400"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "Yozzui"
+  ],
+  "page_url": "https://gamebanana.com/mods/725250",
+  "source_id": "gamebanana:725250",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/725250"
+  },
+  "family": "3ds-ref-oot3d-4k-ui-translated-ps5-layout",
+  "notes": "A 4K interface in German, Italian, Japanese and Spanish with PS5 button prompts; each language is a part. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "3ds-ref-dq8-modular-hd-texture-replacements",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "Dragon Quest VIII: Journey of the Cursed King — Modular HD Texture Replacements",
+  "version": "2026-08",
+  "games": [
+   {
+    "title": "Dragon Quest VIII: Journey of the Cursed King",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "000400000018F100"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "000400000018F200"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "MetalTxus"
+  ],
+  "page_url": "https://gamebanana.com/mods/480972",
+  "source_id": "gamebanana:480972",
+  "licence": {
+   "summary": "CC BY-NC 4.0",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/480972"
+  },
+  "family": "3ds-ref-dq8-modular-hd-texture-replacements",
+  "notes": "Small HD replacements in separate folders, so you can turn the parts on and off. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-ref-stella-glow-hd-4x",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "Stella Glow — Stella Glow HD",
+  "version": "2026-11",
+  "games": [
+   {
+    "title": "Stella Glow",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000173700"
+     }
+    ]
+   }
+  ],
+  "authors": [
+   "simplysanatori"
+  ],
+  "page_url": "https://github.com/simplysanatori/3ds-game-fixes",
+  "source_id": "github:simplysanatori/3ds-game-fixes",
+  "licence": {
+   "summary": "Free for emulators; credit the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://github.com/simplysanatori/3ds-game-fixes"
+  },
+  "family": "3ds-ref-stella-glow-hd-4x",
+  "notes": "Every texture upscaled 4x with AI, with the UI text, logos and turn-order portraits redrawn by hand. Version 0.9.0. It is large, about 4.7 GB, so on the Frame it streams in instead of preloading. Made on the USA version. Listed via simplysanatori/3ds-game-fixes (MIT), reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-gb-40778-clean-texture-pack",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "Animal Crossing: New Leaf — Clean texture pack",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Animal Crossing: New Leaf",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000086300"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000086400"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "maniman303"
+  ],
+  "page_url": "https://gamebanana.com/mods/40778",
+  "source_id": "gamebanana:40778",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/40778"
+  },
+  "family": "3ds-gb-40778-clean-texture-pack",
+  "notes": "GameBanana mod (acnl_clean_texture_pack_11.zip (8,371,287 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-gb-579859-anime-face-texture-pack-unnatural-eye-co",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "Tomodachi Life — Anime Face Texture Pack (+ Unnatural Eye Colors!)",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Tomodachi Life",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "000400000008C300"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "000400000008C400"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "swagcatz"
+  ],
+  "page_url": "https://gamebanana.com/mods/579859",
+  "source_id": "gamebanana:579859",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/579859"
+  },
+  "family": "3ds-gb-579859-anime-face-texture-pack-unnatural-eye-co",
+  "notes": "GameBanana mod (texpack.zip (47,058 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-gb-407601-xbox-ui",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "The Legend of Zelda: Ocarina of Time 3D — Xbox UI",
+  "version": "1.0",
+  "games": [
+   {
+    "title": "The Legend of Zelda: Ocarina of Time 3D",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000033500"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "000400000008F900"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "mineinmonkey"
+  ],
+  "page_url": "https://gamebanana.com/mods/407601",
+  "source_id": "gamebanana:407601",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/407601"
+  },
+  "family": "3ds-gb-407601-xbox-ui",
+  "notes": "GameBanana mod (xbox_ui.zip (154,955 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "3ds-gb-603818-oras-dualsense-buttons",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "Pokemon Omega Ruby — ORAS Dualsense Buttons",
+  "version": "1.0",
+  "games": [
+   {
+    "title": "Pokemon Omega Ruby",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "000400000011C400"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "000400000011C500"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Negabiolizard"
+  ],
+  "page_url": "https://gamebanana.com/mods/603818",
+  "source_id": "gamebanana:603818",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/603818"
+  },
+  "family": "3ds-gb-603818-oras-dualsense-buttons",
+  "notes": "GameBanana mod (dualsense_icons_western_x_a_o_b_.rar (219,133 bytes), dualsense_icons_eastern_o_a_x_b_.rar (220,954 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "3ds-gb-718710-ps4-ui-addon-for-hd-texture-pack",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "Shin Megami Tensei IV: Apocalypse — PS4 Ui addon for HD Texture Pack",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Shin Megami Tensei IV: Apocalypse",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "000400000019A200"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "00040000001A6B00"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Katatonic"
+  ],
+  "page_url": "https://gamebanana.com/mods/718710",
+  "source_id": "gamebanana:718710",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/718710"
+  },
+  "family": "3ds-gb-718710-ps4-ui-addon-for-hd-texture-pack",
+  "notes": "GameBanana mod (xy_swap_08a76.7z (1,327,594 bytes), defaul_bc747.7z (1,327,564 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "3ds-gb-746149-interfaz-y-textos-en-espanol-hd-eur-span",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "Fire Emblem Awakening — Interfaz y Textos en Español HD (EUR) - Spanish UI",
+  "version": "1.0",
+  "games": [
+   {
+    "title": "Fire Emblem Awakening",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "00040000000A0500"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000072000"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "FESpanish"
+  ],
+  "page_url": "https://gamebanana.com/mods/746149",
+  "source_id": "gamebanana:746149",
+  "licence": {
+   "summary": "CC BY-NC-ND 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/746149"
+  },
+  "family": "3ds-gb-746149-interfaz-y-textos-en-espanol-hd-eur-span",
+  "notes": "GameBanana mod (fe_awakening_eur_spanish_ui_hd_v10.7z (98,798,747 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "3ds-gb-381543-playstation-prompts",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "Persona Q: Shadow of the Labyrinth — Playstation Prompts",
+  "version": "1.0",
+  "games": [
+   {
+    "title": "Persona Q: Shadow of the Labyrinth",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000149F00"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "00040000000C3600"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "rabbitgirlkris"
+  ],
+  "page_url": "https://gamebanana.com/mods/381543",
+  "source_id": "gamebanana:381543",
+  "licence": {
+   "summary": "CC BY 4.0 (stated on the GameBanana page)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/381543"
+  },
+  "family": "3ds-gb-381543-playstation-prompts",
+  "notes": "GameBanana mod (playstation_prompts_a7b83.zip (368,513 bytes)). Reviewed 2026-12-21; game identities matched from the title, to confirm against your release. Files were not downloaded or installed by RewindBox.",
+  "scope": "ui"
+ },
+ {
+  "id": "3ds-gh-yansgod-aot-3ds-hd-textures",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "Attack on Titan 3DS Trilogy — HD Textures (3 Japanese Releases)",
+  "version": "v1.0.0",
+  "games": [
+   {
+    "title": "Attack on Titan: The Last Wings of Mankind",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "00040000000DF800"
+     }
+    ],
+    "regions": [
+     "Japan"
+    ]
+   },
+   {
+    "title": "Attack on Titan: The Last Wings of Mankind CHAIN",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000134500"
+     }
+    ],
+    "regions": [
+     "Japan"
+    ]
+   },
+   {
+    "title": "Attack on Titan 2: Future Coordinates",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "00040000001AA200"
+     }
+    ],
+    "regions": [
+     "Japan"
+    ]
+   }
+  ],
+  "authors": [
+   "YanSGod"
+  ],
+  "page_url": "https://github.com/YanSGod/AoT-3DS-HD-Textures",
+  "source_id": "github:YanSGod/AoT-3DS-HD-Textures",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://github.com/YanSGod/AoT-3DS-HD-Textures"
+  },
+  "family": "3ds-gh-yansgod-aot-3ds-hd-textures",
+  "notes": "Separate v1.0.0 ZIP releases for Citra/Azahar covering characters, Titans, buildings and terrain across all three Japanese Attack on Titan 3DS games (00040000000DF800, 0004000000134500, 00040000001AA200). Reviewed 2026-12-21; files not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "3ds-gh-andiii-nlpp-ett",
+  "system": "3ds",
+  "engine": "azahar",
+  "title": "NLPP-ETT — Animal Crossing New Leaf Texture Pack",
+  "version": "See releases",
+  "games": [
+   {
+    "title": "Animal Crossing: New Leaf",
+    "identities": [
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000086300"
+     },
+     {
+      "type": "title_id",
+      "scheme": "3ds-title-id",
+      "value": "0004000000086400"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "andiii-k"
+  ],
+  "page_url": "https://github.com/andiii-k/NLPP-ETT",
+  "source_id": "github:andiii-k/NLPP-ETT",
+  "licence": {
+   "summary": "No licence stated by the author",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://github.com/andiii-k/NLPP-ETT"
+  },
+  "family": "3ds-gh-andiii-nlpp-ett",
+  "notes": "3DS custom texture pack (3,180 PNGs). Title IDs matched from title, to confirm against your release. Reviewed 2026-12-21."
+ }
+]

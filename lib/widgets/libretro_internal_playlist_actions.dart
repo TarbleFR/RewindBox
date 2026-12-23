@@ -4,11 +4,19 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../l10n/console_manager_locale.dart';
 import '../l10n/libretro_locale.dart';
 import '../l10n/texture_catalog_locale.dart';
+import '../services/azahar_metal_internal_service.dart';
+import '../services/embedded_engine_policy.dart';
+import '../services/home_music_service.dart';
+import '../services/libretro_3ds_system_data_service.dart';
+import '../services/libretro_core_option_store.dart';
 import '../services/texture_catalog_service.dart';
+import '../models/game_model.dart';
 import '../models/system_model.dart';
 import '../screens/libretro/libretro_library_actions.dart';
+import '../screens/libretro/libretro_netplay_screen.dart';
 import '../screens/libretro/libretro_skin_manager_screen.dart';
 import '../services/libretro_core_catalog.dart';
 import '../services/libretro_internal_service.dart';
@@ -17,6 +25,7 @@ import 'libretro_3ds_import_route.dart';
 /// Embedded console whose system data has its own import
 /// ([openLibretro3dsImport]).
 const String _console3ds = '3ds';
+const String _miiMakerDisplayName = 'Mii Maker';
 
 /// Import button of the playlists run by the embedded libretro engine: the
 /// same floating button and tab action as the other embedded engines. Its
@@ -31,6 +40,10 @@ class LibretroInternalPlaylistActions extends StatefulWidget {
     this.embedded = false,
     this.copyRetroArch,
     this.open3dsImport,
+    this.boot3dsMiiMaker,
+    this.gamesProvider,
+    this.selectedGameProvider,
+    this.openNetplay,
   });
 
   /// System of the playlist. A copy named after an alias folder during a
@@ -60,6 +73,19 @@ class LibretroInternalPlaylistActions extends StatefulWidget {
   /// Opens the Nintendo 3DS system data import (tests);
   /// [openLibretro3dsImport] by default.
   final Future<void> Function(BuildContext context)? open3dsImport;
+
+  /// Boots the installed Nintendo 3DS Mii Maker system application (tests);
+  /// resolves and launches `00040010` from the 3DS NAND by default.
+  final Future<void> Function(BuildContext context)? boot3dsMiiMaker;
+
+  /// Games currently loaded in the playlist, passed to [LibretroNetplayScreen].
+  final List<GameModel> Function()? gamesProvider;
+
+  /// Currently selected game in the playlist (default for Netplay host tab).
+  final GameModel? Function()? selectedGameProvider;
+
+  /// Opens the Netplay hub (tests); pushes [LibretroNetplayScreen] by default.
+  final Future<void> Function(BuildContext context)? openNetplay;
 
   @override
   State<LibretroInternalPlaylistActions> createState() =>
@@ -95,6 +121,29 @@ class _LibretroInternalPlaylistActionsState
     }
   }
 
+  Future<void> _openNetplay() async {
+    if (_console == null) return;
+    _interaction(true);
+    try {
+      final override = widget.openNetplay;
+      if (override != null) {
+        await override(context);
+        return;
+      }
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => LibretroNetplayScreen(
+            system: widget.system,
+            games: widget.gamesProvider?.call() ?? const <GameModel>[],
+            initialGame: widget.selectedGameProvider?.call(),
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) _interaction(false);
+    }
+  }
+
   void _notice(String message, {SnackBarAction? action}) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message), action: action));
@@ -111,6 +160,133 @@ class _LibretroInternalPlaylistActionsState
     }
   }
 
+  /// Boots Nintendo 3DS Mii Maker (`00040010`) from the imported NAND so the
+  /// player can create or edit Miis stored in `Saves/Azahar/Azahar`.
+  Future<void> _boot3dsMiiMaker() async {
+    final override = widget.boot3dsMiiMaker;
+    if (override != null) {
+      _interaction(true);
+      try {
+        await override(context);
+      } finally {
+        if (mounted) _interaction(false);
+      }
+      return;
+    }
+    setState(() => _busy = true);
+    _interaction(true);
+    try {
+      final policy = EmbeddedEnginePolicy.instance;
+      await policy.load();
+      final allowed = await policy.allowsSystem(widget.system);
+      if (!mounted) return;
+      if (!allowed) {
+        _notice(
+          ConsoleManagerLocale.format(
+            Localizations.localeOf(context),
+            ConsoleManagerLocale.launchEngineOff,
+            <String, Object?>{'console': widget.system.realName},
+          ),
+        );
+        return;
+      }
+      String? preferredRegion;
+      try {
+        final options = await LibretroCoreOptionStore().read(
+          LibretroCoreOptionStore.azaharLibraryName,
+        );
+        preferredRegion = options['citra_region_value'];
+      } catch (_) {
+        preferredRegion = null;
+      }
+      final appPath = await Libretro3dsSystemDataService().resolveMiiMakerAppPath(
+        preferredRegion: preferredRegion,
+      );
+      if (!mounted) return;
+      if (appPath == null) {
+        _notice(
+          _t('boot3dsMiiMakerMissing'),
+          action: SnackBarAction(
+            label: _t('system3dsImport'),
+            onPressed: () => unawaited(_open3dsImport()),
+          ),
+        );
+        return;
+      }
+      final locale = Localizations.localeOf(context);
+      final miiMakerGame = GameModel(
+        romname: 'mii_maker.app',
+        realname: _miiMakerDisplayName,
+        name: _miiMakerDisplayName,
+        year: '',
+        developer: '',
+        publisher: '',
+        genre: '',
+        players: '',
+        rating: 0,
+        romPath: appPath,
+        systemId: widget.system.id,
+        systemFolderName: widget.system.folderName,
+        systemRealName: widget.system.realName,
+      );
+      final useMetal = await AzaharMetalInternalService.shouldLaunchMetalNative(
+        widget.system,
+      );
+      if (!mounted) return;
+      if (useMetal) {
+        final outcome = await HomeMusicService().holdForSideSession(
+          launch: () => AzaharMetalInternalService.launch(
+            system: widget.system,
+            game: miiMakerGame,
+            locale: locale,
+          ),
+          started: (result) => result.success,
+          ended: () => HomeMusicService.embeddedSessionEnded(
+            AzaharMetalInternalService.sessionExecutable,
+          ),
+        );
+        if (!outcome.success && mounted) {
+          final detail = (outcome.errorMessage ?? '').trim();
+          _notice(
+            detail.isNotEmpty
+                ? '${_t('boot3dsMiiMakerFailed')}\n$detail'
+                : _t('boot3dsMiiMakerFailed'),
+          );
+        }
+      } else {
+        final outcome = await HomeMusicService().holdForSideSession(
+          launch: () => LibretroInternalService.launch(
+            system: widget.system,
+            game: miiMakerGame,
+            locale: locale,
+          ),
+          started: (result) => result.success,
+          ended: () =>
+              HomeMusicService.embeddedSessionEnded('ios_libretro_internal'),
+        );
+        if (!outcome.success && mounted) {
+          final detail = outcome.technicalDetails.trim();
+          _notice(
+            detail.isNotEmpty
+                ? '${_t('boot3dsMiiMakerFailed')}\n$detail'
+                : _t('boot3dsMiiMakerFailed'),
+          );
+        }
+      }
+    } catch (error) {
+      if (mounted) {
+        _notice(
+          LibretroImportMessages.failure(Localizations.localeOf(context), error),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+        _interaction(false);
+      }
+    }
+  }
+
   // Build 486: the console's HD textures page (PSP, 3DS; N64 since its catalogue).
   Future<void> _openTextures() async {
     _interaction(true);
@@ -124,6 +300,10 @@ class _LibretroInternalPlaylistActionsState
 
   Future<void> _selected(String action) async {
     if (_busy) return;
+    if (action == 'netplay') {
+      await _openNetplay();
+      return;
+    }
     if (action == 'textures') {
       await _openTextures();
       return;
@@ -134,6 +314,10 @@ class _LibretroInternalPlaylistActionsState
     }
     if (action == 'system3ds') {
       await _open3dsImport();
+      return;
+    }
+    if (action == 'boot3dsMiiMaker') {
+      await _boot3dsMiiMaker();
       return;
     }
     setState(() => _busy = true);
@@ -160,7 +344,10 @@ class _LibretroInternalPlaylistActionsState
           _notice(_f('gamesImported', {'count': result.imported}));
         }
         if (result.alreadyPresent > 0) _notice(_f('importAlreadyPresent', {'count': result.alreadyPresent}));
-        if (result.rejected > 0) _notice(_t('gamesRejected'));
+        if (!mounted) return;
+        for (final notice in LibretroImportMessages.forImport(Localizations.localeOf(context), result)) {
+          _notice(notice);
+        }
       } else if (action == 'retroarch') {
         final copied = await (widget.copyRetroArch ?? LibretroInternalService.copyRetroArchData)();
         if (copied == null) return;
@@ -173,18 +360,11 @@ class _LibretroInternalPlaylistActionsState
           );
           return;
         }
-        _notice(
-          copied.total == 0
-              ? _t('retroArchNothing')
-              : _f('retroArchImported', {
-                  'saves': copied.saves,
-                  'states': copied.states,
-                  'system': copied.system,
-                }),
-        );
+        if (!mounted) return;
+        _notice(LibretroImportMessages.forRetroArch(Localizations.localeOf(context), copied));
       }
     } catch (error) {
-      _notice(_f('importFailed', {'error': error}));
+      if (mounted) _notice(LibretroImportMessages.failure(Localizations.localeOf(context), error));
     } finally {
       if (mounted) {
         setState(() => _busy = false);
@@ -213,7 +393,32 @@ class _LibretroInternalPlaylistActionsState
         // (Azahar, Citra, Lime3DS user folder, GodMode9 dump, ZIP).
         if (_console == _console3ds)
           PopupMenuItem(value: 'system3ds', child: Text(_t('import3dsSystem'))),
+        if (_console == _console3ds)
+          PopupMenuItem(
+            value: 'boot3dsMiiMaker',
+            child: Text(_t('boot3dsMiiMaker')),
+          ),
         PopupMenuItem(value: 'retroarch', child: Text(_t('importRetroArch'))),
+        if (_console != null)
+          PopupMenuItem(
+            value: 'netplay',
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Image.asset(
+                  LibretroNetplayScreen.iconAsset,
+                  width: 20,
+                  height: 20,
+                  color: Theme.of(context).colorScheme.onSurface,
+                  fit: BoxFit.contain,
+                  errorBuilder: (_, _, _) =>
+                      const Icon(Icons.language_rounded, size: 20),
+                ),
+                const SizedBox(width: 10),
+                Flexible(child: Text(_t('netplay'))),
+              ],
+            ),
+          ),
         if (_console != null)
           PopupMenuItem(value: 'skins', child: Text(_t('skins'))),
         if (TextureCatalogService.supports(widget.systemFolder))

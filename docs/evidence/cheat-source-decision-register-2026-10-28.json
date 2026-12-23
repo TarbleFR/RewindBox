@@ -14,28 +14,28 @@
  },
  "summary": {
   "licence-verified": {
-   "sources": 1,
-   "programs": 280
+   "sources": 2,
+   "programs": 4336
   },
   "licence-declared": {
-   "sources": 8,
-   "programs": 1027330
+   "sources": 16,
+   "programs": 1031717
   },
   "compiler-licence": {
-   "sources": 12,
-   "programs": 655340
+   "sources": 14,
+   "programs": 655825
   },
   "conditional-permission": {
-   "sources": 1,
-   "programs": 59087
+   "sources": 2,
+   "programs": 59115
   },
   "tooling-licence-only": {
-   "sources": 1,
-   "programs": 44029
+   "sources": 2,
+   "programs": 44031
   },
   "no-licence-evidence": {
-   "sources": 23,
-   "programs": 618209
+   "sources": 27,
+   "programs": 622716
   },
   "withheld": {
    "sources": 5,
@@ -598,6 +598,193 @@
    "license_metadata": "Unspecified; preserve original author rights and source notices",
    "verdict": "withheld",
    "evidence": "Withheld pending written reuse permission; source credits retained in historical records."
+  },
+  {
+   "id": "rpcs3_wiki_202612",
+   "name": "RPCS3 Official Wiki Patch Database (Dec 2026)",
+   "url": "https://github.com/illusionyy/rpcs3-game-patch",
+   "revision": "43218cbedcbccb3a5fe85239de7c0196e888565c",
+   "programs": 4056,
+   "license_metadata": "CC BY-SA 4.0 (RPCS3 Wiki contributors and named patch authors; https://creativecommons.org/licenses/by-sa/4.0/). Verified identical to official RPCS3 patch.yml.",
+   "verdict": "licence-verified",
+   "evidence": "CC BY-SA 4.0 (RPCS3 Wiki patch.yml): every kept native_document verified identical to official rpcs3.net/compatibility?patch&api=v1 (SHA-256 85f5884c...), transported from pinned mirror illusionyy/rpcs3-game-patch@43218cbedcbc",
+   "maintainer_decision": "keep published (December 2026 unified catalogue enrichment; origin-only in v2 for unhosted verdicts)"
+  },
+  {
+   "id": "libretro_202612",
+   "name": "Libretro Database (Dec 2026 delta + FDS/Satellaview/SuperGrafx/N64)",
+   "url": "https://github.com/libretro/libretro-database",
+   "revision": "2e90a30e1d9c97d254d4a8cf1a73c0c92a33c6d8",
+   "programs": 2915,
+   "license_metadata": "CC BY-SA 4.0 (libretro-database data), original source attribution retained",
+   "verdict": "licence-declared",
+   "evidence": "CC BY-SA 4.0 (libretro/libretro-database at 2e90a30e1d9c, 2026-12-18); delta programs + 5 newly mapped folders (FDS, Satellaview, SuperGrafx, N64 iQue/Unreleased)",
+   "maintainer_decision": "keep published (December 2026 unified catalogue enrichment; origin-only in v2 for unhosted verdicts)"
+  },
+  {
+   "id": "mpn_202612",
+   "name": "Dolphin Mario Party Netplay GameSettings",
+   "url": "https://github.com/MarioPartyNetplay/Dolphin-MPN",
+   "revision": "54d89595b3b947fa9f2c310b1e515cbc993483b7",
+   "programs": 566,
+   "license_metadata": "GPL-2.0-or-later (Dolphin / MarioPartyNetplay contributors); original authors retained",
+   "verdict": "licence-declared",
+   "evidence": "GPL-2.0-or-later: Data/Sys/GameSettings of MarioPartyNetplay/Dolphin-MPN (Dolphin fork)",
+   "maintainer_decision": "keep published (December 2026 unified catalogue enrichment; origin-only in v2 for unhosted verdicts)"
+  },
+  {
+   "id": "irish_ps2_202612",
+   "name": "IRISHDEVELOPERDEV PCSX2 Tested Cheats",
+   "url": "https://github.com/IRISHDEVELOPERDEV/pcsx2-cheats",
+   "revision": "f722f657bbabc2dc4700f9e23226a2fe01f9760e",
+   "programs": 541,
+   "license_metadata": "CC0-1.0 (IRISHDEVELOPERDEV)",
+   "verdict": "licence-declared",
+   "evidence": "CC0-1.0 Public Domain Dedication (LICENSE in IRISHDEVELOPERDEV/pcsx2-cheats at f722f657bb)",
+   "maintainer_decision": "keep published (December 2026 unified catalogue enrichment; origin-only in v2 for unhosted verdicts)"
+  },
+  {
+   "id": "dospamu_rpcs3_202612",
+   "name": "DoSpamu RPCS3-to-Artemis PS3 Static Patches",
+   "url": "https://github.com/DoSpamu/RPCS3toArtemisPatches",
+   "revision": "33bc23fe984210c605936eb1adf8c66b96c245b5",
+   "programs": 480,
+   "license_metadata": "MIT (Copyright (c) 2026 DoSpamu); original RPCS3/PSXPlace patch authors retained",
+   "verdict": "compiler-licence",
+   "evidence": "MIT License (Copyright (c) 2026 DoSpamu, LICENSE at 33bc23fe98); static mode-0 PPU patches derived from RPCS3 patch database (CC BY-SA 4.0) and PSXPlace",
+   "maintainer_decision": "keep published (December 2026 unified catalogue enrichment; origin-only in v2 for unhosted verdicts)"
+  },
+  {
+   "id": "cookie_ccc_202612",
+   "name": "CookiePLMonster (Silent) Console Cheat Codes",
+   "url": "https://github.com/CookiePLMonster/Console-Cheat-Codes",
+   "revision": "f63492f8ce9bbbf8eba57b2616fed3bc17c0740f",
+   "programs": 156,
+   "license_metadata": "MIT (Copyright (c) 2020-2023 Adrian Zdanowicz / Silent); original contributors retained",
+   "verdict": "licence-declared",
+   "evidence": "MIT License (Copyright (c) 2020-2023 Adrian Zdanowicz / Silent, LICENSE at f63492f8ce)",
+   "maintainer_decision": "keep published (December 2026 unified catalogue enrichment; origin-only in v2 for unhosted verdicts)"
+  },
+  {
+   "id": "ishiiruka_202612",
+   "name": "Ishiiruka-Dolphin GameSettings",
+   "url": "https://github.com/Tinob/Ishiiruka",
+   "revision": "cba6d7279b44894297d8c1dde1effdbba3605c32",
+   "programs": 117,
+   "license_metadata": "GPL-2.0-or-later (Dolphin / Ishiiruka contributors); original authors retained",
+   "verdict": "licence-declared",
+   "evidence": "GPL-2.0-or-later: Data/Sys/GameSettings of Tinob/Ishiiruka (Dolphin fork)",
+   "maintainer_decision": "keep published (December 2026 unified catalogue enrichment; origin-only in v2 for unhosted verdicts)"
+  },
+  {
+   "id": "aero_ps2_202612",
+   "name": "AeroWidescreen PCSX2 Cheats",
+   "url": "https://github.com/AeroWidescreen/PCSX2-Cheats",
+   "revision": "ab043ba5adb9e65837fd451d207e6c7c2731c3b1",
+   "programs": 62,
+   "license_metadata": "MIT (Copyright (c) 2023 Aero_); original authors retained",
+   "verdict": "licence-declared",
+   "evidence": "MIT License (Copyright (c) 2023 Aero_, LICENSE at ab043ba5ad)",
+   "maintainer_decision": "keep published (December 2026 unified catalogue enrichment; origin-only in v2 for unhosted verdicts)"
+  },
+  {
+   "id": "artemisrpcs3_202612",
+   "name": "Artemis Patch Collection RPCS3 (Dec 2026 delta)",
+   "url": "https://github.com/chidreams/Artemis-Patch-Collection-RPCS3",
+   "revision": "fd267a65759a2f1dcae31e362d318de7a6e16594",
+   "programs": 16,
+   "license_metadata": "MIT (Copyright (c) 2023 chidreams); original hacker attribution retained",
+   "verdict": "licence-declared",
+   "evidence": "MIT License (Copyright (c) 2023 chidreams, LICENSE at fd267a65759a)",
+   "maintainer_decision": "keep published (December 2026 unified catalogue enrichment; origin-only in v2 for unhosted verdicts)"
+  },
+  {
+   "id": "usrcheat_mkds_202612",
+   "name": "real-F-00 Mario Kart DS usrcheat additions",
+   "url": "https://github.com/real-F-00/usrcheat-mkds",
+   "revision": "c0f4b13d9982add3e155ba99cd9cbeb9ab933f59",
+   "programs": 14,
+   "license_metadata": "Unlicense (real-F-00); original DeadSkullzJr credits retained",
+   "verdict": "licence-declared",
+   "evidence": "Unlicense (LICENSE in real-F-00/usrcheat-mkds at c0f4b13d99); delta programs for Mario Kart DS beyond DeadSkullzJr baseline",
+   "maintainer_decision": "keep published (December 2026 unified catalogue enrichment; origin-only in v2 for unhosted verdicts)"
+  },
+  {
+   "id": "artemis_static_202612",
+   "name": "ArtemisPS3 complete static PPU programs (Dec 2026 delta)",
+   "url": "https://github.com/bucanero/ArtemisPS3/tree/da8d1e31fda8611cdfb3dd0f634bc898b04abd46/docs/codes",
+   "revision": "da8d1e31fda8611cdfb3dd0f634bc898b04abd46",
+   "programs": 5,
+   "license_metadata": "MIT repository licence (bucanero/ArtemisPS3); original authors retain rights",
+   "verdict": "compiler-licence",
+   "evidence": "MIT licence of bucanero/ArtemisPS3 repository at da8d1e31fda8 (same basis as artemis_static478)",
+   "maintainer_decision": "keep published (December 2026 unified catalogue enrichment; origin-only in v2 for unhosted verdicts)"
+  },
+  {
+   "id": "cwcheat_202612",
+   "name": "CWCheat Database Plus (Dec 2026 delta)",
+   "url": "https://github.com/Saramagrean/CWCheat-Database-Plus-",
+   "revision": "c8578fc0097b25f8c0b47e86f3a88176d9a96240",
+   "programs": 4059,
+   "license_metadata": "Unspecified; preserve original author rights and source notices",
+   "verdict": "no-licence-evidence",
+   "evidence": "No licence in Saramagrean/CWCheat-Database-Plus- at c8578fc0097b (2026-12-16); published by origin recipe only in v2 (zero hosted code)",
+   "maintainer_decision": "keep published (December 2026 unified catalogue enrichment; origin-only in v2 for unhosted verdicts)"
+  },
+  {
+   "id": "mister_202612",
+   "name": "MiSTer Cheats (Dec 2026 delta)",
+   "url": "https://github.com/MiSTer-devel/Cheats_MiSTer",
+   "revision": "ba9d34130bbd63b0f550aedd740ae42c3db51312",
+   "programs": 331,
+   "license_metadata": "Unspecified; preserve original author rights and source notices",
+   "verdict": "no-licence-evidence",
+   "evidence": "No licence in MiSTer-devel/Cheats_MiSTer at ba9d34130bbd (2026-12-21); published by origin recipe only in v2 (zero hosted code)",
+   "maintainer_decision": "keep published (December 2026 unified catalogue enrichment; origin-only in v2 for unhosted verdicts)"
+  },
+  {
+   "id": "tlin_psp43_202612",
+   "name": "PPSSPP 4:3 Ratio & CWCheat Supplement (TLin-Y)",
+   "url": "https://github.com/TLin-Y/ppsspp-cheat-db-4-3-ratio-patch",
+   "revision": "d17212607d3a4c1c9b73d23944872145e3c3c923",
+   "programs": 108,
+   "license_metadata": "Unspecified; preserve original author rights and source notices",
+   "verdict": "no-licence-evidence",
+   "evidence": "No licence in TLin-Y/ppsspp-cheat-db-4-3-ratio-patch at d17212607d (2026-08-18); published by origin recipe only in v2 (zero hosted code)",
+   "maintainer_decision": "keep published (December 2026 unified catalogue enrichment; origin-only in v2 for unhosted verdicts)"
+  },
+  {
+   "id": "fbneo_202612",
+   "name": "FBNeo cheats (Dec 2026 delta)",
+   "url": "https://github.com/finalburnneo/FBNeo-cheats",
+   "revision": "c72c882746580b38d8e93da27bbc41999024c08f",
+   "programs": 28,
+   "license_metadata": "Unspecified; preserve original author rights and source notices",
+   "verdict": "conditional-permission",
+   "evidence": "FBNeo-cheats at c72c88274658 (2026-10-20), same conditional permission as fbneo; published by origin recipe only in v2 (zero hosted code)",
+   "maintainer_decision": "keep published (December 2026 unified catalogue enrichment; origin-only in v2 for unhosted verdicts)"
+  },
+  {
+   "id": "weed_sheet_202612",
+   "name": "Weed Sheet — Sly Cooper (Dec 2026 delta)",
+   "url": "https://github.com/zzamizz/weed-sheet",
+   "revision": "f86cd3025c0e58d0649cbea81a73d10222484b2b",
+   "programs": 9,
+   "license_metadata": "Unspecified; preserve original author rights and source notices",
+   "verdict": "no-licence-evidence",
+   "evidence": "No licence in zzamizz/weed-sheet at f86cd3025c0e (2026-12-10); published by origin recipe only in v2 (zero hosted code)",
+   "maintainer_decision": "keep published (December 2026 unified catalogue enrichment; origin-only in v2 for unhosted verdicts)"
+  },
+  {
+   "id": "duckstation_202612",
+   "name": "DuckStation chtdb (Dec 2026 delta)",
+   "url": "https://github.com/duckstation/chtdb",
+   "revision": "9e5b52552f85520a7bbf5a79757b981109859d65",
+   "programs": 2,
+   "license_metadata": "Scripts MIT; cheat-code rights remain with original authors (upstream LICENSE)",
+   "verdict": "tooling-licence-only",
+   "evidence": "Scripts MIT; cheat-code rights remain with original authors (duckstation/chtdb at 9e5b52552f85, 2026-12-20); published by origin recipe only in v2",
+   "maintainer_decision": "keep published (December 2026 unified catalogue enrichment; origin-only in v2 for unhosted verdicts)"
   }
  ],
  "decision_pending": null,

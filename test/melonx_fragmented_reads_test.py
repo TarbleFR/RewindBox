@@ -107,9 +107,64 @@ CORE667 = ('adapt_buffer_array_barriers', 'adapt_hogwarts_precise_math', 'adapt_
            # Core 715: extra array sets kept bound (DescriptorSetUpdater.cs); array references by delta (TextureArray.cs).
            'adapt_extra_set_binds', 'adapt_array_reference_deltas',
            # Core 717: a worker's libraries published to main (PipelineCacheManager.cs, PipelineState.cs).
-           'adapt_worker_library_share')
+           'adapt_worker_library_share',
+           # Core 743: submissions by cause and host syncs by site (SyncManager.cs, AutoFlushCounter.cs, StagingBuffer.cs and
+           # HelperShader.cs join the composition); the build journal without the main load wait (PipelineState.cs).
+           'adapt_submit_causes', 'adapt_build_journal_load_wait',
+           # Core 745: Hogwarts' paced strict host syncs (GpuContext.cs, AutoFlushCounter.cs); programs of one code share
+           # their pipelines (ShaderCollection.cs).
+           'adapt_paced_strict_syncs', 'adapt_sibling_pipelines',
+           # Core 745: a bound texture array walks its textures when one needs it (Texture.cs, TextureBindingsArrayCache.cs).
+           'adapt_array_sync_epochs')
 COMPOSED = sorted(set(COMPOSED) | {name for module in CORE667 for name in __import__(module).BASELINE
                                    if name.startswith('src/Ryujinx.Graphics.')})
+# IPA 736, second lot: adapt_partition_snapshot changes how the host-tracked memory manager this probe drives finds a
+# partition (AddressSpacePartitioned.cs, Ryujinx.Cpu): the file joins the composition, the build and the receipt.
+from adapt_partition_snapshot import SPACE as PARTITIONED  # noqa: E402
+COMPOSED = sorted(set(COMPOSED) | {PARTITIONED})
+# IPA 736, third lot: adapt_fence_status's two Vulkan files (FenceHolder.cs, MultiFenceHolder.cs) join the composition,
+# so the final Vulkan build binds them.
+from adapt_fence_status import BASELINE as FENCE_STATUS  # noqa: E402
+COMPOSED = sorted(set(COMPOSED) | set(FENCE_STATUS))
+# IPA 740 lot: adapt_command_buffer_ownership's two Vulkan files (Auto.cs, CommandBufferPool.cs) join the composition,
+# so the final Vulkan build binds them.
+from adapt_command_buffer_ownership import BASELINE as COMMAND_BUFFER_OWNERSHIP  # noqa: E402
+COMPOSED = sorted(set(COMPOSED) | set(COMMAND_BUFFER_OWNERSHIP))
+# Next lot: adapt_private_span_snapshot changes how the host-tracked memory manager this probe drives finds a private
+# mapping inside a partition (AddressSpacePartition.cs, Ryujinx.Cpu, new to the production scope): the file joins the
+# composition, the build and the receipt, and section 6b of the probe drives it across partitions.
+from adapt_private_span_snapshot import BASELINE as PRIVATE_SPANS  # noqa: E402
+COMPOSED = sorted(set(COMPOSED) | set(PRIVATE_SPANS))
+# Lot after IPA 748-751 (plan 748 rank 16): adapt_private_span_lazy rebuilds those spans at the first lookup after an
+# Update instead of in every Update (the same file, composed through ORDER); section 6b of the probe executes it.
+from adapt_private_span_lazy import BASELINE as LAZY_PRIVATE_SPANS  # noqa: E402
+COMPOSED = sorted(set(COMPOSED) | set(LAZY_PRIVATE_SPANS))
+# Next lot: adapt_queued_3d_syncpoints' files (SemaphoreUpdater.cs is new to the production scope) join the composition,
+# so the final GPU build binds them.
+from adapt_queued_3d_syncpoints import BASELINE as QUEUED_3D  # noqa: E402
+COMPOSED = sorted(set(COMPOSED) | set(QUEUED_3D))
+# After IPA 771: adapt_shader_load_binary_release's files join the composition (ParallelDiskCacheLoader.cs is new to the
+# production scope; DiskCacheHostStorage.cs is composed already), so the final GPU build binds them.
+from adapt_shader_load_binary_release import BASELINE as SHADER_LOAD_RELEASE  # noqa: E402
+from adapt_streaming_memory import BASELINE as STREAMING_MEMORY, MEMORY as LIBRARY_MEMORY  # noqa: E402
+from adapt_buffer_mirror_windows import BASELINE as BUFFER_MIRRORS  # noqa: E402
+from adapt_cached_shader_stages import BASELINE as CACHED_STAGES
+from adapt_descriptor_pool_lifetime import MANAGER as DESCRIPTOR_POOL_MANAGER  # noqa: E402
+COMPOSED = sorted(set(COMPOSED) | set(CACHED_STAGES) | {DESCRIPTOR_POOL_MANAGER} | set(BUFFER_MIRRORS) | set(SHADER_LOAD_RELEASE) | (set(STREAMING_MEMORY) - {LIBRARY_MEMORY}))
+COMPOSED = sorted(set(COMPOSED) | {'src/Ryujinx.Graphics.Vulkan/BufferManager.cs'})
+from adapt_fifo_channel_retirement import BASELINE as FIFO_RETIREMENT, NV_CHANNEL  # noqa: E402
+from adapt_hogwarts_steady_render import BASELINE as HOGWARTS_RENDER  # noqa: E402
+from adapt_hogwarts_pipeline_replay import BASELINE as HOGWARTS_REPLAY  # noqa: E402
+COMPOSED = sorted(set(COMPOSED) | (set(FIFO_RETIREMENT) - {NV_CHANNEL}) | set(HOGWARTS_RENDER) | set(HOGWARTS_REPLAY))
+# After IPA 821: adapt_shader_code_table_load's four table files join the composition (its loader file is composed
+# already), so the final GPU build binds them.
+from adapt_shader_code_table_load import BASELINE as SHADER_CODE_TABLES  # noqa: E402
+COMPOSED = sorted(set(COMPOSED) | set(SHADER_CODE_TABLES))
+# Second lot after IPA 821: the JIT arena's three files of the GPU closure (Ryujinx.Cpu, Ryujinx.Memory) and the disk
+# cache's guest storage join the composition, so the final GPU build binds them. EmbeddedRuntime.cs is Ryujinx.Library's.
+from adapt_jit_arena_usage_journal import BASELINE as JIT_ARENA_USAGE  # noqa: E402
+from adapt_shader_cache_parallel_read import BASELINE as SHADER_CACHE_READ  # noqa: E402
+COMPOSED = sorted(set(COMPOSED) | {name for name in JIT_ARENA_USAGE if not name.startswith('src/Ryujinx.Library/')} | set(SHADER_CACHE_READ))
 # Production files the candidate build compiles and this receipt binds (the region type is unchanged). Library.cs
 # (Ryujinx.Library) is outside the GPU assembly closure: it is composed and bound here, compiled by NativeAOT.
 COMPILED = sorted((set(COMPOSED) - {DMA_LIBRARY}) | {'src/Ryujinx.Graphics.Gpu/Memory/ReadOnlyRegion.cs'})
@@ -141,6 +196,22 @@ INPUTS = ['test/melonx_fragmented_reads_test.py', 'test/melonx_fragmented_reads/
           'build-utils/melonx/adapt_moltenvk_stage_ordering.py',
           'build-utils/melonx/adapt_buffer_array_barriers.py', 'build-utils/melonx/adapt_hogwarts_precise_math.py',
           'build-utils/melonx/adapt_shader_save_journal.py', 'build-utils/melonx/adapt_nan_scrub.py', 'build-utils/melonx/adapt_main_cache_checkpoint.py', 'build-utils/melonx/adapt_checkpoint_side_cache.py', 'build-utils/melonx/adapt_evicted_buffer_recreate.py', 'build-utils/melonx/adapt_audio_start_deferred.py', 'build-utils/melonx/adapt_pipeline_cache_room.py', 'build-utils/melonx/adapt_pipeline_cache_persist.py', 'build-utils/melonx/adapt_pipeline_build_journal.py', 'build-utils/melonx/adapt_pipeline_cache_growth.py', 'build-utils/melonx/adapt_occupied_readback_buffers.py', 'build-utils/melonx/adapt_async_regenerated_targets.py', 'build-utils/melonx/adapt_released_texture_flush.py', 'build-utils/melonx/adapt_pipeline_failure_identity.py', 'build-utils/melonx/adapt_worker_main_cache_lookup.py', 'build-utils/melonx/adapt_compute_switch_bindings.py', 'build-utils/melonx/adapt_bgc_keepalive.py', 'build-utils/melonx/adapt_array_delta_invalidated.py', 'build-utils/melonx/adapt_pipeline_cache_background.py', 'build-utils/melonx/adapt_sync_wait_attribution.py', 'build-utils/melonx/adapt_synced_buffer_reads.py', 'build-utils/melonx/adapt_layout_used_types.py', 'build-utils/melonx/adapt_same_program_descriptors.py', 'build-utils/melonx/adapt_retention_chain.py', 'build-utils/melonx/adapt_short_cache_reuse.py', 'build-utils/melonx/adapt_pipeline_variant_replay.py', 'build-utils/melonx/adapt_pipeline_snapshot_retire.py', 'build-utils/melonx/adapt_extra_set_binds.py', 'build-utils/melonx/adapt_array_reference_deltas.py', 'build-utils/melonx/adapt_worker_library_share.py',
+          'build-utils/melonx/adapt_partition_snapshot.py', 'build-utils/melonx/adapt_fence_status.py',
+          'build-utils/melonx/adapt_command_buffer_ownership.py',
+          # Next lot: applied last, in ORDER, on the composed GpuContext.cs, AddressSpacePartition.cs, PipelineFull.cs,
+          # BufferCache.cs and the queued 3D syncpoint files.
+          'build-utils/melonx/adapt_texture_play_clock.py', 'build-utils/melonx/adapt_private_span_snapshot.py',
+          'build-utils/melonx/adapt_query_prereset.py', 'build-utils/melonx/adapt_merged_buffer_order.py',
+          'build-utils/melonx/adapt_queued_3d_syncpoints.py',
+          # IPA 740 compute freeze: applied in ORDER, on the composed ShaderCollection.cs and BackgroundCompilationScheduler.cs.
+          'build-utils/melonx/adapt_compute_warmup_demand.py',
+          # Variant journal lot: applied last, in ORDER, on the composed PipelineCacheManager.cs, ShaderCollection.cs and
+          # PipelineBase.cs (composed already through adapt_pipeline_variant_replay).
+          'build-utils/melonx/adapt_variant_journal_room.py', 'build-utils/melonx/adapt_queued_variant_record.py',
+          # Lot after IPA 748-751: applied in ORDER on the composed AddressSpacePartition.cs.
+          'build-utils/melonx/adapt_private_span_lazy.py',
+          'build-utils/melonx/adapt_fifo_channel_retirement.py', 'build-utils/melonx/adapt_hogwarts_steady_render.py',
+          'build-utils/melonx/adapt_hogwarts_pipeline_replay.py',
           'test/melonx_adapter_control.py', 'native/melonx/EmbeddedPerformanceDiagnostics.cs']
 # One fragment of a real anchor per adapted file; altering it must stop the whole adapter.
 DRIFT = {
@@ -348,6 +419,40 @@ if private['supported']:
         check(after['privatePartitions']['crossingUploadAllocated'] < 1024, 'partition-crossing upload copy not removed')
     check(after['privatePartitions']['crossingSnapshotAllocated'] <= private['crossingSnapshotAllocated'] + 64,
           'partition-crossing snapshot got more expensive')
+# Next lot (adapt_private_span_snapshot): private mappings mapped, unmapped and mapped again across a partition boundary
+# (probe section 6b). Both builds read back the bytes written at each page's last mapping and give the same lookups; the
+# candidate's lookups through its published spans equal its locked walk (checked inside the probe, counted here).
+remaps = before['privateRemaps']
+check(remaps['supported'] == after['privateRemaps']['supported'], 'private remap support differs')
+if remaps['supported']:
+    shared = {key: after['privateRemaps'][key] for key in remaps}
+    check(remaps == shared, 'private remap bytes or lookups changed: ' + json.dumps(dict(control=remaps, candidate=shared)))
+    check(remaps['updates'] == 64 and remaps['lookups'] > 0 and remaps['readRanges'] > 0 and remaps['crossingReads'] > 0 and
+          remaps['modelMatches'] is True, 'private remap scenario not exercised: ' + json.dumps(remaps))
+    check(after['privateRemaps']['snapshotComparisons'] > 0 and after['privateRemaps']['partitionsCompared'] > 0,
+          'the candidate did not compare its published private spans with the locked walk')
+# Lot after IPA 748-751 (adapt_private_span_lazy, plan 748 rank 16): in the candidate, every Map and Unmap of the remap
+# rounds left the spans of the partitions it touched withdrawn (two Updates in a row included: no copy per Update), the
+# first lookup after them rebuilt spans that tile the partition, every locked lookup's rebuild equals the spans published
+# before it (whose lookups equal the locked walk), and lookups racing 4000 Updates on other threads read the stable pages
+# exactly, while every copy they published, compared by the writer between its Updates, equals the tree (the probe fails
+# on any that does not). The control (no snapshot) runs none of it.
+lazy = dict(executed=bool(remaps['supported']))
+if remaps['supported']:
+    final = after['privateRemaps']
+    lazy.update(withdrawnAfterEveryUpdate=final['lazyWithdrawnAfterUpdate'] >= remaps['updates'],
+                rebuiltByFirstLookup=final['lazyRebuiltAfterUpdate'] > 0,
+                rebuildsIdenticalToPublished=final['lazyRebuildComparisons'] == final['snapshotComparisons'] > 0,
+                concurrentStableReadsExact=final['concurrentStableReadsExact'] is True and final['concurrentReads'] > 0 and
+                final['concurrentUpdates'] == 4000,
+                concurrentPublicationsMatchTree=final['concurrentPublishedChecked'] > 0,
+                counts={key: final[key] for key in ('lazyWithdrawnAfterUpdate', 'lazyRebuiltAfterUpdate', 'lazyRebuiltByFirstLookup',
+                                                    'lazyPublishedAtCheckpoint', 'lazyRebuildComparisons', 'concurrentUpdates',
+                                                    'concurrentReads', 'concurrentLookups', 'concurrentLookupsAfterWithdrawal',
+                                                    'concurrentPublishedChecked')})
+    check(all(lazy[key] is True for key in ('withdrawnAfterEveryUpdate', 'rebuiltByFirstLookup', 'rebuildsIdenticalToPublished',
+                                            'concurrentStableReadsExact', 'concurrentPublicationsMatchTree')),
+          'lazy private spans not executed as required: ' + json.dumps(lazy))
 page = os.sysconf('SC_PAGESIZE')
 reproduced = before['privatePartitions'].get('crossingUploadAllocated', 0) >= 0x30000
 limits = ['managed Release build of the GPU and Vulkan assembly closures, not the NativeAOT library; no Apple timing, device memory or FPS claim']
@@ -355,12 +460,15 @@ if not reproduced:
     limits.append('the partition-crossing range was borrowed by both builds on this host (no copy in the control)')
 if not host_mapped['supported']:
     limits.append('MemoryManagerHostMapped not exercised: ' + host_mapped['reason'])
+if not remaps['supported']:
+    limits.append('private remaps not exercised: ' + remaps['reason'])
 report = dict(result='passed', checks=checks + before['checks'] + after['checks'], probeChecks=dict(control=before['checks'], candidate=after['checks']),
               compiledProjects=projects, preimages=preimages, postimages=postimages, compiledSourceInputs=compiled,
               finalPreparedSourceBound=bool(CANDIDATE), sourceKind='deliveredPreparedWithFinalCandidate' if CANDIDATE else 'deliveredPreparedComposed',
               control=before, candidate=after, inputs={name: sha(ROOT / name) for name in INPUTS},
               host=platform.system() + ' ' + platform.machine() + ' Release managed build', pageSize=page,
               privatePartitionCopyReproducedOnHost=reproduced, hostMappedChecked=host_mapped['supported'],
+              privateRemapsChecked=remaps['supported'], lazyPrivateSpans=lazy,
               physicalDeviceTested=False, fpsGainProven=False, limits=limits)
 args.report.parent.mkdir(parents=True, exist_ok=True)
 args.report.write_text(json.dumps(report, indent=2) + '\n')

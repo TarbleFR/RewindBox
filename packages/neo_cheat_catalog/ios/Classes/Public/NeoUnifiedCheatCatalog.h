@@ -37,6 +37,10 @@ typedef NSData *_Nullable (^NeoUnifiedCheatOriginResolver)(NSData *packJSON, NSE
 /// Snapshot installation_state: missing/partial/installing/complete. Counts
 /// reflect the one shared on-disk installation, including interrupted installs.
 - (void)loadWithCompletion:(void (^)(NSDictionary *_Nullable, NSError *_Nullable))completion;
+/// Validates [data] (JSON or gzip) and stores it atomically as the active
+/// manifest without triggering pack downloads or activating any cheats.
+- (void)applyManifestData:(NSData *)data
+               completion:(void (^)(NSDictionary *_Nullable, NSError *_Nullable))completion;
 /// Refreshes the index, then installs every eligible pack. At most two fetches
 /// are active. Good packs survive failures; another call retries missing ones.
 /// Progress: total_packs/completed_packs/failed_packs/total_bytes/completed_bytes.

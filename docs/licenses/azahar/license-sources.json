@@ -1,0 +1,102 @@
+{
+  "upstream": "https://github.com/azahar-emu/azahar",
+  "revision": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
+  "version": "2127.0-rc5",
+  "sourceArchive": {
+    "url": "https://github.com/azahar-emu/azahar/releases/download/2127.0-rc5/azahar-unified-source-2127.0-rc5.tar.xz",
+    "sha256": "09a441d9bae04c01143c393aaa3168231072bce65943cfd7b9c6565030479cb7",
+    "bytes": 43174580,
+    "root": "azahar-unified-source-2127.0-rc5"
+  },
+  "scope": "Selected upstream notices, including dependencies in the unified source archive. Paths are relative to the archive root. The build configuration determines which components are included.",
+  "files": [
+    {
+      "path": "LICENSE.txt",
+      "sha256": "52b66866c785f554207a4685d3d6f5f067938050f61c4cdc0a05b4bf20c6e037"
+    },
+    {
+      "path": "externals/boost/LICENSE_1_0.txt",
+      "sha256": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566"
+    },
+    {
+      "path": "externals/cryptopp/LICENSE",
+      "sha256": "5bb6b564ac9bb3663c0d76d18dea5a3bcd863476870a95dd3806068d65c3c4f0"
+    },
+    {
+      "path": "externals/dds-ktx/LICENSE",
+      "sha256": "70c7fbd0f0df984c63a1ae6497b961745eb06672b8108d77c82af3498bf59d20"
+    },
+    {
+      "path": "externals/dynarmic/LICENSE.txt",
+      "sha256": "14ef8e5ce8e564bbbe28bc7a306de80c786124de34955b2b4e868cb64bbe9faa"
+    },
+    {
+      "path": "externals/dynarmic/externals/fmt/LICENSE",
+      "sha256": "07580f2a3b35709ce703d523f447b242f6dfec7582a8c0df102c7fa2849375f8"
+    },
+    {
+      "path": "externals/dynarmic/externals/mcl/LICENSE",
+      "sha256": "63343a4ec1a8ae9a0183dafe2663c1ea5a95eb583c1447ec2e93c9c9f02817ee"
+    },
+    {
+      "path": "externals/dynarmic/externals/oaknut/LICENSE",
+      "sha256": "8b689195ab4141a20f92a525d1f268893a1e44d51adf2fb5b4caec8769a33dbd"
+    },
+    {
+      "path": "externals/dynarmic/externals/robin-map/LICENSE",
+      "sha256": "11f2c685ba565a31aef1219f63a7a8845602c97bff70016b9e3278dfe51a2ec5"
+    },
+    {
+      "path": "externals/enet/LICENSE",
+      "sha256": "a29cd246638974da7c6edf423a0a69d4a6f7d759940b7cfa9a2bc3442ac3834c"
+    },
+    {
+      "path": "externals/faad2/faad2/COPYING",
+      "sha256": "d3baf3a54943cf12a994c85867a18dec84f810901b2f2878ddfd77efcc3c150f"
+    },
+    {
+      "path": "externals/fmt/LICENSE",
+      "sha256": "07580f2a3b35709ce703d523f447b242f6dfec7582a8c0df102c7fa2849375f8"
+    },
+    {
+      "path": "externals/inih/inih/LICENSE.txt",
+      "sha256": "9ae3b39e83e9158e44b67733baa3bb2d84e80efdcfb14a5820210a42c7abdf7f"
+    },
+    {
+      "path": "externals/libyuv/LICENSE",
+      "sha256": "2b2cc1180c7e6988328ad2033b04b80117419db9c4c584918bbb3cfec7e9364f"
+    },
+    {
+      "path": "externals/microtar/LICENSE",
+      "sha256": "235ac8c3e43c67ced4a89fad8af65dc9f92a7627e5ce3e0016627b7505ead0ae"
+    },
+    {
+      "path": "externals/nihstro/license.txt",
+      "sha256": "27506f579df456adae7c4cab1264c99c895177fa1c7aa9743ab1f3bf77a66ff5"
+    },
+    {
+      "path": "externals/oaknut/LICENSE",
+      "sha256": "8b689195ab4141a20f92a525d1f268893a1e44d51adf2fb5b4caec8769a33dbd"
+    },
+    {
+      "path": "externals/soundtouch/COPYING.TXT",
+      "sha256": "84c6d82dc7de80f5b73f231edfd3ddc5b53513908117452bfa37ea36bb4b7e0a"
+    },
+    {
+      "path": "externals/teakra/LICENSE",
+      "sha256": "84ac887a2ae105eacfb5aeb1921502ef91e0bd230bb2e6de3e8507f79177adf5"
+    },
+    {
+      "path": "externals/xxHash/LICENSE",
+      "sha256": "6ffedbc0f7878612d2b23589f1ff2ab15633e1df7963a5d9fc750ec5500c7e7a"
+    },
+    {
+      "path": "externals/zstd/COPYING",
+      "sha256": "f9c375a1be4a41f7b70301dd83c91cb89e41567478859b77eef375a52d782505"
+    },
+    {
+      "path": "externals/zstd/LICENSE",
+      "sha256": "7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8"
+    }
+  ]
+}

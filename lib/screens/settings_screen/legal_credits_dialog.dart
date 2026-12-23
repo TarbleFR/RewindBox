@@ -31,8 +31,8 @@ class LegalCreditsDialog {
     ),
     _LegalEntry(
       'Dolphin / DolphiniOS',
-      'Dolphin Emulator, OatmealDome and contributors',
-      'GPL-2.0-or-later for most Dolphin code; per-file SPDX applies',
+      'Dolphin Emulator, OatmealDome and Provenance-Emu/iCube (Joseph Mattiello et al.) contributors',
+      'GPL-2.0-or-later for most Dolphin & iCube CIR code; per-file SPDX applies',
       'https://github.com/OatmealDome/dolphin-ios',
       'assets/legal/Dolphin-COPYING.txt',
     ),
@@ -51,11 +51,123 @@ class LegalCreditsDialog {
       'assets/legal/ARMSX2-GPL-3.0.txt',
     ),
     _LegalEntry(
-      'MeloNX / Ryujinx / LibHac',
+      'RSwitch — based on MeloNX / Ryujinx / LibHac',
       'MeloNX, Ryujinx, LibHac and Melo-Controller contributors',
       'Upstream MIT notice and GPLv3 README declaration preserved; component licenses apply',
       'https://starforgejo.dev/projects/MeloNX',
       'assets/legal/melonx/MeloNX-Ryujinx-LICENSE.txt',
+    ),
+    _LegalEntry(
+      'ZstdSharp / Zstandard',
+      'Oleg Stepanischev and the Zstandard contributors',
+      'MIT and BSD-3-Clause',
+      'https://github.com/oleg-st/ZstdSharp',
+      'assets/legal/melonx/ZstdSharp-LICENSE.txt',
+    ),
+    _LegalEntry(
+      'XeniOS (Xenia for iOS)',
+      'Ben Vanik, the Xenia project and XeniOS contributors',
+      'BSD-3-Clause; component notices in Legal/XeniOS',
+      'https://github.com/xenios-jp/XeniOS',
+      'assets/legal/XeniOS-BSD-3-Clause.txt',
+    ),
+    _LegalEntry(
+      'DXBC checksum (AMD), in XeniOS',
+      'Advanced Micro Devices, Inc.; adapted by Xenia; derived from the RSA Data Security, Inc. MD5 Message Digest Algorithm',
+      'MIT (AMD); RSA Data Security MD5 notice',
+      'https://github.com/GPUOpen-Archive/common-src-ShaderUtils',
+      'assets/legal/XeniOS-DXBC-notices.txt',
+    ),
+    _LegalEntry(
+      'XeniOS dependency acknowledgements',
+      'XeniOS contributors and the authors named in the acknowledgements',
+      'Includes spirv2air (since XeniOS 2.3.5; pinned 2.4.1). Component licenses apply.',
+      'https://github.com/xenios-jp/XeniOS',
+      'assets/legal/xenios/XeniOS-Acknowledgements.json',
+    ),
+    _LegalEntry(
+      'Apple Metal Shader Converter (XeniOS through 2.3.2)',
+      'Apple Inc.',
+      'Apple software license agreement EA1844; headers Apache-2.0; Apple acknowledgements',
+      'https://developer.apple.com/metal/shader-converter/',
+      'assets/legal/Apple-Metal-Shader-Converter-NOTICES.txt',
+    ),
+    _LegalEntry(
+      'S2Arm (Switch 2, experimental)',
+      'S2Arm contributors; .NET runtime and listed third parties',
+      'Apache-2.0 with NOTICE; component notices in Legal/S2Arm',
+      'https://github.com/jhaizhou-ops/S2Arm',
+      'assets/legal/engines/S2Arm-NOTICE-AND-LICENSE.txt',
+    ),
+    _LegalEntry(
+      'Azahar Metal Native Core (Nintendo 3DS)',
+      'Citra / Azahar Emulator Project contributors and RewindBox Metal backend',
+      'GPL-3.0-or-later',
+      'https://github.com/azahar-emu/azahar',
+      'assets/legal/azahar_metal/LICENSE.txt',
+    ),
+    _LegalEntry(
+      'Beetle Metal Native Core (PlayStation)',
+      'Mednafen / Beetle PSX, Lightrec, GNU Lightning, SMAA (MIT), AMD FSR 1 / CAS (MIT), and RewindBox Metal 4 backend',
+      'GPL-3.0-or-later',
+      'https://github.com/libretro/beetle-psx-libretro',
+      'assets/legal/beetle_metal/LICENSE.txt',
+    ),
+    _LegalEntry(
+      'DeSmuME Metal Native Core (Nintendo DS)',
+      'DeSmuME contributors (libretro/desmume, TASEmulators/desmume AArch64 JIT) and RewindBox Metal 4 backend',
+      'GPL-2.0-or-later / GPL-3.0-or-later',
+      'https://github.com/libretro/desmume',
+      'assets/legal/desmume_metal/LICENSE.txt',
+    ),
+    _LegalEntry(
+      'RewindBox modifications to the engines',
+      'TarbleFR; changes made from August 2026',
+      'Notice of modified engines, revisions and change locations',
+      'https://github.com/TarbleFR/RewindBox',
+      'assets/legal/RewindBox-MODIFICATIONS.md',
+    ),
+    _LegalEntry(
+      'FFmpeg (in RPCS3, RSwitch and XeniOS)',
+      'FFmpeg developers',
+      'LGPL-2.1-or-later; GPL where configured, per engine',
+      'https://ffmpeg.org/legal.html',
+      'assets/legal/engines/RPCS3-FFmpeg-LICENSE-md.txt',
+    ),
+    _LegalEntry(
+      'SDL3 (in RSwitch and XeniOS)',
+      'Sam Lantinga and SDL contributors',
+      'zlib',
+      'https://github.com/libsdl-org/SDL',
+      'assets/legal/melonx/SDL3-COPYING.txt',
+    ),
+    _LegalEntry(
+      'MoltenVK',
+      'The Brenwill Workshop Ltd. and MoltenVK contributors',
+      'Apache-2.0',
+      'https://github.com/KhronosGroup/MoltenVK',
+      'assets/legal/libretro/MoltenVK-LICENSE',
+    ),
+    _LegalEntry(
+      'librashader (in ARMSX2)',
+      'librashader contributors (SnowflakePowered)',
+      'MPL-2.0 or GPL-3.0',
+      'https://github.com/SnowflakePowered/librashader',
+      'assets/legal/engines/librashader-LICENSE.md',
+    ),
+    _LegalEntry(
+      'rcheevos (RetroAchievements)',
+      'RetroAchievements and rcheevos contributors',
+      'MIT',
+      'https://github.com/RetroAchievements/rcheevos',
+      'assets/legal/libretro/rcheevos-LICENSE.txt',
+    ),
+    _LegalEntry(
+      'libchdr, Zstandard, LZMA SDK (RetroAchievements disc reader)',
+      'Romain Tisserand; Meta Platforms, Inc.; Igor Pavlov',
+      'BSD-3-Clause · BSD · public domain',
+      'https://github.com/rtissera/libchdr',
+      'assets/legal/libretro/RA-disc-reader-NOTICES.txt',
     ),
     _LegalEntry(
       'Melo-Controller',
@@ -89,7 +201,7 @@ class LegalCreditsDialog {
       'NeoStation Assets',
       'NeoStation asset contributors; runtime-downloaded System Art catalog',
       'CC BY-NC-SA 4.0 for original creative assets; trademarks remain separate',
-      'https://github.com/misobadev/neostation-assets',
+      'https://github.com/TarbleFR/RewindBox/blob/Claude/assets/legal/NeoStation-Assets-CC-BY-NC-SA-4.0.txt',
       'assets/legal/NeoStation-Assets-CC-BY-NC-SA-4.0.txt',
     ),
     _LegalEntry(
@@ -102,7 +214,7 @@ class LegalCreditsDialog {
     _LegalEntry(
       'Canvas (ES-DE) System Art',
       'Canvas-Capsule custom edition by zenandiko; original Canvas theme by Siddy212',
-      'External on-demand artwork; upstream terms: personal, non-commercial use',
+      'External artwork. See the attribution record for conflicting upstream terms.',
       'https://github.com/zenandiko/canvas-es-de',
       'assets/legal/Canvas-ES-DE-ATTRIBUTION.md',
     ),
@@ -142,6 +254,18 @@ class LegalCreditsDialog {
       'https://github.com/azahar-emu/azahar',
       'assets/legal/libretro/azahar-LICENSE.txt',
     ),
+    _LegalEntry(
+      'libretro-database (No-Intro & Redump)',
+      'libretro, No-Intro and Redump contributors; game identification rules (serials, titles, checksums)',
+      'CC BY-SA 4.0',
+      'https://github.com/libretro/libretro-database',
+    ),
+    _LegalEntry(
+      'ScreenScraper',
+      'ScreenScraper community; on-device metadata, media and original physical support (support-2D) scans via user credentials',
+      'Data CC BY-NC-SA 4.0; images remain copyright of original owners (on-device download only)',
+      'https://www.screenscraper.fr',
+    ),
   ];
 
   static Future<void> show(BuildContext context) {
@@ -171,11 +295,22 @@ class LegalCreditsDialog {
                 Flexible(
                   child: ListView.separated(
                     shrinkWrap: true,
-                    itemCount: _entries.length,
+                    // The free-software, trademark and no-content notice
+                    // scrolls with the entries (a phone has no room above).
+                    itemCount: _entries.length + 1,
                     separatorBuilder: (context, index) =>
                         const Divider(height: 1),
                     itemBuilder: (context, index) {
-                      final entry = _entries[index];
+                      if (index == 0) {
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          child: Text(
+                            LegalCreditsLocale.disclaimer(context),
+                            style: theme.textTheme.bodySmall,
+                          ),
+                        );
+                      }
+                      final entry = _entries[index - 1];
                       return ListTile(
                         contentPadding: EdgeInsets.zero,
                         title: Text(
@@ -262,8 +397,10 @@ class LegalCreditsDialog {
             child: SingleChildScrollView(
               child: SelectableText(
                 contents,
-                style: Theme.of(documentContext).textTheme.bodySmall
-                    ?.copyWith(fontFamily: 'monospace', height: 1.35),
+                style: Theme.of(documentContext).textTheme.bodySmall?.copyWith(
+                  fontFamily: 'monospace',
+                  height: 1.35,
+                ),
               ),
             ),
           ),

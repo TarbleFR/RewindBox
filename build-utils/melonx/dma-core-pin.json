@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "9d81daa26d6dcee32c2357a87f20be7a1fd2b3c1",
-  "run": 42839257625,
-  "job": 129909745309,
+  "source": "4d3b43516875594d099e0b76d71a8ad4eb1e64fa",
+  "run": 51177157920,
+  "job": 158061863140,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 13779212424,
-  "name": "MeloNX-engine-9d81daa26d6dcee32c2357a87f20be7a1fd2b3c1",
-  "bytes": 100416331,
-  "sha256": "410dca88ee71d20912565811f467a8809cc644a61ce4bcc7ad53906399d1980d",
-  "expiresAt": "2026-11-24T15:45:56Z",
+  "artifact": 17599327087,
+  "name": "MeloNX-engine-4d3b43516875594d099e0b76d71a8ad4eb1e64fa",
+  "bytes": 105528850,
+  "sha256": "bedaad35fd1c68c60818374f6b83006eb65191bb9142b1f3e4abe0c0f4e1b19a",
+  "expiresAt": "2027-03-22T21:41:36Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "c6fa1cc67bcf9519af5ab9f98d583bb8798afeaf2c729d99abddea60b9ce551d",
-      "bytes": 38423432
+      "sha256": "2159634b69727c7804d50936676f78d66e1c115ffc9f54de69e9164ccfc37d9f",
+      "bytes": 42958576
     },
     "iossimulator-arm64": {
-      "sha256": "8962b581286ff4d6bfec8e26eebc6c0876a0c4b73ac375e262825e8f66ed58cd",
-      "bytes": 38740232
+      "sha256": "e2923a69916d3fe386e08032f24929454e5e007169f7aca7cd93e9b63c573e81",
+      "bytes": 43210248
     }
   },
   "identities": {
-    "ios-arm64": "5ac5a5789315d668ccd4bd01ce1a02c296f4069d7e3bb6edd9efd2c751091abe",
-    "iossimulator-arm64": "8fff8bfb2753d39b1ef2e8858bcec57ab12a02f4e0f11acbee3ee8bc10b5dcc2"
+    "ios-arm64": "6be661ca17e66363adb56ab819f06c3b127ba3a7402472fd58077de3f98dba61",
+    "iossimulator-arm64": "734acd6e9aa34e30d551943c40db21ddf84d986803068908bd4921d4567b4a54"
   },
-  "contractSha256": "29e58115784a96182d0a39b9f68f05a6e48d23ac79b6476a2b08d1322ce03fcf",
-  "resultSha256": "113ef8b58a480847a36eaa98ada7e77bab822efd0cacbf8a67ce37a114b83233",
-  "packagedFingerprint": "b1584100bca4a960f44a25640b00177c3f04c2a38f7a4e46cf87df88ee0db37c",
+  "contractSha256": "ea41b4e6d99de1219eff37be0fe74118c0beb2d932eba4b4fae9e0ffa41565ab",
+  "resultSha256": "1f5926a782804d6f94cd116cfbf32816b8d97a0160317ab230fc4faeb6a5c76e",
+  "packagedFingerprint": "d97af98c9ba9077dca81c7399cdfe8f7b0efea1d166eb7d78fc28fd154f944b6",
   "replaces": {
-    "source": "b179a080a42ec51ecf1ea62842023686e8696f7f",
-    "run": 42787755406,
-    "artifact": 13753428009,
-    "packagedFingerprint": "1336c87be43b416894691e4a0fa3fabbe44f8f8477f0856e20ee6b4d4ad9f38a",
-    "reason": "MeloNX lot 9 for IPA 722 (handoff of session 012mUASkkFGHaPcEUx9dsp8q, 10 Nov): Core 721 = Core 719 + adapt_pipeline_cache_mapped_data (the main pipeline cache snapshot is created with the RewindBox MoltenVK structure that references its compressed MSL in the read-only mapped file instead of copying it, kept mapped until main is destroyed; Hogwarts: 790 MiB copied for the session before) and the engine symbol map kept beside the unchanged binary. Needs MoltenVK 6f65b2a6 (pinned with it). Replaces Core 719 of IPAs 720 and 721. 77 fresh Apple gates; not run on an iPhone; no FPS claim."
+    "source": "aea79a1667063087d871f9dd98a346b546aa7bb3",
+    "run": 51140514010,
+    "artifact": 17582584402,
+    "packagedFingerprint": "0091d61fd29989102578c3dd707853c4166cbc4b612074d65bd19549eb9d6595",
+    "reason": "Segment 64 physical iPhone audit (IPA 967 / aea79a166706, Hogwarts Legacy 0100F7E00C70E000, pid 33984, 3 MP4 clips): visuals 100% clean (0 black world, 0 black characters, 0 touch overlay with Xbox controller), 0 crash, thermal 0 (nominal) 100%, m4Fb=0, m4PFb=0, dropDraw=0, LOH compacted 347->69 MiB, heaps 64-67 (10.3 MiB slack), device 1,012-1,178 MiB. No regression to revert. Gameplay Pareto (18.38 FPS median, 53.63 ms frame time, NeoStation.MeloNX.Render hot thread): (1) DrawIndexed 1,466.8 ms/5s (peaks 1,922.5 ms/5s, 16.67 ms/frame) driven by Direct Tier-2 arg encoding verified=0 on A18 Pro iOS 26 because the init probe tested nil instead of two valid non-nil objects and used one all-or-nothing bool; (2) BufferSetData 366.7-571.6 ms/5s + m4Barriers 454.6/frame driven by isAlias==1 leaving sourceBufferOffset/Size=0 (poisoning merged BufferCache buffers as activeCmdAllDirty), global textureAliasCount==0 blocking idle shared CPU memcpy/dstNoQueueHazard and forcing dstMayAliasTexture on disjoint writes, and missing zero-autoreleasepool fast path for open pendingPreloadEnc4. Fixes: e01080c0b verifies Tier-2 direct encoding per kind (buf/tex/samp) with two distinct non-nil objects + 10 altDummyTex* + lazy setArgumentBuffer: on setBufferSizesArgId + Probe #52; 4d3b43516 tracks exact buffer-texture alias byte ranges (textureAliasRanges, ownsBufferAliasRef, DoesRangeOverlapTextureAliasLocked, TouchAliasSourceBufferLocked), unlocks idle shared memcpy/memmove + dstNoQueueHazard, adds pendingPreloadEnc4 zero-autoreleasepool fast path, tightens TrackM4ComputeSetResLocked isTexture= + Probe #53. Verified locally & CI: melonx_metal_rhi_contract_test.py (94 C-ABI), melonx_adapter_control_order_test.py (245), melonx_dma_core_contract_test.py (609/609), check_official_guard.py, MeloNX Metal RHI checks (run 51177157772: Direct Tier-2 arg encoding verified=1 buf=1 tex=1 samp=1 encLen=24, 53/53 probes incl. #52/#53, draws=50 dropDraw=0 compute=19), MeloNX embedded engine (run 51177157920: ios-arm64 42,958,576 B, iossimulator-arm64 43,210,248 B, ABI + 2/2 ARM64 simulator guest SVC sessions, artifact 17599327087, normalized packagedFingerprint d97af98c). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
   }
 }

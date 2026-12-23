@@ -173,6 +173,38 @@ static void Rpcs3RAEvent(const rc_client_event_t* event, rc_client_t* client) {
       });
       return;
     }
+    case RC_CLIENT_EVENT_ACHIEVEMENT_PROGRESS_INDICATOR_SHOW:
+    case RC_CLIENT_EVENT_ACHIEVEMENT_PROGRESS_INDICATOR_UPDATE: {
+      if (event->achievement == NULL) return;
+      if (![achievements->_configuration[@"notifications"] boolValue]) return;
+      NSString* measured = event->achievement->measured_progress[0] != '\0'
+          ? Rpcs3RAString(event->achievement->measured_progress)
+          : (event->achievement->measured_percent > 0.0f
+             ? [NSString stringWithFormat:@"%.0f%%", event->achievement->measured_percent] : @"");
+      if (measured.length == 0) return;
+      const NSUInteger achievementID = event->achievement->id;
+      NSString* title = Rpcs3RAString(event->achievement->title);
+      NSString* description = Rpcs3RAString(event->achievement->description);
+      dispatch_async(dispatch_get_main_queue(), ^{
+        if (achievements->_shutdown.load() || generation != achievements->_generation.load()) return;
+        if (achievements.progress != nil) achievements.progress(achievementID, title, description, measured);
+      });
+      return;
+    }
+    case RC_CLIENT_EVENT_ACHIEVEMENT_CHALLENGE_INDICATOR_SHOW:
+    case RC_CLIENT_EVENT_ACHIEVEMENT_CHALLENGE_INDICATOR_HIDE: {
+      if (event->achievement == NULL) return;
+      const BOOL active = (event->type == RC_CLIENT_EVENT_ACHIEVEMENT_CHALLENGE_INDICATOR_SHOW);
+      if (active && ![achievements->_configuration[@"notifications"] boolValue]) return;
+      const NSUInteger achievementID = event->achievement->id;
+      NSString* title = active ? Rpcs3RAString(event->achievement->title) : @"";
+      NSString* description = active ? Rpcs3RAString(event->achievement->description) : @"";
+      dispatch_async(dispatch_get_main_queue(), ^{
+        if (achievements->_shutdown.load() || generation != achievements->_generation.load()) return;
+        if (achievements.challenge != nil) achievements.challenge(achievementID, active, title, description);
+      });
+      return;
+    }
     case RC_CLIENT_EVENT_SERVER_ERROR:
     case RC_CLIENT_EVENT_DISCONNECTED:
     case RC_CLIENT_EVENT_RECONNECTED: {
@@ -557,6 +589,59 @@ static void Rpcs3RATokenLogin(int result, const char* message, rc_client_t* clie
 
 - (void)suspendForRestart {
   _suspended.store(true);
+}
+
+- (BOOL)gameLoaded {
+  return _gameReady.load() ? YES : NO;
+}
+
+- (unsigned)totalCount {
+  return _total.load();
+}
+
+- (unsigned)unlockedCount {
+  return _unlockedCount.load();
+}
+
+- (NSArray<NSDictionary*>*)snapshotAchievementItems {
+  if (_shutdown.load() || !_gameReady.load()) return @[];
+  std::lock_guard<std::mutex> lock(_clientMutex);
+  if (_client == NULL || _shutdown.load() || !_gameReady.load()) return @[];
+  rc_client_achievement_list_t* list = rc_client_create_achievement_list(
+      _client, RC_CLIENT_ACHIEVEMENT_CATEGORY_CORE_AND_UNOFFICIAL,
+      RC_CLIENT_ACHIEVEMENT_LIST_GROUPING_PROGRESS);
+  NSMutableArray<NSDictionary*>* items = [NSMutableArray array];
+  if (list != NULL) {
+    for (uint32_t b = 0; b < list->num_buckets; ++b) {
+      const rc_client_achievement_bucket_t* bucket = &list->buckets[b];
+      const BOOL bucketActiveChallenge =
+          (bucket->bucket_type == RC_CLIENT_ACHIEVEMENT_BUCKET_ACTIVE_CHALLENGE);
+      for (uint32_t i = 0; i < bucket->num_achievements; ++i) {
+        const rc_client_achievement_t* item = bucket->achievements[i];
+        if (item == NULL) continue;
+        NSString* progress = item->measured_progress[0] != '\0'
+            ? Rpcs3RAString(item->measured_progress) : @"";
+        const BOOL unlocked =
+            (item->unlocked != RC_CLIENT_ACHIEVEMENT_UNLOCKED_NONE ||
+             item->state == RC_CLIENT_ACHIEVEMENT_STATE_UNLOCKED);
+        const BOOL activeChallenge = !unlocked &&
+            (bucketActiveChallenge || item->bucket == RC_CLIENT_ACHIEVEMENT_BUCKET_ACTIVE_CHALLENGE);
+        [items addObject:@{
+          @"id": @(item->id),
+          @"title": Rpcs3RAString(item->title),
+          @"description": Rpcs3RAString(item->description),
+          @"points": @(item->points),
+          @"unlocked": @(unlocked),
+          @"activeChallenge": @(activeChallenge),
+          @"progress": progress,
+          @"progressPercent": @(item->measured_percent),
+          @"unofficial": @(item->category == RC_CLIENT_ACHIEVEMENT_CATEGORY_UNOFFICIAL),
+        }];
+      }
+    }
+    rc_client_destroy_achievement_list(list);
+  }
+  return items;
 }
 
 - (void)resumeWithoutRestart {

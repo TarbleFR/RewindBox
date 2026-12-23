@@ -1,0 +1,123 @@
+{
+  "patchesVerified": 176,
+  "first171UnchangedFrom803": true,
+  "source": "f956b7d84b03c23f8ecb9ff500c7965a2ff25807",
+  "upstream": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
+  "engineFingerprint": "e80cf84ff6e9e7741bf5b80c1233b0beb7b85bbb5f3809ffc27cce87efaeeda2",
+  "directShaderChain": "0be3f28548fd",
+  "exportsMatch803": true,
+  "noticeMatchesSource": true,
+  "unchangedFrom803": [
+    "prepare producer",
+    "sysdata producer",
+    "NS2Pro payload fingerprint",
+    "direct shader chain",
+    "exports"
+  ],
+  "pinSha256": "e7a2a8fb48779d95ceb971250559bcf13088dd2858fa8134bd4f6d370eedd3e3",
+  "run": 44790771355,
+  "attempt": 1,
+  "branch": "Claude",
+  "xcode": "Xcode 26.6",
+  "patchDelta": [
+    {
+      "name": "0172-periodic-malloc-zone-ledger.patch",
+      "sha256": "9acfc4201486aa273f955b24bfb5fff16143a513a277b718ee43e0188dbae962"
+    },
+    {
+      "name": "0173-account-for-host-heap-owners.patch",
+      "sha256": "cd13414c403b824a7b4b8138e20ec8ff54b67d734fa645a6f31e5398bd7e266c"
+    },
+    {
+      "name": "0174-bound-open-pipeline-archives-by-recency.patch",
+      "sha256": "365f6d7130317dbda8d6114a548bcd7111c2bdad809c5ed008e1a399d31b251b"
+    },
+    {
+      "name": "0175-free-retired-loader-translation-tables.patch",
+      "sha256": "661824d52246b14341d13dc1fa993dd86287105b8ed065d64154b5e3e0b14224"
+    },
+    {
+      "name": "0176-relieve-host-zones-on-memory-pressure.patch",
+      "sha256": "c264a659a30f1861ccdadfc30afa229b54353f52a24567f0465bccdf7aba046f"
+    }
+  ],
+  "artifact": {
+    "artifact": 14656314477,
+    "name": "s2arm-engine-framework-f956b7d84b03c23f8ecb9ff500c7965a2ff25807",
+    "bytes": 25039571,
+    "sha256": "416a5b03e4661078f1e96427b93f2af19ed869874f7e5a4ab359286e7c1c0b6e"
+  },
+  "jobs": [
+    {
+      "platform": "macos-15",
+      "id": 136477517105,
+      "result": "success"
+    },
+    {
+      "platform": "macos-26",
+      "id": 136477516482,
+      "result": "success"
+    }
+  ],
+  "compilerAndLinkerWarnings": {
+    "perPlatform": 12,
+    "messagesAndCountsMatch803IgnoringLineNumbers": true,
+    "onAdded0172to0176": 0,
+    "newSourceLinesReviewed": 374,
+    "proof": "engine176-review-warnings.json"
+  },
+  "globalRollback": "S2A_RB_HEAP_TRIM=0",
+  "deepTestSuites": "not-run per AGENTS.md",
+  "deviceWindows": 0,
+  "candidateIPA": 804,
+  "pinCheck": {
+    "source": "b47339a9cc67ab18656507aab453a3e6e75b1c95",
+    "run": 44793831852,
+    "job": 136488097903,
+    "conclusion": "success",
+    "generatedPinMatchesCommittedBytes": true,
+    "sha256": "e7a2a8fb48779d95ceb971250559bcf13088dd2858fa8134bd4f6d370eedd3e3"
+  },
+  "candidatePreparation": {
+    "build": 804,
+    "status": "frozen-built-verified-and-delivered",
+    "source": "ba74d50fa96dc56d93c2511856df1c9754a2b961",
+    "baseImagesVerified": 97,
+    "manifestSchemaErrors": [],
+    "unclassifiedProductCommits": [],
+    "sourceConflicts": [],
+    "missingDeclaredCommits": [],
+    "effectiveDigest": "6853c07c42e378307af8a55562ae3215af1ed1d57d529dcc57e67c7b21dd6022",
+    "privateOrPublicKeysGenerated": false,
+    "newTransportKeyAddedToGit": false,
+    "existingRecipientReused": {
+      "path": "build-utils/delivery-798-nextendo-recipient.pem",
+      "sha256": "42fd4866b7608950986f7fe9dfe75f75abf14a25c61215a1774716d66e1b4936"
+    },
+    "matchingPrivateKeyVerifiedLocally": true,
+    "engineSource": "f956b7d84b03c23f8ecb9ff500c7965a2ff25807",
+    "enginePinSHA256": "e7a2a8fb48779d95ceb971250559bcf13088dd2858fa8134bd4f6d370eedd3e3",
+    "remaining": [
+      "three valid device benchmark windows per version"
+    ],
+    "freezeCommit": "d0aaeac0f55fd6f26e55af3a061533b9dc00f96b"
+  },
+  "candidateDelivery": {
+    "build": 804,
+    "source": "5f8fc02a57e97fbf36a97588d30c0190f4c9eca4",
+    "run": 44803751366,
+    "attempt": 1,
+    "result": "privately-delivered-and-verified",
+    "receipt": "../rewind804/delivery.json",
+    "identity": "../rewind804/s2arm-identity804.json",
+    "ipaBytes": 333563097,
+    "ipaSHA256": "eedf87f8fb75698cad30e405a9d7318861fc77202157a71f085943f2d4690763",
+    "nativeImages": 97,
+    "bundleIdentifiers": 10,
+    "bundleIdentifiersMatch803": true,
+    "privateRecipientReused": true,
+    "newTransportKeyAddedToGit": false,
+    "deviceWindows": 0,
+    "heapTargetValidated": false
+  }
+}

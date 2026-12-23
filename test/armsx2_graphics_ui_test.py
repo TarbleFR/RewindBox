@@ -25,6 +25,9 @@ RA_STRINGS = ROOT / 'packages/retro_achievements_session/ios/Classes/RBRALocaliz
 
 APP = r'''
 #import <UIKit/UIKit.h>
+NSString* RBTranslationMenuTitle(NSString* locale) {
+  return [locale hasPrefix:@"fr"] ? @"Traduction" : @"Translation";
+}
 @interface ARMSX2GraphicsTestDelegate : UIResponder <UIApplicationDelegate>
 @property(nonatomic, strong) UIWindow* window;
 @end
@@ -183,7 +186,7 @@ TESTS = r'''
 - (void)testGraphicsRowsPlaceBlendingAfterScreenFormat {
  UINavigationController* nav=nil;Armsx2SessionMenu* graphics=[self menu:&nav];
  XCTAssertEqual([graphics numberOfSectionsInTableView:graphics.tableView],1);
- XCTAssertEqual([graphics tableView:graphics.tableView numberOfRowsInSection:0],8);
+ XCTAssertEqual([graphics tableView:graphics.tableView numberOfRowsInSection:0],9);
  XCTAssertEqualObjects([self title:graphics row:0 section:0],@"Résolution interne");
  XCTAssertEqualObjects([self title:graphics row:1 section:0],@"Format d’écran");
  XCTAssertEqualObjects([self title:graphics row:2 section:0],@"Précision du blending");
@@ -198,6 +201,44 @@ TESTS = r'''
  XCTAssertFalse([self cell:graphics row:7 section:0].userInteractionEnabled);
  [graphics tableView:graphics.tableView didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:7 inSection:0]];
  XCTAssertEqual(nav.topViewController,graphics);
+ XCTAssertEqualObjects([self title:graphics row:8 section:0],@"Paramètres Metal & Vulkan");
+ XCTAssertFalse([self cell:graphics row:8 section:0].userInteractionEnabled);
+}
+- (void)testMetalVulkanPageExposesAllSectionsAndSendsScopedSettings {
+ UINavigationController* nav=nil;Armsx2SessionMenu* graphics=[self menu:&nav];
+ NSMutableDictionary* state=[@{
+  @"available":@YES, @"gameAvailable":@YES,
+  @"activeRenderer":@17, @"configuredRenderer":@17,
+  @"moltenVKAvailable":@YES, @"metalFXAvailable":@YES,
+  @"effective":[@{
+    @"Renderer":@17, @"Upscaler":@1, @"fxaa":@NO,
+    @"PrecompilePipelines":@NO, @"CoalesceRenderPasses":@NO,
+  } mutableCopy],
+ } mutableCopy];
+ NSMutableArray* writes=[NSMutableArray array];
+ graphics.readGraphicsSettings=^(void (^done)(NSDictionary<NSString*, id>* _Nullable)){ done([state copy]); };
+ graphics.performGraphicsSetting=^(NSString* key,NSString* _Nullable value,NSUInteger scope,void (^done)(BOOL,NSString*)){
+  [writes addObject:@[key,value ?: @"",@(scope)]];
+  if ([key isEqualToString:@"fxaa"]) state[@"effective"][@"fxaa"]=@([value isEqualToString:@"1"]);
+  if ([key isEqualToString:@"PrecompilePipelines"]) state[@"effective"][@"PrecompilePipelines"]=@([value isEqualToString:@"1"]);
+  done(YES,@"OK");
+ };
+ XCTAssertTrue([self cell:graphics row:8 section:0].userInteractionEnabled);
+ [graphics tableView:graphics.tableView didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:8 inSection:0]];
+ Armsx2SessionMenu* metal=(id)nav.topViewController;
+ XCTAssertNotEqual(metal,graphics);
+ [metal loadViewIfNeeded];
+ XCTAssertEqualObjects(metal.title,@"Paramètres Metal & Vulkan");
+ XCTAssertEqual([metal numberOfSectionsInTableView:metal.tableView],7);
+ XCTAssertEqualObjects([self title:metal row:0 section:0],@"Moteur graphique");
+ XCTAssertEqualObjects([self detail:metal row:0 section:0],@"Metal (Défaut)");
+ XCTAssertEqualObjects([self title:metal row:2 section:1],@"Upscaler (MetalFX / FSR / SGSR)");
+ XCTAssertEqualObjects([self detail:metal row:2 section:1],@"MetalFX Spatial (Metal)");
+ // Toggle live boolean setting (FXAA -> section 2, row 4 -> GAME scope = 0).
+ [metal tableView:metal.tableView didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:4 inSection:2]];
+ // Toggle boot-only Metal pipeline flag (PrecompilePipelines -> section 3, row 9 -> GLOBAL scope = 1).
+ [metal tableView:metal.tableView didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:9 inSection:3]];
+ XCTAssertEqualObjects(writes,(@[@[@"fxaa",@"1",@0],@[@"PrecompilePipelines",@"1",@1]]));
 }
 - (ARMSX2TexturePage*)texturePage:(ARMSX2FakeTextureHost*)host navigation:(__strong UINavigationController**)nav {
  Armsx2SessionMenu* graphics=[self menu:nav textures:host];

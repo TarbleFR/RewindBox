@@ -45,4 +45,10 @@ ORIGINS = {
     'delta_workbook': {
         'bundle': 'https://drive.usercontent.google.com/uc?id=1B2QpnOlYr1ZS91lTS776NVrnUnHeUYIi&export=download',
         'revision': 'sha256:12f8cd5859570e3e8b03b9847ff0d32273f9ae912dca3d7b700b24e77cad5787'},
+    'cwcheat_202612': github('Saramagrean/CWCheat-Database-Plus-', 'c8578fc0097b25f8c0b47e86f3a88176d9a96240'),
+    'mister_202612': github('MiSTer-devel/Cheats_MiSTer', 'ba9d34130bbd63b0f550aedd740ae42c3db51312', True),
+    'tlin_psp43_202612': github('TLin-Y/ppsspp-cheat-db-4-3-ratio-patch', 'd17212607d3a4c1c9b73d23944872145e3c3c923'),
+    'fbneo_202612': github('finalburnneo/FBNeo-cheats', 'c72c882746580b38d8e93da27bbc41999024c08f', True),
+    'weed_sheet_202612': github('zzamizz/weed-sheet', 'f86cd3025c0e58d0649cbea81a73d10222484b2b'),
+    'duckstation_202612': github('duckstation/chtdb', '9e5b52552f85520a7bbf5a79757b981109859d65', True),
 }

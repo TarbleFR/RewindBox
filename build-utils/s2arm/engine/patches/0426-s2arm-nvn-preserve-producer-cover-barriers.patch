@@ -1,0 +1,107 @@
+From 755187e7d67109aa415b87d96d7c2a1c01c620a7 Mon Sep 17 00:00:00 2001
+From: RewindBox <rewindbox@local>
+Date: Mon, 14 Dec 2026 22:20:02 +0100
+Subject: [PATCH] RewindBox (patch 0426): preserve producer coverage across
+ fence/non-split barriers and decouple clear batch/elide from descriptor
+ overflow
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m | 38 +++++++++++++++++++++++++++-------
+ 1 file changed, 30 insertions(+), 8 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 3557158cb..e48484936 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -2280,11 +2280,22 @@ static void rb_descriptor_expose(const tex_t *t) {
+     os_unfair_lock_unlock(&g_rb_exposure_lock);
+ }
+ enum { RB_LIVE_UNEXPOSED, RB_LIVE_DESCRIPTOR, RB_LIVE_UNKNOWN };
++static int rb_live_span_ok(const tex_t *t, rb_attachment_span *span) {
++    return rb_guest_span(t, span) && t->pool && !(t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) &&
++        !(t->d.flags & (NVN_TEXTURE_FLAGS_DISPLAY | NVN_TEXTURE_FLAGS_VIDEO_DECODE | NVN_TEXTURE_FLAGS_LINEAR |
++                        NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_SPARSE));
++}
++static int rb_virtual_unaliased(const tex_t *t) {
++    rb_attachment_span span;
++    if (!rb_live_span_ok(t, &span)) return 0;
++    os_unfair_lock_lock(&g_rb_exposure_lock);
++    int hit = rb_range_hits(&g_rb_virtual_bytes, span);
++    os_unfair_lock_unlock(&g_rb_exposure_lock);
++    return !hit;
++}
+ static int rb_live_class(const tex_t *t) {
+     rb_attachment_span span;
+-    if (!rb_guest_span(t, &span) || !t->pool || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) ||
+-        (t->d.flags & (NVN_TEXTURE_FLAGS_DISPLAY | NVN_TEXTURE_FLAGS_VIDEO_DECODE | NVN_TEXTURE_FLAGS_LINEAR |
+-                       NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_SPARSE))) return RB_LIVE_UNKNOWN;
++    if (!rb_live_span_ok(t, &span)) return RB_LIVE_UNKNOWN;
+     os_unfair_lock_lock(&g_rb_exposure_lock);
+     int c = g_rb_descriptor_bytes.unknown || rb_range_hits(&g_rb_virtual_bytes, span) ? RB_LIVE_UNKNOWN :
+             rb_range_hits(&g_rb_descriptor_bytes, span) ? RB_LIVE_DESCRIPTOR : RB_LIVE_UNEXPOSED;
+@@ -2326,6 +2337,16 @@ static int producer_cover_on(void) {
+     if (g_rb_producer_override != 2) return g_rb_producer_override;
+     return rb_direct_option(&g_rb_producer_mode, "S2A_RB_GPU_PRODUCER") || rb_tile_enabled(RB_TILE_PRODUCER);
+ }
++static int rb_producer_cover_keep_on(void) {
++    static int v = -1;
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_PRODUCER_COVER_KEEP");
++        v = !(e && !strcmp(e, "0"));
++        MLOG("RewindBox (patch 0426): preserve GPU producer coverage across OP_FENCE_SYNC and non-splitting OP_BARRIER: %s (S2A_RB_PRODUCER_COVER_KEEP%s)",
++             v ? "on" : "off", v ? "=0 disables" : "=0");
++    }
++    return v;
++}
+ static void main_barrier_reset(void) { g_bar_main_cb = g_bar_main_encoder = g_bar_full_entry = nil; g_bar_main_full = 0; }
+ enum rb_entry_barrier { RB_ENTRY_NO_PROOF, RB_ENTRY_ALIAS, RB_ENTRY_COVERED, RB_ENTRY_RELAXED, RB_ENTRY_COUNT };
+ static _Atomic uint64_t g_rb_draw_entries[RB_ENTRY_COUNT];
+@@ -24571,7 +24592,7 @@ static unsigned rb_immediate_clear_mask(const p_set_rt *next, const uint8_t *op)
+             !rb_discard_unique(old, &R.rt, a->depth ? 8 : a->idx) ||
+             (tex->d.flags & external) || tex->d.target != NVN_TEXTURE_TARGET_2D ||
+             tex->d.levels != 1 || tex->d.samples > 1 || tex->d.depth > 1 ||
+-            !tex->d.width || !tex->d.height || rb_live_class(tex) == RB_LIVE_UNKNOWN) continue;
++            !tex->d.width || !tex->d.height || !rb_virtual_unaliased(tex)) continue;
+         mask |= 1u << i;
+     }
+     return mask;
+@@ -27915,6 +27936,7 @@ static int rb_clear_reject(RBClearPlan *plan, int reason) {
+     plan->reject = reason;
+     return 0;
+ }
++static int rb_clear_project_relax_on(void);
+ static int rb_clear_include(RBClearPlan *plan, const lc_group *g, int same_slots) {
+     const int want_ds = g->clear_d || g->clear_s;
+     if (g->rt.n<0 || g->rt.n>8 || (!!g->rt.depth != !!want_ds)) return 0;
+@@ -27941,8 +27963,8 @@ static int rb_clear_include(RBClearPlan *plan, const lc_group *g, int same_slots
+             (uint64_t)t->off>t->pool->size || t->L.size>t->pool->size-(uint64_t)t->off ||
+             (uintptr_t)t->pool->mem>UINTPTR_MAX-(uintptr_t)t->off ||
+             (uintptr_t)t->mem!=(uintptr_t)t->pool->mem+(uintptr_t)t->off) return rb_clear_reject(plan,RB_BATCH_BACKING);
+-        // Clear-only encoders run no shaders and read no descriptors; RB_LIVE_DESCRIPTOR render targets combine safely once spans are disjoint.
+-        if (rb_tile_enabled(RB_TILE_BATCH) && rb_live_class(t) == RB_LIVE_UNKNOWN) return rb_clear_reject(plan,RB_BATCH_EXPOSURE);
++        // Clear-only encoders run no shaders and read no descriptors; virtual-unaliased private targets combine safely once spans are disjoint.
++        if (rb_tile_enabled(RB_TILE_BATCH) && !(rb_clear_project_relax_on() ? rb_virtual_unaliased(t) : rb_live_class(t) != RB_LIVE_UNKNOWN)) return rb_clear_reject(plan,RB_BATCH_EXPOSURE);
+         plan->pool=t->pool;
+         // Do not instantiate a texture, load bytes or upgrade a view for a speculative batch.
+         pthread_mutex_lock(&g_smu);
+@@ -31781,7 +31803,7 @@ void nvn_be_exec(const uint8_t *p) {
+                 if (s && sync_ext(s, &ev, &v)) queue_wait_event(ev, v);
+                 g_pkg_epoch++; g_dsp_game_bar = 2; if (rb_pass_why_on()) g_rb_do_seen = 1;   // what the other queue wrote before its fence is visible after the wait: packaged textures are checked again; sync wait forces a barrier before the next dispatch
+                 PD("Y wait_sync cmd=%p sync=%p", p, (const void *)s); break; }
+-            case OP_FENCE_SYNC: { if (!g_m3 && producer_cover_on()) main_barrier_reset(); sync_t *s; memcpy(&s, a, 8); uint64_t fv = g_fence + 1; sync_publish(s, fv); g_rb_fsync_n++;   // the fence value this submission (segment) commits with. RewindBox (patch 0072): g_rb_fsync_n
++            case OP_FENCE_SYNC: { if (!g_m3 && producer_cover_on() && !rb_producer_cover_keep_on()) main_barrier_reset(); sync_t *s; memcpy(&s, a, 8); uint64_t fv = g_fence + 1; sync_publish(s, fv); g_rb_fsync_n++;   // the fence value this submission (segment) commits with. RewindBox (patch 0072 / 0426): g_rb_fsync_n
+                 PD("Y fence_sync cmd=%p sync=%p fence=%llu", p, (void *)s, (unsigned long long)fv); break; }
+             case OP_RESET_COUNTER: { uint64_t t; memcpy(&t, a, 8); g_cnt_reset[t & 31]++; PD("Q reset type=%llu cmd=%p", (unsigned long long)t, p);
+                 if (t == NVN_COUNTER_TYPE_SAMPLES_PASSED) {
+@@ -31922,7 +31944,7 @@ void nvn_be_exec(const uint8_t *p) {
+             case OP_CLEAR_TEX: { const p_clear_tex *cx = a; if (g_nlc) lc_land_tex(cx->tex, NULL, (uint32_t)RB_LC_WHY_OP | (uint32_t)OP_CLEAR_TEX << 8); clear_tex_replay(cx); break; }
+             case OP_DISPATCH: g_rb_dsnap_disp_pending = rb_dsnap_dispatch_on(); if (!g_rb_dsnap_disp_pending) dsnap_stale_why(RB_DSW_DISPATCH); dispatch(a);
+                               if (g_rb_dsnap_disp_pending) { g_rb_dsnap_disp_pending = 0; dsnap_stale_why(RB_DSW_DISPATCH); } break;
+-            case OP_BARRIER: { if (!g_m3 && producer_cover_on()) main_barrier_reset(); int32_t bits; memcpy(&bits, a, 4);   // ordered at the next draw pass (barrier_game); inside a pass with shader writes, the pass ends first (swrite_note)
++            case OP_BARRIER: { if (!g_m3 && producer_cover_on() && !rb_producer_cover_keep_on()) main_barrier_reset(); int32_t bits; memcpy(&bits, a, 4);   // ordered at the next draw pass (barrier_game); inside a pass with shader writes, the pass ends first (swrite_note)
+                 int split = g_enc && g_pass_swrite && (bits & (NVN_BARRIER_ORDER_FRAGMENTS_BIT | NVN_BARRIER_ORDER_FRAGMENTS_TILED_BIT));
+                 PD("I %llu barrier bits %#x%s", g_stat_pass, bits, split ? ": ends the pass (shader writes)" : g_enc ? " (render pass open)" : "");
+                 if (split) { rp_end(); static int once; if (!once++) MLOG("a game barrier (bits %#x) after shader writes in a draw pass: the pass ends there (first case pass %llu)", bits, (unsigned long long)g_stat_pass); }
+-- 
+2.55.0.windows.5
+

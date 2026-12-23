@@ -3,9 +3,8 @@ Pod::Spec.new do |s|
   s.version          = '0.1.0'
   s.summary          = 'Embedded libretro host for RewindBox.'
   s.description      = <<-DESC
-Runs the libretro core of the launched game inside NeoStation. Cores are
-copied into Runner.app/Frameworks after the build and loaded only when a game
-starts; no external RetroArch application is involved.
+Runs games using the libretro cores bundled in Runner.app/Frameworks.
+The playlist settings can query each core's compiled name and version.
                        DESC
   s.homepage         = 'https://github.com/TarbleFR/RewindBox'
   s.license          = { :type => 'GPL-3.0' }
@@ -25,9 +24,13 @@ starts; no external RetroArch application is involved.
                        'ThirdParty/libchdr/deps/zstd-1.5.7/zstddeclib.c'
   s.public_header_files = 'Classes/LibretroInternalBridgePlugin.h'
   s.preserve_paths   = 'ThirdParty/**/*'
-  s.resource_bundles = { 'NeoStationCheats' => ['Resources/Cheats/*'] }
+  s.resource_bundles = {
+    'NeoStationCheats' => ['Resources/Cheats/*'],
+    'LibretroNetplayAssets' => ['Resources/Netplay/*'],
+  }
   s.dependency 'Flutter'
   s.dependency 'achievement_translation'
+  s.dependency 'rewind_translation'
   s.dependency 'retro_achievements_session'
   # The game view adopts NeoExternalRenderHost: the external-display
   # coordinator shows the Metal view on an AirPlay / adapter screen.

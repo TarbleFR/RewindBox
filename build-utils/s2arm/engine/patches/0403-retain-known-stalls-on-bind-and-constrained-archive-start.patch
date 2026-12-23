@@ -1,0 +1,168 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -7785,7 +7785,9 @@
+         if (rb_gov_on() && !rb_gov_quota(RB_GOV_PREFETCH) && (!strict || av < (1000ull << 20) || av == UINT64_MAX) && why != RB_SPEC_HOT) why = RB_SPEC_LOW_MEMORY;
+         // A large OS process allowance can coexist with an exhausted Metal
+         // budget. Neither speculative rows nor Fair startup leases may grow it.
+-        if (why != RB_SPEC_HOT && (!rb_metal_working_room() || !rb_lowva_shader_ok(0) || now < atomic_load(&g_spec_pressure_until)))
++        const char *hold = why == RB_SPEC_HOT ? "thermal" : !rb_metal_working_room() ? "metal" :
++            !rb_lowva_shader_ok(0) ? "low_va" : now < atomic_load(&g_spec_pressure_until) ? "pressure" : NULL;
++        if (why != RB_SPEC_HOT && hold)
+             why = RB_SPEC_LOW_MEMORY;
+         if (why == RB_SPEC_HOT) atomic_store_explicit(&g_spec_last_hot, now, memory_order_relaxed);
+         why = rb_spec_recovery(why, now, atomic_load_explicit(&g_spec_last_hot, memory_order_relaxed));
+@@ -7805,9 +7807,9 @@
+             lastStartup = startup;
+         }
+         if (was != level) { uint64_t k = atomic_fetch_add(&g_spec_changes, 1) + 1;
+-            if (k <= 8 || !(k & (k - 1))) MLOG("RewindBox: speculative shader work %s: %s (thermal state %d, %lld MB left before the process limit (-1 unknown), Low Power Mode %d; %llu changes; patch 0121)",
++            if (k <= 8 || !(k & (k - 1))) MLOG("RewindBox: speculative shader work %s: %s (thermal state %d, %lld MB left before the process limit (-1 unknown), Low Power Mode %d; %llu changes; patch 0121; guard=%s)",
+                                               level == RB_SPEC_HOLD ? "held" : level == RB_SPEC_ONE ? "on one worker" : strict ? "on two utility workers" : "back on every worker", k_spec_why[why], th,
+-                                              av == UINT64_MAX ? -1ll : (long long)(av >> 20), low, (unsigned long long)k); }
++                                              av == UINT64_MAX ? -1ll : (long long)(av >> 20), low, (unsigned long long)k, hold ?: "policy"); }
+     }
+     if (strict) pthread_mutex_unlock(&rb_kart_sample_mu);
+     return atomic_load_explicit(&g_spec_gate.level, memory_order_relaxed);
+@@ -13182,6 +13184,14 @@
+ #define RB_PAR_WARM_FRONT_ACTIVE() (atomic_load_explicit(&g_wp_phase, memory_order_relaxed) == WARM_FRONT)
+ #define RB_PAR_SCOPED() rb_async_pso()
+ #define RB_PAR_MEASURE() (rb_pso_mode() != 0)
++// Both orders are optional. Never reorder a reference run or raise an admission limit.
++static BOOL rb_slow_order_on(void) {
++    const char *profile = getenv("S2A_RB_PREPARE_PROFILE");
++    const char *option = getenv("S2A_RB_SLOW_ORDER");
++    return !(profile && *profile) && !(option && !strcmp(option,"0")) && rb_pso_hot_on();
++}
++static NSArray *rb_startup_order(NSArray *keys, NSUInteger limit);
++#define RB_PAR_STARTUP_ORDER(keys,n) rb_startup_order(keys,n)
+ static void rb_archive_seed_recipes(NSMutableOrderedSet *keys);
+ #define RB_PAR_SEED_RECIPES(keys) rb_archive_seed_recipes(keys)
+ static int rb_archive_preopen_on(void) {
+@@ -13261,6 +13271,26 @@
+     BOOL known = [g_par_have containsObject:key] || [g_par_bhave containsObject:key] || [g_par_legacy_have containsObject:key];
+     pthread_mutex_unlock(&g_par_mu);
+     if (known) [keys addObject:key];
++}
++// A full startup plist used to bypass slow recipes entirely. On the serial
++// archive queue, retain the first 3/4 of a constrained start, then spend
++// at most the last quarter on slow recipes that have a real disk mapping.
++static NSArray *rb_startup_order(NSArray *keys, NSUInteger limit) {
++    if (limit < 4 || limit >= keys.count || !rb_slow_order_on() ||
++        !RB_PAR_PREOPEN_ROOM() || !RB_PAR_PREOPEN_LOWVA_OK()) return keys;
++    NSUInteger keep = limit - limit / 4;
++    NSMutableOrderedSet *result = [NSMutableOrderedSet orderedSetWithArray:
++        [keys subarrayWithRange:NSMakeRange(0,keep)]];
++    for (NSString *row in [rb_pso_hot_read(rb_pso_hot_path()) reverseObjectEnumerator]) {
++        if (nvn_be_stopping()) return keys;
++        if (row.length > 2) rb_archive_seed_row(result, row.UTF8String + 2);
++        if (result.count >= limit) break;
++    }
++    NSUInteger selected = result.count - keep;
++    if (!selected) return keys;
++    [result addObjectsFromArray:keys];
++    MLOG("[rb-archive-order] limit=%lu slow_slots=%lu", (unsigned long)limit, (unsigned long)selected);
++    return [result.array subarrayWithRange:NSMakeRange(0,keys.count)];
+ }
+ static void rb_archive_seed_recipes(NSMutableOrderedSet *keys) {
+     NSString *user = pso_user_path();
+@@ -18121,7 +18151,7 @@
+ // shaders, so one worker builds them one after the other). The tasks keep the lists' order (a pair at its first line). shader_load shares successful objects and in-flight loads
+ // with prefetch and runtime, without negatively caching failures. After the upstream reference implementation (MIT) warm_parse / warm_task
+ #include "rb_reference.inc"
+-@interface WarmTask : NSObject { @public RBReferenceProof *reference; NSString *referenceIdentity; BOOL externalOnly, recent, drawSeen; uint8_t cupRank,drawRank; NSString *drawCue; uint64_t drawWait, drawFrame; int kind, stage, fc; uint32_t pad; NSString *key, *vkey, *fkey, *tkey; NSMutableArray<NSData *> *rs; } @end   // fc: a C line's sampler-emulation bits this GPU runs (#800, warm_parse)
++@interface WarmTask : NSObject { @public RBReferenceProof *reference; NSString *referenceIdentity; BOOL externalOnly, recent, drawSeen, rbSlow; uint8_t cupRank,drawRank; NSString *drawCue; uint64_t drawWait, drawFrame; int kind, stage, fc; uint32_t pad; NSString *key, *vkey, *fkey, *tkey; NSMutableArray<NSData *> *rs; } @end   // fc: a C line's sampler-emulation bits this GPU runs (#800, warm_parse)
+ @implementation WarmTask @end
+ static _Atomic long g_warm_done;   // lines done (the prepare step's progress)
+ static _Atomic int g_wp_why, g_wp_play; static _Atomic long g_wp_total; static _Atomic uint64_t g_wp_t0;
+@@ -18944,7 +18974,10 @@
+     // promoted in manifest order, regardless of when the user last stalled.
+     if (recentSlow.count) for (NSString *row in [hot reverseObjectEnumerator]) {
+         WarmTask *task = recentSlow[row];
+-        if (task) [priority addObject:task];
++        if (task) {
++            task->rbSlow = !referenceList && !referenceTasks.count && !foreground.count;
++            [priority addObject:task];
++        }
+     }
+     [foreground sortUsingComparator:^NSComparisonResult(WarmTask *a,WarmTask *b){
+         if (a->drawRank!=b->drawRank) return a->drawRank>b->drawRank ? NSOrderedAscending : NSOrderedDescending;
+@@ -19012,12 +19045,26 @@
+     return atomic_load(&g_ref_late_rows[bit==1 ? 0 : 1]);
+ }
+ // Binds can precede either index while its manifest is still parsing.
+-static NSMutableSet<NSString *> *g_rb_tier_binds; // g_wu_lock, one tiered run
++static NSMutableOrderedSet<NSString *> *g_rb_tier_binds; // g_wu_lock, one tiered run
++// The manifest already ranks exact waits newest first. Maintain that limited
++// prefix even when registrations arrive before indexing or during a hold.
++// Other registrations stay FIFO. All operations here hold g_wu_lock.
++static long rb_slow_prefix;
++static void rb_queue_bound_locked(NSNumber *row) {
++    if (row.longValue >= rb_slow_prefix) { [g_wu_q addObject:row]; return; }
++    NSUInteger lo = 0, hi = MIN(g_wu_q.count,(NSUInteger)rb_slow_prefix);
++    while (lo < hi) {
++        NSUInteger mid = lo + (hi-lo)/2;
++        if (g_wu_q[mid].longValue < row.longValue) lo = mid + 1;
++        else hi = mid;
++    }
++    [g_wu_q insertObject:row atIndex:lo];
++}
+ static uint64_t rb_promote_pair_locked(NSString *k,BOOL *wake) {
+     NSArray<NSNumber *> *rows=g_wu_pairs[k];
+     uint64_t added=0;
+     for (NSNumber *r in rows) if (r.longValue<g_wu_n && rb_promote_row(&g_wu_claim[r.longValue])) {
+-        [g_wu_q addObject:r]; added++;
++        rb_queue_bound_locked(r); added++;
+         if (r.longValue<g_wu_required_rows) *wake=YES;
+     }
+     if (rows) [g_wu_pairs removeObjectForKey:k];
+@@ -19025,6 +19072,10 @@
+ }
+ static void warm_urgent_index(NSArray<WarmTask *> *tasks) {
+     NSMutableDictionary<NSString *, NSMutableArray<NSNumber *> *> *m = [NSMutableDictionary dictionary];
++    long slow = 0;
++    if (rb_slow_order_on()) {
++        while ((NSUInteger)slow < tasks.count && slow < RB_PSO_HOT_HISTORY && tasks[(NSUInteger)slow]->rbSlow) ++slow;
++    }
+     long lateRows[2]={0,0}, cupRows[128]={0};
+     NSMutableDictionary<NSString *,NSMutableArray<NSNumber *> *> *routes=[NSMutableDictionary dictionary];
+     for (NSUInteger i = 0; i < tasks.count; i++) {
+@@ -19055,6 +19106,7 @@
+         NSMutableArray *a = m[k]; if (!a) m[k] = a = [NSMutableArray array]; [a addObject:@(i)]; }
+     _Atomic(uint8_t) *c = calloc(tasks.count ? tasks.count : 1, sizeof *c);
+     os_unfair_lock_lock(&g_wu_lock); free((void *)g_wu_claim); g_wu_claim = c; g_wu_n = (long)tasks.count; atomic_store(&g_wu_remaining, g_wu_n); g_wu_pairs = c ? m : nil; g_wu_q = [NSMutableArray array];
++    rb_slow_prefix = c ? slow : 0;
+     memcpy(g_course_starters,cupRows,sizeof cupRows);
+     g_rb_draw_route_rows=routes; rb_draw_route_locked();
+     rb_course_rows_locked(nil);
+@@ -19067,7 +19119,7 @@
+     os_unfair_lock_unlock(&g_wu_lock);
+     if (c) rb_trace_index(tasks, m);
+ }
+-static void warm_urgent_end(void) { os_unfair_lock_lock(&g_wu_lock); g_rb_tier_binds=nil; memset(g_course_starters,0,sizeof g_course_starters); g_rb_draw_route_rows=nil; rb_draw_route_locked(); rb_course_rows_locked(nil); g_wu_pairs = nil; atomic_store(&g_ref_late_live,0); atomic_store(&g_ref_late_hints,0); [g_wu_q removeAllObjects]; os_unfair_lock_unlock(&g_wu_lock); }   // 标记数组留给还没退出的工人读（随下一次索引换掉）
++static void warm_urgent_end(void) { os_unfair_lock_lock(&g_wu_lock); g_rb_tier_binds=nil; rb_slow_prefix=0; memset(g_course_starters,0,sizeof g_course_starters); g_rb_draw_route_rows=nil; rb_draw_route_locked(); rb_course_rows_locked(nil); g_wu_pairs = nil; atomic_store(&g_ref_late_live,0); atomic_store(&g_ref_late_hints,0); [g_wu_q removeAllObjects]; os_unfair_lock_unlock(&g_wu_lock); }   // 标记数组留给还没退出的工人读（随下一次索引换掉）
+ // 工人领下一行：先急件，再按清单顺序；已领的跳过。→ 下标，-1 = 没有了
+ // Registered rows bypass optional admission on the lanes rb_spec_registered_lanes
+ // gives the thermal state (rb_spec_gate.h); every other lane needs a lease.
+@@ -19980,7 +20032,7 @@
+         return;
+     }
+     if (rb_startup_tiers()) {
+-        os_unfair_lock_lock(&g_wu_lock); g_rb_tier_binds=[NSMutableSet set]; os_unfair_lock_unlock(&g_wu_lock);
++        os_unfair_lock_lock(&g_wu_lock); g_rb_tier_binds=[NSMutableOrderedSet orderedSet]; os_unfair_lock_unlock(&g_wu_lock);
+         atomic_store(&g_wp_total,0); atomic_store(&g_wp_why,WARM_WHY_CONFIG); atomic_store(&g_wp_phase,WARM_BG);
+         const qos_class_t tqos = rb_spec_bg_qos();
+         dispatch_block_t twork = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS, tqos, 0, ^{ @autoreleasepool { rb_run_tiers(paths); } });
+diff --git a/graphics/nvn/gfx/nvn/rb_archive_preopen.inc b/graphics/nvn/gfx/nvn/rb_archive_preopen.inc
+--- a/graphics/nvn/gfx/nvn/rb_archive_preopen.inc
++++ b/graphics/nvn/gfx/nvn/rb_archive_preopen.inc
+@@ -115,6 +115,9 @@
+         if (seeds.count < RB_STARTUP_KEYS) RB_PAR_SEED_RECIPES(seeds);
+         NSArray *keys = seeds.array;
+         NSUInteger limit = RB_PAR_STARTUP_LIMIT(RB_STARTUP_KEYS);
++#ifdef RB_PAR_STARTUP_ORDER
++        keys = RB_PAR_STARTUP_ORDER(keys, limit);
++#endif
+         NSUInteger count = 0;
+         for (id key in keys) {
+             if (++count > limit || !RB_PAR_PREOPEN_ROOM() || !RB_PAR_PREOPEN_LOWVA_OK() || nvn_be_stopping()) break;

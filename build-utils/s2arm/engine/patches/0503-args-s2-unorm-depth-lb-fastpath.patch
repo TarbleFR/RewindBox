@@ -1,0 +1,170 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index bcfcb90..8775528 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -16808,6 +16808,46 @@ static void pool_seen_clear(int id_) {   // an ID given another texture has not
+     g_seen_done[(unsigned)id_ >> 5] &= ~b; g_seen_todo[(unsigned)id_ >> 5] &= ~b;
+     if (g_seen_ptr) atomic_fetch_and((_Atomic uint32_t *)g_seen_ptr + ((unsigned)id_ >> 5), ~b);
+ }
++// RewindBox (patch 0503): Segment 60 (Fire Emblem, IPA 965, A18 Pro) proved that
++// `arguments` is the #1 submit CPU phase (5.68 ms/f in Dugdon Town) with only 12.7%
++// s2_rmu_skipped because patch 0471 set lb_uhandle_full32_mask on every NVN_RB_SAMPU,
++// forcing a 32-bit handle mismatch, samp_fast(), g_rmu lock, and a full lb_fill() / dc_samp()
++// walk on every diffuse/normal texture change even when the sampler ID is unchanged and
++// neither old nor new texture is UNORM depth (on A18 Pro g_lb_emu == 0).
++// Track registered UNORM-depth texture IDs in a lock-free atomic bitset updated before
++// g_reg_gen++ on every registration/unregistration and reset on session teardown.
++// Opt-out: S2A_RB_LB_EXACT=0.
++enum { RB_UNORM_DEPTH_WORDS = (1u << 20) / 64 };
++static _Atomic uint64_t g_rb_unorm_depth_bm[RB_UNORM_DEPTH_WORDS];
++static _Atomic uint32_t g_rb_unorm_depth_n;
++static _Atomic int g_rb_lb_exact_opt;
++static inline int rb_lb_exact_on(void) {
++    return rb_pacing_setting(&g_rb_lb_exact_opt, "S2A_RB_LB_EXACT");
++}
++static inline int rb_fmt_is_unorm_depth(int f) {
++    return f > 0 && f <= NVN_FMT_MAX && nvn_fmt_info_table[f].depth && nvn_fmt_info_table[f].kind == NVN_FMT_UNORM;
++}
++static inline void rb_unorm_depth_update(int id_, int on) {
++    if (id_ <= 0 || id_ >= (1 << 20)) return;
++    uint64_t bit = 1ull << (id_ & 63);
++    _Atomic uint64_t *w = &g_rb_unorm_depth_bm[(unsigned)id_ >> 6];
++    if (on) {
++        uint64_t prev = atomic_fetch_or_explicit(w, bit, memory_order_release);
++        if (!(prev & bit)) atomic_fetch_add_explicit(&g_rb_unorm_depth_n, 1, memory_order_release);
++    } else {
++        uint64_t prev = atomic_fetch_and_explicit(w, ~bit, memory_order_release);
++        if (prev & bit) atomic_fetch_sub_explicit(&g_rb_unorm_depth_n, 1, memory_order_release);
++    }
++}
++static inline int rb_tid_is_unorm_depth(int tid) {
++    if (tid <= 0 || tid >= (1 << 20)) return 0;
++    return (int)((atomic_load_explicit(&g_rb_unorm_depth_bm[(unsigned)tid >> 6], memory_order_acquire) >> (tid & 63)) & 1ull);
++}
++static void rb_unorm_depth_reset(void) {
++    for (size_t i = 0; i < RB_UNORM_DEPTH_WORDS; i++)
++        atomic_store_explicit(&g_rb_unorm_depth_bm[i], 0, memory_order_relaxed);
++    atomic_store_explicit(&g_rb_unorm_depth_n, 0, memory_order_release);
++}
+ // 贴图池销毁时清它那段编号的登记（hle_nvn.c dpool_finalize）：只动已登记的项（不扩表），同 nvn_be_reg_tex(id, NULL, NULL) 的清法——丢缓存的视图、记登记代号
+ void nvn_be_unreg_tex_range(int base, int n) {
+     if (base < 0 || n <= 0) return;
+@@ -16815,6 +16855,7 @@ void nvn_be_unreg_tex_range(int base, int n) {
+     int end = base + n < g_ntreg ? base + n : g_ntreg, any = 0;
+     for (int id_ = base; id_ < end; id_++) { treg_t *rr = &g_treg[id_]; if (!rr->ok && !rr->view && !rr->alt && !rr->t3 && !rr->ar && !rr->im) continue;
+         treg_drop_views(rr); if (rr->ok) treg_ser_unlink(id_); rr->ok = 0; rr->tt1 = rr->gone = 0; pool_seen_clear(id_); pool_dirty(0, id_); any = 1;
++        rb_unorm_depth_update(id_, 0);
+         if (id_ < (1 << 20)) atomic_store_explicit(&g_tser[id_], 0, memory_order_release); }
+     if (any) g_reg_gen++;
+     rs_registration_end(gate);
+@@ -16832,6 +16873,7 @@ void nvn_be_reg_tex(int tid, const tex_t *t, const view_t *v) {
+     int same = t && rr->ok && rr->has_v == (v != NULL) && !memcmp(&rr->t, t, sizeof *t) && (!v || !memcmp(&rr->v, v, sizeof *v));
+     if (rr->gone) { rr->gone = 0; g_reg_gen++; pool_dirty(0, id_); }   // registered again (pool storage made anew), even with the same data
+     if (!same) {
++        rb_unorm_depth_update(id_, t && rb_fmt_is_unorm_depth(t->d.format));
+         g_reg_gen++; pool_seen_clear(id_); pool_dirty(0, id_); rr->tt1 = 0;
+         treg_drop_views(rr);
+         if (rr->ok) treg_ser_unlink(id_);
+@@ -24223,6 +24265,7 @@ static uint64_t lb_fill(NvShader *sh, int nvn_stage) {
+     static id<MTLBuffer> zero; static uint64_t zero_gpu; static float q[NVN_REFL_MAXARG];
+     if (!zero) { zero = [g_dev newBufferWithLength:sizeof q options:MTLResourceStorageModeShared]; res_add(zero); zero_gpu = zero.gpuAddress; }
+     if (sh->rb_lb_empty) return zero_gpu;
++    if (!g_lb_emu && rb_lb_exact_on() && !atomic_load_explicit(&g_rb_unorm_depth_n, memory_order_acquire)) return zero_gpu;
+     int top = -1, span = -1;   // q[0 .. top] written this draw (zeros between the entries that are set); span = LB_DC + the largest sampler member id: every
+     //   sample_compare of the shader reads q[LB_DC + its id] (S2A.Dsh FsLb), so a table that is not the zero buffer runs at least that far (bias-only tables used to end at top)
+     for (int i = 0; i < sh->rf.nb; i++) {
+@@ -25305,6 +25348,10 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+                     if (!rb_args_s2_skip(sh, nvn_stage, &sh->rf.b[hidx], &rb_s2_d)) bm |= 1ull << hidx;
+                 }
+             }
++            const int rb_lb_fast = !g_lb_emu && rb_lb_exact_on();
++            const int rb_unorm_any = rb_lb_fast && atomic_load_explicit(&g_rb_unorm_depth_n, memory_order_acquire) != 0;
++            int rb_lb_dirty = 0;
++            uint64_t rb_lb_uh_checked = 0;
+             if (!(dcauses & (RB_ARGS_S2_REG | RB_ARGS_S2_POOL_BASE))) {
+                 uint64_t uh_eligible = (dcauses & RB_ARGS_S2_TEX)
+                     ? (rb_args_s2_exact_on() ? rb_deps->uhandle_samp_mask : 0ull)
+@@ -25312,23 +25359,54 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+                 uint64_t uh_cand = bm & uh_eligible & rb_deps->uhandle_valid;
+                 while (uh_cand) {
+                     int ui = __builtin_ctzll(uh_cand); uh_cand &= uh_cand - 1;
++                    const uint64_t ubit = 1ull << ui;
+                     uint32_t cur_h = ubo_packed(nvn_stage, &sh->rf.b[ui]);
+                     uint32_t prev_h = rb_deps->last_uhandle[ui];
+-                    int same_h = (rb_deps->lb_uhandle_full32_mask & (1ull << ui))
+-                        ? (cur_h == prev_h)
+-                        : (rb_deps->uhandle_samp_mask & (1ull << ui))
+-                            ? ((cur_h >> 20) == (prev_h >> 20))
+-                            : ((cur_h & 0xfffffu) == (prev_h & 0xfffffu));
++                    int same_h;
++                    if (rb_deps->uhandle_samp_mask & ubit) {
++                        if (rb_lb_fast) {
++                            same_h = ((cur_h >> 20) == (prev_h >> 20));
++                            if (rb_deps->lb_uhandle_full32_mask & ubit) {
++                                rb_lb_uh_checked |= ubit;
++                                if (rb_unorm_any && cur_h != prev_h &&
++                                    rb_tid_is_unorm_depth(ubo_tex_id(cur_h)) != rb_tid_is_unorm_depth(ubo_tex_id(prev_h))) {
++                                    rb_lb_dirty = 1;
++                                    if (same_h) {
++                                        rb_uh_val[ui] = cur_h;
++                                        rb_uh_set |= ubit;
++                                    }
++                                }
++                            }
++                        } else {
++                            same_h = (rb_deps->lb_uhandle_full32_mask & ubit)
++                                ? (cur_h == prev_h)
++                                : ((cur_h >> 20) == (prev_h >> 20));
++                        }
++                    } else {
++                        same_h = ((cur_h & 0xfffffu) == (prev_h & 0xfffffu));
++                    }
+                     if (same_h) {
+-                        bm &= ~(1ull << ui);
++                        bm &= ~ubit;
+                     } else {
+                         rb_uh_val[ui] = cur_h;
+-                        rb_uh_have |= 1ull << ui;
++                        rb_uh_have |= ubit;
++                    }
++                }
++            }
++            if (rb_deps->lb_dep) {
++                if (rb_lb_fast) {
++                    if (rb_unorm_any) {
++                        uint64_t unchecked_dc = (bm & rb_deps->lb_uhandle_full32_mask) & ~rb_lb_uh_checked;
++                        if (rb_lb_dirty || unchecked_dc || (bm & rb_deps->lb_slot_mask) ||
++                            (dcauses & (RB_ARGS_S2_REG | RB_ARGS_S2_POOL_BASE)))
++                            bm |= rb_deps->lb_dep;
++                    } else if (dcauses & (RB_ARGS_S2_REG | RB_ARGS_S2_POOL_BASE)) {
++                        bm |= rb_deps->lb_dep;
+                     }
++                } else if (bm & (rb_deps->lb_slot_mask | rb_deps->lb_uhandle_mask)) {
++                    bm |= rb_deps->lb_dep;
+                 }
+             }
+-            if (rb_deps->lb_dep && (bm & (rb_deps->lb_slot_mask | rb_deps->lb_uhandle_mask)))
+-                bm |= rb_deps->lb_dep;
+             rb_s2_mask = bm;
+             any_work = bm != 0;
+             rb_s2_need_rmu = (bm & rb_deps->rmu_mask) != 0;
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 87e8a64..bf36159 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -189,6 +189,7 @@ int nvn_be_shutdown_session(void) {
+     free(g_sreg); free(g_sreg_ok); free(g_sreg_se); free(g_sview); free(g_srid);
+     g_sreg = NULL; g_sreg_ok = NULL; g_sreg_se = NULL; g_sview = NULL; g_srid = NULL; g_nsreg = 0;
+     for (size_t i = 0; i < sizeof g_tser / sizeof *g_tser; i++) atomic_store(&g_tser[i], 0);
++    rb_unorm_depth_reset();
+     nvn_hm_clear(&g_vc, vc_set_free);
+     fit_cache_drop_all();
+     nvn_hm_clear(&g_by_serial, session_resource_release);
+@@ -544,6 +545,7 @@ void nvn_be_begin_session(void) {
+     atomic_store(&g_rb_observed_option, 0);
+     atomic_store(&g_rb_bind_serious_option, 0);
+     atomic_store(&g_rb_serious_idle_warm_option, 0);
++    atomic_store(&g_rb_lb_exact_opt, 0);
+     atomic_store(&g_rb_urgent_continue, 0);
+     atomic_store(&g_rb_pass_lookahead, 0);
+     atomic_store(&g_rb_pass_ahead, 0);

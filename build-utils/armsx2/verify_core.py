@@ -54,10 +54,13 @@ symbols = run('nm', str(binary))
 for symbol in ('_libra_mtl_filter_chain_create', '_libra_mtl_filter_chain_frame'):
     if not re_search_symbol(symbols, symbol):
         raise SystemExit('Missing compiled Metal shader runtime: ' + symbol)
+for symbol in ('_libra_vk_filter_chain_create', '_libra_vk_filter_chain_frame', '_shaderc_compile_into_spv'):
+    if not re_search_symbol(symbols, symbol):
+        raise SystemExit('Missing compiled Vulkan/MoltenVK runtime symbol: ' + symbol)
 presets = sorted(resources.glob('shaders/**/*.slangp'))
 if len(list(resources.glob('shaders/presets/**/*.slangp'))) < 10:
     raise SystemExit('Bundled iOS shader presets were not packaged')
-shader_source = source / 'platforms/ios/app/src/main/assets/shaders'
+shader_source = source / 'platforms/ios/assets/shaders'
 shader_files = sorted(p for p in shader_source.rglob('*') if p.is_file())
 if not shader_files:
     raise SystemExit('Pinned upstream shader assets are missing')
@@ -87,6 +90,6 @@ identity.update(host_commit=os.environ.get('GITHUB_SHA', ''),
                 architectures=['arm64'], signature='ad-hoc; sideloading must re-sign',
                 shader_chains=True, bundled_shader_presets=len(presets), bundled_shader_files=len(shader_files),
                 bundled_shader_sha256={str(p.relative_to(shader_source)):hashlib.sha256(p.read_bytes()).hexdigest() for p in shader_files},
-                performance_overlays=True, device_runtime_tested=False)
+                performance_overlays=True, vulkan_moltenvk=True, device_runtime_tested=False)
 (output / 'identity.json').write_text(json.dumps(identity, indent=2)+'\n')
 print(json.dumps(identity, indent=2))

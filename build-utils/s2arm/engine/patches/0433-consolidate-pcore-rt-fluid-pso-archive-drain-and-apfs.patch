@@ -1,0 +1,368 @@
+From 134f78c044738c26aad85fa2367e15d74db36426 Mon Sep 17 00:00:00 2001
+From: RewindBox <rewindbox@local>
+Date: Wed, 16 Dec 2026 13:56:56 +0100
+Subject: [PATCH] RewindBox (0433): fix P-core RT collapse, Fluid PSO, archive
+ drain at thermal=1, and APFS streaming
+
+---
+ graphics/nvn/gfx/nvn/hle_nvn.c      | 16 +++---
+ graphics/nvn/gfx/nvn/nvn_mtl.m      | 89 ++++++++++++++++++++---------
+ graphics/nvn/gfx/nvn/pso_archive.h  |  4 +-
+ graphics/nvn/gfx/nvn/rb_spec_gate.h |  5 +-
+ graphics/nvn/tests/t_rb_spec_gate.c | 22 ++++---
+ runtime/src/os.c                    | 10 ++--
+ services/S2A.Services/ApfsStream.cs |  8 ++-
+ 7 files changed, 103 insertions(+), 51 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/hle_nvn.c b/graphics/nvn/gfx/nvn/hle_nvn.c
+index 15f18963b..6b1b79b35 100644
+--- a/graphics/nvn/gfx/nvn/hle_nvn.c
++++ b/graphics/nvn/gfx/nvn/hle_nvn.c
+@@ -3440,16 +3440,14 @@ static int rb_30hz_rt_step_on(void) {
+ }
+ static _Atomic int g_rb_active_3d_rt_comp_ms = -1;
+ static int rb_active_3d_rt_comp_ms(void) {
+-    // RewindBox (patch 0410): during sustained active 3D gameplay at 60 Hz (rb_bulk_busy=1),
+-    // the 2 ms / 4 ms presentation tuple is exceeded on 100% of frames (20-24 M cycles/frame),
+-    // causing XNU RT overrun demotion to 33-58% P-core @ 1.26 GHz (MKW IPA 922 seg 23).
+-    // Use a bounded static 8 ms / 16 ms (48% of 1 core, 2x constraint ratio -> zero XNU
+-    // inflation) while active 3D is detected, keeping light 60 FPS menus/pause at 2 ms / 4 ms.
+-    // Opt-out via S2A_RB_ACTIVE_3D_RT_COMP_MS=0.
++    // RewindBox (patch 0410 / 0433): opt-in OFF by default (S2A_RB_ACTIVE_3D_RT_COMP_MS=<ms>).
++    // Segment 37 (MKW A18 Pro, IPA 938) proved within-session that 2 ms / 4 ms sustained
++    // 2.72-2.95 GHz (99-100% P-core), whereas forcing 8 ms / 16 ms during active_3d collapsed
++    // CLPC P-core clocks to 1.26-1.44 GHz (2-39% P-core) and capped Lap 2 at 35 FPS.
+     int v = atomic_load_explicit(&g_rb_active_3d_rt_comp_ms, memory_order_relaxed);
+     if (v < 0) {
+         const char *e = getenv("S2A_RB_ACTIVE_3D_RT_COMP_MS");
+-        v = (e && *e) ? atoi(e) : 8;
++        v = (e && *e) ? atoi(e) : 0;
+         if (v < 0) v = 0;
+         if (v > 8) v = 8;
+         atomic_store_explicit(&g_rb_active_3d_rt_comp_ms, v, memory_order_relaxed);
+@@ -4370,7 +4368,9 @@ static void set_time_constraint_comp_owner(uint64_t period_ns, uint64_t comp_ns,
+ #else
+     int active_3d = 0;
+ #endif
+-    int allow_30hz_rt = !t_rb_rt.seen_60hz || active_3d || t_rb_rt.slow_period_streak >= 60;
++    // RewindBox (patch 0433): only genuine native 30 Hz titles (never presented at 60 Hz)
++    // take the 30 Hz 8/16 ms RT tuple; 60 Hz titles keep 2/4 ms through active 3D and brief dips.
++    int allow_30hz_rt = !t_rb_rt.seen_60hz;
+     int rt_comp_ms = 0;
+     if (gated && !adaptive_rt) {
+         if (period_ns >= 25000000ull && allow_30hz_rt) {
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index fd88cb8f3..4288dc445 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -7619,6 +7619,7 @@ static int rb_pager_trace(void) {
+ static rb_file_budget rb_bind_budget;
+ static _Thread_local int rb_bind_fd_only;
+ static _Atomic uint64_t rb_bind_advised, rb_bind_refused, rb_bind_failed;
++static _Atomic uint64_t rb_apfs_wn_calls, rb_apfs_wn_bytes;
+ #include "rb_file_hint_darwin.h"
+ 
+ static int rb_apfs_readahead_on(void) {
+@@ -7638,8 +7639,12 @@ static int rb_apfs_readahead_on(void) {
+ static int rb_wn_issue(uintptr_t address, size_t bytes) {
+     if (!rb_bind_fd_only) {
+         int ok = madvise((void *)address, bytes, MADV_WILLNEED) == 0;
+-        if (!ok && rb_apfs_readahead_on() && bytes >= (64u << 10) && !rb_mem_low() && !dm_gfx_session_stopping()) {
+-            (void)rb_guest_file_advise(address, bytes);
++        if (rb_apfs_readahead_on() && bytes >= (64u << 10) && !rb_mem_low() && !dm_gfx_session_stopping()) {
++            size_t done = rb_guest_file_advise(address, bytes);
++            if (done) {
++                atomic_fetch_add_explicit(&rb_apfs_wn_calls, 1, memory_order_relaxed);
++                atomic_fetch_add_explicit(&rb_apfs_wn_bytes, done, memory_order_relaxed);
++            }
+         }
+         return ok;
+     }
+@@ -8098,7 +8103,8 @@ static int rb_spec_level(void) {
+         // A large OS process allowance can coexist with an exhausted Metal
+         // budget. Neither speculative rows nor Fair startup leases may grow it.
+         const char *hold = why == RB_SPEC_HOT ? "thermal" : !rb_metal_working_room() ? "metal" :
+-            !rb_lowva_shader_ok(0) ? "low_va" : now < atomic_load(&g_spec_pressure_until) ? "pressure" : NULL;
++            !rb_lowva_shader_ok(0) ? "low_va" : now < atomic_load(&g_spec_pressure_until) ? "pressure" :
++            (th == 1 && av != UINT64_MAX && av <= (1024ull << 20)) ? "headroom_1gb" : NULL;
+         if (why != RB_SPEC_HOT && hold)
+             why = RB_SPEC_LOW_MEMORY;
+         if (why == RB_SPEC_HOT) atomic_store_explicit(&g_spec_last_hot, now, memory_order_relaxed);
+@@ -8108,10 +8114,8 @@ static int rb_spec_level(void) {
+         rb_dev_compile_concurrency(th);
+         int startupFloor = RB_FLOOR_NONE;
+         if (why != RB_SPEC_LOW_MEMORY && rb_spec_nominal_startup(th, av)) startupFloor = RB_FLOOR_NOMINAL;
+-        else if (adaptive && th == 1 && why == RB_SPEC_FAIR && !low &&
+-                 (!rb_warm_pause_3d_on() ||
+-                  atomic_load_explicit(&g_cur_frame, memory_order_relaxed) < 30 ||
+-                  !rb_bulk_busy())) startupFloor = RB_FLOOR_HOT_TIER;
++        else if (adaptive && th == 1 && (why == RB_SPEC_FAIR || why == RB_SPEC_COOLING) && !low &&
++                 (av == UINT64_MAX || av > (1024ull << 20))) startupFloor = RB_FLOOR_HOT_TIER;
+         int was = rb_spec_publish_plan(&g_spec_gate, level, strict ? 2 : 0, startupFloor);
+         if (strict) {
+             static unsigned lastStartup; // rb_kart_sample_mu
+@@ -8334,11 +8338,15 @@ static void rb_wn_line(unsigned long long frame) {   // every 300 frames (nvn_be
+     char g[128]; int o = 0; g[0] = 0;
+     for (int k = 0; k < 3 && top[k] >= 0; k++) o += snprintf(g + o, sizeof g - (size_t)o, "%s+%d GB %llu", k ? ", " : "", top[k], (unsigned long long)c[top[k]]);
+     uint64_t pg = (uint64_t)getpagesize();
+-    MLOG("RewindBox: texture storage read ahead up to frame %llu%s: uploads and checks found %llu host pages not in memory (%llu MB; %llu of them in pools without CPU access) and asked them in %llu runs over %llu spans, "
++    MLOG("RewindBox: texture storage read ahead up to frame %llu%s: uploads and checks found %llu host pages not in memory (%llu MB; %llu of them in pools without CPU access) and asked them in %llu runs over %llu spans "
++         "(apfs_fd_advise=%llu, %.1f MB), "
+          "%llu reads not looked at (not wholly in the window's files); at registration %llu textures asked ahead (%llu pages not in memory), %llu left to their upload (over %llu MB a frame or %lld MB queued); "
+          "most such pages by GB of the window: %s; registration queue peak %llu MiB, stale hints skipped %llu",
+          frame, rb_wn_on() ? "" : " (read-ahead off, pages only counted)", (unsigned long long)tot, (unsigned long long)(tot * pg >> 20), (unsigned long long)atomic_load(&g_wn_tot_noacc),
+-         (unsigned long long)atomic_load(&g_wn_runs), (unsigned long long)atomic_load(&g_wn_calls), (unsigned long long)unseen, (unsigned long long)posted, (unsigned long long)atomic_load(&g_pf_pages),
++         (unsigned long long)atomic_load(&g_wn_runs), (unsigned long long)atomic_load(&g_wn_calls),
++         (unsigned long long)atomic_load_explicit(&rb_apfs_wn_calls, memory_order_relaxed),
++         atomic_load_explicit(&rb_apfs_wn_bytes, memory_order_relaxed) / 1048576.0,
++         (unsigned long long)unseen, (unsigned long long)posted, (unsigned long long)atomic_load(&g_pf_pages),
+          (unsigned long long)dropped, (unsigned long long)(rb_pf_frame() >> 20), (long long)(rb_pf_pending() >> 20), o ? g : "none",
+          (unsigned long long)(atomic_load_explicit(&g_pf_peak,memory_order_relaxed) >> 20),
+          (unsigned long long)atomic_load_explicit(&g_pf_stale,memory_order_relaxed));
+@@ -12085,17 +12093,26 @@ static int rb_first_recovery(void) {
+     return rb_pacing_setting(&g_rb_first_recovery_option, "S2A_RB_FIRST_DRAW_RECOVERY");
+ }
+ static int first_skip_on(void);
++static int rb_fluid_pso_on(void);
++static int rb_ref_profile_on(void);
+ static int rb_first_draw_on(void) {
+     return nvn_rb_thermal_scope() && rb_pacing_setting(&g_rb_first_draw_option,"S2A_RB_ASYNC_FIRST_DRAW") && first_skip_on();
+ }
+ static int first_skip_on(void) {
+-    static int v = -1;
+-    if (v < 0) { const char *e = getenv("DM_NVN_FIRST_SKIP");
+-        // RewindBox (patch 0387): default off for intact visual fidelity so visible draws
+-        // are never silently omitted as a performance shortcut. Opt-in via DM_NVN_FIRST_SKIP=1.
+-        v = e && !strcmp(e, "1");
+-        MLOG("first-use skip %s: draws whose pipeline compiles in the background %s (DM_NVN_FIRST_SKIP)", v ? "on" : "off", v ? "are skipped until it is ready" : "wait for it"); }
+-    return v;
++    static _Atomic int env_v = -1;
++    int v = atomic_load_explicit(&env_v, memory_order_relaxed);
++    if (v < 0) {
++        const char *e = getenv("DM_NVN_FIRST_SKIP");
++        v = e ? (!strcmp(e, "1") ? 1 : 0) : 2;
++        int expected = -1;
++        if (atomic_compare_exchange_strong_explicit(&env_v, &expected, v, memory_order_relaxed, memory_order_relaxed)) {
++            int eff = v == 2 ? rb_fluid_pso_on() : v;
++            MLOG("first-use skip %s: draws whose pipeline compiles in the background %s (DM_NVN_FIRST_SKIP=%s, S2A_RB_FLUID_PSO=%d)",
++                 eff ? "on" : "off", eff ? "are skipped until it is ready" : "wait for it",
++                 e ?: "unset", rb_fluid_pso_on());
++        }
++    }
++    return v == 2 ? rb_fluid_pso_on() : v;
+ }
+ static nvn_hmap g_rt_seen = {.klen = 8};
+ // The same history keyed by storage (memory + format) instead of the texture object's serial: a game that makes new texture objects over the same memory every frame
+@@ -13684,7 +13701,10 @@ static int rb_archive_mode(void) {
+ #if TARGET_OS_IOS
+     if (rb_archive_enabled()) {
+         if (!rb_lowva_spec_ok(0)) return RB_ARCHIVE_PAUSE;
+-        return rb_archive_write_mode(1, rb_cached_thermal(), rb_ios_headroom());
++        uint64_t room = rb_ios_headroom();
++        int th = rb_cached_thermal();
++        if (th <= 1 && room != UINT64_MAX && room > (512ull << 20)) return RB_ARCHIVE_DRAIN;
++        return rb_archive_write_mode(1, th, room);
+     }
+ #endif
+     return RB_ARCHIVE_LEGACY;
+@@ -18492,9 +18512,20 @@ static int fsk_no(int i) {
+ //   and a task / mesh draw like it within DM_NVN_MESH_WAIT_MS a frame (mtk_sync_why). The black shapes become a longer stall where a new pipeline is met. S2A_RB_EQ_WAIT=0
+ //   (RewindBox's env.txt) skips them as before
+ static int eq_wait_on(void) {
+-    static int v = -1;
+-    if (v < 0) { const char *e = getenv("S2A_RB_EQ_WAIT"); v = !(e && !strcmp(e, "0"));
+-        MLOG("RewindBox: draws over a depth prepass (depth EQUAL, no depth write) %s (S2A_RB_EQ_WAIT)", v ? "wait for their pipeline instead of being skipped while it compiles" : "are skipped while their pipeline compiles, as before"); }
++    static _Atomic int env_v = -1;
++    int v = atomic_load_explicit(&env_v, memory_order_relaxed);
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_EQ_WAIT");
++        v = e ? (!strcmp(e, "0") ? 0 : 1) : 2;
++        int expected = -1;
++        if (atomic_compare_exchange_strong_explicit(&env_v, &expected, v, memory_order_relaxed, memory_order_relaxed)) {
++            int eff = (v == 2) ? !(rb_fluid_pso_on() && !rb_ref_profile_on()) : v;
++            MLOG("RewindBox: draws over a depth prepass (depth EQUAL, no depth write) %s (S2A_RB_EQ_WAIT=%s, fluid=%d)",
++                 eff ? "wait for their pipeline instead of being skipped while it compiles" : "are skipped while their pipeline compiles under Fluid mode",
++                 e ?: "unset", rb_fluid_pso_on());
++        }
++    }
++    if (v == 2) return !(rb_fluid_pso_on() && !rb_ref_profile_on());
+     return v;
+ }
+ static int over_prepass(void) { return R.rt.depth && S.ds.dt && !S.ds.dw && S.ds.df == NVN_DEPTH_FUNC_EQUAL && eq_wait_on(); }
+@@ -19969,10 +20000,13 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+         }
+         BOOL yieldToRegistration = specYield && i < 0 && ((w != 0 && g_wu_q.count) || observedBusy);
+         // Preserve the cursor and the priority queue. Already registered pairs still drain,
+-        // while blind manifest scanning and speculative route hints pause during active 3D
+-        // gameplay so MTLCompilerService stays free for live scene draws (patch 0409).
++        // while E-core utility workers keep warming archived PSOs and translated Metal shader
++        // libraries at thermal <= 1 with healthy headroom instead of starving in active 3D.
++        BOOL ecoreWarmOk = rb_cached_thermal() <= 1 &&
++            !NSProcessInfo.processInfo.isLowPowerModeEnabled &&
++            rb_ios_prewarm_headroom_ok() && rb_metal_working_room();
+         BOOL pauseBulk = background && !required && i < 0 && rb_bulk_busy() &&
+-            !g_wu_q.count && !rb_ref_path() &&
++            !g_wu_q.count && !rb_ref_path() && !ecoreWarmOk &&
+             (rb_warm_pause_3d_on() ||
+              (!atomic_load_explicit(&g_rb_next_row,memory_order_relaxed) &&
+               !atomic_load_explicit(&g_rb_draw_route_pending,memory_order_relaxed) &&
+@@ -20186,14 +20220,15 @@ static void warm_task_(WarmTask *t) {
+     if (!skipPso && rb_pso_cap_on() && t->kind && !t->reference && !context && !t->recent && !rb_par_task_archived(t)) {
+         skipPso = YES;
+     }
++    if (!skipPso && t->kind && !t->reference && !context && rb_bulk_busy() && !rb_par_task_archived(t)) {
++        skipPso = YES;
++    }
+     if (skipPso) {
+         BOOL warmStages = atomic_load(&g_wp_phase) == WARM_FRONT ||
+             (dm_focus_now() == 1 && rb_ios_prewarm_headroom_ok() && rb_metal_working_room() &&
+              !atomic_load(&g_fu_waiting) &&
+-             (stageOnly
+-              ? (rb_cached_thermal() <= 1)
+-              : (RB_PAR_PREOPEN_ROOM() &&
+-                 (rb_cached_thermal() == 0 || (rb_cached_thermal() == 1 && !rb_bulk_busy())))));
++             !NSProcessInfo.processInfo.isLowPowerModeEnabled &&
++             rb_cached_thermal() <= 1);
+         if (warmStages) {
+             @autoreleasepool {
+                 if (t->kind == 2 && t->key.length) (void)warm_shader(t->key, 5);
+diff --git a/graphics/nvn/gfx/nvn/pso_archive.h b/graphics/nvn/gfx/nvn/pso_archive.h
+index 2b1bfcce6..1fc13a934 100644
+--- a/graphics/nvn/gfx/nvn/pso_archive.h
++++ b/graphics/nvn/gfx/nvn/pso_archive.h
+@@ -920,8 +920,8 @@ static void par_note(NSString *key, id desc) {
+     // Never run a synchronous Mach VM low-VA walk (rb_archive_mode -> vm_region_64)
+     // on the submit or urgent PSO builder thread; par_writer enforces it off-thread.
+     int mode = (RB_PAR_SUBMIT_THREAD() || RB_PAR_URGENT_THREAD()) ? RB_ARCHIVE_LEGACY : RB_PAR_WRITE_MODE();
+-    NSUInteger limit = mode != RB_ARCHIVE_DRAIN &&
+-                       atomic_load(&g_spec_gate.level) == RB_SPEC_HOLD ? 128 : 1024;
++    int thermal = rb_cached_thermal();
++    NSUInteger limit = (thermal <= 1 || mode == RB_ARCHIVE_DRAIN) ? 4096 : 512;
+     uint64_t deadline = atomic_load(&g_par_close_until);
+     if (g_par_pending_keys.count >= limit || par_close_expired(deadline, mode)) {
+         uint64_t count = ++g_par_deferred;
+diff --git a/graphics/nvn/gfx/nvn/rb_spec_gate.h b/graphics/nvn/gfx/nvn/rb_spec_gate.h
+index 0ab8852a8..f9d17c6d2 100644
+--- a/graphics/nvn/gfx/nvn/rb_spec_gate.h
++++ b/graphics/nvn/gfx/nvn/rb_spec_gate.h
+@@ -40,7 +40,10 @@ static inline int rb_spec_tier(int why) {
+     return why == RB_SPEC_CLEAR ? RB_SPEC_RUN : RB_SPEC_ONE;
+ }
+ static inline int rb_spec_thermal_tier(int reason, int thermal, int strict) {
+-    return strict && thermal >= 1 ? RB_SPEC_HOLD : rb_spec_tier(reason);
++    if (strict && thermal >= 2) return RB_SPEC_HOLD;
++    if (strict && thermal == 1)
++        return (reason == RB_SPEC_HOT || reason == RB_SPEC_LOW_MEMORY) ? RB_SPEC_HOLD : RB_SPEC_ONE;
++    return rb_spec_tier(reason);
+ }
+ // The synchronous foreground preparation (the first submission waits for it)
+ // uses worker 0 under either startup floor. The optional background hot tier
+diff --git a/graphics/nvn/tests/t_rb_spec_gate.c b/graphics/nvn/tests/t_rb_spec_gate.c
+index 56de4f069..a091bedc7 100644
+--- a/graphics/nvn/tests/t_rb_spec_gate.c
++++ b/graphics/nvn/tests/t_rb_spec_gate.c
+@@ -120,17 +120,23 @@ static void kart_limits(void) {
+     rb_spec_publish_limit(&gate,rb_spec_thermal_tier(RB_SPEC_CLEAR,0,1),2);
+     int a = rb_spec_admit(&gate,0), b = rb_spec_admit(&gate,4);
+     assert(a && b && !rb_spec_admit(&gate,0));
+-    for (int thermal=1; thermal<=3; thermal++) {
++    rb_spec_publish_limit(&gate,rb_spec_thermal_tier(RB_SPEC_CLEAR,1,1),2);
++    assert(atomic_load(&gate.level) == RB_SPEC_ONE && !rb_spec_extend_batch(&gate));
++    for (int thermal=2; thermal<=3; thermal++) {
+         rb_spec_publish_limit(&gate,rb_spec_thermal_tier(RB_SPEC_CLEAR,thermal,1),2);
+         assert(!rb_spec_admit(&gate,0) && !rb_spec_extend_batch(&gate));
+     }
+     rb_spec_release(&gate,&a); rb_spec_release(&gate,&b);
+     assert(!rb_spec_admit(&gate,0));
++    rb_spec_publish_limit(&gate,rb_spec_thermal_tier(RB_SPEC_CLEAR,1,1),2);
++    a = rb_spec_admit(&gate,0);
++    assert(a && !rb_spec_admit(&gate,0) && !rb_spec_admit(&gate,1));
++    rb_spec_release(&gate,&a);
+     rb_spec_publish_limit(&gate,rb_spec_thermal_tier(RB_SPEC_CLEAR,0,1),2);
+     a = rb_spec_admit(&gate,1);
+     assert(a); rb_spec_release(&gate,&a);
+     rb_spec_publish(&gate,RB_SPEC_RUN);
+-    puts("PASS 24 MiB/4096 PSOs, 300 s idle, inclusive headroom thresholds, fixed total, shared two lanes, zero at Fair+");
++    puts("PASS 24 MiB/4096 PSOs, 300 s idle, inclusive headroom thresholds, fixed total, shared two lanes, one E-core at Fair, zero at Serious+");
+ }
+ static void startup_parallelism(void) {
+     rb_spec_gate local=RB_SPEC_GATE_INITIALIZER;
+@@ -153,13 +159,15 @@ static void startup_parallelism(void) {
+     rb_spec_publish_limit(&local,RB_SPEC_HOLD,2);
+     assert(!rb_spec_admit_startup(&local,0,1));
+ }
+-// Rows the game registered are requested work. The strict policy holds every
+-// optional row from Fair on (rb_spec_thermal_tier), and these lanes are what
+-// stays open beside it.
++// Rows the game registered are requested work. The strict policy keeps one E-core
++// optional lane at Fair with healthy memory and parks optional work at Serious+.
+ static void registered_lanes(void) {
++    assert(rb_spec_thermal_tier(rb_spec_reason(0, 0, UINT64_MAX, 0), 0, 1) == RB_SPEC_RUN);
++    assert(rb_spec_thermal_tier(rb_spec_reason(1, 0, UINT64_MAX, 0), 1, 1) == RB_SPEC_ONE);
++    assert(rb_spec_thermal_tier(RB_SPEC_LOW_MEMORY, 1, 1) == RB_SPEC_HOLD);
+     for (int thermal = 0; thermal < 4; ++thermal) {
+-        assert(rb_spec_thermal_tier(rb_spec_reason(thermal, 0, UINT64_MAX, 0), thermal, 1) ==
+-               (thermal ? RB_SPEC_HOLD : RB_SPEC_RUN));
++        if (thermal >= 2)
++            assert(rb_spec_thermal_tier(rb_spec_reason(thermal, 0, UINT64_MAX, 0), thermal, 1) == RB_SPEC_HOLD);
+         assert(!rb_spec_registered_worker(thermal, -1));   // a caller outside the worker pool
+         assert(!rb_spec_registered_worker(thermal, 2) && !rb_spec_registered_worker(thermal, 3));
+     }
+diff --git a/runtime/src/os.c b/runtime/src/os.c
+index c053fe98d..8ec6798a9 100644
+--- a/runtime/src/os.c
++++ b/runtime/src/os.c
+@@ -400,10 +400,10 @@ int s2a_audio_guard_clock_mode(int64_t sw_now, int64_t sw_freq) {
+     return -1;
+ }
+ 
+-// RewindBox (0429): non-variadic Darwin APFS read-ahead helpers for .NET NativeAOT
+-// DirectPInvoke ("s2a_native"). Calling variadic fcntl(2) directly via C# P/Invoke
+-// misplaces arguments on Darwin ARM64 ABI; keep these wrappers static/hidden.
+-__attribute__((visibility("hidden"))) int s2a_apfs_set_rdahead(int fd, int on) {
++// RewindBox (0429 / 0433): non-variadic Darwin APFS read-ahead helpers for .NET NativeAOT
++// DirectPInvoke ("s2a_native"). Match s2a_rb_route_read symbol visibility so
++// guest.mk / export_list.py handle them consistently with other s2a_native helpers.
++int s2a_apfs_set_rdahead(int fd, int on) {
+     if (fd < 0) return -1;
+ #ifdef F_RDAHEAD
+     return fcntl(fd, F_RDAHEAD, on ? 1 : 0);
+@@ -413,7 +413,7 @@ __attribute__((visibility("hidden"))) int s2a_apfs_set_rdahead(int fd, int on) {
+ #endif
+ }
+ 
+-__attribute__((visibility("hidden"))) int s2a_apfs_rdadvise(int fd, int64_t offset, int32_t count) {
++int s2a_apfs_rdadvise(int fd, int64_t offset, int32_t count) {
+     if (fd < 0 || offset < 0 || count <= 0) return -1;
+ #ifdef F_RDADVISE
+     struct radvisory ra = {.ra_offset = (off_t)offset, .ra_count = (int)count};
+diff --git a/services/S2A.Services/ApfsStream.cs b/services/S2A.Services/ApfsStream.cs
+index d471bd582..b3f755af9 100644
+--- a/services/S2A.Services/ApfsStream.cs
++++ b/services/S2A.Services/ApfsStream.cs
+@@ -23,6 +23,7 @@ namespace S2A.Services
+         private static long _rdadviseIssued;
+         private static long _rdadviseCoalesced;
+         private static long _rdadviseBytes;
++        private static long _lastLogTickMs;
+ 
+         private static bool InitEnabled()
+         {
+@@ -134,8 +135,13 @@ namespace S2A.Services
+                         advisedEnd = reqOff + reqLen;
+                         long issued = Interlocked.Increment(ref _rdadviseIssued);
+                         Interlocked.Add(ref _rdadviseBytes, reqLen);
+-                        if (issued == 64 || issued == 512 || issued == 4096 || (issued > 4096 && (issued & 8191) == 0))
++                        long nowMs = Environment.TickCount64;
++                        long prevMs = Volatile.Read(ref _lastLogTickMs);
++                        bool dueCount = issued == 1 || issued == 16 || issued == 64 || issued == 256 || issued == 512 || (issued > 512 && (issued & 1023) == 0);
++                        bool dueTime = (nowMs - prevMs >= 30000L) && Interlocked.CompareExchange(ref _lastLogTickMs, nowMs, prevMs) == prevMs;
++                        if (dueCount || dueTime)
+                         {
++                            if (dueCount) Volatile.Write(ref _lastLogTickMs, nowMs);
+                             Log($"[rb-apfs] handles={Volatile.Read(ref _configuredHandles)} rdadvise_issued={issued} rdadvise_coalesced={Volatile.Read(ref _rdadviseCoalesced)} rdadvise_mb={Volatile.Read(ref _rdadviseBytes) / 1048576.0:F1} native_ok={(_nativeUnavailable == 0 ? 1 : 0)}");
+                         }
+                     }
+-- 
+2.55.0.windows.5
+

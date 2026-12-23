@@ -20,7 +20,6 @@ import 'package:neostation/widgets/header_battery.dart';
 
 import 'header_layout.dart';
 
-import 'package:neostation/widgets/liquid_battery.dart';
 import 'package:neostation/widgets/liquid_motion_clock.dart';
 import 'package:neostation/l10n/liquid_motion_locale.dart';
 import 'package:ui_refresh_rate/ui_refresh_rate.dart';
@@ -64,7 +63,9 @@ class HeaderState extends State<Header> with WidgetsBindingObserver {
   StreamSubscription<bool>? _powerSubscription;
   bool _isTelevision = false;
   DateTime _now = DateTime.now();
+  Timer? _initialTimeTimer;
   Timer? _timeUpdateTimer;
+  Timer? _batteryRetryTimer;
   late final List<FocusNode> _tabFocusNodes;
 
   @override
@@ -84,7 +85,6 @@ class HeaderState extends State<Header> with WidgetsBindingObserver {
     _getBatteryLevel();
     _listenToBatteryState();
     ControllerBatteryService.instance.attach();
-    _updateTime();
     _startTimeUpdateTimer();
     if (Platform.isAndroid) {
       PermissionService.isTelevision().then((isTV) {
@@ -96,7 +96,9 @@ class HeaderState extends State<Header> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _initialTimeTimer?.cancel();
     _timeUpdateTimer?.cancel();
+    _batteryRetryTimer?.cancel();
     _batteryStateSubscription?.cancel();
     _powerSubscription?.cancel();
     ControllerBatteryService.instance.detach();
@@ -113,7 +115,9 @@ class HeaderState extends State<Header> with WidgetsBindingObserver {
         state,
       ) {
         if (mounted) {
-          setState(() => _batteryState = state);
+          if (_batteryState != state) {
+            setState(() => _batteryState = state);
+          }
           unawaited(_getBatteryLevel());
         }
       });
@@ -132,13 +136,22 @@ class HeaderState extends State<Header> with WidgetsBindingObserver {
     }
   }
 
+  void _stopTimeUpdateTimer() {
+    _initialTimeTimer?.cancel();
+    _initialTimeTimer = null;
+    _timeUpdateTimer?.cancel();
+    _timeUpdateTimer = null;
+  }
+
   void _startTimeUpdateTimer() {
+    _stopTimeUpdateTimer();
     // Calculate how many seconds remain until the next minute
     final now = DateTime.now();
     final secondsUntilNextMinute = 60 - now.second;
 
-    // Create initial timer that fires at the start of the next minute
-    Future.delayed(Duration(seconds: secondsUntilNextMinute), () {
+    // Create initial cancellable timer that fires at the start of the next minute
+    _initialTimeTimer = Timer(Duration(seconds: secondsUntilNextMinute), () {
+      _initialTimeTimer = null;
       if (mounted) {
         _updateTime();
         // Then create a periodic timer every 60 seconds
@@ -164,18 +177,17 @@ class HeaderState extends State<Header> with WidgetsBindingObserver {
         /* Unsupported platforms retain the static fallback. */
       }
       if (mounted) {
-        setState(() {
-          // On Linux, 0% often indicates no battery (desktop), so we treat it as such
-          if (Platform.isLinux && level == 0) {
-            _batteryLevel = -1;
-          } else {
-            _batteryLevel = level;
-          }
-        });
+        // On Linux, 0% often indicates no battery (desktop), so we treat it as such
+        final nextLevel = (Platform.isLinux && level == 0) ? -1 : level;
+        if (_batteryLevel != nextLevel) {
+          setState(() {
+            _batteryLevel = nextLevel;
+          });
+        }
       }
     } catch (e) {
       // Fallback for devices without battery (e.g., desktops)
-      if (mounted) {
+      if (mounted && _batteryLevel != -1) {
         setState(() {
           _batteryLevel = -1; // Indicate no battery
         });
@@ -184,7 +196,9 @@ class HeaderState extends State<Header> with WidgetsBindingObserver {
       // switched on: read again shortly instead of waiting a minute.
       if (!_batteryRetried && Platform.isIOS) {
         _batteryRetried = true;
-        Future<void>.delayed(const Duration(seconds: 2), () {
+        _batteryRetryTimer?.cancel();
+        _batteryRetryTimer = Timer(const Duration(seconds: 2), () {
+          _batteryRetryTimer = null;
           if (mounted) _getBatteryLevel();
         });
       }
@@ -197,11 +211,32 @@ class HeaderState extends State<Header> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) unawaited(_getBatteryLevel());
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_getBatteryLevel());
+      _updateTime();
+      _startTimeUpdateTimer();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      _stopTimeUpdateTimer();
+    }
   }
 
   /// Resolves the appropriate Material Symbols battery icon based on charge
-  /// level and charging state.
+  /// level and charging state (matching upstream NeoStation).
+  IconData _getBatteryIconData(int level, bool charging) {
+    if (level == -1 || charging) {
+      return Symbols.battery_android_frame_bolt;
+    }
+
+    if (level >= 90) return Symbols.battery_android_frame_full;
+    if (level >= 75) return Symbols.battery_android_frame_6;
+    if (level >= 60) return Symbols.battery_android_frame_5;
+    if (level >= 45) return Symbols.battery_android_frame_4;
+    if (level >= 30) return Symbols.battery_android_frame_3;
+    if (level >= 15) return Symbols.battery_android_frame_2;
+    return Symbols.battery_android_frame_1;
+  }
+
   Color _getBatteryColor(dynamic customColors, int? level) {
     if (level == null || level == -1) {
       return customColors.batteryPower;
@@ -243,15 +278,14 @@ class HeaderState extends State<Header> with WidgetsBindingObserver {
     final row = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        SizedBox(width: 6.r),
+        SizedBox(width: 8.r),
         if (battery.controller)
           Icon(Symbols.sports_esports, color: color, size: 16.r)
         else
-          LiquidBattery(
-            percent: battery.percent!,
-            charging: battery.charging,
-            width: 24.r,
-            height: 13.r,
+          Icon(
+            _getBatteryIconData(battery.percent ?? -1, battery.charging),
+            color: color,
+            size: 16.r,
           ),
         if (battery.controller && battery.charging)
           Icon(Symbols.bolt, color: color, size: 12.r),
@@ -294,6 +328,7 @@ class HeaderState extends State<Header> with WidgetsBindingObserver {
         child: ExcludeSemantics(child: row),
       ),
     );
+    final deviceColor = _getBatteryColor(customColors, _batteryLevel);
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -310,17 +345,21 @@ class HeaderState extends State<Header> with WidgetsBindingObserver {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  SizedBox(width: 6.r),
-                  LiquidBattery(
-                    percent: _batteryLevel,
-                    charging: _deviceCharging,
-                    width: 24.r,
-                    height: 13.r,
+                  SizedBox(width: 8.r),
+                  Icon(
+                    _getBatteryIconData(_batteryLevel, _deviceCharging),
+                    color: deviceColor,
+                    size: 16.r,
                   ),
                   SizedBox(width: 4.r),
                   Text(
                     '$_batteryLevel%',
-                    style: TextStyle(color: color, fontSize: 12.r),
+                    style: TextStyle(
+                      color: deviceColor,
+                      fontSize: 12.r,
+                      fontWeight: FontWeight.w500,
+                      letterSpacing: 0.3.r,
+                    ),
                   ),
                 ],
               ),
@@ -397,7 +436,10 @@ class HeaderState extends State<Header> with WidgetsBindingObserver {
                       context,
                     ).extension<CornerRadii>()?.radiusExternal ??
                     BorderRadius.circular(14),
-                padding: EdgeInsets.symmetric(horizontal: 6.r, vertical: 4.r),
+                padding: EdgeInsets.symmetric(
+                  horizontal: 10.r,
+                  vertical: 4.r,
+                ),
                 boxShadow: [
                   BoxShadow(
                     color: Theme.of(
@@ -407,16 +449,21 @@ class HeaderState extends State<Header> with WidgetsBindingObserver {
                     offset: Offset(2.0.r, 2.0.r),
                   ),
                 ],
-                // Bell, time and batteries, each of which can be hidden in
-                // Settings › Themes › User interface. No clock glyph: it sat
-                // before a label that already reads as a time (as upstream).
+                // The bell shares the status pill, beside the
+                // optional time and batteries.
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     if (status.showNotifications) const NotificationBell(),
-                    if (status.showNotifications && status.showClock)
-                      SizedBox(width: 8.r),
-                    if (status.showClock)
+                    if (status.showClock && status.showNotifications)
+                      SizedBox(width: 10.r),
+                    if (status.showClock) ...[
+                      Icon(
+                        Symbols.schedule,
+                        color: Theme.of(context).colorScheme.onSurface,
+                        size: 14.r,
+                      ),
+                      SizedBox(width: 4.r),
                       Text(
                         key: const ValueKey('header-clock'),
                         formatClockTime(
@@ -430,6 +477,7 @@ class HeaderState extends State<Header> with WidgetsBindingObserver {
                           letterSpacing: 0.3.r,
                         ),
                       ),
+                    ],
                     if (!_isTelevision)
                       ValueListenableBuilder<List<NeoPlayControllerBattery>>(
                         valueListenable:

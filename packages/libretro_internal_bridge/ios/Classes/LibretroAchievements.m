@@ -150,6 +150,46 @@ static void EventHandler(const rc_client_event_t *event, rc_client_t *client) {
           generation != atomic_load(&achievements->_callbackGeneration)) return;
       if (achievements.unlocked != nil) achievements.unlocked(achievementID, title ?: @"", description ?: @"", points);
     });
+  } else if ((event->type == RC_CLIENT_EVENT_ACHIEVEMENT_PROGRESS_INDICATOR_SHOW ||
+              event->type == RC_CLIENT_EVENT_ACHIEVEMENT_PROGRESS_INDICATOR_UPDATE) &&
+             event->achievement != NULL) {
+    if (![achievements->_configuration[@"notifications"] boolValue]) return;
+    NSString *measured = event->achievement->measured_progress[0] != '\0'
+        ? [NSString stringWithUTF8String:event->achievement->measured_progress]
+        : (event->achievement->measured_percent > 0.0f
+           ? [NSString stringWithFormat:@"%.0f%%", event->achievement->measured_percent] : @"");
+    if (measured.length == 0) return;
+    const NSUInteger achievementID = event->achievement->id;
+    NSString *title = event->achievement->title != NULL
+        ? [NSString stringWithUTF8String:event->achievement->title] : @"";
+    NSString *description = event->achievement->description != NULL
+        ? [NSString stringWithUTF8String:event->achievement->description] : @"";
+    const uint64_t generation = atomic_load(&achievements->_callbackGeneration);
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (atomic_load(&achievements->_shutdown) ||
+          generation != atomic_load(&achievements->_callbackGeneration)) return;
+      if (achievements.progress != nil) {
+        achievements.progress(achievementID, title ?: @"", description ?: @"", measured);
+      }
+    });
+  } else if ((event->type == RC_CLIENT_EVENT_ACHIEVEMENT_CHALLENGE_INDICATOR_SHOW ||
+              event->type == RC_CLIENT_EVENT_ACHIEVEMENT_CHALLENGE_INDICATOR_HIDE) &&
+             event->achievement != NULL) {
+    const BOOL active = event->type == RC_CLIENT_EVENT_ACHIEVEMENT_CHALLENGE_INDICATOR_SHOW;
+    if (active && ![achievements->_configuration[@"notifications"] boolValue]) return;
+    const NSUInteger achievementID = event->achievement->id;
+    NSString *title = (active && event->achievement->title != NULL)
+        ? [NSString stringWithUTF8String:event->achievement->title] : @"";
+    NSString *description = (active && event->achievement->description != NULL)
+        ? [NSString stringWithUTF8String:event->achievement->description] : @"";
+    const uint64_t generation = atomic_load(&achievements->_callbackGeneration);
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (atomic_load(&achievements->_shutdown) ||
+          generation != atomic_load(&achievements->_callbackGeneration)) return;
+      if (achievements.challenge != nil) {
+        achievements.challenge(achievementID, active, title ?: @"", description ?: @"");
+      }
+    });
   } else if (event->type == RC_CLIENT_EVENT_SERVER_ERROR) {
     // rcheevos retains its own award/retry/synchronization behavior.
     achievements->_errorCode = @"RA_SERVER_ERROR";
@@ -440,35 +480,111 @@ static void TokenLogin(int result, const char *message, rc_client_t *client, voi
 
 - (void)doFrame {
   if (atomic_load(&_shutdown) || atomic_load(&_identifying)) return;
-  [self drainResponses];
-  if (atomic_load(&_identifying) || _client == NULL || _failed || !atomic_load(&_gameReady)) return;
-  if ([_configuration[@"hardcore"] boolValue] &&
-      (!_host.hardcoreRestrictionsEnabled || ![_host validateHardcoreOptions:nil])) {
-    [self failWithCode:@"RA_HARDCORE_OPTIONS"];
-    return;
+  BOOL shouldPublish = NO;
+  [_lifecycleLock lock];
+  if (!atomic_load(&_shutdown) && !atomic_load(&_identifying)) {
+    [self drainResponses];
+    if (!atomic_load(&_identifying) && _client != NULL && !_failed && atomic_load(&_gameReady)) {
+      if ([_configuration[@"hardcore"] boolValue] &&
+          (!_host.hardcoreRestrictionsEnabled || ![_host validateHardcoreOptions:nil])) {
+        [self failWithCode:@"RA_HARDCORE_OPTIONS"];
+      } else {
+        rc_client_do_frame(_client);
+        if (!_evaluated) {
+          _evaluated = YES;
+          [self refreshSummary];
+          shouldPublish = YES;
+        }
+      }
+    }
   }
-  rc_client_do_frame(_client);
-  if (!_evaluated) {
-    _evaluated = YES;
-    [self refreshSummary];
+  [_lifecycleLock unlock];
+  if (shouldPublish) {
     [self publishState];
   }
 }
 
 - (void)idle {
   if (atomic_load(&_shutdown) || atomic_load(&_identifying)) return;
-  [self drainResponses];
-  if (!atomic_load(&_identifying) && _client != NULL && !_failed) rc_client_idle(_client);
+  [_lifecycleLock lock];
+  if (!atomic_load(&_shutdown) && !atomic_load(&_identifying)) {
+    [self drainResponses];
+    if (!atomic_load(&_identifying) && _client != NULL && !_failed) {
+      rc_client_idle(_client);
+    }
+  }
+  [_lifecycleLock unlock];
 }
 
 - (BOOL)canPause {
   if (atomic_load(&_shutdown) || atomic_load(&_identifying)) return YES;
-  return _client == NULL || _failed || !atomic_load(&_gameReady) || rc_client_can_pause(_client, NULL) != 0;
+  [_lifecycleLock lock];
+  BOOL allowed = YES;
+  if (!atomic_load(&_shutdown) && !atomic_load(&_identifying) &&
+      _client != NULL && !_failed && atomic_load(&_gameReady)) {
+    allowed = (rc_client_can_pause(_client, NULL) != 0);
+  }
+  [_lifecycleLock unlock];
+  return allowed;
 }
 
 - (void)resetGame {
   if (atomic_load(&_shutdown) || atomic_load(&_identifying)) return;
-  if (_client != NULL && !_failed && atomic_load(&_gameReady)) rc_client_reset(_client);
+  [_lifecycleLock lock];
+  if (!atomic_load(&_shutdown) && !atomic_load(&_identifying) &&
+      _client != NULL && !_failed && atomic_load(&_gameReady)) {
+    rc_client_reset(_client);
+  }
+  [_lifecycleLock unlock];
+}
+
+- (NSArray<NSDictionary *> *)snapshotAchievementItems {
+  if (atomic_load(&_shutdown) || atomic_load(&_identifying) || !atomic_load(&_gameReady)) return @[];
+  [_lifecycleLock lock];
+  rc_client_t *client = _client;
+  if (client == NULL || atomic_load(&_shutdown) || !atomic_load(&_gameReady)) {
+    [_lifecycleLock unlock];
+    return @[];
+  }
+  rc_client_achievement_list_t *list = rc_client_create_achievement_list(
+      client, RC_CLIENT_ACHIEVEMENT_CATEGORY_CORE_AND_UNOFFICIAL,
+      RC_CLIENT_ACHIEVEMENT_LIST_GROUPING_PROGRESS);
+  NSMutableArray<NSDictionary *> *items = [NSMutableArray array];
+  if (list != NULL) {
+    for (uint32_t b = 0; b < list->num_buckets; ++b) {
+      const rc_client_achievement_bucket_t *bucket = &list->buckets[b];
+      const BOOL bucketActiveChallenge =
+          (bucket->bucket_type == RC_CLIENT_ACHIEVEMENT_BUCKET_ACTIVE_CHALLENGE);
+      for (uint32_t i = 0; i < bucket->num_achievements; ++i) {
+        const rc_client_achievement_t *item = bucket->achievements[i];
+        if (item == NULL) continue;
+        NSString *title = item->title != NULL ? ([NSString stringWithUTF8String:item->title] ?: @"") : @"";
+        NSString *description =
+            item->description != NULL ? ([NSString stringWithUTF8String:item->description] ?: @"") : @"";
+        NSString *progress = item->measured_progress[0] != '\0'
+            ? ([NSString stringWithUTF8String:item->measured_progress] ?: @"") : @"";
+        const BOOL unlocked =
+            (item->unlocked != RC_CLIENT_ACHIEVEMENT_UNLOCKED_NONE ||
+             item->state == RC_CLIENT_ACHIEVEMENT_STATE_UNLOCKED);
+        const BOOL activeChallenge = !unlocked &&
+            (bucketActiveChallenge || item->bucket == RC_CLIENT_ACHIEVEMENT_BUCKET_ACTIVE_CHALLENGE);
+        [items addObject:@{
+          @"id": @(item->id),
+          @"title": title,
+          @"description": description,
+          @"points": @(item->points),
+          @"unlocked": @(unlocked),
+          @"activeChallenge": @(activeChallenge),
+          @"progress": progress,
+          @"progressPercent": @(item->measured_percent),
+          @"unofficial": @(item->category == RC_CLIENT_ACHIEVEMENT_CATEGORY_UNOFFICIAL),
+        }];
+      }
+    }
+    rc_client_destroy_achievement_list(list);
+  }
+  [_lifecycleLock unlock];
+  return items;
 }
 
 - (void)shutdown {

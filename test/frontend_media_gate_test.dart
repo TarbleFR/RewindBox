@@ -47,4 +47,12 @@ void main(){
    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel,null);
   });
  }
+ test('all seven embedded iOS runtimes are recognized by isEmbedded',(){
+  for(final exe in const ['ios_melonx_internal','ios_dolphin_internal','ios_rpcs3_internal','ios_libretro_internal','ios_armsx2_internal','ios_xenia_internal','ios_s2arm_internal']){
+   expect(EmbeddedIOSSessionStatus.isEmbedded(exe),isTrue,reason:exe);
+  }
+  expect(EmbeddedIOSSessionStatus.isEmbedded(null),isFalse);
+  expect(EmbeddedIOSSessionStatus.isEmbedded('retroarch'),isFalse);
+  expect(EmbeddedIOSSessionStatus.isEmbedded('ios_direct_launch'),isFalse);
+ });
 }

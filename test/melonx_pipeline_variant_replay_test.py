@@ -14,7 +14,20 @@ same key, hash, colour slots and tessellation flag read back; malformed variants
 (file, torn tail, schema, stale and failed variants, bounds, load off the startup path) and replays on the real
 BackgroundCompilationScheduler: relaunch ranking and the two-in-flight bound, a demanded state behind 20 queued warm-ups
 with 8 simultaneous waiters, close during compilation, a failed state, device memory admission, costly replays, the
-per-session cap. Writes dist/melonx/pipeline-variant-replay-checks.json. No device: host times, no Vulkan creation.
+per-session cap. The adapters ORDER runs after this one on its files are run too, on the final source, by the same probe
+(test/melonx_pipeline_variant_replay/Lot.cs, compiled with one symbol per adapter present): adapt_variant_journal_room
+(a full journal gives up the first states of its eviction order not met in the session, a given-up state met again comes
+back, the next load keeps the session's journal, a journal full of the session's states counts what it cannot record, a
+full file of the largest variants is compacted with every refresh kept, the order is total), adapt_queued_variant_record
+(states built for skipped draws counted once with their compile time, the draws that waited for them apart, one line per
+state, a worker's main-load wait summed on its own thread, the render stages line split by cause and reset), and, in a
+second process with one pipeline worker as on a six-core iPhone, adapt_compute_warmup_demand (a demanded compile goes to
+the idle demand thread; with two demanded queued at a worker's end the worker takes the second before a non-demanded
+one; while the demand thread is busy the worker takes demanded compiles first; a non-demanded compile stays the
+worker's), and plan 748's adapt_replay_integer_mask (the final read gives every GAL format's IsInt from its Vulkan format;
+a draw's state reads back unchanged and uncounted; a state recorded with another integer-format mask reads back with the
+draw's key, counted once; the R16_UINT case; the journal's summary counts its session's recomputes, the next session its
+own). Writes dist/melonx/pipeline-variant-replay-checks.json. No device: host times, no Vulkan creation.
 """
 from pathlib import Path
 import hashlib, json, os, platform, re, shutil, subprocess, sys, tempfile
@@ -81,6 +94,16 @@ for later in LATER:
     __import__(later).apply(replay)
 for name in adapter.BASELINE:
     check((replay / name).read_bytes() == (PREPARED / name).read_bytes(), 'the later adapters reproduce the final preparation: ' + name)
+# The lot after IPA 747 (after adapt_queued_3d_syncpoints): each of its adapters in ORDER shares a file with this one, so it
+# is a later adapter here, and the probe runs its behaviour on the final source (Lot.cs, one symbol each).
+# Plan 748 rank 18: adapt_replay_integer_mask (after adapt_queued_variant_record) reads a variant with the draw's integer-format
+# mask (PipelineState.cs) and counts the recomputes in the journal's summary (PipelineCacheManager.cs): a later adapter here too.
+LOT = {'adapt_compute_warmup_demand': 'COMPUTE_WARMUP_DEMAND', 'adapt_variant_journal_room': 'VARIANT_JOURNAL_ROOM',
+       'adapt_queued_variant_record': 'QUEUED_VARIANT_RECORD', 'adapt_replay_integer_mask': 'REPLAY_INTEGER_MASK'}
+LOT_PRESENT = [name for name in LOT if name in control_tools.ORDER]
+check(LOT_PRESENT == [name for name in LOT if name in LATER], 'every adapter of the lot in ORDER is a later adapter here: %s' % LATER)
+DEFINES = [LOT[name] for name in LOT_PRESENT]
+SCHEDULER = VULKAN + 'BackgroundCompilationScheduler.cs'
 CONTROL = WORK / 'control'
 for name in adapter.BASELINE:
     (CONTROL / name).parent.mkdir(parents=True, exist_ok=True)
@@ -187,6 +210,92 @@ written = re.findall(r'Put\(buffer, ref offset, (?:BitConverter\.SingleToUInt32B
 written = [next(x for x in w if x) for w in written][:len(schema)]
 check(written == schema, 'WriteVariant writes the key fields in the schema\'s order')
 
+# --- Static, the lot on the final source: where each executed change sits ---
+final_program, final_draws = read(PREPARED, adapter.PROGRAM), read(PREPARED, adapter.DRAWS)
+if 'adapt_compute_warmup_demand' in LOT_PRESENT:
+    import adapt_compute_warmup_demand as compute_demand  # noqa: E402
+    state_ctor = member(final_program, 'bool playTimeWarmUp = false) : this(')
+    promote = '            if (IsCompute && playTimeWarmUp && compileInBackground)\n            {\n                PromoteBackgroundCompilation();\n            }\n'
+    check(final_program.count(promote) == 1 and state_ctor.count(promote) == 1 and
+          state_ctor.index('_state = state;') < state_ctor.index(promote) < state_ctor.index('_compileTask = BackgroundCompilation();') and
+          state_ctor.index(promote) < state_ctor.index('? BackgroundCompilation()'),
+          'compute warm-up demand: a play-time compute program is promoted in its constructor, before its warm-up starts')
+    final_scheduler = read(PREPARED, SCHEDULER)
+    # After IPA 760: adapt_draw_wait_lanes (later in ORDER) declares a field after the flag's and adds one block to TryTake,
+    # for the demand thread while a draw waits. Its replacements in this file are undone first (each required once): the
+    # rule compared is the compute lot's; the flag is counted in the final file itself.
+    demand_scheduler = final_scheduler
+    if 'adapt_draw_wait_lanes' in control_tools.ORDER:
+        import adapt_draw_wait_lanes as draw_wait  # noqa: E402
+        # Since IPA 853, adapt_restore_hogwarts_warmup rewrites parts of this file after adapt_draw_wait_lanes (TryTake's
+        # fallback chain, BeginDrawWait), so its replacements can no longer be undone in the final text. The file as
+        # adapt_draw_wait_lanes found it is taken from the recorded preimages when they hold its pinned bytes.
+        stored = control_tools.PREIMAGES / 'adapt_draw_wait_lanes' / SCHEDULER
+        if stored.is_file() and sha(stored) == draw_wait.BASELINE[SCHEDULER]:
+            demand_scheduler = stored.read_text(encoding='utf-8-sig')
+        else:
+            for path, old, new in reversed(draw_wait.PAIRS):
+                if path == SCHEDULER:
+                    check(demand_scheduler.count(new) == 1, 'adapt_draw_wait_lanes: each replacement once in ' + SCHEDULER)
+                    demand_scheduler = demand_scheduler.replace(new, old)
+    check(demand_scheduler.count(compute_demand.TAKE_NEW) == 1 and demand_scheduler.count(compute_demand.FIELD_NEW) == 1 and
+          final_scheduler.count('_demandThreadWaiting') == (compute_demand.FIELD_NEW + compute_demand.TAKE_NEW).count('_demandThreadWaiting'),
+          'compute warm-up demand: the demand-queue rule is the final scheduler\'s TryTake (the flag is read and set there only)')
+if 'adapt_queued_variant_record' in LOT_PRESENT:
+    # adapt_render_thread_compile_relief (later) nests this block one level deeper: the indentation is not compared.
+    check(final_draws.count('RenderStageTimer.AsyncQueuedSkips++;') == 1 and final_draws.count('RenderStageTimer.AsyncSkips++;') == 3 and
+          re.search(r'RenderStageTimer\.AsyncSkips\+\+; // RewindBox \(adapt_pipeline_failure_identity\)\n +'
+                    r'RenderStageTimer\.AsyncQueuedSkips\+\+;', final_draws) is not None,
+          'queued record: the queued-state skip is counted with its async skip, the two other skips are shader modules not ready')
+    compile_queued = member(final_program, 'private async Task CompileQueuedGraphicsPipeline(')
+    check(compile_queued.count('NoteQueuedVariant(ref state, pipeline, colorSlots, compileTicks);') == 1 and
+          compile_queued.index('AddBackgroundGraphicsPipelineFailure(ref key);') < compile_queued.index('else if (colorSlots != null)') <
+          compile_queued.index('NoteQueuedVariant(') < compile_queued.index('finally'),
+          'queued record: only a built pipeline of a skipped draw is recorded, before the compile leaves the queue')
+    check(member(final_program, 'private void NoteQueuedVariant(').count('builtForSkipped: true') == 1 and
+          member(final_program, 'internal void NoteLateVariant(').count('waitedForSkipped: waitedForSkipped') == 1,
+          'queued record: the compile notes builtForSkipped, a draw notes waitedForSkipped')
+
+if 'adapt_replay_integer_mask' in LOT_PRESENT:
+    import adapt_replay_integer_mask as integer_mask  # noqa: E402
+    final_state, final_manager = read(PREPARED, adapter.STATE), read(PREPARED, adapter.MANAGER)
+    check(final_state.count(integer_mask.READ_NEW) == 1 and final_manager.count(integer_mask.COUNT_NEW) == 1 and
+          final_manager.count(integer_mask.SUMMARY_NEW) == 1, 'integer mask: its three replacements are in the final source, once each')
+    read_variant = member(final_state, 'internal bool TryReadVariant(')
+    check(read_variant.count('return true;') == 1 and read_variant.rindex('return false;') <
+          read_variant.index('IntegerFormatMask(formats, colorSlots[..colorCount])') <
+          read_variant.index('Interlocked.Increment(ref PipelineVariantJournal.IntegerMasksRecomputedTotal)') < read_variant.index('return true;'),
+          'integer mask: recomputed once the variant is read and valid, counted only when it differs, before the read succeeds')
+    callers = {f.name: f.read_text(encoding='utf-8-sig').count('.TryReadVariant(') for f in sorted((PREPARED / VULKAN).glob('*.cs'))}
+    check(final_state.count('Interlocked.Increment(ref PipelineVariantJournal.IntegerMasksRecomputedTotal)') == 1 and
+          final_manager.count('internal static int IntegerMasksRecomputedTotal;') == 1 and
+          final_state.count(' IntegerFormatMask(') == 2 and {n: k for n, k in callers.items() if k} == {'ShaderCollection.cs': 1} and
+          'state.TryReadVariant(record.Variant, slots, out int colorCount)' in
+          member(final_program, 'Task<long> PipelineVariantJournal.ITarget.Schedule(PipelineVariantJournal.Record record)'),
+          'integer mask: one counted recompute, in the read whose one caller is the replay\'s Schedule: %s' % callers)
+    # The rule it mirrors, on the final source: FramebufferParams sets the bit of each slot whose GAL format IsInt (both
+    # constructors and Update) and the Vulkan format from the view; PipelineBase copies formats and mask together; the
+    # warm-up's converter does the same; ConvertToVkFormat substitutes only depth-stencil and R4G4B4A4 formats.
+    framebuffer = read(PREPARED, VULKAN + 'FramebufferParams.cs')
+    check(framebuffer.count('if (format.IsInt)\n                    {\n                        attachmentIntegerFormatMask |= 1u << bindIndex;') == 2 and
+          framebuffer.count('AttachmentIntegerFormatMask = format.IsInt ? 1u : 0u;') == 1 and
+          framebuffer.count('AttachmentFormats[index] = texture.VkFormat;') == 2 and framebuffer.count('AttachmentIndices[index] = bindIndex;') == 2,
+          'integer mask: the draw\'s rule in the final FramebufferParams (IsInt of the target\'s format, at its slot)')
+    attachments = member(final_draws, 'protected void UpdatePipelineAttachmentFormats()')
+    check('FramebufferParams.AttachmentFormats.AsSpan(..FramebufferParams.AttachmentsCount).CopyTo(dstAttachmentFormats);' in attachments and
+          '_newState.Internal.AttachmentIntegerFormatMask = FramebufferParams.AttachmentIntegerFormatMask;' in attachments and
+          final_draws.count('.Internal.AttachmentIntegerFormatMask =') == 1,
+          'integer mask: a draw\'s formats and mask come from the same framebuffer, nowhere else')
+    converter = read(PREPARED, VULKAN + 'PipelineConverter.cs')
+    check('if (attachmentFormatsSpan[i].IsInt)\n                    {\n                        attachmentIntegerFormatMask |= 1u << i;' in converter,
+          'integer mask: the warm-up\'s converter sets the same rule')
+    convert = member(read(PREPARED, VULKAN + 'FormatCapabilities.cs'), 'public VkFormat ConvertToVkFormat(Format srcFormat, bool storageFeatureFlagRequired)')
+    check(sorted(re.findall(r'format = (VkFormat\.\w+);', convert)) == ['VkFormat.D32SfloatS8Uint', 'VkFormat.R4G4B4A4UnormPack16'],
+          'integer mask: ConvertToVkFormat substitutes only D32SfloatS8Uint and R4G4B4A4UnormPack16 (not integer formats)')
+    check(final_manager.count('integer masks recomputed {IntegerMasksRecomputed}') == 1 and
+          final_manager.count('Journal: {_records.Count} of {MaxRecords} states, given up for') == 1,
+          'integer mask: one count in the variants summary, the journal sentence kept')
+
 # --- Executed: the production Vulkan assembly of the candidate, then the probe on it ---
 work = WORK / 'tree'
 shutil.copytree(FINAL_SOURCE, work, ignore=shutil.ignore_patterns('.git', 'bin', 'obj'), symlinks=True)
@@ -201,11 +310,13 @@ project.write_text(project.read_text(encoding='utf-8-sig').replace(
 probe = WORK / 'probe'
 probe.mkdir()
 shutil.copyfile(HARNESS / 'Program.cs', probe / 'Program.cs')
+shutil.copyfile(HARNESS / 'Lot.cs', probe / 'Lot.cs')
 (probe / 'MeloNXVariantProbe.csproj').write_text(f'''<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><Nullable>disable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks><NoWarn>CA1416;CS8632</NoWarn><NuGetAudit>false</NuGetAudit>
     <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+    <DefineConstants>$(DefineConstants){''.join(';' + symbol for symbol in DEFINES)}</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="{work}/src/Ryujinx.Graphics.Vulkan/Ryujinx.Graphics.Vulkan.csproj" />
@@ -229,7 +340,11 @@ check(r['requireFailures'] == 0, 'probe requirements')
 c = r['codec']
 check(r['codecFields'] == r['stateProperties'] == 49, 'the schema names the 49 key properties')
 check(c['readBack'] == c['sameKey'] == c['sameHash'] == c['sameSlots'] == c['sameTessellation'] == c['deterministic'] == c['states'] == 3000,
-      'every random state reads back with the same key, hash, slots and tessellation flag: %s' % c)
+      'every random state reads back with the same key (its integer-format mask the draw\'s when adapt_replay_integer_mask is '
+      'present), hash, slots and tessellation flag: %s' % c)
+if 'adapt_replay_integer_mask' in LOT_PRESENT:
+    check(c['maskDiffers'] > 1000 and c['maskRecomputed'] == c['maskDiffers'],
+          'integer mask: each random state whose mask is not the draw\'s is read with the draw\'s, counted once: %s' % c)
 check(c['maxBytes'] <= 2048, 'a variant fits its bound: %s' % c['maxBytes'])
 check(all(r['codecRejects'].values()), 'malformed variants refused: %s' % r['codecRejects'])
 
@@ -277,19 +392,118 @@ check(rf['readyBeforeUse'] == 10 and rf['usedStillPlanned'] and not rf['unusedSt
 co = r['costly']
 check(co['replayed'] == 5 and co['maxInFlightOnceCostly'] == 1, 'one in flight once replays are costly: %s' % co)
 check(co['joinedOther'] == 1 and co['joinedOtherMs'] == 12 and co['new'] == 1, 'joined draws and new late states counted apart: %s' % co)
-check(r['cap']['replayed'] == 512 and r['cap']['executed'] == 512, 'at most 512 replays per session: %s' % r['cap'])
+# adapt_variant_replay_all (Core 725, later in the order, same file) makes the journal's own bound the cap: the final
+# preparation run here then replays the 600 planned states, each once. This adapter's postimage keeps 512 (the bound
+# checked above on that postimage); melonx_variant_replay_all_test.py runs both sides (512 against all).
+cap = 600 if 'adapt_variant_replay_all' in LATER else 512
+check(r['cap']['planned'] == 600 and r['cap']['replayed'] == cap and r['cap']['executed'] == cap,
+      'at most %d replays of 600 planned per session, each run once: %s' % (cap, r['cap']))
+
+# --- Executed, the lot after IPA 747 on the final source (Lot.cs) ---
+lot = {}
+if 'adapt_variant_journal_room' in LOT_PRESENT:
+    j = r['journalRoom']
+    e = j['evict']
+    check(e['loaded'] == 2048 and e['givenUpForNew'] == 300 and e['noneMetGivenUp'] and e['firstInEvictionOrder'],
+          'journal room: 300 new states into a full journal give up 300 states not met this session, first in eviction order: %s' % e)
+    check(e['backWithHistory'] and e['usedReplayBack'] and e['evicted'] == 311 and e['held'] == 2048,
+          'journal room: a given-up state met again or bound comes back with its history, the bound kept: %s' % e)
+    check(e['loadedNext'] == 2048 and e['givenUpAtLoad'] == 300 and e['nextLoadKeepsSessionJournal'],
+          'journal room: the next load gives up exactly the session\'s 300 and keeps its journal: %s' % e)
+    check('Journal: 2048 of 2048 states, given up for newer states 311 (at the load 0), not recorded 0, compactions 0, '
+          'lines not written 0 (adapt_pipeline_variant_replay, adapt_variant_journal_room)' in e['summary'], 'journal room: summary line')
+    check(j['full'] == dict(held=2048, notRecorded=52, evicted=0), 'journal room: a journal full of the session\'s states counts 52 not recorded')
+    c = j['compact']
+    check(c['compactions'] >= 1 and c['linesNotWritten'] == 0 and c['bytesAfterSession2'] <= 4 * 1024 * 1024 and
+          c['bytesAfterSession1'] > 2 * 1024 * 1024 and c['loadedNext'] == 2048 and c['refreshed'] == 2048,
+          'journal room: 2048 largest variants (past the old 2 MiB) and their refreshes fit, compacted, nothing lost: %s' % c)
+    check(j['order']['strictTotal'] and j['order']['states'] > 100, 'journal room: the eviction order is total')
+    lot['journalRoom'] = dict(evicted=e['evicted'], givenUpAtLoad=e['givenUpAtLoad'], notRecordedWhenAllMet=j['full']['notRecorded'],
+                              compactionLinesNotWritten=c['linesNotWritten'], refreshedAfterCompaction=c['refreshed'])
+if 'adapt_queued_variant_record' in LOT_PRESENT:
+    q = r['queuedRecord']
+    n = q['counts']
+    check(n['builtForSkipped'] == 2 and n['builtForSkippedMs'] == 420 and n['waitedForSkipped'] == 2 and n['waitedForSkippedMs'] == 42,
+          'queued record: two states built for skipped draws (420 ms), two draws that waited (42 ms): %s' % n)
+    check(n['lateNew'] == 1 and n['joinedOther'] == 0 and n['notRecorded'] == 0 and n['oneLinePerState'] and n['loadedNext'] == 3 and
+          n['costOfFirstNote'] == 120, 'queued record: neither is a late creation, one line per state, the compile\'s cost: %s' % n)
+    check('built for skipped draws 2 (compile 420 ms, without the main cache\'s load wait), draws that waited for them 2 (42 ms)' in n['summary'],
+          'queued record: summary labels')
+    w = q['loadWait']
+    check(200 <= w['waitedMs'] <= w['elapsedMs'] + 5 and w['otherThreadTicks'] == 0 and w['nothingOnceLoaded'],
+          'queued record: a worker\'s main-load wait is summed on its own thread only: %s' % w)
+    s = q['stageLine']
+    check(s['split'] and s['reset'] and s['queued'] == 3, 'queued record: the stages line splits the async skips by cause: %s' % s)
+    lot['queuedRecord'] = dict(builtForSkipped=n['builtForSkipped'], waitedForSkipped=n['waitedForSkipped'], stageLineSplit=s['split'])
+if 'adapt_replay_integer_mask' in LOT_PRESENT:
+    m = r['integerMask']
+    check(m['table'] == dict(galFormats=152, sameAsIsInt=152, integerTargets=26, substitutesNotInteger=True),
+          'integer mask: the final read gives each GAL format\'s IsInt from its Vulkan format, 26 integer targets: %s' % m['table'])
+    k = m['codec']
+    check(k['drawStates'] == k['sameKey'] == k['uncounted'] == 2000 and k['withIntegerTarget'] > 1000,
+          'integer mask: 2000 draws\' states read back with their key, none counted: %s' % k)
+    check(k['otherMask'] == k['readAsDrawn'] == k['countedOnce'] == 1000 and k['refusedUncounted'],
+          'integer mask: 1000 states recorded with another mask read back with the draw\'s key and hash, each counted once; a '
+          'refused variant is not counted: %s' % k)
+    check(m['r16'] == dict(recordedMask=0, readMask=2, asDrawn=True, counted=1), 'integer mask: the R16_UINT case: %s' % m['r16'])
+    j = m['journal']
+    check(j['planned'] == j['replayed'] == j['keysAsDrawn'] == 9 and j['recomputed'] == 3 and j['nextSession'] == 0 and
+          'still planned 0 of 9, integer masks recomputed 3. Journal: 9 of 2048 states' in j['summary'] and
+          ', integer masks recomputed 0. Journal: ' in j['nextSummary'],
+          'integer mask: 9 replays read with their draws\' keys, the summary counts the session\'s 3, the next session 0: %s' % j)
+    lot['integerMask'] = dict(galFormats=m['table']['galFormats'], drawStatesUncounted=k['uncounted'], otherMaskReadAsDrawn=k['readAsDrawn'],
+                              codecRecomputed=r['codec']['maskRecomputed'], journalRecomputed=j['recomputed'], nextSession=j['nextSession'])
+demand = None
+if 'adapt_compute_warmup_demand' in LOT_PRESENT:
+    # One pipeline worker, as on a six-core iPhone (cores / 4); the demand thread is the scheduler's own.
+    run2 = subprocess.run([DOTNET, str(probe / 'bin/Release/net10.0/MeloNXVariantProbe.dll'), 'demand'], capture_output=True, text=True,
+                          timeout=600, env=dict(environment, DOTNET_PROCESSOR_COUNT='6'), cwd=probe)
+    if run2.returncode or run2.stderr.strip():
+        print(run2.stdout[-4000:], run2.stderr[-4000:], flush=True)
+    check(run2.returncode == 0, 'demand-queue probe runs')
+    demand = json.loads(next(line for line in reversed(run2.stdout.splitlines()) if line.startswith('{')))
+    print(json.dumps(demand, indent=1), flush=True)
+    check(demand['requireFailures'] == 0, 'demand-queue probe requirements')
+    d = demand['demandQueue']
+    check(d['workers'] == 1 and d['roundsWithoutIdleDemandThread'] == 0, 'one pipeline worker; each round starts with the demand thread waiting')
+    check(d['idle'] == dict(rounds=30, onDemandThread=30, completed=30), 'compute warm-up demand: a demanded compile goes to the idle demand thread: %s' % d['idle'])
+    check(d['twoDemanded'] == dict(rounds=20, firstOnDemandThread=20, secondOnWorker=20, highBeforeSecond=0, completed=20),
+          'compute warm-up demand: two demanded at a worker\'s end: the first to the demand thread, the second to the worker before '
+          'any non-demanded compile: %s' % d['twoDemanded'])
+    check(d['demandThreadBusy'] == dict(rounds=10, busyOnDemandThread=10, demandedOnWorker=10, demandedBeforeHigh=10, completed=10),
+          'compute warm-up demand: the demand thread busy, the worker takes the demanded compile first: %s' % d['demandThreadBusy'])
+    check(d['undemanded'] == dict(rounds=10, onWorker=10, completed=10), 'a non-demanded compile stays the worker\'s: %s' % d['undemanded'])
+    lot['demandQueue'] = dict(idleOnDemandThread=d['idle']['onDemandThread'], highBeforeSecondDemanded=d['twoDemanded']['highBeforeSecond'],
+                              demandedFirstWhileBusy=d['demandThreadBusy']['demandedBeforeHigh'])
 
 inputs = ['build-utils/melonx/adapt_pipeline_variant_replay.py', 'build-utils/melonx/adapt_session.py',
-          'test/melonx_pipeline_variant_replay_test.py', 'test/melonx_pipeline_variant_replay/Program.cs', 'test/melonx_adapter_control.py']
+          'test/melonx_pipeline_variant_replay_test.py', 'test/melonx_pipeline_variant_replay/Program.cs', 'test/melonx_adapter_control.py',
+          'test/melonx_pipeline_variant_replay/Lot.cs'] + ['build-utils/melonx/' + name + '.py' for name in LOT_PRESENT]
+if 'adapt_draw_wait_lanes' in control_tools.ORDER:
+    inputs.append('build-utils/melonx/adapt_draw_wait_lanes.py')
+# The final files the probe runs (the adapter's own, and the scheduler whose demand-queue rule the lot changed).
+EXECUTED = sorted(set(adapter.BASELINE) | ({SCHEDULER} if 'adapt_compute_warmup_demand' in LOT_PRESENT else set()))
 sdk = subprocess.run([DOTNET, '--version'], capture_output=True, text=True, check=True).stdout.strip()
 receipt = dict(result='passed', checks=checks, finalPreparationBound=True, sourceKind='finalPreparationWithReversedControl',
                productionVulkanAssemblyBuilt=True, editedFileWarnings=warnings,
-               postimages={n: sha(PREPARED / n) for n in adapter.BASELINE}, testedPostimages={n: sha(POST / n) for n in adapter.BASELINE},
-               report=r, sdk=sdk, host=platform.system(), physicalDeviceTested=False, gameTested=False,
+               postimages={n: sha(PREPARED / n) for n in EXECUTED}, testedPostimages={n: sha(POST / n) for n in adapter.BASELINE},
+               report=r, demandReport=demand, laterLot=lot, laterLotDefines=DEFINES,
+               journalRoomExecuted='journalRoom' in lot, queuedVariantRecordExecuted='queuedRecord' in lot,
+               demandQueueRuleExecuted='demandQueue' in lot, integerMaskExecuted='integerMask' in lot,
+               sdk=sdk, host=platform.system(), physicalDeviceTested=False, gameTested=False,
                inputs={n: sha(ROOT / n) for n in inputs},
                limitation='Host run of the production codec, journal and scheduler; no Vulkan device, so a replay creates nothing '
                           'and its cost is simulated. Whether replayed states are the ones a later draw asks for (built but missed '
-                          'stays 0), the late creations saved, and launch time and memory on an iPhone are shown only by a device run.')
+                          'stays 0), the late creations saved, and launch time and memory on an iPhone are shown only by a device run. '
+                          'The lot after IPA 747: its journal, load-wait, render-stage and scheduler code runs here on the final source; '
+                          'the compute constructor\'s promotion runs on the final source in setprogram-warmup (its final variant: '
+                          'demanded at creation, built on the demand thread, bound by the dispatch, compiled once). A skipped draw\'s '
+                          'queued compile noting the state it built (ShaderCollection) and the PipelineBase increment of a draw that '
+                          'skips are built and read only: no host fixture drives a draw that skips (async compile skip). Plan 748 '
+                          '(adapt_replay_integer_mask): the final read and the journal\'s count run here; the draw\'s rule it '
+                          'mirrors is read on the final FramebufferParams, PipelineBase and PipelineConverter, not run (no texture '
+                          'view without a device), and whether any recorded variant has another mask (expected none) and the '
+                          'MoltenVK R16_UINT warnings (they do not depend on the mask) show only on a device.')
 out = ROOT / 'dist/melonx/pipeline-variant-replay-checks.json'
 out.parent.mkdir(parents=True, exist_ok=True)
 out.write_text(json.dumps(receipt, indent=2) + '\n')
