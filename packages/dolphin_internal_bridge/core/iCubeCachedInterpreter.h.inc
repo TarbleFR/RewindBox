@@ -310,6 +310,9 @@ private:
   struct QuadMemOperands;
   struct QuadAddImmOperands;
   struct FctiwzStfdLwzOperands;
+  struct IndexedArrayAccessOperands;
+  struct MemRmwAddImmOperands;
+  struct LbzxRlwinmSthxOperands;
   // iCube: specialized-only payload (MAIN_CIR_SPECIALIZED_OPS). Layout-COMPATIBLE prefix with
   // InterpretOperands plus a trailing compact op-id, so the dispatch switch in ExecuteOneBlock can
   // jump-table on the id instead of comparing the callback pointer N times. Deliberately a SEPARATE
@@ -644,6 +647,27 @@ private:
   template <bool chain>
   static s32 FctiwzStfdLwz(PowerPC::PowerPCState& ppc_state, const void* payload);
   static s32 FctiwzStfdLwzDisasm(std::ostream& stream, const void* payload);
+  // RewindBox CIR+: 3-op array-index access (rlwinm; add; lwz/stw/lfs/stfs), same-offset RMW
+  // increment (lwz; addi; stw with single BAT lookup), and THP scatter-store (lbzx; rlwinm; sthx).
+  template <int mem_kind, bool chain>
+  static s32 IndexedArrayAccessCold(PowerPC::PowerPCState& ppc_state, const void* payload);
+  template <int mem_kind, bool chain>
+  static s32 IndexedArrayAccess(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static AnyCallback GetIndexedArrayAccessCallback(int mem_kind, bool chain);
+  static std::vector<AnyCallback> GetIndexedArrayAccessCallbacks();
+  static s32 IndexedArrayAccessDisasm(std::ostream& stream, const void* payload);
+  template <bool chain>
+  static s32 MemRmwAddImmCold(PowerPC::PowerPCState& ppc_state, const void* payload);
+  template <bool chain>
+  static s32 MemRmwAddImm(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 MemRmwAddImmDisasm(std::ostream& stream, const void* payload);
+  template <bool chain>
+  static s32 LbzxRlwinmSthxColdAll(PowerPC::PowerPCState& ppc_state, const void* payload);
+  template <bool chain>
+  static s32 LbzxRlwinmSthxColdStore(PowerPC::PowerPCState& ppc_state, const void* payload);
+  template <bool chain>
+  static s32 LbzxRlwinmSthx(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 LbzxRlwinmSthxDisasm(std::ostream& stream, const void* payload);
   // iCube WIN#2 validate (MAIN_CIR_MICROOP_FUSION_VALIDATE). Self-validating analogue of
   // InterpretSpecialized's double-run: run the real generic Interpreter:: handlers for the original
   // consumed instructions on the live state, snapshot GPR/CR/XER(ca,so_ov)/pc/npc/Exceptions, restore,
@@ -931,6 +955,47 @@ struct CachedInterpreter::FctiwzStfdLwzOperands
   u8 rd;
   s16 d;
   u16 pad;
+};
+
+// RewindBox CIR+: 16-byte payload (24-byte record = 8 B/inst) for 3-op indexed array access:
+// rlwinm rIdx, rSrc, sh, mask; add rPtr, rBase, rIdx; lwz/stw/lfs/stfs rVal, disp(rPtr).
+struct CachedInterpreter::IndexedArrayAccessOperands
+{
+  u32 mask;
+  s16 disp;
+  u8 r_src;
+  u8 r_idx;
+  u8 r_base;
+  u8 r_ptr;
+  u8 r_val;
+  u8 sh;
+  u32 pad;
+};
+
+// RewindBox CIR+: 8-byte payload (16-byte record = 5.3 B/inst, single BAT lookup) for same-offset
+// read-modify-write increment: lwz rT, disp(rA); addi rT, rT, imm; stw rT, disp(rA).
+struct CachedInterpreter::MemRmwAddImmOperands
+{
+  u8 ra;
+  u8 rt;
+  s16 disp;
+  s16 imm;
+  u16 pad;
+};
+
+// RewindBox CIR+: 16-byte payload (24-byte record = 8 B/inst) for 3-op indexed byte-to-halfword
+// scatter store: lbzx rT, rA, rB; rlwinm rT, rT, sh, mask; sthx rS, rC, rT (THP #2 0x801b6188).
+struct CachedInterpreter::LbzxRlwinmSthxOperands
+{
+  u32 mask;
+  u8 r_t;
+  u8 r_a;
+  u8 r_b;
+  u8 r_s;
+  u8 r_c;
+  u8 sh;
+  u16 pad0;
+  u32 pad1;
 };
 
 // iCube: specialized-op payload (MAIN_CIR_SPECIALIZED_OPS). Inherits the full InterpretOperands so

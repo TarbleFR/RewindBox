@@ -7253,6 +7253,216 @@ s32 CachedInterpreter::FctiwzStfdLwzDisasm(std::ostream& stream, const void* pay
   return sizeof(AnyCallback) + sizeof(FctiwzStfdLwzOperands);
 }
 
+// RewindBox CIR+: 24-byte 3-op indexed array access (rlwinm; add; lwz/stw/lfs/stfs).
+// mem_kind: 0 = LWZ, 1 = STW, 2 = LFS, 3 = STFS.
+template <int mem_kind, bool chain>
+[[gnu::noinline]] s32 CachedInterpreter::IndexedArrayAccessCold(PowerPC::PowerPCState& ppc_state,
+                                                                const void* payload)
+{
+  // rlwinm and add have already updated gpr[r_idx] and gpr[r_ptr] before this cold path runs.
+  const auto& ops = *static_cast<const IndexedArrayAccessOperands*>(payload);
+  const u32 ea = ppc_state.gpr[ops.r_ptr] + static_cast<u32>(s32{ops.disp});
+  if constexpr (mem_kind == 0)
+  {
+    const UGeckoInstruction inst{CI_MakeDForm(32, ops.r_val, ops.r_ptr, ops.disp)};
+    Interpreter::lwz(*s_interpreter, inst);
+  }
+  else if constexpr (mem_kind == 1)
+  {
+    const UGeckoInstruction inst{CI_MakeDForm(36, ops.r_val, ops.r_ptr, ops.disp)};
+    if (!CI_TryGatherPipeStore<CIMemKind::STW>(ppc_state, inst, ea))
+      Interpreter::stw(*s_interpreter, inst);
+  }
+  else if constexpr (mem_kind == 2)
+  {
+    const UGeckoInstruction inst{CI_MakeDForm(48, ops.r_val, ops.r_ptr, ops.disp)};
+    Interpreter::lfs(*s_interpreter, inst);
+  }
+  else
+  {
+    const UGeckoInstruction inst{CI_MakeDForm(52, ops.r_val, ops.r_ptr, ops.disp)};
+    if (!CI_TryGatherPipeStore<CIMemKind::STFS>(ppc_state, inst, ea))
+      Interpreter::stfs(*s_interpreter, inst);
+  }
+  CI_CHAIN_EXIT(chain, payload, sizeof(IndexedArrayAccessOperands));
+}
+
+template <int mem_kind, bool chain>
+s32 CachedInterpreter::IndexedArrayAccess(PowerPC::PowerPCState& ppc_state, const void* payload)
+{
+  static_assert(sizeof(IndexedArrayAccessOperands) == 16 &&
+                sizeof(IndexedArrayAccessOperands) % alignof(AnyCallback) == 0);
+  const auto& ops = *static_cast<const IndexedArrayAccessOperands*>(payload);
+  const u32 idx = std::rotl(ppc_state.gpr[ops.r_src], ops.sh) & ops.mask;
+  ppc_state.gpr[ops.r_idx] = idx;
+  const u32 ptr = ppc_state.gpr[ops.r_base] + idx;
+  ppc_state.gpr[ops.r_ptr] = ptr;
+  const u32 ea = ptr + static_cast<u32>(s32{ops.disp});
+  u8* const page = CI_PagePtr(ppc_state, ea);
+  if (page == nullptr || (ea & 3u) != 0) [[unlikely]]
+    CI_MUSTTAIL return IndexedArrayAccessCold<mem_kind, chain>(ppc_state, payload);
+  u8* const host = page + (ea & CI_PAGE_OFFSET_MASK);
+  if constexpr (mem_kind == 0)
+  {
+    ppc_state.gpr[ops.r_val] = Common::swap32(CI_ReadHost<u32>(host));
+  }
+  else if constexpr (mem_kind == 1)
+  {
+    CI_WriteHost<u32>(host, Common::swap32(ppc_state.gpr[ops.r_val]));
+  }
+  else if constexpr (mem_kind == 2)
+  {
+    ppc_state.ps[ops.r_val].Fill(CI_FastConvertToDouble(Common::swap32(CI_ReadHost<u32>(host))));
+  }
+  else
+  {
+    CI_WriteHost<u32>(host, Common::swap32(ConvertToSingle(ppc_state.ps[ops.r_val].PS0AsU64())));
+  }
+  CI_CHAIN_EXIT(chain, payload, sizeof(IndexedArrayAccessOperands));
+}
+
+CachedInterpreter::AnyCallback CachedInterpreter::GetIndexedArrayAccessCallback(int mem_kind,
+                                                                                bool chain)
+{
+  switch (mem_kind)
+  {
+  case 0:
+    return chain ? AnyCallback{IndexedArrayAccess<0, true>} :
+                   AnyCallback{IndexedArrayAccess<0, false>};
+  case 1:
+    return chain ? AnyCallback{IndexedArrayAccess<1, true>} :
+                   AnyCallback{IndexedArrayAccess<1, false>};
+  case 2:
+    return chain ? AnyCallback{IndexedArrayAccess<2, true>} :
+                   AnyCallback{IndexedArrayAccess<2, false>};
+  case 3:
+    return chain ? AnyCallback{IndexedArrayAccess<3, true>} :
+                   AnyCallback{IndexedArrayAccess<3, false>};
+  default:
+    return nullptr;
+  }
+}
+
+std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetIndexedArrayAccessCallbacks()
+{
+  return {
+      AnyCallback{IndexedArrayAccess<0, false>}, AnyCallback{IndexedArrayAccess<0, true>},
+      AnyCallback{IndexedArrayAccess<1, false>}, AnyCallback{IndexedArrayAccess<1, true>},
+      AnyCallback{IndexedArrayAccess<2, false>}, AnyCallback{IndexedArrayAccess<2, true>},
+      AnyCallback{IndexedArrayAccess<3, false>}, AnyCallback{IndexedArrayAccess<3, true>},
+  };
+}
+
+s32 CachedInterpreter::IndexedArrayAccessDisasm(std::ostream& stream, const void* payload)
+{
+  const auto& ops = *static_cast<const IndexedArrayAccessOperands*>(payload);
+  fmt::println(stream, "IndexedArrayAccess(r{}=rotl(r{},{})&{:#x}; r{}=r{}+r{}; r{}, {}(r{}))",
+               ops.r_idx, ops.r_src, ops.sh, ops.mask, ops.r_ptr, ops.r_base, ops.r_idx, ops.r_val,
+               ops.disp, ops.r_ptr);
+  return sizeof(AnyCallback) + sizeof(IndexedArrayAccessOperands);
+}
+
+// RewindBox CIR+: 16-byte same-offset RMW increment (lwz; addi; stw, single BAT lookup).
+template <bool chain>
+[[gnu::noinline]] s32 CachedInterpreter::MemRmwAddImmCold(PowerPC::PowerPCState& ppc_state,
+                                                          const void* payload)
+{
+  const auto& ops = *static_cast<const MemRmwAddImmOperands*>(payload);
+  const MicroOpPayload m_ld = {ops.rt, ops.ra, 0, 0, CI_MakeDForm(32, ops.rt, ops.ra, ops.disp)};
+  CI_SlowMem<CIMemKind::LWZ, false, false>(ppc_state, m_ld);
+  ppc_state.gpr[ops.rt] += static_cast<u32>(s32{ops.imm});
+  const MicroOpPayload m_st = {ops.rt, ops.ra, 0, 0, CI_MakeDForm(36, ops.rt, ops.ra, ops.disp)};
+  CI_SlowMem<CIMemKind::STW, false, false>(ppc_state, m_st);
+  CI_CHAIN_EXIT(chain, payload, sizeof(MemRmwAddImmOperands));
+}
+
+template <bool chain>
+s32 CachedInterpreter::MemRmwAddImm(PowerPC::PowerPCState& ppc_state, const void* payload)
+{
+  static_assert(sizeof(MemRmwAddImmOperands) == 8 &&
+                sizeof(MemRmwAddImmOperands) % alignof(AnyCallback) == 0);
+  const auto& ops = *static_cast<const MemRmwAddImmOperands*>(payload);
+  const u32 ea = ppc_state.gpr[ops.ra] + static_cast<u32>(s32{ops.disp});
+  u8* const page = CI_PagePtr(ppc_state, ea);
+  if (page == nullptr || (ea & 3u) != 0) [[unlikely]]
+    CI_MUSTTAIL return MemRmwAddImmCold<chain>(ppc_state, payload);
+  u8* const host = page + (ea & CI_PAGE_OFFSET_MASK);
+  const u32 val = Common::swap32(CI_ReadHost<u32>(host)) + static_cast<u32>(s32{ops.imm});
+  ppc_state.gpr[ops.rt] = val;
+  CI_WriteHost<u32>(host, Common::swap32(val));
+  CI_CHAIN_EXIT(chain, payload, sizeof(MemRmwAddImmOperands));
+}
+
+s32 CachedInterpreter::MemRmwAddImmDisasm(std::ostream& stream, const void* payload)
+{
+  const auto& ops = *static_cast<const MemRmwAddImmOperands*>(payload);
+  fmt::println(stream, "MemRmwAddImm(r{}, {}(r{}) += {})", ops.rt, ops.disp, ops.ra, ops.imm);
+  return sizeof(AnyCallback) + sizeof(MemRmwAddImmOperands);
+}
+
+// RewindBox CIR+: 24-byte 3-op indexed scatter store (lbzx; rlwinm; sthx — THP #2 0x801b6188).
+template <bool chain>
+[[gnu::noinline]] s32 CachedInterpreter::LbzxRlwinmSthxColdAll(PowerPC::PowerPCState& ppc_state,
+                                                               const void* payload)
+{
+  const auto& ops = *static_cast<const LbzxRlwinmSthxOperands*>(payload);
+  const u32 lbzx_word =
+      (31u << 26) | (u32{ops.r_t} << 21) | (u32{ops.r_a} << 16) | (u32{ops.r_b} << 11) | (87u << 1);
+  const MicroOpPayload m_ld = {ops.r_t, ops.r_a, ops.r_b, 0, lbzx_word};
+  CI_SlowMem<CIMemKind::LBZ, true, false>(ppc_state, m_ld);
+  ppc_state.gpr[ops.r_t] = std::rotl(ppc_state.gpr[ops.r_t], ops.sh) & ops.mask;
+  const u32 sthx_word = (31u << 26) | (u32{ops.r_s} << 21) | (u32{ops.r_c} << 16) |
+                        (u32{ops.r_t} << 11) | (407u << 1);
+  const MicroOpPayload m_st = {ops.r_s, ops.r_c, ops.r_t, 0, sthx_word};
+  CI_SlowMem<CIMemKind::STH, true, false>(ppc_state, m_st);
+  CI_CHAIN_EXIT(chain, payload, sizeof(LbzxRlwinmSthxOperands));
+}
+
+template <bool chain>
+[[gnu::noinline]] s32 CachedInterpreter::LbzxRlwinmSthxColdStore(PowerPC::PowerPCState& ppc_state,
+                                                                 const void* payload)
+{
+  const auto& ops = *static_cast<const LbzxRlwinmSthxOperands*>(payload);
+  const u32 sthx_word = (31u << 26) | (u32{ops.r_s} << 21) | (u32{ops.r_c} << 16) |
+                        (u32{ops.r_t} << 11) | (407u << 1);
+  const MicroOpPayload m_st = {ops.r_s, ops.r_c, ops.r_t, 0, sthx_word};
+  CI_SlowMem<CIMemKind::STH, true, false>(ppc_state, m_st);
+  CI_CHAIN_EXIT(chain, payload, sizeof(LbzxRlwinmSthxOperands));
+}
+
+template <bool chain>
+s32 CachedInterpreter::LbzxRlwinmSthx(PowerPC::PowerPCState& ppc_state, const void* payload)
+{
+  static_assert(sizeof(LbzxRlwinmSthxOperands) == 16 &&
+                sizeof(LbzxRlwinmSthxOperands) % alignof(AnyCallback) == 0);
+  const auto& ops = *static_cast<const LbzxRlwinmSthxOperands*>(payload);
+  const u32 ea_ld = ppc_state.gpr[ops.r_a] + ppc_state.gpr[ops.r_b];
+  const u8* const page_ld = CI_PagePtr(ppc_state, ea_ld);
+  if (page_ld == nullptr) [[unlikely]]
+    CI_MUSTTAIL return LbzxRlwinmSthxColdAll<chain>(ppc_state, payload);
+  const u32 byte_val = page_ld[ea_ld & CI_PAGE_OFFSET_MASK];
+  const u32 idx = std::rotl(byte_val, ops.sh) & ops.mask;
+  ppc_state.gpr[ops.r_t] = idx;
+  const u32 ea_st = ppc_state.gpr[ops.r_c] + idx;
+  u8* const page_st = CI_PagePtr(ppc_state, ea_st);
+  if (page_st == nullptr || (ea_st & 1u) != 0 || CI_IsWriteInhibitedPage(ppc_state, ea_st))
+      [[unlikely]]
+  {
+    CI_MUSTTAIL return LbzxRlwinmSthxColdStore<chain>(ppc_state, payload);
+  }
+  CI_WriteHost<u16>(page_st + (ea_st & CI_PAGE_OFFSET_MASK),
+                    Common::swap16(static_cast<u16>(ppc_state.gpr[ops.r_s])));
+  CI_CHAIN_EXIT(chain, payload, sizeof(LbzxRlwinmSthxOperands));
+}
+
+s32 CachedInterpreter::LbzxRlwinmSthxDisasm(std::ostream& stream, const void* payload)
+{
+  const auto& ops = *static_cast<const LbzxRlwinmSthxOperands*>(payload);
+  fmt::println(stream, "LbzxRlwinmSthx(r{}=rotl(lbzx(r{},r{}),{})&{:#x}; sthx r{},r{},r{})", ops.r_t,
+               ops.r_a, ops.r_b, ops.sh, ops.mask, ops.r_s, ops.r_c, ops.r_t);
+  return sizeof(AnyCallback) + sizeof(LbzxRlwinmSthxOperands);
+}
+
 // Runs a packed run outside the tape (the fusion validate harness): the same handlers, unchained, one
 // after the other. Their return value (a tape distance) is meaningless here and ignored.
 void CachedInterpreter::RunMicroOps(PowerPC::PowerPCState& ppc_state,
@@ -10422,6 +10632,65 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
             }
           }
 
+          // RewindBox CIR+: 24-byte 3-op indexed array access (rlwinm; add; lwz/stw/lfs/stfs),
+          // bridging integer index math directly into both integer and float array loads/stores.
+          if (load_store_fast && s_micro_pairs && !IsDebuggingEnabled() && !s_cir_profile &&
+              !s_microop_fusion_validate && !s_specialized_ops_validate &&
+              !s_dead_flag_elim_validate && !s_dead_fprf_elim_validate && !jo.memcheck &&
+              (i + 2) < code_block.m_num_instructions && op.inst.OPCD == 21 &&
+              (op.inst.Rc == 0 || (s_dead_flag_elim && DeadFlagElimApplies(op))))
+          {
+            const PPCAnalyst::CodeOp& op1 = m_code_buffer[i + 1];
+            const PPCAnalyst::CodeOp& op2 = m_code_buffer[i + 2];
+            if (!op1.skip && !op2.skip && !op1.canEndBlock && !op2.canEndBlock &&
+                op1.inst.OPCD == 31 && op1.inst.SUBOP10 == 266 &&
+                (op1.inst.Rc == 0 || (s_dead_flag_elim && DeadFlagElimApplies(op1))))
+            {
+              const u8 r_idx = static_cast<u8>(op.inst.RA);
+              const u8 r_ptr = static_cast<u8>(op1.inst.RD);
+              if (r_ptr != 0 && (op1.inst.RA == r_idx || op1.inst.RB == r_idx) &&
+                  op2.inst.RA == r_ptr)
+              {
+                const int akind = (op2.inst.OPCD == 32) ? 0 :
+                                  (op2.inst.OPCD == 36) ? 1 :
+                                  (op2.inst.OPCD == 48) ? 2 :
+                                  (op2.inst.OPCD == 52) ? 3 :
+                                                          -1;
+                const bool fp_ok =
+                    (akind < 2) ||
+                    (js.firstFPInstructionFound && !ShouldHandleFPExceptionForInstruction(&op2));
+                if (akind >= 0 && fp_ok)
+                {
+                  const u8 r_base = (op1.inst.RA == r_idx) ? static_cast<u8>(op1.inst.RB) :
+                                                             static_cast<u8>(op1.inst.RA);
+                  const IndexedArrayAccessOperands aops = {
+                      MakeRotationMask(op.inst.MB & 31u, op.inst.ME & 31u),
+                      static_cast<s16>(op2.inst.SIMM_16),
+                      static_cast<u8>(op.inst.RS),
+                      r_idx,
+                      r_base,
+                      r_ptr,
+                      static_cast<u8>(op2.inst.RD),
+                      static_cast<u8>(op.inst.SH & 31u),
+                      0};
+                  js.downcountAmount += op1.opinfo->num_cycles + op2.opinfo->num_cycles;
+                  ++js.numLoadStoreInst;
+                  if (akind >= 2)
+                    ++js.numFloatingPointInst;
+                  prev_micro_record = nullptr;
+                  last_micro_record = nullptr;
+                  last_epilogue_record = nullptr;
+                  last_epilogue2_record = nullptr;
+                  last_fpcmp_record = nullptr;
+                  WriteChainable(GetIndexedArrayAccessCallback(akind, false),
+                                 GetIndexedArrayAccessCallback(akind, true), &aops, sizeof(aops));
+                  i += 2;
+                  continue;
+                }
+              }
+            }
+          }
+
           // RewindBox CIR+: 24-byte same-base quad FP/PS load/store bursts (3-4 ops, single BAT
           // page lookup & single GQR check). Placed after GP copy fusion and before 2-op pairs.
           if (load_store_fast && s_micro_pairs && !IsDebuggingEnabled() && !s_cir_profile &&
@@ -10863,6 +11132,46 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                 }
                 return false;
               };
+              const auto match_mem_rmw3 = [&](u32 idx, MemRmwAddImmOperands* out) -> bool {
+                if (idx + 2 >= mop.count)
+                  return false;
+                const MicroOp& m0 = mop.ops[idx];
+                const MicroOp& m1 = mop.ops[idx + 1];
+                const MicroOp& m2 = mop.ops[idx + 2];
+                if (m0.op != MicroOpCode::MEM_LWZ || m0.rd == m0.ra ||
+                    m1.op != MicroOpCode::ADD_IMM32 || m1.rd != m0.rd || m1.ra != m0.rd ||
+                    static_cast<u32>(s32{static_cast<s16>(m1.imm)}) != m1.imm ||
+                    m2.op != MicroOpCode::MEM_STW || m2.rd != m0.rd || m2.ra != m0.ra ||
+                    static_cast<s16>(m0.imm) != static_cast<s16>(m2.imm))
+                {
+                  return false;
+                }
+                if (out != nullptr)
+                {
+                  *out = {m0.ra, m0.rd, static_cast<s16>(m0.imm), static_cast<s16>(m1.imm), 0};
+                }
+                return true;
+              };
+              const auto match_lbzx_rlwinm_sthx3 = [&](u32 idx,
+                                                       LbzxRlwinmSthxOperands* out) -> bool {
+                if (idx + 2 >= mop.count)
+                  return false;
+                const MicroOp& m0 = mop.ops[idx];
+                const MicroOp& m1 = mop.ops[idx + 1];
+                const MicroOp& m2 = mop.ops[idx + 2];
+                if (m0.op != MicroOpCode::MEM_LBZX || m1.op != MicroOpCode::RLWINM_IMM ||
+                    m1.rc != 0 || m1.rd != m0.rd || m1.ra != m0.rd ||
+                    m2.op != MicroOpCode::MEM_STHX || m2.rb != m0.rd || m2.rd == m0.rd ||
+                    m2.ra == m0.rd)
+                {
+                  return false;
+                }
+                if (out != nullptr)
+                {
+                  *out = {m1.imm, m0.rd, m0.ra, m0.rb, m2.rd, m2.ra, m1.rb, 0, 0};
+                }
+                return true;
+              };
               const bool tail_is_bc = (last_idx + 1 < code_block.m_num_instructions) &&
                                       !m_code_buffer[last_idx + 1].skip &&
                                       m_code_buffer[last_idx + 1].canEndBlock &&
@@ -10916,6 +11225,31 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                     last_epilogue_ops = fops;
                     WriteChainable(AnyCallback{EpilogueLwzMtlrAddi<false>},
                                    AnyCallback{EpilogueLwzMtlrAddi<true>}, &fops, sizeof(fops));
+                    k += 2;
+                    continue;
+                  }
+                  MemRmwAddImmOperands rmw_ops{};
+                  if (match_mem_rmw3(k, &rmw_ops))
+                  {
+                    prev_micro_record = nullptr;
+                    last_micro_record = nullptr;
+                    last_epilogue_record = nullptr;
+                    last_epilogue2_record = nullptr;
+                    WriteChainable(AnyCallback{MemRmwAddImm<false>},
+                                   AnyCallback{MemRmwAddImm<true>}, &rmw_ops, sizeof(rmw_ops));
+                    k += 2;
+                    continue;
+                  }
+                  LbzxRlwinmSthxOperands scatter_ops{};
+                  if (match_lbzx_rlwinm_sthx3(k, &scatter_ops))
+                  {
+                    prev_micro_record = nullptr;
+                    last_micro_record = nullptr;
+                    last_epilogue_record = nullptr;
+                    last_epilogue2_record = nullptr;
+                    WriteChainable(AnyCallback{LbzxRlwinmSthx<false>},
+                                   AnyCallback{LbzxRlwinmSthx<true>}, &scatter_ops,
+                                   sizeof(scatter_ops));
                     k += 2;
                     continue;
                   }
@@ -11014,7 +11348,10 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                 {
                   bool protect_next = match_prologue3(k + 1) ||
                                       match_epilogue4(k + 1, nullptr) ||
-                                      match_epilogue3(k + 1, nullptr) || match_quad_at(k + 1);
+                                      match_epilogue3(k + 1, nullptr) ||
+                                      match_mem_rmw3(k + 1, nullptr) ||
+                                      match_lbzx_rlwinm_sthx3(k + 1, nullptr) ||
+                                      match_quad_at(k + 1);
                   if (!protect_next && tail_is_bc)
                   {
                     const MicroOp& n1 = mop.ops[k + 1];
