@@ -15,9 +15,13 @@ import '../data/datasources/sqlite_service.dart';
 import 'config_service.dart';
 import 'ios_library_root_relocation.dart';
 import 'logger_service.dart';
+import 'rewindbox_google_drive_service.dart';
 
-/// Hint describing which cloud destination the user selected via the Files app.
+/// Hint describing which cloud destination the user selected.
 enum CloudProviderHint { icloud, googleDrive, files }
+
+/// Transport backing the single replacing RewindBox Center backup.
+enum CloudDestinationMode { none, filesFolder, googleDrive }
 
 /// Logical data groups managed by RewindBox Center.
 enum BackupCategory { saves, savestates, config }
@@ -66,9 +70,11 @@ class RewindBoxCenterException implements Exception {
 /// Persistent preferences for RewindBox Center.
 class RewindBoxCenterSettings {
   const RewindBoxCenterSettings({
+    this.destinationMode = CloudDestinationMode.none,
     this.providerHint = CloudProviderHint.icloud,
     this.folderDisplayName = '',
     this.linkedFolderPath = '',
+    this.googleAccountEmail = '',
     this.keepLocalAndCloud = false,
     this.includeSaves = true,
     this.includeSavestates = true,
@@ -79,9 +85,11 @@ class RewindBoxCenterSettings {
     this.lastSyncError,
   });
 
+  final CloudDestinationMode destinationMode;
   final CloudProviderHint providerHint;
   final String folderDisplayName;
   final String linkedFolderPath;
+  final String googleAccountEmail;
   final bool keepLocalAndCloud;
   final bool includeSaves;
   final bool includeSavestates;
@@ -91,16 +99,28 @@ class RewindBoxCenterSettings {
   final String? lastSyncUtc;
   final String? lastSyncError;
 
-  bool get hasLinkedFolder =>
-      linkedFolderPath.isNotEmpty || folderDisplayName.isNotEmpty;
+  bool get isGoogleDrive =>
+      destinationMode == CloudDestinationMode.googleDrive;
+
+  bool get hasLinkedFolder {
+    if (destinationMode == CloudDestinationMode.googleDrive) {
+      return googleAccountEmail.isNotEmpty || folderDisplayName.isNotEmpty;
+    }
+    if (destinationMode == CloudDestinationMode.filesFolder) {
+      return linkedFolderPath.isNotEmpty || folderDisplayName.isNotEmpty;
+    }
+    return false;
+  }
 
   bool get hasAnyCategorySelected =>
       includeSaves || includeSavestates || includeConfig;
 
   RewindBoxCenterSettings copyWith({
+    CloudDestinationMode? destinationMode,
     CloudProviderHint? providerHint,
     String? folderDisplayName,
     String? linkedFolderPath,
+    String? googleAccountEmail,
     bool? keepLocalAndCloud,
     bool? includeSaves,
     bool? includeSavestates,
@@ -114,9 +134,11 @@ class RewindBoxCenterSettings {
     bool clearLastSyncError = false,
   }) {
     return RewindBoxCenterSettings(
+      destinationMode: destinationMode ?? this.destinationMode,
       providerHint: providerHint ?? this.providerHint,
       folderDisplayName: folderDisplayName ?? this.folderDisplayName,
       linkedFolderPath: linkedFolderPath ?? this.linkedFolderPath,
+      googleAccountEmail: googleAccountEmail ?? this.googleAccountEmail,
       keepLocalAndCloud: keepLocalAndCloud ?? this.keepLocalAndCloud,
       includeSaves: includeSaves ?? this.includeSaves,
       includeSavestates: includeSavestates ?? this.includeSavestates,
@@ -296,9 +318,11 @@ abstract final class RewindBoxCenterService {
   static const int schemaVersion = 1;
 
   static const String _prefPrefix = 'rewindbox_center.';
+  static const String _prefDestinationMode = '${_prefPrefix}destination_mode';
   static const String _prefProvider = '${_prefPrefix}provider';
   static const String _prefFolderName = '${_prefPrefix}folder_name';
   static const String _prefFolderPath = '${_prefPrefix}folder_path';
+  static const String _prefGoogleEmail = '${_prefPrefix}google_email';
   static const String _prefKeepLocalAndCloud =
       '${_prefPrefix}keep_local_and_cloud';
   static const String _prefIncludeSaves = '${_prefPrefix}include_saves';
@@ -694,12 +718,41 @@ abstract final class RewindBoxCenterService {
     return base.isEmpty ? folderPath : base;
   }
 
+  static CloudDestinationMode _parseDestinationMode(
+    String? raw, {
+    required String folderName,
+    required String folderPath,
+  }) {
+    switch (raw) {
+      case 'googleDrive':
+        return CloudDestinationMode.googleDrive;
+      case 'filesFolder':
+        return CloudDestinationMode.filesFolder;
+      case 'none':
+        return CloudDestinationMode.none;
+      default:
+        // Backwards compatibility with settings written before Google Drive OAuth.
+        return (folderPath.isNotEmpty || folderName.isNotEmpty)
+            ? CloudDestinationMode.filesFolder
+            : CloudDestinationMode.none;
+    }
+  }
+
   static Future<RewindBoxCenterSettings> loadSettings() async {
     final prefs = await SharedPreferences.getInstance();
+    final folderName = prefs.getString(_prefFolderName) ?? '';
+    final folderPath = prefs.getString(_prefFolderPath) ?? '';
+    final mode = _parseDestinationMode(
+      prefs.getString(_prefDestinationMode),
+      folderName: folderName,
+      folderPath: folderPath,
+    );
     return RewindBoxCenterSettings(
+      destinationMode: mode,
       providerHint: _parseProvider(prefs.getString(_prefProvider)),
-      folderDisplayName: prefs.getString(_prefFolderName) ?? '',
-      linkedFolderPath: prefs.getString(_prefFolderPath) ?? '',
+      folderDisplayName: folderName,
+      linkedFolderPath: folderPath,
+      googleAccountEmail: prefs.getString(_prefGoogleEmail) ?? '',
       keepLocalAndCloud: prefs.getBool(_prefKeepLocalAndCloud) ?? false,
       includeSaves: prefs.getBool(_prefIncludeSaves) ?? true,
       includeSavestates: prefs.getBool(_prefIncludeSavestates) ?? true,
@@ -713,9 +766,11 @@ abstract final class RewindBoxCenterService {
 
   static Future<void> saveSettings(RewindBoxCenterSettings settings) async {
     final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefDestinationMode, settings.destinationMode.name);
     await prefs.setString(_prefProvider, settings.providerHint.name);
     await prefs.setString(_prefFolderName, settings.folderDisplayName);
     await prefs.setString(_prefFolderPath, settings.linkedFolderPath);
+    await prefs.setString(_prefGoogleEmail, settings.googleAccountEmail);
     await prefs.setBool(_prefKeepLocalAndCloud, settings.keepLocalAndCloud);
     await prefs.setBool(_prefIncludeSaves, settings.includeSaves);
     await prefs.setBool(_prefIncludeSavestates, settings.includeSavestates);
@@ -739,7 +794,7 @@ abstract final class RewindBoxCenterService {
   }
 
   /// Opens the native iOS Files folder picker so the user selects their
-  /// iCloud Drive or Google Drive folder once and RewindBox retains a
+  /// iCloud Drive (or compatible Files) folder once and RewindBox retains a
   /// security-scoped bookmark across relaunches.
   static Future<RewindBoxCenterSettings?> pickCloudFolder({
     required CloudProviderHint preferredProvider,
@@ -748,15 +803,46 @@ abstract final class RewindBoxCenterService {
       key: bookmarkKey,
     );
     if (picked == null || picked.isEmpty) return null;
+    await RewindBoxGoogleDriveService.signOut();
     final current = await loadSettings();
     final updated = current.copyWith(
+      destinationMode: CloudDestinationMode.filesFolder,
       providerHint: detectProviderHint(picked, preferred: preferredProvider),
       folderDisplayName: _displayNameForPath(picked),
       linkedFolderPath: picked,
+      googleAccountEmail: '',
       clearLastSyncError: true,
     );
     await saveSettings(updated);
     return updated;
+  }
+
+  /// Connects RewindBox Center directly to Google Drive (`drive.file` scope)
+  /// via OAuth 2.0 PKCE in `ASWebAuthenticationSession`.
+  /// Returns `null` when the user cancels sign-in.
+  static Future<RewindBoxCenterSettings?> connectGoogleDrive({
+    String? customClientId,
+  }) async {
+    try {
+      final account = await RewindBoxGoogleDriveService.signIn(
+        customClientId: customClientId,
+      );
+      if (account == null) return null;
+      await ExternalFolderAccess.clearBookmark(key: bookmarkKey);
+      final current = await loadSettings();
+      final updated = current.copyWith(
+        destinationMode: CloudDestinationMode.googleDrive,
+        providerHint: CloudProviderHint.googleDrive,
+        folderDisplayName: RewindBoxGoogleDriveService.backupFolderName,
+        linkedFolderPath: '',
+        googleAccountEmail: account.email,
+        clearLastSyncError: true,
+      );
+      await saveSettings(updated);
+      return updated;
+    } on GoogleDriveException catch (error) {
+      throw _mapGoogleDriveException(error);
+    }
   }
 
   /// Explicitly links a local/cloud directory (useful outside iOS or in tests).
@@ -764,14 +850,17 @@ abstract final class RewindBoxCenterService {
     String directoryPath, {
     CloudProviderHint preferredProvider = CloudProviderHint.files,
   }) async {
+    await RewindBoxGoogleDriveService.signOut();
     final current = await loadSettings();
     final updated = current.copyWith(
+      destinationMode: CloudDestinationMode.filesFolder,
       providerHint: detectProviderHint(
         directoryPath,
         preferred: preferredProvider,
       ),
       folderDisplayName: _displayNameForPath(directoryPath),
       linkedFolderPath: directoryPath,
+      googleAccountEmail: '',
       clearLastSyncError: true,
     );
     await saveSettings(updated);
@@ -780,15 +869,35 @@ abstract final class RewindBoxCenterService {
 
   static Future<RewindBoxCenterSettings> unlinkCloudFolder() async {
     await ExternalFolderAccess.clearBookmark(key: bookmarkKey);
+    await RewindBoxGoogleDriveService.signOut();
     final current = await loadSettings();
     final updated = current.copyWith(
+      destinationMode: CloudDestinationMode.none,
       folderDisplayName: '',
       linkedFolderPath: '',
+      googleAccountEmail: '',
       keepLocalAndCloud: false,
       clearLastSyncError: true,
     );
     await saveSettings(updated);
     return updated;
+  }
+
+  static RewindBoxCenterException _mapGoogleDriveException(
+    GoogleDriveException error,
+  ) {
+    switch (error.code) {
+      case 'clientIdMissing':
+        return RewindBoxCenterException('googleClientIdMissing', error.detail);
+      case 'invalidClientId':
+        return RewindBoxCenterException('googleClientIdInvalid', error.detail);
+      case 'accessLost':
+        return RewindBoxCenterException('accessLost', error.detail);
+      case 'backupMissing':
+        return RewindBoxCenterException('backupMissing', error.detail);
+      default:
+        return RewindBoxCenterException('googleDriveError', error.detail);
+    }
   }
 
   static Future<RewindBoxCenterSettings> setKeepLocalAndCloud(
@@ -1176,8 +1285,219 @@ abstract final class RewindBoxCenterService {
   }
 
   // ---------------------------------------------------------------------------
-  // Create / replace single Cloud backup
+  // Create / replace single Cloud backup & manual export
   // ---------------------------------------------------------------------------
+
+  static Future<({
+    File archiveFile,
+    File metaFile,
+    RewindBoxBackupSummary summary,
+    int archiveSize,
+    String createdAtUtc,
+    int fileCount,
+  })> _buildLocalBackupArchive({
+    required Set<BackupCategory> categories,
+    required Directory workDir,
+    required String sourceLabel,
+    void Function(RewindBoxCenterProgress progress)? onProgress,
+  }) async {
+    final tempArchive = File(p.join(workDir.path, backupFileName));
+    final tempMeta = File(p.join(workDir.path, backupMetaFileName));
+
+    onProgress?.call(
+      const RewindBoxCenterProgress(
+        phase: RewindBoxCenterPhase.scanning,
+        completed: 0,
+        total: 0,
+      ),
+    );
+
+    final roots = await _resolveRoots();
+    final entries = await _collectFiles(roots, categories);
+    final dbSnapshot = categories.contains(BackupCategory.config)
+        ? await _snapshotDatabase(roots['userData']!, workDir)
+        : null;
+    final prefsMap = categories.contains(BackupCategory.config)
+        ? await _exportFilteredPreferences()
+        : null;
+
+    final totalSteps =
+        entries.length +
+        (dbSnapshot != null ? 1 : 0) +
+        (prefsMap != null ? 1 : 0);
+
+    if (await tempArchive.exists()) await tempArchive.delete();
+    final encoder = ZipFileEncoder();
+    encoder.create(tempArchive.path, level: DeflateLevel.bestSpeed);
+    var encoderOpen = true;
+
+    final manifestEntries = <Map<String, Object?>>[];
+    final engines = <String>{};
+    var savesCount = 0;
+    var savestatesCount = 0;
+    var configCount = 0;
+    var totalBytes = 0;
+    var completed = 0;
+
+    try {
+      for (final entry in entries) {
+        onProgress?.call(
+          RewindBoxCenterProgress(
+            phase: RewindBoxCenterPhase.archiving,
+            completed: completed,
+            total: totalSteps,
+            detail: p.basename(entry.relativePath),
+          ),
+        );
+        final digest = await _sha256File(entry.file);
+        await encoder.addFile(entry.file, entry.archivePath);
+        manifestEntries.add(<String, Object?>{
+          'rootId': entry.rootId,
+          'relativePath': entry.relativePath,
+          'archivePath': entry.archivePath,
+          'category': entry.category.name,
+          'engine': entry.engine,
+          'size': entry.sizeBytes,
+          'sha256': digest,
+        });
+        engines.add(entry.engine);
+        totalBytes += entry.sizeBytes;
+        switch (entry.category) {
+          case BackupCategory.saves:
+            savesCount++;
+            break;
+          case BackupCategory.savestates:
+            savestatesCount++;
+            break;
+          case BackupCategory.config:
+            configCount++;
+            break;
+        }
+        completed++;
+      }
+
+      if (dbSnapshot != null) {
+        onProgress?.call(
+          RewindBoxCenterProgress(
+            phase: RewindBoxCenterPhase.archiving,
+            completed: completed,
+            total: totalSteps,
+            detail: 'data.sqlite',
+          ),
+        );
+        final dbBytes = await dbSnapshot.length();
+        final dbSha = await _sha256File(dbSnapshot);
+        await encoder.addFile(dbSnapshot, _dbArchivePath);
+        manifestEntries.add(<String, Object?>{
+          'rootId': 'userData',
+          'relativePath': 'data.sqlite',
+          'archivePath': _dbArchivePath,
+          'category': BackupCategory.config.name,
+          'engine': 'rewindbox',
+          'size': dbBytes,
+          'sha256': dbSha,
+          'isDatabase': true,
+        });
+        engines.add('rewindbox');
+        configCount++;
+        totalBytes += dbBytes;
+        completed++;
+      }
+
+      if (prefsMap != null) {
+        final prefsBytes = utf8.encode(
+          const JsonEncoder.withIndent('  ').convert(prefsMap),
+        );
+        final prefsSha = sha256.convert(prefsBytes).toString();
+        encoder.addArchiveFile(
+          ArchiveFile.bytes(_prefsArchivePath, prefsBytes),
+        );
+        manifestEntries.add(<String, Object?>{
+          'rootId': 'prefs',
+          'relativePath': 'shared_preferences.json',
+          'archivePath': _prefsArchivePath,
+          'category': BackupCategory.config.name,
+          'engine': 'rewindbox',
+          'size': prefsBytes.length,
+          'sha256': prefsSha,
+          'isPreferences': true,
+        });
+        engines.add('rewindbox');
+        configCount++;
+        totalBytes += prefsBytes.length;
+        completed++;
+      }
+
+      final createdAtUtc = DateTime.now().toUtc().toIso8601String();
+      final appVersion = await _readAppVersion();
+      final sortedEngines = engines.toList()..sort();
+
+      final manifest = <String, Object?>{
+        'schemaVersion': schemaVersion,
+        'createdAtUtc': createdAtUtc,
+        'appVersion': appVersion,
+        'totalBytes': totalBytes,
+        'fileCount': manifestEntries.length,
+        'savesCount': savesCount,
+        'savestatesCount': savestatesCount,
+        'configCount': configCount,
+        'engines': sortedEngines,
+        'entries': manifestEntries,
+      };
+      encoder.addArchiveFile(
+        ArchiveFile.bytes(
+          _manifestFileName,
+          utf8.encode(jsonEncode(manifest)),
+        ),
+      );
+
+      await encoder.close();
+      encoderOpen = false;
+
+      if (!await tempArchive.exists() || await tempArchive.length() == 0) {
+        throw const RewindBoxCenterException(
+          'archiveFailed',
+          'Generated backup archive is empty.',
+        );
+      }
+
+      final archiveSize = await tempArchive.length();
+      final summary = RewindBoxBackupSummary(
+        createdAtUtc: createdAtUtc,
+        appVersion: appVersion,
+        totalBytes: totalBytes,
+        fileCount: manifestEntries.length,
+        savesCount: savesCount,
+        savestatesCount: savestatesCount,
+        configCount: configCount,
+        engines: sortedEngines,
+        isDownloaded: true,
+        archiveSizeBytes: archiveSize,
+        sourceLabel: sourceLabel,
+      );
+
+      await tempMeta.writeAsString(
+        const JsonEncoder.withIndent('  ').convert(summary.toJson()),
+        flush: true,
+      );
+
+      return (
+        archiveFile: tempArchive,
+        metaFile: tempMeta,
+        summary: summary,
+        archiveSize: archiveSize,
+        createdAtUtc: createdAtUtc,
+        fileCount: manifestEntries.length,
+      );
+    } catch (_) {
+      if (encoderOpen) {
+        try {
+          await encoder.close();
+        } catch (_) {}
+      }
+      rethrow;
+    }
+  }
 
   static Future<RewindBoxBackupResult> createOrUpdateBackup({
     bool isAutoSync = false,
@@ -1198,209 +1518,73 @@ abstract final class RewindBoxCenterService {
         throw const RewindBoxCenterException('noCategories');
       }
 
-      if (_isIos) {
-        final resolved = await ExternalFolderAccess.resolveBookmarkedFolder(
-          key: bookmarkKey,
-        );
-        if (resolved == null) {
-          final reason =
-              ExternalFolderAccess.resolveFailure(key: bookmarkKey)?.message ??
-              'Folder access expired.';
-          throw RewindBoxCenterException('accessLost', reason);
-        }
-      }
-
-      final fallbackDir = settings.linkedFolderPath.isEmpty
-          ? null
-          : settings.linkedFolderPath;
-      final existingInfo = await ExternalFolderAccess.coordinatedInspectFile(
-        key: bookmarkKey,
-        relativePath: backupFileName,
-        fallbackDirectoryPath: fallbackDir,
-      );
-
       final workDir = await _createOperationWorkDir('backup');
-      final tempArchive = File(p.join(workDir.path, 'backup.rbbackup.tmp'));
-      final tempMeta = File(p.join(workDir.path, 'backup.meta.json.tmp'));
-
       try {
-        onProgress?.call(
-          const RewindBoxCenterProgress(
-            phase: RewindBoxCenterPhase.scanning,
-            completed: 0,
-            total: 0,
-          ),
+        var replacedPrevious = false;
+
+        if (!settings.isGoogleDrive) {
+          if (_isIos) {
+            final resolved = await ExternalFolderAccess.resolveBookmarkedFolder(
+              key: bookmarkKey,
+            );
+            if (resolved == null) {
+              final reason =
+                  ExternalFolderAccess.resolveFailure(key: bookmarkKey)?.message ??
+                  'Folder access expired.';
+              throw RewindBoxCenterException('accessLost', reason);
+            }
+          }
+          final fallbackDir = settings.linkedFolderPath.isEmpty
+              ? null
+              : settings.linkedFolderPath;
+          final existingInfo = await ExternalFolderAccess.coordinatedInspectFile(
+            key: bookmarkKey,
+            relativePath: backupFileName,
+            fallbackDirectoryPath: fallbackDir,
+          );
+          replacedPrevious = existingInfo.exists;
+        }
+
+        final built = await _buildLocalBackupArchive(
+          categories: categories,
+          workDir: workDir,
+          sourceLabel: settings.folderDisplayName,
+          onProgress: onProgress,
         );
 
-        final roots = await _resolveRoots();
-        final entries = await _collectFiles(roots, categories);
-        final dbSnapshot = categories.contains(BackupCategory.config)
-            ? await _snapshotDatabase(roots['userData']!, workDir)
-            : null;
-        final prefsMap = categories.contains(BackupCategory.config)
-            ? await _exportFilteredPreferences()
-            : null;
-
-        final totalSteps =
-            entries.length +
-            (dbSnapshot != null ? 1 : 0) +
-            (prefsMap != null ? 1 : 0);
-
-        if (await tempArchive.exists()) await tempArchive.delete();
-        final encoder = ZipFileEncoder();
-        encoder.create(tempArchive.path, level: DeflateLevel.bestSpeed);
-        var encoderOpen = true;
-
-        final manifestEntries = <Map<String, Object?>>[];
-        final engines = <String>{};
-        var savesCount = 0;
-        var savestatesCount = 0;
-        var configCount = 0;
-        var totalBytes = 0;
-        var completed = 0;
-
-        try {
-          for (final entry in entries) {
-            onProgress?.call(
-              RewindBoxCenterProgress(
-                phase: RewindBoxCenterPhase.archiving,
-                completed: completed,
-                total: totalSteps,
-                detail: p.basename(entry.relativePath),
-              ),
-            );
-            final digest = await _sha256File(entry.file);
-            await encoder.addFile(entry.file, entry.archivePath);
-            manifestEntries.add(<String, Object?>{
-              'rootId': entry.rootId,
-              'relativePath': entry.relativePath,
-              'archivePath': entry.archivePath,
-              'category': entry.category.name,
-              'engine': entry.engine,
-              'size': entry.sizeBytes,
-              'sha256': digest,
-            });
-            engines.add(entry.engine);
-            totalBytes += entry.sizeBytes;
-            switch (entry.category) {
-              case BackupCategory.saves:
-                savesCount++;
-                break;
-              case BackupCategory.savestates:
-                savestatesCount++;
-                break;
-              case BackupCategory.config:
-                configCount++;
-                break;
-            }
-            completed++;
-          }
-
-          if (dbSnapshot != null) {
-            onProgress?.call(
-              RewindBoxCenterProgress(
-                phase: RewindBoxCenterPhase.archiving,
-                completed: completed,
-                total: totalSteps,
-                detail: 'data.sqlite',
-              ),
-            );
-            final dbBytes = await dbSnapshot.length();
-            final dbSha = await _sha256File(dbSnapshot);
-            await encoder.addFile(dbSnapshot, _dbArchivePath);
-            manifestEntries.add(<String, Object?>{
-              'rootId': 'userData',
-              'relativePath': 'data.sqlite',
-              'archivePath': _dbArchivePath,
-              'category': BackupCategory.config.name,
-              'engine': 'rewindbox',
-              'size': dbBytes,
-              'sha256': dbSha,
-              'isDatabase': true,
-            });
-            engines.add('rewindbox');
-            configCount++;
-            totalBytes += dbBytes;
-            completed++;
-          }
-
-          if (prefsMap != null) {
-            final prefsBytes = utf8.encode(
-              const JsonEncoder.withIndent('  ').convert(prefsMap),
-            );
-            final prefsSha = sha256.convert(prefsBytes).toString();
-            encoder.addArchiveFile(
-              ArchiveFile.bytes(_prefsArchivePath, prefsBytes),
-            );
-            manifestEntries.add(<String, Object?>{
-              'rootId': 'prefs',
-              'relativePath': 'shared_preferences.json',
-              'archivePath': _prefsArchivePath,
-              'category': BackupCategory.config.name,
-              'engine': 'rewindbox',
-              'size': prefsBytes.length,
-              'sha256': prefsSha,
-              'isPreferences': true,
-            });
-            engines.add('rewindbox');
-            configCount++;
-            totalBytes += prefsBytes.length;
-            completed++;
-          }
-
-          final createdAtUtc = DateTime.now().toUtc().toIso8601String();
-          final appVersion = await _readAppVersion();
-          final sortedEngines = engines.toList()..sort();
-
-          final manifest = <String, Object?>{
-            'schemaVersion': schemaVersion,
-            'createdAtUtc': createdAtUtc,
-            'appVersion': appVersion,
-            'totalBytes': totalBytes,
-            'fileCount': manifestEntries.length,
-            'savesCount': savesCount,
-            'savestatesCount': savestatesCount,
-            'configCount': configCount,
-            'engines': sortedEngines,
-            'entries': manifestEntries,
-          };
-          encoder.addArchiveFile(
-            ArchiveFile.bytes(
-              _manifestFileName,
-              utf8.encode(jsonEncode(manifest)),
+        if (settings.isGoogleDrive) {
+          onProgress?.call(
+            RewindBoxCenterProgress(
+              phase: RewindBoxCenterPhase.uploading,
+              completed: 0,
+              total: built.archiveSize,
+              detail: backupFileName,
             ),
           );
-
-          await encoder.close();
-          encoderOpen = false;
-
-          if (!await tempArchive.exists() || await tempArchive.length() == 0) {
-            throw const RewindBoxCenterException(
-              'archiveFailed',
-              'Generated backup archive is empty.',
-            );
-          }
-
-          final archiveSize = await tempArchive.length();
-          final summary = RewindBoxBackupSummary(
-            createdAtUtc: createdAtUtc,
-            appVersion: appVersion,
-            totalBytes: totalBytes,
-            fileCount: manifestEntries.length,
-            savesCount: savesCount,
-            savestatesCount: savestatesCount,
-            configCount: configCount,
-            engines: sortedEngines,
-            isDownloaded: true,
-            archiveSizeBytes: archiveSize,
-            sourceLabel: settings.folderDisplayName,
+          replacedPrevious = await RewindBoxGoogleDriveService.replaceFile(
+            fileName: backupFileName,
+            sourceFile: built.archiveFile,
+            mimeType: 'application/octet-stream',
+            onProgress: (sent, total) {
+              onProgress?.call(
+                RewindBoxCenterProgress(
+                  phase: RewindBoxCenterPhase.uploading,
+                  completed: sent,
+                  total: total,
+                  detail: backupFileName,
+                ),
+              );
+            },
           );
-
-          await tempMeta.writeAsString(
-            const JsonEncoder.withIndent('  ').convert(summary.toJson()),
-            flush: true,
+          await RewindBoxGoogleDriveService.replaceFile(
+            fileName: backupMetaFileName,
+            sourceFile: built.metaFile,
+            mimeType: 'application/json',
           );
-
+        } else {
+          final fallbackDir = settings.linkedFolderPath.isEmpty
+              ? null
+              : settings.linkedFolderPath;
           onProgress?.call(
             const RewindBoxCenterProgress(
               phase: RewindBoxCenterPhase.uploading,
@@ -1409,12 +1593,11 @@ abstract final class RewindBoxCenterService {
               detail: backupFileName,
             ),
           );
-
           final replacedMain =
               await ExternalFolderAccess.coordinatedReplaceFile(
                 key: bookmarkKey,
                 relativePath: backupFileName,
-                sourcePath: tempArchive.path,
+                sourcePath: built.archiveFile.path,
                 fallbackDirectoryPath: fallbackDir,
               );
           if (!replacedMain) {
@@ -1423,7 +1606,6 @@ abstract final class RewindBoxCenterService {
               'Cloud provider rejected the backup replacement.',
             );
           }
-
           onProgress?.call(
             const RewindBoxCenterProgress(
               phase: RewindBoxCenterPhase.uploading,
@@ -1432,48 +1614,91 @@ abstract final class RewindBoxCenterService {
               detail: backupMetaFileName,
             ),
           );
-
           await ExternalFolderAccess.coordinatedReplaceFile(
             key: bookmarkKey,
             relativePath: backupMetaFileName,
-            sourcePath: tempMeta.path,
+            sourcePath: built.metaFile.path,
             fallbackDirectoryPath: fallbackDir,
           );
-
-          final latest = await loadSettings();
-          await saveSettings(
-            latest.copyWith(
-              lastBackupUtc: createdAtUtc,
-              lastBackupBytes: archiveSize,
-              lastSyncUtc: createdAtUtc,
-              clearLastSyncError: true,
-            ),
-          );
-
-          _log.i(
-            'RewindBox Center: ${isAutoSync ? "auto-sync" : "backup"} complete '
-            '(${manifestEntries.length} files, $archiveSize bytes, '
-            'replaced=${existingInfo.exists}).',
-          );
-
-          return RewindBoxBackupResult(
-            summary: summary,
-            bytesWritten: archiveSize,
-            replacedPrevious: existingInfo.exists,
-          );
-        } catch (error) {
-          if (encoderOpen) {
-            try {
-              await encoder.close();
-            } catch (_) {}
-          }
-          rethrow;
         }
+
+        final latest = await loadSettings();
+        await saveSettings(
+          latest.copyWith(
+            lastBackupUtc: built.createdAtUtc,
+            lastBackupBytes: built.archiveSize,
+            lastSyncUtc: built.createdAtUtc,
+            clearLastSyncError: true,
+          ),
+        );
+
+        _log.i(
+          'RewindBox Center: ${isAutoSync ? "auto-sync" : "backup"} complete '
+          '(${built.fileCount} files, ${built.archiveSize} bytes, '
+          'mode=${settings.destinationMode.name}, replaced=$replacedPrevious).',
+        );
+
+        return RewindBoxBackupResult(
+          summary: built.summary,
+          bytesWritten: built.archiveSize,
+          replacedPrevious: replacedPrevious,
+        );
+      } on RewindBoxCenterException {
+        rethrow;
+      } on GoogleDriveException catch (error) {
+        throw _mapGoogleDriveException(error);
+      } on ExternalFolderAccessException catch (error) {
+        throw RewindBoxCenterException('accessLost', error.message ?? error.code);
       } catch (error) {
-        if (error is RewindBoxCenterException) rethrow;
-        if (error is ExternalFolderAccessException) {
-          throw RewindBoxCenterException('accessLost', error.message ?? error.code);
-        }
+        throw RewindBoxCenterException('backupFailed', error.toString());
+      } finally {
+        await _cleanupDirectory(workDir);
+      }
+    });
+  }
+
+  /// Builds a verified backup archive and opens iOS's Files export sheet
+  /// (`forExporting`), where providers like Google Drive are always enabled.
+  /// Returns `null` when the user cancels or outside iOS.
+  static Future<RewindBoxBackupResult?> exportBackupToFile({
+    void Function(RewindBoxCenterProgress progress)? onProgress,
+  }) {
+    return _runExclusive(() async {
+      final settings = await loadSettings();
+      final categories = <BackupCategory>{
+        if (settings.includeSaves) BackupCategory.saves,
+        if (settings.includeSavestates) BackupCategory.savestates,
+        if (settings.includeConfig) BackupCategory.config,
+      };
+      if (categories.isEmpty) {
+        throw const RewindBoxCenterException('noCategories');
+      }
+
+      final workDir = await _createOperationWorkDir('export');
+      try {
+        final built = await _buildLocalBackupArchive(
+          categories: categories,
+          workDir: workDir,
+          sourceLabel: backupFileName,
+          onProgress: onProgress,
+        );
+        final exported = await ExternalFolderAccess.exportFile(
+          built.archiveFile.path,
+        );
+        if (!exported) return null;
+        return RewindBoxBackupResult(
+          summary: built.summary,
+          bytesWritten: built.archiveSize,
+          replacedPrevious: false,
+        );
+      } on RewindBoxCenterException {
+        rethrow;
+      } on ExternalFolderAccessException catch (error) {
+        throw RewindBoxCenterException(
+          'backupFailed',
+          error.message ?? error.code,
+        );
+      } catch (error) {
         throw RewindBoxCenterException('backupFailed', error.toString());
       } finally {
         await _cleanupDirectory(workDir);
@@ -1488,6 +1713,53 @@ abstract final class RewindBoxCenterService {
   static Future<RewindBoxBackupSummary?> inspectCloudBackup() async {
     final settings = await loadSettings();
     if (!settings.hasLinkedFolder) return null;
+
+    if (settings.isGoogleDrive) {
+      final workDir = await _createOperationWorkDir('inspect');
+      try {
+        final info = await RewindBoxGoogleDriveService.inspectFile(
+          backupFileName,
+        );
+        if (info == null) return null;
+        try {
+          final metaFile = File(p.join(workDir.path, 'inspect.meta.json'));
+          await RewindBoxGoogleDriveService.downloadFile(
+            fileName: backupMetaFileName,
+            destinationFile: metaFile,
+          );
+          final decoded = jsonDecode(
+            await metaFile.readAsString(encoding: utf8),
+          );
+          if (decoded is Map) {
+            return RewindBoxBackupSummary.fromJson(
+              Map<String, dynamic>.from(decoded),
+              isDownloaded: true,
+              archiveSizeBytes: info.sizeBytes,
+              sourceLabel: RewindBoxGoogleDriveService.backupFolderName,
+            );
+          }
+        } catch (error) {
+          _log.w('RewindBox Center: Google Drive meta fallback: $error');
+        }
+        return RewindBoxBackupSummary(
+          createdAtUtc: info.modifiedTime,
+          appVersion: '',
+          totalBytes: info.sizeBytes,
+          fileCount: 0,
+          savesCount: 0,
+          savestatesCount: 0,
+          configCount: 0,
+          engines: const <String>[],
+          isDownloaded: true,
+          archiveSizeBytes: info.sizeBytes,
+          sourceLabel: RewindBoxGoogleDriveService.backupFolderName,
+        );
+      } on GoogleDriveException catch (error) {
+        throw _mapGoogleDriveException(error);
+      } finally {
+        await _cleanupDirectory(workDir);
+      }
+    }
 
     if (_isIos) {
       final resolved = await ExternalFolderAccess.resolveBookmarkedFolder(
@@ -1665,6 +1937,48 @@ abstract final class RewindBoxCenterService {
       }
       if (categories.isEmpty) {
         throw const RewindBoxCenterException('noCategories');
+      }
+      if (settings.isGoogleDrive) {
+        final workDir = await _createOperationWorkDir('restore-cloud');
+        try {
+          onProgress?.call(
+            const RewindBoxCenterProgress(
+              phase: RewindBoxCenterPhase.downloading,
+              completed: 0,
+              total: 1,
+              detail: backupFileName,
+            ),
+          );
+          final localZip = File(p.join(workDir.path, 'restore.rbbackup'));
+          await RewindBoxGoogleDriveService.downloadFile(
+            fileName: backupFileName,
+            destinationFile: localZip,
+            onProgress: (received, total) {
+              onProgress?.call(
+                RewindBoxCenterProgress(
+                  phase: RewindBoxCenterPhase.downloading,
+                  completed: received,
+                  total: total,
+                  detail: backupFileName,
+                ),
+              );
+            },
+          );
+          return await _restoreArchiveFile(
+            localZip.path,
+            categories: categories,
+            workDir: workDir,
+            onProgress: onProgress,
+          );
+        } on RewindBoxCenterException {
+          rethrow;
+        } on GoogleDriveException catch (error) {
+          throw _mapGoogleDriveException(error);
+        } catch (error) {
+          throw RewindBoxCenterException('restoreFailed', error.toString());
+        } finally {
+          await _cleanupDirectory(workDir);
+        }
       }
       if (_isIos) {
         final resolved = await ExternalFolderAccess.resolveBookmarkedFolder(

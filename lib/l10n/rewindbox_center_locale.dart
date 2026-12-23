@@ -67,6 +67,16 @@ abstract final class RewindBoxCenterLocale {
   static const errorBusy = 'errorBusy';
   static const errorGeneric = 'errorGeneric';
   static const refresh = 'refresh';
+  static const exportBackup = 'exportBackup';
+  static const exportDone = 'exportDone';
+  static const googleConnected = 'googleConnected';
+  static const googleClientIdTitle = 'googleClientIdTitle';
+  static const googleClientIdBody = 'googleClientIdBody';
+  static const googleClientIdHint = 'googleClientIdHint';
+  static const saveAndConnect = 'saveAndConnect';
+  static const errorGoogleClientId = 'errorGoogleClientId';
+  static const errorGoogleClientIdInvalid = 'errorGoogleClientIdInvalid';
+  static const errorGoogleDrive = 'errorGoogleDrive';
 
   static const Map<String, Map<String, String>> values = {
     'en': {
@@ -81,7 +91,7 @@ abstract final class RewindBoxCenterLocale {
       destinationTitle: 'Cloud destination',
       destinationNotLinked: 'No folder linked yet',
       destinationSubtitle:
-          'Pick a folder in iCloud Drive or Google Drive through Apple Files. Works with SideStore and AltStore without extra entitlements.',
+          'Pick an iCloud Drive folder through Apple Files or sign in directly to Google Drive. Works with SideStore and AltStore without paid entitlements.',
       providerICloud: 'iCloud Drive',
       providerGoogleDrive: 'Google Drive',
       providerFiles: 'Files',
@@ -90,7 +100,7 @@ abstract final class RewindBoxCenterLocale {
       unlinkFolder: 'Unlink',
       pickerHintTitle: 'Choose your {provider} folder',
       pickerHintBody:
-          'In the Apple Files picker, navigate to {provider}, select or create a folder (for example "RewindBox Backup"), then tap Open.',
+          'In Apple Files, open {provider}, tap the new folder (+) button to create "RewindBox Backup", enter it, then tap Open.',
       continueToPicker: 'Open Files',
       cancel: 'Cancel',
       keepLocalTitle: 'Keep in RewindBox and in the Cloud',
@@ -148,6 +158,18 @@ abstract final class RewindBoxCenterLocale {
       errorBusy: 'Another backup or restore is already running.',
       errorGeneric: 'Operation failed: {detail}',
       refresh: 'Refresh',
+      exportBackup: 'Export to file…',
+      exportDone: 'Backup exported ({size}).',
+      googleConnected: 'Connected to Google Drive ({account}).',
+      googleClientIdTitle: 'Google Drive OAuth Client ID',
+      googleClientIdBody:
+          'Paste a free Google Cloud iOS OAuth Client ID (with Google Drive API and drive.file scope enabled) to sign in directly from sideloaded builds.',
+      googleClientIdHint: '123456-abc.apps.googleusercontent.com',
+      saveAndConnect: 'Save & Connect',
+      errorGoogleClientId: 'No Google Drive iOS OAuth Client ID is configured yet.',
+      errorGoogleClientIdInvalid:
+          'Enter a valid Google iOS Client ID ending in .apps.googleusercontent.com.',
+      errorGoogleDrive: 'Google Drive error: {detail}',
     },
     'fr': {
       toolTitle: 'RewindBox Center',
@@ -161,7 +183,7 @@ abstract final class RewindBoxCenterLocale {
       destinationTitle: 'Destination Cloud',
       destinationNotLinked: 'Aucun dossier lié pour l’instant',
       destinationSubtitle:
-          'Choisissez un dossier iCloud Drive ou Google Drive via Apple Fichiers. Compatible SideStore et AltStore sans entitlement payant.',
+          'Choisissez un dossier iCloud Drive via Apple Fichiers ou connectez-vous directement à Google Drive. Compatible SideStore et AltStore sans entitlement payant.',
       providerICloud: 'iCloud Drive',
       providerGoogleDrive: 'Google Drive',
       providerFiles: 'Fichiers',
@@ -170,7 +192,7 @@ abstract final class RewindBoxCenterLocale {
       unlinkFolder: 'Délier',
       pickerHintTitle: 'Choisir votre dossier {provider}',
       pickerHintBody:
-          'Dans le sélecteur Apple Fichiers, ouvrez {provider}, choisissez ou créez un dossier (ex. « RewindBox Backup »), puis touchez Ouvrir.',
+          'Dans Apple Fichiers, ouvrez {provider}, touchez l’icône Nouveau dossier (+) pour créer « RewindBox Backup », entrez dedans, puis touchez Ouvrir.',
       continueToPicker: 'Ouvrir Fichiers',
       cancel: 'Annuler',
       keepLocalTitle: 'Garder dans RewindBox et dans le Cloud',
@@ -228,6 +250,18 @@ abstract final class RewindBoxCenterLocale {
       errorBusy: 'Une autre sauvegarde ou restauration est déjà en cours.',
       errorGeneric: 'Échec : {detail}',
       refresh: 'Actualiser',
+      exportBackup: 'Exporter en fichier…',
+      exportDone: 'Backup exporté ({size}).',
+      googleConnected: 'Connecté à Google Drive ({account}).',
+      googleClientIdTitle: 'ID client OAuth Google Drive',
+      googleClientIdBody:
+          'Collez un ID client OAuth iOS Google Cloud gratuit (API Google Drive et scope drive.file activés) pour vous connecter directement en sideload.',
+      googleClientIdHint: '123456-abc.apps.googleusercontent.com',
+      saveAndConnect: 'Enregistrer et connecter',
+      errorGoogleClientId: 'Aucun ID client OAuth iOS Google Drive n’est encore configuré.',
+      errorGoogleClientIdInvalid:
+          'Saisissez un ID client iOS valide se terminant par .apps.googleusercontent.com.',
+      errorGoogleDrive: 'Erreur Google Drive : {detail}',
     },
     'de': {
       toolTitle: 'RewindBox Center',
@@ -241,7 +275,7 @@ abstract final class RewindBoxCenterLocale {
       destinationTitle: 'Cloud-Ziel',
       destinationNotLinked: 'Noch kein Ordner verknüpft',
       destinationSubtitle:
-          'Wähle über Apple Dateien einen Ordner in iCloud Drive oder Google Drive. Funktioniert mit SideStore und AltStore ohne zusätzliche Berechtigungen.',
+          'Wähle über Apple Dateien einen iCloud Drive-Ordner oder melde dich direkt bei Google Drive an. Funktioniert mit SideStore und AltStore.',
       providerICloud: 'iCloud Drive',
       providerGoogleDrive: 'Google Drive',
       providerFiles: 'Dateien',
@@ -250,7 +284,7 @@ abstract final class RewindBoxCenterLocale {
       unlinkFolder: 'Trennen',
       pickerHintTitle: '{provider}-Ordner wählen',
       pickerHintBody:
-          'Öffne in Apple Dateien {provider}, wähle oder erstelle einen Ordner (z. B. „RewindBox Backup“) und tippe auf Öffnen.',
+          'Öffne in Apple Dateien {provider}, tippe auf Neuer Ordner (+) für „RewindBox Backup“, öffne den Ordner und tippe auf Öffnen.',
       continueToPicker: 'Dateien öffnen',
       cancel: 'Abbrechen',
       keepLocalTitle: 'In RewindBox und in der Cloud behalten',
@@ -308,6 +342,18 @@ abstract final class RewindBoxCenterLocale {
       errorBusy: 'Ein anderes Backup oder eine Wiederherstellung läuft bereits.',
       errorGeneric: 'Fehler: {detail}',
       refresh: 'Aktualisieren',
+      exportBackup: 'In Datei exportieren…',
+      exportDone: 'Backup exportiert ({size}).',
+      googleConnected: 'Mit Google Drive verbunden ({account}).',
+      googleClientIdTitle: 'Google Drive OAuth-Client-ID',
+      googleClientIdBody:
+          'Füge eine kostenlose Google Cloud iOS-OAuth-Client-ID (Google Drive API & Scope drive.file) ein, um dich direkt anzumelden.',
+      googleClientIdHint: '123456-abc.apps.googleusercontent.com',
+      saveAndConnect: 'Speichern & verbinden',
+      errorGoogleClientId: 'Noch keine Google Drive iOS-Client-ID konfiguriert.',
+      errorGoogleClientIdInvalid:
+          'Gib eine gültige iOS-Client-ID ein (.apps.googleusercontent.com).',
+      errorGoogleDrive: 'Google Drive-Fehler: {detail}',
     },
     'es': {
       toolTitle: 'RewindBox Center',
@@ -321,7 +367,7 @@ abstract final class RewindBoxCenterLocale {
       destinationTitle: 'Destino en la nube',
       destinationNotLinked: 'Ninguna carpeta vinculada',
       destinationSubtitle:
-          'Elige una carpeta de iCloud Drive o Google Drive con Archivos de Apple. Compatible con SideStore y AltStore sin permisos extra.',
+          'Elige una carpeta de iCloud Drive en Archivos de Apple o inicia sesión directamente en Google Drive. Compatible con SideStore y AltStore.',
       providerICloud: 'iCloud Drive',
       providerGoogleDrive: 'Google Drive',
       providerFiles: 'Archivos',
@@ -330,7 +376,7 @@ abstract final class RewindBoxCenterLocale {
       unlinkFolder: 'Desvincular',
       pickerHintTitle: 'Elige tu carpeta de {provider}',
       pickerHintBody:
-          'En Archivos de Apple, abre {provider}, elige o crea una carpeta (ej. "RewindBox Backup") y pulsa Abrir.',
+          'En Archivos de Apple abre {provider}, pulsa Nueva carpeta (+) para crear "RewindBox Backup", entra en ella y pulsa Abrir.',
       continueToPicker: 'Abrir Archivos',
       cancel: 'Cancelar',
       keepLocalTitle: 'Guardar en RewindBox y en la nube',
@@ -388,6 +434,18 @@ abstract final class RewindBoxCenterLocale {
       errorBusy: 'Ya hay otra copia o restauración en curso.',
       errorGeneric: 'Error: {detail}',
       refresh: 'Actualizar',
+      exportBackup: 'Exportar a archivo…',
+      exportDone: 'Copia exportada ({size}).',
+      googleConnected: 'Conectado a Google Drive ({account}).',
+      googleClientIdTitle: 'ID de cliente OAuth de Google Drive',
+      googleClientIdBody:
+          'Pega un ID de cliente OAuth iOS gratuito de Google Cloud (con Google Drive API y scope drive.file) para iniciar sesión directamente.',
+      googleClientIdHint: '123456-abc.apps.googleusercontent.com',
+      saveAndConnect: 'Guardar y conectar',
+      errorGoogleClientId: 'Aún no hay un ID de cliente OAuth iOS de Google Drive.',
+      errorGoogleClientIdInvalid:
+          'Introduce un ID de cliente iOS válido terminado en .apps.googleusercontent.com.',
+      errorGoogleDrive: 'Error de Google Drive: {detail}',
     },
     'it': {
       toolTitle: 'RewindBox Center',
@@ -401,7 +459,7 @@ abstract final class RewindBoxCenterLocale {
       destinationTitle: 'Destinazione Cloud',
       destinationNotLinked: 'Nessuna cartella collegata',
       destinationSubtitle:
-          'Scegli una cartella su iCloud Drive o Google Drive tramite File di Apple. Compatibile con SideStore e AltStore senza permessi extra.',
+          'Scegli una cartella iCloud Drive tramite File di Apple oppure accedi direttamente a Google Drive. Compatibile con SideStore e AltStore.',
       providerICloud: 'iCloud Drive',
       providerGoogleDrive: 'Google Drive',
       providerFiles: 'File',
@@ -410,7 +468,7 @@ abstract final class RewindBoxCenterLocale {
       unlinkFolder: 'Scollega',
       pickerHintTitle: 'Scegli la cartella di {provider}',
       pickerHintBody:
-          'In File di Apple apri {provider}, scegli o crea una cartella (es. "RewindBox Backup"), poi tocca Apri.',
+          'In File di Apple apri {provider}, tocca Nuova cartella (+) per creare "RewindBox Backup", entraci e tocca Apri.',
       continueToPicker: 'Apri File',
       cancel: 'Annulla',
       keepLocalTitle: 'Mantieni in RewindBox e nel Cloud',
@@ -468,6 +526,18 @@ abstract final class RewindBoxCenterLocale {
       errorBusy: 'Un altro backup o ripristino è già in corso.',
       errorGeneric: 'Errore: {detail}',
       refresh: 'Aggiorna',
+      exportBackup: 'Esporta su file…',
+      exportDone: 'Backup esportato ({size}).',
+      googleConnected: 'Connesso a Google Drive ({account}).',
+      googleClientIdTitle: 'Client ID OAuth Google Drive',
+      googleClientIdBody:
+          'Incolla un Client ID OAuth iOS gratuito di Google Cloud (con Google Drive API e scope drive.file) per accedere direttamente.',
+      googleClientIdHint: '123456-abc.apps.googleusercontent.com',
+      saveAndConnect: 'Salva e connetti',
+      errorGoogleClientId: 'Nessun Client ID OAuth iOS Google Drive configurato.',
+      errorGoogleClientIdInvalid:
+          'Inserisci un Client ID iOS valido terminante in .apps.googleusercontent.com.',
+      errorGoogleDrive: 'Errore Google Drive: {detail}',
     },
     'pt': {
       toolTitle: 'RewindBox Center',
@@ -481,7 +551,7 @@ abstract final class RewindBoxCenterLocale {
       destinationTitle: 'Destino na nuvem',
       destinationNotLinked: 'Nenhuma pasta vinculada',
       destinationSubtitle:
-          'Escolha uma pasta no iCloud Drive ou Google Drive pelo app Arquivos da Apple. Compatível com SideStore e AltStore.',
+          'Escolha uma pasta no iCloud Drive pelo app Arquivos ou entre diretamente no Google Drive. Compatível com SideStore e AltStore.',
       providerICloud: 'iCloud Drive',
       providerGoogleDrive: 'Google Drive',
       providerFiles: 'Arquivos',
@@ -490,7 +560,7 @@ abstract final class RewindBoxCenterLocale {
       unlinkFolder: 'Desvincular',
       pickerHintTitle: 'Escolha sua pasta do {provider}',
       pickerHintBody:
-          'No seletor Arquivos, abra {provider}, escolha ou crie uma pasta (ex.: "RewindBox Backup") e toque em Abrir.',
+          'No app Arquivos, abra {provider}, toque em Nova pasta (+) para criar "RewindBox Backup", entre nela e toque em Abrir.',
       continueToPicker: 'Abrir Arquivos',
       cancel: 'Cancelar',
       keepLocalTitle: 'Manter no RewindBox e na nuvem',
@@ -548,6 +618,18 @@ abstract final class RewindBoxCenterLocale {
       errorBusy: 'Outro backup ou restauração já está em andamento.',
       errorGeneric: 'Erro: {detail}',
       refresh: 'Atualizar',
+      exportBackup: 'Exportar arquivo…',
+      exportDone: 'Backup exportado ({size}).',
+      googleConnected: 'Conectado ao Google Drive ({account}).',
+      googleClientIdTitle: 'Client ID OAuth do Google Drive',
+      googleClientIdBody:
+          'Cole um Client ID OAuth iOS gratuito do Google Cloud (com Google Drive API e escopo drive.file) para entrar diretamente.',
+      googleClientIdHint: '123456-abc.apps.googleusercontent.com',
+      saveAndConnect: 'Salvar e conectar',
+      errorGoogleClientId: 'Nenhum Client ID OAuth iOS do Google Drive configurado.',
+      errorGoogleClientIdInvalid:
+          'Digite um Client ID iOS válido terminado em .apps.googleusercontent.com.',
+      errorGoogleDrive: 'Erro no Google Drive: {detail}',
     },
     'ru': {
       toolTitle: 'RewindBox Center',
@@ -561,7 +643,7 @@ abstract final class RewindBoxCenterLocale {
       destinationTitle: 'Облачная папка',
       destinationNotLinked: 'Папка ещё не выбрана',
       destinationSubtitle:
-          'Выберите папку в iCloud Drive или Google Drive через приложение Apple Файлы. Совместимо с SideStore и AltStore.',
+          'Выберите папку iCloud Drive через Apple Файлы или войдите напрямую в Google Drive. Совместимо с SideStore и AltStore.',
       providerICloud: 'iCloud Drive',
       providerGoogleDrive: 'Google Drive',
       providerFiles: 'Файлы',
@@ -570,7 +652,7 @@ abstract final class RewindBoxCenterLocale {
       unlinkFolder: 'Отвязать',
       pickerHintTitle: 'Выберите папку {provider}',
       pickerHintBody:
-          'В окне Apple Файлы откройте {provider}, выберите или создайте папку (например, «RewindBox Backup») и нажмите «Открыть».',
+          'В Apple Файлы откройте {provider}, нажмите «Новая папка» (+) и создайте «RewindBox Backup», войдите в неё и нажмите «Открыть».',
       continueToPicker: 'Открыть Файлы',
       cancel: 'Отмена',
       keepLocalTitle: 'Хранить в RewindBox и в облаке',
@@ -628,6 +710,18 @@ abstract final class RewindBoxCenterLocale {
       errorBusy: 'Уже выполняется другая операция копирования или восстановления.',
       errorGeneric: 'Ошибка: {detail}',
       refresh: 'Обновить',
+      exportBackup: 'Экспортировать в файл…',
+      exportDone: 'Копия экспортирована ({size}).',
+      googleConnected: 'Подключено к Google Drive ({account}).',
+      googleClientIdTitle: 'OAuth Client ID Google Drive',
+      googleClientIdBody:
+          'Вставьте бесплатный iOS OAuth Client ID Google Cloud (с включённым Google Drive API и scope drive.file) для прямого входа.',
+      googleClientIdHint: '123456-abc.apps.googleusercontent.com',
+      saveAndConnect: 'Сохранить и войти',
+      errorGoogleClientId: 'OAuth Client ID для Google Drive ещё не настроен.',
+      errorGoogleClientIdInvalid:
+          'Введите корректный iOS Client ID, заканчивающийся на .apps.googleusercontent.com.',
+      errorGoogleDrive: 'Ошибка Google Drive: {detail}',
     },
     'id': {
       toolTitle: 'RewindBox Center',
@@ -641,7 +735,7 @@ abstract final class RewindBoxCenterLocale {
       destinationTitle: 'Tujuan Cloud',
       destinationNotLinked: 'Belum ada folder terhubung',
       destinationSubtitle:
-          'Pilih folder iCloud Drive atau Google Drive melalui aplikasi File Apple. Kompatibel dengan SideStore dan AltStore.',
+          'Pilih folder iCloud Drive melalui File Apple atau masuk langsung ke Google Drive. Kompatibel dengan SideStore dan AltStore.',
       providerICloud: 'iCloud Drive',
       providerGoogleDrive: 'Google Drive',
       providerFiles: 'File',
@@ -650,7 +744,7 @@ abstract final class RewindBoxCenterLocale {
       unlinkFolder: 'Putuskan',
       pickerHintTitle: 'Pilih folder {provider}',
       pickerHintBody:
-          'Di File Apple, buka {provider}, pilih atau buat folder (mis. "RewindBox Backup"), lalu ketuk Buka.',
+          'Di File Apple, buka {provider}, ketuk tombol folder baru (+) untuk membuat "RewindBox Backup", masuk ke dalamnya, lalu ketuk Buka.',
       continueToPicker: 'Buka File',
       cancel: 'Batal',
       keepLocalTitle: 'Simpan di RewindBox dan di Cloud',
@@ -708,6 +802,18 @@ abstract final class RewindBoxCenterLocale {
       errorBusy: 'Backup atau pemulihan lain sedang berjalan.',
       errorGeneric: 'Gagal: {detail}',
       refresh: 'Segarkan',
+      exportBackup: 'Ekspor ke file…',
+      exportDone: 'Backup diekspor ({size}).',
+      googleConnected: 'Terhubung ke Google Drive ({account}).',
+      googleClientIdTitle: 'Client ID OAuth Google Drive',
+      googleClientIdBody:
+          'Tempel Client ID OAuth iOS Google Cloud gratis (Google Drive API & scope drive.file aktif) untuk masuk langsung.',
+      googleClientIdHint: '123456-abc.apps.googleusercontent.com',
+      saveAndConnect: 'Simpan & Hubungkan',
+      errorGoogleClientId: 'Client ID OAuth iOS Google Drive belum dikonfigurasi.',
+      errorGoogleClientIdInvalid:
+          'Masukkan Client ID iOS yang valid berakhiran .apps.googleusercontent.com.',
+      errorGoogleDrive: 'Kesalahan Google Drive: {detail}',
     },
     'ja': {
       toolTitle: 'RewindBox Center',
@@ -721,7 +827,7 @@ abstract final class RewindBoxCenterLocale {
       destinationTitle: 'クラウド保存先',
       destinationNotLinked: 'フォルダが未リンクです',
       destinationSubtitle:
-          'Apple「ファイル」から iCloud Drive または Google Drive のフォルダを選択します。SideStore / AltStore でもそのまま使えます。',
+          'Apple「ファイル」から iCloud Drive フォルダを選ぶか、Google Drive に直接サインインできます。SideStore / AltStore に対応。',
       providerICloud: 'iCloud Drive',
       providerGoogleDrive: 'Google Drive',
       providerFiles: 'ファイル',
@@ -730,7 +836,7 @@ abstract final class RewindBoxCenterLocale {
       unlinkFolder: 'リンク解除',
       pickerHintTitle: '{provider} フォルダを選択',
       pickerHintBody:
-          'Apple「ファイル」で {provider} を開き、フォルダ（例：「RewindBox Backup」）を選択または作成して「開く」をタップしてください。',
+          'Apple「ファイル」で {provider} を開き、新規フォルダ（＋）で「RewindBox Backup」を作成して中に入り、「開く」をタップしてください。',
       continueToPicker: 'ファイルを開く',
       cancel: 'キャンセル',
       keepLocalTitle: 'RewindBox とクラウドの両方に保持',
@@ -788,6 +894,18 @@ abstract final class RewindBoxCenterLocale {
       errorBusy: '別のバックアップまたは復元が実行中です。',
       errorGeneric: 'エラー：{detail}',
       refresh: '更新',
+      exportBackup: 'ファイルに書き出し…',
+      exportDone: 'バックアップを書き出しました（{size}）。',
+      googleConnected: 'Google Drive に接続しました（{account}）。',
+      googleClientIdTitle: 'Google Drive OAuth クライアント ID',
+      googleClientIdBody:
+          'Google Drive API と drive.file スコープを有効にした無料の Google Cloud iOS クライアント ID を入力してください。',
+      googleClientIdHint: '123456-abc.apps.googleusercontent.com',
+      saveAndConnect: '保存して接続',
+      errorGoogleClientId: 'Google Drive iOS クライアント ID が未設定です。',
+      errorGoogleClientIdInvalid:
+          '.apps.googleusercontent.com で終わる有効な iOS クライアント ID を入力してください。',
+      errorGoogleDrive: 'Google Drive エラー：{detail}',
     },
     'ko': {
       toolTitle: 'RewindBox Center',
@@ -801,7 +919,7 @@ abstract final class RewindBoxCenterLocale {
       destinationTitle: '클라우드 저장소',
       destinationNotLinked: '연결된 폴더 없음',
       destinationSubtitle:
-          'Apple 파일 앱으로 iCloud Drive 또는 Google Drive 폴더를 선택하세요. SideStore / AltStore에서 추가 권한 없이 작동합니다.',
+          'Apple 파일 앱에서 iCloud Drive 폴더를 선택하거나 Google Drive에 직접 로그인하세요. SideStore / AltStore에서 작동합니다.',
       providerICloud: 'iCloud Drive',
       providerGoogleDrive: 'Google Drive',
       providerFiles: '파일',
@@ -810,7 +928,7 @@ abstract final class RewindBoxCenterLocale {
       unlinkFolder: '연결 해제',
       pickerHintTitle: '{provider} 폴더 선택',
       pickerHintBody:
-          'Apple 파일 앱에서 {provider}로 이동해 폴더(예: "RewindBox Backup")를 선택하거나 생성한 뒤 열기를 누르세요.',
+          'Apple 파일 앱에서 {provider}를 열고 새 폴더(+)로 "RewindBox Backup"을 만든 뒤 폴더 안으로 들어가 열기를 누르세요.',
       continueToPicker: '파일 열기',
       cancel: '취소',
       keepLocalTitle: 'RewindBox와 클라우드에 모두 유지',
@@ -868,6 +986,18 @@ abstract final class RewindBoxCenterLocale {
       errorBusy: '다른 백업 또는 복원이 진행 중입니다.',
       errorGeneric: '오류: {detail}',
       refresh: '새로 고침',
+      exportBackup: '파일로 내보내기…',
+      exportDone: '백업을 내보냈습니다 ({size}).',
+      googleConnected: 'Google Drive 연결됨 ({account}).',
+      googleClientIdTitle: 'Google Drive OAuth 클라이언트 ID',
+      googleClientIdBody:
+          'Google Drive API 및 drive.file 범위가 활성화된 무료 Google Cloud iOS 클라이언트 ID를 붙여넣으세요.',
+      googleClientIdHint: '123456-abc.apps.googleusercontent.com',
+      saveAndConnect: '저장 및 연결',
+      errorGoogleClientId: 'Google Drive iOS 클라이언트 ID가 아직 설정되지 않았습니다.',
+      errorGoogleClientIdInvalid:
+          '.apps.googleusercontent.com으로 끝나는 올바른 iOS 클라이언트 ID를 입력하세요.',
+      errorGoogleDrive: 'Google Drive 오류: {detail}',
     },
     'zh': {
       toolTitle: 'RewindBox Center',
@@ -881,7 +1011,7 @@ abstract final class RewindBoxCenterLocale {
       destinationTitle: '云端位置',
       destinationNotLinked: '尚未关联文件夹',
       destinationSubtitle:
-          '通过 Apple“文件”选择 iCloud 云盘或 Google 云端硬盘文件夹。完全兼容 SideStore 与 AltStore，无需额外权限。',
+          '通过 Apple“文件”选择 iCloud 云盘文件夹，或直接登录 Google 云端硬盘。兼容 SideStore 与 AltStore。',
       providerICloud: 'iCloud 云盘',
       providerGoogleDrive: 'Google 云端硬盘',
       providerFiles: '文件',
@@ -890,7 +1020,7 @@ abstract final class RewindBoxCenterLocale {
       unlinkFolder: '取消关联',
       pickerHintTitle: '选择 {provider} 文件夹',
       pickerHintBody:
-          '在 Apple“文件”选择器中打开 {provider}，选择或新建文件夹（例如“RewindBox Backup”），然后点击“打开”。',
+          '在 Apple“文件”中打开 {provider}，点按新建文件夹（＋）创建“RewindBox Backup”，进入该文件夹后再点按“打开”。',
       continueToPicker: '打开文件',
       cancel: '取消',
       keepLocalTitle: '同时保留在 RewindBox 和云端',
@@ -948,6 +1078,18 @@ abstract final class RewindBoxCenterLocale {
       errorBusy: '另一个备份或恢复任务正在进行中。',
       errorGeneric: '操作失败：{detail}',
       refresh: '刷新',
+      exportBackup: '导出到文件…',
+      exportDone: '备份已导出（{size}）。',
+      googleConnected: '已连接 Google 云端硬盘（{account}）。',
+      googleClientIdTitle: 'Google 云端硬盘 OAuth 客户端 ID',
+      googleClientIdBody:
+          '粘贴已启用 Google Drive API 和 drive.file 权限的免费 Google Cloud iOS OAuth 客户端 ID 即可直接登录。',
+      googleClientIdHint: '123456-abc.apps.googleusercontent.com',
+      saveAndConnect: '保存并连接',
+      errorGoogleClientId: '尚未配置 Google 云端硬盘 iOS 客户端 ID。',
+      errorGoogleClientIdInvalid:
+          '请输入以 .apps.googleusercontent.com 结尾的有效 iOS 客户端 ID。',
+      errorGoogleDrive: 'Google 云端硬盘错误：{detail}',
     },
     'zh_Hant': {
       toolTitle: 'RewindBox Center',
@@ -961,7 +1103,7 @@ abstract final class RewindBoxCenterLocale {
       destinationTitle: '雲端位置',
       destinationNotLinked: '尚未連結資料夾',
       destinationSubtitle:
-          '透過 Apple「檔案」選擇 iCloud 雲碟或 Google 雲端硬碟資料夾。完全相容 SideStore 與 AltStore，無需額外權限。',
+          '透過 Apple「檔案」選擇 iCloud 雲碟資料夾，或直接登入 Google 雲端硬碟。相容 SideStore 與 AltStore。',
       providerICloud: 'iCloud 雲碟',
       providerGoogleDrive: 'Google 雲端硬碟',
       providerFiles: '檔案',
@@ -970,7 +1112,7 @@ abstract final class RewindBoxCenterLocale {
       unlinkFolder: '取消連結',
       pickerHintTitle: '選擇 {provider} 資料夾',
       pickerHintBody:
-          '在 Apple「檔案」選擇器中開啟 {provider}，選擇或建立資料夾（例如「RewindBox Backup」），然後點選「開啟」。',
+          '在 Apple「檔案」中開啟 {provider}，點選新增資料夾（＋）建立「RewindBox Backup」，進入資料夾後再點選「開啟」。',
       continueToPicker: '開啟檔案',
       cancel: '取消',
       keepLocalTitle: '同時保留於 RewindBox 與雲端',
@@ -1028,6 +1170,18 @@ abstract final class RewindBoxCenterLocale {
       errorBusy: '另一個備份或還原工作正在進行中。',
       errorGeneric: '操作失敗：{detail}',
       refresh: '重新整理',
+      exportBackup: '匯出至檔案…',
+      exportDone: '備份已匯出（{size}）。',
+      googleConnected: '已連結 Google 雲端硬碟（{account}）。',
+      googleClientIdTitle: 'Google 雲端硬碟 OAuth 用戶端 ID',
+      googleClientIdBody:
+          '貼上已啟用 Google Drive API 與 drive.file 權限的免費 Google Cloud iOS OAuth 用戶端 ID 即可直接登入。',
+      googleClientIdHint: '123456-abc.apps.googleusercontent.com',
+      saveAndConnect: '儲存並連結',
+      errorGoogleClientId: '尚未設定 Google 雲端硬碟 iOS 用戶端 ID。',
+      errorGoogleClientIdInvalid:
+          '請輸入以 .apps.googleusercontent.com 結尾的有效 iOS 用戶端 ID。',
+      errorGoogleDrive: 'Google 雲端硬碟錯誤：{detail}',
     },
   };
 

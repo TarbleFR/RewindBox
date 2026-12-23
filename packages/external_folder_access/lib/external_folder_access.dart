@@ -413,6 +413,46 @@ class ExternalFolderAccess {
     }
   }
 
+  /// Presents the native iOS system authentication browser sheet
+  /// (`ASWebAuthenticationSession`) for OAuth 2.0 PKCE flows and returns the
+  /// callback URL string, or `null` if the user cancelled or this isn't iOS.
+  static Future<String?> authenticateWebSession({
+    required String url,
+    required String callbackScheme,
+  }) async {
+    if (!_isIos) return null;
+    try {
+      return await _channel.invokeMethod<String>('authenticateWebSession', {
+        'url': url,
+        'callbackScheme': callbackScheme,
+      });
+    } on PlatformException catch (error) {
+      throw ExternalFolderAccessException(
+        error.code,
+        message: error.message,
+      );
+    }
+  }
+
+  /// Presents Apple's Files export sheet (`forExporting`, `asCopy: true`),
+  /// where third-party providers such as Google Drive are enabled even when
+  /// folder picking is greyed out. Returns `true` if the user completed the
+  /// export, or `false` when cancelled or outside iOS.
+  static Future<bool> exportFile(String sourcePath) async {
+    if (!_isIos) return false;
+    try {
+      final exported = await _channel.invokeMethod<bool>('exportFile', {
+        'sourcePath': sourcePath,
+      });
+      return exported == true;
+    } on PlatformException catch (error) {
+      throw ExternalFolderAccessException(
+        error.code,
+        message: error.message,
+      );
+    }
+  }
+
   /// Presents iOS's genuine "Open In" menu for [filePath] — a different API
   /// from the general Share Sheet (see the `share_plus` package, used
   /// elsewhere in NeoStation). "Open In" hands the file to an app that

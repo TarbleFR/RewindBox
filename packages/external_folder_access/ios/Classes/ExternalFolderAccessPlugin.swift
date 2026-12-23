@@ -2,6 +2,7 @@ import Flutter
 import UIKit
 import UniformTypeIdentifiers
 import AVFoundation
+import AuthenticationServices
 
 /// Lets NeoStation pick a folder exposed by another app (e.g. RetroArch,
 /// which shows up under "On My iPhone > RetroArch" in the Files app) via
@@ -16,9 +17,17 @@ import AVFoundation
 /// NeoStation can scan RetroArch's own ROM folder in place instead of
 /// copying files into its own sandbox.
 public class ExternalFolderAccessPlugin: NSObject, FlutterPlugin, UIDocumentPickerDelegate,
-    UIDocumentInteractionControllerDelegate, UIAdaptivePresentationControllerDelegate
+    UIDocumentInteractionControllerDelegate, UIAdaptivePresentationControllerDelegate,
+    ASWebAuthenticationPresentationContextProviding
 {
+    private enum PendingPickerMode {
+        case folder
+        case exportFile
+    }
+
     private var pendingResult: FlutterResult?
+    private var pendingPickerMode: PendingPickerMode = .folder
+    private var activeWebAuthSession: ASWebAuthenticationSession?
     /// The folder each bookmark slot currently holds open. Resolving a slot
     /// again starts a new access before the previous one is released, so the
     /// folder stays readable and the accesses do not pile up.
@@ -140,6 +149,10 @@ public class ExternalFolderAccessPlugin: NSObject, FlutterPlugin, UIDocumentPick
             coordinatedReplaceFile(call: call, result: result)
         case "coordinatedCopyOutFile":
             coordinatedCopyOutFile(call: call, result: result)
+        case "exportFile":
+            exportFile(call: call, result: result)
+        case "authenticateWebSession":
+            authenticateWebSession(call: call, result: result)
         case "openInMenu":
             openInMenu(call: call, result: result)
         case "openRawUrl":
@@ -209,6 +222,7 @@ public class ExternalFolderAccessPlugin: NSObject, FlutterPlugin, UIDocumentPick
     private func finishPick(_ value: Any?) {
         guard let result = pendingResult else { return }
         pendingResult = nil
+        pendingPickerMode = .folder
         result(value)
     }
 
@@ -242,6 +256,7 @@ public class ExternalFolderAccessPlugin: NSObject, FlutterPlugin, UIDocumentPick
         }
 
         pendingResult = result
+        pendingPickerMode = .folder
         pendingBookmarkKey = key
 
         let picker: UIDocumentPickerViewController
@@ -268,6 +283,11 @@ public class ExternalFolderAccessPlugin: NSObject, FlutterPlugin, UIDocumentPick
         _ controller: UIDocumentPickerViewController,
         didPickDocumentsAt urls: [URL]
     ) {
+        if pendingPickerMode == .exportFile {
+            finishPick(true)
+            return
+        }
+
         guard let url = urls.first else {
             finishPick(nil)
             return
@@ -306,6 +326,144 @@ public class ExternalFolderAccessPlugin: NSObject, FlutterPlugin, UIDocumentPick
 
     public func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
         finishPick(nil)
+    }
+
+    // MARK: - Export file & OAuth web authentication
+
+    private func exportFile(call: FlutterMethodCall, result: @escaping FlutterResult) {
+        guard let args = call.arguments as? [String: Any],
+              let sourcePath = args["sourcePath"] as? String,
+              !sourcePath.isEmpty else {
+            result(
+                FlutterError(
+                    code: "INVALID_ARGS",
+                    message: "sourcePath is required",
+                    details: nil
+                )
+            )
+            return
+        }
+        let sourceURL = URL(fileURLWithPath: sourcePath)
+        guard FileManager.default.fileExists(atPath: sourceURL.path) else {
+            result(
+                FlutterError(
+                    code: "FILE_MISSING",
+                    message: "Export source file does not exist.",
+                    details: nil
+                )
+            )
+            return
+        }
+        if pendingResult != nil {
+            if Self.documentPickerIsOnScreen() {
+                result(
+                    FlutterError(
+                        code: "PICKER_BUSY",
+                        message: "A document picker is already open",
+                        details: nil
+                    )
+                )
+                return
+            }
+            finishPick(nil)
+        }
+        guard let rootVC = Self.topViewController() else {
+            result(
+                FlutterError(
+                    code: "NO_ROOT_VC",
+                    message: "No root view controller available to present the exporter from",
+                    details: nil
+                )
+            )
+            return
+        }
+        pendingResult = result
+        pendingPickerMode = .exportFile
+
+        let picker: UIDocumentPickerViewController
+        if #available(iOS 14.0, *) {
+            picker = UIDocumentPickerViewController(forExporting: [sourceURL], asCopy: true)
+        } else {
+            picker = UIDocumentPickerViewController(url: sourceURL, in: .exportToService)
+        }
+        picker.delegate = self
+        picker.presentationController?.delegate = self
+        rootVC.present(picker, animated: true, completion: nil)
+    }
+
+    private func authenticateWebSession(call: FlutterMethodCall, result: @escaping FlutterResult) {
+        guard let args = call.arguments as? [String: Any],
+              let rawUrl = args["url"] as? String, !rawUrl.isEmpty,
+              let callbackScheme = args["callbackScheme"] as? String, !callbackScheme.isEmpty,
+              let authURL = URL(string: rawUrl) else {
+            result(
+                FlutterError(
+                    code: "INVALID_ARGS",
+                    message: "Valid url and callbackScheme are required",
+                    details: nil
+                )
+            )
+            return
+        }
+        guard activeWebAuthSession == nil else {
+            result(
+                FlutterError(
+                    code: "AUTH_BUSY",
+                    message: "An authentication session is already open",
+                    details: nil
+                )
+            )
+            return
+        }
+
+        let session = ASWebAuthenticationSession(
+            url: authURL,
+            callbackURLScheme: callbackScheme
+        ) { [weak self] callbackURL, error in
+            DispatchQueue.main.async {
+                self?.activeWebAuthSession = nil
+                if let error = error {
+                    let nsError = error as NSError
+                    if nsError.domain == ASWebAuthenticationSessionErrorDomain &&
+                        nsError.code == ASWebAuthenticationSessionError.canceledLogin.rawValue {
+                        result(nil)
+                        return
+                    }
+                    result(
+                        FlutterError(
+                            code: "AUTH_FAILED",
+                            message: nsError.localizedDescription,
+                            details: ["domain": nsError.domain, "code": nsError.code]
+                        )
+                    )
+                    return
+                }
+                result(callbackURL?.absoluteString)
+            }
+        }
+        session.presentationContextProvider = self
+        session.prefersEphemeralWebBrowserSession = false
+        activeWebAuthSession = session
+        if !session.start() {
+            activeWebAuthSession = nil
+            result(
+                FlutterError(
+                    code: "AUTH_START_FAILED",
+                    message: "Could not start ASWebAuthenticationSession",
+                    details: nil
+                )
+            )
+        }
+    }
+
+    public func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        if let window = Self.topViewController()?.view.window {
+            return window
+        }
+        if let window = Self.presentingWindow() {
+            return window
+        }
+        return ASPresentationAnchor()
     }
 
     // MARK: - Resolve / clear

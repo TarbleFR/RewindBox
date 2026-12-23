@@ -6,6 +6,7 @@ import 'package:material_symbols_icons/symbols.dart';
 
 import '../../l10n/rewindbox_center_locale.dart';
 import '../../services/rewindbox_center_service.dart';
+import '../../services/rewindbox_google_drive_service.dart';
 import '../../services/storage/storage_import_activity.dart';
 import '../../widgets/custom_notification.dart';
 import '../libretro/libretro_skin_manager_screen.dart';
@@ -149,10 +150,181 @@ class _RewindBoxCenterScreenState extends State<RewindBoxCenterScreen>
         return _t(RewindBoxCenterLocale.errorChecksum);
       case 'busy':
         return _t(RewindBoxCenterLocale.errorBusy);
+      case 'googleClientIdMissing':
+        return _t(RewindBoxCenterLocale.errorGoogleClientId);
+      case 'googleClientIdInvalid':
+        return _t(RewindBoxCenterLocale.errorGoogleClientIdInvalid);
+      case 'googleDriveError':
+        return _tf(RewindBoxCenterLocale.errorGoogleDrive, {
+          'detail': error.detail.isEmpty ? error.code : error.detail,
+        });
       default:
         return _tf(RewindBoxCenterLocale.errorGeneric, {
           'detail': error.detail.isEmpty ? error.code : error.detail,
         });
+    }
+  }
+
+  Future<String?> _promptGoogleClientId() async {
+    final controller = TextEditingController();
+    pausePageNavigation();
+    try {
+      return await showDialog<String>(
+        context: context,
+        builder: (dialogContext) {
+          String? validationError;
+          return StatefulBuilder(
+            builder: (context, setDialogState) => AlertDialog(
+              title: Text(_t(RewindBoxCenterLocale.googleClientIdTitle)),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(_t(RewindBoxCenterLocale.googleClientIdBody)),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: controller,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    decoration: InputDecoration(
+                      border: const OutlineInputBorder(),
+                      hintText: _t(RewindBoxCenterLocale.googleClientIdHint),
+                      errorText: validationError,
+                    ),
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  child: Text(_t(RewindBoxCenterLocale.cancel)),
+                ),
+                FilledButton(
+                  onPressed: () {
+                    final raw = controller.text.trim();
+                    if (!RewindBoxGoogleDriveService.isValidIosClientId(raw)) {
+                      setDialogState(() {
+                        validationError = _t(
+                          RewindBoxCenterLocale.errorGoogleClientIdInvalid,
+                        );
+                      });
+                      return;
+                    }
+                    Navigator.of(dialogContext).pop(raw);
+                  },
+                  child: Text(_t(RewindBoxCenterLocale.saveAndConnect)),
+                ),
+              ],
+            ),
+          );
+        },
+      );
+    } finally {
+      resumePageNavigation();
+      controller.dispose();
+    }
+  }
+
+  Future<void> _connectGoogleDrive() async {
+    if (_working) return;
+    try {
+      var clientId = await RewindBoxGoogleDriveService.resolveClientId();
+      if (clientId.isEmpty) {
+        if (!mounted) return;
+        final entered = await _promptGoogleClientId();
+        if (entered == null || entered.isEmpty || !mounted) return;
+        clientId = entered;
+      }
+
+      pausePageNavigation();
+      RewindBoxCenterSettings? updated;
+      try {
+        updated = await RewindBoxCenterService.connectGoogleDrive(
+          customClientId: clientId,
+        );
+      } finally {
+        resumePageNavigation();
+      }
+      if (updated == null || !mounted) return;
+      setState(() {
+        _settings = updated!;
+        _cloudSummary = null;
+      });
+      AppNotification.showNotification(
+        context,
+        _tf(RewindBoxCenterLocale.googleConnected, {
+          'account': updated.googleAccountEmail.isNotEmpty
+              ? updated.googleAccountEmail
+              : _t(RewindBoxCenterLocale.providerGoogleDrive),
+        }),
+        type: NotificationType.success,
+      );
+      await _refreshCloudSummary();
+    } on RewindBoxCenterException catch (error) {
+      if (!mounted) return;
+      AppNotification.showNotification(
+        context,
+        _localizedError(error),
+        type: NotificationType.error,
+      );
+    } catch (error) {
+      if (!mounted) return;
+      AppNotification.showNotification(
+        context,
+        _tf(RewindBoxCenterLocale.errorGeneric, {'detail': error}),
+        type: NotificationType.error,
+      );
+    }
+  }
+
+  Future<void> _exportBackupToFile() async {
+    if (_working) return;
+    setState(() {
+      _working = true;
+      _progress = const RewindBoxCenterProgress(
+        phase: RewindBoxCenterPhase.scanning,
+        completed: 0,
+        total: 0,
+      );
+    });
+    pausePageNavigation();
+    try {
+      final result = await RewindBoxCenterService.exportBackupToFile(
+        onProgress: (p) {
+          if (!mounted) return;
+          setState(() => _progress = p);
+        },
+      );
+      if (result == null || !mounted) return;
+      AppNotification.showNotification(
+        context,
+        _tf(RewindBoxCenterLocale.exportDone, {
+          'size': _formatBytes(result.bytesWritten),
+        }),
+        type: NotificationType.success,
+      );
+    } on RewindBoxCenterException catch (error) {
+      if (!mounted) return;
+      AppNotification.showNotification(
+        context,
+        _localizedError(error),
+        type: NotificationType.error,
+      );
+    } catch (error) {
+      if (!mounted) return;
+      AppNotification.showNotification(
+        context,
+        _tf(RewindBoxCenterLocale.errorGeneric, {'detail': error}),
+        type: NotificationType.error,
+      );
+    } finally {
+      resumePageNavigation();
+      if (mounted) {
+        setState(() {
+          _working = false;
+          _progress = null;
+        });
+      }
     }
   }
 
@@ -599,7 +771,10 @@ class _RewindBoxCenterScreenState extends State<RewindBoxCenterScreen>
             const SizedBox(height: 8),
             Text(
               linked
-                  ? _settings.folderDisplayName
+                  ? (_settings.isGoogleDrive &&
+                            _settings.googleAccountEmail.isNotEmpty
+                        ? '${_settings.folderDisplayName} · ${_settings.googleAccountEmail}'
+                        : _settings.folderDisplayName)
                   : _t(RewindBoxCenterLocale.destinationNotLinked),
               style: Theme.of(context).textTheme.bodyLarge?.copyWith(
                 fontWeight: FontWeight.w600,
@@ -626,9 +801,7 @@ class _RewindBoxCenterScreenState extends State<RewindBoxCenterScreen>
                   label: Text(_t(RewindBoxCenterLocale.linkICloud)),
                 ),
                 FilledButton.tonalIcon(
-                  onPressed: _working
-                      ? null
-                      : () => _linkFolder(CloudProviderHint.googleDrive),
+                  onPressed: _working ? null : _connectGoogleDrive,
                   icon: const Icon(Symbols.add_to_drive_rounded, size: 18),
                   label: Text(_t(RewindBoxCenterLocale.linkGoogleDrive)),
                 ),
@@ -837,6 +1010,14 @@ class _RewindBoxCenterScreenState extends State<RewindBoxCenterScreen>
                       : _restoreFromCloud,
                   icon: const Icon(Symbols.cloud_download_rounded, size: 18),
                   label: Text(_t(RewindBoxCenterLocale.restoreBackup)),
+                ),
+                OutlinedButton.icon(
+                  onPressed:
+                      (_working || !_settings.hasAnyCategorySelected)
+                      ? null
+                      : _exportBackupToFile,
+                  icon: const Icon(Symbols.ios_share_rounded, size: 18),
+                  label: Text(_t(RewindBoxCenterLocale.exportBackup)),
                 ),
                 OutlinedButton.icon(
                   onPressed: _working ? null : _restoreFromFile,
