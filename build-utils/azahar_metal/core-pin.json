@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 51362548180,
-  "job": 158686357107,
+  "run": 51462955906,
+  "job": 159032648016,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17674834926,
-  "name": "AzaharMetalCore-a957e3fc8c84f68a61e1a70e42980d435df2f059",
-  "bytes": 8188302,
-  "sha256": "67f847a452c33a0656dfe3b69e770a5d63a35ffebd110cbc4fca83fa00f238b5",
-  "expiresAt": "2027-01-06T15:03:41Z",
+  "artifact": 17717272163,
+  "name": "AzaharMetalCore-6ce1b18665cf7b4a5b666e8fd1f1e8eb7e8713fa",
+  "bytes": 8182351,
+  "sha256": "789e1c0cb276bf63cdaead9710089881ba715ff56b7ad710b616b6e2f2a84883",
+  "expiresAt": "2027-01-06T23:27:29Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "83d86c28dda23baa5b7d04d70a891ffa8acb0d066e7c6d20a147b0cf670bbcdb",
-      "bytes": 31776552
+      "sha256": "d78c566d68685d1e75723f8d8f4a965e7b427e605f6f0709bbe21443b27246e6",
+      "bytes": 31775376
     }
   },
   "metallib": {
     "sha256": "870c8cf66b73bc98f77168033657717a38d6a5a54a831a322cb7761c2115a0be",
     "bytes": 144806
   },
-  "packagedFingerprint": "fba6e5daae18c093551076b5046b3bb5cf78a2471e47477414ad87ebb6e1bf22",
+  "packagedFingerprint": "328e02a495ef8509d34332b76cab65690a2dbc54469319d134fd8de61c427e8b",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 51270515163,
-    "artifact": 17636127673,
-    "packagedFingerprint": "34cc4ac0fae7e05e9ec18fbd0a0af844c26445ddadf2f3b8030a5feb009bce10",
-    "reason": "rc70: temp Seg 72 attribution probe (isolated Metal 4 pass/fbc gpu_ms + rc69 quad coverage & TrySwapFeedbackCopy reject reasons; revert after Seg 72)"
+    "run": 51362548180,
+    "artifact": 17674834926,
+    "packagedFingerprint": "fba6e5daae18c093551076b5046b3bb5cf78a2471e47477414ad87ebb6e1bf22",
+    "reason": "rc71: revert temp rc70 probe; fix Upload() false-positive has_upper_pad_write on upscaled PoT framebuffers unlocking 2560x5120 C:CS + TrySwapFeedbackCopy & clamp CopyImageView upper PoT pad (Seg 72)"
   }
 }
