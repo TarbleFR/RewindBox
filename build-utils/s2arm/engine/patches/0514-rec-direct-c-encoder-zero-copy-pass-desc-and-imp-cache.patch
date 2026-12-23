@@ -1,0 +1,785 @@
+From c3561b573f926e56b1b4467549087bcb81021de3 Mon Sep 17 00:00:00 2001
+From: scratch <scratch@local>
+Date: Wed, 23 Dec 2026 16:39:06 +0100
+Subject: [PATCH] 0514: direct C DmRecEnc fast path, zero-copy pass desc, and
+ dm-encode IMP cache
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m       | 222 ++++++++++++++-----------
+ graphics/nvn/gfx/nvn/nvn_rec.h       | 240 ++++++++++++++++++++++++---
+ graphics/nvn/gfx/nvn/nvn_session.inc |   1 +
+ 3 files changed, 345 insertions(+), 118 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 29bf512bd..2cbe09764 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -2484,6 +2484,13 @@ static inline void m4_end(id e) {
+     if (g_m3) {
+         if ([e conformsToProtocol:@protocol(MTLRenderCommandEncoder)]) [(id<MTLRenderCommandEncoder>)e updateFence:g_fence3 afterStages:MTLRenderStageVertex | MTLRenderStageFragment | rb_m3_mesh_stages()];   // RewindBox (patch 0353): rb_m3_mesh_stages
+         else [(id<MTLBlitCommandEncoder>)e updateFence:g_fence3];
++    } else if (rec_is_cur_ren(e) || rec_is_cur_cmp(e)) {
++        enc_full_barrier_end(e);
++        if (producer_cover_on()) {
++            if (g_bar_main_cb == g_cb && g_bar_main_encoder == e) { g_bar_main_encoder = nil; g_bar_main_full = 1; }
++            else main_barrier_reset();   // A separate upload/readback cannot certify the main CB.
++        }
++        rec_r_end(e); g_last_end_relaxed = 0; return;
+     } else if ([e conformsToProtocol:@protocol(MTL4CommandEncoder)]) {
+         enc_full_barrier_end(e);
+         if (producer_cover_on()) {
+@@ -2811,25 +2818,30 @@ static inline id pass_desc(void) { return g_m3 ? [MTLRenderPassDescriptor new] :
+ // dispatch hands those to m3_table_apply first (m3_bind_draw / m3_bind_dispatch)
+ static id g_m3_tab[5];   // 3 object, 4 mesh: noted by a task / mesh draw (mtk_encode), applied by m3_bind_mesh
+ static inline void enc_r_table(id e, id t, MTLRenderStages s) {
+-    if (!g_m3) { [(id<MTL4RenderCommandEncoder>)e setArgumentTable:t atStages:s]; return; }
++    if (!g_m3) { if (rec_is_cur_ren(e)) rec_r_table(t, s); else [(id<MTL4RenderCommandEncoder>)e setArgumentTable:t atStages:s]; return; }
+     if (s & MTLRenderStageVertex) g_m3_tab[0] = t;
+     if (s & MTLRenderStageFragment) g_m3_tab[1] = t;
+     if (s & MTLRenderStageObject) g_m3_tab[3] = t;
+     if (s & MTLRenderStageMesh) g_m3_tab[4] = t;
+ }
+-static inline void enc_c_table(id e, id t) { if (!g_m3) [(id<MTL4ComputeCommandEncoder>)e setArgumentTable:t]; else g_m3_tab[2] = t; }
++static inline void enc_c_table(id e, id t) { if (!g_m3) { if (rec_is_cur_cmp(e)) rec_c_table(t); else [(id<MTL4ComputeCommandEncoder>)e setArgumentTable:t]; } else g_m3_tab[2] = t; }
+ static inline void m3_bind_draw(id e) { m3_table_apply(e, 0, g_m3_tab[0]); m3_table_apply(e, 1, g_m3_tab[1]); }
+ static inline void m3_bind_dispatch(id e) { m3_table_apply(e, 2, g_m3_tab[2]); }
+ static inline void m3_bind_mesh(id e) { m3_table_apply(e, 1, g_m3_tab[1]); m3_table_apply(e, 3, g_m3_tab[3]); m3_table_apply(e, 4, g_m3_tab[4]); }   // a task / mesh draw: fragment, object, mesh (no vertex stage)
+-static inline id enc_r_begin_pass_scoped(id d, int private_clear, id<MTLTexture> pendingZero) {   // the draw passes (rp_begin_ex); see barrier_game
++static inline id enc_r_begin_pass_scoped(id d, int private_clear, id<MTLTexture> pendingZero, int own_pd) {   // the draw passes (rp_begin_ex); see barrier_game
+     if (!g_rlane) geo_run_flush();
+     enc_close_blit();
+     g_half_mask_sent = -1;
+     gp_pre(d, 'R');   // Metal 3: the sample points go on the pass descriptor before the encoder is made (no-op elsewhere)
+     g_cb_has_work = 1;
+-    id e = pendingZero && [g_cb isKindOfClass:DmRecCB.class]
+-        ? [(DmRecCB *)g_cb rbRenderEncoder:d restoreZero:pendingZero]
+-        : [g_cb renderCommandEncoderWithDescriptor:d];
++    id e;
++    if (own_pd && !g_m3 && rec_on() && rb_rec_fast_on() && [g_cb isKindOfClass:DmRecCB.class]) {
++        e = rec_render_begin_owned(d, pendingZero);
++    } else if (pendingZero && [g_cb isKindOfClass:DmRecCB.class]) {
++        e = [(DmRecCB *)g_cb rbRenderEncoder:d restoreZero:pendingZero];
++    } else {
++        e = [g_cb renderCommandEncoderWithDescriptor:d];
++    }
+     const int entry = rb_draw_barrier_entry(barrier_game(), g_last_end_relaxed, (uint32_t)g_game_barrier);   // RewindBox (patch 0353): a game barrier takes the full barrier only for the bits rb_bar_bits_full names
+     int relaxed = rb_draw_barrier_relaxed(entry);
+     int full = !relaxed;
+@@ -2855,7 +2867,7 @@ static inline id enc_r_begin_pass_scoped(id d, int private_clear, id<MTLTexture>
+     enc_r_table(e, g_vt, MTLRenderStageVertex); enc_r_table(e, g_ft, MTLRenderStageFragment); gp_begin(e, 'R', d); return e;
+ }
+ static inline id<MTL4RenderCommandEncoder> enc_r_begin_pass(MTL4RenderPassDescriptor *d) {
+-    return enc_r_begin_pass_scoped(d, 0, nil);
++    return enc_r_begin_pass_scoped(d, 0, nil, 0);
+ }
+ static _Thread_local const void *t_rb_draw_encoder, *t_rb_draw_pipeline;
+ static inline void rb_draw_encoder_ended(id e) {
+@@ -2867,8 +2879,18 @@ static inline void enc_r_end_pass(id e) {
+     if (g_m3) { m4_end(e); g_last_end_relaxed = 1; return; }   // the fence is updated after the fragment stage either way (and the object and mesh stages: rb_m3_mesh_stages); the next pass waits before its fragments only (enc_r_begin_pass)
+     // RewindBox (patch 0353, nxnative e7750541; upstream 855b28fd9): the object and mesh stages too, which a task / mesh pipeline runs in place of the vertex stage (Mario Kart World and Zelda
+     //   draw with them): their writes are done and flushed before later object, mesh, fragment, dispatch and copy work (vertex stays excluded so vertex work can overlap prior fragments).
+-    gp_end(e); [(id<MTL4CommandEncoder>)e barrierAfterStages:MTLStageVertex | MTLStageObject | MTLStageMesh | MTLStageFragment beforeQueueStages:MTLStageObject | MTLStageMesh | MTLStageFragment | MTLStageDispatch | MTLStageBlit visibilityOptions:MTL4VisibilityOptionDevice];
+-    [e endEncoding]; main_barrier_reset(); g_last_end_relaxed = 1;
++    gp_end(e);
++    const NSUInteger rb_after = (NSUInteger)(MTLStageVertex | MTLStageObject | MTLStageMesh | MTLStageFragment);
++    const NSUInteger rb_before = (NSUInteger)(MTLStageObject | MTLStageMesh | MTLStageFragment | MTLStageDispatch | MTLStageBlit);
++    const NSUInteger rb_vis = (NSUInteger)MTL4VisibilityOptionDevice;
++    if (rec_is_cur_ren(e)) {
++        rec_r_bar_after_stages(rb_after, rb_before, rb_vis);
++        rec_r_end(e);
++    } else {
++        [(id<MTL4CommandEncoder>)e barrierAfterStages:rb_after beforeQueueStages:rb_before visibilityOptions:rb_vis];
++        [e endEncoding];
++    }
++    main_barrier_reset(); g_last_end_relaxed = 1;
+ }
+ static inline id enc_r_begin(id d) {
+     if (!g_rlane) geo_run_flush();
+@@ -2903,7 +2925,7 @@ static void rb_ref_bound(id ps);
+ static void rb_trace_bound(id ps);
+ static void rb_pso_bound(id ps);
+ static inline void enc_r_pso(id e, id<MTLRenderPipelineState> p) {
+-    [e setRenderPipelineState:p];
++    if (rec_is_cur_ren(e)) rec_r_pso(p); else [e setRenderPipelineState:p];
+     if (e && rb_pso_cap_on()) rb_pso_bound(p);
+     if (g_rb_promoted_objects.n && e) rb_trace_bound(p);
+     if (g_rb_seed_objects.n && e) rb_ref_bound(p);
+@@ -2914,17 +2936,17 @@ static inline void enc_r_pso(id e, id<MTLRenderPipelineState> p) {
+         t_rb_draw_pipeline=e && nvn_hm_get(&g_rb_draw_candidates,&raw) ? raw : NULL;
+     }
+ }
+-static inline void enc_r_dss(id<MTL4RenderCommandEncoder> e, id<MTLDepthStencilState> s) { [e setDepthStencilState:s]; }
+-static inline void enc_r_viewport(id<MTL4RenderCommandEncoder> e, MTLViewport v) { [e setViewport:v]; }
+-static inline void enc_r_scissor(id<MTL4RenderCommandEncoder> e, MTLScissorRect r) { [e setScissorRect:r]; }
+-static inline void enc_r_cull(id<MTL4RenderCommandEncoder> e, MTLCullMode m) { [e setCullMode:m]; }
+-static inline void enc_r_winding(id<MTL4RenderCommandEncoder> e, MTLWinding w) { [e setFrontFacingWinding:w]; }
+-static inline void enc_r_fill(id<MTL4RenderCommandEncoder> e, MTLTriangleFillMode m) { [e setTriangleFillMode:m]; }
+-static inline void enc_r_depth_bias(id<MTL4RenderCommandEncoder> e, float u, float s, float c) { [e setDepthBias:u slopeScale:s clamp:c]; }
+-static inline void enc_r_depth_clip(id<MTL4RenderCommandEncoder> e, BOOL v) { [e setDepthClipMode:v ? MTLDepthClipModeClip : MTLDepthClipModeClamp]; }
+-static inline void enc_r_stencil_ref(id<MTL4RenderCommandEncoder> e, uint32_t f, uint32_t b) { [e setStencilFrontReferenceValue:f backReferenceValue:b]; }   // NVN keeps a reference per face (SetStencilRef FRONT / BACK)
+-static inline void enc_r_blend_color(id<MTL4RenderCommandEncoder> e, float r, float g, float b, float a) { [e setBlendColorRed:r green:g blue:b alpha:a]; }
+-static inline void enc_r_visibility(id<MTL4RenderCommandEncoder> e, MTLVisibilityResultMode m, NSUInteger o) { [e setVisibilityResultMode:m offset:o]; }
++static inline void enc_r_dss(id<MTL4RenderCommandEncoder> e, id<MTLDepthStencilState> s) { if (rec_is_cur_ren(e)) rec_r_dss(s); else [e setDepthStencilState:s]; }
++static inline void enc_r_viewport(id<MTL4RenderCommandEncoder> e, MTLViewport v) { if (rec_is_cur_ren(e)) rec_r_viewport(v); else [e setViewport:v]; }
++static inline void enc_r_scissor(id<MTL4RenderCommandEncoder> e, MTLScissorRect r) { if (rec_is_cur_ren(e)) rec_r_scissor(r); else [e setScissorRect:r]; }
++static inline void enc_r_cull(id<MTL4RenderCommandEncoder> e, MTLCullMode m) { if (rec_is_cur_ren(e)) rec_r_cull(m); else [e setCullMode:m]; }
++static inline void enc_r_winding(id<MTL4RenderCommandEncoder> e, MTLWinding w) { if (rec_is_cur_ren(e)) rec_r_winding(w); else [e setFrontFacingWinding:w]; }
++static inline void enc_r_fill(id<MTL4RenderCommandEncoder> e, MTLTriangleFillMode m) { if (rec_is_cur_ren(e)) rec_r_fill(m); else [e setTriangleFillMode:m]; }
++static inline void enc_r_depth_bias(id<MTL4RenderCommandEncoder> e, float u, float s, float c) { if (rec_is_cur_ren(e)) rec_r_bias(u, s, c); else [e setDepthBias:u slopeScale:s clamp:c]; }
++static inline void enc_r_depth_clip(id<MTL4RenderCommandEncoder> e, BOOL v) { MTLDepthClipMode m = v ? MTLDepthClipModeClip : MTLDepthClipModeClamp; if (rec_is_cur_ren(e)) rec_r_clip(m); else [e setDepthClipMode:m]; }
++static inline void enc_r_stencil_ref(id<MTL4RenderCommandEncoder> e, uint32_t f, uint32_t b) { if (rec_is_cur_ren(e)) rec_r_sref(f, b); else [e setStencilFrontReferenceValue:f backReferenceValue:b]; }   // NVN keeps a reference per face (SetStencilRef FRONT / BACK)
++static inline void enc_r_blend_color(id<MTL4RenderCommandEncoder> e, float r, float g, float b, float a) { if (rec_is_cur_ren(e)) rec_r_blend(r, g, b, a); else [e setBlendColorRed:r green:g blue:b alpha:a]; }
++static inline void enc_r_visibility(id<MTL4RenderCommandEncoder> e, MTLVisibilityResultMode m, NSUInteger o) { if (rec_is_cur_ren(e)) rec_r_vis(m, o); else [e setVisibilityResultMode:m offset:o]; }
+ // The table persists across encoders and submissions. Track every write to it, including converted streams,
+ // transform feedback and shader arguments; helper passes with their own tables do not change this state.
+ static inline void enc_r_vbuf(id<MTL4RenderCommandEncoder> e, NSUInteger i, uint64_t gpu) {
+@@ -2957,30 +2979,30 @@ static void udc_encode(void);   // every draw encode: the unwritten-attachment l
+ static inline void rb_draw_after_encoding(id e) {
+     if (t_rb_draw_pipeline) rb_draw_encoded(e);
+ }
+-static inline void enc_r_draw(id e, MTLPrimitiveType p, NSUInteger v, NSUInteger n) { udc_encode(); if (g_m3) m3_bind_draw(e); [e drawPrimitives:p vertexStart:v vertexCount:n]; rb_draw_after_encoding(e); }
+-static inline void enc_r_draw_instanced(id e, MTLPrimitiveType p, NSUInteger v, NSUInteger n, NSUInteger i, NSUInteger b) { udc_encode(); if (g_m3) m3_bind_draw(e); [e drawPrimitives:p vertexStart:v vertexCount:n instanceCount:i baseInstance:b]; rb_draw_after_encoding(e); }
++static inline void enc_r_draw(id e, MTLPrimitiveType p, NSUInteger v, NSUInteger n) { udc_encode(); if (g_m3) m3_bind_draw(e); if (rec_is_cur_ren(e)) rec_r_draw(p, v, n); else [e drawPrimitives:p vertexStart:v vertexCount:n]; rb_draw_after_encoding(e); }
++static inline void enc_r_draw_instanced(id e, MTLPrimitiveType p, NSUInteger v, NSUInteger n, NSUInteger i, NSUInteger b) { udc_encode(); if (g_m3) m3_bind_draw(e); if (rec_is_cur_ren(e)) rec_r_draw_inst(p, v, n, i, b); else [e drawPrimitives:p vertexStart:v vertexCount:n instanceCount:i baseInstance:b]; rb_draw_after_encoding(e); }
+ static inline void enc_r_draw_indirect(id<MTL4RenderCommandEncoder> e, MTLPrimitiveType p, uint64_t gpu) {
+-    udc_encode(); if (!g_m3) { [e drawPrimitives:p indirectBuffer:gpu]; rb_draw_after_encoding(e); return; }
++    udc_encode(); if (!g_m3) { if (rec_is_cur_ren(e)) rec_r_draw_ind(p, gpu); else [e drawPrimitives:p indirectBuffer:gpu]; rb_draw_after_encoding(e); return; }
+     NSUInteger o; id<MTLBuffer> b; m3_bind_draw(e); if (!m3_buf_at(gpu, &b, &o)) return;
+     [(id<MTLRenderCommandEncoder>)e drawPrimitives:p indirectBuffer:b indirectBufferOffset:o]; rb_draw_after_encoding(e);
+ }
+ static inline void enc_r_draw_indexed(id<MTL4RenderCommandEncoder> e, MTLPrimitiveType p, NSUInteger n, MTLIndexType t, uint64_t gpu, NSUInteger len, NSUInteger i, NSInteger bv, NSUInteger bi) {
+-    udc_encode(); if (!g_m3) { [e drawIndexedPrimitives:p indexCount:n indexType:t indexBuffer:gpu indexBufferLength:len instanceCount:i baseVertex:bv baseInstance:bi]; rb_draw_after_encoding(e); return; }
++    udc_encode(); if (!g_m3) { if (rec_is_cur_ren(e)) rec_r_draw_idx(p, n, t, gpu, len, i, bv, bi); else [e drawIndexedPrimitives:p indexCount:n indexType:t indexBuffer:gpu indexBufferLength:len instanceCount:i baseVertex:bv baseInstance:bi]; rb_draw_after_encoding(e); return; }
+     NSUInteger o; id<MTLBuffer> b; m3_bind_draw(e); if (!m3_buf_at(gpu, &b, &o)) return;
+     [(id<MTLRenderCommandEncoder>)e drawIndexedPrimitives:p indexCount:n indexType:t indexBuffer:b indexBufferOffset:o instanceCount:i baseVertex:bv baseInstance:bi]; rb_draw_after_encoding(e);
+ }
+ static inline void enc_r_draw_indexed_indirect(id<MTL4RenderCommandEncoder> e, MTLPrimitiveType p, MTLIndexType t, uint64_t gpu, NSUInteger len, uint64_t ind) {
+-    udc_encode(); if (!g_m3) { [e drawIndexedPrimitives:p indexType:t indexBuffer:gpu indexBufferLength:len indirectBuffer:ind]; rb_draw_after_encoding(e); return; }
++    udc_encode(); if (!g_m3) { if (rec_is_cur_ren(e)) rec_r_draw_idx_ind(p, t, gpu, len, ind); else [e drawIndexedPrimitives:p indexType:t indexBuffer:gpu indexBufferLength:len indirectBuffer:ind]; rb_draw_after_encoding(e); return; }
+     NSUInteger o, io; id<MTLBuffer> b, ib; m3_bind_draw(e); if (!m3_buf_at(gpu, &b, &o) || !m3_buf_at(ind, &ib, &io)) return;
+     [(id<MTLRenderCommandEncoder>)e drawIndexedPrimitives:p indexType:t indexBuffer:b indexBufferOffset:o indirectBuffer:ib indirectBufferOffset:io]; rb_draw_after_encoding(e);
+ }
+ // NVN2 task / mesh draws (nvn_geometry.inc mtk_encode): groups object threadgroups (mesh ones without a task shader); Metal 3 takes the indirect arguments as buffer + offset
+ static inline void enc_r_mesh(id e, NSUInteger groups, NSUInteger ot, NSUInteger mt) {
+     udc_encode(); if (g_m3) m3_bind_mesh(e);
+-    [e drawMeshThreadgroups:MTLSizeMake(groups, 1, 1) threadsPerObjectThreadgroup:MTLSizeMake(ot, 1, 1) threadsPerMeshThreadgroup:MTLSizeMake(mt, 1, 1)]; rb_draw_after_encoding(e);
++    if (rec_is_cur_ren(e)) rec_r_mesh(groups, ot, mt); else [e drawMeshThreadgroups:MTLSizeMake(groups, 1, 1) threadsPerObjectThreadgroup:MTLSizeMake(ot, 1, 1) threadsPerMeshThreadgroup:MTLSizeMake(mt, 1, 1)]; rb_draw_after_encoding(e);
+ }
+ static inline void enc_r_mesh_indirect(id e, uint64_t ind, NSUInteger ot, NSUInteger mt) {
+-    udc_encode(); if (!g_m3) { [e drawMeshThreadgroupsWithIndirectBuffer:ind threadsPerObjectThreadgroup:MTLSizeMake(ot, 1, 1) threadsPerMeshThreadgroup:MTLSizeMake(mt, 1, 1)]; rb_draw_after_encoding(e); return; }
++    udc_encode(); if (!g_m3) { if (rec_is_cur_ren(e)) rec_r_mesh_ind(ind, ot, mt); else [e drawMeshThreadgroupsWithIndirectBuffer:ind threadsPerObjectThreadgroup:MTLSizeMake(ot, 1, 1) threadsPerMeshThreadgroup:MTLSizeMake(mt, 1, 1)]; rb_draw_after_encoding(e); return; }
+     NSUInteger o; id<MTLBuffer> b; m3_bind_mesh(e); if (!m3_buf_at(ind, &b, &o)) return;
+     [(id<MTLRenderCommandEncoder>)e drawMeshThreadgroupsWithIndirectBuffer:b indirectBufferOffset:o threadsPerObjectThreadgroup:MTLSizeMake(ot, 1, 1) threadsPerMeshThreadgroup:MTLSizeMake(mt, 1, 1)]; rb_draw_after_encoding(e);
+ }
+@@ -3011,17 +3033,17 @@ static inline void enc_end_on(id e, BOOL metal4) {
+     [e endEncoding];
+ }
+ static inline void enc_c_end(id e) { m4_end(e); }
+-static inline void enc_c_pso(id e, id<MTLComputePipelineState> p) { [e setComputePipelineState:p]; if (e && rb_pso_cap_on()) rb_pso_bound(p); }
++static inline void enc_c_pso(id e, id<MTLComputePipelineState> p) { if (rec_is_cur_cmp(e)) rec_c_pso(p); else [e setComputePipelineState:p]; if (e && rb_pso_cap_on()) rb_pso_bound(p); }
+ static inline void enc_c_args(id e, uint64_t gpu, NSUInteger i) { (void)e; if (rb_tab_skip(g_rb_ct_addr, &g_rb_ct_valid, gpu, i)) return; if (rec_on() && !g_m3) rec_table_op(RO_T_ADDR, g_ct, gpu, i); else tab_addr(g_ct, gpu, i); }   // RewindBox (patch 0073): rb_tab_skip
+-static inline void enc_c_dispatch(id e, MTLSize n, MTLSize t) { if (g_m3) m3_bind_dispatch(e); [e dispatchThreadgroups:n threadsPerThreadgroup:t]; }
+-static inline void enc_c_dispatch_threads(id e, MTLSize n, MTLSize t) { if (g_m3) m3_bind_dispatch(e); [e dispatchThreads:n threadsPerThreadgroup:t]; }   // 最后一组不补满
++static inline void enc_c_dispatch(id e, MTLSize n, MTLSize t) { if (g_m3) m3_bind_dispatch(e); if (rec_is_cur_cmp(e)) rec_c_dispatch(n, t); else [e dispatchThreadgroups:n threadsPerThreadgroup:t]; }
++static inline void enc_c_dispatch_threads(id e, MTLSize n, MTLSize t) { if (g_m3) m3_bind_dispatch(e); if (rec_is_cur_cmp(e)) rec_c_dispatch_threads(n, t); else [e dispatchThreads:n threadsPerThreadgroup:t]; }   // 最后一组不补满
+ // 同一计算编码器里前后两次派发的依赖（后一个读前一个写的缓冲）：Metal 4 编码器内派发可并行，要编码器内屏障；Metal 3 用缓冲域内存屏障（同 blit_barrier）。
+ //   用来把一串互相依赖的派发放进一个编码器，省掉每个编码器开头的整队屏障 / 栅栏（tess_draw 的搬运 → 外壳 → 计数 → 前缀和 → 展开）
+ //   编码器内屏障本身与 blit_barrier 共用一份（enc_c_inner_barrier，定义在它旁边）
+ static void enc_c_inner_barrier(id e);
+ static inline void enc_c_dep(id e) { enc_c_inner_barrier(e); }
+ static inline void enc_c_dispatch_indirect(id e, uint64_t ind, MTLSize t) {
+-    if (!g_m3) { [(id<MTL4ComputeCommandEncoder>)e dispatchThreadgroupsWithIndirectBuffer:ind threadsPerThreadgroup:t]; return; }
++    if (!g_m3) { if (rec_is_cur_cmp(e)) rec_c_dispatch_ind(ind, t); else [(id<MTL4ComputeCommandEncoder>)e dispatchThreadgroupsWithIndirectBuffer:ind threadsPerThreadgroup:t]; return; }
+     NSUInteger o; id<MTLBuffer> b; m3_bind_dispatch(e); if (!m3_buf_at(ind, &b, &o)) return;
+     [(id<MTLComputeCommandEncoder>)e dispatchThreadgroupsWithIndirectBuffer:b indirectBufferOffset:o threadsPerThreadgroup:t];
+ }
+@@ -13126,6 +13148,11 @@ static id rp_begin_ex_(int clear_only) {
+     if (rt_range_on()) dirty0=nvn_dirty_now();
+     if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+     MTL4RenderPassDescriptor *pd = pass_desc();
++    MTLRenderPassColorAttachmentDescriptorArray *rb_ca_arr = pd.colorAttachments;
++    MTLRenderPassColorAttachmentDescriptor *rb_cas[8] = {nil};
++    for (int i = 0; i < R.rt.n && i < 8; i++) rb_cas[i] = rb_ca_arr[i];
++    MTLRenderPassDepthAttachmentDescriptor *rb_da = pd.depthAttachment;
++    MTLRenderPassStencilAttachmentDescriptor *rb_sa = pd.stencilAttachment;
+     int any = 0, lp_clear = 0;
+     // 同一张贴图的后一个槽被清除：清的是那张贴图，交给更早的槽 j（它若自己也清，以它的为准）；影子随 j 的起点（rtdup_attach）
+     memset(g_rtdup_why, 0, sizeof g_rtdup_why);
+@@ -13133,8 +13160,8 @@ static id rp_begin_ex_(int clear_only) {
+     for (int i = 1; i < R.rt.n && i < 8; i++) if (R.clear_c[i]) { int j = rt_dup_src(&R.rt, i); if (j >= 0 && !R.clear_c[j]) { R.clear_c[j] = 1; R.cc[j] = R.cc[i]; } }
+     for (int i = 0; i < R.rt.n; i++) {
+         if (!R.rt.color[i] || (clear_only == 1 && !R.clear_c[i])) continue;
+-        if (i < 8) { int dj = rt_dup_src(&R.rt, i); if (dj >= 0) { g_pass_has_dup_rt = 1; if (rtdup_attach(pd.colorAttachments[i], i, dj, clear_only)) any = 1; continue; } }   // a slot attached twice: a shadow, or not attached (see rt_dup_slot / rtdup_attach)
+-        MTLRenderPassColorAttachmentDescriptor *ca = pd.colorAttachments[i];   // RewindBox (patch 0073): fetched once (SC7: each pd.colorAttachments[i] is two message sends and a retain / release; rp_begin_ex was 1.20 ms a frame on the submit thread, f3696)
++        if (i < 8) { int dj = rt_dup_src(&R.rt, i); if (dj >= 0) { g_pass_has_dup_rt = 1; if (rtdup_attach(rb_cas[i], i, dj, clear_only)) any = 1; continue; } }   // a slot attached twice: a shadow, or not attached (see rt_dup_slot / rtdup_attach)
++        MTLRenderPassColorAttachmentDescriptor *ca = (i < 8) ? rb_cas[i] : rb_ca_arr[i];
+         attach(ca, R.rt.color[i], &R.rt.cview[i], R.rt.has_cview[i]);
+         if (!ca.texture) continue;
+         any = 1;
+@@ -13172,27 +13199,27 @@ static id rp_begin_ex_(int clear_only) {
+     }
+     // clear_only: 0 attach all 1 only for clears 2 neither depth nor stencil attached 3 stencil only 4 depth only (3 / 4: the pass_ds_need lookahead proves the whole pass uses only that one)
+     if (R.rt.depth && clear_only == 3) {   // Stencil only: the depth plane of the combined format does not enter the tile and is neither read nor written (Metal allows an empty depth attachment with the combined texture on the stencil attachment)
+-        attach(pd.stencilAttachment, R.rt.depth, &R.rt.dview, R.rt.has_dview);
+-        MTLPixelFormat pf = pd.stencilAttachment.texture.pixelFormat;
++        attach(rb_sa, R.rt.depth, &R.rt.dview, R.rt.has_dview);
++        MTLPixelFormat pf = rb_sa.texture.pixelFormat;
+         if (pf == MTLPixelFormatDepth32Float_Stencil8 || pf == MTLPixelFormatStencil8) {
+-            any = 1; pd.stencilAttachment.loadAction = R.clear_s ? MTLLoadActionClear : MTLLoadActionLoad;   // stencil only: the depth plane keeps last frame's content, not marked fresh
+-            pd.stencilAttachment.clearStencil = R.cs; pd.stencilAttachment.storeAction = MTLStoreActionStore;
+-        } else pd.stencilAttachment.texture = nil;   // No stencil plane: the stencil test always passes, attach nothing
++            any = 1; rb_sa.loadAction = R.clear_s ? MTLLoadActionClear : MTLLoadActionLoad;   // stencil only: the depth plane keeps last frame's content, not marked fresh
++            rb_sa.clearStencil = R.cs; rb_sa.storeAction = MTLStoreActionStore;
++        } else rb_sa.texture = nil;   // No stencil plane: the stencil test always passes, attach nothing
+     } else if (R.rt.depth && clear_only != 2 && !(clear_only == 1 && !R.clear_d && !R.clear_s)) {
+-        attach(pd.depthAttachment, R.rt.depth, &R.rt.dview, R.rt.has_dview);
+-        if (pd.depthAttachment.texture) {
++        attach(rb_da, R.rt.depth, &R.rt.dview, R.rt.has_dview);
++        if (rb_da.texture) {
+             any = 1;
+-            pd.depthAttachment.loadAction = R.clear_d ? MTLLoadActionClear : MTLLoadActionLoad;
+-            MTLPixelFormat pf = pd.depthAttachment.texture.pixelFormat;
+-            pd.depthAttachment.clearDepth = depth_clear_value(pf, R.cd); pd.depthAttachment.storeAction = MTLStoreActionStore;
++            rb_da.loadAction = R.clear_d ? MTLLoadActionClear : MTLLoadActionLoad;
++            MTLPixelFormat pf = rb_da.texture.pixelFormat;
++            rb_da.clearDepth = depth_clear_value(pf, R.cd); rb_da.storeAction = MTLStoreActionStore;
+             if (clear_only != 4 && (pf == MTLPixelFormatDepth32Float_Stencil8 || pf == MTLPixelFormatStencil8)) {   // 4: depth only
+-                pd.stencilAttachment.texture = pd.depthAttachment.texture; pd.stencilAttachment.level = pd.depthAttachment.level;
+-                pd.stencilAttachment.slice = pd.depthAttachment.slice;
+-                pd.stencilAttachment.loadAction = R.clear_s ? MTLLoadActionClear : MTLLoadActionLoad;
+-                pd.stencilAttachment.clearStencil = R.cs; pd.stencilAttachment.storeAction = MTLStoreActionStore;
++                rb_sa.texture = rb_da.texture; rb_sa.level = rb_da.level;
++                rb_sa.slice = rb_da.slice;
++                rb_sa.loadAction = R.clear_s ? MTLLoadActionClear : MTLLoadActionLoad;
++                rb_sa.clearStencil = R.cs; rb_sa.storeAction = MTLStoreActionStore;
+             }
+             // S2Arm first-use skip: fresh only when every attached plane is cleared (a cleared stencil over a loaded depth keeps last frame's depth; direct line 10-26)
+-            if (R.clear_d && (!pd.stencilAttachment.texture || R.clear_s)) rt_fresh_mark(R.rt.depth);
++            if (R.clear_d && (!rb_sa.texture || R.clear_s)) rt_fresh_mark(R.rt.depth);
+         }
+     }
+     rb_shadow_attach(pd,clear_only);
+@@ -13201,18 +13228,18 @@ static id rp_begin_ex_(int clear_only) {
+     int rb_kept_depth_only = 0;
+     if (clear_only == 1 && !R.rt.has_dview && !g_rlane && !g_rp_layered && R.clear_d != R.clear_s &&
+         (rb_live_on() || rb_tile_enabled(RB_TILE_CLEAR_SIBLING))) {
+-        id<MTLTexture> ds = pd.depthAttachment.texture;
+-        if (ds && ds == pd.stencilAttachment.texture && ds.pixelFormat == MTLPixelFormatDepth32Float_Stencil8 &&
++        id<MTLTexture> ds = rb_da.texture;
++        if (ds && ds == rb_sa.texture && ds.pixelFormat == MTLPixelFormatDepth32Float_Stencil8 &&
+             rb_clear_private_texture(R.rt.depth, ds)) {
+-            uint64_t bytes = att_bytes(ds, pd.depthAttachment.level) / 5;
+-            if (R.clear_d) { pd.stencilAttachment.texture = nil; rb_kept_depth_only = 1; }
+-            else pd.depthAttachment.texture = nil;
++            uint64_t bytes = att_bytes(ds, rb_da.level) / 5;
++            if (R.clear_d) { rb_sa.texture = nil; rb_kept_depth_only = 1; }
++            else rb_da.texture = nil;
+             atomic_fetch_add_explicit(&g_rb_plane_load_bytes, R.clear_d ? bytes : 4 * bytes, memory_order_relaxed);
+         }
+     }
+-    if (pendingZero && (pd.colorAttachments[0].texture != pendingZero ||
+-        pd.colorAttachments[0].loadAction != MTLLoadActionClear ||
+-        pd.colorAttachments[0].level || pd.colorAttachments[0].slice ||
++    if (pendingZero && ((rb_cas[0] ? rb_cas[0] : rb_ca_arr[0]).texture != pendingZero ||
++        (rb_cas[0] ? rb_cas[0] : rb_ca_arr[0]).loadAction != MTLLoadActionClear ||
++        (rb_cas[0] ? rb_cas[0] : rb_ca_arr[0]).level || (rb_cas[0] ? rb_cas[0] : rb_ca_arr[0]).slice ||
+         (g_rb_clear_expected && !rb_clear_desc_matches(pd)))) {
+         tex_zero_fill(pendingZero);
+         pendingZero = nil;
+@@ -13222,8 +13249,8 @@ static id rp_begin_ex_(int clear_only) {
+     for (int i = 0; i < R.rt.n && i < 8 && !any_clear; i++) any_clear = R.clear_c[i];
+     if (any_clear) size_clears(pd);   // a clear of an attachment larger than the pass: the whole attachment, in a pass of its own (see size_clears)
+     // The attachments this pass writes (gpw_mark: their guest bytes go stale); the attached level, the attached layer (a layered pass: every layer from it)
+-    for (int i = 0; i < R.rt.n && i < 8; i++) if (R.rt.color[i] && pd.colorAttachments[i].texture) gpw_mark_view(R.rt.color[i], &R.rt.cview[i], R.rt.has_cview[i], g_rp_layered);
+-    if (R.rt.depth && (pd.depthAttachment.texture || pd.stencilAttachment.texture)) gpw_mark_view(R.rt.depth, &R.rt.dview, R.rt.has_dview, g_rp_layered);
++    for (int i = 0; i < R.rt.n && i < 8; i++) if (R.rt.color[i] && (i < 8 ? rb_cas[i] : rb_ca_arr[i]).texture) gpw_mark_view(R.rt.color[i], &R.rt.cview[i], R.rt.has_cview[i], g_rp_layered);
++    if (R.rt.depth && (rb_da.texture || rb_sa.texture)) gpw_mark_view(R.rt.depth, &R.rt.dview, R.rt.has_dview, g_rp_layered);
+     // No target set at all (Tears of the Kingdom: an agl fragment shader that only stores to a storage buffer draws one triangle into a 1x1 viewport with zero render targets; the game copies the result
+     // from the buffer afterwards): an attachment-less pass covering the viewport, else the scissor. A target that is set but cannot be attached still skips the pass below
+     int bare = !any && clear_only != 1 && !R.rt.depth;
+@@ -13245,7 +13272,7 @@ static id rp_begin_ex_(int clear_only) {
+         }
+         return nil;
+     }
+-    for (int i = 0; i < R.rt.n && i < 8; i++) if (R.rt.color[i] && zskip_zero_clear(i) && !bcrt_is(pd.colorAttachments[i].texture)) {
++    for (int i = 0; i < R.rt.n && i < 8; i++) if (R.rt.color[i] && zskip_zero_clear(i) && !bcrt_is((i < 8 ? rb_cas[i] : rb_ca_arr[i]).texture)) {
+         g_zskip_cand_ok[i] = 1; g_zskip_cand[i] = (zskip_zero){R.rt.color[i]->serial, (uint16_t)(R.rt.has_cview[i] && R.rt.cview[i].set_levels ? R.rt.cview[i].base_level : 0), (uint16_t)(R.rt.has_cview[i] && R.rt.cview[i].set_layers ? R.rt.cview[i].min_layer : 0)};
+     }
+     if (g_rb_clear_expected && !rb_clear_desc_matches(pd)) return nil;
+@@ -13277,12 +13304,12 @@ static id rp_begin_ex_(int clear_only) {
+             }
+         } else if (rb_disp_crop_rpa_on() && (clear_only == 1 || any_clear) && tw * th >= 3600000u &&
+                    !R.clear_d && !R.clear_s &&
+-                   (clear_only != 1 || (!pd.depthAttachment.texture && !pd.stencilAttachment.texture))) {
++                   (clear_only != 1 || (!rb_da.texture && !rb_sa.texture))) {
+             int disp_ci = -1, disp_cnt = 0;
+             for (int ci = 0; ci < R.rt.n && ci < 8; ci++) {
+-                if (pd.colorAttachments[ci].texture) { disp_ci = ci; disp_cnt++; }
++                if (rb_cas[ci].texture) { disp_ci = ci; disp_cnt++; }
+             }
+-            MTLRenderPassColorAttachmentDescriptor *co = (disp_cnt == 1 && disp_ci >= 0) ? pd.colorAttachments[disp_ci] : nil;
++            MTLRenderPassColorAttachmentDescriptor *co = (disp_cnt == 1 && disp_ci >= 0) ? rb_cas[disp_ci] : nil;
+             const tex_t *dt0 = (disp_cnt == 1 && disp_ci >= 0) ? R.rt.color[disp_ci] : NULL;
+             if (co && dt0 && !bcrt_is(co.texture) && co.loadAction == MTLLoadActionClear &&
+                 co.level == 0 && co.slice == 0 && co.depthPlane == 0 &&
+@@ -13326,7 +13353,7 @@ static id rp_begin_ex_(int clear_only) {
+             }
+         }
+     }
+-    for (int i = 0; i < R.rt.n && i < 8; i++) if (R.rt.color[i] && pd.colorAttachments[i].texture) {
++    for (int i = 0; i < R.rt.n && i < 8; i++) if (R.rt.color[i] && (i < 8 ? rb_cas[i] : rb_ca_arr[i]).texture) {
+         const uint64_t ser = R.rt.color[i]->serial;
+         if (!g_rp_aw) {
+             if (i == rb_disp_full_ci && rb_disp_full_ser == ser) rb_disp_clr_record(ser, (uint32_t)rb_disp_full_cw, (uint32_t)rb_disp_full_ch, rb_disp_full_cc);
+@@ -13339,7 +13366,7 @@ static id rp_begin_ex_(int clear_only) {
+     int nload = 0, natt = 0;
+     if (g_rb_disp_mask) g_rb_disp_mask = 0;   // RewindBox (lean 0329): [rb-disp-crop], a pass that did not open
+     for (int i = 0; i < R.rt.n; i++) {
+-        MTLRenderPassColorAttachmentDescriptor *c = pd.colorAttachments[i];
++        MTLRenderPassColorAttachmentDescriptor *c = (i < 8 ? rb_cas[i] : rb_ca_arr[i]);
+         if (!c.texture) continue;
+         const int rb_nl = nload;   // RewindBox (lean 0329): [rb-disp-crop], whether the line below counts this attachment as loaded (no new message send)
+         uint64_t b = rb_rpa_att_bytes(c.texture, c.level); natt++; g_bw_store += b; if (c.loadAction == MTLLoadActionLoad) { g_bw_load += b; nload++; }
+@@ -13350,46 +13377,46 @@ static id rp_begin_ex_(int clear_only) {
+            c.loadAction == MTLLoadActionClear ? "clear" : c.loadAction == MTLLoadActionDontCare ? "dontcare" : "load", (__bridge void *)(c.texture.parentTexture ? c.texture.parentTexture : c.texture));
+     }
+     {   // Depth and stencil planes are counted separately (combined format 5 bytes = depth 4 + stencil 1; when only one is attached only that one is counted)
+-        id<MTLTexture> dt = pd.depthAttachment.texture, stt = pd.stencilAttachment.texture;
+-        uint64_t whole = att_bytes(dt ? dt : stt, dt ? pd.depthAttachment.level : pd.stencilAttachment.level);
++        id<MTLTexture> dt = rb_da.texture, stt = rb_sa.texture;
++        uint64_t whole = att_bytes(dt ? dt : stt, dt ? rb_da.level : rb_sa.level);
+         int comb = (dt ? dt : stt).pixelFormat == MTLPixelFormatDepth32Float_Stencil8;
+         uint64_t db = dt ? (comb ? whole / 5 * 4 : whole) : 0, sb = stt && stt != dt ? (comb ? whole / 5 : whole) : stt ? whole - db : 0;
+-        if (dt) { natt++; g_bw_store += db; if (pd.depthAttachment.loadAction == MTLLoadActionLoad) { g_bw_load += db; nload++; } }
+-        if (stt) { natt += !dt; g_bw_store += sb; if (pd.stencilAttachment.loadAction == MTLLoadActionLoad) { g_bw_load += sb; nload += !dt; } }
++        if (dt) { natt++; g_bw_store += db; if (rb_da.loadAction == MTLLoadActionLoad) { g_bw_load += db; nload++; } }
++        if (stt) { natt += !dt; g_bw_store += sb; if (rb_sa.loadAction == MTLLoadActionLoad) { g_bw_load += sb; nload += !dt; } }
+         if (dt) PD("P %llu d ser=%llu fmt=%lu %lux%lu %s", g_stat_pass + 1, R.rt.depth->serial, (unsigned long)dt.pixelFormat,
+-                   (unsigned long)dt.width, (unsigned long)dt.height, pd.depthAttachment.loadAction == MTLLoadActionClear ? "clear" : "load");
++                   (unsigned long)dt.width, (unsigned long)dt.height, rb_da.loadAction == MTLLoadActionClear ? "clear" : "load");
+         else if (stt) PD("P %llu s ser=%llu fmt=%lu %lux%lu %s (stencil only)", g_stat_pass + 1, R.rt.depth->serial, (unsigned long)stt.pixelFormat,
+-                   (unsigned long)stt.width, (unsigned long)stt.height, pd.stencilAttachment.loadAction == MTLLoadActionClear ? "clear" : "load");
++                   (unsigned long)stt.width, (unsigned long)stt.height, rb_sa.loadAction == MTLLoadActionClear ? "clear" : "load");
+     }
+     g_rb_all_loaded = natt && nload == natt && rb_pass_stats() &&
+-                      (!pd.stencilAttachment.texture || pd.stencilAttachment.loadAction == MTLLoadActionLoad);
++                      (!rb_sa.texture || rb_sa.loadAction == MTLLoadActionLoad);
+     if (natt && nload == natt) g_pass_full_rw++;
+     if (rb_live_on() || (rb_tile_enabled(RB_TILE_LIVE) && rb_tile_enabled(RB_TILE_STATS))) {
+-        for (int i = 0; i < R.rt.n && i < 8; ++i) if (pd.colorAttachments[i].texture)
++        for (int i = 0; i < R.rt.n && i < 8; ++i) if ((i < 8 ? rb_cas[i] : rb_ca_arr[i]).texture)
+             atomic_fetch_add_explicit(&g_rb_live_classes[rb_live_class(R.rt.color[i])], 1, memory_order_relaxed);
+-        if (pd.depthAttachment.texture || pd.stencilAttachment.texture)
++        if (rb_da.texture || rb_sa.texture)
+             atomic_fetch_add_explicit(&g_rb_live_classes[rb_live_class(R.rt.depth)], 1, memory_order_relaxed);
+     }
+     g_nsd = 0; g_sd_unwritten = 0; g_pass_geo = 0;
+     if (!g_rb_clear_expected) {
+-        for (int i = 0; i < R.rt.n && i < 8; i++) { MTLRenderPassColorAttachmentDescriptor *c = pd.colorAttachments[i]; if (!c.texture || bcrt_is(c.texture)) continue;
++        for (int i = 0; i < R.rt.n && i < 8; i++) { MTLRenderPassColorAttachmentDescriptor *c = (i < 8 ? rb_cas[i] : rb_ca_arr[i]); if (!c.texture || bcrt_is(c.texture)) continue;
+             g_sd[g_nsd] = (sd_att){0}; g_sd[g_nsd].ser = R.rt.color[i]->serial; g_sd[g_nsd].bytes = rb_rpa_att_bytes(c.texture, c.level); g_sd[g_nsd].lv = (uint32_t)c.level; g_sd[g_nsd].sl = (uint32_t)(c.texture.textureType == MTLTextureType3D ? c.depthPlane : c.slice); g_sd[g_nsd].idx = i; g_sd[g_nsd].load = c.loadAction == MTLLoadActionLoad; g_sd[g_nsd].wrote = R.clear_c[i] != 0; g_sd[g_nsd].lskip = (uint8_t)(g_noload_mask >> i & 1); if (!g_sd[g_nsd].wrote) g_sd_unwritten++; g_nsd++;
+             c.storeAction = MTLStoreActionUnknown; }
+-        id<MTLTexture> dt = pd.depthAttachment.texture, stt = pd.stencilAttachment.texture;
+-        uint64_t db = att_bytes(dt, pd.depthAttachment.level), sb = 0;
+-        if (stt) { int comb = stt.pixelFormat == MTLPixelFormatDepth32Float_Stencil8; sb = att_bytes(stt, pd.stencilAttachment.level) / (comb ? 5 : 1); if (stt == dt) db -= sb; }   // Combined format 5 bytes = depth 4 + stencil 1 (when only stencil is attached, only 1 is counted)
++        id<MTLTexture> dt = rb_da.texture, stt = rb_sa.texture;
++        uint64_t db = att_bytes(dt, rb_da.level), sb = 0;
++        if (stt) { int comb = stt.pixelFormat == MTLPixelFormatDepth32Float_Stencil8; sb = att_bytes(stt, rb_sa.level) / (comb ? 5 : 1); if (stt == dt) db -= sb; }   // Combined format 5 bytes = depth 4 + stencil 1 (when only stencil is attached, only 1 is counted)
+         if (rb_kept_depth_only) db = db / 5 * 4;
+-        if (dt) { g_sd[g_nsd] = (sd_att){0}; g_sd[g_nsd].ser = R.rt.depth->serial; g_sd[g_nsd].bytes = db; g_sd[g_nsd].lv = (uint32_t)pd.depthAttachment.level; g_sd[g_nsd].sl = (uint32_t)pd.depthAttachment.slice; g_sd[g_nsd].idx = -1; g_sd[g_nsd].depth = 1; g_sd[g_nsd].load = pd.depthAttachment.loadAction == MTLLoadActionLoad; g_sd[g_nsd].wrote = R.clear_d != 0; if (!g_sd[g_nsd].wrote) g_sd_unwritten++; g_nsd++;
+-                  pd.depthAttachment.storeAction = MTLStoreActionUnknown; }
+-        if (stt) { g_sd[g_nsd] = (sd_att){0}; g_sd[g_nsd].ser = R.rt.depth->serial; g_sd[g_nsd].bytes = sb; g_sd[g_nsd].lv = (uint32_t)pd.stencilAttachment.level; g_sd[g_nsd].sl = (uint32_t)pd.stencilAttachment.slice; g_sd[g_nsd].idx = -1; g_sd[g_nsd].depth = 2; g_sd[g_nsd].load = pd.stencilAttachment.loadAction == MTLLoadActionLoad; g_sd[g_nsd].wrote = R.clear_s != 0; if (!g_sd[g_nsd].wrote) g_sd_unwritten++; g_nsd++;
+-                   pd.stencilAttachment.storeAction = MTLStoreActionUnknown; }
++        if (dt) { g_sd[g_nsd] = (sd_att){0}; g_sd[g_nsd].ser = R.rt.depth->serial; g_sd[g_nsd].bytes = db; g_sd[g_nsd].lv = (uint32_t)rb_da.level; g_sd[g_nsd].sl = (uint32_t)rb_da.slice; g_sd[g_nsd].idx = -1; g_sd[g_nsd].depth = 1; g_sd[g_nsd].load = rb_da.loadAction == MTLLoadActionLoad; g_sd[g_nsd].wrote = R.clear_d != 0; if (!g_sd[g_nsd].wrote) g_sd_unwritten++; g_nsd++;
++                  rb_da.storeAction = MTLStoreActionUnknown; }
++        if (stt) { g_sd[g_nsd] = (sd_att){0}; g_sd[g_nsd].ser = R.rt.depth->serial; g_sd[g_nsd].bytes = sb; g_sd[g_nsd].lv = (uint32_t)rb_sa.level; g_sd[g_nsd].sl = (uint32_t)rb_sa.slice; g_sd[g_nsd].idx = -1; g_sd[g_nsd].depth = 2; g_sd[g_nsd].load = rb_sa.loadAction == MTLLoadActionLoad; g_sd[g_nsd].wrote = R.clear_s != 0; if (!g_sd[g_nsd].wrote) g_sd_unwritten++; g_nsd++;
++                   rb_sa.storeAction = MTLStoreActionUnknown; }
+     }
+     memset(R.clear_c, 0, sizeof R.clear_c); R.clear_d = R.clear_s = 0;
+     {   // Pass info (same convention as the former per-draw fetch: colors take each attachment's base texture format; sample count takes the last color attachment, or depth if there is depth)
+         uint64_t ser = g_pass.serial + 1; memset(&g_pass, 0, sizeof g_pass); g_pass.serial = ser;
+-        for (int i = 0; i < R.rt.n && i < 8; i++) { id<MTLTexture> t = R.rt.color[i] ? pd.colorAttachments[i].texture : nil;
++        for (int i = 0; i < R.rt.n && i < 8; i++) { id<MTLTexture> t = R.rt.color[i] ? (i < 8 ? rb_cas[i] : rb_ca_arr[i]).texture : nil;
+             if (t) { g_pass.cfmt[i] = (uint32_t)t.pixelFormat; g_pass.samples = (uint32_t)t.sampleCount; } }
+-        id<MTLTexture> dt = R.rt.depth ? pd.depthAttachment.texture : nil, stt = R.rt.depth ? pd.stencilAttachment.texture : nil;   // Depth / stencil attachments are fetched separately (possibly only one of them is attached)
++        id<MTLTexture> dt = R.rt.depth ? rb_da.texture : nil, stt = R.rt.depth ? rb_sa.texture : nil;   // Depth / stencil attachments are fetched separately (possibly only one of them is attached)
+         g_pass.hd = dt && dt.pixelFormat != MTLPixelFormatStencil8; g_pass.hs = stt != nil;
+         g_pass.dfmt = g_pass.hd ? (uint32_t)dt.pixelFormat : 0; g_pass.sfmt = stt ? (uint32_t)stt.pixelFormat : 0;
+         if (dt || stt) g_pass.samples = (uint32_t)(dt ? dt : stt).sampleCount;
+@@ -13403,13 +13430,13 @@ static id rp_begin_ex_(int clear_only) {
+         pass_dims(pd, (NSUInteger)R.rt.n, &g_pass.tw, &g_pass.th);
+         g_pass.rs = 1.0; g_pass.cw = g_pass.tw; g_pass.ch = g_pass.th;   // S2Arm internal resolution: rs_rts made every attachment of this pass the same scale
+         if (rs_on()) { id<MTLTexture> a = nil; NSUInteger al = 0;
+-            for (int i = 0; !a && i < R.rt.n && i < 8; i++) if (R.rt.color[i] && pd.colorAttachments[i].texture) { a = pd.colorAttachments[i].texture; al = pd.colorAttachments[i].level; }
+-            if (!a && (dt || stt)) { a = dt ? dt : stt; al = dt ? pd.depthAttachment.level : pd.stencilAttachment.level; }
++            for (int i = 0; !a && i < R.rt.n && i < 8; i++) if (R.rt.color[i] && (i < 8 ? rb_cas[i] : rb_ca_arr[i]).texture) { a = (i < 8 ? rb_cas[i] : rb_ca_arr[i]).texture; al = (i < 8 ? rb_cas[i] : rb_ca_arr[i]).level; }
++            if (!a && (dt || stt)) { a = dt ? dt : stt; al = dt ? rb_da.level : rb_sa.level; }
+             g_pass.rs = rs_of(a);
+             if (g_pass.rs != 1.0) { rs_canvas(a, al, &g_pass.cw, &g_pass.ch); if (g_pass.cw > (NSUInteger)ceil(g_pass.tw / g_pass.rs)) g_pass.cw = (NSUInteger)ceil(g_pass.tw / g_pass.rs); if (g_pass.ch > (NSUInteger)ceil(g_pass.th / g_pass.rs)) g_pass.ch = (NSUInteger)ceil(g_pass.th / g_pass.rs); } }
+-        size_abi_target(pd.colorAttachments, pd.depthAttachment, pd.stencilAttachment, &R.rt);
++        size_abi_target(rb_ca_arr, rb_da, rb_sa, &R.rt);
+         if (rt_range_on()) { g_pass.reg_gen = reg0; g_pass.ser_gen = ser0; }
+-        if (rt_range_on()) { g_pass.range_dirty=dirty0; g_pass.range_color=pd.colorAttachments[0].texture; g_pass.range_depth=pd.depthAttachment.texture; }
++        if (rt_range_on()) { g_pass.range_dirty=dirty0; g_pass.range_color=(rb_cas[0] ? rb_cas[0] : rb_ca_arr[0]).texture; g_pass.range_depth=rb_da.texture; }
+         g_enc_pso = nil; g_enc_dss = nil; rb_ed_reset();
+     }
+     if (g_vis_on) {
+@@ -13424,10 +13451,10 @@ static id rp_begin_ex_(int clear_only) {
+     g_pass.layered = g_rp_layered;   // what the pass was opened for, even when the attachments have one layer (then the draws need no split)
+     if (g_rp_layered) {
+         NSUInteger nl = NSUIntegerMax;
+-        for (int i = 0; i < 8; i++) { MTLRenderPassColorAttachmentDescriptor *c = pd.colorAttachments[i]; id<MTLTexture> t = c.texture; if (!t) continue;
++        for (int i = 0; i < 8; i++) { MTLRenderPassColorAttachmentDescriptor *c = rb_cas[i] ? rb_cas[i] : rb_ca_arr[i]; id<MTLTexture> t = c.texture; if (!t) continue;
+             NSUInteger have = t.textureType == MTLTextureType3D ? MAX(t.depth >> c.level, 1u) - c.depthPlane : t.arrayLength * (t.textureType == MTLTextureTypeCube || t.textureType == MTLTextureTypeCubeArray ? 6 : 1) - c.slice;
+             if (have < nl) nl = have; }
+-        if (pd.depthAttachment.texture) { id<MTLTexture> t = pd.depthAttachment.texture; NSUInteger have = t.arrayLength * (t.textureType == MTLTextureTypeCube || t.textureType == MTLTextureTypeCubeArray ? 6 : 1) - pd.depthAttachment.slice; if (have < nl) nl = have; }
++        if (rb_da.texture) { id<MTLTexture> t = rb_da.texture; NSUInteger have = t.arrayLength * (t.textureType == MTLTextureTypeCube || t.textureType == MTLTextureTypeCubeArray ? 6 : 1) - rb_da.slice; if (have < nl) nl = have; }
+         if (nl != NSUIntegerMax && nl > 1) { pd.renderTargetArrayLength = nl; PD("L %llu layered pass: %lu layers", g_stat_pass + 1, (unsigned long)nl); }
+     }
+     { void td_note(id pd, NSUInteger nc); td_note(pd, (NSUInteger)R.rt.n);
+@@ -13437,7 +13464,10 @@ static id rp_begin_ex_(int clear_only) {
+     ser_gate();
+     int private_clear = clear_only == 1 && (rb_live_on() || rb_tile_enabled(RB_TILE_LIVE)) ?
+                         rb_private_clear_pass(pd) : 0;
+-    g_enc = enc_r_begin_pass_scoped(pd, private_clear, pendingZero);
++    id<MTLTexture> rb_post_c0 = (rb_cas[0] ? rb_cas[0] : rb_ca_arr[0]).texture;
++    id<MTLTexture> rb_post_dt = rb_da.texture;
++    id<MTLTexture> rb_post_st = rb_sa.texture;
++    g_enc = enc_r_begin_pass_scoped(pd, private_clear, pendingZero, 1);
+     if (pendingZero) {
+         if (!g_enc) tex_zero_fill(pendingZero);
+         else {
+@@ -13457,14 +13487,14 @@ static id rp_begin_ex_(int clear_only) {
+     gp_render_source(g_enc,g_rb_shadow_native ? "shadow-caster-0.75" : g_rb_clear_expected ? "batched-clear" : clear_only==1 ? "guest-clear" : "guest-draw");
+     args_rebind_all();
+     g_stat_pass++;
+-    FSIG(id<MTLTexture> ct = pd.colorAttachments[0].texture; fc_->passes++;   // RewindBox (patch 0059): the largest colour target drawn with a depth buffer is the scene's
+-         if (ct && pd.depthAttachment.texture && (uint64_t)ct.width * ct.height > (uint64_t)fc_->w * fc_->h) { fc_->w = (uint32_t)ct.width; fc_->h = (uint32_t)ct.height;
++    FSIG(id<MTLTexture> ct = rb_post_c0; fc_->passes++;   // RewindBox (patch 0059): the largest colour target drawn with a depth buffer is the scene's
++         if (ct && rb_post_dt && (uint64_t)ct.width * ct.height > (uint64_t)fc_->w * fc_->h) { fc_->w = (uint32_t)ct.width; fc_->h = (uint32_t)ct.height;
+              rb_drs_scene_note(atomic_load_explicit(&fc_->frame, memory_order_relaxed) - 1, (uint64_t)ct.width * ct.height); }
+-         id<MTLTexture> pt = ct ?: pd.depthAttachment.texture; fsig_pass(pt ? (uint32_t)pt.width : 0, pt ? (uint32_t)pt.height : 0, pt ? (uint32_t)pt.pixelFormat : 0));   // RewindBox (patch 0063)
++         id<MTLTexture> pt = ct ?: rb_post_dt; fsig_pass(pt ? (uint32_t)pt.width : 0, pt ? (uint32_t)pt.height : 0, pt ? (uint32_t)pt.pixelFormat : 0));   // RewindBox (patch 0063)
+     if (rb_dark_on()) FSIG(if (fc_->w) rb_dark_note_scene(atomic_load_explicit(&fc_->frame, memory_order_relaxed) - 1, fc_->w, fc_->h));   // RewindBox (patch 0331): the frame's scene size so far, for the age of the last size change in the [rb-dark] lines (IPA 827: the black flashes follow the scene-size steps). S2A_RB_DARK_PROBE=0: as before
+-    { id<MTLTexture> lt = pd.colorAttachments[0].texture ?: pd.depthAttachment.texture;   // 本窗口画过的最大渲染目标（11-02 塞尔达户外落 30：看动态分辨率有没有把渲染尺寸抬上去）
++    { id<MTLTexture> lt = rb_post_c0 ?: rb_post_dt;   // 本窗口画过的最大渲染目标（11-02 塞尔达户外落 30：看动态分辨率有没有把渲染尺寸抬上去）
+       if (lt && (uint64_t)lt.width * lt.height > (uint64_t)g_rtw_w * g_rtw_h) { g_rtw_w = (uint32_t)lt.width; g_rtw_h = (uint32_t)lt.height; g_rtw_fmt = (uint32_t)lt.pixelFormat; } }
+-    if (enc_label_on()) { id<MTLTexture> lt = pd.colorAttachments[0].texture ?: pd.depthAttachment.texture ?: pd.stencilAttachment.texture; g_el_w = (int)lt.width; g_el_h = (int)lt.height; g_el_draws = 0; g_el_key[0] = 0; }
++    if (enc_label_on()) { id<MTLTexture> lt = rb_post_c0 ?: rb_post_dt ?: rb_post_st; g_el_w = (int)lt.width; g_el_h = (int)lt.height; g_el_draws = 0; g_el_key[0] = 0; }
+     return g_enc;
+ }
+ // Empty-scissor precheck before opening a pass: the size of the selected level of the first valid target is an upper bound on the minimum bounds of the actual pass.
+diff --git a/graphics/nvn/gfx/nvn/nvn_rec.h b/graphics/nvn/gfx/nvn/nvn_rec.h
+index 2f7552844..f9206c6be 100644
+--- a/graphics/nvn/gfx/nvn/nvn_rec.h
++++ b/graphics/nvn/gfx/nvn/nvn_rec.h
+@@ -208,6 +208,19 @@ static inline int rec_on(void) {
+     if (g_rec) MLOG("Metal encoding runs on its own thread (DM_NVN_ENC_THREAD=0 turns it off)");
+     return g_rec;
+ }
++// RewindBox (patch 0514): zero-copy render pass descriptors, 8-slot DmRecEnc proxy rings,
++// direct C encoder recording helpers (skipping objc_msgSend on active proxy + immortal dss),
++// and dm-encode IMP cache. Opt-out via S2A_RB_REC_FAST=0.
++static int g_rb_rec_fast = -1;
++static inline int rb_rec_fast_on(void) {
++    if (__builtin_expect(g_rb_rec_fast >= 0, 1)) return g_rb_rec_fast;
++    const char *e = getenv("S2A_RB_REC_FAST");
++    g_rb_rec_fast = !(e && !strcmp(e, "0"));
++    return g_rb_rec_fast;
++}
++static __unsafe_unretained id g_rec_cur_ren, g_rec_cur_cmp;
++static id g_rec_ren_ring[8], g_rec_cmp_ring[8];
++static uint32_t g_rec_ren_idx, g_rec_cmp_idx;
+ static pthread_mutex_t g_rb_mu = PTHREAD_MUTEX_INITIALIZER;
+ static pthread_cond_t g_rb_work = PTHREAD_COND_INITIALIZER, g_rb_idle = PTHREAD_COND_INITIALIZER;
+ static rec_blk *g_rb_cur, *g_rb_head, *g_rb_tail, *g_rb_free;   // the submit thread's open block; blocks waiting for the encode thread; empty blocks
+@@ -271,15 +284,75 @@ static void rec_exec(const rec_t *r) {
+     case RO_FX: dlss_fx_run(g_rx_cb, a); break;
+     case RO_RE_BEGIN: g_rx_enc = rec_begin_render(g_rx_cb, rec_id(a[0]), r->nobj==2 ? rec_id(a[1]) : nil, g_m3); break;
+     case RO_CE_BEGIN: g_rx_enc = [(id<MTL4CommandBuffer>)g_rx_cb computeCommandEncoder]; break;
+-    case RO_END: [(id<MTL4CommandEncoder>)e endEncoding]; g_rx_enc = nil; break;
+-    case RO_BAR_QUEUE: [(id<MTL4CommandEncoder>)e barrierAfterQueueStages:a[0] beforeStages:a[1] visibilityOptions:a[2]]; break;
+-    case RO_BAR_AFTER_STAGES: [(id<MTL4CommandEncoder>)e barrierAfterStages:a[0] beforeQueueStages:a[1] visibilityOptions:a[2]]; break;
+-    case RO_BAR_ENCODER: [(id<MTL4CommandEncoder>)e barrierAfterEncoderStages:a[0] beforeEncoderStages:a[1] visibilityOptions:a[2]]; break;
+-    case RO_R_TABLE: [(id<MTL4RenderCommandEncoder>)e setArgumentTable:rec_id(a[0]) atStages:a[1]]; break;
+-    case RO_R_PSO: [(id<MTL4RenderCommandEncoder>)e setRenderPipelineState:rec_id(a[0])]; break;
+-    case RO_R_DSS: [(id<MTL4RenderCommandEncoder>)e setDepthStencilState:rec_id(a[0])]; break;
+-    case RO_R_VIEWPORT: { MTLViewport v; memcpy(&v, a, sizeof v); [(id<MTL4RenderCommandEncoder>)e setViewport:v]; break; }
+-    case RO_R_SCISSOR: { MTLScissorRect s; memcpy(&s, a, sizeof s); [(id<MTL4RenderCommandEncoder>)e setScissorRect:s]; break; }
++    case RO_END: {
++        if (!g_m3 && rb_rec_fast_on() && e) {
++            static Class ec[2]; static void (*ef[2])(id, SEL); Class k = object_getClass(e);
++            void (*fn)(id, SEL) = (k == ec[0] && ef[0]) ? ef[0] : (k == ec[1] && ef[1]) ? ef[1] : NULL;
++            if (!fn) { fn = (void (*)(id, SEL))class_getMethodImplementation(k, @selector(endEncoding)); ec[1] = ec[0]; ef[1] = ef[0]; ec[0] = k; ef[0] = fn; }
++            if (fn) { fn(e, @selector(endEncoding)); g_rx_enc = nil; break; }
++        }
++        [(id<MTL4CommandEncoder>)e endEncoding]; g_rx_enc = nil; break; }
++    case RO_BAR_QUEUE: {
++        if (!g_m3 && rb_rec_fast_on() && e) {
++            static Class ec[2]; static void (*ef[2])(id, SEL, NSUInteger, NSUInteger, NSUInteger); Class k = object_getClass(e);
++            void (*fn)(id, SEL, NSUInteger, NSUInteger, NSUInteger) = (k == ec[0] && ef[0]) ? ef[0] : (k == ec[1] && ef[1]) ? ef[1] : NULL;
++            if (!fn) { fn = (void (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger))class_getMethodImplementation(k, @selector(barrierAfterQueueStages:beforeStages:visibilityOptions:)); ec[1] = ec[0]; ef[1] = ef[0]; ec[0] = k; ef[0] = fn; }
++            if (fn) { fn(e, @selector(barrierAfterQueueStages:beforeStages:visibilityOptions:), (NSUInteger)a[0], (NSUInteger)a[1], (NSUInteger)a[2]); break; }
++        }
++        [(id<MTL4CommandEncoder>)e barrierAfterQueueStages:a[0] beforeStages:a[1] visibilityOptions:a[2]]; break; }
++    case RO_BAR_AFTER_STAGES: {
++        if (!g_m3 && rb_rec_fast_on() && e) {
++            static Class ec[2]; static void (*ef[2])(id, SEL, NSUInteger, NSUInteger, NSUInteger); Class k = object_getClass(e);
++            void (*fn)(id, SEL, NSUInteger, NSUInteger, NSUInteger) = (k == ec[0] && ef[0]) ? ef[0] : (k == ec[1] && ef[1]) ? ef[1] : NULL;
++            if (!fn) { fn = (void (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger))class_getMethodImplementation(k, @selector(barrierAfterStages:beforeQueueStages:visibilityOptions:)); ec[1] = ec[0]; ef[1] = ef[0]; ec[0] = k; ef[0] = fn; }
++            if (fn) { fn(e, @selector(barrierAfterStages:beforeQueueStages:visibilityOptions:), (NSUInteger)a[0], (NSUInteger)a[1], (NSUInteger)a[2]); break; }
++        }
++        [(id<MTL4CommandEncoder>)e barrierAfterStages:a[0] beforeQueueStages:a[1] visibilityOptions:a[2]]; break; }
++    case RO_BAR_ENCODER: {
++        if (!g_m3 && rb_rec_fast_on() && e) {
++            static Class ec[2]; static void (*ef[2])(id, SEL, NSUInteger, NSUInteger, NSUInteger); Class k = object_getClass(e);
++            void (*fn)(id, SEL, NSUInteger, NSUInteger, NSUInteger) = (k == ec[0] && ef[0]) ? ef[0] : (k == ec[1] && ef[1]) ? ef[1] : NULL;
++            if (!fn) { fn = (void (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger))class_getMethodImplementation(k, @selector(barrierAfterEncoderStages:beforeEncoderStages:visibilityOptions:)); ec[1] = ec[0]; ef[1] = ef[0]; ec[0] = k; ef[0] = fn; }
++            if (fn) { fn(e, @selector(barrierAfterEncoderStages:beforeEncoderStages:visibilityOptions:), (NSUInteger)a[0], (NSUInteger)a[1], (NSUInteger)a[2]); break; }
++        }
++        [(id<MTL4CommandEncoder>)e barrierAfterEncoderStages:a[0] beforeEncoderStages:a[1] visibilityOptions:a[2]]; break; }
++    case RO_R_TABLE: {
++        if (!g_m3 && rb_rec_fast_on() && e) {
++            static Class ec; static void (*ef)(id, SEL, id, NSUInteger); Class k = object_getClass(e);
++            if (k != ec || !ef) { ef = (void (*)(id, SEL, id, NSUInteger))class_getMethodImplementation(k, @selector(setArgumentTable:atStages:)); ec = k; }
++            if (ef) { ef(e, @selector(setArgumentTable:atStages:), rec_id(a[0]), (NSUInteger)a[1]); break; }
++        }
++        [(id<MTL4RenderCommandEncoder>)e setArgumentTable:rec_id(a[0]) atStages:a[1]]; break; }
++    case RO_R_PSO: {
++        if (!g_m3 && rb_rec_fast_on() && e) {
++            static Class ec; static void (*ef)(id, SEL, id); Class k = object_getClass(e);
++            if (k != ec || !ef) { ef = (void (*)(id, SEL, id))class_getMethodImplementation(k, @selector(setRenderPipelineState:)); ec = k; }
++            if (ef) { ef(e, @selector(setRenderPipelineState:), rec_id(a[0])); break; }
++        }
++        [(id<MTL4RenderCommandEncoder>)e setRenderPipelineState:rec_id(a[0])]; break; }
++    case RO_R_DSS: {
++        if (!g_m3 && rb_rec_fast_on() && e) {
++            static Class ec; static void (*ef)(id, SEL, id); Class k = object_getClass(e);
++            if (k != ec || !ef) { ef = (void (*)(id, SEL, id))class_getMethodImplementation(k, @selector(setDepthStencilState:)); ec = k; }
++            if (ef) { ef(e, @selector(setDepthStencilState:), rec_id(a[0])); break; }
++        }
++        [(id<MTL4RenderCommandEncoder>)e setDepthStencilState:rec_id(a[0])]; break; }
++    case RO_R_VIEWPORT: {
++        MTLViewport v; memcpy(&v, a, sizeof v);
++        if (!g_m3 && rb_rec_fast_on() && e) {
++            static Class ec; static void (*ef)(id, SEL, MTLViewport); Class k = object_getClass(e);
++            if (k != ec || !ef) { ef = (void (*)(id, SEL, MTLViewport))class_getMethodImplementation(k, @selector(setViewport:)); ec = k; }
++            if (ef) { ef(e, @selector(setViewport:), v); break; }
++        }
++        [(id<MTL4RenderCommandEncoder>)e setViewport:v]; break; }
++    case RO_R_SCISSOR: {
++        MTLScissorRect s; memcpy(&s, a, sizeof s);
++        if (!g_m3 && rb_rec_fast_on() && e) {
++            static Class ec; static void (*ef)(id, SEL, MTLScissorRect); Class k = object_getClass(e);
++            if (k != ec || !ef) { ef = (void (*)(id, SEL, MTLScissorRect))class_getMethodImplementation(k, @selector(setScissorRect:)); ec = k; }
++            if (ef) { ef(e, @selector(setScissorRect:), s); break; }
++        }
++        [(id<MTL4RenderCommandEncoder>)e setScissorRect:s]; break; }
+     case RO_R_CULL: [(id<MTL4RenderCommandEncoder>)e setCullMode:a[0]]; break;
+     case RO_R_WINDING: [(id<MTL4RenderCommandEncoder>)e setFrontFacingWinding:a[0]]; break;
+     case RO_R_FILL: [(id<MTL4RenderCommandEncoder>)e setTriangleFillMode:a[0]]; break;
+@@ -288,19 +361,73 @@ static void rec_exec(const rec_t *r) {
+     case RO_R_SREF: [(id<MTL4RenderCommandEncoder>)e setStencilFrontReferenceValue:(uint32_t)a[0] backReferenceValue:(uint32_t)a[1]]; break;
+     case RO_R_BLEND: [(id<MTL4RenderCommandEncoder>)e setBlendColorRed:rec_fv(a[0]) green:rec_fv(a[1]) blue:rec_fv(a[2]) alpha:rec_fv(a[3])]; break;
+     case RO_R_VIS: [(id<MTL4RenderCommandEncoder>)e setVisibilityResultMode:a[0] offset:a[1]]; break;
+-    case RO_R_DRAW: [(id<MTL4RenderCommandEncoder>)e drawPrimitives:a[0] vertexStart:a[1] vertexCount:a[2]]; break;
+-    case RO_R_DRAW_INST: [(id<MTL4RenderCommandEncoder>)e drawPrimitives:a[0] vertexStart:a[1] vertexCount:a[2] instanceCount:a[3] baseInstance:a[4]]; break;
+-    case RO_R_DRAW_IND: [(id<MTL4RenderCommandEncoder>)e drawPrimitives:a[0] indirectBuffer:a[1]]; break;
+-    case RO_R_DRAW_IDX: [(id<MTL4RenderCommandEncoder>)e drawIndexedPrimitives:a[0] indexCount:a[1] indexType:a[2] indexBuffer:a[3] indexBufferLength:a[4] instanceCount:a[5] baseVertex:(NSInteger)a[6] baseInstance:a[7]]; break;
+-    case RO_R_DRAW_IDX_IND: [(id<MTL4RenderCommandEncoder>)e drawIndexedPrimitives:a[0] indexType:a[1] indexBuffer:a[2] indexBufferLength:a[3] indirectBuffer:a[4]]; break;
++    case RO_R_DRAW: {
++        if (!g_m3 && rb_rec_fast_on() && e) {
++            static Class ec; static void (*ef)(id, SEL, NSUInteger, NSUInteger, NSUInteger); Class k = object_getClass(e);
++            if (k != ec || !ef) { ef = (void (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger))class_getMethodImplementation(k, @selector(drawPrimitives:vertexStart:vertexCount:)); ec = k; }
++            if (ef) { ef(e, @selector(drawPrimitives:vertexStart:vertexCount:), (NSUInteger)a[0], (NSUInteger)a[1], (NSUInteger)a[2]); break; }
++        }
++        [(id<MTL4RenderCommandEncoder>)e drawPrimitives:a[0] vertexStart:a[1] vertexCount:a[2]]; break; }
++    case RO_R_DRAW_INST: {
++        if (!g_m3 && rb_rec_fast_on() && e) {
++            static Class ec; static void (*ef)(id, SEL, NSUInteger, NSUInteger, NSUInteger, NSUInteger, NSUInteger); Class k = object_getClass(e);
++            if (k != ec || !ef) { ef = (void (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger, NSUInteger, NSUInteger))class_getMethodImplementation(k, @selector(drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:)); ec = k; }
++            if (ef) { ef(e, @selector(drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:), (NSUInteger)a[0], (NSUInteger)a[1], (NSUInteger)a[2], (NSUInteger)a[3], (NSUInteger)a[4]); break; }
++        }
++        [(id<MTL4RenderCommandEncoder>)e drawPrimitives:a[0] vertexStart:a[1] vertexCount:a[2] instanceCount:a[3] baseInstance:a[4]]; break; }
++    case RO_R_DRAW_IND: {
++        if (!g_m3 && rb_rec_fast_on() && e) {
++            static Class ec; static void (*ef)(id, SEL, NSUInteger, uint64_t); Class k = object_getClass(e);
++            if (k != ec || !ef) { ef = (void (*)(id, SEL, NSUInteger, uint64_t))class_getMethodImplementation(k, @selector(drawPrimitives:indirectBuffer:)); ec = k; }
++            if (ef) { ef(e, @selector(drawPrimitives:indirectBuffer:), (NSUInteger)a[0], a[1]); break; }
++        }
++        [(id<MTL4RenderCommandEncoder>)e drawPrimitives:a[0] indirectBuffer:a[1]]; break; }
++    case RO_R_DRAW_IDX: {
++        if (!g_m3 && rb_rec_fast_on() && e) {
++            static Class ec; static void (*ef)(id, SEL, NSUInteger, NSUInteger, NSUInteger, uint64_t, NSUInteger, NSUInteger, NSInteger, NSUInteger); Class k = object_getClass(e);
++            if (k != ec || !ef) { ef = (void (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger, uint64_t, NSUInteger, NSUInteger, NSInteger, NSUInteger))class_getMethodImplementation(k, @selector(drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferLength:instanceCount:baseVertex:baseInstance:)); ec = k; }
++            if (ef) { ef(e, @selector(drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferLength:instanceCount:baseVertex:baseInstance:), (NSUInteger)a[0], (NSUInteger)a[1], (NSUInteger)a[2], a[3], (NSUInteger)a[4], (NSUInteger)a[5], (NSInteger)a[6], (NSUInteger)a[7]); break; }
++        }
++        [(id<MTL4RenderCommandEncoder>)e drawIndexedPrimitives:a[0] indexCount:a[1] indexType:a[2] indexBuffer:a[3] indexBufferLength:a[4] instanceCount:a[5] baseVertex:(NSInteger)a[6] baseInstance:a[7]]; break; }
++    case RO_R_DRAW_IDX_IND: {
++        if (!g_m3 && rb_rec_fast_on() && e) {
++            static Class ec; static void (*ef)(id, SEL, NSUInteger, NSUInteger, uint64_t, NSUInteger, uint64_t); Class k = object_getClass(e);
++            if (k != ec || !ef) { ef = (void (*)(id, SEL, NSUInteger, NSUInteger, uint64_t, NSUInteger, uint64_t))class_getMethodImplementation(k, @selector(drawIndexedPrimitives:indexType:indexBuffer:indexBufferLength:indirectBuffer:)); ec = k; }
++            if (ef) { ef(e, @selector(drawIndexedPrimitives:indexType:indexBuffer:indexBufferLength:indirectBuffer:), (NSUInteger)a[0], (NSUInteger)a[1], a[2], (NSUInteger)a[3], a[4]); break; }
++        }
++        [(id<MTL4RenderCommandEncoder>)e drawIndexedPrimitives:a[0] indexType:a[1] indexBuffer:a[2] indexBufferLength:a[3] indirectBuffer:a[4]]; break; }
+     case RO_R_STORE_C: [(id<MTL4RenderCommandEncoder>)e setColorStoreAction:a[0] atIndex:a[1]]; break;
+     case RO_R_STORE_D: [(id<MTL4RenderCommandEncoder>)e setDepthStoreAction:a[0]]; break;
+     case RO_R_STORE_S: [(id<MTL4RenderCommandEncoder>)e setStencilStoreAction:a[0]]; break;
+-    case RO_C_TABLE: [(id<MTL4ComputeCommandEncoder>)e setArgumentTable:rec_id(a[0])]; break;
+-    case RO_C_PSO: [(id<MTL4ComputeCommandEncoder>)e setComputePipelineState:rec_id(a[0])]; break;
+-    case RO_C_DISPATCH: [(id<MTL4ComputeCommandEncoder>)e dispatchThreadgroups:MTLSizeMake(a[0], a[1], a[2]) threadsPerThreadgroup:MTLSizeMake(a[3], a[4], a[5])]; break;
++    case RO_C_TABLE: {
++        if (!g_m3 && rb_rec_fast_on() && e) {
++            static Class ec; static void (*ef)(id, SEL, id); Class k = object_getClass(e);
++            if (k != ec || !ef) { ef = (void (*)(id, SEL, id))class_getMethodImplementation(k, @selector(setArgumentTable:)); ec = k; }
++            if (ef) { ef(e, @selector(setArgumentTable:), rec_id(a[0])); break; }
++        }
++        [(id<MTL4ComputeCommandEncoder>)e setArgumentTable:rec_id(a[0])]; break; }
++    case RO_C_PSO: {
++        if (!g_m3 && rb_rec_fast_on() && e) {
++            static Class ec; static void (*ef)(id, SEL, id); Class k = object_getClass(e);
++            if (k != ec || !ef) { ef = (void (*)(id, SEL, id))class_getMethodImplementation(k, @selector(setComputePipelineState:)); ec = k; }
++            if (ef) { ef(e, @selector(setComputePipelineState:), rec_id(a[0])); break; }
++        }
++        [(id<MTL4ComputeCommandEncoder>)e setComputePipelineState:rec_id(a[0])]; break; }
++    case RO_C_DISPATCH: {
++        if (!g_m3 && rb_rec_fast_on() && e) {
++            static Class ec; static void (*ef)(id, SEL, MTLSize, MTLSize); Class k = object_getClass(e);
++            if (k != ec || !ef) { ef = (void (*)(id, SEL, MTLSize, MTLSize))class_getMethodImplementation(k, @selector(dispatchThreadgroups:threadsPerThreadgroup:)); ec = k; }
++            if (ef) { ef(e, @selector(dispatchThreadgroups:threadsPerThreadgroup:), MTLSizeMake(a[0], a[1], a[2]), MTLSizeMake(a[3], a[4], a[5])); break; }
++        }
++        [(id<MTL4ComputeCommandEncoder>)e dispatchThreadgroups:MTLSizeMake(a[0], a[1], a[2]) threadsPerThreadgroup:MTLSizeMake(a[3], a[4], a[5])]; break; }
+     case RO_C_DISPATCH_IND: [(id<MTL4ComputeCommandEncoder>)e dispatchThreadgroupsWithIndirectBuffer:a[0] threadsPerThreadgroup:MTLSizeMake(a[1], a[2], a[3])]; break;
+-    case RO_C_DISPATCH_THREADS: [(id<MTL4ComputeCommandEncoder>)e dispatchThreads:MTLSizeMake(a[0], a[1], a[2]) threadsPerThreadgroup:MTLSizeMake(a[3], a[4], a[5])]; break;
++    case RO_C_DISPATCH_THREADS: {
++        if (!g_m3 && rb_rec_fast_on() && e) {
++            static Class ec; static void (*ef)(id, SEL, MTLSize, MTLSize); Class k = object_getClass(e);
++            if (k != ec || !ef) { ef = (void (*)(id, SEL, MTLSize, MTLSize))class_getMethodImplementation(k, @selector(dispatchThreads:threadsPerThreadgroup:)); ec = k; }
++            if (ef) { ef(e, @selector(dispatchThreads:threadsPerThreadgroup:), MTLSizeMake(a[0], a[1], a[2]), MTLSizeMake(a[3], a[4], a[5])); break; }
++        }
++        [(id<MTL4ComputeCommandEncoder>)e dispatchThreads:MTLSizeMake(a[0], a[1], a[2]) threadsPerThreadgroup:MTLSizeMake(a[3], a[4], a[5])]; break; }
+     case RO_C_COPY_BB: [(id<MTL4ComputeCommandEncoder>)e copyFromBuffer:rec_id(a[0]) sourceOffset:a[2] toBuffer:rec_id(a[1]) destinationOffset:a[3] size:a[4]]; break;
+     case RO_C_COPY_BT: [(id<MTL4ComputeCommandEncoder>)e copyFromBuffer:rec_id(a[0]) sourceOffset:a[2] sourceBytesPerRow:a[3] sourceBytesPerImage:a[4] sourceSize:MTLSizeMake(a[5], a[6], a[7])
+                            toTexture:rec_id(a[1]) destinationSlice:a[8] destinationLevel:a[9] destinationOrigin:MTLOriginMake(a[10], a[11], a[12])]; break;
+@@ -313,8 +440,22 @@ static void rec_exec(const rec_t *r) {
+         id t = rec_id(a[0]); static Class tc; static void (*tf)(id, SEL, uint64_t, NSUInteger); Class k = object_getClass(t);
+         if (k != tc || !tf) { tf = (void (*)(id, SEL, uint64_t, NSUInteger))class_getMethodImplementation(k, @selector(setAddress:atIndex:)); tc = k; }
+         tf(t, @selector(setAddress:atIndex:), a[1], a[2]); break; }
+-    case RO_T_TEX: [(id<MTL4ArgumentTable>)rec_id(a[0]) setTexture:(MTLResourceID){a[1]} atIndex:a[2]]; break;
+-    case RO_T_SAMP: [(id<MTL4ArgumentTable>)rec_id(a[0]) setSamplerState:(MTLResourceID){a[1]} atIndex:a[2]]; break;
++    case RO_T_TEX: {
++        id t = rec_id(a[0]);
++        if (!g_m3 && rb_rec_fast_on() && t) {
++            static Class tc; static void (*tf)(id, SEL, MTLResourceID, NSUInteger); Class k = object_getClass(t);
++            if (k != tc || !tf) { tf = (void (*)(id, SEL, MTLResourceID, NSUInteger))class_getMethodImplementation(k, @selector(setTexture:atIndex:)); tc = k; }
++            if (tf) { tf(t, @selector(setTexture:atIndex:), (MTLResourceID){a[1]}, (NSUInteger)a[2]); break; }
++        }
++        [(id<MTL4ArgumentTable>)t setTexture:(MTLResourceID){a[1]} atIndex:a[2]]; break; }
++    case RO_T_SAMP: {
++        id t = rec_id(a[0]);
++        if (!g_m3 && rb_rec_fast_on() && t) {
++            static Class tc; static void (*tf)(id, SEL, MTLResourceID, NSUInteger); Class k = object_getClass(t);
++            if (k != tc || !tf) { tf = (void (*)(id, SEL, MTLResourceID, NSUInteger))class_getMethodImplementation(k, @selector(setSamplerState:atIndex:)); tc = k; }
++            if (tf) { tf(t, @selector(setSamplerState:atIndex:), (MTLResourceID){a[1]}, (NSUInteger)a[2]); break; }
++        }
++        [(id<MTL4ArgumentTable>)t setSamplerState:(MTLResourceID){a[1]} atIndex:a[2]]; break; }
+     case RO_LABEL: [(id<MTL4CommandEncoder>)e setLabel:rec_id(a[0])]; break;
+     case RO_R_TS: [(id<MTL4RenderCommandEncoder>)e writeTimestampWithGranularity:a[1] afterStage:a[2] intoHeap:rec_id(a[0]) atIndex:a[3]]; break;
+     case RO_C_TS: [(id<MTL4ComputeCommandEncoder>)e writeTimestampWithGranularity:a[1] intoHeap:rec_id(a[0]) atIndex:a[2]]; break;
+@@ -476,7 +617,7 @@ static inline id rec_table_real(id t) { return [t isKindOfClass:[DmRecTable clas
+ @implementation DmRecEnc
+ - (BOOL)conformsToProtocol:(Protocol *)p { return p == @protocol(MTL4CommandEncoder) || p == @protocol(MTL4RenderCommandEncoder) || p == @protocol(MTL4ComputeCommandEncoder) || (render && p == @protocol(MTLRenderCommandEncoder)) || [super conformsToProtocol:p]; }
+ - (id)forwardingTargetForSelector:(SEL)s { rec_missing(self, s); }
+-- (void)endEncoding { rec_put(RO_END, 0); }
++- (void)endEncoding { if (self == g_rec_cur_ren) g_rec_cur_ren = nil; if (self == g_rec_cur_cmp) g_rec_cur_cmp = nil; rec_put(RO_END, 0); }
+ // Metal 3: what the old encoders are asked (m3_wait, m4_end, m3_table_apply, blit_barrier, the buffer-and-offset draws). The fence is always g_fence3
+ - (void)waitForFence:(id<MTLFence>)f beforeStages:(MTLRenderStages)s { rec_t *r = rec_put(RO_M3_WAIT, 0); r->a[0] = 1; r->a[1] = s; }
+ - (void)waitForFence:(id<MTLFence>)f { rec_put(RO_M3_WAIT, 0)->a[0] = 0; }
+@@ -573,16 +714,71 @@ static inline id rec_table_real(id t) { return [t isKindOfClass:[DmRecTable clas
+     rec_t *r = rec_put(RO_RE_BEGIN, texture ? 2 : 1);
+     r->a[0] = rec_obj([d copy]);
+     if (texture) r->a[1] = rec_obj(texture);
++    if (!g_m3 && rb_rec_fast_on()) {
++        uint32_t i = (g_rec_ren_idx++) & 7u; DmRecEnc *e = g_rec_ren_ring[i];
++        if (__builtin_expect(!e, 0)) { e = [DmRecEnc new]; e->render = 1; g_rec_ren_ring[i] = e; }
++        g_rec_cur_ren = e;
++        return e;
++    }
+     DmRecEnc *e = [DmRecEnc new]; e->render = 1;
+     return e;
+ }
+ - (id)renderCommandEncoderWithDescriptor:(MTL4RenderPassDescriptor *)d { return [self rbRenderEncoder:d restoreZero:nil]; }
+-- (id)computeCommandEncoder { rec_put(RO_CE_BEGIN, 0); return [DmRecEnc new]; }
++- (id)computeCommandEncoder {
++    rec_put(RO_CE_BEGIN, 0);
++    if (!g_m3 && rb_rec_fast_on()) {
++        uint32_t i = (g_rec_cmp_idx++) & 7u; DmRecEnc *e = g_rec_cmp_ring[i];
++        if (__builtin_expect(!e, 0)) { e = [DmRecEnc new]; g_rec_cmp_ring[i] = e; }
++        g_rec_cur_cmp = e;
++        return e;
++    }
++    return [DmRecEnc new];
++}
+ // Metal 3: the copy encoder and the compute encoder made from a descriptor (GPUPROF's sample buffer rides on that one)
+ - (id<MTLBlitCommandEncoder>)blitCommandEncoder { rec_put(RO_CB_BLIT, 0); return [DmRecEnc new]; }
+ - (id)computeCommandEncoderWithDescriptor:(MTLComputePassDescriptor *)d { rec_put(RO_CE_BEGIN_D, 1)->a[0] = rec_obj([d copy]); return [DmRecEnc new]; }
+ @end
+ 
++// RewindBox (patch 0514): direct C encoder helpers (outside @implementation DmRecCB).
++static inline id rec_render_begin_owned(id d, id texture) {
++    rec_t *r = rec_put(RO_RE_BEGIN, texture ? 2 : 1);
++    r->a[0] = rec_obj(d);
++    if (texture) r->a[1] = rec_obj(texture);
++    uint32_t i = (g_rec_ren_idx++) & 7u; DmRecEnc *e = g_rec_ren_ring[i];
++    if (__builtin_expect(!e, 0)) { e = [DmRecEnc new]; e->render = 1; g_rec_ren_ring[i] = e; }
++    g_rec_cur_ren = e;
++    return e;
++}
++static inline int rec_is_cur_ren(id e) { return __builtin_expect(rec_on() && !g_m3 && rb_rec_fast_on() && e && e == g_rec_cur_ren, 1); }
++static inline int rec_is_cur_cmp(id e) { return __builtin_expect(rec_on() && !g_m3 && rb_rec_fast_on() && e && e == g_rec_cur_cmp, 1); }
++static inline void rec_r_table(id t, NSUInteger s) { id x = rec_table_real(t); int keep = x != t; rec_t *r = rec_put(RO_R_TABLE, !keep); r->a[0] = keep ? (uint64_t)(uintptr_t)(__bridge void *)x : rec_obj(x); r->a[1] = s; }
++static inline void rec_c_table(id t) { id x = rec_table_real(t); int keep = x != t; rec_t *r = rec_put(RO_C_TABLE, !keep); r->a[0] = keep ? (uint64_t)(uintptr_t)(__bridge void *)x : rec_obj(x); }
++static inline void rec_r_bar_after_stages(uint64_t a, uint64_t b, uint64_t v) { rec_t *r = rec_put(RO_BAR_AFTER_STAGES, 0); r->a[0] = a; r->a[1] = b; r->a[2] = v; }
++static inline void rec_r_end(id e) { if (e == g_rec_cur_ren) g_rec_cur_ren = nil; if (e == g_rec_cur_cmp) g_rec_cur_cmp = nil; rec_put(RO_END, 0); }
++static inline void rec_r_pso(id p) { rec_t *r = rec_put(RO_R_PSO, 1); r->a[0] = rec_obj(p); }   // g_pso can evict -> keep retained
++static inline void rec_r_dss(id s) { rec_t *r = rec_put(RO_R_DSS, 0); r->a[0] = (uint64_t)(uintptr_t)(__bridge void *)s; }   // g_dss is immortal
++static inline void rec_r_viewport(MTLViewport v) { rec_t *r = rec_put(RO_R_VIEWPORT, 0); memcpy(r->a, &v, sizeof v); }
++static inline void rec_r_scissor(MTLScissorRect s) { rec_t *r = rec_put(RO_R_SCISSOR, 0); memcpy(r->a, &s, sizeof s); }
++static inline void rec_r_cull(NSUInteger m) { rec_put(RO_R_CULL, 0)->a[0] = m; }
++static inline void rec_r_winding(NSUInteger w) { rec_put(RO_R_WINDING, 0)->a[0] = w; }
++static inline void rec_r_fill(NSUInteger m) { rec_put(RO_R_FILL, 0)->a[0] = m; }
++static inline void rec_r_bias(float u, float s, float c) { rec_t *r = rec_put(RO_R_BIAS, 0); r->a[0] = rec_f(u); r->a[1] = rec_f(s); r->a[2] = rec_f(c); }
++static inline void rec_r_clip(NSUInteger m) { rec_put(RO_R_CLIP, 0)->a[0] = m; }
++static inline void rec_r_sref(uint32_t f, uint32_t b) { rec_t *r = rec_put(RO_R_SREF, 0); r->a[0] = f; r->a[1] = b; }
++static inline void rec_r_blend(float r_, float g, float b, float a) { rec_t *r = rec_put(RO_R_BLEND, 0); r->a[0] = rec_f(r_); r->a[1] = rec_f(g); r->a[2] = rec_f(b); r->a[3] = rec_f(a); }
++static inline void rec_r_vis(NSUInteger m, NSUInteger o) { rec_t *r = rec_put(RO_R_VIS, 0); r->a[0] = m; r->a[1] = o; }
++static inline void rec_r_draw(NSUInteger p, NSUInteger v, NSUInteger n) { rec_t *r = rec_put(RO_R_DRAW, 0); r->a[0] = p; r->a[1] = v; r->a[2] = n; }
++static inline void rec_r_draw_inst(NSUInteger p, NSUInteger v, NSUInteger n, NSUInteger i, NSUInteger b) { rec_t *r = rec_put(RO_R_DRAW_INST, 0); r->a[0] = p; r->a[1] = v; r->a[2] = n; r->a[3] = i; r->a[4] = b; }
++static inline void rec_r_draw_ind(NSUInteger p, uint64_t g) { rec_t *r = rec_put(RO_R_DRAW_IND, 0); r->a[0] = p; r->a[1] = g; }
++static inline void rec_r_draw_idx(NSUInteger p, NSUInteger n, NSUInteger t, uint64_t g, NSUInteger len, NSUInteger i, NSInteger bv, NSUInteger bi) { rec_t *r = rec_put(RO_R_DRAW_IDX, 0); r->a[0] = p; r->a[1] = n; r->a[2] = t; r->a[3] = g; r->a[4] = len; r->a[5] = i; r->a[6] = (uint64_t)bv; r->a[7] = bi; }
++static inline void rec_r_draw_idx_ind(NSUInteger p, NSUInteger t, uint64_t g, NSUInteger len, uint64_t ind) { rec_t *r = rec_put(RO_R_DRAW_IDX_IND, 0); r->a[0] = p; r->a[1] = t; r->a[2] = g; r->a[3] = len; r->a[4] = ind; }
++static inline void rec_r_mesh(NSUInteger g, NSUInteger ot, NSUInteger mt) { rec_t *r = rec_put(RO_R_MESH, 0); r->a[0] = g; r->a[1] = ot; r->a[2] = mt; }
++static inline void rec_r_mesh_ind(uint64_t g, NSUInteger ot, NSUInteger mt) { rec_t *r = rec_put(RO_R_MESH_IND, 0); r->a[0] = g; r->a[1] = ot; r->a[2] = mt; }
++static inline void rec_c_pso(id p) { rec_t *r = rec_put(RO_C_PSO, 1); r->a[0] = rec_obj(p); }
++static inline void rec_c_dispatch(MTLSize n, MTLSize t) { rec_t *r = rec_put(RO_C_DISPATCH, 0); r->a[0] = n.width; r->a[1] = n.height; r->a[2] = n.depth; r->a[3] = t.width; r->a[4] = t.height; r->a[5] = t.depth; }
++static inline void rec_c_dispatch_ind(uint64_t g, MTLSize t) { rec_t *r = rec_put(RO_C_DISPATCH_IND, 0); r->a[0] = g; r->a[1] = t.width; r->a[2] = t.height; r->a[3] = t.depth; }
++static inline void rec_c_dispatch_threads(MTLSize n, MTLSize t) { rec_t *r = rec_put(RO_C_DISPATCH_THREADS, 0); r->a[0] = n.width; r->a[1] = n.height; r->a[2] = n.depth; r->a[3] = t.width; r->a[4] = t.height; r->a[5] = t.depth; }
++
+ // The replay's entry points
+ static id rec_cb_new(void) { if (!rec_on()) return g_m3 ? m3_cb() : [g_dev newCommandBuffer]; rec_put(RO_CB_NEW, 0); return [DmRecCB new]; }   // Metal 3 off: m3_cb; on: recorded like Metal 4
+ // Metal 3 commit: a record too, so the encode thread commits in the order the work was recorded (main: a[2] = 0, decodes on the encode thread's buffer)
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index a9685be18..177ebf5fa 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -366,6 +366,7 @@ int nvn_be_shutdown_session(void) {
+     while (g_rb_free) { rec_blk *b = g_rb_free; g_rb_free = b->next; free(b); }
+     if (g_rb_cur) { free(g_rb_cur); g_rb_cur = NULL; }
+     g_rx_cb = g_rx_enc = nil;
++    g_rec_cur_ren = g_rec_cur_cmp = nil;
+     pthread_mutex_unlock(&g_rb_mu);
+     // Native widening holds copied uniform buffers and per-shader core ids.
+     for (int s = 0; s < 6; s++) for (int b = 0; b < 16; b++) { free(g_wd_cbv[s][b]); g_wd_cbv[s][b] = NULL; g_wd_cbq[s][b] = 0; }
+-- 
+2.55.0.windows.5
+
