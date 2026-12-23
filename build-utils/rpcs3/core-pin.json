@@ -2,8 +2,8 @@
  "schema": 1,
  "status": "verified",
  "component": "rpcs3",
- "build": 984,
- "note": "RPCS3 Core 984 = Core 983 + 6 Segment-22 fixes + visibility/layout refactor (IPA 967 / Core 983 / GTA V BLES01807, 12 already-carried files across isolated commits 689fa72..6c8fe1c, 0 new files, 0 newly carried upstream files, 538 postimages): (1, commit 689fa72) P0 fatal crash fix RSXZCULL.cpp:802 ensure(query->pending) — arm m_ios_in_pass unconditionally via RAII in sync() (after zcull_relaxed_sync fast-path) and update(), and clear writer.query=nullptr immediately after free_query(); keep zcull_relaxed_sync intact; (2, commit ff74ffa) Revert ebfd24f always-snapshot Depth32Float_Stencil8 in MTLDraw/MTLGSRender/MTLTexture (did not fix Snow 16x16 blocks, added ~5.5 snapshots/f), restoring 6 per-plane pass tracking flags and RAW/WAR guards while keeping compute_draw_plane_writes() (8460ee9), tainted_h, and archive_format_version=7; (3, commits cf4d191 + 7d7686d + 6c8fe1c) Exact byte-range overlaps_no_access_data() bypass of iOS 16 KiB collateral PROT_NONE faults via vm::get_super_ptr in MTLVertexBuffers (index/vertex, keeping Core 610 RSXDrawCommands untouched for reused_native_modes) and nv0039 (src read only; dst/flush_mm_ranges untouched); MTLGSRender::ios_range_overlaps_no_access_data made public matching rsx::thread; (4, commit 74abf24) Wire rsx::vertex_cache::weak_vertex_cache into MTLGSRender/MTLVertexBuffers respecting disable_vertex_cache, strict_rendering_mode, overlaps_no_access_data, purges (flip/ring_exhausted/invalidate/exit), and ring-wrap re-alloc guard on ring_exhaustions; (5, commit 783a104) Treat uncompressed dma sections like framebuffer_storage for TEXMEMO660 (reset_dma_storage, set_context unchanged) and call revalidate_overlapping(dst_range) in try_async_memory_copy(); (6, commit 35fc42b) Scope bounded non-read invalidations (excluding unmap/reprotect) to revalidate_overlapping(trampled_set.invalidate_range) instead of global advance_epoch(invalidate). Snow 16x16 black/neon-yellow blocks remain OPEN without speculative 3rd fix. Vulkan default preserved; Metal 4 FrameGen remains OFF by default under Automatic. Compilation & verification: rpcs3-metal-checks run 51187079904 (green, 3m58s, 944169 M4 checks, 139/139 M5 checks, 224 format/sampler checks), MoltenVK dep run 50765313663 (libMoltenVK.a d19d3a42, host bridge b5b724c3), and RPCS3 Core run 51187079967 (source 1a6547351, job 158096292473, 7m07s warm, build-only; hostTests: not-run; passive_dlopen forbiddenReachability=False). Codegen identities unchanged (PPU a987639e9f838d1c, SPU 477a3fa442d27917). Nothing measured on an iPhone.",
+ "build": 985,
+ "note": "RPCS3 Core 985 = Core 984 + 1 pipeline-switch state-cache fix + 1 temporary iOS attribution probe (Segment 23 / IPA 968 / Core 984 / GTA V BLES01807, 8 already-carried LF files in rpcs3/Emu/RSX/Metal/ across isolated commits 8d8ac15..85039c2, 0 new files, 0 reused_modes files, 538 postimages): (1, commit 8d8ac15) Remove spurious m_encoder_state_dirty = true on pipeline switch in load_program() (MTLDraw.cpp:1567) \u2014 open_render_pass, try_clear_as_load_op, and clear_attachments already reset encoder state; MTL4RenderCommandEncoder preserves raster/viewport/scissor/ds/table state across setRenderPipelineState:, eliminating 11 redundant Objective-C encoder calls per pipeline switch; (2, commit 85039c2, TEMPORARY \u2014 revert cleanly in Core 986 after Segment 24) #ifdef RPCS3_IOS PROBE985 attribution inside report_counters(): pre-fault read-only ios_inspect_no_access_overlap() for vertex/index overlaps (~1/f), 1/8-frame setup_us breakdown and r_rsx split reason counters, and Snow rgba16_float tainted/blended/prog-blend shader counters. All 6 Core 984 fixes validated and kept on Segment 23 (0 crashes/0 freezes over 6384+ frames, ZCULLWAIT616=0.000 ms, snapshots 3.85-4.00/f, TEXMEMO660 79.0-91% hits, EPOCH909 invalidate=0, weak_vertex_cache 83-97%, safe 16 KiB bypass). Snow 16x16 black/neon-yellow blocks remain OPEN pending PROBE985 attribution. Vulkan default preserved; Metal 4 FrameGen remains OFF by default under Automatic. Compilation & verification: rpcs3-metal-checks run 51272249523 (green, 4m13s, 944169 M4 checks, 139/139 M5 checks, 224 format/sampler checks, 5 iOS MSL libs), MoltenVK dep run 50765313663 (libMoltenVK.a d19d3a42, host bridge b5b724c3), and RPCS3 Core run 51272249515 (source a03451746, job 158379595395, 7m38s warm, compile+link 3m52s, build-only; hostTests: not-run; passive_dlopen forbiddenReachability=False). Codegen identities unchanged (PPU a987639e9f838d1c, SPU 477a3fa442d27917). Nothing measured on an iPhone.",
  "producer": {
   "workflow": ".github/workflows/rpcs3-core610.yml",
   "validationMode": "build-only",
@@ -19,45 +19,46 @@
     "Provision host build tools and compute compiler cache key",
     "Restore compiler objects of the same frozen recipe",
     "Restore eviction-proof object cache seed if Actions cache missed",
-    "Authenticate the Core 984 source closure and the native dependency",
+    "Authenticate the Core 985 source closure and the native dependency",
     "Preserve the authenticated preflight",
-    "Compile and link the actual iPhone Core 984",
-    "Verify the actual binary and write its Core 984 identity",
+    "Compile and link the actual iPhone Core 985",
+    "Verify the actual binary and write its Core 985 identity",
     "Preserve an unverified binary and actual inputs after metadata failure",
     "Record observed compiler-cache counters and compile duration",
-    "Upload the verified Core 984 without an application delivery",
+    "Upload the verified Core 985 without an application delivery",
     "Preserve compiler objects for the same recipe",
     "Pack eviction-proof object cache seed",
     "Upload eviction-proof object cache seed",
+    "Preserve Homebrew download cache",
     "Preserve real diagnostics including partial failures",
     "Post Checkout immutable candidate and retained source history",
     "Complete job"
    ],
-   "source": "1a65473518bf65bbbbd464f3eaecb41d9193d4a2",
-   "run": 51187079967,
+   "source": "a03451746b82990cd1c828c7f58ed0c79b95e0c8",
+   "run": 51272249515,
    "attempt": 1,
-   "job": 158096292473,
-   "artifact": 17601133656,
-   "name": "RPCS3Core-984-1a65473518bf65bbbbd464f3eaecb41d9193d4a2",
-   "bytes": 30765529,
-   "sha256": "30eb206e3d4ae6e200788529d65207e6965dcb2615488b19d70960772781f944",
-   "expiresAt": "2027-01-21T22:37:54Z"
+   "job": 158379595395,
+   "artifact": 17637348110,
+   "name": "RPCS3Core-985-a03451746b82990cd1c828c7f58ed0c79b95e0c8",
+   "bytes": 30766860,
+   "sha256": "87ee8700c9c3b717220a8e05dbdd5e6719ec1ce8578c7c836501a7cdf59b2026",
+   "expiresAt": "2027-01-22T07:11:59Z"
   },
   "hostTests": {
    "mode": "not-run"
   }
  },
  "core": {
-  "type": "rpcs3-ios-core984",
-  "dylibBytes": 81529880,
-  "dylibSha256": "825d86a982b7c51b15cd2a9b7248457286d2ea8c339ffc2dc84be05f14a92dd5",
-  "identitySha256": "5eae98bad64bc0225606ab8d6958b42132ca0413085321c0e2e49c5417794a14",
+  "type": "rpcs3-ios-core985",
+  "dylibBytes": 81530184,
+  "dylibSha256": "c58834367f20e9a1e14f38b033bde708d4c6de7f83d1be2cc6ed64ad7b54dcde",
+  "identitySha256": "0d225215d68b017e027d74e222b46c8fd80a6ccf1255d3373e8735d60f913bec",
   "proofMember": "core610-proof.json",
-  "proofSha256": "720b2d6866ce516b3810447487b82915727acfd1311d27a6d045bced4948bfc9",
-  "payloadFingerprint": "7bf181ce38d4490e94faa3d2803d15763ab5ad755ac0eb2dc98726f6826c4780"
+  "proofSha256": "75ee06503856e2e4a81235ecf4a1a57a145d067880a60581bcb7967822e19d1f",
+  "payloadFingerprint": "dc5a65b2d4755b06400df9ff2b677d960fd0cb7cab4fa8ed0c22f92c2bc1c64a"
  },
  "canonical": {
-  "patchSha256": "47b49f7ea2174abd758b586f50db0062968f37cfd015b0a8630b4f70a8bbed7e",
+  "patchSha256": "5a468d57d195760c9c50950567736a2a59306f26aa2e8a0591b06de954b34705",
   "postimages": 538,
   "upstreamCommit": "22f1152783cef1f7e04af7b1c895173e28fd5b03"
  },
@@ -317,9 +318,9 @@
  ],
  "cachePath": "build/rpcs3-core-component",
  "replaces": {
-  "source": "8100dae39edd12fc663c82bd43fd3ab5ebf94a65",
-  "run": 51108630684,
-  "artifact": 17568552457,
-  "payloadFingerprint": "6b91ca66e61c6d9a879bce5d1081f69283255d9a0f2fac192c0bed35e1f43c98"
+  "source": "1a65473518bf65bbbbd464f3eaecb41d9193d4a2",
+  "run": 51187079967,
+  "artifact": 17601133656,
+  "payloadFingerprint": "7bf181ce38d4490e94faa3d2803d15763ab5ad755ac0eb2dc98726f6826c4780"
  }
 }
