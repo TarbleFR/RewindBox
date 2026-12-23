@@ -1,0 +1,89 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 02d1fc85c..29bf512bd 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -11907,7 +11907,7 @@ static inline void rb_ed_dirty(unsigned bits) { g_ed_clean &= ~bits; }
+ static int g_enc_vis, g_enc_has_vis;   // This encoder's current visibility count mode (0 off / slot number + 1), and whether a visibility buffer is attached
+ static int g_pso_dirty = 1, g_dss_dirty = 1;   // Pipeline / depth-stencil related state was changed during replay
+ static uint64_t g_rb_pso_state_gen = 1;        // RewindBox (patch 0489): bumped on blend/color/chmask/ms/vattr/vstream/restore/g_pso drop (not S.poly)
+-// RewindBox (patch 0512): cross-pass 2-slot render PSO cache on NvProg keyed by
++// RewindBox (patch 0512/0513): cross-pass 4-slot render PSO cache on NvProg keyed by
+ // exact interned pass-format, vertex-layout, and blend-state IDs. Separate
+ // g_rb_pso_evict_gen protects __unsafe_unretained PSO pointers on eviction/reset
+ // without invalidating cached entries on ordinary pass/state switches.
+@@ -13796,7 +13796,7 @@ static inline const rb_bind_facts *rb_shader_facts(__unsafe_unretained NvShader
+     uint32_t rb_pso_chmask;
+     uint16_t rb_pso_round;
+     uint8_t rb_pso_fc, rb_pso_blend_en, rb_pso_af, rb_pso_ms;
+-    // RewindBox (patch 0512): 2-slot cross-pass interned PSO cache
++    // RewindBox (patch 0512/0513): 4-slot cross-pass interned PSO cache
+     struct {
+         __unsafe_unretained id<MTLRenderPipelineState> ps;
+         __unsafe_unretained NvShader *vs, *fs;
+@@ -13804,7 +13804,7 @@ static inline const rb_bind_facts *rb_shader_facts(__unsafe_unretained NvShader
+         uint32_t pass_fmt_id, vlayout_id, blend_id, chmask;
+         uint16_t round;
+         uint8_t fc, blend_en, af, ms;
+-    } rb_pso_c[2];
++    } rb_pso_c[4];
+     uint8_t rb_pso_lru;
+ } @end   // gp (S2Arm): the guest program, for its fragment shader's code / control at a typed-output variant (pso_fout_variant)   // geo_raster: GS output reader paired with this program's fragment stage
+ @implementation NvProg @end
+@@ -20244,7 +20244,7 @@ static __unsafe_unretained id<MTLRenderPipelineState> pso_get_vs(NvProg *pr, NvS
+     if (__builtin_expect(rb_skip_safe_at == -2, 0)) { const char *e = getenv("DM_NVN_SKIP_SAFE_AT"); rb_skip_safe_at = e && *e ? atol(e) : -1; }
+     const uint8_t rb_ms_bits = (uint8_t)((S.ms.a2c & 1u) | ((S.ms.enable & 1u) << 1));
+     const int rb_pso_fast = rb_draw_fast_on() && !g_pso_lmap && !g_pso_fsfn && !ms_on() &&
+-                            !g_rb_observing && !atomic_load_explicit(&g_course_capture, memory_order_relaxed) &&
++                            !atomic_load_explicit(&g_course_capture, memory_order_relaxed) &&
+                             rb_skip_safe_at <= 0 && g_pass.serial != 0;
+     const int rb_pso_ic = rb_pso_fast && rb_pso_cache_on();
+     uint32_t rb_pfid = 0, rb_vlid = 0, rb_bid = 0;
+@@ -20253,7 +20253,7 @@ static __unsafe_unretained id<MTLRenderPipelineState> pso_get_vs(NvProg *pr, NvS
+         rb_vlid = rb_pso_vlayout_id_get();
+         rb_bid  = rb_pso_blend_id_get();
+         if (rb_pfid && rb_vlid && rb_bid != UINT32_MAX) {
+-            for (int si = 0; si < 2; si++) {
++            for (int si = 0; si < 4; si++) {
+                 __typeof__(pr->rb_pso_c[0]) *e = &pr->rb_pso_c[si];
+                 if (e->ps && e->evict_gen == g_rb_pso_evict_gen &&
+                     e->pass_fmt_id == rb_pfid && e->vlayout_id == rb_vlid && e->blend_id == rb_bid &&
+@@ -20299,7 +20299,10 @@ static __unsafe_unretained id<MTLRenderPipelineState> pso_get_vs(NvProg *pr, NvS
+     __unsafe_unretained id<MTLRenderPipelineState> cached = rb_pso_probe(&k, &copy, &live);
+     if (cached) {
+         if (rb_pso_ic && !ms_fn && rb_pfid && rb_vlid && rb_bid != UINT32_MAX) {
+-            uint8_t dst_i = !pr->rb_pso_c[0].ps ? 0 : !pr->rb_pso_c[1].ps ? 1 : (uint8_t)(pr->rb_pso_lru ^ 1);
++            uint8_t dst_i = (uint8_t)((pr->rb_pso_lru + 1u) & 3u);
++            for (int si = 0; si < 4; si++) {
++                if (!pr->rb_pso_c[si].ps || pr->rb_pso_c[si].evict_gen != g_rb_pso_evict_gen) { dst_i = (uint8_t)si; break; }
++            }
+             __typeof__(pr->rb_pso_c[0]) *e = &pr->rb_pso_c[dst_i];
+             e->ps = cached; e->vs = vs; e->fs = fs;
+             e->evict_gen = g_rb_pso_evict_gen;
+diff --git a/graphics/nvn/gfx/nvn/rb_pso_recent.inc b/graphics/nvn/gfx/nvn/rb_pso_recent.inc
+index 87ba775be..2c374736a 100644
+--- a/graphics/nvn/gfx/nvn/rb_pso_recent.inc
++++ b/graphics/nvn/gfx/nvn/rb_pso_recent.inc
+@@ -41,12 +41,23 @@ static NSString *rb_mesh_identity(const pso_skey *sk, NSString *task, uint32_t p
+ }
+ static void rb_pso_bound(id ps) {
+     if (!on_sub_thread()) return;
++    // RewindBox (patch 0513): skip locked objc_getAssociatedObject for PSOs already touched this submission
++    // (rb_pso_scan idle threshold is 300 s). Keyed by (sub_serial, g_rb_pso_evict_gen) so evictions/resets invalidate.
++    enum { RB_PSO_BOUND_SLOTS = 256 };
++    static struct { const void *ps; uint64_t sub, egen; } seen[RB_PSO_BOUND_SLOTS];
++    const void *raw = (__bridge const void *)ps;
++    uint32_t h = (uint32_t)(((uintptr_t)raw >> 4) * 2654435761u) & (RB_PSO_BOUND_SLOTS - 1);
++    const int cache_on = rb_pso_cache_on();
++    if (cache_on &&
++        __builtin_expect(seen[h].ps == raw && seen[h].sub == g_sub_serial && seen[h].egen == g_rb_pso_evict_gen, 1))
++        return;
+     RBPSOLifetime *life = objc_getAssociatedObject(ps,&rb_pso_lifetime_key);
+     if (!life) return;
+     // RewindBox (patch 0315): the time is read once a submission (it ages pipelines idle for seconds), not at every pipeline change of the submit thread
+     static uint64_t sub = UINT64_MAX, now;
+     if (sub != g_sub_serial) { sub = g_sub_serial; now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+     life->touched = now;
++    if (cache_on) { seen[h].ps = raw; seen[h].sub = g_sub_serial; seen[h].egen = g_rb_pso_evict_gen; }
+     if (life->recorded || !life->identity) return;
+     life->recorded = YES;
+     if (!rb_bound_this_session) rb_bound_this_session = [NSMutableOrderedSet orderedSet];
