@@ -1369,13 +1369,13 @@ static inline half3 eval_fi_quarter_rgb(
 
     const float2 mv0_f = float2(mv0_h);
     const float2 mv0   = mv0_f * mv_inv;
-    const float2 d0a   = clamp(mv0 * step_a, float2(-0.08f), float2(0.08f));
-    const float2 d0b   = clamp(mv0 * step_b, float2(-0.08f), float2(0.08f));
+    const float2 d0a   = clamp(mv0 * step_a, float2(-0.10f), float2(0.10f));
+    const float2 d0b   = clamp(mv0 * step_b, float2(-0.10f), float2(0.10f));
     const half3  a0    = texA.sample(s, uv + d0a).rgb;
     const half3  b0    = texB.sample(s, uv - d0b).rgb;
     const half   err0  = fi_rgb_err(a0, b0);
 
-    if (quad_all(err0 <= 0.040h)) {
+    if (quad_all(err0 <= 0.032h)) {
         if (kWantSharp) {
             out_sharp_ref = b0;
             out_sharp_uv = uv - d0b;
@@ -1404,10 +1404,10 @@ static inline half3 eval_fi_quarter_rgb(
                                    : half2(0.0h);
         const half2 mv1_h = quad_broadcast(mv1_lane, 0);
         const float2 mv1_diff = float2(mv1_h - mv0_h);
-        if (err0 > 0.040h && dot(mv1_diff, mv1_diff) > 0.09f) {
+        if (err0 > 0.032h && dot(mv1_diff, mv1_diff) > 0.09f) {
             const float2 mv1 = float2(mv1_h) * mv_inv;
-            const float2 d1a = clamp(mv1 * step_a, float2(-0.08f), float2(0.08f));
-            const float2 d1b = clamp(mv1 * step_b, float2(-0.08f), float2(0.08f));
+            const float2 d1a = clamp(mv1 * step_a, float2(-0.10f), float2(0.10f));
+            const float2 d1b = clamp(mv1 * step_b, float2(-0.10f), float2(0.10f));
             const half3  a1  = texA.sample(s, uv + d1a).rgb;
             const half3  b1  = texB.sample(s, uv - d1b).rgb;
             const half   err1 = fi_rgb_err(a1, b1);
@@ -1420,24 +1420,32 @@ static inline half3 eval_fi_quarter_rgb(
             }
         }
     } else {
-        // Trailing-edge small-limb recovery: when mv0 ~= 0 in cur but err0 > 0.040h, probe
-        // 4 cardinal neighbors (+/-3 quarter-res texels) and adopt the strongest neighbor MV
-        // ONLY when cur-space forward-backward consistency proves the limb occupies (uv, t).
+        // Trailing-edge small-limb recovery (2 rings for 25 FPS PAL motion jumps):
+        // when mv0 ~= 0 in cur but err0 > 0.032h, probe cardinal neighbors at +/-3 (+/-12 px)
+        // and +/-7 (+/-28 px) quarter-res texels, adopting the strongest neighbor MV ONLY when
+        // cur-space forward-backward consistency proves the limb occupies (uv, t).
         half2 cand_lane = half2(0.0h);
         if (ql == 0u) {
             const float2 step3 = 3.0f * mv_inv;
+            const float2 step7 = 7.0f * mv_inv;
             const half2 n0 = mv_tex.sample(s, uv + float2( step3.x, 0.0f), level(0.0f)).rg;
             const half2 n1 = mv_tex.sample(s, uv + float2(-step3.x, 0.0f), level(0.0f)).rg;
             const half2 n2 = mv_tex.sample(s, uv + float2(0.0f,  step3.y), level(0.0f)).rg;
             const half2 n3 = mv_tex.sample(s, uv + float2(0.0f, -step3.y), level(0.0f)).rg;
+            const half2 n4 = mv_tex.sample(s, uv + float2( step7.x, 0.0f), level(0.0f)).rg;
+            const half2 n5 = mv_tex.sample(s, uv + float2(-step7.x, 0.0f), level(0.0f)).rg;
+            const half2 n6 = mv_tex.sample(s, uv + float2(0.0f,  step7.y), level(0.0f)).rg;
+            const half2 n7 = mv_tex.sample(s, uv + float2(0.0f, -step7.y), level(0.0f)).rg;
             half lmax = abs(n0.x) + abs(n0.y);
             cand_lane = n0;
-            const half l1 = abs(n1.x) + abs(n1.y);
-            if (l1 > lmax) { lmax = l1; cand_lane = n1; }
-            const half l2 = abs(n2.x) + abs(n2.y);
-            if (l2 > lmax) { lmax = l2; cand_lane = n2; }
-            const half l3 = abs(n3.x) + abs(n3.y);
-            if (l3 > lmax) { cand_lane = n3; }
+            half l;
+            l = abs(n1.x) + abs(n1.y); if (l > lmax) { lmax = l; cand_lane = n1; }
+            l = abs(n2.x) + abs(n2.y); if (l > lmax) { lmax = l; cand_lane = n2; }
+            l = abs(n3.x) + abs(n3.y); if (l > lmax) { lmax = l; cand_lane = n3; }
+            l = abs(n4.x) + abs(n4.y); if (l > lmax) { lmax = l; cand_lane = n4; }
+            l = abs(n5.x) + abs(n5.y); if (l > lmax) { lmax = l; cand_lane = n5; }
+            l = abs(n6.x) + abs(n6.y); if (l > lmax) { lmax = l; cand_lane = n6; }
+            l = abs(n7.x) + abs(n7.y); if (l > lmax) { cand_lane = n7; }
         }
         const half2 mv_cand_h = quad_broadcast(cand_lane, 0);
         const float cand_l1 = float(abs(mv_cand_h.x) + abs(mv_cand_h.y));
@@ -1448,9 +1456,9 @@ static inline half3 eval_fi_quarter_rgb(
                                           : half2(0.0h);
             const half2 mv_at_cur = quad_broadcast(at_cur_lane, 0);
             const float diff_l1 = float(abs(mv_at_cur.x - mv_cand_h.x) + abs(mv_at_cur.y - mv_cand_h.y));
-            if (err0 > 0.040h && diff_l1 <= max(2.0f, 0.35f * cand_l1)) {
-                const float2 d2a = clamp(mv_cand * step_a, float2(-0.08f), float2(0.08f));
-                const float2 d2b = clamp(mv_cand * step_b, float2(-0.08f), float2(0.08f));
+            if (err0 > 0.032h && diff_l1 <= max(2.0f, 0.35f * cand_l1)) {
+                const float2 d2a = clamp(mv_cand * step_a, float2(-0.10f), float2(0.10f));
+                const float2 d2b = clamp(mv_cand * step_b, float2(-0.10f), float2(0.10f));
                 const half3  a2  = texA.sample(s, uv + d2a).rgb;
                 const half3  b2  = texB.sample(s, uv - d2b).rgb;
                 const half   err2 = fi_rgb_err(a2, b2);
@@ -1465,13 +1473,24 @@ static inline half3 eval_fi_quarter_rgb(
         }
     }
 
-    // Symmetric bidirectional occlusion/disocclusion resolution:
-    // conf.x = disocc_cur (revealed in cur -> favor bestB), conf.y = occ_prev (visible in prev -> favor bestA)
+    // Tighter symmetric bidirectional occlusion/disocclusion resolution:
+    // prefer the full-res native anchor on mismatch to eliminate double-exposure ghosting.
+    // conf.x = disocc_cur (revealed in cur), conf.y = occ_prev (visible in prev).
     const half2 conf = conf_tex.sample(s, uv, level(0.0f)).rg;
-    const half  err_w = saturate((bestErr - 0.055h) * 6.0h);
-    const half  conf_gate = saturate((bestErr - 0.035h) * 12.0h);
+    const half  err_w = saturate((bestErr - 0.035h) * 11.0h);
+    const half  conf_gate = saturate((bestErr - 0.025h) * 16.0h);
 
-    if (!cut_use_b && conf.y > conf.x + 0.15h) {
+    if (!cut_use_b) {
+        if (conf.x > conf.y + 0.15h) {
+            const half wB = max(err_w, conf.x * conf_gate);
+            const half mid_w = (1.0h - wB) * blend_w + wB;
+            const half3 mid_rgb = (mid_w > 0.25h) ? sample_fi_mid_cas(texB, s, uv - bestDB, bestB, 0.75h) : bestB;
+            if (kWantSharp) {
+                out_sharp_ref = bestB;
+                out_sharp_uv = uv - bestDB;
+            }
+            return mix(mix(bestA, mid_rgb, blend_w), mid_rgb, wB);
+        }
         const half wA = max(err_w, conf.y * conf_gate);
         const half mid_w = (1.0h - wA) * blend_w;
         const half3 mid_rgb = (mid_w > 0.25h) ? sample_fi_mid_cas(texB, s, uv - bestDB, bestB, 0.75h) : bestB;
@@ -1482,7 +1501,8 @@ static inline half3 eval_fi_quarter_rgb(
         }
         return mix(mix(bestA, mid_rgb, blend_w), bestA, wA);
     }
-    if (cut_use_b && conf.y > conf.x + 0.20h && blend_w < 0.65h) {
+
+    if (conf.y > conf.x + 0.20h && blend_w < 0.65h) {
         const half wA = conf.y * conf_gate * (1.0h - blend_w);
         const half mid_w = (1.0h - wA) * (1.0h - blend_w) + wA;
         const half3 mid_rgb = (mid_w > 0.25h) ? sample_fi_mid_cas(texA, s, uv + bestDA, bestA, 0.75h) : bestA;
@@ -1493,24 +1513,13 @@ static inline half3 eval_fi_quarter_rgb(
         return mix(mix(mid_rgb, bestB, blend_w), mid_rgb, wA);
     }
     const half wB = max(err_w, conf.x * conf_gate);
-    half3 outA = bestA;
-    half3 outB = bestB;
-    if (!cut_use_b) {
-        const half mid_w = (1.0h - wB) * blend_w + wB;
-        if (mid_w > 0.25h) {
-            outB = sample_fi_mid_cas(texB, s, uv - bestDB, bestB, 0.75h);
-        }
-    } else {
-        const half mid_w = (1.0h - wB) * (1.0h - blend_w);
-        if (mid_w > 0.25h) {
-            outA = sample_fi_mid_cas(texA, s, uv + bestDA, bestA, 0.75h);
-        }
-    }
+    const half mid_w = (1.0h - wB) * (1.0h - blend_w);
+    const half3 mid_rgb = (mid_w > 0.25h) ? sample_fi_mid_cas(texA, s, uv + bestDA, bestA, 0.75h) : bestA;
     if (kWantSharp) {
         out_sharp_ref = bestB;
         out_sharp_uv = uv - bestDB;
     }
-    return mix(mix(outA, outB, blend_w), outB, wB);
+    return mix(mix(mid_rgb, bestB, blend_w), bestB, wB);
 }
 
 // Ultra-lean neutral quarter-step optical-flow present (no unsharp/bloom/grading)
@@ -1735,8 +1744,10 @@ kernel void psx_fi_depth_downsample_comp(
     dst_depth.write(float4(d, 0.0f, 0.0f, 1.0f), gid);
 }
 
-// Coarse 8x8 YCoCg block matcher at 1/16 res: 2-stage coarse-2px (81 pos, 32-px checkerboard SAD) +
-// exact 3x3 1-px refinement (9 pos, full 64-px SAD) across [-8, +7].
+// Coarse 8x8 YCoCg block matcher at 1/16 res: 2-stage coarse grid (121 pos, 32-px checkerboard SAD) +
+// exact 5x3 1-px refinement (15 pos, full 64-px SAD) across [-14, +14] x [-10, +10].
+constant uchar kFiCoarseX[11] = { 0u, 3u, 6u, 9u, 12u, 14u, 16u, 19u, 22u, 25u, 28u };
+
 kernel void psx_fi_block_match_coarse_comp(
     texture2d<half, access::read> cur  [[texture(0)]],
     texture2d<half, access::read> prev [[texture(1)]],
@@ -1753,7 +1764,7 @@ kernel void psx_fi_block_match_coarse_comp(
     if (b.x >= p.block_grid.x || b.y >= p.block_grid.y) return;
 
     threadgroup half4 blk[64];
-    threadgroup half4 win[24 * 24];
+    threadgroup half4 win[36 * 28];
     threadgroup uint  sg_best[8];
     threadgroup float sg_zsad[8];
 
@@ -1772,7 +1783,7 @@ kernel void psx_fi_block_match_coarse_comp(
     if (sl == 0u) sg_zsad[sg] = z_sg;
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    // Exact uniform zero-motion early-out: zsad <= 0.10f skips 576 prev reads & all SAD ops.
+    // Exact uniform zero-motion early-out: zsad <= 0.10f skips 1008 prev reads & all SAD ops.
     float zsad = 0.0f;
     for (uint i = 0u; i < sg_count; ++i) {
         zsad += sg_zsad[i];
@@ -1784,39 +1795,39 @@ kernel void psx_fi_block_match_coarse_comp(
         return;
     }
 
-    for (uint k = li; k < 576u; k += 128u) {
-        int wy = int(k / 24u);
-        int wx = int(k - uint(wy) * 24u);
-        int2 qpos = clamp(orig + int2(wx - 8, wy - 8), int2(0), int2(W - 1, H - 1));
+    for (uint k = li; k < 1008u; k += 128u) {
+        int wy = int(k / 36u);
+        int wx = int(k - uint(wy) * 36u);
+        int2 qpos = clamp(orig + int2(wx - 14, wy - 10), int2(0), int2(W - 1, H - 1));
         win[k] = prev.read(uint2(qpos));
     }
 
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    // Stage 1: 9x9 grid at 2-px stride ({0,2,4,6,8,10,12,14,15}) using 32-px checkerboard YCoCg SAD
+    // Stage 1: 11x11 grid spanning [-14, +14] x [-10, +10] using 32-px checkerboard YCoCg SAD
     uint key1 = 0xFFFFFFFFu;
-    if (li < 81u) {
-        uint gy = li / 9u;
-        uint gx = li - gy * 9u;
-        uint ox = min(gx * 2u, 15u);
-        uint oy = min(gy * 2u, 15u);
+    if (li < 121u) {
+        uint gy = li / 11u;
+        uint gx = li - gy * 11u;
+        uint ox = uint(kFiCoarseX[gx]);
+        uint oy = gy * 2u;
         half acc = 0.0h;
-        int base = int(oy) * 24 + int(ox);
+        int base = int(oy) * 36 + int(ox);
         for (int y = 0; y < 8; y += 2) {
             int bi0 = y * 8;
-            int wi0 = base + y * 24;
+            int wi0 = base + y * 36;
             acc += fi_ycocg_dist(blk[bi0],     win[wi0])
                  + fi_ycocg_dist(blk[bi0 + 2], win[wi0 + 2])
                  + fi_ycocg_dist(blk[bi0 + 4], win[wi0 + 4])
                  + fi_ycocg_dist(blk[bi0 + 6], win[wi0 + 6]);
             int bi1 = bi0 + 8;
-            int wi1 = wi0 + 24;
+            int wi1 = wi0 + 36;
             acc += fi_ycocg_dist(blk[bi1 + 1], win[wi1 + 1])
                  + fi_ycocg_dist(blk[bi1 + 3], win[wi1 + 3])
                  + fi_ycocg_dist(blk[bi1 + 5], win[wi1 + 5])
                  + fi_ycocg_dist(blk[bi1 + 7], win[wi1 + 7]);
         }
-        float sad1 = float(acc);
+        float sad1 = float(acc) + 0.003f * float(abs(int(ox) - 14) + abs(int(oy) - 10));
         key1 = (as_type<uint>(sad1) & ~0x3FFu) | (oy << 5u) | ox;
     }
     key1 = simd_min(key1);
@@ -1824,24 +1835,24 @@ kernel void psx_fi_block_match_coarse_comp(
 
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    // Stage 2: Exact 3x3 1-px local refinement around Stage-1 winner with full 64-px YCoCg SAD
+    // Stage 2: Exact 5x3 1-px local refinement around Stage-1 winner with full 64-px YCoCg SAD
     uint key2 = 0xFFFFFFFFu;
-    if (li < 9u) {
+    if (li < 15u) {
         uint best1 = 0xFFFFFFFFu;
         for (uint i = 0u; i < sg_count; ++i) {
             best1 = min(best1, sg_best[i]);
         }
         int best1_x = int(best1 & 31u);
         int best1_y = int((best1 >> 5u) & 31u);
-        int ry = int(li / 3u) - 1;
-        int rx = int(li % 3u) - 1;
-        uint cx = uint(clamp(best1_x + rx, 0, 15));
-        uint cy = uint(clamp(best1_y + ry, 0, 15));
+        int ry = int(li / 5u) - 1;
+        int rx = int(li % 5u) - 2;
+        uint cx = uint(clamp(best1_x + rx, 0, 28));
+        uint cy = uint(clamp(best1_y + ry, 0, 20));
         half acc = 0.0h;
-        int base = int(cy) * 24 + int(cx);
+        int base = int(cy) * 36 + int(cx);
         for (int y = 0; y < 8; ++y) {
             int bi = y * 8;
-            int wi = base + y * 24;
+            int wi = base + y * 36;
             acc += fi_ycocg_dist(blk[bi],     win[wi])
                  + fi_ycocg_dist(blk[bi + 1], win[wi + 1])
                  + fi_ycocg_dist(blk[bi + 2], win[wi + 2])
@@ -1851,7 +1862,7 @@ kernel void psx_fi_block_match_coarse_comp(
                  + fi_ycocg_dist(blk[bi + 6], win[wi + 6])
                  + fi_ycocg_dist(blk[bi + 7], win[wi + 7]);
         }
-        float sad2 = float(acc);
+        float sad2 = float(acc) + 0.003f * float(abs(int(cx) - 14) + abs(int(cy) - 10));
         key2 = (as_type<uint>(sad2) & ~0x3FFu) | (cy << 5u) | cx;
     }
     key2 = simd_min(key2);
@@ -1862,8 +1873,8 @@ kernel void psx_fi_block_match_coarse_comp(
     if (sg == 0u) {
         uint k2 = simd_min(sl < sg_count ? sg_best[sl] : 0xFFFFFFFFu);
         if (sl == 0u) {
-            int dx = int(k2 & 31u) - 8;
-            int dy = int((k2 >> 5u) & 31u) - 8;
+            int dx = int(k2 & 31u) - 14;
+            int dy = int((k2 >> 5u) & 31u) - 10;
             float best = as_type<float>(k2 & ~0x3FFu);
             int2 vec = int2(dx, dy);
             if (zsad <= best * 1.04f + 0.10f) {
