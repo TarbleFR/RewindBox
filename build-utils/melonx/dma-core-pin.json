@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "008cd04a33864ab262d8dc2c53a894059fc2be39",
-  "run": 51486810129,
-  "job": 159112565563,
+  "source": "f3da2161e59f8bb2cd4134289e4478260082578a",
+  "run": 51599770347,
+  "job": 159485398826,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 17729070943,
-  "name": "MeloNX-engine-008cd04a33864ab262d8dc2c53a894059fc2be39",
-  "bytes": 105546830,
-  "sha256": "6bc5bcd9a1e895ca1aad43af34a790a6af2caaf70c70fc00a387d48d5d7ec255",
-  "expiresAt": "2027-03-24T01:55:52Z",
+  "artifact": 17775305610,
+  "name": "MeloNX-engine-f3da2161e59f8bb2cd4134289e4478260082578a",
+  "bytes": 105545012,
+  "sha256": "e0d3a353c3873b1d75c112b260ae7c9310903564828f926531b1a377d6a061b4",
+  "expiresAt": "2027-03-24T13:59:00Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "8643eb1d2d0b4dc0c864b0b7ab2a92018a8ab2a15a6428e23ea1d95559be86f8",
-      "bytes": 42975040
+      "sha256": "7abba80eb5b72aed7da60d590972845d674684c738bab7e501fb9c654bab1809",
+      "bytes": 42974984
     },
     "iossimulator-arm64": {
-      "sha256": "2aa77266c0b8f4645350a9684db0cdf1aa8637c0c6e5dfc315cc8b574aacc734",
-      "bytes": 43226840
+      "sha256": "4dfd9676024618b8b9451d7d8a1f3a5d2450350d78f117b3288d28cf65af1b50",
+      "bytes": 43226792
     }
   },
   "identities": {
-    "ios-arm64": "d69ef8703efee640cd7d71f596f20c9f24c18e5a32f24816ef6247dc5943110a",
-    "iossimulator-arm64": "6166a27ff2d06b9045a16994e36613c3205296b7f3cb1f8b7d1b116d4f2eaf8b"
+    "ios-arm64": "168c45e5f0bfcc1e7903f3d0c078dada8dd31d0938cf85d21d6b109ac41ff808",
+    "iossimulator-arm64": "b5379f39964c132b7ded8fb43eed17e78c1262ac77fd8ddc881a588de79ff34e"
   },
-  "contractSha256": "130ffaece0e6d510d39713cdfaeb702eb2e15020d32843622ca19f52b564c4de",
-  "resultSha256": "a4253094eb5f563b039d1028c875b17c2d3859d9317e4e29b51e2a2341159a01",
-  "packagedFingerprint": "ce1ba42374a1237467acd56b143bd65cfcbcd129eb32a51f62a7952f11a75cc6",
+  "contractSha256": "161096a0c8697c0b2544236f78a1f3c6becd247a64ed79c357adf09635875a2b",
+  "resultSha256": "1e4f3f6ae1df4b50dc1ad9e8066034dd99daaa052e0a84c918f729074d01ae16",
+  "packagedFingerprint": "839396f084c08fb36e135635112b1a0ac2ce3f855adcf07430a78ab4e70f5b5e",
   "replaces": {
-    "source": "cf19be47c3e5bb467d23a95a1125e4f92ada612d",
-    "run": 51465553482,
-    "artifact": 17717754950,
-    "packagedFingerprint": "024df0b0e7f1b46632929546f62773782aee42d0ea1a78f6d7e2d932d9b32d29",
-    "reason": "Segment 68 physical iPhone audit (IPA 971 / cf19be47c3e5, Hogwarts Legacy 0100F7E00C70E000, pid 40729, 3 finalized MP4 clips verified): Direct Tier-2 arg encoding verified=1, 0 crash, 0 visual defect (Hall Central + Viaduc clean, Therm: Nominal, m4Fb=0, m4PFb=0, m4SlotW=0/0.0 ms). All 3 Segment 67 fixes (121293f87, 0336e83b8, cf19be47c) + 14ac347ff confirmed as proven wins and kept (Hall Central 23.0-28.1 FPS / 3.33-3.40 Go; Viaduc DrawIndexed 2.5x-6x faster 43.9-85.5 -> 12.9-14.1 us/call, GPU sync waits 2,182 -> 157-438 ms, zero 16s 1.5 FPS RT-overrun freeze, steady 6.4-8.0 FPS). Symbolicated [MeloNX:hot] #2 (t=101, 7.0 FPS) & #3 (t=121, 7.7 FPS) against Ryujinx.Library.symbols.txt.gz revealed 3 massive Viaduc bottlenecks: (1) HostMemoryBudget.DeviceAvailablePercent uncached sysctlbyname (23/169=13.6% and 21/130=16.2% of ALL GPU.MainThread CPU samples) + TextureBindingsArrayCache veryTight=160 entries at avail=6% causing CreateTextureArray 1,412 calls / 255.1 ms; (2) MetalCounterPool.FlushEvent full-GPU CmdFlush(wait=1) drain blocking GPU.MainThread 52/300 wall samples (17.3% in #2, 12/300 in #3) inside DeferredCounterReport.Flush -> Metal4WaitTickUnlocked, starving RenderThread and NoteGuestFlushWaits (1,005-1,651 ms/5 s, longest 60-80 ms); (3) CommitResidencyIfNeededLocked [rset commit] IOKit trap across 652-843 allocations on CreateSync (607-1,041.9 ms/5 s, 1.0-1.57 ms/call, 30/177=16.9% and 26/151=17.2% of ALL Render CPU samples). Fixes on Claude: da326fc6d (adapt_memory_budget_cache_and_array_lru.py: 250 ms DeviceAvailablePercent cache + veryTight <=4% 384/20000, tight <=10% 768/45000), 8ed1bfc1b (per-query submitM4Tick/submitSeq tracking + non-draining MetalCounterPool.FlushEvent), 008cd04a3 (two-tier recentResidencySet + expanded private texture MTLHeap limits 512 KiB / 1 MiB / 8 MiB). Verified locally & CI: melonx_metal_rhi_contract_test.py (94 C-ABI, MoltenVK default & fallback intact), melonx_adapter_control_order_test.py (246), melonx_dma_core_contract_test.py (609/609), check_official_guard.py, MeloNX Metal RHI checks (run 51486810027 on 008cd04a3: 6m10s, macOS GPU probe PASS, Direct Tier-2 verified=1, draws=50 dropDraw=0 compute=19, iOS/sim archives, .NET 10), MeloNX embedded engine (run 51486810129 on 008cd04a3: 17m36s, ios-arm64 42,975,040 B / 8643eb1d..., iossimulator-arm64 43,226,840 B / 2aa77266..., ABI + 2/2 simulator guest SVC sessions passed, artifact 17729070943). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
+    "source": "008cd04a33864ab262d8dc2c53a894059fc2be39",
+    "run": 51486810129,
+    "artifact": 17729070943,
+    "packagedFingerprint": "ce1ba42374a1237467acd56b143bd65cfcbcd129eb32a51f62a7952f11a75cc6",
+    "reason": "Segment 69 physical iPhone audit (IPA 972 / 008cd04a3386, Hogwarts Legacy 0100F7E00C70E000, pid 42391, 3 finalized MP4 clips verified): Direct Tier-2 arg encoding verified=1, 0 crash, 0 visual defect (Hall Central, Cour de Metamorphose, Tour DADA, Viaduc clean, Therm: Nominal, m4Fb=0, m4PFb=0, m4SlotW=0/0.0 ms). Segment 68 fixes da326fc6d (DeviceAvailablePercent 250 ms cache + TextureBindingsArrayCache LRU: SysctlByName 13.6-16.2% -> 0/300, CreateTextureArray 255.1 ms -> gone) and 8ed1bfc1b (per-query submitM4Tick FlushEvent: 52/300 -> 0/300 in #2/#3, DrawIndexed 8.9-9.3 us/call in steady play) confirmed and kept. Two regressions from 008cd04a3 fixed in 7984da3b4: (1) immediate !inUse destroy paths in rbx_metal_memory.mm bypassed recentResidencyMembers/recentResidencySet, leaking dead allocations into residencySet (device 1,395.1 MiB, rset=893, footprint 4,018 MiB, avail=5%, 60,982 VM decompressions / 16,950 pageins/s at Viaduc 4.9-7.2 FPS); unified via RemoveResidencyResourceImmediateLocked and raised promotion threshold 64->256 (forceCommit 32->128); (2) kAstcPrivateTextureHeapBytes 8 MiB trapped 104.6 MiB dead slack (179.4/284.0 MiB) on zone transition; reverted ASTC heap/max to 4 MiB / 512 KiB. 93c1808cd: prevented destructive 20 s cold shader eviction thrash during gameplay zone transitions (distress >=1280 MiB or avail<=4%, >512 programs, 30 s interval, minIdle 90 s, cap 32; non-destructive VRAM trims unchanged). f3da2161e: 4-entry inline MRU range cache in TouchBufferInActiveCmdLocked (6 self samples in #3), 64-entry direct-mapped active-cmd handle caches in MetalPipeline (HashSet.AddIfNotPresent 3 self samples in #2), and 8192-slot direct lookup array in MetalMemoryAllocator.TryGetBuffer (ConcurrentDictionary.TryGetValue 3 self samples in #3). Verified locally & CI: melonx_metal_rhi_contract_test.py (94 C-ABI, MoltenVK default & fallback intact), melonx_adapter_control_order_test.py (246), melonx_dma_core_contract_test.py (609/609), check_official_guard.py, MeloNX Metal RHI checks (run 51599770234 on f3da2161e: 7m15s, Direct Tier-2 verified=1, draws=50 dropDraw=0 compute=19, trims=8 22.0 MiB, defRet=0 defRes=0 rset=0, iOS/sim archives, .NET 10), MeloNX embedded engine (run 51599770347 on f3da2161e: 15m31s, ios-arm64 42,974,984 B / 7abba80e..., iossimulator-arm64 43,226,792 B / 4dfd9676..., ABI + 2/2 simulator guest SVC sessions passed, artifact 17775305610, packagedFingerprint 839396f0...). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
   }
 }
