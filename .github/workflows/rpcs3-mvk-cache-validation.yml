@@ -41,6 +41,9 @@
 # Run request: the dependency of RPCS3 Core 978 (same MoltenVK source and patch; the host bridge
 # carries b5b724c3 after RetroAchievements/gamepad/foldable/__typeof__ commits, so
 # run 50549763749 from 19 December 2026 no longer authenticates), 21 December 2026; no IPA or release.
+# Run request: the dependency of RPCS3 Core 988 (same MoltenVK source and patch; the host bridge
+# carries f1d56c69 after HUD JIT badge and 30/60 FPS threshold commit c7ea49df5, so
+# run 50765313663 from 21 December 2026 no longer authenticates), 24 December 2026; no IPA or release.
 name: RPCS3 MoltenVK cache candidate validation
 run-name: "RPCS3 MoltenVK cache candidate • ${{ github.sha }}"
 'on':
