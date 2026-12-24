@@ -559,10 +559,9 @@ static inline float smaa_search_length(
     return (255.0f / 127.0f) * float(search_tex.sample(s_near, coord).r);
 }
 
-// Canonical 2-pixel hardware bilinear SMAA search with 2x-pipelined long-edge loop:
-// keeps a single tap on short <= 2px edges (zero over-fetch), then issues 2 parallel
-// fetches per iteration on longer High/Ultra edges to halve serial memory latency with
-// bit-identical termination and exact 0/1/2-pixel SearchTex remainder.
+// Canonical 2-pixel hardware bilinear SMAA search: inspects both even and odd pixels per tap,
+// eliminates speculative 4-tap over-fetch on short edges, stops immediately at screen borders,
+// and applies exact 0/1/2-pixel SearchTex remainder (fixing the broken +63.5px LUT decode).
 static inline float smaa_search_x_left(
     texture2d<half> edges_tex,
     texture2d<half> search_tex,
@@ -576,32 +575,12 @@ static inline float smaa_search_x_left(
     if (uv.x <= inv.x) {
         return 0.0f;
     }
-    float step2 = 2.0f * inv.x;
     float2 coord = uv + float2(-0.25f, -0.125f) * inv;
-    float end_x = max(0.0f, uv.x - float(max_steps) * step2);
+    float end_x = max(0.0f, uv.x - 2.0f * float(max_steps) * inv.x);
     half2 e = half2(0.0h, 1.0h);
-    if (coord.x > end_x) {
+    while (coord.x > end_x && e.g > 0.8281h && e.r == 0.0h) {
         e = edges_tex.sample(s_lin, coord).rg;
-        coord.x -= step2;
-        while (coord.x > end_x && e.g > 0.8281h && e.r == 0.0h) {
-            float next_x = coord.x - step2;
-            if (next_x > end_x) {
-                half2 e0 = edges_tex.sample(s_lin, coord).rg;
-                half2 e1 = edges_tex.sample(s_lin, float2(next_x, coord.y)).rg;
-                if (e0.g > 0.8281h && e0.r == 0.0h) {
-                    e = e1;
-                    coord.x = next_x - step2;
-                } else {
-                    e = e0;
-                    coord.x = next_x;
-                    break;
-                }
-            } else {
-                e = edges_tex.sample(s_lin, coord).rg;
-                coord.x = next_x;
-                break;
-            }
-        }
+        coord.x -= 2.0f * inv.x;
     }
     float off = smaa_search_length(search_tex, s_near, e, 0.0f);
     float end_pos = max(0.5f * inv.x, coord.x + (3.25f - off) * inv.x);
@@ -621,32 +600,12 @@ static inline float smaa_search_x_right(
     if (uv.x >= 1.0f - inv.x) {
         return 0.0f;
     }
-    float step2 = 2.0f * inv.x;
     float2 coord = uv + float2(1.25f, -0.125f) * inv;
-    float end_x = min(1.0f, uv.x + float(max_steps) * step2);
+    float end_x = min(1.0f, uv.x + 2.0f * float(max_steps) * inv.x);
     half2 e = half2(0.0h, 1.0h);
-    if (coord.x < end_x) {
+    while (coord.x < end_x && e.g > 0.8281h && e.r == 0.0h) {
         e = edges_tex.sample(s_lin, coord).rg;
-        coord.x += step2;
-        while (coord.x < end_x && e.g > 0.8281h && e.r == 0.0h) {
-            float next_x = coord.x + step2;
-            if (next_x < end_x) {
-                half2 e0 = edges_tex.sample(s_lin, coord).rg;
-                half2 e1 = edges_tex.sample(s_lin, float2(next_x, coord.y)).rg;
-                if (e0.g > 0.8281h && e0.r == 0.0h) {
-                    e = e1;
-                    coord.x = next_x + step2;
-                } else {
-                    e = e0;
-                    coord.x = next_x;
-                    break;
-                }
-            } else {
-                e = edges_tex.sample(s_lin, coord).rg;
-                coord.x = next_x;
-                break;
-            }
-        }
+        coord.x += 2.0f * inv.x;
     }
     float off = smaa_search_length(search_tex, s_near, e, 0.5f);
     float end_pos = min(1.0f - 0.5f * inv.x, coord.x + (-3.25f + off) * inv.x);
@@ -666,32 +625,12 @@ static inline float smaa_search_y_up(
     if (uv.y <= inv.y) {
         return 0.0f;
     }
-    float step2 = 2.0f * inv.y;
     float2 coord = uv + float2(-0.125f, -0.25f) * inv;
-    float end_y = max(0.0f, uv.y - float(max_steps) * step2);
+    float end_y = max(0.0f, uv.y - 2.0f * float(max_steps) * inv.y);
     half2 e = half2(1.0h, 0.0h);
-    if (coord.y > end_y) {
+    while (coord.y > end_y && e.r > 0.8281h && e.g == 0.0h) {
         e = edges_tex.sample(s_lin, coord).rg;
-        coord.y -= step2;
-        while (coord.y > end_y && e.r > 0.8281h && e.g == 0.0h) {
-            float next_y = coord.y - step2;
-            if (next_y > end_y) {
-                half2 e0 = edges_tex.sample(s_lin, coord).rg;
-                half2 e1 = edges_tex.sample(s_lin, float2(coord.x, next_y)).rg;
-                if (e0.r > 0.8281h && e0.g == 0.0h) {
-                    e = e1;
-                    coord.y = next_y - step2;
-                } else {
-                    e = e0;
-                    coord.y = next_y;
-                    break;
-                }
-            } else {
-                e = edges_tex.sample(s_lin, coord).rg;
-                coord.y = next_y;
-                break;
-            }
-        }
+        coord.y -= 2.0f * inv.y;
     }
     float off = smaa_search_length(search_tex, s_near, e.yx, 0.0f);
     float end_pos = max(0.5f * inv.y, coord.y + (3.25f - off) * inv.y);
@@ -711,32 +650,12 @@ static inline float smaa_search_y_down(
     if (uv.y >= 1.0f - inv.y) {
         return 0.0f;
     }
-    float step2 = 2.0f * inv.y;
     float2 coord = uv + float2(-0.125f, 1.25f) * inv;
-    float end_y = min(1.0f, uv.y + float(max_steps) * step2);
+    float end_y = min(1.0f, uv.y + 2.0f * float(max_steps) * inv.y);
     half2 e = half2(1.0h, 0.0h);
-    if (coord.y < end_y) {
+    while (coord.y < end_y && e.r > 0.8281h && e.g == 0.0h) {
         e = edges_tex.sample(s_lin, coord).rg;
-        coord.y += step2;
-        while (coord.y < end_y && e.r > 0.8281h && e.g == 0.0h) {
-            float next_y = coord.y + step2;
-            if (next_y < end_y) {
-                half2 e0 = edges_tex.sample(s_lin, coord).rg;
-                half2 e1 = edges_tex.sample(s_lin, float2(coord.x, next_y)).rg;
-                if (e0.r > 0.8281h && e0.g == 0.0h) {
-                    e = e1;
-                    coord.y = next_y + step2;
-                } else {
-                    e = e0;
-                    coord.y = next_y;
-                    break;
-                }
-            } else {
-                e = edges_tex.sample(s_lin, coord).rg;
-                coord.y = next_y;
-                break;
-            }
-        }
+        coord.y += 2.0f * inv.y;
     }
     float off = smaa_search_length(search_tex, s_near, e.yx, 0.5f);
     float end_pos = min(1.0f - 0.5f * inv.y, coord.y + (-3.25f + off) * inv.y);
