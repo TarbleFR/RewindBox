@@ -1571,6 +1571,13 @@ static void RPCS3Progress(void* context,
       const BOOL relayGuestMeasured = [relay[@"guestPublishedLiveBackingBytes"] isKindOfClass:NSNumber.class];
       const uint64_t relayGuestPublishedBytes = relayGuestMeasured
           ? [relay[@"guestPublishedLiveBackingBytes"] unsignedLongLongValue] : 0;
+      NSDictionary<NSString*, NSString*>* titleConfig = RPCS3RsxConfigSnapshot(strongSelf.activeTitleId);
+      NSString* ppuDecoder = titleConfig[@"ppu_decoder"];
+      NSString* cpuMode = (ppuDecoder.length > 0 &&
+                           [ppuDecoder.lowercaseString containsString:@"interpreter"])
+                              ? @"INT"
+                              : @"JIT";
+      NSString* frameLimit = titleConfig[@"frame_limit"];
       dispatch_async(dispatch_get_main_queue(), ^{
         RPCS3GameViewController* sampledOwner = weakSampledOwner;
         if (!sampledOwner || strongSelf.gameController != sampledOwner || !sampledOwner.showingPerformance) return;
@@ -1599,7 +1606,9 @@ static void RPCS3Progress(void* context,
                                   relayGuestPublishedBytes:relayGuestPublishedBytes
                                         relayGuestMeasured:relayGuestMeasured
                                      processFootprintBytes:processFootprintBytes
-                                        graphicsApi:(gRPCS3ActiveMetal4.load(std::memory_order_relaxed) ? @"M4" : @"MVK")
+                                                   cpuMode:cpuMode
+                                                frameLimit:frameLimit
+                                               graphicsApi:(gRPCS3ActiveMetal4.load(std::memory_order_relaxed) ? @"M4" : @"MVK")
                                                     locale:owner.uiLocale];
       });
     });

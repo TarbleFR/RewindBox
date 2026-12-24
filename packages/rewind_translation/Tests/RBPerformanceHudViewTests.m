@@ -181,4 +181,64 @@
     XCTAssertNotNil(imgPal.CGImage);
 }
 
+static UILabel *RBTestFindLabelWithIdentifier(UIView *root, NSString *identifier) {
+    for (UIView *subview in root.subviews) {
+        if ([subview isKindOfClass:[UILabel class]] &&
+            [subview.accessibilityIdentifier isEqualToString:identifier]) {
+            return (UILabel *)subview;
+        }
+        UILabel *nested = RBTestFindLabelWithIdentifier(subview, identifier);
+        if (nested) return nested;
+    }
+    return nil;
+}
+
+- (void)testTargetFpsColorsNative30WithoutInventingSpeedPercent {
+    UIColor *green = [RBPerformanceHudView fpsColorForValue:60.0];
+    UIColor *yellow = [RBPerformanceHudView fpsColorForValue:50.0];
+    UIColor *red = [RBPerformanceHudView fpsColorForValue:30.0];
+
+    RBPerformanceHudView *hud = [[RBPerformanceHudView alloc] initWithFrame:CGRectMake(0, 0, 258, 102)];
+    UILabel *primary = RBTestFindLabelWithIdentifier(hud, hud.primaryAccessibilityIdentifier);
+    XCTAssertNotNil(primary);
+
+    RBPerformanceHudSnapshot *snap = [[RBPerformanceHudSnapshot alloc] init];
+    snap.engineName = @"RPCS3";
+    snap.cpuModeText = @"JIT";
+    snap.graphicsApiText = @"M4";
+    snap.fps = 30.0;
+    snap.targetFps = 30.0;
+    [hud updateWithSnapshot:snap];
+    XCTAssertFalse([hud.accessibilityValue containsString:@"%"]);
+    XCTAssertEqualObjects(primary.textColor, green);
+
+    snap.fps = 24.0;
+    [hud updateWithSnapshot:snap];
+    XCTAssertFalse([hud.accessibilityValue containsString:@"%"]);
+    XCTAssertEqualObjects(primary.textColor, yellow);
+
+    snap.fps = 18.0;
+    [hud updateWithSnapshot:snap];
+    XCTAssertFalse([hud.accessibilityValue containsString:@"%"]);
+    XCTAssertEqualObjects(primary.textColor, red);
+
+    snap.targetFps = 60.0;
+    snap.fps = 59.0;
+    [hud updateWithSnapshot:snap];
+    XCTAssertEqualObjects(primary.textColor, green);
+
+    snap.fps = 30.0;
+    [hud updateWithSnapshot:snap];
+    XCTAssertEqualObjects(primary.textColor, red);
+
+    // Engines supplying neither speedPercent nor targetFps keep the raw FPS fallback.
+    RBPerformanceHudView *rawHud = [[RBPerformanceHudView alloc] initWithFrame:CGRectMake(0, 0, 258, 102)];
+    UILabel *rawPrimary = RBTestFindLabelWithIdentifier(rawHud, rawHud.primaryAccessibilityIdentifier);
+    XCTAssertNotNil(rawPrimary);
+    RBPerformanceHudSnapshot *rawSnap = [[RBPerformanceHudSnapshot alloc] init];
+    rawSnap.fps = 30.0;
+    [rawHud updateWithSnapshot:rawSnap];
+    XCTAssertEqualObjects(rawPrimary.textColor, red);
+}
+
 @end
