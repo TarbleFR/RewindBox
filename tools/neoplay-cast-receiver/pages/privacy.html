@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy Policy — RewindBox</title>
+  <meta name="description" content="Privacy Policy for RewindBox and RewindBox Center (Google Drive and iCloud Drive backup integration).">
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0e14;
+      --card: #131823;
+      --border: #253047;
+      --text: #eef2f8;
+      --muted: #a6b2c7;
+      --accent: #4c8dff;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: radial-gradient(circle at top, #182238 0%, var(--bg) 52%);
+      color: var(--text);
+      line-height: 1.65;
+    }
+    main {
+      max-width: 860px;
+      margin: 0 auto;
+      padding: 40px 20px 64px;
+    }
+    nav {
+      display: flex;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-bottom: 24px;
+      font-size: 0.92rem;
+    }
+    nav a { color: #9fc0ff; text-decoration: none; }
+    nav a:hover { text-decoration: underline; }
+    h1 { margin: 0 0 6px; font-size: 1.9rem; letter-spacing: -0.02em; }
+    .meta { margin: 0 0 28px; color: var(--muted); font-size: 0.92rem; }
+    section.card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 24px;
+      margin-bottom: 20px;
+    }
+    h2 { margin: 0 0 12px; font-size: 1.25rem; }
+    h3 { margin: 20px 0 8px; font-size: 1.02rem; color: #dbe7ff; }
+    p, li { color: var(--muted); font-size: 0.95rem; }
+    ul { margin: 8px 0 12px; padding-left: 20px; }
+    code {
+      background: #0d121c;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 1px 6px;
+      font-size: 0.88em;
+      color: #dbe7ff;
+    }
+    a { color: #9fc0ff; }
+    footer {
+      margin-top: 28px;
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <nav aria-label="Breadcrumb">
+      <a href="../">&larr; RewindBox Home</a>
+      <a href="../terms/">Terms of Service / Conditions d'utilisation</a>
+    </nav>
+
+    <h1>Privacy Policy / Règles de confidentialité</h1>
+    <p class="meta">Application: <strong>RewindBox</strong> &middot; Last updated / Dernière mise à jour: December 24, 2026</p>
+
+    <section class="card" lang="en">
+      <h2>English</h2>
+      <p>RewindBox is an open-source, local-first iOS emulator. We do not run any backend server, analytics service, advertising network, or tracking tool, and we do not sell, rent, or share user data.</p>
+
+      <h3>Google Drive API (RewindBox Center)</h3>
+      <p>Google Drive access is strictly optional and only occurs when you explicitly sign in inside <strong>Settings &rarr; Tools &rarr; RewindBox Center</strong>.</p>
+      <ul>
+        <li><strong><code>https://www.googleapis.com/auth/drive.file</code></strong>: Grants access exclusively to files and the <code>RewindBox Backup</code> folder created by RewindBox itself in your own Google Drive. RewindBox cannot see, read, modify, or delete any other files in your Drive.</li>
+        <li><strong><code>openid</code> and <code>email</code></strong>: Used solely on-device to display which Google account is currently connected inside RewindBox Center.</li>
+        <li><strong>Local token storage</strong>: OAuth tokens are stored exclusively in the local iOS Keychain on your device and communicate directly between your iPhone and Google APIs. They are never sent to the developer or any third party.</li>
+        <li><strong>Limited Use compliance</strong>: RewindBox's use and transfer to any other app of information received from Google APIs will adhere to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</li>
+      </ul>
+
+      <h3>Revoking access and deleting your data</h3>
+      <ul>
+        <li>Tap <strong>Disconnect</strong> in <strong>RewindBox Center</strong> to revoke the OAuth token and delete it from your iPhone's Keychain.</li>
+        <li>You may also revoke RewindBox's access anytime at <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>.</li>
+        <li>To remove backed-up files, delete the <code>RewindBox Backup</code> folder directly in your Google Drive or iCloud Drive.</li>
+      </ul>
+
+      <h3>iCloud Drive &amp; Apple Files</h3>
+      <p>When you choose iCloud Drive or a local folder, RewindBox accesses only the folder you explicitly select using standard iOS Security-Scoped Bookmarks.</p>
+
+      <h3>Data excluded from backups</h3>
+      <p>Cloud backups contain only user-selected saves, save states, and app/engine preferences. ROMs, BIOS files, encryption keys, RetroAchievements credentials, and secrets are automatically excluded.</p>
+
+      <h3>Contact</h3>
+      <p>Questions or privacy requests: <a href="mailto:corentin.tarbles@gmail.com">corentin.tarbles@gmail.com</a> or via <a href="https://github.com/TarbleFR/RewindBox/issues">GitHub Issues</a>.</p>
+    </section>
+
+    <section class="card" lang="fr">
+      <h2>Français</h2>
+      <p>RewindBox est un émulateur iOS open-source fonctionnant en local. Le projet n'exploite aucun serveur backend, aucun outil de mesure d'audience, aucune publicité et aucun traceur, et ne vend ni ne partage aucune donnée personnelle.</p>
+
+      <h3>API Google Drive (RewindBox Center)</h3>
+      <p>La connexion à Google Drive est entièrement facultative et ne s'active que lorsque vous vous connectez volontairement dans <strong>Paramètres &rarr; Outils &rarr; RewindBox Center</strong>.</p>
+      <ul>
+        <li><strong><code>https://www.googleapis.com/auth/drive.file</code></strong> : autorise uniquement l'accès aux fichiers et au dossier <code>RewindBox Backup</code> créés par RewindBox dans votre propre Google Drive. RewindBox ne peut ni voir, ni lire, ni modifier, ni supprimer vos autres fichiers Drive.</li>
+        <li><strong><code>openid</code> et <code>email</code></strong> : utilisés uniquement localement sur l'appareil pour afficher l'adresse du compte Google connecté dans RewindBox Center.</li>
+        <li><strong>Stockage local des jetons</strong> : les jetons OAuth sont enregistrés exclusivement dans le Trousseau iOS (Keychain) de votre iPhone et échangés directement entre votre appareil et les API Google. Ils ne sont jamais transmis au développeur ni à un tiers.</li>
+        <li><strong>Conformité Limited Use</strong> : l'utilisation par RewindBox des informations reçues des API Google respecte la <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, y compris les exigences d'utilisation limitée (<em>Limited Use</em>).</li>
+      </ul>
+
+      <h3>Révocation et suppression des données</h3>
+      <ul>
+        <li>Appuyez sur <strong>Déconnecter</strong> dans <strong>RewindBox Center</strong> pour révoquer le jeton OAuth et le supprimer du Trousseau iOS.</li>
+        <li>Vous pouvez également révoquer l'accès à tout moment depuis <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>.</li>
+        <li>Pour effacer vos sauvegardes Cloud, supprimez simplement le dossier <code>RewindBox Backup</code> dans votre Google Drive ou votre iCloud Drive.</li>
+      </ul>
+
+      <h3>iCloud Drive et Fichiers Apple</h3>
+      <p>Lorsque vous choisissez iCloud Drive ou un dossier local, RewindBox accède uniquement au dossier que vous avez sélectionné via le mécanisme standard iOS <em>Security-Scoped Bookmark</em>.</p>
+
+      <h3>Données exclues des sauvegardes</h3>
+      <p>Les sauvegardes Cloud ne contiennent que les catégories sélectionnées (sauvegardes, états rapides, réglages). Les ROM, fichiers BIOS, clés de chiffrement, identifiants RetroAchievements et secrets sont automatiquement exclus.</p>
+
+      <h3>Contact</h3>
+      <p>Pour toute question : <a href="mailto:corentin.tarbles@gmail.com">corentin.tarbles@gmail.com</a> ou via <a href="https://github.com/TarbleFR/RewindBox/issues">GitHub Issues</a>.</p>
+    </section>
+
+    <footer>
+      <a href="../">&larr; Back to RewindBox / Retour à l'accueil</a>
+    </footer>
+  </main>
+</body>
+</html>

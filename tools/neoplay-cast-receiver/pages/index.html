@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RewindBox — Open-Source Multi-Console Emulator for iOS</title>
+  <meta name="description" content="RewindBox is an open-source multi-console emulator for iOS with local-first RewindBox Center cloud backups to iCloud Drive and Google Drive.">
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0e14;
+      --card: #131823;
+      --border: #253047;
+      --text: #eef2f8;
+      --muted: #a6b2c7;
+      --accent: #4c8dff;
+      --accent-soft: rgba(76, 141, 255, 0.14);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: radial-gradient(circle at top, #182238 0%, var(--bg) 52%);
+      color: var(--text);
+      line-height: 1.6;
+      min-height: 100vh;
+    }
+    main {
+      max-width: 860px;
+      margin: 0 auto;
+      padding: 48px 20px 64px;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      margin-bottom: 32px;
+      flex-wrap: wrap;
+    }
+    .logo {
+      width: 76px;
+      height: 76px;
+      border-radius: 18px;
+      border: 1px solid var(--border);
+      background: #101520;
+      object-fit: cover;
+      flex-shrink: 0;
+    }
+    h1 {
+      margin: 0 0 6px;
+      font-size: 2rem;
+      letter-spacing: -0.02em;
+    }
+    .subtitle {
+      margin: 0;
+      color: var(--muted);
+      font-size: 1rem;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 16px;
+      margin: 24px 0 32px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 20px;
+    }
+    .card h2 {
+      margin: 0 0 10px;
+      font-size: 1.05rem;
+      color: var(--text);
+    }
+    .card p {
+      margin: 0 0 10px;
+      color: var(--muted);
+      font-size: 0.95rem;
+    }
+    .card p:last-child { margin-bottom: 0; }
+    .links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-top: 8px;
+    }
+    a.button {
+      display: inline-block;
+      padding: 10px 16px;
+      border-radius: 10px;
+      text-decoration: none;
+      font-weight: 600;
+      font-size: 0.94rem;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+    }
+    a.button.primary {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: #b7d2ff;
+    }
+    a.button:hover { border-color: var(--accent); }
+    footer {
+      margin-top: 40px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 0.88rem;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    footer a { color: #9fc0ff; text-decoration: none; }
+    footer a:hover { text-decoration: underline; }
+    .badge {
+      display: inline-block;
+      font-size: 0.78rem;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      margin-bottom: 8px;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <img class="logo" src="./logo.png" alt="RewindBox logo">
+      <div>
+        <h1>RewindBox</h1>
+        <p class="subtitle">Open-source multi-console emulator for iOS &middot; Émulateur multi-consoles open-source pour iOS</p>
+      </div>
+    </header>
+
+    <div class="grid">
+      <section class="card">
+        <span class="badge">English</span>
+        <h2>Local-first emulation &amp; cloud backups</h2>
+        <p>RewindBox brings multiple classic and modern game console engines together in a single open-source iOS app (GPLv3-or-later).</p>
+        <p>With <strong>RewindBox Center</strong>, users can optionally back up and restore their own saves, save states, and settings directly to their own <strong>iCloud Drive</strong> or <strong>Google Drive</strong> (<code>drive.file</code> scope only). No developer server collects or stores user data.</p>
+      </section>
+
+      <section class="card">
+        <span class="badge">Français</span>
+        <h2>Émulation locale et sauvegardes Cloud</h2>
+        <p>RewindBox réunit plusieurs moteurs d'émulation dans une seule application iOS open-source (GPLv3 ou ultérieure).</p>
+        <p>Grâce à <strong>RewindBox Center</strong>, chaque utilisateur peut sauvegarder et restaurer ses propres sauvegardes, états rapides et réglages vers son propre <strong>iCloud Drive</strong> ou <strong>Google Drive</strong> (scope <code>drive.file</code> uniquement). Aucun serveur tiers ne collecte ni ne stocke vos données.</p>
+      </section>
+    </div>
+
+    <nav class="links" aria-label="RewindBox links">
+      <a class="button primary" href="./privacy/">Privacy Policy / Confidentialité</a>
+      <a class="button" href="./terms/">Terms of Service / Conditions</a>
+      <a class="button" href="https://github.com/TarbleFR/RewindBox">GitHub Repository &amp; Releases</a>
+      <a class="button" href="./cast/">Google Cast Receiver</a>
+    </nav>
+
+    <footer>
+      <span>RewindBox &middot; Open-source (GPLv3-or-later) &middot; TarbleFR</span>
+      <span>Contact: <a href="mailto:corentin.tarbles@gmail.com">corentin.tarbles@gmail.com</a></span>
+    </footer>
+  </main>
+</body>
+</html>
