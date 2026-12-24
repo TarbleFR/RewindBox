@@ -2,8 +2,8 @@
  "schema": 1,
  "status": "verified",
  "component": "rpcs3",
- "build": 987,
- "note": "RPCS3 Core 987 = Core 986 + Segment 25 (IPA 970 / Core 986 GTA V BLES01807) P0 crash fix + Cell CPU allocation & SPURS contention lot across 5 already-carried files (4 isolated commits 598d696..74a6dfa, 0 new files, 0 reused_modes files, 538 postimages, ABI 30/92 & PPU/SPU codegen unchanged, Vulkan default, FrameGen OFF): (1, commit 598d696) P0 fatal crash fix RSXThread.cpp:942 (ensure(!cond_render_ctrl.eval_pending()) in W22 on first cond_ready=1) \u2014 pass saved query_sync_tag to ZCULL_control::retire() before clearing writer.query in sync()/update() (RSXZCULL.{h,cpp}); (2, commit ca1654c) Fix IOSThermalGovernor955 Fair/Nominal p_cores catch-22 \u2014 CLPC duty-cycled p_cores down to 0.62-1.39 at 1.26 GHz in Fair, trapping gov_tier=0 throughout Seg 25 Bank (spu_qos_chg=0, RSX evicted 64-79% onto E-cores); remove p_cores gate in Fair and allow non_spu_cores alternate trigger in Nominal; (3, commit 567eabc) Multi-lane SPURS header PUTLLC (addr - spurs_addr <= 0x80) uses IOSSpursRelaxedStore under rsx::reservation_lock + rsrv_unique_lock + range_lock<128> without vm::writer_lock under policy 986; (4, commit 74a6dfa) Exact host-only JITCacheCompatibility.cmake alias for Cell/SPUThread.cpp 01ea79bd->b9bc0cfe preserving SPU codegen 477a3fa442d27917. Core 986 wins validated in Seg 25 (gpu_fence_wait_ms 14.8-21.6 -> 0.000-0.406 ms/f, vertex_ms 1.5-2.5 ms/f, Bank 20.01-22.18 FPS in Fair, wl_putllc -88%, wl_store128 -99.8%, zero cloth/skinning artifacts). Compilation & verification: rpcs3-metal-checks run 51466341295 (success, 944169 M4, 139 M5, 224 formats/samplers, 5 iOS MSL libs), Private IPA artifact protection run 51466341221 (success), MoltenVK dep 50765313663 (libMoltenVK.a d19d3a42, bridge b5b724c3), RPCS3 Core run 51466341352 (source ed90ef42a, job 159044111006, 10m24s, build-only; hostTests: not-run; passive_dlopen forbiddenReachability=False 3177 initializers / 923 symbols; 139/139 markers + policy 983 + policy 986; PROBE985 absent). non mesur\u00e9 sur iPhone.",
+ "build": 988,
+ "note": "RPCS3 Core 988 = Core 987 + Segment 26 (IPA 971 / Core 987 GTA V BLES01807, Metal 4 natif, thermal=fair) CPU/SPU/RSX & Metal 4 Snow 16x16 lot across 9 already-carried files (6 isolated commits f0092e6..474be47, 0 new files, 0 reused_modes files, 538 postimages, ABI 30/92 & PPU/SPU codegen unchanged, Vulkan default, FrameGen OFF): All 3 Core 987 wins validated in Seg 26 (0 crash over 8 min with 13+ cond_ready triggers; gov_tier=2 active with Bank 21.62 avg / 26.37 max FPS in Fair; spurs_relaxed=11k-19.4k:0:0 cutting wl_putllc -25%). (1, commit f0092e6) Generalize accurate multi-lane PUTLLC via IOSSpursRelaxedStore + range_lock<128> under policy 986 removing spurs_addr+0x80 restriction (42.1k-53.3k/5s remaining putllc_heavy in Seg 26); (2, commit 12f3bdb) Exact host-only JITCacheCompatibility.cmake alias for Cell/SPUThread.cpp ebc05d7d->b9bc0cfe preserving SPU codegen 477a3fa442d27917; (3, commit 59a157b) Replace std::this_thread::yield() with reservation_lock_yield() in RSXFIFO::idle_wait() to stop Darwin swtch_pri(0) priority depression on rsx__thread and raise grace_event_turns 16->48 / budget 22->64 us; (4, commit c4cbd86 + test fix 474be47) Metal 4 Snow 16x16 black (#000000) / neon-yellow (#FFFF00) fix (Clip 5 00:36-00:42): VS strict IEEE-754 safe math matching FS, clamp _mtl_sanitize_color [-512,512]->[-64,64] for FP16 blend headroom, skip rc0/rc1/hc0/hc1 condition codes in bitpack_tainted_outputs(), bump archive_format_version 7->8 (+ mtl_m5_unit_test version=8); (5, commit 9007592) Thread-local ARC cache for MTL4RenderPassDescriptor attachments clearing only active slots. Compilation & verification: rpcs3-metal-checks run 51495931016 (success, 944169 M4, 140 M5, 224 formats/samplers, 5 iOS MSL libs), Private IPA artifact protection run 51495931008 (success), MoltenVK dep 51493108829 (source 7532ca435, libMoltenVK.a d19d3a42, bridge f1d56c69), RPCS3 Core run 51495931379 (source c8578615e, job 159142719322, 8m56s, build-only; hostTests: not-run; passive_dlopen forbiddenReachability=False 3177 initializers / 923 symbols; 139/139 markers + policy 983 + policy 986; PROBE985 absent). non mesur\u00e9 sur iPhone.",
  "producer": {
   "workflow": ".github/workflows/rpcs3-core610.yml",
   "validationMode": "build-only",
@@ -19,13 +19,13 @@
     "Provision host build tools and compute compiler cache key",
     "Restore compiler objects of the same frozen recipe",
     "Restore eviction-proof object cache seed if Actions cache missed",
-    "Authenticate the Core 987 source closure and the native dependency",
+    "Authenticate the Core 988 source closure and the native dependency",
     "Preserve the authenticated preflight",
-    "Compile and link the actual iPhone Core 987",
-    "Verify the actual binary and write its Core 987 identity",
+    "Compile and link the actual iPhone Core 988",
+    "Verify the actual binary and write its Core 988 identity",
     "Preserve an unverified binary and actual inputs after metadata failure",
     "Record observed compiler-cache counters and compile duration",
-    "Upload the verified Core 987 without an application delivery",
+    "Upload the verified Core 988 without an application delivery",
     "Preserve compiler objects for the same recipe",
     "Pack eviction-proof object cache seed",
     "Upload eviction-proof object cache seed",
@@ -33,31 +33,31 @@
     "Post Checkout immutable candidate and retained source history",
     "Complete job"
    ],
-   "source": "ed90ef42a415b7e3633494d65c73766f71dedbf3",
-   "run": 51466341352,
+   "source": "c8578615ea6fff76a57dc2ce3aedc1f8d06a5289",
+   "run": 51495931379,
    "attempt": 1,
-   "job": 159044111006,
-   "artifact": 17718757619,
-   "name": "RPCS3Core-987-ed90ef42a415b7e3633494d65c73766f71dedbf3",
-   "bytes": 30764272,
-   "sha256": "1becbc5f2958ce56384eca46660b56d508c37067158c818ebc294e5b32ef37ad",
-   "expiresAt": "2027-01-22T23:55:02Z"
+   "job": 159142719322,
+   "artifact": 17732535470,
+   "name": "RPCS3Core-988-c8578615ea6fff76a57dc2ce3aedc1f8d06a5289",
+   "bytes": 30764870,
+   "sha256": "cb41b3927e0b718f6f22c651462bb94097526445a7abcf647d64a9849ea9a7b4",
+   "expiresAt": "2027-01-23T03:04:53Z"
   },
   "hostTests": {
    "mode": "not-run"
   }
  },
  "core": {
-  "type": "rpcs3-ios-core987",
-  "dylibBytes": 81530464,
-  "dylibSha256": "4a1549a5241722c1d3d284c695a38e05d3942c14df856c5a567d88eb476220d5",
-  "identitySha256": "bc154ec6a14f6671c92de7506e31a414140dfec9f2f2ba46f8cde551ed2c17f6",
+  "type": "rpcs3-ios-core988",
+  "dylibBytes": 81531256,
+  "dylibSha256": "3fe85fdef0cdbe9938a351bce73f15e112ef41e2b16e2aa37730c0ca7e331eda",
+  "identitySha256": "d1887fd0a7a424ab76dd823e595dfffcf0b9b55f41d91d2e581f3f94481a9e4c",
   "proofMember": "core610-proof.json",
-  "proofSha256": "7970ae996da046b5cf6137bdf2692fbb8cf0ac1a046cdf04e665e6be7ffeb2cf",
-  "payloadFingerprint": "f67e8e0b8edcbeb29b1f82de53e78cab442bfceb8a3fa6accdc94974644a6a75"
+  "proofSha256": "33f2d819ab3435a421581f2f34d0c9d65d928589e98c413500c51b599af89885",
+  "payloadFingerprint": "5ab73809fdcc05c8da466acd83a9bdc9eb192de930558291cc9305c51edd7f02"
  },
  "canonical": {
-  "patchSha256": "00872a5b84fc5138a847c8688becc6377d48a51d9229576914aace4e50cd6d09",
+  "patchSha256": "9d41f8d4dbfb5a8bf2632dc97fa540e3a54d1c59b11f9db46fd8dee1b9055723",
   "postimages": 538,
   "upstreamCommit": "22f1152783cef1f7e04af7b1c895173e28fd5b03"
  },
@@ -168,7 +168,7 @@
  },
  "host": {
   "path": "packages/rpcs3_internal_bridge/ios/Classes/Rpcs3InternalBridgePlugin.mm",
-  "sha256": "b5b724c31742f7cbf0bc194c1a11222501a64b9819ae319afad8f54e3f79977c"
+  "sha256": "f1d56c690514d7fc38f393f86295a9ed12334d97f6fdae1363883ca7fc715267"
  },
  "hostStore": {
   "path": "native/neoswap-storage/Store.cpp",
@@ -317,9 +317,9 @@
  ],
  "cachePath": "build/rpcs3-core-component",
  "replaces": {
-  "source": "6571b234fd7748032abdb610fcb9659bef17ebec",
-  "run": 51375763561,
-  "artifact": 17681841712,
-  "payloadFingerprint": "263510e3b5a875c22af59ff5eb8c1f16a5e965e322ce469af1dee60193d56d8c"
+  "source": "ed90ef42a415b7e3633494d65c73766f71dedbf3",
+  "run": 51466341352,
+  "artifact": 17718757619,
+  "payloadFingerprint": "f67e8e0b8edcbeb29b1f82de53e78cab442bfceb8a3fa6accdc94974644a6a75"
  }
 }
