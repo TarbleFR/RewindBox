@@ -209,10 +209,11 @@ private:
     bool mfxWasMetal4_ = false;
 
     // Opt-in iOS 26 MetalFX Frame Interpolation runtime handles & optical-flow ring
-    // kFiSnapCount=4 (160 ms @ 25 FPS / 80 ms @ 50 FPS) allows 1-frame ready-gated async
-    // presentation on presentQ4_ while q4_ renders the next frame with zero cross-queue stall.
-    static constexpr uint32_t kFiSnapCount = 4u;
-    static constexpr uint32_t kFiHalfCount = 5u;
+    // kFiSnapCount=5 (200 ms @ 25 FPS / 100 ms @ 50 FPS) keeps the previous full-res native anchor
+    // alive across ready-gated async presentation on presentQ4_ while q4_ renders the next frame.
+    // kFiHalfCount=2 suffices since PresentThread never samples fiHalfColor_.
+    static constexpr uint32_t kFiSnapCount = 5u;
+    static constexpr uint32_t kFiHalfCount = 2u;
     id vtProcessor_ = nil;
     id mfxInterpolator_ = nil;
     id<MTLFence> fiFence_ = nil;
@@ -222,21 +223,21 @@ private:
     id<MTLComputePipelineState> fiRefine4Pso_ = nil;
     id<MTLComputePipelineState> fiUpsamplePso_ = nil;
     id<MTLComputePipelineState> fiDepthPso_ = nil;
-    id<MTLTexture> fiHalfColor_[kFiHalfCount]   = { nil, nil, nil, nil, nil };
+    id<MTLTexture> fiHalfColor_[kFiHalfCount]   = {};
     id<MTLTexture> fiLuma4_[2]                  = { nil, nil };
     id<MTLTexture> fiLuma16_[2]                 = { nil, nil };
-    id<MTLTexture> fiCurrTex_[kFiSnapCount]     = { nil, nil, nil, nil };
-    id<MTLTexture> fiBloomTex_[kFiSnapCount]    = { nil, nil, nil, nil };
+    id<MTLTexture> fiCurrTex_[kFiSnapCount]     = {};
+    id<MTLTexture> fiBloomTex_[kFiSnapCount]    = {};
     id<MTLTexture> fiDepthTex_                  = nil;
-    id<MTLTexture> fiMotionTex_[kFiSnapCount]   = { nil, nil, nil, nil };
-    id<MTLTexture> fiConfTex_[kFiSnapCount]     = { nil, nil, nil, nil };
-    id<MTLTexture> fiMidTex_[kFiSnapCount]      = { nil, nil, nil, nil };
+    id<MTLTexture> fiMotionTex_[kFiSnapCount]   = {};
+    id<MTLTexture> fiConfTex_[kFiSnapCount]     = {};
+    id<MTLTexture> fiMidTex_[kFiSnapCount]      = {};
     id<MTLBuffer>  fiCoarseMvBuf_               = nil;
     id<MTLBuffer>  fiFineMvBuf_                 = nil;
     id<MTLBuffer>  fiBwdMvBuf_                  = nil;
     id<MTLBuffer>  fiFine4MvBuf_                = nil;
     id<MTLBuffer>  fiCutCounterBuf_             = nil;
-    id<MTLBuffer>  fiSceneCutBuf_[kFiSnapCount] = { nil, nil, nil, nil };
+    id<MTLBuffer>  fiSceneCutBuf_[kFiSnapCount] = {};
     uint32_t fiW_ = 0, fiH_ = 0;
     uint32_t fiMvW_ = 0, fiMvH_ = 0, fiInterpW_ = 0, fiInterpH_ = 0;
     uint32_t fiL16W_ = 0, fiL16H_ = 0;
@@ -250,6 +251,8 @@ private:
     uint32_t fiLastPrevHalfIdx_ = 0;
     uint32_t fiLastCurrHalfIdx_ = 0;
     uint32_t fiSnapCursor_ = 0;
+    uint32_t fiLastPublishedSnapIdx_ = 0;
+    bool fiHasPublishedCurr_ = false;
     uint32_t fiLastSyncSnapIdx_ = 0;
     bool fiHasPrev_ = false;
     bool fiResetNext_ = true;
@@ -303,8 +306,7 @@ private:
         MTLLoadAction loadAct = MTLLoadActionClear;
         bool hasBloom = false;
         PSXPostUniforms pu{};
-        id<MTLTexture> prevHalfTex = nil;
-        id<MTLTexture> currHalfTex = nil;
+        id<MTLTexture> prevNativeTex = nil;
         id<MTLTexture> midTex = nil;
         id<MTLTexture> currTex = nil;
         id<MTLTexture> motionTex = nil;

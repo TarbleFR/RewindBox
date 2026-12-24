@@ -42,7 +42,7 @@
 namespace BeetleMetal {
 
 static constexpr uint32_t kRuntimeInFlight     = 3u;
-static constexpr uint32_t kMaxFiSnapSlots      = 4u;
+static constexpr uint32_t kMaxFiSnapSlots      = 5u;
 static constexpr size_t   kUniformRingBytes    = 2u * 1024u * 1024u; // 2 MiB per slot (8192 x 256B uniforms)
 static constexpr size_t   kSyncUniformBytes    = 256u * 1024u;
 static constexpr size_t   kUniformAlign        = 256u;
@@ -285,8 +285,7 @@ public:
         activeSlot_ = slotIndex % kRuntimeInFlight;
         uniformCursor_ = 0;
         pendingDrawableCount_ = 0;
-        pendingMainWaitSnapIdx_ = -1;
-        pendingMainWaitConsumedVal_ = 0;
+        ClearPendingMainWaitFiSnaps();
         frameCbPhase_ = FrameCbPhase::Offscreen;
         frameHadAsyncCommit_ = false;
         m3MidCommitted_ = false;
@@ -465,31 +464,48 @@ public:
         return frameCmdOpen_;
     }
 
-    // Queue a GPU-to-GPU wait on q4_ before the next offscreen commit writes into FI snapshot `snapIdx`.
+    void ClearPendingMainWaitFiSnaps() {
+        for (uint32_t i = 0; i < kMaxPendingMainWaits; ++i) {
+            pendingMainWaitSnapIdx_[i] = -1;
+            pendingMainWaitConsumedVal_[i] = 0;
+        }
+        pendingMainWaitCount_ = 0;
+    }
+
+    // Queue a GPU-to-GPU wait on q4_ before the next offscreen commit writes into FI snapshot `snapIdx`
+    // (supports up to 2 waits so recycling `fiCurrTex_[i]` can wait on both slot `i` and slot `i+1`).
     void QueueMainWaitFiSnapConsumed(uint32_t snapIdx, uint64_t consumedVal) {
         if (!useMetal4_ || snapIdx >= kMaxFiSnapSlots) return;
-        pendingMainWaitSnapIdx_ = int(snapIdx);
-        pendingMainWaitConsumedVal_ = consumedVal;
+        for (uint32_t i = 0; i < pendingMainWaitCount_; ++i) {
+            if (pendingMainWaitSnapIdx_[i] == int(snapIdx)) {
+                pendingMainWaitConsumedVal_[i] = std::max(pendingMainWaitConsumedVal_[i], consumedVal);
+                return;
+            }
+        }
+        if (pendingMainWaitCount_ < kMaxPendingMainWaits) {
+            pendingMainWaitSnapIdx_[pendingMainWaitCount_] = int(snapIdx);
+            pendingMainWaitConsumedVal_[pendingMainWaitCount_] = consumedVal;
+            pendingMainWaitCount_++;
+        }
     }
 
     // Submit the open offscreen CB (containing raster + post + SMAA + Optical Flow + MetalFX FI)
-    // on q4_, preceded by any queued consumed-event wait and followed by signaling fiReadyEvent_
+    // on q4_, preceded by any queued consumed-event waits and followed by signaling fiReadyEvent_
     // so the dedicated 120 Hz CADisplayLink PresentThread can sample the snapshot asynchronously
     // without ever blocking the emulation thread in [CAMetalLayer nextDrawable].
     bool FlushOffscreenAndSignalFiReady(uint64_t& outReadyVal) {
         outReadyVal = 0;
         if (!useMetal4_ || !frameCmdOpen_ || !activeCb4_ || !q4_ || !fiReadyEvent_) {
-            pendingMainWaitSnapIdx_ = -1;
-            pendingMainWaitConsumedVal_ = 0;
+            ClearPendingMainWaitFiSnaps();
             return false;
         }
 #if BEETLE_HAVE_MTL4_SDK
         if (@available(iOS 26.0, *)) {
             const uint64_t readyVal = fiReadyEventVal_.fetch_add(1u, std::memory_order_acq_rel) + 1u;
-            const int waitSnap = pendingMainWaitSnapIdx_;
-            const uint64_t waitVal = pendingMainWaitConsumedVal_;
-            pendingMainWaitSnapIdx_ = -1;
-            pendingMainWaitConsumedVal_ = 0;
+            const uint32_t waitCount = pendingMainWaitCount_;
+            int waitSnap[kMaxPendingMainWaits] = { pendingMainWaitSnapIdx_[0], pendingMainWaitSnapIdx_[1] };
+            uint64_t waitVal[kMaxPendingMainWaits] = { pendingMainWaitConsumedVal_[0], pendingMainWaitConsumedVal_[1] };
+            ClearPendingMainWaitFiSnaps();
 
             const uint32_t s = activeSlot_;
             id<MTL4CommandBuffer> cb = (id<MTL4CommandBuffer>)activeCb4_;
@@ -552,7 +568,9 @@ public:
                 std::lock_guard<std::mutex> lk(commitMutex_);
                 CommitResidencyIfDirtyLocked();
                 id<MTL4CommandQueue> q = (id<MTL4CommandQueue>)q4_;
-                EmitMainWaitFiSnapConsumedLocked(q, waitSnap, waitVal);
+                for (uint32_t wi = 0; wi < waitCount; ++wi) {
+                    EmitMainWaitFiSnapConsumedLocked(q, waitSnap[wi], waitVal[wi]);
+                }
                 id<MTL4CommandBuffer> cbs[1] = { cb };
                 [q commit:cbs count:1 options:opts];
                 [q signalEvent:fiReadyEvent_ value:readyVal];
@@ -767,16 +785,15 @@ public:
         }
         frameCbPhase_ = willEmitMid ? FrameCbPhase::PresentMid : FrameCbPhase::PresentFinal;
         if (!frameCmdOpen_) {
-            pendingMainWaitSnapIdx_ = -1;
-            pendingMainWaitConsumedVal_ = 0;
+            ClearPendingMainWaitFiSnaps();
             return;
         }
 #if BEETLE_HAVE_MTL4_SDK
         if (@available(iOS 26.0, *)) {
-            const int waitSnap = pendingMainWaitSnapIdx_;
-            const uint64_t waitVal = pendingMainWaitConsumedVal_;
-            pendingMainWaitSnapIdx_ = -1;
-            pendingMainWaitConsumedVal_ = 0;
+            const uint32_t waitCount = pendingMainWaitCount_;
+            int waitSnap[kMaxPendingMainWaits] = { pendingMainWaitSnapIdx_[0], pendingMainWaitSnapIdx_[1] };
+            uint64_t waitVal[kMaxPendingMainWaits] = { pendingMainWaitConsumedVal_[0], pendingMainWaitConsumedVal_[1] };
+            ClearPendingMainWaitFiSnaps();
             const uint32_t s = activeSlot_;
             id<MTL4CommandBuffer> cb = (id<MTL4CommandBuffer>)activeCb4_;
             activeCb4_ = nil;
@@ -837,7 +854,9 @@ public:
                 std::lock_guard<std::mutex> lk(commitMutex_);
                 CommitResidencyIfDirtyLocked();
                 id<MTL4CommandQueue> q = (id<MTL4CommandQueue>)q4_;
-                EmitMainWaitFiSnapConsumedLocked(q, waitSnap, waitVal);
+                for (uint32_t wi = 0; wi < waitCount; ++wi) {
+                    EmitMainWaitFiSnapConsumedLocked(q, waitSnap[wi], waitVal[wi]);
+                }
                 id<MTL4CommandBuffer> cbs[1] = { cb };
                 [q commit:cbs count:1 options:opts];
             }
@@ -1056,14 +1075,16 @@ public:
                 }];
 
                 {
-                    const int waitSnap = pendingMainWaitSnapIdx_;
-                    const uint64_t waitVal = pendingMainWaitConsumedVal_;
-                    pendingMainWaitSnapIdx_ = -1;
-                    pendingMainWaitConsumedVal_ = 0;
+                    const uint32_t waitCount = pendingMainWaitCount_;
+                    int waitSnap[kMaxPendingMainWaits] = { pendingMainWaitSnapIdx_[0], pendingMainWaitSnapIdx_[1] };
+                    uint64_t waitVal[kMaxPendingMainWaits] = { pendingMainWaitConsumedVal_[0], pendingMainWaitConsumedVal_[1] };
+                    ClearPendingMainWaitFiSnaps();
                     std::lock_guard<std::mutex> lk(commitMutex_);
                     CommitResidencyIfDirtyLocked();
                     id<MTL4CommandQueue> q = (id<MTL4CommandQueue>)q4_;
-                    EmitMainWaitFiSnapConsumedLocked(q, waitSnap, waitVal);
+                    for (uint32_t wi = 0; wi < waitCount; ++wi) {
+                        EmitMainWaitFiSnapConsumedLocked(q, waitSnap[wi], waitVal[wi]);
+                    }
                     id<MTL4CommandBuffer> cbs[1] = { cb };
                     [q commit:cbs count:1 options:opts];
                 }
@@ -1225,14 +1246,16 @@ public:
                     }];
 
                     {
-                        const int waitSnap = pendingMainWaitSnapIdx_;
-                        const uint64_t waitVal = pendingMainWaitConsumedVal_;
-                        pendingMainWaitSnapIdx_ = -1;
-                        pendingMainWaitConsumedVal_ = 0;
+                        const uint32_t waitCount = pendingMainWaitCount_;
+                        int waitSnap[kMaxPendingMainWaits] = { pendingMainWaitSnapIdx_[0], pendingMainWaitSnapIdx_[1] };
+                        uint64_t waitVal[kMaxPendingMainWaits] = { pendingMainWaitConsumedVal_[0], pendingMainWaitConsumedVal_[1] };
+                        ClearPendingMainWaitFiSnaps();
                         std::lock_guard<std::mutex> lk(commitMutex_);
                         CommitResidencyIfDirtyLocked();
                         id<MTL4CommandQueue> q = (id<MTL4CommandQueue>)q4_;
-                        EmitMainWaitFiSnapConsumedLocked(q, waitSnap, waitVal);
+                        for (uint32_t wi = 0; wi < waitCount; ++wi) {
+                            EmitMainWaitFiSnapConsumedLocked(q, waitSnap[wi], waitVal[wi]);
+                        }
                         for (uint32_t i = 0; i < nDrawables; ++i) {
                             [q waitForDrawable:drawables[i]];
                         }
@@ -1331,8 +1354,7 @@ public:
     // Drain any open work & wait for all in-flight FIFO Metal 4 commits before teardown
     void WaitIdleSync() {
         WaitAsyncPresentIdle();
-        pendingMainWaitSnapIdx_ = -1;
-        pendingMainWaitConsumedVal_ = 0;
+        ClearPendingMainWaitFiSnaps();
         double dummyMs = 0.0;
         if (frameCmdOpen_) {
             CommitFrameSync(dummyMs);
@@ -3270,12 +3292,14 @@ private:
     std::atomic<uint64_t> bridgeEventVal_{0};
     id<MTLSharedEvent> fiReadyEvent_ = nil;
     std::atomic<uint64_t> fiReadyEventVal_{0};
-    id<MTLSharedEvent> fiConsumedEvent_[kMaxFiSnapSlots] = {nil, nil, nil, nil};
+    id<MTLSharedEvent> fiConsumedEvent_[kMaxFiSnapSlots] = {};
     std::atomic<uint64_t> fiConsumedEventVal_[kMaxFiSnapSlots];
     uint64_t lastWaitedFiReadyVal_ = 0;
     uint32_t asyncPresSlotCursor_ = 0;
-    int pendingMainWaitSnapIdx_ = -1;
-    uint64_t pendingMainWaitConsumedVal_ = 0;
+    static constexpr uint32_t kMaxPendingMainWaits = 2u;
+    int pendingMainWaitSnapIdx_[kMaxPendingMainWaits] = { -1, -1 };
+    uint64_t pendingMainWaitConsumedVal_[kMaxPendingMainWaits] = { 0, 0 };
+    uint32_t pendingMainWaitCount_ = 0;
     std::atomic<bool> asyncPresentHasInFlight_{false};
     std::atomic<uint32_t> asyncPresInFlight_{0};
     std::atomic<uint64_t> asyncPresGpuEmaUs_{0};
