@@ -257,13 +257,11 @@ public:
   const char* GetName() const override { return "Cached Interpreter"; }
   const CommonAsmRoutinesBase* GetAsmRoutines() override { return nullptr; }
 
-  // iCube: patch the relative link distance inside a LinkBlock trampoline. Called by
+  // iCube / RewindBox CIR+: patch a single 16-byte CIRStaticEdge slot ({cb, payload}). Called by
   // CachedInterpreterBlockCache::WriteLinkBlock through the upstream link/unlink machinery.
-  // exit_ptrs points at the AnyCallback slot of the LinkBlock callback (== LinkData::exitPtrs).
-  // rel is the byte distance from exit_ptrs to the target block's normalEntry, or 0 to unlink. The
-  // layout (a single trailing s32 rel field) is owned here so the block cache need not see the
-  // private operand struct.
-  static void PatchLinkBlockRel(u8* exit_ptrs, s32 rel);
+  // edge_ptr points directly at the CIRStaticEdge to patch (== LinkData::exitPtrs); dest_entry is
+  // the target block's normalEntry, or nullptr to unlink.
+  static void PatchStaticEdge(u8* edge_ptr, const u8* dest_entry);
   // iCube: dynamic-link inline cache (MAIN_CIR_DYN_LINKING). Every LinkBlock trampoline carries a
   // single-entry cache of the last DYNAMIC successor it fell through to (blr/bctr target, bcx
   // fallthrough). Entries are validated against a process-wide generation that the block cache
@@ -399,8 +397,7 @@ private:
   bool ExitIsLinkBlock(u32 link_target, bool dyn_linkable) const;
   static s32 LinkBlock(std::ostream& stream, const void* payload);
   // iCube: MAIN_CIR_BLOCK_LINKING_VALIDATE check shared by the static and dynamic link paths.
-  static void ValidateLinkTarget(const PowerPC::PowerPCState& ppc_state, const u8* callback_site,
-                                 s32 rel);
+  static void ValidateLinkTarget(const PowerPC::PowerPCState& ppc_state, const u8* target_entry);
   template <bool write_pc>
   static s32 Interpret(PowerPC::PowerPCState& ppc_state, const InterpretOperands& operands);
   template <bool write_pc>
@@ -442,6 +439,8 @@ private:
   // so every chain-capable handler compiles once (chained only) instead of <false>/<true> pairs.
   static s32 ChainBreak(PowerPC::PowerPCState& ppc_state, const void* payload);
   static s32 ChainBreakDisasm(std::ostream& stream, const void* payload);
+  // Cold adapter stored in a CIRStaticEdge when the target block starts with a NONCHAIN_TAG record.
+  static s32 ChainToNonChainEntry(PowerPC::PowerPCState& ppc_state, const void* target_entry);
   template <CIMemKind kind, bool indexed, bool update, bool checked>
   static s32 LoadStoreFast(PowerPC::PowerPCState& ppc_state, const void* payload);
   template <CIMemKind kind, bool checked>
@@ -461,17 +460,23 @@ private:
   // its successor record (exit records vs. the rest of the block) with a select too.
   struct CondBranchOperands;
   struct CondBranchLinkOperands;
+  struct CondBlrLinkOperands;
   template <u32 cr_bit, bool dec_ctr, bool to_lr, bool mid_block>
   static s32 BranchCond(PowerPC::PowerPCState& ppc_state, const void* payload);
   static s32 BranchCond(std::ostream& stream, const void* payload);
   static AnyCallback GetBranchCondCallback(u32 cr_bit, bool dec_ctr, bool to_lr, bool mid_block);
-  // RewindBox CIR+: block-ending conditional branch folded directly into a LinkBlock trampoline
-  // (one leaf tail-call instead of BranchCond -> LinkBlock).
-  template <u32 cr_bit, bool dec_ctr, bool to_lr>
+  // RewindBox CIR+: block-ending conditional branch folded directly into a dual-edge static link
+  // (edges[0] = fallthrough, edges[1] = taken) or conditional bclr (RAS on taken, static_edge on fallthrough).
+  template <u32 cr_bit, bool dec_ctr>
   static s32 BranchCondLink(PowerPC::PowerPCState& ppc_state, const void* payload);
   static s32 BranchCondLink(std::ostream& stream, const void* payload);
-  static AnyCallback GetBranchCondLinkCallback(u32 cr_bit, bool dec_ctr, bool to_lr);
+  static AnyCallback GetBranchCondLinkCallback(u32 cr_bit, bool dec_ctr);
   static std::vector<AnyCallback> GetBranchCondLinkCallbacks();
+  template <u32 cr_bit>
+  static s32 CondBlrLink(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 CondBlrLinkDisasm(std::ostream& stream, const void* payload);
+  static AnyCallback GetCondBlrLinkCallback(u32 cr_bit);
+  static std::vector<AnyCallback> GetCondBlrLinkCallbacks();
   // iCube: compare + conditional branch fused into ONE record (the most common instruction pair, and
   // otherwise two records and two dispatches). Written when a bc that qualifies for BranchCond
   // directly follows the compare micro-op that sets the CR field it tests: the compare record is
@@ -738,6 +743,17 @@ struct CachedInterpreter::EndBlockOperands<true> : CachedInterpreter::EndBlockOp
   JitBlock::ProfileData* profile_data;
 };
 
+// RewindBox CIR+: 16-byte pre-resolved static link edge patched directly by WriteLinkBlock
+// (PatchStaticEdge). Supports both direct chainable targets ({cb, entry+8}) and NONCHAIN_TAG
+// targets ({ChainToNonChainEntry, entry}) with one ARM64 LDP + BR, zero rel math, and zero
+// runtime NONCHAIN_TAG check.
+struct CIRStaticEdge
+{
+  s32 (*cb)(PowerPC::PowerPCState&, const void*);
+  const void* payload;
+};
+static_assert(sizeof(CIRStaticEdge) == 16 && sizeof(CIRStaticEdge) % 8 == 0);
+
 // RewindBox CIR+: direct-callable dynamic target slot shared by LinkBlockOperands (blr/bctr/bc
 // fallthrough/bl RAS back-fill) and BlMidPushRasOperands (mid-block followed bl).
 struct CIRDirectTarget
@@ -752,26 +768,22 @@ struct CIRDirectTarget
 static_assert(sizeof(CIRDirectTarget) == 32 && sizeof(CIRDirectTarget) % 8 == 0);
 
 // iCube / RewindBox CIR+: payload for the block-linking trampoline (MAIN_CIR_BLOCK_LINKING).
-// Hot static target fields (downcount, expected_pc, target_cb, target_payload, rel, lr_value)
-// sit in the first 32 bytes so ARM64 loads target_cb + target_payload with one LDP without a
-// dependent pointer chase through target's first record or NONCHAIN_TAG masking.
+// static_edge is patched directly by WriteLinkBlock -> PatchStaticEdge so ARM64 loads {cb, payload}
+// with one LDP without rel arithmetic or NONCHAIN_TAG masking.
 struct CachedInterpreter::LinkBlockOperands
 {
   u32 downcount;
   u32 expected_pc;
-  AnyCallback target_cb;
-  const void* target_payload;
-  s32 rel;
+  CIRStaticEdge static_edge;
   u32 lr_value;
+  u32 feature_flags;
   // Dynamic inline cache (also reused by linked bl as its RAS return target cache).
   CIRDirectTarget dyn;
   // Cold fields (instrumented / perfmon / profiler / validate only).
-  u32 feature_flags;
   u32 num_load_stores;
   u32 num_fp_inst;
   u32 entry_pc;
   u32 exit_kind;
-  u32 pad;
 };
 
 struct CachedInterpreter::BlMidPushRasOperands
@@ -889,32 +901,51 @@ struct CachedInterpreter::CmpBranchOperands
   u32 unused2;
 };
 
-// RewindBox CIR+: LinkBlockOperands MUST sit at offset 0 so PatchLinkBlockRel, WriteLinkBlock,
-// UnlinkBlock, DestroyBlock, and ExecuteOneBlock's s_dyn_fill_slot work identically to LinkBlock.
+// RewindBox CIR+: compact dual-edge conditional static branch records (edges[0] = fallthrough,
+// edges[1] = taken). Both edges are patched directly by WriteLinkBlock -> PatchStaticEdge so both
+// taken and fallthrough follow a branchless LDP + BR with zero dyn/generation/feature_flags traffic
+// and ~50% smaller tape records (48-56 B vs 104-112 B).
 struct CachedInterpreter::CondBranchLinkOperands
+{
+  CIRStaticEdge edges[2];
+  u32 downcount;
+  u32 taken_pc;
+  u32 fallthrough_pc;
+  u8 crfd;
+  u8 bo_val;
+  u16 pad;
+};
+
+// RewindBox CIR+: conditional bclr (taken -> RAS/dyn via LinkBlockOperands at offset 0;
+// not-taken -> link.static_edge linked directly to fallthrough_pc).
+struct CachedInterpreter::CondBlrLinkOperands
 {
   LinkBlockOperands link;
   u32 fallthrough_pc;
   u8 crfd;
   u8 bo_val;
-  u16 pad0;
-  u32 pad1;
+  u16 pad;
 };
 
 struct CachedInterpreter::CmpBranchLinkOperands
 {
-  LinkBlockOperands link;
+  CIRStaticEdge edges[2];
+  u32 downcount;
+  u32 taken_pc;
   u32 fallthrough_pc;
   u32 imm;
   u8 ra;
   u8 rb;
   u8 crfd;
   u8 bo_true;
+  u32 pad;
 };
 
 struct CachedInterpreter::AddiCmpBranchLinkOperands
 {
-  LinkBlockOperands link;
+  CIRStaticEdge edges[2];
+  u32 downcount;
+  u32 taken_pc;
   u32 fallthrough_pc;
   u32 add_imm;
   u32 cmp_imm;
@@ -938,10 +969,11 @@ struct CachedInterpreter::OpBlrLinkOperands
 
 struct CachedInterpreter::MtmsrLinkOperands
 {
-  LinkBlockOperands link;
+  CIRStaticEdge static_edge;
+  u32 downcount;
+  u32 next_pc;
   u32 current_pc;
   UGeckoInstruction inst;
-  u32 pad;
 };
 
 struct CachedInterpreter::ContinueIfNpcOperands

@@ -2808,13 +2808,25 @@ s32 CachedInterpreter::EndBlock(PowerPC::PowerPCState& ppc_state,
 // flags only change which per-INSTRUCTION callback is emitted; this changes only the block TERMINAL.
 // They never touch the same operand and ExecuteOneBlock dispatches LinkBlock through the unchanged
 // generic indirect tail, so the two features are orthogonal and may be enabled together.
+// RewindBox CIR+: recover a block's normalEntry from a patched CIRStaticEdge (used only on
+// LinkBlock's cold/instrumented/unchained path).
+static inline const u8* CIR_StaticEdgeEntry(const CIRStaticEdge& edge,
+                                            CIRAnyCallback nonchain_adapter)
+{
+  if (edge.cb == nullptr)
+    return nullptr;
+  if (edge.cb == nonchain_adapter)
+    return static_cast<const u8*>(edge.payload);
+  return static_cast<const u8*>(edge.payload) - sizeof(CIRAnyCallback);
+}
+
 template <bool instrumented, int edge, bool tail, int terminal>
 s32 CachedInterpreter::LinkBlock(PowerPC::PowerPCState& ppc_state, const void* payload)
 {
   const auto& operands = *static_cast<const LinkBlockOperands*>(payload);
-  // Fast uninstrumented chained path: pre-resolved {cb, payload} pairs eliminate rel arithmetic,
-  // dependent target slot loads, NONCHAIN_TAG checks, and global s_linked_hops RMW (emitter
-  // guarantees operands.downcount >= 1 on every uninstrumented LinkBlock).
+  // Fast uninstrumented chained path: pre-resolved CIRStaticEdge {cb, payload} eliminates rel
+  // arithmetic, dependent target slot loads, NONCHAIN_TAG checks, and global s_linked_hops RMW
+  // (emitter guarantees operands.downcount >= 1 on every uninstrumented LinkBlock).
   if constexpr (!instrumented && tail)
   {
     u32 next_pc;
@@ -2827,8 +2839,8 @@ s32 CachedInterpreter::LinkBlock(PowerPC::PowerPCState& ppc_state, const void* p
       if constexpr (terminal == 3)
       {
         LR(ppc_state) = operands.lr_value;
-        if (s_dyn_linking && operands.rel != 0 && operands.expected_pc != operands.lr_value)
-            [[likely]]
+        if (s_dyn_linking && operands.static_edge.cb != nullptr &&
+            operands.expected_pc != operands.lr_value) [[likely]]
         {
           CIRRasEntry& ras = s_ras[s_ras_sp & kCIRRasMask];
           ++s_ras_sp;
@@ -2872,13 +2884,15 @@ s32 CachedInterpreter::LinkBlock(PowerPC::PowerPCState& ppc_state, const void* p
 
     if constexpr (edge == 1)
     {
-      if (operands.target_cb != nullptr) [[likely]]
-        CI_MUSTTAIL return operands.target_cb(ppc_state, operands.target_payload);
+      if (operands.static_edge.cb != nullptr) [[likely]]
+        CI_MUSTTAIL return operands.static_edge.cb(ppc_state, operands.static_edge.payload);
+      ppc_state.npc = next_pc;
+      return 0;
     }
     else if constexpr (edge == 0)
     {
-      if (next_pc == operands.expected_pc && operands.target_cb != nullptr) [[likely]]
-        CI_MUSTTAIL return operands.target_cb(ppc_state, operands.target_payload);
+      if (next_pc == operands.expected_pc && operands.static_edge.cb != nullptr) [[likely]]
+        CI_MUSTTAIL return operands.static_edge.cb(ppc_state, operands.static_edge.payload);
     }
 
     const u32 cur_flags = static_cast<u32>(ppc_state.feature_flags);
@@ -2918,16 +2932,6 @@ s32 CachedInterpreter::LinkBlock(PowerPC::PowerPCState& ppc_state, const void* p
         s_ras_fill_flags = cur_flags;
       }
     }
-    // Handle rare non-chained static target before falling back to dynamic cache / dispatcher.
-    if constexpr (edge != 2)
-    {
-      if (operands.rel != 0 && (edge == 1 || next_pc == operands.expected_pc))
-      {
-        ppc_state.npc = next_pc;
-        const u8* const callback_site = static_cast<const u8*>(payload) - sizeof(AnyCallback);
-        return static_cast<s32>((callback_site + operands.rel) - s_chain_base);
-      }
-    }
     ppc_state.npc = next_pc;
     CI_MUSTTAIL return LinkBlockDynMiss(ppc_state, payload);
   }
@@ -2944,7 +2948,8 @@ s32 CachedInterpreter::LinkBlock(PowerPC::PowerPCState& ppc_state, const void* p
     if constexpr (terminal == 3)
     {
       LR(ppc_state) = operands.lr_value;
-      if (s_dyn_linking && operands.rel != 0 && operands.expected_pc != operands.lr_value) [[likely]]
+      if (s_dyn_linking && operands.static_edge.cb != nullptr &&
+          operands.expected_pc != operands.lr_value) [[likely]]
       {
         CIRRasEntry& ras = s_ras[s_ras_sp & kCIRRasMask];
         ++s_ras_sp;
@@ -2986,8 +2991,10 @@ s32 CachedInterpreter::LinkBlock(PowerPC::PowerPCState& ppc_state, const void* p
   if (ppc_state.downcount <= 0) [[unlikely]]
     return 0;
 
-  s32 rel = edge == 2 ? 0 : operands.rel;
-  if (edge == 2 || rel == 0 || (edge == 0 && ppc_state.pc != operands.expected_pc))
+  const u8* target = (edge == 2) ?
+                         nullptr :
+                         CIR_StaticEdgeEntry(operands.static_edge, AnyCallback{ChainToNonChainEntry});
+  if (edge == 2 || target == nullptr || (edge == 0 && ppc_state.pc != operands.expected_pc))
   {
     const u32 cur_flags = static_cast<u32>(ppc_state.feature_flags);
     CIRDirectTarget* ras_fill = nullptr;
@@ -3006,8 +3013,7 @@ s32 CachedInterpreter::LinkBlock(PowerPC::PowerPCState& ppc_state, const void* p
                                                                      kCIRDynKinds - 1];
           }
         }
-        const u8* const ras_entry = static_cast<const u8*>(ras_payload) - sizeof(AnyCallback);
-        rel = static_cast<s32>(ras_entry - callback_site);
+        target = static_cast<const u8*>(ras_payload) - sizeof(AnyCallback);
         goto cir_follow_link;
       }
     }
@@ -3052,7 +3058,7 @@ s32 CachedInterpreter::LinkBlock(PowerPC::PowerPCState& ppc_state, const void* p
                                                                        kCIRDynKinds - 1];
             }
           }
-          rel = static_cast<s32>(hit->entry - callback_site);
+          target = hit->entry;
           goto cir_follow_link;
         }
       }
@@ -3106,7 +3112,7 @@ s32 CachedInterpreter::LinkBlock(PowerPC::PowerPCState& ppc_state, const void* p
                                                                  kCIRDynKinds - 1];
       }
     }
-    rel = operands.dyn.rel;
+    target = callback_site + operands.dyn.rel;
   }
 
 cir_follow_link:
@@ -3114,13 +3120,12 @@ cir_follow_link:
   if constexpr (instrumented)
   {
     if (s_block_linking_validate && s_validate_instance) [[unlikely]]
-      ValidateLinkTarget(ppc_state, callback_site, rel);
+      ValidateLinkTarget(ppc_state, target);
   }
 
   if (++s_linked_hops >= CIR_MAX_LINKED_HOPS) [[unlikely]]
     return 0;
 
-  const u8* const target = callback_site + rel;
   std::uintptr_t slot;
   std::memcpy(&slot, target, sizeof(slot));
   if constexpr (tail)
@@ -3166,7 +3171,7 @@ bool CachedInterpreter::ExitIsLinkBlock(u32 link_target, bool dyn_linkable) cons
 }
 
 void CachedInterpreter::ValidateLinkTarget(const PowerPC::PowerPCState& ppc_state,
-                                           const u8* callback_site, s32 rel)
+                                           const u8* target_entry)
 {
   JitBlock* expected = s_validate_instance->m_block_cache.GetBlockFromStartAddress(
       ppc_state.pc, ppc_state.feature_flags);
@@ -3174,9 +3179,9 @@ void CachedInterpreter::ValidateLinkTarget(const PowerPC::PowerPCState& ppc_stat
              "CIR link: dispatcher would NOT have resolved a block at pc {:#010x}", ppc_state.pc);
   if (expected)
   {
-    ASSERT_MSG(DYNA_REC, expected->normalEntry == callback_site + rel,
-               "CIR link: stale/wrong rel at pc {:#010x} (rel={}, target entry {} != {})",
-               ppc_state.pc, rel, fmt::ptr(expected->normalEntry), fmt::ptr(callback_site + rel));
+    ASSERT_MSG(DYNA_REC, expected->normalEntry == target_entry,
+               "CIR link: stale/wrong target at pc {:#010x} (target entry {} != {})", ppc_state.pc,
+               fmt::ptr(expected->normalEntry), fmt::ptr(target_entry));
     ASSERT_MSG(DYNA_REC, expected->feature_flags == ppc_state.feature_flags,
                "CIR link: feature_flags divergence at pc {:#010x} (block {:#x} vs ctx {:#x})",
                ppc_state.pc, static_cast<u32>(expected->feature_flags),
@@ -3197,8 +3202,8 @@ void CachedInterpreter::BumpDynLinkGeneration()
 s32 CachedInterpreter::LinkBlock(std::ostream& stream, const void* payload)
 {
   const auto& operands = *static_cast<const LinkBlockOperands*>(payload);
-  fmt::print(stream, "LinkBlock(downcount={}, expected_pc={:#010x}, rel={})\n", operands.downcount,
-             operands.expected_pc, operands.rel);
+  fmt::print(stream, "LinkBlock(downcount={}, expected_pc={:#010x}, linked={})\n",
+             operands.downcount, operands.expected_pc, operands.static_edge.cb != nullptr);
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
@@ -3213,24 +3218,33 @@ s32 CachedInterpreter::ChainBreakDisasm(std::ostream& stream, const void* payloa
   return sizeof(AnyCallback);
 }
 
-void CachedInterpreter::PatchLinkBlockRel(u8* exit_ptrs, s32 rel)
+[[gnu::cold, gnu::noinline]] s32 CachedInterpreter::ChainToNonChainEntry(
+    PowerPC::PowerPCState& ppc_state, const void* target_entry)
 {
-  auto* operands = reinterpret_cast<LinkBlockOperands*>(exit_ptrs + sizeof(AnyCallback));
-  operands->rel = rel;
-  if (rel != 0)
+  return static_cast<s32>(static_cast<const u8*>(target_entry) - s_chain_base);
+}
+
+void CachedInterpreter::PatchStaticEdge(u8* edge_ptr, const u8* dest_entry)
+{
+  auto* const edge = reinterpret_cast<CIRStaticEdge*>(edge_ptr);
+  if (dest_entry == nullptr)
   {
-    const u8* const target = exit_ptrs + rel;
-    std::uintptr_t slot;
-    std::memcpy(&slot, target, sizeof(slot));
-    if ((slot & NONCHAIN_TAG) == 0)
-    {
-      operands->target_cb = reinterpret_cast<AnyCallback>(slot);
-      operands->target_payload = target + sizeof(AnyCallback);
-      return;
-    }
+    edge->cb = nullptr;
+    edge->payload = nullptr;
+    return;
   }
-  operands->target_cb = nullptr;
-  operands->target_payload = nullptr;
+  std::uintptr_t slot;
+  std::memcpy(&slot, dest_entry, sizeof(slot));
+  if ((slot & NONCHAIN_TAG) == 0)
+  {
+    edge->cb = reinterpret_cast<AnyCallback>(slot);
+    edge->payload = dest_entry + sizeof(AnyCallback);
+  }
+  else
+  {
+    edge->cb = AnyCallback{ChainToNonChainEntry};
+    edge->payload = dest_entry;
+  }
 }
 
 // iCube 2026-09-17: conditional branch terminal. Chibi-Robo (core 5, Time Profiler) spent 8.2 % of the
@@ -4459,39 +4473,31 @@ CachedInterpreter::AnyCallback CachedInterpreter::GetBranchCondCallback(u32 cr_b
   return 0;
 }
 
-// Shared tail for uninstrumented chained folded LinkBlock trampolines (CmpBranchLink,
-// BranchCondLink, MtmsrLink, AddiCmpBranchLink). Loads pre-resolved {cb, payload} with one LDP.
-#define CI_FOLLOW_LINKED_EXIT(LINK_REF, NEXT_PC, TRY_STATIC)                                       \
+// Shared branchless dual-edge tail for conditional static branches (BranchCondLink, CmpBranchLink,
+// AddiCmpBranchLink). Both edges[0] (fallthrough) and edges[1] (taken) are statically patched by
+// WriteLinkBlock -> PatchStaticEdge: zero conditional branch on `taken`, zero dyn/generation/flags
+// cache loads, and one ARM64 LDP + BR for both directions.
+#define CI_FOLLOW_COND_STATIC(OPS, TAKEN)                                                          \
   do                                                                                               \
   {                                                                                                \
-    ppc_state.pc = (NEXT_PC);                                                                      \
-    ppc_state.downcount -= (LINK_REF).downcount;                                                   \
+    const bool ci_taken = (TAKEN);                                                                 \
+    const u32 ci_next_pc = ci_taken ? (OPS).taken_pc : (OPS).fallthrough_pc;                       \
+    ppc_state.pc = ci_next_pc;                                                                     \
+    ppc_state.downcount -= (OPS).downcount;                                                        \
     if (ppc_state.downcount <= 0) [[unlikely]]                                                     \
     {                                                                                              \
-      ppc_state.npc = (NEXT_PC);                                                                   \
+      ppc_state.npc = ci_next_pc;                                                                  \
       return 0;                                                                                    \
     }                                                                                              \
-    if ((TRY_STATIC) && (LINK_REF).target_cb != nullptr) [[likely]]                                \
-    {                                                                                              \
-      CI_MUSTTAIL return (LINK_REF).target_cb(ppc_state, (LINK_REF).target_payload);               \
-    }                                                                                              \
-    if ((LINK_REF).dyn.cb != nullptr && (LINK_REF).dyn.pc == (NEXT_PC) &&                          \
-        (LINK_REF).dyn.generation == s_dyn_generation &&                                           \
-        (LINK_REF).dyn.flags == static_cast<u32>(ppc_state.feature_flags)) [[likely]]              \
-    {                                                                                              \
-      CI_MUSTTAIL return (LINK_REF).dyn.cb(ppc_state, (LINK_REF).dyn.payload);                     \
-    }                                                                                              \
-    ppc_state.npc = (NEXT_PC);                                                                     \
-    if ((TRY_STATIC) && (LINK_REF).rel != 0)                                                       \
-    {                                                                                              \
-      const u8* const ci_site = static_cast<const u8*>(payload) - sizeof(AnyCallback);             \
-      return static_cast<s32>((ci_site + (LINK_REF).rel) - s_chain_base);                          \
-    }                                                                                              \
-    CI_MUSTTAIL return LinkBlockDynMiss(ppc_state, payload);                                       \
+    const CIRStaticEdge& ci_edge = (OPS).edges[ci_taken ? 1 : 0];                                  \
+    if (ci_edge.cb != nullptr) [[likely]]                                                          \
+      CI_MUSTTAIL return ci_edge.cb(ppc_state, ci_edge.payload);                                   \
+    ppc_state.npc = ci_next_pc;                                                                    \
+    return 0;                                                                                      \
   } while (false)
 
-// Shared fast-return tail for blr-folded LinkBlock trampolines (BranchCondLink<to_lr>,
-// EpilogueBlrLink, OpBlrLink). Checks L1D RAS first, then per-site dyn, then LinkBlockDynMiss.
+// Shared fast-return tail for blr-folded LinkBlock trampolines (CondBlrLink, EpilogueBlrLink,
+// OpBlrLink). Checks L1D RAS first, then per-site dyn, then LinkBlockDynMiss.
 #define CI_FOLLOW_BLR_EXIT(LINK_REF, NEXT_PC)                                                      \
   do                                                                                               \
   {                                                                                                \
@@ -4534,11 +4540,12 @@ CachedInterpreter::AnyCallback CachedInterpreter::GetBranchCondCallback(u32 cr_b
     CI_MUSTTAIL return LinkBlockDynMiss(ppc_state, payload);                                       \
   } while (false)
 
-template <u32 cr_bit, bool dec_ctr, bool to_lr>
+template <u32 cr_bit, bool dec_ctr>
 s32 CachedInterpreter::BranchCondLink(PowerPC::PowerPCState& ppc_state, const void* payload)
 {
-  static_assert(offsetof(CondBranchLinkOperands, link) == 0);
-  static_assert(sizeof(CondBranchLinkOperands) % alignof(AnyCallback) == 0);
+  static_assert(offsetof(CondBranchLinkOperands, edges) == 0);
+  static_assert(sizeof(CondBranchLinkOperands) == 48 &&
+                sizeof(CondBranchLinkOperands) % alignof(AnyCallback) == 0);
   const auto& operands = *static_cast<const CondBranchLinkOperands*>(payload);
 
   bool taken;
@@ -4560,43 +4567,32 @@ s32 CachedInterpreter::BranchCondLink(PowerPC::PowerPCState& ppc_state, const vo
     taken = static_cast<u8>(bit) == operands.bo_val;
   }
 
-  const u32 destination = to_lr ? (LR(ppc_state) & ~u32{3}) : operands.link.expected_pc;
-  const u32 next_pc = taken ? destination : operands.fallthrough_pc;
-  if constexpr (to_lr)
-  {
-    if (taken)
-      CI_FOLLOW_BLR_EXIT(operands.link, next_pc);
-  }
-  CI_FOLLOW_LINKED_EXIT(operands.link, next_pc, (!to_lr && taken));
+  CI_FOLLOW_COND_STATIC(operands, taken);
 }
 
 s32 CachedInterpreter::BranchCondLink(std::ostream& stream, const void* payload)
 {
   const auto& operands = *static_cast<const CondBranchLinkOperands*>(payload);
   fmt::println(stream,
-               "BranchCondLink(downcount={}, expected_pc={:#010x}, fallthrough={:#010x}, rel={})",
-               operands.link.downcount, operands.link.expected_pc, operands.fallthrough_pc,
-               operands.link.rel);
+               "BranchCondLink(downcount={}, taken={:#010x} [{}], fall={:#010x} [{}])",
+               operands.downcount, operands.taken_pc, operands.edges[1].cb != nullptr,
+               operands.fallthrough_pc, operands.edges[0].cb != nullptr);
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
 CachedInterpreter::AnyCallback CachedInterpreter::GetBranchCondLinkCallback(u32 cr_bit,
-                                                                            bool dec_ctr,
-                                                                            bool to_lr)
+                                                                            bool dec_ctr)
 {
   if (dec_ctr)
-    return to_lr ? nullptr : AnyCallback{BranchCondLink<0, true, false>};
+    return AnyCallback{BranchCondLink<0, true>};
   switch (cr_bit & 3)
   {
   case 0:
-    return to_lr ? AnyCallback{BranchCondLink<0, false, true>} :
-                   AnyCallback{BranchCondLink<0, false, false>};
+    return AnyCallback{BranchCondLink<0, false>};
   case 1:
-    return to_lr ? AnyCallback{BranchCondLink<1, false, true>} :
-                   AnyCallback{BranchCondLink<1, false, false>};
+    return AnyCallback{BranchCondLink<1, false>};
   case 2:
-    return to_lr ? AnyCallback{BranchCondLink<2, false, true>} :
-                   AnyCallback{BranchCondLink<2, false, false>};
+    return AnyCallback{BranchCondLink<2, false>};
   default:
     return nullptr;
   }
@@ -4605,18 +4601,84 @@ CachedInterpreter::AnyCallback CachedInterpreter::GetBranchCondLinkCallback(u32 
 std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetBranchCondLinkCallbacks()
 {
   return {
-      AnyCallback{BranchCondLink<0, true, false>},  AnyCallback{BranchCondLink<0, false, false>},
-      AnyCallback{BranchCondLink<1, false, false>}, AnyCallback{BranchCondLink<2, false, false>},
-      AnyCallback{BranchCondLink<0, false, true>},  AnyCallback{BranchCondLink<1, false, true>},
-      AnyCallback{BranchCondLink<2, false, true>},
+      AnyCallback{BranchCondLink<0, true>},
+      AnyCallback{BranchCondLink<0, false>},
+      AnyCallback{BranchCondLink<1, false>},
+      AnyCallback{BranchCondLink<2, false>},
+  };
+}
+
+template <u32 cr_bit>
+s32 CachedInterpreter::CondBlrLink(PowerPC::PowerPCState& ppc_state, const void* payload)
+{
+  static_assert(offsetof(CondBlrLinkOperands, link) == 0);
+  static_assert(sizeof(CondBlrLinkOperands) % alignof(AnyCallback) == 0);
+  const auto& operands = *static_cast<const CondBlrLinkOperands*>(payload);
+  const u64 cr = ppc_state.cr.fields[operands.crfd];
+  bool bit;
+  if constexpr (cr_bit == 0)  // LT
+    bit = ((cr >> PowerPC::CR_EMU_LT_BIT) & 1) != 0;
+  else if constexpr (cr_bit == 1)  // GT
+    bit = static_cast<s64>(cr) > 0;
+  else  // EQ
+    bit = (cr & 0xFFFFFFFF) == 0;
+  if (static_cast<u8>(bit) == operands.bo_val)
+  {
+    const u32 next_pc = LR(ppc_state) & ~u32{3};
+    CI_FOLLOW_BLR_EXIT(operands.link, next_pc);
+  }
+  const u32 next_pc = operands.fallthrough_pc;
+  ppc_state.pc = next_pc;
+  ppc_state.downcount -= operands.link.downcount;
+  if (ppc_state.downcount <= 0) [[unlikely]]
+  {
+    ppc_state.npc = next_pc;
+    return 0;
+  }
+  if (operands.link.static_edge.cb != nullptr) [[likely]]
+    CI_MUSTTAIL return operands.link.static_edge.cb(ppc_state, operands.link.static_edge.payload);
+  ppc_state.npc = next_pc;
+  return 0;
+}
+
+s32 CachedInterpreter::CondBlrLinkDisasm(std::ostream& stream, const void* payload)
+{
+  const auto& operands = *static_cast<const CondBlrLinkOperands*>(payload);
+  fmt::println(stream, "CondBlrLink(downcount={}, fall={:#010x} [{}])", operands.link.downcount,
+               operands.fallthrough_pc, operands.link.static_edge.cb != nullptr);
+  return sizeof(AnyCallback) + sizeof(operands);
+}
+
+CachedInterpreter::AnyCallback CachedInterpreter::GetCondBlrLinkCallback(u32 cr_bit)
+{
+  switch (cr_bit & 3)
+  {
+  case 0:
+    return AnyCallback{CondBlrLink<0>};
+  case 1:
+    return AnyCallback{CondBlrLink<1>};
+  case 2:
+    return AnyCallback{CondBlrLink<2>};
+  default:
+    return nullptr;
+  }
+}
+
+std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetCondBlrLinkCallbacks()
+{
+  return {
+      AnyCallback{CondBlrLink<0>},
+      AnyCallback{CondBlrLink<1>},
+      AnyCallback{CondBlrLink<2>},
   };
 }
 
 template <int cmp, u32 cr_bit>
 s32 CachedInterpreter::CmpBranchLink(PowerPC::PowerPCState& ppc_state, const void* payload)
 {
-  static_assert(offsetof(CmpBranchLinkOperands, link) == 0);
-  static_assert(sizeof(CmpBranchLinkOperands) % alignof(AnyCallback) == 0);
+  static_assert(offsetof(CmpBranchLinkOperands, edges) == 0);
+  static_assert(sizeof(CmpBranchLinkOperands) == 56 &&
+                sizeof(CmpBranchLinkOperands) % alignof(AnyCallback) == 0);
   const auto& operands = *static_cast<const CmpBranchLinkOperands*>(payload);
 
   bool less;
@@ -4646,8 +4708,7 @@ s32 CachedInterpreter::CmpBranchLink(PowerPC::PowerPCState& ppc_state, const voi
   else
     bit = !less && !greater;
   const bool taken = static_cast<u8>(bit) == operands.bo_true;
-  const u32 next_pc = taken ? operands.link.expected_pc : operands.fallthrough_pc;
-  CI_FOLLOW_LINKED_EXIT(operands.link, next_pc, taken);
+  CI_FOLLOW_COND_STATIC(operands, taken);
 }
 
 s32 CachedInterpreter::CmpBranchLink(std::ostream& stream, const void* payload)
@@ -4655,10 +4716,11 @@ s32 CachedInterpreter::CmpBranchLink(std::ostream& stream, const void* payload)
   const auto& operands = *static_cast<const CmpBranchLinkOperands*>(payload);
   fmt::println(
       stream,
-      "CmpBranchLink(downcount={}, expected_pc={:#010x}, fallthrough={:#010x}, ra={}, rb={}, "
-      "crfd={}, imm={:#x}, rel={})",
-      operands.link.downcount, operands.link.expected_pc, operands.fallthrough_pc, operands.ra,
-      operands.rb, operands.crfd, operands.imm, operands.link.rel);
+      "CmpBranchLink(downcount={}, taken={:#010x} [{}], fall={:#010x} [{}], ra={}, rb={}, "
+      "crfd={}, imm={:#x})",
+      operands.downcount, operands.taken_pc, operands.edges[1].cb != nullptr,
+      operands.fallthrough_pc, operands.edges[0].cb != nullptr, operands.ra, operands.rb,
+      operands.crfd, operands.imm);
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
@@ -4704,12 +4766,13 @@ std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetCmpBranchLinkC
   };
 }
 
-// RewindBox CIR+: 3-op loop backedge super-record (addi/mr + cmpwi/cmplwi + bcc -> LinkBlock).
+// RewindBox CIR+: 3-op loop backedge super-record (addi/mr + cmpwi/cmplwi + bcc -> dual static edge).
 template <bool is_unsigned, u32 cr_bit>
 s32 CachedInterpreter::AddiCmpBranchLink(PowerPC::PowerPCState& ppc_state, const void* payload)
 {
-  static_assert(offsetof(AddiCmpBranchLinkOperands, link) == 0);
-  static_assert(sizeof(AddiCmpBranchLinkOperands) % alignof(AnyCallback) == 0);
+  static_assert(offsetof(AddiCmpBranchLinkOperands, edges) == 0);
+  static_assert(sizeof(AddiCmpBranchLinkOperands) == 56 &&
+                sizeof(AddiCmpBranchLinkOperands) % alignof(AnyCallback) == 0);
   const auto& ops = *static_cast<const AddiCmpBranchLinkOperands*>(payload);
   ppc_state.gpr[ops.add_rd] = ppc_state.gpr[ops.add_ra] + ops.add_imm;
   bool less;
@@ -4737,16 +4800,15 @@ s32 CachedInterpreter::AddiCmpBranchLink(PowerPC::PowerPCState& ppc_state, const
   else
     bit = !less && !greater;
   const bool taken = static_cast<u8>(bit) == ((ops.crfd_bo >> 3) & 1u);
-  const u32 next_pc = taken ? ops.link.expected_pc : ops.fallthrough_pc;
-  CI_FOLLOW_LINKED_EXIT(ops.link, next_pc, taken);
+  CI_FOLLOW_COND_STATIC(ops, taken);
 }
 
 s32 CachedInterpreter::AddiCmpBranchLinkDisasm(std::ostream& stream, const void* payload)
 {
   const auto& ops = *static_cast<const AddiCmpBranchLinkOperands*>(payload);
   fmt::println(stream,
-               "AddiCmpBranchLink(r{}=r{}+{:#x}; cmp r{},{:#x}; target={:#010x}, fall={:#010x})",
-               ops.add_rd, ops.add_ra, ops.add_imm, ops.cmp_ra, ops.cmp_imm, ops.link.expected_pc,
+               "AddiCmpBranchLink(r{}=r{}+{:#x}; cmp r{},{:#x}; taken={:#010x}, fall={:#010x})",
+               ops.add_rd, ops.add_ra, ops.add_imm, ops.cmp_ra, ops.cmp_imm, ops.taken_pc,
                ops.fallthrough_pc);
   return sizeof(AnyCallback) + sizeof(ops);
 }
@@ -4840,14 +4902,15 @@ s32 CachedInterpreter::MfmsrFast(PowerPC::PowerPCState& ppc_state, const void* p
   ppc_state.npc = operands.current_pc + 4;
   Interpreter::mtmsr(*s_interpreter, operands.inst);
   ppc_state.pc = ppc_state.npc;
-  ppc_state.downcount -= operands.link.downcount;
+  ppc_state.downcount -= operands.downcount;
   return 0;
 }
 
 s32 CachedInterpreter::MtmsrLink(PowerPC::PowerPCState& ppc_state, const void* payload)
 {
-  static_assert(offsetof(MtmsrLinkOperands, link) == 0);
-  static_assert(sizeof(MtmsrLinkOperands) % alignof(AnyCallback) == 0);
+  static_assert(offsetof(MtmsrLinkOperands, static_edge) == 0);
+  static_assert(sizeof(MtmsrLinkOperands) == 32 &&
+                sizeof(MtmsrLinkOperands) % alignof(AnyCallback) == 0);
   const auto& operands = *static_cast<const MtmsrLinkOperands*>(payload);
   const UReg_MSR old_msr{ppc_state.msr.Hex};
   const UReg_MSR new_msr{ppc_state.gpr[operands.inst.RS]};
@@ -4860,16 +4923,26 @@ s32 CachedInterpreter::MtmsrLink(PowerPC::PowerPCState& ppc_state, const void* p
     CI_MUSTTAIL return MtmsrCold(ppc_state, payload);
   }
   ppc_state.msr.Hex = new_msr.Hex;
-  const u32 next_pc = operands.link.expected_pc;
-  CI_FOLLOW_LINKED_EXIT(operands.link, next_pc, true);
+  const u32 next_pc = operands.next_pc;
+  ppc_state.pc = next_pc;
+  ppc_state.downcount -= operands.downcount;
+  if (ppc_state.downcount <= 0) [[unlikely]]
+  {
+    ppc_state.npc = next_pc;
+    return 0;
+  }
+  if (operands.static_edge.cb != nullptr) [[likely]]
+    CI_MUSTTAIL return operands.static_edge.cb(ppc_state, operands.static_edge.payload);
+  ppc_state.npc = next_pc;
+  return 0;
 }
 
 s32 CachedInterpreter::MtmsrLink(std::ostream& stream, const void* payload)
 {
   const auto& operands = *static_cast<const MtmsrLinkOperands*>(payload);
-  fmt::println(stream, "MtmsrLink(pc={:#010x}, inst={:#010x}, downcount={}, next={:#010x}, rel={})",
-               operands.current_pc, operands.inst.hex, operands.link.downcount,
-               operands.link.expected_pc, operands.link.rel);
+  fmt::println(stream, "MtmsrLink(pc={:#010x}, inst={:#010x}, downcount={}, next={:#010x} [{}])",
+               operands.current_pc, operands.inst.hex, operands.downcount, operands.next_pc,
+               operands.static_edge.cb != nullptr);
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
@@ -9019,11 +9092,9 @@ void CachedInterpreter::WriteEndBlock(u32 link_target, bool dyn_linkable, bool a
     return;
 
   // Record the exit so the upstream linker (FinalizeBlock(block_link) -> LinkBlock -> LinkBlockExits)
-  // resolves and patches it, and so DestroyBlock -> UnlinkBlock unpatches it on invalidation. One
-  // LinkData per block (single static target) — deliberately NOT the old two-slot-per-exit scheme
-  // that mismatched WriteLinkBlock's clear/set discrimination.
+  // patches operands.static_edge directly, and DestroyBlock -> UnlinkBlock clears it on invalidation.
   JitBlock::LinkData ld{};
-  ld.exitPtrs = callback_site;
+  ld.exitPtrs = callback_site + sizeof(AnyCallback) + offsetof(LinkBlockOperands, static_edge);
 #ifdef _M_ARM_64
   ld.exitFarcode = nullptr;
 #endif
@@ -11014,13 +11085,8 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                 prev_micro_record = nullptr;
                 last_micro_record = nullptr;
                 AddiCmpBranchLinkOperands add_cmp{};
-                add_cmp.link.downcount = js.downcountAmount;
-                add_cmp.link.expected_pc = op.branchTo;
-                add_cmp.link.feature_flags = static_cast<u32>(js.curBlock->feature_flags);
-                add_cmp.link.num_load_stores = js.numLoadStoreInst;
-                add_cmp.link.num_fp_inst = js.numFloatingPointInst;
-                add_cmp.link.entry_pc = js.blockStart;
-                add_cmp.link.exit_kind = 2;
+                add_cmp.downcount = js.downcountAmount;
+                add_cmp.taken_pc = op.branchTo;
                 add_cmp.fallthrough_pc = js.compilerPC + 4;
                 add_cmp.add_imm = prev_micro.imm;
                 add_cmp.cmp_imm = last_micro.imm;
@@ -11034,15 +11100,26 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                                sizeof(add_cmp), true);
                 if (!HasWriteFailed())
                 {
-                  JitBlock::LinkData ld{};
-                  ld.exitPtrs = callback_site;
+                  u8* const edges_base = callback_site + sizeof(AnyCallback);
+                  JitBlock::LinkData ld_fall{};
+                  ld_fall.exitPtrs = edges_base;
 #ifdef _M_ARM_64
-                  ld.exitFarcode = nullptr;
+                  ld_fall.exitFarcode = nullptr;
 #endif
-                  ld.exitAddress = op.branchTo;
-                  ld.linkStatus = false;
-                  ld.call = false;
-                  js.curBlock->linkData.push_back(ld);
+                  ld_fall.exitAddress = add_cmp.fallthrough_pc;
+                  ld_fall.linkStatus = false;
+                  ld_fall.call = false;
+                  js.curBlock->linkData.push_back(ld_fall);
+
+                  JitBlock::LinkData ld_taken{};
+                  ld_taken.exitPtrs = edges_base + sizeof(CIRStaticEdge);
+#ifdef _M_ARM_64
+                  ld_taken.exitFarcode = nullptr;
+#endif
+                  ld_taken.exitAddress = op.branchTo;
+                  ld_taken.linkStatus = false;
+                  ld_taken.call = false;
+                  js.curBlock->linkData.push_back(ld_taken);
                 }
                 folded_link_emitted = true;
               }
@@ -11054,13 +11131,8 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                 if (can_fold_link && cr_bit < 3 && op.branchTo != 0xFFFFFFFF)
                 {
                   CmpBranchLinkOperands fused_link{};
-                  fused_link.link.downcount = js.downcountAmount;
-                  fused_link.link.expected_pc = op.branchTo;
-                  fused_link.link.feature_flags = static_cast<u32>(js.curBlock->feature_flags);
-                  fused_link.link.num_load_stores = js.numLoadStoreInst;
-                  fused_link.link.num_fp_inst = js.numFloatingPointInst;
-                  fused_link.link.entry_pc = js.blockStart;
-                  fused_link.link.exit_kind = 2;
+                  fused_link.downcount = js.downcountAmount;
+                  fused_link.taken_pc = op.branchTo;
                   fused_link.fallthrough_pc = js.compilerPC + 4;
                   fused_link.imm = last_micro.imm;
                   fused_link.ra = last_micro.ra;
@@ -11072,15 +11144,26 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                                  sizeof(fused_link), true);
                   if (!HasWriteFailed())
                   {
-                    JitBlock::LinkData ld{};
-                    ld.exitPtrs = callback_site;
+                    u8* const edges_base = callback_site + sizeof(AnyCallback);
+                    JitBlock::LinkData ld_fall{};
+                    ld_fall.exitPtrs = edges_base;
 #ifdef _M_ARM_64
-                    ld.exitFarcode = nullptr;
+                    ld_fall.exitFarcode = nullptr;
 #endif
-                    ld.exitAddress = op.branchTo;
-                    ld.linkStatus = false;
-                    ld.call = false;
-                    js.curBlock->linkData.push_back(ld);
+                    ld_fall.exitAddress = fused_link.fallthrough_pc;
+                    ld_fall.linkStatus = false;
+                    ld_fall.call = false;
+                    js.curBlock->linkData.push_back(ld_fall);
+
+                    JitBlock::LinkData ld_taken{};
+                    ld_taken.exitPtrs = edges_base + sizeof(CIRStaticEdge);
+#ifdef _M_ARM_64
+                    ld_taken.exitFarcode = nullptr;
+#endif
+                    ld_taken.exitAddress = op.branchTo;
+                    ld_taken.linkStatus = false;
+                    ld_taken.call = false;
+                    js.curBlock->linkData.push_back(ld_taken);
                   }
                   folded_link_emitted = true;
                 }
@@ -11103,38 +11186,74 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                   (can_fold_link &&
                    (is_bclr ? (op.branchTo == 0xFFFFFFFF && s_dyn_linking && !bo_checks_ctr) :
                               op.branchTo != 0xFFFFFFFF)) ?
-                      GetBranchCondLinkCallback(cr_bit, bo_checks_ctr, is_bclr) :
+                      (is_bclr ? GetCondBlrLinkCallback(cr_bit) :
+                                 GetBranchCondLinkCallback(cr_bit, bo_checks_ctr)) :
                       nullptr;
               if (folded_bc != nullptr)
               {
-                const u32 link_target = is_bclr ? 0xFFFFFFFF : op.branchTo;
-                const u32 exit_kind = is_bclr ? 3u : 2u;
                 const u8 bo_val = bo_checks_ctr ? static_cast<u8>((op.inst.BO >> 1) & 1u) :
                                                   static_cast<u8>((op.inst.BO >> 3) & 1u);
-                CondBranchLinkOperands cond_link{};
-                cond_link.link.downcount = js.downcountAmount;
-                cond_link.link.expected_pc = link_target;
-                cond_link.link.feature_flags = static_cast<u32>(js.curBlock->feature_flags);
-                cond_link.link.num_load_stores = js.numLoadStoreInst;
-                cond_link.link.num_fp_inst = js.numFloatingPointInst;
-                cond_link.link.entry_pc = js.blockStart;
-                cond_link.link.exit_kind = exit_kind;
-                cond_link.fallthrough_pc = js.compilerPC + 4;
-                cond_link.crfd = static_cast<u8>(op.inst.BI >> 2);
-                cond_link.bo_val = bo_val;
                 u8* const callback_site = GetWritableCodePtr();
-                WriteChainable(folded_bc, &cond_link, sizeof(cond_link), true);
-                if (!is_bclr && !HasWriteFailed())
+                if (is_bclr)
                 {
-                  JitBlock::LinkData ld{};
-                  ld.exitPtrs = callback_site;
+                  CondBlrLinkOperands cond_blr{};
+                  cond_blr.link.downcount = js.downcountAmount;
+                  cond_blr.link.expected_pc = js.compilerPC + 4;
+                  cond_blr.link.feature_flags = static_cast<u32>(js.curBlock->feature_flags);
+                  cond_blr.link.num_load_stores = js.numLoadStoreInst;
+                  cond_blr.link.num_fp_inst = js.numFloatingPointInst;
+                  cond_blr.link.entry_pc = js.blockStart;
+                  cond_blr.link.exit_kind = 3;
+                  cond_blr.fallthrough_pc = js.compilerPC + 4;
+                  cond_blr.crfd = static_cast<u8>(op.inst.BI >> 2);
+                  cond_blr.bo_val = bo_val;
+                  WriteChainable(folded_bc, &cond_blr, sizeof(cond_blr), true);
+                  if (!HasWriteFailed())
+                  {
+                    JitBlock::LinkData ld_fall{};
+                    ld_fall.exitPtrs = callback_site + sizeof(AnyCallback) +
+                                       offsetof(LinkBlockOperands, static_edge);
 #ifdef _M_ARM_64
-                  ld.exitFarcode = nullptr;
+                    ld_fall.exitFarcode = nullptr;
 #endif
-                  ld.exitAddress = op.branchTo;
-                  ld.linkStatus = false;
-                  ld.call = false;
-                  js.curBlock->linkData.push_back(ld);
+                    ld_fall.exitAddress = cond_blr.fallthrough_pc;
+                    ld_fall.linkStatus = false;
+                    ld_fall.call = false;
+                    js.curBlock->linkData.push_back(ld_fall);
+                  }
+                }
+                else
+                {
+                  CondBranchLinkOperands cond_link{};
+                  cond_link.downcount = js.downcountAmount;
+                  cond_link.taken_pc = op.branchTo;
+                  cond_link.fallthrough_pc = js.compilerPC + 4;
+                  cond_link.crfd = static_cast<u8>(op.inst.BI >> 2);
+                  cond_link.bo_val = bo_val;
+                  WriteChainable(folded_bc, &cond_link, sizeof(cond_link), true);
+                  if (!HasWriteFailed())
+                  {
+                    u8* const edges_base = callback_site + sizeof(AnyCallback);
+                    JitBlock::LinkData ld_fall{};
+                    ld_fall.exitPtrs = edges_base;
+#ifdef _M_ARM_64
+                    ld_fall.exitFarcode = nullptr;
+#endif
+                    ld_fall.exitAddress = cond_link.fallthrough_pc;
+                    ld_fall.linkStatus = false;
+                    ld_fall.call = false;
+                    js.curBlock->linkData.push_back(ld_fall);
+
+                    JitBlock::LinkData ld_taken{};
+                    ld_taken.exitPtrs = edges_base + sizeof(CIRStaticEdge);
+#ifdef _M_ARM_64
+                    ld_taken.exitFarcode = nullptr;
+#endif
+                    ld_taken.exitAddress = op.branchTo;
+                    ld_taken.linkStatus = false;
+                    ld_taken.call = false;
+                    js.curBlock->linkData.push_back(ld_taken);
+                  }
                 }
                 folded_link_emitted = true;
               }
@@ -11208,13 +11327,8 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
             // or privilege fault falls back to Interpreter::mtmsr and returns to the dispatcher.
             const u32 link_target = js.compilerPC + 4;
             MtmsrLinkOperands mtmsr_link{};
-            mtmsr_link.link.downcount = js.downcountAmount;
-            mtmsr_link.link.expected_pc = link_target;
-            mtmsr_link.link.feature_flags = static_cast<u32>(js.curBlock->feature_flags);
-            mtmsr_link.link.num_load_stores = js.numLoadStoreInst;
-            mtmsr_link.link.num_fp_inst = js.numFloatingPointInst;
-            mtmsr_link.link.entry_pc = js.blockStart;
-            mtmsr_link.link.exit_kind = 5;
+            mtmsr_link.downcount = js.downcountAmount;
+            mtmsr_link.next_pc = link_target;
             mtmsr_link.current_pc = js.compilerPC;
             mtmsr_link.inst = op.inst;
             u8* const callback_site = GetWritableCodePtr();
@@ -11222,7 +11336,7 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
             if (!HasWriteFailed())
             {
               JitBlock::LinkData ld{};
-              ld.exitPtrs = callback_site;
+              ld.exitPtrs = callback_site + sizeof(AnyCallback);
 #ifdef _M_ARM_64
               ld.exitFarcode = nullptr;
 #endif

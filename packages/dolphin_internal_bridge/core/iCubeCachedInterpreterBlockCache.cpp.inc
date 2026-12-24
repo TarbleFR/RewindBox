@@ -37,28 +37,12 @@ void CachedInterpreterBlockCache::ClearRangesToFree()
 void CachedInterpreterBlockCache::WriteLinkBlock(const JitBlock::LinkData& source,
                                                  const JitBlock* dest)
 {
-  // iCube: block-linking patcher. source.exitPtrs points at a LinkBlock trampoline emitted by
-  // CachedInterpreter::WriteEndBlock (it is only ever populated for static-branch terminals; plain
-  // EndBlock exits push no LinkData, so we are never called for them).
-  //
-  // Called by the upstream JitBaseBlockCache machinery:
-  //   - LinkBlockExits (via FinalizeBlock(block_link) / LinkBlock) with dest != nullptr to PATCH a
-  //     resolved link. The destination is matched on effectiveAddress + feature_flags upstream
-  //     (GetBlockFromStartAddress), so dest already has the right context — no extra filtering here.
-  //   - UnlinkBlock / DestroyBlock with dest == nullptr to CLEAR the link (rel = 0) before the target
-  //     block's code memory is freed/poisoned. This is the path that prevents a stale rel from ever
-  //     pointing into reclaimed code: every block-freeing route (Clear, ErasePhysicalRange,
-  //     EraseSingleBlock) funnels through DestroyBlock -> UnlinkBlock -> WriteLinkBlock(.., nullptr).
-  if (!dest)
-  {
-    CachedInterpreter::PatchLinkBlockRel(source.exitPtrs, 0);
-    return;
-  }
-
-  // rel = distance (bytes) from the trampoline's AnyCallback slot to the target's callback stream.
-  // LinkBlock recovers the same callback_site (&operands - sizeof(AnyCallback) == source.exitPtrs).
-  const std::ptrdiff_t rel = dest->normalEntry - source.exitPtrs;
-  CachedInterpreter::PatchLinkBlockRel(source.exitPtrs, static_cast<s32>(rel));
+  // iCube / RewindBox CIR+: block-linking patcher. source.exitPtrs points directly at a 16-byte
+  // CIRStaticEdge slot (either LinkBlockOperands::static_edge or Cond*/Cmp*/AddiCmp::edges[0|1]).
+  // Every linkable exit registers one LinkData per static edge with its own distinct exitPtrs, so
+  // LinkBlockExits (dest != nullptr) and UnlinkBlock / DestroyBlock (dest == nullptr) symmetrically
+  // patch or clear each edge independently.
+  CachedInterpreter::PatchStaticEdge(source.exitPtrs, dest ? dest->normalEntry : nullptr);
 }
 
 void CachedInterpreterBlockCache::WriteDestroyBlock(const JitBlock& block)
