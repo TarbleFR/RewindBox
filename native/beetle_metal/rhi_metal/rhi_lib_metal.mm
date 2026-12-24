@@ -445,17 +445,24 @@ struct PsoFastSlot {
 // ============================================================================
 // GPU 4x Pre-Filtered Texture Atlas Cache (SABR / xBR / xBRZ)
 // Single 4096x5632 RGBA8Unorm Private texture (88 MiB, allocated only when active):
-//   - Tier 0 (y in [0..2048)):    128 slots of 256x256   (64x64 PS1 texel blocks at 4x)
-//   - Tier 1 (y in [2048..3584)):  24 slots of 512x512   (128x128 PS1 quadrants / 64-aligned straddlers at 4x)
-//   - Tier 2 (y in [3584..5632)):   8 slots of 1024x1024 (256x256 full PS1 TPages at 4x, e.g. 480i GT/Tekken 3)
+//   - Tier 0 (y in [0..1536)):     96 slots of 256x256   (64x64 PS1 texel blocks at 4x)
+//   - Tier 1 (y in [1536..2560)):  16 slots of 512x512   (128x128 PS1 quadrants / 64-aligned straddlers at 4x)
+//   - Tier 2 (y in [2560..5632)):  12 slots of 1024x1024 (256x256 full PS1 TPages at 4x, +50% capacity @ +0 MiB RAM)
 // Eliminates per-fragment xBRZ/xBR/SABR + CLUT indirection across 33.5M-78.6M pixels/frame.
 // ============================================================================
 
 static constexpr uint32_t kPreFilterAtlasW     = 4096u;
 static constexpr uint32_t kPreFilterAtlasH     = 5632u;
-static constexpr uint32_t kPreFilterSmallSlots = 128u;
-static constexpr uint32_t kPreFilterMedSlots   = 24u;
-static constexpr uint32_t kPreFilterLargeSlots = 8u;
+static constexpr uint32_t kPreFilterSmallSlots = 96u;
+static constexpr uint32_t kPreFilterMedSlots   = 16u;
+static constexpr uint32_t kPreFilterLargeSlots = 12u;
+static constexpr uint32_t kPreFilterMedY0      = (kPreFilterSmallSlots / 16u) * 256u;
+static constexpr uint32_t kPreFilterLargeY0    = kPreFilterMedY0 + (kPreFilterMedSlots / 8u) * 512u;
+static_assert((kPreFilterSmallSlots % 16u) == 0u, "Tier 0 rows must pack 16 slots per row");
+static_assert((kPreFilterMedSlots % 8u) == 0u, "Tier 1 rows must pack 8 slots per row");
+static_assert((kPreFilterLargeSlots % 4u) == 0u, "Tier 2 rows must pack 4 slots per row");
+static_assert(kPreFilterLargeY0 + (kPreFilterLargeSlots / 4u) * 1024u == kPreFilterAtlasH,
+              "PreFilter atlas height must match exact tier packing");
 static constexpr uint32_t kPreFilterTotalSlots = kPreFilterSmallSlots + kPreFilterMedSlots + kPreFilterLargeSlots;
 static constexpr uint32_t kPreFilterHashSize   = 512u; // Power-of-two open-addressing table (load <= 0.31)
 
@@ -4265,11 +4272,11 @@ static bool LookupOrQueuePreFilterAtlas(
         } else if (slotIdx < kPreFilterSmallSlots + kPreFilterMedSlots) {
             const uint32_t ms = slotIdx - kPreFilterSmallSlots;
             ax = (ms & 7u) * 512u;
-            ay = 2048u + (ms >> 3) * 512u;
+            ay = kPreFilterMedY0 + (ms >> 3) * 512u;
         } else {
             const uint32_t ls = slotIdx - (kPreFilterSmallSlots + kPreFilterMedSlots);
             ax = (ls & 3u) * 1024u;
-            ay = 3584u + (ls >> 2) * 1024u;
+            ay = kPreFilterLargeY0 + (ls >> 2) * 1024u;
         }
     };
 
