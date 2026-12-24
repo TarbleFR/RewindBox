@@ -238,6 +238,7 @@ from adapt_short_cache_duplicate_key_fix import BASELINE as SHORT_CACHE_DUPLICAT
 from adapt_memory_pressure_backoff import BASELINE as MEMORY_PRESSURE_BACKOFF  # noqa: E402
 from adapt_metal_separate_stage_bindings_and_alloc_trims import BASELINE as METAL_SEPARATE_STAGE_BINDINGS  # noqa: E402
 from adapt_ram_consolidation_gc_and_teardown import BASELINE as RAM_CONSOLIDATION_GC_AND_TEARDOWN  # noqa: E402
+from adapt_memory_budget_cache_and_array_lru import BASELINE as MEMORY_BUDGET_CACHE_AND_ARRAY_LRU  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -809,7 +810,9 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # Segments 59-62 Metal binding separation & pool slab trim (adapt_metal_separate_stage_bindings_and_alloc_trims).
            set(METAL_SEPARATE_STAGE_BINDINGS) |
            # Post-IPA 965 RAM consolidation (adapt_ram_consolidation_gc_and_teardown).
-           set(RAM_CONSOLIDATION_GC_AND_TEARDOWN))
+           set(RAM_CONSOLIDATION_GC_AND_TEARDOWN) |
+           # Segment 68 Viaduc sysctlbyname cache & array LRU (adapt_memory_budget_cache_and_array_lru).
+           set(MEMORY_BUDGET_CACHE_AND_ARRAY_LRU))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -1214,7 +1217,8 @@ if not args.helpers_only:
     # HorizonStatic.cs and PrepoService.cs (adapt_unified_demote_unmap_inline_spirv_prepo_and_flat_hashtable) (214);
     # TextureBuffer.cs and SyncMap.cs (adapt_set2_array_persist_pool_stability_lazy_rebind_and_syncmap) (216).
     # LightningJit ARM64 quasi-native Option 1 (adapt_lightningjit_arm64_quasinative) (+17 files -> 233).
-    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 233 and
+    # HostMemoryBudget.cs (adapt_memory_budget_cache_and_array_lru) (+1 file -> 234).
+    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 234 and
           set(frozen["productionAdditions"]) == {C768_ONLINE_ADDITION, C770_RUNTIME_YIELD_ADDITION, 'src/Ryujinx.Horizon/EmbeddedDeliveryCache.cs', 'src/Ryujinx.HLE/EmbeddedCheatReport.cs',
               'src/Ryujinx.Library/EmbeddedNsz.cs', 'src/Ryujinx.Graphics.Gpu/EmbeddedShaderMetadataReader.cs',
               'src/Ryujinx.Library/Metal/MetalBuffer.cs', 'src/Ryujinx.Library/Metal/MetalCapabilities.cs',
@@ -1709,6 +1713,8 @@ if not args.helpers_only:
                                                      'build-utils/melonx/adapt_metal_separate_stage_bindings_and_alloc_trims.py',
                                                      # Post-IPA 965 RAM consolidation (adapt_ram_consolidation_gc_and_teardown).
                                                      'build-utils/melonx/adapt_ram_consolidation_gc_and_teardown.py',
+                                                     # Segment 68 Viaduc sysctlbyname cache & array LRU (adapt_memory_budget_cache_and_array_lru).
+                                                     'build-utils/melonx/adapt_memory_budget_cache_and_array_lru.py',
                                                      'native/melonx_metal/managed/MetalBuffer.cs',
                                                      'native/melonx_metal/managed/MetalCapabilities.cs',
                                                      'native/melonx_metal/managed/MetalCounterEvent.cs',
@@ -1930,8 +1936,9 @@ if not args.helpers_only:
     # + adapt_short_cache_duplicate_key_fix (AutoDeleteCache.cs already a member)
     # + adapt_memory_pressure_backoff (GpuContext.cs already a member)
     # + adapt_metal_separate_stage_bindings_and_alloc_trims (all 5 files already members)
-    # + adapt_ram_consolidation_gc_and_teardown (all 5 files already members) join them (396, 317).
-    check(len(frozen['preparationInputs']) == 396 and len(frozen['preparedMembers']) == 317, 'Wrong final composition')
+    # + adapt_ram_consolidation_gc_and_teardown (all 5 files already members)
+    # + adapt_memory_budget_cache_and_array_lru (both files already members) join them (397, 317).
+    check(len(frozen['preparationInputs']) == 397 and len(frozen['preparedMembers']) == 317, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
@@ -2116,6 +2123,7 @@ if not args.helpers_only:
           gate['donor-kernel-zero']['assertions'].get('kernel') == 'double',
           'The donated memory change is not bound by its gate')
     OUTSIDE_GPU.add('src/Ryujinx.Cpu/PrivateMemoryAllocator.cs')
+    OUTSIDE_GPU.add('src/Ryujinx.Memory/HostMemoryBudget.cs')
     OUTSIDE_GPU |= set(LIGHTNINGJIT_OPT1) - {'src/Ryujinx.Cpu/LightningJit/Translator.cs', 'src/Ryujinx.Cpu/LightningJit/Cache/DualMappedNoWxCache.cs'}
     check(CHANGES - OUTSIDE_GPU <= set(gate['fragmented-reads']['requiredPostimages']) and
           # Library.cs and the two HLE files (Core 647) are outside the GPU/Vulkan closure; their own gates bind them.

@@ -345,6 +345,7 @@ from adapt_short_cache_duplicate_key_fix import apply as adapt_short_cache_dupli
 from adapt_memory_pressure_backoff import apply as adapt_memory_pressure_backoff
 from adapt_metal_separate_stage_bindings_and_alloc_trims import apply as adapt_metal_separate_stage_bindings_and_alloc_trims
 from adapt_ram_consolidation_gc_and_teardown import apply as adapt_ram_consolidation_gc_and_teardown
+from adapt_memory_budget_cache_and_array_lru import apply as adapt_memory_budget_cache_and_array_lru
 
 
 def replace_once(path, old, new):
@@ -997,6 +998,7 @@ def main():
     adapted += adapt_memory_pressure_backoff(source)
     adapted += adapt_metal_separate_stage_bindings_and_alloc_trims(source)
     adapted += adapt_ram_consolidation_gc_and_teardown(source)
+    adapted += adapt_memory_budget_cache_and_array_lru(source)
     inputs['build-utils/melonx/prepare_embedded.py'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     adapter = Path(__file__).with_name('adapt_session.py')
     inputs['build-utils/melonx/adapt_session.py'] = hashlib.sha256(adapter.read_bytes()).hexdigest()
@@ -1213,7 +1215,8 @@ def main():
                  'adapt_short_cache_duplicate_key_fix.py',
                  'adapt_memory_pressure_backoff.py',
                  'adapt_metal_separate_stage_bindings_and_alloc_trims.py',
-                 'adapt_ram_consolidation_gc_and_teardown.py']:
+                 'adapt_ram_consolidation_gc_and_teardown.py',
+                 'adapt_memory_budget_cache_and_array_lru.py']:
         adapter = Path(__file__).with_name(name)
         inputs['build-utils/melonx/' + name] = hashlib.sha256(adapter.read_bytes()).hexdigest()
     output = root / 'dist/melonx'
