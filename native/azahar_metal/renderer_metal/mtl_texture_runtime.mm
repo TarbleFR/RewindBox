@@ -2749,16 +2749,7 @@ id<MTLTexture> Surface::CopyImageView() noexcept {
     u32 cy = 0u;
     u32 cw = tex_w;
     u32 ch = tex_h;
-    if (full_copy) {
-        if (!has_upper_pad_write && !IsCustom() && texture_type == TextureType::Texture2D &&
-            levels == 1u) {
-            if (width == 256u && height == 512u) {
-                ch = std::min<u32>(tex_h, 400u * res_scale);
-            } else if (width == 128u && height == 256u) {
-                ch = std::min<u32>(tex_h, 200u * res_scale);
-            }
-        }
-    } else {
+    if (!full_copy) {
         cx = std::min(copy_dirty_x0, tex_w);
         cy = std::min(copy_dirty_y0, tex_h);
         const u32 cx1 = std::min(copy_dirty_x1, tex_w);
@@ -2954,7 +2945,6 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
                 }
             }
             if (uniform) {
-                has_upper_pad_write = false;
                 VideoCore::ClearValue cv{};
                 cv.depth = static_cast<f32>(first >> 8) / 16777215.0f;
                 cv.stencil = static_cast<u8>(first & 0xFFu);
@@ -2969,43 +2959,31 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
             const u8* ptr = staging.mapped.data();
             u32 first = 0;
             std::memcpy(&first, ptr, 4);
-            bool uniform = true;
-            for (u64 i = 1; i < px_count; ++i) {
-                u32 v = 0;
-                std::memcpy(&v, ptr + i * 4ULL, 4);
-                if (v != first) {
-                    uniform = false;
-                    break;
+            if (first == 0x00000000u || first == 0xFF000000u) {
+                bool uniform = true;
+                for (u64 i = 1; i < px_count; ++i) {
+                    u32 v = 0;
+                    std::memcpy(&v, ptr + i * 4ULL, 4);
+                    if (v != first) {
+                        uniform = false;
+                        break;
+                    }
                 }
-            }
-            if (uniform) {
-                has_upper_pad_write = false;
-                VideoCore::ClearValue cv{};
-                const f32 r = static_cast<f32>(first & 0xFFu) / 255.0f;
-                const f32 g = static_cast<f32>((first >> 8u) & 0xFFu) / 255.0f;
-                const f32 b = static_cast<f32>((first >> 16u) & 0xFFu) / 255.0f;
-                const f32 a =
-                    (pixel_format == PixelFormat::RGB565 || pixel_format == PixelFormat::RGB8)
-                        ? 1.0f
-                        : (static_cast<f32>((first >> 24u) & 0xFFu) / 255.0f);
-                cv.color = {r, g, b, a};
-                SetPendingClear(cv);
-                return;
+                if (uniform) {
+                    VideoCore::ClearValue cv{};
+                    const f32 alpha =
+                        (pixel_format == PixelFormat::RGB565 || pixel_format == PixelFormat::RGB8)
+                            ? 1.0f
+                            : ((first == 0xFF000000u) ? 1.0f : 0.0f);
+                    cv.color = {0.0f, 0.0f, 0.0f, alpha};
+                    SetPendingClear(cv);
+                    return;
+                }
             }
         }
     }
     if (upload.texture_level == 0) {
-        if (full_level0_upload && res_scale > 1 && !IsCustom() &&
-            ((width == 256u && height == 512u) || (width == 128u && height == 256u))) {
-            // Upscaled PoT-padded framebuffer initialized from raw guest VRAM: rows [400..512)
-            // / [200..256) hold either zeroed padding or an adjacent packed VRAM allocation
-            // (e.g. RE:R depth buffer 0x1847D400 packed immediately at row 400 of 0x18419400),
-            // not active rendered target content. Real GPU writes above y=400/200 still latch
-            // has_upper_pad_write via Draw(), ClearTexture(), BlitTextures(), and CopyTextures().
-            has_upper_pad_write = false;
-        } else {
-            NoteWriteRect(rect.top, false);
-        }
+        NoteWriteRect(rect.top, false);
     }
     if (res_scale == 1) {
         EnsureMaterialized();
