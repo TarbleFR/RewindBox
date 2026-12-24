@@ -460,6 +460,7 @@ private:
   // its successor record (exit records vs. the rest of the block) with a select too.
   struct CondBranchOperands;
   struct CondBranchLinkOperands;
+  struct CondBranchMidLinkOperands;
   struct CondBlrLinkOperands;
   template <u32 cr_bit, bool dec_ctr, bool to_lr, bool mid_block>
   static s32 BranchCond(PowerPC::PowerPCState& ppc_state, const void* payload);
@@ -472,6 +473,11 @@ private:
   static s32 BranchCondLink(std::ostream& stream, const void* payload);
   static AnyCallback GetBranchCondLinkCallback(u32 cr_bit, bool dec_ctr);
   static std::vector<AnyCallback> GetBranchCondLinkCallbacks();
+  template <u32 cr_bit, bool dec_ctr>
+  static s32 BranchCondMidLink(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 BranchCondMidLinkDisasm(std::ostream& stream, const void* payload);
+  static AnyCallback GetBranchCondMidLinkCallback(u32 cr_bit, bool dec_ctr);
+  static std::vector<AnyCallback> GetBranchCondMidLinkCallbacks();
   template <u32 cr_bit>
   static s32 CondBlrLink(PowerPC::PowerPCState& ppc_state, const void* payload);
   static s32 CondBlrLinkDisasm(std::ostream& stream, const void* payload);
@@ -485,6 +491,7 @@ private:
   // cmp: 0 = cmp, 1 = cmpl, 2 = cmpi, 3 = cmpli.
   struct CmpBranchOperands;
   struct CmpBranchLinkOperands;
+  struct CmpBranchMidLinkOperands;
   struct AddiCmpBranchLinkOperands;
   struct EpilogueBlrLinkOperands;
   struct OpBlrLinkOperands;
@@ -497,6 +504,11 @@ private:
   static s32 CmpBranchLink(std::ostream& stream, const void* payload);
   static AnyCallback GetCmpBranchLinkCallback(int cmp, u32 cr_bit);
   static std::vector<AnyCallback> GetCmpBranchLinkCallbacks();
+  template <int cmp, u32 cr_bit>
+  static s32 CmpBranchMidLink(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 CmpBranchMidLinkDisasm(std::ostream& stream, const void* payload);
+  static AnyCallback GetCmpBranchMidLinkCallback(int cmp, u32 cr_bit);
+  static std::vector<AnyCallback> GetCmpBranchMidLinkCallbacks();
   template <bool is_unsigned, u32 cr_bit>
   static s32 AddiCmpBranchLink(PowerPC::PowerPCState& ppc_state, const void* payload);
   static s32 AddiCmpBranchLinkDisasm(std::ostream& stream, const void* payload);
@@ -903,8 +915,8 @@ struct CachedInterpreter::CmpBranchOperands
 
 // RewindBox CIR+: compact dual-edge conditional static branch records (edges[0] = fallthrough,
 // edges[1] = taken). Both edges are patched directly by WriteLinkBlock -> PatchStaticEdge so both
-// taken and fallthrough follow a branchless LDP + BR with zero dyn/generation/feature_flags traffic
-// and ~50% smaller tape records (48-56 B vs 104-112 B).
+// taken and fallthrough avoid dyn/generation/feature_flags traffic with ~50% smaller tape records
+// (48-56 B vs 104-112 B) while keeping separate taken/fallthrough BR sites for ITTAGE prediction.
 struct CachedInterpreter::CondBranchLinkOperands
 {
   CIRStaticEdge edges[2];
@@ -914,6 +926,20 @@ struct CachedInterpreter::CondBranchLinkOperands
   u8 crfd;
   u8 bo_val;
   u16 pad;
+};
+
+// RewindBox CIR+: mid-block conditional static branch folded directly with its taken LinkBlock
+// exit (40 B record total vs 136 B CmpBranch/CondBranch + LinkBlock; not-taken falls straight into
+// the linear continuation record via CI_CHAIN_EXIT with zero skip/tag check).
+struct CachedInterpreter::CondBranchMidLinkOperands
+{
+  CIRStaticEdge taken_edge;
+  u32 downcount;
+  u32 taken_pc;
+  u8 crfd;
+  u8 bo_val;
+  u16 pad0;
+  u32 pad1;
 };
 
 // RewindBox CIR+: conditional bclr (taken -> RAS/dyn via LinkBlockOperands at offset 0;
@@ -939,6 +965,18 @@ struct CachedInterpreter::CmpBranchLinkOperands
   u8 crfd;
   u8 bo_true;
   u32 pad;
+};
+
+struct CachedInterpreter::CmpBranchMidLinkOperands
+{
+  CIRStaticEdge taken_edge;
+  u32 downcount;
+  u32 taken_pc;
+  u32 imm;
+  u8 ra;
+  u8 rb;
+  u8 crfd;
+  u8 bo_true;
 };
 
 struct CachedInterpreter::AddiCmpBranchLinkOperands
