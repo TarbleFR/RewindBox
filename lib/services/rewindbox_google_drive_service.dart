@@ -96,11 +96,12 @@ class _GoogleTokens {
 abstract final class RewindBoxGoogleDriveService {
   static final _log = LoggerService.instance;
 
-  /// Optional built-in Google Cloud OAuth iOS Client ID injected via
-  /// `--dart-define=REWINDBOX_GOOGLE_DRIVE_CLIENT_ID=<id>.apps.googleusercontent.com`.
+  /// Built-in public Google Cloud OAuth iOS Client ID (can still be overridden
+  /// via `--dart-define=REWINDBOX_GOOGLE_DRIVE_CLIENT_ID=<id>.apps.googleusercontent.com`).
   static const String builtInClientId = String.fromEnvironment(
     'REWINDBOX_GOOGLE_DRIVE_CLIENT_ID',
-    defaultValue: '',
+    defaultValue:
+        '855356998184-9dvn0qt2806dvnf1jkfmh3kue44hognh.apps.googleusercontent.com',
   );
 
   /// Kept under `rewindbox_center.` so it is automatically excluded from
