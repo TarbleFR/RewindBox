@@ -22,7 +22,7 @@
  "abi_version": 30,
  "minimum_os": "16.3.0",
  "canonical": {
-  "patch_sha256": "8e29ec827b7540bb7d24c425ed9acd1254531bbb5a8a1084fa03441d892acdfd",
+  "patch_sha256": "9d41f8d4dbfb5a8bf2632dc97fa540e3a54d1c59b11f9db46fd8dee1b9055723",
   "postimages": 538,
   "records": [
    "core610_20261101",
@@ -176,13 +176,13 @@
   "record": "core988_20261224",
   "manifest": "build-utils/rpcs3/core988-delta.json",
   "patch": "build-utils/rpcs3/core988-delta.patch",
-  "patch_sha256": "9ade72ea322f806d84f907a9ba12473be28729cfac571b947a8108f8b4376ad1"
+  "patch_sha256": "47ffcf0c04504c117e34c1ac62a1026819a67d211b04b8a508d9cb3705881d33"
  },
  "exports": 92,
  "core_inputs": {
   "count": 92,
   "host": "packages/rpcs3_internal_bridge/ios/Classes/Rpcs3InternalBridgePlugin.mm",
-  "host_sha256": "b5b724c31742f7cbf0bc194c1a11222501a64b9819ae319afad8f54e3f79977c",
+  "host_sha256": "f1d56c690514d7fc38f393f86295a9ed12334d97f6fdae1363883ca7fc715267",
   "reviewed_drift": [
    ".github/workflows/rpcs3-core.yml",
    ".github/workflows/rpcs3-memory-audit.yml",
@@ -385,15 +385,15 @@
   "COREPROF YIELD957"
  ],
  "moltenvk_dependency": {
-  "run": 50765313663,
-  "source": "e53107e79960bd7dea0ab1af9073b1109fe0f877",
+  "run": 51493108829,
+  "source": "7532ca43508c4de6b805afb07ac2ca45d7e0d414",
   "library_sha256": "d19d3a424df950e0f339e9ef4704f634849e8a545339bac1faafdee0ebc3805e",
   "reviewed_host_delta": false,
   "replaces": {
    "run": 41239096061,
    "source": "7aa81cfb0ab749ebfd6c147929ca94751ea3a3ed",
    "library_sha256": "0d711e4ad3610bb176e3c91e727940f7c448a25571158cc1919d633f1d622b1f",
-   "reason": "Core 655 in-pass read transitions: the same db660224 MoltenVK source with the RewindBox patch extended (MVKCmdPipelineBarrier waits for the stage fences of a barrier made only of read transitions inside a render encoder; rbx_mvk_in_pass_read_barrier_waits), built by run 41912442196, then by runs 41993591512 (Core 660) and 42051417882 (Core 664); Core 668 linked run 42140012211 (the Core 664 bridge again, dd4c525a); Core 902 to 907 linked run 42213572281 (host bridge 92fad91d, the Metal 4 renderer test page key); Core 908 and 909 linked run 42668189251 (host bridge bdcd0ac7, the collision-aware Menu/Performances layout); Core 910 and 911 linked run 42695255551 (host bridge c1494c46: overlay buttons count only the touch controls whose ancestors are shown); Core 912 linked run 42724924537 (host bridge c98b6f36); Core 914 to 927 linked run 42733987255, the same source and patch (libMoltenVK.a d19d3a42 byte-identical), whose recorded inputs include the current host bridge (8977315e: one capture request per closing of the in-game menu); Core 928 links run 42957981240, the same source, patch and host bridge again (libMoltenVK.a d19d3a42 byte-identical, checked on the downloaded package), requested because the dependency workflow is itself a recorded input and its three artifact uploads go through the protected upload action since #174 (Core compile run 42954625215 refused the earlier dependency for that reason); Core 929 links run 42998604606, the same source and patch (libMoltenVK.a d19d3a42 byte-identical, checked on the downloaded package), whose recorded inputs include the current host bridge (5fd59775: the in-game menu shows the applied resolution; Core compile run 42996349275 refused the earlier dependency for that reason); before that, Core 912 linked run 42724924537, the same source and patch (libMoltenVK.a d19d3a42 byte-identical; run 42719779212 recorded the bridge fd8c06fe with the three new test page keys only), whose recorded inputs include the current dependency workflow and the current host bridge (c98b6f36: the three test page keys and the capture request sent when the in-game menu closes), so the reviewed bridge pair of the replaced run no longer applies; Core 949 links run 46723212048, the same source and patch (libMoltenVK.a d19d3a42 byte-identical, checked on the downloaded package): the artifacts of run 42998604606 expired, so Core compile run 46721902233 stopped on \"Missing/ambiguous dependency artifact: preflight\"; Core 967 links run 49210882595 (715b37ba), the same source and patch (libMoltenVK.a d19d3a42 byte-identical), recording host bridge 222f9344 after RewindTranslation commits 8808795b/486f1a88; Core 976 links run 50549763749 (ebed6e70), the same source and patch (libMoltenVK.a d19d3a42 byte-identical), recording host bridge c7871a12 (IPA 951 unified HUD + Metal 4 Graphics toggle & real M4/MVK HUD badge); Core 978 links run 50765313663 (e53107e7), the same source and patch (libMoltenVK.a d19d3a42 byte-identical), recording host bridge b5b724c3"
+   "reason": "Core 655 in-pass read transitions: the same db660224 MoltenVK source with the RewindBox patch extended (MVKCmdPipelineBarrier waits for the stage fences of a barrier made only of read transitions inside a render encoder; rbx_mvk_in_pass_read_barrier_waits), built by run 41912442196, then by runs 41993591512 (Core 660) and 42051417882 (Core 664); Core 668 linked run 42140012211 (the Core 664 bridge again, dd4c525a); Core 902 to 907 linked run 42213572281 (host bridge 92fad91d, the Metal 4 renderer test page key); Core 908 and 909 linked run 42668189251 (host bridge bdcd0ac7, the collision-aware Menu/Performances layout); Core 910 and 911 linked run 42695255551 (host bridge c1494c46: overlay buttons count only the touch controls whose ancestors are shown); Core 912 linked run 42724924537 (host bridge c98b6f36); Core 914 to 927 linked run 42733987255, the same source and patch (libMoltenVK.a d19d3a42 byte-identical), whose recorded inputs include the current host bridge (8977315e: one capture request per closing of the in-game menu); Core 928 links run 42957981240, the same source, patch and host bridge again (libMoltenVK.a d19d3a42 byte-identical, checked on the downloaded package), requested because the dependency workflow is itself a recorded input and its three artifact uploads go through the protected upload action since #174 (Core compile run 42954625215 refused the earlier dependency for that reason); Core 929 links run 42998604606, the same source and patch (libMoltenVK.a d19d3a42 byte-identical, checked on the downloaded package), whose recorded inputs include the current host bridge (5fd59775: the in-game menu shows the applied resolution; Core compile run 42996349275 refused the earlier dependency for that reason); before that, Core 912 linked run 42724924537, the same source and patch (libMoltenVK.a d19d3a42 byte-identical; run 42719779212 recorded the bridge fd8c06fe with the three new test page keys only), whose recorded inputs include the current dependency workflow and the current host bridge (c98b6f36: the three test page keys and the capture request sent when the in-game menu closes), so the reviewed bridge pair of the replaced run no longer applies; Core 949 links run 46723212048, the same source and patch (libMoltenVK.a d19d3a42 byte-identical, checked on the downloaded package): the artifacts of run 42998604606 expired, so Core compile run 46721902233 stopped on \"Missing/ambiguous dependency artifact: preflight\"; Core 967 links run 49210882595 (715b37ba), the same source and patch (libMoltenVK.a d19d3a42 byte-identical), recording host bridge 222f9344 after RewindTranslation commits 8808795b/486f1a88; Core 976 links run 50549763749 (ebed6e70), the same source and patch (libMoltenVK.a d19d3a42 byte-identical), recording host bridge c7871a12 (IPA 951 unified HUD + Metal 4 Graphics toggle & real M4/MVK HUD badge); Core 978 links run 50765313663 (e53107e7), the same source and patch (libMoltenVK.a d19d3a42 byte-identical), recording host bridge b5b724c3; Core 988 links run 51493108829 (7532ca43), the same source and patch (libMoltenVK.a d19d3a42 byte-identical), recording host bridge f1d56c69 (c7ea49df5 HUD JIT badge & 30/60 FPS thresholds)"
   }
  },
  "static_deps": {
