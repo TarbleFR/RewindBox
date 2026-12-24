@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
   "release": "beetle-psx-10e4b0c6-lot30",
-  "run": 51469507031,
-  "job": 159054817518,
+  "run": 51485024036,
+  "job": 159106639416,
   "attempt": 1,
   "workflow": ".github/workflows/beetle-metal-core.yml",
-  "artifact": 17719574629,
-  "name": "BeetleMetalCore-4bdbeb72bc417a45b85f39c8068bfe8eae7ea180",
-  "bytes": 1923259,
-  "sha256": "66ee3cee7f0e7efa1a3372297c6918a83d2e5cf658a058bfdb905165cef6718f",
-  "expiresAt": "2027-01-07T00:08:49Z",
+  "artifact": 17726312825,
+  "name": "BeetleMetalCore-5e4b4d178535cbdf92b81191fe29c2cfe0112bb4",
+  "bytes": 1913859,
+  "sha256": "0f5f0491cac6d5964c21f8a5aa1b68efc2c119b3b2a79d7b324836f373cf7bef",
+  "expiresAt": "2027-01-07T01:48:11Z",
   "image": "Frameworks/BeetleMetalCore.framework/BeetleMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "7d4a048d68783c40a705552ccbfd3d9194584f1a8ce8821e9f4a76ae0975599f",
+      "sha256": "bc0f27b13853c1ac9067c9a9a9f9e27a931d5a147c0746ee25e843c2b905dbaf",
       "bytes": 10266152
     }
   },
   "metallib": {
-    "sha256": "5343411528b374997467f9f2afde2e267615d411c27ab8ccfd71dd725d699c4c",
-    "bytes": 381406
+    "sha256": "9fe47a68a05e9bc080b5fb2709bdfcbf23078c78bbd27c550b8aec063599e135",
+    "bytes": 368830
   },
-  "packagedFingerprint": "0697ba495780406edb05e5d0e0625d813f62ba0917eae46e72c4d37cac7b48aa",
+  "packagedFingerprint": "ac7603cf40ebba9124862757e4aa8be308e1bfe3ddd336ac984f998adc8dd4ea",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
-    "run": 51465102568,
-    "artifact": 17717922553,
-    "packagedFingerprint": "b6e4be75f07e72ead45b7397f4112a51de6db251e99b757828ce046fe3d546cb",
-    "reason": "GPU lightening batch (b4cdde4c1 + 22a100e90 + 4bdbeb72b): SIMD-32 prefilter atlas broadcast + cooperative 3x3 xBRZ/xBR/SABR fallback + 4bpp CLUT bake cache + 96/16/12 zero-RAM-cost atlas rebalancing; function-constant specialized PreResolve + 2-tap adaptive detail reuse + sub-pixel nearest tent on 4-tap supersample + 2x-pipelined SMAA search + lockstep quad-packed fused SMAA present; single-SIMD barrier-free 4x4 FI refine with paired 32-lane candidate evaluation + 128-thread coarse block matcher"
+    "run": 51469507031,
+    "artifact": 17719574629,
+    "packagedFingerprint": "0697ba495780406edb05e5d0e0625d813f62ba0917eae46e72c4d37cac7b48aa",
+    "reason": "Segment 49 A/B reverts & white-clear fix (5b3d0040f + bf9d5bc84 + 5e4b4d178): revert b4cdde4c1 fragment SIMD broadcast & 3x3 fallback (keep 4bpp CLUT bake cache & 96/16/12 atlas); revert 2x-pipelined smaa_search unroll (keep PreResolve spec, quad-packed present & FI 4bdbeb72b wins); allow saturated 248..255 exact-5bit colors (0xFFFFFF) in TryPromoteFlatFullCoverClear"
   }
 }
