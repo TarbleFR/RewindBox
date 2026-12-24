@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
   "release": "beetle-psx-10e4b0c6-lot30",
-  "run": 51599713173,
-  "job": 159485215943,
+  "run": 51603910355,
+  "job": 159499182534,
   "attempt": 1,
   "workflow": ".github/workflows/beetle-metal-core.yml",
-  "artifact": 17774790059,
-  "name": "BeetleMetalCore-5c79958877c721d6ef38ef085a6144063f5746d8",
-  "bytes": 1914944,
-  "sha256": "f1e21eb233ea2d6873caad9456a43110a24962374f287e90fe332c1e002ae285",
-  "expiresAt": "2027-01-07T14:02:41Z",
+  "artifact": 17776206538,
+  "name": "BeetleMetalCore-8227bd17c1675eda9aae13dd1e063bb475ae463b",
+  "bytes": 1920916,
+  "sha256": "1dc5f4f280444b631c2b3f9d295c7bbdc600af810a4cc2e9b6f3ccf9547d815a",
+  "expiresAt": "2027-01-07T14:27:30Z",
   "image": "Frameworks/BeetleMetalCore.framework/BeetleMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "bb61b3ba839c207b86c60b79a9c9b8a044152d50f01d794611dc14d7378f01a9",
-      "bytes": 10266152
+      "sha256": "1f855afe4a3cab5b3de867d270de69f5f75d07795dd5675394ac1888b11aef58",
+      "bytes": 10282536
     }
   },
   "metallib": {
-    "sha256": "9fe47a68a05e9bc080b5fb2709bdfcbf23078c78bbd27c550b8aec063599e135",
-    "bytes": 368830
+    "sha256": "96f617131af2ab96b495b0ed42714b332e52cdc5d4eb30cc556fd303fa717cba",
+    "bytes": 377582
   },
-  "packagedFingerprint": "450ba6be62e3922517643ce3320e63ed38dae597271313524d9dec4742717442",
+  "packagedFingerprint": "099e89d6ea0aebfd2252d949b6f72ead793e83a4c934c710c1caa412b0b891a8",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
-    "run": 51485024036,
-    "artifact": 17726312825,
-    "packagedFingerprint": "ac7603cf40ebba9124862757e4aa8be308e1bfe3ddd336ac984f998adc8dd4ea",
-    "reason": "Segment 50 Spyro PAL A/B fix (5c7995887): replace rigid static 96/16/12 preFilterAtlas tiers (which wasted 48 MiB on unused Tier-2 slots and caused +25-27% raster regression & 0.43-0.87 ms/frame re-bake thrashing on Spyro Artisans) with a unified dynamic super-page allocator (20 full 1024x1024 + 8 half 512x512 pages inside the same 88 MiB 4096x5632 atlas, +0 MiB RAM, up to 352 Tier-0 / 88 Tier-1 / 20 Tier-2 slots with anti-ping-pong hysteresis)"
+    "run": 51599713173,
+    "artifact": 17774790059,
+    "packagedFingerprint": "450ba6be62e3922517643ce3320e63ed38dae597271313524d9dec4742717442",
+    "reason": "Spyro FI blur & ghosting fixes (72de18a56 + 8227bd17c): use full-res 2868x1320 native anchors (prevNativeTex/currTex) with 5-slot dual-wait ring safety, full-res static fast-path on quarter/mid shaders, anti-ringing CAS on half-res midTex, wider coarse flow range [-14,+14]x[-10,+10] with distance tie-breaker, 2-ring trailing-edge limb probe, and tighter anti-ghosting preferring full-res anchor on mismatch"
   }
 }
