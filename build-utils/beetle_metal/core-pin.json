@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
   "release": "beetle-psx-10e4b0c6-lot30",
-  "run": 51465102568,
-  "job": 159039941399,
+  "run": 51469507031,
+  "job": 159054817518,
   "attempt": 1,
   "workflow": ".github/workflows/beetle-metal-core.yml",
-  "artifact": 17717922553,
-  "name": "BeetleMetalCore-32a7b3ba96cca144d2c8a1c250b97241c450dba3",
-  "bytes": 1906722,
-  "sha256": "a464e5ce0be93a084563a89e22b8f803059167e879760224ab13550ae1dad1d4",
-  "expiresAt": "2027-01-06T23:41:15Z",
+  "artifact": 17719574629,
+  "name": "BeetleMetalCore-4bdbeb72bc417a45b85f39c8068bfe8eae7ea180",
+  "bytes": 1923259,
+  "sha256": "66ee3cee7f0e7efa1a3372297c6918a83d2e5cf658a058bfdb905165cef6718f",
+  "expiresAt": "2027-01-07T00:08:49Z",
   "image": "Frameworks/BeetleMetalCore.framework/BeetleMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "1947f06a6bae24ec1a48623dec5e67356ce61ba3c84c0b03515636612c579d26",
-      "bytes": 10266024
+      "sha256": "7d4a048d68783c40a705552ccbfd3d9194584f1a8ce8821e9f4a76ae0975599f",
+      "bytes": 10266152
     }
   },
   "metallib": {
-    "sha256": "dc5616b2ba69e307c06ea356444a5c2ac5d84799201fdfaa321fc132da77497f",
-    "bytes": 357330
+    "sha256": "5343411528b374997467f9f2afde2e267615d411c27ab8ccfd71dd725d699c4c",
+    "bytes": 381406
   },
-  "packagedFingerprint": "b6e4be75f07e72ead45b7397f4112a51de6db251e99b757828ce046fe3d546cb",
+  "packagedFingerprint": "0697ba495780406edb05e5d0e0625d813f62ba0917eae46e72c4d37cac7b48aa",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
-    "run": 51379843971,
-    "artifact": 17681224340,
-    "packagedFingerprint": "6da76ebf4d82f374a5d17096519da47e9f42d21221fb8a435e6f5ee3d6fa0992",
-    "reason": "Segment 48 proven fixes (3a72c5c7d + f05e2a2ab + 32a7b3ba9): restore 0.50x FI working resolution (keeping YCoCg/4x4 parabolic/bidirectional occlusion/PGXP depth) and unblock AGX DVFS 120 Hz recovery, overlap independent FI compute passes + threadgroup-cache MV tiles in psx_fi_upsample_mv_comp, and promote first-in-pass flat full-surface opaque quads to hardware MTLLoadActionClear"
+    "run": 51465102568,
+    "artifact": 17717922553,
+    "packagedFingerprint": "b6e4be75f07e72ead45b7397f4112a51de6db251e99b757828ce046fe3d546cb",
+    "reason": "GPU lightening batch (b4cdde4c1 + 22a100e90 + 4bdbeb72b): SIMD-32 prefilter atlas broadcast + cooperative 3x3 xBRZ/xBR/SABR fallback + 4bpp CLUT bake cache + 96/16/12 zero-RAM-cost atlas rebalancing; function-constant specialized PreResolve + 2-tap adaptive detail reuse + sub-pixel nearest tent on 4-tap supersample + 2x-pipelined SMAA search + lockstep quad-packed fused SMAA present; single-SIMD barrier-free 4x4 FI refine with paired 32-lane candidate evaluation + 128-thread coarse block matcher"
   }
 }
