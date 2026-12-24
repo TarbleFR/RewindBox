@@ -3,7 +3,7 @@
  "commit": "f2d910ca8b190557fafa6061a04a00bc3680abd4",
  "licence": "MIT (data included)",
  "gameindex": "https://github.com/PCSX2/pcsx2/blob/master/bin/resources/GameIndex.yaml",
- "gameindex_commit": "af128f3b810607ba3484184508bb4266e05be809",
+ "gameindex_commit": "a06903e805d0e83612fc38d035aeb565ff3cd3e3",
  "imported": 668,
  "refreshed_from": "f2d910ca8b190557fafa6061a04a00bc3680abd4",
  "refresh": {
