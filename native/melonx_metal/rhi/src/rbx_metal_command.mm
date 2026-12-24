@@ -70,6 +70,34 @@ void UntrackResidencyResourceLocked(DeviceContext *ctx, id allocation, uint64_t 
     }
 }
 
+void RemoveResidencyResourceImmediateLocked(DeviceContext *ctx, id allocation, uint64_t bytes) {
+    if (!ctx || !allocation) return;
+    if (@available(iOS 18.0, macOS 15.0, *)) {
+        if (!ctx->residencySet) return;
+        const void *key = (__bridge const void *)allocation;
+        auto rit = ctx->residencyRefcounts.find(key);
+        if (rit == ctx->residencyRefcounts.end()) return;
+        if (rit->second > 1u) {
+            rit->second--;
+            return;
+        }
+        ctx->residencyRefcounts.erase(rit);
+        auto recIt = ctx->recentResidencyMembers.find(key);
+        if (recIt != ctx->recentResidencyMembers.end()) {
+            ctx->recentResidencyMembers.erase(recIt);
+            if (ctx->recentResidencySet) {
+                [(id<MTLResidencySet>)ctx->recentResidencySet removeAllocation:(id<MTLAllocation>)allocation];
+                ctx->recentResidencyPendingRemovedBytes += bytes;
+                ctx->recentResidencyPendingRemovedCount++;
+            }
+        } else {
+            [(id<MTLResidencySet>)ctx->residencySet removeAllocation:(id<MTLAllocation>)allocation];
+            ctx->residencyPendingRemovedBytes += bytes;
+            ctx->residencyPendingRemovedCount++;
+        }
+    }
+}
+
 void TrackTransientResidencyLocked(DeviceContext *ctx, id allocation, uint64_t bytes) {
     if (!ctx || !allocation) return;
     if (@available(iOS 18.0, macOS 15.0, *)) {
@@ -190,7 +218,7 @@ void CommitResidencyIfNeededLocked(DeviceContext *ctx, bool forceCommit) {
 
             bool shouldPromote =
                 ctx->recentResidencyMembers.size() >= kRecentResidencyPromoteThreshold ||
-                (forceCommit && ctx->recentResidencyMembers.size() >= 32u);
+                (forceCommit && ctx->recentResidencyMembers.size() >= 128u);
             if (shouldPromote) {
                 promoted.reserve(ctx->recentResidencyMembers.size());
                 for (const auto &kv : ctx->recentResidencyMembers) {

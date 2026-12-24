@@ -212,9 +212,9 @@ inline constexpr uint64_t kSmallSharedBufferMaxBytes    = 512ull * 1024ull;
 inline constexpr uint64_t kSmallSharedBufferHeapBytes   = 4ull * 1024ull * 1024ull;
 inline constexpr uint64_t kSmallPrivateTextureMaxBytes  = 512ull * 1024ull;
 inline constexpr uint64_t kSmallPrivateTextureHeapBytes = 4ull * 1024ull * 1024ull;
-inline constexpr uint64_t kAstcPrivateTextureMaxBytes   = 1024ull * 1024ull;
-inline constexpr uint64_t kAstcPrivateTextureHeapBytes  = 8ull * 1024ull * 1024ull;
-inline constexpr size_t   kRecentResidencyPromoteThreshold = 64u;
+inline constexpr uint64_t kAstcPrivateTextureMaxBytes   = 512ull * 1024ull;
+inline constexpr uint64_t kAstcPrivateTextureHeapBytes  = 4ull * 1024ull * 1024ull;
+inline constexpr size_t   kRecentResidencyPromoteThreshold = 256u;
 inline constexpr uint32_t kMaxOcclusionQuerySlots       = 16384u;
 inline constexpr uint32_t kBufferSizeSlot               = 29u;
 inline constexpr uint64_t kArgRingChunkBytes            = 4ull * 1024ull * 1024ull;
@@ -1591,6 +1591,7 @@ id<MTLDepthStencilState> GetOrCreateDepthStencilStateLocked(
     MTLCompareFunction cmp);
 void TrackResidencyResourceLocked(DeviceContext *ctx, id allocation);
 void UntrackResidencyResourceLocked(DeviceContext *ctx, id allocation, uint64_t bytes = 0);
+void RemoveResidencyResourceImmediateLocked(DeviceContext *ctx, id allocation, uint64_t bytes = 0);
 void CommitResidencyIfNeededLocked(DeviceContext *ctx, bool forceCommit = false);
 id<MTLBuffer> AllocateSmallSharedHeapBufferLocked(
     DeviceContext *ctx,

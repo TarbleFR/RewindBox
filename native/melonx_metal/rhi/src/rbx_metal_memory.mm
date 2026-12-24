@@ -1174,21 +1174,8 @@ void ReleaseHeapOrResidencyBufferLocked(
     if (inUse) {
         UntrackResidencyResourceLocked(ctx, buf, sizeBytes);
         DeferObjectRetirementLocked(ctx, buf);
-    } else if (@available(iOS 18.0, macOS 15.0, *)) {
-        if (ctx->residencySet) {
-            const void *key = (__bridge const void *)buf;
-            auto rit = ctx->residencyRefcounts.find(key);
-            if (rit != ctx->residencyRefcounts.end()) {
-                if (rit->second > 1u) {
-                    rit->second--;
-                } else {
-                    ctx->residencyRefcounts.erase(rit);
-                    [(id<MTLResidencySet>)ctx->residencySet removeAllocation:buf];
-                    ctx->residencyPendingRemovedBytes += sizeBytes;
-                    ctx->residencyPendingRemovedCount++;
-                }
-            }
-        }
+    } else {
+        RemoveResidencyResourceImmediateLocked(ctx, buf, sizeBytes);
     }
 }
 
@@ -1683,21 +1670,8 @@ void rbx_metal_buffer_destroy(rbx_metal_device_t device, rbx_metal_buffer_t buff
         if (rec.heapId == 0 && rec.buffer) {
             if (inUse) {
                 rbx_metal::UntrackResidencyResourceLocked(ctx, rec.buffer, rec.sizeBytes);
-            } else if (@available(iOS 18.0, macOS 15.0, *)) {
-                if (ctx->residencySet) {
-                    const void *key = (__bridge const void *)rec.buffer;
-                    auto rit = ctx->residencyRefcounts.find(key);
-                    if (rit != ctx->residencyRefcounts.end()) {
-                        if (rit->second > 1u) {
-                            rit->second--;
-                        } else {
-                            ctx->residencyRefcounts.erase(rit);
-                            [(id<MTLResidencySet>)ctx->residencySet removeAllocation:rec.buffer];
-                            ctx->residencyPendingRemovedBytes += rec.sizeBytes;
-                            ctx->residencyPendingRemovedCount++;
-                        }
-                    }
-                }
+            } else {
+                rbx_metal::RemoveResidencyResourceImmediateLocked(ctx, rec.buffer, rec.sizeBytes);
             }
         }
         if (inUse && rec.buffer) {
@@ -3433,21 +3407,8 @@ void rbx_metal_texture_destroy(rbx_metal_device_t device, rbx_metal_texture_t te
             id resRoot = [resTex buffer] ? static_cast<id>([resTex buffer]) : static_cast<id>(resTex);
             if (inUse) {
                 rbx_metal::UntrackResidencyResourceLocked(ctx, resRoot, rec.estimatedBytes);
-            } else if (@available(iOS 18.0, macOS 15.0, *)) {
-                if (ctx->residencySet) {
-                    const void *key = (__bridge const void *)resRoot;
-                    auto rit = ctx->residencyRefcounts.find(key);
-                    if (rit != ctx->residencyRefcounts.end()) {
-                        if (rit->second > 1u) {
-                            rit->second--;
-                        } else {
-                            ctx->residencyRefcounts.erase(rit);
-                            [(id<MTLResidencySet>)ctx->residencySet removeAllocation:(id<MTLAllocation>)resRoot];
-                            ctx->residencyPendingRemovedBytes += rec.estimatedBytes;
-                            ctx->residencyPendingRemovedCount++;
-                        }
-                    }
-                }
+            } else {
+                rbx_metal::RemoveResidencyResourceImmediateLocked(ctx, resRoot, rec.estimatedBytes);
             }
         }
         if (inUse) {
