@@ -2,19 +2,19 @@
   "status": "verified",
   "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
   "release": "beetle-psx-10e4b0c6-lot30",
-  "run": 51485024036,
-  "job": 159106639416,
+  "run": 51599713173,
+  "job": 159485215943,
   "attempt": 1,
   "workflow": ".github/workflows/beetle-metal-core.yml",
-  "artifact": 17726312825,
-  "name": "BeetleMetalCore-5e4b4d178535cbdf92b81191fe29c2cfe0112bb4",
-  "bytes": 1913859,
-  "sha256": "0f5f0491cac6d5964c21f8a5aa1b68efc2c119b3b2a79d7b324836f373cf7bef",
-  "expiresAt": "2027-01-07T01:48:11Z",
+  "artifact": 17774790059,
+  "name": "BeetleMetalCore-5c79958877c721d6ef38ef085a6144063f5746d8",
+  "bytes": 1914944,
+  "sha256": "f1e21eb233ea2d6873caad9456a43110a24962374f287e90fe332c1e002ae285",
+  "expiresAt": "2027-01-07T14:02:41Z",
   "image": "Frameworks/BeetleMetalCore.framework/BeetleMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "bc0f27b13853c1ac9067c9a9a9f9e27a931d5a147c0746ee25e843c2b905dbaf",
+      "sha256": "bb61b3ba839c207b86c60b79a9c9b8a044152d50f01d794611dc14d7378f01a9",
       "bytes": 10266152
     }
   },
@@ -22,7 +22,7 @@
     "sha256": "9fe47a68a05e9bc080b5fb2709bdfcbf23078c78bbd27c550b8aec063599e135",
     "bytes": 368830
   },
-  "packagedFingerprint": "ac7603cf40ebba9124862757e4aa8be308e1bfe3ddd336ac984f998adc8dd4ea",
+  "packagedFingerprint": "450ba6be62e3922517643ce3320e63ed38dae597271313524d9dec4742717442",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
-    "run": 51469507031,
-    "artifact": 17719574629,
-    "packagedFingerprint": "0697ba495780406edb05e5d0e0625d813f62ba0917eae46e72c4d37cac7b48aa",
-    "reason": "Segment 49 A/B reverts & white-clear fix (5b3d0040f + bf9d5bc84 + 5e4b4d178): revert b4cdde4c1 fragment SIMD broadcast & 3x3 fallback (keep 4bpp CLUT bake cache & 96/16/12 atlas); revert 2x-pipelined smaa_search unroll (keep PreResolve spec, quad-packed present & FI 4bdbeb72b wins); allow saturated 248..255 exact-5bit colors (0xFFFFFF) in TryPromoteFlatFullCoverClear"
+    "run": 51485024036,
+    "artifact": 17726312825,
+    "packagedFingerprint": "ac7603cf40ebba9124862757e4aa8be308e1bfe3ddd336ac984f998adc8dd4ea",
+    "reason": "Segment 50 Spyro PAL A/B fix (5c7995887): replace rigid static 96/16/12 preFilterAtlas tiers (which wasted 48 MiB on unused Tier-2 slots and caused +25-27% raster regression & 0.43-0.87 ms/frame re-bake thrashing on Spyro Artisans) with a unified dynamic super-page allocator (20 full 1024x1024 + 8 half 512x512 pages inside the same 88 MiB 4096x5632 atlas, +0 MiB RAM, up to 352 Tier-0 / 88 Tier-1 / 20 Tier-2 slots with anti-ping-pong hysteresis)"
   }
 }
