@@ -2,19 +2,19 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 51484751791,
-  "job": 159105740972,
+  "run": 51596876049,
+  "job": 159475682087,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17726019535,
-  "name": "AzaharMetalCore-adf0b1b0d2e57bfd998d065c6ace06fd59d1b880",
-  "bytes": 8190034,
-  "sha256": "31612fbd016bba1dc2521e09bd7892d5a533fe2501ced0d2726e7afa26448b55",
-  "expiresAt": "2027-01-07T01:46:56Z",
+  "artifact": 17773441614,
+  "name": "AzaharMetalCore-e4a95f7b960332a20151830d41b490c87e7ea805",
+  "bytes": 8190956,
+  "sha256": "41d75eaf7dc44e572a78f63072c9c5c5fd666bbde119378936f956d6fb0d3fa6",
+  "expiresAt": "2027-01-07T13:55:52Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "ec5e71e80d0b9ed8bb2ca38ea942b5e6285fb57c2bd9b7a90cce70482b3bd0a3",
+      "sha256": "6b27a203ca3f94502344807bef1178fb1d2e6060bdee8295741a6725f0ba4e2f",
       "bytes": 31793128
     }
   },
@@ -22,7 +22,7 @@
     "sha256": "870c8cf66b73bc98f77168033657717a38d6a5a54a831a322cb7761c2115a0be",
     "bytes": 144806
   },
-  "packagedFingerprint": "6fa0efa67c761b272270676b68939b3b25c97112887355cfdf55dc4b12cb130a",
+  "packagedFingerprint": "e343d5e284b9b0f69d956cf253559234f9048cacf8d2bad8575925ea1a30e73e",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 51462955906,
-    "artifact": 17717272163,
-    "packagedFingerprint": "328e02a495ef8509d34332b76cab65690a2dbc54469319d134fd8de61c427e8b",
-    "reason": "rc72: revert neutral rc71 Upload/CopyImageView patch (Seg 74); temp upad latch + deck/menu timed pass gpu_ms attribution probe (revert after next capture)"
+    "run": 51484751791,
+    "artifact": 17726019535,
+    "packagedFingerprint": "6fa0efa67c761b272270676b68939b3b25c97112887355cfdf55dc4b12cb130a",
+    "reason": "rc73: fix 30fps duplicate-frame probe disarm + persist upad origin on Surface (temp probe, revert after next capture)"
   }
 }
