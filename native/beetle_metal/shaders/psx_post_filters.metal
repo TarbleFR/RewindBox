@@ -943,11 +943,22 @@ static inline half4 preresolve_eval_impl(
             // When both axes are > 1.75x supersampled (1 src texel <= 0.57 OLED px), nearest point
             // fetches on the wide +/-psx_half tent cut 64 MiB L1/L2 cache line traffic by 2-4x with
             // strictly sub-pixel (< 0.57 px * 0.11 weight) difference; upscaled paths keep linear.
-            sampler s_tent = (ss_mode == 3u) ? s_near : s;
-            half3 t0 = src.sample(s_tent, clamp(uv_c + float2(-psx_half.x, -psx_half.y), uv_lo, uv_hi)).rgb;
-            half3 t1 = src.sample(s_tent, clamp(uv_c + float2( psx_half.x, -psx_half.y), uv_lo, uv_hi)).rgb;
-            half3 t2 = src.sample(s_tent, clamp(uv_c + float2(-psx_half.x,  psx_half.y), uv_lo, uv_hi)).rgb;
-            half3 t3 = src.sample(s_tent, clamp(uv_c + float2( psx_half.x,  psx_half.y), uv_lo, uv_hi)).rgb;
+            float2 uv0 = clamp(uv_c + float2(-psx_half.x, -psx_half.y), uv_lo, uv_hi);
+            float2 uv1 = clamp(uv_c + float2( psx_half.x, -psx_half.y), uv_lo, uv_hi);
+            float2 uv2 = clamp(uv_c + float2(-psx_half.x,  psx_half.y), uv_lo, uv_hi);
+            float2 uv3 = clamp(uv_c + float2( psx_half.x,  psx_half.y), uv_lo, uv_hi);
+            half3 t0, t1, t2, t3;
+            if (ss_mode == 3u) {
+                t0 = src.sample(s_near, uv0).rgb;
+                t1 = src.sample(s_near, uv1).rgb;
+                t2 = src.sample(s_near, uv2).rgb;
+                t3 = src.sample(s_near, uv3).rgb;
+            } else {
+                t0 = src.sample(s, uv0).rgb;
+                t1 = src.sample(s, uv1).rgb;
+                t2 = src.sample(s, uv2).rgb;
+                t3 = src.sample(s, uv3).rgb;
+            }
             half contrast = max(max(abs(luma_bt709(t0) - lC), abs(luma_bt709(t1) - lC)),
                                 max(abs(luma_bt709(t2) - lC), abs(luma_bt709(t3) - lC)));
             half w = smoothstep(0.04h, 0.18h, contrast) * (1.0h - smoothstep(0.40h, 0.70h, contrast)) * 0.45h;
@@ -1763,9 +1774,8 @@ kernel void psx_fi_block_match_coarse_comp(
 
     threadgroup half4 blk[64];
     threadgroup half4 win[24 * 24];
-    threadgroup uint  sg_best[16];
-    threadgroup float sg_zsad[16];
-    threadgroup uint2 sh_best_xy;
+    threadgroup uint  sg_best[8];
+    threadgroup float sg_zsad[8];
 
     int W = int(p.cur_size.x);
     int H = int(p.cur_size.y);
@@ -1794,7 +1804,7 @@ kernel void psx_fi_block_match_coarse_comp(
         return;
     }
 
-    for (uint k = li; k < 576u; k += 256u) {
+    for (uint k = li; k < 576u; k += 128u) {
         int wy = int(k / 24u);
         int wx = int(k - uint(wy) * 24u);
         int2 qpos = clamp(orig + int2(wx - 8, wy - 8), int2(0), int2(W - 1, H - 1));
@@ -1834,23 +1844,19 @@ kernel void psx_fi_block_match_coarse_comp(
 
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    if (li == 0u) {
+    // Stage 2: Exact 3x3 1-px local refinement around Stage-1 winner with full 64-px YCoCg SAD
+    uint key2 = 0xFFFFFFFFu;
+    if (li < 9u) {
         uint best1 = 0xFFFFFFFFu;
         for (uint i = 0u; i < sg_count; ++i) {
             best1 = min(best1, sg_best[i]);
         }
-        sh_best_xy = uint2(best1 & 31u, (best1 >> 5u) & 31u);
-    }
-
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-
-    // Stage 2: Exact 3x3 1-px local refinement around Stage-1 winner with full 64-px YCoCg SAD
-    uint key2 = 0xFFFFFFFFu;
-    if (li < 9u) {
+        int best1_x = int(best1 & 31u);
+        int best1_y = int((best1 >> 5u) & 31u);
         int ry = int(li / 3u) - 1;
         int rx = int(li % 3u) - 1;
-        uint cx = uint(clamp(int(sh_best_xy.x) + rx, 0, 15));
-        uint cy = uint(clamp(int(sh_best_xy.y) + ry, 0, 15));
+        uint cx = uint(clamp(best1_x + rx, 0, 15));
+        uint cy = uint(clamp(best1_y + ry, 0, 15));
         half acc = 0.0h;
         int base = int(cy) * 24 + int(cx);
         for (int y = 0; y < 8; ++y) {
@@ -1913,7 +1919,6 @@ kernel void psx_fi_block_match_fine_comp(
     threadgroup uint  sg_best[4];
     threadgroup float sg_zsad[4];
     threadgroup float sg_cand[4][4];
-    threadgroup uint2 sh_best_xy;
 
     int W = int(p.cur_size.x);
     int H = int(p.cur_size.y);
@@ -2030,23 +2035,19 @@ kernel void psx_fi_block_match_fine_comp(
 
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    if (li == 0u) {
+    // Stage 2: Exact 3x3 1-px local refinement around Stage-1 winner with full 64-px YCoCg SAD
+    uint key2 = 0xFFFFFFFFu;
+    if (li < 9u) {
         uint best1 = 0xFFFFFFFFu;
         for (uint i = 0u; i < sg_count; ++i) {
             best1 = min(best1, sg_best[i]);
         }
-        sh_best_xy = uint2(best1 & 31u, (best1 >> 5u) & 31u);
-    }
-
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-
-    // Stage 2: Exact 3x3 1-px local refinement around Stage-1 winner with full 64-px YCoCg SAD
-    uint key2 = 0xFFFFFFFFu;
-    if (li < 9u) {
+        int best1_x = int(best1 & 31u);
+        int best1_y = int((best1 >> 5u) & 31u);
         int ry = int(li / 3u) - 1;
         int rx = int(li % 3u) - 1;
-        uint cx = uint(clamp(int(sh_best_xy.x) + rx, 0, 7));
-        uint cy = uint(clamp(int(sh_best_xy.y) + ry, 0, 7));
+        uint cx = uint(clamp(best1_x + rx, 0, 7));
+        uint cy = uint(clamp(best1_y + ry, 0, 7));
         half acc = 0.0h;
         int base = int(cy) * 16 + int(cx);
         for (int y = 0; y < 8; ++y) {
@@ -2089,9 +2090,9 @@ kernel void psx_fi_block_match_fine_comp(
 }
 
 // Fine 4x4 YCoCg sub-block refinement + exact 2D parabolic sub-pixel precision.
-// 1 threadgroup (32 threads = 1 Apple Silicon SIMD group) per 4x4 block: tests 4 nearest 8x8
-// predictors + (0,0), runs exhaustive 5x5 ([-2,+2]) 16-px YCoCg SAD in parallel across 25 lanes,
-// then fits a 2D parabola directly over sh_sad[5x5] for continuous sub-pixel MVs at ~0 extra cost.
+// 1 threadgroup (32 threads = 1 Apple Silicon SIMD group) per 4x4 block: barrier-free single-SIMD
+// reductions, paired 32-lane candidate evaluation (100% SIMD occupancy vs 50%), exhaustive 5x5
+// ([-2,+2]) 16-px YCoCg SAD, and register-only simd_shuffle parabolic fit (1 barrier total vs 4).
 kernel void psx_fi_refine_4x4_comp(
     texture2d<half, access::read> cur  [[texture(0)]],
     texture2d<half, access::read> prev [[texture(1)]],
@@ -2102,7 +2103,8 @@ kernel void psx_fi_refine_4x4_comp(
     uint  li       [[thread_index_in_threadgroup]],
     uint  sl       [[thread_index_in_simdgroup]],
     uint  sg       [[simdgroup_index_in_threadgroup]],
-    uint  sg_count [[simdgroups_per_threadgroup]])
+    uint  sg_count [[simdgroups_per_threadgroup]],
+    uint  sg_size  [[threads_per_simdgroup]])
 {
     if (b.x >= p.block_grid.x || b.y >= p.block_grid.y) return;
 
@@ -2113,6 +2115,7 @@ kernel void psx_fi_refine_4x4_comp(
     threadgroup float sg_cand[4][4];
     threadgroup uint  sg_best[4];
 
+    const bool single_sg = (sg_count == 1u && sg_size == 32u);
     int2 maxP = int2(max(int(p.cur_size.x), 1) - 1, max(int(p.cur_size.y), 1) - 1);
     int2 orig = int2(b) * 4;
 
@@ -2125,12 +2128,14 @@ kernel void psx_fi_refine_4x4_comp(
         zdiff = float(fi_ycocg_dist(cval, prev.read(uint2(cpos))));
     }
     float z_sg = simd_sum(zdiff);
-    if (sl == 0u) sg_zsad[sg] = z_sg;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-
-    float zsad = 0.0f;
-    for (uint i = 0u; i < sg_count; ++i) {
-        zsad += sg_zsad[i];
+    float zsad = z_sg;
+    if (!single_sg) {
+        if (sl == 0u) sg_zsad[sg] = z_sg;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        zsad = 0.0f;
+        for (uint i = 0u; i < sg_count; ++i) {
+            zsad += sg_zsad[i];
+        }
     }
     if (zsad <= 0.025f) {
         if (li == 0u) {
@@ -2168,26 +2173,59 @@ kernel void psx_fi_refine_4x4_comp(
         }
 
         if (n_cand > 0u) {
-            for (uint ci = 0u; ci < n_cand; ++ci) {
-                float d = 0.0f;
-                if (li < 16u) {
-                    int2 qpos = clamp(cpos + cands[ci], int2(0), maxP);
-                    d = float(fi_ycocg_dist(cval, prev.read(uint2(qpos))));
-                }
-                float d_sg = simd_sum(d);
-                if (sl == 0u) sg_cand[ci][sg] = d_sg;
-            }
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-
             float best_psad = zsad;
-            for (uint ci = 0u; ci < n_cand; ++ci) {
-                float psad = 0.0f;
-                for (uint i = 0u; i < sg_count; ++i) {
-                    psad += sg_cand[ci][i];
+            if (single_sg) {
+                // Evaluate 2 candidates concurrently across lanes 0..15 and 16..31 (100% SIMD, 0 barriers)
+                uint pix = li & 15u;
+                int2 ppos = clamp(orig + int2(int(pix & 3u), int((pix >> 2u) & 3u)), int2(0), maxP);
+                half4 pval = simd_shuffle(cval, ushort(pix));
+                bool is_hi = (li >= 16u);
+                for (uint ci = 0u; ci < n_cand; ci += 2u) {
+                    bool has_second = (ci + 1u < n_cand);
+                    float d = 0.0f;
+                    if (!is_hi || has_second) {
+                        int2 cand = is_hi ? cands[ci + 1u] : cands[ci];
+                        int2 qpos = clamp(ppos + cand, int2(0), maxP);
+                        d = float(fi_ycocg_dist(pval, prev.read(uint2(qpos))));
+                    }
+                    d += simd_shuffle_xor(d, ushort(1));
+                    d += simd_shuffle_xor(d, ushort(2));
+                    d += simd_shuffle_xor(d, ushort(4));
+                    d += simd_shuffle_xor(d, ushort(8));
+                    float psad0 = simd_shuffle(d, ushort(0));
+                    if (psad0 < best_psad) {
+                        best_psad = psad0;
+                        pred_off = cands[ci];
+                    }
+                    if (has_second) {
+                        float psad1 = simd_shuffle(d, ushort(16));
+                        if (psad1 < best_psad) {
+                            best_psad = psad1;
+                            pred_off = cands[ci + 1u];
+                        }
+                    }
                 }
-                if (psad < best_psad) {
-                    best_psad = psad;
-                    pred_off = cands[ci];
+            } else {
+                for (uint ci = 0u; ci < n_cand; ++ci) {
+                    float d = 0.0f;
+                    if (li < 16u) {
+                        int2 qpos = clamp(cpos + cands[ci], int2(0), maxP);
+                        d = float(fi_ycocg_dist(cval, prev.read(uint2(qpos))));
+                    }
+                    float d_sg = simd_sum(d);
+                    if (sl == 0u) sg_cand[ci][sg] = d_sg;
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+
+                for (uint ci = 0u; ci < n_cand; ++ci) {
+                    float psad = 0.0f;
+                    for (uint i = 0u; i < sg_count; ++i) {
+                        psad += sg_cand[ci][i];
+                    }
+                    if (psad < best_psad) {
+                        best_psad = psad;
+                        pred_off = cands[ci];
+                    }
                 }
             }
         }
@@ -2202,6 +2240,7 @@ kernel void psx_fi_refine_4x4_comp(
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     uint key = 0xFFFFFFFFu;
+    float sad = 0.0f;
     if (li < 25u) {
         uint oy = li / 5u;
         uint ox = li - oy * 5u;
@@ -2215,22 +2254,43 @@ kernel void psx_fi_refine_4x4_comp(
                  + fi_ycocg_dist(blk[bi + 2], win[wi + 2])
                  + fi_ycocg_dist(blk[bi + 3], win[wi + 3]);
         }
-        float sad = float(acc);
-        sh_sad[li] = sad;
+        sad = float(acc);
+        if (!single_sg) {
+            sh_sad[li] = sad;
+        }
         key = (as_type<uint>(sad) & ~0x3FFu) | (oy << 5u) | ox;
     }
-    key = simd_min(key);
-    if (sl == 0u) sg_best[sg] = key;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
+    uint k_best = simd_min(key);
+
+    uint bestOx = 0u, bestOy = 0u;
+    float bestSad = 0.0f, cL = 0.0f, cR = 0.0f, cU = 0.0f, cD = 0.0f;
+    if (single_sg) {
+        bestOx = min(k_best & 31u, 4u);
+        bestOy = min((k_best >> 5u) & 31u, 4u);
+        bestSad = simd_shuffle(sad, ushort(bestOy * 5u + bestOx));
+        cL = simd_shuffle(sad, ushort(bestOy * 5u + (bestOx > 0u ? bestOx - 1u : 0u)));
+        cR = simd_shuffle(sad, ushort(bestOy * 5u + (bestOx < 4u ? bestOx + 1u : 4u)));
+        cU = simd_shuffle(sad, ushort((bestOy > 0u ? bestOy - 1u : 0u) * 5u + bestOx));
+        cD = simd_shuffle(sad, ushort((bestOy < 4u ? bestOy + 1u : 4u) * 5u + bestOx));
+    } else {
+        if (sl == 0u) sg_best[sg] = k_best;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (li == 0u) {
+            k_best = 0xFFFFFFFFu;
+            for (uint i = 0u; i < sg_count; ++i) {
+                k_best = min(k_best, sg_best[i]);
+            }
+            bestOx = min(k_best & 31u, 4u);
+            bestOy = min((k_best >> 5u) & 31u, 4u);
+            bestSad = sh_sad[bestOy * 5u + bestOx];
+            cL = sh_sad[bestOy * 5u + (bestOx > 0u ? bestOx - 1u : 0u)];
+            cR = sh_sad[bestOy * 5u + (bestOx < 4u ? bestOx + 1u : 4u)];
+            cU = sh_sad[(bestOy > 0u ? bestOy - 1u : 0u) * 5u + bestOx];
+            cD = sh_sad[(bestOy < 4u ? bestOy + 1u : 4u) * 5u + bestOx];
+        }
+    }
 
     if (li == 0u) {
-        uint k_best = 0xFFFFFFFFu;
-        for (uint i = 0u; i < sg_count; ++i) {
-            k_best = min(k_best, sg_best[i]);
-        }
-        uint bestOx = k_best & 31u;
-        uint bestOy = (k_best >> 5u) & 31u;
-        float bestSad = sh_sad[bestOy * 5u + bestOx];
         int2 vec = pred_off + int2(int(bestOx) - 2, int(bestOy) - 2);
 
         if ((vec.x != 0 || vec.y != 0) && zsad <= bestSad * 1.04f + 0.025f) {
@@ -2242,11 +2302,9 @@ kernel void psx_fi_refine_4x4_comp(
             return;
         }
 
-        // Exact 2D parabolic sub-pixel fit over sh_sad[5x5] (zero extra texture reads)
+        // Exact 2D parabolic sub-pixel fit over the 5x5 SAD neighborhood (zero extra texture reads)
         float subX = 0.0f;
         if (bestOx > 0u && bestOx < 4u) {
-            float cL = sh_sad[bestOy * 5u + (bestOx - 1u)];
-            float cR = sh_sad[bestOy * 5u + (bestOx + 1u)];
             float dX = cL - 2.0f * bestSad + cR;
             if (dX > 1e-4f && cL >= bestSad && cR >= bestSad) {
                 subX = clamp(0.5f * (cL - cR) / dX, -0.5f, 0.5f);
@@ -2254,8 +2312,6 @@ kernel void psx_fi_refine_4x4_comp(
         }
         float subY = 0.0f;
         if (bestOy > 0u && bestOy < 4u) {
-            float cU = sh_sad[(bestOy - 1u) * 5u + bestOx];
-            float cD = sh_sad[(bestOy + 1u) * 5u + bestOx];
             float dY = cU - 2.0f * bestSad + cD;
             if (dY > 1e-4f && cU >= bestSad && cD >= bestSad) {
                 subY = clamp(0.5f * (cU - cD) / dY, -0.5f, 0.5f);

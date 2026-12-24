@@ -2434,14 +2434,14 @@ public:
                               beforeEncoderStages:MTLStageDispatch
                                 visibilityOptions:MTL4VisibilityOptionDevice];
 
-                    // Step 2: Coarse 1/16 YCoCg search
+                    // Step 2: Coarse 1/16 YCoCg search (128 threads = 4 SIMD-groups, 2x higher active occupancy)
                     [ce setComputePipelineState:psoCoarse];
                     [ct setTexture:curLuma16.gpuResourceID  atIndex:0];
                     [ct setTexture:prevLuma16.gpuResourceID atIndex:1];
                     [ct setAddress:coarseAddr               atIndex:0];
                     [ct setAddress:coarseMvBuf.gpuAddress   atIndex:1];
                     [ce dispatchThreadgroups:MTLSizeMake(coarseBx, coarseBy, 1)
-                       threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+                       threadsPerThreadgroup:MTLSizeMake(16, 8, 1)];
                     [ce barrierAfterEncoderStages:MTLStageDispatch
                               beforeEncoderStages:MTLStageDispatch
                                 visibilityOptions:MTL4VisibilityOptionDevice];
@@ -2539,7 +2539,7 @@ public:
             [ce setBytes:&coarseP length:sizeof(coarseP) atIndex:0];
             [ce setBuffer:coarseMvBuf offset:0 atIndex:1];
             [ce dispatchThreadgroups:MTLSizeMake(coarseBx, coarseBy, 1)
-               threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+               threadsPerThreadgroup:MTLSizeMake(16, 8, 1)];
 
             [ce setComputePipelineState:psoFine];
             [ce setTexture:curLuma4  atIndex:0];
