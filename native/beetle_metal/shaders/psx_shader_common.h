@@ -120,4 +120,9 @@ struct PSXPostUniforms {
 #define PSX_FC_ALPHA_TEST     10  // bool (false when provably zero transparent 0x0000 texels)
 #define PSX_FC_PREFILTER_ATLAS 11 // bool (true when sampling 4x pre-filtered xBRZ/xBR/SABR atlas at texture(3))
 
+// Pre-resolve specialization function constants (psx_preresolve_spec_frag in psx_post_filters.metal)
+#define PSX_PRE_FC_SS_MODE    16  // uint8_t (0=1-tap, 1=2-tap X, 2=2-tap Y, 3=4-tap rotated grid)
+#define PSX_PRE_FC_ADAPTIVE   17  // bool (direct PS1-texel adaptive smoothing)
+#define PSX_PRE_FC_HDR        18  // bool (preserve extended HDR/EDR values without saturate)
+
 #endif // BEETLE_METAL_SHADER_COMMON_H

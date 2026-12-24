@@ -103,6 +103,10 @@ private:
     id<MTLRenderPipelineState> BuildPostPSO(NSString* vertName,
                                             NSString* fragName,
                                             MTLPixelFormat fmt);
+    id<MTLRenderPipelineState> BuildPreResolvePSO(uint8_t ssMode,
+                                                  bool adaptive,
+                                                  bool hdr,
+                                                  MTLPixelFormat fmt);
     void EnsureSmaaLuts();
     void EnsureIntermediateTargets(uint32_t w, uint32_t h, MTLPixelFormat fmt,
                                    bool needSmaa, bool needBloom, bool needShaderWrite,

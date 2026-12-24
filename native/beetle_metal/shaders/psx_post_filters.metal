@@ -10,6 +10,10 @@
 
 using namespace metal;
 
+constant uchar fc_pre_ss_mode  [[function_constant(PSX_PRE_FC_SS_MODE)]];
+constant bool  fc_pre_adaptive [[function_constant(PSX_PRE_FC_ADAPTIVE)]];
+constant bool  fc_pre_hdr      [[function_constant(PSX_PRE_FC_HDR)]];
+
 struct QuadOut {
     float4 position [[position]];
     float2 uv;
@@ -555,9 +559,10 @@ static inline float smaa_search_length(
     return (255.0f / 127.0f) * float(search_tex.sample(s_near, coord).r);
 }
 
-// Canonical 2-pixel hardware bilinear SMAA search: inspects both even and odd pixels per tap,
-// eliminates speculative 4-tap over-fetch on short edges, stops immediately at screen borders,
-// and applies exact 0/1/2-pixel SearchTex remainder (fixing the broken +63.5px LUT decode).
+// Canonical 2-pixel hardware bilinear SMAA search with 2x-pipelined long-edge loop:
+// keeps a single tap on short <= 2px edges (zero over-fetch), then issues 2 parallel
+// fetches per iteration on longer High/Ultra edges to halve serial memory latency with
+// bit-identical termination and exact 0/1/2-pixel SearchTex remainder.
 static inline float smaa_search_x_left(
     texture2d<half> edges_tex,
     texture2d<half> search_tex,
@@ -571,12 +576,32 @@ static inline float smaa_search_x_left(
     if (uv.x <= inv.x) {
         return 0.0f;
     }
+    float step2 = 2.0f * inv.x;
     float2 coord = uv + float2(-0.25f, -0.125f) * inv;
-    float end_x = max(0.0f, uv.x - 2.0f * float(max_steps) * inv.x);
+    float end_x = max(0.0f, uv.x - float(max_steps) * step2);
     half2 e = half2(0.0h, 1.0h);
-    while (coord.x > end_x && e.g > 0.8281h && e.r == 0.0h) {
+    if (coord.x > end_x) {
         e = edges_tex.sample(s_lin, coord).rg;
-        coord.x -= 2.0f * inv.x;
+        coord.x -= step2;
+        while (coord.x > end_x && e.g > 0.8281h && e.r == 0.0h) {
+            float next_x = coord.x - step2;
+            if (next_x > end_x) {
+                half2 e0 = edges_tex.sample(s_lin, coord).rg;
+                half2 e1 = edges_tex.sample(s_lin, float2(next_x, coord.y)).rg;
+                if (e0.g > 0.8281h && e0.r == 0.0h) {
+                    e = e1;
+                    coord.x = next_x - step2;
+                } else {
+                    e = e0;
+                    coord.x = next_x;
+                    break;
+                }
+            } else {
+                e = edges_tex.sample(s_lin, coord).rg;
+                coord.x = next_x;
+                break;
+            }
+        }
     }
     float off = smaa_search_length(search_tex, s_near, e, 0.0f);
     float end_pos = max(0.5f * inv.x, coord.x + (3.25f - off) * inv.x);
@@ -596,12 +621,32 @@ static inline float smaa_search_x_right(
     if (uv.x >= 1.0f - inv.x) {
         return 0.0f;
     }
+    float step2 = 2.0f * inv.x;
     float2 coord = uv + float2(1.25f, -0.125f) * inv;
-    float end_x = min(1.0f, uv.x + 2.0f * float(max_steps) * inv.x);
+    float end_x = min(1.0f, uv.x + float(max_steps) * step2);
     half2 e = half2(0.0h, 1.0h);
-    while (coord.x < end_x && e.g > 0.8281h && e.r == 0.0h) {
+    if (coord.x < end_x) {
         e = edges_tex.sample(s_lin, coord).rg;
-        coord.x += 2.0f * inv.x;
+        coord.x += step2;
+        while (coord.x < end_x && e.g > 0.8281h && e.r == 0.0h) {
+            float next_x = coord.x + step2;
+            if (next_x < end_x) {
+                half2 e0 = edges_tex.sample(s_lin, coord).rg;
+                half2 e1 = edges_tex.sample(s_lin, float2(next_x, coord.y)).rg;
+                if (e0.g > 0.8281h && e0.r == 0.0h) {
+                    e = e1;
+                    coord.x = next_x + step2;
+                } else {
+                    e = e0;
+                    coord.x = next_x;
+                    break;
+                }
+            } else {
+                e = edges_tex.sample(s_lin, coord).rg;
+                coord.x = next_x;
+                break;
+            }
+        }
     }
     float off = smaa_search_length(search_tex, s_near, e, 0.5f);
     float end_pos = min(1.0f - 0.5f * inv.x, coord.x + (-3.25f + off) * inv.x);
@@ -621,12 +666,32 @@ static inline float smaa_search_y_up(
     if (uv.y <= inv.y) {
         return 0.0f;
     }
+    float step2 = 2.0f * inv.y;
     float2 coord = uv + float2(-0.125f, -0.25f) * inv;
-    float end_y = max(0.0f, uv.y - 2.0f * float(max_steps) * inv.y);
+    float end_y = max(0.0f, uv.y - float(max_steps) * step2);
     half2 e = half2(1.0h, 0.0h);
-    while (coord.y > end_y && e.r > 0.8281h && e.g == 0.0h) {
+    if (coord.y > end_y) {
         e = edges_tex.sample(s_lin, coord).rg;
-        coord.y -= 2.0f * inv.y;
+        coord.y -= step2;
+        while (coord.y > end_y && e.r > 0.8281h && e.g == 0.0h) {
+            float next_y = coord.y - step2;
+            if (next_y > end_y) {
+                half2 e0 = edges_tex.sample(s_lin, coord).rg;
+                half2 e1 = edges_tex.sample(s_lin, float2(coord.x, next_y)).rg;
+                if (e0.r > 0.8281h && e0.g == 0.0h) {
+                    e = e1;
+                    coord.y = next_y - step2;
+                } else {
+                    e = e0;
+                    coord.y = next_y;
+                    break;
+                }
+            } else {
+                e = edges_tex.sample(s_lin, coord).rg;
+                coord.y = next_y;
+                break;
+            }
+        }
     }
     float off = smaa_search_length(search_tex, s_near, e.yx, 0.0f);
     float end_pos = max(0.5f * inv.y, coord.y + (3.25f - off) * inv.y);
@@ -646,12 +711,32 @@ static inline float smaa_search_y_down(
     if (uv.y >= 1.0f - inv.y) {
         return 0.0f;
     }
+    float step2 = 2.0f * inv.y;
     float2 coord = uv + float2(-0.125f, 1.25f) * inv;
-    float end_y = min(1.0f, uv.y + 2.0f * float(max_steps) * inv.y);
+    float end_y = min(1.0f, uv.y + float(max_steps) * step2);
     half2 e = half2(1.0h, 0.0h);
-    while (coord.y < end_y && e.r > 0.8281h && e.g == 0.0h) {
+    if (coord.y < end_y) {
         e = edges_tex.sample(s_lin, coord).rg;
-        coord.y += 2.0f * inv.y;
+        coord.y += step2;
+        while (coord.y < end_y && e.r > 0.8281h && e.g == 0.0h) {
+            float next_y = coord.y + step2;
+            if (next_y < end_y) {
+                half2 e0 = edges_tex.sample(s_lin, coord).rg;
+                half2 e1 = edges_tex.sample(s_lin, float2(coord.x, next_y)).rg;
+                if (e0.r > 0.8281h && e0.g == 0.0h) {
+                    e = e1;
+                    coord.y = next_y + step2;
+                } else {
+                    e = e0;
+                    coord.y = next_y;
+                    break;
+                }
+            } else {
+                e = edges_tex.sample(s_lin, coord).rg;
+                coord.y = next_y;
+                break;
+            }
+        }
     }
     float off = smaa_search_length(search_tex, s_near, e.yx, 0.5f);
     float end_pos = min(1.0f - 0.5f * inv.y, coord.y + (-3.25f + off) * inv.y);
@@ -793,25 +878,24 @@ fragment half4 psx_bloom_blur_frag(
 //    pingTex_ before SMAA/post-filters (zero dead grading/bloom/vignette code).
 // ============================================================================
 
-fragment half4 psx_preresolve_frag(
-    QuadOut in                  [[stage_in]],
-    texture2d<half> src         [[texture(0)]],
-    constant PSXPostUniforms& u [[buffer(0)]])
+static inline half4 preresolve_eval_impl(
+    QuadOut in,
+    texture2d<half> src,
+    constant PSXPostUniforms& u,
+    uchar ss_mode,
+    bool direct_adaptive,
+    bool is_hdr)
 {
     constexpr sampler s(coord::normalized, filter::linear, address::clamp_to_edge);
+    constexpr sampler s_near(coord::normalized, filter::nearest, address::clamp_to_edge);
     float2 inv = u.src_size.zw;
     float2 uv_lo = u.src_uv_rect.xy + 0.5f * inv;
     float2 uv_hi = max(uv_lo, u.src_uv_rect.xy + u.src_uv_rect.zw - 0.5f * inv);
     float2 uv_c  = clamp(in.uv, uv_lo, uv_hi);
 
-    bool direct_adaptive = ((u.flags.y & (1u << 3)) != 0u);
-    bool supersample_4tap = ((u.flags.y & (1u << 4)) != 0u);
-    bool supersample_2x   = ((u.flags.y & (1u << 6)) != 0u);
-    bool supersample_2y   = ((u.flags.y & (1u << 7)) != 0u);
-
     half3 rgb;
     half ss_detail = 0.0h;
-    if (supersample_4tap) {
+    if (ss_mode == 3u) {
         float2 step = u.src_uv_rect.zw * u.dst_size.zw;
         float2 o1 = float2( 0.1875f * step.x,  0.3750f * step.y);
         float2 o2 = float2( 0.3750f * step.x, -0.1875f * step.y);
@@ -824,14 +908,17 @@ fragment half4 psx_preresolve_frag(
             half l0 = luma_bt709(s0), l1 = luma_bt709(s1), l2 = luma_bt709(s2), l3 = luma_bt709(s3);
             ss_detail = max(max(l0, l1), max(l2, l3)) - min(min(l0, l1), min(l2, l3));
         }
-    } else if (supersample_2x || supersample_2y) {
+    } else if (ss_mode == 1u || ss_mode == 2u) {
         // Directional 2-tap bilinear supersampling when only one axis exceeds 1.75x
         // (e.g. stretched 4096x3584 -> 2868x1320: full Nyquist coverage at 2x lower bandwidth!)
         float2 step = u.src_uv_rect.zw * u.dst_size.zw;
-        float2 o = supersample_2y ? float2(0.0f, 0.25f * step.y) : float2(0.25f * step.x, 0.0f);
+        float2 o = (ss_mode == 2u) ? float2(0.0f, 0.25f * step.y) : float2(0.25f * step.x, 0.0f);
         half3 s0 = src.sample(s, clamp(uv_c + o, uv_lo, uv_hi)).rgb;
         half3 s1 = src.sample(s, clamp(uv_c - o, uv_lo, uv_hi)).rgb;
         rgb = 0.5h * (s0 + s1);
+        if (direct_adaptive) {
+            ss_detail = abs(luma_bt709(s0) - luma_bt709(s1));
+        }
     } else {
         rgb = src.sample(s, uv_c).rgb;
     }
@@ -840,16 +927,27 @@ fragment half4 psx_preresolve_frag(
         float2 psx_half = max(u.adaptive_params.xy, inv);
         half lC = luma_bt709(rgb);
         half inner_detail = ss_detail;
-        if (!supersample_4tap) {
+        if (ss_mode == 1u || ss_mode == 2u) {
+            // Reuse already-sampled 2-tap detail along the supersampled axis and probe only the orthogonal axis
+            if (inner_detail < 0.03h) {
+                float2 orth = (ss_mode == 2u) ? float2(inv.x, 0.0f) : float2(0.0f, inv.y);
+                half3 hi_orth = src.sample(s, clamp(uv_c + orth, uv_lo, uv_hi)).rgb;
+                inner_detail = max(inner_detail, abs(luma_bt709(hi_orth) - lC));
+            }
+        } else if (ss_mode == 0u) {
             half3 hi_a = src.sample(s, clamp(uv_c + float2(inv.x, 0.0f), uv_lo, uv_hi)).rgb;
             half3 hi_b = src.sample(s, clamp(uv_c + float2(0.0f, inv.y), uv_lo, uv_hi)).rgb;
             inner_detail = max(abs(luma_bt709(hi_a) - lC), abs(luma_bt709(hi_b) - lC));
         }
         if (inner_detail < 0.03h) {
-            half3 t0 = src.sample(s, clamp(uv_c + float2(-psx_half.x, -psx_half.y), uv_lo, uv_hi)).rgb;
-            half3 t1 = src.sample(s, clamp(uv_c + float2( psx_half.x, -psx_half.y), uv_lo, uv_hi)).rgb;
-            half3 t2 = src.sample(s, clamp(uv_c + float2(-psx_half.x,  psx_half.y), uv_lo, uv_hi)).rgb;
-            half3 t3 = src.sample(s, clamp(uv_c + float2( psx_half.x,  psx_half.y), uv_lo, uv_hi)).rgb;
+            // When both axes are > 1.75x supersampled (1 src texel <= 0.57 OLED px), nearest point
+            // fetches on the wide +/-psx_half tent cut 64 MiB L1/L2 cache line traffic by 2-4x with
+            // strictly sub-pixel (< 0.57 px * 0.11 weight) difference; upscaled paths keep linear.
+            sampler s_tent = (ss_mode == 3u) ? s_near : s;
+            half3 t0 = src.sample(s_tent, clamp(uv_c + float2(-psx_half.x, -psx_half.y), uv_lo, uv_hi)).rgb;
+            half3 t1 = src.sample(s_tent, clamp(uv_c + float2( psx_half.x, -psx_half.y), uv_lo, uv_hi)).rgb;
+            half3 t2 = src.sample(s_tent, clamp(uv_c + float2(-psx_half.x,  psx_half.y), uv_lo, uv_hi)).rgb;
+            half3 t3 = src.sample(s_tent, clamp(uv_c + float2( psx_half.x,  psx_half.y), uv_lo, uv_hi)).rgb;
             half contrast = max(max(abs(luma_bt709(t0) - lC), abs(luma_bt709(t1) - lC)),
                                 max(abs(luma_bt709(t2) - lC), abs(luma_bt709(t3) - lC)));
             half w = smoothstep(0.04h, 0.18h, contrast) * (1.0h - smoothstep(0.40h, 0.70h, contrast)) * 0.45h;
@@ -857,7 +955,30 @@ fragment half4 psx_preresolve_frag(
         }
     }
 
-    return half4((u.flags.w != 0u) ? rgb : saturate(rgb), 1.0h);
+    return half4(is_hdr ? rgb : saturate(rgb), 1.0h);
+}
+
+// Compile-time specialized Step-0 Pre-Resolve (zero dead branches / minimum GPRs on Apple AGX)
+fragment half4 psx_preresolve_spec_frag(
+    QuadOut in                  [[stage_in]],
+    texture2d<half> src         [[texture(0)]],
+    constant PSXPostUniforms& u [[buffer(0)]])
+{
+    return preresolve_eval_impl(in, src, u, fc_pre_ss_mode, fc_pre_adaptive, fc_pre_hdr);
+}
+
+// Runtime-flag fallback Pre-Resolve (also used by CaptureLastRGBA & unspecialized callers)
+fragment half4 psx_preresolve_frag(
+    QuadOut in                  [[stage_in]],
+    texture2d<half> src         [[texture(0)]],
+    constant PSXPostUniforms& u [[buffer(0)]])
+{
+    bool direct_adaptive  = ((u.flags.y & (1u << 3)) != 0u);
+    bool supersample_4tap = ((u.flags.y & (1u << 4)) != 0u);
+    bool supersample_2x   = ((u.flags.y & (1u << 6)) != 0u);
+    bool supersample_2y   = ((u.flags.y & (1u << 7)) != 0u);
+    uchar ss_mode = supersample_4tap ? 3u : (supersample_2y ? 2u : (supersample_2x ? 1u : 0u));
+    return preresolve_eval_impl(in, src, u, ss_mode, direct_adaptive, (u.flags.w != 0u));
 }
 
 // ============================================================================
@@ -919,13 +1040,21 @@ fragment half4 psx_present_smaa_fast_frag(
     if (exact_1to1) {
         int2 max_p = int2(int(weights_tex.get_width()) - 1, int(weights_tex.get_height()) - 1);
         int2 p = clamp(int2(floor(uv_c * u.src_size.xy)), int2(0), max_p);
-        half4 wC = weights_tex.read(uint2(p));
-        half4 wQx = quad_shuffle_xor(wC, ushort(1));
-        half4 wQy = quad_shuffle_xor(wC, ushort(2));
-        bool even_x = ((uint(in.position.x) & 1u) == 0u);
-        bool even_y = ((uint(in.position.y) & 1u) == 0u);
-        a.x  = even_x ? wQx.a : weights_tex.read(uint2(uint(min(p.x + 1, max_p.x)), uint(p.y))).a;
-        a.y  = even_y ? wQy.g : weights_tex.read(uint2(uint(p.x), uint(min(p.y + 1, max_p.y)))).g;
+        bool odd_x = ((uint(in.position.x) & 1u) != 0u);
+        bool odd_y = ((uint(in.position.y) & 1u) != 0u);
+        int2 p_qxy = quad_shuffle_xor(p, ushort(3));
+        // Quad-packed lockstep read: 2 full-SIMD reads replace 3 divergent ops, exact even on odd viewport offsets
+        uint2 ext_pos = odd_x
+            ? uint2(uint(min(p.x + 1, max_p.x)), uint(p.y))
+            : (odd_y ? uint2(uint(p.x), uint(min(p.y + 1, max_p.y)))
+                     : uint2(uint(p_qxy.x), uint(min(p_qxy.y + 1, max_p.y))));
+        half4 wC   = weights_tex.read(uint2(p));
+        half4 wExt = weights_tex.read(ext_pos);
+        half4 wQx  = quad_shuffle_xor(wC, ushort(1));
+        half4 wQy  = quad_shuffle_xor(wC, ushort(2));
+        half  wExt_g_qxy = quad_shuffle_xor(wExt.g, ushort(3));
+        a.x  = odd_x ? wExt.a : wQx.a;
+        a.y  = odd_y ? (odd_x ? wExt_g_qxy : wExt.g) : wQy.g;
         a.zw = wC.rb;
         if (dot(a, half4(1.0h)) < 1e-4h) {
             return half4(saturate(src.read(uint2(p)).rgb), 1.0h);

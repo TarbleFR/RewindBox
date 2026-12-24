@@ -596,6 +596,61 @@ id<MTLRenderPipelineState> MetalPresenter::BuildPostPSO(NSString* vertName,
     return pso;
 }
 
+id<MTLRenderPipelineState> MetalPresenter::BuildPreResolvePSO(uint8_t ssMode,
+                                                              bool adaptive,
+                                                              bool hdr,
+                                                              MTLPixelFormat fmt) {
+    const uint8_t cSs = std::min<uint8_t>(ssMode, 3u);
+    NSString* key = [NSString stringWithFormat:@"psx_present_vert|psx_preresolve_spec_frag|%u|%u|%u|%lu",
+                     (unsigned)cSs, adaptive ? 1u : 0u, hdr ? 1u : 0u, (unsigned long)fmt];
+    {
+        std::lock_guard<std::mutex> lk(psoCacheMutex_);
+        id<MTLRenderPipelineState> cached = psoCache_[key];
+        if (cached) return cached;
+    }
+
+    MTLFunctionConstantValues* fcv = [MTLFunctionConstantValues new];
+    uint8_t ssVal = cSs;
+    bool adaptVal = adaptive;
+    bool hdrVal = hdr;
+    [fcv setConstantValue:&ssVal    type:MTLDataTypeUChar atIndex:PSX_PRE_FC_SS_MODE];
+    [fcv setConstantValue:&adaptVal type:MTLDataTypeBool  atIndex:PSX_PRE_FC_ADAPTIVE];
+    [fcv setConstantValue:&hdrVal   type:MTLDataTypeBool  atIndex:PSX_PRE_FC_HDR];
+
+    NSError* err = nil;
+    id<MTLFunction> vf = [library_ newFunctionWithName:@"psx_present_vert"];
+    id<MTLFunction> ff = [library_ newFunctionWithName:@"psx_preresolve_spec_frag"
+                                        constantValues:fcv
+                                                 error:&err];
+    if (!vf || !ff) {
+        return BuildPostPSO(@"psx_present_vert", @"psx_preresolve_frag", fmt);
+    }
+
+    MTLRenderPipelineDescriptor* desc = [MTLRenderPipelineDescriptor new];
+    desc.vertexFunction = vf;
+    desc.fragmentFunction = ff;
+    desc.colorAttachments[0].pixelFormat = fmt;
+    if (archive_) {
+        desc.binaryArchives = @[ archive_ ];
+    }
+
+    id<MTLRenderPipelineState> pso = [device_ newRenderPipelineStateWithDescriptor:desc error:&err];
+    if (!pso && archive_) {
+        desc.binaryArchives = nil;
+        pso = [device_ newRenderPipelineStateWithDescriptor:desc error:&err];
+    }
+    if (pso) {
+        if (archive_) {
+            NSError* archErr = nil;
+            [archive_ addRenderPipelineFunctionsWithDescriptor:desc error:&archErr];
+        }
+        std::lock_guard<std::mutex> lk(psoCacheMutex_);
+        psoCache_[key] = pso;
+        return pso;
+    }
+    return BuildPostPSO(@"psx_present_vert", @"psx_preresolve_frag", fmt);
+}
+
 void MetalPresenter::EnsureSmaaLuts() {
     if (!smaaAreaTex_) {
         MTLTextureDescriptor* d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRG8Unorm
@@ -2585,16 +2640,22 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         // into viewport-sized LCC pingTex_ (or fiCurrTex_[asyncSnapIdx] directly when last pass)
         // before running SMAA / CAS / FXAA / Anime4K / CRT / Bloom / Slang.
         if (needPreResolve) {
-            id<MTLRenderPipelineState> resPso =
-                BuildPostPSO(@"psx_present_vert", @"psx_preresolve_frag", workFmt);
+            const float dstRegionW = std::max(1.0f, float(workW) * input.activeDisplaySubRect[2]);
+            const float dstRegionH = std::max(1.0f, float(workH) * input.activeDisplaySubRect[3]);
+            const float srcRegionW = float(cur.width) * input.srcUvRect[2];
+            const float srcRegionH = float(cur.height) * input.srcUvRect[3];
+            const bool wantAdapt = (input.directAdaptiveSmoothing && srcRegionW >= 640.0f);
+            const bool ssX = (srcRegionW > dstRegionW * 1.75f);
+            const bool ssY = (srcRegionH > dstRegionH * 1.75f);
+            const uint8_t ssMode = (ssX && ssY) ? 3u : (ssY ? 2u : (ssX ? 1u : 0u));
+            const bool wantHdr = (cfg_.hdr_enabled != 0);
+            id<MTLRenderPipelineState> resPso = BuildPreResolvePSO(ssMode, wantAdapt, wantHdr, workFmt);
             id<MTLTexture> resDst = nextDst();
             if (resPso && resDst) {
                 PSXPostUniforms ru{};
                 ru.src_size = { float(cur.width), float(cur.height),
                                 1.0f / std::max(float(cur.width), 1.0f),
                                 1.0f / std::max(float(cur.height), 1.0f) };
-                const float dstRegionW = std::max(1.0f, float(workW) * input.activeDisplaySubRect[2]);
-                const float dstRegionH = std::max(1.0f, float(workH) * input.activeDisplaySubRect[3]);
                 ru.dst_size = { dstRegionW, dstRegionH, 1.0f / dstRegionW, 1.0f / dstRegionH };
                 ru.viewport_rect = { input.activeDisplaySubRect[0], input.activeDisplaySubRect[1],
                                      input.activeDisplaySubRect[2], input.activeDisplaySubRect[3] };
@@ -2602,21 +2663,11 @@ void MetalPresenter::Present(const PresentFrameInput& input,
                                    input.srcUvRect[2], input.srcUvRect[3] };
                 ru.adaptive_params = { input.psxTexelStep[0], input.psxTexelStep[1], 0.0f, 0.0f };
                 uint32_t resolveFlagsY = 0u;
-                const float srcRegionW = float(cur.width) * input.srcUvRect[2];
-                const float srcRegionH = float(cur.height) * input.srcUvRect[3];
-                if (input.directAdaptiveSmoothing && srcRegionW >= 640.0f) {
-                    resolveFlagsY |= (1u << 3);
-                }
-                const bool ssX = (srcRegionW > dstRegionW * 1.75f);
-                const bool ssY = (srcRegionH > dstRegionH * 1.75f);
-                if (ssX && ssY) {
-                    resolveFlagsY |= (1u << 4);
-                } else if (ssX) {
-                    resolveFlagsY |= (1u << 6);
-                } else if (ssY) {
-                    resolveFlagsY |= (1u << 7);
-                }
-                ru.flags = { 0u, resolveFlagsY, input.frameIndex, cfg_.hdr_enabled ? 1u : 0u };
+                if (wantAdapt) resolveFlagsY |= (1u << 3);
+                if (ssMode == 3u) resolveFlagsY |= (1u << 4);
+                else if (ssMode == 1u) resolveFlagsY |= (1u << 6);
+                else if (ssMode == 2u) resolveFlagsY |= (1u << 7);
+                ru.flags = { 0u, resolveFlagsY, input.frameIndex, wantHdr ? 1u : 0u };
                 {
                     ScopedGpuPass gp(rt_, GpuPassStage::PreResolve);
                     rt_->EncodeFullscreenPass(
@@ -2724,7 +2775,7 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         // (zero extra copy when any work pass ran; single lightweight copy only when all post filters are off).
         if (wantAsyncFi && fiCurrTex_[asyncSnapIdx] != nil && cur != fiCurrTex_[asyncSnapIdx]) {
             id<MTLRenderPipelineState> cpPso =
-                BuildPostPSO(@"psx_present_vert", @"psx_preresolve_frag", workFmt);
+                BuildPreResolvePSO(0u, false, cfg_.hdr_enabled != 0, workFmt);
             if (cpPso) {
                 PSXPostUniforms cu{};
                 cu.src_size = { float(cur.width), float(cur.height),
