@@ -444,27 +444,40 @@ struct PsoFastSlot {
 
 // ============================================================================
 // GPU 4x Pre-Filtered Texture Atlas Cache (SABR / xBR / xBRZ)
-// Single 4096x5632 RGBA8Unorm Private texture (88 MiB, allocated only when active):
-//   - Tier 0 (y in [0..1536)):     96 slots of 256x256   (64x64 PS1 texel blocks at 4x)
-//   - Tier 1 (y in [1536..2560)):  16 slots of 512x512   (128x128 PS1 quadrants / 64-aligned straddlers at 4x)
-//   - Tier 2 (y in [2560..5632)):  12 slots of 1024x1024 (256x256 full PS1 TPages at 4x, +50% capacity @ +0 MiB RAM)
-// Eliminates per-fragment xBRZ/xBR/SABR + CLUT indirection across 33.5M-78.6M pixels/frame.
+// Single 4096x5632 RGBA8Unorm Private texture (88 MiB, allocated only when active)
+// managed by a unified dynamic super-page allocator (+0 MiB RAM vs static tiers):
+//   - Pages [0..19]  (y in [0..5120)):    20 full 1024x1024 super-pages, each dynamically
+//       switching between Tier 0 (16 x 256^2), Tier 1 (4 x 512^2), or Tier 2 (1 x 1024^2).
+//   - Pages [20..27] (y in [5120..5632)):  8 half  512x512  pages, each dynamically
+//       switching between Tier 0 (4 x 256^2) or Tier 1 (1 x 512^2), claimed first for
+//       Tier 0/1 so full super-pages stay unfragmented for Tier 2.
+// Adapts automatically to every PS1 game (up to 352 Tier-0, 88 Tier-1, or 20 Tier-2 slots)
+// without wasting 32-48 MiB on unused static Tier-2 slots in small-tile 3D games (Spyro/Crash)
+// or starving full-TPage 480i titles (Gran Turismo / Tekken 3).
 // ============================================================================
 
-static constexpr uint32_t kPreFilterAtlasW     = 4096u;
-static constexpr uint32_t kPreFilterAtlasH     = 5632u;
-static constexpr uint32_t kPreFilterSmallSlots = 96u;
-static constexpr uint32_t kPreFilterMedSlots   = 16u;
-static constexpr uint32_t kPreFilterLargeSlots = 12u;
-static constexpr uint32_t kPreFilterMedY0      = (kPreFilterSmallSlots / 16u) * 256u;
-static constexpr uint32_t kPreFilterLargeY0    = kPreFilterMedY0 + (kPreFilterMedSlots / 8u) * 512u;
-static_assert((kPreFilterSmallSlots % 16u) == 0u, "Tier 0 rows must pack 16 slots per row");
-static_assert((kPreFilterMedSlots % 8u) == 0u, "Tier 1 rows must pack 8 slots per row");
-static_assert((kPreFilterLargeSlots % 4u) == 0u, "Tier 2 rows must pack 4 slots per row");
-static_assert(kPreFilterLargeY0 + (kPreFilterLargeSlots / 4u) * 1024u == kPreFilterAtlasH,
-              "PreFilter atlas height must match exact tier packing");
-static constexpr uint32_t kPreFilterTotalSlots = kPreFilterSmallSlots + kPreFilterMedSlots + kPreFilterLargeSlots;
-static constexpr uint32_t kPreFilterHashSize   = 512u; // Power-of-two open-addressing table (load <= 0.31)
+static constexpr uint32_t kPreFilterAtlasW        = 4096u;
+static constexpr uint32_t kPreFilterAtlasH        = 5632u;
+static constexpr uint32_t kPreFilterFullCols      = 4u;
+static constexpr uint32_t kPreFilterFullRows      = 5u;
+static constexpr uint32_t kPreFilterFullPages     = kPreFilterFullCols * kPreFilterFullRows; // 20 x 1024^2
+static constexpr uint32_t kPreFilterHalfCols      = 8u;
+static constexpr uint32_t kPreFilterHalfRows      = 1u;
+static constexpr uint32_t kPreFilterHalfPages     = kPreFilterHalfCols * kPreFilterHalfRows; // 8 x 512^2
+static constexpr uint32_t kPreFilterHalfPageY0    = kPreFilterFullRows * 1024u;              // 5120
+static constexpr uint32_t kPreFilterTotalPages    = kPreFilterFullPages + kPreFilterHalfPages; // 28
+static constexpr uint32_t kPreFilterFullPageSlots = kPreFilterFullPages * 16u;                 // 320
+static constexpr uint32_t kPreFilterTotalSlots    = kPreFilterFullPageSlots + kPreFilterHalfPages * 4u; // 352
+static constexpr uint32_t kPreFilterHashSize      = 1024u; // Power-of-two open-addressing table (load <= 0.34)
+static constexpr uint8_t  kPreFilterPageFree      = 0xFFu;
+
+static_assert(kPreFilterFullCols * 1024u == kPreFilterAtlasW, "Full super-pages must tile atlas width");
+static_assert(kPreFilterHalfCols * 512u == kPreFilterAtlasW, "Half pages must tile atlas width");
+static_assert(kPreFilterHalfPageY0 + kPreFilterHalfRows * 512u == kPreFilterAtlasH,
+              "PreFilter atlas height must match exact dynamic super-page packing");
+static_assert((kPreFilterHashSize & (kPreFilterHashSize - 1u)) == 0u &&
+              kPreFilterHashSize >= kPreFilterTotalSlots * 2u,
+              "PreFilter hash table must be power-of-two with load factor <= 0.5");
 
 struct PreFilterSlot {
     bool valid = false;
@@ -560,6 +573,7 @@ struct MetalRHIState {
     // Lazy 4x pre-filtered SABR/xBR/xBRZ GPU texture atlas cache (88 MiB, allocated only when active)
     id<MTLTexture> preFilterAtlasTex = nil;
     PreFilterSlot preFilterSlots[kPreFilterTotalSlots];
+    uint8_t preFilterPageMode[kPreFilterTotalPages] = {};
     int16_t preFilterHash[kPreFilterHashSize] = {};
     uint32_t preFilterTier1Count = 0;
     uint32_t preFilterTier2Count = 0;
@@ -3216,6 +3230,7 @@ static void InvalidatePreFilterCache() {
     for (auto& sl : gMtl.preFilterSlots) {
         sl = PreFilterSlot{};
     }
+    std::fill_n(gMtl.preFilterPageMode, kPreFilterTotalPages, kPreFilterPageFree);
     std::fill_n(gMtl.preFilterHash, kPreFilterHashSize, int16_t(-1));
     gMtl.preFilterTier1Count = 0;
     gMtl.preFilterTier2Count = 0;
@@ -4268,18 +4283,49 @@ static bool LookupOrQueuePreFilterAtlas(
     const uint32_t shift = (depthShift == 2u) ? 2u : ((depthShift == 1u) ? 1u : 0u);
     const uint32_t curEpoch = gMtl.preFilterBatchEpoch;
 
-    auto slotOrigin = [](uint32_t slotIdx, uint32_t& ax, uint32_t& ay) {
-        if (slotIdx < kPreFilterSmallSlots) {
-            ax = (slotIdx & 15u) * 256u;
-            ay = (slotIdx >> 4) * 256u;
-        } else if (slotIdx < kPreFilterSmallSlots + kPreFilterMedSlots) {
-            const uint32_t ms = slotIdx - kPreFilterSmallSlots;
-            ax = (ms & 7u) * 512u;
-            ay = kPreFilterMedY0 + (ms >> 3) * 512u;
+    auto pageBaseSlot = [](uint32_t p) -> uint32_t {
+        return (p < kPreFilterFullPages)
+            ? (p * 16u)
+            : (kPreFilterFullPageSlots + (p - kPreFilterFullPages) * 4u);
+    };
+    auto pageMaxSlots = [](uint32_t p) -> uint32_t {
+        return (p < kPreFilterFullPages) ? 16u : 4u;
+    };
+    auto pageActiveSlots = [](uint32_t p, uint8_t mode) -> uint32_t {
+        if (p < kPreFilterFullPages) {
+            return (mode == 0u) ? 16u : ((mode == 1u) ? 4u : ((mode == 2u) ? 1u : 0u));
+        }
+        return (mode == 0u) ? 4u : ((mode == 1u) ? 1u : 0u);
+    };
+    auto slotOrigin = [](uint32_t slotIdx, uint8_t slotTier, uint32_t& ax, uint32_t& ay) {
+        if (slotIdx < kPreFilterFullPageSlots) {
+            const uint32_t p   = slotIdx >> 4;
+            const uint32_t sub = slotIdx & 15u;
+            const uint32_t px  = (p & 3u) * 1024u;
+            const uint32_t py  = (p >> 2) * 1024u;
+            if (slotTier == 0u) {
+                ax = px + (sub & 3u) * 256u;
+                ay = py + (sub >> 2) * 256u;
+            } else if (slotTier == 1u) {
+                ax = px + (sub & 1u) * 512u;
+                ay = py + (sub >> 1) * 512u;
+            } else {
+                ax = px;
+                ay = py;
+            }
         } else {
-            const uint32_t ls = slotIdx - (kPreFilterSmallSlots + kPreFilterMedSlots);
-            ax = (ls & 3u) * 1024u;
-            ay = kPreFilterLargeY0 + (ls >> 2) * 1024u;
+            const uint32_t rel = slotIdx - kPreFilterFullPageSlots;
+            const uint32_t hp  = rel >> 2;
+            const uint32_t sub = rel & 3u;
+            const uint32_t px  = hp * 512u;
+            const uint32_t py  = kPreFilterHalfPageY0;
+            if (slotTier == 0u) {
+                ax = px + (sub & 1u) * 256u;
+                ay = py + (sub >> 1) * 256u;
+            } else {
+                ax = px;
+                ay = py;
+            }
         }
     };
 
@@ -4294,7 +4340,7 @@ static bool LookupOrQueuePreFilterAtlas(
             if (sl.vramVerHash == ver2 && !AnySurfaceDirtyInRect(normPageX, normPageY, 256u >> shift, 256u)) {
                 sl.lastUsedFrame = gMtl.frameCounter;
                 sl.lastUsedBatchEpoch = curEpoch;
-                slotOrigin(uint32_t(s2), outAtlasX, outAtlasY);
+                slotOrigin(uint32_t(s2), 2u, outAtlasX, outAtlasY);
                 outBlkU0 = 0u;
                 outBlkV0 = 0u;
                 outAtlasDim = 1024u;
@@ -4318,7 +4364,7 @@ static bool LookupOrQueuePreFilterAtlas(
             if (sl.vramVerHash == ver1 && !AnySurfaceDirtyInRect(bTexX1, bTexY1, 128u >> shift, 128u)) {
                 sl.lastUsedFrame = gMtl.frameCounter;
                 sl.lastUsedBatchEpoch = curEpoch;
-                slotOrigin(uint32_t(s1), outAtlasX, outAtlasY);
+                slotOrigin(uint32_t(s1), 1u, outAtlasX, outAtlasY);
                 outBlkU0 = qU0;
                 outBlkV0 = qV0;
                 outAtlasDim = 512u;
@@ -4374,7 +4420,7 @@ static bool LookupOrQueuePreFilterAtlas(
         if (sl.vramVerHash == verHash) {
             sl.lastUsedFrame = gMtl.frameCounter;
             sl.lastUsedBatchEpoch = curEpoch;
-            slotOrigin(uint32_t(hitSlot), outAtlasX, outAtlasY);
+            slotOrigin(uint32_t(hitSlot), tier, outAtlasX, outAtlasY);
             outBlkU0 = blkU0;
             outBlkV0 = blkV0;
             outAtlasDim = blkSize * 4u;
@@ -4395,44 +4441,129 @@ static bool LookupOrQueuePreFilterAtlas(
     }
 
     if (!reuseInPlace) {
-        uint32_t startIdx = 0u, endIdx = kPreFilterSmallSlots;
-        if (tier == 1u) {
-            startIdx = kPreFilterSmallSlots;
-            endIdx = kPreFilterSmallSlots + kPreFilterMedSlots;
-        } else if (tier == 2u) {
-            startIdx = kPreFilterSmallSlots + kPreFilterMedSlots;
-            endIdx = kPreFilterTotalSlots;
+        // Dynamic super-page allocation (prefer half-pages [20..27] first for Tier 0/1 so
+        // full 1024x1024 super-pages [0..19] remain unfragmented for Tier 2 full TPages).
+        uint32_t pageOrder[kPreFilterTotalPages];
+        uint32_t numEligible = 0u;
+        if (tier <= 1u) {
+            for (uint32_t p = kPreFilterFullPages; p < kPreFilterTotalPages; ++p) {
+                pageOrder[numEligible++] = p;
+            }
+        }
+        for (uint32_t p = 0u; p < kPreFilterFullPages; ++p) {
+            pageOrder[numEligible++] = p;
         }
 
+        int freeSlot = -1;
+        int freePage = -1;
         int victimSlot = -1;
-        uint64_t oldestFrame = UINT64_MAX;
-        for (uint32_t i = startIdx; i < endIdx; ++i) {
-            const auto& sl = gMtl.preFilterSlots[i];
-            if (sl.lastUsedBatchEpoch != curEpoch) {
-                if (!sl.valid) {
-                    victimSlot = int(i);
-                    break;
+        uint64_t oldestTierFrame = UINT64_MAX;
+        int reclaimPage = -1;
+        uint64_t coldestOtherFrame = UINT64_MAX;
+        bool reclaimIsEmpty = false;
+
+        for (uint32_t oi = 0u; oi < numEligible; ++oi) {
+            const uint32_t p = pageOrder[oi];
+            const uint8_t mode = gMtl.preFilterPageMode[p];
+            if (mode == kPreFilterPageFree) {
+                if (freePage < 0) freePage = int(p);
+                continue;
+            }
+            const uint32_t base = pageBaseSlot(p);
+            const uint32_t count = pageActiveSlots(p, mode);
+            if (mode == tier) {
+                for (uint32_t s = 0u; s < count; ++s) {
+                    const uint32_t idx = base + s;
+                    const auto& sl = gMtl.preFilterSlots[idx];
+                    if (sl.lastUsedBatchEpoch == curEpoch) continue;
+                    if (!sl.valid) {
+                        freeSlot = int(idx);
+                        break;
+                    }
+                    if (sl.lastUsedFrame < oldestTierFrame) {
+                        oldestTierFrame = sl.lastUsedFrame;
+                        victimSlot = int(idx);
+                    }
                 }
-                if (sl.lastUsedFrame < oldestFrame) {
-                    oldestFrame = sl.lastUsedFrame;
-                    victimSlot = int(i);
+                if (freeSlot >= 0) break;
+            } else {
+                bool pinnedInEpoch = false;
+                bool anyValid = false;
+                uint64_t pageMaxFrame = 0u;
+                for (uint32_t s = 0u; s < count; ++s) {
+                    const auto& sl = gMtl.preFilterSlots[base + s];
+                    if (!sl.valid) continue;
+                    if (sl.lastUsedBatchEpoch == curEpoch) {
+                        pinnedInEpoch = true;
+                        break;
+                    }
+                    anyValid = true;
+                    if (sl.lastUsedFrame > pageMaxFrame) {
+                        pageMaxFrame = sl.lastUsedFrame;
+                    }
+                }
+                if (!pinnedInEpoch) {
+                    if (!anyValid && !reclaimIsEmpty) {
+                        reclaimPage = int(p);
+                        coldestOtherFrame = 0u;
+                        reclaimIsEmpty = true;
+                    } else if (!reclaimIsEmpty && pageMaxFrame < coldestOtherFrame) {
+                        reclaimPage = int(p);
+                        coldestOtherFrame = pageMaxFrame;
+                    }
                 }
             }
         }
-        if (victimSlot < 0) {
-            return false;
+
+        if (freeSlot >= 0) {
+            targetIdx = freeSlot;
+        } else if (freePage >= 0) {
+            gMtl.preFilterPageMode[freePage] = tier;
+            targetIdx = int(pageBaseSlot(uint32_t(freePage)));
+        } else {
+            const uint64_t curFrame = gMtl.frameCounter;
+            const uint64_t tierAge = (victimSlot >= 0 && curFrame >= oldestTierFrame) ? (curFrame - oldestTierFrame) : 0ull;
+            const uint64_t otherAge = (reclaimPage >= 0 && curFrame >= coldestOtherFrame) ? (curFrame - coldestOtherFrame) : 0ull;
+            // Repurpose another tier's page when our tier has zero evictable slots in curEpoch
+            // (and the victim page wasn't used in the previous frame, preventing ping-pong),
+            // or when our tier is actively thrashing (<= 2 frames) while the other page is cold (>= 8 frames).
+            const bool shouldRepurpose =
+                (reclaimPage >= 0) &&
+                (reclaimIsEmpty ||
+                 ((victimSlot < 0) && (otherAge >= 2ull)) ||
+                 ((victimSlot >= 0) && (tierAge <= 2ull) && (otherAge >= 8ull)));
+
+            if (shouldRepurpose) {
+                const uint32_t rp = uint32_t(reclaimPage);
+                const uint32_t base = pageBaseSlot(rp);
+                const uint32_t maxS = pageMaxSlots(rp);
+                for (uint32_t s = 0u; s < maxS; ++s) {
+                    auto& oldSl = gMtl.preFilterSlots[base + s];
+                    if (oldSl.valid) {
+                        PreFilterHashErase(oldSl.key, int16_t(base + s));
+                        if (oldSl.tier == 1u && gMtl.preFilterTier1Count > 0u) gMtl.preFilterTier1Count--;
+                        else if (oldSl.tier == 2u && gMtl.preFilterTier2Count > 0u) gMtl.preFilterTier2Count--;
+                        oldSl = PreFilterSlot{};
+                    }
+                }
+                gMtl.preFilterPageMode[rp] = tier;
+                targetIdx = int(base);
+            } else if (victimSlot >= 0) {
+                const auto& oldSl = gMtl.preFilterSlots[victimSlot];
+                if (oldSl.valid) {
+                    PreFilterHashErase(oldSl.key, int16_t(victimSlot));
+                    if (oldSl.tier == 1u && gMtl.preFilterTier1Count > 0u) gMtl.preFilterTier1Count--;
+                    else if (oldSl.tier == 2u && gMtl.preFilterTier2Count > 0u) gMtl.preFilterTier2Count--;
+                }
+                targetIdx = victimSlot;
+            } else {
+                return false;
+            }
         }
-        const auto& oldSl = gMtl.preFilterSlots[victimSlot];
-        if (oldSl.valid) {
-            PreFilterHashErase(oldSl.key, int16_t(victimSlot));
-            if (oldSl.tier == 1u && gMtl.preFilterTier1Count > 0u) gMtl.preFilterTier1Count--;
-            else if (oldSl.tier == 2u && gMtl.preFilterTier2Count > 0u) gMtl.preFilterTier2Count--;
-        }
-        targetIdx = victimSlot;
     }
 
     uint32_t ax = 0u, ay = 0u;
-    slotOrigin(uint32_t(targetIdx), ax, ay);
+    slotOrigin(uint32_t(targetIdx), tier, ax, ay);
 
     auto& sl = gMtl.preFilterSlots[targetIdx];
     sl.valid = true;
