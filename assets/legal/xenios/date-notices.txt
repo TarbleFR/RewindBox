@@ -3,7 +3,7 @@ Howard Hinnant's date library in XeniOS (XeniaCore)
 XeniaCore compiles XeniOS's src/xenia/base/chrono.h, which includes
 third_party/date (https://github.com/HowardHinnant/date, submodule commit
 f94b8f36c6180be0021876c4a397a054fe50c6f2 at XeniOS
-c60adae7b8ea57c2a545b2e993bf180a48b6d074): include/date/date.h and
+a743863e5a1d0c773e113d7ac262d81ee1bea1a2): include/date/date.h and
 include/date/tz.h. XeniOS's Acknowledgements.json does not list it. Each file
 carries its own MIT notice (the project's LICENSE.txt, shipped beside this
 file as date-LICENSE.txt, says so); the two notices are reproduced below as

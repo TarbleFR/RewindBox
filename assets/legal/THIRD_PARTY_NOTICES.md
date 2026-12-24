@@ -503,7 +503,7 @@ native dependency. See the next-release review before binary distribution.
 ## XeniOS (Xbox 360) and Apple Metal Shader Converter
 
 The Xbox 360 playlist embeds XeniaCore, built from XeniOS (Xenia for iOS,
-https://github.com/xenios-jp/XeniOS) at `c60adae7b8ea57c2a545b2e993bf180a48b6d074`
+https://github.com/xenios-jp/XeniOS) at `a743863e5a1d0c773e113d7ac262d81ee1bea1a2`
 with RewindBox's guarded adaptation patch (`build-utils/xenia/`). XeniOS is
 BSD-3-Clause (`XeniOS-BSD-3-Clause.txt`); its third-party notices are in
 `xenios/XeniOS-Acknowledgements.json` and inside `XeniaCore.framework`. Its

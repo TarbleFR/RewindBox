@@ -1,12 +1,12 @@
 {
   "schema": 1,
-  "review_date": "2026-12-18",
+  "review_date": "2026-12-24",
   "scope": "XeniOS (Xenia for iOS) notices for XeniaCore.framework, RewindBox's embedded Xbox 360 engine built from the pinned revision (build-utils/xenia/source.json). The framework also carries LICENSE.txt and Acknowledgements.json.",
   "components": [
     {
       "component": "XeniOS",
       "repository": "https://github.com/xenios-jp/XeniOS",
-      "revision": "c60adae7b8ea57c2a545b2e993bf180a48b6d074",
+      "revision": "a743863e5a1d0c773e113d7ac262d81ee1bea1a2",
       "files": [
         {
           "path": "XeniOS-LICENSE.txt",
@@ -14,7 +14,7 @@
           "bytes": 1481,
           "upstream_path": "LICENSE",
           "source_blob_sha": "bc759869a1975823a4e1b1c78cb4e5356cadb7bf",
-          "source_url": "https://github.com/xenios-jp/XeniOS/blob/c60adae7b8ea57c2a545b2e993bf180a48b6d074/LICENSE",
+          "source_url": "https://github.com/xenios-jp/XeniOS/blob/a743863e5a1d0c773e113d7ac262d81ee1bea1a2/LICENSE",
           "content": "BSD-3-Clause",
           "exact_copy": true
         },
@@ -24,7 +24,7 @@
           "bytes": 228777,
           "upstream_path": "assets/apple/Acknowledgements.json",
           "source_blob_sha": "79ca8d8023d0133fa44e593da460201f73337a64",
-          "source_url": "https://github.com/xenios-jp/XeniOS/blob/c60adae7b8ea57c2a545b2e993bf180a48b6d074/assets/apple/Acknowledgements.json",
+          "source_url": "https://github.com/xenios-jp/XeniOS/blob/a743863e5a1d0c773e113d7ac262d81ee1bea1a2/assets/apple/Acknowledgements.json",
           "content": "XeniOS's third-party notices, as its app shows them",
           "exact_copy": true
         }
@@ -52,11 +52,11 @@
           "sha256": "f4397560fee8256bd0e675c653cfc80ecaff0305977bb71dd8e1b038f2b44b30",
           "bytes": 1854,
           "repository": "https://github.com/xenios-jp/XeniOS",
-          "revision": "c60adae7b8ea57c2a545b2e993bf180a48b6d074",
+          "revision": "a743863e5a1d0c773e113d7ac262d81ee1bea1a2",
           "upstream_path": "third_party/dxbc/DXBCChecksum.cpp",
           "source_blob_sha": "635fc9cff0f05cdd43c18a08b49b7a4c2fe237e4",
           "lines": "1-9 and 50-72",
-          "source_url": "https://github.com/xenios-jp/XeniOS/blob/c60adae7b8ea57c2a545b2e993bf180a48b6d074/third_party/dxbc/DXBCChecksum.cpp",
+          "source_url": "https://github.com/xenios-jp/XeniOS/blob/a743863e5a1d0c773e113d7ac262d81ee1bea1a2/third_party/dxbc/DXBCChecksum.cpp",
           "content": "AMD copyright 2008-2016 header and the RSA Data Security, Inc. 1990 MD5 notice, verbatim",
           "exact_copy": false,
           "extract": "lines 1-9, a blank line, lines 50-72 of the source file, unchanged"
@@ -82,7 +82,7 @@
         },
         {
           "path": "date-notices.txt",
-          "sha256": "f082d1219e678ab6b4adeb187fdde5a9a43556408c7bc65a6d8949da430cca92",
+          "sha256": "d9ed3a974f2206670b141a26fdbce980a4e40a69ac34146f1484a114350a8874",
           "bytes": 4412,
           "repository": "https://github.com/HowardHinnant/date",
           "revision": "f94b8f36c6180be0021876c4a397a054fe50c6f2",

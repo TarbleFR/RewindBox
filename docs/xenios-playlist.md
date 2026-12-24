@@ -1012,6 +1012,55 @@ directly (542 files, +66,224/−9,448 lines).
   (IPA 948 still carries XeniOS 2.3.5 `fd64a511…`); nothing of 2.4.1 has run on
   an iPhone.
 
+## XeniOS 2.4.7 (24 Dec 2026)
+
+The owner's update: XeniOS 2.4.7 (12582), tag `release-v2.4.7-build-12582`
+(GitHub release « 2.4.7-12582 », Latest, stable, 22 Dec 2026), commit
+`a743863e5a1d0c773e113d7ac262d81ee1bea1a2`, replacing 2.4.1 (`c60adae7b`,
+shipped in IPAs 950 to 972). Both revisions were fetched by SHA and compared
+directly (236 files, +21,622/−3,727 lines).
+
+- **Upstream changes (2.4.2–2.4.7).** Adds the ARM64 CPU interpreter backend
+  (`src/xenia/cpu/backend/interpreter_backend.*` and `LaunchGame(..., bool
+  use_interpreter = false)`), persistent JIT write-view integrity checks and
+  automatic remapping (`jit_memory_ios.cc` `WriteAliasWritable` /
+  `IsSameMemory`), Metal deferred resolve (`deferred_resolve.h`,
+  `resolve_from_rt_fast.slang`) and GPU access-revoked teardown detection,
+  background-aware patch checks and `xe_ios_exit_after`, updated `game-patches`
+  (`3e45b6b63`), and Settings links/icons fixes.
+- **Build and patch.** `cmake/ios/App.cmake`, `target.cmake`, `build_core.sh`
+  and `.github/workflows/xenia-core.yml` required no change.
+  `rewindbox-core.patch` rebased cleanly on `a743863e5` (same 9 files, added
+  lines only; only `xenia_main_ios.mm` around `config::SetupConfig` moved for
+  upstream's `set_interpreter_requested` block). 7 of the 23 tracked files in
+  `upstream-files.json` were updated. `xenia_embedding_test.py --upstream`
+  (9/9) and `xenia_objc_namespace_test.py --upstream` (228 upstream
+  declarations, 0 clashes) pass.
+- **Legal.** `assets/apple/Acknowledgements.json`, `LICENSE`,
+  `third_party/FFmpeg` (`dfc5a399…`), `third_party/ffmpeg-xenia` (`960c7c84…`),
+  `third_party/mspack` (`91d0f943…`), `third_party/date`,
+  `third_party/miniaudio`, `third_party/spirv2air` and `DXBCChecksum.cpp` are
+  all byte-identical to 2.4.1 (`XeniOS-Acknowledgements.json` verified
+  byte-identical to `XeniaCore.framework/Acknowledgements.json`).
+  `license-sources.json`, `date-notices.txt`, `XeniOS-DXBC-notices.txt`,
+  `RewindBox-MODIFICATIONS.md`, `THIRD_PARTY_NOTICES.md` and
+  `ENGINE_CORRESPONDING_SOURCES.md` name 2.4.7 (`a743863e5`).
+- **Core and pin.** Run 51588612628 (commit `907f57825`, `macos-26`, Xcode
+  26.6, iOS SDK 26.5; 25 min 53 s, job `159448110209`) compiled it on the first
+  try and `verify_core.py` passed: binary `32,500,240` B (`71cbe55c…9cbe`),
+  minos `26.0.0`, `NeoXenia_GetAPI` the only export, 91 Objective-C classes (0
+  bridge clashes), 37 Apple system dependencies (identical set to 2.4.1; no
+  shader converter or non-system library). Artifact `17770883485`
+  (`XeniaCore-907f57825…`, `10,487,360` B, `a79ed816…feb4`, expires
+  `2027-01-07T13:16:09Z`) downloaded, digest-verified against the GitHub API,
+  and pinned with `core_pin.py pin` / `verify`: packaged fingerprint
+  `97aa189a…f2c6`, `core-pin.json` SHA-256 `d676a6db…20ba`.
+  `docs/evidence/xenios-core-delivery-declarations-2026-11-12.json` rebound to
+  `a743863e5`, the new pin and the 10 recipe digests.
+- **Not delivered / not measured on iPhone:** no IPA embeds this 2.4.7 Core yet
+  (IPA 972 still carries XeniOS 2.4.1 `9def0aef…`); nothing of 2.4.7 has run on
+  an iPhone.
+
 ## State and limits (10 Nov 2026)
 
 - Implemented and host-tested: catalog, policy, Consoles tab, playlist import
