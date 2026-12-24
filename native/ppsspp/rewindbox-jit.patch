@@ -1,5 +1,5 @@
 diff --git a/Common/Arm64Emitter.cpp b/Common/Arm64Emitter.cpp
-index 307965c..468cd51 100644
+index 1ecb5ef..65d6b94 100644
 --- a/Common/Arm64Emitter.cpp
 +++ b/Common/Arm64Emitter.cpp
 @@ -20,7 +20,9 @@
@@ -13,7 +13,7 @@ index 307965c..468cd51 100644
  #include <libkern/OSCacheControl.h>
  #endif
  
-@@ -332,7 +334,9 @@ void ARM64XEmitter::FlushIcacheSection(const u8 *start, const u8 *end) {
+@@ -459,7 +461,9 @@ void ARM64XEmitter::FlushIcacheSection(const u8 *start, const u8 *end) {
  
  void ARM64XEmitter::FlushIcacheSections(const u8 *const *starts, const u8 *const *ends, int count)
  {
@@ -60,7 +60,7 @@ index 7a6ad86..9a4a879 100644
  		FreeExecutableMemory(region, region_size);
  #else // !PPSSPP_PLATFORM(SWITCH)
 diff --git a/Common/MemoryUtil.cpp b/Common/MemoryUtil.cpp
-index 335a280..f0971f0 100644
+index f97979c..1e7f8f5 100644
 --- a/Common/MemoryUtil.cpp
 +++ b/Common/MemoryUtil.cpp
 @@ -41,7 +41,14 @@
@@ -275,12 +275,12 @@ index 335a280..f0971f0 100644
  	if (PlatformIsWXExclusive()) {
  		if ((memProtFlags & (MEM_PROT_WRITE | MEM_PROT_EXEC)) == (MEM_PROT_WRITE | MEM_PROT_EXEC)) {
 diff --git a/Common/MemoryUtil.h b/Common/MemoryUtil.h
-index 0440996..fcdd1ee 100644
+index ebf4380..c59bfcf 100644
 --- a/Common/MemoryUtil.h
 +++ b/Common/MemoryUtil.h
-@@ -57,6 +57,15 @@ void FreeAlignedMemory(void* ptr);
- 
- int GetMemoryProtectPageSize();
+@@ -65,6 +65,15 @@ void *RegisterFunctionTable(void *entries, uint32_t count, const uint8_t *base,
+ void UnregisterFunctionTable(void *table);
+ #endif
  
 +#ifdef REWINDBOX_LIBRETRO_JIT
 +bool RewindBoxPpssppJitAvailable();
@@ -340,7 +340,7 @@ index f05d1cb..a83f88d 100644
  
  void MemoryMap_Shutdown() {
 diff --git a/libretro/Makefile b/libretro/Makefile
-index 3a88e72..436e120 100644
+index 13104a1..77e3f07 100644
 --- a/libretro/Makefile
 +++ b/libretro/Makefile
 @@ -84,6 +84,27 @@ else ifneq (,$(findstring rpi,$(platform)))
@@ -371,7 +371,7 @@ index 3a88e72..436e120 100644
  # ARM64
  else ifneq (,$(findstring arm64,$(platform)))
  	TARGET := $(TARGET_NAME)_libretro.so
-@@ -530,7 +551,7 @@ ifneq (,$(findstring msvc,$(platform)))
+@@ -531,7 +552,7 @@ ifneq (,$(findstring msvc,$(platform)))
  	OBJOUT = -Fo
  	LINKOUT = -out:
  	LD = link.exe
@@ -403,7 +403,7 @@ index e9898c2..b7383e8 100644
  	$(EXTDIR)/cpu_features/src/hwcaps.c
  endif
 diff --git a/libretro/libretro.cpp b/libretro/libretro.cpp
-index 3cab2da..ac4d402 100644
+index 2bc9921..e6f4b25 100644
 --- a/libretro/libretro.cpp
 +++ b/libretro/libretro.cpp
 @@ -1,4 +1,4 @@
@@ -412,7 +412,7 @@ index 3cab2da..ac4d402 100644
  #include "Common/CodeBlock.h"
  #endif
  #include "ppsspp_config.h"
-@@ -1627,11 +1627,20 @@ bool retro_load_game(const struct retro_game_info *game) {
+@@ -1660,11 +1660,20 @@ bool retro_load_game(const struct retro_game_info *game) {
     // set cpuCore from libretro setting variable
     coreParam.cpuCore         =  (CPUCore)g_Config.iCpuCore;
     coreParam.bUseVertexDecoderJit = System_GetPropertyBool(SYSPROP_CAN_JIT);
@@ -434,7 +434,7 @@ index 3cab2da..ac4d402 100644
  
     g_pendingBoot = true;
  
-@@ -2119,7 +2128,9 @@ float System_GetPropertyFloat(SystemProperty prop) {
+@@ -2154,7 +2163,9 @@ float System_GetPropertyFloat(SystemProperty prop) {
  bool System_GetPropertyBool(SystemProperty prop) {
     switch (prop) {
     case SYSPROP_CAN_JIT:
