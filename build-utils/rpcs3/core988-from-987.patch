@@ -1,0 +1,362 @@
+diff --git a/rpcs3/Emu/CPU/JITCacheCompatibility.cmake b/rpcs3/Emu/CPU/JITCacheCompatibility.cmake
+index b971d7d..2f751b3 100644
+--- a/rpcs3/Emu/CPU/JITCacheCompatibility.cmake
++++ b/rpcs3/Emu/CPU/JITCacheCompatibility.cmake
+@@ -271,6 +271,15 @@ function(neostation_codegen_compatible_hash source actual output)
+            actual STREQUAL "01ea79bd93add60cc876c468fc59c8c6bd2326f65f6dee38c12b791631db4882")
+         set(${output} "b9bc0cfeaeaac3a913e41e7890c7e14b758bd52efebdf56acdea343d9c12a1f4" PARENT_SCOPE)
+     # End of Core 987 alias.
++    # Core 988, SPUThread.cpp, host body only: do_putllc() generalizes IOSSpursRelaxedStore + range_lock<128>
++    # to all accurate multi-lane PUTLLC under spu_single_lane_putllc (policy 986), removing the spurs_addr+0x80
++    # restriction. process_mfc_cmd() keeps its bytes. No emitter, helper signature, SPU layout (SPUThread.h
++    # unchanged) or relocation target changes: the objects call the same host functions. Preserve the delivered
++    # effective hash for this exact reviewed snapshot only.
++    elseif(source STREQUAL "Cell/SPUThread.cpp" AND
++           actual STREQUAL "ebc05d7d297fd3a5d804b455fb77d3745731b12448b5ff3bb4666e20f527d8cd")
++        set(${output} "b9bc0cfeaeaac3a913e41e7890c7e14b758bd52efebdf56acdea343d9c12a1f4" PARENT_SCOPE)
++    # End of Core 988 alias.
+     # Core 935, SPULLVMRecompiler.cpp (RPCS3 965f4f58): compile() clears the list of function names the ARM64 frame
+     # pass has visited before each program, as the constructor already did once. A function compiled for the first
+     # time by its compiler gets the same passes on the same IR; only a second compilation of the same name by the
+diff --git a/rpcs3/Emu/Cell/SPUThread.cpp b/rpcs3/Emu/Cell/SPUThread.cpp
+index 30cd4cf..66d14bc 100644
+--- a/rpcs3/Emu/Cell/SPUThread.cpp
++++ b/rpcs3/Emu/Cell/SPUThread.cpp
+@@ -4040,10 +4040,11 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
+ #endif
+ 
+ #ifdef RPCS3_IOS
+-		// Core 987 (iOS GTA V): multi-lane SPURS header PUTLLC (addr - spurs_addr <= 0x80) uses
+-		// IOSSpursRelaxedStore (lane-by-lane 128-bit CASP with full non-clobbering rollback on PPU race)
+-		// under rsx::reservation_lock + rsrv_unique_lock + range_lock<128>, avoiding vm::writer_lock.
+-		if (accurate && diff16_pos == umax && spurs_addr != (0u - 0x80u) && (addr - spurs_addr <= 0x80u) &&
++		// Core 987 + Core 988 (iOS GTA V): multi-lane accurate PUTLLC uses IOSSpursRelaxedStore
++		// (single-pass NEON 128B pre-check + lane-by-lane 128-bit CASP with full non-clobbering rollback
++		// on plain-store PPU race) under rsx::reservation_lock + rsrv_unique_lock + range_lock<128>,
++		// avoiding vm::writer_lock PPU parking (~42k-53k/5s remaining outside spurs_addr+0x80 in Seg 26).
++		if (accurate && diff16_pos == umax &&
+ 			rpcs3::ios::get_experimental_policy().spu_single_lane_putllc)
+ 		{
+ 			vm::range_lock<128>(range_lock, addr, 128);
+diff --git a/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm b/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
+index 9a15931..b6bf7bd 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
++++ b/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
+@@ -1471,29 +1471,64 @@ namespace mtl
+ 			{
+ 				return {};
+ 			}
+-			MTL4RenderPassDescriptor* desc = nil;
+-			@try
++			// Core 988: cache MTL4RenderPassDescriptor and attachment descriptors thread-locally under ARC
++			// to avoid NSThread.threadDictionary lookup and ~30 unused-slot objc_msgSend calls per pass.
++			struct render_pass_desc_cache
+ 			{
+-				// Reuse a per-thread descriptor and clear all object references immediately after creating the encoder.
+-				NSMutableDictionary* thread_dict = NSThread.currentThread.threadDictionary;
+-				desc = thread_dict[@"RBXMTL4RenderPassDescriptor"];
+-				if (!desc)
++				MTL4RenderPassDescriptor* desc = nil;
++				MTLRenderPassColorAttachmentDescriptor* colors[render_pass_descriptor::max_color_attachments]{};
++				MTLRenderPassDepthAttachmentDescriptor* depth = nil;
++				MTLRenderPassStencilAttachmentDescriptor* stencil = nil;
++
++				void ensure_initialized()
+ 				{
++					if (desc)
++					{
++						return;
++					}
+ 					desc = [[MTL4RenderPassDescriptor alloc] init];
+-					thread_dict[@"RBXMTL4RenderPassDescriptor"] = desc;
++					for (u32 i = 0; i < render_pass_descriptor::max_color_attachments; ++i)
++					{
++						colors[i] = desc.colorAttachments[i];
++						colors[i].texture = nil;
++						colors[i].resolveTexture = nil;
++						colors[i].loadAction = MTLLoadActionDontCare;
++						colors[i].storeAction = MTLStoreActionDontCare;
++					}
++					depth = desc.depthAttachment;
++					depth.texture = nil;
++					depth.loadAction = MTLLoadActionDontCare;
++					depth.storeAction = MTLStoreActionDontCare;
++					stencil = desc.stencilAttachment;
++					stencil.texture = nil;
++					stencil.loadAction = MTLLoadActionDontCare;
++					stencil.storeAction = MTLStoreActionDontCare;
++					desc.visibilityResultBuffer = nil;
++					desc.visibilityResultType = MTLVisibilityResultTypeReset;
+ 				}
++			};
++			thread_local render_pass_desc_cache tl_cache{};
++
++			u32 used_color_mask = 0;
++			bool used_depth = false;
++			bool used_stencil = false;
++			bool used_vis = false;
++			MTL4RenderPassDescriptor* desc = nil;
++			@try
++			{
++				tl_cache.ensure_initialized();
++				desc = tl_cache.desc;
+ 
+ 				for (u32 index = 0; index < descriptor.color.size(); ++index)
+ 				{
+ 					const render_pass_color_attachment& source = descriptor.color[index];
+-					MTLRenderPassColorAttachmentDescriptor* color = desc.colorAttachments[index];
+ 					if (!source.texture)
+ 					{
+-						color.texture = nil;
+-						color.resolveTexture = nil;
+ 						continue;
+ 					}
+ 
++					used_color_mask |= (1u << index);
++					MTLRenderPassColorAttachmentDescriptor* color = tl_cache.colors[index];
+ 					color.texture = as<id<MTLTexture>>(source.texture);
+ 					color.level = source.level;
+ 					color.slice = source.slice;
+@@ -1506,35 +1541,33 @@ namespace mtl
+ 
+ 				if (descriptor.depth.texture)
+ 				{
+-					desc.depthAttachment.texture = as<id<MTLTexture>>(descriptor.depth.texture);
+-					desc.depthAttachment.level = descriptor.depth.level;
+-					desc.depthAttachment.slice = descriptor.depth.slice;
+-					desc.depthAttachment.loadAction = static_cast<MTLLoadAction>(descriptor.depth.load);
+-					desc.depthAttachment.storeAction = static_cast<MTLStoreAction>(descriptor.depth.store);
+-					desc.depthAttachment.clearDepth = descriptor.depth.clear_depth;
+-				}
+-				else
+-				{
+-					desc.depthAttachment.texture = nil;
++					used_depth = true;
++					tl_cache.depth.texture = as<id<MTLTexture>>(descriptor.depth.texture);
++					tl_cache.depth.level = descriptor.depth.level;
++					tl_cache.depth.slice = descriptor.depth.slice;
++					tl_cache.depth.loadAction = static_cast<MTLLoadAction>(descriptor.depth.load);
++					tl_cache.depth.storeAction = static_cast<MTLStoreAction>(descriptor.depth.store);
++					tl_cache.depth.clearDepth = descriptor.depth.clear_depth;
+ 				}
+ 
+ 				if (descriptor.stencil.texture)
+ 				{
+-					desc.stencilAttachment.texture = as<id<MTLTexture>>(descriptor.stencil.texture);
+-					desc.stencilAttachment.level = descriptor.stencil.level;
+-					desc.stencilAttachment.slice = descriptor.stencil.slice;
+-					desc.stencilAttachment.loadAction = static_cast<MTLLoadAction>(descriptor.stencil.load);
+-					desc.stencilAttachment.storeAction = static_cast<MTLStoreAction>(descriptor.stencil.store);
+-					desc.stencilAttachment.clearStencil = descriptor.stencil.clear_stencil;
++					used_stencil = true;
++					tl_cache.stencil.texture = as<id<MTLTexture>>(descriptor.stencil.texture);
++					tl_cache.stencil.level = descriptor.stencil.level;
++					tl_cache.stencil.slice = descriptor.stencil.slice;
++					tl_cache.stencil.loadAction = static_cast<MTLLoadAction>(descriptor.stencil.load);
++					tl_cache.stencil.storeAction = static_cast<MTLStoreAction>(descriptor.stencil.store);
++					tl_cache.stencil.clearStencil = descriptor.stencil.clear_stencil;
+ 				}
+-				else
++
++				if (descriptor.visibility_result_buffer)
+ 				{
+-					desc.stencilAttachment.texture = nil;
++					used_vis = true;
++					desc.visibilityResultBuffer = as<id<MTLBuffer>>(descriptor.visibility_result_buffer);
++					// M4: occlusion query slots are zeroed by the CPU before use and each holds one query segment.
++					desc.visibilityResultType = descriptor.visibility_accumulate ? MTLVisibilityResultTypeAccumulate : MTLVisibilityResultTypeReset;
+ 				}
+-
+-				desc.visibilityResultBuffer = as<id<MTLBuffer>>(descriptor.visibility_result_buffer);
+-				// M4: occlusion query slots are zeroed by the CPU before use and each holds one query segment.
+-				desc.visibilityResultType = descriptor.visibility_accumulate ? MTLVisibilityResultTypeAccumulate : MTLVisibilityResultTypeReset;
+ 				desc.renderTargetWidth = descriptor.render_target_width;
+ 				desc.renderTargetHeight = descriptor.render_target_height;
+ 				desc.defaultRasterSampleCount = descriptor.default_raster_sample_count;
+@@ -1554,22 +1587,34 @@ namespace mtl
+ 			{
+ 				if (desc)
+ 				{
+-					for (u32 index = 0; index < descriptor.color.size(); ++index)
++					u32 mask = used_color_mask;
++					while (mask)
+ 					{
+-						MTLRenderPassColorAttachmentDescriptor* color = desc.colorAttachments[index];
++						const u32 index = static_cast<u32>(std::countr_zero(mask));
++						mask &= mask - 1u;
++						MTLRenderPassColorAttachmentDescriptor* color = tl_cache.colors[index];
+ 						color.texture = nil;
+ 						color.resolveTexture = nil;
+ 						color.loadAction = MTLLoadActionDontCare;
+ 						color.storeAction = MTLStoreActionDontCare;
+ 					}
+-					desc.depthAttachment.texture = nil;
+-					desc.depthAttachment.loadAction = MTLLoadActionDontCare;
+-					desc.depthAttachment.storeAction = MTLStoreActionDontCare;
+-					desc.stencilAttachment.texture = nil;
+-					desc.stencilAttachment.loadAction = MTLLoadActionDontCare;
+-					desc.stencilAttachment.storeAction = MTLStoreActionDontCare;
+-					desc.visibilityResultBuffer = nil;
+-					desc.visibilityResultType = MTLVisibilityResultTypeReset;
++					if (used_depth)
++					{
++						tl_cache.depth.texture = nil;
++						tl_cache.depth.loadAction = MTLLoadActionDontCare;
++						tl_cache.depth.storeAction = MTLStoreActionDontCare;
++					}
++					if (used_stencil)
++					{
++						tl_cache.stencil.texture = nil;
++						tl_cache.stencil.loadAction = MTLLoadActionDontCare;
++						tl_cache.stencil.storeAction = MTLStoreActionDontCare;
++					}
++					if (used_vis)
++					{
++						desc.visibilityResultBuffer = nil;
++						desc.visibilityResultType = MTLVisibilityResultTypeReset;
++					}
+ 					desc.renderTargetWidth = 0;
+ 					desc.renderTargetHeight = 0;
+ 					desc.defaultRasterSampleCount = 0;
+diff --git a/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
+index 5a3a15d..53d10c5 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
+@@ -621,12 +621,13 @@ namespace mtl
+ 		output_color_masks.fill(0);
+ 		decompiler.Task();
+ 
+-		// Core 975 + Core 980 + Core 982: inject per-output sanitization for non-bitpack color outputs to eliminate
++		// Core 975 + Core 980 + Core 982 + Core 988: inject per-output sanitization for non-bitpack color outputs to eliminate
+ 		// 16x16 black (#000000) and neon-yellow (#FFFF00) HDR bloom blocks in GTA V Snow.
+ 		// Track bitpack taint per MRT output (r0/r2/r3/r4) instead of globally disabling all outputs when one output
+ 		// or temp register uses uintBitsToFloat/_builtin_pkg, use IEEE-754 integer exponent bits (0x7F800000) for
+-		// NaN/Inf detection immune to fast-math, and clamp finite outputs to [-512, 512] (128x additive headroom
+-		// below FP16_MAX = 65504, capping a single specular pixel's 16x16 bloom average at 2.0 while preserving HDR).
++		// NaN/Inf detection immune to fast-math, and clamp finite outputs to [-64, 64] so hardware FP16 blending
++		// (64*64 = 4096 << 65504 FP16_MAX) cannot overflow to Inf/NaN after sanitization and a single negative pixel
++		// cannot pull an entire 16x16 bloom tile negative while preserving 64x SDR HDR headroom and signed G-buffers.
+ 		const usz fs_main_pos = source.find("void fs_main()\n");
+ 		const usz main_pos = (fs_main_pos != std::string::npos) ? source.find("\nvoid main()\n", fs_main_pos) : std::string::npos;
+ 		const std::string_view fs_body = (fs_main_pos != std::string::npos && main_pos != std::string::npos)
+@@ -656,7 +657,7 @@ namespace mtl
+ 				"	uvec4 bits = floatBitsToUint(v);\n"
+ 				"	bvec4 bad = equal(bits & uvec4(0x7F800000u), uvec4(0x7F800000u));\n"
+ 				"	v = mix(v, vec4(0.0), bad);\n"
+-				"	return clamp(v, vec4(-512.0), vec4(512.0));\n"
++				"	return clamp(v, vec4(-64.0), vec4(64.0));\n"
+ 				"}\n\n");
+ 		if (const usz pos = source.find("\n// MTL_SANITIZE_HELPER\n"); pos != std::string::npos)
+ 		{
+diff --git a/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h b/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
+index 88a41a5..301facf 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
++++ b/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
+@@ -44,7 +44,7 @@ namespace mtl::pipeline_cache
+ 	// -----------------------------------------------------------------------------------------------------------------
+ 	// Archive identity
+ 
+-	constexpr u32 archive_format_version = 7;  // Core 983: bump to reject pre-983 archives (h0..h63 bitpack taint + snapshot-only Depth32Float_Stencil8 sampling)
++	constexpr u32 archive_format_version = 8;  // Core 988: bump to reject pre-988 archives (VS/FS safe math, [-64,64] FP16-blend-safe clamp, rc/hc cond-reg taint)
+ 	constexpr std::string_view archive_prefix = "pipelines-";
+ 	// A Metal binary archive keeps the metallib extension Metal's archives use; a temporary file keeps the final
+ 	// extension too (".partial" before it), in case the serializer or the loader goes by the extension.
+@@ -560,6 +560,11 @@ namespace mtl::pipeline_cache
+ 					}
+ 					stmts[stmt_count++] = { static_cast<u8>(reg), rhs };
+ 				}
++				else if (lhs == "rc0" || lhs == "rc1" || lhs == "hc0" || lhs == "hc1")
++				{
++					// Core 988: RSX condition-code registers are non-output side-effect registers, not local variable escapes.
++					continue;
++				}
+ 				else
+ 				{
+ 					if (expr_reads_tainted(rhs, 0ull, 0ull))
+diff --git a/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp b/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp
+index 9363789..0ae7b41 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp
+@@ -92,7 +92,9 @@ namespace mtl
+ 					auto& library_error = vertexProgramData.library_error[variant];
+ 					if (!library && library_error.empty())
+ 					{
+-						library = compile_library(g_environment.compiler, msl.msl, { g_environment.fast_math, msl.position_invariant }, library_error);
++						// Core 988: match fragment strict IEEE-754 math (MTLMathModeSafe + MTLMathFloatingPointFunctionsPrecise)
++						// so relaxed VS math cannot feed NaN/Inf varyings into GTA V Snow 16x16 HDR bloom tiles.
++						library = compile_library(g_environment.compiler, msl.msl, { false, msl.position_invariant }, library_error);
+ 						if (!library)
+ 						{
+ 							g_counters.library_failures++;
+diff --git a/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
+index 9b4db2f..99b0666 100644
+--- a/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
++++ b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
+@@ -541,8 +541,19 @@ namespace
+ 			"\tr0.x = escaped;\n"
+ 			"}\n", true, false) == 0xFu,
+ 			"non-register escape from h4 fails closed to 0xF");
+-		// Archive format version bumped for Core 983.
+-		check(archive_format_version == 7, "archive format version bumped to 7 for Core 983");
++		// Core 988: RSX condition-code registers (rc0/rc1/hc0/hc1) do not trigger false fail-closed 0xF.
++		check(bitpack_tainted_outputs(
++			"void fs_main()\n{\n"
++			"\tr5.x = uintBitsToFloat(bits);\n"
++			"\trc0 = r5;\n"
++			"\th4.x = uintBitsToFloat(bits2);\n"
++			"\thc0 = h4;\n"
++			"\tr2.x = r5.x;\n"
++			"\tr0 = hdr_color;\n"
++			"}\n", true, false) == (1u << 1),
++			"condition-code writes rc0/hc0 do not fail-close to 0xF");
++		// Archive format version bumped for Core 988.
++		check(archive_format_version == 8, "archive format version bumped to 8 for Core 988");
+ 	}
+ }
+ 
+diff --git a/rpcs3/Emu/RSX/RSXFIFO.cpp b/rpcs3/Emu/RSX/RSXFIFO.cpp
+index e80a50f..1af03ae 100644
+--- a/rpcs3/Emu/RSX/RSXFIFO.cpp
++++ b/rpcs3/Emu/RSX/RSXFIFO.cpp
+@@ -18,6 +18,7 @@
+ #include "ios/IOSTextureValidationProfile.h"
+ #include "ios/IOSTexturePrehash.h"
+ #include "ios/IOSRsxIdlePark.h"
++#include "ios/IOSReservationLockPolicy.h"
+ #include "ios/IOSLightLoad941.h" // REWINDBOX_LIGHT_LOAD_941
+ #include "ios/IOSFifoRecovery955.h" // REWINDBOX_FIFO_RECOVERY_955
+ #include "ios/IOSTextureEpochFilter955.h" // REWINDBOX_TEX_EPOCH_FILTER_955
+@@ -196,8 +197,10 @@ namespace rsx
+ 					}
+ 				}
+ 				rpcs3::ios::yield957::note(rpcs3::ios::yield957::rsx_fifo); // REWINDBOX_YIELD_CENSUS_957
+-#endif
++				rpcs3::ios::reservation_lock_yield(); // Core 988: avoid Darwin swtch_pri(0) priority depression on rsx__thread
++#else
+ 				std::this_thread::yield();
++#endif
+ 			}
+ 		}
+ 
+diff --git a/rpcs3/ios/IOSRsxIdlePark.h b/rpcs3/ios/IOSRsxIdlePark.h
+index 4361191..58e4da8 100644
+--- a/rpcs3/ios/IOSRsxIdlePark.h
++++ b/rpcs3/ios/IOSRsxIdlePark.h
+@@ -87,11 +87,12 @@ constexpr std::uint64_t slice_for(std::uint64_t idle_us, bool lengthen = false)
+ // at most grace_event_turns turns and grace_event_budget_ns between two yields (the verdict admits turns of up to
+ // 20 us on another device; a flush request posted by another thread is seen at the yield, as before). Off with
+ // "Event Waits When Hot" Disabled; without the verdict the wait is the Core 940 one.
+-// Core 966: raise clock-gated WFE turns between RSX FIFO grace-period yields from 6 (8 us) to 16 (22 us);
+-// hardware WFE still wakes immediately on guest PUT or jump-word patch while cutting YIELD957 rsx_fifo
+-// Mach traps ~2.6x (Seg 3 W120-W158: 41k-54k Mach traps / 5 s) and reducing fake P-core busy time.
+-inline constexpr std::uint32_t grace_event_turns = 16;
+-inline constexpr std::uint64_t grace_event_budget_ns = 22'000;
++// Core 966 + Core 988: raise clock-gated WFE turns between RSX FIFO grace-period yields from 16 (22 us)
++// to 48 (64 us); hardware WFE still wakes immediately on guest PUT or jump-word patch while cutting
++// YIELD957 rsx_fifo Mach traps ~3x (Seg 26: 23k-32k Mach traps / 5 s, RSX_P% 28.6-33.4%) and bounding
++// cross-thread flush latency at <= 64 us.
++inline constexpr std::uint32_t grace_event_turns = 48;
++inline constexpr std::uint64_t grace_event_budget_ns = 64'000;
+ 
+ inline bool grace_event_waits_always() noexcept
+ {

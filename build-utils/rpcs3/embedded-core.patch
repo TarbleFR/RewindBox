@@ -69805,10 +69805,10 @@ index e11a275..353f459 100644
  	{
 diff --git a/rpcs3/Emu/CPU/JITCacheCompatibility.cmake b/rpcs3/Emu/CPU/JITCacheCompatibility.cmake
 new file mode 100644
-index 0000000..b971d7d
+index 0000000..2f751b3
 --- /dev/null
 +++ b/rpcs3/Emu/CPU/JITCacheCompatibility.cmake
-@@ -0,0 +1,285 @@
+@@ -0,0 +1,294 @@
 +# CELL591: the exact reviewed JITLLVM change clears a stack ObjectCache on
 +# recoverable failure; SPULLVM drops finalized IR after obtaining native code.
 +# Neither changes object emission, relocations or the callable ABI.
@@ -70082,6 +70082,15 @@ index 0000000..b971d7d
 +           actual STREQUAL "01ea79bd93add60cc876c468fc59c8c6bd2326f65f6dee38c12b791631db4882")
 +        set(${output} "b9bc0cfeaeaac3a913e41e7890c7e14b758bd52efebdf56acdea343d9c12a1f4" PARENT_SCOPE)
 +    # End of Core 987 alias.
++    # Core 988, SPUThread.cpp, host body only: do_putllc() generalizes IOSSpursRelaxedStore + range_lock<128>
++    # to all accurate multi-lane PUTLLC under spu_single_lane_putllc (policy 986), removing the spurs_addr+0x80
++    # restriction. process_mfc_cmd() keeps its bytes. No emitter, helper signature, SPU layout (SPUThread.h
++    # unchanged) or relocation target changes: the objects call the same host functions. Preserve the delivered
++    # effective hash for this exact reviewed snapshot only.
++    elseif(source STREQUAL "Cell/SPUThread.cpp" AND
++           actual STREQUAL "ebc05d7d297fd3a5d804b455fb77d3745731b12448b5ff3bb4666e20f527d8cd")
++        set(${output} "b9bc0cfeaeaac3a913e41e7890c7e14b758bd52efebdf56acdea343d9c12a1f4" PARENT_SCOPE)
++    # End of Core 988 alias.
 +    # Core 935, SPULLVMRecompiler.cpp (RPCS3 965f4f58): compile() clears the list of function names the ARM64 frame
 +    # pass has visited before each program, as the constructor already did once. A function compiled for the first
 +    # time by its compiler gets the same passes on the same IR; only a second compilation of the same name by the
@@ -80627,7 +80636,7 @@ index faf4082..d08c480 100644
  	// Interpreter table (spu_itype -> ptr)
  	static std::array<u64, 256> g_interpreter_table;
 diff --git a/rpcs3/Emu/Cell/SPUThread.cpp b/rpcs3/Emu/Cell/SPUThread.cpp
-index bc9ec5e..30cd4cf 100644
+index bc9ec5e..66d14bc 100644
 --- a/rpcs3/Emu/Cell/SPUThread.cpp
 +++ b/rpcs3/Emu/Cell/SPUThread.cpp
 @@ -25,11 +25,30 @@
@@ -81449,7 +81458,7 @@ index bc9ec5e..30cd4cf 100644
  
  		auto [_oldd, _ok] = res.fetch_op([&](u64& r)
  		{
-@@ -3503,29 +3984,185 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
+@@ -3503,29 +3984,186 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
  
  		if (!_ok)
  		{
@@ -81511,10 +81520,11 @@ index bc9ec5e..30cd4cf 100644
 +#endif
 +
 +#ifdef RPCS3_IOS
-+		// Core 987 (iOS GTA V): multi-lane SPURS header PUTLLC (addr - spurs_addr <= 0x80) uses
-+		// IOSSpursRelaxedStore (lane-by-lane 128-bit CASP with full non-clobbering rollback on PPU race)
-+		// under rsx::reservation_lock + rsrv_unique_lock + range_lock<128>, avoiding vm::writer_lock.
-+		if (accurate && diff16_pos == umax && spurs_addr != (0u - 0x80u) && (addr - spurs_addr <= 0x80u) &&
++		// Core 987 + Core 988 (iOS GTA V): multi-lane accurate PUTLLC uses IOSSpursRelaxedStore
++		// (single-pass NEON 128B pre-check + lane-by-lane 128-bit CASP with full non-clobbering rollback
++		// on plain-store PPU race) under rsx::reservation_lock + rsrv_unique_lock + range_lock<128>,
++		// avoiding vm::writer_lock PPU parking (~42k-53k/5s remaining outside spurs_addr+0x80 in Seg 26).
++		if (accurate && diff16_pos == umax &&
 +			rpcs3::ios::get_experimental_policy().spu_single_lane_putllc)
 +		{
 +			vm::range_lock<128>(range_lock, addr, 128);
@@ -81637,7 +81647,7 @@ index bc9ec5e..30cd4cf 100644
  			vm::writer_lock lock(addr, range_lock);
  
  			if (cmp_rdata(rdata, super_data))
-@@ -3537,6 +4174,9 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
+@@ -3537,6 +4175,9 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
  					{
  						return true;
  					}
@@ -81647,7 +81657,7 @@ index bc9ec5e..30cd4cf 100644
  				}
  				else
  				{
-@@ -3545,13 +4185,50 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
+@@ -3545,13 +4186,50 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
  				}
  			}
  
@@ -81698,7 +81708,7 @@ index bc9ec5e..30cd4cf 100644
  		if (raddr)
  		{
  			if (raddr != spurs_addr || pc != 0x11e4)
-@@ -3579,6 +4256,10 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
+@@ -3579,6 +4257,10 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
  	}
  	else
  	{
@@ -81709,7 +81719,7 @@ index bc9ec5e..30cd4cf 100644
  		if (raddr)
  		{
  			// Last check for event before we clear the reservation
-@@ -3631,7 +4312,7 @@ void do_cell_atomic_128_store(u32 addr, const void* to_write)
+@@ -3631,7 +4313,7 @@ void do_cell_atomic_128_store(u32 addr, const void* to_write)
  
  			if (!(at_read_time & 127))
  			{
@@ -81718,7 +81728,7 @@ index bc9ec5e..30cd4cf 100644
  				{
  					// Write of the same data (verified atomically)
  					vm::try_reservation_update(addr);
-@@ -3640,6 +4321,19 @@ void do_cell_atomic_128_store(u32 addr, const void* to_write)
+@@ -3640,6 +4322,19 @@ void do_cell_atomic_128_store(u32 addr, const void* to_write)
  			}
  		}
  
@@ -81738,7 +81748,7 @@ index bc9ec5e..30cd4cf 100644
  		for (u64 j = 0;; j++)
  		{
  			auto [_oldd, _ok] = res.fetch_op([&](u128& r)
-@@ -3714,21 +4408,84 @@ void do_cell_atomic_128_store(u32 addr, const void* to_write)
+@@ -3714,21 +4409,84 @@ void do_cell_atomic_128_store(u32 addr, const void* to_write)
  		}
  		else
  		{
@@ -81826,7 +81836,7 @@ index bc9ec5e..30cd4cf 100644
  		}
  
  		if (result == 0)
-@@ -3880,8 +4637,15 @@ bool spu_thread::do_mfc(bool can_escape, bool must_finish)
+@@ -3880,8 +4638,15 @@ bool spu_thread::do_mfc(bool can_escape, bool must_finish)
  	auto get_exec_mask = [&size = mfc_size]
  	{
  		// Get commands' execution mask
@@ -81844,7 +81854,7 @@ index bc9ec5e..30cd4cf 100644
  	};
  
  	// Process enqueued commands
-@@ -3941,8 +4705,9 @@ bool spu_thread::do_mfc(bool can_escape, bool must_finish)
+@@ -3941,8 +4706,9 @@ bool spu_thread::do_mfc(bool can_escape, bool must_finish)
  
  bool spu_thread::check_mfc_interrupts(u32 next_pc)
  {
@@ -81855,7 +81865,7 @@ index bc9ec5e..30cd4cf 100644
  		srr0 = next_pc;
  
  		// Test for BR/BRA instructions (they are equivalent at zero pc)
-@@ -4263,8 +5028,47 @@ u32 evaluate_spin_optimization(std::span<u8> stats, u64 evaluate_time, const cfg
+@@ -4263,8 +5029,47 @@ u32 evaluate_spin_optimization(std::span<u8> stats, u64 evaluate_time, const cfg
  	return busy_waiting_switch;
  }
  
@@ -81903,7 +81913,7 @@ index bc9ec5e..30cd4cf 100644
  	// Stall infinitely if MFC queue is full
  	while (mfc_size >= 16) [[unlikely]]
  	{
-@@ -4273,11 +5077,57 @@ bool spu_thread::process_mfc_cmd()
+@@ -4273,11 +5078,57 @@ bool spu_thread::process_mfc_cmd()
  
  		if (test_stopped())
  		{
@@ -81963,7 +81973,7 @@ index bc9ec5e..30cd4cf 100644
  
  		if (mfc_size < 16)
  		{
-@@ -4288,11 +5138,76 @@ bool spu_thread::process_mfc_cmd()
+@@ -4288,11 +5139,76 @@ bool spu_thread::process_mfc_cmd()
  
  		if (is_stopped(old))
  		{
@@ -82041,7 +82051,7 @@ index bc9ec5e..30cd4cf 100644
  
  	spu::scheduler::concurrent_execution_watchdog watchdog(*this);
  	spu_log.trace("DMAC: (%s)", ch_mfc_cmd);
-@@ -4306,6 +5221,25 @@ bool spu_thread::process_mfc_cmd()
+@@ -4306,6 +5222,25 @@ bool spu_thread::process_mfc_cmd()
  	{
  		perf_meter<"GETLLAR"_u64> perf0;
  
@@ -82067,7 +82077,7 @@ index bc9ec5e..30cd4cf 100644
  		const u32 addr = ch_mfc_cmd.eal & -128;
  		const auto& data = vm::_ref<spu_rdata_t>(addr);
  
-@@ -4315,7 +5249,7 @@ bool spu_thread::process_mfc_cmd()
+@@ -4315,7 +5250,7 @@ bool spu_thread::process_mfc_cmd()
  			spu_log.trace(u8"GETLLAR after fail: addr=0x%x, time=%u c", last_faddr, (perf0.get() - last_ftsc));
  		}
  
@@ -82076,7 +82086,7 @@ index bc9ec5e..30cd4cf 100644
  		{
  			rtime = last_ftime;
  			raddr = last_faddr;
-@@ -4355,8 +5289,14 @@ bool spu_thread::process_mfc_cmd()
+@@ -4355,8 +5290,14 @@ bool spu_thread::process_mfc_cmd()
  					// Need to check twice for it to be accurate, the code is before and not after this check for:
  					// 1. Reduce time between reservation accesses so TSX panelty would be lowered
  					// 2. Increase the chance of change detection: if GETLLAR has been called again new data is probably wanted
@@ -82092,7 +82102,7 @@ index bc9ec5e..30cd4cf 100644
  						if (this_time != rtime)
  						{
  							// Reservation was lost but the data itself remains unchanged so try to ignore it
-@@ -4367,7 +5307,7 @@ bool spu_thread::process_mfc_cmd()
+@@ -4367,7 +5308,7 @@ bool spu_thread::process_mfc_cmd()
  						if ([&]() -> bool
  						{
  							// Validation that it is indeed GETLLAR spinning (large time window is intentional)
@@ -82101,7 +82111,7 @@ index bc9ec5e..30cd4cf 100644
  							{
  								// Seemingly not
  								getllar_busy_waiting_switch = umax;
-@@ -4441,7 +5381,7 @@ bool spu_thread::process_mfc_cmd()
+@@ -4441,7 +5382,7 @@ bool spu_thread::process_mfc_cmd()
  								}
  							}
  							// Don't be stubborn, force operating sleep if too much time has passed
@@ -82110,7 +82120,7 @@ index bc9ec5e..30cd4cf 100644
  							{
  								// Hidden value to force busy waiting
  								if (!g_cfg.core.spu_getllar_spin_optimization_disabled)
-@@ -4452,6 +5392,18 @@ bool spu_thread::process_mfc_cmd()
+@@ -4452,6 +5393,18 @@ bool spu_thread::process_mfc_cmd()
  								}
  							}
  
@@ -82129,7 +82139,7 @@ index bc9ec5e..30cd4cf 100644
  							// Either 1 or umax
  							return getllar_busy_waiting_switch != 0;
  						}())
-@@ -4472,6 +5424,11 @@ bool spu_thread::process_mfc_cmd()
+@@ -4472,6 +5425,11 @@ bool spu_thread::process_mfc_cmd()
  							if (getllar_busy_waiting_switch == 1)
  							{
  								getllar_wait_time[(addr % SPU_LS_SIZE) / 128].front() = 0;
@@ -82141,7 +82151,7 @@ index bc9ec5e..30cd4cf 100644
  
  #if defined(ARCH_X64)
  								if (utils::has_um_wait())
-@@ -4522,7 +5479,15 @@ bool spu_thread::process_mfc_cmd()
+@@ -4522,7 +5480,15 @@ bool spu_thread::process_mfc_cmd()
  						if (auto [wait_var, flag_val] = vm::reservation_notifier_begin_wait(addr, rtime); wait_var)
  						{
  							cache_line_waiter_index = register_cache_line_waiter(addr);
@@ -82157,7 +82167,7 @@ index bc9ec5e..30cd4cf 100644
  							vm::reservation_notifier_end_wait(*wait_var);
  						}
  
-@@ -4533,7 +5498,7 @@ bool spu_thread::process_mfc_cmd()
+@@ -4533,7 +5499,7 @@ bool spu_thread::process_mfc_cmd()
  						// Quick check if there were reservation changes
  						const u64 new_time = res;
  
@@ -82166,7 +82176,7 @@ index bc9ec5e..30cd4cf 100644
  						{
  							if (g_cfg.core.mfc_debug)
  							{
-@@ -4551,8 +5516,13 @@ bool spu_thread::process_mfc_cmd()
+@@ -4551,8 +5517,13 @@ bool spu_thread::process_mfc_cmd()
  								rtime = new_time;
  							}
  
@@ -82182,7 +82192,7 @@ index bc9ec5e..30cd4cf 100644
  
  							// Reset perf
  							perf0.restart();
-@@ -4659,6 +5629,8 @@ bool spu_thread::process_mfc_cmd()
+@@ -4659,6 +5630,8 @@ bool spu_thread::process_mfc_cmd()
  
  			mov_rdata(rdata, data);
  
@@ -82191,7 +82201,7 @@ index bc9ec5e..30cd4cf 100644
  			if (u64 time0 = vm::reservation_acquire(addr); ntime != time0)
  			{
  				// Reservation data has been modified recently
-@@ -5075,7 +6047,7 @@ bool spu_thread::reservation_check(u32 addr, const decltype(rdata)& data, u32 cu
+@@ -5075,7 +6048,7 @@ bool spu_thread::reservation_check(u32 addr, const decltype(rdata)& data, u32 cu
  	if ((addr >> 28) < 2 || (addr >> 28) == 0xd)
  	{
  		// Always-allocated memory does not need strict checking (vm::main or vm::stack)
@@ -82200,7 +82210,7 @@ index bc9ec5e..30cd4cf 100644
  	}
  
  	if ((addr >> 20) == (current_eal >> 20))
-@@ -5083,13 +6055,13 @@ bool spu_thread::reservation_check(u32 addr, const decltype(rdata)& data, u32 cu
+@@ -5083,13 +6056,13 @@ bool spu_thread::reservation_check(u32 addr, const decltype(rdata)& data, u32 cu
  		if (vm::check_addr(addr, vm::page_1m_size))
  		{
  			// Same random-access-memory page as the current MFC command, assume allocated
@@ -82216,7 +82226,7 @@ index bc9ec5e..30cd4cf 100644
  		}
  	}
  
-@@ -5163,7 +6135,7 @@ bool spu_thread::reservation_check(u32 addr, const decltype(rdata)& data, u32 cu
+@@ -5163,7 +6136,7 @@ bool spu_thread::reservation_check(u32 addr, const decltype(rdata)& data, u32 cu
  	const bool res = cmp_rdata(data, vm::_ref<decltype(rdata)>(addr));
  
  	range_lock->release(0);
@@ -82225,7 +82235,7 @@ index bc9ec5e..30cd4cf 100644
  }
  
  bool spu_thread::reservation_check(u32 addr, u32 hash, atomic_t<u64, 128>* range_lock)
-@@ -5171,7 +6143,7 @@ bool spu_thread::reservation_check(u32 addr, u32 hash, atomic_t<u64, 128>* range
+@@ -5171,7 +6144,7 @@ bool spu_thread::reservation_check(u32 addr, u32 hash, atomic_t<u64, 128>* range
  	if ((addr >> 28) < 2 || (addr >> 28) == 0xd)
  	{
  		// Always-allocated memory does not need strict checking (vm::main or vm::stack)
@@ -82234,7 +82244,7 @@ index bc9ec5e..30cd4cf 100644
  	}
  
  	// Ensure data is allocated (HACK: would raise LR event if not)
-@@ -5244,11 +6216,24 @@ bool spu_thread::reservation_check(u32 addr, u32 hash, atomic_t<u64, 128>* range
+@@ -5244,11 +6217,24 @@ bool spu_thread::reservation_check(u32 addr, u32 hash, atomic_t<u64, 128>* range
  	const bool res = compute_rdata_hash32(*vm::get_super_ptr<decltype(rdata)>(addr)) == hash;
  
  	range_lock->release(0);
@@ -82260,7 +82270,7 @@ index bc9ec5e..30cd4cf 100644
  	const u64 value = u64{compute_rdata_hash32(rdata)} << 32 | addr;
  
  	for (usz attempts = 0; attempts < 2; attempts++)
-@@ -5300,6 +6285,28 @@ usz spu_thread::register_cache_line_waiter(u32 addr)
+@@ -5300,6 +6286,28 @@ usz spu_thread::register_cache_line_waiter(u32 addr)
  
  void spu_thread::deregister_cache_line_waiter(usz index)
  {
@@ -82289,7 +82299,7 @@ index bc9ec5e..30cd4cf 100644
  	if (index == umax)
  	{
  		return;
-@@ -5352,6 +6359,7 @@ retry:
+@@ -5352,6 +6360,7 @@ retry:
  			// Set next event to the next time the decrementer underflows
  			ch_dec_start_timestamp -= res << 32;
  			collect |= SPU_EVENT_TM;
@@ -82297,7 +82307,7 @@ index bc9ec5e..30cd4cf 100644
  		}
  	}
  
-@@ -5400,29 +6408,155 @@ void spu_thread::set_events(u32 bits)
+@@ -5400,29 +6409,155 @@ void spu_thread::set_events(u32 bits)
  	}
  }
  
@@ -82465,7 +82475,7 @@ index bc9ec5e..30cd4cf 100644
  }
  
  u32 spu_thread::get_ch_count(u32 ch)
-@@ -5760,8 +6894,16 @@ s64 spu_thread::get_ch_value(u32 ch)
+@@ -5760,8 +6895,16 @@ s64 spu_thread::get_ch_value(u32 ch)
  			eventstat_busy_waiting_switch = value ? 1 : 0;
  		}
  
@@ -82482,7 +82492,7 @@ index bc9ec5e..30cd4cf 100644
  			const auto old = +state;
  
  			if (is_stopped(old))
-@@ -5792,7 +6934,7 @@ s64 spu_thread::get_ch_value(u32 ch)
+@@ -5792,7 +6935,7 @@ s64 spu_thread::get_ch_value(u32 ch)
  				{
  					set_lr = true;
  				}
@@ -82491,7 +82501,7 @@ index bc9ec5e..30cd4cf 100644
  				{
  					if (vm::reservation_acquire(raddr) == rtime)
  					{
-@@ -5929,7 +7071,7 @@ s64 spu_thread::get_ch_value(u32 ch)
+@@ -5929,7 +7072,7 @@ s64 spu_thread::get_ch_value(u32 ch)
  						// Abort notifications are handled specially for performance reasons
  						if (auto [wait_var, flag_val] = vm::reservation_notifier_begin_wait(raddr, rtime); wait_var)
  						{
@@ -82500,7 +82510,7 @@ index bc9ec5e..30cd4cf 100644
  							{
  								raddr = 0;
  								set_events(SPU_EVENT_LR);
-@@ -5949,7 +7091,7 @@ s64 spu_thread::get_ch_value(u32 ch)
+@@ -5949,7 +7092,7 @@ s64 spu_thread::get_ch_value(u32 ch)
  #ifdef __linux__
  					if (auto [wait_var, flag_val] = vm::reservation_notifier_begin_wait(_raddr, rtime); wait_var)
  					{
@@ -82509,7 +82519,7 @@ index bc9ec5e..30cd4cf 100644
  						{
  							raddr = 0;
  							set_events(SPU_EVENT_LR);
-@@ -6024,12 +7166,23 @@ s64 spu_thread::get_ch_value(u32 ch)
+@@ -6024,12 +7167,23 @@ s64 spu_thread::get_ch_value(u32 ch)
  						// Check other reservations in other threads
  						lv2_obj::notify_all();
  
@@ -82534,7 +82544,7 @@ index bc9ec5e..30cd4cf 100644
  						{
  							raddr = 0;
  							set_events(SPU_EVENT_LR);
-@@ -6037,7 +7190,19 @@ s64 spu_thread::get_ch_value(u32 ch)
+@@ -6037,7 +7191,19 @@ s64 spu_thread::get_ch_value(u32 ch)
  						else if (check_cache_line_waiter())
  						{
  							atomic_wait_engine::set_one_time_use_wait_callback(wait_cb);
@@ -82554,7 +82564,7 @@ index bc9ec5e..30cd4cf 100644
  						}
  
  						vm::reservation_notifier_end_wait(*wait_var);
-@@ -6053,8 +7218,31 @@ s64 spu_thread::get_ch_value(u32 ch)
+@@ -6053,8 +7219,31 @@ s64 spu_thread::get_ch_value(u32 ch)
  				continue;
  			}
  
@@ -82586,7 +82596,7 @@ index bc9ec5e..30cd4cf 100644
  
  		if (is_reservation_data_checking_thread)
  		{
-@@ -6452,6 +7640,9 @@ bool spu_thread::set_ch_value(u32 ch, u32 value)
+@@ -6452,6 +7641,9 @@ bool spu_thread::set_ch_value(u32 ch, u32 value)
  		ch_dec_start_timestamp = get_timebased_time();
  		ch_dec_value = value;
  		is_dec_frozen = false;
@@ -82596,7 +82606,7 @@ index bc9ec5e..30cd4cf 100644
  		return true;
  	}
  
-@@ -6479,6 +7670,8 @@ bool spu_thread::set_ch_value(u32 ch, u32 value)
+@@ -6479,6 +7671,8 @@ bool spu_thread::set_ch_value(u32 ch, u32 value)
  			}
  		}
  
@@ -82605,7 +82615,7 @@ index bc9ec5e..30cd4cf 100644
  		return true;
  	}
  
-@@ -6509,6 +7702,7 @@ bool spu_thread::set_ch_value(u32 ch, u32 value)
+@@ -6509,6 +7703,7 @@ bool spu_thread::set_ch_value(u32 ch, u32 value)
  			// Save current time, this will be the reported value until the decrementer resumes
  			ch_dec_value = read_dec().first;
  			is_dec_frozen = true;
@@ -90251,10 +90261,10 @@ index 0000000..8a918d2
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm b/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
 new file mode 100644
-index 0000000..9a15931
+index 0000000..b6bf7bd
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
-@@ -0,0 +1,2840 @@
+@@ -0,0 +1,2885 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE: MTLAPI.h on the Metal 4 and QuartzCore frameworks (iOS 26). Compiled with ARC.
 +//
@@ -91728,29 +91738,64 @@ index 0000000..9a15931
 +			{
 +				return {};
 +			}
++			// Core 988: cache MTL4RenderPassDescriptor and attachment descriptors thread-locally under ARC
++			// to avoid NSThread.threadDictionary lookup and ~30 unused-slot objc_msgSend calls per pass.
++			struct render_pass_desc_cache
++			{
++				MTL4RenderPassDescriptor* desc = nil;
++				MTLRenderPassColorAttachmentDescriptor* colors[render_pass_descriptor::max_color_attachments]{};
++				MTLRenderPassDepthAttachmentDescriptor* depth = nil;
++				MTLRenderPassStencilAttachmentDescriptor* stencil = nil;
++
++				void ensure_initialized()
++				{
++					if (desc)
++					{
++						return;
++					}
++					desc = [[MTL4RenderPassDescriptor alloc] init];
++					for (u32 i = 0; i < render_pass_descriptor::max_color_attachments; ++i)
++					{
++						colors[i] = desc.colorAttachments[i];
++						colors[i].texture = nil;
++						colors[i].resolveTexture = nil;
++						colors[i].loadAction = MTLLoadActionDontCare;
++						colors[i].storeAction = MTLStoreActionDontCare;
++					}
++					depth = desc.depthAttachment;
++					depth.texture = nil;
++					depth.loadAction = MTLLoadActionDontCare;
++					depth.storeAction = MTLStoreActionDontCare;
++					stencil = desc.stencilAttachment;
++					stencil.texture = nil;
++					stencil.loadAction = MTLLoadActionDontCare;
++					stencil.storeAction = MTLStoreActionDontCare;
++					desc.visibilityResultBuffer = nil;
++					desc.visibilityResultType = MTLVisibilityResultTypeReset;
++				}
++			};
++			thread_local render_pass_desc_cache tl_cache{};
++
++			u32 used_color_mask = 0;
++			bool used_depth = false;
++			bool used_stencil = false;
++			bool used_vis = false;
 +			MTL4RenderPassDescriptor* desc = nil;
 +			@try
 +			{
-+				// Reuse a per-thread descriptor and clear all object references immediately after creating the encoder.
-+				NSMutableDictionary* thread_dict = NSThread.currentThread.threadDictionary;
-+				desc = thread_dict[@"RBXMTL4RenderPassDescriptor"];
-+				if (!desc)
-+				{
-+					desc = [[MTL4RenderPassDescriptor alloc] init];
-+					thread_dict[@"RBXMTL4RenderPassDescriptor"] = desc;
-+				}
++				tl_cache.ensure_initialized();
++				desc = tl_cache.desc;
 +
 +				for (u32 index = 0; index < descriptor.color.size(); ++index)
 +				{
 +					const render_pass_color_attachment& source = descriptor.color[index];
-+					MTLRenderPassColorAttachmentDescriptor* color = desc.colorAttachments[index];
 +					if (!source.texture)
 +					{
-+						color.texture = nil;
-+						color.resolveTexture = nil;
 +						continue;
 +					}
 +
++					used_color_mask |= (1u << index);
++					MTLRenderPassColorAttachmentDescriptor* color = tl_cache.colors[index];
 +					color.texture = as<id<MTLTexture>>(source.texture);
 +					color.level = source.level;
 +					color.slice = source.slice;
@@ -91763,35 +91808,33 @@ index 0000000..9a15931
 +
 +				if (descriptor.depth.texture)
 +				{
-+					desc.depthAttachment.texture = as<id<MTLTexture>>(descriptor.depth.texture);
-+					desc.depthAttachment.level = descriptor.depth.level;
-+					desc.depthAttachment.slice = descriptor.depth.slice;
-+					desc.depthAttachment.loadAction = static_cast<MTLLoadAction>(descriptor.depth.load);
-+					desc.depthAttachment.storeAction = static_cast<MTLStoreAction>(descriptor.depth.store);
-+					desc.depthAttachment.clearDepth = descriptor.depth.clear_depth;
-+				}
-+				else
-+				{
-+					desc.depthAttachment.texture = nil;
++					used_depth = true;
++					tl_cache.depth.texture = as<id<MTLTexture>>(descriptor.depth.texture);
++					tl_cache.depth.level = descriptor.depth.level;
++					tl_cache.depth.slice = descriptor.depth.slice;
++					tl_cache.depth.loadAction = static_cast<MTLLoadAction>(descriptor.depth.load);
++					tl_cache.depth.storeAction = static_cast<MTLStoreAction>(descriptor.depth.store);
++					tl_cache.depth.clearDepth = descriptor.depth.clear_depth;
 +				}
 +
 +				if (descriptor.stencil.texture)
 +				{
-+					desc.stencilAttachment.texture = as<id<MTLTexture>>(descriptor.stencil.texture);
-+					desc.stencilAttachment.level = descriptor.stencil.level;
-+					desc.stencilAttachment.slice = descriptor.stencil.slice;
-+					desc.stencilAttachment.loadAction = static_cast<MTLLoadAction>(descriptor.stencil.load);
-+					desc.stencilAttachment.storeAction = static_cast<MTLStoreAction>(descriptor.stencil.store);
-+					desc.stencilAttachment.clearStencil = descriptor.stencil.clear_stencil;
-+				}
-+				else
-+				{
-+					desc.stencilAttachment.texture = nil;
++					used_stencil = true;
++					tl_cache.stencil.texture = as<id<MTLTexture>>(descriptor.stencil.texture);
++					tl_cache.stencil.level = descriptor.stencil.level;
++					tl_cache.stencil.slice = descriptor.stencil.slice;
++					tl_cache.stencil.loadAction = static_cast<MTLLoadAction>(descriptor.stencil.load);
++					tl_cache.stencil.storeAction = static_cast<MTLStoreAction>(descriptor.stencil.store);
++					tl_cache.stencil.clearStencil = descriptor.stencil.clear_stencil;
 +				}
 +
-+				desc.visibilityResultBuffer = as<id<MTLBuffer>>(descriptor.visibility_result_buffer);
-+				// M4: occlusion query slots are zeroed by the CPU before use and each holds one query segment.
-+				desc.visibilityResultType = descriptor.visibility_accumulate ? MTLVisibilityResultTypeAccumulate : MTLVisibilityResultTypeReset;
++				if (descriptor.visibility_result_buffer)
++				{
++					used_vis = true;
++					desc.visibilityResultBuffer = as<id<MTLBuffer>>(descriptor.visibility_result_buffer);
++					// M4: occlusion query slots are zeroed by the CPU before use and each holds one query segment.
++					desc.visibilityResultType = descriptor.visibility_accumulate ? MTLVisibilityResultTypeAccumulate : MTLVisibilityResultTypeReset;
++				}
 +				desc.renderTargetWidth = descriptor.render_target_width;
 +				desc.renderTargetHeight = descriptor.render_target_height;
 +				desc.defaultRasterSampleCount = descriptor.default_raster_sample_count;
@@ -91811,22 +91854,34 @@ index 0000000..9a15931
 +			{
 +				if (desc)
 +				{
-+					for (u32 index = 0; index < descriptor.color.size(); ++index)
++					u32 mask = used_color_mask;
++					while (mask)
 +					{
-+						MTLRenderPassColorAttachmentDescriptor* color = desc.colorAttachments[index];
++						const u32 index = static_cast<u32>(std::countr_zero(mask));
++						mask &= mask - 1u;
++						MTLRenderPassColorAttachmentDescriptor* color = tl_cache.colors[index];
 +						color.texture = nil;
 +						color.resolveTexture = nil;
 +						color.loadAction = MTLLoadActionDontCare;
 +						color.storeAction = MTLStoreActionDontCare;
 +					}
-+					desc.depthAttachment.texture = nil;
-+					desc.depthAttachment.loadAction = MTLLoadActionDontCare;
-+					desc.depthAttachment.storeAction = MTLStoreActionDontCare;
-+					desc.stencilAttachment.texture = nil;
-+					desc.stencilAttachment.loadAction = MTLLoadActionDontCare;
-+					desc.stencilAttachment.storeAction = MTLStoreActionDontCare;
-+					desc.visibilityResultBuffer = nil;
-+					desc.visibilityResultType = MTLVisibilityResultTypeReset;
++					if (used_depth)
++					{
++						tl_cache.depth.texture = nil;
++						tl_cache.depth.loadAction = MTLLoadActionDontCare;
++						tl_cache.depth.storeAction = MTLStoreActionDontCare;
++					}
++					if (used_stencil)
++					{
++						tl_cache.stencil.texture = nil;
++						tl_cache.stencil.loadAction = MTLLoadActionDontCare;
++						tl_cache.stencil.storeAction = MTLStoreActionDontCare;
++					}
++					if (used_vis)
++					{
++						desc.visibilityResultBuffer = nil;
++						desc.visibilityResultType = MTLVisibilityResultTypeReset;
++					}
 +					desc.renderTargetWidth = 0;
 +					desc.renderTargetHeight = 0;
 +					desc.defaultRasterSampleCount = 0;
@@ -99175,10 +99230,10 @@ index 0000000..01da0b9
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
 new file mode 100644
-index 0000000..5a3a15d
+index 0000000..53d10c5
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
-@@ -0,0 +1,723 @@
+@@ -0,0 +1,724 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M2): RSX fragment program decompiler for the native Metal 4 renderer.
 +// The generated GLSL follows VKFragmentProgram.cpp line for line; only the device queries differ.
@@ -99802,12 +99857,13 @@ index 0000000..5a3a15d
 +		output_color_masks.fill(0);
 +		decompiler.Task();
 +
-+		// Core 975 + Core 980 + Core 982: inject per-output sanitization for non-bitpack color outputs to eliminate
++		// Core 975 + Core 980 + Core 982 + Core 988: inject per-output sanitization for non-bitpack color outputs to eliminate
 +		// 16x16 black (#000000) and neon-yellow (#FFFF00) HDR bloom blocks in GTA V Snow.
 +		// Track bitpack taint per MRT output (r0/r2/r3/r4) instead of globally disabling all outputs when one output
 +		// or temp register uses uintBitsToFloat/_builtin_pkg, use IEEE-754 integer exponent bits (0x7F800000) for
-+		// NaN/Inf detection immune to fast-math, and clamp finite outputs to [-512, 512] (128x additive headroom
-+		// below FP16_MAX = 65504, capping a single specular pixel's 16x16 bloom average at 2.0 while preserving HDR).
++		// NaN/Inf detection immune to fast-math, and clamp finite outputs to [-64, 64] so hardware FP16 blending
++		// (64*64 = 4096 << 65504 FP16_MAX) cannot overflow to Inf/NaN after sanitization and a single negative pixel
++		// cannot pull an entire 16x16 bloom tile negative while preserving 64x SDR HDR headroom and signed G-buffers.
 +		const usz fs_main_pos = source.find("void fs_main()\n");
 +		const usz main_pos = (fs_main_pos != std::string::npos) ? source.find("\nvoid main()\n", fs_main_pos) : std::string::npos;
 +		const std::string_view fs_body = (fs_main_pos != std::string::npos && main_pos != std::string::npos)
@@ -99837,7 +99893,7 @@ index 0000000..5a3a15d
 +				"	uvec4 bits = floatBitsToUint(v);\n"
 +				"	bvec4 bad = equal(bits & uvec4(0x7F800000u), uvec4(0x7F800000u));\n"
 +				"	v = mix(v, vec4(0.0), bad);\n"
-+				"	return clamp(v, vec4(-512.0), vec4(512.0));\n"
++				"	return clamp(v, vec4(-64.0), vec4(64.0));\n"
 +				"}\n\n");
 +		if (const usz pos = source.find("\n// MTL_SANITIZE_HELPER\n"); pos != std::string::npos)
 +		{
@@ -104929,10 +104985,10 @@ index 0000000..3e9e1c4
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h b/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
 new file mode 100644
-index 0000000..88a41a5
+index 0000000..301facf
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
-@@ -0,0 +1,634 @@
+@@ -0,0 +1,639 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -104979,7 +105035,7 @@ index 0000000..88a41a5
 +	// -----------------------------------------------------------------------------------------------------------------
 +	// Archive identity
 +
-+	constexpr u32 archive_format_version = 7;  // Core 983: bump to reject pre-983 archives (h0..h63 bitpack taint + snapshot-only Depth32Float_Stencil8 sampling)
++	constexpr u32 archive_format_version = 8;  // Core 988: bump to reject pre-988 archives (VS/FS safe math, [-64,64] FP16-blend-safe clamp, rc/hc cond-reg taint)
 +	constexpr std::string_view archive_prefix = "pipelines-";
 +	// A Metal binary archive keeps the metallib extension Metal's archives use; a temporary file keeps the final
 +	// extension too (".partial" before it), in case the serializer or the loader goes by the extension.
@@ -105494,6 +105550,11 @@ index 0000000..88a41a5
 +						return 0xFu;
 +					}
 +					stmts[stmt_count++] = { static_cast<u8>(reg), rhs };
++				}
++				else if (lhs == "rc0" || lhs == "rc1" || lhs == "hc0" || lhs == "hc1")
++				{
++					// Core 988: RSX condition-code registers are non-output side-effect registers, not local variable escapes.
++					continue;
 +				}
 +				else
 +				{
@@ -106173,10 +106234,10 @@ index 0000000..4973e36
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp b/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp
 new file mode 100644
-index 0000000..9363789
+index 0000000..0ae7b41
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp
-@@ -0,0 +1,446 @@
+@@ -0,0 +1,448 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M2.2): program cache traits and pipeline builds of the native Metal 4 renderer.
 +
@@ -106271,7 +106332,9 @@ index 0000000..9363789
 +					auto& library_error = vertexProgramData.library_error[variant];
 +					if (!library && library_error.empty())
 +					{
-+						library = compile_library(g_environment.compiler, msl.msl, { g_environment.fast_math, msl.position_invariant }, library_error);
++						// Core 988: match fragment strict IEEE-754 math (MTLMathModeSafe + MTLMathFloatingPointFunctionsPrecise)
++						// so relaxed VS math cannot feed NaN/Inf varyings into GTA V Snow 16x16 HDR bloom tiles.
++						library = compile_library(g_environment.compiler, msl.msl, { false, msl.position_invariant }, library_error);
 +						if (!library)
 +						{
 +							g_counters.library_failures++;
@@ -116124,10 +116187,10 @@ index 0000000..e6b00fd
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
 new file mode 100644
-index 0000000..9b4db2f
+index 0000000..99b0666
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
-@@ -0,0 +1,566 @@
+@@ -0,0 +1,577 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M5): host unit test of the Metal renderer's shader and pipeline cache rules
 +// (MTLPipelineCache.h):
@@ -116671,8 +116734,19 @@ index 0000000..9b4db2f
 +			"\tr0.x = escaped;\n"
 +			"}\n", true, false) == 0xFu,
 +			"non-register escape from h4 fails closed to 0xF");
-+		// Archive format version bumped for Core 983.
-+		check(archive_format_version == 7, "archive format version bumped to 7 for Core 983");
++		// Core 988: RSX condition-code registers (rc0/rc1/hc0/hc1) do not trigger false fail-closed 0xF.
++		check(bitpack_tainted_outputs(
++			"void fs_main()\n{\n"
++			"\tr5.x = uintBitsToFloat(bits);\n"
++			"\trc0 = r5;\n"
++			"\th4.x = uintBitsToFloat(bits2);\n"
++			"\thc0 = h4;\n"
++			"\tr2.x = r5.x;\n"
++			"\tr0 = hdr_color;\n"
++			"}\n", true, false) == (1u << 1),
++			"condition-code writes rc0/hc0 do not fail-close to 0xF");
++		// Archive format version bumped for Core 988.
++		check(archive_format_version == 8, "archive format version bumped to 8 for Core 988");
 +	}
 +}
 +
@@ -119733,7 +119807,7 @@ index 7e5ea54..8002970 100644
  
  void VertexProgramDecompiler::SetDSTVec(const std::string& code)
 diff --git a/rpcs3/Emu/RSX/RSXFIFO.cpp b/rpcs3/Emu/RSX/RSXFIFO.cpp
-index a36ce52..e80a50f 100644
+index a36ce52..1af03ae 100644
 --- a/rpcs3/Emu/RSX/RSXFIFO.cpp
 +++ b/rpcs3/Emu/RSX/RSXFIFO.cpp
 @@ -1,4 +1,5 @@
@@ -119742,7 +119816,7 @@ index a36ce52..e80a50f 100644
  
  #include "Emu/System.h"
  #include "RSXFIFO.h"
-@@ -11,10 +12,21 @@
+@@ -11,10 +12,22 @@
  
  #ifdef RPCS3_IOS
  #include "ios/RPCS3IOSExperimentalPolicy.h"
@@ -119752,6 +119826,7 @@ index a36ce52..e80a50f 100644
 +#include "ios/IOSTextureValidationProfile.h"
 +#include "ios/IOSTexturePrehash.h"
 +#include "ios/IOSRsxIdlePark.h"
++#include "ios/IOSReservationLockPolicy.h"
 +#include "ios/IOSLightLoad941.h" // REWINDBOX_LIGHT_LOAD_941
 +#include "ios/IOSFifoRecovery955.h" // REWINDBOX_FIFO_RECOVERY_955
 +#include "ios/IOSTextureEpochFilter955.h" // REWINDBOX_TEX_EPOCH_FILTER_955
@@ -119764,7 +119839,7 @@ index a36ce52..e80a50f 100644
  #include <thread>
  
  using spu_rdata_t = std::byte[128];
-@@ -36,6 +48,8 @@ namespace rsx
+@@ -36,6 +49,8 @@ namespace rsx
  			m_cache_line_count = policy.fifo_cache_bytes / 128;
  			m_deferred_get_publishing = policy.deferred_get_publishing;
  			m_fifo_idle_wfe = policy.fifo_idle_wfe;
@@ -119773,7 +119848,7 @@ index a36ce52..e80a50f 100644
  #endif
  		}
  
-@@ -65,12 +79,124 @@ namespace rsx
+@@ -65,13 +80,127 @@ namespace rsx
  
  		void FIFO_control::idle_wait()
  		{
@@ -119895,11 +119970,14 @@ index a36ce52..e80a50f 100644
 +					}
 +				}
 +				rpcs3::ios::yield957::note(rpcs3::ios::yield957::rsx_fifo); // REWINDBOX_YIELD_CENSUS_957
-+#endif
++				rpcs3::ios::reservation_lock_yield(); // Core 988: avoid Darwin swtch_pri(0) priority depression on rsx__thread
++#else
  				std::this_thread::yield();
++#endif
  			}
  		}
-@@ -107,6 +233,50 @@ namespace rsx
+ 
+@@ -107,6 +236,50 @@ namespace rsx
  		template <bool Full>
  		inline u32 FIFO_control::read_put() const
  		{
@@ -119950,7 +120028,7 @@ index a36ce52..e80a50f 100644
  			if constexpr (!Full)
  			{
  				return m_ctrl->put & ~3;
-@@ -120,7 +290,51 @@ namespace rsx
+@@ -120,7 +293,51 @@ namespace rsx
  
  				return m_ctrl->put.and_fetch(~3);
  			}
@@ -120002,7 +120080,7 @@ index a36ce52..e80a50f 100644
  
  		std::pair<bool, u32> FIFO_control::fetch_u32_refill(u32 addr)
  		{
-@@ -167,6 +381,30 @@ namespace rsx
+@@ -167,6 +384,30 @@ namespace rsx
  					m_cache_size = put - m_cache_addr;
  				}
  
@@ -120033,7 +120111,7 @@ index a36ce52..e80a50f 100644
  				// Atomic FIFO debug options
  				const bool force_cache_fill = g_cfg.core.rsx_fifo_accuracy == rsx_fifo_mode::atomic_ordered;
  				const bool strict_fetch_ordering = g_cfg.core.rsx_fifo_accuracy >= rsx_fifo_mode::atomic_ordered;
-@@ -178,15 +416,11 @@ namespace rsx
+@@ -178,15 +419,11 @@ namespace rsx
  				u32 bytes_read = 0;
  				const auto next_cache_line = [&](u32 current)
  				{
@@ -120054,7 +120132,7 @@ index a36ce52..e80a50f 100644
  				};
  
  				// Find the next set bit after every iteration
-@@ -252,6 +486,14 @@ namespace rsx
+@@ -252,6 +489,14 @@ namespace rsx
  						i = (i + m_cache_line_count - 1) % m_cache_line_count;
  					}
  				}
@@ -120069,7 +120147,7 @@ index a36ce52..e80a50f 100644
  			}
  
  			const auto ret = read_from_ptr_unsafe<be_t<u32>>(+m_cache[0], addr - m_cache_addr);
-@@ -262,6 +504,15 @@ namespace rsx
+@@ -262,6 +507,15 @@ namespace rsx
  		{
  			invalidate_cache();
  
@@ -120085,7 +120163,7 @@ index a36ce52..e80a50f 100644
  			if (spin_cmd && m_ctrl->get == get)
  			{
  				m_memwatch_addr = get;
-@@ -394,7 +645,10 @@ namespace rsx
+@@ -394,7 +648,10 @@ namespace rsx
  			if (m_remaining_commands)
  			{
  				// Previous block aborted to wait for PUT pointer
@@ -120097,7 +120175,7 @@ index a36ce52..e80a50f 100644
  				return;
  			}
  
-@@ -451,6 +705,41 @@ namespace rsx
+@@ -451,6 +708,41 @@ namespace rsx
  				}
  			}
  
@@ -120139,7 +120217,7 @@ index a36ce52..e80a50f 100644
  			if (m_cmd & RSX_METHOD_NON_METHOD_CMD_MASK) [[unlikely]]
  			{
  				if ((m_cmd & RSX_METHOD_OLD_JUMP_CMD_MASK) == RSX_METHOD_OLD_JUMP_CMD ||
-@@ -499,6 +788,14 @@ namespace rsx
+@@ -499,6 +791,14 @@ namespace rsx
  					{
  						data.reg = FIFO_ERROR;
  					}
@@ -120154,7 +120232,7 @@ index a36ce52..e80a50f 100644
  					else
  					{
  						data.reg = FIFO_EMPTY;
-@@ -704,10 +1001,24 @@ namespace rsx
+@@ -704,10 +1004,24 @@ namespace rsx
  			{
  			case FIFO::FIFO_NOP:
  			{
@@ -120179,7 +120257,7 @@ index a36ce52..e80a50f 100644
  				}
  
  				fifo_ctrl->sync_get_force();
-@@ -722,10 +1033,25 @@ namespace rsx
+@@ -722,10 +1036,25 @@ namespace rsx
  					performance_counters.FIFO_idle_timestamp = get_system_time();
  					performance_counters.state = FIFO::state::empty;
  					fifo_ctrl->reset_idle_wait();
@@ -120205,7 +120283,7 @@ index a36ce52..e80a50f 100644
  				}
  
  				return;
-@@ -757,6 +1083,9 @@ namespace rsx
+@@ -757,6 +1086,9 @@ namespace rsx
  					{
  						performance_counters.FIFO_idle_timestamp = get_system_time();
  						sync_point_request.release(true);
@@ -120215,7 +120293,7 @@ index a36ce52..e80a50f 100644
  					}
  
  					performance_counters.state = FIFO::state::spinning;
-@@ -805,6 +1134,9 @@ namespace rsx
+@@ -805,6 +1137,9 @@ namespace rsx
  						// Check for missing step flags, in case the user is single-stepping in the debugger
  						if ((cmd0 & RSX_METHOD_CALL_CMD_MASK) == RSX_METHOD_CALL_CMD && cpu_flag::dbg_step - state)
  						{
@@ -120225,7 +120303,7 @@ index a36ce52..e80a50f 100644
  							fifo_ctrl->set_get(cmd0 & RSX_METHOD_CALL_OFFSET_MASK);
  							last_known_code_start = ctrl->get;
  							fifo_ret_addr += 4;
-@@ -826,6 +1158,9 @@ namespace rsx
+@@ -826,6 +1161,9 @@ namespace rsx
  			state != FIFO::state::running)
  		{
  			performance_counters.state = FIFO::state::running;
@@ -120235,7 +120313,7 @@ index a36ce52..e80a50f 100644
  
  			// Hack: Delay FIFO wake-up according to setting
  			// NOTE: The typical spin setup is a NOP followed by a jump-to-self
-@@ -946,7 +1281,8 @@ namespace rsx
+@@ -946,7 +1284,8 @@ namespace rsx
  			{
  				method(m_ctx, reg, value);
  
@@ -148923,10 +149001,10 @@ index 0000000..8c8be8d
 +}
 diff --git a/rpcs3/ios/IOSRsxIdlePark.h b/rpcs3/ios/IOSRsxIdlePark.h
 new file mode 100644
-index 0000000..4361191
+index 0000000..58e4da8
 --- /dev/null
 +++ b/rpcs3/ios/IOSRsxIdlePark.h
-@@ -0,0 +1,167 @@
+@@ -0,0 +1,168 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -149016,11 +149094,12 @@ index 0000000..4361191
 +// at most grace_event_turns turns and grace_event_budget_ns between two yields (the verdict admits turns of up to
 +// 20 us on another device; a flush request posted by another thread is seen at the yield, as before). Off with
 +// "Event Waits When Hot" Disabled; without the verdict the wait is the Core 940 one.
-+// Core 966: raise clock-gated WFE turns between RSX FIFO grace-period yields from 6 (8 us) to 16 (22 us);
-+// hardware WFE still wakes immediately on guest PUT or jump-word patch while cutting YIELD957 rsx_fifo
-+// Mach traps ~2.6x (Seg 3 W120-W158: 41k-54k Mach traps / 5 s) and reducing fake P-core busy time.
-+inline constexpr std::uint32_t grace_event_turns = 16;
-+inline constexpr std::uint64_t grace_event_budget_ns = 22'000;
++// Core 966 + Core 988: raise clock-gated WFE turns between RSX FIFO grace-period yields from 16 (22 us)
++// to 48 (64 us); hardware WFE still wakes immediately on guest PUT or jump-word patch while cutting
++// YIELD957 rsx_fifo Mach traps ~3x (Seg 26: 23k-32k Mach traps / 5 s, RSX_P% 28.6-33.4%) and bounding
++// cross-thread flush latency at <= 64 us.
++inline constexpr std::uint32_t grace_event_turns = 48;
++inline constexpr std::uint64_t grace_event_budget_ns = 64'000;
 +
 +inline bool grace_event_waits_always() noexcept
 +{
