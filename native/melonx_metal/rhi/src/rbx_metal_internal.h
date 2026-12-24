@@ -350,9 +350,11 @@ struct BufferRecord {
     uint8_t encUseMask = 0u;
     uint8_t activeCmdAllDirty = 0u;
     uint8_t activeCmdHasWrite = 0u;
-    uint64_t lastTouchedStart = 0ull;
-    uint64_t lastTouchedEnd = 0ull;
-    uint8_t lastTouchedWrite = 0u;
+    uint64_t recentTouchStart[4]{0ull, 0ull, 0ull, 0ull};
+    uint64_t recentTouchEnd[4]{0ull, 0ull, 0ull, 0ull};
+    uint8_t recentTouchWrite[4]{0u, 0u, 0u, 0u};
+    uint8_t recentTouchCount = 0u;
+    uint8_t recentTouchCursor = 0u;
     std::vector<BufferActiveRange> activeCmdRanges;
     std::vector<BufferAliasRange> textureAliasRanges;
     std::vector<uint64_t> nonAliasSourceBufTexHandles;
@@ -1213,9 +1215,8 @@ inline void TouchBufferInActiveCmdLocked(
         rec.lastActiveCmdTag = ctx->activeCmdTag;
         rec.activeCmdAllDirty = 0u;
         rec.activeCmdHasWrite = 0u;
-        rec.lastTouchedStart = 0ull;
-        rec.lastTouchedEnd = 0ull;
-        rec.lastTouchedWrite = 0u;
+        rec.recentTouchCount = 0u;
+        rec.recentTouchCursor = 0u;
         rec.activeCmdRanges.clear();
     }
     if (nextSeq > rec.lastUsedCmdSeq) {
@@ -1236,22 +1237,66 @@ inline void TouchBufferInActiveCmdLocked(
     uint64_t end = start + clampedSize;
     uint8_t w = isWrite ? 1u : 0u;
 
-    if (start == rec.lastTouchedStart && end == rec.lastTouchedEnd && (!isWrite || rec.lastTouchedWrite != 0u)) {
-        return;
+    for (uint8_t k = 0u; k < rec.recentTouchCount; ++k) {
+        if (start >= rec.recentTouchStart[k] &&
+            end <= rec.recentTouchEnd[k] &&
+            (!isWrite || rec.recentTouchWrite[k] != 0u)) {
+            return;
+        }
     }
-    rec.lastTouchedStart = start;
-    rec.lastTouchedEnd = end;
-    rec.lastTouchedWrite = w;
+
+    auto rememberRange = [&](uint64_t rs, uint64_t re, uint8_t rw) {
+        for (uint8_t k = 0u; k < rec.recentTouchCount; ++k) {
+            if (rs >= rec.recentTouchStart[k] && re <= rec.recentTouchEnd[k] &&
+                (rw == 0u || rec.recentTouchWrite[k] != 0u)) {
+                return;
+            }
+            if (rec.recentTouchStart[k] >= rs && rec.recentTouchEnd[k] <= re &&
+                (rw != 0u || rec.recentTouchWrite[k] == 0u)) {
+                rec.recentTouchStart[k] = rs;
+                rec.recentTouchEnd[k] = re;
+                rec.recentTouchWrite[k] = rw;
+                return;
+            }
+        }
+        uint8_t slot;
+        if (rec.recentTouchCount < 4u) {
+            slot = rec.recentTouchCount++;
+            rec.recentTouchCursor = rec.recentTouchCount & 3u;
+        } else {
+            slot = rec.recentTouchCursor;
+            rec.recentTouchCursor = (rec.recentTouchCursor + 1u) & 3u;
+        }
+        rec.recentTouchStart[slot] = rs;
+        rec.recentTouchEnd[slot] = re;
+        rec.recentTouchWrite[slot] = rw;
+    };
 
     // Maintain sorted, strictly disjoint intervals (r[k].start < r[k].end <= r[k+1].start)
     // so conflict/write queries are O(log N) and merged Ryujinx BufferCache buffers do not
     // degrade into false-positive activeCmdAllDirty render-pass splits.
     auto &ranges = rec.activeCmdRanges;
+    if (ranges.empty()) {
+        ranges.push_back(BufferActiveRange{start, end, w});
+        rec.recentTouchStart[0] = start;
+        rec.recentTouchEnd[0] = end;
+        rec.recentTouchWrite[0] = w;
+        rec.recentTouchCount = 1u;
+        rec.recentTouchCursor = 1u;
+        return;
+    }
     auto it = std::lower_bound(
         ranges.begin(), ranges.end(), start,
         [](const BufferActiveRange &r, uint64_t s) { return r.end < s; });
     if (it != ranges.end() && it->end == start && it->hasWrite != w) {
         ++it;
+    }
+    if (it != ranges.end() &&
+        it->start <= start &&
+        it->end >= end &&
+        (!isWrite || it->hasWrite != 0u)) {
+        rememberRange(it->start, it->end, it->hasWrite);
+        return;
     }
     uint64_t mStart = start;
     uint64_t mEnd = end;
@@ -1279,6 +1324,7 @@ inline void TouchBufferInActiveCmdLocked(
         if (std::next(it) != eraseEnd) {
             ranges.erase(std::next(it), eraseEnd);
         }
+        rememberRange(mStart, mEnd, mWrite);
         return;
     }
     if (ranges.size() >= 256u) {
@@ -1287,6 +1333,7 @@ inline void TouchBufferInActiveCmdLocked(
         return;
     }
     ranges.insert(it, BufferActiveRange{mStart, mEnd, mWrite});
+    rememberRange(mStart, mEnd, mWrite);
 }
 
 inline uint64_t GetBufferInFlightCmdSeqLocked(const DeviceContext *ctx, const BufferRecord &rec) {

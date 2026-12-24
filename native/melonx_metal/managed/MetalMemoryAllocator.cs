@@ -16,6 +16,8 @@ internal sealed class MetalMemoryAllocator : IDisposable
 {
     private readonly ulong _device;
     private readonly MetalCapabilities _caps;
+    private const int FastBufferSlots = 8192;
+    private readonly MetalBuffer[] _fastBuffers = new MetalBuffer[FastBufferSlots];
     private readonly ConcurrentDictionary<ulong, MetalBuffer> _buffers = new();
     private readonly ConcurrentDictionary<long, (nint Address, ulong Size, Action OnReleased)> _preparedMappings = new();
     private long _nextToken = 1;
@@ -49,7 +51,18 @@ internal sealed class MetalMemoryAllocator : IDisposable
 
     public bool TryGetBuffer(BufferHandle handle, out MetalBuffer buffer)
     {
-        return _buffers.TryGetValue(MetalBuffer.FromGalHandle(handle), out buffer);
+        ulong id = MetalBuffer.FromGalHandle(handle);
+        uint slot = (uint)id;
+        if (slot < FastBufferSlots)
+        {
+            MetalBuffer fast = Volatile.Read(ref _fastBuffers[slot]);
+            if (fast != null && fast.NativeHandle == id)
+            {
+                buffer = fast;
+                return true;
+            }
+        }
+        return _buffers.TryGetValue(id, out buffer);
     }
 
     public bool TryCreateBuffer(ulong sizeBytes, RbxMetalStorage storage, RbxMetalBufferUsage usage, bool allowHeapSuballoc, out MetalBuffer buffer)
@@ -68,6 +81,11 @@ internal sealed class MetalMemoryAllocator : IDisposable
         }
         buffer = new MetalBuffer(_device, handle, Math.Max(16ul, sizeBytes), storage);
         _buffers[handle] = buffer;
+        uint slot = (uint)handle;
+        if (slot < FastBufferSlots)
+        {
+            Volatile.Write(ref _fastBuffers[slot], buffer);
+        }
         return true;
     }
 
@@ -113,6 +131,11 @@ internal sealed class MetalMemoryAllocator : IDisposable
 
         buffer = new MetalBuffer(_device, handle, sizeBytes, RbxMetalStorage.UnifiedNoCopy);
         _buffers[handle] = buffer;
+        uint slot = (uint)handle;
+        if (slot < FastBufferSlots)
+        {
+            Volatile.Write(ref _fastBuffers[slot], buffer);
+        }
         return true;
     }
 
@@ -201,9 +224,21 @@ internal sealed class MetalMemoryAllocator : IDisposable
     public void DestroyBuffer(BufferHandle handle)
     {
         ulong id = MetalBuffer.FromGalHandle(handle);
-        if (id != 0 && _buffers.TryRemove(id, out var buf))
+        if (id != 0)
         {
-            buf.Dispose();
+            uint slot = (uint)id;
+            if (slot < FastBufferSlots)
+            {
+                MetalBuffer cur = Volatile.Read(ref _fastBuffers[slot]);
+                if (cur != null && cur.NativeHandle == id)
+                {
+                    Volatile.Write(ref _fastBuffers[slot], null);
+                }
+            }
+            if (_buffers.TryRemove(id, out var buf))
+            {
+                buf.Dispose();
+            }
         }
     }
 
@@ -306,6 +341,7 @@ internal sealed class MetalMemoryAllocator : IDisposable
                 pending.OnReleased?.Invoke();
             }
         }
+        Array.Clear(_fastBuffers);
         foreach (var kv in _buffers)
         {
             if (_buffers.TryRemove(kv.Key, out var buf))

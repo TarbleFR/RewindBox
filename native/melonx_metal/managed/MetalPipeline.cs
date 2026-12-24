@@ -134,14 +134,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     private long _rtActiveEpoch = 1;
     private readonly HashSet<ulong> _rtActiveBuffers = new();
     private readonly HashSet<ulong> _rtActiveTextures = new();
-    private ulong _lastTrackedBufHandle;
-    private ulong _lastTrackedBufHandle2;
-    private ulong _lastTrackedBufHandle3;
-    private ulong _lastTrackedBufHandle4;
-    private ulong _lastTrackedTexHandle;
-    private ulong _lastTrackedTexHandle2;
-    private ulong _lastTrackedTexHandle3;
-    private ulong _lastTrackedTexHandle4;
+    private readonly ulong[] _rtBufCache = new ulong[64];
+    private readonly ulong[] _rtTexCache = new ulong[64];
     private bool _rtActiveBindless;
     private bool _rtFmtKeyDirty = true;
     private long _rtFmtCheckedTexEpoch = -1;
@@ -418,14 +412,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         {
             _rtActiveBuffers.Clear();
             _rtActiveTextures.Clear();
-            _lastTrackedBufHandle = 0;
-            _lastTrackedBufHandle2 = 0;
-            _lastTrackedBufHandle3 = 0;
-            _lastTrackedBufHandle4 = 0;
-            _lastTrackedTexHandle = 0;
-            _lastTrackedTexHandle2 = 0;
-            _lastTrackedTexHandle3 = 0;
-            _lastTrackedTexHandle4 = 0;
+            Array.Clear(_rtBufCache);
+            Array.Clear(_rtTexCache);
             _rtActiveBindless = false;
             _rtActiveEpoch = epoch;
         }
@@ -433,18 +421,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     private void TrackActiveBufferOnRt(ulong handle)
     {
-        if (handle == 0 ||
-            handle == _lastTrackedBufHandle ||
-            handle == _lastTrackedBufHandle2 ||
-            handle == _lastTrackedBufHandle3 ||
-            handle == _lastTrackedBufHandle4)
-        {
-            return;
-        }
-        _lastTrackedBufHandle4 = _lastTrackedBufHandle3;
-        _lastTrackedBufHandle3 = _lastTrackedBufHandle2;
-        _lastTrackedBufHandle2 = _lastTrackedBufHandle;
-        _lastTrackedBufHandle = handle;
+        if (handle == 0) return;
+        uint idx = (uint)handle & 63u;
+        if (_rtBufCache[idx] == handle) return;
+        _rtBufCache[idx] = handle;
         if (!_rtActiveBuffers.Add(handle)) return;
         lock (_activeCmdLock)
         {
@@ -455,18 +435,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     private void TrackActiveTextureOnRt(ulong handle)
     {
-        if (handle == 0 ||
-            handle == _lastTrackedTexHandle ||
-            handle == _lastTrackedTexHandle2 ||
-            handle == _lastTrackedTexHandle3 ||
-            handle == _lastTrackedTexHandle4)
-        {
-            return;
-        }
-        _lastTrackedTexHandle4 = _lastTrackedTexHandle3;
-        _lastTrackedTexHandle3 = _lastTrackedTexHandle2;
-        _lastTrackedTexHandle2 = _lastTrackedTexHandle;
-        _lastTrackedTexHandle = handle;
+        if (handle == 0) return;
+        uint idx = (uint)handle & 63u;
+        if (_rtTexCache[idx] == handle) return;
+        _rtTexCache[idx] = handle;
         if (!_rtActiveTextures.Add(handle)) return;
         lock (_activeCmdLock)
         {
