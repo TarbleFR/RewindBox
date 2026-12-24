@@ -598,6 +598,8 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('AnyCallback{ChainBreak}', cir_disasm)
         self.assertIn('struct CIRStaticEdge', cir_h)
         self.assertIn('PatchStaticEdge(', cir)
+        self.assertIn('FEATURE_FLAG_MSR_FP', cir)
+        self.assertIn('SetTrackMsrFpFeatureFlag(true)', cir)
         self.assertIn('CI_FOLLOW_COND_STATIC(', cir)
         self.assertIn('CI_FOLLOW_MID_COND_STATIC(', cir)
         self.assertIn('GetBranchCondMidLinkCallbacks()', cir_disasm)

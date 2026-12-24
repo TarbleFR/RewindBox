@@ -14521,7 +14521,10 @@ def patch_cached_interpreter_cir(root: Path) -> None:
         'inline bool GetPsqFastpathEnabled() { return g_psq_fastpath_enabled; }\n'
         'inline void SetPsqFastpathEnabled(bool value) { g_psq_fastpath_enabled = value; }\n'
         'inline bool GetPsqFastpathValidate() { return g_psq_fastpath_validate; }\n'
-        'inline void SetPsqFastpathValidate(bool value) { g_psq_fastpath_validate = value; }',
+        'inline void SetPsqFastpathValidate(bool value) { g_psq_fastpath_validate = value; }\n'
+        'inline bool g_track_msr_fp_feature_flag = false;\n'
+        'inline bool GetTrackMsrFpFeatureFlag() { return g_track_msr_fp_feature_flag; }\n'
+        'inline void SetTrackMsrFpFeatureFlag(bool value) { g_track_msr_fp_feature_flag = value; }',
         'declare inline dead-FPRF hint and psq fast-path flags before PowerPCState in PowerPC.h',
     )
     patch(
@@ -14673,6 +14676,65 @@ def patch_cached_interpreter_cir(root: Path) -> None:
         '}',
         '// UpdateFPRFDouble, UpdateFPRFSingle, and psq fast-path flags moved inline to PowerPC.h.',
         'remove out-of-line UpdateFPRFDouble and UpdateFPRFSingle in PowerPC.cpp',
+    )
+
+    # 3b. Track MSR.FP in CPUEmuFeatureFlags exclusively while CachedInterpreter is active so
+    #     blocks compiled with MSR.FP==1 omit CheckFPUChained (eliminating a 32 B record, an extra
+    #     indirect tail-call, and the polymorphic ITTAGE funnel on every FP block) while preserving
+    #     100% exact Wii/GC lazy-FPU exception handling when MSR.FP==0 and keeping JITARM64
+    #     feature_flags (0..7) byte-identical.
+    gekko_h = root / 'Source/Core/Core/PowerPC/Gekko.h'
+    patch(
+        gekko_h,
+        '  FEATURE_FLAG_PERFMON = 1 << 2,\n'
+        '  FEATURE_FLAG_END_OF_ENUMERATION,',
+        '  FEATURE_FLAG_PERFMON = 1 << 2,\n'
+        '  FEATURE_FLAG_MSR_FP = 1 << 3,\n'
+        '  FEATURE_FLAG_END_OF_ENUMERATION,',
+        'add FEATURE_FLAG_MSR_FP to CPUEmuFeatureFlags in Gekko.h',
+    )
+    jit_iface_cpp = root / 'Source/Core/Core/PowerPC/JitInterface.cpp'
+    patch(
+        jit_iface_cpp,
+        '      descriptions = {\n'
+        '          "", "DR", "IR", "DR|IR", "PERFMON", "DR|PERFMON", "IR|PERFMON", "DR|IR|PERFMON",\n'
+        '      };',
+        '      descriptions = {\n'
+        '          "",           "DR",           "IR",           "DR|IR",\n'
+        '          "PERFMON",    "DR|PERFMON",   "IR|PERFMON",   "DR|IR|PERFMON",\n'
+        '          "FP",         "DR|FP",        "IR|FP",        "DR|IR|FP",\n'
+        '          "PERFMON|FP", "DR|PERFMON|FP", "IR|PERFMON|FP", "DR|IR|PERFMON|FP",\n'
+        '      };',
+        'extend CPUEmuFeatureFlags descriptions for FEATURE_FLAG_MSR_FP in JitInterface.cpp',
+    )
+    patch(
+        ppc_cpp,
+        '  m_ppc_state.feature_flags = static_cast<CPUEmuFeatureFlags>(\n'
+        '      (m_ppc_state.feature_flags & FEATURE_FLAG_PERFMON) | ((m_ppc_state.msr.Hex >> 4) & 0x3));',
+        '  m_ppc_state.feature_flags = static_cast<CPUEmuFeatureFlags>(\n'
+        '      (m_ppc_state.feature_flags & FEATURE_FLAG_PERFMON) | ((m_ppc_state.msr.Hex >> 4) & 0x3) |\n'
+        '      ((g_track_msr_fp_feature_flag && m_ppc_state.msr.FP) ? FEATURE_FLAG_MSR_FP : 0));',
+        'track MSR.FP in PowerPCManager::MSRUpdated for CachedInterpreter',
+    )
+    patch(
+        ppc_cpp,
+        '  const bool perfmon = ppc_state.spr[SPR_MMCR0] || ppc_state.spr[SPR_MMCR1];\n'
+        '  ppc_state.feature_flags = static_cast<CPUEmuFeatureFlags>(((ppc_state.msr.Hex >> 4) & 0x3) |\n'
+        '                                                            (perfmon ? FEATURE_FLAG_PERFMON : 0));',
+        '  const bool perfmon = ppc_state.spr[SPR_MMCR0] || ppc_state.spr[SPR_MMCR1];\n'
+        '  ppc_state.feature_flags = static_cast<CPUEmuFeatureFlags>(\n'
+        '      ((ppc_state.msr.Hex >> 4) & 0x3) | (perfmon ? FEATURE_FLAG_PERFMON : 0) |\n'
+        '      ((g_track_msr_fp_feature_flag && ppc_state.msr.FP) ? FEATURE_FLAG_MSR_FP : 0));',
+        'track MSR.FP in RecalculateAllFeatureFlags for CachedInterpreter',
+    )
+    jit_cache_cpp = root / 'Source/Core/Core/PowerPC/JitCommon/JitCache.cpp'
+    patch(
+        jit_cache_cpp,
+        '  if (Config::Get(Config::MAIN_LARGE_ENTRY_POINTS_MAP))\n'
+        '    m_entry_points_ptr = static_cast<u8**>(m_entry_points_arena.Create(FAST_BLOCK_MAP_SIZE));',
+        '  if (Config::Get(Config::MAIN_LARGE_ENTRY_POINTS_MAP) && !PowerPC::GetTrackMsrFpFeatureFlag())\n'
+        '    m_entry_points_ptr = static_cast<u8**>(m_entry_points_arena.Create(FAST_BLOCK_MAP_SIZE));',
+        'keep 64 GiB fast entry-points map disabled when FEATURE_FLAG_MSR_FP is active',
     )
 
     # 4. MMU.h / MMU.cpp: always-inline Memcheck fast-path into MemcheckSlow

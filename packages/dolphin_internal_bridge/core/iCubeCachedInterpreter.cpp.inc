@@ -2469,8 +2469,18 @@ bool CachedInterpreter::Init()
   // EraseSingleBlock all funnel through it), so a stale rel can never survive a block destruction.
   jo.enableBlocklink = s_block_linking;
 
+  // RewindBox CIR+: track MSR.FP in feature_flags before initializing the block cache so blocks
+  // compiled with MSR.FP==1 omit CheckFPUChained completely while MSR.FP==0 blocks stay isolated.
+  PowerPC::SetTrackMsrFpFeatureFlag(true);
+  PowerPC::RecalculateAllFeatureFlags(m_ppc_state);
+
   if (!m_block_cache.Init())
+  {
+    PowerPC::SetTrackMsrFpFeatureFlag(false);
+    m_ppc_state.feature_flags =
+        static_cast<CPUEmuFeatureFlags>(m_ppc_state.feature_flags & ~FEATURE_FLAG_MSR_FP);
     return false;
+  }
 
   code_block.m_stats = &js.st;
   code_block.m_gpa = &js.gpa;
@@ -2492,6 +2502,9 @@ void CachedInterpreter::Shutdown()
   s_store_loop_jit = nullptr;
   s_cache_loop_jit = nullptr;
   s_profile_memory.store(nullptr, std::memory_order_release);
+  PowerPC::SetTrackMsrFpFeatureFlag(false);
+  m_ppc_state.feature_flags =
+      static_cast<CPUEmuFeatureFlags>(m_ppc_state.feature_flags & ~FEATURE_FLAG_MSR_FP);
   PowerPC::SetPsqFastpathEnabled(false);
   PowerPC::SetPsqFastpathValidate(false);
   PowerPC::SetDeadFPRFElimHint(false);
@@ -9633,8 +9646,11 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
       }
       if (!js.firstFPInstructionFound && (op.opinfo->flags & FL_USE_FPU) != 0)
       {
-        const CheckHaltOperands fpu_operands = {power_pc, js.compilerPC, js.downcountAmount};
-        WriteChainable(AnyCallback{CheckFPUChained}, &fpu_operands, sizeof(fpu_operands));
+        if ((js.curBlock->feature_flags & FEATURE_FLAG_MSR_FP) == 0)
+        {
+          const CheckHaltOperands fpu_operands = {power_pc, js.compilerPC, js.downcountAmount};
+          WriteChainable(AnyCallback{CheckFPUChained}, &fpu_operands, sizeof(fpu_operands));
+        }
         js.firstFPInstructionFound = true;
       }
 
