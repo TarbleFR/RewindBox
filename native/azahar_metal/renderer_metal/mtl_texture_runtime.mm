@@ -1344,6 +1344,8 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
          clear.texture_rect.right >= w && clear.texture_rect.top >= h);
     if (exact_full_surface) {
         surface.has_upper_pad_write = false;
+        surface.upper_pad_site = "none";
+        surface.upper_pad_rect_top = 0u;
     }
     const u32 pad_limit = 16u * surface.res_scale;
     const bool is_padded_screen_target =
@@ -1483,11 +1485,15 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
     if ((dest.width == 256u && dest.height == 512u) ||
         (dest.width == 128u && dest.height == 256u)) {
         if (whole_dest && source.width == dest.width && source.height == dest.height) {
-            if (source.has_upper_pad_write && !dest.has_upper_pad_write) {
-                dest.LatchUpperPadWrite("copy_prop", 0u, 0u, dest.GetScaledWidth(),
-                                        dest.GetScaledHeight(), true, true, source.addr);
+            if (source.has_upper_pad_write) {
+                if (!dest.has_upper_pad_write) {
+                    dest.LatchUpperPadWrite("copy_prop", 0u, 0u, dest.GetScaledWidth(),
+                                            dest.GetScaledHeight(), true, true, source.addr);
+                }
             } else {
-                dest.has_upper_pad_write = source.has_upper_pad_write;
+                dest.has_upper_pad_write = false;
+                dest.upper_pad_site = "none";
+                dest.upper_pad_rect_top = 0u;
             }
         } else {
             for (const auto& c : copies) {
@@ -1806,11 +1812,15 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
         ((dest.width == 256u && dest.height == 512u) ||
          (dest.width == 128u && dest.height == 256u))) {
         if (whole_dest && source.width == dest.width && source.height == dest.height) {
-            if (source.has_upper_pad_write && !dest.has_upper_pad_write) {
-                dest.LatchUpperPadWrite("blit_prop", 0u, 0u, dest.GetScaledWidth(),
-                                        dest.GetScaledHeight(), true, true, source.addr);
+            if (source.has_upper_pad_write) {
+                if (!dest.has_upper_pad_write) {
+                    dest.LatchUpperPadWrite("blit_prop", 0u, 0u, dest.GetScaledWidth(),
+                                            dest.GetScaledHeight(), true, true, source.addr);
+                }
             } else {
-                dest.has_upper_pad_write = source.has_upper_pad_write;
+                dest.has_upper_pad_write = false;
+                dest.upper_pad_site = "none";
+                dest.upper_pad_rect_top = 0u;
             }
         } else {
             dest.NoteWriteRect(std::max(dst.top, dst.bottom), true, "blit",
@@ -2100,6 +2110,8 @@ Surface::Surface(Surface&& other) noexcept
       depth_loaded_in_frame{std::exchange(other.depth_loaded_in_frame, false)},
       single_pass_clear_streak{std::exchange(other.single_pass_clear_streak, 0)},
       has_upper_pad_write{std::exchange(other.has_upper_pad_write, false)},
+      upper_pad_site{std::exchange(other.upper_pad_site, "none")},
+      upper_pad_rect_top{std::exchange(other.upper_pad_rect_top, 0u)},
       partial_detach_streak{std::exchange(other.partial_detach_streak, 0)},
       last_render_frame{std::exchange(other.last_render_frame, ~u64{0})},
       render_frame_count{std::exchange(other.render_frame_count, 0u)} {
@@ -2428,6 +2440,8 @@ void Surface::PrepareForRecycle() noexcept {
     depth_loaded_in_frame = false;
     single_pass_clear_streak = 0;
     has_upper_pad_write = false;
+    upper_pad_site = "none";
+    upper_pad_rect_top = 0u;
     partial_detach_streak = 0;
     last_render_frame = ~u64{0};
     render_frame_count = 0u;
@@ -2728,12 +2742,15 @@ void Surface::LatchUpperPadWrite(const char* site, u32 r_left, u32 r_bottom, u32
                                  u32 r_top, bool scaled_coords, bool full,
                                  PAddr src_addr) noexcept {
     has_upper_pad_write = true;
+    upper_pad_site = site ? site : "unk";
+    upper_pad_rect_top = r_top;
     static std::atomic<u32> s_upad_logs{0};
-    if (s_upad_logs.fetch_add(1u, std::memory_order_relaxed) < 24u) [[unlikely]] {
+    if (res_scale > 1u && s_upad_logs.fetch_add(1u, std::memory_order_relaxed) < 24u)
+        [[unlikely]] {
         char buf[256]{};
         std::snprintf(buf, sizeof(buf),
                       "site=%s addr=0x%x %ux%u scale=%u rect=%u,%u-%u,%u sc=%d full=%d src=0x%x",
-                      site ? site : "unk", addr, width, height, res_scale, r_left, r_bottom,
+                      upper_pad_site, addr, width, height, res_scale, r_left, r_bottom,
                       r_right, r_top, scaled_coords ? 1 : 0, full ? 1 : 0, src_addr);
         instance.EmitDiagnostic("rb-metal-upad", buf);
     }

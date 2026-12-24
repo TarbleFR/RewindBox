@@ -170,6 +170,9 @@ private:
     u32 probe_ep1_logged{0};
     u32 probe_deck_logged{0};
     u32 probe_pass_idx{0};
+    u8 probe_active_bucket{0};
+    u32 probe_c_upad_top{0};
+    const char* probe_c_upad_site{"none"};
     u32 frame_passes_seen{0};
     u32 frame_total_draws{0};
     u32 frame_shw_draws{0};

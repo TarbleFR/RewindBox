@@ -555,6 +555,8 @@ public:
     bool depth_loaded_in_frame{false};
     u32 single_pass_clear_streak{0};
     bool has_upper_pad_write{false};
+    const char* upper_pad_site{"none"};
+    u32 upper_pad_rect_top{0u};
     u32 partial_detach_streak{0};
     u64 last_render_frame{~u64{0}};
     u32 render_frame_count{0};

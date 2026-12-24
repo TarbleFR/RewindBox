@@ -39,27 +39,55 @@ void RenderManager::TickProbeFrame(u64 frame_idx) noexcept {
     frame_shw_draws = 0u;
     frame_total_draws = 0u;
 
+    // 30 FPS games run on a 60 Hz TickFrame cadence: empty duplicate frames emit 0 passes.
+    // Keep the probe armed across empty frames so it captures the next real rendered frame.
+    if (probe_active) {
+        if (probe_pass_idx == 0u && !probe_pass_open) {
+            probe_frame = frame_idx;
+            return;
+        }
+        if (probe_pass_idx > 0u) {
+            if (probe_active_bucket == 2u) {
+                probe_last_ep1_frame = frame_idx;
+            } else if (probe_active_bucket == 3u) {
+                probe_last_deck_frame = frame_idx;
+            }
+            probe_active = false;
+            probe_timed = false;
+            probe_pass_open = false;
+            probe_has_d0 = false;
+            probe_pass_idx = 0u;
+            probe_active_bucket = 0u;
+        } else {
+            return;
+        }
+    }
+
     probe_active = false;
     probe_timed = false;
     probe_pass_open = false;
     probe_has_d0 = false;
     probe_pass_idx = 0u;
+    probe_active_bucket = 0u;
     probe_frame = frame_idx;
 
-    if (probe_boot_logged < 1u && frame_idx == 180u) {
+    if (probe_boot_logged < 1u && frame_idx >= 180u && prev_total > 0u) {
         probe_active = true;
         probe_timed = false;
+        probe_active_bucket = 1u;
         ++probe_boot_logged;
-    } else if (probe_ep1_logged < 2u && prev_shw == 0u && prev_passes >= 14u &&
+    } else if (probe_ep1_logged < 8u && prev_shw == 0u && prev_passes >= 14u &&
                prev_total >= 40u &&
-               (probe_ep1_logged == 0u || frame_idx >= probe_last_ep1_frame + 180u)) {
+               (probe_ep1_logged == 0u || frame_idx >= probe_last_ep1_frame + 300u)) {
         probe_active = true;
+        probe_active_bucket = 2u;
         ++probe_ep1_logged;
         probe_last_ep1_frame = frame_idx;
-        probe_timed = (probe_ep1_logged == 2u);
-    } else if (probe_deck_logged < 8u && prev_shw >= 5u &&
-               (probe_deck_logged == 0u || frame_idx >= probe_last_deck_frame + 480u)) {
+        probe_timed = ((probe_ep1_logged % 2u) == 0u);
+    } else if (probe_deck_logged < 24u && prev_shw >= 5u &&
+               (probe_deck_logged == 0u || frame_idx >= probe_last_deck_frame + 600u)) {
         probe_active = true;
+        probe_active_bucket = 3u;
         ++probe_deck_logged;
         probe_last_deck_frame = frame_idx;
         probe_timed = ((probe_deck_logged % 2u) == 0u);
@@ -424,6 +452,8 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
             probe_c_addr = color_surf_in ? color_surf_in->addr : 0u;
             probe_d_addr = depth_surf ? depth_surf->addr : 0u;
             probe_c_upad = color_surf_in ? color_surf_in->has_upper_pad_write : false;
+            probe_c_upad_site = color_surf_in ? color_surf_in->upper_pad_site : "none";
+            probe_c_upad_top = color_surf_in ? color_surf_in->upper_pad_rect_top : 0u;
             probe_c_pin = color_surf_in ? color_surf_in->IsPinned() : false;
             probe_c_ls = p_c_ls;
             probe_d_ls = p_d_ls;
@@ -506,12 +536,13 @@ void RenderManager::EndRendering() {
         const u32 p_idx = probe_pass_idx++;
         probe_pass_open = false;
         std::snprintf(buf, sizeof(buf),
-                      "f=%llu p=%u %s %ux%u C:%s D:%s S:%s addr=0x%x/0x%x upad=%d pin=%d "
+                      "f=%llu p=%u %s %ux%u C:%s D:%s S:%s addr=0x%x/0x%x upad=%d(%s:%u) pin=%d "
                       "drw=%u vtx=%u bl=%u/%u at=%u/%u zwr=%u sh2=%u cube=%u fog=%u "
                       "fbc=%u fswap=%u timed=%d",
                       static_cast<unsigned long long>(probe_frame), p_idx,
                       probe_shadow ? "SHADOW" : "rp", probe_w, probe_h, probe_c_ls, probe_d_ls,
                       probe_s_ls, probe_c_addr, probe_d_addr, probe_c_upad ? 1 : 0,
+                      probe_c_upad_site ? probe_c_upad_site : "none", probe_c_upad_top,
                       probe_c_pin ? 1 : 0, probe_drw, probe_vtx, probe_bl_eff, probe_bl_raw,
                       probe_at_eff, probe_at_raw, probe_zwr, probe_sh2, probe_cube, probe_fog,
                       probe_fbc, probe_fswap, probe_timed ? 1 : 0);
