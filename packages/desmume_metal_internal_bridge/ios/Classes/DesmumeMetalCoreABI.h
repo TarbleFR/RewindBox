@@ -241,6 +241,9 @@ typedef struct NeoDesmumeMetalAPI {
 
     // Optional real iPhone microphone mode (0=InternalNoise hotkey, 1=Real iPhone mic + hotkey backup).
     void (*set_mic_mode)(int mode);
+
+    // Optional hardware 3D MSAA sample count (1=Off, 2=2x MSAA, 4=4x MSAA, TBDR Memoryless).
+    void (*set_msaa_samples)(uint32_t samples);
 } NeoDesmumeMetalAPI;
 
 typedef const NeoDesmumeMetalAPI* (*NeoDesmumeMetalGetAPIFn)(uint32_t requestedVersion);

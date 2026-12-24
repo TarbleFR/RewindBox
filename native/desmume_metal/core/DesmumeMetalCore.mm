@@ -205,6 +205,7 @@ struct NeoDesmumeMetalInstance {
     std::atomic<bool> customCpuPurgePending{false};
     std::atomic<uint32_t> activeScale{4};
     std::atomic<uint32_t> activeRenderer{NEO_NDS_RENDERER_METAL_HW};
+    std::atomic<uint32_t> msaaSamples{1};
 
     // Emulation thread lifecycle
     std::thread emuThread;
@@ -1211,6 +1212,7 @@ static void ApplyCoreSettingsLocked(NeoDesmumeMetalInstance* inst, bool forceIni
     m3d.edgeMarking = (cfg.edgeMarking != 0);
     m3d.fogEnabled = (cfg.fogEnabled != 0);
     m3d.textureScaling = (cfg.textureScaling == 2 || cfg.textureScaling == 4) ? cfg.textureScaling : 1u;
+    m3d.msaaSamples = inst->msaaSamples.load(std::memory_order_relaxed);
     DesmumeMetal::ApplyMetal3DSettings(m3d);
 
     CommonSettings.GFX3D_EdgeMark = m3d.edgeMarking;
@@ -2770,6 +2772,15 @@ static void Core_SetMicMode(int mode) {
     WriteSessionLog(inst.get(), "mic_mode=%s", useRealMic ? "iphone_real" : "internal_noise");
 }
 
+static void Core_SetMsaaSamples(uint32_t samples) {
+    auto inst = AcquireActive();
+    if (!inst) return;
+    const uint32_t norm = (samples == 4u) ? 4u : ((samples == 2u) ? 2u : 1u);
+    inst->msaaSamples.store(norm, std::memory_order_release);
+    inst->graphicsDirty.store(true, std::memory_order_release);
+    WriteSessionLog(inst.get(), "msaa_samples=%ux", norm);
+}
+
 static const NeoDesmumeMetalAPI gApiTable = {
     NEO_DESMUME_METAL_ABI_VERSION,
     sizeof(NeoDesmumeMetalAPI),
@@ -2806,6 +2817,7 @@ static const NeoDesmumeMetalAPI gApiTable = {
     &Core_NotifyMemoryPressure,
     &Core_SetCustomScreenRects,
     &Core_SetMicMode,
+    &Core_SetMsaaSamples,
 };
 
 } // namespace

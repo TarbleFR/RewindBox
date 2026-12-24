@@ -111,6 +111,15 @@ static inline void DesmumeMetalSetMicModeSafe(const NeoDesmumeMetalAPI* api, int
     }
 }
 
+static inline void DesmumeMetalSetMsaaSamplesSafe(const NeoDesmumeMetalAPI* api, uint32_t samples) {
+    if (!api) return;
+    const size_t reqSize =
+        offsetof(NeoDesmumeMetalAPI, set_msaa_samples) + sizeof(api->set_msaa_samples);
+    if (api->size >= reqSize && api->set_msaa_samples != nullptr) {
+        api->set_msaa_samples(samples);
+    }
+}
+
 // ============================================================================
 // Chain-Safe iOS Portrait Orientation Hook
 // ============================================================================
@@ -736,6 +745,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 @property(nonatomic, assign) BOOL metalfxFiSupported;
 @property(nonatomic, assign) BOOL showHud;
 @property(nonatomic, assign) uint32_t micMode;
+@property(nonatomic, assign) uint32_t msaaSamples;
 - (instancetype)initWithCoreAPI:(const NeoDesmumeMetalAPI*)api renderView:(UIView*)renderView;
 - (void)activateSessionInput;
 - (void)prepareCheatsAndStartAchievements;
@@ -1710,6 +1720,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         @"frameInterpTargetHz": @(c.frameInterpTargetHz >= 100u ? 120u : 60u),
         @"showHud": @(self.showHud),
         @"micMode": @(self.micMode),
+        @"msaaSamples": @(self.msaaSamples),
     });
 }
 
@@ -2160,6 +2171,20 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         nc.textureScaling = (nc.textureScaling == 1u) ? 2u : ((nc.textureScaling == 2u) ? 4u : 1u);
         s.graphicsConfig = nc;
         [s commitGraphicsChange];
+    }]];
+
+    NSString* msaaLabel = (self.msaaSamples == 4u) ? @"4× MSAA"
+                        : ((self.msaaSamples == 2u) ? @"2× MSAA" : @"Désactivé");
+    [gfxRows addObject:[RBDesmumeMetalMenuRow
+        rowWithTitle:@"Anti-aliasing 3D (MSAA)"
+              detail:msaaLabel
+         destructive:NO handler:^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s) return;
+        s.msaaSamples = (s.msaaSamples == 1u) ? 2u : ((s.msaaSamples == 2u) ? 4u : 1u);
+        DesmumeMetalSetMsaaSamplesSafe(s->_api, s.msaaSamples);
+        [s emitSettingsChanged];
+        [s reloadMenuData];
     }]];
 
     [gfxRows addObject:[RBDesmumeMetalMenuRow
@@ -2765,6 +2790,10 @@ static UIViewController* TopPresenterViewController(void) {
         const uint32_t initialMicMode =
             ([gfxDict[@"micMode"] respondsToSelector:@selector(unsignedIntValue)] &&
              [gfxDict[@"micMode"] unsignedIntValue] != 0u) ? 1u : 0u;
+        const uint32_t rawMsaa =
+            [gfxDict[@"msaaSamples"] respondsToSelector:@selector(unsignedIntValue)]
+                ? [gfxDict[@"msaaSamples"] unsignedIntValue] : 1u;
+        const uint32_t initialMsaaSamples = (rawMsaa == 4u) ? 4u : ((rawMsaa == 2u) ? 2u : 1u);
 
         // Hold session lock immediately so rapid double-taps cannot race Core_Create / Core_Destroy.
         _sessionActive = YES;
@@ -2808,6 +2837,9 @@ static UIViewController* TopPresenterViewController(void) {
             }
             if (createRc == 0 && initialMicMode != 0u) {
                 DesmumeMetalSetMicModeSafe(gDmCoreAPI, int(initialMicMode));
+            }
+            if (createRc == 0 && initialMsaaSamples > 1u) {
+                DesmumeMetalSetMsaaSamplesSafe(gDmCoreAPI, initialMsaaSamples);
             }
 
             dispatch_async(dispatch_get_main_queue(), ^{
@@ -2873,6 +2905,7 @@ static UIViewController* TopPresenterViewController(void) {
                 vc.graphicsConfig = gfxCfg;
                 vc.showHud = (gfxCfg.showHud != 0);
                 vc.micMode = initialMicMode;
+                vc.msaaSamples = initialMsaaSamples;
                 vc.metalfxSpatialSupported = (caps.metalfxSpatialSupported != 0);
                 vc.metalfxFiSupported = (caps.metalfxFiSupported != 0);
 

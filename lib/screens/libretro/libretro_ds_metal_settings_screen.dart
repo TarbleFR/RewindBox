@@ -311,6 +311,22 @@ class _LibretroDsMetalSettingsScreenState
                 },
               ),
               const SizedBox(height: 8),
+              DropdownButtonFormField<int>(
+                key: ValueKey('msaa_${_s.msaaSamples}'),
+                initialValue: (_s.msaaSamples == 2 || _s.msaaSamples == 4) ? _s.msaaSamples : 1,
+                decoration: InputDecoration(
+                  labelText: _tr('Anti-aliasing 3D matériel (MSAA)', 'Hardware 3D Anti-Aliasing (MSAA)'),
+                ),
+                items: [
+                  DropdownMenuItem(value: 1, child: Text(_tr('Désactivé (1×)', 'Off (1×)'))),
+                  DropdownMenuItem(value: 2, child: Text(_tr('2× MSAA (TBDR sans surcoût RAM)', '2× MSAA (Zero-RAM TBDR)'))),
+                  DropdownMenuItem(value: 4, child: Text(_tr('4× MSAA (Lissage maximal)', '4× MSAA (Maximum Smoothing)'))),
+                ],
+                onChanged: (v) {
+                  if (v != null) _update(_s.copyWith(msaaSamples: v));
+                },
+              ),
+              const SizedBox(height: 8),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: Text(_tr('Contours 3D (Edge Marking)', '3D Edge Marking')),

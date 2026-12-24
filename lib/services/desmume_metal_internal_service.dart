@@ -61,6 +61,7 @@ class DesmumeMetalSettings {
     this.useExternalBios = false,
     this.showHud = true,
     this.micMode = 0, // 0=Simulated Noise (L2/Menu), 1=Real iPhone Microphone
+    this.msaaSamples = 1, // 1=Off, 2=2x MSAA, 4=4x MSAA (TBDR Memoryless)
   });
 
   final NdsEngineBackend backend;
@@ -87,6 +88,7 @@ class DesmumeMetalSettings {
   final bool useExternalBios;
   final bool showHud;
   final int micMode;
+  final int msaaSamples;
 
   static const DesmumeMetalSettings defaults = DesmumeMetalSettings();
 
@@ -115,6 +117,7 @@ class DesmumeMetalSettings {
     'useExternalBios': useExternalBios,
     'showHud': showHud,
     'micMode': micMode,
+    'msaaSamples': msaaSamples,
   };
 
   factory DesmumeMetalSettings.fromJson(Map<String, dynamic> j) {
@@ -153,6 +156,7 @@ class DesmumeMetalSettings {
       useExternalBios: b('useExternalBios', false),
       showHud: b('showHud', true),
       micMode: i('micMode', 0).clamp(0, 1),
+      msaaSamples: switch (i('msaaSamples', 1)) { 2 => 2, 4 => 4, _ => 1 },
     );
   }
 
@@ -181,6 +185,7 @@ class DesmumeMetalSettings {
     bool? useExternalBios,
     bool? showHud,
     int? micMode,
+    int? msaaSamples,
   }) {
     return DesmumeMetalSettings(
       backend: backend ?? this.backend,
@@ -207,6 +212,7 @@ class DesmumeMetalSettings {
       useExternalBios: useExternalBios ?? this.useExternalBios,
       showHud: showHud ?? this.showHud,
       micMode: micMode ?? this.micMode,
+      msaaSamples: msaaSamples ?? this.msaaSamples,
     );
   }
 }
@@ -280,6 +286,7 @@ abstract final class DesmumeMetalInternalService {
             : cur.frameInterpTargetHz,
         showHud: (event['showHud'] is bool) ? event['showHud'] as bool : cur.showHud,
         micMode: (event['micMode'] as num?)?.toInt().clamp(0, 1) ?? cur.micMode,
+        msaaSamples: switch ((event['msaaSamples'] as num?)?.toInt()) { 2 => 2, 4 => 4, 1 => 1, _ => cur.msaaSamples },
       );
       await saveSettings(updated);
     } catch (e) {

@@ -569,6 +569,12 @@ public:
         // MetalRender3D upscales textures directly on GPU via compute xBRZ when textureScaling > 1;
         // keep CPU xBRZ scaling at 1 so Render3D never allocates/leaks a dead 16-64 MiB _textureUpscaleBuffer.
         activeTexScale_ = (s.textureScaling == 2u || s.textureScaling == 4u) ? s.textureScaling : 1u;
+        uint32_t reqMsaa = (s.msaaSamples == 4u) ? 4u : ((s.msaaSamples == 2u) ? 2u : 1u);
+        if (reqMsaa > 1u && gRuntime && gRuntime->Device() &&
+            ![gRuntime->Device() supportsTextureSampleCount:reqMsaa]) {
+            reqMsaa = (reqMsaa == 4u && [gRuntime->Device() supportsTextureSampleCount:2u]) ? 2u : 1u;
+        }
+        activeMsaaSamples_ = reqMsaa;
         CommonSettings.GFX3D_Renderer_TextureScalingFactor = 1;
         return Render3D::ApplyRenderingSettings(renderState);
     }
@@ -597,6 +603,7 @@ public:
             if (postAuxIdleFrames_ >= 2u) {
                 ReclaimIdlePostAuxTargets();
             }
+            ReleaseMsaaTargets();
         }
         EnsureTargets(_framebufferWidth, _framebufferHeight);
         drawSlot_ = hasValidDisp_ ? (1u - dispSlot_) : 0u;
@@ -615,6 +622,9 @@ public:
         ApplyRenderingSettings(engine.renderState);
         if (activeTexScale_ == 1u && (texStageBuf_[0] || texStageBuf_[1])) {
             ReclaimIdleTexStageBuffers();
+        }
+        if (activeMsaaSamples_ == 1u && msaaColorTex_) {
+            ReleaseMsaaTargetsIfIdle();
         }
         SetTextureProcessingProperties();
 
@@ -1062,23 +1072,35 @@ public:
                                  geomOpaque1MrtPso_ && geomBlend1MrtPso_ && geomShadowStencil1MrtPso_ &&
                                  geomOpaqueZBuf1MrtPso_ && geomBlendZBuf1MrtPso_ && geomShadowStencilZBuf1MrtPso_ &&
                                  clearImage1MrtPso_;
+            const int msaaIdx = (activeMsaaSamples_ == 4u) ? 1 : ((activeMsaaSamples_ == 2u) ? 0 : -1);
+            const bool useMsaa = use1Mrt && (msaaIdx >= 0) &&
+                                 EnsureMsaaPipelines(activeMsaaSamples_) &&
+                                 EnsureMsaaTargets(_framebufferWidth, _framebufferHeight, activeMsaaSamples_);
             const bool useZBufFast = (uniforms_.useWBuffer == 0u) &&
-                                     (use1Mrt
-                                          ? (geomOpaqueZBuf1MrtPso_ && geomBlendZBuf1MrtPso_ && geomShadowStencilZBuf1MrtPso_)
-                                          : (geomOpaqueZBufPso_ && geomBlendZBufPso_ && geomShadowStencilZBufPso_));
+                                     (useMsaa
+                                          ? (msaaOpaqueZBuf1MrtPso_[msaaIdx] && msaaBlendZBuf1MrtPso_[msaaIdx] && msaaShadowZBuf1MrtPso_[msaaIdx])
+                                          : (use1Mrt
+                                                 ? (geomOpaqueZBuf1MrtPso_ && geomBlendZBuf1MrtPso_ && geomShadowStencilZBuf1MrtPso_)
+                                                 : (geomOpaqueZBufPso_ && geomBlendZBufPso_ && geomShadowStencilZBufPso_)));
             id<MTLRenderPipelineState> activeOpaquePso =
-                use1Mrt ? (useZBufFast ? geomOpaqueZBuf1MrtPso_ : geomOpaque1MrtPso_)
-                        : (useZBufFast ? geomOpaqueZBufPso_ : geomOpaquePso_);
+                useMsaa ? (useZBufFast ? msaaOpaqueZBuf1MrtPso_[msaaIdx] : msaaOpaque1MrtPso_[msaaIdx])
+                        : (use1Mrt ? (useZBufFast ? geomOpaqueZBuf1MrtPso_ : geomOpaque1MrtPso_)
+                                   : (useZBufFast ? geomOpaqueZBufPso_ : geomOpaquePso_));
             id<MTLRenderPipelineState> activeOpaqueNoDiscardPso =
-                use1Mrt ? ((useZBufFast && geomOpaqueZBufNoDiscard1MrtPso_) ? geomOpaqueZBufNoDiscard1MrtPso_ : activeOpaquePso)
-                        : ((useZBufFast && geomOpaqueZBufNoDiscardPso_) ? geomOpaqueZBufNoDiscardPso_ : activeOpaquePso);
+                useMsaa ? ((useZBufFast && msaaOpaqueZBufNoDiscard1MrtPso_[msaaIdx]) ? msaaOpaqueZBufNoDiscard1MrtPso_[msaaIdx] : activeOpaquePso)
+                        : (use1Mrt ? ((useZBufFast && geomOpaqueZBufNoDiscard1MrtPso_) ? geomOpaqueZBufNoDiscard1MrtPso_ : activeOpaquePso)
+                                   : ((useZBufFast && geomOpaqueZBufNoDiscardPso_) ? geomOpaqueZBufNoDiscardPso_ : activeOpaquePso));
             id<MTLRenderPipelineState> activeBlendPso =
-                use1Mrt ? (useZBufFast ? geomBlendZBuf1MrtPso_ : geomBlend1MrtPso_)
-                        : (useZBufFast ? geomBlendZBufPso_ : geomBlendPso_);
+                useMsaa ? (useZBufFast ? msaaBlendZBuf1MrtPso_[msaaIdx] : msaaBlend1MrtPso_[msaaIdx])
+                        : (use1Mrt ? (useZBufFast ? geomBlendZBuf1MrtPso_ : geomBlend1MrtPso_)
+                                   : (useZBufFast ? geomBlendZBufPso_ : geomBlendPso_));
             id<MTLRenderPipelineState> activeShadowPso =
-                use1Mrt ? (useZBufFast ? geomShadowStencilZBuf1MrtPso_ : geomShadowStencil1MrtPso_)
-                        : (useZBufFast ? geomShadowStencilZBufPso_ : geomShadowStencilPso_);
-            id<MTLRenderPipelineState> activeClearImagePso = use1Mrt ? clearImage1MrtPso_ : clearImagePso_;
+                useMsaa ? (useZBufFast ? msaaShadowZBuf1MrtPso_[msaaIdx] : msaaShadow1MrtPso_[msaaIdx])
+                        : (use1Mrt ? (useZBufFast ? geomShadowStencilZBuf1MrtPso_ : geomShadowStencil1MrtPso_)
+                                   : (useZBufFast ? geomShadowStencilZBufPso_ : geomShadowStencilPso_));
+            id<MTLRenderPipelineState> activeClearImagePso =
+                useMsaa ? msaaClearImage1MrtPso_[msaaIdx]
+                        : (use1Mrt ? clearImage1MrtPso_ : clearImagePso_);
 
             auto makeViewport = [&](uint32_t vpVal) -> MTLViewport {
                 VIEWPORT vp{};
@@ -1157,9 +1179,16 @@ public:
                     }
 
                     MTL4RenderPassDescriptor* rp = [MTL4RenderPassDescriptor new];
-                    rp.colorAttachments[0].texture = cTex;
-                    rp.colorAttachments[0].loadAction = MTLLoadActionClear;
-                    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+                    if (useMsaa) {
+                        rp.colorAttachments[0].texture = msaaColorTex_;
+                        rp.colorAttachments[0].resolveTexture = cTex;
+                        rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+                        rp.colorAttachments[0].storeAction = MTLStoreActionMultisampleResolve;
+                    } else {
+                        rp.colorAttachments[0].texture = cTex;
+                        rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+                        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+                    }
                     rp.colorAttachments[0].clearColor =
                         MTLClearColorMake(clearColor_[0], clearColor_[1], clearColor_[2], clearColor_[3]);
 
@@ -1171,12 +1200,12 @@ public:
                             double(uniforms_.clearPolyID) / 63.0, 0.0, clearFogBit_, 1.0);
                     }
 
-                    rp.depthAttachment.texture = depthTex_;
+                    rp.depthAttachment.texture = useMsaa ? msaaDepthTex_ : depthTex_;
                     rp.depthAttachment.loadAction = MTLLoadActionClear;
-                    rp.depthAttachment.storeAction = needPostAux ? MTLStoreActionStore : MTLStoreActionDontCare;
+                    rp.depthAttachment.storeAction = (!useMsaa && needPostAux) ? MTLStoreActionStore : MTLStoreActionDontCare;
                     rp.depthAttachment.clearDepth = clearDepth_;
 
-                    rp.stencilAttachment.texture = stencilTex_;
+                    rp.stencilAttachment.texture = useMsaa ? msaaStencilTex_ : stencilTex_;
                     rp.stencilAttachment.loadAction = MTLLoadActionClear;
                     rp.stencilAttachment.storeAction = MTLStoreActionDontCare;
                     rp.stencilAttachment.clearStencil = uniforms_.clearPolyID & 0x3Fu;
@@ -1410,9 +1439,16 @@ public:
                 }
 
                 MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
-                rp.colorAttachments[0].texture = cTex;
-                rp.colorAttachments[0].loadAction = MTLLoadActionClear;
-                rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+                if (useMsaa) {
+                    rp.colorAttachments[0].texture = msaaColorTex_;
+                    rp.colorAttachments[0].resolveTexture = cTex;
+                    rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+                    rp.colorAttachments[0].storeAction = MTLStoreActionMultisampleResolve;
+                } else {
+                    rp.colorAttachments[0].texture = cTex;
+                    rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+                    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+                }
                 rp.colorAttachments[0].clearColor =
                     MTLClearColorMake(clearColor_[0], clearColor_[1], clearColor_[2], clearColor_[3]);
 
@@ -1424,12 +1460,12 @@ public:
                         double(uniforms_.clearPolyID) / 63.0, 0.0, clearFogBit_, 1.0);
                 }
 
-                rp.depthAttachment.texture = depthTex_;
+                rp.depthAttachment.texture = useMsaa ? msaaDepthTex_ : depthTex_;
                 rp.depthAttachment.loadAction = MTLLoadActionClear;
-                rp.depthAttachment.storeAction = needPostAux ? MTLStoreActionStore : MTLStoreActionDontCare;
+                rp.depthAttachment.storeAction = (!useMsaa && needPostAux) ? MTLStoreActionStore : MTLStoreActionDontCare;
                 rp.depthAttachment.clearDepth = clearDepth_;
 
-                rp.stencilAttachment.texture = stencilTex_;
+                rp.stencilAttachment.texture = useMsaa ? msaaStencilTex_ : stencilTex_;
                 rp.stencilAttachment.loadAction = MTLLoadActionClear;
                 rp.stencilAttachment.storeAction = MTLStoreActionDontCare;
                 rp.stencilAttachment.clearStencil = uniforms_.clearPolyID & 0x3Fu;
@@ -1893,6 +1929,129 @@ private:
         return geomOpaquePso_ != nil && geomBlendPso_ != nil && geomShadowStencilPso_ != nil && postComputePso_ != nil;
     }
 
+    bool EnsureMsaaPipelines(uint32_t sampleCount) {
+        const int idx = (sampleCount == 4u) ? 1 : ((sampleCount == 2u) ? 0 : -1);
+        if (idx < 0) return false;
+        if (msaaPipelinesAttempted_[idx]) {
+            return msaaOpaque1MrtPso_[idx] != nil && msaaBlend1MrtPso_[idx] != nil &&
+                   msaaShadow1MrtPso_[idx] != nil && msaaClearImage1MrtPso_[idx] != nil;
+        }
+        msaaPipelinesAttempted_[idx] = true;
+        if (!gRuntime || !gRuntime->Device() || !gLibrary) return false;
+        if (![gRuntime->Device() supportsTextureSampleCount:sampleCount]) return false;
+
+        NSError* err = nil;
+        id<MTLFunction> vGeom = [gLibrary newFunctionWithName:@"nds3d_geometry_vertex"];
+        id<MTLFunction> fGeom1 = [gLibrary newFunctionWithName:@"nds3d_geometry_fragment_1mrt"];
+        id<MTLFunction> fGeomZ1 = [gLibrary newFunctionWithName:@"nds3d_geometry_fragment_zbuf_1mrt"];
+        id<MTLFunction> fGeomZOpq1 = [gLibrary newFunctionWithName:@"nds3d_geometry_fragment_zbuf_opaque_1mrt"];
+        id<MTLFunction> fShdw1 = [gLibrary newFunctionWithName:@"nds3d_shadow_stencil_fragment_1mrt"];
+        id<MTLFunction> fShdwZ1 = [gLibrary newFunctionWithName:@"nds3d_shadow_stencil_fragment_zbuf_1mrt"];
+        id<MTLFunction> vFull = [gLibrary newFunctionWithName:@"nds3d_fullscreen_vertex"];
+        id<MTLFunction> fClr1 = [gLibrary newFunctionWithName:@"nds3d_clear_image_fragment_1mrt"];
+        if (!vGeom || !fGeom1 || !fShdw1 || !vFull || !fClr1) return false;
+
+        auto makeMsaaPair = [&](id<MTLFunction> fragFn,
+                                id<MTLRenderPipelineState> __strong& outOpq,
+                                id<MTLRenderPipelineState> __strong& outBld) {
+            if (!fragFn) return;
+            MTLRenderPipelineDescriptor* d = [MTLRenderPipelineDescriptor new];
+            d.rasterSampleCount = sampleCount;
+            d.vertexFunction = vGeom;
+            d.fragmentFunction = fragFn;
+            d.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+            d.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+            d.stencilAttachmentPixelFormat = MTLPixelFormatStencil8;
+            outOpq = gRuntime->NewRenderPSO(d, gArchive, &err);
+
+            d.colorAttachments[0].blendingEnabled = YES;
+            d.colorAttachments[0].rgbBlendOperation = MTLBlendOperationAdd;
+            d.colorAttachments[0].alphaBlendOperation = MTLBlendOperationMax;
+            d.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+            d.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+            d.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
+            d.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOne;
+            outBld = gRuntime->NewRenderPSO(d, gArchive, &err);
+        };
+
+        auto makeMsaaSimple = [&](id<MTLFunction> vFn, id<MTLFunction> fFn, bool noColorWrite) -> id<MTLRenderPipelineState> {
+            if (!vFn || !fFn) return nil;
+            MTLRenderPipelineDescriptor* d = [MTLRenderPipelineDescriptor new];
+            d.rasterSampleCount = sampleCount;
+            d.vertexFunction = vFn;
+            d.fragmentFunction = fFn;
+            d.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+            if (noColorWrite) {
+                d.colorAttachments[0].writeMask = MTLColorWriteMaskNone;
+            }
+            d.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+            d.stencilAttachmentPixelFormat = MTLPixelFormatStencil8;
+            return gRuntime->NewRenderPSO(d, gArchive, &err);
+        };
+
+        makeMsaaPair(fGeom1, msaaOpaque1MrtPso_[idx], msaaBlend1MrtPso_[idx]);
+        makeMsaaPair(fGeomZ1, msaaOpaqueZBuf1MrtPso_[idx], msaaBlendZBuf1MrtPso_[idx]);
+        msaaOpaqueZBufNoDiscard1MrtPso_[idx] = makeMsaaSimple(vGeom, fGeomZOpq1, false);
+        msaaShadow1MrtPso_[idx] = makeMsaaSimple(vGeom, fShdw1, true);
+        msaaShadowZBuf1MrtPso_[idx] = makeMsaaSimple(vGeom, fShdwZ1, true);
+        msaaClearImage1MrtPso_[idx] = makeMsaaSimple(vFull, fClr1, false);
+
+        return msaaOpaque1MrtPso_[idx] != nil && msaaBlend1MrtPso_[idx] != nil &&
+               msaaShadow1MrtPso_[idx] != nil && msaaClearImage1MrtPso_[idx] != nil;
+    }
+
+    bool EnsureMsaaTargets(size_t w, size_t h, uint32_t sampleCount) {
+        if (!gRuntime || !gRuntime->Device() || w == 0 || h == 0 || sampleCount <= 1u) return false;
+        if (msaaColorTex_ && msaaDepthTex_ && msaaStencilTex_ &&
+            msaaTargetW_ == w && msaaTargetH_ == h && msaaTargetSamples_ == sampleCount) {
+            return true;
+        }
+        ReleaseMsaaTargets();
+        id<MTLDevice> dev = gRuntime->Device();
+        auto makeMsaaMemless = [&](MTLPixelFormat fmt, NSString* lbl) -> id<MTLTexture> {
+            MTLTextureDescriptor* td =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt
+                                                                   width:w
+                                                                  height:h
+                                                               mipmapped:NO];
+            td.textureType = MTLTextureType2DMultisample;
+            td.sampleCount = sampleCount;
+            td.storageMode = MTLStorageModeMemoryless;
+            td.usage = MTLTextureUsageRenderTarget;
+            id<MTLTexture> t = [dev newTextureWithDescriptor:td];
+            if (t) t.label = lbl;
+            return t;
+        };
+        msaaColorTex_   = makeMsaaMemless(MTLPixelFormatRGBA8Unorm, @"DesmumeMetal.3D.Color.MSAA");
+        msaaDepthTex_   = makeMsaaMemless(MTLPixelFormatDepth32Float, @"DesmumeMetal.3D.Depth.MSAA");
+        msaaStencilTex_ = makeMsaaMemless(MTLPixelFormatStencil8, @"DesmumeMetal.3D.Stencil.MSAA");
+        if (!msaaColorTex_ || !msaaDepthTex_ || !msaaStencilTex_) {
+            ReleaseMsaaTargets();
+            return false;
+        }
+        msaaTargetW_ = w;
+        msaaTargetH_ = h;
+        msaaTargetSamples_ = sampleCount;
+        return true;
+    }
+
+    void ReleaseMsaaTargets() {
+        msaaColorTex_ = nil;
+        msaaDepthTex_ = nil;
+        msaaStencilTex_ = nil;
+        msaaTargetW_ = 0;
+        msaaTargetH_ = 0;
+        msaaTargetSamples_ = 0;
+    }
+
+    void ReleaseMsaaTargetsIfIdle() {
+        if (!msaaColorTex_ || !gRuntime) return;
+        if ((slotSeq_[0] == 0 || gRuntime->Is3DComplete(slotSeq_[0])) &&
+            (slotSeq_[1] == 0 || gRuntime->Is3DComplete(slotSeq_[1]))) {
+            ReleaseMsaaTargets();
+        }
+    }
+
     void EnsureTargets(size_t w, size_t h) {
         if (!gRuntime || !gRuntime->Device()) return;
         w = std::clamp<size_t>(w, GPU_FRAMEBUFFER_NATIVE_WIDTH, 2560);
@@ -2128,6 +2287,7 @@ private:
         depthTex_ = nil;
         stencilTex_ = nil;
         outColor5551Buf_ = nil;
+        ReleaseMsaaTargets();
         auxMemoryless_ = false;
         hasValidDisp_ = false;
         dispShown_ = false;
@@ -2434,6 +2594,15 @@ private:
     id<MTLRenderPipelineState> geomBlendZBuf1MrtPso_ = nil;
     id<MTLRenderPipelineState> geomShadowStencilZBuf1MrtPso_ = nil;
     id<MTLRenderPipelineState> clearImage1MrtPso_ = nil;
+    bool msaaPipelinesAttempted_[2] = {false, false};
+    id<MTLRenderPipelineState> msaaOpaque1MrtPso_[2] = {nil, nil};
+    id<MTLRenderPipelineState> msaaBlend1MrtPso_[2] = {nil, nil};
+    id<MTLRenderPipelineState> msaaShadow1MrtPso_[2] = {nil, nil};
+    id<MTLRenderPipelineState> msaaOpaqueZBuf1MrtPso_[2] = {nil, nil};
+    id<MTLRenderPipelineState> msaaOpaqueZBufNoDiscard1MrtPso_[2] = {nil, nil};
+    id<MTLRenderPipelineState> msaaBlendZBuf1MrtPso_[2] = {nil, nil};
+    id<MTLRenderPipelineState> msaaShadowZBuf1MrtPso_[2] = {nil, nil};
+    id<MTLRenderPipelineState> msaaClearImage1MrtPso_[2] = {nil, nil};
     id<MTLComputePipelineState> postComputePso_ = nil;
     id<MTLComputePipelineState> postComputeTexPso_ = nil;
     id<MTLComputePipelineState> postFogOnlyPso_ = nil;
@@ -2456,6 +2625,13 @@ private:
     id<MTLTexture> polyInfoTex_ = nil;
     id<MTLTexture> depthTex_ = nil;
     id<MTLTexture> stencilTex_ = nil;
+    id<MTLTexture> msaaColorTex_ = nil;
+    id<MTLTexture> msaaDepthTex_ = nil;
+    id<MTLTexture> msaaStencilTex_ = nil;
+    size_t msaaTargetW_ = 0;
+    size_t msaaTargetH_ = 0;
+    uint32_t msaaTargetSamples_ = 0;
+    uint32_t activeMsaaSamples_ = 1;
     id<MTLBuffer> outColor8888Buf_[2] = {nil, nil};
     id<MTLBuffer> outColor5551Buf_ = nil;
     bool auxMemoryless_ = false;

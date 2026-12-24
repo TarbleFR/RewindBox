@@ -22,6 +22,7 @@ struct Metal3DSettings {
     bool edgeMarking = true;
     bool fogEnabled = true;
     uint32_t textureScaling = 1;
+    uint32_t msaaSamples = 1;
 };
 
 // Registers runtime/library handles used by gpu3DMetal (called by DesmumeMetalCore before NDS_Init)
