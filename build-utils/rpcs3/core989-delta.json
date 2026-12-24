@@ -1055,7 +1055,7 @@
     "core989": "Core 989 (Segment 27 IPA 972 / Core 988 GTA V BLES01807, Metal 4, thermal=fair, Vulkan default, FrameGen OFF, 0 new files): Seg 27 validated Core 988 PUTLLC win (f0092e6: putllc_heavy 42k-53k->0, spurs_relaxed 50k-75k:0:1-15, vm_range_episode 207->4.0 ms -98%, writer_park -97%), kept 9007592 & c4cbd86 (Snow not reached in Seg 27, Bank vault peak 25.29 FPS / 21.65 avg W35-W57, 0 crashes, 0 visual glitches). (1) Commit 4e425b8: revert 59a157b (RSXFIFO::idle_wait() restores std::this_thread::yield(); IOSRsxIdlePark.h restores grace_event_turns=16, grace_event_budget_ns=22000). (2) Commit f856c8b: enable depth-tested zcull_cond_no_wait for GTA V under Automatic policy in RPCS3IOSExperimentalPolicy.cpp (no lpar_reports shift, depth_test_enabled && depth_func != always only; Disabled still overrides). (3) Commit 2a45255: cap max_hold 1048576->8192 and add healthy_decay_waits=128 in IOSSpuPollIdle939.h and IOSSpuIdleBackoff935.h (sizeof(tracker)==24, trivially destructible preserved). Compile only, nothing measured on a device."
   },
   "folded_into_canonical_delta": true,
-  "core_build_run": false,
+  "core_build_run": true,
   "ios_build_run": false,
   "iphone_validation_run": false,
   "increment_from_core988": {
@@ -1077,5 +1077,21 @@
       "rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp": "26e35bc631bbc5bcbf370770f76cf3fc8718d3149927ac9dc40cd372c5831be6"
     },
     "new_files": []
+  },
+  "verified_core_run": {
+    "run": 51600717034,
+    "job": 159488519061,
+    "source": "c2705cf8fbe5d66a22f6c3c3223336b3b26f6a00",
+    "artifact": 17774706640,
+    "artifact_name": "RPCS3Core-989-c2705cf8fbe5d66a22f6c3c3223336b3b26f6a00",
+    "artifact_bytes": 30765568,
+    "artifact_sha256": "82d7741c4692384a302702a06c4cc05883e334bb4830a505307707c776dc43cc",
+    "dylib_bytes": 81531256,
+    "dylib_sha256": "267daf94267a7885a6e1cbbdd0b76c0bdd4325b110122da9c18e73f9814a6d09",
+    "identity_sha256": "10241f3528b19e207bff313a88e3f880c262fce10794c74a888789ff29f9f16f",
+    "proof_sha256": "c8cb44828301d14a9fad853960acddd9933b68710e6511a4e28aed03a760f4d1",
+    "payload_fingerprint": "2a080058f16f58fdd970fb7393c2180bfd329bb9dfcc12f96e50cd8fef85ffa4",
+    "metal_checks_run": 51600717057,
+    "ipa_protection_run": 51600717054
   }
 }
