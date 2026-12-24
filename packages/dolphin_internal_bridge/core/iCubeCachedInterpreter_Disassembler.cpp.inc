@@ -209,20 +209,12 @@ std::size_t CachedInterpreter::Disassemble(const JitBlock& block, std::ostream& 
       add(pair, static_cast<ErasedDisassemble>(MicroOpPairRecord));
     for (const AnyCallback frame_op : GetStackFrameOpCallbacks())
       add(frame_op, static_cast<ErasedDisassemble>(StackFrameOpDisasm));
-    for (const AnyCallback frame2_op : GetStackFrame2OpCallbacks())
-      add(frame2_op, static_cast<ErasedDisassemble>(StackFrame2OpDisasm));
     for (const AnyCallback quad_mem : GetQuadMemCallbacks())
       add(quad_mem, static_cast<ErasedDisassemble>(QuadMemDisasm));
     add(AnyCallback{QuadAddImm<false>}, static_cast<ErasedDisassemble>(QuadAddImmDisasm));
     add(AnyCallback{QuadAddImm<true>}, static_cast<ErasedDisassemble>(QuadAddImmDisasm));
     add(AnyCallback{FctiwzStfdLwz<false>}, static_cast<ErasedDisassemble>(FctiwzStfdLwzDisasm));
     add(AnyCallback{FctiwzStfdLwz<true>}, static_cast<ErasedDisassemble>(FctiwzStfdLwzDisasm));
-    for (const AnyCallback arr_op : GetIndexedArrayAccessCallbacks())
-      add(arr_op, static_cast<ErasedDisassemble>(IndexedArrayAccessDisasm));
-    add(AnyCallback{MemRmwAddImm<false>}, static_cast<ErasedDisassemble>(MemRmwAddImmDisasm));
-    add(AnyCallback{MemRmwAddImm<true>}, static_cast<ErasedDisassemble>(MemRmwAddImmDisasm));
-    add(AnyCallback{LbzxRlwinmSthx<false>}, static_cast<ErasedDisassemble>(LbzxRlwinmSthxDisasm));
-    add(AnyCallback{LbzxRlwinmSthx<true>}, static_cast<ErasedDisassemble>(LbzxRlwinmSthxDisasm));
     for (int form = 0; form < 3 * 2 * 2 * 4; ++form)
     {
       add(GetLinkBlockCallback(form % 3, (form / 3) % 2 != 0, (form / 6) % 2 != 0, form / 12),
@@ -274,14 +266,7 @@ std::size_t CachedInterpreter::Disassemble(const JitBlock& block, std::ostream& 
       add(cb, static_cast<ErasedDisassemble>(CmpBranchLink));
     for (const AnyCallback cb : GetAddiCmpBranchLinkCallbacks())
       add(cb, static_cast<ErasedDisassemble>(AddiCmpBranchLinkDisasm));
-    for (const AnyCallback cb : GetLoadCmpBranchLinkCallbacks())
-      add(cb, static_cast<ErasedDisassemble>(LoadCmpBranchLinkDisasm));
-    for (const AnyCallback cb : GetTestBranchLinkCallbacks())
-      add(cb, static_cast<ErasedDisassemble>(TestBranchLinkDisasm));
-    for (const AnyCallback cb : GetFpCmpBranchLinkCallbacks())
-      add(cb, static_cast<ErasedDisassemble>(FpCmpBranchLinkDisasm));
     add(AnyCallback{EpilogueBlrLink}, static_cast<ErasedDisassemble>(EpilogueBlrLinkDisasm));
-    add(AnyCallback{Epilogue2BlrLink}, static_cast<ErasedDisassemble>(Epilogue2BlrLinkDisasm));
     for (const AnyCallback cb : GetOpBlrLinkCallbacks())
       add(cb, static_cast<ErasedDisassemble>(OpBlrLinkDisasm));
     add(AnyCallback{MtmsrLink}, static_cast<ErasedDisassemble>(MtmsrLink));
@@ -297,8 +282,6 @@ std::size_t CachedInterpreter::Disassemble(const JitBlock& block, std::ostream& 
       add(direct, static_cast<ErasedDisassemble>(CachedInterpreter::InterpretDirectDisasm));
     for (const AnyCallback pair : GetFastFpPairCallbacks())
       add(pair, static_cast<ErasedDisassemble>(CachedInterpreter::FastFpPairDisasm));
-    for (const AnyCallback triplet : GetFastFpTripletCallbacks())
-      add(triplet, static_cast<ErasedDisassemble>(CachedInterpreter::FastFpTripletDisasm));
     const auto end = std::ranges::sort(sorted_lookup, {}, &LookupKV::first);
     ASSERT_MSG(DYNA_REC, std::ranges::adjacent_find(sorted_lookup, {}, &LookupKV::first) == end,
                "Sorted lookup should not contain duplicate keys.");
