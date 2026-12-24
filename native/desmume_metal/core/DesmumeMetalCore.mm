@@ -62,7 +62,7 @@
 #include "rhi_metal/metal_direct_2d3d.h"
 
 extern "C" {
-extern u8 (*gRbMetalMicReadSampleFn)(void);
+extern uint8_t (*gRbMetalMicReadSampleFn)(void);
 }
 #include "rhi_metal/metal_render_3d.h"
 #define BOOL desmume_BOOL
