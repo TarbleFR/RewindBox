@@ -145,7 +145,7 @@ s32 CachedInterpreter::ExecuteFusedGpCopy(std::ostream& stream,
 
 static std::once_flag s_sorted_lookup_flag;
 
-std::size_t CachedInterpreter::Disassemble(const JitBlock& block, std::ostream& stream)
+[[gnu::cold]] std::size_t CachedInterpreter::Disassemble(const JitBlock& block, std::ostream& stream)
 {
   using LookupKV = std::pair<AnyCallback, AnyDisassemble>;
 

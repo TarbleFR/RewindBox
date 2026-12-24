@@ -2330,7 +2330,7 @@ std::optional<CI_LoadStoreForm> CI_ClassifyLoadStore(UGeckoInstruction inst)
 }
 }  // namespace
 
-bool CachedInterpreter::Init()
+[[gnu::cold]] bool CachedInterpreter::Init()
 {
   if (!CheckValidity())
     return false;
@@ -2489,7 +2489,7 @@ bool CachedInterpreter::Init()
   return true;
 }
 
-void CachedInterpreter::Shutdown()
+[[gnu::cold]] void CachedInterpreter::Shutdown()
 {
   m_block_cache.Shutdown();
   s_logical_pages = nullptr;
@@ -3433,7 +3433,7 @@ static bool IsLoadStoreSpecOp(CirSpecOp id)
 // handler is invoked by its compile-time-constant pointer (direct/inlinable) via the switch instead
 // of operands.func (indirect). write_pc pc/npc writes and the return distance are reproduced exactly.
 template <bool write_pc>
-s32 CachedInterpreter::InterpretSpecialized(PowerPC::PowerPCState& ppc_state,
+[[gnu::cold]] s32 CachedInterpreter::InterpretSpecialized(PowerPC::PowerPCState& ppc_state,
                                             const SpecializedInterpretOperands& operands)
 {
   const auto id = static_cast<CirSpecOp>(operands.op_id);
@@ -4000,7 +4000,7 @@ inline bool CI_TryGatherPipePsqStore(PowerPC::PowerPCState& ppc_state, UGeckoIns
 // Everything the direct path declines. Takes only the record (so it can carry the chain on) and
 // re-derives the effective address from the instruction word; this is the cold path.
 template <CIMemKind kind, bool checked>
-[[gnu::cold, gnu::noinline]] s32 CachedInterpreter::LoadStoreFastCold(PowerPC::PowerPCState& ppc_state,
+[[gnu::noinline]] s32 CachedInterpreter::LoadStoreFastCold(PowerPC::PowerPCState& ppc_state,
                                                            const void* payload)
 {
   using Record =
@@ -4054,7 +4054,7 @@ template <CIMemKind kind, bool checked>
 // RewindBox CIR+: out-of-line quantized U8/S8/U16/S16 PSQ host-RAM path so LoadStoreFast<PSQL/PSQST>
 // stays a compact leaf handler on the hot QUANTIZE_FLOAT path without spilling registers.
 template <CIMemKind kind, bool indexed, bool update, bool checked>
-[[gnu::cold, gnu::noinline]] s32 CachedInterpreter::LoadStoreFastPsqQuantized(PowerPC::PowerPCState& ppc_state,
+[[gnu::noinline]] s32 CachedInterpreter::LoadStoreFastPsqQuantized(PowerPC::PowerPCState& ppc_state,
                                                                    const void* payload)
 {
   using Record =
@@ -4457,7 +4457,7 @@ CachedInterpreter::AnyCallback CachedInterpreter::GetBranchCondCallback(u32 cr_b
 // LinkBlockOperands sits at offset 0 of every folded payload, the 2-way global target cache and
 // s_dyn_fill_slot protocol work identically to LinkBlock while keeping every hot branch-link
 // handler a zero-frame ARM64 leaf function.
-[[gnu::cold, gnu::noinline]] s32 CachedInterpreter::LinkBlockDynMiss(PowerPC::PowerPCState& ppc_state,
+[[gnu::noinline]] s32 CachedInterpreter::LinkBlockDynMiss(PowerPC::PowerPCState& ppc_state,
                                                           const void* payload)
 {
   const auto& link = *static_cast<const LinkBlockOperands*>(payload);
@@ -5249,7 +5249,7 @@ s32 CachedInterpreter::InterpretChained(PowerPC::PowerPCState& ppc_state, const 
 }
 
 
-CachedInterpreter::AnyCallback CachedInterpreter::GetLoadStoreFastCallback(CIMemKind kind,
+[[gnu::cold]] CachedInterpreter::AnyCallback CachedInterpreter::GetLoadStoreFastCallback(CIMemKind kind,
                                                                            bool indexed, bool update,
                                                                            bool checked)
 {
@@ -5383,7 +5383,7 @@ inline bool CI_MicroMemAccess(PowerPC::PowerPCState& ppc_state, const MicroOpPay
 // right here with the inlined fast write; everything else runs the generic interpreter handler, which
 // is always correct. Out of line on purpose: this is where the calls live.
 template <CIMemKind kind, bool indexed, bool update>
-[[gnu::cold, gnu::noinline]] void CI_SlowMem(PowerPC::PowerPCState& ppc_state, const MicroOpPayload& m)
+[[gnu::noinline]] void CI_SlowMem(PowerPC::PowerPCState& ppc_state, const MicroOpPayload& m)
 {
   if constexpr (!update &&
                 (kind == CIMemKind::STW || kind == CIMemKind::STH || kind == CIMemKind::STB))
@@ -6205,15 +6205,15 @@ struct CachedInterpreter::MicroOpHandlers
   using Body = void (*)(PowerPC::PowerPCState&, const MicroOpPayload&);
   static constexpr std::size_t kPairSize = 2 * sizeof(MicroOpPayload);
   template <CIMemKind second, bool indexed = false>
-  [[gnu::cold, gnu::noinline]] static s32 PairSlowSecond(PowerPC::PowerPCState& ppc_state,
-                                                         const void* payload)
+  [[gnu::noinline]] static s32 PairSlowSecond(PowerPC::PowerPCState& ppc_state,
+                                              const void* payload)
   {
     CI_SlowMem<second, indexed, false>(ppc_state, static_cast<const MicroOpPayload*>(payload)[1]);
     CI_CHAIN_EXIT(payload, kPairSize);
   }
   template <CIMemKind first, Body second, bool indexed = false>
-  [[gnu::cold, gnu::noinline]] static s32 PairSlowFirstThen(PowerPC::PowerPCState& ppc_state,
-                                                            const void* payload)
+  [[gnu::noinline]] static s32 PairSlowFirstThen(PowerPC::PowerPCState& ppc_state,
+                                                 const void* payload)
   {
     const auto* const p = static_cast<const MicroOpPayload*>(payload);
     CI_SlowMem<first, indexed, false>(ppc_state, p[0]);
@@ -6222,8 +6222,8 @@ struct CachedInterpreter::MicroOpHandlers
   }
   // Nothing of the pair has run yet. The second access gets the direct path again if it can.
   template <CIMemKind first, CIMemKind second>
-  [[gnu::cold, gnu::noinline]] static s32 PairSlowFirstThenMem(PowerPC::PowerPCState& ppc_state,
-                                                               const void* payload)
+  [[gnu::noinline]] static s32 PairSlowFirstThenMem(PowerPC::PowerPCState& ppc_state,
+                                                    const void* payload)
   {
     const auto* const p = static_cast<const MicroOpPayload*>(payload);
     CI_SlowMem<first, false, false>(ppc_state, p[0]);
@@ -6274,8 +6274,8 @@ struct CachedInterpreter::MicroOpHandlers
   // The memory micro-op cannot take the direct path: CI_SlowMem, then carry on. Same signature, so
   // both hops are tail calls and the hot handlers never make a call.
   template <CIMemKind kind, bool indexed, bool update>
-  [[gnu::cold, gnu::noinline]] static s32 MemSlow(PowerPC::PowerPCState& ppc_state,
-                                                  const void* payload)
+  [[gnu::noinline]] static s32 MemSlow(PowerPC::PowerPCState& ppc_state,
+                                       const void* payload)
   {
     CI_SlowMem<kind, indexed, update>(ppc_state, *static_cast<const MicroOpPayload*>(payload));
     CI_MICRO_NEXT();
@@ -6388,7 +6388,7 @@ const CachedInterpreter::AnyCallback
 #define CI_PAIR_MEM_2(X, ...)                                                                      \
   X(LWZ, __VA_ARGS__) X(STW, __VA_ARGS__) X(LBZ, __VA_ARGS__) X(STB, __VA_ARGS__)
 
-CachedInterpreter::AnyCallback CachedInterpreter::MicroOpHandlers::GetPair(MicroOpCode a,
+[[gnu::cold]] CachedInterpreter::AnyCallback CachedInterpreter::MicroOpHandlers::GetPair(MicroOpCode a,
                                                                            MicroOpCode b)
 {
 #define CI_PICK(FORM, ...) return AnyCallback{FORM<__VA_ARGS__>};
@@ -6486,7 +6486,7 @@ CachedInterpreter::AnyCallback CachedInterpreter::MicroOpHandlers::GetPair(Micro
   return nullptr;
 }
 
-std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetMicroOpPairCallbacks()
+[[gnu::cold]] std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetMicroOpPairCallbacks()
 {
   std::vector<AnyCallback> callbacks;
   for (u32 a = 0; a < static_cast<u32>(MicroOpCode::COUNT); ++a)
@@ -8006,7 +8006,7 @@ struct CachedInterpreter::FastFpHandlers
 #endif
 
   template <bool no_fprf>
-  static AnyCallback Pick(void (*func)(Interpreter&, UGeckoInstruction), bool use_neon,
+  [[gnu::cold]] static AnyCallback Pick(void (*func)(Interpreter&, UGeckoInstruction), bool use_neon,
                           bool rc_zero = true)
   {
     // Compares have no Rc bit and always update CRFD + FPCC.
@@ -8129,7 +8129,7 @@ struct CachedInterpreter::FastFpHandlers
     return nullptr;
   }
 
-  static void AppendDisasmCallbacks(std::vector<AnyCallback>& out)
+  [[gnu::cold]] static void AppendDisasmCallbacks(std::vector<AnyCallback>& out)
   {
     const auto push_all = [&](void (*fn)(Interpreter&, UGeckoInstruction), bool use_neon) {
       if (const AnyCallback c = Pick<false>(fn, use_neon)) out.push_back(c);
@@ -8525,7 +8525,7 @@ struct CachedInterpreter::FastFpHandlers
     CI_CHAIN_EXIT(payload, sizeof(PairInstOperands));
   }
 
-  static PairOp ClassifyPairOp(const PPCAnalyst::CodeOp& c, bool use_neon)
+  [[gnu::cold]] static PairOp ClassifyPairOp(const PPCAnalyst::CodeOp& c, bool use_neon)
   {
     if (c.skip || c.canEndBlock)
       return PairOp::NONE;
@@ -8616,7 +8616,7 @@ struct CachedInterpreter::FastFpHandlers
   X(PS_MADD, PSQST)     X(PS_SUM0, PSQST)     X(PS_MERGE00, PSQL)   X(PSQL, PS_MERGE00)            \
   X(PS_MERGE01, PS_MERGE11) X(PS_MR, PSQL)    X(PSQL, PS_MR)
 
-  static AnyCallback PickPair(PairOp a, PairOp b)
+  [[gnu::cold]] static AnyCallback PickPair(PairOp a, PairOp b)
   {
 #define CIR_FP_PAIR_PICK(A, B)                                                                     \
   if (a == PairOp::A && b == PairOp::B)                                                            \
@@ -8629,7 +8629,7 @@ struct CachedInterpreter::FastFpHandlers
     return nullptr;
   }
 
-  static void AppendPairDisasmCallbacks(std::vector<AnyCallback>& out)
+  [[gnu::cold]] static void AppendPairDisasmCallbacks(std::vector<AnyCallback>& out)
   {
 #define CIR_FP_PAIR_REG(A, B)                                                                      \
   out.push_back(AnyCallback{RunPair<PairOp::A, PairOp::B>});
@@ -8644,7 +8644,7 @@ struct CachedInterpreter::FastFpHandlers
 #undef CIR_FASTFP_NEON_PAIRS
 };
 
-std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetFastFpPairCallbacks()
+[[gnu::cold]] std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetFastFpPairCallbacks()
 {
   std::vector<AnyCallback> callbacks;
   FastFpHandlers::AppendPairDisasmCallbacks(callbacks);
@@ -8658,7 +8658,7 @@ s32 CachedInterpreter::FastFpPairDisasm(std::ostream& stream, const void* payloa
   return sizeof(AnyCallback) + sizeof(PairInstOperands);
 }
 
-CachedInterpreter::AnyCallback
+[[gnu::cold]] CachedInterpreter::AnyCallback
 CachedInterpreter::GetInterpretDirectCallback(void (*func)(Interpreter&, UGeckoInstruction),
                                               bool rc_zero)
 {
@@ -8674,7 +8674,7 @@ CachedInterpreter::GetInterpretDirectCallback(void (*func)(Interpreter&, UGeckoI
   return nullptr;
 }
 
-CachedInterpreter::AnyCallback
+[[gnu::cold]] CachedInterpreter::AnyCallback
 CachedInterpreter::GetInterpretDirectNoFPRFCallback(void (*func)(Interpreter&, UGeckoInstruction),
                                                     bool rc_zero)
 {
@@ -8689,7 +8689,7 @@ CachedInterpreter::GetInterpretDirectNoFPRFCallback(void (*func)(Interpreter&, U
   return nullptr;
 }
 
-std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetInterpretDirectCallbacks()
+[[gnu::cold]] std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetInterpretDirectCallbacks()
 {
   std::vector<AnyCallback> callbacks;
   callbacks.push_back(AnyCallback{MfmsrFast});
@@ -8943,7 +8943,7 @@ static u8* ResolveContiguousRamRange(PowerPC::MMU& mmu, Memory::MemoryManager& m
 }
 }  // namespace
 
-[[gnu::cold, gnu::noinline]] s32 CachedInterpreter::StoreLoopFill(PowerPC::PowerPCState& ppc_state,
+[[gnu::noinline]] s32 CachedInterpreter::StoreLoopFill(PowerPC::PowerPCState& ppc_state,
                                      const StoreLoopFillOperands& operands)
 {
   const auto& [interpreter, reg_s, reg_b, stride, current_pc, per_iter_cycles, elem_size,
@@ -9051,7 +9051,7 @@ s32 CachedInterpreter::StoreLoopFill(std::ostream& stream, const StoreLoopFillOp
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
-[[gnu::cold, gnu::noinline]] s32 CachedInterpreter::CopyLoopFast(PowerPC::PowerPCState& ppc_state,
+[[gnu::noinline]] s32 CachedInterpreter::CopyLoopFast(PowerPC::PowerPCState& ppc_state,
                                     const CopyLoopFastOperands& operands)
 {
   const u32 stride = operands.stride;
@@ -9137,7 +9137,7 @@ s32 CachedInterpreter::CopyLoopFast(std::ostream& stream, const CopyLoopFastOper
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
-[[gnu::cold, gnu::noinline]] s32 CachedInterpreter::CacheLoopFlush(PowerPC::PowerPCState& ppc_state,
+[[gnu::noinline]] s32 CachedInterpreter::CacheLoopFlush(PowerPC::PowerPCState& ppc_state,
                                       const CacheLoopFlushOperands& operands)
 {
   using CacheOp = CacheLoopFlushOperands::CacheOp;
@@ -9279,7 +9279,7 @@ bool CachedInterpreter::HandleFunctionHooking(u32 address)
   return true;
 }
 
-void CachedInterpreter::WriteEndBlock(u32 link_target, bool dyn_linkable, bool always_taken,
+[[gnu::cold]] void CachedInterpreter::WriteEndBlock(u32 link_target, bool dyn_linkable, bool always_taken,
                                       int merged_terminal, u32 lr_value, u32 exit_kind)
 {
   // iCube: linkable IFF all hold: feature on; not profiling (the link trampoline is unprofiled);
@@ -9394,12 +9394,12 @@ void CachedInterpreter::ResetFreeMemoryRanges()
   m_free_ranges.insert(region, region + region_size);
 }
 
-void CachedInterpreter::Jit(u32 em_address)
+[[gnu::cold]] void CachedInterpreter::Jit(u32 em_address)
 {
   Jit(em_address, true);
 }
 
-void CachedInterpreter::Jit(u32 em_address, bool clear_cache_and_retry_on_failure)
+[[gnu::cold]] void CachedInterpreter::Jit(u32 em_address, bool clear_cache_and_retry_on_failure)
 {
   if (IsAlmostFull() || SConfig::GetInstance().bJITNoBlockCache)
   {
@@ -9469,7 +9469,7 @@ void CachedInterpreter::Jit(u32 em_address, bool clear_cache_and_retry_on_failur
   std::exit(-1);
 }
 
-bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
+[[gnu::cold]] bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
 {
   js.blockStart = em_address;
   js.firstFPInstructionFound = false;
@@ -11843,7 +11843,7 @@ void CachedInterpreter::ClearCache()
   Host_JitCacheInvalidation();
 }
 
-void CachedInterpreter::LogGeneratedCode() const
+[[gnu::cold]] void CachedInterpreter::LogGeneratedCode() const
 {
   std::ostringstream stream;
 
