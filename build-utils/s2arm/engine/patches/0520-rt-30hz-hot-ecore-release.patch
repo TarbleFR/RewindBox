@@ -1,0 +1,232 @@
+diff --git a/graphics/nvn/gfx/nvn/hle_nvn.c b/graphics/nvn/gfx/nvn/hle_nvn.c
+index 12838068c..0942dd0db 100644
+--- a/graphics/nvn/gfx/nvn/hle_nvn.c
++++ b/graphics/nvn/gfx/nvn/hle_nvn.c
+@@ -2616,12 +2616,21 @@ extern void s2a_guest_frame_qos_protect(void) __attribute__((weak_import));
+ extern void s2a_guest_heat_stats_report(const char *,uint64_t) __attribute__((weak_import));
+ static int render_qos_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_RENDER_QOS"); v = !(e && !strcmp(e, "0")); } return v; }
+ static _Atomic uint32_t g_sub_qos_seen;   // the submit thread's QoS as last checked (summary line)
++#if defined(__APPLE__) && TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR
++static __thread int t_rb_hot_ecore_self;
++#endif
+ #endif
+ static void render_thread_qos(void) {
+ #if !defined(__ANDROID__)
+     static __thread uint32_t n;
+     if (n++ & 255) return;
+     qos_class_t q = QOS_CLASS_UNSPECIFIED; int rp = 0; pthread_get_qos_class_np(pthread_self(), &q, &rp);
++#if defined(__APPLE__) && TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR
++    if (t_rb_hot_ecore_self) {
++        atomic_store_explicit(&g_sub_qos_seen, (uint32_t)q, memory_order_relaxed);
++        return;
++    }
++#endif
+     if (q != s2a_qos(S2A_QOS_SUBMIT) && q != QOS_CLASS_UNSPECIFIED && render_qos_on()) {
+         int rc = s2a_qos_set_self(S2A_QOS_SUBMIT); qos_class_t g = QOS_CLASS_UNSPECIFIED; pthread_get_qos_class_np(pthread_self(), &g, &rp);
+         static _Atomic int nl; if (atomic_fetch_add(&nl, 1) < 8)
+@@ -3394,6 +3403,8 @@ static __thread struct {
+     unsigned fast_period_frames;
+     uint64_t fast_frame;
+     int seen_60hz;
++    int hot_ecore_active;
++    uint64_t hot_ecore_cool_since;
+ } t_rb_rt;
+ static _Atomic int g_rb_acquire_adaptive_rt = -1;
+ static int rb_acquire_adaptive_rt(void) {
+@@ -3664,6 +3675,10 @@ NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsyn
+         int debounced = nvn_rb_thermal_scope();
+         unsigned generation = atomic_load_explicit(&rb_rt_generation, memory_order_relaxed);
+         if (t_rb_rt.generation != generation) {
++#if defined(__APPLE__) && TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR
++            if (t_rb_rt.hot_ecore_active) s2a_qos_set_self(S2A_QOS_SUBMIT);
++            t_rb_hot_ecore_self = 0;
++#endif
+             memset(&t_rb_rt, 0, sizeof t_rb_rt); t_rb_rt.generation = generation;
+         }
+         if (debounced) {
+@@ -4343,6 +4358,18 @@ static void rb_release_acquire_rt(void) {
+     if (t_rb_rt.fallback.confirmed) g_rt_comp_ms = g_rt_constraint_ms = g_rt_period_ms = 0;
+     LOG("[rb-rt] owner=acquire %s",note);
+ }
++#if TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR
++static _Atomic int g_rb_30hz_hot_ecore_opt = -1;
++static int rb_30hz_hot_ecore_on(void) {
++    int v = atomic_load_explicit(&g_rb_30hz_hot_ecore_opt, memory_order_relaxed);
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_30HZ_HOT_ECORE");
++        v = (e && !strcmp(e, "0")) ? 0 : 1;
++        atomic_store_explicit(&g_rb_30hz_hot_ecore_opt, v, memory_order_relaxed);
++    }
++    return v;
++}
++#endif
+ #endif
+ static void set_time_constraint_comp_owner(uint64_t period_ns, uint64_t comp_ns, const char *owner, int publish_global) {
+     if (!rt_on()) return;
+@@ -4422,6 +4449,67 @@ static void set_time_constraint_comp_owner(uint64_t period_ns, uint64_t comp_ns,
+ #if defined(__APPLE__)
+     if (gated) {
+         if (t_rb_rt.fallback.blocked) { rb_release_acquire_rt(); return; }
++#if TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR
++        if (!adaptive_rt && rb_30hz_hot_ecore_on()) {
++            // RewindBox (patch 0520): under thermal >= 1 on A18 Pro with sustained-execution,
++            // P-cores cap at 1.26 GHz while E-cores reach 1.78 GHz (+41%). Keeping native 30 Hz
++            // submit in Mach RT pins it on 1.26 GHz P-cores (0.45-0.48 W P-cluster draw), starving
++            // the GPU clock (37-38 ms vs 24-26 ms). Release native 30 Hz to timeshare + USER_INITIATED
++            // with 10 s nominal hysteresis; restore RT immediately for 60 Hz / seen_60hz.
++            int is_native_30 = (period_ns >= 25000000ull && !t_rb_rt.seen_60hz);
++            int th = dm_thermal_now();
++            uint64_t now_he = now_ns();
++            int want_hot = 0;
++            if (is_native_30) {
++                if (th >= 1) {
++                    want_hot = 1;
++                    t_rb_rt.hot_ecore_cool_since = 0;
++                } else if (t_rb_rt.hot_ecore_active) {
++                    if (!t_rb_rt.hot_ecore_cool_since) t_rb_rt.hot_ecore_cool_since = now_he;
++                    if (now_he - t_rb_rt.hot_ecore_cool_since < 10000000000ull) want_hot = 1;
++                }
++            } else {
++                t_rb_rt.hot_ecore_cool_since = 0;
++            }
++            if (want_hot) {
++                if (!t_rb_rt.hot_ecore_active) {
++                    kern_return_t set_kr = 0, read_kr = 0;
++                    int ok = rb_mach_timeshare(pthread_mach_thread_np(pthread_self()), &set_kr, &read_kr);
++                    int qrc = pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
++                    if (!qrc) atomic_store_explicit(&g_sub_qos_seen, (uint32_t)QOS_CLASS_USER_INITIATED, memory_order_relaxed);
++                    t_rb_rt.hot_ecore_active = 1;
++                    t_rb_rt.hot_ecore_cool_since = 0;
++                    t_rb_hot_ecore_self = 1;
++                    t_rb_rt.gate = (rb_rt_gate){0};
++                    t_rb_rt.last_comp_ms = 0.0;
++                    t_rb_rt.last_period_ms = 0.0;
++                    t_rb_rt.cpu_last = 0;
++                    t_rb_rt.cpu_count = 0;
++                    t_rb_rt.step_over_streak = 0;
++                    if (publish_global) g_rt_comp_ms = g_rt_constraint_ms = g_rt_period_ms = 0.0;
++                    static _Atomic int n_he_in;
++                    if (atomic_fetch_add(&n_he_in, 1) < 8)
++                        LOG("[rb-rt] owner=%s 30hz_hot_ecore=enter thermal=%d timeshare=%d set_kr=%d read_kr=%d qos_ui_rc=%d (S2A_RB_30HZ_HOT_ECORE=0 disables)",
++                            owner, th, ok, set_kr, read_kr, qrc);
++                }
++                return;
++            } else if (t_rb_rt.hot_ecore_active) {
++                t_rb_rt.hot_ecore_active = 0;
++                t_rb_rt.hot_ecore_cool_since = 0;
++                t_rb_hot_ecore_self = 0;
++                t_rb_rt.gate = (rb_rt_gate){0};
++                t_rb_rt.cpu_last = 0;
++                t_rb_rt.cpu_count = 0;
++                t_rb_rt.step_over_streak = 0;
++                int qrc = s2a_qos_set_self(S2A_QOS_SUBMIT);
++                if (!qrc) atomic_store_explicit(&g_sub_qos_seen, (uint32_t)s2a_qos(S2A_QOS_SUBMIT), memory_order_relaxed);
++                static _Atomic int n_he_out;
++                if (atomic_fetch_add(&n_he_out, 1) < 8)
++                    LOG("[rb-rt] owner=%s 30hz_hot_ecore=exit thermal=%d is_native_30=%d qos_restore_rc=%d",
++                        owner, th, is_native_30, qrc);
++            }
++        }
++#endif
+         if (adaptive_rt) {
+             uint64_t deadline = comp_ns <= period_ns / 2 ? comp_ns * 2 : period_ns;
+             p = (thread_time_constraint_policy_data_t){
+@@ -4529,6 +4617,7 @@ static void set_time_constraint(uint64_t period_ns) {
+ //   device can say, so the bound is off by default (S2A_RB_RT_BOUND=1 declares it) and the thread policy line gives, for the last window, the frames over the declaration and the
+ //   frames that would be over the bound. Acquire thread only; the counts are read by the timing summary
+ static void rt_comp_tick(uint64_t period_ns) {
++    if (t_rb_rt.hot_ecore_active) return;
+     double cur_comp_ms = t_rb_rt.last_comp_ms > 0.0 ? t_rb_rt.last_comp_ms : g_rt_comp_ms;
+     if (rt_comp_fixed_ms() > 0 || !period_ns || cur_comp_ms <= 0.0) return;
+     uint64_t c = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+diff --git a/graphics/nvn/gfx/nvn/nvn_rec.h b/graphics/nvn/gfx/nvn/nvn_rec.h
+index f9206c6be..9bf6721ca 100644
+--- a/graphics/nvn/gfx/nvn/nvn_rec.h
++++ b/graphics/nvn/gfx/nvn/nvn_rec.h
+@@ -78,12 +78,77 @@ static void rb_rt_set(int who, int hz) {
+     static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) MLOG("RewindBox: %s time-constraint policy (patch 0073; period %.3f ms, computation %.3f ms, S2A_RB_ENC_RT) %s, %s", who ? "uniform copy thread" : "encode thread",
+                                                                 period_ns / 1e6, comp_ns / 1e6, kr == KERN_SUCCESS ? "set" : "failed to set", atomic_load(&g_rb_rt_st[who]) == 1 ? "in effect" : "not in effect");
+ }
++static int rb_cached_thermal(void);
++#if TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR
++static _Atomic int g_rb_rt_hot_ecore[2];
++static _Atomic uint64_t g_rb_rt_hot_cool[2];
++static int rb_enc_30hz_hot_ecore_on(void) {
++    static int v = -1;
++    if (v < 0) { const char *e = getenv("S2A_RB_30HZ_HOT_ECORE"); v = (e && !strcmp(e, "0")) ? 0 : 1; }
++    return v;
++}
++#endif
++static int rb_rt_hot_ecore_sync(int who, int hz, uint64_t now) {
++#if TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR
++    if (who != 0 || rb_rt_us_explicit() || !rb_rt_us() || !rb_enc_30hz_hot_ecore_on()) return 0;
++    int st = atomic_load(&g_rb_rt_st[who]);
++    if (st == 3) return 0;
++    if (hz <= 0) hz = 60;
++    int active = atomic_load_explicit(&g_rb_rt_hot_ecore[who], memory_order_relaxed);
++    int th = rb_cached_thermal();
++    int want_hot = 0;
++    if (hz <= 35) {
++        if (th >= 1) {
++            want_hot = 1;
++            atomic_store_explicit(&g_rb_rt_hot_cool[who], 0, memory_order_relaxed);
++        } else if (active) {
++            uint64_t cool = atomic_load_explicit(&g_rb_rt_hot_cool[who], memory_order_relaxed);
++            if (!cool) { cool = now; atomic_store_explicit(&g_rb_rt_hot_cool[who], cool, memory_order_relaxed); }
++            if (now - cool < 10000000000ull) want_hot = 1;
++        }
++    } else {
++        atomic_store_explicit(&g_rb_rt_hot_cool[who], 0, memory_order_relaxed);
++    }
++    if (want_hot) {
++        if (!active) {
++            kern_return_t set_kr = 0, read_kr = 0;
++            int ok = rb_mach_timeshare(pthread_mach_thread_np(pthread_self()), &set_kr, &read_kr);
++            int qrc = pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
++            atomic_store_explicit(&g_rb_rt_hot_ecore[who], 1, memory_order_relaxed);
++            atomic_store_explicit(&g_rb_rt_hot_cool[who], 0, memory_order_relaxed);
++            atomic_store(&g_rb_rt_st[who], 4);
++            thread_extended_info_data_t xi; mach_msg_type_number_t xc = THREAD_EXTENDED_INFO_COUNT;
++            if (thread_info(pthread_mach_thread_np(pthread_self()), THREAD_EXTENDED_INFO, (thread_info_t)&xi, &xc) == KERN_SUCCESS)
++                atomic_store(&g_rb_rt_pri[who], xi.pth_curpri);
++            static _Atomic int n_in;
++            if (atomic_fetch_add(&n_in, 1) < 8)
++                MLOG("RewindBox: %s 30hz_hot_ecore=enter (patch 0520; thermal=%d hz=%d timeshare=%d set_kr=%d read_kr=%d qos_ui_rc=%d)",
++                     who ? "uniform copy thread" : "encode thread", th, hz, ok, set_kr, read_kr, qrc);
++        }
++        return 1;
++    }
++    if (active) {
++        atomic_store_explicit(&g_rb_rt_hot_ecore[who], 0, memory_order_relaxed);
++        atomic_store_explicit(&g_rb_rt_hot_cool[who], 0, memory_order_relaxed);
++        int qrc = s2a_qos_set_self(who ? S2A_QOS_UB_COPY : S2A_QOS_ENCODE);
++        static _Atomic int n_out;
++        if (atomic_fetch_add(&n_out, 1) < 8)
++            MLOG("RewindBox: %s 30hz_hot_ecore=exit (patch 0520; thermal=%d hz=%d qos_restore_rc=%d)",
++                 who ? "uniform copy thread" : "encode thread", th, hz, qrc);
++        rb_rt_set(who, hz);
++        return 1;
++    }
++    return 0;
++#else
++    (void)who; (void)hz; (void)now; return 0;
++#endif
++}
+ static void rb_rt_start(int who) {
+     if (s2a_wg_join_thread(who ? "dm-ub-copy" : "dm-encode")) { atomic_store(&g_rb_rt_st[who], 3); return; }
+     if (!rb_rt_us()) { atomic_store(&g_rb_rt_st[who], 4); return; }
++    if (rb_rt_hot_ecore_sync(who, nvn_be_fps_target(), clock_gettime_nsec_np(CLOCK_UPTIME_RAW))) return;
+     rb_rt_set(who, nvn_be_fps_target());
+ }
+-static int rb_cached_thermal(void);
+ static _Atomic int g_ubc_thermal;
+ static inline int ubc_spin_budget(int state, int worker) {
+     if (state >= 2) return 0;
+@@ -94,6 +159,7 @@ static void rb_rt_tick(int who, uint64_t *last) {   // after a stretch of work,
+     static __thread uint64_t t_prev_wall, t_prev_cpu;
+     uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (now - *last < 500000000ull) return; *last = now;
+     if (who == 1) atomic_store_explicit(&g_ubc_thermal, rb_cached_thermal(), memory_order_relaxed);
++    if (rb_rt_hot_ecore_sync(who, nvn_be_fps_target(), now)) return;
+     int st = atomic_load(&g_rb_rt_st[who]); if (st != 1 && st != 2) return;
+     int hz = nvn_be_fps_target();
+     int redeclare = 0;
