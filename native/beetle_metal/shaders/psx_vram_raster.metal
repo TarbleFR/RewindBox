@@ -428,72 +428,17 @@ static inline half4 sample_psx_texture_filtered(
     }
 
     if (filter_mode == 3u) {
-        // 3: Fast SABR — SIMD-32 uniform center-diamond broadcast + 5-lane cooperative cross fetch
-        //    (0.156 VRAM+CLUT reads/frag) + uniform-block early-out, with lean native-16bit scalar fallback.
+        // 3: Fast SABR — single lean native-16bit zero-SIMD codepath:
+        //   1) Early center-diamond bypass (edge <= 0 -> 1 VRAM + 1 CLUT read, zero neighbor regs)
+        //   2) Parallel VRAM word burst (wC/wH/wV in 1 latency window)
+        //   3) 1-CLUT uniform early-out when idxH == idxC && idxV == idxC
+        //   4) Parallel CLUT burst with 3-way index reuse + 16-bit integer RGB555 distance.
         int2 pc = int2(floor(uv));
         half2 fc = half2(fract(uv)) - 0.5h;
         half edge = saturate((abs(fc.x) + abs(fc.y) - 0.5h) * 4.0h);
 
         int cx = clamp(pc.x, uv_min.x, uv_max.x);
         int cy = clamp(pc.y, uv_min.y, uv_max.y);
-
-        bool same_meta = simd_same_tex_meta(uv_limits, tex_meta);
-        int b_pcx = simd_broadcast_first(pc.x);
-        int b_pcy = simd_broadcast_first(pc.y);
-        bool same_pc = same_meta && simd_all(pc.x == b_pcx && pc.y == b_pcy);
-
-        if (same_pc && simd_all(edge <= 0.0h)) {
-            ushort raw = 0u;
-            if (simd_is_first()) {
-                raw = read_vram_texel_raw16(vram16, int2(cx, cy), tex_meta);
-            }
-            raw = simd_broadcast_first(raw);
-            return decode_abgr1555_8(raw);
-        }
-
-        if (same_pc && (sg_size == 32u) && (simd_sum(1u) == 32u)) {
-            ushort my_raw = 0u;
-            if (sg_lane < 5u) {
-                int2 off = (sg_lane == 1u) ? int2(-1, 0) :
-                           (sg_lane == 2u) ? int2( 1, 0) :
-                           (sg_lane == 3u) ? int2( 0, -1) :
-                           (sg_lane == 4u) ? int2( 0,  1) : int2(0, 0);
-                int2 q_uv = clamp(pc + off, uv_min, uv_max);
-                my_raw = read_vram_texel_raw16(vram16, q_uv, tex_meta);
-            }
-            ushort rawC = simd_shuffle(my_raw, ushort(0));
-            ushort rawL = simd_shuffle(my_raw, ushort(1));
-            ushort rawR = simd_shuffle(my_raw, ushort(2));
-            ushort rawU = simd_shuffle(my_raw, ushort(3));
-            ushort rawD = simd_shuffle(my_raw, ushort(4));
-
-            if (rawC == ushort(0u) ||
-                ((((rawC ^ rawL) | (rawC ^ rawR) | (rawC ^ rawU) | (rawC ^ rawD)) & ushort(0x7FFFu)) == ushort(0u))) {
-                return decode_abgr1555_8(rawC);
-            }
-            if (edge <= 0.0h) {
-                return decode_abgr1555_8(rawC);
-            }
-            ushort rawH = (fc.x < 0.0h) ? rawL : rawR;
-            ushort rawV = (fc.y < 0.0h) ? rawU : rawD;
-            if (rawH == ushort(0u) || rawV == ushort(0u) ||
-                ((((rawC ^ rawH) | (rawC ^ rawV)) & ushort(0x7FFFu)) == ushort(0u))) {
-                return decode_abgr1555_8(rawC);
-            }
-            ushort dHV = color_dist_raw5_opaque(rawH, rawV);
-            if (dHV <= ushort(11u)) {
-                ushort dCH = color_dist_raw5_opaque(rawC, rawH);
-                ushort dCV = color_dist_raw5_opaque(rawC, rawV);
-                if (dHV < min(dCH, dCV)) {
-                    half4 C = decode_abgr1555_8(rawC);
-                    half3 Hrgb = decode_abgr1555_8(rawH).rgb;
-                    half3 Vrgb = decode_abgr1555_8(rawV).rgb;
-                    return half4(mix(C.rgb, 0.5h * (Hrgb + Vrgb), edge), C.a);
-                }
-            }
-            return decode_abgr1555_8(rawC);
-        }
-
         if (edge <= 0.0h) {
             return decode_abgr1555_8(read_vram_texel_raw16(vram16, int2(cx, cy), tex_meta));
         }
@@ -554,8 +499,12 @@ static inline half4 sample_psx_texture_filtered(
     }
 
     if (filter_mode == 4u || filter_mode == 5u) {
-        // 4: xBR / 5: xBRZ — SIMD-32 uniform center-diamond broadcast + 9-lane cooperative 3x3 fetch
-        //    (0.28 VRAM+CLUT reads/frag) + uniform-block early-out, with lean native-16bit scalar fallback.
+        // 4: xBR / 5: xBRZ — single lean native-16bit zero-SIMD codepath:
+        //   1) Early center-diamond bypass (w <= 0 -> 1 VRAM + 1 CLUT read, zero neighbor regs)
+        //   2) Parallel VRAM index-word burst (wE/wH/wV in 1 latency window, horizontal/vertical reuse)
+        //   3) 1-CLUT uniform early-out when idxH == idxE && idxV == idxE (~70% of w>0 fragments)
+        //   4) Parallel CLUT burst with 3-way index reuse (cuts H==V!=E diagonal edge from 6 -> 2 stalls)
+        //   5) Parallel corner VRAM + CLUT burst reusing (wE/wH/wV) and (rawE/rawH/rawV), 100% bit-exact.
         int2 pc = int2(floor(uv));
         half2 fc = half2(fract(uv));
         bool right = (fc.x >= 0.5h);
@@ -567,73 +516,6 @@ static inline half4 sample_psx_texture_filtered(
 
         int cx = clamp(pc.x, uv_min.x, uv_max.x);
         int cy = clamp(pc.y, uv_min.y, uv_max.y);
-
-        bool same_meta = simd_same_tex_meta(uv_limits, tex_meta);
-        int b_pcx = simd_broadcast_first(pc.x);
-        int b_pcy = simd_broadcast_first(pc.y);
-        bool same_pc = same_meta && simd_all(pc.x == b_pcx && pc.y == b_pcy);
-
-        if (same_pc && simd_all(w <= 0.0h)) {
-            ushort raw = 0u;
-            if (simd_is_first()) {
-                raw = read_vram_texel_raw16(vram16, int2(cx, cy), tex_meta);
-            }
-            raw = simd_broadcast_first(raw);
-            return decode_abgr1555_8(raw);
-        }
-
-        if (same_pc && (sg_size == 32u) && (simd_sum(1u) == 32u)) {
-            ushort my_raw = 0u;
-            if (sg_lane < 9u) {
-                uint gy = sg_lane / 3u;
-                uint gx = sg_lane - gy * 3u;
-                int2 q_uv = clamp(pc + int2(int(gx) - 1, int(gy) - 1), uv_min, uv_max);
-                my_raw = read_vram_texel_raw16(vram16, q_uv, tex_meta);
-            }
-            // Perform all simd_shuffles while all 32 lanes are uniformly active
-            ushort rawE = simd_shuffle(my_raw, ushort(4));
-            ushort rawL = simd_shuffle(my_raw, ushort(3));
-            ushort rawR = simd_shuffle(my_raw, ushort(5));
-            ushort rawU = simd_shuffle(my_raw, ushort(1));
-            ushort rawD = simd_shuffle(my_raw, ushort(7));
-            if (rawE == ushort(0u) ||
-                ((((rawE ^ rawL) | (rawE ^ rawR) | (rawE ^ rawU) | (rawE ^ rawD)) & ushort(0x7FFFu)) == ushort(0u))) {
-                return decode_abgr1555_8(rawE);
-            }
-            ushort diag_idx = ushort((down ? 6u : 0u) + (right ? 2u : 0u));
-            ushort rawND = simd_shuffle(my_raw, diag_idx);
-
-            if (w <= 0.0h) {
-                return decode_abgr1555_8(rawE);
-            }
-            ushort rawH = right ? rawR : rawL;
-            ushort rawV = down  ? rawD : rawU;
-            if (rawH == ushort(0u) || rawV == ushort(0u) ||
-                ((((rawE ^ rawH) | (rawE ^ rawV)) & ushort(0x7FFFu)) == ushort(0u))) {
-                return decode_abgr1555_8(rawE);
-            }
-            ushort dHV = color_dist_raw5_opaque(rawH, rawV);
-            if (dHV > ushort(14u)) {
-                return decode_abgr1555_8(rawE);
-            }
-            ushort dEH = color_dist_raw5_opaque(rawE, rawH);
-            ushort dEV = color_dist_raw5_opaque(rawE, rawV);
-            if (dEH <= ushort(4u) && dEV <= ushort(4u)) {
-                return decode_abgr1555_8(rawE);
-            }
-            ushort rawOH = right ? rawL : rawR;
-            ushort rawOV = down  ? rawU : rawD;
-            ushort lhs = color_dist_raw5_x4(rawE, rawOH) + color_dist_raw5_x4(rawE, rawOV);
-            ushort rhs = color_dist_raw5_x4(rawH, rawND) + color_dist_raw5_x4(rawV, rawND);
-            if (lhs <= ushort(rhs + ushort(76u))) {
-                half4 E = decode_abgr1555_8(rawE);
-                ushort rawT = (dEH < dEV) ? rawH : rawV;
-                half3 target = decode_abgr1555_8(rawT).rgb;
-                return half4(mix(E.rgb, target, w), E.a);
-            }
-            return decode_abgr1555_8(rawE);
-        }
-
         if (w <= 0.0h) {
             return decode_abgr1555_8(read_vram_texel_raw16(vram16, int2(cx, cy), tex_meta));
         }
@@ -1004,19 +886,8 @@ static inline half4 evaluate_psx_source_8(
             int max_sub  = int(in.tex_meta.z) - 1;
             int2 sub = clamp(int2(floor((clamped_uv - float2(float(blk_u0), float(blk_v0))) * 4.0f)),
                              int2(0), int2(max_sub));
-            uint ax = atlas_x + uint(sub.x);
-            uint ay = atlas_y + uint(sub.y);
-            uint packed_coord = ax | (ay << 16);
-            uint b_coord = simd_broadcast_first(packed_coord);
-            half4 c = half4(0.0h);
-            if (simd_all(packed_coord == b_coord)) {
-                if (simd_is_first()) {
-                    c = prefilter_atlas.read(ushort2(ushort(b_coord & 0xFFFFu), ushort(b_coord >> 16)));
-                }
-                c = simd_broadcast_first(c);
-            } else {
-                c = prefilter_atlas.read(ushort2(ushort(ax), ushort(ay)));
-            }
+            half4 c = prefilter_atlas.read(ushort2(ushort(atlas_x + uint(sub.x)),
+                                                   ushort(atlas_y + uint(sub.y))));
             texel = half4(c.rgb * 255.0h, c.a);
             if (allow_discard && fc_alpha_test && texel.a < 0.1h) {
                 discard_fragment();
