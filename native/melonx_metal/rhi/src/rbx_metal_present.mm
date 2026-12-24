@@ -615,12 +615,6 @@ rbx_metal_status_t rbx_metal_present(
                     }
                 }
                 cmdSeq = ctx->lastCommittedCmdSeq.fetch_add(1u, std::memory_order_acq_rel) + 1u;
-                for (auto &[qid, qrec] : ctx->queries) {
-                    (void)qid;
-                    if (qrec.ended && qrec.submitSeq == 0u) {
-                        qrec.submitSeq = cmdSeq;
-                    }
-                }
                 signalVal = ctx->pendingSignalSync;
                 ctx->pendingSignalSync = 0ull;
                 rbx_metal_status_t m4st = rbx_metal::CommitMetal4PresentLocked(
@@ -659,12 +653,7 @@ rbx_metal_status_t rbx_metal_present(
 
             cmdSeq = ctx->lastCommittedCmdSeq.fetch_add(1u, std::memory_order_acq_rel) + 1u;
             rbx_metal::NoteRingChunksCommittedLocked(ctx, cmdSeq);
-            for (auto &[qid, qrec] : ctx->queries) {
-                (void)qid;
-                if (qrec.ended && qrec.submitSeq == 0u) {
-                    qrec.submitSeq = cmdSeq;
-                }
-            }
+            rbx_metal::StampQueriesOnCommitLocked(ctx, cmdSeq, 0ull);
 
             signalVal = ctx->pendingSignalSync;
             if (signalVal > 0 && ctx->sharedEvent) {

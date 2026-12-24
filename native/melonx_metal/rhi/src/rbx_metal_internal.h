@@ -621,6 +621,11 @@ struct QueryRecord {
     uint64_t primarySlotRetireSeq = 0;
     uint64_t signalAtEnd = 0;
     uint64_t submitSeq = 0;
+    uint64_t submitM4Tick = 0;
+    uint64_t lastUsedCmdSeq = 0;
+    uint64_t lastUsedM4Tick = 0;
+    uint8_t usedInActiveCmd = 0;
+    uint8_t noGpuWrites = 0;
     uint8_t ended = 0;
 };
 
@@ -1128,6 +1133,29 @@ inline void ClearActiveCmdTexturesLocked(DeviceContext *ctx) {
     if (!ctx) return;
     ctx->activeCmdTextures.clear();
     ctx->activeCmdHasBindlessTextures = false;
+}
+
+inline void StampQueriesOnCommitLocked(DeviceContext *ctx, uint64_t cmdSeq, uint64_t m4Tick) {
+    if (!ctx) return;
+    if (ctx->activeQueryHandle != 0u) {
+        auto ait = ctx->queries.find(ctx->activeQueryHandle);
+        if (ait != ctx->queries.end() && ait->second.usedInActiveCmd != 0u) {
+            ait->second.lastUsedCmdSeq = cmdSeq;
+            ait->second.lastUsedM4Tick = m4Tick;
+            ait->second.usedInActiveCmd = 0u;
+        }
+    }
+    if (ctx->pendingEndedQueries > 0u) {
+        for (auto &[qid, qrec] : ctx->queries) {
+            (void)qid;
+            if (qrec.ended && qrec.submitSeq == 0ull && qrec.noGpuWrites == 0u) {
+                qrec.submitSeq = cmdSeq;
+                qrec.submitM4Tick = m4Tick;
+                qrec.usedInActiveCmd = 0u;
+            }
+        }
+        ctx->pendingEndedQueries = 0u;
+    }
 }
 
 inline void MarkTextureRecordUsedInActiveCmdLocked(

@@ -2389,15 +2389,6 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
             ctx->m4ActiveDirtyStages = 0u;
 
             uint64_t cmdSeq = ctx->lastCommittedCmdSeq.fetch_add(1u, std::memory_order_acq_rel) + 1u;
-            if (ctx->pendingEndedQueries > 0u) {
-                for (auto &[qid, qrec] : ctx->queries) {
-                    (void)qid;
-                    if (qrec.ended && qrec.submitSeq == 0u) {
-                        qrec.submitSeq = cmdSeq;
-                    }
-                }
-                ctx->pendingEndedQueries = 0u;
-            }
             uint64_t signalVal = ctx->pendingSignalSync;
             ctx->pendingSignalSync = 0ull;
 
@@ -2408,6 +2399,7 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
             if (st != RBX_METAL_OK) {
                 return st;
             }
+            rbx_metal::StampQueriesOnCommitLocked(ctx, cmdSeq, m4Tick);
             if (waitBeforeTick > 0ull) {
                 ctx->m4CommittedDirtyStages = activeStages;
                 ctx->m4QueueDirtyStages = activeStages;
@@ -2498,15 +2490,7 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
 
     uint64_t cmdSeq = ctx->lastCommittedCmdSeq.fetch_add(1u, std::memory_order_acq_rel) + 1u;
     NoteRingChunksCommittedLocked(ctx, cmdSeq);
-    if (ctx->pendingEndedQueries > 0u) {
-        for (auto &[qid, qrec] : ctx->queries) {
-            (void)qid;
-            if (qrec.ended && qrec.submitSeq == 0u) {
-                qrec.submitSeq = cmdSeq;
-            }
-        }
-        ctx->pendingEndedQueries = 0u;
-    }
+    rbx_metal::StampQueriesOnCommitLocked(ctx, cmdSeq, 0ull);
 
     uint64_t signalVal = ctx->pendingSignalSync;
     if (signalVal > 0 && ctx->sharedEvent) {
@@ -3038,6 +3022,7 @@ rbx_metal_status_t CommitMetal4PresentLocked(
             pso ? drawable : nil,
             targetPresentNs, frameSem, acquiredInFlightSem, "m4Present", &m4Tick, waitBeforeTick);
         if (st == RBX_METAL_OK) {
+            rbx_metal::StampQueriesOnCommitLocked(ctx, cmdSeq, m4Tick);
             if (waitBeforeTick > 0ull) {
                 ctx->m4CommittedDirtyStages = activeStages;
                 ctx->m4QueueDirtyStages = activeStages;
@@ -4243,6 +4228,8 @@ bool BindQuerySlotForRenderPassLocked(
         qrec.primarySlotRetireSeq = passSeq;
     }
     qrec.usedInRenderPass = 1u;
+    qrec.usedInActiveCmd = 1u;
+    qrec.noGpuWrites = 0u;
     uint64_t queryByteOff = static_cast<uint64_t>(bindSlot) * sizeof(uint64_t);
     if (queryByteOff + sizeof(uint64_t) <= static_cast<uint64_t>([ctx->visibilityBuffer length])) {
         SetRenderVisibilityModeLocked(ctx, MTLVisibilityResultModeCounting, static_cast<NSUInteger>(queryByteOff));
@@ -8543,6 +8530,12 @@ rbx_metal_status_t rbx_metal_query_create(
         rec.retiredSamples = 0ull;
         rec.primarySlotRetireSeq = 0ull;
         rec.signalAtEnd = 0;
+        rec.submitSeq = 0ull;
+        rec.submitM4Tick = 0ull;
+        rec.lastUsedCmdSeq = 0ull;
+        rec.lastUsedM4Tick = 0ull;
+        rec.usedInActiveCmd = 0u;
+        rec.noGpuWrites = 0u;
         rec.ended = 0;
         uint64_t handle = ctx->queries.insert(std::move(rec));
         *out_query = handle;
@@ -8559,7 +8552,7 @@ rbx_metal_status_t rbx_metal_query_begin(
         std::lock_guard<std::mutex> lock(ctx->mutex);
         auto it = ctx->queries.find(query);
         if (it == ctx->queries.end()) return RBX_METAL_ERR_INVALID_ARG;
-        if (it->second.ended != 0u && it->second.submitSeq == 0ull && ctx->pendingEndedQueries > 0u) {
+        if (it->second.ended != 0u && it->second.submitSeq == 0ull && it->second.noGpuWrites == 0u && ctx->pendingEndedQueries > 0u) {
             ctx->pendingEndedQueries--;
         }
         it->second.ended = 0u;
@@ -8567,6 +8560,11 @@ rbx_metal_status_t rbx_metal_query_begin(
         it->second.retiredSamples = 0ull;
         it->second.primarySlotRetireSeq = 0ull;
         it->second.submitSeq = 0ull;
+        it->second.submitM4Tick = 0ull;
+        it->second.lastUsedCmdSeq = 0ull;
+        it->second.lastUsedM4Tick = 0ull;
+        it->second.usedInActiveCmd = 0u;
+        it->second.noGpuWrites = 0u;
         it->second.signalAtEnd = 0ull;
         if (!it->second.extraSlots.empty()) {
             uint64_t completed = ctx->asyncState
@@ -8617,11 +8615,29 @@ rbx_metal_status_t rbx_metal_query_end(
         if (ctx->activeQueryHandle == query) {
             ctx->activeQueryHandle = 0;
         }
-        bool wasPending = (it->second.ended != 0u && it->second.submitSeq == 0ull);
+        bool wasPending = (it->second.ended != 0u && it->second.submitSeq == 0ull && it->second.noGpuWrites == 0u);
         it->second.ended = 1u;
         it->second.signalAtEnd = ctx->lastSubmittedSync.load(std::memory_order_acquire) + 1u;
-        it->second.submitSeq = rbx_metal::HasActiveCmdLocked(ctx) ? 0ull : ctx->lastCommittedCmdSeq.load(std::memory_order_acquire);
-        bool nowPending = (it->second.submitSeq == 0ull);
+        if (it->second.usedInRenderPass == 0u && it->second.extraSlots.empty()) {
+            it->second.noGpuWrites = 1u;
+            it->second.submitSeq = 0ull;
+            it->second.submitM4Tick = 0ull;
+            it->second.usedInActiveCmd = 0u;
+        } else if (it->second.usedInActiveCmd != 0u && rbx_metal::HasActiveCmdLocked(ctx)) {
+            it->second.noGpuWrites = 0u;
+            it->second.submitSeq = 0ull;
+            it->second.submitM4Tick = 0ull;
+        } else {
+            it->second.noGpuWrites = 0u;
+            it->second.submitSeq = (it->second.lastUsedCmdSeq > 0ull)
+                ? it->second.lastUsedCmdSeq
+                : ctx->lastCommittedCmdSeq.load(std::memory_order_acquire);
+            it->second.submitM4Tick = (it->second.lastUsedM4Tick > 0ull)
+                ? it->second.lastUsedM4Tick
+                : ctx->lastSubmittedM4Tick;
+            it->second.usedInActiveCmd = 0u;
+        }
+        bool nowPending = (it->second.submitSeq == 0ull && it->second.noGpuWrites == 0u);
         if (!wasPending && nowPending) {
             ctx->pendingEndedQueries++;
         } else if (wasPending && !nowPending && ctx->pendingEndedQueries > 0u) {
@@ -8649,14 +8665,39 @@ rbx_metal_status_t rbx_metal_query_read(
         std::unique_lock<std::mutex> lock(ctx->mutex);
         auto it = ctx->queries.find(query);
         if (it == ctx->queries.end()) return RBX_METAL_ERR_INVALID_ARG;
-        if (wait_ready) {
-            if (rbx_metal::HasActiveCmdLocked(ctx)) {
+        auto isCompleteLocked = [&](const rbx_metal::QueryRecord &q) -> bool {
+            if (q.ended == 0u) return false;
+            if (q.noGpuWrites != 0u) return true;
+            uint64_t completedSeq = ctx->asyncState
+                ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
+                : 0ull;
+            if (q.submitSeq > 0ull) {
+                if (ctx->useMetal4Commands && q.submitM4Tick > 0ull) {
+                    return rbx_metal::Metal4CompletedTickLocked(ctx) >= q.submitM4Tick ||
+                           completedSeq >= q.submitSeq;
+                }
+                return completedSeq >= q.submitSeq;
+            }
+            return !rbx_metal::HasActiveCmdLocked(ctx) &&
+                   completedSeq >= ctx->lastCommittedCmdSeq.load(std::memory_order_acquire);
+        };
+        if (wait_ready && !isCompleteLocked(it->second)) {
+            if (it->second.submitSeq == 0ull && it->second.noGpuWrites == 0u &&
+                rbx_metal::HasActiveCmdLocked(ctx)) {
                 rbx_metal_status_t st = rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
                 if (st != RBX_METAL_OK) return st;
+                it = ctx->queries.find(query);
+                if (it == ctx->queries.end()) return RBX_METAL_ERR_INVALID_ARG;
             }
-            rbx_metal::WaitLastSubmittedWorkUnlocked(lock, ctx, "queryRead");
-            it = ctx->queries.find(query);
-            if (it == ctx->queries.end()) return RBX_METAL_ERR_INVALID_ARG;
+            if (!isCompleteLocked(it->second)) {
+                if (ctx->useMetal4Commands && it->second.submitM4Tick > 0ull) {
+                    rbx_metal::Metal4WaitTickUnlocked(lock, ctx, it->second.submitM4Tick);
+                } else {
+                    rbx_metal::WaitLastSubmittedWorkUnlocked(lock, ctx, "queryRead");
+                }
+                it = ctx->queries.find(query);
+                if (it == ctx->queries.end()) return RBX_METAL_ERR_INVALID_ARG;
+            }
         }
 
         if (!ctx->visibilityBuffer || it->second.slot >= rbx_metal::kMaxOcclusionQuerySlots) {
@@ -8671,13 +8712,7 @@ rbx_metal_status_t rbx_metal_query_read(
         }
         *out_value = total;
         if (out_ready) {
-            uint64_t completedSeq = ctx->asyncState ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire) : 0u;
-            bool isEnded = (it->second.ended != 0u);
-            bool seqDone = (wait_ready != 0u) ||
-                           ((it->second.submitSeq > 0u)
-                                ? (it->second.submitSeq <= completedSeq)
-                                : (!rbx_metal::HasActiveCmdLocked(ctx) && completedSeq >= ctx->lastCommittedCmdSeq.load(std::memory_order_acquire)));
-            *out_ready = (isEnded && seqDone) ? 1u : 0u;
+            *out_ready = (wait_ready != 0u || isCompleteLocked(it->second)) ? 1u : 0u;
         }
         return RBX_METAL_OK;
     }
@@ -8726,7 +8761,7 @@ void rbx_metal_query_destroy(
             }
         }
     }
-    if (it->second.ended != 0u && it->second.submitSeq == 0ull && ctx->pendingEndedQueries > 0u) {
+    if (it->second.ended != 0u && it->second.submitSeq == 0ull && it->second.noGpuWrites == 0u && ctx->pendingEndedQueries > 0u) {
         ctx->pendingEndedQueries--;
     }
     ctx->queries.erase(it);

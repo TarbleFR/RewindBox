@@ -538,6 +538,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     internal bool HasPendingComputeWrite => Volatile.Read(ref _hasPendingComputeWrite);
     internal bool HasPendingBufferCopy => Volatile.Read(ref _hasPendingBufferCopy);
     internal long LastCommitTicks => Volatile.Read(ref _lastCommitTicks);
+    internal long CmdEpoch => Volatile.Read(ref _cmdEpoch);
 
     internal void MarkPendingReadbackCopy(ulong srcTex, ulong dstBuf)
     {

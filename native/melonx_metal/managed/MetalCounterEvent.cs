@@ -26,6 +26,8 @@ internal sealed class MetalCounterEvent : ICounterEvent
     public ulong NativeQueryHandle => Volatile.Read(ref _queryHandle);
     internal bool ClearRequested { get; set; }
     internal bool IsHostReserved => _hostReserved;
+    internal long EndedCmdEpoch { get; private set; } = -1L;
+    internal bool IsConsumed => Volatile.Read(ref _consumed);
 
     internal MetalCounterEvent(
         MetalCounterPool pool,
@@ -35,7 +37,8 @@ internal sealed class MetalCounterEvent : ICounterEvent
         double divisor,
         bool hostReserved,
         ulong queryHandle,
-        bool alreadyEnded = false)
+        bool alreadyEnded = false,
+        long endedCmdEpoch = -1L)
     {
         _pool = pool;
         _device = device;
@@ -45,6 +48,7 @@ internal sealed class MetalCounterEvent : ICounterEvent
         _hostReserved = hostReserved;
         _queryHandle = queryHandle;
         _ended = alreadyEnded;
+        EndedCmdEpoch = endedCmdEpoch;
     }
 
     public bool ReserveForHostAccess()
@@ -60,10 +64,11 @@ internal sealed class MetalCounterEvent : ICounterEvent
         _pool.FlushEvent(this);
     }
 
-    internal void MarkEnded()
+    internal void MarkEnded(long cmdEpoch = -1L)
     {
         if (_ended) return;
         _ended = true;
+        EndedCmdEpoch = cmdEpoch;
         ulong qh = Volatile.Read(ref _queryHandle);
         if (qh != 0)
         {
@@ -234,7 +239,16 @@ internal sealed class MetalCounterPool : IDisposable
                 EnsureOpenSamplesQueryLocked();
             }
 
-            var evt = new MetalCounterEvent(this, _device, type, resultHandler, divisor, hostReserved, qh, alreadyEnded: qh != 0);
+            var evt = new MetalCounterEvent(
+                this,
+                _device,
+                type,
+                resultHandler,
+                divisor,
+                hostReserved,
+                qh,
+                alreadyEnded: qh != 0,
+                endedCmdEpoch: (qh != 0 && _renderer != null) ? _renderer.PipelineImpl.CmdEpoch : -1L);
             if (_pendingResets.Remove(type))
             {
                 evt.ClearRequested = true;
@@ -272,18 +286,125 @@ internal sealed class MetalCounterPool : IDisposable
 
     public void FlushEvent(MetalCounterEvent target)
     {
-        bool relax = _renderer != null && _renderer.RelaxQueryFlushing && target.Type != CounterType.SamplesPassed;
-        if (!relax)
-        {
-            _renderer?.PipelineImpl.EndActiveRenderPass();
-        }
+        if (target == null) return;
+        // Fast-path: drain any already-completed queries without touching encoders or GPU queues.
+        Update(waitAll: false);
+
+        List<ulong> liveHandles = null;
+        bool needsUncommittedFlush = false;
+        long currentCmdEpoch = _renderer != null ? _renderer.PipelineImpl.CmdEpoch : -1L;
+
         lock (_sync)
         {
-            target.MarkEnded();
+            if (_disposed || target.IsConsumed) return;
+            int targetIdx = _pending.IndexOf(target);
+            if (targetIdx < 0) return;
+
+            for (int i = 0; i <= targetIdx; i++)
+            {
+                MetalCounterEvent evt = _pending[i];
+                evt.MarkEnded(currentCmdEpoch);
+                ulong qh = evt.NativeQueryHandle;
+                if (qh != 0 && evt.Type == CounterType.SamplesPassed)
+                {
+                    liveHandles ??= new List<ulong>(4);
+                    liveHandles.Add(qh);
+                    if (evt.EndedCmdEpoch >= 0 && evt.EndedCmdEpoch == currentCmdEpoch)
+                    {
+                        needsUncommittedFlush = true;
+                    }
+                }
+            }
         }
-        MetalRhiNative.CmdFlush(_device, waitCompleted: relax ? (byte)0 : (byte)1);
-        _renderer?.PipelineImpl.NotifyCommandBufferCommitted();
-        Update(waitAll: !relax);
+
+        if (liveHandles == null || liveHandles.Count == 0)
+        {
+            // Zero-draw SamplesPassed or non-SamplesPassed counters need zero GPU flush or wait.
+            ConsumeUpTo(target, waitReady: false);
+            return;
+        }
+
+        if (needsUncommittedFlush)
+        {
+            // Submit non-blockingly only when a required query lives inside the uncommitted command buffer.
+            _renderer?.PipelineImpl.EndActiveRenderPass();
+            MetalRhiNative.CmdFlush(_device, waitCompleted: 0);
+            _renderer?.PipelineImpl.NotifyCommandBufferCommitted();
+        }
+
+        // Wait strictly for each required query's own submitM4Tick/submitSeq outside _sync.
+        for (int i = 0; i < liveHandles.Count; i++)
+        {
+            MetalRhiNative.QueryRead(_device, liveHandles[i], waitReady: 1, out _, out _);
+        }
+
+        ConsumeUpTo(target, waitReady: true);
+    }
+
+    private void ConsumeUpTo(MetalCounterEvent target, bool waitReady)
+    {
+        List<(MetalCounterEvent Evt, ulong Value)> readyCallbacks = null;
+        lock (_sync)
+        {
+            if (_disposed || _pending.Count == 0) return;
+
+            for (int i = 0; i < _pending.Count;)
+            {
+                MetalCounterEvent evt = _pending[i];
+                bool isTarget = ReferenceEquals(evt, target);
+                ulong accum = _accumulators.GetValueOrDefault(evt.Type, 0ul);
+                if (evt.TryConsumeNoCallback(ref accum, waitReady: waitReady, out ulong resultVal, out bool shouldInvoke))
+                {
+                    _accumulators[evt.Type] = accum;
+                    _pending.RemoveAt(i);
+                    if (shouldInvoke)
+                    {
+                        _readyCallbacks.Add((evt, resultVal));
+                    }
+                    if (isTarget)
+                    {
+                        break;
+                    }
+                }
+                else
+                {
+                    break;
+                }
+            }
+
+            if (_readyCallbacks.Count > 0)
+            {
+                readyCallbacks = _readyCallbacks;
+                _readyCallbacks = _spareCallbacks ?? new List<(MetalCounterEvent, ulong)>(8);
+                _spareCallbacks = null;
+                _readyCallbacks.Clear();
+            }
+        }
+
+        InvokeReadyCallbacks(readyCallbacks);
+    }
+
+    private void InvokeReadyCallbacks(List<(MetalCounterEvent Evt, ulong Value)> readyCallbacks)
+    {
+        if (readyCallbacks == null) return;
+        try
+        {
+            for (int i = 0; i < readyCallbacks.Count; i++)
+            {
+                readyCallbacks[i].Evt.InvokeResult(readyCallbacks[i].Value);
+            }
+        }
+        finally
+        {
+            readyCallbacks.Clear();
+            lock (_sync)
+            {
+                if (_spareCallbacks == null)
+                {
+                    _spareCallbacks = readyCallbacks;
+                }
+            }
+        }
     }
 
     public void OnEventDisposed(MetalCounterEvent evt)
