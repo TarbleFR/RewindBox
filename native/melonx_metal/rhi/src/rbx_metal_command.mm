@@ -18,9 +18,16 @@ void TrackResidencyResourceLocked(DeviceContext *ctx, id allocation) {
             uint32_t &refCount = ctx->residencyRefcounts[key];
             refCount++;
             if (refCount == 1u) {
-                id<MTLResidencySet> rset = (id<MTLResidencySet>)ctx->residencySet;
-                [rset addAllocation:(id<MTLAllocation>)allocation];
-                ctx->residencyHasAdditions = true;
+                if (ctx->recentResidencySet) {
+                    id<MTLResidencySet> recent = (id<MTLResidencySet>)ctx->recentResidencySet;
+                    [recent addAllocation:(id<MTLAllocation>)allocation];
+                    ctx->recentResidencyMembers[key] = allocation;
+                    ctx->recentResidencyHasAdditions = true;
+                } else {
+                    id<MTLResidencySet> rset = (id<MTLResidencySet>)ctx->residencySet;
+                    [rset addAllocation:(id<MTLAllocation>)allocation];
+                    ctx->residencyHasAdditions = true;
+                }
             }
         }
     }
@@ -52,7 +59,13 @@ void UntrackResidencyResourceLocked(DeviceContext *ctx, id allocation, uint64_t 
             rem.bytes = bytes;
             rem.retireSeq = retireSeq;
             rem.retireM4Tick = retireM4;
-            ctx->deferredResidencyRemovals.push_back(std::move(rem));
+            auto rit = ctx->recentResidencyMembers.find(key);
+            if (rit != ctx->recentResidencyMembers.end()) {
+                ctx->recentResidencyMembers.erase(rit);
+                ctx->deferredRecentResidencyRemovals.push_back(std::move(rem));
+            } else {
+                ctx->deferredResidencyRemovals.push_back(std::move(rem));
+            }
         }
     }
 }
@@ -152,6 +165,46 @@ void CommitResidencyIfNeededLocked(DeviceContext *ctx, bool forceCommit) {
 
         if (!ctx->residencySet) return;
         id<MTLResidencySet> rset = (id<MTLResidencySet>)ctx->residencySet;
+        id<MTLResidencySet> recentRset = ctx->recentResidencySet
+            ? (id<MTLResidencySet>)ctx->recentResidencySet
+            : nil;
+
+        std::vector<id> promoted;
+        if (recentRset) {
+            while (!ctx->deferredRecentResidencyRemovals.empty()) {
+                const auto &front = ctx->deferredRecentResidencyRemovals.front();
+                if (!destroyed &&
+                    (front.retireSeq > completedSeq || (!m4Idle && front.retireM4Tick > doneM4))) {
+                    break;
+                }
+                if (front.allocation) {
+                    const void *key = (__bridge const void *)front.allocation;
+                    if (ctx->residencyRefcounts.find(key) == ctx->residencyRefcounts.end()) {
+                        [recentRset removeAllocation:(id<MTLAllocation>)front.allocation];
+                    }
+                }
+                ctx->recentResidencyPendingRemovedBytes += front.bytes;
+                ctx->recentResidencyPendingRemovedCount++;
+                ctx->deferredRecentResidencyRemovals.pop_front();
+            }
+
+            bool shouldPromote =
+                ctx->recentResidencyMembers.size() >= kRecentResidencyPromoteThreshold ||
+                (forceCommit && ctx->recentResidencyMembers.size() >= 32u);
+            if (shouldPromote) {
+                promoted.reserve(ctx->recentResidencyMembers.size());
+                for (const auto &kv : ctx->recentResidencyMembers) {
+                    if (kv.second) {
+                        [rset addAllocation:(id<MTLAllocation>)kv.second];
+                        promoted.push_back(kv.second);
+                    }
+                }
+                ctx->recentResidencyMembers.clear();
+                if (!promoted.empty()) {
+                    ctx->residencyHasAdditions = true;
+                }
+            }
+        }
 
         while (!ctx->deferredResidencyRemovals.empty()) {
             const auto &front = ctx->deferredResidencyRemovals.front();
@@ -190,6 +243,45 @@ void CommitResidencyIfNeededLocked(DeviceContext *ctx, bool forceCommit) {
             ctx->residencyCommitsSinceRemoval = 0u;
         } else if (ctx->residencyPendingRemovedCount > 0u) {
             ctx->residencyCommitsSinceRemoval++;
+        }
+
+        if (recentRset) {
+            bool didPromote = !promoted.empty();
+            if (didPromote) {
+                // Remove promoted entries only AFTER main rset commit completes (zero residency gap),
+                // leaving any still-in-flight deferredRecentResidencyRemovals untouched.
+                for (id alloc : promoted) {
+                    const void *key = (__bridge const void *)alloc;
+                    if (ctx->recentResidencyMembers.find(key) == ctx->recentResidencyMembers.end()) {
+                        [recentRset removeAllocation:(id<MTLAllocation>)alloc];
+                    }
+                }
+            }
+
+            constexpr uint64_t kRecentRemovalCommitBytesThreshold = 2ull * 1024ull * 1024ull;
+            constexpr uint32_t kRecentRemovalCommitCountThreshold = 32u;
+            constexpr uint32_t kRecentRemovalCommitCadence = 32u;
+
+            bool rcPending = ctx->recentResidencyHasAdditions || didPromote ||
+                             ctx->recentResidencyPendingRemovedCount > 0u;
+            bool rcNeedCommit =
+                (forceCommit && rcPending) ||
+                ctx->recentResidencyHasAdditions ||
+                didPromote ||
+                ctx->recentResidencyPendingRemovedBytes >= kRecentRemovalCommitBytesThreshold ||
+                ctx->recentResidencyPendingRemovedCount >= kRecentRemovalCommitCountThreshold ||
+                (ctx->recentResidencyPendingRemovedCount > 0u &&
+                 ctx->recentResidencyCommitsSinceRemoval >= kRecentRemovalCommitCadence);
+
+            if (rcNeedCommit) {
+                [recentRset commit];
+                ctx->recentResidencyHasAdditions = false;
+                ctx->recentResidencyPendingRemovedBytes = 0u;
+                ctx->recentResidencyPendingRemovedCount = 0u;
+                ctx->recentResidencyCommitsSinceRemoval = 0u;
+            } else if (ctx->recentResidencyPendingRemovedCount > 0u) {
+                ctx->recentResidencyCommitsSinceRemoval++;
+            }
         }
     }
 }
@@ -1275,12 +1367,17 @@ bool InitMetal4RuntimeLocked(DeviceContext *ctx) {
             if (!q4) return false;
             id<MTLResidencySet> rset = (id<MTLResidencySet>)ctx->residencySet;
             [q4 addResidencySet:rset];
+            id<MTLResidencySet> recent = (id<MTLResidencySet>)ctx->recentResidencySet;
+            if (recent) {
+                [q4 addResidencySet:recent];
+            }
             id<MTLResidencySet> tset = (id<MTLResidencySet>)ctx->transientResidencySet;
             if (tset) {
                 [q4 addResidencySet:tset];
             }
             auto removeQueueResidency = [&]() {
                 if (tset) [q4 removeResidencySet:tset];
+                if (recent) [q4 removeResidencySet:recent];
                 [q4 removeResidencySet:rset];
             };
 
@@ -1456,6 +1553,9 @@ void ShutdownMetal4RuntimeLocked(DeviceContext *ctx) {
         if (ctx->queue4) {
             if (ctx->transientResidencySet) {
                 [(id<MTL4CommandQueue>)ctx->queue4 removeResidencySet:(id<MTLResidencySet>)ctx->transientResidencySet];
+            }
+            if (ctx->recentResidencySet) {
+                [(id<MTL4CommandQueue>)ctx->queue4 removeResidencySet:(id<MTLResidencySet>)ctx->recentResidencySet];
             }
             if (ctx->residencySet) {
                 [(id<MTL4CommandQueue>)ctx->queue4 removeResidencySet:(id<MTLResidencySet>)ctx->residencySet];

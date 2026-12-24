@@ -5075,6 +5075,8 @@ rbx_metal_status_t rbx_metal_memory_trim(
         }
         rbx_metal::DrainDeferredRetirementsLocked(ctx, false);
         bool residencyDirty = ctx->residencyHasAdditions || ctx->residencyPendingRemovedCount > 0u ||
+                              ctx->recentResidencyHasAdditions || ctx->recentResidencyPendingRemovedCount > 0u ||
+                              !ctx->recentResidencyMembers.empty() ||
                               ctx->transientResidencyHasAdditions || ctx->transientResidencyPendingRemovedCount > 0u;
         rbx_metal::CommitResidencyIfNeededLocked(ctx, residencyDirty || critical || hardPressure);
         ctx->trimPasses++;

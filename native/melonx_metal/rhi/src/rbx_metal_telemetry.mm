@@ -122,7 +122,8 @@ int32_t rbx_metal_format_memory_summary(
         tboFbCount = static_cast<uint32_t>(ctx->tboFallbackPool.size());
         tboFbBytes = ctx->tboFallbackPoolBytes;
         defRet = static_cast<uint32_t>(ctx->deferredObjectRetirements.size());
-        defRes = static_cast<uint32_t>(ctx->deferredResidencyRemovals.size());
+        defRes = static_cast<uint32_t>(ctx->deferredResidencyRemovals.size() +
+                                       ctx->deferredRecentResidencyRemovals.size());
         rsetCnt = static_cast<uint32_t>(ctx->residencyRefcounts.size());
     }
 

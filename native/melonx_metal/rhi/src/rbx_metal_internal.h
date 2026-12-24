@@ -210,10 +210,11 @@ public:
 
 inline constexpr uint64_t kSmallSharedBufferMaxBytes    = 512ull * 1024ull;
 inline constexpr uint64_t kSmallSharedBufferHeapBytes   = 4ull * 1024ull * 1024ull;
-inline constexpr uint64_t kSmallPrivateTextureMaxBytes  = 256ull * 1024ull;
+inline constexpr uint64_t kSmallPrivateTextureMaxBytes  = 512ull * 1024ull;
 inline constexpr uint64_t kSmallPrivateTextureHeapBytes = 4ull * 1024ull * 1024ull;
-inline constexpr uint64_t kAstcPrivateTextureMaxBytes   = 512ull * 1024ull;
-inline constexpr uint64_t kAstcPrivateTextureHeapBytes  = 4ull * 1024ull * 1024ull;
+inline constexpr uint64_t kAstcPrivateTextureMaxBytes   = 1024ull * 1024ull;
+inline constexpr uint64_t kAstcPrivateTextureHeapBytes  = 8ull * 1024ull * 1024ull;
+inline constexpr size_t   kRecentResidencyPromoteThreshold = 64u;
 inline constexpr uint32_t kMaxOcclusionQuerySlots       = 16384u;
 inline constexpr uint32_t kBufferSizeSlot               = 29u;
 inline constexpr uint64_t kArgRingChunkBytes            = 4ull * 1024ull * 1024ull;
@@ -700,10 +701,13 @@ struct DeviceContext {
     // Synchronization & iOS 18 residency
     id<MTLSharedEvent> sharedEvent = nil;
     id residencySet = nil; // Persistent MTLResidencySet (iOS 18+ / macOS 15+)
+    id recentResidencySet = nil; // Small staging tier for newly created allocations to avoid committing the full residencySet
     id transientResidencySet = nil; // Lightweight MTLResidencySet for one-shot staging/temp allocations
     id layerResidencySet = nil; // Attached to CAMetalLayer when supported (iOS 18+ / macOS 15+)
     std::unordered_map<const void *, uint32_t> residencyRefcounts;
     std::deque<DeferredResidencyRemoval> deferredResidencyRemovals;
+    std::unordered_map<const void *, id> recentResidencyMembers;
+    std::deque<DeferredResidencyRemoval> deferredRecentResidencyRemovals;
     std::unordered_map<const void *, uint32_t> transientResidencyRefcounts;
     std::deque<DeferredResidencyRemoval> deferredTransientResidencyRemovals;
     std::deque<DeferredObjectRetirement> deferredObjectRetirements;
@@ -722,6 +726,10 @@ struct DeviceContext {
     uint64_t residencyPendingRemovedBytes = 0;
     uint32_t residencyPendingRemovedCount = 0;
     uint32_t residencyCommitsSinceRemoval = 0;
+    bool recentResidencyHasAdditions = false;
+    uint64_t recentResidencyPendingRemovedBytes = 0;
+    uint32_t recentResidencyPendingRemovedCount = 0;
+    uint32_t recentResidencyCommitsSinceRemoval = 0;
     bool transientResidencyHasAdditions = false;
     uint64_t transientResidencyPendingRemovedBytes = 0;
     uint32_t transientResidencyPendingRemovedCount = 0;
