@@ -5,6 +5,7 @@
 #import <Metal/Metal.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -1407,7 +1408,8 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
         return true;
     }
 
-    surface.NoteWriteRect(clear.texture_rect.top, true);
+    surface.NoteWriteRect(clear.texture_rect.top, true, "clear", clear.texture_rect.left,
+                          clear.texture_rect.bottom, clear.texture_rect.right, false);
     surface.MaterializeDeferredBlit();
     if (surface.IsPinned()) {
         DetachAndCopyForPartialWrite(surface);
@@ -1481,11 +1483,18 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
     if ((dest.width == 256u && dest.height == 512u) ||
         (dest.width == 128u && dest.height == 256u)) {
         if (whole_dest && source.width == dest.width && source.height == dest.height) {
-            dest.has_upper_pad_write = source.has_upper_pad_write;
+            if (source.has_upper_pad_write && !dest.has_upper_pad_write) {
+                dest.LatchUpperPadWrite("copy_prop", 0u, 0u, dest.GetScaledWidth(),
+                                        dest.GetScaledHeight(), true, true, source.addr);
+            } else {
+                dest.has_upper_pad_write = source.has_upper_pad_write;
+            }
         } else {
             for (const auto& c : copies) {
                 if (c.dst_level == 0) {
-                    dest.NoteWriteRect(c.dst_offset.y + c.extent.height, true);
+                    dest.NoteWriteRect(c.dst_offset.y + c.extent.height, true, "copy",
+                                       c.dst_offset.x, c.dst_offset.y,
+                                       c.dst_offset.x + c.extent.width, false);
                 }
             }
         }
@@ -1797,9 +1806,16 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
         ((dest.width == 256u && dest.height == 512u) ||
          (dest.width == 128u && dest.height == 256u))) {
         if (whole_dest && source.width == dest.width && source.height == dest.height) {
-            dest.has_upper_pad_write = source.has_upper_pad_write;
+            if (source.has_upper_pad_write && !dest.has_upper_pad_write) {
+                dest.LatchUpperPadWrite("blit_prop", 0u, 0u, dest.GetScaledWidth(),
+                                        dest.GetScaledHeight(), true, true, source.addr);
+            } else {
+                dest.has_upper_pad_write = source.has_upper_pad_write;
+            }
         } else {
-            dest.NoteWriteRect(std::max(dst.top, dst.bottom), true);
+            dest.NoteWriteRect(std::max(dst.top, dst.bottom), true, "blit",
+                               std::min(dst.left, dst.right), std::min(dst.bottom, dst.top),
+                               std::max(dst.left, dst.right), false);
         }
     }
 
@@ -2708,6 +2724,21 @@ id<MTLTexture> Surface::StorageView() noexcept {
     return handles[current].StorageView();
 }
 
+void Surface::LatchUpperPadWrite(const char* site, u32 r_left, u32 r_bottom, u32 r_right,
+                                 u32 r_top, bool scaled_coords, bool full,
+                                 PAddr src_addr) noexcept {
+    has_upper_pad_write = true;
+    static std::atomic<u32> s_upad_logs{0};
+    if (s_upad_logs.fetch_add(1u, std::memory_order_relaxed) < 24u) [[unlikely]] {
+        char buf[256]{};
+        std::snprintf(buf, sizeof(buf),
+                      "site=%s addr=0x%x %ux%u scale=%u rect=%u,%u-%u,%u sc=%d full=%d src=0x%x",
+                      site ? site : "unk", addr, width, height, res_scale, r_left, r_bottom,
+                      r_right, r_top, scaled_coords ? 1 : 0, full ? 1 : 0, src_addr);
+        instance.EmitDiagnostic("rb-metal-upad", buf);
+    }
+}
+
 id<MTLTexture> Surface::CopyImageView() noexcept {
     last_used_frame = runtime.CurrentFrame();
     copy_handle_last_used_frame = runtime.CurrentFrame();
@@ -3026,7 +3057,8 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
         }
     }
     if (upload.texture_level == 0) {
-        NoteWriteRect(rect.top, false);
+        NoteWriteRect(rect.top, false, "upload", rect.left, rect.bottom, rect.right,
+                      full_level0_upload);
     }
     if (res_scale == 1) {
         EnsureMaterialized();

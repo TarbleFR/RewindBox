@@ -32,8 +32,10 @@ bool RenderManager::UsesTexture(id<MTLTexture> tex) const noexcept {
 }
 
 void RenderManager::TickProbeFrame(u64 frame_idx) noexcept {
+    const u32 prev_passes = frame_passes_seen;
     const u32 prev_shw = frame_shw_draws;
     const u32 prev_total = frame_total_draws;
+    frame_passes_seen = 0u;
     frame_shw_draws = 0u;
     frame_total_draws = 0u;
 
@@ -44,15 +46,23 @@ void RenderManager::TickProbeFrame(u64 frame_idx) noexcept {
     probe_pass_idx = 0u;
     probe_frame = frame_idx;
 
-    if (probe_menu_logged < 2u && (frame_idx == 128u || frame_idx == 512u)) {
+    if (probe_boot_logged < 1u && frame_idx == 180u) {
         probe_active = true;
-        ++probe_menu_logged;
-    } else if (probe_gp_logged < 6u && (prev_shw > 0u || prev_total >= 60u) &&
-               (probe_gp_logged == 0u || frame_idx >= probe_last_gp_frame + 240u)) {
+        probe_timed = false;
+        ++probe_boot_logged;
+    } else if (probe_ep1_logged < 2u && prev_shw == 0u && prev_passes >= 14u &&
+               prev_total >= 40u &&
+               (probe_ep1_logged == 0u || frame_idx >= probe_last_ep1_frame + 180u)) {
         probe_active = true;
-        ++probe_gp_logged;
-        probe_last_gp_frame = frame_idx;
-        probe_timed = (probe_gp_logged == 2u || probe_gp_logged == 4u);
+        ++probe_ep1_logged;
+        probe_last_ep1_frame = frame_idx;
+        probe_timed = (probe_ep1_logged == 2u);
+    } else if (probe_deck_logged < 8u && prev_shw >= 5u &&
+               (probe_deck_logged == 0u || frame_idx >= probe_last_deck_frame + 480u)) {
+        probe_active = true;
+        ++probe_deck_logged;
+        probe_last_deck_frame = frame_idx;
+        probe_timed = ((probe_deck_logged % 2u) == 0u);
     }
 }
 
@@ -405,6 +415,7 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
         pass_draws = 0;
         kept_open_frames = 0;
         ++pass_generation;
+        ++frame_passes_seen;
         if (probe_active) {
             probe_pass_open = true;
             probe_shadow = shadow_rendering;
@@ -516,12 +527,12 @@ void RenderManager::EndRendering() {
         }
         instance.EmitDiagnostic("rb-metal-pica-probe", line);
         if (probe_timed && instance.IsMetal4Active()) {
-            char tbuf[192]{};
+            char tbuf[256]{};
             std::snprintf(tbuf, sizeof(tbuf),
-                          "f=%llu p=%u %s %ux%u C:%s D:%s drw=%u addr=0x%x",
+                          "f=%llu p=%u %s %ux%u C:%s D:%s drw=%u addr=0x%x sh2=%u cube=%u fog=%u",
                           static_cast<unsigned long long>(probe_frame), p_idx,
                           probe_shadow ? "SHADOW" : "rp", probe_w, probe_h, probe_c_ls,
-                          probe_d_ls, probe_drw, probe_c_addr);
+                          probe_d_ls, probe_drw, probe_c_addr, probe_sh2, probe_cube, probe_fog);
             scheduler.SetNextCommitProbeTag4(tbuf);
             do_timed_flush = !scheduler.IsSubmitting() && !in_end_rendering_callback;
         }

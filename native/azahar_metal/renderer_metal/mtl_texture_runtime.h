@@ -438,16 +438,25 @@ public:
         }
         copy_view_dirty = true;
     }
-    void NoteWriteRect(u32 rect_top, bool scaled_coords) noexcept {
+    void LatchUpperPadWrite(const char* site, u32 r_left, u32 r_bottom, u32 r_right, u32 r_top,
+                            bool scaled_coords, bool full, PAddr src_addr = 0u) noexcept;
+    void NoteWriteRect(u32 rect_top, bool scaled_coords, const char* site = "unk",
+                       u32 r_left = 0u, u32 r_bottom = 0u, u32 r_right = 0u,
+                       bool full = false) noexcept {
+        if (has_upper_pad_write) {
+            return;
+        }
         if (width == 256u && height == 512u) {
             const u32 threshold = scaled_coords ? (400u * res_scale) : 400u;
             if (rect_top > threshold) {
-                has_upper_pad_write = true;
+                LatchUpperPadWrite(site, r_left, r_bottom, r_right, rect_top, scaled_coords, full,
+                                   0u);
             }
         } else if (width == 128u && height == 256u) {
             const u32 threshold = scaled_coords ? (200u * res_scale) : 200u;
             if (rect_top > threshold) {
-                has_upper_pad_write = true;
+                LatchUpperPadWrite(site, r_left, r_bottom, r_right, rect_top, scaled_coords, full,
+                                   0u);
             }
         }
     }

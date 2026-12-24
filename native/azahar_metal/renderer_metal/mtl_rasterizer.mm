@@ -3373,12 +3373,14 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
             } else {
                 color_surf->MarkCopyViewDirty();
             }
-            color_surf->NoteWriteRect(scissor.top, true);
+            color_surf->NoteWriteRect(scissor.top, true, "draw_c", scissor.left, scissor.bottom,
+                                      scissor.right, false);
             color_surf->NoteRenderFrame(runtime.CurrentFrame());
         }
         if (depth_surf && (write_depth_fb || write_stencil_fb)) {
             depth_surf->MarkCopyViewDirty();
-            depth_surf->NoteWriteRect(scissor.top, true);
+            depth_surf->NoteWriteRect(scissor.top, true, "draw_d", scissor.left, scissor.bottom,
+                                      scissor.right, false);
         }
         auto& metrics = instance.Metrics();
         metrics.draw_calls.fetch_add(1, std::memory_order_relaxed);

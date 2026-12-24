@@ -155,7 +155,7 @@ private:
     std::function<void()> on_end_rendering;
     bool in_end_rendering_callback{false};
 
-    // TEMP Segment 72 attribution probe state (revert cleanly after capture).
+    // TEMP Segment 75 attribution probe state (revert cleanly after capture).
     bool probe_active{false};
     bool probe_timed{false};
     bool probe_pass_open{false};
@@ -164,10 +164,13 @@ private:
     bool probe_c_pin{false};
     bool probe_has_d0{false};
     u64 probe_frame{0};
-    u64 probe_last_gp_frame{0};
-    u32 probe_menu_logged{0};
-    u32 probe_gp_logged{0};
+    u64 probe_last_ep1_frame{0};
+    u64 probe_last_deck_frame{0};
+    u32 probe_boot_logged{0};
+    u32 probe_ep1_logged{0};
+    u32 probe_deck_logged{0};
     u32 probe_pass_idx{0};
+    u32 frame_passes_seen{0};
     u32 frame_total_draws{0};
     u32 frame_shw_draws{0};
     u32 probe_w{0};
