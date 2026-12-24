@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 51462955906,
-  "job": 159032648016,
+  "run": 51484751791,
+  "job": 159105740972,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17717272163,
-  "name": "AzaharMetalCore-6ce1b18665cf7b4a5b666e8fd1f1e8eb7e8713fa",
-  "bytes": 8182351,
-  "sha256": "789e1c0cb276bf63cdaead9710089881ba715ff56b7ad710b616b6e2f2a84883",
-  "expiresAt": "2027-01-06T23:27:29Z",
+  "artifact": 17726019535,
+  "name": "AzaharMetalCore-adf0b1b0d2e57bfd998d065c6ace06fd59d1b880",
+  "bytes": 8190034,
+  "sha256": "31612fbd016bba1dc2521e09bd7892d5a533fe2501ced0d2726e7afa26448b55",
+  "expiresAt": "2027-01-07T01:46:56Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "d78c566d68685d1e75723f8d8f4a965e7b427e605f6f0709bbe21443b27246e6",
-      "bytes": 31775376
+      "sha256": "ec5e71e80d0b9ed8bb2ca38ea942b5e6285fb57c2bd9b7a90cce70482b3bd0a3",
+      "bytes": 31793128
     }
   },
   "metallib": {
     "sha256": "870c8cf66b73bc98f77168033657717a38d6a5a54a831a322cb7761c2115a0be",
     "bytes": 144806
   },
-  "packagedFingerprint": "328e02a495ef8509d34332b76cab65690a2dbc54469319d134fd8de61c427e8b",
+  "packagedFingerprint": "6fa0efa67c761b272270676b68939b3b25c97112887355cfdf55dc4b12cb130a",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 51362548180,
-    "artifact": 17674834926,
-    "packagedFingerprint": "fba6e5daae18c093551076b5046b3bb5cf78a2471e47477414ad87ebb6e1bf22",
-    "reason": "rc71: revert temp rc70 probe; fix Upload() false-positive has_upper_pad_write on upscaled PoT framebuffers unlocking 2560x5120 C:CS + TrySwapFeedbackCopy & clamp CopyImageView upper PoT pad (Seg 72)"
+    "run": 51462955906,
+    "artifact": 17717272163,
+    "packagedFingerprint": "328e02a495ef8509d34332b76cab65690a2dbc54469319d134fd8de61c427e8b",
+    "reason": "rc72: revert neutral rc71 Upload/CopyImageView patch (Seg 74); temp upad latch + deck/menu timed pass gpu_ms attribution probe (revert after next capture)"
   }
 }
