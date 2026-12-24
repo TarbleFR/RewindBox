@@ -1,0 +1,151 @@
+diff --git a/rpcs3/Emu/RSX/RSXFIFO.cpp b/rpcs3/Emu/RSX/RSXFIFO.cpp
+index 1af03ae..e80a50f 100644
+--- a/rpcs3/Emu/RSX/RSXFIFO.cpp
++++ b/rpcs3/Emu/RSX/RSXFIFO.cpp
+@@ -18,7 +18,6 @@
+ #include "ios/IOSTextureValidationProfile.h"
+ #include "ios/IOSTexturePrehash.h"
+ #include "ios/IOSRsxIdlePark.h"
+-#include "ios/IOSReservationLockPolicy.h"
+ #include "ios/IOSLightLoad941.h" // REWINDBOX_LIGHT_LOAD_941
+ #include "ios/IOSFifoRecovery955.h" // REWINDBOX_FIFO_RECOVERY_955
+ #include "ios/IOSTextureEpochFilter955.h" // REWINDBOX_TEX_EPOCH_FILTER_955
+@@ -197,10 +196,8 @@ namespace rsx
+ 					}
+ 				}
+ 				rpcs3::ios::yield957::note(rpcs3::ios::yield957::rsx_fifo); // REWINDBOX_YIELD_CENSUS_957
+-				rpcs3::ios::reservation_lock_yield(); // Core 988: avoid Darwin swtch_pri(0) priority depression on rsx__thread
+-#else
+-				std::this_thread::yield();
+ #endif
++				std::this_thread::yield();
+ 			}
+ 		}
+ 
+diff --git a/rpcs3/ios/IOSRsxIdlePark.h b/rpcs3/ios/IOSRsxIdlePark.h
+index 58e4da8..4361191 100644
+--- a/rpcs3/ios/IOSRsxIdlePark.h
++++ b/rpcs3/ios/IOSRsxIdlePark.h
+@@ -87,12 +87,11 @@ constexpr std::uint64_t slice_for(std::uint64_t idle_us, bool lengthen = false)
+ // at most grace_event_turns turns and grace_event_budget_ns between two yields (the verdict admits turns of up to
+ // 20 us on another device; a flush request posted by another thread is seen at the yield, as before). Off with
+ // "Event Waits When Hot" Disabled; without the verdict the wait is the Core 940 one.
+-// Core 966 + Core 988: raise clock-gated WFE turns between RSX FIFO grace-period yields from 16 (22 us)
+-// to 48 (64 us); hardware WFE still wakes immediately on guest PUT or jump-word patch while cutting
+-// YIELD957 rsx_fifo Mach traps ~3x (Seg 26: 23k-32k Mach traps / 5 s, RSX_P% 28.6-33.4%) and bounding
+-// cross-thread flush latency at <= 64 us.
+-inline constexpr std::uint32_t grace_event_turns = 48;
+-inline constexpr std::uint64_t grace_event_budget_ns = 64'000;
++// Core 966: raise clock-gated WFE turns between RSX FIFO grace-period yields from 6 (8 us) to 16 (22 us);
++// hardware WFE still wakes immediately on guest PUT or jump-word patch while cutting YIELD957 rsx_fifo
++// Mach traps ~2.6x (Seg 3 W120-W158: 41k-54k Mach traps / 5 s) and reducing fake P-core busy time.
++inline constexpr std::uint32_t grace_event_turns = 16;
++inline constexpr std::uint64_t grace_event_budget_ns = 22'000;
+ 
+ inline bool grace_event_waits_always() noexcept
+ {
+diff --git a/rpcs3/ios/IOSSpuIdleBackoff935.h b/rpcs3/ios/IOSSpuIdleBackoff935.h
+index 51bf8ea..cda3f72 100644
+--- a/rpcs3/ios/IOSSpuIdleBackoff935.h
++++ b/rpcs3/ios/IOSSpuIdleBackoff935.h
+@@ -34,7 +34,8 @@ inline constexpr std::uint32_t empty_cap = empty_per_step * 8;
+ inline constexpr std::uint32_t event_max_shift = 3;       // event waits: 100 us, 200, 400, 800
+ inline constexpr std::uint32_t poll_max_shift = 3;        // polled queues: 160 us, 320, 640, 1280
+ inline constexpr std::uint32_t first_hold = 256;          // waits kept at the reference after a late find
+-inline constexpr std::uint32_t max_hold = 1u << 20;
++inline constexpr std::uint32_t max_hold = 8192u;          // Core 989: cap holdoff so loading-screen late_finds recover rapidly in gameplay
++inline constexpr std::uint16_t healthy_decay_waits = 128u; // Core 989: clean lengthened waits before halving m_next_hold back toward first_hold
+ inline constexpr std::uint64_t late_find_window_ns = 250'000;
+ 
+ // For the existing report line (COREPROF THERMAL931): waits that reached a lengthened bound, and finds that came
+@@ -123,6 +124,7 @@ class tracker
+ 	std::uint32_t m_hold = 0;           // waits left at the reference bound
+ 	std::uint32_t m_next_hold = first_hold;
+ 	bool m_reached_bound = false;       // the last wait reached its bound
++	std::uint16_t m_healthy = 0;
+ 
+ public:
+ 	// The bound of the wait about to start. `allowed`: the lever is on and this wait may be lengthened.
+@@ -168,6 +170,12 @@ public:
+ 		{
+ 			m_lengthened_end = now_ticks ? now_ticks : 1;
+ 			record_lengthened_wait();
++			if (m_next_hold > first_hold && ++m_healthy >= healthy_decay_waits) [[unlikely]]
++			{
++				m_healthy = 0;
++				const std::uint32_t halved = m_next_hold >> 1;
++				m_next_hold = halved > first_hold ? halved : first_hold;
++			}
+ 		}
+ 		else
+ 		{
+@@ -188,6 +196,7 @@ public:
+ 		{
+ 			// The bound ended the wait, not a notification: keep the reference bound, longer each time.
+ 			late_finds.fetch_add(1, std::memory_order_relaxed);
++			m_healthy = 0;
+ 			m_hold = m_next_hold;
+ 			const std::uint32_t doubled = m_next_hold << 1;
+ 			m_next_hold = doubled < max_hold ? doubled : max_hold;
+diff --git a/rpcs3/ios/IOSSpuPollIdle939.h b/rpcs3/ios/IOSSpuPollIdle939.h
+index a6d3681..22016df 100644
+--- a/rpcs3/ios/IOSSpuPollIdle939.h
++++ b/rpcs3/ios/IOSSpuPollIdle939.h
+@@ -66,7 +66,8 @@ inline constexpr std::uint32_t idle_step_shift = static_cast<std::uint32_t>(std:
+ inline constexpr std::uint32_t max_waits = idle_waits * 8;
+ inline constexpr std::uint32_t max_shift = 4;             // 160 us, 320, 640, 1280, 2560
+ inline constexpr std::uint32_t first_hold = 256;          // waits under the rule of before after a late find
+-inline constexpr std::uint32_t max_hold = 1u << 20;
++inline constexpr std::uint32_t max_hold = 8192u;          // Core 989: ~13 s max holdoff so boot/loading late_finds cannot lock out gameplay for 26 min
++inline constexpr std::uint16_t healthy_decay_waits = 128u; // Core 989: clean lengthened waits before halving m_next_hold back toward first_hold
+ inline constexpr std::uint64_t late_find_window_ns = 250'000;
+ inline constexpr std::uint64_t look_gap_ns = 220'000;     // the longest reference wait (160 us) and its timer slack
+ 
+@@ -106,6 +107,7 @@ class tracker
+ 	std::uint32_t m_hold = 0;       // waits left under the rule of before
+ 	std::uint32_t m_next_hold = first_hold;
+ 	bool m_held = false;            // the wait in progress is one of a hold: it does not count
++	std::uint16_t m_healthy = 0;
+ 
+ public:
+ 	// Before a wait. `allowed`: the lever is on. True when the thread is idle: lines written during this wait are
+@@ -150,6 +152,12 @@ public:
+ 		{
+ 			m_late_end = unseen ? (now_ticks ? now_ticks : 1ull) : 0ull;
+ 			spu_idle_backoff::record_lengthened_wait();
++			if (m_next_hold > first_hold && ++m_healthy >= healthy_decay_waits) [[unlikely]]
++			{
++				m_healthy = 0;
++				const std::uint32_t halved = m_next_hold >> 1;
++				m_next_hold = halved > first_hold ? halved : first_hold;
++			}
+ 		}
+ 		else
+ 		{
+@@ -170,6 +178,7 @@ public:
+ 		{
+ 			// The bound ended the wait, not a notification: the rule of before, longer each time.
+ 			spu_idle_backoff::late_finds.fetch_add(1, std::memory_order_relaxed);
++			m_healthy = 0;
+ 			m_hold = m_next_hold;
+ 			const std::uint32_t doubled = m_next_hold << 1;
+ 			m_next_hold = doubled < max_hold ? doubled : max_hold;
+diff --git a/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp b/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp
+index 4ccbb95..f1be70a 100644
+--- a/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp
++++ b/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp
+@@ -450,9 +450,12 @@ void resolve_experimental_policy() noexcept
+ 	// REWINDBOX_ZCULL_WAIT_GUARD_627: verified titles run without the guest-wait rules; other titles keep the guard on.
+ 	resolved.zcull_wait_guard = resolve_mode(g_cfg.ios_experimental.zcull_wait_guard,
+ 		!rpcs3::ios::title_levers::requires_zcull_on_demand(title_id));
+-	// REWINDBOX_ZCULL_COND_NO_WAIT_627: Automatic is the verified title list.
++	// REWINDBOX_ZCULL_COND_NO_WAIT_627 + Core 989: Automatic covers verified non-EDGE titles and GTA V
++	// (depth-tested conditional draws never need lpar_reports page shifting or reservation locks; Seg 27
++	// W49-W51 measured 260-706 ms/5 s of synchronous cond_render GPU waits on BLES01807).
+ 	resolved.zcull_cond_no_wait = resolve_mode(g_cfg.ios_experimental.zcull_cond_no_wait,
+-		rpcs3::ios::title_levers::requires_zcull_on_demand(title_id));
++		rpcs3::ios::title_levers::requires_zcull_on_demand(title_id) ||
++		rpcs3::ios::title_levers::is_gta_v_title(title_id));
+ 	// REWINDBOX_ZCULL_CONSERVATIVE_627: only a per-game choice; the upstream reservation
+ 	// path of report writes (Accurate RSX reservation access) keeps exact reports.
+ 	// REWINDBOX_ZCULL_ASYNC_READS_630 (ios/IOSZcullOnDemand.h): needs the lever.

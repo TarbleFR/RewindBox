@@ -119807,7 +119807,7 @@ index 7e5ea54..8002970 100644
  
  void VertexProgramDecompiler::SetDSTVec(const std::string& code)
 diff --git a/rpcs3/Emu/RSX/RSXFIFO.cpp b/rpcs3/Emu/RSX/RSXFIFO.cpp
-index a36ce52..1af03ae 100644
+index a36ce52..e80a50f 100644
 --- a/rpcs3/Emu/RSX/RSXFIFO.cpp
 +++ b/rpcs3/Emu/RSX/RSXFIFO.cpp
 @@ -1,4 +1,5 @@
@@ -119816,7 +119816,7 @@ index a36ce52..1af03ae 100644
  
  #include "Emu/System.h"
  #include "RSXFIFO.h"
-@@ -11,10 +12,22 @@
+@@ -11,10 +12,21 @@
  
  #ifdef RPCS3_IOS
  #include "ios/RPCS3IOSExperimentalPolicy.h"
@@ -119826,7 +119826,6 @@ index a36ce52..1af03ae 100644
 +#include "ios/IOSTextureValidationProfile.h"
 +#include "ios/IOSTexturePrehash.h"
 +#include "ios/IOSRsxIdlePark.h"
-+#include "ios/IOSReservationLockPolicy.h"
 +#include "ios/IOSLightLoad941.h" // REWINDBOX_LIGHT_LOAD_941
 +#include "ios/IOSFifoRecovery955.h" // REWINDBOX_FIFO_RECOVERY_955
 +#include "ios/IOSTextureEpochFilter955.h" // REWINDBOX_TEX_EPOCH_FILTER_955
@@ -119839,7 +119838,7 @@ index a36ce52..1af03ae 100644
  #include <thread>
  
  using spu_rdata_t = std::byte[128];
-@@ -36,6 +49,8 @@ namespace rsx
+@@ -36,6 +48,8 @@ namespace rsx
  			m_cache_line_count = policy.fifo_cache_bytes / 128;
  			m_deferred_get_publishing = policy.deferred_get_publishing;
  			m_fifo_idle_wfe = policy.fifo_idle_wfe;
@@ -119848,7 +119847,7 @@ index a36ce52..1af03ae 100644
  #endif
  		}
  
-@@ -65,13 +80,127 @@ namespace rsx
+@@ -65,12 +79,124 @@ namespace rsx
  
  		void FIFO_control::idle_wait()
  		{
@@ -119970,14 +119969,11 @@ index a36ce52..1af03ae 100644
 +					}
 +				}
 +				rpcs3::ios::yield957::note(rpcs3::ios::yield957::rsx_fifo); // REWINDBOX_YIELD_CENSUS_957
-+				rpcs3::ios::reservation_lock_yield(); // Core 988: avoid Darwin swtch_pri(0) priority depression on rsx__thread
-+#else
- 				std::this_thread::yield();
 +#endif
+ 				std::this_thread::yield();
  			}
  		}
- 
-@@ -107,6 +236,50 @@ namespace rsx
+@@ -107,6 +233,50 @@ namespace rsx
  		template <bool Full>
  		inline u32 FIFO_control::read_put() const
  		{
@@ -120028,7 +120024,7 @@ index a36ce52..1af03ae 100644
  			if constexpr (!Full)
  			{
  				return m_ctrl->put & ~3;
-@@ -120,7 +293,51 @@ namespace rsx
+@@ -120,7 +290,51 @@ namespace rsx
  
  				return m_ctrl->put.and_fetch(~3);
  			}
@@ -120080,7 +120076,7 @@ index a36ce52..1af03ae 100644
  
  		std::pair<bool, u32> FIFO_control::fetch_u32_refill(u32 addr)
  		{
-@@ -167,6 +384,30 @@ namespace rsx
+@@ -167,6 +381,30 @@ namespace rsx
  					m_cache_size = put - m_cache_addr;
  				}
  
@@ -120111,7 +120107,7 @@ index a36ce52..1af03ae 100644
  				// Atomic FIFO debug options
  				const bool force_cache_fill = g_cfg.core.rsx_fifo_accuracy == rsx_fifo_mode::atomic_ordered;
  				const bool strict_fetch_ordering = g_cfg.core.rsx_fifo_accuracy >= rsx_fifo_mode::atomic_ordered;
-@@ -178,15 +419,11 @@ namespace rsx
+@@ -178,15 +416,11 @@ namespace rsx
  				u32 bytes_read = 0;
  				const auto next_cache_line = [&](u32 current)
  				{
@@ -120132,7 +120128,7 @@ index a36ce52..1af03ae 100644
  				};
  
  				// Find the next set bit after every iteration
-@@ -252,6 +489,14 @@ namespace rsx
+@@ -252,6 +486,14 @@ namespace rsx
  						i = (i + m_cache_line_count - 1) % m_cache_line_count;
  					}
  				}
@@ -120147,7 +120143,7 @@ index a36ce52..1af03ae 100644
  			}
  
  			const auto ret = read_from_ptr_unsafe<be_t<u32>>(+m_cache[0], addr - m_cache_addr);
-@@ -262,6 +507,15 @@ namespace rsx
+@@ -262,6 +504,15 @@ namespace rsx
  		{
  			invalidate_cache();
  
@@ -120163,7 +120159,7 @@ index a36ce52..1af03ae 100644
  			if (spin_cmd && m_ctrl->get == get)
  			{
  				m_memwatch_addr = get;
-@@ -394,7 +648,10 @@ namespace rsx
+@@ -394,7 +645,10 @@ namespace rsx
  			if (m_remaining_commands)
  			{
  				// Previous block aborted to wait for PUT pointer
@@ -120175,7 +120171,7 @@ index a36ce52..1af03ae 100644
  				return;
  			}
  
-@@ -451,6 +708,41 @@ namespace rsx
+@@ -451,6 +705,41 @@ namespace rsx
  				}
  			}
  
@@ -120217,7 +120213,7 @@ index a36ce52..1af03ae 100644
  			if (m_cmd & RSX_METHOD_NON_METHOD_CMD_MASK) [[unlikely]]
  			{
  				if ((m_cmd & RSX_METHOD_OLD_JUMP_CMD_MASK) == RSX_METHOD_OLD_JUMP_CMD ||
-@@ -499,6 +791,14 @@ namespace rsx
+@@ -499,6 +788,14 @@ namespace rsx
  					{
  						data.reg = FIFO_ERROR;
  					}
@@ -120232,7 +120228,7 @@ index a36ce52..1af03ae 100644
  					else
  					{
  						data.reg = FIFO_EMPTY;
-@@ -704,10 +1004,24 @@ namespace rsx
+@@ -704,10 +1001,24 @@ namespace rsx
  			{
  			case FIFO::FIFO_NOP:
  			{
@@ -120257,7 +120253,7 @@ index a36ce52..1af03ae 100644
  				}
  
  				fifo_ctrl->sync_get_force();
-@@ -722,10 +1036,25 @@ namespace rsx
+@@ -722,10 +1033,25 @@ namespace rsx
  					performance_counters.FIFO_idle_timestamp = get_system_time();
  					performance_counters.state = FIFO::state::empty;
  					fifo_ctrl->reset_idle_wait();
@@ -120283,7 +120279,7 @@ index a36ce52..1af03ae 100644
  				}
  
  				return;
-@@ -757,6 +1086,9 @@ namespace rsx
+@@ -757,6 +1083,9 @@ namespace rsx
  					{
  						performance_counters.FIFO_idle_timestamp = get_system_time();
  						sync_point_request.release(true);
@@ -120293,7 +120289,7 @@ index a36ce52..1af03ae 100644
  					}
  
  					performance_counters.state = FIFO::state::spinning;
-@@ -805,6 +1137,9 @@ namespace rsx
+@@ -805,6 +1134,9 @@ namespace rsx
  						// Check for missing step flags, in case the user is single-stepping in the debugger
  						if ((cmd0 & RSX_METHOD_CALL_CMD_MASK) == RSX_METHOD_CALL_CMD && cpu_flag::dbg_step - state)
  						{
@@ -120303,7 +120299,7 @@ index a36ce52..1af03ae 100644
  							fifo_ctrl->set_get(cmd0 & RSX_METHOD_CALL_OFFSET_MASK);
  							last_known_code_start = ctrl->get;
  							fifo_ret_addr += 4;
-@@ -826,6 +1161,9 @@ namespace rsx
+@@ -826,6 +1158,9 @@ namespace rsx
  			state != FIFO::state::running)
  		{
  			performance_counters.state = FIFO::state::running;
@@ -120313,7 +120309,7 @@ index a36ce52..1af03ae 100644
  
  			// Hack: Delay FIFO wake-up according to setting
  			// NOTE: The typical spin setup is a NOP followed by a jump-to-self
-@@ -946,7 +1284,8 @@ namespace rsx
+@@ -946,7 +1281,8 @@ namespace rsx
  			{
  				method(m_ctx, reg, value);
  
@@ -149001,10 +148997,10 @@ index 0000000..8c8be8d
 +}
 diff --git a/rpcs3/ios/IOSRsxIdlePark.h b/rpcs3/ios/IOSRsxIdlePark.h
 new file mode 100644
-index 0000000..58e4da8
+index 0000000..4361191
 --- /dev/null
 +++ b/rpcs3/ios/IOSRsxIdlePark.h
-@@ -0,0 +1,168 @@
+@@ -0,0 +1,167 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -149094,12 +149090,11 @@ index 0000000..58e4da8
 +// at most grace_event_turns turns and grace_event_budget_ns between two yields (the verdict admits turns of up to
 +// 20 us on another device; a flush request posted by another thread is seen at the yield, as before). Off with
 +// "Event Waits When Hot" Disabled; without the verdict the wait is the Core 940 one.
-+// Core 966 + Core 988: raise clock-gated WFE turns between RSX FIFO grace-period yields from 16 (22 us)
-+// to 48 (64 us); hardware WFE still wakes immediately on guest PUT or jump-word patch while cutting
-+// YIELD957 rsx_fifo Mach traps ~3x (Seg 26: 23k-32k Mach traps / 5 s, RSX_P% 28.6-33.4%) and bounding
-+// cross-thread flush latency at <= 64 us.
-+inline constexpr std::uint32_t grace_event_turns = 48;
-+inline constexpr std::uint64_t grace_event_budget_ns = 64'000;
++// Core 966: raise clock-gated WFE turns between RSX FIFO grace-period yields from 6 (8 us) to 16 (22 us);
++// hardware WFE still wakes immediately on guest PUT or jump-word patch while cutting YIELD957 rsx_fifo
++// Mach traps ~2.6x (Seg 3 W120-W158: 41k-54k Mach traps / 5 s) and reducing fake P-core busy time.
++inline constexpr std::uint32_t grace_event_turns = 16;
++inline constexpr std::uint64_t grace_event_budget_ns = 22'000;
 +
 +inline bool grace_event_waits_always() noexcept
 +{
@@ -150956,10 +150951,10 @@ index 0000000..be40617
 +}
 diff --git a/rpcs3/ios/IOSSpuIdleBackoff935.h b/rpcs3/ios/IOSSpuIdleBackoff935.h
 new file mode 100644
-index 0000000..51bf8ea
+index 0000000..cda3f72
 --- /dev/null
 +++ b/rpcs3/ios/IOSSpuIdleBackoff935.h
-@@ -0,0 +1,207 @@
+@@ -0,0 +1,216 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -150996,7 +150991,8 @@ index 0000000..51bf8ea
 +inline constexpr std::uint32_t event_max_shift = 3;       // event waits: 100 us, 200, 400, 800
 +inline constexpr std::uint32_t poll_max_shift = 3;        // polled queues: 160 us, 320, 640, 1280
 +inline constexpr std::uint32_t first_hold = 256;          // waits kept at the reference after a late find
-+inline constexpr std::uint32_t max_hold = 1u << 20;
++inline constexpr std::uint32_t max_hold = 8192u;          // Core 989: cap holdoff so loading-screen late_finds recover rapidly in gameplay
++inline constexpr std::uint16_t healthy_decay_waits = 128u; // Core 989: clean lengthened waits before halving m_next_hold back toward first_hold
 +inline constexpr std::uint64_t late_find_window_ns = 250'000;
 +
 +// For the existing report line (COREPROF THERMAL931): waits that reached a lengthened bound, and finds that came
@@ -151085,6 +151081,7 @@ index 0000000..51bf8ea
 +	std::uint32_t m_hold = 0;           // waits left at the reference bound
 +	std::uint32_t m_next_hold = first_hold;
 +	bool m_reached_bound = false;       // the last wait reached its bound
++	std::uint16_t m_healthy = 0;
 +
 +public:
 +	// The bound of the wait about to start. `allowed`: the lever is on and this wait may be lengthened.
@@ -151130,6 +151127,12 @@ index 0000000..51bf8ea
 +		{
 +			m_lengthened_end = now_ticks ? now_ticks : 1;
 +			record_lengthened_wait();
++			if (m_next_hold > first_hold && ++m_healthy >= healthy_decay_waits) [[unlikely]]
++			{
++				m_healthy = 0;
++				const std::uint32_t halved = m_next_hold >> 1;
++				m_next_hold = halved > first_hold ? halved : first_hold;
++			}
 +		}
 +		else
 +		{
@@ -151150,6 +151153,7 @@ index 0000000..51bf8ea
 +		{
 +			// The bound ended the wait, not a notification: keep the reference bound, longer each time.
 +			late_finds.fetch_add(1, std::memory_order_relaxed);
++			m_healthy = 0;
 +			m_hold = m_next_hold;
 +			const std::uint32_t doubled = m_next_hold << 1;
 +			m_next_hold = doubled < max_hold ? doubled : max_hold;
@@ -152684,10 +152688,10 @@ index 0000000..25f3481
 +}
 diff --git a/rpcs3/ios/IOSSpuPollIdle939.h b/rpcs3/ios/IOSSpuPollIdle939.h
 new file mode 100644
-index 0000000..a6d3681
+index 0000000..22016df
 --- /dev/null
 +++ b/rpcs3/ios/IOSSpuPollIdle939.h
-@@ -0,0 +1,195 @@
+@@ -0,0 +1,204 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -152756,7 +152760,8 @@ index 0000000..a6d3681
 +inline constexpr std::uint32_t max_waits = idle_waits * 8;
 +inline constexpr std::uint32_t max_shift = 4;             // 160 us, 320, 640, 1280, 2560
 +inline constexpr std::uint32_t first_hold = 256;          // waits under the rule of before after a late find
-+inline constexpr std::uint32_t max_hold = 1u << 20;
++inline constexpr std::uint32_t max_hold = 8192u;          // Core 989: ~13 s max holdoff so boot/loading late_finds cannot lock out gameplay for 26 min
++inline constexpr std::uint16_t healthy_decay_waits = 128u; // Core 989: clean lengthened waits before halving m_next_hold back toward first_hold
 +inline constexpr std::uint64_t late_find_window_ns = 250'000;
 +inline constexpr std::uint64_t look_gap_ns = 220'000;     // the longest reference wait (160 us) and its timer slack
 +
@@ -152796,6 +152801,7 @@ index 0000000..a6d3681
 +	std::uint32_t m_hold = 0;       // waits left under the rule of before
 +	std::uint32_t m_next_hold = first_hold;
 +	bool m_held = false;            // the wait in progress is one of a hold: it does not count
++	std::uint16_t m_healthy = 0;
 +
 +public:
 +	// Before a wait. `allowed`: the lever is on. True when the thread is idle: lines written during this wait are
@@ -152840,6 +152846,12 @@ index 0000000..a6d3681
 +		{
 +			m_late_end = unseen ? (now_ticks ? now_ticks : 1ull) : 0ull;
 +			spu_idle_backoff::record_lengthened_wait();
++			if (m_next_hold > first_hold && ++m_healthy >= healthy_decay_waits) [[unlikely]]
++			{
++				m_healthy = 0;
++				const std::uint32_t halved = m_next_hold >> 1;
++				m_next_hold = halved > first_hold ? halved : first_hold;
++			}
 +		}
 +		else
 +		{
@@ -152860,6 +152872,7 @@ index 0000000..a6d3681
 +		{
 +			// The bound ended the wait, not a notification: the rule of before, longer each time.
 +			spu_idle_backoff::late_finds.fetch_add(1, std::memory_order_relaxed);
++			m_healthy = 0;
 +			m_hold = m_next_hold;
 +			const std::uint32_t doubled = m_next_hold << 1;
 +			m_next_hold = doubled < max_hold ? doubled : max_hold;
@@ -166003,7 +166016,7 @@ index b4602fe..37a708a 100644
  
  	rpcs3_ios_status begin_content_install() noexcept
 diff --git a/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp b/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp
-index 7c3389b..4ccbb95 100644
+index 7c3389b..f1be70a 100644
 --- a/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp
 +++ b/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp
 @@ -1,8 +1,53 @@
@@ -166327,7 +166340,7 @@ index 7c3389b..4ccbb95 100644
  	resolved.neon_primitive_restart = resolve_mode(g_cfg.ios_experimental.neon_primitive_restart, arm64_default);
  	resolved.precomputed_indices = resolve_mode(g_cfg.ios_experimental.precomputed_indices, arm64_default);
  	resolved.mobile_spu_scheduling = resolve_mode(g_cfg.ios_experimental.mobile_spu_scheduling, false);
-@@ -58,27 +351,351 @@ void resolve_experimental_policy() noexcept
+@@ -58,27 +351,354 @@ void resolve_experimental_policy() noexcept
  	resolved.rsx_dma_wait_parking = resolve_mode(g_cfg.ios_experimental.rsx_dma_wait_parking, arm64_default);
  	resolved.vulkan_command_buffer_reclamation = resolve_mode(g_cfg.ios_experimental.vulkan_command_buffer_reclamation, arm64_default);
  	resolved.expanded_spu_scratch = resolve_mode(g_cfg.ios_experimental.expanded_spu_scratch, arm64_default);
@@ -166430,9 +166443,12 @@ index 7c3389b..4ccbb95 100644
 +	// REWINDBOX_ZCULL_WAIT_GUARD_627: verified titles run without the guest-wait rules; other titles keep the guard on.
 +	resolved.zcull_wait_guard = resolve_mode(g_cfg.ios_experimental.zcull_wait_guard,
 +		!rpcs3::ios::title_levers::requires_zcull_on_demand(title_id));
-+	// REWINDBOX_ZCULL_COND_NO_WAIT_627: Automatic is the verified title list.
++	// REWINDBOX_ZCULL_COND_NO_WAIT_627 + Core 989: Automatic covers verified non-EDGE titles and GTA V
++	// (depth-tested conditional draws never need lpar_reports page shifting or reservation locks; Seg 27
++	// W49-W51 measured 260-706 ms/5 s of synchronous cond_render GPU waits on BLES01807).
 +	resolved.zcull_cond_no_wait = resolve_mode(g_cfg.ios_experimental.zcull_cond_no_wait,
-+		rpcs3::ios::title_levers::requires_zcull_on_demand(title_id));
++		rpcs3::ios::title_levers::requires_zcull_on_demand(title_id) ||
++		rpcs3::ios::title_levers::is_gta_v_title(title_id));
 +	// REWINDBOX_ZCULL_CONSERVATIVE_627: only a per-game choice; the upstream reservation
 +	// path of report writes (Accurate RSX reservation access) keeps exact reports.
 +	// REWINDBOX_ZCULL_ASYNC_READS_630 (ios/IOSZcullOnDemand.h): needs the lever.
