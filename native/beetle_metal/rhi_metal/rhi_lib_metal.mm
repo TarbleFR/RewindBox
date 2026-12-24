@@ -4028,7 +4028,10 @@ static bool TryPromoteFlatFullCoverClear(
     if (effDither) {
         auto isExact5Bit = [](double c8) -> bool {
             const long ci = std::lround(c8);
-            return ci >= 0 && ci <= 248 && ((ci & 7L) == 0L) && std::fabs(c8 - double(ci)) < 0.01;
+            // Multiples of 8 [0..248] and saturated [248..255] (e.g. pure white 0xFFFFFF)
+            // produce a constant 5-bit output under Bayer [0..7] with zero dither variation.
+            return ci >= 0 && ci <= 255 && (((ci & 7L) == 0L) || ci >= 248L) &&
+                   std::fabs(c8 - double(ci)) < 0.01;
         };
         if (!isExact5Bit(r8) || !isExact5Bit(g8) || !isExact5Bit(b8)) {
             return false;
