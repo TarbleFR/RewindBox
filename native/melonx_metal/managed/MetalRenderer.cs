@@ -755,22 +755,19 @@ internal sealed class MetalRenderer : IRenderer
                 }
             }
 
-            bool evictHard = vramHard || (availPct >= 0 && availPct <= 5);
-            bool evictTrigger = _programs.Count > 192 &&
-                                (vramHard || deviceBytes >= 1024UL * 1024UL * 1024UL || (availPct >= 0 && availPct <= 10));
-            long evictIntervalTicks = (evictHard || (availPct >= 0 && availPct <= 6)) ? freq * 10L : freq * 20L;
+            const ulong ShaderEvictDistressVramBytes = 1280UL * 1024UL * 1024UL;
+            bool evictDistress = deviceBytes >= ShaderEvictDistressVramBytes || (availPct >= 0 && availPct <= 4);
+            bool evictTrigger = _programs.Count > 512 && evictDistress;
+            long evictIntervalTicks = freq * 30L;
             long prevEvictTick = Interlocked.Read(ref _lastColdEvictTick);
             if (evictTrigger && (prevEvictTick == 0 || (nowTick - prevEvictTick) >= evictIntervalTicks))
             {
                 if (Interlocked.CompareExchange(ref _lastColdEvictTick, nowTick, prevEvictTick) == prevEvictTick)
                 {
-                    // Wall-clock idle check (replacing dead 18,000-present frame counter) so unused
-                    // AOT-hydrated shaders and zone-departed graphics/compute programs release native
-                    // Metal libraries/PSOs under VRAM or device pressure and re-hydrate on demand from SSD.
                     long nowMs = Environment.TickCount64;
                     long bootAgeMs = Math.Max(0L, nowMs - _sessionStartMs);
-                    long minIdleMs = evictHard ? 20_000L : 45_000L;
-                    int evictCap = evictHard ? 128 : 48;
+                    const long minIdleMs = 90_000L;
+                    const int evictCap = 32;
                     MetalProgram activeProgram = _pipeline.CurrentProgram;
                     int evicted = 0;
                     foreach (MetalProgram prog in _programs.Keys)
