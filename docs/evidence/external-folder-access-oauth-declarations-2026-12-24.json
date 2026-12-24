@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "review_date": "2026-12-24",
+  "scope": "RewindBox Center native Google Drive API v3 OAuth PKCE & manual export (fca6f2f16): the external_folder_access podspec links Apple's AuthenticationServices system framework for ASWebAuthenticationSession. No third-party code, hosted package, engine or Core source changes; pubspec.lock is unchanged.",
+  "baseline_inventory": "docs/evidence/package-sources-license-audit-2026-10-21.json",
+  "baseline_inventory_sha256": "348c5c7840a9262e095519b46aca8d632341ba82483c386a96653108f4a8b72c",
+  "pubspec_lock_sha256": "6ceb0c3787c1c35c844950338e99e408ff548dbc4aacfff0270c5b1ddd285a8e",
+  "declarations": {
+    "packages/external_folder_access/ios/external_folder_access.podspec": {
+      "before": "de75a4ef75f55d4bb3fe4c4230569815959e000d7fa65be12100c9a7efd802b5",
+      "after": "105dead595731efda5310fb146e37706bd0ad1de6e87ba18be8b5454eff4135b"
+    }
+  },
+  "dependency_changes": {
+    "external_packages_added": [],
+    "external_packages_removed": [],
+    "system_frameworks_added": {
+      "packages/external_folder_access/ios/external_folder_access.podspec": [
+        "AuthenticationServices"
+      ]
+    }
+  },
+  "host_license": "MIT/local plugin declaration unchanged; no external hosted packages added.",
+  "complete_corresponding_source_attested": false
+}

@@ -62,6 +62,8 @@ WIIMMFI_DECLARATIONS_REVIEW = "docs/evidence/wiimmfi-playlist-declarations-2026-
 LIBRETRO_NETPLAY_DECLARATIONS_REVIEW = "docs/evidence/libretro-netplay-declarations-2026-12-10.json"
 METAL_ENGINES_TRANSLATION_REVIEW = "docs/evidence/metal-engines-translation-declarations-2026-12-11.json"
 DESMUME_METAL_REVIEW = "docs/evidence/desmume-metal-declarations-2026-12-19.json"
+EXTERNAL_FOLDER_ACCESS_PODSPEC = "packages/external_folder_access/ios/external_folder_access.podspec"
+EXTERNAL_FOLDER_ACCESS_OAUTH_REVIEW = "docs/evidence/external-folder-access-oauth-declarations-2026-12-24.json"
 XENIOS_CORE_PIN = "build-utils/xenia/core-pin.json"
 XENIOS_CORE_RECIPE = (
     "build-utils/xenia/build_core.sh",
@@ -241,6 +243,29 @@ def check_desmume_metal_declarations(root: Path, pubspec_lock_sha256: str, decla
         if update.get("after") != current:
             raise SystemExit(f"DeSmuME Metal source/license declaration changed since review: {name}")
         declarations[name] = update["after"]
+
+
+def check_external_folder_access_oauth_declarations(root: Path, pubspec_lock_sha256: str, declarations: dict) -> None:
+    """RewindBox Center OAuth PKCE system framework change on external_folder_access.podspec, chained on the package audit."""
+    review = json.loads(read_input(root, root / EXTERNAL_FOLDER_ACCESS_OAUTH_REVIEW))
+    baseline_path = "docs/evidence/package-sources-license-audit-2026-10-21.json"
+    if (review.get("schema") != 1 or
+            review.get("baseline_inventory") != baseline_path or
+            review.get("baseline_inventory_sha256") != sha256(read_input(root, root / baseline_path)) or
+            review.get("pubspec_lock_sha256") != pubspec_lock_sha256 or
+            review.get("complete_corresponding_source_attested") is not False or
+            review.get("dependency_changes") != {"external_packages_added": [], "external_packages_removed": [],
+                                                  "system_frameworks_added": {EXTERNAL_FOLDER_ACCESS_PODSPEC: ["AuthenticationServices"]}}):
+        raise SystemExit("external_folder_access OAuth review has a different baseline or dependency scope")
+    updates = review.get("declarations", {})
+    if set(updates) != {EXTERNAL_FOLDER_ACCESS_PODSPEC}:
+        raise SystemExit("external_folder_access OAuth declaration review scope changed")
+    update = updates[EXTERNAL_FOLDER_ACCESS_PODSPEC]
+    if update.get("before") != declarations.get(EXTERNAL_FOLDER_ACCESS_PODSPEC):
+        raise SystemExit(f"Wrong previous declaration identity: {EXTERNAL_FOLDER_ACCESS_PODSPEC}")
+    if update.get("after") != sha256(read_input(root, root / EXTERNAL_FOLDER_ACCESS_PODSPEC)):
+        raise SystemExit(f"external_folder_access OAuth source/license declaration changed since review: {EXTERNAL_FOLDER_ACCESS_PODSPEC}")
+    declarations[EXTERNAL_FOLDER_ACCESS_PODSPEC] = update["after"]
 
 
 def check_ra_disc_reader(root: Path, pubspec_lock_sha256: str, declarations: dict) -> None:
@@ -887,6 +912,8 @@ def check_review_chain(root: Path, package_audit: dict, declarations: dict) -> N
         check_metal_engines_translation_declarations(root, package_audit["pubspec_lock_sha256"], declarations)
     if (root / DESMUME_METAL_REVIEW).is_file():
         check_desmume_metal_declarations(root, package_audit["pubspec_lock_sha256"], declarations)
+    if (root / EXTERNAL_FOLDER_ACCESS_OAUTH_REVIEW).is_file():
+        check_external_folder_access_oauth_declarations(root, package_audit["pubspec_lock_sha256"], declarations)
 
 
 def repository_inputs(root: Path) -> dict[str, str]:
