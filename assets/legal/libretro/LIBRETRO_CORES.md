@@ -132,7 +132,7 @@ RewindBox JIT interface, with ParaLLEl-RSP disabled so HLE and CXD4 RSP are
 kept without GNU Lightning); its upstream `LICENSE` text (GPLv2) is identical
 at `12edd2c74a517ff86dfa8cfc71ad75e4c10486d5` and at
 `8623e490a8773fcb6c10f424cebbdb0ac44e88ea`. PPSSPP is built by RewindBox from
-hrydgard/ppsspp `v2.0.1` (`267700baf996270cbc17dc8df31d6f817f6a25b2`, with its
+hrydgard/ppsspp `v2.0.2` (`facf1f401c5fe1cf56c66463352c80ec1f2f7419`, with its
 13 pinned submodules and `assets/` refreshed into `LibretroSystem/PPSSPP`) with
 `native/ppsspp/rewindbox-jit.patch` (dual-mapped ARM64 CPU and vertex decoder
 JIT on the RewindBox JIT interface and upstream Darwin atomic view reservation);
