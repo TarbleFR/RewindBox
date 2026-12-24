@@ -472,7 +472,8 @@ public:
         return Texture();
     }
     id<MTLTexture> CopyImageView() noexcept;
-    id<MTLTexture> TrySwapFeedbackCopy(bool& swapped_out) noexcept;
+    id<MTLTexture> TrySwapFeedbackCopy(bool& swapped_out, const char** reason_out = nullptr,
+                                       u32* usage_out = nullptr) noexcept;
     void UndoSwapFeedbackCopy() noexcept;
     id<MTLTexture> StencilView() noexcept;
     id<MTLTexture> RawStencilView() noexcept;
