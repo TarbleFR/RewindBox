@@ -7516,28 +7516,39 @@ struct CachedInterpreter::FastFpHandlers
   }
 
   // --- Scalar single arithmetic (op: 0=add, 1=sub, 2=mul, 3=div; Rc==0 guaranteed at emit) ---
+  // Bit-exact post-result guard: NaN/Inf on a or b always produces NaN/Inf in vr (caught by
+  // CI_ScalarSingleResultOk). Only c before Force25Bit (op==2) and divisor b (op==3, finite/Inf=0)
+  // need pre-op checks.
   template <int op, void (*Handler)(Interpreter&, UGeckoInstruction), bool no_fprf>
   static s32 ScalarSingleBin(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
     if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
       CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
-    const u64 ab = ppc_state.ps[inst.FA].PS0AsU64();
-    const u64 bb =
-        (op == 2) ? ppc_state.ps[inst.FC].PS0AsU64() : ppc_state.ps[inst.FB].PS0AsU64();
-    const u32 b_ok = (op == 3) ? CI_ScalarBitsStrictNormalOk(bb) : CI_ScalarBitsInputOk(bb);
-    if ((CI_ScalarBitsInputOk(ab) & b_ok) == 0) [[unlikely]]
-      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
-    const double a = std::bit_cast<double>(ab);
+    const double a = ppc_state.ps[inst.FA].PS0AsDouble();
     double vr;
     if constexpr (op == 0)
-      vr = a + std::bit_cast<double>(bb);
+    {
+      vr = a + ppc_state.ps[inst.FB].PS0AsDouble();
+    }
     else if constexpr (op == 1)
-      vr = a - std::bit_cast<double>(bb);
+    {
+      vr = a - ppc_state.ps[inst.FB].PS0AsDouble();
+    }
     else if constexpr (op == 2)
-      vr = a * CI_Force25BitNormalBits(bb);
+    {
+      const u64 cb = ppc_state.ps[inst.FC].PS0AsU64();
+      if (CI_ScalarBitsInputOk(cb) == 0) [[unlikely]]
+        CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
+      vr = a * CI_Force25BitNormalBits(cb);
+    }
     else
+    {
+      const u64 bb = ppc_state.ps[inst.FB].PS0AsU64();
+      if (CI_ScalarBitsStrictNormalOk(bb) == 0) [[unlikely]]
+        CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
       vr = a / std::bit_cast<double>(bb);
+    }
     if (!CI_ScalarSingleResultOk(vr)) [[unlikely]]
       CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
     const float res = static_cast<float>(vr);
@@ -7556,17 +7567,12 @@ struct CachedInterpreter::FastFpHandlers
     const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
     if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
       CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
-    const u64 ab = ppc_state.ps[inst.FA].PS0AsU64();
-    const u64 bb = ppc_state.ps[inst.FB].PS0AsU64();
     const u64 cb = ppc_state.ps[inst.FC].PS0AsU64();
-    if ((CI_ScalarBitsInputOk(ab) & CI_ScalarBitsInputOk(bb) & CI_ScalarBitsInputOk(cb)) == 0)
-        [[unlikely]]
-    {
+    if (CI_ScalarBitsInputOk(cb) == 0) [[unlikely]]
       CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
-    }
     constexpr bool sub = (op == 1 || op == 3);
-    const double a = std::bit_cast<double>(ab);
-    const double b = std::bit_cast<double>(bb);
+    const double a = ppc_state.ps[inst.FA].PS0AsDouble();
+    const double b = ppc_state.ps[inst.FB].PS0AsDouble();
     const double vr = CI_FastFma(a, CI_Force25BitNormalBits(cb), sub ? -b : b);
     if (!CI_ScalarSingleFmaResultOk(vr)) [[unlikely]]
       CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
@@ -7591,23 +7597,27 @@ struct CachedInterpreter::FastFpHandlers
     const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
     if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
       CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
-    const u64 ab = ppc_state.ps[inst.FA].PS0AsU64();
-    const u64 bb =
-        (op == 2) ? ppc_state.ps[inst.FC].PS0AsU64() : ppc_state.ps[inst.FB].PS0AsU64();
-    const u32 b_ok = (op == 3) ? CI_ScalarBitsStrictNormalOk(bb) : CI_ScalarBitsInputOk(bb);
-    if ((CI_ScalarBitsInputOk(ab) & b_ok) == 0) [[unlikely]]
-      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
-    const double a = std::bit_cast<double>(ab);
-    const double b = std::bit_cast<double>(bb);
+    const double a = ppc_state.ps[inst.FA].PS0AsDouble();
     double vr;
     if constexpr (op == 0)
-      vr = a + b;
+    {
+      vr = a + ppc_state.ps[inst.FB].PS0AsDouble();
+    }
     else if constexpr (op == 1)
-      vr = a - b;
+    {
+      vr = a - ppc_state.ps[inst.FB].PS0AsDouble();
+    }
     else if constexpr (op == 2)
-      vr = a * b;
+    {
+      vr = a * ppc_state.ps[inst.FC].PS0AsDouble();
+    }
     else
-      vr = a / b;
+    {
+      const u64 bb = ppc_state.ps[inst.FB].PS0AsU64();
+      if (CI_ScalarBitsStrictNormalOk(bb) == 0) [[unlikely]]
+        CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
+      vr = a / std::bit_cast<double>(bb);
+    }
     if (!CI_ScalarInputOk(vr)) [[unlikely]]
       CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
     ppc_state.ps[inst.FD].SetPS0(vr);
@@ -7625,18 +7635,10 @@ struct CachedInterpreter::FastFpHandlers
     const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
     if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
       CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
-    const u64 ab = ppc_state.ps[inst.FA].PS0AsU64();
-    const u64 bb = ppc_state.ps[inst.FB].PS0AsU64();
-    const u64 cb = ppc_state.ps[inst.FC].PS0AsU64();
-    if ((CI_ScalarBitsInputOk(ab) & CI_ScalarBitsInputOk(bb) & CI_ScalarBitsInputOk(cb)) == 0)
-        [[unlikely]]
-    {
-      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
-    }
     constexpr bool sub = (op == 1 || op == 3);
-    const double a = std::bit_cast<double>(ab);
-    const double b = std::bit_cast<double>(bb);
-    const double c = std::bit_cast<double>(cb);
+    const double a = ppc_state.ps[inst.FA].PS0AsDouble();
+    const double b = ppc_state.ps[inst.FB].PS0AsDouble();
+    const double c = ppc_state.ps[inst.FC].PS0AsDouble();
     double vr = CI_FastFma(a, c, sub ? -b : b);
     if (!CI_ScalarInputOk(vr)) [[unlikely]]
       CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
@@ -7655,17 +7657,10 @@ struct CachedInterpreter::FastFpHandlers
     const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
     if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
       CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
-    const double a0 = ppc_state.ps[inst.FA].PS0AsDouble();
-    const double b1 = ppc_state.ps[inst.FB].PS1AsDouble();
+    const double sum = ppc_state.ps[inst.FA].PS0AsDouble() + ppc_state.ps[inst.FB].PS1AsDouble();
     const double c_lane =
         (lane == 0) ? ppc_state.ps[inst.FC].PS1AsDouble() : ppc_state.ps[inst.FC].PS0AsDouble();
-    if (!CI_ScalarInputOk(a0) || !CI_ScalarInputOk(b1) || !CI_ScalarSingleResultOk(c_lane))
-        [[unlikely]]
-    {
-      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
-    }
-    const double sum = a0 + b1;
-    if (!CI_ScalarSingleResultOk(sum)) [[unlikely]]
+    if (!CI_ScalarSingleResultOk(sum) || !CI_ScalarSingleResultOk(c_lane)) [[unlikely]]
       CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
     const float fsum = static_cast<float>(sum);
     const float fc = static_cast<float>(c_lane);
@@ -7690,8 +7685,6 @@ struct CachedInterpreter::FastFpHandlers
       CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
     const float64x2_t va = CI_LoadPSVec(ppc_state.ps[inst.FA]);
     const float64x2_t vb = CI_LoadPSVec(ppc_state.ps[inst.FB]);
-    if (!CI_VecAllTrue(vandq_u64(CI_VecInOk(va), CI_VecInOk(vb)))) [[unlikely]]
-      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
     const float64x2_t vr = sub ? vsubq_f64(va, vb) : vaddq_f64(va, vb);
     if (!CI_VecAllTrue(CI_VecOutOk(vr))) [[unlikely]]
       CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
@@ -7710,12 +7703,23 @@ struct CachedInterpreter::FastFpHandlers
     if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
       CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
     const float64x2_t va = CI_LoadPSVec(ppc_state.ps[inst.FA]);
-    const float64x2_t vc = (mode == 0) ? CI_LoadPSVec(ppc_state.ps[inst.FC]) :
-                           (mode == 1) ? vdupq_n_f64(ppc_state.ps[inst.FC].PS0AsDouble()) :
-                                         vdupq_n_f64(ppc_state.ps[inst.FC].PS1AsDouble());
-    if (!CI_VecAllTrue(vandq_u64(CI_VecInOk(va), CI_VecInOk(vc)))) [[unlikely]]
-      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
-    const float64x2_t vr = vmulq_f64(va, CI_VecForce25(vc));
+    float64x2_t vc25;
+    if constexpr (mode == 0)
+    {
+      const float64x2_t vc = CI_LoadPSVec(ppc_state.ps[inst.FC]);
+      if (!CI_VecAllTrue(CI_VecInOk(vc))) [[unlikely]]
+        CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
+      vc25 = CI_VecForce25(vc);
+    }
+    else
+    {
+      const u64 cb =
+          (mode == 1) ? ppc_state.ps[inst.FC].PS0AsU64() : ppc_state.ps[inst.FC].PS1AsU64();
+      if (CI_ScalarBitsInputOk(cb) == 0) [[unlikely]]
+        CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
+      vc25 = vdupq_n_f64(CI_Force25BitNormalBits(cb));
+    }
+    const float64x2_t vr = vmulq_f64(va, vc25);
     if (!CI_VecAllTrue(CI_VecOutOk(vr))) [[unlikely]]
       CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
     const float32x2_t s = vcvt_f32_f64(vr);
@@ -7735,16 +7739,24 @@ struct CachedInterpreter::FastFpHandlers
       CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
     const float64x2_t va = CI_LoadPSVec(ppc_state.ps[inst.FA]);
     const float64x2_t vb = CI_LoadPSVec(ppc_state.ps[inst.FB]);
-    const float64x2_t vc = (mode == 4) ? vdupq_n_f64(ppc_state.ps[inst.FC].PS0AsDouble()) :
-                           (mode == 5) ? vdupq_n_f64(ppc_state.ps[inst.FC].PS1AsDouble()) :
-                                         CI_LoadPSVec(ppc_state.ps[inst.FC]);
-    if (!CI_VecAllTrue(vandq_u64(vandq_u64(CI_VecInOk(va), CI_VecInOk(vc)), CI_VecInOk(vb))))
-        [[unlikely]]
+    float64x2_t vc25;
+    if constexpr (mode == 4 || mode == 5)
     {
-      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
+      const u64 cb =
+          (mode == 4) ? ppc_state.ps[inst.FC].PS0AsU64() : ppc_state.ps[inst.FC].PS1AsU64();
+      if (CI_ScalarBitsInputOk(cb) == 0) [[unlikely]]
+        CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
+      vc25 = vdupq_n_f64(CI_Force25BitNormalBits(cb));
+    }
+    else
+    {
+      const float64x2_t vc = CI_LoadPSVec(ppc_state.ps[inst.FC]);
+      if (!CI_VecAllTrue(CI_VecInOk(vc))) [[unlikely]]
+        CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
+      vc25 = CI_VecForce25(vc);
     }
     constexpr bool sub = (mode == 1 || mode == 3);
-    const float64x2_t vr = vfmaq_f64(sub ? vnegq_f64(vb) : vb, va, CI_VecForce25(vc));
+    const float64x2_t vr = vfmaq_f64(sub ? vnegq_f64(vb) : vb, va, vc25);
     if (!CI_VecOutOkNoTie(vr)) [[unlikely]]
       CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
     float32x2_t s = vcvt_f32_f64(vr);
@@ -8035,19 +8047,23 @@ struct CachedInterpreter::FastFpHandlers
     }
     else if constexpr (op == PairOp::FADDS || op == PairOp::FSUBS || op == PairOp::FMULS)
     {
-      const u64 ab = ppc_state.ps[inst.FA].PS0AsU64();
-      const u64 bb = (op == PairOp::FMULS) ? ppc_state.ps[inst.FC].PS0AsU64() :
-                                             ppc_state.ps[inst.FB].PS0AsU64();
-      if ((CI_ScalarBitsInputOk(ab) & CI_ScalarBitsInputOk(bb)) == 0) [[unlikely]]
-        return false;
-      const double a = std::bit_cast<double>(ab);
+      const double a = ppc_state.ps[inst.FA].PS0AsDouble();
       double vr;
       if constexpr (op == PairOp::FADDS)
-        vr = a + std::bit_cast<double>(bb);
+      {
+        vr = a + ppc_state.ps[inst.FB].PS0AsDouble();
+      }
       else if constexpr (op == PairOp::FSUBS)
-        vr = a - std::bit_cast<double>(bb);
+      {
+        vr = a - ppc_state.ps[inst.FB].PS0AsDouble();
+      }
       else
-        vr = a * CI_Force25BitNormalBits(bb);
+      {
+        const u64 cb = ppc_state.ps[inst.FC].PS0AsU64();
+        if (CI_ScalarBitsInputOk(cb) == 0) [[unlikely]]
+          return false;
+        vr = a * CI_Force25BitNormalBits(cb);
+      }
       if (!CI_ScalarSingleResultOk(vr)) [[unlikely]]
         return false;
       ppc_state.ps[inst.FD].Fill(static_cast<float>(vr));
@@ -8086,18 +8102,13 @@ struct CachedInterpreter::FastFpHandlers
     else if constexpr (op == PairOp::FMADDS || op == PairOp::FMSUBS || op == PairOp::FNMADDS ||
                        op == PairOp::FNMSUBS)
     {
-      const u64 ab = ppc_state.ps[inst.FA].PS0AsU64();
-      const u64 bb = ppc_state.ps[inst.FB].PS0AsU64();
       const u64 cb = ppc_state.ps[inst.FC].PS0AsU64();
-      if (!(CI_ScalarBitsInputOk(ab) & CI_ScalarBitsInputOk(bb) & CI_ScalarBitsInputOk(cb)))
-          [[unlikely]]
-      {
+      if (CI_ScalarBitsInputOk(cb) == 0) [[unlikely]]
         return false;
-      }
       constexpr bool sub = (op == PairOp::FMSUBS || op == PairOp::FNMSUBS);
-      const double b = std::bit_cast<double>(bb);
-      const double vr = CI_FastFma(std::bit_cast<double>(ab), CI_Force25BitNormalBits(cb),
-                                   sub ? -b : b);
+      const double a = ppc_state.ps[inst.FA].PS0AsDouble();
+      const double b = ppc_state.ps[inst.FB].PS0AsDouble();
+      const double vr = CI_FastFma(a, CI_Force25BitNormalBits(cb), sub ? -b : b);
       if (!CI_ScalarSingleFmaResultOk(vr)) [[unlikely]]
         return false;
       float res = static_cast<float>(vr);
@@ -8113,17 +8124,10 @@ struct CachedInterpreter::FastFpHandlers
     }
     else if constexpr (op == PairOp::PS_SUM0 || op == PairOp::PS_SUM1)
     {
-      const double a0 = ppc_state.ps[inst.FA].PS0AsDouble();
-      const double b1 = ppc_state.ps[inst.FB].PS1AsDouble();
+      const double sum = ppc_state.ps[inst.FA].PS0AsDouble() + ppc_state.ps[inst.FB].PS1AsDouble();
       const double c_lane = (op == PairOp::PS_SUM0) ? ppc_state.ps[inst.FC].PS1AsDouble() :
                                                       ppc_state.ps[inst.FC].PS0AsDouble();
-      if (!CI_ScalarInputOk(a0) || !CI_ScalarInputOk(b1) || !CI_ScalarSingleResultOk(c_lane))
-          [[unlikely]]
-      {
-        return false;
-      }
-      const double sum = a0 + b1;
-      if (!CI_ScalarSingleResultOk(sum)) [[unlikely]]
+      if (!CI_ScalarSingleResultOk(sum) || !CI_ScalarSingleResultOk(c_lane)) [[unlikely]]
         return false;
       const u64 bsum = std::bit_cast<u64>(static_cast<double>(static_cast<float>(sum)));
       const u64 bc = std::bit_cast<u64>(static_cast<double>(static_cast<float>(c_lane)));
@@ -8138,8 +8142,6 @@ struct CachedInterpreter::FastFpHandlers
     {
       const float64x2_t va = CI_LoadPSVec(ppc_state.ps[inst.FA]);
       const float64x2_t vb = CI_LoadPSVec(ppc_state.ps[inst.FB]);
-      if (!CI_VecAllTrue(vandq_u64(CI_VecInOk(va), CI_VecInOk(vb)))) [[unlikely]]
-        return false;
       const float64x2_t vr = (op == PairOp::PS_SUB) ? vsubq_f64(va, vb) : vaddq_f64(va, vb);
       if (!CI_VecAllTrue(CI_VecOutOk(vr))) [[unlikely]]
         return false;
@@ -8149,14 +8151,23 @@ struct CachedInterpreter::FastFpHandlers
     else if constexpr (op == PairOp::PS_MUL || op == PairOp::PS_MULS0 || op == PairOp::PS_MULS1)
     {
       const float64x2_t va = CI_LoadPSVec(ppc_state.ps[inst.FA]);
-      const float64x2_t vc = (op == PairOp::PS_MUL) ?
-                                 CI_LoadPSVec(ppc_state.ps[inst.FC]) :
-                             (op == PairOp::PS_MULS0) ?
-                                 vdupq_n_f64(ppc_state.ps[inst.FC].PS0AsDouble()) :
-                                 vdupq_n_f64(ppc_state.ps[inst.FC].PS1AsDouble());
-      if (!CI_VecAllTrue(vandq_u64(CI_VecInOk(va), CI_VecInOk(vc)))) [[unlikely]]
-        return false;
-      const float64x2_t vr = vmulq_f64(va, CI_VecForce25(vc));
+      float64x2_t vc25;
+      if constexpr (op == PairOp::PS_MUL)
+      {
+        const float64x2_t vc = CI_LoadPSVec(ppc_state.ps[inst.FC]);
+        if (!CI_VecAllTrue(CI_VecInOk(vc))) [[unlikely]]
+          return false;
+        vc25 = CI_VecForce25(vc);
+      }
+      else
+      {
+        const u64 cb = (op == PairOp::PS_MULS0) ? ppc_state.ps[inst.FC].PS0AsU64() :
+                                                  ppc_state.ps[inst.FC].PS1AsU64();
+        if (CI_ScalarBitsInputOk(cb) == 0) [[unlikely]]
+          return false;
+        vc25 = vdupq_n_f64(CI_Force25BitNormalBits(cb));
+      }
+      const float64x2_t vr = vmulq_f64(va, vc25);
       if (!CI_VecAllTrue(CI_VecOutOk(vr))) [[unlikely]]
         return false;
       CI_StorePSVec(ppc_state.ps[inst.FD], vcvt_f32_f64(vr));
@@ -8167,18 +8178,24 @@ struct CachedInterpreter::FastFpHandlers
     {
       const float64x2_t va = CI_LoadPSVec(ppc_state.ps[inst.FA]);
       const float64x2_t vb = CI_LoadPSVec(ppc_state.ps[inst.FB]);
-      const float64x2_t vc = (op == PairOp::PS_MADDS0) ?
-                                 vdupq_n_f64(ppc_state.ps[inst.FC].PS0AsDouble()) :
-                             (op == PairOp::PS_MADDS1) ?
-                                 vdupq_n_f64(ppc_state.ps[inst.FC].PS1AsDouble()) :
-                                 CI_LoadPSVec(ppc_state.ps[inst.FC]);
-      if (!CI_VecAllTrue(vandq_u64(vandq_u64(CI_VecInOk(va), CI_VecInOk(vc)), CI_VecInOk(vb))))
-          [[unlikely]]
+      float64x2_t vc25;
+      if constexpr (op == PairOp::PS_MADDS0 || op == PairOp::PS_MADDS1)
       {
-        return false;
+        const u64 cb = (op == PairOp::PS_MADDS0) ? ppc_state.ps[inst.FC].PS0AsU64() :
+                                                   ppc_state.ps[inst.FC].PS1AsU64();
+        if (CI_ScalarBitsInputOk(cb) == 0) [[unlikely]]
+          return false;
+        vc25 = vdupq_n_f64(CI_Force25BitNormalBits(cb));
+      }
+      else
+      {
+        const float64x2_t vc = CI_LoadPSVec(ppc_state.ps[inst.FC]);
+        if (!CI_VecAllTrue(CI_VecInOk(vc))) [[unlikely]]
+          return false;
+        vc25 = CI_VecForce25(vc);
       }
       const float64x2_t vr =
-          vfmaq_f64((op == PairOp::PS_MSUB) ? vnegq_f64(vb) : vb, va, CI_VecForce25(vc));
+          vfmaq_f64((op == PairOp::PS_MSUB) ? vnegq_f64(vb) : vb, va, vc25);
       if (!CI_VecOutOkNoTie(vr)) [[unlikely]]
         return false;
       CI_StorePSVec(ppc_state.ps[inst.FD], vcvt_f32_f64(vr));
@@ -8237,7 +8254,8 @@ struct CachedInterpreter::FastFpHandlers
     Interpreter::GetInterpreterOp(inst)(*s_interpreter, inst);
   }
 
-    [[gnu::cold, gnu::noinline]] static s32 PairColdBoth(PowerPC::PowerPCState& ppc_state, const void* payload)
+  [[gnu::cold, gnu::noinline]] static s32 PairColdBoth(PowerPC::PowerPCState& ppc_state,
+                                                       const void* payload)
   {
     const auto& ops = *static_cast<const PairInstOperands*>(payload);
     RunPairOpCold(ppc_state, ops.inst0);
@@ -8245,7 +8263,8 @@ struct CachedInterpreter::FastFpHandlers
     CI_CHAIN_EXIT(payload, sizeof(PairInstOperands));
   }
 
-    [[gnu::cold, gnu::noinline]] static s32 PairColdSecond(PowerPC::PowerPCState& ppc_state, const void* payload)
+  [[gnu::cold, gnu::noinline]] static s32 PairColdSecond(PowerPC::PowerPCState& ppc_state,
+                                                         const void* payload)
   {
     const auto& ops = *static_cast<const PairInstOperands*>(payload);
     RunPairOpCold(ppc_state, ops.inst1);
