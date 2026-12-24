@@ -28,30 +28,52 @@ void CachedInterpreterEmitter::WriteRaw(AnyCallback callback, const void* operan
 
 void CachedInterpreterEmitter::Write(AnyCallback callback, const void* operands, std::size_t size)
 {
+  const bool need_break = (m_chain_prev_end == m_code) && (m_chain_break_cb != nullptr);
+  const std::size_t total_size =
+      (need_break ? sizeof(m_chain_break_cb) : 0) + sizeof(callback) + size;
+  if (m_code + total_size >= m_code_end)
+  {
+    m_write_failed = true;
+    ResetChain();
+    return;
+  }
+  if (need_break)
+    WriteRaw(m_chain_break_cb, nullptr, 0);
+  ResetChain();
   const auto tagged = reinterpret_cast<AnyCallback>(reinterpret_cast<std::uintptr_t>(callback) |
                                                     NONCHAIN_TAG);
   WriteRaw(tagged, operands, size);
 }
 
-void CachedInterpreterEmitter::WriteChainable(AnyCallback unchained, const void* operands,
-                                              std::size_t size, std::size_t patch_offset,
-                                              u64 patch_value, std::size_t patch_size)
+void CachedInterpreterEmitter::WriteChainable(AnyCallback chained, const void* operands,
+                                              std::size_t size, bool is_terminal)
 {
-  u8* const record = m_code;
-  WriteRaw(unchained, operands, size);
-  if (m_write_failed)
+  const bool need_break = !is_terminal && !m_chaining_enabled && (m_chain_break_cb != nullptr);
+  const std::size_t total_size =
+      sizeof(chained) + size + (need_break ? sizeof(m_chain_break_cb) : 0);
+  if (m_code + total_size >= m_code_end)
   {
+    m_write_failed = true;
     ResetChain();
     return;
   }
-  // The previous chain-capable record ends exactly where this one starts: nothing else was emitted
-  // in between, so it may fall straight into this record.
-  if (m_chaining_enabled && m_chain_prev_end == record)
-    std::memcpy(m_chain_patch_addr, &m_chain_patch_value, m_chain_patch_size);
-  m_chain_prev_end = m_code;
-  m_chain_patch_addr = record + patch_offset;
-  m_chain_patch_value = patch_value;
-  m_chain_patch_size = patch_size;
+  WriteRaw(chained, operands, size);
+  if (need_break)
+  {
+    WriteRaw(m_chain_break_cb, nullptr, 0);
+    ResetChain();
+  }
+  else
+  {
+    m_chain_prev_end = is_terminal ? nullptr : m_code;
+  }
+}
+
+void CachedInterpreterEmitter::FlushChainBreak()
+{
+  if (m_chain_prev_end == m_code && m_chain_break_cb != nullptr)
+    WriteRaw(m_chain_break_cb, nullptr, 0);
+  ResetChain();
 }
 
 s32 CachedInterpreterEmitter::PoisonCallback(PowerPC::PowerPCState& ppc_state, const void* operands)

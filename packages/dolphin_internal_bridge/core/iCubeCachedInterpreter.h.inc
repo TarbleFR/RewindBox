@@ -438,16 +438,20 @@ private:
   // `checked` is the MMU-mode form: the record is an InterpretAndCheckExceptionsOperands and the cold
   // path ends the block on a DSI / program exception exactly like InterpretAndCheckExceptions. The
   // direct path is the same: a BAT-mapped page cannot fault, and BATs outrank the page table.
-  template <CIMemKind kind, bool indexed, bool update, bool chain, bool checked>
+  // RewindBox CIR+: 8-byte tape sentinel emitted before NONCHAIN_TAG transitions (or chaining-off)
+  // so every chain-capable handler compiles once (chained only) instead of <false>/<true> pairs.
+  static s32 ChainBreak(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 ChainBreakDisasm(std::ostream& stream, const void* payload);
+  template <CIMemKind kind, bool indexed, bool update, bool checked>
   static s32 LoadStoreFast(PowerPC::PowerPCState& ppc_state, const void* payload);
-  template <CIMemKind kind, bool chain, bool checked>
+  template <CIMemKind kind, bool checked>
   static s32 LoadStoreFastCold(PowerPC::PowerPCState& ppc_state, const void* payload);
-  template <CIMemKind kind, bool indexed, bool update, bool chain, bool checked>
+  template <CIMemKind kind, bool indexed, bool update, bool checked>
   static s32 LoadStoreFastPsqQuantized(PowerPC::PowerPCState& ppc_state, const void* payload);
   static s32 LoadStoreFast(std::ostream& stream, const void* payload);
   static s32 LoadStoreFastChecked(std::ostream& stream, const void* payload);
   // Null when the (kind, indexed, update) combination does not exist.
-  static AnyCallback GetLoadStoreFastCallback(CIMemKind kind, bool indexed, bool update, bool chain,
+  static AnyCallback GetLoadStoreFastCallback(CIMemKind kind, bool indexed, bool update,
                                               bool checked);
   // iCube: specialized conditional branch (bc / bclr without LK, testing EITHER a CR bit OR the CTR).
   // The generic inline terminal decodes BO/BI on every execution, builds the whole 4-bit CR field to
@@ -457,12 +461,10 @@ private:
   // its successor record (exit records vs. the rest of the block) with a select too.
   struct CondBranchOperands;
   struct CondBranchLinkOperands;
-  template <u32 cr_bit, bool dec_ctr, bool to_lr, bool mid_block, bool chain>
+  template <u32 cr_bit, bool dec_ctr, bool to_lr, bool mid_block>
   static s32 BranchCond(PowerPC::PowerPCState& ppc_state, const void* payload);
   static s32 BranchCond(std::ostream& stream, const void* payload);
-  // chain is ignored for the mid-block form (its successor is chosen at run time).
-  static AnyCallback GetBranchCondCallback(u32 cr_bit, bool dec_ctr, bool to_lr, bool mid_block,
-                                           bool chain);
+  static AnyCallback GetBranchCondCallback(u32 cr_bit, bool dec_ctr, bool to_lr, bool mid_block);
   // RewindBox CIR+: block-ending conditional branch folded directly into a LinkBlock trampoline
   // (one leaf tail-call instead of BranchCond -> LinkBlock).
   template <u32 cr_bit, bool dec_ctr, bool to_lr>
@@ -481,10 +483,10 @@ private:
   struct AddiCmpBranchLinkOperands;
   struct EpilogueBlrLinkOperands;
   struct OpBlrLinkOperands;
-  template <int cmp, u32 cr_bit, bool mid_block, bool chain>
+  template <int cmp, u32 cr_bit, bool mid_block>
   static s32 CmpBranch(PowerPC::PowerPCState& ppc_state, const void* payload);
   static s32 CmpBranch(std::ostream& stream, const void* payload);
-  static AnyCallback GetCmpBranchCallback(int cmp, u32 cr_bit, bool mid_block, bool chain);
+  static AnyCallback GetCmpBranchCallback(int cmp, u32 cr_bit, bool mid_block);
   template <int cmp, u32 cr_bit>
   static s32 CmpBranchLink(PowerPC::PowerPCState& ppc_state, const void* payload);
   static s32 CmpBranchLink(std::ostream& stream, const void* payload);
@@ -509,12 +511,9 @@ private:
   // RewindBox CIR+: 16-byte leaf mfmsr, statically linked mtmsr, and mid-block bl RAS push.
   struct MtmsrLinkOperands;
   struct BlMidPushRasOperands;
-  template <bool chain>
   static s32 BlMidPushRas(PowerPC::PowerPCState& ppc_state, const void* payload);
   static s32 BlMidPushRasDisasm(std::ostream& stream, const void* payload);
-  template <bool chain>
   static s32 MfmsrCold(PowerPC::PowerPCState& ppc_state, const void* payload);
-  template <bool chain>
   static s32 MfmsrFast(PowerPC::PowerPCState& ppc_state, const void* payload);
   static s32 MtmsrCold(PowerPC::PowerPCState& ppc_state, const void* payload);
   static s32 MtmsrLink(PowerPC::PowerPCState& ppc_state, const void* payload);
@@ -525,38 +524,33 @@ private:
   // the block goes on, so it hops over `skip` bytes of exit records (idle checks + EndBlock /
   // LinkBlock); otherwise it falls into them and the block ends there, charged for the cycles so far.
   struct ContinueIfNpcOperands;
-  template <bool chain>
   static s32 ContinueIfNpc(PowerPC::PowerPCState& ppc_state, const void* payload);
   static s32 ContinueIfNpc(std::ostream& stream, const void* payload);
   // iCube: chain-capable forms of other records that sit inside or at the end of most blocks. They
   // wrap the typed callbacks above (same records, same semantics); CheckFPUChained and
   // EndBlockChained may return 0, which ends the chain and the block.
-  template <bool chain>
   static s32 CheckFPUChained(PowerPC::PowerPCState& ppc_state, const void* payload);
   static s32 EndBlockChained(PowerPC::PowerPCState& ppc_state, const void* payload);
-  template <bool chain>
   static s32 ExecuteFusedPsqSeqChained(PowerPC::PowerPCState& ppc_state, const void* payload);
-  template <bool chain>
   static s32 ExecuteFusedGpCopyChained(PowerPC::PowerPCState& ppc_state, const void* payload);
   // iCube: chain-capable forms of the generic and the specialized non-terminal records.
-  template <bool chain>
   static s32 InterpretChained(PowerPC::PowerPCState& ppc_state, const void* payload);
   static s32 InterpretChained(std::ostream& stream, const void* payload);
   // iCube: direct records. One instantiation per Interpreter:: handler, picked at emit time, so the
   // call target is a compile-time constant (no op-id switch, no jump table, no indirect call; LTO can
   // inline the handler body). Same InterpretOperands payload and semantics as InterpretChained.
-  template <void (*Handler)(Interpreter&, UGeckoInstruction), bool chain>
+  template <void (*Handler)(Interpreter&, UGeckoInstruction)>
   static s32 InterpretDirect(PowerPC::PowerPCState& ppc_state, const void* payload);
   static s32 InterpretDirectDisasm(std::ostream& stream, const void* payload);
   // Same, with the handler run inside the dead-FPRF hint window (MAIN_CIR_DEAD_FPRF_ELIM): the FPRF
   // classification is skipped when the analyzer proved it dead. FP / paired-single arithmetic only.
-  template <void (*Handler)(Interpreter&, UGeckoInstruction), bool chain>
+  template <void (*Handler)(Interpreter&, UGeckoInstruction)>
   static s32 InterpretDirectNoFPRF(PowerPC::PowerPCState& ppc_state, const void* payload);
   static AnyCallback GetInterpretDirectNoFPRFCallback(void (*func)(Interpreter&, UGeckoInstruction),
-                                                      bool chain, bool rc_zero = true);
+                                                      bool rc_zero = true);
   // Null when `func` has no direct instantiation.
   static AnyCallback GetInterpretDirectCallback(void (*func)(Interpreter&, UGeckoInstruction),
-                                                bool chain, bool rc_zero = true);
+                                                bool rc_zero = true);
   static std::vector<AnyCallback> GetInterpretDirectCallbacks();
   // iCube WIN#2: execute a fused run of pure-register integer/immediate micro-ops via a computed-goto
   // dispatch over the packed MicroOp array (MAIN_CIR_MICROOP_FUSION). Each handler reproduces the
@@ -580,31 +574,24 @@ private:
   static s32 MicroOpPairRecord(std::ostream& stream, const void* payload);
   // RewindBox CIR+: fused 3-op PowerPC function prologue (stwu; mflr; stw) and epilogue
   // (lwz; mtlr; addi) 16-byte leaf handlers.
-  template <bool chain>
   static s32 PrologueStwuMflrStwCold(PowerPC::PowerPCState& ppc_state, const void* payload);
-  template <bool chain>
   static s32 PrologueStwuMflrStw(PowerPC::PowerPCState& ppc_state, const void* payload);
-  template <bool chain>
   static s32 EpilogueLwzMtlrAddiCold(PowerPC::PowerPCState& ppc_state, const void* payload);
-  template <bool chain>
   static s32 EpilogueLwzMtlrAddi(PowerPC::PowerPCState& ppc_state, const void* payload);
   static std::vector<AnyCallback> GetStackFrameOpCallbacks();
   static s32 StackFrameOpDisasm(std::ostream& stream, const void* payload);
   // RewindBox CIR+: 24-byte same-base quad load/store bursts (3-4 ops, single BAT lookup),
   // quad ADD_IMM32 bursts, and 16-byte CodeWarrior (int)float (fctiwz;stfd;lwz) super-record.
-  template <int kind, bool chain>
+  template <int kind>
   static s32 QuadMemCold(PowerPC::PowerPCState& ppc_state, const void* payload);
-  template <int kind, bool chain>
+  template <int kind>
   static s32 QuadMem(PowerPC::PowerPCState& ppc_state, const void* payload);
-  static AnyCallback GetQuadMemCallback(int kind, bool chain);
+  static AnyCallback GetQuadMemCallback(int kind);
   static std::vector<AnyCallback> GetQuadMemCallbacks();
   static s32 QuadMemDisasm(std::ostream& stream, const void* payload);
-  template <bool chain>
   static s32 QuadAddImm(PowerPC::PowerPCState& ppc_state, const void* payload);
   static s32 QuadAddImmDisasm(std::ostream& stream, const void* payload);
-  template <bool chain>
   static s32 FctiwzStfdLwzCold(PowerPC::PowerPCState& ppc_state, const void* payload);
-  template <bool chain>
   static s32 FctiwzStfdLwz(PowerPC::PowerPCState& ppc_state, const void* payload);
   static s32 FctiwzStfdLwzDisasm(std::ostream& stream, const void* payload);
   // iCube WIN#2 validate (MAIN_CIR_MICROOP_FUSION_VALIDATE). Self-validating analogue of
@@ -661,18 +648,14 @@ private:
   // Interpret<true> record it replaces (so the stream layout is unchanged); the handler does the
   // conditional-branch math inline instead of an indirect call into Interpreter::bcx. Emitted only
   // when debugging is off (branch watch needs the generic handler). See .cpp.
-  template <bool chain>
   static s32 InterpretBcx(PowerPC::PowerPCState& ppc_state, const void* payload);
   static s32 InterpretBcx(std::ostream& stream, const void* payload);
   // iCube 2026-09-17: same treatment for the other two block terminals seen in call-heavy titles
   // (Wind Waker: bclr returns + bx calls ≈ 3 % of the CPU thread through the generic handlers).
-  template <bool chain>
   static s32 InterpretBx(PowerPC::PowerPCState& ppc_state, const void* payload);
   static s32 InterpretBx(std::ostream& stream, const void* payload);
-  template <bool chain>
   static s32 InterpretBclr(PowerPC::PowerPCState& ppc_state, const void* payload);
   static s32 InterpretBclr(std::ostream& stream, const void* payload);
-  template <bool chain>
   static s32 InterpretBcctr(PowerPC::PowerPCState& ppc_state, const void* payload);
   static s32 InterpretBcctr(std::ostream& stream, const void* payload);
   // iCube: dead-FPRF elimination VALIDATE harness (MAIN_CIR_DEAD_FPRF_ELIM_VALIDATE). Double-runs the

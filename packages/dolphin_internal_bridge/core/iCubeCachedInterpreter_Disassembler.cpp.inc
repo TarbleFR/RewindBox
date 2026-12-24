@@ -191,13 +191,14 @@ std::size_t CachedInterpreter::Disassemble(const JitBlock& block, std::ostream& 
       if (callback != nullptr && !known)
         sorted_lookup.emplace_back(callback, disassemble);
     };
+    add(AnyCallback{ChainBreak}, static_cast<ErasedDisassemble>(ChainBreakDisasm));
     for (u32 kind = 0; kind < CI_MEM_KIND_COUNT; ++kind)
     {
-      for (u32 form = 0; form < 8; ++form)
+      for (u32 form = 0; form < 4; ++form)
       {
         const auto pick = [&](bool checked) {
           return GetLoadStoreFastCallback(static_cast<CIMemKind>(kind), (form & 1) != 0,
-                                          (form & 2) != 0, (form & 4) != 0, checked);
+                                          (form & 2) != 0, checked);
         };
         add(pick(false), static_cast<ErasedDisassemble>(CachedInterpreter::LoadStoreFast));
         add(pick(true), static_cast<ErasedDisassemble>(CachedInterpreter::LoadStoreFastChecked));
@@ -211,23 +212,17 @@ std::size_t CachedInterpreter::Disassemble(const JitBlock& block, std::ostream& 
       add(frame_op, static_cast<ErasedDisassemble>(StackFrameOpDisasm));
     for (const AnyCallback quad_mem : GetQuadMemCallbacks())
       add(quad_mem, static_cast<ErasedDisassemble>(QuadMemDisasm));
-    add(AnyCallback{QuadAddImm<false>}, static_cast<ErasedDisassemble>(QuadAddImmDisasm));
-    add(AnyCallback{QuadAddImm<true>}, static_cast<ErasedDisassemble>(QuadAddImmDisasm));
-    add(AnyCallback{FctiwzStfdLwz<false>}, static_cast<ErasedDisassemble>(FctiwzStfdLwzDisasm));
-    add(AnyCallback{FctiwzStfdLwz<true>}, static_cast<ErasedDisassemble>(FctiwzStfdLwzDisasm));
+    add(AnyCallback{QuadAddImm}, static_cast<ErasedDisassemble>(QuadAddImmDisasm));
+    add(AnyCallback{FctiwzStfdLwz}, static_cast<ErasedDisassemble>(FctiwzStfdLwzDisasm));
     for (int form = 0; form < 3 * 2 * 2 * 4; ++form)
     {
       add(GetLinkBlockCallback(form % 3, (form / 3) % 2 != 0, (form / 6) % 2 != 0, form / 12),
           static_cast<ErasedDisassemble>(CachedInterpreter::LinkBlock));
     }
-    add(AnyCallback{InterpretBcx<false>}, static_cast<ErasedDisassemble>(InterpretBcx));
-    add(AnyCallback{InterpretBcx<true>}, static_cast<ErasedDisassemble>(InterpretBcx));
-    add(AnyCallback{InterpretBx<false>}, static_cast<ErasedDisassemble>(InterpretBx));
-    add(AnyCallback{InterpretBx<true>}, static_cast<ErasedDisassemble>(InterpretBx));
-    add(AnyCallback{InterpretBclr<false>}, static_cast<ErasedDisassemble>(InterpretBclr));
-    add(AnyCallback{InterpretBclr<true>}, static_cast<ErasedDisassemble>(InterpretBclr));
-    add(AnyCallback{InterpretBcctr<false>}, static_cast<ErasedDisassemble>(InterpretBcctr));
-    add(AnyCallback{InterpretBcctr<true>}, static_cast<ErasedDisassemble>(InterpretBcctr));
+    add(AnyCallback{InterpretBcx}, static_cast<ErasedDisassemble>(InterpretBcx));
+    add(AnyCallback{InterpretBx}, static_cast<ErasedDisassemble>(InterpretBx));
+    add(AnyCallback{InterpretBclr}, static_cast<ErasedDisassemble>(InterpretBclr));
+    add(AnyCallback{InterpretBcctr}, static_cast<ErasedDisassemble>(InterpretBcctr));
     const ErasedDisassemble check_fpu = +[](std::ostream& stream, const void* payload) -> s32 {
       return CheckFPU(stream, *static_cast<const CheckHaltOperands*>(payload));
     };
@@ -238,26 +233,22 @@ std::size_t CachedInterpreter::Disassemble(const JitBlock& block, std::ostream& 
       return ExecuteFusedPsqSeq<false>(stream,
                                        *static_cast<const ExecuteFusedPsqSeqOperands*>(payload));
     };
-    add(AnyCallback{CheckFPUChained<false>}, check_fpu);
-    add(AnyCallback{CheckFPUChained<true>}, check_fpu);
+    add(AnyCallback{CheckFPUChained}, check_fpu);
     add(AnyCallback{EndBlockChained}, end_block);
-    add(AnyCallback{ExecuteFusedPsqSeqChained<false>}, psq_seq);
-    add(AnyCallback{ExecuteFusedPsqSeqChained<true>}, psq_seq);
+    add(AnyCallback{ExecuteFusedPsqSeqChained}, psq_seq);
     const ErasedDisassemble gp_copy = +[](std::ostream& stream, const void* payload) -> s32 {
       return ExecuteFusedGpCopy<false>(stream,
                                        *static_cast<const ExecuteFusedGpCopyOperands*>(payload));
     };
-    add(AnyCallback{ExecuteFusedGpCopyChained<false>}, gp_copy);
-    add(AnyCallback{ExecuteFusedGpCopyChained<true>}, gp_copy);
-    for (u32 form = 0; form < 64; ++form)
+    add(AnyCallback{ExecuteFusedGpCopyChained}, gp_copy);
+    for (u32 form = 0; form < 32; ++form)
     {
-      add(GetBranchCondCallback(form & 3, (form & 4) != 0, (form & 8) != 0, (form & 16) != 0,
-                                (form & 32) != 0),
+      add(GetBranchCondCallback(form & 3, (form & 4) != 0, (form & 8) != 0, (form & 16) != 0),
           static_cast<ErasedDisassemble>(BranchCond));
     }
-    for (u32 form = 0; form < 64; ++form)
+    for (u32 form = 0; form < 32; ++form)
     {
-      add(GetCmpBranchCallback(form & 3, (form >> 2) & 3, (form & 16) != 0, (form & 32) != 0),
+      add(GetCmpBranchCallback(form & 3, (form >> 2) & 3, (form & 16) != 0),
           static_cast<ErasedDisassemble>(CmpBranch));
     }
     for (const AnyCallback cb : GetBranchCondLinkCallbacks())
@@ -270,13 +261,9 @@ std::size_t CachedInterpreter::Disassemble(const JitBlock& block, std::ostream& 
     for (const AnyCallback cb : GetOpBlrLinkCallbacks())
       add(cb, static_cast<ErasedDisassemble>(OpBlrLinkDisasm));
     add(AnyCallback{MtmsrLink}, static_cast<ErasedDisassemble>(MtmsrLink));
-    add(AnyCallback{BlMidPushRas<false>}, static_cast<ErasedDisassemble>(BlMidPushRasDisasm));
-    add(AnyCallback{BlMidPushRas<true>}, static_cast<ErasedDisassemble>(BlMidPushRasDisasm));
-    add(AnyCallback{ContinueIfNpc<false>}, static_cast<ErasedDisassemble>(ContinueIfNpc));
-    add(AnyCallback{ContinueIfNpc<true>}, static_cast<ErasedDisassemble>(ContinueIfNpc));
-    add(AnyCallback{InterpretChained<false>},
-        static_cast<ErasedDisassemble>(CachedInterpreter::InterpretChained));
-    add(AnyCallback{InterpretChained<true>},
+    add(AnyCallback{BlMidPushRas}, static_cast<ErasedDisassemble>(BlMidPushRasDisasm));
+    add(AnyCallback{ContinueIfNpc}, static_cast<ErasedDisassemble>(ContinueIfNpc));
+    add(AnyCallback{InterpretChained},
         static_cast<ErasedDisassemble>(CachedInterpreter::InterpretChained));
     for (const AnyCallback direct : GetInterpretDirectCallbacks())
       add(direct, static_cast<ErasedDisassemble>(CachedInterpreter::InterpretDirectDisasm));

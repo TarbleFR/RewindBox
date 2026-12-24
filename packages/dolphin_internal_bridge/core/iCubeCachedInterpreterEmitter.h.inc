@@ -97,19 +97,16 @@ public:
     Write(AnyCallbackCast(callback), &operands, size);
   }
 
-  // iCube / RewindBox CIR+: record chaining. Chain-capable records (~99.5% of the tape) store raw
-  // untagged function pointers (bit 0 == 0) so CI_CHAIN_EXIT tail-calls directly without a
-  // serial `sub x16, x16, #1` on every instruction. Rare non-chain records (Write / PoisonMemory)
-  // carry NONCHAIN_TAG (bit 0 == 1), tested by ExecuteOneBlock and dynamic block links.
+  // iCube / RewindBox CIR+: record chaining. Every chain-capable handler unconditionally tail-calls
+  // the next tape slot (eliminating ~800 dead <false> unchained handler duplicates to keep the hot
+  // handler set inside Apple A18 Pro's 192 KiB L1I cache). Whenever a non-terminal chainable record
+  // is followed by a NONCHAIN_TAG record (Write), block end (FlushChainBreak), or chaining-off mode,
+  // the emitter inserts an 8-byte ChainBreak sentinel that returns to ExecuteOneBlock.
   static constexpr std::uintptr_t NONCHAIN_TAG = 1;
-  void WriteChainable(AnyCallback unchained, const void* operands, std::size_t size,
-                      std::size_t patch_offset, u64 patch_value, std::size_t patch_size);
-  void WriteChainable(AnyCallback unchained, AnyCallback chained, const void* operands,
-                      std::size_t size)
-  {
-    WriteChainable(unchained, operands, size, 0, reinterpret_cast<std::uintptr_t>(chained),
-                   sizeof(AnyCallback));
-  }
+  void SetChainBreakCallback(AnyCallback cb) { m_chain_break_cb = cb; }
+  void WriteChainable(AnyCallback chained, const void* operands, std::size_t size,
+                      bool is_terminal = false);
+  void FlushChainBreak();
   void SetChainingEnabled(bool enabled) { m_chaining_enabled = enabled; }
   // Forget the previous record, e.g. at the start of a block.
   void ResetChain() { m_chain_prev_end = nullptr; }
@@ -157,12 +154,11 @@ private:
   // Must be cleared with SetCodePtr() afterwards.
   bool m_write_failed = false;
 
-  // iCube: the last chain-capable record written, and how to make it continue into a successor.
+  // RewindBox CIR+: end address of the last non-terminal chainable record and the 8-byte
+  // ChainBreak sentinel emitted before any NONCHAIN_TAG transition or block end.
   bool m_chaining_enabled = false;
   u8* m_chain_prev_end = nullptr;
-  u8* m_chain_patch_addr = nullptr;
-  u64 m_chain_patch_value = 0;
-  std::size_t m_chain_patch_size = 0;
+  AnyCallback m_chain_break_cb = nullptr;
 };
 
 class CachedInterpreterCodeBlock : public Common::CodeBlock<CachedInterpreterEmitter, false>

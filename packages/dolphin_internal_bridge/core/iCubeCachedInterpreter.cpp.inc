@@ -244,20 +244,13 @@ static bool s_link_instrumented = false;
 // The one Interpreter of this System, for cold paths that have no record field to carry it.
 static Interpreter* s_interpreter = nullptr;
 
-#define CI_CHAIN_EXIT(CHAIN, PAYLOAD, PAYLOAD_SIZE)                                                \
+#define CI_CHAIN_EXIT(PAYLOAD, PAYLOAD_SIZE)                                                       \
   do                                                                                               \
   {                                                                                                \
     const u8* const ci_next = static_cast<const u8*>(PAYLOAD) + (PAYLOAD_SIZE);                    \
-    if constexpr (CHAIN)                                                                           \
-    {                                                                                              \
-      AnyCallback ci_fn;                                                                           \
-      std::memcpy(&ci_fn, ci_next, sizeof(ci_fn));                                                 \
-      CI_MUSTTAIL return ci_fn(ppc_state, ci_next + sizeof(AnyCallback));                          \
-    }                                                                                              \
-    else                                                                                           \
-    {                                                                                              \
-      return static_cast<s32>(ci_next - s_chain_base);                                             \
-    }                                                                                              \
+    AnyCallback ci_fn;                                                                             \
+    std::memcpy(&ci_fn, ci_next, sizeof(ci_fn));                                                   \
+    CI_MUSTTAIL return ci_fn(ppc_state, ci_next + sizeof(AnyCallback));                            \
   } while (false)
 
 namespace
@@ -2356,6 +2349,7 @@ bool CachedInterpreter::Init()
   s_gp_copy_fusion = Config::Get(Config::MAIN_CIR_GP_COPY_FUSION);
   s_chain_links = Config::Get(Config::MAIN_CIR_RECORD_CHAINING);
   SetChainingEnabled(s_chain_links);
+  SetChainBreakCallback(AnyCallback{ChainBreak});
   s_specialized_ops = Config::Get(Config::MAIN_CIR_SPECIALIZED_OPS);
   s_specialized_ops_validate = Config::Get(Config::MAIN_CIR_SPECIALIZED_OPS_VALIDATE);
   // iCube: FP load/store specialization (default OFF; independent A/B toggle). Read once at codegen time.
@@ -3208,6 +3202,17 @@ s32 CachedInterpreter::LinkBlock(std::ostream& stream, const void* payload)
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
+s32 CachedInterpreter::ChainBreak(PowerPC::PowerPCState& ppc_state, const void* payload)
+{
+  return static_cast<s32>(static_cast<const u8*>(payload) - s_chain_base);
+}
+
+s32 CachedInterpreter::ChainBreakDisasm(std::ostream& stream, const void* payload)
+{
+  stream << "ChainBreak()\n";
+  return sizeof(AnyCallback);
+}
+
 void CachedInterpreter::PatchLinkBlockRel(u8* exit_ptrs, s32 rel)
 {
   auto* operands = reinterpret_cast<LinkBlockOperands*>(exit_ptrs + sizeof(AnyCallback));
@@ -3233,7 +3238,6 @@ void CachedInterpreter::PatchLinkBlockRel(u8* exit_ptrs, s32 rel)
 // indirect call. Same math as Interpreter::bcx (CTR decrement per BO, counter/condition tests, LK,
 // AA/relative target) with the branch-watch hooks omitted — only emitted when debugging is off, so
 // branch watch can never be recording. Payload and return are identical to Interpret<true>.
-template <bool chain>
 s32 CachedInterpreter::InterpretBcx(PowerPC::PowerPCState& ppc_state, const void* payload)
 {
   const auto& operands = *static_cast<const InterpretOperands*>(payload);
@@ -3257,7 +3261,7 @@ s32 CachedInterpreter::InterpretBcx(PowerPC::PowerPCState& ppc_state, const void
       destination_addr += ppc_state.pc;
     ppc_state.npc = destination_addr;
   }
-  CI_CHAIN_EXIT(chain, payload, sizeof(InterpretOperands));
+  CI_CHAIN_EXIT(payload, sizeof(InterpretOperands));
 }
 
 s32 CachedInterpreter::InterpretBcx(std::ostream& stream, const void* payload)
@@ -3270,7 +3274,6 @@ s32 CachedInterpreter::InterpretBcx(std::ostream& stream, const void* payload)
 
 // iCube 2026-09-17: unconditional branch terminal (bx). Same as Interpreter::bx minus branch watch;
 // Interpreter::m_end_block is the plain interpreter's loop flag and is never read by this tier.
-template <bool chain>
 s32 CachedInterpreter::InterpretBx(PowerPC::PowerPCState& ppc_state, const void* payload)
 {
   const auto& operands = *static_cast<const InterpretOperands*>(payload);
@@ -3284,7 +3287,7 @@ s32 CachedInterpreter::InterpretBx(PowerPC::PowerPCState& ppc_state, const void*
   if (!inst.AA)
     destination_addr += ppc_state.pc;
   ppc_state.npc = destination_addr;
-  CI_CHAIN_EXIT(chain, payload, sizeof(InterpretOperands));
+  CI_CHAIN_EXIT(payload, sizeof(InterpretOperands));
 }
 
 s32 CachedInterpreter::InterpretBx(std::ostream& stream, const void* payload)
@@ -3297,7 +3300,6 @@ s32 CachedInterpreter::InterpretBx(std::ostream& stream, const void* payload)
 
 // iCube 2026-09-17: branch-to-link-register terminal (bclr/bclrl). Same as Interpreter::bclrx minus
 // branch watch: XL-form BO_2/BI_2/LK_3 fields, CTR decrement per BO, counter/condition tests.
-template <bool chain>
 s32 CachedInterpreter::InterpretBclr(PowerPC::PowerPCState& ppc_state, const void* payload)
 {
   const auto& operands = *static_cast<const InterpretOperands*>(payload);
@@ -3316,14 +3318,13 @@ s32 CachedInterpreter::InterpretBclr(PowerPC::PowerPCState& ppc_state, const voi
     if (inst.LK_3)
       LR(ppc_state) = ppc_state.pc + 4;
   }
-  CI_CHAIN_EXIT(chain, payload, sizeof(InterpretOperands));
+  CI_CHAIN_EXIT(payload, sizeof(InterpretOperands));
 }
 
 // iCube 2026-09-17: bcctr terminal (bctr/bctrl: virtual calls, switch tables). Same math as
 // Interpreter::bcctrx minus the branch-watch hooks; only emitted when debugging is off. bcctr with
 // the decrement-CTR BO form is architecturally invalid and the generic handler only asserts on it,
 // so no CTR update here either.
-template <bool chain>
 s32 CachedInterpreter::InterpretBcctr(PowerPC::PowerPCState& ppc_state, const void* payload)
 {
   const auto& operands = *static_cast<const InterpretOperands*>(payload);
@@ -3338,7 +3339,7 @@ s32 CachedInterpreter::InterpretBcctr(PowerPC::PowerPCState& ppc_state, const vo
     if (inst.LK_3)
       LR(ppc_state) = ppc_state.pc + 4;
   }
-  CI_CHAIN_EXIT(chain, payload, sizeof(InterpretOperands));
+  CI_CHAIN_EXIT(payload, sizeof(InterpretOperands));
 }
 
 s32 CachedInterpreter::InterpretBcctr(std::ostream& stream, const void* payload)
@@ -3575,14 +3576,14 @@ s32 CachedInterpreter::InterpretSpecialized(PowerPC::PowerPCState& ppc_state,
   CIR_DIRECT_COLD_PS_OPS(X)                                                                        \
   CIR_DIRECT_EXTRA_OPS(X)
 
-template <void (*Handler)(Interpreter&, UGeckoInstruction), bool chain>
+template <void (*Handler)(Interpreter&, UGeckoInstruction)>
 s32 CachedInterpreter::InterpretDirect(PowerPC::PowerPCState& ppc_state, const void* payload)
 {
   static_assert(sizeof(CompactInstOperands) == 8 &&
                 sizeof(CompactInstOperands) % alignof(AnyCallback) == 0);
   const auto& operands = *static_cast<const CompactInstOperands*>(payload);
   Handler(*s_interpreter, operands.inst);
-  CI_CHAIN_EXIT(chain, payload, sizeof(CompactInstOperands));
+  CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
 }
 
 s32 CachedInterpreter::InterpretDirectDisasm(std::ostream& stream, const void* payload)
@@ -3966,8 +3967,8 @@ inline bool CI_TryGatherPipePsqStore(PowerPC::PowerPCState& ppc_state, UGeckoIns
 
 // Everything the direct path declines. Takes only the record (so it can carry the chain on) and
 // re-derives the effective address from the instruction word; this is the cold path.
-template <CIMemKind kind, bool chain, bool checked>
-[[gnu::noinline]] s32 CachedInterpreter::LoadStoreFastCold(PowerPC::PowerPCState& ppc_state,
+template <CIMemKind kind, bool checked>
+[[gnu::cold, gnu::noinline]] s32 CachedInterpreter::LoadStoreFastCold(PowerPC::PowerPCState& ppc_state,
                                                            const void* payload)
 {
   using Record =
@@ -3983,7 +3984,7 @@ template <CIMemKind kind, bool chain, bool checked>
     const u32 ea = ppc_state.gpr[inst.RA] +
                    (indexed ? ppc_state.gpr[inst.RB] : static_cast<u32>(s32{inst.SIMM_16}));
     if (!update && CI_TryGatherPipeStore<kind>(ppc_state, inst, ea))
-      CI_CHAIN_EXIT(chain, payload, sizeof(Record));
+      CI_CHAIN_EXIT(payload, sizeof(Record));
   }
   else if constexpr (kind == CIMemKind::PSQST)
   {
@@ -3995,7 +3996,7 @@ template <CIMemKind kind, bool chain, bool checked>
     const u32 ea = ppc_state.gpr[inst.RA] +
                    (indexed ? ppc_state.gpr[inst.RB] : static_cast<u32>(s32{inst.SIMM_12}));
     if (!update && CI_TryGatherPipePsqStore(ppc_state, inst, indexed, ea))
-      CI_CHAIN_EXIT(chain, payload, sizeof(Record));
+      CI_CHAIN_EXIT(payload, sizeof(Record));
   }
   // Exact generic interpreter semantics for DSI/alignment/MMIO/non-fast-path cases.
   if constexpr (checked)
@@ -4015,13 +4016,13 @@ template <CIMemKind kind, bool chain, bool checked>
   {
     Interpreter::GetInterpreterOp(operands.inst)(*s_interpreter, operands.inst);
   }
-  CI_CHAIN_EXIT(chain, payload, sizeof(Record));
+  CI_CHAIN_EXIT(payload, sizeof(Record));
 }
 
 // RewindBox CIR+: out-of-line quantized U8/S8/U16/S16 PSQ host-RAM path so LoadStoreFast<PSQL/PSQST>
 // stays a compact leaf handler on the hot QUANTIZE_FLOAT path without spilling registers.
-template <CIMemKind kind, bool indexed, bool update, bool chain, bool checked>
-[[gnu::noinline]] s32 CachedInterpreter::LoadStoreFastPsqQuantized(PowerPC::PowerPCState& ppc_state,
+template <CIMemKind kind, bool indexed, bool update, bool checked>
+[[gnu::cold, gnu::noinline]] s32 CachedInterpreter::LoadStoreFastPsqQuantized(PowerPC::PowerPCState& ppc_state,
                                                                    const void* payload)
 {
   using Record =
@@ -4031,7 +4032,7 @@ template <CIMemKind kind, bool indexed, bool update, bool chain, bool checked>
       ppc_state.gpr[inst.RA] + (indexed ? ppc_state.gpr[inst.RB] : static_cast<u32>(s32{inst.SIMM_12}));
   u8* const page = CI_PagePtr(ppc_state, ea);
   if (page == nullptr) [[unlikely]]
-    CI_MUSTTAIL return LoadStoreFastCold<kind, chain, checked>(ppc_state, payload);
+    CI_MUSTTAIL return LoadStoreFastCold<kind, checked>(ppc_state, payload);
   const u32 offset = ea & CI_PAGE_OFFSET_MASK;
   u8* const host = page + offset;
   const bool single = (indexed ? inst.Wx : inst.W) != 0;
@@ -4042,13 +4043,13 @@ template <CIMemKind kind, bool indexed, bool update, bool chain, bool checked>
   else
     ok = CI_PsqStoreHost(ppc_state, inst.RS, ea, host, offset, single, gqr);
   if (!ok) [[unlikely]]
-    CI_MUSTTAIL return LoadStoreFastCold<kind, chain, checked>(ppc_state, payload);
+    CI_MUSTTAIL return LoadStoreFastCold<kind, checked>(ppc_state, payload);
   if constexpr (update)
     ppc_state.gpr[inst.RA] = ea;
-  CI_CHAIN_EXIT(chain, payload, sizeof(Record));
+  CI_CHAIN_EXIT(payload, sizeof(Record));
 }
 
-template <CIMemKind kind, bool indexed, bool update, bool chain, bool checked>
+template <CIMemKind kind, bool indexed, bool update, bool checked>
 s32 CachedInterpreter::LoadStoreFast(PowerPC::PowerPCState& ppc_state, const void* payload)
 {
   using Record =
@@ -4067,7 +4068,7 @@ s32 CachedInterpreter::LoadStoreFast(PowerPC::PowerPCState& ppc_state, const voi
   u8* const page = CI_PagePtr(ppc_state, ea);
   if (page == nullptr || (ea & CI_AlignMask(kind)) != 0) [[unlikely]]
   {
-    CI_MUSTTAIL return LoadStoreFastCold<kind, chain, checked>(ppc_state, payload);
+    CI_MUSTTAIL return LoadStoreFastCold<kind, checked>(ppc_state, payload);
   }
   const u32 offset = ea & CI_PAGE_OFFSET_MASK;
   u8* const host = page + offset;
@@ -4075,7 +4076,7 @@ s32 CachedInterpreter::LoadStoreFast(PowerPC::PowerPCState& ppc_state, const voi
   if constexpr (CI_IsSubWordStore(kind))
   {
     if (CI_IsWriteInhibitedPage(ppc_state, ea)) [[unlikely]]
-      CI_MUSTTAIL return LoadStoreFastCold<kind, chain, checked>(ppc_state, payload);
+      CI_MUSTTAIL return LoadStoreFastCold<kind, checked>(ppc_state, payload);
   }
 
   switch (kind)
@@ -4127,7 +4128,7 @@ s32 CachedInterpreter::LoadStoreFast(PowerPC::PowerPCState& ppc_state, const voi
   case CIMemKind::STFD:
     // The second word may sit on the next BAT page, which need not be host-contiguous.
     if (offset > PowerPC::BAT_PAGE_SIZE - sizeof(u64)) [[unlikely]]
-      CI_MUSTTAIL return LoadStoreFastCold<kind, chain, checked>(ppc_state, payload);
+      CI_MUSTTAIL return LoadStoreFastCold<kind, checked>(ppc_state, payload);
     if constexpr (kind == CIMemKind::LFD)
       ppc_state.ps[inst.FD].SetPS0(Common::swap64(CI_ReadHost<u64>(host)));
     else
@@ -4140,7 +4141,7 @@ s32 CachedInterpreter::LoadStoreFast(PowerPC::PowerPCState& ppc_state, const voi
     const u32 first = inst.RD;
     const u32 bytes = (32 - first) * sizeof(u32);
     if (offset + bytes > PowerPC::BAT_PAGE_SIZE || ppc_state.msr.LE) [[unlikely]]
-      CI_MUSTTAIL return LoadStoreFastCold<kind, chain, checked>(ppc_state, payload);
+      CI_MUSTTAIL return LoadStoreFastCold<kind, checked>(ppc_state, payload);
     u8* p = host;
     for (u32 r = first; r < 32; ++r, p += sizeof(u32))
     {
@@ -4159,14 +4160,14 @@ s32 CachedInterpreter::LoadStoreFast(PowerPC::PowerPCState& ppc_state, const voi
     const EQuantizeType type =
         (kind == CIMemKind::PSQL) ? gqr.ld_type.Value() : gqr.st_type.Value();
     if (HID2(ppc_state).LSQE == 0 || ppc_state.msr.LE) [[unlikely]]
-      CI_MUSTTAIL return LoadStoreFastCold<kind, chain, checked>(ppc_state, payload);
+      CI_MUSTTAIL return LoadStoreFastCold<kind, checked>(ppc_state, payload);
     if (type != QUANTIZE_FLOAT) [[unlikely]]
-      CI_MUSTTAIL return LoadStoreFastPsqQuantized<kind, indexed, update, chain, checked>(ppc_state,
+      CI_MUSTTAIL return LoadStoreFastPsqQuantized<kind, indexed, update, checked>(ppc_state,
                                                                                           payload);
     if ((ea & 3u) != 0 || (!single && offset > PowerPC::BAT_PAGE_SIZE - 2 * sizeof(u32)))
         [[unlikely]]
     {
-      CI_MUSTTAIL return LoadStoreFastCold<kind, chain, checked>(ppc_state, payload);
+      CI_MUSTTAIL return LoadStoreFastCold<kind, checked>(ppc_state, payload);
     }
     if constexpr (kind == CIMemKind::PSQL)
     {
@@ -4188,7 +4189,7 @@ s32 CachedInterpreter::LoadStoreFast(PowerPC::PowerPCState& ppc_state, const voi
     if (!HID0(ppc_state).DCE ||
         (s_low_dcbz_hack && ea >= 0x80000000 && ea < 0x80008000)) [[unlikely]]
     {
-      CI_MUSTTAIL return LoadStoreFastCold<kind, chain, checked>(ppc_state, payload);
+      CI_MUSTTAIL return LoadStoreFastCold<kind, checked>(ppc_state, payload);
     }
     std::memset(page + (offset & ~u32{31}), 0, 32);
     break;
@@ -4196,7 +4197,7 @@ s32 CachedInterpreter::LoadStoreFast(PowerPC::PowerPCState& ppc_state, const voi
 
   if constexpr (update)
     ppc_state.gpr[inst.RA] = ea;
-  CI_CHAIN_EXIT(chain, payload, sizeof(Record));
+  CI_CHAIN_EXIT(payload, sizeof(Record));
 }
 
 s32 CachedInterpreter::LoadStoreFast(std::ostream& stream, const void* payload)
@@ -4235,14 +4236,14 @@ s32 CachedInterpreter::LoadStoreFastChecked(std::ostream& stream, const void* pa
     }                                                                                              \
     else                                                                                           \
     {                                                                                              \
-      CI_CHAIN_EXIT(chain, payload, sizeof(OPERANDS));                                             \
+      CI_CHAIN_EXIT(payload, sizeof(OPERANDS));                                             \
     }                                                                                              \
   } while (false)
 
 // iCube: specialized conditional branch. See the declaration. State written is exactly what
 // InterpretBcx / InterpretBclr write for the same instruction (pc, npc, CTR); LK forms and the
 // CTR-and-condition forms stay on those handlers.
-template <u32 cr_bit, bool dec_ctr, bool to_lr, bool mid_block, bool chain>
+template <u32 cr_bit, bool dec_ctr, bool to_lr, bool mid_block>
 s32 CachedInterpreter::BranchCond(PowerPC::PowerPCState& ppc_state, const void* payload)
 {
   const auto& operands = *static_cast<const CondBranchOperands*>(payload);
@@ -4288,7 +4289,7 @@ s32 CachedInterpreter::BranchCond(PowerPC::PowerPCState& ppc_state, const void* 
   CI_BRANCH_SUCCESSOR(CondBranchOperands);
 }
 
-template <int cmp, u32 cr_bit, bool mid_block, bool chain>
+template <int cmp, u32 cr_bit, bool mid_block>
 s32 CachedInterpreter::CmpBranch(PowerPC::PowerPCState& ppc_state, const void* payload)
 {
   const auto& operands = *static_cast<const CmpBranchOperands*>(payload);
@@ -4344,12 +4345,10 @@ s32 CachedInterpreter::CmpBranch(std::ostream& stream, const void* payload)
 }
 
 CachedInterpreter::AnyCallback CachedInterpreter::GetCmpBranchCallback(int cmp, u32 cr_bit,
-                                                                       bool mid_block, bool chain)
+                                                                       bool mid_block)
 {
 #define CI_CB_FORM(CMP, BIT)                                                                       \
-  (mid_block ? AnyCallback{CmpBranch<CMP, BIT, true, false>} :                                     \
-   chain     ? AnyCallback{CmpBranch<CMP, BIT, false, true>} :                                     \
-               AnyCallback{CmpBranch<CMP, BIT, false, false>})
+  (mid_block ? AnyCallback{CmpBranch<CMP, BIT, true>} : AnyCallback{CmpBranch<CMP, BIT, false>})
 #define CI_CB_BITS(CMP)                                                                            \
   switch (cr_bit & 3)                                                                              \
   {                                                                                                \
@@ -4386,13 +4385,11 @@ s32 CachedInterpreter::BranchCond(std::ostream& stream, const void* payload)
 }
 
 CachedInterpreter::AnyCallback CachedInterpreter::GetBranchCondCallback(u32 cr_bit, bool dec_ctr,
-                                                                        bool to_lr, bool mid_block,
-                                                                        bool chain)
+                                                                        bool to_lr, bool mid_block)
 {
 #define CI_BC_FORM(BIT, CTRF, LRF)                                                                 \
-  (mid_block ? AnyCallback{BranchCond<BIT, CTRF, LRF, true, false>} :                             \
-   chain     ? AnyCallback{BranchCond<BIT, CTRF, LRF, false, true>} :                             \
-               AnyCallback{BranchCond<BIT, CTRF, LRF, false, false>})
+  (mid_block ? AnyCallback{BranchCond<BIT, CTRF, LRF, true>} :                                     \
+               AnyCallback{BranchCond<BIT, CTRF, LRF, false>})
 #define CI_BC_TARGET(BIT, CTRF) (to_lr ? CI_BC_FORM(BIT, CTRF, true) : CI_BC_FORM(BIT, CTRF, false))
   if (dec_ctr)
     return CI_BC_TARGET(0, true);
@@ -4415,7 +4412,7 @@ CachedInterpreter::AnyCallback CachedInterpreter::GetBranchCondCallback(u32 cr_b
 // LinkBlockOperands sits at offset 0 of every folded payload, the 2-way global target cache and
 // s_dyn_fill_slot protocol work identically to LinkBlock while keeping every hot branch-link
 // handler a zero-frame ARM64 leaf function.
-[[gnu::noinline]] s32 CachedInterpreter::LinkBlockDynMiss(PowerPC::PowerPCState& ppc_state,
+[[gnu::cold, gnu::noinline]] s32 CachedInterpreter::LinkBlockDynMiss(PowerPC::PowerPCState& ppc_state,
                                                           const void* payload)
 {
   const auto& link = *static_cast<const LinkBlockOperands*>(payload);
@@ -4782,7 +4779,6 @@ std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetAddiCmpBranchL
   };
 }
 
-template <bool chain>
 s32 CachedInterpreter::BlMidPushRas(PowerPC::PowerPCState& ppc_state, const void* payload)
 {
   static_assert(sizeof(LinkBlockOperands) % alignof(AnyCallback) == 0);
@@ -4809,7 +4805,7 @@ s32 CachedInterpreter::BlMidPushRas(PowerPC::PowerPCState& ppc_state, const void
     ras.payload = nullptr;
     ras.fill_slot = &ops.ret;
   }
-  CI_CHAIN_EXIT(chain, payload, sizeof(BlMidPushRasOperands));
+  CI_CHAIN_EXIT(payload, sizeof(BlMidPushRasOperands));
 }
 
 s32 CachedInterpreter::BlMidPushRasDisasm(std::ostream& stream, const void* payload)
@@ -4819,26 +4815,24 @@ s32 CachedInterpreter::BlMidPushRasDisasm(std::ostream& stream, const void* payl
   return sizeof(AnyCallback) + sizeof(BlMidPushRasOperands);
 }
 
-template <bool chain>
-[[gnu::noinline]] s32 CachedInterpreter::MfmsrCold(PowerPC::PowerPCState& ppc_state,
+[[gnu::cold, gnu::noinline]] s32 CachedInterpreter::MfmsrCold(PowerPC::PowerPCState& ppc_state,
                                                    const void* payload)
 {
   const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
   Interpreter::mfmsr(*s_interpreter, inst);
-  CI_CHAIN_EXIT(chain, payload, sizeof(CompactInstOperands));
+  CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
 }
 
-template <bool chain>
 s32 CachedInterpreter::MfmsrFast(PowerPC::PowerPCState& ppc_state, const void* payload)
 {
   const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
   if (ppc_state.msr.PR) [[unlikely]]
-    CI_MUSTTAIL return MfmsrCold<chain>(ppc_state, payload);
+    CI_MUSTTAIL return MfmsrCold(ppc_state, payload);
   ppc_state.gpr[inst.RD] = ppc_state.msr.Hex;
-  CI_CHAIN_EXIT(chain, payload, sizeof(CompactInstOperands));
+  CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
 }
 
-[[gnu::noinline]] s32 CachedInterpreter::MtmsrCold(PowerPC::PowerPCState& ppc_state,
+[[gnu::cold, gnu::noinline]] s32 CachedInterpreter::MtmsrCold(PowerPC::PowerPCState& ppc_state,
                                                    const void* payload)
 {
   const auto& operands = *static_cast<const MtmsrLinkOperands*>(payload);
@@ -4882,7 +4876,6 @@ s32 CachedInterpreter::MtmsrLink(std::ostream& stream, const void* payload)
 // iCube: long blocks. See the declaration. The continue target is chosen at run time, so like
 // LinkBlock it tests the target's tag itself instead of relying on an emit-time patch; the fall-in
 // path (the block ends here) is the ordinary chain exit into the exit records.
-template <bool chain>
 s32 CachedInterpreter::ContinueIfNpc(PowerPC::PowerPCState& ppc_state, const void* payload)
 {
   const auto& operands = *static_cast<const ContinueIfNpcOperands*>(payload);
@@ -4899,7 +4892,7 @@ s32 CachedInterpreter::ContinueIfNpc(PowerPC::PowerPCState& ppc_state, const voi
     }
     return static_cast<s32>(target - s_chain_base);
   }
-  CI_CHAIN_EXIT(chain, payload, sizeof(ContinueIfNpcOperands));
+  CI_CHAIN_EXIT(payload, sizeof(ContinueIfNpcOperands));
 }
 
 s32 CachedInterpreter::ContinueIfNpc(std::ostream& stream, const void* payload)
@@ -4912,12 +4905,11 @@ s32 CachedInterpreter::ContinueIfNpc(std::ostream& stream, const void* payload)
 
 // iCube: chain-capable CheckFPU (first FP instruction of a block) and non-profiled EndBlock, so an FP
 // block is one chain and a terminal can fall into its EndBlock without the executor.
-template <bool chain>
 s32 CachedInterpreter::CheckFPUChained(PowerPC::PowerPCState& ppc_state, const void* payload)
 {
   if (CheckFPU(ppc_state, *static_cast<const CheckHaltOperands*>(payload)) == 0) [[unlikely]]
     return 0;
-  CI_CHAIN_EXIT(chain, payload, sizeof(CheckHaltOperands));
+  CI_CHAIN_EXIT(payload, sizeof(CheckHaltOperands));
 }
 
 s32 CachedInterpreter::EndBlockChained(PowerPC::PowerPCState& ppc_state, const void* payload)
@@ -4925,41 +4917,36 @@ s32 CachedInterpreter::EndBlockChained(PowerPC::PowerPCState& ppc_state, const v
   return EndBlock<false>(ppc_state, *static_cast<const EndBlockOperands<false>*>(payload));
 }
 
-template <bool chain>
 s32 CachedInterpreter::ExecuteFusedPsqSeqChained(PowerPC::PowerPCState& ppc_state,
                                                  const void* payload)
 {
   ExecuteFusedPsqSeq<false>(ppc_state, *static_cast<const ExecuteFusedPsqSeqOperands*>(payload));
-  CI_CHAIN_EXIT(chain, payload, sizeof(ExecuteFusedPsqSeqOperands));
+  CI_CHAIN_EXIT(payload, sizeof(ExecuteFusedPsqSeqOperands));
 }
 
-template <bool chain>
 s32 CachedInterpreter::ExecuteFusedGpCopyChained(PowerPC::PowerPCState& ppc_state,
                                                  const void* payload)
 {
   ExecuteFusedGpCopy<false>(ppc_state, *static_cast<const ExecuteFusedGpCopyOperands*>(payload));
-  CI_CHAIN_EXIT(chain, payload, sizeof(ExecuteFusedGpCopyOperands));
+  CI_CHAIN_EXIT(payload, sizeof(ExecuteFusedGpCopyOperands));
 }
 
 // iCube: chain-capable form of the generic non-terminal record (Interpret<false>).
-template <bool chain>
 s32 CachedInterpreter::InterpretChained(PowerPC::PowerPCState& ppc_state, const void* payload)
 {
   const auto& operands = *static_cast<const InterpretOperands*>(payload);
   operands.func(operands.interpreter, operands.inst);
-  CI_CHAIN_EXIT(chain, payload, sizeof(InterpretOperands));
+  CI_CHAIN_EXIT(payload, sizeof(InterpretOperands));
 }
 
 
 CachedInterpreter::AnyCallback CachedInterpreter::GetLoadStoreFastCallback(CIMemKind kind,
                                                                            bool indexed, bool update,
-                                                                           bool chain, bool checked)
+                                                                           bool checked)
 {
 #define CI_LS_PICK(K, X, U)                                                                        \
-  return checked ? (chain ? AnyCallback{LoadStoreFast<CIMemKind::K, X, U, true, true>} :           \
-                            AnyCallback{LoadStoreFast<CIMemKind::K, X, U, false, true>}) :         \
-                   (chain ? AnyCallback{LoadStoreFast<CIMemKind::K, X, U, true, false>} :          \
-                            AnyCallback{LoadStoreFast<CIMemKind::K, X, U, false, false>})
+  return checked ? AnyCallback{LoadStoreFast<CIMemKind::K, X, U, true>} :                          \
+                   AnyCallback{LoadStoreFast<CIMemKind::K, X, U, false>}
 #define CI_LS_FORMS(K)                                                                             \
   case CIMemKind::K:                                                                               \
     if (indexed)                                                                                   \
@@ -5087,7 +5074,7 @@ inline bool CI_MicroMemAccess(PowerPC::PowerPCState& ppc_state, const MicroOpPay
 // right here with the inlined fast write; everything else runs the generic interpreter handler, which
 // is always correct. Out of line on purpose: this is where the calls live.
 template <CIMemKind kind, bool indexed, bool update>
-[[gnu::noinline]] void CI_SlowMem(PowerPC::PowerPCState& ppc_state, const MicroOpPayload& m)
+[[gnu::cold, gnu::noinline]] void CI_SlowMem(PowerPC::PowerPCState& ppc_state, const MicroOpPayload& m)
 {
   if constexpr (!update &&
                 (kind == CIMemKind::STW || kind == CIMemKind::STH || kind == CIMemKind::STB))
@@ -5172,35 +5159,31 @@ static inline void CI_SetPCForMicroOps(PowerPC::PowerPCState& ppc_state, u32 pc)
 // x0-x2 for the whole run and no handler has a prologue. Each handler reproduces its interpreter op's
 // GPR/CR0/XER side effects byte-exactly (see the CI_* helpers). A nested struct so the handlers can
 // name CachedInterpreter's private record types.
-#define CI_MICRO_NEXT() CI_CHAIN_EXIT(chain, payload, sizeof(MicroOpPayload))
+#define CI_MICRO_NEXT() CI_CHAIN_EXIT(payload, sizeof(MicroOpPayload))
 #define CI_MICRO_MEM(NAME, KIND, INDEXED, UPDATE)                                                  \
-  template <bool chain>                                                                            \
   static s32 NAME(PowerPC::PowerPCState& ppc_state, const void* payload)                           \
   {                                                                                                \
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);                        \
     if (!CI_MicroMemAccess<CIMemKind::KIND, INDEXED, UPDATE>(ppc_state, m)) [[unlikely]]           \
-      CI_MUSTTAIL return MemSlow<CIMemKind::KIND, INDEXED, UPDATE, chain>(ppc_state, payload);     \
+      CI_MUSTTAIL return MemSlow<CIMemKind::KIND, INDEXED, UPDATE>(ppc_state, payload);            \
     CI_MICRO_NEXT();                                                                               \
   }
 
 struct CachedInterpreter::MicroOpHandlers
 {
-  // [chain][MicroOpCode]; defined below in enum order. The emitter writes table[0][op] and lets
-  // WriteChainable patch in table[1][op] when the next record is chain-capable.
-  static const AnyCallback table[2][static_cast<size_t>(MicroOpCode::COUNT)];
+  // [MicroOpCode]; defined below in enum order (always-chained; ChainBreak exits when needed).
+  static const AnyCallback table[static_cast<size_t>(MicroOpCode::COUNT)];
 
   static inline void CONST32_body(PowerPC::PowerPCState& ppc_state, const MicroOpPayload& m)
   {
     ppc_state.gpr[m.rd] = m.imm;
   }
-  template <bool chain>
   static s32 CONST32(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     CONST32_body(ppc_state, *static_cast<const MicroOpPayload*>(payload));
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 CMP_S_RR(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5210,7 +5193,6 @@ struct CachedInterpreter::MicroOpHandlers
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 CMPL_U_RR(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5220,7 +5202,6 @@ struct CachedInterpreter::MicroOpHandlers
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 CMP_S_IMM(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5230,7 +5211,6 @@ struct CachedInterpreter::MicroOpHandlers
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 CMPL_U_IMM(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5240,7 +5220,6 @@ struct CachedInterpreter::MicroOpHandlers
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 CONST32_ADDRA(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5252,7 +5231,6 @@ struct CachedInterpreter::MicroOpHandlers
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 ADDI(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5262,7 +5240,6 @@ struct CachedInterpreter::MicroOpHandlers
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 ADDIS(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5278,14 +5255,12 @@ struct CachedInterpreter::MicroOpHandlers
     const u32 ui = m.imm & 0xFFFFu;
     ppc_state.gpr[m.rd] = rs_val | ui;
   }
-  template <bool chain>
   static s32 ORI(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     ORI_body(ppc_state, *static_cast<const MicroOpPayload*>(payload));
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 ORIS(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5295,7 +5270,6 @@ struct CachedInterpreter::MicroOpHandlers
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 XORI(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5305,7 +5279,6 @@ struct CachedInterpreter::MicroOpHandlers
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 XORIS(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5322,14 +5295,12 @@ struct CachedInterpreter::MicroOpHandlers
     ppc_state.gpr[m.rd] = rs_val & ui;
     CI_UpdateCR0(ppc_state, ppc_state.gpr[m.rd]);
   }
-  template <bool chain>
   static s32 ANDI(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     ANDI_body(ppc_state, *static_cast<const MicroOpPayload*>(payload));
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 ANDIS(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5348,7 +5319,6 @@ struct CachedInterpreter::MicroOpHandlers
     if (m.rc) [[unlikely]]
       CI_UpdateCR0(ppc_state, result);
   }
-  template <bool chain>
   static s32 RLWINM_IMM(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     RLWINM_IMM_body(ppc_state, *static_cast<const MicroOpPayload*>(payload));
@@ -5363,7 +5333,6 @@ struct CachedInterpreter::MicroOpHandlers
     if (m.rc) [[unlikely]]
       CI_UpdateCR0(ppc_state, ppc_state.gpr[m.rd]);
   }
-  template <bool chain>
   static s32 AND_RR(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     AND_RR_body(ppc_state, *static_cast<const MicroOpPayload*>(payload));
@@ -5378,14 +5347,12 @@ struct CachedInterpreter::MicroOpHandlers
     if (m.rc) [[unlikely]]
       CI_UpdateCR0(ppc_state, ppc_state.gpr[m.rd]);
   }
-  template <bool chain>
   static s32 OR_RR(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     OR_RR_body(ppc_state, *static_cast<const MicroOpPayload*>(payload));
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 XOR_RR(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5397,7 +5364,6 @@ struct CachedInterpreter::MicroOpHandlers
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 RLWIMI_IMM(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5420,14 +5386,12 @@ struct CachedInterpreter::MicroOpHandlers
     if (m.rc) [[unlikely]]
       CI_UpdateCR0(ppc_state, result);
   }
-  template <bool chain>
   static s32 RLWNM_VAR(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     RLWNM_VAR_body(ppc_state, *static_cast<const MicroOpPayload*>(payload));
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 ANDC_RR(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5439,7 +5403,6 @@ struct CachedInterpreter::MicroOpHandlers
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 ORC_RR(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5451,7 +5414,6 @@ struct CachedInterpreter::MicroOpHandlers
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 NAND_RR(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5463,7 +5425,6 @@ struct CachedInterpreter::MicroOpHandlers
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 NOR_RR(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5475,7 +5436,6 @@ struct CachedInterpreter::MicroOpHandlers
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 EQV_RR(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5487,7 +5447,6 @@ struct CachedInterpreter::MicroOpHandlers
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 CNTLZW(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5497,7 +5456,6 @@ struct CachedInterpreter::MicroOpHandlers
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 EXTSB(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5507,7 +5465,6 @@ struct CachedInterpreter::MicroOpHandlers
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 EXTSH(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5524,7 +5481,6 @@ struct CachedInterpreter::MicroOpHandlers
     if (m.rc) [[unlikely]]
       CI_UpdateCR0(ppc_state, ppc_state.gpr[m.rd]);
   }
-  template <bool chain>
   static s32 SLW_VAR(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     SLW_VAR_body(ppc_state, *static_cast<const MicroOpPayload*>(payload));
@@ -5538,14 +5494,12 @@ struct CachedInterpreter::MicroOpHandlers
     if (m.rc) [[unlikely]]
       CI_UpdateCR0(ppc_state, ppc_state.gpr[m.rd]);
   }
-  template <bool chain>
   static s32 SRW_VAR(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     SRW_VAR_body(ppc_state, *static_cast<const MicroOpPayload*>(payload));
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 SRAW_VAR(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5584,7 +5538,6 @@ struct CachedInterpreter::MicroOpHandlers
     if (m.rc) [[unlikely]]
       CI_UpdateCR0(ppc_state, ppc_state.gpr[m.rd]);
   }
-  template <bool chain>
   static s32 SRAWI_IMM(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     SRAWI_IMM_body(ppc_state, *static_cast<const MicroOpPayload*>(payload));
@@ -5602,14 +5555,12 @@ struct CachedInterpreter::MicroOpHandlers
     if (m.rc) [[unlikely]]
       CI_UpdateCR0(ppc_state, result);
   }
-  template <bool chain>
   static s32 ADD_RR(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     ADD_RR_body(ppc_state, *static_cast<const MicroOpPayload*>(payload));
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 ADDC_RR(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5625,7 +5576,6 @@ struct CachedInterpreter::MicroOpHandlers
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 ADDE_RR(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5642,7 +5592,6 @@ struct CachedInterpreter::MicroOpHandlers
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 ADDME(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5661,7 +5610,6 @@ struct CachedInterpreter::MicroOpHandlers
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 ADDZE(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5688,14 +5636,12 @@ struct CachedInterpreter::MicroOpHandlers
     if (m.rc) [[unlikely]]
       CI_UpdateCR0(ppc_state, result);
   }
-  template <bool chain>
   static s32 SUBF_RR(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     SUBF_RR_body(ppc_state, *static_cast<const MicroOpPayload*>(payload));
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 SUBFC_RR(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5711,7 +5657,6 @@ struct CachedInterpreter::MicroOpHandlers
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 SUBFE_RR(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5728,7 +5673,6 @@ struct CachedInterpreter::MicroOpHandlers
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 SUBFME(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5747,7 +5691,6 @@ struct CachedInterpreter::MicroOpHandlers
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 SUBFZE(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5763,13 +5706,11 @@ struct CachedInterpreter::MicroOpHandlers
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 NOP(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 MULLI(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5778,7 +5719,6 @@ struct CachedInterpreter::MicroOpHandlers
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 SUBFIC(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5788,7 +5728,6 @@ struct CachedInterpreter::MicroOpHandlers
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 ADDIC(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5801,7 +5740,6 @@ struct CachedInterpreter::MicroOpHandlers
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 NEG(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5815,7 +5753,6 @@ struct CachedInterpreter::MicroOpHandlers
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 MULLW(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5830,7 +5767,6 @@ struct CachedInterpreter::MicroOpHandlers
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 MULHW(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5843,7 +5779,6 @@ struct CachedInterpreter::MicroOpHandlers
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 MULHWU(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5855,7 +5790,6 @@ struct CachedInterpreter::MicroOpHandlers
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 DIVW(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5871,7 +5805,6 @@ struct CachedInterpreter::MicroOpHandlers
     CI_MICRO_NEXT();
   }
 
-  template <bool chain>
   static s32 DIVWU(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
@@ -5891,7 +5824,6 @@ struct CachedInterpreter::MicroOpHandlers
   {
     ppc_state.gpr[m.rd] = ppc_state.spr[m.imm];
   }
-  template <bool chain>
   static s32 MFSPR_RAW(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     MFSPR_RAW_body(ppc_state, *static_cast<const MicroOpPayload*>(payload));
@@ -5902,7 +5834,6 @@ struct CachedInterpreter::MicroOpHandlers
   {
     ppc_state.spr[m.imm] = ppc_state.gpr[m.rd];
   }
-  template <bool chain>
   static s32 MTSPR_RAW(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     MTSPR_RAW_body(ppc_state, *static_cast<const MicroOpPayload*>(payload));
@@ -5913,7 +5844,6 @@ struct CachedInterpreter::MicroOpHandlers
   {
     ppc_state.spr[m.rd] = m.imm;
   }
-  template <bool chain>
   static s32 CONST_SPR(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     CONST_SPR_body(ppc_state, *static_cast<const MicroOpPayload*>(payload));
@@ -5924,7 +5854,6 @@ struct CachedInterpreter::MicroOpHandlers
   {
     ppc_state.gpr[m.rd] = ppc_state.gpr[m.ra] + m.imm;
   }
-  template <bool chain>
   static s32 ADD_IMM32(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     ADD_IMM32_body(ppc_state, *static_cast<const MicroOpPayload*>(payload));
@@ -5966,76 +5895,78 @@ struct CachedInterpreter::MicroOpHandlers
   // the direct path leaves through a tail call that finishes the pair via CI_SlowMem.
   using Body = void (*)(PowerPC::PowerPCState&, const MicroOpPayload&);
   static constexpr std::size_t kPairSize = 2 * sizeof(MicroOpPayload);
-  template <CIMemKind second, bool chain, bool indexed = false>
-  [[gnu::noinline]] static s32 PairSlowSecond(PowerPC::PowerPCState& ppc_state, const void* payload)
+  template <CIMemKind second, bool indexed = false>
+  [[gnu::cold, gnu::noinline]] static s32 PairSlowSecond(PowerPC::PowerPCState& ppc_state,
+                                                         const void* payload)
   {
     CI_SlowMem<second, indexed, false>(ppc_state, static_cast<const MicroOpPayload*>(payload)[1]);
-    CI_CHAIN_EXIT(chain, payload, kPairSize);
+    CI_CHAIN_EXIT(payload, kPairSize);
   }
-  template <CIMemKind first, Body second, bool chain, bool indexed = false>
-  [[gnu::noinline]] static s32 PairSlowFirstThen(PowerPC::PowerPCState& ppc_state,
-                                                 const void* payload)
+  template <CIMemKind first, Body second, bool indexed = false>
+  [[gnu::cold, gnu::noinline]] static s32 PairSlowFirstThen(PowerPC::PowerPCState& ppc_state,
+                                                            const void* payload)
   {
     const auto* const p = static_cast<const MicroOpPayload*>(payload);
     CI_SlowMem<first, indexed, false>(ppc_state, p[0]);
     second(ppc_state, p[1]);
-    CI_CHAIN_EXIT(chain, payload, kPairSize);
+    CI_CHAIN_EXIT(payload, kPairSize);
   }
   // Nothing of the pair has run yet. The second access gets the direct path again if it can.
-  template <CIMemKind first, CIMemKind second, bool chain>
-  [[gnu::noinline]] static s32 PairSlowFirstThenMem(PowerPC::PowerPCState& ppc_state,
-                                                    const void* payload)
+  template <CIMemKind first, CIMemKind second>
+  [[gnu::cold, gnu::noinline]] static s32 PairSlowFirstThenMem(PowerPC::PowerPCState& ppc_state,
+                                                               const void* payload)
   {
     const auto* const p = static_cast<const MicroOpPayload*>(payload);
     CI_SlowMem<first, false, false>(ppc_state, p[0]);
     if (!CI_MicroMemAccess<second, false, false>(ppc_state, p[1]))
       CI_SlowMem<second, false, false>(ppc_state, p[1]);
-    CI_CHAIN_EXIT(chain, payload, kPairSize);
+    CI_CHAIN_EXIT(payload, kPairSize);
   }
 
-  template <Body first, Body second, bool chain>
+  template <Body first, Body second>
   static s32 PairAA(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const auto* const p = static_cast<const MicroOpPayload*>(payload);
     first(ppc_state, p[0]);
     second(ppc_state, p[1]);
-    CI_CHAIN_EXIT(chain, payload, kPairSize);
+    CI_CHAIN_EXIT(payload, kPairSize);
   }
-  template <Body first, CIMemKind second, bool chain, bool indexed = false>
+  template <Body first, CIMemKind second, bool indexed = false>
   static s32 PairAM(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const auto* const p = static_cast<const MicroOpPayload*>(payload);
     first(ppc_state, p[0]);
     if (!CI_MicroMemAccess<second, indexed, false>(ppc_state, p[1])) [[unlikely]]
-      CI_MUSTTAIL return PairSlowSecond<second, chain, indexed>(ppc_state, payload);
-    CI_CHAIN_EXIT(chain, payload, kPairSize);
+      CI_MUSTTAIL return PairSlowSecond<second, indexed>(ppc_state, payload);
+    CI_CHAIN_EXIT(payload, kPairSize);
   }
-  template <CIMemKind first, Body second, bool chain, bool indexed = false>
+  template <CIMemKind first, Body second, bool indexed = false>
   static s32 PairMA(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const auto* const p = static_cast<const MicroOpPayload*>(payload);
     if (!CI_MicroMemAccess<first, indexed, false>(ppc_state, p[0])) [[unlikely]]
-      CI_MUSTTAIL return PairSlowFirstThen<first, second, chain, indexed>(ppc_state, payload);
+      CI_MUSTTAIL return PairSlowFirstThen<first, second, indexed>(ppc_state, payload);
     second(ppc_state, p[1]);
-    CI_CHAIN_EXIT(chain, payload, kPairSize);
+    CI_CHAIN_EXIT(payload, kPairSize);
   }
-  template <CIMemKind first, CIMemKind second, bool chain>
+  template <CIMemKind first, CIMemKind second>
   static s32 PairMM(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const auto* const p = static_cast<const MicroOpPayload*>(payload);
     if (!CI_MicroMemAccess<first, false, false>(ppc_state, p[0])) [[unlikely]]
-      CI_MUSTTAIL return PairSlowFirstThenMem<first, second, chain>(ppc_state, payload);
+      CI_MUSTTAIL return PairSlowFirstThenMem<first, second>(ppc_state, payload);
     if (!CI_MicroMemAccess<second, false, false>(ppc_state, p[1])) [[unlikely]]
-      CI_MUSTTAIL return PairSlowSecond<second, chain>(ppc_state, payload);
-    CI_CHAIN_EXIT(chain, payload, kPairSize);
+      CI_MUSTTAIL return PairSlowSecond<second>(ppc_state, payload);
+    CI_CHAIN_EXIT(payload, kPairSize);
   }
   // Null when (a, b) is not a fused pair.
-  static AnyCallback GetPair(MicroOpCode a, MicroOpCode b, bool chain);
+  static AnyCallback GetPair(MicroOpCode a, MicroOpCode b);
 
   // The memory micro-op cannot take the direct path: CI_SlowMem, then carry on. Same signature, so
   // both hops are tail calls and the hot handlers never make a call.
-  template <CIMemKind kind, bool indexed, bool update, bool chain>
-  [[gnu::noinline]] static s32 MemSlow(PowerPC::PowerPCState& ppc_state, const void* payload)
+  template <CIMemKind kind, bool indexed, bool update>
+  [[gnu::cold, gnu::noinline]] static s32 MemSlow(PowerPC::PowerPCState& ppc_state,
+                                                  const void* payload)
   {
     CI_SlowMem<kind, indexed, update>(ppc_state, *static_cast<const MicroOpPayload*>(payload));
     CI_MICRO_NEXT();
@@ -6046,179 +5977,91 @@ struct CachedInterpreter::MicroOpHandlers
 #undef CI_MICRO_NEXT
 
 const CachedInterpreter::AnyCallback
-    CachedInterpreter::MicroOpHandlers::table[2][static_cast<size_t>(MicroOpCode::COUNT)] = {
-        {
-            &MicroOpHandlers::CONST32<false>,
-            &MicroOpHandlers::CONST32_ADDRA<false>,
-            &MicroOpHandlers::ADDI<false>,
-            &MicroOpHandlers::ADDIS<false>,
-            &MicroOpHandlers::ORI<false>,
-            &MicroOpHandlers::ORIS<false>,
-            &MicroOpHandlers::XORI<false>,
-            &MicroOpHandlers::XORIS<false>,
-            &MicroOpHandlers::ANDI<false>,
-            &MicroOpHandlers::ANDIS<false>,
-            &MicroOpHandlers::RLWINM_IMM<false>,
-            &MicroOpHandlers::AND_RR<false>,
-            &MicroOpHandlers::OR_RR<false>,
-            &MicroOpHandlers::XOR_RR<false>,
-            &MicroOpHandlers::RLWIMI_IMM<false>,
-            &MicroOpHandlers::RLWNM_VAR<false>,
-            &MicroOpHandlers::ANDC_RR<false>,
-            &MicroOpHandlers::ORC_RR<false>,
-            &MicroOpHandlers::NAND_RR<false>,
-            &MicroOpHandlers::NOR_RR<false>,
-            &MicroOpHandlers::EQV_RR<false>,
-            &MicroOpHandlers::CNTLZW<false>,
-            &MicroOpHandlers::EXTSB<false>,
-            &MicroOpHandlers::EXTSH<false>,
-            &MicroOpHandlers::SLW_VAR<false>,
-            &MicroOpHandlers::SRW_VAR<false>,
-            &MicroOpHandlers::SRAW_VAR<false>,
-            &MicroOpHandlers::SRAWI_IMM<false>,
-            &MicroOpHandlers::ADD_RR<false>,
-            &MicroOpHandlers::ADDC_RR<false>,
-            &MicroOpHandlers::ADDE_RR<false>,
-            &MicroOpHandlers::ADDME<false>,
-            &MicroOpHandlers::ADDZE<false>,
-            &MicroOpHandlers::SUBF_RR<false>,
-            &MicroOpHandlers::SUBFC_RR<false>,
-            &MicroOpHandlers::SUBFE_RR<false>,
-            &MicroOpHandlers::SUBFME<false>,
-            &MicroOpHandlers::SUBFZE<false>,
-            &MicroOpHandlers::CMP_S_RR<false>,
-            &MicroOpHandlers::CMPL_U_RR<false>,
-            &MicroOpHandlers::CMP_S_IMM<false>,
-            &MicroOpHandlers::CMPL_U_IMM<false>,
-            &MicroOpHandlers::MULLI<false>,
-            &MicroOpHandlers::SUBFIC<false>,
-            &MicroOpHandlers::ADDIC<false>,
-            &MicroOpHandlers::NEG<false>,
-            &MicroOpHandlers::MULLW<false>,
-            &MicroOpHandlers::MULHW<false>,
-            &MicroOpHandlers::MULHWU<false>,
-            &MicroOpHandlers::DIVW<false>,
-            &MicroOpHandlers::DIVWU<false>,
-            &MicroOpHandlers::MFSPR_RAW<false>,
-            &MicroOpHandlers::MTSPR_RAW<false>,
-            &MicroOpHandlers::ADD_IMM32<false>,
-            &MicroOpHandlers::CONST_SPR<false>,
-            &MicroOpHandlers::MEM_LWZ<false>,
-            &MicroOpHandlers::MEM_LBZ<false>,
-            &MicroOpHandlers::MEM_LHZ<false>,
-            &MicroOpHandlers::MEM_LHA<false>,
-            &MicroOpHandlers::MEM_STW<false>,
-            &MicroOpHandlers::MEM_STB<false>,
-            &MicroOpHandlers::MEM_STH<false>,
-            &MicroOpHandlers::MEM_LWZX<false>,
-            &MicroOpHandlers::MEM_LBZX<false>,
-            &MicroOpHandlers::MEM_LHZX<false>,
-            &MicroOpHandlers::MEM_LHAX<false>,
-            &MicroOpHandlers::MEM_STWX<false>,
-            &MicroOpHandlers::MEM_STBX<false>,
-            &MicroOpHandlers::MEM_STHX<false>,
-            &MicroOpHandlers::MEM_LWZU<false>,
-            &MicroOpHandlers::MEM_LBZU<false>,
-            &MicroOpHandlers::MEM_LHZU<false>,
-            &MicroOpHandlers::MEM_LHAU<false>,
-            &MicroOpHandlers::MEM_STWU<false>,
-            &MicroOpHandlers::MEM_STBU<false>,
-            &MicroOpHandlers::MEM_STHU<false>,
-            &MicroOpHandlers::MEM_LWZUX<false>,
-            &MicroOpHandlers::MEM_LBZUX<false>,
-            &MicroOpHandlers::MEM_LHZUX<false>,
-            &MicroOpHandlers::MEM_LHAUX<false>,
-            &MicroOpHandlers::MEM_STWUX<false>,
-            &MicroOpHandlers::MEM_STBUX<false>,
-            &MicroOpHandlers::MEM_STHUX<false>,
-            &MicroOpHandlers::NOP<false>,
-        },
-        {
-            &MicroOpHandlers::CONST32<true>,
-            &MicroOpHandlers::CONST32_ADDRA<true>,
-            &MicroOpHandlers::ADDI<true>,
-            &MicroOpHandlers::ADDIS<true>,
-            &MicroOpHandlers::ORI<true>,
-            &MicroOpHandlers::ORIS<true>,
-            &MicroOpHandlers::XORI<true>,
-            &MicroOpHandlers::XORIS<true>,
-            &MicroOpHandlers::ANDI<true>,
-            &MicroOpHandlers::ANDIS<true>,
-            &MicroOpHandlers::RLWINM_IMM<true>,
-            &MicroOpHandlers::AND_RR<true>,
-            &MicroOpHandlers::OR_RR<true>,
-            &MicroOpHandlers::XOR_RR<true>,
-            &MicroOpHandlers::RLWIMI_IMM<true>,
-            &MicroOpHandlers::RLWNM_VAR<true>,
-            &MicroOpHandlers::ANDC_RR<true>,
-            &MicroOpHandlers::ORC_RR<true>,
-            &MicroOpHandlers::NAND_RR<true>,
-            &MicroOpHandlers::NOR_RR<true>,
-            &MicroOpHandlers::EQV_RR<true>,
-            &MicroOpHandlers::CNTLZW<true>,
-            &MicroOpHandlers::EXTSB<true>,
-            &MicroOpHandlers::EXTSH<true>,
-            &MicroOpHandlers::SLW_VAR<true>,
-            &MicroOpHandlers::SRW_VAR<true>,
-            &MicroOpHandlers::SRAW_VAR<true>,
-            &MicroOpHandlers::SRAWI_IMM<true>,
-            &MicroOpHandlers::ADD_RR<true>,
-            &MicroOpHandlers::ADDC_RR<true>,
-            &MicroOpHandlers::ADDE_RR<true>,
-            &MicroOpHandlers::ADDME<true>,
-            &MicroOpHandlers::ADDZE<true>,
-            &MicroOpHandlers::SUBF_RR<true>,
-            &MicroOpHandlers::SUBFC_RR<true>,
-            &MicroOpHandlers::SUBFE_RR<true>,
-            &MicroOpHandlers::SUBFME<true>,
-            &MicroOpHandlers::SUBFZE<true>,
-            &MicroOpHandlers::CMP_S_RR<true>,
-            &MicroOpHandlers::CMPL_U_RR<true>,
-            &MicroOpHandlers::CMP_S_IMM<true>,
-            &MicroOpHandlers::CMPL_U_IMM<true>,
-            &MicroOpHandlers::MULLI<true>,
-            &MicroOpHandlers::SUBFIC<true>,
-            &MicroOpHandlers::ADDIC<true>,
-            &MicroOpHandlers::NEG<true>,
-            &MicroOpHandlers::MULLW<true>,
-            &MicroOpHandlers::MULHW<true>,
-            &MicroOpHandlers::MULHWU<true>,
-            &MicroOpHandlers::DIVW<true>,
-            &MicroOpHandlers::DIVWU<true>,
-            &MicroOpHandlers::MFSPR_RAW<true>,
-            &MicroOpHandlers::MTSPR_RAW<true>,
-            &MicroOpHandlers::ADD_IMM32<true>,
-            &MicroOpHandlers::CONST_SPR<true>,
-            &MicroOpHandlers::MEM_LWZ<true>,
-            &MicroOpHandlers::MEM_LBZ<true>,
-            &MicroOpHandlers::MEM_LHZ<true>,
-            &MicroOpHandlers::MEM_LHA<true>,
-            &MicroOpHandlers::MEM_STW<true>,
-            &MicroOpHandlers::MEM_STB<true>,
-            &MicroOpHandlers::MEM_STH<true>,
-            &MicroOpHandlers::MEM_LWZX<true>,
-            &MicroOpHandlers::MEM_LBZX<true>,
-            &MicroOpHandlers::MEM_LHZX<true>,
-            &MicroOpHandlers::MEM_LHAX<true>,
-            &MicroOpHandlers::MEM_STWX<true>,
-            &MicroOpHandlers::MEM_STBX<true>,
-            &MicroOpHandlers::MEM_STHX<true>,
-            &MicroOpHandlers::MEM_LWZU<true>,
-            &MicroOpHandlers::MEM_LBZU<true>,
-            &MicroOpHandlers::MEM_LHZU<true>,
-            &MicroOpHandlers::MEM_LHAU<true>,
-            &MicroOpHandlers::MEM_STWU<true>,
-            &MicroOpHandlers::MEM_STBU<true>,
-            &MicroOpHandlers::MEM_STHU<true>,
-            &MicroOpHandlers::MEM_LWZUX<true>,
-            &MicroOpHandlers::MEM_LBZUX<true>,
-            &MicroOpHandlers::MEM_LHZUX<true>,
-            &MicroOpHandlers::MEM_LHAUX<true>,
-            &MicroOpHandlers::MEM_STWUX<true>,
-            &MicroOpHandlers::MEM_STBUX<true>,
-            &MicroOpHandlers::MEM_STHUX<true>,
-            &MicroOpHandlers::NOP<true>,
-        },
+    CachedInterpreter::MicroOpHandlers::table[static_cast<size_t>(MicroOpCode::COUNT)] = {
+        &MicroOpHandlers::CONST32,
+        &MicroOpHandlers::CONST32_ADDRA,
+        &MicroOpHandlers::ADDI,
+        &MicroOpHandlers::ADDIS,
+        &MicroOpHandlers::ORI,
+        &MicroOpHandlers::ORIS,
+        &MicroOpHandlers::XORI,
+        &MicroOpHandlers::XORIS,
+        &MicroOpHandlers::ANDI,
+        &MicroOpHandlers::ANDIS,
+        &MicroOpHandlers::RLWINM_IMM,
+        &MicroOpHandlers::AND_RR,
+        &MicroOpHandlers::OR_RR,
+        &MicroOpHandlers::XOR_RR,
+        &MicroOpHandlers::RLWIMI_IMM,
+        &MicroOpHandlers::RLWNM_VAR,
+        &MicroOpHandlers::ANDC_RR,
+        &MicroOpHandlers::ORC_RR,
+        &MicroOpHandlers::NAND_RR,
+        &MicroOpHandlers::NOR_RR,
+        &MicroOpHandlers::EQV_RR,
+        &MicroOpHandlers::CNTLZW,
+        &MicroOpHandlers::EXTSB,
+        &MicroOpHandlers::EXTSH,
+        &MicroOpHandlers::SLW_VAR,
+        &MicroOpHandlers::SRW_VAR,
+        &MicroOpHandlers::SRAW_VAR,
+        &MicroOpHandlers::SRAWI_IMM,
+        &MicroOpHandlers::ADD_RR,
+        &MicroOpHandlers::ADDC_RR,
+        &MicroOpHandlers::ADDE_RR,
+        &MicroOpHandlers::ADDME,
+        &MicroOpHandlers::ADDZE,
+        &MicroOpHandlers::SUBF_RR,
+        &MicroOpHandlers::SUBFC_RR,
+        &MicroOpHandlers::SUBFE_RR,
+        &MicroOpHandlers::SUBFME,
+        &MicroOpHandlers::SUBFZE,
+        &MicroOpHandlers::CMP_S_RR,
+        &MicroOpHandlers::CMPL_U_RR,
+        &MicroOpHandlers::CMP_S_IMM,
+        &MicroOpHandlers::CMPL_U_IMM,
+        &MicroOpHandlers::MULLI,
+        &MicroOpHandlers::SUBFIC,
+        &MicroOpHandlers::ADDIC,
+        &MicroOpHandlers::NEG,
+        &MicroOpHandlers::MULLW,
+        &MicroOpHandlers::MULHW,
+        &MicroOpHandlers::MULHWU,
+        &MicroOpHandlers::DIVW,
+        &MicroOpHandlers::DIVWU,
+        &MicroOpHandlers::MFSPR_RAW,
+        &MicroOpHandlers::MTSPR_RAW,
+        &MicroOpHandlers::ADD_IMM32,
+        &MicroOpHandlers::CONST_SPR,
+        &MicroOpHandlers::MEM_LWZ,
+        &MicroOpHandlers::MEM_LBZ,
+        &MicroOpHandlers::MEM_LHZ,
+        &MicroOpHandlers::MEM_LHA,
+        &MicroOpHandlers::MEM_STW,
+        &MicroOpHandlers::MEM_STB,
+        &MicroOpHandlers::MEM_STH,
+        &MicroOpHandlers::MEM_LWZX,
+        &MicroOpHandlers::MEM_LBZX,
+        &MicroOpHandlers::MEM_LHZX,
+        &MicroOpHandlers::MEM_LHAX,
+        &MicroOpHandlers::MEM_STWX,
+        &MicroOpHandlers::MEM_STBX,
+        &MicroOpHandlers::MEM_STHX,
+        &MicroOpHandlers::MEM_LWZU,
+        &MicroOpHandlers::MEM_LBZU,
+        &MicroOpHandlers::MEM_LHZU,
+        &MicroOpHandlers::MEM_LHAU,
+        &MicroOpHandlers::MEM_STWU,
+        &MicroOpHandlers::MEM_STBU,
+        &MicroOpHandlers::MEM_STHU,
+        &MicroOpHandlers::MEM_LWZUX,
+        &MicroOpHandlers::MEM_LBZUX,
+        &MicroOpHandlers::MEM_LHZUX,
+        &MicroOpHandlers::MEM_LHAUX,
+        &MicroOpHandlers::MEM_STWUX,
+        &MicroOpHandlers::MEM_STBUX,
+        &MicroOpHandlers::MEM_STHUX,
+        &MicroOpHandlers::NOP,
 };
 
 // The ops that take part in fused pairs: the hottest simple ops and the plain D-form loads/stores.
@@ -6237,10 +6080,9 @@ const CachedInterpreter::AnyCallback
   X(LWZ, __VA_ARGS__) X(STW, __VA_ARGS__) X(LBZ, __VA_ARGS__) X(STB, __VA_ARGS__)
 
 CachedInterpreter::AnyCallback CachedInterpreter::MicroOpHandlers::GetPair(MicroOpCode a,
-                                                                           MicroOpCode b, bool chain)
+                                                                           MicroOpCode b)
 {
-#define CI_PICK(FORM, ...)                                                                         \
-  return chain ? AnyCallback{FORM<__VA_ARGS__, true>} : AnyCallback{FORM<__VA_ARGS__, false>};
+#define CI_PICK(FORM, ...) return AnyCallback{FORM<__VA_ARGS__>};
 #define CI_CELL_AA(B, A)                                                                           \
   if (a == MicroOpCode::A && b == MicroOpCode::B)                                                  \
     CI_PICK(PairAA, &A##_body, &B##_body)
@@ -6270,25 +6112,19 @@ CachedInterpreter::AnyCallback CachedInterpreter::MicroOpHandlers::GetPair(Micro
   if (a == MicroOpCode::ADD_IMM32 && b == MicroOpCode::MEM_LHZ)
     CI_PICK(PairAM, &ADD_IMM32_body, CIMemKind::LHZ)
   if (a == MicroOpCode::MEM_LBZX && b == MicroOpCode::RLWINM_IMM)
-    return chain ? AnyCallback{PairMA<CIMemKind::LBZ, &RLWINM_IMM_body, true, true>} :
-                   AnyCallback{PairMA<CIMemKind::LBZ, &RLWINM_IMM_body, false, true>};
+    return AnyCallback{PairMA<CIMemKind::LBZ, &RLWINM_IMM_body, true>};
   if (a == MicroOpCode::ADD_IMM32 && b == MicroOpCode::RLWNM_VAR)
     CI_PICK(PairAA, &ADD_IMM32_body, &RLWNM_VAR_body)
   if (a == MicroOpCode::RLWINM_IMM && b == MicroOpCode::MEM_STHX)
-    return chain ? AnyCallback{PairAM<&RLWINM_IMM_body, CIMemKind::STH, true, true>} :
-                   AnyCallback{PairAM<&RLWINM_IMM_body, CIMemKind::STH, false, true>};
+    return AnyCallback{PairAM<&RLWINM_IMM_body, CIMemKind::STH, true>};
   if (a == MicroOpCode::ADD_IMM32 && b == MicroOpCode::MEM_STWX)
-    return chain ? AnyCallback{PairAM<&ADD_IMM32_body, CIMemKind::STW, true, true>} :
-                   AnyCallback{PairAM<&ADD_IMM32_body, CIMemKind::STW, false, true>};
+    return AnyCallback{PairAM<&ADD_IMM32_body, CIMemKind::STW, true>};
   if (a == MicroOpCode::MEM_LWZX && b == MicroOpCode::ADD_RR)
-    return chain ? AnyCallback{PairMA<CIMemKind::LWZ, &ADD_RR_body, true, true>} :
-                   AnyCallback{PairMA<CIMemKind::LWZ, &ADD_RR_body, false, true>};
+    return AnyCallback{PairMA<CIMemKind::LWZ, &ADD_RR_body, true>};
   if (a == MicroOpCode::MEM_LWZX && b == MicroOpCode::ADD_IMM32)
-    return chain ? AnyCallback{PairMA<CIMemKind::LWZ, &ADD_IMM32_body, true, true>} :
-                   AnyCallback{PairMA<CIMemKind::LWZ, &ADD_IMM32_body, false, true>};
+    return AnyCallback{PairMA<CIMemKind::LWZ, &ADD_IMM32_body, true>};
   if (a == MicroOpCode::MEM_LWZX && b == MicroOpCode::RLWINM_IMM)
-    return chain ? AnyCallback{PairMA<CIMemKind::LWZ, &RLWINM_IMM_body, true, true>} :
-                   AnyCallback{PairMA<CIMemKind::LWZ, &RLWINM_IMM_body, false, true>};
+    return AnyCallback{PairMA<CIMemKind::LWZ, &RLWINM_IMM_body, true>};
   if (a == MicroOpCode::SUBF_RR && b == MicroOpCode::ADD_IMM32)
     CI_PICK(PairAA, &SUBF_RR_body, &ADD_IMM32_body)
   if (a == MicroOpCode::ADD_IMM32 && b == MicroOpCode::SUBF_RR)
@@ -6348,13 +6184,10 @@ std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetMicroOpPairCal
   {
     for (u32 b = 0; b < static_cast<u32>(MicroOpCode::COUNT); ++b)
     {
-      for (const bool chain : {false, true})
+      if (const AnyCallback pair = MicroOpHandlers::GetPair(static_cast<MicroOpCode>(a),
+                                                            static_cast<MicroOpCode>(b)))
       {
-        if (const AnyCallback pair = MicroOpHandlers::GetPair(static_cast<MicroOpCode>(a),
-                                                              static_cast<MicroOpCode>(b), chain))
-        {
-          callbacks.push_back(pair);
-        }
+        callbacks.push_back(pair);
       }
     }
   }
@@ -6363,12 +6196,11 @@ std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetMicroOpPairCal
 
 std::span<const CachedInterpreter::AnyCallback> CachedInterpreter::GetMicroOpCallbacks()
 {
-  return {MicroOpHandlers::table[0], 2 * static_cast<size_t>(MicroOpCode::COUNT)};
+  return {MicroOpHandlers::table, static_cast<size_t>(MicroOpCode::COUNT)};
 }
 
 // RewindBox CIR+: fused 3-op PowerPC function prologue & epilogue (4 leaf handlers, ~400 B .text).
-template <bool chain>
-[[gnu::noinline]] s32 CachedInterpreter::PrologueStwuMflrStwCold(PowerPC::PowerPCState& ppc_state,
+[[gnu::cold, gnu::noinline]] s32 CachedInterpreter::PrologueStwuMflrStwCold(PowerPC::PowerPCState& ppc_state,
                                                                  const void* payload)
 {
   const auto& ops = *static_cast<const StackFrameOpOperands*>(payload);
@@ -6377,10 +6209,9 @@ template <bool chain>
   ppc_state.gpr[ops.rt] = LR(ppc_state);
   const MicroOpPayload m2 = {ops.rt, ops.ra, 0, 0, CI_MakeDForm(36, ops.rt, ops.ra, ops.d1)};
   CI_SlowMem<CIMemKind::STW, false, false>(ppc_state, m2);
-  CI_CHAIN_EXIT(chain, payload, sizeof(StackFrameOpOperands));
+  CI_CHAIN_EXIT(payload, sizeof(StackFrameOpOperands));
 }
 
-template <bool chain>
 s32 CachedInterpreter::PrologueStwuMflrStw(PowerPC::PowerPCState& ppc_state, const void* payload)
 {
   static_assert(sizeof(StackFrameOpOperands) == 8 &&
@@ -6393,18 +6224,17 @@ s32 CachedInterpreter::PrologueStwuMflrStw(PowerPC::PowerPCState& ppc_state, con
   if (page == nullptr || ((ea0 | ea1) & 3u) != 0 ||
       ((ea0 ^ ea1) >> PowerPC::BAT_INDEX_SHIFT) != 0) [[unlikely]]
   {
-    CI_MUSTTAIL return PrologueStwuMflrStwCold<chain>(ppc_state, payload);
+    CI_MUSTTAIL return PrologueStwuMflrStwCold(ppc_state, payload);
   }
   const u32 lr = LR(ppc_state);
   CI_WriteHost<u32>(page + (ea0 & CI_PAGE_OFFSET_MASK), Common::swap32(old_sp));
   CI_WriteHost<u32>(page + (ea1 & CI_PAGE_OFFSET_MASK), Common::swap32(lr));
   ppc_state.gpr[ops.rt] = lr;
   ppc_state.gpr[ops.ra] = ea0;
-  CI_CHAIN_EXIT(chain, payload, sizeof(StackFrameOpOperands));
+  CI_CHAIN_EXIT(payload, sizeof(StackFrameOpOperands));
 }
 
-template <bool chain>
-[[gnu::noinline]] s32 CachedInterpreter::EpilogueLwzMtlrAddiCold(PowerPC::PowerPCState& ppc_state,
+[[gnu::cold, gnu::noinline]] s32 CachedInterpreter::EpilogueLwzMtlrAddiCold(PowerPC::PowerPCState& ppc_state,
                                                                  const void* payload)
 {
   const auto& ops = *static_cast<const StackFrameOpOperands*>(payload);
@@ -6412,10 +6242,9 @@ template <bool chain>
   CI_SlowMem<CIMemKind::LWZ, false, false>(ppc_state, m0);
   LR(ppc_state) = ppc_state.gpr[ops.rt];
   ppc_state.gpr[ops.ra] += static_cast<u32>(s32{ops.d1});
-  CI_CHAIN_EXIT(chain, payload, sizeof(StackFrameOpOperands));
+  CI_CHAIN_EXIT(payload, sizeof(StackFrameOpOperands));
 }
 
-template <bool chain>
 s32 CachedInterpreter::EpilogueLwzMtlrAddi(PowerPC::PowerPCState& ppc_state, const void* payload)
 {
   static_assert(sizeof(StackFrameOpOperands) == 8 &&
@@ -6425,21 +6254,19 @@ s32 CachedInterpreter::EpilogueLwzMtlrAddi(PowerPC::PowerPCState& ppc_state, con
   const u32 ea0 = sp + static_cast<u32>(s32{ops.d0});
   u8* const page = CI_PagePtr(ppc_state, ea0);
   if (page == nullptr || (ea0 & 3u) != 0) [[unlikely]]
-    CI_MUSTTAIL return EpilogueLwzMtlrAddiCold<chain>(ppc_state, payload);
+    CI_MUSTTAIL return EpilogueLwzMtlrAddiCold(ppc_state, payload);
   const u32 val = Common::swap32(CI_ReadHost<u32>(page + (ea0 & CI_PAGE_OFFSET_MASK)));
   ppc_state.gpr[ops.rt] = val;
   LR(ppc_state) = val;
   ppc_state.gpr[ops.ra] = sp + static_cast<u32>(s32{ops.d1});
-  CI_CHAIN_EXIT(chain, payload, sizeof(StackFrameOpOperands));
+  CI_CHAIN_EXIT(payload, sizeof(StackFrameOpOperands));
 }
 
 std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetStackFrameOpCallbacks()
 {
   return {
-      AnyCallback{PrologueStwuMflrStw<false>},
-      AnyCallback{PrologueStwuMflrStw<true>},
-      AnyCallback{EpilogueLwzMtlrAddi<false>},
-      AnyCallback{EpilogueLwzMtlrAddi<true>},
+      AnyCallback{PrologueStwuMflrStw},
+      AnyCallback{EpilogueLwzMtlrAddi},
   };
 }
 
@@ -6451,7 +6278,7 @@ s32 CachedInterpreter::StackFrameOpDisasm(std::ostream& stream, const void* payl
 }
 
 // RewindBox CIR+: 4-op function epilogue + RAS return (lwz rT,d0(sp); mtlr rT; addi sp,sp,d1; blr).
-[[gnu::noinline]] s32 CachedInterpreter::EpilogueBlrLinkCold(PowerPC::PowerPCState& ppc_state,
+[[gnu::cold, gnu::noinline]] s32 CachedInterpreter::EpilogueBlrLinkCold(PowerPC::PowerPCState& ppc_state,
                                                              const void* payload)
 {
   const auto& ops = *static_cast<const EpilogueBlrLinkOperands*>(payload);
@@ -6492,7 +6319,7 @@ s32 CachedInterpreter::EpilogueBlrLinkDisasm(std::ostream& stream, const void* p
 }
 
 // RewindBox CIR+: 2-op leaf function tail (ADD_IMM32 / RLWINM_IMM / CONST32 / MEM_LWZ + blr).
-[[gnu::noinline]] s32 CachedInterpreter::OpBlrLinkLwzCold(PowerPC::PowerPCState& ppc_state,
+[[gnu::cold, gnu::noinline]] s32 CachedInterpreter::OpBlrLinkLwzCold(PowerPC::PowerPCState& ppc_state,
                                                           const void* payload)
 {
   const auto& ops = *static_cast<const OpBlrLinkOperands*>(payload);
@@ -6568,8 +6395,8 @@ std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetOpBlrLinkCallb
 
 // RewindBox CIR+: 24-byte same-base quad load/store bursts (3-4 ops, single BAT page check).
 // kind: 0=LWZ, 1=STW, 2=LFS, 3=STFS, 4=LFD, 5=STFD, 6=PSQL, 7=PSQST.
-template <int kind, bool chain>
-[[gnu::noinline]] s32 CachedInterpreter::QuadMemCold(PowerPC::PowerPCState& ppc_state,
+template <int kind>
+[[gnu::cold, gnu::noinline]] s32 CachedInterpreter::QuadMemCold(PowerPC::PowerPCState& ppc_state,
                                                      const void* payload)
 {
   const auto& ops = *static_cast<const QuadMemOperands*>(payload);
@@ -6648,10 +6475,10 @@ template <int kind, bool chain>
       Interpreter::psq_st(*s_interpreter, inst);
     }
   }
-  CI_CHAIN_EXIT(chain, payload, sizeof(QuadMemOperands));
+  CI_CHAIN_EXIT(payload, sizeof(QuadMemOperands));
 }
 
-template <int kind, bool chain>
+template <int kind>
 s32 CachedInterpreter::QuadMem(PowerPC::PowerPCState& ppc_state, const void* payload)
 {
   static_assert(sizeof(QuadMemOperands) == 16);
@@ -6667,7 +6494,7 @@ s32 CachedInterpreter::QuadMem(PowerPC::PowerPCState& ppc_state, const void* pay
   if (page == nullptr || ((ea0 | ea1 | ea2 | ea3) & 3u) != 0 ||
       (diff >> PowerPC::BAT_INDEX_SHIFT) != 0) [[unlikely]]
   {
-    CI_MUSTTAIL return QuadMemCold<kind, chain>(ppc_state, payload);
+    CI_MUSTTAIL return QuadMemCold<kind>(ppc_state, payload);
   }
   const u32 o0 = ea0 & CI_PAGE_OFFSET_MASK;
   const u32 o1 = ea1 & CI_PAGE_OFFSET_MASK;
@@ -6677,14 +6504,14 @@ s32 CachedInterpreter::QuadMem(PowerPC::PowerPCState& ppc_state, const void* pay
   {
     const u32 max_off = std::max(std::max(o0, o1), std::max(o2, o3));
     if (max_off > PowerPC::BAT_PAGE_SIZE - 8) [[unlikely]]
-      CI_MUSTTAIL return QuadMemCold<kind, chain>(ppc_state, payload);
+      CI_MUSTTAIL return QuadMemCold<kind>(ppc_state, payload);
   }
   if constexpr (kind == 6 || kind == 7)
   {
     const UGQR gqr(ppc_state.spr[SPR_GQR0 + (ops.psq_wi_packed & 7u)]);
     const EQuantizeType qtype = (kind == 6) ? gqr.ld_type.Value() : gqr.st_type.Value();
     if (HID2(ppc_state).LSQE == 0 || ppc_state.msr.LE || qtype != QUANTIZE_FLOAT) [[unlikely]]
-      CI_MUSTTAIL return QuadMemCold<kind, chain>(ppc_state, payload);
+      CI_MUSTTAIL return QuadMemCold<kind>(ppc_state, payload);
   }
 
   auto do_one = [&](u32 k, u32 off) {
@@ -6723,21 +6550,21 @@ s32 CachedInterpreter::QuadMem(PowerPC::PowerPCState& ppc_state, const void* pay
   do_one(2, o2);
   if (has4)
     do_one(3, o3);
-  CI_CHAIN_EXIT(chain, payload, sizeof(QuadMemOperands));
+  CI_CHAIN_EXIT(payload, sizeof(QuadMemOperands));
 }
 
-CachedInterpreter::AnyCallback CachedInterpreter::GetQuadMemCallback(int kind, bool chain)
+CachedInterpreter::AnyCallback CachedInterpreter::GetQuadMemCallback(int kind)
 {
   switch (kind)
   {
-  case 0: return chain ? AnyCallback{QuadMem<0, true>} : AnyCallback{QuadMem<0, false>};
-  case 1: return chain ? AnyCallback{QuadMem<1, true>} : AnyCallback{QuadMem<1, false>};
-  case 2: return chain ? AnyCallback{QuadMem<2, true>} : AnyCallback{QuadMem<2, false>};
-  case 3: return chain ? AnyCallback{QuadMem<3, true>} : AnyCallback{QuadMem<3, false>};
-  case 4: return chain ? AnyCallback{QuadMem<4, true>} : AnyCallback{QuadMem<4, false>};
-  case 5: return chain ? AnyCallback{QuadMem<5, true>} : AnyCallback{QuadMem<5, false>};
-  case 6: return chain ? AnyCallback{QuadMem<6, true>} : AnyCallback{QuadMem<6, false>};
-  case 7: return chain ? AnyCallback{QuadMem<7, true>} : AnyCallback{QuadMem<7, false>};
+  case 0: return AnyCallback{QuadMem<0>};
+  case 1: return AnyCallback{QuadMem<1>};
+  case 2: return AnyCallback{QuadMem<2>};
+  case 3: return AnyCallback{QuadMem<3>};
+  case 4: return AnyCallback{QuadMem<4>};
+  case 5: return AnyCallback{QuadMem<5>};
+  case 6: return AnyCallback{QuadMem<6>};
+  case 7: return AnyCallback{QuadMem<7>};
   default: return nullptr;
   }
 }
@@ -6746,10 +6573,7 @@ std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetQuadMemCallbac
 {
   std::vector<AnyCallback> out;
   for (int k = 0; k < 8; ++k)
-  {
-    out.push_back(GetQuadMemCallback(k, false));
-    out.push_back(GetQuadMemCallback(k, true));
-  }
+    out.push_back(GetQuadMemCallback(k));
   return out;
 }
 
@@ -6762,7 +6586,6 @@ s32 CachedInterpreter::QuadMemDisasm(std::ostream& stream, const void* payload)
   return sizeof(AnyCallback) + sizeof(QuadMemOperands);
 }
 
-template <bool chain>
 s32 CachedInterpreter::QuadAddImm(PowerPC::PowerPCState& ppc_state, const void* payload)
 {
   static_assert(sizeof(QuadAddImmOperands) == 16);
@@ -6771,7 +6594,7 @@ s32 CachedInterpreter::QuadAddImm(PowerPC::PowerPCState& ppc_state, const void* 
   ppc_state.gpr[ops.rd[1]] = ppc_state.gpr[ops.ra[1]] + static_cast<u32>(s32{ops.imm[1]});
   ppc_state.gpr[ops.rd[2]] = ppc_state.gpr[ops.ra[2]] + static_cast<u32>(s32{ops.imm[2]});
   ppc_state.gpr[ops.rd[3]] = ppc_state.gpr[ops.ra[3]] + static_cast<u32>(s32{ops.imm[3]});
-  CI_CHAIN_EXIT(chain, payload, sizeof(QuadAddImmOperands));
+  CI_CHAIN_EXIT(payload, sizeof(QuadAddImmOperands));
 }
 
 s32 CachedInterpreter::QuadAddImmDisasm(std::ostream& stream, const void* payload)
@@ -6783,8 +6606,7 @@ s32 CachedInterpreter::QuadAddImmDisasm(std::ostream& stream, const void* payloa
   return sizeof(AnyCallback) + sizeof(QuadAddImmOperands);
 }
 
-template <bool chain>
-[[gnu::noinline]] s32 CachedInterpreter::FctiwzStfdLwzCold(PowerPC::PowerPCState& ppc_state,
+[[gnu::cold, gnu::noinline]] s32 CachedInterpreter::FctiwzStfdLwzCold(PowerPC::PowerPCState& ppc_state,
                                                            const void* payload)
 {
   const auto& ops = *static_cast<const FctiwzStfdLwzOperands*>(payload);
@@ -6794,10 +6616,9 @@ template <bool chain>
   Interpreter::fctiwzx(*s_interpreter, i0);
   Interpreter::stfd(*s_interpreter, i1);
   Interpreter::lwz(*s_interpreter, i2);
-  CI_CHAIN_EXIT(chain, payload, sizeof(FctiwzStfdLwzOperands));
+  CI_CHAIN_EXIT(payload, sizeof(FctiwzStfdLwzOperands));
 }
 
-template <bool chain>
 s32 CachedInterpreter::FctiwzStfdLwz(PowerPC::PowerPCState& ppc_state, const void* payload)
 {
   static_assert(sizeof(FctiwzStfdLwzOperands) == 8);
@@ -6809,7 +6630,7 @@ s32 CachedInterpreter::FctiwzStfdLwz(PowerPC::PowerPCState& ppc_state, const voi
   if (!(b >= -2147483648.0 && b < 2147483648.0) || page == nullptr || (ea & 3u) != 0 ||
       offset > PowerPC::BAT_PAGE_SIZE - sizeof(u64)) [[unlikely]]
   {
-    CI_MUSTTAIL return FctiwzStfdLwzCold<chain>(ppc_state, payload);
+    CI_MUSTTAIL return FctiwzStfdLwzCold(ppc_state, payload);
   }
   const s32 iv = static_cast<s32>(b);
   const double di = static_cast<double>(iv);
@@ -6825,7 +6646,7 @@ s32 CachedInterpreter::FctiwzStfdLwz(PowerPC::PowerPCState& ppc_state, const voi
   }
   else
   {
-    CI_MUSTTAIL return FctiwzStfdLwzCold<chain>(ppc_state, payload);
+    CI_MUSTTAIL return FctiwzStfdLwzCold(ppc_state, payload);
   }
   u64 result = 0xfff8000000000000ull | static_cast<u32>(iv);
   if (iv == 0 && std::signbit(b))
@@ -6833,7 +6654,7 @@ s32 CachedInterpreter::FctiwzStfdLwz(PowerPC::PowerPCState& ppc_state, const voi
   ppc_state.ps[ops.ft].SetPS0(result);
   CI_WriteHost<u64>(page + offset, Common::swap64(result));
   ppc_state.gpr[ops.rd] = static_cast<u32>(iv);
-  CI_CHAIN_EXIT(chain, payload, sizeof(FctiwzStfdLwzOperands));
+  CI_CHAIN_EXIT(payload, sizeof(FctiwzStfdLwzOperands));
 }
 
 s32 CachedInterpreter::FctiwzStfdLwzDisasm(std::ostream& stream, const void* payload)
@@ -6849,12 +6670,21 @@ s32 CachedInterpreter::FctiwzStfdLwzDisasm(std::ostream& stream, const void* pay
 void CachedInterpreter::RunMicroOps(PowerPC::PowerPCState& ppc_state,
                                     const ExecuteMicroOpsOperands& operands)
 {
+  struct StackRecord
+  {
+    MicroOpPayload payload;
+    AnyCallback next;
+  };
+  static_assert(sizeof(StackRecord) == sizeof(MicroOpPayload) + sizeof(AnyCallback));
+  const u8* const saved_chain_base = s_chain_base;
   for (u32 i = 0; i < operands.count; ++i)
   {
     const MicroOp& op = operands.ops[i];
-    const MicroOpPayload record = {op.rd, op.ra, op.rb, op.rc, op.imm};
-    MicroOpHandlers::table[0][static_cast<size_t>(op.op)](ppc_state, &record);
+    const StackRecord rec = {{op.rd, op.ra, op.rb, op.rc, op.imm}, AnyCallback{ChainBreak}};
+    s_chain_base = reinterpret_cast<const u8*>(&rec);
+    MicroOpHandlers::table[static_cast<size_t>(op.op)](ppc_state, &rec.payload);
   }
+  s_chain_base = saved_chain_base;
 }
 
 // iCube: paired-single sequence fusion (MAIN_CIR_MICROOP_FUSION extension). Invokes the same
@@ -7084,7 +6914,7 @@ s32 CachedInterpreter::ExecuteFusedGpCopy(PowerPC::PowerPCState& ppc_state,
 // is side-effect-safe. Run order mirrors specialized: snapshot -> generic reference on live -> capture
 // -> restore -> fused dispatch (the SHIPPING path, committed last) -> capture -> assert-compare.
 template <bool write_pc>
-s32 CachedInterpreter::ExecuteMicroOpsValidate(PowerPC::PowerPCState& ppc_state,
+[[gnu::cold, gnu::noinline]] s32 CachedInterpreter::ExecuteMicroOpsValidate(PowerPC::PowerPCState& ppc_state,
                                                const ExecuteMicroOpsValidateOperands& operands)
 {
   const s32 validate_distance = sizeof(AnyCallback) + sizeof(operands);
@@ -7194,7 +7024,7 @@ s32 CachedInterpreter::ExecuteMicroOpsValidate(std::ostream& stream,
 // construction (Rc 0/1 select the same opcode-keyed handler and the same GPR/XER math), so the diff is
 // scoped to CR — the only field the transform touches. write_pc mirrors Interpret<write_pc>.
 template <bool write_pc>
-s32 CachedInterpreter::InterpretDeadFlagValidate(PowerPC::PowerPCState& ppc_state,
+[[gnu::cold, gnu::noinline]] s32 CachedInterpreter::InterpretDeadFlagValidate(PowerPC::PowerPCState& ppc_state,
                                                  const InterpretDeadFlagValidateOperands& operands)
 {
   const s32 validate_distance = sizeof(AnyCallback) + sizeof(operands);
@@ -7300,7 +7130,7 @@ s32 CachedInterpreter::InterpretFPRFElim(PowerPC::PowerPCState& ppc_state,
 // iCube: direct, chain-capable form of InterpretFPRFElim. The old record was written with a plain
 // Write, so with dead-FPRF elimination on EVERY qualifying FP op ended the chain and went back through
 // the executor, and it called the handler through a pointer.
-template <void (*Handler)(Interpreter&, UGeckoInstruction), bool chain>
+template <void (*Handler)(Interpreter&, UGeckoInstruction)>
 s32 CachedInterpreter::InterpretDirectNoFPRF(PowerPC::PowerPCState& ppc_state, const void* payload)
 {
   const auto& operands = *static_cast<const CompactInstOperands*>(payload);
@@ -7308,7 +7138,7 @@ s32 CachedInterpreter::InterpretDirectNoFPRF(PowerPC::PowerPCState& ppc_state, c
     const DeadFPRFHintGuard guard;
     Handler(*s_interpreter, operands.inst);
   }
-  CI_CHAIN_EXIT(chain, payload, sizeof(CompactInstOperands));
+  CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
 }
 
 namespace
@@ -7444,8 +7274,8 @@ inline void CI_StorePSVec(PowerPC::PairedSingle& dst, float32x2_t s)
 // memory traffic, exact bit-identical tail-call fallback on NaN/subnormal/non-RNE/Rc/even-tie.
 struct CachedInterpreter::FastFpHandlers
 {
-  template <void (*Handler)(Interpreter&, UGeckoInstruction), bool no_fprf, bool chain>
-  [[gnu::noinline]] static s32 Cold(PowerPC::PowerPCState& ppc_state, const void* payload)
+  template <void (*Handler)(Interpreter&, UGeckoInstruction), bool no_fprf>
+  [[gnu::cold, gnu::noinline]] static s32 Cold(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const auto& operands = *static_cast<const CompactInstOperands*>(payload);
     if constexpr (no_fprf)
@@ -7457,11 +7287,11 @@ struct CachedInterpreter::FastFpHandlers
     {
       Handler(*s_interpreter, operands.inst);
     }
-    CI_CHAIN_EXIT(chain, payload, sizeof(CompactInstOperands));
+    CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
   }
 
   // --- Pure moves / signs / selects / shuffles (never touch FPSCR; Rc==0 guaranteed at emit) ---
-  template <int kind, void (*Handler)(Interpreter&, UGeckoInstruction), bool chain>
+  template <int kind, void (*Handler)(Interpreter&, UGeckoInstruction)>
   static s32 ScalarMove(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
@@ -7474,20 +7304,19 @@ struct CachedInterpreter::FastFpHandlers
       ppc_state.ps[inst.FD].SetPS0(b & ~(UINT64_C(1) << 63));
     else  // fnabs
       ppc_state.ps[inst.FD].SetPS0(b | (UINT64_C(1) << 63));
-    CI_CHAIN_EXIT(chain, payload, sizeof(CompactInstOperands));
+    CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
   }
 
-  template <bool chain>
-  static s32 Fsel(PowerPC::PowerPCState& ppc_state, const void* payload)
+    static s32 Fsel(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
     const double a0 = ppc_state.ps[inst.FA].PS0AsDouble();
     ppc_state.ps[inst.FD].SetPS0((a0 >= -0.0) ? ppc_state.ps[inst.FC].PS0AsU64() :
                                                 ppc_state.ps[inst.FB].PS0AsU64());
-    CI_CHAIN_EXIT(chain, payload, sizeof(CompactInstOperands));
+    CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
   }
 
-  template <int kind, void (*Handler)(Interpreter&, UGeckoInstruction), bool chain>
+  template <int kind, void (*Handler)(Interpreter&, UGeckoInstruction)>
   static s32 PsMove(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
@@ -7503,11 +7332,10 @@ struct CachedInterpreter::FastFpHandlers
     else  // ps_nabs
       ppc_state.ps[inst.FD].SetBoth(b.PS0AsU64() | (UINT64_C(1) << 63),
                                     b.PS1AsU64() | (UINT64_C(1) << 63));
-    CI_CHAIN_EXIT(chain, payload, sizeof(CompactInstOperands));
+    CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
   }
 
-  template <bool chain>
-  static s32 PsSel(PowerPC::PowerPCState& ppc_state, const void* payload)
+    static s32 PsSel(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
     const auto a = ppc_state.ps[inst.FA];
@@ -7515,10 +7343,10 @@ struct CachedInterpreter::FastFpHandlers
     const auto c = ppc_state.ps[inst.FC];
     ppc_state.ps[inst.FD].SetBoth(a.PS0AsDouble() >= -0.0 ? c.PS0AsU64() : b.PS0AsU64(),
                                   a.PS1AsDouble() >= -0.0 ? c.PS1AsU64() : b.PS1AsU64());
-    CI_CHAIN_EXIT(chain, payload, sizeof(CompactInstOperands));
+    CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
   }
 
-  template <int a_lane, int b_lane, void (*Handler)(Interpreter&, UGeckoInstruction), bool chain>
+  template <int a_lane, int b_lane, void (*Handler)(Interpreter&, UGeckoInstruction)>
   static s32 PsMerge(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
@@ -7527,11 +7355,11 @@ struct CachedInterpreter::FastFpHandlers
     const u64 hi =
         (b_lane == 0) ? ppc_state.ps[inst.FB].PS0AsU64() : ppc_state.ps[inst.FB].PS1AsU64();
     ppc_state.ps[inst.FD].SetBoth(lo, hi);
-    CI_CHAIN_EXIT(chain, payload, sizeof(CompactInstOperands));
+    CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
   }
 
   // --- Floating-point compares (ordered/unordered, lane 0 or lane 1) ---
-  template <int lane, void (*Handler)(Interpreter&, UGeckoInstruction), bool chain>
+  template <int lane, void (*Handler)(Interpreter&, UGeckoInstruction)>
   static s32 FpCmp(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
@@ -7540,7 +7368,7 @@ struct CachedInterpreter::FastFpHandlers
     const double fb =
         (lane == 0) ? ppc_state.ps[inst.FB].PS0AsDouble() : ppc_state.ps[inst.FB].PS1AsDouble();
     if (std::isnan(fa) || std::isnan(fb)) [[unlikely]]
-      CI_MUSTTAIL return Cold<Handler, false, chain>(ppc_state, payload);
+      CI_MUSTTAIL return Cold<Handler, false>(ppc_state, payload);
     const bool less = fa < fb;
     const bool greater = fa > fb;
     const u32 cmp = less ? 8u : (greater ? 4u : 2u);
@@ -7550,19 +7378,19 @@ struct CachedInterpreter::FastFpHandlers
     constexpr u64 cr_gt = CR::PPCToInternal(PowerPC::CR_GT);
     constexpr u64 cr_eq = CR::PPCToInternal(PowerPC::CR_EQ);
     ppc_state.cr.fields[inst.CRFD] = less ? cr_lt : (greater ? cr_gt : cr_eq);
-    CI_CHAIN_EXIT(chain, payload, sizeof(CompactInstOperands));
+    CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
   }
 
   // --- frspx / fctiwzx (Rc==0 guaranteed at emit) ---
-  template <bool no_fprf, bool chain>
+  template <bool no_fprf>
   static s32 Frsp(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
     if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
-      CI_MUSTTAIL return Cold<&Interpreter::frspx, no_fprf, chain>(ppc_state, payload);
+      CI_MUSTTAIL return Cold<&Interpreter::frspx, no_fprf>(ppc_state, payload);
     const double b = ppc_state.ps[inst.FB].PS0AsDouble();
     if (!CI_ScalarSingleResultOk(b)) [[unlikely]]
-      CI_MUSTTAIL return Cold<&Interpreter::frspx, no_fprf, chain>(ppc_state, payload);
+      CI_MUSTTAIL return Cold<&Interpreter::frspx, no_fprf>(ppc_state, payload);
     const float rounded = static_cast<float>(b);
     const double rd = static_cast<double>(rounded);
     if (rd == b)
@@ -7577,21 +7405,20 @@ struct CachedInterpreter::FastFpHandlers
     }
     else
     {
-      CI_MUSTTAIL return Cold<&Interpreter::frspx, no_fprf, chain>(ppc_state, payload);
+      CI_MUSTTAIL return Cold<&Interpreter::frspx, no_fprf>(ppc_state, payload);
     }
     ppc_state.ps[inst.FD].Fill(rounded);
     if constexpr (!no_fprf)
       ppc_state.fpscr.FPRF = Common::ClassifyFloat(rounded);
-    CI_CHAIN_EXIT(chain, payload, sizeof(CompactInstOperands));
+    CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
   }
 
-  template <bool chain>
-  static s32 Fctiwz(PowerPC::PowerPCState& ppc_state, const void* payload)
+    static s32 Fctiwz(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
     const double b = ppc_state.ps[inst.FB].PS0AsDouble();
     if (!(b >= -2147483648.0 && b < 2147483648.0)) [[unlikely]]
-      CI_MUSTTAIL return Cold<&Interpreter::fctiwzx, false, chain>(ppc_state, payload);
+      CI_MUSTTAIL return Cold<&Interpreter::fctiwzx, false>(ppc_state, payload);
     const s32 iv = static_cast<s32>(b);
     const double di = static_cast<double>(iv);
     if (di == b)
@@ -7606,28 +7433,28 @@ struct CachedInterpreter::FastFpHandlers
     }
     else
     {
-      CI_MUSTTAIL return Cold<&Interpreter::fctiwzx, false, chain>(ppc_state, payload);
+      CI_MUSTTAIL return Cold<&Interpreter::fctiwzx, false>(ppc_state, payload);
     }
     u64 result = 0xfff8000000000000ull | static_cast<u32>(iv);
     if (iv == 0 && std::signbit(b))
       result |= 0x100000000ull;
     ppc_state.ps[inst.FD].SetPS0(result);
-    CI_CHAIN_EXIT(chain, payload, sizeof(CompactInstOperands));
+    CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
   }
 
   // --- Scalar single arithmetic (op: 0=add, 1=sub, 2=mul, 3=div; Rc==0 guaranteed at emit) ---
-  template <int op, void (*Handler)(Interpreter&, UGeckoInstruction), bool no_fprf, bool chain>
+  template <int op, void (*Handler)(Interpreter&, UGeckoInstruction), bool no_fprf>
   static s32 ScalarSingleBin(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
     if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
-      CI_MUSTTAIL return Cold<Handler, no_fprf, chain>(ppc_state, payload);
+      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
     const u64 ab = ppc_state.ps[inst.FA].PS0AsU64();
     const u64 bb =
         (op == 2) ? ppc_state.ps[inst.FC].PS0AsU64() : ppc_state.ps[inst.FB].PS0AsU64();
     const u32 b_ok = (op == 3) ? CI_ScalarBitsStrictNormalOk(bb) : CI_ScalarBitsInputOk(bb);
     if ((CI_ScalarBitsInputOk(ab) & b_ok) == 0) [[unlikely]]
-      CI_MUSTTAIL return Cold<Handler, no_fprf, chain>(ppc_state, payload);
+      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
     const double a = std::bit_cast<double>(ab);
     double vr;
     if constexpr (op == 0)
@@ -7639,37 +7466,37 @@ struct CachedInterpreter::FastFpHandlers
     else
       vr = a / std::bit_cast<double>(bb);
     if (!CI_ScalarSingleResultOk(vr)) [[unlikely]]
-      CI_MUSTTAIL return Cold<Handler, no_fprf, chain>(ppc_state, payload);
+      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
     const float res = static_cast<float>(vr);
     ppc_state.ps[inst.FD].Fill(res);
     if constexpr (op == 2)
       ppc_state.fpscr.ClearFIFR();
     if constexpr (!no_fprf)
       ppc_state.fpscr.FPRF = Common::ClassifyFloat(res);
-    CI_CHAIN_EXIT(chain, payload, sizeof(CompactInstOperands));
+    CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
   }
 
   // --- Scalar single FMA (op: 0=fmaddsx, 1=fmsubsx, 2=fnmaddsx, 3=fnmsubsx; Rc==0 at emit) ---
-  template <int op, void (*Handler)(Interpreter&, UGeckoInstruction), bool no_fprf, bool chain>
+  template <int op, void (*Handler)(Interpreter&, UGeckoInstruction), bool no_fprf>
   static s32 ScalarSingleFma(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
     if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
-      CI_MUSTTAIL return Cold<Handler, no_fprf, chain>(ppc_state, payload);
+      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
     const u64 ab = ppc_state.ps[inst.FA].PS0AsU64();
     const u64 bb = ppc_state.ps[inst.FB].PS0AsU64();
     const u64 cb = ppc_state.ps[inst.FC].PS0AsU64();
     if ((CI_ScalarBitsInputOk(ab) & CI_ScalarBitsInputOk(bb) & CI_ScalarBitsInputOk(cb)) == 0)
         [[unlikely]]
     {
-      CI_MUSTTAIL return Cold<Handler, no_fprf, chain>(ppc_state, payload);
+      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
     }
     constexpr bool sub = (op == 1 || op == 3);
     const double a = std::bit_cast<double>(ab);
     const double b = std::bit_cast<double>(bb);
     const double vr = CI_FastFma(a, CI_Force25BitNormalBits(cb), sub ? -b : b);
     if (!CI_ScalarSingleFmaResultOk(vr)) [[unlikely]]
-      CI_MUSTTAIL return Cold<Handler, no_fprf, chain>(ppc_state, payload);
+      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
     float res = static_cast<float>(vr);
     if constexpr (op == 2 || op == 3)
       res = -res;
@@ -7681,22 +7508,22 @@ struct CachedInterpreter::FastFpHandlers
     }
     if constexpr (!no_fprf)
       ppc_state.fpscr.FPRF = Common::ClassifyFloat(res);
-    CI_CHAIN_EXIT(chain, payload, sizeof(CompactInstOperands));
+    CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
   }
 
   // --- Scalar double arithmetic (op: 0=add, 1=sub, 2=mul, 3=div; Rc==0 at emit) ---
-  template <int op, void (*Handler)(Interpreter&, UGeckoInstruction), bool no_fprf, bool chain>
+  template <int op, void (*Handler)(Interpreter&, UGeckoInstruction), bool no_fprf>
   static s32 ScalarDoubleBin(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
     if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
-      CI_MUSTTAIL return Cold<Handler, no_fprf, chain>(ppc_state, payload);
+      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
     const u64 ab = ppc_state.ps[inst.FA].PS0AsU64();
     const u64 bb =
         (op == 2) ? ppc_state.ps[inst.FC].PS0AsU64() : ppc_state.ps[inst.FB].PS0AsU64();
     const u32 b_ok = (op == 3) ? CI_ScalarBitsStrictNormalOk(bb) : CI_ScalarBitsInputOk(bb);
     if ((CI_ScalarBitsInputOk(ab) & b_ok) == 0) [[unlikely]]
-      CI_MUSTTAIL return Cold<Handler, no_fprf, chain>(ppc_state, payload);
+      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
     const double a = std::bit_cast<double>(ab);
     const double b = std::bit_cast<double>(bb);
     double vr;
@@ -7709,29 +7536,29 @@ struct CachedInterpreter::FastFpHandlers
     else
       vr = a / b;
     if (!CI_ScalarInputOk(vr)) [[unlikely]]
-      CI_MUSTTAIL return Cold<Handler, no_fprf, chain>(ppc_state, payload);
+      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
     ppc_state.ps[inst.FD].SetPS0(vr);
     if constexpr (op == 2)
       ppc_state.fpscr.ClearFIFR();
     if constexpr (!no_fprf)
       ppc_state.fpscr.FPRF = Common::ClassifyDouble(vr);
-    CI_CHAIN_EXIT(chain, payload, sizeof(CompactInstOperands));
+    CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
   }
 
   // --- Scalar double FMA (op: 0=fmaddx, 1=fmsubx, 2=fnmaddx, 3=fnmsubx; Rc==0 at emit) ---
-  template <int op, void (*Handler)(Interpreter&, UGeckoInstruction), bool no_fprf, bool chain>
+  template <int op, void (*Handler)(Interpreter&, UGeckoInstruction), bool no_fprf>
   static s32 ScalarDoubleFma(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
     if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
-      CI_MUSTTAIL return Cold<Handler, no_fprf, chain>(ppc_state, payload);
+      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
     const u64 ab = ppc_state.ps[inst.FA].PS0AsU64();
     const u64 bb = ppc_state.ps[inst.FB].PS0AsU64();
     const u64 cb = ppc_state.ps[inst.FC].PS0AsU64();
     if ((CI_ScalarBitsInputOk(ab) & CI_ScalarBitsInputOk(bb) & CI_ScalarBitsInputOk(cb)) == 0)
         [[unlikely]]
     {
-      CI_MUSTTAIL return Cold<Handler, no_fprf, chain>(ppc_state, payload);
+      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
     }
     constexpr bool sub = (op == 1 || op == 3);
     const double a = std::bit_cast<double>(ab);
@@ -7739,22 +7566,22 @@ struct CachedInterpreter::FastFpHandlers
     const double c = std::bit_cast<double>(cb);
     double vr = CI_FastFma(a, c, sub ? -b : b);
     if (!CI_ScalarInputOk(vr)) [[unlikely]]
-      CI_MUSTTAIL return Cold<Handler, no_fprf, chain>(ppc_state, payload);
+      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
     if constexpr (op == 2 || op == 3)
       vr = -vr;
     ppc_state.ps[inst.FD].SetPS0(vr);
     if constexpr (!no_fprf)
       ppc_state.fpscr.FPRF = Common::ClassifyDouble(vr);
-    CI_CHAIN_EXIT(chain, payload, sizeof(CompactInstOperands));
+    CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
   }
 
   // --- ps_sum0 / ps_sum1 (Rc==0 at emit) ---
-  template <int lane, void (*Handler)(Interpreter&, UGeckoInstruction), bool no_fprf, bool chain>
+  template <int lane, void (*Handler)(Interpreter&, UGeckoInstruction), bool no_fprf>
   static s32 PsSum(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
     if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
-      CI_MUSTTAIL return Cold<Handler, no_fprf, chain>(ppc_state, payload);
+      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
     const double a0 = ppc_state.ps[inst.FA].PS0AsDouble();
     const double b1 = ppc_state.ps[inst.FB].PS1AsDouble();
     const double c_lane =
@@ -7762,11 +7589,11 @@ struct CachedInterpreter::FastFpHandlers
     if (!CI_ScalarInputOk(a0) || !CI_ScalarInputOk(b1) || !CI_ScalarSingleResultOk(c_lane))
         [[unlikely]]
     {
-      CI_MUSTTAIL return Cold<Handler, no_fprf, chain>(ppc_state, payload);
+      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
     }
     const double sum = a0 + b1;
     if (!CI_ScalarSingleResultOk(sum)) [[unlikely]]
-      CI_MUSTTAIL return Cold<Handler, no_fprf, chain>(ppc_state, payload);
+      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
     const float fsum = static_cast<float>(sum);
     const float fc = static_cast<float>(c_lane);
     const u64 bsum = std::bit_cast<u64>(static_cast<double>(fsum));
@@ -7777,62 +7604,62 @@ struct CachedInterpreter::FastFpHandlers
       ppc_state.ps[inst.FD].SetBoth(bc, bsum);
     if constexpr (!no_fprf)
       ppc_state.fpscr.FPRF = Common::ClassifyFloat(fsum);
-    CI_CHAIN_EXIT(chain, payload, sizeof(CompactInstOperands));
+    CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
   }
 
 #if defined(_M_ARM_64) || defined(__aarch64__)
   // --- ARM64 NEON ps_add / ps_sub (Rc==0 at emit) ---
-  template <bool sub, void (*Handler)(Interpreter&, UGeckoInstruction), bool no_fprf, bool chain>
+  template <bool sub, void (*Handler)(Interpreter&, UGeckoInstruction), bool no_fprf>
   static s32 PsAddSub(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
     if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
-      CI_MUSTTAIL return Cold<Handler, no_fprf, chain>(ppc_state, payload);
+      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
     const float64x2_t va = CI_LoadPSVec(ppc_state.ps[inst.FA]);
     const float64x2_t vb = CI_LoadPSVec(ppc_state.ps[inst.FB]);
     if (!CI_VecAllTrue(vandq_u64(CI_VecInOk(va), CI_VecInOk(vb)))) [[unlikely]]
-      CI_MUSTTAIL return Cold<Handler, no_fprf, chain>(ppc_state, payload);
+      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
     const float64x2_t vr = sub ? vsubq_f64(va, vb) : vaddq_f64(va, vb);
     if (!CI_VecAllTrue(CI_VecOutOk(vr))) [[unlikely]]
-      CI_MUSTTAIL return Cold<Handler, no_fprf, chain>(ppc_state, payload);
+      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
     const float32x2_t s = vcvt_f32_f64(vr);
     CI_StorePSVec(ppc_state.ps[inst.FD], s);
     if constexpr (!no_fprf)
       ppc_state.fpscr.FPRF = Common::ClassifyFloat(vget_lane_f32(s, 0));
-    CI_CHAIN_EXIT(chain, payload, sizeof(CompactInstOperands));
+    CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
   }
 
   // --- ARM64 NEON ps_mul / ps_muls0 / ps_muls1 (Rc==0 at emit) ---
-  template <int mode, void (*Handler)(Interpreter&, UGeckoInstruction), bool no_fprf, bool chain>
+  template <int mode, void (*Handler)(Interpreter&, UGeckoInstruction), bool no_fprf>
   static s32 PsMul(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
     if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
-      CI_MUSTTAIL return Cold<Handler, no_fprf, chain>(ppc_state, payload);
+      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
     const float64x2_t va = CI_LoadPSVec(ppc_state.ps[inst.FA]);
     const float64x2_t vc = (mode == 0) ? CI_LoadPSVec(ppc_state.ps[inst.FC]) :
                            (mode == 1) ? vdupq_n_f64(ppc_state.ps[inst.FC].PS0AsDouble()) :
                                          vdupq_n_f64(ppc_state.ps[inst.FC].PS1AsDouble());
     if (!CI_VecAllTrue(vandq_u64(CI_VecInOk(va), CI_VecInOk(vc)))) [[unlikely]]
-      CI_MUSTTAIL return Cold<Handler, no_fprf, chain>(ppc_state, payload);
+      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
     const float64x2_t vr = vmulq_f64(va, CI_VecForce25(vc));
     if (!CI_VecAllTrue(CI_VecOutOk(vr))) [[unlikely]]
-      CI_MUSTTAIL return Cold<Handler, no_fprf, chain>(ppc_state, payload);
+      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
     const float32x2_t s = vcvt_f32_f64(vr);
     CI_StorePSVec(ppc_state.ps[inst.FD], s);
     if constexpr (!no_fprf)
       ppc_state.fpscr.FPRF = Common::ClassifyFloat(vget_lane_f32(s, 0));
-    CI_CHAIN_EXIT(chain, payload, sizeof(CompactInstOperands));
+    CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
   }
 
   // --- ARM64 NEON ps_madd/msub/nmadd/nmsub/madds0/madds1 (Rc==0 at emit) ---
   // mode: 0=madd, 1=msub, 2=nmadd, 3=nmsub, 4=madds0, 5=madds1
-  template <int mode, void (*Handler)(Interpreter&, UGeckoInstruction), bool no_fprf, bool chain>
+  template <int mode, void (*Handler)(Interpreter&, UGeckoInstruction), bool no_fprf>
   static s32 PsFma(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
     if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
-      CI_MUSTTAIL return Cold<Handler, no_fprf, chain>(ppc_state, payload);
+      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
     const float64x2_t va = CI_LoadPSVec(ppc_state.ps[inst.FA]);
     const float64x2_t vb = CI_LoadPSVec(ppc_state.ps[inst.FB]);
     const float64x2_t vc = (mode == 4) ? vdupq_n_f64(ppc_state.ps[inst.FC].PS0AsDouble()) :
@@ -7841,153 +7668,151 @@ struct CachedInterpreter::FastFpHandlers
     if (!CI_VecAllTrue(vandq_u64(vandq_u64(CI_VecInOk(va), CI_VecInOk(vc)), CI_VecInOk(vb))))
         [[unlikely]]
     {
-      CI_MUSTTAIL return Cold<Handler, no_fprf, chain>(ppc_state, payload);
+      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
     }
     constexpr bool sub = (mode == 1 || mode == 3);
     const float64x2_t vr = vfmaq_f64(sub ? vnegq_f64(vb) : vb, va, CI_VecForce25(vc));
     if (!CI_VecOutOkNoTie(vr)) [[unlikely]]
-      CI_MUSTTAIL return Cold<Handler, no_fprf, chain>(ppc_state, payload);
+      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload);
     float32x2_t s = vcvt_f32_f64(vr);
     if constexpr (mode == 2 || mode == 3)
       s = vneg_f32(s);
     CI_StorePSVec(ppc_state.ps[inst.FD], s);
     if constexpr (!no_fprf)
       ppc_state.fpscr.FPRF = Common::ClassifyFloat(vget_lane_f32(s, 0));
-    CI_CHAIN_EXIT(chain, payload, sizeof(CompactInstOperands));
+    CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
   }
 #endif
 
-  template <bool no_fprf, bool chain>
+  template <bool no_fprf>
   static AnyCallback Pick(void (*func)(Interpreter&, UGeckoInstruction), bool use_neon,
                           bool rc_zero = true)
   {
     // Compares have no Rc bit and always update CRFD + FPCC.
-    if (func == &Interpreter::fcmpu) return AnyCallback{FpCmp<0, &Interpreter::fcmpu, chain>};
-    if (func == &Interpreter::fcmpo) return AnyCallback{FpCmp<0, &Interpreter::fcmpo, chain>};
-    if (func == &Interpreter::ps_cmpu0) return AnyCallback{FpCmp<0, &Interpreter::ps_cmpu0, chain>};
-    if (func == &Interpreter::ps_cmpo0) return AnyCallback{FpCmp<0, &Interpreter::ps_cmpo0, chain>};
-    if (func == &Interpreter::ps_cmpu1) return AnyCallback{FpCmp<1, &Interpreter::ps_cmpu1, chain>};
-    if (func == &Interpreter::ps_cmpo1) return AnyCallback{FpCmp<1, &Interpreter::ps_cmpo1, chain>};
+    if (func == &Interpreter::fcmpu) return AnyCallback{FpCmp<0, &Interpreter::fcmpu>};
+    if (func == &Interpreter::fcmpo) return AnyCallback{FpCmp<0, &Interpreter::fcmpo>};
+    if (func == &Interpreter::ps_cmpu0) return AnyCallback{FpCmp<0, &Interpreter::ps_cmpu0>};
+    if (func == &Interpreter::ps_cmpo0) return AnyCallback{FpCmp<0, &Interpreter::ps_cmpo0>};
+    if (func == &Interpreter::ps_cmpu1) return AnyCallback{FpCmp<1, &Interpreter::ps_cmpu1>};
+    if (func == &Interpreter::ps_cmpo1) return AnyCallback{FpCmp<1, &Interpreter::ps_cmpo1>};
     // All remaining FastFpHandlers assume Rc==0 at compile time (verified by DoJit).
     if (!rc_zero)
       return nullptr;
     // Pure register / convert ops (FPRF unaffected)
-    if (func == &Interpreter::fmrx) return AnyCallback{ScalarMove<0, &Interpreter::fmrx, chain>};
-    if (func == &Interpreter::fnegx) return AnyCallback{ScalarMove<1, &Interpreter::fnegx, chain>};
-    if (func == &Interpreter::fabsx) return AnyCallback{ScalarMove<2, &Interpreter::fabsx, chain>};
-    if (func == &Interpreter::fnabsx) return AnyCallback{ScalarMove<3, &Interpreter::fnabsx, chain>};
-    if (func == &Interpreter::fselx) return AnyCallback{Fsel<chain>};
-    if (func == &Interpreter::fctiwzx) return AnyCallback{Fctiwz<chain>};
-    if (func == &Interpreter::ps_mr) return AnyCallback{PsMove<0, &Interpreter::ps_mr, chain>};
-    if (func == &Interpreter::ps_neg) return AnyCallback{PsMove<1, &Interpreter::ps_neg, chain>};
-    if (func == &Interpreter::ps_abs) return AnyCallback{PsMove<2, &Interpreter::ps_abs, chain>};
-    if (func == &Interpreter::ps_nabs) return AnyCallback{PsMove<3, &Interpreter::ps_nabs, chain>};
-    if (func == &Interpreter::ps_sel) return AnyCallback{PsSel<chain>};
+    if (func == &Interpreter::fmrx) return AnyCallback{ScalarMove<0, &Interpreter::fmrx>};
+    if (func == &Interpreter::fnegx) return AnyCallback{ScalarMove<1, &Interpreter::fnegx>};
+    if (func == &Interpreter::fabsx) return AnyCallback{ScalarMove<2, &Interpreter::fabsx>};
+    if (func == &Interpreter::fnabsx) return AnyCallback{ScalarMove<3, &Interpreter::fnabsx>};
+    if (func == &Interpreter::fselx) return AnyCallback{Fsel};
+    if (func == &Interpreter::fctiwzx) return AnyCallback{Fctiwz};
+    if (func == &Interpreter::ps_mr) return AnyCallback{PsMove<0, &Interpreter::ps_mr>};
+    if (func == &Interpreter::ps_neg) return AnyCallback{PsMove<1, &Interpreter::ps_neg>};
+    if (func == &Interpreter::ps_abs) return AnyCallback{PsMove<2, &Interpreter::ps_abs>};
+    if (func == &Interpreter::ps_nabs) return AnyCallback{PsMove<3, &Interpreter::ps_nabs>};
+    if (func == &Interpreter::ps_sel) return AnyCallback{PsSel};
     if (func == &Interpreter::ps_merge00)
-      return AnyCallback{PsMerge<0, 0, &Interpreter::ps_merge00, chain>};
+      return AnyCallback{PsMerge<0, 0, &Interpreter::ps_merge00>};
     if (func == &Interpreter::ps_merge01)
-      return AnyCallback{PsMerge<0, 1, &Interpreter::ps_merge01, chain>};
+      return AnyCallback{PsMerge<0, 1, &Interpreter::ps_merge01>};
     if (func == &Interpreter::ps_merge10)
-      return AnyCallback{PsMerge<1, 0, &Interpreter::ps_merge10, chain>};
+      return AnyCallback{PsMerge<1, 0, &Interpreter::ps_merge10>};
     if (func == &Interpreter::ps_merge11)
-      return AnyCallback{PsMerge<1, 1, &Interpreter::ps_merge11, chain>};
+      return AnyCallback{PsMerge<1, 1, &Interpreter::ps_merge11>};
 
     // Scalar FP arithmetic & round
-    if (func == &Interpreter::frspx) return AnyCallback{Frsp<no_fprf, chain>};
+    if (func == &Interpreter::frspx) return AnyCallback{Frsp<no_fprf>};
     if (func == &Interpreter::faddsx)
-      return AnyCallback{ScalarSingleBin<0, &Interpreter::faddsx, no_fprf, chain>};
+      return AnyCallback{ScalarSingleBin<0, &Interpreter::faddsx, no_fprf>};
     if (func == &Interpreter::fsubsx)
-      return AnyCallback{ScalarSingleBin<1, &Interpreter::fsubsx, no_fprf, chain>};
+      return AnyCallback{ScalarSingleBin<1, &Interpreter::fsubsx, no_fprf>};
     if (func == &Interpreter::fmulsx)
-      return AnyCallback{ScalarSingleBin<2, &Interpreter::fmulsx, no_fprf, chain>};
+      return AnyCallback{ScalarSingleBin<2, &Interpreter::fmulsx, no_fprf>};
     if (func == &Interpreter::fdivsx)
-      return AnyCallback{ScalarSingleBin<3, &Interpreter::fdivsx, no_fprf, chain>};
+      return AnyCallback{ScalarSingleBin<3, &Interpreter::fdivsx, no_fprf>};
     if (func == &Interpreter::fmaddsx)
-      return AnyCallback{ScalarSingleFma<0, &Interpreter::fmaddsx, no_fprf, chain>};
+      return AnyCallback{ScalarSingleFma<0, &Interpreter::fmaddsx, no_fprf>};
     if (func == &Interpreter::fmsubsx)
-      return AnyCallback{ScalarSingleFma<1, &Interpreter::fmsubsx, no_fprf, chain>};
+      return AnyCallback{ScalarSingleFma<1, &Interpreter::fmsubsx, no_fprf>};
     if (func == &Interpreter::fnmaddsx)
-      return AnyCallback{ScalarSingleFma<2, &Interpreter::fnmaddsx, no_fprf, chain>};
+      return AnyCallback{ScalarSingleFma<2, &Interpreter::fnmaddsx, no_fprf>};
     if (func == &Interpreter::fnmsubsx)
-      return AnyCallback{ScalarSingleFma<3, &Interpreter::fnmsubsx, no_fprf, chain>};
+      return AnyCallback{ScalarSingleFma<3, &Interpreter::fnmsubsx, no_fprf>};
     if (func == &Interpreter::faddx)
-      return AnyCallback{ScalarDoubleBin<0, &Interpreter::faddx, no_fprf, chain>};
+      return AnyCallback{ScalarDoubleBin<0, &Interpreter::faddx, no_fprf>};
     if (func == &Interpreter::fsubx)
-      return AnyCallback{ScalarDoubleBin<1, &Interpreter::fsubx, no_fprf, chain>};
+      return AnyCallback{ScalarDoubleBin<1, &Interpreter::fsubx, no_fprf>};
     if (func == &Interpreter::fmulx)
-      return AnyCallback{ScalarDoubleBin<2, &Interpreter::fmulx, no_fprf, chain>};
+      return AnyCallback{ScalarDoubleBin<2, &Interpreter::fmulx, no_fprf>};
     if (func == &Interpreter::fdivx)
-      return AnyCallback{ScalarDoubleBin<3, &Interpreter::fdivx, no_fprf, chain>};
+      return AnyCallback{ScalarDoubleBin<3, &Interpreter::fdivx, no_fprf>};
     if (func == &Interpreter::fmaddx)
-      return AnyCallback{ScalarDoubleFma<0, &Interpreter::fmaddx, no_fprf, chain>};
+      return AnyCallback{ScalarDoubleFma<0, &Interpreter::fmaddx, no_fprf>};
     if (func == &Interpreter::fmsubx)
-      return AnyCallback{ScalarDoubleFma<1, &Interpreter::fmsubx, no_fprf, chain>};
+      return AnyCallback{ScalarDoubleFma<1, &Interpreter::fmsubx, no_fprf>};
     if (func == &Interpreter::fnmaddx)
-      return AnyCallback{ScalarDoubleFma<2, &Interpreter::fnmaddx, no_fprf, chain>};
+      return AnyCallback{ScalarDoubleFma<2, &Interpreter::fnmaddx, no_fprf>};
     if (func == &Interpreter::fnmsubx)
-      return AnyCallback{ScalarDoubleFma<3, &Interpreter::fnmsubx, no_fprf, chain>};
+      return AnyCallback{ScalarDoubleFma<3, &Interpreter::fnmsubx, no_fprf>};
 
     // Paired-Single arithmetic
     if (func == &Interpreter::ps_sum0)
-      return AnyCallback{PsSum<0, &Interpreter::ps_sum0, no_fprf, chain>};
+      return AnyCallback{PsSum<0, &Interpreter::ps_sum0, no_fprf>};
     if (func == &Interpreter::ps_sum1)
-      return AnyCallback{PsSum<1, &Interpreter::ps_sum1, no_fprf, chain>};
+      return AnyCallback{PsSum<1, &Interpreter::ps_sum1, no_fprf>};
 #if defined(_M_ARM_64) || defined(__aarch64__)
     if (use_neon)
     {
       if (func == &Interpreter::ps_add)
-        return AnyCallback{PsAddSub<false, &Interpreter::ps_add, no_fprf, chain>};
+        return AnyCallback{PsAddSub<false, &Interpreter::ps_add, no_fprf>};
       if (func == &Interpreter::ps_sub)
-        return AnyCallback{PsAddSub<true, &Interpreter::ps_sub, no_fprf, chain>};
+        return AnyCallback{PsAddSub<true, &Interpreter::ps_sub, no_fprf>};
       if (func == &Interpreter::ps_mul)
-        return AnyCallback{PsMul<0, &Interpreter::ps_mul, no_fprf, chain>};
+        return AnyCallback{PsMul<0, &Interpreter::ps_mul, no_fprf>};
       if (func == &Interpreter::ps_muls0)
-        return AnyCallback{PsMul<1, &Interpreter::ps_muls0, no_fprf, chain>};
+        return AnyCallback{PsMul<1, &Interpreter::ps_muls0, no_fprf>};
       if (func == &Interpreter::ps_muls1)
-        return AnyCallback{PsMul<2, &Interpreter::ps_muls1, no_fprf, chain>};
+        return AnyCallback{PsMul<2, &Interpreter::ps_muls1, no_fprf>};
       if (func == &Interpreter::ps_madd)
-        return AnyCallback{PsFma<0, &Interpreter::ps_madd, no_fprf, chain>};
+        return AnyCallback{PsFma<0, &Interpreter::ps_madd, no_fprf>};
       if (func == &Interpreter::ps_msub)
-        return AnyCallback{PsFma<1, &Interpreter::ps_msub, no_fprf, chain>};
+        return AnyCallback{PsFma<1, &Interpreter::ps_msub, no_fprf>};
       if (func == &Interpreter::ps_nmadd)
-        return AnyCallback{PsFma<2, &Interpreter::ps_nmadd, no_fprf, chain>};
+        return AnyCallback{PsFma<2, &Interpreter::ps_nmadd, no_fprf>};
       if (func == &Interpreter::ps_nmsub)
-        return AnyCallback{PsFma<3, &Interpreter::ps_nmsub, no_fprf, chain>};
+        return AnyCallback{PsFma<3, &Interpreter::ps_nmsub, no_fprf>};
       if (func == &Interpreter::ps_madds0)
-        return AnyCallback{PsFma<4, &Interpreter::ps_madds0, no_fprf, chain>};
+        return AnyCallback{PsFma<4, &Interpreter::ps_madds0, no_fprf>};
       if (func == &Interpreter::ps_madds1)
-        return AnyCallback{PsFma<5, &Interpreter::ps_madds1, no_fprf, chain>};
+        return AnyCallback{PsFma<5, &Interpreter::ps_madds1, no_fprf>};
     }
 #endif
-    if (func == &Interpreter::ps_add) return AnyCallback{Cold<&Interpreter::ps_add, no_fprf, chain>};
-    if (func == &Interpreter::ps_sub) return AnyCallback{Cold<&Interpreter::ps_sub, no_fprf, chain>};
-    if (func == &Interpreter::ps_mul) return AnyCallback{Cold<&Interpreter::ps_mul, no_fprf, chain>};
+    if (func == &Interpreter::ps_add) return AnyCallback{Cold<&Interpreter::ps_add, no_fprf>};
+    if (func == &Interpreter::ps_sub) return AnyCallback{Cold<&Interpreter::ps_sub, no_fprf>};
+    if (func == &Interpreter::ps_mul) return AnyCallback{Cold<&Interpreter::ps_mul, no_fprf>};
     if (func == &Interpreter::ps_muls0)
-      return AnyCallback{Cold<&Interpreter::ps_muls0, no_fprf, chain>};
+      return AnyCallback{Cold<&Interpreter::ps_muls0, no_fprf>};
     if (func == &Interpreter::ps_muls1)
-      return AnyCallback{Cold<&Interpreter::ps_muls1, no_fprf, chain>};
+      return AnyCallback{Cold<&Interpreter::ps_muls1, no_fprf>};
     if (func == &Interpreter::ps_madd)
-      return AnyCallback{Cold<&Interpreter::ps_madd, no_fprf, chain>};
+      return AnyCallback{Cold<&Interpreter::ps_madd, no_fprf>};
     if (func == &Interpreter::ps_msub)
-      return AnyCallback{Cold<&Interpreter::ps_msub, no_fprf, chain>};
+      return AnyCallback{Cold<&Interpreter::ps_msub, no_fprf>};
     if (func == &Interpreter::ps_nmadd)
-      return AnyCallback{Cold<&Interpreter::ps_nmadd, no_fprf, chain>};
+      return AnyCallback{Cold<&Interpreter::ps_nmadd, no_fprf>};
     if (func == &Interpreter::ps_nmsub)
-      return AnyCallback{Cold<&Interpreter::ps_nmsub, no_fprf, chain>};
+      return AnyCallback{Cold<&Interpreter::ps_nmsub, no_fprf>};
     if (func == &Interpreter::ps_madds0)
-      return AnyCallback{Cold<&Interpreter::ps_madds0, no_fprf, chain>};
+      return AnyCallback{Cold<&Interpreter::ps_madds0, no_fprf>};
     if (func == &Interpreter::ps_madds1)
-      return AnyCallback{Cold<&Interpreter::ps_madds1, no_fprf, chain>};
+      return AnyCallback{Cold<&Interpreter::ps_madds1, no_fprf>};
     return nullptr;
   }
 
   static void AppendDisasmCallbacks(std::vector<AnyCallback>& out)
   {
     const auto push_all = [&](void (*fn)(Interpreter&, UGeckoInstruction), bool use_neon) {
-      if (const AnyCallback c = Pick<false, false>(fn, use_neon)) out.push_back(c);
-      if (const AnyCallback c = Pick<false, true>(fn, use_neon)) out.push_back(c);
-      if (const AnyCallback c = Pick<true, false>(fn, use_neon)) out.push_back(c);
-      if (const AnyCallback c = Pick<true, true>(fn, use_neon)) out.push_back(c);
+      if (const AnyCallback c = Pick<false>(fn, use_neon)) out.push_back(c);
+      if (const AnyCallback c = Pick<true>(fn, use_neon)) out.push_back(c);
     };
 #define CIR_FASTFP_REG_ON(name) push_all(&Interpreter::name, true);
 #define CIR_FASTFP_REG_OFF(name) push_all(&Interpreter::name, false);
@@ -8293,7 +8118,7 @@ struct CachedInterpreter::FastFpHandlers
     }
   }
 
-  [[gnu::noinline]] static void RunPairOpCold(PowerPC::PowerPCState& ppc_state,
+  [[gnu::cold, gnu::noinline]] static void RunPairOpCold(PowerPC::PowerPCState& ppc_state,
                                               UGeckoInstruction inst)
   {
     const u32 opcd = inst.OPCD;
@@ -8339,24 +8164,22 @@ struct CachedInterpreter::FastFpHandlers
     Interpreter::GetInterpreterOp(inst)(*s_interpreter, inst);
   }
 
-  template <bool chain>
-  [[gnu::noinline]] static s32 PairColdBoth(PowerPC::PowerPCState& ppc_state, const void* payload)
+    [[gnu::cold, gnu::noinline]] static s32 PairColdBoth(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const auto& ops = *static_cast<const PairInstOperands*>(payload);
     RunPairOpCold(ppc_state, ops.inst0);
     RunPairOpCold(ppc_state, ops.inst1);
-    CI_CHAIN_EXIT(chain, payload, sizeof(PairInstOperands));
+    CI_CHAIN_EXIT(payload, sizeof(PairInstOperands));
   }
 
-  template <bool chain>
-  [[gnu::noinline]] static s32 PairColdSecond(PowerPC::PowerPCState& ppc_state, const void* payload)
+    [[gnu::cold, gnu::noinline]] static s32 PairColdSecond(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     const auto& ops = *static_cast<const PairInstOperands*>(payload);
     RunPairOpCold(ppc_state, ops.inst1);
-    CI_CHAIN_EXIT(chain, payload, sizeof(PairInstOperands));
+    CI_CHAIN_EXIT(payload, sizeof(PairInstOperands));
   }
 
-  template <PairOp A, PairOp B, bool chain>
+  template <PairOp A, PairOp B>
   static s32 RunPair(PowerPC::PowerPCState& ppc_state, const void* payload)
   {
     static_assert(sizeof(PairInstOperands) == 8 &&
@@ -8364,14 +8187,14 @@ struct CachedInterpreter::FastFpHandlers
     if constexpr (PairOpNeedsRNE(A) || PairOpNeedsRNE(B))
     {
       if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
-        CI_MUSTTAIL return PairColdBoth<chain>(ppc_state, payload);
+        CI_MUSTTAIL return PairColdBoth(ppc_state, payload);
     }
     const auto& ops = *static_cast<const PairInstOperands*>(payload);
     if (!ExecPairOp<A>(ppc_state, ops.inst0)) [[unlikely]]
-      CI_MUSTTAIL return PairColdBoth<chain>(ppc_state, payload);
+      CI_MUSTTAIL return PairColdBoth(ppc_state, payload);
     if (!ExecPairOp<B>(ppc_state, ops.inst1)) [[unlikely]]
-      CI_MUSTTAIL return PairColdSecond<chain>(ppc_state, payload);
-    CI_CHAIN_EXIT(chain, payload, sizeof(PairInstOperands));
+      CI_MUSTTAIL return PairColdSecond(ppc_state, payload);
+    CI_CHAIN_EXIT(payload, sizeof(PairInstOperands));
   }
 
   static PairOp ClassifyPairOp(const PPCAnalyst::CodeOp& c, bool use_neon)
@@ -8465,12 +8288,11 @@ struct CachedInterpreter::FastFpHandlers
   X(PS_MADD, PSQST)     X(PS_SUM0, PSQST)     X(PS_MERGE00, PSQL)   X(PSQL, PS_MERGE00)            \
   X(PS_MERGE01, PS_MERGE11) X(PS_MR, PSQL)    X(PSQL, PS_MR)
 
-  static AnyCallback PickPair(PairOp a, PairOp b, bool chain)
+  static AnyCallback PickPair(PairOp a, PairOp b)
   {
 #define CIR_FP_PAIR_PICK(A, B)                                                                     \
   if (a == PairOp::A && b == PairOp::B)                                                            \
-    return chain ? AnyCallback{RunPair<PairOp::A, PairOp::B, true>} :                              \
-                   AnyCallback{RunPair<PairOp::A, PairOp::B, false>};
+    return AnyCallback{RunPair<PairOp::A, PairOp::B>};
     CIR_FASTFP_SCALAR_PAIRS(CIR_FP_PAIR_PICK)
 #if defined(_M_ARM_64) || defined(__aarch64__)
     CIR_FASTFP_NEON_PAIRS(CIR_FP_PAIR_PICK)
@@ -8482,8 +8304,7 @@ struct CachedInterpreter::FastFpHandlers
   static void AppendPairDisasmCallbacks(std::vector<AnyCallback>& out)
   {
 #define CIR_FP_PAIR_REG(A, B)                                                                      \
-  out.push_back(AnyCallback{RunPair<PairOp::A, PairOp::B, false>});                                \
-  out.push_back(AnyCallback{RunPair<PairOp::A, PairOp::B, true>});
+  out.push_back(AnyCallback{RunPair<PairOp::A, PairOp::B>});
     CIR_FASTFP_SCALAR_PAIRS(CIR_FP_PAIR_REG)
 #if defined(_M_ARM_64) || defined(__aarch64__)
     CIR_FASTFP_NEON_PAIRS(CIR_FP_PAIR_REG)
@@ -8511,20 +8332,15 @@ s32 CachedInterpreter::FastFpPairDisasm(std::ostream& stream, const void* payloa
 
 CachedInterpreter::AnyCallback
 CachedInterpreter::GetInterpretDirectCallback(void (*func)(Interpreter&, UGeckoInstruction),
-                                              bool chain, bool rc_zero)
+                                              bool rc_zero)
 {
   if (func == &Interpreter::mfmsr)
-    return chain ? AnyCallback{MfmsrFast<true>} : AnyCallback{MfmsrFast<false>};
-  if (const AnyCallback fast =
-          chain ? FastFpHandlers::Pick<false, true>(func, s_ps_neon_direct, rc_zero) :
-                  FastFpHandlers::Pick<false, false>(func, s_ps_neon_direct, rc_zero))
-  {
+    return AnyCallback{MfmsrFast};
+  if (const AnyCallback fast = FastFpHandlers::Pick<false>(func, s_ps_neon_direct, rc_zero))
     return fast;
-  }
 #define CIR_DIRECT_PICK(name)                                                                      \
   if (func == &Interpreter::name)                                                                  \
-    return chain ? AnyCallback{InterpretDirect<&Interpreter::name, true>} :                        \
-                   AnyCallback{InterpretDirect<&Interpreter::name, false>};
+    return AnyCallback{InterpretDirect<&Interpreter::name>};
   CIR_DIRECT_NON_FASTFP_OP_LIST(CIR_DIRECT_PICK)
 #undef CIR_DIRECT_PICK
   return nullptr;
@@ -8532,18 +8348,13 @@ CachedInterpreter::GetInterpretDirectCallback(void (*func)(Interpreter&, UGeckoI
 
 CachedInterpreter::AnyCallback
 CachedInterpreter::GetInterpretDirectNoFPRFCallback(void (*func)(Interpreter&, UGeckoInstruction),
-                                                    bool chain, bool rc_zero)
+                                                    bool rc_zero)
 {
-  if (const AnyCallback fast =
-          chain ? FastFpHandlers::Pick<true, true>(func, s_ps_neon_direct, rc_zero) :
-                  FastFpHandlers::Pick<true, false>(func, s_ps_neon_direct, rc_zero))
-  {
+  if (const AnyCallback fast = FastFpHandlers::Pick<true>(func, s_ps_neon_direct, rc_zero))
     return fast;
-  }
 #define CIR_NOFPRF_PICK(name)                                                                      \
   if (func == &Interpreter::name)                                                                  \
-    return chain ? AnyCallback{InterpretDirectNoFPRF<&Interpreter::name, true>} :                  \
-                   AnyCallback{InterpretDirectNoFPRF<&Interpreter::name, false>};
+    return AnyCallback{InterpretDirectNoFPRF<&Interpreter::name>};
   CIR_DIRECT_COLD_FP_OPS(CIR_NOFPRF_PICK)
   CIR_DIRECT_COLD_PS_OPS(CIR_NOFPRF_PICK)
 #undef CIR_NOFPRF_PICK
@@ -8553,20 +8364,16 @@ CachedInterpreter::GetInterpretDirectNoFPRFCallback(void (*func)(Interpreter&, U
 std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetInterpretDirectCallbacks()
 {
   std::vector<AnyCallback> callbacks;
-  callbacks.push_back(AnyCallback{MfmsrFast<false>});
-  callbacks.push_back(AnyCallback{MfmsrFast<true>});
+  callbacks.push_back(AnyCallback{MfmsrFast});
   FastFpHandlers::AppendDisasmCallbacks(callbacks);
-#define CIR_DIRECT_BOTH(name)                                                                      \
-  callbacks.push_back(AnyCallback{InterpretDirect<&Interpreter::name, false>});                    \
-  callbacks.push_back(AnyCallback{InterpretDirect<&Interpreter::name, true>});
-  CIR_DIRECT_NON_FASTFP_OP_LIST(CIR_DIRECT_BOTH)
-#undef CIR_DIRECT_BOTH
-#define CIR_NOFPRF_BOTH(name)                                                                      \
-  callbacks.push_back(AnyCallback{InterpretDirectNoFPRF<&Interpreter::name, false>});              \
-  callbacks.push_back(AnyCallback{InterpretDirectNoFPRF<&Interpreter::name, true>});
-  CIR_DIRECT_COLD_FP_OPS(CIR_NOFPRF_BOTH)
-  CIR_DIRECT_COLD_PS_OPS(CIR_NOFPRF_BOTH)
-#undef CIR_NOFPRF_BOTH
+#define CIR_DIRECT_REG(name) callbacks.push_back(AnyCallback{InterpretDirect<&Interpreter::name>});
+  CIR_DIRECT_NON_FASTFP_OP_LIST(CIR_DIRECT_REG)
+#undef CIR_DIRECT_REG
+#define CIR_NOFPRF_REG(name)                                                                       \
+  callbacks.push_back(AnyCallback{InterpretDirectNoFPRF<&Interpreter::name>});
+  CIR_DIRECT_COLD_FP_OPS(CIR_NOFPRF_REG)
+  CIR_DIRECT_COLD_PS_OPS(CIR_NOFPRF_REG)
+#undef CIR_NOFPRF_REG
   return callbacks;
 }
 
@@ -8589,7 +8396,7 @@ s32 CachedInterpreter::InterpretFPRFElim(std::ostream& stream, const InterpretOp
 // snapshotting GPR/CR/etc. is unnecessary; we still snapshot/restore the few input-affecting scalars the
 // reference run could mutate so the eliminated run sees identical inputs. write_pc mirrors Interpret.
 template <bool write_pc>
-s32 CachedInterpreter::InterpretFPRFElimValidate(PowerPC::PowerPCState& ppc_state,
+[[gnu::cold, gnu::noinline]] s32 CachedInterpreter::InterpretFPRFElimValidate(PowerPC::PowerPCState& ppc_state,
                                                  const InterpretOperands& operands)
 {
   const s32 validate_distance = sizeof(AnyCallback) + sizeof(operands);
@@ -8808,7 +8615,7 @@ static u8* ResolveContiguousRamRange(PowerPC::MMU& mmu, Memory::MemoryManager& m
 }
 }  // namespace
 
-s32 CachedInterpreter::StoreLoopFill(PowerPC::PowerPCState& ppc_state,
+[[gnu::cold, gnu::noinline]] s32 CachedInterpreter::StoreLoopFill(PowerPC::PowerPCState& ppc_state,
                                      const StoreLoopFillOperands& operands)
 {
   const auto& [interpreter, reg_s, reg_b, stride, current_pc, per_iter_cycles, elem_size,
@@ -8916,7 +8723,7 @@ s32 CachedInterpreter::StoreLoopFill(std::ostream& stream, const StoreLoopFillOp
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
-s32 CachedInterpreter::CopyLoopFast(PowerPC::PowerPCState& ppc_state,
+[[gnu::cold, gnu::noinline]] s32 CachedInterpreter::CopyLoopFast(PowerPC::PowerPCState& ppc_state,
                                     const CopyLoopFastOperands& operands)
 {
   const u32 stride = operands.stride;
@@ -9002,7 +8809,7 @@ s32 CachedInterpreter::CopyLoopFast(std::ostream& stream, const CopyLoopFastOper
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
-s32 CachedInterpreter::CacheLoopFlush(PowerPC::PowerPCState& ppc_state,
+[[gnu::cold, gnu::noinline]] s32 CachedInterpreter::CacheLoopFlush(PowerPC::PowerPCState& ppc_state,
                                       const CacheLoopFlushOperands& operands)
 {
   using CacheOp = CacheLoopFlushOperands::CacheOp;
@@ -9176,7 +8983,7 @@ void CachedInterpreter::WriteEndBlock(u32 link_target, bool dyn_linkable, bool a
       // Chain-capable (always returns 0), so the terminal before it falls straight in.
       const EndBlockOperands<false> operands = {js.downcountAmount, js.numLoadStoreInst,
                                                 js.numFloatingPointInst, js.blockStart};
-      WriteChainable(AnyCallback{EndBlockChained}, &operands, sizeof(operands), 0, 0, 0);
+      WriteChainable(AnyCallback{EndBlockChained}, &operands, sizeof(operands), true);
     }
     return;
   }
@@ -9207,8 +9014,8 @@ void CachedInterpreter::WriteEndBlock(u32 link_target, bool dyn_linkable, bool a
   const AnyCallback link = GetLinkBlockCallback(edge, s_chain_links, instrumented, merged_terminal);
   ASSERT_MSG(DYNA_REC, link != nullptr, "No LinkBlock form for edge {} terminal {}", edge,
              merged_terminal);
-  WriteChainable(link, &operands, sizeof(operands), 0, 0, 0);
-  if (dyn_only)
+  WriteChainable(link, &operands, sizeof(operands), true);
+  if (dyn_only || HasWriteFailed())
     return;
 
   // Record the exit so the upstream linker (FinalizeBlock(block_link) -> LinkBlock -> LinkBlockExits)
@@ -9514,8 +9321,7 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
       if (!js.firstFPInstructionFound && (op.opinfo->flags & FL_USE_FPU) != 0)
       {
         const CheckHaltOperands fpu_operands = {power_pc, js.compilerPC, js.downcountAmount};
-        WriteChainable(AnyCallback{CheckFPUChained<false>}, AnyCallback{CheckFPUChained<true>},
-                       &fpu_operands, sizeof(fpu_operands));
+        WriteChainable(AnyCallback{CheckFPUChained}, &fpu_operands, sizeof(fpu_operands));
         js.firstFPInstructionFound = true;
       }
 
@@ -9563,14 +9369,12 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
         // iCube: MMU-mode titles get the direct-pointer load/store too, in its `checked` form.
         const auto fast = load_store_fast_mmu && !op.canEndBlock ? CI_ClassifyLoadStore(op.inst) :
                                                                    std::nullopt;
-        const AnyCallback unchained =
-            fast ? GetLoadStoreFastCallback(fast->kind, fast->indexed, fast->update, false, true) :
+        const AnyCallback fast_cb =
+            fast ? GetLoadStoreFastCallback(fast->kind, fast->indexed, fast->update, true) :
                    nullptr;
-        if (unchained != nullptr)
+        if (fast_cb != nullptr)
         {
-          WriteChainable(unchained,
-                         GetLoadStoreFastCallback(fast->kind, fast->indexed, fast->update, true, true),
-                         &operands, sizeof(operands));
+          WriteChainable(fast_cb, &operands, sizeof(operands));
         }
         else
         {
@@ -9726,8 +9530,7 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                     ++js.numFloatingPointInst;
                 }
                 last_micro_record = nullptr;
-                WriteChainable(AnyCallback{ExecuteFusedGpCopyChained<false>},
-                               AnyCallback{ExecuteFusedGpCopyChained<true>}, &fop, sizeof(fop));
+                WriteChainable(AnyCallback{ExecuteFusedGpCopyChained}, &fop, sizeof(fop));
                 i += pairs * 2 - 1;
                 continue;
               }
@@ -9766,8 +9569,7 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                 prev_micro_record = nullptr;
                 last_micro_record = nullptr;
                 last_epilogue_record = nullptr;
-                WriteChainable(AnyCallback{FctiwzStfdLwz<false>}, AnyCallback{FctiwzStfdLwz<true>},
-                               &f2i, sizeof(f2i));
+                WriteChainable(AnyCallback{FctiwzStfdLwz}, &f2i, sizeof(f2i));
                 i += 2;
                 continue;
               }
@@ -9826,8 +9628,7 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                 prev_micro_record = nullptr;
                 last_micro_record = nullptr;
                 last_epilogue_record = nullptr;
-                WriteChainable(GetQuadMemCallback(qkind, false), GetQuadMemCallback(qkind, true),
-                               &qops, sizeof(qops));
+                WriteChainable(GetQuadMemCallback(qkind), &qops, sizeof(qops));
                 i += n - 1;
                 continue;
               }
@@ -9848,10 +9649,9 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
               const auto p1 = (p0 != FastFpHandlers::PairOp::NONE) ?
                                   FastFpHandlers::ClassifyPairOp(op1, s_ps_neon_direct) :
                                   FastFpHandlers::PairOp::NONE;
-              if (const AnyCallback pair_unchained =
-                      (p1 != FastFpHandlers::PairOp::NONE) ?
-                          FastFpHandlers::PickPair(p0, p1, false) :
-                          nullptr)
+              if (const AnyCallback pair_cb =
+                      (p1 != FastFpHandlers::PairOp::NONE) ? FastFpHandlers::PickPair(p0, p1) :
+                                                             nullptr)
               {
                 UGeckoInstruction inst0 = op.inst;
                 UGeckoInstruction inst1 = op1.inst;
@@ -9866,8 +9666,7 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                 if (op1.opinfo->flags & FL_USE_FPU)
                   ++js.numFloatingPointInst;
                 last_micro_record = nullptr;
-                WriteChainable(pair_unchained, FastFpHandlers::PickPair(p0, p1, true), &pair_ops,
-                               sizeof(pair_ops));
+                WriteChainable(pair_cb, &pair_ops, sizeof(pair_ops));
                 i += 1;
                 continue;
               }
@@ -9903,8 +9702,7 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                 if (k != 0)
                   js.downcountAmount += m_code_buffer[i + k].opinfo->num_cycles;
               }
-              WriteChainable(AnyCallback{ExecuteFusedPsqSeqChained<false>},
-                             AnyCallback{ExecuteFusedPsqSeqChained<true>}, &fop, sizeof(fop));
+              WriteChainable(AnyCallback{ExecuteFusedPsqSeqChained}, &fop, sizeof(fop));
               i += fuse_count - 1;
             };
 
@@ -10099,8 +9897,7 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                     prev_micro_record = nullptr;
                     last_micro_record = nullptr;
                     last_epilogue_record = nullptr;
-                    WriteChainable(AnyCallback{PrologueStwuMflrStw<false>},
-                                   AnyCallback{PrologueStwuMflrStw<true>}, &fops, sizeof(fops));
+                    WriteChainable(AnyCallback{PrologueStwuMflrStw}, &fops, sizeof(fops));
                     k += 2;
                     continue;
                   }
@@ -10117,8 +9914,7 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                     last_micro_record = nullptr;
                     last_epilogue_record = GetWritableCodePtr();
                     last_epilogue_ops = fops;
-                    WriteChainable(AnyCallback{EpilogueLwzMtlrAddi<false>},
-                                   AnyCallback{EpilogueLwzMtlrAddi<true>}, &fops, sizeof(fops));
+                    WriteChainable(AnyCallback{EpilogueLwzMtlrAddi}, &fops, sizeof(fops));
                     k += 2;
                     continue;
                   }
@@ -10170,8 +9966,7 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                       last_micro_record = nullptr;
                       last_epilogue_record = nullptr;
                       const int qkind = is_load ? 0 : 1;
-                      WriteChainable(GetQuadMemCallback(qkind, false),
-                                     GetQuadMemCallback(qkind, true), &qops, sizeof(qops));
+                      WriteChainable(GetQuadMemCallback(qkind), &qops, sizeof(qops));
                       k += n - 1;
                       continue;
                     }
@@ -10208,8 +10003,7 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                       prev_micro_record = nullptr;
                       last_micro_record = nullptr;
                       last_epilogue_record = nullptr;
-                      WriteChainable(AnyCallback{QuadAddImm<false>}, AnyCallback{QuadAddImm<true>},
-                                     &qops, sizeof(qops));
+                      WriteChainable(AnyCallback{QuadAddImm}, &qops, sizeof(qops));
                       k += n - 1;
                       continue;
                     }
@@ -10221,7 +10015,7 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                 {
                   const MicroOp& next_packed = mop.ops[k + 1];
                   if (const AnyCallback pair =
-                          MicroOpHandlers::GetPair(packed.op, next_packed.op, false))
+                          MicroOpHandlers::GetPair(packed.op, next_packed.op))
                   {
                     const MicroOpPayload both[2] = {
                         {packed.rd, packed.ra, packed.rb, packed.rc, packed.imm},
@@ -10230,8 +10024,7 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                     prev_micro_record = nullptr;
                     last_micro_record = nullptr;  // not a lone compare: nothing for CmpBranch to fuse
                     last_epilogue_record = nullptr;
-                    WriteChainable(pair, MicroOpHandlers::GetPair(packed.op, next_packed.op, true),
-                                   both, sizeof(both));
+                    WriteChainable(pair, both, sizeof(both));
                     ++k;
                     continue;
                   }
@@ -10243,8 +10036,7 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                 last_micro_record = GetWritableCodePtr();
                 last_micro = packed;
                 last_epilogue_record = nullptr;
-                WriteChainable(MicroOpHandlers::table[0][code], MicroOpHandlers::table[1][code],
-                               &record, sizeof(record));
+                WriteChainable(MicroOpHandlers::table[code], &record, sizeof(record));
               }
               last_micro_index = last_idx;
               last_epilogue_index = last_idx;
@@ -11063,14 +10855,11 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
         {
           if (const auto fast = CI_ClassifyLoadStore(op.inst))
           {
-            const AnyCallback unchained =
-                GetLoadStoreFastCallback(fast->kind, fast->indexed, fast->update, false, false);
-            if (unchained != nullptr)
+            const AnyCallback fast_cb =
+                GetLoadStoreFastCallback(fast->kind, fast->indexed, fast->update, false);
+            if (fast_cb != nullptr)
             {
-              WriteChainable(unchained,
-                             GetLoadStoreFastCallback(fast->kind, fast->indexed, fast->update, true,
-                                                      false),
-                             &compact_operands, sizeof(compact_operands));
+              WriteChainable(fast_cb, &compact_operands, sizeof(compact_operands));
               emitted = true;
             }
           }
@@ -11118,10 +10907,9 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
           else if (const AnyCallback direct =
                        op.canEndBlock ?
                            nullptr :
-                           GetInterpretDirectNoFPRFCallback(func, false, elim_inst.Rc == 0))
+                           GetInterpretDirectNoFPRFCallback(func, elim_inst.Rc == 0))
           {
-            WriteChainable(direct, GetInterpretDirectNoFPRFCallback(func, true, elim_inst.Rc == 0),
-                           &compact_operands, sizeof(compact_operands));
+            WriteChainable(direct, &compact_operands, sizeof(compact_operands));
           }
           else
           {
@@ -11162,16 +10950,13 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
           if (!op.canEndBlock && !s_specialized_ops_validate)
           {
             // The direct record replaces the op-id switch for every op on the specialized list.
-            if (const AnyCallback direct =
-                    GetInterpretDirectCallback(func, false, elim_inst.Rc == 0))
+            if (const AnyCallback direct = GetInterpretDirectCallback(func, elim_inst.Rc == 0))
             {
-              WriteChainable(direct, GetInterpretDirectCallback(func, true, elim_inst.Rc == 0),
-                             &compact_operands, sizeof(compact_operands));
+              WriteChainable(direct, &compact_operands, sizeof(compact_operands));
             }
             else
             {
-              WriteChainable(AnyCallback{InterpretChained<false>},
-                             AnyCallback{InterpretChained<true>}, &operands, sizeof(operands));
+              WriteChainable(AnyCallback{InterpretChained}, &operands, sizeof(operands));
             }
           }
           else
@@ -11246,7 +11031,7 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                                                   (((op.inst.BO >> 3) & 1u) << 3));
                 u8* const callback_site = GetWritableCodePtr();
                 WriteChainable(GetAddiCmpBranchLinkCallback(fused_cmp == 3, cr_bit), &add_cmp,
-                               sizeof(add_cmp), 0, 0, 0);
+                               sizeof(add_cmp), true);
                 if (!HasWriteFailed())
                 {
                   JitBlock::LinkData ld{};
@@ -11284,7 +11069,7 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                   fused_link.bo_true = static_cast<u8>((op.inst.BO >> 3) & 1u);
                   u8* const callback_site = GetWritableCodePtr();
                   WriteChainable(GetCmpBranchLinkCallback(fused_cmp, cr_bit), &fused_link,
-                                 sizeof(fused_link), 0, 0, 0);
+                                 sizeof(fused_link), true);
                   if (!HasWriteFailed())
                   {
                     JitBlock::LinkData ld{};
@@ -11307,9 +11092,8 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                                                             last_micro.imm, 0};
                   cond_branch_record = merged_continue ? GetWritableCodePtr() : nullptr;
                   cond_branch_size = sizeof(fused_operands);
-                  WriteChainable(GetCmpBranchCallback(fused_cmp, cr_bit, merged_continue, false),
-                                 GetCmpBranchCallback(fused_cmp, cr_bit, merged_continue, true),
-                                 &fused_operands, sizeof(fused_operands));
+                  WriteChainable(GetCmpBranchCallback(fused_cmp, cr_bit, merged_continue),
+                                 &fused_operands, sizeof(fused_operands), merged_continue);
                 }
               }
             }
@@ -11339,7 +11123,7 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                 cond_link.crfd = static_cast<u8>(op.inst.BI >> 2);
                 cond_link.bo_val = bo_val;
                 u8* const callback_site = GetWritableCodePtr();
-                WriteChainable(folded_bc, &cond_link, sizeof(cond_link), 0, 0, 0);
+                WriteChainable(folded_bc, &cond_link, sizeof(cond_link), true);
                 if (!is_bclr && !HasWriteFailed())
                 {
                   JitBlock::LinkData ld{};
@@ -11359,10 +11143,8 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                 const CondBranchOperands branch_operands = {js.compilerPC, op.inst, 0, 0};
                 cond_branch_record = merged_continue ? GetWritableCodePtr() : nullptr;
                 cond_branch_size = sizeof(branch_operands);
-                WriteChainable(
-                    GetBranchCondCallback(cr_bit, bo_checks_ctr, is_bclr, merged_continue, false),
-                    GetBranchCondCallback(cr_bit, bo_checks_ctr, is_bclr, merged_continue, true),
-                    &branch_operands, sizeof(branch_operands));
+                WriteChainable(GetBranchCondCallback(cr_bit, bo_checks_ctr, is_bclr, merged_continue),
+                               &branch_operands, sizeof(branch_operands), merged_continue);
               }
             }
           }
@@ -11390,7 +11172,7 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                 eblr.link.entry_pc = js.blockStart;
                 eblr.link.exit_kind = 3;
                 eblr.frame = last_epilogue_ops;
-                WriteChainable(AnyCallback{EpilogueBlrLink}, &eblr, sizeof(eblr), 0, 0, 0);
+                WriteChainable(AnyCallback{EpilogueBlrLink}, &eblr, sizeof(eblr), true);
                 folded_link_emitted = true;
               }
               else if (last_micro_record != nullptr && last_micro_index == i - 1 &&
@@ -11412,7 +11194,7 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                   oblr.link.exit_kind = 3;
                   oblr.op = {last_micro.rd, last_micro.ra, last_micro.rb, last_micro.rc,
                              last_micro.imm};
-                  WriteChainable(op_blr, &oblr, sizeof(oblr), 0, 0, 0);
+                  WriteChainable(op_blr, &oblr, sizeof(oblr), true);
                   folded_link_emitted = true;
                 }
               }
@@ -11436,7 +11218,7 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
             mtmsr_link.current_pc = js.compilerPC;
             mtmsr_link.inst = op.inst;
             u8* const callback_site = GetWritableCodePtr();
-            WriteChainable(AnyCallback{MtmsrLink}, &mtmsr_link, sizeof(mtmsr_link), 0, 0, 0);
+            WriteChainable(AnyCallback{MtmsrLink}, &mtmsr_link, sizeof(mtmsr_link), true);
             if (!HasWriteFailed())
             {
               JitBlock::LinkData ld{};
@@ -11468,41 +11250,32 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                 ras_ops.ret.pc = lr_val;
                 ras_ops.ret.flags = static_cast<u32>(js.curBlock->feature_flags);
                 last_micro_record = nullptr;
-                WriteChainable(AnyCallback{BlMidPushRas<false>}, AnyCallback{BlMidPushRas<true>},
-                               &ras_ops, sizeof(ras_ops));
+                WriteChainable(AnyCallback{BlMidPushRas}, &ras_ops, sizeof(ras_ops));
               }
               else
               {
                 const MicroOpPayload record = {static_cast<u8>(SPR_LR), 0, 0, 0, lr_val};
                 const auto code = static_cast<size_t>(MicroOpCode::CONST_SPR);
-                WriteChainable(MicroOpHandlers::table[0][code], MicroOpHandlers::table[1][code],
-                               &record, sizeof(record));
+                WriteChainable(MicroOpHandlers::table[code], &record, sizeof(record));
               }
             }
           }
           else if (op.canEndBlock && op.inst.OPCD == 16 && !IsDebuggingEnabled())
-            WriteChainable(AnyCallback{InterpretBcx<false>}, AnyCallback{InterpretBcx<true>}, &operands,
-                           sizeof(operands));
+            WriteChainable(AnyCallback{InterpretBcx}, &operands, sizeof(operands));
           else if (op.canEndBlock && op.inst.OPCD == 18 && !IsDebuggingEnabled())
-            WriteChainable(AnyCallback{InterpretBx<false>}, AnyCallback{InterpretBx<true>}, &operands,
-                           sizeof(operands));
+            WriteChainable(AnyCallback{InterpretBx}, &operands, sizeof(operands));
           else if (op.canEndBlock && op.inst.OPCD == 19 && op.inst.SUBOP10 == 16 &&
                    !IsDebuggingEnabled())
-            WriteChainable(AnyCallback{InterpretBclr<false>}, AnyCallback{InterpretBclr<true>}, &operands,
-                           sizeof(operands));
+            WriteChainable(AnyCallback{InterpretBclr}, &operands, sizeof(operands));
           else if (op.canEndBlock && op.inst.OPCD == 19 && op.inst.SUBOP10 == 528 &&
                    !IsDebuggingEnabled())
-            WriteChainable(AnyCallback{InterpretBcctr<false>}, AnyCallback{InterpretBcctr<true>}, &operands,
-                           sizeof(operands));
+            WriteChainable(AnyCallback{InterpretBcctr}, &operands, sizeof(operands));
           else if (op.canEndBlock)
             Write(CallbackCast(Interpret<true>), operands);
-          else if (const AnyCallback direct =
-                       GetInterpretDirectCallback(func, false, elim_inst.Rc == 0))
-            WriteChainable(direct, GetInterpretDirectCallback(func, true, elim_inst.Rc == 0),
-                           &compact_operands, sizeof(compact_operands));
+          else if (const AnyCallback direct = GetInterpretDirectCallback(func, elim_inst.Rc == 0))
+            WriteChainable(direct, &compact_operands, sizeof(compact_operands));
           else
-            WriteChainable(AnyCallback{InterpretChained<false>}, AnyCallback{InterpretChained<true>},
-                           &operands, sizeof(operands));
+            WriteChainable(AnyCallback{InterpretChained}, &operands, sizeof(operands));
         }
       }
 
@@ -11525,8 +11298,7 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
       {
         continue_record = GetWritableCodePtr();
         const ContinueIfNpcOperands continue_operands = {m_code_buffer[i + 1].address, 0};
-        WriteChainable(AnyCallback{ContinueIfNpc<false>}, AnyCallback{ContinueIfNpc<true>},
-                       &continue_operands, sizeof(continue_operands));
+        WriteChainable(AnyCallback{ContinueIfNpc}, &continue_operands, sizeof(continue_operands));
       }
       if (op.branchAction == PPCAnalyst::BranchAction::IdleLoop)
         Write(CheckIdle, {m_system.GetCoreTiming(), js.blockStart});
@@ -11590,6 +11362,8 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
     Write(WriteBrokenBlockNPC, {nextPC});
     WriteEndBlock();  // broken block: npc forced to nextPC, not a static target -> plain EndBlock
   }
+
+  FlushChainBreak();
 
   if (HasWriteFailed())
   {
