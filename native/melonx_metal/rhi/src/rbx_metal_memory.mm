@@ -1831,22 +1831,26 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
         }
         bool hadRenderEnc = rbx_metal::HasActiveRenderEncLocked(ctx);
         rbx_metal::BumpBufferWriteGenerationLocked(ctx, it->second);
+        const bool dstMayAliasTex = rbx_metal::DoesRangeOverlapTextureAliasLocked(it->second, offset, size);
         bool conflictsActiveCmd = rbx_metal::DoesBufferRangeConflictActiveCmdLocked(ctx, it->second, offset, size);
-        uint64_t inFlightSeq = rbx_metal::GetBufferInFlightCmdSeqLocked(ctx, it->second);
         uint64_t completedSeq = ctx->asyncState
             ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
             : 0ull;
+        uint64_t inFlightSeq = dstMayAliasTex
+            ? rbx_metal::GetBufferInFlightCmdSeqLocked(ctx, it->second)
+            : rbx_metal::GetBufferRangeInFlightCmdSeqLocked(ctx, it->second, offset, size, completedSeq);
         if (completedSeq < inFlightSeq) {
             completedSeq = rbx_metal::RefreshCompletedCmdSeqLocked(ctx);
         }
-        bool gpuIdleForBuf = (completedSeq >= inFlightSeq) &&
-                             !rbx_metal::IsResourcePreloadActiveLocked(ctx, it->second.lastPreloadTag);
+        bool preloadBusy = dstMayAliasTex
+            ? rbx_metal::IsResourcePreloadActiveLocked(ctx, it->second.lastPreloadTag)
+            : rbx_metal::IsBufferRangePreloadActiveLocked(ctx, it->second, offset, size);
+        bool gpuIdleForBuf = (completedSeq >= inFlightSeq) && !preloadBusy;
         if (it->second.hostPtr && !conflictsActiveCmd && gpuIdleForBuf) {
             std::memcpy(static_cast<uint8_t *>(it->second.hostPtr) + offset, src, static_cast<size_t>(size));
             return RBX_METAL_OK;
         }
         bool dstNoQueueHazard = !conflictsActiveCmd && gpuIdleForBuf;
-        const bool dstMayAliasTex = rbx_metal::DoesRangeOverlapTextureAliasLocked(it->second, offset, size);
         // Fast path: when Metal 4 computeEnc4 is already open and the upload fits in uploadRingActive,
         // copy and record without entering an @autoreleasepool (zero Obj-C objects created).
         if (ctx->useMetal4Commands &&
@@ -1901,7 +1905,8 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                             /*dstNoQueueHazard=*/dstNoQueueHazard)) {
                         uint64_t boundSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
                         it->second.lastUsedCmdSeq = std::max(it->second.lastUsedCmdSeq, boundSeq);
-                        it->second.lastPreloadTag = ctx->pendingPreloadTag;
+                        rbx_metal::RecordBufferPreloadRangeLocked(
+                            ctx, it->second, offset, size, ctx->pendingPreloadTag);
                         return RBX_METAL_OK;
                     }
                 }
@@ -1942,7 +1947,8 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                         /*dstNoQueueHazard=*/dstNoQueueHazard)) {
                     uint64_t boundSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
                     it->second.lastUsedCmdSeq = std::max(it->second.lastUsedCmdSeq, boundSeq);
-                    it->second.lastPreloadTag = ctx->pendingPreloadTag;
+                    rbx_metal::RecordBufferPreloadRangeLocked(
+                        ctx, it->second, offset, size, ctx->pendingPreloadTag);
                     return RBX_METAL_OK;
                 }
             }
@@ -2201,23 +2207,33 @@ rbx_metal_status_t rbx_metal_buffer_copy_ex(
             return RBX_METAL_OK;
         }
         bool hadRenderEnc = rbx_metal::HasActiveRenderEncLocked(ctx);
+        const bool srcMayAliasTex = rbx_metal::DoesRangeOverlapTextureAliasLocked(sit->second, src_offset, size);
+        const bool dstMayAliasTex = rbx_metal::DoesRangeOverlapTextureAliasLocked(dit->second, dst_offset, size);
         bool srcActiveWritten = rbx_metal::DoesBufferRangeHaveActiveWriteLocked(ctx, sit->second, src_offset, size);
         bool dstConflictsActive = rbx_metal::DoesBufferRangeConflictActiveCmdLocked(ctx, dit->second, dst_offset, size);
         if (ctx->dirtyFallbackTextures.empty() &&
             sit->second.hostPtr && dit->second.hostPtr &&
             !srcActiveWritten && !dstConflictsActive) {
-            uint64_t reqSeq = std::max(
-                rbx_metal::GetBufferInFlightCmdSeqLocked(ctx, sit->second),
-                rbx_metal::GetBufferInFlightCmdSeqLocked(ctx, dit->second));
             uint64_t completedSeq = ctx->asyncState
                 ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
                 : 0ull;
+            uint64_t srcReqSeq = srcMayAliasTex
+                ? rbx_metal::GetBufferInFlightCmdSeqLocked(ctx, sit->second)
+                : rbx_metal::GetBufferRangeInFlightCmdSeqLocked(ctx, sit->second, src_offset, size, completedSeq);
+            uint64_t dstReqSeq = dstMayAliasTex
+                ? rbx_metal::GetBufferInFlightCmdSeqLocked(ctx, dit->second)
+                : rbx_metal::GetBufferRangeInFlightCmdSeqLocked(ctx, dit->second, dst_offset, size, completedSeq);
+            uint64_t reqSeq = std::max(srcReqSeq, dstReqSeq);
             if (completedSeq < reqSeq) {
                 completedSeq = rbx_metal::RefreshCompletedCmdSeqLocked(ctx);
             }
-            if (completedSeq >= reqSeq &&
-                !rbx_metal::IsResourcePreloadActiveLocked(ctx, sit->second.lastPreloadTag) &&
-                !rbx_metal::IsResourcePreloadActiveLocked(ctx, dit->second.lastPreloadTag)) {
+            bool srcPreloadBusy = srcMayAliasTex
+                ? rbx_metal::IsResourcePreloadActiveLocked(ctx, sit->second.lastPreloadTag)
+                : rbx_metal::IsBufferRangePreloadActiveLocked(ctx, sit->second, src_offset, size);
+            bool dstPreloadBusy = dstMayAliasTex
+                ? rbx_metal::IsResourcePreloadActiveLocked(ctx, dit->second.lastPreloadTag)
+                : rbx_metal::IsBufferRangePreloadActiveLocked(ctx, dit->second, dst_offset, size);
+            if (completedSeq >= reqSeq && !srcPreloadBusy && !dstPreloadBusy) {
                 std::memmove(
                     static_cast<uint8_t *>(dit->second.hostPtr) + dst_offset,
                     static_cast<const uint8_t *>(sit->second.hostPtr) + src_offset,
@@ -2240,12 +2256,14 @@ rbx_metal_status_t rbx_metal_buffer_copy_ex(
                 rbx_metal::HasAnyQueueLocked(ctx)) {
                 if (rbx_metal::EncodeCopyBufferLocked(
                         ctx, /*preload=*/true, sit->second.buffer, src_offset, dit->second.buffer, dst_offset, size,
-                        /*dstMayAliasTexture=*/rbx_metal::DoesRangeOverlapTextureAliasLocked(dit->second, dst_offset, size))) {
+                        /*dstMayAliasTexture=*/dstMayAliasTex)) {
                     uint64_t boundSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
                     sit->second.lastUsedCmdSeq = std::max(sit->second.lastUsedCmdSeq, boundSeq);
-                    sit->second.lastPreloadTag = ctx->pendingPreloadTag;
+                    rbx_metal::RecordBufferPreloadRangeLocked(
+                        ctx, sit->second, src_offset, size, ctx->pendingPreloadTag);
                     dit->second.lastUsedCmdSeq = std::max(dit->second.lastUsedCmdSeq, boundSeq);
-                    dit->second.lastPreloadTag = ctx->pendingPreloadTag;
+                    rbx_metal::RecordBufferPreloadRangeLocked(
+                        ctx, dit->second, dst_offset, size, ctx->pendingPreloadTag);
                     rbx_metal::BumpBufferWriteGenerationLocked(ctx, dit->second);
                     return RBX_METAL_OK;
                 }

@@ -328,6 +328,18 @@ struct BufferActiveRange {
     uint8_t hasWrite = 0u;
 };
 
+struct BufferInFlightRange {
+    uint64_t start = 0ull;
+    uint64_t end = 0ull; // exclusive
+    uint64_t seq = 0ull;
+};
+
+struct BufferPreloadRange {
+    uint64_t start = 0ull;
+    uint64_t end = 0ull; // exclusive
+    uint64_t tag = 0ull;
+};
+
 struct BufferAliasRange {
     uint64_t texHandle = 0ull;
     uint64_t start = 0ull;
@@ -343,9 +355,12 @@ struct BufferRecord {
     uint64_t heapId = 0; // 0 = dedicated allocation
     void *hostPtr = nullptr;
     uint32_t lastActiveCmdTag = 0u;
+    uint64_t activeCmdSeq = 0ull;
     uint64_t lastUsedCmdSeq = 0u;
     uint64_t prevUsedCmdSeq = 0u;
+    uint64_t inFlightAllDirtySeq = 0ull;
     uint64_t lastPreloadTag = 0u;
+    uint64_t preloadAllDirtyTag = 0ull;
     uint64_t writeGeneration = 1u;
     uint32_t textureAliasCount = 0u;
     uint32_t encUseEpoch = 0u;
@@ -358,6 +373,8 @@ struct BufferRecord {
     uint8_t recentTouchCount = 0u;
     uint8_t recentTouchCursor = 0u;
     std::vector<BufferActiveRange> activeCmdRanges;
+    std::vector<BufferInFlightRange> inFlightRanges;
+    std::vector<BufferPreloadRange> preloadRanges;
     std::vector<BufferAliasRange> textureAliasRanges;
     std::vector<uint64_t> nonAliasSourceBufTexHandles;
 };
@@ -1222,12 +1239,63 @@ inline void TouchBufferInActiveCmdLocked(
     if (!ctx) return;
     if (rec.lastActiveCmdTag != ctx->activeCmdTag) {
         rec.prevUsedCmdSeq = rec.lastUsedCmdSeq;
+        uint64_t completedSeq = ctx->asyncState
+            ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
+            : 0ull;
+        if (rec.inFlightAllDirtySeq <= completedSeq) {
+            rec.inFlightAllDirtySeq = 0ull;
+        }
+        for (size_t i = 0u; i < rec.inFlightRanges.size(); ) {
+            if (rec.inFlightRanges[i].seq <= completedSeq) {
+                rec.inFlightRanges[i] = rec.inFlightRanges.back();
+                rec.inFlightRanges.pop_back();
+            } else {
+                ++i;
+            }
+        }
+        if (rec.activeCmdSeq > completedSeq) {
+            if (rec.activeCmdAllDirty != 0u) {
+                rec.inFlightAllDirtySeq = std::max(rec.inFlightAllDirtySeq, rec.activeCmdSeq);
+            } else if (!rec.activeCmdRanges.empty()) {
+                if (rec.inFlightRanges.size() + rec.activeCmdRanges.size() > 128u) {
+                    uint64_t maxSeq = rec.activeCmdSeq;
+                    for (const auto &fr : rec.inFlightRanges) {
+                        if (fr.seq > maxSeq) maxSeq = fr.seq;
+                    }
+                    rec.inFlightAllDirtySeq = std::max(rec.inFlightAllDirtySeq, maxSeq);
+                    rec.inFlightRanges.clear();
+                } else {
+                    for (const auto &ar : rec.activeCmdRanges) {
+                        bool merged = false;
+                        for (auto &fr : rec.inFlightRanges) {
+                            if (fr.start == ar.start && fr.end == ar.end) {
+                                fr.seq = std::max(fr.seq, rec.activeCmdSeq);
+                                merged = true;
+                                break;
+                            }
+                            if (fr.seq == rec.activeCmdSeq && fr.start <= ar.end && ar.start <= fr.end) {
+                                fr.start = std::min(fr.start, ar.start);
+                                fr.end = std::max(fr.end, ar.end);
+                                merged = true;
+                                break;
+                            }
+                        }
+                        if (!merged) {
+                            rec.inFlightRanges.push_back(BufferInFlightRange{ar.start, ar.end, rec.activeCmdSeq});
+                        }
+                    }
+                }
+            }
+        }
         rec.lastActiveCmdTag = ctx->activeCmdTag;
+        rec.activeCmdSeq = nextSeq;
         rec.activeCmdAllDirty = 0u;
         rec.activeCmdHasWrite = 0u;
         rec.recentTouchCount = 0u;
         rec.recentTouchCursor = 0u;
         rec.activeCmdRanges.clear();
+    } else if (nextSeq > rec.activeCmdSeq) {
+        rec.activeCmdSeq = nextSeq;
     }
     if (nextSeq > rec.lastUsedCmdSeq) {
         rec.lastUsedCmdSeq = nextSeq;
@@ -1353,6 +1421,97 @@ inline uint64_t GetBufferInFlightCmdSeqLocked(const DeviceContext *ctx, const Bu
     return rec.lastUsedCmdSeq;
 }
 
+bool IsResourcePreloadActiveLocked(const DeviceContext *ctx, uint64_t lastPreloadTag);
+
+inline uint64_t GetBufferRangeInFlightCmdSeqLocked(
+    const DeviceContext *ctx,
+    const BufferRecord &rec,
+    uint64_t offset,
+    uint64_t size,
+    uint64_t completedSeq) {
+    uint64_t maxSeq = (rec.inFlightAllDirtySeq > completedSeq) ? rec.inFlightAllDirtySeq : 0ull;
+    uint64_t end = (size == 0ull || offset > (UINT64_MAX - size)) ? UINT64_MAX : (offset + size);
+    for (const auto &r : rec.inFlightRanges) {
+        if (r.seq > completedSeq && (size == 0ull || (r.start < end && offset < r.end))) {
+            maxSeq = std::max(maxSeq, r.seq);
+        }
+    }
+    bool activeHasRec = ctx && HasActiveCmdLocked(ctx) && rec.lastActiveCmdTag == ctx->activeCmdTag;
+    if (!activeHasRec && rec.activeCmdSeq > completedSeq) {
+        if (rec.activeCmdAllDirty != 0u || size == 0ull) {
+            maxSeq = std::max(maxSeq, rec.activeCmdSeq);
+        } else {
+            auto it = std::lower_bound(
+                rec.activeCmdRanges.begin(), rec.activeCmdRanges.end(), offset,
+                [](const BufferActiveRange &r, uint64_t off) { return r.end <= off; });
+            if (it != rec.activeCmdRanges.end() && it->start < end) {
+                maxSeq = std::max(maxSeq, rec.activeCmdSeq);
+            }
+        }
+    }
+    return maxSeq;
+}
+
+inline void RecordBufferPreloadRangeLocked(
+    const DeviceContext *ctx,
+    BufferRecord &rec,
+    uint64_t offset,
+    uint64_t size,
+    uint64_t preloadTag) {
+    rec.lastPreloadTag = preloadTag;
+    if (preloadTag == 0ull) return;
+    for (size_t i = 0u; i < rec.preloadRanges.size(); ) {
+        if (!IsResourcePreloadActiveLocked(ctx, rec.preloadRanges[i].tag)) {
+            rec.preloadRanges[i] = rec.preloadRanges.back();
+            rec.preloadRanges.pop_back();
+        } else {
+            ++i;
+        }
+    }
+    if (rec.preloadAllDirtyTag != 0ull && !IsResourcePreloadActiveLocked(ctx, rec.preloadAllDirtyTag)) {
+        rec.preloadAllDirtyTag = 0ull;
+    }
+    if (size == 0ull || rec.preloadRanges.size() >= 64u) {
+        uint64_t maxTag = std::max(rec.preloadAllDirtyTag, preloadTag);
+        for (const auto &r : rec.preloadRanges) {
+            maxTag = std::max(maxTag, r.tag);
+        }
+        rec.preloadAllDirtyTag = maxTag;
+        rec.preloadRanges.clear();
+        return;
+    }
+    uint64_t start = std::min(offset, rec.sizeBytes);
+    uint64_t clamped = std::min(size, rec.sizeBytes - start);
+    if (clamped == 0ull) return;
+    uint64_t end = start + clamped;
+    for (auto &r : rec.preloadRanges) {
+        if (r.tag == preloadTag && r.start <= end && start <= r.end) {
+            r.start = std::min(r.start, start);
+            r.end = std::max(r.end, end);
+            return;
+        }
+    }
+    rec.preloadRanges.push_back(BufferPreloadRange{start, end, preloadTag});
+}
+
+inline bool IsBufferRangePreloadActiveLocked(
+    const DeviceContext *ctx,
+    const BufferRecord &rec,
+    uint64_t offset,
+    uint64_t size) {
+    if (rec.preloadAllDirtyTag != 0ull && IsResourcePreloadActiveLocked(ctx, rec.preloadAllDirtyTag)) {
+        return true;
+    }
+    uint64_t end = (size == 0ull || offset > (UINT64_MAX - size)) ? UINT64_MAX : (offset + size);
+    for (const auto &r : rec.preloadRanges) {
+        if ((size == 0ull || (r.start < end && offset < r.end)) &&
+            IsResourcePreloadActiveLocked(ctx, r.tag)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 inline bool DoesBufferRangeConflictActiveCmdLocked(
     const DeviceContext *ctx,
     const BufferRecord &rec,
@@ -1428,7 +1587,12 @@ inline void TouchAliasSourceBufferLocked(
     }
     if (usedPreload) {
         bit->second.lastUsedCmdSeq = std::max(bit->second.lastUsedCmdSeq, nextSeq);
-        bit->second.lastPreloadTag = ctx->pendingPreloadTag;
+        RecordBufferPreloadRangeLocked(
+            ctx,
+            bit->second,
+            texRec.sourceBufferOffset,
+            texRec.sourceBufferSize,
+            ctx->pendingPreloadTag);
     } else {
         TouchBufferInActiveCmdLocked(
             ctx,

@@ -7365,6 +7365,73 @@ int main() {
         rbx_metal_buffer_destroy(dev, priv55);
     }
 
+    // 56. Seg 74: per-range in-flight tracking allows disjoint host writes mid-pass without ending
+    //     the render pass while preserving exact GPU reads on overlapping in-flight ranges.
+    {
+        constexpr uint64_t kBufBytes = 64ull * 1024ull;
+        rbx_metal_buffer_t buf56 = 0;
+        CHECK(rbx_metal_buffer_create(dev, kBufBytes, RBX_METAL_STORAGE_SHARED,
+                                      RBX_METAL_BUF_DEFAULT, 0u, &buf56) == RBX_METAL_OK && buf56 != 0,
+              "56 shared buffer create failed");
+        std::vector<uint8_t> patA(4096u, 0x11u);
+        std::vector<uint8_t> patB(4096u, 0x22u);
+        std::vector<uint8_t> patC(4096u, 0x33u);
+        // Valid U16 indices {0, 1, 2} at the start of pattern A for draw_indexed.
+        uint16_t idx56[3] = { 0u, 1u, 2u };
+        std::memcpy(patA.data(), idx56, sizeof(idx56));
+        std::memcpy(patC.data(), idx56, sizeof(idx56));
+        CHECK(rbx_metal_buffer_write(dev, buf56, 0u, patA.data(), patA.size()) == RBX_METAL_OK,
+              "56 initial write A failed");
+
+        // Submit a GPU copy reading [0..4096) asynchronously (no wait) so [0..4096) is in-flight across CBs.
+        rbx_metal_buffer_t dst56 = 0;
+        CHECK(rbx_metal_buffer_create(dev, 4096u, RBX_METAL_STORAGE_SHARED,
+                                      RBX_METAL_BUF_DEFAULT, 0u, &dst56) == RBX_METAL_OK && dst56 != 0,
+              "56 dst buffer create failed");
+        CHECK(rbx_metal_buffer_copy(dev, buf56, 0u, dst56, 0u, 4096u) == RBX_METAL_OK,
+              "56 copy A->dst failed");
+        CHECK(rbx_metal_cmd_flush(dev, 0u) == RBX_METAL_OK, "56 async flush failed");
+
+        // Open a render pass touching only [0..6) of buf56 via draw_indexed (exact byte range).
+        rbx_metal_render_pass_desc_t pass56 = passDesc;
+        pass56.visibility_buffer_enabled = 0;
+        pass56.colors[0].load_action = 1;
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &pass56) == RBX_METAL_OK, "56 begin_pass failed");
+        CHECK(rbx_metal_cmd_set_render_pipeline(dev, renderPso) == RBX_METAL_OK, "56 set_pso failed");
+        CHECK(rbx_metal_cmd_set_viewports(dev, &vp, 1) == RBX_METAL_OK, "56 set_vp failed");
+        CHECK(rbx_metal_cmd_set_scissors(dev, &sc, 1) == RBX_METAL_OK, "56 set_sc failed");
+        CHECK(rbx_metal_cmd_draw_indexed(dev, RBX_METAL_PRIM_TRIANGLE, 0u, buf56, 0u, 3u, 1u, 0, 0u) == RBX_METAL_OK,
+              "56 draw_indexed failed");
+
+        // Disjoint write [32768..36864) must NOT end the active render pass (direct hostPtr memcpy path).
+        uint8_t ended56 = 1u;
+        CHECK(rbx_metal_buffer_write_ex(dev, buf56, 32768u, patB.data(), patB.size(), &ended56) == RBX_METAL_OK &&
+              ended56 == 0u,
+              "56 disjoint write unexpectedly ended render pass");
+
+        // Overlapping write [0..4096) with pattern C must preserve GPU read of A for the prior copy/draw.
+        CHECK(rbx_metal_buffer_write_ex(dev, buf56, 0u, patC.data(), patC.size(), &ended56) == RBX_METAL_OK,
+              "56 overlapping write C failed");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "56 end_pass failed");
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "56 flush failed");
+
+        std::vector<uint8_t> outDst(4096u, 0u);
+        std::vector<uint8_t> outA(4096u, 0u);
+        std::vector<uint8_t> outB(4096u, 0u);
+        CHECK(rbx_metal_buffer_read(dev, dst56, 0u, outDst.data(), outDst.size()) == RBX_METAL_OK &&
+              std::memcmp(outDst.data(), patA.data(), patA.size()) == 0,
+              "56 prior GPU copy did not observe pattern A");
+        CHECK(rbx_metal_buffer_read(dev, buf56, 0u, outA.data(), outA.size()) == RBX_METAL_OK &&
+              std::memcmp(outA.data(), patC.data(), patC.size()) == 0,
+              "56 final [0..4096) readback mismatch (expected C)");
+        CHECK(rbx_metal_buffer_read(dev, buf56, 32768u, outB.data(), outB.size()) == RBX_METAL_OK &&
+              std::memcmp(outB.data(), patB.data(), patB.size()) == 0,
+              "56 final [32768..36864) readback mismatch (expected B)");
+
+        rbx_metal_buffer_destroy(dev, dst56);
+        rbx_metal_buffer_destroy(dev, buf56);
+    }
+
     char summary[1024]{};
     CHECK(rbx_metal_format_memory_summary(dev, summary, sizeof(summary)) > 0, "format_memory_summary failed");
     uint32_t featFlags = rbx_metal_device_get_feature_flags(dev);
