@@ -174,7 +174,7 @@ static inline half4 sample_2d_smooth_contour_rgba(texture2d<half, access::sample
     const int2 p0 = int2(floor(tc));
     const float2 bf = tc - float2(p0);
 
-    const float halfW = clamp(1.05f / max(min(pxScale.x, pxScale.y), 1.0f), 0.14f, 0.36f);
+    const float halfW = clamp(0.95f / max(min(pxScale.x, pxScale.y), 1.0f), 0.13f, 0.34f);
     const float2 sf = smoothstep(0.5f - halfW, 0.5f + halfW, bf);
 
     const half4 q00 = nds2d_fetch_rgba_clamped(tex, p0 + int2(0, 0), sz, alphaOverlay);
@@ -288,6 +288,57 @@ static inline Nds2DReconResult sample_2d_xbrz_rgba(texture2d<half, access::sampl
     const half4 pxH5 = nds2d_fetch_rgba_clamped(tex, ip + int2(0, 2 * sy), sz, alphaOverlay);
     const half4 pxI5 = nds2d_fetch_rgba_clamped(tex, ip + int2(sx, 2 * sy), sz, alphaOverlay);
 
+    // Flex Font (Kopf-Lischinski sparse-stroke diagonal resolution):
+    // Prevents thin 1-px diagonal strokes ('o','e','a','s','W','V','A','2','5') from
+    // breaking apart or getting cut by uniform speech-bubble backgrounds.
+    if (softPixels && !eEqH && !eEqV) {
+        const bool eEqDiag = nds2d_rgba_dist(E, pxDiag) < eqTol;
+        const bool hEqV = nds2d_rgba_dist(pxH, pxV) < eqTol;
+        if (eEqDiag && hEqV) {
+            uint cntE = 0u;
+            uint cntH = 0u;
+            const half4 ring[8] = { pxO, pxT, pxC, pxG, pxF4, pxI4, pxH5, pxI5 };
+            for (uint ri = 0u; ri < 8u; ++ri) {
+                if (nds2d_rgba_dist(ring[ri], E) < eqTol) cntE++;
+                if (nds2d_rgba_dist(ring[ri], pxH) < eqTol) cntH++;
+            }
+            if (cntH < cntE) {
+                const float qx = (sx > 0) ? f.x : (1.0f - f.x);
+                const float qy = (sy > 0) ? f.y : (1.0f - f.y);
+                const float diffQ = qx - qy;
+                const float diagBridge = smoothstep(1.42f - aa * 0.85f, 1.42f + aa * 0.85f,
+                                                    qx + qy + 0.08f * diffQ * diffQ);
+                half4 bCol;
+                int2 bOff;
+                if (alphaOverlay && (E.a > 0.5h) && (pxH.a < 0.5h) && (pxV.a < 0.5h)) {
+                    bCol = half4(0.0h);
+                    bOff = int2(sx, 0);
+                } else if (alphaOverlay && (E.a < 0.5h) && (pxH.a > 0.5h) && (pxV.a > 0.5h)) {
+                    bCol = (nds2d_ycbcr_dist(pxH.rgb, pxDiag.rgb) <= nds2d_ycbcr_dist(pxV.rgb, pxDiag.rgb)) ? pxH : pxV;
+                    bOff = int2(sx, 0);
+                } else {
+                    bCol = pxH;
+                    bOff = int2(sx, 0);
+                }
+                res.rgba = nds2d_mix_rgba_no_halo(E, bCol, half(diagBridge));
+                if (alphaOverlay && E.a > 0.5h && bCol.a < 0.5h && diagBridge > 0.004f) {
+                    const half4 rawNb = nds2d_fetch_raw_clamped(tex, ip + bOff, sz);
+                    const uint rawNbA = uint(rawNb.a * 255.0h + 0.5h);
+                    if (rawNbA >= 1u && rawNbA <= 16u) {
+                        res.semiOverlay = rawNb;
+                        res.hasSemiUnder = true;
+                    }
+                }
+                return res;
+            }
+            if (cntE < cntH) {
+                // E / pxDiag is the sparser thin ink stroke — keep it intact across the diagonal!
+                res.rgba = E;
+                return res;
+            }
+        }
+    }
+
     const float jg = nds2d_rgba_dist(pxH, pxT) + nds2d_rgba_dist(pxH, pxI4) +
                      nds2d_rgba_dist(pxV, pxO) + nds2d_rgba_dist(pxV, pxI5) +
                      4.0f * nds2d_rgba_dist(E, pxDiag);
@@ -330,19 +381,29 @@ static inline Nds2DReconResult sample_2d_xbrz_rgba(texture2d<half, access::sampl
     if (!normalDoLine && !convexGlyphCorner) {
         edge = smoothstep(1.66f - halfAa, 1.66f + halfAa, qx + qy) * (softPixels ? 0.58f : 0.45f);
     } else if (convexGlyphCorner) {
-        edge = smoothstep(1.58f - halfAa, 1.58f + halfAa, qx + qy);
+        // Exact C1 tangent quarter-circle SDF (Flex Font): rounds outer corners of glyphs
+        // and speech bubbles into smooth curves, and turns 1x1 dots ('.','!','i') into circles.
+        const float2 dc = max(float2(qx, qy) - float2(0.5f), float2(0.0f));
+        const float rad = length(dc);
+        edge = smoothstep(0.50f - halfAa * 0.72f, 0.50f + halfAa * 0.72f, rad);
     } else {
         const float distFG = nds2d_rgba_dist(pxH, pxG);
         const float distHC = nds2d_rgba_dist(pxV, pxC);
         const bool shallow = (2.2f * distFG <= distHC) && (nds2d_rgba_dist(E, pxG) >= eqTol) && (nds2d_rgba_dist(pxO, pxG) >= eqTol);
         const bool steep   = (2.2f * distHC <= distFG) && (nds2d_rgba_dist(E, pxC) >= eqTol) && (nds2d_rgba_dist(pxT, pxC) >= eqTol);
+        const float slopeAa = softPixels ? (halfAa * 0.85f) : halfAa;
         if (shallow && !steep) {
-            edge = smoothstep(1.30f - halfAa, 1.30f + halfAa, 0.5f * qx + qy);
+            edge = smoothstep(1.30f - slopeAa, 1.30f + slopeAa, 0.5f * qx + qy);
         } else if (steep && !shallow) {
-            edge = smoothstep(1.30f - halfAa, 1.30f + halfAa, qx + 0.5f * qy);
+            edge = smoothstep(1.30f - slopeAa, 1.30f + slopeAa, qx + 0.5f * qy);
         } else if (shallow && steep) {
-            edge = max(smoothstep(1.30f - halfAa, 1.30f + halfAa, 0.5f * qx + qy),
-                       smoothstep(1.30f - halfAa, 1.30f + halfAa, qx + 0.5f * qy));
+            edge = max(smoothstep(1.30f - slopeAa, 1.30f + slopeAa, 0.5f * qx + qy),
+                       smoothstep(1.30f - slopeAa, 1.30f + slopeAa, qx + 0.5f * qy));
+        } else if (softPixels) {
+            // Smooth circular-arc curve along 45-deg transitions for hand-drawn Flex Font feel
+            const float2 dc = max(float2(qx, qy) - float2(0.5f), float2(0.0f));
+            const float rad = length(dc);
+            edge = smoothstep(0.50f - halfAa * 0.78f, 0.50f + halfAa * 0.78f, rad);
         } else {
             edge = smoothstep(1.50f - halfAa, 1.50f + halfAa, qx + qy);
         }
