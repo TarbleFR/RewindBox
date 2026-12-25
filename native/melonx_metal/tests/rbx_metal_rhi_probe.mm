@@ -7446,7 +7446,7 @@ int main() {
         td57.usage = RBX_METAL_TEX_USAGE_SHADER_READ | RBX_METAL_TEX_USAGE_RENDER_TARGET;
         td57.storage_hint = RBX_METAL_STORAGE_PRIVATE;
         rbx_metal_texture_t preTex57 = 0;
-        CHECK(rbx_metal_texture_create(dev, &td57, &preTex57) == RBX_METAL_OK && preTex57 != 0,
+        CHECK(rbx_metal_texture_create(dev, &td57, &preTex57, nullptr) == RBX_METAL_OK && preTex57 != 0,
               "57 preload texture create failed");
 
         // Ensure m4CommittedDirtyStages != 0 by performing a prior render clear + flush(0).
