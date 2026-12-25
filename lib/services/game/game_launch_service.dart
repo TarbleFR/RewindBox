@@ -397,7 +397,7 @@ class GameLaunchService {
               context,
               LaunchPrerequisite.pairingFileExpired.key,
             ),
-            type: NotificationType.warning,
+            type: NotificationType.info,
           );
         }
         GameSessionManager.registerGameLaunch(
@@ -681,7 +681,7 @@ class GameLaunchService {
                 context,
                 LaunchPrerequisite.pairingFileExpired.key,
               ),
-              type: NotificationType.warning,
+              type: NotificationType.info,
             );
           }
           GameSessionManager.registerGameLaunch(
@@ -720,7 +720,7 @@ class GameLaunchService {
                 context,
                 LaunchPrerequisite.pairingFileExpired.key,
               ),
-              type: NotificationType.warning,
+              type: NotificationType.info,
             );
           }
           GameSessionManager.registerGameLaunch(
@@ -759,7 +759,7 @@ class GameLaunchService {
                 context,
                 LaunchPrerequisite.pairingFileExpired.key,
               ),
-              type: NotificationType.warning,
+              type: NotificationType.info,
             );
           }
           GameSessionManager.registerGameLaunch(
@@ -803,7 +803,7 @@ class GameLaunchService {
                   context,
                   LaunchPrerequisite.pairingFileExpired.key,
                 ),
-                type: NotificationType.warning,
+                type: NotificationType.info,
               );
             }
             GameSessionManager.registerGameLaunch(

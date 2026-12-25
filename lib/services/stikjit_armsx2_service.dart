@@ -90,6 +90,8 @@ class StikJitArmsx2Service {
         (DateTime.now().microsecondsSinceEpoch << 8) | ((_transactionSeed++) & 0xff);
 
     var nativeTransactionStarted = false;
+    var routeVerified = false;
+    var jitPrepared = false;
     Map<String, Object?> raLaunch = const {};
     try {
       await _writeDiagnostic(
@@ -148,8 +150,6 @@ class StikJitArmsx2Service {
       final dataPath = root.path;
 
       // TCP reachability is a proof only. It has no side effect on either VPN.
-      var routeVerified = false;
-      var jitPrepared = false;
       final route = await StikjitBridge.probeLocalDevVpnRoute();
       routeVerified = true;
       await _appendDiagnostic(

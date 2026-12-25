@@ -256,7 +256,7 @@ class _PairingFileScreenState extends State<PairingFileScreen>
       AppNotification.showNotification(
         context,
         _t(PairingFileLocale.localDevVpnUnreachable),
-        type: NotificationType.warning,
+        type: NotificationType.info,
       );
     } finally {
       if (mounted) setState(() => _testingVpn = false);
