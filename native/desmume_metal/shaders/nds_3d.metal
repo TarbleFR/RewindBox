@@ -1035,3 +1035,371 @@ kernel void nds3d_xbrz_4x(
         }
     }
 }
+
+// ============================================================================
+// Real 3D Soft Shadows & Contact Occlusion (Half-Res GTAO + Depth-Guided
+// Bilateral Blur + Colored Ambient Shadow Bounce + Soft Shadow Penumbra)
+// ============================================================================
+
+struct Nds3DGtaoParams {
+    uint  fbWidth;
+    uint  fbHeight;
+    uint  aoWidth;
+    uint  aoHeight;
+    uint  useWBuffer;
+    uint  shadowMode;     // 1 = Subtle, 2 = Rich
+    uint  hasShadowBatch; // 1 when DS POLYGON_MODE_SHADOW ran this frame
+    float clearDepth;
+};
+
+static inline float gtao_linear_depth(float d, uint useWBuffer) {
+    if (useWBuffer != 0u) {
+        return max(d * 512.0f, 0.001f);
+    }
+    return 1.0f / max(1.001f - d, 0.001f);
+}
+
+static inline float3 gtao_view_pos(float2 uv, float z) {
+    return float3((uv.x - 0.5f) * 1.333333f * z, (0.5f - uv.y) * z, z);
+}
+
+static inline bool gtao_is_sky_depth(float d, float clearDepth) {
+    return (d >= clearDepth - 1e-4f) || (d >= 0.9992f);
+}
+
+static inline half gtao_luma(half3 rgb) {
+    return dot(rgb, half3(0.2126h, 0.7152h, 0.0722h));
+}
+
+// Pass 1: Half-resolution Horizon-Based Ground-Truth Ambient Occlusion (GTAO)
+kernel void nds3d_gtao_compute(
+    texture2d<half,  access::read>  inColor [[texture(0)]],
+    texture2d<float, access::read>  inDepth [[texture(1)]],
+    texture2d<half,  access::write> outAo   [[texture(2)]],
+    constant Nds3DGtaoParams&       p       [[buffer(0)]],
+    uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= p.aoWidth || gid.y >= p.aoHeight) return;
+
+    const int2 fbMax = int2(int(p.fbWidth) - 1, int(p.fbHeight) - 1);
+    const int2 fp = clamp(int2(gid * 2u), int2(0), fbMax);
+    const float dC = inDepth.read(uint2(fp)).r;
+    const half4 cC = inColor.read(uint2(fp));
+
+    // Reject sky/clear plane and transparent 3D backdrop so 2D sky & cutouts stay 100% clean.
+    if (cC.a < 0.05h || gtao_is_sky_depth(dC, p.clearDepth)) {
+        outAo.write(half4(1.0h, 0.0h, 0.0h, 1.0h), gid);
+        return;
+    }
+
+    // Fade out on extreme near-plane 3D HUD overlays.
+    const float nearFade = smoothstep(0.0015f, 0.015f, dC);
+    if (nearFade <= 0.001f) {
+        outAo.write(half4(1.0h, 0.0h, 0.0h, 1.0h), gid);
+        return;
+    }
+
+    const float2 invFb = 1.0f / float2(float(p.fbWidth), float(p.fbHeight));
+    const float2 uvC = (float2(fp) + 0.5f) * invFb;
+    const float zC = gtao_linear_depth(dC, p.useWBuffer);
+    const float3 P = gtao_view_pos(uvC, zC);
+
+    // Min-slope 4-tap view-space normal reconstruction (avoids false silhouette normals).
+    const int2 pL = clamp(fp + int2(-2,  0), int2(0), fbMax);
+    const int2 pR = clamp(fp + int2( 2,  0), int2(0), fbMax);
+    const int2 pT = clamp(fp + int2( 0, -2), int2(0), fbMax);
+    const int2 pB = clamp(fp + int2( 0,  2), int2(0), fbMax);
+    const float dL = inDepth.read(uint2(pL)).r;
+    const float dR = inDepth.read(uint2(pR)).r;
+    const float dT = inDepth.read(uint2(pT)).r;
+    const float dB = inDepth.read(uint2(pB)).r;
+    const float zL = gtao_linear_depth(dL, p.useWBuffer);
+    const float zR = gtao_linear_depth(dR, p.useWBuffer);
+    const float zT = gtao_linear_depth(dT, p.useWBuffer);
+    const float zB = gtao_linear_depth(dB, p.useWBuffer);
+    const float3 PL = gtao_view_pos((float2(pL) + 0.5f) * invFb, zL);
+    const float3 PR = gtao_view_pos((float2(pR) + 0.5f) * invFb, zR);
+    const float3 PT = gtao_view_pos((float2(pT) + 0.5f) * invFb, zT);
+    const float3 PB = gtao_view_pos((float2(pB) + 0.5f) * invFb, zB);
+
+    const float3 dx = (abs(zR - zC) < abs(zC - zL)) ? (PR - P) : (P - PL);
+    const float3 dy = (abs(zB - zC) < abs(zC - zT)) ? (PB - P) : (P - PT);
+    float3 N = cross(dy, dx);
+    const float nLen = length(N);
+    if (nLen < 1e-6f) {
+        N = float3(0.0f, 0.0f, -1.0f);
+    } else {
+        N /= nLen;
+        if (N.z > 0.0f) N = -N;
+    }
+
+    const float3 V = normalize(-P);
+    const float resScale = max(float(p.fbWidth) / 256.0f, 1.0f);
+    const float screenRadiusAo = clamp(resScale * ((p.shadowMode >= 2u) ? 4.6f : 3.4f), 3.0f, 36.0f);
+    const float worldPerAoPx = (1.333333f * zC) / max(float(p.aoWidth), 1.0f);
+    const float worldRadius = max(screenRadiusAo * worldPerAoPx * 1.25f, 1e-4f);
+    const float invWorldRadius = 1.0f / worldRadius;
+
+    // Static interleaved gradient noise (zero temporal flicker, cleanly removed by bilateral blur)
+    const float ign = fract(52.9829189f * fract(dot(float2(gid), float2(0.06711056f, 0.00583715f))));
+    const float j0  = fract(ign * 7.31f);
+    const float phi0 = ign * 3.14159265f;
+
+    float visAcc = 0.0f;
+    float visW = 0.0f;
+    for (uint dirIdx = 0u; dirIdx < 4u; ++dirIdx) {
+        const float angle = phi0 + float(dirIdx) * 0.78539816f;
+        const float2 dir = float2(cos(angle), sin(angle));
+
+        // Project normal onto the slice plane spanned by V and view-space slice direction
+        const float3 sliceDir = float3(dir.x, -dir.y, 0.0f);
+        const float3 orthoDir = sliceDir - dot(sliceDir, V) * V;
+        const float3 axis = normalize(cross(sliceDir, V));
+        const float3 projN = N - axis * dot(N, axis);
+        const float projNLen = max(length(projN), 1e-5f);
+        const float cosN = clamp(dot(projN, V) / projNLen, -1.0f, 1.0f);
+        const float signN = (dot(projN, orthoDir) < 0.0f) ? 1.0f : -1.0f;
+        const float nAngle = signN * acos(cosN);
+        const float sinN = sin(nAngle);
+
+        float cosH1 = -1.0f;
+        float cosH2 = -1.0f;
+
+        for (uint stepIdx = 1u; stepIdx <= 3u; ++stepIdx) {
+            const float t = (float(stepIdx) - 0.5f + 0.45f * j0) / 3.0f;
+            const float rFull = max(2.0f, t * t * screenRadiusAo * 2.0f);
+            const int2 off = int2(round(dir * rFull));
+
+            // Positive direction (+dir)
+            const int2 sp1 = clamp(fp + off, int2(0), fbMax);
+            const float d1 = inDepth.read(uint2(sp1)).r;
+            if (!gtao_is_sky_depth(d1, p.clearDepth)) {
+                const float z1 = gtao_linear_depth(d1, p.useWBuffer);
+                const float3 delta1 = gtao_view_pos((float2(sp1) + 0.5f) * invFb, z1) - P;
+                const float dist1 = length(delta1);
+                const float rel1 = dist1 * invWorldRadius;
+                // Strict thickness/distance falloff eliminates dark halos around foreground characters
+                if (dist1 > 1e-5f && rel1 < 1.25f) {
+                    const float falloff1 = saturate(1.0f - rel1 * rel1 * 0.64f);
+                    const float c1 = dot(delta1 / dist1, V);
+                    cosH1 = max(cosH1, mix(-1.0f, c1, falloff1));
+                }
+            }
+
+            // Negative direction (-dir)
+            const int2 sp2 = clamp(fp - off, int2(0), fbMax);
+            const float d2 = inDepth.read(uint2(sp2)).r;
+            if (!gtao_is_sky_depth(d2, p.clearDepth)) {
+                const float z2 = gtao_linear_depth(d2, p.useWBuffer);
+                const float3 delta2 = gtao_view_pos((float2(sp2) + 0.5f) * invFb, z2) - P;
+                const float dist2 = length(delta2);
+                const float rel2 = dist2 * invWorldRadius;
+                if (dist2 > 1e-5f && rel2 < 1.25f) {
+                    const float falloff2 = saturate(1.0f - rel2 * rel2 * 0.64f);
+                    const float c2 = dot(delta2 / dist2, V);
+                    cosH2 = max(cosH2, mix(-1.0f, c2, falloff2));
+                }
+            }
+        }
+
+        const float h1 = nAngle + max(-acos(clamp(cosH1, -1.0f, 1.0f)) - nAngle, -1.5707963f);
+        const float h2 = nAngle + min( acos(clamp(cosH2, -1.0f, 1.0f)) - nAngle,  1.5707963f);
+        const float arc1 = -cos(2.0f * h1 - nAngle) + cosN + 2.0f * h1 * sinN;
+        const float arc2 = -cos(2.0f * h2 - nAngle) + cosN + 2.0f * h2 * sinN;
+        const float maxSliceVis = max(cosN + nAngle * sinN, 1e-4f);
+        visAcc += saturate((0.25f * (arc1 + arc2)) / maxSliceVis) * projNLen;
+        visW += projNLen;
+    }
+
+    const float vis = saturate(visAcc / max(visW, 1e-4f));
+    // Slightly deepen grounded contact shadows on upward-facing floors/roads (N.y > 0.35)
+    const float floorBoost = mix(1.0f, 1.18f, smoothstep(0.25f, 0.70f, N.y));
+    const float power = ((p.shadowMode >= 2u) ? 1.48f : 1.16f) * floorBoost;
+    const float strength = ((p.shadowMode >= 2u) ? 0.90f : 0.70f) * nearFade;
+    const float minAo = (p.shadowMode >= 2u) ? 0.28f : 0.42f;
+    const float ao = max(mix(1.0f, pow(vis, power), strength), minAo);
+    outAo.write(half4(half(ao), 0.0h, 0.0h, 1.0h), gid);
+}
+
+static inline void gtao_bilateral_blur_axis(
+    texture2d<half,  access::read>  inAo,
+    texture2d<float, access::read>  inDepth,
+    texture2d<half,  access::write> outAo,
+    constant Nds3DGtaoParams&       p,
+    uint2 gid,
+    int2 axis) {
+    if (gid.x >= p.aoWidth || gid.y >= p.aoHeight) return;
+
+    const int2 aoMax = int2(int(p.aoWidth) - 1, int(p.aoHeight) - 1);
+    const int2 fbMax = int2(int(p.fbWidth) - 1, int(p.fbHeight) - 1);
+    const int2 fpC = clamp(int2(gid * 2u), int2(0), fbMax);
+    const float dC = inDepth.read(uint2(fpC)).r;
+    const float aoC = float(inAo.read(gid).r);
+
+    if (gtao_is_sky_depth(dC, p.clearDepth)) {
+        outAo.write(half4(1.0h, 0.0h, 0.0h, 1.0h), gid);
+        return;
+    }
+
+    const float zC = gtao_linear_depth(dC, p.useWBuffer);
+    const float invDepthTol = 1.0f / (0.038f * zC + 1e-4f);
+    constexpr float kSpatial[4] = { 1.0f, 0.88f, 0.60f, 0.32f };
+
+    float acc = aoC;
+    float wSum = 1.0f;
+
+    for (int k = 1; k <= 3; ++k) {
+        const float sw = kSpatial[k];
+        const int2 gpPos = clamp(int2(gid) + axis * k, int2(0), aoMax);
+        const float dPos = inDepth.read(uint2(clamp(gpPos * 2, int2(0), fbMax))).r;
+        if (!gtao_is_sky_depth(dPos, p.clearDepth)) {
+            const float zPos = gtao_linear_depth(dPos, p.useWBuffer);
+            const float w = sw * exp(-abs(zPos - zC) * invDepthTol);
+            acc += float(inAo.read(uint2(gpPos)).r) * w;
+            wSum += w;
+        }
+
+        const int2 gpNeg = clamp(int2(gid) - axis * k, int2(0), aoMax);
+        const float dNeg = inDepth.read(uint2(clamp(gpNeg * 2, int2(0), fbMax))).r;
+        if (!gtao_is_sky_depth(dNeg, p.clearDepth)) {
+            const float zNeg = gtao_linear_depth(dNeg, p.useWBuffer);
+            const float w = sw * exp(-abs(zNeg - zC) * invDepthTol);
+            acc += float(inAo.read(uint2(gpNeg)).r) * w;
+            wSum += w;
+        }
+    }
+
+    outAo.write(half4(half(saturate(acc / max(wSum, 1e-5f))), 0.0h, 0.0h, 1.0h), gid);
+}
+
+// Pass 2: Horizontal 7-tap depth-guided bilateral blur
+kernel void nds3d_gtao_blur_h(
+    texture2d<half,  access::read>  inAo    [[texture(0)]],
+    texture2d<float, access::read>  inDepth [[texture(1)]],
+    texture2d<half,  access::write> outAo   [[texture(2)]],
+    constant Nds3DGtaoParams&       p       [[buffer(0)]],
+    uint2 gid [[thread_position_in_grid]]) {
+    gtao_bilateral_blur_axis(inAo, inDepth, outAo, p, gid, int2(1, 0));
+}
+
+// Pass 3: Vertical 7-tap depth-guided bilateral blur
+kernel void nds3d_gtao_blur_v(
+    texture2d<half,  access::read>  inAo    [[texture(0)]],
+    texture2d<float, access::read>  inDepth [[texture(1)]],
+    texture2d<half,  access::write> outAo   [[texture(2)]],
+    constant Nds3DGtaoParams&       p       [[buffer(0)]],
+    uint2 gid [[thread_position_in_grid]]) {
+    gtao_bilateral_blur_axis(inAo, inDepth, outAo, p, gid, int2(0, 1));
+}
+
+// Pass 4: Full-res depth-guided GTAO upsample + colored ambient shadow bounce +
+// optical soft-penumbra feathering on DS POLYGON_MODE_SHADOW boundaries.
+kernel void nds3d_shadow_apply(
+    texture2d<half,  access::read>  inColor  [[texture(0)]],
+    texture2d<float, access::read>  inDepth  [[texture(1)]],
+    texture2d<half,  access::read>  inAo     [[texture(2)]],
+    texture2d<half,  access::write> outColor [[texture(3)]],
+    constant Nds3DGtaoParams&       p        [[buffer(0)]],
+    uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= p.fbWidth || gid.y >= p.fbHeight) return;
+
+    half4 col = inColor.read(gid);
+    const float dC = inDepth.read(gid).r;
+    if (col.a < 0.05h || gtao_is_sky_depth(dC, p.clearDepth)) {
+        outColor.write(col, gid);
+        return;
+    }
+
+    const int2 aoMax = int2(int(p.aoWidth) - 1, int(p.aoHeight) - 1);
+    const int2 fbMax = int2(int(p.fbWidth) - 1, int(p.fbHeight) - 1);
+    const float zC = gtao_linear_depth(dC, p.useWBuffer);
+
+    // Depth-guided 2x2 bilateral upsample of half-res GTAO (prevents halo bleeding on high-res edges)
+    const float2 aoCoord = (float2(gid) + 0.5f) * 0.5f - 0.5f;
+    const int2 a0 = clamp(int2(floor(aoCoord)), int2(0), aoMax);
+    const int2 a1 = min(a0 + int2(1, 1), aoMax);
+    const float2 fr = saturate(aoCoord - float2(a0));
+
+    const int2 coords[4] = {
+        int2(a0.x, a0.y), int2(a1.x, a0.y),
+        int2(a0.x, a1.y), int2(a1.x, a1.y)
+    };
+    const float bWeights[4] = {
+        (1.0f - fr.x) * (1.0f - fr.y), fr.x * (1.0f - fr.y),
+        (1.0f - fr.x) * fr.y,          fr.x * fr.y
+    };
+
+    float aoAcc = 0.0f;
+    float wAcc = 0.0f;
+    const float invUpsampleTol = 1.0f / (0.045f * zC + 1e-4f);
+    for (int i = 0; i < 4; ++i) {
+        const float ds = inDepth.read(uint2(clamp(coords[i] * 2, int2(0), fbMax))).r;
+        const float zs = gtao_linear_depth(ds, p.useWBuffer);
+        const float dw = gtao_is_sky_depth(ds, p.clearDepth) ? 0.01f : exp(-abs(zs - zC) * invUpsampleTol);
+        const float w = bWeights[i] * dw + 1e-4f;
+        aoAcc += float(inAo.read(uint2(coords[i])).r) * w;
+        wAcc += w;
+    }
+    const half ao = half(saturate(aoAcc / max(wAcc, 1e-5f)));
+
+    // Soft penumbra feathering on continuous planar surfaces when DS shadow volumes ran this frame:
+    // softens sharp shadow-volume luminance edges while preserving chromatic textures & 3D silhouettes.
+    if (p.hasShadowBatch != 0u && col.a >= 0.95h) {
+        const int stepPx = max(1, int(round((float(p.fbWidth) / 256.0f) * ((p.shadowMode >= 2u) ? 1.4f : 0.9f))));
+        const int2 ip = int2(gid);
+        const int2 pL = clamp(ip + int2(-stepPx, 0), int2(0), fbMax);
+        const int2 pR = clamp(ip + int2( stepPx, 0), int2(0), fbMax);
+        const int2 pT = clamp(ip + int2(0, -stepPx), int2(0), fbMax);
+        const int2 pB = clamp(ip + int2(0,  stepPx), int2(0), fbMax);
+
+        const float zL = gtao_linear_depth(inDepth.read(uint2(pL)).r, p.useWBuffer);
+        const float zR = gtao_linear_depth(inDepth.read(uint2(pR)).r, p.useWBuffer);
+        const float zT = gtao_linear_depth(inDepth.read(uint2(pT)).r, p.useWBuffer);
+        const float zB = gtao_linear_depth(inDepth.read(uint2(pB)).r, p.useWBuffer);
+
+        const float planeErr = max(abs(zL + zR - 2.0f * zC), abs(zT + zB - 2.0f * zC));
+        const float maxJump  = max(max(abs(zL - zC), abs(zR - zC)), max(abs(zT - zC), abs(zB - zC)));
+        if (planeErr < 0.014f * zC && maxJump < 0.045f * zC) {
+            const half lC = gtao_luma(col.rgb);
+            const half3 chC = col.rgb / max(lC, 0.05h);
+
+            const int2 penCoords[8] = {
+                pL, pR, pT, pB,
+                clamp(ip + int2(-stepPx, -stepPx), int2(0), fbMax),
+                clamp(ip + int2( stepPx, -stepPx), int2(0), fbMax),
+                clamp(ip + int2(-stepPx,  stepPx), int2(0), fbMax),
+                clamp(ip + int2( stepPx,  stepPx), int2(0), fbMax)
+            };
+
+            half lumaSum = lC * 2.0h;
+            half lumaW = 2.0h;
+            half shadowEdge = 0.0h;
+
+            for (int k = 0; k < 8; ++k) {
+                const half4 nc = inColor.read(uint2(penCoords[k]));
+                if (nc.a < 0.95h) continue;
+                const half lN = gtao_luma(nc.rgb);
+                const half3 chN = nc.rgb / max(lN, 0.05h);
+                const half cDiff = length(chN - chC);
+                const half chromaMatch = smoothstep(0.22h, 0.07h, cDiff);
+                const half lJump = abs(lN - lC);
+                const half isShadStep = chromaMatch * smoothstep(0.06h, 0.18h, lJump);
+                const half tapW = ((k < 4) ? 1.0h : 0.7h) * chromaMatch;
+                lumaSum += lN * tapW;
+                lumaW += tapW;
+                shadowEdge = max(shadowEdge, isShadStep);
+            }
+
+            if (shadowEdge > 0.04h && lC > 0.02h) {
+                const half targetLuma = lumaSum / max(lumaW, 1e-4h);
+                const half blendAmt = shadowEdge * ((p.shadowMode >= 2u) ? 0.80h : 0.60h);
+                const half finalLuma = mix(lC, targetLuma, blendAmt);
+                col.rgb = clamp(col.rgb * (finalLuma / lC), half3(0.0h), half3(1.0h));
+            }
+        }
+    }
+
+    // Colored ambient shadow bounce (preserves hue richness + subtle cool sky ambient fill)
+    const half3 deepShadow = col.rgb * (col.rgb * 0.20h + half3(0.12h, 0.14h, 0.22h));
+    col.rgb = clamp(mix(deepShadow, col.rgb, ao), half3(0.0h), half3(1.0h));
+    outColor.write(col, gid);
+}

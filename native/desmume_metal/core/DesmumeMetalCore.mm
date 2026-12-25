@@ -206,6 +206,7 @@ struct NeoDesmumeMetalInstance {
     std::atomic<uint32_t> activeScale{4};
     std::atomic<uint32_t> activeRenderer{NEO_NDS_RENDERER_METAL_HW};
     std::atomic<uint32_t> msaaSamples{1};
+    std::atomic<uint32_t> shadowMode{0};
 
     // Emulation thread lifecycle
     std::thread emuThread;
@@ -1213,6 +1214,7 @@ static void ApplyCoreSettingsLocked(NeoDesmumeMetalInstance* inst, bool forceIni
     m3d.fogEnabled = (cfg.fogEnabled != 0);
     m3d.textureScaling = (cfg.textureScaling == 2 || cfg.textureScaling == 4) ? cfg.textureScaling : 1u;
     m3d.msaaSamples = inst->msaaSamples.load(std::memory_order_relaxed);
+    m3d.shadowMode = inst->shadowMode.load(std::memory_order_relaxed);
     DesmumeMetal::ApplyMetal3DSettings(m3d);
 
     CommonSettings.GFX3D_EdgeMark = m3d.edgeMarking;
@@ -2781,6 +2783,15 @@ static void Core_SetMsaaSamples(uint32_t samples) {
     WriteSessionLog(inst.get(), "msaa_samples=%ux", norm);
 }
 
+static void Core_SetShadowMode(uint32_t mode) {
+    auto inst = AcquireActive();
+    if (!inst) return;
+    const uint32_t norm = (mode >= 2u) ? 2u : mode;
+    inst->shadowMode.store(norm, std::memory_order_release);
+    inst->graphicsDirty.store(true, std::memory_order_release);
+    WriteSessionLog(inst.get(), "shadow_mode=%u", norm);
+}
+
 static const NeoDesmumeMetalAPI gApiTable = {
     NEO_DESMUME_METAL_ABI_VERSION,
     sizeof(NeoDesmumeMetalAPI),
@@ -2818,6 +2829,7 @@ static const NeoDesmumeMetalAPI gApiTable = {
     &Core_SetCustomScreenRects,
     &Core_SetMicMode,
     &Core_SetMsaaSamples,
+    &Core_SetShadowMode,
 };
 
 } // namespace

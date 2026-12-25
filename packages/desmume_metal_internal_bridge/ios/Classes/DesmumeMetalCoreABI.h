@@ -245,6 +245,9 @@ typedef struct NeoDesmumeMetalAPI {
 
     // Optional hardware 3D MSAA sample count (1=Off, 2=2x MSAA, 4=4x MSAA, TBDR Memoryless).
     void (*set_msaa_samples)(uint32_t samples);
+
+    // Optional real 3D soft shadows & contact occlusion (0=DS Native, 1=Subtle GTAO + Soft Penumbra, 2=Rich).
+    void (*set_shadow_mode)(uint32_t mode);
 } NeoDesmumeMetalAPI;
 
 typedef const NeoDesmumeMetalAPI* (*NeoDesmumeMetalGetAPIFn)(uint32_t requestedVersion);
