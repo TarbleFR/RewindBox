@@ -2,8 +2,8 @@
  "schema": 1,
  "status": "verified",
  "component": "rpcs3",
- "build": 993,
- "note": "RPCS3 Core 993 = Core 991 minus temporary TEMPCPU991 probe (fc80e03) + pure bit-exact SPU ARM64 codegen lot (reverts Core 992 non-SPU commits 6c19966/c1972b4 TEXVAL943 cadence & 939442b/0b4dcf9 Metal 4 early submit; keeps SPU post-opt fold 807109b; 0 peripheral micro-patches, 0 WFE/spin/yield/backoff/RSX/ZCULL/TEXVAL/governor edits, 0 new files, 538 postimages, ABI 30/92 & PPU codegen a987639e9f838d1c unchanged, SPU codegen refreshed to f5ad267f430d188c with no JITCacheCompatibility alias, SPU Safe kept, PPU LLVM Extended kept, Vulkan default, FrameGen OFF, Metal 4 / c4cbd86 intact): (1, commit c28e10e) rpcs3/Emu/Cell/SPULLVMRecompiler.cpp: FCGT approximate sign-magnitude order key (ai ^ ((u32)(ai>>31)>>1)) without inline asm bsl, enabling LICM/EarlyCSE and SELB->select (0x1a200: 163->106 insts, -35.0%; 0 mismatches across 961 specials + 200k random); (2, commit d755638) rpcs3/Emu/Cell/SPULLVMRecompiler.cpp: native saturating ARM64 fcvtzu/fcvtzs for CFLTU and CFLTS when !m_interp_magn && i8>=46, dropping redundant fmul/cmge/and (0x1a200: 106->96 insts; CFLTS 12->7 insts; 0 mismatches); (3, commit 4c511f0) rpcs3/Emu/Cell/{SPULLVMRecompiler.cpp,SPUARM64Lowering.h}: loop-invariant-safe SELB xor-form a^((a^b)&c) + fold_byte_reversals on tbl2/tbx2/tbx1 outputs and hoisted-mask inputs with WeakTrackingVH and make_operand_builder (0x7d00: 36->28 insts, -22.2%; 0x1a200: 96->86 insts, -47.2% total; 0x9d00: 26->26; combined 225->140 insts, -37.8%; 0 mismatches across all 256 selectors 0x00..0xFF). Compilation & verification: rpcs3-metal-checks run 51835011664 (success), Private IPA artifact protection run 51835011641 (success), MoltenVK dep 51493108829 reused (source 7532ca435, libMoltenVK.a d19d3a42, bridge f1d56c69), RPCS3 Core run 51835011663 (source 6e1d478e7, job 160252357984, 8m51s, compile+link 4m06s, build-only; hostTests: not-run; passive_dlopen forbiddenReachability=False 3177 initializers / 923 symbols; 139/139 markers + REWINDBOX_PPU_PIPELINE_990 + rewindbox_ppu_pipeline_990.done; COREPROF TEMPCPU991, REWINDBOX_TEMP_CPU_PROBE_991, REWINDBOX_SPU_MEGA_GTA5_990 & PROBE985 absent). non mesur\u00e9 sur iPhone.",
+ "build": 994,
+ "note": "RPCS3 Core 994 = Core 993 (proven positive on iPhone 16 Pro Max Segment 33 IPA 976 GTA V BLES01807: 0x7d00 -14% samples, 0x1a200 #1->#2, -10.2% ARM64 insts at ~20 FPS, 0 crashes/freezes/visual defects) + 4 pure bit-exact SPU ARM64 codegen & IR pipeline commits (plus 2-line forward-decl fix 39e85d8; 0 peripheral micro-patches, 0 WFE/spin/yield/backoff/RSX/ZCULL/TEXVAL/governor edits, 0 new files, 538 postimages, ABI 30/92 & PPU codegen a987639e9f838d1c unchanged, SPU codegen refreshed to c88a0439f9d62bb3 with no JITCacheCompatibility alias, SPU Safe kept, PPU LLVM Extended kept, Vulkan default, FrameGen OFF, Metal 4 / c4cbd86 intact): (1, commit 71b96f9) rpcs3/Emu/Cell/SPULLVMRecompiler.cpp: LQR/STQR base alignment decomposition (wrapped [-128KiB,+128KiB) offset split into hi+lo so aligned base CSEs and hi folds into immediate offsets and ARM64 LDP/STP pairs; 201,664 wrap/mirror cases PASS); (2, commit edf745d + 39e85d8) rpcs3/Emu/Cell/{SPUARM64Lowering.h,SPUARM64CompareLowering.h}: post-InstCombine shufflevector byte-reversal matching + owned SELB xor-chain folding (10,000 vectors PASS); (3, commit 2721556) rpcs3/Emu/Cell/SPUARM64ConstantTable.h: constant TBL1 shift/rotate/splat/rev16/rev32/rev64 lowering to native NEON ext/dup/rev shufflevectors (keeps full reversals for fold_byte_reversals unless composed); (4, commit aee86a0) rpcs3/Emu/Cell/SPULLVMRecompiler.cpp: Reassociate, LoopRotate, GVN, post-LICM InstCombine and SimplifyCFG under upstream SPU IR pipeline (Reference 481 unchanged). Compilation & verification: rpcs3-metal-checks run 51851439738 (success), Private IPA artifact protection run 51851439784 (success), MoltenVK dep 51493108829 reused (source 7532ca435, libMoltenVK.a d19d3a42, bridge f1d56c69), RPCS3 Core run 51851439834 (source ee6aaba07, job 160305001711, 8m37s, build-only; hostTests: not-run; passive_dlopen forbiddenReachability=False 3177 initializers / 923 symbols; 139/139 markers + REWINDBOX_PPU_PIPELINE_990 + rewindbox_ppu_pipeline_990.done; COREPROF TEMPCPU991, REWINDBOX_TEMP_CPU_PROBE_991, REWINDBOX_SPU_MEGA_GTA5_990 & PROBE985 absent). non mesur\u00e9 sur iPhone.",
  "producer": {
   "workflow": ".github/workflows/rpcs3-core610.yml",
   "validationMode": "build-only",
@@ -19,13 +19,13 @@
     "Provision host build tools and compute compiler cache key",
     "Restore compiler objects of the same frozen recipe",
     "Restore eviction-proof object cache seed if Actions cache missed",
-    "Authenticate the Core 993 source closure and the native dependency",
+    "Authenticate the Core 994 source closure and the native dependency",
     "Preserve the authenticated preflight",
-    "Compile and link the actual iPhone Core 993",
-    "Verify the actual binary and write its Core 993 identity",
+    "Compile and link the actual iPhone Core 994",
+    "Verify the actual binary and write its Core 994 identity",
     "Preserve an unverified binary and actual inputs after metadata failure",
     "Record observed compiler-cache counters and compile duration",
-    "Upload the verified Core 993 without an application delivery",
+    "Upload the verified Core 994 without an application delivery",
     "Preserve compiler objects for the same recipe",
     "Pack eviction-proof object cache seed",
     "Upload eviction-proof object cache seed",
@@ -33,31 +33,31 @@
     "Post Checkout immutable candidate and retained source history",
     "Complete job"
    ],
-   "source": "6e1d478e737616afe6d595baf7197501bc12d645",
-   "run": 51835011663,
+   "source": "ee6aaba079cb764b292a19d5dea17cc7c5e06784",
+   "run": 51851439834,
    "attempt": 1,
-   "job": 160252357984,
-   "artifact": 17868291085,
-   "name": "RPCS3Core-993-6e1d478e737616afe6d595baf7197501bc12d645",
-   "bytes": 30771928,
-   "sha256": "2836a0751f922a71e6118d39c30b423e3f34f9ceda69253cc71ab868fd0ee26b",
-   "expiresAt": "2027-01-24T19:23:43Z"
+   "job": 160305001711,
+   "artifact": 17873952643,
+   "name": "RPCS3Core-994-ee6aaba079cb764b292a19d5dea17cc7c5e06784",
+   "bytes": 30874403,
+   "sha256": "1dc6677d6b4543c61a524ba5201aedb2a6fecfe8bf49cf386f092b5c87a2d34b",
+   "expiresAt": "2027-01-24T21:44:13Z"
   },
   "hostTests": {
    "mode": "not-run"
   }
  },
  "core": {
-  "type": "rpcs3-ios-core993",
-  "dylibBytes": 81548808,
-  "dylibSha256": "3c522f2cc9fab6c34041af7b1d16d76b97506ae2a1748fab8ce0e4685f4b3277",
-  "identitySha256": "f0bd427582e7ba733a329045435237237ea2fe589b04f2252b9e250fe20219bd",
+  "type": "rpcs3-ios-core994",
+  "dylibBytes": 81759848,
+  "dylibSha256": "f8af66714357d689d99f78e3c2a59e4bf385cbae6a23f62e7f60880adee3413c",
+  "identitySha256": "bb0cd9990493e0d2d428a04a929729e1041e4fbc5ecb1adb5199fbf01fd3cfe6",
   "proofMember": "core610-proof.json",
-  "proofSha256": "a876731f9c40ea6073e6945b9e34d78d85a886cfbba527bc9ef7d95204d17312",
-  "payloadFingerprint": "22785cf45d65fdae32c3cd1d93764344d8826d0c6b0f0da6781dd1b63729414a"
+  "proofSha256": "6e6e9332399ed7aaaefa02a4ccc0290688881dd0b46429d1a133f19cc9d1ef69",
+  "payloadFingerprint": "890176a3e0042ce79d8e1f75e050f5db96671829719afed1700fcb8c470cdeb1"
  },
  "canonical": {
-  "patchSha256": "b90b93365e19334314209702d00808a177882b0eec0cc09306860baae88da25b",
+  "patchSha256": "f049531214ef3395869ddca283f49978c1c1df0df2fd3ad4d4028dc67a944302",
   "postimages": 538,
   "upstreamCommit": "22f1152783cef1f7e04af7b1c895173e28fd5b03"
  },
@@ -164,7 +164,7 @@
  },
  "codegen": {
   "PPU": "a987639e9f838d1c",
-  "SPU": "f5ad267f430d188c"
+  "SPU": "c88a0439f9d62bb3"
  },
  "host": {
   "path": "packages/rpcs3_internal_bridge/ios/Classes/Rpcs3InternalBridgePlugin.mm",
@@ -317,9 +317,9 @@
  ],
  "cachePath": "build/rpcs3-core-component",
  "replaces": {
-  "source": "06cb22c4a01f63e8375cc5fec0392c5838f4a751",
-  "run": 51829338100,
-  "artifact": 17866525623,
-  "payloadFingerprint": "4aad7e1ee139356cd9f6b5ee9e807fb99dfd1e165be67f5944ded94439a78bdb"
+  "source": "6e1d478e737616afe6d595baf7197501bc12d645",
+  "run": 51835011663,
+  "artifact": 17868291085,
+  "payloadFingerprint": "22785cf45d65fdae32c3cd1d93764344d8826d0c6b0f0da6781dd1b63729414a"
  }
 }
