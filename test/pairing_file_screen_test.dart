@@ -109,8 +109,6 @@ void main() {
           return <String, Object>{'started': true};
         case 'cancelOnDevicePairing':
           return <String, Object>{'cancelled': true};
-        case 'openSystemSettings':
-          return true;
         default:
           return null;
       }
@@ -140,7 +138,7 @@ void main() {
     await tester.pump();
 
     expect(find.text('482913'), findsOneWidget);
-    expect(find.text('Ouvrir Réglages'), findsOneWidget);
+    expect(find.text('Ouvrir Réglages'), findsNothing);
     expect(find.text('Annuler'), findsOneWidget);
 
     eventSink?.success(<String, Object>{'phase': 'completed', 'installed': true});
@@ -236,6 +234,13 @@ void main() {
     await tester.pump();
     eventSink?.success(<String, Object>{'phase': 'waitingForSettings'});
     await tester.pump();
+
+    expect(find.textContaining('1. Ouvrez l’app Réglages'), findsOneWidget);
+    expect(
+      find.textContaining('3. Touchez Jumeler avec RewindBox'),
+      findsOneWidget,
+    );
+    expect(find.text('Ouvrir Réglages'), findsNothing);
 
     await tester.tap(find.widgetWithText(OutlinedButton, 'Annuler'));
     await pumpRealAsync(tester);

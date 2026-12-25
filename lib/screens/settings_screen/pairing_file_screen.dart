@@ -476,7 +476,10 @@ class _PairingFileScreenState extends State<PairingFileScreen>
             if (_phase == 'preparing')
               Text(_t(PairingFileLocale.stepPreparing)),
             if (_phase == 'waitingForSettings')
-              Text(_t(PairingFileLocale.stepWaitingForSettings)),
+              Text(
+                _t(PairingFileLocale.stepWaitingForSettings),
+                style: theme.textTheme.bodyMedium?.copyWith(height: 1.45),
+              ),
             if (_phase == 'completing')
               Text(_t(PairingFileLocale.stepCompleting)),
             if (_pin != null) ...[
@@ -511,14 +514,6 @@ class _PairingFileScreenState extends State<PairingFileScreen>
               spacing: 10,
               runSpacing: 8,
               children: [
-                _PairingFocusBox(
-                  radius: 24,
-                  child: FilledButton.icon(
-                    onPressed: StikjitBridge.openSystemSettings,
-                    icon: const Icon(Symbols.settings_rounded),
-                    label: Text(_t(PairingFileLocale.openSettingsAction)),
-                  ),
-                ),
                 _PairingFocusBox(
                   radius: 24,
                   child: OutlinedButton.icon(

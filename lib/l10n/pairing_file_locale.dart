@@ -38,7 +38,6 @@ class PairingFileLocale {
   static const stepCompleting = 'stepCompleting';
   static const createdAndInstalled = 'createdAndInstalled';
   static const cancelled = 'cancelled';
-  static const openSettingsAction = 'openSettingsAction';
   static const cancelAction = 'cancelAction';
   static const retryAction = 'retryAction';
   static const pinNotificationBody = 'pinNotificationBody';
@@ -113,13 +112,12 @@ class PairingFileLocale {
           'Direct on-device creation requires iOS 27 or later. On iOS 17.4 to 26, import your .mobiledevicepairing file below.',
       stepPreparing: 'Preparing local pairing service…',
       stepWaitingForSettings:
-          'Open Settings → Privacy & Security → Developer Mode → Pair with RewindBox, then select “RewindBox”.',
+          '1. Open the Settings app from your iPhone Home Screen.\n2. Tap Privacy & Security → Developer Mode.\n3. Tap Pair with RewindBox, then choose “RewindBox”.',
       stepPinReady: 'Enter this 6-digit code in iOS Settings:',
       stepCompleting: 'Validating and installing Pairing File privately…',
       createdAndInstalled:
           'Pairing File created and installed automatically in RewindBox.',
       cancelled: 'Pairing cancelled.',
-      openSettingsAction: 'Open Settings',
       cancelAction: 'Cancel',
       retryAction: 'Retry',
       pinNotificationBody: 'Pairing code: %@',
@@ -173,13 +171,12 @@ class PairingFileLocale {
           'La création directe sur cet iPhone nécessite iOS 27 ou plus. Sur iOS 17.4 à 26, importez votre fichier .mobiledevicepairing ci-dessous.',
       stepPreparing: 'Préparation du service de jumelage local…',
       stepWaitingForSettings:
-          'Ouvrez Réglages → Confidentialité et sécurité → Mode développeur → Jumeler avec RewindBox, puis choisissez « RewindBox ».',
+          '1. Ouvrez l’app Réglages depuis l’écran d’accueil de l’iPhone.\n2. Touchez Confidentialité et sécurité → Mode développeur.\n3. Touchez Jumeler avec RewindBox, puis choisissez « RewindBox ».',
       stepPinReady: 'Saisissez ce code à 6 chiffres dans Réglages iOS :',
       stepCompleting: 'Validation et installation privée du Pairing File…',
       createdAndInstalled:
           'Pairing File créé et installé automatiquement dans RewindBox.',
       cancelled: 'Jumelage annulé.',
-      openSettingsAction: 'Ouvrir Réglages',
       cancelAction: 'Annuler',
       retryAction: 'Réessayer',
       pinNotificationBody: 'Code de jumelage : %@',
@@ -233,13 +230,12 @@ class PairingFileLocale {
           'Die direkte Erstellung erfordert iOS 27 oder neuer. Importiere auf iOS 17.4–26 deine .mobiledevicepairing-Datei unten.',
       stepPreparing: 'Lokaler Pairing-Dienst wird vorbereitet…',
       stepWaitingForSettings:
-          'Öffne Einstellungen → Datenschutz & Sicherheit → Entwicklermodus → Mit RewindBox koppeln und wähle „RewindBox“.',
+          '1. Öffne die App „Einstellungen“ auf dem iPhone-Home-Bildschirm.\n2. Tippe auf Datenschutz & Sicherheit → Entwicklermodus.\n3. Tippe auf Mit RewindBox koppeln und wähle „RewindBox“.',
       stepPinReady: 'Gib diesen 6-stelligen Code in den iOS-Einstellungen ein:',
       stepCompleting: 'Pairing-Datei wird geprüft und privat installiert…',
       createdAndInstalled:
           'Pairing-Datei erstellt und automatisch in RewindBox installiert.',
       cancelled: 'Kopplung abgebrochen.',
-      openSettingsAction: 'Einstellungen öffnen',
       cancelAction: 'Abbrechen',
       retryAction: 'Erneut versuchen',
       pinNotificationBody: 'Pairing-Code: %@',
@@ -293,13 +289,12 @@ class PairingFileLocale {
           'La creación directa requiere iOS 27 o posterior. En iOS 17.4–26, importa tu archivo .mobiledevicepairing abajo.',
       stepPreparing: 'Preparando servicio de emparejamiento local…',
       stepWaitingForSettings:
-          'Abre Ajustes → Privacidad y seguridad → Modo de desarrollador → Emparejar con RewindBox y elige «RewindBox».',
+          '1. Abre la app Ajustes desde la pantalla de inicio del iPhone.\n2. Toca Privacidad y seguridad → Modo de desarrollador.\n3. Toca Emparejar con RewindBox y elige «RewindBox».',
       stepPinReady: 'Introduce este código de 6 dígitos en Ajustes de iOS:',
       stepCompleting: 'Validando e instalando en privado…',
       createdAndInstalled:
           'Archivo de emparejamiento creado e instalado automáticamente en RewindBox.',
       cancelled: 'Emparejamiento cancelado.',
-      openSettingsAction: 'Abrir Ajustes',
       cancelAction: 'Cancelar',
       retryAction: 'Reintentar',
       pinNotificationBody: 'Código de emparejamiento: %@',
@@ -352,13 +347,12 @@ class PairingFileLocale {
           'Pembuatan langsung memerlukan iOS 27 atau lebih baru. Di iOS 17.4–26, impor file .mobiledevicepairing di bawah.',
       stepPreparing: 'Menyiapkan layanan pairing lokal…',
       stepWaitingForSettings:
-          'Buka Pengaturan → Privasi & Keamanan → Mode Pengembang → Pasangkan dengan RewindBox, lalu pilih “RewindBox”.',
+          '1. Buka aplikasi Pengaturan dari Layar Utama iPhone.\n2. Ketuk Privasi & Keamanan → Mode Pengembang.\n3. Ketuk Pasangkan dengan RewindBox, lalu pilih “RewindBox”.',
       stepPinReady: 'Masukkan kode 6 digit ini di Pengaturan iOS:',
       stepCompleting: 'Memvalidasi dan memasang secara privat…',
       createdAndInstalled:
           'File Pairing dibuat dan dipasang otomatis di RewindBox.',
       cancelled: 'Pairing dibatalkan.',
-      openSettingsAction: 'Buka Pengaturan',
       cancelAction: 'Batal',
       retryAction: 'Coba lagi',
       pinNotificationBody: 'Kode pairing: %@',
@@ -412,13 +406,12 @@ class PairingFileLocale {
           'La creazione diretta richiede iOS 27 o successivo. Su iOS 17.4–26, importa il file .mobiledevicepairing qui sotto.',
       stepPreparing: 'Preparazione servizio di abbinamento locale…',
       stepWaitingForSettings:
-          'Apri Impostazioni → Privacy e sicurezza → Modalità sviluppatore → Abbina con RewindBox e scegli «RewindBox».',
+          '1. Apri l’app Impostazioni dalla schermata Home dell’iPhone.\n2. Tocca Privacy e sicurezza → Modalità sviluppatore.\n3. Tocca Abbina con RewindBox, quindi scegli «RewindBox».',
       stepPinReady: 'Inserisci questo codice a 6 cifre in Impostazioni iOS:',
       stepCompleting: 'Validazione e installazione privata…',
       createdAndInstalled:
           'File di abbinamento creato e installato automaticamente in RewindBox.',
       cancelled: 'Abbinamento annullato.',
-      openSettingsAction: 'Apri Impostazioni',
       cancelAction: 'Annulla',
       retryAction: 'Riprova',
       pinNotificationBody: 'Codice di abbinamento: %@',
@@ -470,13 +463,12 @@ class PairingFileLocale {
           '端末内での直接作成には iOS 27 以降が必要です。iOS 17.4〜26 では下の .mobiledevicepairing 読み込みをご利用ください。',
       stepPreparing: 'ローカルペアリングサービスを準備中…',
       stepWaitingForSettings:
-          '設定 → プライバシーとセキュリティ → デベロッパモード → RewindBox とペアリングを開き、「RewindBox」を選択してください。',
+          '1. iPhone のホーム画面から「設定」アプリを開きます。\n2. 「プライバシーとセキュリティ」→「デベロッパモード」をタップします。\n3. 「RewindBox とペアリング」をタップし、「RewindBox」を選択します。',
       stepPinReady: 'iOS の「設定」にこの 6 桁のコードを入力してください：',
       stepCompleting: 'ペアリングファイルを検証して非公開でインストール中…',
       createdAndInstalled:
           'ペアリングファイルを作成し、RewindBox に自動インストールしました。',
       cancelled: 'ペアリングをキャンセルしました。',
-      openSettingsAction: '設定を開く',
       cancelAction: 'キャンセル',
       retryAction: '再試行',
       pinNotificationBody: 'ペアリングコード: %@',
@@ -528,13 +520,12 @@ class PairingFileLocale {
           '기기 내 직접 생성은 iOS 27 이상이 필요합니다. iOS 17.4–26에서는 아래에서 .mobiledevicepairing 파일을 가져오세요.',
       stepPreparing: '로컬 페어링 서비스 준비 중…',
       stepWaitingForSettings:
-          '설정 → 개인정보 보호 및 보안 → 개발자 모드 → RewindBox와 페어링에서 “RewindBox”를 선택하세요.',
+          '1. iPhone 홈 화면에서 설정 앱을 엽니다.\n2. 개인정보 보호 및 보안 → 개발자 모드를 탭합니다.\n3. RewindBox와 페어링을 탭한 다음 “RewindBox”를 선택합니다.',
       stepPinReady: 'iOS 설정에 이 6자리 코드를 입력하세요:',
       stepCompleting: '검증 및 비공개 설치 중…',
       createdAndInstalled:
           '페어링 파일이 생성되어 RewindBox에 자동 설치되었습니다.',
       cancelled: '페어링이 취소되었습니다.',
-      openSettingsAction: '설정 열기',
       cancelAction: '취소',
       retryAction: '다시 시도',
       pinNotificationBody: '페어링 코드: %@',
@@ -588,13 +579,12 @@ class PairingFileLocale {
           'A criação direta requer iOS 27 ou posterior. No iOS 17.4–26, importe seu arquivo .mobiledevicepairing abaixo.',
       stepPreparing: 'Preparando serviço de emparelhamento local…',
       stepWaitingForSettings:
-          'Abra Ajustes → Privacidade e Segurança → Modo de Desenvolvedor → Emparelhar com RewindBox e escolha «RewindBox».',
+          '1. Abra o app Ajustes na Tela de Início do iPhone.\n2. Toque em Privacidade e Segurança → Modo de Desenvolvedor.\n3. Toque em Emparelhar com RewindBox e escolha «RewindBox».',
       stepPinReady: 'Digite este código de 6 dígitos nos Ajustes do iOS:',
       stepCompleting: 'Validando e instalando em privado…',
       createdAndInstalled:
           'Arquivo de emparelhamento criado e instalado automaticamente no RewindBox.',
       cancelled: 'Emparelhamento cancelado.',
-      openSettingsAction: 'Abrir Ajustes',
       cancelAction: 'Cancelar',
       retryAction: 'Tentar novamente',
       pinNotificationBody: 'Código de emparelhamento: %@',
@@ -647,13 +637,12 @@ class PairingFileLocale {
           'Создание на устройстве требует iOS 27 или новее. На iOS 17.4–26 импортируйте файл .mobiledevicepairing ниже.',
       stepPreparing: 'Подготовка локальной службы сопряжения…',
       stepWaitingForSettings:
-          'Откройте Настройки → Конфиденциальность и безопасность → Режим разработчика → Сопряжение с RewindBox и выберите «RewindBox».',
+          '1. Откройте приложение «Настройки» на экране «Домой» iPhone.\n2. Нажмите «Конфиденциальность и безопасность» → «Режим разработчика».\n3. Нажмите «Сопряжение с RewindBox» и выберите «RewindBox».',
       stepPinReady: 'Введите этот 6-значный код в Настройках iOS:',
       stepCompleting: 'Проверка и приватная установка…',
       createdAndInstalled:
           'Файл сопряжения создан и автоматически установлен в RewindBox.',
       cancelled: 'Сопряжение отменено.',
-      openSettingsAction: 'Открыть Настройки',
       cancelAction: 'Отмена',
       retryAction: 'Повторить',
       pinNotificationBody: 'Код сопряжения: %@',
@@ -702,12 +691,11 @@ class PairingFileLocale {
           '设备端直接创建需要 iOS 27 或更高版本。在 iOS 17.4–26 上请在下方导入 .mobiledevicepairing 文件。',
       stepPreparing: '正在准备本地配对服务…',
       stepWaitingForSettings:
-          '打开“设置 → 隐私与安全性 → 开发者模式 → 与 RewindBox 配对”，然后选择“RewindBox”。',
+          '1. 从 iPhone 主屏幕打开“设置”应用。\n2. 轻点“隐私与安全性” → “开发者模式”。\n3. 轻点“与 RewindBox 配对”，然后选择“RewindBox”。',
       stepPinReady: '请在 iOS 设置中输入此 6 位代码：',
       stepCompleting: '正在验证并私密安装…',
       createdAndInstalled: '配对文件已创建并自动安装到 RewindBox。',
       cancelled: '已取消配对。',
-      openSettingsAction: '打开设置',
       cancelAction: '取消',
       retryAction: '重试',
       pinNotificationBody: '配对码：%@',
@@ -756,12 +744,11 @@ class PairingFileLocale {
           '裝置端直接建立需要 iOS 27 或以上版本。在 iOS 17.4–26 上請在下方匯入 .mobiledevicepairing 檔案。',
       stepPreparing: '正在準備本機配對服務…',
       stepWaitingForSettings:
-          '打開「設定 → 隱私權與安全性 → 開發者模式 → 與 RewindBox 配對」，然後選擇「RewindBox」。',
+          '1. 從 iPhone 主畫面打開「設定」App。\n2. 點一下「隱私權與安全性」→「開發者模式」。\n3. 點一下「與 RewindBox 配對」，然後選擇「RewindBox」。',
       stepPinReady: '請在 iOS 設定中輸入此 6 位代碼：',
       stepCompleting: '正在驗證並私密安裝…',
       createdAndInstalled: '配對檔案已建立並自動安裝到 RewindBox。',
       cancelled: '已取消配對。',
-      openSettingsAction: '打開設定',
       cancelAction: '取消',
       retryAction: '重試',
       pinNotificationBody: '配對碼：%@',
