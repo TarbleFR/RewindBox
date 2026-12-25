@@ -16,6 +16,7 @@ import 'libretro_internal_service.dart';
 import 'local_dev_vpn_route_service.dart';
 import 'logger_service.dart';
 import 'pairing_file_service.dart';
+import 'launch_prerequisites.dart';
 import 'retro_achievements_identity.dart';
 import 'retro_achievements_session_service.dart';
 import 'retroachievements_hash_service.dart';
@@ -222,6 +223,7 @@ class DesmumeMetalLaunchOutcome {
     required this.jitActive,
     required this.resolutionScale,
     required this.coreVersion,
+    this.jitPairingExpired = false,
   }) : success = true,
        errorCode = null,
        errorMessage = null,
@@ -234,12 +236,14 @@ class DesmumeMetalLaunchOutcome {
   }) : success = false,
        jitActive = false,
        resolutionScale = 1,
-       coreVersion = '';
+       coreVersion = '',
+       jitPairingExpired = false;
 
   final bool success;
   final bool jitActive;
   final int resolutionScale;
   final String coreVersion;
+  final bool jitPairingExpired;
   final String? errorCode;
   final String? errorMessage;
   final String? technicalDetails;
@@ -416,19 +420,21 @@ abstract final class DesmumeMetalInternalService {
     }
   }
 
-  static Future<bool> _tryPrepareJit(DesmumeMetalSettings settings) async {
-    if (!Platform.isIOS) return false;
+  static Future<({bool ok, bool pairingExpired})> _tryPrepareJit(DesmumeMetalSettings settings) async {
+    if (!Platform.isIOS) return (ok: false, pairingExpired: false);
     // Only request JIT when Auto (0) or JIT (1) is selected.
-    if (settings.cpuMode == 2 || settings.cpuMode == 3) return false;
+    if (settings.cpuMode == 2 || settings.cpuMode == 3) {
+      return (ok: false, pairingExpired: false);
+    }
     try {
       await LocalDevVpnRouteService.ensureReachable();
     } catch (e) {
       _log.i('[DesmumeMetal] LocalDevVPN unavailable ($e); launching in Cached Interpreter + Metal 4 mode.');
-      return false;
+      return (ok: false, pairingExpired: false);
     }
     if (!await PairingFileService.hasStoredPairingFile()) {
       _log.i('[DesmumeMetal] No stored pairing file; launching in Cached Interpreter + Metal 4 mode.');
-      return false;
+      return (ok: false, pairingExpired: false);
     }
     try {
       final pairing = await PairingFileService.storedFile();
@@ -437,6 +443,7 @@ abstract final class DesmumeMetalInternalService {
         bytes: _jitArenaBytes,
       );
       final ok = facts['success'] == true;
+      final detail = '${facts['code'] ?? ''} ${facts['failure'] ?? ''} ${facts['message'] ?? ''}';
       _log.i(
         '[DesmumeMetal] AArch64 64 MiB JIT prepare: success=$ok mode=${facts['mode']} '
         'code=${facts['code'] ?? ''} helper=${facts['helperConnected']} '
@@ -446,10 +453,17 @@ abstract final class DesmumeMetalInternalService {
         'released=${facts['debuggerReleased']} capacity=${facts['capacity']} '
         'ms=${facts['elapsedMs']} ${facts['failure'] ?? ''} ${facts['message'] ?? ''}',
       );
-      return ok;
+      final expired =
+          !ok &&
+          LaunchPrerequisites.classifyPostRouteFailure(detail) ==
+              LaunchPrerequisite.pairingFileExpired;
+      return (ok: ok, pairingExpired: expired);
     } catch (e) {
       _log.w('[DesmumeMetal] JIT prepare exception ($e); continuing in Cached Interpreter mode.');
-      return false;
+      final expired =
+          LaunchPrerequisites.classifyPostRouteFailure('$e') ==
+              LaunchPrerequisite.pairingFileExpired;
+      return (ok: false, pairingExpired: expired);
     }
   }
 
@@ -544,7 +558,8 @@ abstract final class DesmumeMetalInternalService {
       }
     }
 
-    final jitPrepared = await _tryPrepareJit(settings);
+    final jitResult = await _tryPrepareJit(settings);
+    final jitPrepared = jitResult.ok;
 
     final graphicsPayload = <String, Object?>{
       ...settings.toJson(),
@@ -613,6 +628,7 @@ abstract final class DesmumeMetalInternalService {
           jitActive: jitActive,
           resolutionScale: settings.resolutionScale,
           coreVersion: ver,
+          jitPairingExpired: jitResult.pairingExpired,
         );
       }
 

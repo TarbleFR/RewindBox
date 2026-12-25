@@ -1,0 +1,139 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:neostation/l10n/pairing_file_locale.dart';
+import 'package:neostation/screens/settings_screen/pairing_file_screen.dart';
+
+const _channel = MethodChannel('neostation/stikjit');
+const _events = EventChannel('neostation/stikjit/pairing_events');
+const _paths = MethodChannel('plugins.flutter.io/path_provider');
+const _gamepads = MethodChannel('xyz.luan/gamepads');
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+  setUp(() {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    messenger.setMockMethodCallHandler(_gamepads, (_) async => <dynamic>[]);
+  });
+
+  tearDown(() {
+    debugDefaultTargetPlatformOverride = null;
+    messenger.setMockMethodCallHandler(_gamepads, null);
+    messenger.setMockMethodCallHandler(_channel, null);
+    messenger.setMockMethodCallHandler(_paths, null);
+    messenger.setMockStreamHandler(_events, null);
+  });
+
+  Future<void> pumpScreen(WidgetTester tester, {Locale locale = const Locale('fr')}) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: locale,
+        home: const PairingFileScreen(),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+
+  testWidgets('iOS 27+: shows on-device pairing, live PIN, no export controls', (
+    tester,
+  ) async {
+    MockStreamHandlerEventSink? eventSink;
+    messenger.setMockMethodCallHandler(_paths, (_) async => '/nonexistent-test-dir');
+    messenger.setMockMethodCallHandler(_channel, (call) async {
+      switch (call.method) {
+        case 'getOnDevicePairingCapabilities':
+          return <String, Object>{
+            'supported': true,
+            'iosMajorVersion': 27,
+            'iosVersion': '27.1.0',
+            'ffiBundled': true,
+            'active': false,
+          };
+        case 'startOnDevicePairing':
+          return <String, Object>{'started': true};
+        case 'cancelOnDevicePairing':
+          return <String, Object>{'cancelled': true};
+        case 'openSystemSettings':
+          return true;
+        default:
+          return null;
+      }
+    });
+    messenger.setMockStreamHandler(
+      _events,
+      MockStreamHandler.inline(
+        onListen: (_, sink) {
+          eventSink = sink;
+        },
+        onCancel: (_) {
+          eventSink = null;
+        },
+      ),
+    );
+
+    await pumpScreen(tester);
+
+    expect(find.text('Créer sur cet iPhone'), findsWidgets);
+    expect(find.textContaining('export', findRichText: true), findsOneWidget);
+    expect(find.byIcon(Icons.share), findsNothing);
+    expect(find.byIcon(Icons.ios_share), findsNothing);
+
+    await tester.tap(find.widgetWithText(FilledButton, 'Créer sur cet iPhone'));
+    await tester.pump();
+    eventSink?.success(<String, Object>{'phase': 'pinReady', 'pin': '482913'});
+    await tester.pump();
+
+    expect(find.text('482913'), findsOneWidget);
+    expect(find.text('Ouvrir Réglages'), findsOneWidget);
+    expect(find.text('Annuler'), findsOneWidget);
+
+    eventSink?.success(<String, Object>{'phase': 'completed', 'installed': true});
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(find.text('Installé et valide pour RewindBox'), findsOneWidget);
+  });
+
+  testWidgets('iOS 26: falls back to manual import with iOS 27 note', (
+    tester,
+  ) async {
+    messenger.setMockMethodCallHandler(_paths, (_) async => '/nonexistent-test-dir');
+    messenger.setMockMethodCallHandler(_channel, (call) async {
+      if (call.method == 'getOnDevicePairingCapabilities') {
+        return <String, Object>{
+          'supported': false,
+          'iosMajorVersion': 26,
+          'iosVersion': '26.2.0',
+          'ffiBundled': true,
+          'active': false,
+        };
+      }
+      return null;
+    });
+    messenger.setMockStreamHandler(
+      _events,
+      MockStreamHandler.inline(onListen: (_, _) {}, onCancel: (_) {}),
+    );
+
+    await pumpScreen(tester, locale: const Locale('en'));
+
+    expect(
+      find.textContaining('requires iOS 27 or later'),
+      findsOneWidget,
+    );
+    expect(
+      find.widgetWithText(OutlinedButton, 'Import .mobiledevicepairing'),
+      findsOneWidget,
+    );
+    expect(find.text('Create on this iPhone'), findsNothing);
+    expect(
+      PairingFileLocale.title,
+      'title',
+    );
+  });
+}

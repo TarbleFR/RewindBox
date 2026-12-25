@@ -21,6 +21,7 @@ import 'libretro_internal_service.dart';
 import 'local_dev_vpn_route_service.dart';
 import 'logger_service.dart';
 import 'pairing_file_service.dart';
+import 'launch_prerequisites.dart';
 
 /// Selected Nintendo 3DS emulation engine during Metal-native validation coexistence.
 enum N3dsEngineBackend {
@@ -111,6 +112,7 @@ class AzaharMetalLaunchOutcome {
     required this.coreVersion,
     this.cpuMode = '',
     this.shaderJitActive = false,
+    this.jitPairingExpired = false,
   }) : success = true,
        errorCode = null,
        errorMessage = null,
@@ -125,7 +127,8 @@ class AzaharMetalLaunchOutcome {
        resolutionScale = 1,
        coreVersion = '',
        cpuMode = '',
-       shaderJitActive = false;
+       shaderJitActive = false,
+       jitPairingExpired = false;
 
   final bool success;
   final bool jitActive;
@@ -133,6 +136,7 @@ class AzaharMetalLaunchOutcome {
   final String coreVersion;
   final String cpuMode;
   final bool shaderJitActive;
+  final bool jitPairingExpired;
   final String? errorCode;
   final String? errorMessage;
   final String? technicalDetails;
@@ -727,17 +731,17 @@ abstract final class AzaharMetalInternalService {
     return _languageCodeFromName(Libretro3dsLanguage.forAppLocale(locale));
   }
 
-  static Future<bool> _tryPrepareJit() async {
-    if (!Platform.isIOS) return false;
+  static Future<({bool ok, bool pairingExpired})> _tryPrepareJit() async {
+    if (!Platform.isIOS) return (ok: false, pairingExpired: false);
     try {
       await LocalDevVpnRouteService.ensureReachable();
     } catch (e) {
       _log.i('[AzaharMetal] LocalDevVPN unavailable ($e); launching in FastInterp + GPU Metal mode.');
-      return false;
+      return (ok: false, pairingExpired: false);
     }
     if (!await PairingFileService.hasStoredPairingFile()) {
       _log.i('[AzaharMetal] No stored pairing file; launching in FastInterp + GPU Metal mode.');
-      return false;
+      return (ok: false, pairingExpired: false);
     }
     try {
       final pairing = await PairingFileService.storedFile();
@@ -746,14 +750,22 @@ abstract final class AzaharMetalInternalService {
         bytes: _jitArenaBytes,
       );
       final ok = facts['success'] == true;
+      final detail = '${facts['code'] ?? ''} ${facts['message'] ?? ''} ${facts['failure'] ?? ''}';
       _log.i(
         '[AzaharMetal] JIT prepare: success=$ok mode=${facts['mode']} '
         'code=${facts['code'] ?? ''} capacity=${facts['capacity']}',
       );
-      return ok;
+      final expired =
+          !ok &&
+          LaunchPrerequisites.classifyPostRouteFailure(detail) ==
+              LaunchPrerequisite.pairingFileExpired;
+      return (ok: ok, pairingExpired: expired);
     } catch (e) {
       _log.w('[AzaharMetal] JIT prepare exception ($e); continuing in FastInterp mode.');
-      return false;
+      final expired =
+          LaunchPrerequisites.classifyPostRouteFailure('$e') ==
+              LaunchPrerequisite.pairingFileExpired;
+      return (ok: false, pairingExpired: expired);
     }
   }
 
@@ -800,9 +812,10 @@ abstract final class AzaharMetalInternalService {
     );
     final hasNandConfig = await nandConfigFile.exists();
 
-    final jitPrepared = (settings.useCpuJit || settings.useShaderJit)
+    final jitResult = (settings.useCpuJit || settings.useShaderJit)
         ? await _tryPrepareJit()
-        : false;
+        : (ok: false, pairingExpired: false);
+    final jitPrepared = jitResult.ok;
     try {
       final res = await AzaharMetalInternalBridge.launch(<String, Object?>{
         'romPath': p.normalize(romPath),
@@ -862,6 +875,7 @@ abstract final class AzaharMetalInternalService {
           coreVersion: ver,
           cpuMode: cpuMode,
           shaderJitActive: shaderJitActive,
+          jitPairingExpired: jitResult.pairingExpired,
         );
       }
 

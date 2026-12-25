@@ -146,6 +146,7 @@ void main() {
     const keys = <String>[
       'localDevVpn',
       'pairingFile',
+      'pairingFileExpired',
       'developmentSignature',
       'iosVersion',
       'jitBusy',
@@ -343,6 +344,79 @@ void main() {
       // The codes that had no separate file list keep theirs.
       const required = LibretroLaunchOutcome(success: false, errorCode: 'LIBRETRO_BIOS_MISSING', technicalDetails: 'scph5501.bin');
       expect(required.messageFiles, 'scph5501.bin');
+    });
+  });
+
+  group('expired pairing file detection', () {
+    test('classifies explicit rejection/format/auth markers before generic localdevvpn', () {
+      for (final msg in <String>[
+        'PAIRING_FORMAT_INVALID: missing remote pairing keys',
+        'RemotePairing pair_verify failed over LocalDevVPN',
+        'InvalidHostID returned by device',
+        'Authentication failed during handshake',
+        'Passcode changed, pairing rejected',
+        'tls_psk negotiation failed',
+      ]) {
+        expect(
+          LaunchPrerequisites.classifyText(msg),
+          LaunchPrerequisite.pairingFileExpired,
+          reason: msg,
+        );
+      }
+    });
+
+    test('keeps pre-route LocalDevVPN failures mapped to localDevVpn', () {
+      expect(
+        LaunchPrerequisites.classifyText(
+          'LocalDevVPN did not expose RemotePairing at 10.7.0.1:49152',
+        ),
+        LaunchPrerequisite.localDevVpn,
+      );
+      expect(
+        LaunchPrerequisites.classify(
+          PlatformException(code: 'localdevvpn_route_unavailable'),
+        ),
+        LaunchPrerequisite.localDevVpn,
+      );
+    });
+
+    test('classifyPostRouteFailure flags post-route attach/timeout failures as pairingFileExpired', () {
+      for (final msg in <String>[
+        'JIT_PREPARATION_TIMEOUT',
+        'preparationFailed: broken pipe',
+        'Connection reset by peer during RemotePairing',
+        'StikJIT detached without JIT',
+        'RPCS3 JIT attachment failed: unexpected EOF',
+      ]) {
+        expect(
+          LaunchPrerequisites.classifyPostRouteFailure(msg),
+          LaunchPrerequisite.pairingFileExpired,
+          reason: msg,
+        );
+      }
+      expect(
+        LaunchPrerequisites.classifyPostRouteFailure(
+          'App was signed without get-task-allow entitlement',
+        ),
+        LaunchPrerequisite.developmentSignature,
+      );
+      expect(
+        LaunchPrerequisites.classifyPostRouteFailure('JIT requires iOS 17.4 or later'),
+        LaunchPrerequisite.iosVersion,
+      );
+    });
+
+    test('pairingFileExpired has a dedicated translation in all 12 languages', () {
+      final seen = <String>{};
+      for (final lang in LaunchPrerequisiteLocale.values.keys) {
+        final text = LaunchPrerequisiteLocale.textFor(
+          lang,
+          LaunchPrerequisite.pairingFileExpired.key,
+        );
+        expect(text, isNotEmpty, reason: lang);
+        expect(text, isNot(LaunchPrerequisite.pairingFileExpired.key), reason: lang);
+        expect(seen.add(text), isTrue, reason: lang);
+      }
     });
   });
 }

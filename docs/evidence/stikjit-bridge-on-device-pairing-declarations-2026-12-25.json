@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "review_date": "2026-12-25",
+  "scope": "RewindBox iOS 27+ on-device Remote Pairing inside stikjit_bridge: links Apple BackgroundTasks, UserNotifications, and AVFAudio system frameworks plus conditionally vendored RewindBoxPairingFFI.xcframework built from original GPL-3.0-only crate native/rewindbox-pairing-ffi (using MIT jkcoxson/idevice at 7bd551c16c6dd2e058740d85a2d9399a51a776e9, MIT tokio, MIT/Apache-2.0 socket2). No StikPair/StikDebug code copied; StikJIT.xcframework 1.9.0, pubspec.yaml, and pubspec.lock are unchanged.",
+  "baseline_inventory": "docs/evidence/package-sources-license-audit-2026-10-21.json",
+  "baseline_inventory_sha256": "348c5c7840a9262e095519b46aca8d632341ba82483c386a96653108f4a8b72c",
+  "pubspec_lock_sha256": "6ceb0c3787c1c35c844950338e99e408ff548dbc4aacfff0270c5b1ddd285a8e",
+  "declarations": {
+    "packages/stikjit_bridge/ios/stikjit_bridge.podspec": {
+      "before": "e5e8332e0bc011056b7e10111d6ad5fe632877876ce0bdcd2af78fc858bca55f",
+      "after": "c5c34d10c29b682f30b6ad13ede9ab07a6ca4d39fca4e7ed35b691e643b333ef"
+    }
+  },
+  "dependency_changes": {
+    "external_packages_added": [],
+    "external_packages_removed": [],
+    "system_frameworks_added": {
+      "packages/stikjit_bridge/ios/stikjit_bridge.podspec": [
+        "BackgroundTasks",
+        "UserNotifications",
+        "AVFAudio"
+      ]
+    },
+    "native_source_crates_added": {
+      "native/rewindbox-pairing-ffi": {
+        "idevice": "7bd551c16c6dd2e058740d85a2d9399a51a776e9 (MIT)"
+      }
+    }
+  },
+  "host_license": "GPL-3.0 declaration unchanged; no external hosted Dart packages added.",
+  "complete_corresponding_source_attested": false
+}

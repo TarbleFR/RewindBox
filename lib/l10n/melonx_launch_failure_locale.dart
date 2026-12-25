@@ -14,8 +14,7 @@ abstract final class MelonxLaunchFailureLocale {
           "The game could not be decrypted with the installed personal keys. Check that the keys match this game and revision.",
       "firmwareMissing":
           "No readable Switch firmware was recognized. Import your own compatible firmware, then try again.",
-      "jitUnavailable":
-          "JIT could not be authorized for RewindBox. Check the selected JIT method and LocalDevVPN if used, then try again.",
+      'jitUnavailable': "JIT could not be authorized for RewindBox. Check that LocalDevVPN is connected and that your Pairing File is valid and not expired (Settings → Tools → Pairing File), then try again.",
       "invalidContent":
           "The local game content could not be validated. See the technical details; your imported files have been preserved.",
       "quarantined":
@@ -36,8 +35,7 @@ abstract final class MelonxLaunchFailureLocale {
           "Le jeu ne peut pas être déchiffré avec les clés personnelles installées. Vérifiez leur compatibilité avec ce jeu et sa révision.",
       "firmwareMissing":
           "Aucun firmware Switch lisible n’a été reconnu. Importez votre propre firmware compatible, puis réessayez.",
-      "jitUnavailable":
-          "Le JIT n’a pas pu être autorisé pour RewindBox. Vérifiez la méthode JIT choisie et LocalDevVPN si vous l’utilisez, puis réessayez.",
+      'jitUnavailable': "Le JIT n’a pas pu être autorisé pour RewindBox. Vérifiez que LocalDevVPN est connecté et que votre Pairing File est valide et non expiré (Paramètres → Outils → Pairing File), puis réessayez.",
       "invalidContent":
           "Le contenu du jeu local n’a pas pu être validé. Consultez les détails techniques ; vos fichiers importés sont conservés.",
       "quarantined":
@@ -58,8 +56,7 @@ abstract final class MelonxLaunchFailureLocale {
           "No se pudo descifrar el juego con las claves personales instaladas. Comprueba que correspondan a este juego y revisión.",
       "firmwareMissing":
           "No se reconoció un firmware de Switch legible. Importa tu propio firmware compatible y vuelve a intentarlo.",
-      "jitUnavailable":
-          "No se pudo autorizar JIT para RewindBox. Comprueba el método JIT elegido y LocalDevVPN si lo usas.",
+      'jitUnavailable': "No se pudo autorizar JIT para RewindBox. Comprueba que LocalDevVPN esté conectado y que tu archivo de emparejamiento sea válido y no haya caducado (Ajustes → Herramientas → Archivo de emparejamiento), e inténtalo de nuevo.",
       "invalidContent":
           "No se pudo validar el contenido local del juego. Consulta los detalles técnicos; se han conservado tus archivos importados.",
       "quarantined":
@@ -80,8 +77,7 @@ abstract final class MelonxLaunchFailureLocale {
           "Das Spiel konnte mit den installierten persönlichen Schlüsseln nicht entschlüsselt werden. Prüfe ihre Kompatibilität mit Spiel und Version.",
       "firmwareMissing":
           "Keine lesbare Switch-Firmware erkannt. Importiere deine eigene kompatible Firmware und versuche es erneut.",
-      "jitUnavailable":
-          "JIT konnte für RewindBox nicht autorisiert werden. Prüfe die gewählte JIT-Methode und gegebenenfalls LocalDevVPN.",
+      'jitUnavailable': "JIT konnte für RewindBox nicht autorisiert werden. Prüfe, ob LocalDevVPN verbunden ist und deine Pairing-Datei gültig und nicht abgelaufen ist (Einstellungen → Werkzeuge → Pairing-Datei), und versuche es erneut.",
       "invalidContent":
           "Der lokale Spielinhalt konnte nicht geprüft werden. Siehe technische Details; deine importierten Dateien bleiben erhalten.",
       "quarantined":
@@ -102,8 +98,7 @@ abstract final class MelonxLaunchFailureLocale {
           "Il gioco non può essere decifrato con le chiavi personali installate. Verifica che corrispondano al gioco e alla revisione.",
       "firmwareMissing":
           "Nessun firmware Switch leggibile riconosciuto. Importa il tuo firmware compatibile e riprova.",
-      "jitUnavailable":
-          "Impossibile autorizzare JIT per RewindBox. Controlla il metodo JIT scelto e LocalDevVPN, se utilizzato.",
+      'jitUnavailable': "Impossibile autorizzare JIT per RewindBox. Controlla che LocalDevVPN sia connesso e che il file di abbinamento sia valido e non scaduto (Impostazioni → Strumenti → File di abbinamento), poi riprova.",
       "invalidContent":
           "Impossibile verificare il contenuto locale del gioco. Consulta i dettagli tecnici; i file importati sono stati conservati.",
       "quarantined":
@@ -124,8 +119,7 @@ abstract final class MelonxLaunchFailureLocale {
           "Não foi possível decifrar o jogo com as chaves pessoais instaladas. Verifique a compatibilidade com o jogo e a revisão.",
       "firmwareMissing":
           "Não foi reconhecido firmware Switch legível. Importe o seu próprio firmware compatível e tente novamente.",
-      "jitUnavailable":
-          "Não foi possível autorizar JIT para RewindBox. Verifique o método JIT escolhido e o LocalDevVPN, se utilizado.",
+      'jitUnavailable': "Não foi possível autorizar JIT para RewindBox. Verifique se o LocalDevVPN está ligado e se o arquivo de emparelhamento é válido e não expirou (Configurações → Ferramentas → Arquivo de emparelhamento), e tente novamente.",
       "invalidContent":
           "Não foi possível validar o conteúdo local do jogo. Consulte os detalhes técnicos; os ficheiros importados foram preservados.",
       "quarantined":
@@ -146,8 +140,7 @@ abstract final class MelonxLaunchFailureLocale {
           "Не удалось расшифровать игру установленными личными ключами. Проверьте их совместимость с игрой и версией.",
       "firmwareMissing":
           "Не найдена читаемая прошивка Switch. Импортируйте свою совместимую прошивку и повторите попытку.",
-      "jitUnavailable":
-          "Не удалось разрешить JIT для RewindBox. Проверьте выбранный метод JIT и LocalDevVPN, если он используется.",
+      'jitUnavailable': "Не удалось разрешить JIT для RewindBox. Проверьте, что LocalDevVPN подключён, а файл сопряжения действителен и не истёк (Настройки → Инструменты → Файл сопряжения), и повторите попытку.",
       "invalidContent":
           "Не удалось проверить локальные файлы игры. См. технические подробности; импортированные файлы сохранены.",
       "quarantined":
@@ -168,8 +161,7 @@ abstract final class MelonxLaunchFailureLocale {
           "Game tidak dapat didekripsi dengan kunci pribadi yang terpasang. Periksa kecocokannya dengan game dan revisi ini.",
       "firmwareMissing":
           "Firmware Switch yang dapat dibaca tidak ditemukan. Impor firmware kompatibel milik Anda, lalu coba lagi.",
-      "jitUnavailable":
-          "JIT tidak dapat diizinkan untuk RewindBox. Periksa metode JIT yang dipilih dan LocalDevVPN jika digunakan.",
+      'jitUnavailable': "JIT tidak dapat diizinkan untuk RewindBox. Pastikan LocalDevVPN terhubung dan File Pairing valid serta belum kedaluwarsa (Pengaturan → Alat → File Pairing), lalu coba lagi.",
       "invalidContent":
           "Konten game lokal tidak dapat divalidasi. Lihat detail teknis; file impor Anda tetap disimpan.",
       "quarantined":
@@ -188,8 +180,7 @@ abstract final class MelonxLaunchFailureLocale {
       "ncaDecryption": "インストール済みの個人のキーではゲームを復号できません。ゲームとリビジョンに対応しているか確認してください。",
       "firmwareMissing":
           "読み取り可能なSwitchファームウェアが認識されませんでした。ご自身の互換ファームウェアをインポートしてください。",
-      "jitUnavailable":
-          "RewindBoxのJITを許可できませんでした。選択したJIT方式と、使用している場合はLocalDevVPNを確認してください。",
+      'jitUnavailable': "RewindBox の JIT を許可できませんでした。LocalDevVPN が接続されていることと、ペアリングファイルが有効で期限切れでないこと（設定 → ツール → ペアリングファイル）を確認して、もう一度お試しください。",
       "invalidContent":
           "ローカルのゲーム内容を検証できませんでした。技術情報を確認してください。インポート済みファイルは保持されています。",
       "quarantined":
@@ -206,8 +197,7 @@ abstract final class MelonxLaunchFailureLocale {
           "이 게임 또는 버전에 필요한 키가 없습니다. 개인 내보내기 파일을 확인하세요. 기술 정보에 누락된 항목이 표시됩니다.",
       "ncaDecryption": "설치된 개인 키로 게임을 복호화할 수 없습니다. 게임 및 버전과 호환되는지 확인하세요.",
       "firmwareMissing": "읽을 수 있는 Switch 펌웨어가 인식되지 않았습니다. 본인의 호환 펌웨어를 가져오세요.",
-      "jitUnavailable":
-          "RewindBox의 JIT를 승인할 수 없습니다. 선택한 JIT 방식과 사용 중인 경우 LocalDevVPN을 확인하세요.",
+      'jitUnavailable': "RewindBox의 JIT를 승인할 수 없습니다. LocalDevVPN이 연결되어 있고 페어링 파일이 유효하며 만료되지 않았는지(설정 → 도구 → 페어링 파일) 확인한 뒤 다시 시도하세요.",
       "invalidContent": "로컬 게임 콘텐츠를 검증할 수 없습니다. 기술 정보를 확인하세요. 가져온 파일은 보존됩니다.",
       "quarantined":
           "RSwitch의 안전한 종료를 확인하지 못했습니다. RewindBox를 닫고 다시 여세요. 네이티브 리소스는 계속 보호됩니다.",
@@ -222,7 +212,7 @@ abstract final class MelonxLaunchFailureLocale {
       "missingKey": "缺少此游戏或版本所需的密钥。请检查个人导出文件；技术详情会指出缺少的条目。",
       "ncaDecryption": "无法使用已安装的个人密钥解密游戏。请检查其是否与游戏及版本匹配。",
       "firmwareMissing": "未识别到可读取的 Switch 固件。请导入您自己的兼容固件后重试。",
-      "jitUnavailable": "无法为 RewindBox 授权 JIT。请检查所选 JIT 方式及使用中的 LocalDevVPN。",
+      'jitUnavailable': "无法为 RewindBox 授权 JIT。请确认 LocalDevVPN 已连接，且配对文件有效且未过期（设置 → 工具 → 配对文件），然后重试。",
       "invalidContent": "无法验证本地游戏内容。请查看技术详情；已导入的文件会保留。",
       "quarantined": "RSwitch 无法确认已安全停止。请关闭并重新打开 RewindBox；原生资源将继续受到保护。",
       "switch2EngineLoaded":
@@ -236,7 +226,7 @@ abstract final class MelonxLaunchFailureLocale {
       "missingKey": "缺少此遊戲或版本所需的金鑰。請檢查個人匯出檔案；技術詳情會指出缺少的項目。",
       "ncaDecryption": "無法使用已安裝的個人金鑰解密遊戲。請檢查其是否與遊戲及版本相符。",
       "firmwareMissing": "未辨識到可讀取的 Switch 韌體。請匯入您自己的相容韌體後重試。",
-      "jitUnavailable": "無法為 RewindBox 授權 JIT。請檢查所選 JIT 方式及使用中的 LocalDevVPN。",
+      'jitUnavailable': "無法為 RewindBox 授權 JIT。請確認 LocalDevVPN 已連線，且配對檔案有效且未過期（設定 → 工具 → 配對檔案），然後重試。",
       "invalidContent": "無法驗證本機遊戲內容。請查看技術詳情；已匯入的檔案會保留。",
       "quarantined": "RSwitch 無法確認已安全停止。請關閉並重新開啟 RewindBox；原生資源將繼續受到保護。",
       "switch2EngineLoaded":

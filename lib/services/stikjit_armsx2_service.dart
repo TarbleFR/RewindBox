@@ -148,7 +148,10 @@ class StikJitArmsx2Service {
       final dataPath = root.path;
 
       // TCP reachability is a proof only. It has no side effect on either VPN.
+      var routeVerified = false;
+      var jitPrepared = false;
       final route = await StikjitBridge.probeLocalDevVpnRoute();
+      routeVerified = true;
       await _appendDiagnostic(
         'STATE: ROUTE_READY\n'
         'Route: ${route.host}:${route.port}\n'
@@ -173,6 +176,7 @@ class StikJitArmsx2Service {
           jit['message']?.toString() ?? 'ARMSX2 JIT attachment failed.',
         );
       }
+      jitPrepared = true;
       await _appendDiagnostic(
         'STATE: JIT_ATTACHED\n'
         'PID: ${jit['pid']}\n'
@@ -211,9 +215,11 @@ class StikJitArmsx2Service {
     } catch (error, stackTrace) {
       await RetroAchievementsSessionService.shared.finishLaunch(raLaunch);
       _lastError = error.toString();
-      // LocalDevVPN off, pairing file refused, installation without JIT…:
+      // LocalDevVPN off, pairing file refused/expired, installation without JIT…:
       // the display names it; anything else keeps the technical text only.
-      _lastErrorKey = LaunchPrerequisites.classify(error)?.key;
+      _lastErrorKey = (routeVerified && !jitPrepared)
+          ? LaunchPrerequisites.classifyPostRouteFailure(error.toString())?.key
+          : LaunchPrerequisites.classify(error)?.key;
       _log.e(
         'Embedded ARMSX2 launch failed: $error',
         error: error,

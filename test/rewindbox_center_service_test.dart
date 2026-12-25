@@ -63,10 +63,11 @@ void main() {
     await writeFile(docsDir, 'Libretro/Saves/Beetle PSX HW/Crash.mcr', 'ps1-save');
     await writeFile(userDataDir, 'config.json', '{"theme":"default"}');
 
-    // Excluded sensitive/HD-texture files
+    // Excluded sensitive/HD-texture/private-pairing files
     await writeFile(docsDir, 'ARMSX2/inis/secrets.ini', 'SECRET=1');
     await writeFile(docsDir, 'Libretro/Saves/Azahar/Azahar/sysdata/aes_keys.txt', 'KEYS');
     await writeFile(docsDir, 'Libretro/Saves/Beetle PSX HW/Crash-texture-replacements/tex.png', 'PNG');
+    await writeFile(supportDir, 'StikJIT/pairing.mobiledevicepairing', 'PRIVATE_PAIRING_KEY');
 
     // Pre-existing legacy .rbbackup file that must be removed after creating .zip
     final legacyFile = File(p.join(cloudDir.path, RewindBoxCenterService.legacyBackupFileName));
@@ -101,6 +102,7 @@ void main() {
       expect(names.any((n) => n.contains('secrets.ini')), isFalse);
       expect(names.any((n) => n.contains('aes_keys.txt')), isFalse);
       expect(names.any((n) => n.contains('texture-replacements')), isFalse);
+      expect(names.any((n) => n.contains('pairing.mobiledevicepairing')), isFalse);
     } finally {
       input.closeSync();
     }

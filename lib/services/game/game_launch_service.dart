@@ -35,6 +35,7 @@ import '../s2arm_internal_service.dart';
 import '../pairing_file_service.dart';
 import '../switch2_export_content.dart';
 import '../../l10n/switch2_library_locale.dart';
+import '../../widgets/custom_notification.dart';
 import '../../widgets/s2arm_internal_playlist_actions.dart';
 // DOLPHIN_ISOLATION_BEGIN: launcher_import
 import '../dolphin_internal_v2_service.dart';
@@ -248,12 +249,20 @@ class GameLaunchService {
         // "JIT could not be authorized" covered a VPN that is off, a pairing
         // file that was not chosen, an iOS that is too old and an
         // installation that can never run JIT: each has its own sentence.
+        final diagnosticText =
+            '${report['nativeStatus'] ?? ''} ${report['diagnostic'] ?? ''}';
+        final isPostRouteJitHelper =
+            error == 'jitUnavailable' &&
+            report['stage']?.toString() == 'jitHelper' &&
+            !diagnosticText.toLowerCase().contains(
+              'localdevvpn_route_unavailable',
+            );
         final prerequisite = error == 'jitPairingCancelled'
             ? LaunchPrerequisite.pairingFile
             : error == 'jitUnavailable'
-            ? LaunchPrerequisites.classifyText(
-                '${report['nativeStatus'] ?? ''} ${report['diagnostic'] ?? ''}',
-              )
+            ? (isPostRouteJitHelper
+                  ? LaunchPrerequisites.classifyPostRouteFailure(diagnosticText)
+                  : LaunchPrerequisites.classifyText(diagnosticText))
             : null;
         final localized = report['requiresRestart'] == true
             ? MelonxLaunchFailureLocale.text(locale, 'quarantined')
@@ -367,9 +376,11 @@ class GameLaunchService {
           // LocalDevVPN off, no pairing file, an installation without JIT…:
           // the sentence that says what to do; the stage, the runtime
           // message and the log stay in the technical details.
-          final prerequisite = LaunchPrerequisites.classifyText(
-            '${report.failedStage ?? ''} ${report.errorCode ?? ''} ${report.message}',
-          );
+          final failureText =
+              '${report.failedStage ?? ''} ${report.errorCode ?? ''} ${report.message}';
+          final prerequisite = report.routeVerified
+              ? LaunchPrerequisites.classifyPostRouteFailure(failureText)
+              : LaunchPrerequisites.classifyText(failureText);
           return GameLaunchResult.failure(
             prerequisite != null
                 ? LaunchPrerequisiteLocale.text(context, prerequisite.key)
@@ -377,6 +388,16 @@ class GameLaunchService {
             'Dolphin stage: ${report.failedStage ?? "unknown"}\n'
             'Runtime message: ${report.message}\n'
             'Log: ${report.logPath}',
+          );
+        }
+        if (report.pairingFileSuspectedExpired && context.mounted) {
+          AppNotification.showNotification(
+            context,
+            LaunchPrerequisiteLocale.text(
+              context,
+              LaunchPrerequisite.pairingFileExpired.key,
+            ),
+            type: NotificationType.warning,
           );
         }
         GameSessionManager.registerGameLaunch(
@@ -409,8 +430,24 @@ class GameLaunchService {
         );
         if (!context.mounted) return GameLaunchResult.failure('', '');
         if (!outcome.success) {
+          const xeniaPrereqKeys = <String>{
+            'pairingFileExpired',
+            'localDevVpn',
+            'developmentSignature',
+            'iosVersion',
+            'pairingFile',
+            'jitHelper',
+          };
+          final prereqKey = xeniaPrereqKeys.contains(outcome.error)
+              ? outcome.error
+              : LaunchPrerequisites.classifyText(outcome.detail)?.key;
           return GameLaunchResult.failure(
-            XeniaLocale.forLocale(locale, XeniaLocale.launchErrorKey(outcome.error)),
+            prereqKey != null
+                ? LaunchPrerequisiteLocale.text(context, prereqKey)
+                : XeniaLocale.forLocale(
+                    locale,
+                    XeniaLocale.launchErrorKey(outcome.error),
+                  ),
             'XeniOS: ${outcome.error}\n${outcome.detail ?? ''}',
           );
         }
@@ -504,8 +541,16 @@ class GameLaunchService {
         }
         if (!context.mounted) return GameLaunchResult.failure('', '');
         if (!outcome.success) {
+          final prereq = outcome.error == 'jitUnavailable'
+              ? LaunchPrerequisites.classifyPostRouteFailure(outcome.detail)
+              : LaunchPrerequisites.classifyText(outcome.detail);
           return GameLaunchResult.failure(
-            s2armLaunchMessage(locale, outcome.error),
+            prereq != null
+                ? LaunchPrerequisiteLocale.textFor(
+                    LaunchPrerequisiteLocale.languageOf(locale),
+                    prereq.key,
+                  )
+                : s2armLaunchMessage(locale, outcome.error),
             'S2Arm: ${outcome.error}\n${outcome.detail ?? ''}',
           );
         }
@@ -629,6 +674,16 @@ class GameLaunchService {
               outcome.technicalDetails,
             );
           }
+          if (outcome.jitPairingExpired && context.mounted) {
+            AppNotification.showNotification(
+              context,
+              LaunchPrerequisiteLocale.text(
+                context,
+                LaunchPrerequisite.pairingFileExpired.key,
+              ),
+              type: NotificationType.warning,
+            );
+          }
           GameSessionManager.registerGameLaunch(
             system,
             game,
@@ -658,6 +713,16 @@ class GameLaunchService {
               outcome.technicalDetails,
             );
           }
+          if (outcome.jitPairingExpired && context.mounted) {
+            AppNotification.showNotification(
+              context,
+              LaunchPrerequisiteLocale.text(
+                context,
+                LaunchPrerequisite.pairingFileExpired.key,
+              ),
+              type: NotificationType.warning,
+            );
+          }
           GameSessionManager.registerGameLaunch(
             system,
             game,
@@ -685,6 +750,16 @@ class GameLaunchService {
             return GameLaunchResult.failure(
               outcome.errorMessage ?? 'Échec du démarrage DeSmuME Metal 4.',
               outcome.technicalDetails,
+            );
+          }
+          if (outcome.jitPairingExpired && context.mounted) {
+            AppNotification.showNotification(
+              context,
+              LaunchPrerequisiteLocale.text(
+                context,
+                LaunchPrerequisite.pairingFileExpired.key,
+              ),
+              type: NotificationType.warning,
             );
           }
           GameSessionManager.registerGameLaunch(
@@ -719,6 +794,16 @@ class GameLaunchService {
               return GameLaunchResult.failure(
                 LibretroLocale.launchError(locale, outcome.errorCode, outcome.messageFiles),
                 outcome.technicalDetails,
+              );
+            }
+            if (outcome.jitPairingExpired && context.mounted) {
+              AppNotification.showNotification(
+                context,
+                LaunchPrerequisiteLocale.text(
+                  context,
+                  LaunchPrerequisite.pairingFileExpired.key,
+                ),
+                type: NotificationType.warning,
               );
             }
             GameSessionManager.registerGameLaunch(

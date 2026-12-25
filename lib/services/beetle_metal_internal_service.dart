@@ -15,6 +15,7 @@ import 'libretro_internal_service.dart';
 import 'local_dev_vpn_route_service.dart';
 import 'logger_service.dart';
 import 'pairing_file_service.dart';
+import 'launch_prerequisites.dart';
 import 'retro_achievements_identity.dart';
 import 'retro_achievements_session_service.dart';
 import 'retroachievements_hash_service.dart';
@@ -488,6 +489,7 @@ class BeetleMetalLaunchOutcome {
     required this.jitActive,
     required this.resolutionScaleX100,
     required this.coreVersion,
+    this.jitPairingExpired = false,
   }) : success = true,
        errorCode = null,
        errorMessage = null,
@@ -500,12 +502,14 @@ class BeetleMetalLaunchOutcome {
   }) : success = false,
        jitActive = false,
        resolutionScaleX100 = 100,
-       coreVersion = '';
+       coreVersion = '',
+       jitPairingExpired = false;
 
   final bool success;
   final bool jitActive;
   final int resolutionScaleX100;
   final String coreVersion;
+  final bool jitPairingExpired;
   final String? errorCode;
   final String? errorMessage;
   final String? technicalDetails;
@@ -973,17 +977,17 @@ abstract final class BeetleMetalInternalService {
     return session;
   }
 
-  static Future<bool> _tryPrepareJit() async {
-    if (!Platform.isIOS) return false;
+  static Future<({bool ok, bool pairingExpired})> _tryPrepareJit() async {
+    if (!Platform.isIOS) return (ok: false, pairingExpired: false);
     try {
       await LocalDevVpnRouteService.ensureReachable();
     } catch (e) {
       _log.i('[BeetleMetal] LocalDevVPN unavailable ($e); launching in Interpreter + Metal 4 mode.');
-      return false;
+      return (ok: false, pairingExpired: false);
     }
     if (!await PairingFileService.hasStoredPairingFile()) {
       _log.i('[BeetleMetal] No stored pairing file; launching in Interpreter + Metal 4 mode.');
-      return false;
+      return (ok: false, pairingExpired: false);
     }
     try {
       final pairing = await PairingFileService.storedFile();
@@ -992,6 +996,7 @@ abstract final class BeetleMetalInternalService {
         bytes: _jitArenaBytes,
       );
       final ok = facts['success'] == true;
+      final detail = '${facts['code'] ?? ''} ${facts['failure'] ?? ''} ${facts['message'] ?? ''}';
       _log.i(
         '[BeetleMetal] Lightrec 16 MiB JIT prepare: success=$ok mode=${facts['mode']} '
         'code=${facts['code'] ?? ''} helper=${facts['helperConnected']} '
@@ -1001,10 +1006,17 @@ abstract final class BeetleMetalInternalService {
         'released=${facts['debuggerReleased']} capacity=${facts['capacity']} '
         'ms=${facts['elapsedMs']} ${facts['failure'] ?? ''} ${facts['message'] ?? ''}',
       );
-      return ok;
+      final expired =
+          !ok &&
+          LaunchPrerequisites.classifyPostRouteFailure(detail) ==
+              LaunchPrerequisite.pairingFileExpired;
+      return (ok: ok, pairingExpired: expired);
     } catch (e) {
       _log.w('[BeetleMetal] JIT prepare exception ($e); continuing in Interpreter mode.');
-      return false;
+      final expired =
+          LaunchPrerequisites.classifyPostRouteFailure('$e') ==
+              LaunchPrerequisite.pairingFileExpired;
+      return (ok: false, pairingExpired: expired);
     }
   }
 
@@ -1092,7 +1104,8 @@ abstract final class BeetleMetalInternalService {
       }
     }
 
-    final jitPrepared = await _tryPrepareJit();
+    final jitResult = await _tryPrepareJit();
+    final jitPrepared = jitResult.ok;
 
     // Write real BeetleMetalCore identity header to Diagnostics/PS1/Libretro/session.log
     try {
@@ -1149,6 +1162,7 @@ abstract final class BeetleMetalInternalService {
           jitActive: jitActive,
           resolutionScaleX100: scale,
           coreVersion: ver,
+          jitPairingExpired: jitResult.pairingExpired,
         );
       }
 

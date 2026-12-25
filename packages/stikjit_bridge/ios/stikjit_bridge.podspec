@@ -13,16 +13,23 @@ Shared StikJIT framework and read-only LocalDevVPN route probe. Embedded engines
   # Frozen source snapshots used by the unchanged StikJIT ABI validator.
   # Neither external launcher is compiled or registered in NeoStation.
   s.exclude_files = ['Classes/StikjitBridgePlugin.swift', 'Classes/StikjitBridgePluginV2.swift']
-  s.vendored_frameworks = 'Frameworks/StikJIT.xcframework'
+  pairing_ffi = File.join(__dir__, 'Frameworks', 'RewindBoxPairingFFI.xcframework')
+  vendored = ['Frameworks/StikJIT.xcframework']
+  vendored << 'Frameworks/RewindBoxPairingFFI.xcframework' if File.exist?(pairing_ffi)
+  s.vendored_frameworks = vendored
   s.dependency 'Flutter'
   s.platform = :ios, '17.4'
   s.ios.deployment_target = '17.4'
   s.swift_version = '5.0'
-  s.frameworks = 'JavaScriptCore', 'Network', 'Security', 'CFNetwork', 'SystemConfiguration', 'IOKit'
+  s.frameworks = 'JavaScriptCore', 'Network', 'Security', 'CFNetwork', 'SystemConfiguration', 'IOKit', 'BackgroundTasks', 'UserNotifications', 'AVFAudio'
   s.libraries = 'z', 'bz2', 'iconv', 'compression'
-  s.pod_target_xcconfig = {
+  xcconfig = {
     'DEFINES_MODULE' => 'YES'
   }
+  if File.exist?(pairing_ffi)
+    xcconfig['OTHER_LDFLAGS'] = '$(inherited) -Wl,-unexported_symbol,_rewindbox_rppair_* -Wl,-unexported_symbol,_REWINDBOX_PAIRING_MARKER'
+  end
+  s.pod_target_xcconfig = xcconfig
 
   # StikJIT 1.9.0 was distributed with BUILD_LIBRARY_FOR_DISTRIBUTION=YES
   # while its module and its main public enum share the name `StikJIT`.

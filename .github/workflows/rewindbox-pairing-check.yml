@@ -1,0 +1,177 @@
+name: RewindBox On-Device Pairing Check
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [Claude]
+    paths:
+      - 'native/rewindbox-pairing-ffi/**'
+      - 'packages/stikjit_bridge/**'
+      - 'build-utils/build_rewindbox_pairing_ffi.py'
+      - 'build-utils/configure_rewindbox_pairing_ios.py'
+      - 'test/rewindbox_pairing_ios_config_test.py'
+      - 'docs/evidence/stikjit-bridge-on-device-pairing-declarations-2026-12-25.json'
+      - 'lib/services/launch_prerequisites.dart'
+      - 'lib/l10n/launch_prerequisite_locale.dart'
+      - 'lib/l10n/pairing_file_locale.dart'
+      - 'lib/screens/settings_screen/pairing_file_screen.dart'
+      - 'lib/screens/settings_screen/new_settings_options/tools_settings_content.dart'
+      - 'lib/widgets/pairing_file_onboarding.dart'
+      - 'test/launch_prerequisites_test.dart'
+      - 'test/pairing_file_screen_test.dart'
+
+jobs:
+  verify-pairing-ffi-and-swift:
+    name: Verify Rust FFI + Xcode 27.1 Swift bridge
+    runs-on: xcode-27
+    env:
+      RUSTUP_TOOLCHAIN: '1.94.0'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode 27.1
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '27.1'
+      - name: Install Rust 1.94.0 with iOS arm64 target
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v rustup >/dev/null || brew install rustup
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustup default "$RUSTUP_TOOLCHAIN"
+          rustup target add aarch64-apple-ios
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Build and verify RewindBoxPairingFFI.xcframework
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 build-utils/build_rewindbox_pairing_ffi.py
+      - name: Typecheck stikjit_bridge Swift sources against iOS 27.1 SDK + RewindBoxPairingFFI
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          STUB_DIR="$(mktemp -d)"
+          trap 'rm -rf "$STUB_DIR"' EXIT
+          mkdir -p "$STUB_DIR/Flutter.framework/Modules" "$STUB_DIR/Flutter.framework/Headers"
+          cat > "$STUB_DIR/Flutter.framework/Headers/Flutter.h" <<'EOF'
+          #import <Foundation/Foundation.h>
+          #import <UIKit/UIKit.h>
+
+          typedef void (^FlutterResult)(id _Nullable result);
+          typedef void (^FlutterEventSink)(id _Nullable event);
+
+          @interface FlutterError : NSObject
+          + (instancetype _Nonnull)errorWithCode:(NSString * _Nonnull)code
+                                         message:(NSString * _Nullable)message
+                                         details:(id _Nullable)details;
+          @end
+
+          @interface FlutterMethodCall : NSObject
+          @property (nonatomic, readonly, nonnull) NSString *method;
+          @property (nonatomic, readonly, nullable) id arguments;
+          @end
+
+          @protocol FlutterBinaryMessenger <NSObject>
+          @end
+
+          @protocol FlutterPluginRegistrar <NSObject>
+          - (id<FlutterBinaryMessenger> _Nonnull)messenger;
+          - (void)addMethodCallDelegate:(id _Nonnull)delegate channel:(id _Nonnull)channel;
+          @end
+
+          @protocol FlutterPlugin <NSObject>
+          + (void)registerWithRegistrar:(id<FlutterPluginRegistrar> _Nonnull)registrar;
+          @optional
+          - (void)handleMethodCall:(FlutterMethodCall * _Nonnull)call result:(FlutterResult _Nonnull)result;
+          @end
+
+          @protocol FlutterStreamHandler <NSObject>
+          - (FlutterError * _Nullable)onListenWithArguments:(id _Nullable)arguments eventSink:(FlutterEventSink _Nonnull)events;
+          - (FlutterError * _Nullable)onCancelWithArguments:(id _Nullable)arguments;
+          @end
+
+          @interface FlutterMethodChannel : NSObject
+          - (instancetype _Nonnull)initWithName:(NSString * _Nonnull)name binaryMessenger:(id<FlutterBinaryMessenger> _Nonnull)messenger;
+          @end
+
+          @interface FlutterEventChannel : NSObject
+          - (instancetype _Nonnull)initWithName:(NSString * _Nonnull)name binaryMessenger:(id<FlutterBinaryMessenger> _Nonnull)messenger;
+          - (void)setStreamHandler:(id<FlutterStreamHandler> _Nullable)handler;
+          @end
+
+          extern NSObject * _Nonnull FlutterMethodNotImplemented;
+          EOF
+          cat > "$STUB_DIR/Flutter.framework/Modules/module.modulemap" <<'EOF'
+          framework module Flutter {
+            umbrella header "Flutter.h"
+            export *
+          }
+          EOF
+          xcrun --sdk iphoneos swiftc -typecheck \
+            -target arm64-apple-ios17.4 \
+            -sdk "$SDK_PATH" \
+            -swift-version 5 \
+            -F "$STUB_DIR" \
+            -I native/rewindbox-pairing-ffi/include \
+            packages/stikjit_bridge/ios/Classes/LocalDevVpnRouteProbe.swift \
+            packages/stikjit_bridge/ios/Classes/RewindBoxOnDevicePairing.swift \
+            packages/stikjit_bridge/ios/Classes/NeoStationStikjitBridgePlugin.swift
+      - name: Run Python contract and legal verification tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 test/local_dev_vpn_route_contract_test.py
+          python3 test/xenia_jit_transport_test.py
+          python3 test/legal_modifications_notice_test.py
+          python3 test/rewindbox_pairing_ios_config_test.py
+          DOLPHIN_SHA="$(python3 -c "import json, pathlib; p = sorted((x for x in pathlib.Path('build-utils/delivery').glob('[0-9]*.json') if x.stem.isdigit()), key=lambda x: int(x.stem))[-1]; print(json.loads(p.read_text())['components']['dolphin']['upstreamRevision'])")"
+          python3 build-utils/embed_legal_bundle.py --validate-only --dolphin-sha "$DOLPHIN_SHA"
+
+  verify-dart-and-widgets:
+    name: Verify Dart analyze and pairing tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Flutter 3.47.2
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.2'
+          cache: true
+          pub-cache: false
+      - name: Resolve locked Dart dependencies
+        run: flutter pub get --enforce-lockfile
+      - name: Analyze touched Dart files
+        run: |
+          dart analyze \
+            lib/services/launch_prerequisites.dart \
+            lib/l10n/launch_prerequisite_locale.dart \
+            lib/l10n/pairing_file_locale.dart \
+            lib/l10n/xenia_locale.dart \
+            lib/l10n/melonx_launch_failure_locale.dart \
+            lib/l10n/s2arm_engine_locale.dart \
+            lib/l10n/switch2_library_locale.dart \
+            lib/l10n/libretro_locale.dart \
+            lib/screens/settings_screen/pairing_file_screen.dart \
+            lib/screens/settings_screen/new_settings_options/tools_settings_content.dart \
+            lib/widgets/pairing_file_onboarding.dart \
+            lib/services/game/game_launch_service.dart \
+            lib/services/xenia_jit_service.dart \
+            lib/services/rpcs3_internal_service.dart \
+            lib/services/stikjit_armsx2_service.dart \
+            lib/services/dolphin_internal_v2_service.dart \
+            lib/services/libretro_internal_service.dart \
+            lib/services/azahar_metal_internal_service.dart \
+            lib/services/beetle_metal_internal_service.dart \
+            lib/services/desmume_metal_internal_service.dart \
+            packages/stikjit_bridge/lib/stikjit_bridge.dart \
+            test/launch_prerequisites_test.dart \
+            test/pairing_file_screen_test.dart
+      - name: Run pairing and prerequisite tests
+        run: |
+          flutter test \
+            test/launch_prerequisites_test.dart \
+            test/pairing_file_service_test.dart \
+            test/pairing_file_screen_test.dart \
+            test/storage_tools_row_test.dart \
+            test/rewindbox_center_service_test.dart

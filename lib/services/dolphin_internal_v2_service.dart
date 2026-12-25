@@ -45,6 +45,8 @@ class DolphinLaunchReport {
   final String logPath;
   final Map<String, bool> gates;
   final String? cpuCore;
+  final bool routeVerified;
+  final bool pairingFileSuspectedExpired;
 
   bool get jitActive => gates['jitArm64Initialized'] == true;
   bool get cachedInterpreterActive =>
@@ -58,6 +60,8 @@ class DolphinLaunchReport {
     this.failedStage,
     this.errorCode,
     this.cpuCore,
+    this.routeVerified = false,
+    this.pairingFileSuspectedExpired = false,
   });
 }
 
@@ -792,6 +796,10 @@ class DolphinInternalV2Service {
           'failedStage': ?failedStage,
         },
       );
+      final pairingSuspectedExpired =
+          allowJitAttempt &&
+          gates['jitArm64Initialized'] != true &&
+          gates['stikjitConnected'] != true;
       return DolphinLaunchReport(
         ready: ready,
         message: message,
@@ -799,6 +807,8 @@ class DolphinInternalV2Service {
         logPath: logPath,
         gates: gates,
         cpuCore: cpuCore,
+        routeVerified: allowJitAttempt,
+        pairingFileSuspectedExpired: pairingSuspectedExpired,
       );
     } on PlatformException catch (error) {
       await raService.finishLaunch(raLaunch);

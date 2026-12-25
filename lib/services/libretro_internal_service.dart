@@ -23,6 +23,7 @@ import 'libretro_resolution.dart';
 import 'local_dev_vpn_route_service.dart';
 import 'neostation_rom_library.dart';
 import 'pairing_file_service.dart';
+import 'launch_prerequisites.dart';
 import 'retro_achievements_session_service.dart';
 import 'logger_service.dart';
 import 'libretro_bios_catalog.dart';
@@ -36,11 +37,13 @@ class LibretroLaunchOutcome {
     this.errorCode,
     this.technicalDetails = '',
     this.missingFiles,
+    this.jitPairingExpired = false,
   });
 
   final bool success;
   final String? errorCode;
   final String technicalDetails;
+  final bool jitPairingExpired;
 
   /// The file names the sentence of [errorCode] shows when they are not the
   /// technical details (a conditional BIOS that is missing: the details
@@ -420,15 +423,24 @@ abstract final class LibretroInternalService {
         'ms=${facts['elapsedMs']} ${facts['arena'] ?? ''} ${facts['message'] ?? ''}',
       );
       if (success) return const LibretroJitPreparation.succeeded();
-      return LibretroJitPreparation.failed(
-        '${facts['code'] ?? 'RB_JIT_HELPER'}: ${facts['message'] ?? ''} '
-        '(helper=${facts['helperConnected']} attached=${facts['pidAttached']} prepared=${facts['prepared']} '
-        'probe=${facts['executableProbe']} nonce=${facts['nonceProbe']} detached=${facts['detached']} '
-        'completed=${facts['helperCompleted']} ms=${facts['elapsedMs']})',
-      );
+      final detail =
+          '${facts['code'] ?? 'RB_JIT_HELPER'}: ${facts['message'] ?? ''} '
+          '(helper=${facts['helperConnected']} attached=${facts['pidAttached']} prepared=${facts['prepared']} '
+          'probe=${facts['executableProbe']} nonce=${facts['nonceProbe']} detached=${facts['detached']} '
+          'completed=${facts['helperCompleted']} ms=${facts['elapsedMs']})';
+      final expired =
+          LaunchPrerequisites.classifyPostRouteFailure(detail) ==
+              LaunchPrerequisite.pairingFileExpired;
+      return LibretroJitPreparation.failed(detail, pairingExpired: expired);
     } catch (error) {
       _log.w('libretro JIT for ${core.id} failed ($error); interpreter kept');
-      return LibretroJitPreparation.failed('RB_JIT_EXCEPTION: $error');
+      final expired =
+          LaunchPrerequisites.classifyPostRouteFailure('$error') ==
+              LaunchPrerequisite.pairingFileExpired;
+      return LibretroJitPreparation.failed(
+        'RB_JIT_EXCEPTION: $error',
+        pairingExpired: expired,
+      );
     }
   }
 
@@ -566,7 +578,10 @@ abstract final class LibretroInternalService {
           '(${result['libraryName']} ${result['libraryVersion']}, '
           'renderer=${result['hardwareRendering']}) game=$romPath',
         );
-        return const LibretroLaunchOutcome(success: true);
+        return LibretroLaunchOutcome(
+          success: true,
+          jitPairingExpired: jitPreparation.pairingExpired,
+        );
       }
       final log = result['log'];
       await raService.finishLaunch(raLaunch);
@@ -1440,12 +1455,16 @@ abstract final class LibretroImportMessages {
 class LibretroJitPreparation {
   const LibretroJitPreparation.succeeded()
       : success = true,
-        detail = '';
+        detail = '',
+        pairingExpired = false;
   const LibretroJitPreparation.notRun()
       : success = false,
-        detail = '';
-  const LibretroJitPreparation.failed(this.detail) : success = false;
+        detail = '',
+        pairingExpired = false;
+  const LibretroJitPreparation.failed(this.detail, {this.pairingExpired = false})
+      : success = false;
 
   final bool success;
   final String detail;
+  final bool pairingExpired;
 }

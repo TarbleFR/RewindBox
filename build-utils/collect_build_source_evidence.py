@@ -64,6 +64,8 @@ METAL_ENGINES_TRANSLATION_REVIEW = "docs/evidence/metal-engines-translation-decl
 DESMUME_METAL_REVIEW = "docs/evidence/desmume-metal-declarations-2026-12-19.json"
 EXTERNAL_FOLDER_ACCESS_PODSPEC = "packages/external_folder_access/ios/external_folder_access.podspec"
 EXTERNAL_FOLDER_ACCESS_OAUTH_REVIEW = "docs/evidence/external-folder-access-oauth-declarations-2026-12-24.json"
+STIKJIT_BRIDGE_PODSPEC = "packages/stikjit_bridge/ios/stikjit_bridge.podspec"
+STIKJIT_BRIDGE_ON_DEVICE_PAIRING_REVIEW = "docs/evidence/stikjit-bridge-on-device-pairing-declarations-2026-12-25.json"
 XENIOS_CORE_PIN = "build-utils/xenia/core-pin.json"
 XENIOS_CORE_RECIPE = (
     "build-utils/xenia/build_core.sh",
@@ -243,6 +245,40 @@ def check_desmume_metal_declarations(root: Path, pubspec_lock_sha256: str, decla
         if update.get("after") != current:
             raise SystemExit(f"DeSmuME Metal source/license declaration changed since review: {name}")
         declarations[name] = update["after"]
+
+
+def check_stikjit_bridge_on_device_pairing_declarations(root: Path, pubspec_lock_sha256: str, declarations: dict) -> None:
+    """iOS 27+ on-device Remote Pairing change on stikjit_bridge.podspec, chained on the package audit."""
+    review = json.loads(read_input(root, root / STIKJIT_BRIDGE_ON_DEVICE_PAIRING_REVIEW))
+    baseline_path = "docs/evidence/package-sources-license-audit-2026-10-21.json"
+    expected_deps = {
+        "external_packages_added": [],
+        "external_packages_removed": [],
+        "system_frameworks_added": {
+            STIKJIT_BRIDGE_PODSPEC: ["BackgroundTasks", "UserNotifications", "AVFAudio"]
+        },
+        "native_source_crates_added": {
+            "native/rewindbox-pairing-ffi": {
+                "idevice": "7bd551c16c6dd2e058740d85a2d9399a51a776e9 (MIT)"
+            }
+        },
+    }
+    if (review.get("schema") != 1 or
+            review.get("baseline_inventory") != baseline_path or
+            review.get("baseline_inventory_sha256") != sha256(read_input(root, root / baseline_path)) or
+            review.get("pubspec_lock_sha256") != pubspec_lock_sha256 or
+            review.get("complete_corresponding_source_attested") is not False or
+            review.get("dependency_changes") != expected_deps):
+        raise SystemExit("stikjit_bridge on-device pairing review has a different baseline or dependency scope")
+    updates = review.get("declarations", {})
+    if set(updates) != {STIKJIT_BRIDGE_PODSPEC}:
+        raise SystemExit("stikjit_bridge on-device pairing declaration review scope changed")
+    update = updates[STIKJIT_BRIDGE_PODSPEC]
+    if update.get("before") != declarations.get(STIKJIT_BRIDGE_PODSPEC):
+        raise SystemExit(f"Wrong previous declaration identity: {STIKJIT_BRIDGE_PODSPEC}")
+    if update.get("after") != sha256(read_input(root, root / STIKJIT_BRIDGE_PODSPEC)):
+        raise SystemExit(f"stikjit_bridge on-device pairing source/license declaration changed since review: {STIKJIT_BRIDGE_PODSPEC}")
+    declarations[STIKJIT_BRIDGE_PODSPEC] = update["after"]
 
 
 def check_external_folder_access_oauth_declarations(root: Path, pubspec_lock_sha256: str, declarations: dict) -> None:
@@ -914,6 +950,8 @@ def check_review_chain(root: Path, package_audit: dict, declarations: dict) -> N
         check_desmume_metal_declarations(root, package_audit["pubspec_lock_sha256"], declarations)
     if (root / EXTERNAL_FOLDER_ACCESS_OAUTH_REVIEW).is_file():
         check_external_folder_access_oauth_declarations(root, package_audit["pubspec_lock_sha256"], declarations)
+    if (root / STIKJIT_BRIDGE_ON_DEVICE_PAIRING_REVIEW).is_file():
+        check_stikjit_bridge_on_device_pairing_declarations(root, package_audit["pubspec_lock_sha256"], declarations)
 
 
 def repository_inputs(root: Path) -> dict[str, str]:

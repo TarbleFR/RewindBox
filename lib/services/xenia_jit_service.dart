@@ -5,6 +5,7 @@ import 'package:stikjit_bridge/stikjit_bridge.dart';
 import 'package:xenia_internal_bridge/xenia_internal_bridge.dart';
 
 import '../l10n/pairing_file_locale.dart';
+import 'launch_prerequisites.dart';
 import '../main.dart' show rootNavigatorKey;
 import 'logger_service.dart';
 import 'pairing_file_service.dart';
@@ -149,30 +150,41 @@ abstract final class XeniaJitService {
     try {
       await probeRoute();
     } on Exception catch (error) {
-      return XeniaJitOutcome.failure('jitAttachFailed', error.toString());
+      return XeniaJitOutcome.failure('localDevVpn', error.toString());
     }
     final handshake = plan == XeniaJitPlan.attachForCoreHandshake;
-    final jit = await prepareJit(
-      pairingFilePath: pairing.path,
-      requiresCoreHandshake: handshake,
-    );
+    Map<String, dynamic> jit;
+    try {
+      jit = await prepareJit(
+        pairingFilePath: pairing.path,
+        requiresCoreHandshake: handshake,
+      );
+    } on Exception catch (error) {
+      final detail = error.toString();
+      final prereq = LaunchPrerequisites.classifyPostRouteFailure(detail);
+      return XeniaJitOutcome.failure(prereq?.key ?? 'jitAttachFailed', detail);
+    }
     // Separate facts (docs/PROJECT_RULES.md): helper connected, the expected
     // PID attached and CS_DEBUGGED are each required.
     if (jit['success'] != true ||
         jit['helperConnected'] != true ||
         jit['pidAttached'] != true ||
         jit['debugged'] != true) {
+      final detail = jit['message']?.toString();
+      final prereq = LaunchPrerequisites.classifyPostRouteFailure(detail);
       return XeniaJitOutcome.failure(
-        'jitAttachFailed',
-        jit['message']?.toString(),
+        prereq?.key ?? 'jitAttachFailed',
+        detail,
       );
     }
     if (!handshake) {
       final done = await completeJit();
       if (done['success'] != true) {
+        final detail = done['message']?.toString();
+        final prereq = LaunchPrerequisites.classifyPostRouteFailure(detail);
         return XeniaJitOutcome.failure(
-          'jitHelperIncomplete',
-          done['message']?.toString(),
+          prereq?.key ?? 'jitHelperIncomplete',
+          detail,
         );
       }
     }

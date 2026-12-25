@@ -426,14 +426,13 @@ class Rpcs3InternalService {
         Rpcs3InternalBridge.prepareJit(pairingFilePath: pairing.path),
         _jitTimeout,
         'RPCS3_JIT_PREPARATION_TIMEOUT',
-        _ui('operationFailed'),
+        _prerequisite(LaunchPrerequisite.pairingFileExpired),
       );
       if (jit['success'] != true) {
-        // The native text is English; when it names a known prerequisite
-        // (iOS version, development signature, pairing file, helper) the
-        // user gets its sentence, and the journal keeps the native text.
+        // The native text is English; since LocalDevVPN already answered,
+        // post-route attach/handshake failures point to an expired pairing file.
         final nativeMessage = jit['message']?.toString();
-        var known = LaunchPrerequisites.classifyText(nativeMessage);
+        var known = LaunchPrerequisites.classifyPostRouteFailure(nativeMessage);
         // "An RPCS3 JIT operation is already running." only comes from a
         // transaction the bridge keeps locked on purpose (Dart never runs two
         // RPCS3 starts at once): waiting does not help, reopening RewindBox does.

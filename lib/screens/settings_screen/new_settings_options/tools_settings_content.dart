@@ -17,6 +17,7 @@ import 'package:neostation/screens/libretro/libretro_bios_checker_screen.dart';
 import 'package:neostation/screens/settings_screen/duplicate_games_screen.dart';
 import 'package:neostation/screens/settings_screen/in_game_menu_shortcut_screen.dart';
 import 'package:neostation/screens/settings_screen/neoswap_dialog.dart';
+import 'package:neostation/screens/settings_screen/pairing_file_screen.dart';
 import 'package:neostation/screens/settings_screen/rewindbox_center_screen.dart';
 import 'package:neostation/screens/storage/storage_audit_screen.dart';
 import 'package:neostation/l10n/pairing_file_locale.dart';
@@ -24,11 +25,9 @@ import 'package:neostation/services/in_game_menu_shortcut_service.dart';
 import 'package:neostation/services/logger_service.dart';
 import 'package:neostation/services/pairing_file_service.dart';
 import 'package:neostation/services/rewindbox_center_service.dart';
-import 'package:neostation/widgets/custom_notification.dart';
 
 import 'settings_title.dart';
 import 'widgets/settings_card_row.dart';
-import 'widgets/settings_action_button.dart';
 import '../../../widgets/glass/glass_surface.dart';
 
 class ToolsSettingsContent extends StatefulWidget {
@@ -50,7 +49,6 @@ class ToolsSettingsContentState extends State<ToolsSettingsContent> {
 
   bool _pairingStateLoaded = false;
   bool _hasPairingFile = false;
-  bool _isImportingPairingFile = false;
   InGameMenuShortcutConfig? _menuShortcutConfig;
   RewindBoxCenterSettings? _centerSettings;
 
@@ -210,7 +208,7 @@ class ToolsSettingsContentState extends State<ToolsSettingsContent> {
       return;
     }
     if (index == 1) {
-      _importOrReplacePairingFile();
+      _openPairingFileScreen();
       return;
     }
     if (index == 0) {
@@ -241,75 +239,12 @@ class ToolsSettingsContentState extends State<ToolsSettingsContent> {
     }
   }
 
-  Future<void> _importOrReplacePairingFile() async {
-    if (_isImportingPairingFile) return;
-
-    setState(() => _isImportingPairingFile = true);
-
-    try {
-      final result = await PairingFileService.importFromPicker(
-        dialogTitle: PairingFileLocale.get(
-          context,
-          PairingFileLocale.pickerTitle,
-        ),
-      );
-      if (!mounted || result == null) return;
-
-      setState(() {
-        _hasPairingFile = true;
-        _pairingStateLoaded = true;
-      });
-
-      AppNotification.showNotification(
-        context,
-        PairingFileLocale.get(
-          context,
-          result.replacedExisting
-              ? PairingFileLocale.replaced
-              : PairingFileLocale.imported,
-        ),
-        type: NotificationType.success,
-      );
-    } on PairingFileException catch (error) {
-      if (!mounted) return;
-      AppNotification.showNotification(
-        context,
-        _localizedPairingError(error.error),
-        type: NotificationType.error,
-      );
-    } catch (error, stackTrace) {
-      _log.e(
-        'Failed to import the pairing file.',
-        error: error,
-        stackTrace: stackTrace,
-      );
-      if (!mounted) return;
-      AppNotification.showNotification(
-        context,
-        PairingFileLocale.get(context, PairingFileLocale.importFailed),
-        type: NotificationType.error,
-      );
-    } finally {
-      if (mounted) setState(() => _isImportingPairingFile = false);
-    }
-  }
-
-  String _localizedPairingError(PairingFileError error) {
-    switch (error) {
-      case PairingFileError.invalidExtension:
-        return PairingFileLocale.get(
-          context,
-          PairingFileLocale.invalidExtension,
-        );
-      case PairingFileError.invalidFile:
-        return PairingFileLocale.get(context, PairingFileLocale.invalidFile);
-      case PairingFileError.remotePairingRequired:
-        return PairingFileLocale.get(
-          context,
-          PairingFileLocale.remotePairingRequired,
-        );
-      case PairingFileError.unreadable:
-        return PairingFileLocale.get(context, PairingFileLocale.importFailed);
+  Future<void> _openPairingFileScreen() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const PairingFileScreen()),
+    );
+    if (mounted) {
+      await _refreshPairingState();
     }
   }
 
@@ -396,21 +331,8 @@ class ToolsSettingsContentState extends State<ToolsSettingsContent> {
                 subtitle: '$pairingStatus — $pairingDescription',
                 subtitleMaxLines: 3,
                 selected: pairingSelected,
-                onTap: _isImportingPairingFile
-                    ? null
-                    : _importOrReplacePairingFile,
-                trailing: _isImportingPairingFile
-                    ? SizedBox(
-                        width: 22.r,
-                        height: 22.r,
-                        child: const CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : SettingsActionButton(
-                        icon: _hasPairingFile
-                            ? Symbols.change_circle_rounded
-                            : Symbols.upload_file_rounded,
-                        selected: pairingSelected,
-                      ),
+                onTap: _openPairingFileScreen,
+                trailing: const Icon(Icons.chevron_right),
               ),
               SettingsCardRow(
                 key: _rowKeys[2],

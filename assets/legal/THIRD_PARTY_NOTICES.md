@@ -574,3 +574,20 @@ Full terms and modification details are in `assets/legal/Lottie-Simple-License.t
 and `assets/legal/Mau-Ali-Tab-Motion.txt`, available in the app credits.
 The original five-tab scene is adapted to RewindBox's variable real tabs with
 the existing Flutter renderer; no dotLottie runtime dependency is introduced.
+
+## On-device Remote Pairing (iOS 27+) — idevice, tokio, socket2
+
+RewindBox's optional on-device Remote Pairing helper (`native/rewindbox-pairing-ffi`,
+linked privately into `stikjit_bridge`) uses:
+
+- **idevice** by Jackson Coxson (https://github.com/jkcoxson/idevice), pinned to
+  commit `7bd551c16c6dd2e058740d85a2d9399a51a776e9`, `remote_pairing` feature,
+  declared **MIT** in `idevice/Cargo.toml` and `README.md` (see
+  `assets/legal/idevice-MIT.txt`).
+- **tokio** (https://github.com/tokio-rs/tokio), **MIT**.
+- **socket2** (https://github.com/rust-lang/socket2), **MIT OR Apache-2.0**.
+
+No code from `StikDebug/StikPair` or `StikDebug/StikDebug` is copied. Generated
+pairing files are stored exclusively inside RewindBox's private container
+(`Application Support/StikJIT/pairing.mobiledevicepairing`), excluded from
+backups, and never exported.

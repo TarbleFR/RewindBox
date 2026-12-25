@@ -236,7 +236,10 @@ class Recipe(unittest.TestCase):
         # 22 December 2026: migrated the application job from macos-15 / Xcode 26.3 (SDK 26.2) to xcode-27 /
         # Xcode 27.1 (iPhoneOS SDK 27.1) for native iPhone Duo full-screen support, and scoped both the StikJIT and
         # Dart pub cache keys to -xcode27.1- (preventing stale flutter_soloud CMakeCache paths to Xcode 26.3).
-        self.assertEqual(hashlib.sha256(reduced.encode()).hexdigest(), 'efefec6523179f3d0f3aa19fc62c82303e02b86c8a303fac7c0dc05c70a33617')
+        # 25 December 2026: added cached Rust FFI build/install steps for RewindBoxPairingFFI.xcframework (iOS 27+
+        # on-device Remote Pairing) before Configure release host and invoked configure_rewindbox_pairing_ios.py
+        # immediately after configure_neoplay_ios.py.
+        self.assertEqual(hashlib.sha256(reduced.encode()).hexdigest(), '049578b064453ec82eb5240d034ce8a030ac1e9d7b3619dddb31746751d3b3bb')
         self.assertLess(workflow.index(names[3]), workflow.index('    - name: Compile Release device binary'))
         self.assertLess(workflow.index('neostation-fast-xcodebuild.log"\n', workflow.index('    - name: Compile Release device binary')),
                         workflow.index(names[4]))

@@ -393,6 +393,26 @@ jobs:
     - name: Install verified cached StikJIT interfaces
       if: ${{ steps.stik.outputs.cache-hit == 'true' }}
       run: python3 build-utils/install_patched_stikjit.py build/stikjit-current/StikJIT.xcframework
+    - name: Restore cached RewindBox pairing FFI
+      id: pairing-ffi
+      uses: actions/cache@v4
+      with:
+        path: build/rewindbox-pairing-ffi
+        key: rewindbox-pairing-ffi-v1-${{ runner.os }}-${{ runner.arch }}-xcode27.1-rust1.94.0-${{ hashFiles('native/rewindbox-pairing-ffi/Cargo.toml','native/rewindbox-pairing-ffi/src/lib.rs','native/rewindbox-pairing-ffi/include/rewindbox_pairing_ffi.h','build-utils/build_rewindbox_pairing_ffi.py') }}
+    - name: Build or install RewindBox on-device pairing FFI
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ "${{ steps.pairing-ffi.outputs.cache-hit }}" = "true" ]; then
+          python3 build-utils/build_rewindbox_pairing_ffi.py --install-only build/rewindbox-pairing-ffi/RewindBoxPairingFFI.xcframework
+        else
+          command -v rustup >/dev/null || brew install rustup
+          rustup toolchain install 1.94.0 --profile minimal
+          rustup default 1.94.0
+          rustup target add aarch64-apple-ios
+          export PATH="$HOME/.cargo/bin:$PATH"
+          python3 build-utils/build_rewindbox_pairing_ffi.py
+        fi
     - name: Detect pinned engine components
       id: engines
       run: python3 -B .github/diagnostics/standard_delivery.py engines
@@ -441,6 +461,7 @@ jobs:
         fi
         python3 build-utils/configure_neoswap_donor.py
         python3 build-utils/configure_neoplay_ios.py
+        python3 build-utils/configure_rewindbox_pairing_ios.py
         python3 build-utils/configure_external_display_ios.py
         python3 build-utils/configure_melonx_ios.py
         python3 build-utils/configure_rewind_launch.py

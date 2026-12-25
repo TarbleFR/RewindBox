@@ -1,0 +1,4 @@
+module RewindBoxPairingFFI {
+  header "rewindbox_pairing_ffi.h"
+  export *
+}
