@@ -406,6 +406,7 @@ class DolphinMetalShutdownTests(unittest.TestCase):
             'ScopedRaDoFrameTimer',
             'neostation_dolphin_menu_trace_active',
             'copy_data.half_scale || copy_data.is_intensity_format',
+            'if ((m_m4_tex_writes[i].fs_after & read_stages) != 0)',
         ):
             self.assertNotIn(forbidden, patch_src)
         for token in (
@@ -447,7 +448,6 @@ class DolphinMetalShutdownTests(unittest.TestCase):
             'neostation_dolphin_log_diagnostic',
             'metal.active_config',
             'AlphaDiscardKind()',
-            'if ((m_m4_tex_writes[i].fs_after & read_stages) != 0)',
             'Metal::Metal4RecordBarrier(blit_device_vis);',
             'g_shader_cache->RetrieveAsyncShaders();',
             'GXPipelineUidHash',
