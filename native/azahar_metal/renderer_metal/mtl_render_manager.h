@@ -35,6 +35,7 @@ struct PassLoadOverrides {
     bool discard_color_load{false};
     bool discard_depth_load{false};
     bool discard_stencil_load{false};
+    bool depth_overwrite_only{false};
 };
 
 class RenderManager {
@@ -131,6 +132,7 @@ private:
     u32 current_height{1};
     bool current_shadow_pass{false};
     bool current_stencil_stored{true};
+    bool current_depth_discarded{false};
     u32 pass_draws{0};
     u32 kept_open_frames{0};
     u64 pass_generation{0};

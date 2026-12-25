@@ -2734,6 +2734,8 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         const bool depth_always = (!ds.depth_test_enable || ds.depth_compare_op == CF::Always);
         const bool stencil_always =
             (!ds.stencil_test_enable || ds.stencil_compare_op == CF::Always);
+        load_overrides.depth_overwrite_only =
+            (depth_surf != nullptr && ds.depth_write_enable && depth_always && stencil_always);
         const bool can_discard_color =
             color_surf && !color_surf->HasPendingClear() && color_overwrite_eligible;
         const bool can_discard_depth =

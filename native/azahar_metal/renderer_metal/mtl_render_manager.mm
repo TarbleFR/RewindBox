@@ -99,8 +99,10 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
     bool want_stencil_store = !has_stencil_att || !stencil_plan.virtual_plane || stencil_plan.store;
     // If the open pass discarded stencil writes (virtual stencil) and this draw now writes stencil,
     // restart the pass with stencil store enabled (zero data lost because prior draws didn't touch
-    // stencil and depth is preserved via Store/Load).
-    const bool stencil_needs_upgrade = has_stencil_att && want_stencil_store && !current_stencil_stored;
+    // stencil and depth is preserved via Store/Load). When the entire depth/stencil target is
+    // discarded on pass end (MTLStoreActionDontCare), stencil stays in tile memory on chip.
+    const bool stencil_needs_upgrade =
+        !current_depth_discarded && has_stencil_att && want_stencil_store && !current_stencil_stored;
 
     // Fast path: merge into the already-open TBDR render pass if attachments match
     // and neither a pending clear nor a virtual-stencil upgrade requires starting a fresh pass!
@@ -138,7 +140,29 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
             color_surf->last_used_frame = color_surf->runtime.CurrentFrame();
         }
         // Only count a new render pass after the fast-path merge above returns!
+        bool clear_after_discard = false;
+        bool full_clear_dontcare = false;
+        bool is_full_clear_pass = false;
         if (depth_surf) {
+            const bool full_clear_depth = depth_needs_clear || load_overrides.discard_depth_load;
+            const bool full_clear_stencil = !has_stencil_att || depth_needs_clear ||
+                                            stencil_plan.virtual_plane ||
+                                            load_overrides.discard_stencil_load;
+            is_full_clear_pass = full_clear_depth && full_clear_stencil;
+            if (is_full_clear_pass) {
+                if (depth_surf->last_depth_pass_was_full_clear &&
+                    depth_surf->full_clear_dead_store_streak < 32u) {
+                    ++depth_surf->full_clear_dead_store_streak;
+                }
+            } else if (load_overrides.depth_overwrite_only) {
+                if (depth_surf->last_depth_pass_discarded) {
+                    clear_after_discard = true;
+                }
+            } else if (depth_surf->last_depth_pass_was_full_clear) {
+                depth_surf->runtime.MarkFullClearDepthRead(depth_surf->addr, depth_surf->width,
+                                                           depth_surf->height, 3600u);
+                depth_surf->full_clear_dead_store_streak = 0u;
+            }
             ++depth_surf->depth_pass_count_in_frame;
             if (!depth_needs_clear && !load_overrides.discard_depth_load) {
                 depth_surf->depth_loaded_in_frame = true;
@@ -167,6 +191,16 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                         !has_stencil_att || !stencil_plan.virtual_plane || stencil_plan.store;
                 }
             }
+            full_clear_dontcare =
+                is_full_clear_pass && !depth_surf->is_memoryless &&
+                depth_surf->runtime.IsMemorylessDepthEnabled() &&
+                depth_surf->res_scale > 1u && depth_surf->current == Surface::Type::Scaled &&
+                depth_surf->levels == 1u &&
+                depth_surf->texture_type == VideoCore::TextureType::Texture2D &&
+                !depth_surf->populated_by_copy &&
+                depth_surf->full_clear_dead_store_streak >= 16u &&
+                !depth_surf->runtime.IsFullClearDepthRead(depth_surf->addr, depth_surf->width,
+                                                          depth_surf->height);
         }
         if (!shadow_rendering && !color_tex && !depth_tex) {
             return;
@@ -224,6 +258,7 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
 
             if (depth_tex) {
                 const bool is_memoryless = (depth_tex.storageMode == MTLStorageModeMemoryless);
+                const bool discard_depth_store = is_memoryless || full_clear_dontcare;
                 const bool has_stencil =
                     (depth_tex.pixelFormat == MTLPixelFormatDepth32Float_Stencil8);
                 const VideoCore::ClearValue dv =
@@ -238,14 +273,15 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                 if (depth_needs_clear) {
                     desc.depthAttachment.loadAction = MTLLoadActionClear;
                     desc.depthAttachment.clearDepth = dv.depth;
-                } else if (is_memoryless || load_overrides.discard_depth_load) {
+                } else if (is_memoryless || load_overrides.discard_depth_load ||
+                           clear_after_discard) {
                     desc.depthAttachment.loadAction = MTLLoadActionClear;
                     desc.depthAttachment.clearDepth = 1.0;
                 } else {
                     desc.depthAttachment.loadAction = MTLLoadActionLoad;
                 }
                 desc.depthAttachment.storeAction =
-                    is_memoryless ? MTLStoreActionDontCare : MTLStoreActionStore;
+                    discard_depth_store ? MTLStoreActionDontCare : MTLStoreActionStore;
                 depth_fmt = depth_tex.pixelFormat;
 
                 if (has_stencil) {
@@ -260,15 +296,16 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                         // on-chip tile clear (zero DRAM read!) and only store if writes occur.
                         desc.stencilAttachment.loadAction = MTLLoadActionClear;
                         desc.stencilAttachment.clearStencil = stencil_plan.value;
-                    } else if (is_memoryless || load_overrides.discard_stencil_load) {
+                    } else if (is_memoryless || load_overrides.discard_stencil_load ||
+                               clear_after_discard) {
                         desc.stencilAttachment.loadAction = MTLLoadActionClear;
                         desc.stencilAttachment.clearStencil = 0;
                     } else {
                         desc.stencilAttachment.loadAction = MTLLoadActionLoad;
                     }
                     desc.stencilAttachment.storeAction =
-                        (is_memoryless || !want_stencil_store) ? MTLStoreActionDontCare
-                                                               : MTLStoreActionStore;
+                        (discard_depth_store || !want_stencil_store) ? MTLStoreActionDontCare
+                                                                      : MTLStoreActionStore;
                     stencil_fmt = depth_tex.pixelFormat;
                 }
             }
@@ -329,7 +366,16 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
         current_width = std::max<u32>(1u, target_w);
         current_height = std::max<u32>(1u, target_h);
         current_shadow_pass = shadow_rendering;
-        current_stencil_stored = want_stencil_store;
+        current_depth_discarded =
+            (depth_surf != nullptr) && (depth_surf->is_memoryless || full_clear_dontcare);
+        current_stencil_stored = want_stencil_store || current_depth_discarded;
+        if (depth_surf) {
+            depth_surf->last_depth_pass_was_full_clear = is_full_clear_pass;
+            depth_surf->last_depth_pass_discarded = current_depth_discarded;
+            if (current_depth_discarded) {
+                depth_surf->last_full_clear_discard_frame = depth_surf->runtime.CurrentFrame();
+            }
+        }
         current_color_format = color_fmt;
         current_depth_format = depth_fmt;
         current_stencil_format = stencil_fmt;
@@ -382,6 +428,7 @@ void RenderManager::EndRendering() {
         current_height = 1;
         current_shadow_pass = false;
         current_stencil_stored = true;
+        current_depth_discarded = false;
         current_color_format = MTLPixelFormatInvalid;
         current_depth_format = MTLPixelFormatInvalid;
         current_stencil_format = MTLPixelFormatInvalid;

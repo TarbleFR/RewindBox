@@ -181,6 +181,8 @@ public:
     /// promote to MTLStorageModeMemoryless only when never read back or resumed across passes.
     void MarkPersistentDepth(PAddr addr, u32 width, u32 height, u64 cooldown_frames = 180u);
     [[nodiscard]] bool IsPersistentDepth(PAddr addr, u32 width, u32 height) const;
+    void MarkFullClearDepthRead(PAddr addr, u32 width, u32 height, u64 cooldown_frames = 3600u);
+    [[nodiscard]] bool IsFullClearDepthRead(PAddr addr, u32 width, u32 height) const;
     [[nodiscard]] bool HasPendingClearSurface(PAddr addr, u32 width, u32 height) const noexcept;
     [[nodiscard]] u64 CurrentFrame() const noexcept { return current_frame; }
     void RegisterSurface(Surface* surface);
@@ -309,6 +311,7 @@ private:
     u32 pipelined_d24s8_next{0};
     std::unordered_set<u64> storage_hints;
     std::unordered_map<u64, u64> persistent_depth_cooldowns;
+    std::unordered_map<u64, u64> full_clear_depth_read_cooldowns;
     std::unordered_set<Surface*> live_surfaces;
     u64 current_frame{0};
 
@@ -544,6 +547,10 @@ public:
     u32 depth_pass_count_in_frame{0};
     bool depth_loaded_in_frame{false};
     u32 single_pass_clear_streak{0};
+    bool last_depth_pass_was_full_clear{false};
+    bool last_depth_pass_discarded{false};
+    u32 full_clear_dead_store_streak{0};
+    u64 last_full_clear_discard_frame{0};
     bool has_upper_pad_write{false};
     u32 partial_detach_streak{0};
     u64 last_render_frame{~u64{0}};
