@@ -513,6 +513,7 @@ struct MetalDrawBatch {
     int surfaceIndex = 0;
     int feedbackSurfaceIndex = -1;
     bool hasPgxpZ = false;
+    bool isDepthClear = false;
     PSXDrawUniforms uniforms{};
     MetalHdImage* hdImage = nullptr; // Owned +1 ref released after encoding
 };
@@ -562,7 +563,9 @@ struct MetalRHIState {
     id<MTLSamplerState> nearestSampler = nil;
     id<MTLTexture> dummyTex = nil;
     id<MTLDepthStencilState> depthAlwaysWrite = nil;
-    id<MTLDepthStencilState> depthLessEqualWrite = nil;
+    id<MTLDepthStencilState> depthAlwaysNoWrite = nil;
+    id<MTLDepthStencilState> depthGreaterEqualWrite = nil;
+    id<MTLDepthStencilState> depthGreaterEqualNoWrite = nil;
 
     // Compute PSOs
     id<MTLComputePipelineState> resolveToVram16Pso = nil;
@@ -3355,6 +3358,7 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
     MTLScissorRect boundScissor{ 0, 0, 0, 0 };
     bool hasBoundUniforms = false;
     PSXDrawUniforms boundUniforms{};
+    uint8_t boundDepthMode = 0xFFu;
 
     auto closeEncoder = [&]() {
         if (enc4) {
@@ -3384,6 +3388,7 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
         boundFbTex = nil;
         hasBoundScissor = false;
         hasBoundUniforms = false;
+        boundDepthMode = 0xFFu;
         activeSurface = -1;
         activeHasDepth = false;
     };
@@ -3479,7 +3484,7 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
                     if (surfHasDepth) {
                         rp.depthAttachment.texture = surf.depthTex;
                         rp.depthAttachment.loadAction = depthLoad;
-                        rp.depthAttachment.clearDepth = 1.0;
+                        rp.depthAttachment.clearDepth = 0.0;
                         rp.depthAttachment.storeAction = depthStore;
                     }
                     id<MTL4RenderCommandEncoder> e4 =
@@ -3488,9 +3493,6 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
                         [e4 barrierAfterQueueStages:MTLStageAll
                                        beforeStages:(MTLStageVertex | MTLStageFragment)
                                   visibilityOptions:MTL4VisibilityOptionDevice];
-                    }
-                    if (surfHasDepth) {
-                        [e4 setDepthStencilState:gMtl.depthLessEqualWrite];
                     }
                     id<MTL4ArgumentTable> vt = (id<MTL4ArgumentTable>)gMtl.rt.VertArgTable();
                     id<MTL4ArgumentTable> ft = (id<MTL4ArgumentTable>)gMtl.rt.FragArgTable();
@@ -3510,13 +3512,10 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
                 if (surfHasDepth) {
                     rp.depthAttachment.texture = surf.depthTex;
                     rp.depthAttachment.loadAction = depthLoad;
-                    rp.depthAttachment.clearDepth = 1.0;
+                    rp.depthAttachment.clearDepth = 0.0;
                     rp.depthAttachment.storeAction = depthStore;
                 }
                 enc3 = [gMtl.rt.ActiveCb3() renderCommandEncoderWithDescriptor:rp];
-                if (surfHasDepth) {
-                    [enc3 setDepthStencilState:gMtl.depthLessEqualWrite];
-                }
                 [enc3 setVertexBuffer:vbuf offset:0 atIndex:0];
                 [enc3 setFragmentSamplerState:gMtl.linearSampler atIndex:0];
             }
@@ -3589,6 +3588,29 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
             }
             boundScissor = sc;
             hasBoundScissor = true;
+        }
+
+        if (activeHasDepth) {
+            const uint8_t wantDepthMode = b.isDepthClear
+                ? 3u
+                : (b.hasPgxpZ ? (((b.psoKey & (1u << 2)) != 0u) ? 1u : 0u) : 2u);
+            if (wantDepthMode != boundDepthMode) {
+                id<MTLDepthStencilState> dss =
+                    (wantDepthMode == 0u) ? gMtl.depthGreaterEqualWrite :
+                    (wantDepthMode == 1u) ? gMtl.depthGreaterEqualNoWrite :
+                    (wantDepthMode == 2u) ? gMtl.depthAlwaysNoWrite :
+                                            gMtl.depthAlwaysWrite;
+                if (useM4) {
+#if BEETLE_HAVE_MTL4_SDK
+                    if (@available(iOS 26.0, *)) {
+                        [(id<MTL4RenderCommandEncoder>)enc4 setDepthStencilState:dss];
+                    }
+#endif
+                } else {
+                    [enc3 setDepthStencilState:dss];
+                }
+                boundDepthMode = wantDepthMode;
+            }
         }
 
         const MTLPrimitiveType pt = (b.primitiveType == 1u) ? MTLPrimitiveTypeLine : MTLPrimitiveTypeTriangle;
@@ -4959,8 +4981,30 @@ static void AppendPrimitive(
     float pMinX = 1e9f, pMinY = 1e9f, pMaxX = -1e9f, pMaxY = -1e9f;
     PSXMetalVertex* dst = reinterpret_cast<PSXMetalVertex*>(gMtl.vertexRing[gMtl.ringIndex].contents) + gMtl.vertexRingCursor;
     const bool usePgxpZ = (gMtl.cfg.pgxp_depth_buffer != 0);
-    const float painterZ = 1.0f - std::min(0.9999f, float(++surf.drawOrderCounter) / 65536.0f);
-    bool batchHasPgxpZ = false;
+    const bool batchIsDepthClear = usePgxpZ && coherenceOnly && skipDirtyMark;
+    bool primHasPgxpZ = usePgxpZ && !isVramUpload && !isSprite && !batchIsDepthClear && (vcount > 0u);
+    if (primHasPgxpZ) {
+        bool anyNonUnitW = false;
+        for (uint32_t i = 0; i < vcount; ++i) {
+            const float vw = verts[i].pos.w;
+            if (!std::isfinite(vw) || vw < 0.51f || vw >= 1e7f) {
+                primHasPgxpZ = false;
+                break;
+            }
+            if (std::fabs(vw - 1.0f) > 0.001f) {
+                anyNonUnitW = true;
+            }
+        }
+        if (!anyNonUnitW) {
+            primHasPgxpZ = false;
+        }
+    }
+    const bool batchHasPgxpZ = primHasPgxpZ;
+    // Planar Reverse-Z (0.5 * orderScale / w): exact affine interpolation in 1/w, full Depth32Float
+    // precision up to w=65535, and slight draw-order bias so later coplanar decals win cleanly.
+    const float orderScale = batchHasPgxpZ
+        ? (1.0f + std::min(0.0005f, float(++surf.drawOrderCounter) * 1e-7f))
+        : 1.0f;
     for (uint32_t i = 0; i < vcount; ++i) {
         dst[i] = verts[i];
         dst[i].pos.x += float(gMtl.drawOffX);
@@ -4969,13 +5013,10 @@ static void AppendPrimitive(
         pMinY = std::min(pMinY, dst[i].pos.y);
         pMaxX = std::max(pMaxX, dst[i].pos.x);
         pMaxY = std::max(pMaxY, dst[i].pos.y);
-        if (usePgxpZ && std::isfinite(dst[i].pos.w) && dst[i].pos.w > 0.0001f && dst[i].pos.w < 1e7f) {
-            dst[i].pos.z = std::clamp(dst[i].pos.w / 65536.0f, 0.0001f, 0.9999f);
-            if (!isVramUpload && !isSprite && std::fabs(dst[i].pos.w - 1.0f) > 0.001f) {
-                batchHasPgxpZ = true;
-            }
+        if (batchHasPgxpZ) {
+            dst[i].pos.z = std::clamp((0.5f * orderScale) / dst[i].pos.w, 1e-6f, 0.9999f);
         } else {
-            dst[i].pos.z = painterZ;
+            dst[i].pos.z = 0.0f;
         }
         dst[i].uv_limits = { uint32_t(minU) | (uint32_t(maxU) << 16),
                              uint32_t(minV) | (uint32_t(maxV) << 16) };
@@ -5107,6 +5148,7 @@ static void AppendPrimitive(
             prev.primitiveType == primType &&
             prev.hdImage == nullptr &&
             prev.feedbackSurfaceIndex == fbSurfaceIdx &&
+            (!usePgxpZ || (prev.hasPgxpZ == batchHasPgxpZ && prev.isDepthClear == batchIsDepthClear)) &&
             prev.clipX0 == gMtl.clipX0 && prev.clipY0 == gMtl.clipY0 &&
             prev.clipX1 == gMtl.clipX1 && prev.clipY1 == gMtl.clipY1 &&
             (prev.firstVertex + prev.vertexCount) == gMtl.vertexRingCursor &&
@@ -5148,6 +5190,7 @@ static void AppendPrimitive(
         batch.surfaceIndex = surfIdx;
         batch.feedbackSurfaceIndex = fbSurfaceIdx;
         batch.hasPgxpZ = batchHasPgxpZ;
+        batch.isDepthClear = batchIsDepthClear;
         batch.uniforms = u;
         batch.hdImage = hdImg;
         gMtl.batches.push_back(batch);
@@ -5698,16 +5741,26 @@ static bool EnsureMetalInitialized() {
     [gMtl.dummyTex replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:&zeroPx bytesPerRow:4];
     gMtl.rt.TrackAllocation(gMtl.dummyTex);
 
-    // Depth stencil states
+    // Depth stencil states (Reverse-Z: 0.0 far clear, 1.0 near)
     MTLDepthStencilDescriptor* dsdA = [MTLDepthStencilDescriptor new];
     dsdA.depthCompareFunction = MTLCompareFunctionAlways;
     dsdA.depthWriteEnabled = YES;
     gMtl.depthAlwaysWrite = [gMtl.device newDepthStencilStateWithDescriptor:dsdA];
 
-    MTLDepthStencilDescriptor* dsdL = [MTLDepthStencilDescriptor new];
-    dsdL.depthCompareFunction = MTLCompareFunctionLessEqual;
-    dsdL.depthWriteEnabled = YES;
-    gMtl.depthLessEqualWrite = [gMtl.device newDepthStencilStateWithDescriptor:dsdL];
+    MTLDepthStencilDescriptor* dsdAN = [MTLDepthStencilDescriptor new];
+    dsdAN.depthCompareFunction = MTLCompareFunctionAlways;
+    dsdAN.depthWriteEnabled = NO;
+    gMtl.depthAlwaysNoWrite = [gMtl.device newDepthStencilStateWithDescriptor:dsdAN];
+
+    MTLDepthStencilDescriptor* dsdG = [MTLDepthStencilDescriptor new];
+    dsdG.depthCompareFunction = MTLCompareFunctionGreaterEqual;
+    dsdG.depthWriteEnabled = YES;
+    gMtl.depthGreaterEqualWrite = [gMtl.device newDepthStencilStateWithDescriptor:dsdG];
+
+    MTLDepthStencilDescriptor* dsdGN = [MTLDepthStencilDescriptor new];
+    dsdGN.depthCompareFunction = MTLCompareFunctionGreaterEqual;
+    dsdGN.depthWriteEnabled = NO;
+    gMtl.depthGreaterEqualNoWrite = [gMtl.device newDepthStencilStateWithDescriptor:dsdGN];
 
     // Compute pipelines
     auto buildComp = [&](NSString* name) -> id<MTLComputePipelineState> {
@@ -6269,10 +6322,66 @@ void rhi_metal_push_line(
     int16_t p0x, int16_t p0y, int16_t p1x, int16_t p1y,
     uint32_t c0, uint32_t c1, bool dither, int blend_mode, bool mask_test, bool set_mask)
 {
-    PSXMetalVertex v[2]{};
-    v[0].pos = { float(p0x) + 0.5f, float(p0y) + 0.5f, 0.0f, 1.0f }; v[0].color = UnpackColor(c0, nullptr, 0);
-    v[1].pos = { float(p1x) + 0.5f, float(p1y) + 0.5f, 0.0f, 1.0f }; v[1].color = UnpackColor(c1, nullptr, 1);
-    AppendPrimitive(v, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, dither, blend_mode, mask_test, set_mask, false);
+    // Expand PS1 line into an exact 1-PS1-pixel-wide quad (upstream rhi_lib_vulkan.c renderer_build_line_quad)
+    // so lines remain visible at 1x..16x and avoid MTLPrimitiveTypeLine on Metal 4 encoders.
+    const float in0x = float(p0x);
+    const float in0y = float(p0y);
+    const float in1x = float(p1x);
+    const float in1y = float(p1y);
+    const float dx = in1x - in0x;
+    const float dy = in1y - in0y;
+
+    const simd_float4 col0 = UnpackColor(c0, nullptr, 0);
+    const simd_float4 col1 = (dx == 0.0f && dy == 0.0f) ? col0 : UnpackColor(c1, nullptr, 1);
+
+    PSXMetalVertex q0{}, q1{}, q2{}, q3{};
+    if (dx == 0.0f && dy == 0.0f) {
+        q0.pos = { in0x,        in0y,        0.0f, 1.0f }; q0.color = col0;
+        q1.pos = { in0x + 1.0f, in0y,        0.0f, 1.0f }; q1.color = col0;
+        q2.pos = { in1x,        in1y + 1.0f, 0.0f, 1.0f }; q2.color = col0;
+        q3.pos = { in1x + 1.0f, in1y + 1.0f, 0.0f, 1.0f }; q3.color = col0;
+    } else {
+        const float abs_dx = std::fabs(dx);
+        const float abs_dy = std::fabs(dy);
+        float fill_dx = 0.0f, fill_dy = 0.0f;
+        float pad_x0 = 0.0f, pad_x1 = 0.0f;
+        float pad_y0 = 0.0f, pad_y1 = 0.0f;
+
+        if (abs_dx > abs_dy) {
+            fill_dy = 1.0f;
+            const float dydk = dy / abs_dx;
+            if (dx > 0.0f) {
+                pad_x1 = 1.0f;
+                pad_y1 = dydk;
+            } else {
+                pad_x0 = 1.0f;
+                pad_y0 = -dydk;
+            }
+        } else {
+            fill_dx = 1.0f;
+            const float dxdk = dx / abs_dy;
+            if (dy > 0.0f) {
+                pad_y1 = 1.0f;
+                pad_x1 = dxdk;
+            } else {
+                pad_y0 = 1.0f;
+                pad_x0 = -dxdk;
+            }
+        }
+
+        const float x0 = in0x + pad_x0;
+        const float y0 = in0y + pad_y0;
+        const float x1 = in1x + pad_x1;
+        const float y1 = in1y + pad_y1;
+
+        q0.pos = { x0,           y0,           0.0f, 1.0f }; q0.color = col0;
+        q1.pos = { x0 + fill_dx, y0 + fill_dy, 0.0f, 1.0f }; q1.color = col0;
+        q2.pos = { x1,           y1,           0.0f, 1.0f }; q2.color = col1;
+        q3.pos = { x1 + fill_dx, y1 + fill_dy, 0.0f, 1.0f }; q3.color = col1;
+    }
+
+    PSXMetalVertex v[6] = { q0, q1, q2, q1, q2, q3 };
+    AppendPrimitive(v, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, dither, blend_mode, mask_test, set_mask, true);
 }
 
 void rhi_metal_load_image(uint16_t x, uint16_t y, uint16_t w, uint16_t h,

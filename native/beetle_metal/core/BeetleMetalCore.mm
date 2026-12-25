@@ -299,6 +299,7 @@ static void PopulateOptionsFromConfig(NeoBeetleMetalInstance* inst) {
     m["beetle_psx_hw_pgxp_vertex"] = g.pgxp_vertex_cache ? "enabled" : "disabled";
     m["beetle_psx_hw_pgxp_texture"] = g.pgxp_perspective_tex ? "enabled" : "disabled";
     m["beetle_psx_hw_pgxp_nclip"] = "disabled";
+    m["beetle_psx_hw_line_render"] = "default";
     m["beetle_psx_hw_compatibility_settings"] = "enabled";
 
     // Controller compatibility: match real Sony SCPH-1200 DualShock (digital 0x41 startup,
