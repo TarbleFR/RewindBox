@@ -12,26 +12,26 @@
   "upstreamRevision": "7cac54161659421ed95c2cd1c0b0746539a4cd38",
   "dolphinEngineRepository": "https://github.com/dolphin-emu/dolphin.git",
   "dolphinEngineRevision": "0678b22da67efe193456c79b27a3922a826d7047",
-  "payloadFingerprint": "2e9068ff03008551f4bc43fbd2c8827122c1325fd35d6f3642a91c3d769fda24",
+  "payloadFingerprint": "708fd9ff16350f4743d8a06198c2e358036e9f5b69c3f40085b0967ae2a611d1",
   "origin": {
-    "run": 51600672846,
+    "run": 51728620049,
     "attempt": 1,
-    "artifact": 17774965752,
-    "name": "DolphinCore-AchievementTranslation-a747b9c79161a8d947bfe48ce0e4099a2a08c20d",
-    "bytes": 10351596,
-    "sha256": "bc905af80c0373dd1ef8e1f7879a4e1cb70bd424b37ad0a094526f7793145d05",
-    "expiresAt": "2027-01-07T14:12:15Z",
+    "artifact": 17826966046,
+    "name": "DolphinCore-AchievementTranslation-7d48bc15ea728f5331747a8b08d2114b6199771c",
+    "bytes": 10362656,
+    "sha256": "917a91d57dfade70c6c9f6698a577689c75a41b5313a4f9f33e7122c89756aea",
+    "expiresAt": "2027-01-08T05:08:00Z",
     "workflow": ".github/workflows/achievement-translation-dolphin.yml",
-    "job": 159488367271,
+    "job": 159912108504,
     "jobName": "Build Dolphin Core arm64",
-    "source": "a747b9c79161a8d947bfe48ce0e4099a2a08c20d",
-    "tree": "786403168497a6687668ccad609e39415c449194"
+    "source": "7d48bc15ea728f5331747a8b08d2114b6199771c",
+    "tree": "e5c5c9f6c081b91b509967fa93471290c807a38f"
   },
   "binary": {
     "architecture": "arm64",
     "minimumOS": "17.4.0",
-    "bytes": 17778224,
-    "sha256": "0d73b935682cf8368ca24f0fccac37f0d34a0d3ffec534d70d0cbd769e9b236d",
+    "bytes": 17796080,
+    "sha256": "117436388cefe142edb81a99c6a2edad2026dd30a0ffe7b3a546c1ed5789d54c",
     "weakFrameworks": [
       "/System/Library/Frameworks/MetalFX.framework/MetalFX"
     ],
@@ -45,11 +45,11 @@
     "packages/dolphin_internal_bridge/core/NeoStationAchievementSession.inc": "5ac165e4bd027155b708bfba3a715f06be7fdd59570c6fa805d873a700b9a730",
     "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "d0aaed941ff74558cb2eba9e43df0a20ecc501ef2ae8b527e950866f55c996a5",
     "packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc": "17e4f2d7cfc14c02b855739f6686a55d7bb7ff7fdb78a2c030e9734e1a298b4b",
-    "packages/dolphin_internal_bridge/core/NeoStationPerformance.inc": "d20b1f552d36db92869226df7a3a8e9e5733fe21316b5a2fc578467f71af135d",
+    "packages/dolphin_internal_bridge/core/NeoStationPerformance.inc": "b4207f241f48ab13e29f77ed8a75513ae1763216be54c29717acc9c6d2913ec2",
     "packages/dolphin_internal_bridge/core/NeoStationSavestates.inc": "b65ffe87f347d579314316d09980a7d9ee6a3a016045c839f71eb8cd7637df20",
     "packages/dolphin_internal_bridge/core/NeoStationSession.inc": "cb01b549f3453461625a7ad7586b25d11680890a33a89b27cc9fb4a3595ec3b9",
     "packages/dolphin_internal_bridge/core/NeoStationStateCompression.inc": "99810629d90591bbd0dd614e77b283a75c2f3332e29ab0d1a938e34305d61780",
-    "packages/dolphin_internal_bridge/core/iCubeCachedInterpreter.cpp.inc": "48bc6212795cb0a6c18175127ab072ece8503662fb3c2b022388ab3851398a45",
+    "packages/dolphin_internal_bridge/core/iCubeCachedInterpreter.cpp.inc": "372fed77af39416c0704a94c15abf8614f18b34ebbe44e16e6c84ebd413d7de6",
     "packages/dolphin_internal_bridge/core/iCubeCachedInterpreter.h.inc": "928e0674fd73d1af48b8f6bf1f9c3db8cc9a08ee327af8a92c3deae30dfa9647",
     "packages/dolphin_internal_bridge/core/iCubeCachedInterpreterBlockCache.cpp.inc": "408b614c5f996bc5bfc9845bc6a0cced297a8cb10a01147e73abbb889a169439",
     "packages/dolphin_internal_bridge/core/iCubeCachedInterpreterBlockCache.h.inc": "cdbb584d294501d3f4984b9327644a92356d300059b5c6d8945e9172c6846a38",
@@ -59,10 +59,10 @@
     "packages/dolphin_internal_bridge/core/iCubeInterpreter_Paired.cpp.inc": "ecd1f7da9edb9d88398321f9566728527d5d6be4ae9e1636bf62353e969ce765"
   },
   "replaces": {
-    "source": "c4ecd457528abdd772d7727456d3949f20af7e2d",
-    "run": 51488730983,
-    "artifact": 17728521931,
-    "payloadFingerprint": "c7ff0d58120be9aca4a933f3cca36f3200bf8ee7201cf7ef757b0d8bd4afb34b"
+    "source": "a747b9c79161a8d947bfe48ce0e4099a2a08c20d",
+    "run": 51600672846,
+    "artifact": 17774965752,
+    "payloadFingerprint": "2e9068ff03008551f4bc43fbd2c8827122c1325fd35d6f3642a91c3d769fda24"
   },
-  "note": "Verified standalone arm64 Dolphin Core built on Xcode 26.3 with hidden visibility, Release OBJC/OBJCXX -O3 -mcpu=apple-a12, videometal -fno-exceptions, and ThinLTO (run 51600672846 attempt 1, job 159488367271, source a747b9c79161a8d947bfe48ce0e4099a2a08c20d carrying de5d73f99 + 1666973e3 + a747b9c79 on top of c4ecd4575, upstream Dolphin 2609.0 0678b22da67efe193456c79b27a3922a826d7047 + DolphiniOS 7cac54161659421ed95c2cd1c0b0746539a4cd38 + Provenance-Emu/iCube CIR & PsNeon 13cb37e214e45c55b57bff1a7c40be30e5218716 GPL-2.0-or-later; binary 17778224 bytes / 16.95 MiB, -29752 B vs c4ecd4575 and -537144 B vs 192f761e4, 780 exports, 60/60 neostation_dolphin_*, 0 Wiimmfi, 5/5 weak MTL4*, MetalFX weak, Touchscreen.ini x2, netplayAbi=1, achievementPresenter=1, useRetroAchievements=true). Validated Segment 62 (IPA 972, c4ecd4575, CIR+ DualCore RMCP01 4x 2560x2112 16x AF Th=0 100%, 0 crash, 0 visual defect on 3 MP4 clips): kept c4ecd4575 FastFpHandlers post-result guard win (fAr 25.9% -> 18.7%, THP 0x801b5088 4.4% -> 2.4-3.6%, open-road dc/f[330..355) 48.72 -> 49.72 FPS +1.00 FPS, dc/f[300..330) 50.81 FPS / max 53.22 FPS) and fixed the two proven branch/L1I bottlenecks + eliminated CheckFPUChained on FP blocks via 3 isolated commits: (1) de5d73f99 restore two-site conditional TAGE/ITTAGE BR prediction on CI_FOLLOW_COND_STATIC & CI_BRANCH_SUCCESSOR (fixing Seg 62 CPU-bound Start+Turn1 39.23 vs 40.50 FPS and THP 0x801b61a4 5.2% -> 7.4% regression) and fold mid-block conditional branches + LinkBlock into 40B BranchCondMidLink/CmpBranchMidLink (-104 B tape and -1 hop per mid-block branch), (2) 1666973e3 track FEATURE_FLAG_MSR_FP exclusively in CachedInterpreter feature_flags (JITARM64 untouched) to omit CheckFPUChained (32 B record + polymorphic ITTAGE funnel) on all MSR.FP==1 FP blocks while preserving exact lazy-FPU exception handling when MSR.FP==0, (3) a747b9c79 remove [[gnu::cold]] from hot runtime paths (CopyLoopFast, LinkBlockDynMiss, MemSlow/CI_SlowMem/LoadStoreFastCold — fixing DSPCheckMailToDSP 0x8015d3fc +102 ms ITLB penalty) and move ~63 KiB of cold compile/disasm code (DoJit, Disassemble, GetInterpretDirectCallbacks, AppendPairDisasmCallbacks) to __text_cold, shrinking hot Cluster 0 span 313.5 -> 253.7 KiB. Physical runtime of a747b9c79 on iPhone NOT YET MEASURED."
+  "note": "Verified standalone arm64 Dolphin Core built on Xcode 26.3 with hidden visibility, Release OBJC/OBJCXX -O3 -mcpu=apple-a12, videometal -fno-exceptions, and ThinLTO (run 51728620049, job 159912108504, source 7d48bc15ea728f5331747a8b08d2114b6199771c adding 1 temporary diagnostic probe commit on top of a747b9c79 = de5d73f99 + 1666973e3 + a747b9c79, upstream Dolphin 2609.0 0678b22da67efe193456c79b27a3922a826d7047 + DolphiniOS 7cac54161659421ed95c2cd1c0b0746539a4cd38 + Provenance-Emu/iCube CIR & PsNeon 13cb37e214e45c55b57bff1a7c40be30e5218716 GPL-2.0-or-later; binary 17796080 bytes / 16.97 MB, 780 exports, 60/60 neostation_dolphin_*, 0 Wiimmfi, netplayAbi=1, achievementPresenter=1, useRetroAchievements=true). Stays on Metal 4 with 4x 3D and 4x XFB intact, 16x AF intact, JITARM64 priority + CIR+ fallback intact, all LiveDebug JSON telemetry keys preserved, zero speculative perf patches. TEMPORARY PROBE (remove via git revert 7d48bc15e after next physical iPhone capture): emits diag.seg64_thread_vm_probe every ~4 s from the serial snapshot queue (zero hot-loop overhead, zero Mach port/VM leaks) reporting top 8 Mach threads by user+sys CPU, XNU task_vm_info + task_events_info + getrusage breakdown (compressed/internal/external/reusable/purgeable/faults/pageins/cow/decompressions), and cold-only CIR+ cache counters (DoJit total/fp0/fp1, ClearCache, code KB, live blocks) to attribute the reproducible IPA 973 Seg 63 & Seg 64 anomaly (comp=484-518 MB, pf/s=4340-8968/s, u=167-185%, dlHz=5.2-37 Hz). Physical runtime on iPhone NOT YET MEASURED."
 }
