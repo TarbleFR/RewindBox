@@ -5661,6 +5661,71 @@ s32 CachedInterpreter::ExecuteFusedGpCopyChained(PowerPC::PowerPCState& ppc_stat
   CI_CHAIN_EXIT(payload, sizeof(ExecuteFusedGpCopyOperands));
 }
 
+s32 CachedInterpreter::StoreLoopFillChained(PowerPC::PowerPCState& ppc_state, const void* payload)
+{
+  static_assert(sizeof(StoreLoopFillOperands) % alignof(AnyCallback) == 0);
+  StoreLoopFill(ppc_state, *static_cast<const StoreLoopFillOperands*>(payload));
+  CI_CHAIN_EXIT(payload, sizeof(StoreLoopFillOperands));
+}
+
+s32 CachedInterpreter::CopyLoopFastChained(PowerPC::PowerPCState& ppc_state, const void* payload)
+{
+  static_assert(sizeof(CopyLoopFastOperands) % alignof(AnyCallback) == 0);
+  CopyLoopFast(ppc_state, *static_cast<const CopyLoopFastOperands*>(payload));
+  CI_CHAIN_EXIT(payload, sizeof(CopyLoopFastOperands));
+}
+
+s32 CachedInterpreter::CacheLoopFlushChained(PowerPC::PowerPCState& ppc_state, const void* payload)
+{
+  static_assert(sizeof(CacheLoopFlushOperands) % alignof(AnyCallback) == 0);
+  CacheLoopFlush(ppc_state, *static_cast<const CacheLoopFlushOperands*>(payload));
+  CI_CHAIN_EXIT(payload, sizeof(CacheLoopFlushOperands));
+}
+
+s32 CachedInterpreter::CheckIdleChained(PowerPC::PowerPCState& ppc_state, const void* payload)
+{
+  static_assert(sizeof(CheckIdleOperands) % alignof(AnyCallback) == 0);
+  CheckIdle(ppc_state, *static_cast<const CheckIdleOperands*>(payload));
+  CI_CHAIN_EXIT(payload, sizeof(CheckIdleOperands));
+}
+
+s32 CachedInterpreter::FastForwardCtrIdleChained(PowerPC::PowerPCState& ppc_state,
+                                                 const void* payload)
+{
+  static_assert(sizeof(CheckCtrIdleOperands) % alignof(AnyCallback) == 0);
+  FastForwardCtrIdle(ppc_state, *static_cast<const CheckCtrIdleOperands*>(payload));
+  CI_CHAIN_EXIT(payload, sizeof(CheckCtrIdleOperands));
+}
+
+s32 CachedInterpreter::InterpretWritePcChained(PowerPC::PowerPCState& ppc_state,
+                                               const void* payload)
+{
+  static_assert(sizeof(InterpretOperands) % alignof(AnyCallback) == 0);
+  const auto& operands = *static_cast<const InterpretOperands*>(payload);
+  ppc_state.pc = operands.current_pc;
+  ppc_state.npc = operands.current_pc + 4;
+  operands.func(operands.interpreter, operands.inst);
+  CI_CHAIN_EXIT(payload, sizeof(InterpretOperands));
+}
+
+s32 CachedInterpreter::InterpretFPRFElimChained(PowerPC::PowerPCState& ppc_state,
+                                                const void* payload)
+{
+  static_assert(sizeof(InterpretOperands) % alignof(AnyCallback) == 0);
+  const auto& operands = *static_cast<const InterpretOperands*>(payload);
+  const DeadFPRFHintGuard guard;
+  operands.func(operands.interpreter, operands.inst);
+  CI_CHAIN_EXIT(payload, sizeof(InterpretOperands));
+}
+
+[[gnu::cold]] s32 CachedInterpreter::InterpretFPRFElimChainedDisasm(std::ostream& stream,
+                                                                    const void* payload)
+{
+  const auto& operands = *static_cast<const InterpretOperands*>(payload);
+  fmt::print(stream, "InterpretFPRFElimChained at PC={:#010x}\n", operands.current_pc);
+  return sizeof(AnyCallback) + sizeof(InterpretOperands);
+}
+
 // iCube: chain-capable form of the generic non-terminal record (Interpret<false>).
 s32 CachedInterpreter::InterpretChained(PowerPC::PowerPCState& ppc_state, const void* payload)
 {
@@ -10217,16 +10282,29 @@ void CachedInterpreter::ResetFreeMemoryRanges()
       // handler bulk-fills the first count-1 strides and reconciles CTR/rB/downcount (see StoreLoopFill).
       if (store_loop.matched && i == 0)
       {
-        Write(StoreLoopFill, {interpreter, store_loop.reg_s, store_loop.reg_b, store_loop.stride,
-                              js.compilerPC, store_loop_per_iter, store_loop.elem_size,
-                              store_loop.first_offset});
+        const StoreLoopFillOperands sops = {interpreter,
+                                            store_loop.reg_s,
+                                            store_loop.reg_b,
+                                            store_loop.stride,
+                                            js.compilerPC,
+                                            store_loop_per_iter,
+                                            store_loop.elem_size,
+                                            store_loop.first_offset};
+        WriteChainable(AnyCallback{StoreLoopFillChained}, &sops, sizeof(sops));
       }
       if (copy_loop.matched && i == 0)
       {
-        Write(CopyLoopFast,
-              {copy_loop.stride, js.compilerPC, copy_loop_per_iter, copy_loop.elem_size,
-               copy_loop.first_offset, static_cast<u8>(copy_loop.reg_src),
-               static_cast<u8>(copy_loop.reg_dst), copy_loop.counter_reg, 0, 0});
+        const CopyLoopFastOperands cops = {copy_loop.stride,
+                                           js.compilerPC,
+                                           copy_loop_per_iter,
+                                           copy_loop.elem_size,
+                                           copy_loop.first_offset,
+                                           static_cast<u8>(copy_loop.reg_src),
+                                           static_cast<u8>(copy_loop.reg_dst),
+                                           copy_loop.counter_reg,
+                                           0,
+                                           0};
+        WriteChainable(AnyCallback{CopyLoopFastChained}, &cops, sizeof(cops));
       }
       // iCube: emit the cache-management loop fast-forward callback ALONGSIDE the records, immediately
       // before the first dcbX (i == 0). The unchanged dcbX/addi/bdnz records that follow run the FINAL
@@ -10234,8 +10312,10 @@ void CachedInterpreter::ResetFreeMemoryRanges()
       // CTR/rB/downcount (see CacheLoopFlush).
       if (cache_loop.matched && i == 0)
       {
-        Write(CacheLoopFlush, {static_cast<CacheLoopFlushOperands::CacheOp>(cache_loop.sub),
-                               cache_loop.reg_b, cache_loop.stride, js.compilerPC, cache_loop_per_iter});
+        const CacheLoopFlushOperands fops = {
+            static_cast<CacheLoopFlushOperands::CacheOp>(cache_loop.sub), cache_loop.reg_b,
+            cache_loop.stride, js.compilerPC, cache_loop_per_iter};
+        WriteChainable(AnyCallback{CacheLoopFlushChained}, &fops, sizeof(fops));
       }
       if (IsDebuggingEnabled() && !cpu.IsStepping() &&
           breakpoints.IsAddressBreakPoint(js.compilerPC))
@@ -11879,11 +11959,13 @@ void CachedInterpreter::ResetFreeMemoryRanges()
           {
             WriteChainable(direct, &compact_operands, sizeof(compact_operands));
           }
+          else if (!op.canEndBlock)
+          {
+            WriteChainable(AnyCallback{InterpretFPRFElimChained}, &operands, sizeof(operands));
+          }
           else
           {
-            Write(op.canEndBlock ? CallbackCast(InterpretFPRFElim<true>) :
-                                   CallbackCast(InterpretFPRFElim<false>),
-                  operands);
+            Write(CallbackCast(InterpretFPRFElim<true>), operands);
           }
           emitted = true;
         }
@@ -12542,7 +12624,7 @@ void CachedInterpreter::ResetFreeMemoryRanges()
             }
           }
           else if (op.canEndBlock)
-            Write(CallbackCast(Interpret<true>), operands);
+            WriteChainable(AnyCallback{InterpretWritePcChained}, &operands, sizeof(operands));
           else if (const AnyCallback direct = GetInterpretDirectCallback(func, elim_inst.Rc == 0))
           {
             if (!IsDebuggingEnabled())
@@ -12576,12 +12658,17 @@ void CachedInterpreter::ResetFreeMemoryRanges()
         WriteChainable(AnyCallback{ContinueIfNpc}, &continue_operands, sizeof(continue_operands));
       }
       if (op.branchAction == PPCAnalyst::BranchAction::IdleLoop)
-        Write(CheckIdle, {m_system.GetCoreTiming(), js.blockStart});
+      {
+        const CheckIdleOperands idle_ops = {m_system.GetCoreTiming(), js.blockStart};
+        WriteChainable(AnyCallback{CheckIdleChained}, &idle_ops, sizeof(idle_ops));
+      }
       // For simple CTR-controlled tight loops, fast-forward by exiting the loop and yielding.
       if (op.branchIsCtrIdleLoop)
       {
         const u32 fallthrough_pc = op.address + 4;
-        Write(FastForwardCtrIdle, {m_system.GetCoreTiming(), js.blockStart, fallthrough_pc});
+        const CheckCtrIdleOperands ctr_idle_ops = {m_system.GetCoreTiming(), js.blockStart,
+                                                   fallthrough_pc};
+        WriteChainable(AnyCallback{FastForwardCtrIdleChained}, &ctr_idle_ops, sizeof(ctr_idle_ops));
       }
       if (op.canEndBlock && !folded_link_emitted)
       {
