@@ -787,12 +787,35 @@ def finish_flags(engine, records):
 
 # ---------------------------------------------------------------- inputs
 
+def _force_lf_checkout(target):
+    subprocess.run(['git', '-C', str(target), 'config', 'core.autocrlf', 'false'], check=True)
+    subprocess.run(['git', '-C', str(target), 'config', 'core.eol', 'lf'], check=True)
+
+
 def fetch_git(cache, source_id, offline):
     source = SOURCES.get(source_id) or RESTRICTION_INPUTS[source_id]
     target = cache / source_id
     if (target / '.git').exists():
         head = subprocess.check_output(['git', '-C', str(target), 'rev-parse', 'HEAD'], text=True).strip()
         if head == source['revision']:
+            current_autocrlf = subprocess.run(
+                ['git', '-C', str(target), 'config', '--local', '--get', 'core.autocrlf'],
+                capture_output=True, text=True,
+            ).stdout.strip().lower()
+            if current_autocrlf != 'false':
+                _force_lf_checkout(target)
+                index_file = target / '.git' / 'index'
+                if index_file.exists():
+                    index_file.unlink()
+                res = subprocess.run(['git', '-C', str(target), 'reset', '--hard', '-q', 'HEAD'])
+                if res.returncode != 0:
+                    if os.name == 'nt':
+                        print(f'{source_id}: partial/NTFS LF re-checkout fallback (some paths contain Windows-reserved chars)', flush=True)
+                        # Populate index from HEAD and force-overwrite every file NTFS allows.
+                        subprocess.run(['git', '-C', str(target), 'read-tree', 'HEAD'], check=False)
+                        subprocess.run(['git', '-C', str(target), 'checkout-index', '-a', '-f'], check=False)
+                    else:
+                        raise subprocess.CalledProcessError(res.returncode, res.args)
             return target
         if offline:
             raise SystemExit(f'{source_id}: cached revision {head} is not the pinned one')
@@ -800,6 +823,7 @@ def fetch_git(cache, source_id, offline):
         raise SystemExit(f'{source_id}: missing from the cache')
     shutil.rmtree(target, ignore_errors=True)
     subprocess.run(['git', 'init', '-q', str(target)], check=True)
+    _force_lf_checkout(target)
     subprocess.run(['git', '-C', str(target), 'remote', 'add', 'origin', source['git']], check=True)
     fetch = ['git', '-C', str(target), 'fetch', '-q', '--depth', '1']
     if 'sparse' in source:
@@ -826,7 +850,7 @@ def fetch_rpcs3(cache, offline):
         req = urllib.request.Request(source['download'], headers={'User-Agent': 'RewindBox-Enhancements/1'})
         with urllib.request.urlopen(req, timeout=120) as response:
             payload = json.loads(response.read())
-        target.write_text(payload['patch'], encoding='utf-8')
+        target.write_text(payload['patch'], encoding='utf-8', newline='\n')
     text = target.read_text(encoding='utf-8')
     digest = hashlib.sha256(text.encode()).hexdigest()
     if digest != source['sha256']:

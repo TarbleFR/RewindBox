@@ -9,18 +9,21 @@ import gzip
 import hashlib
 import json
 import re
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 UNSAFE_SWITCH_NAME = re.compile(r'//|[#;\[\]{}\r\n]')
 CATALOGUE = ROOT / 'native/enhancements/catalogue'
 sys.path.insert(0, str(ROOT / 'tools/enhancements'))
 from classify import classify  # noqa: E402
-from build_enhancement_catalog import (FLAGS, ID_REMOVAL_ALLOWLIST, RPCS3_TYPES, SWITCH_DISPLAY,  # noqa: E402
+from build_enhancement_catalog import (FLAGS, ID_REMOVAL_ALLOWLIST, RPCS3_TYPES, SOURCES, SWITCH_DISPLAY,  # noqa: E402
                                       SWITCH_VERSION, atmosphere_writes, azahar_lines, balanced_label,
-                                      entry_flags, switch_alternatives, switch_group)
+                                      entry_flags, fetch_git, switch_alternatives, switch_group)
 
 
 
@@ -812,6 +815,52 @@ class Classification(unittest.TestCase):
         for label, expected in cases.items():
             self.assertEqual(classify(label), expected, label)
         self.assertEqual(classify('Adaptive Exposure Normal', 'graphics'), 'graphics')
+
+    def test_fetch_git_preserves_lf_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            upstream = tmp_path / 'upstream'
+            upstream.mkdir()
+            subprocess.run(['git', 'init', '-q', str(upstream)], check=True)
+            subprocess.run(['git', '-C', str(upstream), 'config', 'core.autocrlf', 'false'], check=True)
+            subprocess.run(['git', '-C', str(upstream), 'config', 'user.email', 'test@example.com'], check=True)
+            subprocess.run(['git', '-C', str(upstream), 'config', 'user.name', 'Test'], check=True)
+            sample = b'line1\nline2\nline3\n'
+            (upstream / 'codes.txt').write_bytes(sample)
+            subprocess.run(['git', '-C', str(upstream), 'add', 'codes.txt'], check=True)
+            subprocess.run(['git', '-C', str(upstream), 'commit', '-q', '-m', 'init'], check=True)
+            rev = subprocess.check_output(['git', '-C', str(upstream), 'rev-parse', 'HEAD'], text=True).strip()
+
+            fake_sources = {
+                **SOURCES,
+                '__lf_test__': {
+                    'git': str(upstream),
+                    'revision': rev,
+                },
+            }
+            cache = tmp_path / 'cache'
+            cache.mkdir()
+            with mock.patch.dict(SOURCES, fake_sources, clear=True):
+                checked_out = fetch_git(cache, '__lf_test__', offline=False)
+                raw = (checked_out / 'codes.txt').read_bytes()
+                self.assertEqual(raw, sample)
+                self.assertNotIn(b'\r\n', raw)
+                autocrlf = subprocess.check_output(
+                    ['git', '-C', str(checked_out), 'config', '--local', '--get', 'core.autocrlf'],
+                    text=True,
+                ).strip()
+                self.assertEqual(autocrlf, 'false')
+
+                # Simulate a stale cache that had core.autocrlf=true and CRLF bytes on disk.
+                subprocess.run(['git', '-C', str(checked_out), 'config', 'core.autocrlf', 'true'], check=True)
+                (checked_out / 'codes.txt').write_bytes(sample.replace(b'\n', b'\r\n'))
+                refreshed = fetch_git(cache, '__lf_test__', offline=False)
+                self.assertEqual((refreshed / 'codes.txt').read_bytes(), sample)
+                autocrlf_after = subprocess.check_output(
+                    ['git', '-C', str(refreshed), 'config', '--local', '--get', 'core.autocrlf'],
+                    text=True,
+                ).strip()
+                self.assertEqual(autocrlf_after, 'false')
 
 
 if __name__ == '__main__':
