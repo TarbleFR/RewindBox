@@ -17,7 +17,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 UPSTREAM = '22f1152783cef1f7e04af7b1c895173e28fd5b03'
-PATCH_SHA256 = 'd8ab939bc12a417260113471979efdc79e257af219647411eb6f4d3e6b274caf'
+PATCH_SHA256 = 'c34f18405e03cfd8e531e670b75b4c95dcae8ae8453e57a9a7328b606c86f087'
 BACKPORTS = (
     '8bd938e9de9ff6455f312cdf8bd64bd37a064c4e',
     '1d13d1e6bbabfbb7a873f2c608c52525ff470e25',
