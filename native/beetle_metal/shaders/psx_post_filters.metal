@@ -1308,7 +1308,7 @@ static inline half3 sample_fi_bicubic_5tap(
     const float2 pos = uv * tex_size - 0.5f;
     const float2 f = fract(pos);
     // Nearly pixel-centered: already 100% sharp; flag high edge contrast to stay on crisp anchor.
-    if (min(f.x, 1.0f - f.x) < 0.04f && min(f.y, 1.0f - f.y) < 0.04f) {
+    if (min(f.x, 1.0f - f.x) < 0.06f && min(f.y, 1.0f - f.y) < 0.06f) {
         out_edge_c = 1.0h;
         return center_rgb;
     }
@@ -1413,8 +1413,8 @@ static inline half3 eval_fi_fullres_rgb(
     half4 conf0;
     const float2 v0 = fi_sample_mid_mv(mvMidTex, confMidTex, s_lin, s_near, uv_mid0, conf0);
 
-    // Pure static early-out (no pan, exact zero vector)
-    if (!has_pan && v0.x == 0.0f && v0.y == 0.0f) {
+    // Pure static early-out (SIMD-uniform so quad_shuffle_xor below remains legal)
+    if (!has_pan && simd_all(v0.x == 0.0f && v0.y == 0.0f)) {
         const half3 rgb = anchor_curr ? texCurr.sample(s_lin, uv).rgb : texPrev.sample(s_lin, uv).rgb;
         if (kWantSharp) {
             out_sharp_ref = rgb;
@@ -1432,69 +1432,43 @@ static inline half3 eval_fi_fullres_rgb(
     const half3 c0 = texCurr.sample(s_lin, clamp(uv_c0, 0.0f, 1.0f)).rgb;
     const half err0 = fi_rgb_err(p0, c0);
 
-    float2 bestV     = v0;
-    float2 bestVuv   = v0_uv;
-    half3  bestP     = p0;
-    half3  bestC     = c0;
-    half   bestErr   = err0;
-    half4  bestConf  = conf0;
-    bool   bestInP   = in_p0;
-    bool   bestInC   = in_c0;
-    float2 bestUvP   = uv_p0;
-    float2 bestUvC   = uv_c0;
-    float2 uv_mid_best = uv_mid0;
-    half   bestScore = err0 + (1.0h - conf0.b) * 0.025h;
+    float2 bestV    = v0;
+    float2 bestVuv  = v0_uv;
+    half3  bestP    = p0;
+    half3  bestC    = c0;
+    half   bestErr  = err0;
+    half4  bestConf = conf0;
+    bool   bestInP  = in_p0;
+    bool   bestInC  = in_c0;
+    float2 bestUvP  = uv_p0;
+    float2 bestUvC  = uv_c0;
 
-    // Candidate 1: unprojected uv (catches centered Spyro / HUD / stationary foreground under pan)
-    if (has_pan) {
-        half4 conf_u;
-        const float2 v_u = fi_sample_mid_mv(mvMidTex, confMidTex, s_lin, s_near, uv, conf_u);
-        if ((abs(v_u.x - bestV.x) + abs(v_u.y - bestV.y)) > 0.5f) {
-            const float2 vu_uv = clamp(v_u * mv_inv, float2(-0.22f), float2(0.22f));
-            const float2 uv_pu = uv + t * vu_uv;
-            const float2 uv_cu = uv - one_m_t * vu_uv;
-            const bool in_pu = (uv_pu.x >= 0.0f && uv_pu.x <= 1.0f && uv_pu.y >= 0.0f && uv_pu.y <= 1.0f);
-            const bool in_cu = (uv_cu.x >= 0.0f && uv_cu.x <= 1.0f && uv_cu.y >= 0.0f && uv_cu.y <= 1.0f);
-            const half3 pu = texPrev.sample(s_lin, clamp(uv_pu, 0.0f, 1.0f)).rgb;
-            const half3 cu = texCurr.sample(s_lin, clamp(uv_cu, 0.0f, 1.0f)).rgb;
-            const half erru = fi_rgb_err(pu, cu);
-            const half scoreu = erru + (1.0h - conf_u.b) * 0.025h;
-            if (scoreu < bestScore) {
-                bestV = v_u; bestVuv = vu_uv;
-                bestP = pu; bestC = cu; bestErr = erru; bestConf = conf_u; bestScore = scoreu;
-                bestInP = in_pu; bestInC = in_cu;
-                bestUvP = uv_pu; bestUvC = uv_cu;
-                uv_mid_best = uv;
-            }
-        }
-        // Fixed-point projection refinement using the foreground/updated vector
-        if (abs(t_m_half) > 0.02f && (abs(v_u.x - v0.x) + abs(v_u.y - v0.y)) > 0.5f) {
-            const float2 uv_mid_fg = clamp(uv + t_m_half * clamp(v_u * mv_inv, float2(-0.22f), float2(0.22f)), 0.0f, 1.0f);
-            half4 conf_fg;
-            const float2 v_fg = fi_sample_mid_mv(mvMidTex, confMidTex, s_lin, s_near, uv_mid_fg, conf_fg);
-            if ((abs(v_fg.x - bestV.x) + abs(v_fg.y - bestV.y)) > 0.5f) {
-                const float2 vfg_uv = clamp(v_fg * mv_inv, float2(-0.22f), float2(0.22f));
-                const float2 uv_pfg = uv + t * vfg_uv;
-                const float2 uv_cfg = uv - one_m_t * vfg_uv;
-                const bool in_pfg = (uv_pfg.x >= 0.0f && uv_pfg.x <= 1.0f && uv_pfg.y >= 0.0f && uv_pfg.y <= 1.0f);
-                const bool in_cfg = (uv_cfg.x >= 0.0f && uv_cfg.x <= 1.0f && uv_cfg.y >= 0.0f && uv_cfg.y <= 1.0f);
-                const half3 pfg = texPrev.sample(s_lin, clamp(uv_pfg, 0.0f, 1.0f)).rgb;
-                const half3 cfg = texCurr.sample(s_lin, clamp(uv_cfg, 0.0f, 1.0f)).rgb;
-                const half errfg = fi_rgb_err(pfg, cfg);
-                const half scorefg = errfg + (1.0h - conf_fg.b) * 0.025h;
-                if (scorefg < bestScore) {
-                    bestV = v_fg; bestVuv = vfg_uv;
-                    bestP = pfg; bestC = cfg; bestErr = errfg; bestConf = conf_fg; bestScore = scorefg;
-                    bestInP = in_pfg; bestInC = in_cfg;
-                    bestUvP = uv_pfg; bestUvC = uv_cfg;
-                    uv_mid_best = uv_mid_fg;
+    // Secondary probes strictly gated: zero extra taps on ~80% of panning pixels
+    if ((err0 > 0.025h || conf0.b < 0.50h) && (has_pan || (abs(v0.x) + abs(v0.y)) > 0.01f)) {
+        // Candidate 1: unprojected uv (catches centered Spyro / HUD / stationary foreground under pan)
+        if (has_pan) {
+            half4 conf_u;
+            const float2 v_u = fi_sample_mid_mv(mvMidTex, confMidTex, s_lin, s_near, uv, conf_u);
+            if ((abs(v_u.x - bestV.x) + abs(v_u.y - bestV.y)) > 0.5f) {
+                const float2 vu_uv = clamp(v_u * mv_inv, float2(-0.22f), float2(0.22f));
+                const float2 uv_pu = uv + t * vu_uv;
+                const float2 uv_cu = uv - one_m_t * vu_uv;
+                const bool in_pu = (uv_pu.x >= 0.0f && uv_pu.x <= 1.0f && uv_pu.y >= 0.0f && uv_pu.y <= 1.0f);
+                const bool in_cu = (uv_cu.x >= 0.0f && uv_cu.x <= 1.0f && uv_cu.y >= 0.0f && uv_cu.y <= 1.0f);
+                const half3 pu = texPrev.sample(s_lin, clamp(uv_pu, 0.0f, 1.0f)).rgb;
+                const half3 cu = texCurr.sample(s_lin, clamp(uv_cu, 0.0f, 1.0f)).rgb;
+                const half erru = fi_rgb_err(pu, cu);
+                if (erru <= 0.055h && erru < bestErr * 0.80h && (conf_u.b >= 0.35h || erru < 0.025h)) {
+                    bestV = v_u; bestVuv = vu_uv;
+                    bestP = pu; bestC = cu; bestErr = erru; bestConf = conf_u;
+                    bestInP = in_pu; bestInC = in_cu;
+                    bestUvP = uv_pu; bestUvC = uv_cu;
                 }
             }
         }
-    }
 
-    if (bestErr > 0.030h && bestInP && bestInC) {
-        if (abs(t_m_half) > 0.02f) {
+        // Candidate 2: self-projected lookup using bestVuv
+        if (bestErr > 0.035h && abs(t_m_half) > 0.02f && bestInP && bestInC) {
             const float2 uv_mid1 = clamp(uv + t_m_half * bestVuv, 0.0f, 1.0f);
             half4 conf1;
             const float2 v1 = fi_sample_mid_mv(mvMidTex, confMidTex, s_lin, s_near, uv_mid1, conf1);
@@ -1507,17 +1481,17 @@ static inline half3 eval_fi_fullres_rgb(
                 const half3 p1 = texPrev.sample(s_lin, clamp(uv_p1, 0.0f, 1.0f)).rgb;
                 const half3 c1 = texCurr.sample(s_lin, clamp(uv_c1, 0.0f, 1.0f)).rgb;
                 const half err1 = fi_rgb_err(p1, c1);
-                if (err1 < bestErr) {
+                if (err1 <= 0.055h && err1 < bestErr * 0.80h && (conf1.b >= 0.35h || err1 < 0.025h)) {
                     bestV = v1; bestVuv = v1_uv;
                     bestP = p1; bestC = c1; bestErr = err1; bestConf = conf1;
                     bestInP = in_p1; bestInC = in_c1;
                     bestUvP = uv_p1; bestUvC = uv_c1;
-                    uv_mid_best = uv_mid1;
                 }
             }
         }
 
-        if (bestErr > 0.045h && (abs(gmv.x - bestV.x) + abs(gmv.y - bestV.y)) > 0.5f) {
+        // Candidate 3: global pan fallback (uv_midg == uv_mid0 -> reuse conf0 with 0 extra fetch)
+        if (bestErr > 0.050h && has_pan && (abs(gmv.x - bestV.x) + abs(gmv.y - bestV.y)) > 0.5f) {
             const float2 uv_pg = uv + t * gv_uv;
             const float2 uv_cg = uv - one_m_t * gv_uv;
             const bool in_pg = (uv_pg.x >= 0.0f && uv_pg.x <= 1.0f && uv_pg.y >= 0.0f && uv_pg.y <= 1.0f);
@@ -1526,168 +1500,136 @@ static inline half3 eval_fi_fullres_rgb(
                 const half3 pg = texPrev.sample(s_lin, uv_pg).rgb;
                 const half3 cg = texCurr.sample(s_lin, uv_cg).rgb;
                 const half errg = fi_rgb_err(pg, cg);
-                if (errg < bestErr * 0.85h) {
-                    const float2 uv_midg = clamp(uv + t_m_half * gv_uv, 0.0f, 1.0f);
+                if (errg <= 0.055h && errg < bestErr * 0.80h) {
                     bestV = gmv; bestVuv = gv_uv;
                     bestP = pg; bestC = cg; bestErr = errg;
-                    bestConf = confMidTex.sample(s_near, uv_midg, level(0.0f));
+                    bestConf = conf0;
                     bestInP = true; bestInC = true;
                     bestUvP = uv_pg; bestUvC = uv_cg;
-                    uv_mid_best = uv_midg;
-                }
-            }
-        }
-
-        if (bestErr > 0.070h && abs(t_m_half) > 0.02f) {
-            const float2 step4 = 4.0f * mv_inv;
-            const float2 nb0 = float2(mvMidTex.sample(s_near, clamp(uv_mid_best + float2( step4.x, 0.0f), 0.0f, 1.0f), level(0.0f)).rg);
-            const float2 nb1 = float2(mvMidTex.sample(s_near, clamp(uv_mid_best + float2(-step4.x, 0.0f), 0.0f, 1.0f), level(0.0f)).rg);
-            const float2 nb2 = float2(mvMidTex.sample(s_near, clamp(uv_mid_best + float2(0.0f,  step4.y), 0.0f, 1.0f), level(0.0f)).rg);
-            const float2 nb3 = float2(mvMidTex.sample(s_near, clamp(uv_mid_best + float2(0.0f, -step4.y), 0.0f, 1.0f), level(0.0f)).rg);
-            float2 v_nb = nb0;
-            float2 uv_nb = clamp(uv_mid_best + float2( step4.x, 0.0f), 0.0f, 1.0f);
-            float max_d = abs(nb0.x - bestV.x) + abs(nb0.y - bestV.y);
-            float d;
-            d = abs(nb1.x - bestV.x) + abs(nb1.y - bestV.y); if (d > max_d) { max_d = d; v_nb = nb1; uv_nb = clamp(uv_mid_best + float2(-step4.x, 0.0f), 0.0f, 1.0f); }
-            d = abs(nb2.x - bestV.x) + abs(nb2.y - bestV.y); if (d > max_d) { max_d = d; v_nb = nb2; uv_nb = clamp(uv_mid_best + float2(0.0f,  step4.y), 0.0f, 1.0f); }
-            d = abs(nb3.x - bestV.x) + abs(nb3.y - bestV.y); if (d > max_d) { max_d = d; v_nb = nb3; uv_nb = clamp(uv_mid_best + float2(0.0f, -step4.y), 0.0f, 1.0f); }
-            if (max_d > 1.0f) {
-                const float2 nb_uv = clamp(v_nb * mv_inv, float2(-0.22f), float2(0.22f));
-                const float2 uv_pn = uv + t * nb_uv;
-                const float2 uv_cn = uv - one_m_t * nb_uv;
-                if (uv_pn.x >= 0.0f && uv_pn.x <= 1.0f && uv_pn.y >= 0.0f && uv_pn.y <= 1.0f &&
-                    uv_cn.x >= 0.0f && uv_cn.x <= 1.0f && uv_cn.y >= 0.0f && uv_cn.y <= 1.0f) {
-                    const half3 pn = texPrev.sample(s_lin, uv_pn).rgb;
-                    const half3 cn = texCurr.sample(s_lin, uv_cn).rgb;
-                    const half errn = fi_rgb_err(pn, cn);
-                    if (errn < bestErr * 0.70h && errn < 0.045h) {
-                        bestV = v_nb; bestVuv = nb_uv;
-                        bestP = pn; bestC = cn; bestErr = errn;
-                        bestConf = confMidTex.sample(s_near, uv_nb, level(0.0f));
-                        bestInP = true; bestInC = true;
-                        bestUvP = uv_pn; bestUvC = uv_cn;
-                        uv_mid_best = clamp(uv + t_m_half * nb_uv, 0.0f, 1.0f);
-                    }
                 }
             }
         }
     }
 
-    // Full-res micro-alignment (4 taps) removes +/-1.5 px residual offset from 1/4-res flow
-    if (bestConf.b >= 0.35h && bestErr > 0.014h && bestErr <= 0.060h &&
-        bestInP && bestInC && (abs(bestV.x) + abs(bestV.y)) >= 0.25f) {
-        const float2 micro[4] = {
-            float2( 1.5f * work_inv.x, 0.0f),
-            float2(-1.5f * work_inv.x, 0.0f),
-            float2(0.0f,  1.5f * work_inv.y),
-            float2(0.0f, -1.5f * work_inv.y)
-        };
-        for (uint i = 0u; i < 4u; ++i) {
-            const float2 muv = bestVuv + micro[i];
-            const float2 uvp = uv + t * muv;
-            const float2 uvc = uv - one_m_t * muv;
-            if (uvp.x >= 0.0f && uvp.x <= 1.0f && uvp.y >= 0.0f && uvp.y <= 1.0f &&
-                uvc.x >= 0.0f && uvc.x <= 1.0f && uvc.y >= 0.0f && uvc.y <= 1.0f) {
-                const half3 pm = texPrev.sample(s_lin, uvp).rgb;
-                const half3 cm = texCurr.sample(s_lin, uvc).rgb;
-                const half em = fi_rgb_err(pm, cm);
-                if (em < bestErr) {
-                    bestErr = em;
-                    bestVuv = muv;
-                    bestUvP = uvp;
-                    bestUvC = uvc;
-                    bestP = pm;
-                    bestC = cm;
-                }
-            }
-        }
-    }
-
-    half unused_edge = 0.0h;
-
-    // Screen-border OOB: pick the sole in-bounds full-res bicubic anchor cleanly
-    if (!bestInP && bestInC) {
-        const float2 uvc = clamp(bestUvC, 0.0f, 1.0f);
-        const half3 outC = sample_fi_bicubic_5tap(texCurr, s_lin, uvc, bestC, tex_size, work_inv, unused_edge);
-        if (kWantSharp) { out_sharp_ref = outC; out_sharp_uv = uvc; out_sharp_use_prev = false; }
-        return outC;
-    }
-    if (!bestInC && bestInP) {
-        const float2 uvp = clamp(bestUvP, 0.0f, 1.0f);
-        const half3 outP = sample_fi_bicubic_5tap(texPrev, s_lin, uvp, bestP, tex_size, work_inv, unused_edge);
-        if (kWantSharp) { out_sharp_ref = outP; out_sharp_uv = uvp; out_sharp_use_prev = true; }
-        return outP;
-    }
-
-    // Clean disocclusion: pick the single unoccluded full-res bicubic anchor
-    const bool is_bg_vec = (length(bestV - gmv) <= 3.5f);
-    if ((is_bg_vec || bestErr > 0.045h) && bestConf.x > 0.5h && bestConf.y < 0.25h) {
-        const float2 uvc = clamp(bestUvC, 0.0f, 1.0f);
-        const half3 outC = sample_fi_bicubic_5tap(texCurr, s_lin, uvc, bestC, tex_size, work_inv, unused_edge);
-        if (kWantSharp) { out_sharp_ref = outC; out_sharp_uv = uvc; out_sharp_use_prev = false; }
-        return outC;
-    }
-    if ((is_bg_vec || bestErr > 0.045h) && bestConf.y > 0.5h && bestConf.x < 0.25h) {
-        const float2 uvp = clamp(bestUvP, 0.0f, 1.0f);
-        const half3 outP = sample_fi_bicubic_5tap(texPrev, s_lin, uvp, bestP, tex_size, work_inv, unused_edge);
-        if (kWantSharp) { out_sharp_ref = outP; out_sharp_uv = uvp; out_sharp_use_prev = true; }
-        return outP;
-    }
-
-    // Reliable match: zero double-exposure on every edge/texture/animation.
-    if (bestConf.b >= 0.35h && bestErr <= 0.060h) {
-        // Pure static cross-fade keeps smooth 120 Hz fades on still screens
-        if ((abs(bestV.x) + abs(bestV.y)) < 0.01f) {
-            const half3 faded = mix(bestP, bestC, half(t));
-            if (kWantSharp) {
-                out_sharp_ref = anchor_curr ? bestC : bestP;
-                out_sharp_uv  = clamp(anchor_curr ? bestUvC : bestUvP, 0.0f, 1.0f);
-                out_sharp_use_prev = !anchor_curr;
-            }
-            return faded;
-        }
-        half edge_c = 1.0h;
-        half3 near_sharp;
-        half3 far_rgb;
-        if (anchor_curr) {
-            const float2 uvc = clamp(bestUvC, 0.0f, 1.0f);
-            near_sharp = sample_fi_bicubic_5tap(texCurr, s_lin, uvc, bestC, tex_size, work_inv, edge_c);
-            far_rgb = bestP;
-            if (kWantSharp) { out_sharp_ref = near_sharp; out_sharp_uv = uvc; out_sharp_use_prev = false; }
-        } else {
-            const float2 uvp = clamp(bestUvP, 0.0f, 1.0f);
-            near_sharp = sample_fi_bicubic_5tap(texPrev, s_lin, uvp, bestP, tex_size, work_inv, edge_c);
-            far_rgb = bestC;
-            if (kWantSharp) { out_sharp_ref = near_sharp; out_sharp_uv = uvp; out_sharp_use_prev = true; }
-        }
-        const half far_w = (anchor_curr ? half(one_m_t) : half(t))
-                         * (1.0h - smoothstep(0.015h, 0.035h, edge_c))
-                         * (1.0h - smoothstep(0.006h, 0.012h, bestErr));
-        if (far_w <= 0.01h) {
-            return near_sharp;
-        }
-        return mix(near_sharp, far_rgb, far_w);
-    }
-
-    // Unreliable flow / non-rigid animation / incoming text (Insomniac sign, COMMENCER FRANCAIS,
-    // fast wing flap): hold ONE consistent camera-compensated full-res bicubic anchor.
+    // Unified single-exit anchor selection (no early returns so quad_shuffle_xor stays SIMD-uniform)
     const float2 uv_cam_p = uv + t * gv_uv;
     const float2 uv_cam_c = uv - one_m_t * gv_uv;
     const bool cam_in_p = (uv_cam_p.x >= 0.0f && uv_cam_p.x <= 1.0f && uv_cam_p.y >= 0.0f && uv_cam_p.y <= 1.0f);
     const bool cam_in_c = (uv_cam_c.x >= 0.0f && uv_cam_c.x <= 1.0f && uv_cam_c.y >= 0.0f && uv_cam_c.y <= 1.0f);
-    const bool pick_curr = (anchor_curr && cam_in_c) || (!cam_in_p && cam_in_c);
-    if (pick_curr) {
-        const float2 uvc = clamp(uv_cam_c, 0.0f, 1.0f);
-        const half3 c = texCurr.sample(s_lin, uvc).rgb;
-        const half3 outC = sample_fi_bicubic_5tap(texCurr, s_lin, uvc, c, tex_size, work_inv, unused_edge);
-        if (kWantSharp) { out_sharp_ref = outC; out_sharp_uv = uvc; out_sharp_use_prev = false; }
-        return outC;
+    const bool v0_is_gmv = ((abs(v0.x - gmv.x) + abs(v0.y - gmv.y)) < 0.01f);
+
+    const bool has_valid_match = (bestConf.b >= 0.35h && bestErr <= 0.060h);
+    const half4 eff_conf = has_valid_match ? bestConf : conf0;
+    const bool is_bg_vec = (length(bestV - gmv) <= 3.5f);
+    const bool disocc_cur = (is_bg_vec || bestErr > 0.035h || !has_valid_match) &&
+                            (eff_conf.x > 0.5h && eff_conf.y < 0.25h) &&
+                            (has_valid_match ? bestInC : cam_in_c);
+    const bool disocc_prev = (is_bg_vec || bestErr > 0.035h || !has_valid_match) &&
+                             (eff_conf.y > 0.5h && eff_conf.x < 0.25h) &&
+                             (has_valid_match ? bestInP : cam_in_p);
+
+    bool   sel_curr = anchor_curr;
+    float2 sel_uv = uv;
+    half3  sel_rgb = half3(0.0h);
+    half3  sel_far_rgb = half3(0.0h);
+    bool   sel_blend_ok = false;
+    bool   sel_skip_bic = false;
+    half   sel_err = bestErr;
+
+    if (!bestInP && bestInC) {
+        // Screen-border OOB: sole in-bounds anchor
+        sel_curr = true;
+        sel_uv = clamp(bestUvC, 0.0f, 1.0f);
+        sel_rgb = bestC;
+    } else if (!bestInC && bestInP) {
+        sel_curr = false;
+        sel_uv = clamp(bestUvP, 0.0f, 1.0f);
+        sel_rgb = bestP;
+    } else if (disocc_cur) {
+        // Clean disocclusion: preserve conf0 flags even when secondary probes failed
+        sel_curr = true;
+        if (has_valid_match) {
+            sel_uv = clamp(bestUvC, 0.0f, 1.0f);
+            sel_rgb = bestC;
+        } else {
+            sel_uv = clamp(uv_cam_c, 0.0f, 1.0f);
+            sel_rgb = v0_is_gmv ? c0 : texCurr.sample(s_lin, sel_uv).rgb;
+        }
+    } else if (disocc_prev) {
+        sel_curr = false;
+        if (has_valid_match) {
+            sel_uv = clamp(bestUvP, 0.0f, 1.0f);
+            sel_rgb = bestP;
+        } else {
+            sel_uv = clamp(uv_cam_p, 0.0f, 1.0f);
+            sel_rgb = v0_is_gmv ? p0 : texPrev.sample(s_lin, sel_uv).rgb;
+        }
+    } else if (has_valid_match) {
+        if ((abs(bestV.x) + abs(bestV.y)) < 0.01f) {
+            // Pure static pixel in mixed tile: preserve smooth 120 Hz fades
+            sel_curr = anchor_curr;
+            sel_uv = clamp(anchor_curr ? bestUvC : bestUvP, 0.0f, 1.0f);
+            sel_rgb = mix(bestP, bestC, half(t));
+            sel_skip_bic = true;
+        } else {
+            sel_curr = anchor_curr;
+            sel_uv = clamp(anchor_curr ? bestUvC : bestUvP, 0.0f, 1.0f);
+            sel_rgb = anchor_curr ? bestC : bestP;
+            sel_far_rgb = anchor_curr ? bestP : bestC;
+            sel_blend_ok = true;
+            sel_err = bestErr;
+        }
+    } else {
+        // Unreliable flow / non-rigid animation / incoming text: single camera-compensated anchor
+        const bool pick_curr = (anchor_curr && cam_in_c) || (!cam_in_p && cam_in_c);
+        if (pick_curr) {
+            sel_curr = true;
+            sel_uv = clamp(uv_cam_c, 0.0f, 1.0f);
+            sel_rgb = v0_is_gmv ? c0 : texCurr.sample(s_lin, sel_uv).rgb;
+        } else {
+            sel_curr = false;
+            sel_uv = clamp(uv_cam_p, 0.0f, 1.0f);
+            sel_rgb = v0_is_gmv ? p0 : texPrev.sample(s_lin, sel_uv).rgb;
+        }
     }
-    const float2 uvp = clamp(uv_cam_p, 0.0f, 1.0f);
-    const half3 p = texPrev.sample(s_lin, uvp).rgb;
-    const half3 outP = sample_fi_bicubic_5tap(texPrev, s_lin, uvp, p, tex_size, work_inv, unused_edge);
-    if (kWantSharp) { out_sharp_ref = outP; out_sharp_uv = uvp; out_sharp_use_prev = true; }
-    return outP;
+
+    // Unified tail: edge-adaptive 5-tap Catmull-Rom bicubic (1 call site, zero taps on flat tiles)
+    const half4 a4 = half4(sel_rgb, 0.0h);
+    const half3 ax = quad_shuffle_xor(a4, ushort(1)).rgb;
+    const half3 ay = quad_shuffle_xor(a4, ushort(2)).rgb;
+    const half3 ad = quad_shuffle_xor(a4, ushort(3)).rgb;
+    const half3 qmn = min(min(sel_rgb, ax), min(ay, ad));
+    const half3 qmx = max(max(sel_rgb, ax), max(ay, ad));
+    const half  q_edge = max(qmx.r - qmn.r, max(qmx.g - qmn.g, qmx.b - qmn.b));
+
+    half3 out_rgb = sel_rgb;
+    half  edge_c = q_edge;
+    const bool want_bic = !sel_skip_bic && (q_edge >= 0.020h);
+    if (!simd_all(!want_bic)) {
+        if (want_bic) {
+            half bic_edge = 0.0h;
+            out_rgb = sel_curr
+                ? sample_fi_bicubic_5tap(texCurr, s_lin, sel_uv, sel_rgb, tex_size, work_inv, bic_edge)
+                : sample_fi_bicubic_5tap(texPrev, s_lin, sel_uv, sel_rgb, tex_size, work_inv, bic_edge);
+            edge_c = max(q_edge, bic_edge);
+        }
+    }
+
+    if (sel_blend_ok) {
+        const half far_w = (sel_curr ? half(one_m_t) : half(t))
+                         * (1.0h - smoothstep(0.015h, 0.035h, edge_c))
+                         * (1.0h - smoothstep(0.006h, 0.012h, sel_err));
+        if (far_w > 0.01h) {
+            out_rgb = mix(out_rgb, sel_far_rgb, far_w);
+        }
+    }
+
+    if (kWantSharp) {
+        out_sharp_ref = out_rgb;
+        out_sharp_uv = sel_uv;
+        out_sharp_use_prev = !sel_curr;
+    }
+    return out_rgb;
 }
 
 // Ultra-lean neutral full-res t-space optical-flow present (no unsharp/bloom/grading)
@@ -2892,19 +2834,24 @@ kernel void psx_fi_splat_mid_comp(
     const float2 v_b_at_prev = float2(bwd_mv.sample(s_lin, gid_c + v_f).rg);
     const float fb_err_f = length(v_f + v_b_at_prev);
     const float fb_tol_f = max(1.25f, 0.14f * (vf_len + length(v_b_at_prev)));
-    const float p_err_f = fi_patch5_err(cur_l4, prev_l4, gid_c, gid_c + v_f);
-    if ((fb_err_f <= fb_tol_f && p_err_f < 0.14f) || (vf_len < 0.01f && p_err_f < 0.02f)) {
-        const half grad_f = fi_l4_grad(cur_l4, gid_c);
-        const float rel = saturate(1.0f - p_err_f * 2.5f - saturate((fb_err_f - fb_tol_f * 0.5f) * 0.4f) * 0.6f);
-        const bool fg_ok_f = (rel > 0.72f && fb_err_f <= max(1.0f, 0.10f * vf_len) && p_err_f < 0.08f && grad_f >= 0.025h);
-        uint prio = 1u + uint(rel * 160.0f) + (fg_ok_f ? min(85u, uint(length(v_f - gmv) * 4.0f)) : 0u);
-        if (vf_len < 0.25f && gmv_len > 2.0f && p_err_f < 0.015f) {
-            prio = min(255u, prio + 85u);
-        }
-        const int2 qf = int2(round(float2(gid) + 0.5f * v_f));
-        if (qf.x >= 0 && qf.x < int(mw) && qf.y >= 0 && qf.y < int(mh)) {
-            atomic_fetch_max_explicit(&mid_packed[uint(qf.y) * mw + uint(qf.x)],
-                                      fi_pack_mid_mv(prio, v_f), memory_order_relaxed);
+    if (fb_err_f <= fb_tol_f || vf_len < 0.01f) {
+        const float p_err_f = fi_patch5_err(cur_l4, prev_l4, gid_c, gid_c + v_f);
+        if ((fb_err_f <= fb_tol_f && p_err_f < 0.14f) || (vf_len < 0.01f && p_err_f < 0.02f)) {
+            const float rel = saturate(1.0f - p_err_f * 2.5f - saturate((fb_err_f - fb_tol_f * 0.5f) * 0.4f) * 0.6f);
+            const float fg_diff_f = length(v_f - gmv);
+            bool fg_ok_f = false;
+            if (rel > 0.72f && fb_err_f <= max(1.0f, 0.10f * vf_len) && p_err_f < 0.08f && fg_diff_f > 0.5f) {
+                fg_ok_f = (fi_l4_grad(cur_l4, gid_c) >= 0.025h);
+            }
+            uint prio = 1u + uint(rel * 160.0f) + (fg_ok_f ? min(85u, uint(fg_diff_f * 4.0f)) : 0u);
+            if (vf_len < 0.25f && gmv_len > 2.0f && p_err_f < 0.015f) {
+                prio = min(255u, prio + 85u);
+            }
+            const int2 qf = int2(round(float2(gid) + 0.5f * v_f));
+            if (qf.x >= 0 && qf.x < int(mw) && qf.y >= 0 && qf.y < int(mh)) {
+                atomic_fetch_max_explicit(&mid_packed[uint(qf.y) * mw + uint(qf.x)],
+                                          fi_pack_mid_mv(prio, v_f), memory_order_relaxed);
+            }
         }
     }
 
@@ -2914,21 +2861,26 @@ kernel void psx_fi_splat_mid_comp(
     const float2 v_f_at_cur = float2(fwd_mv.sample(s_lin, gid_c + v_b).rg);
     const float fb_err_b = length(v_b + v_f_at_cur);
     const float fb_tol_b = max(1.25f, 0.14f * (vb_len + length(v_f_at_cur)));
-    const float p_err_b = fi_patch5_err(prev_l4, cur_l4, gid_c, gid_c + v_b);
-    if ((fb_err_b <= fb_tol_b && p_err_b < 0.14f) || (vb_len < 0.01f && p_err_b < 0.02f)) {
-        const float2 v_eq = -v_b;
-        const half grad_b = fi_l4_grad(prev_l4, gid_c);
-        const float rel = saturate(1.0f - p_err_b * 2.5f - saturate((fb_err_b - fb_tol_b * 0.5f) * 0.4f) * 0.6f);
-        const bool fg_ok_b = (rel > 0.72f && fb_err_b <= max(1.0f, 0.10f * vb_len) && p_err_b < 0.08f && grad_b >= 0.025h);
-        uint prio = 1u + uint(rel * 160.0f) + (fg_ok_b ? min(85u, uint(length(v_eq - gmv) * 4.0f)) : 0u);
-        if (vb_len < 0.25f && gmv_len > 2.0f && p_err_b < 0.015f) {
-            prio = min(255u, prio + 85u);
-        }
-        prio = max(1u, prio - 1u);
-        const int2 qb = int2(round(float2(gid) + 0.5f * v_b));
-        if (qb.x >= 0 && qb.x < int(mw) && qb.y >= 0 && qb.y < int(mh)) {
-            atomic_fetch_max_explicit(&mid_packed[uint(qb.y) * mw + uint(qb.x)],
-                                      fi_pack_mid_mv(prio, v_eq), memory_order_relaxed);
+    if (fb_err_b <= fb_tol_b || vb_len < 0.01f) {
+        const float p_err_b = fi_patch5_err(prev_l4, cur_l4, gid_c, gid_c + v_b);
+        if ((fb_err_b <= fb_tol_b && p_err_b < 0.14f) || (vb_len < 0.01f && p_err_b < 0.02f)) {
+            const float2 v_eq = -v_b;
+            const float rel = saturate(1.0f - p_err_b * 2.5f - saturate((fb_err_b - fb_tol_b * 0.5f) * 0.4f) * 0.6f);
+            const float fg_diff_b = length(v_eq - gmv);
+            bool fg_ok_b = false;
+            if (rel > 0.72f && fb_err_b <= max(1.0f, 0.10f * vb_len) && p_err_b < 0.08f && fg_diff_b > 0.5f) {
+                fg_ok_b = (fi_l4_grad(prev_l4, gid_c) >= 0.025h);
+            }
+            uint prio = 1u + uint(rel * 160.0f) + (fg_ok_b ? min(85u, uint(fg_diff_b * 4.0f)) : 0u);
+            if (vb_len < 0.25f && gmv_len > 2.0f && p_err_b < 0.015f) {
+                prio = min(255u, prio + 85u);
+            }
+            prio = max(1u, prio - 1u);
+            const int2 qb = int2(round(float2(gid) + 0.5f * v_b));
+            if (qb.x >= 0 && qb.x < int(mw) && qb.y >= 0 && qb.y < int(mh)) {
+                atomic_fetch_max_explicit(&mid_packed[uint(qb.y) * mw + uint(qb.x)],
+                                          fi_pack_mid_mv(prio, v_eq), memory_order_relaxed);
+            }
         }
     }
 }
@@ -3018,16 +2970,15 @@ kernel void psx_fi_resolve_mid_comp(
         }
     }
 
-    constexpr sampler s_lin(coord::pixel, address::clamp_to_edge, filter::linear);
     constexpr sampler s_near(coord::pixel, address::clamp_to_edge, filter::nearest);
     const float2 gid_c = float2(gid) + 0.5f;
     const float2 q_cur  = gid_c - 0.5f * mv;
     const float2 q_prev = gid_c + 0.5f * mv;
     const bool in_cur  = (q_cur.x >= 0.0f && q_cur.x < float(mw) && q_cur.y >= 0.0f && q_cur.y < float(mh));
     const bool in_prev = (q_prev.x >= 0.0f && q_prev.x < float(mw) && q_prev.y >= 0.0f && q_prev.y < float(mh));
-    const float tol = max(1.75f, 0.18f * length(mv));
-    const bool cur_ok  = in_cur  && (length(float2(fwd_mv.sample(s_lin, q_cur).rg) - mv) <= tol);
-    const bool prev_ok = in_prev && (length(-float2(bwd_mv.sample(s_lin, q_prev).rg) - mv) <= tol);
+    const float tol = max(1.25f, 0.14f * length(mv));
+    const bool cur_ok  = in_cur  && (length(float2(fwd_mv.sample(s_near, q_cur).rg) - mv) <= tol);
+    const bool prev_ok = in_prev && (length(-float2(bwd_mv.sample(s_near, q_prev).rg) - mv) <= tol);
     const half disocc_cur = (cur_ok && !prev_ok) ? 1.0h : 0.0h;
     const half occ_prev   = (prev_ok && !cur_ok) ? 1.0h : 0.0h;
     half flow_quality = 0.0h;
