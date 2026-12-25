@@ -380,7 +380,8 @@ GPU_DISPOSE_NEW = '''            lock (TexturePools)
 
 TP_FIELD_OLD = '''        private readonly BitMap _invalidMap;'''
 TP_FIELD_NEW = '''        private readonly BitMap _invalidMap;
-        private BitMap _targetFilteredMap;'''
+        private BitMap _targetFilteredMap;
+        private bool _hasTargetFilteredMap;'''
 
 TP_INVAL_OLD = '''                if (texture != null || _invalidMap.IsSet(id))
                 {
@@ -390,14 +391,17 @@ TP_INVAL_OLD = '''                if (texture != null || _invalidMap.IsSet(id))
 
                 _invalidMap.Clear(id);'''
 
-TP_INVAL_NEW = '''                if (texture != null || _invalidMap.IsSet(id) || (_targetFilteredMap != null && _targetFilteredMap.IsSet(id)))
+TP_INVAL_NEW = '''                if (texture != null || _invalidMap.IsSet(id) || (_hasTargetFilteredMap && _targetFilteredMap.IsSet(id)))
                 {
                     // The item was removed or the id is no longer known to be invalid/filtered: its binding may change.
                     LogDeltaChange(id);
                 }
 
                 _invalidMap.Clear(id);
-                _targetFilteredMap?.Clear(id);'''
+                if (_hasTargetFilteredMap)
+                {
+                    _targetFilteredMap.Clear(id);
+                }'''
 
 TP_COMPAT_OLD = '''        internal Texture PeekForBindingDelta(int id, out bool knownInvalid)'''
 TP_COMPAT_NEW = '''        /// <summary>
@@ -405,8 +409,9 @@ TP_COMPAT_NEW = '''        /// <summary>
         /// describes a texture whose target is compatible with <paramref name="bindingTarget"/> before materializing
         /// a host texture or pinning BindlessArrayMembershipCount in a direct pool array.
         /// </summary>
-        internal bool IsDescriptorTargetCompatible(int id, Target bindingTarget)
+        internal bool IsDescriptorTargetCompatible(int id, Target bindingTarget, out bool targetMismatch)
         {
+            targetMismatch = false;
             if ((uint)id >= Items.Length || _invalidMap.IsSet(id))
             {
                 return false;
@@ -451,7 +456,14 @@ TP_COMPAT_NEW = '''        /// <summary>
 
             if (!compatible)
             {
-                (_targetFilteredMap ??= new BitMap(Items.Length)).Set(id);
+                if (!_hasTargetFilteredMap)
+                {
+                    _targetFilteredMap = new BitMap(Items.Length);
+                    _hasTargetFilteredMap = true;
+                }
+
+                _targetFilteredMap.Set(id);
+                targetMismatch = true;
             }
 
             return compatible;
@@ -518,10 +530,10 @@ TBAC_DELTA_UNCHANGED_NEW = '''            public bool DeltaUnchanged(int index, 
                 {
                     if (item == null)
                     {
-                        return knownInvalid || !texturePool.IsDescriptorTargetCompatible(index, bindingTarget);
+                        return knownInvalid || !texturePool.IsDescriptorTargetCompatible(index, bindingTarget, out _);
                     }
 
-                    return !texturePool.IsDescriptorTargetCompatible(index, bindingTarget);
+                    return !texturePool.IsDescriptorTargetCompatible(index, bindingTarget, out _);
                 }
 
                 if (item == null)
@@ -580,9 +592,12 @@ TBAC_POOL_LOOP_NEW = '''                    if (isSampler)
                     {
                         sampler = samplerPool?.Get(index);
                     }
-                    else if (!texturePool.IsDescriptorTargetCompatible(index, bindingInfo.Target))
+                    else if (!texturePool.IsDescriptorTargetCompatible(index, bindingInfo.Target, out bool targetMismatch))
                     {
-                        Interlocked.Increment(ref _targetIncompatibleSkips);
+                        if (targetMismatch)
+                        {
+                            Interlocked.Increment(ref _targetIncompatibleSkips);
+                        }
                     }
                     else
                     {
@@ -680,9 +695,12 @@ TBAC_DELTA_LOOP_NEW = '''                    if (isSampler)
                     {
                         sampler = samplerPool?.Get(index);
                     }
-                    else if (!texturePool.IsDescriptorTargetCompatible(index, bindingInfo.Target))
+                    else if (!texturePool.IsDescriptorTargetCompatible(index, bindingInfo.Target, out bool targetMismatch))
                     {
-                        Interlocked.Increment(ref _targetIncompatibleSkips);
+                        if (targetMismatch)
+                        {
+                            Interlocked.Increment(ref _targetIncompatibleSkips);
+                        }
                     }
                     else
                     {
@@ -946,6 +964,9 @@ GPU_HOT_FB_FIELD_NEW = '''        private StrictSyncPacer _strictSyncPacer; // G
 
         internal void MarkPendingHotBufferFeedback() => _hasPendingHotBufferFeedback = true;'''
 
+GPU_HOT_FB_GUARD_OLD = '''            if (force || _pendingSync || (syncPoint && SyncpointActions.Count > 0))'''
+GPU_HOT_FB_GUARD_NEW = '''            if (force || _pendingSync || _hasPendingHotBufferFeedback || (syncPoint && SyncpointActions.Count > 0))'''
+
 GPU_HOT_FB_SYNC_OLD = '''                if (strict && !force && _strictSyncPacer.Defer(caller, System.Diagnostics.Stopwatch.GetTimestamp(), System.Diagnostics.Stopwatch.Frequency))
                 {
                     strict = false;
@@ -1016,6 +1037,7 @@ def apply(source):
     once(gpu_context, GPU_TRIM_LOG_OLD, GPU_TRIM_LOG_NEW)
     once(gpu_context, GPU_COLD_LOG_OLD, GPU_COLD_LOG_NEW)
     once(gpu_context, GPU_HOT_FB_FIELD_OLD, GPU_HOT_FB_FIELD_NEW)
+    once(gpu_context, GPU_HOT_FB_GUARD_OLD, GPU_HOT_FB_GUARD_NEW)
     once(gpu_context, GPU_HOT_FB_SYNC_OLD, GPU_HOT_FB_SYNC_NEW)
 
     return [source / rel for rel in BASELINE]
