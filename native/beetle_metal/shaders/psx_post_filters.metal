@@ -1407,11 +1407,36 @@ static inline half3 eval_fi_fullres_rgb(
     const bool   has_pan = (abs(gmv.x) + abs(gmv.y)) >= 0.5f;
     const float2 gv_uv = clamp(gmv * mv_inv, float2(-0.22f), float2(0.22f));
 
-    // Adaptive t=0.5 lookup: query global-pan-projected midpoint first so panning walls/pillars
-    // align properly at t=0.2/0.8 instead of lagging by ~21 px.
-    const float2 uv_mid0 = has_pan ? clamp(uv + t_m_half * gv_uv, 0.0f, 1.0f) : uv;
+    // Adaptive t=0.5 lookup with foreground priority during pan: when t != 0.5, shifting
+    // unconditionally by t_m_half * gv_uv moves off centered/foreground sprites (e.g. Spyro/HUD)
+    // onto panning background grass, producing a near-zero background match that erases the sprite.
     half4 conf0;
-    const float2 v0 = fi_sample_mid_mv(mvMidTex, confMidTex, s_lin, s_near, uv_mid0, conf0);
+    float2 v0;
+    bool primary_is_fg = false;
+    if (has_pan && abs(t_m_half) > 0.02f) {
+        half4 conf_u;
+        const float2 v_u = fi_sample_mid_mv(mvMidTex, confMidTex, s_lin, s_near, uv, conf_u);
+        if (length(v_u - gmv) > 2.5f) {
+            if (length(v_u) > 1.5f) {
+                const float2 uv_fg_mid = clamp(uv + t_m_half * clamp(v_u * mv_inv, float2(-0.22f), float2(0.22f)), 0.0f, 1.0f);
+                half4 conf_fg;
+                const float2 v_fg = fi_sample_mid_mv(mvMidTex, confMidTex, s_lin, s_near, uv_fg_mid, conf_fg);
+                if (length(v_fg - gmv) > 2.5f) {
+                    v0 = v_fg;
+                    conf0 = conf_fg;
+                    primary_is_fg = true;
+                }
+            } else {
+                v0 = v_u;
+                conf0 = conf_u;
+                primary_is_fg = true;
+            }
+        }
+    }
+    if (!primary_is_fg) {
+        const float2 uv_mid0 = has_pan ? clamp(uv + t_m_half * gv_uv, 0.0f, 1.0f) : uv;
+        v0 = fi_sample_mid_mv(mvMidTex, confMidTex, s_lin, s_near, uv_mid0, conf0);
+    }
 
     // Pure static early-out (SIMD-uniform so quad_shuffle_xor below remains legal)
     if (!has_pan && simd_all(v0.x == 0.0f && v0.y == 0.0f)) {
@@ -1443,10 +1468,12 @@ static inline half3 eval_fi_fullres_rgb(
     float2 bestUvP  = uv_p0;
     float2 bestUvC  = uv_c0;
 
+    const bool is_fg_pixel = primary_is_fg || (has_pan && abs(t_m_half) <= 0.02f && length(v0 - gmv) > 2.5f);
+
     // Secondary probes strictly gated: zero extra taps on ~80% of panning pixels
     if ((err0 > 0.025h || conf0.b < 0.50h) && (has_pan || (abs(v0.x) + abs(v0.y)) > 0.01f)) {
         // Candidate 1: unprojected uv (catches centered Spyro / HUD / stationary foreground under pan)
-        if (has_pan) {
+        if (has_pan && !primary_is_fg) {
             half4 conf_u;
             const float2 v_u = fi_sample_mid_mv(mvMidTex, confMidTex, s_lin, s_near, uv, conf_u);
             if ((abs(v_u.x - bestV.x) + abs(v_u.y - bestV.y)) > 0.5f) {
@@ -1491,7 +1518,7 @@ static inline half3 eval_fi_fullres_rgb(
         }
 
         // Candidate 3: global pan fallback (uv_midg == uv_mid0 -> reuse conf0 with 0 extra fetch)
-        if (bestErr > 0.050h && has_pan && (abs(gmv.x - bestV.x) + abs(gmv.y - bestV.y)) > 0.5f) {
+        if (bestErr > 0.050h && has_pan && !is_fg_pixel && (abs(gmv.x - bestV.x) + abs(gmv.y - bestV.y)) > 0.5f) {
             const float2 uv_pg = uv + t * gv_uv;
             const float2 uv_cg = uv - one_m_t * gv_uv;
             const bool in_pg = (uv_pg.x >= 0.0f && uv_pg.x <= 1.0f && uv_pg.y >= 0.0f && uv_pg.y <= 1.0f);
@@ -1551,6 +1578,9 @@ static inline half3 eval_fi_fullres_rgb(
         if (has_valid_match) {
             sel_uv = clamp(bestUvC, 0.0f, 1.0f);
             sel_rgb = bestC;
+        } else if (is_fg_pixel) {
+            sel_uv = clamp(bestUvC, 0.0f, 1.0f);
+            sel_rgb = bestC;
         } else {
             sel_uv = clamp(uv_cam_c, 0.0f, 1.0f);
             sel_rgb = v0_is_gmv ? c0 : texCurr.sample(s_lin, sel_uv).rgb;
@@ -1558,6 +1588,9 @@ static inline half3 eval_fi_fullres_rgb(
     } else if (disocc_prev) {
         sel_curr = false;
         if (has_valid_match) {
+            sel_uv = clamp(bestUvP, 0.0f, 1.0f);
+            sel_rgb = bestP;
+        } else if (is_fg_pixel) {
             sel_uv = clamp(bestUvP, 0.0f, 1.0f);
             sel_rgb = bestP;
         } else {
@@ -1578,6 +1611,19 @@ static inline half3 eval_fi_fullres_rgb(
             sel_far_rgb = anchor_curr ? bestP : bestC;
             sel_blend_ok = true;
             sel_err = bestErr;
+        }
+    } else if (is_fg_pixel) {
+        // Non-rigid animating foreground during pan: hold crisp foreground anchor instead of
+        // warping by global camera pan (prevents background grass slicing through sprites/limbs).
+        const bool pick_curr = (anchor_curr && bestInC) || (!bestInP && bestInC);
+        if (pick_curr) {
+            sel_curr = true;
+            sel_uv = clamp(bestUvC, 0.0f, 1.0f);
+            sel_rgb = bestC;
+        } else {
+            sel_curr = false;
+            sel_uv = clamp(bestUvP, 0.0f, 1.0f);
+            sel_rgb = bestP;
         }
     } else {
         // Unreliable flow / non-rigid animation / incoming text: single camera-compensated anchor
@@ -2917,6 +2963,8 @@ kernel void psx_fi_resolve_mid_comp(
 
     if (gid.x >= mw || gid.y >= mh) return;
 
+    constexpr sampler s_near(coord::pixel, address::clamp_to_edge, filter::nearest);
+    const float2 gid_c = float2(gid) + 0.5f;
     const float2 gmv = global_mv_buf[0];
     const uint center_p = sh_p[tid.y + 1u][tid.x + 1u];
     float2 mv = gmv;
@@ -2945,6 +2993,26 @@ kernel void psx_fi_resolve_mid_comp(
                 filled_interior = true;
             }
         }
+        if (!filled_interior && length(gmv) > 1.5f && nb_cnt >= 2u) {
+            // Preserve thin animating foreground limbs (wings/tail/Sparx) against background gmv
+            // bleed when local fwd/bwd flow shows no background evidence at gid.
+            const float2 fwd_c = float2(fwd_mv.sample(s_near, gid_c).rg);
+            const float2 bwd_c = -float2(bwd_mv.sample(s_near, gid_c).rg);
+            const bool bg_ev = (length(fwd_c - gmv) <= 3.5f) || (length(bwd_c - gmv) <= 3.5f);
+            if (!bg_ev) {
+                float2 fg_nb[8];
+                uint fg_cnt = 0u;
+                for (uint i = 0u; i < nb_cnt; ++i) {
+                    if (length(nb_v[i] - gmv) > 3.5f) {
+                        fg_nb[fg_cnt++] = nb_v[i];
+                    }
+                }
+                if (fg_cnt >= 2u) {
+                    mv = fi_vec_median(fg_nb, fg_cnt, float2(0.0f));
+                    filled_interior = true;
+                }
+            }
+        }
         if (!filled_interior) {
             // Hole-fill with closest-to-global (background) neighbor, never foreground bleed
             bool found = false;
@@ -2970,8 +3038,6 @@ kernel void psx_fi_resolve_mid_comp(
         }
     }
 
-    constexpr sampler s_near(coord::pixel, address::clamp_to_edge, filter::nearest);
-    const float2 gid_c = float2(gid) + 0.5f;
     const float2 q_cur  = gid_c - 0.5f * mv;
     const float2 q_prev = gid_c + 0.5f * mv;
     const bool in_cur  = (q_cur.x >= 0.0f && q_cur.x < float(mw) && q_cur.y >= 0.0f && q_cur.y < float(mh));
