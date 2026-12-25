@@ -43959,6 +43959,121 @@
           "format": "edition-pnach"
         }
       ]
+    },
+    {
+      "id": "zoutianxia_cn_202612exp2",
+      "name": "zoutianxia RetroArch Cheats CN (Dec 2026 Pass 2)",
+      "url": "https://github.com/zoutianxia/RetroArch-cheats-CN",
+      "revision": "cc30d0101a17dbc313e0f5206349419eb9d1129a",
+      "sha256": "2a047855e98467eea31b61a8f57b3476e4e2ebc734da0a00dfecc4f9bf4bc21d",
+      "download_url": "https://codeload.github.com/zoutianxia/RetroArch-cheats-CN/tar.gz/cc30d0101a17dbc313e0f5206349419eb9d1129a",
+      "license": "GPL-3.0 (zoutianxia/RetroArch-cheats-CN); original cheat authors retained",
+      "research_id": 118,
+      "status": "available",
+      "import_scope": "Delta of genuinely new complete PS1 RetroArch .cht programs, deduplicated globally",
+      "publication": {
+        "enabled": true,
+        "reason": "Delta of genuinely new complete PS1 RetroArch .cht programs, deduplicated globally"
+      },
+      "archive": "tar.gz",
+      "members": [
+        {
+          "glob": "*.cht",
+          "format": "retroarch-cht",
+          "system": "psx",
+          "title_from_filename": true
+        }
+      ]
+    },
+    {
+      "id": "smoker1_ra_202612exp2",
+      "name": "Smoker1 RetroArch 1.7.4+ Cheats (Dec 2026 Pass 2)",
+      "url": "https://github.com/Smoker1/RetroArch-174-and-above-Cheats",
+      "revision": "d07b731562d3a68d089dc0a1ba62311b65a1d312",
+      "sha256": "ade04b580179d82672db4fbe081a75e0255ff8f4c432057ed657ec0282ecd630",
+      "download_url": "https://codeload.github.com/Smoker1/RetroArch-174-and-above-Cheats/tar.gz/d07b731562d3a68d089dc0a1ba62311b65a1d312",
+      "license": "Unspecified; preserve original author rights and source notices",
+      "research_id": 119,
+      "status": "available",
+      "import_scope": "Delta of complete GBA/N64/MD RetroArch .cht programs; origin-only recipes in v2",
+      "publication": {
+        "enabled": true,
+        "reason": "Delta of complete GBA/N64/MD RetroArch .cht programs; origin-only recipes in v2"
+      },
+      "archive": "tar.gz",
+      "members": [
+        {
+          "glob": "*/FinalBurn Neo/*.cht",
+          "format": "retroarch-cht",
+          "system": "arcade",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/FB Alpha/*.cht",
+          "format": "retroarch-cht",
+          "system": "arcade",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/FB Alpha Official Cheats/*.ini",
+          "format": "fbneo-ini"
+        },
+        {
+          "glob": "*/Nintendo 64/*.cht",
+          "format": "retroarch-cht",
+          "system": "n64",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/Gambatte/*.cht",
+          "format": "retroarch-cht",
+          "system": "gb",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/PicoDrive/*.cht",
+          "format": "retroarch-cht",
+          "system": "md",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/Snes9x 2010/*.cht",
+          "format": "retroarch-cht",
+          "system": "snes",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/VBA Next/*.cht",
+          "format": "retroarch-cht",
+          "system": "gba",
+          "title_from_filename": true
+        }
+      ]
+    },
+    {
+      "id": "darkphoenix_psx_202612exp2",
+      "name": "darkphoenixfox RetroArch PSX Cheats (Dec 2026 Pass 2)",
+      "url": "https://github.com/darkphoenixfox/retroarch_cheats_psx",
+      "revision": "200bbe54a3c3b34f03bf74b54e2b2b85e55b2f0b",
+      "sha256": "39ccd2ab5d07bbe8f773d89795b5262dc522e4d74f9aa48394b337334ea77265",
+      "download_url": "https://codeload.github.com/darkphoenixfox/retroarch_cheats_psx/tar.gz/200bbe54a3c3b34f03bf74b54e2b2b85e55b2f0b",
+      "license": "Unspecified; preserve original author rights and source notices",
+      "research_id": 120,
+      "status": "available",
+      "import_scope": "Delta of complete PS1 RetroArch .cht programs; origin-only recipes in v2",
+      "publication": {
+        "enabled": true,
+        "reason": "Delta of complete PS1 RetroArch .cht programs; origin-only recipes in v2"
+      },
+      "archive": "tar.gz",
+      "members": [
+        {
+          "glob": "*/Sony - PlayStation/*.cht",
+          "format": "retroarch-cht",
+          "system": "psx",
+          "title_from_filename": true
+        }
+      ]
     }
   ],
   "publication_policy": "Only available programs for reviewed current adapters; incomplete identities are edition candidates requiring confirmation. Historical references and failed/pending adaptations stay in the audit, not the active download."

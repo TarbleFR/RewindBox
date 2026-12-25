@@ -282,7 +282,8 @@ SOURCES = {'geckoarchive': Gecko, 'duckstation': DuckStation, 'cwcheat': Source,
            'vcx33_ffx_202612exp': PnachByCrc, 'ike9000e_ps2_202612exp': PnachByCrc,
            'pcsx2_patches_202612exp': PnachByCrc, 'peterdelta_ps2_202612exp': PnachByCrc,
            'gabominated_ps2_202612exp': PnachByCrc, 'nethersx2_ps2_202612exp': PnachByCrc,
-           'eszuri_ps2_202612exp': PnachByCrc, 'yuki_pnach_202612exp': PnachByCrc}
+           'eszuri_ps2_202612exp': PnachByCrc, 'yuki_pnach_202612exp': PnachByCrc,
+           'smoker1_ra_202612exp2': Source, 'darkphoenix_psx_202612exp2': Source}
 
 
 def locate(raw, data, encoding):

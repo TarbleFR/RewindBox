@@ -18,8 +18,8 @@
    "programs": 4336
   },
   "licence-declared": {
-   "sources": 19,
-   "programs": 1031754
+   "sources": 20,
+   "programs": 1031944
   },
   "compiler-licence": {
    "sources": 14,
@@ -34,8 +34,8 @@
    "programs": 44031
   },
   "no-licence-evidence": {
-   "sources": 39,
-   "programs": 640897
+   "sources": 41,
+   "programs": 641058
   },
   "withheld": {
    "sources": 5,
@@ -950,6 +950,39 @@
    "verdict": "no-licence-evidence",
    "evidence": "No redistribution licence verified in YukiXXL/PS2-modding at 942820d901bf; published by origin recipe only in v2 (zero hosted code)",
    "maintainer_decision": "keep published (December 2026 unified catalogue expansion; origin-only in v2 for unhosted verdicts)"
+  },
+  {
+   "id": "zoutianxia_cn_202612exp2",
+   "name": "zoutianxia RetroArch Cheats CN (Dec 2026 Pass 2)",
+   "url": "https://github.com/zoutianxia/RetroArch-cheats-CN",
+   "revision": "cc30d0101a17dbc313e0f5206349419eb9d1129a",
+   "programs": 190,
+   "license_metadata": "GPL-3.0 (zoutianxia/RetroArch-cheats-CN); original cheat authors retained",
+   "verdict": "licence-declared",
+   "evidence": "GPL-3.0 License (zoutianxia/RetroArch-cheats-CN at cc30d0101a17)",
+   "maintainer_decision": "keep published (December 2026 Pass 2 unified catalogue expansion; origin-only in v2 for unhosted verdicts)"
+  },
+  {
+   "id": "smoker1_ra_202612exp2",
+   "name": "Smoker1 RetroArch 1.7.4+ Cheats (Dec 2026 Pass 2)",
+   "url": "https://github.com/Smoker1/RetroArch-174-and-above-Cheats",
+   "revision": "d07b731562d3a68d089dc0a1ba62311b65a1d312",
+   "programs": 138,
+   "license_metadata": "Unspecified; preserve original author rights and source notices",
+   "verdict": "no-licence-evidence",
+   "evidence": "No redistribution licence verified in Smoker1/RetroArch-174-and-above-Cheats at d07b731562d3; published by origin recipe only in v2 (zero hosted code)",
+   "maintainer_decision": "keep published (December 2026 Pass 2 unified catalogue expansion; origin-only in v2 for unhosted verdicts)"
+  },
+  {
+   "id": "darkphoenix_psx_202612exp2",
+   "name": "darkphoenixfox RetroArch PSX Cheats (Dec 2026 Pass 2)",
+   "url": "https://github.com/darkphoenixfox/retroarch_cheats_psx",
+   "revision": "200bbe54a3c3b34f03bf74b54e2b2b85e55b2f0b",
+   "programs": 23,
+   "license_metadata": "Unspecified; preserve original author rights and source notices",
+   "verdict": "no-licence-evidence",
+   "evidence": "No redistribution licence verified in darkphoenixfox/retroarch_cheats_psx at 200bbe54a3c3; published by origin recipe only in v2 (zero hosted code)",
+   "maintainer_decision": "keep published (December 2026 Pass 2 unified catalogue expansion; origin-only in v2 for unhosted verdicts)"
   }
  ],
  "decision_pending": null,

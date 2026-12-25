@@ -863,3 +863,39 @@ Existing v1 and v2 packs remain byte-identical; withheld sources (including `pok
 - **Pinned input SHA-256:** `3dc007045d8eb6c99f978225a5f6311490c3d78c25dca0403a0fbce3eb835de9`.
 - **Added programs:** 674.
 - **Imported scope:** Delta of newly added complete PS2 .pnach programs; origin-only recipes in v2
+
+## December 2026 unified catalogue expansion (Pass 2)
+
+Additive Pass 2 delta published from `tools/cheats/publish_delta_202612_exp2.py`: **+351 programs** across **3 new contributing source entries**. Total catalogue: **81 sources**, **2,426,665 programs**, **58,110 identity groups**, **897 packs** (`v2/manifest.json.gz`: 9,474,596 B).
+
+Existing v1 and v2 packs remain byte-identical; withheld sources (including `pokemonfrance`) remain excluded with their credits.
+
+### zoutianxia RetroArch Cheats CN (Dec 2026 Pass 2)
+
+- **Source entry:** `zoutianxia_cn_202612exp2`.
+- **Source:** [zoutianxia RetroArch Cheats CN (Dec 2026 Pass 2)](https://github.com/zoutianxia/RetroArch-cheats-CN).
+- **Recorded rights notice:** GPL-3.0 (zoutianxia/RetroArch-cheats-CN); original cheat authors retained
+- **Pinned input revision:** `cc30d0101a17dbc313e0f5206349419eb9d1129a`.
+- **Pinned input SHA-256:** `2a047855e98467eea31b61a8f57b3476e4e2ebc734da0a00dfecc4f9bf4bc21d`.
+- **Added programs:** 190.
+- **Imported scope:** Delta of genuinely new complete PS1 RetroArch .cht programs, deduplicated globally
+
+### Smoker1 RetroArch 1.7.4+ Cheats (Dec 2026 Pass 2)
+
+- **Source entry:** `smoker1_ra_202612exp2`.
+- **Source:** [Smoker1 RetroArch 1.7.4+ Cheats (Dec 2026 Pass 2)](https://github.com/Smoker1/RetroArch-174-and-above-Cheats).
+- **Recorded rights notice:** Unspecified; preserve original author rights and source notices
+- **Pinned input revision:** `d07b731562d3a68d089dc0a1ba62311b65a1d312`.
+- **Pinned input SHA-256:** `ade04b580179d82672db4fbe081a75e0255ff8f4c432057ed657ec0282ecd630`.
+- **Added programs:** 138.
+- **Imported scope:** Delta of complete GBA/N64/MD RetroArch .cht programs; origin-only recipes in v2
+
+### darkphoenixfox RetroArch PSX Cheats (Dec 2026 Pass 2)
+
+- **Source entry:** `darkphoenix_psx_202612exp2`.
+- **Source:** [darkphoenixfox RetroArch PSX Cheats (Dec 2026 Pass 2)](https://github.com/darkphoenixfox/retroarch_cheats_psx).
+- **Recorded rights notice:** Unspecified; preserve original author rights and source notices
+- **Pinned input revision:** `200bbe54a3c3b34f03bf74b54e2b2b85e55b2f0b`.
+- **Pinned input SHA-256:** `39ccd2ab5d07bbe8f773d89795b5262dc522e4d74f9aa48394b337334ea77265`.
+- **Added programs:** 23.
+- **Imported scope:** Delta of complete PS1 RetroArch .cht programs; origin-only recipes in v2

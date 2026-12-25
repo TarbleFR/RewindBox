@@ -63,4 +63,6 @@ ORIGINS = {
     'nethersx2_ps2_202612exp': github('Saramagrean/NetherSX2-cheats', '52187122e0adf73a50869b52ce9143e878ab4129', True),
     'eszuri_ps2_202612exp': github('Eszuri/CHEAT_GAME_PS2', 'e61c38692f450e7b4c4c3e00cc9dd07178b0cfa3', True),
     'yuki_pnach_202612exp': github('YukiXXL/PS2-modding', '942820d901bfeb0180ae6a9efd9692290b04df31', True),
+    'smoker1_ra_202612exp2': github('Smoker1/RetroArch-174-and-above-Cheats', 'd07b731562d3a68d089dc0a1ba62311b65a1d312', True),
+    'darkphoenix_psx_202612exp2': github('darkphoenixfox/retroarch_cheats_psx', '200bbe54a3c3b34f03bf74b54e2b2b85e55b2f0b', True),
 }
