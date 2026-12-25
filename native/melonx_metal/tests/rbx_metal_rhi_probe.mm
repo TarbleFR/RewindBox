@@ -7342,12 +7342,9 @@ int main() {
     // 55. Seg 73: >1 MiB upload ring suballoc (1.5 MiB) + persistent readback staging reuse/grow.
     {
         constexpr uint64_t kLargeBytes = 1536ull * 1024ull;
-        rbx_metal_buffer_desc_t bd55{};
-        bd55.size_bytes = kLargeBytes;
-        bd55.storage = RBX_METAL_STORAGE_PRIVATE;
-        bd55.usage = RBX_METAL_BUF_DEFAULT;
         rbx_metal_buffer_t priv55 = 0;
-        CHECK(rbx_metal_buffer_create(dev, &bd55, &priv55, nullptr) == RBX_METAL_OK && priv55 != 0,
+        CHECK(rbx_metal_buffer_create(dev, kLargeBytes, RBX_METAL_STORAGE_PRIVATE,
+                                      RBX_METAL_BUF_DEFAULT, 0u, &priv55) == RBX_METAL_OK && priv55 != 0,
               "55 private buffer create failed");
         std::vector<uint8_t> src55(static_cast<size_t>(kLargeBytes));
         for (size_t i = 0; i < src55.size(); ++i) {
