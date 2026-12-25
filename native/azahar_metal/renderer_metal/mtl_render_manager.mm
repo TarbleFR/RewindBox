@@ -118,6 +118,12 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
         return;
     }
 
+    const bool same_depth_stencil_upgrade =
+        (active_encoder || active_encoder4) && !current_shadow_pass && !shadow_rendering &&
+        current_color == color_tex && current_color_level == color_lvl &&
+        current_depth == depth_tex && current_depth_level == depth_lvl &&
+        !color_needs_clear && !depth_needs_clear && stencil_needs_upgrade;
+
     EndRenderingAndFlushIfMajor();
 
     @autoreleasepool {
@@ -131,25 +137,33 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
         // Only count a new render pass after the fast-path merge above returns!
         bool clear_after_discard = false;
         bool full_clear_dontcare = false;
-        bool is_full_clear_pass = false;
+        bool started_with_full_clear = false;
+        bool pass_owns_full_clear = false;
         if (depth_surf) {
             const bool full_clear_depth = depth_needs_clear || load_overrides.discard_depth_load;
             const bool full_clear_stencil = !has_stencil_att || depth_needs_clear ||
                                             stencil_plan.virtual_plane ||
                                             load_overrides.discard_stencil_load;
-            is_full_clear_pass = full_clear_depth && full_clear_stencil;
-            if (is_full_clear_pass) {
+            started_with_full_clear = full_clear_depth && full_clear_stencil;
+            pass_owns_full_clear =
+                started_with_full_clear ||
+                (same_depth_stencil_upgrade && depth_surf->last_depth_pass_was_full_clear);
+            if (started_with_full_clear) {
                 if (depth_surf->last_depth_pass_was_full_clear &&
                     depth_surf->full_clear_dead_store_streak < 32u) {
                     ++depth_surf->full_clear_dead_store_streak;
                 }
+            } else if (same_depth_stencil_upgrade) {
+                // Mid-pass virtual-stencil upgrade on the same render pass is not a cross-pass
+                // depth read; keep streak & full-clear ownership intact so full_clear_dontcare
+                // can promote (once active, stencil stays on-chip and upgrades do not occur).
             } else if (load_overrides.depth_overwrite_only) {
                 if (depth_surf->last_depth_pass_discarded) {
                     clear_after_discard = true;
                 }
             } else if (depth_surf->last_depth_pass_was_full_clear) {
                 depth_surf->runtime.MarkFullClearDepthRead(depth_surf->addr, depth_surf->width,
-                                                           depth_surf->height, 3600u);
+                                                           depth_surf->height, 180u);
                 depth_surf->full_clear_dead_store_streak = 0u;
             }
             ++depth_surf->depth_pass_count_in_frame;
@@ -181,7 +195,7 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                 }
             }
             full_clear_dontcare =
-                is_full_clear_pass && !depth_surf->is_memoryless &&
+                started_with_full_clear && !depth_surf->is_memoryless &&
                 depth_surf->runtime.IsMemorylessDepthEnabled() &&
                 depth_surf->res_scale > 1u && depth_surf->current == Type::Scaled &&
                 depth_surf->levels == 1u &&
@@ -371,7 +385,7 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
             (depth_surf != nullptr) && (depth_surf->is_memoryless || full_clear_dontcare);
         current_stencil_stored = want_stencil_store || current_depth_discarded;
         if (depth_surf) {
-            depth_surf->last_depth_pass_was_full_clear = is_full_clear_pass;
+            depth_surf->last_depth_pass_was_full_clear = pass_owns_full_clear;
             depth_surf->last_depth_pass_discarded = current_depth_discarded;
             if (current_depth_discarded) {
                 depth_surf->last_full_clear_discard_frame = depth_surf->runtime.CurrentFrame();

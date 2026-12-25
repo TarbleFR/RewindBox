@@ -2541,6 +2541,10 @@ void Surface::PrepareForRecycle() noexcept {
     depth_pass_count_in_frame = 0;
     depth_loaded_in_frame = false;
     single_pass_clear_streak = 0;
+    last_depth_pass_was_full_clear = false;
+    last_depth_pass_discarded = false;
+    full_clear_dead_store_streak = 0u;
+    last_full_clear_discard_frame = 0u;
     has_upper_pad_write = false;
     partial_detach_streak = 0;
     last_render_frame = ~u64{0};
