@@ -1836,7 +1836,7 @@ static bool TryRecordInPassShadowLocked(
     bool fastRingOnly) {
     auto allocShadowSlice = [&](uint64_t targetOffset,
                                 uint64_t sliceSize,
-                                id<MTLBuffer> *outBuf,
+                                id<MTLBuffer> __unsafe_unretained *outBuf,
                                 uint64_t *outOff,
                                 uint64_t *outGpuAddr,
                                 uint8_t **outPtr) -> bool {
@@ -1903,7 +1903,7 @@ static bool TryRecordInPassShadowLocked(
     }
 
     if (allCovered && (shadows.size() - ovCount) < rbx_metal::kInPassShadowMaxPerBuffer) {
-        id<MTLBuffer> shadowBuf = nil;
+        __unsafe_unretained id<MTLBuffer> shadowBuf = nil;
         uint64_t shadowOff = 0ull;
         uint64_t shadowGpuAddr = 0ull;
         uint8_t *dstPtr = nullptr;
@@ -1932,7 +1932,7 @@ static bool TryRecordInPassShadowLocked(
         uint64_t existingLen = ovBegin->end - ovBegin->start;
         if (existingLen <= 65536ull &&
             ctx->inPassShadowTotalBytes + existingLen <= rbx_metal::kInPassShadowMaxTotalBytes) {
-            id<MTLBuffer> shadowBuf = nil;
+            __unsafe_unretained id<MTLBuffer> shadowBuf = nil;
             uint64_t shadowOff = 0ull;
             uint64_t shadowGpuAddr = 0ull;
             uint8_t *dstPtr = nullptr;
@@ -2056,6 +2056,7 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
             }
         }
         bool canShadow = hadRenderEnc &&
+                         (conflictsActiveCmd || hasShadowOverlap) &&
                          !ctx->inPassHasUntrackedStageBinds &&
                          !dstMayAliasTex &&
                          it->second.nonAliasSourceBufTexHandles.empty() &&
