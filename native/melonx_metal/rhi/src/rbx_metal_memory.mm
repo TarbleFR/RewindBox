@@ -1848,7 +1848,6 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
         bool gpuIdleForBuf = (completedSeq >= inFlightSeq) && !preloadBusy;
         if (it->second.hostPtr && !conflictsActiveCmd && gpuIdleForBuf) {
             std::memcpy(static_cast<uint8_t *>(it->second.hostPtr) + offset, src, static_cast<size_t>(size));
-            ctx->diagBwHost.fetch_add(1u, std::memory_order_relaxed);
             return RBX_METAL_OK;
         }
         bool dstNoQueueHazard = !conflictsActiveCmd && gpuIdleForBuf;
@@ -1876,7 +1875,6 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                         uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
                         rbx_metal::TouchBufferInActiveCmdLocked(
                             ctx, it->second, nextSeq, offset, size, /*isWrite=*/true, /*forceAllDirty=*/false);
-                        ctx->diagBwEnc.fetch_add(1u, std::memory_order_relaxed);
                         return RBX_METAL_OK;
                     }
                 }
@@ -1909,7 +1907,6 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                         it->second.lastUsedCmdSeq = std::max(it->second.lastUsedCmdSeq, boundSeq);
                         rbx_metal::RecordBufferPreloadRangeLocked(
                             ctx, it->second, offset, size, ctx->pendingPreloadTag);
-                        ctx->diagBwPreload.fetch_add(1u, std::memory_order_relaxed);
                         return RBX_METAL_OK;
                     }
                 }
@@ -1952,7 +1949,6 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                     it->second.lastUsedCmdSeq = std::max(it->second.lastUsedCmdSeq, boundSeq);
                     rbx_metal::RecordBufferPreloadRangeLocked(
                         ctx, it->second, offset, size, ctx->pendingPreloadTag);
-                    ctx->diagBwPreload.fetch_add(1u, std::memory_order_relaxed);
                     return RBX_METAL_OK;
                 }
             }
@@ -1988,13 +1984,7 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
             uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
             rbx_metal::TouchBufferInActiveCmdLocked(
                 ctx, it->second, nextSeq, offset, size, /*isWrite=*/true, /*forceAllDirty=*/false);
-            bool rpEnded = hadRenderEnc && !rbx_metal::HasActiveRenderEncLocked(ctx);
-            if (rpEnded) {
-                ctx->diagBwRpSplit.fetch_add(1u, std::memory_order_relaxed);
-            } else {
-                ctx->diagBwEnc.fetch_add(1u, std::memory_order_relaxed);
-            }
-            if (out_ended_render_pass && rpEnded) {
+            if (out_ended_render_pass && hadRenderEnc && !rbx_metal::HasActiveRenderEncLocked(ctx)) {
                 *out_ended_render_pass = 1u;
             }
             return RBX_METAL_OK;

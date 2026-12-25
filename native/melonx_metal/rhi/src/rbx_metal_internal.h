@@ -692,7 +692,6 @@ struct AsyncDeviceState {
     std::atomic<uint64_t> completedCmdSeq{0};
     std::atomic<uint64_t> completedPreloadTag{0};
     std::atomic<uint64_t> m4CompletedTick{0};
-    std::atomic<uint64_t> diagM4GpuBusyUs{0};
     std::mutex m4TickMutex;
     std::condition_variable m4TickCv;
     std::atomic<uint32_t> m4TimeoutCount{0};
@@ -905,24 +904,6 @@ struct DeviceContext {
     std::atomic<uint64_t> m4Barriers{0};
     std::atomic<uint64_t> m4SlotWaits{0};
     std::atomic<uint64_t> m4SlotWaitUs{0};
-    // Temporary Segment 74 attribution counters (revert after IPA 975)
-    std::atomic<uint64_t> diagBarPreloadQ{0};
-    std::atomic<uint64_t> diagBarPreloadB{0};
-    std::atomic<uint64_t> diagBarBlitQ{0};
-    std::atomic<uint64_t> diagBarBlitI{0};
-    std::atomic<uint64_t> diagBarDispQ{0};
-    std::atomic<uint64_t> diagBarDispI{0};
-    std::atomic<uint64_t> diagBarRp{0};
-    std::atomic<uint64_t> diagBarOther{0};
-    std::atomic<uint64_t> diagBwHost{0};
-    std::atomic<uint64_t> diagBwPreload{0};
-    std::atomic<uint64_t> diagBwEnc{0};
-    std::atomic<uint64_t> diagBwRpSplit{0};
-    std::atomic<uint64_t> diagM4PreCoal{0};
-    std::atomic<uint64_t> diagM4PreSep{0};
-    std::atomic<uint64_t> diagSwCalls{0};
-    std::atomic<uint64_t> diagSwPreSubUs{0};
-    std::atomic<uint64_t> diagSwGpuUs{0};
     uint32_t featureFlags = 0u;
 
     // MetalFX Spatial Scaler & ProMotion presentation state
