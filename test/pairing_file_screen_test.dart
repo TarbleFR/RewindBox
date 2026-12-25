@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:neostation/l10n/app_locale.dart';
 import 'package:neostation/l10n/pairing_file_locale.dart';
 import 'package:neostation/screens/settings_screen/pairing_file_screen.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 const _channel = MethodChannel('neostation/stikjit');
 const _events = EventChannel('neostation/stikjit/pairing_events');
@@ -18,6 +19,7 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
   setUpAll(() async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
     await FlutterLocalization.instance.ensureInitialized();
     FlutterLocalization.instance.init(
       mapLocales: [
