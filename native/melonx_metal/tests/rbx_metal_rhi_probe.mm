@@ -5179,11 +5179,13 @@ int main() {
         CHECK(rbx_metal_cmd_draw_indexed(dev, RBX_METAL_PRIM_TRIANGLE, 0u, ringShared, 1024u, 3u, 1u, 0, 0u) == RBX_METAL_OK,
               "42a draw right failed");
 
-        // Overlapping write to [0..16) MUST close the open render pass and execute after Draw #1
-        endedRp = 0u;
+        // Overlapping read-only write to [0..16) now shadows in-pass, keeping the render pass open,
+        // and replays cleanly on end_render_pass / readback after Draw #1 without corrupting Draw #1.
+        endedRp = 1u;
         CHECK(rbx_metal_buffer_write_ex(dev, ringShared, 0u, cOverwrite, sizeof(cOverwrite), &endedRp) == RBX_METAL_OK &&
-              endedRp == 1u && rbx_metal_cmd_is_render_pass_active(dev) == 0u,
-              "42a overlapping mid-pass buffer_write_ex MUST end render pass");
+              endedRp == 0u && rbx_metal_cmd_is_render_pass_active(dev) == 1u,
+              "42a overlapping mid-pass buffer_write_ex should shadow without ending render pass");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "42a shared end_pass failed");
 
         std::vector<uint8_t> px42(64u * 64u * 4u, 0u);
         CHECK(rbx_metal_texture_readback_2d(dev, rtTex, 0u, 0u, 64u, 64u, 64u * 4u, px42.data(), px42.size()) == RBX_METAL_OK,
