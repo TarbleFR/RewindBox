@@ -96,6 +96,11 @@ int32_t rbx_metal_format_memory_summary(
     uint32_t defRet = 0u;
     uint32_t defRes = 0u;
     uint32_t rsetCnt = 0u;
+    uint64_t diagBPQ = 0ull, diagBPB = 0ull, diagBBQ = 0ull, diagBBI = 0ull;
+    uint64_t diagBDQ = 0ull, diagBDI = 0ull, diagBRp = 0ull, diagBOth = 0ull;
+    uint64_t diagBwH = 0ull, diagBwP = 0ull, diagBwE = 0ull, diagBwS = 0ull;
+    uint64_t diagPreCoal = 0ull, diagPreSep = 0ull;
+    uint64_t diagSwC = 0ull, diagSwPre = 0ull, diagSwGpu = 0ull, diagGpuUs = 0ull;
     if (std::shared_ptr<rbx_metal::DeviceContext> ctxSp = rbx_metal::AcquireDevice(device)) {
         rbx_metal::DeviceContext *ctx = ctxSp.get();
         std::lock_guard<std::mutex> lock(ctx->mutex);
@@ -125,6 +130,26 @@ int32_t rbx_metal_format_memory_summary(
         defRes = static_cast<uint32_t>(ctx->deferredResidencyRemovals.size() +
                                        ctx->deferredRecentResidencyRemovals.size());
         rsetCnt = static_cast<uint32_t>(ctx->residencyRefcounts.size());
+        diagBPQ = ctx->diagBarPreloadQ.load(std::memory_order_relaxed);
+        diagBPB = ctx->diagBarPreloadB.load(std::memory_order_relaxed);
+        diagBBQ = ctx->diagBarBlitQ.load(std::memory_order_relaxed);
+        diagBBI = ctx->diagBarBlitI.load(std::memory_order_relaxed);
+        diagBDQ = ctx->diagBarDispQ.load(std::memory_order_relaxed);
+        diagBDI = ctx->diagBarDispI.load(std::memory_order_relaxed);
+        diagBRp = ctx->diagBarRp.load(std::memory_order_relaxed);
+        diagBOth = ctx->diagBarOther.load(std::memory_order_relaxed);
+        diagBwH = ctx->diagBwHost.load(std::memory_order_relaxed);
+        diagBwP = ctx->diagBwPreload.load(std::memory_order_relaxed);
+        diagBwE = ctx->diagBwEnc.load(std::memory_order_relaxed);
+        diagBwS = ctx->diagBwRpSplit.load(std::memory_order_relaxed);
+        diagPreCoal = ctx->diagM4PreCoal.load(std::memory_order_relaxed);
+        diagPreSep = ctx->diagM4PreSep.load(std::memory_order_relaxed);
+        diagSwC = ctx->diagSwCalls.load(std::memory_order_relaxed);
+        diagSwPre = ctx->diagSwPreSubUs.load(std::memory_order_relaxed);
+        diagSwGpu = ctx->diagSwGpuUs.load(std::memory_order_relaxed);
+        if (ctx->asyncState) {
+            diagGpuUs = ctx->asyncState->diagM4GpuBusyUs.load(std::memory_order_relaxed);
+        }
     }
 
     auto toMiB = [](uint64_t b) -> double { return static_cast<double>(b) / (1024.0 * 1024.0); };
@@ -137,7 +162,9 @@ int32_t rbx_metal_format_memory_summary(
         "textures p=%u/%.1f memoryless=%u (%.1f MiB saved); argBuf=%.1f MiB; "
         "shaders=%u pso=%u (shared=%u archiveHit=%u archiveMiss=%u); draws=%u dropDraw=%u compute=%u present=%u; "
         "trims=%u (%.1f MiB); metal4=%u/%u m4=%llu/%llu m4Fb=%u m4PFb=%u m4SlotW=%llu/%.1f mfx=%u/%u hz=%u; "
-        "tboFb=%u/%.1f defRet=%u defRes=%u rset=%u arch=%u/%u r=%u/%u c=%u/%u stg=%u/%u",
+        "tboFb=%u/%.1f defRet=%u defRes=%u rset=%u arch=%u/%u r=%u/%u c=%u/%u stg=%u/%u "
+        "diagB=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu bw=%llu/%llu/%llu/%llu coal=%llu/%llu "
+        "sw=%llu/%.1f/%.1f gpuMs=%.1f",
         toMiB(s.device_current_allocated_bytes),
         toMiB(s.peak_allocated_bytes),
         s.heaps_count, toMiB(s.heaps_used_bytes), toMiB(s.heaps_bytes),
@@ -160,7 +187,25 @@ int32_t rbx_metal_format_memory_summary(
         static_cast<double>(m4SlotWaitUs) / 1000.0,
         mfx, mfxLive, hz,
         tboFbCount, toMiB(tboFbBytes), defRet, defRes, rsetCnt,
-        archShards, archKeys, rArchHit, rArchMiss, cArchHit, cArchMiss, stgHit, stgMiss);
+        archShards, archKeys, rArchHit, rArchMiss, cArchHit, cArchMiss, stgHit, stgMiss,
+        static_cast<unsigned long long>(diagBPQ),
+        static_cast<unsigned long long>(diagBPB),
+        static_cast<unsigned long long>(diagBBQ),
+        static_cast<unsigned long long>(diagBBI),
+        static_cast<unsigned long long>(diagBDQ),
+        static_cast<unsigned long long>(diagBDI),
+        static_cast<unsigned long long>(diagBRp),
+        static_cast<unsigned long long>(diagBOth),
+        static_cast<unsigned long long>(diagBwH),
+        static_cast<unsigned long long>(diagBwP),
+        static_cast<unsigned long long>(diagBwE),
+        static_cast<unsigned long long>(diagBwS),
+        static_cast<unsigned long long>(diagPreCoal),
+        static_cast<unsigned long long>(diagPreSep),
+        static_cast<unsigned long long>(diagSwC),
+        static_cast<double>(diagSwPre) / 1000.0,
+        static_cast<double>(diagSwGpu) / 1000.0,
+        static_cast<double>(diagGpuUs) / 1000.0);
 
     if (written < 0) return -1;
     if (output && capacity > 0) {
