@@ -7693,6 +7693,88 @@ int main() {
         rbx_metal_shader_destroy(dev, fs58);
     }
 
+    // 59. Seg 75: Byte-range Metal 4 compute dispatch hazard tracking eliminates false-positive
+    //     intra-compute (dI) and blit (bI) barriers on disjoint sub-ranges of one merged buffer
+    //     while still emitting exact barriers on overlapping RAW/WAW ranges.
+    {
+        auto readM4Barriers59 = [&]() -> uint64_t {
+            char sbuf[512]{};
+            if (rbx_metal_format_memory_summary(dev, sbuf, sizeof(sbuf)) <= 0) return 0ull;
+            const char *p = std::strstr(sbuf, "m4=");
+            if (!p) return 0ull;
+            unsigned long long c = 0, b = 0;
+            if (std::sscanf(p, "m4=%llu/%llu", &c, &b) == 2) return static_cast<uint64_t>(b);
+            return 0ull;
+        };
+        const bool isMetal4_59 = (rbx_metal_device_get_feature_flags(dev) & RBX_METAL_FEATURE_METAL4_QUEUE) != 0u;
+
+        rbx_metal_buffer_t buf59 = 0;
+        CHECK(rbx_metal_buffer_create(dev, 65536u, RBX_METAL_STORAGE_PRIVATE,
+                                      RBX_METAL_BUF_STORAGE, 0u, &buf59) == RBX_METAL_OK && buf59 != 0,
+              "59 buf59 create failed");
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "59 initial flush failed");
+
+        uint8_t patA59[256], patB59[256], patC59[256];
+        std::memset(patA59, 0x11, sizeof(patA59));
+        std::memset(patB59, 0x22, sizeof(patB59));
+        std::memset(patC59, 0x33, sizeof(patC59));
+
+        CHECK(rbx_metal_buffer_write(dev, buf59, 0ull, patA59, sizeof(patA59)) == RBX_METAL_OK, "59 blit 1 failed");
+        uint64_t bAfterB1 = readM4Barriers59();
+        CHECK(rbx_metal_buffer_write(dev, buf59, 4096ull, patB59, sizeof(patB59)) == RBX_METAL_OK, "59 blit 2 failed");
+        uint64_t bAfterB2 = readM4Barriers59();
+        if (isMetal4_59) {
+            CHECK(bAfterB2 == bAfterB1, "59 disjoint blit 2 emitted false-positive bI barrier");
+        }
+
+        CHECK(rbx_metal_cmd_set_compute_pipeline(dev, lenPso) == RBX_METAL_OK, "59 set lenPso failed");
+        uint32_t szA[8]{}; szA[lenBindings[0].msl_slot] = 260u; // length = 64
+        uint32_t szB[8]{}; szB[lenBindings[0].msl_slot] = 516u; // length = 128
+        uint32_t szC[8]{}; szC[lenBindings[0].msl_slot] = 772u; // length = 192
+        rbx_metal_stage_arg_item_t itA{ buf59, 0ull,    1u, lenBindings[0].msl_slot, 0u, 256u };
+        rbx_metal_stage_arg_item_t itB{ buf59, 4096ull, 1u, lenBindings[0].msl_slot, 0u, 256u };
+
+        CHECK(rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_COMPUTE, lenCs, 0xFFFu, &itA, 1u, szA, lenBindings[0].msl_slot + 1u, nullptr) == RBX_METAL_OK,
+              "59 bind D1 failed");
+        CHECK(rbx_metal_cmd_dispatch_compute(dev, 1u, 1u, 1u, 1u, 1u, 1u) == RBX_METAL_OK, "59 D1 failed");
+        uint64_t bAfterD1 = readM4Barriers59();
+
+        CHECK(rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_COMPUTE, lenCs, 0xFFFu, &itB, 1u, szB, lenBindings[0].msl_slot + 1u, nullptr) == RBX_METAL_OK,
+              "59 bind D2 failed");
+        CHECK(rbx_metal_cmd_dispatch_compute(dev, 1u, 1u, 1u, 1u, 1u, 1u) == RBX_METAL_OK, "59 D2 failed");
+        uint64_t bAfterD2 = readM4Barriers59();
+        if (isMetal4_59) {
+            CHECK(bAfterD2 == bAfterD1, "59 disjoint compute D2 on same buffer emitted false-positive dI barrier");
+        }
+
+        CHECK(rbx_metal_buffer_write(dev, buf59, 8192ull, patC59, sizeof(patC59)) == RBX_METAL_OK, "59 blit 3 failed");
+        uint64_t bAfterB3 = readM4Barriers59();
+        if (isMetal4_59) {
+            CHECK(bAfterB3 == bAfterD2, "59 disjoint blit 3 on same buffer emitted false-positive bI barrier");
+        }
+
+        CHECK(rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_COMPUTE, lenCs, 0xFFFu, &itA, 1u, szC, lenBindings[0].msl_slot + 1u, nullptr) == RBX_METAL_OK,
+              "59 bind D3 failed");
+        CHECK(rbx_metal_cmd_dispatch_compute(dev, 1u, 1u, 1u, 1u, 1u, 1u) == RBX_METAL_OK, "59 D3 failed");
+        uint64_t bAfterD3 = readM4Barriers59();
+        if (isMetal4_59) {
+            CHECK(bAfterD3 == bAfterB3 + 1ull, "59 overlapping compute D3 must emit exact RAW/WAW barrier");
+        }
+
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "59 final flush failed");
+        uint32_t outA59 = 0u, outB59 = 0u;
+        uint8_t outC59[256]{};
+        CHECK(rbx_metal_buffer_read(dev, buf59, 0ull, &outA59, sizeof(outA59)) == RBX_METAL_OK && outA59 == 192u,
+              "59 D3 overlapping range result mismatch");
+        CHECK(rbx_metal_buffer_read(dev, buf59, 4096ull, &outB59, sizeof(outB59)) == RBX_METAL_OK && outB59 == 128u,
+              "59 D2 disjoint range result mismatch");
+        CHECK(rbx_metal_buffer_read(dev, buf59, 8192ull, outC59, sizeof(outC59)) == RBX_METAL_OK &&
+              std::memcmp(outC59, patC59, sizeof(patC59)) == 0,
+              "59 blit 3 disjoint range result mismatch");
+
+        rbx_metal_buffer_destroy(dev, buf59);
+    }
+
     char summary[1024]{};
     CHECK(rbx_metal_format_memory_summary(dev, summary, sizeof(summary)) > 0, "format_memory_summary failed");
     uint32_t featFlags = rbx_metal_device_get_feature_flags(dev);

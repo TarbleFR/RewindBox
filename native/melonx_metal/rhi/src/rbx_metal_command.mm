@@ -348,17 +348,22 @@ static void CloseM4ComputeEncoderLocked(DeviceContext *ctx) API_AVAILABLE(ios(26
     ctx->m4ComputeBlitReadRanges.clear();
     ctx->m4ComputeBlitOverflow = false;
     ctx->m4ComputeBlitWroteTexture = false;
-    ctx->m4ComputeDispatchWrittenRes.clear();
-    ctx->m4ComputeDispatchReadRes.clear();
+    ctx->m4ComputeBlitReadTexture = false;
+    ctx->m4ComputeDispatchWrittenRanges.clear();
+    ctx->m4ComputeDispatchReadRanges.clear();
     ctx->m4ComputeDispatchOpaque = false;
+    ctx->m4ComputeDispatchReadsTex = false;
     ctx->m4ComputeDispatchWroteTexture = false;
     ctx->m4ComputeDispatchReadTexOpaque = false;
+    ctx->m4ComputeDispatchWriteTexOpaque = false;
     for (uint32_t s = 0u; s < 12u; ++s) {
         ctx->m4ComputeBoundSetReads[s].clear();
         ctx->m4ComputeBoundSetWrites[s].clear();
         ctx->m4ComputeBoundSetOpaque[s] = false;
+        ctx->m4ComputeBoundSetReadsTex[s] = false;
         ctx->m4ComputeBoundSetReadTexOpaque[s] = false;
         ctx->m4ComputeBoundSetWritesTex[s] = false;
+        ctx->m4ComputeBoundSetWriteTexOpaque[s] = false;
     }
     ctx->m4ComputeDiscreteOpaque = false;
     ctx->m4ComputeBoundPsoHandle = 0ull;
@@ -1454,20 +1459,25 @@ static void ResetMetal4BarrierTrackingLocked(DeviceContext *ctx, bool clearCommi
     ctx->m4ComputeBlitReadRanges.clear();
     ctx->m4ComputeBlitOverflow = false;
     ctx->m4ComputeBlitWroteTexture = false;
+    ctx->m4ComputeBlitReadTexture = false;
     ctx->m4PreloadBlitWrittenRanges.clear();
     ctx->m4PreloadBlitReadRanges.clear();
     ctx->m4PreloadBlitOverflow = false;
-    ctx->m4ComputeDispatchWrittenRes.clear();
-    ctx->m4ComputeDispatchReadRes.clear();
+    ctx->m4ComputeDispatchWrittenRanges.clear();
+    ctx->m4ComputeDispatchReadRanges.clear();
     ctx->m4ComputeDispatchOpaque = false;
+    ctx->m4ComputeDispatchReadsTex = false;
     ctx->m4ComputeDispatchWroteTexture = false;
     ctx->m4ComputeDispatchReadTexOpaque = false;
+    ctx->m4ComputeDispatchWriteTexOpaque = false;
     for (uint32_t s = 0u; s < 12u; ++s) {
         ctx->m4ComputeBoundSetReads[s].clear();
         ctx->m4ComputeBoundSetWrites[s].clear();
         ctx->m4ComputeBoundSetOpaque[s] = false;
+        ctx->m4ComputeBoundSetReadsTex[s] = false;
         ctx->m4ComputeBoundSetReadTexOpaque[s] = false;
         ctx->m4ComputeBoundSetWritesTex[s] = false;
+        ctx->m4ComputeBoundSetWriteTexOpaque[s] = false;
     }
     ctx->m4ComputeDiscreteOpaque = false;
     ctx->m4ComputeBoundPsoHandle = 0ull;
@@ -2068,33 +2078,6 @@ static inline void RefreshM4CommittedDirtyStagesLocked(DeviceContext *ctx) {
     }
 }
 
-static inline void TrackM4ComputeSetResLocked(
-    DeviceContext *ctx,
-    uint32_t set,
-    const void *resKey,
-    bool isWrite,
-    bool isTexture = false) {
-    if (!ctx || set >= 12u || !resKey) return;
-    if (isWrite && isTexture) {
-        ctx->m4ComputeBoundSetWritesTex[set] = true;
-    }
-    if (ctx->m4ComputeBoundSetOpaque[set]) return;
-    auto pushBounded = [&](std::vector<const void *> &vec) {
-        for (const void *existing : vec) {
-            if (existing == resKey) return;
-        }
-        if (vec.size() >= 64u) {
-            ctx->m4ComputeBoundSetOpaque[set] = true;
-            return;
-        }
-        vec.push_back(resKey);
-    };
-    pushBounded(ctx->m4ComputeBoundSetReads[set]);
-    if (isWrite) {
-        pushBounded(ctx->m4ComputeBoundSetWrites[set]);
-    }
-}
-
 #if RBX_HAS_METAL4_SDK
 static inline M4BlitRange MakeM4BufferRange(id<MTLBuffer> buf, uint64_t offset, uint64_t size) {
     M4BlitRange r{};
@@ -2153,23 +2136,11 @@ static inline bool M4BlitListOverlaps(const std::vector<M4BlitRange> &list, cons
     return false;
 }
 
-static inline bool M4BlitListTouchesResource(const std::vector<M4BlitRange> &list, const void *resKey) {
-    if (!resKey) return false;
-    for (const auto &r : list) {
-        if (r.resource == resKey) return true;
-    }
-    return false;
-}
-
-static inline bool M4PtrListContains(const std::vector<const void *> &list, const void *resKey) {
-    if (!resKey) return false;
-    for (const void *p : list) {
-        if (p == resKey) return true;
-    }
-    return false;
-}
-
-static inline void M4PushBlitRange(std::vector<M4BlitRange> &list, bool &overflow, const M4BlitRange &r) {
+static inline void M4PushBlitRange(
+    std::vector<M4BlitRange> &list,
+    bool &overflow,
+    const M4BlitRange &r,
+    size_t maxCount = 512u) {
     if (!r.resource || overflow) return;
     if (!r.isTexture) {
         if (r.isFullResource) {
@@ -2223,23 +2194,35 @@ static inline void M4PushBlitRange(std::vector<M4BlitRange> &list, bool &overflo
             }
         }
     }
-    if (list.size() >= 512u) {
+    if (list.size() >= maxCount) {
         overflow = true;
         return;
     }
     list.push_back(r);
 }
 
-static inline void M4PushDispatchRes(std::vector<const void *> &list, bool &opaque, const void *resKey) {
-    if (!resKey || opaque) return;
-    for (const void *p : list) {
-        if (p == resKey) return;
+static inline void TrackM4ComputeSetRangeLocked(
+    DeviceContext *ctx,
+    uint32_t set,
+    const M4BlitRange &range,
+    bool isWrite,
+    bool isTexture = false) {
+    if (!ctx || set >= 12u || !range.resource) return;
+    if (isTexture) {
+        ctx->m4ComputeBoundSetReadsTex[set] = true;
+        if (isWrite) {
+            ctx->m4ComputeBoundSetWritesTex[set] = true;
+        }
     }
-    if (list.size() >= 128u) {
-        opaque = true;
-        return;
+    if (ctx->m4ComputeBoundSetOpaque[set]) return;
+    bool opaque = false;
+    M4PushBlitRange(ctx->m4ComputeBoundSetReads[set], opaque, range, 64u);
+    if (isWrite && !opaque) {
+        M4PushBlitRange(ctx->m4ComputeBoundSetWrites[set], opaque, range, 64u);
     }
-    list.push_back(resKey);
+    if (opaque) {
+        ctx->m4ComputeBoundSetOpaque[set] = true;
+    }
 }
 
 id<MTL4ComputeCommandEncoder> EnsureM4ComputeEncoderLocked(DeviceContext *ctx) API_AVAILABLE(ios(26.0), macos(26.0)) {
@@ -2269,17 +2252,22 @@ id<MTL4ComputeCommandEncoder> EnsureM4ComputeEncoderLocked(DeviceContext *ctx) A
     ctx->m4ComputeBlitReadRanges.clear();
     ctx->m4ComputeBlitOverflow = false;
     ctx->m4ComputeBlitWroteTexture = false;
-    ctx->m4ComputeDispatchWrittenRes.clear();
-    ctx->m4ComputeDispatchReadRes.clear();
+    ctx->m4ComputeBlitReadTexture = false;
+    ctx->m4ComputeDispatchWrittenRanges.clear();
+    ctx->m4ComputeDispatchReadRanges.clear();
     ctx->m4ComputeDispatchOpaque = false;
+    ctx->m4ComputeDispatchReadsTex = false;
     ctx->m4ComputeDispatchWroteTexture = false;
     ctx->m4ComputeDispatchReadTexOpaque = false;
+    ctx->m4ComputeDispatchWriteTexOpaque = false;
     for (uint32_t s = 0u; s < 12u; ++s) {
         ctx->m4ComputeBoundSetReads[s].clear();
         ctx->m4ComputeBoundSetWrites[s].clear();
         ctx->m4ComputeBoundSetOpaque[s] = false;
+        ctx->m4ComputeBoundSetReadsTex[s] = false;
         ctx->m4ComputeBoundSetReadTexOpaque[s] = false;
         ctx->m4ComputeBoundSetWritesTex[s] = false;
+        ctx->m4ComputeBoundSetWriteTexOpaque[s] = false;
     }
     ctx->m4ComputeDiscreteOpaque = false;
     ctx->m4ComputeBoundPsoHandle = 0ull;
@@ -2377,15 +2365,17 @@ static id<MTL4ComputeCommandEncoder> PrepareM4BlitEncoderLocked(
     bool blitWritesTex = dstRange.isTexture ||
                          (dstRange.resource == nullptr) ||
                          dstMayAliasTexture;
+    bool blitReadsTex = srcRange.isTexture;
     uint32_t intraAfter = ctx->m4ComputeEncExplicitBarrierAfter;
     if ((ctx->m4ComputeEncDirtyStages & kM4StageDispatch) != 0u &&
         (intraAfter & kM4StageDispatch) == 0u) {
         bool dispatchToBlitHazard = ctx->m4ComputeDispatchOpaque ||
                                     (dstRange.resource == nullptr) ||
                                     (ctx->m4ComputeDispatchReadTexOpaque && blitWritesTex) ||
-                                    M4PtrListContains(ctx->m4ComputeDispatchWrittenRes, srcRange.resource) ||
-                                    M4PtrListContains(ctx->m4ComputeDispatchWrittenRes, dstRange.resource) ||
-                                    M4PtrListContains(ctx->m4ComputeDispatchReadRes, dstRange.resource);
+                                    (ctx->m4ComputeDispatchWriteTexOpaque && (blitWritesTex || blitReadsTex)) ||
+                                    M4BlitListOverlaps(ctx->m4ComputeDispatchWrittenRanges, srcRange) ||
+                                    M4BlitListOverlaps(ctx->m4ComputeDispatchWrittenRanges, dstRange) ||
+                                    M4BlitListOverlaps(ctx->m4ComputeDispatchReadRanges, dstRange);
         if (dispatchToBlitHazard) {
             intraAfter |= kM4StageDispatch;
         }
@@ -2415,19 +2405,25 @@ static id<MTL4ComputeCommandEncoder> PrepareM4BlitEncoderLocked(
             ctx->m4ComputeBlitReadRanges.clear();
             ctx->m4ComputeBlitOverflow = false;
             ctx->m4ComputeBlitWroteTexture = false;
+            ctx->m4ComputeBlitReadTexture = false;
         }
         if ((intraAfter & kM4StageDispatch) != 0u) {
-            ctx->m4ComputeDispatchWrittenRes.clear();
-            ctx->m4ComputeDispatchReadRes.clear();
+            ctx->m4ComputeDispatchWrittenRanges.clear();
+            ctx->m4ComputeDispatchReadRanges.clear();
             ctx->m4ComputeDispatchOpaque = false;
+            ctx->m4ComputeDispatchReadsTex = false;
             ctx->m4ComputeDispatchWroteTexture = false;
             ctx->m4ComputeDispatchReadTexOpaque = false;
+            ctx->m4ComputeDispatchWriteTexOpaque = false;
         }
     }
     M4PushBlitRange(ctx->m4ComputeBlitReadRanges, ctx->m4ComputeBlitOverflow, srcRange);
     M4PushBlitRange(ctx->m4ComputeBlitWrittenRanges, ctx->m4ComputeBlitOverflow, dstRange);
     if (blitWritesTex) {
         ctx->m4ComputeBlitWroteTexture = true;
+    }
+    if (blitReadsTex) {
+        ctx->m4ComputeBlitReadTexture = true;
     }
     ctx->m4ComputeEncDirtyStages |= kM4StageBlit;
     ctx->m4ComputeEncHadBlit = true;
@@ -2458,11 +2454,16 @@ void PrepareM4ComputeDispatchBarrierLocked(
         ctx->m4ActivePreloadBarrierSafe = false;
     }
     bool curOpaque = forceOpaque || ctx->m4ComputeDiscreteOpaque;
+    bool curReadsTex = false;
     bool curReadTexOpaque = false;
     bool curWritesTex = false;
+    bool curWriteTexOpaque = false;
     for (uint32_t s = 0u; s < 12u; ++s) {
         if (ctx->m4ComputeBoundSetOpaque[s]) {
             curOpaque = true;
+        }
+        if (ctx->m4ComputeBoundSetReadsTex[s]) {
+            curReadsTex = true;
         }
         if (ctx->m4ComputeBoundSetReadTexOpaque[s]) {
             curReadTexOpaque = true;
@@ -2470,24 +2471,28 @@ void PrepareM4ComputeDispatchBarrierLocked(
         if (ctx->m4ComputeBoundSetWritesTex[s]) {
             curWritesTex = true;
         }
+        if (ctx->m4ComputeBoundSetWriteTexOpaque[s]) {
+            curWriteTexOpaque = true;
+        }
     }
     uint32_t intraAfter = ctx->m4ComputeEncExplicitBarrierAfter;
     if ((ctx->m4ComputeEncDirtyStages & kM4StageBlit) != 0u &&
         (intraAfter & kM4StageBlit) == 0u) {
         bool blitToDispatchHazard = curOpaque ||
                                     ctx->m4ComputeBlitOverflow ||
-                                    (curReadTexOpaque && ctx->m4ComputeBlitWroteTexture);
+                                    (curReadTexOpaque && ctx->m4ComputeBlitWroteTexture) ||
+                                    (curWriteTexOpaque && (ctx->m4ComputeBlitWroteTexture || ctx->m4ComputeBlitReadTexture));
         for (uint32_t s = 0u; !blitToDispatchHazard && s < 12u; ++s) {
-            for (const void *r : ctx->m4ComputeBoundSetReads[s]) {
-                if (M4BlitListTouchesResource(ctx->m4ComputeBlitWrittenRanges, r)) {
+            for (const auto &r : ctx->m4ComputeBoundSetReads[s]) {
+                if (M4BlitListOverlaps(ctx->m4ComputeBlitWrittenRanges, r)) {
                     blitToDispatchHazard = true;
                     break;
                 }
             }
-            for (const void *w : ctx->m4ComputeBoundSetWrites[s]) {
+            for (const auto &w : ctx->m4ComputeBoundSetWrites[s]) {
                 if (blitToDispatchHazard) break;
-                if (M4BlitListTouchesResource(ctx->m4ComputeBlitWrittenRanges, w) ||
-                    M4BlitListTouchesResource(ctx->m4ComputeBlitReadRanges, w)) {
+                if (M4BlitListOverlaps(ctx->m4ComputeBlitWrittenRanges, w) ||
+                    M4BlitListOverlaps(ctx->m4ComputeBlitReadRanges, w)) {
                     blitToDispatchHazard = true;
                     break;
                 }
@@ -2502,18 +2507,20 @@ void PrepareM4ComputeDispatchBarrierLocked(
         bool dispatchToDispatchHazard = curOpaque ||
                                         ctx->m4ComputeDispatchOpaque ||
                                         (curReadTexOpaque && ctx->m4ComputeDispatchWroteTexture) ||
-                                        (curWritesTex && ctx->m4ComputeDispatchReadTexOpaque);
+                                        (curWritesTex && ctx->m4ComputeDispatchReadTexOpaque) ||
+                                        (curWriteTexOpaque && (ctx->m4ComputeDispatchWroteTexture || ctx->m4ComputeDispatchReadsTex)) ||
+                                        (curReadsTex && ctx->m4ComputeDispatchWriteTexOpaque);
         for (uint32_t s = 0u; !dispatchToDispatchHazard && s < 12u; ++s) {
-            for (const void *r : ctx->m4ComputeBoundSetReads[s]) {
-                if (M4PtrListContains(ctx->m4ComputeDispatchWrittenRes, r)) {
+            for (const auto &r : ctx->m4ComputeBoundSetReads[s]) {
+                if (M4BlitListOverlaps(ctx->m4ComputeDispatchWrittenRanges, r)) {
                     dispatchToDispatchHazard = true;
                     break;
                 }
             }
-            for (const void *w : ctx->m4ComputeBoundSetWrites[s]) {
+            for (const auto &w : ctx->m4ComputeBoundSetWrites[s]) {
                 if (dispatchToDispatchHazard) break;
-                if (M4PtrListContains(ctx->m4ComputeDispatchWrittenRes, w) ||
-                    M4PtrListContains(ctx->m4ComputeDispatchReadRes, w)) {
+                if (M4BlitListOverlaps(ctx->m4ComputeDispatchWrittenRanges, w) ||
+                    M4BlitListOverlaps(ctx->m4ComputeDispatchReadRanges, w)) {
                     dispatchToDispatchHazard = true;
                     break;
                 }
@@ -2535,30 +2542,39 @@ void PrepareM4ComputeDispatchBarrierLocked(
             ctx->m4ComputeBlitReadRanges.clear();
             ctx->m4ComputeBlitOverflow = false;
             ctx->m4ComputeBlitWroteTexture = false;
+            ctx->m4ComputeBlitReadTexture = false;
         }
         if ((intraAfter & kM4StageDispatch) != 0u) {
-            ctx->m4ComputeDispatchWrittenRes.clear();
-            ctx->m4ComputeDispatchReadRes.clear();
+            ctx->m4ComputeDispatchWrittenRanges.clear();
+            ctx->m4ComputeDispatchReadRanges.clear();
             ctx->m4ComputeDispatchOpaque = false;
+            ctx->m4ComputeDispatchReadsTex = false;
             ctx->m4ComputeDispatchWroteTexture = false;
             ctx->m4ComputeDispatchReadTexOpaque = false;
+            ctx->m4ComputeDispatchWriteTexOpaque = false;
         }
     }
     if (curOpaque) {
         ctx->m4ComputeDispatchOpaque = true;
     } else {
+        if (curReadsTex) {
+            ctx->m4ComputeDispatchReadsTex = true;
+        }
         if (curReadTexOpaque) {
             ctx->m4ComputeDispatchReadTexOpaque = true;
         }
         if (curWritesTex) {
             ctx->m4ComputeDispatchWroteTexture = true;
         }
+        if (curWriteTexOpaque) {
+            ctx->m4ComputeDispatchWriteTexOpaque = true;
+        }
         for (uint32_t s = 0u; s < 12u && !ctx->m4ComputeDispatchOpaque; ++s) {
-            for (const void *r : ctx->m4ComputeBoundSetReads[s]) {
-                M4PushDispatchRes(ctx->m4ComputeDispatchReadRes, ctx->m4ComputeDispatchOpaque, r);
+            for (const auto &r : ctx->m4ComputeBoundSetReads[s]) {
+                M4PushBlitRange(ctx->m4ComputeDispatchReadRanges, ctx->m4ComputeDispatchOpaque, r, 256u);
             }
-            for (const void *w : ctx->m4ComputeBoundSetWrites[s]) {
-                M4PushDispatchRes(ctx->m4ComputeDispatchWrittenRes, ctx->m4ComputeDispatchOpaque, w);
+            for (const auto &w : ctx->m4ComputeBoundSetWrites[s]) {
+                M4PushBlitRange(ctx->m4ComputeDispatchWrittenRanges, ctx->m4ComputeDispatchOpaque, w, 256u);
             }
         }
     }
@@ -3699,8 +3715,6 @@ bool EncodeInternalComputeDispatchLocked(
                 }
                 M4BlitRange r0 = MakeM4BufferRange(b0, off0, b0Size);
                 M4BlitRange r1 = MakeM4BufferRange(b1, off1, b1Size);
-                const void *p0 = (__bridge const void *)b0;
-                const void *p1 = (__bridge const void *)b1;
                 uint32_t intraAfter = ctx->m4ComputeEncExplicitBarrierAfter;
                 if ((ctx->m4ComputeEncDirtyStages & kM4StageBlit) != 0u &&
                     (intraAfter & kM4StageBlit) == 0u) {
@@ -3715,9 +3729,9 @@ bool EncodeInternalComputeDispatchLocked(
                 if ((ctx->m4ComputeEncDirtyStages & kM4StageDispatch) != 0u &&
                     (intraAfter & kM4StageDispatch) == 0u) {
                     bool dispHazard = ctx->m4ComputeDispatchOpaque ||
-                                      (!b0IsImmutableStaging && M4PtrListContains(ctx->m4ComputeDispatchWrittenRes, p0)) ||
-                                      M4PtrListContains(ctx->m4ComputeDispatchWrittenRes, p1) ||
-                                      M4PtrListContains(ctx->m4ComputeDispatchReadRes, p1);
+                                      (!b0IsImmutableStaging && M4BlitListOverlaps(ctx->m4ComputeDispatchWrittenRanges, r0)) ||
+                                      M4BlitListOverlaps(ctx->m4ComputeDispatchWrittenRanges, r1) ||
+                                      M4BlitListOverlaps(ctx->m4ComputeDispatchReadRanges, r1);
                     if (dispHazard) {
                         intraAfter |= kM4StageDispatch;
                     }
@@ -3734,19 +3748,22 @@ bool EncodeInternalComputeDispatchLocked(
                         ctx->m4ComputeBlitReadRanges.clear();
                         ctx->m4ComputeBlitOverflow = false;
                         ctx->m4ComputeBlitWroteTexture = false;
+                        ctx->m4ComputeBlitReadTexture = false;
                     }
                     if ((intraAfter & kM4StageDispatch) != 0u) {
-                        ctx->m4ComputeDispatchWrittenRes.clear();
-                        ctx->m4ComputeDispatchReadRes.clear();
+                        ctx->m4ComputeDispatchWrittenRanges.clear();
+                        ctx->m4ComputeDispatchReadRanges.clear();
                         ctx->m4ComputeDispatchOpaque = false;
+                        ctx->m4ComputeDispatchReadsTex = false;
                         ctx->m4ComputeDispatchWroteTexture = false;
                         ctx->m4ComputeDispatchReadTexOpaque = false;
+                        ctx->m4ComputeDispatchWriteTexOpaque = false;
                     }
                 }
                 if (!b0IsImmutableStaging) {
-                    M4PushDispatchRes(ctx->m4ComputeDispatchReadRes, ctx->m4ComputeDispatchOpaque, p0);
+                    M4PushBlitRange(ctx->m4ComputeDispatchReadRanges, ctx->m4ComputeDispatchOpaque, r0, 256u);
                 }
-                M4PushDispatchRes(ctx->m4ComputeDispatchWrittenRes, ctx->m4ComputeDispatchOpaque, p1);
+                M4PushBlitRange(ctx->m4ComputeDispatchWrittenRanges, ctx->m4ComputeDispatchOpaque, r1, 256u);
                 ctx->m4ComputeEncDirtyStages |= kM4StageDispatch;
                 ctx->m4ComputeEncHadDispatch = true;
             } else {
@@ -6906,8 +6923,16 @@ static rbx_metal_status_t BindResourceArrayBatchLocked(
             // set m4ComputeBlitWroteTexture / m4ComputeDispatchWroteTexture), so they must not
             // mark the compute dispatch as an opaque memory writer.
             if ((rec.isImage != 0u || wantKind == 4u) && rec.hasTextures != 0u) {
-                ctx->m4ComputeBoundSetOpaque[boundSet] = true;
+                if (rec.isBuffer != 0u) {
+                    ctx->m4ComputeBoundSetOpaque[boundSet] = true;
+                } else {
+                    ctx->m4ComputeBoundSetReadsTex[boundSet] = true;
+                    ctx->m4ComputeBoundSetReadTexOpaque[boundSet] = true;
+                    ctx->m4ComputeBoundSetWritesTex[boundSet] = true;
+                    ctx->m4ComputeBoundSetWriteTexOpaque[boundSet] = true;
+                }
             } else if (rec.hasTextures != 0u || rec.isBuffer != 0u) {
+                ctx->m4ComputeBoundSetReadsTex[boundSet] = true;
                 ctx->m4ComputeBoundSetReadTexOpaque[boundSet] = true;
             }
         }
@@ -7765,8 +7790,10 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                     ctx->m4ComputeBoundSetReads[s].clear();
                     ctx->m4ComputeBoundSetWrites[s].clear();
                     ctx->m4ComputeBoundSetOpaque[s] = false;
+                    ctx->m4ComputeBoundSetReadsTex[s] = false;
                     ctx->m4ComputeBoundSetReadTexOpaque[s] = false;
                     ctx->m4ComputeBoundSetWritesTex[s] = false;
+                    ctx->m4ComputeBoundSetWriteTexOpaque[s] = false;
                     if (s >= 4u) {
                         EraseSetHandles(ctx->activeComputeBindlessDirtyFallbacks, static_cast<uint8_t>(s));
                     }
@@ -7987,14 +8014,16 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                                 }
                             }
                             if (isCompute) {
-                                rbx_metal::TrackM4ComputeSetResLocked(
+#if RBX_HAS_METAL4_SDK
+                                bool bufMayAliasTex = rbx_metal::DoesRangeOverlapTextureAliasLocked(
+                                    bit->second, it.offset, bufSpan);
+                                rbx_metal::TrackM4ComputeSetRangeLocked(
                                     ctx,
                                     it.set,
-                                    (__bridge const void *)mtlBuf,
+                                    rbx_metal::MakeM4BufferRange(mtlBuf, it.offset, bufSpan),
                                     isWritableBuf,
-                                    /*isTexture=*/(isWritableBuf &&
-                                                   rbx_metal::DoesRangeOverlapTextureAliasLocked(
-                                                       bit->second, it.offset, bufSpan)));
+                                    /*isTexture=*/bufMayAliasTex);
+#endif
                             }
                             if (trackM3UseRes) {
                                 if (shadowedBuf) {
@@ -8102,11 +8131,26 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                             }
                         }
                         if (isCompute) {
+#if RBX_HAS_METAL4_SDK
                             const void *rKey = tit->second.rootKey
                                 ? tit->second.rootKey
                                 : rbx_metal::TextureRootKeyLocked(mtlTex);
-                            rbx_metal::TrackM4ComputeSetResLocked(
-                                ctx, it.set, rKey, canWrite, /*isTexture=*/true);
+                            rbx_metal::M4BlitRange tr{};
+                            tr.resource = rKey;
+                            if (tit->second.isAlias != 0u && tit->second.sourceBufferSize > 0ull) {
+                                tr.isTexture = false;
+                                tr.start = tit->second.sourceBufferOffset;
+                                tr.end = (tit->second.sourceBufferOffset > (UINT64_MAX - tit->second.sourceBufferSize))
+                                    ? UINT64_MAX
+                                    : (tit->second.sourceBufferOffset + tit->second.sourceBufferSize);
+                                tr.isFullResource = false;
+                            } else {
+                                tr.isTexture = true;
+                                tr.isFullResource = true;
+                            }
+                            rbx_metal::TrackM4ComputeSetRangeLocked(
+                                ctx, it.set, tr, canWrite, /*isTexture=*/true);
+#endif
                         }
                         if (trackM3UseRes) {
                             MarkEpochResUsed(
