@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 51851392164,
-  "job": 160304847609,
+  "run": 51857374285,
+  "job": 160324104553,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17874781974,
-  "name": "AzaharMetalCore-80e1066113eb05353505138314f1cd0bcb589bfc",
-  "bytes": 8187726,
-  "sha256": "7edb5fe9dc5c70a2d5a2e534989e8cb22030b0129dc24f978fe2fe0a205b7c5a",
-  "expiresAt": "2027-01-08T21:50:52Z",
+  "artifact": 17877100738,
+  "name": "AzaharMetalCore-732e2cf7b0e43fc9644d1d806c3155d3eeb6cdd3",
+  "bytes": 8231044,
+  "sha256": "1ac716810f70f51c3a8504ae29cd0a20a486551816a42ceaf45acfd00f8b5b65",
+  "expiresAt": "2027-01-08T22:31:38Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "4ddc422c3a675fa4c5b0e2584ac553dd8626458bb27a158d5cb13ec8aec49fde",
-      "bytes": 31776584
+      "sha256": "9923f8ab6454a18bd570abb387a6c24c7eb9dcd44e24a8124a2e20f2581a6b13",
+      "bytes": 31791688
     }
   },
   "metallib": {
-    "sha256": "870c8cf66b73bc98f77168033657717a38d6a5a54a831a322cb7761c2115a0be",
-    "bytes": 144806
+    "sha256": "d2183c4a4887ef4f0c46018d5520a3f959de272d4070106b15bef38c85494a26",
+    "bytes": 215615
   },
-  "packagedFingerprint": "d423af9c6ea0811e02e02bdb0ee9b69b17ef47af3e8b5cade28457e3853d57b8",
+  "packagedFingerprint": "268628b84b97648e64d6eded880bfe90df25ce952608d8b0d0003c1acfc9e8f6",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 51827904151,
-    "artifact": 17864814532,
-    "packagedFingerprint": "0d038840952655c84ba71ad020381fa6ab4a431171e612a2d0f4125a22731768",
-    "reason": "rc77: fix pure_clear_candidate partial_detach_streak reset and major-pass flush (eliminates rc76 w_slot_reuse / 51MB DetachAndCopyForPartialWrite regression); unblock full_clear_dontcare across mid-pass virtual-stencil upgrades and menu transitions with 180u cooldown and PrepareForRecycle reset"
+    "run": 51851392164,
+    "artifact": 17874781974,
+    "packagedFingerprint": "d423af9c6ea0811e02e02bdb0ee9b69b17ef47af3e8b5cade28457e3853d57b8",
+    "reason": "rc78: replace 0.5x MetalFX FrameInterpolator with full-resolution t-space bidirectional shadow-lifted YCoCg optical flow (eliminates horizontal-pan blur in dark scenes, adds RANSAC global pan, 4x4 parabolic sub-pixel refinement, VMF edge-preserving upsample, midpoint splat/disocclusion confidence, 5-tap Catmull-Rom synthesis, and continuous-phase 120 Hz pacing on 5-slot ring)"
   }
 }
