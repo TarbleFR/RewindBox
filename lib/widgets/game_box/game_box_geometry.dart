@@ -5,6 +5,8 @@ import 'package:flutter/widgets.dart' show Matrix4;
 
 import 'package:neostation/services/game_box/game_box_profile.dart';
 import 'package:neostation/services/physical_media/physical_media_resolver.dart';
+import 'package:neostation/widgets/game_box/support_silhouette.dart';
+export 'package:neostation/widgets/game_box/support_silhouette.dart';
 
 /// A small 3D vector (millimetres or logical pixels).
 ///
@@ -240,6 +242,7 @@ class BoxFace {
     this.cornerRadius = 0,
     this.normalStart,
     this.normalEnd,
+    this.edgeRole,
   });
 
   final String id;
@@ -257,6 +260,10 @@ class BoxFace {
   /// (docs/game-box-3d.md § 29). Null for a flat face.
   final BoxV3? normalStart;
   final BoxV3? normalEnd;
+
+  /// Optional semantic role of an extruded support side-wall face (optical
+  /// rim, inner spindle hole, bottom PCB connector, 3DS lock tab, arch…).
+  final SupportEdgeRole? edgeRole;
 
   /// The part of the surface's image shown on this face (fractions). The
   /// spine is split between the opening panel and the body of the box.
@@ -281,6 +288,7 @@ class BoxFace {
         cornerRadius: cornerRadius,
         normalStart: normalStart,
         normalEnd: normalEnd,
+        edgeRole: edgeRole,
       );
 }
 
@@ -410,6 +418,7 @@ class BoxOpening {
     this.supportTake = 0,
     this.supportTakeTarget,
     this.supportSpin = BoxM3.identity,
+    this.supportTakeFill = 0.72,
   });
   final double lid;
   final double support;
@@ -440,6 +449,10 @@ class BoxOpening {
   /// brought to the front.
   final BoxM3 supportSpin;
 
+  /// Fraction of the viewport's smaller side filled by the held support's
+  /// largest extent (used by macro-lens scaling to avoid fisheye distortion).
+  final double supportTakeFill;
+
   static const closed = BoxOpening();
   bool get isClosed => lid <= 0 && support <= 0;
 
@@ -452,6 +465,7 @@ class BoxOpening {
     double? supportTake,
     BoxRigid? supportTakeTarget,
     BoxM3? supportSpin,
+    double? supportTakeFill,
   }) =>
       BoxOpening(
         lid: lid ?? this.lid,
@@ -462,6 +476,7 @@ class BoxOpening {
         supportTake: supportTake ?? this.supportTake,
         supportTakeTarget: supportTakeTarget ?? this.supportTakeTarget,
         supportSpin: supportSpin ?? this.supportSpin,
+        supportTakeFill: supportTakeFill ?? this.supportTakeFill,
       );
 }
 
@@ -920,18 +935,39 @@ class GameBoxModel {
     return radius.clamp(0.0, math.min(sw, sh) / 2).toDouble();
   }
 
-  /// Faces of the support as a solid (docs/game-box-3d.md § 30), centred on
-  /// [center], its label toward −z: the viewer, when it lies in an open case.
-  ///
-  /// A disc has its thickness: the label, the data side and a rim of narrow
-  /// faces lit as one curve. A cartridge, card, UMD, floppy or cassette is a
-  /// block with the rounded corners of its shell (the Game Boy cartridge's
-  /// corner cut at 45°), its front and back clipped to that outline.
-  List<BoxFace> supportFaces({BoxV3 center = BoxV3.zero}) {
+  /// Authentic 2D/3D silhouette of this model's fitted support, or null when
+  /// the profile has no physical medium.
+  SupportSilhouette? get supportSilhouette {
     final size = _fittedSupportSize;
-    if (size == null) return const [];
-    final (sw, sh, st, round) = size;
-    final r = _supportCornerRadius;
+    if (size == null) return null;
+    final (sw, sh, st, _) = size;
+    return SupportSilhouette.resolve(
+      profile: profile,
+      media: physicalMedia,
+      widthMm: sw,
+      heightMm: sh,
+      thicknessMm: st,
+      cornerRadiusMm: _supportCornerRadius,
+      curveSegments: cornerSegments,
+    );
+  }
+
+  /// Faces of the support as a solid (docs/game-box-3d.md § 30 & § 31),
+  /// centred on [center], its label toward −z: the viewer, when it lies in
+  /// an open case.
+  ///
+  /// Uses [supportSilhouette] as the single source of truth so optical discs
+  /// (outer rim + inner spindle hole), the PSP UMD D-shell, the 3DS lock tab
+  /// and chamfer, the Game Boy top-right notch, the GBA flared grip lip,
+  /// arched cartridges (N64/PAL SNES/MD/GG), and the NES stepped base all
+  /// extrude with exact matching side walls and smooth normals.
+  List<BoxFace> supportFaces({BoxV3 center = BoxV3.zero}) {
+    final silhouette = supportSilhouette;
+    if (silhouette == null) return const [];
+    final sw = silhouette.widthMm;
+    final sh = silhouette.heightMm;
+    final st = silhouette.thicknessMm;
+    final r = silhouette.cornerRadiusMm;
     final faces = <BoxFace>[
       BoxFace(
         id: 'support.front', surface: BoxSurface.supportFront,
@@ -943,18 +979,8 @@ class GameBoxModel {
         origin: BoxV3(sw / 2, -sh / 2, st / 2), u: const BoxV3(-1, 0, 0), v: const BoxV3(0, 1, 0),
         width: sw, height: sh, cornerRadius: r,
       ),
+      ...silhouette.buildSideFaces('support', includeInnerHole: true),
     ];
-    final sides = _OutlineSides('support', st);
-    if (round) {
-      sides.arc(Offset.zero, sw / 2, 0, 2 * math.pi, cornerSegments >= 8 ? 48 : 16, prefix: 'rim');
-    } else {
-      final hasCutCorner = physicalMedia != null
-          ? physicalMedia!.mediumShape.cutCorner
-          : (profile.cartridge?.cutCorner ?? false) && profile.support == GameBoxSupportKind.cartridge;
-      final cut = hasCutCorner ? math.max(r, sw * 0.12) : 0.0;
-      sides.roundedRect(sw, sh, r, cut: cut, segments: cornerSegments);
-    }
-    faces.addAll(sides.faces);
     if (center == BoxV3.zero) return faces;
     return [for (final f in faces) f.moved(center)];
   }
@@ -1017,80 +1043,54 @@ class GameBoxModel {
   }
 }
 
-/// Narrow faces standing on an outline drawn in the plane z = 0 (mm, y
-/// down), [depth] deep and centred on it: the sides of a cartridge's shell,
-/// the rim of a disc (docs/game-box-3d.md § 30). A straight run is one face;
-/// a curved run is several, each lit from one border to the other (§ 29).
-/// The outline is walked clockwise on screen.
-class _OutlineSides {
-  _OutlineSides(this.prefix, this.depth);
+/// Converts a [SupportSilhouette]'s extruded side segments into [BoxFace]s
+/// without introducing a circular import between geometry and silhouette.
+extension SupportSilhouetteFaces on SupportSilhouette {
+  List<BoxFace> buildSideFaces(String prefix, {bool includeInnerHole = true}) {
+    const pz = BoxV3(0, 0, 1), nz = BoxV3(0, 0, -1);
+    final faces = <BoxFace>[];
+    var sideIndex = 0;
+    var rimIndex = 0;
+    var holeIndex = 0;
 
-  final String prefix;
-  final double depth;
-  final faces = <BoxFace>[];
-  var _n = 0;
-
-  static const _pz = BoxV3(0, 0, 1), _nz = BoxV3(0, 0, -1);
-
-  void side(Offset a, Offset b, {BoxV3? normalA, BoxV3? normalB, String kind = 'side'}) {
-    final pa = BoxV3(a.dx, a.dy, 0), pb = BoxV3(b.dx, b.dy, 0);
-    final length = (pb - pa).length;
-    if (length < 1e-6) return;
-    final u = (pb - pa).normalized;
-    final out = BoxV3(u.y, -u.x, 0);
-    // The depth runs so that v × u points outward.
-    final towardBack = _pz.cross(u).dot(out) > 0;
-    faces.add(BoxFace(
-      id: '$prefix.$kind${_n++}',
-      surface: BoxSurface.supportEdge,
-      origin: BoxV3(pa.x, pa.y, towardBack ? -depth / 2 : depth / 2),
-      u: u,
-      v: towardBack ? _pz : _nz,
-      width: length,
-      height: depth,
-      normalStart: normalA,
-      normalEnd: normalB,
-    ));
-  }
-
-  /// [segments] faces along the arc of [radius] about [centre], from the
-  /// angle [start] to [end] (radians; y down, so growing clockwise).
-  void arc(Offset centre, double radius, double start, double end, int segments, {String prefix = 'side'}) {
-    for (var i = 0; i < segments; i++) {
-      final a = start + (end - start) * i / segments;
-      final b = start + (end - start) * (i + 1) / segments;
-      side(
-        centre + Offset(math.cos(a), math.sin(a)) * radius,
-        centre + Offset(math.cos(b), math.sin(b)) * radius,
-        normalA: BoxV3(math.cos(a), math.sin(a), 0),
-        normalB: BoxV3(math.cos(b), math.sin(b), 0),
-        kind: prefix,
-      );
+    void emit(SupportContourSegment seg) {
+      final pa = BoxV3(seg.a.dx, seg.a.dy, 0);
+      final pb = BoxV3(seg.b.dx, seg.b.dy, 0);
+      final length = (pb - pa).length;
+      if (length < 1e-6) return;
+      final u = (pb - pa).normalized;
+      // For clockwise outer segments, (u.y, -u.x, 0) points outward.
+      // For counter-clockwise inner hole segments, it points inward toward the hole center.
+      final out = BoxV3(u.y, -u.x, 0);
+      final towardBack = pz.cross(u).dot(out) > 0;
+      final idx = switch (seg.kind) {
+        'rim' => rimIndex++,
+        'hole' => holeIndex++,
+        _ => sideIndex++,
+      };
+      faces.add(BoxFace(
+        id: '$prefix.${seg.kind}$idx',
+        surface: BoxSurface.supportEdge,
+        origin: BoxV3(pa.x, pa.y, towardBack ? -thicknessMm / 2 : thicknessMm / 2),
+        u: u,
+        v: towardBack ? pz : nz,
+        width: length,
+        height: thicknessMm,
+        normalStart: seg.normalA == null ? null : BoxV3(seg.normalA!.dx, seg.normalA!.dy, 0),
+        normalEnd: seg.normalB == null ? null : BoxV3(seg.normalB!.dx, seg.normalB!.dy, 0),
+        edgeRole: seg.role,
+      ));
     }
-  }
 
-  /// A [w] × [h] rectangle centred on the origin, its corners rounded by
-  /// [r]; with [cut], its bottom-right corner is cut off at 45° instead.
-  void roundedRect(double w, double h, double r, {double cut = 0, int segments = 8}) {
-    final l = -w / 2, t = -h / 2, rt = w / 2, b = h / 2;
-    final rr = r > 0.05 ? r : 0.0;
-    void corner(Offset c, double start) {
-      if (rr > 0) arc(c, rr, start, start + math.pi / 2, math.max(1, segments));
+    for (final seg in outerSegments) {
+      emit(seg);
     }
-    side(Offset(l + rr, t), Offset(rt - rr, t));
-    corner(Offset(rt - rr, t + rr), 1.5 * math.pi);
-    if (cut > 0) {
-      side(Offset(rt, t + rr), Offset(rt, b - cut));
-      side(Offset(rt, b - cut), Offset(rt - cut, b));
-      side(Offset(rt - cut, b), Offset(l + rr, b));
-    } else {
-      side(Offset(rt, t + rr), Offset(rt, b - rr));
-      corner(Offset(rt - rr, b - rr), 0);
-      side(Offset(rt - rr, b), Offset(l + rr, b));
+    if (includeInnerHole) {
+      for (final seg in innerHoleSegments) {
+        emit(seg);
+      }
     }
-    corner(Offset(l + rr, b - rr), 0.5 * math.pi);
-    side(Offset(l, b - rr), Offset(l, t + rr));
-    corner(Offset(l + rr, t + rr), math.pi);
+    return faces;
   }
 }
 
@@ -1270,12 +1270,56 @@ class BoxProjector {
     return Offset(-(minX + maxX) / 2, -(minY + maxY) / 2);
   }
 
+  /// Local macro-lens scale applied to the held support so small cards (3DS,
+  /// DS, Switch) fill the viewport cleanly without wide-angle fisheye bloat
+  /// on their thickness (docs/game-box-3d.md § 31).
+  double _supportMacroScale() {
+    if (opening.supportTake <= 0 || opening.supportTakeTarget == null || viewport.isEmpty) {
+      return 1.0;
+    }
+    final size = model.fittedSupportSize;
+    if (size == null) return 1.0;
+    final (w, h, st, round) = size;
+    final extent = round ? w : math.sqrt(w * w + h * h);
+    if (extent <= 0) return 1.0;
+    final s0 = scale;
+    if (s0 <= 0) return 1.0;
+    final want = math.min(viewport.width, viewport.height) * opening.supportTakeFill / extent;
+    final wz = math.max(0.90, s0 / want);
+    final target = (want * wz) / (s0 * (1 + want * (st / 2) / focal));
+    if (target <= 1.0) return 1.0;
+    final t = opening.supportTake.clamp(0.0, 1.0);
+    final e = t * t * (3 - 2 * t);
+    return 1.0 + (target - 1.0) * e;
+  }
+
+  /// Geometric center of [part]'s support cap before its transform (pivot
+  /// for macro-lens scaling).
+  static BoxV3? _supportPivot(BoxPart part) {
+    if (part.id != 'support') return null;
+    BoxFace? front, back;
+    for (final f in part.faces) {
+      if (f.surface == BoxSurface.supportFront) front = f;
+      if (f.surface == BoxSurface.supportBack) back = f;
+    }
+    if (front == null || back == null) return null;
+    return (front.center + back.center) * 0.5;
+  }
+
   /// Where a model point (mm, box coordinates) of [partId] lands on screen.
   Offset? screenPoint(String partId, BoxV3 local) {
     for (final part in model.parts(opening)) {
       if (part.id != partId) continue;
       final s = scale * pose.zoom.clamp(BoxPose.minZoom * 0.3, BoxPose.maxZoom);
-      final p = pose.rotation.apply(part.transform.apply(local)) * s;
+      var pt = local;
+      if (partId == 'support') {
+        final k = _supportMacroScale();
+        final pivot = _supportPivot(part);
+        if (k != 1.0 && pivot != null) {
+          pt = pivot + (local - pivot) * k;
+        }
+      }
+      final p = pose.rotation.apply(part.transform.apply(pt)) * s;
       final w = 1 + p.z / focal;
       if (w <= 0) return null;
       return Offset(
@@ -1357,12 +1401,13 @@ class BoxProjector {
     return BoxRigid(inverse, inverse.apply(BoxV3(x, y, z)));
   }
 
-  /// Where the support goes when it is taken (docs/game-box-3d.md § 30): in
-  /// front of the camera, facing it squarely, centred in the viewport, its
+  /// Where the support goes when it is taken (docs/game-box-3d.md § 30 & § 31):
+  /// in front of the camera, facing it squarely, centred in the viewport, its
   /// largest extent (a disc's diameter, the diagonal of anything else, which
   /// a turn may show) filling [fill] of the viewport's smaller side; in box
-  /// coordinates for this pose. Its axes are then the screen's, so a turn
-  /// of the held support ([BoxOpening.supportSpin]) is a turn about them.
+  /// coordinates for this pose. Uses a natural macro distance (`wz >= 0.90`)
+  /// paired with local macro scaling ([_supportMacroScale]) so small cards
+  /// (3DS, DS, Switch) never suffer wide-angle thickness distortion.
   BoxRigid? supportTakeTarget({double fill = 0.72}) {
     final size = model.fittedSupportSize;
     if (size == null || viewport.isEmpty) return null;
@@ -1372,32 +1417,35 @@ class BoxProjector {
     final s = scale * pose.zoom.clamp(BoxPose.minZoom * 0.3, BoxPose.maxZoom);
     final f = focal;
     final want = math.min(viewport.width, viewport.height) * fill / extent;
-    var z = (s / want - 1) * f / s;
-    // A small card comes closer than the manual may: an open box is framed
-    // small, and a DS card needs about a quarter of the distance to fill the
-    // view. Nearer, its turns would swell its near edge too much.
-    z = math.max(z, (0.2 - 1) * f / s);
-    final wz = 1 + z * s / f;
-    final x = -(pose.panX + offsetX) * wz / s;
-    final y = -(pose.panY + offsetY) * wz / s;
+    final naturalWz = math.max(0.90, s / want);
+    final z = (naturalWz - 1) * f / s;
+    final x = -(pose.panX + offsetX) * naturalWz / s;
+    final y = -(pose.panY + offsetY) * naturalWz / s;
     final inverse = pose.rotation.transposed;
     return BoxRigid(inverse, inverse.apply(BoxV3(x, y, z)));
   }
 
-  /// Whether [point] falls on the support as it is seen now (a disc within
-  /// its circle): a face drawn over it (the front of a cardboard box, the
-  /// manual) takes the tap.
+  /// Whether [point] falls on the support as it is seen now (using the exact
+  /// [SupportSilhouette] outline): a face drawn over it (the front of a
+  /// cardboard box, the manual) takes the tap.
   bool hitsSupport(Offset point) {
     final faces = project();
-    final round = model.fittedSupportSize?.$4 ?? false;
+    final silhouette = model.supportSilhouette;
     var index = -1;
     for (var i = faces.length - 1; i >= 0; i--) {
       final f = faces[i];
       if (f.part.id != 'support' || !_contains(f, point)) continue;
       final flat = f.face.surface == BoxSurface.supportFront || f.face.surface == BoxSurface.supportBack;
-      if (round && flat) {
+      if (silhouette != null && flat && f.width > 0 && f.height > 0) {
         final local = _local(f, point);
-        if (local != null && (local - Offset(f.width / 2, f.height / 2)).distance > f.width / 2) continue;
+        if (local == null ||
+            !silhouette.containsNormalized(
+              local.dx / f.width,
+              local.dy / f.height,
+              mirroredX: f.face.surface == BoxSurface.supportBack,
+            )) {
+          continue;
+        }
       }
       index = i;
       break;
@@ -1496,16 +1544,26 @@ class BoxProjector {
     final viewProjection = center.multiplied(perspective);
 
     final parts = model.parts(opening)..sort((a, b) => a.layer.compareTo(b.layer));
+    final macroScale = _supportMacroScale();
     final out = <ProjectedFace>[];
     for (final part in parts) {
       final toView = BoxRigid(rotation, BoxV3.zero).compose(part.transform);
+      final k = part.id == 'support' ? macroScale : 1.0;
+      final pivot = k != 1.0 ? _supportPivot(part) : null;
+      final faceScale = s * k;
       final visible = <ProjectedFace>[];
       for (final face in part.faces) {
-        final o = toView.apply(face.origin) * s;
+        final rawOrigin = (pivot != null && k != 1.0)
+            ? pivot + (face.origin - pivot) * k
+            : face.origin;
+        final rawCenter = (pivot != null && k != 1.0)
+            ? pivot + (face.center - pivot) * k
+            : face.center;
+        final o = toView.apply(rawOrigin) * s;
         final u = toView.applyVector(face.u);
         final v = toView.applyVector(face.v);
         final n = v.cross(u).normalized;
-        final c = toView.apply(face.center) * s;
+        final c = toView.apply(rawCenter) * s;
         final toFace = c - e;
         final facing = n.dot(toFace) < 0;
         if (part.cull && !facing) continue;
@@ -1525,17 +1583,32 @@ class BoxProjector {
           face: face,
           part: part,
           matrix: viewProjection.multiplied(m),
-          width: face.width * s,
-          height: face.height * s,
+          width: face.width * faceScale,
+          height: face.height * faceScale,
           shade: shade,
           depth: distance,
-          pxPerMm: s,
+          pxPerMm: faceScale,
           facing: squareness.clamp(0.0, 1.0).toDouble(),
           shadeStart: ns == null ? null : shadeOf(toView.applyVector(ns).normalized),
           shadeEnd: ne == null ? null : shadeOf(toView.applyVector(ne).normalized),
         ));
       }
-      visible.sort((a, b) => b.depth.compareTo(a.depth));
+      if (part.id == 'support') {
+        // Half-Space Separation Theorem: for any extruded solid, the single
+        // visible cap (front or back) lies strictly closer along the support
+        // axis than all side walls. Painting side walls (including optical
+        // inner-hole walls) first guarantees zero concave-silhouette overdraw
+        // (3DS tab, GBA lip, NES neck) and visible disc spindle thickness
+        // through the evenOdd transparent center hole.
+        visible.sort((a, b) {
+          final aCap = a.face.surface == BoxSurface.supportFront || a.face.surface == BoxSurface.supportBack;
+          final bCap = b.face.surface == BoxSurface.supportFront || b.face.surface == BoxSurface.supportBack;
+          if (aCap != bCap) return aCap ? 1 : -1;
+          return b.depth.compareTo(a.depth);
+        });
+      } else {
+        visible.sort((a, b) => b.depth.compareTo(a.depth));
+      }
       out.addAll(visible);
     }
     return out;

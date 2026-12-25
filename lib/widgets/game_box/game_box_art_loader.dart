@@ -136,6 +136,7 @@ class GameBoxArtSet {
     String? gameLogoPath,
     Size? frontSizeHint,
     PhysicalMediaIdentity? physicalMedia,
+    Rect? supportCrop,
   }) {
     final compact = compactWidth != null && !detailed;
     final frontPath = _usable(media.front, checks) ? media.front : null;
@@ -293,6 +294,7 @@ class GameBoxArtSet {
       // The game's logo, for a spine drawn from its template (§ 27).
       gameLogo: compact || gameLogoPath == null ? null : _fileProvider(gameLogoPath, width: 800),
       physicalMedia: physicalMedia,
+      supportCrop: supportCrop,
     );
   }
 

@@ -335,7 +335,7 @@ class GameBoxProfile {
     cornerRadius: 3, cutCorner: true,
   );
   static const _cartGba = GameBoxCartridgeStyle(
-    id: 'gba', width: 57, height: 35, thickness: 8,
+    id: 'gba', width: 57, height: 35, thickness: 9.5,
     bodyColor: Color(0xFF6F6F78), labelRect: (0.10, 0.14, 0.80, 0.62),
     cornerRadius: 4,
   );
@@ -362,23 +362,23 @@ class GameBoxProfile {
   static const _cardDs = GameBoxCartridgeStyle(
     id: 'ds', width: 33, height: 35, thickness: 3.8,
     bodyColor: Color(0xFF2F2F33), labelRect: (0.08, 0.20, 0.84, 0.74),
-    cornerRadius: 1.5,
+    cornerRadius: 1.8,
   );
   static const _card3ds = GameBoxCartridgeStyle(
-    id: '3ds', width: 33, height: 35, thickness: 3.8,
+    id: '3ds', width: 35, height: 35, thickness: 3.8,
     bodyColor: Color(0xFFE9E9EA), labelRect: (0.08, 0.20, 0.84, 0.74),
-    cornerRadius: 1.5,
+    cornerRadius: 1.8,
   );
   static const _cardSwitch = GameBoxCartridgeStyle(
-    id: 'switch', width: 21, height: 31, thickness: 3.3,
+    id: 'switch', width: 21.5, height: 31, thickness: 3.4,
     bodyColor: Color(0xFF2B2B2E), labelRect: (0.10, 0.08, 0.80, 0.72),
-    cornerRadius: 1.5,
+    cornerRadius: 1.4,
   );
   // Nintendo Switch 2 game cards: the Switch card's size, red.
   static const _cardSwitch2 = GameBoxCartridgeStyle(
-    id: 'switch2', width: 21, height: 31, thickness: 3.3,
+    id: 'switch2', width: 21.5, height: 31, thickness: 3.4,
     bodyColor: Color(0xFFD3122A), labelRect: (0.10, 0.08, 0.80, 0.72),
-    cornerRadius: 1.5,
+    cornerRadius: 1.4,
   );
   static const _cardVita = GameBoxCartridgeStyle(
     id: 'vita', width: 22, height: 30, thickness: 2.0,

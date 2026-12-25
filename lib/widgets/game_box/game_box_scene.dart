@@ -52,6 +52,7 @@ class GameBoxArt {
     this.spineFit = GameBoxSpineFit.trimFold,
     this.gameLogo,
     this.physicalMedia,
+    this.supportCrop,
   });
 
   final String title;
@@ -59,6 +60,10 @@ class GameBoxArt {
   /// The game's resolved original physical medium (cartridge, game card, CD,
   /// DVD, GameCube mini-DVD, Dreamcast GD-ROM, PSP UMD, Blu-ray, etc.).
   final PhysicalMediaIdentity? physicalMedia;
+
+  /// Non-destructive tight opaque bounding box (in `0..1` fractions) of the
+  /// scraped `support-2D` scan, removing transparent margin double borders.
+  final Rect? supportCrop;
 
   /// The game's own logo (the scraped "wheel"), printed on a spine drawn
   /// from its platform's template when that template takes it (§ 27).
@@ -148,6 +153,7 @@ class GameBoxArt {
     Rect? backWindow,
     Rect? frontWindow,
     PhysicalMediaIdentity? physicalMedia,
+    Rect? supportCrop,
   }) =>
       GameBoxArt(
         title: title,
@@ -178,6 +184,7 @@ class GameBoxArt {
         spineFit: spineFit,
         gameLogo: gameLogo,
         physicalMedia: physicalMedia ?? this.physicalMedia,
+        supportCrop: supportCrop ?? this.supportCrop,
       );
 
   /// Proportions of the part of the front image that is the front.
@@ -307,12 +314,25 @@ class GameBoxScene extends StatelessWidget {
             child,
             IgnorePointer(child: CustomPaint(painter: light)),
           ]);
-    // The light stays on the face's own outline: a disc's circle, the
-    // rounded corners of a shell or a case (docs/game-box-3d.md § 30).
-    // Clip once here rather than nesting a second ClipRRect inside _surface.
+    // The light stays on the face's own outline: exact SupportSilhouette
+    // (including optical center spindle hole, PSP UMD D-shell, 3DS lock tab,
+    // Game Boy notch, GBA flared lip, arches, NES neck) for supports, or
+    // rounded corners for cases (docs/game-box-3d.md § 30 & § 31).
     final surface = f.face.surface;
     final flatSupport = surface == BoxSurface.supportFront || surface == BoxSurface.supportBack;
-    if (!light.isEmpty && flatSupport && (model.fittedSupportSize?.$4 ?? false)) return ClipOval(child: lit);
+    if (flatSupport) {
+      final silhouette = model.supportSilhouette;
+      if (silhouette != null) {
+        return ClipPath(
+          clipper: _SilhouetteClipper(
+            silhouette,
+            mirroredX: surface == BoxSurface.supportBack,
+          ),
+          child: lit,
+        );
+      }
+      if (!light.isEmpty && (model.fittedSupportSize?.$4 ?? false)) return ClipOval(child: lit);
+    }
     final r = f.face.cornerRadius * f.pxPerMm;
     if (r > 0.5) return ClipRRect(borderRadius: BorderRadius.circular(r), child: lit);
     return lit;
@@ -335,6 +355,32 @@ class GameBoxScene extends StatelessWidget {
     final curved = f.shadeStart != null && f.shadeEnd != null;
     final darkenStart = curved ? darkenOf(f.shadeStart!) : darkenBase;
     final darkenEnd = curved ? darkenOf(f.shadeEnd!) : null;
+    if (surface == BoxSurface.supportEdge) {
+      final tone = _supportEdgeColor;
+      final dark = ((0.3 - tone.computeLuminance()) / 0.3).clamp(0.0, 1.0).toDouble();
+      final oblique = (1 - f.facing).clamp(0.0, 1.0).toDouble();
+      final scale = art.compact ? 0.6 : 1.0;
+      return GameBoxFaceLight(
+        darken: darkenStart * (1 - 0.45 * dark),
+        darkenEnd: darkenEnd == null ? null : darkenEnd * (1 - 0.45 * dark),
+        sheen: (0.03 + 0.085 * oblique) + 0.08 * dark,
+        rim: (0.16 + 0.14 * dark) * scale,
+        rimWidth: (f.pxPerMm * 0.35).clamp(0.6, 1.8).toDouble(),
+        rimVertical: false,
+        rimHorizontal: true,
+      );
+    }
+    if (surface == BoxSurface.supportFront || surface == BoxSurface.supportBack) {
+      final oblique = (1 - f.facing).clamp(0.0, 1.0).toDouble();
+      if (f.facing > 0.995) {
+        return GameBoxFaceLight(darken: darkenStart * 0.85, darkenEnd: darkenEnd);
+      }
+      return GameBoxFaceLight(
+        darken: darkenStart * 0.85,
+        darkenEnd: darkenEnd == null ? null : darkenEnd * 0.85,
+        sheen: 0.065 * oblique,
+      );
+    }
     if (!_outside(surface)) return GameBoxFaceLight(darken: darkenStart, darkenEnd: darkenEnd);
     final side = surface != BoxSurface.front && surface != BoxSurface.back;
     final tone = _materialTone(f);
@@ -487,6 +533,7 @@ class GameBoxScene extends StatelessWidget {
             cardSlot: media != null
                 ? media.mediumKind == PhysicalMediumKind.gameCard
                 : _profile.support == GameBoxSupportKind.card,
+            contourKind: model.supportSilhouette?.contourKind,
           ),
         );
       case BoxSurface.lidInner:
@@ -497,7 +544,7 @@ class GameBoxScene extends StatelessWidget {
           ),
         );
       case BoxSurface.supportFront:
-        return _supportFront();
+        return _supportFront(f);
       case BoxSurface.bookletCover:
         return GameBoxBookletCover(title: art.title, page: art.bookletCover);
       case BoxSurface.bookletBack:
@@ -509,7 +556,15 @@ class GameBoxScene extends StatelessWidget {
       case BoxSurface.supportBack:
         return _supportBack(f);
       case BoxSurface.supportEdge:
-        return ColoredBox(color: _supportEdgeColor);
+        return CustomPaint(
+          painter: GameBoxSupportEdgePainter(
+            role: f.face.edgeRole ?? SupportEdgeRole.side,
+            contourKind: model.supportSilhouette?.contourKind ?? SupportContourKind.rectCart,
+            bodyColor: _supportEdgeColor,
+            dataSurfaceColor: _resolvedPhysicalMedia?.mediumShape.dataSurfaceColor,
+            pxPerMm: mm,
+          ),
+        );
     }
   }
 
@@ -823,13 +878,14 @@ class GameBoxScene extends StatelessWidget {
     );
   }
 
-  Widget _supportFront() {
+  Widget _supportFront(ProjectedFace f) {
     if (_profile.support == GameBoxSupportKind.none) {
       return const SizedBox.shrink();
     }
     final media = _resolvedPhysicalMedia;
+    final Widget inner;
     if (media != null) {
-      return PhysicalMediaWidget(
+      inner = PhysicalMediaWidget(
         identity: media,
         title: art.title,
         artOverride: art.support,
@@ -837,41 +893,59 @@ class GameBoxScene extends StatelessWidget {
         showShadow: false,
         fillSurface: true,
       );
+    } else {
+      switch (_profile.support) {
+        case GameBoxSupportKind.disc:
+        case GameBoxSupportKind.miniDisc:
+        case GameBoxSupportKind.umd:
+          inner = GameBoxDiscFace(
+            style: _profile.disc ?? const GameBoxDiscStyle(id: 'cd', diameter: 120),
+            art: art.support,
+          );
+        case GameBoxSupportKind.cartridge:
+        case GameBoxSupportKind.card:
+        case GameBoxSupportKind.hucard:
+          final style = _profile.cartridge;
+          inner = style == null
+              ? GameBoxMediaFace(kind: _profile.support, title: art.title)
+              : GameBoxCartridgeFace(style: style, title: art.title, art: art.support);
+        case GameBoxSupportKind.floppy:
+        case GameBoxSupportKind.cassette:
+          inner = GameBoxMediaFace(kind: _profile.support, title: art.title);
+        case GameBoxSupportKind.none:
+          return const SizedBox.shrink();
+      }
     }
-    switch (_profile.support) {
-      case GameBoxSupportKind.disc:
-      case GameBoxSupportKind.miniDisc:
-      case GameBoxSupportKind.umd:
-        return GameBoxDiscFace(
-          style: _profile.disc ?? const GameBoxDiscStyle(id: 'cd', diameter: 120),
-          art: art.support,
-        );
-      case GameBoxSupportKind.cartridge:
-      case GameBoxSupportKind.card:
-      case GameBoxSupportKind.hucard:
-        final style = _profile.cartridge;
-        if (style == null) return GameBoxMediaFace(kind: _profile.support, title: art.title);
-        return GameBoxCartridgeFace(style: style, title: art.title, art: art.support);
-      case GameBoxSupportKind.floppy:
-      case GameBoxSupportKind.cassette:
-        return GameBoxMediaFace(kind: _profile.support, title: art.title);
-      case GameBoxSupportKind.none:
-        return const SizedBox.shrink();
-    }
+    final silhouette = model.supportSilhouette;
+    if (silhouette == null) return inner;
+    return GameBoxSupportFrontFrame(
+      silhouette: silhouette,
+      bodyColor: _supportEdgeColor,
+      accentColor: media?.mediumShape.accentColor ?? const Color(0xFF94A3B8),
+      dataSurfaceColor: media?.mediumShape.dataSurfaceColor,
+      mediumKind: media?.mediumKind,
+      hasArt: art.support != null,
+      contentCrop: art.supportCrop,
+      pxPerMm: f.pxPerMm,
+      facing: f.facing,
+      child: inner,
+    );
   }
 
-  /// The back of the support, drawn (docs/game-box-3d.md § 30): no scan of
-  /// it exists.
+  /// The back of the support, drawn (docs/game-box-3d.md § 30 & § 31): no
+  /// scan of it exists.
   Widget _supportBack(ProjectedFace f) {
     if (_profile.support == GameBoxSupportKind.none) {
       return const SizedBox.shrink();
     }
+    final silhouette = model.supportSilhouette;
     final media = _resolvedPhysicalMedia;
     if (media != null) {
       final shape = media.mediumShape;
       if (media.mediumKind.isOpticalOrUmd) {
         final m = f.matrix.storage;
         final isUmd = media.mediumKind == PhysicalMediumKind.umd;
+        final sheen = -math.atan2(m[1], m[0]) + (m[2] * 1.4 - m[6] * 1.4);
         return GameBoxDiscDataFace(
           style: GameBoxDiscStyle(
             id: shape.shapeId,
@@ -882,7 +956,8 @@ class GameBoxScene extends StatelessWidget {
           black: media.consoleProfile.id == 'ps1',
           dataSurfaceColor: shape.dataSurfaceColor,
           dualRingGdRom: shape.dualRingGdRom,
-          sheenAngle: -math.atan2(m[1], m[0]),
+          sheenAngle: sheen,
+          silhouette: silhouette,
         );
       }
       if (media.mediumKind.isCartridgeOrCard) {
@@ -908,6 +983,7 @@ class GameBoxScene extends StatelessWidget {
           topArch: shape.topArch,
           isCardOverride: media.mediumKind == PhysicalMediumKind.gameCard,
           isHuCardOverride: media.mediumKind == PhysicalMediumKind.huCard,
+          silhouette: silhouette,
         );
       }
       if (media.mediumKind == PhysicalMediumKind.floppyDisk) {
@@ -930,20 +1006,22 @@ class GameBoxScene extends StatelessWidget {
       case GameBoxSupportKind.disc:
       case GameBoxSupportKind.miniDisc:
       case GameBoxSupportKind.umd:
-        // The rainbow stays toward the light: against the face's turn.
+        // The rainbow stays toward the light: responsive to yaw + pitch.
         final m = f.matrix.storage;
+        final sheen = -math.atan2(m[1], m[0]) + (m[2] * 1.4 - m[6] * 1.4);
         return GameBoxDiscDataFace(
           style: _profile.disc ?? const GameBoxDiscStyle(id: 'cd', diameter: 120),
           // PlayStation discs are black.
           black: _profile.id == 'ps1',
-          sheenAngle: -math.atan2(m[1], m[0]),
+          sheenAngle: sheen,
+          silhouette: silhouette,
         );
       case GameBoxSupportKind.cartridge:
       case GameBoxSupportKind.card:
       case GameBoxSupportKind.hucard:
         final style = _profile.cartridge;
         if (style == null) return GameBoxMediaBack(kind: _profile.support);
-        return GameBoxCartridgeBack(style: style);
+        return GameBoxCartridgeBack(style: style, silhouette: silhouette);
       case GameBoxSupportKind.floppy:
       case GameBoxSupportKind.cassette:
         return GameBoxMediaBack(kind: _profile.support);
@@ -1106,4 +1184,23 @@ class _ClearRim extends StatelessWidget {
       ),
     );
   }
+}
+
+class _SilhouetteClipper extends CustomClipper<Path> {
+  const _SilhouetteClipper(this.silhouette, {required this.mirroredX});
+
+  final SupportSilhouette silhouette;
+  final bool mirroredX;
+
+  @override
+  Path getClip(Size size) =>
+      silhouette.buildClipPath(size, mirroredX: mirroredX, includeCenterHole: true);
+
+  @override
+  bool shouldReclip(_SilhouetteClipper old) =>
+      old.mirroredX != mirroredX ||
+      old.silhouette.contourKind != silhouette.contourKind ||
+      old.silhouette.widthMm != silhouette.widthMm ||
+      old.silhouette.heightMm != silhouette.heightMm ||
+      old.silhouette.holeDiameterMm != silhouette.holeDiameterMm;
 }

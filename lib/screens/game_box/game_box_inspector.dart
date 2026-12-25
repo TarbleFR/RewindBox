@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
+import 'package:flutter/scheduler.dart';
 
 import 'package:flutter_localization/flutter_localization.dart';
 
@@ -32,6 +33,7 @@ import 'package:neostation/services/game_box/game_box_preferences.dart';
 import 'package:neostation/services/game_box/game_box_profile.dart';
 import 'package:neostation/services/game_box/game_box_regions.dart';
 import 'package:neostation/services/game_box/game_box_sharp_scan.dart';
+import 'package:neostation/services/game_box/support_art_bounds.dart';
 import 'package:neostation/services/physical_media/physical_media_resolver.dart';
 import 'package:neostation/services/game_launch_manager.dart';
 import 'package:neostation/services/game_manual_service.dart';
@@ -252,13 +254,19 @@ class GameBoxInspectorState extends State<GameBoxInspector> with TickerProviderS
   bool _readingManual = false;
   final Set<AnimationController> _transient = {};
 
-  // The support held up to the camera (docs/game-box-3d.md § 30): the
-  // opening it was taken from, and the turn it is brought to.
+  // The support held up to the camera (docs/game-box-3d.md § 30 & § 31): the
+  // opening it was taken from, the turn it is brought to, and damped 3D flick
+  // inertia.
   BoxOpening? _beforeHolding;
   AnimationController? _holdTurn;
+  Ticker? _holdInertia;
+  double _inertiaWx = 0;
+  double _inertiaWy = 0;
+  Duration _lastInertiaElapsed = Duration.zero;
   BoxM3 _turnFrom = BoxM3.identity;
   BoxM3 _turnGoal = BoxM3.identity;
   Offset _lastFocal = Offset.zero;
+  Rect? _supportCrop;
 
   // Gesture bookkeeping.
   BoxPose _gestureStart = BoxPose.rest;
@@ -350,6 +358,7 @@ class GameBoxInspectorState extends State<GameBoxInspector> with TickerProviderS
     _spin.dispose();
     _open.dispose();
     _holdTurn?.dispose();
+    _holdInertia?.dispose();
     for (final c in _transient) {
       c.dispose();
     }
@@ -382,7 +391,11 @@ class GameBoxInspectorState extends State<GameBoxInspector> with TickerProviderS
     final wheel = _game.getImagePath(widget.subject.systemFolder, 'wheels', widget.subject.fileProvider);
     _gameLogo = wheel.isNotEmpty && File(wheel).existsSync() ? wheel : null;
     final media = _media;
+    _supportCrop = SupportArtBounds.cached(media.support);
     bool current() => mounted && generation == _mediaGeneration;
+    SupportArtBounds.measure(media.support).then((crop) {
+      if (current() && crop != _supportCrop) setState(() => _supportCrop = crop);
+    });
     GameBoxProfiles.load(widget.subject.systemId ?? _game.systemId).then((p) {
       if (current()) setState(() => _profile = _caseOf(p.withFrontAspect(_artSet.frontAspect), media));
     });
@@ -476,6 +489,7 @@ class GameBoxInspectorState extends State<GameBoxInspector> with TickerProviderS
   void _reloadMedia(Iterable<String> changed) {
     for (final path in changed) {
       GameBoxArtSet.evictPath(path);
+      SupportArtBounds.evict(path);
       _checks.remove(path);
     }
     _artSet.evictDetailed();
@@ -576,6 +590,43 @@ class GameBoxInspectorState extends State<GameBoxInspector> with TickerProviderS
   void _stopMotion() {
     _poseAnim.stop();
     _spin.stop();
+    _stopHoldInertia();
+  }
+
+  void _stopHoldInertia() {
+    _holdInertia?.stop();
+    _inertiaWx = 0;
+    _inertiaWy = 0;
+  }
+
+  void _startHoldInertia(double wx, double wy) {
+    _stopHoldInertia();
+    _inertiaWx = wx.clamp(-14.0, 14.0).toDouble();
+    _inertiaWy = wy.clamp(-14.0, 14.0).toDouble();
+    _lastInertiaElapsed = Duration.zero;
+    final ticker = _holdInertia ??= createTicker(_onHoldInertiaTick);
+    ticker.start();
+  }
+
+  void _onHoldInertiaTick(Duration elapsed) {
+    if (!mounted || !_holding) {
+      _stopHoldInertia();
+      return;
+    }
+    final dt = ((elapsed - _lastInertiaElapsed).inMicroseconds / 1e6).clamp(0.0, 0.05).toDouble();
+    _lastInertiaElapsed = elapsed;
+    if (dt <= 0) return;
+    final decay = math.exp(-dt * 4.2);
+    _inertiaWx *= decay;
+    _inertiaWy *= decay;
+    final speed = math.sqrt(_inertiaWx * _inertiaWx + _inertiaWy * _inertiaWy);
+    if (speed < 0.06) {
+      _stopHoldInertia();
+      return;
+    }
+    final spin = heldTurn(_opening.supportSpin, aboutX: _inertiaWx * dt, aboutY: _inertiaWy * dt);
+    _turnGoal = spin;
+    setState(() => _opening = _opening.copyWith(supportSpin: spin));
   }
 
   /// Gestures and buttons move the box only while it is still: closed, or
@@ -735,8 +786,16 @@ class GameBoxInspectorState extends State<GameBoxInspector> with TickerProviderS
   void _onScaleEnd(ScaleEndDetails d) {
     // The box is still again: the back can be made for its new size.
     if (_gesture) setState(() => _gesture = false);
-    if (!_interactive || _inside != GameBoxInsideState.closed || !_rotating || _reduceMotion) return;
+    if (!_interactive || !_rotating || _reduceMotion) return;
     final width = math.max(200.0, _viewport.width);
+    if (_holding) {
+      final wy = -d.velocity.pixelsPerSecond.dx * 3.4 / width;
+      final wx = d.velocity.pixelsPerSecond.dy * 3.4 / width;
+      if (math.sqrt(wx * wx + wy * wy) < 0.45) return;
+      _startHoldInertia(wx, wy);
+      return;
+    }
+    if (_inside != GameBoxInsideState.closed) return;
     final v = -d.velocity.pixelsPerSecond.dx * 3.4 / width;
     if (v.abs() < 0.4) return;
     // Inertia that stops by itself: the box stays still afterwards.
@@ -1327,6 +1386,7 @@ class GameBoxInspectorState extends State<GameBoxInspector> with TickerProviderS
 
   void _turnHeldTo(BoxM3 goal, {Duration duration = const Duration(milliseconds: 240)}) {
     if (!_holding) return;
+    _stopHoldInertia();
     _turnGoal = goal;
     if (_reduceMotion) {
       _holdTurn?.stop();
@@ -1717,6 +1777,7 @@ class GameBoxInspectorState extends State<GameBoxInspector> with TickerProviderS
         composedBackLabel: GameBoxLocale.text(context, GameBoxLocale.reconstructedBack),
         gameLogoPath: _gameLogo,
         physicalMedia: _physicalMedia,
+        supportCrop: _supportCrop,
       );
       // Read straight on, the back is the render made for its size.
       final readingBack =
@@ -1977,7 +2038,7 @@ class GameBoxInspectorState extends State<GameBoxInspector> with TickerProviderS
                 label: Text(GameBoxLocale.text(context, GameBoxLocale.openBox)),
               ),
           ],
-          // The held support's sides (§ 30), as the box's.
+          // The held support's sides (§ 30 & § 31), as the box's.
           if (_holding) ...[
             OutlinedButton.icon(
               key: const ValueKey('game_box_support_front'),
@@ -1990,6 +2051,21 @@ class GameBoxInspectorState extends State<GameBoxInspector> with TickerProviderS
               onPressed: () => _turnHeldTo(BoxM3.rotationY(math.pi), duration: const Duration(milliseconds: 380)),
               icon: const Icon(Icons.flip_to_back),
               label: Text(GameBoxLocale.text(context, GameBoxLocale.back)),
+            ),
+            OutlinedButton.icon(
+              key: const ValueKey('game_box_support_edge'),
+              onPressed: () => _turnHeldTo(
+                BoxM3.rotationX(0.55) * BoxM3.rotationY(-1.12),
+                duration: const Duration(milliseconds: 340),
+              ),
+              icon: const Icon(Icons.view_in_ar_outlined),
+              label: Text(GameBoxLocale.text(context, GameBoxLocale.faceSide)),
+            ),
+            OutlinedButton.icon(
+              key: const ValueKey('game_box_support_reset'),
+              onPressed: _resetHeld,
+              icon: const Icon(Icons.threed_rotation),
+              label: Text(GameBoxLocale.text(context, GameBoxLocale.reset)),
             ),
           ],
           if (open) ...[

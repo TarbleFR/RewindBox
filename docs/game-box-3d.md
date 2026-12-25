@@ -754,3 +754,23 @@ Jusqu'ici, ScreenScraper était la seule source des notices. Quand la langue de 
 - Les `support-2D` de ScreenScraper varient (scan à plat, photo avec un fond, cartouche entière). La face avant les montre comme avant, sans détourage supplémentaire.
 - Pas d'élan après un lancer du doigt : le support s'arrête là où on le lâche.
 - Non observé sur iPhone, ni la fluidité ni le rendu : aucune IPA ne contient encore ce changement.
+
+## 31. Silhouettes physiques authentiques, caméra macro, détourage non destructif et inertie 3D (25 décembre 2026)
+
+**Défauts observés sur appareil (capture LiveDebug, *Kirby: Triple Deluxe* 3DS et *BlazBlue* PSP UMD).**
+- Extrusion 3D rectangulaire générique : l'ergot asymétrique 3DS, le profil en D de l'UMD PSP, la lèvre GBA, l'arche N64/SNES/MD/GG et le talon NES n'existaient qu'en peinture plate ou manquaient ; l'encoche Game Boy était inversée (bas-droite au lieu de haut-droite).
+- Distorsion grand-angle sur les petites cartes tenues (3DS/DS/Switch) : `z` ramené à `wz = 0,2` gonflait la tranche de 3,8 mm en bloc épais disproportionné.
+- Marges transparentes des PNG `support-2D` créant des doubles bordures flottantes.
+- Tranches unies (`ColoredBox`) sans ligne de joint ni éclairage studio ; dos UMD peint en carré noir ; carte 3DS à 10 pavés plats ; disques sans trou central transparent réel.
+- Absence d'inertie 3D au lancer et de vue rapide de la tranche.
+
+**Corrections.**
+- `lib/widgets/game_box/support_silhouette.dart` : source unique des contours 2D, `Path` de clip (`evenOdd` pour le trou central des disques, `mirroredX: true` pour le verso), parois latérales extrudées annotées (`SupportEdgeRole`) et hit-test exact pour 15 familles (disques optiques + trou interne, UMD PSP en D, 3DS avec ergot droit + chanfrein bas-gauche, DS, Switch/Switch 2, Vita, GB/GBC avec encoche haut-droite, GBA avec lèvre évasée, arches N64/SNES/MD/32X/GG, NES à talon, HuCard, disquette 3,5", cassette).
+- `lib/services/game_box/support_art_bounds.dart` : détection asynchrone non destructive (cache LRU 128 entrées) de la boîte opaque des scans `support-2D` afin d'aligner le média bord à bord sans modifier les fichiers disque.
+- `lib/widgets/game_box/game_box_geometry.dart` : dimensions physiques affinées (`3ds` 35×35×3,8 mm, `ds` 33×35×3,8 mm, `gba` 9,5 mm, `umd` rayon bas 5 mm), caméra macro (`wz ≥ 0,90`) couplée à une échelle locale `_supportMacroScale()` (conserve 72 % de cadrage et le pinch-zoom sans distorsion grand-angle), et tri de séparation par demi-espace (toutes les parois `supportEdge` avant la face plane visible).
+- `lib/widgets/game_box/game_box_surfaces.dart` & `game_box_scene.dart` : `GameBoxSupportFrontFrame` autour de `PhysicalMediaWidget` (qui reste sans `CustomPaint` interne), `GameBoxSupportEdgePainter` (biseau cylindrique, joint de moulage, connecteurs PCB/broches dorées, polycarbonate réfringent), dos 3DS/DS à **17 broches dorées séparées par cloisons moulées**, Switch 8 broches, vis Gamebit/Tri-wing sur cartouches rétro, dos UMD en **coque D translucide givrée avec moyeu acier brossé et fenêtre laser ovale**, disques à trou transparent + double lobe irisé réactif au yaw/pitch + anneau BCA, plateaux intérieurs moulés.
+- `lib/screens/game_box/game_box_inspector.dart` : inertie angulaire 3D amortie au lancer (respectant « Réduire les animations ») et boutons rapides `Tranche` (`faceSide`) et `Réinitialiser` (`reset`) compatibles manette et tactile.
+
+**État de vérification.**
+- Suites hôtes Flutter (`test/game_box_support_test.dart`, `test/game_box_targeted_test.py --part host`) suivies en CI GitHub Actions.
+- Rendu physique et fluidité sur iPhone : **non mesurés** (aucune IPA compilée dans ce lot).

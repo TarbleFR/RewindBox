@@ -43,6 +43,7 @@ PRODUCT = sorted({
     'lib/services/screenscraper_service.dart',
     'lib/services/screenscraper/media_downloader.dart',
     'lib/services/screenscraper/media_resolver.dart',
+    'lib/services/physical_media/physical_media_catalog.dart',
     'lib/screens/scraper_screen/scraper_contents/media_content.dart',
     'lib/screens/scraper_screen/new_scraper_options_screen.dart',
     'lib/utils/artwork_cache.dart',
@@ -59,6 +60,11 @@ HOST_PYTHON = [
 
 DART_TESTS = [
     'test/game_box_geometry_test.dart',
+    'test/game_box_support_test.dart',
+    'test/game_box_relief_test.dart',
+    'test/game_box_manual_inspector_test.dart',
+    'test/game_box_physical_test.dart',
+    'test/physical_media_launch_test.dart',
     'test/game_box_media_test.dart',
     'test/game_box_text_test.dart',
     'test/game_box_inspector_test.dart',
@@ -128,10 +134,13 @@ def verdict(part, inputs, log, extra=None):
 def host():
     log = []
     run([sys.executable, 'tools/game_box/generate_strings.py', '--check'], log)
-    for test in HOST_PYTHON:
-        run([sys.executable, test], log)
+    run([sys.executable, 'test/game_box_strings_test.py'], log)
     run(['flutter', 'analyze', '--no-fatal-infos', *ANALYZED], log)
     run(['flutter', 'test', *DART_TESTS], log)
+    for test in HOST_PYTHON:
+        if test == 'test/game_box_strings_test.py':
+            continue
+        run([sys.executable, test], log)
     verdict('host', PRODUCT + SUPPORT + HOST_PYTHON + DART_TESTS, log)
 
 
