@@ -866,28 +866,13 @@ bool TextureRuntime::WantsShaderStorage(PAddr addr, u32 width, u32 height) const
 }
 
 void TextureRuntime::MarkPersistentDepth(PAddr addr, u32 width, u32 height,
-                                         u64 cooldown_frames, const char* reason) {
+                                         u64 cooldown_frames) {
     if (addr == 0) {
         return;
     }
     const u64 key = StorageHintKey(addr, width, height);
     const u64 expire = current_frame + cooldown_frames;
     auto it = persistent_depth_cooldowns.find(key);
-    const bool was_active = (it != persistent_depth_cooldowns.end() && current_frame < it->second);
-    const char* rname = reason ? reason : "other";
-    if (width >= 128u && height >= 128u && memless_event_logs < 20u &&
-        (!was_active || memless_last_persist_addr != addr ||
-         std::strcmp(memless_last_persist_reason, rname) != 0)) {
-        char buf[192]{};
-        std::snprintf(buf, sizeof(buf),
-                      "ev=mark_persist f=%llu addr=0x%x %ux%u cd=%llu reason=%s",
-                      static_cast<unsigned long long>(current_frame), addr, width, height,
-                      static_cast<unsigned long long>(cooldown_frames), rname);
-        instance.EmitDiagnostic("rb-metal-memless-ev", buf);
-        ++memless_event_logs;
-        memless_last_persist_addr = addr;
-        memless_last_persist_reason = rname;
-    }
     if (it != persistent_depth_cooldowns.end()) {
         it->second = std::max(it->second, expire);
         return;
@@ -961,41 +946,9 @@ void TextureRuntime::TrimIdleResources(u64 frame_number) {
     const bool memless_enabled = IsMemorylessDepthEnabled();
     u32 active_memoryless = 0;
 
-    const bool log_memless_state =
-        memless_state_logs < 16u && frame_number >= 60u &&
-        (memless_state_logs == 0u || frame_number >= memless_last_log_frame + 300u);
-    bool emitted_memless_this_frame = false;
-
     for (Surface* s : live_surfaces) {
         if (!s) continue;
         if (IsDepthFormat(s->traits.native)) {
-            if (log_memless_state && s->res_scale > 1u &&
-                (s->depth_pass_count_in_frame > 0 || s->is_memoryless)) {
-                const auto pit =
-                    persistent_depth_cooldowns.find(StorageHintKey(s->addr, s->width, s->height));
-                const bool persist =
-                    (pit != persistent_depth_cooldowns.end() && frame_number < pit->second);
-                const u64 persist_exp = persist ? pit->second : 0u;
-                id<MTLTexture> tex = s->Texture();
-                const long tex_sm = tex ? static_cast<long>(tex.storageMode) : -1L;
-                char buf[256]{};
-                std::snprintf(
-                    buf, sizeof(buf),
-                    "f=%llu en=%d sup=%d addr=0x%x %ux%u scale=%u cur=%d lvls=%u "
-                    "dpc=%u dload=%d pop=%d persist=%d(exp=%llu) streak=%u mem=%d tex_sm=%ld",
-                    static_cast<unsigned long long>(frame_number),
-                    memless_enabled ? 1 : 0,
-                    instance.SupportsMemorylessTargets() ? 1 : 0,
-                    s->addr, s->width, s->height, s->res_scale,
-                    static_cast<int>(s->current), s->levels,
-                    s->depth_pass_count_in_frame, s->depth_loaded_in_frame ? 1 : 0,
-                    s->populated_by_copy ? 1 : 0, persist ? 1 : 0,
-                    static_cast<unsigned long long>(persist_exp),
-                    s->single_pass_clear_streak, s->is_memoryless ? 1 : 0, tex_sm);
-                instance.EmitDiagnostic("rb-metal-memless", buf);
-                ++memless_state_logs;
-                emitted_memless_this_frame = true;
-            }
             if (s->depth_pass_count_in_frame > 0) {
                 const bool eligible =
                     memless_enabled && s->depth_pass_count_in_frame >= 1 &&
@@ -1020,9 +973,6 @@ void TextureRuntime::TrimIdleResources(u64 frame_number) {
                 ++active_memoryless;
             }
         }
-    }
-    if (emitted_memless_this_frame) {
-        memless_last_log_frame = frame_number;
     }
     instance.Metrics().memoryless_depth_active.store(active_memoryless > 0,
                                                      std::memory_order_relaxed);
@@ -1541,11 +1491,11 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
         }
     }
     if (source.type == SurfaceType::Depth || source.type == SurfaceType::DepthStencil) {
-        MarkPersistentDepth(source.addr, source.width, source.height, 180u, "copy_src");
+        MarkPersistentDepth(source.addr, source.width, source.height);
         source.single_pass_clear_streak = 0;
     }
     if (dest.type == SurfaceType::Depth || dest.type == SurfaceType::DepthStencil) {
-        MarkPersistentDepth(dest.addr, dest.width, dest.height, 180u, "copy_dst");
+        MarkPersistentDepth(dest.addr, dest.width, dest.height);
         dest.single_pass_clear_streak = 0;
     }
 
@@ -1828,7 +1778,7 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
     dest.last_used_frame = current_frame;
     dest.MarkCopyViewDirty();
     if (source.type == SurfaceType::Depth || source.type == SurfaceType::DepthStencil) {
-        MarkPersistentDepth(source.addr, source.width, source.height, 180u, "blit_src");
+        MarkPersistentDepth(source.addr, source.width, source.height);
         source.single_pass_clear_streak = 0;
     }
     FlushDeferredDepthCopiesForTexture(source.Texture());
@@ -1964,7 +1914,7 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
 bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
                                  const VideoCore::TextureCopy& copy) {
     if (source.type == SurfaceType::Depth || source.type == SurfaceType::DepthStencil) {
-        MarkPersistentDepth(source.addr, source.width, source.height, 180u, "reinterp");
+        MarkPersistentDepth(source.addr, source.width, source.height);
         source.single_pass_clear_streak = 0;
     }
     FlushDeferredDepthCopiesForTexture(source.Texture());
@@ -2494,19 +2444,8 @@ bool Surface::TryPromoteToMemoryless() {
     }
     id<MTLTexture> old = handles[Type::Scaled].Texture();
     if (old) {
-        const bool in_rp = runtime.renderpass_cache.UsesTexture(old);
-        const bool in_dc_src = runtime.IsDeferredDepthCopySource(old);
-        const bool in_dc_dst = runtime.IsDeferredDepthCopyDest(old);
-        if (in_rp || in_dc_src || in_dc_dst) {
-            if (runtime.memless_event_logs < 20u) {
-                char buf[192]{};
-                std::snprintf(buf, sizeof(buf),
-                              "ev=promote_fail_inuse f=%llu addr=0x%x %ux%u rp=%d dc_src=%d dc_dst=%d",
-                              static_cast<unsigned long long>(runtime.CurrentFrame()), addr, width,
-                              height, in_rp ? 1 : 0, in_dc_src ? 1 : 0, in_dc_dst ? 1 : 0);
-                instance.EmitDiagnostic("rb-metal-memless-ev", buf);
-                ++runtime.memless_event_logs;
-            }
+        if (runtime.renderpass_cache.UsesTexture(old) ||
+            runtime.IsDeferredDepthCopySource(old) || runtime.IsDeferredDepthCopyDest(old)) {
             return false;
         }
     }
@@ -2515,15 +2454,6 @@ bool Surface::TryPromoteToMemoryless() {
                  MTLTextureUsageRenderTarget, MTLStorageModeMemoryless,
                  "AzaharMetal.MemorylessDepth");
     if (!fresh.Texture()) {
-        if (runtime.memless_event_logs < 20u) {
-            char buf[192]{};
-            std::snprintf(buf, sizeof(buf),
-                          "ev=promote_fail_alloc f=%llu addr=0x%x %ux%u",
-                          static_cast<unsigned long long>(runtime.CurrentFrame()), addr, width,
-                          height);
-            instance.EmitDiagnostic("rb-metal-memless-ev", buf);
-            ++runtime.memless_event_logs;
-        }
         return false;
     }
     if (old) {
@@ -2533,14 +2463,6 @@ bool Surface::TryPromoteToMemoryless() {
     is_memoryless = true;
     view_generation = ++next_ring_gen;
     MarkCopyViewDirty();
-    if (runtime.memless_event_logs < 20u) {
-        char buf[192]{};
-        std::snprintf(buf, sizeof(buf),
-                      "ev=promote_ok f=%llu addr=0x%x %ux%u",
-                      static_cast<unsigned long long>(runtime.CurrentFrame()), addr, width, height);
-        instance.EmitDiagnostic("rb-metal-memless-ev", buf);
-        ++runtime.memless_event_logs;
-    }
     return true;
 }
 
@@ -2549,17 +2471,8 @@ void Surface::EnsureMaterialized() {
     MaterializeDeferredBlit();
     if (is_memoryless && current == Type::Scaled) {
         runtime.renderpass_cache.EndRendering();
-        if (runtime.memless_event_logs < 20u) {
-            char buf[192]{};
-            std::snprintf(buf, sizeof(buf),
-                          "ev=materialize f=%llu addr=0x%x %ux%u",
-                          static_cast<unsigned long long>(runtime.CurrentFrame()), addr, width,
-                          height);
-            instance.EmitDiagnostic("rb-metal-memless-ev", buf);
-            ++runtime.memless_event_logs;
-        }
         if (IsDepthFormat(traits.native)) {
-            runtime.MarkPersistentDepth(addr, width, height, 3600u, "materialize");
+            runtime.MarkPersistentDepth(addr, width, height, 3600u);
             single_pass_clear_streak = 0;
         }
         const MTLPixelFormat format = traits.native;
@@ -2760,7 +2673,7 @@ void Surface::EnsureBaseHandle() {
 id<MTLTexture> Surface::SampleView(Type view_type) noexcept {
     last_used_frame = runtime.CurrentFrame();
     if (this->type == SurfaceType::Depth || this->type == SurfaceType::DepthStencil) {
-        runtime.MarkPersistentDepth(addr, width, height, 180u, "sample");
+        runtime.MarkPersistentDepth(addr, width, height);
         single_pass_clear_streak = 0;
     }
     EnsureMaterialized();
@@ -2773,7 +2686,7 @@ id<MTLTexture> Surface::SampleView(Type view_type) noexcept {
 }
 
 id<MTLTexture> Surface::StencilView() noexcept {
-    runtime.MarkPersistentDepth(addr, width, height, 180u, "stencil");
+    runtime.MarkPersistentDepth(addr, width, height);
     single_pass_clear_streak = 0;
     EnsureMaterialized();
     EnsureStencilMaterialized();
@@ -2781,7 +2694,7 @@ id<MTLTexture> Surface::StencilView() noexcept {
 }
 
 id<MTLTexture> Surface::RawStencilView() noexcept {
-    runtime.MarkPersistentDepth(addr, width, height, 180u, "raw_stencil");
+    runtime.MarkPersistentDepth(addr, width, height);
     single_pass_clear_streak = 0;
     EnsureMaterialized();
     return handles[current].StencilView();
@@ -3103,7 +3016,7 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
         FlushPendingClearIfAny();
     }
     if (IsDepthFormat(traits.native)) {
-        runtime.MarkPersistentDepth(addr, width, height, 180u, "upload");
+        runtime.MarkPersistentDepth(addr, width, height);
         single_pass_clear_streak = 0;
     }
     EnsureBaseHandle();
@@ -3431,7 +3344,7 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
     if (pixel_format == PixelFormat::D24S8) {
         runtime.FlushDeferredDepthCopiesForTexture(Texture());
         if (!has_pending_clear) {
-            runtime.MarkPersistentDepth(addr, width, height, 180u, "dl_prestage");
+            runtime.MarkPersistentDepth(addr, width, height);
             single_pass_clear_streak = 0;
         }
     }
@@ -3638,7 +3551,7 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
         runtime.renderpass_cache.EndRendering();
 
         if (pixel_format == PixelFormat::D24S8) {
-            runtime.MarkPersistentDepth(addr, width, height, 300u, "dl_sync");
+            runtime.MarkPersistentDepth(addr, width, height, 300u);
             single_pass_clear_streak = 0;
             const bool had_pre_staged = (pre_staged_depth && pre_staged_depth->valid);
             if (populated_by_copy && runtime.CanPreStageD24S8(*this) &&

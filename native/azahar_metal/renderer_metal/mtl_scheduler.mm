@@ -292,7 +292,6 @@ void Scheduler::DiscardActiveSlot4() {
 #endif
     has_pre_pass_commands = false;
     pending_write_stages4 = 0;
-    next_probe_tag4.clear();
     ResetTouchedTextures4();
     MakeDirty(StateFlags::AllDirty);
 }
@@ -335,11 +334,8 @@ void Scheduler::CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable
             const auto t1 = std::chrono::steady_clock::now();
             instance.CommitResidencyIfNeeded();
             const auto t2 = std::chrono::steady_clock::now();
-            std::string probe_tag = std::move(next_probe_tag4);
-            next_probe_tag4.clear();
             MTL4CommitOptions* opts = static_cast<MTL4CommitOptions*>(
-                master_semaphore->MakeCommitOptions4(tick, drawable == nil, false,
-                                                     std::move(probe_tag)));
+                master_semaphore->MakeCommitOptions4(tick, drawable == nil));
             if (drawable) {
                 [q4 waitForDrawable:drawable];
             }
@@ -555,7 +551,6 @@ void Scheduler::Flush() {
     EndActiveRenderPass();
     if (instance.IsMetal4Active()) {
         if (active_slot4_idx < 0) {
-            next_probe_tag4.clear();
             return;
         }
         if (backgrounded.load(std::memory_order_acquire)) {
@@ -1022,16 +1017,6 @@ void Scheduler::Wait(u64 tick, WaitReason reason) {
         Flush();
     }
     master_semaphore->Wait(tick, reason);
-}
-
-void Scheduler::WaitSilent(u64 tick) {
-    if (tick == 0) {
-        return;
-    }
-    if (tick >= master_semaphore->CurrentTick()) {
-        Flush();
-    }
-    master_semaphore->WaitSilent(tick);
 }
 
 void Scheduler::WaitPresent4(u64 ptick, WaitReason reason) {
