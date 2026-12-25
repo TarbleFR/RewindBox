@@ -2265,8 +2265,8 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     const BOOL presetOn = [self isRewindBoxPresetEnabled];
     [gfxRows addObject:[RBDesmumeMetalMenuRow
         rowWithTitle:DMMLoc(self.localeTag, @"RewindBox Préréglages", @"RewindBox Presets")
-              detail:(presetOn ? DMMLoc(self.localeTag, @"Activé (Max)", @"On (Max)")
-                               : DMMLoc(self.localeTag, @"DS Natif", @"DS Native"))
+              detail:(presetOn ? DMMLoc(self.localeTag, @"Activé", @"On")
+                               : DMMLoc(self.localeTag, @"Désactivé", @"Off"))
          destructive:NO handler:^{
         __strong __typeof__(weakSelf) s = weakSelf;
         if (!s) return;
@@ -2276,7 +2276,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     const BOOL smoothTextOn =
         (c.postFilter == NEO_NDS_POST_HD_SMOOTH) || (c.postFilter == NEO_NDS_POST_SMOOTH_TEXT);
     [gfxRows addObject:[RBDesmumeMetalMenuRow
-        rowWithTitle:DMMLoc(self.localeTag, @"Textes lisses (Flex Font)", @"Smooth Text (Flex Font)")
+        rowWithTitle:DMMLoc(self.localeTag, @"Textes lisses", @"Smooth Text")
               detail:(smoothTextOn ? DMMLoc(self.localeTag, @"Activé", @"On")
                                    : DMMLoc(self.localeTag, @"Désactivé", @"Off"))
          destructive:NO handler:^{
@@ -2525,8 +2525,8 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 
     NSString* gfxFooter = DMMLoc(
         self.localeTag,
-        @"RewindBox Préréglages active tout au maximum en un geste : vraies ombres portées 3D du soleil, MXAO, Rim Light subtil, normales 3D lissées au maximum, textures xBRZ GPU 4×, AA 3D élevé, textes courbes façon Flex Font et adoucissement HD.",
-        @"RewindBox Presets turns everything to max in one tap: true 3D sun shadow map, MXAO, subtle Rim Light, max smooth 3D normals, 4× xBRZ GPU textures, high 3D AA, curved Flex Font text, and HD softening.");
+        @"RewindBox Préréglages pousse automatiquement le rendu au maximum en un seul geste : ombres et éclairages plus réalistes, textures plus fines, contours adoucis et écriture plus fluide.",
+        @"RewindBox Presets automatically pushes visuals to the maximum in one tap: more realistic shadows and lighting, sharper textures, smoother edges, and cleaner text.");
     return @[
         @{@"title": DMMLoc(self.localeTag, @"Session Nintendo DS", @"Nintendo DS Session"), @"rows": gameRows},
         @{@"title": DMMLoc(self.localeTag, @"Graphismes & Metal 4", @"Graphics & Metal 4"), @"rows": gfxRows, @"footer": gfxFooter},
