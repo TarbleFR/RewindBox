@@ -1120,9 +1120,38 @@ RasterizerMetal::RasterizerMetal(Memory::MemorySystem& memory_, Pica::PicaCore& 
     bound_textures[TEXTURE_SLOT_TEX_CUBE] = null_cube.SampleView();
     bound_textures[TEXTURE_SLOT_NORMAL] = null_2d.SampleView();
     bound_samplers.fill(null_smp.Handle());
+
+    @autoreleasepool {
+        if (id<MTLDevice> dev = instance.Device()) {
+            MTLTextureDescriptor* desc =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR32Uint
+                                                                   width:4
+                                                                  height:4
+                                                               mipmapped:NO];
+            desc.usage = MTLTextureUsageShaderRead;
+            desc.storageMode = MTLStorageModeShared;
+            id<MTLTexture> tex = [dev newTextureWithDescriptor:desc];
+            if (tex) {
+                tex.label = @"AzaharMetal.ConstUnshadowed2D";
+                std::array<u32, 16> white{};
+                white.fill(0xFFFFFFFFu);
+                [tex replaceRegion:MTLRegionMake2D(0, 0, 4, 4)
+                       mipmapLevel:0
+                         withBytes:white.data()
+                       bytesPerRow:4 * sizeof(u32)];
+                instance.RegisterAllocation(tex);
+                const_unshadowed_2d_storage = tex;
+            }
+        }
+    }
 }
 
-RasterizerMetal::~RasterizerMetal() = default;
+RasterizerMetal::~RasterizerMetal() {
+    if (const_unshadowed_2d_storage) {
+        instance.UnregisterAllocation(const_unshadowed_2d_storage);
+        const_unshadowed_2d_storage = nil;
+    }
+}
 
 void RasterizerMetal::SetShaderCacheDirectory(const std::string& dir) {
     pipeline_cache.SetCacheDirectory(dir);
@@ -1964,9 +1993,18 @@ void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool sh
                 tex0_diag_kind = 2u; // Shadow2D
             }
             Surface& surf = res_cache.GetTextureSurface(tex);
-            surf.flags |= VideoCore::SurfaceFlagBits::ShadowSource;
             Sampler& smp = res_cache.GetSampler(tex.config);
-            id<MTLTexture> sview = surf.StorageView();
+            const bool uniform_unshadowed =
+                const_unshadowed_2d_storage != nil &&
+                fs_data.shadow_texture_bias > 0 &&
+                surf.IsUniformClearWhite();
+            id<MTLTexture> sview = nil;
+            if (uniform_unshadowed) {
+                sview = const_unshadowed_2d_storage;
+            } else {
+                surf.flags |= VideoCore::SurfaceFlagBits::ShadowSource;
+                sview = surf.StorageView();
+            }
             bound_textures[TEXTURE_SLOT_SHADOW_2D] = sview ? sview : null_2d_storage;
             bound_textures[TEXTURE_SLOT_SHADOW_CUBE] = null_cube_storage;
             bound_textures[TEXTURE_SLOT_TEX_CUBE] = null_cube_view;

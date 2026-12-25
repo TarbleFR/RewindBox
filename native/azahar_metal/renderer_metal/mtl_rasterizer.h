@@ -184,6 +184,7 @@ private:
     std::array<id<MTLTexture>, 7> bound_textures{};
     std::array<id<MTLSamplerState>, 3> bound_samplers{};
     id<MTLTexture> bound_shadow_rw{nil};
+    id<MTLTexture> const_unshadowed_2d_storage{nil};
 
     // Per-encoder binding cache to eliminate redundant Metal encoder calls
     id last_bind_encoder{nil};
