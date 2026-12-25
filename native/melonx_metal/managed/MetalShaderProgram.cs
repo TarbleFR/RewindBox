@@ -16,6 +16,7 @@ using System.Threading;
 using Microsoft.Win32.SafeHandles;
 using Ryujinx.Common.Configuration;
 using Ryujinx.Common.Logging;
+using Ryujinx.Common.Memory;
 using Ryujinx.Graphics.GAL;
 using Ryujinx.Graphics.Shader;
 using Ryujinx.Graphics.Shader.Translation;
@@ -509,8 +510,103 @@ internal sealed partial class MetalCompileScheduler : IDisposable
     }
 }
 
+internal struct StageBytesLease : IDisposable
+{
+    private MemoryOwner<byte> _owner;
+    private byte[] _sohBuf;
+    private ArrayPool<byte> _sohPool;
+    private byte[] _borrowed;
+    private int _length;
+
+    public int Length => _length;
+
+    public ReadOnlySpan<byte> Span => _owner != null
+        ? _owner.Span.Slice(0, _length)
+        : (_sohBuf ?? _borrowed ?? Array.Empty<byte>()).AsSpan(0, _length);
+
+    public ReadOnlyMemory<byte> Memory => _owner != null
+        ? _owner.Memory.Slice(0, _length)
+        : new ReadOnlyMemory<byte>(_sohBuf ?? _borrowed ?? Array.Empty<byte>(), 0, _length);
+
+    public static StageBytesLease FromBorrowed(byte[] buf, int length) =>
+        new() { _borrowed = buf, _length = length };
+
+    public static StageBytesLease FromSohPool(byte[] buf, int length, ArrayPool<byte> pool) =>
+        new() { _sohBuf = buf, _length = length, _sohPool = pool };
+
+    public static StageBytesLease FromOwner(MemoryOwner<byte> owner, int length) =>
+        new() { _owner = owner, _length = length };
+
+    public void Dispose()
+    {
+        MemoryOwner<byte> owner = _owner;
+        _owner = null;
+        owner?.Dispose();
+
+        byte[] soh = _sohBuf;
+        ArrayPool<byte> pool = _sohPool;
+        _sohBuf = null;
+        _sohPool = null;
+        if (soh != null && pool != null)
+        {
+            pool.Return(soh);
+        }
+
+        _borrowed = null;
+        _length = 0;
+    }
+}
+
 internal sealed class MetalDeferredStagePool : IDisposable
 {
+    // RewindBox: keep <= 64 KiB scratch in a bounded private SOH pool and route > 64 KiB
+    // stage buffers through MemoryOwner<byte> (NativeMemory-backed at >= 85,000 B) so shader
+    // decompression/loading never feeds LOH buckets in ArrayPool<byte>.Shared.
+    private const int SohScratchMaxBytes = 65536;
+    private static readonly ArrayPool<byte> s_sohScratchPool = ArrayPool<byte>.Create(SohScratchMaxBytes, 16);
+
+    private static void RentScratch(int length, out MemoryOwner<byte> owner, out byte[] sohBuf, out Span<byte> span)
+    {
+        if (length <= SohScratchMaxBytes)
+        {
+            owner = null;
+            sohBuf = s_sohScratchPool.Rent(length);
+            span = sohBuf.AsSpan(0, length);
+        }
+        else
+        {
+            owner = MemoryOwner<byte>.Rent(length);
+            sohBuf = null;
+            span = owner.Span.Slice(0, length);
+        }
+    }
+
+    private static void ReturnScratch(MemoryOwner<byte> owner, byte[] sohBuf)
+    {
+        owner?.Dispose();
+        if (sohBuf != null)
+        {
+            s_sohScratchPool.Return(sohBuf);
+        }
+    }
+
+    private static unsafe bool DecompressInto(ReadOnlySpan<byte> compressed, Span<byte> output, out int readTotal)
+    {
+        readTotal = 0;
+        if (compressed.IsEmpty || output.IsEmpty) return false;
+        fixed (byte* srcPtr = compressed)
+        {
+            using var ums = new UnmanagedMemoryStream(srcPtr, compressed.Length, compressed.Length, FileAccess.Read);
+            using var ds = new DeflateStream(ums, CompressionMode.Decompress);
+            while (readTotal < output.Length)
+            {
+                int n = ds.Read(output.Slice(readTotal));
+                if (n <= 0) break;
+                readTotal += n;
+            }
+        }
+        return readTotal == output.Length;
+    }
     [DllImport("libSystem.B.dylib", EntryPoint = "fcntl", SetLastError = true)]
     private static extern int DarwinFcntlInt(int fd, int cmd, int arg);
     private const int DarwinFNocache = 48;
@@ -681,7 +777,7 @@ internal sealed class MetalDeferredStagePool : IDisposable
         bool compressed = false;
         if (rawSpirv.Length >= 512)
         {
-            using var ms = new MemoryStream(rawSpirv.Length / 2);
+            using var ms = MemoryStreamManager.Shared.GetStream();
             using (var ds = new DeflateStream(ms, CompressionLevel.Fastest, leaveOpen: true))
             {
                 ds.Write(rawSpirv, 0, rawSpirv.Length);
@@ -707,53 +803,40 @@ internal sealed class MetalDeferredStagePool : IDisposable
         }
     }
 
-    public static bool TryRentDecompressed(StageBlobEntry entry, out byte[] buffer, out int length, out bool rented)
+    public static bool TryRentDecompressed(StageBlobEntry entry, out StageBytesLease lease)
     {
-        buffer = Array.Empty<byte>();
-        length = 0;
-        rented = false;
+        lease = default;
         if (entry == null || entry.Payload == null || entry.RawLength <= 0) return false;
         if (!entry.Compressed)
         {
-            buffer = entry.Payload;
-            length = entry.Payload.Length;
-            return length >= 20;
+            if (entry.Payload.Length < 20) return false;
+            lease = StageBytesLease.FromBorrowed(entry.Payload, entry.Payload.Length);
+            return true;
         }
 
-        byte[] output = ArrayPool<byte>.Shared.Rent(entry.RawLength);
+        RentScratch(entry.RawLength, out MemoryOwner<byte> owner, out byte[] sohBuf, out Span<byte> outSpan);
         try
         {
-            using var ms = new MemoryStream(entry.Payload, writable: false);
-            using var ds = new DeflateStream(ms, CompressionMode.Decompress);
-            int readTotal = 0;
-            while (readTotal < entry.RawLength)
+            if (DecompressInto(entry.Payload, outSpan, out int readTotal) && readTotal >= 20)
             {
-                int n = ds.Read(output, readTotal, entry.RawLength - readTotal);
-                if (n <= 0) break;
-                readTotal += n;
-            }
-            if (readTotal == entry.RawLength && readTotal >= 20)
-            {
-                buffer = output;
-                length = readTotal;
-                rented = true;
+                lease = owner != null
+                    ? StageBytesLease.FromOwner(owner, readTotal)
+                    : StageBytesLease.FromSohPool(sohBuf, readTotal, s_sohScratchPool);
                 return true;
             }
         }
         catch
         {
         }
-        ArrayPool<byte>.Shared.Return(output);
+        ReturnScratch(owner, sohBuf);
         return false;
     }
 
-    public bool TryRentStageBytes(StageBlobEntry entry, out byte[] buffer, out int length, out bool rented)
+    public bool TryRentStageBytes(StageBlobEntry entry, out StageBytesLease lease)
     {
-        buffer = Array.Empty<byte>();
-        length = 0;
-        rented = false;
+        lease = default;
         if (entry == null) return false;
-        if (entry.Payload != null) return TryRentDecompressed(entry, out buffer, out length, out rented);
+        if (entry.Payload != null) return TryRentDecompressed(entry, out lease);
 
         SafeFileHandle handle = Volatile.Read(ref _spillHandle);
         if (handle == null || handle.IsInvalid || handle.IsClosed || entry.StoredLength <= 0 || entry.RawLength <= 0)
@@ -761,14 +844,14 @@ internal sealed class MetalDeferredStagePool : IDisposable
             return false;
         }
 
-        byte[] rawBuf = ArrayPool<byte>.Shared.Rent(entry.StoredLength);
-        bool keepRawBuf = false;
+        RentScratch(entry.StoredLength, out MemoryOwner<byte> rawOwner, out byte[] rawSoh, out Span<byte> rawSpan);
+        bool keepRaw = false;
         try
         {
             int read = 0;
             while (read < entry.StoredLength)
             {
-                int n = RandomAccess.Read(handle, rawBuf.AsSpan(read, entry.StoredLength - read), entry.FileOffset + read);
+                int n = RandomAccess.Read(handle, rawSpan.Slice(read, entry.StoredLength - read), entry.FileOffset + read);
                 if (n <= 0) break;
                 read += n;
             }
@@ -777,39 +860,30 @@ internal sealed class MetalDeferredStagePool : IDisposable
             if (!entry.Compressed)
             {
                 if (read < 20) return false;
-                keepRawBuf = true;
-                buffer = rawBuf;
-                length = read;
-                rented = true;
+                keepRaw = true;
+                lease = rawOwner != null
+                    ? StageBytesLease.FromOwner(rawOwner, read)
+                    : StageBytesLease.FromSohPool(rawSoh, read, s_sohScratchPool);
                 return true;
             }
 
-            byte[] output = ArrayPool<byte>.Shared.Rent(entry.RawLength);
-            bool keepOutput = false;
+            RentScratch(entry.RawLength, out MemoryOwner<byte> outOwner, out byte[] outSoh, out Span<byte> outSpan);
+            bool keepOut = false;
             try
             {
-                using var ms = new MemoryStream(rawBuf, 0, entry.StoredLength, writable: false);
-                using var ds = new DeflateStream(ms, CompressionMode.Decompress);
-                int readTotal = 0;
-                while (readTotal < entry.RawLength)
+                if (DecompressInto(rawSpan.Slice(0, entry.StoredLength), outSpan, out int readTotal) && readTotal >= 20)
                 {
-                    int n = ds.Read(output, readTotal, entry.RawLength - readTotal);
-                    if (n <= 0) break;
-                    readTotal += n;
-                }
-                if (readTotal == entry.RawLength && readTotal >= 20)
-                {
-                    keepOutput = true;
-                    buffer = output;
-                    length = readTotal;
-                    rented = true;
+                    keepOut = true;
+                    lease = outOwner != null
+                        ? StageBytesLease.FromOwner(outOwner, readTotal)
+                        : StageBytesLease.FromSohPool(outSoh, readTotal, s_sohScratchPool);
                     return true;
                 }
                 return false;
             }
             finally
             {
-                if (!keepOutput) ArrayPool<byte>.Shared.Return(output);
+                if (!keepOut) ReturnScratch(outOwner, outSoh);
             }
         }
         catch (ObjectDisposedException)
@@ -822,7 +896,7 @@ internal sealed class MetalDeferredStagePool : IDisposable
         }
         finally
         {
-            if (!keepRawBuf) ArrayPool<byte>.Shared.Return(rawBuf);
+            if (!keepRaw) ReturnScratch(rawOwner, rawSoh);
         }
     }
 
@@ -832,16 +906,7 @@ internal sealed class MetalDeferredStagePool : IDisposable
         if (!entry.Compressed) return entry.Payload;
 
         byte[] output = GC.AllocateUninitializedArray<byte>(entry.RawLength);
-        using var ms = new MemoryStream(entry.Payload, writable: false);
-        using var ds = new DeflateStream(ms, CompressionMode.Decompress);
-        int readTotal = 0;
-        while (readTotal < output.Length)
-        {
-            int n = ds.Read(output, readTotal, output.Length - readTotal);
-            if (n <= 0) break;
-            readTotal += n;
-        }
-        return readTotal == output.Length ? output : Array.Empty<byte>();
+        return DecompressInto(entry.Payload, output, out _) ? output : Array.Empty<byte>();
     }
 
     public byte[] ReadAndDecompress(StageBlobEntry entry)
@@ -855,13 +920,13 @@ internal sealed class MetalDeferredStagePool : IDisposable
             return Array.Empty<byte>();
         }
 
-        byte[] buf = ArrayPool<byte>.Shared.Rent(entry.StoredLength);
+        RentScratch(entry.StoredLength, out MemoryOwner<byte> rawOwner, out byte[] rawSoh, out Span<byte> rawSpan);
         try
         {
             int read = 0;
             while (read < entry.StoredLength)
             {
-                int n = RandomAccess.Read(handle, buf.AsSpan(read, entry.StoredLength - read), entry.FileOffset + read);
+                int n = RandomAccess.Read(handle, rawSpan.Slice(read, entry.StoredLength - read), entry.FileOffset + read);
                 if (n <= 0) break;
                 read += n;
             }
@@ -870,21 +935,12 @@ internal sealed class MetalDeferredStagePool : IDisposable
             if (!entry.Compressed)
             {
                 byte[] exact = GC.AllocateUninitializedArray<byte>(entry.StoredLength);
-                Buffer.BlockCopy(buf, 0, exact, 0, entry.StoredLength);
+                rawSpan.Slice(0, entry.StoredLength).CopyTo(exact);
                 return exact;
             }
 
             byte[] output = GC.AllocateUninitializedArray<byte>(entry.RawLength);
-            using var ms = new MemoryStream(buf, 0, entry.StoredLength, writable: false);
-            using var ds = new DeflateStream(ms, CompressionMode.Decompress);
-            int readTotal = 0;
-            while (readTotal < output.Length)
-            {
-                int n = ds.Read(output, readTotal, output.Length - readTotal);
-                if (n <= 0) break;
-                readTotal += n;
-            }
-            return readTotal == output.Length ? output : Array.Empty<byte>();
+            return DecompressInto(rawSpan.Slice(0, entry.StoredLength), output, out _) ? output : Array.Empty<byte>();
         }
         catch (ObjectDisposedException)
         {
@@ -896,7 +952,7 @@ internal sealed class MetalDeferredStagePool : IDisposable
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(buf);
+            ReturnScratch(rawOwner, rawSoh);
         }
     }
 
@@ -1743,19 +1799,17 @@ internal sealed class MetalProgram : IProgram
         }
         if (!vsRef.HasValue) return false;
 
-        if (!_shaderCache.StagePool.TryRentStageBytes(vsRef.Value.Entry, out byte[] vsBuf, out int vsLen, out bool vsRented))
+        if (!_shaderCache.StagePool.TryRentStageBytes(vsRef.Value.Entry, out StageBytesLease vsLease))
         {
             return false;
         }
 
-        byte[] fsBuf = Array.Empty<byte>();
-        int fsLen = 0;
-        bool fsRented = false;
+        StageBytesLease fsLease = default;
         try
         {
             // Zero-XPC gate: check StageDiskCache for either VS flip orientation before reading FS
             // from SSD or invoking MTL4Compiler. Skips ~90% of unarchived programs in microseconds.
-            ReadOnlySpan<byte> vsSpan = vsBuf.AsSpan(0, vsLen);
+            ReadOnlySpan<byte> vsSpan = vsLease.Span;
             bool hasVsTrue = TryProbeVertexStageCached(vsSpan, flipVertY: true, out uint firstVbTrue);
             bool hasVsFalse = false;
             uint firstVbFalse = 0u;
@@ -1769,12 +1823,12 @@ internal sealed class MetalProgram : IProgram
             }
 
             if (fsRef.HasValue &&
-                !_shaderCache.StagePool.TryRentStageBytes(fsRef.Value.Entry, out fsBuf, out fsLen, out fsRented))
+                !_shaderCache.StagePool.TryRentStageBytes(fsRef.Value.Entry, out fsLease))
             {
                 return false;
             }
 
-            ReadOnlySpan<byte> fsSpan = fsRef.HasValue ? fsBuf.AsSpan(0, fsLen) : ReadOnlySpan<byte>.Empty;
+            ReadOnlySpan<byte> fsSpan = fsRef.HasValue ? fsLease.Span : ReadOnlySpan<byte>.Empty;
             bool archiveMatched = false;
             bool matchedFlipVertY = hasVsTrue;
             ProgramPipelineState st = default;
@@ -1965,8 +2019,8 @@ internal sealed class MetalProgram : IProgram
         }
         finally
         {
-            if (fsRented) ArrayPool<byte>.Shared.Return(fsBuf);
-            if (vsRented) ArrayPool<byte>.Shared.Return(vsBuf);
+            fsLease.Dispose();
+            vsLease.Dispose();
         }
     }
 
@@ -2005,24 +2059,22 @@ internal sealed class MetalProgram : IProgram
         }
         if (!vsRef.HasValue) return false;
 
-        if (!_shaderCache.StagePool.TryRentStageBytes(vsRef.Value.Entry, out byte[] vsBuf, out int vsLen, out bool vsRented))
+        if (!_shaderCache.StagePool.TryRentStageBytes(vsRef.Value.Entry, out StageBytesLease vsLease))
         {
             return false;
         }
 
-        byte[] fsBuf = Array.Empty<byte>();
-        int fsLen = 0;
-        bool fsRented = false;
+        StageBytesLease fsLease = default;
         try
         {
             if (fsRef.HasValue &&
-                !_shaderCache.StagePool.TryRentStageBytes(fsRef.Value.Entry, out fsBuf, out fsLen, out fsRented))
+                !_shaderCache.StagePool.TryRentStageBytes(fsRef.Value.Entry, out fsLease))
             {
                 return false;
             }
 
-            ReadOnlySpan<byte> vsSpan = vsBuf.AsSpan(0, vsLen);
-            ReadOnlySpan<byte> fsSpan = fsRef.HasValue ? fsBuf.AsSpan(0, fsLen) : ReadOnlySpan<byte>.Empty;
+            ReadOnlySpan<byte> vsSpan = vsLease.Span;
+            ReadOnlySpan<byte> fsSpan = fsRef.HasValue ? fsLease.Span : ReadOnlySpan<byte>.Empty;
 
             ulong vsHandle = 0;
             ulong fsHandle = 0;
@@ -2147,8 +2199,8 @@ internal sealed class MetalProgram : IProgram
         }
         finally
         {
-            if (fsRented) ArrayPool<byte>.Shared.Return(fsBuf);
-            if (vsRented) ArrayPool<byte>.Shared.Return(vsBuf);
+            fsLease.Dispose();
+            vsLease.Dispose();
         }
     }
 
@@ -2586,20 +2638,26 @@ internal sealed class MetalProgram : IProgram
 
             if (_disposed == 0 && _vertexVariantAttempted[idx] == 0)
             {
-                byte[] spvBuf = _vertexSpirvFallback;
-                int spvLen = spvBuf?.Length ?? 0;
-                bool spvRented = false;
-                bool haveSpv = _vertexStageEntry != null
-                    ? (_shaderCache != null
-                        ? _shaderCache.StagePool.TryRentStageBytes(_vertexStageEntry, out spvBuf, out spvLen, out spvRented)
-                        : MetalDeferredStagePool.TryRentDecompressed(_vertexStageEntry, out spvBuf, out spvLen, out spvRented))
-                    : (spvBuf != null && spvLen >= 20);
+                StageBytesLease spvLease = default;
+                bool haveSpv;
+                if (_vertexStageEntry != null)
+                {
+                    haveSpv = _shaderCache != null
+                        ? _shaderCache.StagePool.TryRentStageBytes(_vertexStageEntry, out spvLease)
+                        : MetalDeferredStagePool.TryRentDecompressed(_vertexStageEntry, out spvLease);
+                }
+                else
+                {
+                    byte[] fallback = _vertexSpirvFallback;
+                    haveSpv = fallback != null && fallback.Length >= 20;
+                    if (haveSpv) spvLease = StageBytesLease.FromBorrowed(fallback, fallback.Length);
+                }
                 try
                 {
                     int status = (int)RbxMetalStatus.ErrInvalidArg;
                     if (haveSpv &&
                         CompileSingleStage(
-                            spvBuf.AsSpan(0, spvLen),
+                            spvLease.Span,
                             RbxMetalShaderStage.Vertex,
                             enablePointSize,
                             flipVertY,
@@ -2635,7 +2693,7 @@ internal sealed class MetalProgram : IProgram
                 }
                 finally
                 {
-                    if (spvRented) ArrayPool<byte>.Shared.Return(spvBuf);
+                    spvLease.Dispose();
                 }
             }
         }
@@ -3047,14 +3105,12 @@ internal sealed class MetalProgram : IProgram
                 if (fastVs.HasValue && fastFs.HasValue)
                 {
                     bool haveVs = _shaderCache != null
-                        ? _shaderCache.StagePool.TryRentStageBytes(fastVs.Value.Entry, out byte[] vsBuf, out int vsLen, out bool vsRented)
-                        : MetalDeferredStagePool.TryRentDecompressed(fastVs.Value.Entry, out vsBuf, out vsLen, out vsRented);
-                    byte[] fsBuf = Array.Empty<byte>();
-                    int fsLen = 0;
-                    bool fsRented = false;
+                        ? _shaderCache.StagePool.TryRentStageBytes(fastVs.Value.Entry, out StageBytesLease vsLease)
+                        : MetalDeferredStagePool.TryRentDecompressed(fastVs.Value.Entry, out vsLease);
+                    StageBytesLease fsLease = default;
                     bool haveFs = haveVs && (_shaderCache != null
-                        ? _shaderCache.StagePool.TryRentStageBytes(fastFs.Value.Entry, out fsBuf, out fsLen, out fsRented)
-                        : MetalDeferredStagePool.TryRentDecompressed(fastFs.Value.Entry, out fsBuf, out fsLen, out fsRented));
+                        ? _shaderCache.StagePool.TryRentStageBytes(fastFs.Value.Entry, out fsLease)
+                        : MetalDeferredStagePool.TryRentDecompressed(fastFs.Value.Entry, out fsLease));
                     try
                     {
                         if (!haveVs || !haveFs)
@@ -3066,10 +3122,8 @@ internal sealed class MetalProgram : IProgram
                             allOk = false;
                         }
                         else if (CompileVertexAndFragmentParallel(
-                                     vsBuf,
-                                     vsLen,
-                                     fsBuf,
-                                     fsLen,
+                                     vsLease.Memory,
+                                     fsLease.Memory,
                                      initFlipVertY,
                                      out ulong vsHandle,
                                      out RbxMetalShaderBinding[] vsBindings,
@@ -3107,8 +3161,8 @@ internal sealed class MetalProgram : IProgram
                     }
                     finally
                     {
-                        if (fsRented) ArrayPool<byte>.Shared.Return(fsBuf);
-                        if (vsRented) ArrayPool<byte>.Shared.Return(vsBuf);
+                        fsLease.Dispose();
+                        vsLease.Dispose();
                     }
                 }
                 else if (allOk)
@@ -3117,8 +3171,8 @@ internal sealed class MetalProgram : IProgram
                     {
                         DeferredStageRef stRef = stages[i];
                         bool haveSpv = _shaderCache != null
-                            ? _shaderCache.StagePool.TryRentStageBytes(stRef.Entry, out byte[] spvBuf, out int spvLen, out bool spvRented)
-                            : MetalDeferredStagePool.TryRentDecompressed(stRef.Entry, out spvBuf, out spvLen, out spvRented);
+                            ? _shaderCache.StagePool.TryRentStageBytes(stRef.Entry, out StageBytesLease spvLease)
+                            : MetalDeferredStagePool.TryRentDecompressed(stRef.Entry, out spvLease);
                         if (!haveSpv)
                         {
                             if (Interlocked.Increment(ref _silentStageFailWarnCount) <= 16)
@@ -3145,7 +3199,7 @@ internal sealed class MetalProgram : IProgram
                         try
                         {
                             stageCompiled = CompileSingleStage(
-                                spvBuf.AsSpan(0, spvLen),
+                                spvLease.Span,
                                 rhiStage,
                                 enablePointSize: false,
                                 flipVertY: rhiStage == RbxMetalShaderStage.Vertex && initFlipVertY,
@@ -3157,7 +3211,7 @@ internal sealed class MetalProgram : IProgram
                         }
                         finally
                         {
-                            if (spvRented) ArrayPool<byte>.Shared.Return(spvBuf);
+                            spvLease.Dispose();
                         }
                         if (!stageCompiled)
                         {
@@ -3364,10 +3418,8 @@ internal sealed class MetalProgram : IProgram
                 if (parallelVsSpirv != null && parallelFsSpirv != null)
                 {
                     if (CompileVertexAndFragmentParallel(
-                            parallelVsSpirv,
-                            parallelVsSpirv.Length,
-                            parallelFsSpirv,
-                            parallelFsSpirv.Length,
+                            parallelVsSpirv.AsMemory(),
+                            parallelFsSpirv.AsMemory(),
                             initFlipVertY,
                             out ulong vsHandle,
                             out RbxMetalShaderBinding[] vsBindings,
@@ -3539,10 +3591,8 @@ internal sealed class MetalProgram : IProgram
     }
 
     private bool CompileVertexAndFragmentParallel(
-        byte[] vsBuf,
-        int vsLen,
-        byte[] fsBuf,
-        int fsLen,
+        ReadOnlyMemory<byte> vsMem,
+        ReadOnlyMemory<byte> fsMem,
         bool initFlipVertY,
         out ulong vsHandle,
         out RbxMetalShaderBinding[] vsBindings,
@@ -3583,7 +3633,7 @@ internal sealed class MetalProgram : IProgram
                 if (Volatile.Read(ref _disposed) == 0)
                 {
                     fsCompiled = CompileSingleStage(
-                        fsBuf.AsSpan(0, fsLen),
+                        fsMem.Span,
                         RbxMetalShaderStage.Fragment,
                         enablePointSize: false,
                         flipVertY: false,
@@ -3613,7 +3663,7 @@ internal sealed class MetalProgram : IProgram
         try
         {
             vsOk = CompileSingleStage(
-                vsBuf.AsSpan(0, vsLen),
+                vsMem.Span,
                 RbxMetalShaderStage.Vertex,
                 enablePointSize: false,
                 flipVertY: initFlipVertY,
@@ -3629,7 +3679,7 @@ internal sealed class MetalProgram : IProgram
                 if (vsOk && Volatile.Read(ref _disposed) == 0)
                 {
                     fsCompiled = CompileSingleStage(
-                        fsBuf.AsSpan(0, fsLen),
+                        fsMem.Span,
                         RbxMetalShaderStage.Fragment,
                         enablePointSize: false,
                         flipVertY: false,

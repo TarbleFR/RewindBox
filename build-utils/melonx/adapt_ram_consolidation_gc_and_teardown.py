@@ -67,7 +67,8 @@ EM_FIELDS_NEW = '''    internal const int StallMaxPerSession = 3;
     private static long _firstPresent; // the session's first presented frame; 0: no session presents
     private static long _lastPresent;
     private static int _stallCompactions;
-    private static int _selectiveCompactions;'''
+    private static int _selectiveCompactions;
+    private static int _bootLohSweepDone;'''
 
 EM_NOTE_OLD = '''        if (System.Threading.Volatile.Read(ref _firstPresent) == 0)
         {
@@ -76,14 +77,16 @@ EM_NOTE_OLD = '''        if (System.Threading.Volatile.Read(ref _firstPresent) =
 EM_NOTE_NEW = '''        if (System.Threading.Volatile.Read(ref _firstPresent) == 0)
         {
             System.Threading.Volatile.Write(ref _stallCompactions, 0);
-            System.Threading.Volatile.Write(ref _selectiveCompactions, 0);'''
+            System.Threading.Volatile.Write(ref _selectiveCompactions, 0);
+            System.Threading.Volatile.Write(ref _bootLohSweepDone, 0);'''
 
 EM_WATCH_OLD = '''        System.Threading.Volatile.Write(ref _firstPresent, 0);
         System.Threading.Volatile.Write(ref _stallCompactions, 0);'''
 
 EM_WATCH_NEW = '''        System.Threading.Volatile.Write(ref _firstPresent, 0);
         System.Threading.Volatile.Write(ref _stallCompactions, 0);
-        System.Threading.Volatile.Write(ref _selectiveCompactions, 0);'''
+        System.Threading.Volatile.Write(ref _selectiveCompactions, 0);
+        System.Threading.Volatile.Write(ref _bootLohSweepDone, 0);'''
 
 EM_POLL_OLD = '''            // In play this is the whole poll: a frame was presented less than StallGapMs ago.
             if (gap < StallGapMs || done >= StallMaxPerSession || !Ryujinx.Memory.HostMemoryBudget.IsConstrained)
@@ -94,7 +97,26 @@ EM_POLL_OLD = '''            // In play this is the whole poll: a frame was pres
 EM_POLL_NEW = '''            // In play this is the whole poll: a frame was presented less than StallGapMs ago.
             if (gap < StallGapMs || done >= StallMaxPerSession || !Ryujinx.Memory.HostMemoryBudget.IsConstrained)
             {
-                TryCompactSelective(first, now);
+                TryCompactSelective(first, now, gap);
+                return;
+            }'''
+
+EM_STALL_FALLBACK_OLD = '''            if (!MayCompactInGap(Ryujinx.Memory.HostMemoryBudget.AvailableBytes) ||
+                !ShouldCompactInStall(ReclaimableBytes(System.GC.GetGCMemoryInfo()), Ryujinx.Memory.HostMemoryBudget.DeviceAvailablePercent,
+                    now - first, gap, last == 0 ? long.MaxValue : now - last, done))
+            {
+                return;
+            }'''
+
+EM_STALL_FALLBACK_NEW = '''            if (!MayCompactInGap(Ryujinx.Memory.HostMemoryBudget.AvailableBytes))
+            {
+                TryCompactSelective(first, now, gap);
+                return;
+            }
+
+            if (!ShouldCompactInStall(ReclaimableBytes(System.GC.GetGCMemoryInfo()), Ryujinx.Memory.HostMemoryBudget.DeviceAvailablePercent,
+                    now - first, gap, last == 0 ? long.MaxValue : now - last, done))
+            {
                 return;
             }'''
 
@@ -108,7 +130,7 @@ EM_COMPACT_GUARD_NEW = '''            if (presentStamp != -1 && (!MayCompactInGa
                 return;
             }
 
-            if (reason == "selectiveLoh")
+            if (reason == "selectiveLoh" || reason == "selectiveLohGap")
             {
                 System.Func<bool> stopCheck = System.Threading.Volatile.Read(ref _stopping);
                 if (System.Threading.Volatile.Read(ref _hostPaused) ||
@@ -156,7 +178,7 @@ EM_HELPER_NEW = '''    internal static int StallCompactions => System.Threading.
         return combined >= SelectiveCombinedHighBytes && devicePercent >= 0 && devicePercent <= 15;
     }
 
-    private static void TryCompactSelective(long first, long now)
+    private static void TryCompactSelective(long first, long now, long gap)
     {
         if (!Ryujinx.Memory.HostMemoryBudget.IsConstrained ||
             System.Threading.Volatile.Read(ref _hostPaused))
@@ -178,11 +200,55 @@ EM_HELPER_NEW = '''    internal static int StallCompactions => System.Threading.
         int done = System.Threading.Volatile.Read(ref _selectiveCompactions);
         long last = System.Threading.Interlocked.Read(ref _lastCompaction);
         long sinceLast = last == 0 ? long.MaxValue : now - last;
+        long sinceFirst = now - first;
+        int devicePercent = Ryujinx.Memory.HostMemoryBudget.DeviceAvailablePercent;
+        ulong avail = Ryujinx.Memory.HostMemoryBudget.AvailableBytes;
+        System.GCMemoryInfo info = System.GC.GetGCMemoryInfo();
 
-        if (!ShouldCompactSelective(
-                System.GC.GetGCMemoryInfo(),
-                Ryujinx.Memory.HostMemoryBudget.DeviceAvailablePercent,
-                now - first,
+        if (gap >= 500)
+        {
+            if (sinceFirst < 15_000 || info.GenerationInfo.Length < 4)
+            {
+                return;
+            }
+
+            long lohSize = info.GenerationInfo[3].SizeAfterBytes;
+            long lohFrag = info.GenerationInfo[3].FragmentationAfterBytes;
+            long lohOccupied = lohSize - lohFrag;
+            if (sinceFirst >= 20_000 &&
+                lohOccupied >= 128 * MiB &&
+                System.Threading.Interlocked.Exchange(ref _bootLohSweepDone, 1) == 0)
+            {
+                System.GC.Collect(2, System.GCCollectionMode.Optimized, blocking: false);
+                info = System.GC.GetGCMemoryInfo();
+                lohSize = info.GenerationInfo[3].SizeAfterBytes;
+                lohFrag = info.GenerationInfo[3].FragmentationAfterBytes;
+            }
+
+            long combined = info.GenerationInfo[2].FragmentationAfterBytes + lohFrag;
+            bool gapCompact = done < SelectiveMaxPerSession &&
+                sinceLast >= 30_000 &&
+                (lohFrag >= 64 * MiB || (combined >= 96 * MiB && devicePercent >= 0 && devicePercent <= 18));
+            if (!gapCompact)
+            {
+                return;
+            }
+
+            int beforeGap = System.Threading.Volatile.Read(ref Compactions);
+            Compact("selectiveLohGap");
+            if (System.Threading.Volatile.Read(ref Compactions) != beforeGap)
+            {
+                System.Threading.Interlocked.Increment(ref _selectiveCompactions);
+            }
+            return;
+        }
+
+        bool activePressure = (devicePercent >= 0 && devicePercent <= 7) || (avail != 0 && avail <= 512UL * MiB);
+        if (!activePressure ||
+            !ShouldCompactSelective(
+                info,
+                devicePercent,
+                sinceFirst,
                 sinceLast,
                 done))
         {
@@ -342,6 +408,7 @@ def apply(source):
     _once_lf(source / EMBEDDED_MEMORY, EM_NOTE_OLD, EM_NOTE_NEW)
     _once_lf(source / EMBEDDED_MEMORY, EM_WATCH_OLD, EM_WATCH_NEW)
     _once_lf(source / EMBEDDED_MEMORY, EM_POLL_OLD, EM_POLL_NEW)
+    _once_lf(source / EMBEDDED_MEMORY, EM_STALL_FALLBACK_OLD, EM_STALL_FALLBACK_NEW)
     _once_lf(source / EMBEDDED_MEMORY, EM_COMPACT_GUARD_OLD, EM_COMPACT_GUARD_NEW)
     _once_lf(source / EMBEDDED_MEMORY, EM_HELPER_OLD, EM_HELPER_NEW)
     _once_lf(source / ARRAY_CACHE, TBAC_OLD, TBAC_NEW)
