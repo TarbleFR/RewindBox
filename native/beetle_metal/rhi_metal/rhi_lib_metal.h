@@ -119,6 +119,28 @@ typedef struct RhiMetalHostPhaseStats {
     uint32_t interp_fallbacks;
     uint32_t cd_sectors;
     int      jit_status; // 0=interpreter, 1=warmup_interp, 2=lightrec_arm64
+    /* TEMP PROBE Seg51 - remove after next capture */
+    uint64_t lr_exec_ns;
+    uint64_t lr_ev_ns;
+    uint32_t lr_exec_calls;
+    uint32_t lr_dma_inv_cnt;
+    uint64_t lr_dma_inv_bytes;
+    uint32_t lr_pgxp_modes;
+    uint32_t lr_inv_mode;
+    uint64_t lr_code_inv_ns;
+    uint32_t lr_code_inv_cnt;
+    uint64_t lr_code_inv_bytes;
+    uint64_t lr_first_pass_ns;
+    uint32_t lr_first_pass_cnt;
+    uint32_t lr_precompile_cnt;
+    uint32_t lr_emit_cnt;
+    uint64_t lr_emit_bytes;
+    uint64_t lr_worker_compile_ns;
+    uint32_t lr_install_cnt;
+    uint32_t lr_rw_cnt;
+    uint32_t lr_rw_tag_cnt;
+    uint32_t lr_spgp_slow_cnt;
+    uint32_t lr_inv_all_cnt;
 } RhiMetalHostPhaseStats;
 
 // RewindBox native host bridge hooks (called by BeetleMetalCore.mm)

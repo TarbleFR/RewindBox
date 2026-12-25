@@ -47,6 +47,18 @@ void beetle_metal_cpu_take_phase_stats(
     uint32_t* out_lightrec_calls, uint32_t* out_interp_calls,
     uint32_t* out_interp_fallbacks);
 void beetle_metal_cdc_take_phase_stats(uint64_t* out_cd_read_ns, uint32_t* out_cd_sectors);
+/* TEMP PROBE Seg51 - remove after next capture */
+void beetle_metal_cpu_take_lr_probe(
+    uint64_t* out_exec_ns, uint64_t* out_ev_ns, uint32_t* out_exec_calls,
+    uint32_t* out_dma_inv_cnt, uint64_t* out_dma_inv_bytes,
+    uint32_t* out_pgxp_modes, uint32_t* out_inv_mode);
+void beetle_metal_lightrec_take_probe(
+    uint64_t* out_code_inv_ns, uint32_t* out_code_inv_cnt, uint64_t* out_code_inv_bytes,
+    uint64_t* out_first_pass_ns, uint32_t* out_first_pass_cnt,
+    uint32_t* out_precompile_cnt, uint32_t* out_emit_cnt, uint64_t* out_emit_bytes,
+    uint64_t* out_worker_compile_ns, uint32_t* out_install_cnt,
+    uint32_t* out_rw_cnt, uint32_t* out_rw_tag_cnt,
+    uint32_t* out_spgp_slow_cnt, uint32_t* out_inv_all_cnt);
 void beetle_metal_frontio_set_port_analog_mode(unsigned port, int mode);
 int  beetle_metal_frontio_is_port_digital(unsigned port);
 void beetle_metal_frontio_get_port_telemetry(
@@ -933,6 +945,8 @@ static void WaitUntilMachDeadline(uint64_t targetTicks,
 static void EmulationLoop(NeoBeetleMetalInstance* inst) {
     // Request Apple Silicon P-core scheduling for both Lightrec JIT and interpreter modes
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    /* TEMP PROBE Seg51 - remove after next capture */
+    pthread_setname_np("BM.Emu");
 
     mach_timebase_info_data_t tb{ 1, 1 };
     mach_timebase_info(&tb);
@@ -984,6 +998,18 @@ static void EmulationLoop(NeoBeetleMetalInstance* inst) {
                 phaseStats.interp_fallbacks = interpFb;
                 phaseStats.cd_sectors = cdSectors;
                 phaseStats.jit_status = realJitStatus;
+                /* TEMP PROBE Seg51 - remove after next capture */
+                beetle_metal_cpu_take_lr_probe(
+                    &phaseStats.lr_exec_ns, &phaseStats.lr_ev_ns, &phaseStats.lr_exec_calls,
+                    &phaseStats.lr_dma_inv_cnt, &phaseStats.lr_dma_inv_bytes,
+                    &phaseStats.lr_pgxp_modes, &phaseStats.lr_inv_mode);
+                beetle_metal_lightrec_take_probe(
+                    &phaseStats.lr_code_inv_ns, &phaseStats.lr_code_inv_cnt, &phaseStats.lr_code_inv_bytes,
+                    &phaseStats.lr_first_pass_ns, &phaseStats.lr_first_pass_cnt,
+                    &phaseStats.lr_precompile_cnt, &phaseStats.lr_emit_cnt, &phaseStats.lr_emit_bytes,
+                    &phaseStats.lr_worker_compile_ns, &phaseStats.lr_install_cnt,
+                    &phaseStats.lr_rw_cnt, &phaseStats.lr_rw_tag_cnt,
+                    &phaseStats.lr_spgp_slow_cnt, &phaseStats.lr_inv_all_cnt);
                 if ((coreFrameCount % 15u) == 1u) {
                     UpdateControllerTelemetrySummary(inst, true);
                 }

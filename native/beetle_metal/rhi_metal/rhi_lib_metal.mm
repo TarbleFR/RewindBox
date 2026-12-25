@@ -756,7 +756,136 @@ struct MetalRHIState {
     uint64_t winVerticesSum = 0;
     uint32_t winDirectPresentFrames = 0;
     uint32_t winScanoutComposeFrames = 0;
+
+    /* TEMP PROBE Seg51 - remove after next capture */
+    struct ThrCpuSample {
+        uint64_t tid = 0;
+        uint64_t userUs = 0;
+        uint64_t sysUs = 0;
+        char name[32] = {0};
+    };
+    std::vector<ThrCpuSample> prevThrSamples;
+    uint64_t winLrExecNs = 0;
+    uint64_t winLrEvNs = 0;
+    uint32_t winLrExecCalls = 0;
+    uint32_t winLrDmaInvCnt = 0;
+    uint64_t winLrDmaInvBytes = 0;
+    uint32_t lastLrPgxpModes = 0;
+    uint32_t lastLrInvMode = 0;
+    uint64_t winLrCodeInvNs = 0;
+    uint32_t winLrCodeInvCnt = 0;
+    uint64_t winLrCodeInvBytes = 0;
+    uint64_t winLrFirstPassNs = 0;
+    uint32_t winLrFirstPassCnt = 0;
+    uint32_t winLrPrecompileCnt = 0;
+    uint32_t winLrEmitCnt = 0;
+    uint64_t winLrEmitBytes = 0;
+    uint64_t winLrWorkerCompileNs = 0;
+    uint32_t winLrInstallCnt = 0;
+    uint32_t winLrRwCnt = 0;
+    uint32_t winLrRwTagCnt = 0;
+    uint32_t winLrSpgpSlowCnt = 0;
+    uint32_t winLrInvAllCnt = 0;
+    void ResetLrProbeWindow() {
+        winLrExecNs = 0;
+        winLrEvNs = 0;
+        winLrExecCalls = 0;
+        winLrDmaInvCnt = 0;
+        winLrDmaInvBytes = 0;
+        winLrCodeInvNs = 0;
+        winLrCodeInvCnt = 0;
+        winLrCodeInvBytes = 0;
+        winLrFirstPassNs = 0;
+        winLrFirstPassCnt = 0;
+        winLrPrecompileCnt = 0;
+        winLrEmitCnt = 0;
+        winLrEmitBytes = 0;
+        winLrWorkerCompileNs = 0;
+        winLrInstallCnt = 0;
+        winLrRwCnt = 0;
+        winLrRwTagCnt = 0;
+        winLrSpgpSlowCnt = 0;
+        winLrInvAllCnt = 0;
+    }
 };
+
+/* TEMP PROBE Seg51 - remove after next capture */
+static void SampleTopThreadsCpuMs(std::vector<MetalRHIState::ThrCpuSample>& prev,
+                                  char* outBuf, size_t outCap) {
+    if (!outBuf || outCap == 0) return;
+    outBuf[0] = '\0';
+    thread_act_array_t threads = nullptr;
+    mach_msg_type_number_t count = 0;
+    if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS || !threads) {
+        return;
+    }
+    struct ThrDelta {
+        double totMs;
+        double userMs;
+        double sysMs;
+        char name[32];
+    };
+    std::vector<MetalRHIState::ThrCpuSample> cur;
+    cur.reserve(count);
+    std::vector<ThrDelta> deltas;
+    deltas.reserve(count);
+    for (mach_msg_type_number_t i = 0; i < count; ++i) {
+        thread_t t = threads[i];
+        thread_identifier_info_data_t idInfo{};
+        mach_msg_type_number_t idCount = THREAD_IDENTIFIER_INFO_COUNT;
+        const bool hasId = (thread_info(t, THREAD_IDENTIFIER_INFO, (thread_info_t)&idInfo, &idCount) == KERN_SUCCESS);
+        thread_basic_info_data_t basic{};
+        mach_msg_type_number_t bCount = THREAD_BASIC_INFO_COUNT;
+        const bool hasBasic = (thread_info(t, THREAD_BASIC_INFO, (thread_info_t)&basic, &bCount) == KERN_SUCCESS);
+        thread_extended_info_data_t ext{};
+        mach_msg_type_number_t eCount = THREAD_EXTENDED_INFO_COUNT;
+        const bool hasExt = (thread_info(t, THREAD_EXTENDED_INFO, (thread_info_t)&ext, &eCount) == KERN_SUCCESS);
+        mach_port_deallocate(mach_task_self(), t);
+        if (!hasId || !hasBasic) continue;
+        MetalRHIState::ThrCpuSample s{};
+        s.tid = idInfo.thread_id;
+        s.userUs = uint64_t(basic.user_time.seconds) * 1000000ull + uint64_t(basic.user_time.microseconds);
+        s.sysUs  = uint64_t(basic.system_time.seconds) * 1000000ull + uint64_t(basic.system_time.microseconds);
+        if (hasExt && ext.pth_name[0] != '\0') {
+            std::snprintf(s.name, sizeof(s.name), "%s", ext.pth_name);
+            for (char* p = s.name; *p; ++p) {
+                if (*p == ' ' || *p == ',' || *p == ':' || *p == '[' || *p == ']') *p = '_';
+            }
+        } else {
+            std::snprintf(s.name, sizeof(s.name), "t%llx", (unsigned long long)(s.tid & 0xFFFFull));
+        }
+        for (const auto& p : prev) {
+            if (p.tid == s.tid) {
+                const uint64_t du = (s.userUs >= p.userUs) ? (s.userUs - p.userUs) : 0ull;
+                const uint64_t ds = (s.sysUs >= p.sysUs) ? (s.sysUs - p.sysUs) : 0ull;
+                if (du + ds >= 1000ull) {
+                    ThrDelta d{};
+                    d.userMs = double(du) * 1e-3;
+                    d.sysMs = double(ds) * 1e-3;
+                    d.totMs = d.userMs + d.sysMs;
+                    std::snprintf(d.name, sizeof(d.name), "%s", s.name);
+                    deltas.push_back(d);
+                }
+                break;
+            }
+        }
+        cur.push_back(s);
+    }
+    vm_deallocate(mach_task_self(), (vm_address_t)threads, count * sizeof(thread_act_t));
+    prev.swap(cur);
+    std::sort(deltas.begin(), deltas.end(), [](const ThrDelta& a, const ThrDelta& b) {
+        return a.totMs > b.totMs;
+    });
+    size_t pos = 0;
+    const size_t n = std::min<size_t>(deltas.size(), 4u);
+    for (size_t i = 0; i < n && pos < outCap; ++i) {
+        const int w = std::snprintf(
+            outBuf + pos, outCap - pos, "%s%s:%.0f+%.0f",
+            (i == 0) ? "" : ",", deltas[i].name, deltas[i].userMs, deltas[i].sysMs);
+        if (w <= 0) break;
+        pos += (size_t)std::min<int>(w, int(outCap - pos));
+    }
+}
 
 static MetalRHIState gMtl;
 
@@ -5490,6 +5619,28 @@ static void UpdateMetricsAndLog(const BeetleMetal::PresentStats& pStats,
                 presEncMs, commitAvgMs, finOthAvgMs, emuRemMs,
                 gMtl.winAsyncNdCount, asyncNdAvgMs, gMtl.winAsyncNdMaxMs, asyncPresGpuAvgMs);
 
+            /* TEMP PROBE Seg51 - remove after next capture */
+            char topThrBuf[192] = {0};
+            SampleTopThreadsCpuMs(gMtl.prevThrSamples, topThrBuf, sizeof(topThrBuf));
+            std::fprintf(gMtl.logFile,
+                "%s [session=%s] [rb-lr-probe] pgxp=%u inv_mode=%u exec=%.2f ev=%.2f calls=%u "
+                "fp=%.2f(%u) cinv=%.2f(%u,%uKB) dma_inv=%u(%uKB) pre=%u emit=%u(%uKB) "
+                "wcomp=%.2f inst=%u rw=%u rw_tag=%u spgp=%u inv_all=%u top_thr=[%s]\n",
+                isoBuf, gMtl.sessionId.c_str(),
+                gMtl.lastLrPgxpModes, gMtl.lastLrInvMode,
+                (double(gMtl.winLrExecNs) * 1e-6) * invFrames,
+                (double(gMtl.winLrEvNs) * 1e-6) * invFrames,
+                gMtl.winLrExecCalls,
+                (double(gMtl.winLrFirstPassNs) * 1e-6) * invFrames, gMtl.winLrFirstPassCnt,
+                (double(gMtl.winLrCodeInvNs) * 1e-6) * invFrames, gMtl.winLrCodeInvCnt,
+                (unsigned)(gMtl.winLrCodeInvBytes >> 10),
+                gMtl.winLrDmaInvCnt, (unsigned)(gMtl.winLrDmaInvBytes >> 10),
+                gMtl.winLrPrecompileCnt, gMtl.winLrEmitCnt, (unsigned)(gMtl.winLrEmitBytes >> 10),
+                double(gMtl.winLrWorkerCompileNs) * 1e-6, gMtl.winLrInstallCnt,
+                gMtl.winLrRwCnt, gMtl.winLrRwTagCnt,
+                gMtl.winLrSpgpSlowCnt, gMtl.winLrInvAllCnt,
+                topThrBuf);
+
             const BeetleMetal::GpuPassWindowSnapshot gp = gMtl.rt.TakeGpuPassWindow();
             const double invGp = (gp.sampleCount > 0u) ? (1.0 / double(gp.sampleCount)) : 0.0;
             auto texFilterName = [](uint32_t v) -> const char* {
@@ -5595,6 +5746,7 @@ static void UpdateMetricsAndLog(const BeetleMetal::PresentStats& pStats,
         gMtl.winVerticesSum = 0;
         gMtl.winDirectPresentFrames = 0;
         gMtl.winScanoutComposeFrames = 0;
+        gMtl.ResetLrProbeWindow();
         for (size_t i = 0; i < (size_t)MetalSyncReason::Count; ++i) {
             gMtl.syncBuckets[i].Reset();
         }
@@ -5958,6 +6110,8 @@ void rhi_metal_close(void) {
     gMtl.winVerticesSum = 0;
     gMtl.winDirectPresentFrames = 0;
     gMtl.winScanoutComposeFrames = 0;
+    gMtl.ResetLrProbeWindow();
+    gMtl.prevThrSamples.clear();
     gMtl.rt.ResetGpuPassWindow();
     for (size_t i = 0; i < (size_t)MetalSyncReason::Count; ++i) {
         gMtl.syncBuckets[i].Reset();
@@ -7541,6 +7695,28 @@ void rhi_metal_host_record_frame_phases(const RhiMetalHostPhaseStats* phases) {
     gMtl.winInterpFallbacks += phases->interp_fallbacks;
     gMtl.winCdSectors += phases->cd_sectors;
     gMtl.lastJitStatus = phases->jit_status;
+    /* TEMP PROBE Seg51 - remove after next capture */
+    gMtl.winLrExecNs += phases->lr_exec_ns;
+    gMtl.winLrEvNs += phases->lr_ev_ns;
+    gMtl.winLrExecCalls += phases->lr_exec_calls;
+    gMtl.winLrDmaInvCnt += phases->lr_dma_inv_cnt;
+    gMtl.winLrDmaInvBytes += phases->lr_dma_inv_bytes;
+    gMtl.lastLrPgxpModes = phases->lr_pgxp_modes;
+    gMtl.lastLrInvMode = phases->lr_inv_mode;
+    gMtl.winLrCodeInvNs += phases->lr_code_inv_ns;
+    gMtl.winLrCodeInvCnt += phases->lr_code_inv_cnt;
+    gMtl.winLrCodeInvBytes += phases->lr_code_inv_bytes;
+    gMtl.winLrFirstPassNs += phases->lr_first_pass_ns;
+    gMtl.winLrFirstPassCnt += phases->lr_first_pass_cnt;
+    gMtl.winLrPrecompileCnt += phases->lr_precompile_cnt;
+    gMtl.winLrEmitCnt += phases->lr_emit_cnt;
+    gMtl.winLrEmitBytes += phases->lr_emit_bytes;
+    gMtl.winLrWorkerCompileNs += phases->lr_worker_compile_ns;
+    gMtl.winLrInstallCnt += phases->lr_install_cnt;
+    gMtl.winLrRwCnt += phases->lr_rw_cnt;
+    gMtl.winLrRwTagCnt += phases->lr_rw_tag_cnt;
+    gMtl.winLrSpgpSlowCnt += phases->lr_spgp_slow_cnt;
+    gMtl.winLrInvAllCnt += phases->lr_inv_all_cnt;
 }
 
 void rhi_metal_host_reset_metrics_window(void) {
@@ -7582,6 +7758,8 @@ void rhi_metal_host_reset_metrics_window(void) {
     gMtl.winVerticesSum = 0;
     gMtl.winDirectPresentFrames = 0;
     gMtl.winScanoutComposeFrames = 0;
+    gMtl.ResetLrProbeWindow();
+    gMtl.prevThrSamples.clear();
     gMtl.rt.ResetGpuPassWindow();
     for (size_t i = 0; i < (size_t)MetalSyncReason::Count; ++i) {
         gMtl.syncBuckets[i].Reset();

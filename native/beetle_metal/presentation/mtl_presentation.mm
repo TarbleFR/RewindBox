@@ -25,6 +25,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <pthread.h>
 #include <time.h>
 
 #include "psx_shader_common.h"
@@ -135,6 +136,8 @@
 
 - (void)pacerThreadMain {
     @autoreleasepool {
+        /* TEMP PROBE Seg51 - remove after next capture */
+        pthread_setname_np("BM.Present");
         CFRunLoopRef rl = CFRunLoopGetCurrent();
         dispatch_semaphore_t startSem = nil;
         dispatch_semaphore_t stopSem = nil;
