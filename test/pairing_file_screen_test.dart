@@ -1,7 +1,9 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_localization/flutter_localization.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:neostation/l10n/app_locale.dart';
 import 'package:neostation/l10n/pairing_file_locale.dart';
 import 'package:neostation/screens/settings_screen/pairing_file_screen.dart';
 
@@ -14,6 +16,17 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+  setUpAll(() async {
+    await FlutterLocalization.instance.ensureInitialized();
+    FlutterLocalization.instance.init(
+      mapLocales: [
+        MapLocale('en', AppLocale.en),
+        MapLocale('fr', AppLocale.fr),
+      ],
+      initLanguageCode: 'en',
+    );
+  });
 
   setUp(() {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
@@ -32,8 +45,14 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         locale: locale,
+        localizationsDelegates:
+            FlutterLocalization.instance.localizationsDelegates,
+        supportedLocales: const <Locale>[Locale('en'), Locale('fr')],
         home: const PairingFileScreen(),
       ),
+    );
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 50)),
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
@@ -93,6 +112,9 @@ void main() {
     expect(find.text('Annuler'), findsOneWidget);
 
     eventSink?.success(<String, Object>{'phase': 'completed', 'installed': true});
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 50)),
+    );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
 

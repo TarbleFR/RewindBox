@@ -129,7 +129,7 @@ abstract final class LaunchPrerequisites {
       return LaunchPrerequisite.pairingFileExpired;
     }
     if (lower.contains('localdevvpn')) return LaunchPrerequisite.localDevVpn;
-    if (lower.contains('pairing')) {
+    if (lower.replaceAll('remotepairing', '').contains('pairing')) {
       if (lower.contains('invalid') ||
           lower.contains('expired') ||
           lower.contains('reject') ||
