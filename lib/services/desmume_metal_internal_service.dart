@@ -48,7 +48,7 @@ class DesmumeMetalSettings {
     this.textureScaling = 1, // 1=Native, 2=2x xBRZ, 4=4x xBRZ
     this.edgeMarking = true,
     this.fogEnabled = true,
-    this.postFilter = 1, // 0=Nearest, 1=Bilinear, 2=DS LCD Grid, 3=CAS Sharp, 4=2D Sharp, 5=2D xBRZ, 6=HD Smooth
+    this.postFilter = 1, // 0=Nearest, 1=Bilinear, 2=DS LCD Grid, 3=CAS Sharp, 4=2D Sharp, 5=2D xBRZ, 6=HD Smooth, 7=Smooth Text
     this.sharpness = 0.25,
     this.metalfxSpatial = false,
     this.frameInterpMode = 0, // 0=Off, 1=MetalFX Frame Interpolation (iOS 26+)
@@ -96,6 +96,61 @@ class DesmumeMetalSettings {
   final int smaaPreset;
 
   static const DesmumeMetalSettings defaults = DesmumeMetalSettings();
+
+  /// Whether anti-pixel smooth 2D text reconstruction is active.
+  bool get smoothTextEnabled => postFilter == 6 || postFilter == 7;
+
+  /// Unified RewindBox preset index: 0 = DS Natif, 1 = RewindBox HD, 2 = Cinéma.
+  int get rewindBoxPreset {
+    if (shadowMode >= 2) return 2;
+    if (shadowMode == 1 || smaaPreset > 0 || textureScaling > 1 || postFilter == 6) {
+      return 1;
+    }
+    return 0;
+  }
+
+  /// Applies a unified RewindBox visual preset (disables redundant MSAA stacking).
+  DesmumeMetalSettings applyRewindBoxPreset(int preset, {bool? smoothText}) {
+    if (preset <= 0) {
+      final wantSmooth = smoothText ?? false;
+      return copyWith(
+        shadowMode: 0,
+        smaaPreset: 0,
+        msaaSamples: 1,
+        textureScaling: 1,
+        textureSmoothing: false,
+        postFilter: wantSmooth ? 7 : 1,
+      );
+    }
+    final wantSmooth = smoothText ?? true;
+    if (preset == 1) {
+      return copyWith(
+        shadowMode: 1,
+        smaaPreset: 1,
+        msaaSamples: 1,
+        textureScaling: 2,
+        textureSmoothing: true,
+        postFilter: wantSmooth ? 6 : 1,
+      );
+    }
+    return copyWith(
+      shadowMode: 2,
+      smaaPreset: 2,
+      msaaSamples: 1,
+      textureScaling: 4,
+      textureSmoothing: true,
+      postFilter: wantSmooth ? 6 : 1,
+    );
+  }
+
+  /// Toggles anti-pixel smooth 2D text while preserving the active preset's 3D behavior.
+  DesmumeMetalSettings withSmoothText(bool enabled) {
+    if (!enabled) {
+      return copyWith(postFilter: 1);
+    }
+    final hdActive = shadowMode > 0 || smaaPreset > 0;
+    return copyWith(postFilter: hdActive ? 6 : 7);
+  }
 
   Map<String, Object?> toJson() => <String, Object?>{
     'backend': backend.name,
@@ -149,7 +204,7 @@ class DesmumeMetalSettings {
       textureScaling: switch (i('textureScaling', 1)) { 2 => 2, 4 => 4, _ => 1 },
       edgeMarking: b('edgeMarking', true),
       fogEnabled: b('fogEnabled', true),
-      postFilter: i('postFilter', 1).clamp(0, 6),
+      postFilter: i('postFilter', 1).clamp(0, 7),
       sharpness: f('sharpness', 0.25).clamp(0.0, 1.0),
       metalfxSpatial: b('metalfxSpatial', false),
       frameInterpMode: i('frameInterpMode', 0).clamp(0, 1),
@@ -290,7 +345,7 @@ abstract final class DesmumeMetalInternalService {
         rendererMode: (event['rendererMode'] as num?)?.toInt().clamp(0, 1) ?? cur.rendererMode,
         layoutMode: (event['layoutMode'] as num?)?.toInt().clamp(0, 7) ?? cur.layoutMode,
         swapScreens: (event['swapScreens'] is bool) ? event['swapScreens'] as bool : cur.swapScreens,
-        postFilter: (event['postFilter'] as num?)?.toInt().clamp(0, 6) ?? cur.postFilter,
+        postFilter: (event['postFilter'] as num?)?.toInt().clamp(0, 7) ?? cur.postFilter,
         textureSmoothing: (event['textureSmoothing'] is bool) ? event['textureSmoothing'] as bool : cur.textureSmoothing,
         textureScaling: switch ((event['textureScaling'] as num?)?.toInt()) { 2 => 2, 4 => 4, 1 => 1, _ => cur.textureScaling },
         edgeMarking: (event['edgeMarking'] is bool) ? event['edgeMarking'] as bool : cur.edgeMarking,

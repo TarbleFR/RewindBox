@@ -97,7 +97,8 @@ class _LibretroDsMetalSettingsScreenState
       3: _tr('CAS (Netteté adaptative)', 'CAS (Contrast Adaptive Sharpening)'),
       4: _tr('2D Net (Sharp Bilinear · 3D intacte)', '2D Sharp Bilinear (3D untouched)'),
       5: _tr('2D xBRZ (Textes/Sprites lissés · 3D intacte)', '2D xBRZ (Smooth Text/Sprites · 3D untouched)'),
-      6: _tr('Adoucissement HD (Textes + Pixels)', 'HD Smooth (Crisp Text + Soft Pixels)'),
+      6: _tr('Adoucissement HD (Textes lisses + 3D)', 'HD Smooth (Smooth Text + 3D)'),
+      7: _tr('Textes lisses (sans pixels · 3D intacte)', 'Smooth Text (Anti-Pixel · 3D untouched)'),
     };
     final cpuModes = <int, String>{
       0: _tr('Auto (JIT AArch64 si actif, sinon Cached)', 'Auto (AArch64 JIT if ready, else Cached)'),
@@ -164,45 +165,80 @@ class _LibretroDsMetalSettingsScreenState
             ],
           ),
 
-          // 1b. One-Tap Visual Overhaul Preset (Soft Shadows + SMAA 1x + Smooth 2D Text & Pixels)
+          // 1b. Unified RewindBox Presets (Shadows + AA + Textures + Smooth Text in one place)
           _sectionCard(
             theme,
-            _tr('Refonte visuelle HD (Ombres + SMAA + Textes)', 'HD Visual Overhaul (Shadows + SMAA + Text)'),
+            _tr('RewindBox Préréglages', 'RewindBox Presets'),
             [
               Text(
                 _tr(
-                  'Active en un clic les ombres douces 3D (GTAO + pénombre), l’anti-aliasing SMAA 1× Metal 4, le lissage vectoriel des textes 2D sans halo, l’adoucissement des pixels et les textures 3D 2× xBRZ.',
-                  'One-tap preset enabling real 3D soft shadows (GTAO + penumbra), Metal 4 SMAA 1× anti-aliasing, halo-free vector 2D text smoothing, edge-preserving pixel softening, and 2× xBRZ 3D textures.',
+                  'Regroupe en un seul réglage simple les ombres portées réalistes (personnages Animal Crossing, karts Mario Kart DS, arbres et bâtiments), l’anti-aliasing 3D rapide, les textures 3D xBRZ et l’adoucissement des contours.',
+                  'Combines realistic directional cast shadows (Animal Crossing characters, Mario Kart DS karts, trees and buildings), fast 3D anti-aliasing, xBRZ 3D textures, and contour smoothing into one simple control.',
                 ),
                 style: theme.textTheme.bodySmall,
               ),
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  FilledButton.icon(
-                    onPressed: () => _update(_s.copyWith(
-                      shadowMode: 1,
-                      smaaPreset: 2,
-                      postFilter: 6,
-                      textureScaling: _s.textureScaling < 2 ? 2 : _s.textureScaling,
-                      textureSmoothing: true,
-                    )),
-                    icon: const Icon(Icons.auto_awesome),
-                    label: Text(_tr('Activer la Refonte HD', 'Enable HD Overhaul')),
+              const SizedBox(height: 12),
+              SegmentedButton<int>(
+                segments: [
+                  ButtonSegment(
+                    value: 0,
+                    label: Text(_tr('DS Natif', 'DS Native')),
                   ),
-                  OutlinedButton(
-                    onPressed: () => _update(_s.copyWith(
-                      shadowMode: 0,
-                      smaaPreset: 0,
-                      postFilter: 1,
-                      textureScaling: 1,
-                      textureSmoothing: false,
-                    )),
-                    child: Text(_tr('Revenir en DS Natif', 'Reset to DS Native')),
+                  ButtonSegment(
+                    value: 1,
+                    label: Text(_tr('RewindBox HD', 'RewindBox HD')),
+                  ),
+                  ButtonSegment(
+                    value: 2,
+                    label: Text(_tr('Cinéma', 'Cinema')),
                   ),
                 ],
+                selected: {_s.rewindBoxPreset},
+                onSelectionChanged: (v) => _update(_s.applyRewindBoxPreset(v.first)),
+              ),
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  switch (_s.rewindBoxPreset) {
+                    1 => _tr(
+                        'RewindBox HD : ombres directionnelles réalistes + occlusion de contact sous les personnages et véhicules, anti-aliasing 3D rapide, textures 3D 2× xBRZ, filtrage bilinéaire et adoucissement HD. Conçu pour rester fluide à 60 FPS / ProMotion.',
+                        'RewindBox HD: realistic directional cast shadows + contact occlusion under characters and karts, fast 3D anti-aliasing, 2× xBRZ 3D textures, bilinear filtering, and HD smoothing. Built to stay smooth at 60 FPS / ProMotion.',
+                      ),
+                    2 => _tr(
+                        'Cinéma : ombres portées longues et profondes, anti-aliasing 3D élevé, textures 3D 4× xBRZ et adoucissement HD maximal pour un rendu encore plus détaillé.',
+                        'Cinema: longer, deeper cast shadows, high 3D anti-aliasing, 4× xBRZ 3D textures, and full HD smoothing for maximum visual polish.',
+                      ),
+                    _ => _tr(
+                        'DS Natif : rendu Nintendo DS d’origine sans ombres ajoutées ni post-traitement 3D (performances et fidélité d’origine maximales).',
+                        'DS Native: original Nintendo DS rendering with no added shadows or 3D post-processing (maximum native fidelity and speed).',
+                      ),
+                  },
+                  style: theme.textTheme.bodySmall,
+                ),
+              ),
+              const SizedBox(height: 8),
+              const Divider(),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(
+                  _tr(
+                    'Textes lisses (supprimer les textes en pixels)',
+                    'Smooth Text (Remove Pixelated Text)',
+                  ),
+                ),
+                subtitle: Text(
+                  _tr(
+                    'Lisse automatiquement les polices 2D pixelisées (dialogues, menus, HUD) en contours nets sans halo — compatible avec tous les préréglages et MetalFX.',
+                    'Smooths pixelated 2D DS fonts (dialogues, menus, HUD) into crisp halo-free contours — works with every preset and MetalFX.',
+                  ),
+                ),
+                value: _s.smoothTextEnabled,
+                onChanged: (v) => _update(_s.withSmoothText(v)),
               ),
             ],
           ),
@@ -334,100 +370,137 @@ class _LibretroDsMetalSettingsScreenState
               ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: Text(_tr('Lissage des textures 3D (Bilinéaire)', '3D Texture Smoothing (Bilinear)')),
-                value: _s.textureSmoothing,
-                onChanged: (v) => _update(_s.copyWith(textureSmoothing: v)),
-              ),
-              const SizedBox(height: 4),
-              DropdownButtonFormField<int>(
-                key: ValueKey('texscale_${_s.textureScaling}'),
-                initialValue: (_s.textureScaling == 2 || _s.textureScaling == 4) ? _s.textureScaling : 1,
-                decoration: InputDecoration(
-                  labelText: _tr('Textures 3D HD (xBRZ)', 'HD 3D Textures (xBRZ)'),
-                ),
-                items: [
-                  DropdownMenuItem(value: 1, child: Text(_tr('1× (Natif)', '1× (Native)'))),
-                  DropdownMenuItem(value: 2, child: Text(_tr('2× xBRZ', '2× xBRZ'))),
-                  DropdownMenuItem(value: 4, child: Text(_tr('4× xBRZ (Haute qualité)', '4× xBRZ (High Quality)'))),
-                ],
-                onChanged: (v) {
-                  if (v != null) _update(_s.copyWith(textureScaling: v));
-                },
-              ),
-              const SizedBox(height: 8),
-              DropdownButtonFormField<int>(
-                key: ValueKey('shadow_${_s.shadowMode}'),
-                initialValue: _s.shadowMode.clamp(0, 2),
-                decoration: InputDecoration(
-                  labelText: _tr('Ombres 3D réalistes (GTAO + Pénombre)', 'Realistic 3D Shadows (GTAO + Soft Penumbra)'),
-                ),
-                items: [
-                  DropdownMenuItem(value: 0, child: Text(_tr('DS Natif (Désactivé)', 'DS Native (Off)'))),
-                  DropdownMenuItem(value: 1, child: Text(_tr('Subtil (Ombres de contact douces)', 'Subtle (Soft Contact Shadows)'))),
-                  DropdownMenuItem(value: 2, child: Text(_tr('Riche (Ombres profondes cinéma)', 'Rich (Deep Cinema Shadows)'))),
-                ],
-                onChanged: (v) {
-                  if (v != null) _update(_s.copyWith(shadowMode: v));
-                },
-              ),
-              const SizedBox(height: 8),
-              DropdownButtonFormField<int>(
-                key: ValueKey('smaa_${_s.smaaPreset}'),
-                initialValue: _s.smaaPreset.clamp(0, 2),
-                decoration: InputDecoration(
-                  labelText: _tr('Anti-aliasing 3D post-traitement (SMAA 1×)', 'Post-Process 3D Anti-Aliasing (SMAA 1×)'),
-                ),
-                items: [
-                  DropdownMenuItem(value: 0, child: Text(_tr('Désactivé', 'Off'))),
-                  DropdownMenuItem(value: 1, child: Text(_tr('SMAA 1× Moyen (Rapide)', 'SMAA 1× Medium (Fast)'))),
-                  DropdownMenuItem(value: 2, child: Text(_tr('SMAA 1× Élevé (Lissage maximal)', 'SMAA 1× High (Maximum Smoothing)'))),
-                ],
-                onChanged: (v) {
-                  if (v != null) _update(_s.copyWith(smaaPreset: v));
-                },
-              ),
-              const SizedBox(height: 8),
-              DropdownButtonFormField<int>(
-                key: ValueKey('msaa_${_s.msaaSamples}'),
-                initialValue: (_s.msaaSamples == 2 || _s.msaaSamples == 4) ? _s.msaaSamples : 1,
-                decoration: InputDecoration(
-                  labelText: _tr('Anti-aliasing 3D matériel (MSAA)', 'Hardware 3D Anti-Aliasing (MSAA)'),
-                ),
-                items: [
-                  DropdownMenuItem(value: 1, child: Text(_tr('Désactivé (1×)', 'Off (1×)'))),
-                  DropdownMenuItem(value: 2, child: Text(_tr('2× MSAA (TBDR sans surcoût RAM)', '2× MSAA (Zero-RAM TBDR)'))),
-                  DropdownMenuItem(value: 4, child: Text(_tr('4× MSAA (Lissage maximal)', '4× MSAA (Maximum Smoothing)'))),
-                ],
-                onChanged: (v) {
-                  if (v != null) _update(_s.copyWith(msaaSamples: v));
-                },
-              ),
-              const SizedBox(height: 8),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(_tr('Contours 3D (Edge Marking)', '3D Edge Marking')),
-                value: _s.edgeMarking,
-                onChanged: (v) => _update(_s.copyWith(edgeMarking: v)),
-              ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(_tr('Brouillard 3D (Fog)', '3D Distance Fog')),
-                value: _s.fogEnabled,
-                onChanged: (v) => _update(_s.copyWith(fogEnabled: v)),
-              ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
                 title: Text(_tr('Afficher le HUD FPS natif / présenté', 'Show Native / Presented FPS HUD')),
                 value: _s.showHud,
                 onChanged: (v) => _update(_s.copyWith(showHud: v)),
               ),
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                childrenPadding: const EdgeInsets.only(top: 6, bottom: 4),
+                title: Text(
+                  _tr('Réglages graphiques avancés (Manuel)', 'Advanced Graphics (Manual)'),
+                  style: theme.textTheme.titleSmall,
+                ),
+                subtitle: Text(
+                  _tr(
+                    'Optionnel : ajuster individuellement les ombres, l’anti-aliasing, les textures ou le filtre.',
+                    'Optional: individually tune shadows, anti-aliasing, textures, or display filter.',
+                  ),
+                  style: theme.textTheme.bodySmall,
+                ),
+                children: [
+                  DropdownButtonFormField<int>(
+                    key: ValueKey('shadow_${_s.shadowMode}'),
+                    initialValue: _s.shadowMode.clamp(0, 2),
+                    decoration: InputDecoration(
+                      labelText: _tr('Ombres 3D portées & contact', 'Directional 3D Cast & Contact Shadows'),
+                    ),
+                    items: [
+                      DropdownMenuItem(value: 0, child: Text(_tr('DS Natif (Désactivé)', 'DS Native (Off)'))),
+                      DropdownMenuItem(value: 1, child: Text(_tr('Naturel (RewindBox HD)', 'Natural (RewindBox HD)'))),
+                      DropdownMenuItem(value: 2, child: Text(_tr('Riche (Cinéma)', 'Rich (Cinema)'))),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) _update(_s.copyWith(shadowMode: v));
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  DropdownButtonFormField<int>(
+                    key: ValueKey('smaa_${_s.smaaPreset}'),
+                    initialValue: _s.smaaPreset.clamp(0, 2),
+                    decoration: InputDecoration(
+                      labelText: _tr('Anti-aliasing 3D rapide (Post-traitement)', 'Fast 3D Anti-Aliasing (Post-Process)'),
+                    ),
+                    items: [
+                      DropdownMenuItem(value: 0, child: Text(_tr('Désactivé', 'Off'))),
+                      DropdownMenuItem(value: 1, child: Text(_tr('Moyen (RewindBox HD)', 'Medium (RewindBox HD)'))),
+                      DropdownMenuItem(value: 2, child: Text(_tr('Élevé (Cinéma)', 'High (Cinema)'))),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) _update(_s.copyWith(smaaPreset: v));
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  DropdownButtonFormField<int>(
+                    key: ValueKey('msaa_${_s.msaaSamples}'),
+                    initialValue: (_s.msaaSamples == 2 || _s.msaaSamples == 4) ? _s.msaaSamples : 1,
+                    decoration: InputDecoration(
+                      labelText: _tr('Anti-aliasing 3D matériel (MSAA)', 'Hardware 3D Anti-Aliasing (MSAA)'),
+                    ),
+                    items: [
+                      DropdownMenuItem(value: 1, child: Text(_tr('Désactivé (1×)', 'Off (1×)'))),
+                      DropdownMenuItem(value: 2, child: Text(_tr('2× MSAA (TBDR)', '2× MSAA (TBDR)'))),
+                      DropdownMenuItem(value: 4, child: Text(_tr('4× MSAA', '4× MSAA'))),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) _update(_s.copyWith(msaaSamples: v));
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  DropdownButtonFormField<int>(
+                    key: ValueKey('texscale_${_s.textureScaling}'),
+                    initialValue: (_s.textureScaling == 2 || _s.textureScaling == 4) ? _s.textureScaling : 1,
+                    decoration: InputDecoration(
+                      labelText: _tr('Textures 3D HD (xBRZ)', 'HD 3D Textures (xBRZ)'),
+                    ),
+                    items: [
+                      DropdownMenuItem(value: 1, child: Text(_tr('1× (Natif)', '1× (Native)'))),
+                      DropdownMenuItem(value: 2, child: Text(_tr('2× xBRZ', '2× xBRZ'))),
+                      DropdownMenuItem(value: 4, child: Text(_tr('4× xBRZ', '4× xBRZ'))),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) _update(_s.copyWith(textureScaling: v));
+                    },
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(_tr('Lissage des textures 3D (Bilinéaire)', '3D Texture Smoothing (Bilinear)')),
+                    value: _s.textureSmoothing,
+                    onChanged: (v) => _update(_s.copyWith(textureSmoothing: v)),
+                  ),
+                  DropdownButtonFormField<int>(
+                    key: ValueKey('post_${_s.postFilter}'),
+                    initialValue: postFilters.containsKey(_s.postFilter) ? _s.postFilter : 1,
+                    decoration: InputDecoration(
+                      labelText: _tr('Filtre d’affichage', 'Display Filter'),
+                    ),
+                    items: [
+                      for (final e in postFilters.entries)
+                        DropdownMenuItem(value: e.key, child: Text(e.value)),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) _update(_s.copyWith(postFilter: v));
+                    },
+                  ),
+                  if (_s.postFilter == 3)
+                    _sliderRow(
+                      _tr('Netteté CAS', 'CAS Sharpness'),
+                      _s.sharpness,
+                      0.0,
+                      1.0,
+                      (v) => _update(_s.copyWith(sharpness: v)),
+                    ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(_tr('Contours 3D (Edge Marking)', '3D Edge Marking')),
+                    value: _s.edgeMarking,
+                    onChanged: (v) => _update(_s.copyWith(edgeMarking: v)),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(_tr('Brouillard 3D (Fog)', '3D Distance Fog')),
+                    value: _s.fogEnabled,
+                    onChanged: (v) => _update(_s.copyWith(fogEnabled: v)),
+                  ),
+                ],
+              ),
             ],
           ),
 
-          // 4. Dual-Screen Layout & Post-Processing
+          // 4. Dual-Screen Layout
           _sectionCard(
             theme,
-            _tr('Écrans Nintendo DS & Filtres', 'Nintendo DS Screens & Filters'),
+            _tr('Écrans Nintendo DS', 'Nintendo DS Screens'),
             [
               DropdownButtonFormField<int>(
                 key: ValueKey('layout_${_s.layoutMode}'),
@@ -457,29 +530,6 @@ class _LibretroDsMetalSettingsScreenState
                 (v) => _update(_s.copyWith(screenGap: v.round())),
                 digits: 0,
               ),
-              const SizedBox(height: 8),
-              DropdownButtonFormField<int>(
-                key: ValueKey('post_${_s.postFilter}'),
-                initialValue: postFilters.containsKey(_s.postFilter) ? _s.postFilter : 1,
-                decoration: InputDecoration(
-                  labelText: _tr('Filtre d’affichage', 'Display Filter'),
-                ),
-                items: [
-                  for (final e in postFilters.entries)
-                    DropdownMenuItem(value: e.key, child: Text(e.value)),
-                ],
-                onChanged: (v) {
-                  if (v != null) _update(_s.copyWith(postFilter: v));
-                },
-              ),
-              if (_s.postFilter == 3)
-                _sliderRow(
-                  _tr('Netteté CAS', 'CAS Sharpness'),
-                  _s.sharpness,
-                  0.0,
-                  1.0,
-                  (v) => _update(_s.copyWith(sharpness: v)),
-                ),
             ],
           ),
 

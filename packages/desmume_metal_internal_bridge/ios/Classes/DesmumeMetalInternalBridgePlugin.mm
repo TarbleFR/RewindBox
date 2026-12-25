@@ -666,6 +666,10 @@ static inline NSString* DMMLoc(NSString* localeTag, NSString* fr, NSString* en) 
     (void)tableView;
     return self.sections[(NSUInteger)section][@"title"];
 }
+- (NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
+    (void)tableView;
+    return self.sections[(NSUInteger)section][@"footer"];
+}
 - (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
     static NSString* const kCellId = @"DMMenuCell";
     UITableViewCell* cell = [tableView dequeueReusableCellWithIdentifier:kCellId];
@@ -1998,8 +2002,117 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         case NEO_NDS_POST_2D_SHARP: return DMMLoc(self.localeTag, @"2D Net (Sharp)", @"2D Sharp");
         case NEO_NDS_POST_2D_XBRZ: return DMMLoc(self.localeTag, @"2D xBRZ (Textes/Sprites)", @"2D xBRZ (Text/Sprites)");
         case NEO_NDS_POST_HD_SMOOTH: return DMMLoc(self.localeTag, @"Adoucissement HD (Textes)", @"HD Smooth (Text)");
+        case NEO_NDS_POST_SMOOTH_TEXT: return DMMLoc(self.localeTag, @"Textes lisses (sans pixels)", @"Smooth Text (Anti-Pixel)");
         default: return DMMLoc(self.localeTag, @"Bilinéaire", @"Bilinear");
     }
+}
+
+- (uint32_t)currentRewindBoxPreset {
+    const NeoDesmumeMetalGraphicsConfig c = self.graphicsConfig;
+    if (self.shadowMode >= 2u) return 2u;
+    if (self.shadowMode == 1u || self.smaaPreset > 0u || c.textureScaling > 1u ||
+        c.postFilter == NEO_NDS_POST_HD_SMOOTH) {
+        return 1u;
+    }
+    return 0u;
+}
+
+- (NSString*)rewindBoxPresetLabel:(uint32_t)preset {
+    switch (preset) {
+        case 1u: return @"RewindBox HD";
+        case 2u: return DMMLoc(self.localeTag, @"Cinéma", @"Cinema");
+        default: return DMMLoc(self.localeTag, @"DS Natif", @"DS Native");
+    }
+}
+
+- (void)applyRewindBoxPreset:(uint32_t)preset {
+    NeoDesmumeMetalGraphicsConfig nc = self.graphicsConfig;
+    if (preset == 0u) {
+        self.shadowMode = 0u;
+        self.smaaPreset = 0u;
+        self.msaaSamples = 1u;
+        nc.textureScaling = 1u;
+        nc.textureSmoothing = 0u;
+        nc.postFilter = NEO_NDS_POST_BILINEAR;
+    } else if (preset == 1u) {
+        self.shadowMode = 1u;
+        self.smaaPreset = 1u;
+        self.msaaSamples = 1u;
+        nc.textureScaling = 2u;
+        nc.textureSmoothing = 1u;
+        nc.postFilter = NEO_NDS_POST_HD_SMOOTH;
+    } else {
+        self.shadowMode = 2u;
+        self.smaaPreset = 2u;
+        self.msaaSamples = 1u;
+        nc.textureScaling = 4u;
+        nc.textureSmoothing = 1u;
+        nc.postFilter = NEO_NDS_POST_HD_SMOOTH;
+    }
+    DesmumeMetalSetShadowModeSafe(_api, self.shadowMode);
+    DesmumeMetalSetSmaaPresetSafe(_api, self.smaaPreset);
+    DesmumeMetalSetMsaaSamplesSafe(_api, self.msaaSamples);
+    self.graphicsConfig = nc;
+    [self commitGraphicsChange];
+}
+
+- (void)presentRewindBoxPresetsMenu {
+    if (!_menuNav) return;
+    __weak __typeof__(self) weakSelf = self;
+    const uint32_t activePreset = [self currentRewindBoxPreset];
+
+    NSMutableArray<RBDesmumeMetalMenuRow*>* rows = [NSMutableArray array];
+    RBDesmumeMetalMenuRow* natRow = [RBDesmumeMetalMenuRow
+        rowWithTitle:DMMLoc(self.localeTag, @"DS Natif", @"DS Native")
+              detail:DMMLoc(self.localeTag, @"Rendu d'origine · Vitesse max", @"Original look · Max speed")
+         destructive:NO handler:^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s) return;
+        [s applyRewindBoxPreset:0u];
+        [s->_menuNav popViewControllerAnimated:YES];
+    }];
+    natRow.checked = (activePreset == 0u);
+    [rows addObject:natRow];
+
+    RBDesmumeMetalMenuRow* hdRow = [RBDesmumeMetalMenuRow
+        rowWithTitle:@"RewindBox HD"
+              detail:DMMLoc(self.localeTag, @"Ombres + AA + xBRZ 2× + Textes", @"Shadows + AA + 2× xBRZ + Text")
+         destructive:NO handler:^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s) return;
+        [s applyRewindBoxPreset:1u];
+        [s->_menuNav popViewControllerAnimated:YES];
+    }];
+    hdRow.checked = (activePreset == 1u);
+    [rows addObject:hdRow];
+
+    RBDesmumeMetalMenuRow* cineRow = [RBDesmumeMetalMenuRow
+        rowWithTitle:DMMLoc(self.localeTag, @"Cinéma", @"Cinema")
+              detail:DMMLoc(self.localeTag, @"Ombres longues + AA élevé + 4×", @"Long shadows + High AA + 4×")
+         destructive:NO handler:^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s) return;
+        [s applyRewindBoxPreset:2u];
+        [s->_menuNav popViewControllerAnimated:YES];
+    }];
+    cineRow.checked = (activePreset == 2u);
+    [rows addObject:cineRow];
+
+    NSString* descFooter = DMMLoc(
+        self.localeTag,
+        @"Regroupe en un seul choix les ombres portées réalistes (personnages Animal Crossing, karts Mario Kart DS), l'anti-aliasing 3D fluide, les textures 3D xBRZ et l'adoucissement HD.\n\n• DS Natif : fidélité d'origine sans effets ajoutés.\n• RewindBox HD : ombres directionnelles + contact, AA fluide, textures 2× xBRZ et textes lisses (optimisé 60 FPS / ProMotion).\n• Cinéma : ombres longues et profondes, AA élevé et textures 4× xBRZ.",
+        @"Combines realistic directional cast shadows (Animal Crossing characters, Mario Kart DS karts), fast 3D anti-aliasing, xBRZ 3D textures, and HD smoothing into one choice.\n\n• DS Native: original fidelity with no added effects.\n• RewindBox HD: directional + contact shadows, fast AA, 2× xBRZ textures, and smooth text (tuned for 60 FPS / ProMotion).\n• Cinema: longer, deeper shadows, high AA, and 4× xBRZ textures.");
+
+    RBDesmumeMetalMenuViewController* vc = [[RBDesmumeMetalMenuViewController alloc] init];
+    vc.localeTag = self.localeTag;
+    vc.title = DMMLoc(self.localeTag, @"RewindBox Préréglages", @"RewindBox Presets");
+    vc.sections = @[ @{
+        @"title": DMMLoc(self.localeTag, @"Profil graphique unifié", @"Unified Graphics Profile"),
+        @"rows": rows,
+        @"footer": descFooter,
+    } ];
+    vc.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
+    [_menuNav pushViewController:vc animated:YES];
 }
 
 - (void)presentSkinPickerForOrientation:(NSString*)orientation {
@@ -2225,8 +2338,38 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         [s closeQuickMenuAndResume];
     }]];
 
-    // Live Graphics Options (including MetalFX Spatial, Metal Frame Interpolation & xBRZ HD Textures)
+    // Live Graphics Options (Unified RewindBox Presets, Smooth Text, MetalFX & Frame Interpolation)
     NSMutableArray<RBDesmumeMetalMenuRow*>* gfxRows = [NSMutableArray array];
+    const uint32_t curPreset = [self currentRewindBoxPreset];
+    [gfxRows addObject:[RBDesmumeMetalMenuRow
+        rowWithTitle:DMMLoc(self.localeTag, @"RewindBox Préréglages", @"RewindBox Presets")
+              detail:[self rewindBoxPresetLabel:curPreset]
+         destructive:NO handler:^{
+        [weakSelf presentRewindBoxPresetsMenu];
+    }]];
+
+    const BOOL smoothTextOn =
+        (c.postFilter == NEO_NDS_POST_HD_SMOOTH) || (c.postFilter == NEO_NDS_POST_SMOOTH_TEXT);
+    [gfxRows addObject:[RBDesmumeMetalMenuRow
+        rowWithTitle:DMMLoc(self.localeTag, @"Textes lisses (sans pixels)", @"Smooth Text (Anti-Pixel)")
+              detail:(smoothTextOn ? DMMLoc(self.localeTag, @"Activé", @"On")
+                                   : DMMLoc(self.localeTag, @"Désactivé", @"Off"))
+         destructive:NO handler:^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s) return;
+        NeoDesmumeMetalGraphicsConfig nc = s.graphicsConfig;
+        const BOOL wasOn =
+            (nc.postFilter == NEO_NDS_POST_HD_SMOOTH) || (nc.postFilter == NEO_NDS_POST_SMOOTH_TEXT);
+        if (wasOn) {
+            nc.postFilter = NEO_NDS_POST_BILINEAR;
+        } else {
+            const BOOL hdActive = (s.shadowMode > 0u) || (s.smaaPreset > 0u);
+            nc.postFilter = hdActive ? NEO_NDS_POST_HD_SMOOTH : NEO_NDS_POST_SMOOTH_TEXT;
+        }
+        s.graphicsConfig = nc;
+        [s commitGraphicsChange];
+    }]];
+
     [gfxRows addObject:[RBDesmumeMetalMenuRow
         rowWithTitle:DMMLoc(self.localeTag, @"Résolution interne", @"Internal Resolution")
               detail:[NSString stringWithFormat:@"%u× (%ux%u)", c.resolutionScale, 256u * c.resolutionScale, 192u * c.resolutionScale]
@@ -2260,93 +2403,6 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
                               ? NEO_NDS_RENDERER_SOFTWARE_REF : NEO_NDS_RENDERER_METAL_HW;
         s.graphicsConfig = nc;
         [s commitGraphicsChange];
-    }]];
-
-    NSString* texScaleLabel = (c.textureScaling == 4u) ? @"4× xBRZ"
-                            : ((c.textureScaling == 2u) ? @"2× xBRZ" : DMMLoc(self.localeTag, @"1× (Natif)", @"1× (Native)"));
-    [gfxRows addObject:[RBDesmumeMetalMenuRow
-        rowWithTitle:DMMLoc(self.localeTag, @"Textures 3D HD (xBRZ)", @"HD 3D Textures (xBRZ)")
-              detail:texScaleLabel
-         destructive:NO handler:^{
-        __strong __typeof__(weakSelf) s = weakSelf;
-        if (!s) return;
-        NeoDesmumeMetalGraphicsConfig nc = s.graphicsConfig;
-        nc.textureScaling = (nc.textureScaling == 1u) ? 2u : ((nc.textureScaling == 2u) ? 4u : 1u);
-        s.graphicsConfig = nc;
-        [s commitGraphicsChange];
-    }]];
-
-    const BOOL hdOverhaulActive =
-        (self.shadowMode > 0u) && (self.smaaPreset > 0u) && (c.postFilter == NEO_NDS_POST_HD_SMOOTH);
-    [gfxRows addObject:[RBDesmumeMetalMenuRow
-        rowWithTitle:DMMLoc(self.localeTag, @"Refonte HD (Ombres + SMAA + Textes)", @"HD Overhaul (Shadows + SMAA + Text)")
-              detail:(hdOverhaulActive ? DMMLoc(self.localeTag, @"Activée", @"On")
-                                       : DMMLoc(self.localeTag, @"DS Natif", @"DS Native"))
-         destructive:NO handler:^{
-        __strong __typeof__(weakSelf) s = weakSelf;
-        if (!s) return;
-        NeoDesmumeMetalGraphicsConfig nc = s.graphicsConfig;
-        if (hdOverhaulActive) {
-            s.shadowMode = 0u;
-            s.smaaPreset = 0u;
-            nc.postFilter = NEO_NDS_POST_BILINEAR;
-            nc.textureScaling = 1u;
-            nc.textureSmoothing = 0u;
-        } else {
-            s.shadowMode = 1u;
-            s.smaaPreset = 2u;
-            nc.postFilter = NEO_NDS_POST_HD_SMOOTH;
-            if (nc.textureScaling < 2u) nc.textureScaling = 2u;
-            nc.textureSmoothing = 1u;
-        }
-        DesmumeMetalSetShadowModeSafe(s->_api, s.shadowMode);
-        DesmumeMetalSetSmaaPresetSafe(s->_api, s.smaaPreset);
-        s.graphicsConfig = nc;
-        [s commitGraphicsChange];
-    }]];
-
-    NSString* shadowLabel = (self.shadowMode >= 2u) ? DMMLoc(self.localeTag, @"Riche (Cinéma)", @"Rich (Cinema)")
-                          : ((self.shadowMode == 1u) ? DMMLoc(self.localeTag, @"Subtil (GTAO)", @"Subtle (GTAO)")
-                                                     : DMMLoc(self.localeTag, @"DS Natif", @"DS Native"));
-    [gfxRows addObject:[RBDesmumeMetalMenuRow
-        rowWithTitle:DMMLoc(self.localeTag, @"Ombres 3D réalistes (GTAO)", @"Realistic 3D Shadows (GTAO)")
-              detail:shadowLabel
-         destructive:NO handler:^{
-        __strong __typeof__(weakSelf) s = weakSelf;
-        if (!s) return;
-        s.shadowMode = (s.shadowMode + 1u) % 3u;
-        DesmumeMetalSetShadowModeSafe(s->_api, s.shadowMode);
-        [s emitSettingsChanged];
-        [s reloadMenuData];
-    }]];
-
-    NSString* smaaLabel = (self.smaaPreset >= 2u) ? DMMLoc(self.localeTag, @"SMAA Élevé", @"SMAA High")
-                        : ((self.smaaPreset == 1u) ? DMMLoc(self.localeTag, @"SMAA Moyen", @"SMAA Medium")
-                                                   : DMMLoc(self.localeTag, @"Désactivé", @"Off"));
-    [gfxRows addObject:[RBDesmumeMetalMenuRow
-        rowWithTitle:DMMLoc(self.localeTag, @"Anti-aliasing 3D (SMAA 1×)", @"3D Anti-Aliasing (SMAA 1×)")
-              detail:smaaLabel
-         destructive:NO handler:^{
-        __strong __typeof__(weakSelf) s = weakSelf;
-        if (!s) return;
-        s.smaaPreset = (s.smaaPreset + 1u) % 3u;
-        DesmumeMetalSetSmaaPresetSafe(s->_api, s.smaaPreset);
-        [s emitSettingsChanged];
-        [s reloadMenuData];
-    }]];
-
-    NSString* msaaLabel = (self.msaaSamples == 4u) ? @"4× MSAA"
-                        : ((self.msaaSamples == 2u) ? @"2× MSAA" : DMMLoc(self.localeTag, @"Désactivé", @"Off"));
-    [gfxRows addObject:[RBDesmumeMetalMenuRow
-        rowWithTitle:DMMLoc(self.localeTag, @"Anti-aliasing 3D (MSAA)", @"3D Anti-Aliasing (MSAA)")
-              detail:msaaLabel
-         destructive:NO handler:^{
-        __strong __typeof__(weakSelf) s = weakSelf;
-        if (!s) return;
-        s.msaaSamples = (s.msaaSamples == 1u) ? 2u : ((s.msaaSamples == 2u) ? 4u : 1u);
-        DesmumeMetalSetMsaaSamplesSafe(s->_api, s.msaaSamples);
-        [s emitSettingsChanged];
-        [s reloadMenuData];
     }]];
 
     [gfxRows addObject:[RBDesmumeMetalMenuRow
@@ -2426,30 +2482,6 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         if (!s) return;
         NeoDesmumeMetalGraphicsConfig nc = s.graphicsConfig;
         nc.swapScreens = nc.swapScreens ? 0u : 1u;
-        s.graphicsConfig = nc;
-        [s commitGraphicsChange];
-    }]];
-
-    [gfxRows addObject:[RBDesmumeMetalMenuRow
-        rowWithTitle:DMMLoc(self.localeTag, @"Filtre d'affichage", @"Display Filter")
-              detail:[self postFilterLabel:c.postFilter]
-         destructive:NO handler:^{
-        __strong __typeof__(weakSelf) s = weakSelf;
-        if (!s) return;
-        NeoDesmumeMetalGraphicsConfig nc = s.graphicsConfig;
-        nc.postFilter = (nc.postFilter + 1u) % 7u;
-        s.graphicsConfig = nc;
-        [s commitGraphicsChange];
-    }]];
-
-    [gfxRows addObject:[RBDesmumeMetalMenuRow
-        rowWithTitle:DMMLoc(self.localeTag, @"Lissage textures 3D", @"3D Texture Filtering")
-              detail:(c.textureSmoothing ? DMMLoc(self.localeTag, @"Bilinéaire", @"Bilinear") : @"Nearest")
-         destructive:NO handler:^{
-        __strong __typeof__(weakSelf) s = weakSelf;
-        if (!s) return;
-        NeoDesmumeMetalGraphicsConfig nc = s.graphicsConfig;
-        nc.textureSmoothing = nc.textureSmoothing ? 0u : 1u;
         s.graphicsConfig = nc;
         [s commitGraphicsChange];
     }]];
