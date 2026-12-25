@@ -1,0 +1,73 @@
+{
+  "flutter": {
+    "result": "not-run",
+    "evidenceMode": "not-run",
+    "kind": "flutter",
+    "execution": {
+      "source": "494beec0ea3f963b074b200007ddcd24174e93a5",
+      "tree": "8c05484ba5a6523b9f04864d4624b06a87c4c7fe",
+      "run": 51775847964,
+      "attempt": 1
+    },
+    "job": 160064445244,
+    "commands": [],
+    "reason": "Private build-only delivery; mandatory delivery checks and component producer verification remain active.",
+    "fullRegressionSuiteExecuted": false
+  },
+  "native": {
+    "result": "not-run",
+    "evidenceMode": "not-run",
+    "kind": "native",
+    "execution": {
+      "source": "494beec0ea3f963b074b200007ddcd24174e93a5",
+      "tree": "8c05484ba5a6523b9f04864d4624b06a87c4c7fe",
+      "run": 51775847964,
+      "attempt": 1
+    },
+    "job": 160064446124,
+    "commands": [],
+    "reason": "Private build-only delivery; mandatory delivery checks and component producer verification remain active.",
+    "fullRegressionSuiteExecuted": false
+  },
+  "deliveryContract": {
+    "result": "authenticated",
+    "evidenceMode": "fresh",
+    "command": "python3 -B test/standard_delivery_contract_test.py",
+    "rerunInThisRun": true,
+    "job": 160063671220,
+    "artifact": 17844967251,
+    "archiveSHA256": "21e1cb34ccd2a7898ecc2cde30edf88e43901a3861c8de0c9c0eb854cb7d7873",
+    "logSHA256": "a1f6517d0b37cb51bf333ddce0f42b12faaaa1aa9e09fc405a7af0e20b8b1910",
+    "execution": {
+      "source": "494beec0ea3f963b074b200007ddcd24174e93a5",
+      "tree": "8c05484ba5a6523b9f04864d4624b06a87c4c7fe",
+      "run": 51775847964,
+      "attempt": 1
+    }
+  },
+  "testsExecutedInThisRun": [
+    "delivery-contract"
+  ],
+  "testsRun": {
+    "flutter": {
+      "mode": "not-run",
+      "run": 51775847964,
+      "attempt": 1,
+      "job": 160064445244,
+      "source": "494beec0ea3f963b074b200007ddcd24174e93a5"
+    },
+    "native": {
+      "mode": "not-run",
+      "run": 51775847964,
+      "attempt": 1,
+      "job": 160064446124,
+      "source": "494beec0ea3f963b074b200007ddcd24174e93a5"
+    },
+    "delivery-contract": {
+      "mode": "fresh",
+      "run": 51775847964,
+      "attempt": 1,
+      "job": 160063671220
+    }
+  }
+}
