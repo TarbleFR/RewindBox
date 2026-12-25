@@ -1,5 +1,8 @@
 # S2Arm — état des chantiers au 30 novembre 2026
 
+> [!NOTE]
+> **Archive historique (30 novembre – 6 décembre 2026, IPA 850–892, lots 0320–0662).** Ce document n’est plus maintenu à jour ; tout l’état S2Arm actif vit dans [build-utils/s2arm/engine-pin.json](../build-utils/s2arm/engine-pin.json) et [docs/AI_TASK_BOARD.md#s2arm](AI_TASK_BOARD.md#s2arm).
+
 > **6 décembre 2026 — référence actuelle :** moteur épuré 0320–0325 (IPA privée 892), suivi du lot 0326–0329 ([Fire Emblem, ville principale](#fire-emblem-ville-principale-lot-03260329-6-décembre)). Vérifier le [pin courant](../build-utils/s2arm/engine-pin.json) et [l'état courant](AI_TASK_BOARD.md#s2arm). Les constats datés ci-dessous ne sont pas des objectifs de reprise. Appliquer [AGENTS.md §6](../AGENTS.md#6-optimisations-directes--preuve-sur-appareil).
 
 **Reprise exclusivement manuelle.** Ce document remplace les anciens fichiers de reprise GPU et CPU `NEXT.md` et `NEXT_CPU.md`. Il conserve leurs résultats et les pistes ouvertes ; il ne constitue ni une mission en cours ni une consigne de relance. Aucun agent, minuterie, tâche T3 ou nouvelle exécution automatique ne doit être créé sur cette base. Seule la demande explicite du mainteneur ouvre un chantier, qui s'arrête au résultat demandé.

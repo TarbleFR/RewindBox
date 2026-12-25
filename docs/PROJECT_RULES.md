@@ -45,7 +45,7 @@ pre-cleanup record is preserved in [history](history/README.md).
 
 ## S2Arm
 
-- Priorité : contre-expertise de régression des lots 0790–0825 avant toute nouvelle optimisation de performance. Isoler les changements de MetalFX/cadence (0798–0807), échelle (0811–0812), attentes CPU (0813–0815), purge UMA (0814), profondeur (0816), PSO/uploads (0818–0819), cache shaders (0821) et synchronisation (0823). Ce sont des suspects, pas des régressions prouvées. Comparer à configuration et qualité identiques ; conserver les correctifs de justesse et rendre les candidats incertains réversibles, sans rollback global aveugle.
+- Référence active : repartir du moteur consolidé courant épinglé dans `build-utils/s2arm/engine-pin.json` et de la section S2Arm de `docs/AI_TASK_BOARD.md` (les lots historiques 0790–0825 sont clos). Conserver les correctifs de justesse et rendre chaque correctif de performance isolé et réversible.
 
 Use 1× as the reference for internal rendering. S2Arm may apply the same scale
 to width and height, from 0.75× to 1× inclusive, when an on-device comparison
@@ -73,13 +73,8 @@ to distinguish the benefit of rendering fewer pixels from engine improvements.
 - The sized-JIT fallback reacts only to explicit allocation refusal before
   preparation, with its existing bounds. It is not a retry after partial guest
   execution or a way to suppress a fatal memory guard.
-- In the 603 Hogwarts journal, guard-relative offset `+3` does not identify a
-  table-index overflow; `size=1` is a signal hint, not a proven instruction width.
-  The 604 context describes the last known dispatch, not the faulting guest PC.
-  Preserve those limits when diagnosing the next device log.
-- The 604 presentation optimization removes only UIKit animation. The engine
-  still starts after its view attaches, with JIT, generation and audio guards.
-  Do not advertise a device timing gain or a fixed minute-long GPU pause yet.
+- Active renderer: `native/melonx_metal/` (Metal 4 native) is the primary embedded
+  Switch renderer; MoltenVK remains only as an explicit fallback when active.
 - Experimental Unreal profiles stay OFF by default, consensual and reversible,
   with owned-file restoration and the mutation gate. File installation does not
   prove the game consumed a CVar or recovered black textures.
@@ -102,9 +97,11 @@ for prior reasoning, then verify the current Core and delivery status.
 - Preserve the latest successfully compiled Core's exact source and identities.
   A later source checkout is not proof those changes are inside an older binary.
   Canonical patch changes require the matching source/patch hash contract.
-- Preserve ABI 30, code-generation/cache identities and their explicit reviewed
-  compatibility mapping. Do not extend the SPU host-only mapping to unknown
-  hashes or earlier reservation implementations.
+- Preserve ABI 30. When a structural multi-ms PPU/SPU codegen optimization
+  (e.g., LLVM IR passes or SPU block/codegen) is justified by device evidence,
+  update and cleanly isolate code-generation/cache identities without corrupting
+  existing caches; do not silently reuse stale caches or extend the SPU
+  host-only mapping to unknown hashes or earlier reservation implementations.
 - Preserve save-completion handoff, generation/title/native-ID checks, worker
   boot dispatch, accurate event/fence ownership and error handling. Do not drop
   an internal boot request during a save, force a guest label or skip a wait to
@@ -169,10 +166,10 @@ records its then-current Core and next work; the dated documents above are backg
 
 ## Dolphin, NeoSwap and retired ports
 
-- Keep the pinned Dolphin Core unless a relevant change is explicitly
-  authorized. Do not call its C++ exports directly from the host to bypass
-  JIT, Metal or launch ownership. Riivolution exports alone do not establish
-  support through the actual app bridge or a working online race.
+- Preserve DolphinCore's Metal native backend, PowerPC JIT / `CIR+` execution
+  paths, and host bridge ownership. Do not call its C++ exports directly from
+  the host to bypass JIT, Metal or launch ownership. Riivolution exports alone
+  do not establish support through the actual app bridge or a working online race.
 - Retro Rewind assets are not bundled or rehosted. Official-CDN download needs
   the recorded written permission; otherwise preserve player import. Wiimmfi
   integration was removed from DolphiniOS on 10 December 2026 (historical
