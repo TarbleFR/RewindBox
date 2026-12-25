@@ -829,8 +829,7 @@ bool EvaluateConstantTevColor(const Pica::RegsInternal& regs,
     using AMod = TexturingRegs::TevStageConfig::AlphaModifier;
     using LO = Pica::FramebufferRegs::LogicOp;
 
-    if (regs.texturing.fog_mode != TexturingRegs::FogMode::None ||
-        regs.texturing.proctex.enable != 0) {
+    if (regs.texturing.fog_mode != TexturingRegs::FogMode::None) {
         return false;
     }
     if (logic_op != LO::Copy && logic_op != LO::Clear && logic_op != LO::Set &&
@@ -1127,7 +1126,7 @@ RasterizerMetal::RasterizerMetal(Memory::MemorySystem& memory_, Pica::PicaCore& 
     bound_samplers.fill(null_smp.Handle());
 
     @autoreleasepool {
-        if (id<MTLDevice> dev = instance.Device()) {
+        if (id<MTLDevice> dev = instance.GetDevice()) {
             MTLTextureDescriptor* desc =
                 [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR32Uint
                                                                    width:4
@@ -3111,11 +3110,10 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         const bool pure_clear_candidate =
             accelerate && !feedback_swapped && !color_sampled && !depth_sampled &&
             pipeline_cache.CurrentFSUsedTexMask() == 0u &&
-            !pipeline_cache.CurrentFSUsesLighting() &&
             !pipeline_cache.CurrentFSUsesFramebufferFetch() &&
             !Pica::Shader::FramebufferConfig::IsCustomDepthMap(regs) &&
             regs.texturing.fog_mode == Pica::TexturingRegs::FogMode::None &&
-            regs.texturing.proctex.enable == 0 &&
+            (pipeline_cache.CurrentFSDiagBits() & PicaFsDiagBit::ProcTex) == 0u &&
             (write_color_fb || write_depth_fb || write_stencil_fb);
 
         if (can_discard_color || can_discard_depth || pure_clear_candidate) {
@@ -3190,7 +3188,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                                     ? std::optional<std::array<f32, 4>>{cached_clear_info.primary_color}
                                     : std::nullopt;
                             tev_ok = EvaluateConstantTevColor(
-                                regs, prim, pipeline_info.state.blending.logic_op.Value(),
+                                regs, prim, pipeline_info.state.blending.logic_op,
                                 clear_rgba);
                         }
                         if (tev_ok) {

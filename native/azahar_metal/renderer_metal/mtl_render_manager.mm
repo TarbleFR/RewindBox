@@ -194,7 +194,7 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
             full_clear_dontcare =
                 is_full_clear_pass && !depth_surf->is_memoryless &&
                 depth_surf->runtime.IsMemorylessDepthEnabled() &&
-                depth_surf->res_scale > 1u && depth_surf->current == Surface::Type::Scaled &&
+                depth_surf->res_scale > 1u && depth_surf->current == Type::Scaled &&
                 depth_surf->levels == 1u &&
                 depth_surf->texture_type == VideoCore::TextureType::Texture2D &&
                 !depth_surf->populated_by_copy &&
