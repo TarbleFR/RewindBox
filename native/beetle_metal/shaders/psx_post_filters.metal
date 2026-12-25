@@ -1226,7 +1226,11 @@ fragment half4 psx_present_grade_frag(
 }
 
 // ============================================================================
-// 9. iOS 26 MetalFX Frame Interpolation — Optical Flow + Scene-Cut Mid Present
+// 9. Full-Resolution t-Space Optical-Flow Frame Interpolation
+//    - Wide [-24,+24]x[-12,+12] 1/16 coarse YCoCg search + global pan mode
+//    - Symmetric forward & backward 8x8 + 4x4 parabolic sub-pixel refinement
+//    - Midpoint (t=0.5) forward-backward splatting + background hole-fill
+//    - Single-pass full-res synthesis (zero half-res downscale, zero double-warp)
 // ============================================================================
 
 struct PSXFiMatchParams {
@@ -1234,14 +1238,21 @@ struct PSXFiMatchParams {
     uint2 block_grid;
     uint2 pred_grid;
     uint  pred_stride;
-    uint  flags; // bit 0: negate predictor (backward flow), bit 1: skip cut_blocks atomic
+    uint  flags; // bit 0: backward flow (prev->cur), bit 1: skip cut_blocks atomic
 };
 
 struct PSXFiUpsampleParams {
     uint2 mv_size;
     uint2 fine4_grid;
     uint2 fine8_grid;
-    uint2 pad0;
+    uint  flags; // bit 0: skip meta_out write (backward pass)
+    uint  pad1;
+};
+
+struct PSXFiFrameMeta {
+    uint   scene_cut;
+    uint   pad0;
+    float2 global_mv;
 };
 
 static inline half4 fi_rgb_to_ycocg(half3 rgb) {
@@ -1257,50 +1268,6 @@ static inline half fi_ycocg_dist(half4 a, half4 b) {
     return d.x + 0.5h * (d.y + d.z);
 }
 
-// Anti-ringing 5-tap Contrast Adaptive Sharpening (CAS) applied strictly to half-res MetalFX midTex samples.
-static inline half3 sample_fi_mid_cas(
-    texture2d<half> mid_tex,
-    sampler s,
-    float2 uv,
-    half3 c,
-    half strength)
-{
-    const float2 step = float2(1.0f / float(max(mid_tex.get_width(), 1u)),
-                               1.0f / float(max(mid_tex.get_height(), 1u)));
-    const half3 n = mid_tex.sample(s, uv + float2(0.0f, -step.y)).rgb;
-    const half3 d = mid_tex.sample(s, uv + float2(0.0f,  step.y)).rgb;
-    const half3 l = mid_tex.sample(s, uv + float2(-step.x, 0.0f)).rgb;
-    const half3 r = mid_tex.sample(s, uv + float2( step.x, 0.0f)).rgb;
-    const half3 mn = min(c, min(min(n, d), min(l, r)));
-    const half3 mx = max(c, max(max(n, d), max(l, r)));
-    const half3 avg = 0.25h * (n + d + l + r);
-    const half3 amp = saturate(min(mn, 1.0h - mx) / max(mx, half3(1e-4h)));
-    return clamp(c + (c - avg) * (sqrt(amp) * strength), mn, mx);
-}
-
-// Ultra-lean neutral midpoint present: static zones & scene cuts read full-res native_tex directly;
-// moving pixels apply anti-ringing CAS to the half-res MetalFX mid_tex.
-fragment half4 psx_fi_present_cut_fast_frag(
-    QuadOut in                  [[stage_in]],
-    texture2d<half> mid_tex     [[texture(0)]],
-    texture2d<half> native_tex  [[texture(1)]],
-    texture2d<half> mv_tex      [[texture(3)]],
-    constant uint* scene_cut    [[buffer(1)]],
-    uint ql                     [[thread_index_in_quadgroup]])
-{
-    constexpr sampler s(coord::normalized, filter::linear, address::clamp_to_edge);
-    const float2 uv = in.uv_unit;
-    const bool is_cut = (scene_cut[0] != 0u);
-    const half2 mv0_lane = (ql == 0u) ? mv_tex.sample(s, uv, level(0.0f)).rg : half2(0.0h);
-    const half2 mv0_h = quad_broadcast(mv0_lane, 0);
-    const bool use_native = is_cut || (mv0_h.x == 0.0h && mv0_h.y == 0.0h);
-    if (use_native) {
-        return half4(saturate(native_tex.sample(s, uv).rgb), 1.0h);
-    }
-    const half3 mid_rgb = mid_tex.sample(s, uv).rgb;
-    return half4(saturate(sample_fi_mid_cas(mid_tex, s, uv, mid_rgb, 0.75h)), 1.0h);
-}
-
 static inline half fi_rgb_err(half3 a, half3 b) {
     half3 d = abs(a - b);
     half luma_d = dot(d, half3(0.299h, 0.587h, 0.114h));
@@ -1308,332 +1275,310 @@ static inline half fi_rgb_err(half3 a, half3 b) {
     return 0.5h * (luma_d + max_d);
 }
 
-// Shared continuous-phase optical-flow evaluator:
-// - CPU-precomputed phase & 1/mv_size constants (zero per-fragment divisions/branches)
-// - 2x2 quad-shared FP16 MV fetch + 1-tap true-static fast-path (skips texA/err0/mix on static zones)
-// - Forward-backward consistent trailing-edge limb recovery when mv0 ~= 0 at high disocclusion error
-// - Bidirectional occlusion/disocclusion confidence map (conf_tex.rg) eliminating both leading-edge
-//   and trailing-edge halos around fast moving silhouettes.
-// u.adaptive_params = { step_a, step_b, cur_lead, blend_w }
-// u.smaa_params     = { 1/mv_w, 1/mv_h, cut_use_b, 0 }
-template <bool kWantSharp>
-static inline half3 eval_fi_quarter_rgb(
+static inline float2 fi_vec_median(thread const float2* nb, uint cnt, float2 fallback) {
+    if (cnt == 0u) return fallback;
+    if (cnt <= 2u) return nb[0];
+    uint med_idx = 0u;
+    float med_cost = 1e30f;
+    for (uint i = 0u; i < cnt; ++i) {
+        float cost = 0.0f;
+        for (uint j = 0u; j < cnt; ++j) {
+            cost += abs(nb[i].x - nb[j].x) + abs(nb[i].y - nb[j].y);
+        }
+        if (cost < med_cost) {
+            med_cost = cost;
+            med_idx = i;
+        }
+    }
+    return nb[med_idx];
+}
+
+// Phase-adaptive anti-ringing 4-tap Contrast Adaptive Sharpening (CAS) strictly clamped
+// to the 5-tap cross range [mn, mx] to cancel fractional bilinear softening with zero ringing.
+static inline half3 sample_fi_sharp_anchor(
+    texture2d<half> tex,
+    sampler s_lin,
     float2 uv,
-    texture2d<half> texA,
-    texture2d<half> texB,
-    texture2d<half> mv_tex,
-    texture2d<half> conf_tex,
+    half3 center_rgb,
+    float2 tex_inv)
+{
+    const float2 sz = float2(float(max(tex.get_width(), 1u)),
+                             float(max(tex.get_height(), 1u)));
+    const float2 f = fract(uv * sz - 0.5f);
+    const half soft = max(4.0h * half(f.x) * (1.0h - half(f.x)),
+                          4.0h * half(f.y) * (1.0h - half(f.y)));
+    if (soft <= 0.25h) {
+        return center_rgb;
+    }
+    const half3 n = tex.sample(s_lin, uv + float2(0.0f, -tex_inv.y)).rgb;
+    const half3 d = tex.sample(s_lin, uv + float2(0.0f,  tex_inv.y)).rgb;
+    const half3 l = tex.sample(s_lin, uv + float2(-tex_inv.x, 0.0f)).rgb;
+    const half3 r = tex.sample(s_lin, uv + float2( tex_inv.x, 0.0f)).rgb;
+    const half3 mn = min(center_rgb, min(min(n, d), min(l, r)));
+    const half3 mx = max(center_rgb, max(max(n, d), max(l, r)));
+    const half3 avg = 0.25h * (n + d + l + r);
+    const half3 amp = saturate(min(mn, 1.0h - mx) / max(mx, half3(1e-4h)));
+    return clamp(center_rgb + (center_rgb - avg) * (sqrt(amp) * (0.45h * soft)), mn, mx);
+}
+
+// Single-pass continuous-phase (t in (0,1)) full-resolution synthesizer operating in t-space:
+// u.adaptive_params = { t, 1.0 - t, t - 0.5, 0.0 }
+// u.smaa_params     = { 1/mv_w, 1/mv_h, 1/work_w, 1/work_h }
+template <bool kWantSharp>
+static inline half3 eval_fi_fullres_rgb(
+    float2 uv,
+    texture2d<half> texPrev,
+    texture2d<half> texCurr,
+    texture2d<half> mvMidTex,
+    texture2d<half> confMidTex,
     constant PSXPostUniforms& u,
-    bool is_cut,
-    bool cut_use_b,
-    uint ql,
+    constant PSXFiFrameMeta* meta,
     thread half3& out_sharp_ref,
     thread float2& out_sharp_uv,
-    thread bool& out_sharp_use_a)
+    thread bool& out_sharp_use_prev)
 {
-    constexpr sampler s(coord::normalized, filter::linear, address::clamp_to_edge);
-    out_sharp_use_a = false;
-    if (is_cut) {
-        half3 rgb = cut_use_b ? texB.sample(s, uv).rgb : texA.sample(s, uv).rgb;
+    constexpr sampler s_lin(coord::normalized, filter::linear, address::clamp_to_edge);
+    constexpr sampler s_near(coord::normalized, filter::nearest, address::clamp_to_edge);
+
+    const float  t         = u.adaptive_params.x;
+    const float  one_m_t   = u.adaptive_params.y;
+    const float  t_m_half  = u.adaptive_params.z;
+    const float2 mv_inv    = u.smaa_params.xy;
+    const float2 work_inv  = u.smaa_params.zw;
+    const bool   anchor_curr = (t >= 0.5f);
+    out_sharp_use_prev = !anchor_curr;
+
+    if (meta[0].scene_cut != 0u) {
+        const half3 rgb = anchor_curr ? texCurr.sample(s_lin, uv).rgb : texPrev.sample(s_lin, uv).rgb;
         if (kWantSharp) {
             out_sharp_ref = rgb;
             out_sharp_uv = uv;
-            out_sharp_use_a = !cut_use_b;
         }
         return rgb;
     }
 
-    const half2 mv0_lane = (ql == 0u)
-                               ? mv_tex.sample(s, uv, level(0.0f)).rg
-                               : half2(0.0h);
-    const half2 mv0_h = quad_broadcast(mv0_lane, 0);
-
-    // Quad-uniform 1-tap true-static fast-path: psx_fi_upsample_mv_comp writes exact (0,0)
-    // ONLY when the full 3x3 quarter-res patch is static; changed zero-MV pixels carry (0.001h, 0).
-    // Always fetch the full-res native anchor (texA when t < 0.5, texB when t > 0.5).
-    if (mv0_h.x == 0.0h && mv0_h.y == 0.0h) {
-        half3 rgb = cut_use_b ? texB.sample(s, uv).rgb : texA.sample(s, uv).rgb;
+    const half2 mv_m0_h = mvMidTex.sample(s_near, uv, level(0.0f)).rg;
+    if (mv_m0_h.x == 0.0h && mv_m0_h.y == 0.0h) {
+        const half3 rgb = anchor_curr ? texCurr.sample(s_lin, uv).rgb : texPrev.sample(s_lin, uv).rgb;
         if (kWantSharp) {
             out_sharp_ref = rgb;
             out_sharp_uv = uv;
-            out_sharp_use_a = !cut_use_b;
         }
         return rgb;
     }
 
-    const float  step_a   = u.adaptive_params.x;
-    const float  step_b   = u.adaptive_params.y;
-    const float  cur_lead = u.adaptive_params.z;
-    const half   blend_w  = half(u.adaptive_params.w);
-    const float2 mv_inv   = u.smaa_params.xy;
+    const float2 v0 = float2(mv_m0_h);
+    const float2 v0_uv = clamp(v0 * mv_inv, float2(-0.18f), float2(0.18f));
+    const float2 uv_p0 = uv + t * v0_uv;
+    const float2 uv_c0 = uv - one_m_t * v0_uv;
+    const bool in_p0 = (uv_p0.x >= 0.0f && uv_p0.x <= 1.0f && uv_p0.y >= 0.0f && uv_p0.y <= 1.0f);
+    const bool in_c0 = (uv_c0.x >= 0.0f && uv_c0.x <= 1.0f && uv_c0.y >= 0.0f && uv_c0.y <= 1.0f);
+    const half3 p0 = texPrev.sample(s_lin, clamp(uv_p0, 0.0f, 1.0f)).rgb;
+    const half3 c0 = texCurr.sample(s_lin, clamp(uv_c0, 0.0f, 1.0f)).rgb;
+    const half err0 = fi_rgb_err(p0, c0);
 
-    const float2 mv0_f = float2(mv0_h);
-    const float2 mv0   = mv0_f * mv_inv;
-    const float2 d0a   = clamp(mv0 * step_a, float2(-0.10f), float2(0.10f));
-    const float2 d0b   = clamp(mv0 * step_b, float2(-0.10f), float2(0.10f));
-    const half3  a0    = texA.sample(s, uv + d0a).rgb;
-    const half3  b0    = texB.sample(s, uv - d0b).rgb;
-    const half   err0  = fi_rgb_err(a0, b0);
+    float2 bestV    = v0;
+    float2 bestVuv  = v0_uv;
+    half3  bestP    = p0;
+    half3  bestC    = c0;
+    half   bestErr  = err0;
+    bool   bestInP  = in_p0;
+    bool   bestInC  = in_c0;
+    float2 bestUvP  = uv_p0;
+    float2 bestUvC  = uv_c0;
+    float2 uv_mid_best = uv;
 
-    if (quad_all(err0 <= 0.032h)) {
-        if (kWantSharp) {
-            out_sharp_ref = b0;
-            out_sharp_uv = uv - d0b;
-        }
-        half3 outA = a0;
-        half3 outB = b0;
-        if (!cut_use_b && blend_w > 0.25h) {
-            outB = sample_fi_mid_cas(texB, s, uv - d0b, b0, 0.75h);
-        } else if (cut_use_b && (1.0h - blend_w) > 0.25h) {
-            outA = sample_fi_mid_cas(texA, s, uv + d0a, a0, 0.75h);
-        }
-        return mix(outA, outB, blend_w);
-    }
-
-    half3  bestA   = a0;
-    half3  bestB   = b0;
-    half   bestErr = err0;
-    float2 bestDA  = d0a;
-    float2 bestDB  = d0b;
-
-    const float mv0_len2 = dot(mv0_f, mv0_f);
-    if (mv0_len2 > 0.04f) {
-        const float2 uv_cur = uv - cur_lead * mv0;
-        const half2 mv1_lane = (ql == 0u)
-                                   ? mv_tex.sample(s, uv_cur, level(0.0f)).rg
-                                   : half2(0.0h);
-        const half2 mv1_h = quad_broadcast(mv1_lane, 0);
-        const float2 mv1_diff = float2(mv1_h - mv0_h);
-        if (err0 > 0.032h && dot(mv1_diff, mv1_diff) > 0.09f) {
-            const float2 mv1 = float2(mv1_h) * mv_inv;
-            const float2 d1a = clamp(mv1 * step_a, float2(-0.10f), float2(0.10f));
-            const float2 d1b = clamp(mv1 * step_b, float2(-0.10f), float2(0.10f));
-            const half3  a1  = texA.sample(s, uv + d1a).rgb;
-            const half3  b1  = texB.sample(s, uv - d1b).rgb;
-            const half   err1 = fi_rgb_err(a1, b1);
-            if (err1 < err0) {
-                bestA = a1;
-                bestB = b1;
-                bestErr = err1;
-                bestDA = d1a;
-                bestDB = d1b;
+    if (err0 > 0.030h && in_p0 && in_c0) {
+        if (abs(t_m_half) > 0.02f) {
+            const float2 uv_mid1 = clamp(uv + t_m_half * v0_uv, 0.0f, 1.0f);
+            const float2 v1 = float2(mvMidTex.sample(s_near, uv_mid1, level(0.0f)).rg);
+            if ((abs(v1.x - v0.x) + abs(v1.y - v0.y)) > 0.5f) {
+                const float2 v1_uv = clamp(v1 * mv_inv, float2(-0.18f), float2(0.18f));
+                const float2 uv_p1 = uv + t * v1_uv;
+                const float2 uv_c1 = uv - one_m_t * v1_uv;
+                const bool in_p1 = (uv_p1.x >= 0.0f && uv_p1.x <= 1.0f && uv_p1.y >= 0.0f && uv_p1.y <= 1.0f);
+                const bool in_c1 = (uv_c1.x >= 0.0f && uv_c1.x <= 1.0f && uv_c1.y >= 0.0f && uv_c1.y <= 1.0f);
+                const half3 p1 = texPrev.sample(s_lin, clamp(uv_p1, 0.0f, 1.0f)).rgb;
+                const half3 c1 = texCurr.sample(s_lin, clamp(uv_c1, 0.0f, 1.0f)).rgb;
+                const half err1 = fi_rgb_err(p1, c1);
+                if (err1 < bestErr) {
+                    bestV = v1; bestVuv = v1_uv;
+                    bestP = p1; bestC = c1; bestErr = err1;
+                    bestInP = in_p1; bestInC = in_c1;
+                    bestUvP = uv_p1; bestUvC = uv_c1;
+                    uv_mid_best = uv_mid1;
+                }
             }
         }
-    } else {
-        // Trailing-edge small-limb recovery (2 rings for 25 FPS PAL motion jumps):
-        // when mv0 ~= 0 in cur but err0 > 0.032h, probe cardinal neighbors at +/-3 (+/-12 px)
-        // and +/-7 (+/-28 px) quarter-res texels, adopting the strongest neighbor MV ONLY when
-        // cur-space forward-backward consistency proves the limb occupies (uv, t).
-        half2 cand_lane = half2(0.0h);
-        if (ql == 0u) {
-            const float2 step3 = 3.0f * mv_inv;
-            const float2 step7 = 7.0f * mv_inv;
-            const half2 n0 = mv_tex.sample(s, uv + float2( step3.x, 0.0f), level(0.0f)).rg;
-            const half2 n1 = mv_tex.sample(s, uv + float2(-step3.x, 0.0f), level(0.0f)).rg;
-            const half2 n2 = mv_tex.sample(s, uv + float2(0.0f,  step3.y), level(0.0f)).rg;
-            const half2 n3 = mv_tex.sample(s, uv + float2(0.0f, -step3.y), level(0.0f)).rg;
-            const half2 n4 = mv_tex.sample(s, uv + float2( step7.x, 0.0f), level(0.0f)).rg;
-            const half2 n5 = mv_tex.sample(s, uv + float2(-step7.x, 0.0f), level(0.0f)).rg;
-            const half2 n6 = mv_tex.sample(s, uv + float2(0.0f,  step7.y), level(0.0f)).rg;
-            const half2 n7 = mv_tex.sample(s, uv + float2(0.0f, -step7.y), level(0.0f)).rg;
-            half lmax = abs(n0.x) + abs(n0.y);
-            cand_lane = n0;
-            half l;
-            l = abs(n1.x) + abs(n1.y); if (l > lmax) { lmax = l; cand_lane = n1; }
-            l = abs(n2.x) + abs(n2.y); if (l > lmax) { lmax = l; cand_lane = n2; }
-            l = abs(n3.x) + abs(n3.y); if (l > lmax) { lmax = l; cand_lane = n3; }
-            l = abs(n4.x) + abs(n4.y); if (l > lmax) { lmax = l; cand_lane = n4; }
-            l = abs(n5.x) + abs(n5.y); if (l > lmax) { lmax = l; cand_lane = n5; }
-            l = abs(n6.x) + abs(n6.y); if (l > lmax) { lmax = l; cand_lane = n6; }
-            l = abs(n7.x) + abs(n7.y); if (l > lmax) { cand_lane = n7; }
+
+        const float2 gmv = meta[0].global_mv;
+        if (bestErr > 0.045h && (abs(gmv.x - bestV.x) + abs(gmv.y - bestV.y)) > 0.5f) {
+            const float2 gv_uv = clamp(gmv * mv_inv, float2(-0.18f), float2(0.18f));
+            const float2 uv_pg = uv + t * gv_uv;
+            const float2 uv_cg = uv - one_m_t * gv_uv;
+            const bool in_pg = (uv_pg.x >= 0.0f && uv_pg.x <= 1.0f && uv_pg.y >= 0.0f && uv_pg.y <= 1.0f);
+            const bool in_cg = (uv_cg.x >= 0.0f && uv_cg.x <= 1.0f && uv_cg.y >= 0.0f && uv_cg.y <= 1.0f);
+            if (in_pg && in_cg) {
+                const half3 pg = texPrev.sample(s_lin, uv_pg).rgb;
+                const half3 cg = texCurr.sample(s_lin, uv_cg).rgb;
+                const half errg = fi_rgb_err(pg, cg);
+                if (errg < bestErr * 0.85h) {
+                    bestV = gmv; bestVuv = gv_uv;
+                    bestP = pg; bestC = cg; bestErr = errg;
+                    bestInP = true; bestInC = true;
+                    bestUvP = uv_pg; bestUvC = uv_cg;
+                    uv_mid_best = clamp(uv + t_m_half * gv_uv, 0.0f, 1.0f);
+                }
+            }
         }
-        const half2 mv_cand_h = quad_broadcast(cand_lane, 0);
-        const float cand_l1 = float(abs(mv_cand_h.x) + abs(mv_cand_h.y));
-        if (cand_l1 > 1.0f) {
-            const float2 mv_cand = float2(mv_cand_h) * mv_inv;
-            const half2 at_cur_lane = (ql == 0u)
-                                          ? mv_tex.sample(s, uv - cur_lead * mv_cand, level(0.0f)).rg
-                                          : half2(0.0h);
-            const half2 mv_at_cur = quad_broadcast(at_cur_lane, 0);
-            const float diff_l1 = float(abs(mv_at_cur.x - mv_cand_h.x) + abs(mv_at_cur.y - mv_cand_h.y));
-            if (err0 > 0.032h && diff_l1 <= max(2.0f, 0.35f * cand_l1)) {
-                const float2 d2a = clamp(mv_cand * step_a, float2(-0.10f), float2(0.10f));
-                const float2 d2b = clamp(mv_cand * step_b, float2(-0.10f), float2(0.10f));
-                const half3  a2  = texA.sample(s, uv + d2a).rgb;
-                const half3  b2  = texB.sample(s, uv - d2b).rgb;
-                const half   err2 = fi_rgb_err(a2, b2);
-                if (err2 < bestErr * 0.85h) {
-                    bestA = a2;
-                    bestB = b2;
-                    bestErr = err2;
-                    bestDA = d2a;
-                    bestDB = d2b;
+
+        if (bestErr > 0.070h && abs(t_m_half) > 0.02f) {
+            const float2 step4 = 4.0f * mv_inv;
+            const float2 nb0 = float2(mvMidTex.sample(s_near, clamp(uv_mid_best + float2( step4.x, 0.0f), 0.0f, 1.0f), level(0.0f)).rg);
+            const float2 nb1 = float2(mvMidTex.sample(s_near, clamp(uv_mid_best + float2(-step4.x, 0.0f), 0.0f, 1.0f), level(0.0f)).rg);
+            const float2 nb2 = float2(mvMidTex.sample(s_near, clamp(uv_mid_best + float2(0.0f,  step4.y), 0.0f, 1.0f), level(0.0f)).rg);
+            const float2 nb3 = float2(mvMidTex.sample(s_near, clamp(uv_mid_best + float2(0.0f, -step4.y), 0.0f, 1.0f), level(0.0f)).rg);
+            float2 v_nb = nb0;
+            float max_d = abs(nb0.x - bestV.x) + abs(nb0.y - bestV.y);
+            float d;
+            d = abs(nb1.x - bestV.x) + abs(nb1.y - bestV.y); if (d > max_d) { max_d = d; v_nb = nb1; }
+            d = abs(nb2.x - bestV.x) + abs(nb2.y - bestV.y); if (d > max_d) { max_d = d; v_nb = nb2; }
+            d = abs(nb3.x - bestV.x) + abs(nb3.y - bestV.y); if (d > max_d) { max_d = d; v_nb = nb3; }
+            if (max_d > 1.0f) {
+                const float2 nb_uv = clamp(v_nb * mv_inv, float2(-0.18f), float2(0.18f));
+                const float2 uv_pn = uv + t * nb_uv;
+                const float2 uv_cn = uv - one_m_t * nb_uv;
+                if (uv_pn.x >= 0.0f && uv_pn.x <= 1.0f && uv_pn.y >= 0.0f && uv_pn.y <= 1.0f &&
+                    uv_cn.x >= 0.0f && uv_cn.x <= 1.0f && uv_cn.y >= 0.0f && uv_cn.y <= 1.0f) {
+                    const half3 pn = texPrev.sample(s_lin, uv_pn).rgb;
+                    const half3 cn = texCurr.sample(s_lin, uv_cn).rgb;
+                    const half errn = fi_rgb_err(pn, cn);
+                    if (errn < bestErr * 0.70h && errn < 0.045h) {
+                        bestV = v_nb; bestVuv = nb_uv;
+                        bestP = pn; bestC = cn; bestErr = errn;
+                        bestInP = true; bestInC = true;
+                        bestUvP = uv_pn; bestUvC = uv_cn;
+                        uv_mid_best = clamp(uv + t_m_half * nb_uv, 0.0f, 1.0f);
+                    }
                 }
             }
         }
     }
 
-    // Tighter symmetric bidirectional occlusion/disocclusion resolution:
-    // prefer the full-res native anchor on mismatch to eliminate double-exposure ghosting.
-    // conf.x = disocc_cur (revealed in cur), conf.y = occ_prev (visible in prev).
-    const half2 conf = conf_tex.sample(s, uv, level(0.0f)).rg;
-    const half  err_w = saturate((bestErr - 0.035h) * 11.0h);
-    const half  conf_gate = saturate((bestErr - 0.025h) * 16.0h);
-
-    if (!cut_use_b) {
-        if (conf.x > conf.y + 0.15h) {
-            const half wB = max(err_w, conf.x * conf_gate);
-            const half mid_w = (1.0h - wB) * blend_w + wB;
-            const half3 mid_rgb = (mid_w > 0.25h) ? sample_fi_mid_cas(texB, s, uv - bestDB, bestB, 0.75h) : bestB;
-            if (kWantSharp) {
-                out_sharp_ref = bestB;
-                out_sharp_uv = uv - bestDB;
-            }
-            return mix(mix(bestA, mid_rgb, blend_w), mid_rgb, wB);
-        }
-        const half wA = max(err_w, conf.y * conf_gate);
-        const half mid_w = (1.0h - wA) * blend_w;
-        const half3 mid_rgb = (mid_w > 0.25h) ? sample_fi_mid_cas(texB, s, uv - bestDB, bestB, 0.75h) : bestB;
-        if (kWantSharp) {
-            out_sharp_ref = bestA;
-            out_sharp_uv = uv + bestDA;
-            out_sharp_use_a = true;
-        }
-        return mix(mix(bestA, mid_rgb, blend_w), bestA, wA);
+    // Screen-border OOB: pick the sole in-bounds full-res anchor cleanly
+    if (!bestInP && bestInC) {
+        const float2 uvc = clamp(bestUvC, 0.0f, 1.0f);
+        if (kWantSharp) { out_sharp_ref = bestC; out_sharp_uv = uvc; out_sharp_use_prev = false; }
+        return sample_fi_sharp_anchor(texCurr, s_lin, uvc, bestC, work_inv);
+    }
+    if (!bestInC && bestInP) {
+        const float2 uvp = clamp(bestUvP, 0.0f, 1.0f);
+        if (kWantSharp) { out_sharp_ref = bestP; out_sharp_uv = uvp; out_sharp_use_prev = true; }
+        return sample_fi_sharp_anchor(texPrev, s_lin, uvp, bestP, work_inv);
     }
 
-    if (conf.y > conf.x + 0.20h && blend_w < 0.65h) {
-        const half wA = conf.y * conf_gate * (1.0h - blend_w);
-        const half mid_w = (1.0h - wA) * (1.0h - blend_w) + wA;
-        const half3 mid_rgb = (mid_w > 0.25h) ? sample_fi_mid_cas(texA, s, uv + bestDA, bestA, 0.75h) : bestA;
-        if (kWantSharp) {
-            out_sharp_ref = bestB;
-            out_sharp_uv = uv - bestDB;
+    // Clean match: blend symmetrically with sharpness bias away from blurry double-exposure
+    if (bestErr <= 0.065h) {
+        const half sharp_bias = saturate((bestErr - 0.012h) * 26.0h);
+        const half w_curr = mix(half(t), anchor_curr ? 1.0h : 0.0h, sharp_bias);
+        half3 outP = bestP;
+        half3 outC = bestC;
+        if (anchor_curr) {
+            const float2 uvc = clamp(bestUvC, 0.0f, 1.0f);
+            outC = sample_fi_sharp_anchor(texCurr, s_lin, uvc, bestC, work_inv);
+            if (kWantSharp) { out_sharp_ref = outC; out_sharp_uv = uvc; out_sharp_use_prev = false; }
+        } else {
+            const float2 uvp = clamp(bestUvP, 0.0f, 1.0f);
+            outP = sample_fi_sharp_anchor(texPrev, s_lin, uvp, bestP, work_inv);
+            if (kWantSharp) { out_sharp_ref = outP; out_sharp_uv = uvp; out_sharp_use_prev = true; }
         }
-        return mix(mix(mid_rgb, bestB, blend_w), mid_rgb, wA);
+        return mix(outP, outC, w_curr);
     }
-    const half wB = max(err_w, conf.x * conf_gate);
-    const half mid_w = (1.0h - wB) * (1.0h - blend_w);
-    const half3 mid_rgb = (mid_w > 0.25h) ? sample_fi_mid_cas(texA, s, uv + bestDA, bestA, 0.75h) : bestA;
-    if (kWantSharp) {
-        out_sharp_ref = bestB;
-        out_sharp_uv = uv - bestDB;
+
+    // Mismatch: resolve background disocclusions cleanly; on unmatchable non-rigid motion
+    // (swinging sign, fast wing flap), hold ONE consistent camera-compensated full-res anchor
+    // so zero double objects or shredded silhouettes ever appear.
+    const half2 conf = confMidTex.sample(s_near, uv_mid_best, level(0.0f)).rg;
+    const float2 gmv = meta[0].global_mv;
+    const bool is_bg_vec = (length(bestV - gmv) <= 3.5f);
+    if (is_bg_vec && conf.x > 0.5h && conf.y < 0.25h) {
+        const float2 uvc = clamp(bestUvC, 0.0f, 1.0f);
+        if (kWantSharp) { out_sharp_ref = bestC; out_sharp_uv = uvc; out_sharp_use_prev = false; }
+        return sample_fi_sharp_anchor(texCurr, s_lin, uvc, bestC, work_inv);
     }
-    return mix(mix(mid_rgb, bestB, blend_w), bestB, wB);
+    if (is_bg_vec && conf.y > 0.5h && conf.x < 0.25h) {
+        const float2 uvp = clamp(bestUvP, 0.0f, 1.0f);
+        if (kWantSharp) { out_sharp_ref = bestP; out_sharp_uv = uvp; out_sharp_use_prev = true; }
+        return sample_fi_sharp_anchor(texPrev, s_lin, uvp, bestP, work_inv);
+    }
+
+    const float2 gv_uv = clamp(gmv * mv_inv, float2(-0.18f), float2(0.18f));
+    const float2 uv_cam_p = uv + t * gv_uv;
+    const float2 uv_cam_c = uv - one_m_t * gv_uv;
+    const bool cam_in_p = (uv_cam_p.x >= 0.0f && uv_cam_p.x <= 1.0f && uv_cam_p.y >= 0.0f && uv_cam_p.y <= 1.0f);
+    const bool cam_in_c = (uv_cam_c.x >= 0.0f && uv_cam_c.x <= 1.0f && uv_cam_c.y >= 0.0f && uv_cam_c.y <= 1.0f);
+    const bool pick_curr = (anchor_curr && cam_in_c) || (!cam_in_p && cam_in_c);
+    if (pick_curr) {
+        const float2 uvc = clamp(uv_cam_c, 0.0f, 1.0f);
+        const half3 c = texCurr.sample(s_lin, uvc).rgb;
+        if (kWantSharp) { out_sharp_ref = c; out_sharp_uv = uvc; out_sharp_use_prev = false; }
+        return sample_fi_sharp_anchor(texCurr, s_lin, uvc, c, work_inv);
+    }
+    const float2 uvp = clamp(uv_cam_p, 0.0f, 1.0f);
+    const half3 p = texPrev.sample(s_lin, uvp).rgb;
+    if (kWantSharp) { out_sharp_ref = p; out_sharp_uv = uvp; out_sharp_use_prev = true; }
+    return sample_fi_sharp_anchor(texPrev, s_lin, uvp, p, work_inv);
 }
 
-// Ultra-lean neutral quarter-step optical-flow present (no unsharp/bloom/grading)
-fragment half4 psx_fi_present_quarter_fast_frag(
-    QuadOut in                  [[stage_in]],
-    texture2d<half> texA        [[texture(0)]],
-    texture2d<half> texB        [[texture(1)]],
-    texture2d<half> mv_tex      [[texture(2)]],
-    texture2d<half> conf_tex    [[texture(3)]],
-    constant PSXPostUniforms& u [[buffer(0)]],
-    constant uint* scene_cut    [[buffer(1)]],
-    uint ql                     [[thread_index_in_quadgroup]])
+// Ultra-lean neutral full-res t-space optical-flow present (no unsharp/bloom/grading)
+fragment half4 psx_fi_present_fullres_fast_frag(
+    QuadOut in                     [[stage_in]],
+    texture2d<half> texPrev        [[texture(0)]],
+    texture2d<half> texCurr        [[texture(1)]],
+    texture2d<half> mvMidTex       [[texture(2)]],
+    texture2d<half> confMidTex     [[texture(3)]],
+    constant PSXPostUniforms& u    [[buffer(0)]],
+    constant PSXFiFrameMeta* meta  [[buffer(1)]])
 {
-    const bool is_cut = (scene_cut[0] != 0u);
-    const bool cut_use_b = (u.smaa_params.z > 0.5f);
     half3 unused_ref;
     float2 unused_uv;
-    bool unused_use_a = false;
-    half3 rgb = eval_fi_quarter_rgb<false>(in.uv_unit, texA, texB, mv_tex, conf_tex, u,
-                                           is_cut, cut_use_b, ql, unused_ref, unused_uv, unused_use_a);
+    bool unused_use_prev = false;
+    half3 rgb = eval_fi_fullres_rgb<false>(in.uv_unit, texPrev, texCurr, mvMidTex, confMidTex,
+                                           u, meta, unused_ref, unused_uv, unused_use_prev);
     return half4(saturate(rgb), 1.0h);
 }
 
-// Present synthesized midpoint frame (static zones & scene cuts read full-res native_tex;
-// moving pixels apply anti-ringing CAS to the half-res MetalFX mid_tex)
-fragment half4 psx_fi_present_cut_frag(
-    QuadOut in                  [[stage_in]],
-    texture2d<half> mid_tex     [[texture(0)]],
-    texture2d<half> native_tex  [[texture(1)]],
-    texture2d<half> bloom_tex   [[texture(2)]],
-    texture2d<half> mv_tex      [[texture(3)]],
-    constant PSXPostUniforms& u [[buffer(0)]],
-    constant uint* scene_cut    [[buffer(1)]],
-    uint ql                     [[thread_index_in_quadgroup]])
+// Full-res t-space optical-flow present with optional unsharp, bloom & color grading
+fragment half4 psx_fi_present_fullres_frag(
+    QuadOut in                     [[stage_in]],
+    texture2d<half> texPrev        [[texture(0)]],
+    texture2d<half> texCurr        [[texture(1)]],
+    texture2d<half> mvMidTex       [[texture(2)]],
+    texture2d<half> confMidTex     [[texture(3)]],
+    texture2d<half> bloom_tex      [[texture(4)]],
+    constant PSXPostUniforms& u    [[buffer(0)]],
+    constant PSXFiFrameMeta* meta  [[buffer(1)]])
 {
     constexpr sampler s(coord::normalized, filter::linear, address::clamp_to_edge);
     const float2 uv = in.uv_unit;
-    const bool is_cut = (scene_cut[0] != 0u);
-    const half2 mv0_lane = (ql == 0u) ? mv_tex.sample(s, uv, level(0.0f)).rg : half2(0.0h);
-    const half2 mv0_h = quad_broadcast(mv0_lane, 0);
-    const bool use_native = is_cut || (mv0_h.x == 0.0h && mv0_h.y == 0.0h);
-    half3 rgb = use_native
-                    ? native_tex.sample(s, uv).rgb
-                    : sample_fi_mid_cas(mid_tex, s, uv, mid_tex.sample(s, uv).rgb, 0.75h);
-    // Match psx_present_grade_frag unsharp mask when post_filter == NONE so mid & native
-    // frames never alternate sharpness at 120 Hz.
-    half sharp = half(u.grade_b.w);
-    if (sharp > 0.01h && u.flags.x == 0u) {
-        float2 step = use_native
-                          ? float2(1.0f / max(float(native_tex.get_width()), 1.0f),
-                                   1.0f / max(float(native_tex.get_height()), 1.0f))
-                          : float2(1.0f / max(float(mid_tex.get_width()), 1.0f),
-                                   1.0f / max(float(mid_tex.get_height()), 1.0f));
-        half3 blur = use_native
-                         ? 0.25h * (native_tex.sample(s, uv + float2(-step.x, 0.0f)).rgb +
-                                    native_tex.sample(s, uv + float2( step.x, 0.0f)).rgb +
-                                    native_tex.sample(s, uv + float2(0.0f, -step.y)).rgb +
-                                    native_tex.sample(s, uv + float2(0.0f,  step.y)).rgb)
-                         : 0.25h * (mid_tex.sample(s, uv + float2(-step.x, 0.0f)).rgb +
-                                    mid_tex.sample(s, uv + float2( step.x, 0.0f)).rgb +
-                                    mid_tex.sample(s, uv + float2(0.0f, -step.y)).rgb +
-                                    mid_tex.sample(s, uv + float2(0.0f,  step.y)).rgb);
-        rgb = max(rgb + (rgb - blur) * (sharp * 0.85h), half3(0.0h));
-    }
-    half bloom_int = half(u.grade_d.x);
-    if (bloom_int > 0.001h) {
-        rgb += bloom_tex.sample(s, uv).rgb * bloom_int;
-    }
-    rgb = apply_psx_color_grade(rgb, uv, u);
-    return half4(saturate(rgb), 1.0h);
-}
-
-// Continuous-phase optical-flow synthesis (any phase t in (0, 0.5) between prev & mid,
-// or t in (0.5, 1.0) between mid & cur) for stutter-free 120 Hz ProMotion on 25/30/50/60 FPS games.
-// u.adaptive_params = { step_a, step_b, cur_lead, blend_w }
-// u.smaa_params     = { 1/mv_w, 1/mv_h, cut_use_b, 0 }
-fragment half4 psx_fi_present_quarter_frag(
-    QuadOut in                  [[stage_in]],
-    texture2d<half> texA        [[texture(0)]],
-    texture2d<half> texB        [[texture(1)]],
-    texture2d<half> mv_tex      [[texture(2)]],
-    texture2d<half> conf_tex    [[texture(3)]],
-    texture2d<half> bloom_tex   [[texture(4)]],
-    constant PSXPostUniforms& u [[buffer(0)]],
-    constant uint* scene_cut    [[buffer(1)]],
-    uint ql                     [[thread_index_in_quadgroup]])
-{
-    constexpr sampler s(coord::normalized, filter::linear, address::clamp_to_edge);
-    const float2 uv = in.uv_unit;
-    const bool is_cut = (scene_cut[0] != 0u);
-    const bool cut_use_b = (u.smaa_params.z > 0.5f);
     half3 sharp_ref = half3(0.0h);
     float2 sharp_uv = uv;
-    bool sharp_use_a = false;
-    half3 rgb = eval_fi_quarter_rgb<true>(uv, texA, texB, mv_tex, conf_tex, u,
-                                          is_cut, cut_use_b, ql, sharp_ref, sharp_uv, sharp_use_a);
+    bool sharp_use_prev = false;
+    half3 rgb = eval_fi_fullres_rgb<true>(uv, texPrev, texCurr, mvMidTex, confMidTex,
+                                          u, meta, sharp_ref, sharp_uv, sharp_use_prev);
 
     half sharp = half(u.grade_b.w);
     if (sharp > 0.01h && u.flags.x == 0u) {
-        const bool sample_a = sharp_use_a;
-        const float2 step = sample_a
-                                ? float2(1.0f / max(float(texA.get_width()), 1.0f),
-                                         1.0f / max(float(texA.get_height()), 1.0f))
-                                : float2(1.0f / max(float(texB.get_width()), 1.0f),
-                                         1.0f / max(float(texB.get_height()), 1.0f));
-        const half3 blur = sample_a
-                               ? 0.25h * (texA.sample(s, sharp_uv + float2(-step.x, 0.0f)).rgb +
-                                          texA.sample(s, sharp_uv + float2( step.x, 0.0f)).rgb +
-                                          texA.sample(s, sharp_uv + float2(0.0f, -step.y)).rgb +
-                                          texA.sample(s, sharp_uv + float2(0.0f,  step.y)).rgb)
-                               : 0.25h * (texB.sample(s, sharp_uv + float2(-step.x, 0.0f)).rgb +
-                                          texB.sample(s, sharp_uv + float2( step.x, 0.0f)).rgb +
-                                          texB.sample(s, sharp_uv + float2(0.0f, -step.y)).rgb +
-                                          texB.sample(s, sharp_uv + float2(0.0f,  step.y)).rgb);
+        const float2 step = u.smaa_params.zw;
+        const half3 blur = sharp_use_prev
+                               ? 0.25h * (texPrev.sample(s, sharp_uv + float2(-step.x, 0.0f)).rgb +
+                                          texPrev.sample(s, sharp_uv + float2( step.x, 0.0f)).rgb +
+                                          texPrev.sample(s, sharp_uv + float2(0.0f, -step.y)).rgb +
+                                          texPrev.sample(s, sharp_uv + float2(0.0f,  step.y)).rgb)
+                               : 0.25h * (texCurr.sample(s, sharp_uv + float2(-step.x, 0.0f)).rgb +
+                                          texCurr.sample(s, sharp_uv + float2( step.x, 0.0f)).rgb +
+                                          texCurr.sample(s, sharp_uv + float2(0.0f, -step.y)).rgb +
+                                          texCurr.sample(s, sharp_uv + float2(0.0f,  step.y)).rgb);
         rgb = max(rgb + (sharp_ref - blur) * (sharp * 0.85h), half3(0.0h));
     }
     half bloom_int = half(u.grade_d.x);
@@ -1644,12 +1589,11 @@ fragment half4 psx_fi_present_quarter_frag(
     return half4(saturate(rgb), 1.0h);
 }
 
-// Single-pass 1/2 color + 1/4 & 1/16 YCoCg chroma-luma feature pyramid using hardware bilinear 2x2 taps
+// Single-pass 1/4 & 1/16 YCoCg chroma-luma feature pyramid using hardware bilinear 2x2 taps
 kernel void psx_fi_luma_pyramid_comp(
-    texture2d<half, access::sample> src      [[texture(0)]],
-    texture2d<half, access::write>  dst4     [[texture(1)]],
-    texture2d<half, access::write>  dst16    [[texture(2)]],
-    texture2d<half, access::write>  dst_half [[texture(3)]],
+    texture2d<half, access::sample> src   [[texture(0)]],
+    texture2d<half, access::write>  dst4  [[texture(1)]],
+    texture2d<half, access::write>  dst16 [[texture(2)]],
     uint2 gid [[thread_position_in_grid]],
     uint2 tid [[thread_position_in_threadgroup]])
 {
@@ -1665,16 +1609,6 @@ kernel void psx_fi_luma_pyramid_comp(
     half4 s10 = src.sample(lin, base + float2(3.0f, 1.0f) * cell);
     half4 s01 = src.sample(lin, base + float2(1.0f, 3.0f) * cell);
     half4 s11 = src.sample(lin, base + float2(3.0f, 3.0f) * cell);
-
-    uint hw = dst_half.get_width();
-    uint hh = dst_half.get_height();
-    uint2 hbase = gid * 2u;
-    if (hbase.x < hw && hbase.y < hh) {
-        dst_half.write(half4(s00.rgb, 1.0h), hbase);
-        if (hbase.x + 1u < hw) dst_half.write(half4(s10.rgb, 1.0h), hbase + uint2(1u, 0u));
-        if (hbase.y + 1u < hh) dst_half.write(half4(s01.rgb, 1.0h), hbase + uint2(0u, 1u));
-        if (hbase.x + 1u < hw && hbase.y + 1u < hh) dst_half.write(half4(s11.rgb, 1.0h), hbase + uint2(1u, 1u));
-    }
 
     half3 avg_rgb = 0.25h * (s00.rgb + s10.rgb + s01.rgb + s11.rgb);
     half4 ycc = fi_rgb_to_ycocg(avg_rgb);
@@ -1696,63 +1630,14 @@ kernel void psx_fi_luma_pyramid_comp(
     }
 }
 
-struct PSXFiDepthParams {
-    float4 src_uv_rect;      // (u0, v0, uw, vh) inside src_depth
-    float4 active_sub_rect;  // (ax0, ay0, aw, ah) inside display viewport [0,1]^2
-    float2 dst_inv_size;     // (1/mv_w, 1/mv_h)
-    float2 pad;
-};
-
-// Conservative 2x2 min-depth downsample from PGXP Depth32Float surface into MetalFX R32Float
-// depth input (0.0001 = nearest HUD/foreground, 1.0 = cleared background/letterbox).
-kernel void psx_fi_depth_downsample_comp(
-    depth2d<float, access::read>    src_depth [[texture(0)]],
-    texture2d<float, access::write> dst_depth [[texture(1)]],
-    constant PSXFiDepthParams& p              [[buffer(0)]],
-    uint2 gid [[thread_position_in_grid]])
-{
-    const uint dw = dst_depth.get_width();
-    const uint dh = dst_depth.get_height();
-    if (gid.x >= dw || gid.y >= dh) return;
-
-    const float2 uv = (float2(gid) + 0.5f) * p.dst_inv_size;
-    const float2 a0 = p.active_sub_rect.xy;
-    const float2 as = p.active_sub_rect.zw;
-    if (uv.x < a0.x || uv.x > a0.x + as.x || uv.y < a0.y || uv.y > a0.y + as.y) {
-        dst_depth.write(float4(1.0f, 0.0f, 0.0f, 1.0f), gid);
-        return;
-    }
-
-    const float2 src_sz = float2(float(src_depth.get_width()), float(src_depth.get_height()));
-    const int2 max_valid = int2(max(int(src_depth.get_width()) - 1, 0),
-                                max(int(src_depth.get_height()) - 1, 0));
-    const float2 min_px = p.src_uv_rect.xy * src_sz;
-    const float2 max_px = max(min_px, (p.src_uv_rect.xy + p.src_uv_rect.zw) * src_sz - 1.0f);
-    const int2 imin = clamp(int2(floor(min_px)), int2(0), max_valid);
-    const int2 imax = max(imin, clamp(int2(floor(max_px)), int2(0), max_valid));
-
-    const float2 rel = (uv - a0) / max(as, float2(1e-5f));
-    const float2 c_px = (p.src_uv_rect.xy + rel * p.src_uv_rect.zw) * src_sz - 0.5f;
-    const float2 step = 0.25f * p.src_uv_rect.zw * src_sz * p.dst_inv_size / max(as, float2(1e-5f));
-
-    const uint2 p00 = uint2(clamp(int2(round(c_px + float2(-step.x, -step.y))), imin, imax));
-    const uint2 p10 = uint2(clamp(int2(round(c_px + float2( step.x, -step.y))), imin, imax));
-    const uint2 p01 = uint2(clamp(int2(round(c_px + float2(-step.x,  step.y))), imin, imax));
-    const uint2 p11 = uint2(clamp(int2(round(c_px + float2( step.x,  step.y))), imin, imax));
-    const float d = clamp(min(min(src_depth.read(p00), src_depth.read(p10)),
-                              min(src_depth.read(p01), src_depth.read(p11))), 0.0001f, 1.0f);
-    dst_depth.write(float4(d, 0.0f, 0.0f, 1.0f), gid);
-}
-
-// Coarse 8x8 YCoCg block matcher at 1/16 res: 2-stage coarse grid (121 pos, 32-px checkerboard SAD) +
-// exact 5x3 1-px refinement (15 pos, full 64-px SAD) across [-14, +14] x [-10, +10].
-constant uchar kFiCoarseX[11] = { 0u, 3u, 6u, 9u, 12u, 14u, 16u, 19u, 22u, 25u, 28u };
-
+// Coarse 8x8 YCoCg block matcher at 1/16 res spanning [-24,+24] x [-12,+12]
+// ([-96,+96] x [-48,+48] mv4 px = +/-384 full-res px/frame).
+// Writes float4(dx, dy, best_sad, blk_var).
 kernel void psx_fi_block_match_coarse_comp(
     texture2d<half, access::read> cur  [[texture(0)]],
     texture2d<half, access::read> prev [[texture(1)]],
     constant PSXFiMatchParams& p       [[buffer(0)]],
-    device float2* out_mv              [[buffer(1)]],
+    device float4* out_mv              [[buffer(1)]],
     uint2 b        [[threadgroup_position_in_grid]],
     uint2 t        [[thread_position_in_threadgroup]],
     uint li        [[thread_index_in_threadgroup]],
@@ -1764,95 +1649,124 @@ kernel void psx_fi_block_match_coarse_comp(
     if (b.x >= p.block_grid.x || b.y >= p.block_grid.y) return;
 
     threadgroup half4 blk[64];
-    threadgroup half4 win[36 * 28];
+    threadgroup half4 win[56 * 32];
     threadgroup uint  sg_best[8];
     threadgroup float sg_zsad[8];
+    threadgroup float3 sg_mean[8];
+    threadgroup float sg_var[8];
 
-    int W = int(p.cur_size.x);
-    int H = int(p.cur_size.y);
-    int2 orig = int2(b) * 8;
+    const int W = int(p.cur_size.x);
+    const int H = int(p.cur_size.y);
+    const int2 orig = int2(b) * 8;
 
+    half4 cval = half4(0.0h);
     float zdiff = 0.0f;
+    float3 csum = float3(0.0f);
     if (li < 64u) {
         int2 cpos = clamp(orig + int2(int(li & 7u), int(li >> 3u)), int2(0), int2(W - 1, H - 1));
-        half4 cval = cur.read(uint2(cpos));
+        cval = cur.read(uint2(cpos));
         blk[li] = cval;
+        csum = float3(cval.xyz);
         zdiff = float(fi_ycocg_dist(cval, prev.read(uint2(cpos))));
     }
-    float z_sg = simd_sum(zdiff);
-    if (sl == 0u) sg_zsad[sg] = z_sg;
+    const float z_sg = simd_sum(zdiff);
+    const float3 m_sg = simd_sum(csum);
+    if (sl == 0u) {
+        sg_zsad[sg] = z_sg;
+        sg_mean[sg] = m_sg;
+    }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    // Exact uniform zero-motion early-out: zsad <= 0.10f skips 1008 prev reads & all SAD ops.
     float zsad = 0.0f;
+    float3 mean = float3(0.0f);
     for (uint i = 0u; i < sg_count; ++i) {
         zsad += sg_zsad[i];
+        mean += sg_mean[i];
     }
-    if (zsad <= 0.10f) {
+    mean *= (1.0f / 64.0f);
+
+    float vdiff = 0.0f;
+    if (li < 64u) {
+        float3 d = abs(float3(cval.xyz) - mean);
+        vdiff = d.x + 0.5f * (d.y + d.z);
+    }
+    const float v_sg = simd_sum(vdiff);
+    if (sl == 0u) sg_var[sg] = v_sg;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    float blk_var = 0.0f;
+    for (uint i = 0u; i < sg_count; ++i) {
+        blk_var += sg_var[i];
+    }
+    blk_var *= (1.0f / 64.0f);
+
+    // Zero-motion early-out ONLY on textured static blocks; flat blocks flow through
+    // coarse_smooth so pans never punch (0,0) holes into smooth grass, walls, or signs.
+    if (zsad <= 0.02f && blk_var >= 0.025f) {
         if (li == 0u) {
-            out_mv[b.y * p.block_grid.x + b.x] = float2(0.0f);
+            out_mv[b.y * p.block_grid.x + b.x] = float4(0.0f, 0.0f, zsad, blk_var);
         }
         return;
     }
 
-    for (uint k = li; k < 1008u; k += 128u) {
-        int wy = int(k / 36u);
-        int wx = int(k - uint(wy) * 36u);
-        int2 qpos = clamp(orig + int2(wx - 14, wy - 10), int2(0), int2(W - 1, H - 1));
+    for (uint k = li; k < 1792u; k += 128u) {
+        int wy = int(k / 56u);
+        int wx = int(k - uint(wy) * 56u);
+        int2 qpos = clamp(orig + int2(wx - 24, wy - 12), int2(0), int2(W - 1, H - 1));
         win[k] = prev.read(uint2(qpos));
     }
-
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    // Stage 1: 11x11 grid spanning [-14, +14] x [-10, +10] using 32-px checkerboard YCoCg SAD
+    // Stage 1: Exact step-2 25x13 grid (325 positions) covering [-24,+24] x [-12,+12]
+    // Bit-packing: ox in [0..48] (6 bits, 0x3F), oy in [0..24] (5 bits, 0x1F << 6) -> mask ~0x7FFu.
     uint key1 = 0xFFFFFFFFu;
-    if (li < 121u) {
-        uint gy = li / 11u;
-        uint gx = li - gy * 11u;
-        uint ox = uint(kFiCoarseX[gx]);
+    for (uint idx = li; idx < 325u; idx += 128u) {
+        uint gy = idx / 25u;
+        uint gx = idx - gy * 25u;
+        uint ox = gx * 2u;
         uint oy = gy * 2u;
         half acc = 0.0h;
-        int base = int(oy) * 36 + int(ox);
+        int base = int(oy) * 56 + int(ox);
         for (int y = 0; y < 8; y += 2) {
             int bi0 = y * 8;
-            int wi0 = base + y * 36;
+            int wi0 = base + y * 56;
             acc += fi_ycocg_dist(blk[bi0],     win[wi0])
                  + fi_ycocg_dist(blk[bi0 + 2], win[wi0 + 2])
                  + fi_ycocg_dist(blk[bi0 + 4], win[wi0 + 4])
                  + fi_ycocg_dist(blk[bi0 + 6], win[wi0 + 6]);
             int bi1 = bi0 + 8;
-            int wi1 = wi0 + 36;
+            int wi1 = wi0 + 56;
             acc += fi_ycocg_dist(blk[bi1 + 1], win[wi1 + 1])
                  + fi_ycocg_dist(blk[bi1 + 3], win[wi1 + 3])
                  + fi_ycocg_dist(blk[bi1 + 5], win[wi1 + 5])
                  + fi_ycocg_dist(blk[bi1 + 7], win[wi1 + 7]);
         }
-        float sad1 = float(acc) + 0.003f * float(abs(int(ox) - 14) + abs(int(oy) - 10));
-        key1 = (as_type<uint>(sad1) & ~0x3FFu) | (oy << 5u) | ox;
+        float sad1 = float(acc) + 0.0005f * float(abs(int(ox) - 24) + abs(int(oy) - 12));
+        uint k1 = (as_type<uint>(sad1) & ~0x7FFu) | (oy << 6u) | ox;
+        key1 = min(key1, k1);
     }
     key1 = simd_min(key1);
     if (sl == 0u) sg_best[sg] = key1;
-
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    // Stage 2: Exact 5x3 1-px local refinement around Stage-1 winner with full 64-px YCoCg SAD
+    // Stage 2: Exact 3x3 1-px local refinement around Stage-1 winner with full 64-px YCoCg SAD
     uint key2 = 0xFFFFFFFFu;
-    if (li < 15u) {
+    if (li < 9u) {
         uint best1 = 0xFFFFFFFFu;
         for (uint i = 0u; i < sg_count; ++i) {
             best1 = min(best1, sg_best[i]);
         }
-        int best1_x = int(best1 & 31u);
-        int best1_y = int((best1 >> 5u) & 31u);
-        int ry = int(li / 5u) - 1;
-        int rx = int(li % 5u) - 2;
-        uint cx = uint(clamp(best1_x + rx, 0, 28));
-        uint cy = uint(clamp(best1_y + ry, 0, 20));
+        int best1_x = int(best1 & 0x3Fu);
+        int best1_y = int((best1 >> 6u) & 0x1Fu);
+        int ry = int(li / 3u) - 1;
+        int rx = int(li % 3u) - 1;
+        uint cx = uint(clamp(best1_x + rx, 0, 48));
+        uint cy = uint(clamp(best1_y + ry, 0, 24));
         half acc = 0.0h;
-        int base = int(cy) * 36 + int(cx);
+        int base = int(cy) * 56 + int(cx);
         for (int y = 0; y < 8; ++y) {
             int bi = y * 8;
-            int wi = base + y * 36;
+            int wi = base + y * 56;
             acc += fi_ycocg_dist(blk[bi],     win[wi])
                  + fi_ycocg_dist(blk[bi + 1], win[wi + 1])
                  + fi_ycocg_dist(blk[bi + 2], win[wi + 2])
@@ -1862,32 +1776,176 @@ kernel void psx_fi_block_match_coarse_comp(
                  + fi_ycocg_dist(blk[bi + 6], win[wi + 6])
                  + fi_ycocg_dist(blk[bi + 7], win[wi + 7]);
         }
-        float sad2 = float(acc) + 0.003f * float(abs(int(cx) - 14) + abs(int(cy) - 10));
-        key2 = (as_type<uint>(sad2) & ~0x3FFu) | (cy << 5u) | cx;
+        float sad2 = float(acc) + 0.0005f * float(abs(int(cx) - 24) + abs(int(cy) - 12));
+        key2 = (as_type<uint>(sad2) & ~0x7FFu) | (cy << 6u) | cx;
     }
     key2 = simd_min(key2);
     if (sl == 0u) sg_best[sg] = key2;
-
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     if (sg == 0u) {
         uint k2 = simd_min(sl < sg_count ? sg_best[sl] : 0xFFFFFFFFu);
         if (sl == 0u) {
-            int dx = int(k2 & 31u) - 14;
-            int dy = int((k2 >> 5u) & 31u) - 10;
-            float best = as_type<float>(k2 & ~0x3FFu);
+            int dx = int(k2 & 0x3Fu) - 24;
+            int dy = int((k2 >> 6u) & 0x1Fu) - 12;
+            float best = as_type<float>(k2 & ~0x7FFu);
             int2 vec = int2(dx, dy);
-            if (zsad <= best * 1.04f + 0.10f) {
+            if (zsad <= best * 1.01f + 0.04f) {
                 vec = int2(0);
+                best = zsad;
             }
-            out_mv[b.y * p.block_grid.x + b.x] = float2(vec);
+            out_mv[b.y * p.block_grid.x + b.x] = float4(float(vec.x), float(vec.y), best, blk_var);
         }
     }
 }
 
-// Fine 8x8 YCoCg block matcher at 1/4 res: multi-candidate coarse predictor + 2-stage search
-// across [-4, +3] around coarse prediction. Supports both forward (cur->prev) and backward
-// (prev->cur via flags bit 0) flow plus calibrated scene-cut detection.
+// Single-threadgroup RANSAC-style dominant global pan estimator + 3x3 confidence-aware
+// coarse VMF (fills flat/poorly-matched blocks from confident neighbors or global pan vector).
+kernel void psx_fi_coarse_smooth_comp(
+    constant PSXFiMatchParams& p   [[buffer(0)]],
+    device const float4* raw_mv    [[buffer(1)]],
+    device float2* smooth_mv       [[buffer(2)]],
+    device float2* global_mv_out   [[buffer(3)]],
+    uint li       [[thread_index_in_threadgroup]],
+    uint sl       [[thread_index_in_simdgroup]],
+    uint sg       [[simdgroup_index_in_threadgroup]],
+    uint sg_count [[simdgroups_per_threadgroup]])
+{
+    threadgroup float4 sh[512];
+    threadgroup uint   sg_tex[8];
+    threadgroup uint   sg_mov[8];
+    threadgroup uint   sg_win[8];
+    threadgroup uint   th_cnt[256];
+    threadgroup float2 th_sum[256];
+    threadgroup uint   tg_n_tex;
+    threadgroup uint   tg_n_mov;
+    threadgroup float2 tg_global_c;
+
+    const uint bx = p.block_grid.x;
+    const uint by = p.block_grid.y;
+    const uint total = bx * by;
+    const uint N = min(total, 512u);
+
+    uint c_tex = 0u;
+    uint c_mov = 0u;
+    for (uint i = li; i < N; i += 256u) {
+        float4 entry = raw_mv[i];
+        sh[i] = entry;
+        bool valid = (entry.w >= 0.018f && entry.z < 14.0f);
+        if (valid) {
+            c_tex++;
+            if ((abs(entry.x) + abs(entry.y)) >= 1.0f) {
+                c_mov++;
+            }
+        }
+    }
+    const uint stex = simd_sum(c_tex);
+    const uint smov = simd_sum(c_mov);
+    if (sl == 0u) {
+        sg_tex[sg] = stex;
+        sg_mov[sg] = smov;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (li == 0u) {
+        uint nt = 0u, nm = 0u;
+        for (uint i = 0u; i < sg_count; ++i) {
+            nt += sg_tex[i];
+            nm += sg_mov[i];
+        }
+        tg_n_tex = nt;
+        tg_n_mov = nm;
+        tg_global_c = float2(0.0f);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // Step A: RANSAC-style mode for dominant camera motion (in coarse 1/16 units)
+    if (tg_n_tex > 0u && tg_n_mov * 4u >= tg_n_tex) {
+        uint best_cnt = 0u;
+        float2 best_sum = float2(0.0f);
+        for (uint i = li; i < N; i += 256u) {
+            float4 e = sh[i];
+            if (e.w < 0.018f || e.z >= 14.0f || (abs(e.x) + abs(e.y)) < 1.0f) continue;
+            uint cnt = 0u;
+            float2 svec = float2(0.0f);
+            for (uint j = 0u; j < N; ++j) {
+                float4 o = sh[j];
+                if (o.w < 0.018f || o.z >= 14.0f || (abs(o.x) + abs(o.y)) < 1.0f) continue;
+                if ((abs(o.x - e.x) + abs(o.y - e.y)) <= 2.0f) {
+                    cnt++;
+                    svec += o.xy;
+                }
+            }
+            if (cnt > best_cnt) {
+                best_cnt = cnt;
+                best_sum = svec;
+            }
+        }
+        th_cnt[li] = best_cnt;
+        th_sum[li] = best_sum;
+        const uint k = (best_cnt << 8u) | li;
+        const uint km = simd_max(k);
+        if (sl == 0u) sg_win[sg] = km;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        if (li == 0u) {
+            uint wk = 0u;
+            for (uint i = 0u; i < sg_count; ++i) {
+                wk = max(wk, sg_win[i]);
+            }
+            uint wi = wk & 0xFFu;
+            uint wc = th_cnt[wi];
+            tg_global_c = (wc * 4u >= tg_n_tex) ? (th_sum[wi] / float(wc)) : float2(0.0f);
+            global_mv_out[0] = tg_global_c * 4.0f; // mv4 units
+        }
+    } else if (li == 0u) {
+        global_mv_out[0] = float2(0.0f);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // Step B: 3x3 confidence-aware coarse VMF
+    const float2 g_c = tg_global_c;
+    for (uint i = li; i < total; i += 256u) {
+        if (i >= 512u) {
+            smooth_mv[i] = raw_mv[i].xy;
+            continue;
+        }
+        const int cy = int(i / bx);
+        const int cx = int(i - uint(cy) * bx);
+        const float4 center = sh[i];
+        const bool c_valid = (center.w >= 0.018f && center.z < 14.0f);
+
+        float2 nb[9];
+        uint nb_cnt = 0u;
+        uint agree_cnt = 0u;
+        const float tol_c = max(2.0f, 0.25f * (abs(center.x) + abs(center.y)));
+        for (int dy = -1; dy <= 1; ++dy) {
+            int ny = cy + dy;
+            if (ny < 0 || ny >= int(by)) continue;
+            for (int dx = -1; dx <= 1; ++dx) {
+                int nx = cx + dx;
+                if (nx < 0 || nx >= int(bx)) continue;
+                uint ni = uint(ny) * bx + uint(nx);
+                if (ni >= N) continue;
+                float4 e = sh[ni];
+                if (e.w >= 0.018f && e.z < 14.0f) {
+                    nb[nb_cnt++] = e.xy;
+                    if (c_valid && ni != i && (abs(e.x - center.x) + abs(e.y - center.y)) <= tol_c) {
+                        agree_cnt++;
+                    }
+                }
+            }
+        }
+        if (c_valid && agree_cnt >= 2u) {
+            smooth_mv[i] = center.xy;
+        } else {
+            smooth_mv[i] = fi_vec_median(nb, nb_cnt, g_c);
+        }
+    }
+}
+
+// Fine 8x8 YCoCg block matcher at 1/4 res: global pan prior + multi-candidate coarse predictor +
+// 2-stage search across [-4,+3]. Supports forward (cur->prev) and backward (prev->cur) flow.
 kernel void psx_fi_block_match_fine_comp(
     texture2d<half, access::read> cur  [[texture(0)]],
     texture2d<half, access::read> prev [[texture(1)]],
@@ -1895,6 +1953,7 @@ kernel void psx_fi_block_match_fine_comp(
     device const float2* pred          [[buffer(1)]],
     device float2* out_mv              [[buffer(2)]],
     device atomic_uint* cut_blocks     [[buffer(3)]],
+    device const float2* global_mv_buf [[buffer(4)]],
     uint2 b        [[threadgroup_position_in_grid]],
     uint2 t        [[thread_position_in_threadgroup]],
     uint li        [[thread_index_in_threadgroup]],
@@ -1909,24 +1968,87 @@ kernel void psx_fi_block_match_fine_comp(
     threadgroup half4 win[16 * 16];
     threadgroup uint  sg_best[4];
     threadgroup float sg_zsad[4];
-    threadgroup float sg_cand[4][4];
+    threadgroup float3 sg_mean[4];
+    threadgroup float sg_var[4];
+    threadgroup float sg_cand[6][4];
 
-    int W = int(p.cur_size.x);
-    int H = int(p.cur_size.y);
-    int2 orig = int2(b) * 8;
+    const int W = int(p.cur_size.x);
+    const int H = int(p.cur_size.y);
+    const int2 orig = int2(b) * 8;
 
-    int2 cpos = clamp(orig + int2(int(li & 7u), int(li >> 3u)), int2(0), int2(W - 1, H - 1));
-    half4 cval = cur.read(uint2(cpos));
+    const int2 cpos = clamp(orig + int2(int(li & 7u), int(li >> 3u)), int2(0), int2(W - 1, H - 1));
+    const half4 cval = cur.read(uint2(cpos));
     blk[li] = cval;
-    float z_sg = simd_sum(float(fi_ycocg_dist(cval, prev.read(uint2(cpos)))));
-    if (sl == 0u) sg_zsad[sg] = z_sg;
+    const float z_sg = simd_sum(float(fi_ycocg_dist(cval, prev.read(uint2(cpos)))));
+    const float3 m_sg = simd_sum(float3(cval.xyz));
+    if (sl == 0u) {
+        sg_zsad[sg] = z_sg;
+        sg_mean[sg] = m_sg;
+    }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     float zsad = 0.0f;
+    float3 mean = float3(0.0f);
     for (uint i = 0u; i < sg_count; ++i) {
         zsad += sg_zsad[i];
+        mean += sg_mean[i];
     }
-    if (zsad <= 0.10f) {
+    mean *= (1.0f / 64.0f);
+
+    float3 vd = abs(float3(cval.xyz) - mean);
+    const float v_sg = simd_sum(vd.x + 0.5f * (vd.y + vd.z));
+    if (sl == 0u) sg_var[sg] = v_sg;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    float blk_var = 0.0f;
+    for (uint i = 0u; i < sg_count; ++i) {
+        blk_var += sg_var[i];
+    }
+    blk_var *= (1.0f / 64.0f);
+
+    const bool is_bwd = ((p.flags & 1u) != 0u);
+    const float pred_sign = is_bwd ? -1.0f : 1.0f;
+    const float2 gmv = global_mv_buf[0] * pred_sign;
+    const int2 gmv_i = int2(round(gmv));
+    const bool has_gmv = ((abs(gmv.x) + abs(gmv.y)) >= 0.5f);
+
+    int2 cands[6];
+    uint n_cand = 0u;
+    if (gmv_i.x != 0 || gmv_i.y != 0) {
+        cands[n_cand++] = gmv_i;
+    }
+    if (p.pred_grid.x > 0u && p.pred_grid.y > 0u) {
+        const float pred_scale = 4.0f * pred_sign;
+        const uint stride = max(p.pred_stride, 1u);
+        int2 b_src = int2(b);
+        if (is_bwd) {
+            b_src = clamp(b_src - int2(round(global_mv_buf[0] * 0.125f)),
+                          int2(0), int2(p.block_grid) - 1);
+        }
+        const uint2 pb = min(uint2(b_src) / stride, p.pred_grid - 1u);
+        const uint2 rem = uint2(b_src) - pb * stride;
+        const int hx = clamp(int(pb.x) + ((rem.x * 2u < stride) ? -1 : 1), 0, int(p.pred_grid.x) - 1);
+        const int hy = clamp(int(pb.y) + ((rem.y * 2u < stride) ? -1 : 1), 0, int(p.pred_grid.y) - 1);
+        int2 raw_c[4];
+        raw_c[0] = int2(round(pred[pb.y * p.pred_grid.x + pb.x] * pred_scale));
+        raw_c[1] = int2(round(pred[pb.y * p.pred_grid.x + uint(hx)] * pred_scale));
+        raw_c[2] = int2(round(pred[uint(hy) * p.pred_grid.x + pb.x] * pred_scale));
+        raw_c[3] = int2(round(pred[uint(hy) * p.pred_grid.x + uint(hx)] * pred_scale));
+        for (uint i = 0u; i < 4u; ++i) {
+            int2 c = raw_c[i];
+            if (c.x == 0 && c.y == 0) continue;
+            bool dup = false;
+            for (uint j = 0u; j < n_cand; ++j) {
+                if (cands[j].x == c.x && cands[j].y == c.y) { dup = true; break; }
+            }
+            if (!dup && n_cand < 6u) {
+                cands[n_cand++] = c;
+            }
+        }
+    }
+
+    // Safe static early-out only when global motion is zero and no non-zero candidate exists
+    if (zsad <= 0.025f && !has_gmv && n_cand == 0u) {
         if (li == 0u) {
             out_mv[b.y * p.block_grid.x + b.x] = float2(0.0f);
         }
@@ -1934,55 +2056,27 @@ kernel void psx_fi_block_match_fine_comp(
     }
 
     int2 pred_off = int2(0);
-    if (p.pred_grid.x > 0u && p.pred_grid.y > 0u) {
-        const float pred_scale = ((p.flags & 1u) != 0u) ? -4.0f : 4.0f;
-        uint stride = max(p.pred_stride, 1u);
-        uint2 pb = min(b / stride, p.pred_grid - 1u);
-        uint2 rem = b - pb * stride;
-        int hx = clamp(int(pb.x) + ((rem.x * 2u < stride) ? -1 : 1), 0, int(p.pred_grid.x) - 1);
-        int hy = clamp(int(pb.y) + ((rem.y * 2u < stride) ? -1 : 1), 0, int(p.pred_grid.y) - 1);
-        int2 raw_c[4];
-        raw_c[0] = int2(round(pred[pb.y * p.pred_grid.x + pb.x] * pred_scale));
-        raw_c[1] = int2(round(pred[pb.y * p.pred_grid.x + uint(hx)] * pred_scale));
-        raw_c[2] = int2(round(pred[uint(hy) * p.pred_grid.x + pb.x] * pred_scale));
-        raw_c[3] = int2(round(pred[uint(hy) * p.pred_grid.x + uint(hx)] * pred_scale));
+    if (n_cand > 0u) {
+        for (uint ci = 0u; ci < n_cand; ++ci) {
+            int2 qpos = clamp(cpos + cands[ci], int2(0), int2(W - 1, H - 1));
+            float d_sg = simd_sum(float(fi_ycocg_dist(cval, prev.read(uint2(qpos)))));
+            if (sl == 0u) sg_cand[ci][sg] = d_sg;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
 
-        int2 cands[4];
-        uint n_cand = 0u;
-        for (uint i = 0u; i < 4u; ++i) {
-            int2 c = raw_c[i];
-            if (c.x == 0 && c.y == 0) continue;
-            bool dup = false;
-            for (uint j = 0u; j < n_cand; ++j) {
-                if (cands[j].x == c.x && cands[j].y == c.y) {
-                    dup = true;
-                    break;
-                }
+        float best_psad = (blk_var >= 0.014f || !has_gmv) ? zsad : 1e9f;
+        for (uint ci = 0u; ci < n_cand; ++ci) {
+            float psad = 0.0f;
+            for (uint i = 0u; i < sg_count; ++i) {
+                psad += sg_cand[ci][i];
             }
-            if (!dup) {
-                cands[n_cand++] = c;
+            if (psad < best_psad) {
+                best_psad = psad;
+                pred_off = cands[ci];
             }
         }
-
-        if (n_cand > 0u) {
-            for (uint ci = 0u; ci < n_cand; ++ci) {
-                int2 qpos = clamp(cpos + cands[ci], int2(0), int2(W - 1, H - 1));
-                float d_sg = simd_sum(float(fi_ycocg_dist(cval, prev.read(uint2(qpos)))));
-                if (sl == 0u) sg_cand[ci][sg] = d_sg;
-            }
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-
-            float best_psad = zsad;
-            for (uint ci = 0u; ci < n_cand; ++ci) {
-                float psad = 0.0f;
-                for (uint i = 0u; i < sg_count; ++i) {
-                    psad += sg_cand[ci][i];
-                }
-                if (psad < best_psad) {
-                    best_psad = psad;
-                    pred_off = cands[ci];
-                }
-            }
+        if (blk_var < 0.014f && has_gmv && zsad < best_psad * 0.85f) {
+            pred_off = int2(0);
         }
     }
 
@@ -1992,7 +2086,6 @@ kernel void psx_fi_block_match_fine_comp(
         int2 qpos = clamp(orig + pred_off + int2(wx - 4, wy - 4), int2(0), int2(W - 1, H - 1));
         win[k] = prev.read(uint2(qpos));
     }
-
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     // Stage 1: 5x5 grid at 2-px stride ({0,2,4,6,7}) using 32-px checkerboard YCoCg SAD
@@ -2018,12 +2111,11 @@ kernel void psx_fi_block_match_fine_comp(
                  + fi_ycocg_dist(blk[bi1 + 5], win[wi1 + 5])
                  + fi_ycocg_dist(blk[bi1 + 7], win[wi1 + 7]);
         }
-        float sad1 = float(acc);
+        float sad1 = float(acc) + 0.015f * float(abs(int(ox) - 4) + abs(int(oy) - 4));
         key1 = (as_type<uint>(sad1) & ~0x3FFu) | (oy << 5u) | ox;
     }
     key1 = simd_min(key1);
     if (sl == 0u) sg_best[sg] = key1;
-
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     // Stage 2: Exact 3x3 1-px local refinement around Stage-1 winner with full 64-px YCoCg SAD
@@ -2053,12 +2145,11 @@ kernel void psx_fi_block_match_fine_comp(
                  + fi_ycocg_dist(blk[bi + 6], win[wi + 6])
                  + fi_ycocg_dist(blk[bi + 7], win[wi + 7]);
         }
-        float sad2 = float(acc);
+        float sad2 = float(acc) + 0.015f * float(abs(int(cx) - 4) + abs(int(cy) - 4));
         key2 = (as_type<uint>(sad2) & ~0x3FFu) | (cy << 5u) | cx;
     }
     key2 = simd_min(key2);
     if (sl == 0u) sg_best[sg] = key2;
-
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     if (sg == 0u) {
@@ -2068,7 +2159,12 @@ kernel void psx_fi_block_match_fine_comp(
             int dy = int((k2 >> 5u) & 31u) - 4;
             float best = as_type<float>(k2 & ~0x3FFu);
             int2 vec = pred_off + int2(dx, dy);
-            if (zsad <= best * 1.04f + 0.10f) {
+            if (!has_gmv) {
+                if (zsad <= best * 1.03f + 0.06f) {
+                    vec = int2(0);
+                    best = zsad;
+                }
+            } else if (blk_var >= 0.015f && zsad < best * 0.90f) {
                 vec = int2(0);
                 best = zsad;
             }
@@ -2080,16 +2176,15 @@ kernel void psx_fi_block_match_fine_comp(
     }
 }
 
-// Fine 4x4 YCoCg sub-block refinement + exact 2D parabolic sub-pixel precision.
-// 1 threadgroup (32 threads = 1 Apple Silicon SIMD group) per 4x4 block: barrier-free single-SIMD
-// reductions, paired 32-lane candidate evaluation (100% SIMD occupancy vs 50%), exhaustive 5x5
-// ([-2,+2]) 16-px YCoCg SAD, and register-only simd_shuffle parabolic fit (1 barrier total vs 4).
+// Fine 4x4 YCoCg sub-block refinement + exact 2D parabolic sub-pixel precision (fwd & bwd).
+// 1 threadgroup (32 threads = 1 Apple Silicon SIMD group) per 4x4 block.
 kernel void psx_fi_refine_4x4_comp(
     texture2d<half, access::read> cur  [[texture(0)]],
     texture2d<half, access::read> prev [[texture(1)]],
     constant PSXFiMatchParams& p       [[buffer(0)]],
     device const float2* fine8_mv      [[buffer(1)]],
     device float2* out_mv4             [[buffer(2)]],
+    device const float2* global_mv_buf [[buffer(3)]],
     uint2 b        [[threadgroup_position_in_grid]],
     uint  li       [[thread_index_in_threadgroup]],
     uint  sl       [[thread_index_in_simdgroup]],
@@ -2103,123 +2198,155 @@ kernel void psx_fi_refine_4x4_comp(
     threadgroup half4 win[64];
     threadgroup float sh_sad[25];
     threadgroup float sg_zsad[4];
-    threadgroup float sg_cand[4][4];
+    threadgroup float3 sg_mean[4];
+    threadgroup float sg_var[4];
+    threadgroup float sg_cand[5][4];
     threadgroup uint  sg_best[4];
 
     const bool single_sg = (sg_count == 1u && sg_size == 32u);
-    int2 maxP = int2(max(int(p.cur_size.x), 1) - 1, max(int(p.cur_size.y), 1) - 1);
-    int2 orig = int2(b) * 4;
+    const int2 maxP = int2(max(int(p.cur_size.x), 1) - 1, max(int(p.cur_size.y), 1) - 1);
+    const int2 orig = int2(b) * 4;
 
-    int2 cpos = clamp(orig + int2(int(li & 3u), int((li >> 2u) & 3u)), int2(0), maxP);
+    const bool is_bwd = ((p.flags & 1u) != 0u);
+    const float2 gmv = global_mv_buf[0] * (is_bwd ? -1.0f : 1.0f);
+    const int2 gmv_i = int2(round(gmv));
+    const bool has_gmv = ((abs(gmv.x) + abs(gmv.y)) >= 0.5f);
+
+    int2 cands[5];
+    uint n_cand = 0u;
+    if (has_gmv && (gmv_i.x != 0 || gmv_i.y != 0)) {
+        cands[n_cand++] = gmv_i;
+    }
+    if (p.pred_grid.x > 0u && p.pred_grid.y > 0u) {
+        const uint2 pb = min(b >> 1u, p.pred_grid - 1u);
+        const int hx = clamp(int(pb.x) + (((b.x & 1u) == 0u) ? -1 : 1), 0, int(p.pred_grid.x) - 1);
+        const int hy = clamp(int(pb.y) + (((b.y & 1u) == 0u) ? -1 : 1), 0, int(p.pred_grid.y) - 1);
+        int2 raw_c[4];
+        raw_c[0] = int2(round(fine8_mv[pb.y * p.pred_grid.x + pb.x]));
+        raw_c[1] = int2(round(fine8_mv[pb.y * p.pred_grid.x + uint(hx)]));
+        raw_c[2] = int2(round(fine8_mv[uint(hy) * p.pred_grid.x + pb.x]));
+        raw_c[3] = int2(round(fine8_mv[uint(hy) * p.pred_grid.x + uint(hx)]));
+        for (uint i = 0u; i < 4u; ++i) {
+            int2 c = raw_c[i];
+            if (c.x == 0 && c.y == 0) continue;
+            bool dup = false;
+            for (uint j = 0u; j < n_cand; ++j) {
+                if (cands[j].x == c.x && cands[j].y == c.y) { dup = true; break; }
+            }
+            if (!dup && n_cand < 5u) {
+                cands[n_cand++] = c;
+            }
+        }
+    }
+
+    const int2 cpos = clamp(orig + int2(int(li & 3u), int((li >> 2u) & 3u)), int2(0), maxP);
     half4 cval = half4(0.0h);
     float zdiff = 0.0f;
+    float3 csum = float3(0.0f);
     if (li < 16u) {
         cval = cur.read(uint2(cpos));
         blk[li] = cval;
+        csum = float3(cval.xyz);
         zdiff = float(fi_ycocg_dist(cval, prev.read(uint2(cpos))));
     }
-    float z_sg = simd_sum(zdiff);
+    const float z_sg = simd_sum(zdiff);
+    const float3 m_sg = simd_sum(csum);
     float zsad = z_sg;
+    float3 mean = m_sg;
     if (!single_sg) {
-        if (sl == 0u) sg_zsad[sg] = z_sg;
+        if (sl == 0u) {
+            sg_zsad[sg] = z_sg;
+            sg_mean[sg] = m_sg;
+        }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         zsad = 0.0f;
+        mean = float3(0.0f);
         for (uint i = 0u; i < sg_count; ++i) {
             zsad += sg_zsad[i];
+            mean += sg_mean[i];
         }
     }
-    if (zsad <= 0.025f) {
+    mean *= (1.0f / 16.0f);
+
+    if (zsad <= 0.015f && !has_gmv && n_cand == 0u) {
         if (li == 0u) {
             out_mv4[b.y * p.block_grid.x + b.x] = float2(0.0f);
         }
         return;
     }
 
+    float vdiff = 0.0f;
+    if (li < 16u) {
+        float3 d = abs(float3(cval.xyz) - mean);
+        vdiff = d.x + 0.5f * (d.y + d.z);
+    }
+    const float v_sg = simd_sum(vdiff);
+    float blk_var = v_sg;
+    if (!single_sg) {
+        if (sl == 0u) sg_var[sg] = v_sg;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        blk_var = 0.0f;
+        for (uint i = 0u; i < sg_count; ++i) {
+            blk_var += sg_var[i];
+        }
+    }
+    blk_var *= (1.0f / 16.0f);
+
     int2 pred_off = int2(0);
-    if (p.pred_grid.x > 0u && p.pred_grid.y > 0u) {
-        uint2 pb = min(b >> 1u, p.pred_grid - 1u);
-        int hx = clamp(int(pb.x) + (((b.x & 1u) == 0u) ? -1 : 1), 0, int(p.pred_grid.x) - 1);
-        int hy = clamp(int(pb.y) + (((b.y & 1u) == 0u) ? -1 : 1), 0, int(p.pred_grid.y) - 1);
-        int2 raw_c[4];
-        raw_c[0] = int2(round(fine8_mv[pb.y * p.pred_grid.x + pb.x]));
-        raw_c[1] = int2(round(fine8_mv[pb.y * p.pred_grid.x + uint(hx)]));
-        raw_c[2] = int2(round(fine8_mv[uint(hy) * p.pred_grid.x + pb.x]));
-        raw_c[3] = int2(round(fine8_mv[uint(hy) * p.pred_grid.x + uint(hx)]));
-
-        int2 cands[4];
-        uint n_cand = 0u;
-        for (uint i = 0u; i < 4u; ++i) {
-            int2 c = raw_c[i];
-            if (c.x == 0 && c.y == 0) continue;
-            bool dup = false;
-            for (uint j = 0u; j < n_cand; ++j) {
-                if (cands[j].x == c.x && cands[j].y == c.y) {
-                    dup = true;
-                    break;
+    if (n_cand > 0u) {
+        float best_psad = (blk_var >= 0.014f || !has_gmv) ? zsad : 1e9f;
+        if (single_sg) {
+            uint pix = li & 15u;
+            int2 ppos = clamp(orig + int2(int(pix & 3u), int((pix >> 2u) & 3u)), int2(0), maxP);
+            half4 pval = simd_shuffle(cval, ushort(pix));
+            bool is_hi = (li >= 16u);
+            for (uint ci = 0u; ci < n_cand; ci += 2u) {
+                bool has_second = (ci + 1u < n_cand);
+                float d = 0.0f;
+                if (!is_hi || has_second) {
+                    int2 cand = is_hi ? cands[ci + 1u] : cands[ci];
+                    int2 qpos = clamp(ppos + cand, int2(0), maxP);
+                    d = float(fi_ycocg_dist(pval, prev.read(uint2(qpos))));
+                }
+                d += simd_shuffle_xor(d, ushort(1));
+                d += simd_shuffle_xor(d, ushort(2));
+                d += simd_shuffle_xor(d, ushort(4));
+                d += simd_shuffle_xor(d, ushort(8));
+                float psad0 = simd_shuffle(d, ushort(0));
+                if (psad0 < best_psad) { best_psad = psad0; pred_off = cands[ci]; }
+                if (has_second) {
+                    float psad1 = simd_shuffle(d, ushort(16));
+                    if (psad1 < best_psad) { best_psad = psad1; pred_off = cands[ci + 1u]; }
                 }
             }
-            if (!dup) {
-                cands[n_cand++] = c;
+        } else {
+            for (uint ci = 0u; ci < n_cand; ++ci) {
+                float d = 0.0f;
+                if (li < 16u) {
+                    int2 qpos = clamp(cpos + cands[ci], int2(0), maxP);
+                    d = float(fi_ycocg_dist(cval, prev.read(uint2(qpos))));
+                }
+                float d_sg = simd_sum(d);
+                if (sl == 0u) sg_cand[ci][sg] = d_sg;
             }
-        }
-
-        if (n_cand > 0u) {
-            float best_psad = zsad;
-            if (single_sg) {
-                // Evaluate 2 candidates concurrently across lanes 0..15 and 16..31 (100% SIMD, 0 barriers)
-                uint pix = li & 15u;
-                int2 ppos = clamp(orig + int2(int(pix & 3u), int((pix >> 2u) & 3u)), int2(0), maxP);
-                half4 pval = simd_shuffle(cval, ushort(pix));
-                bool is_hi = (li >= 16u);
-                for (uint ci = 0u; ci < n_cand; ci += 2u) {
-                    bool has_second = (ci + 1u < n_cand);
-                    float d = 0.0f;
-                    if (!is_hi || has_second) {
-                        int2 cand = is_hi ? cands[ci + 1u] : cands[ci];
-                        int2 qpos = clamp(ppos + cand, int2(0), maxP);
-                        d = float(fi_ycocg_dist(pval, prev.read(uint2(qpos))));
-                    }
-                    d += simd_shuffle_xor(d, ushort(1));
-                    d += simd_shuffle_xor(d, ushort(2));
-                    d += simd_shuffle_xor(d, ushort(4));
-                    d += simd_shuffle_xor(d, ushort(8));
-                    float psad0 = simd_shuffle(d, ushort(0));
-                    if (psad0 < best_psad) {
-                        best_psad = psad0;
-                        pred_off = cands[ci];
-                    }
-                    if (has_second) {
-                        float psad1 = simd_shuffle(d, ushort(16));
-                        if (psad1 < best_psad) {
-                            best_psad = psad1;
-                            pred_off = cands[ci + 1u];
-                        }
-                    }
-                }
-            } else {
-                for (uint ci = 0u; ci < n_cand; ++ci) {
-                    float d = 0.0f;
-                    if (li < 16u) {
-                        int2 qpos = clamp(cpos + cands[ci], int2(0), maxP);
-                        d = float(fi_ycocg_dist(cval, prev.read(uint2(qpos))));
-                    }
-                    float d_sg = simd_sum(d);
-                    if (sl == 0u) sg_cand[ci][sg] = d_sg;
-                }
-                threadgroup_barrier(mem_flags::mem_threadgroup);
-
-                for (uint ci = 0u; ci < n_cand; ++ci) {
-                    float psad = 0.0f;
-                    for (uint i = 0u; i < sg_count; ++i) {
-                        psad += sg_cand[ci][i];
-                    }
-                    if (psad < best_psad) {
-                        best_psad = psad;
-                        pred_off = cands[ci];
-                    }
-                }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            for (uint ci = 0u; ci < n_cand; ++ci) {
+                float psad = 0.0f;
+                for (uint i = 0u; i < sg_count; ++i) psad += sg_cand[ci][i];
+                if (psad < best_psad) { best_psad = psad; pred_off = cands[ci]; }
             }
         }
+        if (blk_var < 0.014f && has_gmv && zsad < best_psad * 0.85f) {
+            pred_off = int2(0);
+        }
+    }
+
+    // Flat 4x4 patch during motion: trust parent/global predictor directly (zero block chatter)
+    if (blk_var < 0.014f && has_gmv && (pred_off.x != 0 || pred_off.y != 0)) {
+        if (li == 0u) {
+            out_mv4[b.y * p.block_grid.x + b.x] = float2(pred_off);
+        }
+        return;
     }
 
     for (uint k = li; k < 64u; k += 32u) {
@@ -2249,7 +2376,8 @@ kernel void psx_fi_refine_4x4_comp(
         if (!single_sg) {
             sh_sad[li] = sad;
         }
-        key = (as_type<uint>(sad) & ~0x3FFu) | (oy << 5u) | ox;
+        float sad_biased = sad + 0.006f * float(abs(int(ox) - 2) + abs(int(oy) - 2));
+        key = (as_type<uint>(sad_biased) & ~0x3FFu) | (oy << 5u) | ox;
     }
     uint k_best = simd_min(key);
 
@@ -2268,9 +2396,7 @@ kernel void psx_fi_refine_4x4_comp(
         threadgroup_barrier(mem_flags::mem_threadgroup);
         if (li == 0u) {
             k_best = 0xFFFFFFFFu;
-            for (uint i = 0u; i < sg_count; ++i) {
-                k_best = min(k_best, sg_best[i]);
-            }
+            for (uint i = 0u; i < sg_count; ++i) k_best = min(k_best, sg_best[i]);
             bestOx = min(k_best & 31u, 4u);
             bestOy = min((k_best >> 5u) & 31u, 4u);
             bestSad = sh_sad[bestOy * 5u + bestOx];
@@ -2283,17 +2409,21 @@ kernel void psx_fi_refine_4x4_comp(
 
     if (li == 0u) {
         int2 vec = pred_off + int2(int(bestOx) - 2, int(bestOy) - 2);
-
-        if ((vec.x != 0 || vec.y != 0) && zsad <= bestSad * 1.04f + 0.025f) {
+        if (!has_gmv) {
+            if ((vec.x != 0 || vec.y != 0) && zsad <= bestSad * 1.03f + 0.02f) {
+                out_mv4[b.y * p.block_grid.x + b.x] = float2(0.0f);
+                return;
+            }
+            if (vec.x == 0 && vec.y == 0 && zsad <= 0.06f) {
+                out_mv4[b.y * p.block_grid.x + b.x] = float2(0.0f);
+                return;
+            }
+        } else if ((vec.x != 0 || vec.y != 0) && blk_var >= 0.015f && zsad < bestSad * 0.90f) {
             out_mv4[b.y * p.block_grid.x + b.x] = float2(0.0f);
             return;
         }
-        if (vec.x == 0 && vec.y == 0 && zsad <= 0.06f) {
-            out_mv4[b.y * p.block_grid.x + b.x] = float2(0.0f);
-            return;
-        }
 
-        // Exact 2D parabolic sub-pixel fit over the 5x5 SAD neighborhood (zero extra texture reads)
+        // Exact 2D parabolic sub-pixel fit over unbiased raw 5x5 SAD neighborhood
         float subX = 0.0f;
         if (bestOx > 0u && bestOx < 4u) {
             float dX = cL - 2.0f * bestSad + cR;
@@ -2332,97 +2462,49 @@ static inline float fi_corner_photo_err(
     return float(e);
 }
 
-static inline float2 fi_sample_grid_bilinear_cached(
-    device const float2* grid,
-    int gx, int gy,
-    const threadgroup float2* tg_grid,
-    int tg_dim,
-    int2 tg_lo,
-    float2 q_px,
-    float inv_block_size)
-{
-    float2 fp = q_px * inv_block_size - 0.5f;
-    int2 maxG = int2(max(gx, 1) - 1, max(gy, 1) - 1);
-    int2 p0 = clamp(int2(floor(fp)), int2(0), maxG);
-    int2 p1 = min(p0 + 1, maxG);
-    float2 fr = clamp(fp - float2(p0), 0.0f, 1.0f);
-    int2 tg_hi = tg_lo + int2(tg_dim - 1);
-    float2 a, b, c, d;
-    if (p0.x >= tg_lo.x && p1.x <= tg_hi.x && p0.y >= tg_lo.y && p1.y <= tg_hi.y) {
-        int2 q0 = p0 - tg_lo;
-        int2 q1 = p1 - tg_lo;
-        int r0 = q0.y * tg_dim;
-        int r1 = q1.y * tg_dim;
-        a = tg_grid[r0 + q0.x];
-        b = tg_grid[r0 + q1.x];
-        c = tg_grid[r1 + q0.x];
-        d = tg_grid[r1 + q1.x];
-    } else {
-        a = grid[p0.y * gx + p0.x];
-        b = grid[p0.y * gx + p1.x];
-        c = grid[p1.y * gx + p0.x];
-        d = grid[p1.y * gx + p1.x];
-    }
-    return mix(mix(a, b, fr.x), mix(c, d, fr.x), fr.y);
-}
-
 // Spatial 3x3 Vector Median Filter (VMF) on 4x4 sub-pixel blocks + coherent-neighbor smoothing +
-// sub-pixel YCoCg edge-stopping bilateral upsampling into RG16Float motionTexture +
-// bidirectional forward-backward occlusion/disocclusion confidence map (RG8Unorm conf_tex).
+// sub-pixel YCoCg edge-stopping bilateral upsampling into RG16Float flow texture (fwd or bwd).
 kernel void psx_fi_upsample_mv_comp(
     device const float2* fine4_mv          [[buffer(0)]],
-    device const float2* bwd_mv            [[buffer(1)]],
-    device const uint*   cut_blocks        [[buffer(2)]],
-    device uint*         scene_cut         [[buffer(3)]],
+    device const uint*   cut_blocks        [[buffer(1)]],
+    device PSXFiFrameMeta* meta_out        [[buffer(2)]],
+    device const float2* global_mv_buf     [[buffer(3)]],
     constant PSXFiUpsampleParams& up       [[buffer(4)]],
     texture2d<half, access::write>  mv_tex [[texture(0)]],
     texture2d<half, access::read>   cur_l4 [[texture(1)]],
     texture2d<half, access::sample> prev_l4 [[texture(2)]],
-    texture2d<half, access::write>  conf_tex [[texture(3)]],
     uint2 gid [[thread_position_in_grid]],
     uint2 tid [[thread_position_in_threadgroup]],
     uint2 tg  [[threadgroup_position_in_grid]],
     uint  li  [[thread_index_in_threadgroup]])
 {
-    uint mw = up.mv_size.x, mh = up.mv_size.y;
-    uint bx4 = up.fine4_grid.x, by4 = up.fine4_grid.y;
-    if (gid.x == 0u && gid.y == 0u) {
-        uint total8 = max(up.fine8_grid.x * up.fine8_grid.y, 1u);
-        scene_cut[0] = (cut_blocks[0] * 100u >= total8 * 45u) ? 1u : 0u;
+    const uint mw = up.mv_size.x, mh = up.mv_size.y;
+    const uint bx4 = up.fine4_grid.x, by4 = up.fine4_grid.y;
+    if (gid.x == 0u && gid.y == 0u && (up.flags & 1u) == 0u) {
+        const uint total8 = max(up.fine8_grid.x * up.fine8_grid.y, 1u);
+        meta_out[0].scene_cut = (cut_blocks[0] * 100u >= total8 * 45u) ? 1u : 0u;
+        meta_out[0].pad0 = 0u;
+        meta_out[0].global_mv = global_mv_buf[0];
     }
 
     threadgroup float2 raw_mv[8][8];
     threadgroup float2 filt_mv[6][6];
-    threadgroup float2 tg_bwd[36];
     threadgroup half4  tg_cur[18][18];
     threadgroup half   tg_diff[18][18];
 
-    int bx8i = int(up.fine8_grid.x);
-    int by8i = int(up.fine8_grid.y);
-    int2 maxB4 = int2(max(int(bx4), 1) - 1, max(int(by4), 1) - 1);
-    int2 maxB8 = int2(max(bx8i, 1) - 1, max(by8i, 1) - 1);
-    int2 maxP  = int2(max(int(mw), 1) - 1,  max(int(mh), 1) - 1);
-    int2 baseB = int2(tg) * 4;
-    int2 lo4   = baseB - int2(2, 2);
-    int2 lo8   = int2(tg) * 2 - int2(2, 2);
+    const int2 maxB4 = int2(max(int(bx4), 1) - 1, max(int(by4), 1) - 1);
+    const int2 maxP  = int2(max(int(mw), 1) - 1,  max(int(mh), 1) - 1);
+    const int2 baseB = int2(tg) * 4;
+    const int2 lo4   = baseB - int2(2, 2);
 
-    // Stage 1: Cooperatively load 8x8 raw 4x4-block MVs, 6x6 backward 8x8-block MVs, and 18x18 YCoCg/diff halo
-    // (all 256 threads participate before any gid bounds return to keep barriers uniform).
     if (li < 64u) {
         uint ry = li >> 3u;
         uint rx = li & 7u;
         int2 cb = clamp(lo4 + int2(int(rx), int(ry)), int2(0), maxB4);
         raw_mv[ry][rx] = fine4_mv[cb.y * int(bx4) + cb.x];
     }
-    if (li >= 64u && li < 100u) {
-        uint bi = li - 64u;
-        uint by = bi / 6u;
-        uint bx = bi - by * 6u;
-        int2 cb8 = clamp(lo8 + int2(int(bx), int(by)), int2(0), maxB8);
-        tg_bwd[bi] = bwd_mv[cb8.y * bx8i + cb8.x];
-    }
     constexpr sampler s_near(coord::pixel, address::clamp_to_edge, filter::nearest);
-    int2 baseP = int2(tg) * 16 - int2(1, 1);
+    const int2 baseP = int2(tg) * 16 - int2(1, 1);
     for (uint k = li; k < 324u; k += 256u) {
         uint dy = k / 18u;
         uint dx = k - dy * 18u;
@@ -2434,7 +2516,6 @@ kernel void psx_fi_upsample_mv_comp(
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    // Stage 2: 3x3 L1 Vector Median Filter + coherent-neighbor smoothing on the 6x6 block grid.
     if (li < 36u) {
         uint fy = li / 6u;
         uint fx = li - fy * 6u;
@@ -2454,10 +2535,7 @@ kernel void psx_fi_upsample_mv_comp(
             for (uint j = 0u; j < 9u; ++j) {
                 cost += abs(v[i].x - v[j].x) + abs(v[i].y - v[j].y);
             }
-            if (cost < med_cost) {
-                med_cost = cost;
-                med_idx = i;
-            }
+            if (cost < med_cost) { med_cost = cost; med_idx = i; }
         }
 
         float2 vc = v[4];
@@ -2504,7 +2582,6 @@ kernel void psx_fi_upsample_mv_comp(
 
     if (gid.x >= mw || gid.y >= mh) return;
 
-    // Stage 3: 3x3 temporal YCoCg diff & spatial contrast check
     half d_max3x3 = 0.0h;
     half c_min = 1.0h;
     half c_max = 0.0h;
@@ -2517,38 +2594,36 @@ kernel void psx_fi_upsample_mv_comp(
         }
     }
 
-    float2 fpos = (float2(gid) + 0.5f) * 0.25f - 0.5f;
-    int2 p0 = clamp(int2(floor(fpos)), int2(0), maxB4);
-    int2 p1 = min(p0 + 1, maxB4);
-    float2 frac = clamp(fpos - float2(p0), 0.0f, 1.0f);
-    int2 f0 = clamp(p0 - (baseB - 1), int2(0), int2(5));
-    int2 f1 = clamp(p1 - (baseB - 1), int2(0), int2(5));
+    const float2 fpos = (float2(gid) + 0.5f) * 0.25f - 0.5f;
+    const int2 p0 = clamp(int2(floor(fpos)), int2(0), maxB4);
+    const int2 p1 = min(p0 + 1, maxB4);
+    const float2 frac = clamp(fpos - float2(p0), 0.0f, 1.0f);
+    const int2 f0 = clamp(p0 - (baseB - 1), int2(0), int2(5));
+    const int2 f1 = clamp(p1 - (baseB - 1), int2(0), int2(5));
 
-    float2 v00 = filt_mv[f0.y][f0.x];
-    float2 v10 = filt_mv[f0.y][f1.x];
-    float2 v01 = filt_mv[f1.y][f0.x];
-    float2 v11 = filt_mv[f1.y][f1.x];
+    const float2 v00 = filt_mv[f0.y][f0.x];
+    const float2 v10 = filt_mv[f0.y][f1.x];
+    const float2 v01 = filt_mv[f1.y][f0.x];
+    const float2 v11 = filt_mv[f1.y][f1.x];
 
-    bool all_zero = (abs(v00.x) + abs(v00.y) + abs(v10.x) + abs(v10.y)
-                   + abs(v01.x) + abs(v01.y) + abs(v11.x) + abs(v11.y)) == 0.0f;
-    if (d_max3x3 < 0.010h && (all_zero || (c_max - c_min) > 0.035h)) {
+    const bool all_zero = (abs(v00.x) + abs(v00.y) + abs(v10.x) + abs(v10.y)
+                         + abs(v01.x) + abs(v01.y) + abs(v11.x) + abs(v11.y)) == 0.0f;
+    if (d_max3x3 < 0.008h && (all_zero || (c_max - c_min) > 0.045h)) {
         mv_tex.write(half4(0.0h), gid);
-        conf_tex.write(half4(0.0h, 0.0h, 0.0h, 1.0h), gid);
         return;
     }
 
-    float spread = max(max(abs(v10.x - v00.x) + abs(v10.y - v00.y),
-                           abs(v01.x - v00.x) + abs(v01.y - v00.y)),
-                       abs(v11.x - v00.x) + abs(v11.y - v00.y));
-    float2 gid_c = float2(gid) + 0.5f;
-    half4 c0 = tg_cur[tid.y + 1u][tid.x + 1u];
-    half4 cx = tg_cur[tid.y + 1u][tid.x + 2u];
-    half4 cy = tg_cur[tid.y + 2u][tid.x + 1u];
+    const float spread = max(max(abs(v10.x - v00.x) + abs(v10.y - v00.y),
+                                 abs(v01.x - v00.x) + abs(v01.y - v00.y)),
+                             abs(v11.x - v00.x) + abs(v11.y - v00.y));
+    const float2 gid_c = float2(gid) + 0.5f;
+    const half4 c0 = tg_cur[tid.y + 1u][tid.x + 1u];
+    const half4 cx = tg_cur[tid.y + 1u][tid.x + 2u];
+    const half4 cy = tg_cur[tid.y + 2u][tid.x + 1u];
     float2 mv;
     if (spread <= 1.0f) {
         mv = mix(mix(v00, v10, frac.x), mix(v01, v11, frac.x), frac.y);
     } else {
-        // Sub-pixel YCoCg edge-stopping bilateral upsample on silhouettes
         float e00 = fi_corner_photo_err(prev_l4, gid_c, c0, cx, cy, v00);
         float e10 = (v10.x == v00.x && v10.y == v00.y)
                         ? e00
@@ -2565,47 +2640,182 @@ kernel void psx_fi_upsample_mv_comp(
                                : ((v11.x == v01.x && v11.y == v01.y)
                                       ? e01
                                       : fi_corner_photo_err(prev_l4, gid_c, c0, cx, cy, v11)));
-
         float s00 = max((1.0f - frac.x) * (1.0f - frac.y), 0.02f);
         float s10 = max(frac.x * (1.0f - frac.y), 0.02f);
         float s01 = max((1.0f - frac.x) * frac.y, 0.02f);
         float s11 = max(frac.x * frac.y, 0.02f);
-
         float w00 = s00 / (e00 * e00 + 0.0005f);
         float w10 = s10 / (e10 * e10 + 0.0005f);
         float w01 = s01 / (e01 * e01 + 0.0005f);
         float w11 = s11 / (e11 * e11 + 0.0005f);
         mv = (w00 * v00 + w10 * v10 + w01 * v01 + w11 * v11) / (w00 + w10 + w01 + w11);
     }
+    mv_tex.write(half4(half(mv.x), half(mv.y), 0.0h, 0.0h), gid);
+}
 
-    // Bidirectional forward-backward consistency check (cur->prev vs prev->cur) using threadgroup-cached tiles
-    float2 mv_b_here = fi_sample_grid_bilinear_cached(bwd_mv, bx8i, by8i, tg_bwd, 6, lo8, gid_c, 0.125f);
-    float2 mv_b_at_prev = fi_sample_grid_bilinear_cached(bwd_mv, bx8i, by8i, tg_bwd, 6, lo8, gid_c + mv, 0.125f);
-    float fb_err_cur = length(mv + mv_b_at_prev);
-    float fb_tol_cur = max(1.75f, 0.28f * (length(mv) + length(mv_b_at_prev)));
-    half disocc_cur = saturate(half((fb_err_cur - fb_tol_cur) * 0.35f));
+static inline uint fi_pack_mid_mv(uint prio, float2 v) {
+    uint qx = uint(clamp(int(round(v.x * 8.0f)) + 2048, 0, 4095));
+    uint qy = uint(clamp(int(round(v.y * 8.0f)) + 2048, 0, 4095));
+    return (clamp(prio, 1u, 255u) << 24u) | (qx << 12u) | qy;
+}
 
-    // Prevent moving foreground MV bleed onto disoccluded static background in MetalFX input
-    if (spread > 1.0f && disocc_cur > 0.5h && (abs(mv.x) + abs(mv.y)) > 0.5f) {
-        float e_mv = fi_corner_photo_err(prev_l4, gid_c, c0, cx, cy, mv);
-        float e_z  = fi_corner_photo_err(prev_l4, gid_c, c0, cx, cy, float2(0.0f));
-        if (e_z < e_mv * 0.5f) {
-            mv = float2(0.0f);
-            fb_err_cur = length(mv_b_here);
-            fb_tol_cur = max(1.75f, 0.28f * fb_err_cur);
-            disocc_cur = saturate(half((fb_err_cur - fb_tol_cur) * 0.35f));
+static inline float2 fi_unpack_mid_mv(uint packed) {
+    float vx = (float((packed >> 12u) & 0xFFFu) - 2048.0f) * 0.125f;
+    float vy = (float(packed & 0xFFFu) - 2048.0f) * 0.125f;
+    return float2(vx, vy);
+}
+
+// Forward-backward midpoint (t=0.5) motion-vector splatting: projects both reliable
+// cur->prev (at gid + 0.5*v_f) and prev->cur (at gid + 0.5*v_b) vectors into t=0.5 space,
+// keeping foreground objects & stationary HUD on top of background via priority max-atomic.
+kernel void psx_fi_splat_mid_comp(
+    device atomic_uint* mid_packed          [[buffer(0)]],
+    device const float2* global_mv_buf      [[buffer(1)]],
+    constant PSXFiUpsampleParams& up        [[buffer(2)]],
+    texture2d<half, access::sample> fwd_mv  [[texture(0)]],
+    texture2d<half, access::sample> bwd_mv  [[texture(1)]],
+    texture2d<half, access::sample> cur_l4  [[texture(2)]],
+    texture2d<half, access::sample> prev_l4 [[texture(3)]],
+    uint2 gid [[thread_position_in_grid]])
+{
+    const uint mw = up.mv_size.x, mh = up.mv_size.y;
+    if (gid.x >= mw || gid.y >= mh) return;
+
+    constexpr sampler s_lin(coord::pixel, address::clamp_to_edge, filter::linear);
+    constexpr sampler s_near(coord::pixel, address::clamp_to_edge, filter::nearest);
+    const float2 gid_c = float2(gid) + 0.5f;
+    const float2 gmv = global_mv_buf[0];
+    const float gmv_len = length(gmv);
+    const half4 c_cur = cur_l4.sample(s_near, gid_c);
+    const half4 c_prv = prev_l4.sample(s_near, gid_c);
+
+    // Forward splat (cur -> t=0.5)
+    const float2 v_f = float2(fwd_mv.sample(s_near, gid_c).rg);
+    const float vf_len = length(v_f);
+    const float2 v_b_at_prev = float2(bwd_mv.sample(s_lin, gid_c + v_f).rg);
+    const float fb_err_f = length(v_f + v_b_at_prev);
+    const float fb_tol_f = max(1.5f, 0.25f * (vf_len + length(v_b_at_prev)));
+    const float p_err_f = float(fi_ycocg_dist(c_cur, prev_l4.sample(s_lin, gid_c + v_f)));
+    if ((fb_err_f <= fb_tol_f * 2.5f && p_err_f < 0.35f) || (vf_len < 0.01f && p_err_f < 0.02f)) {
+        const float rel = saturate(1.0f - p_err_f * 2.5f - saturate((fb_err_f - fb_tol_f) * 0.25f) * 0.6f);
+        uint prio = 1u + uint(rel * 160.0f) + ((rel > 0.65f) ? min(85u, uint(length(v_f - gmv) * 4.0f)) : 0u);
+        if (vf_len < 0.25f && gmv_len > 2.0f && p_err_f < 0.015f) {
+            prio = min(255u, prio + 85u);
+        }
+        const int2 qf = int2(round(float2(gid) + 0.5f * v_f));
+        if (qf.x >= 0 && qf.x < int(mw) && qf.y >= 0 && qf.y < int(mh)) {
+            atomic_fetch_max_explicit(&mid_packed[uint(qf.y) * mw + uint(qf.x)],
+                                      fi_pack_mid_mv(prio, v_f), memory_order_relaxed);
         }
     }
 
-    float2 mv_f_at_cur = fi_sample_grid_bilinear_cached(fine4_mv, int(bx4), int(by4), &raw_mv[0][0], 8, lo4, gid_c + mv_b_here, 0.25f);
-    float fb_err_prev = length(mv_b_here + mv_f_at_cur);
-    float fb_tol_prev = max(1.75f, 0.28f * (length(mv_b_here) + length(mv_f_at_cur)));
-    half occ_prev = saturate(half((fb_err_prev - fb_tol_prev) * 0.35f));
+    // Backward splat (prev -> t=0.5), symmetric equivalent vector v_eq = -v_b
+    const float2 v_b = float2(bwd_mv.sample(s_near, gid_c).rg);
+    const float vb_len = length(v_b);
+    const float2 v_f_at_cur = float2(fwd_mv.sample(s_lin, gid_c + v_b).rg);
+    const float fb_err_b = length(v_b + v_f_at_cur);
+    const float fb_tol_b = max(1.5f, 0.25f * (vb_len + length(v_f_at_cur)));
+    const float p_err_b = float(fi_ycocg_dist(c_prv, cur_l4.sample(s_lin, gid_c + v_b)));
+    if ((fb_err_b <= fb_tol_b * 2.5f && p_err_b < 0.35f) || (vb_len < 0.01f && p_err_b < 0.02f)) {
+        const float2 v_eq = -v_b;
+        const float rel = saturate(1.0f - p_err_b * 2.5f - saturate((fb_err_b - fb_tol_b) * 0.25f) * 0.6f);
+        uint prio = 1u + uint(rel * 160.0f) + ((rel > 0.65f) ? min(85u, uint(length(v_eq - gmv) * 4.0f)) : 0u);
+        if (vb_len < 0.25f && gmv_len > 2.0f && p_err_b < 0.015f) {
+            prio = min(255u, prio + 85u);
+        }
+        prio = max(1u, prio - 1u);
+        const int2 qb = int2(round(float2(gid) + 0.5f * v_b));
+        if (qb.x >= 0 && qb.x < int(mw) && qb.y >= 0 && qb.y < int(mh)) {
+            atomic_fetch_max_explicit(&mid_packed[uint(qb.y) * mw + uint(qb.x)],
+                                      fi_pack_mid_mv(prio, v_eq), memory_order_relaxed);
+        }
+    }
+}
 
-    conf_tex.write(half4(disocc_cur, occ_prev, 0.0h, 1.0h), gid);
-    if (abs(mv.x) < 0.002f && abs(mv.y) < 0.002f) {
-        mv_tex.write(half4(0.001h, 0.0h, 0.0h, 0.0h), gid);
+// Resolve midpoint (t=0.5) motion field + background-preferring disocclusion hole-fill +
+// exact t=0.5 visibility confidence map (disocc_cur, occ_prev).
+kernel void psx_fi_resolve_mid_comp(
+    device const uint*   mid_packed             [[buffer(0)]],
+    device const float2* global_mv_buf          [[buffer(1)]],
+    constant PSXFiUpsampleParams& up            [[buffer(2)]],
+    texture2d<half, access::write>  out_mv_tex  [[texture(0)]],
+    texture2d<half, access::write>  out_conf    [[texture(1)]],
+    texture2d<half, access::sample> fwd_mv      [[texture(2)]],
+    texture2d<half, access::sample> bwd_mv      [[texture(3)]],
+    texture2d<half, access::sample> cur_l4      [[texture(4)]],
+    texture2d<half, access::sample> prev_l4     [[texture(5)]],
+    uint2 gid [[thread_position_in_grid]],
+    uint2 tid [[thread_position_in_threadgroup]],
+    uint2 tg  [[threadgroup_position_in_grid]],
+    uint  li  [[thread_index_in_threadgroup]])
+{
+    const uint mw = up.mv_size.x, mh = up.mv_size.y;
+    threadgroup uint sh_p[18][18];
+    const int2 maxP = int2(max(int(mw), 1) - 1, max(int(mh), 1) - 1);
+    const int2 baseP = int2(tg) * 16 - int2(1, 1);
+
+    for (uint k = li; k < 324u; k += 256u) {
+        uint dy = k / 18u;
+        uint dx = k - dy * 18u;
+        int2 pp = clamp(baseP + int2(int(dx), int(dy)), int2(0), maxP);
+        sh_p[dy][dx] = mid_packed[uint(pp.y) * mw + uint(pp.x)];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (gid.x >= mw || gid.y >= mh) return;
+
+    const float2 gmv = global_mv_buf[0];
+    const uint center_p = sh_p[tid.y + 1u][tid.x + 1u];
+    float2 mv = gmv;
+    if (center_p != 0u) {
+        mv = fi_unpack_mid_mv(center_p);
     } else {
-        mv_tex.write(half4(half(mv.x), half(mv.y), 0.0h, 0.0h), gid);
+        // Hole-fill with closest-to-global (background) neighbor, never foreground bleed
+        bool found = false;
+        float best_d = 1e30f;
+        for (uint oy = 0u; oy < 3u; ++oy) {
+            for (uint ox = 0u; ox < 3u; ++ox) {
+                uint np = sh_p[tid.y + oy][tid.x + ox];
+                if (np == 0u) continue;
+                float2 nv = fi_unpack_mid_mv(np);
+                float d = length(nv - gmv);
+                if (!found || d < best_d) { found = true; best_d = d; mv = nv; }
+            }
+        }
+        if (!found) {
+            const int2 offs[8] = {
+                int2(3, 0), int2(-3, 0), int2(0, 3), int2(0, -3),
+                int2(6, 0), int2(-6, 0), int2(0, 6), int2(0, -6)
+            };
+            for (uint i = 0u; i < 8u; ++i) {
+                int2 qp = clamp(int2(gid) + offs[i], int2(0), maxP);
+                uint np = mid_packed[uint(qp.y) * mw + uint(qp.x)];
+                if (np == 0u) continue;
+                float2 nv = fi_unpack_mid_mv(np);
+                float d = length(nv - gmv);
+                if (!found || d < best_d) { found = true; best_d = d; mv = nv; }
+            }
+        }
+    }
+
+    constexpr sampler s_lin(coord::pixel, address::clamp_to_edge, filter::linear);
+    constexpr sampler s_near(coord::pixel, address::clamp_to_edge, filter::nearest);
+    const float2 gid_c = float2(gid) + 0.5f;
+    const float2 q_cur  = gid_c - 0.5f * mv;
+    const float2 q_prev = gid_c + 0.5f * mv;
+    const bool in_cur  = (q_cur.x >= 0.0f && q_cur.x < float(mw) && q_cur.y >= 0.0f && q_cur.y < float(mh));
+    const bool in_prev = (q_prev.x >= 0.0f && q_prev.x < float(mw) && q_prev.y >= 0.0f && q_prev.y < float(mh));
+    const float tol = max(2.25f, 0.30f * length(mv));
+    const bool cur_ok  = in_cur  && (length(float2(fwd_mv.sample(s_lin, q_cur).rg) - mv) <= tol);
+    const bool prev_ok = in_prev && (length(-float2(bwd_mv.sample(s_lin, q_prev).rg) - mv) <= tol);
+    const half disocc_cur = (cur_ok && !prev_ok) ? 1.0h : 0.0h;
+    const half occ_prev   = (prev_ok && !cur_ok) ? 1.0h : 0.0h;
+    out_conf.write(half4(disocc_cur, occ_prev, 0.0h, 1.0h), gid);
+
+    if (abs(mv.x) < 0.002f && abs(mv.y) < 0.002f) {
+        half d = fi_ycocg_dist(cur_l4.sample(s_near, gid_c), prev_l4.sample(s_near, gid_c));
+        out_mv_tex.write((d < 0.008h) ? half4(0.0h) : half4(0.001h, 0.0h, 0.0h, 0.0h), gid);
+    } else {
+        out_mv_tex.write(half4(half(mv.x), half(mv.y), 0.0h, 0.0h), gid);
     }
 }

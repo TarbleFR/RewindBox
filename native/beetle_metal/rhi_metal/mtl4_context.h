@@ -2156,222 +2156,34 @@ public:
         return false;
     }
 
-    // Thread-safe MetalFX Frame Interpolator builder for background warm-up queues.
-    // Uses only the passed device and a local MTL4Compiler on Metal 4 (zero contention with compiler4_).
-    static id BuildMetalFXFrameInterpolatorStandalone(id<MTLDevice> dev,
-                                                      bool wantMetal4,
-                                                      uint32_t mvW, uint32_t mvH,
-                                                      uint32_t interpW, uint32_t interpH,
-                                                      MTLPixelFormat fmt,
-                                                      MTLTextureUsage& outColorUsage,
-                                                      MTLTextureUsage& outOutputUsage,
-                                                      MTLTextureUsage& outDepthUsage,
-                                                      MTLTextureUsage& outMotionUsage,
-                                                      id<MTLFence> __strong& outFence) {
-        outColorUsage  = MTLTextureUsageShaderRead;
-        outOutputUsage = MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
-        outDepthUsage  = MTLTextureUsageShaderRead;
-        outMotionUsage = MTLTextureUsageShaderRead;
-        outFence = nil;
-#if BEETLE_HAVE_MTL4_SDK && __has_include(<MetalFX/MTLFXFrameInterpolator.h>)
-        if (@available(iOS 26.0, *)) {
-            if (!dev) return nil;
-            if (fmt != MTLPixelFormatRGBA8Unorm && fmt != MTLPixelFormatBGRA8Unorm) return nil;
-            if (![MTLFXFrameInterpolatorDescriptor supportsDevice:dev]) return nil;
-            MTLFXFrameInterpolatorDescriptor* desc = [MTLFXFrameInterpolatorDescriptor new];
-            desc.colorTextureFormat  = fmt;
-            desc.outputTextureFormat = fmt;
-            desc.depthTextureFormat  = MTLPixelFormatR32Float;
-            desc.motionTextureFormat = MTLPixelFormatRG16Float;
-            desc.inputWidth   = mvW;
-            desc.inputHeight  = mvH;
-            desc.outputWidth  = interpW;
-            desc.outputHeight = interpH;
-
-            if (wantMetal4) {
-                if (![MTLFXFrameInterpolatorDescriptor supportsMetal4FX:dev]) {
-                    return nil;
-                }
-                NSError* compErr = nil;
-                id<MTL4Compiler> localCompiler =
-                    [dev newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:&compErr];
-                if (!localCompiler) return nil;
-                id<MTL4FXFrameInterpolator> fi4 =
-                    [desc newFrameInterpolatorWithDevice:dev compiler:localCompiler];
-                if (!fi4) return nil;
-                id<MTLFence> fence = [dev newFence];
-                if (!fence) return nil;
-                fi4.fence = fence;
-                outFence = fence;
-                outColorUsage  = fi4.colorTextureUsage;
-                outOutputUsage = fi4.outputTextureUsage;
-                outDepthUsage  = fi4.depthTextureUsage;
-                outMotionUsage = fi4.motionTextureUsage;
-                return fi4;
-            }
-            id<MTLFXFrameInterpolator> fi3 = [desc newFrameInterpolatorWithDevice:dev];
-            if (!fi3) return nil;
-            outColorUsage  = fi3.colorTextureUsage;
-            outOutputUsage = fi3.outputTextureUsage;
-            outDepthUsage  = fi3.depthTextureUsage;
-            outMotionUsage = fi3.motionTextureUsage;
-            return fi3;
-        }
-#else
-        (void)dev; (void)wantMetal4; (void)mvW; (void)mvH; (void)interpW; (void)interpH; (void)fmt;
-#endif
-        return nil;
-    }
-
-    // MetalFX Frame Interpolator (MTL4FXFrameInterpolator on Metal 4 / MTLFXFrameInterpolator on Metal 3, iOS 26+)
-    id CreateMetalFXFrameInterpolator(uint32_t mvW, uint32_t mvH,
-                                      uint32_t interpW, uint32_t interpH,
-                                      MTLPixelFormat fmt,
-                                      MTLTextureUsage& outColorUsage,
-                                      MTLTextureUsage& outOutputUsage,
-                                      MTLTextureUsage& outDepthUsage,
-                                      MTLTextureUsage& outMotionUsage,
-                                      id<MTLFence> __strong& outFence) {
-        outColorUsage  = MTLTextureUsageShaderRead;
-        outOutputUsage = MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
-        outDepthUsage  = MTLTextureUsageShaderRead;
-        outMotionUsage = MTLTextureUsageShaderRead;
-        outFence = nil;
-#if BEETLE_HAVE_MTL4_SDK && __has_include(<MetalFX/MTLFXFrameInterpolator.h>)
-        if (@available(iOS 26.0, *)) {
-            if (fmt != MTLPixelFormatRGBA8Unorm && fmt != MTLPixelFormatBGRA8Unorm) return nil;
-            if (![MTLFXFrameInterpolatorDescriptor supportsDevice:device_]) return nil;
-            MTLFXFrameInterpolatorDescriptor* desc = [MTLFXFrameInterpolatorDescriptor new];
-            desc.colorTextureFormat  = fmt;
-            desc.outputTextureFormat = fmt;
-            desc.depthTextureFormat  = MTLPixelFormatR32Float;
-            desc.motionTextureFormat = MTLPixelFormatRG16Float;
-            desc.inputWidth   = mvW;
-            desc.inputHeight  = mvH;
-            desc.outputWidth  = interpW;
-            desc.outputHeight = interpH;
-
-            if (useMetal4_) {
-                if (!compiler4_ || ![MTLFXFrameInterpolatorDescriptor supportsMetal4FX:device_]) {
-                    return nil;
-                }
-                id<MTL4FXFrameInterpolator> fi4 =
-                    [desc newFrameInterpolatorWithDevice:device_ compiler:(id<MTL4Compiler>)compiler4_];
-                if (!fi4) return nil;
-                id<MTLFence> fence = [device_ newFence];
-                if (!fence) return nil;
-                fi4.fence = fence;
-                outFence = fence;
-                outColorUsage  = fi4.colorTextureUsage;
-                outOutputUsage = fi4.outputTextureUsage;
-                outDepthUsage  = fi4.depthTextureUsage;
-                outMotionUsage = fi4.motionTextureUsage;
-                return fi4;
-            }
-            id<MTLFXFrameInterpolator> fi3 = [desc newFrameInterpolatorWithDevice:device_];
-            if (!fi3) return nil;
-            outColorUsage  = fi3.colorTextureUsage;
-            outOutputUsage = fi3.outputTextureUsage;
-            outDepthUsage  = fi3.depthTextureUsage;
-            outMotionUsage = fi3.motionTextureUsage;
-            return fi3;
-        }
-#else
-        (void)mvW; (void)mvH; (void)interpW; (void)interpH; (void)fmt;
-#endif
-        return nil;
-    }
-
-    bool EncodeMetalFXFrameInterpolate(id fiObj,
-                                       id<MTLTexture> curHalf,
-                                       id<MTLTexture> prevHalf,
-                                       id<MTLTexture> depthTex,
-                                       id<MTLTexture> motionTex,
-                                       id<MTLTexture> outMid,
-                                       float dtSec,
-                                       float aspect,
-                                       bool resetHistory) {
-        if (!fiObj || !curHalf || !prevHalf || !depthTex || !motionTex || !outMid || !EnsureFrameCommandBuffer()) {
-            return false;
-        }
-#if BEETLE_HAVE_MTL4_SDK && __has_include(<MetalFX/MTLFXFrameInterpolator.h>)
-        if (@available(iOS 26.0, *)) {
-            if (useMetal4_) {
-                id<MTL4FXFrameInterpolator> fi4 = (id<MTL4FXFrameInterpolator>)fiObj;
-                fi4.colorTexture = curHalf;
-                fi4.prevColorTexture = prevHalf;
-                fi4.depthTexture = depthTex;
-                fi4.motionTexture = motionTex;
-                fi4.outputTexture = outMid;
-                fi4.motionVectorScaleX = 1.0f;
-                fi4.motionVectorScaleY = 1.0f;
-                fi4.deltaTime = dtSec;
-                fi4.nearPlane = 0.1f;
-                fi4.farPlane = 1000.0f;
-                fi4.fieldOfView = 60.0f;
-                fi4.aspectRatio = aspect;
-                fi4.jitterOffsetX = 0.0f;
-                fi4.jitterOffsetY = 0.0f;
-                fi4.depthReversed = NO;
-                fi4.shouldResetHistory = resetHistory ? YES : NO;
-                [fi4 encodeToCommandBuffer:(id<MTL4CommandBuffer>)activeCb4_];
-                fi4.colorTexture = nil;
-                fi4.prevColorTexture = nil;
-                fi4.depthTexture = nil;
-                fi4.motionTexture = nil;
-                fi4.outputTexture = nil;
-                needConsumerBarrier_ = true;
-                return true;
-            }
-            id<MTLFXFrameInterpolator> fi3 = (id<MTLFXFrameInterpolator>)fiObj;
-            fi3.colorTexture = curHalf;
-            fi3.prevColorTexture = prevHalf;
-            fi3.depthTexture = depthTex;
-            fi3.motionTexture = motionTex;
-            fi3.outputTexture = outMid;
-            fi3.motionVectorScaleX = 1.0f;
-            fi3.motionVectorScaleY = 1.0f;
-            fi3.deltaTime = dtSec;
-            fi3.nearPlane = 0.1f;
-            fi3.farPlane = 1000.0f;
-            fi3.fieldOfView = 60.0f;
-            fi3.aspectRatio = aspect;
-            fi3.jitterOffsetX = 0.0f;
-            fi3.jitterOffsetY = 0.0f;
-            fi3.depthReversed = NO;
-            fi3.shouldResetHistory = resetHistory ? YES : NO;
-            [fi3 encodeToCommandBuffer:activeCb3_];
-            fi3.colorTexture = nil;
-            fi3.prevColorTexture = nil;
-            fi3.depthTexture = nil;
-            fi3.motionTexture = nil;
-            fi3.outputTexture = nil;
-            return true;
-        }
-#else
-        (void)dtSec; (void)aspect; (void)resetHistory;
-#endif
-        return false;
-    }
-
-    // Single-encoder 1/2 color + 1/4 & 1/16 YCoCg pyramid + coarse -> fwd/bwd 8x8 -> 4x4 sub-pixel flow + occlusion map + optional PGXP depth downsample
+    // Single-encoder 1/4 & 1/16 YCoCg pyramid -> wide coarse -> global pan mode & coarse VMF ->
+    // concurrent fwd/bwd 8x8 -> concurrent fwd/bwd 4x4 sub-pixel -> concurrent fwd/bwd upsample ->
+    // midpoint (t=0.5) splat -> midpoint resolve & t=0.5 visibility confidence map.
     void EncodeFiOpticalFlow(id<MTLComputePipelineState> psoLuma,
                              id<MTLComputePipelineState> psoCoarse,
+                             id<MTLComputePipelineState> psoCoarseSmooth,
                              id<MTLComputePipelineState> psoFine,
                              id<MTLComputePipelineState> psoRefine4,
                              id<MTLComputePipelineState> psoUpsample,
+                             id<MTLComputePipelineState> psoSplatMid,
+                             id<MTLComputePipelineState> psoResolveMid,
                              id<MTLTexture> curSrc,
-                             id<MTLTexture> curHalf,
                              id<MTLTexture> curLuma4,
                              id<MTLTexture> curLuma16,
                              id<MTLTexture> prevLuma4,
                              id<MTLTexture> prevLuma16,
+                             id<MTLTexture> fwdMvTex,
+                             id<MTLTexture> bwdMvTex,
                              id<MTLTexture> motionTex,
                              id<MTLTexture> confTex,
                              id<MTLBuffer> coarseMvBuf,
+                             id<MTLBuffer> coarseSmoothBuf,
+                             id<MTLBuffer> globalMvBuf,
                              id<MTLBuffer> fineMvBuf,
                              id<MTLBuffer> bwdMvBuf,
                              id<MTLBuffer> fine4MvBuf,
+                             id<MTLBuffer> bwd4MvBuf,
+                             id<MTLBuffer> midPackedBuf,
                              id<MTLBuffer> cutCounterBuf,
                              id<MTLBuffer> sceneCutBuf,
                              uint32_t mvW, uint32_t mvH,
@@ -2379,13 +2191,8 @@ public:
                              uint32_t coarseBx, uint32_t coarseBy,
                              uint32_t fineBx, uint32_t fineBy,
                              uint32_t fine4Bx, uint32_t fine4By,
-                             bool doMotion,
-                             id<MTLComputePipelineState> psoDepth = nil,
-                             id<MTLTexture> srcDepth = nil,
-                             id<MTLTexture> dstDepth = nil,
-                             const float* depthSrcUvRect = nullptr,
-                             const float* depthActiveSubRect = nullptr) {
-        if (!psoLuma || !curSrc || !curHalf || !curLuma4 || !curLuma16 || !EnsureFrameCommandBuffer()) return;
+                             bool doMotion) {
+        if (!psoLuma || !curSrc || !curLuma4 || !curLuma16 || !EnsureFrameCommandBuffer()) return;
         struct FiMatchParamsHost {
             uint32_t cur_w, cur_h;
             uint32_t bx, by;
@@ -2397,28 +2204,23 @@ public:
             uint32_t mv_w, mv_h;
             uint32_t bx4, by4;
             uint32_t bx8, by8;
-            uint32_t pad0, pad1;
+            uint32_t flags, pad1;
         };
-        struct FiDepthParamsHost {
-            float src_uv_rect[4];
-            float active_sub_rect[4];
-            float dst_inv_size[2];
-            float pad[2];
-        };
-        const FiMatchParamsHost coarseP  = { l16W, l16H, coarseBx, coarseBy, 0u, 0u, 1u, 0u };
-        const FiMatchParamsHost fineP    = { mvW,  mvH,  fineBx,   fineBy,   coarseBx, coarseBy, 4u, 0u };
-        const FiMatchParamsHost bwdFineP = { mvW,  mvH,  fineBx,   fineBy,   coarseBx, coarseBy, 4u, 3u };
-        const FiMatchParamsHost refine4P = { mvW,  mvH,  fine4Bx,  fine4By,  fineBx,   fineBy,   2u, 0u };
-        const FiUpsampleParamsHost upP   = { mvW,  mvH,  fine4Bx,  fine4By,  fineBx,   fineBy,   0u, 0u };
-        const bool doDepth = doMotion && psoDepth && srcDepth && dstDepth && depthSrcUvRect && depthActiveSubRect;
-        FiDepthParamsHost depthP{};
-        if (doDepth) {
-            std::memcpy(depthP.src_uv_rect, depthSrcUvRect, sizeof(depthP.src_uv_rect));
-            std::memcpy(depthP.active_sub_rect, depthActiveSubRect, sizeof(depthP.active_sub_rect));
-            depthP.dst_inv_size[0] = 1.0f / std::max(float(mvW), 1.0f);
-            depthP.dst_inv_size[1] = 1.0f / std::max(float(mvH), 1.0f);
-        }
+        const FiMatchParamsHost coarseP   = { l16W, l16H, coarseBx, coarseBy, 0u, 0u, 1u, 0u };
+        const FiMatchParamsHost fineP     = { mvW,  mvH,  fineBx,   fineBy,   coarseBx, coarseBy, 4u, 0u };
+        const FiMatchParamsHost bwdFineP  = { mvW,  mvH,  fineBx,   fineBy,   coarseBx, coarseBy, 4u, 3u };
+        const FiMatchParamsHost refine4P  = { mvW,  mvH,  fine4Bx,  fine4By,  fineBx,   fineBy,   2u, 0u };
+        const FiMatchParamsHost bwdRef4P  = { mvW,  mvH,  fine4Bx,  fine4By,  fineBx,   fineBy,   2u, 1u };
+        const FiUpsampleParamsHost upFwdP = { mvW,  mvH,  fine4Bx,  fine4By,  fineBx,   fineBy,   0u, 0u };
+        const FiUpsampleParamsHost upBwdP = { mvW,  mvH,  fine4Bx,  fine4By,  fineBx,   fineBy,   1u, 0u };
+        const size_t midPackedBytes = size_t(mvW) * size_t(mvH) * 4u;
         const MTLSize lumaGroups = MTLSizeMake((mvW + 15u) / 16u, (mvH + 15u) / 16u, 1u);
+        const bool canRunMotion = doMotion && psoCoarse && psoCoarseSmooth && psoFine && psoRefine4 &&
+                                  psoUpsample && psoSplatMid && psoResolveMid && prevLuma4 && prevLuma16 &&
+                                  fwdMvTex && bwdMvTex && motionTex && confTex && coarseMvBuf &&
+                                  coarseSmoothBuf && globalMvBuf && fineMvBuf && bwdMvBuf && fine4MvBuf &&
+                                  bwd4MvBuf && midPackedBuf && cutCounterBuf && sceneCutBuf &&
+                                  (midPackedBytes > 0u);
 
         if (useMetal4_) {
 #if BEETLE_HAVE_MTL4_SDK
@@ -2433,30 +2235,29 @@ public:
                 id<MTL4ArgumentTable> ct = (id<MTL4ArgumentTable>)compArgTable_;
                 [ce setArgumentTable:ct];
 
-                // Step 1: 1/2 color + 1/4 & 1/16 YCoCg feature pyramid
+                // Step 1: 1/4 & 1/16 YCoCg feature pyramid
                 [ce setComputePipelineState:psoLuma];
                 [ct setTexture:curSrc.gpuResourceID    atIndex:0];
                 [ct setTexture:curLuma4.gpuResourceID  atIndex:1];
                 [ct setTexture:curLuma16.gpuResourceID atIndex:2];
-                [ct setTexture:curHalf.gpuResourceID   atIndex:3];
                 [ce dispatchThreadgroups:lumaGroups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
 
-                if (doMotion && psoCoarse && psoFine && psoRefine4 && psoUpsample && prevLuma4 && prevLuma16 &&
-                    motionTex && confTex && coarseMvBuf && fineMvBuf && bwdMvBuf && fine4MvBuf &&
-                    cutCounterBuf && sceneCutBuf) {
+                if (canRunMotion) {
                     const uint64_t coarseAddr  = AllocUniform(&coarseP,  sizeof(coarseP));
                     const uint64_t fineAddr    = AllocUniform(&fineP,    sizeof(fineP));
                     const uint64_t bwdFineAddr = AllocUniform(&bwdFineP, sizeof(bwdFineP));
                     const uint64_t refine4Addr = AllocUniform(&refine4P, sizeof(refine4P));
-                    const uint64_t upAddr      = AllocUniform(&upP,      sizeof(upP));
-                    const uint64_t depthAddr   = doDepth ? AllocUniform(&depthP, sizeof(depthP)) : 0ull;
+                    const uint64_t bwdRef4Addr = AllocUniform(&bwdRef4P, sizeof(bwdRef4P));
+                    const uint64_t upFwdAddr   = AllocUniform(&upFwdP,   sizeof(upFwdP));
+                    const uint64_t upBwdAddr   = AllocUniform(&upBwdP,   sizeof(upBwdP));
 
                     [ce fillBuffer:cutCounterBuf range:NSMakeRange(0, 16) value:0];
+                    [ce fillBuffer:midPackedBuf  range:NSMakeRange(0, midPackedBytes) value:0];
                     [ce barrierAfterEncoderStages:(MTLStageDispatch | MTLStageBlit)
                               beforeEncoderStages:MTLStageDispatch
                                 visibilityOptions:MTL4VisibilityOptionDevice];
 
-                    // Step 2: Coarse 1/16 YCoCg search (128 threads = 4 SIMD-groups, 2x higher active occupancy)
+                    // Step 2: Wide coarse 1/16 YCoCg search [-24,+24] x [-12,+12]
                     [ce setComputePipelineState:psoCoarse];
                     [ct setTexture:curLuma16.gpuResourceID  atIndex:0];
                     [ct setTexture:prevLuma16.gpuResourceID atIndex:1];
@@ -2468,66 +2269,117 @@ public:
                               beforeEncoderStages:MTLStageDispatch
                                 visibilityOptions:MTL4VisibilityOptionDevice];
 
-                    // Step 3a+3b: Forward (cur->prev) + Backward (prev->cur, flags=3 skips cut_blocks)
-                    // fine 8x8 YCoCg refinement run concurrently (disjoint outputs fineMvBuf/cutCounterBuf vs bwdMvBuf)
-                    // sharing curLuma4/prevLuma4/coarseMvBuf in Apple GPU SLC/L2.
+                    // Step 2b: Global pan mode + 3x3 confidence-aware coarse VMF
+                    [ce setComputePipelineState:psoCoarseSmooth];
+                    [ct setAddress:coarseAddr                 atIndex:0];
+                    [ct setAddress:coarseMvBuf.gpuAddress     atIndex:1];
+                    [ct setAddress:coarseSmoothBuf.gpuAddress atIndex:2];
+                    [ct setAddress:globalMvBuf.gpuAddress     atIndex:3];
+                    [ce dispatchThreadgroups:MTLSizeMake(1, 1, 1)
+                       threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+                    [ce barrierAfterEncoderStages:MTLStageDispatch
+                              beforeEncoderStages:MTLStageDispatch
+                                visibilityOptions:MTL4VisibilityOptionDevice];
+
+                    // Step 3a+3b: Concurrent forward & backward 8x8 YCoCg refinement
                     [ce setComputePipelineState:psoFine];
-                    [ct setTexture:curLuma4.gpuResourceID   atIndex:0];
-                    [ct setTexture:prevLuma4.gpuResourceID  atIndex:1];
-                    [ct setAddress:fineAddr                 atIndex:0];
-                    [ct setAddress:coarseMvBuf.gpuAddress   atIndex:1];
-                    [ct setAddress:fineMvBuf.gpuAddress     atIndex:2];
-                    [ct setAddress:cutCounterBuf.gpuAddress atIndex:3];
+                    [ct setTexture:curLuma4.gpuResourceID     atIndex:0];
+                    [ct setTexture:prevLuma4.gpuResourceID    atIndex:1];
+                    [ct setAddress:fineAddr                   atIndex:0];
+                    [ct setAddress:coarseSmoothBuf.gpuAddress atIndex:1];
+                    [ct setAddress:fineMvBuf.gpuAddress       atIndex:2];
+                    [ct setAddress:cutCounterBuf.gpuAddress   atIndex:3];
+                    [ct setAddress:globalMvBuf.gpuAddress     atIndex:4];
                     [ce dispatchThreadgroups:MTLSizeMake(fineBx, fineBy, 1)
                        threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
 
-                    [ct setTexture:prevLuma4.gpuResourceID  atIndex:0];
-                    [ct setTexture:curLuma4.gpuResourceID   atIndex:1];
-                    [ct setAddress:bwdFineAddr              atIndex:0];
-                    [ct setAddress:coarseMvBuf.gpuAddress   atIndex:1];
-                    [ct setAddress:bwdMvBuf.gpuAddress      atIndex:2];
-                    [ct setAddress:cutCounterBuf.gpuAddress atIndex:3];
+                    [ct setTexture:prevLuma4.gpuResourceID    atIndex:0];
+                    [ct setTexture:curLuma4.gpuResourceID     atIndex:1];
+                    [ct setAddress:bwdFineAddr                atIndex:0];
+                    [ct setAddress:coarseSmoothBuf.gpuAddress atIndex:1];
+                    [ct setAddress:bwdMvBuf.gpuAddress        atIndex:2];
+                    [ct setAddress:cutCounterBuf.gpuAddress   atIndex:3];
+                    [ct setAddress:globalMvBuf.gpuAddress     atIndex:4];
                     [ce dispatchThreadgroups:MTLSizeMake(fineBx, fineBy, 1)
                        threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
                     [ce barrierAfterEncoderStages:MTLStageDispatch
                               beforeEncoderStages:MTLStageDispatch
                                 visibilityOptions:MTL4VisibilityOptionDevice];
 
-                    // Step 4: Fine 4x4 sub-block YCoCg + 2D parabolic sub-pixel refinement (cur->prev)
+                    // Step 4a+4b: Concurrent forward & backward 4x4 sub-pixel refinement
                     [ce setComputePipelineState:psoRefine4];
                     [ct setTexture:curLuma4.gpuResourceID   atIndex:0];
                     [ct setTexture:prevLuma4.gpuResourceID  atIndex:1];
                     [ct setAddress:refine4Addr              atIndex:0];
                     [ct setAddress:fineMvBuf.gpuAddress     atIndex:1];
                     [ct setAddress:fine4MvBuf.gpuAddress    atIndex:2];
+                    [ct setAddress:globalMvBuf.gpuAddress   atIndex:3];
+                    [ce dispatchThreadgroups:MTLSizeMake(fine4Bx, fine4By, 1)
+                       threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+
+                    [ct setTexture:prevLuma4.gpuResourceID  atIndex:0];
+                    [ct setTexture:curLuma4.gpuResourceID   atIndex:1];
+                    [ct setAddress:bwdRef4Addr              atIndex:0];
+                    [ct setAddress:bwdMvBuf.gpuAddress      atIndex:1];
+                    [ct setAddress:bwd4MvBuf.gpuAddress     atIndex:2];
+                    [ct setAddress:globalMvBuf.gpuAddress   atIndex:3];
                     [ce dispatchThreadgroups:MTLSizeMake(fine4Bx, fine4By, 1)
                        threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
                     [ce barrierAfterEncoderStages:MTLStageDispatch
                               beforeEncoderStages:MTLStageDispatch
                                 visibilityOptions:MTL4VisibilityOptionDevice];
 
-                    // Step 5: 3x3 VMF + sub-pixel YCoCg bilateral upsample + forward-backward confidence map
+                    // Step 5a+5b: Concurrent forward & backward 3x3 VMF + bilateral upsample
                     [ce setComputePipelineState:psoUpsample];
                     [ct setAddress:fine4MvBuf.gpuAddress    atIndex:0];
-                    [ct setAddress:bwdMvBuf.gpuAddress      atIndex:1];
-                    [ct setAddress:cutCounterBuf.gpuAddress atIndex:2];
-                    [ct setAddress:sceneCutBuf.gpuAddress   atIndex:3];
-                    [ct setAddress:upAddr                   atIndex:4];
-                    [ct setTexture:motionTex.gpuResourceID  atIndex:0];
+                    [ct setAddress:cutCounterBuf.gpuAddress atIndex:1];
+                    [ct setAddress:sceneCutBuf.gpuAddress   atIndex:2];
+                    [ct setAddress:globalMvBuf.gpuAddress   atIndex:3];
+                    [ct setAddress:upFwdAddr                atIndex:4];
+                    [ct setTexture:fwdMvTex.gpuResourceID   atIndex:0];
                     [ct setTexture:curLuma4.gpuResourceID   atIndex:1];
                     [ct setTexture:prevLuma4.gpuResourceID  atIndex:2];
-                    [ct setTexture:confTex.gpuResourceID    atIndex:3];
-                    // Step 5+6: Upsample + optional PGXP Depth downsample run concurrently
-                    // (disjoint resources: motionTex/confTex/sceneCutBuf vs srcDepth->dstDepth).
                     [ce dispatchThreadgroups:lumaGroups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
 
-                    if (doDepth) {
-                        [ce setComputePipelineState:psoDepth];
-                        [ct setTexture:srcDepth.gpuResourceID atIndex:0];
-                        [ct setTexture:dstDepth.gpuResourceID atIndex:1];
-                        [ct setAddress:depthAddr              atIndex:0];
-                        [ce dispatchThreadgroups:lumaGroups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
-                    }
+                    [ct setAddress:bwd4MvBuf.gpuAddress     atIndex:0];
+                    [ct setAddress:cutCounterBuf.gpuAddress atIndex:1];
+                    [ct setAddress:sceneCutBuf.gpuAddress   atIndex:2];
+                    [ct setAddress:globalMvBuf.gpuAddress   atIndex:3];
+                    [ct setAddress:upBwdAddr                atIndex:4];
+                    [ct setTexture:bwdMvTex.gpuResourceID   atIndex:0];
+                    [ct setTexture:prevLuma4.gpuResourceID  atIndex:1];
+                    [ct setTexture:curLuma4.gpuResourceID   atIndex:2];
+                    [ce dispatchThreadgroups:lumaGroups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+                    [ce barrierAfterEncoderStages:MTLStageDispatch
+                              beforeEncoderStages:MTLStageDispatch
+                                visibilityOptions:MTL4VisibilityOptionDevice];
+
+                    // Step 6: Midpoint (t=0.5) forward-backward splatting
+                    [ce setComputePipelineState:psoSplatMid];
+                    [ct setAddress:midPackedBuf.gpuAddress  atIndex:0];
+                    [ct setAddress:globalMvBuf.gpuAddress   atIndex:1];
+                    [ct setAddress:upFwdAddr                atIndex:2];
+                    [ct setTexture:fwdMvTex.gpuResourceID   atIndex:0];
+                    [ct setTexture:bwdMvTex.gpuResourceID   atIndex:1];
+                    [ct setTexture:curLuma4.gpuResourceID   atIndex:2];
+                    [ct setTexture:prevLuma4.gpuResourceID  atIndex:3];
+                    [ce dispatchThreadgroups:lumaGroups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+                    [ce barrierAfterEncoderStages:MTLStageDispatch
+                              beforeEncoderStages:MTLStageDispatch
+                                visibilityOptions:MTL4VisibilityOptionDevice];
+
+                    // Step 7: Midpoint resolve + background hole-fill + t=0.5 visibility confidence map
+                    [ce setComputePipelineState:psoResolveMid];
+                    [ct setAddress:midPackedBuf.gpuAddress  atIndex:0];
+                    [ct setAddress:globalMvBuf.gpuAddress   atIndex:1];
+                    [ct setAddress:upFwdAddr                atIndex:2];
+                    [ct setTexture:motionTex.gpuResourceID  atIndex:0];
+                    [ct setTexture:confTex.gpuResourceID    atIndex:1];
+                    [ct setTexture:fwdMvTex.gpuResourceID   atIndex:2];
+                    [ct setTexture:bwdMvTex.gpuResourceID   atIndex:3];
+                    [ct setTexture:curLuma4.gpuResourceID   atIndex:4];
+                    [ct setTexture:prevLuma4.gpuResourceID  atIndex:5];
+                    [ce dispatchThreadgroups:lumaGroups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
                 }
 
                 [ce barrierAfterStages:(MTLStageDispatch | MTLStageBlit)
@@ -2540,9 +2392,10 @@ public:
             return;
         }
 
-        if (doMotion && cutCounterBuf) {
+        if (canRunMotion) {
             id<MTLBlitCommandEncoder> blit = [activeCb3_ blitCommandEncoder];
             [blit fillBuffer:cutCounterBuf range:NSMakeRange(0, 16) value:0];
+            [blit fillBuffer:midPackedBuf  range:NSMakeRange(0, midPackedBytes) value:0];
             [blit endEncoding];
         }
         id<MTLComputeCommandEncoder> ce = [activeCb3_ computeCommandEncoder];
@@ -2550,11 +2403,8 @@ public:
         [ce setTexture:curSrc    atIndex:0];
         [ce setTexture:curLuma4  atIndex:1];
         [ce setTexture:curLuma16 atIndex:2];
-        [ce setTexture:curHalf   atIndex:3];
         [ce dispatchThreadgroups:lumaGroups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
-        if (doMotion && psoCoarse && psoFine && psoRefine4 && psoUpsample && prevLuma4 && prevLuma16 &&
-            motionTex && confTex && coarseMvBuf && fineMvBuf && bwdMvBuf && fine4MvBuf &&
-            cutCounterBuf && sceneCutBuf) {
+        if (canRunMotion) {
             [ce setComputePipelineState:psoCoarse];
             [ce setTexture:curLuma16  atIndex:0];
             [ce setTexture:prevLuma16 atIndex:1];
@@ -2563,23 +2413,32 @@ public:
             [ce dispatchThreadgroups:MTLSizeMake(coarseBx, coarseBy, 1)
                threadsPerThreadgroup:MTLSizeMake(16, 8, 1)];
 
+            [ce setComputePipelineState:psoCoarseSmooth];
+            [ce setBytes:&coarseP length:sizeof(coarseP) atIndex:0];
+            [ce setBuffer:coarseMvBuf     offset:0 atIndex:1];
+            [ce setBuffer:coarseSmoothBuf offset:0 atIndex:2];
+            [ce setBuffer:globalMvBuf     offset:0 atIndex:3];
+            [ce dispatchThreadgroups:MTLSizeMake(1, 1, 1)
+               threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+
             [ce setComputePipelineState:psoFine];
             [ce setTexture:curLuma4  atIndex:0];
             [ce setTexture:prevLuma4 atIndex:1];
             [ce setBytes:&fineP length:sizeof(fineP) atIndex:0];
-            [ce setBuffer:coarseMvBuf   offset:0 atIndex:1];
-            [ce setBuffer:fineMvBuf     offset:0 atIndex:2];
-            [ce setBuffer:cutCounterBuf offset:0 atIndex:3];
+            [ce setBuffer:coarseSmoothBuf offset:0 atIndex:1];
+            [ce setBuffer:fineMvBuf       offset:0 atIndex:2];
+            [ce setBuffer:cutCounterBuf   offset:0 atIndex:3];
+            [ce setBuffer:globalMvBuf     offset:0 atIndex:4];
             [ce dispatchThreadgroups:MTLSizeMake(fineBx, fineBy, 1)
                threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
 
-            [ce setComputePipelineState:psoFine];
             [ce setTexture:prevLuma4 atIndex:0];
             [ce setTexture:curLuma4  atIndex:1];
             [ce setBytes:&bwdFineP length:sizeof(bwdFineP) atIndex:0];
-            [ce setBuffer:coarseMvBuf   offset:0 atIndex:1];
-            [ce setBuffer:bwdMvBuf      offset:0 atIndex:2];
-            [ce setBuffer:cutCounterBuf offset:0 atIndex:3];
+            [ce setBuffer:coarseSmoothBuf offset:0 atIndex:1];
+            [ce setBuffer:bwdMvBuf        offset:0 atIndex:2];
+            [ce setBuffer:cutCounterBuf   offset:0 atIndex:3];
+            [ce setBuffer:globalMvBuf     offset:0 atIndex:4];
             [ce dispatchThreadgroups:MTLSizeMake(fineBx, fineBy, 1)
                threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
 
@@ -2587,30 +2446,63 @@ public:
             [ce setTexture:curLuma4  atIndex:0];
             [ce setTexture:prevLuma4 atIndex:1];
             [ce setBytes:&refine4P length:sizeof(refine4P) atIndex:0];
-            [ce setBuffer:fineMvBuf  offset:0 atIndex:1];
-            [ce setBuffer:fine4MvBuf offset:0 atIndex:2];
+            [ce setBuffer:fineMvBuf   offset:0 atIndex:1];
+            [ce setBuffer:fine4MvBuf  offset:0 atIndex:2];
+            [ce setBuffer:globalMvBuf offset:0 atIndex:3];
+            [ce dispatchThreadgroups:MTLSizeMake(fine4Bx, fine4By, 1)
+               threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+
+            [ce setTexture:prevLuma4 atIndex:0];
+            [ce setTexture:curLuma4  atIndex:1];
+            [ce setBytes:&bwdRef4P length:sizeof(bwdRef4P) atIndex:0];
+            [ce setBuffer:bwdMvBuf    offset:0 atIndex:1];
+            [ce setBuffer:bwd4MvBuf   offset:0 atIndex:2];
+            [ce setBuffer:globalMvBuf offset:0 atIndex:3];
             [ce dispatchThreadgroups:MTLSizeMake(fine4Bx, fine4By, 1)
                threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
 
             [ce setComputePipelineState:psoUpsample];
             [ce setBuffer:fine4MvBuf    offset:0 atIndex:0];
-            [ce setBuffer:bwdMvBuf      offset:0 atIndex:1];
-            [ce setBuffer:cutCounterBuf offset:0 atIndex:2];
-            [ce setBuffer:sceneCutBuf   offset:0 atIndex:3];
-            [ce setBytes:&upP length:sizeof(upP) atIndex:4];
-            [ce setTexture:motionTex atIndex:0];
+            [ce setBuffer:cutCounterBuf offset:0 atIndex:1];
+            [ce setBuffer:sceneCutBuf   offset:0 atIndex:2];
+            [ce setBuffer:globalMvBuf   offset:0 atIndex:3];
+            [ce setBytes:&upFwdP length:sizeof(upFwdP) atIndex:4];
+            [ce setTexture:fwdMvTex  atIndex:0];
             [ce setTexture:curLuma4  atIndex:1];
             [ce setTexture:prevLuma4 atIndex:2];
-            [ce setTexture:confTex   atIndex:3];
             [ce dispatchThreadgroups:lumaGroups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
 
-            if (doDepth) {
-                [ce setComputePipelineState:psoDepth];
-                [ce setTexture:srcDepth atIndex:0];
-                [ce setTexture:dstDepth atIndex:1];
-                [ce setBytes:&depthP length:sizeof(depthP) atIndex:0];
-                [ce dispatchThreadgroups:lumaGroups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
-            }
+            [ce setBuffer:bwd4MvBuf     offset:0 atIndex:0];
+            [ce setBuffer:cutCounterBuf offset:0 atIndex:1];
+            [ce setBuffer:sceneCutBuf   offset:0 atIndex:2];
+            [ce setBuffer:globalMvBuf   offset:0 atIndex:3];
+            [ce setBytes:&upBwdP length:sizeof(upBwdP) atIndex:4];
+            [ce setTexture:bwdMvTex  atIndex:0];
+            [ce setTexture:prevLuma4 atIndex:1];
+            [ce setTexture:curLuma4  atIndex:2];
+            [ce dispatchThreadgroups:lumaGroups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+
+            [ce setComputePipelineState:psoSplatMid];
+            [ce setBuffer:midPackedBuf offset:0 atIndex:0];
+            [ce setBuffer:globalMvBuf  offset:0 atIndex:1];
+            [ce setBytes:&upFwdP length:sizeof(upFwdP) atIndex:2];
+            [ce setTexture:fwdMvTex  atIndex:0];
+            [ce setTexture:bwdMvTex  atIndex:1];
+            [ce setTexture:curLuma4  atIndex:2];
+            [ce setTexture:prevLuma4 atIndex:3];
+            [ce dispatchThreadgroups:lumaGroups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+
+            [ce setComputePipelineState:psoResolveMid];
+            [ce setBuffer:midPackedBuf offset:0 atIndex:0];
+            [ce setBuffer:globalMvBuf  offset:0 atIndex:1];
+            [ce setBytes:&upFwdP length:sizeof(upFwdP) atIndex:2];
+            [ce setTexture:motionTex atIndex:0];
+            [ce setTexture:confTex   atIndex:1];
+            [ce setTexture:fwdMvTex  atIndex:2];
+            [ce setTexture:bwdMvTex  atIndex:3];
+            [ce setTexture:curLuma4  atIndex:4];
+            [ce setTexture:prevLuma4 atIndex:5];
+            [ce dispatchThreadgroups:lumaGroups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
         }
         [ce endEncoding];
     }
