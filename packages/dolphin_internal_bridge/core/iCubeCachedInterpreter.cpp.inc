@@ -1765,6 +1765,33 @@ std::string BuildSliceSampleReport(u32 top_n, u64 min_samples)
   s_slice_sampler.reset_requested.store(true, std::memory_order_release);
   return std::move(out).str();
 }
+
+// TEMP PROBE Seg64 - remove after next physical iPhone capture.
+// Cold-only CIR+ cache counters (zero hot-loop instructions) to verify whether
+// FEATURE_FLAG_MSR_FP increases DoJit compiles, ClearCache flushes, or code footprint.
+static std::atomic<u64> s_seg64_dojit_total{0};
+static std::atomic<u64> s_seg64_dojit_fp0{0};
+static std::atomic<u64> s_seg64_dojit_fp1{0};
+static std::atomic<u64> s_seg64_clear_cache{0};
+static std::atomic<u64> s_seg64_code_bytes{0};
+static std::atomic<u64> s_seg64_live_blocks{0};
+
+[[gnu::cold]] void SnapshotSeg64CacheProbe(u64* dojit_total, u64* dojit_fp0, u64* dojit_fp1,
+                                           u64* clear_cache, u64* code_bytes, u64* live_blocks)
+{
+  if (dojit_total)
+    *dojit_total = s_seg64_dojit_total.load(std::memory_order_relaxed);
+  if (dojit_fp0)
+    *dojit_fp0 = s_seg64_dojit_fp0.load(std::memory_order_relaxed);
+  if (dojit_fp1)
+    *dojit_fp1 = s_seg64_dojit_fp1.load(std::memory_order_relaxed);
+  if (clear_cache)
+    *clear_cache = s_seg64_clear_cache.load(std::memory_order_relaxed);
+  if (code_bytes)
+    *code_bytes = s_seg64_code_bytes.load(std::memory_order_relaxed);
+  if (live_blocks)
+    *live_blocks = s_seg64_live_blocks.load(std::memory_order_relaxed);
+}
 }  // namespace CIRProfiler
 
 // iCube: counted-store-loop (memset) recognizer (MAIN_CIR_STORE_LOOP_FF). Result of scanning a built
@@ -2485,6 +2512,14 @@ std::optional<CI_LoadStoreForm> CI_ClassifyLoadStore(UGeckoInstruction inst)
   code_block.m_stats = &js.st;
   code_block.m_gpa = &js.gpa;
   code_block.m_fpa = &js.fpa;
+
+  // TEMP PROBE Seg64 - remove after next capture.
+  CIRProfiler::s_seg64_dojit_total.store(0, std::memory_order_relaxed);
+  CIRProfiler::s_seg64_dojit_fp0.store(0, std::memory_order_relaxed);
+  CIRProfiler::s_seg64_dojit_fp1.store(0, std::memory_order_relaxed);
+  CIRProfiler::s_seg64_clear_cache.store(0, std::memory_order_relaxed);
+  CIRProfiler::s_seg64_code_bytes.store(0, std::memory_order_relaxed);
+  CIRProfiler::s_seg64_live_blocks.store(0, std::memory_order_relaxed);
 
   return true;
 }
@@ -9448,6 +9483,19 @@ void CachedInterpreter::ResetFreeMemoryRanges()
 
       m_block_cache.FinalizeBlock(*b, jo.enableBlocklink, code_block, m_code_buffer);
 
+      // TEMP PROBE Seg64 - remove after next capture (cold compile path only).
+      CIRProfiler::s_seg64_dojit_total.fetch_add(1, std::memory_order_relaxed);
+      if ((b->feature_flags & FEATURE_FLAG_MSR_FP) != 0)
+        CIRProfiler::s_seg64_dojit_fp1.fetch_add(1, std::memory_order_relaxed);
+      else
+        CIRProfiler::s_seg64_dojit_fp0.fetch_add(1, std::memory_order_relaxed);
+      CIRProfiler::s_seg64_live_blocks.fetch_add(1, std::memory_order_relaxed);
+      if (b->near_end >= b->near_begin)
+      {
+        CIRProfiler::s_seg64_code_bytes.fetch_add(
+            static_cast<u64>(b->near_end - b->near_begin), std::memory_order_relaxed);
+      }
+
 #ifdef JIT_LOG_GENERATED_CODE
       LogGeneratedCode();
 #endif
@@ -11839,6 +11887,10 @@ void CachedInterpreter::ClearCache()
   m_block_cache.ClearRangesToFree();
   ClearCodeSpace();
   ResetFreeMemoryRanges();
+  // TEMP PROBE Seg64 - remove after next capture.
+  CIRProfiler::s_seg64_clear_cache.fetch_add(1, std::memory_order_relaxed);
+  CIRProfiler::s_seg64_code_bytes.store(0, std::memory_order_relaxed);
+  CIRProfiler::s_seg64_live_blocks.store(0, std::memory_order_relaxed);
   RefreshConfig();
   Host_JitCacheInvalidation();
 }
