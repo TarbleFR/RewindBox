@@ -3,6 +3,7 @@ run-name: MoltenVK rebuild from Khronos source • ${{ github.sha }}
 # Recompiles Khronos MoltenVK at the tag of build-utils/melonx/moltenvk-rebuild.json (maintainer's agreement, 3 Nov 2026).
 # It packages nothing: a delivery adopts the artifact by its digests (identity.json).
 'on':
+  workflow_dispatch: {}
   push:
     branches:
     - Claude
@@ -32,5 +33,5 @@ jobs:
       with:
         name: MeloNX-MoltenVK-rebuild-${{ github.sha }}
         path: dist/melonx-moltenvk-rebuild
-        retention-days: 30
+        retention-days: 90
         if-no-files-found: error
