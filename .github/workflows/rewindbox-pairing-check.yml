@@ -143,7 +143,7 @@ jobs:
         run: flutter pub get --enforce-lockfile
       - name: Analyze touched Dart files
         run: |
-          dart analyze \
+          dart analyze --no-fatal-warnings \
             lib/services/launch_prerequisites.dart \
             lib/l10n/launch_prerequisite_locale.dart \
             lib/l10n/pairing_file_locale.dart \

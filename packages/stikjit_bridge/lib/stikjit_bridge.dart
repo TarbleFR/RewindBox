@@ -76,12 +76,11 @@ class StikjitBridge {
   }) async {
     await _channel.invokeMethod<Object?>('startOnDevicePairing', <String, Object?>{
       'hostName': hostName,
-      if (localizedPinTitle != null) 'localizedPinTitle': localizedPinTitle,
-      if (localizedPinBody != null) 'localizedPinBody': localizedPinBody,
-      if (localizedDoneTitle != null) 'localizedDoneTitle': localizedDoneTitle,
-      if (localizedDoneBody != null) 'localizedDoneBody': localizedDoneBody,
-      if (localizedLiveSubtitle != null)
-        'localizedLiveSubtitle': localizedLiveSubtitle,
+      'localizedPinTitle': ?localizedPinTitle,
+      'localizedPinBody': ?localizedPinBody,
+      'localizedDoneTitle': ?localizedDoneTitle,
+      'localizedDoneBody': ?localizedDoneBody,
+      'localizedLiveSubtitle': ?localizedLiveSubtitle,
     });
   }
 
