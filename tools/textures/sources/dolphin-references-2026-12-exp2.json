@@ -1,0 +1,583 @@
+[
+ {
+  "id": "gc-gh-super-mario-eclipse",
+  "system": "gc",
+  "engine": "dolphin",
+  "title": "Super Mario Sunshine / Eclipse Texture Packs",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Super Mario Sunshine",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-region-free-id",
+      "value": "GMS"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "iZePlayzYT"
+  ],
+  "page_url": "https://github.com/iZePlayzYT/SuperMarioEclipse-TexturePacks",
+  "source_id": "github:iZePlayzYT/SuperMarioEclipse-TexturePacks",
+  "licence": {
+   "summary": "See repository README for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://github.com/iZePlayzYT/SuperMarioEclipse-TexturePacks"
+  },
+  "family": "gc-gh-super-mario-eclipse",
+  "notes": "Dolphin texture packs for Super Mario Eclipse / Sunshine. Verified via GitHub API (2026-12-25). Files were not downloaded or hosted by RewindBox."
+ },
+ {
+  "id": "gc-gb-9721-loading-screen-textures",
+  "system": "gc",
+  "engine": "dolphin",
+  "title": "Sonic Riders — Loading Screen Textures",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Sonic Riders",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-region-free-id",
+      "value": "GXE"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "swordkiller55623"
+  ],
+  "page_url": "https://gamebanana.com/mods/9721",
+  "source_id": "gamebanana:9721",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/9721"
+  },
+  "family": "gc-gb-9721-loading-screen-textures",
+  "notes": "GameBanana mod discovered via API v11 Pass 2 (2026-12-25); game identity matched from verified catalog/Libretro/Enhancements data, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "gc-gb-34117-survival-mode-battle-race-hd-elements",
+  "system": "gc",
+  "engine": "dolphin",
+  "title": "Sonic Riders — Survival Mode: Battle Race HD Elements",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Sonic Riders",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-region-free-id",
+      "value": "GXE"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "FinalPhoenixSwitch"
+  ],
+  "page_url": "https://gamebanana.com/mods/34117",
+  "source_id": "gamebanana:34117",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/34117"
+  },
+  "family": "gc-gb-34117-survival-mode-battle-race-hd-elements",
+  "notes": "GameBanana mod discovered via API v11 Pass 2 (2026-12-25); game identity matched from verified catalog/Libretro/Enhancements data, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "gc-gb-594300-billy-hatcher-proto-pack",
+  "system": "gc",
+  "engine": "dolphin",
+  "title": "Billy Hatcher and the Giant Egg — Billy Hatcher Proto Pack",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Billy Hatcher and the Giant Egg",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-disc-game-id",
+      "value": "GEZE8P"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Shadowth117"
+  ],
+  "page_url": "https://gamebanana.com/mods/594300",
+  "source_id": "gamebanana:594300",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/594300"
+  },
+  "family": "gc-gb-594300-billy-hatcher-proto-pack",
+  "notes": "GameBanana mod discovered via API v11 Pass 2 (2026-12-25); game identity matched from verified catalog/Libretro/Enhancements data, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "gc-gb-607341-texture-mod-gloey-texture",
+  "system": "gc",
+  "engine": "dolphin",
+  "title": "Pokémon XD: Gale of Darkness — Texture Mod_Gloey Texture",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Pokémon XD: Gale of Darkness",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-disc-game-id",
+      "value": "GXXE01"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Tursh"
+  ],
+  "page_url": "https://gamebanana.com/mods/607341",
+  "source_id": "gamebanana:607341",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/607341"
+  },
+  "family": "gc-gb-607341-texture-mod-gloey-texture",
+  "notes": "GameBanana mod discovered via API v11 Pass 2 (2026-12-25); game identity matched from verified catalog/Libretro/Enhancements data, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "gc-gb-616398-texture-mod-lileep-texture",
+  "system": "gc",
+  "engine": "dolphin",
+  "title": "Pokémon XD: Gale of Darkness — Texture Mod_Lileep Texture",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Pokémon XD: Gale of Darkness",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-disc-game-id",
+      "value": "GXXE01"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Tursh"
+  ],
+  "page_url": "https://gamebanana.com/mods/616398",
+  "source_id": "gamebanana:616398",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/616398"
+  },
+  "family": "gc-gb-616398-texture-mod-lileep-texture",
+  "notes": "GameBanana mod discovered via API v11 Pass 2 (2026-12-25); game identity matched from verified catalog/Libretro/Enhancements data, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "wii-gb-246816-galaxy-peach-texture-pack",
+  "system": "wii",
+  "engine": "dolphin",
+  "title": "Mario Kart Wii — Galaxy Peach Texture Pack",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Mario Kart Wii",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-disc-game-id",
+      "value": "RMCP01"
+     }
+    ],
+    "regions": [
+     "Europe"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "iMeow"
+  ],
+  "page_url": "https://gamebanana.com/mods/246816",
+  "source_id": "gamebanana:246816",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/246816"
+  },
+  "family": "wii-gb-246816-galaxy-peach-texture-pack",
+  "notes": "GameBanana mod discovered via API v11 Pass 2 (2026-12-25); game identity matched from verified catalog/Libretro/Enhancements data, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "wii-gb-246886-meowser-texture-pack",
+  "system": "wii",
+  "engine": "dolphin",
+  "title": "Mario Kart Wii — Meowser Texture Pack",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Mario Kart Wii",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-disc-game-id",
+      "value": "RMCP01"
+     }
+    ],
+    "regions": [
+     "Europe"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "iMeow"
+  ],
+  "page_url": "https://gamebanana.com/mods/246886",
+  "source_id": "gamebanana:246886",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/246886"
+  },
+  "family": "wii-gb-246886-meowser-texture-pack",
+  "notes": "GameBanana mod discovered via API v11 Pass 2 (2026-12-25); game identity matched from verified catalog/Libretro/Enhancements data, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "wii-gb-415591-mario-racer-formula-1-pack",
+  "system": "wii",
+  "engine": "dolphin",
+  "title": "Mario Kart Wii — Mario (Racer) Formula 1 Pack",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Mario Kart Wii",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-disc-game-id",
+      "value": "RMCP01"
+     }
+    ],
+    "regions": [
+     "Europe"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Ghost1646038"
+  ],
+  "page_url": "https://gamebanana.com/mods/415591",
+  "source_id": "gamebanana:415591",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/415591"
+  },
+  "family": "wii-gb-415591-mario-racer-formula-1-pack",
+  "notes": "GameBanana mod discovered via API v11 Pass 2 (2026-12-25); game identity matched from verified catalog/Libretro/Enhancements data, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "wii-gb-524132-gcn-mario-circuit-hd-texture-hack",
+  "system": "wii",
+  "engine": "dolphin",
+  "title": "Mario Kart Wii — GCN Mario Circuit HD (Texture Hack)",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Mario Kart Wii",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-disc-game-id",
+      "value": "RMCP01"
+     }
+    ],
+    "regions": [
+     "Europe"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Charlyux_Retro"
+  ],
+  "page_url": "https://gamebanana.com/mods/524132",
+  "source_id": "gamebanana:524132",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/524132"
+  },
+  "family": "wii-gb-524132-gcn-mario-circuit-hd-texture-hack",
+  "notes": "GameBanana mod discovered via API v11 Pass 2 (2026-12-25); game identity matched from verified catalog/Libretro/Enhancements data, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "wii-gb-580962-persona-5-mystuff-pack",
+  "system": "wii",
+  "engine": "dolphin",
+  "title": "Mario Kart Wii — Persona 5 MyStuff Pack",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Mario Kart Wii",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-disc-game-id",
+      "value": "RMCP01"
+     }
+    ],
+    "regions": [
+     "Europe"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "bodacious12"
+  ],
+  "page_url": "https://gamebanana.com/mods/580962",
+  "source_id": "gamebanana:580962",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/580962"
+  },
+  "family": "wii-gb-580962-persona-5-mystuff-pack",
+  "notes": "GameBanana mod discovered via API v11 Pass 2 (2026-12-25); game identity matched from verified catalog/Libretro/Enhancements data, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "wii-gb-585411-big-mega-circuit-gcn-mario-circuit-texture",
+  "system": "wii",
+  "engine": "dolphin",
+  "title": "Mario Kart Wii — Big Mega Circuit (GCN Mario Circuit Texture)",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Mario Kart Wii",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-disc-game-id",
+      "value": "RMCP01"
+     }
+    ],
+    "regions": [
+     "Europe"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "KLGB76"
+  ],
+  "page_url": "https://gamebanana.com/mods/585411",
+  "source_id": "gamebanana:585411",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/585411"
+  },
+  "family": "wii-gb-585411-big-mega-circuit-gcn-mario-circuit-texture",
+  "notes": "GameBanana mod discovered via API v11 Pass 2 (2026-12-25); game identity matched from verified catalog/Libretro/Enhancements data, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "wii-gb-594791-morpho-knight-recolor-pack",
+  "system": "wii",
+  "engine": "dolphin",
+  "title": "Super Smash Bros. Brawl — Morpho Knight Recolor Pack",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Super Smash Bros. Brawl",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-region-free-id",
+      "value": "RSB"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Soully"
+  ],
+  "page_url": "https://gamebanana.com/mods/594791",
+  "source_id": "gamebanana:594791",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/594791"
+  },
+  "family": "wii-gb-594791-morpho-knight-recolor-pack",
+  "notes": "GameBanana mod discovered via API v11 Pass 2 (2026-12-25); game identity matched from verified catalog/Libretro/Enhancements data, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "wii-gb-641277-troc-project-pack-1-troc-racers-cars-2-arcad",
+  "system": "wii",
+  "engine": "dolphin",
+  "title": "TROC Project pack 1 - TROC Racers - Cars 2 Arcade",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Cars 2",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-disc-game-id",
+      "value": "SCYE4Q"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Awex_Studio"
+  ],
+  "page_url": "https://gamebanana.com/mods/641277",
+  "source_id": "gamebanana:641277",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/641277"
+  },
+  "family": "wii-gb-641277-troc-project-pack-1-troc-racers-cars-2-arcad",
+  "notes": "GameBanana mod discovered via API v11 Pass 2 (2026-12-25); game identity matched from verified catalog/Libretro/Enhancements data, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "wii-gb-691121-faithful-uhd-fortune-street",
+  "system": "wii",
+  "engine": "dolphin",
+  "title": "Faithful UHD Fortune Street",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Fortune Street",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-disc-game-id",
+      "value": "ST7E01"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "ItsPancho8"
+  ],
+  "page_url": "https://gamebanana.com/mods/691121",
+  "source_id": "gamebanana:691121",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/691121"
+  },
+  "family": "wii-gb-691121-faithful-uhd-fortune-street",
+  "notes": "GameBanana mod discovered via API v11 Pass 2 (2026-12-25); game identity matched from verified catalog/Libretro/Enhancements data, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "wii-gb-718005-annoying-orange-globe",
+  "system": "wii",
+  "engine": "dolphin",
+  "title": "Mario Kart Wii — annoying orange globe",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Mario Kart Wii",
+    "identities": [
+     {
+      "type": "game_id",
+      "scheme": "dolphin-disc-game-id",
+      "value": "RMCP01"
+     }
+    ],
+    "regions": [
+     "Europe"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "DDOOONN"
+  ],
+  "page_url": "https://gamebanana.com/mods/718005",
+  "source_id": "gamebanana:718005",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/718005"
+  },
+  "family": "wii-gb-718005-annoying-orange-globe",
+  "notes": "GameBanana mod discovered via API v11 Pass 2 (2026-12-25); game identity matched from verified catalog/Libretro/Enhancements data, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ }
+]

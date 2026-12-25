@@ -1,0 +1,72 @@
+[
+ {
+  "id": "n64-gh-render96-sm64",
+  "system": "n64",
+  "engine": "mupen64plus",
+  "title": "Super Mario 64 — Render96 HD Texture Pack",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Super Mario 64",
+    "identities": [
+     {
+      "type": "rom_name",
+      "scheme": "n64-rom-name-hex",
+      "value": "5355504552204D4152494F203634"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "pokeheadroom"
+  ],
+  "page_url": "https://github.com/pokeheadroom/RENDER96-HD-TEXTURE-PACK",
+  "source_id": "github:pokeheadroom/RENDER96-HD-TEXTURE-PACK",
+  "licence": {
+   "summary": "GPL-3.0 (repository licence)",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://github.com/pokeheadroom/RENDER96-HD-TEXTURE-PACK"
+  },
+  "family": "n64-gh-render96-sm64",
+  "notes": "Community HD texture pack for Super Mario 64. Verified via GitHub API (2026-12-25). Files were not downloaded or hosted by RewindBox."
+ },
+ {
+  "id": "n64-gh-resrgan-16x",
+  "system": "n64",
+  "engine": "mupen64plus",
+  "title": "Super Mario 64 — RESRGAN 16x Upscale HD Texture Pack",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Super Mario 64",
+    "identities": [
+     {
+      "type": "rom_name",
+      "scheme": "n64-rom-name-hex",
+      "value": "5355504552204D4152494F203634"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "pokeheadroom"
+  ],
+  "page_url": "https://github.com/pokeheadroom/RESRGAN-16xre-upscale-HD-texture-pack",
+  "source_id": "github:pokeheadroom/RESRGAN-16xre-upscale-HD-texture-pack",
+  "licence": {
+   "summary": "See repository README for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://github.com/pokeheadroom/RESRGAN-16xre-upscale-HD-texture-pack"
+  },
+  "family": "n64-gh-resrgan-16x",
+  "notes": "RESRGAN 16x upscaled HD texture pack. Verified via GitHub API (2026-12-25). Files were not downloaded or hosted by RewindBox."
+ }
+]

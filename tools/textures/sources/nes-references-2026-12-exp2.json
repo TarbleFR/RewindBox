@@ -1,0 +1,287 @@
+[
+ {
+  "id": "nes-gh-zii-mesen",
+  "system": "nes",
+  "engine": "mesen",
+  "title": "Zelda II: The Adventure of Link (Mesen HD Pack)",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Zelda II - The Adventure of Link",
+    "identities": [
+     {
+      "type": "sha1",
+      "scheme": "nes-rom-sha1",
+      "value": "08FA60F23E477752FDD850B1FD4171C6CA025127"
+     },
+     {
+      "type": "sha1",
+      "scheme": "nes-rom-sha1",
+      "value": "353489A57F24A429572E76BD455BC51D821F7036"
+     },
+     {
+      "type": "sha1",
+      "scheme": "nes-rom-sha1",
+      "value": "11333ADB723A5975E0ECCA3AEE8F4747AA8D2D26"
+     },
+     {
+      "type": "sha1",
+      "scheme": "nes-rom-sha1",
+      "value": "6FC28A06A244330ECA4F46A7B6378B31AAB15B71"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "ModernRetroDesign"
+  ],
+  "page_url": "https://github.com/ModernRetroDesign/ZII-mesen",
+  "source_id": "github:ModernRetroDesign/ZII-mesen",
+  "licence": {
+   "summary": "See repository README for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://github.com/ModernRetroDesign/ZII-mesen"
+  },
+  "family": "nes-gh-zii-mesen",
+  "notes": "Mesen HD pack for Zelda II. Verified via GitHub API (2026-12-25). Files were not downloaded or hosted by RewindBox."
+ },
+ {
+  "id": "nes-gh-dq3-kcn2",
+  "system": "nes",
+  "engine": "mesen",
+  "title": "Dragon Warrior III (Mesen HD Pack Mod)",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Dragon Warrior III",
+    "identities": [
+     {
+      "type": "sha1",
+      "scheme": "nes-rom-sha1",
+      "value": "19AB26DF82C3F92AF545C93008022CAB9C16F542"
+     },
+     {
+      "type": "sha1",
+      "scheme": "nes-rom-sha1",
+      "value": "E58B61B031A9F0DC168525654BCB9883EF61A976"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "KCN2"
+  ],
+  "page_url": "https://github.com/KCN2/dq3nes-mesen-hdpack-mod",
+  "source_id": "github:KCN2/dq3nes-mesen-hdpack-mod",
+  "licence": {
+   "summary": "See repository README for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://github.com/KCN2/dq3nes-mesen-hdpack-mod"
+  },
+  "family": "nes-gh-dq3-kcn2",
+  "notes": "Mesen HD pack mod with Lua script for Dragon Warrior III. Verified via GitHub API (2026-12-25). Files were not downloaded or hosted by RewindBox."
+ },
+ {
+  "id": "nes-gh-neshd-1943-u",
+  "system": "nes",
+  "engine": "mesen",
+  "title": "1943: The Battle of Midway (NESHD HD Pack)",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "1943 - The Battle of Midway",
+    "identities": [
+     {
+      "type": "sha1",
+      "scheme": "nes-rom-sha1",
+      "value": "395746B85B734CC926F0E126ECDF8B41091E3694"
+     },
+     {
+      "type": "sha1",
+      "scheme": "nes-rom-sha1",
+      "value": "443D235FBDD0E0B3ADB1DCF18C6CAA7ECEEC8BEE"
+     },
+     {
+      "type": "sha1",
+      "scheme": "nes-rom-sha1",
+      "value": "1E76A86398F069DA43B25351EF419BE664D630C5"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "izzy2lost"
+  ],
+  "page_url": "https://github.com/izzy2lost/NESHD-HDPacks/releases/download/packs-v1/1943-U.zip",
+  "source_id": "github:izzy2lost/NESHD-HDPacks",
+  "licence": {
+   "summary": "See repository README for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://github.com/izzy2lost/NESHD-HDPacks/releases/download/packs-v1/1943-U.zip"
+  },
+  "family": "nes-gh-neshd-1943-u",
+  "notes": "Mesen/NESHD HD texture pack release. Verified via GitHub API (2026-12-25). Files were not downloaded or hosted by RewindBox."
+ },
+ {
+  "id": "nes-gh-neshd-bomberman-usa",
+  "system": "nes",
+  "engine": "mesen",
+  "title": "Bomberman (NESHD HD Pack)",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Bomberman",
+    "identities": [
+     {
+      "type": "sha1",
+      "scheme": "nes-rom-sha1",
+      "value": "1A38860F7583E4619DACD293E80D80E7BD4EE021"
+     },
+     {
+      "type": "sha1",
+      "scheme": "nes-rom-sha1",
+      "value": "12531701E633D2196C9A15F944B101A8205248E4"
+     },
+     {
+      "type": "sha1",
+      "scheme": "nes-rom-sha1",
+      "value": "D2BF7BD570430902114F1E3393F1FEB8B1C76E4D"
+     },
+     {
+      "type": "sha1",
+      "scheme": "nes-rom-sha1",
+      "value": "B3D3B6802E1057180BE58AB81FBB0FD0BD11908F"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "izzy2lost"
+  ],
+  "page_url": "https://github.com/izzy2lost/NESHD-HDPacks/releases/download/packs-v1/Bomberman-USA.zip",
+  "source_id": "github:izzy2lost/NESHD-HDPacks",
+  "licence": {
+   "summary": "See repository README for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://github.com/izzy2lost/NESHD-HDPacks/releases/download/packs-v1/Bomberman-USA.zip"
+  },
+  "family": "nes-gh-neshd-bomberman-usa",
+  "notes": "Mesen/NESHD HD texture pack release. Verified via GitHub API (2026-12-25). Files were not downloaded or hosted by RewindBox."
+ },
+ {
+  "id": "nes-gh-neshd-castlevania-ii-hd",
+  "system": "nes",
+  "engine": "mesen",
+  "title": "Castlevania II: Simon's Quest (NESHD HD Pack)",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Castlevania II - Simon's Quest",
+    "identities": [
+     {
+      "type": "sha1",
+      "scheme": "nes-rom-sha1",
+      "value": "5CFF70F8313A5EA9058E53CE933C02175E1275CB"
+     },
+     {
+      "type": "sha1",
+      "scheme": "nes-rom-sha1",
+      "value": "D6B96FD98AE480C694A103FE9A5D7D84EEAFB6F7"
+     },
+     {
+      "type": "sha1",
+      "scheme": "nes-rom-sha1",
+      "value": "2447D6133573F7ED2CC49DC95B3130427BD4DC35"
+     },
+     {
+      "type": "sha1",
+      "scheme": "nes-rom-sha1",
+      "value": "14A8B4CE15C681ECE714E80CE0565FE3DD66D7DC"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "izzy2lost"
+  ],
+  "page_url": "https://github.com/izzy2lost/NESHD-HDPacks/releases/download/packs-v1/Castlevania-II-HD.zip",
+  "source_id": "github:izzy2lost/NESHD-HDPacks",
+  "licence": {
+   "summary": "See repository README for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://github.com/izzy2lost/NESHD-HDPacks/releases/download/packs-v1/Castlevania-II-HD.zip"
+  },
+  "family": "nes-gh-neshd-castlevania-ii-hd",
+  "notes": "Mesen/NESHD HD texture pack release. Verified via GitHub API (2026-12-25). Files were not downloaded or hosted by RewindBox."
+ },
+ {
+  "id": "nes-gh-neshd-castlevania-iii-hd",
+  "system": "nes",
+  "engine": "mesen",
+  "title": "Castlevania III: Dracula's Curse (NESHD HD Pack)",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Castlevania III - Dracula's Curse",
+    "identities": [
+     {
+      "type": "sha1",
+      "scheme": "nes-rom-sha1",
+      "value": "0BB28DD9C2F8DFABB3349D1F65407B941EE78435"
+     },
+     {
+      "type": "sha1",
+      "scheme": "nes-rom-sha1",
+      "value": "F91281D5D9CC26BCF6FB4DE2F5BE086BC633D49B"
+     },
+     {
+      "type": "sha1",
+      "scheme": "nes-rom-sha1",
+      "value": "23C4DAFCC17FA75E8D682931702277659CD59735"
+     },
+     {
+      "type": "sha1",
+      "scheme": "nes-rom-sha1",
+      "value": "4BBF62A8BA28A5EB7BD95D592F6646295A4D07A6"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "izzy2lost"
+  ],
+  "page_url": "https://github.com/izzy2lost/NESHD-HDPacks/releases/download/packs-v1/Castlevania-III-HD.zip",
+  "source_id": "github:izzy2lost/NESHD-HDPacks",
+  "licence": {
+   "summary": "See repository README for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://github.com/izzy2lost/NESHD-HDPacks/releases/download/packs-v1/Castlevania-III-HD.zip"
+  },
+  "family": "nes-gh-neshd-castlevania-iii-hd",
+  "notes": "Mesen/NESHD HD texture pack release. Verified via GitHub API (2026-12-25). Files were not downloaded or hosted by RewindBox."
+ }
+]

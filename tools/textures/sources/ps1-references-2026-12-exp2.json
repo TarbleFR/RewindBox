@@ -1,0 +1,116 @@
+[
+ {
+  "id": "ps1-gb-250860-dark-rayman-from-rayman-arena",
+  "system": "ps1",
+  "engine": "beetle",
+  "title": "Rayman 2 - The Great Escape — Dark Rayman (From Rayman Arena)",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Rayman 2 - The Great Escape",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps1-disc-serial",
+      "value": "SLUS-01235"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "icup321"
+  ],
+  "page_url": "https://gamebanana.com/mods/250860",
+  "source_id": "gamebanana:250860",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/250860"
+  },
+  "family": "ps1-gb-250860-dark-rayman-from-rayman-arena",
+  "notes": "GameBanana mod discovered via API v11 Pass 2 (2026-12-25); game identity matched from verified catalog/Libretro/Enhancements data, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps1-gb-432412-texture-change",
+  "system": "ps1",
+  "engine": "beetle",
+  "title": "Um Jammer Lammy — Texture Change",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Um Jammer Lammy",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps1-disc-serial",
+      "value": "SCUS-94448"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "snooze124"
+  ],
+  "page_url": "https://gamebanana.com/mods/432412",
+  "source_id": "gamebanana:432412",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/432412"
+  },
+  "family": "ps1-gb-432412-texture-change",
+  "notes": "GameBanana mod discovered via API v11 Pass 2 (2026-12-25); game identity matched from verified catalog/Libretro/Enhancements data, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps1-gb-694838-barefoot-mod",
+  "system": "ps1",
+  "engine": "beetle",
+  "title": "Um Jammer Lammy — Barefoot Mod",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Um Jammer Lammy",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps1-disc-serial",
+      "value": "SCUS-94448"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "KodiSakari"
+  ],
+  "page_url": "https://gamebanana.com/mods/694838",
+  "source_id": "gamebanana:694838",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/694838"
+  },
+  "family": "ps1-gb-694838-barefoot-mod",
+  "notes": "GameBanana mod discovered via API v11 Pass 2 (2026-12-25); game identity matched from verified catalog/Libretro/Enhancements data, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ }
+]

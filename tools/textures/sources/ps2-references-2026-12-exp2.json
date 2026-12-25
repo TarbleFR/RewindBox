@@ -1,0 +1,177 @@
+[
+ {
+  "id": "ps2-gb-649908-black-hat",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "PaRappa the Rapper 2 — Black Hat",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "PaRappa the Rapper 2",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SCPS-15017"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "thepotatowithhat"
+  ],
+  "page_url": "https://gamebanana.com/mods/649908",
+  "source_id": "gamebanana:649908",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/649908"
+  },
+  "family": "ps2-gb-649908-black-hat",
+  "notes": "GameBanana mod discovered via API v11 Pass 2 (2026-12-25); game identity matched from verified catalog/Libretro/Enhancements data, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-752586-movie-accurate-destoroyah",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Godzilla - Save the Earth — Movie accurate destoroyah",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Godzilla - Save the Earth",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-20809"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "MechaGodzillaFan"
+  ],
+  "page_url": "https://gamebanana.com/mods/752586",
+  "source_id": "gamebanana:752586",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/752586"
+  },
+  "family": "ps2-gb-752586-movie-accurate-destoroyah",
+  "notes": "GameBanana mod discovered via API v11 Pass 2 (2026-12-25); game identity matched from verified catalog/Libretro/Enhancements data, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-753175-spacegodzilla-supernova-special",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Godzilla - Save the Earth — SPACEGODZILLA:SUPERNOVA SPECIAL",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Godzilla - Save the Earth",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-20809"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "MechaGodzillaFan"
+  ],
+  "page_url": "https://gamebanana.com/mods/753175",
+  "source_id": "gamebanana:753175",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/753175"
+  },
+  "family": "ps2-gb-753175-spacegodzilla-supernova-special",
+  "notes": "GameBanana mod discovered via API v11 Pass 2 (2026-12-25); game identity matched from verified catalog/Libretro/Enhancements data, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-757106-godzilla-minus-zero-for-godzilla2000",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Godzilla - Save the Earth — Godzilla Minus Zero for Godzilla2000",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Godzilla - Save the Earth",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-20809"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "MechaGodzillaFan"
+  ],
+  "page_url": "https://gamebanana.com/mods/757106",
+  "source_id": "gamebanana:757106",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/757106"
+  },
+  "family": "ps2-gb-757106-godzilla-minus-zero-for-godzilla2000",
+  "notes": "GameBanana mod discovered via API v11 Pass 2 (2026-12-25); game identity matched from verified catalog/Libretro/Enhancements data, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-762215-godzilla-2000-bloody-mutation",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Godzilla - Save the Earth — Godzilla 2000: Bloody Mutation",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Godzilla - Save the Earth",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-20809"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "MechaGodzillaFan"
+  ],
+  "page_url": "https://gamebanana.com/mods/762215",
+  "source_id": "gamebanana:762215",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/762215"
+  },
+  "family": "ps2-gb-762215-godzilla-2000-bloody-mutation",
+  "notes": "GameBanana mod discovered via API v11 Pass 2 (2026-12-25); game identity matched from verified catalog/Libretro/Enhancements data, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ }
+]
