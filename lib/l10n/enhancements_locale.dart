@@ -136,6 +136,11 @@ class EnhancementsLocale {
   static const catSlangShaders = 'catSlangShaders';
   static const catS2armPso = 'catS2armPso';
   static const totalItems = 'totalItems';
+  static const searchGamesPlaceholder = 'searchGamesPlaceholder';
+  static const sortDefault = 'sortDefault';
+  static const sortAZ = 'sortAZ';
+  static const sortActiveFirst = 'sortActiveFirst';
+  static const gamesFoundCount = 'gamesFoundCount';
 
   /// Every locale's strings, by locale key (read by tests).
   static Map<String, Map<String, String>> get values => _values;
@@ -293,6 +298,11 @@ class EnhancementsLocale {
       catSlangShaders: 'Slang Shaders',
       catS2armPso: 'Switch 2 PSO',
       totalItems: '{count} items',
+      searchGamesPlaceholder: 'Search games across all catalogues…',
+      sortDefault: 'Sort: Default',
+      sortAZ: 'Sort: A–Z',
+      sortActiveFirst: 'Sort: Active first',
+      gamesFoundCount: '{shown} of {total} games',
     },
     'fr': {
       title: 'Cheats & Enhancements',
@@ -421,6 +431,11 @@ class EnhancementsLocale {
       catSlangShaders: 'Shaders Slang',
       catS2armPso: 'PSO Switch 2',
       totalItems: '{count} éléments',
+      searchGamesPlaceholder: 'Rechercher un jeu dans les catalogues…',
+      sortDefault: 'Tri : Défaut',
+      sortAZ: 'Tri : A–Z',
+      sortActiveFirst: 'Tri : Actifs d\'abord',
+      gamesFoundCount: '{shown} sur {total} jeux',
     },
     'de': {
       title: 'Cheats & Verbesserungen',
@@ -549,6 +564,11 @@ class EnhancementsLocale {
       catSlangShaders: 'Slang-Shader',
       catS2armPso: 'Switch 2 PSO',
       totalItems: '{count} Einträge',
+      searchGamesPlaceholder: 'Spiele in allen Katalogen suchen…',
+      sortDefault: 'Sortierung: Standard',
+      sortAZ: 'Sortierung: A–Z',
+      sortActiveFirst: 'Sortierung: Aktiv zuerst',
+      gamesFoundCount: '{shown} von {total} Spielen',
     },
     'es': {
       title: 'Trucos y mejoras',
@@ -677,6 +697,11 @@ class EnhancementsLocale {
       catSlangShaders: 'Shaders Slang',
       catS2armPso: 'PSO Switch 2',
       totalItems: '{count} elementos',
+      searchGamesPlaceholder: 'Buscar juegos en todos los catálogos…',
+      sortDefault: 'Orden: Predeterminado',
+      sortAZ: 'Orden: A–Z',
+      sortActiveFirst: 'Orden: Activos primero',
+      gamesFoundCount: '{shown} de {total} juegos',
     },
     'it': {
       title: 'Trucchi e miglioramenti',
@@ -805,6 +830,11 @@ class EnhancementsLocale {
       catSlangShaders: 'Shader Slang',
       catS2armPso: 'PSO Switch 2',
       totalItems: '{count} elementi',
+      searchGamesPlaceholder: 'Cerca giochi in tutti i cataloghi…',
+      sortDefault: 'Ordina: Predefinito',
+      sortAZ: 'Ordina: A–Z',
+      sortActiveFirst: 'Ordina: Attivi prima',
+      gamesFoundCount: '{shown} di {total} giochi',
     },
     'pt': {
       title: 'Cheats e melhorias',
@@ -933,6 +963,11 @@ class EnhancementsLocale {
       catSlangShaders: 'Shaders Slang',
       catS2armPso: 'PSO Switch 2',
       totalItems: '{count} itens',
+      searchGamesPlaceholder: 'Pesquisar jogos em todos os catálogos…',
+      sortDefault: 'Ordem: Padrão',
+      sortAZ: 'Ordem: A–Z',
+      sortActiveFirst: 'Ordem: Ativos primeiro',
+      gamesFoundCount: '{shown} de {total} jogos',
     },
     'ru': {
       title: 'Читы и улучшения',
@@ -1061,6 +1096,11 @@ class EnhancementsLocale {
       catSlangShaders: 'Шейдеры Slang',
       catS2armPso: 'PSO Switch 2',
       totalItems: '{count} элементов',
+      searchGamesPlaceholder: 'Поиск игр по всем каталогам…',
+      sortDefault: 'Сортировка: По умолчанию',
+      sortAZ: 'Сортировка: А–Я',
+      sortActiveFirst: 'Сортировка: Сначала активные',
+      gamesFoundCount: '{shown} из {total} игр',
     },
     'id': {
       title: 'Cheat & Peningkatan',
@@ -1189,6 +1229,11 @@ class EnhancementsLocale {
       catSlangShaders: 'Shader Slang',
       catS2armPso: 'PSO Switch 2',
       totalItems: '{count} item',
+      searchGamesPlaceholder: 'Cari game di semua katalog…',
+      sortDefault: 'Urutan: Default',
+      sortAZ: 'Urutan: A–Z',
+      sortActiveFirst: 'Urutan: Aktif dulu',
+      gamesFoundCount: '{shown} dari {total} game',
     },
     'ja': {
       title: 'チート＆拡張',
@@ -1317,6 +1362,11 @@ class EnhancementsLocale {
       catSlangShaders: 'Slangシェーダー',
       catS2armPso: 'Switch 2 PSO',
       totalItems: '{count} 件',
+      searchGamesPlaceholder: '全カタログからゲームを検索…',
+      sortDefault: '並び順: 標準',
+      sortAZ: '並び順: A–Z',
+      sortActiveFirst: '並び順: 有効を先頭',
+      gamesFoundCount: '{total}件中 {shown}件のゲーム',
     },
     'ko': {
       title: '치트 및 향상',
@@ -1445,6 +1495,11 @@ class EnhancementsLocale {
       catSlangShaders: 'Slang 셰이더',
       catS2armPso: 'Switch 2 PSO',
       totalItems: '{count}개 항목',
+      searchGamesPlaceholder: '모든 카탈로그에서 게임 검색…',
+      sortDefault: '정렬: 기본',
+      sortAZ: '정렬: A–Z',
+      sortActiveFirst: '정렬: 활성 우선',
+      gamesFoundCount: '총 {total}개 중 {shown}개 게임',
     },
     'zh': {
       title: '金手指与增强',
@@ -1573,6 +1628,11 @@ class EnhancementsLocale {
       catSlangShaders: 'Slang 着色器',
       catS2armPso: 'Switch 2 PSO',
       totalItems: '{count} 项',
+      searchGamesPlaceholder: '在所有目录中搜索游戏…',
+      sortDefault: '排序：默认',
+      sortAZ: '排序：A–Z',
+      sortActiveFirst: '排序：已启用优先',
+      gamesFoundCount: '{shown} / {total} 款游戏',
     },
     'zh_Hant': {
       title: '金手指與增強',
@@ -1701,6 +1761,11 @@ class EnhancementsLocale {
       catSlangShaders: 'Slang 著色器',
       catS2armPso: 'Switch 2 PSO',
       totalItems: '{count} 項',
+      searchGamesPlaceholder: '在所有目錄中搜尋遊戲…',
+      sortDefault: '排序：預設',
+      sortAZ: '排序：A–Z',
+      sortActiveFirst: '排序：已啟用優先',
+      gamesFoundCount: '{shown} / {total} 款遊戲',
     },
   };
 }

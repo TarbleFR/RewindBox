@@ -7,6 +7,7 @@ import 'package:flutter_localization/flutter_localization.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:neostation/l10n/app_locale.dart';
 import 'package:neostation/l10n/enhancements_locale.dart';
 import 'package:neostation/models/system_model.dart';
@@ -595,6 +596,107 @@ void main() {
     await tester.tap(find.textContaining(en(EnhancementsLocale.hubSources)));
     await tester.pump();
     expect(find.byKey(const ValueKey('enhancements-sources-search')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('EnhancementsScreen sort chip cycles Default -> A-Z -> Active first and clear icon resets search', (tester) async {
+    final temp = Directory.systemTemp.createTempSync('enh-sort-');
+    addTearDown(() => temp.deleteSync(recursive: true));
+    final service = (await tester.runAsync(() async {
+      final service = switchService(temp, 'B9B166DF1DB90BAF', [
+        code('Zebra 60 FPS', 'fps', ['B9B166DF1DB90BAF']),
+        code('Alpha 120 FPS', 'fps', ['B9B166DF1DB90BAF']),
+      ]);
+      await service.open(testGame(name: 'SortGame', romPath: '/Documents/MeloNX/roms/switch/sort.nsp'), 'switch', download: true);
+      return service;
+    }))!;
+    await pumpSwitch(tester, service, size: const Size(956, 900));
+    final sortChip = find.byKey(const ValueKey('enhancements-sort'));
+    await settleUntil(tester, () => sortChip.evaluate().isNotEmpty);
+    expect(find.text(en(EnhancementsLocale.sortDefault)), findsOneWidget);
+
+    await tester.tap(sortChip);
+    await tester.pump();
+    expect(find.text(en(EnhancementsLocale.sortAZ)), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('Alpha 120 FPS')).dy,
+      lessThan(tester.getTopLeft(find.text('Zebra 60 FPS')).dy),
+    );
+
+    await tester.tap(sortChip);
+    await tester.pump();
+    expect(find.text(en(EnhancementsLocale.sortActiveFirst)), findsOneWidget);
+
+    final search = find.byKey(const ValueKey('enhancements-search'));
+    await tester.enterText(search, 'Zebra');
+    await tester.pump();
+    expect(find.text('Alpha 120 FPS'), findsNothing);
+    await tester.tap(find.byIcon(Symbols.close_rounded));
+    await tester.pump();
+    expect(find.text('Alpha 120 FPS'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('EnhancementsCatalogScreen global game search filters index and interactive card switches tabs', (tester) async {
+    final temp = Directory.systemTemp.createTempSync('enh-hub-search-');
+    addTearDown(() => temp.deleteSync(recursive: true));
+    final service = EnhancementService(
+      catalog: fixtureCatalog(Directory(path.join(temp.path, 'cache')), {
+        'dolphin': {
+          'G2VE08': {
+            'title': 'Viewtiful Joe 2',
+            'defaults': <String, dynamic>{},
+            'entries': [
+              {
+                'id': 'vj2-ws',
+                'cat': 'ultrawide',
+                'kind': 'gecko',
+                'name': '16:9 Widescreen',
+                'source': 'dolphin-gamesettings',
+              },
+            ],
+          },
+        },
+      }),
+      store: EnhancementStore(root: () async => Directory(path.join(temp.path, 'store'))),
+      adapters: const [],
+      texturesSupported: (_) => false,
+    );
+    await tester.binding.setSurfaceSize(const Size(956, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      ChangeNotifierProvider<ThemeProvider>.value(
+        value: ThemeProvider.testing(),
+        child: ScreenUtilInit(
+          designSize: const Size(640, 480),
+          builder: (context, _) => Consumer<ThemeProvider>(
+            builder: (context, theme, _) => MaterialApp(
+              theme: theme.currentTheme,
+              localizationsDelegates: FlutterLocalization.instance.localizationsDelegates,
+              supportedLocales: FlutterLocalization.instance.supportedLocales,
+              home: EnhancementsCatalogScreen(
+                service: service,
+                loadRevisions: () async => const {
+                  UpdatableCatalogue.hdTextures: CatalogueRevision(revision: '2026-12-25', count: 2319),
+                },
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final gameSearch = find.byKey(const ValueKey('enhancements-hub-game-search'));
+    await settleUntil(tester, () => gameSearch.evaluate().isNotEmpty);
+    await tester.enterText(gameSearch, 'Viewtiful');
+    await tester.pump();
+    expect(find.text('Viewtiful Joe 2'), findsOneWidget);
+    await tester.tap(find.byIcon(Symbols.close_rounded));
+    await tester.pump();
+    expect(find.text('Viewtiful Joe 2'), findsNothing);
+
+    await tester.tap(find.text(en(EnhancementsLocale.catTextures)));
+    await tester.pump();
+    expect(find.text('PlayStation 2 (ARMSX2)'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

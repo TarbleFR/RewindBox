@@ -80,6 +80,7 @@ class _EnhancementsCatalogScreenState extends State<EnhancementsCatalogScreen> {
   late final GamepadNavigation _gamepadNav;
   final ScrollController _scroll = ScrollController();
   final TextEditingController _sourceSearch = TextEditingController();
+  final TextEditingController _gameSearch = TextEditingController();
   final Map<String, GlobalKey> _keys = {};
 
   _HubTab _tab = _HubTab.overview;
@@ -88,6 +89,7 @@ class _EnhancementsCatalogScreenState extends State<EnhancementsCatalogScreen> {
   List<EnhancementGameState> _games = const [];
   int _cacheBytes = 0;
   String _sourceQuery = '';
+  String _gameQuery = '';
   bool _busy = false;
   int _focus = 0;
   List<_Action> _actions = const [];
@@ -124,6 +126,7 @@ class _EnhancementsCatalogScreenState extends State<EnhancementsCatalogScreen> {
     GamepadNavigationManager.popLayer(EnhancementsCatalogScreen.gamepadLayer);
     _gamepadNav.dispose();
     _sourceSearch.dispose();
+    _gameSearch.dispose();
     _scroll.dispose();
     super.dispose();
   }
@@ -294,6 +297,40 @@ class _EnhancementsCatalogScreenState extends State<EnhancementsCatalogScreen> {
     UpdatableCatalogue.s2armPso => Symbols.memory_rounded,
   };
 
+  _HubTab? _tabForCatalogue(UpdatableCatalogue catalogue) => switch (catalogue) {
+    UpdatableCatalogue.hdTextures => _HubTab.textures,
+    UpdatableCatalogue.communitySkins || UpdatableCatalogue.skinOverlays => _HubTab.skins,
+    UpdatableCatalogue.enhancements => _HubTab.sources,
+    _ => null,
+  };
+
+  ({List<({String engine, String key, String title, String summary})> shown, int total}) _searchGames(String query) {
+    final engines = _index?.json['engines'];
+    if (engines is! Map || query.isEmpty) return (shown: const [], total: 0);
+    final needle = query.toLowerCase();
+    final matches = <({String engine, String key, String title, String summary})>[];
+    var total = 0;
+    for (final engineEntry in engines.entries) {
+      final engineId = engineEntry.key.toString();
+      final keys = (engineEntry.value is Map) ? (engineEntry.value as Map)['keys'] : null;
+      if (keys is! Map) continue;
+      for (final gameEntry in keys.entries) {
+        final key = gameEntry.key.toString();
+        final meta = gameEntry.value;
+        if (meta is! List || meta.length < 2) continue;
+        final title = meta[0]?.toString() ?? '';
+        if (!title.toLowerCase().contains(needle) && !key.toLowerCase().contains(needle)) continue;
+        total++;
+        if (matches.length < 12) {
+          final counts = meta[1] is Map ? Map<String, dynamic>.from(meta[1] as Map) : const <String, dynamic>{};
+          final summary = counts.entries.map((e) => '${e.key} ${e.value}').join(' · ');
+          matches.add((engine: engineId, key: key, title: title.isEmpty ? key : title, summary: summary));
+        }
+      }
+    }
+    return (shown: matches, total: total);
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -342,27 +379,44 @@ class _EnhancementsCatalogScreenState extends State<EnhancementsCatalogScreen> {
             runSpacing: 6.r,
             children: [
               for (final entry in _revisions.entries)
-                GlassSurface(
-                  role: GlassRole.bubble,
-                  padding: EdgeInsets.symmetric(horizontal: 10.r, vertical: 6.r),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(_catalogueIcon(entry.key), size: 14.r, color: theme.colorScheme.primary),
-                      SizedBox(width: 6.r),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                Builder(
+                  builder: (_) {
+                    final targetTab = _tabForCatalogue(entry.key);
+                    final card = GlassSurface(
+                      role: GlassRole.bubble,
+                      padding: EdgeInsets.symmetric(horizontal: 10.r, vertical: 6.r),
+                      child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Text(_catalogueLabel(entry.key), style: theme.textTheme.bodyMedium?.copyWith(fontSize: 9.r, fontWeight: FontWeight.w600)),
-                          Text(
-                            EnhancementsLocale.format(context, EnhancementsLocale.totalItems, {'count': entry.value.count}),
-                            style: theme.textTheme.bodySmall?.copyWith(fontSize: 7.5.r, color: muted),
+                          Icon(_catalogueIcon(entry.key), size: 14.r, color: theme.colorScheme.primary),
+                          SizedBox(width: 6.r),
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(_catalogueLabel(entry.key), style: theme.textTheme.bodyMedium?.copyWith(fontSize: 9.r, fontWeight: FontWeight.w600)),
+                              Text(
+                                EnhancementsLocale.format(context, EnhancementsLocale.totalItems, {'count': entry.value.count}),
+                                style: theme.textTheme.bodySmall?.copyWith(fontSize: 7.5.r, color: muted),
+                              ),
+                            ],
                           ),
                         ],
                       ),
-                    ],
-                  ),
+                    );
+                    if (targetTab == null) return card;
+                    return GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () {
+                        SfxService().playNavSound();
+                        setState(() {
+                          _tab = targetTab;
+                          _focus = 0;
+                        });
+                      },
+                      child: card,
+                    );
+                  },
                 ),
             ],
           ),
@@ -370,6 +424,67 @@ class _EnhancementsCatalogScreenState extends State<EnhancementsCatalogScreen> {
         children.add(const GlassGap());
       }
       if (index != null) {
+        children.add(
+          GlassSurface(
+            role: GlassRole.bubble,
+            padding: EdgeInsets.symmetric(horizontal: 10.r, vertical: 2.r),
+            child: TextField(
+              key: const ValueKey('enhancements-hub-game-search'),
+              controller: _gameSearch,
+              decoration: InputDecoration(
+                border: InputBorder.none,
+                isDense: true,
+                prefixIcon: Icon(Symbols.search_rounded, size: 16.r),
+                suffixIcon: _gameQuery.isEmpty
+                    ? null
+                    : IconButton(
+                        icon: Icon(Symbols.close_rounded, size: 16.r),
+                        onPressed: () {
+                          _gameSearch.clear();
+                          setState(() => _gameQuery = '');
+                        },
+                      ),
+                hintText: _t(EnhancementsLocale.searchGamesPlaceholder),
+              ),
+              onChanged: (value) => setState(() => _gameQuery = value.trim()),
+            ),
+          ),
+        );
+        children.add(const GlassGap());
+        if (_gameQuery.isNotEmpty) {
+          final found = _searchGames(_gameQuery);
+          children.add(line(EnhancementsLocale.format(context, EnhancementsLocale.gamesFoundCount, {
+            'shown': found.shown.length,
+            'total': found.total,
+          })));
+          if (found.shown.isEmpty) {
+            children
+              ..add(GlassBanner(kind: GlassBannerKind.neutral, compact: true, message: _t(EnhancementsLocale.noFilteredResults)))
+              ..add(const GlassGap());
+          } else {
+            for (final hit in found.shown) {
+              children
+                ..add(
+                  GlassSurface(
+                    role: GlassRole.bubble,
+                    padding: EdgeInsets.symmetric(horizontal: 10.r, vertical: 6.r),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(hit.title, style: theme.textTheme.bodyMedium?.copyWith(fontSize: 9.5.r, fontWeight: FontWeight.w600)),
+                        Text(
+                          '${_engineName(hit.engine)} · ${hit.key}${hit.summary.isEmpty ? '' : ' · ${hit.summary}'}',
+                          style: theme.textTheme.bodySmall?.copyWith(fontSize: 7.5.r, color: muted),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+                ..add(const GlassGap());
+            }
+          }
+        }
         children.add(line('${_t(EnhancementsLocale.revision)}: ${index.revision}'));
         for (final engine in index.totals.entries) {
           final entries = Map<String, dynamic>.from((engine.value as Map)['entries'] as Map? ?? const {});
@@ -450,6 +565,15 @@ class _EnhancementsCatalogScreenState extends State<EnhancementsCatalogScreen> {
               border: InputBorder.none,
               isDense: true,
               prefixIcon: Icon(Symbols.search_rounded, size: 16.r),
+              suffixIcon: _sourceQuery.isEmpty
+                  ? null
+                  : IconButton(
+                      icon: Icon(Symbols.close_rounded, size: 16.r),
+                      onPressed: () {
+                        _sourceSearch.clear();
+                        setState(() => _sourceQuery = '');
+                      },
+                    ),
               hintText: _t(EnhancementsLocale.searchSourcesPlaceholder),
             ),
             onChanged: (value) => setState(() => _sourceQuery = value.trim().toLowerCase()),

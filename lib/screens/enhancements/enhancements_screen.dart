@@ -116,6 +116,8 @@ class EnhancementsScreen extends StatefulWidget {
 
 enum _ItemFilter { all, active, compatible }
 
+enum _ItemSort { defaultOrder, alphabetical, activeFirst }
+
 /// One focusable line of the page.
 class _Row {
   const _Row(this.key, this.activate);
@@ -142,6 +144,7 @@ class _EnhancementsScreenState extends State<EnhancementsScreen> {
   double? _progress;
   EnhancementCategory _category = EnhancementCategory.cheat;
   _ItemFilter _filter = _ItemFilter.all;
+  _ItemSort _sort = _ItemSort.defaultOrder;
   String? _selectedSource;
   String _query = '';
   int _focus = 0;
@@ -755,6 +758,15 @@ class _EnhancementsScreenState extends State<EnhancementsScreen> {
       return true;
     }).toList();
     final isFiltered = _filter != _ItemFilter.all || _selectedSource != null || needle.isNotEmpty;
+    if (_sort == _ItemSort.alphabetical) {
+      items.sort((a, b) => _ownText(a, 'nameKey', a.name).toLowerCase().compareTo(_ownText(b, 'nameKey', b.name).toLowerCase()));
+    } else if (_sort == _ItemSort.activeFirst) {
+      items.sort((a, b) {
+        final activeCmp = (b.status == EnhancementStatus.active ? 1 : 0).compareTo(a.status == EnhancementStatus.active ? 1 : 0);
+        if (activeCmp != 0) return activeCmp;
+        return _ownText(a, 'nameKey', a.name).toLowerCase().compareTo(_ownText(b, 'nameKey', b.name).toLowerCase());
+      });
+    }
 
     if (view.downloaded) {
       if (allItems.isNotEmpty) {
@@ -795,6 +807,18 @@ class _EnhancementsScreenState extends State<EnhancementsScreen> {
                   border: InputBorder.none,
                   isDense: true,
                   prefixIcon: Icon(Symbols.search_rounded, size: 16.r),
+                  suffixIcon: _query.isEmpty
+                      ? null
+                      : IconButton(
+                          icon: Icon(Symbols.close_rounded, size: 16.r),
+                          onPressed: () {
+                            _search.clear();
+                            setState(() {
+                              _query = '';
+                              _focus = 0;
+                            });
+                          },
+                        ),
                   hintText: _t(EnhancementsLocale.searchPlaceholder),
                 ),
                 onChanged: (value) => setState(() {
@@ -851,6 +875,22 @@ class _EnhancementsScreenState extends State<EnhancementsScreen> {
                         _focus = 0;
                       }),
                     ),
+                GlassChip(
+                  key: const ValueKey('enhancements-sort'),
+                  label: _t(switch (_sort) {
+                    _ItemSort.defaultOrder => EnhancementsLocale.sortDefault,
+                    _ItemSort.alphabetical => EnhancementsLocale.sortAZ,
+                    _ItemSort.activeFirst => EnhancementsLocale.sortActiveFirst,
+                  }),
+                  icon: Symbols.sort_rounded,
+                  accent: false,
+                  selected: _sort != _ItemSort.defaultOrder,
+                  onTap: () => setState(() {
+                    const order = _ItemSort.values;
+                    _sort = order[(order.indexOf(_sort) + 1) % order.length];
+                    _focus = 0;
+                  }),
+                ),
                 if (isFiltered)
                   Text(
                     EnhancementsLocale.format(context, EnhancementsLocale.filteredCount, {
