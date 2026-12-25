@@ -1,0 +1,210 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: scratch <scratch@local>
+Date: Fri, 25 Dec 2026 05:57:15 +0100
+Subject: [PATCH] 0524: release native 30 Hz RT threads to timeshare/E-cores on
+ P-core clock inversion
+
+Observed in Segment 69 (IPA 973, Fire Emblem 04007EF01F8AE000, thermal=0 Nominal throughout):
+under iOS sustained-execution=1 on A18 Pro, CLPC throttles perflevel0 (P-cores) to 1.26-1.44 GHz
+while perflevel1 (E-cores) run at 1.61-1.82 GHz (+24-41%). Once submit and dm-encode fit inside
+their Mach RT budgets (f=1201..2100), XNU pins them at 89-98% / 84-96% on P-cores (0.43-0.64 W),
+starving the GPU clock (fixed GPU probe 0.247 -> 0.777 ms, GPU p50 21.44 -> 38.60 ms, 21.4 s in
+nvnSyncWait). Patch 0520 never fired because it gated only on thermal >= 1.
+
+Latch P-core inversion (p_ghz <= e_ghz, clear when p_ghz > e_ghz + 0.25 with >=50 ms on each
+cluster) from the existing 10 s s2a_energy_capture() proc_pid_rusage snapshot (zero extra syscalls)
+and expose s2a_pcore_inverted() (weak_import in NVN). Extend patch 0520's native 30 Hz release
+(!seen_60hz / hz <= 35) to fire on thermal >= 1 || inv; 60 Hz titles remain strictly in Mach RT.
+Opt-out: S2A_RB_30HZ_INVERT_ECORE=0 (or S2A_RB_30HZ_HOT_ECORE=0).
+
+diff --git a/graphics/nvn/gfx/nvn/hle_nvn.c b/graphics/nvn/gfx/nvn/hle_nvn.c
+index 0942dd0db..8b9aaf7ab 100644
+--- a/graphics/nvn/gfx/nvn/hle_nvn.c
++++ b/graphics/nvn/gfx/nvn/hle_nvn.c
+@@ -2614,6 +2614,7 @@ static void thr_counts_lv(thsc_lv lv[2]) {
+ extern void s2a_guest_frame_qos_protect(void) __attribute__((weak_import));
+ // 弱链接[nvntest]：s2a_guest_heat_stats_report (hosted runtime transitions)
+ extern void s2a_guest_heat_stats_report(const char *,uint64_t) __attribute__((weak_import));
++extern int s2a_pcore_inverted(void) __attribute__((weak_import));
+ static int render_qos_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_RENDER_QOS"); v = !(e && !strcmp(e, "0")); } return v; }
+ static _Atomic uint32_t g_sub_qos_seen;   // the submit thread's QoS as last checked (summary line)
+ #if defined(__APPLE__) && TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR
+@@ -4369,6 +4370,16 @@ static int rb_30hz_hot_ecore_on(void) {
+     }
+     return v;
+ }
++static _Atomic int g_rb_30hz_invert_ecore_opt = -1;
++static int rb_30hz_invert_ecore_on(void) {
++    int v = atomic_load_explicit(&g_rb_30hz_invert_ecore_opt, memory_order_relaxed);
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_30HZ_INVERT_ECORE");
++        v = (e && !strcmp(e, "0")) ? 0 : 1;
++        atomic_store_explicit(&g_rb_30hz_invert_ecore_opt, v, memory_order_relaxed);
++    }
++    return v;
++}
+ #endif
+ #endif
+ static void set_time_constraint_comp_owner(uint64_t period_ns, uint64_t comp_ns, const char *owner, int publish_global) {
+@@ -4451,17 +4462,19 @@ static void set_time_constraint_comp_owner(uint64_t period_ns, uint64_t comp_ns,
+         if (t_rb_rt.fallback.blocked) { rb_release_acquire_rt(); return; }
+ #if TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR
+         if (!adaptive_rt && rb_30hz_hot_ecore_on()) {
+-            // RewindBox (patch 0520): under thermal >= 1 on A18 Pro with sustained-execution,
+-            // P-cores cap at 1.26 GHz while E-cores reach 1.78 GHz (+41%). Keeping native 30 Hz
+-            // submit in Mach RT pins it on 1.26 GHz P-cores (0.45-0.48 W P-cluster draw), starving
+-            // the GPU clock (37-38 ms vs 24-26 ms). Release native 30 Hz to timeshare + USER_INITIATED
+-            // with 10 s nominal hysteresis; restore RT immediately for 60 Hz / seen_60hz.
++            // RewindBox (patch 0520 / 0524): under thermal >= 1 OR sustained-execution P-core clock
++            // inversion (perflevel0 <= perflevel1, observed even at thermal == 0 on A18 Pro in Seg 69),
++            // P-cores cap at 1.26-1.44 GHz while E-cores reach 1.61-1.82 GHz (+24-41%). Keeping native
++            // 30 Hz submit in Mach RT pins it on P-cores (0.43-0.64 W P-cluster draw), starving the GPU
++            // clock (37-38 ms vs 21-22 ms). Release native 30 Hz to timeshare + USER_INITIATED with 10 s
++            // nominal hysteresis; restore RT immediately for 60 Hz / seen_60hz.
+             int is_native_30 = (period_ns >= 25000000ull && !t_rb_rt.seen_60hz);
+             int th = dm_thermal_now();
++            int inv = (rb_30hz_invert_ecore_on() && s2a_pcore_inverted) ? s2a_pcore_inverted() : 0;
+             uint64_t now_he = now_ns();
+             int want_hot = 0;
+             if (is_native_30) {
+-                if (th >= 1) {
++                if (th >= 1 || inv) {
+                     want_hot = 1;
+                     t_rb_rt.hot_ecore_cool_since = 0;
+                 } else if (t_rb_rt.hot_ecore_active) {
+@@ -4489,8 +4502,8 @@ static void set_time_constraint_comp_owner(uint64_t period_ns, uint64_t comp_ns,
+                     if (publish_global) g_rt_comp_ms = g_rt_constraint_ms = g_rt_period_ms = 0.0;
+                     static _Atomic int n_he_in;
+                     if (atomic_fetch_add(&n_he_in, 1) < 8)
+-                        LOG("[rb-rt] owner=%s 30hz_hot_ecore=enter thermal=%d timeshare=%d set_kr=%d read_kr=%d qos_ui_rc=%d (S2A_RB_30HZ_HOT_ECORE=0 disables)",
+-                            owner, th, ok, set_kr, read_kr, qrc);
++                        LOG("[rb-rt] owner=%s 30hz_hot_ecore=enter thermal=%d inv=%d timeshare=%d set_kr=%d read_kr=%d qos_ui_rc=%d (S2A_RB_30HZ_HOT_ECORE=0/INVERT_ECORE=0 disables)",
++                            owner, th, inv, ok, set_kr, read_kr, qrc);
+                 }
+                 return;
+             } else if (t_rb_rt.hot_ecore_active) {
+@@ -4505,8 +4518,8 @@ static void set_time_constraint_comp_owner(uint64_t period_ns, uint64_t comp_ns,
+                 if (!qrc) atomic_store_explicit(&g_sub_qos_seen, (uint32_t)s2a_qos(S2A_QOS_SUBMIT), memory_order_relaxed);
+                 static _Atomic int n_he_out;
+                 if (atomic_fetch_add(&n_he_out, 1) < 8)
+-                    LOG("[rb-rt] owner=%s 30hz_hot_ecore=exit thermal=%d is_native_30=%d qos_restore_rc=%d",
+-                        owner, th, is_native_30, qrc);
++                    LOG("[rb-rt] owner=%s 30hz_hot_ecore=exit thermal=%d inv=%d is_native_30=%d qos_restore_rc=%d",
++                        owner, th, inv, is_native_30, qrc);
+             }
+         }
+ #endif
+diff --git a/graphics/nvn/gfx/nvn/nvn_rec.h b/graphics/nvn/gfx/nvn/nvn_rec.h
+index 9bf6721ca..7eb633c89 100644
+--- a/graphics/nvn/gfx/nvn/nvn_rec.h
++++ b/graphics/nvn/gfx/nvn/nvn_rec.h
+@@ -80,6 +80,7 @@ static void rb_rt_set(int who, int hz) {
+ }
+ static int rb_cached_thermal(void);
+ #if TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR
++extern int s2a_pcore_inverted(void) __attribute__((weak_import));
+ static _Atomic int g_rb_rt_hot_ecore[2];
+ static _Atomic uint64_t g_rb_rt_hot_cool[2];
+ static int rb_enc_30hz_hot_ecore_on(void) {
+@@ -87,6 +88,12 @@ static int rb_enc_30hz_hot_ecore_on(void) {
+     if (v < 0) { const char *e = getenv("S2A_RB_30HZ_HOT_ECORE"); v = (e && !strcmp(e, "0")) ? 0 : 1; }
+     return v;
+ }
++static int rb_enc_30hz_invert_ecore_on(void) {
++    static _Atomic int v = -1;
++    int cur = atomic_load_explicit(&v, memory_order_relaxed);
++    if (cur < 0) { const char *e = getenv("S2A_RB_30HZ_INVERT_ECORE"); cur = (e && !strcmp(e, "0")) ? 0 : 1; atomic_store_explicit(&v, cur, memory_order_relaxed); }
++    return cur;
++}
+ #endif
+ static int rb_rt_hot_ecore_sync(int who, int hz, uint64_t now) {
+ #if TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR
+@@ -96,9 +103,10 @@ static int rb_rt_hot_ecore_sync(int who, int hz, uint64_t now) {
+     if (hz <= 0) hz = 60;
+     int active = atomic_load_explicit(&g_rb_rt_hot_ecore[who], memory_order_relaxed);
+     int th = rb_cached_thermal();
++    int inv = (rb_enc_30hz_invert_ecore_on() && s2a_pcore_inverted) ? s2a_pcore_inverted() : 0;
+     int want_hot = 0;
+     if (hz <= 35) {
+-        if (th >= 1) {
++        if (th >= 1 || inv) {
+             want_hot = 1;
+             atomic_store_explicit(&g_rb_rt_hot_cool[who], 0, memory_order_relaxed);
+         } else if (active) {
+@@ -122,8 +130,8 @@ static int rb_rt_hot_ecore_sync(int who, int hz, uint64_t now) {
+                 atomic_store(&g_rb_rt_pri[who], xi.pth_curpri);
+             static _Atomic int n_in;
+             if (atomic_fetch_add(&n_in, 1) < 8)
+-                MLOG("RewindBox: %s 30hz_hot_ecore=enter (patch 0520; thermal=%d hz=%d timeshare=%d set_kr=%d read_kr=%d qos_ui_rc=%d)",
+-                     who ? "uniform copy thread" : "encode thread", th, hz, ok, set_kr, read_kr, qrc);
++                MLOG("RewindBox: %s 30hz_hot_ecore=enter (patch 0520/0524; thermal=%d inv=%d hz=%d timeshare=%d set_kr=%d read_kr=%d qos_ui_rc=%d)",
++                     who ? "uniform copy thread" : "encode thread", th, inv, hz, ok, set_kr, read_kr, qrc);
+         }
+         return 1;
+     }
+@@ -133,8 +141,8 @@ static int rb_rt_hot_ecore_sync(int who, int hz, uint64_t now) {
+         int qrc = s2a_qos_set_self(who ? S2A_QOS_UB_COPY : S2A_QOS_ENCODE);
+         static _Atomic int n_out;
+         if (atomic_fetch_add(&n_out, 1) < 8)
+-            MLOG("RewindBox: %s 30hz_hot_ecore=exit (patch 0520; thermal=%d hz=%d qos_restore_rc=%d)",
+-                 who ? "uniform copy thread" : "encode thread", th, hz, qrc);
++            MLOG("RewindBox: %s 30hz_hot_ecore=exit (patch 0520/0524; thermal=%d inv=%d hz=%d qos_restore_rc=%d)",
++                 who ? "uniform copy thread" : "encode thread", th, inv, hz, qrc);
+         rb_rt_set(who, hz);
+         return 1;
+     }
+diff --git a/runtime/src/energy.c b/runtime/src/energy.c
+index 734c3555e..dc7ab9846 100644
+--- a/runtime/src/energy.c
++++ b/runtime/src/energy.c
+@@ -172,19 +172,33 @@ int s2a_spin_step(const uint64_t *tid, const char *const *name, const double *co
+     }
+     return hit;
+ }
+-void s2a_spin_test_reset(void) { memset(g_sp, 0, sizeof g_sp); g_sp_dumps = 0; }
++static _Atomic int g_s2a_pcore_inverted;
++int s2a_pcore_inverted(void) { return atomic_load_explicit(&g_s2a_pcore_inverted, memory_order_relaxed); }
++void s2a_spin_test_reset(void) { memset(g_sp, 0, sizeof g_sp); g_sp_dumps = 0; atomic_store_explicit(&g_s2a_pcore_inverted, 0, memory_order_relaxed); }
+ 
+ static s2a_esnap g_last; static int g_have;
+ // 「上次调用以来」一行写进 out；第一次调用只记起点（写起点说明，返回 0），之后返回 1
+ int s2a_energy_capture(char *out, size_t n) {
+     s2a_esnap s; if (s2a_energy_snap(&s) != 0) { snprintf(out, n, "【红】proc_pid_rusage v6 取不到"); return 0; }
+     s2a_tdelta top[6]; int nt = thread_deltas(top, 6);
+-    if (!g_have) { g_last = s; g_have = 1; snprintf(out, n, "起点：核档 %s（性能核按 0 档计）；GPU 记命令缓冲忙的时间（ms/s，非能耗）%s", g_lvnames, s.ok_g ? "" : "，本局没有直连层、读不到"); return 0; }
++    if (!g_have) { g_last = s; g_have = 1; atomic_store_explicit(&g_s2a_pcore_inverted, 0, memory_order_relaxed); snprintf(out, n, "起点：核档 %s（性能核按 0 档计）；GPU 记命令缓冲忙的时间（ms/s，非能耗）%s", g_lvnames, s.ok_g ? "" : "，本局没有直连层、读不到"); return 0; }
+     double dt = (double)(s.wall - g_last.wall); if (dt <= 0) { snprintf(out, n, "间隔为 0"); return 0; }
+     double cpu = (double)(s.cpu - g_last.cpu), pcpu = (double)(s.pcpu - g_last.pcpu), ecpu = cpu - pcpu;
+     double pnj = (double)(s.pnj - g_last.pnj), enj = (double)(s.nj - g_last.nj) - pnj;
+     double pcyc = (double)(s.pcyc - g_last.pcyc), ecyc = (double)(s.cyc - g_last.cyc) - pcyc;
+     if (ecpu < 0) ecpu = 0; if (enj < 0) enj = 0; if (ecyc < 0) ecyc = 0;   // 两个累计量相减的舍入
++    // RewindBox (patch 0524): latch P-cluster clock inversion (perflevel0 <= perflevel1)
++    // directly from the existing 10 s proc_pid_rusage snapshot (zero extra syscalls).
++    // Do not clear when pcpu < 50 ms so moving 30 Hz threads to E-cores cannot ping-pong.
++    if (s.pcpu >= g_last.pcpu && s.pcyc >= g_last.pcyc && pcpu >= 50e6 && ecpu >= 50e6) {
++        double p_ghz = pcyc / pcpu, e_ghz = ecyc / ecpu;
++        if (p_ghz > 0.1 && e_ghz > 0.1) {
++            if (p_ghz <= e_ghz)
++                atomic_store_explicit(&g_s2a_pcore_inverted, 1, memory_order_relaxed);
++            else if (p_ghz > e_ghz + 0.25)
++                atomic_store_explicit(&g_s2a_pcore_inverted, 0, memory_order_relaxed);
++        }
++    }
+     char tl[768] = "", gl[96] = "读不到"; size_t o = 0;
+     for (int i = 0; i < nt && o + 1 < sizeof tl; i++) {
+         int w = snprintf(tl + o, sizeof tl - o, "%s%s %.2f W（%.2f 核，性能核 %.0f%%）", i ? "、" : "", top[i].name, top[i].dnj / dt, top[i].dt / dt, top[i].dt ? 100.0 * top[i].dpt / top[i].dt : 0.0);
+diff --git a/runtime/src/native.h b/runtime/src/native.h
+index e0e1a3ef8..bc195a2ad 100644
+--- a/runtime/src/native.h
++++ b/runtime/src/native.h
+@@ -77,6 +77,7 @@ typedef struct { uint64_t wall, cpu, pcpu, nj, pnj, cyc, pcyc, intr, idle; doubl
+ int s2a_energy_snap(s2a_esnap *s);
+ void s2a_energy_log(void);
+ int s2a_energy_capture(char *out, size_t n);
++int s2a_pcore_inverted(void);
+ int s2a_gcd_tag_enter(const char *tag);
+ void s2a_gcd_tag_leave(int slot);
+ int s2a_spin_step(const uint64_t *tid, const char *const *name, const double *cores, int n, double sec, int lim);   // 游戏线程满核空转判定（energy.c）
+-- 
+2.55.0.windows.5
+
