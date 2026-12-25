@@ -516,11 +516,12 @@ static inline u32 CIR_TargetCacheIndex(u32 pc)
   return (h ^ (h >> kCIRTargetCacheBits)) & kCIRTargetCacheMask;
 }
 
-// RewindBox CIR+: 16-entry L1D-hot Return Address Stack (768 B = 6 L1D lines). Pushed on BOTH
-// block-ending bl (LinkBlock terminal==3) AND mid-block followed bl (BlMidPushRas), checked FIRST
-// on blr (LinkBlock terminal==1) and taken conditional bclr (BranchCondLink to_lr==true) before
-// per-site dyn and the L2 s_target_cache. Stores pre-resolved {cb, payload} for 1-LDP tail-call
-// returns without dependent memory chase or NONCHAIN_TAG check. Invalidated on BumpDynLinkGeneration().
+// RewindBox CIR+: 32-entry L1D-hot Return Address Stack (1.5 KiB = 12 L1D lines). Pushed on
+// block-ending bl (LinkBlock terminal==3), mid-block followed bl (BlMidPushRas), and virtual
+// bctrl (BctrlLink); checked FIRST on blr (LinkBlock terminal==1) and taken conditional bclr
+// (CondBlrLink) before per-site dyn and the L2 s_target_cache. Stores pre-resolved {cb, payload}
+// for 1-LDP tail-call returns without dependent memory chase or NONCHAIN_TAG check. Invalidated on
+// BumpDynLinkGeneration().
 struct CIRRasEntry
 {
   u32 pc;
@@ -531,7 +532,7 @@ struct CIRRasEntry
   const void* payload;
   CIRDirectTarget* fill_slot;
 };
-static constexpr u32 kCIRRasSize = 16;
+static constexpr u32 kCIRRasSize = 32;
 static constexpr u32 kCIRRasMask = kCIRRasSize - 1;
 static CIRRasEntry s_ras[kCIRRasSize] = {};
 static u32 s_ras_sp = 0;
@@ -4563,6 +4564,19 @@ s32 CachedInterpreter::CmpBranch(PowerPC::PowerPCState& ppc_state, const void* p
           fill->rel = 0;
         }
       }
+      // Backfill per-site inline cache on L2 target-cache hit so steady/transitioned dynamic sites
+      // stay fast on subsequent calls instead of repeatedly falling through to LinkBlockDynMiss.
+      if (s_dyn_linking && hit->cb != nullptr)
+      {
+        auto& mut_link = *const_cast<LinkBlockOperands*>(&link);
+        const u8* const site = static_cast<const u8*>(payload) - sizeof(AnyCallback);
+        mut_link.dyn.cb = hit->cb;
+        mut_link.dyn.payload = hit->payload;
+        mut_link.dyn.pc = ppc_state.pc;
+        mut_link.dyn.flags = cur_flags;
+        mut_link.dyn.generation = s_dyn_generation;
+        mut_link.dyn.rel = static_cast<s32>(hit->entry - site);
+      }
       if (++s_linked_hops >= CIR_MAX_LINKED_HOPS) [[unlikely]]
         return 0;
       if (hit->cb != nullptr) [[likely]]
@@ -5342,6 +5356,161 @@ s32 CachedInterpreter::BlMidPushRas(PowerPC::PowerPCState& ppc_state, const void
   const auto& ops = *static_cast<const BlMidPushRasOperands*>(payload);
   fmt::println(stream, "BlMidPushRas(lr={:#010x})", ops.ret.pc);
   return sizeof(AnyCallback) + sizeof(BlMidPushRasOperands);
+}
+
+// RewindBox CIR+: 2-way inline polymorphic target cache miss handler shared by BctrLink/BctrlLink.
+[[gnu::noinline]] s32 CachedInterpreter::BctrLinkDynMiss(PowerPC::PowerPCState& ppc_state,
+                                                         const void* payload)
+{
+  static_assert(offsetof(BctrLinkOperands, link) == 0);
+  static_assert(offsetof(BctrlLinkOperands, link) == 0);
+  static_assert(offsetof(BctrLinkOperands, dyn2) == offsetof(BctrlLinkOperands, dyn2));
+  auto& ops = *const_cast<BctrLinkOperands*>(static_cast<const BctrLinkOperands*>(payload));
+  if (s_dyn_target_cache)
+  {
+    const CIRTargetCacheSet& set = s_target_cache[CIR_TargetCacheIndex(ppc_state.pc)];
+    const u32 cur_flags = static_cast<u32>(ppc_state.feature_flags);
+    const CIRTargetCacheEntry* hit = nullptr;
+    if (set.ways[0].entry != nullptr && set.ways[0].pc == ppc_state.pc &&
+        set.ways[0].generation == s_dyn_generation && set.ways[0].flags == cur_flags)
+    {
+      hit = &set.ways[0];
+    }
+    else if (set.ways[1].entry != nullptr && set.ways[1].pc == ppc_state.pc &&
+             set.ways[1].generation == s_dyn_generation && set.ways[1].flags == cur_flags)
+    {
+      hit = &set.ways[1];
+    }
+    if (hit != nullptr)
+    {
+      if (s_dyn_linking && hit->cb != nullptr)
+      {
+        if (ops.link.dyn.generation == s_dyn_generation && ops.link.dyn.cb != nullptr)
+          ops.dyn2 = ops.link.dyn;
+        const u8* const site = static_cast<const u8*>(payload) - sizeof(AnyCallback);
+        ops.link.dyn.cb = hit->cb;
+        ops.link.dyn.payload = hit->payload;
+        ops.link.dyn.pc = ppc_state.pc;
+        ops.link.dyn.flags = cur_flags;
+        ops.link.dyn.generation = s_dyn_generation;
+        ops.link.dyn.rel = static_cast<s32>(hit->entry - site);
+      }
+      if (++s_linked_hops >= CIR_MAX_LINKED_HOPS) [[unlikely]]
+        return 0;
+      if (hit->cb != nullptr) [[likely]]
+        CI_MUSTTAIL return hit->cb(ppc_state, hit->payload);
+      return static_cast<s32>(hit->entry - s_chain_base);
+    }
+  }
+  if (s_dyn_linking)
+  {
+    if (ops.link.dyn.generation == s_dyn_generation && ops.link.dyn.cb != nullptr)
+      ops.dyn2 = ops.link.dyn;
+    s_dyn_fill_slot = &ops.link;
+  }
+  return 0;
+}
+
+s32 CachedInterpreter::BctrLink(PowerPC::PowerPCState& ppc_state, const void* payload)
+{
+  static_assert(offsetof(BctrLinkOperands, link) == 0 &&
+                sizeof(BctrLinkOperands) % alignof(AnyCallback) == 0);
+  const auto& ops = *static_cast<const BctrLinkOperands*>(payload);
+  const u32 next_pc = CTR(ppc_state) & ~u32{3};
+  ppc_state.pc = next_pc;
+  ppc_state.downcount -= ops.link.downcount;
+  if (ppc_state.downcount <= 0) [[unlikely]]
+  {
+    ppc_state.npc = next_pc;
+    return 0;
+  }
+  const u32 cur_flags = static_cast<u32>(ppc_state.feature_flags);
+  const u32 gen = s_dyn_generation;
+  if (ops.link.dyn.cb != nullptr && ops.link.dyn.pc == next_pc && ops.link.dyn.generation == gen &&
+      ops.link.dyn.flags == cur_flags) [[likely]]
+  {
+    CI_SPLIT_BR_BARRIER();
+    CI_MUSTTAIL return ops.link.dyn.cb(ppc_state, ops.link.dyn.payload);
+  }
+  if (ops.dyn2.cb != nullptr && ops.dyn2.pc == next_pc && ops.dyn2.generation == gen &&
+      ops.dyn2.flags == cur_flags)
+  {
+    CI_SPLIT_BR_BARRIER();
+    CI_MUSTTAIL return ops.dyn2.cb(ppc_state, ops.dyn2.payload);
+  }
+  ppc_state.npc = next_pc;
+  CI_MUSTTAIL return BctrLinkDynMiss(ppc_state, payload);
+}
+
+s32 CachedInterpreter::BctrlLink(PowerPC::PowerPCState& ppc_state, const void* payload)
+{
+  static_assert(offsetof(BctrlLinkOperands, link) == 0 &&
+                sizeof(BctrlLinkOperands) % alignof(AnyCallback) == 0);
+  const auto& ops = *static_cast<const BctrlLinkOperands*>(payload);
+  const u32 next_pc = CTR(ppc_state) & ~u32{3};
+  const u32 cur_flags = static_cast<u32>(ppc_state.feature_flags);
+  const u32 gen = s_dyn_generation;
+  LR(ppc_state) = ops.link.lr_value;
+  if (next_pc != ops.link.lr_value) [[likely]]
+  {
+    CIRRasEntry& ras = s_ras[s_ras_sp & kCIRRasMask];
+    ++s_ras_sp;
+    ras.pc = ops.link.lr_value;
+    ras.flags = cur_flags;
+    if (ops.ret.generation == gen && ops.ret.pc == ops.link.lr_value &&
+        ops.ret.flags == cur_flags && ops.ret.cb != nullptr) [[likely]]
+    {
+      ras.generation = gen;
+      ras.bl_gen = 0;
+      ras.cb = ops.ret.cb;
+      ras.payload = ops.ret.payload;
+      ras.fill_slot = nullptr;
+    }
+    else
+    {
+      ras.generation = 0;
+      ras.bl_gen = gen;
+      ras.cb = nullptr;
+      ras.payload = nullptr;
+      ras.fill_slot = const_cast<CIRDirectTarget*>(&ops.ret);
+    }
+  }
+  ppc_state.pc = next_pc;
+  ppc_state.downcount -= ops.link.downcount;
+  if (ppc_state.downcount <= 0) [[unlikely]]
+  {
+    ppc_state.npc = next_pc;
+    return 0;
+  }
+  if (ops.link.dyn.cb != nullptr && ops.link.dyn.pc == next_pc && ops.link.dyn.generation == gen &&
+      ops.link.dyn.flags == cur_flags) [[likely]]
+  {
+    CI_SPLIT_BR_BARRIER();
+    CI_MUSTTAIL return ops.link.dyn.cb(ppc_state, ops.link.dyn.payload);
+  }
+  if (ops.dyn2.cb != nullptr && ops.dyn2.pc == next_pc && ops.dyn2.generation == gen &&
+      ops.dyn2.flags == cur_flags)
+  {
+    CI_SPLIT_BR_BARRIER();
+    CI_MUSTTAIL return ops.dyn2.cb(ppc_state, ops.dyn2.payload);
+  }
+  ppc_state.npc = next_pc;
+  CI_MUSTTAIL return BctrLinkDynMiss(ppc_state, payload);
+}
+
+[[gnu::cold]] s32 CachedInterpreter::BctrLinkDisasm(std::ostream& stream, const void* payload)
+{
+  const auto& ops = *static_cast<const BctrLinkOperands*>(payload);
+  fmt::println(stream, "BctrLink(downcount={})", ops.link.downcount);
+  return sizeof(AnyCallback) + sizeof(BctrLinkOperands);
+}
+
+[[gnu::cold]] s32 CachedInterpreter::BctrlLinkDisasm(std::ostream& stream, const void* payload)
+{
+  const auto& ops = *static_cast<const BctrlLinkOperands*>(payload);
+  fmt::println(stream, "BctrlLink(downcount={}, lr={:#010x})", ops.link.downcount,
+               ops.link.lr_value);
+  return sizeof(AnyCallback) + sizeof(BctrlLinkOperands);
 }
 
 [[gnu::cold, gnu::noinline]] s32 CachedInterpreter::MfmsrCold(PowerPC::PowerPCState& ppc_state,
@@ -12123,7 +12292,41 @@ void CachedInterpreter::ResetFreeMemoryRanges()
             WriteChainable(AnyCallback{InterpretBclr}, &operands, sizeof(operands));
           else if (op.canEndBlock && op.inst.OPCD == 19 && op.inst.SUBOP10 == 528 &&
                    !IsDebuggingEnabled())
-            WriteChainable(AnyCallback{InterpretBcctr}, &operands, sizeof(operands));
+          {
+            if (can_fold_link && s_dyn_linking && (op.inst.BO_2 & BO_DONT_CHECK_CONDITION) != 0)
+            {
+              if (op.inst.LK_3)
+              {
+                BctrlLinkOperands bctrl{};
+                bctrl.link.downcount = js.downcountAmount;
+                bctrl.link.expected_pc = 0xFFFFFFFF;
+                bctrl.link.lr_value = js.compilerPC + 4;
+                bctrl.link.feature_flags = static_cast<u32>(js.curBlock->feature_flags);
+                bctrl.link.num_load_stores = js.numLoadStoreInst;
+                bctrl.link.num_fp_inst = js.numFloatingPointInst;
+                bctrl.link.entry_pc = js.blockStart;
+                bctrl.link.exit_kind = 4;
+                WriteChainable(AnyCallback{BctrlLink}, &bctrl, sizeof(bctrl), true);
+              }
+              else
+              {
+                BctrLinkOperands bctr{};
+                bctr.link.downcount = js.downcountAmount;
+                bctr.link.expected_pc = 0xFFFFFFFF;
+                bctr.link.feature_flags = static_cast<u32>(js.curBlock->feature_flags);
+                bctr.link.num_load_stores = js.numLoadStoreInst;
+                bctr.link.num_fp_inst = js.numFloatingPointInst;
+                bctr.link.entry_pc = js.blockStart;
+                bctr.link.exit_kind = 4;
+                WriteChainable(AnyCallback{BctrLink}, &bctr, sizeof(bctr), true);
+              }
+              folded_link_emitted = true;
+            }
+            else
+            {
+              WriteChainable(AnyCallback{InterpretBcctr}, &operands, sizeof(operands));
+            }
+          }
           else if (op.canEndBlock)
             Write(CallbackCast(Interpret<true>), operands);
           else if (const AnyCallback direct = GetInterpretDirectCallback(func, elim_inst.Rc == 0))

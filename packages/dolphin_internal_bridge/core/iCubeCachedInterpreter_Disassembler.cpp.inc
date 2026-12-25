@@ -270,6 +270,8 @@ CachedInterpreter::BuildDisasmLookupTable()
       add(cb, static_cast<ErasedDisassemble>(OpBlrLinkDisasm));
     add(AnyCallback{MtmsrLink}, static_cast<ErasedDisassemble>(MtmsrLink));
     add(AnyCallback{BlMidPushRas}, static_cast<ErasedDisassemble>(BlMidPushRasDisasm));
+    add(AnyCallback{BctrLink}, static_cast<ErasedDisassemble>(BctrLinkDisasm));
+    add(AnyCallback{BctrlLink}, static_cast<ErasedDisassemble>(BctrlLinkDisasm));
     add(AnyCallback{ContinueIfNpc}, static_cast<ErasedDisassemble>(ContinueIfNpc));
     add(AnyCallback{InterpretChained},
         static_cast<ErasedDisassemble>(CachedInterpreter::InterpretChained));
