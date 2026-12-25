@@ -403,6 +403,8 @@ struct TextureRecord {
     uint8_t countedAsSourceBufTexture = 0;
     uint8_t markedStale = 0;
     uint8_t inBindlessArray = 0;
+    uint32_t activeViewCount = 0u;
+    uint32_t bindlessRefCount = 0u;
     uint32_t encUseEpoch = 0u;
     uint8_t encUseMask = 0u;
     id<MTLTexture> retypedViews[10]{};
@@ -1117,7 +1119,10 @@ uint64_t EstimateTextureBytes(const rbx_metal_texture_desc_t &desc);
 uint64_t EstimateTextureBytesForDevice(const DeviceContext *ctx, const rbx_metal_texture_desc_t &desc);
 void ReleaseAllHeapsLocked(DeviceContext *ctx);
 void ReclaimRetiredEmptyHeapsLocked(DeviceContext *ctx);
-void ScrubDestroyedTextureFromResourceArraysLocked(DeviceContext *ctx, uint64_t textureHandle);
+void ScrubDestroyedTextureFromResourceArraysLocked(
+    DeviceContext *ctx,
+    uint64_t textureHandle,
+    uint64_t parentTexHandle = 0ull);
 
 inline bool HasActiveCmdLocked(const DeviceContext *ctx) {
     return ctx && (ctx->activeCmd != nil || ctx->activeCmd4 != nil);

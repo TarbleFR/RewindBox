@@ -28,6 +28,7 @@ internal sealed class MetalRenderer : IRenderer
     private readonly MetalPipeline _pipeline;
     private readonly MetalWindow _window;
     private readonly ConcurrentDictionary<ITexture, byte> _textures = new();
+    private readonly ConcurrentDictionary<MetalTextureBuffer, byte> _textureBuffers = new();
     private readonly object _tboIndexSync = new();
     private readonly Dictionary<ulong, HashSet<MetalTextureBuffer>> _tboByBuffer = new();
     private readonly Stack<HashSet<MetalTextureBuffer>> _tboSetPool = new();
@@ -573,6 +574,10 @@ internal sealed class MetalRenderer : IRenderer
         if (tex != null)
         {
             _textures[tex] = 0;
+            if (tex is MetalTextureBuffer tb)
+            {
+                _textureBuffers[tb] = 0;
+            }
         }
     }
 
@@ -581,6 +586,10 @@ internal sealed class MetalRenderer : IRenderer
         if (tex != null)
         {
             _textures.TryRemove(tex, out _);
+            if (tex is MetalTextureBuffer tb)
+            {
+                _textureBuffers.TryRemove(tb, out _);
+            }
         }
     }
 
@@ -644,12 +653,9 @@ internal sealed class MetalRenderer : IRenderer
     internal int TrimTextureBufferCaches()
     {
         int freed = 0;
-        foreach (ITexture tex in _textures.Keys)
+        foreach (MetalTextureBuffer tb in _textureBuffers.Keys)
         {
-            if (tex is MetalTextureBuffer tb)
-            {
-                freed += tb.TrimStorageCache();
-            }
+            freed += tb.TrimStorageCache();
         }
         return freed;
     }
@@ -852,6 +858,7 @@ internal sealed class MetalRenderer : IRenderer
 
         var texSnapshot = new System.Collections.Generic.List<ITexture>(_textures.Keys);
         _textures.Clear();
+        _textureBuffers.Clear();
         lock (_tboIndexSync)
         {
             _tboByBuffer.Clear();

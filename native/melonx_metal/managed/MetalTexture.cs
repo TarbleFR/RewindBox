@@ -68,6 +68,7 @@ internal sealed class MetalTexture : ITexture, IDisposable
     private ulong _backingHandle;
     private readonly bool _isAlias;
     private bool _released;
+    private int _disposed;
 
     internal MetalTextureAsyncState AsyncState { get; }
 
@@ -772,12 +773,12 @@ internal sealed class MetalTexture : ITexture, IDisposable
     public void Release()
     {
         _released = true;
-        _renderer?.UnregisterTexture(this);
         Dispose();
     }
 
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         _renderer?.UnregisterTexture(this);
         ulong handle = Interlocked.Exchange(ref _handle, 0);
         if (handle != 0)
@@ -828,6 +829,7 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
     private int _size;
     private ulong _textureHandle;
     private bool _released;
+    private int _disposed;
     private int _directBoundCount;
     private readonly object _subLock = new();
     private TboSubscriberEntry _sub0;
@@ -1239,7 +1241,6 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
     public void Release()
     {
         Volatile.Write(ref _released, true);
-        _renderer.UnregisterTexture(this);
         Dispose();
     }
 
@@ -1287,6 +1288,7 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
 
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         Volatile.Write(ref _released, true);
         _renderer?.UnregisterTexture(this);
         ulong activeBuf = _activeBufNative != 0ul ? _activeBufNative : (_bufferHandle != BufferHandle.Null ? MetalBuffer.FromGalHandle(_bufferHandle) : 0ul);

@@ -608,6 +608,7 @@ rbx_metal_status_t rbx_metal_present(
             rbx_metal::MaybeFallbackMetal4ToMetal3Locked(ctx);
 
             if (ctx->useMetal4Commands && ctx->queue4) {
+                id<MTLTexture> origPresentSrc = srcTex;
                 if (pso && ctx->supportsMetalFxSpatial && ctx->presentUpscalerMode != 0u && ctx->hasMetal4Compiler) {
                     if (rbx_metal::EnsureActiveCommandBufferLocked(ctx) && ctx->activeCmd4) {
                         EncodeMetalFxSpatialIfEligibleLocked(
@@ -615,6 +616,20 @@ rbx_metal_status_t rbx_metal_present(
                     }
                 }
                 cmdSeq = ctx->lastCommittedCmdSeq.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+                if (desc->texture != 0u) {
+                    auto tit = ctx->textures.find(desc->texture);
+                    if (tit != ctx->textures.end()) {
+                        tit->second.lastUsedCmdSeq = std::max(tit->second.lastUsedCmdSeq, cmdSeq);
+                        if (tit->second.parentTexHandle != 0u) {
+                            auto pit = ctx->textures.find(tit->second.parentTexHandle);
+                            if (pit != ctx->textures.end()) {
+                                pit->second.lastUsedCmdSeq = std::max(pit->second.lastUsedCmdSeq, cmdSeq);
+                            }
+                        }
+                    } else if (origPresentSrc && origPresentSrc != ctx->dummyTexture && origPresentSrc != transientPresentView) {
+                        rbx_metal::DeferObjectRetirementLocked(ctx, origPresentSrc);
+                    }
+                }
                 signalVal = ctx->pendingSignalSync;
                 ctx->pendingSignalSync = 0ull;
                 rbx_metal_status_t m4st = rbx_metal::CommitMetal4PresentLocked(
@@ -652,6 +667,20 @@ rbx_metal_status_t rbx_metal_present(
             }
 
             cmdSeq = ctx->lastCommittedCmdSeq.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+            if (desc->texture != 0u) {
+                auto tit = ctx->textures.find(desc->texture);
+                if (tit != ctx->textures.end()) {
+                    tit->second.lastUsedCmdSeq = std::max(tit->second.lastUsedCmdSeq, cmdSeq);
+                    if (tit->second.parentTexHandle != 0u) {
+                        auto pit = ctx->textures.find(tit->second.parentTexHandle);
+                        if (pit != ctx->textures.end()) {
+                            pit->second.lastUsedCmdSeq = std::max(pit->second.lastUsedCmdSeq, cmdSeq);
+                        }
+                    }
+                } else if (srcTex && srcTex != ctx->dummyTexture && srcTex != transientPresentView) {
+                    rbx_metal::DeferObjectRetirementLocked(ctx, srcTex);
+                }
+            }
             rbx_metal::NoteRingChunksCommittedLocked(ctx, cmdSeq);
             rbx_metal::StampQueriesOnCommitLocked(ctx, cmdSeq, 0ull);
 

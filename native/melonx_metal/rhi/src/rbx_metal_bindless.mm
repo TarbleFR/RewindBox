@@ -61,10 +61,10 @@ uint64_t ResourceIdToU64(MTLResourceID rid) {
     return val;
 }
 
-void RemoveHandleSlotMapping(rbx_metal::ResourceArrayRecord &rec, uint64_t handle, uint32_t slotIdx) {
-    if (handle == 0ull) return;
+bool RemoveHandleSlotMapping(rbx_metal::ResourceArrayRecord &rec, uint64_t handle, uint32_t slotIdx) {
+    if (handle == 0ull) return false;
     auto it = rec.handleToSlots.find(handle);
-    if (it == rec.handleToSlots.end()) return;
+    if (it == rec.handleToSlots.end()) return false;
     auto &slots = it->second;
     for (size_t i = 0u; i < slots.size(); ++i) {
         if (slots[i] == slotIdx) {
@@ -75,12 +75,74 @@ void RemoveHandleSlotMapping(rbx_metal::ResourceArrayRecord &rec, uint64_t handl
     }
     if (slots.empty()) {
         rec.handleToSlots.erase(it);
+        return true;
+    }
+    return false;
+}
+
+bool AddHandleSlotMapping(rbx_metal::ResourceArrayRecord &rec, uint64_t handle, uint32_t slotIdx) {
+    if (handle == 0ull) return false;
+    auto &slots = rec.handleToSlots[handle];
+    bool isNew = slots.empty();
+    slots.push_back(slotIdx);
+    return isNew;
+}
+
+void RetainBindlessRefLocked(rbx_metal::DeviceContext *ctx, uint64_t handle) {
+    if (!ctx || handle == 0ull) return;
+    auto tit = ctx->textures.find(handle);
+    if (tit == ctx->textures.end()) return;
+    tit->second.bindlessRefCount++;
+    tit->second.inBindlessArray = 1u;
+    if (tit->second.parentTexHandle != 0u && tit->second.parentTexHandle != handle) {
+        auto pit = ctx->textures.find(tit->second.parentTexHandle);
+        if (pit != ctx->textures.end()) {
+            pit->second.bindlessRefCount++;
+            pit->second.inBindlessArray = 1u;
+        }
     }
 }
 
-void AddHandleSlotMapping(rbx_metal::ResourceArrayRecord &rec, uint64_t handle, uint32_t slotIdx) {
-    if (handle == 0ull) return;
-    rec.handleToSlots[handle].push_back(slotIdx);
+void ReleaseBindlessRefLocked(
+    rbx_metal::DeviceContext *ctx,
+    uint64_t handle,
+    uint64_t explicitParentHandle,
+    bool skipSelf) {
+    if (!ctx || handle == 0ull) return;
+    bool hasActive = rbx_metal::HasActiveCmdLocked(ctx);
+    uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+    uint64_t parentHandle = explicitParentHandle;
+    if (!skipSelf) {
+        auto tit = ctx->textures.find(handle);
+        if (tit != ctx->textures.end()) {
+            if (parentHandle == 0ull) {
+                parentHandle = tit->second.parentTexHandle;
+            }
+            if (tit->second.bindlessRefCount > 0u) {
+                tit->second.bindlessRefCount--;
+            }
+            tit->second.inBindlessArray = (tit->second.bindlessRefCount > 0u) ? 1u : 0u;
+            tit->second.lastUsedCmdSeq = std::max(tit->second.lastUsedCmdSeq, nextSeq);
+            if (hasActive) {
+                tit->second.lastActiveCmdTag = ctx->activeCmdTag;
+            }
+        }
+    }
+    if (parentHandle != 0ull && parentHandle != handle) {
+        auto pit = ctx->textures.find(parentHandle);
+        if (pit != ctx->textures.end()) {
+            if (pit->second.bindlessRefCount > 0u) {
+                pit->second.bindlessRefCount--;
+            }
+            pit->second.inBindlessArray = (pit->second.bindlessRefCount > 0u) ? 1u : 0u;
+            if (!skipSelf) {
+                pit->second.lastUsedCmdSeq = std::max(pit->second.lastUsedCmdSeq, nextSeq);
+                if (hasActive) {
+                    pit->second.lastActiveCmdTag = ctx->activeCmdTag;
+                }
+            }
+        }
+    }
 }
 
 uint32_t GrowSlotVectorSize(size_t currentSize, uint32_t neededIndex, uint32_t maxCount) {
@@ -101,7 +163,10 @@ uint32_t GrowSlotVectorSize(size_t currentSize, uint32_t neededIndex, uint32_t m
 
 namespace rbx_metal {
 
-void ScrubDestroyedTextureFromResourceArraysLocked(DeviceContext *ctx, uint64_t textureHandle) {
+void ScrubDestroyedTextureFromResourceArraysLocked(
+    DeviceContext *ctx,
+    uint64_t textureHandle,
+    uint64_t parentTexHandle) {
     if (!ctx || textureHandle == 0ull || ctx->resourceArrays.empty()) {
         return;
     }
@@ -145,6 +210,7 @@ void ScrubDestroyedTextureFromResourceArraysLocked(DeviceContext *ctx, uint64_t 
                 }
             }
             rec.handleToSlots.erase(hit);
+            ReleaseBindlessRefLocked(ctx, textureHandle, parentTexHandle, /*skipSelf=*/true);
 
             if (touched) {
                 rec.dataVersion++;
@@ -359,13 +425,6 @@ rbx_metal_status_t rbx_metal_resource_array_set_textures(
                 anyNonNullTex = true;
                 auto tit = ctx->textures.find(h);
                 if (tit != ctx->textures.end() && tit->second.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS) {
-                    tit->second.inBindlessArray = 1u;
-                    if (tit->second.parentTexHandle != 0u) {
-                        auto pit = ctx->textures.find(tit->second.parentTexHandle);
-                        if (pit != ctx->textures.end()) {
-                            pit->second.inBindlessArray = 1u;
-                        }
-                    }
                     if (!rbx_metal::HasActiveRenderEncLocked(ctx) && !rbx_metal::HasActiveComputeEncLocked(ctx)) {
                         rbx_metal::SyncTextureBufferIfStaleLocked(ctx, tit->second);
                     }
@@ -400,8 +459,12 @@ rbx_metal_status_t rbx_metal_resource_array_set_textures(
             }
             uint64_t newSlotHandle = (slotRes != nil) ? h : 0ull;
             if (oldSlotHandle != newSlotHandle) {
-                RemoveHandleSlotMapping(rec, oldSlotHandle, slotIdx);
-                AddHandleSlotMapping(rec, newSlotHandle, slotIdx);
+                if (RemoveHandleSlotMapping(rec, oldSlotHandle, slotIdx)) {
+                    ReleaseBindlessRefLocked(ctx, oldSlotHandle, 0ull, /*skipSelf=*/false);
+                }
+                if (AddHandleSlotMapping(rec, newSlotHandle, slotIdx)) {
+                    RetainBindlessRefLocked(ctx, newSlotHandle);
+                }
                 if (newSlotHandle != 0ull && slotIdx >= rec.slotTextureHandles.size()) {
                     rec.slotTextureHandles.resize(GrowSlotVectorSize(rec.slotTextureHandles.size(), slotIdx, rec.count), 0ull);
                 }
@@ -609,6 +672,10 @@ void rbx_metal_resource_array_destroy(
                     static_cast<uint64_t>([sb.buffer length]), inUse);
             }
         }
+        for (const auto &kv : it->second.handleToSlots) {
+            ReleaseBindlessRefLocked(ctx, kv.first, 0ull, /*skipSelf=*/false);
+        }
+        it->second.handleToSlots.clear();
         ctx->argumentBuffersBytes -= std::min(ctx->argumentBuffersBytes, it->second.bufferBytes);
         ctx->resourceArrays.erase(it);
     }

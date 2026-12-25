@@ -893,9 +893,7 @@ id<MTLHeap> EnsureHeapLocked(
 
 void ReclaimExcessEmptyHeapsLocked(rbx_metal::DeviceContext *ctx, rbx_metal::HeapClass heapClass) {
     if (!ctx) return;
-    uint64_t completedSeq = ctx->asyncState
-        ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
-        : 0ull;
+    uint64_t completedSeq = rbx_metal::RefreshCompletedCmdSeqLocked(ctx);
     uint64_t doneM4 = rbx_metal::Metal4CompletedTickLocked(ctx);
     bool m4Idle = rbx_metal::IsMetal4QueueIdleLocked(ctx);
     uint32_t emptyCount = 0u;
@@ -1735,14 +1733,13 @@ void rbx_metal_buffer_destroy(rbx_metal_device_t device, rbx_metal_buffer_t buff
             return;
         }
         const auto &rec = it->second;
-        uint64_t completedSeq = ctx->asyncState
-            ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
-            : 0ull;
+        uint64_t completedSeq = rbx_metal::RefreshCompletedCmdSeqLocked(ctx);
         bool m4Busy = ctx->useMetal4Commands && !rbx_metal::IsMetal4QueueIdleLocked(ctx);
+        bool aliasedInFlight = (rec.textureAliasCount > 0u || !rec.nonAliasSourceBufTexHandles.empty()) && m4Busy;
         bool inUse = (rbx_metal::HasActiveCmdLocked(ctx) && rec.lastActiveCmdTag == ctx->activeCmdTag) ||
                      (rec.lastUsedCmdSeq > 0ull && completedSeq < rec.lastUsedCmdSeq) ||
                      rbx_metal::IsResourcePreloadActiveLocked(ctx, rec.lastPreloadTag) ||
-                     m4Busy;
+                     aliasedInFlight;
         if (rec.heapId == 0 && rec.buffer) {
             if (inUse) {
                 rbx_metal::UntrackResidencyResourceLocked(ctx, rec.buffer, rec.sizeBytes);
@@ -3007,6 +3004,7 @@ rbx_metal_status_t rbx_metal_texture_create_view(
         rec.pixelFormat = effectiveRbxFmt;
         rec.heapId = viewHeapId;
         rec.parentTexHandle = desc->source_texture;
+        it->second.activeViewCount++;
         rec.residencyTracked = trackedViewRes;
         rec.isAlias = 1;
         if (it->second.sourceBufferHandle != 0u) {
@@ -3444,18 +3442,30 @@ void rbx_metal_texture_destroy(rbx_metal_device_t device, rbx_metal_texture_t te
                     ar.end());
             }
         }
-        uint64_t completedSeq = ctx->asyncState
-            ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
-            : 0ull;
+        uint64_t completedSeq = rbx_metal::RefreshCompletedCmdSeqLocked(ctx);
         bool texInActive = rbx_metal::HasActiveCmdLocked(ctx) &&
             ((rec.lastActiveCmdTag == ctx->activeCmdTag) ||
-             (rec.inBindlessArray != 0u && ctx->activeCmdHasBindlessTextures) ||
+             ((rec.bindlessRefCount > 0u || rec.inBindlessArray != 0u) && ctx->activeCmdHasBindlessTextures) ||
              (rec.texture && ctx->activeCmdTextures.count((__bridge const void *)rec.texture) > 0u));
         bool m4Busy = ctx->useMetal4Commands && !rbx_metal::IsMetal4QueueIdleLocked(ctx);
+        bool bindlessOrViewedInFlight = (rec.bindlessRefCount > 0u || rec.activeViewCount > 0u) && m4Busy;
         bool inUse = texInActive ||
                      (rec.lastUsedCmdSeq > 0ull && completedSeq < rec.lastUsedCmdSeq) ||
                      rbx_metal::IsResourcePreloadActiveLocked(ctx, rec.lastPreloadTag) ||
-                     m4Busy;
+                     bindlessOrViewedInFlight;
+        if (rec.parentTexHandle != 0u) {
+            auto pit = ctx->textures.find(rec.parentTexHandle);
+            if (pit != ctx->textures.end()) {
+                if (pit->second.activeViewCount > 0u) {
+                    pit->second.activeViewCount--;
+                }
+                pit->second.lastUsedCmdSeq = std::max(pit->second.lastUsedCmdSeq, rec.lastUsedCmdSeq);
+                pit->second.lastPreloadTag = std::max(pit->second.lastPreloadTag, rec.lastPreloadTag);
+                if (texInActive) {
+                    pit->second.lastActiveCmdTag = ctx->activeCmdTag;
+                }
+            }
+        }
 
         if (rec.backingBuffer) {
             if (rec.fallbackBackingSize > 0ull &&
@@ -3506,8 +3516,8 @@ void rbx_metal_texture_destroy(rbx_metal_device_t device, rbx_metal_texture_t te
                 }
             }
         }
-        if (rec.inBindlessArray != 0u) {
-            rbx_metal::ScrubDestroyedTextureFromResourceArraysLocked(ctx, texture);
+        if (rec.inBindlessArray != 0u || rec.bindlessRefCount > 0u) {
+            rbx_metal::ScrubDestroyedTextureFromResourceArraysLocked(ctx, texture, rec.parentTexHandle);
         }
         if (rec.effectiveStorage == RBX_METAL_STORAGE_MEMORYLESS) {
             ctx->texturesMemorylessVirtualBytes -= std::min(ctx->texturesMemorylessVirtualBytes, rec.estimatedBytes);
