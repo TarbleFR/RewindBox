@@ -1,0 +1,276 @@
+diff --git a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+index ce0d891..4e77fbd 100644
+--- a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
++++ b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+@@ -4795,6 +4795,13 @@ public:
+ 			fpm.addPass(createFunctionToLoopPassAdaptor(LICMPass(LICMOptions()), true));
+ 			fpm.addPass(ADCEPass());
+ 
++#ifdef ARCH_ARM64
++			FunctionPassManager fpm_arm64_post;
++			fpm_arm64_post.addPass(EarlyCSEPass(true));
++			fpm_arm64_post.addPass(InstCombinePass());
++			fpm_arm64_post.addPass(ADCEPass());
++#endif
++
+ 			for (auto& f : *m_module)
+ 			{
+ 				run_transforms(f);
+@@ -4811,6 +4818,21 @@ public:
+ 			{
+ 				const auto f = func.second.fn ? func.second.fn : func.second.chunk;
+ 				fpm.run(*f, fam);
++#ifdef ARCH_ARM64
++				if (g_cfg.core.spu_llvm_pipeline == spu_llvm_pipeline_type::upstream)
++				{
++					const unsigned post_folded =
++						spu_llvm::arm64::fold_byte_reversals(*f) +
++						spu_llvm::arm64::fold_single_source_tables(*f) +
++						spu_llvm::arm64::fold_constant_tables(*f) +
++						spu_llvm::arm64::fold_wide_comparison_reversals(*f);
++					if (post_folded > 0)
++					{
++						fam.invalidate(*f, llvm::PreservedAnalyses::none());
++						fpm_arm64_post.run(*f, fam);
++					}
++				}
++#endif
+ 			}
+ 		}
+ 
+diff --git a/rpcs3/Emu/RSX/Common/texture_cache.cpp b/rpcs3/Emu/RSX/Common/texture_cache.cpp
+index 74107c8..985d4ec 100644
+--- a/rpcs3/Emu/RSX/Common/texture_cache.cpp
++++ b/rpcs3/Emu/RSX/Common/texture_cache.cpp
+@@ -799,18 +799,23 @@ namespace rsx
+ 			return true;
+ 		}
+ 
+-		// Core 983: proven-static hashed textures (!ios_ever_changed && clean_frames >= 4) revalidate on a
+-		// deterministic staggered 4-frame cadence. Any memory mutation epoch, prehash_bypass, or mismatch forces
+-		// an immediate full hash; validated_frame is NOT bumped on skip so the 4-frame bound is strict.
++		// Core 983 + Core 992: proven-static hashed textures (!ios_ever_changed && clean_frames >= 4) revalidate on a
++		// deterministic staggered progressive cadence (4 -> 16 -> 64 frames as clean_frames reaches 8 and 24).
++		// Any memory mutation epoch, prehash_bypass, or mismatch forces an immediate full hash; validated_frame is NOT
++		// bumped on skip so the cadence bound is strict.
+ 		if (epoch && !prehash_bypass && !ios_ever_changed && clean_frames >= 4 &&
+-			validated_frame != 0 && cur_frame > validated_frame && (cur_frame - validated_frame) < 4u &&
+-			rpcs3::ios::texture_validation::cross_frame_static_skip_allowed(validated_epoch) &&
+-			(((cur_frame + (get_section_base() >> 12)) & 3u) != 0u))
++			validated_frame != 0 && cur_frame > validated_frame &&
++			rpcs3::ios::texture_validation::cross_frame_static_skip_allowed(validated_epoch))
+ 		{
+-			validated_epoch = epoch;
+-			rpcs3::ios::texture_validation::epoch_skips.fetch_add(1, std::memory_order_relaxed);
+-			rpcs3::ios::texture_validation::epoch_skip_bytes.fetch_add(get_confirmed_range().length(), std::memory_order_relaxed);
+-			return true;
++			const u64 cadence = (clean_frames >= 24) ? 64u : ((clean_frames >= 8) ? 16u : 4u);
++			if ((cur_frame - validated_frame) < cadence &&
++				(((cur_frame + (get_section_base() >> 12)) & (cadence - 1u)) != 0u))
++			{
++				validated_epoch = epoch;
++				rpcs3::ios::texture_validation::epoch_skips.fetch_add(1, std::memory_order_relaxed);
++				rpcs3::ios::texture_validation::epoch_skip_bytes.fetch_add(get_confirmed_range().length(), std::memory_order_relaxed);
++				return true;
++			}
+ 		}
+ 
+ 		// CELL581_TEXTURE_PREHASH: a completed hash of this range taken in this epoch,
+diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
+index 12217f4..c001d13 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
+@@ -148,6 +148,7 @@ void MTLGSRender::on_init_thread()
+ 	m_ios_last_submit_fence = 0;
+ 	m_ios_early_armed_watched = false;
+ 	m_ios_early_armed_edge = false;
++	m_ios_early_armed_idle = false;
+ #endif
+ 	if (!m_device)
+ 	{
+diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.h b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
+index 6e6fa0f..e27d2e8 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLGSRender.h
++++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
+@@ -537,6 +537,7 @@ private:
+ 	u64 m_ios_last_submit_fence = 0;
+ 	bool m_ios_early_armed_watched = false;
+ 	bool m_ios_early_armed_edge = false;
++	bool m_ios_early_armed_idle = false;
+ 	rpcs3::ios::zcull_watched::frame_budget m_ios_watched_budget;
+ 	rpcs3::ios::zcull_edge_flush954::frame_state m_ios_edge_zcull_state;
+ 	void ios_sync_external_submit();
+diff --git a/rpcs3/Emu/RSX/Metal/MTLQueries.cpp b/rpcs3/Emu/RSX/Metal/MTLQueries.cpp
+index 4376cc0..529b891 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLQueries.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLQueries.cpp
+@@ -474,6 +474,8 @@ void MTLGSRender::ios_sync_external_submit()
+ 
+ 	m_ios_last_submit_fence = submitted;
+ 	m_ios_draws_since_submit = 0;
++	const bool was_idle = m_ios_early_armed_idle;
++	m_ios_early_armed_idle = false;
+ 	if (m_ios_armed_draws)
+ 	{
+ 		m_ios_armed_draws = 0;
+@@ -486,6 +488,10 @@ void MTLGSRender::ios_sync_external_submit()
+ 			rpcs3::ios::zcull_watched::counters().carried.fetch_add(1, std::memory_order_relaxed);
+ 		}
+ 	}
++	else if (was_idle)
++	{
++		early::disarmed.fetch_add(1, std::memory_order_relaxed);
++	}
+ }
+ 
+ rpcs3::ios::zcull_watched::arm_result MTLGSRender::ios_arm_watched_submit(rsx::reports::occlusion_query_info* query)
+@@ -516,6 +522,7 @@ rpcs3::ios::zcull_watched::arm_result MTLGSRender::ios_arm_watched_submit(rsx::r
+ 
+ 	m_ios_armed_draws = 1;
+ 	m_ios_early_armed_watched = true;
++	m_ios_early_armed_idle = false;
+ 	early::armed.fetch_add(1, std::memory_order_relaxed);
+ 	return watched::arm_result::armed;
+ }
+@@ -544,6 +551,7 @@ void MTLGSRender::ios_arm_edge_zcull_submit(rsx::reports::occlusion_query_info*
+ 
+ 	m_ios_armed_draws = 1;
+ 	m_ios_early_armed_edge = true;
++	m_ios_early_armed_idle = false;
+ 	early::armed.fetch_add(1, std::memory_order_relaxed);
+ }
+ 
+@@ -554,6 +562,22 @@ void MTLGSRender::ios_watched_submit_at_boundary(bool after_textures)
+ 	ios_sync_external_submit();
+ 	if (!m_ios_armed_draws)
+ 	{
++		if (m_ios_early_armed_idle && !ios_is_renderpass_open() && !m_offloader_deadlock)
++		{
++			const bool gpu_idle = (m_commands.completed() >= m_commands.last_submitted());
++			if (early::enabled.load(std::memory_order_relaxed) &&
++				m_ios_draws_since_submit >= early::min_draws &&
++				m_ios_early_submits_this_frame < early::max_per_frame &&
++				gpu_idle)
++			{
++				(after_textures ? early::boundary_textures : early::boundary_starts).fetch_add(1, std::memory_order_relaxed);
++				ios_take_early_submit();
++			}
++			else
++			{
++				m_ios_early_armed_idle = false;
++			}
++		}
+ 		return;
+ 	}
+ 
+@@ -639,8 +663,34 @@ void MTLGSRender::ios_watched_submit_at_draw_end()
+ 		}
+ 	}
+ 
+-	// Core 971: under native Metal 4, keep ZCULL EDGE/watched boundary handling above and disable idle-GPU OPT561
+-	// early submits that split TBDR render passes mid-frame (127-130 fallback_submits/5s in Segment 8).
++	// Core 992: under native Metal 4, re-enable idle-GPU OPT561 early submits strictly at closed render-pass
++	// boundaries (never touching m_ios_armed_draws, so fallback_submits remains 0 and TBDR passes are never split).
++	if (!m_ios_early_armed_idle && m_ios_draws_since_submit >= early::min_draws)
++	{
++		const bool gpu_idle = (m_commands.completed() >= m_commands.last_submitted());
++		switch (early::decide(true, m_ios_draws_since_submit, m_ios_early_submits_this_frame, gpu_idle))
++		{
++		case early::verdict::submit:
++			if (!ios_is_renderpass_open())
++			{
++				ios_take_early_submit();
++			}
++			else
++			{
++				m_ios_early_armed_idle = true;
++				early::armed.fetch_add(1, std::memory_order_relaxed);
++			}
++			break;
++		case early::verdict::gpu_busy:
++			early::gpu_busy.fetch_add(1, std::memory_order_relaxed);
++			break;
++		case early::verdict::capped:
++			early::frame_capped.fetch_add(1, std::memory_order_relaxed);
++			break;
++		case early::verdict::keep:
++			break;
++		}
++	}
+ }
+ 
+ void MTLGSRender::ios_take_early_submit()
+@@ -653,6 +703,7 @@ void MTLGSRender::ios_take_early_submit()
+ 	m_ios_armed_draws = 0;
+ 	m_ios_early_armed_watched = false;
+ 	m_ios_early_armed_edge = false;
++	m_ios_early_armed_idle = false;
+ 	m_ios_draws_since_submit = 0;
+ 	flush_command_queue(false);
+ 	if (!watched && !edge_zcull)
+@@ -668,6 +719,8 @@ void MTLGSRender::ios_on_submit()
+ 	// VKGSRender::flush_command_queue: any other submission carries the armed draws, and with them a watched report.
+ 	m_ios_last_submit_fence = m_commands.last_submitted();
+ 	m_ios_draws_since_submit = 0;
++	const bool was_idle = m_ios_early_armed_idle;
++	m_ios_early_armed_idle = false;
+ 	if (m_ios_armed_draws)
+ 	{
+ 		m_ios_armed_draws = 0;
+@@ -680,5 +733,9 @@ void MTLGSRender::ios_on_submit()
+ 			rpcs3::ios::zcull_watched::counters().carried.fetch_add(1, std::memory_order_relaxed);
+ 		}
+ 	}
++	else if (was_idle)
++	{
++		rpcs3::ios::early_submit::disarmed.fetch_add(1, std::memory_order_relaxed);
++	}
+ }
+ #endif
+diff --git a/rpcs3/ios/RPCS3IOSPerformance.cpp b/rpcs3/ios/RPCS3IOSPerformance.cpp
+index 7eedfc2..47f7b29 100644
+--- a/rpcs3/ios/RPCS3IOSPerformance.cpp
++++ b/rpcs3/ios/RPCS3IOSPerformance.cpp
+@@ -2936,32 +2936,6 @@ private:
+ 				profile_session, profile_window, group_cores(core_group::spu), rpcs3::ios::auto_spu_profile::bound_cores, rpcs3::ios::auto_spu_profile::windows_needed);
+ 		}
+ 
+-		// REWINDBOX_TEMP_CPU_PROBE_991 (temporary one-shot instrumentation — remove after measurement):
+-		// Segment 29 showed steady-state GTA V at 18.4-19.3 FPS with PPU 0.80-0.95 cores (max thread 0.41 < 0.85)
+-		// and SPU 2.10-2.21 cores (< 2.50), so neither AUTOPPU916 nor AUTOSPU923 fired. Fire the existing
+-		// one-shot 5 s PPUPROF912+SPUPROF923 reader once per boot during sustained sub-26 FPS heavy gameplay
+-		// to attribute exact PPU PCs/waiting syscalls and SPU chunk PCs/wait sites on the critical path.
+-		if (profile_session != m_temp_cpu_probe_991_session)
+-		{
+-			m_temp_cpu_probe_991_session = profile_session;
+-			m_temp_cpu_probe_991_streak = 0;
+-			m_temp_cpu_probe_991_asked = false;
+-		}
+-		const bool temp_probe_991_heavy = (state == system_state::running) && (guest_window_flips >= 30) &&
+-			(group_cores(core_group::spu) >= 1.80) && (group_cores(core_group::ppu) >= 0.65) &&
+-			(guest_progress.wall_guest_fps > 0.0 && guest_progress.wall_guest_fps < 26.0);
+-		if (!temp_probe_991_heavy)
+-		{
+-			m_temp_cpu_probe_991_streak = 0;
+-		}
+-		else if (!m_temp_cpu_probe_991_asked && !m_auto_spu_profile.asked && ++m_temp_cpu_probe_991_streak >= 2)
+-		{
+-			m_temp_cpu_probe_991_asked = true;
+-			rpcs3::ios::capture912::start_request::auto_spu.store(true, std::memory_order_release);
+-			ios_core_profiler.notice("COREPROF TEMPCPU991 session=%llu window=%llu spu_cores=%.3f ppu_cores=%.3f wall_fps=%.2f request=spu_region_profile",
+-				profile_session, profile_window, group_cores(core_group::spu), group_cores(core_group::ppu), guest_progress.wall_guest_fps);
+-		}
+-
+ 		// REWINDBOX_AUTO_STORM_CAPTURE_917 (ios/IOSAutoStorm917.h): heavy PUTLLC at a high rate in the second running
+ 		// window in a row: ask once per boot for the heavy PUTLLC trace and the PPU region profile.
+ 		if (m_auto_storm.observe(profile_session, state == system_state::running, guest_window_flips, ios_putllc_heavy_window))
+@@ -3218,9 +3192,6 @@ private:
+     rpcs3::ios::idle_windows::tracker m_idle_windows; // REWINDBOX_IDLE_WINDOWS_916: report thread only
+     rpcs3::ios::auto_ppu_profile::tracker m_auto_ppu_profile; // REWINDBOX_AUTO_PPU_PROFILE_916: report thread only
+     rpcs3::ios::auto_spu_profile::tracker m_auto_spu_profile; // REWINDBOX_SPU_PROFILE_923: report thread only
+-    u64 m_temp_cpu_probe_991_session = ~0ull; // REWINDBOX_TEMP_CPU_PROBE_991: temporary one-shot trigger (remove after measurement)
+-    u32 m_temp_cpu_probe_991_streak = 0;
+-    bool m_temp_cpu_probe_991_asked = false;
+     rpcs3::ios::auto_storm::tracker m_auto_storm; // REWINDBOX_AUTO_STORM_CAPTURE_917: report thread only
+     rpcs3::ios::writer_park::compare::tracker m_park_compare; // REWINDBOX_PARK_SPIN_COMPARE_917: report thread only
+     task_events_sample m_task_events; // REWINDBOX_BUSY_WAIT_REFERENCE_918: the counts at the previous report, report thread only
