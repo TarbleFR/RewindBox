@@ -190,4 +190,66 @@ void main() {
     await unmountScreen(tester);
     debugDefaultTargetPlatformOverride = null;
   });
+
+  testWidgets('cancelling active pairing via button and dispose invokes cancel', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    var cancelCalls = 0;
+    MockStreamHandlerEventSink? eventSink;
+    messenger.setMockMethodCallHandler(_channel, (call) async {
+      switch (call.method) {
+        case 'getOnDevicePairingCapabilities':
+          return <String, Object>{
+            'supported': true,
+            'iosMajorVersion': 27,
+            'iosVersion': '27.1.0',
+            'ffiBundled': true,
+            'active': false,
+          };
+        case 'startOnDevicePairing':
+          return <String, Object>{'started': true};
+        case 'cancelOnDevicePairing':
+          cancelCalls++;
+          return <String, Object>{'cancelled': true};
+        default:
+          return null;
+      }
+    });
+    messenger.setMockStreamHandler(
+      _events,
+      MockStreamHandler.inline(
+        onListen: (_, sink) {
+          eventSink = sink;
+        },
+        onCancel: (_) {
+          eventSink = null;
+        },
+      ),
+    );
+
+    await pumpScreen(tester);
+
+    // Cancel via explicit Annuler button.
+    await tester.tap(find.widgetWithText(FilledButton, 'Créer sur cet iPhone'));
+    await tester.pump();
+    eventSink?.success(<String, Object>{'phase': 'waitingForSettings'});
+    await tester.pump();
+
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Annuler'));
+    await pumpRealAsync(tester);
+    expect(cancelCalls, 1);
+    expect(find.text('Jumelage annulé.'), findsOneWidget);
+
+    // Cancel via screen disposal while pairing is still active.
+    await tester.tap(find.widgetWithText(FilledButton, 'Créer sur cet iPhone'));
+    await tester.pump();
+    eventSink?.success(<String, Object>{'phase': 'waitingForSettings'});
+    await tester.pump();
+
+    await unmountScreen(tester);
+    await tester.pump();
+    expect(cancelCalls, 2);
+  });
 }

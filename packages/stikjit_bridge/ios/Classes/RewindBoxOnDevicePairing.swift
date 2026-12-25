@@ -598,6 +598,7 @@ final class RewindBoxOnDevicePairing: NSObject {
   private func startKeepAlive(subtitle: String) {
     DispatchQueue.main.async { [weak self] in
       guard let self = self else { return }
+      guard self.active && !self.isCancelled() else { return }
 
       #if compiler(>=6.2)
       if #available(iOS 26.0, *) {
@@ -652,9 +653,9 @@ final class RewindBoxOnDevicePairing: NSObject {
       let session = AVAudioSession.sharedInstance()
       previousAudioCategory = session.category
       previousAudioOptions = session.categoryOptions
+      didActivateAudioSession = true
       try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
       try session.setActive(true)
-      didActivateAudioSession = true
       let wav = Self.makeSilentWavData()
       let player = try AVAudioPlayer(data: wav)
       player.numberOfLoops = -1
@@ -675,10 +676,32 @@ final class RewindBoxOnDevicePairing: NSObject {
     if didActivateAudioSession {
       didActivateAudioSession = false
       let session = AVAudioSession.sharedInstance()
-      try? session.setActive(false, options: .notifyOthersOnDeactivation)
-      if let prev = previousAudioCategory {
-        try? session.setCategory(prev, options: previousAudioOptions)
-        previousAudioCategory = nil
+      let targetCategory: AVAudioSession.Category
+      let targetOptions: AVAudioSession.CategoryOptions
+      if let prev = previousAudioCategory, prev != .playback {
+        targetCategory = prev
+        targetOptions = previousAudioOptions
+      } else {
+        targetCategory = .ambient
+        targetOptions = [.mixWithOthers]
+      }
+      previousAudioCategory = nil
+      previousAudioOptions = []
+
+      if UIApplication.shared.applicationState == .background {
+        try? session.setCategory(targetCategory, mode: .default, options: targetOptions)
+        try? session.setActive(false, options: .notifyOthersOnDeactivation)
+      } else {
+        // Never deactivate the shared AVAudioSession while RewindBox is in the
+        // foreground: doing so silences SoLoud navigation SFX without firing
+        // another AppLifecycleState.resumed notification.
+        if session.category != targetCategory ||
+          session.mode != .default ||
+          session.categoryOptions != targetOptions
+        {
+          try? session.setCategory(targetCategory, mode: .default, options: targetOptions)
+        }
+        try? session.setActive(true)
       }
     }
   }

@@ -6,6 +6,7 @@ import 'package:material_symbols_icons/symbols.dart';
 import 'package:stikjit_bridge/stikjit_bridge.dart';
 
 import '../../l10n/pairing_file_locale.dart';
+import '../../services/audio_policy_service.dart';
 import '../../services/pairing_file_service.dart';
 import '../../widgets/custom_notification.dart';
 import '../libretro/libretro_skin_manager_screen.dart';
@@ -121,7 +122,11 @@ class _PairingFileScreenState extends State<PairingFileScreen>
   void dispose() {
     unawaited(_pairingSub?.cancel());
     if (_isPairingActive) {
-      unawaited(StikjitBridge.cancelOnDevicePairing());
+      unawaited(
+        StikjitBridge.cancelOnDevicePairing().whenComplete(
+          () => AudioPolicyService().restoreAfterOnDevicePairing(),
+        ),
+      );
     }
     super.dispose();
   }
@@ -164,6 +169,7 @@ class _PairingFileScreenState extends State<PairingFileScreen>
   Future<void> _onPairingEvent(OnDevicePairingEvent event) async {
     if (!mounted) return;
     if (event.phase == 'completed') {
+      unawaited(AudioPolicyService().restoreAfterOnDevicePairing());
       final verified = await PairingFileService.hasStoredPairingFile();
       if (!mounted) return;
       setState(() {
@@ -180,6 +186,7 @@ class _PairingFileScreenState extends State<PairingFileScreen>
       return;
     }
     if (event.phase == 'cancelled') {
+      unawaited(AudioPolicyService().restoreAfterOnDevicePairing());
       setState(() {
         _phase = 'cancelled';
         _pin = null;
@@ -188,6 +195,7 @@ class _PairingFileScreenState extends State<PairingFileScreen>
       return;
     }
     if (event.phase == 'failed') {
+      unawaited(AudioPolicyService().restoreAfterOnDevicePairing());
       setState(() {
         _phase = 'failed';
         _pin = null;
@@ -231,6 +239,7 @@ class _PairingFileScreenState extends State<PairingFileScreen>
 
   Future<void> _cancelOnDevicePairing() async {
     await StikjitBridge.cancelOnDevicePairing();
+    unawaited(AudioPolicyService().restoreAfterOnDevicePairing());
     if (!mounted) return;
     setState(() {
       _phase = 'cancelled';

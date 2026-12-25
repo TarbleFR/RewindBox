@@ -11,11 +11,18 @@ void main() {
     expect(policy, contains('restoreAfterSharedAudioEngineInitialization'));
     expect(policy, contains('restoreAfterGameSession'));
     expect(policy, contains("reason: 'game-session-ended'"));
+    expect(policy, contains('restoreAfterOnDevicePairing'));
+    expect(policy, contains("reason: 'on-device-pairing-ended'"));
     expect(policy, contains("reason: 'application-start'"));
     expect(policy, contains("reason: 'application-resumed'"));
     expect(policy, isNot(contains('prepareForPlayback')));
     expect(policy, isNot(contains('afterPlaybackStarted')));
     expect(policy, isNot(contains('setVideoPlaybackActive')));
+
+    final pairingScreen = File(
+      'lib/screens/settings_screen/pairing_file_screen.dart',
+    ).readAsStringSync();
+    expect(pairingScreen, contains('restoreAfterOnDevicePairing'));
   });
 
   test('SFX uses the official direct-playback model', () {

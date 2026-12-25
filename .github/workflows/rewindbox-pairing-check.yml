@@ -11,12 +11,14 @@ on:
       - 'build-utils/configure_rewindbox_pairing_ios.py'
       - 'test/rewindbox_pairing_ios_config_test.py'
       - 'docs/evidence/stikjit-bridge-on-device-pairing-declarations-2026-12-25.json'
+      - 'lib/services/audio_policy_service.dart'
       - 'lib/services/launch_prerequisites.dart'
       - 'lib/l10n/launch_prerequisite_locale.dart'
       - 'lib/l10n/pairing_file_locale.dart'
       - 'lib/screens/settings_screen/pairing_file_screen.dart'
       - 'lib/screens/settings_screen/new_settings_options/tools_settings_content.dart'
       - 'lib/widgets/pairing_file_onboarding.dart'
+      - 'test/audio_policy_service_test.dart'
       - 'test/launch_prerequisites_test.dart'
       - 'test/pairing_file_screen_test.dart'
 
@@ -144,6 +146,7 @@ jobs:
       - name: Analyze touched Dart files
         run: |
           dart analyze --no-fatal-warnings \
+            lib/services/audio_policy_service.dart \
             lib/services/launch_prerequisites.dart \
             lib/l10n/launch_prerequisite_locale.dart \
             lib/l10n/pairing_file_locale.dart \
@@ -170,6 +173,7 @@ jobs:
       - name: Run pairing and prerequisite tests
         run: |
           flutter test \
+            test/audio_policy_service_test.dart \
             test/pairing_file_service_test.dart \
             test/pairing_file_screen_test.dart \
             test/storage_tools_row_test.dart \

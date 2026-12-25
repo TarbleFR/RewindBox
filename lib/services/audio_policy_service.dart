@@ -16,7 +16,8 @@ import 'logger_service.dart';
 /// - application startup;
 /// - application resume;
 /// - after the shared SoLoud engine is created or recreated;
-/// - after a game releases the shared native audio session.
+/// - after a game releases the shared native audio session;
+/// - after on-device pairing stops its background keep-alive audio.
 ///
 /// The native plugin also restores the same category after iOS
 /// interruption and route-change notifications.
@@ -59,6 +60,12 @@ class AudioPolicyService with WidgetsBindingObserver {
   /// unpausing a SoLoud voice does not reactivate the shared session.
   Future<void> restoreAfterGameSession() {
     return _apply(reason: 'game-session-ended');
+  }
+
+  /// Restores `.ambient` and ensures the shared iOS audio session stays active
+  /// after on-device pairing stops its temporary background keep-alive audio.
+  Future<void> restoreAfterOnDevicePairing() {
+    return _apply(reason: 'on-device-pairing-ended');
   }
 
   Future<void> _apply({required String reason}) {
