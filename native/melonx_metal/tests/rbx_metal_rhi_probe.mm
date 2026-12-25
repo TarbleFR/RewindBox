@@ -7432,6 +7432,80 @@ int main() {
         rbx_metal_buffer_destroy(dev, buf56);
     }
 
+    // 57. Seg 74: coalesced Metal 4 preload + active CB commit (count:2) preserves texture upload
+    //     visibility when m4CommittedDirtyStages != 0 before a render pass opens.
+    {
+        rbx_metal_texture_desc_t td57{};
+        td57.width = 64u;
+        td57.height = 64u;
+        td57.depth_or_layers = 1u;
+        td57.mip_levels = 1u;
+        td57.sample_count = 1u;
+        td57.texture_type = RBX_METAL_TEX_2D;
+        td57.pixel_format = RBX_METAL_FMT_RGBA8_UNORM;
+        td57.usage = RBX_METAL_TEX_USAGE_SHADER_READ | RBX_METAL_TEX_USAGE_RENDER_TARGET;
+        td57.storage_hint = RBX_METAL_STORAGE_PRIVATE;
+        rbx_metal_texture_t preTex57 = 0;
+        CHECK(rbx_metal_texture_create(dev, &td57, &preTex57) == RBX_METAL_OK && preTex57 != 0,
+              "57 preload texture create failed");
+
+        // Ensure m4CommittedDirtyStages != 0 by performing a prior render clear + flush(0).
+        rbx_metal_render_pass_desc_t pass57 = passDesc;
+        pass57.visibility_buffer_enabled = 0;
+        pass57.colors[0].load_action = 1;
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &pass57) == RBX_METAL_OK, "57 warm pass begin failed");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "57 warm pass end failed");
+        CHECK(rbx_metal_cmd_flush(dev, 0u) == RBX_METAL_OK, "57 warm flush failed");
+
+        // Open a render pass, then upload preTex57 mid-pass (creates pendingPreloadCmd4).
+        std::vector<uint8_t> magenta57(64u * 64u * 4u, 0u);
+        for (size_t i = 0; i < 64u * 64u; ++i) {
+            magenta57[i * 4u + 0u] = 255u;
+            magenta57[i * 4u + 1u] = 0u;
+            magenta57[i * 4u + 2u] = 255u;
+            magenta57[i * 4u + 3u] = 255u;
+        }
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &pass57) == RBX_METAL_OK, "57 pass begin failed");
+        CHECK(rbx_metal_cmd_set_render_pipeline(dev, renderPso) == RBX_METAL_OK, "57 set_pso failed");
+        CHECK(rbx_metal_cmd_set_viewports(dev, &vp, 1) == RBX_METAL_OK, "57 set_vp failed");
+        CHECK(rbx_metal_cmd_set_scissors(dev, &sc, 1) == RBX_METAL_OK, "57 set_sc failed");
+        CHECK(rbx_metal_texture_upload_region(dev, preTex57, 0u, 0u, 0u, 0u, 0u, 64u, 64u, 1u,
+                                              64u * 4u, 0u, magenta57.data(), magenta57.size()) == RBX_METAL_OK,
+              "57 mid-pass preload upload failed");
+        CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLE, 0, 3, 1, 0) == RBX_METAL_OK, "57 draw failed");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "57 pass end failed");
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "57 flush failed");
+
+        // Sample preTex57 into copyTex and verify exact uploaded pixels.
+        rbx_metal_render_pass_desc_t sample57 = pass57;
+        sample57.colors[0].texture = copyTex;
+        sample57.colors[0].load_action = 2;
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &sample57) == RBX_METAL_OK, "57 sample pass begin failed");
+        CHECK(rbx_metal_cmd_set_render_pipeline(dev, hdPso) == RBX_METAL_OK, "57 hdPso bind failed");
+        CHECK(rbx_metal_cmd_set_viewports(dev, &vp, 1) == RBX_METAL_OK, "57 sample vp failed");
+        CHECK(rbx_metal_cmd_set_scissors(dev, &sc, 1) == RBX_METAL_OK, "57 sample sc failed");
+        CHECK(rbx_metal_cmd_begin_stage_args(dev, RBX_METAL_STAGE_FRAGMENT, hdFs) == RBX_METAL_OK, "57 begin_args failed");
+        for (uint32_t i = 0; i < hdBindCount; ++i) {
+            if (hdBindings[i].kind == RBX_METAL_BIND_SAMPLER) {
+                CHECK(rbx_metal_cmd_set_stage_arg_sampler(dev, RBX_METAL_STAGE_FRAGMENT, 2u, hdBindings[i].msl_slot + 17u, sampler) == RBX_METAL_OK,
+                      "57 set_sampler failed");
+            } else if (hdBindings[i].binding == 64u) {
+                CHECK(rbx_metal_cmd_set_stage_arg_texture(dev, RBX_METAL_STAGE_FRAGMENT, 2u, hdBindings[i].msl_slot + 5u, preTex57) == RBX_METAL_OK,
+                      "57 set_texture(preTex57) failed");
+            }
+        }
+        CHECK(rbx_metal_cmd_commit_stage_args(dev, RBX_METAL_STAGE_FRAGMENT) == RBX_METAL_OK, "57 commit_args failed");
+        CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLE, 0, 3, 1, 0) == RBX_METAL_OK, "57 sample draw failed");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "57 sample pass end failed");
+
+        std::vector<uint8_t> out57(64u * 64u * 4u, 0u);
+        CHECK(rbx_metal_texture_readback_2d(dev, copyTex, 0u, 0u, 64u, 64u, 64u * 4u, out57.data(), out57.size()) == RBX_METAL_OK,
+              "57 readback failed");
+        CHECK(out57[0] == 255u && out57[1] == 0u && out57[2] == 255u && out57[3] == 255u,
+              "57 sampled texture upload mismatch after coalesced Metal 4 preload commit");
+        rbx_metal_texture_destroy(dev, preTex57);
+    }
+
     char summary[1024]{};
     CHECK(rbx_metal_format_memory_summary(dev, summary, sizeof(summary)) > 0, "format_memory_summary failed");
     uint32_t featFlags = rbx_metal_device_get_feature_flags(dev);
