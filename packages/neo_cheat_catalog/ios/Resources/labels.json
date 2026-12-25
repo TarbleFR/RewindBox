@@ -85,7 +85,8 @@
     "exclusiveConflict": "These codes are mutually exclusive. Disable the conflicting code before enabling this one.",
     "mgbaIsolationConflict": "This code cannot run with the other active GBA codes. Disable conflicting codes and try again. Compatible VBA codes can remain enabled.",
     "fbneoUnsafeDefault": "This native option cannot be safely disabled, so activation is unavailable.",
-    "fbneoUnmanagedOption": "This option is outside the verified catalogue installation. Import its complete program from the catalogue to use it safely."
+    "fbneoUnmanagedOption": "This option is outside the verified catalogue installation. Import its complete program from the catalogue to use it safely.",
+    "searchProgramsPlaceholder": "Filter codes by name, category or source"
   },
   "fr": {
     "title": "Cheats RewindBox",
@@ -173,7 +174,8 @@
     "exclusiveConflict": "Ces codes sont incompatibles entre eux. Désactivez le code en conflit avant d’activer celui-ci.",
     "mgbaIsolationConflict": "Ce code ne peut pas fonctionner avec les autres codes GBA actifs. Désactivez les codes en conflit, puis réessayez. Les codes VBA compatibles peuvent rester actifs.",
     "fbneoUnsafeDefault": "Cette option native ne peut pas être désactivée de façon fiable. Son activation est indisponible.",
-    "fbneoUnmanagedOption": "Cette option ne fait pas partie de l’installation vérifiée du catalogue. Importez son programme complet depuis le catalogue pour l’utiliser en toute sécurité."
+    "fbneoUnmanagedOption": "Cette option ne fait pas partie de l’installation vérifiée du catalogue. Importez son programme complet depuis le catalogue pour l’utiliser en toute sécurité.",
+    "searchProgramsPlaceholder": "Filtrer les codes par nom, catégorie ou source"
   },
   "es": {
     "title": "Trucos de RewindBox",
@@ -261,7 +263,8 @@
     "exclusiveConflict": "Estos códigos son mutuamente excluyentes. Desactiva el código en conflicto antes de activar este.",
     "mgbaIsolationConflict": "Este código no puede funcionar con los otros códigos GBA activos. Desactiva los códigos en conflicto y vuelve a intentarlo. Los códigos VBA compatibles pueden seguir activos.",
     "fbneoUnsafeDefault": "Esta opción nativa no se puede desactivar de forma fiable. Su activación no está disponible.",
-    "fbneoUnmanagedOption": "Esta opción no pertenece a la instalación verificada del catálogo. Importa su programa completo desde el catálogo para usarla de forma segura."
+    "fbneoUnmanagedOption": "Esta opción no pertenece a la instalación verificada del catálogo. Importa su programa completo desde el catálogo para usarla de forma segura.",
+    "searchProgramsPlaceholder": "Filtrar códigos por nombre, categoría o fuente"
   },
   "de": {
     "title": "RewindBox-Cheats",
@@ -349,7 +352,8 @@
     "exclusiveConflict": "Diese Codes schließen sich gegenseitig aus. Deaktiviere den widersprüchlichen Code, bevor du diesen aktivierst.",
     "mgbaIsolationConflict": "Dieser Code kann nicht zusammen mit den anderen aktiven GBA-Codes laufen. Deaktiviere die widersprüchlichen Codes und versuche es erneut. Kompatible VBA-Codes können aktiviert bleiben.",
     "fbneoUnsafeDefault": "Diese native Option lässt sich nicht zuverlässig deaktivieren. Ihre Aktivierung ist nicht verfügbar.",
-    "fbneoUnmanagedOption": "Diese Option gehört nicht zur geprüften Kataloginstallation. Importiere ihr vollständiges Programm aus dem Katalog, um sie sicher zu verwenden."
+    "fbneoUnmanagedOption": "Diese Option gehört nicht zur geprüften Kataloginstallation. Importiere ihr vollständiges Programm aus dem Katalog, um sie sicher zu verwenden.",
+    "searchProgramsPlaceholder": "Codes nach Name, Kategorie oder Quelle filtern"
   },
   "it": {
     "title": "Trucchi RewindBox",
@@ -437,7 +441,8 @@
     "exclusiveConflict": "Questi codici si escludono a vicenda. Disattiva il codice in conflitto prima di attivare questo.",
     "mgbaIsolationConflict": "Questo codice non può funzionare con gli altri codici GBA attivi. Disattiva i codici in conflitto e riprova. I codici VBA compatibili possono restare attivi.",
     "fbneoUnsafeDefault": "Questa opzione nativa non può essere disattivata in modo affidabile. L’attivazione non è disponibile.",
-    "fbneoUnmanagedOption": "Questa opzione non fa parte dell’installazione verificata del catalogo. Importa il programma completo dal catalogo per usarla in sicurezza."
+    "fbneoUnmanagedOption": "Questa opzione non fa parte dell’installazione verificata del catalogo. Importa il programma completo dal catalogo per usarla in sicurezza.",
+    "searchProgramsPlaceholder": "Filtra i codici per nome, categoria o fonte"
   },
   "pt": {
     "title": "Cheats do RewindBox",
@@ -525,7 +530,8 @@
     "exclusiveConflict": "Estes códigos são mutuamente exclusivos. Desative o código em conflito antes de ativar este.",
     "mgbaIsolationConflict": "Este código não pode funcionar com os outros códigos GBA ativos. Desative os códigos em conflito e tente novamente. Os códigos VBA compatíveis podem permanecer ativos.",
     "fbneoUnsafeDefault": "Esta opção nativa não pode ser desativada de forma fiável. A ativação está indisponível.",
-    "fbneoUnmanagedOption": "Esta opção não pertence à instalação verificada do catálogo. Importe o programa completo do catálogo para usá-la com segurança."
+    "fbneoUnmanagedOption": "Esta opção não pertence à instalação verificada do catálogo. Importe o programa completo do catálogo para usá-la com segurança.",
+    "searchProgramsPlaceholder": "Filtrar códigos por nome, categoria ou fonte"
   },
   "ru": {
     "title": "Читы RewindBox",
@@ -613,7 +619,8 @@
     "exclusiveConflict": "Эти коды взаимоисключающие. Выключите конфликтующий код, прежде чем включать этот.",
     "mgbaIsolationConflict": "Этот код нельзя использовать с другими активными кодами GBA. Выключите конфликтующие коды и повторите попытку. Совместимые коды VBA могут оставаться включёнными.",
     "fbneoUnsafeDefault": "Эту встроенную опцию нельзя надёжно выключить, поэтому её включение недоступно.",
-    "fbneoUnmanagedOption": "Эта опция не входит в проверенную установку каталога. Для безопасного использования импортируйте её полную программу из каталога."
+    "fbneoUnmanagedOption": "Эта опция не входит в проверенную установку каталога. Для безопасного использования импортируйте её полную программу из каталога.",
+    "searchProgramsPlaceholder": "Фильтр кодов по названию, категории или источнику"
   },
   "id": {
     "title": "Cheat RewindBox",
@@ -701,7 +708,8 @@
     "exclusiveConflict": "Kode-kode ini saling meniadakan. Nonaktifkan kode yang bertentangan sebelum mengaktifkan kode ini.",
     "mgbaIsolationConflict": "Kode ini tidak dapat berjalan bersama kode GBA aktif lainnya. Nonaktifkan kode yang bertentangan dan coba lagi. Kode VBA yang kompatibel boleh tetap aktif.",
     "fbneoUnsafeDefault": "Opsi bawaan ini tidak dapat dinonaktifkan dengan andal, sehingga aktivasi tidak tersedia.",
-    "fbneoUnmanagedOption": "Opsi ini berada di luar pemasangan katalog terverifikasi. Impor program lengkapnya dari katalog agar dapat digunakan dengan aman."
+    "fbneoUnmanagedOption": "Opsi ini berada di luar pemasangan katalog terverifikasi. Impor program lengkapnya dari katalog agar dapat digunakan dengan aman.",
+    "searchProgramsPlaceholder": "Saring kode berdasarkan nama, kategori, atau sumber"
   },
   "zh": {
     "title": "RewindBox 金手指",
@@ -789,7 +797,8 @@
     "exclusiveConflict": "这些代码互斥。请先禁用冲突代码，再启用此代码。",
     "mgbaIsolationConflict": "此代码无法与其他已启用的 GBA 代码同时运行。请禁用冲突代码后重试。兼容的 VBA 代码可保持启用。",
     "fbneoUnsafeDefault": "此原生选项无法可靠禁用，因此不可启用。",
-    "fbneoUnmanagedOption": "此选项不属于已验证的目录安装。请从目录导入其完整程序以安全使用。"
+    "fbneoUnmanagedOption": "此选项不属于已验证的目录安装。请从目录导入其完整程序以安全使用。",
+    "searchProgramsPlaceholder": "按名称、类别或来源筛选代码"
   },
   "zh_Hant": {
     "title": "RewindBox 金手指",
@@ -877,7 +886,8 @@
     "exclusiveConflict": "這些代碼互斥。請先停用衝突代碼，再啟用此代碼。",
     "mgbaIsolationConflict": "此代碼無法與其他已啟用的 GBA 代碼同時執行。請停用衝突代碼後重試。相容的 VBA 代碼可保持啟用。",
     "fbneoUnsafeDefault": "此原生選項無法可靠停用，因此不可啟用。",
-    "fbneoUnmanagedOption": "此選項不屬於已驗證的目錄安裝。請從目錄匯入其完整程式以安全使用。"
+    "fbneoUnmanagedOption": "此選項不屬於已驗證的目錄安裝。請從目錄匯入其完整程式以安全使用。",
+    "searchProgramsPlaceholder": "依名稱、類別或來源篩選代碼"
   },
   "ja": {
     "title": "RewindBox チート",
@@ -965,7 +975,8 @@
     "exclusiveConflict": "これらのコードは同時に使用できません。このコードを有効にする前に、競合するコードを無効にしてください。",
     "mgbaIsolationConflict": "このコードは、ほかの有効な GBA コードと同時に使用できません。競合するコードを無効にして再試行してください。対応する VBA コードは有効のままにできます。",
     "fbneoUnsafeDefault": "このネイティブ設定は確実に無効化できないため、有効にできません。",
-    "fbneoUnmanagedOption": "この設定は検証済みカタログのインストールに含まれていません。安全に使用するには、カタログから完全なプログラムをインポートしてください。"
+    "fbneoUnmanagedOption": "この設定は検証済みカタログのインストールに含まれていません。安全に使用するには、カタログから完全なプログラムをインポートしてください。",
+    "searchProgramsPlaceholder": "名前・カテゴリー・出典でコードを絞り込み"
   },
   "ko": {
     "title": "RewindBox 치트",
@@ -1053,6 +1064,7 @@
     "exclusiveConflict": "이 코드들은 동시에 사용할 수 없습니다. 이 코드를 활성화하기 전에 충돌하는 코드를 비활성화하세요.",
     "mgbaIsolationConflict": "이 코드는 다른 활성 GBA 코드와 함께 실행할 수 없습니다. 충돌하는 코드를 비활성화하고 다시 시도하세요. 호환되는 VBA 코드는 활성 상태로 유지할 수 있습니다.",
     "fbneoUnsafeDefault": "이 네이티브 옵션은 확실하게 비활성화할 수 없어 활성화할 수 없습니다.",
-    "fbneoUnmanagedOption": "이 옵션은 검증된 카탈로그 설치에 포함되지 않습니다. 안전하게 사용하려면 카탈로그에서 전체 프로그램을 가져오세요."
+    "fbneoUnmanagedOption": "이 옵션은 검증된 카탈로그 설치에 포함되지 않습니다. 안전하게 사용하려면 카탈로그에서 전체 프로그램을 가져오세요.",
+    "searchProgramsPlaceholder": "이름, 범주 또는 출처로 코드 필터"
   }
 }

@@ -114,6 +114,8 @@ class EnhancementsScreen extends StatefulWidget {
   State<EnhancementsScreen> createState() => _EnhancementsScreenState();
 }
 
+enum _ItemFilter { all, active, compatible }
+
 /// One focusable line of the page.
 class _Row {
   const _Row(this.key, this.activate);
@@ -127,6 +129,7 @@ class _EnhancementsScreenState extends State<EnhancementsScreen> {
   late final EnhancementService _service = widget.service ?? EnhancementService.instance;
   late final GamepadNavigation _gamepadNav;
   final ScrollController _scroll = ScrollController();
+  final TextEditingController _search = TextEditingController();
   final Map<String, GlobalKey> _rowKeys = {};
 
   EnhancementGameView? _view;
@@ -138,6 +141,9 @@ class _EnhancementsScreenState extends State<EnhancementsScreen> {
   String? _busy;
   double? _progress;
   EnhancementCategory _category = EnhancementCategory.cheat;
+  _ItemFilter _filter = _ItemFilter.all;
+  String? _selectedSource;
+  String _query = '';
   int _focus = 0;
   List<_Row> _rows = const [];
 
@@ -172,6 +178,7 @@ class _EnhancementsScreenState extends State<EnhancementsScreen> {
   void dispose() {
     GamepadNavigationManager.popLayer(EnhancementsScreen.gamepadLayer);
     _gamepadNav.dispose();
+    _search.dispose();
     _scroll.dispose();
     super.dispose();
   }
@@ -267,6 +274,7 @@ class _EnhancementsScreenState extends State<EnhancementsScreen> {
     SfxService().playNavSound();
     setState(() {
       _category = next;
+      _selectedSource = null;
       _focus = 0;
     });
     if (_scroll.hasClients) _scroll.jumpTo(0);
@@ -627,6 +635,7 @@ class _EnhancementsScreenState extends State<EnhancementsScreen> {
         ],
         onChanged: (category) => setState(() {
           _category = category;
+          _selectedSource = null;
           _focus = 0;
         }),
       ),
@@ -724,9 +733,31 @@ class _EnhancementsScreenState extends State<EnhancementsScreen> {
       action('download', _t(EnhancementsLocale.download), Symbols.download_rounded, () => _load(download: true), primary: true);
     }
 
-    final items = view.inCategory(_category);
+    final allItems = view.inCategory(_category);
+    final distinctSources = <String>{for (final item in allItems) item.sourceId}.toList()..sort();
+    final hasActiveInCat = allItems.any((item) => item.status == EnhancementStatus.active);
+    final needle = _query.trim().toLowerCase();
+    final items = allItems.where((item) {
+      if (_filter == _ItemFilter.active && item.status != EnhancementStatus.active) return false;
+      if (_filter == _ItemFilter.compatible && !item.canActivate && item.status != EnhancementStatus.active) {
+        return false;
+      }
+      if (_selectedSource != null && item.sourceId != _selectedSource) return false;
+      if (needle.isNotEmpty) {
+        final name = _ownText(item, 'nameKey', item.name).toLowerCase();
+        final desc = _ownText(item, 'descriptionKey', item.description).toLowerCase();
+        final author = item.author.toLowerCase();
+        final src = (_sourceNames[item.sourceId] ?? item.sourceId).toLowerCase();
+        if (!name.contains(needle) && !desc.contains(needle) && !author.contains(needle) && !src.contains(needle)) {
+          return false;
+        }
+      }
+      return true;
+    }).toList();
+    final isFiltered = _filter != _ItemFilter.all || _selectedSource != null || needle.isNotEmpty;
+
     if (view.downloaded) {
-      if (items.isNotEmpty) {
+      if (allItems.isNotEmpty) {
         banner(_t(EnhancementsLocale.restartNote));
         if (_category == EnhancementCategory.fps) banner(_t(EnhancementsLocale.fpsNote));
         if (_category == EnhancementCategory.ultrawide) banner(_t(EnhancementsLocale.ultrawideNote));
@@ -751,6 +782,99 @@ class _EnhancementsScreenState extends State<EnhancementsScreen> {
           if (_category == EnhancementCategory.fps && refresh != null) {
             banner(EnhancementsLocale.format(context, EnhancementsLocale.engineRefresh, {'hz': refresh}));
           }
+        }
+        if (allItems.length >= 2) {
+          children.add(
+            GlassSurface(
+              role: GlassRole.bubble,
+              padding: EdgeInsets.symmetric(horizontal: 10.r, vertical: 2.r),
+              child: TextField(
+                key: const ValueKey('enhancements-search'),
+                controller: _search,
+                decoration: InputDecoration(
+                  border: InputBorder.none,
+                  isDense: true,
+                  prefixIcon: Icon(Symbols.search_rounded, size: 16.r),
+                  hintText: _t(EnhancementsLocale.searchPlaceholder),
+                ),
+                onChanged: (value) => setState(() {
+                  _query = value;
+                  _focus = 0;
+                }),
+              ),
+            ),
+          );
+          children.add(SizedBox(height: 4.r));
+          children.add(
+            Wrap(
+              spacing: 6.r,
+              runSpacing: 4.r,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                GlassChip(
+                  label: _t(EnhancementsLocale.filterAll),
+                  accent: false,
+                  selected: _filter == _ItemFilter.all && _selectedSource == null,
+                  onTap: () => setState(() {
+                    _filter = _ItemFilter.all;
+                    _selectedSource = null;
+                    _focus = 0;
+                  }),
+                ),
+                if (hasActiveInCat)
+                  GlassChip(
+                    label: _t(EnhancementsLocale.filterActive),
+                    accent: false,
+                    selected: _filter == _ItemFilter.active,
+                    onTap: () => setState(() {
+                      _filter = _filter == _ItemFilter.active ? _ItemFilter.all : _ItemFilter.active;
+                      _focus = 0;
+                    }),
+                  ),
+                GlassChip(
+                  label: _t(EnhancementsLocale.filterCompatible),
+                  accent: false,
+                  selected: _filter == _ItemFilter.compatible,
+                  onTap: () => setState(() {
+                    _filter = _filter == _ItemFilter.compatible ? _ItemFilter.all : _ItemFilter.compatible;
+                    _focus = 0;
+                  }),
+                ),
+                if (distinctSources.length >= 2)
+                  for (final srcId in distinctSources)
+                    GlassChip(
+                      label: _sourceNames[srcId] ?? srcId,
+                      accent: false,
+                      selected: _selectedSource == srcId,
+                      onTap: () => setState(() {
+                        _selectedSource = _selectedSource == srcId ? null : srcId;
+                        _focus = 0;
+                      }),
+                    ),
+                if (isFiltered)
+                  Text(
+                    EnhancementsLocale.format(context, EnhancementsLocale.filteredCount, {
+                      'shown': items.length,
+                      'total': allItems.length,
+                    }),
+                    style: theme.textTheme.bodySmall?.copyWith(fontSize: 8.r),
+                  ),
+              ],
+            ),
+          );
+          gap();
+        }
+        if (items.isEmpty && isFiltered) {
+          banner(_t(EnhancementsLocale.noFilteredResults), kind: GlassBannerKind.neutral);
+          action('clear-filters', _t(EnhancementsLocale.clearFilters), Symbols.filter_alt_off_rounded, () {
+            _search.clear();
+            setState(() {
+              _query = '';
+              _filter = _ItemFilter.all;
+              _selectedSource = null;
+              _focus = 0;
+            });
+          });
         }
       } else {
         banner(_t(EnhancementsLocale.empty));

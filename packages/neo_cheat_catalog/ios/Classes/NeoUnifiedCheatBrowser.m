@@ -192,6 +192,7 @@ typedef NS_ENUM(NSInteger, NUCBPage) { NUCBGames, NUCBPrograms, NUCBProgram };
 @property(nonatomic, copy) NSDictionary *game;
 @property(nonatomic, copy) NSDictionary *program;
 @property(nonatomic, copy) NSArray<NSDictionary *> *games;
+@property(nonatomic, copy) NSArray<NSDictionary *> *allPrograms;
 @property(nonatomic, copy) NSArray<NSDictionary *> *programs;
 @property(nonatomic, copy) NSDictionary<NSString *, NSDictionary *> *programsByID;
 @property(nonatomic, copy) NSDictionary *summary;
@@ -199,6 +200,7 @@ typedef NS_ENUM(NSInteger, NUCBPage) { NUCBGames, NUCBPrograms, NUCBProgram };
 @property(nonatomic, strong) NSError *lastError;
 @property(nonatomic, copy) NSString *statusKey;
 @property(nonatomic, copy) NSString *query;
+@property(nonatomic, copy) NSString *programQuery;
 @property(nonatomic, strong) UISearchController *search;
 @property(nonatomic) BOOL loading;
 @property(nonatomic) BOOL installing;
@@ -251,11 +253,13 @@ typedef NS_ENUM(NSInteger, NUCBPage) { NUCBGames, NUCBPrograms, NUCBProgram };
         _accepts = [accepts copy];
         _importHandler = [importHandler copy];
         _games = @[];
+        _allPrograms = @[];
         _programs = @[];
         _programsByID = @{};
         _summary = @{};
         _progress = @{};
         _query = @"";
+        _programQuery = @"";
         _statusKey = @"loading";
     }
     return self;
@@ -386,6 +390,15 @@ typedef NS_ENUM(NSInteger, NUCBPage) { NUCBGames, NUCBPrograms, NUCBProgram };
         self.navigationItem.hidesSearchBarWhenScrolling = NO;
         self.definesPresentationContext = YES;
         [self loadCatalogue];
+    } else if (self.page == NUCBPrograms) {
+        self.search = [[UISearchController alloc] initWithSearchResultsController:nil];
+        self.search.searchResultsUpdater = self;
+        self.search.obscuresBackgroundDuringPresentation = NO;
+        self.search.searchBar.placeholder = [self text:@"searchProgramsPlaceholder"];
+        self.search.searchBar.accessibilityIdentifier = @"unifiedCheats.programSearch";
+        self.navigationItem.searchController = self.search;
+        self.navigationItem.hidesSearchBarWhenScrolling = NO;
+        self.definesPresentationContext = YES;
     }
 }
 - (void)viewDidDisappear:(BOOL)animated {
@@ -474,7 +487,14 @@ typedef NS_ENUM(NSInteger, NUCBPage) { NUCBGames, NUCBPrograms, NUCBProgram };
     }];
 }
 - (void)updateSearchResultsForSearchController:(UISearchController *)searchController {
-    self.query = [NUCBString(searchController.searchBar.text) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSString *trimmed = [NUCBString(searchController.searchBar.text) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (self.page == NUCBPrograms) {
+        self.programQuery = trimmed;
+        [self applyProgramFilter];
+        [self.tableView reloadData];
+        return;
+    }
+    self.query = trimmed;
     NSUInteger ticket = ++self.generation;
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
@@ -516,8 +536,31 @@ typedef NS_ENUM(NSInteger, NUCBPage) { NUCBGames, NUCBPrograms, NUCBProgram };
     }
     // Duplicate IDs are never usable as an unambiguous dependency target.
     for (NSString *identifier in duplicateIDs) [byID removeObjectForKey:identifier];
-    self.programs = rows;
+    self.allPrograms = rows;
     self.programsByID = byID;
+    [self applyProgramFilter];
+}
+- (void)applyProgramFilter {
+    NSString *needle = self.programQuery;
+    if (!needle.length) {
+        self.programs = self.allPrograms ?: @[];
+        return;
+    }
+    NSStringCompareOptions options = NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch;
+    NSMutableArray *filtered = [NSMutableArray array];
+    for (NSDictionary *program in self.allPrograms) {
+        NSString *name = NUCBString(program[@"name"]);
+        NSString *group = NUCBString(program[@"group"]);
+        NSString *desc = NUCBString(program[@"description"]);
+        NSString *prov = [self provenanceSummary:program];
+        if ([name rangeOfString:needle options:options].location != NSNotFound ||
+            [group rangeOfString:needle options:options].location != NSNotFound ||
+            [desc rangeOfString:needle options:options].location != NSNotFound ||
+            [prov rangeOfString:needle options:options].location != NSNotFound) {
+            [filtered addObject:program];
+        }
+    }
+    self.programs = filtered;
 }
 - (NSString *)localReasonForProgram:(NSDictionary *)program {
     if (self.game && [NeoUnifiedCheatCatalog gameHasConflict:self.game identity:self.identity]) return @"editionMismatch";
@@ -690,6 +733,8 @@ typedef NS_ENUM(NSInteger, NUCBPage) { NUCBGames, NUCBPrograms, NUCBProgram };
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (self.page == NUCBGames && section == 0) return [self text:@"downloadExplanation"];
+    if (self.page == NUCBPrograms && section == 1 && !self.programs.count && self.programQuery.length)
+        return nil;
     if (self.page == NUCBPrograms && section == 1 && [self compatibleCount] == 0)
         return [self text:[NeoUnifiedCheatCatalog gameHasConflict:self.game identity:self.identity] ? @"editionMismatch" : @"noCompatible"];
     if (self.page == NUCBProgram && section == 3) return [self text:@"noAutoEnable"];
@@ -781,7 +826,7 @@ typedef NS_ENUM(NSInteger, NUCBPage) { NUCBGames, NUCBPrograms, NUCBProgram };
     if (self.page == NUCBPrograms) {
         if (section == 0 && row == 0) return [self cellWithTitle:[self editionText:self.game] detail:nil identifier:@"edition"];
         if (section == 0) return [self cellWithTitle:[self text:@"availableCount" values:@{@"count": @([self compatibleCount])}] detail:[self text:[NeoUnifiedCheatCatalog gameHasConflict:self.game identity:self.identity] ? @"editionMismatch" : @"noAutoEnable"] identifier:@"count"];
-        if (!self.programs.count) return [self cellWithTitle:[self text:@"noCompatible"] detail:nil identifier:@"empty"];
+        if (!self.programs.count) return [self cellWithTitle:[self text:self.programQuery.length ? @"noMatches" : @"noCompatible"] detail:nil identifier:@"empty"];
         NSDictionary *program = self.programs[row];
         NSString *reason = [self reasonForProgram:program];
         NSMutableArray *details = [NSMutableArray arrayWithObject:[self text:reason ?: @"compatible"]];
@@ -836,11 +881,12 @@ typedef NS_ENUM(NSInteger, NUCBPage) { NUCBGames, NUCBPrograms, NUCBProgram };
         else if (indexPath.section == 1 && indexPath.row == 0 && self.lastError) [self showError:self.lastError explanation:self.statusKey ?: @"lookupFailed"];
         else if (indexPath.section == 1 && indexPath.row > 0 && !self.loading) [self chooseGame:self.games[indexPath.row - 1]];
     } else if (self.page == NUCBPrograms && indexPath.section == 1 && self.programs.count) {
+        self.search.active = NO;
         NeoUnifiedCheatBrowser *child = [self childBrowser];
         child.page = NUCBProgram;
         child.game = self.game;
         child.program = self.programs[indexPath.row];
-        [child setProgramsForDisplay:self.programs];
+        [child setProgramsForDisplay:self.allPrograms];
         [self.navigationController pushViewController:child animated:YES];
     } else if (self.page == NUCBProgram && indexPath.section == 3) [self importSelectedProgram];
 }

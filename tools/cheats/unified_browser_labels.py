@@ -401,6 +401,21 @@ EDITION_DIAGNOSTICS = {
  "ko": ("감지된 에디션: {serial} · {revision}", "다음 버전의 코드가 있습니다: {versions}. 이 게임에서 감지된 버전과 일치하지 않습니다."),
 }
 
+SEARCH_PROGRAMS_LABELS = {
+    "en": "Filter codes by name, category or source",
+    "fr": "Filtrer les codes par nom, catégorie ou source",
+    "es": "Filtrar códigos por nombre, categoría o fuente",
+    "de": "Codes nach Name, Kategorie oder Quelle filtern",
+    "it": "Filtra i codici per nome, categoria o fonte",
+    "pt": "Filtrar códigos por nome, categoria ou fonte",
+    "ru": "Фильтр кодов по названию, категории или источнику",
+    "id": "Saring kode berdasarkan nama, kategori, atau sumber",
+    "zh": "按名称、类别或来源筛选代码",
+    "zh_Hant": "依名稱、類別或來源篩選代碼",
+    "ja": "名前・カテゴリー・出典でコードを絞り込み",
+    "ko": "이름, 범주 또는 출처로 코드 필터",
+}
+
 def resource():
     result = {}
     for locale, values in STRINGS.items():
@@ -422,10 +437,11 @@ def resource():
         result[locale]["fbneoSessionHelp"] = FBNEO_AUTOMATIC_LABELS[locale]
         result[locale]["exclusiveConflict"], result[locale]["mgbaIsolationConflict"] = ACTIVATION_CONFLICT_LABELS[locale]
         result[locale]["fbneoUnsafeDefault"], result[locale]["fbneoUnmanagedOption"] = FBNEO_UNAVAILABLE_LABELS[locale]
+        result[locale]["searchProgramsPlaceholder"] = SEARCH_PROGRAMS_LABELS[locale]
     return result
 
 
 if __name__ == "__main__":
     target = ROOT / "packages/neo_cheat_catalog/ios/Resources/labels.json"
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(resource(), ensure_ascii=False, indent=2) + "\n")
+    target.write_text(json.dumps(resource(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")

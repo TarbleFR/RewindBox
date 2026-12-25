@@ -20,6 +20,8 @@ class _CatalogView {
   String? source;
   String? orientation;
   bool favoritesOnly = false;
+  bool installedOnly = false;
+  bool sortByName = false;
   bool showHidden = false;
   bool? filtersOpen;
   double offset = 0;
@@ -73,12 +75,15 @@ class _LibretroSkinCatalogScreenState extends State<LibretroSkinCatalogScreen>
   final Map<String, LibretroSkinCompatibility> _verdicts = <String, LibretroSkinCompatibility>{};
   final Set<String> _favorites = <String>{};
   final Set<String> _installed = <String>{};
+  final Set<String> _installedNames = <String>{};
   Set<String> _unavailable = const <String>{};
   bool _loading = true;
   bool _failed = false;
   bool _checking = false;
   bool _awaitingRemote = false;
   bool _favoritesOnly = false;
+  bool _installedOnly = false;
+  bool _sortByName = false;
   bool _showHidden = false;
   String _query = '';
   String? _source;
@@ -105,6 +110,8 @@ class _LibretroSkinCatalogScreenState extends State<LibretroSkinCatalogScreen>
     _source = _view.source;
     _orientation = _view.orientation;
     _favoritesOnly = _view.favoritesOnly;
+    _installedOnly = _view.installedOnly;
+    _sortByName = _view.sortByName;
     _showHidden = _view.showHidden;
     _scroll.addListener(_rememberOffset);
     unawaited(_load());
@@ -132,6 +139,8 @@ class _LibretroSkinCatalogScreenState extends State<LibretroSkinCatalogScreen>
       ..source = _source
       ..orientation = _orientation
       ..favoritesOnly = _favoritesOnly
+      ..installedOnly = _installedOnly
+      ..sortByName = _sortByName
       ..showHidden = _showHidden;
   }
 
@@ -169,7 +178,10 @@ class _LibretroSkinCatalogScreenState extends State<LibretroSkinCatalogScreen>
   }
 
   int get _activeFilters =>
-      (_visibleSource == null ? 0 : 1) + (_orientation == null ? 0 : 1) + (_favoritesOnly ? 1 : 0);
+      (_visibleSource == null ? 0 : 1) +
+      (_orientation == null ? 0 : 1) +
+      (_favoritesOnly ? 1 : 0) +
+      (_installedOnly ? 1 : 0);
 
   void _retry() {
     setState(() {
@@ -191,6 +203,15 @@ class _LibretroSkinCatalogScreenState extends State<LibretroSkinCatalogScreen>
     } catch (error) {
       _log.w('Libretro skin favorites failed: $error');
     }
+    final installedNames = <String>{};
+    try {
+      for (final skin in await widget.skins.installedSkins(console: widget.console)) {
+        installedNames.add(skin.name.trim().toLowerCase());
+        installedNames.add(skin.identifier.trim().toLowerCase());
+      }
+    } catch (error) {
+      _log.w('Libretro installed skins lookup failed: $error');
+    }
     try {
       local = LibretroSkinCatalogs.forConsole(await _catalogs.bundledEntries(), widget.console);
     } catch (error) {
@@ -207,6 +228,9 @@ class _LibretroSkinCatalogScreenState extends State<LibretroSkinCatalogScreen>
       _favorites
         ..clear()
         ..addAll(favorites);
+      _installedNames
+        ..clear()
+        ..addAll(installedNames);
     });
     if (local.isNotEmpty) unawaited(_classify(generation));
 
@@ -307,11 +331,22 @@ class _LibretroSkinCatalogScreenState extends State<LibretroSkinCatalogScreen>
     });
   }
 
-  /// Entries matching the search, source and favorites filters.
-  List<LibretroCatalogSkin> get _matching => LibretroSkinCatalogs.search(_entries, _query)
-      .where((entry) => _visibleSource == null || entry.belongsToSource(_visibleSource!))
-      .where((entry) => !_favoritesOnly || _favorites.contains(entry.key))
-      .toList();
+  bool _isInstalled(LibretroCatalogSkin entry) =>
+      _installed.contains(entry.key) ||
+      _installedNames.contains(entry.name.trim().toLowerCase());
+
+  /// Entries matching the search, source, favorites and installed filters.
+  List<LibretroCatalogSkin> get _matching {
+    final list = LibretroSkinCatalogs.search(_entries, _query)
+        .where((entry) => _visibleSource == null || entry.belongsToSource(_visibleSource!))
+        .where((entry) => !_favoritesOnly || _favorites.contains(entry.key))
+        .where((entry) => !_installedOnly || _isInstalled(entry))
+        .toList();
+    if (_sortByName) {
+      list.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    }
+    return list;
+  }
 
   bool _hidden(LibretroCatalogSkin entry) => LibretroSkinCatalogs.hidden(_verdicts[entry.key], tablet: _tablet);
 
@@ -420,11 +455,20 @@ class _LibretroSkinCatalogScreenState extends State<LibretroSkinCatalogScreen>
     );
   }
 
-  Widget _chip(String label, bool selected, VoidCallback onSelected, {IconData? icon}) => LibretroFocusRing(
+  Widget _chip(String label, bool selected, VoidCallback onSelected, {IconData? icon, int? count}) => LibretroFocusRing(
         radius: 8,
         child: FilterChip(
           avatar: icon == null ? null : Icon(icon, size: 18),
-          label: Text(label),
+          label: count == null
+              ? Text(label)
+              : Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(label),
+                    const SizedBox(width: 4),
+                    Text('($count)'),
+                  ],
+                ),
           selected: selected,
           showCheckmark: icon == null,
           onSelected: (_) => onSelected(),
@@ -433,9 +477,17 @@ class _LibretroSkinCatalogScreenState extends State<LibretroSkinCatalogScreen>
 
   Widget _buildFilters(BuildContext context) {
     final theme = Theme.of(context);
+    final sourceCounts = <String, int>{};
+    for (final entry in _entries) {
+      if (_hidden(entry)) continue;
+      final belonged = <String>{entry.source, ...entry.catalogSources};
+      for (final src in belonged) {
+        sourceCounts[src] = (sourceCounts[src] ?? 0) + 1;
+      }
+    }
     final sources = <String>[
       for (final source in LibretroSkinSources.all)
-        if (_entries.any((entry) => entry.belongsToSource(source) && !_hidden(entry))) source,
+        if ((sourceCounts[source] ?? 0) > 0) source,
     ];
     void change(VoidCallback update) => setState(() {
           update();
@@ -453,7 +505,12 @@ class _LibretroSkinCatalogScreenState extends State<LibretroSkinCatalogScreen>
             children: [
               _chip(_t('catalogSourcesAll'), _visibleSource == null, () => change(() => _source = null)),
               for (final source in sources)
-                _chip(LibretroSkinSources.label(source), _visibleSource == source, () => change(() => _source = source)),
+                _chip(
+                  LibretroSkinSources.label(source),
+                  _visibleSource == source,
+                  () => change(() => _source = source),
+                  count: sourceCounts[source],
+                ),
             ],
           ),
           const SizedBox(height: 4),
@@ -484,6 +541,18 @@ class _LibretroSkinCatalogScreenState extends State<LibretroSkinCatalogScreen>
                 () => change(() => _favoritesOnly = !_favoritesOnly),
                 icon: _favoritesOnly ? Icons.star : Icons.star_border,
               ),
+              _chip(
+                SkinBrowserLocale.text(context, SkinBrowserLocale.installedOnly),
+                _installedOnly,
+                () => change(() => _installedOnly = !_installedOnly),
+                icon: Icons.check_circle_outline,
+              ),
+              _chip(
+                SkinBrowserLocale.text(context, _sortByName ? SkinBrowserLocale.sortAlpha : SkinBrowserLocale.sortPopular),
+                _sortByName,
+                () => change(() => _sortByName = !_sortByName),
+                icon: Icons.sort_by_alpha,
+              ),
             ],
           ),
         ],
@@ -497,11 +566,19 @@ class _LibretroSkinCatalogScreenState extends State<LibretroSkinCatalogScreen>
     final muted = theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant);
     final total = _entries.length;
     final done = _entries.where((entry) => _verdicts.containsKey(entry.key)).length;
+    final visibleEntries = _entries.where((entry) => !_hidden(entry)).toList();
+    final activeSources = <String>{
+      for (final entry in visibleEntries) ...<String>{entry.source, ...entry.catalogSources},
+    };
+    final summary = SkinBrowserLocale.text(context, SkinBrowserLocale.summaryCount)
+        .replaceAll('{skins}', '${visibleEntries.length}')
+        .replaceAll('{sources}', '${activeSources.length}');
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (total > 0) Text(summary, style: muted),
           if (_checking && total > 0) ...[
             LiquidProgressIndicator(value: done / total),
             const SizedBox(height: 4),
@@ -637,13 +714,21 @@ class _LibretroSkinCatalogScreenState extends State<LibretroSkinCatalogScreen>
     final muted = theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant);
     final verdict = _verdicts[entry.key];
     final installing = _installing == entry.key;
-    final installed = _installed.contains(entry.key);
+    final installed = _isInstalled(entry);
     final downloads = entry.downloadCount;
     final favorite = _favorites.contains(entry.key);
     final origin = entry.origin;
-    final sourceLabel = origin == null || origin == LibretroSkinSources.label(entry.source)
-        ? LibretroSkinSources.label(entry.source)
-        : '${LibretroSkinSources.label(entry.source)} · $origin';
+    final mergedExtra = <String>{...entry.catalogSources}..remove(entry.source);
+    if (entry.source == LibretroSkinSources.deltaStyles) {
+      mergedExtra.remove(LibretroSkinSources.provenance);
+    }
+    final primaryLabel = LibretroSkinSources.label(entry.source);
+    final primarySource = mergedExtra.isEmpty
+        ? primaryLabel
+        : '$primaryLabel + ${mergedExtra.map(LibretroSkinSources.label).join(' + ')}';
+    final sourceLabel = origin == null || origin == primaryLabel
+        ? primarySource
+        : '$primarySource · $origin';
 
     Widget? button;
     if (excluded) {

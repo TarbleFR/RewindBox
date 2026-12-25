@@ -194,6 +194,21 @@ class CatalogueUpdateService with WidgetsBindingObserver {
   Future<void> check({bool force = false, bool reread = false}) =>
       _running ??= _check(force, reread).whenComplete(() => _running = null);
 
+  /// Read-only snapshot of the currently active revision for each updatable
+  /// catalogue. Catalogues unavailable on the current platform are omitted.
+  Future<Map<UpdatableCatalogue, CatalogueRevision>> localRevisions() async {
+    final result = <UpdatableCatalogue, CatalogueRevision>{};
+    for (final catalogue in UpdatableCatalogue.values) {
+      try {
+        final revision = await _readLocal(catalogue);
+        if (revision != null) result[catalogue] = revision;
+      } catch (error) {
+        _log.d('Catalogue updates: ${catalogue.name} snapshot unavailable: $error');
+      }
+    }
+    return result;
+  }
+
   Future<void> _check(bool force, bool reread) async {
     final state = await _state();
     final now = _now();

@@ -11,7 +11,9 @@ import 'package:neostation/l10n/app_locale.dart';
 import 'package:neostation/l10n/enhancements_locale.dart';
 import 'package:neostation/models/system_model.dart';
 import 'package:neostation/providers/theme_provider.dart';
+import 'package:neostation/screens/enhancements/enhancements_catalog_screen.dart';
 import 'package:neostation/screens/enhancements/enhancements_screen.dart';
+import 'package:neostation/services/catalogue_update_service.dart';
 import 'package:neostation/services/enhancements/adapters/beetle_enhancement_adapter.dart';
 import 'package:neostation/services/enhancements/adapters/melonx_enhancement_adapter.dart';
 import 'package:neostation/services/enhancements/adapters/rpcs3_enhancement_adapter.dart';
@@ -180,7 +182,7 @@ void main() {
       await service.setActive(game, 'switch', view, view.items.single, true);
       return service;
     }))!;
-    await pumpSwitch(tester, service);
+    await pumpSwitch(tester, service, size: const Size(956, 900));
     final refresh = find.text(en(EnhancementsLocale.engineRefresh).replaceAll('{hz}', '120'));
     await settleUntil(tester, () => refresh.evaluate().isNotEmpty);
     expect(refresh, findsOneWidget);
@@ -199,7 +201,7 @@ void main() {
       await service.open(testGame(name: 'Fighter', romPath: '/Documents/MeloNX/roms/switch/fighter.nsp'), 'switch', download: true);
       return service;
     }))!;
-    await pumpSwitch(tester, service);
+    await pumpSwitch(tester, service, size: const Size(956, 900));
     final unmatched = find.text(
       en(EnhancementsLocale.unmatchedBuild).replaceAll('{build}', '1111222233334444').replaceAll('{targets}', '77104350C9768709, B9B166DF1DB90BAF'),
     );
@@ -513,5 +515,84 @@ void main() {
         expect(reused, isNot(contains(locale.value[key])), reason: '${locale.key} $key: its own words');
       }
     }
+  });
+
+  testWidgets('EnhancementsScreen search filters items live and restores all when cleared', (tester) async {
+    final temp = Directory.systemTemp.createTempSync('enh-search-');
+    addTearDown(() => temp.deleteSync(recursive: true));
+    final service = (await tester.runAsync(() async {
+      final service = switchService(temp, 'B9B166DF1DB90BAF', [
+        code('60 FPS Unlock', 'fps', ['B9B166DF1DB90BAF']),
+        code('120 FPS Smooth', 'fps', ['B9B166DF1DB90BAF']),
+      ]);
+      await service.open(testGame(name: 'Fighter', romPath: '/Documents/MeloNX/roms/switch/fighter.nsp'), 'switch', download: true);
+      return service;
+    }))!;
+    await pumpSwitch(tester, service, size: const Size(956, 900));
+    final search = find.byKey(const ValueKey('enhancements-search'));
+    await settleUntil(tester, () => search.evaluate().isNotEmpty);
+    expect(find.text('60 FPS Unlock'), findsOneWidget);
+    expect(find.text('120 FPS Smooth'), findsOneWidget);
+
+    await tester.enterText(search, '120');
+    await tester.pump();
+    expect(find.text('60 FPS Unlock'), findsNothing);
+    expect(find.text('120 FPS Smooth'), findsOneWidget);
+
+    await tester.enterText(search, 'nonexistent');
+    await tester.pump();
+    expect(find.text(en(EnhancementsLocale.noFilteredResults)), findsOneWidget);
+    await tester.tap(find.text(en(EnhancementsLocale.clearFilters)));
+    await tester.pump();
+    expect(find.text('60 FPS Unlock'), findsOneWidget);
+    expect(find.text('120 FPS Smooth'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('EnhancementsCatalogScreen hub switches across all four tabs cleanly', (tester) async {
+    final temp = Directory.systemTemp.createTempSync('enh-hub-');
+    addTearDown(() => temp.deleteSync(recursive: true));
+    final service = EnhancementService(
+      catalog: fixtureCatalog(Directory(path.join(temp.path, 'cache')), const {}),
+      store: EnhancementStore(root: () async => Directory(path.join(temp.path, 'store'))),
+      adapters: const [],
+      texturesSupported: (_) => false,
+    );
+    await tester.binding.setSurfaceSize(const Size(956, 440));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      ChangeNotifierProvider<ThemeProvider>.value(
+        value: ThemeProvider.testing(),
+        child: ScreenUtilInit(
+          designSize: const Size(640, 480),
+          builder: (context, _) => Consumer<ThemeProvider>(
+            builder: (context, theme, _) => MaterialApp(
+              theme: theme.currentTheme,
+              localizationsDelegates: FlutterLocalization.instance.localizationsDelegates,
+              supportedLocales: FlutterLocalization.instance.supportedLocales,
+              home: EnhancementsCatalogScreen(
+                service: service,
+                loadRevisions: () async => const {
+                  UpdatableCatalogue.hdTextures: CatalogueRevision(revision: '2026-12-25', count: 2319),
+                },
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await settleUntil(tester, () => find.byKey(const ValueKey('enhancements-hub-tabs')).evaluate().isNotEmpty);
+    expect(find.byKey(const ValueKey('enhancements-hub-syncAll')), findsOneWidget);
+    expect(find.textContaining('2319'), findsOneWidget);
+    await tester.tap(find.text(en(EnhancementsLocale.hubTextures)));
+    await tester.pump();
+    expect(find.text('PlayStation 2 (ARMSX2)'), findsOneWidget);
+    await tester.tap(find.text(en(EnhancementsLocale.hubSkins)));
+    await tester.pump();
+    expect(find.text('Game Boy Advance'), findsOneWidget);
+    await tester.tap(find.textContaining(en(EnhancementsLocale.hubSources)));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('enhancements-sources-search')), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }
