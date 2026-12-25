@@ -591,7 +591,7 @@ class SupportSilhouette {
       _appendQuadratic(
         out,
         Offset(x0, t + archRise),
-        Offset((x0 + x1) / 2, t - archRise * 0.6),
+        Offset((x0 + x1) / 2, t - archRise * 0.75),
         Offset(x1, t + archRise * 0.5),
         domeSegs,
         role: SupportEdgeRole.arch,
@@ -624,7 +624,7 @@ class SupportSilhouette {
     _appendQuadratic(
       out,
       Offset(l + rr * 0.8, t + archRise),
-      Offset(0, t - archRise * 0.2),
+      Offset(0, t - archRise),
       Offset(rt - rr * 0.8, t + archRise),
       math.max(6, seg),
       role: SupportEdgeRole.arch,
@@ -651,7 +651,7 @@ class SupportSilhouette {
     _appendQuadratic(
       out,
       Offset(l, t + archDrop),
-      Offset(0, t - archDrop * 0.28),
+      Offset(0, t - archDrop),
       Offset(rt, t + archDrop),
       archSegs,
       role: SupportEdgeRole.arch,

@@ -1474,10 +1474,14 @@ class BoxProjector {
     return Offset(x / w, y / w);
   }
 
-  /// Centre of the support on screen, when the profile has one.
+  /// Centre of the support on screen, when the profile has one. Uses the
+  /// solid's geometric pivot (front/back cap center) rather than averaging
+  /// perimeter faces so dense curved arches or lock tabs never bias it.
   Offset? get supportCenter {
     for (final part in model.parts(opening)) {
       if (part.id != 'support' || part.faces.isEmpty) continue;
+      final pivot = _supportPivot(part);
+      if (pivot != null) return screenPoint('support', pivot);
       var c = BoxV3.zero;
       for (final f in part.faces) {
         c = c + f.center;
