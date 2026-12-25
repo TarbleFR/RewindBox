@@ -1,0 +1,68 @@
+From 43f462da2ff7983fbb69c5e18fc4ef4a02c1708a Mon Sep 17 00:00:00 2001
+From: scratch <scratch@local>
+Date: Fri, 25 Dec 2026 16:17:43 +0100
+Subject: [PATCH] 0526: preserve rb-args epoch across copy_draw, clear_tex_tri,
+ and non-feedback draws
+
+Segment 70 (IPA 974, Fire Emblem 04007EF01F8AE000) showed patch 0523 firing at ~0%
+(full=105,207/300f, first_in_pass=33,522, arguments=4.20 ms/f = 30% of submit CPU)
+because three hot paths kept calling args_dirty_all() or bumping g_rb_other_epoch[1]:
+1. copy_draw (~7x/frame on FE: 960x540 -> 480x270 depth & color) does not mutate guest
+   state S; use args_rebind_all() when rb_args_cross_sub_on() so encoders still rebind.
+2. clear_tex_tri does not mutate guest state S; same args_rebind_all() guard.
+3. fb_prepare (4x/frame = 1,200/300f) bumped g_rb_other_epoch[1] and flagged
+   RB_ARGS_C_FEEDBACK for every fragment shader, even non-feedback ones. rb_args_s2_can
+   already tracks per-shader fb_chg = (sh->rb_ab_had_fb || fb_now) and forces
+   RB_ARGS_S2_TEX (disabling texture uhandle skipping) whenever feedback applies.
+
+All guards stay gated behind rb_args_cross_sub_on() and rb_args_s2_fine_on()
+(existing opt-out: S2A_RB_ARGS_CROSS_SUB=0 / S2A_RB_ARGS_S2_FINE=0).
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m | 10 ++++++----
+ 1 file changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 681cecb02..56ae8d6bd 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -25710,7 +25710,7 @@ static int rb_args_s2_can(__unsafe_unretained NvShader *sh, int nvn_stage, int s
+     int cross = 0;
+     if (g_rb_args_owner[nvn_stage] == sh) {
+         if (g_rb_args_other[nvn_stage]) return 0;
+-        d.causes |= (uint16_t)(g_rb_args_causes[nvn_stage] & ~(uint16_t)RB_ARGS_C_PROGRAM);   // g_rb_args_owner[nvn_stage] == sh: same NvShader* last encoded this stage; preserve RB_ARGS_S2_TEX from fb_chg
++        d.causes |= (uint16_t)(g_rb_args_causes[nvn_stage] & ~(uint16_t)(RB_ARGS_C_PROGRAM | ((fine && rb_args_cross_sub_on()) ? RB_ARGS_C_FEEDBACK : 0)));   // g_rb_args_owner[nvn_stage] == sh: same NvShader* last encoded this stage; preserve RB_ARGS_S2_TEX from fb_chg (0526: per-shader fb_chg handles feedback)
+         if (d.causes & ~(uint16_t)(RB_ARGS_C_UNIFORM | RB_ARGS_C_PUSH | RB_ARGS_C_STORAGE | RB_ARGS_C_HANDLES | RB_ARGS_C_REGISTRY | RB_ARGS_S2_TEX)) return 0;
+         d.ubo_mask = (d.causes & RB_ARGS_C_UNIFORM) ? g_rb_ubo_dirty[nvn_stage] : 0;
+         if (fine) {
+@@ -31935,7 +31935,7 @@ static void fb_prepare(NvProg *pr) {
+         for (int q = 0; q < cur.n; q++) { cur.src[q] = (__bridge const void *)g_fb_src[q]; cur.use[q] = (__bridge const void *)g_fb_use[q]; cur.rid[q] = g_fb_rid[q]; }
+         g_rb_fb_draws++;
+     }
+-    if (rb_fb_dirty_mask(1, &g_rb_fb_prev, &cur) & RB_FB_FRAGMENT_STAGE) { g_args_dirty[1] = 1; rb_args_cause(1, RB_ARGS_C_FEEDBACK); g_rb_other_epoch[1] = ++g_rb_arg_epoch; g_rb_fb_marks++; }
++    if (rb_fb_dirty_mask(1, &g_rb_fb_prev, &cur) & RB_FB_FRAGMENT_STAGE) { g_args_dirty[1] = 1; rb_args_cause(1, RB_ARGS_C_FEEDBACK); if (!rb_args_s2_fine_on() || !rb_args_cross_sub_on()) g_rb_other_epoch[1] = ++g_rb_arg_epoch; g_rb_fb_marks++; }
+     else if (cur.n) g_rb_fb_same++;
+     g_rb_fb_prev = cur;
+ }
+@@ -36140,7 +36140,8 @@ static int copy_t2t_draw_impl(id<MTLTexture> s, id<MTLTexture> d, unsigned sl, u
+         [en setRenderPipelineState:ps]; enc_r_draw(en, MTLPrimitiveTypeTriangle, 0, 3); enc_r_end(en);
+         if (!shadow) defer_obj_unref(sv); if (stv) defer_obj_unref(stv);   // released after this submission has run
+     }
+-    args_dirty_all(); g_pso_dirty = g_dss_dirty = 1;
++    if (rb_args_cross_sub_on()) args_rebind_all(); else args_dirty_all();   // RewindBox (patch 0526): copy_draw does not mutate guest state S
++    g_pso_dirty = g_dss_dirty = 1;
+     { static int once[2]; if (!once[depth]++) MLOG("format-converting / scaling texture copy: first case %dx%d format %lu → %dx%d format %lu%s%s", sr->width, sr->height, (unsigned long)s.pixelFormat, dr->width, dr->height, (unsigned long)d.pixelFormat,
+                                                     linear && !depth ? " (bilinear)" : "", stencil ? (scopy ? " (depth + stencil)" : " (no stencil view possible, cleared to 0)") : ""); }
+     return 1;
+@@ -36827,7 +36828,8 @@ static void clear_tex_tri(const p_clear_tex *c, id<MTLTexture> t, unsigned level
+         ser_gate(); id en = enc_r_begin(rp); gp_render_source(en,"clear-triangle");
+         clr_tri(en, ps, ds, sc, w, h, v, 0, 0); enc_r_end(en);
+     }
+-    args_dirty_all(); g_pso_dirty = g_dss_dirty = 1;
++    if (rb_args_cross_sub_on()) args_rebind_all(); else args_dirty_all();   // RewindBox (patch 0526): clear_tex_tri does not mutate guest state S
++    g_pso_dirty = g_dss_dirty = 1;
+ }
+ static void clr_note(int slot, int depth, int stencil) {   // as udc_note_draw for a draw: the attachment was written (zero-source skip, unwritten-attachment store)
+     if (slot >= 0 && R.rt.color[slot]) { zskip_del(R.rt.color[slot]->serial); g_zskip_cand_ok[slot] = 0; }
+-- 
+2.55.0.windows.5
+
