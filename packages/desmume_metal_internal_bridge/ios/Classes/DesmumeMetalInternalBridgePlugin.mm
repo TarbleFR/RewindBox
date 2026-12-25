@@ -120,6 +120,24 @@ static inline void DesmumeMetalSetMsaaSamplesSafe(const NeoDesmumeMetalAPI* api,
     }
 }
 
+static inline void DesmumeMetalSetShadowModeSafe(const NeoDesmumeMetalAPI* api, uint32_t mode) {
+    if (!api) return;
+    const size_t reqSize =
+        offsetof(NeoDesmumeMetalAPI, set_shadow_mode) + sizeof(api->set_shadow_mode);
+    if (api->size >= reqSize && api->set_shadow_mode != nullptr) {
+        api->set_shadow_mode(mode);
+    }
+}
+
+static inline void DesmumeMetalSetSmaaPresetSafe(const NeoDesmumeMetalAPI* api, uint32_t preset) {
+    if (!api) return;
+    const size_t reqSize =
+        offsetof(NeoDesmumeMetalAPI, set_smaa_preset) + sizeof(api->set_smaa_preset);
+    if (api->size >= reqSize && api->set_smaa_preset != nullptr) {
+        api->set_smaa_preset(preset);
+    }
+}
+
 // ============================================================================
 // Chain-Safe iOS Portrait Orientation Hook
 // ============================================================================
@@ -746,6 +764,8 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 @property(nonatomic, assign) BOOL showHud;
 @property(nonatomic, assign) uint32_t micMode;
 @property(nonatomic, assign) uint32_t msaaSamples;
+@property(nonatomic, assign) uint32_t shadowMode;
+@property(nonatomic, assign) uint32_t smaaPreset;
 - (instancetype)initWithCoreAPI:(const NeoDesmumeMetalAPI*)api renderView:(UIView*)renderView;
 - (void)activateSessionInput;
 - (void)prepareCheatsAndStartAchievements;
@@ -1721,6 +1741,8 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         @"showHud": @(self.showHud),
         @"micMode": @(self.micMode),
         @"msaaSamples": @(self.msaaSamples),
+        @"shadowMode": @(self.shadowMode),
+        @"smaaPreset": @(self.smaaPreset),
     });
 }
 
@@ -1908,7 +1930,8 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         case NEO_NDS_POST_LCD_GRID: return @"Grille LCD DS";
         case NEO_NDS_POST_CAS: return @"Netteté CAS";
         case NEO_NDS_POST_2D_SHARP: return @"2D Net (Sharp)";
-        case NEO_NDS_POST_2D_XBRZ: return @"2D xBRZ (Sprites)";
+        case NEO_NDS_POST_2D_XBRZ: return @"2D xBRZ (Textes/Sprites)";
+        case NEO_NDS_POST_HD_SMOOTH: return @"Adoucissement HD (Textes)";
         default: return @"Bilinéaire";
     }
 }
@@ -2173,6 +2196,62 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         [s commitGraphicsChange];
     }]];
 
+    const BOOL hdOverhaulActive =
+        (self.shadowMode > 0u) && (self.smaaPreset > 0u) && (c.postFilter == NEO_NDS_POST_HD_SMOOTH);
+    [gfxRows addObject:[RBDesmumeMetalMenuRow
+        rowWithTitle:@"Refonte HD (Ombres + SMAA + Textes)"
+              detail:(hdOverhaulActive ? @"Activée" : @"DS Natif")
+         destructive:NO handler:^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s) return;
+        NeoDesmumeMetalGraphicsConfig nc = s.graphicsConfig;
+        if (hdOverhaulActive) {
+            s.shadowMode = 0u;
+            s.smaaPreset = 0u;
+            nc.postFilter = NEO_NDS_POST_BILINEAR;
+            nc.textureScaling = 1u;
+            nc.textureSmoothing = 0u;
+        } else {
+            s.shadowMode = 1u;
+            s.smaaPreset = 2u;
+            nc.postFilter = NEO_NDS_POST_HD_SMOOTH;
+            if (nc.textureScaling < 2u) nc.textureScaling = 2u;
+            nc.textureSmoothing = 1u;
+        }
+        DesmumeMetalSetShadowModeSafe(s->_api, s.shadowMode);
+        DesmumeMetalSetSmaaPresetSafe(s->_api, s.smaaPreset);
+        s.graphicsConfig = nc;
+        [s commitGraphicsChange];
+    }]];
+
+    NSString* shadowLabel = (self.shadowMode >= 2u) ? @"Riche (Cinéma)"
+                          : ((self.shadowMode == 1u) ? @"Subtil (GTAO)" : @"DS Natif");
+    [gfxRows addObject:[RBDesmumeMetalMenuRow
+        rowWithTitle:@"Ombres 3D réalistes (GTAO)"
+              detail:shadowLabel
+         destructive:NO handler:^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s) return;
+        s.shadowMode = (s.shadowMode + 1u) % 3u;
+        DesmumeMetalSetShadowModeSafe(s->_api, s.shadowMode);
+        [s emitSettingsChanged];
+        [s reloadMenuData];
+    }]];
+
+    NSString* smaaLabel = (self.smaaPreset >= 2u) ? @"SMAA Élevé"
+                        : ((self.smaaPreset == 1u) ? @"SMAA Moyen" : @"Désactivé");
+    [gfxRows addObject:[RBDesmumeMetalMenuRow
+        rowWithTitle:@"Anti-aliasing 3D (SMAA 1×)"
+              detail:smaaLabel
+         destructive:NO handler:^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s) return;
+        s.smaaPreset = (s.smaaPreset + 1u) % 3u;
+        DesmumeMetalSetSmaaPresetSafe(s->_api, s.smaaPreset);
+        [s emitSettingsChanged];
+        [s reloadMenuData];
+    }]];
+
     NSString* msaaLabel = (self.msaaSamples == 4u) ? @"4× MSAA"
                         : ((self.msaaSamples == 2u) ? @"2× MSAA" : @"Désactivé");
     [gfxRows addObject:[RBDesmumeMetalMenuRow
@@ -2272,7 +2351,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         __strong __typeof__(weakSelf) s = weakSelf;
         if (!s) return;
         NeoDesmumeMetalGraphicsConfig nc = s.graphicsConfig;
-        nc.postFilter = (nc.postFilter + 1u) % 6u;
+        nc.postFilter = (nc.postFilter + 1u) % 7u;
         s.graphicsConfig = nc;
         [s commitGraphicsChange];
     }]];
@@ -2733,6 +2812,22 @@ static UIViewController* TopPresenterViewController(void) {
     if ([method isEqualToString:@"updateGraphicsConfig"]) {
         NSDictionary* args = [call.arguments isKindOfClass:NSDictionary.class] ? call.arguments : @{};
         NeoDesmumeMetalGraphicsConfig cfg = ParseGraphicsConfig(args);
+        if ([args[@"msaaSamples"] respondsToSelector:@selector(unsignedIntValue)]) {
+            const uint32_t raw = [args[@"msaaSamples"] unsignedIntValue];
+            const uint32_t msaa = (raw == 4u) ? 4u : ((raw == 2u) ? 2u : 1u);
+            if (_activeVC) _activeVC.msaaSamples = msaa;
+            DesmumeMetalSetMsaaSamplesSafe(gDmCoreAPI, msaa);
+        }
+        if ([args[@"shadowMode"] respondsToSelector:@selector(unsignedIntValue)]) {
+            const uint32_t sh = std::min<uint32_t>([args[@"shadowMode"] unsignedIntValue], 2u);
+            if (_activeVC) _activeVC.shadowMode = sh;
+            DesmumeMetalSetShadowModeSafe(gDmCoreAPI, sh);
+        }
+        if ([args[@"smaaPreset"] respondsToSelector:@selector(unsignedIntValue)]) {
+            const uint32_t sm = std::min<uint32_t>([args[@"smaaPreset"] unsignedIntValue], 2u);
+            if (_activeVC) _activeVC.smaaPreset = sm;
+            DesmumeMetalSetSmaaPresetSafe(gDmCoreAPI, sm);
+        }
         if (_activeVC) {
             [_activeVC applyExternalGraphicsConfig:cfg];
         } else if (gDmCoreAPI && gDmCoreAPI->apply_graphics_config) {
@@ -2794,6 +2889,12 @@ static UIViewController* TopPresenterViewController(void) {
             [gfxDict[@"msaaSamples"] respondsToSelector:@selector(unsignedIntValue)]
                 ? [gfxDict[@"msaaSamples"] unsignedIntValue] : 1u;
         const uint32_t initialMsaaSamples = (rawMsaa == 4u) ? 4u : ((rawMsaa == 2u) ? 2u : 1u);
+        const uint32_t initialShadowMode =
+            [gfxDict[@"shadowMode"] respondsToSelector:@selector(unsignedIntValue)]
+                ? std::min<uint32_t>([gfxDict[@"shadowMode"] unsignedIntValue], 2u) : 0u;
+        const uint32_t initialSmaaPreset =
+            [gfxDict[@"smaaPreset"] respondsToSelector:@selector(unsignedIntValue)]
+                ? std::min<uint32_t>([gfxDict[@"smaaPreset"] unsignedIntValue], 2u) : 0u;
 
         // Hold session lock immediately so rapid double-taps cannot race Core_Create / Core_Destroy.
         _sessionActive = YES;
@@ -2840,6 +2941,12 @@ static UIViewController* TopPresenterViewController(void) {
             }
             if (createRc == 0 && initialMsaaSamples > 1u) {
                 DesmumeMetalSetMsaaSamplesSafe(gDmCoreAPI, initialMsaaSamples);
+            }
+            if (createRc == 0 && initialShadowMode > 0u) {
+                DesmumeMetalSetShadowModeSafe(gDmCoreAPI, initialShadowMode);
+            }
+            if (createRc == 0 && initialSmaaPreset > 0u) {
+                DesmumeMetalSetSmaaPresetSafe(gDmCoreAPI, initialSmaaPreset);
             }
 
             dispatch_async(dispatch_get_main_queue(), ^{
@@ -2906,6 +3013,8 @@ static UIViewController* TopPresenterViewController(void) {
                 vc.showHud = (gfxCfg.showHud != 0);
                 vc.micMode = initialMicMode;
                 vc.msaaSamples = initialMsaaSamples;
+                vc.shadowMode = initialShadowMode;
+                vc.smaaPreset = initialSmaaPreset;
                 vc.metalfxSpatialSupported = (caps.metalfxSpatialSupported != 0);
                 vc.metalfxFiSupported = (caps.metalfxFiSupported != 0);
 

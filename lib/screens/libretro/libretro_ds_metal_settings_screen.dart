@@ -96,7 +96,8 @@ class _LibretroDsMetalSettingsScreenState
       2: _tr('Grille LCD DS', 'DS LCD Grid'),
       3: _tr('CAS (Netteté adaptative)', 'CAS (Contrast Adaptive Sharpening)'),
       4: _tr('2D Net (Sharp Bilinear · 3D intacte)', '2D Sharp Bilinear (3D untouched)'),
-      5: _tr('2D xBRZ (Sprites/HUD · 3D intacte)', '2D xBRZ (Sprites/HUD · 3D untouched)'),
+      5: _tr('2D xBRZ (Textes/Sprites lissés · 3D intacte)', '2D xBRZ (Smooth Text/Sprites · 3D untouched)'),
+      6: _tr('Adoucissement HD (Textes + Pixels)', 'HD Smooth (Crisp Text + Soft Pixels)'),
     };
     final cpuModes = <int, String>{
       0: _tr('Auto (JIT AArch64 si actif, sinon Cached)', 'Auto (AArch64 JIT if ready, else Cached)'),
@@ -159,6 +160,49 @@ class _LibretroDsMetalSettingsScreenState
                   'The native Apple Metal 4 engine replaces DeSmuME Libretro by default (no OpenGL/Vulkan). You can switch back to DeSmuME Libretro as a backup at any time: saves (.dsv), savestates, and BIOS/firmware stay fully shared.',
                 ),
                 style: theme.textTheme.bodySmall,
+              ),
+            ],
+          ),
+
+          // 1b. One-Tap Visual Overhaul Preset (Soft Shadows + SMAA 1x + Smooth 2D Text & Pixels)
+          _sectionCard(
+            theme,
+            _tr('Refonte visuelle HD (Ombres + SMAA + Textes)', 'HD Visual Overhaul (Shadows + SMAA + Text)'),
+            [
+              Text(
+                _tr(
+                  'Active en un clic les ombres douces 3D (GTAO + pénombre), l’anti-aliasing SMAA 1× Metal 4, le lissage vectoriel des textes 2D sans halo, l’adoucissement des pixels et les textures 3D 2× xBRZ.',
+                  'One-tap preset enabling real 3D soft shadows (GTAO + penumbra), Metal 4 SMAA 1× anti-aliasing, halo-free vector 2D text smoothing, edge-preserving pixel softening, and 2× xBRZ 3D textures.',
+                ),
+                style: theme.textTheme.bodySmall,
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  FilledButton.icon(
+                    onPressed: () => _update(_s.copyWith(
+                      shadowMode: 1,
+                      smaaPreset: 2,
+                      postFilter: 6,
+                      textureScaling: _s.textureScaling < 2 ? 2 : _s.textureScaling,
+                      textureSmoothing: true,
+                    )),
+                    icon: const Icon(Icons.auto_awesome),
+                    label: Text(_tr('Activer la Refonte HD', 'Enable HD Overhaul')),
+                  ),
+                  OutlinedButton(
+                    onPressed: () => _update(_s.copyWith(
+                      shadowMode: 0,
+                      smaaPreset: 0,
+                      postFilter: 1,
+                      textureScaling: 1,
+                      textureSmoothing: false,
+                    )),
+                    child: Text(_tr('Revenir en DS Natif', 'Reset to DS Native')),
+                  ),
+                ],
               ),
             ],
           ),
@@ -308,6 +352,38 @@ class _LibretroDsMetalSettingsScreenState
                 ],
                 onChanged: (v) {
                   if (v != null) _update(_s.copyWith(textureScaling: v));
+                },
+              ),
+              const SizedBox(height: 8),
+              DropdownButtonFormField<int>(
+                key: ValueKey('shadow_${_s.shadowMode}'),
+                initialValue: _s.shadowMode.clamp(0, 2),
+                decoration: InputDecoration(
+                  labelText: _tr('Ombres 3D réalistes (GTAO + Pénombre)', 'Realistic 3D Shadows (GTAO + Soft Penumbra)'),
+                ),
+                items: [
+                  DropdownMenuItem(value: 0, child: Text(_tr('DS Natif (Désactivé)', 'DS Native (Off)'))),
+                  DropdownMenuItem(value: 1, child: Text(_tr('Subtil (Ombres de contact douces)', 'Subtle (Soft Contact Shadows)'))),
+                  DropdownMenuItem(value: 2, child: Text(_tr('Riche (Ombres profondes cinéma)', 'Rich (Deep Cinema Shadows)'))),
+                ],
+                onChanged: (v) {
+                  if (v != null) _update(_s.copyWith(shadowMode: v));
+                },
+              ),
+              const SizedBox(height: 8),
+              DropdownButtonFormField<int>(
+                key: ValueKey('smaa_${_s.smaaPreset}'),
+                initialValue: _s.smaaPreset.clamp(0, 2),
+                decoration: InputDecoration(
+                  labelText: _tr('Anti-aliasing 3D post-traitement (SMAA 1×)', 'Post-Process 3D Anti-Aliasing (SMAA 1×)'),
+                ),
+                items: [
+                  DropdownMenuItem(value: 0, child: Text(_tr('Désactivé', 'Off'))),
+                  DropdownMenuItem(value: 1, child: Text(_tr('SMAA 1× Moyen (Rapide)', 'SMAA 1× Medium (Fast)'))),
+                  DropdownMenuItem(value: 2, child: Text(_tr('SMAA 1× Élevé (Lissage maximal)', 'SMAA 1× High (Maximum Smoothing)'))),
+                ],
+                onChanged: (v) {
+                  if (v != null) _update(_s.copyWith(smaaPreset: v));
                 },
               ),
               const SizedBox(height: 8),

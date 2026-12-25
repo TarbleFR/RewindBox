@@ -48,7 +48,7 @@ class DesmumeMetalSettings {
     this.textureScaling = 1, // 1=Native, 2=2x xBRZ, 4=4x xBRZ
     this.edgeMarking = true,
     this.fogEnabled = true,
-    this.postFilter = 1, // 0=Nearest, 1=Bilinear, 2=DS LCD Grid, 3=CAS Sharp
+    this.postFilter = 1, // 0=Nearest, 1=Bilinear, 2=DS LCD Grid, 3=CAS Sharp, 4=2D Sharp, 5=2D xBRZ, 6=HD Smooth
     this.sharpness = 0.25,
     this.metalfxSpatial = false,
     this.frameInterpMode = 0, // 0=Off, 1=MetalFX Frame Interpolation (iOS 26+)
@@ -63,6 +63,8 @@ class DesmumeMetalSettings {
     this.showHud = true,
     this.micMode = 0, // 0=Simulated Noise (L2/Menu), 1=Real iPhone Microphone
     this.msaaSamples = 1, // 1=Off, 2=2x MSAA, 4=4x MSAA (TBDR Memoryless)
+    this.shadowMode = 0, // 0=DS Native, 1=Subtle GTAO + Soft Shadows, 2=Rich Soft Shadows
+    this.smaaPreset = 0, // 0=Off, 1=Medium SMAA 1x, 2=High SMAA 1x
   });
 
   final NdsEngineBackend backend;
@@ -90,6 +92,8 @@ class DesmumeMetalSettings {
   final bool showHud;
   final int micMode;
   final int msaaSamples;
+  final int shadowMode;
+  final int smaaPreset;
 
   static const DesmumeMetalSettings defaults = DesmumeMetalSettings();
 
@@ -119,6 +123,8 @@ class DesmumeMetalSettings {
     'showHud': showHud,
     'micMode': micMode,
     'msaaSamples': msaaSamples,
+    'shadowMode': shadowMode,
+    'smaaPreset': smaaPreset,
   };
 
   factory DesmumeMetalSettings.fromJson(Map<String, dynamic> j) {
@@ -143,7 +149,7 @@ class DesmumeMetalSettings {
       textureScaling: switch (i('textureScaling', 1)) { 2 => 2, 4 => 4, _ => 1 },
       edgeMarking: b('edgeMarking', true),
       fogEnabled: b('fogEnabled', true),
-      postFilter: i('postFilter', 1).clamp(0, 5),
+      postFilter: i('postFilter', 1).clamp(0, 6),
       sharpness: f('sharpness', 0.25).clamp(0.0, 1.0),
       metalfxSpatial: b('metalfxSpatial', false),
       frameInterpMode: i('frameInterpMode', 0).clamp(0, 1),
@@ -158,6 +164,8 @@ class DesmumeMetalSettings {
       showHud: b('showHud', true),
       micMode: i('micMode', 0).clamp(0, 1),
       msaaSamples: switch (i('msaaSamples', 1)) { 2 => 2, 4 => 4, _ => 1 },
+      shadowMode: i('shadowMode', 0).clamp(0, 2),
+      smaaPreset: i('smaaPreset', 0).clamp(0, 2),
     );
   }
 
@@ -187,6 +195,8 @@ class DesmumeMetalSettings {
     bool? showHud,
     int? micMode,
     int? msaaSamples,
+    int? shadowMode,
+    int? smaaPreset,
   }) {
     return DesmumeMetalSettings(
       backend: backend ?? this.backend,
@@ -214,6 +224,8 @@ class DesmumeMetalSettings {
       showHud: showHud ?? this.showHud,
       micMode: micMode ?? this.micMode,
       msaaSamples: msaaSamples ?? this.msaaSamples,
+      shadowMode: shadowMode ?? this.shadowMode,
+      smaaPreset: smaaPreset ?? this.smaaPreset,
     );
   }
 }
@@ -278,7 +290,7 @@ abstract final class DesmumeMetalInternalService {
         rendererMode: (event['rendererMode'] as num?)?.toInt().clamp(0, 1) ?? cur.rendererMode,
         layoutMode: (event['layoutMode'] as num?)?.toInt().clamp(0, 7) ?? cur.layoutMode,
         swapScreens: (event['swapScreens'] is bool) ? event['swapScreens'] as bool : cur.swapScreens,
-        postFilter: (event['postFilter'] as num?)?.toInt().clamp(0, 5) ?? cur.postFilter,
+        postFilter: (event['postFilter'] as num?)?.toInt().clamp(0, 6) ?? cur.postFilter,
         textureSmoothing: (event['textureSmoothing'] is bool) ? event['textureSmoothing'] as bool : cur.textureSmoothing,
         textureScaling: switch ((event['textureScaling'] as num?)?.toInt()) { 2 => 2, 4 => 4, 1 => 1, _ => cur.textureScaling },
         edgeMarking: (event['edgeMarking'] is bool) ? event['edgeMarking'] as bool : cur.edgeMarking,
@@ -291,6 +303,8 @@ abstract final class DesmumeMetalInternalService {
         showHud: (event['showHud'] is bool) ? event['showHud'] as bool : cur.showHud,
         micMode: (event['micMode'] as num?)?.toInt().clamp(0, 1) ?? cur.micMode,
         msaaSamples: switch ((event['msaaSamples'] as num?)?.toInt()) { 2 => 2, 4 => 4, 1 => 1, _ => cur.msaaSamples },
+        shadowMode: (event['shadowMode'] as num?)?.toInt().clamp(0, 2) ?? cur.shadowMode,
+        smaaPreset: (event['smaaPreset'] as num?)?.toInt().clamp(0, 2) ?? cur.smaaPreset,
       );
       await saveSettings(updated);
     } catch (e) {
@@ -576,6 +590,7 @@ abstract final class DesmumeMetalInternalService {
           'source=${identity['source'] ?? identity['sourceRevision'] ?? 'unknown'} '
           'scale=${settings.resolutionScale}x metalfx=${settings.metalfxSpatial} '
           'fi=${settings.frameInterpMode} target_hz=${settings.frameInterpTargetHz} '
+          'shadow=${settings.shadowMode} smaa=${settings.smaaPreset} filter=${settings.postFilter} '
           'jit_prepared=$jitPrepared rom=${p.basename(originalRomPath)}\n';
       await logFile.writeAsString(header, mode: FileMode.append, flush: true);
     } catch (_) {}
