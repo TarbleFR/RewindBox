@@ -164,7 +164,7 @@
  },
  "codegen": {
   "PPU": "a987639e9f838d1c",
-  "SPU": "477a3fa442d27917"
+  "SPU": "f5ad267f430d188c"
  },
  "host": {
   "path": "packages/rpcs3_internal_bridge/ios/Classes/Rpcs3InternalBridgePlugin.mm",
