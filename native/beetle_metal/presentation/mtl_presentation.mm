@@ -1184,7 +1184,7 @@ bool MetalPresenter::EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFor
     for (uint32_t i = 0; i < kFiSnapCount; ++i) {
         fiCurrTex_[i]     = CreateTargetTex(rt_, device_, w, h, fmt, currUsage);
         fiMotionTex_[i]   = CreateTargetTex(rt_, device_, mvW, mvH, MTLPixelFormatRG16Float, rwUsage);
-        fiConfTex_[i]     = CreateTargetTex(rt_, device_, mvW, mvH, MTLPixelFormatRG8Unorm, rwUsage);
+        fiConfTex_[i]     = CreateTargetTex(rt_, device_, mvW, mvH, MTLPixelFormatRGBA8Unorm, rwUsage);
         fiSceneCutBuf_[i] = [device_ newBufferWithLength:16 options:MTLResourceStorageModePrivate];
         if (fiSceneCutBuf_[i]) rt_->TrackAllocation(fiSceneCutBuf_[i]);
         fiSnapConsumedVal_[i].store(0u, std::memory_order_relaxed);
