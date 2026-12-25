@@ -331,17 +331,19 @@ class EnhancementCatalog {
           await _writeAtomically(file, fetched);
           bytes = fetched;
         } catch (error) {
-          // A source that cannot be reached, or no longer serves the pinned bytes, must not take
-          // away what the record offers without it (the PS2 engine's own patches).
-          final partial = EnhancementOrigin.withoutOrigin(engine, record);
-          if (partial != null) {
+          // Expendable files (exefs patches, ZIP members, secondary .txt, Azahar/Dolphin
+          // third-party origins) drop only their own entries so other origins still resolve.
+          if (expendable.contains(contents.length)) {
             _log.w('Enhancements: $relative unavailable from its source ($error); its entries are left out');
-            return partial;
+            bytes = Uint8List(0);
+          } else {
+            final partial = EnhancementOrigin.withoutOrigin(engine, record);
+            if (partial != null) {
+              _log.w('Enhancements: $relative unavailable from its source ($error); its entries are left out');
+              return partial;
+            }
+            rethrow;
           }
-          // A Switch patch file only exefs mods point to: those mods are left out, the cheats stay.
-          if (!expendable.contains(contents.length)) rethrow;
-          _log.w('Enhancements: $relative unavailable from its source ($error); its mod is left out');
-          bytes = Uint8List(0);
         }
       }
       contents.add(bytes);

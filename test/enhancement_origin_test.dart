@@ -164,4 +164,69 @@ void main() {
     });
     expect(resolved.containsKey('origin'), isTrue);
   });
+
+  test('format 5 resolves Switch .txt, Azahar byte ranges and Dolphin byte ranges with partial fallback', () {
+    final switchTxt = Uint8List.fromList(utf8.encode('[60 FPS]\n04000000 01234560 0000003c\n[Other]\n20000000\n'));
+    final swResolved = EnhancementOrigin.resolve(
+      EnhancementEngine.melonx,
+      {
+        'title': 'Sample',
+        'origin': [{'source': 'txt-src', 'path': 'a.txt', 'size': switchTxt.length, 'sha256': '0' * 64}],
+        'master': <String, dynamic>{},
+        'entries': [
+          {
+            'id': 'fps-60',
+            'cat': 'fps',
+            'name': '60 FPS',
+            'source': 'txt-src',
+            'builds': {'3CA12DFAAF9C82DA': {'o': 0, 'k': '[60 FPS]', 'txt': true}},
+          },
+        ],
+      },
+      [switchTxt],
+    );
+    expect((swResolved['entries'] as List).single['builds'], {
+      '3CA12DFAAF9C82DA': ['04000000 01234560 0000003C'],
+    });
+    expect(
+      EnhancementOrigin.expendable(EnhancementEngine.melonx, {
+        'origin': [{'source': 'txt-src'}],
+        'master': <String, dynamic>{},
+        'entries': [
+          {'id': 'fps-60', 'builds': {'3CA12DFAAF9C82DA': {'o': 0, 'k': '[60 FPS]', 'txt': true}}},
+        ],
+      }),
+      {0},
+    );
+
+    final azRaw = Uint8List.fromList(utf8.encode('00123456 00000001\n'));
+    final azRecord = {
+      'origin': [{'source': 'az-src', 'path': 'g.txt', 'size': azRaw.length, 'sha256': '0' * 64}],
+      'entries': [
+        {'id': 'hosted', 'cat': 'cheat', 'name': 'Hosted', 'source': 'sharkive-3ds', 'lines': ['00000001 00000002']},
+        {'id': 'ref', 'cat': 'fps', 'name': 'Ref', 'source': 'az-src', 'lines': [0, 0, azRaw.length]},
+      ],
+    };
+    final azResolved = EnhancementOrigin.resolve(EnhancementEngine.azahar, azRecord, [azRaw]);
+    expect((azResolved['entries'] as List).map((e) => e['lines']), [
+      ['00000001 00000002'],
+      ['00123456 00000001'],
+    ]);
+    final azFallback = EnhancementOrigin.withoutOrigin(EnhancementEngine.azahar, azRecord)!;
+    expect((azFallback['entries'] as List).map((e) => e['id']), ['hosted']);
+    expect(EnhancementOrigin.azaharLines(['E0000000 00000008']), isNull);
+
+    final dolRaw = Uint8List.fromList(utf8.encode('04123456 60000000\n'));
+    final dolRecord = {
+      'origin': [{'source': 'dol-src', 'path': 'GAME.ini', 'size': dolRaw.length, 'sha256': '0' * 64}],
+      'entries': [
+        {'id': 'engine', 'cat': 'graphics', 'kind': 'gecko', 'name': 'Engine', 'source': 'dolphin-gamesettings'},
+        {'id': 'ref', 'cat': 'fps', 'kind': 'gecko', 'name': '60 FPS', 'source': 'dol-src', 'body': [0, 0, dolRaw.length]},
+      ],
+    };
+    final dolResolved = EnhancementOrigin.resolve(EnhancementEngine.dolphin, dolRecord, [dolRaw]);
+    expect(((dolResolved['entries'] as List)[1] as Map)['body'], ['04123456 60000000']);
+    final dolFallback = EnhancementOrigin.withoutOrigin(EnhancementEngine.dolphin, dolRecord)!;
+    expect((dolFallback['entries'] as List).map((e) => e['id']), ['engine']);
+  });
 }

@@ -18,6 +18,59 @@ import 'enhancement_models.dart';
 /// codes out of them with the same rules as tools/enhancements.
 abstract final class EnhancementOrigin {
   static final _switchLine = RegExp(r'^[0-9A-Fa-f]{8}( [0-9A-Fa-f]{8}){0,3}$');
+  static final _azaharLine = RegExp(r'^[0-9A-Fa-f]{8} [0-9A-Fa-f]{8}$');
+  static final _dolphinBody = {
+    'gecko': RegExp(r'^[0-9A-Fa-f]{8} [0-9A-Fa-f]{8}$'),
+    'ar': RegExp(r'^[0-9A-Fa-f]{8} [0-9A-Fa-f]{8}$'),
+    'onframe': RegExp(r'^0x[0-9A-Fa-f]{8}:(byte|word|dword):0x[0-9A-Fa-f]{1,8}$'),
+  };
+  static const _azaharTypes = <int>{
+    0x0, 0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x7, 0x8, 0x9, 0xA, 0xB, 0xC,
+    0xD0, 0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD8, 0xD9, 0xDA, 0xDB, 0xDC, 0xDD,
+    0xE,
+  };
+
+  /// Gateway code lines accepted by Azahar (`azahar_lines` of the builder), or
+  /// null when any line is invalid or an E-patch is truncated.
+  static List<String>? azaharLines(Iterable<String> body) {
+    final out = <String>[];
+    for (final raw in body) {
+      final line = raw.trim();
+      if (line.isEmpty || line.startsWith('*')) continue;
+      if (!_azaharLine.hasMatch(line)) return null;
+      out.add(line.toUpperCase());
+    }
+    var index = 0;
+    while (index < out.length) {
+      final line = out[index];
+      final kind = line.startsWith('D')
+          ? int.parse(line.substring(0, 2), radix: 16)
+          : int.parse(line.substring(0, 1), radix: 16);
+      if (!_azaharTypes.contains(kind)) return null;
+      if (kind == 0xE) {
+        final byteCount = int.parse(line.substring(9), radix: 16);
+        final count = (byteCount + 7) ~/ 8;
+        if (index + count >= out.length) return null;
+        index += count;
+      }
+      index++;
+    }
+    return out.isEmpty ? null : out;
+  }
+
+  /// Gecko, Action Replay, or OnFrame code lines accepted by Dolphin, or null.
+  static List<String>? dolphinLines(String kind, Iterable<String> body) {
+    final pattern = _dolphinBody[kind];
+    if (pattern == null) return null;
+    final out = <String>[];
+    for (final raw in body) {
+      final line = raw.trim();
+      if (line.isEmpty || line.startsWith('*') || line.startsWith('#')) continue;
+      if (!pattern.hasMatch(line)) return null;
+      out.add(kind == 'onframe' ? line : line.toUpperCase());
+    }
+    return out.isEmpty || out.length > 512 ? null : out;
+  }
 
   /// The origin files a record needs, or empty for a hosted record.
   static List<Map<String, dynamic>> files(Map<String, dynamic> record) => [
@@ -72,6 +125,10 @@ abstract final class EnhancementOrigin {
         return _resolveSwitch(record, contents);
       case EnhancementEngine.armsx2:
         return _resolvePs2(record, contents);
+      case EnhancementEngine.azahar:
+        return _resolveAzahar(record, contents);
+      case EnhancementEngine.dolphin:
+        return _resolveDolphin(record, contents);
       default:
         throw EnhancementException('origin_kind', engine.name);
     }
@@ -86,6 +143,30 @@ abstract final class EnhancementOrigin {
   /// serves the pinned bytes: the cheat files built from pointers are left
   /// out, with the entries that need them.
   static Map<String, dynamic>? withoutOrigin(EnhancementEngine engine, Map<String, dynamic> record) {
+    if (engine == EnhancementEngine.azahar) {
+      return {
+        for (final field in record.entries)
+          if (field.key != 'origin') field.key: field.value,
+        'entries': [
+          for (final entry in (record['entries'] as List? ?? const []))
+            if (entry is Map && entry['lines'] is List && (entry['lines'] as List).every((line) => line is String))
+              entry,
+        ],
+      };
+    }
+    if (engine == EnhancementEngine.dolphin) {
+      return {
+        for (final field in record.entries)
+          if (field.key != 'origin') field.key: field.value,
+        'entries': [
+          for (final entry in (record['entries'] as List? ?? const []))
+            if (entry is Map &&
+                (!entry.containsKey('body') ||
+                    (entry['body'] is List && (entry['body'] as List).every((line) => line is String))))
+              entry,
+        ],
+      };
+    }
     if (engine != EnhancementEngine.armsx2) return null;
     final files = <String, dynamic>{
       for (final item in (record['files'] as Map? ?? const {}).entries)
@@ -104,9 +185,13 @@ abstract final class EnhancementOrigin {
   }
 
   /// Origin files a record can lose without losing the rest: the Switch patch
-  /// files only exefs mods point to. A mod whose file is missing is left out;
-  /// the title's cheats, read from other files, stay.
+  /// files only exefs mods, ZIP members, or secondary `.txt` sources point to,
+  /// and any third-party origin file of Azahar/Dolphin.
   static Set<int> expendable(EnhancementEngine engine, Map<String, dynamic> record) {
+    if (engine == EnhancementEngine.azahar || engine == EnhancementEngine.dolphin) {
+      final count = (record['origin'] as List? ?? const []).length;
+      return {for (var i = 0; i < count; i++) i};
+    }
     if (engine != EnhancementEngine.melonx) return const {};
     final needed = <int>{};
     final optional = <int>{};
@@ -120,7 +205,8 @@ abstract final class EnhancementOrigin {
     for (final raw in (record['entries'] as List? ?? const [])) {
       if (raw is! Map) continue;
       for (final value in (raw['builds'] as Map? ?? const {}).values) {
-        note(value, value is Map && value.containsKey('member') ? optional : needed);
+        final isOptional = value is Map && (value.containsKey('member') || value['txt'] == true);
+        note(value, isOptional ? optional : needed);
       }
       for (final patch in (raw['exefs'] as List? ?? const [])) {
         note(patch, optional);
@@ -212,6 +298,19 @@ abstract final class EnhancementOrigin {
       final index = pointer['o'];
       final key = pointer['k'];
       if (index is! int || index < 0 || index >= contents.length || key is! String) return null;
+      if (pointer['txt'] == true) {
+        if (contents[index].isEmpty) return null;
+        final String text;
+        try {
+          text = utf8.decode(contents[index]);
+        } on FormatException {
+          return null;
+        }
+        final lines = text.replaceAll('\r', '').split('\n').map((line) => line.trim()).toList();
+        final start = lines.indexOf(key);
+        if (start < 0) return null;
+        return switchLines(lines.skip(start + 1).takeWhile((line) => !line.startsWith('[') && !line.startsWith('{')));
+      }
       if (pointer.containsKey('member')) {
         final bytes = member(index, pointer);
         if (bytes == null) return null;
@@ -255,6 +354,72 @@ abstract final class EnhancementOrigin {
       'entries': entries,
       if (unavailable.isNotEmpty) 'unavailable': unavailable,
     };
+  }
+
+  static String? _decodeSlice(List<Uint8List> contents, List<dynamic> pointer) {
+    if (pointer.length != 3) return null;
+    final index = pointer[0];
+    final start = pointer[1];
+    final end = pointer[2];
+    if (index is! int ||
+        start is! int ||
+        end is! int ||
+        index < 0 ||
+        index >= contents.length ||
+        start < 0 ||
+        end <= start ||
+        end > contents[index].length) {
+      return null;
+    }
+    try {
+      return utf8.decode(Uint8List.sublistView(contents[index], start, end)).replaceAll('\r', '');
+    } on FormatException {
+      return null;
+    }
+  }
+
+  static Map<String, dynamic> _resolveAzahar(Map<String, dynamic> record, List<Uint8List> contents) {
+    final entries = <Map<String, dynamic>>[];
+    for (final raw in (record['entries'] as List? ?? const [])) {
+      if (raw is! Map) continue;
+      final rawLines = raw['lines'];
+      if (rawLines is List && rawLines.every((line) => line is String)) {
+        entries.add(Map<String, dynamic>.from(raw));
+        continue;
+      }
+      if (rawLines is List && rawLines.length == 3 && rawLines.every((part) => part is int)) {
+        final slice = _decodeSlice(contents, rawLines);
+        final lines = slice == null ? null : azaharLines(slice.split('\n'));
+        if (lines != null) {
+          entries.add({...Map<String, dynamic>.from(raw), 'lines': lines});
+        }
+      }
+    }
+    return {...record, 'entries': entries};
+  }
+
+  static Map<String, dynamic> _resolveDolphin(Map<String, dynamic> record, List<Uint8List> contents) {
+    final entries = <Map<String, dynamic>>[];
+    for (final raw in (record['entries'] as List? ?? const [])) {
+      if (raw is! Map) continue;
+      if (!raw.containsKey('body')) {
+        entries.add(Map<String, dynamic>.from(raw));
+        continue;
+      }
+      final rawBody = raw['body'];
+      if (rawBody is List && rawBody.every((line) => line is String)) {
+        entries.add(Map<String, dynamic>.from(raw));
+        continue;
+      }
+      if (rawBody is List && rawBody.length == 3 && rawBody.every((part) => part is int)) {
+        final slice = _decodeSlice(contents, rawBody);
+        final lines = slice == null ? null : dolphinLines(raw['kind']?.toString() ?? '', slice.split('\n'));
+        if (lines != null) {
+          entries.add({...Map<String, dynamic>.from(raw), 'body': lines});
+        }
+      }
+    }
+    return {...record, 'entries': entries};
   }
 
   static void _resolveSwitchEntry(

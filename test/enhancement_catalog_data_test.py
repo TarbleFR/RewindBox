@@ -30,6 +30,10 @@ def load(path):
 
 EXEFS_SOURCES = ('fl4sh-zip', 'keatonthebot-pchtxt', 'stevensnd-port-mods', 'stevensnd-ue4-mods')
 SWITCH_JSON_SOURCES = ('switch-cheats-db', 'sthetix-nx-cheats-db')
+SWITCH_TXT_SOURCES = ('chansey-nx-60fps', 'ibnux-switch-cheat', 'bad1dea-nxcheats',
+                      'arch9sk7-mynxcheats', 'werwolv-edizon-cheats')
+AZAHAR_HOSTED_SOURCES = ('sharkive-3ds', 'simplysanatori-3ds-fixes', 'foxyxtn-oot-3ds')
+AZAHAR_ORIGIN_SOURCES = ('reshiban-3ds-60fps', 'stonedmodder-megantr', 'isharingan-ctrpf-3ds', 'carlosjc03-3ds-rare')
 ENGINES = ('melonx', 'rpcs3', 'armsx2', 'dolphin', 'azahar')
 ALT_GROUP = re.compile(r'^alt/(0100[0-9A-F]{12})/[0-9a-f]{10}$')
 
@@ -117,6 +121,9 @@ class CatalogueData(unittest.TestCase):
                 self.assertRegex(base, r'^https://raw\.githubusercontent\.com/[^/]+/[^/]+/[0-9a-f]{40}/$', 'pinned revision')
                 if origin['source'] in SWITCH_JSON_SOURCES:
                     self.assertRegex(origin['path'], r'^cheats(_gfx)?/(%s|%s)\.json$' % (title, update_of(title)))
+                elif origin['source'] in SWITCH_TXT_SOURCES:
+                    self.assertTrue(origin['path'].lower().endswith('.txt'), origin['path'])
+                    self.assertNotIn('..', origin['path'].split('/'))
                 elif origin['source'] == 'fl4sh-zip':
                     self.assertTrue({'[' + title + ']', '[' + update_of(title) + ']'} & {
                         part for part in re.findall(r'\[[0-9A-F]{16}\]', origin['path'].upper())}, origin['path'])
@@ -135,11 +142,19 @@ class CatalogueData(unittest.TestCase):
                 self.assertLessEqual(origin['size'], 16 << 20)
 
             def pointer(value):
-                extra = {'member', 'rawSize'} if files[value['o']]['source'] == 'fl4sh-zip' else set()
+                src = files[value['o']]['source']
+                if src == 'fl4sh-zip':
+                    extra = {'member', 'rawSize'}
+                elif src in SWITCH_TXT_SOURCES:
+                    extra = {'txt'}
+                else:
+                    extra = set()
                 self.assertEqual(set(value), {'o', 'k'} | extra)
-                if extra:
+                if src == 'fl4sh-zip':
                     self.assertLessEqual(value['rawSize'], 65536)
                     self.assertTrue(value['member'].lower().endswith('.txt'))
+                elif src in SWITCH_TXT_SOURCES:
+                    self.assertIs(value['txt'], True)
                 self.assertIn(value['o'], range(len(files)))
                 self.assertIsInstance(value['k'], str)
             for build, value in record['master'].items():
@@ -171,7 +186,7 @@ class CatalogueData(unittest.TestCase):
                         self.assertRegex(patch['sha256'], r'^[0-9a-f]{64}$')
                         self.assertLessEqual(patch['size'], 64 * 1024)
                     continue
-                self.assertIn(entry['source'], (*SWITCH_JSON_SOURCES, 'fl4sh-zip'))
+                self.assertIn(entry['source'], (*SWITCH_JSON_SOURCES, 'fl4sh-zip', *SWITCH_TXT_SOURCES))
                 self.assertFalse(UNSAFE_SWITCH_NAME.search(entry['name']), entry['name'])
                 self.assertNotIn(entry['name'].casefold(), names, 'one program per name')
                 names.add(entry['name'].casefold())
@@ -205,6 +220,7 @@ class CatalogueData(unittest.TestCase):
             'pcsx2-patches', 'peterdelta-pcsx2', 'gabominated-pcsx2', 'nethersx2-cheats',
             'xs1l3n7x-pcsx2', 'shadowninja826-pcsx2', 'complicatiion-pcsx2',
             'yukixxl-ps2', 'theadmiester-pcsx2', 'e75-pcsx2', 'scottadkin-gt3',
+            'ike9000e-ps2-patches',
         }
         for serial, record in self.records('armsx2'):
             self.assertRegex(serial, r'^[A-Z]{4}-[0-9]{5}$')
@@ -245,7 +261,10 @@ class CatalogueData(unittest.TestCase):
                     encoded = hosted.encode('utf-8')
                     self.assertEqual(hashlib.sha256(encoded).hexdigest(), payload['sha256'])
                     self.assertEqual(len(encoded), payload['size'])
-                    self.assertIn('// Permission is hereby granted, free of charge', hosted)
+                    self.assertTrue(
+                        '// Permission is hereby granted, free of charge' in hosted or '// CC0 1.0' in hosted,
+                        'licensed payload carries its notice',
+                    )
                 head = hosted.split('\n[', 1)[0]
                 self.assertTrue(all(not l.strip() or l.startswith(('//', 'gametitle=')) for l in head.split('\n')),
                                 'no unlabelled patch: PCSX2 would apply it unconditionally')
@@ -262,7 +281,7 @@ class CatalogueData(unittest.TestCase):
                     self.assertEqual(entry['description'], '', 'names and credits only for an unhosted source')
                     self.assertTrue(any(isinstance(p, str) and p.endswith('\n' + header + '\n') for p in payload['parts']))
                 else:
-                    self.assertIn(entry['source'], ('cookieplmonster-ccc', 'aerowidescreen-pcsx2'))
+                    self.assertIn(entry['source'], ('cookieplmonster-ccc', 'aerowidescreen-pcsx2', 'irishdev-pcsx2-cheats'))
                     self.assertIn(header, payload.get('text') or payload['parts'][0])
         self.assertGreater(count, 6000)
 
@@ -497,8 +516,8 @@ class CatalogueData(unittest.TestCase):
         self.assertGreaterEqual(balanced, 22)
 
     def test_azahar_records_hold_codes_azahar_runs(self):
-        # Sharkive (GPL-3.0) is hosted: each code line is checked here against Azahar's Gateway interpreter,
-        # exactly as the adapter writes it to cheats/<Title ID>.txt.
+        # Sharkive (GPL-3.0), simplysanatori (MIT) and foxyxtn (Apache-2.0) are hosted; Format 5
+        # origin sources hold byte-range pointers [o_idx, start, end] into pinned origin files.
         sources = {s['id']: s for s in self.index['sources']}
         self.assertIn('GPL-3.0', sources['sharkive-3ds']['license'])
         titles = entries = 0
@@ -506,17 +525,33 @@ class CatalogueData(unittest.TestCase):
             titles += 1
             self.assertRegex(title, r'^0004000[02][0-9A-F]{8}$')
             self.assertTrue(record['credits'])
+            origins = record.get('origin', [])
+            for origin in origins:
+                self.assertIn(origin['source'], AZAHAR_ORIGIN_SOURCES)
+                self.assertRegex(sources[origin['source']]['origin'],
+                                 r'^https://raw\.githubusercontent\.com/[^/]+/[^/]+/[0-9a-f]{40}/$', 'pinned revision')
+                self.assertNotIn('..', origin['path'].split('/'))
+                self.assertRegex(origin['sha256'], r'^[0-9a-f]{64}$')
+                self.assertLessEqual(origin['size'], 16 << 20)
             ids, names = set(), set()
             for entry in record['entries']:
                 entries += 1
-                self.assertEqual(entry['source'], 'sharkive-3ds')
+                self.assertIn(entry['source'], AZAHAR_HOSTED_SOURCES + AZAHAR_ORIGIN_SOURCES)
                 self.assertNotIn(entry['id'], ids)
                 ids.add(entry['id'])
                 self.assertNotIn(entry['name'].casefold(), names, 'one name per code of a title')
                 names.add(entry['name'].casefold())
                 self.assertTrue(entry['name'] and '\n' not in entry['name'] and entry['name'] == entry['name'].strip())
                 self.assertIn(entry['cat'], ('cheat', 'fps', 'ultrawide', 'graphics', 'performance'))
-                self.assertEqual(azahar_lines(entry['lines']), entry['lines'], entry['name'])
+                if entry['source'] in AZAHAR_ORIGIN_SOURCES:
+                    self.assertEqual(len(entry['lines']), 3, entry['name'])
+                    o_idx, start, end = entry['lines']
+                    self.assertIsInstance(o_idx, int)
+                    self.assertIn(o_idx, range(len(origins)))
+                    self.assertEqual(origins[o_idx]['source'], entry['source'])
+                    self.assertTrue(0 <= start < end <= origins[o_idx]['size'], entry['name'])
+                else:
+                    self.assertEqual(azahar_lines(entry['lines']), entry['lines'], entry['name'])
                 for version in entry.get('versions', []):
                     self.assertRegex(version, r'^\d+\.\d+(\.\d+)?$')
                 for combo in entry.get('combo', []):
@@ -532,14 +567,18 @@ class CatalogueData(unittest.TestCase):
         sources = {s['id']: s for s in self.index['sources']}
         self.assertEqual(set(sources), {
             'switch-cheats-db', 'sthetix-nx-cheats-db', 'fl4sh-zip', 'keatonthebot-pchtxt',
-            'stevensnd-port-mods', 'stevensnd-ue4-mods', 'rpcs3-patches',
-            'artemis-rpcs3', 'artemis-rpcs3-pkg',
-            'armsx2-patches-zip', 'cookieplmonster-ccc', 'aerowidescreen-pcsx2',
+            'stevensnd-port-mods', 'stevensnd-ue4-mods',
+            'chansey-nx-60fps', 'ibnux-switch-cheat', 'bad1dea-nxcheats',
+            'arch9sk7-mynxcheats', 'werwolv-edizon-cheats',
+            'rpcs3-patches', 'artemis-rpcs3', 'artemis-rpcs3-pkg', 'luckisugar-gow3',
+            'armsx2-patches-zip', 'cookieplmonster-ccc', 'aerowidescreen-pcsx2', 'irishdev-pcsx2-cheats',
             'pcsx2-patches', 'peterdelta-pcsx2', 'gabominated-pcsx2', 'nethersx2-cheats',
             'xs1l3n7x-pcsx2', 'shadowninja826-pcsx2', 'complicatiion-pcsx2',
-            'yukixxl-ps2', 'theadmiester-pcsx2', 'e75-pcsx2', 'scottadkin-gt3',
+            'yukixxl-ps2', 'theadmiester-pcsx2', 'e75-pcsx2', 'scottadkin-gt3', 'ike9000e-ps2-patches',
             'dolphin-gamesettings', 'dolphin-upstream', 'ishiiruka-gamesettings', 'slippi-gamesettings',
-            'mpn-gamesettings', 'primehack-gamesettings', 'admentus-enhancement-codes', 'sharkive-3ds'})
+            'mpn-gamesettings', 'primehack-gamesettings', 'admentus-enhancement-codes',
+            'sharkive-3ds', 'simplysanatori-3ds-fixes', 'foxyxtn-oot-3ds',
+            'reshiban-3ds-60fps', 'stonedmodder-megantr', 'isharingan-ctrpf-3ds', 'carlosjc03-3ds-rare'})
         used = set()
         for engine in ('melonx', 'rpcs3', 'armsx2', 'dolphin', 'azahar'):
             for _, record in self.records(engine):

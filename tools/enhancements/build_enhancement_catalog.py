@@ -47,6 +47,7 @@ import datetime
 import gzip
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -71,10 +72,9 @@ SHARDS_PER_ENGINE = 32
 #   2  PS2 records may point into their sources' files (`origin`, files with `parts`)
 #   3  Switch exefs patches may point to a source's .pchtxt file (`exefs: [{bid, o, size, sha256}]`)
 #   4  Switch pointers may select a named, bounded member of a pinned ZIP.
-# Optional fields an older app ignores keep the format: entry `flags` (every engine), Switch `author`, `notes`
-# and the record's `latest` update (23 November 2026). Switch `alt/` groups are ordinary `group` values: every
-# format-4 app applies them as exclusive groups.
-FORMAT = 4
+#   5  Direct Switch Atmosphere .txt pointers (`txt: true`), Azahar byte-range origin `lines`,
+#      and Dolphin byte-range origin `body` (EnhancementOrigin).
+FORMAT = 5
 ENGINES = ('melonx', 'rpcs3', 'armsx2', 'dolphin', 'azahar')
 
 # Only sources whose licence allows redistribution, or content the embedded
@@ -416,6 +416,159 @@ SOURCES = {
                    'Sharkive contributors.',
         'engines': ['azahar'],
     },
+    # ------------------------------------------------------------ Format 5 expansion (Dec 2026)
+    # MeloNX: additional Switch Atmosphere .txt repositories (by reference only).
+    'chansey-nx-60fps': {
+        'name': 'ChanseyIsTheBest/NX-60FPS-RES-GFX-Cheats (60 FPS, resolution & graphics Atmosphere codes)',
+        'url': 'https://github.com/ChanseyIsTheBest/NX-60FPS-RES-GFX-Cheats',
+        'git': 'https://github.com/ChanseyIsTheBest/NX-60FPS-RES-GFX-Cheats.git',
+        'revision': 'a2755da3eea706734d459349370757fbe2375cfc',
+        'origin': 'https://raw.githubusercontent.com/ChanseyIsTheBest/NX-60FPS-RES-GFX-Cheats/'
+                  'a2755da3eea706734d459349370757fbe2375cfc/',
+        'license': 'No licence; codes belong to ChanseyIsTheBest and credited authors. Not hosted by RewindBox: '
+                   'the app downloads each file from this repository and revision.',
+        'engines': ['melonx'],
+        'txt': True,
+    },
+    'ibnux-switch-cheat': {
+        'name': 'ibnux/switch-cheat (Atmosphere Switch cheat collection)',
+        'url': 'https://github.com/ibnux/switch-cheat',
+        'git': 'https://github.com/ibnux/switch-cheat.git',
+        'revision': '14f899df1cecca3c2359125b5b4876c2deeaab20',
+        'origin': 'https://raw.githubusercontent.com/ibnux/switch-cheat/'
+                  '14f899df1cecca3c2359125b5b4876c2deeaab20/',
+        'license': 'No licence; codes belong to their original authors. Not hosted by RewindBox: '
+                   'the app downloads each file from this repository and revision.',
+        'engines': ['melonx'],
+        'txt': True,
+    },
+    'bad1dea-nxcheats': {
+        'name': 'bad1dea/NXCheats (Atmosphere Switch cheats)',
+        'url': 'https://github.com/bad1dea/NXCheats',
+        'git': 'https://github.com/bad1dea/NXCheats.git',
+        'revision': '54fc9698d30291e1a785706f6cbc121667fbd02f',
+        'origin': 'https://raw.githubusercontent.com/bad1dea/NXCheats/'
+                  '54fc9698d30291e1a785706f6cbc121667fbd02f/',
+        'license': 'MIT repository licence; individual codes retain original author attribution. '
+                   'Referenced directly from this pinned revision.',
+        'engines': ['melonx'],
+        'txt': True,
+    },
+    'arch9sk7-mynxcheats': {
+        'name': 'Arch9SK7/MyNXCheats (Atmosphere Switch cheats)',
+        'url': 'https://github.com/Arch9SK7/MyNXCheats',
+        'git': 'https://github.com/Arch9SK7/MyNXCheats.git',
+        'revision': 'dad81fa351992a1f190249b5283874475a844a22',
+        'origin': 'https://raw.githubusercontent.com/Arch9SK7/MyNXCheats/'
+                  'dad81fa351992a1f190249b5283874475a844a22/',
+        'license': 'No licence; codes belong to Arch9SK7 and credited authors. Not hosted by RewindBox: '
+                   'the app downloads each file from this repository and revision.',
+        'engines': ['melonx'],
+        'txt': True,
+    },
+    'werwolv-edizon-cheats': {
+        'name': 'WerWolv/EdiZon_CheatsConfigsAndScripts (EdiZon Switch cheats)',
+        'url': 'https://github.com/WerWolv/EdiZon_CheatsConfigsAndScripts',
+        'git': 'https://github.com/WerWolv/EdiZon_CheatsConfigsAndScripts.git',
+        'revision': 'd16d36c7509c01dca770f402babd83ff2e9ae6e7',
+        'origin': 'https://raw.githubusercontent.com/WerWolv/EdiZon_CheatsConfigsAndScripts/'
+                  'd16d36c7509c01dca770f402babd83ff2e9ae6e7/',
+        'license': 'No licence; codes belong to their original authors. Not hosted by RewindBox: '
+                   'the app downloads each file from this repository and revision.',
+        'engines': ['melonx'],
+        'txt': True,
+    },
+    # RPCS3: additional MIT-licensed Artemis/patch YAML collection.
+    'luckisugar-gow3': {
+        'name': 'Luckisugar/rpcs3-gow3-patches (God of War III RPCS3 patches)',
+        'url': 'https://github.com/Luckisugar/rpcs3-gow3-patches',
+        'git': 'https://github.com/Luckisugar/rpcs3-gow3-patches.git',
+        'revision': 'ca85a78e9f018904490b8bf8749a67345000a22f',
+        'license': 'MIT (Luckisugar). Converted to RewindBox JSON.',
+        'engines': ['rpcs3'],
+        'merge': True,
+    },
+    # ARMSX2: additional CC0-licensed and origin-referenced PS2 .pnach collections.
+    'irishdev-pcsx2-cheats': {
+        'name': 'IRISHDEVELOPERDEV/pcsx2-cheats (CC0 PS2 pnach collection)',
+        'url': 'https://github.com/IRISHDEVELOPERDEV/pcsx2-cheats',
+        'git': 'https://github.com/IRISHDEVELOPERDEV/pcsx2-cheats.git',
+        'revision': 'f722f657bbabc2dc4700f9e23226a2fe01f9760e',
+        'license': 'CC0-1.0 (IRISHDEVELOPERDEV).',
+        'engines': ['armsx2'],
+    },
+    'ike9000e-ps2-patches': {
+        'name': 'ike9000e/game-patches-or-codes (Gran Turismo 4 / PS2 pnach patches)',
+        'url': 'https://github.com/ike9000e/game-patches-or-codes',
+        'git': 'https://github.com/ike9000e/game-patches-or-codes.git',
+        'revision': '9c53fbe4f94d8a868a5fc12ad7396a7e982d33b7',
+        'origin': 'https://raw.githubusercontent.com/ike9000e/game-patches-or-codes/'
+                  '9c53fbe4f94d8a868a5fc12ad7396a7e982d33b7/',
+        'license': 'No licence; patches belong to ike9000e and credited authors. Not hosted by RewindBox: '
+                   'the app downloads each file from this repository and revision.',
+        'engines': ['armsx2'],
+    },
+    # Azahar (3DS): licensed hosted collections + Format 5 origin byte-range collections.
+    'simplysanatori-3ds-fixes': {
+        'name': 'simplysanatori/3ds-game-fixes (MIT 3DS fixes & enhancements)',
+        'url': 'https://github.com/simplysanatori/3ds-game-fixes',
+        'git': 'https://github.com/simplysanatori/3ds-game-fixes.git',
+        'revision': '69fb71215307cb8f9eafc4bff0418e0aa7b84569',
+        'license': 'MIT (simplysanatori).',
+        'engines': ['azahar'],
+    },
+    'foxyxtn-oot-3ds': {
+        'name': 'FoxyXTN/Ocarina-Of-Time-3DS-Ctrpf-Cheats (Apache-2.0 3DS CTRPF cheats)',
+        'url': 'https://github.com/FoxyXTN/The-legend-of-Zelda-Ocarina-Of-time-3DS-Ctrpf-Cheats',
+        'git': 'https://github.com/FoxyXTN/The-legend-of-Zelda-Ocarina-Of-time-3DS-Ctrpf-Cheats.git',
+        'revision': 'f583c14451d96c990c6cde8dd3145b757c5a66e7',
+        'license': 'Apache-2.0 (FoxyXTN).',
+        'engines': ['azahar'],
+    },
+    'reshiban-3ds-60fps': {
+        'name': 'Reshiban/60FPS-AR-CHEATS-3DS (60 FPS & AR 3DS codes)',
+        'url': 'https://github.com/Reshiban/60FPS-AR-CHEATS-3DS',
+        'git': 'https://github.com/Reshiban/60FPS-AR-CHEATS-3DS.git',
+        'revision': '041cfa08a864565e3026896a2f3287579e6b9195',
+        'origin': 'https://raw.githubusercontent.com/Reshiban/60FPS-AR-CHEATS-3DS/'
+                  '041cfa08a864565e3026896a2f3287579e6b9195/',
+        'license': 'No licence; codes belong to Reshiban and credited authors. Not hosted by RewindBox: '
+                   'the app downloads each file from this repository and revision.',
+        'engines': ['azahar'],
+    },
+    'stonedmodder-megantr': {
+        'name': 'StonedModder/MegaNTR (3DS Gateway/NTR code collection)',
+        'url': 'https://github.com/StonedModder/MegaNTR',
+        'git': 'https://github.com/StonedModder/MegaNTR.git',
+        'revision': 'be49505fef58ed9e65ca9ad1b2a02e7bc6e91a2f',
+        'origin': 'https://raw.githubusercontent.com/StonedModder/MegaNTR/'
+                  'be49505fef58ed9e65ca9ad1b2a02e7bc6e91a2f/',
+        'license': 'No licence; codes belong to their original authors. Not hosted by RewindBox: '
+                   'the app downloads each file from this repository and revision.',
+        'engines': ['azahar'],
+    },
+    'isharingan-ctrpf-3ds': {
+        'name': 'iSharingan/CTRPF-AR-CHEAT-CODES (3DS CTRPF Action Replay collection)',
+        'url': 'https://github.com/iSharingan/CTRPF-AR-CHEAT-CODES',
+        'git': 'https://github.com/iSharingan/CTRPF-AR-CHEAT-CODES.git',
+        'revision': 'a931ae0f4e9f0165d15b1b652e5d1511430d8196',
+        'origin': 'https://raw.githubusercontent.com/iSharingan/CTRPF-AR-CHEAT-CODES/'
+                  'a931ae0f4e9f0165d15b1b652e5d1511430d8196/',
+        'license': 'No licence; codes belong to their original authors. Not hosted by RewindBox: '
+                   'the app downloads each file from this repository and revision.',
+        'engines': ['azahar'],
+    },
+    'carlosjc03-3ds-rare': {
+        'name': 'carlosjc03/3DS-Rare-Cheats (3DS Gateway codes)',
+        'url': 'https://github.com/carlosjc03/3DS-Rare-Cheats',
+        'git': 'https://github.com/carlosjc03/3DS-Rare-Cheats.git',
+        'revision': 'd4027ba9cd1acd1a1653fb411ae8d6ea869c5e3e',
+        'origin': 'https://raw.githubusercontent.com/carlosjc03/3DS-Rare-Cheats/'
+                  'd4027ba9cd1acd1a1653fb411ae8d6ea869c5e3e/',
+        'license': 'No licence; codes belong to their original authors. Not hosted by RewindBox: '
+                   'the app downloads each file from this repository and revision.',
+        'engines': ['azahar'],
+    },
 }
 
 SWITCH_BUILD = re.compile(r'^[0-9A-F]{16}$')
@@ -615,7 +768,13 @@ def fetch_git(cache, source_id, offline):
         (target / '.git/info/sparse-checkout').write_text(source['sparse'] + '\n')
         fetch.append('--filter=blob:none')
     subprocess.run(fetch + ['origin', source['revision']], check=True)
-    subprocess.run(['git', '-C', str(target), 'checkout', '-q', 'FETCH_HEAD'], check=True)
+    res = subprocess.run(['git', '-C', str(target), 'checkout', '-q', 'FETCH_HEAD'])
+    if res.returncode != 0:
+        if os.name == 'nt':
+            print(f'{source_id}: partial/NTFS checkout fallback (some paths contain Windows-reserved chars)', flush=True)
+            subprocess.run(['git', '-C', str(target), 'update-ref', 'HEAD', 'FETCH_HEAD'], check=False)
+        else:
+            raise subprocess.CalledProcessError(res.returncode, res.args)
     return target
 
 
@@ -1186,7 +1345,130 @@ def build_melonx_zip(root, titles, restricted, stats):
                 stats['fl4sh_' + key[0] + '_entries'] += 1
 
 
-def build_melonx(scdb, matias, stats, exefs=(), archives=None, extra_scdbs=()):
+def _iter_repo_txt(root):
+    """Yield (rel_posix_path, raw_bytes) for .txt files on disk, or directly from git FETCH_HEAD via cat-file --batch."""
+    disk_files = sorted(root.rglob('*.txt'))
+    if disk_files:
+        for path in disk_files:
+            yield path.relative_to(root).as_posix(), path.read_bytes()
+        return
+    if not (root / '.git').exists():
+        return
+    names = subprocess.check_output(
+        ['git', '-C', str(root), 'ls-tree', '-r', '--name-only', 'HEAD'],
+        text=True, encoding='utf-8', errors='replace',
+    ).splitlines()
+    txt_names = [rel for rel in sorted(names) if rel.lower().endswith('.txt')]
+    if not txt_names:
+        return
+    proc = subprocess.Popen(
+        ['git', '-C', str(root), 'cat-file', '--batch'],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    )
+    assert proc.stdin is not None and proc.stdout is not None
+    query = ''.join(f'HEAD:{rel}\n' for rel in txt_names).encode('utf-8')
+    out_bytes, _ = proc.communicate(query)
+    pos = 0
+    for rel in txt_names:
+        nl = out_bytes.find(b'\n', pos)
+        if nl < 0:
+            break
+        header = out_bytes[pos:nl].decode('ascii', errors='replace').split()
+        pos = nl + 1
+        if len(header) >= 3 and header[1] == 'blob':
+            size = int(header[2])
+            raw = out_bytes[pos:pos + size]
+            pos += size + 1  # trailing newline
+            yield rel, raw
+
+
+def build_melonx_txt(root, source_id, titles, restricted, stats):
+    """Atmosphere raw .txt cheat repositories (Format 5 origin pointers `{o, k, txt: true}`)."""
+    tid_re = re.compile(r'(?:^|[/\[\s_-])(0100[0-9A-Fa-f]{12})(?:$|[/\]\s_-])')
+    bid_re = re.compile(r'^([0-9A-Fa-f]{16})\.txt$')
+    for rel, raw in _iter_repo_txt(root):
+        fname = rel.rsplit('/', 1)[-1]
+        m_bid = bid_re.match(fname)
+        if not m_bid:
+            continue
+        m_tid = tid_re.search(rel)
+        if not m_tid:
+            continue
+        tid = m_tid.group(1).upper()
+        if not SWITCH_TITLE.match(tid) or tid in restricted:
+            if tid in restricted:
+                stats['melonx_restricted_skipped'] += 1
+            continue
+        build = m_bid.group(1).upper()
+        try:
+            if len(raw) > 256 * 1024 or not raw:
+                continue
+            text = raw.decode('utf-8')
+        except Exception:
+            continue
+        if text.startswith('\ufeff') or RESTRICTED.search(text):
+            continue
+        lines_all = [line.strip() for line in text.replace('\r', '').split('\n')]
+        sections = []
+        current_key = None
+        current_body = []
+        for line in lines_all:
+            if line.startswith('[') and line.endswith(']') and len(line) > 2:
+                if current_key is not None:
+                    sections.append((current_key, current_body))
+                current_key = line
+                current_body = []
+            elif line.startswith('{') and line.endswith('}'):
+                if current_key is not None:
+                    sections.append((current_key, current_body))
+                current_key = None
+                current_body = []
+            elif current_key is not None and line:
+                current_body.append(line)
+        if current_key is not None:
+            sections.append((current_key, current_body))
+        if not sections:
+            continue
+        record = titles.setdefault(tid, {'title': '', 'credits': [], 'origin': [], 'master': {},
+                                         'entries': {}, 'seen': {}})
+        origin = len(record['origin'])
+        used = False
+        seen = record['seen'].setdefault(build, set())
+        for raw_key, raw_body in sections:
+            code_lines = switch_lines(raw_body)
+            if code_lines is None:
+                continue
+            name = repair_mojibake(switch_name(raw_key))
+            if not name:
+                continue
+            body_tup = tuple(code_lines)
+            if body_tup in seen:
+                stats['melonx_duplicate_cheats'] += 1
+                continue
+            entry = record['entries'].get(name.casefold())
+            category = classify(name, 'cheat')
+            pointer = {'o': origin, 'k': raw_key, 'txt': True}
+            if entry is None:
+                entry = record['entries'][name.casefold()] = {
+                    'id': stable_id('melonx', tid, name.casefold()), 'cat': category, 'name': name,
+                    'source': source_id, 'builds': {}}
+            if category != 'cheat' and entry['cat'] == 'cheat':
+                entry['cat'] = category
+            if build in entry['builds']:
+                stats['melonx_duplicate_cheats'] += 1
+                continue
+            entry['builds'][build] = pointer
+            writes = atmosphere_writes(code_lines)
+            if writes is not None:
+                entry.setdefault('_writes', {})[build] = writes
+            seen.add(body_tup)
+            used = True
+        if used:
+            record['origin'].append({'source': source_id, 'path': rel,
+                                     'size': len(raw), 'sha256': hashlib.sha256(raw).hexdigest()})
+
+
+def build_melonx(scdb, matias, stats, exefs=(), archives=None, extra_scdbs=(), txt_sources=()):
     """switch-cheats-db (and compatible JSON cheat repositories) by reference: per title, the origin files
     (path, size, SHA-256 at the pinned revision) and, per program and Build ID, the key of the code in that
     file. The app downloads the file and reads the lines. `exefs` adds the patch files of (checkout, source id)
@@ -1282,6 +1564,8 @@ def build_melonx(scdb, matias, stats, exefs=(), archives=None, extra_scdbs=()):
         build_melonx_exefs(root, source_id, titles, restricted, stats)
     if archives is not None:
         build_melonx_zip(archives, titles, restricted, stats)
+    for root, source_id in txt_sources:
+        build_melonx_txt(root, source_id, titles, restricted, stats)
     versions = switch_versions_merged([root for root, _ in json_sources])
     out = {}
     for tid, record in sorted(titles.items()):
@@ -1749,15 +2033,15 @@ def build_rpcs3(text, stats):
     return out
 
 
-ARTEMIS_SOURCES = ('artemis-rpcs3', 'artemis-rpcs3-pkg')
+ARTEMIS_SOURCES = ('artemis-rpcs3', 'artemis-rpcs3-pkg', 'luckisugar-gow3')
 
 
-def merge_rpcs3_artemis(records, roots, stats):
+def merge_rpcs3_artemis(records, roots, stats, *, drop_sources=ARTEMIS_SOURCES):
     """Adds the Artemis collections to the RPCS3 records (built or reused). Idempotent: earlier
-    Artemis entries are dropped first. A patch the official database already has for the same
+    entries of `drop_sources` are dropped first. A patch the official database already has for the same
     executable (same lines) is not listed twice; a name already taken gets the suffix "(Artemis)"."""
     for record in records.values():
-        record['entries'] = [e for e in record['entries'] if e.get('source') not in ARTEMIS_SOURCES]
+        record['entries'] = [e for e in record['entries'] if e.get('source') not in drop_sources]
     for root, source_id in roots:
         for path in sorted(p for p in root.iterdir() if p.is_file() and not p.name.startswith('.')
                            and p.name not in ('LICENSE', 'README.md')):
@@ -1826,6 +2110,10 @@ PS2_EXTRA = (
     ('cookieplmonster-ccc', 'PS2/**/*.pnach', 'Silent'),
     ('aerowidescreen-pcsx2', '**/*.pnach', 'Aero'),
 )
+# Licensed sources added after PS2_ORIGIN so zero existing entry IDs ever shift or collide.
+PS2_EXTRA_AFTER = (
+    ('irishdev-pcsx2-cheats', '**/*.pnach', 'IRISHDEV'),
+)
 # Sources without a licence, read by reference (origin), in order of precedence.
 PS2_ORIGIN = (
     ('pcsx2-patches', 'patches/*.pnach', 'PCSX2'),
@@ -1839,6 +2127,7 @@ PS2_ORIGIN = (
     ('theadmiester-pcsx2', '**/*.pnach', 'TheAdmiester'),
     ('e75-pcsx2', '**/*.pnach', 'E75'),
     ('scottadkin-gt3', '**/*.pnach', 'scottadkin'),
+    ('ike9000e-ps2-patches', '**/*.pnach', 'ike9000e'),
 )
 PS2_CRC_FILE = re.compile(r'^([0-9A-Fa-f]{8})\.pnach$')
 ORIGIN_NOTICE = ('// No licence is stated by this source. RewindBox does not host these lines: the app read them '
@@ -2045,6 +2334,43 @@ def build_armsx2(roots, stats):
                 game.setdefault('origin', []).append(
                     (source_id, path.relative_to(root).as_posix(), len(raw), hashlib.sha256(raw).hexdigest(), added))
 
+    # Additional licensed PS2 sources processed after PS2_ORIGIN to keep 100% of existing IDs unchanged.
+    for source_id, pattern, label in PS2_EXTRA_AFTER:
+        root = roots[source_id]
+        for path in sorted(root.glob(pattern)):
+            match = PS2_ANY_FILE.match(path.name)
+            if match is None or path.stat().st_size > 512 * 1024:
+                stats['armsx2_skipped_files'] += 1
+                continue
+            key = (match.group(1), match.group(2).upper())
+            title, _, groups = parse_pnach(path.read_bytes().decode('utf-8', errors='replace'))
+            game = games.setdefault(key, {'title': title, 'groups': [], 'extra': []})
+            game['title'] = game['title'] or title
+            taken = {g['name'].casefold() for g, _ in game['groups']}
+            codes = {tuple(g['code']) for g, _ in game['groups']}
+            added = []
+            for group in groups:
+                if not group['name'] or not group['patches']:
+                    continue
+                if tuple(group['code']) in codes:
+                    stats['armsx2_duplicate_groups'] += 1
+                    continue
+                name = group['name']
+                if name.casefold() in taken:
+                    name = f'{name} ({label})'
+                    if name.casefold() in taken:
+                        stats['armsx2_duplicate_groups'] += 1
+                        continue
+                renamed = dict(group, name=name, kind='cheat')
+                if name != group['name']:
+                    renamed['variant_of'] = group['name']
+                taken.add(name.casefold())
+                codes.add(tuple(group['code']))
+                game['groups'].append((renamed, source_id))
+                added.append(renamed)
+            if added:
+                game['extra'].append((source_id, path.relative_to(root).as_posix(), added))
+
     serials = {}
     for (serial, crc), game in sorted(games.items()):
         if not game['groups']:
@@ -2152,6 +2478,7 @@ DOLPHIN_EXTRA = (
     ('admentus-enhancement-codes', 'Zelda, Master Quest (GC)/D43E01.ini'),
     ('admentus-enhancement-codes', 'Zelda, Master Quest (GC)/D43P01.ini'),
 )
+DOLPHIN_ORIGIN = ()
 DOLPHIN_BODY = {
     'gecko': re.compile(r'^[0-9A-Fa-f]{8} [0-9A-Fa-f]{8}$'),
     'ar': re.compile(r'^[0-9A-Fa-f]{8} [0-9A-Fa-f]{8}$'),
@@ -2272,6 +2599,83 @@ def build_dolphin(roots, stats):
                         'group': display_group(stem[:6], name, category),
                         'revision': int(match.group(2)[1:]) if match.group(2) else None,
                         'source': source_id})
+
+    # 3. Format 5 origin-referenced Dolphin enhancement sources (byte-range pointers, zero hosted code).
+    def block_ranges(raw_bytes, pattern):
+        blocks = []
+        offset = 0
+        current = None
+        for raw_line in raw_bytes.split(b'\n'):
+            end = offset + len(raw_line)
+            s = raw_line.strip()
+            if s.startswith(b'$') and len(s) > 1:
+                current = [s[1:].decode('utf-8', errors='replace').strip(), min(end + 1, len(raw_bytes)), min(end + 1, len(raw_bytes)), []]
+                blocks.append(current)
+            elif current is not None and s and not s.startswith((b'*', b'#')):
+                if current[3] is None:
+                    offset = end + 1
+                    continue
+                txt = s.decode('utf-8', errors='replace').strip()
+                if pattern.match(txt):
+                    current[2] = end
+                    current[3].append(txt.upper())
+                else:
+                    current[3] = None
+            offset = end + 1
+        return blocks
+
+    for source_id, pattern in DOLPHIN_ORIGIN:
+        root = roots.get(source_id)
+        if not root:
+            continue
+        for path in sorted(root.glob(pattern)):
+            stem = path.stem.upper()
+            match = DOLPHIN_STEM.match(stem)
+            if not match or stem.endswith('XX'):
+                continue
+            raw_bytes = path.read_bytes()
+            if len(raw_bytes) > 512 * 1024 or not raw_bytes:
+                continue
+            rel = path.relative_to(root).as_posix()
+            added_for_file = []
+            for label, start, end, body_lines in block_ranges(raw_bytes, DOLPHIN_BODY['gecko']):
+                if not body_lines or end <= start or len(body_lines) > 512:
+                    continue
+                name = dolphin_code_name('gecko', label)
+                if not name or name.startswith('=') or re.search(r'\btest\b|\bpart ?\d', name, re.I):
+                    continue
+                known = engine_names.get(stem, {}).get('gecko', set())
+                if name in known:
+                    continue
+                category = dolphin_category(label, stats)
+                if category is None:
+                    continue
+                seen = bodies.setdefault(stem, set())
+                if tuple(body_lines) in seen:
+                    stats['dolphin_duplicate_codes'] += 1
+                    continue
+                record = stem_record(stem, '')
+                if any(e['kind'] == 'gecko' and e['name'] == name for e in record['entries']):
+                    stats['dolphin_duplicate_codes'] += 1
+                    continue
+                seen.add(tuple(body_lines))
+                added_for_file.append((name, label, category, start, end, len(body_lines)))
+            if added_for_file:
+                record = stem_record(stem, '')
+                origins = record.setdefault('origin', [])
+                o_idx = len(origins)
+                origins.append({'source': source_id, 'path': rel, 'size': len(raw_bytes),
+                                'sha256': hashlib.sha256(raw_bytes).hexdigest()})
+                for name, label, category, start, end, nlines in added_for_file:
+                    record['entries'].append({
+                        'id': stable_id('dolphin', stem, 'gecko', name), 'cat': category, 'kind': 'gecko',
+                        'name': name, 'label': clean_label(label, 200), 'lines': nlines,
+                        'body': [o_idx, start, end],
+                        'notes': '',
+                        'group': display_group(stem[:6], name, category),
+                        'revision': int(match.group(2)[1:]) if match.group(2) else None,
+                        'source': source_id})
+
     for record in stems.values():
         record['entries'].sort(key=lambda e: (e['cat'], e['name'].casefold(), e['kind']))
     return stems
@@ -2366,11 +2770,44 @@ def azahar_label(name, suffix, labels):
     return label
 
 
-def build_azahar(root, stats):
-    """Sharkive's 3DS files (3ds/<Title ID>.txt), hosted: per title, each cheat's name, category, the game
-    versions its name states, the button combo it waits for, and its code lines checked against Azahar's
-    interpreter. The adapter writes the chosen ones, each marked `*citra_enabled`, to cheats/<Title ID>.txt."""
+AZAHAR_HOSTED_EXTRA = (
+    ('simplysanatori-3ds-fixes', 'simplysanatori/3ds-game-fixes (MIT)'),
+    ('foxyxtn-oot-3ds', 'FoxyXTN (Apache-2.0)'),
+)
+AZAHAR_ORIGIN = (
+    ('reshiban-3ds-60fps', 'Reshiban/60FPS-AR-CHEATS-3DS'),
+    ('stonedmodder-megantr', 'StonedModder/MegaNTR'),
+    ('isharingan-ctrpf-3ds', 'iSharingan/CTRPF-AR-CHEAT-CODES'),
+    ('carlosjc03-3ds-rare', 'carlosjc03/3DS-Rare-Cheats'),
+)
+
+
+def azahar_byte_sections(raw_bytes):
+    """Gateway sections with exact UTF-8 byte ranges for Format 5 origin pointers."""
+    sections = []
+    offset = 0
+    current = None
+    for raw_line in raw_bytes.split(b'\n'):
+        end = offset + len(raw_line)
+        line = raw_line.replace(b'\r', b'').replace(b'\0', b'').strip()
+        if len(line) >= 2 and line.startswith(b'['):
+            if current is not None:
+                sections.append(current)
+            name = line[1:-1].decode('utf-8', errors='replace') if line.endswith(b']') else ''
+            current = {'name': name, 'valid': line.endswith(b']'), 'lines': [], 'start': min(end + 1, len(raw_bytes)), 'end': min(end + 1, len(raw_bytes))}
+        elif current is not None and line and not line.startswith(b'*'):
+            current['lines'].append(line.decode('utf-8', errors='replace'))
+            current['end'] = end
+        offset = end + 1
+    if current is not None:
+        sections.append(current)
+    return sections
+
+
+def build_azahar(root, stats, extra_hosted=(), extra_origin=()):
+    """Sharkive's 3DS files (3ds/<Title ID>.txt), hosted, plus Format 5 licensed and origin-referenced sources."""
     records = {}
+    seen_bodies = {}
     for path in sorted((root / '3ds').glob('*.txt')):
         tid = path.stem.upper()
         if not AZAHAR_TITLE.match(tid):
@@ -2390,6 +2827,7 @@ def build_azahar(root, stats):
                                           'entries': []})
         entries = record['entries']
         labels = {e['name'].casefold() for e in entries}
+        body_set = seen_bodies.setdefault(tid, set())
         names = collections.Counter()
         for section in azahar_sections(text):
             full = clean_label(section['name'], 400)
@@ -2432,7 +2870,108 @@ def build_azahar(root, stats):
             if group:
                 entry['group'] = group
             entries.append(entry)
+            body_set.add(tuple(lines))
             stats['azahar_entries'] += 1
+
+    # Additional licensed (hosted) 3DS collections.
+    for ext_root, source_id, credit in extra_hosted:
+        for path in sorted(ext_root.rglob('*.txt')):
+            tid = path.stem.upper()
+            if not AZAHAR_TITLE.match(tid):
+                continue
+            update = tid.startswith('0004000E')
+            if update:
+                tid = '00040000' + tid[8:]
+            raw = path.read_bytes()
+            if len(raw) > 512 * 1024:
+                continue
+            try:
+                text = raw.decode('utf-8')
+            except UnicodeDecodeError:
+                text = raw.decode('latin-1')
+            record = records.setdefault(tid, {'title': '', 'credits': [], 'entries': []})
+            if credit not in record['credits']:
+                record['credits'].append(credit)
+            labels = {e['name'].casefold() for e in record['entries']}
+            body_set = seen_bodies.setdefault(tid, set())
+            for section in azahar_sections(text):
+                name = clean_label(section['name'], 120).rstrip()
+                if not name or not section['header'].endswith(']') or not section['lines']:
+                    continue
+                lines = azahar_lines(section['lines'])
+                if lines is None or tuple(lines) in body_set:
+                    continue
+                combo = azahar_combo(lines)
+                if combo is None:
+                    continue
+                label = azahar_label(name, '', labels)
+                entry = {'id': stable_id('azahar', tid, source_id, label.casefold()),
+                         'cat': classify(name, 'cheat'), 'name': label, 'source': source_id, 'lines': lines}
+                if update:
+                    entry['update'] = True
+                if combo:
+                    entry['combo'] = combo
+                group = display_group(tid, name, entry['cat'])
+                if group:
+                    entry['group'] = group
+                record['entries'].append(entry)
+                body_set.add(tuple(lines))
+                stats['azahar_entries'] += 1
+
+    # Additional unlicensed 3DS collections (Format 5 origin byte-range pointers, ZERO hosted code).
+    for ext_root, source_id, credit in extra_origin:
+        for path in sorted(ext_root.rglob('*.txt')):
+            tid = path.stem.upper()
+            if not AZAHAR_TITLE.match(tid):
+                continue
+            update = tid.startswith('0004000E')
+            if update:
+                tid = '00040000' + tid[8:]
+            raw = path.read_bytes()
+            if len(raw) > 512 * 1024 or not raw:
+                continue
+            try:
+                raw.decode('utf-8')
+            except UnicodeDecodeError:
+                continue
+            rel = path.relative_to(ext_root).as_posix()
+            record = records.setdefault(tid, {'title': '', 'credits': [], 'entries': []})
+            labels = {e['name'].casefold() for e in record['entries']}
+            body_set = seen_bodies.setdefault(tid, set())
+            added = []
+            for section in azahar_byte_sections(raw):
+                name = clean_label(section['name'], 120).rstrip()
+                if not name or not section['valid'] or not section['lines'] or section['end'] <= section['start']:
+                    continue
+                lines = azahar_lines(section['lines'])
+                if lines is None or tuple(lines) in body_set:
+                    continue
+                combo = azahar_combo(lines)
+                if combo is None:
+                    continue
+                label = azahar_label(name, '', labels)
+                added.append((label, name, classify(name, 'cheat'), section['start'], section['end'], combo, update))
+                body_set.add(tuple(lines))
+            if added:
+                if credit not in record['credits']:
+                    record['credits'].append(credit)
+                origins = record.setdefault('origin', [])
+                o_idx = len(origins)
+                origins.append({'source': source_id, 'path': rel, 'size': len(raw),
+                                'sha256': hashlib.sha256(raw).hexdigest()})
+                for label, name, cat, start, end, combo, upd in added:
+                    entry = {'id': stable_id('azahar', tid, source_id, label.casefold()),
+                             'cat': cat, 'name': label, 'source': source_id, 'lines': [o_idx, start, end]}
+                    if upd:
+                        entry['update'] = True
+                    if combo:
+                        entry['combo'] = combo
+                    group = display_group(tid, name, cat)
+                    if group:
+                        entry['group'] = group
+                    record['entries'].append(entry)
+                    stats['azahar_entries'] += 1
+
     for tid in list(records):
         if not records[tid]['entries']:
             stats['azahar_titles_without_entries'] += 1
@@ -2528,12 +3067,16 @@ def main():
     stats = collections.defaultdict(int)
     # A reused engine's sources are not fetched: its records come from the published shards.
     prev_source_revs = {s['id']: s.get('revision') for s in (previous or {}).get('sources', [])}
-    artemis_changed = any(prev_source_revs.get(sid) != SOURCES[sid]['revision'] for sid in ARTEMIS_SOURCES)
+    artemis_to_merge = [
+        sid for sid in ARTEMIS_SOURCES
+        if 'rpcs3' not in reuse or prev_source_revs.get(sid) != SOURCES[sid]['revision']
+    ]
     needed = {source_id for source_id, source in SOURCES.items()
-              if 'git' in source and (set(source['engines']) - reuse or (source.get('merge') and artemis_changed))}
+              if 'git' in source and (set(source['engines']) - reuse or source_id in artemis_to_merge)}
     git = {source_id: fetch_git(args.cache, source_id, args.offline) for source_id in sorted(needed)}
     engines = {}
     for engine in ENGINES:
+        print(f'==> Building engine: {engine}', flush=True)
         if engine in reuse:
             records = {}
             for name, data in previous_shards.items():
@@ -2543,22 +3086,35 @@ def main():
                 finish_melonx(records, None, stats)
             engines[engine] = records
         elif engine == 'melonx':
+            txt_ids = ('chansey-nx-60fps', 'ibnux-switch-cheat', 'bad1dea-nxcheats',
+                       'arch9sk7-mynxcheats', 'werwolv-edizon-cheats')
             engines[engine] = build_melonx(git['switch-cheats-db'],
                                            fetch_git(args.cache, 'gbatemp-matias3ds', args.offline), stats,
                                            exefs=[(git[source_id], source_id) for source_id in
                                                   ('keatonthebot-pchtxt', 'stevensnd-port-mods', 'stevensnd-ue4-mods')],
                                            archives=git['fl4sh-zip'],
-                                           extra_scdbs=[(git['sthetix-nx-cheats-db'], 'sthetix-nx-cheats-db')])
+                                           extra_scdbs=[(git['sthetix-nx-cheats-db'], 'sthetix-nx-cheats-db')],
+                                           txt_sources=[(git[sid], sid) for sid in txt_ids])
         elif engine == 'rpcs3':
             engines[engine] = build_rpcs3(fetch_rpcs3(args.cache, args.offline), stats)
         elif engine == 'armsx2':
             engines[engine] = build_armsx2(git, stats)
         elif engine == 'azahar':
-            engines[engine] = build_azahar(git['sharkive-3ds'], stats)
+            engines[engine] = build_azahar(
+                git['sharkive-3ds'],
+                stats,
+                extra_hosted=[(git[sid], sid, credit) for sid, credit in AZAHAR_HOSTED_EXTRA],
+                extra_origin=[(git[sid], sid, credit) for sid, credit in AZAHAR_ORIGIN],
+            )
         else:
             engines[engine] = build_dolphin(git, stats)
-        if engine == 'rpcs3' and (engine not in reuse or artemis_changed):
-            merge_rpcs3_artemis(engines[engine], [(git[s], s) for s in ARTEMIS_SOURCES], stats)
+        if engine == 'rpcs3' and artemis_to_merge:
+            merge_rpcs3_artemis(
+                engines[engine],
+                [(git[s], s) for s in artemis_to_merge],
+                stats,
+                drop_sources=tuple(artemis_to_merge),
+            )
     flags = {engine: finish_flags(engine, records) for engine, records in engines.items()}
     for record in engines['melonx'].values():
         assert not any(key.startswith('_') for entry in record['entries'] for key in entry), 'a code leaked'
@@ -2640,7 +3196,14 @@ def main():
                             'changed_bytes': sum(len(shard_bytes[shard]) for shard in changed)},
               # Against the previous revision: IDs and keys removed, added or moved, per engine.
               'drift': {'against': previous['revision'] if previous else None, 'engines': drift}}
-    validation.write_text(json.dumps(report, indent=2, sort_keys=True) + '\n')
+    used_sources = collections.Counter(
+        entry['source'] for records in engines.values() for record in records.values() for entry in record['entries']
+    )
+    print('SOURCE CONTRIBUTIONS:', dict(sorted(used_sources.items())), flush=True)
+    zero_sources = sorted(set(SOURCES) - set(used_sources))
+    if zero_sources:
+        print('ZERO-CONTRIBUTION SOURCES:', zero_sources, flush=True)
+    validation.write_text(json.dumps(report, indent=2, sort_keys=True) + '\n', encoding='utf-8', newline='\n')
     print(json.dumps({k: v for k, v in report.items() if k != 'rejections'}, indent=2, sort_keys=True))
 
 
