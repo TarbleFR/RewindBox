@@ -218,11 +218,29 @@ final class RewindBoxOnDevicePairing: NSObject {
     stateLock.unlock()
   }
 
+  private static let settingsDeepLinkURLStrings: [String] = [
+    "App-prefs:root=Privacy&path=DEVELOPER_MODE",
+    "App-prefs:root=Privacy",
+    UIApplication.openSettingsURLString,
+  ]
+
   func openSystemSettings() {
     DispatchQueue.main.async {
-      guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
-      if UIApplication.shared.canOpenURL(url) {
-        UIApplication.shared.open(url, options: [:], completionHandler: nil)
+      Self.openNextSettingsCandidate(from: Self.settingsDeepLinkURLStrings, index: 0)
+    }
+  }
+
+  private static func openNextSettingsCandidate(from candidates: [String], index: Int) {
+    guard index < candidates.count else { return }
+    guard let url = URL(string: candidates[index]) else {
+      openNextSettingsCandidate(from: candidates, index: index + 1)
+      return
+    }
+    UIApplication.shared.open(url, options: [:]) { success in
+      if !success {
+        DispatchQueue.main.async {
+          openNextSettingsCandidate(from: candidates, index: index + 1)
+        }
       }
     }
   }
