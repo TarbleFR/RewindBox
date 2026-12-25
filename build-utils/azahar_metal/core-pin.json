@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 51804651507,
-  "job": 160155578985,
+  "run": 51827904151,
+  "job": 160229688486,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17855024508,
-  "name": "AzaharMetalCore-bd67903997944d7ecbe739ec1c96a791faa082c3",
-  "bytes": 8192167,
-  "sha256": "ea4edf90f0e997239c43802975e9f28fc26145cff30ac9b0d70c9d93ddb3a1fc",
-  "expiresAt": "2027-01-08T15:13:13Z",
+  "artifact": 17864814532,
+  "name": "AzaharMetalCore-1cf2a43da8655e915db35f6a8b6d58b99778ba94",
+  "bytes": 8187730,
+  "sha256": "43bf4dc0938f515f999fca24b8aa8c39e7864074494e0844b911951c26a0c7bd",
+  "expiresAt": "2027-01-08T18:21:21Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "0cb1c140caf6c08832ad289f9bf02be7d711a27a79f7b304592168dd5244e715",
-      "bytes": 31792888
+      "sha256": "f239ddab8312de37ca595046787b23370d29af45f07ff1445ff021ba9762b861",
+      "bytes": 31776512
     }
   },
   "metallib": {
     "sha256": "870c8cf66b73bc98f77168033657717a38d6a5a54a831a322cb7761c2115a0be",
     "bytes": 144806
   },
-  "packagedFingerprint": "7022c50db991b42a8ba1fa5f938a0a7fd4449192077fd5b0cbeaa65623ee10e8",
+  "packagedFingerprint": "0d038840952655c84ba71ad020381fa6ab4a431171e612a2d0f4125a22731768",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 51723267597,
-    "artifact": 17824241681,
-    "packagedFingerprint": "c2f6a3d7dd78b7b3f4de6af5f8f3dc283e9267e470e06324c09895620f4ce89a",
-    "reason": "rc75 (temp probe): isolated per-pass Metal 4 GPU timing (Ep1Menu/Deck/Interior), memless-depth state/event attribution, and alpha-test/early-alpha/lighting diagnostics (Seg 78)"
+    "run": 51804651507,
+    "artifact": 17855024508,
+    "packagedFingerprint": "7022c50db991b42a8ba1fa5f938a0a7fd4449192077fd5b0cbeaa65623ee10e8",
+    "reason": "rc76: remove temporary rc75 GPU pass probe; add 3 lossless multi-ms GPU fixes from Seg 79 (DontCare depth/stencil stores on full-clear passes, constant fullscreen clear-quad fusion + identical re-clear elision, 4x4 L1 R32Uint texture for uniform unshadowed Shadow2D)"
   }
 }
