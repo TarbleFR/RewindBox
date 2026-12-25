@@ -317,12 +317,12 @@ class NativeCarouselState extends State<NativeCarousel> {
         if (widget.perspective) {
           final aspect = maxHeight > 0 ? availableWidth / maxHeight : 1.0;
           final compactWide =
-              availableWidth >= 520 && aspect >= 1.0 && aspect < 2.2;
+              availableWidth >= 520 && aspect >= .85 && aspect < 2.2;
           final cardExtent = compactWide
-              ? math.min(maxHeight * .78, availableWidth * .40)
+              ? math.min(maxHeight * .76, availableWidth * .36)
               : math.min(maxHeight * .91, availableWidth * .74);
           final fraction =
-              (cardExtent * (compactWide ? .82 : .70) / availableWidth).clamp(
+              (cardExtent * (compactWide ? .88 : .70) / availableWidth).clamp(
                 .08,
                 1.0,
               );
@@ -612,10 +612,9 @@ class ConsoleCoverFlowDelegate extends FlowDelegate {
     final sign = offset.sign;
     final aspect = viewport.height > 0 ? viewport.width / viewport.height : 1.0;
     final compactWide =
-        viewport.width >= 520 && aspect >= 1.0 && aspect < 2.2;
-    final nearStep = compactWide ? .88 : .76;
-    final farStep = compactWide ? .54 : .42;
-    final zStep = compactWide ? math.max(65.0, extent * .34) : 65.0;
+        viewport.width >= 520 && aspect >= .85 && aspect < 2.2;
+    final nearStep = compactWide ? .96 : .76;
+    final farStep = compactWide ? .68 : .42;
     final tilt = compactWide ? .82 : .95;
     final x = reduced
         ? offset * extent * 1.05
@@ -631,7 +630,7 @@ class ConsoleCoverFlowDelegate extends FlowDelegate {
       ..translateByDouble(
         0,
         reduced ? 0 : distance * 5,
-        reduced ? 0 : -distance * zStep,
+        reduced ? 0 : -distance * 65,
         1,
       )
       ..rotateY(reduced ? 0 : -sign * math.min(distance, 1) * tilt)
