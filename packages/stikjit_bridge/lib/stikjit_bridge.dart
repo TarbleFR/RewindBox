@@ -8,8 +8,6 @@ class StikjitBridge {
     'neostation/stikjit/pairing_events',
   );
 
-  static Stream<OnDevicePairingEvent>? _pairingEvents;
-
   static Future<LocalDevVpnRouteState> probeLocalDevVpnRoute() async {
     final raw = await _channel.invokeMethod<Object?>('probeLocalDevVpnRoute');
     if (raw is! Map) {
@@ -56,7 +54,7 @@ class StikjitBridge {
   }
 
   static Stream<OnDevicePairingEvent> get onDevicePairingEvents {
-    return _pairingEvents ??= _pairingEventsChannel
+    return _pairingEventsChannel
         .receiveBroadcastStream()
         .where((event) => event is Map)
         .map(
