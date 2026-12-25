@@ -30,6 +30,7 @@ import struct
 import subprocess
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -86,7 +87,7 @@ PINNED_REPOS = {
     'themameking-console-flex': {
         'name': 'TheMameKing Console Flex Skins',
         'repository': 'TheMameKing/manic-emu-console-skins',
-        'commit': '23414994abaedfceeb250ea2f48fb279a23e86bd',
+        'commit': '5d66ba93df27668f553c0a6e24f8caed68cf22d0',
         'source': 'manic-emu',
         'author': 'TheMameKing',
         'license': 'CC BY 4.0',
@@ -94,6 +95,11 @@ PINNED_REPOS = {
         'kind': 'release_zips',
         # Release tags NOT mirrored by Provenance-Emu/skins (verified against live sources.json).
         'release_tags': [
+            'FDS-Flex',
+            'PS2-Flex',
+            'PSP-Flex',
+            'PS1-Flex',
+            'N64-Flex',
             'GameCube-Flex',
             'WonderSwan-Flex',
             'PCE-Flex',
@@ -110,12 +116,17 @@ PINNED_REPOS = {
             'Gameboy-Flex',
             'Gameboy-Color-Flex',
             'Gameboy-Advance-Flex',
+            'Genesis-Not-Combined',
+            'Genesis-Left-Handed-Pad-Order',
+            'Genesis-Left-Handed-Mirror',
+            'Genesis-FLEX',
+            'Genesis',
         ],
     },
     'themameking-arcade-flex': {
         'name': 'TheMameKing Arcade Flex Skins',
         'repository': 'TheMameKing/manic-emu-arcade-skins',
-        'commit': 'd8eda27f414a86c94e7a0ac05b11e562a8e498e0',
+        'commit': '83f89c2f92af19c2890d53a87ee7179fe9ff463d',
         'source': 'manic-emu',
         'author': 'TheMameKing',
         'license': 'CC BY 4.0',
@@ -123,6 +134,7 @@ PINNED_REPOS = {
         'kind': 'release_zips',
         # Newer Arcade Flex releases after Provenance's v1.11 pin.
         'release_tags': [
+            'v1.16',
             'v1.15',
             'v1.14',
             'v1.13',
@@ -260,6 +272,268 @@ PINNED_REPOS = {
         'url': 'https://github.com/njdom24/retroarch-gamepads',
         'kind': 'tree',
     },
+    # --- December 2026 Expansion (verified live via GitHub API) ---
+    'manic-emu-app-skins': {
+        'name': 'Manic EMU Built-in Skins',
+        'repository': 'Manic-EMU/ManicEMU',
+        'commit': '3a65aa1898a61c089217ae1d0ef448a4919834d2',
+        'source': 'manic-emu',
+        'author': 'Manic EMU',
+        'license': 'AGPL-3.0',
+        'url': 'https://github.com/Manic-EMU/ManicEMU',
+        'kind': 'tree',
+    },
+    'masonkoleh-deltaskins': {
+        'name': 'masonkoleh Delta Skins',
+        'repository': 'masonkoleh/deltaskins',
+        'commit': 'c5fb96d718d010b411562f7d9c5806ba2c36e037',
+        'source': 'community-skins',
+        'author': 'masonkoleh',
+        'license': None,
+        'url': 'https://github.com/masonkoleh/deltaskins',
+        'kind': 'tree',
+    },
+    'polyphian-deltaemu': {
+        'name': 'Polyphian deltaEmu Skins',
+        'repository': 'Polyphian/deltaEmu',
+        'commit': 'a3c2411e99fb18ebc4aa50745da4548b9d37ed77',
+        'source': 'community-skins',
+        'author': 'Polyphian',
+        'license': None,
+        'url': 'https://github.com/Polyphian/deltaEmu',
+        'kind': 'tree',
+    },
+    'liam-douglas-manic': {
+        'name': 'Liam-Douglas Manic Skins',
+        'repository': 'Liam-Douglas/Manic-skins',
+        'commit': 'c7dee804b8086120a238f686d2227fae57b88837',
+        'source': 'manic-emu',
+        'author': 'Liam-Douglas',
+        'license': None,
+        'url': 'https://github.com/Liam-Douglas/Manic-skins',
+        'kind': 'tree',
+    },
+    'jesseazizi-delta-skins': {
+        'name': 'jesseazizi Delta Skins',
+        'repository': 'jesseazizi/delta-skins',
+        'commit': 'ce3b87c7cb9e5e790410eafa09fc31c4c21b5f6d',
+        'source': 'community-skins',
+        'author': 'jesseazizi',
+        'license': None,
+        'url': 'https://github.com/jesseazizi/delta-skins',
+        'kind': 'tree',
+    },
+    'roundestofmen-nds': {
+        'name': 'RoundestofMen NDS Skins',
+        'repository': 'RoundestofMen/NDS-Skins',
+        'commit': 'fbb9d8dff146a7538dc2d03d02f34cccb836d1c9',
+        'source': 'community-skins',
+        'author': 'RoundestofMen',
+        'license': 'GPL-3.0',
+        'url': 'https://github.com/RoundestofMen/NDS-Skins',
+        'kind': 'tree',
+    },
+    'metalsyntax-deltavita': {
+        'name': 'MetalSyntax DeltaVita Skins',
+        'repository': 'MetalSyntax/DeltaVita',
+        'commit': '9084b1d8cfef81b79a68bba046a740141e0712ad',
+        'source': 'community-skins',
+        'author': 'MetalSyntax',
+        'license': 'GPL-3.0',
+        'url': 'https://github.com/MetalSyntax/DeltaVita',
+        'kind': 'tree',
+    },
+    'metalsyntax-deltadroid': {
+        'name': 'MetalSyntax DeltaDroid Skins',
+        'repository': 'MetalSyntax/DeltaDroid',
+        'commit': '142209b46961eedbedb4946c74f4843fd419c787',
+        'source': 'community-skins',
+        'author': 'MetalSyntax',
+        'license': 'GPL-3.0',
+        'url': 'https://github.com/MetalSyntax/DeltaDroid',
+        'kind': 'tree',
+    },
+    'superokazaki-delta-skins': {
+        'name': 'SuperOkazaki Delta Skins',
+        'repository': 'SuperOkazaki/Delta-Skins',
+        'commit': 'fc5b53446ddd0c2d49f44181412efaa4e47d49f7',
+        'source': 'community-skins',
+        'author': 'SuperOkazaki',
+        'license': 'GPL-3.0',
+        'url': 'https://github.com/SuperOkazaki/Delta-Skins',
+        'kind': 'tree',
+    },
+    'wasokeli-fleuro': {
+        'name': 'Fleuro Delta Skins',
+        'repository': 'wasokeli/fleuro',
+        'commit': '059eba95cb4fd183e881aa673a56acd064972a15',
+        'source': 'community-skins',
+        'author': 'wasokeli',
+        'license': None,
+        'url': 'https://github.com/wasokeli/fleuro',
+        'kind': 'tree',
+    },
+    'bradenhirschi-deltaskins': {
+        'name': 'bradenhirschi Delta Skins',
+        'repository': 'bradenhirschi/deltaskins',
+        'commit': '0fd771561df9c089b1b016e32bdf95264cf7bf8b',
+        'source': 'community-skins',
+        'author': 'bradenhirschi',
+        'license': None,
+        'url': 'https://github.com/bradenhirschi/deltaskins',
+        'kind': 'tree',
+    },
+    'ammako-fantastic-pancake': {
+        'name': 'Ammako Fantastic Pancake Skins',
+        'repository': 'Ammako/fantastic-pancake',
+        'commit': '3cf924cef809dd1f3c75320f7882088c498f5940',
+        'source': 'community-skins',
+        'author': 'Ammako',
+        'license': None,
+        'url': 'https://github.com/Ammako/fantastic-pancake',
+        'kind': 'tree',
+    },
+    'belle000-custom-delta': {
+        'name': 'belle000 Custom Delta Skins',
+        'repository': 'belle000/Custom-Delta-Skins',
+        'commit': '851c3c4e47845a89544b6d64d94d26c152ed7faa',
+        'source': 'community-skins',
+        'author': 'belle000',
+        'license': None,
+        'url': 'https://github.com/belle000/Custom-Delta-Skins',
+        'kind': 'tree',
+    },
+    'aphaits-deltaskin-template': {
+        'name': 'aphaits Delta Skins',
+        'repository': 'aphaits/Deltaskin-Template',
+        'commit': '2980ac741c9ab96aa3d794108ac95c8bdbca6c19',
+        'source': 'community-skins',
+        'author': 'aphaits',
+        'license': 'CC0-1.0',
+        'url': 'https://github.com/aphaits/Deltaskin-Template',
+        'kind': 'tree',
+    },
+    'smashandclash-delta': {
+        'name': 'smashandclash Delta Skins',
+        'repository': 'smashandclash/delta',
+        'commit': 'c396b4f04c5c46ef3662d701cf69f57740ae1355',
+        'source': 'community-skins',
+        'author': 'smashandclash',
+        'license': None,
+        'url': 'https://github.com/smashandclash/delta',
+        'kind': 'tree',
+    },
+    'manish-ach-prismadvance': {
+        'name': 'prismAdvance GBA Skin',
+        'repository': 'manish-ach/prismAdvance',
+        'commit': 'c10d04a4cd646ee619253e921ae9e20b4b66a66e',
+        'source': 'community-skins',
+        'author': 'manish-ach',
+        'license': 'MPL-2.0',
+        'url': 'https://github.com/manish-ach/prismAdvance',
+        'kind': 'tree',
+    },
+    'raijeku-delta-skins': {
+        'name': 'Raijeku Delta Skins',
+        'repository': 'Raijeku/delta-skins',
+        'commit': '0a2d78bdf71dcfceb22a6b0767654588364a4422',
+        'source': 'community-skins',
+        'author': 'Raijeku',
+        'license': 'CC-BY-4.0',
+        'url': 'https://github.com/Raijeku/delta-skins',
+        'kind': 'tree',
+    },
+    'nirvanabear-grizzly-paw': {
+        'name': 'Grizzly Paw Delta Skin',
+        'repository': 'nirvanabear/delta-grizzly-paw',
+        'commit': '3065efb37a924a85ae9af5a22035c4aa3b75a151',
+        'source': 'community-skins',
+        'author': 'nirvanabear',
+        'license': 'MIT',
+        'url': 'https://github.com/nirvanabear/delta-grizzly-paw',
+        'kind': 'tree',
+    },
+    'angelschavez-sonicrush': {
+        'name': 'AngelSChavez Sonic Rush NDS Skin',
+        'repository': 'AngelSChavez/Delta-NDS-SonicRush-Skin',
+        'commit': '23ea99b25cabf24be6bef53638f71717b80e8dd0',
+        'source': 'community-skins',
+        'author': 'AngelSChavez',
+        'license': None,
+        'url': 'https://github.com/AngelSChavez/Delta-NDS-SonicRush-Skin',
+        'kind': 'tree',
+    },
+    'angelschavez-ydenn': {
+        'name': 'AngelSChavez Ydenn NDS Skin',
+        'repository': 'AngelSChavez/Delta-NDS-Skin-ydennpensterMODIFED',
+        'commit': '3b4398ceadcdebc7a1c24c0b21f159d5e2a17a2b',
+        'source': 'community-skins',
+        'author': 'AngelSChavez',
+        'license': None,
+        'url': 'https://github.com/AngelSChavez/Delta-NDS-Skin-ydennpensterMODIFED',
+        'kind': 'tree',
+    },
+    'rajsodhinyu-deltaskins': {
+        'name': 'rajsodhinyu Delta Skins',
+        'repository': 'rajsodhinyu/deltaskins',
+        'commit': '86df5dc9fe8f9bec50288a9e54a3e40e8b6a7203',
+        'source': 'community-skins',
+        'author': 'rajsodhinyu',
+        'license': None,
+        'url': 'https://github.com/rajsodhinyu/deltaskins',
+        'kind': 'tree',
+    },
+    # --- GitHub Release direct .deltaskin / .manicskin assets ---
+    'keewhi-sp': {
+        'name': 'KeeWhi SP Delta Skins',
+        'repository': 'keewhi/KeeWhiSP',
+        'commit': 'cb2f2a4627ef55a9404a53df67af10fe568aac4b',
+        'source': 'community-skins',
+        'author': 'keewhi',
+        'license': None,
+        'url': 'https://github.com/keewhi/KeeWhiSP',
+        'kind': 'release_assets',
+    },
+    'keewhi-color': {
+        'name': 'KeeWhi Color Delta Skins',
+        'repository': 'keewhi/keewhicolor',
+        'commit': '56d1e16af7d2e6214098ca2ddbc32b3e4f6e84bc',
+        'source': 'community-skins',
+        'author': 'keewhi',
+        'license': None,
+        'url': 'https://github.com/keewhi/keewhicolor',
+        'kind': 'release_assets',
+    },
+    'kaisxu-onebutton': {
+        'name': 'OneButton Delta Skins',
+        'repository': 'kaisxu/onebutton-delta-skins',
+        'commit': 'f3b4f90882013cea17e73f465b89295fb8da0fd8',
+        'source': 'community-skins',
+        'author': 'kaisxu',
+        'license': None,
+        'url': 'https://github.com/kaisxu/onebutton-delta-skins',
+        'kind': 'release_assets',
+    },
+    'nobidevs-poketgba': {
+        'name': 'poketGBA Delta Skins',
+        'repository': 'NobiDevs/poketGBA',
+        'commit': '8225b4f04a072e0c9f187496180be526080e25e7',
+        'source': 'community-skins',
+        'author': 'NobiDevs',
+        'license': None,
+        'url': 'https://github.com/NobiDevs/poketGBA',
+        'kind': 'release_assets',
+    },
+    'athattayathu-ergo': {
+        'name': 'Ergo Delta Skin',
+        'repository': 'athattayathu/ergo-delta-skin',
+        'commit': '270590fd0ad8f37910c6d025f080d049e0f99ecb',
+        'source': 'community-skins',
+        'author': 'athattayathu',
+        'license': 'GPL-3.0',
+        'url': 'https://github.com/athattayathu/ergo-delta-skin',
+        'kind': 'release_assets',
+    },
 }
 
 # Exact console mapping matching LibretroSkin.m `consolesForGameTypeIdentifier:`
@@ -324,6 +598,30 @@ def consoles_for_game_type(gt: str | None) -> list[str]:
     if not gt:
         return []
     return list(GAME_TYPE_CONSOLES.get(game_type_key(gt), []))
+
+
+def canonical_name(raw: str) -> str:
+    value = unicodedata.normalize('NFKD', raw.strip().lower())
+    value = ''.join(ch for ch in value if not unicodedata.combining(ch))
+    value = re.sub(r'\s*\(\d+\)\s*$', '', value)
+    value = re.sub(r'\s+copy(?:\s+\d+)?\s*$', '', value)
+    value = re.sub(r'[_.\-/\\]+', ' ', value)
+    value = re.sub(r'[^\w\s]+', ' ', value)
+    return re.sub(r'\s+', ' ', value).strip()
+
+
+def canonical_author(raw: str | None) -> str:
+    if not raw:
+        return ''
+    return re.sub(r'\s+', ' ', raw.strip().lower().lstrip('@'))
+
+
+def _merge_skin(winner: dict, other: dict) -> dict:
+    merged = dict(winner)
+    for field in ('thumbnailURL', 'license', 'author', 'origin'):
+        if not merged.get(field) and other.get(field):
+            merged[field] = other[field]
+    return merged
 
 
 def norm_url(url: str) -> str:
@@ -684,6 +982,7 @@ def scan_tree_repo(repo_id: str, spec: dict, existing_urls: set[str]) -> list[di
             'downloadURL': dl,
             'source': spec['source'],
             'origin': repo,
+            '_identifier': res['identifier'],
         }
         if spec.get('license'):
             entry['license'] = spec['license']
@@ -766,6 +1065,57 @@ def scan_release_zips_repo(repo_id: str, spec: dict, existing_urls: set[str]) ->
         with concurrent.futures.ThreadPoolExecutor(max_workers=10) as ex:
             for chunk in ex.map(list_pack, assets):
                 results.extend(chunk)
+    return results
+
+
+def scan_release_assets_repo(repo_id: str, spec: dict, existing_urls: set[str]) -> list[dict]:
+    repo = spec['repository']
+    releases = gh_json(f'https://api.github.com/repos/{repo}/releases?per_page=100')
+    assets: list[tuple[str, dict]] = []
+    for rel in releases:
+        tag = rel.get('tag_name', '')
+        for asset in rel.get('assets', []):
+            name = asset.get('name', '')
+            if not name.lower().endswith(('.deltaskin', '.manicskin')) or asset.get('size', 0) > 50 * 1024 * 1024:
+                continue
+            dl = asset.get('browser_download_url', '')
+            if not dl or norm_url(dl) in existing_urls:
+                continue
+            assets.append((tag, asset))
+
+    def inspect_asset(pair: tuple[str, dict]) -> dict | None:
+        tag, asset = pair
+        dl = asset['browser_download_url']
+        try:
+            res = inspect_remote_skin(dl, known_size=asset.get('size'))
+        except Exception:
+            return None
+        if not res:
+            return None
+        file_stem = Path(asset['name']).stem.replace('_', ' ').strip()
+        name = res['name']
+        if len(assets) > 1 and file_stem and file_stem.lower() != name.lower():
+            name = file_stem
+        entry = {
+            'id': make_id(dl),
+            'name': name,
+            'author': res['author'] or spec['author'],
+            'systems': res['consoles'],
+            'gameTypeIdentifier': res['gameTypeIdentifier'],
+            'downloadURL': dl,
+            'source': spec['source'],
+            'origin': f'{repo} ({tag})' if tag else repo,
+            '_identifier': res['identifier'],
+        }
+        if spec.get('license'):
+            entry['license'] = spec['license']
+        return entry
+
+    results = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=10) as ex:
+        for item in ex.map(inspect_asset, assets):
+            if item:
+                results.append(item)
     return results
 
 
@@ -856,6 +1206,8 @@ def main() -> int:
     for repo_id, spec in PINNED_REPOS.items():
         if spec['kind'] == 'tree':
             found = scan_tree_repo(repo_id, spec, existing_urls)
+        elif spec['kind'] == 'release_assets':
+            found = scan_release_assets_repo(repo_id, spec, existing_urls)
         else:
             found = scan_release_zips_repo(repo_id, spec, existing_urls)
         print(f'  [{repo_id:<26}] {len(found):4d} verified entries ({spec["repository"]})')
@@ -885,23 +1237,41 @@ def main() -> int:
     })
 
     # Strict final deduplication against Provenance, Delta Skins, and self.
+    # Uses URL key, canonical (name, author, systems) key, and non-generic identifier.
     seen_keys: set[str] = set()
-    seen_identities = set(existing_identities)
+    existing_canon_identities = {
+        (canonical_name(nm), canonical_author(au), cons)
+        for nm, au, cons in existing_identities
+    }
+    by_ident: dict[tuple[str, str, tuple[str, ...]], int] = {}
+    by_skin_id: dict[tuple[str, tuple[str, ...]], int] = {}
+    generic_ids = {'default', 'standard', 'skin', 'template', 'custom', 'test'}
     deduped: list[dict] = []
     for entry in raw_entries:
         key = norm_url(entry['downloadURL']) + (f"#{entry['archiveEntry']}" if entry.get('archiveEntry') else '')
         if key in seen_keys:
             continue
-        ident = (
-            entry['name'].strip().lower(),
-            (entry.get('author') or '').strip().lower(),
-            tuple(sorted(entry['systems'])),
-        )
-        if ident in seen_identities:
+        cons_key = tuple(sorted(entry['systems']))
+        cname = canonical_name(entry['name'])
+        cauthor = canonical_author(entry.get('author'))
+        ident = (cname, cauthor, cons_key)
+        if ident in existing_canon_identities:
             continue
+        if ident in by_ident:
+            idx = by_ident[ident]
+            deduped[idx] = _merge_skin(deduped[idx], entry)
+            continue
+        raw_ident = (entry.get('_identifier') or '').strip().lower()
+        if raw_ident and len(raw_ident) > 10 and '.' in raw_ident and raw_ident.split('.')[-1] not in generic_ids:
+            id_key = (raw_ident, cons_key)
+            if id_key in by_skin_id:
+                idx = by_skin_id[id_key]
+                deduped[idx] = _merge_skin(deduped[idx], entry)
+                continue
+            by_skin_id[id_key] = len(deduped)
         seen_keys.add(key)
-        seen_identities.add(ident)
-        deduped.append(entry)
+        by_ident[ident] = len(deduped)
+        deduped.append({k: v for k, v in entry.items() if k != '_identifier'})
 
     deduped.sort(key=lambda e: (e['source'], e['systems'][0], e['name'].lower(), e['id']))
 
@@ -918,7 +1288,7 @@ def main() -> int:
         'skins': deduped,
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(payload, ensure_ascii=False, separators=(',', ':')) + '\n', encoding='utf-8')
+    args.output.write_text(json.dumps(payload, ensure_ascii=False, separators=(',', ':')) + '\n', encoding='utf-8', newline='\n')
     size_kb = args.output.stat().st_size / 1024
     print(f'\nWrote {args.output}: {len(deduped)} verified unique skins ({size_kb:.1f} KiB)')
     print('By source:', dict(by_source))

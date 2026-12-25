@@ -111,6 +111,8 @@ def _sync_skins(all_rows: list[dict], moved_rows: list[dict]) -> dict:
         ('oshanotter-overlays', '--oshanotter-clone'),
         ('slatepad', '--slatepad-clone'),
         ('retropie-ia-overlays', '--retropie-ia-clone'),
+        ('lemuroid-overlays', '--lemuroid-clone'),
+        ('gtaforever-overlays', '--gtaforever-clone'),
     )
     try:
         builder.write_text(_replace_pin_shas(builder.read_text(encoding='utf-8'), replacements), encoding='utf-8')

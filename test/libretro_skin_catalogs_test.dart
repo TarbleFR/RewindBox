@@ -969,5 +969,50 @@ overlay0_desc0 = "a,0.5,0.15,radial,0.1,0.1"
       expect(await catalogs(MockClient((request) async => http.Response('', 404))).favorites(), isEmpty);
       expect(File(path.join(root.path, LibretroSkinCatalogs.favoritesFileName)).existsSync(), isTrue);
     });
+
+    test('deduplicateEntries merges diacritics, separators, copy suffixes and authorless entries', () {
+      const a = LibretroCatalogSkin(
+        key: 'k1',
+        source: LibretroSkinSources.communitySkins,
+        name: 'Pokémon_Emerald (1)',
+        author: null,
+        consoles: <String>['gba'],
+        downloadCount: 5,
+        thumbnailURL: 'https://example.com/thumb.png',
+      );
+      const b = LibretroCatalogSkin(
+        key: 'k2',
+        source: LibretroSkinSources.provenance,
+        name: 'Pokemon-Emerald',
+        author: '@Alice',
+        consoles: <String>['gba'],
+        downloadCount: 40,
+        license: 'MIT',
+      );
+      const c = LibretroCatalogSkin(
+        key: 'k3',
+        source: LibretroSkinSources.manicEmu,
+        name: 'pokemon emerald copy',
+        author: 'alice',
+        consoles: <String>['gba'],
+        downloadCount: 12,
+      );
+      final deduped = LibretroSkinCatalogs.deduplicateEntries(<LibretroCatalogSkin>[a, b, c]);
+      expect(deduped, hasLength(1));
+      final kept = deduped.single;
+      expect(kept.key, 'k2');
+      expect(kept.author, '@Alice');
+      expect(kept.thumbnailURL, 'https://example.com/thumb.png');
+      expect(kept.license, 'MIT');
+      expect(kept.downloadCount, 40);
+      expect(
+        kept.catalogSources.toSet(),
+        <String>{
+          LibretroSkinSources.communitySkins,
+          LibretroSkinSources.provenance,
+          LibretroSkinSources.manicEmu,
+        },
+      );
+    });
   });
 }

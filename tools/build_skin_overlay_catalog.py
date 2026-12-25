@@ -14,6 +14,8 @@ Pinned sources:
 - oshanotter-overlays    Oshanotter/RetroArch-Overlays (MIT)
 - slatepad               atomicink/SlatePad (MIT)
 - retropie-ia-overlays   etheling/retropie-ia-overlays (CC0-1.0)
+- lemuroid-overlays      RadhiFadlillah/retroarch-lemuroid-overlay (CC BY 4.0)
+- gtaforever-overlays    gtaforever00/retroarch-overlays (GPL-3.0)
 
 Usage:
   build_skin_overlay_catalog.py COMMON_OVERLAYS_CLONE POCKETARCH_CLONE OUTPUT
@@ -21,6 +23,8 @@ Usage:
       [--oshanotter-clone DIR]
       [--slatepad-clone DIR]
       [--retropie-ia-clone DIR]
+      [--lemuroid-clone DIR]
+      [--gtaforever-clone DIR]
       [--preserve-existing]
       [--attribution-only]
 """
@@ -87,6 +91,24 @@ SOURCES = {
         'license_uri': 'https://creativecommons.org/publicdomain/zero/1.0/',
         'author': 'etheling',
         'url': 'https://github.com/etheling/retropie-ia-overlays',
+    },
+    'lemuroid-overlays': {
+        'name': 'Lemuroid RetroArch Overlays',
+        'repository': 'RadhiFadlillah/retroarch-lemuroid-overlay',
+        'commit': 'ca6c96755c87399434c9a645ff3119ae8594845e',
+        'license': 'CC BY 4.0',
+        'license_uri': 'https://creativecommons.org/licenses/by/4.0/',
+        'author': 'RadhiFadlillah',
+        'url': 'https://github.com/RadhiFadlillah/retroarch-lemuroid-overlay',
+    },
+    'gtaforever-overlays': {
+        'name': 'gtaforever00 RetroArch Overlays',
+        'repository': 'gtaforever00/retroarch-overlays',
+        'commit': '387b9001c359a2ecac3a8ec6f368c48649448df9',
+        'license': 'GPL-3.0',
+        'license_uri': 'https://www.gnu.org/licenses/gpl-3.0.html',
+        'author': 'gtaforever00',
+        'url': 'https://github.com/gtaforever00/retroarch-overlays',
     },
 }
 
@@ -179,6 +201,8 @@ def entry_id(source, cfg_path):
         'oshanotter-overlays': 'os',
         'slatepad': 'sp',
         'retropie-ia-overlays': 'ia',
+        'lemuroid-overlays': 'lm',
+        'gtaforever-overlays': 'gt',
     }.get(source, source[:2])
     return prefix + '-' + hashlib.sha256(f'{source}:{cfg_path}'.encode()).hexdigest()[:12]
 
@@ -390,6 +414,18 @@ def build_source_entries(source, repo, *, strict_convertible=False, skip_paths=(
             consoles = console_names(file_name)
             excluded, device = None, 'iphone'
             name = f'Interactive · {file_name.removeprefix("ia-").replace("-", " ").upper()}'
+        elif source == 'lemuroid-overlays':
+            if not cfg_path.startswith('dist/'):
+                continue
+            file_name = posixpath.splitext(posixpath.basename(cfg_path))[0]
+            consoles = console_names(file_name)
+            excluded, device = None, 'iphone'
+            name = f'Lemuroid · {file_name.replace("-", " ").upper()}'
+        elif source == 'gtaforever-overlays':
+            file_name = posixpath.splitext(posixpath.basename(cfg_path))[0]
+            consoles = console_names(file_name)
+            excluded, device = None, 'iphone'
+            name = f'18.5:9 · {file_name.replace("-", " ").upper()}'
         else:
             continue
 
@@ -434,7 +470,14 @@ def build(common, pocketarch, *, extra_clones=None, preserve_existing=None):
         ('pocketarch', pocketarch, False),
     ]
     if extra_clones:
-        for source_id in ('libretro-clean-outline', 'oshanotter-overlays', 'slatepad', 'retropie-ia-overlays'):
+        for source_id in (
+            'libretro-clean-outline',
+            'oshanotter-overlays',
+            'slatepad',
+            'retropie-ia-overlays',
+            'lemuroid-overlays',
+            'gtaforever-overlays',
+        ):
             if source_id in extra_clones:
                 repo_order.append((source_id, extra_clones[source_id], True))
 
@@ -465,6 +508,8 @@ def main():
     parser.add_argument('--oshanotter-clone', type=Path)
     parser.add_argument('--slatepad-clone', type=Path)
     parser.add_argument('--retropie-ia-clone', type=Path)
+    parser.add_argument('--lemuroid-clone', type=Path)
+    parser.add_argument('--gtaforever-clone', type=Path)
     parser.add_argument('--preserve-existing', action='store_true',
                         help='Keep every existing entry verbatim and only append newly indexed playable overlays')
     parser.add_argument('--attribution-only', action='store_true')
@@ -479,6 +524,10 @@ def main():
         extra_clones['slatepad'] = args.slatepad_clone
     if args.retropie_ia_clone:
         extra_clones['retropie-ia-overlays'] = args.retropie_ia_clone
+    if args.lemuroid_clone:
+        extra_clones['lemuroid-overlays'] = args.lemuroid_clone
+    if args.gtaforever_clone:
+        extra_clones['gtaforever-overlays'] = args.gtaforever_clone
 
     existing = json.loads(args.output.read_text(encoding='utf-8')) if args.output.exists() and (args.preserve_existing or args.attribution_only) else None
     catalog = build(

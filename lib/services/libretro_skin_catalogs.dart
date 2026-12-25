@@ -39,6 +39,8 @@ abstract final class LibretroSkinSources {
   static const String oshanotterOverlays = 'oshanotter-overlays';
   static const String slatePad = 'slatepad';
   static const String retroPieIaOverlays = 'retropie-ia-overlays';
+  static const String lemuroidOverlays = 'lemuroid-overlays';
+  static const String gtaforeverOverlays = 'gtaforever-overlays';
 
   static const List<String> all = <String>[
     rewindboxOriginals,
@@ -54,6 +56,8 @@ abstract final class LibretroSkinSources {
     oshanotterOverlays,
     slatePad,
     retroPieIaOverlays,
+    lemuroidOverlays,
+    gtaforeverOverlays,
   ];
 
   static const List<String> overlaySources = <String>[
@@ -63,6 +67,8 @@ abstract final class LibretroSkinSources {
     oshanotterOverlays,
     slatePad,
     retroPieIaOverlays,
+    lemuroidOverlays,
+    gtaforeverOverlays,
   ];
 
   static String label(String source) => switch (source) {
@@ -79,6 +85,8 @@ abstract final class LibretroSkinSources {
         oshanotterOverlays => 'Oshanotter overlays',
         slatePad => 'SlatePad',
         retroPieIaOverlays => 'RetroPie overlays',
+        lemuroidOverlays => 'Lemuroid overlays',
+        gtaforeverOverlays => 'gtaforever00 overlays',
         _ => source,
       };
 }
@@ -836,22 +844,120 @@ class LibretroSkinCatalogs {
     return entries;
   }
 
-  /// Hides a skin published twice under the same name by the same author
-  /// for the same consoles (kept: the most downloaded).
+  static String _canonicalSkinName(String raw) {
+    var value = raw.trim().toLowerCase();
+    const replacements = <String, String>{
+      'é': 'e', 'è': 'e', 'ê': 'e', 'ë': 'e',
+      'à': 'a', 'â': 'a', 'ä': 'a', 'á': 'a', 'ã': 'a',
+      'î': 'i', 'ï': 'i', 'í': 'i', 'ì': 'i',
+      'ô': 'o', 'ö': 'o', 'ó': 'o', 'ò': 'o', 'õ': 'o',
+      'ù': 'u', 'û': 'u', 'ü': 'u', 'ú': 'u',
+      'ç': 'c', 'ñ': 'n', 'ý': 'y', 'ÿ': 'y',
+    };
+    replacements.forEach((from, to) => value = value.replaceAll(from, to));
+    value = value.replaceAll(RegExp(r'\s*\(\d+\)\s*$'), '');
+    value = value.replaceAll(RegExp(r'\s+copy(?:\s+\d+)?\s*$'), '');
+    value = value.replaceAll(RegExp(r'[_.\-/\\]+'), ' ');
+    value = value.replaceAll(RegExp(r'[^\p{L}\p{N}\s]+', unicode: true), ' ');
+    return value.replaceAll(RegExp(r'\s+'), ' ').trim();
+  }
+
+  static String _canonicalAuthor(String? raw) {
+    if (raw == null) return '';
+    return raw.trim().toLowerCase().replaceFirst(RegExp(r'^@+'), '').replaceAll(RegExp(r'\s+'), ' ');
+  }
+
+  static int _skinRank(LibretroCatalogSkin entry) {
+    var score = 0;
+    if (entry.bundled != null) score += 1000000000;
+    score += entry.downloadCount ?? 0;
+    if (entry.thumbnailURL != null && entry.thumbnailURL!.isNotEmpty) score += 1000;
+    if (entry.license != null && entry.license!.isNotEmpty) score += 100;
+    if ((entry.author ?? '').trim().isNotEmpty) score += 10;
+    return score;
+  }
+
+  static LibretroCatalogSkin _mergeSkinMetadata(
+    LibretroCatalogSkin primary,
+    LibretroCatalogSkin secondary,
+  ) {
+    final sources = <String>{
+      primary.source,
+      ...primary.catalogSources,
+      secondary.source,
+      ...secondary.catalogSources,
+    }.toList();
+    String? pickText(String? a, String? b) => (a != null && a.trim().isNotEmpty) ? a : (b != null && b.trim().isNotEmpty ? b : null);
+    return LibretroCatalogSkin(
+      key: primary.key,
+      source: primary.source,
+      name: primary.name,
+      consoles: primary.consoles,
+      author: pickText(primary.author, secondary.author),
+      origin: pickText(primary.origin, secondary.origin),
+      thumbnailURL: pickText(primary.thumbnailURL, secondary.thumbnailURL),
+      downloadCount: (primary.downloadCount ?? 0) >= (secondary.downloadCount ?? 0)
+          ? primary.downloadCount ?? secondary.downloadCount
+          : secondary.downloadCount,
+      license: pickText(primary.license, secondary.license),
+      archive: primary.archive ?? secondary.archive,
+      overlay: primary.overlay ?? secondary.overlay,
+      excludedReason: primary.excludedReason ?? secondary.excludedReason,
+      supports: pickText(primary.supports, secondary.supports),
+      bundled: primary.bundled ?? secondary.bundled,
+      catalogSources: sources,
+    );
+  }
+
+  /// Public deduplication helper for unit tests and catalog merging.
+  static List<LibretroCatalogSkin> deduplicateEntries(List<LibretroCatalogSkin> entries) =>
+      _withoutDuplicateNames(entries);
+
+  /// Hides a skin published twice under the same canonical name (ignoring
+  /// accents, separators, case and copy suffixes) for the same consoles,
+  /// merging authorless matches and keeping the richest metadata + all sources.
   static List<LibretroCatalogSkin> _withoutDuplicateNames(List<LibretroCatalogSkin> entries) {
     final kept = <String, LibretroCatalogSkin>{};
+    final byNameConsole = <String, String>{};
+    final authoredByNameConsole = <String, String>{};
     for (final entry in entries) {
       final consoles = <String>[...entry.consoles]..sort();
-      final identity = '${entry.name.trim().toLowerCase()}|${(entry.author ?? '').trim().toLowerCase()}|${consoles.join(',')}';
-      final previous = kept[identity];
-      if (previous == null) {
+      final canonicalName = _canonicalSkinName(entry.name);
+      final canonicalAuthor = _canonicalAuthor(entry.author);
+      final nameKey = '$canonicalName|${consoles.join(',')}';
+      var identity = '$canonicalName|$canonicalAuthor|${consoles.join(',')}';
+
+      String? targetKey;
+      if (kept.containsKey(identity)) {
+        targetKey = identity;
+      } else if (canonicalAuthor.isEmpty && authoredByNameConsole.containsKey(nameKey)) {
+        // Authorless duplicate matches an existing authored entry for the same consoles.
+        targetKey = authoredByNameConsole[nameKey];
+      } else if (canonicalAuthor.isNotEmpty) {
+        final existingNoAuthor = '$canonicalName||${consoles.join(',')}';
+        if (kept.containsKey(existingNoAuthor)) {
+          // Promote the authored key and merge the earlier authorless entry.
+          final earlier = kept.remove(existingNoAuthor)!;
+          final pick = _skinRank(entry) >= _skinRank(earlier)
+              ? _mergeSkinMetadata(entry, earlier)
+              : _mergeSkinMetadata(earlier, entry);
+          kept[identity] = pick;
+          byNameConsole[nameKey] = identity;
+          authoredByNameConsole[nameKey] = identity;
+          continue;
+        }
+      }
+
+      if (targetKey == null) {
         kept[identity] = entry;
+        byNameConsole.putIfAbsent(nameKey, () => identity);
+        if (canonicalAuthor.isNotEmpty) authoredByNameConsole[nameKey] = identity;
       } else {
-        final winner = previous.bundled != null ? previous : entry.bundled != null ? entry :
-            (entry.downloadCount ?? 0) > (previous.downloadCount ?? 0) ? entry : previous;
-        kept[identity] = winner.withCatalogSources(<String>[
-          previous.source, ...previous.catalogSources, entry.source, ...entry.catalogSources,
-        ]);
+        final previous = kept[targetKey]!;
+        final merged = _skinRank(entry) > _skinRank(previous)
+            ? _mergeSkinMetadata(entry, previous)
+            : _mergeSkinMetadata(previous, entry);
+        kept[targetKey] = merged;
       }
     }
     return kept.values.toList();

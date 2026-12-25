@@ -1,6 +1,6 @@
 # Controller overlay sources and original credits
 
-The pinned catalogue contains **370 overlays** (267 playable touch-overlay candidates across 41 Libretro consoles and 103 excluded reference entries): all **258 original overlays** (230 Libretro common-overlays and 28 PocketArch entries) remain verbatim with unchanged compatibility exclusions and layout/image lists, plus **112 newly indexed playable touch overlays** across four additional pinned open-licensed collections and newly mapped Lot 1/Lot 2 common-overlays. Files are fetched only when selected; this index does not bundle the artwork.
+The pinned catalogue contains **376 overlays** (273 playable touch-overlay candidates across 41 Libretro consoles and 103 excluded reference entries): all **258 original overlays** (230 Libretro common-overlays and 28 PocketArch entries) remain verbatim with unchanged compatibility exclusions and layout/image lists, plus **118 newly indexed playable touch overlays** across six additional pinned open-licensed collections and newly mapped Lot 1/Lot 2 common-overlays. Files are fetched only when selected; this index does not bundle the artwork.
 
 | Collection | Authors and terms | Exact revision |
 | --- | --- | --- |
@@ -10,6 +10,8 @@ The pinned catalogue contains **370 overlays** (267 playable touch-overlay candi
 | [Oshanotter Overlays](https://github.com/Oshanotter/RetroArch-Overlays) | Oshanotter; MIT. GBA SP and Nintendo DS portrait touch overlays. | `851e69c5dec2f6138223413a2f5587146eb40aea` |
 | [SlatePad](https://github.com/atomicink/SlatePad) | atomicink; MIT. Zero-occlusion RetroPad and GBA touch overlays. | `66797baae4368e3b76d68165d29598296bb465bb` |
 | [RetroPie Interactive Overlays](https://github.com/etheling/retropie-ia-overlays) | etheling; [CC0-1.0](https://creativecommons.org/publicdomain/zero/1.0/). Interactive landscape touch overlays. | `e3d7f8717192e2c087db847085c94d839b32b7a7` |
+| [Lemuroid RetroArch Overlays](https://github.com/RadhiFadlillah/retroarch-lemuroid-overlay) | RadhiFadlillah; [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Lemuroid-style GBA, NES, SNES and PSX touch overlays. | `ca6c96755c87399434c9a645ff3119ae8594845e` |
+| [gtaforever00 RetroArch Overlays](https://github.com/gtaforever00/retroarch-overlays) | gtaforever00; [GPL-3.0](https://www.gnu.org/licenses/gpl-3.0.html). Wide 18.5:9 GBA touch overlay. | `387b9001c359a2ecac3a8ec6f368c48649448df9` |
 
 ## Creator credits supplied by the original CFG headers
 
