@@ -1,0 +1,125 @@
+From 9da8f167dd35caaf5d6ca578f5e20b5deecdee72 Mon Sep 17 00:00:00 2001
+From: scratch <scratch@local>
+Date: Fri, 25 Dec 2026 19:20:45 +0100
+Subject: [PATCH] 0529: async dm-encode drain across nvn_be_submit calls
+
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index e999e1c11..48c556299 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -2057,7 +2057,8 @@ static void up_owner_check(const char *where) {
+ // Old-queue command buffers (readback / diagnostics / present; to be deleted once M4-4 and M4-5 are migrated away): uploads are already on the Metal 4 queue, and there is no ordering guarantee between the two queues -
+ // wait for the upload to complete after flushing it, and only then can the old queue read the upload result (nvn_be_read_texels waited first and flushed afterwards, the readback beat the upload, 4 failures on t_nvn upload content)
+ static void up_wait_zero(_Atomic int *v);
+-static id<MTLCommandBuffer> q_cb(void) { if (on_sub_thread()) { up_flush(); rec_drain(); up_wait_zero(&g_up_pending); } return [g_q commandBuffer]; }
++static void rb_piece_mark_drained(void);   // RewindBox (patch 0529)
++static id<MTLCommandBuffer> q_cb(void) { if (on_sub_thread()) { up_flush(); rec_drain(); rb_piece_mark_drained(); up_wait_zero(&g_up_pending); } return [g_q commandBuffer]; }
+ static post_op *g_post; static int g_npost, g_postcap;
+ // One autorelease pool per submission: submissions run on a guest thread (long-lived, no run loop, never drains the implicit pool), so objects autoreleased in the Metal replay
+ // (command buffers, encoders, pass descriptors, etc.) are never released unless put in a pool. Measured on the character select screen of a real iOS device: the host heap grows by about 47 objects per frame, 0.22 MiB/s.
+@@ -5373,12 +5374,18 @@ static void mdxchk_after(void) {   // nvn_be_sub_commit (the replaying thread),
+ #include "rb_piece_hold.h"   // RewindBox (patch 0337)
+ static rb_piece_hold g_rb_piece;   // submit thread only (nvn_be_submit and nvn_be_xq_flush run under the submit lock)
+ static uint64_t g_rb_piece_wait_ns;   // the calls' end waits (t_rb_blk[1] grown by them), for the 3000-submission line
++static int g_rb_submit_async_drain = -1;   // RewindBox (patch 0529): S2A_RB_SUBMIT_ASYNC_DRAIN (default 1; =0 drains at every nvn_be_submit)
++static void rb_piece_mark_drained(void) { if (!g_rb_piece.depth) g_rb_piece.held = 0; }
+ static void rb_piece_option(void) {
+     static int read; if (read) return; read = 1;
+     const char *v = getenv("S2A_RB_PIECE_DRAIN");
+     g_rb_piece.each = rb_piece_drain_each_asked(v);
+-    MLOG("[rb-piece] %s (S2A_RB_PIECE_DRAIN; patch 0337)", g_rb_piece.each ? "the encode thread is waited for after every submission piece, as in IPA 829"
+-                                                                  : "the encode thread is waited for once at the end of each submit call, not after every piece of it");
++    const char *a = getenv("S2A_RB_SUBMIT_ASYNC_DRAIN");
++    g_rb_submit_async_drain = !(a && !strcmp(a, "0"));
++    MLOG("[rb-piece] %s (S2A_RB_PIECE_DRAIN; patch 0337); async submit drain=%s (S2A_RB_SUBMIT_ASYNC_DRAIN; patch 0529)",
++         g_rb_piece.each ? "the encode thread is waited for after every submission piece, as in IPA 829"
++                         : "the encode thread is waited for once at the end of each submit call, not after every piece of it",
++         g_rb_submit_async_drain ? "on" : "off");
+ }
+ static void rb_piece_call_begin(void) { rb_piece_option(); rb_piece_call_enter(&g_rb_piece); }
+ static void rb_piece_call_end(void) {
+@@ -5386,6 +5393,10 @@ static void rb_piece_call_end(void) {
+     uint64_t b0 = t_rb_blk[1]; rec_drain(); g_rb_piece_wait_ns += t_rb_blk[1] - b0;
+     if (rb_pass_why_on()) g_rb_ph_call_end_ns += t_rb_blk[1] - b0;   // RewindBox (lean 0329): [rb-submit-phases] call_end_wait
+ }
++static void rb_piece_call_end_submit(void) {
++    if (g_rb_submit_async_drain > 0) { (void)rb_piece_call_leave_async(&g_rb_piece); return; }
++    rb_piece_call_end();
++}
+ uint64_t nvn_be_sub_commit(void) {
+     RB_PH_AT(RB_PH_COMMIT);   // RewindBox (lean 0329): [rb-submit-phases]
+     gpu_hang_inject();
+@@ -5565,7 +5576,7 @@ static void queue_wait_event(void *ev, uint64_t v) {   // the wait itself; the r
+ }
+ void nvn_be_queue_wait_event(void *ev, uint64_t v) {
+     if (!ev) return;
+-    mtl_init(); rec_drain();
++    mtl_init(); rec_drain(); if (on_sub_thread()) rb_piece_mark_drained();
+     queue_wait_event(ev, v);
+ }
+ // CPU 上等别的队列的共享事件到 v（最多 timeout_ns）；返回 1 = 已到
+@@ -5593,7 +5604,7 @@ static void mtl_finish_gpu(void) {
+     // Callers must end the current render / blit pass before this call.
+     // ReadTexels may initialize a texture after replay has started. Publish
+     // its deferred upload before waiting; only the submit thread owns it.
+-    if (on_sub_thread()) { up_flush(); rec_drain(); }
++    if (on_sub_thread()) { up_flush(); rec_drain(); rb_piece_mark_drained(); }
+     if (g_fence) nvn_be_wait(g_fence, UINT64_MAX);
+     up_wait_zero(&g_up_pending);
+ }
+@@ -5604,7 +5615,7 @@ void mtl_present_flush(void);
+ void nvn_be_finish(void) { if (on_sub_thread() && g_nlc && !g_cb) rb_lc_flush_pending(); mtl_finish_gpu(); }
+ // nvnQueueFinish 分两段（hle_nvn.c queue_finish）：持提交锁只做「冲掉本线程的上传批 + 记下要等的栅栏」，放锁后再等 GPU——
+ //   等 GPU 期间别的线程照常提交（直连线 11-02 建议：FE 风花雪月加载线程每个资源 Finish 一次，持锁等会把渲染线程的提交全挡住）
+-uint64_t nvn_be_finish_publish(void) { if (on_sub_thread()) { if (g_nlc && !g_cb) rb_lc_flush_pending(); up_flush(); rec_drain(); } return g_fence; }
++uint64_t nvn_be_finish_publish(void) { if (on_sub_thread()) { if (g_nlc && !g_cb) rb_lc_flush_pending(); up_flush(); rec_drain(); rb_piece_mark_drained(); } return g_fence; }
+ void nvn_be_finish_wait(uint64_t fence) { if (fence) nvn_be_wait(fence, UINT64_MAX); up_wait_zero(&g_up_pending); }
+ static void present_drop_for_suspend(void);
+ static void rb_pso_user_flush(void);
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index d59e7badf..d58e7af2e 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -127,6 +127,7 @@ static _Atomic int g_rb_session_tables_option;   // RewindBox (patch 0629)
+ int nvn_be_shutdown_session(void) {
+     rb_sub_open(2);   // RewindBox (patch 0071): no idle release by the pressure handler from here to the next session's first submission end (it waits for one under way; nvn_mtl.m rb_press_release)
+     int e = session_wait_backend(); if (e) { MLOG("【红】重启：Metal 工作仍持有旧会话 (%d)", e); return e; }
++    g_rb_piece.depth = 0; g_rb_piece.held = 0;   // RewindBox (patch 0529): clear deferred submit hold after backend drain
+     if (rb_hash_drain()) return -ETIMEDOUT;
+     if (rb_park_compat()) {
+         // Guest/encode and upload producers are already retired by session_wait_backend.
+diff --git a/graphics/nvn/gfx/nvn/nvn_xqueue.inc b/graphics/nvn/gfx/nvn/nvn_xqueue.inc
+index 01c18c28b..4dbea273a 100644
+--- a/graphics/nvn/gfx/nvn/nvn_xqueue.inc
++++ b/graphics/nvn/gfx/nvn/nvn_xqueue.inc
+@@ -439,7 +439,11 @@ void nvn_be_submit(void *q, const uint64_t *h, int n) {
+     xq_drain_ready();
+     for (int i = 0; i < g_nxq; i++) if (g_xq[i].parked && g_xq_subs - g_xq[i].since > XQ_WATCHDOG) { xq_force(&g_xq[i], "still parked after 256 submissions"); i = -1; }
+     xq_stats();
++#ifdef RB_XQ_TEST_DEVICE
+     rb_piece_call_end();   // RewindBox (patch 0337)
++#else
++    rb_piece_call_end_submit();   // RewindBox (patch 0529): let dm-encode drain asynchronously until xq_flush / wait / present
++#endif
+ }
+ // QueueFinish / present on q: its parked work goes now
+ void nvn_be_xq_flush(void *q, const char *why) {
+diff --git a/graphics/nvn/gfx/nvn/rb_piece_hold.h b/graphics/nvn/gfx/nvn/rb_piece_hold.h
+index 57b14cd4a..beb4001d3 100644
+--- a/graphics/nvn/gfx/nvn/rb_piece_hold.h
++++ b/graphics/nvn/gfx/nvn/rb_piece_hold.h
+@@ -33,3 +33,10 @@ static inline int rb_piece_call_leave(rb_piece_hold *h) {
+     h->held = 0; h->calls_waited++;
+     return 1;
+ }
++// RewindBox (patch 0529): leave a submit call without draining when S2A_RB_SUBMIT_ASYNC_DRAIN is active (keeps h->held > 0
++//   so the next nvn_be_xq_flush / present / Finish / queue wait drains once for all accumulated submits).
++static inline int rb_piece_call_leave_async(rb_piece_hold *h) {
++    if (h->each) return rb_piece_call_leave(h);
++    if (h->depth > 0) h->depth--;
++    return 0;
++}
+-- 
+2.55.0.windows.5
+
