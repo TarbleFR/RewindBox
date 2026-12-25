@@ -1,0 +1,99 @@
+diff --git a/rpcs3/Emu/System.cpp b/rpcs3/Emu/System.cpp
+index 7df4fa7..d1e79c5 100644
+--- a/rpcs3/Emu/System.cpp
++++ b/rpcs3/Emu/System.cpp
+@@ -48,6 +48,7 @@
+ #include "ios/IOSBackgroundPause931.h" // REWINDBOX_BACKGROUND_PAUSE_TRANSITION_932
+ #include "ios/IOSPatchRelief932.h" // REWINDBOX_PATCH_RELIEF_932
+ #include "ios/IOSLocalProfileStore933.h" // REWINDBOX_LOCAL_PROFILE_933
++#include "ios/IOSTitleLevers.h" // Core 990: GTA V SPU Block Size Mega promotion
+ #endif
+ 
+ #include "Loader/PSF.h"
+@@ -2043,6 +2044,20 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
+ 				}
+ 			}
+ 
++			// Core 990 (Axe 2): promote GTA V from Safe to Mega SPU block size when the user did not
++			// explicitly override SPU Block Size (legacy custom config or sparse override key "cpu.spu_block_size").
++			// Mega keeps spu_verification=true + stack_mirror (safe for SPURS overlays) and uses an isolated
++			// disk/object cache (spu-mega-v1-tane.dat + block_size folded into spuobj key).
++			if (!m_ar && !ios_config_path_applied &&
++				rpcs3::ios::title_levers::is_gta_v_title(m_title_id) &&
++				g_cfg.core.spu_block_size.get() == spu_block_size_type::safe &&
++				!rpcs3::ios::patch_relief932::has_key(ios_override_keys, "cpu.spu_block_size") &&
++				(!ios_sparse_overrides_applied || !ios_override_keys.empty()))
++			{
++				g_cfg.core.spu_block_size.set(spu_block_size_type::mega);
++				sys_log.notice("REWINDBOX_SPU_MEGA_GTA5_990: promoted SPU Block Size Safe -> Mega for %s", m_title_id);
++			}
++
+ 			// REWINDBOX_PATCH_RELIEF_932 (ios/IOSPatchRelief932.h): which relievable settings this boot holds from the
+ 			// database alone. An overrides file that was applied but whose keys cannot be read back counts as unknown.
+ 			{
+diff --git a/rpcs3/ios/RPCS3IOS.cpp b/rpcs3/ios/RPCS3IOS.cpp
+index def5b0b..6e75dc3 100644
+--- a/rpcs3/ios/RPCS3IOS.cpp
++++ b/rpcs3/ios/RPCS3IOS.cpp
+@@ -634,6 +634,51 @@ void migrate_audio_953()
+ 		prev_ts ? 1 : 0, next.enable_time_stretching ? 1 : 0, prev_buf, next.desired_buffer_duration_ms));
+ }
+ 
++// Core 990 (Axe 1): once per installation, migrate legacy global PPU LLVM Pipeline default from
++// Upstream ARM64 (0 IR passes) to Extended (EarlyCSE(true) + SimplifyCFG + InstCombine + DSE +
++// LICM + ADCE) when the legacy Build 444 boolean (PPU LLVM IR Passes) is false. Preserves EarlyCSE,
++// Extended, legacy_ir_passes=true, and any later manual user override after the marker is written.
++void migrate_ppu_llvm_pipeline_990()
++{
++	const std::string marker = fs::get_config_dir(true) + "rewindbox_ppu_pipeline_990.done";
++	if (fs::is_file(marker))
++	{
++		return;
++	}
++
++	settings_state_guard state_guard;
++	bool has_custom_config = false;
++	if (const auto result = rpcs3::ios::load_effective_settings({}, has_custom_config);
++		result != rpcs3::ios::settings_load_error::none)
++	{
++		emit_log(3, fmt::format("REWINDBOX_PPU_PIPELINE_990 global PPU LLVM Pipeline not migrated (%s); retried at the next launch",
++			std::string{rpcs3::ios::settings_load_error_detail(result)}));
++		return;
++	}
++
++	const ppu_llvm_pipeline_type previous = g_cfg.core.ppu_llvm_pipeline.get();
++	const bool legacy_ir_passes = g_cfg.core.ppu_llvm_ir_passes.get();
++	ppu_llvm_pipeline_type migrated = previous;
++	if (previous == ppu_llvm_pipeline_type::upstream && !legacy_ir_passes)
++	{
++		migrated = ppu_llvm_pipeline_type::extended;
++		g_cfg.core.ppu_llvm_pipeline.set(migrated);
++		if (!rpcs3::ios::save_global_settings())
++		{
++			emit_log(3, "REWINDBOX_PPU_PIPELINE_990 global PPU LLVM Pipeline not migrated (config.yml could not be saved); retried at the next launch");
++			return;
++		}
++	}
++
++	if (!fs::write_file(marker, fs::rewrite, std::string("1\n")))
++	{
++		emit_log(3, "REWINDBOX_PPU_PIPELINE_990 migration marker not written; the migration is checked again at the next launch");
++	}
++
++	emit_log(4, fmt::format("REWINDBOX_PPU_PIPELINE_990 global PPU LLVM Pipeline: %s -> %s (legacy_ir_passes=%d)",
++		previous, migrated, legacy_ir_passes ? 1 : 0));
++}
++
+ rpcs3_ios_status validate_game_settings_target(const char* title_id, rpcs3::ios::installed_game* installed_game = nullptr)
+ {
+ 	if (!title_id || !title_id[0])
+@@ -1641,6 +1686,9 @@ extern "C" rpcs3_ios_status rpcs3_ios_initialize(const rpcs3_ios_config* config)
+ 		migrate_global_shader_mode_939();
+ 		// REWINDBOX_AUDIO_MIGRATION_953: migrate legacy pre-Core-952 global audio defaults once per install.
+ 		migrate_audio_953();
++		// Core 990 (Axe 1): migrate legacy Upstream ARM64 (0 IR passes) global default to Extended
++		// (EarlyCSE(true) + SimplifyCFG + InstCombine + DSE + LICM + ADCE) once per install.
++		migrate_ppu_llvm_pipeline_990();
+ 		// REWINDBOX_WORK_INTERVAL_PROBE_940: once per process, on its own short-lived thread, can this app hand iOS a
+ 		// frame deadline (ios/IOSWorkInterval940.h)? A "start" line first: a process that stops during the probe leaves
+ 		// it without its result.
