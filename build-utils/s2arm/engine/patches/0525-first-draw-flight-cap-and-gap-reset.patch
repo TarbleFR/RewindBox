@@ -1,0 +1,139 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: scratch <scratch@local>
+Date: Fri, 25 Dec 2026 05:57:53 +0100
+Subject: [PATCH] 0525: raise in-flight first-draw window cap to 300 frames and
+ refresh after quiet gap
+
+Observed in Segment 69 (IPA 973, Fire Emblem 04007EF01F8AE000, f=601..900):
+123/133 [first-draw] refusals (92.5%) were blocked_frame_limit (RB_FIRST_EXPIRED), causing
+4.35 s of synchronous shader stalls (f=625: 1469.97 ms shared_wait + 578.25 ms msl_blocked;
+f=698: 1138.39 ms msl_blocked; f=836: 679.34 ms msl_blocked). g_rb_first_windows latched
+first_frame once with a hard 90-frame cap (3 s at 30 FPS), whereas entering town queues 61-71
+shaders in rb.urgent.msl (~6-8 s) and a material pair may reappear > 60 frames later for a
+subsequent stage/PSO.
+
+Pack (first, last, resets) into a tagged 64-bit uintptr_t (bit 63 tag, 30+30+3 bits, zero heap
+alloc, legacy fallback on 32-bit or >= 2^30 frames). Raise the in-flight skip cap from 90 to
+S2A_RB_FIRST_FLIGHT_CAP (default 300, clamped [4, 600]) and refresh the window (up to 2 resets,
+only when rb_first_recovery() && in_flight && rb_first_flight_window_on()) after
+> S2A_RB_FIRST_WINDOW_GAP quiet frames (default 60, 0 disables). Failed pairs (in_flight=0)
+retain the strict 4-frame cap; frame < first resets cleanly across session restarts.
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 3daf4ffcf..681cecb02 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -20119,16 +20119,62 @@ static int rb_first_proof_failure(int proof) {
+     }
+ }
+ static nvn_hmap g_rb_first_windows = {.klen=sizeof(rb_material_pair)};
+-// RewindBox (patch 0456 / 0499 / 0517): keep the 4-frame window when nothing is compiling or
+-// queued, and extend to a bounded 90 frames (~3 s at 30 FPS / 1.5 s at 60 FPS)
+-// while a ShaderFlight, queued shader, pending PSO, or vertex-padding job is actively queued/compiling.
++static _Atomic int g_rb_first_flight_cap_opt = -1;
++static int rb_first_flight_cap(void) {
++    int v = atomic_load_explicit(&g_rb_first_flight_cap_opt, memory_order_relaxed);
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_FIRST_FLIGHT_CAP");
++        v = (e && *e) ? atoi(e) : 300;
++        if (v < 4) v = 4;
++        if (v > 600) v = 600;
++        atomic_store_explicit(&g_rb_first_flight_cap_opt, v, memory_order_relaxed);
++    }
++    return v;
++}
++static _Atomic int g_rb_first_window_gap_opt = -1;
++static int rb_first_window_gap(void) {
++    int v = atomic_load_explicit(&g_rb_first_window_gap_opt, memory_order_relaxed);
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_FIRST_WINDOW_GAP");
++        v = (e && *e) ? atoi(e) : 60;
++        if (v < 0) v = 0;
++        if (v > 600) v = 600;
++        atomic_store_explicit(&g_rb_first_window_gap_opt, v, memory_order_relaxed);
++    }
++    return v;
++}
++// RewindBox (patch 0456 / 0499 / 0517 / 0525): keep the 4-frame window when nothing is compiling or
++// queued, and extend to a bounded S2A_RB_FIRST_FLIGHT_CAP (default 300 frames, ~10 s at 30 FPS /
++// 5 s at 60 FPS; 90 restores prior cap) while a ShaderFlight, queued shader, pending PSO, or
++// vertex-padding job is actively queued/compiling. Refresh the window (up to RB_FIRST_MAX_RESETS=2)
++// if the material pair was quiet for > S2A_RB_FIRST_WINDOW_GAP (default 60 frames; 0 disables) so
++// a VS/FS compiled during load does not expire a later PSO/camera-entry stage (Seg 69: 123/133
++// refusals were blocked_frame_limit causing 1.47 s shared_wait / 1.14 s msl_blocked).
+ static int rb_first_allow_ex(rb_material_pair pair, int record, int in_flight) {
+     uint64_t frame=atomic_load_explicit(&g_cur_frame,memory_order_relaxed);
+     uintptr_t v=(uintptr_t)nvn_hm_get(&g_rb_first_windows,&pair);
+-    unsigned limit = rb_first_recovery() ? ((in_flight && rb_first_flight_window_on()) ? 90u : 4u) : 2u;
+-    if (v) return rb_first_window(v-1, frame, limit) || rb_first_reject(RB_FIRST_EXPIRED);
++    unsigned limit = rb_first_recovery() ? ((in_flight && rb_first_flight_window_on()) ? (unsigned)rb_first_flight_cap() : 4u) : 2u;
++    if (v) {
++        uint64_t first = 0, last = 0;
++        unsigned resets = 0;
++        int packed = rb_first_unpack(v, &first, &last, &resets);
++        if (frame < first) {
++            if (record) nvn_hm_put(&g_rb_first_windows,&pair,(void *)rb_first_pack(frame, frame, 0u));
++            return 1;
++        }
++        int gap = rb_first_window_gap();
++        if (packed && rb_first_recovery() && in_flight && rb_first_flight_window_on() &&
++            gap > 0 && frame > last && (frame - last) > (uint64_t)gap && resets < RB_FIRST_MAX_RESETS) {
++            if (record) nvn_hm_put(&g_rb_first_windows,&pair,(void *)rb_first_pack(frame, frame, resets + 1u));
++            return 1;
++        }
++        if (!rb_first_window(first, frame, limit)) return rb_first_reject(RB_FIRST_EXPIRED);
++        if (record && packed && frame != last)
++            nvn_hm_put(&g_rb_first_windows,&pair,(void *)rb_first_pack(first, frame, resets));
++        return 1;
++    }
+     if (g_rb_first_windows.n>=4096 || frame==UINT64_MAX) return rb_first_reject(RB_FIRST_TABLE);
+-    if (record) nvn_hm_put(&g_rb_first_windows,&pair,(void *)(uintptr_t)(frame+1));
++    if (record) nvn_hm_put(&g_rb_first_windows,&pair,(void *)rb_first_pack(frame, frame, 0u));
+     return 1;
+ }
+ static rb_material_pair rb_material(NvShader *vs,NvShader *fs) {
+diff --git a/graphics/nvn/gfx/nvn/rb_first_draw.h b/graphics/nvn/gfx/nvn/rb_first_draw.h
+index 49f05d381..f8c9b55be 100644
+--- a/graphics/nvn/gfx/nvn/rb_first_draw.h
++++ b/graphics/nvn/gfx/nvn/rb_first_draw.h
+@@ -7,3 +7,37 @@ typedef struct { uint64_t vs, fs; } rb_material_pair;
+ static inline int rb_first_window(uint64_t first, uint64_t frame, unsigned limit) {
+     return frame >= first && frame - first < limit;
+ }
++// RewindBox (patch 0525): pack (first, last, resets) into a single non-NULL 64-bit entry
++// for g_rb_first_windows (bit 63 tags packed layout; 30 bits each for first+1 and last,
++// 3 bits for resets capped at 2; safe fallback to legacy frame+1 on 32-bit or >= 2^30 frames).
++#define RB_FIRST_PACK_MASK      0x3fffffffull
++#define RB_FIRST_PACK_MAX_FRAME (RB_FIRST_PACK_MASK - 1ull)
++#define RB_FIRST_PACK_TAG       (1ull << 63)
++#define RB_FIRST_MAX_RESETS     2u
++static inline uintptr_t rb_first_pack(uint64_t first, uint64_t last, unsigned resets) {
++#if UINTPTR_MAX >= 0xffffffffffffffffull
++    if (first < RB_FIRST_PACK_MAX_FRAME && last < RB_FIRST_PACK_MAX_FRAME) {
++        return (uintptr_t)(RB_FIRST_PACK_TAG |
++                           ((first + 1ull) & RB_FIRST_PACK_MASK) |
++                           ((last & RB_FIRST_PACK_MASK) << 30) |
++                           (((uint64_t)(resets & 7u)) << 60));
++    }
++#endif
++    (void)last; (void)resets;
++    return (uintptr_t)(first + 1ull);
++}
++static inline int rb_first_unpack(uintptr_t v, uint64_t *first, uint64_t *last, unsigned *resets) {
++#if UINTPTR_MAX >= 0xffffffffffffffffull
++    if (((uint64_t)v) & RB_FIRST_PACK_TAG) {
++        uint64_t u = (uint64_t)v;
++        *first = (u & RB_FIRST_PACK_MASK) - 1ull;
++        *last = (u >> 30) & RB_FIRST_PACK_MASK;
++        *resets = (unsigned)((u >> 60) & 7u);
++        return 1;
++    }
++#endif
++    *first = v ? (uint64_t)(v - 1u) : 0ull;
++    *last = *first;
++    *resets = 0u;
++    return 0;
++}
+-- 
+2.55.0.windows.5
+
