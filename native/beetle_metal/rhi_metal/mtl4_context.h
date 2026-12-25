@@ -2114,6 +2114,7 @@ public:
 #if BEETLE_HAVE_MTL4_SDK
                 if (@available(iOS 26.0, *)) {
                     if (!compiler4_) return nil;
+                    if (![desc respondsToSelector:@selector(newSpatialScalerWithDevice:compiler:)]) return nil;
                     id<MTL4FXSpatialScaler> sc4 =
                         [desc newSpatialScalerWithDevice:device_ compiler:(id<MTL4Compiler>)compiler4_];
                     if (sc4) {
@@ -2138,8 +2139,12 @@ public:
             if (@available(iOS 26.0, *)) {
                 id<MTL4FXSpatialScaler> sc4 = (id<MTL4FXSpatialScaler>)scaler;
                 sc4.colorTexture = srcTex;
+                sc4.inputContentWidth = srcTex.width;
+                sc4.inputContentHeight = srcTex.height;
                 sc4.outputTexture = dstTex;
                 [sc4 encodeToCommandBuffer:(id<MTL4CommandBuffer>)activeCb4_];
+                sc4.colorTexture = nil;
+                sc4.outputTexture = nil;
                 needConsumerBarrier_ = true;
                 return true;
             }
@@ -2149,8 +2154,12 @@ public:
         if (@available(iOS 16.0, *)) {
             id<MTLFXSpatialScaler> sc3 = (id<MTLFXSpatialScaler>)scaler;
             sc3.colorTexture = srcTex;
+            sc3.inputContentWidth = srcTex.width;
+            sc3.inputContentHeight = srcTex.height;
             sc3.outputTexture = dstTex;
             [sc3 encodeToCommandBuffer:activeCb3_];
+            sc3.colorTexture = nil;
+            sc3.outputTexture = nil;
             return true;
         }
         return false;

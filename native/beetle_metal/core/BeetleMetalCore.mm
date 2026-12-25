@@ -144,7 +144,7 @@ struct NeoBeetleMetalInstance {
     std::unordered_map<std::string, std::string> optionStrings;
     std::atomic<bool> varsDirty{false};
 
-    // Emulation thread lifecycle (explicit 8 MiB stack; Darwin std::thread defaults to 512 KiB)
+    // Emulation thread lifecycle (explicit 16 MiB stack; matches LibretroSession.m, Darwin std::thread defaults to 512 KiB)
     pthread_t emuThread{};
     bool emuThreadStarted = false;
     std::atomic<bool> running{false};
@@ -1303,7 +1303,7 @@ static int ApiLoadGame(NeoBeetleMetalInstance* inst, const NeoBeetleMetalLaunchC
     inst->stopRequested.store(false, std::memory_order_release);
     inst->paused.store(false, std::memory_order_release);
     inst->running.store(true, std::memory_order_release);
-    static constexpr size_t kEmuThreadStackBytes = 8u * 1024u * 1024u;
+    static constexpr size_t kEmuThreadStackBytes = 16u * 1024u * 1024u;
     pthread_attr_t attr{};
     int createRc = -1;
     if (pthread_attr_init(&attr) == 0) {

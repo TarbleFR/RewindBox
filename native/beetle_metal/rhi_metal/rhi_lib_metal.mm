@@ -43,6 +43,8 @@
 #include <cstring>
 #include <dlfcn.h>
 #include <mutex>
+#include <pthread.h>
+#include <pthread/qos.h>
 #include <string>
 #include <sys/time.h>
 #include <time.h>
@@ -1076,33 +1078,44 @@ static void ProbeA1BGR5Support() {
     gMtl.a1bgr5Renderable = true;
 }
 
-static void PrewarmCommonPSOsAsync(MTLPixelFormat fmt, bool hasDepth, uint8_t filter) {
-    if (!gMtl.library || !gMtl.device) return;
-    struct HotEntry { uint32_t key; uint8_t frag; uint8_t depth; bool alpha; };
-    static const HotEntry kHot[] = {
-        { 0x00, kFragEarlyZ,       0, false }, // Untextured opaque (Early-Z HSR)
-        { 0x08, kFragEarlyZ,       0, false }, // Untextured opaque + dither (Early-Z HSR)
-        { 0x01, kFragEarlyZ,       2, false }, // 4bpp textured opaque (Early-Z HSR)
-        { 0x01, kFragEarlyZ,       1, false }, // 8bpp textured opaque (Early-Z HSR)
-        { 0x01, kFragPunchThrough, 2, true  }, // 4bpp textured punch-through (NO [[color(0)]])
-        { 0x01, kFragPunchThrough, 1, true  }, // 8bpp textured punch-through (NO [[color(0)]])
-        { 0x09, kFragEarlyZ,       2, false }, // 4bpp opaque + dither (Early-Z HSR)
-        { 0x09, kFragEarlyZ,       1, false }, // 8bpp opaque + dither (Early-Z HSR)
-        { 0x09, kFragPunchThrough, 2, true  }, // 4bpp punch-through + dither
-        { 0x09, kFragPunchThrough, 1, true  }, // 8bpp punch-through + dither
-        { 0x04, kFragProgrammable, 0, false }, // Untextured semi-trans
-        { 0x0C, kFragProgrammable, 0, false }, // Untextured semi-trans + dither
-        { 0x05, kFragProgrammable, 2, true  }, // 4bpp semi-trans
-        { 0x0D, kFragProgrammable, 2, true  }, // 4bpp semi-trans + dither
-        { 0x0D, kFragProgrammable, 2, false }, // 4bpp semi-trans + dither (no discard)
-        { 0x05, kFragProgrammable, 1, true  }, // 8bpp semi-trans
-        { 0x0D, kFragProgrammable, 1, true  }, // 8bpp semi-trans + dither
-        { 0x03, kFragProgrammable, 2, true  }, // 4bpp mask_test
-        { 0x07, kFragProgrammable, 2, true  }, // 4bpp mask_test + semi-trans
-        { 0x01, kFragEarlyZ,       0, false }, // 15bpp VRAM upload / opaque
-    };
-    gMtl.psoAsyncPending.fetch_add(1, std::memory_order_relaxed);
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+struct PrewarmPsoArgs {
+    MTLPixelFormat fmt;
+    bool hasDepth;
+    uint8_t filter;
+};
+
+static void* PrewarmCommonPSOsThreadEntry(void* raw) {
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+    PrewarmPsoArgs* args = static_cast<PrewarmPsoArgs*>(raw);
+    const MTLPixelFormat fmt = args->fmt;
+    const bool hasDepth = args->hasDepth;
+    const uint8_t filter = args->filter;
+    delete args;
+
+    @autoreleasepool {
+        struct HotEntry { uint32_t key; uint8_t frag; uint8_t depth; bool alpha; };
+        static const HotEntry kHot[] = {
+            { 0x00, kFragEarlyZ,       0, false }, // Untextured opaque (Early-Z HSR)
+            { 0x08, kFragEarlyZ,       0, false }, // Untextured opaque + dither (Early-Z HSR)
+            { 0x01, kFragEarlyZ,       2, false }, // 4bpp textured opaque (Early-Z HSR)
+            { 0x01, kFragEarlyZ,       1, false }, // 8bpp textured opaque (Early-Z HSR)
+            { 0x01, kFragPunchThrough, 2, true  }, // 4bpp textured punch-through (NO [[color(0)]])
+            { 0x01, kFragPunchThrough, 1, true  }, // 8bpp textured punch-through (NO [[color(0)]])
+            { 0x09, kFragEarlyZ,       2, false }, // 4bpp opaque + dither (Early-Z HSR)
+            { 0x09, kFragEarlyZ,       1, false }, // 8bpp opaque + dither (Early-Z HSR)
+            { 0x09, kFragPunchThrough, 2, true  }, // 4bpp punch-through + dither
+            { 0x09, kFragPunchThrough, 1, true  }, // 8bpp punch-through + dither
+            { 0x04, kFragProgrammable, 0, false }, // Untextured semi-trans
+            { 0x0C, kFragProgrammable, 0, false }, // Untextured semi-trans + dither
+            { 0x05, kFragProgrammable, 2, true  }, // 4bpp semi-trans
+            { 0x0D, kFragProgrammable, 2, true  }, // 4bpp semi-trans + dither
+            { 0x0D, kFragProgrammable, 2, false }, // 4bpp semi-trans + dither (no discard)
+            { 0x05, kFragProgrammable, 1, true  }, // 8bpp semi-trans
+            { 0x0D, kFragProgrammable, 1, true  }, // 8bpp semi-trans + dither
+            { 0x03, kFragProgrammable, 2, true  }, // 4bpp mask_test
+            { 0x07, kFragProgrammable, 2, true  }, // 4bpp mask_test + semi-trans
+            { 0x01, kFragEarlyZ,       0, false }, // 15bpp VRAM upload / opaque
+        };
         for (const auto& item : kHot) {
             GetOrBuildRenderPSO(item.key, item.frag, filter, item.depth, false, item.alpha, hasDepth, fmt);
         }
@@ -1127,8 +1140,29 @@ static void PrewarmCommonPSOsAsync(MTLPixelFormat fmt, bool hasDepth, uint8_t fi
         // Also warm guaranteed universal fallback PSO
         GetOrBuildRenderPSO(0x0Fu, kFragProgrammable, 7u, 3u, true, true, hasDepth, fmt);
         SaveBinaryArchive();
+    }
+    gMtl.psoAsyncPending.fetch_sub(1, std::memory_order_relaxed);
+    return nullptr;
+}
+
+static void PrewarmCommonPSOsAsync(MTLPixelFormat fmt, bool hasDepth, uint8_t filter) {
+    if (!gMtl.library || !gMtl.device) return;
+    static constexpr size_t kPrewarmThreadStackBytes = 4u * 1024u * 1024u;
+    PrewarmPsoArgs* args = new PrewarmPsoArgs{ fmt, hasDepth, filter };
+    gMtl.psoAsyncPending.fetch_add(1, std::memory_order_relaxed);
+    pthread_t tid{};
+    pthread_attr_t attr{};
+    int createRc = -1;
+    if (pthread_attr_init(&attr) == 0) {
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        pthread_attr_setstacksize(&attr, kPrewarmThreadStackBytes);
+        createRc = pthread_create(&tid, &attr, &PrewarmCommonPSOsThreadEntry, args);
+        pthread_attr_destroy(&attr);
+    }
+    if (createRc != 0) {
+        delete args;
         gMtl.psoAsyncPending.fetch_sub(1, std::memory_order_relaxed);
-    });
+    }
 }
 
 // ============================================================================
@@ -1281,16 +1315,6 @@ static std::string ExtractRomStem(const std::string& path) {
     return base;
 }
 
-static std::string ParentDirPath(const std::string& path) {
-    if (path.empty()) return "";
-    size_t end = path.size();
-    while (end > 1u && (path[end - 1u] == '/' || path[end - 1u] == '\\')) {
-        --end;
-    }
-    const size_t slash = path.find_last_of("/\\", end - 1u);
-    return (slash == std::string::npos) ? "" : path.substr(0u, slash);
-}
-
 static bool IsHdTextureImageFilename(NSString* name) {
     if (!name || name.length == 0 || [name hasPrefix:@"."]) return false;
     NSString* ext = name.pathExtension.lowercaseString;
@@ -1325,8 +1349,6 @@ static bool DirHasHdTextureImages(NSString* dirPath, int maxDepth = 2) {
 static void ProbeHdTexturePackPresent() {
     bool found = false;
     const std::string stem = ExtractRomStem(gMtl.romPath);
-    const std::string romDir = ParentDirPath(gMtl.romPath);
-    const std::string savesParent = ParentDirPath(gMtl.savesDir);
 
     auto checkDir = [&](const std::string& dir) {
         if (found || dir.empty()) return;
@@ -1334,21 +1356,10 @@ static void ProbeHdTexturePackPresent() {
         if (DirHasHdTextureImages(ns)) found = true;
     };
 
-    if (!gMtl.savesDir.empty()) {
-        if (!stem.empty()) {
-            checkDir(gMtl.savesDir + "/" + stem + "-texture-replacements");
-            checkDir(gMtl.savesDir + "/" + stem + "-texture-replacements-pages");
-        }
-        checkDir(gMtl.savesDir + "/texture-replacements");
-        checkDir(gMtl.savesDir + "/texture-replacements-pages");
-    }
-    if (!savesParent.empty() && !stem.empty()) {
-        checkDir(savesParent + "/Beetle PSX HW/" + stem + "-texture-replacements");
-        checkDir(savesParent + "/Beetle PSX HW/" + stem + "-texture-replacements-pages");
-    }
-    if (!romDir.empty() && !stem.empty()) {
-        checkDir(romDir + "/" + stem + "-texture-replacements");
-        checkDir(romDir + "/" + stem + "-texture-replacements-pages");
+    // Match rhi_tt.c texture_tracker_set_texture_dir_mode(2): only per-game folders under savesDir.
+    if (!gMtl.savesDir.empty() && !stem.empty()) {
+        checkDir(gMtl.savesDir + "/" + stem + "-texture-replacements");
+        checkDir(gMtl.savesDir + "/" + stem + "-texture-replacements-pages");
     }
     gMtl.hdPackPresent = found;
 }
@@ -6772,7 +6783,10 @@ void rhi_metal_copy_rect(uint16_t src_x, uint16_t src_y, uint16_t dst_x, uint16_
                 const uint32_t wantH = uint32_t(std::round(double(h) * double(sy)));
                 const uint32_t cw = std::min(wantW, std::min(ss.texW - ox, ds.texW - tx));
                 const uint32_t ch = std::min(wantH, std::min(ss.texH - oy, ds.texH - ty));
-                if (cw > 0 && ch > 0) {
+                const bool pixDisjoint = (sIdx != dIdx) ||
+                                         (ox + cw <= tx) || (tx + cw <= ox) ||
+                                         (oy + ch <= ty) || (ty + ch <= oy);
+                if (cw > 0 && ch > 0 && pixDisjoint) {
                     EncodeBatchesToCommandBuffer(false);
                     EnsureFrameSlotAcquired();
                     {
