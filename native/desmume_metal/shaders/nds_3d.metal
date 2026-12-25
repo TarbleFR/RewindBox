@@ -1403,3 +1403,273 @@ kernel void nds3d_shadow_apply(
     col.rgb = clamp(mix(deepShadow, col.rgb, ao), half3(0.0h), half3(1.0h));
     outColor.write(col, gid);
 }
+
+// ============================================================================
+// 3-Pass Analytical SMAA 1x Compute Pipeline on 3D Output (Metal 4 & Metal 3)
+// Zero-LUT exact trapezoid coverage integration, runs BEFORE 2D HUD composition
+// so 2D text stays crisp while EdgeMark/Fog & 3D silhouettes get full AA.
+// ============================================================================
+
+struct Nds3DSmaaParams {
+    uint  fbWidth;
+    uint  fbHeight;
+    float edgeThreshold;
+    uint  maxSearchSteps;
+};
+
+static inline half smaa_color_delta(half4 a, half4 b) {
+    if (a.a < 0.5h || b.a < 0.5h) {
+        return 0.0h;
+    }
+    const half3 d = abs(a.rgb - b.rgb);
+    return max(max(d.r, d.g), d.b);
+}
+
+// Pass 1: Color edge detection with local contrast adaptation (alpha-cutout safe)
+kernel void nds3d_smaa_edge(
+    texture2d<half, access::read>  inColor  [[texture(0)]],
+    texture2d<half, access::write> outEdges [[texture(1)]],
+    constant Nds3DSmaaParams&      p        [[buffer(0)]],
+    uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= p.fbWidth || gid.y >= p.fbHeight) return;
+
+    const half4 cC = inColor.read(gid);
+    if (cC.a < 0.5h) {
+        outEdges.write(half4(0.0h), gid);
+        return;
+    }
+
+    const int2 fbMax = int2(int(p.fbWidth) - 1, int(p.fbHeight) - 1);
+    const int2 ip = int2(gid);
+    const half4 cL = inColor.read(uint2(clamp(ip + int2(-1,  0), int2(0), fbMax)));
+    const half4 cT = inColor.read(uint2(clamp(ip + int2( 0, -1), int2(0), fbMax)));
+
+    const half dL = (gid.x > 0u) ? smaa_color_delta(cC, cL) : 0.0h;
+    const half dT = (gid.y > 0u) ? smaa_color_delta(cC, cT) : 0.0h;
+    const half thresh = half(p.edgeThreshold);
+
+    half2 edges = step(half2(thresh), half2(dL, dT));
+    if (edges.x == 0.0h && edges.y == 0.0h) {
+        outEdges.write(half4(0.0h), gid);
+        return;
+    }
+
+    // Local contrast adaptation suppresses noisy low-contrast interior ripples near sharp edges
+    const half4 cR  = inColor.read(uint2(clamp(ip + int2( 1,  0), int2(0), fbMax)));
+    const half4 cB  = inColor.read(uint2(clamp(ip + int2( 0,  1), int2(0), fbMax)));
+    const half4 cLL = inColor.read(uint2(clamp(ip + int2(-2,  0), int2(0), fbMax)));
+    const half4 cTT = inColor.read(uint2(clamp(ip + int2( 0, -2), int2(0), fbMax)));
+
+    const half dR  = smaa_color_delta(cC, cR);
+    const half dB  = smaa_color_delta(cC, cB);
+    const half dLL = smaa_color_delta(cL, cLL);
+    const half dTT = smaa_color_delta(cT, cTT);
+
+    const half maxDelta = max(max(dL, dT), max(max(dR, dB), max(dLL, dTT)));
+    edges *= step(maxDelta, 2.0h * half2(dL, dT));
+    outEdges.write(half4(edges.x, edges.y, 0.0h, 1.0h), gid);
+}
+
+static inline float2 smaa_line_trapezoid(float y0, float y1) {
+    if (y0 >= 0.0f && y1 >= 0.0f) {
+        return float2(0.5f * (y0 + y1), 0.0f);
+    }
+    if (y0 <= 0.0f && y1 <= 0.0f) {
+        return float2(0.0f, 0.5f * (-y0 - y1));
+    }
+    const float denom = max(abs(y1 - y0), 1e-6f);
+    if (y0 > 0.0f) {
+        const float t = y0 / denom;
+        return float2(0.5f * y0 * t, 0.5f * (-y1) * (1.0f - t));
+    }
+    const float t = (-y0) / denom;
+    return float2(0.5f * y1 * (1.0f - t), 0.5f * (-y0) * t);
+}
+
+static inline float2 smaa_analytical_area(float d1,
+                                          float d2,
+                                          bool c1Pos,
+                                          bool c1Neg,
+                                          bool c2Pos,
+                                          bool c2Neg) {
+    const int s1 = (c1Pos && !c1Neg) ? 1 : ((!c1Pos && c1Neg) ? -1 : 0);
+    const int s2 = (c2Pos && !c2Neg) ? 1 : ((!c2Pos && c2Neg) ? -1 : 0);
+    if (s1 == 0 && s2 == 0) {
+        return float2(0.0f);
+    }
+
+    const float L = max(d1 + d2 + 1.0f, 1.0f);
+    const float t0 = d1 / L;
+    const float t1 = (d1 + 1.0f) / L;
+
+    if (s1 != 0 && s2 != 0) {
+        if (s1 == -s2) {
+            // Z-shape diagonal ramp across full span L
+            const float h1 = 0.5f * float(s1);
+            const float h2 = 0.5f * float(s2);
+            return smaa_line_trapezoid(mix(h1, h2, t0), mix(h1, h2, t1));
+        }
+        // U-shape: gentle end smoothing without over-rounding corners
+        const float hs = 0.35f * float(s1);
+        const float mid = 0.5f * L;
+        if (d1 + 0.5f < mid) {
+            const float u0 = saturate(t0 * 2.0f);
+            const float u1 = saturate(t1 * 2.0f);
+            return smaa_line_trapezoid(mix(hs, 0.0f, u0), mix(hs, 0.0f, u1));
+        }
+        const float u0 = saturate((t0 - 0.5f) * 2.0f);
+        const float u1 = saturate((t1 - 0.5f) * 2.0f);
+        return smaa_line_trapezoid(mix(0.0f, hs, u0), mix(0.0f, hs, u1));
+    }
+
+    // L-shape ramp from single crossing end
+    const float h1 = (s1 != 0) ? (0.5f * float(s1)) : 0.0f;
+    const float h2 = (s2 != 0) ? (0.5f * float(s2)) : 0.0f;
+    return smaa_line_trapezoid(mix(h1, h2, t0), mix(h1, h2, t1));
+}
+
+// Pass 2: Edge span search & analytical subpixel coverage weights
+// Output weights: x=blend p with TOP, y=blend (p-0,1) with BOTTOM,
+//                 z=blend p with LEFT, w=blend (p-1,0) with RIGHT.
+kernel void nds3d_smaa_weights(
+    texture2d<half, access::read>  inEdges    [[texture(0)]],
+    texture2d<half, access::write> outWeights [[texture(1)]],
+    constant Nds3DSmaaParams&      p          [[buffer(0)]],
+    uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= p.fbWidth || gid.y >= p.fbHeight) return;
+
+    const half2 e = inEdges.read(gid).rg;
+    if (e.r < 0.5h && e.g < 0.5h) {
+        outWeights.write(half4(0.0h), gid);
+        return;
+    }
+
+    const int maxSteps = int(max(p.maxSearchSteps, 4u));
+    const int w = int(p.fbWidth);
+    const int h = int(p.fbHeight);
+    const int x = int(gid.x);
+    const int y = int(gid.y);
+    half4 weights = half4(0.0h);
+
+    // Horizontal edge (e.g): separates pixel (x, y-1) above from pixel (x, y) below
+    if (e.g >= 0.5h) {
+        int dL = 0;
+        while (dL < maxSteps && (x - dL) > 0) {
+            if (inEdges.read(uint2(x - dL, y)).r >= 0.5h) break;
+            if (y > 0 && inEdges.read(uint2(x - dL, y - 1)).r >= 0.5h) break;
+            if (inEdges.read(uint2(x - dL - 1, y)).g < 0.5h) break;
+            dL++;
+        }
+        int dR = 0;
+        while (dR < maxSteps && (x + dR + 1) < w) {
+            if (inEdges.read(uint2(x + dR + 1, y)).r >= 0.5h) break;
+            if (y > 0 && inEdges.read(uint2(x + dR + 1, y - 1)).r >= 0.5h) break;
+            if (inEdges.read(uint2(x + dR + 1, y)).g < 0.5h) break;
+            dR++;
+        }
+
+        const int xLeft = x - dL;
+        const int xRightEdge = x + dR + 1;
+        const bool e1Bot = inEdges.read(uint2(xLeft, y)).r >= 0.5h;
+        const bool e1Top = (y > 0) ? (inEdges.read(uint2(xLeft, y - 1)).r >= 0.5h) : false;
+        const bool e2Bot = (xRightEdge < w) ? (inEdges.read(uint2(xRightEdge, y)).r >= 0.5h) : false;
+        const bool e2Top = (xRightEdge < w && y > 0) ? (inEdges.read(uint2(xRightEdge, y - 1)).r >= 0.5h) : false;
+
+        const float2 aH = smaa_analytical_area(float(dL), float(dR), e1Bot, e1Top, e2Bot, e2Top);
+        weights.x = half(saturate(aH.x));
+        weights.y = half(saturate(aH.y));
+    }
+
+    // Vertical edge (e.r): separates pixel (x-1, y) left from pixel (x, y) right
+    if (e.r >= 0.5h) {
+        int dU = 0;
+        while (dU < maxSteps && (y - dU) > 0) {
+            if (inEdges.read(uint2(x, y - dU)).g >= 0.5h) break;
+            if (x > 0 && inEdges.read(uint2(x - 1, y - dU)).g >= 0.5h) break;
+            if (inEdges.read(uint2(x, y - dU - 1)).r < 0.5h) break;
+            dU++;
+        }
+        int dD = 0;
+        while (dD < maxSteps && (y + dD + 1) < h) {
+            if (inEdges.read(uint2(x, y + dD + 1)).g >= 0.5h) break;
+            if (x > 0 && inEdges.read(uint2(x - 1, y + dD + 1)).g >= 0.5h) break;
+            if (inEdges.read(uint2(x, y + dD + 1)).r < 0.5h) break;
+            dD++;
+        }
+
+        const int yTop = y - dU;
+        const int yBotEdge = y + dD + 1;
+        const bool e1Right = inEdges.read(uint2(x, yTop)).g >= 0.5h;
+        const bool e1Left  = (x > 0) ? (inEdges.read(uint2(x - 1, yTop)).g >= 0.5h) : false;
+        const bool e2Right = (yBotEdge < h) ? (inEdges.read(uint2(x, yBotEdge)).g >= 0.5h) : false;
+        const bool e2Left  = (yBotEdge < h && x > 0) ? (inEdges.read(uint2(x - 1, yBotEdge)).g >= 0.5h) : false;
+
+        const float2 aV = smaa_analytical_area(float(dU), float(dD), e1Right, e1Left, e2Right, e2Left);
+        weights.z = half(saturate(aV.x));
+        weights.w = half(saturate(aV.y));
+    }
+
+    outWeights.write(weights, gid);
+}
+
+// Pass 3: Neighborhood blending (alpha-preserving so 3D-over-2D sky cutouts stay fringe-free)
+kernel void nds3d_smaa_blend(
+    texture2d<half, access::read>  inColor   [[texture(0)]],
+    texture2d<half, access::read>  inWeights [[texture(1)]],
+    texture2d<half, access::write> outColor  [[texture(2)]],
+    constant Nds3DSmaaParams&      p         [[buffer(0)]],
+    uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= p.fbWidth || gid.y >= p.fbHeight) return;
+
+    const half4 cC = inColor.read(gid);
+    if (cC.a < 0.5h) {
+        outColor.write(cC, gid);
+        return;
+    }
+
+    const half4 wSelf = inWeights.read(gid);
+    const half aTop   = wSelf.x;
+    const half aBot   = (gid.y + 1u < p.fbHeight) ? inWeights.read(uint2(gid.x, gid.y + 1u)).y : 0.0h;
+    const half aLeft  = wSelf.z;
+    const half aRight = (gid.x + 1u < p.fbWidth) ? inWeights.read(uint2(gid.x + 1u, gid.y)).w : 0.0h;
+
+    if (max(max(aTop, aBot), max(aLeft, aRight)) < 1e-4h) {
+        outColor.write(cC, gid);
+        return;
+    }
+
+    half3 outRgb = cC.rgb;
+    if ((aLeft + aRight) >= (aTop + aBot)) {
+        // Horizontal blend across vertical edges
+        half wL = aLeft;
+        half wR = aRight;
+        const half4 cL = (wL > 1e-4h && gid.x > 0u) ? inColor.read(uint2(gid.x - 1u, gid.y)) : cC;
+        const half4 cR = (wR > 1e-4h && gid.x + 1u < p.fbWidth) ? inColor.read(uint2(gid.x + 1u, gid.y)) : cC;
+        if (cL.a < 0.5h) wL = 0.0h;
+        if (cR.a < 0.5h) wR = 0.0h;
+        const half sum = wL + wR;
+        if (sum > 1e-4h) {
+            const half scale = (sum > 0.85h) ? (0.85h / sum) : 1.0h;
+            wL *= scale;
+            wR *= scale;
+            outRgb = cC.rgb * (1.0h - wL - wR) + cL.rgb * wL + cR.rgb * wR;
+        }
+    } else {
+        // Vertical blend across horizontal edges
+        half wT = aTop;
+        half wB = aBot;
+        const half4 cT = (wT > 1e-4h && gid.y > 0u) ? inColor.read(uint2(gid.x, gid.y - 1u)) : cC;
+        const half4 cB = (wB > 1e-4h && gid.y + 1u < p.fbHeight) ? inColor.read(uint2(gid.x, gid.y + 1u)) : cC;
+        if (cT.a < 0.5h) wT = 0.0h;
+        if (cB.a < 0.5h) wB = 0.0h;
+        const half sum = wT + wB;
+        if (sum > 1e-4h) {
+            const half scale = (sum > 0.85h) ? (0.85h / sum) : 1.0h;
+            wT *= scale;
+            wB *= scale;
+            outRgb = cC.rgb * (1.0h - wT - wB) + cT.rgb * wT + cB.rgb * wB;
+        }
+    }
+
+    outColor.write(half4(clamp(outRgb, half3(0.0h), half3(1.0h)), cC.a), gid);
+}

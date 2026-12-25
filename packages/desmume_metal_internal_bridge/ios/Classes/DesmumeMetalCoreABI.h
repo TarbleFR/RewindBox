@@ -248,6 +248,9 @@ typedef struct NeoDesmumeMetalAPI {
 
     // Optional real 3D soft shadows & contact occlusion (0=DS Native, 1=Subtle GTAO + Soft Penumbra, 2=Rich).
     void (*set_shadow_mode)(uint32_t mode);
+
+    // Optional 3-pass Metal 4 SMAA 1x anti-aliasing on 3D output (0=Off, 1=Medium, 2=High).
+    void (*set_smaa_preset)(uint32_t preset);
 } NeoDesmumeMetalAPI;
 
 typedef const NeoDesmumeMetalAPI* (*NeoDesmumeMetalGetAPIFn)(uint32_t requestedVersion);

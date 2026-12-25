@@ -24,6 +24,7 @@ struct Metal3DSettings {
     uint32_t textureScaling = 1;
     uint32_t msaaSamples = 1;
     uint32_t shadowMode = 0; // 0=DS Native, 1=Subtle GTAO + Soft Shadows, 2=Rich Soft Shadows
+    uint32_t smaaPreset = 0; // 0=Off, 1=Medium SMAA 1x, 2=High SMAA 1x
 };
 
 // Registers runtime/library handles used by gpu3DMetal (called by DesmumeMetalCore before NDS_Init)

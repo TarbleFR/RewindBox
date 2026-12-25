@@ -114,6 +114,14 @@ struct alignas(16) Nds3DGtaoParams {
 };
 static_assert(sizeof(Nds3DGtaoParams) == 32, "Nds3DGtaoParams must match MSL layout");
 
+struct alignas(16) Nds3DSmaaParams {
+    uint32_t fbWidth = 0;
+    uint32_t fbHeight = 0;
+    float edgeThreshold = 0.08f;
+    uint32_t maxSearchSteps = 12;
+};
+static_assert(sizeof(Nds3DSmaaParams) == 16, "Nds3DSmaaParams must match MSL layout");
+
 struct PendingTexUpscale {
     id<MTLTexture> dstTex = nil;
     size_t paramsOffset = 0;
@@ -535,6 +543,7 @@ public:
         }
         outColor5551Buf_ = nil;
         ReleaseGtaoTargets();
+        ReleaseSmaaTargets();
         ReleasePostScratchTex();
         DemotePolyInfoToMemoryless();
         DemoteDepthToMemoryless();
@@ -553,6 +562,7 @@ public:
         out5551IdleFrames_ = 0;
         postAuxIdleFrames_ = 0;
         gtaoIdleFrames_ = 0;
+        smaaIdleFrames_ = 0;
         postScratchIdleFrames_ = 0;
         hasShadowBatch_ = false;
         gRbMetalDirect2D3D.rendererReady = 0;
@@ -594,6 +604,7 @@ public:
         }
         activeMsaaSamples_ = reqMsaa;
         activeShadowMode_ = (s.shadowMode >= 2u) ? 2u : s.shadowMode;
+        activeSmaaPreset_ = (s.smaaPreset >= 2u) ? 2u : s.smaaPreset;
         CommonSettings.GFX3D_Renderer_TextureScalingFactor = 1;
         return Render3D::ApplyRenderingSettings(renderState);
     }
@@ -627,6 +638,9 @@ public:
                 if (postAuxIdleFrames_ >= 2u) {
                     DemoteDepthToMemoryless();
                 }
+            }
+            if (smaaIdleFrames_ >= 2u) {
+                ReleaseSmaaTargets();
             }
             if (postScratchIdleFrames_ >= 2u) {
                 ReleasePostScratchTex();
@@ -1021,6 +1035,8 @@ public:
             bool needGtao = (activeShadowMode_ > 0u) && (postCopyFastPso_ != nil) &&
                             (gtaoComputePso_ != nil) && (gtaoBlurHPso_ != nil) &&
                             (gtaoBlurVPso_ != nil) && (shadowApplyPso_ != nil);
+            bool needSmaa = (activeSmaaPreset_ > 0u) && (postCopyFastPso_ != nil) &&
+                            (smaaEdgePso_ != nil) && (smaaWeightPso_ != nil) && (smaaBlendPso_ != nil);
 
             if (needPostAux) {
                 postAuxIdleFrames_ = 0u;
@@ -1058,10 +1074,27 @@ public:
                 }
             }
 
+            if (needSmaa) {
+                smaaIdleFrames_ = 0u;
+                if (!EnsureSmaaTargets()) {
+                    needSmaa = false;
+                }
+            } else {
+                if (smaaIdleFrames_ < 181u) {
+                    smaaIdleFrames_++;
+                }
+                if (smaaIdleFrames_ > 180u && (smaaEdgeTex_ != nil || smaaWeightTex_ != nil)) {
+                    ReleaseSmaaTargetsIfIdle();
+                }
+            }
+
             if (!needPostAux && !needGtao && postAuxIdleFrames_ > 180u && gtaoIdleFrames_ > 180u) {
                 if (!depthMemoryless_) {
                     DemoteDepthToMemoryless();
                 }
+            }
+            if (!needPostAux && !needGtao && !needSmaa &&
+                postAuxIdleFrames_ > 180u && gtaoIdleFrames_ > 180u && smaaIdleFrames_ > 180u) {
                 if (postColorTex_[0] != nil || postColorTex_[1] != nil) {
                     ReclaimIdlePostAuxTargets();
                 }
@@ -1074,7 +1107,7 @@ public:
                 (fogOnlyPost && postFogOnlyPso_) ? postFogOnlyPso_ : postComputePso_;
 
             const bool needEdgeOrFog = (uniforms_.enableEdgeMark != 0u) || (uniforms_.enableFog != 0u);
-            const uint32_t extraGpuStages = needGtao ? 1u : 0u;
+            const uint32_t extraGpuStages = (needGtao ? 1u : 0u) + (needSmaa ? 1u : 0u);
             bool runTexPostChain = false;
             uint32_t gpuPostStages = 0u;
             if (extraGpuStages > 0u) {
@@ -1097,14 +1130,16 @@ public:
                 if (!postTex) {
                     runTexPostChain = false;
                     needGtao = false;
+                    needSmaa = false;
                     gpuPostStages = 0u;
                     if (!wantCpuCopy && needPostAux) wantCpuCopy = true;
                 } else if (gpuPostStages >= 2u) {
                     postScratchIdleFrames_ = 0u;
                     EnsurePostScratchTex();
                     if (!postScratchTex_) {
-                        // Graceful OOM degradation: drop extra pass rather than crashing
+                        // Graceful OOM degradation: drop extra passes rather than crashing
                         needGtao = false;
+                        needSmaa = false;
                         gpuPostStages = (needEdgeOrFog && activePostTexPso) ? 1u : 0u;
                         runTexPostChain = (!wantCpuCopy && gpuPostStages > 0u);
                     }
@@ -1179,6 +1214,18 @@ public:
                 gtaoSlice = gRuntime->Alloc3DUniform(slot, sizeof(gtaoParams));
                 if (gtaoSlice.cpuPtr) {
                     std::memcpy(gtaoSlice.cpuPtr, &gtaoParams, sizeof(gtaoParams));
+                }
+            }
+            Nds3DSmaaParams smaaParams{};
+            UniformSlice smaaSlice{};
+            if (needSmaa) {
+                smaaParams.fbWidth = uint32_t(_framebufferWidth);
+                smaaParams.fbHeight = uint32_t(_framebufferHeight);
+                smaaParams.edgeThreshold = (activeSmaaPreset_ >= 2u) ? 0.05f : 0.08f;
+                smaaParams.maxSearchSteps = (activeSmaaPreset_ >= 2u) ? 20u : 12u;
+                smaaSlice = gRuntime->Alloc3DUniform(slot, sizeof(smaaParams));
+                if (smaaSlice.cpuPtr) {
+                    std::memcpy(smaaSlice.cpuPtr, &smaaParams, sizeof(smaaParams));
                 }
             }
 
@@ -1548,6 +1595,43 @@ public:
                                 didDispatch = true;
                             }
 
+                            if (needSmaa && smaaSlice.cpuPtr && smaaEdgeTex_ && smaaWeightTex_) {
+                                if (didDispatch) {
+                                    [cenc barrierAfterEncoderStages:MTLStageDispatch
+                                                beforeEncoderStages:MTLStageDispatch
+                                                  visibilityOptions:MTL4VisibilityOptionDevice];
+                                }
+                                remStages--;
+                                id<MTLTexture> dst = ((remStages & 1u) == 0u) ? postTex : postScratchTex_;
+
+                                [cenc setComputePipelineState:smaaEdgePso_];
+                                [tc setTexture:curTex.gpuResourceID atIndex:0];
+                                [tc setTexture:smaaEdgeTex_.gpuResourceID atIndex:1];
+                                [tc setAddress:smaaSlice.gpuAddress atIndex:0];
+                                [cenc dispatchThreadgroups:fullGroups threadsPerThreadgroup:tg16];
+
+                                [cenc barrierAfterEncoderStages:MTLStageDispatch
+                                            beforeEncoderStages:MTLStageDispatch
+                                              visibilityOptions:MTL4VisibilityOptionDevice];
+                                [cenc setComputePipelineState:smaaWeightPso_];
+                                [tc setTexture:smaaEdgeTex_.gpuResourceID atIndex:0];
+                                [tc setTexture:smaaWeightTex_.gpuResourceID atIndex:1];
+                                [tc setAddress:smaaSlice.gpuAddress atIndex:0];
+                                [cenc dispatchThreadgroups:fullGroups threadsPerThreadgroup:tg16];
+
+                                [cenc barrierAfterEncoderStages:MTLStageDispatch
+                                            beforeEncoderStages:MTLStageDispatch
+                                              visibilityOptions:MTL4VisibilityOptionDevice];
+                                [cenc setComputePipelineState:smaaBlendPso_];
+                                [tc setTexture:curTex.gpuResourceID atIndex:0];
+                                [tc setTexture:smaaWeightTex_.gpuResourceID atIndex:1];
+                                [tc setTexture:dst.gpuResourceID atIndex:2];
+                                [tc setAddress:smaaSlice.gpuAddress atIndex:0];
+                                [cenc dispatchThreadgroups:fullGroups threadsPerThreadgroup:tg16];
+                                curTex = dst;
+                                didDispatch = true;
+                            }
+
                             usedPostTexThisFrame = (curTex == postTex);
 
                             if (wantCpuCopy && outBuf && postCopyFastPso_) {
@@ -1862,6 +1946,31 @@ public:
                             curTex = dst;
                         }
 
+                        if (needSmaa && smaaEdgeTex_ && smaaWeightTex_) {
+                            remStages--;
+                            id<MTLTexture> dst = ((remStages & 1u) == 0u) ? postTex : postScratchTex_;
+
+                            [cenc setComputePipelineState:smaaEdgePso_];
+                            [cenc setTexture:curTex atIndex:0];
+                            [cenc setTexture:smaaEdgeTex_ atIndex:1];
+                            [cenc setBytes:&smaaParams length:sizeof(smaaParams) atIndex:0];
+                            [cenc dispatchThreadgroups:fullGroups threadsPerThreadgroup:tg16];
+
+                            [cenc setComputePipelineState:smaaWeightPso_];
+                            [cenc setTexture:smaaEdgeTex_ atIndex:0];
+                            [cenc setTexture:smaaWeightTex_ atIndex:1];
+                            [cenc setBytes:&smaaParams length:sizeof(smaaParams) atIndex:0];
+                            [cenc dispatchThreadgroups:fullGroups threadsPerThreadgroup:tg16];
+
+                            [cenc setComputePipelineState:smaaBlendPso_];
+                            [cenc setTexture:curTex atIndex:0];
+                            [cenc setTexture:smaaWeightTex_ atIndex:1];
+                            [cenc setTexture:dst atIndex:2];
+                            [cenc setBytes:&smaaParams length:sizeof(smaaParams) atIndex:0];
+                            [cenc dispatchThreadgroups:fullGroups threadsPerThreadgroup:tg16];
+                            curTex = dst;
+                        }
+
                         usedPostTexThisFrame = (curTex == postTex);
 
                         if (wantCpuCopy && outBuf && postCopyFastPso_) {
@@ -2026,6 +2135,9 @@ private:
         id<MTLFunction> cGtaoBlurH = [gLibrary newFunctionWithName:@"nds3d_gtao_blur_h"];
         id<MTLFunction> cGtaoBlurV = [gLibrary newFunctionWithName:@"nds3d_gtao_blur_v"];
         id<MTLFunction> cShadowApply = [gLibrary newFunctionWithName:@"nds3d_shadow_apply"];
+        id<MTLFunction> cSmaaEdge = [gLibrary newFunctionWithName:@"nds3d_smaa_edge"];
+        id<MTLFunction> cSmaaWeight = [gLibrary newFunctionWithName:@"nds3d_smaa_weights"];
+        id<MTLFunction> cSmaaBlend = [gLibrary newFunctionWithName:@"nds3d_smaa_blend"];
         if (!vGeom || !fGeom || !fShdw || !vFull || !fClr || !cPost) return false;
 
         auto makeGeomPair = [&](id<MTLFunction> fragFn,
@@ -2135,6 +2247,9 @@ private:
         gtaoBlurHPso_ = cGtaoBlurH ? gRuntime->NewComputePSO(cGtaoBlurH, &err) : nil;
         gtaoBlurVPso_ = cGtaoBlurV ? gRuntime->NewComputePSO(cGtaoBlurV, &err) : nil;
         shadowApplyPso_ = cShadowApply ? gRuntime->NewComputePSO(cShadowApply, &err) : nil;
+        smaaEdgePso_ = cSmaaEdge ? gRuntime->NewComputePSO(cSmaaEdge, &err) : nil;
+        smaaWeightPso_ = cSmaaWeight ? gRuntime->NewComputePSO(cSmaaWeight, &err) : nil;
+        smaaBlendPso_ = cSmaaBlend ? gRuntime->NewComputePSO(cSmaaBlend, &err) : nil;
 
         auto makeDss = [&](MTLCompareFunction depthCmp, bool depthWrite,
                            MTLCompareFunction stencilCmp, uint32_t readMask, uint32_t writeMask,
@@ -2403,6 +2518,8 @@ private:
         postScratchTex_ = nil;
         gtaoTexA_ = nil;
         gtaoTexB_ = nil;
+        smaaEdgeTex_ = nil;
+        smaaWeightTex_ = nil;
         pendingFinish_ = false;
         displayDeferred_ = false;
         hasValidDisp_ = false;
@@ -2415,6 +2532,7 @@ private:
         out5551IdleFrames_ = 0;
         postAuxIdleFrames_ = 0;
         gtaoIdleFrames_ = 0;
+        smaaIdleFrames_ = 0;
         postScratchIdleFrames_ = 0;
         hasShadowBatch_ = false;
         gRbMetalDirect2D3D.rendererReady = 0;
@@ -2526,6 +2644,52 @@ private:
         if ((slotSeq_[0] == 0 || gRuntime->Is3DComplete(slotSeq_[0])) &&
             (slotSeq_[1] == 0 || gRuntime->Is3DComplete(slotSeq_[1]))) {
             ReleaseGtaoTargets();
+        }
+    }
+
+    bool EnsureSmaaTargets() {
+        if (!gRuntime || !gRuntime->Device() || targetW_ == 0 || targetH_ == 0) return false;
+        if (smaaEdgeTex_ && smaaWeightTex_ &&
+            smaaEdgeTex_.width == targetW_ && smaaEdgeTex_.height == targetH_) {
+            return true;
+        }
+        ReleaseSmaaTargets();
+        auto makeTex = [&](MTLPixelFormat fmt, NSString* lbl) -> id<MTLTexture> {
+            MTLTextureDescriptor* td =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt
+                                                                   width:targetW_
+                                                                  height:targetH_
+                                                               mipmapped:NO];
+            td.storageMode = MTLStorageModePrivate;
+            td.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+            id<MTLTexture> t = [gRuntime->Device() newTextureWithDescriptor:td];
+            if (t) {
+                t.label = lbl;
+                gRuntime->TrackResource(t);
+            }
+            return t;
+        };
+        smaaEdgeTex_ = makeTex(MTLPixelFormatRG8Unorm, @"DesmumeMetal.3D.SMAA.Edges");
+        smaaWeightTex_ = makeTex(MTLPixelFormatRGBA8Unorm, @"DesmumeMetal.3D.SMAA.Weights");
+        if (!smaaEdgeTex_ || !smaaWeightTex_) {
+            ReleaseSmaaTargets();
+            return false;
+        }
+        return true;
+    }
+
+    void ReleaseSmaaTargets() {
+        if (smaaEdgeTex_ && gRuntime) gRuntime->UntrackAndDeferRelease(smaaEdgeTex_);
+        if (smaaWeightTex_ && gRuntime) gRuntime->UntrackAndDeferRelease(smaaWeightTex_);
+        smaaEdgeTex_ = nil;
+        smaaWeightTex_ = nil;
+    }
+
+    void ReleaseSmaaTargetsIfIdle() {
+        if ((!smaaEdgeTex_ && !smaaWeightTex_) || !gRuntime) return;
+        if ((slotSeq_[0] == 0 || gRuntime->Is3DComplete(slotSeq_[0])) &&
+            (slotSeq_[1] == 0 || gRuntime->Is3DComplete(slotSeq_[1]))) {
+            ReleaseSmaaTargets();
         }
     }
 
@@ -2682,6 +2846,7 @@ private:
         stencilTex_ = nil;
         outColor5551Buf_ = nil;
         ReleaseGtaoTargets();
+        ReleaseSmaaTargets();
         ReleasePostScratchTex();
         ReleaseMsaaTargets();
         polyInfoMemoryless_ = false;
@@ -2696,6 +2861,7 @@ private:
         out5551IdleFrames_ = 0;
         postAuxIdleFrames_ = 0;
         gtaoIdleFrames_ = 0;
+        smaaIdleFrames_ = 0;
         postScratchIdleFrames_ = 0;
         hasShadowBatch_ = false;
         targetW_ = targetH_ = 0;
@@ -3014,6 +3180,9 @@ private:
     id<MTLComputePipelineState> gtaoBlurHPso_ = nil;
     id<MTLComputePipelineState> gtaoBlurVPso_ = nil;
     id<MTLComputePipelineState> shadowApplyPso_ = nil;
+    id<MTLComputePipelineState> smaaEdgePso_ = nil;
+    id<MTLComputePipelineState> smaaWeightPso_ = nil;
+    id<MTLComputePipelineState> smaaBlendPso_ = nil;
     id<MTLDepthStencilState> dssOpaque_[4] = {nil, nil, nil, nil};
     id<MTLDepthStencilState> dssTranslucent_[4] = {nil, nil, nil, nil};
     id<MTLDepthStencilState> dssShadowMask_[2] = {nil, nil};
@@ -3029,6 +3198,8 @@ private:
     id<MTLTexture> postScratchTex_ = nil;
     id<MTLTexture> gtaoTexA_ = nil;
     id<MTLTexture> gtaoTexB_ = nil;
+    id<MTLTexture> smaaEdgeTex_ = nil;
+    id<MTLTexture> smaaWeightTex_ = nil;
     id<MTLTexture> polyInfoTex_ = nil;
     id<MTLTexture> depthTex_ = nil;
     id<MTLTexture> stencilTex_ = nil;
@@ -3040,6 +3211,7 @@ private:
     uint32_t msaaTargetSamples_ = 0;
     uint32_t activeMsaaSamples_ = 1;
     uint32_t activeShadowMode_ = 0;
+    uint32_t activeSmaaPreset_ = 0;
     id<MTLBuffer> outColor8888Buf_[2] = {nil, nil};
     id<MTLBuffer> outColor5551Buf_ = nil;
     bool polyInfoMemoryless_ = false;
@@ -3060,6 +3232,7 @@ private:
     uint32_t out5551IdleFrames_ = 0;
     uint32_t postAuxIdleFrames_ = 0;
     uint32_t gtaoIdleFrames_ = 0;
+    uint32_t smaaIdleFrames_ = 0;
     uint32_t postScratchIdleFrames_ = 0;
     uint64_t asyncFrameCounter_ = 0;
     uint64_t lastCaptureFrame_ = 0;
