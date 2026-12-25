@@ -380,19 +380,21 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('const bool allow_frame_extent = !m_suppress_valid_bounds || req_r < fb_w || req_b < fb_h;', patch_src)
         self.assertIn('u32 rec_r = std::max(req_r, old_rt_w);', patch_src)
         self.assertIn('offscreen_end_ns', modern)
-        # 6) Segment 39/41 reverts & zero-overhead telemetry (no always-on counter heap or hot-path timers).
+        # 6) Segment 39/41 reverts & 1/16 sampled Metal 4 GPU timestamps + one-shot race trace (zero always-on overhead).
         self.assertNotIn('single_src_8bit_alpha', patch_src)
         self.assertNotIn('split_depth_then_color_pending', patch_src)
         for forbidden in (
-            'MTL4CounterHeapTypeTimestamp',
-            'MTL4TimestampHeapEntry',
-            'Metal4BeginPassTimestamp',
-            'Metal4EndPassTimestamp',
             'efb.menu3d_frame_trace',
             'dispatch_sync(m_archive_queue',
         ):
             self.assertNotIn(forbidden, modern)
         for token in (
+            'kTsSampleMask = 15u',
+            'MTL4CounterHeapTypeTimestamp',
+            'MTL4TimestampHeapEntry',
+            'Metal4BeginPassTimestamp',
+            'Metal4EndPassTimestamp',
+            'efb.race_frame_trace',
             'GetBinaryArchiveIoQueue',
             'BinaryArchiveTmpSeq',
             'struct Metal::PipelineBinaryArchive::ArchiveState',
@@ -403,11 +405,15 @@ class DolphinMetalShutdownTests(unittest.TestCase):
             'ScopedVtxFlushTimer',
             'ScopedRaDoFrameTimer',
             'neostation_dolphin_menu_trace_active',
-            'Metal4BeginPassTimestamp',
-            'Metal4EndPassTimestamp',
             'copy_data.half_scale || copy_data.is_intensity_format',
         ):
             self.assertNotIn(forbidden, patch_src)
+        for token in (
+            'Metal4BeginPassTimestamp',
+            'Metal4EndPassTimestamp',
+            'neostation_dolphin_race_trace_active',
+        ):
+            self.assertIn(token, patch_src)
         for token in (
             'neostation_dolphin_metal4_prof_snapshot',
             'neostation_dolphin_efb_tex_info',
