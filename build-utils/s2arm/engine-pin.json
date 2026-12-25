@@ -1,20 +1,20 @@
 {
   "status": "verified",
-  "packagedFingerprint": "0a1678930204d58f09b4debb944c35ea26792be68bcd3a07fbe40f85909ca9e2",
+  "packagedFingerprint": "13891e5a03e258af466553781be9c84e5eb367a75d11df2051864bbd6ca38bf2",
   "producers": {
     "engine": {
-      "run": 51728221057,
+      "run": 51805909897,
       "attempt": 1,
-      "artifact": 17826677695,
-      "name": "s2arm-engine-framework-5357cf714150564d0b866523f7448619a8bc2bb5",
-      "bytes": 25974977,
-      "sha256": "93fa0947d1397d5eda8ab91f11c728dcf72d8dbd493106acd5bb3ede54012892",
-      "headSha": "5357cf714150564d0b866523f7448619a8bc2bb5",
+      "artifact": 17856213523,
+      "name": "s2arm-engine-framework-5f25dbee37b89cc7c9af0d1b5cfeaf80883488f1",
+      "bytes": 25975621,
+      "sha256": "212aa12346b4ff7b12b606e3f96e8c25caab205d7a3a0d27b21ee2e3027c03a3",
+      "headSha": "5f25dbee37b89cc7c9af0d1b5cfeaf80883488f1",
       "headBranch": "Claude",
-      "expiresAt": "2027-01-24T05:11:44Z",
+      "expiresAt": "2027-01-24T15:31:27Z",
       "members": {
-        "S2ArmEngine.framework.zip": "3fab4a2652c21012d6eff24423273f5b9eb10389ab3fef7c0424b1af02f01534",
-        "NS2Pro.framework.zip": "59f3f4bbfbcc21bdb17e406d9da548754a4d5a6b2928806b098ae20fa0471fa2"
+        "S2ArmEngine.framework.zip": "8d5345d88dcfba4c16202c63d5a797dd9ec694f777eb27b0ff19c85d10d415bc",
+        "NS2Pro.framework.zip": "a89428fdad9d16dd843269bfb03e8d407294f5376631ce9dd2eeace8ec7c8bc9"
       },
       "unpack": [
         "S2ArmEngine.framework.zip",
@@ -59,7 +59,7 @@
     }
   },
   "zips": {
-    "engine": "93fa0947d1397d5eda8ab91f11c728dcf72d8dbd493106acd5bb3ede54012892",
+    "engine": "212aa12346b4ff7b12b606e3f96e8c25caab205d7a3a0d27b21ee2e3027c03a3",
     "prepare": "466034b26136fd49754df7714ab67a2ee480e1de2d4fd6a97337014ba9349f26",
     "sysdata": "28e7c0b5f9bbf809163c2e80210ea7cea793c14afedbf3e9d2a86fae9ec5be78"
   },
@@ -106,9 +106,9 @@
       "bytes": 13
     },
     "S2ArmEngine.framework/S2ArmEngine": {
-      "sha256": "392a3fd50bb4040531a8daf105e036f24da659f30fef8045fcc4083833dbeaac",
-      "bytes": 117411360,
-      "fingerprint": "0a1678930204d58f09b4debb944c35ea26792be68bcd3a07fbe40f85909ca9e2"
+      "sha256": "922acdcaf1f8e17225f68f96fa789df6f2948ecb97e20eef7130ac52ae857751",
+      "bytes": 117394320,
+      "fingerprint": "13891e5a03e258af466553781be9c84e5eb367a75d11df2051864bbd6ca38bf2"
     },
     "S2ArmEngine.framework/S2ArmShaderXfp.txt": {
       "sha256": "ff27ab24225d19bbaccc9c542807f476e6aa0e04f614bd4e2dbc9f27914b1cb3",
@@ -145,9 +145,9 @@
   },
   "identity": {
     "sourceIdentity": {
-      "run": 51728221057,
+      "run": 51805909897,
       "attempt": 1,
-      "head_sha": "5357cf714150564d0b866523f7448619a8bc2bb5",
+      "head_sha": "5f25dbee37b89cc7c9af0d1b5cfeaf80883488f1",
       "s2arm_commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
       "xcode": "Xcode 26.6",
       "patches": [
@@ -2168,10 +2168,6 @@
           "sha256": "f8cfa300f5449641016649c22187cf7a2d5b2cd849b87316d3bbaaa8f7514794"
         },
         {
-          "name": "0520-rt-30hz-hot-ecore-release.patch",
-          "sha256": "ceaa3db5020104ad2a89d6cd82c13749eb2b5e297970cef5bce7bed24a3964ab"
-        },
-        {
           "name": "0521-first-draw-handoff-flight-window.patch",
           "sha256": "a0a0d92308a7f5969d9f3fc394f358a160c0bc597aa84d36aa1d9e320d5631ae"
         },
@@ -2184,17 +2180,21 @@
           "sha256": "d8f327e2adc843b3bde3fd3978d8cbb630d90da3f4a1788bc467c8538fa25bf0"
         },
         {
-          "name": "0524-rt-30hz-pcore-inversion-ecore-release.patch",
-          "sha256": "bcb7865ffddaab157fd97da7a8f526c6260122661b7a6c722a79e2d62a23ad53"
-        },
-        {
           "name": "0525-first-draw-flight-cap-and-gap-reset.patch",
           "sha256": "881a67f3c7bc6e2af71adfd69ad302452b357436744337d126629461f64a35c0"
+        },
+        {
+          "name": "0526-rb-args-preserve-epoch-across-copy-and-feedback.patch",
+          "sha256": "ab580f73b6bc8efd94ec67f9a88599468fcf6f87ed8cde229856c31375a34d77"
+        },
+        {
+          "name": "0527-temp-gpu-probe-all-3d-titles.patch",
+          "sha256": "635159fb9e3186f1edb7aaf81991252d41d8d85c16a84486198ddb79624b3506"
         }
       ],
       "files": {
-        "S2ArmEngine.framework.zip": "3fab4a2652c21012d6eff24423273f5b9eb10389ab3fef7c0424b1af02f01534",
-        "NS2Pro.framework.zip": "59f3f4bbfbcc21bdb17e406d9da548754a4d5a6b2928806b098ae20fa0471fa2"
+        "S2ArmEngine.framework.zip": "8d5345d88dcfba4c16202c63d5a797dd9ec694f777eb27b0ff19c85d10d415bc",
+        "NS2Pro.framework.zip": "a89428fdad9d16dd843269bfb03e8d407294f5376631ce9dd2eeace8ec7c8bc9"
       },
       "licenses": {
         "manifest": "licenses/license-sources.json",
