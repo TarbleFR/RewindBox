@@ -29,10 +29,16 @@ from pathlib import Path
 
 ARRAY_CACHE = 'src/Ryujinx.Graphics.Gpu/Image/TextureBindingsArrayCache.cs'
 GPU_CONTEXT = 'src/Ryujinx.Graphics.Gpu/GpuContext.cs'
+TEXTURE_POOL = 'src/Ryujinx.Graphics.Gpu/Image/TexturePool.cs'
+AUTO_DELETE_CACHE = 'src/Ryujinx.Graphics.Gpu/Image/AutoDeleteCache.cs'
+TEXTURE_CACHE = 'src/Ryujinx.Graphics.Gpu/Image/TextureCache.cs'
 
 BASELINE = {
     ARRAY_CACHE: '8cd914ed62b01ba4931b49112ece75170f01eb6557143bc397e19491e48d02d4',
     GPU_CONTEXT: '17c2b3853e9175b58be55aab164e9d2697773d715a83d774ecfa81c2fe57d6d5',
+    TEXTURE_POOL: '8aecffd320338bed71f94089456947083467eb2e960d96e163a3f649f2ee946c',
+    AUTO_DELETE_CACHE: '3761feac1985f1b80ac16e5d49553adfa878c8e558aaab4ca40b39e241d86f81',
+    TEXTURE_CACHE: 'd6e8226a23035446af5c2a2234268a0105e173e57f4cbf752bbf027c888daebf',
 }
 
 TBAC_LAST_USE_OLD = '''            /// <summary>
@@ -370,6 +376,568 @@ GPU_DISPOSE_NEW = '''            lock (TexturePools)
 
             PhysicalMemoryRegistry.Clear();'''
 
+# --- Step 2 (Segment 77 P0 #1B): target compatibility filter for direct bindless pools + cold unreferenced GPU flush ---
+
+TP_FIELD_OLD = '''        private readonly BitMap _invalidMap;'''
+TP_FIELD_NEW = '''        private readonly BitMap _invalidMap;
+        private BitMap _targetFilteredMap;'''
+
+TP_INVAL_OLD = '''                if (texture != null || _invalidMap.IsSet(id))
+                {
+                    // The item was removed or the id is no longer known to be invalid: its binding may change.
+                    LogDeltaChange(id);
+                }
+
+                _invalidMap.Clear(id);'''
+
+TP_INVAL_NEW = '''                if (texture != null || _invalidMap.IsSet(id) || (_targetFilteredMap != null && _targetFilteredMap.IsSet(id)))
+                {
+                    // The item was removed or the id is no longer known to be invalid/filtered: its binding may change.
+                    LogDeltaChange(id);
+                }
+
+                _invalidMap.Clear(id);
+                _targetFilteredMap?.Clear(id);'''
+
+TP_COMPAT_OLD = '''        internal Texture PeekForBindingDelta(int id, out bool knownInvalid)'''
+TP_COMPAT_NEW = '''        /// <summary>
+        /// RewindBox (adapt_cold_bindless_array_and_pool_release): checks whether pool slot <paramref name="id"/>
+        /// describes a texture whose target is compatible with <paramref name="bindingTarget"/> before materializing
+        /// a host texture or pinning BindlessArrayMembershipCount in a direct pool array.
+        /// </summary>
+        internal bool IsDescriptorTargetCompatible(int id, Target bindingTarget)
+        {
+            if ((uint)id >= Items.Length || _invalidMap.IsSet(id))
+            {
+                return false;
+            }
+
+            ref readonly TextureDescriptor descriptor = ref GetDescriptorRef(id);
+            if (!MemoryManager.ValidateAddress(descriptor.UnpackAddress()))
+            {
+                _invalidMap.Set(id);
+                return false;
+            }
+
+            bool isLinear = descriptor.UnpackTextureDescriptorType() == TextureDescriptorType.Linear;
+            TextureTarget textureTarget = descriptor.UnpackTextureTarget();
+            bool canBeMultisample = !isLinear &&
+                (textureTarget == TextureTarget.Texture2D || textureTarget == TextureTarget.Texture2DArray);
+            bool isMultisample = false;
+            if (canBeMultisample)
+            {
+                TextureMsaaMode msaaMode = descriptor.UnpackTextureMsaaMode();
+                isMultisample = msaaMode.SamplesInX() != 1 || msaaMode.SamplesInY() != 1;
+            }
+
+            Target target = textureTarget.Convert(isMultisample);
+            if (target == Target.Texture1D)
+            {
+                target = Target.Texture2D;
+            }
+            else if (target == Target.Texture1DArray)
+            {
+                target = Target.Texture2DArray;
+            }
+
+            bool compatible = target == bindingTarget || target switch
+            {
+                Target.Texture1D or Target.Texture1DArray => bindingTarget is Target.Texture1D or Target.Texture1DArray,
+                Target.Texture2D or Target.Texture2DArray => bindingTarget is Target.Texture2D or Target.Texture2DArray,
+                Target.Cubemap or Target.CubemapArray => bindingTarget is Target.Cubemap or Target.CubemapArray,
+                Target.Texture2DMultisample or Target.Texture2DMultisampleArray => bindingTarget is Target.Texture2DMultisample or Target.Texture2DMultisampleArray,
+                _ => false,
+            };
+
+            if (!compatible)
+            {
+                (_targetFilteredMap ??= new BitMap(Items.Length)).Set(id);
+            }
+
+            return compatible;
+        }
+
+        internal Texture PeekForBindingDelta(int id, out bool knownInvalid)'''
+
+TBAC_SKIP_COUNTER_OLD = '''        /// <summary>
+        /// Checks if a handle indicates the binding should have all its textures sourced directly from a pool.
+        /// </summary>'''
+
+TBAC_SKIP_COUNTER_NEW = '''        private static long _targetIncompatibleSkips;
+
+        internal static long ConsumeTargetIncompatibleSkips() => Interlocked.Exchange(ref _targetIncompatibleSkips, 0);
+
+        /// <summary>
+        /// Checks if a handle indicates the binding should have all its textures sourced directly from a pool.
+        /// </summary>'''
+
+TBAC_DELTA_UNCHANGED_OLD = '''            public bool DeltaUnchanged(int index, TexturePool texturePool, SamplerPool samplerPool, bool isSampler, bool aliasesMoved)
+            {
+                if (isSampler)
+                {
+                    Sampler sampler = samplerPool?.GetCachedItem(index);
+
+                    return sampler != null && sampler == DeltaSamplers[index] && !sampler.IsDisposed;
+                }
+
+                Texture item = texturePool.PeekForBindingDelta(index, out bool knownInvalid);
+                Texture texture = DeltaTextures[index];
+
+                if (item != PoolItemAt(index))
+                {
+                    return false;
+                }
+
+                if (item == null)
+                {
+                    return knownInvalid && texture == null;
+                }
+
+                return texture != null && texture.InvalidatedSequence == DeltaSequences[index] &&
+                    (!aliasesMoved || texture == item);
+            }'''
+
+TBAC_DELTA_UNCHANGED_NEW = '''            public bool DeltaUnchanged(int index, TexturePool texturePool, SamplerPool samplerPool, bool isSampler, bool aliasesMoved, Target bindingTarget)
+            {
+                if (isSampler)
+                {
+                    Sampler sampler = samplerPool?.GetCachedItem(index);
+
+                    return sampler != null && sampler == DeltaSamplers[index] && !sampler.IsDisposed;
+                }
+
+                Texture item = texturePool.PeekForBindingDelta(index, out bool knownInvalid);
+                Texture texture = DeltaTextures[index];
+
+                if (item != PoolItemAt(index))
+                {
+                    return false;
+                }
+
+                if (texture == null && DeltaHosts[index] == null)
+                {
+                    if (item == null)
+                    {
+                        return knownInvalid || !texturePool.IsDescriptorTargetCompatible(index, bindingTarget);
+                    }
+
+                    return !texturePool.IsDescriptorTargetCompatible(index, bindingTarget);
+                }
+
+                if (item == null)
+                {
+                    return knownInvalid && texture == null;
+                }
+
+                return texture != null && texture.InvalidatedSequence == DeltaSequences[index] &&
+                    (!aliasesMoved || texture == item);
+            }'''
+
+TBAC_POOL_LOOP_OLD = '''                    if (isSampler)
+                    {
+                        sampler = samplerPool?.Get(index);
+                    }
+                    else
+                    {
+                        ref readonly TextureDescriptor descriptor = ref texturePool.GetForBinding(index, bindingInfo.FormatInfo, out texture);
+
+                        if (texture != null)
+                        {
+                            texture.InBindlessArray = true; // RewindBox (adapt_array_log_membership)
+                            entry.NoteMember(texture); // RewindBox (adapt_array_membership_filter)
+                            entry.AddTrackedTexture(texture, texture.InvalidatedSequence);
+
+                            if (isStore)
+                            {
+                                texture.SignalModified();
+                            }
+
+                            if (resScaleUnsupported && texture.ScaleMode != TextureScaleMode.Blacklisted)
+                            {
+                                // Scaling textures used on arrays is currently not supported.
+
+                                texture.BlacklistScale();
+                            }
+                        }
+                    }
+
+                    ITexture hostTexture = texture?.GetTargetTexture(bindingInfo.Target);
+                    ISampler hostSampler = sampler?.GetHostSampler(texture);
+
+                    if (deltaCapable)
+                    {
+                        entry.RecordDelta(
+                            index,
+                            isSampler ? null : texturePool.PeekForBindingDelta(index, out _),
+                            texture,
+                            hostTexture,
+                            isSampler ? samplerPool?.GetCachedItem(index) : null,
+                            hostSampler,
+                            replacing: false);
+                    }'''
+
+TBAC_POOL_LOOP_NEW = '''                    if (isSampler)
+                    {
+                        sampler = samplerPool?.Get(index);
+                    }
+                    else if (!texturePool.IsDescriptorTargetCompatible(index, bindingInfo.Target))
+                    {
+                        Interlocked.Increment(ref _targetIncompatibleSkips);
+                    }
+                    else
+                    {
+                        texturePool.GetForBinding(index, bindingInfo.FormatInfo, out texture);
+                    }
+
+                    ITexture hostTexture = texture?.GetTargetTexture(bindingInfo.Target);
+                    Texture trackedTexture = hostTexture != null ? texture : null;
+                    if (!isSampler && trackedTexture != null)
+                    {
+                        trackedTexture.InBindlessArray = true; // RewindBox (adapt_array_log_membership)
+                        entry.NoteMember(trackedTexture); // RewindBox (adapt_array_membership_filter)
+                        entry.AddTrackedTexture(trackedTexture, trackedTexture.InvalidatedSequence);
+
+                        if (isStore)
+                        {
+                            trackedTexture.SignalModified();
+                        }
+
+                        if (resScaleUnsupported && trackedTexture.ScaleMode != TextureScaleMode.Blacklisted)
+                        {
+                            // Scaling textures used on arrays is currently not supported.
+
+                            trackedTexture.BlacklistScale();
+                        }
+                    }
+
+                    ISampler hostSampler = sampler?.GetHostSampler(trackedTexture);
+
+                    if (deltaCapable)
+                    {
+                        entry.RecordDelta(
+                            index,
+                            isSampler ? null : texturePool.PeekForBindingDelta(index, out _),
+                            trackedTexture,
+                            hostTexture,
+                            isSampler ? samplerPool?.GetCachedItem(index) : null,
+                            hostSampler,
+                            replacing: false);
+                    }'''
+
+TBAC_DELTA_CALL1_OLD = '''                    if (index >= length || entry.DeltaUnchanged(index, texturePool, samplerPool, isSampler, round == 0 && aliasesMoved))'''
+TBAC_DELTA_CALL1_NEW = '''                    if (index >= length || entry.DeltaUnchanged(index, texturePool, samplerPool, isSampler, round == 0 && aliasesMoved, bindingInfo.Target))'''
+
+TBAC_DELTA_CALL2_OLD = '''                        if (!entry.DeltaUnchanged(index, texturePool, samplerPool, isSampler, aliasesMoved: false))'''
+TBAC_DELTA_CALL2_NEW = '''                        if (!entry.DeltaUnchanged(index, texturePool, samplerPool, isSampler, aliasesMoved: false, bindingInfo.Target))'''
+
+TBAC_DELTA_LOOP_OLD = '''                    if (isSampler)
+                    {
+                        sampler = samplerPool?.Get(index);
+                    }
+                    else
+                    {
+                        texturePool.GetForBinding(index, bindingInfo.FormatInfo, out texture);
+
+                        // As in the full rebuild: signal and blacklist before the host texture is read.
+                        if (texture != null)
+                        {
+                            if (isStore)
+                            {
+                                texture.SignalModified();
+                            }
+
+                            if (resScaleUnsupported && texture.ScaleMode != TextureScaleMode.Blacklisted)
+                            {
+                                texture.BlacklistScale();
+                            }
+                        }
+                    }
+
+                    ITexture hostTexture = texture?.GetTargetTexture(bindingInfo.Target);
+                    ISampler hostSampler = sampler?.GetHostSampler(texture);
+
+                    if (hostTexture != null && texture.Target == Target.TextureBuffer)
+                    {
+                        // Buffer textures rebind their storage on every update: rebuild the whole array.
+                        return false;
+                    }
+
+                    // Update the guest pool bookkeeping, even if the
+                    // resolved host view (or sampler) stays the same.
+                    bool sameHost = isSampler
+                        ? ReferenceEquals(entry.DeltaHostSamplers[index], hostSampler)
+                        : ReferenceEquals(entry.DeltaHosts[index], hostTexture);
+                    entry.RecordDelta(
+                        index,
+                        isSampler ? null : texturePool.PeekForBindingDelta(index, out _),
+                        texture,
+                        hostTexture,
+                        isSampler ? samplerPool?.GetCachedItem(index) : null,
+                        hostSampler,
+                        replacing: true);'''
+
+TBAC_DELTA_LOOP_NEW = '''                    if (isSampler)
+                    {
+                        sampler = samplerPool?.Get(index);
+                    }
+                    else if (!texturePool.IsDescriptorTargetCompatible(index, bindingInfo.Target))
+                    {
+                        Interlocked.Increment(ref _targetIncompatibleSkips);
+                    }
+                    else
+                    {
+                        texturePool.GetForBinding(index, bindingInfo.FormatInfo, out texture);
+                    }
+
+                    ITexture hostTexture = texture?.GetTargetTexture(bindingInfo.Target);
+                    Texture trackedTexture = hostTexture != null ? texture : null;
+                    if (!isSampler && trackedTexture != null)
+                    {
+                        if (isStore)
+                        {
+                            trackedTexture.SignalModified();
+                        }
+
+                        if (resScaleUnsupported && trackedTexture.ScaleMode != TextureScaleMode.Blacklisted)
+                        {
+                            trackedTexture.BlacklistScale();
+                        }
+                    }
+
+                    ISampler hostSampler = sampler?.GetHostSampler(trackedTexture);
+
+                    if (hostTexture != null && trackedTexture.Target == Target.TextureBuffer)
+                    {
+                        // Buffer textures rebind their storage on every update: rebuild the whole array.
+                        return false;
+                    }
+
+                    // Update the guest pool bookkeeping, even if the
+                    // resolved host view (or sampler) stays the same.
+                    bool sameHost = isSampler
+                        ? ReferenceEquals(entry.DeltaHostSamplers[index], hostSampler)
+                        : ReferenceEquals(entry.DeltaHosts[index], hostTexture);
+                    entry.RecordDelta(
+                        index,
+                        isSampler ? null : texturePool.PeekForBindingDelta(index, out _),
+                        trackedTexture,
+                        hostTexture,
+                        isSampler ? samplerPool?.GetCachedItem(index) : null,
+                        hostSampler,
+                        replacing: true);'''
+
+ADC_TRIM_OLD = '''        public ulong Trim(MemoryPressureLevel level, bool freeOnly = false)
+        {
+            LastTrimKeptBytes = 0;'''
+
+ADC_TRIM_NEW = '''        private const int MaxColdFlushCountPerPass = 64;
+        private const ulong MaxColdFlushBytesPerPass = 64UL * 1024 * 1024;
+
+        public ulong LastTrimColdFlushedBytes { get; private set; }
+
+        public ulong Trim(MemoryPressureLevel level, bool freeOnly = false, int coldFlushAgeSeconds = -1, int currentEpoch = 0)
+        {
+            LastTrimKeptBytes = 0;
+            LastTrimColdFlushedBytes = 0;'''
+
+ADC_CALL_OLD = '''            if (freeOnly || OnlyUnreferencedTrim)
+            {
+                TrimUnreferencedTextures(target, flush: !freeOnly);
+
+                return before - _totalSize + retained;
+            }'''
+
+ADC_CALL_NEW = '''            if (freeOnly || OnlyUnreferencedTrim)
+            {
+                TrimUnreferencedTextures(target, flush: !freeOnly, coldFlushAgeSeconds: coldFlushAgeSeconds, currentEpoch: currentEpoch);
+
+                return before - _totalSize + retained;
+            }'''
+
+ADC_UNREF_OLD = '''        private void TrimUnreferencedTextures(ulong target, bool flush = false)
+        {
+            ulong kept = 0;
+            LinkedListNode<Texture> node = _textures.First;
+
+            while (_totalSize > target && node != null)
+            {
+                LinkedListNode<Texture> next = node.Next;
+                Texture texture = node.Value;
+
+                if (texture.HasOneReference() && (flush || !texture.Group.AnyHandleModified()))
+                {
+                    // As RemoveLeastUsedTexture: resolve copies other handles deferred from this texture before it
+                    // is released (they read its host texture). No flush: no handle holds GPU-written data.
+                    // RewindBox (adapt_device_critical_trim): with flush, GPU-written data is flushed as RemoveLeastUsedTexture
+                    // flushes it (untracked, unless the CPU dirtied the memory since).
+                    if (!texture.CheckModified(false))
+                    {
+                        texture.Group.SynchronizeDependents(texture);
+
+                        if (flush && texture.Group.AnyHandleModified())
+                        {
+                            texture.FlushModified(false);
+                        }
+                    }
+
+                    _totalSize -= texture.CacheSize;
+                    texture.CacheSize = 0;
+
+                    _textures.Remove(node);
+
+                    texture.DecrementReferenceCount();
+                    texture.CacheNode = null;
+                }
+                else
+                {
+                    kept += texture.CacheSize;
+                }
+
+                // Disposal never edits this list; stop rather than walk a node that left it.
+                node = next != null && next.List == _textures ? next : null;
+            }
+
+            LastTrimKeptBytes = kept;
+        }'''
+
+ADC_UNREF_NEW = '''        private void TrimUnreferencedTextures(ulong target, bool flush = false, int coldFlushAgeSeconds = -1, int currentEpoch = 0)
+        {
+            ulong kept = 0;
+            ulong coldFlushedBytes = 0;
+            int coldFlushedCount = 0;
+            LinkedListNode<Texture> node = _textures.First;
+
+            while (_totalSize > target && node != null)
+            {
+                LinkedListNode<Texture> next = node.Next;
+                Texture texture = node.Value;
+                bool hasOneRef = texture.HasOneReference();
+                bool isModified = hasOneRef && texture.Group.AnyHandleModified();
+                bool canColdFlush = hasOneRef &&
+                    !flush &&
+                    isModified &&
+                    coldFlushAgeSeconds > 0 &&
+                    texture.LastUseEpoch > 0 &&
+                    currentEpoch >= texture.LastUseEpoch &&
+                    currentEpoch - texture.LastUseEpoch >= coldFlushAgeSeconds &&
+                    coldFlushedCount < MaxColdFlushCountPerPass &&
+                    coldFlushedBytes < MaxColdFlushBytesPerPass;
+
+                if (hasOneRef && (flush || !isModified || canColdFlush))
+                {
+                    // As RemoveLeastUsedTexture: resolve copies other handles deferred from this texture before it
+                    // is released (they read its host texture). No flush: no handle holds GPU-written data.
+                    // RewindBox (adapt_device_critical_trim / adapt_cold_bindless_array_and_pool_release): with flush
+                    // or bounded cold flush of departed-zone render targets, GPU-written data is flushed first.
+                    ulong evictedSize = texture.CacheSize;
+                    if (!texture.CheckModified(false))
+                    {
+                        texture.Group.SynchronizeDependents(texture);
+
+                        if ((flush || canColdFlush) && texture.Group.AnyHandleModified())
+                        {
+                            texture.FlushModified(false);
+                        }
+                    }
+
+                    _totalSize -= texture.CacheSize;
+                    texture.CacheSize = 0;
+
+                    _textures.Remove(node);
+
+                    texture.DecrementReferenceCount();
+                    texture.CacheNode = null;
+
+                    if (canColdFlush)
+                    {
+                        coldFlushedCount++;
+                        coldFlushedBytes += evictedSize;
+                    }
+                }
+                else
+                {
+                    kept += texture.CacheSize;
+                }
+
+                // Disposal never edits this list; stop rather than walk a node that left it.
+                node = next != null && next.List == _textures ? next : null;
+            }
+
+            LastTrimKeptBytes = kept;
+            LastTrimColdFlushedBytes = coldFlushedBytes;
+        }'''
+
+TC_TRIM_OLD = '''        public ulong Trim(MemoryPressureLevel level, bool freeOnly = false)
+        {
+            return _cache.Trim(level, freeOnly);
+        }
+
+        /// <summary>
+        /// Bytes of textures the last trim kept (in use by a pool or holding GPU-written data).
+        /// </summary>
+        public ulong LastTrimKeptBytes => _cache.LastTrimKeptBytes;'''
+
+TC_TRIM_NEW = '''        public ulong Trim(MemoryPressureLevel level, bool freeOnly = false, int coldFlushAgeSeconds = -1, int currentEpoch = 0)
+        {
+            return _cache.Trim(level, freeOnly, coldFlushAgeSeconds, currentEpoch);
+        }
+
+        /// <summary>
+        /// Bytes of textures the last trim kept (in use by a pool or holding GPU-written data).
+        /// </summary>
+        public ulong LastTrimKeptBytes => _cache.LastTrimKeptBytes;
+
+        /// <summary>
+        /// Bytes of cold unreferenced GPU-modified textures flushed and evicted in the last Warning trim.
+        /// </summary>
+        public ulong LastTrimColdFlushedBytes => _cache.LastTrimColdFlushedBytes;'''
+
+GPU_TRIM_OLD = '''            ulong evicted = 0;
+            ulong kept = 0;
+            ulong bufferBytes = 0;
+
+            Image.AutoDeleteCache.OnlyUnreferencedTrim = deviceCritical;
+
+            try
+            {
+                foreach (PhysicalMemory physicalMemory in PhysicalMemoryRegistry.Values)
+                {
+                    evicted += physicalMemory.TextureCache.Trim(level, freeOnly);
+                    kept += physicalMemory.TextureCache.LastTrimKeptBytes;
+                    ulong buffers = physicalMemory.BufferCache.Trim(level, deviceCritical);
+                    evicted += buffers;
+                    bufferBytes += buffers;
+                }
+            }'''
+
+GPU_TRIM_NEW = '''            ulong evicted = 0;
+            ulong kept = 0;
+            ulong coldFlushed = 0;
+            ulong bufferBytes = 0;
+            int coldFlushAge = (freeOnly && device >= 0 && device <= DeviceShortPercent) ? 30 : -1;
+
+            Image.AutoDeleteCache.OnlyUnreferencedTrim = deviceCritical;
+
+            try
+            {
+                foreach (PhysicalMemory physicalMemory in PhysicalMemoryRegistry.Values)
+                {
+                    evicted += physicalMemory.TextureCache.Trim(level, freeOnly, coldFlushAge, TextureUseEpoch);
+                    kept += physicalMemory.TextureCache.LastTrimKeptBytes;
+                    coldFlushed += physicalMemory.TextureCache.LastTrimColdFlushedBytes;
+                    ulong buffers = physicalMemory.BufferCache.Trim(level, deviceCritical);
+                    evicted += buffers;
+                    bufferBytes += buffers;
+                }
+            }'''
+
+GPU_TRIM_LOG_OLD = '''            string retained = freeOnly ? $"; device short only: kept {kept / TrimMiB} MiB of textures in use or holding GPU data" : string.Empty;'''
+GPU_TRIM_LOG_NEW = '''            string retained = freeOnly ? $"; device short only: kept {kept / TrimMiB} MiB of textures in use or holding GPU data, coldFlushed {coldFlushed / TrimMiB} MiB" : string.Empty;'''
+
+GPU_COLD_LOG_OLD = '''                $"{stats.GpuData} ({stats.GpuDataBytes / TrimMiB} MiB), kept {stats.Kept}; pruned arrays {prunedArrays}; " +'''
+GPU_COLD_LOG_NEW = '''                $"{stats.GpuData} ({stats.GpuDataBytes / TrimMiB} MiB), kept {stats.Kept}; pruned arrays {prunedArrays}; " +
+                $"targetSkipped {Image.TextureBindingsArrayCache.ConsumeTargetIncompatibleSkips()}; " +'''
+
 
 def once(path: Path, old: str, new: str) -> None:
     text = path.read_text(encoding='utf-8').replace('\r\n', '\n')
@@ -396,10 +964,32 @@ def apply(source):
     once(array_cache, TBAC_UPDATE_POOL_OLD, TBAC_UPDATE_POOL_NEW)
     once(array_cache, TBAC_TOUCH_LRU_OLD, TBAC_TOUCH_LRU_NEW)
     once(array_cache, TBAC_PRUNE_OLD, TBAC_PRUNE_NEW)
+    once(array_cache, TBAC_SKIP_COUNTER_OLD, TBAC_SKIP_COUNTER_NEW)
+    once(array_cache, TBAC_DELTA_UNCHANGED_OLD, TBAC_DELTA_UNCHANGED_NEW)
+    once(array_cache, TBAC_POOL_LOOP_OLD, TBAC_POOL_LOOP_NEW)
+    once(array_cache, TBAC_DELTA_CALL1_OLD, TBAC_DELTA_CALL1_NEW)
+    once(array_cache, TBAC_DELTA_CALL2_OLD, TBAC_DELTA_CALL2_NEW)
+    once(array_cache, TBAC_DELTA_LOOP_OLD, TBAC_DELTA_LOOP_NEW)
+
+    texture_pool = source / TEXTURE_POOL
+    once(texture_pool, TP_FIELD_OLD, TP_FIELD_NEW)
+    once(texture_pool, TP_INVAL_OLD, TP_INVAL_NEW)
+    once(texture_pool, TP_COMPAT_OLD, TP_COMPAT_NEW)
+
+    auto_delete = source / AUTO_DELETE_CACHE
+    once(auto_delete, ADC_TRIM_OLD, ADC_TRIM_NEW)
+    once(auto_delete, ADC_CALL_OLD, ADC_CALL_NEW)
+    once(auto_delete, ADC_UNREF_OLD, ADC_UNREF_NEW)
+
+    texture_cache = source / TEXTURE_CACHE
+    once(texture_cache, TC_TRIM_OLD, TC_TRIM_NEW)
 
     gpu_context = source / GPU_CONTEXT
     once(gpu_context, GPU_FIELDS_OLD, GPU_FIELDS_NEW)
     once(gpu_context, GPU_RELEASE_COLD_OLD, GPU_RELEASE_COLD_NEW)
     once(gpu_context, GPU_DISPOSE_OLD, GPU_DISPOSE_NEW)
+    once(gpu_context, GPU_TRIM_OLD, GPU_TRIM_NEW)
+    once(gpu_context, GPU_TRIM_LOG_OLD, GPU_TRIM_LOG_NEW)
+    once(gpu_context, GPU_COLD_LOG_OLD, GPU_COLD_LOG_NEW)
 
     return [source / rel for rel in BASELINE]
