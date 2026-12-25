@@ -891,7 +891,12 @@ bool EvaluateConstantTevColor(const Pica::RegsInternal& regs,
                 if (!primary_color.has_value()) {
                     return false;
                 }
-                dst = *primary_color;
+                dst = {
+                    byteround(clamp01((*primary_color)[0])),
+                    byteround(clamp01((*primary_color)[1])),
+                    byteround(clamp01((*primary_color)[2])),
+                    byteround(clamp01((*primary_color)[3])),
+                };
                 return true;
             case Src::PrimaryFragmentColor:
                 if (!alpha_only_const) {
@@ -3190,13 +3195,14 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                         }
                         if (tev_ok) {
                             if (write_color_fb && color_surf) {
+                                color_surf->partial_detach_streak = 0;
                                 color_surf->ClearDeferredBlit();
-                                if (color_surf->IsPinned()) {
-                                    color_surf->RotateSlot();
-                                }
                                 if (id<MTLTexture> ctex = color_surf->Texture();
                                     ctex && renderpass_cache.UsesTexture(ctex)) {
                                     renderpass_cache.EndRendering();
+                                }
+                                if (color_surf->IsPinned()) {
+                                    color_surf->RotateSlot();
                                 }
                                 VideoCore::ClearValue cv{};
                                 cv.color = {clear_rgba[0], clear_rgba[1], clear_rgba[2],
@@ -3210,10 +3216,17 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                                 color_surf->last_used_frame = runtime.CurrentFrame();
                             }
                             if (depth_needed && depth_surf) {
-                                if (id<MTLTexture> dtex = depth_surf->Texture();
-                                    dtex && renderpass_cache.UsesTexture(dtex)) {
-                                    renderpass_cache.EndRendering();
+                                if (id<MTLTexture> dtex = depth_surf->Texture()) {
+                                    runtime.DiscardDeferredDepthCopiesForDest(dtex);
+                                    if (runtime.IsDeferredDepthCopySource(dtex)) {
+                                        runtime.FlushDeferredDepthCopies();
+                                    }
+                                    if (renderpass_cache.UsesTexture(dtex)) {
+                                        renderpass_cache.EndRendering();
+                                    }
                                 }
+                                depth_surf->ClearPreStagedDepth();
+                                depth_surf->populated_by_copy = false;
                                 VideoCore::ClearValue dv{};
                                 dv.depth = cached_clear_info.z;
                                 dv.stencil = static_cast<u8>(
