@@ -238,7 +238,7 @@ def delivered():
             and reference_identity["source_patch_sha256"] == DELIVERED_PATCH_SHA
             and len(reference_identity["native_source_sha256"]) == REFERENCE["postimages"]
             and reference_identity["abi_version"] == ABI and len(reference_identity["exported_symbols"]) == REFERENCE["exports"]
-            and reference_identity["codegen"] == CODEGEN
+            and reference_identity["codegen"] == base.CODEGEN
             and reference_identity["sha256"] == REFERENCE["core"]["sha256"]
             and reference_identity["bytes"] == REFERENCE["core"]["bytes"]
             and len(reference_identity["reused_native_modes"]) == SPEC["native_modes"]["reused_count"]
@@ -575,7 +575,7 @@ def identity(directory):
     save(OUT / "identity.json", item)
     shutil.copy2(PROOF, directory / PROOF.name)
     print(f"PASS: actual Core {BUILD}, iOS syntax/compile/link, ABI{ABI}/{len(closure['exported_symbols'])} exports, "
-          "preserved PPU/SPU codegen; no device/FPS result")
+          "declared PPU/SPU codegen; no device/FPS result")
 
 
 def github_outputs():
