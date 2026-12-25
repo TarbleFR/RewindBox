@@ -569,8 +569,13 @@ static void DesmumeMetalSetGameOrientationMask(UIInterfaceOrientationMask mask) 
 }
 @end
 
+static inline NSString* DMMLoc(NSString* localeTag, NSString* fr, NSString* en) {
+    return (localeTag.length > 0 && [localeTag.lowercaseString hasPrefix:@"fr"]) ? fr : en;
+}
+
 @interface RBDesmumeMetalMenuViewController : UITableViewController
 @property(nonatomic, copy) NSArray<NSDictionary*>* sections;
+@property(nonatomic, copy) NSString* localeTag;
 @property(nonatomic, copy) void (^onResume)(void);
 @property(nonatomic, copy) void (^onQuit)(void);
 @property(nonatomic, copy, nullable) void (^onWillAppear)(void);
@@ -598,14 +603,14 @@ static void DesmumeMetalSetGameOrientationMask(UIInterfaceOrientationMask mask) 
     if (self.title.length == 0) self.title = @"DeSmuME Metal 4";
     if (self.navigationController == nil || self.navigationController.viewControllers.count <= 1) {
         self.navigationItem.leftBarButtonItem =
-            [[UIBarButtonItem alloc] initWithTitle:@"Quitter"
+            [[UIBarButtonItem alloc] initWithTitle:DMMLoc(self.localeTag, @"Quitter", @"Quit")
                                              style:UIBarButtonItemStylePlain
                                             target:self
                                             action:@selector(quitTapped)];
         self.navigationItem.leftBarButtonItem.tintColor = UIColor.systemRedColor;
     }
     self.navigationItem.rightBarButtonItem =
-        [[UIBarButtonItem alloc] initWithTitle:@"Reprendre"
+        [[UIBarButtonItem alloc] initWithTitle:DMMLoc(self.localeTag, @"Reprendre", @"Resume")
                                          style:UIBarButtonItemStyleDone
                                         target:self
                                         action:@selector(resumeTapped)];
@@ -1337,7 +1342,49 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
                                                  tn[0], tn[1], tn[2], tn[3],
                                                  bn[0], bn[1], bn[2], bn[3]);
         } else {
-            DesmumeMetalSetCustomScreenRectsSafe(_api, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+            const uint32_t effectiveLayout =
+                _hingeLayoutActive ? _hingeAppliedLayoutMode : self.graphicsConfig.layoutMode;
+            const BOOL isStackedPortrait =
+                !_onExternalDisplay && !skinLayoutActive && portrait &&
+                (effectiveLayout == NEO_NDS_LAYOUT_AUTO || effectiveLayout == NEO_NDS_LAYOUT_STACKED);
+            const BOOL widePortrait = (w / std::max<CGFloat>(1.0, h)) >= 0.58;
+            const BOOL horizontalHinge =
+                _hingeLayoutActive && (fold.divisionAxis == RBFoldableDivisionAxisHorizontal);
+            const BOOL useFullPortraitRects =
+                isStackedPortrait && ([self shouldHideTouchControls] || widePortrait || horizontalHinge);
+            if (useFullPortraitRects && renderFrame.size.width > 1.0 && renderFrame.size.height > 1.0) {
+                const CGFloat rfW = renderFrame.size.width;
+                const CGFloat rfH = renderFrame.size.height;
+                const uint32_t effectiveGap = _hingeLayoutActive
+                    ? std::max<uint32_t>(self.graphicsConfig.screenGap, _hingeAppliedScreenGap)
+                    : self.graphicsConfig.screenGap;
+                const CGFloat gapPt =
+                    std::clamp<CGFloat>(CGFloat(effectiveGap), 0.0, 96.0) * (std::min(rfW, rfH) / 384.0);
+                const CGFloat bottomReserve = horizontalHinge
+                    ? 0.0
+                    : ([self shouldHideTouchControls] ? (safe.bottom + 4.0) : (safe.bottom + 40.0));
+                const CGFloat usableH = std::max<CGFloat>(2.0, rfH - bottomReserve);
+                const CGFloat availH = std::max<CGFloat>(2.0, usableH - gapPt);
+                CGFloat sH = availH * 0.5;
+                CGFloat sW = sH * (256.0 / 192.0);
+                if (sW > rfW) {
+                    sW = rfW;
+                    sH = sW * (192.0 / 256.0);
+                }
+                const CGFloat totalH = sH * 2.0 + gapPt;
+                const CGFloat startX = (rfW - sW) * 0.5;
+                const CGFloat startY = std::max<CGFloat>(0.0, (usableH - totalH) * 0.5);
+                const float nx = float(startX / rfW);
+                const float nw = float(sW / rfW);
+                const float nh = float(sH / rfH);
+                const float tny = float(startY / rfH);
+                const float bny = float((startY + sH + gapPt) / rfH);
+                DesmumeMetalSetCustomScreenRectsSafe(_api, 1,
+                                                     nx, tny, nw, nh,
+                                                     nx, bny, nw, nh);
+            } else {
+                DesmumeMetalSetCustomScreenRectsSafe(_api, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+            }
         }
     }
 
@@ -1508,6 +1555,9 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 - (void)onControllerChanged:(NSNotification*)note {
     (void)note;
     [self bindGameControllers];
+    if (self.isViewLoaded && !_closed.load(std::memory_order_acquire)) {
+        [self.view setNeedsLayout];
+    }
 }
 
 - (void)bindGameControllers {
@@ -1815,7 +1865,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 - (void)performStateOp:(BOOL)saving slot:(uint32_t)slot {
     if (_closed.load(std::memory_order_acquire) || _stateOpInFlight || !_api) return;
     if (!saving && _achievements && _achievements.hardcoreRestrictionsActive) {
-        NSString* msg = RBRALocalizedText(@"hardcoreBlocked", self.localeTag ?: @"fr");
+        NSString* msg = RBRALocalizedText(@"hardcoreBlocked", self.localeTag ?: @"en");
         if (_menuNav) {
             UIAlertController* alert = [UIAlertController alertControllerWithTitle:RBAchievementMenuTitle(self.localeTag)
                                                                            message:msg
@@ -1830,13 +1880,16 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     NSString* path = saving ? [self statePathForSlot:slot] : [self existingStatePathForSlot:slot];
     if (!saving && path.length == 0) {
         if (_menuNav) {
-            UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Charger l'état"
-                                                                           message:@"Aucune sauvegarde d'état trouvée dans ce slot."
-                                                                    preferredStyle:UIAlertControllerStyleAlert];
+            UIAlertController* alert = [UIAlertController
+                alertControllerWithTitle:DMMLoc(self.localeTag, @"Charger l'état", @"Load State")
+                                 message:DMMLoc(self.localeTag,
+                                                @"Aucune sauvegarde d'état trouvée dans ce slot.",
+                                                @"No save state found in this slot.")
+                          preferredStyle:UIAlertControllerStyleAlert];
             [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
             [_menuNav presentViewController:alert animated:YES completion:nil];
         } else {
-            [self showToast:@"Slot vide" isError:YES];
+            [self showToast:DMMLoc(self.localeTag, @"Slot vide", @"Empty Slot") isError:YES];
         }
         return;
     }
@@ -1847,23 +1900,28 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         char err[256] = {0};
         const int rc = saving ? self->_api->save_state(path.fileSystemRepresentation, err, sizeof(err))
                               : self->_api->load_state(path.fileSystemRepresentation, err, sizeof(err));
-        NSString* errMsg = err[0] ? [NSString stringWithUTF8String:err] : @"Opération impossible";
+        NSString* errMsg = err[0] ? [NSString stringWithUTF8String:err]
+                                  : DMMLoc(self.localeTag, @"Opération impossible", @"Operation failed");
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong __typeof__(weakSelf) s = weakSelf;
             if (!s) return;
             s->_stateOpInFlight = NO;
             if (rc == 0) {
                 NSString* slotLabel =
-                    (slot == 0) ? @"Slot rapide" : [NSString stringWithFormat:@"Slot %u", slot];
+                    (slot == 0) ? DMMLoc(s.localeTag, @"Slot rapide", @"Quick Slot")
+                                : [NSString stringWithFormat:@"Slot %u", slot];
                 [s closeQuickMenuAndResume];
                 [s showToast:[NSString stringWithFormat:@"%@ (%@)",
-                                                        saving ? @"État sauvegardé" : @"État chargé",
+                                                        saving ? DMMLoc(s.localeTag, @"État sauvegardé", @"State Saved")
+                                                               : DMMLoc(s.localeTag, @"État chargé", @"State Loaded"),
                                                         slotLabel]
                      isError:NO];
             } else if (s->_menuNav) {
-                UIAlertController* alert = [UIAlertController alertControllerWithTitle:(saving ? @"Échec sauvegarde" : @"Échec chargement")
-                                                                               message:errMsg
-                                                                        preferredStyle:UIAlertControllerStyleAlert];
+                UIAlertController* alert = [UIAlertController
+                    alertControllerWithTitle:(saving ? DMMLoc(s.localeTag, @"Échec sauvegarde", @"Save Failed")
+                                                     : DMMLoc(s.localeTag, @"Échec chargement", @"Load Failed"))
+                                     message:errMsg
+                              preferredStyle:UIAlertControllerStyleAlert];
                 [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
                 [s->_menuNav presentViewController:alert animated:YES completion:nil];
             } else {
@@ -1877,7 +1935,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     if (!_menuNav) return;
     __weak __typeof__(self) weakSelf = self;
     NSDateFormatter* fmt = [[NSDateFormatter alloc] init];
-    fmt.locale = [NSLocale localeWithLocaleIdentifier:self.localeTag.length > 0 ? self.localeTag : @"fr"];
+    fmt.locale = [NSLocale localeWithLocaleIdentifier:self.localeTag.length > 0 ? self.localeTag : @"en"];
     fmt.dateStyle = NSDateFormatterShortStyle;
     fmt.timeStyle = NSDateFormatterShortStyle;
 
@@ -1892,8 +1950,11 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
             NSDictionary* attrs = [NSFileManager.defaultManager attributesOfItemAtPath:existing error:nil];
             modDate = attrs.fileModificationDate;
         }
-        NSString* title = (slot == 0) ? @"Slot rapide (0)" : [NSString stringWithFormat:@"Slot %u", slot];
-        NSString* detail = modDate ? [fmt stringFromDate:modDate] : (existing ? @"Présent" : @"Vide");
+        NSString* title = (slot == 0) ? DMMLoc(self.localeTag, @"Slot rapide (0)", @"Quick Slot (0)")
+                                      : [NSString stringWithFormat:@"Slot %u", slot];
+        NSString* detail = modDate ? [fmt stringFromDate:modDate]
+                                   : (existing ? DMMLoc(self.localeTag, @"Présent", @"Present")
+                                               : DMMLoc(self.localeTag, @"Vide", @"Empty"));
         RBDesmumeMetalMenuRow* row = [RBDesmumeMetalMenuRow rowWithTitle:title
                                                                   detail:detail
                                                              destructive:NO
@@ -1905,21 +1966,26 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     }
 
     RBDesmumeMetalMenuViewController* picker = [[RBDesmumeMetalMenuViewController alloc] init];
-    picker.title = saving ? @"Sauvegarder l'état" : @"Charger l'état";
-    picker.sections = @[ @{@"title": @"Emplacements (compatibles DeSmuME / Libretro)", @"rows": rows} ];
+    picker.localeTag = self.localeTag;
+    picker.title = saving ? DMMLoc(self.localeTag, @"Sauvegarder l'état", @"Save State")
+                          : DMMLoc(self.localeTag, @"Charger l'état", @"Load State");
+    picker.sections = @[ @{@"title": DMMLoc(self.localeTag,
+                                            @"Emplacements (compatibles DeSmuME / Libretro)",
+                                            @"Slots (compatible with DeSmuME / Libretro)"),
+                           @"rows": rows} ];
     picker.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
     [_menuNav pushViewController:picker animated:YES];
 }
 
 - (NSString*)layoutLabel:(uint32_t)m {
     switch (m) {
-        case NEO_NDS_LAYOUT_STACKED: return @"Empilé (Haut/Bas)";
-        case NEO_NDS_LAYOUT_SIDE_BY_SIDE: return @"Côte à côte";
-        case NEO_NDS_LAYOUT_LARGE_TOP: return @"Grand écran haut";
-        case NEO_NDS_LAYOUT_TOP_ONLY: return @"Écran haut seul";
-        case NEO_NDS_LAYOUT_BOTTOM_ONLY: return @"Écran bas seul";
-        case NEO_NDS_LAYOUT_BOOK_LEFT: return @"Mode livre gauche (90°)";
-        case NEO_NDS_LAYOUT_BOOK_RIGHT: return @"Mode livre droite (270°)";
+        case NEO_NDS_LAYOUT_STACKED: return DMMLoc(self.localeTag, @"Empilé (Haut/Bas)", @"Stacked (Top/Bottom)");
+        case NEO_NDS_LAYOUT_SIDE_BY_SIDE: return DMMLoc(self.localeTag, @"Côte à côte", @"Side-by-Side");
+        case NEO_NDS_LAYOUT_LARGE_TOP: return DMMLoc(self.localeTag, @"Grand écran haut", @"Large Top Screen");
+        case NEO_NDS_LAYOUT_TOP_ONLY: return DMMLoc(self.localeTag, @"Écran haut seul", @"Top Screen Only");
+        case NEO_NDS_LAYOUT_BOTTOM_ONLY: return DMMLoc(self.localeTag, @"Écran bas seul", @"Bottom Screen Only");
+        case NEO_NDS_LAYOUT_BOOK_LEFT: return DMMLoc(self.localeTag, @"Mode livre gauche (90°)", @"Book Mode Left (90°)");
+        case NEO_NDS_LAYOUT_BOOK_RIGHT: return DMMLoc(self.localeTag, @"Mode livre droite (270°)", @"Book Mode Right (270°)");
         default: return @"Auto";
     }
 }
@@ -1927,12 +1993,12 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 - (NSString*)postFilterLabel:(uint32_t)f {
     switch (f) {
         case NEO_NDS_POST_NEAREST: return @"Nearest (Pixel)";
-        case NEO_NDS_POST_LCD_GRID: return @"Grille LCD DS";
-        case NEO_NDS_POST_CAS: return @"Netteté CAS";
-        case NEO_NDS_POST_2D_SHARP: return @"2D Net (Sharp)";
-        case NEO_NDS_POST_2D_XBRZ: return @"2D xBRZ (Textes/Sprites)";
-        case NEO_NDS_POST_HD_SMOOTH: return @"Adoucissement HD (Textes)";
-        default: return @"Bilinéaire";
+        case NEO_NDS_POST_LCD_GRID: return DMMLoc(self.localeTag, @"Grille LCD DS", @"DS LCD Grid");
+        case NEO_NDS_POST_CAS: return DMMLoc(self.localeTag, @"Netteté CAS", @"CAS Sharpening");
+        case NEO_NDS_POST_2D_SHARP: return DMMLoc(self.localeTag, @"2D Net (Sharp)", @"2D Sharp");
+        case NEO_NDS_POST_2D_XBRZ: return DMMLoc(self.localeTag, @"2D xBRZ (Textes/Sprites)", @"2D xBRZ (Text/Sprites)");
+        case NEO_NDS_POST_HD_SMOOTH: return DMMLoc(self.localeTag, @"Adoucissement HD (Textes)", @"HD Smooth (Text)");
+        default: return DMMLoc(self.localeTag, @"Bilinéaire", @"Bilinear");
     }
 }
 
@@ -1946,8 +2012,8 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 
     NSMutableArray<RBDesmumeMetalMenuRow*>* rows = [NSMutableArray array];
     RBDesmumeMetalMenuRow* defRow = [RBDesmumeMetalMenuRow
-        rowWithTitle:@"Par défaut (RewindBox)"
-              detail:@"Contrôles tactiles natifs"
+        rowWithTitle:DMMLoc(self.localeTag, @"Par défaut (RewindBox)", @"Default (RewindBox)")
+              detail:DMMLoc(self.localeTag, @"Contrôles tactiles natifs", @"Native touch controls")
          destructive:NO handler:^{
         __strong __typeof__(weakSelf) s = weakSelf;
         if (!s || !s->_skinOverlay) return;
@@ -1983,10 +2049,16 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     }
 
     RBDesmumeMetalMenuViewController* picker = [[RBDesmumeMetalMenuViewController alloc] init];
-    picker.title = isPortrait ? @"Skin Portrait (DS)" : @"Skin Paysage (DS)";
+    picker.localeTag = self.localeTag;
+    picker.title = isPortrait ? DMMLoc(self.localeTag, @"Skin Portrait (DS)", @"Portrait Skin (DS)")
+                              : DMMLoc(self.localeTag, @"Skin Paysage (DS)", @"Landscape Skin (DS)");
     NSString* header = (rows.count <= 1)
-        ? @"Téléchargez des skins Nintendo DS depuis Réglages › Consoles › Skins"
-        : @"Skins Nintendo DS installés (partagés avec le catalogue)";
+        ? DMMLoc(self.localeTag,
+                 @"Téléchargez des skins Nintendo DS depuis Réglages › Consoles › Skins",
+                 @"Download Nintendo DS skins from Settings › Consoles › Skins")
+        : DMMLoc(self.localeTag,
+                 @"Skins Nintendo DS installés (partagés avec le catalogue)",
+                 @"Installed Nintendo DS skins (shared with the catalog)");
     picker.sections = @[ @{@"title": header, @"rows": rows} ];
     picker.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
     [_menuNav pushViewController:picker animated:YES];
@@ -2000,7 +2072,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     NSArray<NSDictionary<NSString*, id>*>* installed =
         [DesmumeMetalSkinOverlay installedNdsSkinsInDir:self.skinsDir];
     auto labelForId = ^NSString*(NSString* sid) {
-        if (!sid.length || [sid isEqualToString:@"default"]) return @"Par défaut";
+        if (!sid.length || [sid isEqualToString:@"default"]) return DMMLoc(self.localeTag, @"Par défaut", @"Default");
         for (NSDictionary* item in installed) {
             if ([item[@"id"] isEqual:sid]) return item[@"name"] ?: sid;
         }
@@ -2009,13 +2081,13 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 
     NSMutableArray<RBDesmumeMetalMenuRow*>* orientRows = [NSMutableArray array];
     [orientRows addObject:[RBDesmumeMetalMenuRow
-        rowWithTitle:@"Skin Portrait"
+        rowWithTitle:DMMLoc(self.localeTag, @"Skin Portrait", @"Portrait Skin")
               detail:labelForId(_skinOverlay.selectedPortraitSkinId)
          destructive:NO handler:^{
         [weakSelf presentSkinPickerForOrientation:@"portrait"];
     }]];
     [orientRows addObject:[RBDesmumeMetalMenuRow
-        rowWithTitle:@"Skin Paysage"
+        rowWithTitle:DMMLoc(self.localeTag, @"Skin Paysage", @"Landscape Skin")
               detail:labelForId(_skinOverlay.selectedLandscapeSkinId)
          destructive:NO handler:^{
         [weakSelf presentSkinPickerForOrientation:@"landscape"];
@@ -2024,7 +2096,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     const int pct = (int)std::lround(_skinOverlay.currentOpacity * 100.0);
     NSMutableArray<RBDesmumeMetalMenuRow*>* optRows = [NSMutableArray array];
     [optRows addObject:[RBDesmumeMetalMenuRow
-        rowWithTitle:@"Opacité du skin / contrôles"
+        rowWithTitle:DMMLoc(self.localeTag, @"Opacité du skin / contrôles", @"Skin / Controls Opacity")
               detail:[NSString stringWithFormat:@"%d%%", pct]
          destructive:NO handler:^{
         __strong __typeof__(weakSelf) st = weakSelf;
@@ -2048,11 +2120,13 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         }
     }]];
 
-    NSString* countHeader = [NSString stringWithFormat:@"Skins installés (%lu) · Catalogue unifié",
+    NSString* countHeader = [NSString stringWithFormat:DMMLoc(self.localeTag,
+                                                              @"Skins installés (%lu) · Catalogue unifié",
+                                                              @"Installed Skins (%lu) · Unified Catalog"),
                              (unsigned long)installed.count];
     return @[
         @{@"title": countHeader, @"rows": orientRows},
-        @{@"title": @"Apparence", @"rows": optRows},
+        @{@"title": DMMLoc(self.localeTag, @"Apparence", @"Appearance"), @"rows": optRows},
     ];
 }
 
@@ -2060,7 +2134,8 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     if (!_menuNav || !_skinOverlay) return;
     __weak __typeof__(self) weakSelf = self;
     RBDesmumeMetalMenuViewController* skinVC = [[RBDesmumeMetalMenuViewController alloc] init];
-    skinVC.title = @"Skins de manette DS";
+    skinVC.localeTag = self.localeTag;
+    skinVC.title = DMMLoc(self.localeTag, @"Skins de manette DS", @"DS Controller Skins");
     skinVC.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
     skinVC.sections = [self buildSkinMenuSectionsForVC:skinVC];
     __weak RBDesmumeMetalMenuViewController* weakSkinVC = skinVC;
@@ -2080,23 +2155,25 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     NSString* gameId = self.romPath.lastPathComponent.stringByDeletingPathExtension ?: @"nds";
 
     NSMutableArray<RBDesmumeMetalMenuRow*>* gameRows = [NSMutableArray array];
-    [gameRows addObject:[RBDesmumeMetalMenuRow rowWithTitle:@"Reprendre la partie" detail:nil destructive:NO handler:^{
+    [gameRows addObject:[RBDesmumeMetalMenuRow rowWithTitle:DMMLoc(self.localeTag, @"Reprendre la partie", @"Resume Game") detail:nil destructive:NO handler:^{
         [weakSelf closeQuickMenuAndResume];
     }]];
     const NSUInteger stateCount = [self availableSaveStateCount];
     NSString* loadSummary =
         (stateCount == 0)
-            ? @"Aucun état"
-            : [NSString stringWithFormat:@"%lu %@", (unsigned long)stateCount, (stateCount == 1 ? @"état" : @"états")];
-    [gameRows addObject:[RBDesmumeMetalMenuRow rowWithTitle:@"Sauvegarder l'état"
+            ? DMMLoc(self.localeTag, @"Aucun état", @"No states")
+            : [NSString stringWithFormat:@"%lu %@", (unsigned long)stateCount,
+               (stateCount == 1 ? DMMLoc(self.localeTag, @"état", @"state")
+                                : DMMLoc(self.localeTag, @"états", @"states"))];
+    [gameRows addObject:[RBDesmumeMetalMenuRow rowWithTitle:DMMLoc(self.localeTag, @"Sauvegarder l'état", @"Save State")
                                                      detail:[NSString stringWithFormat:@"Slot %u", _selectedSaveSlot]
                                                 destructive:NO handler:^{
         [weakSelf presentStateSlotPicker:YES];
     }]];
     const BOOL hardcoreBlocked = (_achievements != nil && _achievements.hardcoreRestrictionsActive);
-    [gameRows addObject:[RBDesmumeMetalMenuRow rowWithTitle:@"Charger l'état"
+    [gameRows addObject:[RBDesmumeMetalMenuRow rowWithTitle:DMMLoc(self.localeTag, @"Charger l'état", @"Load State")
                                                      detail:(hardcoreBlocked
-                                                                 ? RBRALocalizedText(@"hardcoreBlocked", self.localeTag ?: @"fr")
+                                                                 ? RBRALocalizedText(@"hardcoreBlocked", self.localeTag ?: @"en")
                                                                  : loadSummary)
                                                 destructive:NO handler:^{
         __strong __typeof__(weakSelf) s = weakSelf;
@@ -2109,19 +2186,20 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     }]];
     const NSUInteger activeCheats = _cheats ? _cheats.enabledCount : 0;
     NSString* cheatsDetail = hardcoreBlocked
-        ? RBRALocalizedText(@"hardcoreBlocked", self.localeTag ?: @"fr")
+        ? RBRALocalizedText(@"hardcoreBlocked", self.localeTag ?: @"en")
         : (activeCheats > 0
                ? [NSString stringWithFormat:@"%lu %@", (unsigned long)activeCheats,
-                  (activeCheats == 1 ? @"actif" : @"actifs")]
-               : @"Catalogue unifié");
+                  (activeCheats == 1 ? DMMLoc(self.localeTag, @"actif", @"active")
+                                     : DMMLoc(self.localeTag, @"actifs", @"active"))]
+               : DMMLoc(self.localeTag, @"Catalogue unifié", @"Unified Catalog"));
     RBDesmumeMetalMenuRow* cheatsRow = [RBDesmumeMetalMenuRow
-        rowWithTitle:@"Codes de triche"
+        rowWithTitle:DMMLoc(self.localeTag, @"Codes de triche", @"Cheats")
               detail:cheatsDetail
          destructive:NO handler:^{
         __strong __typeof__(weakSelf) s = weakSelf;
         if (!s || !s->_cheats || !s->_menuNav) return;
         if (s->_achievements && s->_achievements.hardcoreRestrictionsActive) {
-            NSString* msg = RBRALocalizedText(@"hardcoreBlocked", s.localeTag ?: @"fr");
+            NSString* msg = RBRALocalizedText(@"hardcoreBlocked", s.localeTag ?: @"en");
             UIAlertController* alert = [UIAlertController alertControllerWithTitle:RBAchievementMenuTitle(s.localeTag)
                                                                            message:msg
                                                                     preferredStyle:UIAlertControllerStyleAlert];
@@ -2137,7 +2215,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     }];
     cheatsRow.disabled = hardcoreBlocked;
     [gameRows addObject:cheatsRow];
-    [gameRows addObject:[RBDesmumeMetalMenuRow rowWithTitle:@"Redémarrer le jeu" detail:nil destructive:NO handler:^{
+    [gameRows addObject:[RBDesmumeMetalMenuRow rowWithTitle:DMMLoc(self.localeTag, @"Redémarrer le jeu", @"Restart Game") detail:nil destructive:NO handler:^{
         __strong __typeof__(weakSelf) s = weakSelf;
         if (!s) return;
         if (s->_api && s->_api->reset) s->_api->reset();
@@ -2150,7 +2228,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     // Live Graphics Options (including MetalFX Spatial, Metal Frame Interpolation & xBRZ HD Textures)
     NSMutableArray<RBDesmumeMetalMenuRow*>* gfxRows = [NSMutableArray array];
     [gfxRows addObject:[RBDesmumeMetalMenuRow
-        rowWithTitle:@"Résolution interne"
+        rowWithTitle:DMMLoc(self.localeTag, @"Résolution interne", @"Internal Resolution")
               detail:[NSString stringWithFormat:@"%u× (%ux%u)", c.resolutionScale, 256u * c.resolutionScale, 192u * c.resolutionScale]
          destructive:NO handler:^{
         __strong __typeof__(weakSelf) s = weakSelf;
@@ -2170,8 +2248,10 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     }]];
 
     [gfxRows addObject:[RBDesmumeMetalMenuRow
-        rowWithTitle:@"Rendu 3D"
-              detail:(c.rendererMode == NEO_NDS_RENDERER_METAL_HW ? @"Metal 4 Matériel" : @"Logiciel (Réf.)")
+        rowWithTitle:DMMLoc(self.localeTag, @"Rendu 3D", @"3D Renderer")
+              detail:(c.rendererMode == NEO_NDS_RENDERER_METAL_HW
+                          ? DMMLoc(self.localeTag, @"Metal 4 Matériel", @"Metal 4 Hardware")
+                          : DMMLoc(self.localeTag, @"Logiciel (Réf.)", @"Software (Ref.)"))
          destructive:NO handler:^{
         __strong __typeof__(weakSelf) s = weakSelf;
         if (!s) return;
@@ -2183,9 +2263,9 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     }]];
 
     NSString* texScaleLabel = (c.textureScaling == 4u) ? @"4× xBRZ"
-                            : ((c.textureScaling == 2u) ? @"2× xBRZ" : @"1× (Natif)");
+                            : ((c.textureScaling == 2u) ? @"2× xBRZ" : DMMLoc(self.localeTag, @"1× (Natif)", @"1× (Native)"));
     [gfxRows addObject:[RBDesmumeMetalMenuRow
-        rowWithTitle:@"Textures 3D HD (xBRZ)"
+        rowWithTitle:DMMLoc(self.localeTag, @"Textures 3D HD (xBRZ)", @"HD 3D Textures (xBRZ)")
               detail:texScaleLabel
          destructive:NO handler:^{
         __strong __typeof__(weakSelf) s = weakSelf;
@@ -2199,8 +2279,9 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     const BOOL hdOverhaulActive =
         (self.shadowMode > 0u) && (self.smaaPreset > 0u) && (c.postFilter == NEO_NDS_POST_HD_SMOOTH);
     [gfxRows addObject:[RBDesmumeMetalMenuRow
-        rowWithTitle:@"Refonte HD (Ombres + SMAA + Textes)"
-              detail:(hdOverhaulActive ? @"Activée" : @"DS Natif")
+        rowWithTitle:DMMLoc(self.localeTag, @"Refonte HD (Ombres + SMAA + Textes)", @"HD Overhaul (Shadows + SMAA + Text)")
+              detail:(hdOverhaulActive ? DMMLoc(self.localeTag, @"Activée", @"On")
+                                       : DMMLoc(self.localeTag, @"DS Natif", @"DS Native"))
          destructive:NO handler:^{
         __strong __typeof__(weakSelf) s = weakSelf;
         if (!s) return;
@@ -2224,10 +2305,11 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         [s commitGraphicsChange];
     }]];
 
-    NSString* shadowLabel = (self.shadowMode >= 2u) ? @"Riche (Cinéma)"
-                          : ((self.shadowMode == 1u) ? @"Subtil (GTAO)" : @"DS Natif");
+    NSString* shadowLabel = (self.shadowMode >= 2u) ? DMMLoc(self.localeTag, @"Riche (Cinéma)", @"Rich (Cinema)")
+                          : ((self.shadowMode == 1u) ? DMMLoc(self.localeTag, @"Subtil (GTAO)", @"Subtle (GTAO)")
+                                                     : DMMLoc(self.localeTag, @"DS Natif", @"DS Native"));
     [gfxRows addObject:[RBDesmumeMetalMenuRow
-        rowWithTitle:@"Ombres 3D réalistes (GTAO)"
+        rowWithTitle:DMMLoc(self.localeTag, @"Ombres 3D réalistes (GTAO)", @"Realistic 3D Shadows (GTAO)")
               detail:shadowLabel
          destructive:NO handler:^{
         __strong __typeof__(weakSelf) s = weakSelf;
@@ -2238,10 +2320,11 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         [s reloadMenuData];
     }]];
 
-    NSString* smaaLabel = (self.smaaPreset >= 2u) ? @"SMAA Élevé"
-                        : ((self.smaaPreset == 1u) ? @"SMAA Moyen" : @"Désactivé");
+    NSString* smaaLabel = (self.smaaPreset >= 2u) ? DMMLoc(self.localeTag, @"SMAA Élevé", @"SMAA High")
+                        : ((self.smaaPreset == 1u) ? DMMLoc(self.localeTag, @"SMAA Moyen", @"SMAA Medium")
+                                                   : DMMLoc(self.localeTag, @"Désactivé", @"Off"));
     [gfxRows addObject:[RBDesmumeMetalMenuRow
-        rowWithTitle:@"Anti-aliasing 3D (SMAA 1×)"
+        rowWithTitle:DMMLoc(self.localeTag, @"Anti-aliasing 3D (SMAA 1×)", @"3D Anti-Aliasing (SMAA 1×)")
               detail:smaaLabel
          destructive:NO handler:^{
         __strong __typeof__(weakSelf) s = weakSelf;
@@ -2253,9 +2336,9 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     }]];
 
     NSString* msaaLabel = (self.msaaSamples == 4u) ? @"4× MSAA"
-                        : ((self.msaaSamples == 2u) ? @"2× MSAA" : @"Désactivé");
+                        : ((self.msaaSamples == 2u) ? @"2× MSAA" : DMMLoc(self.localeTag, @"Désactivé", @"Off"));
     [gfxRows addObject:[RBDesmumeMetalMenuRow
-        rowWithTitle:@"Anti-aliasing 3D (MSAA)"
+        rowWithTitle:DMMLoc(self.localeTag, @"Anti-aliasing 3D (MSAA)", @"3D Anti-Aliasing (MSAA)")
               detail:msaaLabel
          destructive:NO handler:^{
         __strong __typeof__(weakSelf) s = weakSelf;
@@ -2268,7 +2351,10 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 
     [gfxRows addObject:[RBDesmumeMetalMenuRow
         rowWithTitle:@"MetalFX Spatial"
-              detail:(self.metalfxSpatialSupported ? (c.metalfxSpatial ? @"Activé" : @"Désactivé") : @"Non supporté")
+              detail:(self.metalfxSpatialSupported
+                          ? (c.metalfxSpatial ? DMMLoc(self.localeTag, @"Activé", @"On")
+                                              : DMMLoc(self.localeTag, @"Désactivé", @"Off"))
+                          : DMMLoc(self.localeTag, @"Non supporté", @"Unsupported"))
          destructive:NO handler:^{
         __strong __typeof__(weakSelf) s = weakSelf;
         if (!s || !s.metalfxSpatialSupported) return;
@@ -2279,14 +2365,14 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     }]];
 
     const BOOL screen120 = RBFoldableSupportsProMotion120Hz(self.isViewLoaded ? self.view : nil);
-    NSString* fiStateDetail = @"iOS 26+ requis";
+    NSString* fiStateDetail = DMMLoc(self.localeTag, @"iOS 26+ requis", @"iOS 26+ required");
     if (self.metalfxFiSupported) {
         if (c.frameInterpMode == NEO_NDS_FI_METALFX) {
             fiStateDetail = (screen120 && c.frameInterpTargetHz >= 100u)
                                 ? @"MetalFX FI (120 Hz)"
                                 : @"MetalFX FI (60 Hz)";
         } else {
-            fiStateDetail = @"Désactivé";
+            fiStateDetail = DMMLoc(self.localeTag, @"Désactivé", @"Off");
         }
     }
     [gfxRows addObject:[RBDesmumeMetalMenuRow
@@ -2321,7 +2407,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     [gfxRows addObject:proMotionRow];
 
     [gfxRows addObject:[RBDesmumeMetalMenuRow
-        rowWithTitle:@"Disposition des écrans"
+        rowWithTitle:DMMLoc(self.localeTag, @"Disposition des écrans", @"Screen Layout")
               detail:[self layoutLabel:c.layoutMode]
          destructive:NO handler:^{
         __strong __typeof__(weakSelf) s = weakSelf;
@@ -2333,8 +2419,8 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     }]];
 
     [gfxRows addObject:[RBDesmumeMetalMenuRow
-        rowWithTitle:@"Inverser les écrans"
-              detail:(c.swapScreens ? @"Oui" : @"Non")
+        rowWithTitle:DMMLoc(self.localeTag, @"Inverser les écrans", @"Swap Screens")
+              detail:(c.swapScreens ? DMMLoc(self.localeTag, @"Oui", @"Yes") : DMMLoc(self.localeTag, @"Non", @"No"))
          destructive:NO handler:^{
         __strong __typeof__(weakSelf) s = weakSelf;
         if (!s) return;
@@ -2345,7 +2431,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     }]];
 
     [gfxRows addObject:[RBDesmumeMetalMenuRow
-        rowWithTitle:@"Filtre d'affichage"
+        rowWithTitle:DMMLoc(self.localeTag, @"Filtre d'affichage", @"Display Filter")
               detail:[self postFilterLabel:c.postFilter]
          destructive:NO handler:^{
         __strong __typeof__(weakSelf) s = weakSelf;
@@ -2357,8 +2443,8 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     }]];
 
     [gfxRows addObject:[RBDesmumeMetalMenuRow
-        rowWithTitle:@"Lissage textures 3D"
-              detail:(c.textureSmoothing ? @"Bilinéaire" : @"Nearest")
+        rowWithTitle:DMMLoc(self.localeTag, @"Lissage textures 3D", @"3D Texture Filtering")
+              detail:(c.textureSmoothing ? DMMLoc(self.localeTag, @"Bilinéaire", @"Bilinear") : @"Nearest")
          destructive:NO handler:^{
         __strong __typeof__(weakSelf) s = weakSelf;
         if (!s) return;
@@ -2372,9 +2458,10 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     NSMutableArray<RBDesmumeMetalMenuRow*>* toolRows = [NSMutableArray array];
     NSString* activeSkinLabel = _skinOverlay.activeSkinName.length > 0
         ? _skinOverlay.activeSkinName
-        : (_skinOverlay.hasSkin ? @"Skin DS configuré" : @"Par défaut");
+        : (_skinOverlay.hasSkin ? DMMLoc(self.localeTag, @"Skin DS configuré", @"DS skin configured")
+                                : DMMLoc(self.localeTag, @"Par défaut", @"Default"));
     [toolRows addObject:[RBDesmumeMetalMenuRow
-        rowWithTitle:@"Skins de manette DS"
+        rowWithTitle:DMMLoc(self.localeTag, @"Skins de manette DS", @"DS Controller Skins")
               detail:activeSkinLabel
          destructive:NO handler:^{
         [weakSelf presentSkinSettingsMenu];
@@ -2392,7 +2479,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     }]];
     NSString* raDetail = _achievements
         ? [(_achievements.statusSummary ?: @"") stringByAppendingString:@" ›"]
-        : @"Désactivé";
+        : DMMLoc(self.localeTag, @"Désactivé", @"Disabled");
     [toolRows addObject:[RBDesmumeMetalMenuRow
         rowWithTitle:RBAchievementMenuTitle(self.localeTag)
               detail:raDetail
@@ -2408,8 +2495,9 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         [s->_menuNav pushViewController:raVC animated:YES];
     }]];
     [toolRows addObject:[RBDesmumeMetalMenuRow
-        rowWithTitle:@"Graphique performances (HUD)"
-              detail:(self.showHud ? @"Activé" : @"Désactivé")
+        rowWithTitle:DMMLoc(self.localeTag, @"Graphique performances (HUD)", @"Performance HUD")
+              detail:(self.showHud ? DMMLoc(self.localeTag, @"Activé", @"On")
+                                   : DMMLoc(self.localeTag, @"Désactivé", @"Off"))
          destructive:NO handler:^{
         __strong __typeof__(weakSelf) s = weakSelf;
         if (!s) return;
@@ -2420,8 +2508,9 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         [s reloadMenuData];
     }]];
     [toolRows addObject:[RBDesmumeMetalMenuRow
-        rowWithTitle:@"Avance rapide"
-              detail:(c.fastForward ? @"Activée" : @"Désactivée")
+        rowWithTitle:DMMLoc(self.localeTag, @"Avance rapide", @"Fast Forward")
+              detail:(c.fastForward ? DMMLoc(self.localeTag, @"Activée", @"On")
+                                    : DMMLoc(self.localeTag, @"Désactivée", @"Off"))
          destructive:NO handler:^{
         __strong __typeof__(weakSelf) s = weakSelf;
         if (!s) return;
@@ -2431,8 +2520,10 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         [s commitGraphicsChange];
     }]];
     [toolRows addObject:[RBDesmumeMetalMenuRow
-        rowWithTitle:@"Micro Nintendo DS"
-              detail:(self.micMode != 0u ? @"Micro iPhone (réel)" : @"Bruit simulé (L2)")
+        rowWithTitle:DMMLoc(self.localeTag, @"Micro Nintendo DS", @"Nintendo DS Microphone")
+              detail:(self.micMode != 0u
+                          ? DMMLoc(self.localeTag, @"Micro iPhone (réel)", @"iPhone Mic (Live)")
+                          : DMMLoc(self.localeTag, @"Bruit simulé (L2)", @"Simulated Noise (L2)"))
          destructive:NO handler:^{
         __strong __typeof__(weakSelf) s = weakSelf;
         if (!s) return;
@@ -2442,8 +2533,9 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         [s reloadMenuData];
     }]];
     [toolRows addObject:[RBDesmumeMetalMenuRow
-        rowWithTitle:@"Fermer / Ouvrir le clapet DS"
-              detail:(_lidClosed ? @"Fermé" : @"Ouvert")
+        rowWithTitle:DMMLoc(self.localeTag, @"Fermer / Ouvrir le clapet DS", @"Close / Open DS Lid")
+              detail:(_lidClosed ? DMMLoc(self.localeTag, @"Fermé", @"Closed")
+                                 : DMMLoc(self.localeTag, @"Ouvert", @"Open"))
          destructive:NO handler:^{
         __strong __typeof__(weakSelf) s = weakSelf;
         if (!s) return;
@@ -2453,8 +2545,9 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     }]];
     const BOOL touchHiddenNow = [self shouldHideTouchControls];
     [toolRows addObject:[RBDesmumeMetalMenuRow
-        rowWithTitle:@"Contrôles tactiles"
-              detail:(touchHiddenNow ? @"Masqués" : @"Affichés")
+        rowWithTitle:DMMLoc(self.localeTag, @"Contrôles tactiles", @"Touch Controls")
+              detail:(touchHiddenNow ? DMMLoc(self.localeTag, @"Masqués", @"Hidden")
+                                     : DMMLoc(self.localeTag, @"Affichés", @"Visible"))
          destructive:NO handler:^{
         __strong __typeof__(weakSelf) s = weakSelf;
         if (!s) return;
@@ -2470,14 +2563,14 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         [s reloadMenuData];
     }]];
     [toolRows addObject:[RBDesmumeMetalMenuRow
-        rowWithTitle:@"Quitter la partie" detail:nil destructive:YES handler:^{
+        rowWithTitle:DMMLoc(self.localeTag, @"Quitter la partie", @"Quit Game") detail:nil destructive:YES handler:^{
         [weakSelf closeSessionWithReason:@"user_quit"];
     }]];
 
     return @[
-        @{@"title": @"Session Nintendo DS", @"rows": gameRows},
-        @{@"title": @"Graphismes & Metal 4", @"rows": gfxRows},
-        @{@"title": @"Outils & Console", @"rows": toolRows},
+        @{@"title": DMMLoc(self.localeTag, @"Session Nintendo DS", @"Nintendo DS Session"), @"rows": gameRows},
+        @{@"title": DMMLoc(self.localeTag, @"Graphismes & Metal 4", @"Graphics & Metal 4"), @"rows": gfxRows},
+        @{@"title": DMMLoc(self.localeTag, @"Outils & Console", @"Tools & Console"), @"rows": toolRows},
     ];
 }
 
@@ -2498,6 +2591,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 
     __weak __typeof__(self) weakSelf = self;
     _menuVC = [[RBDesmumeMetalMenuViewController alloc] init];
+    _menuVC.localeTag = self.localeTag;
     _menuVC.title = self.romTitle.length > 0 ? self.romTitle : @"DeSmuME Metal 4";
     _menuVC.sections = [self buildMenuSections];
     _menuVC.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
@@ -2721,7 +2815,7 @@ static NeoDesmumeMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     c.cpuMode = u32(@"cpuMode", NEO_NDS_CPU_AUTO);
     c.jitBlockSize = std::clamp<uint32_t>(u32(@"jitBlockSize", 100u), 1u, 100u);
     c.useExternalBios = b32(@"useExternalBios", 0u);
-    c.firmwareLanguage = u32(@"firmwareLanguage", 2u); // Default FR
+    c.firmwareLanguage = u32(@"firmwareLanguage", 1u); // Default EN
     c.fastForward = b32(@"fastForward", 0u);
     c.showHud = b32(@"showHud", 1u);
     return c;
@@ -2812,6 +2906,9 @@ static UIViewController* TopPresenterViewController(void) {
     if ([method isEqualToString:@"updateGraphicsConfig"]) {
         NSDictionary* args = [call.arguments isKindOfClass:NSDictionary.class] ? call.arguments : @{};
         NeoDesmumeMetalGraphicsConfig cfg = ParseGraphicsConfig(args);
+        if (args[@"firmwareLanguage"] == nil && _activeVC != nil) {
+            cfg.firmwareLanguage = _activeVC.graphicsConfig.firmwareLanguage;
+        }
         if ([args[@"msaaSamples"] respondsToSelector:@selector(unsignedIntValue)]) {
             const uint32_t raw = [args[@"msaaSamples"] unsignedIntValue];
             const uint32_t msaa = (raw == 4u) ? 4u : ((raw == 2u) ? 2u : 1u);
@@ -2877,7 +2974,7 @@ static UIViewController* TopPresenterViewController(void) {
                 ? args[@"contentName"]
                 : (romPath.lastPathComponent.stringByDeletingPathExtension ?: @"game");
         NSString* romTitle  = [args[@"title"] isKindOfClass:NSString.class] ? args[@"title"] : romPath.lastPathComponent;
-        NSString* localeTag = [args[@"locale"] isKindOfClass:NSString.class] ? args[@"locale"] : @"fr";
+        NSString* localeTag = [args[@"locale"] isKindOfClass:NSString.class] ? args[@"locale"] : @"en";
         NSDictionary* raConfig = RBRATakeLaunchConfiguration(args, @"desmume_metal");
         NSString* raGameHash = [args[@"raGameHash"] isKindOfClass:NSString.class] ? args[@"raGameHash"] : nil;
         NSDictionary* gfxDict = [args[@"graphics"] isKindOfClass:NSDictionary.class] ? args[@"graphics"] : @{};
