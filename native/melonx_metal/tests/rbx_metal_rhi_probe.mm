@@ -7339,6 +7339,35 @@ int main() {
         CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "54 flush failed");
     }
 
+    // 55. Seg 73: >1 MiB upload ring suballoc (1.5 MiB) + persistent readback staging reuse/grow.
+    {
+        constexpr uint64_t kLargeBytes = 1536ull * 1024ull;
+        rbx_metal_buffer_desc_t bd55{};
+        bd55.size_bytes = kLargeBytes;
+        bd55.storage = RBX_METAL_STORAGE_PRIVATE;
+        bd55.usage = RBX_METAL_BUF_DEFAULT;
+        rbx_metal_buffer_t priv55 = 0;
+        CHECK(rbx_metal_buffer_create(dev, &bd55, &priv55, nullptr) == RBX_METAL_OK && priv55 != 0,
+              "55 private buffer create failed");
+        std::vector<uint8_t> src55(static_cast<size_t>(kLargeBytes));
+        for (size_t i = 0; i < src55.size(); ++i) {
+            src55[i] = static_cast<uint8_t>((i * 37u + 13u) & 0xFFu);
+        }
+        CHECK(rbx_metal_buffer_write(dev, priv55, 0u, src55.data(), kLargeBytes) == RBX_METAL_OK,
+              "55 1.5 MiB upload failed");
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "55 flush failed");
+
+        std::vector<uint8_t> smallRead(4096u, 0u);
+        CHECK(rbx_metal_buffer_read(dev, priv55, 0u, smallRead.data(), smallRead.size()) == RBX_METAL_OK &&
+              std::memcmp(smallRead.data(), src55.data(), smallRead.size()) == 0,
+              "55 small persistent readback mismatch");
+        std::vector<uint8_t> largeRead(static_cast<size_t>(kLargeBytes), 0u);
+        CHECK(rbx_metal_buffer_read(dev, priv55, 0u, largeRead.data(), kLargeBytes) == RBX_METAL_OK &&
+              std::memcmp(largeRead.data(), src55.data(), static_cast<size_t>(kLargeBytes)) == 0,
+              "55 grown 1.5 MiB persistent readback mismatch");
+        rbx_metal_buffer_destroy(dev, priv55);
+    }
+
     char summary[1024]{};
     CHECK(rbx_metal_format_memory_summary(dev, summary, sizeof(summary)) > 0, "format_memory_summary failed");
     uint32_t featFlags = rbx_metal_device_get_feature_flags(dev);

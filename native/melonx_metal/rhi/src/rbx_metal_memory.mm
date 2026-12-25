@@ -13,6 +13,22 @@
 
 namespace rbx_metal {
 
+void ReleaseReadbackStagingLocked(DeviceContext *ctx, uint64_t *outReclaimedBytes) {
+    if (!ctx || ctx->readbackStagingBusy || !ctx->readbackStagingBuf) {
+        return;
+    }
+    id<MTLBuffer> oldBuf = ctx->readbackStagingBuf;
+    uint64_t oldCap = ctx->readbackStagingCap;
+    ctx->readbackStagingBuf = nil;
+    ctx->readbackStagingCap = 0ull;
+    // The persistent readback buffer is only ever used by synchronous waits that completed
+    // before readbackStagingBusy was cleared, so immediate residency removal is safe.
+    RemoveResidencyResourceImmediateLocked(ctx, oldBuf, oldCap);
+    if (outReclaimedBytes) {
+        *outReclaimedBytes += oldCap;
+    }
+}
+
 MTLPixelFormat ToMetalPixelFormat(uint32_t fmt) {
     switch (fmt) {
         case RBX_METAL_FMT_R8_UNORM:        return MTLPixelFormatR8Unorm;
@@ -921,6 +937,66 @@ struct BcTranscodeUniforms {
     uint32_t pad1;
 };
 
+static id<MTLBuffer> AcquireReadbackStagingLocked(
+    rbx_metal::DeviceContext *ctx,
+    uint64_t neededBytes,
+    bool *outOwnedPersistent) {
+    *outOwnedPersistent = false;
+    if (!ctx || neededBytes == 0ull) return nil;
+    if (!ctx->readbackStagingBusy && neededBytes <= rbx_metal::kMaxReadbackStagingBytes) {
+        if (!ctx->readbackStagingBuf || ctx->readbackStagingCap < neededBytes) {
+            uint64_t newCap = 256ull * 1024ull;
+            while (newCap < neededBytes && newCap < rbx_metal::kMaxReadbackStagingBytes) {
+                newCap *= 2ull;
+            }
+            newCap = std::min(newCap, rbx_metal::kMaxReadbackStagingBytes);
+            if (ctx->readbackStagingBuf) {
+                rbx_metal::ReleaseReadbackStagingLocked(ctx);
+            }
+            id<MTLBuffer> newBuf = [ctx->device newBufferWithLength:static_cast<NSUInteger>(newCap)
+                                                            options:MTLResourceStorageModeShared];
+            if (newBuf) {
+                rbx_metal::TrackResidencyResourceLocked(ctx, newBuf);
+                ctx->readbackStagingBuf = newBuf;
+                ctx->readbackStagingCap = newCap;
+            }
+        }
+        if (ctx->readbackStagingBuf && ctx->readbackStagingCap >= neededBytes) {
+            ctx->readbackStagingBusy = true;
+            *outOwnedPersistent = true;
+            return ctx->readbackStagingBuf;
+        }
+    }
+    id<MTLBuffer> tmp = [ctx->device newBufferWithLength:static_cast<NSUInteger>(neededBytes)
+                                                 options:MTLResourceStorageModeShared];
+    if (!tmp) return nil;
+    rbx_metal::TrackTransientResidencyLocked(ctx, tmp, neededBytes);
+    return tmp;
+}
+
+struct ReadbackStagingGuard {
+    std::unique_lock<std::mutex> &lk;
+    rbx_metal::DeviceContext *ctx;
+    bool ownedPersistent;
+    bool retireOnError = false;
+
+    ~ReadbackStagingGuard() {
+        if (!ownedPersistent || !ctx) return;
+        if (!lk.owns_lock()) {
+            lk.lock();
+        }
+        if (retireOnError && ctx->readbackStagingBuf) {
+            id<MTLBuffer> stale = ctx->readbackStagingBuf;
+            uint64_t staleCap = ctx->readbackStagingCap;
+            ctx->readbackStagingBuf = nil;
+            ctx->readbackStagingCap = 0ull;
+            rbx_metal::UntrackResidencyResourceLocked(ctx, stale, staleCap);
+            rbx_metal::DeferObjectRetirementLocked(ctx, stale);
+        }
+        ctx->readbackStagingBusy = false;
+    }
+};
+
 static bool AllocateTempPrivateScratchLocked(
     rbx_metal::DeviceContext *ctx,
     uint64_t sizeBytes,
@@ -928,7 +1004,7 @@ static bool AllocateTempPrivateScratchLocked(
     id<MTLBuffer> *outBuf,
     uint64_t *outOffset) {
     if (!ctx || !outBuf || !outOffset || sizeBytes == 0ull) return false;
-    if (sizeBytes <= 2ull * 1024ull * 1024ull &&
+    if (sizeBytes <= rbx_metal::kPrivateScratchRingChunkBytes &&
         rbx_metal::AllocatePrivateScratchSpaceLocked(ctx, sizeBytes, alignBytes, outBuf, outOffset) &&
         *outBuf) {
         return true;
@@ -1779,7 +1855,7 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
         if (ctx->useMetal4Commands &&
             rbx_metal::HasActiveComputeEncLocked(ctx) &&
             !rbx_metal::ShouldUsePreloadForActiveEncLocked(ctx) &&
-            size <= 1024ull * 1024ull &&
+            size <= rbx_metal::kUploadRingMaxSuballocBytes &&
             ctx->uploadRingActive) {
             id<MTLBuffer> staging = nil;
             uint64_t stagingOff = 0ull;
@@ -1810,7 +1886,7 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
             rbx_metal::ShouldUsePreloadForActiveEncLocked(ctx) &&
             !conflictsActiveCmd &&
             !(ctx->asyncState && ctx->asyncState->backgrounded.load(std::memory_order_acquire)) &&
-            size <= 1024ull * 1024ull &&
+            size <= rbx_metal::kUploadRingMaxSuballocBytes &&
             ctx->uploadRingActive) {
             uint64_t alignedOff = (ctx->uploadRingOffset + 15ull) & ~15ull;
             if (alignedOff + size <= ctx->uploadRingActiveLen) {
@@ -1847,7 +1923,7 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                 rbx_metal::HasAnyQueueLocked(ctx)) {
                 id<MTLBuffer> preloadStaging = nil;
                 uint64_t preloadOff = 0ull;
-                if (size <= 1024ull * 1024ull &&
+                if (size <= rbx_metal::kUploadRingMaxSuballocBytes &&
                     rbx_metal::AllocateUploadSpaceLocked(ctx, size, 16ull, &preloadStaging, &preloadOff) &&
                     preloadStaging) {
                     uint8_t *dstBase = (preloadStaging == ctx->uploadRingActive && ctx->uploadRingActivePtr)
@@ -1877,7 +1953,7 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
             // Deferred ordered upload via persistent write-combined ring or fallback staging buffer
             id<MTLBuffer> staging = nil;
             uint64_t stagingOff = 0ull;
-            if (size <= 1024ull * 1024ull &&
+            if (size <= rbx_metal::kUploadRingMaxSuballocBytes &&
                 rbx_metal::AllocateUploadSpaceLocked(ctx, size, 16ull, &staging, &stagingOff) &&
                 staging) {
                 uint8_t *dstBase = (staging == ctx->uploadRingActive && ctx->uploadRingActivePtr)
@@ -2014,14 +2090,17 @@ rbx_metal_status_t rbx_metal_buffer_read(
         if (!srcBuf || !rbx_metal::HasAnyQueueLocked(ctx)) {
             return RBX_METAL_ERR_INTERNAL;
         }
-        id<MTLBuffer> staging = [ctx->device newBufferWithLength:static_cast<NSUInteger>(size)
-                                                         options:MTLResourceStorageModeShared];
+        bool ownedPersistent = false;
+        id<MTLBuffer> staging = AcquireReadbackStagingLocked(ctx, size, &ownedPersistent);
         if (!staging) return RBX_METAL_ERR_OOM;
-        rbx_metal::TrackTransientResidencyLocked(ctx, staging, size);
+        ReadbackStagingGuard stagingGuard{lock, ctx, ownedPersistent};
 
         rbx_metal_status_t wst = rbx_metal::EncodeDedicatedReadbackCopyBufferUnlocked(
             lock, ctx, srcBuf, offset, staging, size);
-        if (wst != RBX_METAL_OK) return wst;
+        if (wst != RBX_METAL_OK) {
+            stagingGuard.retireOnError = true;
+            return wst;
+        }
         std::memcpy(dst, [staging contents], static_cast<size_t>(size));
         return RBX_METAL_OK;
     }
@@ -2285,7 +2364,7 @@ rbx_metal_status_t rbx_metal_buffer_fill(
         }
         id<MTLBuffer> staging = nil;
         uint64_t stagingOff = 0ull;
-        if (size <= 1024ull * 1024ull &&
+        if (size <= rbx_metal::kUploadRingMaxSuballocBytes &&
             rbx_metal::AllocateUploadSpaceLocked(ctx, size, 16ull, &staging, &stagingOff) &&
             staging) {
             uint8_t *dstBytes = static_cast<uint8_t *>([staging contents]) + stagingOff;
@@ -3522,7 +3601,7 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
             uint64_t span = std::min<uint64_t>(pixel_bytes, static_cast<uint64_t>(tbLen - tbOff));
             id<MTLBuffer> staging = nil;
             uint64_t stagingOff = 0ull;
-            if (span <= 1024ull * 1024ull &&
+            if (span <= rbx_metal::kUploadRingMaxSuballocBytes &&
                 rbx_metal::AllocateUploadSpaceLocked(ctx, span, 16ull, &staging, &stagingOff) &&
                 staging) {
                 std::memcpy(static_cast<uint8_t *>([staging contents]) + stagingOff, pixels, static_cast<size_t>(span));
@@ -3632,20 +3711,46 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
             if (dTotal == 0ull || sTotal == 0ull || dTotal > maxBufLen || sTotal > maxBufLen) {
                 return RBX_METAL_ERR_OOM;
             }
-            id<MTLBuffer> dStaging = [ctx->device newBufferWithLength:static_cast<NSUInteger>(dTotal)
-                                                             options:MTLResourceStorageModeShared];
-            id<MTLBuffer> sStaging = [ctx->device newBufferWithLength:static_cast<NSUInteger>(sTotal)
-                                                             options:MTLResourceStorageModeShared];
-            if (!dStaging || !sStaging) return RBX_METAL_ERR_OOM;
-            rbx_metal::TrackTransientResidencyLocked(ctx, dStaging, dTotal);
-            rbx_metal::TrackTransientResidencyLocked(ctx, sStaging, sTotal);
-
-            const uint8_t *srcBase = static_cast<const uint8_t *>(pixels);
-            uint8_t *dDst = static_cast<uint8_t *>([dStaging contents]);
-            uint8_t *sDst = static_cast<uint8_t *>([sStaging contents]);
+            id<MTLBuffer> dStaging = nil;
+            id<MTLBuffer> sStaging = nil;
+            uint64_t dOff = 0ull;
+            uint64_t sOff = 0ull;
+            uint8_t *dDst = nullptr;
+            uint8_t *sDst = nullptr;
+            uint64_t dAligned = AlignUpU64(dTotal, 16ull);
+            uint64_t combinedTotal = (dAligned <= UINT64_MAX - sTotal) ? (dAligned + sTotal) : UINT64_MAX;
+            if (combinedTotal <= rbx_metal::kUploadRingMaxSuballocBytes) {
+                id<MTLBuffer> dsStaging = nil;
+                uint64_t dsOff = 0ull;
+                if (rbx_metal::AllocateUploadSpaceLocked(ctx, combinedTotal, 16ull, &dsStaging, &dsOff) && dsStaging) {
+                    dStaging = dsStaging;
+                    sStaging = dsStaging;
+                    dOff = dsOff;
+                    sOff = dsOff + dAligned;
+                    uint8_t *base = (dsStaging == ctx->uploadRingActive && ctx->uploadRingActivePtr)
+                        ? ctx->uploadRingActivePtr
+                        : static_cast<uint8_t *>([dsStaging contents]);
+                    dDst = base + dOff;
+                    sDst = base + sOff;
+                }
+            }
+            if (!dStaging || !sStaging) {
+                dStaging = [ctx->device newBufferWithLength:static_cast<NSUInteger>(dTotal)
+                                                   options:MTLResourceStorageModeShared];
+                sStaging = [ctx->device newBufferWithLength:static_cast<NSUInteger>(sTotal)
+                                                   options:MTLResourceStorageModeShared];
+                if (!dStaging || !sStaging) return RBX_METAL_ERR_OOM;
+                rbx_metal::TrackTransientResidencyLocked(ctx, dStaging, dTotal);
+                rbx_metal::TrackTransientResidencyLocked(ctx, sStaging, sTotal);
+                dOff = 0ull;
+                sOff = 0ull;
+                dDst = static_cast<uint8_t *>([dStaging contents]);
+                sDst = static_cast<uint8_t *>([sStaging contents]);
+            }
             std::memset(dDst, 0, static_cast<size_t>(dTotal));
             std::memset(sDst, 0, static_cast<size_t>(sTotal));
 
+            const uint8_t *srcBase = static_cast<const uint8_t *>(pixels);
             for (uint32_t dIdx = 0u; dIdx < depth; ++dIdx) {
                 uint64_t srcSliceOff = static_cast<uint64_t>(dIdx) * srcSliceStride;
                 if (srcSliceOff >= pixel_bytes) break;
@@ -3680,24 +3785,24 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
             if (canPreload) {
                 usedPreloadDs =
                     rbx_metal::EncodeCopyBufferToTextureLocked(
-                        ctx, /*preload=*/true, dStaging, 0ull, static_cast<NSUInteger>(dBpr), dImgStride,
+                        ctx, /*preload=*/true, dStaging, dOff, static_cast<NSUInteger>(dBpr), dImgStride,
                         MTLSizeMake(width, effH, depth), dstTex, slice, mip_level,
                         MTLOriginMake(x, effY, z), MTLBlitOptionDepthFromDepthStencil,
                         /*srcIsImmutableStaging=*/true) &&
                     rbx_metal::EncodeCopyBufferToTextureLocked(
-                        ctx, /*preload=*/true, sStaging, 0ull, static_cast<NSUInteger>(sBpr), sImgStride,
+                        ctx, /*preload=*/true, sStaging, sOff, static_cast<NSUInteger>(sBpr), sImgStride,
                         MTLSizeMake(width, effH, depth), dstTex, slice, mip_level,
                         MTLOriginMake(x, effY, z), MTLBlitOptionStencilFromDepthStencil,
                         /*srcIsImmutableStaging=*/true);
             }
             if (!usedPreloadDs) {
                 if (!rbx_metal::EncodeCopyBufferToTextureLocked(
-                        ctx, /*preload=*/false, dStaging, 0ull, static_cast<NSUInteger>(dBpr), dImgStride,
+                        ctx, /*preload=*/false, dStaging, dOff, static_cast<NSUInteger>(dBpr), dImgStride,
                         MTLSizeMake(width, effH, depth), dstTex, slice, mip_level,
                         MTLOriginMake(x, effY, z), MTLBlitOptionDepthFromDepthStencil,
                         /*srcIsImmutableStaging=*/true) ||
                     !rbx_metal::EncodeCopyBufferToTextureLocked(
-                        ctx, /*preload=*/false, sStaging, 0ull, static_cast<NSUInteger>(sBpr), sImgStride,
+                        ctx, /*preload=*/false, sStaging, sOff, static_cast<NSUInteger>(sBpr), sImgStride,
                         MTLSizeMake(width, effH, depth), dstTex, slice, mip_level,
                         MTLOriginMake(x, effY, z), MTLBlitOptionStencilFromDepthStencil,
                         /*srcIsImmutableStaging=*/true)) {
@@ -3740,7 +3845,7 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
 
         id<MTLBuffer> staging = nil;
         uint64_t stagingOff = 0ull;
-        if (requiredBytes <= 1024ull * 1024ull &&
+        if (requiredBytes <= rbx_metal::kUploadRingMaxSuballocBytes &&
             rbx_metal::AllocateUploadSpaceLocked(ctx, requiredBytes, std::max<uint64_t>(rowAlign, 16ull), &staging, &stagingOff) &&
             staging) {
             // Allocated inside persistent write-combined upload ring.
@@ -4064,13 +4169,30 @@ rbx_metal_status_t rbx_metal_texture_readback_2d(
             if (dTotal == 0ull || sTotal == 0ull || dTotal > maxBufLen || sTotal > maxBufLen) {
                 return RBX_METAL_ERR_OOM;
             }
-            id<MTLBuffer> dStaging = [ctx->device newBufferWithLength:static_cast<NSUInteger>(dTotal)
-                                                             options:MTLResourceStorageModeShared];
-            id<MTLBuffer> sStaging = [ctx->device newBufferWithLength:static_cast<NSUInteger>(sTotal)
-                                                             options:MTLResourceStorageModeShared];
-            if (!dStaging || !sStaging) return RBX_METAL_ERR_OOM;
-            rbx_metal::TrackTransientResidencyLocked(ctx, dStaging, dTotal);
-            rbx_metal::TrackTransientResidencyLocked(ctx, sStaging, sTotal);
+            id<MTLBuffer> dStaging = nil;
+            id<MTLBuffer> sStaging = nil;
+            uint64_t dOff = 0ull;
+            uint64_t sOff = 0ull;
+            bool ownedPersistent = false;
+            uint64_t dAligned = AlignUpU64(dTotal, 16ull);
+            uint64_t combinedTotal = (dAligned <= UINT64_MAX - sTotal) ? (dAligned + sTotal) : UINT64_MAX;
+            if (combinedTotal <= rbx_metal::kMaxReadbackStagingBytes) {
+                id<MTLBuffer> dsStaging = AcquireReadbackStagingLocked(ctx, combinedTotal, &ownedPersistent);
+                if (!dsStaging) return RBX_METAL_ERR_OOM;
+                dStaging = dsStaging;
+                sStaging = dsStaging;
+                dOff = 0ull;
+                sOff = dAligned;
+            } else {
+                dStaging = [ctx->device newBufferWithLength:static_cast<NSUInteger>(dTotal)
+                                                   options:MTLResourceStorageModeShared];
+                sStaging = [ctx->device newBufferWithLength:static_cast<NSUInteger>(sTotal)
+                                                   options:MTLResourceStorageModeShared];
+                if (!dStaging || !sStaging) return RBX_METAL_ERR_OOM;
+                rbx_metal::TrackTransientResidencyLocked(ctx, dStaging, dTotal);
+                rbx_metal::TrackTransientResidencyLocked(ctx, sStaging, sTotal);
+            }
+            ReadbackStagingGuard stagingGuard{lock, ctx, ownedPersistent};
 
             NSUInteger dBpi = is3D ? static_cast<NSUInteger>(dTotal) : 0u;
             NSUInteger sBpi = is3D ? static_cast<NSUInteger>(sTotal) : 0u;
@@ -4079,11 +4201,14 @@ rbx_metal_status_t rbx_metal_texture_readback_2d(
                 msView, resolvedTex, resolvePso, resolveDepthState, isDepthMs, resolveStencilFmt,
                 mipW, mipH, srcTex, blitSlice, effMip, blitOrigin, width, effH,
                 /*splitDepthStencil=*/true, dStaging, dBpr, dBpi, sStaging, sBpr, sBpi,
-                nil, 0, 0, MTLBlitOptionNone);
-            if (cst != RBX_METAL_OK) return cst;
+                nil, 0, 0, MTLBlitOptionNone, dOff, sOff, 0ull);
+            if (cst != RBX_METAL_OK) {
+                stagingGuard.retireOnError = true;
+                return cst;
+            }
 
-            const uint8_t *dSrc = static_cast<const uint8_t *>([dStaging contents]);
-            const uint8_t *sSrc = static_cast<const uint8_t *>([sStaging contents]);
+            const uint8_t *dSrc = static_cast<const uint8_t *>([dStaging contents]) + dOff;
+            const uint8_t *sSrc = static_cast<const uint8_t *>([sStaging contents]) + sOff;
             uint8_t *dstPtr = static_cast<uint8_t *>(dst_pixels);
             uint64_t dstTexelBytes = isD24 ? 4ull : 8ull;
             for (uint32_t r = 0u; r < effH; ++r) {
@@ -4121,10 +4246,10 @@ rbx_metal_status_t rbx_metal_texture_readback_2d(
             return RBX_METAL_ERR_OOM;
         }
 
-        id<MTLBuffer> staging = [ctx->device newBufferWithLength:static_cast<NSUInteger>(requiredBytes)
-                                                         options:MTLResourceStorageModeShared];
+        bool ownedPersistent = false;
+        id<MTLBuffer> staging = AcquireReadbackStagingLocked(ctx, requiredBytes, &ownedPersistent);
         if (!staging) return RBX_METAL_ERR_OOM;
-        rbx_metal::TrackTransientResidencyLocked(ctx, staging, requiredBytes);
+        ReadbackStagingGuard stagingGuard{lock, ctx, ownedPersistent};
 
         NSUInteger bpr = static_cast<NSUInteger>(effBpr);
         NSUInteger bpi = is3D ? static_cast<NSUInteger>(requiredBytes) : 0u;
@@ -4143,8 +4268,11 @@ rbx_metal_status_t rbx_metal_texture_readback_2d(
             msView, resolvedTex, resolvePso, resolveDepthState, isDepthMs, resolveStencilFmt,
             mipW, mipH, srcTex, blitSlice, effMip, blitOrigin, width, effH,
             /*splitDepthStencil=*/false, nil, 0ull, 0, nil, 0ull, 0,
-            staging, bpr, bpi, blitOpts);
-        if (cst != RBX_METAL_OK) return cst;
+            staging, bpr, bpi, blitOpts, 0ull, 0ull, 0ull);
+        if (cst != RBX_METAL_OK) {
+            stagingGuard.retireOnError = true;
+            return cst;
+        }
 
         const uint8_t *srcPtr = static_cast<const uint8_t *>([staging contents]);
         if (is1D || effBpr == bytes_per_row) {
@@ -5024,6 +5152,9 @@ rbx_metal_status_t rbx_metal_memory_trim(
                 /*includeActive=*/false,
                 /*markRemainingVolatile=*/(critical || hardPressure),
                 &reclaimed);
+            if (hardPressure || critical) {
+                rbx_metal::ReleaseReadbackStagingLocked(ctx, &reclaimed);
+            }
             if (ctx->asyncState) {
                 ctx->asyncState->pendingMemoryTrim.store(false, std::memory_order_release);
             }

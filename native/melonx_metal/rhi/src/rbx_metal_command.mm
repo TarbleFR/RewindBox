@@ -3743,7 +3743,10 @@ rbx_metal_status_t EncodeTextureReadback2DUnlocked(
     id<MTLBuffer> staging,
     NSUInteger bpr,
     NSUInteger bpi,
-    MTLBlitOption blitOpts) {
+    MTLBlitOption blitOpts,
+    uint64_t dStagingOffset,
+    uint64_t sStagingOffset,
+    uint64_t stagingOffset) {
     if (!ctx) return RBX_METAL_ERR_INTERNAL;
 #if RBX_HAS_METAL4_SDK
     if (ctx->useMetal4Commands && ctx->queue4) {
@@ -3841,7 +3844,7 @@ rbx_metal_status_t EncodeTextureReadback2DUnlocked(
                           sourceOrigin:blitOrigin
                             sourceSize:MTLSizeMake(width, effH, 1)
                               toBuffer:dStaging
-                     destinationOffset:0
+                     destinationOffset:static_cast<NSUInteger>(dStagingOffset)
                 destinationBytesPerRow:static_cast<NSUInteger>(dBpr)
               destinationBytesPerImage:dBpi
                                options:MTLBlitOptionDepthFromDepthStencil];
@@ -3851,7 +3854,7 @@ rbx_metal_status_t EncodeTextureReadback2DUnlocked(
                           sourceOrigin:blitOrigin
                             sourceSize:MTLSizeMake(width, effH, 1)
                               toBuffer:sStaging
-                     destinationOffset:0
+                     destinationOffset:static_cast<NSUInteger>(sStagingOffset)
                 destinationBytesPerRow:static_cast<NSUInteger>(sBpr)
               destinationBytesPerImage:sBpi
                                options:MTLBlitOptionStencilFromDepthStencil];
@@ -3862,7 +3865,7 @@ rbx_metal_status_t EncodeTextureReadback2DUnlocked(
                           sourceOrigin:blitOrigin
                             sourceSize:MTLSizeMake(width, effH, 1)
                               toBuffer:staging
-                     destinationOffset:0
+                     destinationOffset:static_cast<NSUInteger>(stagingOffset)
                 destinationBytesPerRow:bpr
               destinationBytesPerImage:bpi
                                options:blitOpts];
@@ -3941,7 +3944,7 @@ rbx_metal_status_t EncodeTextureReadback2DUnlocked(
                  sourceOrigin:blitOrigin
                    sourceSize:MTLSizeMake(width, effH, 1)
                      toBuffer:dStaging
-            destinationOffset:0
+            destinationOffset:static_cast<NSUInteger>(dStagingOffset)
        destinationBytesPerRow:static_cast<NSUInteger>(dBpr)
      destinationBytesPerImage:dBpi
                       options:MTLBlitOptionDepthFromDepthStencil];
@@ -3951,7 +3954,7 @@ rbx_metal_status_t EncodeTextureReadback2DUnlocked(
                  sourceOrigin:blitOrigin
                    sourceSize:MTLSizeMake(width, effH, 1)
                      toBuffer:sStaging
-            destinationOffset:0
+            destinationOffset:static_cast<NSUInteger>(sStagingOffset)
        destinationBytesPerRow:static_cast<NSUInteger>(sBpr)
      destinationBytesPerImage:sBpi
                       options:MTLBlitOptionStencilFromDepthStencil];
@@ -3962,7 +3965,7 @@ rbx_metal_status_t EncodeTextureReadback2DUnlocked(
                  sourceOrigin:blitOrigin
                    sourceSize:MTLSizeMake(width, effH, 1)
                      toBuffer:staging
-            destinationOffset:0
+            destinationOffset:static_cast<NSUInteger>(stagingOffset)
        destinationBytesPerRow:bpr
      destinationBytesPerImage:bpi
                       options:blitOpts];

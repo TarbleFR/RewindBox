@@ -2487,6 +2487,7 @@ rbx_metal_status_t rbx_metal_device_create(
                         rbx_metal::kMaxArgRingPoolChunks,
                         /*includeActive=*/true,
                         /*markRemainingVolatile=*/true);
+                    rbx_metal::ReleaseReadbackStagingLocked(lockedCtx.get());
                     rbx_metal::CommitResidencyIfNeededLocked(lockedCtx.get(), true);
                 }
             }];
@@ -2688,6 +2689,8 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
             }
         }
         rbx_metal::ReleaseRingPoolsLocked(ctx, 0u, /*includeActive=*/true, /*markRemainingVolatile=*/false);
+        ctx->readbackStagingBusy = false;
+        rbx_metal::ReleaseReadbackStagingLocked(ctx);
         ctx->liveNonAliasSourceBufTextures = 0u;
         ctx->staleSourceBufTextures.clear();
 

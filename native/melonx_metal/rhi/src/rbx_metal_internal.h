@@ -218,8 +218,10 @@ inline constexpr size_t   kRecentResidencyPromoteThreshold = 256u;
 inline constexpr uint32_t kMaxOcclusionQuerySlots       = 16384u;
 inline constexpr uint32_t kBufferSizeSlot               = 29u;
 inline constexpr uint64_t kArgRingChunkBytes            = 4ull * 1024ull * 1024ull;
-inline constexpr uint64_t kUploadRingChunkBytes         = 2ull * 1024ull * 1024ull;
+inline constexpr uint64_t kUploadRingChunkBytes         = 4ull * 1024ull * 1024ull;
+inline constexpr uint64_t kUploadRingMaxSuballocBytes   = 4ull * 1024ull * 1024ull;
 inline constexpr uint64_t kPrivateScratchRingChunkBytes = 4ull * 1024ull * 1024ull;
+inline constexpr uint64_t kMaxReadbackStagingBytes      = 4ull * 1024ull * 1024ull;
 inline constexpr uint32_t kMaxFramesInFlight            = 3u;
 #if TARGET_OS_OSX
 inline constexpr size_t   kMaxCompiledShaderCache       = 4096u;
@@ -227,8 +229,8 @@ inline constexpr size_t   kMaxCompiledShaderCache       = 4096u;
 inline constexpr size_t   kMaxCompiledShaderCache       = 192u;
 #endif
 inline constexpr size_t   kMaxArgRingPoolChunks            = 4u;
-inline constexpr size_t   kMaxUploadRingPoolChunks         = 4u;
-inline constexpr size_t   kMaxPrivateScratchRingPoolChunks = 4u;
+inline constexpr size_t   kMaxUploadRingPoolChunks         = 2u;
+inline constexpr size_t   kMaxPrivateScratchRingPoolChunks = 2u;
 inline constexpr size_t   kMaxTboFallbackPoolBuffers       = 32u;
 inline constexpr uint64_t kMaxTboFallbackPoolBytes         = 32ull * 1024ull * 1024ull;
 inline constexpr uint64_t kMaxTboFallbackSingleBufferBytes = 4ull * 1024ull * 1024ull;
@@ -1034,6 +1036,9 @@ struct DeviceContext {
     bool privateScratchRingFreeVolatile = false;
     std::deque<RingRetiredChunk> privateScratchRingRetired;
     std::vector<id<MTLBuffer>> privateScratchRingFree;
+    id<MTLBuffer> readbackStagingBuf = nil;
+    uint64_t readbackStagingCap = 0ull;
+    bool readbackStagingBusy = false;
     ActiveStageArgs activeStageArgs[3];
     std::chrono::steady_clock::time_point renderPassStartedAt{};
     std::atomic<uint32_t> stageTextureMismatchWarnCount{0};
@@ -1610,7 +1615,10 @@ rbx_metal_status_t EncodeTextureReadback2DUnlocked(
     id<MTLBuffer> staging,
     NSUInteger bpr,
     NSUInteger bpi,
-    MTLBlitOption blitOpts);
+    MTLBlitOption blitOpts,
+    uint64_t dStagingOffset = 0ull,
+    uint64_t sStagingOffset = 0ull,
+    uint64_t stagingOffset = 0ull);
 
 void EndActiveEncodersLocked(DeviceContext *ctx);
 id<MTLCommandBuffer> EnsureCommandBufferLocked(DeviceContext *ctx);
@@ -1657,6 +1665,9 @@ void ReleaseRingPoolsLocked(
     size_t keepFreeCount,
     bool includeActive,
     bool markRemainingVolatile,
+    uint64_t *outReclaimedBytes = nullptr);
+void ReleaseReadbackStagingLocked(
+    DeviceContext *ctx,
     uint64_t *outReclaimedBytes = nullptr);
 bool AllocateArgSpaceLocked(
     DeviceContext *ctx,
