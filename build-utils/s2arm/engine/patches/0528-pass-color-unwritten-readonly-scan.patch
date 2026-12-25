@@ -1,0 +1,181 @@
+From e2949cf10f293d3f3ddf6c6c3b9b2fa062cb1735 Mon Sep 17 00:00:00 2001
+From: scratch <scratch@local>
+Date: Fri, 25 Dec 2026 19:20:05 +0100
+Subject: [PATCH] 0528: read-only pass_color_unwritten scan without dirtying
+ epochs
+
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 56ae8d6bd..e999e1c11 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -28324,6 +28324,158 @@ static int noload_on(void) {
+         MLOG("color attachments proven unwritten to the pass end not loaded: %s (DM_NVN_NOLOAD%s)", g_noload_on ? "on" : "off, every attachment loaded", g_noload_on ? "=0 turns it off" : "=0"); }
+     return g_noload_on;
+ }
++// RewindBox (patch 0528): read-only pass_color_unwritten() scan. The legacy path copied all of S/R, replayed state_op() on
++//   up to 4096 ops, and ended with args_dirty_all(), g_ed_clean = 0, g_rb_vbuf_dirty = 0xffffu, rb_rt_gen_bump(),
++//   g_rb_pso_state_gen++, and g_rb_vlayout_dirty = g_rb_blend_dirty = 1 — poisoning rb-args epochs, feedback epochs, and
++//   encoder/PSO dirty state on every non-cleared color pass opening. S2A_RB_NOLOAD_RO_SCAN=0 restores the legacy path.
++static int g_noload_ro_scan = -1;
++static int noload_ro_scan_on(void) {
++    if (g_noload_ro_scan < 0) {
++        const char *e = getenv("S2A_RB_NOLOAD_RO_SCAN");
++        g_noload_ro_scan = !(e && !strcmp(e, "0"));
++        MLOG("RewindBox (patch 0528): read-only pass_color_unwritten scan: %s (S2A_RB_NOLOAD_RO_SCAN%s)",
++             g_noload_ro_scan ? "on" : "off, legacy S/R copy and args_dirty_all", g_noload_ro_scan ? "=0 turns it off" : "=0");
++    }
++    return g_noload_ro_scan;
++}
++typedef struct { uint8_t kind, stage, slot; uint64_t val; } rb_noload_undo_t;
++_Static_assert(NTEX <= 256, "rb_noload_undo_t slot fits in uint8_t");
++static uint32_t pass_color_unwritten_ro(NvProg *pr0, uint32_t want, uint32_t need) {
++    const prog_t *prog_save = S.prog;
++    const prog_t *bst_save[5]; uint64_t bser_save[5];
++    memcpy(bst_save, S.bst, sizeof bst_save);
++    memcpy(bser_save, S.bser, sizeof bser_save);
++    chmask_st chmask_save = S.chmask;
++    int rast_save = S.rast_discard;
++    int look_save = g_look; g_look = 1;
++    int bc_next0 = g_bind_cache.next, did_bind_prog = 0;
++    rb_noload_undo_t undo[256];
++    int nundo = 0, undo_ovf = 0;
++    static uint64_t saved_tex[5][NTEX], saved_img[5][32];
++    fz_cursor cur = fz_cursor_from_exec(); int proven = 0;
++    for (int n = 0; n < 4096; n++) {
++        const uint8_t *q; op_hdr hq; const void *aq;
++        if (!fz_next(&cur, &q, &hq, &aq)) { proven = !cur.bad; break; }
++        int stop = 0;
++        switch (hq.op) {
++            case OP_SET_RT: { p_set_rt rbq; const p_set_rt *rq = set_rt_rec(aq, hq.size, &rbq); op_hdr nq; memcpy(&nq, q + hq.size, sizeof nq);
++                if (rb_cont_scan_continues(rb_rt_cont_on(), tbdr_on(), rt_same(&R.rt, rq), nq.op == OP_CLEAR_COLOR || nq.op == OP_CLEAR_DS, rb_cont_external(rq))) break;
++                proven = 1; stop = 1; break; }
++            case OP_COPY_B2B: case OP_CLEAR_BUF: case OP_COPY_B2T: case OP_COPY_T2B: case OP_COPY_T2T: case OP_CLEAR_TEX: case OP_DISPATCH: case OP_DLSS: proven = 1; stop = 1; break;
++            case OP_UPDATE_UB: if (!ubd_on()) { proven = 1; stop = 1; } break;
++            case OP_CLEAR_COLOR: case OP_CLEAR_DS: case OP_DRAW_TEX: stop = 1; break;
++            case OP_DRAW: case OP_DRAW_IDX: {
++                __unsafe_unretained NvProg *pr = prog_peek(S.prog);
++                if (!pr) { stop = 1; break; }
++                if (pr->sh[2] && pr->sh[2]->geo_vertices) {
++                    __unsafe_unretained NvShader *gv = pr->sh[0];
++                    { p_draw tq; p_draw_idx tiq;
++                      uint64_t mc = hq.op == OP_DRAW ? draw_rec(aq, hq.size, &tq)->mdi_cnt : draw_idx_rec(aq, hq.size, &tiq)->mdi_cnt;
++                      if (mc) { stop = 1; break; } }
++                    int itype_ok = hq.op != OP_DRAW_IDX || (((const p_draw_idx *)aq)->itype >= 0 && ((const p_draw_idx *)aq)->itype <= 2);
++                    if (gv && gv->geo_fn && !pr->sh[3] && !pr->sh[4] && itype_ok) { proven = 1; stop = 1; }
++                    break; }
++                if (S.rast_discard) break;
++                if (noload_writes(pr, want, &need)) stop = 1;
++                break; }
++            case OP_BIND_PROGRAM: {
++                p_bind_program bpt_; const p_bind_program *bp_ = bind_program_rec(aq, hq.size, &bpt_);
++                if (bp_->stages & 0x1f) {
++                    const prog_t *bpp = prog_live(bp_);
++                    if (bpp && look_noload_on() && !prog_peek(bpp)) {
++                        stop = 1;
++                        g_noload_stop++;
++                        if (!(g_noload_stop & (g_noload_stop - 1))) MLOG("RewindBox: attachment scans stopped at the bind of a program whose shaders are not loaded yet: %llu so far (those passes load their attachments; the scan loads no shader on the submit thread)", (unsigned long long)g_noload_stop);
++                        break;
++                    }
++                    S.prog = bind_stages(bpp, bp_->stages & 0x1f);
++                    did_bind_prog = 1;
++                }
++                break; }
++            case OP_BIND_STATE: {
++                const p_bind_state *b = aq;
++                if (b->kind == 2) memcpy(&S.chmask, b->bytes, sizeof S.chmask);
++                break; }
++            case OP_RAST_DISCARD:
++                S.rast_discard = ((const p_rast_discard *)aq)->on;
++                break;
++            case OP_BIND_TEX: case OP_BIND_TEX1: {
++                p_bind_handles t1; const p_bind_handles *b = bind_rec(hq.op, aq, &t1);
++                if (b->n < 0 || b->n > 32) break;
++                bh_fresh(b);
++                if ((unsigned)b->stage < 5 && b->first >= 0 && b->first <= NTEX - b->n) {
++                    const int st = b->stage;
++                    for (int k = 0; k < b->n; k++) {
++                        const int sl = b->first + k;
++                        const uint64_t nh = b->h[k], old = S.tex[st][sl];
++                        if (old == nh) continue;
++                        if (!undo_ovf) {
++                            if (nundo < 256) {
++                                undo[nundo++] = (rb_noload_undo_t){0, (uint8_t)st, (uint8_t)sl, old};
++                            } else {
++                                memcpy(saved_tex, S.tex, sizeof saved_tex);
++                                memcpy(saved_img, S.img, sizeof saved_img);
++                                for (int i = nundo - 1; i >= 0; i--) {
++                                    if (!undo[i].kind) saved_tex[undo[i].stage][undo[i].slot] = undo[i].val;
++                                    else saved_img[undo[i].stage][undo[i].slot] = undo[i].val;
++                                }
++                                undo_ovf = 1;
++                            }
++                        }
++                        S.tex[st][sl] = nh;
++                    }
++                }
++                break; }
++            case OP_BIND_IMG: {
++                const p_bind_handles *b = aq;
++                if (b->n < 0 || b->n > 32) break;
++                bh_fresh(b);
++                if ((unsigned)b->stage < 5 && b->first >= 0 && b->first <= 32 - b->n) {
++                    const int st = b->stage;
++                    for (int k = 0; k < b->n; k++) {
++                        const int sl = b->first + k;
++                        const uint64_t nh = b->h[k], old = S.img[st][sl];
++                        if (old == nh) continue;
++                        if (!undo_ovf) {
++                            if (nundo < 256) {
++                                undo[nundo++] = (rb_noload_undo_t){1, (uint8_t)st, (uint8_t)sl, old};
++                            } else {
++                                memcpy(saved_tex, S.tex, sizeof saved_tex);
++                                memcpy(saved_img, S.img, sizeof saved_img);
++                                for (int i = nundo - 1; i >= 0; i--) {
++                                    if (!undo[i].kind) saved_tex[undo[i].stage][undo[i].slot] = undo[i].val;
++                                    else saved_img[undo[i].stage][undo[i].slot] = undo[i].val;
++                                }
++                                undo_ovf = 1;
++                            }
++                        }
++                        S.img[st][sl] = nh;
++                    }
++                }
++                break; }
++            default: break;
++        }
++        if (stop) break;
++    }
++    if (undo_ovf) {
++        memcpy(S.tex, saved_tex, sizeof saved_tex);
++        memcpy(S.img, saved_img, sizeof saved_img);
++    } else {
++        for (int i = nundo - 1; i >= 0; i--) {
++            if (!undo[i].kind) S.tex[undo[i].stage][undo[i].slot] = undo[i].val;
++            else S.img[undo[i].stage][undo[i].slot] = undo[i].val;
++        }
++    }
++    S.prog = prog_save;
++    memcpy(S.bst, bst_save, sizeof bst_save);
++    memcpy(S.bser, bser_save, sizeof bser_save);
++    S.chmask = chmask_save;
++    S.rast_discard = rast_save;
++    g_look = look_save;
++    if (did_bind_prog && g_bind_cache.next != bc_next0) prog_resolve();
++    (void)pr0;
++    return proven ? want & ~need : 0;
++}
+ static uint32_t pass_color_unwritten(NvProg *pr0) {
+     if (!noload_on() || tbdr_on() || !R.has_rt || !g_exec_next) return 0;
+     if (geo_run_active()) return 0;   // ① opened by a geometry run's main-pass draw: the run's later geometry draws keep drawing into this pass (see above)
+@@ -28331,6 +28483,7 @@ static uint32_t pass_color_unwritten(NvProg *pr0) {
+     if (!want) return 0;
+     uint32_t need = 0;
+     if (!S.rast_discard && noload_writes(pr0, want, &need)) return 0;   // the opening draw itself
++    if (noload_ro_scan_on()) return pass_color_unwritten_ro(pr0, want, need);
+     static typeof(S) Ssave; memcpy(&Ssave, &S, sizeof S); typeof(R) Rsave = R; int pso_dirty = g_pso_dirty, dss_dirty = g_dss_dirty;
+     fz_cursor cur = fz_cursor_from_exec(); int proven = 0;
+     for (int n = 0; n < 4096; n++) {
+-- 
+2.55.0.windows.5
+
