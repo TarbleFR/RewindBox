@@ -1479,7 +1479,7 @@
     "build-utils/melonx/adapt_ram_consolidation_gc_and_teardown.py": "0920f1115a25c8e259deaa1d7ff8a89df7ab65a9a7c2cc6e4ea75f0a5845c095",
     "build-utils/melonx/adapt_memory_budget_cache_and_array_lru.py": "2de26c070faf27e7e9efdfe9dd4e12491244e7b64646b0ad01d7d7fd862ae3e8",
     "build-utils/melonx/adapt_cold_bindless_array_and_pool_release.py": "3f051ef3847efbed657faa6cb4c9862093f981a815a46285daa26b96c7a03433",
-    "build-utils/melonx/adapt_private_span_valid_bounds.py": "a83e88e46461744fe749f163637caab316c1e50e99020e1a13b9819110e343a9"
+    "build-utils/melonx/adapt_private_span_valid_bounds.py": "3e9fa2b3b62021f739ce4273fa7a487387f95b4c26e503d20c3f0a4b95e298f7"
   },
   "preparedMembers": {
     "src/ARMeilleure/Signal/NativeSignalHandlerGenerator.cs": "c839c73e2c9c7f505a02fe294d87f93452ec9631729dd6944806bb87ef4d2bcf",
@@ -8529,7 +8529,7 @@
     "build-utils/melonx/adapt_metal_separate_stage_bindings_and_alloc_trims.py": "470fa49002ee2ab73881876911d94ef29a80f7184b16801987509fd8e41243b5",
     "build-utils/melonx/adapt_ram_consolidation_gc_and_teardown.py": "0920f1115a25c8e259deaa1d7ff8a89df7ab65a9a7c2cc6e4ea75f0a5845c095",
     "build-utils/melonx/adapt_memory_budget_cache_and_array_lru.py": "2de26c070faf27e7e9efdfe9dd4e12491244e7b64646b0ad01d7d7fd862ae3e8",
-    "build-utils/melonx/adapt_private_span_valid_bounds.py": "a83e88e46461744fe749f163637caab316c1e50e99020e1a13b9819110e343a9"
+    "build-utils/melonx/adapt_private_span_valid_bounds.py": "3e9fa2b3b62021f739ce4273fa7a487387f95b4c26e503d20c3f0a4b95e298f7"
   },
   "freshAppleGates": 132,
   "reusedAppleGates": 14,

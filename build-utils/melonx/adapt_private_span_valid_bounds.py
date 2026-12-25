@@ -349,7 +349,7 @@ def _replace_once(text: str, old: str, new: str, label: str) -> str:
     return text.replace(old, new, 1)
 
 
-def apply(source: Path) -> int:
+def apply(source: Path) -> list[Path]:
     path = source / ASP
     if not path.is_file():
         raise FileNotFoundError(f'Missing {ASP}')
@@ -365,4 +365,4 @@ def apply(source: Path) -> int:
     text = _replace_once(text, GET_FIRST_OLD, GET_FIRST_NEW, 'GetFirstPrivateAllocation')
     text = _replace_once(text, HAS_OLD, HAS_NEW, 'HasPrivateAllocation')
     path.write_bytes(text.encode('utf-8'))
-    return 1
+    return [path]
