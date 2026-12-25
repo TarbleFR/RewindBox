@@ -631,7 +631,7 @@ void main() {
     await tester.enterText(search, 'Zebra');
     await tester.pump();
     expect(find.text('Alpha 120 FPS'), findsNothing);
-    await tester.tap(find.byIcon(Symbols.close_rounded));
+    await tester.tap(find.descendant(of: search, matching: find.byIcon(Symbols.close_rounded)));
     await tester.pump();
     expect(find.text('Alpha 120 FPS'), findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -690,7 +690,7 @@ void main() {
     await tester.enterText(gameSearch, 'Viewtiful');
     await tester.pump();
     expect(find.text('Viewtiful Joe 2'), findsOneWidget);
-    await tester.tap(find.byIcon(Symbols.close_rounded));
+    await tester.tap(find.descendant(of: gameSearch, matching: find.byIcon(Symbols.close_rounded)));
     await tester.pump();
     expect(find.text('Viewtiful Joe 2'), findsNothing);
 

@@ -200,9 +200,26 @@ void main() {
     expect(stripped['entries'], isEmpty);
 
     final fixture = EnhancementService(
-      catalog: fixtureCatalog(Directory(path.join(temp.path, 'origin-fixture')), {
-        'dolphin': {'SOUE01': resolved},
-      }),
+      catalog: fixtureCatalog(
+        Directory(path.join(temp.path, 'origin-fixture')),
+        {
+          'dolphin': {'SOUE01': record},
+        },
+        sources: [
+          {
+            'id': 'geckoarchive-dolphin',
+            'name': 'SpaceXCheeseWheel/GeckoArchive',
+            'url': 'https://github.com/SpaceXCheeseWheel/GeckoArchive',
+            'license': 'None',
+            'revision': '0123456789012345678901234567890123456789',
+            'origin': 'https://raw.githubusercontent.com/SpaceXCheeseWheel/GeckoArchive/0123456789012345678901234567890123456789/',
+            'engines': ['dolphin'],
+          },
+        ],
+        origins: {
+          'https://raw.githubusercontent.com/SpaceXCheeseWheel/GeckoArchive/0123456789012345678901234567890123456789/codes/SOUE01.txt': originBytes,
+        },
+      ),
       store: EnhancementStore(root: () async => Directory(path.join(temp.path, 'origin-store'))),
       adapters: [
         DolphinEnhancementAdapter(
