@@ -128,7 +128,8 @@ ORDER = ('adapt_pipeline_warmup_parity', 'adapt_device_short_trim', 'adapt_molte
          'adapt_metal_separate_stage_bindings_and_alloc_trims',
          'adapt_ram_consolidation_gc_and_teardown',
          'adapt_memory_budget_cache_and_array_lru',
-         'adapt_cold_bindless_array_and_pool_release')
+         'adapt_cold_bindless_array_and_pool_release',
+         'adapt_private_span_valid_bounds')
 
 
 def sha(path: Path) -> str:
