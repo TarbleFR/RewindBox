@@ -1954,19 +1954,19 @@ bool AllocateArgSpaceLocked(
     DeviceContext *ctx,
     uint64_t sizeBytes,
     uint64_t alignBytes,
-    id<MTLBuffer> *outBuf,
+    id<MTLBuffer> __unsafe_unretained *outBuf,
     uint64_t *outOffset);
 bool AllocateUploadSpaceLocked(
     DeviceContext *ctx,
     uint64_t sizeBytes,
     uint64_t alignBytes,
-    id<MTLBuffer> *outBuf,
+    id<MTLBuffer> __unsafe_unretained *outBuf,
     uint64_t *outOffset);
 bool AllocatePrivateScratchSpaceLocked(
     DeviceContext *ctx,
     uint64_t sizeBytes,
     uint64_t alignBytes,
-    id<MTLBuffer> *outBuf,
+    id<MTLBuffer> __unsafe_unretained *outBuf,
     uint64_t *outOffset);
 void AdvanceCompletedPreloadTag(const std::shared_ptr<AsyncDeviceState> &state, uint64_t tag);
 void NoteCommandBufferErrorLockedOrAsync(

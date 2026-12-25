@@ -767,7 +767,7 @@ bool AllocateArgSpaceLocked(
     DeviceContext *ctx,
     uint64_t sizeBytes,
     uint64_t alignBytes,
-    id<MTLBuffer> *outBuf,
+    id<MTLBuffer> __unsafe_unretained *outBuf,
     uint64_t *outOffset) {
     if (!ctx || !ctx->asyncState || !outBuf || !outOffset || sizeBytes == 0u) return false;
     uint64_t align = std::max<uint64_t>(alignBytes, 16ull);
@@ -849,7 +849,7 @@ bool AllocateUploadSpaceLocked(
     DeviceContext *ctx,
     uint64_t sizeBytes,
     uint64_t alignBytes,
-    id<MTLBuffer> *outBuf,
+    id<MTLBuffer> __unsafe_unretained *outBuf,
     uint64_t *outOffset) {
     if (!ctx || !ctx->asyncState || !outBuf || !outOffset || sizeBytes == 0u) return false;
     uint64_t align = std::max<uint64_t>(alignBytes, 16ull);
@@ -943,7 +943,7 @@ bool AllocatePrivateScratchSpaceLocked(
     DeviceContext *ctx,
     uint64_t sizeBytes,
     uint64_t alignBytes,
-    id<MTLBuffer> *outBuf,
+    id<MTLBuffer> __unsafe_unretained *outBuf,
     uint64_t *outOffset) {
     if (!ctx || !ctx->asyncState || !outBuf || !outOffset || sizeBytes == 0u) return false;
     uint64_t align = std::max<uint64_t>(alignBytes, 256ull);
@@ -3270,7 +3270,7 @@ bool CopyInlineToArgRingLocked(
     uint64_t size,
     uint64_t *outGpuAddr) {
     if (!ctx || !data || size == 0ull || !outGpuAddr) return false;
-    id<MTLBuffer> ringBuf = nil;
+    __unsafe_unretained id<MTLBuffer> ringBuf = nil;
     uint64_t ringOff = 0ull;
     if (!AllocateArgSpaceLocked(ctx, size, 16ull, &ringBuf, &ringOff) || !ringBuf) {
         return false;
@@ -4745,7 +4745,7 @@ static inline void MarkDummyBitsUsed(
 static inline void BindStageBufferActiveLocked(
     rbx_metal::DeviceContext *ctx,
     uint32_t stage,
-    id<MTLBuffer> buf,
+    __unsafe_unretained id<MTLBuffer> buf,
     uint64_t cachedGpuAddr,
     uint64_t offset,
     uint32_t slot) {
@@ -7086,12 +7086,12 @@ rbx_metal_status_t rbx_metal_cmd_begin_stage_args(
             }
             uint64_t len = std::max<uint64_t>(rec.setArgEncodedLength[s], 64ull);
             uint64_t align = std::max<uint64_t>(rec.setArgAlignment[s], 16ull);
-            id<MTLBuffer> buf = nil;
+            __unsafe_unretained id<MTLBuffer> buf = nil;
             uint64_t off = 0u;
             if (!rbx_metal::AllocateArgSpaceLocked(ctx, len, align, &buf, &off)) {
                 return RBX_METAL_ERR_OOM;
             }
-            id<MTLArgumentEncoder> enc = rec.setArgEncoders[s];
+            __unsafe_unretained id<MTLArgumentEncoder> enc = rec.setArgEncoders[s];
             if (!rec.setDefaultBytes[s].empty() && rec.setDefaultBytes[s].size() <= len) {
                 std::memcpy(
                     static_cast<uint8_t *>([buf contents]) + off,
@@ -7120,7 +7120,7 @@ rbx_metal_status_t rbx_metal_cmd_begin_stage_args(
                             }
                         }
                     } else if (def.kind == 1u) {
-                        id<MTLTexture> dt = rbx_metal::GetDummyTextureForType(ctx, def.texType);
+                        __unsafe_unretained id<MTLTexture> dt = rbx_metal::GetDummyTextureForType(ctx, def.texType);
                         if (dt) {
                             [enc setTexture:dt atIndex:def.argId];
                             if (sa.usedReadRes.size() < 4096u) {
@@ -7397,7 +7397,7 @@ rbx_metal_status_t rbx_metal_cmd_commit_stage_args(
             if (!sa.setUsed[s] || !sa.setBuf[s] || sa.setSlot[s] > 30u) continue;
 
             if (sa.setBufSizesId[s] != UINT32_MAX && !sa.pendingBufferSizes.empty() && sa.setEnc[s]) {
-                id<MTLBuffer> szBuf = nil;
+                __unsafe_unretained id<MTLBuffer> szBuf = nil;
                 uint64_t szOff = 0u;
                 uint64_t szBytes = static_cast<uint64_t>(sa.pendingBufferSizes.size()) * sizeof(uint32_t);
                 if (rbx_metal::AllocateArgSpaceLocked(ctx, szBytes, 16ull, &szBuf, &szOff) && szBuf) {
@@ -7496,7 +7496,7 @@ static rbx_metal::InPassShadowLookup ResolveInPassBufferForReadLocked(
     const rbx_metal::BufferRecord &rec,
     uint64_t offset,
     uint64_t span,
-    id<MTLBuffer> *outBuf,
+    id<MTLBuffer> __unsafe_unretained *outBuf,
     uint64_t *outGpuAddr,
     uint64_t *outEffOffset,
     uint64_t *outSpanClamp) {
@@ -7525,7 +7525,7 @@ static bool SyncInPassShadowsForDrawLocked(rbx_metal::DeviceContext *ctx) {
             if (vb.valid == 0u || vb.bufHandle == 0u) continue;
             auto bit = ctx->buffers.find(vb.bufHandle);
             if (bit == ctx->buffers.end() || bit->second.inPassShadows.empty()) continue;
-            id<MTLBuffer> sBuf = nil;
+            __unsafe_unretained id<MTLBuffer> sBuf = nil;
             uint64_t sAddr = 0ull;
             uint64_t sOff = 0ull;
             auto lk = ResolveInPassBufferForReadLocked(
@@ -7551,7 +7551,7 @@ static bool SyncInPassShadowsForDrawLocked(rbx_metal::DeviceContext *ctx) {
                 uint32_t patchOffs[rbx_metal::InPassBoundStageSetRecord::kMaxInPassBoundStageBufs]{};
                 uint64_t patchWords[rbx_metal::InPassBoundStageSetRecord::kMaxInPassBoundStageBufs]{};
                 uint8_t patchCount = 0u;
-                id<MTLBuffer> usedShadowBufs[16]{};
+                __unsafe_unretained id<MTLBuffer> usedShadowBufs[16]{};
                 uint32_t usedShadowCount = 0u;
                 for (uint8_t ei = 0u; ei < recSet.bufEntryCount; ++ei) {
                     const auto &e = recSet.bufEntries[ei];
@@ -7565,7 +7565,7 @@ static bool SyncInPassShadowsForDrawLocked(rbx_metal::DeviceContext *ctx) {
                         }
                         continue;
                     }
-                    id<MTLBuffer> sBuf = nil;
+                    __unsafe_unretained id<MTLBuffer> sBuf = nil;
                     uint64_t sAddr = 0ull;
                     uint64_t sOff = 0ull;
                     auto lk = ResolveInPassBufferForReadLocked(
@@ -7593,7 +7593,7 @@ static bool SyncInPassShadowsForDrawLocked(rbx_metal::DeviceContext *ctx) {
                     }
                 }
                 if (patchCount > 0u) {
-                    id<MTLBuffer> newBuf = nil;
+                    __unsafe_unretained id<MTLBuffer> newBuf = nil;
                     uint64_t newOff = 0ull;
                     if (!rbx_metal::AllocateArgSpaceLocked(
                             ctx, recSet.alignedBytes, recSet.alignBytes, &newBuf, &newOff) ||
@@ -7651,7 +7651,7 @@ static rbx_metal_status_t ApplyVertexBuffersBatchLocked(
     for (uint32_t i = 0u; i < n; ++i) {
         uint32_t slot = binds[i].slot;
         if (slot > 30u) continue;
-        id<MTLBuffer> mtlBuf = ctx->zeroBuffer;
+        __unsafe_unretained id<MTLBuffer> mtlBuf = ctx->zeroBuffer;
         uint64_t gpuAddr = ctx->zeroBufferGpuAddr;
         uint64_t effOffset = 0ull;
         if (binds[i].buffer != 0u) {
@@ -7662,7 +7662,7 @@ static rbx_metal_status_t ApplyVertexBuffersBatchLocked(
                 effOffset = binds[i].offset;
                 uint64_t vbSpan = static_cast<uint64_t>(binds[i].reserved);
                 if (!bit->second.inPassShadows.empty()) {
-                    id<MTLBuffer> sBuf = nil;
+                    __unsafe_unretained id<MTLBuffer> sBuf = nil;
                     uint64_t sAddr = 0ull;
                     uint64_t sOff = 0ull;
                     auto lk = ResolveInPassBufferForReadLocked(
@@ -7845,10 +7845,10 @@ static rbx_metal_status_t ApplyStageBatchLocked(
             ? (1u << 5)
             : ((stage == RBX_METAL_STAGE_VERTEX) ? (1u << 1) : (1u << 3));
 
-        id<MTLBuffer> setBuf[4]{ nil, nil, nil, nil };
+        __unsafe_unretained id<MTLBuffer> setBuf[4]{ nil, nil, nil, nil };
         uint64_t setOff[4]{ 0u, 0u, 0u, 0u };
         uint8_t *setDstPtr[4]{ nullptr, nullptr, nullptr, nullptr };
-        id<MTLArgumentEncoder> setEnc[4]{ nil, nil, nil, nil };
+        __unsafe_unretained id<MTLArgumentEncoder> setEnc[4]{ nil, nil, nil, nil };
         bool setUsed[4]{ false, false, false, false };
         bool setDirectOk[4]{ false, false, false, false };
         bool setEncBound[4]{ false, false, false, false };
@@ -7861,12 +7861,12 @@ static rbx_metal_status_t ApplyStageBatchLocked(
             }
             uint64_t len = std::max<uint64_t>(rec.setArgEncodedLength[s], 64ull);
             uint64_t align = std::max<uint64_t>(rec.setArgAlignment[s], 16ull);
-            id<MTLBuffer> buf = nil;
+            __unsafe_unretained id<MTLBuffer> buf = nil;
             uint64_t off = 0u;
             if (!rbx_metal::AllocateArgSpaceLocked(ctx, len, align, &buf, &off)) {
                 return RBX_METAL_ERR_OOM;
             }
-            id<MTLArgumentEncoder> enc = rec.setArgEncoders[s];
+            __unsafe_unretained id<MTLArgumentEncoder> enc = rec.setArgEncoders[s];
             uint8_t *dstBase = (buf == ctx->argRingActive && ctx->argRingActivePtr)
                 ? ctx->argRingActivePtr
                 : static_cast<uint8_t *>([buf contents]);
@@ -7897,7 +7897,7 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                             }
                         }
                     } else if (def.kind == 1u) {
-                        id<MTLTexture> dt = rbx_metal::GetDummyTextureForType(ctx, def.texType);
+                        __unsafe_unretained id<MTLTexture> dt = rbx_metal::GetDummyTextureForType(ctx, def.texType);
                         if (dt) {
                             [enc setTexture:dt atIndex:def.argId];
                             if (trackM3UseRes) {
@@ -7966,7 +7966,7 @@ static rbx_metal_status_t ApplyStageBatchLocked(
 
                 if (it.kind == 0u) {
                     if (slotKind != 0u) continue;
-                    id<MTLBuffer> mtlBuf = ctx->zeroBuffer;
+                    __unsafe_unretained id<MTLBuffer> mtlBuf = ctx->zeroBuffer;
                     uint64_t mtlBufAddr = ctx->zeroBufferGpuAddr;
                     NSUInteger effOffset = 0u;
                     bool usedValidBuf = false;
@@ -7990,7 +7990,7 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                                         return RBX_METAL_OK;
                                     }
                                 } else {
-                                    id<MTLBuffer> sBuf = nil;
+                                    __unsafe_unretained id<MTLBuffer> sBuf = nil;
                                     uint64_t sAddr = 0ull;
                                     uint64_t sOff = 0ull;
                                     auto lk = ResolveInPassBufferForReadLocked(
@@ -8093,7 +8093,7 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                     if (tit == ctx->textures.end() || tit->second.effectiveStorage == RBX_METAL_STORAGE_MEMORYLESS) continue;
 
                     const bool isStorageSet = (it.set == 3u);
-                    id<MTLTexture> mtlTex = isStorageSet
+                    __unsafe_unretained id<MTLTexture> mtlTex = isStorageSet
                         ? (tit->second.storageWriteTexture ? tit->second.storageWriteTexture : tit->second.texture)
                         : (tit->second.sampledTexture ? tit->second.sampledTexture : tit->second.texture);
                     MTLTextureType curTexType = isStorageSet ? tit->second.storageWriteTexType : tit->second.sampledTextureType;
@@ -8108,7 +8108,7 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                         @autoreleasepool {
                             uint64_t retypedGpuId = 0ull;
                             MTLTextureUsage retypedUsage = MTLTextureUsageUnknown;
-                            id<MTLTexture> retyped = GetOrCreateRetypedViewLocked(
+                            __unsafe_unretained id<MTLTexture> retyped = GetOrCreateRetypedViewLocked(
                                 tit->second, mtlTex, wantType, expectedTexType, !isStorageSet, &retypedGpuId, &retypedUsage);
                             if (retyped) {
                                 mtlTex = retyped;
@@ -8243,7 +8243,7 @@ static rbx_metal_status_t ApplyStageBatchLocked(
         for (uint32_t s = 0u; s < 4u; ++s) {
             if (!setUsed[s] || !setBuf[s] || rec.setArgBufSlot[s] > 30u) continue;
             if (rec.setBufferSizesArgId[s] != UINT32_MAX && clampedSizesCount > 0u && setEnc[s]) {
-                id<MTLBuffer> szBuf = nil;
+                __unsafe_unretained id<MTLBuffer> szBuf = nil;
                 uint64_t szOff = 0u;
                 uint64_t szBytes = static_cast<uint64_t>(clampedSizesCount) * sizeof(uint32_t);
                 if (rbx_metal::AllocateArgSpaceLocked(ctx, szBytes, 16ull, &szBuf, &szOff) && szBuf) {
@@ -8437,12 +8437,12 @@ static rbx_metal_status_t ExecuteDrawIndexedLocked(
         return RBX_METAL_OK;
     }
     uint32_t effIndexCount = static_cast<uint32_t>(std::min<uint64_t>(index_count, availIndices));
-    id<MTLBuffer> ibMtlBuf = it->second.buffer;
+    __unsafe_unretained id<MTLBuffer> ibMtlBuf = it->second.buffer;
     uint64_t ibGpuAddr = it->second.gpuAddress;
     uint64_t ibEffOffset = index_offset;
     uint64_t ibLen = availIndices * idxAlign;
     if (!it->second.inPassShadows.empty()) {
-        id<MTLBuffer> sBuf = nil;
+        __unsafe_unretained id<MTLBuffer> sBuf = nil;
         uint64_t sAddr = 0ull;
         uint64_t sOff = 0ull;
         uint64_t sSpanClamp = 0ull;
@@ -8684,7 +8684,7 @@ rbx_metal_status_t rbx_metal_cmd_draw_indirect(
         uint64_t indGpuAddr = it->second.gpuAddress;
         uint64_t indEffOffset = indirect_offset;
         if (!it->second.inPassShadows.empty()) {
-            id<MTLBuffer> sBuf = nil;
+            __unsafe_unretained id<MTLBuffer> sBuf = nil;
             uint64_t sAddr = 0ull;
             uint64_t sOff = 0ull;
             auto lk = ResolveInPassBufferForReadLocked(
@@ -8773,7 +8773,7 @@ rbx_metal_status_t rbx_metal_cmd_draw_indexed_indirect(
         uint64_t ibEffOffset = index_offset;
         uint64_t ibLen = availIndices * idxAlign;
         if (!ibIt->second.inPassShadows.empty()) {
-            id<MTLBuffer> sBuf = nil;
+            __unsafe_unretained id<MTLBuffer> sBuf = nil;
             uint64_t sAddr = 0ull;
             uint64_t sOff = 0ull;
             uint64_t sSpanClamp = 0ull;
@@ -8790,11 +8790,11 @@ rbx_metal_status_t rbx_metal_cmd_draw_indexed_indirect(
                 ibLen = std::min<uint64_t>(ibLen, sSpanClamp);
             }
         }
-        id<MTLBuffer> indMtlBuf = indIt->second.buffer;
+        __unsafe_unretained id<MTLBuffer> indMtlBuf = indIt->second.buffer;
         uint64_t indGpuAddr = indIt->second.gpuAddress;
         uint64_t indEffOffset = indirect_offset;
         if (!indIt->second.inPassShadows.empty()) {
-            id<MTLBuffer> sBuf = nil;
+            __unsafe_unretained id<MTLBuffer> sBuf = nil;
             uint64_t sAddr = 0ull;
             uint64_t sOff = 0ull;
             auto lk = ResolveInPassBufferForReadLocked(

@@ -1002,10 +1002,13 @@ static bool AllocateTempPrivateScratchLocked(
     id<MTLBuffer> *outBuf,
     uint64_t *outOffset) {
     if (!ctx || !outBuf || !outOffset || sizeBytes == 0ull) return false;
-    if (sizeBytes <= rbx_metal::kPrivateScratchRingChunkBytes &&
-        rbx_metal::AllocatePrivateScratchSpaceLocked(ctx, sizeBytes, alignBytes, outBuf, outOffset) &&
-        *outBuf) {
-        return true;
+    if (sizeBytes <= rbx_metal::kPrivateScratchRingChunkBytes) {
+        __unsafe_unretained id<MTLBuffer> tmpRing = nil;
+        if (rbx_metal::AllocatePrivateScratchSpaceLocked(ctx, sizeBytes, alignBytes, &tmpRing, outOffset) &&
+            tmpRing) {
+            *outBuf = tmpRing;
+            return true;
+        }
     }
     id<MTLBuffer> tmp = [ctx->device newBufferWithLength:static_cast<NSUInteger>(sizeBytes)
                                                  options:MTLResourceStorageModePrivate];
@@ -1856,7 +1859,7 @@ static bool TryRecordInPassShadowLocked(
                 return false;
             }
         }
-        id<MTLBuffer> ringBuf = nil;
+        __unsafe_unretained id<MTLBuffer> ringBuf = nil;
         uint64_t allocOff = 0ull;
         if (!rbx_metal::AllocateUploadSpaceLocked(ctx, allocSize, baseAlign, &ringBuf, &allocOff) ||
             !ringBuf) {
@@ -1997,7 +2000,7 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
             !rbx_metal::ShouldUsePreloadForActiveEncLocked(ctx) &&
             size <= rbx_metal::kUploadRingMaxSuballocBytes &&
             ctx->uploadRingActive) {
-            id<MTLBuffer> staging = nil;
+            __unsafe_unretained id<MTLBuffer> staging = nil;
             uint64_t stagingOff = 0ull;
             uint64_t alignedOff = (ctx->uploadRingOffset + 15ull) & ~15ull;
             if (alignedOff + size <= ctx->uploadRingActiveLen) {
@@ -2031,7 +2034,7 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
             ctx->uploadRingActive) {
             uint64_t alignedOff = (ctx->uploadRingOffset + 15ull) & ~15ull;
             if (alignedOff + size <= ctx->uploadRingActiveLen) {
-                id<MTLBuffer> preloadStaging = nil;
+                __unsafe_unretained id<MTLBuffer> preloadStaging = nil;
                 uint64_t preloadOff = 0ull;
                 if (rbx_metal::AllocateUploadSpaceLocked(ctx, size, 16ull, &preloadStaging, &preloadOff) && preloadStaging) {
                     uint8_t *dstBase = (preloadStaging == ctx->uploadRingActive && ctx->uploadRingActivePtr)
@@ -2078,10 +2081,12 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                 !backgrounded &&
                 rbx_metal::HasAnyQueueLocked(ctx)) {
                 id<MTLBuffer> preloadStaging = nil;
+                __unsafe_unretained id<MTLBuffer> preloadRingTmp = nil;
                 uint64_t preloadOff = 0ull;
                 if (size <= rbx_metal::kUploadRingMaxSuballocBytes &&
-                    rbx_metal::AllocateUploadSpaceLocked(ctx, size, 16ull, &preloadStaging, &preloadOff) &&
-                    preloadStaging) {
+                    rbx_metal::AllocateUploadSpaceLocked(ctx, size, 16ull, &preloadRingTmp, &preloadOff) &&
+                    preloadRingTmp) {
+                    preloadStaging = preloadRingTmp;
                     uint8_t *dstBase = (preloadStaging == ctx->uploadRingActive && ctx->uploadRingActivePtr)
                         ? ctx->uploadRingActivePtr
                         : static_cast<uint8_t *>([preloadStaging contents]);
@@ -2117,10 +2122,12 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
 
             // Deferred ordered upload via persistent write-combined ring or fallback staging buffer
             id<MTLBuffer> staging = nil;
+            __unsafe_unretained id<MTLBuffer> stagingRingTmp = nil;
             uint64_t stagingOff = 0ull;
             if (size <= rbx_metal::kUploadRingMaxSuballocBytes &&
-                rbx_metal::AllocateUploadSpaceLocked(ctx, size, 16ull, &staging, &stagingOff) &&
-                staging) {
+                rbx_metal::AllocateUploadSpaceLocked(ctx, size, 16ull, &stagingRingTmp, &stagingOff) &&
+                stagingRingTmp) {
+                staging = stagingRingTmp;
                 uint8_t *dstBase = (staging == ctx->uploadRingActive && ctx->uploadRingActivePtr)
                     ? ctx->uploadRingActivePtr
                     : static_cast<uint8_t *>([staging contents]);
@@ -2568,10 +2575,12 @@ rbx_metal_status_t rbx_metal_buffer_fill(
             return RBX_METAL_ERR_OOM;
         }
         id<MTLBuffer> staging = nil;
+        __unsafe_unretained id<MTLBuffer> stagingRingTmp = nil;
         uint64_t stagingOff = 0ull;
         if (size <= rbx_metal::kUploadRingMaxSuballocBytes &&
-            rbx_metal::AllocateUploadSpaceLocked(ctx, size, 16ull, &staging, &stagingOff) &&
-            staging) {
+            rbx_metal::AllocateUploadSpaceLocked(ctx, size, 16ull, &stagingRingTmp, &stagingOff) &&
+            stagingRingTmp) {
+            staging = stagingRingTmp;
             uint8_t *dstBytes = static_cast<uint8_t *>([staging contents]) + stagingOff;
             uint64_t fullWords = size / 4ull;
             uint32_t *dstWords = reinterpret_cast<uint32_t *>(dstBytes);
@@ -3826,9 +3835,11 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
             uint64_t span = std::min<uint64_t>(pixel_bytes, static_cast<uint64_t>(tbLen - tbOff));
             id<MTLBuffer> staging = nil;
             uint64_t stagingOff = 0ull;
+            __unsafe_unretained id<MTLBuffer> ringTmp = nil;
             if (span <= rbx_metal::kUploadRingMaxSuballocBytes &&
-                rbx_metal::AllocateUploadSpaceLocked(ctx, span, 16ull, &staging, &stagingOff) &&
-                staging) {
+                rbx_metal::AllocateUploadSpaceLocked(ctx, span, 16ull, &ringTmp, &stagingOff) &&
+                ringTmp) {
+                staging = ringTmp;
                 std::memcpy(static_cast<uint8_t *>([staging contents]) + stagingOff, pixels, static_cast<size_t>(span));
             } else {
                 staging = [ctx->device newBufferWithBytes:pixels
@@ -3945,7 +3956,7 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
             uint64_t dAligned = AlignUpU64(dTotal, 16ull);
             uint64_t combinedTotal = (dAligned <= UINT64_MAX - sTotal) ? (dAligned + sTotal) : UINT64_MAX;
             if (combinedTotal <= rbx_metal::kUploadRingMaxSuballocBytes) {
-                id<MTLBuffer> dsStaging = nil;
+                __unsafe_unretained id<MTLBuffer> dsStaging = nil;
                 uint64_t dsOff = 0ull;
                 if (rbx_metal::AllocateUploadSpaceLocked(ctx, combinedTotal, 16ull, &dsStaging, &dsOff) && dsStaging) {
                     dStaging = dsStaging;
@@ -4069,10 +4080,12 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
         }
 
         id<MTLBuffer> staging = nil;
+        __unsafe_unretained id<MTLBuffer> stagingRingTmp = nil;
         uint64_t stagingOff = 0ull;
         if (requiredBytes <= rbx_metal::kUploadRingMaxSuballocBytes &&
-            rbx_metal::AllocateUploadSpaceLocked(ctx, requiredBytes, std::max<uint64_t>(rowAlign, 16ull), &staging, &stagingOff) &&
-            staging) {
+            rbx_metal::AllocateUploadSpaceLocked(ctx, requiredBytes, std::max<uint64_t>(rowAlign, 16ull), &stagingRingTmp, &stagingOff) &&
+            stagingRingTmp) {
+            staging = stagingRingTmp;
             // Allocated inside persistent write-combined upload ring.
         } else {
             staging = [ctx->device newBufferWithLength:static_cast<NSUInteger>(requiredBytes)
