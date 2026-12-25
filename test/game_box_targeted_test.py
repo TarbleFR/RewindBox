@@ -104,8 +104,8 @@ def run(cmd, log, env=None, cwd=ROOT, check=True):
         'stdoutTail': result.stdout[-4000:],
         'stderrTail': result.stderr[-4000:],
     })
-    sys.stdout.write(result.stdout[-6000:])
-    sys.stderr.write(result.stderr[-6000:])
+    sys.stdout.write(result.stdout if result.returncode != 0 else result.stdout[-6000:])
+    sys.stderr.write(result.stderr if result.returncode != 0 else result.stderr[-6000:])
     if check and result.returncode != 0:
         raise SystemExit(f'failed ({result.returncode}): {" ".join(cmd)}')
     return result
