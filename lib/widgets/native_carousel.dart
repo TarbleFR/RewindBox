@@ -315,8 +315,17 @@ class NativeCarouselState extends State<NativeCarousel> {
         final maxHeight = constraints.maxHeight;
 
         if (widget.perspective) {
-          final cardExtent = math.min(maxHeight * .91, availableWidth * .74);
-          final fraction = (cardExtent * .70 / availableWidth).clamp(.08, 1.0);
+          final aspect = maxHeight > 0 ? availableWidth / maxHeight : 1.0;
+          final compactWide =
+              availableWidth >= 520 && aspect >= 1.0 && aspect < 2.2;
+          final cardExtent = compactWide
+              ? math.min(maxHeight * .78, availableWidth * .40)
+              : math.min(maxHeight * .91, availableWidth * .74);
+          final fraction =
+              (cardExtent * (compactWide ? .82 : .70) / availableWidth).clamp(
+                .08,
+                1.0,
+              );
           _ensureController(fraction);
           return ValueListenableBuilder<bool>(
             valueListenable: _animating,
@@ -601,10 +610,19 @@ class ConsoleCoverFlowDelegate extends FlowDelegate {
   Matrix4 transformFor(int index, Size viewport) {
     final offset = index - page.value, distance = offset.abs();
     final sign = offset.sign;
+    final aspect = viewport.height > 0 ? viewport.width / viewport.height : 1.0;
+    final compactWide =
+        viewport.width >= 520 && aspect >= 1.0 && aspect < 2.2;
+    final nearStep = compactWide ? .88 : .76;
+    final farStep = compactWide ? .54 : .42;
+    final zStep = compactWide ? math.max(65.0, extent * .34) : 65.0;
+    final tilt = compactWide ? .82 : .95;
     final x = reduced
         ? offset * extent * 1.05
         : sign *
-              (distance <= 1 ? distance * .76 : .76 + (distance - 1) * .42) *
+              (distance <= 1
+                  ? distance * nearStep
+                  : nearStep + (distance - 1) * farStep) *
               extent;
     final scale = reduced ? 1.0 : (1 - distance * .14).clamp(.54, 1.0);
     return Matrix4.identity()
@@ -613,10 +631,10 @@ class ConsoleCoverFlowDelegate extends FlowDelegate {
       ..translateByDouble(
         0,
         reduced ? 0 : distance * 5,
-        reduced ? 0 : -distance * 65,
+        reduced ? 0 : -distance * zStep,
         1,
       )
-      ..rotateY(reduced ? 0 : -sign * math.min(distance, 1) * .95)
+      ..rotateY(reduced ? 0 : -sign * math.min(distance, 1) * tilt)
       ..scaleByDouble(scale, scale, 1, 1)
       ..translateByDouble(-extent / 2, -extent / 2, 0, 1);
   }

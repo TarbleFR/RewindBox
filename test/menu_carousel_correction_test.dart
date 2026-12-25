@@ -470,4 +470,26 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  test('console cover flow spaces tiles without overlap on foldable Duo viewport', () {
+    final page = ValueNotifier(2.0);
+    addTearDown(page.dispose);
+    for (final viewport in [const Size(890, 450), const Size(768, 520)]) {
+      final extent = (viewport.height * .78).clamp(0.0, viewport.width * .40);
+      final d = ConsoleCoverFlowDelegate(
+        page: page,
+        indices: [0, 1, 2, 3, 4],
+        extent: extent,
+        reduced: false,
+      );
+      final card = Rect.fromLTWH(0, 0, extent, extent);
+      final left = MatrixUtils.transformRect(d.transformFor(1, viewport), card);
+      final center = MatrixUtils.transformRect(d.transformFor(2, viewport), card);
+      final right = MatrixUtils.transformRect(d.transformFor(3, viewport), card);
+      expect(left.width, closeTo(right.width, .001));
+      expect(left.center.dx + right.center.dx, closeTo(viewport.width, .001));
+      expect(left.right, lessThan(center.left));
+      expect(right.left, greaterThan(center.right));
+    }
+  });
 }
