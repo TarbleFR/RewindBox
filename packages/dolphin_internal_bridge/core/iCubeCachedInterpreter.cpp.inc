@@ -4123,19 +4123,46 @@ inline s32 CachedInterpreter::LoadStoreFastBody(PowerPC::PowerPCState& ppc_state
   else
     ea += ppc_state.gpr[inst.RA];
   u8* const page = CI_PagePtr(ppc_state, ea);
-  if (page == nullptr || (ea & CI_AlignMask(kind)) != 0) [[unlikely]]
+  const u32 offset = ea & CI_PAGE_OFFSET_MASK;
+  constexpr u32 fixed_bytes =
+      (kind == CIMemKind::LBZ || kind == CIMemKind::STB) ? 1u :
+      (kind == CIMemKind::LHZ || kind == CIMemKind::LHA || kind == CIMemKind::LHBR ||
+       kind == CIMemKind::STH || kind == CIMemKind::STHBR) ? 2u :
+      (kind == CIMemKind::LWZ || kind == CIMemKind::LWBR || kind == CIMemKind::STW ||
+       kind == CIMemKind::STWBR || kind == CIMemKind::LFS || kind == CIMemKind::STFS ||
+       kind == CIMemKind::STFIW) ? 4u :
+      (kind == CIMemKind::LFD || kind == CIMemKind::STFD) ? 8u :
+                                                            0u;
+  constexpr bool strict_align = (kind == CIMemKind::LMW || kind == CIMemKind::STMW);
+  bool fast_miss = (page == nullptr);
+  if constexpr (strict_align)
+    fast_miss = fast_miss || ((ea & 3u) != 0);
+  else if constexpr (fixed_bytes > 1u)
+    fast_miss = fast_miss || (offset > PowerPC::BAT_PAGE_SIZE - fixed_bytes);
+  if (fast_miss) [[unlikely]]
   {
     if constexpr (checked)
       CI_MUSTTAIL return LoadStoreFastColdChecked<kind>(ppc_state, payload);
     else
       CI_MUSTTAIL return LoadStoreFastCold<kind>(ppc_state, payload);
   }
-  const u32 offset = ea & CI_PAGE_OFFSET_MASK;
   u8* const host = page + offset;
 
   if constexpr (CI_IsSubWordStore(kind))
   {
     if (CI_IsWriteInhibitedPage(ppc_state, ea)) [[unlikely]]
+    {
+      if constexpr (checked)
+        CI_MUSTTAIL return LoadStoreFastColdChecked<kind>(ppc_state, payload);
+      else
+        CI_MUSTTAIL return LoadStoreFastCold<kind>(ppc_state, payload);
+    }
+  }
+  else if constexpr (kind == CIMemKind::STW || kind == CIMemKind::STWBR ||
+                     kind == CIMemKind::STFS || kind == CIMemKind::STFIW ||
+                     kind == CIMemKind::STFD)
+  {
+    if ((ea & 3u) != 0 && CI_IsWriteInhibitedPage(ppc_state, ea)) [[unlikely]]
     {
       if constexpr (checked)
         CI_MUSTTAIL return LoadStoreFastColdChecked<kind>(ppc_state, payload);
@@ -4191,14 +4218,6 @@ inline s32 CachedInterpreter::LoadStoreFastBody(PowerPC::PowerPCState& ppc_state
     break;
   case CIMemKind::LFD:
   case CIMemKind::STFD:
-    // The second word may sit on the next BAT page, which need not be host-contiguous.
-    if (offset > PowerPC::BAT_PAGE_SIZE - sizeof(u64)) [[unlikely]]
-    {
-      if constexpr (checked)
-        CI_MUSTTAIL return LoadStoreFastColdChecked<kind>(ppc_state, payload);
-      else
-        CI_MUSTTAIL return LoadStoreFastCold<kind>(ppc_state, payload);
-    }
     if constexpr (kind == CIMemKind::LFD)
       ppc_state.ps[inst.FD].SetPS0(Common::swap64(CI_ReadHost<u64>(host)));
     else
@@ -4249,7 +4268,9 @@ inline s32 CachedInterpreter::LoadStoreFastBody(PowerPC::PowerPCState& ppc_state
       else
         CI_MUSTTAIL return LoadStoreFastPsqQuantized<kind, indexed, update>(ppc_state, payload);
     }
-    if ((ea & 3u) != 0 || (!single && offset > PowerPC::BAT_PAGE_SIZE - 2 * sizeof(u32)))
+    const u32 float_bytes = single ? sizeof(u32) : 2 * sizeof(u32);
+    if (offset > PowerPC::BAT_PAGE_SIZE - float_bytes ||
+        (kind == CIMemKind::PSQST && (ea & 3u) != 0 && CI_IsWriteInhibitedPage(ppc_state, ea)))
         [[unlikely]]
     {
       if constexpr (checked)
@@ -5757,16 +5778,34 @@ inline u32 CI_MicroMemEA(const PowerPC::PowerPCState& ppc_state, const MicroOpPa
 template <CIMemKind kind, bool indexed, bool update>
 inline bool CI_MicroMemAccess(PowerPC::PowerPCState& ppc_state, const MicroOpPayload& m)
 {
+  constexpr u32 access_size =
+      (kind == CIMemKind::LBZ || kind == CIMemKind::STB) ? 1u :
+      (kind == CIMemKind::LHZ || kind == CIMemKind::LHA || kind == CIMemKind::STH) ? 2u :
+                                                                                     4u;
   const u32 ea = CI_MicroMemEA<indexed>(ppc_state, m);
   u8* const page = CI_PagePtr(ppc_state, ea);
-  if (page == nullptr || (ea & CI_AlignMask(kind)) != 0) [[unlikely]]
-    return false;
+  const u32 offset = ea & CI_PAGE_OFFSET_MASK;
+  if constexpr (access_size == 1u)
+  {
+    if (page == nullptr) [[unlikely]]
+      return false;
+  }
+  else
+  {
+    if (page == nullptr || offset > PowerPC::BAT_PAGE_SIZE - access_size) [[unlikely]]
+      return false;
+  }
   if constexpr (CI_IsSubWordStore(kind))
   {
     if (CI_IsWriteInhibitedPage(ppc_state, ea)) [[unlikely]]
       return false;
   }
-  u8* const host = page + (ea & CI_PAGE_OFFSET_MASK);
+  else if constexpr (kind == CIMemKind::STW)
+  {
+    if ((ea & 3u) != 0 && CI_IsWriteInhibitedPage(ppc_state, ea)) [[unlikely]]
+      return false;
+  }
+  u8* const host = page + offset;
   switch (kind)
   {
   case CIMemKind::LWZ:
@@ -7220,8 +7259,7 @@ s32 CachedInterpreter::QuadMem(PowerPC::PowerPCState& ppc_state, const void* pay
   const u32 ea3 = has4 ? (base + static_cast<u32>(s32{ops.off[3]})) : ea0;
   u8* const page = CI_PagePtr(ppc_state, ea0);
   const u32 diff = (ea0 ^ ea1) | (ea0 ^ ea2) | (ea0 ^ ea3);
-  if (page == nullptr || ((ea0 | ea1 | ea2 | ea3) & 3u) != 0 ||
-      (diff >> PowerPC::BAT_INDEX_SHIFT) != 0) [[unlikely]]
+  if (page == nullptr || (diff >> PowerPC::BAT_INDEX_SHIFT) != 0) [[unlikely]]
   {
     CI_MUSTTAIL return QuadMemCold<kind>(ppc_state, payload);
   }
@@ -7229,10 +7267,13 @@ s32 CachedInterpreter::QuadMem(PowerPC::PowerPCState& ppc_state, const void* pay
   const u32 o1 = ea1 & CI_PAGE_OFFSET_MASK;
   const u32 o2 = ea2 & CI_PAGE_OFFSET_MASK;
   const u32 o3 = ea3 & CI_PAGE_OFFSET_MASK;
-  if constexpr (kind >= 4)
+  constexpr u32 elem_bytes = (kind >= 4) ? 8u : 4u;
+  const u32 max_off = std::max(std::max(o0, o1), std::max(o2, o3));
+  if (max_off > PowerPC::BAT_PAGE_SIZE - elem_bytes) [[unlikely]]
+    CI_MUSTTAIL return QuadMemCold<kind>(ppc_state, payload);
+  if constexpr (kind == 1 || kind == 3 || kind == 5 || kind == 7)
   {
-    const u32 max_off = std::max(std::max(o0, o1), std::max(o2, o3));
-    if (max_off > PowerPC::BAT_PAGE_SIZE - 8) [[unlikely]]
+    if (((ea0 | ea1 | ea2 | ea3) & 3u) != 0 && CI_IsWriteInhibitedPage(ppc_state, ea0)) [[unlikely]]
       CI_MUSTTAIL return QuadMemCold<kind>(ppc_state, payload);
   }
   if constexpr (kind == 6 || kind == 7)
@@ -8730,19 +8771,22 @@ struct CachedInterpreter::FastFpHandlers
     {
       const u32 ea = ppc_state.gpr[inst.RA] + static_cast<u32>(s32{inst.SIMM_16});
       u8* const page = CI_PagePtr(ppc_state, ea);
-      if (page == nullptr || (ea & 3u) != 0) [[unlikely]]
+      const u32 offset = ea & CI_PAGE_OFFSET_MASK;
+      if (page == nullptr || offset > PowerPC::BAT_PAGE_SIZE - sizeof(u32)) [[unlikely]]
         return false;
       ppc_state.ps[inst.FD].Fill(
-          CI_FastConvertToDouble(Common::swap32(CI_ReadHost<u32>(page + (ea & CI_PAGE_OFFSET_MASK)))));
+          CI_FastConvertToDouble(Common::swap32(CI_ReadHost<u32>(page + offset))));
       return true;
     }
     else if constexpr (op == PairOp::STFS)
     {
       const u32 ea = ppc_state.gpr[inst.RA] + static_cast<u32>(s32{inst.SIMM_16});
       u8* const page = CI_PagePtr(ppc_state, ea);
-      if (page == nullptr || (ea & 3u) != 0) [[unlikely]]
+      const u32 offset = ea & CI_PAGE_OFFSET_MASK;
+      if (page == nullptr || offset > PowerPC::BAT_PAGE_SIZE - sizeof(u32) ||
+          ((ea & 3u) != 0 && CI_IsWriteInhibitedPage(ppc_state, ea))) [[unlikely]]
         return false;
-      CI_WriteHost<u32>(page + (ea & CI_PAGE_OFFSET_MASK),
+      CI_WriteHost<u32>(page + offset,
                         Common::swap32(ConvertToSingle(ppc_state.ps[inst.FS].PS0AsU64())));
       return true;
     }
@@ -8751,8 +8795,7 @@ struct CachedInterpreter::FastFpHandlers
       const u32 ea = ppc_state.gpr[inst.RA] + static_cast<u32>(s32{inst.SIMM_16});
       u8* const page = CI_PagePtr(ppc_state, ea);
       const u32 offset = ea & CI_PAGE_OFFSET_MASK;
-      if (page == nullptr || (ea & 3u) != 0 || offset > PowerPC::BAT_PAGE_SIZE - sizeof(u64))
-          [[unlikely]]
+      if (page == nullptr || offset > PowerPC::BAT_PAGE_SIZE - sizeof(u64)) [[unlikely]]
       {
         return false;
       }
@@ -8764,8 +8807,8 @@ struct CachedInterpreter::FastFpHandlers
       const u32 ea = ppc_state.gpr[inst.RA] + static_cast<u32>(s32{inst.SIMM_16});
       u8* const page = CI_PagePtr(ppc_state, ea);
       const u32 offset = ea & CI_PAGE_OFFSET_MASK;
-      if (page == nullptr || (ea & 3u) != 0 || offset > PowerPC::BAT_PAGE_SIZE - sizeof(u64))
-          [[unlikely]]
+      if (page == nullptr || offset > PowerPC::BAT_PAGE_SIZE - sizeof(u64) ||
+          ((ea & 3u) != 0 && CI_IsWriteInhibitedPage(ppc_state, ea))) [[unlikely]]
       {
         return false;
       }
@@ -8779,9 +8822,9 @@ struct CachedInterpreter::FastFpHandlers
       const bool single = inst.W != 0;
       const UGQR gqr(ppc_state.spr[SPR_GQR0 + inst.I]);
       const u32 offset = ea & CI_PAGE_OFFSET_MASK;
+      const u32 bytes = single ? sizeof(u32) : 2 * sizeof(u32);
       if (page == nullptr || HID2(ppc_state).LSQE == 0 || ppc_state.msr.LE ||
-          gqr.ld_type != QUANTIZE_FLOAT || (ea & 3u) != 0 ||
-          (!single && offset > PowerPC::BAT_PAGE_SIZE - 2 * sizeof(u32))) [[unlikely]]
+          gqr.ld_type != QUANTIZE_FLOAT || offset > PowerPC::BAT_PAGE_SIZE - bytes) [[unlikely]]
       {
         return false;
       }
@@ -8796,9 +8839,10 @@ struct CachedInterpreter::FastFpHandlers
       const bool single = inst.W != 0;
       const UGQR gqr(ppc_state.spr[SPR_GQR0 + inst.I]);
       const u32 offset = ea & CI_PAGE_OFFSET_MASK;
+      const u32 bytes = single ? sizeof(u32) : 2 * sizeof(u32);
       if (page == nullptr || HID2(ppc_state).LSQE == 0 || ppc_state.msr.LE ||
-          gqr.st_type != QUANTIZE_FLOAT || (ea & 3u) != 0 ||
-          (!single && offset > PowerPC::BAT_PAGE_SIZE - 2 * sizeof(u32))) [[unlikely]]
+          gqr.st_type != QUANTIZE_FLOAT || offset > PowerPC::BAT_PAGE_SIZE - bytes ||
+          ((ea & 3u) != 0 && CI_IsWriteInhibitedPage(ppc_state, ea))) [[unlikely]]
       {
         return false;
       }
