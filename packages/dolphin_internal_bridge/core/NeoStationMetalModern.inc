@@ -3375,7 +3375,10 @@ void Metal::PipelineBinaryArchive::Initialize(id<MTLDevice> device, const std::s
       const std::string legacy_v1 = dir + "Metal-BinArchive-v1-" + suffix;
       if (File::Exists(legacy_v1))
         File::Delete(legacy_v1);
-      const std::string path = dir + "Metal-BinArchive-v2-" + suffix;
+      const std::string legacy_v2 = dir + "Metal-BinArchive-v2-" + suffix;
+      if (File::Exists(legacy_v2))
+        File::Delete(legacy_v2);
+      const std::string path = dir + "Metal-BinArchive-v3-" + suffix;
 
       auto bdesc = MRCTransfer([MTLBinaryArchiveDescriptor new]);
       NSString* ns_path = [NSString stringWithUTF8String:path.c_str()];

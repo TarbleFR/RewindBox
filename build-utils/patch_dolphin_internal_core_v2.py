@@ -12962,10 +12962,40 @@ def patch_metal_modernization(root: Path) -> None:
           '      [compile_opts setFastMathEnabled:YES];\n'
           '#pragma clang diagnostic pop\n'
           '    }\n'
-          '    auto lib = MRCTransfer([g_device newLibraryWithSource:[NSString stringWithUTF8String:msl.data()]\n'
-          '                                                  options:compile_opts\n'
-          '                                                    error:&err]);',
-          'pass explicit MSL 3.1 + MTLMathModeFast MTLCompileOptions in CreateShaderFromSource')
+          '    MRCOwned<id<MTLLibrary>> lib;\n'
+          '    if (stage == ShaderStage::Pixel &&\n'
+          '        glsl.find("NEOSTATION_HALF_TEX_SAMPLERS") != std::string_view::npos &&\n'
+          '        msl.find("texture2d_array<float") != std::string::npos)\n'
+          '    {\n'
+          '      std::string half_msl = msl;\n'
+          '      auto replace_all = [](std::string& s, std::string_view from, std::string_view to) {\n'
+          '        size_t pos = 0;\n'
+          '        while ((pos = s.find(from, pos)) != std::string::npos)\n'
+          '        {\n'
+          '          s.replace(pos, from.size(), to);\n'
+          '          pos += to.size();\n'
+          '        }\n'
+          '      };\n'
+          '      replace_all(half_msl, "texture2d_array<float>", "texture2d_array<half>");\n'
+          '      replace_all(half_msl, "texture2d_array<float,", "texture2d_array<half,");\n'
+          '      NSError* half_err = nil;\n'
+          '      auto half_lib = MRCTransfer([g_device\n'
+          '          newLibraryWithSource:[NSString stringWithUTF8String:half_msl.c_str()]\n'
+          '                       options:compile_opts\n'
+          '                         error:&half_err]);\n'
+          '      if (half_lib && !half_err)\n'
+          '      {\n'
+          '        lib = std::move(half_lib);\n'
+          '        msl = std::move(half_msl);\n'
+          '      }\n'
+          '    }\n'
+          '    if (!lib)\n'
+          '    {\n'
+          '      lib = MRCTransfer([g_device newLibraryWithSource:[NSString stringWithUTF8String:msl.data()]\n'
+          '                                               options:compile_opts\n'
+          '                                                 error:&err]);\n'
+          '    }',
+          'pass explicit MSL 3.1 + MTLMathModeFast + native texture2d_array<half> TMU sampling with fallback in CreateShaderFromMSL')
     patch(gfx_mtl_mm,
           '    if (stage == ShaderStage::Compute)\n'
           '    {\n'
@@ -15617,6 +15647,17 @@ def patch_metal_16bit_tev_shaders(root: Path) -> None:
             replace_once(path, old, new, description)
 
     psgen_h = root / 'Source/Core/VideoCommon/PixelShaderGen.h'
+    ldc_h = root / 'Source/Core/Common/LinearDiskCache.h'
+    patch(
+        ldc_h,
+        '      std::memcpy(ver, Common::GetScmRevGitStr().c_str(),\n'
+        '                  std::min(Common::GetScmRevGitStr().size(), sizeof(ver)));',
+        '      // Bump shader disk cache epoch so existing iOS caches regenerate with Metal 16-bit TEV,\n'
+        '      // early discard return / subgroupAll early-out, and native texture2d_array<half> MSL.\n'
+        '      const std::string ver_str = Common::GetScmRevGitStr().substr(0, 32) + "-m4shv3";\n'
+        '      std::memcpy(ver, ver_str.c_str(), std::min(ver_str.size(), sizeof(ver)));',
+        'bump LinearDiskCache shader cache header epoch (-m4shv3) without altering ScmRevStr',
+    )
     patch(
         psgen_h,
         'void WritePixelShaderCommonHeader(ShaderCode& out, APIType api_type,\n'
@@ -15823,7 +15864,9 @@ def patch_metal_16bit_tev_shaders(root: Path) -> None:
         '       custom_contents.shader.empty() && !uid_data->uint_output);\n\n'
         '  out.Write("// Pixel Shader for TEV stages\\n");\n'
         '  out.Write("// {} TEV stages, {} texgens, {} IND stages\\n", numStages,\n'
-        '            uid_data->genMode_numtexgens, uid_data->genMode_numindstages);\n\n'
+        '            uid_data->genMode_numtexgens, uid_data->genMode_numindstages);\n'
+        '  if (use_metal_16bit_tev && !msaa)\n'
+        '    out.Write("// NEOSTATION_HALF_TEX_SAMPLERS\\n");\n\n'
         '  // Stuff that is shared between ubershaders and pixelgen.\n'
         '  WriteBitfieldExtractHeader(out, api_type, host_config);\n\n'
         '  WritePixelShaderCommonHeader(out, api_type, host_config, uid_data->bounding_box,\n'
