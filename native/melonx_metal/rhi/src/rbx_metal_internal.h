@@ -374,13 +374,16 @@ struct InPassBoundStageBufEntry {
 };
 
 struct InPassBoundStageSetRecord {
+    static constexpr uint8_t kMaxInPassBoundStageBufs = 32u;
     uint32_t argBufSlot = UINT32_MAX;
     uint64_t alignedBytes = 0ull;
     uint64_t alignBytes = 16ull;
     bool valid = false;
     bool directOk = false;
-    std::vector<uint8_t> encodedBytes;
-    std::vector<InPassBoundStageBufEntry> bufEntries;
+    const uint8_t *srcBytes = nullptr;
+    InPassBoundStageBufEntry bufEntries[kMaxInPassBoundStageBufs]{};
+    uint8_t bufEntryCount = 0u;
+    bool bufEntriesOverflow = false;
 };
 
 enum class InPassShadowLookup : uint8_t {
@@ -1587,6 +1590,16 @@ inline bool DoesBufferRangeConflictActiveCmdLocked(
         rec.activeCmdRanges.begin(), rec.activeCmdRanges.end(), offset,
         [](const BufferActiveRange &r, uint64_t off) { return r.end <= off; });
     return (it != rec.activeCmdRanges.end() && it->start < end);
+}
+
+inline bool IsBufferActiveRenderWriteLocked(const DeviceContext *ctx, uint64_t handle) {
+    if (!ctx || handle == 0ull) return false;
+    for (int st = 0; st < 2; ++st) {
+        for (uint64_t h : ctx->activeRenderWriteBuffers[st]) {
+            if (h == handle) return true;
+        }
+    }
+    return false;
 }
 
 inline bool DoesBufferRangeHaveActiveWriteLocked(

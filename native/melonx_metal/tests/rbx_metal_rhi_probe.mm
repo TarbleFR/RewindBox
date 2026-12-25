@@ -7777,6 +7777,168 @@ int main() {
         rbx_metal_buffer_destroy(dev, buf59);
     }
 
+    // 60. Seg 77: Multi-pass in-pass buffer shadowing within ONE command buffer (no flush between
+    //     Pass 1 and Pass 2). Pass 1's EndActiveEncodersLocked replays the shadow slice onto ubo60,
+    //     setting activeCmdHasWrite = 1; Pass 2 MUST still shadow mid-pass updates (and double-patch
+    //     srcBytes without set rebind) while keeping both TBDR render passes open.
+    {
+        std::vector<uint32_t> fs60Spv = BuildSetUboFragmentSpirv(0u, false, false);
+        rbx_metal_shader_compile_desc_t fs60Desc{};
+        fs60Desc.spirv_bytes = fs60Spv.data();
+        fs60Desc.spirv_byte_length = static_cast<uint32_t>(fs60Spv.size() * 4u);
+        fs60Desc.stage = RBX_METAL_STAGE_FRAGMENT;
+        fs60Desc.entry_point = "main";
+        fs60Desc.allow_discrete_sets_0_to_3 = 0u;
+        rbx_metal_shader_t fs60 = 0;
+        CHECK(rbx_metal_shader_create_spirv(dev, &fs60Desc, &fs60, errBuf, sizeof(errBuf)) == RBX_METAL_OK && fs60 != 0, errBuf);
+        rbx_metal_shader_binding_t uboBinds60[4]{};
+        uint32_t uboBindCnt60 = 0u;
+        CHECK(rbx_metal_shader_get_bindings(dev, fs60, uboBinds60, 4u, &uboBindCnt60, nullptr, nullptr) == RBX_METAL_OK && uboBindCnt60 == 1u,
+              "60 ubo bindings failed");
+
+        rbx_metal_render_pipeline_desc_t pd60 = psoDesc;
+        pd60.binary_archive = 0u;
+        pd60.vertex_shader = vsArg;
+        pd60.fragment_shader = fs60;
+        rbx_metal_pipeline_t pso60 = 0;
+        CHECK(rbx_metal_render_pipeline_create(dev, &pd60, &pso60, errBuf, sizeof(errBuf)) == RBX_METAL_OK && pso60 != 0, errBuf);
+
+        rbx_metal_texture_desc_t rt60aDesc = rtDesc;
+        rt60aDesc.width = 16u;
+        rt60aDesc.height = 16u;
+        rt60aDesc.usage = RBX_METAL_TEX_USAGE_RENDER_TARGET | RBX_METAL_TEX_USAGE_SHADER_READ;
+        rbx_metal_texture_desc_t rt60bDesc = rt60aDesc;
+        rt60bDesc.width = 48u;
+        rbx_metal_texture_t rt60a = 0, rt60b = 0;
+        CHECK(rbx_metal_texture_create(dev, &rt60aDesc, &rt60a, nullptr) == RBX_METAL_OK && rt60a != 0 &&
+              rbx_metal_texture_create(dev, &rt60bDesc, &rt60b, nullptr) == RBX_METAL_OK && rt60b != 0,
+              "60 render target create failed");
+
+        rbx_metal_buffer_t ubo60 = 0, ib60 = 0;
+        CHECK(rbx_metal_buffer_create(dev, 512u, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_UNIFORM, 0u, &ubo60) == RBX_METAL_OK &&
+              rbx_metal_buffer_create(dev, 256u, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_INDEX, 0u, &ib60) == RBX_METAL_OK,
+              "60 buffer create failed");
+
+        uint8_t red60[256]{}, green60[256]{}, blue60[256]{}, yellow60[256]{};
+        const float cRed60[4]    = { 1.0f, 0.0f, 0.0f, 1.0f };
+        const float cGreen60[4]  = { 0.0f, 1.0f, 0.0f, 1.0f };
+        const float cBlue60[4]   = { 0.0f, 0.0f, 1.0f, 1.0f };
+        const float cYellow60[4] = { 1.0f, 1.0f, 0.0f, 1.0f };
+        std::memcpy(red60, cRed60, sizeof(cRed60));
+        std::memcpy(green60, cGreen60, sizeof(cGreen60));
+        std::memcpy(blue60, cBlue60, sizeof(cBlue60));
+        std::memcpy(yellow60, cYellow60, sizeof(cYellow60));
+        const uint16_t idx60[3] = { 0u, 1u, 2u };
+        CHECK(rbx_metal_buffer_write(dev, ubo60, 0u, red60, sizeof(red60)) == RBX_METAL_OK &&
+              rbx_metal_buffer_write(dev, ib60, 0u, idx60, sizeof(idx60)) == RBX_METAL_OK,
+              "60 initial buffer write failed");
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "60 initial flush failed");
+
+        // Pass 1: Draw RED, shadow overwrite -> GREEN, EndRenderPass (replays GREEN, sets activeCmdHasWrite=1).
+        rbx_metal_render_pass_desc_t rp60a = passDesc;
+        rp60a.visibility_buffer_enabled = 0u;
+        rp60a.render_width = 16u;
+        rp60a.render_height = 16u;
+        rp60a.colors[0].texture = rt60a;
+        rp60a.colors[0].load_action = 1u;
+        rp60a.colors[0].store_action = 0u;
+        rbx_metal_viewport_t vp60a{ 0.0f, 0.0f, 16.0f, 16.0f, 0.0f, 1.0f };
+        rbx_metal_scissor_t sc60a{ 0u, 0u, 16u, 16u };
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &rp60a) == RBX_METAL_OK, "60 pass 1 begin failed");
+        rbx_metal_stage_arg_item_t uboItem60{ ubo60, 0ull, uboBinds60[0].set, uboBinds60[0].msl_slot, 0u, 256u };
+        rbx_metal_draw_submit_t sub60a{};
+        sub60a.pipeline = pso60;
+        sub60a.viewports = &vp60a;
+        sub60a.scissors = &sc60a;
+        sub60a.fs_shader = fs60;
+        sub60a.fs_items = &uboItem60;
+        sub60a.index_buffer = ib60;
+        sub60a.flags = RBX_METAL_DRAW_FLAG_SET_PSO | RBX_METAL_DRAW_FLAG_SET_VIEWPORTS |
+                       RBX_METAL_DRAW_FLAG_SET_SCISSORS | RBX_METAL_DRAW_FLAG_BIND_FS |
+                       RBX_METAL_DRAW_FLAG_INDEXED | RBX_METAL_DRAW_FLAG_DO_DRAW;
+        sub60a.viewport_count = 1u;
+        sub60a.scissor_count = 1u;
+        sub60a.fs_dirty_mask = 0xFFFu;
+        sub60a.fs_item_count = 1u;
+        sub60a.primitive_type = RBX_METAL_PRIM_TRIANGLE;
+        sub60a.count = 3u;
+        sub60a.instance_count = 1u;
+        uint32_t sf60 = 0u;
+        CHECK(rbx_metal_cmd_submit_graphics_draw(dev, &sub60a, &sf60) == RBX_METAL_OK && (sf60 & 1u) != 0u,
+              "60 pass 1 draw failed");
+        uint8_t ended60 = 1u;
+        CHECK(rbx_metal_buffer_write_ex(dev, ubo60, 0u, green60, sizeof(green60), &ended60) == RBX_METAL_OK &&
+              ended60 == 0u && rbx_metal_cmd_is_render_pass_active(dev) == 1u,
+              "60 pass 1 shadow overwrite unexpectedly ended pass");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "60 pass 1 end failed");
+
+        // Pass 2 (SAME command buffer, NO flush!): 3 strips (GREEN, BLUE, YELLOW) without rebinding FS set 0.
+        rbx_metal_render_pass_desc_t rp60b = rp60a;
+        rp60b.render_width = 48u;
+        rp60b.colors[0].texture = rt60b;
+        rbx_metal_viewport_t vp60b{ 0.0f, 0.0f, 48.0f, 16.0f, 0.0f, 1.0f };
+        rbx_metal_scissor_t sc60_0{ 0u, 0u, 16u, 16u };
+        rbx_metal_scissor_t sc60_1{ 16u, 0u, 16u, 16u };
+        rbx_metal_scissor_t sc60_2{ 32u, 0u, 16u, 16u };
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &rp60b) == RBX_METAL_OK, "60 pass 2 begin failed");
+        rbx_metal_draw_submit_t sub60b = sub60a;
+        sub60b.viewports = &vp60b;
+        sub60b.scissors = &sc60_0;
+        CHECK(rbx_metal_cmd_submit_graphics_draw(dev, &sub60b, &sf60) == RBX_METAL_OK && (sf60 & 1u) != 0u,
+              "60 pass 2 strip 0 draw failed");
+
+        ended60 = 1u;
+        CHECK(rbx_metal_buffer_write_ex(dev, ubo60, 0u, blue60, sizeof(blue60), &ended60) == RBX_METAL_OK &&
+              ended60 == 0u && rbx_metal_cmd_is_render_pass_active(dev) == 1u,
+              "60 pass 2 shadow overwrite 1 (BLUE) must stay in-pass after pass 1 replay");
+        rbx_metal_draw_submit_t sub60r{};
+        sub60r.scissors = &sc60_1;
+        sub60r.scissor_count = 1u;
+        sub60r.index_buffer = ib60;
+        sub60r.flags = RBX_METAL_DRAW_FLAG_SET_SCISSORS | RBX_METAL_DRAW_FLAG_INDEXED | RBX_METAL_DRAW_FLAG_DO_DRAW;
+        sub60r.primitive_type = RBX_METAL_PRIM_TRIANGLE;
+        sub60r.count = 3u;
+        sub60r.instance_count = 1u;
+        CHECK(rbx_metal_cmd_submit_graphics_draw(dev, &sub60r, &sf60) == RBX_METAL_OK && (sf60 & 1u) != 0u,
+              "60 pass 2 strip 1 draw (BLUE, no rebind) failed");
+
+        ended60 = 1u;
+        CHECK(rbx_metal_buffer_write_ex(dev, ubo60, 0u, yellow60, sizeof(yellow60), &ended60) == RBX_METAL_OK &&
+              ended60 == 0u && rbx_metal_cmd_is_render_pass_active(dev) == 1u,
+              "60 pass 2 shadow overwrite 2 (YELLOW) must stay in-pass");
+        sub60r.scissors = &sc60_2;
+        CHECK(rbx_metal_cmd_submit_graphics_draw(dev, &sub60r, &sf60) == RBX_METAL_OK && (sf60 & 1u) != 0u,
+              "60 pass 2 strip 2 draw (YELLOW, double-patched srcBytes) failed");
+
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "60 pass 2 end failed");
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "60 flush failed");
+
+        uint8_t px60[48u * 16u * 4u]{};
+        CHECK(rbx_metal_texture_readback_2d(dev, rt60b, 0u, 0u, 48u, 16u, 48u * 4u, px60, sizeof(px60)) == RBX_METAL_OK,
+              "60 readback failed");
+        size_t s0 = (8u * 48u + 8u) * 4u;
+        size_t s1 = (8u * 48u + 24u) * 4u;
+        size_t s2 = (8u * 48u + 40u) * 4u;
+        CHECK(px60[s0 + 0] <= 2u && px60[s0 + 1] >= 250u && px60[s0 + 2] <= 2u,
+              "60 pass 2 strip 0 did not observe GREEN from pass 1 replay");
+        CHECK(px60[s1 + 0] <= 2u && px60[s1 + 1] <= 2u && px60[s1 + 2] >= 250u,
+              "60 pass 2 strip 1 did not observe BLUE from pass 2 shadow 1");
+        CHECK(px60[s2 + 0] >= 250u && px60[s2 + 1] >= 250u && px60[s2 + 2] <= 2u,
+              "60 pass 2 strip 2 did not observe YELLOW from pass 2 shadow 2");
+
+        float rbCol60[4]{};
+        CHECK(rbx_metal_buffer_read(dev, ubo60, 0u, rbCol60, sizeof(rbCol60)) == RBX_METAL_OK &&
+              std::memcmp(rbCol60, cYellow60, sizeof(cYellow60)) == 0,
+              "60 final UBO replay readback mismatch");
+
+        rbx_metal_buffer_destroy(dev, ib60);
+        rbx_metal_buffer_destroy(dev, ubo60);
+        rbx_metal_texture_destroy(dev, rt60b);
+        rbx_metal_texture_destroy(dev, rt60a);
+        rbx_metal_pipeline_destroy(dev, pso60);
+        rbx_metal_shader_destroy(dev, fs60);
+    }
+
     char summary[1024]{};
     CHECK(rbx_metal_format_memory_summary(dev, summary, sizeof(summary)) > 0, "format_memory_summary failed");
     uint32_t featFlags = rbx_metal_device_get_feature_flags(dev);

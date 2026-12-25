@@ -445,7 +445,9 @@ void EndActiveEncodersLocked(
         for (int st = 0; st < 2; ++st) {
             for (int s = 0; s < 2; ++s) {
                 ctx->inPassBoundSets[st][s].valid = false;
-                ctx->inPassBoundSets[st][s].bufEntries.clear();
+                ctx->inPassBoundSets[st][s].srcBytes = nullptr;
+                ctx->inPassBoundSets[st][s].bufEntryCount = 0u;
+                ctx->inPassBoundSets[st][s].bufEntriesOverflow = false;
             }
         }
         ctx->inPassHasUntrackedStageBinds = false;
@@ -7542,14 +7544,17 @@ static bool SyncInPassShadowsForDrawLocked(rbx_metal::DeviceContext *ctx) {
             for (int s = 0; s < 2; ++s) {
                 auto &recSet = ctx->inPassBoundSets[stIdx][s];
                 if (!recSet.valid || recSet.argBufSlot > 30u) continue;
-                if (!recSet.directOk) {
+                if (!recSet.directOk || recSet.bufEntriesOverflow || !recSet.srcBytes) {
                     rbx_metal::EndActiveEncodersLocked(ctx);
                     return false;
                 }
-                bool needsRebind = false;
+                uint32_t patchOffs[rbx_metal::InPassBoundStageSetRecord::kMaxInPassBoundStageBufs]{};
+                uint64_t patchWords[rbx_metal::InPassBoundStageSetRecord::kMaxInPassBoundStageBufs]{};
+                uint8_t patchCount = 0u;
                 id<MTLBuffer> usedShadowBufs[16]{};
                 uint32_t usedShadowCount = 0u;
-                for (const auto &e : recSet.bufEntries) {
+                for (uint8_t ei = 0u; ei < recSet.bufEntryCount; ++ei) {
+                    const auto &e = recSet.bufEntries[ei];
                     if (e.bufHandle == 0u) continue;
                     auto bit = ctx->buffers.find(e.bufHandle);
                     if (bit == ctx->buffers.end() || bit->second.inPassShadows.empty()) continue;
@@ -7570,14 +7575,14 @@ static bool SyncInPassShadowsForDrawLocked(rbx_metal::DeviceContext *ctx) {
                         return false;
                     }
                     if (lk == rbx_metal::InPassShadowLookup::Covered && sBuf) {
-                        if (static_cast<size_t>(e.byteOffset) + sizeof(uint64_t) > recSet.encodedBytes.size()) {
+                        if (static_cast<size_t>(e.byteOffset) + sizeof(uint64_t) > recSet.alignedBytes) {
                             rbx_metal::EndActiveEncodersLocked(ctx);
                             return false;
                         }
                         uint64_t baseAddr = (sAddr != 0ull) ? sAddr : static_cast<uint64_t>([sBuf gpuAddress]);
-                        uint64_t word = baseAddr + sOff;
-                        std::memcpy(recSet.encodedBytes.data() + e.byteOffset, &word, sizeof(word));
-                        needsRebind = true;
+                        patchOffs[patchCount] = e.byteOffset;
+                        patchWords[patchCount] = baseAddr + sOff;
+                        ++patchCount;
                         if (!ctx->useMetal4Commands && usedShadowCount < 16u) {
                             bool dup = false;
                             for (uint32_t k = 0u; k < usedShadowCount; ++k) {
@@ -7587,7 +7592,7 @@ static bool SyncInPassShadowsForDrawLocked(rbx_metal::DeviceContext *ctx) {
                         }
                     }
                 }
-                if (needsRebind) {
+                if (patchCount > 0u) {
                     id<MTLBuffer> newBuf = nil;
                     uint64_t newOff = 0ull;
                     if (!rbx_metal::AllocateArgSpaceLocked(
@@ -7599,7 +7604,11 @@ static bool SyncInPassShadowsForDrawLocked(rbx_metal::DeviceContext *ctx) {
                     uint8_t *dstBase = (newBuf == ctx->argRingActive && ctx->argRingActivePtr)
                         ? ctx->argRingActivePtr
                         : static_cast<uint8_t *>([newBuf contents]);
-                    std::memcpy(dstBase + newOff, recSet.encodedBytes.data(), recSet.encodedBytes.size());
+                    std::memcpy(dstBase + newOff, recSet.srcBytes, static_cast<size_t>(recSet.alignedBytes));
+                    for (uint8_t p = 0u; p < patchCount; ++p) {
+                        std::memcpy(dstBase + newOff + patchOffs[p], &patchWords[p], sizeof(uint64_t));
+                    }
+                    recSet.srcBytes = dstBase + newOff;
                     uint64_t argBaseAddr = (newBuf == ctx->argRingActive) ? ctx->argRingActiveGpuAddr : 0ull;
                     BindStageBufferActiveLocked(ctx, stage, newBuf, argBaseAddr, newOff, recSet.argBufSlot);
                     if (!ctx->useMetal4Commands && ctx->renderEnc && usedShadowCount > 0u) {
@@ -7809,7 +7818,9 @@ static rbx_metal_status_t ApplyStageBatchLocked(
             for (uint32_t s = 0u; s < 2u; ++s) {
                 if ((dirty_set_mask & (1u << s)) != 0u) {
                     ctx->inPassBoundSets[stIdx][s].valid = false;
-                    ctx->inPassBoundSets[stIdx][s].bufEntries.clear();
+                    ctx->inPassBoundSets[stIdx][s].srcBytes = nullptr;
+                    ctx->inPassBoundSets[stIdx][s].bufEntryCount = 0u;
+                    ctx->inPassBoundSets[stIdx][s].bufEntriesOverflow = false;
                 }
             }
             for (uint32_t s = 4u; s < 12u; ++s) {
@@ -8043,13 +8054,18 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                             }
                             if (!isCompute && it.set < 2u && directSet) {
                                 int stIdx = (stage == RBX_METAL_STAGE_VERTEX) ? 0 : 1;
-                                ctx->inPassBoundSets[stIdx][it.set].bufEntries.push_back(
-                                    rbx_metal::InPassBoundStageBufEntry{
-                                        it.handle,
-                                        it.offset,
-                                        bufSpan,
-                                        slotByteOffPtr[it.set][it.arg_id],
-                                        static_cast<uint8_t>(isWritableBuf ? 1u : 0u)});
+                                auto &recSet = ctx->inPassBoundSets[stIdx][it.set];
+                                if (recSet.bufEntryCount < rbx_metal::InPassBoundStageSetRecord::kMaxInPassBoundStageBufs) {
+                                    recSet.bufEntries[recSet.bufEntryCount++] =
+                                        rbx_metal::InPassBoundStageBufEntry{
+                                            it.handle,
+                                            it.offset,
+                                            bufSpan,
+                                            slotByteOffPtr[it.set][it.arg_id],
+                                            static_cast<uint8_t>(isWritableBuf ? 1u : 0u)};
+                                } else {
+                                    recSet.bufEntriesOverflow = true;
+                                }
                             }
                             usedValidBuf = true;
                         }
@@ -8268,11 +8284,7 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                 recSet.argBufSlot = slot;
                 recSet.alignedBytes = std::max<uint64_t>(rec.setArgEncodedLength[s], 64ull);
                 recSet.alignBytes = std::max<uint64_t>(rec.setArgAlignment[s], 16ull);
-                if (setDirectOk[s] && setDstPtr[s] != nullptr) {
-                    recSet.encodedBytes.assign(setDstPtr[s], setDstPtr[s] + recSet.alignedBytes);
-                } else {
-                    recSet.encodedBytes.clear();
-                }
+                recSet.srcBytes = (setDirectOk[s] && setDstPtr[s] != nullptr) ? setDstPtr[s] : nullptr;
             }
             uint64_t argBaseAddr = (setBuf[s] == ctx->argRingActive) ? ctx->argRingActiveGpuAddr : 0ull;
             BindStageBufferActiveLocked(ctx, stage, setBuf[s], argBaseAddr, setOff[s], slot);

@@ -1823,6 +1823,131 @@ void *rbx_metal_buffer_contents(
     return it->second.hostPtr;
 }
 
+static bool TryRecordInPassShadowLocked(
+    rbx_metal::DeviceContext *ctx,
+    rbx_metal_buffer_t buffer,
+    rbx_metal::BufferRecord &rec,
+    uint64_t offset,
+    const void *src,
+    uint64_t size,
+    bool fastRingOnly) {
+    auto allocShadowSlice = [&](uint64_t targetOffset,
+                                uint64_t sliceSize,
+                                id<MTLBuffer> *outBuf,
+                                uint64_t *outOff,
+                                uint64_t *outGpuAddr,
+                                uint8_t **outPtr) -> bool {
+#if TARGET_OS_OSX
+        uint64_t baseAlign = ((targetOffset & 255ull) == 0ull) ? 256ull : 16ull;
+#else
+        uint64_t baseAlign = 16ull;
+#endif
+        uint64_t subAlign = targetOffset & 15ull;
+        uint64_t allocSize = sliceSize + subAlign;
+        if (allocSize > rbx_metal::kUploadRingMaxSuballocBytes) {
+            return false;
+        }
+        if (fastRingOnly) {
+            if (!ctx->uploadRingActive) {
+                return false;
+            }
+            uint64_t alignedOff = (ctx->uploadRingOffset + baseAlign - 1ull) & ~(baseAlign - 1ull);
+            if (alignedOff + allocSize > ctx->uploadRingActiveLen) {
+                return false;
+            }
+        }
+        id<MTLBuffer> ringBuf = nil;
+        uint64_t allocOff = 0ull;
+        if (!rbx_metal::AllocateUploadSpaceLocked(ctx, allocSize, baseAlign, &ringBuf, &allocOff) ||
+            !ringBuf) {
+            return false;
+        }
+        uint64_t effOff = allocOff + subAlign;
+        uint8_t *basePtr = (ringBuf == ctx->uploadRingActive && ctx->uploadRingActivePtr)
+            ? ctx->uploadRingActivePtr
+            : static_cast<uint8_t *>([ringBuf contents]);
+        if (!basePtr) {
+            return false;
+        }
+        uint64_t baseGpu = (ringBuf == ctx->uploadRingActive && ctx->uploadRingActiveGpuAddr != 0ull)
+            ? ctx->uploadRingActiveGpuAddr
+            : static_cast<uint64_t>([ringBuf gpuAddress]);
+        *outBuf = ringBuf;
+        *outOff = effOff;
+        *outGpuAddr = baseGpu;
+        *outPtr = basePtr + effOff;
+        return true;
+    };
+
+    uint64_t end = offset + size;
+    auto &shadows = rec.inPassShadows;
+    auto ovBegin = std::lower_bound(
+        shadows.begin(), shadows.end(), offset,
+        [](const rbx_metal::BufferInPassShadow &s, uint64_t off) { return s.end <= off; });
+    auto ovEnd = ovBegin;
+    while (ovEnd != shadows.end() && ovEnd->start < end) {
+        ++ovEnd;
+    }
+    size_t ovCount = static_cast<size_t>(std::distance(ovBegin, ovEnd));
+    bool allCovered = true;
+    uint64_t erasedBytes = 0ull;
+    for (auto sit = ovBegin; sit != ovEnd; ++sit) {
+        if (sit->start < offset || sit->end > end) {
+            allCovered = false;
+            break;
+        }
+        erasedBytes += (sit->end - sit->start);
+    }
+
+    if (allCovered && (shadows.size() - ovCount) < rbx_metal::kInPassShadowMaxPerBuffer) {
+        id<MTLBuffer> shadowBuf = nil;
+        uint64_t shadowOff = 0ull;
+        uint64_t shadowGpuAddr = 0ull;
+        uint8_t *dstPtr = nullptr;
+        if (allocShadowSlice(offset, size, &shadowBuf, &shadowOff, &shadowGpuAddr, &dstPtr)) {
+            std::memcpy(dstPtr, src, static_cast<size_t>(size));
+            bool wasEmpty = shadows.empty();
+            ctx->inPassShadowTotalBytes -= std::min(ctx->inPassShadowTotalBytes, erasedBytes);
+            auto insertPos = shadows.erase(ovBegin, ovEnd);
+            shadows.insert(
+                insertPos,
+                rbx_metal::BufferInPassShadow{offset, end, shadowBuf, shadowOff, shadowGpuAddr, dstPtr});
+            ctx->inPassShadowTotalBytes += size;
+            if (wasEmpty) {
+                ctx->inPassShadowBufHandles.push_back(buffer);
+            }
+            ctx->inPassShadowGen++;
+            uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+            rbx_metal::TouchBufferInActiveCmdLocked(
+                ctx, rec, nextSeq, offset, size, /*isWrite=*/false, /*forceAllDirty=*/false);
+            return true;
+        }
+    } else if (ovCount == 1u &&
+               ovBegin->start <= offset &&
+               end <= ovBegin->end &&
+               ovBegin->shadowHostPtr != nullptr) {
+        uint64_t existingLen = ovBegin->end - ovBegin->start;
+        if (existingLen <= 65536ull &&
+            ctx->inPassShadowTotalBytes + existingLen <= rbx_metal::kInPassShadowMaxTotalBytes) {
+            id<MTLBuffer> shadowBuf = nil;
+            uint64_t shadowOff = 0ull;
+            uint64_t shadowGpuAddr = 0ull;
+            uint8_t *dstPtr = nullptr;
+            if (allocShadowSlice(ovBegin->start, existingLen, &shadowBuf, &shadowOff, &shadowGpuAddr, &dstPtr)) {
+                std::memcpy(dstPtr, ovBegin->shadowHostPtr, static_cast<size_t>(existingLen));
+                std::memcpy(dstPtr + (offset - ovBegin->start), src, static_cast<size_t>(size));
+                ovBegin->shadowBuf = shadowBuf;
+                ovBegin->shadowOff = shadowOff;
+                ovBegin->shadowBufGpuAddr = shadowGpuAddr;
+                ovBegin->shadowHostPtr = dstPtr;
+                ctx->inPassShadowGen++;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 rbx_metal_status_t rbx_metal_buffer_write_ex(
     rbx_metal_device_t device,
     rbx_metal_buffer_t buffer,
@@ -1864,6 +1989,7 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
             return RBX_METAL_OK;
         }
         bool dstNoQueueHazard = !conflictsActiveCmd && gpuIdleForBuf && !hasShadowOverlap;
+        bool backgrounded = ctx->asyncState && ctx->asyncState->backgrounded.load(std::memory_order_acquire);
         // Fast path: when Metal 4 computeEnc4 is already open and the upload fits in uploadRingActive,
         // copy and record without entering an @autoreleasepool (zero Obj-C objects created).
         if (ctx->useMetal4Commands &&
@@ -1900,7 +2026,7 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
             rbx_metal::ShouldUsePreloadForActiveEncLocked(ctx) &&
             !conflictsActiveCmd &&
             !hasShadowOverlap &&
-            !(ctx->asyncState && ctx->asyncState->backgrounded.load(std::memory_order_acquire)) &&
+            !backgrounded &&
             size <= rbx_metal::kUploadRingMaxSuballocBytes &&
             ctx->uploadRingActive) {
             uint64_t alignedOff = (ctx->uploadRingOffset + 15ull) & ~15ull;
@@ -1926,13 +2052,26 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                 }
             }
         }
+        bool canShadow = hadRenderEnc &&
+                         !ctx->inPassHasUntrackedStageBinds &&
+                         !dstMayAliasTex &&
+                         it->second.nonAliasSourceBufTexHandles.empty() &&
+                         !rbx_metal::IsBufferActiveRenderWriteLocked(ctx, buffer) &&
+                         size <= rbx_metal::kInPassShadowMaxWriteBytes &&
+                         ctx->inPassShadowTotalBytes + size <= rbx_metal::kInPassShadowMaxTotalBytes &&
+                         !backgrounded;
+        // Fast path: in-pass shadow renaming directly out of uploadRingActive (zero @autoreleasepool).
+        if (canShadow &&
+            ctx->uploadRingActive &&
+            TryRecordInPassShadowLocked(ctx, buffer, it->second, offset, src, size, /*fastRingOnly=*/true)) {
+            return RBX_METAL_OK;
+        }
         @autoreleasepool {
             if (size > rbx_metal::DeviceMaxBufferLengthLocked(ctx)) {
                 return RBX_METAL_ERR_OOM;
             }
 
             // Non-disruptive batched preload command buffer upload when mid-pass and target byte range is untouched in activeCmd
-            bool backgrounded = ctx->asyncState && ctx->asyncState->backgrounded.load(std::memory_order_acquire);
             if (rbx_metal::ShouldUsePreloadForActiveEncLocked(ctx) &&
                 !conflictsActiveCmd &&
                 !hasShadowOverlap &&
@@ -1971,119 +2110,9 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
             // In-pass shadow renaming: keep the TBDR render pass open when a read-only range
             // active in this command buffer is overwritten mid-pass. Subsequent draws resolve
             // the shadow slice transparently; EndActiveEncodersLocked replays final slices once.
-            if (hadRenderEnc &&
-                !ctx->inPassHasUntrackedStageBinds &&
-                !dstMayAliasTex &&
-                it->second.nonAliasSourceBufTexHandles.empty() &&
-                !rbx_metal::DoesBufferRangeHaveActiveWriteLocked(ctx, it->second, offset, size) &&
-                size <= rbx_metal::kInPassShadowMaxWriteBytes &&
-                ctx->inPassShadowTotalBytes + size <= rbx_metal::kInPassShadowMaxTotalBytes &&
-                !backgrounded) {
-                auto allocShadowSlice = [&](uint64_t targetOffset,
-                                            uint64_t sliceSize,
-                                            id<MTLBuffer> *outBuf,
-                                            uint64_t *outOff,
-                                            uint64_t *outGpuAddr,
-                                            uint8_t **outPtr) -> bool {
-#if TARGET_OS_OSX
-                    uint64_t baseAlign = ((targetOffset & 255ull) == 0ull) ? 256ull : 16ull;
-#else
-                    uint64_t baseAlign = 16ull;
-#endif
-                    uint64_t subAlign = targetOffset & 15ull;
-                    uint64_t allocSize = sliceSize + subAlign;
-                    if (allocSize > rbx_metal::kUploadRingMaxSuballocBytes) {
-                        return false;
-                    }
-                    id<MTLBuffer> ringBuf = nil;
-                    uint64_t allocOff = 0ull;
-                    if (!rbx_metal::AllocateUploadSpaceLocked(ctx, allocSize, baseAlign, &ringBuf, &allocOff) ||
-                        !ringBuf) {
-                        return false;
-                    }
-                    uint64_t effOff = allocOff + subAlign;
-                    uint8_t *basePtr = (ringBuf == ctx->uploadRingActive && ctx->uploadRingActivePtr)
-                        ? ctx->uploadRingActivePtr
-                        : static_cast<uint8_t *>([ringBuf contents]);
-                    if (!basePtr) {
-                        return false;
-                    }
-                    uint64_t baseGpu = (ringBuf == ctx->uploadRingActive && ctx->uploadRingActiveGpuAddr != 0ull)
-                        ? ctx->uploadRingActiveGpuAddr
-                        : static_cast<uint64_t>([ringBuf gpuAddress]);
-                    *outBuf = ringBuf;
-                    *outOff = effOff;
-                    *outGpuAddr = baseGpu;
-                    *outPtr = basePtr + effOff;
-                    return true;
-                };
-
-                uint64_t end = offset + size;
-                auto &shadows = it->second.inPassShadows;
-                auto ovBegin = std::lower_bound(
-                    shadows.begin(), shadows.end(), offset,
-                    [](const rbx_metal::BufferInPassShadow &s, uint64_t off) { return s.end <= off; });
-                auto ovEnd = ovBegin;
-                while (ovEnd != shadows.end() && ovEnd->start < end) {
-                    ++ovEnd;
-                }
-                size_t ovCount = static_cast<size_t>(std::distance(ovBegin, ovEnd));
-                bool allCovered = true;
-                uint64_t erasedBytes = 0ull;
-                for (auto sit = ovBegin; sit != ovEnd; ++sit) {
-                    if (sit->start < offset || sit->end > end) {
-                        allCovered = false;
-                        break;
-                    }
-                    erasedBytes += (sit->end - sit->start);
-                }
-
-                if (allCovered && (shadows.size() - ovCount) < rbx_metal::kInPassShadowMaxPerBuffer) {
-                    id<MTLBuffer> shadowBuf = nil;
-                    uint64_t shadowOff = 0ull;
-                    uint64_t shadowGpuAddr = 0ull;
-                    uint8_t *dstPtr = nullptr;
-                    if (allocShadowSlice(offset, size, &shadowBuf, &shadowOff, &shadowGpuAddr, &dstPtr)) {
-                        std::memcpy(dstPtr, src, static_cast<size_t>(size));
-                        bool wasEmpty = shadows.empty();
-                        ctx->inPassShadowTotalBytes -= std::min(ctx->inPassShadowTotalBytes, erasedBytes);
-                        auto insertPos = shadows.erase(ovBegin, ovEnd);
-                        shadows.insert(
-                            insertPos,
-                            rbx_metal::BufferInPassShadow{offset, end, shadowBuf, shadowOff, shadowGpuAddr, dstPtr});
-                        ctx->inPassShadowTotalBytes += size;
-                        if (wasEmpty) {
-                            ctx->inPassShadowBufHandles.push_back(buffer);
-                        }
-                        ctx->inPassShadowGen++;
-                        uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
-                        rbx_metal::TouchBufferInActiveCmdLocked(
-                            ctx, it->second, nextSeq, offset, size, /*isWrite=*/false, /*forceAllDirty=*/false);
-                        return RBX_METAL_OK;
-                    }
-                } else if (ovCount == 1u &&
-                           ovBegin->start <= offset &&
-                           end <= ovBegin->end &&
-                           ovBegin->shadowHostPtr != nullptr) {
-                    uint64_t existingLen = ovBegin->end - ovBegin->start;
-                    if (existingLen <= 65536ull &&
-                        ctx->inPassShadowTotalBytes + existingLen <= rbx_metal::kInPassShadowMaxTotalBytes) {
-                        id<MTLBuffer> shadowBuf = nil;
-                        uint64_t shadowOff = 0ull;
-                        uint64_t shadowGpuAddr = 0ull;
-                        uint8_t *dstPtr = nullptr;
-                        if (allocShadowSlice(ovBegin->start, existingLen, &shadowBuf, &shadowOff, &shadowGpuAddr, &dstPtr)) {
-                            std::memcpy(dstPtr, ovBegin->shadowHostPtr, static_cast<size_t>(existingLen));
-                            std::memcpy(dstPtr + (offset - ovBegin->start), src, static_cast<size_t>(size));
-                            ovBegin->shadowBuf = shadowBuf;
-                            ovBegin->shadowOff = shadowOff;
-                            ovBegin->shadowBufGpuAddr = shadowGpuAddr;
-                            ovBegin->shadowHostPtr = dstPtr;
-                            ctx->inPassShadowGen++;
-                            return RBX_METAL_OK;
-                        }
-                    }
-                }
+            if (canShadow &&
+                TryRecordInPassShadowLocked(ctx, buffer, it->second, offset, src, size, /*fastRingOnly=*/false)) {
+                return RBX_METAL_OK;
             }
 
             // Deferred ordered upload via persistent write-combined ring or fallback staging buffer
