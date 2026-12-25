@@ -376,10 +376,23 @@ public:
         has_pending_clear = false;
         return pending_clear_value;
     }
-    void SetPendingClear(const VideoCore::ClearValue& val) noexcept {
-        has_pending_clear = true;
-        pending_clear_value = val;
-        MarkCopyViewDirty();
+    void SetPendingClear(const VideoCore::ClearValue& val) noexcept;
+    bool IsUniformClearValid() const noexcept { return uniform_clear_valid; }
+    const VideoCore::ClearValue& UniformClearValue() const noexcept { return uniform_clear_value; }
+    void InvalidateUniformClear() noexcept { uniform_clear_valid = false; }
+    bool IsUniformClearWhite() const noexcept {
+        if (pixel_format != VideoCore::PixelFormat::RGBA8 || IsCustom() || HasDeferredBlit()) {
+            return false;
+        }
+        const VideoCore::ClearValue* cv =
+            has_pending_clear ? &pending_clear_value
+                              : (uniform_clear_valid ? &uniform_clear_value : nullptr);
+        if (!cv) {
+            return false;
+        }
+        constexpr f32 kWhiteThresh = 254.5f / 255.0f;
+        return cv->color[0] >= kWhiteThresh && cv->color[1] >= kWhiteThresh &&
+               cv->color[2] >= kWhiteThresh && cv->color[3] >= kWhiteThresh;
     }
 
     /// Zero-copy deferred blit & ring slot helpers
@@ -507,6 +520,8 @@ public:
     bool is_memoryless{false};
     bool has_pending_clear{false};
     VideoCore::ClearValue pending_clear_value{};
+    bool uniform_clear_valid{false};
+    VideoCore::ClearValue uniform_clear_value{};
     // Virtual stencil plane (TBDR bandwidth win without losing depth fidelity).
     bool stencil_virtual{false};
     u8 stencil_value{0};

@@ -818,6 +818,249 @@ bool PassesAlphaTestU8(u8 a, Pica::FramebufferRegs::CompareFunc func, u32 ref) n
     }
 }
 
+bool EvaluateConstantTevColor(const Pica::RegsInternal& regs,
+                              const std::optional<std::array<f32, 4>>& primary_color,
+                              Pica::FramebufferRegs::LogicOp logic_op,
+                              std::array<f32, 4>& out_rgba) noexcept {
+    using TexturingRegs = Pica::TexturingRegs;
+    using Op = TexturingRegs::TevStageConfig::Operation;
+    using Src = TexturingRegs::TevStageConfig::Source;
+    using CMod = TexturingRegs::TevStageConfig::ColorModifier;
+    using AMod = TexturingRegs::TevStageConfig::AlphaModifier;
+    using LO = Pica::FramebufferRegs::LogicOp;
+
+    if (regs.texturing.fog_mode != TexturingRegs::FogMode::None ||
+        regs.texturing.proctex.enable != 0) {
+        return false;
+    }
+    if (logic_op != LO::Copy && logic_op != LO::Clear && logic_op != LO::Set &&
+        logic_op != LO::CopyInverted) {
+        return false;
+    }
+
+    const auto byteround = [](f32 x) noexcept -> f32 {
+        return std::rint(x * 255.0f) * (1.0f / 255.0f);
+    };
+    const auto clamp01 = [](f32 x) noexcept -> f32 {
+        return std::clamp(x, 0.0f, 1.0f);
+    };
+    const auto clamp01_v3 = [&](const std::array<f32, 3>& v) noexcept -> std::array<f32, 3> {
+        return {clamp01(v[0]), clamp01(v[1]), clamp01(v[2])};
+    };
+
+    const bool light_on = (regs.lighting.disable == 0);
+    const bool prim_a_dyn = light_on && (regs.lighting.config0.enable_primary_alpha != 0);
+    const bool sec_a_dyn = light_on && (regs.lighting.config0.enable_secondary_alpha != 0);
+    const u32 buf_raw = regs.texturing.tev_combiner_buffer_color.raw;
+
+    std::array<f32, 4> cur{0.0f, 0.0f, 0.0f, 0.0f};
+    std::array<f32, 4> buf{0.0f, 0.0f, 0.0f, 0.0f};
+    std::array<f32, 4> next_buf{
+        static_cast<f32>(buf_raw & 0xFFu) * (1.0f / 255.0f),
+        static_cast<f32>((buf_raw >> 8u) & 0xFFu) * (1.0f / 255.0f),
+        static_cast<f32>((buf_raw >> 16u) & 0xFFu) * (1.0f / 255.0f),
+        static_cast<f32>((buf_raw >> 24u) & 0xFFu) * (1.0f / 255.0f),
+    };
+
+    const auto tev_stages = regs.texturing.GetTevStages();
+    const auto op_operands = [](Op op) noexcept -> u32 {
+        switch (op) {
+        case Op::Replace:
+            return 1u;
+        case Op::Lerp:
+        case Op::MultiplyThenAdd:
+        case Op::AddThenMultiply:
+            return 3u;
+        default:
+            return 2u;
+        }
+    };
+
+    for (u32 i = 0; i < 6 && i < tev_stages.size(); ++i) {
+        const auto& stage = tev_stages[i];
+        const std::array<f32, 4> cconst{
+            static_cast<f32>(stage.const_r) * (1.0f / 255.0f),
+            static_cast<f32>(stage.const_g) * (1.0f / 255.0f),
+            static_cast<f32>(stage.const_b) * (1.0f / 255.0f),
+            static_cast<f32>(stage.const_a) * (1.0f / 255.0f),
+        };
+        auto read_src = [&](Src eff, bool alpha_only_const,
+                            std::array<f32, 4>& dst) noexcept -> bool {
+            switch (eff) {
+            case Src::PrimaryColor:
+                if (!primary_color.has_value()) {
+                    return false;
+                }
+                dst = *primary_color;
+                return true;
+            case Src::PrimaryFragmentColor:
+                if (!alpha_only_const) {
+                    return false;
+                }
+                if (!light_on) {
+                    dst = {0.0f, 0.0f, 0.0f, 0.0f};
+                    return true;
+                }
+                if (!prim_a_dyn) {
+                    dst = {0.0f, 0.0f, 0.0f, 1.0f};
+                    return true;
+                }
+                return false;
+            case Src::SecondaryFragmentColor:
+                if (!alpha_only_const) {
+                    return false;
+                }
+                if (!light_on) {
+                    dst = {0.0f, 0.0f, 0.0f, 0.0f};
+                    return true;
+                }
+                if (!sec_a_dyn) {
+                    dst = {0.0f, 0.0f, 0.0f, 1.0f};
+                    return true;
+                }
+                return false;
+            case Src::Constant:
+                dst = cconst;
+                return true;
+            case Src::Previous:
+                dst = cur;
+                return true;
+            case Src::PreviousBuffer:
+                dst = buf;
+                return true;
+            default:
+                return false;
+            }
+        };
+
+        auto eval_cmod = [&](Src raw, CMod mod, std::array<f32, 3>& out_c) noexcept -> bool {
+            const Src eff = (i == 0 && raw == Src::Previous) ? stage.color_source3.Value() : raw;
+            const bool a_only = (mod == CMod::SourceAlpha || mod == CMod::OneMinusSourceAlpha);
+            std::array<f32, 4> s{};
+            if (!read_src(eff, a_only, s)) {
+                return false;
+            }
+            switch (mod) {
+            case CMod::SourceColor: out_c = {s[0], s[1], s[2]}; break;
+            case CMod::OneMinusSourceColor: out_c = {1.0f - s[0], 1.0f - s[1], 1.0f - s[2]}; break;
+            case CMod::SourceAlpha: out_c = {s[3], s[3], s[3]}; break;
+            case CMod::OneMinusSourceAlpha: out_c = {1.0f - s[3], 1.0f - s[3], 1.0f - s[3]}; break;
+            case CMod::SourceRed: out_c = {s[0], s[0], s[0]}; break;
+            case CMod::OneMinusSourceRed: out_c = {1.0f - s[0], 1.0f - s[0], 1.0f - s[0]}; break;
+            case CMod::SourceGreen: out_c = {s[1], s[1], s[1]}; break;
+            case CMod::OneMinusSourceGreen: out_c = {1.0f - s[1], 1.0f - s[1], 1.0f - s[1]}; break;
+            case CMod::SourceBlue: out_c = {s[2], s[2], s[2]}; break;
+            case CMod::OneMinusSourceBlue: out_c = {1.0f - s[2], 1.0f - s[2], 1.0f - s[2]}; break;
+            default: return false;
+            }
+            return true;
+        };
+
+        auto eval_amod = [&](Src raw, AMod mod, f32& out_a) noexcept -> bool {
+            const Src eff = (i == 0 && raw == Src::Previous) ? stage.alpha_source3.Value() : raw;
+            const bool a_only = (mod == AMod::SourceAlpha || mod == AMod::OneMinusSourceAlpha);
+            std::array<f32, 4> s{};
+            if (!read_src(eff, a_only, s)) {
+                return false;
+            }
+            switch (mod) {
+            case AMod::SourceAlpha: out_a = s[3]; break;
+            case AMod::OneMinusSourceAlpha: out_a = 1.0f - s[3]; break;
+            case AMod::SourceRed: out_a = s[0]; break;
+            case AMod::OneMinusSourceRed: out_a = 1.0f - s[0]; break;
+            case AMod::SourceGreen: out_a = s[1]; break;
+            case AMod::OneMinusSourceGreen: out_a = 1.0f - s[1]; break;
+            case AMod::SourceBlue: out_a = s[2]; break;
+            case AMod::OneMinusSourceBlue: out_a = 1.0f - s[2]; break;
+            default: return false;
+            }
+            return true;
+        };
+
+        const u32 cn = op_operands(stage.color_op);
+        std::array<f32, 3> c1{}, c2{}, c3{};
+        if (!eval_cmod(stage.color_source1, stage.color_modifier1, c1)) return false;
+        if (cn >= 2u && !eval_cmod(stage.color_source2, stage.color_modifier2, c2)) return false;
+        if (cn >= 3u && !eval_cmod(stage.color_source3, stage.color_modifier3, c3)) return false;
+
+        std::array<f32, 3> co{};
+        switch (stage.color_op) {
+        case Op::Replace: co = c1; break;
+        case Op::Modulate: co = {c1[0] * c2[0], c1[1] * c2[1], c1[2] * c2[2]}; break;
+        case Op::Add: co = {std::min(c1[0] + c2[0], 1.0f), std::min(c1[1] + c2[1], 1.0f), std::min(c1[2] + c2[2], 1.0f)}; break;
+        case Op::AddSigned: co = clamp01_v3({c1[0] + c2[0] - 0.5f, c1[1] + c2[1] - 0.5f, c1[2] + c2[2] - 0.5f}); break;
+        case Op::Lerp: co = {c2[0] + (c1[0] - c2[0]) * c3[0], c2[1] + (c1[1] - c2[1]) * c3[1], c2[2] + (c1[2] - c2[2]) * c3[2]}; break;
+        case Op::Subtract: co = {std::max(c1[0] - c2[0], 0.0f), std::max(c1[1] - c2[1], 0.0f), std::max(c1[2] - c2[2], 0.0f)}; break;
+        case Op::MultiplyThenAdd: co = {std::min(c1[0] * c2[0] + c3[0], 1.0f), std::min(c1[1] * c2[1] + c3[1], 1.0f), std::min(c1[2] * c2[2] + c3[2], 1.0f)}; break;
+        case Op::AddThenMultiply: co = {std::min(c1[0] + c2[0], 1.0f) * c3[0], std::min(c1[1] + c2[1], 1.0f) * c3[1], std::min(c1[2] + c2[2], 1.0f) * c3[2]}; break;
+        case Op::Dot3_RGB:
+        case Op::Dot3_RGBA: {
+            const f32 d = clamp01(((c1[0] - 0.5f) * (c2[0] - 0.5f) +
+                                   (c1[1] - 0.5f) * (c2[1] - 0.5f) +
+                                   (c1[2] - 0.5f) * (c2[2] - 0.5f)) * 4.0f);
+            co = {d, d, d};
+            break;
+        }
+        default:
+            return false;
+        }
+        const f32 cmul = static_cast<f32>(stage.GetColorMultiplier());
+        const f32 amul = static_cast<f32>(stage.GetAlphaMultiplier());
+        const std::array<f32, 3> cr{byteround(co[0]), byteround(co[1]), byteround(co[2])};
+        const std::array<f32, 3> new_rgb = clamp01_v3({cr[0] * cmul, cr[1] * cmul, cr[2] * cmul});
+
+        f32 new_a = cur[3];
+        if (stage.color_op == Op::Dot3_RGBA) {
+            new_a = clamp01(cr[0] * amul);
+        } else {
+            const u32 an = op_operands(stage.alpha_op);
+            f32 a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
+            if (!eval_amod(stage.alpha_source1, stage.alpha_modifier1, a1)) return false;
+            if (an >= 2u && !eval_amod(stage.alpha_source2, stage.alpha_modifier2, a2)) return false;
+            if (an >= 3u && !eval_amod(stage.alpha_source3, stage.alpha_modifier3, a3)) return false;
+            f32 ao = 0.0f;
+            switch (stage.alpha_op) {
+            case Op::Replace: ao = a1; break;
+            case Op::Modulate: ao = a1 * a2; break;
+            case Op::Add: ao = std::min(a1 + a2, 1.0f); break;
+            case Op::AddSigned: ao = clamp01(a1 + a2 - 0.5f); break;
+            case Op::Lerp: ao = a2 + (a1 - a2) * a3; break;
+            case Op::Subtract: ao = std::max(a1 - a2, 0.0f); break;
+            case Op::MultiplyThenAdd: ao = std::min(a1 * a2 + a3, 1.0f); break;
+            case Op::AddThenMultiply: ao = std::min(a1 + a2, 1.0f) * a3; break;
+            default: return false;
+            }
+            new_a = clamp01(byteround(ao) * amul);
+        }
+
+        cur = {new_rgb[0], new_rgb[1], new_rgb[2], new_a};
+        buf = next_buf;
+        if (i <= 3u) {
+            if (regs.texturing.tev_combiner_buffer_input.TevStageUpdatesCombinerBufferColor(i)) {
+                next_buf[0] = cur[0];
+                next_buf[1] = cur[1];
+                next_buf[2] = cur[2];
+            }
+            if (regs.texturing.tev_combiner_buffer_input.TevStageUpdatesCombinerBufferAlpha(i)) {
+                next_buf[3] = cur[3];
+            }
+        }
+    }
+
+    switch (logic_op) {
+    case LO::Clear: out_rgba = {0.0f, 0.0f, 0.0f, 0.0f}; break;
+    case LO::Set: out_rgba = {1.0f, 1.0f, 1.0f, 1.0f}; break;
+    case LO::CopyInverted:
+        out_rgba = {1.0f - cur[0], 1.0f - cur[1], 1.0f - cur[2], 1.0f - cur[3]};
+        break;
+    case LO::Copy:
+    default:
+        out_rgba = cur;
+        break;
+    }
+    return true;
+}
+
 } // namespace
 
 RasterizerMetal::RasterizerMetal(Memory::MemorySystem& memory_, Pica::PicaCore& pica_,
@@ -1837,7 +2080,11 @@ void RasterizerMetal::RefreshCachedVSPica() {
 }
 
 bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w, u32 req_h,
-                                                     bool depth_clamp) noexcept {
+                                                     bool depth_clamp,
+                                                     FullscreenClearInfo* out_clear) noexcept {
+    if (out_clear) {
+        *out_clear = {};
+    }
     if (req_w == 0u || req_h == 0u) {
         return false;
     }
@@ -2005,6 +2252,20 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
     };
 
     std::array<Pt2f, 6> pts{};
+    std::array<f32, 6> z_vals{};
+    std::array<std::array<f32, 4>, 6> c_vals{};
+    bool color_mapped = true;
+    if (out_clear) {
+        using Sem = Pica::RasterizerRegs::VSOutputAttributes::Semantic;
+        const Sem c_sems[4] = {Sem::COLOR_R, Sem::COLOR_G, Sem::COLOR_B, Sem::COLOR_A};
+        for (Sem s : c_sems) {
+            const auto& m = semantic_maps[static_cast<std::size_t>(s)];
+            if (m.attribute_index >= active_out_count || m.attribute_index >= 16u) {
+                color_mapped = false;
+                break;
+            }
+        }
+    }
     for (u32 k = 0; k < num_vertices; ++k) {
         std::array<Vec4f, 16> vs_out{};
         if (!EvalPicaVS(code, swizzles, vs_cfg.state.main_offset, raw_pica, v_inputs[k], vs_out)) {
@@ -2058,7 +2319,58 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
             return false;
         }
         pts[k] = Pt2f{vp_x + (ndc_x * 0.5f + 0.5f) * vp_w, vp_y + (0.5f - ndc_y * 0.5f) * vp_h};
+        if (out_clear) {
+            z_vals[k] = std::clamp(ndc_z, 0.0f, 1.0f);
+            if (color_mapped) {
+                const std::array<f32, 4> vc{
+                    read_sem(reg_out, Sem::COLOR_R),
+                    read_sem(reg_out, Sem::COLOR_G),
+                    read_sem(reg_out, Sem::COLOR_B),
+                    read_sem(reg_out, Sem::COLOR_A),
+                };
+                if (EvalFinite(vc)) {
+                    for (int c = 0; c < 4; ++c) {
+                        c_vals[k][c] = std::clamp(vc[c], 0.0f, 1.0f);
+                    }
+                } else {
+                    color_mapped = false;
+                }
+            }
+        }
     }
+
+    auto fill_clear_info = [&]() noexcept {
+        if (!out_clear) {
+            return;
+        }
+        bool uz = true;
+        const f32 z0 = z_vals[0];
+        for (u32 k = 1u; k < num_vertices; ++k) {
+            if (std::fabs(z_vals[k] - z0) > 1e-6f) {
+                uz = false;
+                break;
+            }
+        }
+        out_clear->uniform_z = uz;
+        out_clear->z = z0;
+
+        bool uc = color_mapped;
+        if (uc) {
+            for (u32 k = 1u; k < num_vertices; ++k) {
+                for (int c = 0; c < 4; ++c) {
+                    if (std::fabs(c_vals[k][c] - c_vals[0][c]) > 1e-4f) {
+                        uc = false;
+                        break;
+                    }
+                }
+                if (!uc) break;
+            }
+        }
+        out_clear->uniform_primary_color = uc;
+        if (uc) {
+            out_clear->primary_color = c_vals[0];
+        }
+    };
 
     const MTLCullMode cull_mode =
         PicaToMTL::CullMode(pipeline_info.state.rasterization.cull_mode,
@@ -2080,6 +2392,7 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
                 return false;
             }
         }
+        fill_clear_info();
         return true;
     }
 
@@ -2091,7 +2404,11 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
         !TriSurvivesCulling(t1[0], t1[1], t1[2], cull_mode, front_face)) {
         return false;
     }
-    return TwoTrisCoverRect(t0, t1, req_w, req_h);
+    if (!TwoTrisCoverRect(t0, t1, req_w, req_h)) {
+        return false;
+    }
+    fill_clear_info();
+    return true;
 }
 
 void RasterizerMetal::UploadUniforms(bool accelerate_draw) {
@@ -2627,7 +2944,8 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     pipeline_info.dynamic_info.depth_clamp =
         !shadow_rendering && Pica::Shader::FramebufferConfig::IsCustomDepthMap(regs);
 
-    const auto check_full_target_coverage = [&](const Surface* surf, u32 level) -> bool {
+    const auto check_full_target_coverage =
+        [&](const Surface* surf, u32 level, FullscreenClearInfo* out_clear = nullptr) -> bool {
         if (!accelerate || !surf || scissor_mode == Pica::RasterizerRegs::ScissorMode::Exclude ||
             !alpha_always_draw || regs.texturing.fog_mode == Pica::TexturingRegs::FogMode::Gas ||
             pipeline_info.state.blending.rgb_blend_emulation != 0 ||
@@ -2644,7 +2962,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
             return false;
         }
         return EvaluateFullscreenQuadCoverage(is_indexed, req_w, req_h,
-                                              pipeline_info.dynamic_info.depth_clamp);
+                                              pipeline_info.dynamic_info.depth_clamp, out_clear);
     };
 
     const u32 full_color_mask =
@@ -2736,18 +3054,28 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
             (!ds.stencil_test_enable || ds.stencil_compare_op == CF::Always);
         load_overrides.depth_overwrite_only =
             (depth_surf != nullptr && ds.depth_write_enable && depth_always && stencil_always);
-        const bool can_discard_color =
-            color_surf && !color_surf->HasPendingClear() && color_overwrite_eligible;
-        const bool can_discard_depth =
-            depth_surf && !depth_surf->HasPendingClear() && ds.depth_write_enable &&
-            depth_always && stencil_always;
+        const bool can_fuse_color = color_surf && color_overwrite_eligible;
+        const bool can_fuse_depth =
+            depth_surf && ds.depth_write_enable && depth_always && stencil_always;
+        const bool can_discard_color = can_fuse_color && !color_surf->HasPendingClear();
+        const bool can_discard_depth = can_fuse_depth && !depth_surf->HasPendingClear();
         const bool can_discard_stencil =
-            can_discard_depth && depth_surf->pixel_format == VideoCore::PixelFormat::D24S8 &&
+            can_fuse_depth && depth_surf->pixel_format == VideoCore::PixelFormat::D24S8 &&
             ds.stencil_test_enable && ds.stencil_compare_op == CF::Always &&
             ds.stencil_pass_op == SA::Replace &&
             pipeline_info.dynamic_info.stencil_write_mask == 0xFFu;
 
-        if (can_discard_color || can_discard_depth) {
+        const bool pure_clear_candidate =
+            accelerate && !feedback_swapped && !color_sampled && !depth_sampled &&
+            pipeline_cache.CurrentFSUsedTexMask() == 0u &&
+            !pipeline_cache.CurrentFSUsesLighting() &&
+            !pipeline_cache.CurrentFSUsesFramebufferFetch() &&
+            !Pica::Shader::FramebufferConfig::IsCustomDepthMap(regs) &&
+            regs.texturing.fog_mode == Pica::TexturingRegs::FogMode::None &&
+            regs.texturing.proctex.enable == 0 &&
+            (write_color_fb || write_depth_fb || write_stencil_fb);
+
+        if (can_discard_color || can_discard_depth || pure_clear_candidate) {
             const u32 color_lvl = framebuffer->ColorLevel();
             const u32 depth_lvl = framebuffer->DepthLevel();
             const bool color_tex_pending =
@@ -2760,8 +3088,9 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                 (depth_surf && (depth_tex_pending || depth_lvl != renderpass_cache.ActiveDepthLevel())) ||
                 (color_surf && color_surf->HasPendingClear()) ||
                 (depth_surf && depth_surf->HasPendingClear());
-            if (starting_new_pass) {
+            if (starting_new_pass || pure_clear_candidate) {
                 std::optional<bool> cached_cov;
+                FullscreenClearInfo cached_clear_info{};
                 u32 cached_w = 0u;
                 u32 cached_h = 0u;
                 if (feedback_swapped && color_surf) {
@@ -2777,19 +3106,90 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                     if (cached_cov.has_value() && cached_w == rw && cached_h == rh) {
                         return *cached_cov;
                     }
-                    const bool ok = check_full_target_coverage(surf, lvl);
+                    FullscreenClearInfo info{};
+                    const bool ok = check_full_target_coverage(
+                        surf, lvl, pure_clear_candidate ? &info : nullptr);
                     cached_cov = ok;
+                    cached_clear_info = info;
                     cached_w = rw;
                     cached_h = rh;
                     return ok;
                 };
-                if (can_discard_color && check_cov_cached(color_surf, color_lvl)) {
-                    load_overrides.discard_color_load = true;
+                if (starting_new_pass) {
+                    if (can_discard_color && check_cov_cached(color_surf, color_lvl)) {
+                        load_overrides.discard_color_load = true;
+                    }
+                    if (can_discard_depth && check_cov_cached(depth_surf, depth_lvl)) {
+                        load_overrides.discard_depth_load = true;
+                        if (can_discard_stencil) {
+                            load_overrides.discard_stencil_load = true;
+                        }
+                    }
                 }
-                if (can_discard_depth && check_cov_cached(depth_surf, depth_lvl)) {
-                    load_overrides.discard_depth_load = true;
-                    if (can_discard_stencil) {
-                        load_overrides.discard_stencil_load = true;
+                if (pure_clear_candidate) {
+                    const bool color_ok =
+                        !write_color_fb ||
+                        (can_fuse_color && color_lvl == 0u && color_surf->levels == 1u &&
+                         check_cov_cached(color_surf, 0u));
+                    const bool depth_needed = write_depth_fb || write_stencil_fb;
+                    const bool depth_ok =
+                        !depth_needed ||
+                        (can_fuse_depth && depth_lvl == 0u && depth_surf->levels == 1u &&
+                         check_cov_cached(depth_surf, 0u) && cached_clear_info.uniform_z &&
+                         (depth_surf->pixel_format != VideoCore::PixelFormat::D24S8 ||
+                          can_discard_stencil));
+                    std::array<f32, 4> clear_rgba{0.0f, 0.0f, 0.0f, 1.0f};
+                    if (color_ok && depth_ok) {
+                        bool tev_ok = true;
+                        if (write_color_fb) {
+                            const std::optional<std::array<f32, 4>> prim =
+                                cached_clear_info.uniform_primary_color
+                                    ? std::optional<std::array<f32, 4>>{cached_clear_info.primary_color}
+                                    : std::nullopt;
+                            tev_ok = EvaluateConstantTevColor(
+                                regs, prim, pipeline_info.state.blending.logic_op.Value(),
+                                clear_rgba);
+                        }
+                        if (tev_ok) {
+                            if (write_color_fb && color_surf) {
+                                color_surf->ClearDeferredBlit();
+                                if (color_surf->IsPinned()) {
+                                    color_surf->RotateSlot();
+                                }
+                                if (id<MTLTexture> ctex = color_surf->Texture();
+                                    ctex && renderpass_cache.UsesTexture(ctex)) {
+                                    renderpass_cache.EndRendering();
+                                }
+                                VideoCore::ClearValue cv{};
+                                cv.color = {clear_rgba[0], clear_rgba[1], clear_rgba[2],
+                                            clear_rgba[3]};
+                                if (color_surf->pixel_format == VideoCore::PixelFormat::RGB565 ||
+                                    color_surf->pixel_format == VideoCore::PixelFormat::RGB8) {
+                                    cv.color[3] = 1.0f;
+                                }
+                                color_surf->SetPendingClear(cv);
+                                color_surf->NoteRenderFrame(runtime.CurrentFrame());
+                                color_surf->last_used_frame = runtime.CurrentFrame();
+                            }
+                            if (depth_needed && depth_surf) {
+                                if (id<MTLTexture> dtex = depth_surf->Texture();
+                                    dtex && renderpass_cache.UsesTexture(dtex)) {
+                                    renderpass_cache.EndRendering();
+                                }
+                                VideoCore::ClearValue dv{};
+                                dv.depth = cached_clear_info.z;
+                                dv.stencil = static_cast<u8>(
+                                    pipeline_info.dynamic_info.stencil_reference & 0xFFu);
+                                depth_surf->SetPendingClear(dv);
+                                if (depth_surf->pixel_format == VideoCore::PixelFormat::D24S8) {
+                                    depth_surf->stencil_virtual = true;
+                                    depth_surf->stencil_value = dv.stencil;
+                                }
+                                depth_surf->last_used_frame = runtime.CurrentFrame();
+                            }
+                            vertex_batch.clear();
+                            return true;
+                        }
                     }
                 }
             }

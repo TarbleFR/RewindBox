@@ -365,6 +365,18 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
         current_depth_level = depth_lvl;
         current_width = std::max<u32>(1u, target_w);
         current_height = std::max<u32>(1u, target_h);
+        if (shadow_rendering) {
+            if (color_surf_in) {
+                color_surf_in->InvalidateUniformClear();
+            }
+        } else {
+            if (color_surf) {
+                color_surf->InvalidateUniformClear();
+            }
+            if (depth_surf) {
+                depth_surf->InvalidateUniformClear();
+            }
+        }
         current_shadow_pass = shadow_rendering;
         current_depth_discarded =
             (depth_surf != nullptr) && (depth_surf->is_memoryless || full_clear_dontcare);
