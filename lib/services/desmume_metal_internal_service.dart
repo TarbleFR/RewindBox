@@ -97,21 +97,19 @@ class DesmumeMetalSettings {
 
   static const DesmumeMetalSettings defaults = DesmumeMetalSettings();
 
-  /// Whether anti-pixel smooth 2D text reconstruction is active.
+  /// Whether anti-pixel smooth 2D text (Flex Font) reconstruction is active.
   bool get smoothTextEnabled => postFilter == 6 || postFilter == 7;
 
-  /// Unified RewindBox preset index: 0 = DS Natif, 1 = RewindBox HD, 2 = Cinéma.
-  int get rewindBoxPreset {
-    if (shadowMode >= 2) return 2;
-    if (shadowMode == 1 || smaaPreset > 0 || textureScaling > 1 || postFilter == 6) {
-      return 1;
-    }
-    return 0;
-  }
+  /// Whether the single unified all-max RewindBox preset is active.
+  bool get rewindBoxPresetEnabled =>
+      shadowMode > 0 || smaaPreset > 0 || textureScaling > 1 || postFilter == 6;
 
-  /// Applies a unified RewindBox visual preset (disables redundant MSAA stacking).
-  DesmumeMetalSettings applyRewindBoxPreset(int preset, {bool? smoothText}) {
-    if (preset <= 0) {
+  /// Unified RewindBox preset index (kept for compatibility): 0 = DS Natif, 2 = All-Max.
+  int get rewindBoxPreset => rewindBoxPresetEnabled ? 2 : 0;
+
+  /// Toggles the single unified RewindBox preset (ON activates ALL enhancements at maximum).
+  DesmumeMetalSettings withRewindBoxPreset(bool enabled, {bool? smoothText}) {
+    if (!enabled) {
       final wantSmooth = smoothText ?? false;
       return copyWith(
         shadowMode: 0,
@@ -123,16 +121,6 @@ class DesmumeMetalSettings {
       );
     }
     final wantSmooth = smoothText ?? true;
-    if (preset == 1) {
-      return copyWith(
-        shadowMode: 1,
-        smaaPreset: 1,
-        msaaSamples: 1,
-        textureScaling: 2,
-        textureSmoothing: true,
-        postFilter: wantSmooth ? 6 : 1,
-      );
-    }
     return copyWith(
       shadowMode: 2,
       smaaPreset: 2,
@@ -143,13 +131,12 @@ class DesmumeMetalSettings {
     );
   }
 
-  /// Toggles anti-pixel smooth 2D text while preserving the active preset's 3D behavior.
+  /// Toggles anti-pixel smooth 2D text (Flex Font) while preserving the active preset's 3D behavior.
   DesmumeMetalSettings withSmoothText(bool enabled) {
     if (!enabled) {
       return copyWith(postFilter: 1);
     }
-    final hdActive = shadowMode > 0 || smaaPreset > 0;
-    return copyWith(postFilter: hdActive ? 6 : 7);
+    return copyWith(postFilter: rewindBoxPresetEnabled ? 6 : 7);
   }
 
   Map<String, Object?> toJson() => <String, Object?>{

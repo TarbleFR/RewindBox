@@ -2007,112 +2007,34 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     }
 }
 
-- (uint32_t)currentRewindBoxPreset {
+- (BOOL)isRewindBoxPresetEnabled {
     const NeoDesmumeMetalGraphicsConfig c = self.graphicsConfig;
-    if (self.shadowMode >= 2u) return 2u;
-    if (self.shadowMode == 1u || self.smaaPreset > 0u || c.textureScaling > 1u ||
-        c.postFilter == NEO_NDS_POST_HD_SMOOTH) {
-        return 1u;
-    }
-    return 0u;
+    return (self.shadowMode > 0u) || (self.smaaPreset > 0u) ||
+           (c.textureScaling > 1u) || (c.postFilter == NEO_NDS_POST_HD_SMOOTH);
 }
 
-- (NSString*)rewindBoxPresetLabel:(uint32_t)preset {
-    switch (preset) {
-        case 1u: return @"RewindBox HD";
-        case 2u: return DMMLoc(self.localeTag, @"Cinéma", @"Cinema");
-        default: return DMMLoc(self.localeTag, @"DS Natif", @"DS Native");
-    }
-}
-
-- (void)applyRewindBoxPreset:(uint32_t)preset {
+- (void)setRewindBoxPresetEnabled:(BOOL)enabled {
     NeoDesmumeMetalGraphicsConfig nc = self.graphicsConfig;
-    if (preset == 0u) {
+    if (enabled) {
+        self.shadowMode = 2u;      // True 3D Sun Shadow Map + MXAO + Rim Light + Max Smooth Normals
+        self.smaaPreset = 2u;      // High fused 3D anti-aliasing
+        self.msaaSamples = 1u;     // Avoid redundant MSAA stacking over post-AA
+        nc.textureScaling = 4u;    // 4× xBRZ GPU 3D textures directly
+        nc.textureSmoothing = 1u;  // Bilinear 3D filtering
+        nc.postFilter = NEO_NDS_POST_HD_SMOOTH; // Flex Font curved 2D text + HD softening
+    } else {
         self.shadowMode = 0u;
         self.smaaPreset = 0u;
         self.msaaSamples = 1u;
         nc.textureScaling = 1u;
         nc.textureSmoothing = 0u;
         nc.postFilter = NEO_NDS_POST_BILINEAR;
-    } else if (preset == 1u) {
-        self.shadowMode = 1u;
-        self.smaaPreset = 1u;
-        self.msaaSamples = 1u;
-        nc.textureScaling = 2u;
-        nc.textureSmoothing = 1u;
-        nc.postFilter = NEO_NDS_POST_HD_SMOOTH;
-    } else {
-        self.shadowMode = 2u;
-        self.smaaPreset = 2u;
-        self.msaaSamples = 1u;
-        nc.textureScaling = 4u;
-        nc.textureSmoothing = 1u;
-        nc.postFilter = NEO_NDS_POST_HD_SMOOTH;
     }
     DesmumeMetalSetShadowModeSafe(_api, self.shadowMode);
     DesmumeMetalSetSmaaPresetSafe(_api, self.smaaPreset);
     DesmumeMetalSetMsaaSamplesSafe(_api, self.msaaSamples);
     self.graphicsConfig = nc;
     [self commitGraphicsChange];
-}
-
-- (void)presentRewindBoxPresetsMenu {
-    if (!_menuNav) return;
-    __weak __typeof__(self) weakSelf = self;
-    const uint32_t activePreset = [self currentRewindBoxPreset];
-
-    NSMutableArray<RBDesmumeMetalMenuRow*>* rows = [NSMutableArray array];
-    RBDesmumeMetalMenuRow* natRow = [RBDesmumeMetalMenuRow
-        rowWithTitle:DMMLoc(self.localeTag, @"DS Natif", @"DS Native")
-              detail:DMMLoc(self.localeTag, @"Rendu d'origine · Vitesse max", @"Original look · Max speed")
-         destructive:NO handler:^{
-        __strong __typeof__(weakSelf) s = weakSelf;
-        if (!s) return;
-        [s applyRewindBoxPreset:0u];
-        [s->_menuNav popViewControllerAnimated:YES];
-    }];
-    natRow.checked = (activePreset == 0u);
-    [rows addObject:natRow];
-
-    RBDesmumeMetalMenuRow* hdRow = [RBDesmumeMetalMenuRow
-        rowWithTitle:@"RewindBox HD"
-              detail:DMMLoc(self.localeTag, @"Ombres + AA + xBRZ 2× + Textes", @"Shadows + AA + 2× xBRZ + Text")
-         destructive:NO handler:^{
-        __strong __typeof__(weakSelf) s = weakSelf;
-        if (!s) return;
-        [s applyRewindBoxPreset:1u];
-        [s->_menuNav popViewControllerAnimated:YES];
-    }];
-    hdRow.checked = (activePreset == 1u);
-    [rows addObject:hdRow];
-
-    RBDesmumeMetalMenuRow* cineRow = [RBDesmumeMetalMenuRow
-        rowWithTitle:DMMLoc(self.localeTag, @"Cinéma", @"Cinema")
-              detail:DMMLoc(self.localeTag, @"Ombres longues + AA élevé + 4×", @"Long shadows + High AA + 4×")
-         destructive:NO handler:^{
-        __strong __typeof__(weakSelf) s = weakSelf;
-        if (!s) return;
-        [s applyRewindBoxPreset:2u];
-        [s->_menuNav popViewControllerAnimated:YES];
-    }];
-    cineRow.checked = (activePreset == 2u);
-    [rows addObject:cineRow];
-
-    NSString* descFooter = DMMLoc(
-        self.localeTag,
-        @"Regroupe en un seul choix les ombres portées réalistes (personnages Animal Crossing, karts Mario Kart DS), l'anti-aliasing 3D fluide, les textures 3D xBRZ et l'adoucissement HD.\n\n• DS Natif : fidélité d'origine sans effets ajoutés.\n• RewindBox HD : ombres directionnelles + contact, AA fluide, textures 2× xBRZ et textes lisses (optimisé 60 FPS / ProMotion).\n• Cinéma : ombres longues et profondes, AA élevé et textures 4× xBRZ.",
-        @"Combines realistic directional cast shadows (Animal Crossing characters, Mario Kart DS karts), fast 3D anti-aliasing, xBRZ 3D textures, and HD smoothing into one choice.\n\n• DS Native: original fidelity with no added effects.\n• RewindBox HD: directional + contact shadows, fast AA, 2× xBRZ textures, and smooth text (tuned for 60 FPS / ProMotion).\n• Cinema: longer, deeper shadows, high AA, and 4× xBRZ textures.");
-
-    RBDesmumeMetalMenuViewController* vc = [[RBDesmumeMetalMenuViewController alloc] init];
-    vc.localeTag = self.localeTag;
-    vc.title = DMMLoc(self.localeTag, @"RewindBox Préréglages", @"RewindBox Presets");
-    vc.sections = @[ @{
-        @"title": DMMLoc(self.localeTag, @"Profil graphique unifié", @"Unified Graphics Profile"),
-        @"rows": rows,
-        @"footer": descFooter,
-    } ];
-    vc.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
-    [_menuNav pushViewController:vc animated:YES];
 }
 
 - (void)presentSkinPickerForOrientation:(NSString*)orientation {
@@ -2338,20 +2260,23 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         [s closeQuickMenuAndResume];
     }]];
 
-    // Live Graphics Options (Unified RewindBox Presets, Smooth Text, MetalFX & Frame Interpolation)
+    // Live Graphics Options (Single All-Max RewindBox Presets toggle, Flex Font Smooth Text, MetalFX & FI)
     NSMutableArray<RBDesmumeMetalMenuRow*>* gfxRows = [NSMutableArray array];
-    const uint32_t curPreset = [self currentRewindBoxPreset];
+    const BOOL presetOn = [self isRewindBoxPresetEnabled];
     [gfxRows addObject:[RBDesmumeMetalMenuRow
         rowWithTitle:DMMLoc(self.localeTag, @"RewindBox Préréglages", @"RewindBox Presets")
-              detail:[self rewindBoxPresetLabel:curPreset]
+              detail:(presetOn ? DMMLoc(self.localeTag, @"Activé (Max)", @"On (Max)")
+                               : DMMLoc(self.localeTag, @"DS Natif", @"DS Native"))
          destructive:NO handler:^{
-        [weakSelf presentRewindBoxPresetsMenu];
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s) return;
+        [s setRewindBoxPresetEnabled:![s isRewindBoxPresetEnabled]];
     }]];
 
     const BOOL smoothTextOn =
         (c.postFilter == NEO_NDS_POST_HD_SMOOTH) || (c.postFilter == NEO_NDS_POST_SMOOTH_TEXT);
     [gfxRows addObject:[RBDesmumeMetalMenuRow
-        rowWithTitle:DMMLoc(self.localeTag, @"Textes lisses (sans pixels)", @"Smooth Text (Anti-Pixel)")
+        rowWithTitle:DMMLoc(self.localeTag, @"Textes lisses (Flex Font)", @"Smooth Text (Flex Font)")
               detail:(smoothTextOn ? DMMLoc(self.localeTag, @"Activé", @"On")
                                    : DMMLoc(self.localeTag, @"Désactivé", @"Off"))
          destructive:NO handler:^{
@@ -2363,8 +2288,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         if (wasOn) {
             nc.postFilter = NEO_NDS_POST_BILINEAR;
         } else {
-            const BOOL hdActive = (s.shadowMode > 0u) || (s.smaaPreset > 0u);
-            nc.postFilter = hdActive ? NEO_NDS_POST_HD_SMOOTH : NEO_NDS_POST_SMOOTH_TEXT;
+            nc.postFilter = [s isRewindBoxPresetEnabled] ? NEO_NDS_POST_HD_SMOOTH : NEO_NDS_POST_SMOOTH_TEXT;
         }
         s.graphicsConfig = nc;
         [s commitGraphicsChange];
@@ -2599,9 +2523,13 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         [weakSelf closeSessionWithReason:@"user_quit"];
     }]];
 
+    NSString* gfxFooter = DMMLoc(
+        self.localeTag,
+        @"RewindBox Préréglages active tout au maximum en un geste : vraies ombres portées 3D du soleil, MXAO, Rim Light subtil, normales 3D lissées au maximum, textures xBRZ GPU 4×, AA 3D élevé, textes courbes façon Flex Font et adoucissement HD.",
+        @"RewindBox Presets turns everything to max in one tap: true 3D sun shadow map, MXAO, subtle Rim Light, max smooth 3D normals, 4× xBRZ GPU textures, high 3D AA, curved Flex Font text, and HD softening.");
     return @[
         @{@"title": DMMLoc(self.localeTag, @"Session Nintendo DS", @"Nintendo DS Session"), @"rows": gameRows},
-        @{@"title": DMMLoc(self.localeTag, @"Graphismes & Metal 4", @"Graphics & Metal 4"), @"rows": gfxRows},
+        @{@"title": DMMLoc(self.localeTag, @"Graphismes & Metal 4", @"Graphics & Metal 4"), @"rows": gfxRows, @"footer": gfxFooter},
         @{@"title": DMMLoc(self.localeTag, @"Outils & Console", @"Tools & Console"), @"rows": toolRows},
     ];
 }

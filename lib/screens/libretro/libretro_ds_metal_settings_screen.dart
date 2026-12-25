@@ -165,38 +165,32 @@ class _LibretroDsMetalSettingsScreenState
             ],
           ),
 
-          // 1b. Unified RewindBox Presets (Shadows + AA + Textures + Smooth Text in one place)
+          // 1b. Single Unified RewindBox Preset (All-Max ON/OFF + Flex Font Smooth Text)
           _sectionCard(
             theme,
             _tr('RewindBox Préréglages', 'RewindBox Presets'),
             [
-              Text(
-                _tr(
-                  'Regroupe en un seul réglage simple les ombres portées réalistes (personnages Animal Crossing, karts Mario Kart DS, arbres et bâtiments), l’anti-aliasing 3D rapide, les textures 3D xBRZ et l’adoucissement des contours.',
-                  'Combines realistic directional cast shadows (Animal Crossing characters, Mario Kart DS karts, trees and buildings), fast 3D anti-aliasing, xBRZ 3D textures, and contour smoothing into one simple control.',
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(
+                  _tr('RewindBox Préréglages (Tout au maximum)', 'RewindBox Presets (All Max)'),
+                  style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
-                style: theme.textTheme.bodySmall,
+                subtitle: Text(
+                  _s.rewindBoxPresetEnabled
+                      ? _tr(
+                          'Activé — Tous les réglages graphiques et l’upscale au maximum.',
+                          'On — All graphics enhancements and upscaling at maximum.',
+                        )
+                      : _tr(
+                          'Désactivé — Rendu Nintendo DS d’origine.',
+                          'Off — Original Nintendo DS rendering.',
+                        ),
+                ),
+                value: _s.rewindBoxPresetEnabled,
+                onChanged: (v) => _update(_s.withRewindBoxPreset(v)),
               ),
-              const SizedBox(height: 12),
-              SegmentedButton<int>(
-                segments: [
-                  ButtonSegment(
-                    value: 0,
-                    label: Text(_tr('DS Natif', 'DS Native')),
-                  ),
-                  ButtonSegment(
-                    value: 1,
-                    label: Text(_tr('RewindBox HD', 'RewindBox HD')),
-                  ),
-                  ButtonSegment(
-                    value: 2,
-                    label: Text(_tr('Cinéma', 'Cinema')),
-                  ),
-                ],
-                selected: {_s.rewindBoxPreset},
-                onSelectionChanged: (v) => _update(_s.applyRewindBoxPreset(v.first)),
-              ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 6),
               Container(
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
@@ -204,20 +198,10 @@ class _LibretroDsMetalSettingsScreenState
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: Text(
-                  switch (_s.rewindBoxPreset) {
-                    1 => _tr(
-                        'RewindBox HD : ombres directionnelles réalistes + occlusion de contact sous les personnages et véhicules, anti-aliasing 3D rapide, textures 3D 2× xBRZ, filtrage bilinéaire et adoucissement HD. Conçu pour rester fluide à 60 FPS / ProMotion.',
-                        'RewindBox HD: realistic directional cast shadows + contact occlusion under characters and karts, fast 3D anti-aliasing, 2× xBRZ 3D textures, bilinear filtering, and HD smoothing. Built to stay smooth at 60 FPS / ProMotion.',
-                      ),
-                    2 => _tr(
-                        'Cinéma : ombres portées longues et profondes, anti-aliasing 3D élevé, textures 3D 4× xBRZ et adoucissement HD maximal pour un rendu encore plus détaillé.',
-                        'Cinema: longer, deeper cast shadows, high 3D anti-aliasing, 4× xBRZ 3D textures, and full HD smoothing for maximum visual polish.',
-                      ),
-                    _ => _tr(
-                        'DS Natif : rendu Nintendo DS d’origine sans ombres ajoutées ni post-traitement 3D (performances et fidélité d’origine maximales).',
-                        'DS Native: original Nintendo DS rendering with no added shadows or 3D post-processing (maximum native fidelity and speed).',
-                      ),
-                  },
+                  _tr(
+                    'Active en un seul bouton : vraies ombres portées 3D du soleil (personnages Animal Crossing, karts Mario Kart DS, arbres et bâtiments), occlusion de contact MXAO, Rim Light subtil, lissage des normales 3D au maximum, textures 3D xBRZ GPU 4×, filtrage bilinéaire, anti-aliasing 3D élevé, textes courbes façon Flex Font sans pixels et adoucissement HD.',
+                    'Enables in one toggle: true 3D directional sun shadows (Animal Crossing characters, Mario Kart DS karts, trees and buildings), MXAO contact occlusion, subtle Rim Light, maximum 3D smooth normals, 4× xBRZ GPU 3D textures, bilinear filtering, high 3D anti-aliasing, curved Flex Font smooth text, and HD softening.',
+                  ),
                   style: theme.textTheme.bodySmall,
                 ),
               ),
@@ -227,14 +211,14 @@ class _LibretroDsMetalSettingsScreenState
                 contentPadding: EdgeInsets.zero,
                 title: Text(
                   _tr(
-                    'Textes lisses (supprimer les textes en pixels)',
-                    'Smooth Text (Remove Pixelated Text)',
+                    'Textes lisses (Flex Font — supprimer les textes en pixels)',
+                    'Smooth Text (Flex Font — Remove Pixelated Text)',
                   ),
                 ),
                 subtitle: Text(
                   _tr(
-                    'Lisse automatiquement les polices 2D pixelisées (dialogues, menus, HUD) en contours nets sans halo — compatible avec tous les préréglages et MetalFX.',
-                    'Smooths pixelated 2D DS fonts (dialogues, menus, HUD) into crisp halo-free contours — works with every preset and MetalFX.',
+                    'Revectorise les polices 2D pixelisées en courbes lisses sans halo — utilisable même en mode DS Natif et avec MetalFX.',
+                    'Redraws pixelated 2D DS fonts into smooth halo-free curves — usable even in DS Native mode and with MetalFX.',
                   ),
                 ),
                 value: _s.smoothTextEnabled,
@@ -393,12 +377,15 @@ class _LibretroDsMetalSettingsScreenState
                     key: ValueKey('shadow_${_s.shadowMode}'),
                     initialValue: _s.shadowMode.clamp(0, 2),
                     decoration: InputDecoration(
-                      labelText: _tr('Ombres 3D portées & contact', 'Directional 3D Cast & Contact Shadows'),
+                      labelText: _tr(
+                        'Ombres 3D Soleil + MXAO + Rim Light + Normales lissées',
+                        '3D Sun Shadows + MXAO + Rim Light + Smooth Normals',
+                      ),
                     ),
                     items: [
                       DropdownMenuItem(value: 0, child: Text(_tr('DS Natif (Désactivé)', 'DS Native (Off)'))),
-                      DropdownMenuItem(value: 1, child: Text(_tr('Naturel (RewindBox HD)', 'Natural (RewindBox HD)'))),
-                      DropdownMenuItem(value: 2, child: Text(_tr('Riche (Cinéma)', 'Rich (Cinema)'))),
+                      DropdownMenuItem(value: 1, child: Text(_tr('Équilibré', 'Balanced'))),
+                      DropdownMenuItem(value: 2, child: Text(_tr('Maximum (RewindBox Préréglages)', 'Max (RewindBox Presets)'))),
                     ],
                     onChanged: (v) {
                       if (v != null) _update(_s.copyWith(shadowMode: v));
@@ -413,8 +400,8 @@ class _LibretroDsMetalSettingsScreenState
                     ),
                     items: [
                       DropdownMenuItem(value: 0, child: Text(_tr('Désactivé', 'Off'))),
-                      DropdownMenuItem(value: 1, child: Text(_tr('Moyen (RewindBox HD)', 'Medium (RewindBox HD)'))),
-                      DropdownMenuItem(value: 2, child: Text(_tr('Élevé (Cinéma)', 'High (Cinema)'))),
+                      DropdownMenuItem(value: 1, child: Text(_tr('Moyen', 'Medium'))),
+                      DropdownMenuItem(value: 2, child: Text(_tr('Élevé (Maximum)', 'High (Maximum)'))),
                     ],
                     onChanged: (v) {
                       if (v != null) _update(_s.copyWith(smaaPreset: v));
