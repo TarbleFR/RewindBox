@@ -2,7 +2,7 @@
   "schema": 1,
   "build": 973,
   "status": "draft",
-  "note": "Private test IPA 973 on Claude (Xcode 27.1 / iOS 27.1 SDK / iPhone Duo): ships all 7 updated verified pinned engines \u2014 RPCS3 Core 989 (run 51600717034, reverts 59a157b RSXFIFO idle_wait/park grace, enables GTA V zcull_cond_no_wait, SPU backoff holdoff decay), MeloNXCore f3da2161 (run 51599770347, fixes recentResidencySet immediate-destroy VRAM leak, reverts 8 MiB ASTC heap slack, prevents 20s cold shader eviction thrash, speeds up active-cmd buffer tracking & lookup), DolphinCore a747b9c79 (run 51600672846, restores two-site branch prediction & folds mid-block conditional links, tracks MSR.FP in CIR+ feature_flags, packs hot CIR+ handlers into <160 KiB L1I cluster), XeniOS 2.4.7 (run 51588612628, 12582 a743863e5 replacing 2.4.1), AzaharMetalCore rc73 (run 51596876049, fixes 30fps dup-frame probe disarm and persists upad origin on Surface), BeetleMetalCore 8227bd17c (run 51603910355, dynamic preFilterAtlas super-page allocator + Spyro Frame Interpolation full-res native anchors, static full-res fast-path, anti-ringing mid CAS, wider coarse flow range, tighter anti-ghosting), and PPSSPP v2.0.2 libretro collection 17770056658 (run 51588286264, source 7d7f7f7ea); retains S2ArmEngine 0520-0521, NS2Pro, DesmumeMetalCore, ARMSX2Core ABI 11, the other 34 libretro cores, MeloNX dependencies, StikJIT, and donor 527 unchanged from 972; updates PPSSPP v2.0.2 legal modifications notice and unified catalogues; physical runtime on iPhone / iPhone Duo not yet measured.",
+  "note": "Private test IPA 973 on Claude (Xcode 27.1 / iOS 27.1 SDK / iPhone Duo): ships all 7 updated verified pinned engines \u2014 RPCS3 Core 989 (run 51600717034, reverts 59a157b RSXFIFO idle_wait/park grace, enables GTA V zcull_cond_no_wait, SPU backoff holdoff decay), MeloNXCore f3da2161 (run 51599770347, fixes recentResidencySet immediate-destroy VRAM leak, reverts 8 MiB ASTC heap slack, prevents 20s cold shader eviction thrash, speeds up active-cmd buffer tracking & lookup), DolphinCore a747b9c79 (run 51600672846, restores two-site branch prediction & folds mid-block conditional links, tracks MSR.FP in CIR+ feature_flags, packs hot CIR+ handlers into <160 KiB L1I cluster), XeniOS 2.4.7 (run 51588612628, 12582 a743863e5 replacing 2.4.1), AzaharMetalCore rc73 (run 51711496533, authenticated by 51712027475, fixes 30fps dup-frame probe disarm and persists upad origin on Surface), BeetleMetalCore 8227bd17c (run 51603910355, dynamic preFilterAtlas super-page allocator + Spyro Frame Interpolation full-res native anchors, static full-res fast-path, anti-ringing mid CAS, wider coarse flow range, tighter anti-ghosting), and PPSSPP v2.0.2 libretro collection 17770056658 (run 51588286264, source 7d7f7f7ea); retains S2ArmEngine 0520-0521, NS2Pro, DesmumeMetalCore, ARMSX2Core ABI 11, the other 34 libretro cores, MeloNX dependencies, StikJIT, and donor 527 unchanged from 972; updates PPSSPP v2.0.2 legal modifications notice and unified catalogues; physical runtime on iPhone / iPhone Duo not yet measured.",
   "base": {
     "build": 972,
     "source": "7cd04cb92e4098b1f1570b044ac18ec39af2f6a3",
@@ -445,6 +445,14 @@
       {
         "commit": "c800aaec0996494dd49fe6a81555889892808fde",
         "reason": "docs(legal): update PPSSPP revision to v2.0.2 in RewindBox-MODIFICATIONS.md [skip ci]"
+      },
+      {
+        "commit": "4ac3d963f6a171613ed735b84794a2aaf426cfcd",
+        "reason": "chore(delivery): draft private IPA 973 manifest [skip ci]"
+      },
+      {
+        "commit": "2115ccdc6400f2a7920009b22ef8ed9feadd404f",
+        "reason": "chore(azahar-metal): repin AzaharMetalCore rc73 to green run 51711496533 [skip ci]"
       }
     ],
     "sourceOnly": []
