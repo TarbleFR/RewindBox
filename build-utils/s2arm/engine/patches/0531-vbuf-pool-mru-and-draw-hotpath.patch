@@ -1,0 +1,161 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 496080518..dc6bdba29 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -4429,6 +4429,18 @@ static uint64_t g_fsig_late[4];   // RewindBox (patch 0067): frames whose word t
+ static _Atomic uint64_t g_mdxchk_all, g_mdxchk_diff;   // RewindBox (patch 0067): multi-draw counts checked (mdx_run), and those the GPU read otherwise later in the piece
+ static _Atomic int g_fsig_said_mdb;   // RewindBox (patch 0067): the line listing a multi-draw's base instances, once a process
+ static int fsig_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_FSIG"); v = !(e && !strcmp(e, "0")); } return v; }
++// RewindBox (patch 0531): 4-entry shared vertex-pool MRU in bind_vbufs(), per-slot
++// dirtying in OP_BIND_VBUF, fsig_draw() fast exit when !has_detail, and cached
++// g_rb_first_scene_depth short-circuit in draw_impl(). Opt-out: S2A_RB_VBUF_MRU=0.
++static int g_rb_vbuf_mru = -1;
++static inline int rb_vbuf_mru_on(void) {
++    if (__builtin_expect(g_rb_vbuf_mru >= 0, 1)) return g_rb_vbuf_mru;
++    const char *e = getenv("S2A_RB_VBUF_MRU");
++    g_rb_vbuf_mru = !(e && !strcmp(e, "0"));
++    MLOG("RewindBox (patch 0531): vertex-pool MRU, per-slot OP_BIND_VBUF dirtying and draw hotpath short-circuits: %s (S2A_RB_VBUF_MRU%s)",
++         g_rb_vbuf_mru ? "on" : "off", g_rb_vbuf_mru ? "=0 disables" : "=0");
++    return g_rb_vbuf_mru;
++}
+ static int fsig_full_requested(void) {
+     static int value = -1;   // replay thread; the launch environment is fixed here
+     if (value < 0) {
+@@ -5019,6 +5031,13 @@ static void fsig_draw(const void *vs, const void *fs, uint64_t ind, uint64_t cnt
+     uint64_t h = c->hash;
+     h = (h ^ (uint64_t)(uintptr_t)vs) * 0x100000001b3ull; h = (h ^ (uint64_t)(uintptr_t)fs) * 0x100000001b3ull; h = (h ^ (ind ? 1 : (uint64_t)count << 24 ^ instances)) * 0x100000001b3ull;
+     c->hash = h; c->draws++;
++    if (rb_vbuf_mru_on() && !c->has_detail) {
++        g_fsig_ntex = 0;
++        if (mesh) c->mesh++;
++        else if (cnt) c->mdi++;
++        else if (ind) c->ind++;
++        return;
++    }
+     { fpd_t *d = fpd_at(atomic_load_explicit(&g_cur_frame, memory_order_relaxed));   // RewindBox (patch 0063): the pass it is drawn in
+       if (d && d->np && !d->over) { fpd_pass *p = &d->p[d->np - 1]; uint64_t q = p->hash; q = (q ^ (uint64_t)(uintptr_t)vs) * 0x100000001b3ull; q = (q ^ (uint64_t)(uintptr_t)fs) * 0x100000001b3ull;
+           if (!p->draws) { p->vs0 = (uint64_t)(uintptr_t)vs; p->fs0 = (uint64_t)(uintptr_t)fs; }   // RewindBox (patch 0067): what tells the pass (fpd_pass_id)
+@@ -18032,8 +18051,11 @@ static inline int rb_vbuf_pool_cache_on(void) {
+ }
+ static void bind_vbufs(id<MTL4RenderCommandEncoder> en) {
+     static struct { uint64_t addr, gpu, lo, hi, base, gpu_base, gen; } cache[16];
++    static struct { uint64_t lo, hi, base, gpu_base, gen; } vpool[4];
++    static unsigned vpool_next;
+     static uint64_t last_gen;
+     static int push_was_nz;
++    const int vpool_mru = rb_vbuf_mru_on();
+     uint64_t gen = atomic_load_explicit(&g_pool_gen, memory_order_acquire);
+     const int xq_on = xq_state_is_active();
+     const int pool_fast = g_vbuf_cache && rb_vbuf_pool_cache_on() && !xq_on;
+@@ -18058,16 +18080,39 @@ static void bind_vbufs(id<MTL4RenderCommandEncoder> en) {
+                     cache[s].addr = addr; cache[s].gpu = gpu;
+                     g_vbuf_reuse++;
+                 } else {
+-                    void *mb; uint64_t mo; g_vbuf_resolve++;
+-                    uint64_t pav; if (!gpu_addr_want(addr, 1, S.vbuf[s].size, &mb, &mo, &gpu, &pav)) { RED_ONCE(162, "vertex buffer slot %d address %#llx is in no memory pool: the slot reads zeros (first case)", s, (unsigned long long)addr); vbuf_zero(en, s); continue; }
+-                    const pc_ent *pc = pc_get(ca, 1);
+-                    if (pc && (__bridge void *)pc->buf == mb) {
+-                        cache[s].addr = addr; cache[s].gpu = gpu;
+-                        cache[s].lo = pc->lo; cache[s].hi = pc->hi; cache[s].base = pc->base; cache[s].gpu_base = pc->gpu;
+-                        cache[s].gen = t_pc.gen; gen = t_pc.gen;
+-                    } else {
+-                        cache[s].addr = addr; cache[s].gpu = gpu; cache[s].hi = 0;
+-                        cache[s].gen = atomic_load_explicit(&g_pool_gen, memory_order_acquire); gen = cache[s].gen;
++                    int mru_hit = 0;
++                    if (vpool_mru) {
++                        for (int k = 0; k < 4; k++) {
++                            if (vpool[k].gen == gen && ca >= vpool[k].lo && ca < vpool[k].hi) {
++                                gpu = vpool[k].gpu_base + (ca - vpool[k].base);
++                                cache[s].addr = addr; cache[s].gpu = gpu;
++                                cache[s].lo = vpool[k].lo; cache[s].hi = vpool[k].hi;
++                                cache[s].base = vpool[k].base; cache[s].gpu_base = vpool[k].gpu_base;
++                                cache[s].gen = gen;
++                                g_vbuf_reuse++;
++                                mru_hit = 1;
++                                break;
++                            }
++                        }
++                    }
++                    if (!mru_hit) {
++                        void *mb; uint64_t mo; g_vbuf_resolve++;
++                        uint64_t pav; if (!gpu_addr_want(addr, 1, S.vbuf[s].size, &mb, &mo, &gpu, &pav)) { RED_ONCE(162, "vertex buffer slot %d address %#llx is in no memory pool: the slot reads zeros (first case)", s, (unsigned long long)addr); vbuf_zero(en, s); continue; }
++                        const pc_ent *pc = pc_get(ca, 1);
++                        if (pc && (__bridge void *)pc->buf == mb) {
++                            cache[s].addr = addr; cache[s].gpu = gpu;
++                            cache[s].lo = pc->lo; cache[s].hi = pc->hi; cache[s].base = pc->base; cache[s].gpu_base = pc->gpu;
++                            cache[s].gen = t_pc.gen; gen = t_pc.gen;
++                            if (vpool_mru) {
++                                unsigned vs = vpool_next++ & 3u;
++                                vpool[vs].lo = pc->lo; vpool[vs].hi = pc->hi;
++                                vpool[vs].base = pc->base; vpool[vs].gpu_base = pc->gpu;
++                                vpool[vs].gen = t_pc.gen;
++                            }
++                        } else {
++                            cache[s].addr = addr; cache[s].gpu = gpu; cache[s].hi = 0;
++                            cache[s].gen = atomic_load_explicit(&g_pool_gen, memory_order_acquire); gen = cache[s].gen;
++                        }
+                     }
+                 }
+             } else {
+@@ -18082,6 +18127,12 @@ static void bind_vbufs(id<MTL4RenderCommandEncoder> en) {
+                     if (pc && (__bridge void *)pc->buf == mb) {
+                         cache[s].lo = pc->lo; cache[s].hi = pc->hi; cache[s].base = pc->base; cache[s].gpu_base = pc->gpu;
+                         cache[s].gen = t_pc.gen; gen = t_pc.gen;
++                        if (vpool_mru) {
++                            unsigned vs = vpool_next++ & 3u;
++                            vpool[vs].lo = pc->lo; vpool[vs].hi = pc->hi;
++                            vpool[vs].base = pc->base; vpool[vs].gpu_base = pc->gpu;
++                            vpool[vs].gen = t_pc.gen;
++                        }
+                     } else {
+                         cache[s].gen = atomic_load_explicit(&g_pool_gen, memory_order_acquire); gen = cache[s].gen;
+                     }
+@@ -27362,7 +27413,26 @@ static int state_op(uint32_t op, const void *a, uint32_t size) {
+             S.rb_vattr_conv_flags = vc_flags;
+             break; }
+         case OP_BIND_VSTREAM: { const p_bind_vstream *b = a; if (S.nstream != b->n || memcmp(S.stream, b->st, 8 * b->n)) { memcpy(S.stream, b->st, 8 * b->n); S.nstream = b->n; g_pso_dirty = 1; g_rb_vlayout_dirty = 1; if (!rb_pso_cache_on()) g_rb_pso_state_gen++; } break; }
+-        case OP_BIND_VBUF: { p_bind_vbuf t; const p_bind_vbuf *b = bind_vbuf_rec(a, size, &t); if (b->n > 0 && b->first >= 0 && b->first + b->n <= 16 && memcmp(&S.vbuf[b->first], b->r, sizeof *b->r * b->n)) { memcpy(&S.vbuf[b->first], b->r, sizeof *b->r * b->n); g_rb_vbuf_dirty |= (uint16_t)(((1u << b->n) - 1u) << b->first); } break; }
++        case OP_BIND_VBUF: {
++            p_bind_vbuf t; const p_bind_vbuf *b = bind_vbuf_rec(a, size, &t);
++            if (b->n > 0 && b->first >= 0 && b->first + b->n <= 16) {
++                if (rb_vbuf_mru_on()) {
++                    uint16_t dm = 0;
++                    for (int k = 0; k < b->n; k++) {
++                        int sl = b->first + k;
++                        if (S.vbuf[sl].address != b->r[k].address || S.vbuf[sl].size != b->r[k].size) {
++                            S.vbuf[sl] = b->r[k];
++                            dm |= (uint16_t)(1u << sl);
++                        }
++                    }
++                    if (dm) g_rb_vbuf_dirty |= dm;
++                } else if (memcmp(&S.vbuf[b->first], b->r, sizeof *b->r * b->n)) {
++                    memcpy(&S.vbuf[b->first], b->r, sizeof *b->r * b->n);
++                    g_rb_vbuf_dirty |= (uint16_t)(((1u << b->n) - 1u) << b->first);
++                }
++            }
++            break;
++        }
+         // RewindBox (patch 0325): a uniform binding marks a clean stage RB_ARGS_UNIFORM and leaves a marked one as it is (rb_args_ubo.h); S2A_RB_ARGS_UBO_ONLY=0: 1, as before
+         case OP_BIND_UBO: rb_op_bind_ubo(a); break;
+         case OP_BIND_SSBO: { p_bind_buf bt; const p_bind_buf *b = bb_fresh(a, &bt); if ((unsigned)b->stage < 6 && (unsigned)b->index < 16) { p_bind_buf *u = &S.ssbo[b->stage][b->index]; const int chg = rb_state_fast_on() ? (u->addr != b->addr || u->size != b->size) : (memcmp(u, b, sizeof *b) != 0); if (chg) { *u = *b; g_args_dirty[b->stage] = 1; rb_args_cause(b->stage, RB_ARGS_C_STORAGE); g_rb_ssbo_dirty[b->stage] |= (uint16_t)(1u << b->index); uint64_t ep = ++g_rb_arg_epoch; g_rb_ssbo_epoch[b->stage][b->index] = ep; g_rb_sbuf_epoch[b->stage] = ep; } } break; }   // RewindBox (patch 0325 / 0446 / 0515)
+@@ -35057,11 +35127,15 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+         for (int i = 0; i < R.rt.n && i < 8; i++)
+             if ((g_rb_cov_mask & (1u << i)) && R.rt.color[i]) rt_fresh_mark(R.rt.color[i]);
+     }
+-    if (di && di->count>6 && S.ds.dt && rb_first_draw_on() && rb_first_mrt() &&
+-        pr->sh[0] && pr->sh[1] && pr->sh[0]->rb_first_ro && pr->sh[1]->rb_first_ro &&
+-        pr->sh[1]->rf.color_known && __builtin_popcount(pr->sh[1]->rf.color_mask)>=2) {
+-        g_rb_first_scene_depth=R.rt.depth->serial;
+-        g_rb_first_scene_frame=atomic_load_explicit(&g_cur_frame,memory_order_relaxed);
++    if (di && di->count>6 && S.ds.dt && R.rt.depth) {
++        const uint64_t rb_cf = atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
++        if ((!rb_vbuf_mru_on() || R.rt.depth->serial != g_rb_first_scene_depth || rb_cf != g_rb_first_scene_frame) &&
++            rb_first_draw_on() && rb_first_mrt() &&
++            pr->sh[0] && pr->sh[1] && pr->sh[0]->rb_first_ro && pr->sh[1]->rb_first_ro &&
++            pr->sh[1]->rf.color_known && __builtin_popcount(pr->sh[1]->rf.color_mask)>=2) {
++            g_rb_first_scene_depth=R.rt.depth->serial;
++            g_rb_first_scene_frame=rb_cf;
++        }
+     }
+ }
+ // The draw itself, once the pass, pipeline and bindings are in place: picks the Metal draw call for the NVN draw (indirect, quads / fans, 8-bit indices, plain)
