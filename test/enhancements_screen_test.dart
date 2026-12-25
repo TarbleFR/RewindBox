@@ -581,7 +581,7 @@ void main() {
         ),
       ),
     );
-    await settleUntil(tester, () => find.byKey(const ValueKey('enhancements-hub-tabs')).evaluate().isNotEmpty);
+    await settleUntil(tester, () => find.textContaining('2319').evaluate().isNotEmpty);
     expect(find.byKey(const ValueKey('enhancements-hub-syncAll')), findsOneWidget);
     expect(find.textContaining('2319'), findsOneWidget);
     await tester.tap(find.text(en(EnhancementsLocale.hubTextures)));

@@ -867,14 +867,21 @@ class LibretroSkinCatalogs {
     return raw.trim().toLowerCase().replaceFirst(RegExp(r'^@+'), '').replaceAll(RegExp(r'\s+'), ' ');
   }
 
-  static int _skinRank(LibretroCatalogSkin entry) {
-    var score = 0;
-    if (entry.bundled != null) score += 1000000000;
-    score += entry.downloadCount ?? 0;
-    if (entry.thumbnailURL != null && entry.thumbnailURL!.isNotEmpty) score += 1000;
-    if (entry.license != null && entry.license!.isNotEmpty) score += 100;
-    if ((entry.author ?? '').trim().isNotEmpty) score += 10;
-    return score;
+  static int _compareSkins(LibretroCatalogSkin a, LibretroCatalogSkin b) {
+    final aBundled = a.bundled != null ? 1 : 0;
+    final bBundled = b.bundled != null ? 1 : 0;
+    if (aBundled != bBundled) return aBundled.compareTo(bBundled);
+    final dlCmp = (a.downloadCount ?? 0).compareTo(b.downloadCount ?? 0);
+    if (dlCmp != 0) return dlCmp;
+    final aAuthor = (a.author ?? '').trim().isNotEmpty ? 1 : 0;
+    final bAuthor = (b.author ?? '').trim().isNotEmpty ? 1 : 0;
+    if (aAuthor != bAuthor) return aAuthor.compareTo(bAuthor);
+    final aLicense = (a.license ?? '').trim().isNotEmpty ? 1 : 0;
+    final bLicense = (b.license ?? '').trim().isNotEmpty ? 1 : 0;
+    if (aLicense != bLicense) return aLicense.compareTo(bLicense);
+    final aThumb = (a.thumbnailURL ?? '').trim().isNotEmpty ? 1 : 0;
+    final bThumb = (b.thumbnailURL ?? '').trim().isNotEmpty ? 1 : 0;
+    return aThumb.compareTo(bThumb);
   }
 
   static LibretroCatalogSkin _mergeSkinMetadata(
@@ -938,7 +945,7 @@ class LibretroSkinCatalogs {
         if (kept.containsKey(existingNoAuthor)) {
           // Promote the authored key and merge the earlier authorless entry.
           final earlier = kept.remove(existingNoAuthor)!;
-          final pick = _skinRank(entry) >= _skinRank(earlier)
+          final pick = _compareSkins(entry, earlier) >= 0
               ? _mergeSkinMetadata(entry, earlier)
               : _mergeSkinMetadata(earlier, entry);
           kept[identity] = pick;
@@ -954,7 +961,7 @@ class LibretroSkinCatalogs {
         if (canonicalAuthor.isNotEmpty) authoredByNameConsole[nameKey] = identity;
       } else {
         final previous = kept[targetKey]!;
-        final merged = _skinRank(entry) > _skinRank(previous)
+        final merged = _compareSkins(entry, previous) > 0
             ? _mergeSkinMetadata(entry, previous)
             : _mergeSkinMetadata(previous, entry);
         kept[targetKey] = merged;
