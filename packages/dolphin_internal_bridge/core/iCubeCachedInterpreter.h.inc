@@ -448,11 +448,29 @@ private:
   // Cold adapter stored in a CIRStaticEdge when the target block starts with a NONCHAIN_TAG record.
   static s32 ChainToNonChainEntry(PowerPC::PowerPCState& ppc_state, const void* target_entry);
   template <CIMemKind kind, bool indexed, bool update, bool checked>
+  [[gnu::always_inline]] static inline s32 LoadStoreFastBody(PowerPC::PowerPCState& ppc_state,
+                                                             const void* payload);
+  template <CIMemKind kind, bool indexed, bool update>
   static s32 LoadStoreFast(PowerPC::PowerPCState& ppc_state, const void* payload);
+  template <CIMemKind kind, bool indexed, bool update>
+  [[gnu::cold]] static s32 LoadStoreFastCheckedImpl(PowerPC::PowerPCState& ppc_state,
+                                                    const void* payload);
   template <CIMemKind kind, bool checked>
+  [[gnu::always_inline]] static inline s32 LoadStoreFastColdBody(PowerPC::PowerPCState& ppc_state,
+                                                                 const void* payload);
+  template <CIMemKind kind>
   static s32 LoadStoreFastCold(PowerPC::PowerPCState& ppc_state, const void* payload);
+  template <CIMemKind kind>
+  [[gnu::cold]] static s32 LoadStoreFastColdChecked(PowerPC::PowerPCState& ppc_state,
+                                                    const void* payload);
   template <CIMemKind kind, bool indexed, bool update, bool checked>
+  [[gnu::always_inline]] static inline s32
+  LoadStoreFastPsqQuantizedBody(PowerPC::PowerPCState& ppc_state, const void* payload);
+  template <CIMemKind kind, bool indexed, bool update>
   static s32 LoadStoreFastPsqQuantized(PowerPC::PowerPCState& ppc_state, const void* payload);
+  template <CIMemKind kind, bool indexed, bool update>
+  [[gnu::cold]] static s32 LoadStoreFastPsqQuantizedChecked(PowerPC::PowerPCState& ppc_state,
+                                                            const void* payload);
   [[gnu::cold]] static s32 LoadStoreFast(std::ostream& stream, const void* payload);
   [[gnu::cold]] static s32 LoadStoreFastChecked(std::ostream& stream, const void* payload);
   // Null when the (kind, indexed, update) combination does not exist.
@@ -554,7 +572,7 @@ private:
   // EndBlockChained may return 0, which ends the chain and the block.
   static s32 CheckFPUChained(PowerPC::PowerPCState& ppc_state, const void* payload);
   static s32 EndBlockChained(PowerPC::PowerPCState& ppc_state, const void* payload);
-  static s32 ExecuteFusedPsqSeqChained(PowerPC::PowerPCState& ppc_state, const void* payload);
+  [[gnu::cold]] static s32 ExecuteFusedPsqSeqChained(PowerPC::PowerPCState& ppc_state, const void* payload);
   static s32 ExecuteFusedGpCopyChained(PowerPC::PowerPCState& ppc_state, const void* payload);
   // iCube: chain-capable forms of the generic and the specialized non-terminal records.
   static s32 InterpretChained(PowerPC::PowerPCState& ppc_state, const void* payload);

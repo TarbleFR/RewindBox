@@ -19,7 +19,7 @@ bool CachedInterpreterBlockCache::Init()
   return JitBaseBlockCache::Init();
 }
 
-void CachedInterpreterBlockCache::DestroyBlock(JitBlock& block)
+[[gnu::cold]] void CachedInterpreterBlockCache::DestroyBlock(JitBlock& block)
 {
   // iCube: every dynamic inline-cache entry may reference this block's tape; kill them all.
   CachedInterpreter::BumpDynLinkGeneration();

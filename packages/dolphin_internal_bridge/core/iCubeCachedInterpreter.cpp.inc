@@ -1031,7 +1031,7 @@ struct CIRBlockProfile
 
   // Per-block O(1) record. Called at most once per block execution from the terminal callback,
   // guarded by s_cir_profile, on the CPU emulation thread only.
-  void Record(u32 entry_pc, u32 cycles)
+  [[gnu::cold, gnu::noinline]] void Record(u32 entry_pc, u32 cycles)
   {
     EnsureAllocated();
     u32 idx = (entry_pc * 2654435761u) & kMask;  // Knuth multiplicative hash
@@ -2708,32 +2708,11 @@ void CachedInterpreter::ExecuteOneBlock(const CPU::State* state_ptr)
       Interpret<true>(ppc_state, *reinterpret_cast<const InterpretOperands*>(payload));
       normal_entry = payload + sizeof(InterpretOperands);
     }
-    // iCube: specialized hot-op dispatch (only emitted when MAIN_CIR_SPECIALIZED_OPS is on; when off
-    // neither marker callback value is ever written into the stream, so these two branches are dead
-    // and the path below is never taken — flag-off behavior is byte-identical to stock 2509). We
-    // recognize the marker (write_pc false/true), read the compact op-id from the payload, and
-    // jump-table to the direct handler. This collapses the old chain's 2*N failing pointer compares
-    // (N=29 with the LS ops added) to at most 2 marker compares + one jump-table branch, while
-    // preserving the zero-indirect-CALL property. The [[likely]] generic fast path above is untouched
-    // and still tested first.
-    else if (callback == reinterpret_cast<AnyCallback>(CallbackCast(InterpretSpecialized<false>)))
-    {
-      const auto& ops = *reinterpret_cast<const SpecializedInterpretOperands*>(payload);
-      const auto id = static_cast<CirSpecOp>(ops.op_id);
-      CIR_SPEC_SWITCH(id, ops);
-      normal_entry = payload + sizeof(SpecializedInterpretOperands);
-    }
-    else if (callback == reinterpret_cast<AnyCallback>(CallbackCast(InterpretSpecialized<true>)))
-    {
-      const auto& ops = *reinterpret_cast<const SpecializedInterpretOperands*>(payload);
-      ppc_state.pc = ops.current_pc;
-      ppc_state.npc = ops.current_pc + 4;
-      const auto id = static_cast<CirSpecOp>(ops.op_id);
-      CIR_SPEC_SWITCH(id, ops);
-      normal_entry = payload + sizeof(SpecializedInterpretOperands);
-    }
     else
     {
+      // Rare InterpretSpecialized<false/true> fallbacks dispatch directly through their cold
+      // standalone callbacks here instead of duplicating a 5.5 KiB CIR_SPEC_SWITCH inline in
+      // ExecuteOneBlock, keeping ExecuteOneBlock compact (~0.9 KiB) inside L1I.
       if (const auto distance = callback(ppc_state, payload))
         normal_entry += distance;
       else
@@ -4003,10 +3982,10 @@ inline bool CI_TryGatherPipePsqStore(PowerPC::PowerPCState& ppc_state, UGeckoIns
 }  // namespace
 
 // Everything the direct path declines. Takes only the record (so it can carry the chain on) and
-// re-derives the effective address from the instruction word; this is the cold path.
+// re-derives the effective address from the instruction word; split into hot unchecked vs cold MMU.
 template <CIMemKind kind, bool checked>
-[[gnu::noinline]] s32 CachedInterpreter::LoadStoreFastCold(PowerPC::PowerPCState& ppc_state,
-                                                           const void* payload)
+inline s32 CachedInterpreter::LoadStoreFastColdBody(PowerPC::PowerPCState& ppc_state,
+                                                    const void* payload)
 {
   using Record =
       std::conditional_t<checked, InterpretAndCheckExceptionsOperands, CompactInstOperands>;
@@ -4056,11 +4035,25 @@ template <CIMemKind kind, bool checked>
   CI_CHAIN_EXIT(payload, sizeof(Record));
 }
 
+template <CIMemKind kind>
+[[gnu::noinline]] s32 CachedInterpreter::LoadStoreFastCold(PowerPC::PowerPCState& ppc_state,
+                                                           const void* payload)
+{
+  return LoadStoreFastColdBody<kind, false>(ppc_state, payload);
+}
+
+template <CIMemKind kind>
+[[gnu::cold, gnu::noinline]] s32
+CachedInterpreter::LoadStoreFastColdChecked(PowerPC::PowerPCState& ppc_state, const void* payload)
+{
+  return LoadStoreFastColdBody<kind, true>(ppc_state, payload);
+}
+
 // RewindBox CIR+: out-of-line quantized U8/S8/U16/S16 PSQ host-RAM path so LoadStoreFast<PSQL/PSQST>
 // stays a compact leaf handler on the hot QUANTIZE_FLOAT path without spilling registers.
 template <CIMemKind kind, bool indexed, bool update, bool checked>
-[[gnu::noinline]] s32 CachedInterpreter::LoadStoreFastPsqQuantized(PowerPC::PowerPCState& ppc_state,
-                                                                   const void* payload)
+inline s32 CachedInterpreter::LoadStoreFastPsqQuantizedBody(PowerPC::PowerPCState& ppc_state,
+                                                            const void* payload)
 {
   using Record =
       std::conditional_t<checked, InterpretAndCheckExceptionsOperands, CompactInstOperands>;
@@ -4069,7 +4062,12 @@ template <CIMemKind kind, bool indexed, bool update, bool checked>
       ppc_state.gpr[inst.RA] + (indexed ? ppc_state.gpr[inst.RB] : static_cast<u32>(s32{inst.SIMM_12}));
   u8* const page = CI_PagePtr(ppc_state, ea);
   if (page == nullptr) [[unlikely]]
-    CI_MUSTTAIL return LoadStoreFastCold<kind, checked>(ppc_state, payload);
+  {
+    if constexpr (checked)
+      CI_MUSTTAIL return LoadStoreFastColdChecked<kind>(ppc_state, payload);
+    else
+      CI_MUSTTAIL return LoadStoreFastCold<kind>(ppc_state, payload);
+  }
   const u32 offset = ea & CI_PAGE_OFFSET_MASK;
   u8* const host = page + offset;
   const bool single = (indexed ? inst.Wx : inst.W) != 0;
@@ -4080,14 +4078,35 @@ template <CIMemKind kind, bool indexed, bool update, bool checked>
   else
     ok = CI_PsqStoreHost(ppc_state, inst.RS, ea, host, offset, single, gqr);
   if (!ok) [[unlikely]]
-    CI_MUSTTAIL return LoadStoreFastCold<kind, checked>(ppc_state, payload);
+  {
+    if constexpr (checked)
+      CI_MUSTTAIL return LoadStoreFastColdChecked<kind>(ppc_state, payload);
+    else
+      CI_MUSTTAIL return LoadStoreFastCold<kind>(ppc_state, payload);
+  }
   if constexpr (update)
     ppc_state.gpr[inst.RA] = ea;
   CI_CHAIN_EXIT(payload, sizeof(Record));
 }
 
+template <CIMemKind kind, bool indexed, bool update>
+[[gnu::noinline]] s32 CachedInterpreter::LoadStoreFastPsqQuantized(PowerPC::PowerPCState& ppc_state,
+                                                                   const void* payload)
+{
+  return LoadStoreFastPsqQuantizedBody<kind, indexed, update, false>(ppc_state, payload);
+}
+
+template <CIMemKind kind, bool indexed, bool update>
+[[gnu::cold, gnu::noinline]] s32
+CachedInterpreter::LoadStoreFastPsqQuantizedChecked(PowerPC::PowerPCState& ppc_state,
+                                                    const void* payload)
+{
+  return LoadStoreFastPsqQuantizedBody<kind, indexed, update, true>(ppc_state, payload);
+}
+
 template <CIMemKind kind, bool indexed, bool update, bool checked>
-s32 CachedInterpreter::LoadStoreFast(PowerPC::PowerPCState& ppc_state, const void* payload)
+inline s32 CachedInterpreter::LoadStoreFastBody(PowerPC::PowerPCState& ppc_state,
+                                                const void* payload)
 {
   using Record =
       std::conditional_t<checked, InterpretAndCheckExceptionsOperands, CompactInstOperands>;
@@ -4105,7 +4124,10 @@ s32 CachedInterpreter::LoadStoreFast(PowerPC::PowerPCState& ppc_state, const voi
   u8* const page = CI_PagePtr(ppc_state, ea);
   if (page == nullptr || (ea & CI_AlignMask(kind)) != 0) [[unlikely]]
   {
-    CI_MUSTTAIL return LoadStoreFastCold<kind, checked>(ppc_state, payload);
+    if constexpr (checked)
+      CI_MUSTTAIL return LoadStoreFastColdChecked<kind>(ppc_state, payload);
+    else
+      CI_MUSTTAIL return LoadStoreFastCold<kind>(ppc_state, payload);
   }
   const u32 offset = ea & CI_PAGE_OFFSET_MASK;
   u8* const host = page + offset;
@@ -4113,7 +4135,12 @@ s32 CachedInterpreter::LoadStoreFast(PowerPC::PowerPCState& ppc_state, const voi
   if constexpr (CI_IsSubWordStore(kind))
   {
     if (CI_IsWriteInhibitedPage(ppc_state, ea)) [[unlikely]]
-      CI_MUSTTAIL return LoadStoreFastCold<kind, checked>(ppc_state, payload);
+    {
+      if constexpr (checked)
+        CI_MUSTTAIL return LoadStoreFastColdChecked<kind>(ppc_state, payload);
+      else
+        CI_MUSTTAIL return LoadStoreFastCold<kind>(ppc_state, payload);
+    }
   }
 
   switch (kind)
@@ -4165,7 +4192,12 @@ s32 CachedInterpreter::LoadStoreFast(PowerPC::PowerPCState& ppc_state, const voi
   case CIMemKind::STFD:
     // The second word may sit on the next BAT page, which need not be host-contiguous.
     if (offset > PowerPC::BAT_PAGE_SIZE - sizeof(u64)) [[unlikely]]
-      CI_MUSTTAIL return LoadStoreFastCold<kind, checked>(ppc_state, payload);
+    {
+      if constexpr (checked)
+        CI_MUSTTAIL return LoadStoreFastColdChecked<kind>(ppc_state, payload);
+      else
+        CI_MUSTTAIL return LoadStoreFastCold<kind>(ppc_state, payload);
+    }
     if constexpr (kind == CIMemKind::LFD)
       ppc_state.ps[inst.FD].SetPS0(Common::swap64(CI_ReadHost<u64>(host)));
     else
@@ -4178,7 +4210,12 @@ s32 CachedInterpreter::LoadStoreFast(PowerPC::PowerPCState& ppc_state, const voi
     const u32 first = inst.RD;
     const u32 bytes = (32 - first) * sizeof(u32);
     if (offset + bytes > PowerPC::BAT_PAGE_SIZE || ppc_state.msr.LE) [[unlikely]]
-      CI_MUSTTAIL return LoadStoreFastCold<kind, checked>(ppc_state, payload);
+    {
+      if constexpr (checked)
+        CI_MUSTTAIL return LoadStoreFastColdChecked<kind>(ppc_state, payload);
+      else
+        CI_MUSTTAIL return LoadStoreFastCold<kind>(ppc_state, payload);
+    }
     u8* p = host;
     for (u32 r = first; r < 32; ++r, p += sizeof(u32))
     {
@@ -4197,14 +4234,27 @@ s32 CachedInterpreter::LoadStoreFast(PowerPC::PowerPCState& ppc_state, const voi
     const EQuantizeType type =
         (kind == CIMemKind::PSQL) ? gqr.ld_type.Value() : gqr.st_type.Value();
     if (HID2(ppc_state).LSQE == 0 || ppc_state.msr.LE) [[unlikely]]
-      CI_MUSTTAIL return LoadStoreFastCold<kind, checked>(ppc_state, payload);
+    {
+      if constexpr (checked)
+        CI_MUSTTAIL return LoadStoreFastColdChecked<kind>(ppc_state, payload);
+      else
+        CI_MUSTTAIL return LoadStoreFastCold<kind>(ppc_state, payload);
+    }
     if (type != QUANTIZE_FLOAT) [[unlikely]]
-      CI_MUSTTAIL return LoadStoreFastPsqQuantized<kind, indexed, update, checked>(ppc_state,
-                                                                                          payload);
+    {
+      if constexpr (checked)
+        CI_MUSTTAIL return LoadStoreFastPsqQuantizedChecked<kind, indexed, update>(ppc_state,
+                                                                                   payload);
+      else
+        CI_MUSTTAIL return LoadStoreFastPsqQuantized<kind, indexed, update>(ppc_state, payload);
+    }
     if ((ea & 3u) != 0 || (!single && offset > PowerPC::BAT_PAGE_SIZE - 2 * sizeof(u32)))
         [[unlikely]]
     {
-      CI_MUSTTAIL return LoadStoreFastCold<kind, checked>(ppc_state, payload);
+      if constexpr (checked)
+        CI_MUSTTAIL return LoadStoreFastColdChecked<kind>(ppc_state, payload);
+      else
+        CI_MUSTTAIL return LoadStoreFastCold<kind>(ppc_state, payload);
     }
     if constexpr (kind == CIMemKind::PSQL)
     {
@@ -4226,7 +4276,10 @@ s32 CachedInterpreter::LoadStoreFast(PowerPC::PowerPCState& ppc_state, const voi
     if (!HID0(ppc_state).DCE ||
         (s_low_dcbz_hack && ea >= 0x80000000 && ea < 0x80008000)) [[unlikely]]
     {
-      CI_MUSTTAIL return LoadStoreFastCold<kind, checked>(ppc_state, payload);
+      if constexpr (checked)
+        CI_MUSTTAIL return LoadStoreFastColdChecked<kind>(ppc_state, payload);
+      else
+        CI_MUSTTAIL return LoadStoreFastCold<kind>(ppc_state, payload);
     }
     std::memset(page + (offset & ~u32{31}), 0, 32);
     break;
@@ -4235,6 +4288,19 @@ s32 CachedInterpreter::LoadStoreFast(PowerPC::PowerPCState& ppc_state, const voi
   if constexpr (update)
     ppc_state.gpr[inst.RA] = ea;
   CI_CHAIN_EXIT(payload, sizeof(Record));
+}
+
+template <CIMemKind kind, bool indexed, bool update>
+s32 CachedInterpreter::LoadStoreFast(PowerPC::PowerPCState& ppc_state, const void* payload)
+{
+  return LoadStoreFastBody<kind, indexed, update, false>(ppc_state, payload);
+}
+
+template <CIMemKind kind, bool indexed, bool update>
+[[gnu::cold]] s32 CachedInterpreter::LoadStoreFastCheckedImpl(PowerPC::PowerPCState& ppc_state,
+                                                              const void* payload)
+{
+  return LoadStoreFastBody<kind, indexed, update, true>(ppc_state, payload);
 }
 
 [[gnu::cold]] s32 CachedInterpreter::LoadStoreFast(std::ostream& stream, const void* payload)
@@ -5231,7 +5297,7 @@ s32 CachedInterpreter::EndBlockChained(PowerPC::PowerPCState& ppc_state, const v
   return EndBlock<false>(ppc_state, *static_cast<const EndBlockOperands<false>*>(payload));
 }
 
-s32 CachedInterpreter::ExecuteFusedPsqSeqChained(PowerPC::PowerPCState& ppc_state,
+[[gnu::cold]] s32 CachedInterpreter::ExecuteFusedPsqSeqChained(PowerPC::PowerPCState& ppc_state,
                                                  const void* payload)
 {
   ExecuteFusedPsqSeq<false>(ppc_state, *static_cast<const ExecuteFusedPsqSeqOperands*>(payload));
@@ -5259,8 +5325,8 @@ s32 CachedInterpreter::InterpretChained(PowerPC::PowerPCState& ppc_state, const 
                                                                            bool checked)
 {
 #define CI_LS_PICK(K, X, U)                                                                        \
-  return checked ? AnyCallback{LoadStoreFast<CIMemKind::K, X, U, true>} :                          \
-                   AnyCallback{LoadStoreFast<CIMemKind::K, X, U, false>}
+  return checked ? AnyCallback{LoadStoreFastCheckedImpl<CIMemKind::K, X, U>} :                     \
+                   AnyCallback{LoadStoreFast<CIMemKind::K, X, U>}
 #define CI_LS_FORMS(K)                                                                             \
   case CIMemKind::K:                                                                               \
     if (indexed)                                                                                   \
