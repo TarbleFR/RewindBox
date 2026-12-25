@@ -251,5 +251,6 @@ void main() {
     await unmountScreen(tester);
     await tester.pump();
     expect(cancelCalls, 2);
+    debugDefaultTargetPlatformOverride = null;
   });
 }
