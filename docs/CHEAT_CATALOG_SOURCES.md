@@ -707,3 +707,159 @@ remain implementation follow-ups.
 - [60 FPS inventory](evidence/cheats478-fps.json): 1,926 available selections in supported PS1, PS2, PS3, PSP, GameCube, Wii and NDS paths; exact edition and source requirements still apply.
 - [Build 479 lookup changes, source-version limits and test evidence](build479-fast-cheats.md). BLES00113 01.01 remains without an attested compatible runtime program; published 01.00 addresses are not relabeled.
 - [Central project credits](LEGAL_AND_CREDITS.md) and [root notice](../NOTICE.md).
+
+## December 2026 unified catalogue expansion
+
+Additive delta published from `tools/cheats/publish_delta_202612_exp.py`: **+18,218 programs** across **15 new contributing source entries**. Total catalogue: **78 sources**, **2,426,314 programs**, **58,092 identity groups**, **895 packs** (`v2/manifest.json.gz`: 9,470,711 B).
+
+Existing v1 and v2 packs remain byte-identical; withheld sources (including `pokemonfrance`) remain excluded with their credits. Unhosted sources carry zero code fields in v2 and are resolved by verified SHA-256 origin recipes.
+
+### countnull10 PCSX2 Cheats (Dec 2026)
+
+- **Source entry:** `countnull_ps2_202612exp`.
+- **Source:** [countnull10 PCSX2 Cheats (Dec 2026)](https://github.com/countnull10/pcsx2-cheats).
+- **Recorded rights notice:** MIT (countnull10); original authors retained
+- **Pinned input revision:** `a478abbec62e71ac1279457a815afe177cf6145a`.
+- **Pinned input SHA-256:** `22bda089810194e1f000353d6bac647a7e6516cd9cc99d3f0903b88c338199ef`.
+- **Added programs:** 16.
+- **Imported scope:** Complete edition-pinned PCSX2 .pnach cheat programs (<SERIAL>_<CRC>.pnach)
+
+### Luckisugar RPCS3 God of War III Patches (Dec 2026)
+
+- **Source entry:** `luckisugar_gow3_202612exp`.
+- **Source:** [Luckisugar RPCS3 God of War III Patches (Dec 2026)](https://github.com/Luckisugar/rpcs3-gow3-patches).
+- **Recorded rights notice:** MIT (Luckisugar); original patch authors retained
+- **Pinned input revision:** `ca85a78e9f018904490b8bf8749a67345000a22f`.
+- **Pinned input SHA-256:** `ba731b39ff56f795d3d88450dec5c51e2a21fecd173919c4a11c2e7bb44732ea`.
+- **Added programs:** 14.
+- **Imported scope:** Complete authored native PPU YAML documents from Luckisugar/rpcs3-gow3-patches
+
+### Libretro Database (Dec 2026 expansion delta)
+
+- **Source entry:** `libretro_202612exp`.
+- **Source:** [Libretro Database (Dec 2026 expansion delta)](https://github.com/libretro/libretro-database).
+- **Recorded rights notice:** CC BY-SA 4.0 (libretro-database data), original source attribution retained
+- **Pinned input revision:** `75b018f679a938334ef4e3c4981e53ecfa6341fc`.
+- **Pinned input SHA-256:** `1748435514e7c27b60ab2f16a6363e89c6c9c871250942eb6ba5b504eb33f78b`.
+- **Added programs:** 7.
+- **Imported scope:** Delta of genuinely new complete programs from moved libretro-database HEAD, deduplicated globally per system
+
+### PS2-Widescreen pnach-DB (Dec 2026)
+
+- **Source entry:** `ps2_widescreen_db_202612exp`.
+- **Source:** [PS2-Widescreen pnach-DB (Dec 2026)](https://github.com/PS2-Widescreen/pnach-DB).
+- **Recorded rights notice:** Unspecified; preserve original author rights and source notices
+- **Pinned input revision:** `91902dd63b67b7c8e2fcdf71b165b8e21f415346`.
+- **Pinned input SHA-256:** `87c4936cf847089306817f5717fcbf09a47e5307ea3452768a429e2a3b25570e`.
+- **Added programs:** 230.
+- **Imported scope:** Delta of complete edition-pinned PS2 widescreen .pnach programs; origin-only recipes in v2
+
+### ApelFactory PPSSPP Cheat DB (Dec 2026)
+
+- **Source entry:** `apelfactory_psp_202612exp`.
+- **Source:** [ApelFactory PPSSPP Cheat DB (Dec 2026)](https://github.com/ApelFactory/ppsspp-psp-cheatdb).
+- **Recorded rights notice:** Unspecified; preserve original author rights and source notices
+- **Pinned input revision:** `a0caf4c7e151e813781730046e46dabd815294e3`.
+- **Pinned input SHA-256:** `dccabd721d9716b8a3f506c1f453ae57faaa1914c87faac2ff8fb5a9bbfa2bec`.
+- **Added programs:** 1.
+- **Imported scope:** Delta of genuinely new complete PSP CWCheat programs; origin-only recipes in v2
+
+### TheAdmiester PCSX2 Cheats (Dec 2026)
+
+- **Source entry:** `theadmiester_ps2_202612exp`.
+- **Source:** [TheAdmiester PCSX2 Cheats (Dec 2026)](https://github.com/TheAdmiester/PCSX2-Cheats).
+- **Recorded rights notice:** Unspecified; preserve original author rights and source notices
+- **Pinned input revision:** `7a013d76be1906fb1a2dd9ca39d4e295861ac0fb`.
+- **Pinned input SHA-256:** `137bfdbc9a90e8f1c8446edaca7eb5af74ab357e3193ef05e8169a7070d1a766`.
+- **Added programs:** 40.
+- **Imported scope:** Delta of complete edition-pinned PS2 .pnach programs; origin-only recipes in v2
+
+### scottadkin Gran Turismo 3 PAL pnach (Dec 2026)
+
+- **Source entry:** `scottadkin_gt3_202612exp`.
+- **Source:** [scottadkin Gran Turismo 3 PAL pnach (Dec 2026)](https://github.com/scottadkin/Gran-Turismo-3-PAL-pnach).
+- **Recorded rights notice:** Unspecified; preserve original author rights and source notices
+- **Pinned input revision:** `497100ec3e08c86dd882792f6be6007c75d838b0`.
+- **Pinned input SHA-256:** `674ee34ac8db8e149641d99885a03e35426122d38af0a7a1bf8c66fd2f8b1e12`.
+- **Added programs:** 2.
+- **Imported scope:** Delta of complete edition-pinned Gran Turismo 3 PAL .pnach programs; origin-only recipes in v2
+
+### vcx33 Final Fantasy X International PCSX2 (Dec 2026)
+
+- **Source entry:** `vcx33_ffx_202612exp`.
+- **Source:** [vcx33 Final Fantasy X International PCSX2 (Dec 2026)](https://github.com/vcx33/Final-Fantasy-X-International-Cheat-Codes-PCSX2).
+- **Recorded rights notice:** Unspecified; preserve original author rights and source notices
+- **Pinned input revision:** `e6df94ea260114b189212542ba0da42414a0d5f9`.
+- **Pinned input SHA-256:** `42e91d5950318443345b023fef4bef0f647c79c252aab7b13fa276f48a822005`.
+- **Added programs:** 41.
+- **Imported scope:** Delta of complete edition-pinned Final Fantasy X International .pnach programs; origin-only recipes in v2
+
+### ike9000e PS2 / GT4 Online Patches (Dec 2026)
+
+- **Source entry:** `ike9000e_ps2_202612exp`.
+- **Source:** [ike9000e PS2 / GT4 Online Patches (Dec 2026)](https://github.com/ike9000e/game-patches-or-codes).
+- **Recorded rights notice:** Unspecified; preserve original author rights and source notices
+- **Pinned input revision:** `9c53fbe4f94d8a868a5fc12ad7396a7e982d33b7`.
+- **Pinned input SHA-256:** `d8854d0c907139e94e6094e721c1cce61fbb524dea435294cce4a2672a635c81`.
+- **Added programs:** 7.
+- **Imported scope:** Delta of complete edition-pinned PS2 .pnach programs; origin-only recipes in v2
+
+### PCSX2/pcsx2_patches (Dec 2026 origin delta)
+
+- **Source entry:** `pcsx2_patches_202612exp`.
+- **Source:** [PCSX2/pcsx2_patches (Dec 2026 origin delta)](https://github.com/PCSX2/pcsx2_patches).
+- **Recorded rights notice:** Unspecified; preserve original author rights and source notices
+- **Pinned input revision:** `1b2f9080d45ea626df84b818bcedf23c6edd635b`.
+- **Pinned input SHA-256:** `cdbf1ed296b42ae6e1473a45eaf45480d391c66f699f2b599574ab610f53f47c`.
+- **Added programs:** 6,760.
+- **Imported scope:** Delta of complete edition-pinned PS2 .pnach programs; origin-only recipes in v2
+
+### PeterDelta/PCSX2 (Dec 2026 origin delta)
+
+- **Source entry:** `peterdelta_ps2_202612exp`.
+- **Source:** [PeterDelta/PCSX2 (Dec 2026 origin delta)](https://github.com/PeterDelta/PCSX2).
+- **Recorded rights notice:** Unspecified; preserve original author rights and source notices
+- **Pinned input revision:** `194eef5240771dde6cb91dbbae8550b1020033ad`.
+- **Pinned input SHA-256:** `3546b325fb9198604b7acdda4dd85610fcb13982e3241a8a8a5c34220d6b76d6`.
+- **Added programs:** 2,568.
+- **Imported scope:** Delta of complete edition-pinned PS2 .pnach programs; origin-only recipes in v2
+
+### Gabominated/PCSX2 (Dec 2026 origin delta)
+
+- **Source entry:** `gabominated_ps2_202612exp`.
+- **Source:** [Gabominated/PCSX2 (Dec 2026 origin delta)](https://github.com/Gabominated/PCSX2).
+- **Recorded rights notice:** Unspecified; preserve original author rights and source notices
+- **Pinned input revision:** `5256e328979c88ee922157c94485872c7e12f072`.
+- **Pinned input SHA-256:** `79b929a08de1e8596e4ff75ea8a2da1a51e6c674dd31a2fe830360a7f9ee4aba`.
+- **Added programs:** 943.
+- **Imported scope:** Delta of complete edition-pinned PS2 .pnach programs; origin-only recipes in v2
+
+### Saramagrean/NetherSX2-cheats (Dec 2026 origin delta)
+
+- **Source entry:** `nethersx2_ps2_202612exp`.
+- **Source:** [Saramagrean/NetherSX2-cheats (Dec 2026 origin delta)](https://github.com/Saramagrean/NetherSX2-cheats).
+- **Recorded rights notice:** Unspecified; preserve original author rights and source notices
+- **Pinned input revision:** `52187122e0adf73a50869b52ce9143e878ab4129`.
+- **Pinned input SHA-256:** `cc51d4455f2078ebcc92c694a4e5726265788652672b370d627a9ff934c34ca6`.
+- **Added programs:** 6,895.
+- **Imported scope:** Delta of complete edition-pinned PS2 .pnach programs; origin-only recipes in v2
+
+### Eszuri/CHEAT_GAME_PS2 (Dec 2026 origin delta)
+
+- **Source entry:** `eszuri_ps2_202612exp`.
+- **Source:** [Eszuri/CHEAT_GAME_PS2 (Dec 2026 origin delta)](https://github.com/Eszuri/CHEAT_GAME_PS2).
+- **Recorded rights notice:** Unspecified; preserve original author rights and source notices
+- **Pinned input revision:** `e61c38692f450e7b4c4c3e00cc9dd07178b0cfa3`.
+- **Pinned input SHA-256:** `f179d383ab13c5024a2cdd035a7afadf2a8710101a9e1316588e5ed92ea452fa`.
+- **Added programs:** 20.
+- **Imported scope:** Delta of complete edition-pinned PS2 .pnach programs; origin-only recipes in v2
+
+### YukiXXL PS2-modding (Dec 2026 exp delta)
+
+- **Source entry:** `yuki_pnach_202612exp`.
+- **Source:** [YukiXXL PS2-modding (Dec 2026 exp delta)](https://github.com/YukiXXL/PS2-modding).
+- **Recorded rights notice:** Unspecified; preserve original author rights and source notices
+- **Pinned input revision:** `942820d901bfeb0180ae6a9efd9692290b04df31`.
+- **Pinned input SHA-256:** `3dc007045d8eb6c99f978225a5f6311490c3d78c25dca0403a0fbce3eb835de9`.
+- **Added programs:** 674.
+- **Imported scope:** Delta of newly added complete PS2 .pnach programs; origin-only recipes in v2

@@ -249,12 +249,40 @@ class ByTitle(Source):
         return [f for f in self.files if f.rsplit('/', 1)[-1] in (title, title + '.xml')]
 
 
+class PnachByCrc(Source):
+    """Indexes .pnach files by 8-hex CRC in filename for O(1) lookup."""
+
+    CRC_RE = re.compile(r'(?<![0-9A-Fa-f])([0-9A-Fa-f]{8})(?![0-9A-Fa-f])')
+
+    def __init__(self, root):
+        super().__init__(root)
+        self.by_crc = collections.defaultdict(list)
+        for path in self.files:
+            if not path.lower().endswith('.pnach'):
+                continue
+            stem = path.rsplit('/', 1)[-1].rsplit('.', 1)[0]
+            for match in self.CRC_RE.findall(stem):
+                self.by_crc[match.upper()].append(path)
+
+    def rule(self, game, program):
+        out = []
+        for crc in identities(game, 'pcsx2-executable-crc'):
+            out.extend(self.by_crc.get(crc.upper(), []))
+        return out or super().rule(game, program)
+
+
 SOURCES = {'geckoarchive': Gecko, 'duckstation': DuckStation, 'cwcheat': Source, 'lunamoo': Source,
            'psxdatacenter_v2_478': Source, 'shadow_pnach478': Source, 'pal_pnach478': Source,
            'yuki_pnach478': Source, 'weed_sheet': ByTitle, 'mighty_mo': MightyMo, 'dillonhafer_xml': Source,
            'delta_workbook': Source, 'mister': MiSTer, 'fbneo': FBNeo,
            'cwcheat_202612': Source, 'mister_202612': MiSTer, 'tlin_psp43_202612': Source,
-           'fbneo_202612': FBNeo, 'weed_sheet_202612': ByTitle, 'duckstation_202612': DuckStation}
+           'fbneo_202612': FBNeo, 'weed_sheet_202612': ByTitle, 'duckstation_202612': DuckStation,
+           'ps2_widescreen_db_202612exp': PnachByCrc, 'apelfactory_psp_202612exp': Source,
+           'theadmiester_ps2_202612exp': PnachByCrc, 'scottadkin_gt3_202612exp': PnachByCrc,
+           'vcx33_ffx_202612exp': PnachByCrc, 'ike9000e_ps2_202612exp': PnachByCrc,
+           'pcsx2_patches_202612exp': PnachByCrc, 'peterdelta_ps2_202612exp': PnachByCrc,
+           'gabominated_ps2_202612exp': PnachByCrc, 'nethersx2_ps2_202612exp': PnachByCrc,
+           'eszuri_ps2_202612exp': PnachByCrc, 'yuki_pnach_202612exp': PnachByCrc}
 
 
 def locate(raw, data, encoding):

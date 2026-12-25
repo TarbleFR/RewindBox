@@ -18,8 +18,8 @@
    "programs": 4336
   },
   "licence-declared": {
-   "sources": 16,
-   "programs": 1031717
+   "sources": 19,
+   "programs": 1031754
   },
   "compiler-licence": {
    "sources": 14,
@@ -34,8 +34,8 @@
    "programs": 44031
   },
   "no-licence-evidence": {
-   "sources": 27,
-   "programs": 622716
+   "sources": 39,
+   "programs": 640897
   },
   "withheld": {
    "sources": 5,
@@ -785,6 +785,171 @@
    "verdict": "tooling-licence-only",
    "evidence": "Scripts MIT; cheat-code rights remain with original authors (duckstation/chtdb at 9e5b52552f85, 2026-12-20); published by origin recipe only in v2",
    "maintainer_decision": "keep published (December 2026 unified catalogue enrichment; origin-only in v2 for unhosted verdicts)"
+  },
+  {
+   "id": "countnull_ps2_202612exp",
+   "name": "countnull10 PCSX2 Cheats (Dec 2026)",
+   "url": "https://github.com/countnull10/pcsx2-cheats",
+   "revision": "a478abbec62e71ac1279457a815afe177cf6145a",
+   "programs": 16,
+   "license_metadata": "MIT (countnull10); original authors retained",
+   "verdict": "licence-declared",
+   "evidence": "MIT License (countnull10/pcsx2-cheats at a478abbec62e)",
+   "maintainer_decision": "keep published (December 2026 unified catalogue expansion; origin-only in v2 for unhosted verdicts)"
+  },
+  {
+   "id": "luckisugar_gow3_202612exp",
+   "name": "Luckisugar RPCS3 God of War III Patches (Dec 2026)",
+   "url": "https://github.com/Luckisugar/rpcs3-gow3-patches",
+   "revision": "ca85a78e9f018904490b8bf8749a67345000a22f",
+   "programs": 14,
+   "license_metadata": "MIT (Luckisugar); original patch authors retained",
+   "verdict": "licence-declared",
+   "evidence": "MIT License (Luckisugar/rpcs3-gow3-patches at ca85a78e9f01)",
+   "maintainer_decision": "keep published (December 2026 unified catalogue expansion; origin-only in v2 for unhosted verdicts)"
+  },
+  {
+   "id": "libretro_202612exp",
+   "name": "Libretro Database (Dec 2026 expansion delta)",
+   "url": "https://github.com/libretro/libretro-database",
+   "revision": "75b018f679a938334ef4e3c4981e53ecfa6341fc",
+   "programs": 7,
+   "license_metadata": "CC BY-SA 4.0 (libretro-database data), original source attribution retained",
+   "verdict": "licence-declared",
+   "evidence": "CC BY-SA 4.0 (libretro/libretro-database at 75b018f679a9)",
+   "maintainer_decision": "keep published (December 2026 unified catalogue expansion; origin-only in v2 for unhosted verdicts)"
+  },
+  {
+   "id": "ps2_widescreen_db_202612exp",
+   "name": "PS2-Widescreen pnach-DB (Dec 2026)",
+   "url": "https://github.com/PS2-Widescreen/pnach-DB",
+   "revision": "91902dd63b67b7c8e2fcdf71b165b8e21f415346",
+   "programs": 230,
+   "license_metadata": "Unspecified; preserve original author rights and source notices",
+   "verdict": "no-licence-evidence",
+   "evidence": "No redistribution licence verified in PS2-Widescreen/pnach-DB at 91902dd63b67; published by origin recipe only in v2 (zero hosted code)",
+   "maintainer_decision": "keep published (December 2026 unified catalogue expansion; origin-only in v2 for unhosted verdicts)"
+  },
+  {
+   "id": "apelfactory_psp_202612exp",
+   "name": "ApelFactory PPSSPP Cheat DB (Dec 2026)",
+   "url": "https://github.com/ApelFactory/ppsspp-psp-cheatdb",
+   "revision": "a0caf4c7e151e813781730046e46dabd815294e3",
+   "programs": 1,
+   "license_metadata": "Unspecified; preserve original author rights and source notices",
+   "verdict": "no-licence-evidence",
+   "evidence": "No redistribution licence verified in ApelFactory/ppsspp-psp-cheatdb at a0caf4c7e151; published by origin recipe only in v2 (zero hosted code)",
+   "maintainer_decision": "keep published (December 2026 unified catalogue expansion; origin-only in v2 for unhosted verdicts)"
+  },
+  {
+   "id": "theadmiester_ps2_202612exp",
+   "name": "TheAdmiester PCSX2 Cheats (Dec 2026)",
+   "url": "https://github.com/TheAdmiester/PCSX2-Cheats",
+   "revision": "7a013d76be1906fb1a2dd9ca39d4e295861ac0fb",
+   "programs": 40,
+   "license_metadata": "Unspecified; preserve original author rights and source notices",
+   "verdict": "no-licence-evidence",
+   "evidence": "No redistribution licence verified in TheAdmiester/PCSX2-Cheats at 7a013d76be19; published by origin recipe only in v2 (zero hosted code)",
+   "maintainer_decision": "keep published (December 2026 unified catalogue expansion; origin-only in v2 for unhosted verdicts)"
+  },
+  {
+   "id": "scottadkin_gt3_202612exp",
+   "name": "scottadkin Gran Turismo 3 PAL pnach (Dec 2026)",
+   "url": "https://github.com/scottadkin/Gran-Turismo-3-PAL-pnach",
+   "revision": "497100ec3e08c86dd882792f6be6007c75d838b0",
+   "programs": 2,
+   "license_metadata": "Unspecified; preserve original author rights and source notices",
+   "verdict": "no-licence-evidence",
+   "evidence": "No redistribution licence verified in scottadkin/Gran-Turismo-3-PAL-pnach at 497100ec3e08; published by origin recipe only in v2 (zero hosted code)",
+   "maintainer_decision": "keep published (December 2026 unified catalogue expansion; origin-only in v2 for unhosted verdicts)"
+  },
+  {
+   "id": "vcx33_ffx_202612exp",
+   "name": "vcx33 Final Fantasy X International PCSX2 (Dec 2026)",
+   "url": "https://github.com/vcx33/Final-Fantasy-X-International-Cheat-Codes-PCSX2",
+   "revision": "e6df94ea260114b189212542ba0da42414a0d5f9",
+   "programs": 41,
+   "license_metadata": "Unspecified; preserve original author rights and source notices",
+   "verdict": "no-licence-evidence",
+   "evidence": "No redistribution licence verified in vcx33/Final-Fantasy-X-International-Cheat-Codes-PCSX2 at e6df94ea2601; published by origin recipe only in v2 (zero hosted code)",
+   "maintainer_decision": "keep published (December 2026 unified catalogue expansion; origin-only in v2 for unhosted verdicts)"
+  },
+  {
+   "id": "ike9000e_ps2_202612exp",
+   "name": "ike9000e PS2 / GT4 Online Patches (Dec 2026)",
+   "url": "https://github.com/ike9000e/game-patches-or-codes",
+   "revision": "9c53fbe4f94d8a868a5fc12ad7396a7e982d33b7",
+   "programs": 7,
+   "license_metadata": "Unspecified; preserve original author rights and source notices",
+   "verdict": "no-licence-evidence",
+   "evidence": "No redistribution licence verified in ike9000e/game-patches-or-codes at 9c53fbe4f94d; published by origin recipe only in v2 (zero hosted code)",
+   "maintainer_decision": "keep published (December 2026 unified catalogue expansion; origin-only in v2 for unhosted verdicts)"
+  },
+  {
+   "id": "pcsx2_patches_202612exp",
+   "name": "PCSX2/pcsx2_patches (Dec 2026 origin delta)",
+   "url": "https://github.com/PCSX2/pcsx2_patches",
+   "revision": "1b2f9080d45ea626df84b818bcedf23c6edd635b",
+   "programs": 6760,
+   "license_metadata": "Unspecified; preserve original author rights and source notices",
+   "verdict": "no-licence-evidence",
+   "evidence": "No redistribution licence verified in PCSX2/pcsx2_patches at 1b2f9080d45e; published by origin recipe only in v2 (zero hosted code)",
+   "maintainer_decision": "keep published (December 2026 unified catalogue expansion; origin-only in v2 for unhosted verdicts)"
+  },
+  {
+   "id": "peterdelta_ps2_202612exp",
+   "name": "PeterDelta/PCSX2 (Dec 2026 origin delta)",
+   "url": "https://github.com/PeterDelta/PCSX2",
+   "revision": "194eef5240771dde6cb91dbbae8550b1020033ad",
+   "programs": 2568,
+   "license_metadata": "Unspecified; preserve original author rights and source notices",
+   "verdict": "no-licence-evidence",
+   "evidence": "No redistribution licence verified in PeterDelta/PCSX2 at 194eef524077; published by origin recipe only in v2 (zero hosted code)",
+   "maintainer_decision": "keep published (December 2026 unified catalogue expansion; origin-only in v2 for unhosted verdicts)"
+  },
+  {
+   "id": "gabominated_ps2_202612exp",
+   "name": "Gabominated/PCSX2 (Dec 2026 origin delta)",
+   "url": "https://github.com/Gabominated/PCSX2",
+   "revision": "5256e328979c88ee922157c94485872c7e12f072",
+   "programs": 943,
+   "license_metadata": "Unspecified; preserve original author rights and source notices",
+   "verdict": "no-licence-evidence",
+   "evidence": "No redistribution licence verified in Gabominated/PCSX2 at 5256e328979c; published by origin recipe only in v2 (zero hosted code)",
+   "maintainer_decision": "keep published (December 2026 unified catalogue expansion; origin-only in v2 for unhosted verdicts)"
+  },
+  {
+   "id": "nethersx2_ps2_202612exp",
+   "name": "Saramagrean/NetherSX2-cheats (Dec 2026 origin delta)",
+   "url": "https://github.com/Saramagrean/NetherSX2-cheats",
+   "revision": "52187122e0adf73a50869b52ce9143e878ab4129",
+   "programs": 6895,
+   "license_metadata": "Unspecified; preserve original author rights and source notices",
+   "verdict": "no-licence-evidence",
+   "evidence": "No redistribution licence verified in Saramagrean/NetherSX2-cheats at 52187122e0ad; published by origin recipe only in v2 (zero hosted code)",
+   "maintainer_decision": "keep published (December 2026 unified catalogue expansion; origin-only in v2 for unhosted verdicts)"
+  },
+  {
+   "id": "eszuri_ps2_202612exp",
+   "name": "Eszuri/CHEAT_GAME_PS2 (Dec 2026 origin delta)",
+   "url": "https://github.com/Eszuri/CHEAT_GAME_PS2",
+   "revision": "e61c38692f450e7b4c4c3e00cc9dd07178b0cfa3",
+   "programs": 20,
+   "license_metadata": "Unspecified; preserve original author rights and source notices",
+   "verdict": "no-licence-evidence",
+   "evidence": "No redistribution licence verified in Eszuri/CHEAT_GAME_PS2 at e61c38692f45; published by origin recipe only in v2 (zero hosted code)",
+   "maintainer_decision": "keep published (December 2026 unified catalogue expansion; origin-only in v2 for unhosted verdicts)"
+  },
+  {
+   "id": "yuki_pnach_202612exp",
+   "name": "YukiXXL PS2-modding (Dec 2026 exp delta)",
+   "url": "https://github.com/YukiXXL/PS2-modding",
+   "revision": "942820d901bfeb0180ae6a9efd9692290b04df31",
+   "programs": 674,
+   "license_metadata": "Unspecified; preserve original author rights and source notices",
+   "verdict": "no-licence-evidence",
+   "evidence": "No redistribution licence verified in YukiXXL/PS2-modding at 942820d901bf; published by origin recipe only in v2 (zero hosted code)",
+   "maintainer_decision": "keep published (December 2026 unified catalogue expansion; origin-only in v2 for unhosted verdicts)"
   }
  ],
  "decision_pending": null,

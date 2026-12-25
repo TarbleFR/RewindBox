@@ -43413,6 +43413,552 @@
           "format": "duckstation-cht"
         }
       ]
+    },
+    {
+      "id": "countnull_ps2_202612exp",
+      "name": "countnull10 PCSX2 Cheats (Dec 2026)",
+      "url": "https://github.com/countnull10/pcsx2-cheats",
+      "revision": "a478abbec62e71ac1279457a815afe177cf6145a",
+      "sha256": "22bda089810194e1f000353d6bac647a7e6516cd9cc99d3f0903b88c338199ef",
+      "download_url": "https://codeload.github.com/countnull10/pcsx2-cheats/tar.gz/a478abbec62e71ac1279457a815afe177cf6145a",
+      "license": "MIT (countnull10); original authors retained",
+      "research_id": 103,
+      "status": "available",
+      "import_scope": "Complete edition-pinned PCSX2 .pnach cheat programs (<SERIAL>_<CRC>.pnach)",
+      "publication": {
+        "enabled": true,
+        "reason": "Complete edition-pinned PCSX2 .pnach cheat programs (<SERIAL>_<CRC>.pnach)"
+      },
+      "archive": "tar.gz",
+      "members": [
+        {
+          "glob": "*.pnach",
+          "format": "edition-pnach"
+        }
+      ]
+    },
+    {
+      "id": "luckisugar_gow3_202612exp",
+      "name": "Luckisugar RPCS3 God of War III Patches (Dec 2026)",
+      "url": "https://github.com/Luckisugar/rpcs3-gow3-patches",
+      "revision": "ca85a78e9f018904490b8bf8749a67345000a22f",
+      "sha256": "ba731b39ff56f795d3d88450dec5c51e2a21fecd173919c4a11c2e7bb44732ea",
+      "download_url": "https://codeload.github.com/Luckisugar/rpcs3-gow3-patches/tar.gz/ca85a78e9f018904490b8bf8749a67345000a22f",
+      "license": "MIT (Luckisugar); original patch authors retained",
+      "research_id": 104,
+      "status": "available",
+      "import_scope": "Complete authored native PPU YAML documents from Luckisugar/rpcs3-gow3-patches",
+      "publication": {
+        "enabled": true,
+        "reason": "Complete authored native PPU YAML documents from Luckisugar/rpcs3-gow3-patches"
+      },
+      "archive": "tar.gz",
+      "members": [
+        {
+          "glob": "*.yml",
+          "format": "rpcs3-yaml"
+        }
+      ]
+    },
+    {
+      "id": "libretro_202612exp",
+      "name": "Libretro Database (Dec 2026 expansion delta)",
+      "url": "https://github.com/libretro/libretro-database",
+      "revision": "75b018f679a938334ef4e3c4981e53ecfa6341fc",
+      "sha256": "1748435514e7c27b60ab2f16a6363e89c6c9c871250942eb6ba5b504eb33f78b",
+      "download_url": "https://codeload.github.com/libretro/libretro-database/tar.gz/75b018f679a938334ef4e3c4981e53ecfa6341fc",
+      "license": "CC BY-SA 4.0 (libretro-database data), original source attribution retained",
+      "research_id": 105,
+      "status": "available",
+      "import_scope": "Delta of genuinely new complete programs from moved libretro-database HEAD, deduplicated globally per system",
+      "publication": {
+        "enabled": true,
+        "reason": "Delta of genuinely new complete programs from moved libretro-database HEAD, deduplicated globally per system"
+      },
+      "archive": "tar.gz",
+      "members": [
+        {
+          "glob": "*/cht/Nintendo - Nintendo Entertainment System/*.cht",
+          "format": "retroarch-cht",
+          "system": "nes",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Nintendo - Super Nintendo Entertainment System/*.cht",
+          "format": "retroarch-cht",
+          "system": "snes",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Nintendo - Game Boy/*.cht",
+          "format": "retroarch-cht",
+          "system": "gb",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Nintendo - Game Boy Color/*.cht",
+          "format": "retroarch-cht",
+          "system": "gbc",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Nintendo - Game Boy Advance/*.cht",
+          "format": "retroarch-cht",
+          "system": "gba",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Nintendo - Nintendo DS/*.cht",
+          "format": "retroarch-cht",
+          "system": "nds",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Nintendo - Nintendo 64/*.cht",
+          "format": "retroarch-cht",
+          "system": "n64",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Sony - PlayStation/*.cht",
+          "format": "retroarch-cht",
+          "system": "psx",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Sony - PlayStation Portable/*.cht",
+          "format": "retroarch-cht",
+          "system": "psp",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Sega - Mega Drive - Genesis/*.cht",
+          "format": "retroarch-cht",
+          "system": "md",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Sega - Mega-CD - Sega CD/*.cht",
+          "format": "retroarch-cht",
+          "system": "mcd",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Sega - 32X/*.cht",
+          "format": "retroarch-cht",
+          "system": "32x",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Sega - Master System - Mark III/*.cht",
+          "format": "retroarch-cht",
+          "system": "sms",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Sega - Game Gear/*.cht",
+          "format": "retroarch-cht",
+          "system": "gg",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Sega - SG-1000/*.cht",
+          "format": "retroarch-cht",
+          "system": "sg1000",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/NEC - PC Engine - TurboGrafx 16/*.cht",
+          "format": "retroarch-cht",
+          "system": "pce",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/NEC - PC Engine CD - TurboGrafx-CD/*.cht",
+          "format": "retroarch-cht",
+          "system": "pccd",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/NEC - PC-FX/*.cht",
+          "format": "retroarch-cht",
+          "system": "pcfx",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Bandai - WonderSwan/*.cht",
+          "format": "retroarch-cht",
+          "system": "ws",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Bandai - WonderSwan Color/*.cht",
+          "format": "retroarch-cht",
+          "system": "wsc",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/SNK - Neo Geo Pocket/*.cht",
+          "format": "retroarch-cht",
+          "system": "ngp",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/SNK - Neo Geo Pocket Color/*.cht",
+          "format": "retroarch-cht",
+          "system": "ngpc",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Atari - Lynx/*.cht",
+          "format": "retroarch-cht",
+          "system": "lynx",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Nintendo - Virtual Boy/*.cht",
+          "format": "retroarch-cht",
+          "system": "vb",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Atari - 2600/*.cht",
+          "format": "retroarch-cht",
+          "system": "2600",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Atari - 5200/*.cht",
+          "format": "retroarch-cht",
+          "system": "5200",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Atari - 7800/*.cht",
+          "format": "retroarch-cht",
+          "system": "7800",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Coleco - ColecoVision/*.cht",
+          "format": "retroarch-cht",
+          "system": "cv",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Mattel - Intellivision/*.cht",
+          "format": "retroarch-cht",
+          "system": "intv",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/FBNeo - Arcade Games/*.cht",
+          "format": "retroarch-cht",
+          "system": "arcade",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Nintendo - Family Computer Disk System/*.cht",
+          "format": "retroarch-cht",
+          "system": "nes",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Nintendo - Satellaview/*.cht",
+          "format": "retroarch-cht",
+          "system": "snes",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/NEC - PC Engine SuperGrafx/*.cht",
+          "format": "retroarch-cht",
+          "system": "pce",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Nintendo - Nintendo 64 (iQue)/*.cht",
+          "format": "retroarch-cht",
+          "system": "n64",
+          "title_from_filename": true
+        },
+        {
+          "glob": "*/cht/Nintendo - Nintendo 64 (Unreleased)/*.cht",
+          "format": "retroarch-cht",
+          "system": "n64",
+          "title_from_filename": true
+        }
+      ],
+      "identity_index_directory": "../../packages/libretro_internal_bridge/ios/Resources/Cheats"
+    },
+    {
+      "id": "ps2_widescreen_db_202612exp",
+      "name": "PS2-Widescreen pnach-DB (Dec 2026)",
+      "url": "https://github.com/PS2-Widescreen/pnach-DB",
+      "revision": "91902dd63b67b7c8e2fcdf71b165b8e21f415346",
+      "sha256": "87c4936cf847089306817f5717fcbf09a47e5307ea3452768a429e2a3b25570e",
+      "download_url": "https://codeload.github.com/PS2-Widescreen/pnach-DB/tar.gz/91902dd63b67b7c8e2fcdf71b165b8e21f415346",
+      "license": "Unspecified; preserve original author rights and source notices",
+      "research_id": 106,
+      "status": "available",
+      "import_scope": "Delta of complete edition-pinned PS2 widescreen .pnach programs; origin-only recipes in v2",
+      "publication": {
+        "enabled": true,
+        "reason": "Delta of complete edition-pinned PS2 widescreen .pnach programs; origin-only recipes in v2"
+      },
+      "archive": "tar.gz",
+      "members": [
+        {
+          "glob": "*/PNACH/*.pnach",
+          "format": "edition-pnach"
+        }
+      ]
+    },
+    {
+      "id": "apelfactory_psp_202612exp",
+      "name": "ApelFactory PPSSPP Cheat DB (Dec 2026)",
+      "url": "https://github.com/ApelFactory/ppsspp-psp-cheatdb",
+      "revision": "a0caf4c7e151e813781730046e46dabd815294e3",
+      "sha256": "dccabd721d9716b8a3f506c1f453ae57faaa1914c87faac2ff8fb5a9bbfa2bec",
+      "download_url": "https://raw.githubusercontent.com/ApelFactory/ppsspp-psp-cheatdb/a0caf4c7e151e813781730046e46dabd815294e3/cheat.db",
+      "license": "Unspecified; preserve original author rights and source notices",
+      "research_id": 107,
+      "status": "available",
+      "import_scope": "Delta of genuinely new complete PSP CWCheat programs; origin-only recipes in v2",
+      "publication": {
+        "enabled": true,
+        "reason": "Delta of genuinely new complete PSP CWCheat programs; origin-only recipes in v2"
+      },
+      "format": "cwcheat-db"
+    },
+    {
+      "id": "theadmiester_ps2_202612exp",
+      "name": "TheAdmiester PCSX2 Cheats (Dec 2026)",
+      "url": "https://github.com/TheAdmiester/PCSX2-Cheats",
+      "revision": "7a013d76be1906fb1a2dd9ca39d4e295861ac0fb",
+      "sha256": "137bfdbc9a90e8f1c8446edaca7eb5af74ab357e3193ef05e8169a7070d1a766",
+      "download_url": "https://codeload.github.com/TheAdmiester/PCSX2-Cheats/tar.gz/7a013d76be1906fb1a2dd9ca39d4e295861ac0fb",
+      "license": "Unspecified; preserve original author rights and source notices",
+      "research_id": 108,
+      "status": "available",
+      "import_scope": "Delta of complete edition-pinned PS2 .pnach programs; origin-only recipes in v2",
+      "publication": {
+        "enabled": true,
+        "reason": "Delta of complete edition-pinned PS2 .pnach programs; origin-only recipes in v2"
+      },
+      "archive": "tar.gz",
+      "members": [
+        {
+          "glob": "*.pnach",
+          "format": "edition-pnach"
+        }
+      ]
+    },
+    {
+      "id": "scottadkin_gt3_202612exp",
+      "name": "scottadkin Gran Turismo 3 PAL pnach (Dec 2026)",
+      "url": "https://github.com/scottadkin/Gran-Turismo-3-PAL-pnach",
+      "revision": "497100ec3e08c86dd882792f6be6007c75d838b0",
+      "sha256": "674ee34ac8db8e149641d99885a03e35426122d38af0a7a1bf8c66fd2f8b1e12",
+      "download_url": "https://codeload.github.com/scottadkin/Gran-Turismo-3-PAL-pnach/tar.gz/497100ec3e08c86dd882792f6be6007c75d838b0",
+      "license": "Unspecified; preserve original author rights and source notices",
+      "research_id": 109,
+      "status": "available",
+      "import_scope": "Delta of complete edition-pinned Gran Turismo 3 PAL .pnach programs; origin-only recipes in v2",
+      "publication": {
+        "enabled": true,
+        "reason": "Delta of complete edition-pinned Gran Turismo 3 PAL .pnach programs; origin-only recipes in v2"
+      },
+      "archive": "tar.gz",
+      "members": [
+        {
+          "glob": "*.pnach",
+          "format": "edition-pnach"
+        }
+      ]
+    },
+    {
+      "id": "vcx33_ffx_202612exp",
+      "name": "vcx33 Final Fantasy X International PCSX2 (Dec 2026)",
+      "url": "https://github.com/vcx33/Final-Fantasy-X-International-Cheat-Codes-PCSX2",
+      "revision": "e6df94ea260114b189212542ba0da42414a0d5f9",
+      "sha256": "42e91d5950318443345b023fef4bef0f647c79c252aab7b13fa276f48a822005",
+      "download_url": "https://codeload.github.com/vcx33/Final-Fantasy-X-International-Cheat-Codes-PCSX2/tar.gz/e6df94ea260114b189212542ba0da42414a0d5f9",
+      "license": "Unspecified; preserve original author rights and source notices",
+      "research_id": 110,
+      "status": "available",
+      "import_scope": "Delta of complete edition-pinned Final Fantasy X International .pnach programs; origin-only recipes in v2",
+      "publication": {
+        "enabled": true,
+        "reason": "Delta of complete edition-pinned Final Fantasy X International .pnach programs; origin-only recipes in v2"
+      },
+      "archive": "tar.gz",
+      "members": [
+        {
+          "glob": "*.pnach",
+          "format": "edition-pnach"
+        }
+      ]
+    },
+    {
+      "id": "ike9000e_ps2_202612exp",
+      "name": "ike9000e PS2 / GT4 Online Patches (Dec 2026)",
+      "url": "https://github.com/ike9000e/game-patches-or-codes",
+      "revision": "9c53fbe4f94d8a868a5fc12ad7396a7e982d33b7",
+      "sha256": "d8854d0c907139e94e6094e721c1cce61fbb524dea435294cce4a2672a635c81",
+      "download_url": "https://codeload.github.com/ike9000e/game-patches-or-codes/tar.gz/9c53fbe4f94d8a868a5fc12ad7396a7e982d33b7",
+      "license": "Unspecified; preserve original author rights and source notices",
+      "research_id": 111,
+      "status": "available",
+      "import_scope": "Delta of complete edition-pinned PS2 .pnach programs; origin-only recipes in v2",
+      "publication": {
+        "enabled": true,
+        "reason": "Delta of complete edition-pinned PS2 .pnach programs; origin-only recipes in v2"
+      },
+      "archive": "tar.gz",
+      "members": [
+        {
+          "glob": "*.pnach",
+          "format": "edition-pnach"
+        }
+      ]
+    },
+    {
+      "id": "pcsx2_patches_202612exp",
+      "name": "PCSX2/pcsx2_patches (Dec 2026 origin delta)",
+      "url": "https://github.com/PCSX2/pcsx2_patches",
+      "revision": "1b2f9080d45ea626df84b818bcedf23c6edd635b",
+      "sha256": "cdbf1ed296b42ae6e1473a45eaf45480d391c66f699f2b599574ab610f53f47c",
+      "download_url": "https://codeload.github.com/PCSX2/pcsx2_patches/tar.gz/1b2f9080d45ea626df84b818bcedf23c6edd635b",
+      "license": "Unspecified; preserve original author rights and source notices",
+      "research_id": 112,
+      "status": "available",
+      "import_scope": "Delta of complete edition-pinned PS2 .pnach programs; origin-only recipes in v2",
+      "publication": {
+        "enabled": true,
+        "reason": "Delta of complete edition-pinned PS2 .pnach programs; origin-only recipes in v2"
+      },
+      "archive": "tar.gz",
+      "members": [
+        {
+          "glob": "*/patches/*.pnach",
+          "format": "edition-pnach"
+        }
+      ]
+    },
+    {
+      "id": "peterdelta_ps2_202612exp",
+      "name": "PeterDelta/PCSX2 (Dec 2026 origin delta)",
+      "url": "https://github.com/PeterDelta/PCSX2",
+      "revision": "194eef5240771dde6cb91dbbae8550b1020033ad",
+      "sha256": "3546b325fb9198604b7acdda4dd85610fcb13982e3241a8a8a5c34220d6b76d6",
+      "download_url": "https://codeload.github.com/PeterDelta/PCSX2/tar.gz/194eef5240771dde6cb91dbbae8550b1020033ad",
+      "license": "Unspecified; preserve original author rights and source notices",
+      "research_id": 113,
+      "status": "available",
+      "import_scope": "Delta of complete edition-pinned PS2 .pnach programs; origin-only recipes in v2",
+      "publication": {
+        "enabled": true,
+        "reason": "Delta of complete edition-pinned PS2 .pnach programs; origin-only recipes in v2"
+      },
+      "archive": "tar.gz",
+      "members": [
+        {
+          "glob": "*.pnach",
+          "format": "edition-pnach"
+        }
+      ]
+    },
+    {
+      "id": "gabominated_ps2_202612exp",
+      "name": "Gabominated/PCSX2 (Dec 2026 origin delta)",
+      "url": "https://github.com/Gabominated/PCSX2",
+      "revision": "5256e328979c88ee922157c94485872c7e12f072",
+      "sha256": "79b929a08de1e8596e4ff75ea8a2da1a51e6c674dd31a2fe830360a7f9ee4aba",
+      "download_url": "https://codeload.github.com/Gabominated/PCSX2/tar.gz/5256e328979c88ee922157c94485872c7e12f072",
+      "license": "Unspecified; preserve original author rights and source notices",
+      "research_id": 114,
+      "status": "available",
+      "import_scope": "Delta of complete edition-pinned PS2 .pnach programs; origin-only recipes in v2",
+      "publication": {
+        "enabled": true,
+        "reason": "Delta of complete edition-pinned PS2 .pnach programs; origin-only recipes in v2"
+      },
+      "archive": "tar.gz",
+      "members": [
+        {
+          "glob": "*.pnach",
+          "format": "edition-pnach"
+        }
+      ]
+    },
+    {
+      "id": "nethersx2_ps2_202612exp",
+      "name": "Saramagrean/NetherSX2-cheats (Dec 2026 origin delta)",
+      "url": "https://github.com/Saramagrean/NetherSX2-cheats",
+      "revision": "52187122e0adf73a50869b52ce9143e878ab4129",
+      "sha256": "cc51d4455f2078ebcc92c694a4e5726265788652672b370d627a9ff934c34ca6",
+      "download_url": "https://codeload.github.com/Saramagrean/NetherSX2-cheats/tar.gz/52187122e0adf73a50869b52ce9143e878ab4129",
+      "license": "Unspecified; preserve original author rights and source notices",
+      "research_id": 115,
+      "status": "available",
+      "import_scope": "Delta of complete edition-pinned PS2 .pnach programs; origin-only recipes in v2",
+      "publication": {
+        "enabled": true,
+        "reason": "Delta of complete edition-pinned PS2 .pnach programs; origin-only recipes in v2"
+      },
+      "archive": "tar.gz",
+      "members": [
+        {
+          "glob": "*.pnach",
+          "format": "edition-pnach"
+        }
+      ]
+    },
+    {
+      "id": "eszuri_ps2_202612exp",
+      "name": "Eszuri/CHEAT_GAME_PS2 (Dec 2026 origin delta)",
+      "url": "https://github.com/Eszuri/CHEAT_GAME_PS2",
+      "revision": "e61c38692f450e7b4c4c3e00cc9dd07178b0cfa3",
+      "sha256": "f179d383ab13c5024a2cdd035a7afadf2a8710101a9e1316588e5ed92ea452fa",
+      "download_url": "https://codeload.github.com/Eszuri/CHEAT_GAME_PS2/tar.gz/e61c38692f450e7b4c4c3e00cc9dd07178b0cfa3",
+      "license": "Unspecified; preserve original author rights and source notices",
+      "research_id": 116,
+      "status": "available",
+      "import_scope": "Delta of complete edition-pinned PS2 .pnach programs; origin-only recipes in v2",
+      "publication": {
+        "enabled": true,
+        "reason": "Delta of complete edition-pinned PS2 .pnach programs; origin-only recipes in v2"
+      },
+      "archive": "tar.gz",
+      "members": [
+        {
+          "glob": "*.pnach",
+          "format": "edition-pnach"
+        }
+      ]
+    },
+    {
+      "id": "yuki_pnach_202612exp",
+      "name": "YukiXXL PS2-modding (Dec 2026 exp delta)",
+      "url": "https://github.com/YukiXXL/PS2-modding",
+      "revision": "942820d901bfeb0180ae6a9efd9692290b04df31",
+      "sha256": "3dc007045d8eb6c99f978225a5f6311490c3d78c25dca0403a0fbce3eb835de9",
+      "download_url": "https://codeload.github.com/YukiXXL/PS2-modding/tar.gz/942820d901bfeb0180ae6a9efd9692290b04df31",
+      "license": "Unspecified; preserve original author rights and source notices",
+      "research_id": 117,
+      "status": "available",
+      "import_scope": "Delta of newly added complete PS2 .pnach programs; origin-only recipes in v2",
+      "publication": {
+        "enabled": true,
+        "reason": "Delta of newly added complete PS2 .pnach programs; origin-only recipes in v2"
+      },
+      "archive": "tar.gz",
+      "members": [
+        {
+          "glob": "*/Cheat_Codes/*.pnach",
+          "format": "edition-pnach"
+        }
+      ]
     }
   ],
   "publication_policy": "Only available programs for reviewed current adapters; incomplete identities are edition candidates requiring confirmation. Historical references and failed/pending adaptations stay in the audit, not the active download."

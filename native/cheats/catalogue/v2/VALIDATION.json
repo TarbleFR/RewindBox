@@ -1,10 +1,10 @@
 {
-  "hosted_chunks": 28514,
-  "manifest_bytes": 8338469,
-  "manifest_sha256": "278103f1e0527e263475cca3216d6cbebae8a19d87e38480d893a2a312670e13",
-  "origin_bytes": 161767389,
-  "origin_files": 17578,
-  "origin_programs": 722946,
-  "pack_bytes": 268632547,
-  "skeleton_chunks": 25444
+  "hosted_chunks": 28526,
+  "manifest_bytes": 9470711,
+  "manifest_sha256": "714cf9060433b923465b859c8ea6043adc06d80c0acdb9843a3ce478e6f89252",
+  "origin_bytes": 178891135,
+  "origin_files": 31075,
+  "origin_programs": 741127,
+  "pack_bytes": 273920495,
+  "skeleton_chunks": 34666
 }
