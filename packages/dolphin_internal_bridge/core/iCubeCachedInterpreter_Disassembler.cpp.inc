@@ -200,6 +200,9 @@ CachedInterpreter::BuildDisasmLookupTable()
         };
         add(pick(false), static_cast<ErasedDisassemble>(CachedInterpreter::LoadStoreFast));
         add(pick(true), static_cast<ErasedDisassemble>(CachedInterpreter::LoadStoreFastChecked));
+        add(GetLoadStoreFastPsqQuantizedCallback(static_cast<CIMemKind>(kind), (form & 1) != 0,
+                                                 (form & 2) != 0),
+            static_cast<ErasedDisassemble>(CachedInterpreter::LoadStoreFast));
       }
     }
     for (const AnyCallback handler : GetMicroOpCallbacks())

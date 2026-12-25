@@ -476,6 +476,8 @@ private:
   // Null when the (kind, indexed, update) combination does not exist.
   [[gnu::cold]] static AnyCallback GetLoadStoreFastCallback(CIMemKind kind, bool indexed, bool update,
                                               bool checked);
+  [[gnu::cold]] static AnyCallback GetLoadStoreFastPsqQuantizedCallback(CIMemKind kind,
+                                                                        bool indexed, bool update);
   // iCube: specialized conditional branch (bc / bclr without LK, testing EITHER a CR bit OR the CTR).
   // The generic inline terminal decodes BO/BI on every execution, builds the whole 4-bit CR field to
   // read one bit, and branches on the guest outcome; mid-block it was then followed by a
@@ -654,6 +656,10 @@ private:
   static s32 QuadMemCold(PowerPC::PowerPCState& ppc_state, const void* payload);
   template <int kind>
   static s32 QuadMem(PowerPC::PowerPCState& ppc_state, const void* payload);
+  template <bool is_store>
+  static s32 QuadMemPsqQuantized(PowerPC::PowerPCState& ppc_state, const void* payload);
+  template <int kind>
+  static s32 QuadMemGpStore(PowerPC::PowerPCState& ppc_state, const void* payload);
   [[gnu::cold]] static AnyCallback GetQuadMemCallback(int kind);
   [[gnu::cold]] static std::vector<AnyCallback> GetQuadMemCallbacks();
   [[gnu::cold]] static s32 QuadMemDisasm(std::ostream& stream, const void* payload);

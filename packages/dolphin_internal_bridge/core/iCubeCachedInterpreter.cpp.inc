@@ -5720,6 +5720,26 @@ s32 CachedInterpreter::InterpretChained(PowerPC::PowerPCState& ppc_state, const 
   return nullptr;
 }
 
+[[gnu::cold]] CachedInterpreter::AnyCallback
+CachedInterpreter::GetLoadStoreFastPsqQuantizedCallback(CIMemKind kind, bool indexed, bool update)
+{
+#define CI_PSQ_Q_FORMS(K)                                                                          \
+  case CIMemKind::K:                                                                               \
+    if (indexed)                                                                                   \
+      return update ? AnyCallback{LoadStoreFastPsqQuantized<CIMemKind::K, true, true>} :           \
+                      AnyCallback{LoadStoreFastPsqQuantized<CIMemKind::K, true, false>};           \
+    return update ? AnyCallback{LoadStoreFastPsqQuantized<CIMemKind::K, false, true>} :            \
+                    AnyCallback{LoadStoreFastPsqQuantized<CIMemKind::K, false, false>}
+  switch (kind)
+  {
+    CI_PSQ_Q_FORMS(PSQL);
+    CI_PSQ_Q_FORMS(PSQST);
+  default:
+    return nullptr;
+  }
+#undef CI_PSQ_Q_FORMS
+}
+
 // iCube: integer load/stores as micro-ops, so a load or store no longer ends a fused run. Same page
 // lookup and the same fall-back rules as LoadStoreFast.
 namespace
@@ -7262,6 +7282,110 @@ s32 CachedInterpreter::QuadMem(PowerPC::PowerPCState& ppc_state, const void* pay
   CI_CHAIN_EXIT(payload, sizeof(QuadMemOperands));
 }
 
+// RewindBox CIR+: hot Cluster 1 handler for 3-4 consecutive quantized psq_l/psq_st (GQR1..7)
+// sharing one base GPR and GQR index, avoiding +8 MiB QuadMemCold jumps (THP/skeletal bursts).
+template <bool is_store>
+[[gnu::noinline]] s32 CachedInterpreter::QuadMemPsqQuantized(PowerPC::PowerPCState& ppc_state,
+                                                             const void* payload)
+{
+  static_assert(sizeof(QuadMemOperands) == 16);
+  const auto& ops = *static_cast<const QuadMemOperands*>(payload);
+  const u32 base = ppc_state.gpr[ops.ra];
+  const u32 ea0 = base + static_cast<u32>(s32{ops.off[0]});
+  const u32 ea1 = base + static_cast<u32>(s32{ops.off[1]});
+  const u32 ea2 = base + static_cast<u32>(s32{ops.off[2]});
+  const bool has4 = ops.count == 4;
+  const u32 ea3 = has4 ? (base + static_cast<u32>(s32{ops.off[3]})) : ea0;
+  u8* const page = CI_PagePtr(ppc_state, ea0);
+  const u32 diff = (ea0 ^ ea1) | (ea0 ^ ea2) | (ea0 ^ ea3);
+  if (page == nullptr || (diff >> PowerPC::BAT_INDEX_SHIFT) != 0 ||
+      HID2(ppc_state).LSQE == 0 || ppc_state.msr.LE) [[unlikely]]
+  {
+    CI_MUSTTAIL return QuadMemCold<is_store ? 7 : 6>(ppc_state, payload);
+  }
+  const u32 o0 = ea0 & CI_PAGE_OFFSET_MASK;
+  const u32 o1 = ea1 & CI_PAGE_OFFSET_MASK;
+  const u32 o2 = ea2 & CI_PAGE_OFFSET_MASK;
+  const u32 o3 = ea3 & CI_PAGE_OFFSET_MASK;
+  const u32 max_off = std::max(std::max(o0, o1), std::max(o2, o3));
+  const UGQR gqr(ppc_state.spr[SPR_GQR0 + (ops.psq_wi_packed & 7u)]);
+  const EQuantizeType qtype = is_store ? gqr.st_type.Value() : gqr.ld_type.Value();
+  const bool valid_type = (qtype == QUANTIZE_FLOAT || qtype == QUANTIZE_U8 ||
+                           qtype == QUANTIZE_U16 || qtype == QUANTIZE_S8 || qtype == QUANTIZE_S16);
+  if (!valid_type || max_off > PowerPC::BAT_PAGE_SIZE - 8u ||
+      (is_store && qtype != QUANTIZE_FLOAT && CI_IsWriteInhibitedPage(ppc_state, ea0))) [[unlikely]]
+  {
+    CI_MUSTTAIL return QuadMemCold<is_store ? 7 : 6>(ppc_state, payload);
+  }
+  const u32 offs[4] = {o0, o1, o2, o3};
+  const u32 eas[4] = {ea0, ea1, ea2, ea3};
+  for (u32 k = 0; k < ops.count; ++k)
+  {
+    const bool single = ((ops.psq_wi_packed >> (k * 4 + 3)) & 1u) != 0;
+    if constexpr (!is_store)
+      CI_PsqLoadHost(ppc_state, ops.regs[k], page + offs[k], offs[k], single, gqr);
+    else
+      CI_PsqStoreHost(ppc_state, ops.regs[k], eas[k], page + offs[k], offs[k], single, gqr);
+  }
+  CI_CHAIN_EXIT(payload, sizeof(QuadMemOperands));
+}
+
+// RewindBox CIR+: hot Cluster 1 handler for 3-4 consecutive same-offset stores (GX Gather Pipe
+// vertex/matrix/command bursts: stw/stfs/stfd/psq_st) with a single BAT gather-pipe check.
+template <int kind>
+[[gnu::noinline]] s32 CachedInterpreter::QuadMemGpStore(PowerPC::PowerPCState& ppc_state,
+                                                        const void* payload)
+{
+  static_assert(sizeof(QuadMemOperands) == 16);
+  static_assert(kind == 1 || kind == 3 || kind == 5 || kind == 7);
+  const auto& ops = *static_cast<const QuadMemOperands*>(payload);
+  const u32 ea = ppc_state.gpr[ops.ra] + static_cast<u32>(s32{ops.off[0]});
+  constexpr u32 max_bytes = (kind == 5 || kind == 7) ? 8u : 4u;
+  if ((ea & 0xFFFu) + max_bytes > 0x1000u || (ea & 3u) != 0 ||
+      !CI_IsGatherPipeWrite(ppc_state, ea)) [[unlikely]]
+  {
+    CI_MUSTTAIL return QuadMem<kind>(ppc_state, payload);
+  }
+  if constexpr (kind == 7)
+  {
+    const UGQR gqr(ppc_state.spr[SPR_GQR0 + (ops.psq_wi_packed & 7u)]);
+    if (HID2(ppc_state).LSQE == 0 || ppc_state.msr.LE || gqr.st_type != QUANTIZE_FLOAT) [[unlikely]]
+      CI_MUSTTAIL return QuadMemCold<7>(ppc_state, payload);
+  }
+  for (u32 k = 0; k < ops.count; ++k)
+  {
+    if constexpr (kind == 1)
+    {
+      const u32 word = Common::swap32(ppc_state.gpr[ops.regs[k]]);
+      std::memcpy(ppc_state.gather_pipe_ptr, &word, sizeof(u32));
+      ppc_state.gather_pipe_ptr += sizeof(u32);
+    }
+    else if constexpr (kind == 3)
+    {
+      const u32 word = Common::swap32(ConvertToSingle(ppc_state.ps[ops.regs[k]].PS0AsU64()));
+      std::memcpy(ppc_state.gather_pipe_ptr, &word, sizeof(u32));
+      ppc_state.gather_pipe_ptr += sizeof(u32);
+    }
+    else if constexpr (kind == 5)
+    {
+      const u64 dword = Common::swap64(ppc_state.ps[ops.regs[k]].PS0AsU64());
+      std::memcpy(ppc_state.gather_pipe_ptr, &dword, sizeof(u64));
+      ppc_state.gather_pipe_ptr += sizeof(u64);
+    }
+    else
+    {
+      const bool single = ((ops.psq_wi_packed >> (k * 4 + 3)) & 1u) != 0;
+      const auto& fs = ppc_state.ps[ops.regs[k]];
+      CI_GatherPipeAppendPsqFloat(ppc_state, fs.PS0AsU64(), fs.PS1AsU64(), single);
+    }
+    const auto pending =
+        static_cast<std::size_t>(ppc_state.gather_pipe_ptr - ppc_state.gather_pipe_base_ptr);
+    if (pending >= GPFifo::GATHER_PIPE_SIZE) [[unlikely]]
+      s_gpfifo->FastCheckGatherPipe();
+  }
+  CI_CHAIN_EXIT(payload, sizeof(QuadMemOperands));
+}
+
 [[gnu::cold]] CachedInterpreter::AnyCallback CachedInterpreter::GetQuadMemCallback(int kind)
 {
   switch (kind)
@@ -7274,6 +7398,12 @@ s32 CachedInterpreter::QuadMem(PowerPC::PowerPCState& ppc_state, const void* pay
   case 5: return AnyCallback{QuadMem<5>};
   case 6: return AnyCallback{QuadMem<6>};
   case 7: return AnyCallback{QuadMem<7>};
+  case 8: return AnyCallback{QuadMemPsqQuantized<false>};
+  case 9: return AnyCallback{QuadMemPsqQuantized<true>};
+  case 10: return AnyCallback{QuadMemGpStore<1>};
+  case 11: return AnyCallback{QuadMemGpStore<3>};
+  case 12: return AnyCallback{QuadMemGpStore<5>};
+  case 13: return AnyCallback{QuadMemGpStore<7>};
   default: return nullptr;
   }
 }
@@ -7281,7 +7411,7 @@ s32 CachedInterpreter::QuadMem(PowerPC::PowerPCState& ppc_state, const void* pay
 [[gnu::cold]] std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetQuadMemCallbacks()
 {
   std::vector<AnyCallback> out;
-  for (int k = 0; k < 8; ++k)
+  for (int k = 0; k < 14; ++k)
     out.push_back(GetQuadMemCallback(k));
   return out;
 }
@@ -8940,8 +9070,10 @@ struct CachedInterpreter::FastFpHandlers
       case 52: return PairOp::STFS;
       case 50: return PairOp::LFD;
       case 54: return PairOp::STFD;
-      case 56: return PairOp::PSQL;
-      case 60: return PairOp::PSQST;
+      // Keep non-zero GQR quantized psq_l/psq_st out of float-only RunPair so they execute on the
+      // direct hot LoadStoreFastPsqQuantized path without dragging their neighbor into PairColdBoth.
+      case 56: return c.inst.I == 0 ? PairOp::PSQL : PairOp::NONE;
+      case 60: return c.inst.I == 0 ? PairOp::PSQST : PairOp::NONE;
       default: return PairOp::NONE;
       }
     }
@@ -10382,7 +10514,26 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                 prev_micro_record = nullptr;
                 last_micro_record = nullptr;
                 last_epilogue_record = nullptr;
-                WriteChainable(GetQuadMemCallback(qkind), &qops, sizeof(qops));
+                int emit_qkind = qkind;
+                if ((qkind == 6 || qkind == 7) && shared_i != 0)
+                {
+                  emit_qkind = (qkind == 6) ? 8 : 9;
+                }
+                else if (qkind == 3 || qkind == 5 || qkind == 7)
+                {
+                  bool all_same_off = true;
+                  for (u32 k = 1; k < n; ++k)
+                  {
+                    if (qops.off[k] != qops.off[0])
+                    {
+                      all_same_off = false;
+                      break;
+                    }
+                  }
+                  if (all_same_off)
+                    emit_qkind = (qkind == 3) ? 11 : (qkind == 5 ? 12 : 13);
+                }
+                WriteChainable(GetQuadMemCallback(emit_qkind), &qops, sizeof(qops));
                 i += n - 1;
                 continue;
               }
@@ -10719,7 +10870,21 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                       prev_micro_record = nullptr;
                       last_micro_record = nullptr;
                       last_epilogue_record = nullptr;
-                      const int qkind = is_load ? 0 : 1;
+                      int qkind = is_load ? 0 : 1;
+                      if (!is_load)
+                      {
+                        bool all_same_off = true;
+                        for (u32 q = 1; q < n; ++q)
+                        {
+                          if (qops.off[q] != qops.off[0])
+                          {
+                            all_same_off = false;
+                            break;
+                          }
+                        }
+                        if (all_same_off)
+                          qkind = 10;
+                      }
                       WriteChainable(GetQuadMemCallback(qkind), &qops, sizeof(qops));
                       k += n - 1;
                       continue;
@@ -11609,8 +11774,13 @@ void CachedInterpreter::ResetFreeMemoryRanges()
         {
           if (const auto fast = CI_ClassifyLoadStore(op.inst))
           {
+            const bool direct_quantized_psq =
+                (fast->kind == CIMemKind::PSQL || fast->kind == CIMemKind::PSQST) &&
+                (fast->indexed ? op.inst.Ix : op.inst.I) != 0;
             const AnyCallback fast_cb =
-                GetLoadStoreFastCallback(fast->kind, fast->indexed, fast->update, false);
+                direct_quantized_psq ?
+                    GetLoadStoreFastPsqQuantizedCallback(fast->kind, fast->indexed, fast->update) :
+                    GetLoadStoreFastCallback(fast->kind, fast->indexed, fast->update, false);
             if (fast_cb != nullptr)
             {
               WriteChainable(fast_cb, &compact_operands, sizeof(compact_operands));
