@@ -1,15 +1,11 @@
 // Thread-safe, passive telemetry for the optional in-game performance graph.
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <cmath>
-#include <sys/resource.h>
 #include "VideoCommon/PerformanceMetrics.h"
 
 namespace CIRProfiler
 {
 std::string BuildSliceSampleReport(uint32_t top_n, uint64_t min_samples);
-// TEMP PROBE Seg64 - remove after next capture.
-void SnapshotSeg64CacheProbe(uint64_t* dojit_total, uint64_t* dojit_fp0, uint64_t* dojit_fp1,
-                             uint64_t* clear_cache, uint64_t* code_bytes, uint64_t* live_blocks);
 }
 
 #pragma GCC visibility push(default)
@@ -52,8 +48,6 @@ std::atomic<uint64_t> g_wii_input_active_polls[4] = {};
 // Per-stage CPU timing buckets in microseconds: 0=Fifo::RunGpuOnCpu, 1=AchievementManager::DoFrame,
 // 2=VertexManagerBase::Flush.
 std::atomic<uint64_t> g_cpu_stage_us[3] = {};
-// TEMP PROBE Seg64 - remove after next capture.
-std::atomic<bool> g_seg64_probe_reset{true};
 
 void DOLResetInputTelemetryCounters()
 {
@@ -66,292 +60,6 @@ void DOLResetInputTelemetryCounters()
   }
   for (int i = 0; i < 3; ++i)
     g_cpu_stage_us[i].store(0, std::memory_order_relaxed);
-  g_seg64_probe_reset.store(true, std::memory_order_release);
-}
-
-// TEMP PROBE Seg64 - remove after next physical iPhone capture.
-// Runs exclusively on the serial host performance-snapshot queue every ~4 s (zero hot-loop work).
-// Attributes per-thread Mach user/sys CPU, XNU VM/compressor/page-fault breakdown, and CIR+ cache stats.
-struct DOLSeg64ThrSample
-{
-  uint64_t tid = 0;
-  uint64_t user_us = 0;
-  uint64_t sys_us = 0;
-  char name[40] = {};
-};
-
-struct DOLSeg64ProbeState
-{
-  bool initialized = false;
-  double last_ts_ms = 0.0;
-  std::vector<DOLSeg64ThrSample> prev_threads;
-  uint32_t prev_faults = 0;
-  uint32_t prev_pageins = 0;
-  uint32_t prev_cow = 0;
-  uint32_t prev_csw = 0;
-  uint32_t prev_decompr = 0;
-  bool has_decompr = false;
-  uint64_t prev_minflt = 0;
-  uint64_t prev_majflt = 0;
-  uint64_t prev_nivcsw = 0;
-  uint64_t prev_dojit = 0;
-  uint64_t prev_dojit_fp0 = 0;
-  uint64_t prev_dojit_fp1 = 0;
-  uint64_t prev_clear = 0;
-};
-
-DOLSeg64ProbeState g_seg64_probe;
-
-void DOLMaybeEmitSeg64ThreadVmProbe(double timestamp_ms, bool is_cir)
-{
-  auto& st = g_seg64_probe;
-  if (g_seg64_probe_reset.exchange(false, std::memory_order_acquire) ||
-      !st.initialized || timestamp_ms < st.last_ts_ms)
-  {
-    st.initialized = false;
-    st.prev_threads.clear();
-  }
-  const double dt_ms = st.initialized ? (timestamp_ms - st.last_ts_ms) : 0.0;
-  if (st.initialized && dt_ms < 4000.0)
-    return;
-
-  // 1. Mach per-thread CPU attribution (zero Mach port or VM leaks).
-  struct ThrDelta
-  {
-    uint64_t tot_us = 0;
-    uint64_t user_us = 0;
-    uint64_t sys_us = 0;
-    bool is_new = false;
-    char name[40] = {};
-  };
-  std::vector<DOLSeg64ThrSample> cur_threads;
-  std::vector<ThrDelta> deltas;
-  uint32_t total_threads = 0;
-  uint64_t sum_u_us = 0;
-  uint64_t sum_s_us = 0;
-  thread_act_array_t threads = nullptr;
-  mach_msg_type_number_t count = 0;
-  if (task_threads(mach_task_self(), &threads, &count) == KERN_SUCCESS && threads != nullptr)
-  {
-    total_threads = count;
-    cur_threads.reserve(count);
-    deltas.reserve(count);
-    for (mach_msg_type_number_t i = 0; i < count; ++i)
-    {
-      const thread_t t = threads[i];
-      thread_identifier_info_data_t id_info{};
-      mach_msg_type_number_t id_cnt = THREAD_IDENTIFIER_INFO_COUNT;
-      const bool has_id =
-          thread_info(t, THREAD_IDENTIFIER_INFO, reinterpret_cast<thread_info_t>(&id_info),
-                      &id_cnt) == KERN_SUCCESS;
-      thread_basic_info_data_t basic{};
-      mach_msg_type_number_t b_cnt = THREAD_BASIC_INFO_COUNT;
-      const bool has_basic =
-          thread_info(t, THREAD_BASIC_INFO, reinterpret_cast<thread_info_t>(&basic), &b_cnt) ==
-          KERN_SUCCESS;
-      thread_extended_info_data_t ext{};
-      mach_msg_type_number_t e_cnt = THREAD_EXTENDED_INFO_COUNT;
-      const bool has_ext =
-          thread_info(t, THREAD_EXTENDED_INFO, reinterpret_cast<thread_info_t>(&ext), &e_cnt) ==
-          KERN_SUCCESS;
-      mach_port_deallocate(mach_task_self(), t);
-      if (!has_id || !has_basic)
-        continue;
-      DOLSeg64ThrSample s{};
-      s.tid = id_info.thread_id;
-      s.user_us = static_cast<uint64_t>(basic.user_time.seconds) * 1000000ull +
-                  static_cast<uint64_t>(basic.user_time.microseconds);
-      s.sys_us = static_cast<uint64_t>(basic.system_time.seconds) * 1000000ull +
-                 static_cast<uint64_t>(basic.system_time.microseconds);
-      if (has_ext && ext.pth_name[0] != '\0')
-      {
-        std::snprintf(s.name, sizeof(s.name), "%s", ext.pth_name);
-        for (char* p = s.name; *p; ++p)
-        {
-          const unsigned char c = static_cast<unsigned char>(*p);
-          if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-                c == '.' || c == '_' || c == '-'))
-            *p = '_';
-        }
-      }
-      else
-      {
-        std::snprintf(s.name, sizeof(s.name), "t%llx",
-                      static_cast<unsigned long long>(s.tid & 0xFFFFFull));
-      }
-      if (st.initialized)
-      {
-        bool found = false;
-        uint64_t du = 0;
-        uint64_t ds = 0;
-        for (const auto& p : st.prev_threads)
-        {
-          if (p.tid == s.tid)
-          {
-            found = true;
-            du = (s.user_us >= p.user_us) ? (s.user_us - p.user_us) : 0ull;
-            ds = (s.sys_us >= p.sys_us) ? (s.sys_us - p.sys_us) : 0ull;
-            break;
-          }
-        }
-        if (!found)
-        {
-          du = s.user_us;
-          ds = s.sys_us;
-        }
-        sum_u_us += du;
-        sum_s_us += ds;
-        if (du + ds >= 10000ull)
-        {
-          ThrDelta d{};
-          d.user_us = du;
-          d.sys_us = ds;
-          d.tot_us = du + ds;
-          d.is_new = !found;
-          std::snprintf(d.name, sizeof(d.name), "%s", s.name);
-          deltas.push_back(d);
-        }
-      }
-      cur_threads.push_back(s);
-    }
-    if (count > 0)
-    {
-      vm_deallocate(mach_task_self(), reinterpret_cast<vm_address_t>(threads),
-                    static_cast<vm_size_t>(count) * sizeof(thread_act_t));
-    }
-  }
-
-  // 2. XNU VM & page-fault breakdown.
-  task_vm_info_data_t vm{};
-  mach_msg_type_number_t vm_cnt = TASK_VM_INFO_COUNT;
-  const bool has_vm =
-      task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&vm), &vm_cnt) ==
-      KERN_SUCCESS;
-  uint32_t cur_decompr = 0;
-  bool cur_has_decompr = false;
-#ifdef TASK_VM_INFO_REV5_COUNT
-  if (has_vm && vm_cnt >= TASK_VM_INFO_REV5_COUNT)
-  {
-    cur_decompr = static_cast<uint32_t>(vm.decompressions);
-    cur_has_decompr = true;
-  }
-#endif
-
-  task_events_info_data_t ev{};
-  mach_msg_type_number_t ev_cnt = TASK_EVENTS_INFO_COUNT;
-  const bool has_ev =
-      task_info(mach_task_self(), TASK_EVENTS_INFO, reinterpret_cast<task_info_t>(&ev), &ev_cnt) ==
-      KERN_SUCCESS;
-  const uint32_t cur_faults = has_ev ? static_cast<uint32_t>(ev.faults) : 0u;
-  const uint32_t cur_pageins = has_ev ? static_cast<uint32_t>(ev.pageins) : 0u;
-  const uint32_t cur_cow = has_ev ? static_cast<uint32_t>(ev.cow_faults) : 0u;
-  const uint32_t cur_csw = has_ev ? static_cast<uint32_t>(ev.csw) : 0u;
-
-  struct rusage ru{};
-  const bool has_ru = (getrusage(RUSAGE_SELF, &ru) == 0);
-  const uint64_t cur_minflt = (has_ru && ru.ru_minflt > 0) ? static_cast<uint64_t>(ru.ru_minflt) : 0ull;
-  const uint64_t cur_majflt = (has_ru && ru.ru_majflt > 0) ? static_cast<uint64_t>(ru.ru_majflt) : 0ull;
-  const uint64_t cur_nivcsw = (has_ru && ru.ru_nivcsw > 0) ? static_cast<uint64_t>(ru.ru_nivcsw) : 0ull;
-
-  uint64_t dojit = 0, fp0 = 0, fp1 = 0, clr = 0, code_b = 0, live_blks = 0;
-  if (is_cir)
-    CIRProfiler::SnapshotSeg64CacheProbe(&dojit, &fp0, &fp1, &clr, &code_b, &live_blks);
-
-  if (st.initialized && dt_ms > 100.0)
-  {
-    const double dt_s = dt_ms * 1e-3;
-    const double pct_scale = 100.0 / (dt_ms * 1000.0);
-    std::sort(deltas.begin(), deltas.end(),
-              [](const ThrDelta& a, const ThrDelta& b) { return a.tot_us > b.tot_us; });
-    char thr_buf[420] = {};
-    size_t pos = 0;
-    const size_t n = std::min<size_t>(deltas.size(), 8u);
-    for (size_t i = 0; i < n && pos + 1 < sizeof(thr_buf); ++i)
-    {
-      const int w = std::snprintf(thr_buf + pos, sizeof(thr_buf) - pos, "%s%s%s:%.1f+%.1f",
-                                  (i == 0) ? "" : ",", deltas[i].is_new ? "*" : "", deltas[i].name,
-                                  static_cast<double>(deltas[i].user_us) * pct_scale,
-                                  static_cast<double>(deltas[i].sys_us) * pct_scale);
-      if (w <= 0)
-        break;
-      pos += static_cast<size_t>(std::min<int>(w, static_cast<int>(sizeof(thr_buf) - pos - 1)));
-    }
-    const double inv_mib = 1.0 / (1024.0 * 1024.0);
-    double fp_mb = 0.0, res_mb = 0.0, comp_mb = 0.0;
-    double int_mb = 0.0, ext_mb = 0.0, reus_mb = 0.0, purgv_mb = 0.0;
-    if (has_vm)
-    {
-      res_mb = static_cast<double>(vm.resident_size) * inv_mib;
-      comp_mb = static_cast<double>(vm.compressed) * inv_mib;
-#ifdef TASK_VM_INFO_REV1_COUNT
-      if (vm_cnt >= TASK_VM_INFO_REV1_COUNT)
-      {
-        fp_mb = static_cast<double>(vm.phys_footprint) * inv_mib;
-        int_mb = static_cast<double>(vm.internal) * inv_mib;
-        ext_mb = static_cast<double>(vm.external) * inv_mib;
-        reus_mb = static_cast<double>(vm.reusable) * inv_mib;
-        purgv_mb = static_cast<double>(vm.purgeable_volatile_resident) * inv_mib;
-      }
-#endif
-    }
-    const double flt_s = static_cast<double>(cur_faults - st.prev_faults) / dt_s;
-    const double pi_s = static_cast<double>(cur_pageins - st.prev_pageins) / dt_s;
-    const double cow_s = static_cast<double>(cur_cow - st.prev_cow) / dt_s;
-    const double csw_s = static_cast<double>(cur_csw - st.prev_csw) / dt_s;
-    const double decompr_s = (cur_has_decompr && st.has_decompr)
-                                 ? (static_cast<double>(cur_decompr - st.prev_decompr) / dt_s)
-                                 : -1.0;
-    const double minflt_s =
-        (cur_minflt >= st.prev_minflt) ? (static_cast<double>(cur_minflt - st.prev_minflt) / dt_s) : 0.0;
-    const double majflt_s =
-        (cur_majflt >= st.prev_majflt) ? (static_cast<double>(cur_majflt - st.prev_majflt) / dt_s) : 0.0;
-    const double nivcsw_s =
-        (cur_nivcsw >= st.prev_nivcsw) ? (static_cast<double>(cur_nivcsw - st.prev_nivcsw) / dt_s) : 0.0;
-
-    char msg[960] = {};
-    int w = std::snprintf(
-        msg, sizeof(msg),
-        "dt=%.2fs n_thr=%u sum=%.1f+%.1f%% vm[fp=%.0fM res=%.0fM comp=%.0fM int=%.0fM ext=%.0fM "
-        "reus=%.0fM purgv=%.0fM] flt[ev=%.0f/s min=%.0f/s maj=%.0f/s pi=%.0f/s cow=%.0f/s "
-        "decompr=%.0f/s csw=%.0f/s ics=%.0f/s] top_thr=[%s]",
-        dt_s, total_threads, static_cast<double>(sum_u_us) * pct_scale,
-        static_cast<double>(sum_s_us) * pct_scale, fp_mb, res_mb, comp_mb, int_mb, ext_mb,
-        reus_mb, purgv_mb, flt_s, minflt_s, majflt_s, pi_s, cow_s, decompr_s, csw_s, nivcsw_s,
-        thr_buf);
-    if (is_cir && w > 0 && static_cast<size_t>(w) + 1 < sizeof(msg))
-    {
-      const uint64_t d_dojit = (dojit >= st.prev_dojit) ? (dojit - st.prev_dojit) : 0ull;
-      const uint64_t d_fp0 = (fp0 >= st.prev_dojit_fp0) ? (fp0 - st.prev_dojit_fp0) : 0ull;
-      const uint64_t d_fp1 = (fp1 >= st.prev_dojit_fp1) ? (fp1 - st.prev_dojit_fp1) : 0ull;
-      const uint64_t d_clr = (clr >= st.prev_clear) ? (clr - st.prev_clear) : 0ull;
-      std::snprintf(msg + w, sizeof(msg) - static_cast<size_t>(w),
-                    " cir[dojit=%llu(fp0=%llu,fp1=%llu) clr=%llu code=%lluKB blks=%llu]",
-                    static_cast<unsigned long long>(d_dojit),
-                    static_cast<unsigned long long>(d_fp0),
-                    static_cast<unsigned long long>(d_fp1),
-                    static_cast<unsigned long long>(d_clr),
-                    static_cast<unsigned long long>(code_b >> 10),
-                    static_cast<unsigned long long>(live_blks));
-    }
-    Log("diag.seg64_thread_vm_probe", msg);
-  }
-
-  st.prev_threads.swap(cur_threads);
-  st.last_ts_ms = timestamp_ms;
-  st.prev_faults = cur_faults;
-  st.prev_pageins = cur_pageins;
-  st.prev_cow = cur_cow;
-  st.prev_csw = cur_csw;
-  st.prev_decompr = cur_decompr;
-  st.has_decompr = cur_has_decompr;
-  st.prev_minflt = cur_minflt;
-  st.prev_majflt = cur_majflt;
-  st.prev_nivcsw = cur_nivcsw;
-  st.prev_dojit = dojit;
-  st.prev_dojit_fp0 = fp0;
-  st.prev_dojit_fp1 = fp1;
-  st.prev_clear = clr;
-  st.initialized = true;
 }
 
 struct DOLMetal4LastCounters
@@ -835,11 +543,6 @@ char* neostation_dolphin_performance_snapshot(void)
         if (!hot_report.empty())
           Log("cir.hot_blocks", hot_report);
       }
-    }
-    if (g_running.load(std::memory_order_relaxed))
-    {
-      // TEMP PROBE Seg64 - remove after next physical iPhone capture.
-      DOLMaybeEmitSeg64ThreadVmProbe(timestamp, is_cir);
     }
     NSString* cpu_core_label = is_jit_arm64
                                    ? @"JITARM64"
