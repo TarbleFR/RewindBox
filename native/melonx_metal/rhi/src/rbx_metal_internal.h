@@ -222,6 +222,9 @@ inline constexpr uint64_t kUploadRingChunkBytes         = 4ull * 1024ull * 1024u
 inline constexpr uint64_t kUploadRingMaxSuballocBytes   = 4ull * 1024ull * 1024ull;
 inline constexpr uint64_t kPrivateScratchRingChunkBytes = 4ull * 1024ull * 1024ull;
 inline constexpr uint64_t kMaxReadbackStagingBytes      = 4ull * 1024ull * 1024ull;
+inline constexpr uint64_t kInPassShadowMaxWriteBytes    = 256ull * 1024ull;
+inline constexpr uint64_t kInPassShadowMaxTotalBytes    = 2ull * 1024ull * 1024ull;
+inline constexpr size_t   kInPassShadowMaxPerBuffer     = 64u;
 inline constexpr uint32_t kMaxFramesInFlight            = 3u;
 #if TARGET_OS_OSX
 inline constexpr size_t   kMaxCompiledShaderCache       = 4096u;
@@ -346,6 +349,46 @@ struct BufferAliasRange {
     uint64_t end = 0ull; // exclusive
 };
 
+struct BufferInPassShadow {
+    uint64_t start = 0ull;
+    uint64_t end = 0ull; // exclusive
+    id<MTLBuffer> shadowBuf = nil;
+    uint64_t shadowOff = 0ull;
+    uint64_t shadowBufGpuAddr = 0ull;
+    uint8_t *shadowHostPtr = nullptr; // byte 0 of this shadow slice (contents + shadowOff)
+};
+
+struct InPassBoundVbRecord {
+    uint64_t bufHandle = 0ull;
+    uint64_t offset = 0ull;
+    uint64_t span = 0ull; // 0 = unknown span
+    uint8_t valid = 0u;
+};
+
+struct InPassBoundStageBufEntry {
+    uint64_t bufHandle = 0ull;
+    uint64_t offset = 0ull;
+    uint64_t span = 0ull;
+    uint32_t byteOffset = 0u;
+    uint8_t isWritable = 0u;
+};
+
+struct InPassBoundStageSetRecord {
+    uint32_t argBufSlot = UINT32_MAX;
+    uint64_t alignedBytes = 0ull;
+    uint64_t alignBytes = 16ull;
+    bool valid = false;
+    bool directOk = false;
+    std::vector<uint8_t> encodedBytes;
+    std::vector<InPassBoundStageBufEntry> bufEntries;
+};
+
+enum class InPassShadowLookup : uint8_t {
+    None = 0u,
+    Covered = 1u,
+    Partial = 2u,
+};
+
 struct BufferRecord {
     id<MTLBuffer> buffer = nil;
     uint64_t sizeBytes = 0;
@@ -377,6 +420,7 @@ struct BufferRecord {
     std::vector<BufferPreloadRange> preloadRanges;
     std::vector<BufferAliasRange> textureAliasRanges;
     std::vector<uint64_t> nonAliasSourceBufTexHandles;
+    std::vector<BufferInPassShadow> inPassShadows; // sorted, strictly disjoint: s[i].end <= s[i+1].start
 };
 
 struct TextureRecord {
@@ -1060,6 +1104,14 @@ struct DeviceContext {
     id<MTLBuffer> readbackStagingBuf = nil;
     uint64_t readbackStagingCap = 0ull;
     bool readbackStagingBusy = false;
+    std::vector<uint64_t> inPassShadowBufHandles;
+    uint64_t inPassShadowTotalBytes = 0ull;
+    uint64_t inPassShadowGen = 0ull;
+    uint64_t inPassSyncedShadowGen = 0ull;
+    bool inPassShadowFlushing = false;
+    bool inPassHasUntrackedStageBinds = false;
+    InPassBoundVbRecord inPassBoundVbs[31]{};
+    InPassBoundStageSetRecord inPassBoundSets[2][2]{}; // [0=VS, 1=FS][0=UBO set, 1=SSBO set]
     ActiveStageArgs activeStageArgs[3];
     std::chrono::steady_clock::time_point renderPassStartedAt{};
     std::atomic<uint32_t> stageTextureMismatchWarnCount{0};
@@ -1574,6 +1626,42 @@ inline bool DoesRangeOverlapTextureAliasLocked(
     return false;
 }
 
+inline InPassShadowLookup LookupInPassShadowLocked(
+    const BufferRecord &rec,
+    uint64_t offset,
+    uint64_t size,
+    const BufferInPassShadow **outShadow = nullptr) {
+    if (outShadow) *outShadow = nullptr;
+    if (rec.inPassShadows.empty()) {
+        return InPassShadowLookup::None;
+    }
+    auto it = std::lower_bound(
+        rec.inPassShadows.begin(), rec.inPassShadows.end(), offset,
+        [](const BufferInPassShadow &s, uint64_t off) { return s.end <= off; });
+    if (it == rec.inPassShadows.end()) {
+        return InPassShadowLookup::None;
+    }
+    if (size == 0ull) {
+        return InPassShadowLookup::Partial;
+    }
+    uint64_t end = (offset > (UINT64_MAX - size)) ? UINT64_MAX : (offset + size);
+    if (it->start >= end) {
+        return InPassShadowLookup::None;
+    }
+    if (it->start <= offset && it->end >= end) {
+        if (outShadow) *outShadow = &(*it);
+        return InPassShadowLookup::Covered;
+    }
+    return InPassShadowLookup::Partial;
+}
+
+inline bool HasOverlappingInPassShadowLocked(
+    const BufferRecord &rec,
+    uint64_t offset,
+    uint64_t size) {
+    return LookupInPassShadowLocked(rec, offset, size, nullptr) != InPassShadowLookup::None;
+}
+
 inline void TouchAliasSourceBufferLocked(
     DeviceContext *ctx,
     const TextureRecord &texRec,
@@ -1791,7 +1879,11 @@ rbx_metal_status_t EncodeTextureReadback2DUnlocked(
     uint64_t sStagingOffset = 0ull,
     uint64_t stagingOffset = 0ull);
 
-void EndActiveEncodersLocked(DeviceContext *ctx);
+void ClearInPassShadowsWithoutReplayLocked(DeviceContext *ctx);
+void EndActiveEncodersLocked(
+    DeviceContext *ctx,
+    bool replayInPassShadows = true,
+    bool keepReplayComputeEnc4 = false);
 id<MTLCommandBuffer> EnsureCommandBufferLocked(DeviceContext *ctx);
 void MarkTextureUsedInActiveCmdLocked(DeviceContext *ctx, id<MTLTexture> tex);
 id<MTLBlitCommandEncoder> EnsureBlitEncoderLocked(DeviceContext *ctx);

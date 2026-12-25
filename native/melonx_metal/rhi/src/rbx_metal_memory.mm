@@ -1794,6 +1794,18 @@ void rbx_metal_buffer_destroy(rbx_metal_device_t device, rbx_metal_buffer_t buff
                 }
             }
         }
+        if (!rec.inPassShadows.empty()) {
+            uint64_t removedBytes = 0ull;
+            for (const auto &sh : rec.inPassShadows) {
+                if (sh.end > sh.start) {
+                    removedBytes += (sh.end - sh.start);
+                }
+            }
+            ctx->inPassShadowTotalBytes -= std::min(ctx->inPassShadowTotalBytes, removedBytes);
+            auto &handles = ctx->inPassShadowBufHandles;
+            handles.erase(std::remove(handles.begin(), handles.end(), buffer), handles.end());
+            ctx->inPassShadowGen++;
+        }
         ctx->buffers.erase(it);
     }
 }
@@ -1846,11 +1858,12 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
             ? rbx_metal::IsResourcePreloadActiveLocked(ctx, it->second.lastPreloadTag)
             : rbx_metal::IsBufferRangePreloadActiveLocked(ctx, it->second, offset, size);
         bool gpuIdleForBuf = (completedSeq >= inFlightSeq) && !preloadBusy;
-        if (it->second.hostPtr && !conflictsActiveCmd && gpuIdleForBuf) {
+        bool hasShadowOverlap = rbx_metal::HasOverlappingInPassShadowLocked(it->second, offset, size);
+        if (it->second.hostPtr && !conflictsActiveCmd && gpuIdleForBuf && !hasShadowOverlap) {
             std::memcpy(static_cast<uint8_t *>(it->second.hostPtr) + offset, src, static_cast<size_t>(size));
             return RBX_METAL_OK;
         }
-        bool dstNoQueueHazard = !conflictsActiveCmd && gpuIdleForBuf;
+        bool dstNoQueueHazard = !conflictsActiveCmd && gpuIdleForBuf && !hasShadowOverlap;
         // Fast path: when Metal 4 computeEnc4 is already open and the upload fits in uploadRingActive,
         // copy and record without entering an @autoreleasepool (zero Obj-C objects created).
         if (ctx->useMetal4Commands &&
@@ -1886,6 +1899,7 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
             ctx->pendingPreloadEnc4 != nil &&
             rbx_metal::ShouldUsePreloadForActiveEncLocked(ctx) &&
             !conflictsActiveCmd &&
+            !hasShadowOverlap &&
             !(ctx->asyncState && ctx->asyncState->backgrounded.load(std::memory_order_acquire)) &&
             size <= rbx_metal::kUploadRingMaxSuballocBytes &&
             ctx->uploadRingActive) {
@@ -1921,6 +1935,7 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
             bool backgrounded = ctx->asyncState && ctx->asyncState->backgrounded.load(std::memory_order_acquire);
             if (rbx_metal::ShouldUsePreloadForActiveEncLocked(ctx) &&
                 !conflictsActiveCmd &&
+                !hasShadowOverlap &&
                 !backgrounded &&
                 rbx_metal::HasAnyQueueLocked(ctx)) {
                 id<MTLBuffer> preloadStaging = nil;
@@ -1950,6 +1965,124 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                     rbx_metal::RecordBufferPreloadRangeLocked(
                         ctx, it->second, offset, size, ctx->pendingPreloadTag);
                     return RBX_METAL_OK;
+                }
+            }
+
+            // In-pass shadow renaming: keep the TBDR render pass open when a read-only range
+            // active in this command buffer is overwritten mid-pass. Subsequent draws resolve
+            // the shadow slice transparently; EndActiveEncodersLocked replays final slices once.
+            if (hadRenderEnc &&
+                !ctx->inPassHasUntrackedStageBinds &&
+                !dstMayAliasTex &&
+                it->second.nonAliasSourceBufTexHandles.empty() &&
+                !rbx_metal::DoesBufferRangeHaveActiveWriteLocked(ctx, it->second, offset, size) &&
+                size <= rbx_metal::kInPassShadowMaxWriteBytes &&
+                ctx->inPassShadowTotalBytes + size <= rbx_metal::kInPassShadowMaxTotalBytes &&
+                !backgrounded) {
+                auto allocShadowSlice = [&](uint64_t targetOffset,
+                                            uint64_t sliceSize,
+                                            id<MTLBuffer> *outBuf,
+                                            uint64_t *outOff,
+                                            uint64_t *outGpuAddr,
+                                            uint8_t **outPtr) -> bool {
+#if TARGET_OS_OSX
+                    uint64_t baseAlign = ((targetOffset & 255ull) == 0ull) ? 256ull : 16ull;
+#else
+                    uint64_t baseAlign = 16ull;
+#endif
+                    uint64_t subAlign = targetOffset & 15ull;
+                    uint64_t allocSize = sliceSize + subAlign;
+                    if (allocSize > rbx_metal::kUploadRingMaxSuballocBytes) {
+                        return false;
+                    }
+                    id<MTLBuffer> ringBuf = nil;
+                    uint64_t allocOff = 0ull;
+                    if (!rbx_metal::AllocateUploadSpaceLocked(ctx, allocSize, baseAlign, &ringBuf, &allocOff) ||
+                        !ringBuf) {
+                        return false;
+                    }
+                    uint64_t effOff = allocOff + subAlign;
+                    uint8_t *basePtr = (ringBuf == ctx->uploadRingActive && ctx->uploadRingActivePtr)
+                        ? ctx->uploadRingActivePtr
+                        : static_cast<uint8_t *>([ringBuf contents]);
+                    if (!basePtr) {
+                        return false;
+                    }
+                    uint64_t baseGpu = (ringBuf == ctx->uploadRingActive && ctx->uploadRingActiveGpuAddr != 0ull)
+                        ? ctx->uploadRingActiveGpuAddr
+                        : static_cast<uint64_t>([ringBuf gpuAddress]);
+                    *outBuf = ringBuf;
+                    *outOff = effOff;
+                    *outGpuAddr = baseGpu;
+                    *outPtr = basePtr + effOff;
+                    return true;
+                };
+
+                uint64_t end = offset + size;
+                auto &shadows = it->second.inPassShadows;
+                auto ovBegin = std::lower_bound(
+                    shadows.begin(), shadows.end(), offset,
+                    [](const rbx_metal::BufferInPassShadow &s, uint64_t off) { return s.end <= off; });
+                auto ovEnd = ovBegin;
+                while (ovEnd != shadows.end() && ovEnd->start < end) {
+                    ++ovEnd;
+                }
+                size_t ovCount = static_cast<size_t>(std::distance(ovBegin, ovEnd));
+                bool allCovered = true;
+                uint64_t erasedBytes = 0ull;
+                for (auto sit = ovBegin; sit != ovEnd; ++sit) {
+                    if (sit->start < offset || sit->end > end) {
+                        allCovered = false;
+                        break;
+                    }
+                    erasedBytes += (sit->end - sit->start);
+                }
+
+                if (allCovered && (shadows.size() - ovCount) < rbx_metal::kInPassShadowMaxPerBuffer) {
+                    id<MTLBuffer> shadowBuf = nil;
+                    uint64_t shadowOff = 0ull;
+                    uint64_t shadowGpuAddr = 0ull;
+                    uint8_t *dstPtr = nullptr;
+                    if (allocShadowSlice(offset, size, &shadowBuf, &shadowOff, &shadowGpuAddr, &dstPtr)) {
+                        std::memcpy(dstPtr, src, static_cast<size_t>(size));
+                        bool wasEmpty = shadows.empty();
+                        ctx->inPassShadowTotalBytes -= std::min(ctx->inPassShadowTotalBytes, erasedBytes);
+                        auto insertPos = shadows.erase(ovBegin, ovEnd);
+                        shadows.insert(
+                            insertPos,
+                            rbx_metal::BufferInPassShadow{offset, end, shadowBuf, shadowOff, shadowGpuAddr, dstPtr});
+                        ctx->inPassShadowTotalBytes += size;
+                        if (wasEmpty) {
+                            ctx->inPassShadowBufHandles.push_back(buffer);
+                        }
+                        ctx->inPassShadowGen++;
+                        uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+                        rbx_metal::TouchBufferInActiveCmdLocked(
+                            ctx, it->second, nextSeq, offset, size, /*isWrite=*/false, /*forceAllDirty=*/false);
+                        return RBX_METAL_OK;
+                    }
+                } else if (ovCount == 1u &&
+                           ovBegin->start <= offset &&
+                           end <= ovBegin->end &&
+                           ovBegin->shadowHostPtr != nullptr) {
+                    uint64_t existingLen = ovBegin->end - ovBegin->start;
+                    if (existingLen <= 65536ull &&
+                        ctx->inPassShadowTotalBytes + existingLen <= rbx_metal::kInPassShadowMaxTotalBytes) {
+                        id<MTLBuffer> shadowBuf = nil;
+                        uint64_t shadowOff = 0ull;
+                        uint64_t shadowGpuAddr = 0ull;
+                        uint8_t *dstPtr = nullptr;
+                        if (allocShadowSlice(ovBegin->start, existingLen, &shadowBuf, &shadowOff, &shadowGpuAddr, &dstPtr)) {
+                            std::memcpy(dstPtr, ovBegin->shadowHostPtr, static_cast<size_t>(existingLen));
+                            std::memcpy(dstPtr + (offset - ovBegin->start), src, static_cast<size_t>(size));
+                            ovBegin->shadowBuf = shadowBuf;
+                            ovBegin->shadowOff = shadowOff;
+                            ovBegin->shadowBufGpuAddr = shadowGpuAddr;
+                            ovBegin->shadowHostPtr = dstPtr;
+                            ctx->inPassShadowGen++;
+                            return RBX_METAL_OK;
+                        }
+                    }
                 }
             }
 
@@ -2021,6 +2154,13 @@ rbx_metal_status_t rbx_metal_buffer_read(
         it = ctx->buffers.find(buffer);
         if (it == ctx->buffers.end() || offset > it->second.sizeBytes || size > it->second.sizeBytes - offset) {
             return RBX_METAL_ERR_INVALID_ARG;
+        }
+        if (!it->second.inPassShadows.empty()) {
+            rbx_metal::EndActiveEncodersLocked(ctx);
+            it = ctx->buffers.find(buffer);
+            if (it == ctx->buffers.end() || offset > it->second.sizeBytes || size > it->second.sizeBytes - offset) {
+                return RBX_METAL_ERR_INVALID_ARG;
+            }
         }
         if (rbx_metal::HasPendingPreloadLocked(ctx) && it->second.lastPreloadTag == ctx->pendingPreloadTag) {
             rbx_metal::FlushPendingPreloadLocked(ctx, false);
@@ -2128,6 +2268,13 @@ rbx_metal_status_t rbx_metal_buffer_ensure_idle(
         if (it == ctx->buffers.end()) {
             return RBX_METAL_ERR_INVALID_ARG;
         }
+        if (!it->second.inPassShadows.empty()) {
+            rbx_metal::EndActiveEncodersLocked(ctx);
+            it = ctx->buffers.find(buffer);
+            if (it == ctx->buffers.end()) {
+                return RBX_METAL_ERR_INVALID_ARG;
+            }
+        }
         if (rbx_metal::HasPendingPreloadLocked(ctx) && it->second.lastPreloadTag == ctx->pendingPreloadTag) {
             rbx_metal::FlushPendingPreloadLocked(ctx, false);
         }
@@ -2207,6 +2354,20 @@ rbx_metal_status_t rbx_metal_buffer_copy_ex(
             return RBX_METAL_OK;
         }
         bool hadRenderEnc = rbx_metal::HasActiveRenderEncLocked(ctx);
+        if (rbx_metal::HasOverlappingInPassShadowLocked(sit->second, src_offset, size) ||
+            rbx_metal::HasOverlappingInPassShadowLocked(dit->second, dst_offset, size)) {
+            rbx_metal::EndActiveEncodersLocked(ctx);
+            sit = ctx->buffers.find(src);
+            dit = ctx->buffers.find(dst);
+            if (sit == ctx->buffers.end() || dit == ctx->buffers.end() ||
+                src_offset > sit->second.sizeBytes || size > sit->second.sizeBytes - src_offset ||
+                dst_offset > dit->second.sizeBytes || size > dit->second.sizeBytes - dst_offset) {
+                if (out_ended_render_pass && hadRenderEnc && !rbx_metal::HasActiveRenderEncLocked(ctx)) {
+                    *out_ended_render_pass = 1u;
+                }
+                return RBX_METAL_ERR_INVALID_ARG;
+            }
+        }
         const bool srcMayAliasTex = rbx_metal::DoesRangeOverlapTextureAliasLocked(sit->second, src_offset, size);
         const bool dstMayAliasTex = rbx_metal::DoesRangeOverlapTextureAliasLocked(dit->second, dst_offset, size);
         bool srcActiveWritten = rbx_metal::DoesBufferRangeHaveActiveWriteLocked(ctx, sit->second, src_offset, size);
@@ -3085,6 +3246,13 @@ rbx_metal_status_t rbx_metal_texture_create_from_buffer(
         auto it = ctx->buffers.find(buffer);
         if (it == ctx->buffers.end() || !it->second.buffer || offset >= it->second.sizeBytes) {
             return RBX_METAL_ERR_INVALID_ARG;
+        }
+        if (!it->second.inPassShadows.empty()) {
+            rbx_metal::EndActiveEncodersLocked(ctx);
+            it = ctx->buffers.find(buffer);
+            if (it == ctx->buffers.end() || !it->second.buffer || offset >= it->second.sizeBytes) {
+                return RBX_METAL_ERR_INVALID_ARG;
+            }
         }
         id<MTLBuffer> mtlBuf = it->second.buffer;
         id<MTLTexture> tex = nil;

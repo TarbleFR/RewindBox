@@ -7506,6 +7506,193 @@ int main() {
         rbx_metal_texture_destroy(dev, preTex57);
     }
 
+    // 58. Seg 75: In-pass buffer shadowing keeps TBDR render passes open on overlapping read-only
+    //     mid-pass UBO/IB writes, preserves Draw 1 vs Draw 2 isolation without set rebind, supports
+    //     sub-range clone-patch & superseded shadow pruning, and safely flushes on partial overlap / readback.
+    {
+        std::vector<uint32_t> fs58Spv = BuildSetUboFragmentSpirv(0u, false, false);
+        rbx_metal_shader_compile_desc_t fs58Desc{};
+        fs58Desc.spirv_bytes = fs58Spv.data();
+        fs58Desc.spirv_byte_length = static_cast<uint32_t>(fs58Spv.size() * 4u);
+        fs58Desc.stage = RBX_METAL_STAGE_FRAGMENT;
+        fs58Desc.entry_point = "main";
+        fs58Desc.allow_discrete_sets_0_to_3 = 0u;
+        rbx_metal_shader_t fs58 = 0;
+        CHECK(rbx_metal_shader_create_spirv(dev, &fs58Desc, &fs58, errBuf, sizeof(errBuf)) == RBX_METAL_OK && fs58 != 0, errBuf);
+        rbx_metal_shader_binding_t uboBinds58[4]{};
+        uint32_t uboBindCnt58 = 0u;
+        CHECK(rbx_metal_shader_get_bindings(dev, fs58, uboBinds58, 4u, &uboBindCnt58, nullptr, nullptr) == RBX_METAL_OK && uboBindCnt58 == 1u,
+              "58 ubo bindings failed");
+
+        rbx_metal_render_pipeline_desc_t pd58 = psoDesc;
+        pd58.binary_archive = 0u;
+        pd58.vertex_shader = vsArg;
+        pd58.fragment_shader = fs58;
+        rbx_metal_pipeline_t pso58 = 0;
+        CHECK(rbx_metal_render_pipeline_create(dev, &pd58, &pso58, errBuf, sizeof(errBuf)) == RBX_METAL_OK && pso58 != 0, errBuf);
+
+        rbx_metal_texture_desc_t rt58Desc = rtDesc;
+        rt58Desc.width = 32u;
+        rt58Desc.height = 16u;
+        rt58Desc.usage = RBX_METAL_TEX_USAGE_RENDER_TARGET | RBX_METAL_TEX_USAGE_SHADER_READ;
+        rbx_metal_texture_t rt58 = 0;
+        CHECK(rbx_metal_texture_create(dev, &rt58Desc, &rt58, nullptr) == RBX_METAL_OK && rt58 != 0, "58 rt58 create failed");
+
+        rbx_metal_buffer_t ubo58 = 0;
+        rbx_metal_buffer_t ib58 = 0;
+        CHECK(rbx_metal_buffer_create(dev, 512u, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_UNIFORM, 0u, &ubo58) == RBX_METAL_OK &&
+              rbx_metal_buffer_create(dev, 256u, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_INDEX, 0u, &ib58) == RBX_METAL_OK,
+              "58 buffer create failed");
+
+        uint8_t redBuf58[256]{}, greenBuf58[256]{}, blueBuf58[256]{};
+        const float colRed58[4]    = { 1.0f, 0.0f, 0.0f, 1.0f };
+        const float colGreen58[4]  = { 0.0f, 1.0f, 0.0f, 1.0f };
+        const float colBlue58[4]   = { 0.0f, 0.0f, 1.0f, 1.0f };
+        const float colYellow58[4] = { 1.0f, 1.0f, 0.0f, 1.0f };
+        std::memcpy(redBuf58, colRed58, sizeof(colRed58));
+        std::memcpy(greenBuf58, colGreen58, sizeof(colGreen58));
+        std::memcpy(blueBuf58, colBlue58, sizeof(colBlue58));
+        const uint16_t idxA58[3] = { 0u, 1u, 2u };
+        const uint16_t idxB58[3] = { 2u, 1u, 0u };
+        CHECK(rbx_metal_buffer_write(dev, ubo58, 0u, redBuf58, sizeof(redBuf58)) == RBX_METAL_OK &&
+              rbx_metal_buffer_write(dev, ib58, 0u, idxA58, sizeof(idxA58)) == RBX_METAL_OK,
+              "58 initial buffer write failed");
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "58 initial flush failed");
+
+        // 58a + 58b: Open pass, Draw 1 (left half = RED), overwrite UBO [0..256) GREEN -> BLUE -> sub-range [0..16) YELLOW,
+        //            overwrite IB [0..6) without closing pass, Draw 2 (right half = YELLOW) WITHOUT rebinding FS set 0.
+        rbx_metal_render_pass_desc_t rp58 = passDesc;
+        rp58.visibility_buffer_enabled = 0u;
+        rp58.render_width = 32u;
+        rp58.render_height = 16u;
+        rp58.colors[0].texture = rt58;
+        rp58.colors[0].load_action = 1u;
+        rp58.colors[0].store_action = 0u;
+        rbx_metal_viewport_t vp58{ 0.0f, 0.0f, 32.0f, 16.0f, 0.0f, 1.0f };
+        rbx_metal_scissor_t scLeft58{ 0u, 0u, 16u, 16u };
+        rbx_metal_scissor_t scRight58{ 16u, 0u, 16u, 16u };
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &rp58) == RBX_METAL_OK, "58a begin pass failed");
+        rbx_metal_stage_arg_item_t uboItem58{ ubo58, 0ull, uboBinds58[0].set, uboBinds58[0].msl_slot, 0u, 256u };
+        rbx_metal_draw_submit_t sub58{};
+        sub58.pipeline = pso58;
+        sub58.viewports = &vp58;
+        sub58.scissors = &scLeft58;
+        sub58.fs_shader = fs58;
+        sub58.fs_items = &uboItem58;
+        sub58.index_buffer = ib58;
+        sub58.flags = RBX_METAL_DRAW_FLAG_SET_PSO | RBX_METAL_DRAW_FLAG_SET_VIEWPORTS |
+                      RBX_METAL_DRAW_FLAG_SET_SCISSORS | RBX_METAL_DRAW_FLAG_BIND_FS |
+                      RBX_METAL_DRAW_FLAG_INDEXED | RBX_METAL_DRAW_FLAG_DO_DRAW;
+        sub58.viewport_count = 1u;
+        sub58.scissor_count = 1u;
+        sub58.fs_dirty_mask = 0xFFFu;
+        sub58.fs_item_count = 1u;
+        sub58.primitive_type = RBX_METAL_PRIM_TRIANGLE;
+        sub58.count = 3u;
+        sub58.instance_count = 1u;
+        uint32_t sf58 = 0u;
+        CHECK(rbx_metal_cmd_submit_graphics_draw(dev, &sub58, &sf58) == RBX_METAL_OK && (sf58 & 1u) != 0u,
+              "58a draw 1 failed");
+
+        uint8_t ended58 = 1u;
+        CHECK(rbx_metal_buffer_write_ex(dev, ubo58, 0u, greenBuf58, sizeof(greenBuf58), &ended58) == RBX_METAL_OK &&
+              ended58 == 0u && rbx_metal_cmd_is_render_pass_active(dev) == 1u,
+              "58a UBO overwrite 1 unexpectedly ended render pass");
+        ended58 = 1u;
+        CHECK(rbx_metal_buffer_write_ex(dev, ubo58, 0u, blueBuf58, sizeof(blueBuf58), &ended58) == RBX_METAL_OK &&
+              ended58 == 0u && rbx_metal_cmd_is_render_pass_active(dev) == 1u,
+              "58a UBO overwrite 2 (prune) unexpectedly ended render pass");
+        ended58 = 1u;
+        CHECK(rbx_metal_buffer_write_ex(dev, ubo58, 0u, colYellow58, sizeof(colYellow58), &ended58) == RBX_METAL_OK &&
+              ended58 == 0u && rbx_metal_cmd_is_render_pass_active(dev) == 1u,
+              "58a UBO sub-range clone-patch unexpectedly ended render pass");
+        ended58 = 1u;
+        CHECK(rbx_metal_buffer_write_ex(dev, ib58, 0u, idxB58, sizeof(idxB58), &ended58) == RBX_METAL_OK &&
+              ended58 == 0u && rbx_metal_cmd_is_render_pass_active(dev) == 1u,
+              "58b IB mid-pass overwrite unexpectedly ended render pass");
+
+        // Draw 2 WITHOUT rebinding FS set 0 (SyncInPassShadowsForDrawLocked must patch & rebind arg buffer).
+        rbx_metal_draw_submit_t sub58R{};
+        sub58R.scissors = &scRight58;
+        sub58R.scissor_count = 1u;
+        sub58R.index_buffer = ib58;
+        sub58R.flags = RBX_METAL_DRAW_FLAG_SET_SCISSORS | RBX_METAL_DRAW_FLAG_INDEXED | RBX_METAL_DRAW_FLAG_DO_DRAW;
+        sub58R.primitive_type = RBX_METAL_PRIM_TRIANGLE;
+        sub58R.count = 3u;
+        sub58R.instance_count = 1u;
+        CHECK(rbx_metal_cmd_submit_graphics_draw(dev, &sub58R, &sf58) == RBX_METAL_OK && (sf58 & 1u) != 0u,
+              "58a draw 2 without rebind failed");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "58a end pass failed");
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "58a flush failed");
+
+        uint8_t px58[32u * 16u * 4u]{};
+        CHECK(rbx_metal_texture_readback_2d(dev, rt58, 0u, 0u, 32u, 16u, 32u * 4u, px58, sizeof(px58)) == RBX_METAL_OK,
+              "58a readback failed");
+        size_t leftMid = (8u * 32u + 8u) * 4u;
+        size_t rightMid = (8u * 32u + 24u) * 4u;
+        CHECK(px58[leftMid + 0] >= 250u && px58[leftMid + 1] <= 2u && px58[leftMid + 2] <= 2u,
+              "58a left pixel did not preserve RED from Draw 1");
+        CHECK(px58[rightMid + 0] >= 250u && px58[rightMid + 1] >= 250u && px58[rightMid + 2] <= 2u,
+              "58a right pixel did not observe YELLOW from shadowed UBO in Draw 2");
+
+        float rbCol58[4]{};
+        uint16_t rbIdx58[3]{};
+        CHECK(rbx_metal_buffer_read(dev, ubo58, 0u, rbCol58, sizeof(rbCol58)) == RBX_METAL_OK &&
+              std::memcmp(rbCol58, colYellow58, sizeof(colYellow58)) == 0,
+              "58a post-pass UBO replay readback mismatch");
+        CHECK(rbx_metal_buffer_read(dev, ib58, 0u, rbIdx58, sizeof(rbIdx58)) == RBX_METAL_OK &&
+              std::memcmp(rbIdx58, idxB58, sizeof(idxB58)) == 0,
+              "58b post-pass IB replay readback mismatch");
+
+        // 58c: Partial overlap (shadow [0..128), draw binds [0..256)) and mid-pass readback flush cleanly.
+        uint8_t baseTail58[256];
+        std::memset(baseTail58, 0x44, sizeof(baseTail58));
+        uint8_t headNew58[128];
+        std::memset(headNew58, 0x77, sizeof(headNew58));
+        CHECK(rbx_metal_buffer_write(dev, ubo58, 0u, baseTail58, sizeof(baseTail58)) == RBX_METAL_OK,
+              "58c seed write failed");
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "58c seed flush failed");
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &rp58) == RBX_METAL_OK, "58c begin pass failed");
+        CHECK(rbx_metal_cmd_submit_graphics_draw(dev, &sub58, &sf58) == RBX_METAL_OK && (sf58 & 1u) != 0u,
+              "58c draw 1 failed");
+        ended58 = 1u;
+        CHECK(rbx_metal_buffer_write_ex(dev, ubo58, 0u, headNew58, sizeof(headNew58), &ended58) == RBX_METAL_OK &&
+              ended58 == 0u,
+              "58c shadow [0..128) unexpectedly ended pass");
+        uint8_t midRead58[256]{};
+        CHECK(rbx_metal_buffer_read(dev, ubo58, 0u, midRead58, sizeof(midRead58)) == RBX_METAL_OK,
+              "58c mid-pass readback failed");
+        CHECK(rbx_metal_cmd_is_render_pass_active(dev) == 0u,
+              "58c mid-pass readback on shadowed buffer must flush render pass");
+        bool mergedOk58 = true;
+        for (size_t i = 0u; i < 128u; ++i) {
+            if (midRead58[i] != 0x77u) mergedOk58 = false;
+        }
+        for (size_t i = 128u; i < 256u; ++i) {
+            if (midRead58[i] != 0x44u) mergedOk58 = false;
+        }
+        CHECK(mergedOk58, "58c merged [0..128) new + [128..256) old bytes mismatch");
+
+        // 58d: Partial overlap (shadow [0..128) while bound FS UBO expects [0..256)) safely flushes & requests retry.
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &rp58) == RBX_METAL_OK, "58d begin pass failed");
+        CHECK(rbx_metal_cmd_submit_graphics_draw(dev, &sub58, &sf58) == RBX_METAL_OK && (sf58 & 1u) != 0u,
+              "58d draw 1 failed");
+        ended58 = 1u;
+        CHECK(rbx_metal_buffer_write_ex(dev, ubo58, 0u, headNew58, sizeof(headNew58), &ended58) == RBX_METAL_OK &&
+              ended58 == 0u,
+              "58d shadow [0..128) unexpectedly ended pass");
+        CHECK(rbx_metal_cmd_submit_graphics_draw(dev, &sub58R, &sf58) == RBX_METAL_ERR_PIPELINE &&
+              (sf58 & 1u) == 0u &&
+              rbx_metal_cmd_is_render_pass_active(dev) == 0u,
+              "58d partial shadow overlap must flush render pass and return ERR_PIPELINE");
+
+        rbx_metal_buffer_destroy(dev, ib58);
+        rbx_metal_buffer_destroy(dev, ubo58);
+        rbx_metal_texture_destroy(dev, rt58);
+        rbx_metal_pipeline_destroy(dev, pso58);
+        rbx_metal_shader_destroy(dev, fs58);
+    }
+
     char summary[1024]{};
     CHECK(rbx_metal_format_memory_summary(dev, summary, sizeof(summary)) > 0, "format_memory_summary failed");
     uint32_t featFlags = rbx_metal_device_get_feature_flags(dev);

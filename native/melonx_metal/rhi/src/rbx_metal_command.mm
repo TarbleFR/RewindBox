@@ -314,7 +314,61 @@ void CommitResidencyIfNeededLocked(DeviceContext *ctx, bool forceCommit) {
     }
 }
 
-void EndActiveEncodersLocked(DeviceContext *ctx) {
+void ClearInPassShadowsWithoutReplayLocked(DeviceContext *ctx) {
+    if (!ctx) return;
+    for (uint64_t h : ctx->inPassShadowBufHandles) {
+        auto bit = ctx->buffers.find(h);
+        if (bit != ctx->buffers.end()) {
+            bit->second.inPassShadows.clear();
+        }
+    }
+    ctx->inPassShadowBufHandles.clear();
+    ctx->inPassShadowTotalBytes = 0ull;
+    ctx->inPassSyncedShadowGen = ctx->inPassShadowGen;
+}
+
+#if RBX_HAS_METAL4_SDK
+static void CloseM4ComputeEncoderLocked(DeviceContext *ctx) API_AVAILABLE(ios(26.0), macos(26.0)) {
+    if (!ctx || !ctx->computeEnc4) return;
+    [(id<MTL4ComputeCommandEncoder>)ctx->computeEnc4 endEncoding];
+    ctx->computeEnc4 = nil;
+    if (ctx->m4ComputeEncHadBlit) {
+        ctx->m4ActiveDirtyStages |= kM4StageBlit;
+    }
+    if (ctx->m4ComputeEncHadDispatch) {
+        ctx->m4ActiveDirtyStages |= kM4StageDispatch;
+    }
+    ctx->m4PendingQueueAfterForBlit = 0u;
+    ctx->m4PendingQueueAfterForDispatch = 0u;
+    ctx->m4ComputeEncDirtyStages = 0u;
+    ctx->m4ComputeEncExplicitBarrierAfter = 0u;
+    ctx->m4ComputeEncHadDispatch = false;
+    ctx->m4ComputeEncHadBlit = false;
+    ctx->m4ComputeBlitWrittenRanges.clear();
+    ctx->m4ComputeBlitReadRanges.clear();
+    ctx->m4ComputeBlitOverflow = false;
+    ctx->m4ComputeBlitWroteTexture = false;
+    ctx->m4ComputeDispatchWrittenRes.clear();
+    ctx->m4ComputeDispatchReadRes.clear();
+    ctx->m4ComputeDispatchOpaque = false;
+    ctx->m4ComputeDispatchWroteTexture = false;
+    ctx->m4ComputeDispatchReadTexOpaque = false;
+    for (uint32_t s = 0u; s < 12u; ++s) {
+        ctx->m4ComputeBoundSetReads[s].clear();
+        ctx->m4ComputeBoundSetWrites[s].clear();
+        ctx->m4ComputeBoundSetOpaque[s] = false;
+        ctx->m4ComputeBoundSetReadTexOpaque[s] = false;
+        ctx->m4ComputeBoundSetWritesTex[s] = false;
+    }
+    ctx->m4ComputeDiscreteOpaque = false;
+    ctx->m4ComputeBoundPsoHandle = 0ull;
+}
+#endif
+
+void EndActiveEncodersLocked(
+    DeviceContext *ctx,
+    bool replayInPassShadows,
+    bool keepReplayComputeEnc4) {
     bool hadEncoder = (ctx->renderEnc != nil || ctx->computeEnc != nil || ctx->blitEnc != nil ||
                        ctx->renderEnc4 != nil || ctx->computeEnc4 != nil);
     bool hadRender = (ctx->renderEnc != nil || ctx->renderEnc4 != nil ||
@@ -332,40 +386,7 @@ void EndActiveEncodersLocked(DeviceContext *ctx) {
             ctx->m4RenderEncHadDraw = false;
             ctx->m4RenderEncPendingVertexBarrier = false;
         }
-        if (ctx->computeEnc4) {
-            [(id<MTL4ComputeCommandEncoder>)ctx->computeEnc4 endEncoding];
-            ctx->computeEnc4 = nil;
-            if (ctx->m4ComputeEncHadBlit) {
-                ctx->m4ActiveDirtyStages |= kM4StageBlit;
-            }
-            if (ctx->m4ComputeEncHadDispatch) {
-                ctx->m4ActiveDirtyStages |= kM4StageDispatch;
-            }
-            ctx->m4PendingQueueAfterForBlit = 0u;
-            ctx->m4PendingQueueAfterForDispatch = 0u;
-            ctx->m4ComputeEncDirtyStages = 0u;
-            ctx->m4ComputeEncExplicitBarrierAfter = 0u;
-            ctx->m4ComputeEncHadDispatch = false;
-            ctx->m4ComputeEncHadBlit = false;
-            ctx->m4ComputeBlitWrittenRanges.clear();
-            ctx->m4ComputeBlitReadRanges.clear();
-            ctx->m4ComputeBlitOverflow = false;
-            ctx->m4ComputeBlitWroteTexture = false;
-            ctx->m4ComputeDispatchWrittenRes.clear();
-            ctx->m4ComputeDispatchReadRes.clear();
-            ctx->m4ComputeDispatchOpaque = false;
-            ctx->m4ComputeDispatchWroteTexture = false;
-            ctx->m4ComputeDispatchReadTexOpaque = false;
-            for (uint32_t s = 0u; s < 12u; ++s) {
-                ctx->m4ComputeBoundSetReads[s].clear();
-                ctx->m4ComputeBoundSetWrites[s].clear();
-                ctx->m4ComputeBoundSetOpaque[s] = false;
-                ctx->m4ComputeBoundSetReadTexOpaque[s] = false;
-                ctx->m4ComputeBoundSetWritesTex[s] = false;
-            }
-            ctx->m4ComputeDiscreteOpaque = false;
-            ctx->m4ComputeBoundPsoHandle = 0ull;
-        }
+        CloseM4ComputeEncoderLocked(ctx);
     }
 #endif
     if (ctx->renderEnc) {
@@ -413,6 +434,17 @@ void EndActiveEncodersLocked(DeviceContext *ctx) {
             ctx->activeRenderDirtyFallbacks[st].clear();
             ctx->activeRenderBindlessDirtyFallbacks[st].clear();
         }
+        for (uint32_t slot = 0u; slot < 31u; ++slot) {
+            ctx->inPassBoundVbs[slot].valid = 0u;
+        }
+        for (int st = 0; st < 2; ++st) {
+            for (int s = 0; s < 2; ++s) {
+                ctx->inPassBoundSets[st][s].valid = false;
+                ctx->inPassBoundSets[st][s].bufEntries.clear();
+            }
+        }
+        ctx->inPassHasUntrackedStageBinds = false;
+        ctx->inPassSyncedShadowGen = ctx->inPassShadowGen;
     }
     if (ctx->computeEnc) {
         [ctx->computeEnc endEncoding];
@@ -431,6 +463,62 @@ void EndActiveEncodersLocked(DeviceContext *ctx) {
     if (ctx->blitEnc) {
         [ctx->blitEnc endEncoding];
         ctx->blitEnc = nil;
+    }
+    if (!ctx->inPassShadowBufHandles.empty() && !ctx->inPassShadowFlushing) {
+        bool bg = ctx->asyncState && ctx->asyncState->backgrounded.load(std::memory_order_acquire);
+        if (!replayInPassShadows || bg) {
+            ClearInPassShadowsWithoutReplayLocked(ctx);
+        } else {
+            struct FlushingGuard {
+                bool &flag;
+                ~FlushingGuard() { flag = false; }
+            } guard{ctx->inPassShadowFlushing};
+            ctx->inPassShadowFlushing = true;
+            std::vector<uint64_t> handles;
+            handles.swap(ctx->inPassShadowBufHandles);
+            ctx->inPassShadowTotalBytes = 0ull;
+            uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+            for (uint64_t h : handles) {
+                auto bit = ctx->buffers.find(h);
+                if (bit == ctx->buffers.end()) continue;
+                std::vector<BufferInPassShadow> shadows;
+                shadows.swap(bit->second.inPassShadows);
+                for (const auto &sh : shadows) {
+                    if (!sh.shadowBuf || sh.end <= sh.start) continue;
+                    uint64_t sz = sh.end - sh.start;
+                    EncodeCopyBufferLocked(
+                        ctx,
+                        /*preload=*/false,
+                        sh.shadowBuf,
+                        sh.shadowOff,
+                        bit->second.buffer,
+                        sh.start,
+                        sz,
+                        /*dstMayAliasTexture=*/false,
+                        /*srcIsImmutableStaging=*/true,
+                        /*dstNoQueueHazard=*/false);
+                    TouchBufferInActiveCmdLocked(
+                        ctx,
+                        bit->second,
+                        nextSeq,
+                        sh.start,
+                        sz,
+                        /*isWrite=*/true,
+                        /*forceAllDirty=*/false);
+                }
+            }
+#if RBX_HAS_METAL4_SDK
+            if (@available(iOS 26.0, macOS 26.0, *)) {
+                if (!keepReplayComputeEnc4 && ctx->computeEnc4) {
+                    CloseM4ComputeEncoderLocked(ctx);
+                }
+            }
+#endif
+            if (ctx->blitEnc) {
+                [ctx->blitEnc endEncoding];
+                ctx->blitEnc = nil;
+            }
+        }
     }
     if (hadEncoder) {
         ctx->encoderUseEpoch++;
@@ -1560,9 +1648,10 @@ void DiscardActiveMetal4CmdsLocked(DeviceContext *ctx) {
             ctx->preloadM4Slot = -1;
         }
         ctx->pendingPreloadCmd4 = nil;
-        if (ctx->renderEnc4 || ctx->computeEnc4) {
-            EndActiveEncodersLocked(ctx);
+        if (ctx->renderEnc4 || ctx->computeEnc4 || !ctx->inPassShadowBufHandles.empty()) {
+            EndActiveEncodersLocked(ctx, /*replayInPassShadows=*/false, /*keepReplayComputeEnc4=*/false);
         }
+        ClearInPassShadowsWithoutReplayLocked(ctx);
         if (ctx->activeM4Slot >= 0) {
             DiscardMetal4SlotLocked(ctx, ctx->activeM4Slot);
             ctx->activeM4Slot = -1;
@@ -2156,7 +2245,8 @@ static inline void M4PushDispatchRes(std::vector<const void *> &list, bool &opaq
 id<MTL4ComputeCommandEncoder> EnsureM4ComputeEncoderLocked(DeviceContext *ctx) API_AVAILABLE(ios(26.0), macos(26.0)) {
     if (!ctx || !ctx->useMetal4Commands) return nil;
     if (ctx->computeEnc4) return (id<MTL4ComputeCommandEncoder>)ctx->computeEnc4;
-    EndActiveEncodersLocked(ctx);
+    EndActiveEncodersLocked(ctx, /*replayInPassShadows=*/true, /*keepReplayComputeEnc4=*/true);
+    if (ctx->computeEnc4) return (id<MTL4ComputeCommandEncoder>)ctx->computeEnc4;
     if (!EnsureActiveCommandBufferLocked(ctx) || !ctx->activeCmd4) return nil;
     id<MTL4ComputeCommandEncoder> enc4 = [(id<MTL4CommandBuffer>)ctx->activeCmd4 computeCommandEncoder];
     if (!enc4) return nil;
@@ -6404,6 +6494,13 @@ rbx_metal_status_t rbx_metal_cmd_bind_buffer(
     @autoreleasepool {
         std::lock_guard<std::mutex> lock(ctx->mutex);
         if (slot > 30u) return RBX_METAL_ERR_INVALID_ARG;
+        if (rbx_metal::HasActiveRenderEncLocked(ctx)) {
+            ctx->inPassHasUntrackedStageBinds = true;
+            if (!ctx->inPassShadowBufHandles.empty()) {
+                rbx_metal::EndActiveEncodersLocked(ctx);
+                return RBX_METAL_ERR_PIPELINE;
+            }
+        }
 
         id<MTLBuffer> mtlBuf = ctx->zeroBuffer;
         uint64_t gpuAddr = ctx->zeroBufferGpuAddr;
@@ -6868,14 +6965,25 @@ rbx_metal_status_t rbx_metal_cmd_bind_vertex_buffer(
             if (slot <= 30u && rbx_metal::HasActiveRenderEncLocked(ctx)) {
                 auto it = ctx->buffers.find(buffer);
                 if (it != ctx->buffers.end() && it->second.buffer && offset < it->second.sizeBytes) {
+                    const rbx_metal::BufferInPassShadow *sh = nullptr;
+                    auto lk = rbx_metal::LookupInPassShadowLocked(it->second, offset, 0ull, &sh);
+                    if (lk == rbx_metal::InPassShadowLookup::Partial) {
+                        rbx_metal::EndActiveEncodersLocked(ctx);
+                        return RBX_METAL_OK;
+                    }
                     mtlBuf = it->second.buffer;
                     gpuAddr = it->second.gpuAddress;
                     effOffset = offset;
                     uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
                     rbx_metal::TouchBufferInActiveCmdLocked(
                         ctx, it->second, nextSeq, offset, 0ull, /*isWrite=*/false, /*forceAllDirty=*/true);
+                    ctx->inPassBoundVbs[slot] = rbx_metal::InPassBoundVbRecord{buffer, offset, 0ull, 1u};
+                } else {
+                    ctx->inPassBoundVbs[slot].valid = 0u;
                 }
             }
+        } else {
+            ctx->inPassBoundVbs[slot].valid = 0u;
         }
         if (!rbx_metal::HasActiveRenderEncLocked(ctx)) return RBX_METAL_OK;
         BindStageBufferActiveLocked(ctx, RBX_METAL_STAGE_VERTEX, mtlBuf, gpuAddr, effOffset, slot);
@@ -7242,6 +7350,17 @@ rbx_metal_status_t rbx_metal_cmd_commit_stage_args(
 
         auto &sa = ctx->activeStageArgs[stage];
         if (sa.shaderHandle == 0u) return RBX_METAL_OK;
+        if (stage != RBX_METAL_STAGE_COMPUTE && rbx_metal::HasActiveRenderEncLocked(ctx)) {
+            ctx->inPassHasUntrackedStageBinds = true;
+            if (!ctx->inPassShadowBufHandles.empty()) {
+                rbx_metal::EndActiveEncodersLocked(ctx);
+                sa.shaderHandle = 0u;
+                sa.usedReadRes.clear();
+                sa.usedWriteRes.clear();
+                sa.pendingBufferSizes.clear();
+                return RBX_METAL_ERR_PIPELINE;
+            }
+        }
         if (stage == RBX_METAL_STAGE_COMPUTE) {
             ctx->m4ComputeDiscreteOpaque = true;
         }
@@ -7346,6 +7465,132 @@ rbx_metal_status_t rbx_metal_cmd_commit_stage_args(
     }
 }
 
+static rbx_metal::InPassShadowLookup ResolveInPassBufferForReadLocked(
+    const rbx_metal::BufferRecord &rec,
+    uint64_t offset,
+    uint64_t span,
+    id<MTLBuffer> *outBuf,
+    uint64_t *outGpuAddr,
+    uint64_t *outEffOffset,
+    uint64_t *outSpanClamp) {
+    const rbx_metal::BufferInPassShadow *sh = nullptr;
+    auto lk = rbx_metal::LookupInPassShadowLocked(rec, offset, span, &sh);
+    if (lk == rbx_metal::InPassShadowLookup::Covered && sh && sh->shadowBuf) {
+        if (outBuf) *outBuf = sh->shadowBuf;
+        if (outGpuAddr) *outGpuAddr = sh->shadowBufGpuAddr;
+        if (outEffOffset) *outEffOffset = sh->shadowOff + (offset - sh->start);
+        if (outSpanClamp) *outSpanClamp = sh->end - offset;
+    }
+    return lk;
+}
+
+static bool SyncInPassShadowsForDrawLocked(rbx_metal::DeviceContext *ctx) {
+    if (!ctx || ctx->inPassShadowGen == ctx->inPassSyncedShadowGen) {
+        return true;
+    }
+    if (ctx->inPassHasUntrackedStageBinds) {
+        rbx_metal::EndActiveEncodersLocked(ctx);
+        return false;
+    }
+    if (!ctx->inPassShadowBufHandles.empty()) {
+        for (uint32_t slot = 0u; slot < 31u; ++slot) {
+            const auto &vb = ctx->inPassBoundVbs[slot];
+            if (vb.valid == 0u || vb.bufHandle == 0u) continue;
+            auto bit = ctx->buffers.find(vb.bufHandle);
+            if (bit == ctx->buffers.end() || bit->second.inPassShadows.empty()) continue;
+            id<MTLBuffer> sBuf = nil;
+            uint64_t sAddr = 0ull;
+            uint64_t sOff = 0ull;
+            auto lk = ResolveInPassBufferForReadLocked(
+                bit->second, vb.offset, vb.span, &sBuf, &sAddr, &sOff, nullptr);
+            if (lk == rbx_metal::InPassShadowLookup::Partial) {
+                rbx_metal::EndActiveEncodersLocked(ctx);
+                return false;
+            }
+            if (lk == rbx_metal::InPassShadowLookup::Covered && sBuf) {
+                BindStageBufferActiveLocked(ctx, RBX_METAL_STAGE_VERTEX, sBuf, sAddr, sOff, slot);
+            }
+        }
+        for (int stIdx = 0; stIdx < 2; ++stIdx) {
+            uint32_t stage = (stIdx == 0) ? RBX_METAL_STAGE_VERTEX : RBX_METAL_STAGE_FRAGMENT;
+            MTLRenderStages rs = (stIdx == 0) ? MTLRenderStageVertex : MTLRenderStageFragment;
+            for (int s = 0; s < 2; ++s) {
+                auto &recSet = ctx->inPassBoundSets[stIdx][s];
+                if (!recSet.valid || recSet.argBufSlot > 30u) continue;
+                if (!recSet.directOk) {
+                    rbx_metal::EndActiveEncodersLocked(ctx);
+                    return false;
+                }
+                bool needsRebind = false;
+                id<MTLBuffer> usedShadowBufs[16]{};
+                uint32_t usedShadowCount = 0u;
+                for (const auto &e : recSet.bufEntries) {
+                    if (e.bufHandle == 0u) continue;
+                    auto bit = ctx->buffers.find(e.bufHandle);
+                    if (bit == ctx->buffers.end() || bit->second.inPassShadows.empty()) continue;
+                    if (e.isWritable != 0u) {
+                        if (rbx_metal::HasOverlappingInPassShadowLocked(bit->second, e.offset, e.span)) {
+                            rbx_metal::EndActiveEncodersLocked(ctx);
+                            return false;
+                        }
+                        continue;
+                    }
+                    id<MTLBuffer> sBuf = nil;
+                    uint64_t sAddr = 0ull;
+                    uint64_t sOff = 0ull;
+                    auto lk = ResolveInPassBufferForReadLocked(
+                        bit->second, e.offset, e.span, &sBuf, &sAddr, &sOff, nullptr);
+                    if (lk == rbx_metal::InPassShadowLookup::Partial) {
+                        rbx_metal::EndActiveEncodersLocked(ctx);
+                        return false;
+                    }
+                    if (lk == rbx_metal::InPassShadowLookup::Covered && sBuf) {
+                        if (static_cast<size_t>(e.byteOffset) + sizeof(uint64_t) > recSet.encodedBytes.size()) {
+                            rbx_metal::EndActiveEncodersLocked(ctx);
+                            return false;
+                        }
+                        uint64_t baseAddr = (sAddr != 0ull) ? sAddr : static_cast<uint64_t>([sBuf gpuAddress]);
+                        uint64_t word = baseAddr + sOff;
+                        std::memcpy(recSet.encodedBytes.data() + e.byteOffset, &word, sizeof(word));
+                        needsRebind = true;
+                        if (!ctx->useMetal4Commands && usedShadowCount < 16u) {
+                            bool dup = false;
+                            for (uint32_t k = 0u; k < usedShadowCount; ++k) {
+                                if (usedShadowBufs[k] == sBuf) { dup = true; break; }
+                            }
+                            if (!dup) usedShadowBufs[usedShadowCount++] = sBuf;
+                        }
+                    }
+                }
+                if (needsRebind) {
+                    id<MTLBuffer> newBuf = nil;
+                    uint64_t newOff = 0ull;
+                    if (!rbx_metal::AllocateArgSpaceLocked(
+                            ctx, recSet.alignedBytes, recSet.alignBytes, &newBuf, &newOff) ||
+                        !newBuf) {
+                        rbx_metal::EndActiveEncodersLocked(ctx);
+                        return false;
+                    }
+                    uint8_t *dstBase = (newBuf == ctx->argRingActive && ctx->argRingActivePtr)
+                        ? ctx->argRingActivePtr
+                        : static_cast<uint8_t *>([newBuf contents]);
+                    std::memcpy(dstBase + newOff, recSet.encodedBytes.data(), recSet.encodedBytes.size());
+                    uint64_t argBaseAddr = (newBuf == ctx->argRingActive) ? ctx->argRingActiveGpuAddr : 0ull;
+                    BindStageBufferActiveLocked(ctx, stage, newBuf, argBaseAddr, newOff, recSet.argBufSlot);
+                    if (!ctx->useMetal4Commands && ctx->renderEnc && usedShadowCount > 0u) {
+                        [ctx->renderEnc useResources:usedShadowBufs
+                                               count:usedShadowCount
+                                               usage:MTLResourceUsageRead
+                                              stages:rs];
+                    }
+                }
+            }
+        }
+    }
+    ctx->inPassSyncedShadowGen = ctx->inPassShadowGen;
+    return true;
+}
+
 static rbx_metal_status_t ApplyVertexBuffersBatchLocked(
     rbx_metal::DeviceContext *ctx,
     const rbx_metal_vb_bind_t *binds,
@@ -7382,9 +7627,30 @@ static rbx_metal_status_t ApplyVertexBuffersBatchLocked(
                 gpuAddr = bit->second.gpuAddress;
                 effOffset = binds[i].offset;
                 uint64_t vbSpan = static_cast<uint64_t>(binds[i].reserved);
+                if (!bit->second.inPassShadows.empty()) {
+                    id<MTLBuffer> sBuf = nil;
+                    uint64_t sAddr = 0ull;
+                    uint64_t sOff = 0ull;
+                    auto lk = ResolveInPassBufferForReadLocked(
+                        bit->second, binds[i].offset, vbSpan, &sBuf, &sAddr, &sOff, nullptr);
+                    if (lk == rbx_metal::InPassShadowLookup::Partial) {
+                        rbx_metal::EndActiveEncodersLocked(ctx);
+                        return RBX_METAL_ERR_PIPELINE;
+                    }
+                    if (lk == rbx_metal::InPassShadowLookup::Covered && sBuf) {
+                        mtlBuf = sBuf;
+                        gpuAddr = sAddr;
+                        effOffset = sOff;
+                    }
+                }
                 rbx_metal::TouchBufferInActiveCmdLocked(
                     ctx, bit->second, nextSeq, binds[i].offset, vbSpan, /*isWrite=*/false, /*forceAllDirty=*/(vbSpan == 0ull));
+                ctx->inPassBoundVbs[slot] = rbx_metal::InPassBoundVbRecord{binds[i].buffer, binds[i].offset, vbSpan, 1u};
+            } else {
+                ctx->inPassBoundVbs[slot].valid = 0u;
             }
+        } else {
+            ctx->inPassBoundVbs[slot].valid = 0u;
         }
         BindStageBufferActiveLocked(ctx, RBX_METAL_STAGE_VERTEX, mtlBuf, gpuAddr, effOffset, slot);
     }
@@ -7513,6 +7779,12 @@ static rbx_metal_status_t ApplyStageBatchLocked(
             int stIdx = (stage == RBX_METAL_STAGE_VERTEX) ? 0 : 1;
             if ((dirty_set_mask & (1u << 1)) != 0u) ctx->activeRenderWriteBuffers[stIdx].clear();
             if ((dirty_set_mask & (1u << 3)) != 0u) ctx->activeRenderDirtyFallbacks[stIdx].clear();
+            for (uint32_t s = 0u; s < 2u; ++s) {
+                if ((dirty_set_mask & (1u << s)) != 0u) {
+                    ctx->inPassBoundSets[stIdx][s].valid = false;
+                    ctx->inPassBoundSets[stIdx][s].bufEntries.clear();
+                }
+            }
             for (uint32_t s = 4u; s < 12u; ++s) {
                 if ((dirty_set_mask & (1u << s)) != 0u) {
                     EraseSetHandles(ctx->activeRenderBindlessDirtyFallbacks[stIdx], static_cast<uint8_t>(s));
@@ -7671,6 +7943,33 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                                     ? (slotWritablePtr[it.set][it.arg_id] != 0u)
                                     : true);
                             uint64_t bufSpan = static_cast<uint64_t>(it.reserved);
+                            bool shadowedBuf = false;
+                            if (!isCompute && it.set < 2u && !bit->second.inPassShadows.empty()) {
+                                if (isWritableBuf) {
+                                    if (rbx_metal::HasOverlappingInPassShadowLocked(bit->second, it.offset, bufSpan)) {
+                                        rbx_metal::EndActiveEncodersLocked(ctx);
+                                        if (out_render_pass_active) *out_render_pass_active = 0u;
+                                        return RBX_METAL_OK;
+                                    }
+                                } else {
+                                    id<MTLBuffer> sBuf = nil;
+                                    uint64_t sAddr = 0ull;
+                                    uint64_t sOff = 0ull;
+                                    auto lk = ResolveInPassBufferForReadLocked(
+                                        bit->second, it.offset, bufSpan, &sBuf, &sAddr, &sOff, nullptr);
+                                    if (lk == rbx_metal::InPassShadowLookup::Partial) {
+                                        rbx_metal::EndActiveEncodersLocked(ctx);
+                                        if (out_render_pass_active) *out_render_pass_active = 0u;
+                                        return RBX_METAL_OK;
+                                    }
+                                    if (lk == rbx_metal::InPassShadowLookup::Covered && sBuf) {
+                                        mtlBuf = sBuf;
+                                        mtlBufAddr = sAddr;
+                                        effOffset = static_cast<NSUInteger>(sOff);
+                                        shadowedBuf = true;
+                                    }
+                                }
+                            }
                             rbx_metal::TouchBufferInActiveCmdLocked(
                                 ctx,
                                 bit->second,
@@ -7698,16 +7997,30 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                                                        bit->second, it.offset, bufSpan)));
                             }
                             if (trackM3UseRes) {
-                                MarkEpochResUsed(
-                                    ctx->encoderUseEpoch,
-                                    bit->second.encUseEpoch,
-                                    bit->second.encUseMask,
-                                    mtlBuf,
-                                    readBit,
-                                    writeBit,
-                                    isWritableBuf,
-                                    batchRead,
-                                    batchWrite);
+                                if (shadowedBuf) {
+                                    batchRead.push_back(mtlBuf);
+                                } else {
+                                    MarkEpochResUsed(
+                                        ctx->encoderUseEpoch,
+                                        bit->second.encUseEpoch,
+                                        bit->second.encUseMask,
+                                        mtlBuf,
+                                        readBit,
+                                        writeBit,
+                                        isWritableBuf,
+                                        batchRead,
+                                        batchWrite);
+                                }
+                            }
+                            if (!isCompute && it.set < 2u && directSet) {
+                                int stIdx = (stage == RBX_METAL_STAGE_VERTEX) ? 0 : 1;
+                                ctx->inPassBoundSets[stIdx][it.set].bufEntries.push_back(
+                                    rbx_metal::InPassBoundStageBufEntry{
+                                        it.handle,
+                                        it.offset,
+                                        bufSpan,
+                                        slotByteOffPtr[it.set][it.arg_id],
+                                        isWritableBuf ? 1u : 0u});
                             }
                             usedValidBuf = true;
                         }
@@ -7903,6 +8216,20 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                 }
             }
             uint32_t slot = rec.setArgBufSlot[s];
+            if (!isCompute && s < 2u) {
+                int stIdx = (stage == RBX_METAL_STAGE_VERTEX) ? 0 : 1;
+                auto &recSet = ctx->inPassBoundSets[stIdx][s];
+                recSet.valid = true;
+                recSet.directOk = setDirectOk[s];
+                recSet.argBufSlot = slot;
+                recSet.alignedBytes = std::max<uint64_t>(rec.setArgEncodedLength[s], 64ull);
+                recSet.alignBytes = std::max<uint64_t>(rec.setArgAlignment[s], 16ull);
+                if (setDirectOk[s] && setDstPtr[s] != nullptr) {
+                    recSet.encodedBytes.assign(setDstPtr[s], setDstPtr[s] + recSet.alignedBytes);
+                } else {
+                    recSet.encodedBytes.clear();
+                }
+            }
             uint64_t argBaseAddr = (setBuf[s] == ctx->argRingActive) ? ctx->argRingActiveGpuAddr : 0ull;
             BindStageBufferActiveLocked(ctx, stage, setBuf[s], argBaseAddr, setOff[s], slot);
         }
@@ -7972,6 +8299,9 @@ static rbx_metal_status_t ExecuteDrawLocked(
         ctx->droppedDrawCalls.fetch_add(1u, std::memory_order_relaxed);
         return RBX_METAL_ERR_INVALID_ARG;
     }
+    if (!SyncInPassShadowsForDrawLocked(ctx)) {
+        return RBX_METAL_ERR_PIPELINE;
+    }
     EnsureBoundRenderBuffersLocked(ctx);
 #if RBX_HAS_METAL4_SDK
     if (ctx->renderEnc4) {
@@ -8037,6 +8367,9 @@ static rbx_metal_status_t ExecuteDrawIndexedLocked(
         }
         if (!rbx_metal::HasActiveRenderEncLocked(ctx) || !ctx->boundRenderPso) return RBX_METAL_ERR_PIPELINE;
     }
+    if (!SyncInPassShadowsForDrawLocked(ctx)) {
+        return RBX_METAL_ERR_PIPELINE;
+    }
     auto it = ctx->buffers.find(index_buffer);
     if (it == ctx->buffers.end() || !it->second.buffer) return RBX_METAL_ERR_INVALID_ARG;
     uint64_t idxAlign = (index_type != 0u) ? 4ull : 2ull;
@@ -8048,6 +8381,29 @@ static rbx_metal_status_t ExecuteDrawIndexedLocked(
         return RBX_METAL_OK;
     }
     uint32_t effIndexCount = static_cast<uint32_t>(std::min<uint64_t>(index_count, availIndices));
+    id<MTLBuffer> ibMtlBuf = it->second.buffer;
+    uint64_t ibGpuAddr = it->second.gpuAddress;
+    uint64_t ibEffOffset = index_offset;
+    uint64_t ibLen = availIndices * idxAlign;
+    if (!it->second.inPassShadows.empty()) {
+        id<MTLBuffer> sBuf = nil;
+        uint64_t sAddr = 0ull;
+        uint64_t sOff = 0ull;
+        uint64_t sSpanClamp = 0ull;
+        auto lk = ResolveInPassBufferForReadLocked(
+            it->second, index_offset, static_cast<uint64_t>(effIndexCount) * idxAlign,
+            &sBuf, &sAddr, &sOff, &sSpanClamp);
+        if (lk == rbx_metal::InPassShadowLookup::Partial) {
+            rbx_metal::EndActiveEncodersLocked(ctx);
+            return RBX_METAL_ERR_PIPELINE;
+        }
+        if (lk == rbx_metal::InPassShadowLookup::Covered && sBuf) {
+            ibMtlBuf = sBuf;
+            ibGpuAddr = sAddr;
+            ibEffOffset = sOff;
+            ibLen = std::min<uint64_t>(ibLen, sSpanClamp);
+        }
+    }
 
     EnsureBoundRenderBuffersLocked(ctx);
     MTLIndexType mType = (index_type != 0u) ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16;
@@ -8056,10 +8412,9 @@ static rbx_metal_status_t ExecuteDrawIndexedLocked(
         if (@available(iOS 26.0, macOS 26.0, *)) {
             id<MTL4RenderCommandEncoder> enc4 = (id<MTL4RenderCommandEncoder>)ctx->renderEnc4;
             rbx_metal::PrepareM4RenderDrawLocked(ctx, enc4);
-            uint64_t ibAddr = (it->second.gpuAddress != 0ull
-                ? it->second.gpuAddress
-                : static_cast<uint64_t>([it->second.buffer gpuAddress])) + index_offset;
-            uint64_t ibLen = availIndices * idxAlign;
+            uint64_t ibAddr = (ibGpuAddr != 0ull
+                ? ibGpuAddr
+                : static_cast<uint64_t>([ibMtlBuf gpuAddress])) + ibEffOffset;
             [enc4 drawIndexedPrimitives:ToMetalPrimitive(primitive_type)
                              indexCount:effIndexCount
                               indexType:mType
@@ -8075,8 +8430,8 @@ static rbx_metal_status_t ExecuteDrawIndexedLocked(
         [ctx->renderEnc drawIndexedPrimitives:ToMetalPrimitive(primitive_type)
                                    indexCount:effIndexCount
                                     indexType:mType
-                                  indexBuffer:it->second.buffer
-                            indexBufferOffset:static_cast<NSUInteger>(index_offset)
+                                  indexBuffer:ibMtlBuf
+                            indexBufferOffset:static_cast<NSUInteger>(ibEffOffset)
                                 instanceCount:instance_count
                                    baseVertex:base_vertex
                                  baseInstance:base_instance];
@@ -8260,11 +8615,33 @@ rbx_metal_status_t rbx_metal_cmd_draw_indirect(
         }
         FlushDirtyFallbackForBufferLocked(ctx, indirect_buffer);
         if (!rbx_metal::HasActiveRenderEncLocked(ctx) || !ctx->boundRenderPso) return RBX_METAL_ERR_PIPELINE;
+        if (!SyncInPassShadowsForDrawLocked(ctx)) {
+            return RBX_METAL_ERR_PIPELINE;
+        }
         auto it = ctx->buffers.find(indirect_buffer);
         if (it == ctx->buffers.end() || !it->second.buffer ||
             indirect_offset >= it->second.sizeBytes || (indirect_offset % 4ull) != 0ull ||
             (it->second.sizeBytes - indirect_offset) < 16ull) {
             return RBX_METAL_ERR_INVALID_ARG;
+        }
+        id<MTLBuffer> indMtlBuf = it->second.buffer;
+        uint64_t indGpuAddr = it->second.gpuAddress;
+        uint64_t indEffOffset = indirect_offset;
+        if (!it->second.inPassShadows.empty()) {
+            id<MTLBuffer> sBuf = nil;
+            uint64_t sAddr = 0ull;
+            uint64_t sOff = 0ull;
+            auto lk = ResolveInPassBufferForReadLocked(
+                it->second, indirect_offset, 16ull, &sBuf, &sAddr, &sOff, nullptr);
+            if (lk == rbx_metal::InPassShadowLookup::Partial) {
+                rbx_metal::EndActiveEncodersLocked(ctx);
+                return RBX_METAL_ERR_PIPELINE;
+            }
+            if (lk == rbx_metal::InPassShadowLookup::Covered && sBuf) {
+                indMtlBuf = sBuf;
+                indGpuAddr = sAddr;
+                indEffOffset = sOff;
+            }
         }
         EnsureBoundRenderBuffersLocked(ctx);
 #if RBX_HAS_METAL4_SDK
@@ -8272,9 +8649,9 @@ rbx_metal_status_t rbx_metal_cmd_draw_indirect(
             if (@available(iOS 26.0, macOS 26.0, *)) {
                 id<MTL4RenderCommandEncoder> enc4 = (id<MTL4RenderCommandEncoder>)ctx->renderEnc4;
                 rbx_metal::PrepareM4RenderDrawLocked(ctx, enc4);
-                uint64_t indAddr = (it->second.gpuAddress != 0ull
-                    ? it->second.gpuAddress
-                    : static_cast<uint64_t>([it->second.buffer gpuAddress])) + indirect_offset;
+                uint64_t indAddr = (indGpuAddr != 0ull
+                    ? indGpuAddr
+                    : static_cast<uint64_t>([indMtlBuf gpuAddress])) + indEffOffset;
                 [enc4 drawPrimitives:ToMetalPrimitive(primitive_type)
                       indirectBuffer:indAddr];
             }
@@ -8282,8 +8659,8 @@ rbx_metal_status_t rbx_metal_cmd_draw_indirect(
 #endif
         {
             [ctx->renderEnc drawPrimitives:ToMetalPrimitive(primitive_type)
-                            indirectBuffer:it->second.buffer
-                      indirectBufferOffset:static_cast<NSUInteger>(indirect_offset)];
+                            indirectBuffer:indMtlBuf
+                      indirectBufferOffset:static_cast<NSUInteger>(indEffOffset)];
         }
         uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
         rbx_metal::TouchBufferInActiveCmdLocked(
@@ -8316,6 +8693,9 @@ rbx_metal_status_t rbx_metal_cmd_draw_indexed_indirect(
         FlushDirtyFallbackForBufferLocked(ctx, index_buffer);
         FlushDirtyFallbackForBufferLocked(ctx, indirect_buffer);
         if (!rbx_metal::HasActiveRenderEncLocked(ctx) || !ctx->boundRenderPso) return RBX_METAL_ERR_PIPELINE;
+        if (!SyncInPassShadowsForDrawLocked(ctx)) {
+            return RBX_METAL_ERR_PIPELINE;
+        }
         auto ibIt = ctx->buffers.find(index_buffer);
         auto indIt = ctx->buffers.find(indirect_buffer);
         if (ibIt == ctx->buffers.end() || !ibIt->second.buffer ||
@@ -8332,6 +8712,47 @@ rbx_metal_status_t rbx_metal_cmd_draw_indexed_indirect(
         if (availIndices == 0ull) {
             return RBX_METAL_OK;
         }
+        id<MTLBuffer> ibMtlBuf = ibIt->second.buffer;
+        uint64_t ibGpuAddr = ibIt->second.gpuAddress;
+        uint64_t ibEffOffset = index_offset;
+        uint64_t ibLen = availIndices * idxAlign;
+        if (!ibIt->second.inPassShadows.empty()) {
+            id<MTLBuffer> sBuf = nil;
+            uint64_t sAddr = 0ull;
+            uint64_t sOff = 0ull;
+            uint64_t sSpanClamp = 0ull;
+            auto lk = ResolveInPassBufferForReadLocked(
+                ibIt->second, index_offset, ibLen, &sBuf, &sAddr, &sOff, &sSpanClamp);
+            if (lk == rbx_metal::InPassShadowLookup::Partial) {
+                rbx_metal::EndActiveEncodersLocked(ctx);
+                return RBX_METAL_ERR_PIPELINE;
+            }
+            if (lk == rbx_metal::InPassShadowLookup::Covered && sBuf) {
+                ibMtlBuf = sBuf;
+                ibGpuAddr = sAddr;
+                ibEffOffset = sOff;
+                ibLen = std::min<uint64_t>(ibLen, sSpanClamp);
+            }
+        }
+        id<MTLBuffer> indMtlBuf = indIt->second.buffer;
+        uint64_t indGpuAddr = indIt->second.gpuAddress;
+        uint64_t indEffOffset = indirect_offset;
+        if (!indIt->second.inPassShadows.empty()) {
+            id<MTLBuffer> sBuf = nil;
+            uint64_t sAddr = 0ull;
+            uint64_t sOff = 0ull;
+            auto lk = ResolveInPassBufferForReadLocked(
+                indIt->second, indirect_offset, 20ull, &sBuf, &sAddr, &sOff, nullptr);
+            if (lk == rbx_metal::InPassShadowLookup::Partial) {
+                rbx_metal::EndActiveEncodersLocked(ctx);
+                return RBX_METAL_ERR_PIPELINE;
+            }
+            if (lk == rbx_metal::InPassShadowLookup::Covered && sBuf) {
+                indMtlBuf = sBuf;
+                indGpuAddr = sAddr;
+                indEffOffset = sOff;
+            }
+        }
         EnsureBoundRenderBuffersLocked(ctx);
         MTLIndexType mType = (index_type != 0u) ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16;
 #if RBX_HAS_METAL4_SDK
@@ -8339,13 +8760,12 @@ rbx_metal_status_t rbx_metal_cmd_draw_indexed_indirect(
             if (@available(iOS 26.0, macOS 26.0, *)) {
                 id<MTL4RenderCommandEncoder> enc4 = (id<MTL4RenderCommandEncoder>)ctx->renderEnc4;
                 rbx_metal::PrepareM4RenderDrawLocked(ctx, enc4);
-                uint64_t ibAddr = (ibIt->second.gpuAddress != 0ull
-                    ? ibIt->second.gpuAddress
-                    : static_cast<uint64_t>([ibIt->second.buffer gpuAddress])) + index_offset;
-                uint64_t ibLen = availIndices * idxAlign;
-                uint64_t indAddr = (indIt->second.gpuAddress != 0ull
-                    ? indIt->second.gpuAddress
-                    : static_cast<uint64_t>([indIt->second.buffer gpuAddress])) + indirect_offset;
+                uint64_t ibAddr = (ibGpuAddr != 0ull
+                    ? ibGpuAddr
+                    : static_cast<uint64_t>([ibMtlBuf gpuAddress])) + ibEffOffset;
+                uint64_t indAddr = (indGpuAddr != 0ull
+                    ? indGpuAddr
+                    : static_cast<uint64_t>([indMtlBuf gpuAddress])) + indEffOffset;
                 [enc4 drawIndexedPrimitives:ToMetalPrimitive(primitive_type)
                                   indexType:mType
                                 indexBuffer:ibAddr
@@ -8357,10 +8777,10 @@ rbx_metal_status_t rbx_metal_cmd_draw_indexed_indirect(
         {
             [ctx->renderEnc drawIndexedPrimitives:ToMetalPrimitive(primitive_type)
                                         indexType:mType
-                                      indexBuffer:ibIt->second.buffer
-                                indexBufferOffset:static_cast<NSUInteger>(index_offset)
-                                   indirectBuffer:indIt->second.buffer
-                             indirectBufferOffset:static_cast<NSUInteger>(indirect_offset)];
+                                      indexBuffer:ibMtlBuf
+                                indexBufferOffset:static_cast<NSUInteger>(ibEffOffset)
+                                   indirectBuffer:indMtlBuf
+                             indirectBufferOffset:static_cast<NSUInteger>(indEffOffset)];
         }
         uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
         rbx_metal::TouchBufferInActiveCmdLocked(
