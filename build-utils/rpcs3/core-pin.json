@@ -2,8 +2,8 @@
  "schema": 1,
  "status": "verified",
  "component": "rpcs3",
- "build": 989,
- "note": "RPCS3 Core 989 = Core 988 + Segment 27 (IPA 972 / Core 988 GTA V BLES01807, Metal 4 natif, thermal=fair) lot across 5 already-carried files (3 isolated commits 4e425b8..2a45255, 0 new files, 0 reused_modes files, 538 postimages, ABI 30/92 & PPU/SPU codegen unchanged, Vulkan default, FrameGen OFF): Seg 27 validated Core 988 PUTLLC win (f0092e6: putllc_heavy 42k-53k->0, spurs_relaxed 50k-75k:0:1-15, vm_range_episode 207->4.0 ms -98%, writer_park -97%), kept 9007592 & c4cbd86 (Snow exterior not reached in Seg 27, Bank Vault peak 25.29 FPS / 21.65 avg W35-W57, 0 crashes, 0 visual glitches). (1, commit 4e425b8) Revert 59a157b (RSXFIFO::idle_wait() restores std::this_thread::yield(); IOSRsxIdlePark.h restores grace_event_turns=16, grace_event_budget_ns=22000), which tripled WFEPROBE939 wfe_window_us (710-778 -> 1,496-2,778 ms, avg 2,167 ms/5s), spiked rsx_idle_waits (1.28M-2.15M), inflated rsx_cores (0.54 -> 0.73-0.87) and starved PPU on P-cores (52.4% -> 36.8-45.5%); (2, commit f856c8b) Enable depth-tested zcull_cond_no_wait for GTA V under Automatic policy in RPCS3IOSExperimentalPolicy.cpp (260-706 ms/5s cond_render GPU waits in Seg 27 Bank Vault W49-W51, no lpar_reports shift, Disabled still overrides); (3, commit 2a45255) Cap max_hold 1048576->8192 and add healthy_decay_waits=128 in IOSSpuPollIdle939.h & IOSSpuIdleBackoff935.h so loading-screen late_finds cannot lock out gameplay backoff for 26 min. Compilation & verification: rpcs3-metal-checks run 51600717057 (success, 944169 M4, 140 M5, 224 formats/samplers, 5 iOS MSL libs), Private IPA artifact protection run 51600717054 (success), MoltenVK dep 51493108829 reused (source 7532ca435, libMoltenVK.a d19d3a42, bridge f1d56c69), RPCS3 Core run 51600717034 (source c2705cf8f, job 159488519061, 7m05s, build-only; hostTests: not-run; passive_dlopen forbiddenReachability=False 3177 initializers / 923 symbols; 139/139 markers + policy 983 + policy 986; PROBE985 absent). non mesur\u00e9 sur iPhone.",
+ "build": 990,
+ "note": "RPCS3 Core 990 = Core 989 + structural Cell CPU lot across 2 already-carried files (2 isolated commits 0e7aa99, 0cf4ea0, 0 new files, 538 postimages, ABI 30/92 & PPU/SPU codegen unchanged, Vulkan default, FrameGen OFF, 0 WFE/spin/yield/QoS tweaks, Metal 4 / c4cbd86 untouched): (1, commit 0e7aa99) one-time migration migrate_ppu_llvm_pipeline_990() in rpcs3/ios/RPCS3IOS.cpp from Upstream ARM64 (0 IR passes) to Extended (EarlyCSE(true) + SimplifyCFG + InstCombine + DSE + LICM + ADCE) when legacy PPU LLVM IR Passes is false (marker rewindbox_ppu_pipeline_990.done; preserves EarlyCSE, Extended, legacy_ir_passes=true, and later manual overrides; system_config.h and PPUThread.cpp untouched); (2, commit 0cf4ea0) promote GTA V (all 5 serials via is_gta_v_title) SPU Block Size Safe -> Mega in rpcs3/Emu/System.cpp when !m_ar && !ios_config_path_applied && !has_key(ios_override_keys, \"cpu.spu_block_size\") && (!ios_sparse_overrides_applied || !ios_override_keys.empty()) (keeps spu_verification=true + stack_mirror and isolated spu-mega-v1-tane.dat / spuobj cache). Compilation & verification: rpcs3-metal-checks run 51717163293 (success, 4m07s), Private IPA artifact protection run 51717163152 (success), MoltenVK dep 51493108829 reused (source 7532ca435, libMoltenVK.a d19d3a42, bridge f1d56c69), RPCS3 Core run 51717163209 (source cf84a4416, job 159874884424, 9m12s, build-only; hostTests: not-run; passive_dlopen forbiddenReachability=False 3177 initializers / 923 symbols; 139/139 markers + REWINDBOX_PPU_PIPELINE_990 + REWINDBOX_SPU_MEGA_GTA5_990 + rewindbox_ppu_pipeline_990.done; PROBE985 absent). non mesur\u00e9 sur iPhone.",
  "producer": {
   "workflow": ".github/workflows/rpcs3-core610.yml",
   "validationMode": "build-only",
@@ -19,45 +19,46 @@
     "Provision host build tools and compute compiler cache key",
     "Restore compiler objects of the same frozen recipe",
     "Restore eviction-proof object cache seed if Actions cache missed",
-    "Authenticate the Core 989 source closure and the native dependency",
+    "Authenticate the Core 990 source closure and the native dependency",
     "Preserve the authenticated preflight",
-    "Compile and link the actual iPhone Core 989",
-    "Verify the actual binary and write its Core 989 identity",
+    "Compile and link the actual iPhone Core 990",
+    "Verify the actual binary and write its Core 990 identity",
     "Preserve an unverified binary and actual inputs after metadata failure",
     "Record observed compiler-cache counters and compile duration",
-    "Upload the verified Core 989 without an application delivery",
+    "Upload the verified Core 990 without an application delivery",
     "Preserve compiler objects for the same recipe",
     "Pack eviction-proof object cache seed",
     "Upload eviction-proof object cache seed",
+    "Preserve Homebrew download cache",
     "Preserve real diagnostics including partial failures",
     "Post Checkout immutable candidate and retained source history",
     "Complete job"
    ],
-   "source": "c2705cf8fbe5d66a22f6c3c3223336b3b26f6a00",
-   "run": 51600717034,
+   "source": "cf84a44164ac3964e4482d4356bd8bf0ff4901f5",
+   "run": 51717163209,
    "attempt": 1,
-   "job": 159488519061,
-   "artifact": 17774706640,
-   "name": "RPCS3Core-989-c2705cf8fbe5d66a22f6c3c3223336b3b26f6a00",
-   "bytes": 30765568,
-   "sha256": "82d7741c4692384a302702a06c4cc05883e334bb4830a505307707c776dc43cc",
-   "expiresAt": "2027-01-23T14:10:52Z"
+   "job": 159874884424,
+   "artifact": 17821719244,
+   "name": "RPCS3Core-990-cf84a44164ac3964e4482d4356bd8bf0ff4901f5",
+   "bytes": 30764086,
+   "sha256": "03a03fcdef1e421c4e7d783e9806072bf28cd5b5b4ad4fd223f0e6c325c5e014",
+   "expiresAt": "2027-01-24T03:36:56Z"
   },
   "hostTests": {
    "mode": "not-run"
   }
  },
  "core": {
-  "type": "rpcs3-ios-core989",
-  "dylibBytes": 81531256,
-  "dylibSha256": "267daf94267a7885a6e1cbbdd0b76c0bdd4325b110122da9c18e73f9814a6d09",
-  "identitySha256": "10241f3528b19e207bff313a88e3f880c262fce10794c74a888789ff29f9f16f",
+  "type": "rpcs3-ios-core990",
+  "dylibBytes": 81531440,
+  "dylibSha256": "a1dd7da76d37d64f89c12f83f33f518d244a0dd2aa79e5dea2b01fcc455c38c7",
+  "identitySha256": "e38b85d342e8566dcb8bc5e2149b5f5b84e775dda01d24555e0bd21d642b49fe",
   "proofMember": "core610-proof.json",
-  "proofSha256": "c8cb44828301d14a9fad853960acddd9933b68710e6511a4e28aed03a760f4d1",
-  "payloadFingerprint": "2a080058f16f58fdd970fb7393c2180bfd329bb9dfcc12f96e50cd8fef85ffa4"
+  "proofSha256": "1424f1de59180770ae62bedf6b739b9b44b693665db8a3250527814c0a37334e",
+  "payloadFingerprint": "49d941cabc35ced4f472f52793655a20ccda68f38bb451ef20e5e944cecb3f8d"
  },
  "canonical": {
-  "patchSha256": "ae094ca30ac168a782fc54a62d899b8869f6df6d19ea1df603af0d3e112f6b73",
+  "patchSha256": "ee43056a5a7d17fed3fc888d1b3d2048bdf1ecf8bf37f4360e67476b7846b49d",
   "postimages": 538,
   "upstreamCommit": "22f1152783cef1f7e04af7b1c895173e28fd5b03"
  },
@@ -317,9 +318,9 @@
  ],
  "cachePath": "build/rpcs3-core-component",
  "replaces": {
-  "source": "c8578615ea6fff76a57dc2ce3aedc1f8d06a5289",
-  "run": 51495931379,
-  "artifact": 17732535470,
-  "payloadFingerprint": "5ab73809fdcc05c8da466acd83a9bdc9eb192de930558291cc9305c51edd7f02"
+  "source": "c2705cf8fbe5d66a22f6c3c3223336b3b26f6a00",
+  "run": 51600717034,
+  "artifact": 17774706640,
+  "payloadFingerprint": "2a080058f16f58fdd970fb7393c2180bfd329bb9dfcc12f96e50cd8fef85ffa4"
  }
 }
