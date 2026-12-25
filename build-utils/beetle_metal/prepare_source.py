@@ -782,7 +782,13 @@ def wire_native_metal(src_dir: Path) -> None:
         '\n'
         '    END_OPF;',
         '    BEGIN_OPF(SLL);\t// SLL (fast-path MIPS NOP 0x00000000)\n'
-        '\tif (MDFN_LIKELY(!(CPU_PGXP_MODES & PGXP_MODE_CPU) && instr == 0u))\n'
+        '\tif (MDFN_LIKELY(instr == 0u &&\n'
+        '#ifdef CPU_PGXP_HAS_MEM\n'
+        '\t    (!(CPU_PGXP_MODES & PGXP_MODE_CPU) || pgxp_cpu_regs[0].flags == 0u)\n'
+        '#else\n'
+        '\t    !(CPU_PGXP_MODES & PGXP_MODE_CPU)\n'
+        '#endif\n'
+        '\t    ))\n'
         '\t{\n'
         '\t DO_LDS();\n'
         '\t}\n'
@@ -798,7 +804,14 @@ def wire_native_metal(src_dir: Path) -> None:
         '\t uint32_t result = GPR[rt] << shamt;\n'
         '\n'
         '\t if (CPU_PGXP_MODES & PGXP_MODE_CPU)\n'
+        '\t {\n'
+        '#ifdef CPU_PGXP_HAS_MEM\n'
+        '\t\tif (MDFN_UNLIKELY((pgxp_cpu_regs[rt].flags | pgxp_cpu_regs[rd].flags) != 0u))\n'
+        '\t\t\tPGXP_CPU_SLL(instr, result, GPR[rt]);\n'
+        '#else\n'
         '\t\tPGXP_CPU_SLL(instr, result, GPR[rt]);\n'
+        '#endif\n'
+        '\t }\n'
         '\n'
         '\t DO_LDS();\n'
         '\n'
@@ -806,7 +819,7 @@ def wire_native_metal(src_dir: Path) -> None:
         '\t}\n'
         '\n'
         '    END_OPF;',
-        'cpu.c SLL NOP fast path',
+        'cpu.c SLL NOP & flags==0 fast path under PGXP_MODE_CPU',
     )
     replace_once(
         cpu_c,
@@ -926,8 +939,7 @@ def wire_native_metal(src_dir: Path) -> None:
         '\tif (CPU_PGXP_MODES & PGXP_MODE_MEMORY)\n'
         '\t{\n'
         '#ifdef CPU_PGXP_HAS_MEM\n'
-        '\t\tif (MDFN_LIKELY(!(CPU_PGXP_MODES & PGXP_MODE_CPU) &&\n'
-        '\t\t    pgxp_ram_word_clear(pgxp_mem_bits, address)))\n'
+        '\t\tif (MDFN_LIKELY(pgxp_ram_word_clear(pgxp_mem_bits, address)))\n'
         '\t\t{\n'
         '\t\t\tPGXP_value *d_ = &pgxp_cpu_regs[rt];\n'
         '\t\t\tmemset(d_, 0, sizeof(*d_));\n'
@@ -947,8 +959,7 @@ def wire_native_metal(src_dir: Path) -> None:
         '\tif (CPU_PGXP_MODES & PGXP_MODE_MEMORY)\n'
         '\t{\n'
         '#ifdef CPU_PGXP_HAS_MEM\n'
-        '\t\tif (MDFN_LIKELY(!(CPU_PGXP_MODES & PGXP_MODE_CPU) &&\n'
-        '\t\t    pgxp_ram_word_clear(pgxp_mem_bits, address)))\n'
+        '\t\tif (MDFN_LIKELY(pgxp_ram_word_clear(pgxp_mem_bits, address)))\n'
         '\t\t{\n'
         '\t\t\tPGXP_value *d_ = &pgxp_cpu_regs[rt];\n'
         '\t\t\tmemset(d_, 0, sizeof(*d_));\n'
@@ -982,6 +993,205 @@ def wire_native_metal(src_dir: Path) -> None:
         '\n'
         ' if(gte_ts_done > 0)',
         'cpu.c flush cleared read_absorb slots and gpr[0] on CPU_RunReal exit',
+    )
+
+    # 5a2. Bit-exact PGXP_MODE_CPU fast paths (Lightrec JIT + interpreter):
+    #      Spyro 1/2/3 & all PSX_COMPAT_PGXP_MEM_CPU titles run pgxp=7 (MEMORY|CPU|GTE).
+    #      Previously cpu.c disabled lightrec_set_pgxp_fast_tables whenever PGXP_MODE_CPU
+    #      was set, forcing 3.3-4.3M/s full-spill lightrec_rw calls + unconditional C calls
+    #      on every ALU/shift op. Re-enable the existing memory/GTE fast tables and guard
+    #      the 12 strictly flags==0-preserving ALU/shift ops with inline zero-spill checks.
+    #      (pgxp_ops.pgxp_addu_identity remains strictly disabled under PGXP_MODE_CPU;
+    #      all flag-setting ops like LUI/ORI/ANDI/XORI/SLTI*/AND/OR/XOR/NOR/SLT*/MULT*/DIV*
+    #      and HI/LO moves remain completely unchanged.)
+    replace_once(
+        cpu_c,
+        '   if ((PGXP_GetModes() & PGXP_MODE_MEMORY) &&\n'
+        '       !(PGXP_GetModes() & PGXP_MODE_CPU))\n'
+        '      lightrec_set_pgxp_fast_tables(lightrec_state,',
+        '   if (PGXP_GetModes() & PGXP_MODE_MEMORY)\n'
+        '      lightrec_set_pgxp_fast_tables(lightrec_state,',
+        'cpu.c enable Lightrec PGXP fast tables under PGXP_MODE_CPU',
+    )
+    replace_once(
+        cpu_c,
+        '\t\tif (MDFN_UNLIKELY((CPU_PGXP_MODES & PGXP_MODE_CPU) || pgxp_cpu_regs[rt].flags != 0))\n'
+        '\t\t\tPGXP_CPU_LB(instr, LDValue, address);',
+        '\t\tif (MDFN_UNLIKELY(pgxp_cpu_regs[rt].flags != 0))\n'
+        '\t\t\tPGXP_CPU_LB(instr, LDValue, address);',
+        'cpu.c LB flags==0 fast path under PGXP_MODE_CPU',
+    )
+    replace_once(
+        cpu_c,
+        '\t\tif (MDFN_UNLIKELY((CPU_PGXP_MODES & PGXP_MODE_CPU) || pgxp_cpu_regs[rt].flags != 0))\n'
+        '\t\t\tPGXP_CPU_LBU(instr, LDValue, address);',
+        '\t\tif (MDFN_UNLIKELY(pgxp_cpu_regs[rt].flags != 0))\n'
+        '\t\t\tPGXP_CPU_LBU(instr, LDValue, address);',
+        'cpu.c LBU flags==0 fast path under PGXP_MODE_CPU',
+    )
+    replace_once(
+        cpu_c,
+        '\t\tif (MDFN_UNLIKELY((CPU_PGXP_MODES & PGXP_MODE_CPU) ||\n'
+        '\t\t    pgxp_cpu_regs[rt].flags != 0 ||\n'
+        '\t\t    !pgxp_ram_word_clear(pgxp_mem_bits, address)))\n'
+        '\t\t\tPGXP_CPU_LW(instr, LDValue, address);',
+        '\t\tif (MDFN_UNLIKELY(pgxp_cpu_regs[rt].flags != 0 ||\n'
+        '\t\t    !pgxp_ram_word_clear(pgxp_mem_bits, address)))\n'
+        '\t\t\tPGXP_CPU_LW(instr, LDValue, address);',
+        'cpu.c LW flags==0 fast path under PGXP_MODE_CPU',
+    )
+    # Guard the 11 remaining strictly flags==0-preserving ALU/shift ops in CPU_RunReal
+    # (SLL is handled above together with its NOP fast path)
+    pgxp_cpu_guards = [
+        ('PGXP_CPU_ADD(instr, result, GPR[rs], GPR[rt]);',
+         'pgxp_cpu_regs[rs].flags | pgxp_cpu_regs[rt].flags | pgxp_cpu_regs[rd].flags', 'ADD'),
+        ('PGXP_CPU_ADDU(instr, result, GPR[rs], GPR[rt]);',
+         'pgxp_cpu_regs[rs].flags | pgxp_cpu_regs[rt].flags | pgxp_cpu_regs[rd].flags', 'ADDU'),
+        ('PGXP_CPU_ADDI(instr, result, GPR[rs]);',
+         'pgxp_cpu_regs[rs].flags | pgxp_cpu_regs[rt].flags', 'ADDI'),
+        ('PGXP_CPU_ADDIU(instr, result, GPR[rs]);',
+         'pgxp_cpu_regs[rs].flags | pgxp_cpu_regs[rt].flags', 'ADDIU'),
+        ('PGXP_CPU_SUB(instr, result, GPR[rs], GPR[rt]);',
+         'pgxp_cpu_regs[rs].flags | pgxp_cpu_regs[rt].flags | pgxp_cpu_regs[rd].flags', 'SUB'),
+        ('PGXP_CPU_SUBU(instr, result, GPR[rs], GPR[rt]);',
+         'pgxp_cpu_regs[rs].flags | pgxp_cpu_regs[rt].flags | pgxp_cpu_regs[rd].flags', 'SUBU'),
+        ('PGXP_CPU_SRL(instr, result, GPR[rt]);',
+         'pgxp_cpu_regs[rt].flags | pgxp_cpu_regs[rd].flags', 'SRL'),
+        ('PGXP_CPU_SRA(instr, result, GPR[rt]);',
+         'pgxp_cpu_regs[rt].flags | pgxp_cpu_regs[rd].flags', 'SRA'),
+        ('PGXP_CPU_SLLV(instr, result, GPR[rt], GPR[rs]);',
+         'pgxp_cpu_regs[rs].flags | pgxp_cpu_regs[rt].flags | pgxp_cpu_regs[rd].flags', 'SLLV'),
+        ('PGXP_CPU_SRLV(instr, result, GPR[rt], GPR[rs]);',
+         'pgxp_cpu_regs[rs].flags | pgxp_cpu_regs[rt].flags | pgxp_cpu_regs[rd].flags', 'SRLV'),
+        ('PGXP_CPU_SRAV(instr, result, GPR[rt], GPR[rs]);',
+         'pgxp_cpu_regs[rs].flags | pgxp_cpu_regs[rt].flags | pgxp_cpu_regs[rd].flags', 'SRAV'),
+    ]
+    for call_line, flag_expr, op_label in pgxp_cpu_guards:
+        replace_once(
+            cpu_c,
+            f'\tif (CPU_PGXP_MODES & PGXP_MODE_CPU)\n\t\t{call_line}',
+            f'\tif (CPU_PGXP_MODES & PGXP_MODE_CPU)\n'
+            f'\t{{\n'
+            f'#ifdef CPU_PGXP_HAS_MEM\n'
+            f'\t\tif (MDFN_UNLIKELY(({flag_expr}) != 0u))\n'
+            f'\t\t\t{call_line}\n'
+            f'#else\n'
+            f'\t\t{call_line}\n'
+            f'#endif\n'
+            f'\t}}',
+            f'cpu.c {op_label} flags==0 guard under PGXP_MODE_CPU',
+        )
+
+    # Lightrec emitter: inline zero-spill flags==0 guard in rec_pgxp_cpu_track
+    # for the exact same 12 strictly flags==0-preserving ALU/shift opcodes.
+    emitter_c = src_dir / 'deps' / 'lightrec' / 'emitter.c'
+    replace_once(
+        emitter_c,
+        'static void rec_pgxp_cpu_track(struct lightrec_cstate *state,\n'
+        '\t\t\t       const struct block *block, u16 offset)\n'
+        '{\n'
+        '\tstruct regcache *reg_cache = state->reg_cache;\n'
+        '\tjit_state_t *_jit = block->_jit;\n'
+        '\tunion code c = block->opcode_list[offset].c;\n'
+        '\n'
+        '\tjit_note(__FILE__, __LINE__);',
+        'static void rec_pgxp_cpu_track(struct lightrec_cstate *state,\n'
+        '\t\t\t       const struct block *block, u16 offset)\n'
+        '{\n'
+        '\tstruct regcache *reg_cache = state->reg_cache;\n'
+        '\tjit_state_t *_jit = block->_jit;\n'
+        '\tunion code c = block->opcode_list[offset].c;\n'
+        '\n'
+        '\tjit_note(__FILE__, __LINE__);\n'
+        '\n'
+        '#if !defined(__mips__) && (NUM_REGS + NUM_TEMPS >= 6)\n'
+        '\tif (state->state->pgxp_cpu_reg_flags) {\n'
+        '\t\tbool can_skip = false;\n'
+        '\t\tu8 r_src1 = 0, r_src2 = 0, r_dst = 0;\n'
+        '\n'
+        '\t\tif (c.opcode == 0u)\n'
+        '\t\t\treturn;\n'
+        '\n'
+        '\t\tswitch (c.i.op) {\n'
+        '\t\tcase OP_ADDI:\n'
+        '\t\tcase OP_ADDIU:\n'
+        '\t\t\tr_src1 = c.i.rs;\n'
+        '\t\t\tr_dst = c.i.rt;\n'
+        '\t\t\tcan_skip = true;\n'
+        '\t\t\tbreak;\n'
+        '\t\tcase OP_SPECIAL:\n'
+        '\t\t\tswitch (c.r.op) {\n'
+        '\t\t\tcase OP_SPECIAL_SLL:\n'
+        '\t\t\tcase OP_SPECIAL_SRL:\n'
+        '\t\t\tcase OP_SPECIAL_SRA:\n'
+        '\t\t\t\tr_src1 = c.r.rt;\n'
+        '\t\t\t\tr_dst = c.r.rd;\n'
+        '\t\t\t\tcan_skip = true;\n'
+        '\t\t\t\tbreak;\n'
+        '\t\t\tcase OP_SPECIAL_ADD:\n'
+        '\t\t\tcase OP_SPECIAL_ADDU:\n'
+        '\t\t\tcase OP_SPECIAL_SUB:\n'
+        '\t\t\tcase OP_SPECIAL_SUBU:\n'
+        '\t\t\tcase OP_SPECIAL_SLLV:\n'
+        '\t\t\tcase OP_SPECIAL_SRLV:\n'
+        '\t\t\tcase OP_SPECIAL_SRAV:\n'
+        '\t\t\t\tr_src1 = c.r.rs;\n'
+        '\t\t\t\tr_src2 = c.r.rt;\n'
+        '\t\t\t\tr_dst = c.r.rd;\n'
+        '\t\t\t\tcan_skip = true;\n'
+        '\t\t\t\tbreak;\n'
+        '\t\t\tdefault:\n'
+        '\t\t\t\tbreak;\n'
+        '\t\t\t}\n'
+        '\t\t\tbreak;\n'
+        '\t\tdefault:\n'
+        '\t\t\tbreak;\n'
+        '\t\t}\n'
+        '\n'
+        '\t\tif (can_skip) {\n'
+        '\t\t\tu8 r1, tmp1, tmp2;\n'
+        '\t\t\tjit_node_t *to_done;\n'
+        '\t\t\tintptr_t stride = (intptr_t)state->state->pgxp_cpu_reg_stride;\n'
+        '\n'
+        '\t\t\tr1 = lightrec_alloc_reg(reg_cache, _jit, JIT_R1);\n'
+        '\t\t\ttmp1 = lightrec_alloc_reg_temp(reg_cache, _jit);\n'
+        '\t\t\ttmp2 = lightrec_alloc_reg_temp(reg_cache, _jit);\n'
+        '\n'
+        '\t\t\tjit_ldxi(tmp1, LIGHTREC_REG_STATE,\n'
+        '\t\t\t\t lightrec_offset(pgxp_cpu_reg_flags));\n'
+        '\t\t\tjit_ldxi_ui(tmp2, tmp1, (intptr_t)r_src1 * stride);\n'
+        '\t\t\tif (r_src2 && r_src2 != r_src1) {\n'
+        '\t\t\t\tjit_ldxi_ui(r1, tmp1, (intptr_t)r_src2 * stride);\n'
+        '\t\t\t\tjit_orr(tmp2, tmp2, r1);\n'
+        '\t\t\t}\n'
+        '\t\t\tif (r_dst && r_dst != r_src1 && r_dst != r_src2) {\n'
+        '\t\t\t\tjit_ldxi_ui(r1, tmp1, (intptr_t)r_dst * stride);\n'
+        '\t\t\t\tjit_orr(tmp2, tmp2, r1);\n'
+        '\t\t\t}\n'
+        '\t\t\tto_done = jit_beqi(tmp2, 0);\n'
+        '\n'
+        '\t\t\tif (r_src1)\n'
+        '\t\t\t\tlightrec_storeback_reg_if_dirty(reg_cache, _jit, r_src1);\n'
+        '\t\t\tif (r_src2 && r_src2 != r_src1)\n'
+        '\t\t\t\tlightrec_storeback_reg_if_dirty(reg_cache, _jit, r_src2);\n'
+        '\t\t\tjit_movi(r1, (unsigned int)C_WRAPPER_PGXP_CPU\n'
+        '\t\t\t\t     << (1 + __WORDSIZE / 32));\n'
+        '\t\t\tjit_ldxi(tmp1, LIGHTREC_REG_STATE, lightrec_offset(c_wrapper));\n'
+        '\t\t\tjit_prepare();\n'
+        '\t\t\tjit_pushargi(c.opcode);\n'
+        '\t\t\tlightrec_regcache_mark_live(reg_cache, _jit);\n'
+        '\t\t\tjit_callr(tmp1);\n'
+        '\t\t\tlightrec_regcache_mark_live(reg_cache, _jit);\n'
+        '\n'
+        '\t\t\tjit_patch(to_done);\n'
+        '\t\t\tlightrec_free_reg(reg_cache, tmp2);\n'
+        '\t\t\tlightrec_free_reg(reg_cache, tmp1);\n'
+        '\t\t\tlightrec_free_reg(reg_cache, r1);\n'
+        '\t\t\treturn;\n'
+        '\t\t}\n'
+        '\t}\n'
+        '#endif',
+        'emitter.c inline flags==0 guard for 12 ALU/shift ops in rec_pgxp_cpu_track',
     )
 
     # 5b. mednafen/psx/cdc.c: coarse CD-ROM/CHD sector read timing for phase decomposition
