@@ -179,7 +179,8 @@ public:
 
     /// Fidelity-safe memoryless depth tracking: single-pass clear-only scaled depth targets
     /// promote to MTLStorageModeMemoryless only when never read back or resumed across passes.
-    void MarkPersistentDepth(PAddr addr, u32 width, u32 height, u64 cooldown_frames = 180u);
+    void MarkPersistentDepth(PAddr addr, u32 width, u32 height, u64 cooldown_frames = 180u,
+                             const char* reason = "other");
     [[nodiscard]] bool IsPersistentDepth(PAddr addr, u32 width, u32 height) const;
     [[nodiscard]] bool HasPendingClearSurface(PAddr addr, u32 width, u32 height) const noexcept;
     [[nodiscard]] u64 CurrentFrame() const noexcept { return current_frame; }
@@ -310,6 +311,11 @@ private:
     std::unordered_set<u64> storage_hints;
     std::unordered_map<u64, u64> persistent_depth_cooldowns;
     std::unordered_set<Surface*> live_surfaces;
+    u32 memless_state_logs{0};
+    u32 memless_event_logs{0};
+    u64 memless_last_log_frame{0};
+    PAddr memless_last_persist_addr{0};
+    const char* memless_last_persist_reason{""};
     u64 current_frame{0};
 
 #ifdef __OBJC__

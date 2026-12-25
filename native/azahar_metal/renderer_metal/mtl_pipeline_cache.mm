@@ -1085,6 +1085,8 @@ void PipelineCache::PrewarmFromManifest() {
             entry->uses_lighting = r.uses_lighting;
             entry->used_tex_mask = r.used_tex_mask;
             entry->msl_source = std::move(r.msl_source);
+            entry->uses_early_alpha =
+                (entry->msl_source.find("early_alpha_out") != std::string::npos);
             entry->has_source.store(!entry->msl_source.empty(), std::memory_order_relaxed);
             fs_cache.emplace(r.hash, entry);
             fs_entries.push_back(std::move(entry));
@@ -1838,6 +1840,8 @@ void PipelineCache::ClearMemoryCaches() {
         current_fs_uses_fb_fetch = false;
         current_fs_used_tex_mask = 0x0Fu;
         current_fs_alpha_test_never = false;
+        current_fs_uses_lighting = false;
+        current_fs_uses_early_alpha = false;
         current_fs_diag_bits = 0;
         ResetBoundState();
     }
@@ -2421,6 +2425,8 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
             current_fs_uses_fb_fetch = current_fs->uses_fb_fetch;
             current_fs_used_tex_mask = current_fs->used_tex_mask;
             current_fs_alpha_test_never = current_fs->alpha_test_never;
+            current_fs_uses_lighting = current_fs->uses_lighting;
+            current_fs_uses_early_alpha = current_fs->uses_early_alpha;
             return;
         }
     }
@@ -2461,6 +2467,7 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
             entry->depth_only_noop = generated.depth_only_noop;
             entry->gas_mode = generated.gas_mode;
             entry->uses_lighting = generated.uses_lighting;
+            entry->uses_early_alpha = generated.uses_early_alpha;
             entry->used_tex_mask = generated.used_tex_mask;
             entry->msl_source = std::move(generated.source);
             entry->has_source.store(!entry->msl_source.empty(), std::memory_order_release);
@@ -2496,6 +2503,8 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
     current_fs_uses_fb_fetch = entry->uses_fb_fetch;
     current_fs_used_tex_mask = entry->used_tex_mask;
     current_fs_alpha_test_never = entry->alpha_test_never;
+    current_fs_uses_lighting = entry->uses_lighting;
+    current_fs_uses_early_alpha = entry->uses_early_alpha;
 }
 
 void PipelineCache::QueryBlendEmulation(const Pica::RegsInternal& regs, bool& rgb_emulation,

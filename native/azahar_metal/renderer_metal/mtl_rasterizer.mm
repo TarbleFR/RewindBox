@@ -916,6 +916,7 @@ void RasterizerMetal::HandleMemoryWarning() {
 
 bool RasterizerMetal::TickFrame() {
     ++frame_counter;
+    renderpass_cache.TickProbeFrame(frame_counter);
     res_cache.TickFrame();
     runtime.TrimIdleResources(frame_counter);
     runtime.ReleaseRetired();
@@ -2616,6 +2617,78 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     const bool fallback_alpha_test =
         (fs_overrides & Pica::Shader::FSOverride::AlphaTestAlways) == 0;
     const bool alpha_always_draw = !fallback_alpha_test;
+    u8 probe_at_why_cat = 0u;
+    u32 probe_at_miss_tex_fmt_mask = 0u;
+    u8 probe_at_func_bit = 0u;
+    bool probe_at_ref_zero = false;
+    if (renderpass_cache.IsProbeActive() && !shadow_rendering && alpha_test.enable &&
+        fallback_alpha_test) {
+        using Src = Pica::TexturingRegs::TevStageConfig::Source;
+        using AMod = Pica::TexturingRegs::TevStageConfig::AlphaModifier;
+        using Op = Pica::TexturingRegs::TevStageConfig::Operation;
+        const auto af_val = static_cast<u32>(alpha_test.func.Value());
+        probe_at_func_bit = (af_val < 8u) ? static_cast<u8>(1u << af_val) : 0u;
+        probe_at_ref_zero = (alpha_test.ref.Value() == 0u);
+        const auto pica_textures = regs.texturing.GetTextures();
+        const auto tev_stages = regs.texturing.GetTevStages();
+        const bool light_on = (regs.lighting.disable == 0);
+        const bool prim_a_dyn = light_on && (regs.lighting.config0.enable_primary_alpha != 0);
+        const bool sec_a_dyn = light_on && (regs.lighting.config0.enable_secondary_alpha != 0);
+        bool saw_prim = false;
+        bool saw_tex = false;
+        bool saw_lit = false;
+        bool saw_other = false;
+        for (u32 i = 0; i < 6 && i < tev_stages.size(); ++i) {
+            const auto& st = tev_stages[i];
+            if (st.color_op == Op::Dot3_RGBA) {
+                saw_other = true;
+                continue;
+            }
+            const Src asrcs[3] = {st.alpha_source1, st.alpha_source2, st.alpha_source3};
+            const AMod amods[3] = {st.alpha_modifier1, st.alpha_modifier2, st.alpha_modifier3};
+            for (u32 k = 0; k < 3; ++k) {
+                if (st.alpha_op == Op::Replace && k >= 1) break;
+                if (st.alpha_op != Op::Lerp && st.alpha_op != Op::MultiplyThenAdd &&
+                    st.alpha_op != Op::AddThenMultiply && k >= 2) {
+                    break;
+                }
+                const Src eff = (i == 0 && asrcs[k] == Src::Previous) ? st.alpha_source3.Value()
+                                                                      : asrcs[k];
+                if (amods[k] != AMod::SourceAlpha && amods[k] != AMod::OneMinusSourceAlpha) {
+                    saw_other = true;
+                    continue;
+                }
+                if (eff == Src::PrimaryColor) {
+                    saw_prim = true;
+                } else if (eff == Src::Texture0 || eff == Src::Texture1 || eff == Src::Texture2) {
+                    const u32 u = (eff == Src::Texture0) ? 0u : ((eff == Src::Texture1) ? 1u : 2u);
+                    if (u < pica_textures.size() && pica_textures[u].enabled) {
+                        if (!IsOpaquePicaTextureFormat(pica_textures[u].format)) {
+                            saw_tex = true;
+                            const u32 tf = static_cast<u32>(pica_textures[u].format);
+                            if (tf < 32u) {
+                                probe_at_miss_tex_fmt_mask |= (1u << tf);
+                            }
+                        }
+                    }
+                } else if ((eff == Src::PrimaryFragmentColor && prim_a_dyn) ||
+                           (eff == Src::SecondaryFragmentColor && sec_a_dyn)) {
+                    saw_lit = true;
+                } else if (eff == Src::Texture3) {
+                    saw_other = true;
+                }
+            }
+        }
+        if (saw_tex) {
+            probe_at_why_cat = 2u;
+        } else if (saw_prim) {
+            probe_at_why_cat = 1u;
+        } else if (saw_lit) {
+            probe_at_why_cat = 3u;
+        } else if (saw_other) {
+            probe_at_why_cat = 4u;
+        }
+    }
     const auto vp_for_cov = fb_helper.Viewport();
     pipeline_info.dynamic_info.viewport = Common::Rectangle<s32>{
         vp_for_cov.x,
@@ -3243,6 +3316,32 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     }
 
     if (drew) {
+        renderpass_cache.NoteFrameDrawStats(shadow_rendering, tex0_diag_kind == 2u);
+        if (renderpass_cache.IsProbeActive()) {
+            const bool bl_raw = !shadow_rendering &&
+                                (regs.framebuffer.output_merger.alphablend_enable != 0);
+            const bool bl_eff = !shadow_rendering && (bl.blend_enable != 0 ||
+                                                      bl.rgb_blend_emulation != 0 ||
+                                                      bl.alpha_blend_emulation != 0);
+            const bool at_raw = !shadow_rendering && (alpha_test.enable != 0);
+            const bool at_eff = !shadow_rendering && at_raw && fallback_alpha_test;
+            const bool fs_lit = pipeline_cache.CurrentFSUsesLighting();
+            const u32 lsrc = (regs.lighting.disable == 0)
+                                 ? (static_cast<u32>(regs.lighting.max_light_index) + 1u)
+                                 : 0u;
+            const u16 probe_fs_diag = pipeline_cache.CurrentFSDiagBits();
+            const u32 probe_vtx = accelerate ? regs.pipeline.num_vertices : sw_vertex_count;
+            renderpass_cache.NoteProbeDraw(
+                probe_vtx, bl_raw, bl_eff, at_raw, at_eff,
+                pipeline_cache.CurrentFSUsesEarlyAlpha(), write_depth_fb, fs_lit, lsrc,
+                tex0_diag_kind == 2u, tex0_diag_kind == 1u,
+                (probe_fs_diag & PicaFsDiagBit::Fog) != 0u,
+                pipeline_info.dynamic_info.depth_clamp != 0,
+                (probe_fs_diag & PicaFsDiagBit::WBuf) != 0u,
+                pipeline_cache.CurrentFSUsesFramebufferFetch(), color_sampled, feedback_swapped,
+                pipeline_cache.CurrentFSUsedTexMask(), probe_at_why_cat,
+                probe_at_miss_tex_fmt_mask, probe_at_func_bit, probe_at_ref_zero);
+        }
         if (color_surf && write_color_fb) {
             if (!shadow_rendering && framebuffer->ColorLevel() == 0) {
                 color_surf->MarkCopyViewDirtyRect(scissor);

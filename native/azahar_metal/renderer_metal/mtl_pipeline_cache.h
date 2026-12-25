@@ -212,6 +212,7 @@ struct CompiledFunctionEntry {
     bool depth_only_noop{false};
     bool gas_mode{false};
     bool uses_lighting{false};
+    bool uses_early_alpha{false};
     u8 used_tex_mask{0x0Fu};
     std::string msl_source;
 #ifdef __OBJC__
@@ -276,6 +277,8 @@ public:
     bool CurrentFSUsesFramebufferFetch() const noexcept { return current_fs_uses_fb_fetch; }
     u8 CurrentFSUsedTexMask() const noexcept { return current_fs_used_tex_mask; }
     bool CurrentFSAlphaTestNever() const noexcept { return current_fs_alpha_test_never; }
+    bool CurrentFSUsesLighting() const noexcept { return current_fs_uses_lighting; }
+    bool CurrentFSUsesEarlyAlpha() const noexcept { return current_fs_uses_early_alpha; }
     u16 CurrentFSDiagBits() const noexcept { return current_fs_diag_bits; }
 
     /// Binds pipeline, depth-stencil, viewport, scissor, cull, and blend state onto active encoder.
@@ -449,6 +452,8 @@ private:
     bool current_fs_uses_fb_fetch{false};
     u8 current_fs_used_tex_mask{0x0Fu};
     bool current_fs_alpha_test_never{false};
+    bool current_fs_uses_lighting{false};
+    bool current_fs_uses_early_alpha{false};
     u16 current_fs_diag_bits{0};
 
 #ifdef __OBJC__
