@@ -73801,10 +73801,10 @@ index 0000000..c197680
 +} // namespace spu_llvm::arm64
 diff --git a/rpcs3/Emu/Cell/SPUARM64Lowering.h b/rpcs3/Emu/Cell/SPUARM64Lowering.h
 new file mode 100644
-index 0000000..c0c112d
+index 0000000..5f67c81
 --- /dev/null
 +++ b/rpcs3/Emu/Cell/SPUARM64Lowering.h
-@@ -0,0 +1,773 @@
+@@ -0,0 +1,775 @@
 +#pragma once
 +
 +#include <llvm/IR/Constants.h>
@@ -73908,6 +73908,8 @@ index 0000000..c0c112d
 +}
 +
 +inline bool byte_lanes(Type* type);
++inline bool is_reverse(Value* indices);
++inline bool is_splat(Value* value);
 +
 +inline bool is_128bit_int_vec(Type* type)
 +{

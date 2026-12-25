@@ -67651,7 +67651,7 @@ index ca9b019..c197680 100644
  			{
  				llvm::SmallVector<llvm::Constant*, 16> mask;
 diff --git a/rpcs3/Emu/Cell/SPUARM64Lowering.h b/rpcs3/Emu/Cell/SPUARM64Lowering.h
-index 665988a..c0c112d 100644
+index 665988a..5f67c81 100644
 --- a/rpcs3/Emu/Cell/SPUARM64Lowering.h
 +++ b/rpcs3/Emu/Cell/SPUARM64Lowering.h
 @@ -4,6 +4,7 @@
@@ -67662,11 +67662,13 @@ index 665988a..c0c112d 100644
  #include <llvm/IR/IntrinsicsAArch64.h>
  #include <llvm/IR/Intrinsics.h>
  #include <llvm/ADT/SmallPtrSet.h>
-@@ -99,6 +100,175 @@ inline CallInst* table_lookup(Value* value)
+@@ -99,6 +100,177 @@ inline CallInst* table_lookup(Value* value)
  		call->getCalledFunction()->getIntrinsicID() == Intrinsic::aarch64_neon_tbl1 ? call : nullptr;
  }
  
 +inline bool byte_lanes(Type* type);
++inline bool is_reverse(Value* indices);
++inline bool is_splat(Value* value);
 +
 +inline bool is_128bit_int_vec(Type* type)
 +{
@@ -67838,7 +67840,7 @@ index 665988a..c0c112d 100644
  inline bool is_reverse(Value* indices)
  {
  	auto* constant = dyn_cast<Constant>(indices);
-@@ -257,13 +427,72 @@ inline bool byte_average(Value* value, Value*& a, Value*& b)
+@@ -257,13 +429,72 @@ inline bool byte_average(Value* value, Value*& a, Value*& b)
  	return true;
  }
  
@@ -67912,7 +67914,7 @@ index 665988a..c0c112d 100644
  	{
  		if (!seen.insert(value).second)
  			return true;
-@@ -273,12 +502,14 @@ struct reverse_cost
+@@ -273,12 +504,14 @@ struct reverse_cost
  			return true;
  		// Do not duplicate a shared expression or leave its original work
  		// live. A shared byte reversal itself can still be read through.
@@ -67930,7 +67932,7 @@ index 665988a..c0c112d 100644
  		{
  			const auto* type = dyn_cast<FixedVectorType>(value->getType());
  			if (type && type->getElementType()->isIntegerTy(8) && is_splat(value))
-@@ -286,6 +517,12 @@ struct reverse_cost
+@@ -286,6 +519,12 @@ struct reverse_cost
  			++added;
  			return true;
  		}
@@ -67943,7 +67945,7 @@ index 665988a..c0c112d 100644
  		Value* average_a;
  		Value* average_b;
  		if (byte_average(value, average_a, average_b))
-@@ -318,7 +555,7 @@ struct reverse_cost
+@@ -318,7 +557,7 @@ struct reverse_cost
  			return true;
  		// A single-use shuffle can compose its fixed lane selection with this
  		// reversal instead of materializing a second intermediate shuffle.
@@ -67952,7 +67954,7 @@ index 665988a..c0c112d 100644
  		{
  			const auto lane_bits = value->getType()->getScalarSizeInBits();
  			if (lane_bits >= 8 && lane_bits % 8 == 0)
-@@ -329,45 +566,59 @@ struct reverse_cost
+@@ -329,45 +568,59 @@ struct reverse_cost
  	}
  };
  
@@ -68023,7 +68025,7 @@ index 665988a..c0c112d 100644
  	{
  		// Compose at byte granularity here: the SPU pipeline deliberately
  		// has no InstCombine pass to merge two generic shufflevectors.
-@@ -398,40 +649,125 @@ inline Value* reverse_bytes(IRBuilder<>& ir, Value* value)
+@@ -398,40 +651,125 @@ inline Value* reverse_bytes(IRBuilder<>& ir, Value* value)
  
  inline unsigned fold_byte_reversals(Function& function)
  {
