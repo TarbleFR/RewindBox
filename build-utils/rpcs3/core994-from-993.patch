@@ -165,13 +165,16 @@ index ca9b019..c197680 100644
  			{
  				llvm::SmallVector<llvm::Constant*, 16> mask;
 diff --git a/rpcs3/Emu/Cell/SPUARM64Lowering.h b/rpcs3/Emu/Cell/SPUARM64Lowering.h
-index 290d76e..c0c112d 100644
+index 290d76e..5f67c81 100644
 --- a/rpcs3/Emu/Cell/SPUARM64Lowering.h
 +++ b/rpcs3/Emu/Cell/SPUARM64Lowering.h
-@@ -102,6 +102,125 @@ inline CallInst* table_lookup(Value* value)
+@@ -101,6 +101,127 @@ inline CallInst* table_lookup(Value* value)
+ }
  
  inline bool byte_lanes(Type* type);
- 
++inline bool is_reverse(Value* indices);
++inline bool is_splat(Value* value);
++
 +inline bool is_128bit_int_vec(Type* type)
 +{
 +	const auto* vec = dyn_cast_or_null<FixedVectorType>(type);
@@ -290,11 +293,10 @@ index 290d76e..c0c112d 100644
 +	}
 +	return false;
 +}
-+
+ 
  inline CallInst* multi_table_lookup(Value* value)
  {
- 	auto* call = dyn_cast<CallInst>(value);
-@@ -373,7 +492,7 @@ struct reverse_cost
+@@ -373,7 +494,7 @@ struct reverse_cost
  	unsigned visited = 0;
  	const BasicBlock* root_bb = nullptr;
  	SmallPtrSet<Value*, 16> seen;
@@ -303,7 +305,7 @@ index 290d76e..c0c112d 100644
  	{
  		if (!seen.insert(value).second)
  			return true;
-@@ -383,14 +502,14 @@ struct reverse_cost
+@@ -383,14 +504,14 @@ struct reverse_cost
  			return true;
  		// Do not duplicate a shared expression or leave its original work
  		// live. A shared byte reversal itself can still be read through.
@@ -322,7 +324,7 @@ index 290d76e..c0c112d 100644
  		{
  			const auto* type = dyn_cast<FixedVectorType>(value->getType());
  			if (type && type->getElementType()->isIntegerTy(8) && is_splat(value))
-@@ -398,6 +517,12 @@ struct reverse_cost
+@@ -398,6 +519,12 @@ struct reverse_cost
  			++added;
  			return true;
  		}
@@ -335,7 +337,7 @@ index 290d76e..c0c112d 100644
  		Value* average_a;
  		Value* average_b;
  		if (byte_average(value, average_a, average_b))
-@@ -430,7 +555,7 @@ struct reverse_cost
+@@ -430,7 +557,7 @@ struct reverse_cost
  			return true;
  		// A single-use shuffle can compose its fixed lane selection with this
  		// reversal instead of materializing a second intermediate shuffle.
@@ -344,7 +346,7 @@ index 290d76e..c0c112d 100644
  		{
  			const auto lane_bits = value->getType()->getScalarSizeInBits();
  			if (lane_bits >= 8 && lane_bits % 8 == 0)
-@@ -441,47 +566,59 @@ struct reverse_cost
+@@ -441,47 +568,59 @@ struct reverse_cost
  	}
  };
  
@@ -416,7 +418,7 @@ index 290d76e..c0c112d 100644
  	{
  		// Compose at byte granularity here: the SPU pipeline deliberately
  		// has no InstCombine pass to merge two generic shufflevectors.
-@@ -515,41 +652,45 @@ inline unsigned fold_byte_reversals(Function& function)
+@@ -515,41 +654,45 @@ inline unsigned fold_byte_reversals(Function& function)
  	SmallVector<WeakTrackingVH, 32> lookups;
  	for (auto& block : function)
  		for (auto& instruction : block)
@@ -479,7 +481,7 @@ index 290d76e..c0c112d 100644
  			if (dead_inner && dead_inner->use_empty())
  				dead_inner->eraseFromParent();
  			++changed;
-@@ -573,12 +714,20 @@ inline unsigned fold_byte_reversals(Function& function)
+@@ -573,12 +716,20 @@ inline unsigned fold_byte_reversals(Function& function)
  		auto* a = call->getArgOperand(unsigned(extend));
  		auto* b = two_src ? call->getArgOperand(unsigned(extend) + 1) : nullptr;
  		auto* idx = call->getArgOperand(unsigned(extend) + (two_src ? 2 : 1));
@@ -504,7 +506,7 @@ index 290d76e..c0c112d 100644
  		if (!a_rev && !b_rev)
  			continue;
  		Value* new_idx = nullptr;
-@@ -607,9 +756,9 @@ inline unsigned fold_byte_reversals(Function& function)
+@@ -607,9 +758,9 @@ inline unsigned fold_byte_reversals(Function& function)
  		SmallVector<Value*, 4> args;
  		if (extend)
  			args.push_back(call->getArgOperand(0));
