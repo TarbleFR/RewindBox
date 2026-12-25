@@ -1143,13 +1143,66 @@ kernel void nds3d_shadow_map(
 
     // World-space scale of 1 native DS pixel at depth zC (invariant to game near/far plane!)
     const float dsPxWorld = (1.333333f * zC) * (1.0f / 256.0f);
+    const uint shMode = p.shadowMode & 3u;
+    const bool sunMapActive = (p.shadowMode & 4u) != 0u;
 
-    // 1. Screen-Space Directional Sun Cast Shadows (SSCS):
-    // 45-deg sunlit afternoon angle from upper-left -> characters (Animal Crossing),
-    // karts (Mario Kart DS), trees, mailboxes, and buildings cast clearly visible,
-    // grounded directional shadows to the right onto the ground/road with zero ground acne.
+    if (sunMapActive) {
+        // True 3D Sun Shadow Map already rendered full directional shadows.
+        // Run 2-ring 6-direction Multi-Scale MXAO Contact AO (12 depth taps at quarter-res)
+        // for crisp grounding under feet/wheels/flowers plus soft ambient depth around trees/walls.
+        const float pxPerDs = float(p.fbWidth) * (1.0f / 256.0f);
+        const float rTightWorld = dsPxWorld * ((shMode >= 2u) ? 5.5f : 4.5f);
+        const float rWideWorld  = dsPxWorld * ((shMode >= 2u) ? 15.5f : 12.5f);
+        const float rTightPx = clamp(pxPerDs * ((shMode >= 2u) ? 5.5f : 4.5f), 3.0f, 64.0f);
+        const float rWidePx  = clamp(pxPerDs * ((shMode >= 2u) ? 15.5f : 12.5f), 6.0f, 160.0f);
+        const float invTight = 1.0f / max(rTightWorld, 1e-4f);
+        const float invWide  = 1.0f / max(rWideWorld, 1e-4f);
+        const float phi0 = ign * 1.0471976f;
+
+        float tightOcc = 0.0f;
+        float wideOcc = 0.0f;
+        for (uint dirIdx = 0u; dirIdx < 6u; ++dirIdx) {
+            const float a = phi0 + float(dirIdx) * 1.0471976f;
+            const float2 dir = float2(cos(a), sin(a));
+
+            const int2 spT = clamp(fp + int2(round(dir * (rTightPx * 0.85f))), int2(0), fbMax);
+            const float dT = inDepth.read(uint2(spT)).r;
+            if (!sh_is_sky_depth(dT, p.clearDepth)) {
+                const float zT = sh_linear_depth(dT, p.useWBuffer);
+                const float3 delta = sh_view_pos((float2(spT) + 0.5f) * invFb, zT) - P;
+                const float dist = length(delta);
+                const float rel = dist * invTight;
+                if (dist > 1e-5f && rel < 1.25f) {
+                    const float nd = max(0.0f, dot(N, delta / dist) - 0.12f);
+                    tightOcc += nd * saturate(1.0f - rel * rel * 0.65f);
+                }
+            }
+
+            const int2 spW = clamp(fp + int2(round(dir * (rWidePx * 0.90f))), int2(0), fbMax);
+            const float dW = inDepth.read(uint2(spW)).r;
+            if (!sh_is_sky_depth(dW, p.clearDepth)) {
+                const float zW = sh_linear_depth(dW, p.useWBuffer);
+                const float3 delta = sh_view_pos((float2(spW) + 0.5f) * invFb, zW) - P;
+                const float dist = length(delta);
+                const float rel = dist * invWide;
+                if (dist > 1e-5f && rel < 1.20f) {
+                    const float nd = max(0.0f, dot(N, delta / dist) - 0.15f);
+                    wideOcc += nd * saturate(1.0f - rel * rel * 0.72f);
+                }
+            }
+        }
+        const float mxao = saturate((tightOcc * 0.60f + wideOcc * 0.40f) * (1.0f / 3.2f)) *
+                           ((shMode >= 2u) ? 0.54f : 0.42f);
+        const float minVis = (shMode >= 2u) ? 0.46f : 0.56f;
+        const float vis = max(1.0f - mxao * nearFade, minVis);
+        outShadow.write(half4(half(vis), 0.0h, 0.0h, 1.0h), gid);
+        return;
+    }
+
+    // Fallback when Sun Shadow Map is inactive (e.g. pure-ortho / no perspective casters):
+    // 1. Screen-Space Directional Sun Cast Shadows (SSCS)
     const float3 sunDir = normalize(float3(-0.66f, 0.68f, -0.32f));
-    const float maxRayWorld = dsPxWorld * ((p.shadowMode >= 2u) ? 32.0f : 24.0f);
+    const float maxRayWorld = dsPxWorld * ((shMode >= 2u) ? 32.0f : 24.0f);
     const float depthBias = max(zC * 0.011f, dsPxWorld * 0.65f);
     const float maxThickness = maxRayWorld * 1.45f;
 
@@ -1179,11 +1232,11 @@ kernel void nds3d_shadow_map(
     // Apply full directional cast shadows on upward-facing ground/roads/floors,
     // gentle subtle form shading on vertical characters/faces so faces stay clean.
     const float groundMask = mix(0.24f, 1.0f, smoothstep(0.05f, 0.52f, N.y));
-    const float castShadow = castOcc * groundMask * ((p.shadowMode >= 2u) ? 0.62f : 0.48f);
+    const float castShadow = castOcc * groundMask * ((shMode >= 2u) ? 0.62f : 0.48f);
 
     // 2. Fast 4-Direction Contact Ambient Occlusion (8 depth taps) for crisp feet/wheel grounding
-    const float aoRadiusWorld = dsPxWorld * ((p.shadowMode >= 2u) ? 9.0f : 6.5f);
-    const float aoRadiusPx = clamp((float(p.fbWidth) / 256.0f) * ((p.shadowMode >= 2u) ? 9.0f : 6.5f), 4.0f, 96.0f);
+    const float aoRadiusWorld = dsPxWorld * ((shMode >= 2u) ? 9.0f : 6.5f);
+    const float aoRadiusPx = clamp((float(p.fbWidth) / 256.0f) * ((shMode >= 2u) ? 9.0f : 6.5f), 4.0f, 96.0f);
     const float invAoRadius = 1.0f / max(aoRadiusWorld, 1e-4f);
     const float phi0 = ign * 1.5707963f;
 
@@ -1207,11 +1260,11 @@ kernel void nds3d_shadow_map(
             }
         }
     }
-    const float contactAo = saturate(aoOcc * 0.25f) * ((p.shadowMode >= 2u) ? 0.45f : 0.34f);
+    const float contactAo = saturate(aoOcc * 0.25f) * ((shMode >= 2u) ? 0.45f : 0.34f);
 
     // Combine directional cast shadow + contact AO with floor clamp (never crushes to muddy black)
     const float totalOcc = saturate(max(castShadow, contactAo) + 0.30f * min(castShadow, contactAo));
-    const float minVis = (p.shadowMode >= 2u) ? 0.36f : 0.48f;
+    const float minVis = (shMode >= 2u) ? 0.36f : 0.48f;
     const float vis = max(1.0f - totalOcc * nearFade, minVis);
     outShadow.write(half4(half(vis), 0.0h, 0.0h, 1.0h), gid);
 }
@@ -1411,7 +1464,7 @@ kernel void nds3d_post_enhance(
     }
 
     // 2. Optional Depth-Guided Bilateral Upsample of Quarter-Res Realistic Shadows
-    if (p.shadowMode > 0u) {
+    if ((p.shadowMode & 3u) > 0u) {
         const float dC = inDepth.read(gid).r;
         if (!sh_is_sky_depth(dC, p.clearDepth)) {
             const float zC = sh_linear_depth(dC, p.useWBuffer);
@@ -1448,4 +1501,281 @@ kernel void nds3d_post_enhance(
     }
 
     outColor.write(half4(clamp(rgb, half3(0.0h), half3(1.0h)), cM.a), gid);
+}
+
+// ============================================================================
+// RewindBox HD Max: True 3D Sun Shadow Map (1024x1024 PCF), Crease-Aware
+// Smooth Vertex Normals Shading & Subtle Rim Light (Metal 4 & Metal 3)
+// ============================================================================
+
+struct Nds3DEnhanceUniforms {
+    float4x4 sunVP;   // offset  0 (64 B): eye-space E -> Sun clip [-1..1, -1..1, 0..1]
+    float4   sunDir;  // offset 64 (16 B): xyz = unit dir toward Sun in E space, w = shadowStrength
+    float4   params;  // offset 80 (16 B): x = rimStrength, y = smoothNormalStrength, z = invShadowMapSize, w = normalBiasWorld
+    uint     flags;   // offset 96 ( 4 B): bit0=hasSunShadow, bit1=enableRim, bit2=enableSmoothNormals
+    uint     pad0;
+    uint     pad1;
+    uint     pad2;
+};
+
+static inline float3 nds3d_eye_pos(float4 clipPos) {
+    return float3(1.333333f * clipPos.x, clipPos.y, 2.0f * max(clipPos.w, 1e-4f));
+}
+
+struct Nds3DSunVOut {
+    float4 position [[position]];
+    float2 texCoord;
+    uint   polyFlags [[flat]];
+};
+
+vertex Nds3DSunVOut nds3d_shadow_depth_vertex(uint vid [[vertex_id]],
+                                              const device Nds3DVertex* verts [[buffer(0)]],
+                                              constant Nds3DEnhanceUniforms& enh [[buffer(1)]]) {
+    const Nds3DVertex v = verts[vid];
+    float4 sp = enh.sunVP * float4(nds3d_eye_pos(v.position), 1.0f);
+    // Depth pancaking: clamp vertices closer than sun near plane so tall roofs/trees never clip
+    sp.z = max(sp.z, 0.0f);
+    Nds3DSunVOut o;
+    o.position = sp;
+    o.texCoord = v.texCoord;
+    o.polyFlags = v.polyFlags;
+    return o;
+}
+
+fragment void nds3d_shadow_depth_alphatest_fragment(Nds3DSunVOut in [[stage_in]],
+                                                    texture2d<half, access::sample> tex [[texture(0)]],
+                                                    constant Nds3DFrameUniforms& u [[buffer(0)]]) {
+    const bool polyEnableTex = ((in.polyFlags >> 8u) & 1u) != 0u;
+    if (u.enableTexturing != 0u && polyEnableTex) {
+        const uint wrapS = (in.polyFlags >> 15u) & 0x03u;
+        const uint wrapT = (in.polyFlags >> 17u) & 0x03u;
+        const float2 uv = float2(wrap_coord(in.texCoord.x, wrapS),
+                                 wrap_coord(in.texCoord.y, wrapT));
+        constexpr sampler sNear(coord::normalized, address::clamp_to_edge, filter::nearest);
+        const half a = tex.sample(sNear, uv).a;
+        const half cut = (u.enableAlphaTest != 0u) ? max(0.05h, half(u.alphaTestRef)) : 0.05h;
+        if (a < cut) {
+            discard_fragment();
+        }
+    }
+}
+
+struct Nds3DVOutEnh {
+    float4 position [[position]];
+    float2 texCoord;
+    half4  color;
+    float  clipW;
+    float3 eyePos;
+    half3  smoothNormal;
+    uint   polyFlags [[flat]];
+};
+
+vertex Nds3DVOutEnh nds3d_geometry_vertex_enh(uint vid [[vertex_id]],
+                                              const device Nds3DVertex* verts [[buffer(0)]],
+                                              const device char4* smoothNormals [[buffer(1)]]) {
+    const Nds3DVertex v = verts[vid];
+    Nds3DVOutEnh o;
+    o.position = float4(v.position.x, v.position.y, 0.5f * (v.position.z + v.position.w), v.position.w);
+    o.texCoord = v.texCoord;
+    o.color = half4(float4(v.color) * (1.0f / 255.0f));
+    o.clipW = v.position.w;
+    o.eyePos = nds3d_eye_pos(v.position);
+    const char4 pn = smoothNormals[vid];
+    const float3 sn = float3(pn.xyz) * (1.0f / 127.0f);
+    const float snLenSq = dot(sn, sn);
+    o.smoothNormal = (snLenSq > 1e-4f) ? half3(sn * rsqrt(snLenSq)) : half3(0.0h, 0.0h, -1.0h);
+    o.polyFlags = v.polyFlags;
+    return o;
+}
+
+static inline Nds3DVOut to_base_vout(Nds3DVOutEnh in) {
+    Nds3DVOut b;
+    b.position = in.position;
+    b.texCoord = in.texCoord;
+    b.color = in.color;
+    b.clipW = in.clipW;
+    b.polyFlags = in.polyFlags;
+    return b;
+}
+
+static inline half4 apply_nds3d_enhanced_lighting(half4 baseCol,
+                                                  Nds3DVOutEnh in,
+                                                  depth2d<float, access::sample> sunShadowMap,
+                                                  constant Nds3DEnhanceUniforms& enh) {
+    const uint polyMode = (in.polyFlags >> 6u) & 0x03u;
+    const bool isReceiver = ((in.polyFlags >> 20u) & 1u) != 0u;
+    if (!isReceiver || polyMode == 3u) {
+        return clamp(baseCol, half4(0.0h), half4(1.0h));
+    }
+
+    const bool doubleSided = ((in.polyFlags >> 21u) & 1u) != 0u;
+    const float nLenSq = dot(float3(in.smoothNormal), float3(in.smoothNormal));
+    float3 N = (nLenSq > 1e-4f) ? (float3(in.smoothNormal) * rsqrt(nLenSq)) : float3(0.0f, 0.0f, -1.0f);
+    const float vLenSq = dot(in.eyePos, in.eyePos);
+    const float3 V = (vLenSq > 1e-6f) ? (-in.eyePos * rsqrt(vLenSq)) : float3(0.0f, 0.0f, -1.0f);
+    if (doubleSided && dot(N, V) < 0.0f) {
+        N = -N;
+    }
+
+    const float3 L = normalize(enh.sunDir.xyz);
+    const float ndl = dot(N, L);
+    half3 rgb = clamp(baseCol.rgb, half3(0.0h), half3(1.0h));
+
+    // A. True 3D Sun Shadow Map (8-tap IGN-rotated Poisson-disk hardware PCF)
+    float sunVis = 1.0f;
+    if ((enh.flags & 1u) != 0u) {
+        const float3 Esh = in.eyePos + N * enh.params.w + L * (enh.params.w * 0.55f);
+        const float4 sc = enh.sunVP * float4(Esh, 1.0f);
+        // Metal Y-flip: clip +Y is top row 0 in shadow texture
+        const float2 suv = float2(sc.x * 0.5f + 0.5f, 0.5f - sc.y * 0.5f);
+        const float refZ = sc.z - max(0.0014f, (1.0f - saturate(ndl)) * 0.0030f);
+
+        if (suv.x > 0.005f && suv.x < 0.995f && suv.y > 0.005f && suv.y < 0.995f &&
+            refZ > 0.0f && refZ < 0.999f) {
+            constexpr sampler sShadow(coord::normalized, address::clamp_to_edge, filter::linear, compare_func::less);
+            const float ang = fract(52.9829189f * fract(dot(in.position.xy, float2(0.06711056f, 0.00583715f)))) * 6.2831853f;
+            const float cs = cos(ang);
+            const float sn = sin(ang);
+            const float radius = enh.params.z * 2.35f;
+
+            constexpr float2 kPoisson8[8] = {
+                float2(-0.7071f,  0.7071f), float2(-0.0000f, -0.8750f),
+                float2( 0.5303f,  0.5303f), float2(-0.2500f, -0.2500f),
+                float2( 0.7071f, -0.7071f), float2( 0.0000f,  0.8750f),
+                float2(-0.5303f, -0.5303f), float2( 0.2500f,  0.2500f),
+            };
+            float pcfAcc = 0.0f;
+            for (uint i = 0u; i < 8u; ++i) {
+                const float2 o = kPoisson8[i];
+                const float2 rotOff = float2(o.x * cs - o.y * sn, o.x * sn + o.y * cs) * radius;
+                pcfAcc += sunShadowMap.sample_compare(sShadow, suv + rotOff, refZ);
+            }
+            const float pcfVis = pcfAcc * 0.125f;
+            const float edgeFade = 1.0f - smoothstep(0.84f, 0.995f, max(abs(sc.x), abs(sc.y)));
+            sunVis = mix(1.0f, pcfVis, edgeFade);
+        }
+        // Soft grazing self-shadow terminator to smoothly round trunks, heads, rocks & karts
+        sunVis = min(sunVis, smoothstep(-0.14f, 0.24f, ndl) * 0.72f + 0.28f);
+    }
+
+    // B. Crease-aware Smooth Vertex Normal Shading (wrap diffuse + hemisphere sky/ground bounce)
+    if ((enh.flags & 4u) != 0u) {
+        const half wrap = half(saturate((ndl + 0.42f) / 1.42f));
+        const half hemi = half(N.y * 0.5f + 0.5f);
+        const half3 litTint = mix(half3(0.86h, 0.90h, 1.00h), half3(1.08h, 1.05h, 0.98h), wrap) *
+                              mix(half3(0.93h, 0.94h, 0.97h), half3(1.04h, 1.04h, 1.03h), hemi);
+        rgb = clamp(rgb * mix(half3(1.0h), litTint, half(enh.params.y)), half3(0.0h), half3(1.0h));
+    }
+
+    // C. Directional Sun Shadow with Rich Cool-Sky Ambient Bounce
+    if ((enh.flags & 1u) != 0u) {
+        const half shFactor = mix(1.0h, half(sunVis), half(enh.sunDir.w));
+        const half3 deepSun = rgb * (rgb * 0.22h + half3(0.16h, 0.20h, 0.34h));
+        rgb = mix(deepSun, rgb, shFactor);
+    }
+
+    // D. Subtle Rim Light (suppressed on flat upward ground so only 3D subjects glow softly)
+    if ((enh.flags & 2u) != 0u) {
+        const half ndv = half(saturate(dot(N, V)));
+        const half rim = pow(1.0h - ndv, 3.0h);
+        const half groundSuppress = 1.0h - smoothstep(0.55h, 0.88h, half(N.y));
+        const half sunMask = mix(0.30h, 1.0h, half(saturate(ndl * 0.65f + 0.55f))) *
+                             mix(0.35h, 1.0h, half(sunVis));
+        const half3 rimCol = mix(half3(0.08h, 0.10h, 0.14h), rgb * 0.48h + half3(0.11h, 0.12h, 0.15h), 0.72h);
+        rgb = clamp(rgb + rimCol * (rim * groundSuppress * sunMask * half(enh.params.x)), half3(0.0h), half3(1.0h));
+    }
+
+    return half4(clamp(rgb, half3(0.0h), half3(1.0h)), baseCol.a);
+}
+
+// 2-MRT Enhanced Geometry Fragment Shaders
+fragment Nds3DFragOut nds3d_geometry_fragment_enh(
+    Nds3DVOutEnh in [[stage_in]],
+    texture2d<half, access::sample> tex [[texture(0)]],
+    depth2d<float, access::sample> sunShadowMap [[texture(1)]],
+    constant Nds3DFrameUniforms& u [[buffer(0)]],
+    constant Nds3DEnhanceUniforms& enh [[buffer(1)]]) {
+    const Nds3DVOut base = to_base_vout(in);
+    const half4 outCol = shade_nds3d_color(base, tex, u);
+    if (outCol.a < 0.001h) discard_fragment();
+    if (u.enableAlphaTest != 0u && (float(outCol.a) + 1e-3f) < u.alphaTestRef) discard_fragment();
+
+    Nds3DFragOut out;
+    out.color = apply_nds3d_enhanced_lighting(outCol, in, sunShadowMap, enh);
+    out.polyInfo = make_poly_info(in.polyFlags, outCol.a);
+    out.depthOut = compute_nds3d_depth(base, u);
+    return out;
+}
+
+fragment Nds3DFragOutZBuf nds3d_geometry_fragment_zbuf_enh(
+    Nds3DVOutEnh in [[stage_in]],
+    texture2d<half, access::sample> tex [[texture(0)]],
+    depth2d<float, access::sample> sunShadowMap [[texture(1)]],
+    constant Nds3DFrameUniforms& u [[buffer(0)]],
+    constant Nds3DEnhanceUniforms& enh [[buffer(1)]]) {
+    const Nds3DVOut base = to_base_vout(in);
+    const half4 outCol = shade_nds3d_color(base, tex, u);
+    if (outCol.a < 0.001h) discard_fragment();
+    if (u.enableAlphaTest != 0u && (float(outCol.a) + 1e-3f) < u.alphaTestRef) discard_fragment();
+
+    Nds3DFragOutZBuf out;
+    out.color = apply_nds3d_enhanced_lighting(outCol, in, sunShadowMap, enh);
+    out.polyInfo = make_poly_info(in.polyFlags, outCol.a);
+    return out;
+}
+
+fragment Nds3DFragOutZBuf nds3d_geometry_fragment_zbuf_opaque_enh(
+    Nds3DVOutEnh in [[stage_in]],
+    texture2d<half, access::sample> tex [[texture(0)]],
+    depth2d<float, access::sample> sunShadowMap [[texture(1)]],
+    constant Nds3DFrameUniforms& u [[buffer(0)]],
+    constant Nds3DEnhanceUniforms& enh [[buffer(1)]]) {
+    const Nds3DVOut base = to_base_vout(in);
+    const half4 outCol = shade_nds3d_opaque_color(base, tex, u);
+    Nds3DFragOutZBuf out;
+    out.color = apply_nds3d_enhanced_lighting(outCol, in, sunShadowMap, enh);
+    out.polyInfo = make_poly_info(in.polyFlags, 1.0h);
+    return out;
+}
+
+// 1-MRT Enhanced Geometry Fragment Shaders (no EdgeMark/Fog)
+fragment Nds3DFragOut1Mrt nds3d_geometry_fragment_1mrt_enh(
+    Nds3DVOutEnh in [[stage_in]],
+    texture2d<half, access::sample> tex [[texture(0)]],
+    depth2d<float, access::sample> sunShadowMap [[texture(1)]],
+    constant Nds3DFrameUniforms& u [[buffer(0)]],
+    constant Nds3DEnhanceUniforms& enh [[buffer(1)]]) {
+    const Nds3DVOut base = to_base_vout(in);
+    const half4 outCol = shade_nds3d_color(base, tex, u);
+    if (outCol.a < 0.001h) discard_fragment();
+    if (u.enableAlphaTest != 0u && (float(outCol.a) + 1e-3f) < u.alphaTestRef) discard_fragment();
+
+    Nds3DFragOut1Mrt out;
+    out.color = apply_nds3d_enhanced_lighting(outCol, in, sunShadowMap, enh);
+    out.depthOut = compute_nds3d_depth(base, u);
+    return out;
+}
+
+fragment half4 nds3d_geometry_fragment_zbuf_1mrt_enh(
+    Nds3DVOutEnh in [[stage_in]],
+    texture2d<half, access::sample> tex [[texture(0)]],
+    depth2d<float, access::sample> sunShadowMap [[texture(1)]],
+    constant Nds3DFrameUniforms& u [[buffer(0)]],
+    constant Nds3DEnhanceUniforms& enh [[buffer(1)]]) {
+    const Nds3DVOut base = to_base_vout(in);
+    const half4 outCol = shade_nds3d_color(base, tex, u);
+    if (outCol.a < 0.001h) discard_fragment();
+    if (u.enableAlphaTest != 0u && (float(outCol.a) + 1e-3f) < u.alphaTestRef) discard_fragment();
+    return apply_nds3d_enhanced_lighting(outCol, in, sunShadowMap, enh);
+}
+
+fragment half4 nds3d_geometry_fragment_zbuf_opaque_1mrt_enh(
+    Nds3DVOutEnh in [[stage_in]],
+    texture2d<half, access::sample> tex [[texture(0)]],
+    depth2d<float, access::sample> sunShadowMap [[texture(1)]],
+    constant Nds3DFrameUniforms& u [[buffer(0)]],
+    constant Nds3DEnhanceUniforms& enh [[buffer(1)]]) {
+    const Nds3DVOut base = to_base_vout(in);
+    const half4 outCol = shade_nds3d_opaque_color(base, tex, u);
+    return apply_nds3d_enhanced_lighting(outCol, in, sunShadowMap, enh);
 }

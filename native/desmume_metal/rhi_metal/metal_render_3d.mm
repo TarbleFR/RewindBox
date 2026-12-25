@@ -81,6 +81,7 @@ struct DrawBatch {
     bool depthWrite = true;
     bool wireframe = false;
     bool noDiscard = false;
+    bool isShadowCaster = false;
 };
 
 struct CachedMetalTex {
@@ -113,6 +114,26 @@ struct alignas(16) Nds3DShadowParams {
     float clearDepth = 1.0f;
 };
 static_assert(sizeof(Nds3DShadowParams) == 32, "Nds3DShadowParams must match MSL layout");
+
+struct alignas(16) Nds3DEnhanceUniforms {
+    float sunVP[16];     // offset  0 (64 B): column-major eye-space E -> Sun clip [-1..1, -1..1, 0..1]
+    float sunDir[4];     // offset 64 (16 B): xyz = unit dir toward Sun in E space, w = shadowStrength
+    float params[4];     // offset 80 (16 B): x = rimStrength, y = smoothNormalStrength, z = invShadowMapSize, w = normalBiasWorld
+    uint32_t flags = 0;  // offset 96 ( 4 B): bit0=hasSunShadow, bit1=enableRim, bit2=enableSmoothNormals
+    uint32_t pad0 = 0;
+    uint32_t pad1 = 0;
+    uint32_t pad2 = 0;
+};
+static_assert(sizeof(Nds3DEnhanceUniforms) == 112, "Nds3DEnhanceUniforms must match MSL layout");
+
+struct SmoothNormalBucket {
+    float nx[3] = {0.0f, 0.0f, 0.0f};
+    float ny[3] = {0.0f, 0.0f, 0.0f};
+    float nz[3] = {0.0f, 0.0f, 0.0f};
+    uint8_t count = 0;
+};
+
+static constexpr uint32_t kSunShadowMapSize = 1024u;
 
 struct PendingTexUpscale {
     id<MTLTexture> dstTex = nil;
@@ -180,6 +201,7 @@ public:
         ReleaseTargets();
         for (int i = 0; i < 2; ++i) {
             if (vertexBuf_[i] && gRuntime) gRuntime->UntrackAndDeferRelease(vertexBuf_[i]);
+            if (smoothNormalBuf_[i] && gRuntime) gRuntime->UntrackAndDeferRelease(smoothNormalBuf_[i]);
             if (texStageBuf_[i] && gRuntime) gRuntime->UntrackAndDeferRelease(texStageBuf_[i]);
             if (clearColorTex_[i] && gRuntime) gRuntime->UntrackAndDeferRelease(clearColorTex_[i]);
             if (clearDepthTex_[i] && gRuntime) gRuntime->UntrackAndDeferRelease(clearDepthTex_[i]);
@@ -536,6 +558,7 @@ public:
         }
         outColor5551Buf_ = nil;
         ReleaseShadowTargets();
+        ReleaseSunShadowTargets();
         ReleasePostScratchTex();
         DemotePolyInfoToMemoryless();
         DemoteDepthToMemoryless();
@@ -555,6 +578,7 @@ public:
         postAuxIdleFrames_ = 0;
         shadowIdleFrames_ = 0;
         postScratchIdleFrames_ = 0;
+        hasSunShadowThisFrame_ = false;
         gRbMetalDirect2D3D.rendererReady = 0;
         // Mirror Render3D::Reset() without faulting 19.66 MiB of unused CPU _3DFramebufferMain.
         _clearColor6665.color = 0;
@@ -625,6 +649,7 @@ public:
             }
             if (shadowIdleFrames_ >= 2u) {
                 ReleaseShadowTargets();
+                ReleaseSunShadowTargets();
                 if (postAuxIdleFrames_ >= 2u) {
                     DemoteDepthToMemoryless();
                 }
@@ -755,6 +780,7 @@ public:
                                  const POLYLIST* /*polyList*/,
                                  const INDEXLIST* /*indexList*/) override {
         batches_.clear();
+        hasSunShadowThisFrame_ = false;
         if (!_clippedPolyList || _clippedPolyCount == 0 || !gRuntime || !gRuntime->Device()) {
             return RENDER3DERROR_NOERR;
         }
@@ -823,6 +849,15 @@ public:
             const bool isWireframe = poly.isWireframe() && !isShadow;
             const bool polyEnableTex = _enableTextureSampling && !isShadow && (poly.texParam.PackedFormat != TEXMODE_NONE);
 
+            float sumNdcZ = 0.0f;
+            for (int k = 0; k < vCount; ++k) {
+                const float iw = 1.0f / std::max(std::fabs(cpoly.clipVerts[k].coord[3]), 1e-4f);
+                sumNdcZ += 0.5f * (cpoly.clipVerts[k].coord[2] * iw + 1.0f);
+            }
+            const float avgNdcZ = sumNdcZ / float(vCount);
+            const bool isScene3D = !isShadow && !isWireframe && (avgNdcZ > 0.015f) && (avgNdcZ < 0.996f);
+            const bool isShadowCaster = isScene3D && !isTranslucent;
+
             id<MTLTexture> tex = whiteTex_;
             bool texIsOpaque = true;
             float invW = 1.0f;
@@ -872,7 +907,9 @@ public:
                 (poly.attribute.DepthEqualTest_Enable ? (1u << 11u) : 0u) |
                 (singleBitAlpha ? (1u << 12u) : 0u) |
                 (wrapS << 15u) |
-                (wrapT << 17u);
+                (wrapT << 17u) |
+                (isScene3D ? (1u << 20u) : 0u) |
+                ((cullMode == 3u) ? (1u << 21u) : 0u);
 
             const uint32_t polyAlpha8 =
                 isWireframe ? 255u : std::min<uint32_t>(255u, uint32_t(float(poly.attribute.Alpha) * k31To255 + 0.5f));
@@ -935,7 +972,8 @@ public:
                     prev.depthEqual == depthEqual &&
                     prev.depthWrite == depthWrite &&
                     prev.wireframe == isWireframe &&
-                    prev.noDiscard == noDiscard) {
+                    prev.noDiscard == noDiscard &&
+                    prev.isShadowCaster == isShadowCaster) {
                     prev.vertexCount += addedVerts;
                     continue;
                 }
@@ -955,7 +993,14 @@ public:
             b.depthWrite = depthWrite;
             b.wireframe = isWireframe;
             b.noDiscard = noDiscard;
+            b.isShadowCaster = isShadowCaster;
             batches_.push_back(b);
+        }
+
+        const bool wantEnhLighting = (activeShadowMode_ > 0u) &&
+                                     (activeMsaaSamples_ == 1u || activeSmaaPreset_ > 0u);
+        if (wantEnhLighting && vtxWrite > 0u && !batches_.empty()) {
+            BuildEnhancedLighting(vtxWrite, dstVerts);
         }
 
         // Keep DeSmuME's CPU TextureCache bounded (amortized every 32 frames) and evict stale GPU textures
@@ -1052,8 +1097,10 @@ public:
                 if (shadowIdleFrames_ < 181u) {
                     shadowIdleFrames_++;
                 }
-                if (shadowIdleFrames_ > 180u && (shadowTexA_ != nil || shadowTexB_ != nil || shadowDepthTex_ != nil)) {
+                if (shadowIdleFrames_ > 180u &&
+                    (shadowTexA_ != nil || shadowTexB_ != nil || shadowDepthTex_ != nil || sunShadowTex_ != nil)) {
                     ReleaseShadowTargetsIfIdle();
+                    ReleaseSunShadowTargetsIfIdle();
                 }
             }
 
@@ -1196,6 +1243,22 @@ public:
             const bool useMsaa = use1Mrt && !needAa && canResolveMsaaDepth && (msaaIdx >= 0) &&
                                  EnsureMsaaPipelines(activeMsaaSamples_) &&
                                  EnsureMsaaTargets(_framebufferWidth, _framebufferHeight, activeMsaaSamples_);
+            const bool useEnhLighting = needShadows && !useMsaa && hasSunShadowThisFrame_ &&
+                                        (smoothNormalBuf_[slot] != nil) &&
+                                        EnsureEnhancedPipelines() && EnsureSunShadowTarget();
+            if (needEnhance) {
+                shParams.shadowMode = needShadows ? (activeShadowMode_ | (useEnhLighting ? 4u : 0u)) : 0u;
+                if (shSlice.cpuPtr) {
+                    std::memcpy(shSlice.cpuPtr, &shParams, sizeof(shParams));
+                }
+            }
+            UniformSlice enhSlice{};
+            if (useEnhLighting) {
+                enhSlice = gRuntime->Alloc3DUniform(slot, sizeof(enhUniforms_));
+                if (enhSlice.cpuPtr) {
+                    std::memcpy(enhSlice.cpuPtr, &enhUniforms_, sizeof(enhUniforms_));
+                }
+            }
             const bool useZBufFast = (uniforms_.useWBuffer == 0u) &&
                                      (useMsaa
                                           ? (msaaOpaqueZBuf1MrtPso_[msaaIdx] && msaaBlendZBuf1MrtPso_[msaaIdx] && msaaShadowZBuf1MrtPso_[msaaIdx])
@@ -1210,6 +1273,16 @@ public:
                 useMsaa ? ((useZBufFast && msaaOpaqueZBufNoDiscard1MrtPso_[msaaIdx]) ? msaaOpaqueZBufNoDiscard1MrtPso_[msaaIdx] : activeOpaquePso)
                         : (use1Mrt ? ((useZBufFast && geomOpaqueZBufNoDiscard1MrtPso_) ? geomOpaqueZBufNoDiscard1MrtPso_ : activeOpaquePso)
                                    : ((useZBufFast && geomOpaqueZBufNoDiscardPso_) ? geomOpaqueZBufNoDiscardPso_ : activeOpaquePso));
+            id<MTLRenderPipelineState> activeEnhOpaquePso =
+                useEnhLighting
+                    ? (use1Mrt ? (useZBufFast ? enhOpaqueZBuf1MrtPso_ : enhOpaque1MrtPso_)
+                               : (useZBufFast ? enhOpaqueZBufPso_ : enhOpaquePso_))
+                    : nil;
+            id<MTLRenderPipelineState> activeEnhOpaqueNoDiscardPso =
+                useEnhLighting
+                    ? (use1Mrt ? ((useZBufFast && enhOpaqueZBufNoDiscard1MrtPso_) ? enhOpaqueZBufNoDiscard1MrtPso_ : activeEnhOpaquePso)
+                               : ((useZBufFast && enhOpaqueZBufNoDiscardPso_) ? enhOpaqueZBufNoDiscardPso_ : activeEnhOpaquePso))
+                    : nil;
             id<MTLRenderPipelineState> activeBlendPso =
                 useMsaa ? (useZBufFast ? msaaBlendZBuf1MrtPso_[msaaIdx] : msaaBlend1MrtPso_[msaaIdx])
                         : (use1Mrt ? (useZBufFast ? geomBlendZBuf1MrtPso_ : geomBlend1MrtPso_)
@@ -1298,6 +1371,48 @@ public:
                         pendingTexUpscales_.clear();
                     }
 
+                    if (useEnhLighting && sunShadowTex_ && enhSlice.cpuPtr && vBuf && !batches_.empty()) {
+                        MTL4RenderPassDescriptor* srp = [MTL4RenderPassDescriptor new];
+                        srp.depthAttachment.texture = sunShadowTex_;
+                        srp.depthAttachment.loadAction = MTLLoadActionClear;
+                        srp.depthAttachment.storeAction = MTLStoreActionStore;
+                        srp.depthAttachment.clearDepth = 1.0;
+                        id<MTL4RenderCommandEncoder> senc = [cb4 renderCommandEncoderWithDescriptor:srp];
+                        if (senc) {
+                            senc.label = @"DesmumeMetal.3D.SunShadow4";
+                            [senc setViewport:MTLViewport{0.0, 0.0, double(kSunShadowMapSize), double(kSunShadowMapSize), 0.0, 1.0}];
+                            [senc setCullMode:MTLCullModeNone];
+                            [senc setDepthStencilState:dssSunDepth_];
+                            id<MTL4ArgumentTable> tv = pkt.m4ArgTableV;
+                            id<MTL4ArgumentTable> tf = pkt.m4ArgTableF;
+                            [senc setArgumentTable:tv atStages:MTLRenderStageVertex];
+                            [senc setArgumentTable:tf atStages:MTLRenderStageFragment];
+                            [tv setAddress:vBuf.gpuAddress atIndex:0];
+                            [tv setAddress:enhSlice.gpuAddress atIndex:1];
+                            [tf setAddress:uSlice.gpuAddress atIndex:0];
+                            id<MTLRenderPipelineState> lastSunPso = nil;
+                            id<MTLTexture> lastSunTex = nil;
+                            for (const DrawBatch& b : batches_) {
+                                if (!b.isShadowCaster) continue;
+                                id<MTLRenderPipelineState> spso = b.noDiscard ? sunDepthOpaquePso_ : sunDepthAlphaPso_;
+                                if (!spso) continue;
+                                if (spso != lastSunPso) {
+                                    [senc setRenderPipelineState:spso];
+                                    lastSunPso = spso;
+                                }
+                                if (!b.noDiscard) {
+                                    id<MTLTexture> t = b.texture ?: whiteTex_;
+                                    if (t && t != lastSunTex) {
+                                        [tf setTexture:t.gpuResourceID atIndex:0];
+                                        lastSunTex = t;
+                                    }
+                                }
+                                [senc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:b.firstVertex vertexCount:b.vertexCount];
+                            }
+                            [senc endEncoding];
+                        }
+                    }
+
                     MTL4RenderPassDescriptor* rp = [MTL4RenderPassDescriptor new];
                     if (useMsaa) {
                         rp.colorAttachments[0].texture = msaaColorTex_;
@@ -1340,6 +1455,11 @@ public:
                     id<MTL4RenderCommandEncoder> enc = [cb4 renderCommandEncoderWithDescriptor:rp];
                     if (enc) {
                         enc.label = @"DesmumeMetal.3D.Geom4";
+                        if (useEnhLighting && sunShadowTex_) {
+                            [enc barrierAfterQueueStages:MTLStageFragment
+                                            beforeStages:MTLStageFragment
+                                       visibilityOptions:MTL4VisibilityOptionDevice];
+                        }
                         [enc setFrontFacingWinding:MTLWindingCounterClockwise];
                         id<MTL4ArgumentTable> tv = pkt.m4ArgTableV;
                         id<MTL4ArgumentTable> tf = pkt.m4ArgTableF;
@@ -1363,6 +1483,11 @@ public:
                         if (!batches_.empty() && vBuf) {
                             [tv setAddress:vBuf.gpuAddress atIndex:0];
                             [tf setAddress:uSlice.gpuAddress atIndex:0];
+                            if (useEnhLighting && smoothNormalBuf_[slot] && sunShadowTex_ && enhSlice.cpuPtr) {
+                                [tv setAddress:smoothNormalBuf_[slot].gpuAddress atIndex:1];
+                                [tf setAddress:enhSlice.gpuAddress atIndex:1];
+                                [tf setTexture:sunShadowTex_.gpuResourceID atIndex:1];
+                            }
 
                             uint32_t lastVp = UINT32_MAX;
                             uint8_t lastCullDs = 0xFFu;
@@ -1446,8 +1571,14 @@ public:
                                     }
                                 } else {
                                     id<MTLRenderPipelineState> pso =
-                                        b.blend ? activeBlendPso
-                                                : (b.noDiscard ? activeOpaqueNoDiscardPso : activeOpaquePso);
+                                        b.blend
+                                            ? activeBlendPso
+                                            : (b.isTranslucent
+                                                   ? (b.noDiscard ? activeOpaqueNoDiscardPso : activeOpaquePso)
+                                                   : (useEnhLighting
+                                                          ? (b.noDiscard ? (activeEnhOpaqueNoDiscardPso ?: activeOpaqueNoDiscardPso)
+                                                                         : (activeEnhOpaquePso ?: activeOpaquePso))
+                                                          : (b.noDiscard ? activeOpaqueNoDiscardPso : activeOpaquePso)));
                                     if (!pso) continue;
                                     bindPso(pso);
                                     if (b.isTranslucent) {
@@ -1658,6 +1789,44 @@ public:
                     pendingTexUpscales_.clear();
                 }
 
+                if (useEnhLighting && sunShadowTex_ && vBuf && !batches_.empty()) {
+                    MTLRenderPassDescriptor* srp = [MTLRenderPassDescriptor renderPassDescriptor];
+                    srp.depthAttachment.texture = sunShadowTex_;
+                    srp.depthAttachment.loadAction = MTLLoadActionClear;
+                    srp.depthAttachment.storeAction = MTLStoreActionStore;
+                    srp.depthAttachment.clearDepth = 1.0;
+                    id<MTLRenderCommandEncoder> senc = [pkt.m3CmdBuf renderCommandEncoderWithDescriptor:srp];
+                    if (senc) {
+                        senc.label = @"DesmumeMetal.3D.SunShadow3";
+                        [senc setViewport:MTLViewport{0.0, 0.0, double(kSunShadowMapSize), double(kSunShadowMapSize), 0.0, 1.0}];
+                        [senc setCullMode:MTLCullModeNone];
+                        [senc setDepthStencilState:dssSunDepth_];
+                        [senc setVertexBuffer:vBuf offset:0 atIndex:0];
+                        [senc setVertexBytes:&enhUniforms_ length:sizeof(enhUniforms_) atIndex:1];
+                        [senc setFragmentBytes:&uniforms_ length:sizeof(uniforms_) atIndex:0];
+                        id<MTLRenderPipelineState> lastSunPso = nil;
+                        id<MTLTexture> lastSunTex = nil;
+                        for (const DrawBatch& b : batches_) {
+                            if (!b.isShadowCaster) continue;
+                            id<MTLRenderPipelineState> spso = b.noDiscard ? sunDepthOpaquePso_ : sunDepthAlphaPso_;
+                            if (!spso) continue;
+                            if (spso != lastSunPso) {
+                                [senc setRenderPipelineState:spso];
+                                lastSunPso = spso;
+                            }
+                            if (!b.noDiscard) {
+                                id<MTLTexture> t = b.texture ?: whiteTex_;
+                                if (t && t != lastSunTex) {
+                                    [senc setFragmentTexture:t atIndex:0];
+                                    lastSunTex = t;
+                                }
+                            }
+                            [senc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:b.firstVertex vertexCount:b.vertexCount];
+                        }
+                        [senc endEncoding];
+                    }
+                }
+
                 MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
                 if (useMsaa) {
                     rp.colorAttachments[0].texture = msaaColorTex_;
@@ -1719,6 +1888,11 @@ public:
                     if (!batches_.empty() && vBuf) {
                         [enc setVertexBuffer:vBuf offset:0 atIndex:0];
                         [enc setFragmentBytes:&uniforms_ length:sizeof(uniforms_) atIndex:0];
+                        if (useEnhLighting && smoothNormalBuf_[slot] && sunShadowTex_) {
+                            [enc setVertexBuffer:smoothNormalBuf_[slot] offset:0 atIndex:1];
+                            [enc setFragmentBytes:&enhUniforms_ length:sizeof(enhUniforms_) atIndex:1];
+                            [enc setFragmentTexture:sunShadowTex_ atIndex:1];
+                        }
 
                         uint32_t lastVp = UINT32_MAX;
                         uint8_t lastCullDs = 0xFFu;
@@ -1797,8 +1971,14 @@ public:
                                 }
                             } else {
                                 id<MTLRenderPipelineState> pso =
-                                    b.blend ? activeBlendPso
-                                            : (b.noDiscard ? activeOpaqueNoDiscardPso : activeOpaquePso);
+                                    b.blend
+                                        ? activeBlendPso
+                                        : (b.isTranslucent
+                                               ? (b.noDiscard ? activeOpaqueNoDiscardPso : activeOpaquePso)
+                                               : (useEnhLighting
+                                                      ? (b.noDiscard ? (activeEnhOpaqueNoDiscardPso ?: activeOpaqueNoDiscardPso)
+                                                                     : (activeEnhOpaquePso ?: activeOpaquePso))
+                                                      : (b.noDiscard ? activeOpaqueNoDiscardPso : activeOpaquePso)));
                                 if (!pso) continue;
                                 bindPso(pso);
                                 if (b.isTranslucent) {
@@ -2576,6 +2756,385 @@ private:
         }
     }
 
+    bool EnsureEnhancedPipelines() {
+        if (enhPipelinesAttempted_) {
+            return sunDepthOpaquePso_ != nil && enhOpaqueZBuf1MrtPso_ != nil && enhOpaqueZBufPso_ != nil;
+        }
+        enhPipelinesAttempted_ = true;
+        if (!gRuntime || !gRuntime->Device() || !gLibrary) return false;
+        id<MTLDevice> dev = gRuntime->Device();
+        NSError* err = nil;
+
+        id<MTLFunction> vSun = [gLibrary newFunctionWithName:@"nds3d_shadow_depth_vertex"];
+        id<MTLFunction> fSunAlpha = [gLibrary newFunctionWithName:@"nds3d_shadow_depth_alphatest_fragment"];
+        id<MTLFunction> vEnh = [gLibrary newFunctionWithName:@"nds3d_geometry_vertex_enh"];
+        id<MTLFunction> fEnh = [gLibrary newFunctionWithName:@"nds3d_geometry_fragment_enh"];
+        id<MTLFunction> fEnhZ = [gLibrary newFunctionWithName:@"nds3d_geometry_fragment_zbuf_enh"];
+        id<MTLFunction> fEnhZOpq = [gLibrary newFunctionWithName:@"nds3d_geometry_fragment_zbuf_opaque_enh"];
+        id<MTLFunction> fEnh1 = [gLibrary newFunctionWithName:@"nds3d_geometry_fragment_1mrt_enh"];
+        id<MTLFunction> fEnhZ1 = [gLibrary newFunctionWithName:@"nds3d_geometry_fragment_zbuf_1mrt_enh"];
+        id<MTLFunction> fEnhZOpq1 = [gLibrary newFunctionWithName:@"nds3d_geometry_fragment_zbuf_opaque_1mrt_enh"];
+        if (!vSun || !vEnh || !fEnh || !fEnhZ || !fEnh1 || !fEnhZ1) return false;
+
+        MTLRenderPipelineDescriptor* sd = [MTLRenderPipelineDescriptor new];
+        sd.vertexFunction = vSun;
+        sd.fragmentFunction = nil;
+        sd.colorAttachments[0].pixelFormat = MTLPixelFormatInvalid;
+        sd.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+        sunDepthOpaquePso_ = gRuntime->NewRenderPSO(sd, gArchive, &err);
+
+        if (fSunAlpha) {
+            sd.fragmentFunction = fSunAlpha;
+            sunDepthAlphaPso_ = gRuntime->NewRenderPSO(sd, gArchive, &err);
+        }
+
+        MTLDepthStencilDescriptor* sdd = [MTLDepthStencilDescriptor new];
+        sdd.depthCompareFunction = MTLCompareFunctionLess;
+        sdd.depthWriteEnabled = YES;
+        dssSunDepth_ = [dev newDepthStencilStateWithDescriptor:sdd];
+
+        auto makeEnhPso = [&](id<MTLFunction> fragFn, bool twoMrt) -> id<MTLRenderPipelineState> {
+            if (!fragFn) return nil;
+            MTLRenderPipelineDescriptor* d = [MTLRenderPipelineDescriptor new];
+            d.vertexFunction = vEnh;
+            d.fragmentFunction = fragFn;
+            d.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+            if (twoMrt) {
+                d.colorAttachments[1].pixelFormat = MTLPixelFormatRGBA8Unorm;
+            }
+            d.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+            d.stencilAttachmentPixelFormat = MTLPixelFormatStencil8;
+            return gRuntime->NewRenderPSO(d, gArchive, &err);
+        };
+        enhOpaquePso_ = makeEnhPso(fEnh, true);
+        enhOpaqueZBufPso_ = makeEnhPso(fEnhZ, true);
+        enhOpaqueZBufNoDiscardPso_ = makeEnhPso(fEnhZOpq, true);
+        enhOpaque1MrtPso_ = makeEnhPso(fEnh1, false);
+        enhOpaqueZBuf1MrtPso_ = makeEnhPso(fEnhZ1, false);
+        enhOpaqueZBufNoDiscard1MrtPso_ = makeEnhPso(fEnhZOpq1, false);
+        return sunDepthOpaquePso_ != nil && enhOpaqueZBuf1MrtPso_ != nil && enhOpaqueZBufPso_ != nil;
+    }
+
+    bool EnsureSunShadowTarget() {
+        if (sunShadowTex_) return true;
+        if (!gRuntime || !gRuntime->Device()) return false;
+        MTLTextureDescriptor* td =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
+                                                               width:kSunShadowMapSize
+                                                              height:kSunShadowMapSize
+                                                           mipmapped:NO];
+        td.storageMode = MTLStorageModePrivate;
+        td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        sunShadowTex_ = [gRuntime->Device() newTextureWithDescriptor:td];
+        if (sunShadowTex_) {
+            sunShadowTex_.label = @"DesmumeMetal.3D.SunShadowMap";
+            gRuntime->TrackResource(sunShadowTex_);
+        }
+        return sunShadowTex_ != nil;
+    }
+
+    void ReleaseSunShadowTargets() {
+        if (sunShadowTex_ && gRuntime) {
+            gRuntime->UntrackAndDeferRelease(sunShadowTex_);
+        }
+        sunShadowTex_ = nil;
+        for (int i = 0; i < 2; ++i) {
+            if (smoothNormalBuf_[i] && gRuntime) {
+                gRuntime->UntrackAndDeferRelease(smoothNormalBuf_[i]);
+            }
+            smoothNormalBuf_[i] = nil;
+        }
+        hasSunShadowThisFrame_ = false;
+    }
+
+    void ReleaseSunShadowTargetsIfIdle() {
+        if ((!sunShadowTex_ && !smoothNormalBuf_[0] && !smoothNormalBuf_[1]) || !gRuntime) return;
+        if ((slotSeq_[0] == 0 || gRuntime->Is3DComplete(slotSeq_[0])) &&
+            (slotSeq_[1] == 0 || gRuntime->Is3DComplete(slotSeq_[1]))) {
+            ReleaseSunShadowTargets();
+        }
+    }
+
+    void BuildEnhancedLighting(size_t totalVerts, const Nds3DVertex* verts) {
+        if (!gRuntime || !gRuntime->Device() || totalVerts == 0u || !verts) return;
+        const size_t nBytes = totalVerts * 4u;
+        id<MTLBuffer> __strong& nBuf = smoothNormalBuf_[drawSlot_];
+        if (!nBuf || nBuf.length < nBytes) {
+            if (nBuf) gRuntime->UntrackAndDeferRelease(nBuf);
+            const size_t cap = std::max<size_t>(nBytes, 128u * 1024u);
+            nBuf = [gRuntime->Device()
+                newBufferWithLength:cap
+                            options:MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined];
+            if (nBuf) {
+                nBuf.label = (drawSlot_ == 0) ? @"DesmumeMetal.3D.SmoothNormals.0" : @"DesmumeMetal.3D.SmoothNormals.1";
+                gRuntime->TrackResource(nBuf);
+            }
+        }
+        if (!nBuf) return;
+
+        auto toEye = [](const float p[4], float out[3]) {
+            out[0] = 1.333333f * p[0];
+            out[1] = p[1];
+            out[2] = 2.0f * std::max(p[3], 1e-4f);
+        };
+
+        // Pass 1: Scene eye-space bounds for quantization + shadow frustum
+        float minW = 1e30f, maxW = -1e30f;
+        size_t casterVertCount = 0u;
+        for (const DrawBatch& b : batches_) {
+            if (!b.isShadowCaster || b.wireframe) continue;
+            const uint32_t end = b.firstVertex + b.vertexCount;
+            for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
+                const float w = std::max(verts[vi].position[3], 1e-4f);
+                if (w < minW) minW = w;
+                if (w > maxW) maxW = w;
+                casterVertCount++;
+            }
+        }
+
+        const float sceneSpan = (casterVertCount >= 3u) ? std::max(maxW - minW, 1.0f) : 16.0f;
+        const float eps = std::max(sceneSpan * 1.5e-4f, 1e-4f);
+        const float invEps = 1.0f / eps;
+
+        auto quantKey = [&](const float e[3]) -> uint64_t {
+            const float sx = std::clamp(e[0] * invEps, -1048575.0f, 1048575.0f);
+            const float sy = std::clamp(e[1] * invEps, -1048575.0f, 1048575.0f);
+            const float sz = std::clamp(e[2] * invEps, -1048575.0f, 1048575.0f);
+            const uint64_t qx = uint64_t(int64_t(std::llround(sx)) & 0x1FFFFFLL);
+            const uint64_t qy = uint64_t(int64_t(std::llround(sy)) & 0x1FFFFFLL);
+            const uint64_t qz = uint64_t(int64_t(std::llround(sz)) & 0x1FFFFFLL);
+            return qx | (qy << 21u) | (qz << 42u);
+        };
+
+        // Pass 2: Crease-aware area-weighted smooth vertex normal accumulation
+        normalBuckets_.clear();
+        normalBuckets_.reserve(totalVerts);
+        for (const DrawBatch& b : batches_) {
+            if (b.wireframe || b.isShadow) continue;
+            const uint32_t end = b.firstVertex + b.vertexCount;
+            for (uint32_t vi = b.firstVertex; vi + 2u < end; vi += 3u) {
+                float e0[3], e1[3], e2[3];
+                toEye(verts[vi].position, e0);
+                toEye(verts[vi + 1u].position, e1);
+                toEye(verts[vi + 2u].position, e2);
+                const float d1x = e2[0] - e0[0], d1y = e2[1] - e0[1], d1z = e2[2] - e0[2];
+                const float d2x = e1[0] - e0[0], d2y = e1[1] - e0[1], d2z = e1[2] - e0[2];
+                float fnx = d1y * d2z - d1z * d2y;
+                float fny = d1z * d2x - d1x * d2z;
+                float fnz = d1x * d2y - d1y * d2x;
+                const float area2 = fnx * fnx + fny * fny + fnz * fnz;
+                if (area2 < 1e-12f) continue;
+                const float invLen = 1.0f / std::sqrt(area2);
+                if (b.cullMode == 1u) {
+                    fnx = -fnx; fny = -fny; fnz = -fnz;
+                } else if (b.cullMode == 3u) {
+                    const float cx = (e0[0] + e1[0] + e2[0]) * (1.0f / 3.0f);
+                    const float cy = (e0[1] + e1[1] + e2[1]) * (1.0f / 3.0f);
+                    const float cz = (e0[2] + e1[2] + e2[2]) * (1.0f / 3.0f);
+                    if (-(fnx * cx + fny * cy + fnz * cz) < 0.0f) {
+                        fnx = -fnx; fny = -fny; fnz = -fnz;
+                    }
+                }
+                const float ux = fnx * invLen, uy = fny * invLen, uz = fnz * invLen;
+                const float* ep[3] = {e0, e1, e2};
+                for (int k = 0; k < 3; ++k) {
+                    SmoothNormalBucket& bk = normalBuckets_[quantKey(ep[k])];
+                    int hit = -1;
+                    for (int c = 0; c < bk.count; ++c) {
+                        const float cl2 = bk.nx[c] * bk.nx[c] + bk.ny[c] * bk.ny[c] + bk.nz[c] * bk.nz[c];
+                        if (cl2 > 1e-12f) {
+                            const float cil = 1.0f / std::sqrt(cl2);
+                            const float dp = (bk.nx[c] * ux + bk.ny[c] * uy + bk.nz[c] * uz) * cil;
+                            if (dp > 0.25f) {
+                                hit = c;
+                                break;
+                            }
+                        }
+                    }
+                    if (hit >= 0) {
+                        bk.nx[hit] += fnx;
+                        bk.ny[hit] += fny;
+                        bk.nz[hit] += fnz;
+                    } else if (bk.count < 3) {
+                        const int c = bk.count++;
+                        bk.nx[c] = fnx;
+                        bk.ny[c] = fny;
+                        bk.nz[c] = fnz;
+                    }
+                }
+            }
+        }
+
+        // Pass 3: Pack smooth normals to signed int8_t[4]
+        int8_t* __restrict dstN = static_cast<int8_t*>(nBuf.contents);
+        for (size_t vi = 0u; vi < totalVerts; ++vi) {
+            dstN[vi * 4u + 0u] = 0;
+            dstN[vi * 4u + 1u] = 0;
+            dstN[vi * 4u + 2u] = -127;
+            dstN[vi * 4u + 3u] = 0;
+        }
+        for (const DrawBatch& b : batches_) {
+            if (b.wireframe || b.isShadow) continue;
+            const uint32_t end = b.firstVertex + b.vertexCount;
+            for (uint32_t vi = b.firstVertex; vi + 2u < end; vi += 3u) {
+                float e0[3], e1[3], e2[3];
+                toEye(verts[vi].position, e0);
+                toEye(verts[vi + 1u].position, e1);
+                toEye(verts[vi + 2u].position, e2);
+                const float d1x = e2[0] - e0[0], d1y = e2[1] - e0[1], d1z = e2[2] - e0[2];
+                const float d2x = e1[0] - e0[0], d2y = e1[1] - e0[1], d2z = e1[2] - e0[2];
+                float fnx = d1y * d2z - d1z * d2y;
+                float fny = d1z * d2x - d1x * d2z;
+                float fnz = d1x * d2y - d1y * d2x;
+                const float area2 = fnx * fnx + fny * fny + fnz * fnz;
+                if (area2 < 1e-12f) continue;
+                const float invLen = 1.0f / std::sqrt(area2);
+                if (b.cullMode == 1u) {
+                    fnx = -fnx; fny = -fny; fnz = -fnz;
+                } else if (b.cullMode == 3u) {
+                    const float cx = (e0[0] + e1[0] + e2[0]) * (1.0f / 3.0f);
+                    const float cy = (e0[1] + e1[1] + e2[1]) * (1.0f / 3.0f);
+                    const float cz = (e0[2] + e1[2] + e2[2]) * (1.0f / 3.0f);
+                    if (-(fnx * cx + fny * cy + fnz * cz) < 0.0f) {
+                        fnx = -fnx; fny = -fny; fnz = -fnz;
+                    }
+                }
+                const float ux = fnx * invLen, uy = fny * invLen, uz = fnz * invLen;
+                const float* ep[3] = {e0, e1, e2};
+                for (int k = 0; k < 3; ++k) {
+                    const uint32_t outIdx = vi + uint32_t(k);
+                    float ox = ux, oy = uy, oz = uz;
+                    auto it = normalBuckets_.find(quantKey(ep[k]));
+                    if (it != normalBuckets_.end()) {
+                        const SmoothNormalBucket& bk = it->second;
+                        float bestDot = 0.25f;
+                        for (int c = 0; c < bk.count; ++c) {
+                            const float cl2 = bk.nx[c] * bk.nx[c] + bk.ny[c] * bk.ny[c] + bk.nz[c] * bk.nz[c];
+                            if (cl2 > 1e-12f) {
+                                const float cil = 1.0f / std::sqrt(cl2);
+                                const float cx = bk.nx[c] * cil, cy = bk.ny[c] * cil, cz = bk.nz[c] * cil;
+                                const float dp = cx * ux + cy * uy + cz * uz;
+                                if (dp > bestDot) {
+                                    bestDot = dp;
+                                    ox = cx; oy = cy; oz = cz;
+                                }
+                            }
+                        }
+                    }
+                    dstN[outIdx * 4u + 0u] = int8_t(std::clamp(int(std::lround(ox * 127.0f)), -127, 127));
+                    dstN[outIdx * 4u + 1u] = int8_t(std::clamp(int(std::lround(oy * 127.0f)), -127, 127));
+                    dstN[outIdx * 4u + 2u] = int8_t(std::clamp(int(std::lround(oz * 127.0f)), -127, 127));
+                    dstN[outIdx * 4u + 3u] = 0;
+                }
+            }
+        }
+
+        // Pass 4: Build orthographic Sun VP matrix (Sun upper-left, shadows stretch down-right)
+        std::memset(&enhUniforms_, 0, sizeof(enhUniforms_));
+        const float lRaw[3] = {-0.72f, 0.64f, -0.26f};
+        const float lInv = 1.0f / std::sqrt(lRaw[0] * lRaw[0] + lRaw[1] * lRaw[1] + lRaw[2] * lRaw[2]);
+        const float L[3] = {lRaw[0] * lInv, lRaw[1] * lInv, lRaw[2] * lInv};
+        const float F[3] = {-L[0], -L[1], -L[2]};
+        // R = normalize(cross((0, 1, 0), F)) = normalize((F.z, 0, -F.x))
+        const float rLen = std::sqrt(F[2] * F[2] + F[0] * F[0]);
+        const float R[3] = {(rLen > 1e-5f) ? (F[2] / rLen) : 1.0f, 0.0f, (rLen > 1e-5f) ? (-F[0] / rLen) : 0.0f};
+        // U = cross(F, R)
+        const float U[3] = {
+            F[1] * R[2] - F[2] * R[1],
+            F[2] * R[0] - F[0] * R[2],
+            F[0] * R[1] - F[1] * R[0]
+        };
+
+        hasSunShadowThisFrame_ = (casterVertCount >= 3u) && (maxW > minW * 1.12f);
+        float maxSpan = 16.0f;
+        if (hasSunShadowThisFrame_) {
+            const float focusMaxW = std::min(maxW, std::max(minW * 12.0f, minW + 24.0f));
+            float minX = 1e30f, maxX = -1e30f, minY = 1e30f, maxY = -1e30f;
+            size_t focusedCount = 0u;
+            for (const DrawBatch& b : batches_) {
+                if (!b.isShadowCaster || b.wireframe) continue;
+                const uint32_t end = b.firstVertex + b.vertexCount;
+                for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
+                    if (verts[vi].position[3] > focusMaxW) continue;
+                    float e[3];
+                    toEye(verts[vi].position, e);
+                    const float lx = e[0] * R[0] + e[1] * R[1] + e[2] * R[2];
+                    const float ly = e[0] * U[0] + e[1] * U[1] + e[2] * U[2];
+                    minX = std::min(minX, lx); maxX = std::max(maxX, lx);
+                    minY = std::min(minY, ly); maxY = std::max(maxY, ly);
+                    focusedCount++;
+                }
+            }
+            if (focusedCount < 3u) {
+                for (const DrawBatch& b : batches_) {
+                    if (!b.isShadowCaster || b.wireframe) continue;
+                    const uint32_t end = b.firstVertex + b.vertexCount;
+                    for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
+                        float e[3];
+                        toEye(verts[vi].position, e);
+                        const float lx = e[0] * R[0] + e[1] * R[1] + e[2] * R[2];
+                        const float ly = e[0] * U[0] + e[1] * U[1] + e[2] * U[2];
+                        minX = std::min(minX, lx); maxX = std::max(maxX, lx);
+                        minY = std::min(minY, ly); maxY = std::max(maxY, ly);
+                    }
+                }
+            }
+            const float spanX = std::max(maxX - minX, 0.5f);
+            const float spanY = std::max(maxY - minY, 0.5f);
+            maxSpan = std::max(spanX, spanY) * 1.10f;
+            const float cx = 0.5f * (minX + maxX);
+            const float cy = 0.5f * (minY + maxY);
+            const float halfSpan = 0.5f * maxSpan;
+
+            float minZ = 1e30f, maxZ = -1e30f;
+            bool anyZ = false;
+            for (const DrawBatch& b : batches_) {
+                if (!b.isShadowCaster || b.wireframe) continue;
+                const uint32_t end = b.firstVertex + b.vertexCount;
+                for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
+                    float e[3];
+                    toEye(verts[vi].position, e);
+                    const float lx = e[0] * R[0] + e[1] * R[1] + e[2] * R[2];
+                    const float ly = e[0] * U[0] + e[1] * U[1] + e[2] * U[2];
+                    if (lx < cx - halfSpan * 1.15f || lx > cx + halfSpan * 1.15f ||
+                        ly < cy - halfSpan * 1.15f || ly > cy + halfSpan * 1.15f) {
+                        continue;
+                    }
+                    const float lz = e[0] * F[0] + e[1] * F[1] + e[2] * F[2];
+                    minZ = std::min(minZ, lz);
+                    maxZ = std::max(maxZ, lz);
+                    anyZ = true;
+                }
+            }
+            if (!anyZ || maxZ <= minZ + 1e-4f) {
+                hasSunShadowThisFrame_ = false;
+            } else {
+                const float zPad = std::max((maxZ - minZ) * 0.12f, maxSpan * 0.08f);
+                minZ -= zPad;
+                maxZ += zPad;
+                const float invHalf = 1.0f / halfSpan;
+                const float invSpanZ = 1.0f / std::max(maxZ - minZ, 0.5f);
+                // Column-major 4x4 matrix matching MSL float4x4 * float4(E, 1)
+                float* m = enhUniforms_.sunVP;
+                m[0]  = R[0] * invHalf;  m[1]  = U[0] * invHalf;  m[2]  = F[0] * invSpanZ; m[3]  = 0.0f;
+                m[4]  = R[1] * invHalf;  m[5]  = U[1] * invHalf;  m[6]  = F[1] * invSpanZ; m[7]  = 0.0f;
+                m[8]  = R[2] * invHalf;  m[9]  = U[2] * invHalf;  m[10] = F[2] * invSpanZ; m[11] = 0.0f;
+                m[12] = -cx * invHalf;   m[13] = -cy * invHalf;   m[14] = -minZ * invSpanZ; m[15] = 1.0f;
+            }
+        }
+
+        const bool isMax = (activeShadowMode_ >= 2u);
+        enhUniforms_.sunDir[0] = L[0];
+        enhUniforms_.sunDir[1] = L[1];
+        enhUniforms_.sunDir[2] = L[2];
+        enhUniforms_.sunDir[3] = isMax ? 0.68f : 0.58f;
+        enhUniforms_.params[0] = isMax ? 0.36f : 0.24f; // Subtle Rim Light
+        enhUniforms_.params[1] = isMax ? 0.58f : 0.38f; // Smooth Normal Shading strength
+        enhUniforms_.params[2] = 1.0f / float(kSunShadowMapSize);
+        enhUniforms_.params[3] = (maxSpan / float(kSunShadowMapSize)) * 1.85f; // Normal-offset bias
+        enhUniforms_.flags = (hasSunShadowThisFrame_ ? 1u : 0u) | 2u | 4u;
+    }
+
     void UpgradePolyInfoToPrivate() {
         if (!polyInfoMemoryless_ || !gRuntime || !gRuntime->Device() || targetW_ == 0 || targetH_ == 0) return;
         MTLTextureDescriptor* td =
@@ -2729,6 +3288,7 @@ private:
         stencilTex_ = nil;
         outColor5551Buf_ = nil;
         ReleaseShadowTargets();
+        ReleaseSunShadowTargets();
         ReleasePostScratchTex();
         ReleaseMsaaTargets();
         polyInfoMemoryless_ = false;
@@ -3060,6 +3620,16 @@ private:
     id<MTLComputePipelineState> shadowBlurHPso_ = nil;
     id<MTLComputePipelineState> shadowBlurVPso_ = nil;
     id<MTLComputePipelineState> postEnhancePso_ = nil;
+    bool enhPipelinesAttempted_ = false;
+    id<MTLRenderPipelineState> sunDepthOpaquePso_ = nil;
+    id<MTLRenderPipelineState> sunDepthAlphaPso_ = nil;
+    id<MTLRenderPipelineState> enhOpaquePso_ = nil;
+    id<MTLRenderPipelineState> enhOpaqueZBufPso_ = nil;
+    id<MTLRenderPipelineState> enhOpaqueZBufNoDiscardPso_ = nil;
+    id<MTLRenderPipelineState> enhOpaque1MrtPso_ = nil;
+    id<MTLRenderPipelineState> enhOpaqueZBuf1MrtPso_ = nil;
+    id<MTLRenderPipelineState> enhOpaqueZBufNoDiscard1MrtPso_ = nil;
+    id<MTLDepthStencilState> dssSunDepth_ = nil;
     id<MTLDepthStencilState> dssOpaque_[4] = {nil, nil, nil, nil};
     id<MTLDepthStencilState> dssTranslucent_[4] = {nil, nil, nil, nil};
     id<MTLDepthStencilState> dssShadowMask_[2] = {nil, nil};
@@ -3077,6 +3647,7 @@ private:
     id<MTLTexture> shadowTexA_ = nil;
     id<MTLTexture> shadowTexB_ = nil;
     id<MTLTexture> shadowDepthTex_ = nil;
+    id<MTLTexture> sunShadowTex_ = nil;
     id<MTLTexture> polyInfoTex_ = nil;
     id<MTLTexture> depthTex_ = nil;
     id<MTLTexture> stencilTex_ = nil;
@@ -3122,7 +3693,11 @@ private:
     std::vector<uint8_t> clearFogScratch_;
 
     id<MTLBuffer> vertexBuf_[2] = {nil, nil};
+    id<MTLBuffer> smoothNormalBuf_[2] = {nil, nil};
     id<MTLBuffer> texStageBuf_[2] = {nil, nil};
+    std::unordered_map<uint64_t, SmoothNormalBucket> normalBuckets_;
+    Nds3DEnhanceUniforms enhUniforms_{};
+    bool hasSunShadowThisFrame_ = false;
     size_t texStageOffset_[2] = {0, 0};
     uint32_t activeTexScale_ = 1;
     uint64_t scaledTexBytes_ = 0;
