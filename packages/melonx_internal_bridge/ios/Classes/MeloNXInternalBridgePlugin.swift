@@ -484,6 +484,14 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
                                     completion((reply as? Bool) == true)
                                 }
                             },
+                            bridgeInvoke:{ [weak self] method, arguments, completion in
+                                DispatchQueue.main.async {
+                                    guard let self, self.isCurrent(token), let channel = self.diagnosticsChannel else { completion(nil); return }
+                                    channel.invokeMethod(method, arguments: arguments) { reply in
+                                        completion(reply)
+                                    }
+                                }
+                            },
                             beforeRun:{ [weak self] in
                                 guard let self else { return false }
                                 // The frontend audio device may close during UIKit

@@ -11,8 +11,12 @@ import 'package:neostation/l10n/pairing_file_locale.dart';
 import 'config_service.dart';
 import 'pairing_file_service.dart';
 import 'melonx_launch_diagnostics.dart';
+import 'package:neostation/models/game_model.dart';
 import 'package:neostation/services/enhancements/adapters/melonx_enhancement_adapter.dart';
+import 'package:neostation/services/enhancements/enhancement_adapter.dart';
+import 'package:neostation/services/enhancements/enhancement_models.dart';
 import 'package:neostation/services/enhancements/enhancement_service.dart';
+import 'package:neostation/services/melonx_mods_service.dart';
 
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
@@ -87,6 +91,18 @@ abstract final class MelonxInternalService {
         }
         await saveGraphics(game, Map<String, dynamic>.from(settings));
         return true;
+      }
+      if (const {
+        'inGameEnhancementsLoad',
+        'inGameEnhancementsToggle',
+        'inGameEnhancementsRestore',
+        'inGameModsList',
+        'inGameModsToggle',
+      }.contains(call.method)) {
+        final args = call.arguments is Map
+            ? Map<String, dynamic>.from(call.arguments as Map)
+            : <String, dynamic>{};
+        return await handleInGameMenuCall(call.method, args);
       }
       if (call.method == 'launchDiagnostic'  && call.arguments is Map) {
         final event = Map<String, dynamic>.from(call.arguments as Map);
@@ -253,15 +269,155 @@ abstract final class MelonxInternalService {
       ..remove(MelonxEnhancementAdapter.refreshKey);
     if (!forLaunch) return settings;
     final refresh = await engineRefresh(gamePath);
-    if (refresh == null) return settings;
-    MelonxLaunchDiagnostics.record('graphics', 'engineRefresh', {
-      'diagnostic': 'an FPS code is on for the installed build: engine refresh $refresh Hz (vsyncFps)',
-    });
-    return {...settings, MelonxEnhancementAdapter.refreshKey: refresh};
+    if (refresh != null) {
+      MelonxLaunchDiagnostics.record('graphics', 'engineRefresh', {
+        'diagnostic': 'an FPS code is on for the installed build: engine refresh $refresh Hz (vsyncFps)',
+      });
+      return {...settings, MelonxEnhancementAdapter.refreshKey: refresh};
+    }
+    final rawTarget = settings['targetFps'];
+    if (rawTarget is int &&
+        rawTarget >= MelonxEnhancementAdapter.minRefresh &&
+        rawTarget <= MelonxEnhancementAdapter.maxRefresh &&
+        await engineTakesRefresh()) {
+      MelonxLaunchDiagnostics.record('graphics', 'targetFps', {
+        'diagnostic': 'player target frame rate: engine refresh $rawTarget Hz (vsyncFps)',
+      });
+      return {...settings, MelonxEnhancementAdapter.refreshKey: rawTarget};
+    }
+    return settings;
   }
 
   /// The engine refresh of a launch (tests replace it).
   static Future<int?> Function(String gamePath) engineRefresh = MelonxEnhancementAdapter.launchRefresh;
+
+  /// Whether the embedded engine accepts `vsyncFps` (tests replace it).
+  static Future<bool> Function() engineTakesRefresh = MelonxEnhancementAdapter.engineTakesRefresh;
+
+  /// Handles live in-game menu calls for the unified Cheats & Enhancements
+  /// catalogue and installed local mods over `neostation/melonx_internal`.
+  @visibleForTesting
+  static Future<Map<String, dynamic>> handleInGameMenuCall(
+    String method,
+    Map<String, dynamic> args, {
+    EnhancementService? service,
+    Future<Directory> Function()? root,
+  }) async {
+    try {
+      final enh = service ?? EnhancementService.instance;
+      switch (method) {
+        case 'inGameEnhancementsLoad':
+          final game = _inGameModel(args);
+          final download = args['download'] as bool? ?? true;
+          final view = await enh.open(game, 'switch', download: download);
+          return _serializeEnhancementView(view);
+        case 'inGameEnhancementsToggle':
+          final game = _inGameModel(args);
+          final itemId = args['itemId']?.toString() ?? '';
+          final enabled = args['enabled'] == true;
+          if (itemId.isEmpty) return {'ok': false, 'error': 'Missing itemId'};
+          final view = await enh.open(game, 'switch', download: true);
+          EnhancementItem? target;
+          for (final item in view.items) {
+            if (item.id == itemId) {
+              target = item;
+              break;
+            }
+          }
+          if (target == null) return {'ok': false, 'error': 'Entry not found'};
+          final next = await enh.setActive(game, 'switch', view, target, enabled);
+          return _serializeEnhancementView(next);
+        case 'inGameEnhancementsRestore':
+          final game = _inGameModel(args);
+          final view = await enh.open(game, 'switch', download: false);
+          await enh.restore(view.identity.storeKey);
+          final next = await enh.open(game, 'switch', download: false);
+          return _serializeEnhancementView(next);
+        case 'inGameModsList':
+          final titleId = args['titleId']?.toString() ?? '';
+          if (titleId.isEmpty) return {'ok': false, 'error': 'Missing titleId'};
+          final mods = await MelonxModsService.list(await (root ?? rootDirectory)(), titleId);
+          return {'ok': true, 'mods': _serializeMods(mods)};
+        case 'inGameModsToggle':
+          final titleId = args['titleId']?.toString() ?? '';
+          final name = args['name']?.toString() ?? '';
+          final enabled = args['enabled'] == true;
+          if (titleId.isEmpty || name.isEmpty) return {'ok': false, 'error': 'Missing mod parameters'};
+          final directory = await (root ?? rootDirectory)();
+          await MelonxModsService.setEnabled(directory, titleId, name, enabled);
+          final mods = await MelonxModsService.list(directory, titleId);
+          return {'ok': true, 'mods': _serializeMods(mods)};
+        default:
+          return {'ok': false, 'error': 'Unknown method: $method'};
+      }
+    } on Object catch (error) {
+      return {'ok': false, 'error': error.toString()};
+    }
+  }
+
+  static GameModel _inGameModel(Map<String, dynamic> args) {
+    final gamePath = args['gamePath']?.toString() ?? '';
+    final rawName = args['gameName']?.toString().trim() ?? '';
+    final titleId = args['titleId']?.toString().trim();
+    final romname = gamePath.isNotEmpty ? path.basename(gamePath) : (rawName.isNotEmpty ? rawName : 'switch');
+    final display = rawName.isNotEmpty ? rawName : path.basenameWithoutExtension(romname);
+    return GameModel(
+      romname: romname,
+      realname: display,
+      name: display,
+      year: '',
+      developer: '',
+      publisher: '',
+      genre: '',
+      players: '',
+      rating: 0,
+      romPath: gamePath.isNotEmpty ? gamePath : null,
+      titleId: (titleId != null && titleId.isNotEmpty) ? titleId : null,
+    );
+  }
+
+  static List<Map<String, dynamic>> _serializeMods(List<MelonxMod> mods) => [
+    for (final mod in mods)
+      {
+        'name': mod.name,
+        'enabled': mod.enabled,
+        'romfs': mod.romfs,
+        'exefs': mod.exefs,
+        'cheats': mod.cheats,
+      },
+  ];
+
+  static Map<String, dynamic> _serializeEnhancementView(EnhancementGameView view) => {
+    'ok': true,
+    'known': view.identity.known,
+    'downloaded': view.downloaded,
+    'installed': view.installed,
+    'titleId': view.identity.key,
+    'version': view.identity.version,
+    'problem': view.identity.problem.name,
+    'activeCount': view.activeCount,
+    'catalogueRevision': view.catalogueRevision,
+    'credits': view.credits,
+    'buildUnknown': MelonxEnhancementAdapter.buildUnknown(view.items),
+    'engineRefreshHz': MelonxEnhancementAdapter.engineRefresh(view.items),
+    'items': [
+      for (final item in view.items)
+        {
+          'id': item.id,
+          'name': item.name,
+          'category': item.category.name,
+          'status': item.status.name,
+          'canActivate': item.canActivate,
+          'problem': item.problem.name,
+          'author': item.author,
+          'description': item.description,
+          'compatibility': item.compatibility,
+          'exclusiveGroup': item.exclusiveGroup,
+          'flags': EnhancementFlags.ofItem(item),
+          'refreshHz': item.payload['refreshHz'],
+        },
+    ],
+  };
 
   static Future<Map<String, dynamic>> _storedGraphics(
     String gamePath, {

@@ -86,6 +86,14 @@ class MelonxEnhancementAdapter extends EnhancementAdapter {
   final _installedVersions = <String, String?>{};
   bool _refreshTaken = false;
 
+  /// Releases already resolved while the engine was idle (or at launch), so
+  /// the in-game menu keeps exact Build ID compatibility when native metadata
+  /// calls are rejected as `busy` during an active session.
+  static final Map<String, ({String? build, String? version})> _knownReleases = {};
+
+  /// Clears cached in-session Build ID / version pairs (for tests).
+  static void clearKnownReleases() => _knownReleases.clear();
+
   static final _titleId = RegExp(r'^[0-9A-Fa-f]{16}$');
   static final _buildId = RegExp(r'^[0-9A-F]{16}$');
   static final _opcode = RegExp(r'^[0-9A-F]{8}( [0-9A-F]{8}){0,3}$');
@@ -367,6 +375,11 @@ class MelonxEnhancementAdapter extends EnhancementAdapter {
         installed = null;
         version = null;
       }
+      _knownReleases[titleId] = (build: installed, version: version);
+    } else if (_knownReleases.containsKey(titleId)) {
+      final cached = _knownReleases[titleId]!;
+      installed = cached.build;
+      version ??= cached.version;
     }
     _installedBuilds[titleId] = installed;
     _installedVersions[titleId] = version;
@@ -1069,6 +1082,9 @@ class MelonxEnhancementAdapter extends EnhancementAdapter {
         baseBuild: baseBuild,
         inspectUpdate: inspectUpdate ?? _nativeInspectUpdate,
       );
+      if (build != null) {
+        _knownReleases[titleId] = (build: build, version: _knownReleases[titleId]?.version);
+      }
       final entry = build == null ? null : (state.data['refresh'] as Map)[build];
       if (entry is! Map) return null;
       final hz = entry['hz'];

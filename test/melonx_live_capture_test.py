@@ -197,7 +197,7 @@ check('MeloNXLiveCapture.shared.noteAcquire(time:requested, waitMs:waitMs)' in c
       'if let self { MeloNXLiveCapture.shared.stop(owner:ObjectIdentifier(self)) }' in controller and
       'MeloNXLiveCapture.shared.setPaused(!pauseReasons.isEmpty)' in controller, 'started and stopped with the session, paused with it, fed outside the layer\'s lock')
 strings = json.loads((ROOT / 'build-utils/melonx/ui-strings.json').read_text())['rows']
-for key in re.findall(r'MeloNXText\("([^"]+)"\)', controller[controller.index('private func showLiveCapture()'):controller.index('@objc private func showMenu()')]):
+for key in re.findall(r'MeloNXText\("([^"]+)"\)', controller[controller.index('private func showLiveCapture('):controller.index('@objc private func showMenu()')]):
     check(key in strings or key in ('Cancel', 'Done', 'Off'), 'menu text translated: ' + key)
 
 # --- iPhone side: the real recorder on macOS ------------------------------------------------------------------------

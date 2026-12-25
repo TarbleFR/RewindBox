@@ -92,7 +92,7 @@ check('let detail = text.map {' in text_input and '\\(text' not in text_input, '
 install = controller[controller.index('private func installControls'):controller.index('private func startPerfJournal')]
 check(install.index('guard let runtime else { return }') < install.index('MeloNXTextInput.shared.attach(register:runtime.registerCallback,invoke:runtime.invokeCallback,presenter:self)'), 'attach')
 for stop in ['router?.close(); MeloNXTextInput.shared.detach(self); host.requestStop(); updateMemoryGraph()',
-             'if isBeingDismissed || presentingViewController == nil { router?.close(); MeloNXTextInput.shared.detach(self); host.requestStop() }',
+             'if isBeingDismissed || presentingViewController == nil {\n            stopDirectSsdSweeper(); endBackgroundDrainTask(); router?.close(); MeloNXTextInput.shared.detach(self); host.requestStop()',
              '        router?.close(); MeloNXTextInput.shared.detach(self); host.requestStop()\n    }',
              'self?.router?.close(); MeloNXTextInput.shared.detach(self); self?.closing = true']:
     check(controller.count(stop) == 1, 'detach before stop: ' + stop)
@@ -102,9 +102,9 @@ check(controller.count('host.requestStop()') == 3 and controller.count('MeloNXTe
 vendor = (ROOT / 'build-utils/melonx/vendor_controller.py').read_text()
 check("for key in ['On-ScreenControllerScale', 'stickButton']:" in vendor and "'@AppStorage(\"rewindbox.melonx.' + key + '\")'" in vendor, 'renamed preference')
 check('static let stickButtonsKey = "rewindbox.melonx.stickButton"' in controller, 'menu key')
-menu = controller[controller.index('@objc private func showMenu()'):controller.index('private func updateMemoryGraph()')]
-check(menu.index('MeloNXText("Edit touch controls")') < menu.index('MeloNXText("Stick buttons (L3/R3)")') < menu.index('MeloNXText("Close game")'), 'menu entry')
-check('Self.stickButtons.toggle(); self?.refreshControls(); self?.setPause("menu",enabled:false)' in menu, 'overlay rebuilt with the new value')
+session_menu = (CLASSES / 'MeloNXSessionMenu.swift').read_text()
+check('MeloNXText("Edit touch controls")' in session_menu and 'MeloNXText("Stick buttons (L3/R3)")' in session_menu and 'MeloNXText("Close game")' in session_menu, 'menu entry')
+check('setStickButtons: { [weak self] enabled in\n                Self.stickButtons = enabled\n                self?.refreshControls()' in controller, 'overlay rebuilt with the new value')
 melo = pinned('Melo-Controller', 'MELO_CONTROLLER_DIR')
 if melo:
     view = (melo / 'Sources/Melo-Controller/ControllerView.swift').read_text()
@@ -122,7 +122,7 @@ strings = json.loads((ROOT / 'build-utils/melonx/ui-strings.json').read_text())
 for key, french in [('Text input', 'Saisie de texte'), ('Stick buttons (L3/R3)', 'Boutons des sticks (L3/R3)')]:
     row = strings['rows'][key]
     check(len(row) == 12 and all(value.strip() for value in row) and row[1] == french, key)
-    check(f'MeloNXText("{key}")' in text_input + controller, key + ' unused')
+    check(f'MeloNXText("{key}")' in text_input + controller + session_menu, key + ' unused')
 check(all(f'MeloNXText("{key}")' in text_input for key in ['Cancel', 'OK']), 'alert actions')
 
 report = None

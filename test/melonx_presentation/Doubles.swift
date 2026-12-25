@@ -83,6 +83,7 @@ final class MeloNXMetalSessionViewController:UIViewController {
     var skinOrientationMask:UIInterfaceOrientationMask { .landscape }
     init(host:MeloNXSessionHost,game:URL,locale:String,runtime:MeloNXRuntimeAPI,titleID:String?,settings:[String:Any] = [:],
          saveSettings:@escaping([String:Any],@escaping(Bool)->Void)->Void = {_,done in done(false)},
+         bridgeInvoke:((String,[String:Any],@escaping(Any?)->Void)->Void)? = nil,
          beforeRun:@escaping()->Bool,firstFrame:@escaping()->Void,
          finished:@escaping(Result<Void,MeloNXHostError>)->Void) {
         self.host=host;self.beforeRun=beforeRun;self.firstFrame=firstFrame;self.finished=finished

@@ -284,6 +284,7 @@ check("NAMES = {'MeloNXMoltenVK','MeloNXSDL3','MeloNXAvUtil','MeloNXAvCodec','Me
 # Strings shown by the in-game MoltenVK menu, in all twelve languages.
 strings = json.loads((ROOT / 'build-utils/melonx/ui-strings.json').read_text())
 controller = (CLASSES / 'MeloNXMetalSessionViewController.swift').read_text()
+session_menu = (CLASSES / 'MeloNXSessionMenu.swift').read_text()
 # One MoltenVK and no player choice (maintainer, 3 Nov 2026): the MoltenVK menu is gone; its translated rows stay.
 check('showMoltenVk' not in controller and 'MeloNXText("MoltenVK version")' not in controller, 'MoltenVK menu still offered')
 for key in ['MoltenVK version', 'In use', 'Restart RewindBox to use this MoltenVK.', 'RewindBox (1.3.0)', 'MeloNX app (1.4.0)']:
@@ -291,7 +292,7 @@ for key in ['MoltenVK version', 'In use', 'Restart RewindBox to use this MoltenV
 for key in ['Emulation priority', 'High (RewindBox)', 'Default (MeloNX app)', 'Applies when the next game starts.']:
     row = strings['rows'][key]
     check(len(row) == 12 and all(value.strip() for value in row), key)
-    check(f'"{key}"' in controller, key + ' unused')
+    check(f'"{key}"' in controller + session_menu, key + ' unused')
 check(strings['rows']['MoltenVK version'][1] == 'Version de MoltenVK', 'French label')
 check(strings['rows']['Emulation priority'][1] == 'Priorité de l’émulation', 'French priority label')
 
@@ -315,7 +316,7 @@ start = controller.index('try host.start(')
 check(controller.rindex('MeloNXStdioCapture.begin()', 0, start) > controller.rindex('override func viewDidAppear', 0, start), 'capture not begun')
 check(controller.count('MeloNXStdioCapture.end(); UIApplication.shared.isIdleTimerDisabled = false') == 2, 'capture/idle timer not restored')
 check('UIApplication.shared.isIdleTimerDisabled = true' in controller, 'idle timer')
-check(controller.count('applyPresentTarget()') == 3 and 'maximumFramesPerSecond' in controller, 'present target')
+check(controller.count('applyPresentTarget()') >= 3 and 'maximumFramesPerSecond' in controller and 'setPresentTargetFps' in controller, 'present target')
 # Emulation priority: applied on the session thread after authorization, never
 # on the main thread, and journaled; the menu shows the choice in effect.
 before = plugin[plugin.index('beforeRun:{ [weak self] in'):plugin.index('},firstFrame:')]

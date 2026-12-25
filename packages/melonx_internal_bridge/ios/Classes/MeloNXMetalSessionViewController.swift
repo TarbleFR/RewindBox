@@ -127,6 +127,8 @@ final class MeloNXMetalSessionViewController: UIViewController {
     private let finished: (Result<Void, MeloNXHostError>) -> Void
     private var settings: [String:Any]
     private let saveSettings: ([String:Any], @escaping (Bool)->Void)->Void
+    private let bridgeInvoke: ((String, [String:Any], @escaping (Any?)->Void)->Void)?
+    private weak var activeMenuNav: MeloNXSessionNavigationController?
     private var generation: Int64?
     private var saving = false
     private var memoryGraph: MeloNXMemoryGraph?
@@ -164,12 +166,13 @@ final class MeloNXMetalSessionViewController: UIViewController {
          runtime: MeloNXRuntimeAPI? = nil, titleID: String? = nil,
          settings: [String:Any] = [:],
          saveSettings: @escaping ([String:Any], @escaping (Bool)->Void)->Void = { _, done in done(false) },
+         bridgeInvoke: ((String, [String:Any], @escaping (Any?)->Void)->Void)? = nil,
          beforeRun: (() -> Bool)? = nil,
          firstFrame: @escaping () -> Void = {},
          finished: @escaping (Result<Void, MeloNXHostError>) -> Void) {
         self.host = host; self.game = game; self.locale = locale; self.titleID = titleID
         self.runtime = runtime; self.beforeRun = beforeRun
-        self.settings = settings; self.saveSettings = saveSettings
+        self.settings = settings; self.saveSettings = saveSettings; self.bridgeInvoke = bridgeInvoke
         self.firstFrame = firstFrame; self.finished = finished
         let candidateSkin = MeloNXSkinOverlay(gameKey: game.lastPathComponent)
         self.initialSkinOverlay = candidateSkin.hasSkin ? candidateSkin : nil
@@ -532,10 +535,14 @@ final class MeloNXMetalSessionViewController: UIViewController {
         translationSession?.setNeedsLayoutUpdate()
         #endif
     }
-    // Standalone MeloNX sends its screen's maximum rate on every layout.
+    // Standalone MeloNX sends its screen's maximum rate on every layout; a player
+    // target FPS caps presentation live and maps to vsyncFps on the next launch.
     private func applyPresentTarget() {
         guard let runtime, let generation, !closing, let screen = view.window?.windowScene?.screen else { return }
-        _ = runtime.setPresentTargetFps(Int32(max(1,screen.maximumFramesPerSecond)),generation:generation)
+        let maxHz = max(1, screen.maximumFramesPerSecond)
+        let requested = (settings["targetFps"] as? NSNumber)?.intValue ?? 0
+        let target = requested > 0 ? min(requested, maxHz) : maxHz
+        _ = runtime.setPresentTargetFps(Int32(target), generation: generation)
     }
 
     private func setPause(_ reason: String, enabled: Bool) {
@@ -577,87 +584,164 @@ final class MeloNXMetalSessionViewController: UIViewController {
 
     // The computer that receives the performance journal while the game runs (tools/melonx/live_capture.py prints the
     // address to enter). Private IPv4 addresses only; empty turns the copy off. The journal files stay complete either way.
-    private func showLiveCapture() {
+    private func showLiveCapture(from presenter: UIViewController? = nil, onUpdated: (() -> Void)? = nil) {
+        let hostPresenter = presenter ?? self
         let alert = UIAlertController(title:MeloNXText("Live capture"),
             message:MeloNXText("Address of the computer running live_capture.py, for example 192.168.1.20:47800. Empty: off."),preferredStyle:.alert)
+        alert.overrideUserInterfaceStyle = .dark
         alert.addTextField { field in
             field.text = MeloNXLiveCapture.preferred
             field.placeholder = "192.168.1.20:47800"
             field.keyboardType = .numbersAndPunctuation
             field.autocorrectionType = .no
         }
-        alert.addAction(UIAlertAction(title:MeloNXText("Cancel"),style:.cancel) { [weak self] _ in self?.setPause("menu",enabled:false) })
+        alert.addAction(UIAlertAction(title:MeloNXText("Cancel"),style:.cancel) { [weak self] _ in
+            if presenter == nil { self?.setPause("menu",enabled:false) }
+        })
         alert.addAction(UIAlertAction(title:MeloNXText("Done"),style:.default) { [weak self, weak alert] _ in
             let text = alert?.textFields?.first?.text ?? ""
             MeloNXLiveCapture.preferred = text
             if !text.trimmingCharacters(in:.whitespaces).isEmpty && MeloNXLiveCapture.preferred.isEmpty {
                 let refused = UIAlertController(title:MeloNXText("Not a private IPv4 address."),message:nil,preferredStyle:.alert)
-                refused.addAction(UIAlertAction(title:MeloNXText("Done"),style:.default) { [weak self] _ in self?.setPause("menu",enabled:false) })
-                self?.presentGamepadMenu(refused)
+                refused.overrideUserInterfaceStyle = .dark
+                refused.addAction(UIAlertAction(title:MeloNXText("Done"),style:.default) { [weak self] _ in
+                    if presenter == nil { self?.setPause("menu",enabled:false) }
+                    onUpdated?()
+                })
+                if presenter != nil { hostPresenter.present(refused, animated: true) }
+                else { self?.presentGamepadMenu(refused) }
                 return
             }
             MeloNXLiveCapture.shared.restart()
-            self?.setPause("menu",enabled:false)
+            if presenter == nil { self?.setPause("menu",enabled:false) }
+            onUpdated?()
         })
-        presentGamepadMenu(alert)
+        if presenter != nil { hostPresenter.present(alert, animated: true) }
+        else { presentGamepadMenu(alert) }
     }
 
     @objc private func showMenu() {
         guard presentedViewController == nil, !closing, !saving else { return }
         setPause("menu",enabled:true)
-        let menu = UIAlertController(title:game.deletingPathExtension().lastPathComponent,message:nil,preferredStyle:.actionSheet)
-        menu.addAction(UIAlertAction(title:MeloNXText("Resume"),style:.cancel) { [weak self] _ in self?.setPause("menu",enabled:false) })
-        menu.addAction(UIAlertAction(title:MeloNXText("RAM graph") + ": " + MeloNXText((settings["showRamGraph"] as? Bool ?? true) ? "On" : "Off"),style:.default) { [weak self] _ in
+        let gameTitle = game.deletingPathExtension().lastPathComponent
+        let maxHz = max(1, view.window?.windowScene?.screen.maximumFramesPerSecond ?? 60)
+        let validTitleID = titleID.map { $0.range(of: "^[0-9a-fA-F]{16}$", options: .regularExpression) != nil } ?? false
+        let dismissAndResume: () -> Void = { [weak self] in
             guard let self else { return }
-            self.saveOption("showRamGraph",value:!(self.settings["showRamGraph"] as? Bool ?? true))
-        })
-        menu.addAction(UIAlertAction(title:MeloNXText("Memory status"),style:.default) { [weak self] _ in self?.showMemoryStatus() })
-        menu.addAction(UIAlertAction(title:MeloNXText("Live capture") + ": " + (MeloNXLiveCapture.preferred.isEmpty ? MeloNXText("Off") : MeloNXLiveCapture.preferred),style:.default) { [weak self] _ in self?.showLiveCapture() })
-        menu.addAction(UIAlertAction(title:MeloNXText("Emulation priority") + ": " + MeloNXText(Self.priorityNames[Int(MeloNXEmulationPriority.applied ?? 0)]),style:.default) { [weak self] _ in self?.showPriority() })
-        #if canImport(rewind_translation)
-        if let trSession = translationSession {
-            let gameIdKey = titleID ?? game.deletingPathExtension().lastPathComponent
-            let trTitle = RBTranslationBridgeFacade.menuTitle(locale: MeloNXStrings.locale)
-            let trSummary = RBTranslationBridgeFacade.menuSummary(gameId: gameIdKey, locale: MeloNXStrings.locale)
-            menu.addAction(UIAlertAction(title: "\(trTitle): \(trSummary)", style: .default) { [weak self, weak trSession] _ in
-                guard let self, let trSession else { return }
-                trSession.presentSettings(from: self, onDismiss: { [weak self] in
+            if let nav = self.activeMenuNav {
+                nav.markIntentionalDismiss()
+                self.activeMenuNav = nil
+                #if canImport(rewind_translation)
+                RBMenuGamepadNavigator.detach(fromMenuRoot: nav)
+                #endif
+                nav.dismiss(animated: true) { [weak self] in
                     self?.setPause("menu", enabled: false)
-                }, onCloseAndResume: { [weak self] in
-                    self?.dismiss(animated: true) { [weak self] in
-                        self?.setPause("menu", enabled: false)
-                    }
-                })
-                if let presented = self.presentedViewController {
-                    _ = RBMenuGamepadNavigator.attach(toMenuRoot: presented, onRequestClose: { [weak self] in
-                        self?.dismiss(animated: true) { [weak self] in
-                            self?.setPause("menu", enabled: false)
-                        }
-                    })
                 }
-            })
+            } else {
+                self.setPause("menu", enabled: false)
+            }
         }
+        let dismissForChild: (@escaping () -> Void) -> Void = { [weak self] after in
+            guard let self else { return }
+            if let nav = self.activeMenuNav {
+                nav.markIntentionalDismiss()
+                self.activeMenuNav = nil
+                #if canImport(rewind_translation)
+                RBMenuGamepadNavigator.detach(fromMenuRoot: nav)
+                #endif
+                nav.dismiss(animated: true) {
+                    after()
+                }
+            } else {
+                after()
+            }
+        }
+        #if canImport(rewind_translation)
+        let trTitle = translationSession != nil ? RBTranslationBridgeFacade.menuTitle(locale: MeloNXStrings.locale) : nil
+        let trSummaryProvider: (() -> String?)? = translationSession != nil ? { [weak self] in
+            guard let self else { return nil }
+            let key = self.titleID ?? self.game.deletingPathExtension().lastPathComponent
+            return RBTranslationBridgeFacade.menuSummary(gameId: key, locale: MeloNXStrings.locale)
+        } : nil
+        let trFactory: (() -> UIViewController?)? = translationSession.map { trSession in
+            { [weak trSession] in
+                guard let trSession else { return nil }
+                return trSession.makeSettingsViewController(onDismiss: nil, onCloseAndResume: {
+                    dismissAndResume()
+                })
+            }
+        }
+        #else
+        let trTitle: String? = nil
+        let trSummaryProvider: (() -> String?)? = nil
+        let trFactory: (() -> UIViewController?)? = nil
         #endif
-        if ready {
-            menu.addAction(UIAlertAction(title:MeloNXText("Screen format"),style:.default) { [weak self] _ in self?.showFormats() })
+        let context = MeloNXSessionMenuContext(
+            gameTitle: gameTitle,
+            titleID: titleID,
+            gamePath: game.path,
+            isHogwarts: isHogwarts,
+            isReady: ready,
+            screenMaxFps: maxHz,
+            locale: MeloNXStrings.locale,
+            hasValidTitleID: validTitleID,
+            readSettings: { [weak self] in self?.settings ?? [:] },
+            saveOption: { [weak self] key, value, done in
+                guard let self else { done(false); return }
+                self.saveOptions([key: value], completion: done)
+            },
+            saveOptions: { [weak self] updates, done in
+                guard let self else { done(false); return }
+                self.saveOptions(updates, completion: done)
+            },
+            readMemoryStatusLines: { Self.memoryStatusLines() },
+            readEmulationPriority: { (MeloNXEmulationPriority.preferred, MeloNXEmulationPriority.applied ?? 0) },
+            setEmulationPriority: { choice in
+                let applied = MeloNXEmulationPriority.applied ?? 0
+                MeloNXEmulationPriority.preferred = choice
+                MeloNXLaunchJournal.record("session","emulationPriorityPreference",code:Int64(choice),detail:"Next game: " + Self.priorityNames[Int(choice)])
+                return choice != applied
+            },
+            readLiveCaptureTarget: { MeloNXLiveCapture.preferred },
+            openLiveCapture: { [weak self] presenter, onUpdated in
+                self?.showLiveCapture(from: presenter, onUpdated: onUpdated)
+            },
+            hasRouter: { [weak self] in self?.router != nil },
+            connectedControllerNames: { [weak self] in
+                self?.router?.controllers.compactMap { $0.vendorName ?? $0.productCategory } ?? []
+            },
+            readHideTouchWithController: { [weak self] in self?.router?.hideWithController ?? true },
+            setHideTouchWithController: { [weak self] hide in self?.router?.hideWithController = hide },
+            readStickButtons: { Self.stickButtons },
+            setStickButtons: { [weak self] enabled in
+                Self.stickButtons = enabled
+                self?.refreshControls()
+            },
+            openTouchEditor: { dismissForChild { [weak self] in self?.editLayout() } },
+            openControllerMapping: { dismissForChild { [weak self] in self?.editMapping() } },
+            readSkinChoices: { [weak self] in self?.readSwitchSkinChoices() ?? [] },
+            applySkinChoice: { [weak self] skinId in self?.applySwitchSkinChoice(skinId) ?? false },
+            translationTitle: trTitle,
+            readTranslationSummary: trSummaryProvider,
+            makeTranslationSettings: trFactory,
+            invokeBridge: bridgeInvoke,
+            resumeGame: dismissAndResume,
+            quitGame: { dismissForChild { [weak self] in self?.requestClose() } }
+        )
+        let root = MeloNXSessionMenuController(context: context)
+        let nav = MeloNXSessionNavigationController(rootViewController: root)
+        nav.modalPresentationStyle = .pageSheet
+        if let sheet = nav.sheetPresentationController {
+            sheet.detents = [.large()]
+            sheet.prefersGrabberVisible = true
         }
-        if ready, let router {
-            menu.addAction(UIAlertAction(title:MeloNXText("Edit touch controls"),style:.default) { [weak self] _ in self?.editLayout() })
-            menu.addAction(UIAlertAction(title:MeloNXText("Controller mapping"),style:.default) { [weak self] _ in self?.editMapping() })
-            let title = MeloNXText("Hide touch controls when a controller is connected") + ": " + MeloNXText(router.hideWithController ? "On" : "Off")
-            menu.addAction(UIAlertAction(title:title,style:.default) { [weak self] _ in router.hideWithController.toggle(); self?.setPause("menu",enabled:false) })
-            // Melo-Controller's own L3/R3 buttons (standalone "Show Stick Buttons").
-            // The overlay is rebuilt so it reads the new value whatever the
-            // KVO behavior of its dotted @AppStorage key.
-            let sticks = MeloNXText("Stick buttons (L3/R3)") + ": " + MeloNXText(Self.stickButtons ? "On" : "Off")
-            menu.addAction(UIAlertAction(title:sticks,style:.default) { [weak self] _ in
-                Self.stickButtons.toggle(); self?.refreshControls(); self?.setPause("menu",enabled:false)
-            })
+        nav.onInteractiveDismiss = { [weak self] in
+            self?.activeMenuNav = nil
+            self?.setPause("menu", enabled: false)
         }
-        menu.addAction(UIAlertAction(title:MeloNXText("Close game"),style:.destructive) { [weak self] _ in self?.requestClose() })
-        menu.popoverPresentationController?.sourceView = menuButton
-        menu.popoverPresentationController?.sourceRect = menuButton.bounds
-        presentGamepadMenu(menu)
+        nav.presentationController?.delegate = nav
+        activeMenuNav = nav
+        presentGamepadMenu(nav, onClose: dismissAndResume)
     }
     private func updateMemoryGraph() {
         let enabled = settings["showRamGraph"] as? Bool ?? true
@@ -756,73 +840,196 @@ final class MeloNXMetalSessionViewController: UIViewController {
         timer.resume()
     }
     #endif
-    private func showFormats() {
-        guard !closing else { return }
-        let menu = UIAlertController(title:MeloNXText("Screen format"),message:nil,preferredStyle:.actionSheet)
-        let current = (settings["aspectRatio"] as? NSNumber)?.intValue ?? 1
-        for (value,key) in [(1,"Original (16:9)"),(0,"4:3"),(2,"16:10"),(3,"21:9"),(4,"32:9"),(5,"Stretch")] {
-            menu.addAction(UIAlertAction(title:(value == current ? "✓ " : "") + MeloNXText(key),style:.default) { [weak self] _ in self?.saveOption("aspectRatio",value:value) })
-        }
-        menu.addAction(UIAlertAction(title:MeloNXText("Cancel"),style:.cancel) { [weak self] _ in self?.setPause("menu",enabled:false) })
-        menu.popoverPresentationController?.sourceView = menuButton
-        menu.popoverPresentationController?.sourceRect = menuButton.bounds
-        presentGamepadMenu(menu)
-    }
-    private func saveOption(_ key:String, value:Any) {
-        guard !closing, !saving else { return }
-        var updated = settings; updated[key] = value
-        let oldAspect = (settings["aspectRatio"] as? NSNumber)?.int32Value ?? 1
-        if key == "aspectRatio" {
-            guard let generation,let aspect = value as? Int,
-                  runtime?.setAspectRatio(Int32(aspect),generation:generation) == true else { settingsFailed(); return }
+    private func saveOptions(_ updates: [String: Any], completion: @escaping (Bool) -> Void) {
+        guard !closing, !saving else { completion(false); return }
+        let previous = settings
+        var updated = settings
+        for (key, value) in updates { updated[key] = value }
+        let oldAspect = (previous["aspectRatio"] as? NSNumber)?.int32Value ?? 1
+        if let aspect = updates["aspectRatio"] as? Int {
+            guard let generation,
+                  runtime?.setAspectRatio(Int32(aspect), generation: generation) == true else {
+                completion(false); return
+            }
         }
         saving = true
         saveSettings(updated) { [weak self] success in
-            guard let self else { return }
+            guard let self else { completion(false); return }
             self.saving = false
-            guard !self.closing else { return }
-            if success { self.settings = updated; self.updateMemoryGraph(); self.setPause("menu",enabled:false) }
-            else {
-                if key == "aspectRatio", let generation = self.generation { _ = self.runtime?.setAspectRatio(oldAspect,generation:generation) }
-                self.settingsFailed()
+            guard !self.closing else { completion(false); return }
+            if success {
+                self.settings = updated
+                if updates["showRamGraph"] != nil { self.updateMemoryGraph() }
+                if updates["targetFps"] != nil { self.applyPresentTarget() }
+                completion(true)
+            } else {
+                if updates["aspectRatio"] != nil, let generation = self.generation {
+                    _ = self.runtime?.setAspectRatio(oldAspect, generation: generation)
+                }
+                completion(false)
             }
         }
     }
-    private func settingsFailed() {
-        let alert = UIAlertController(title:MeloNXText("Settings could not be saved."),message:nil,preferredStyle:.alert)
-        alert.addAction(UIAlertAction(title:MeloNXText("Done"),style:.default) { [weak self] _ in self?.setPause("menu",enabled:false) })
-        presentGamepadMenu(alert)
-    }
     private static let priorityNames = ["High (RewindBox)","Default (MeloNX app)"] // by choice
-    // The engine's threads already run; a choice applies when the next game starts.
-    private func showPriority() {
-        guard !closing else { setPause("menu",enabled:false); return }
-        let preferred = MeloNXEmulationPriority.preferred, applied = MeloNXEmulationPriority.applied ?? 0
-        let menu = UIAlertController(title:MeloNXText("Emulation priority"),message:MeloNXText("In use") + ": " + MeloNXText(Self.priorityNames[Int(applied)]),preferredStyle:.actionSheet)
-        for choice in [Int32(0),1] {
-            menu.addAction(UIAlertAction(title:(choice == preferred ? "✓ " : "") + MeloNXText(Self.priorityNames[Int(choice)]),style:.default) { [weak self] _ in
-                guard let self else { return }
-                MeloNXEmulationPriority.preferred = choice
-                MeloNXLaunchJournal.record("session","emulationPriorityPreference",code:Int64(choice),detail:"Next game: " + Self.priorityNames[Int(choice)])
-                guard choice != applied else { self.setPause("menu",enabled:false); return }
-                let alert = UIAlertController(title:MeloNXText("Applies when the next game starts."),message:nil,preferredStyle:.alert)
-                alert.addAction(UIAlertAction(title:MeloNXText("Done"),style:.default) { [weak self] _ in self?.setPause("menu",enabled:false) })
-                self.presentGamepadMenu(alert)
-            })
-        }
-        menu.addAction(UIAlertAction(title:MeloNXText("Cancel"),style:.cancel) { [weak self] _ in self?.setPause("menu",enabled:false) })
-        menu.popoverPresentationController?.sourceView = menuButton
-        menu.popoverPresentationController?.sourceRect = menuButton.bounds
-        presentGamepadMenu(menu)
-    }
-    private func showMemoryStatus() {
+    private static func memoryStatusLines() -> [(title: String, value: String)] {
         let access = MeloNXMemoryEntitlements()
         let state = MeloNXText(access["increasedMemoryLimit"] as? Bool == true ? "Granted" : "Unavailable")
         let donorState = MeloNXMemoryLease.shared.snapshot()["donorState"] as? String ?? "unavailable"
-        let message = MeloNXText("Extended memory") + ": " + state + "\nRamDonor: " + MeloNXText("Donor " + donorState) + "\n\n" + MeloNXText("RamDonor lends memory through the bundled extension. If unavailable, RSwitch uses normal memory.")
-        let alert = UIAlertController(title:MeloNXText("Memory status"),message:message,preferredStyle:.alert)
-        alert.addAction(UIAlertAction(title:MeloNXText("Done"),style:.default) { [weak self] _ in self?.setPause("menu",enabled:false) })
-        presentGamepadMenu(alert)
+        return [
+            (MeloNXText("Extended memory"), state),
+            ("RamDonor", MeloNXText("Donor " + donorState)),
+            (MeloNXText("Memory status"), Self.memoryField() + " MiB"),
+        ]
+    }
+    private static func isValidSkinId(_ ident: String) -> Bool {
+        guard !ident.isEmpty, ident.count <= 128, ident != "default" else { return false }
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789-")
+        return ident.unicodeScalars.allSatisfy { allowed.contains($0) }
+    }
+    private func readSwitchSkinChoices() -> [MeloNXSkinChoice] {
+        guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return [] }
+        let libretro = docs.appendingPathComponent("Libretro")
+        let selectionURL = libretro.appendingPathComponent("Config/Frontend/switch.json")
+        let selection = (try? Data(contentsOf: selectionURL)).flatMap {
+            try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+        } ?? [:]
+        let gameKey = game.lastPathComponent
+        func selectedFor(_ orientation: String) -> String? {
+            let key = "skin." + orientation
+            var value: Any?
+            if let games = selection["games"] as? [String: Any],
+               let scope = games[gameKey] as? [String: Any] {
+                value = scope[key]
+            }
+            if value == nil, let console = selection["console"] as? [String: Any] {
+                value = console[key]
+            }
+            guard let id = value as? String, Self.isValidSkinId(id) else { return nil }
+            return id
+        }
+        let activePortrait = selectedFor("portrait")
+        let activeLandscape = selectedFor("landscape")
+        let activeId = activeLandscape ?? activePortrait
+        let skinsDir = libretro.appendingPathComponent("Skins")
+        let isFr = MeloNXStrings.canonical(MeloNXStrings.locale) == "fr"
+        let fm = FileManager.default
+        let names = ((try? fm.contentsOfDirectory(atPath: skinsDir.path)) ?? []).sorted {
+            $0.localizedStandardCompare($1) == .orderedAscending
+        }
+        var entries: [MeloNXSkinChoice] = []
+        for ident in names where Self.isValidSkinId(ident) {
+            let infoURL = skinsDir.appendingPathComponent(ident).appendingPathComponent("info.json")
+            guard let infoData = try? Data(contentsOf: infoURL),
+                  let info = try? JSONSerialization.jsonObject(with: infoData) as? [String: Any],
+                  MeloNXSkinConsoleOfGameType(info["gameTypeIdentifier"] as? String) == "switch" else { continue }
+            let reps = (info["representations"] as? [String: Any]) ?? [:]
+            var hasPortrait = false, hasLandscape = false
+            for dev in ["iphone", "ipad"] {
+                guard let byDisp = reps[dev] as? [String: Any] else { continue }
+                for disp in ["edgeToEdge", "standard", "splitView"] {
+                    guard let byOri = byDisp[disp] as? [String: Any] else { continue }
+                    if byOri["portrait"] is [String: Any] { hasPortrait = true }
+                    if byOri["landscape"] is [String: Any] { hasLandscape = true }
+                }
+            }
+            guard hasPortrait || hasLandscape else { continue }
+            let title = (info["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? ident
+            let subtitle: String
+            if hasPortrait && hasLandscape { subtitle = isFr ? "Portrait · Paysage" : "Portrait · Landscape" }
+            else if hasPortrait { subtitle = "Portrait" }
+            else { subtitle = isFr ? "Paysage" : "Landscape" }
+            let selected = activeId != nil && (ident == activePortrait || ident == activeLandscape)
+            entries.append(MeloNXSkinChoice(id: ident, title: title, subtitle: subtitle, selected: selected,
+                                            hasPortrait: hasPortrait, hasLandscape: hasLandscape))
+        }
+        entries.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        let defaultChoice = MeloNXSkinChoice(
+            id: "default",
+            title: MeloNXText("Default touch pad"),
+            subtitle: "Melo-Controller",
+            selected: activeId == nil,
+            hasPortrait: true,
+            hasLandscape: true
+        )
+        return [defaultChoice] + entries
+    }
+    private func applySwitchSkinChoice(_ skinId: String) -> Bool {
+        guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return false }
+        let libretro = docs.appendingPathComponent("Libretro")
+        let selectionDir = libretro.appendingPathComponent("Config/Frontend")
+        let selectionURL = selectionDir.appendingPathComponent("switch.json")
+        let fm = FileManager.default
+        guard (try? fm.createDirectory(at: selectionDir, withIntermediateDirectories: true)) != nil else { return false }
+        var doc = (try? Data(contentsOf: selectionURL)).flatMap {
+            try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+        } ?? [:]
+        var consoleMap = (doc["console"] as? [String: Any]) ?? [:]
+        var gamesMap = (doc["games"] as? [String: Any]) ?? [:]
+        let chosen = (!skinId.isEmpty && skinId != "default") ? skinId : "default"
+        if chosen == "default" {
+            consoleMap["skin.portrait"] = "default"
+            consoleMap["skin.landscape"] = "default"
+        } else {
+            guard Self.isValidSkinId(chosen) else { return false }
+            let infoURL = libretro.appendingPathComponent("Skins").appendingPathComponent(chosen).appendingPathComponent("info.json")
+            guard let infoData = try? Data(contentsOf: infoURL),
+                  let info = try? JSONSerialization.jsonObject(with: infoData) as? [String: Any],
+                  MeloNXSkinConsoleOfGameType(info["gameTypeIdentifier"] as? String) == "switch" else { return false }
+            let reps = (info["representations"] as? [String: Any]) ?? [:]
+            var hasPortrait = false, hasLandscape = false
+            for dev in ["iphone", "ipad"] {
+                guard let byDisp = reps[dev] as? [String: Any] else { continue }
+                for disp in ["edgeToEdge", "standard", "splitView"] {
+                    guard let byOri = byDisp[disp] as? [String: Any] else { continue }
+                    if byOri["portrait"] is [String: Any] { hasPortrait = true }
+                    if byOri["landscape"] is [String: Any] { hasLandscape = true }
+                }
+            }
+            guard hasPortrait || hasLandscape else { return false }
+            consoleMap["skin.portrait"] = hasPortrait ? chosen : "default"
+            consoleMap["skin.landscape"] = hasLandscape ? chosen : "default"
+        }
+        let gameKey = game.lastPathComponent
+        if var gameEntry = gamesMap[gameKey] as? [String: Any] {
+            gameEntry.removeValue(forKey: "skin.portrait")
+            gameEntry.removeValue(forKey: "skin.landscape")
+            if gameEntry.isEmpty { gamesMap.removeValue(forKey: gameKey) }
+            else { gamesMap[gameKey] = gameEntry }
+        }
+        doc["console"] = consoleMap
+        doc["games"] = gamesMap
+        guard let out = try? JSONSerialization.data(withJSONObject: doc, options: [.sortedKeys]),
+              (try? out.write(to: selectionURL, options: .atomic)) != nil else { return false }
+        reloadSkinOverlay()
+        return true
+    }
+    private func reloadSkinOverlay() {
+        skinSession?.close()
+        skinSession = nil
+        initialSkinOverlay = nil
+        if surface.translatesAutoresizingMaskIntoConstraints {
+            surface.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate(surfaceFill)
+        }
+        menuButton.isHidden = false
+        if let router,
+           let skin = MeloNXSkinSession(game: game, router: router, host: view, surface: surface,
+                                        surfaceFill: surfaceFill, menuButton: menuButton,
+                                        menu: { [weak self] in self?.showMenu() }) {
+            skin.controlsView = { [weak self] in self?.controls?.view }
+            skin.interactive = { [weak self] in
+                guard let self else { return false }
+                return self.presentedViewController == nil && !self.closing && self.pauseReasons.isEmpty
+            }
+            skin.orientationChanged = { [weak self] in self?.syncSkinOrientation() }
+            skinSession = skin
+            skin.layout()
+            skin.sync()
+        } else {
+            MeloNXOrientationSetGameMask(.landscape)
+            if #available(iOS 16.0, *) { setNeedsUpdateOfSupportedInterfaceOrientations() }
+        }
+        syncTouchOverlayVisibility()
     }
     private func editLayout() {
         guard let router else { setPause("menu",enabled:false); return }

@@ -197,6 +197,7 @@ final class MeloNXRuntimeAPI {
         var engine = settings
         engine.removeValue(forKey:"showRamGraph") // presentation only, never a Core option
         engine.removeValue(forKey:"donateMemory") // acquired by the owned host lease
+        engine.removeValue(forKey:"targetFps") // host pacing / mapped to vsyncFps at launch
         let data = try JSONSerialization.data(withJSONObject: engine, options: [.sortedKeys])
         guard let text = String(data: data, encoding: .utf8), text.utf8.count < 8192 else {
             throw MeloNXHostError.operation("graphics",-1,"Invalid or oversized graphics configuration.")
