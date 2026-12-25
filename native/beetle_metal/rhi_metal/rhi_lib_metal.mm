@@ -3489,18 +3489,20 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
                     }
                     id<MTL4RenderCommandEncoder> e4 =
                         [(id<MTL4CommandBuffer>)gMtl.rt.ActiveCb4() renderCommandEncoderWithDescriptor:rp];
-                    if (gMtl.rt.ConsumeNeedConsumerBarrier()) {
-                        [e4 barrierAfterQueueStages:MTLStageAll
-                                       beforeStages:(MTLStageVertex | MTLStageFragment)
-                                  visibilityOptions:MTL4VisibilityOptionDevice];
+                    if (e4) {
+                        if (gMtl.rt.ConsumeNeedConsumerBarrier()) {
+                            [e4 barrierAfterQueueStages:MTLStageAll
+                                           beforeStages:(MTLStageVertex | MTLStageFragment)
+                                      visibilityOptions:MTL4VisibilityOptionDevice];
+                        }
+                        id<MTL4ArgumentTable> vt = (id<MTL4ArgumentTable>)gMtl.rt.VertArgTable();
+                        id<MTL4ArgumentTable> ft = (id<MTL4ArgumentTable>)gMtl.rt.FragArgTable();
+                        [vt setAddress:vbuf.gpuAddress atIndex:0];
+                        [ft setSamplerState:gMtl.linearSampler.gpuResourceID atIndex:0];
+                        [e4 setArgumentTable:vt atStages:MTLRenderStageVertex];
+                        [e4 setArgumentTable:ft atStages:MTLRenderStageFragment];
+                        enc4 = e4;
                     }
-                    id<MTL4ArgumentTable> vt = (id<MTL4ArgumentTable>)gMtl.rt.VertArgTable();
-                    id<MTL4ArgumentTable> ft = (id<MTL4ArgumentTable>)gMtl.rt.FragArgTable();
-                    [vt setAddress:vbuf.gpuAddress atIndex:0];
-                    [ft setSamplerState:gMtl.linearSampler.gpuResourceID atIndex:0];
-                    [e4 setArgumentTable:vt atStages:MTLRenderStageVertex];
-                    [e4 setArgumentTable:ft atStages:MTLRenderStageFragment];
-                    enc4 = e4;
                 }
 #endif
             } else {
@@ -3516,8 +3518,13 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
                     rp.depthAttachment.storeAction = depthStore;
                 }
                 enc3 = [gMtl.rt.ActiveCb3() renderCommandEncoderWithDescriptor:rp];
-                [enc3 setVertexBuffer:vbuf offset:0 atIndex:0];
-                [enc3 setFragmentSamplerState:gMtl.linearSampler atIndex:0];
+                if (enc3) {
+                    [enc3 setVertexBuffer:vbuf offset:0 atIndex:0];
+                    [enc3 setFragmentSamplerState:gMtl.linearSampler atIndex:0];
+                }
+            }
+            if (!enc4 && !enc3) {
+                continue;
             }
             activeSurface = b.surfaceIndex;
             activeHasDepth = surfHasDepth;
@@ -4702,6 +4709,7 @@ static void AppendPrimitive(
             gMtl.surfaces[surfIdx].lastUsedFrame = gMtl.frameCounter;
         }
     }
+    if (surfIdx < 0 || surfIdx >= (int)kMaxSurfaces || !gMtl.surfaces[surfIdx].colorTex) return;
     MetalVramSurface& surf = gMtl.surfaces[surfIdx];
 
     if (gMtl.vertexRingCursor + vcount > kMaxVerticesPerFrame ||
@@ -4821,8 +4829,8 @@ static void AppendPrimitive(
     int fbSurfaceIdx = -1;
     bool fbSrcIs5551 = false;
     if (textured && !hdImg && !isVramUpload && depthShift == 0) {
-        const uint32_t sw = std::max(1u, uint32_t(maxU - minU + 1));
-        const uint32_t sh = std::max(1u, uint32_t(maxV - minV + 1));
+        const uint32_t sw = (maxU >= minU) ? uint32_t(maxU - minU + 1u) : 1u;
+        const uint32_t sh = (maxV >= minV) ? uint32_t(maxV - minV + 1u) : 1u;
         int candidate = FindSurfaceContainingRect(pageX + minU, pageY + minV, sw, sh);
         if (candidate >= 0 && candidate != surfIdx && !gMtl.surfaces[candidate].pendingClear) {
             fbSurfaceIdx = candidate;
@@ -6756,12 +6764,14 @@ void rhi_metal_copy_rect(uint16_t src_x, uint16_t src_y, uint16_t dst_x, uint16_
             const float dxScale = float(ds.texW) / float(ds.vramW);
             const float dyScale = float(ds.texH) / float(ds.vramH);
             if (std::fabs(sx - dxScale) < 0.01f && std::fabs(sy - dyScale) < 0.01f && ss.format == ds.format) {
-                const uint32_t ox = uint32_t((src_x - ss.vramX) * sx);
-                const uint32_t oy = uint32_t((src_y - ss.vramY) * sy);
-                const uint32_t tx = uint32_t((dst_x - ds.vramX) * sx);
-                const uint32_t ty = uint32_t((dst_y - ds.vramY) * sy);
-                const uint32_t cw = std::min(uint32_t(w * sx), std::min(ss.texW - ox, ds.texW - tx));
-                const uint32_t ch = std::min(uint32_t(h * sy), std::min(ss.texH - oy, ds.texH - ty));
+                const uint32_t ox = std::min(ss.texW, uint32_t(std::round(double(src_x - ss.vramX) * double(sx))));
+                const uint32_t oy = std::min(ss.texH, uint32_t(std::round(double(src_y - ss.vramY) * double(sy))));
+                const uint32_t tx = std::min(ds.texW, uint32_t(std::round(double(dst_x - ds.vramX) * double(sx))));
+                const uint32_t ty = std::min(ds.texH, uint32_t(std::round(double(dst_y - ds.vramY) * double(sy))));
+                const uint32_t wantW = uint32_t(std::round(double(w) * double(sx)));
+                const uint32_t wantH = uint32_t(std::round(double(h) * double(sy)));
+                const uint32_t cw = std::min(wantW, std::min(ss.texW - ox, ds.texW - tx));
+                const uint32_t ch = std::min(wantH, std::min(ss.texH - oy, ds.texH - ty));
                 if (cw > 0 && ch > 0) {
                     EncodeBatchesToCommandBuffer(false);
                     EnsureFrameSlotAcquired();

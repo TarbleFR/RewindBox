@@ -144,8 +144,9 @@ struct NeoBeetleMetalInstance {
     std::unordered_map<std::string, std::string> optionStrings;
     std::atomic<bool> varsDirty{false};
 
-    // Emulation thread lifecycle
-    std::thread emuThread;
+    // Emulation thread lifecycle (explicit 8 MiB stack; Darwin std::thread defaults to 512 KiB)
+    pthread_t emuThread{};
+    bool emuThreadStarted = false;
     std::atomic<bool> running{false};
     std::atomic<bool> stopRequested{false};
     std::atomic<bool> paused{false};
@@ -1041,6 +1042,11 @@ static void EmulationLoop(NeoBeetleMetalInstance* inst) {
     inst->running.store(false, std::memory_order_release);
 }
 
+static void* EmulationLoopEntry(void* arg) {
+    EmulationLoop(static_cast<NeoBeetleMetalInstance*>(arg));
+    return nullptr;
+}
+
 // ============================================================================
 // C ABI Entrypoints
 // ============================================================================
@@ -1297,7 +1303,23 @@ static int ApiLoadGame(NeoBeetleMetalInstance* inst, const NeoBeetleMetalLaunchC
     inst->stopRequested.store(false, std::memory_order_release);
     inst->paused.store(false, std::memory_order_release);
     inst->running.store(true, std::memory_order_release);
-    inst->emuThread = std::thread(&EmulationLoop, inst);
+    static constexpr size_t kEmuThreadStackBytes = 8u * 1024u * 1024u;
+    pthread_attr_t attr{};
+    int createRc = -1;
+    if (pthread_attr_init(&attr) == 0) {
+        pthread_attr_setstacksize(&attr, kEmuThreadStackBytes);
+        createRc = pthread_create(&inst->emuThread, &attr, &EmulationLoopEntry, inst);
+        pthread_attr_destroy(&attr);
+    }
+    if (createRc != 0) {
+        createRc = pthread_create(&inst->emuThread, nullptr, &EmulationLoopEntry, inst);
+    }
+    if (createRc != 0) {
+        inst->running.store(false, std::memory_order_release);
+        inst->emuThreadStarted = false;
+        return fail("Failed to start emulation thread");
+    }
+    inst->emuThreadStarted = true;
     return 0;
 }
 
@@ -1306,8 +1328,9 @@ static void ApiUnloadGame(NeoBeetleMetalInstance* inst) {
     inst->stopRequested.store(true, std::memory_order_release);
     inst->paused.store(false, std::memory_order_release);
     inst->pauseCv.notify_all();
-    if (inst->emuThread.joinable()) {
-        inst->emuThread.join();
+    if (inst->emuThreadStarted) {
+        pthread_join(inst->emuThread, nullptr);
+        inst->emuThreadStarted = false;
     }
     inst->running.store(false, std::memory_order_release);
     inst->audioSink.Stop();
