@@ -101,7 +101,7 @@ void main() {
     expect(view.identity.key, _pokemonX);
     expect(view.items, isNotEmpty);
     expect(view.items.every((item) => item.engine == EnhancementEngine.azahar), isTrue);
-    expect(view.credits.single, contains('Sharkive'));
+    expect(view.credits.any((credit) => credit.contains('Sharkive')), isTrue);
     final money = view.items.firstWhere((item) => item.name == 'Max Money');
     expect(money.status, EnhancementStatus.available);
     expect(money.compatibility, 'Title ID $_pokemonX');

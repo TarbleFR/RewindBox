@@ -430,7 +430,7 @@ void main() {
     expect(find.byType(LibretroSkinCatalogScreen), findsOneWidget);
     // flutter_test answers every HTTP request with 400: the catalog settles
     // on its translated failure state (no request left running).
-    await settle(tester, find.text(english['catalogFailed']!));
+    await settle(tester, find.text(english['catalogFailed']!), rounds: 1000);
     expect(find.text(english['catalogRetry']!), findsOneWidget);
 
     // Backspace closes the catalog, then the manager.

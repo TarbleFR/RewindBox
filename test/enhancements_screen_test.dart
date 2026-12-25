@@ -96,6 +96,8 @@ void main() {
     expect(find.text(en(EnhancementsLocale.restartNote)), findsOneWidget);
     expect(tester.takeException(), isNull);
 
+    await tester.ensureVisible(toggle.first);
+    await tester.pump();
     await tester.tap(toggle.first);
     final staged = File(path.join(data.path, 'NeoStationUnifiedCheats', 'state.json'));
     await settle(() => find.byKey(const ValueKey('enhancements-active-count')).evaluate().isNotEmpty);
