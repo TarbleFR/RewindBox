@@ -64,6 +64,7 @@ typedef enum NeoDesmumeMetalPostFilter {
     NEO_NDS_POST_CAS       = 3, // Contrast Adaptive Sharpening
     NEO_NDS_POST_2D_SHARP  = 4, // Anti-shimmer Sharp Bilinear on 2D layers (3D stays native high-res)
     NEO_NDS_POST_2D_XBRZ   = 5, // Edge-directed xBRZ smoothing on 2D layers only (3D stays native high-res)
+    NEO_NDS_POST_HD_SMOOTH = 6, // HD Smooth: alpha-aware vector 2D text/HUD + edge-preserving pixel softening
 } NeoDesmumeMetalPostFilter;
 
 // Frame Interpolation mode (opt-in, iOS 26+ MetalFX Frame Interpolator)
