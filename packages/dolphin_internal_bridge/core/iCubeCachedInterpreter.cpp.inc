@@ -5708,24 +5708,6 @@ s32 CachedInterpreter::InterpretWritePcChained(PowerPC::PowerPCState& ppc_state,
   CI_CHAIN_EXIT(payload, sizeof(InterpretOperands));
 }
 
-s32 CachedInterpreter::InterpretFPRFElimChained(PowerPC::PowerPCState& ppc_state,
-                                                const void* payload)
-{
-  static_assert(sizeof(InterpretOperands) % alignof(AnyCallback) == 0);
-  const auto& operands = *static_cast<const InterpretOperands*>(payload);
-  const DeadFPRFHintGuard guard;
-  operands.func(operands.interpreter, operands.inst);
-  CI_CHAIN_EXIT(payload, sizeof(InterpretOperands));
-}
-
-[[gnu::cold]] s32 CachedInterpreter::InterpretFPRFElimChainedDisasm(std::ostream& stream,
-                                                                    const void* payload)
-{
-  const auto& operands = *static_cast<const InterpretOperands*>(payload);
-  fmt::print(stream, "InterpretFPRFElimChained at PC={:#010x}\n", operands.current_pc);
-  return sizeof(AnyCallback) + sizeof(InterpretOperands);
-}
-
 // iCube: chain-capable form of the generic non-terminal record (Interpret<false>).
 s32 CachedInterpreter::InterpretChained(PowerPC::PowerPCState& ppc_state, const void* payload)
 {
@@ -8084,6 +8066,26 @@ s32 CachedInterpreter::InterpretDirectNoFPRF(PowerPC::PowerPCState& ppc_state, c
     Handler(*s_interpreter, operands.inst);
   }
   CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
+}
+
+s32 CachedInterpreter::InterpretFPRFElimChained(PowerPC::PowerPCState& ppc_state,
+                                                const void* payload)
+{
+  static_assert(sizeof(InterpretOperands) % alignof(AnyCallback) == 0);
+  const auto& operands = *static_cast<const InterpretOperands*>(payload);
+  {
+    const DeadFPRFHintGuard guard;
+    operands.func(operands.interpreter, operands.inst);
+  }
+  CI_CHAIN_EXIT(payload, sizeof(InterpretOperands));
+}
+
+[[gnu::cold]] s32 CachedInterpreter::InterpretFPRFElimChainedDisasm(std::ostream& stream,
+                                                                    const void* payload)
+{
+  const auto& operands = *static_cast<const InterpretOperands*>(payload);
+  fmt::print(stream, "InterpretFPRFElimChained at PC={:#010x}\n", operands.current_pc);
+  return sizeof(AnyCallback) + sizeof(InterpretOperands);
 }
 
 namespace
