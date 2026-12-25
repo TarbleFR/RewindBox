@@ -534,6 +534,26 @@ PINNED_REPOS = {
         'url': 'https://github.com/athattayathu/ergo-delta-skin',
         'kind': 'release_assets',
     },
+    'johncannon-backbone': {
+        'name': 'JohnCannon87 Backbone DS Skin',
+        'repository': 'JohnCannon87/DeltaControllerSkin',
+        'commit': '613db88468be07dbfc659970aebd1c2d92bac871',
+        'source': 'community-skins',
+        'author': 'JohnCannon87',
+        'license': None,
+        'url': 'https://github.com/JohnCannon87/DeltaControllerSkin',
+        'kind': 'tree',
+    },
+    'delta-skins-github': {
+        'name': 'Delta Skins GitHub Archive',
+        'repository': 'delta-skins/delta-skins.github.io',
+        'commit': '61dad28f552051bc05f519f968e913bf243d22eb',
+        'source': 'community-skins',
+        'author': 'delta-skins contributors',
+        'license': None,
+        'url': 'https://github.com/delta-skins/delta-skins.github.io',
+        'kind': 'tree',
+    },
 }
 
 # Exact console mapping matching LibretroSkin.m `consolesForGameTypeIdentifier:`
