@@ -4,7 +4,6 @@ import 'dart:ui' show Offset, Path, PathFillType, Rect, Size;
 import 'package:flutter/foundation.dart' show immutable;
 
 import 'package:neostation/services/game_box/game_box_profile.dart';
-import 'package:neostation/services/physical_media/physical_media_catalog.dart';
 import 'package:neostation/services/physical_media/physical_media_resolver.dart';
 
 /// Authentic physical silhouette family of a game medium.
@@ -342,8 +341,8 @@ class SupportSilhouette {
     final sx = size.width / widthMm;
     final sy = size.height / heightMm;
     Offset map(Offset p) => Offset(
-          (mirroredX ? (widthMm / 2 - p.x) : (p.x + widthMm / 2)) * sx,
-          (p.y + heightMm / 2) * sy,
+          (mirroredX ? (widthMm / 2 - p.dx) : (p.dx + widthMm / 2)) * sx,
+          (p.dy + heightMm / 2) * sy,
         );
     final first = map(outlinePoints.first);
     path.moveTo(first.dx, first.dy);

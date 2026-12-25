@@ -2,7 +2,6 @@
 // taken out of the open box and turned in front of the camera
 // (docs/game-box-3d.md § 30 & § 31).
 import 'dart:math' as math;
-import 'dart:ui' show Offset, Size;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
