@@ -57,6 +57,9 @@ public:
     /// Ends the active render command encoder, if any.
     void EndRendering();
 
+    /// Ends the active render encoder and flushes immediately if it was a heavy high-res pass.
+    void EndRenderingAndFlushIfMajor();
+
     /// Registers a callback invoked immediately after a render encoder closes (outside submit_mutex).
     void RegisterOnEndRendering(std::function<void()> cb) { on_end_rendering = std::move(cb); }
 

@@ -3193,11 +3193,10 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                         }
                         if (tev_ok) {
                             if (write_color_fb && color_surf) {
-                                color_surf->partial_detach_streak = 0;
                                 color_surf->ClearDeferredBlit();
                                 if (id<MTLTexture> ctex = color_surf->Texture();
                                     ctex && renderpass_cache.UsesTexture(ctex)) {
-                                    renderpass_cache.EndRendering();
+                                    renderpass_cache.EndRenderingAndFlushIfMajor();
                                 }
                                 if (color_surf->IsPinned()) {
                                     color_surf->RotateSlot();
@@ -3220,7 +3219,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                                         runtime.FlushDeferredDepthCopies();
                                     }
                                     if (renderpass_cache.UsesTexture(dtex)) {
-                                        renderpass_cache.EndRendering();
+                                        renderpass_cache.EndRenderingAndFlushIfMajor();
                                     }
                                 }
                                 depth_surf->ClearPreStagedDepth();

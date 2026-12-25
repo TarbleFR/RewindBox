@@ -118,18 +118,7 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
         return;
     }
 
-    // Submit heavy high-res passes (>=1.5M px) immediately on pass switch so the GPU
-    // overlaps the 10x Top Screen 3D pass with Bottom Screen CPU emulation on both
-    // Metal 3 and Metal 4 (using >=16 draws on Metal 4 to avoid flushing trivial passes).
-    const bool is_m4 = instance.IsMetal4Active();
-    const bool flush_major_pass =
-        (is_m4 ? (active_encoder4 != nil) : (active_encoder != nil)) && !current_shadow_pass &&
-        pass_draws >= (is_m4 ? 16u : 4u) &&
-        (static_cast<u64>(current_width) * static_cast<u64>(current_height) >= 1'500'000ULL);
-    EndRendering();
-    if (flush_major_pass) {
-        scheduler.Flush();
-    }
+    EndRenderingAndFlushIfMajor();
 
     @autoreleasepool {
         if (depth_surf) {
@@ -397,6 +386,21 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
 
         instance.Metrics().render_passes.fetch_add(1, std::memory_order_relaxed);
         scheduler.MakeDirty(StateFlags::AllDirty);
+    }
+}
+
+void RenderManager::EndRenderingAndFlushIfMajor() {
+    // Submit heavy high-res passes (>=1.5M px) immediately on pass switch so the GPU
+    // overlaps the 10x Top Screen 3D pass with Bottom Screen CPU emulation on both
+    // Metal 3 and Metal 4 (using >=16 draws on Metal 4 to avoid flushing trivial passes).
+    const bool is_m4 = instance.IsMetal4Active();
+    const bool flush_major_pass =
+        (is_m4 ? (active_encoder4 != nil) : (active_encoder != nil)) && !current_shadow_pass &&
+        pass_draws >= (is_m4 ? 16u : 4u) &&
+        (static_cast<u64>(current_width) * static_cast<u64>(current_height) >= 1'500'000ULL);
+    EndRendering();
+    if (flush_major_pass) {
+        scheduler.Flush();
     }
 }
 
