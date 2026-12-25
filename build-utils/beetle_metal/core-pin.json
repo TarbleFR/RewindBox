@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
   "release": "beetle-psx-10e4b0c6-lot30",
-  "run": 51603910355,
-  "job": 159499182534,
+  "run": 51724502671,
+  "job": 159898811858,
   "attempt": 1,
   "workflow": ".github/workflows/beetle-metal-core.yml",
-  "artifact": 17776206538,
-  "name": "BeetleMetalCore-8227bd17c1675eda9aae13dd1e063bb475ae463b",
-  "bytes": 1920916,
-  "sha256": "1dc5f4f280444b631c2b3f9d295c7bbdc600af810a4cc2e9b6f3ccf9547d815a",
-  "expiresAt": "2027-01-07T14:27:30Z",
+  "artifact": 17825011727,
+  "name": "BeetleMetalCore-992f7d400733a521b47d46e8306361ee525262f6",
+  "bytes": 1929263,
+  "sha256": "5c15fd5a58432cd32b03df4ae28d4c0a6e53dedcc656938e77ee027c9f320a25",
+  "expiresAt": "2027-01-08T04:31:56Z",
   "image": "Frameworks/BeetleMetalCore.framework/BeetleMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "1f855afe4a3cab5b3de867d270de69f5f75d07795dd5675394ac1888b11aef58",
-      "bytes": 10282536
+      "sha256": "f1e38b7983ed763cb263e9619e794b335ced484e519026be8ac80784d7067e0d",
+      "bytes": 10284720
     }
   },
   "metallib": {
     "sha256": "96f617131af2ab96b495b0ed42714b332e52cdc5d4eb30cc556fd303fa717cba",
     "bytes": 377582
   },
-  "packagedFingerprint": "099e89d6ea0aebfd2252d949b6f72ead793e83a4c934c710c1caa412b0b891a8",
+  "packagedFingerprint": "5adb6a549e70021df89ef6476067abeb5afd9d3e2fafa5fccd6430855c67beb0",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
-    "run": 51599713173,
-    "artifact": 17774790059,
-    "packagedFingerprint": "450ba6be62e3922517643ce3320e63ed38dae597271313524d9dec4742717442",
-    "reason": "Spyro FI blur & ghosting fixes (72de18a56 + 8227bd17c): use full-res 2868x1320 native anchors (prevNativeTex/currTex) with 5-slot dual-wait ring safety, full-res static fast-path on quarter/mid shaders, anti-ringing CAS on half-res midTex, wider coarse flow range [-14,+14]x[-10,+10] with distance tie-breaker, 2-ring trailing-edge limb probe, and tighter anti-ghosting preferring full-res anchor on mismatch"
+    "run": 51603910355,
+    "artifact": 17776206538,
+    "packagedFingerprint": "099e89d6ea0aebfd2252d949b6f72ead793e83a4c934c710c1caa412b0b891a8",
+    "reason": ""
   }
 }
