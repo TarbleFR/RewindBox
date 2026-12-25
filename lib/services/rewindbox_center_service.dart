@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:archive/archive_io.dart';
 import 'package:crypto/crypto.dart';
@@ -310,12 +312,17 @@ abstract final class RewindBoxCenterService {
   static final _log = LoggerService.instance;
 
   static const String bookmarkKey = 'rewindbox_center';
-  static const String backupFileName = 'RewindBox-Backup.rbbackup';
+  static const String backupFileName = 'RewindBox-Backup.zip';
+  static const String legacyBackupFileName = 'RewindBox-Backup.rbbackup';
   static const String backupMetaFileName = 'RewindBox-Backup.meta.json';
   static const String _manifestFileName = 'manifest.json';
-  static const String _prefsArchivePath = 'config/shared_preferences.json';
-  static const String _dbArchivePath = 'config/data.sqlite';
+  static const String _prefsArchivePath =
+      'Configuration/RewindBox/shared_preferences.json';
+  static const String _dbArchivePath = 'Configuration/RewindBox/data.sqlite';
   static const int schemaVersion = 1;
+
+  @visibleForTesting
+  static Duration autoSyncDelay = const Duration(milliseconds: 1500);
 
   static const String _prefPrefix = 'rewindbox_center.';
   static const String _prefDestinationMode = '${_prefPrefix}destination_mode';
@@ -1124,6 +1131,158 @@ abstract final class RewindBoxCenterService {
     return false;
   }
 
+  static String _libretroCoreFolderLabel(String coreFolder) =>
+      switch (coreFolder) {
+        'Azahar' => 'Nintendo 3DS (Azahar)',
+        'Beetle PSX HW' => 'PlayStation 1 (Beetle)',
+        'DeSmuME' => 'Nintendo DS (DeSmuME)',
+        'PPSSPP' => 'PSP (PPSSPP)',
+        _ => 'Libretro',
+      };
+
+  static String _humanArchivePath(
+    _BackupSourceSpec spec,
+    String fullRel,
+    List<String> subParts,
+  ) {
+    final tail = subParts.join('/');
+    switch (spec.relativePath) {
+      // Saves
+      case 'Libretro/Saves':
+        if (subParts.isEmpty) return 'Saves/Libretro';
+        final first = subParts.first;
+        if (first == 'Azahar') {
+          final startIdx =
+              subParts.length >= 2 && subParts[1] == 'Azahar' ? 2 : 1;
+          final rest = subParts.skip(startIdx).join('/');
+          return rest.isEmpty
+              ? 'Saves/Nintendo 3DS (Azahar)'
+              : 'Saves/Nintendo 3DS (Azahar)/$rest';
+        }
+        if (first == 'Beetle PSX HW' ||
+            first == 'DeSmuME' ||
+            first == 'PPSSPP') {
+          final rest = subParts.skip(1).join('/');
+          final label = _libretroCoreFolderLabel(first);
+          return rest.isEmpty ? 'Saves/$label' : 'Saves/$label/$rest';
+        }
+        return 'Saves/Libretro/$tail';
+      case 'NeoStation/Dolphin/User/GC':
+        return 'Saves/GameCube & Wii (Dolphin)/GC/$tail';
+      case 'NeoStation/Dolphin/User/Wii/title/00010000':
+        return 'Saves/GameCube & Wii (Dolphin)/Wii/title/00010000/$tail';
+      case 'NeoStation/Dolphin/User/Wii/title/00010004':
+        return 'Saves/GameCube & Wii (Dolphin)/Wii/title/00010004/$tail';
+      case 'NeoStation/Dolphin/User/Wii/shared2/menu/FaceLib/RFL_DB.dat':
+        return 'Saves/GameCube & Wii (Dolphin)/Wii/Mii/RFL_DB.dat';
+      case 'NeoStation/Dolphin/Saves':
+        return 'Saves/GameCube & Wii (Dolphin)/Saves/$tail';
+      case 'ARMSX2/Saves':
+        return 'Saves/PlayStation 2 (ARMSX2)/Saves/$tail';
+      case 'ARMSX2/memcards':
+        return 'Saves/PlayStation 2 (ARMSX2)/MemoryCards/$tail';
+      case 'NeoStation/RPCS3/Data/dev_hdd0/home/00000001/savedata':
+        return 'Saves/PlayStation 3 (RPCS3)/$tail';
+      case 'MeloNX/bis/user/save':
+        return 'Saves/Nintendo Switch (MeloNX)/save/$tail';
+      case 'MeloNX/bis/user/saveMeta':
+        return 'Saves/Nintendo Switch (MeloNX)/saveMeta/$tail';
+      case 'MeloNX/system/Profiles.json':
+        return 'Saves/Nintendo Switch (MeloNX)/Profiles.json';
+      case 'S2Arm/Saves':
+        return 'Saves/Nintendo Switch 2 (S2Arm)/$tail';
+      case 'XeniOS/Content':
+        return 'Saves/Xbox 360 (XeniOS)/$tail';
+
+      // Save states
+      case 'Libretro/States':
+        if (subParts.isEmpty) return 'Savestates/Libretro';
+        final first = subParts.first;
+        if (first == 'Beetle PSX HW' ||
+            first == 'DeSmuME' ||
+            first == 'Azahar' ||
+            first == 'PPSSPP') {
+          final rest = subParts.skip(1).join('/');
+          final label = _libretroCoreFolderLabel(first);
+          return rest.isEmpty ? 'Savestates/$label' : 'Savestates/$label/$rest';
+        }
+        return 'Savestates/Libretro/$tail';
+      case 'NeoStation/Dolphin/User/StateSaves':
+        return 'Savestates/GameCube & Wii (Dolphin)/$tail';
+      case 'ARMSX2/Saves/Savestates':
+        return 'Savestates/PlayStation 2 (ARMSX2)/Savestates/$tail';
+      case 'ARMSX2/sstates':
+        return 'Savestates/PlayStation 2 (ARMSX2)/sstates/$tail';
+      case 'NeoStation/RPCS3/Data/savestates':
+        return 'Savestates/PlayStation 3 (RPCS3)/$tail';
+
+      // Configuration
+      case 'config.json':
+        if (spec.rootId == 'userData') {
+          return 'Configuration/RewindBox/config.json';
+        }
+        return 'files/${spec.rootId}/$fullRel';
+      case 'RewindTranslation/settings.json':
+        return 'Configuration/RewindBox/RewindTranslation/settings.json';
+      case 'RewindTranslation/profiles.json':
+        return 'Configuration/RewindBox/RewindTranslation/profiles.json';
+      case 'Libretro/Saves/Azahar/Azahar/cheats':
+        return 'Configuration/Nintendo 3DS (Azahar)/cheats/$tail';
+      case 'Libretro/Config':
+        return 'Configuration/Libretro/Config/$tail';
+      case 'Libretro/Cheats':
+        return 'Configuration/Libretro/Cheats/$tail';
+      case 'Libretro/SkinFavorites.json':
+        return 'Configuration/Libretro/SkinFavorites.json';
+      case 'Libretro/frontend-settings.json':
+        return 'Configuration/Libretro/frontend-settings.json';
+      case 'NeoStation/Dolphin/User/Config':
+        return 'Configuration/GameCube & Wii (Dolphin)/Config/$tail';
+      case 'NeoStation/Dolphin/User/GameSettings':
+        return 'Configuration/GameCube & Wii (Dolphin)/GameSettings/$tail';
+      case 'NeoStation/Dolphin/User/Profiles':
+        return 'Configuration/GameCube & Wii (Dolphin)/Profiles/$tail';
+      case 'NeoStation/Dolphin/User/Wii/shared2/sys/SYSCONF':
+        return 'Configuration/GameCube & Wii (Dolphin)/Wii/SYSCONF';
+      case 'ARMSX2/Config':
+        return 'Configuration/PlayStation 2 (ARMSX2)/Config/$tail';
+      case 'ARMSX2/inis':
+        return 'Configuration/PlayStation 2 (ARMSX2)/inis/$tail';
+      case 'ARMSX2/cheats':
+        return 'Configuration/PlayStation 2 (ARMSX2)/cheats/$tail';
+      case 'ARMSX2/gamesettings':
+        return 'Configuration/PlayStation 2 (ARMSX2)/gamesettings/$tail';
+      case 'ARMSX2/inputprofiles':
+        return 'Configuration/PlayStation 2 (ARMSX2)/inputprofiles/$tail';
+      case 'NeoStation/RPCS3/Data/config.yml':
+        return 'Configuration/PlayStation 3 (RPCS3)/config.yml';
+      case 'NeoStation/RPCS3/Data/games.yml':
+        return 'Configuration/PlayStation 3 (RPCS3)/games.yml';
+      case 'NeoStation/RPCS3/Data/custom_configs':
+        return 'Configuration/PlayStation 3 (RPCS3)/custom_configs/$tail';
+      case 'NeoStation/RPCS3/Data/config':
+        return 'Configuration/PlayStation 3 (RPCS3)/config/$tail';
+      case 'NeoStation/RPCS3/Data/GuiConfigs':
+        return 'Configuration/PlayStation 3 (RPCS3)/GuiConfigs/$tail';
+      case 'NeoStation/RPCS3/Data/input_configs':
+        return 'Configuration/PlayStation 3 (RPCS3)/input_configs/$tail';
+      case 'MeloNX/config.json':
+        return 'Configuration/Nintendo Switch (MeloNX)/config.json';
+      case 'MeloNX/rewindbox-graphics.json':
+        return 'Configuration/Nintendo Switch (MeloNX)/rewindbox-graphics.json';
+      case 'MeloNX/config':
+        return 'Configuration/Nintendo Switch (MeloNX)/config/$tail';
+      case 'S2Arm/rewindbox-game-settings.json':
+        return 'Configuration/Nintendo Switch 2 (S2Arm)/rewindbox-game-settings.json';
+      case 'XeniOS/Engine':
+        return 'Configuration/Xbox 360 (XeniOS)/Engine/$tail';
+      case 'XeniOS/Frontend':
+        return 'Configuration/Xbox 360 (XeniOS)/Frontend/$tail';
+      default:
+        return 'files/${spec.rootId}/$fullRel';
+    }
+  }
+
   static Future<List<_CollectedEntry>> _collectFiles(
     Map<String, String> roots,
     Set<BackupCategory> categories,
@@ -1145,7 +1304,10 @@ abstract final class RewindBoxCenterService {
         final file = File(absPath);
         final length = await file.length();
         final rel = spec.relativePath;
-        final archivePath = 'files/${spec.rootId}/$rel';
+        final candidate = _humanArchivePath(spec, rel, const <String>[]);
+        final archivePath = seenArchivePaths.contains(candidate)
+            ? 'files/${spec.rootId}/$rel'
+            : candidate;
         if (seenArchivePaths.add(archivePath)) {
           collected.add(
             _CollectedEntry(
@@ -1191,7 +1353,10 @@ abstract final class RewindBoxCenterService {
             .split(Platform.pathSeparator)
             .join('/');
         if (!_isSafeRelativePath(fullRel)) continue;
-        final archivePath = 'files/${spec.rootId}/$fullRel';
+        final candidate = _humanArchivePath(spec, fullRel, subParts);
+        final archivePath = seenArchivePaths.contains(candidate)
+            ? 'files/${spec.rootId}/$fullRel'
+            : candidate;
         if (!seenArchivePaths.add(archivePath)) continue;
 
         final length = await entity.length();
@@ -1249,11 +1414,6 @@ abstract final class RewindBoxCenterService {
     }
   }
 
-  static Future<String> _sha256File(File file) async {
-    final digest = await sha256.bind(file.openRead()).first;
-    return digest.toString();
-  }
-
   static Future<String> _readAppVersion() async {
     try {
       final info = await PackageInfo.fromPlatform();
@@ -1287,6 +1447,324 @@ abstract final class RewindBoxCenterService {
   // ---------------------------------------------------------------------------
   // Create / replace single Cloud backup & manual export
   // ---------------------------------------------------------------------------
+
+  static Future<String> _resolveLocalArchivePath(String selectedPath) async {
+    if (selectedPath.toLowerCase().endsWith('.json')) {
+      final parent = p.dirname(selectedPath);
+      for (final name in const <String>[backupFileName, legacyBackupFileName]) {
+        final candidate = p.join(parent, name);
+        if (await File(candidate).exists()) return candidate;
+      }
+    }
+    return selectedPath;
+  }
+
+  static Future<
+    ({
+      int archiveSize,
+      int totalBytes,
+      int fileCount,
+      int savesCount,
+      int savestatesCount,
+      int configCount,
+      List<String> engines,
+    })
+  > _encodeBackupArchiveInIsolate({
+    required List<Map<String, Object>> entries,
+    required String? dbSnapshotPath,
+    required Uint8List? prefsJsonBytes,
+    required String outputArchivePath,
+    required String createdAtUtc,
+    required String appVersion,
+    required int schemaVersion,
+    required String manifestFileName,
+    required String dbArchivePath,
+    required String prefsArchivePath,
+  }) async {
+    final outFile = File(outputArchivePath);
+    if (await outFile.exists()) await outFile.delete();
+    final encoder = ZipFileEncoder();
+    encoder.create(outputArchivePath, level: DeflateLevel.bestSpeed);
+    var encoderOpen = true;
+
+    final manifestEntries = <Map<String, Object?>>[];
+    final engines = <String>{};
+    var savesCount = 0;
+    var savestatesCount = 0;
+    var configCount = 0;
+    var totalBytes = 0;
+
+    try {
+      for (final item in entries) {
+        final filePath = item['filePath'] as String;
+        final rootId = item['rootId'] as String;
+        final relativePath = item['relativePath'] as String;
+        final archivePath = item['archivePath'] as String;
+        final categoryName = item['category'] as String;
+        final engine = item['engine'] as String;
+        final sizeBytes = item['sizeBytes'] as int;
+
+        final file = File(filePath);
+        final digest = (await sha256.bind(file.openRead()).first).toString();
+        await encoder.addFile(file, archivePath);
+        manifestEntries.add(<String, Object?>{
+          'rootId': rootId,
+          'relativePath': relativePath,
+          'archivePath': archivePath,
+          'category': categoryName,
+          'engine': engine,
+          'size': sizeBytes,
+          'sha256': digest,
+        });
+        engines.add(engine);
+        totalBytes += sizeBytes;
+        if (categoryName == BackupCategory.saves.name) {
+          savesCount++;
+        } else if (categoryName == BackupCategory.savestates.name) {
+          savestatesCount++;
+        } else {
+          configCount++;
+        }
+      }
+
+      if (dbSnapshotPath != null) {
+        final dbFile = File(dbSnapshotPath);
+        final dbBytes = await dbFile.length();
+        final dbSha = (await sha256.bind(dbFile.openRead()).first).toString();
+        await encoder.addFile(dbFile, dbArchivePath);
+        manifestEntries.add(<String, Object?>{
+          'rootId': 'userData',
+          'relativePath': 'data.sqlite',
+          'archivePath': dbArchivePath,
+          'category': BackupCategory.config.name,
+          'engine': 'rewindbox',
+          'size': dbBytes,
+          'sha256': dbSha,
+          'isDatabase': true,
+        });
+        engines.add('rewindbox');
+        configCount++;
+        totalBytes += dbBytes;
+      }
+
+      if (prefsJsonBytes != null) {
+        final prefsSha = sha256.convert(prefsJsonBytes).toString();
+        encoder.addArchiveFile(
+          ArchiveFile.bytes(prefsArchivePath, prefsJsonBytes),
+        );
+        manifestEntries.add(<String, Object?>{
+          'rootId': 'prefs',
+          'relativePath': 'shared_preferences.json',
+          'archivePath': prefsArchivePath,
+          'category': BackupCategory.config.name,
+          'engine': 'rewindbox',
+          'size': prefsJsonBytes.length,
+          'sha256': prefsSha,
+          'isPreferences': true,
+        });
+        engines.add('rewindbox');
+        configCount++;
+        totalBytes += prefsJsonBytes.length;
+      }
+
+      final sortedEngines = engines.toList()..sort();
+      final manifest = <String, Object?>{
+        'schemaVersion': schemaVersion,
+        'createdAtUtc': createdAtUtc,
+        'appVersion': appVersion,
+        'totalBytes': totalBytes,
+        'fileCount': manifestEntries.length,
+        'savesCount': savesCount,
+        'savestatesCount': savestatesCount,
+        'configCount': configCount,
+        'engines': sortedEngines,
+        'entries': manifestEntries,
+      };
+      encoder.addArchiveFile(
+        ArchiveFile.bytes(
+          manifestFileName,
+          utf8.encode(jsonEncode(manifest)),
+        ),
+      );
+
+      await encoder.close();
+      encoderOpen = false;
+
+      if (!await outFile.exists()) {
+        throw const FileSystemException('Generated backup archive is missing.');
+      }
+      final archiveSize = await outFile.length();
+      if (archiveSize == 0) {
+        throw const FileSystemException('Generated backup archive is empty.');
+      }
+
+      return (
+        archiveSize: archiveSize,
+        totalBytes: totalBytes,
+        fileCount: manifestEntries.length,
+        savesCount: savesCount,
+        savestatesCount: savestatesCount,
+        configCount: configCount,
+        engines: sortedEngines,
+      );
+    } catch (_) {
+      if (encoderOpen) {
+        try {
+          await encoder.close();
+        } catch (_) {}
+      }
+      rethrow;
+    }
+  }
+
+  static Future<Map<String, Object?>> _readArchiveSummaryInIsolate({
+    required String archivePath,
+    required String manifestFileName,
+    required int expectedSchemaVersion,
+  }) async {
+    final file = File(archivePath);
+    if (!await file.exists()) {
+      return <String, Object?>{'ok': false, 'code': 'backupMissing'};
+    }
+    final size = await file.length();
+    InputFileStream? input;
+    try {
+      input = InputFileStream(archivePath);
+      final archive = ZipDecoder().decodeStream(input);
+      final manifestFile = archive.findFile(manifestFileName);
+      if (manifestFile == null) {
+        return <String, Object?>{'ok': false, 'code': 'invalidArchive'};
+      }
+      final manifestBytes = manifestFile.readBytes();
+      if (manifestBytes == null) {
+        return <String, Object?>{'ok': false, 'code': 'invalidArchive'};
+      }
+      final decoded = jsonDecode(utf8.decode(manifestBytes));
+      if (decoded is! Map) {
+        return <String, Object?>{'ok': false, 'code': 'invalidArchive'};
+      }
+      final map = Map<String, dynamic>.from(decoded);
+      if ((map['schemaVersion'] as num?)?.toInt() != expectedSchemaVersion) {
+        return <String, Object?>{'ok': false, 'code': 'unsupportedVersion'};
+      }
+      return <String, Object?>{
+        'ok': true,
+        'size': size,
+        'manifest': map,
+      };
+    } on FormatException {
+      return <String, Object?>{'ok': false, 'code': 'invalidArchive'};
+    } finally {
+      input?.closeSync();
+    }
+  }
+
+  static Future<Map<String, Object?>> _extractAndVerifyArchiveInIsolate({
+    required String archivePath,
+    required String stageDirPath,
+    required Set<String> selectedCategoryNames,
+    required String manifestFileName,
+    required int expectedSchemaVersion,
+  }) async {
+    final zipFile = File(archivePath);
+    if (!await zipFile.exists()) {
+      return <String, Object?>{'ok': false, 'code': 'backupMissing'};
+    }
+    final stageDir = Directory(stageDirPath);
+    await stageDir.create(recursive: true);
+
+    InputFileStream? input;
+    final staged = <Map<String, Object?>>[];
+    try {
+      input = InputFileStream(archivePath);
+      final Archive archive;
+      final Map<String, dynamic> manifest;
+      try {
+        archive = ZipDecoder().decodeStream(input);
+        final manifestFile = archive.findFile(manifestFileName);
+        if (manifestFile == null) {
+          return <String, Object?>{'ok': false, 'code': 'invalidArchive'};
+        }
+        final manifestBytes = manifestFile.readBytes();
+        if (manifestBytes == null) {
+          return <String, Object?>{'ok': false, 'code': 'invalidArchive'};
+        }
+        final decoded = jsonDecode(utf8.decode(manifestBytes));
+        if (decoded is! Map) {
+          return <String, Object?>{'ok': false, 'code': 'invalidArchive'};
+        }
+        manifest = Map<String, dynamic>.from(decoded);
+      } on FormatException {
+        return <String, Object?>{'ok': false, 'code': 'invalidArchive'};
+      }
+
+      if ((manifest['schemaVersion'] as num?)?.toInt() != expectedSchemaVersion) {
+        return <String, Object?>{'ok': false, 'code': 'unsupportedVersion'};
+      }
+      final rawEntries = manifest['entries'];
+      if (rawEntries is! List) {
+        return <String, Object?>{'ok': false, 'code': 'invalidArchive'};
+      }
+
+      var index = 0;
+      for (final raw in rawEntries) {
+        if (raw is! Map) {
+          return <String, Object?>{'ok': false, 'code': 'invalidArchive'};
+        }
+        final entry = Map<String, dynamic>.from(raw);
+        final catName = entry['category']?.toString() ?? '';
+        if (!selectedCategoryNames.contains(catName)) continue;
+
+        final archiveName = entry['archivePath']?.toString() ?? '';
+        final expectedSha = entry['sha256']?.toString().toLowerCase() ?? '';
+        final rootId = entry['rootId']?.toString() ?? '';
+        final relPath = entry['relativePath']?.toString() ?? '';
+        final isDb = entry['isDatabase'] == true;
+        final isPrefs = entry['isPreferences'] == true;
+
+        final zf = archive.findFile(archiveName);
+        if (zf == null) {
+          return <String, Object?>{
+            'ok': false,
+            'code': 'corruptArchive',
+            'detail': archiveName,
+          };
+        }
+
+        final stagedPath = p.join(stageDirPath, 'entry_$index');
+        final out = OutputFileStream(stagedPath);
+        try {
+          zf.writeContent(out);
+        } finally {
+          out.closeSync();
+        }
+
+        final actualSha =
+            (await sha256.bind(File(stagedPath).openRead()).first).toString();
+        if (expectedSha.isEmpty || actualSha != expectedSha) {
+          return <String, Object?>{
+            'ok': false,
+            'code': 'checksumMismatch',
+            'detail': relPath,
+          };
+        }
+
+        staged.add(<String, Object?>{
+          'stagedPath': stagedPath,
+          'rootId': rootId,
+          'relativePath': relPath,
+          'categoryName': catName,
+          'isDatabase': isDb,
+          'isPreferences': isPrefs,
+        });
+        index++;
+      }
+
+      return <String, Object?>{'ok': true, 'items': staged};
+    } finally {
+      input?.closeSync();
+    }
+  }
 
   static Future<({
     File archiveFile,
@@ -1325,178 +1803,89 @@ abstract final class RewindBoxCenterService {
         entries.length +
         (dbSnapshot != null ? 1 : 0) +
         (prefsMap != null ? 1 : 0);
+    final createdAtUtc = DateTime.now().toUtc().toIso8601String();
+    final appVersion = await _readAppVersion();
 
-    if (await tempArchive.exists()) await tempArchive.delete();
-    final encoder = ZipFileEncoder();
-    encoder.create(tempArchive.path, level: DeflateLevel.bestSpeed);
-    var encoderOpen = true;
+    onProgress?.call(
+      RewindBoxCenterProgress(
+        phase: RewindBoxCenterPhase.archiving,
+        completed: 0,
+        total: totalSteps,
+        detail: backupFileName,
+      ),
+    );
 
-    final manifestEntries = <Map<String, Object?>>[];
-    final engines = <String>{};
-    var savesCount = 0;
-    var savestatesCount = 0;
-    var configCount = 0;
-    var totalBytes = 0;
-    var completed = 0;
-
-    try {
-      for (final entry in entries) {
-        onProgress?.call(
-          RewindBoxCenterProgress(
-            phase: RewindBoxCenterPhase.archiving,
-            completed: completed,
-            total: totalSteps,
-            detail: p.basename(entry.relativePath),
-          ),
-        );
-        final digest = await _sha256File(entry.file);
-        await encoder.addFile(entry.file, entry.archivePath);
-        manifestEntries.add(<String, Object?>{
+    final serializedEntries = <Map<String, Object>>[
+      for (final entry in entries)
+        <String, Object>{
+          'filePath': entry.file.path,
           'rootId': entry.rootId,
           'relativePath': entry.relativePath,
           'archivePath': entry.archivePath,
           'category': entry.category.name,
           'engine': entry.engine,
-          'size': entry.sizeBytes,
-          'sha256': digest,
-        });
-        engines.add(entry.engine);
-        totalBytes += entry.sizeBytes;
-        switch (entry.category) {
-          case BackupCategory.saves:
-            savesCount++;
-            break;
-          case BackupCategory.savestates:
-            savestatesCount++;
-            break;
-          case BackupCategory.config:
-            configCount++;
-            break;
-        }
-        completed++;
-      }
+          'sizeBytes': entry.sizeBytes,
+        },
+    ];
+    final prefsJsonBytes = prefsMap != null
+        ? Uint8List.fromList(
+            utf8.encode(const JsonEncoder.withIndent('  ').convert(prefsMap)),
+          )
+        : null;
+    final dbSnapshotPath = dbSnapshot?.path;
+    final outputArchivePath = tempArchive.path;
 
-      if (dbSnapshot != null) {
-        onProgress?.call(
-          RewindBoxCenterProgress(
-            phase: RewindBoxCenterPhase.archiving,
-            completed: completed,
-            total: totalSteps,
-            detail: 'data.sqlite',
-          ),
-        );
-        final dbBytes = await dbSnapshot.length();
-        final dbSha = await _sha256File(dbSnapshot);
-        await encoder.addFile(dbSnapshot, _dbArchivePath);
-        manifestEntries.add(<String, Object?>{
-          'rootId': 'userData',
-          'relativePath': 'data.sqlite',
-          'archivePath': _dbArchivePath,
-          'category': BackupCategory.config.name,
-          'engine': 'rewindbox',
-          'size': dbBytes,
-          'sha256': dbSha,
-          'isDatabase': true,
-        });
-        engines.add('rewindbox');
-        configCount++;
-        totalBytes += dbBytes;
-        completed++;
-      }
-
-      if (prefsMap != null) {
-        final prefsBytes = utf8.encode(
-          const JsonEncoder.withIndent('  ').convert(prefsMap),
-        );
-        final prefsSha = sha256.convert(prefsBytes).toString();
-        encoder.addArchiveFile(
-          ArchiveFile.bytes(_prefsArchivePath, prefsBytes),
-        );
-        manifestEntries.add(<String, Object?>{
-          'rootId': 'prefs',
-          'relativePath': 'shared_preferences.json',
-          'archivePath': _prefsArchivePath,
-          'category': BackupCategory.config.name,
-          'engine': 'rewindbox',
-          'size': prefsBytes.length,
-          'sha256': prefsSha,
-          'isPreferences': true,
-        });
-        engines.add('rewindbox');
-        configCount++;
-        totalBytes += prefsBytes.length;
-        completed++;
-      }
-
-      final createdAtUtc = DateTime.now().toUtc().toIso8601String();
-      final appVersion = await _readAppVersion();
-      final sortedEngines = engines.toList()..sort();
-
-      final manifest = <String, Object?>{
-        'schemaVersion': schemaVersion,
-        'createdAtUtc': createdAtUtc,
-        'appVersion': appVersion,
-        'totalBytes': totalBytes,
-        'fileCount': manifestEntries.length,
-        'savesCount': savesCount,
-        'savestatesCount': savestatesCount,
-        'configCount': configCount,
-        'engines': sortedEngines,
-        'entries': manifestEntries,
-      };
-      encoder.addArchiveFile(
-        ArchiveFile.bytes(
-          _manifestFileName,
-          utf8.encode(jsonEncode(manifest)),
-        ),
-      );
-
-      await encoder.close();
-      encoderOpen = false;
-
-      if (!await tempArchive.exists() || await tempArchive.length() == 0) {
-        throw const RewindBoxCenterException(
-          'archiveFailed',
-          'Generated backup archive is empty.',
-        );
-      }
-
-      final archiveSize = await tempArchive.length();
-      final summary = RewindBoxBackupSummary(
+    final encoded = await Isolate.run(
+      () => _encodeBackupArchiveInIsolate(
+        entries: serializedEntries,
+        dbSnapshotPath: dbSnapshotPath,
+        prefsJsonBytes: prefsJsonBytes,
+        outputArchivePath: outputArchivePath,
         createdAtUtc: createdAtUtc,
         appVersion: appVersion,
-        totalBytes: totalBytes,
-        fileCount: manifestEntries.length,
-        savesCount: savesCount,
-        savestatesCount: savestatesCount,
-        configCount: configCount,
-        engines: sortedEngines,
-        isDownloaded: true,
-        archiveSizeBytes: archiveSize,
-        sourceLabel: sourceLabel,
-      );
+        schemaVersion: schemaVersion,
+        manifestFileName: _manifestFileName,
+        dbArchivePath: _dbArchivePath,
+        prefsArchivePath: _prefsArchivePath,
+      ),
+    );
 
-      await tempMeta.writeAsString(
-        const JsonEncoder.withIndent('  ').convert(summary.toJson()),
-        flush: true,
-      );
+    final summary = RewindBoxBackupSummary(
+      createdAtUtc: createdAtUtc,
+      appVersion: appVersion,
+      totalBytes: encoded.totalBytes,
+      fileCount: encoded.fileCount,
+      savesCount: encoded.savesCount,
+      savestatesCount: encoded.savestatesCount,
+      configCount: encoded.configCount,
+      engines: encoded.engines,
+      isDownloaded: true,
+      archiveSizeBytes: encoded.archiveSize,
+      sourceLabel: sourceLabel,
+    );
 
-      return (
-        archiveFile: tempArchive,
-        metaFile: tempMeta,
-        summary: summary,
-        archiveSize: archiveSize,
-        createdAtUtc: createdAtUtc,
-        fileCount: manifestEntries.length,
-      );
-    } catch (_) {
-      if (encoderOpen) {
-        try {
-          await encoder.close();
-        } catch (_) {}
-      }
-      rethrow;
-    }
+    await tempMeta.writeAsString(
+      const JsonEncoder.withIndent('  ').convert(summary.toJson()),
+      flush: true,
+    );
+
+    onProgress?.call(
+      RewindBoxCenterProgress(
+        phase: RewindBoxCenterPhase.archiving,
+        completed: totalSteps,
+        total: totalSteps,
+        detail: backupFileName,
+      ),
+    );
+
+    return (
+      archiveFile: tempArchive,
+      metaFile: tempMeta,
+      summary: summary,
+      archiveSize: encoded.archiveSize,
+      createdAtUtc: createdAtUtc,
+      fileCount: encoded.fileCount,
+    );
   }
 
   static Future<RewindBoxBackupResult> createOrUpdateBackup({
@@ -1542,7 +1931,12 @@ abstract final class RewindBoxCenterService {
             relativePath: backupFileName,
             fallbackDirectoryPath: fallbackDir,
           );
-          replacedPrevious = existingInfo.exists;
+          final legacyInfo = await ExternalFolderAccess.coordinatedInspectFile(
+            key: bookmarkKey,
+            relativePath: legacyBackupFileName,
+            fallbackDirectoryPath: fallbackDir,
+          );
+          replacedPrevious = existingInfo.exists || legacyInfo.exists;
         }
 
         final built = await _buildLocalBackupArchive(
@@ -1564,7 +1958,7 @@ abstract final class RewindBoxCenterService {
           replacedPrevious = await RewindBoxGoogleDriveService.replaceFile(
             fileName: backupFileName,
             sourceFile: built.archiveFile,
-            mimeType: 'application/octet-stream',
+            mimeType: 'application/zip',
             onProgress: (sent, total) {
               onProgress?.call(
                 RewindBoxCenterProgress(
@@ -1581,6 +1975,17 @@ abstract final class RewindBoxCenterService {
             sourceFile: built.metaFile,
             mimeType: 'application/json',
           );
+          try {
+            final removedLegacy =
+                await RewindBoxGoogleDriveService.deleteFile(
+                  legacyBackupFileName,
+                );
+            if (removedLegacy) replacedPrevious = true;
+          } catch (error) {
+            _log.w(
+              'RewindBox Center: legacy Drive backup cleanup skipped: $error',
+            );
+          }
         } else {
           final fallbackDir = settings.linkedFolderPath.isEmpty
               ? null
@@ -1620,6 +2025,17 @@ abstract final class RewindBoxCenterService {
             sourcePath: built.metaFile.path,
             fallbackDirectoryPath: fallbackDir,
           );
+          try {
+            await ExternalFolderAccess.coordinatedDeleteFile(
+              key: bookmarkKey,
+              relativePath: legacyBackupFileName,
+              fallbackDirectoryPath: fallbackDir,
+            );
+          } catch (error) {
+            _log.w(
+              'RewindBox Center: legacy cloud backup cleanup skipped: $error',
+            );
+          }
         }
 
         final latest = await loadSettings();
@@ -1717,9 +2133,9 @@ abstract final class RewindBoxCenterService {
     if (settings.isGoogleDrive) {
       final workDir = await _createOperationWorkDir('inspect');
       try {
-        final info = await RewindBoxGoogleDriveService.inspectFile(
-          backupFileName,
-        );
+        final info =
+            await RewindBoxGoogleDriveService.inspectFile(backupFileName) ??
+            await RewindBoxGoogleDriveService.inspectFile(legacyBackupFileName);
         if (info == null) return null;
         try {
           final metaFile = File(p.join(workDir.path, 'inspect.meta.json'));
@@ -1776,12 +2192,22 @@ abstract final class RewindBoxCenterService {
     final fallbackDir = settings.linkedFolderPath.isEmpty
         ? null
         : settings.linkedFolderPath;
-    final archiveInfo = await ExternalFolderAccess.coordinatedInspectFile(
+    var activeArchiveName = backupFileName;
+    var archiveInfo = await ExternalFolderAccess.coordinatedInspectFile(
       key: bookmarkKey,
       relativePath: backupFileName,
       fallbackDirectoryPath: fallbackDir,
     );
-    if (!archiveInfo.exists) return null;
+    if (!archiveInfo.exists) {
+      final legacyInfo = await ExternalFolderAccess.coordinatedInspectFile(
+        key: bookmarkKey,
+        relativePath: legacyBackupFileName,
+        fallbackDirectoryPath: fallbackDir,
+      );
+      if (!legacyInfo.exists) return null;
+      activeArchiveName = legacyBackupFileName;
+      archiveInfo = legacyInfo;
+    }
 
     final metaInfo = await ExternalFolderAccess.coordinatedInspectFile(
       key: bookmarkKey,
@@ -1813,10 +2239,10 @@ abstract final class RewindBoxCenterService {
       }
 
       if (archiveInfo.isDownloaded) {
-        final tempZip = p.join(workDir.path, 'inspect.rbbackup');
+        final tempZip = p.join(workDir.path, activeArchiveName);
         await ExternalFolderAccess.coordinatedCopyOutFile(
           key: bookmarkKey,
-          relativePath: backupFileName,
+          relativePath: activeArchiveName,
           destinationPath: tempZip,
           fallbackDirectoryPath: fallbackDir,
         );
@@ -1872,9 +2298,10 @@ abstract final class RewindBoxCenterService {
   static Future<RewindBoxBackupSummary> inspectLocalArchive(
     String archivePath,
   ) async {
+    final resolvedPath = await _resolveLocalArchivePath(archivePath);
     return _readSummaryFromArchive(
-      archivePath,
-      sourceLabel: p.basename(archivePath),
+      resolvedPath,
+      sourceLabel: p.basename(resolvedPath),
     );
   }
 
@@ -1882,44 +2309,26 @@ abstract final class RewindBoxCenterService {
     String archivePath, {
     String sourceLabel = '',
   }) async {
-    final file = File(archivePath);
-    if (!await file.exists()) {
-      throw const RewindBoxCenterException('backupMissing');
-    }
-    final size = await file.length();
-    InputFileStream? input;
-    try {
-      input = InputFileStream(archivePath);
-      final archive = ZipDecoder().decodeStream(input);
-      final manifestFile = archive.findFile(_manifestFileName);
-      if (manifestFile == null) {
-        throw const RewindBoxCenterException('invalidArchive');
-      }
-      final manifestBytes = manifestFile.readBytes();
-      if (manifestBytes == null) {
-        throw const RewindBoxCenterException('invalidArchive');
-      }
-      final decoded = jsonDecode(utf8.decode(manifestBytes));
-      if (decoded is! Map) {
-        throw const RewindBoxCenterException('invalidArchive');
-      }
-      final map = Map<String, dynamic>.from(decoded);
-      if ((map['schemaVersion'] as num?)?.toInt() != schemaVersion) {
-        throw const RewindBoxCenterException('unsupportedVersion');
-      }
-      return RewindBoxBackupSummary.fromJson(
-        map,
-        isDownloaded: true,
-        archiveSizeBytes: size,
-        sourceLabel: sourceLabel,
+    final result = await Isolate.run(
+      () => _readArchiveSummaryInIsolate(
+        archivePath: archivePath,
+        manifestFileName: _manifestFileName,
+        expectedSchemaVersion: schemaVersion,
+      ),
+    );
+    if (result['ok'] != true) {
+      throw RewindBoxCenterException(
+        result['code']?.toString() ?? 'invalidArchive',
       );
-    } on RewindBoxCenterException {
-      rethrow;
-    } on FormatException {
-      throw const RewindBoxCenterException('invalidArchive');
-    } finally {
-      input?.closeSync();
     }
+    final size = (result['size'] as num).toInt();
+    final map = Map<String, dynamic>.from(result['manifest'] as Map);
+    return RewindBoxBackupSummary.fromJson(
+      map,
+      isDownloaded: true,
+      archiveSizeBytes: size,
+      sourceLabel: sourceLabel,
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -1941,17 +2350,23 @@ abstract final class RewindBoxCenterService {
       if (settings.isGoogleDrive) {
         final workDir = await _createOperationWorkDir('restore-cloud');
         try {
+          final existingZip = await RewindBoxGoogleDriveService.inspectFile(
+            backupFileName,
+          );
+          final remoteName = existingZip != null
+              ? backupFileName
+              : legacyBackupFileName;
           onProgress?.call(
-            const RewindBoxCenterProgress(
+            RewindBoxCenterProgress(
               phase: RewindBoxCenterPhase.downloading,
               completed: 0,
               total: 1,
-              detail: backupFileName,
+              detail: remoteName,
             ),
           );
-          final localZip = File(p.join(workDir.path, 'restore.rbbackup'));
+          final localZip = File(p.join(workDir.path, remoteName));
           await RewindBoxGoogleDriveService.downloadFile(
-            fileName: backupFileName,
+            fileName: remoteName,
             destinationFile: localZip,
             onProgress: (received, total) {
               onProgress?.call(
@@ -1959,7 +2374,7 @@ abstract final class RewindBoxCenterService {
                   phase: RewindBoxCenterPhase.downloading,
                   completed: received,
                   total: total,
-                  detail: backupFileName,
+                  detail: remoteName,
                 ),
               );
             },
@@ -1995,29 +2410,39 @@ abstract final class RewindBoxCenterService {
       final fallbackDir = settings.linkedFolderPath.isEmpty
           ? null
           : settings.linkedFolderPath;
-      final archiveInfo = await ExternalFolderAccess.coordinatedInspectFile(
+      var activeArchiveName = backupFileName;
+      var archiveInfo = await ExternalFolderAccess.coordinatedInspectFile(
         key: bookmarkKey,
         relativePath: backupFileName,
         fallbackDirectoryPath: fallbackDir,
       );
       if (!archiveInfo.exists) {
-        throw const RewindBoxCenterException('backupMissing');
+        final legacyInfo = await ExternalFolderAccess.coordinatedInspectFile(
+          key: bookmarkKey,
+          relativePath: legacyBackupFileName,
+          fallbackDirectoryPath: fallbackDir,
+        );
+        if (!legacyInfo.exists) {
+          throw const RewindBoxCenterException('backupMissing');
+        }
+        activeArchiveName = legacyBackupFileName;
+        archiveInfo = legacyInfo;
       }
 
       final workDir = await _createOperationWorkDir('restore-cloud');
       try {
         onProgress?.call(
-          const RewindBoxCenterProgress(
+          RewindBoxCenterProgress(
             phase: RewindBoxCenterPhase.downloading,
             completed: 0,
             total: 1,
-            detail: backupFileName,
+            detail: activeArchiveName,
           ),
         );
-        final localZip = p.join(workDir.path, 'restore.rbbackup');
+        final localZip = p.join(workDir.path, activeArchiveName);
         await ExternalFolderAccess.coordinatedCopyOutFile(
           key: bookmarkKey,
-          relativePath: backupFileName,
+          relativePath: activeArchiveName,
           destinationPath: localZip,
           fallbackDirectoryPath: fallbackDir,
         );
@@ -2050,8 +2475,9 @@ abstract final class RewindBoxCenterService {
       }
       final workDir = await _createOperationWorkDir('restore-local');
       try {
+        final resolvedPath = await _resolveLocalArchivePath(archivePath);
         return await _restoreArchiveFile(
-          archivePath,
+          resolvedPath,
           categories: categories,
           workDir: workDir,
           onProgress: onProgress,
@@ -2077,10 +2503,33 @@ abstract final class RewindBoxCenterService {
     }
 
     final roots = await _resolveRoots();
-    final stageDir = Directory(p.join(workDir.path, 'stage'));
-    await stageDir.create(recursive: true);
+    final stageDirPath = p.join(workDir.path, 'stage');
+    final selectedCategoryNames = categories.map((c) => c.name).toSet();
 
-    InputFileStream? input;
+    onProgress?.call(
+      const RewindBoxCenterProgress(
+        phase: RewindBoxCenterPhase.verifying,
+        completed: 0,
+        total: 1,
+      ),
+    );
+
+    final extracted = await Isolate.run(
+      () => _extractAndVerifyArchiveInIsolate(
+        archivePath: archivePath,
+        stageDirPath: stageDirPath,
+        selectedCategoryNames: selectedCategoryNames,
+        manifestFileName: _manifestFileName,
+        expectedSchemaVersion: schemaVersion,
+      ),
+    );
+    if (extracted['ok'] != true) {
+      throw RewindBoxCenterException(
+        extracted['code']?.toString() ?? 'invalidArchive',
+        extracted['detail']?.toString() ?? '',
+      );
+    }
+
     final stagedItems = <({
       Map<String, dynamic> meta,
       File stagedFile,
@@ -2089,115 +2538,40 @@ abstract final class RewindBoxCenterService {
     File? stagedDatabase;
     File? stagedPrefs;
 
-    try {
-      input = InputFileStream(archivePath);
-      final Archive archive;
-      final Map<String, dynamic> manifest;
-      try {
-        archive = ZipDecoder().decodeStream(input);
-        final manifestFile = archive.findFile(_manifestFileName);
-        if (manifestFile == null) {
-          throw const RewindBoxCenterException('invalidArchive');
-        }
-        final manifestBytes = manifestFile.readBytes();
-        if (manifestBytes == null) {
-          throw const RewindBoxCenterException('invalidArchive');
-        }
-        final decoded = jsonDecode(utf8.decode(manifestBytes));
-        if (decoded is! Map) {
-          throw const RewindBoxCenterException('invalidArchive');
-        }
-        manifest = Map<String, dynamic>.from(decoded);
-      } on RewindBoxCenterException {
-        rethrow;
-      } on FormatException {
-        throw const RewindBoxCenterException('invalidArchive');
-      }
-      if ((manifest['schemaVersion'] as num?)?.toInt() != schemaVersion) {
-        throw const RewindBoxCenterException('unsupportedVersion');
-      }
-      final rawEntries = manifest['entries'];
-      if (rawEntries is! List) {
-        throw const RewindBoxCenterException('invalidArchive');
-      }
+    for (final raw in extracted['items'] as List) {
+      final item = Map<String, dynamic>.from(raw as Map);
+      final stagedFile = File(item['stagedPath'] as String);
+      final rootId = item['rootId'] as String;
+      final relPath = item['relativePath'] as String;
+      final catName = item['categoryName'] as String;
+      final isDb = item['isDatabase'] == true;
+      final isPrefs = item['isPreferences'] == true;
 
-      final selected = <Map<String, dynamic>>[];
-      for (final raw in rawEntries) {
-        if (raw is! Map) {
-          throw const RewindBoxCenterException('invalidArchive');
+      if (isPrefs) {
+        stagedPrefs = stagedFile;
+      } else if (isDb) {
+        stagedDatabase = stagedFile;
+      } else {
+        final rootPath = roots[rootId];
+        if (rootPath == null || !_isSafeRelativePath(relPath)) {
+          throw RewindBoxCenterException('invalidArchive', relPath);
         }
-        final entry = Map<String, dynamic>.from(raw);
-        final catName = entry['category']?.toString();
-        final cat = BackupCategory.values
-            .where((c) => c.name == catName)
-            .firstOrNull;
-        if (cat == null || !categories.contains(cat)) continue;
-        selected.add(entry);
-      }
-
-      // Phase 1: Extract every selected file into staging and verify SHA-256
-      // before modifying a single local file.
-      var index = 0;
-      for (final entry in selected) {
-        final archiveName = entry['archivePath']?.toString() ?? '';
-        final expectedSha = entry['sha256']?.toString().toLowerCase() ?? '';
-        final rootId = entry['rootId']?.toString() ?? '';
-        final relPath = entry['relativePath']?.toString() ?? '';
-        final isDb = entry['isDatabase'] == true;
-        final isPrefs = entry['isPreferences'] == true;
-
-        onProgress?.call(
-          RewindBoxCenterProgress(
-            phase: RewindBoxCenterPhase.verifying,
-            completed: index,
-            total: selected.length,
-            detail: p.basename(relPath),
-          ),
+        final targetPath = p.normalize(
+          p.join(rootPath, relPath.replaceAll('/', Platform.pathSeparator)),
         );
-
-        final zf = archive.findFile(archiveName);
-        if (zf == null) {
-          throw RewindBoxCenterException('corruptArchive', archiveName);
+        if (!p.isWithin(rootPath, targetPath)) {
+          throw RewindBoxCenterException('invalidArchive', relPath);
         }
-
-        final stagedFile = File(p.join(stageDir.path, 'entry_$index'));
-        final out = OutputFileStream(stagedFile.path);
-        try {
-          zf.writeContent(out);
-        } finally {
-          out.closeSync();
-        }
-
-        final actualSha = await _sha256File(stagedFile);
-        if (expectedSha.isEmpty || actualSha != expectedSha) {
-          throw RewindBoxCenterException('checksumMismatch', relPath);
-        }
-
-        if (isPrefs) {
-          stagedPrefs = stagedFile;
-        } else if (isDb) {
-          stagedDatabase = stagedFile;
-        } else {
-          final rootPath = roots[rootId];
-          if (rootPath == null || !_isSafeRelativePath(relPath)) {
-            throw RewindBoxCenterException('invalidArchive', relPath);
-          }
-          final targetPath = p.normalize(
-            p.join(rootPath, relPath.replaceAll('/', Platform.pathSeparator)),
-          );
-          if (!p.isWithin(rootPath, targetPath)) {
-            throw RewindBoxCenterException('invalidArchive', relPath);
-          }
-          stagedItems.add((
-            meta: entry,
-            stagedFile: stagedFile,
-            targetPath: targetPath,
-          ));
-        }
-        index++;
+        stagedItems.add((
+          meta: <String, dynamic>{
+            'rootId': rootId,
+            'relativePath': relPath,
+            'category': catName,
+          },
+          stagedFile: stagedFile,
+          targetPath: targetPath,
+        ));
       }
-    } finally {
-      input?.closeSync();
     }
 
     // Phase 2: Save previous local files into a bounded pre-restore safety
@@ -2357,6 +2731,9 @@ abstract final class RewindBoxCenterService {
   /// never deletes any local file inside RewindBox.
   static Future<void> syncAfterGameSessionIfEnabled() async {
     try {
+      if (autoSyncDelay > Duration.zero) {
+        await Future<void>.delayed(autoSyncDelay);
+      }
       final settings = await loadSettings();
       if (!settings.keepLocalAndCloud || !settings.hasLinkedFolder) return;
       if (isBusy) return;

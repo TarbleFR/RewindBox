@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
 import '../../l10n/rewindbox_center_locale.dart';
@@ -14,14 +15,82 @@ import '../libretro/libretro_skin_manager_screen.dart';
 /// Settings › Tools › "RewindBox Center".
 ///
 /// Centralizes Cloud backup and restore for RewindBox saves, save states, and
-/// configuration using an iOS security-scoped folder bookmark pointing to
-/// iCloud Drive or Google Drive via Apple Files (no paid iCloud entitlement,
-/// no OAuth client ID, 100% compatible with SideStore/AltStore).
+/// configuration using a browsable console-organized `.zip` archive (plus a
+/// `.meta.json` summary) on iCloud Drive (security-scoped bookmark) or Google
+/// Drive (native OAuth 2.0 PKCE, `drive.file` scope). No paid Apple entitlement
+/// or backend server is required; compatible with SideStore/AltStore.
 class RewindBoxCenterScreen extends StatefulWidget {
   const RewindBoxCenterScreen({super.key});
 
   @override
   State<RewindBoxCenterScreen> createState() => _RewindBoxCenterScreenState();
+}
+
+/// Same keyboard rules as [LibretroPageNavigation.libretroPage] for Flutter
+/// dialogs shown above the page so Enter and D-pad arrows never double-fire.
+Widget _dialogShell(Widget child) => Shortcuts(
+  shortcuts: const <ShortcutActivator, Intent>{
+    SingleActivator(LogicalKeyboardKey.enter):
+        DoNothingAndStopPropagationIntent(),
+    SingleActivator(LogicalKeyboardKey.numpadEnter):
+        DoNothingAndStopPropagationIntent(),
+  },
+  child: Actions(
+    actions: <Type, Action<Intent>>{DirectionalFocusIntent: DoNothingAction()},
+    child: child,
+  ),
+);
+
+/// High-visibility controller/keyboard focus ring that also scrolls the
+/// focused control into view when navigating with a D-pad or analog stick.
+class _CenterFocusBox extends StatefulWidget {
+  const _CenterFocusBox({required this.child, this.radius = 22});
+
+  final Widget child;
+  final double radius;
+
+  @override
+  State<_CenterFocusBox> createState() => _CenterFocusBoxState();
+}
+
+class _CenterFocusBoxState extends State<_CenterFocusBox> {
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final primary = Theme.of(context).colorScheme.primary;
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onFocusChange: (focused) {
+        if (!mounted || focused == _focused) return;
+        setState(() => _focused = focused);
+        if (focused) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            Scrollable.ensureVisible(
+              context,
+              alignment: 0.5,
+              duration: const Duration(milliseconds: 140),
+            );
+          });
+        }
+      },
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 120),
+        padding: const EdgeInsets.all(2),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(widget.radius),
+          color: _focused ? primary.withValues(alpha: 0.14) : Colors.transparent,
+          border: Border.all(
+            color: _focused ? primary : Colors.transparent,
+            width: 2.5,
+          ),
+        ),
+        child: widget.child,
+      ),
+    );
+  }
 }
 
 class _RewindBoxCenterScreenState extends State<RewindBoxCenterScreen>
@@ -175,6 +244,9 @@ class _RewindBoxCenterScreenState extends State<RewindBoxCenterScreen>
           String? validationError;
           return StatefulBuilder(
             builder: (context, setDialogState) => AlertDialog(
+              backgroundColor: Theme.of(
+                context,
+              ).colorScheme.surfaceContainerHigh,
               title: Text(_t(RewindBoxCenterLocale.googleClientIdTitle)),
               content: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -331,12 +403,13 @@ class _RewindBoxCenterScreenState extends State<RewindBoxCenterScreen>
   Future<void> _linkFolder(CloudProviderHint preferredProvider) async {
     if (_working) return;
     final providerName = _providerLabel(preferredProvider);
-    pausePageNavigation();
-    bool? confirmed;
-    try {
-      confirmed = await showDialog<bool>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => _dialogShell(
+        AlertDialog(
+          backgroundColor: Theme.of(dialogContext)
+              .colorScheme
+              .surfaceContainerHigh,
           title: Text(
             _tf(RewindBoxCenterLocale.pickerHintTitle, {
               'provider': providerName,
@@ -348,20 +421,30 @@ class _RewindBoxCenterScreenState extends State<RewindBoxCenterScreen>
             }),
           ),
           actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: Text(_t(RewindBoxCenterLocale.cancel)),
+            _CenterFocusBox(
+              radius: 20,
+              child: TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(false),
+                child: Text(_t(RewindBoxCenterLocale.cancel)),
+              ),
             ),
-            FilledButton.icon(
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              icon: const Icon(Symbols.folder_open_rounded, size: 18),
-              label: Text(_t(RewindBoxCenterLocale.continueToPicker)),
+            _CenterFocusBox(
+              radius: 20,
+              child: FilledButton.icon(
+                autofocus: true,
+                onPressed: () => Navigator.of(dialogContext).pop(true),
+                icon: const Icon(Symbols.folder_open_rounded, size: 18),
+                label: Text(_t(RewindBoxCenterLocale.continueToPicker)),
+              ),
             ),
           ],
         ),
-      );
-      if (confirmed != true || !mounted) return;
+      ),
+    );
+    if (confirmed != true || !mounted) return;
 
+    pausePageNavigation();
+    try {
       final updated = await RewindBoxCenterService.pickCloudFolder(
         preferredProvider: preferredProvider,
       );
@@ -487,12 +570,14 @@ class _RewindBoxCenterScreenState extends State<RewindBoxCenterScreen>
 
   Future<Set<BackupCategory>?> _askRestoreCategories(
     String sourceLabel,
-  ) async {
-    pausePageNavigation();
-    try {
-      return await showDialog<Set<BackupCategory>>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
+  ) {
+    return showDialog<Set<BackupCategory>>(
+      context: context,
+      builder: (dialogContext) => _dialogShell(
+        AlertDialog(
+          backgroundColor: Theme.of(dialogContext)
+              .colorScheme
+              .surfaceContainerHigh,
           title: Text(_t(RewindBoxCenterLocale.restoreDialogTitle)),
           content: Text(
             _tf(RewindBoxCenterLocale.restoreDialogBody, {
@@ -500,41 +585,52 @@ class _RewindBoxCenterScreenState extends State<RewindBoxCenterScreen>
             }),
           ),
           actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: Text(_t(RewindBoxCenterLocale.cancel)),
-            ),
-            TextButton(
-              onPressed: () => Navigator.of(
-                dialogContext,
-              ).pop(const <BackupCategory>{BackupCategory.config}),
-              child: Text(_t(RewindBoxCenterLocale.restoreConfigOnly)),
-            ),
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(
-                const <BackupCategory>{
-                  BackupCategory.saves,
-                  BackupCategory.savestates,
-                },
+            _CenterFocusBox(
+              radius: 20,
+              child: TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: Text(_t(RewindBoxCenterLocale.cancel)),
               ),
-              child: Text(_t(RewindBoxCenterLocale.restoreSavesOnly)),
             ),
-            FilledButton(
-              onPressed: () => Navigator.of(dialogContext).pop(
-                const <BackupCategory>{
-                  BackupCategory.saves,
-                  BackupCategory.savestates,
-                  BackupCategory.config,
-                },
+            _CenterFocusBox(
+              radius: 20,
+              child: TextButton(
+                onPressed: () => Navigator.of(
+                  dialogContext,
+                ).pop(const <BackupCategory>{BackupCategory.config}),
+                child: Text(_t(RewindBoxCenterLocale.restoreConfigOnly)),
               ),
-              child: Text(_t(RewindBoxCenterLocale.restoreAll)),
+            ),
+            _CenterFocusBox(
+              radius: 20,
+              child: TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(
+                  const <BackupCategory>{
+                    BackupCategory.saves,
+                    BackupCategory.savestates,
+                  },
+                ),
+                child: Text(_t(RewindBoxCenterLocale.restoreSavesOnly)),
+              ),
+            ),
+            _CenterFocusBox(
+              radius: 20,
+              child: FilledButton(
+                autofocus: true,
+                onPressed: () => Navigator.of(dialogContext).pop(
+                  const <BackupCategory>{
+                    BackupCategory.saves,
+                    BackupCategory.savestates,
+                    BackupCategory.config,
+                  },
+                ),
+                child: Text(_t(RewindBoxCenterLocale.restoreAll)),
+              ),
             ),
           ],
         ),
-      );
-    } finally {
-      resumePageNavigation();
-    }
+      ),
+    );
   }
 
   Future<void> _restoreFromCloud() async {
@@ -669,35 +765,47 @@ class _RewindBoxCenterScreenState extends State<RewindBoxCenterScreen>
     return libretroPage(
       Scaffold(
         appBar: AppBar(
+          leading: (ModalRoute.of(context)?.impliesAppBarDismissal ?? false)
+              ? const ExcludeFocus(child: BackButton())
+              : null,
           title: Text(_t(RewindBoxCenterLocale.screenTitle)),
           actions: [
             if (_settings.hasLinkedFolder)
-              IconButton(
-                tooltip: _t(RewindBoxCenterLocale.refresh),
-                onPressed: (_working || _inspecting)
-                    ? null
-                    : _refreshCloudSummary,
-                icon: const Icon(Symbols.refresh_rounded),
+              Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: _CenterFocusBox(
+                  radius: 22,
+                  child: IconButton(
+                    tooltip: _t(RewindBoxCenterLocale.refresh),
+                    onPressed: (_working || _inspecting)
+                        ? null
+                        : _refreshCloudSummary,
+                    icon: const Icon(Symbols.refresh_rounded),
+                  ),
+                ),
               ),
           ],
         ),
         body: !_loaded
             ? const Center(child: CircularProgressIndicator())
-            : ListView(
+            : SingleChildScrollView(
                 padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
-                children: [
-                  if (_progress != null) ...[
-                    _buildProgressBanner(context, scheme, _progress!),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (_progress != null) ...[
+                      _buildProgressBanner(context, scheme, _progress!),
+                      const SizedBox(height: 16),
+                    ],
+                    _buildDestinationCard(context, scheme),
                     const SizedBox(height: 16),
+                    _buildKeepLocalCard(context, scheme),
+                    const SizedBox(height: 16),
+                    _buildIncludedCategoriesCard(context, scheme),
+                    const SizedBox(height: 16),
+                    _buildBackupRestoreCard(context, scheme),
                   ],
-                  _buildDestinationCard(context, scheme),
-                  const SizedBox(height: 16),
-                  _buildKeepLocalCard(context, scheme),
-                  const SizedBox(height: 16),
-                  _buildIncludedCategoriesCard(context, scheme),
-                  const SizedBox(height: 16),
-                  _buildBackupRestoreCard(context, scheme),
-                ],
+                ),
               ),
       ),
     );
@@ -793,23 +901,33 @@ class _RewindBoxCenterScreenState extends State<RewindBoxCenterScreen>
               spacing: 10,
               runSpacing: 8,
               children: [
-                FilledButton.tonalIcon(
-                  onPressed: _working
-                      ? null
-                      : () => _linkFolder(CloudProviderHint.icloud),
-                  icon: const Icon(Symbols.cloud_done_rounded, size: 18),
-                  label: Text(_t(RewindBoxCenterLocale.linkICloud)),
+                _CenterFocusBox(
+                  radius: 22,
+                  child: FilledButton.tonalIcon(
+                    autofocus: true,
+                    onPressed: _working
+                        ? null
+                        : () => _linkFolder(CloudProviderHint.icloud),
+                    icon: const Icon(Symbols.cloud_done_rounded, size: 18),
+                    label: Text(_t(RewindBoxCenterLocale.linkICloud)),
+                  ),
                 ),
-                FilledButton.tonalIcon(
-                  onPressed: _working ? null : _connectGoogleDrive,
-                  icon: const Icon(Symbols.add_to_drive_rounded, size: 18),
-                  label: Text(_t(RewindBoxCenterLocale.linkGoogleDrive)),
+                _CenterFocusBox(
+                  radius: 22,
+                  child: FilledButton.tonalIcon(
+                    onPressed: _working ? null : _connectGoogleDrive,
+                    icon: const Icon(Symbols.add_to_drive_rounded, size: 18),
+                    label: Text(_t(RewindBoxCenterLocale.linkGoogleDrive)),
+                  ),
                 ),
                 if (linked)
-                  TextButton.icon(
-                    onPressed: _working ? null : _unlinkFolder,
-                    icon: const Icon(Symbols.link_off_rounded, size: 18),
-                    label: Text(_t(RewindBoxCenterLocale.unlinkFolder)),
+                  _CenterFocusBox(
+                    radius: 22,
+                    child: TextButton.icon(
+                      onPressed: _working ? null : _unlinkFolder,
+                      icon: const Icon(Symbols.link_off_rounded, size: 18),
+                      label: Text(_t(RewindBoxCenterLocale.unlinkFolder)),
+                    ),
                   ),
               ],
             ),
@@ -824,22 +942,31 @@ class _RewindBoxCenterScreenState extends State<RewindBoxCenterScreen>
     return Card(
       child: Column(
         children: [
-          CheckboxListTile(
-            value: _settings.keepLocalAndCloud,
-            onChanged: (!linked || _working)
-                ? null
-                : (value) => _toggleKeepLocalAndCloud(value ?? false),
-            secondary: Icon(
-              Symbols.sync_rounded,
-              color: linked ? scheme.primary : scheme.onSurfaceVariant,
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            child: _CenterFocusBox(
+              radius: 12,
+              child: CheckboxListTile(
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                value: _settings.keepLocalAndCloud,
+                onChanged: (!linked || _working)
+                    ? null
+                    : (value) => _toggleKeepLocalAndCloud(value ?? false),
+                secondary: Icon(
+                  Symbols.sync_rounded,
+                  color: linked ? scheme.primary : scheme.onSurfaceVariant,
+                ),
+                title: Text(_t(RewindBoxCenterLocale.keepLocalTitle)),
+                subtitle: Text(
+                  linked
+                      ? _t(RewindBoxCenterLocale.keepLocalSubtitle)
+                      : _t(RewindBoxCenterLocale.keepLocalRequiresFolder),
+                ),
+                controlAffinity: ListTileControlAffinity.trailing,
+              ),
             ),
-            title: Text(_t(RewindBoxCenterLocale.keepLocalTitle)),
-            subtitle: Text(
-              linked
-                  ? _t(RewindBoxCenterLocale.keepLocalSubtitle)
-                  : _t(RewindBoxCenterLocale.keepLocalRequiresFolder),
-            ),
-            controlAffinity: ListTileControlAffinity.trailing,
           ),
           if (_settings.lastSyncUtc != null &&
               _settings.lastSyncUtc!.isNotEmpty)
@@ -895,29 +1022,58 @@ class _RewindBoxCenterScreenState extends State<RewindBoxCenterScreen>
               ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
             ),
           ),
-          CheckboxListTile(
-            value: _settings.includeSaves,
-            onChanged: _working
-                ? null
-                : (v) => _toggleCategory(includeSaves: v ?? true),
-            title: Text(_t(RewindBoxCenterLocale.includeSaves)),
-            subtitle: Text(_t(RewindBoxCenterLocale.includeSavesSubtitle)),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            child: _CenterFocusBox(
+              radius: 12,
+              child: CheckboxListTile(
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                value: _settings.includeSaves,
+                onChanged: _working
+                    ? null
+                    : (v) => _toggleCategory(includeSaves: v ?? true),
+                title: Text(_t(RewindBoxCenterLocale.includeSaves)),
+                subtitle: Text(_t(RewindBoxCenterLocale.includeSavesSubtitle)),
+              ),
+            ),
           ),
-          CheckboxListTile(
-            value: _settings.includeSavestates,
-            onChanged: _working
-                ? null
-                : (v) => _toggleCategory(includeSavestates: v ?? true),
-            title: Text(_t(RewindBoxCenterLocale.includeSavestates)),
-            subtitle: Text(_t(RewindBoxCenterLocale.includeSavestatesSubtitle)),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            child: _CenterFocusBox(
+              radius: 12,
+              child: CheckboxListTile(
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                value: _settings.includeSavestates,
+                onChanged: _working
+                    ? null
+                    : (v) => _toggleCategory(includeSavestates: v ?? true),
+                title: Text(_t(RewindBoxCenterLocale.includeSavestates)),
+                subtitle: Text(
+                  _t(RewindBoxCenterLocale.includeSavestatesSubtitle),
+                ),
+              ),
+            ),
           ),
-          CheckboxListTile(
-            value: _settings.includeConfig,
-            onChanged: _working
-                ? null
-                : (v) => _toggleCategory(includeConfig: v ?? true),
-            title: Text(_t(RewindBoxCenterLocale.includeConfig)),
-            subtitle: Text(_t(RewindBoxCenterLocale.includeConfigSubtitle)),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(6, 2, 6, 6),
+            child: _CenterFocusBox(
+              radius: 12,
+              child: CheckboxListTile(
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                value: _settings.includeConfig,
+                onChanged: _working
+                    ? null
+                    : (v) => _toggleCategory(includeConfig: v ?? true),
+                title: Text(_t(RewindBoxCenterLocale.includeConfig)),
+                subtitle: Text(_t(RewindBoxCenterLocale.includeConfigSubtitle)),
+              ),
+            ),
           ),
         ],
       ),
@@ -996,33 +1152,47 @@ class _RewindBoxCenterScreenState extends State<RewindBoxCenterScreen>
               spacing: 10,
               runSpacing: 10,
               children: [
-                FilledButton.icon(
-                  onPressed:
-                      (_working || !linked || !_settings.hasAnyCategorySelected)
-                      ? null
-                      : _createOrReplaceBackup,
-                  icon: const Icon(Symbols.cloud_upload_rounded, size: 18),
-                  label: Text(_t(RewindBoxCenterLocale.createOrReplaceBackup)),
+                _CenterFocusBox(
+                  radius: 22,
+                  child: FilledButton.icon(
+                    onPressed:
+                        (_working ||
+                            !linked ||
+                            !_settings.hasAnyCategorySelected)
+                        ? null
+                        : _createOrReplaceBackup,
+                    icon: const Icon(Symbols.cloud_upload_rounded, size: 18),
+                    label: Text(_t(RewindBoxCenterLocale.createOrReplaceBackup)),
+                  ),
                 ),
-                FilledButton.tonalIcon(
-                  onPressed: (_working || !linked || summary == null)
-                      ? null
-                      : _restoreFromCloud,
-                  icon: const Icon(Symbols.cloud_download_rounded, size: 18),
-                  label: Text(_t(RewindBoxCenterLocale.restoreBackup)),
+                _CenterFocusBox(
+                  radius: 22,
+                  child: FilledButton.tonalIcon(
+                    onPressed: (_working || !linked || summary == null)
+                        ? null
+                        : _restoreFromCloud,
+                    icon: const Icon(Symbols.cloud_download_rounded, size: 18),
+                    label: Text(_t(RewindBoxCenterLocale.restoreBackup)),
+                  ),
                 ),
-                OutlinedButton.icon(
-                  onPressed:
-                      (_working || !_settings.hasAnyCategorySelected)
-                      ? null
-                      : _exportBackupToFile,
-                  icon: const Icon(Symbols.ios_share_rounded, size: 18),
-                  label: Text(_t(RewindBoxCenterLocale.exportBackup)),
+                _CenterFocusBox(
+                  radius: 22,
+                  child: OutlinedButton.icon(
+                    onPressed:
+                        (_working || !_settings.hasAnyCategorySelected)
+                        ? null
+                        : _exportBackupToFile,
+                    icon: const Icon(Symbols.ios_share_rounded, size: 18),
+                    label: Text(_t(RewindBoxCenterLocale.exportBackup)),
+                  ),
                 ),
-                OutlinedButton.icon(
-                  onPressed: _working ? null : _restoreFromFile,
-                  icon: const Icon(Symbols.folder_open_rounded, size: 18),
-                  label: Text(_t(RewindBoxCenterLocale.restoreFromFile)),
+                _CenterFocusBox(
+                  radius: 22,
+                  child: OutlinedButton.icon(
+                    onPressed: _working ? null : _restoreFromFile,
+                    icon: const Icon(Symbols.folder_open_rounded, size: 18),
+                    label: Text(_t(RewindBoxCenterLocale.restoreFromFile)),
+                  ),
                 ),
               ],
             ),

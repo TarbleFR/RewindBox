@@ -149,6 +149,8 @@ public class ExternalFolderAccessPlugin: NSObject, FlutterPlugin, UIDocumentPick
             coordinatedReplaceFile(call: call, result: result)
         case "coordinatedCopyOutFile":
             coordinatedCopyOutFile(call: call, result: result)
+        case "coordinatedDeleteFile":
+            coordinatedDeleteFile(call: call, result: result)
         case "exportFile":
             exportFile(call: call, result: result)
         case "authenticateWebSession":
@@ -934,6 +936,63 @@ public class ExternalFolderAccessPlugin: NSObject, FlutterPlugin, UIDocumentPick
                 DispatchQueue.main.async {
                     Self.endCloudBackgroundTask(bgTask)
                     result(FlutterError(code: "CLOUD_READ_FAILED", message: ns.localizedDescription, details: nil))
+                }
+            }
+        }
+    }
+
+    private func coordinatedDeleteFile(call: FlutterMethodCall, result: @escaping FlutterResult) {
+        guard let args = call.arguments as? [String: Any],
+              let key = args["key"] as? String, !key.isEmpty,
+              let relativePath = args["relativePath"] as? String else {
+            result(FlutterError(code: "INVALID_ARGS", message: "key and relativePath are required", details: nil))
+            return
+        }
+        // `UIApplication.shared` must only be accessed on the main thread.
+        let bgTask = Self.beginCloudBackgroundTask(name: "RewindBoxCenter.deleteFile")
+        Self.cloudIOQueue.async {
+            let fm = FileManager.default
+            do {
+                let folder = try Self.acquireBookmarkFolder(for: key)
+                defer { folder.stopAccessingSecurityScopedResource() }
+                let target = try Self.validatedChildURL(in: folder, relativePath: relativePath)
+                let placeholder = Self.iCloudPlaceholderURL(for: target)
+                let existsLocal = fm.fileExists(atPath: target.path)
+                let existsPlaceholder = !existsLocal && fm.fileExists(atPath: placeholder.path)
+                guard existsLocal || existsPlaceholder else {
+                    DispatchQueue.main.async {
+                        Self.endCloudBackgroundTask(bgTask)
+                        result(false)
+                    }
+                    return
+                }
+                let deleteURL = existsLocal ? target : placeholder
+                var coordError: NSError?
+                var deleteError: Error?
+                NSFileCoordinator().coordinate(
+                    writingItemAt: deleteURL,
+                    options: .forDeleting,
+                    error: &coordError
+                ) { coordinatedURL in
+                    do {
+                        if fm.fileExists(atPath: coordinatedURL.path) {
+                            try fm.removeItem(at: coordinatedURL)
+                        }
+                    } catch {
+                        deleteError = error
+                    }
+                }
+                if let err = coordError { throw err }
+                if let err = deleteError { throw err }
+                DispatchQueue.main.async {
+                    Self.endCloudBackgroundTask(bgTask)
+                    result(true)
+                }
+            } catch {
+                let ns = error as NSError
+                DispatchQueue.main.async {
+                    Self.endCloudBackgroundTask(bgTask)
+                    result(FlutterError(code: "CLOUD_DELETE_FAILED", message: ns.localizedDescription, details: nil))
                 }
             }
         }

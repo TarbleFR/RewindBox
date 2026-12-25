@@ -1,0 +1,167 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:archive/archive_io.dart';
+import 'package:crypto/crypto.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:neostation/services/rewindbox_center_service.dart';
+import 'package:path/path.dart' as p;
+import 'package:shared_preferences/shared_preferences.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  late Directory sandbox;
+  late Directory docsDir;
+  late Directory supportDir;
+  late Directory userDataDir;
+  late Directory tmpDir;
+  late Directory cloudDir;
+
+  Future<void> writeFile(Directory root, String rel, String content) async {
+    final file = File(p.join(root.path, rel.replaceAll('/', Platform.pathSeparator)));
+    await file.parent.create(recursive: true);
+    await file.writeAsString(content);
+  }
+
+  Future<String> readFile(Directory root, String rel) async {
+    final file = File(p.join(root.path, rel.replaceAll('/', Platform.pathSeparator)));
+    return file.readAsString();
+  }
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    sandbox = await Directory.systemTemp.createTemp('rewindbox_center_test_');
+    docsDir = await Directory(p.join(sandbox.path, 'docs')).create();
+    supportDir = await Directory(p.join(sandbox.path, 'support')).create();
+    userDataDir = await Directory(p.join(sandbox.path, 'userData')).create();
+    tmpDir = await Directory(p.join(sandbox.path, 'tmp')).create();
+    cloudDir = await Directory(p.join(sandbox.path, 'cloud')).create();
+
+    RewindBoxCenterService.debugIsIosOverride = false;
+    RewindBoxCenterService.autoSyncDelay = Duration.zero;
+    RewindBoxCenterService.documentsDirectory = () async => docsDir;
+    RewindBoxCenterService.supportDirectory = () async => supportDir;
+    RewindBoxCenterService.userDataDirectoryPath = () async => userDataDir.path;
+    RewindBoxCenterService.temporaryRootDirectory = () async => tmpDir;
+  });
+
+  tearDown(() async {
+    RewindBoxCenterService.debugIsIosOverride = null;
+    RewindBoxCenterService.autoSyncDelay = const Duration(milliseconds: 1500);
+    if (await sandbox.exists()) {
+      await sandbox.delete(recursive: true);
+    }
+  });
+
+  test('creates browsable console ZIP backup, excludes secrets, and cleans legacy .rbbackup', () async {
+    // Included files
+    await writeFile(supportDir, 'NeoStation/Dolphin/User/GC/USA/Card A/zelda.gci', 'gc-save');
+    await writeFile(supportDir, 'NeoStation/RPCS3/Data/dev_hdd0/home/00000001/savedata/BLES01807/PARAM.SFO', 'ps3-save');
+    await writeFile(docsDir, 'Libretro/Saves/Azahar/Azahar/sdmc/Nintendo 3DS/title/00040000/main.sav', '3ds-save');
+    await writeFile(docsDir, 'MeloNX/bis/user/save/0000000000000001/slot0', 'switch-save');
+    await writeFile(docsDir, 'Libretro/Saves/Beetle PSX HW/Crash.mcr', 'ps1-save');
+    await writeFile(userDataDir, 'config.json', '{"theme":"default"}');
+
+    // Excluded sensitive/HD-texture files
+    await writeFile(docsDir, 'ARMSX2/inis/secrets.ini', 'SECRET=1');
+    await writeFile(docsDir, 'Libretro/Saves/Azahar/Azahar/sysdata/aes_keys.txt', 'KEYS');
+    await writeFile(docsDir, 'Libretro/Saves/Beetle PSX HW/Crash-texture-replacements/tex.png', 'PNG');
+
+    // Pre-existing legacy .rbbackup file that must be removed after creating .zip
+    final legacyFile = File(p.join(cloudDir.path, RewindBoxCenterService.legacyBackupFileName));
+    await legacyFile.writeAsString('legacy');
+
+    await RewindBoxCenterService.linkDirectoryPath(cloudDir.path);
+    final result = await RewindBoxCenterService.createOrUpdateBackup();
+
+    expect(result.replacedPrevious, isTrue);
+
+    final zipFile = File(p.join(cloudDir.path, RewindBoxCenterService.backupFileName));
+    final metaFile = File(p.join(cloudDir.path, RewindBoxCenterService.backupMetaFileName));
+    expect(await zipFile.exists(), isTrue);
+    expect(await metaFile.exists(), isTrue);
+    expect(await legacyFile.exists(), isFalse);
+
+    final input = InputFileStream(zipFile.path);
+    try {
+      final archive = ZipDecoder().decodeStream(input);
+      final names = archive.files.map((f) => f.name).toSet();
+
+      expect(names, contains('manifest.json'));
+      expect(names, contains('Saves/GameCube & Wii (Dolphin)/GC/USA/Card A/zelda.gci'));
+      expect(names, contains('Saves/PlayStation 3 (RPCS3)/BLES01807/PARAM.SFO'));
+      expect(names, contains('Saves/Nintendo 3DS (Azahar)/sdmc/Nintendo 3DS/title/00040000/main.sav'));
+      expect(names, contains('Saves/Nintendo Switch (MeloNX)/save/0000000000000001/slot0'));
+      expect(names, contains('Saves/PlayStation 1 (Beetle)/Crash.mcr'));
+      expect(names, contains('Configuration/RewindBox/config.json'));
+      expect(names, contains('Configuration/RewindBox/shared_preferences.json'));
+
+      // Verify sensitive/excluded files never enter the ZIP
+      expect(names.any((n) => n.contains('secrets.ini')), isFalse);
+      expect(names.any((n) => n.contains('aes_keys.txt')), isFalse);
+      expect(names.any((n) => n.contains('texture-replacements')), isFalse);
+    } finally {
+      input.closeSync();
+    }
+
+    // Mutate local save and restore via sibling .meta.json
+    await writeFile(supportDir, 'NeoStation/Dolphin/User/GC/USA/Card A/zelda.gci', 'corrupted');
+    final restoreResult = await RewindBoxCenterService.restoreFromLocalFile(
+      archivePath: metaFile.path,
+      categories: const <BackupCategory>{BackupCategory.saves},
+    );
+    expect(restoreResult.restoredSaves, greaterThanOrEqualTo(1));
+    expect(await readFile(supportDir, 'NeoStation/Dolphin/User/GC/USA/Card A/zelda.gci'), 'gc-save');
+  });
+
+  test('inspectCloudBackup and restoreFromCloud remain backwards-compatible with legacy .rbbackup', () async {
+    const payload = 'legacy-ps1-memcard';
+    final payloadBytes = utf8.encode(payload);
+    final payloadSha = sha256.convert(payloadBytes).toString();
+    final legacyPath = p.join(cloudDir.path, RewindBoxCenterService.legacyBackupFileName);
+
+    final encoder = ZipFileEncoder();
+    encoder.create(legacyPath, level: DeflateLevel.bestSpeed);
+    encoder.addArchiveFile(ArchiveFile.bytes('files/documents/Libretro/Saves/Beetle PSX HW/Legacy.mcr', payloadBytes));
+    encoder.addArchiveFile(
+      ArchiveFile.bytes(
+        'manifest.json',
+        utf8.encode(jsonEncode({
+          'schemaVersion': RewindBoxCenterService.schemaVersion,
+          'createdAtUtc': '2026-12-24T01:00:00Z',
+          'appVersion': '0.0.12 (971)',
+          'totalBytes': payloadBytes.length,
+          'fileCount': 1,
+          'savesCount': 1,
+          'savestatesCount': 0,
+          'configCount': 0,
+          'engines': ['libretro_and_metal'],
+          'entries': [
+            {
+              'rootId': 'documents',
+              'relativePath': 'Libretro/Saves/Beetle PSX HW/Legacy.mcr',
+              'archivePath': 'files/documents/Libretro/Saves/Beetle PSX HW/Legacy.mcr',
+              'category': 'saves',
+              'engine': 'libretro_and_metal',
+              'size': payloadBytes.length,
+              'sha256': payloadSha,
+            },
+          ],
+        })),
+      ),
+    );
+    await encoder.close();
+
+    await RewindBoxCenterService.linkDirectoryPath(cloudDir.path);
+    final summary = await RewindBoxCenterService.inspectCloudBackup();
+    expect(summary, isNotNull);
+    expect(summary!.savesCount, 1);
+
+    final restored = await RewindBoxCenterService.restoreFromCloud(
+      categories: const <BackupCategory>{BackupCategory.saves},
+    );
+    expect(restored.restoredSaves, 1);
+    expect(await readFile(docsDir, 'Libretro/Saves/Beetle PSX HW/Legacy.mcr'), payload);
+  });
+}

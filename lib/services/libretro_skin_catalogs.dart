@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -285,16 +286,60 @@ class LibretroSkinCatalogs {
     return (bundled ?? (() => rootBundle.loadString(communitySkinsAsset)))();
   }
 
+  static ({String revision, int count})? _summarizeCommunitySkinsRaw(
+    String raw,
+  ) {
+    final entries = _parseCommunitySkinsPure(raw);
+    if (entries.isEmpty) return null;
+    return (
+      revision: sha256.convert(utf8.encode(raw)).toString(),
+      count: entries.length,
+    );
+  }
+
+  static ({String revision, int count})? _summarizeOverlayIndexRaw(String raw) {
+    final entries = parseOverlayIndex(raw);
+    if (entries.isEmpty) return null;
+    return (
+      revision: sha256.convert(utf8.encode(raw)).toString(),
+      count: entries.length,
+    );
+  }
+
+  static bool _validateCommunitySkinsBytes(Uint8List bytes) {
+    final body = utf8.decode(bytes);
+    return _parseCommunitySkinsPure(body).isNotEmpty;
+  }
+
+  static bool _validateOverlayIndexBytes(Uint8List bytes) {
+    final body = utf8.decode(bytes);
+    return parseOverlayIndex(body).isNotEmpty;
+  }
+
   /// Content revision (SHA-256) and entry count of the active community skins catalogue.
   static Future<({String revision, int count})?> currentCommunitySkinsSummary({
     Future<File> Function()? cacheFile,
     Future<String> Function()? bundled,
   }) async {
     try {
-      final raw = await readEffectiveCommunitySkinsIndex(cacheFile: cacheFile, bundled: bundled);
-      final entries = parseCommunitySkinsIndex(raw);
-      if (entries.isEmpty) return null;
-      return (revision: sha256.convert(utf8.encode(raw)).toString(), count: entries.length);
+      final file = await (cacheFile ?? cachedCommunitySkinsFile)();
+      if (await file.exists()) {
+        final length = await file.length();
+        if (length > 0 && length <= maxCommunitySkinsBytes) {
+          final body = await file.readAsString();
+          final cachedSummary = await Isolate.run(
+            () => _summarizeCommunitySkinsRaw(body),
+          );
+          if (cachedSummary != null) return cachedSummary;
+        }
+      }
+    } catch (_) {
+      // Missing plugin bindings in host tests or corrupt cache fall back cleanly to bundled JSON.
+    }
+    try {
+      final raw =
+          await (bundled ?? (() => rootBundle.loadString(communitySkinsAsset)))();
+      return await Isolate.run(() => _summarizeCommunitySkinsRaw(raw));
     } catch (_) {
       return null;
     }
@@ -308,9 +353,8 @@ class LibretroSkinCatalogs {
     if (bytes.isEmpty || bytes.length > maxCommunitySkinsBytes) {
       throw const FormatException('Community skins index size out of range');
     }
-    final body = utf8.decode(bytes);
-    final entries = parseCommunitySkinsIndex(body);
-    if (entries.isEmpty) {
+    final valid = await Isolate.run(() => _validateCommunitySkinsBytes(bytes));
+    if (!valid) {
       throw const FormatException('Community skins index is empty');
     }
     final file = await (cacheFile ?? cachedCommunitySkinsFile)();
@@ -347,10 +391,24 @@ class LibretroSkinCatalogs {
     Future<String> Function()? bundled,
   }) async {
     try {
-      final raw = await readEffectiveOverlayIndex(cacheFile: cacheFile, bundled: bundled);
-      final entries = parseOverlayIndex(raw);
-      if (entries.isEmpty) return null;
-      return (revision: sha256.convert(utf8.encode(raw)).toString(), count: entries.length);
+      final file = await (cacheFile ?? cachedOverlayIndexFile)();
+      if (await file.exists()) {
+        final length = await file.length();
+        if (length > 0 && length <= maxOverlayIndexBytes) {
+          final body = await file.readAsString();
+          final cachedSummary = await Isolate.run(
+            () => _summarizeOverlayIndexRaw(body),
+          );
+          if (cachedSummary != null) return cachedSummary;
+        }
+      }
+    } catch (_) {
+      // Missing plugin bindings in host tests or corrupt cache fall back cleanly to bundled JSON.
+    }
+    try {
+      final raw =
+          await (bundled ?? (() => rootBundle.loadString(overlayIndexAsset)))();
+      return await Isolate.run(() => _summarizeOverlayIndexRaw(raw));
     } catch (_) {
       return null;
     }
@@ -364,9 +422,8 @@ class LibretroSkinCatalogs {
     if (bytes.isEmpty || bytes.length > maxOverlayIndexBytes) {
       throw const FormatException('Overlay index size out of range');
     }
-    final body = utf8.decode(bytes);
-    final entries = parseOverlayIndex(body);
-    if (entries.isEmpty) {
+    final valid = await Isolate.run(() => _validateOverlayIndexBytes(bytes));
+    if (!valid) {
       throw const FormatException('Overlay index is empty');
     }
     final file = await (cacheFile ?? cachedOverlayIndexFile)();
@@ -474,7 +531,11 @@ class LibretroSkinCatalogs {
       _unavailable.add(LibretroSkinSources.deltaSkins);
     }
     try {
-      for (final skin in parseCommunitySkinsIndex(await _communitySkinsIndex())) {
+      final communityRaw = await _communitySkinsIndex();
+      final communityEntries = await Isolate.run(
+        () => _parseCommunitySkinsPure(communityRaw),
+      );
+      for (final skin in communityEntries) {
         _mergeEntry(merged, skin);
       }
       any = true;
@@ -483,7 +544,11 @@ class LibretroSkinCatalogs {
       _unavailable.add(LibretroSkinSources.communitySkins);
     }
     try {
-      for (final skin in parseOverlayIndex(await _overlayIndex())) {
+      final overlayRaw = await _overlayIndex();
+      final overlayEntries = await Isolate.run(
+        () => parseOverlayIndex(overlayRaw),
+      );
+      for (final skin in overlayEntries) {
         _mergeEntry(merged, skin);
       }
       any = true;
@@ -517,6 +582,19 @@ class LibretroSkinCatalogs {
   }
 
   // ---- Sources ----
+
+  static List<LibretroCatalogSkin> _parseCommunitySkinsPure(String text) {
+    final rawEntries = LibretroSkinCatalogService.parse(text);
+    final entries = <LibretroCatalogSkin>[];
+    for (final entry in rawEntries) {
+      try {
+        entries.add(fromCommunity(entry));
+      } catch (_) {
+        // Skip malformed entry safely inside background isolate.
+      }
+    }
+    return entries;
+  }
 
   /// Entries of the bundled/OTA community controller skins index
   /// (`assets/data/community_controller_skins.json`).

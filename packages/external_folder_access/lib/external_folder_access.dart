@@ -413,6 +413,41 @@ class ExternalFolderAccess {
     }
   }
 
+  /// Removes [relativePath] from the bookmarked cloud folder if it exists.
+  /// Returns `true` when an existing file (or iCloud placeholder) was removed.
+  static Future<bool> coordinatedDeleteFile({
+    String key = defaultBookmarkKey,
+    required String relativePath,
+    String? fallbackDirectoryPath,
+  }) async {
+    final clean = _validateCloudRelativePath(relativePath);
+    if (!_isIos) {
+      if (fallbackDirectoryPath == null || fallbackDirectoryPath.isEmpty) {
+        return false;
+      }
+      final target = File(_joinLocalPath(fallbackDirectoryPath, clean));
+      if (!await target.exists()) return false;
+      await target.delete();
+      return true;
+    }
+    try {
+      final deleted = await _channel.invokeMethod<bool>(
+        'coordinatedDeleteFile',
+        {
+          'key': key,
+          'relativePath': clean,
+        },
+      );
+      return deleted == true;
+    } on PlatformException catch (error) {
+      throw ExternalFolderAccessException(
+        error.code,
+        message: error.message,
+        key: key,
+      );
+    }
+  }
+
   /// Presents the native iOS system authentication browser sheet
   /// (`ASWebAuthenticationSession`) for OAuth 2.0 PKCE flows and returns the
   /// callback URL string, or `null` if the user cancelled or this isn't iOS.

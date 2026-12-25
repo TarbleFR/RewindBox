@@ -856,6 +856,41 @@ abstract final class RewindBoxGoogleDriveService {
       }
     });
   }
+
+  /// Deletes every non-trashed copy of [fileName] inside `RewindBox Backup`.
+  /// Returns `true` when at least one matching file was found.
+  static Future<bool> deleteFile(String fileName) {
+    return _authorized((accessToken) async {
+      final client = httpClientFactory();
+      try {
+        final folderId = await _findBackupFolderId(client, accessToken);
+        if (folderId == null) return false;
+        final matches = await _listNamedFiles(
+          client,
+          accessToken,
+          folderId,
+          fileName,
+        );
+        if (matches.isEmpty) return false;
+        for (final item in matches) {
+          final response = await client.delete(
+            Uri.https('www.googleapis.com', '/drive/v3/files/${item.id}'),
+            headers: {'Authorization': 'Bearer $accessToken'},
+          );
+          if (response.statusCode == 401) {
+            throw const _UnauthorizedDriveException();
+          }
+          if (response.statusCode == 404) continue;
+          if (response.statusCode < 200 || response.statusCode >= 300) {
+            throw GoogleDriveException('driveError', _driveErrorDetail(response));
+          }
+        }
+        return true;
+      } finally {
+        client.close();
+      }
+    });
+  }
 }
 
 class _UnauthorizedDriveException implements Exception {
