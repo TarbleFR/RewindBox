@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "29d2c9db4134d11da0905dfacd35edc653bfdc88",
-  "run": 51852192226,
-  "job": 160307420379,
+  "source": "92529012285a992384a04e7adec3119e1ade10a3",
+  "run": 51858260337,
+  "job": 160326930615,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 17875450658,
-  "name": "MeloNX-engine-29d2c9db4134d11da0905dfacd35edc653bfdc88",
-  "bytes": 105600310,
-  "sha256": "027a9ec4da7986d33bb20317d75c473aedc38e85919170ed02ab88b921375732",
-  "expiresAt": "2027-03-25T21:42:06Z",
+  "artifact": 17877134576,
+  "name": "MeloNX-engine-92529012285a992384a04e7adec3119e1ade10a3",
+  "bytes": 105604159,
+  "sha256": "f8b19de31bfbe36564dbdfeced96cb9795a3b41be8b56bdd95372e95b214b2db",
+  "expiresAt": "2027-03-25T22:34:55Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "07c1987cbaa302f9b1a5db830bc923f27b8ba758c45afe94469f3e482ee89214",
-      "bytes": 43007848
+      "sha256": "dcb7a0d33ba3127cc5a74a46d68a23d93c4fefaa93b1465bfb05fabc94146395",
+      "bytes": 43007856
     },
     "iossimulator-arm64": {
-      "sha256": "680a7061e2955c66124b561a9c2fe77e8563751d605d183b8298fa63a1bf1087",
-      "bytes": 43259896
+      "sha256": "c51e333beaa3fffc59404d08289a705e715bcfe9a52b32a9c7d34cfe89d78695",
+      "bytes": 43259912
     }
   },
   "identities": {
-    "ios-arm64": "54f711e8f22d1fb92e1426aa828eab6fe7272a7b530728b377a0ac09fd44e053",
-    "iossimulator-arm64": "120b4fa9ffd4a8a21678136f3b9d165081db9d2d7be97a853595276b2495e17c"
+    "ios-arm64": "cd46076e88fa80f70650d322a03078cbe3cd294e232143d60cd81dbd4fbf47c4",
+    "iossimulator-arm64": "345b8afe49f1fa4d78d5e65139055fb6a6b1b135da82b1b6b03bfc602dcb3e5f"
   },
-  "contractSha256": "10959888129efd97af8d85f0fbb2533a39eecc96ffa5cea8a5576bf4870ce84b",
-  "resultSha256": "684742c04b2507d85325079ddec7528767c627d20e8ceb6b727c3a79240fccc5",
-  "packagedFingerprint": "594f0aaf3fec6a8e0fad0dfb7ea3b5a101a8187b5f52a68fb8b703c0e45f0cbe",
+  "contractSha256": "fbdf53a5207370af378f095300153b98acfcef1d29cdb959c2b38a456581d19a",
+  "resultSha256": "f6c8434a8a4b17ccdf0b983f01b87eb13754cd14d74a4dfba2611c2c288c2ff4",
+  "packagedFingerprint": "bdca8ac2c17b0f6369b0bb5b87345a5525ba6dc3481acedecc03547b4ee4fab1",
   "replaces": {
-    "source": "be411a5ee0aa860c3d77abf4c45b615330a68d51",
-    "run": 51826555827,
-    "artifact": 17865680789,
-    "packagedFingerprint": "23be8de2ff94e92806150c2dfa612295fcb8bb28ed59219880e48c4002f79777",
-    "reason": "Pin green build 29d2c9db4134 (run 51852192226, job 160307420379, MeloNX Metal RHI checks run 51852097762) before chaining into Segment 77 (IPA 976 / be411a5ee0aa) structural P0 fixes: (1) 1933b8b09 fixes multi-pass in-pass buffer shadowing and removes per-draw shadow vector copy/push_back; (2) 313bbfa8f eliminates ARC autorelease/retain-release overhead in draw and ring-alloc hot paths; (3) c0b173e48 + 34be81927 adds valid-only PrivateSpanSnapshot with O(1) bounds reject in AddressSpacePartition; (4) 40dd294a7 fixes disjoint mid-pass writes on preload path and removes autoreleasing outBuf in TryRecordInPassShadowLocked; (5) 29d2c9db4 merges origin/Claude cleanly. Segment 77 physical iPhone facts (Hogwarts Legacy 0100F7E00C70E000, pid 3724): 0 crash, 0 visual bug, calm 30 FPS; heavy Cour 18.1-19.2 FPS with RenderThread 63-64% and GPU.MainThread 54-56% (no CPU thread saturated); footprint 4,398-4,612 MiB (device=5%), LOH 270.2->73.4 MiB drop at GC 183 followed by 446.7 ms selectiveLoh blocking pause; faa68b658 released 0 / 13,027 pool-only textures (284 MiB) across Segments 74, 75, and 77 while AutoDeleteCache kept 169 MiB; NoteGuestFlushWaits 524.8-867.8 ms/5s (<RenderThread 1> blocked in _rbx_metal_sync_wait). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
+    "source": "29d2c9db4134d11da0905dfacd35edc653bfdc88",
+    "run": 51852192226,
+    "artifact": 17875450658,
+    "packagedFingerprint": "594f0aaf3fec6a8e0fad0dfb7ea3b5a101a8187b5f52a68fb8b703c0e45f0cbe",
+    "reason": "Segment 77 structural P0 fixes (no new adapt_*.py, MoltenVK default/fallback & 94 C-ABI exports preserved, zero Frame Gen, SetTextureAndSampler skipped at 1.1-1.6 ms/f < 3 ms/f): (1) d64973e8d (P0 #1A): eliminate MetalShaderProgram LOH ArrayPool<byte>.Shared hoarding via bounded 64 KiB SOH pool + NativeMemory-backed MemoryOwner<byte> + MemoryStreamManager, and move selectiveLoh compaction to loading gaps (>= 500 ms) in EmbeddedMemory.cs; (2) 39146b87e (P0 #1B): filter target-incompatible direct bindless descriptors in TexturePool/TextureBindingsArrayCache before GetForBinding/AddTrackedTexture and add bounded cold flush (64 / 64 MiB, age >= 30 s) of unreferenced GPU-modified textures in AutoDeleteCache under device <= 7%; (3) 87b18a0c5 (P0 #2): mark DmaClass.TryReadBackIntoBuffer Strict and track hot CPU-feedback Copy/Compute buffers in Buffer.cs -> GpuContext.MarkPendingHotBufferFeedback() for immediate strict submit without splitting render passes; (4) 925290122: fix BitMap struct usage in TexturePool.cs, refine targetSkipped to count true target mismatches only, add _hasPendingHotBufferFeedback entry guard in CreateHostSyncIfNeeded, and sync exact preparedMembers digests in dma-core-contract.json. Verified on macOS CI (MeloNX Metal RHI checks run 51858283651, Apple Paravirtual device, metal4=0/0; MeloNX embedded engine run 51858260337, 2/2 simulator guest sessions + backing release). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
   }
 }
