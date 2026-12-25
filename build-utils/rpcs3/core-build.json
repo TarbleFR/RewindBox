@@ -253,7 +253,7 @@
  ],
  "codegen": {
   "PPU": "a987639e9f838d1c",
-  "SPU": "477a3fa442d27917"
+  "SPU": "6fa5c769c95fd515"
  },
  "runtime_markers": [
   "COREPROF FEEDBACK610",
