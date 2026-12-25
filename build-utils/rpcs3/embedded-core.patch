@@ -133659,7 +133659,7 @@ index 7cfb22d..88a56d2 100644
  		bool test(u32 reg, u32 value) const;
  
 diff --git a/rpcs3/Emu/System.cpp b/rpcs3/Emu/System.cpp
-index 1f53c64..7df4fa7 100644
+index 1f53c64..d1e79c5 100644
 --- a/rpcs3/Emu/System.cpp
 +++ b/rpcs3/Emu/System.cpp
 @@ -1,4 +1,7 @@
@@ -133679,7 +133679,7 @@ index 1f53c64..7df4fa7 100644
  #include "Emu/cache_utils.hpp"
  
  #include "Emu/Cell/ErrorCodes.h"
-@@ -35,6 +40,14 @@
+@@ -35,6 +40,15 @@
  
  #ifdef RPCS3_IOS
  #include "ios/RPCS3IOSExperimentalPolicy.h"
@@ -133691,10 +133691,11 @@ index 1f53c64..7df4fa7 100644
 +#include "ios/IOSBackgroundPause931.h" // REWINDBOX_BACKGROUND_PAUSE_TRANSITION_932
 +#include "ios/IOSPatchRelief932.h" // REWINDBOX_PATCH_RELIEF_932
 +#include "ios/IOSLocalProfileStore933.h" // REWINDBOX_LOCAL_PROFILE_933
++#include "ios/IOSTitleLevers.h" // Core 990: GTA V SPU Block Size Mega promotion
  #endif
  
  #include "Loader/PSF.h"
-@@ -237,6 +250,12 @@ void Emulator::BlockingCallFromMainThread(std::function<void()>&& func, bool tra
+@@ -237,6 +251,12 @@ void Emulator::BlockingCallFromMainThread(std::function<void()>&& func, bool tra
  // This function ensures constant initialization order between different compilers and builds
  void init_fxo_for_exec(utils::serial* ar, bool full = false)
  {
@@ -133707,7 +133708,7 @@ index 1f53c64..7df4fa7 100644
  	g_fxo->init<main_ppu_module<lv2_obj>>();
  
  	void init_ppu_functions(utils::serial* ar, bool full);
-@@ -252,7 +271,29 @@ void init_fxo_for_exec(utils::serial* ar, bool full = false)
+@@ -252,7 +272,29 @@ void init_fxo_for_exec(utils::serial* ar, bool full = false)
  
  	g_fxo->init(false, ar, [](){ Emu.ExecPostponedInitCode(); });
  
@@ -133737,7 +133738,7 @@ index 1f53c64..7df4fa7 100644
  	Emu.GetCallbacks().init_kb_handler();
  	Emu.GetCallbacks().init_mouse_handler();
  
-@@ -260,6 +301,9 @@ void init_fxo_for_exec(utils::serial* ar, bool full = false)
+@@ -260,6 +302,9 @@ void init_fxo_for_exec(utils::serial* ar, bool full = false)
  	stx::g_launch_retainer.notify_all();
  
  	Emu.GetCallbacks().init_pad_handler(Emu.GetTitleID());
@@ -133747,7 +133748,7 @@ index 1f53c64..7df4fa7 100644
  
  	usz pos = 0;
  
-@@ -717,6 +761,8 @@ void Emulator::Init()
+@@ -717,6 +762,8 @@ void Emulator::Init()
  	make_path_verbose(fs::get_cache_dir() + "spu_progs/", false);
  	make_path_verbose(fs::get_cache_dir() + "ppu_progs/", false);
  	make_path_verbose(fs::get_parent_dir(get_savestate_file("NO_ID", "/NO_FILE", -1, -1)), false);
@@ -133756,7 +133757,7 @@ index 1f53c64..7df4fa7 100644
  	make_path_verbose(fs::get_config_dir() + "captures/", false);
  	make_path_verbose(fs::get_config_dir() + "sounds/", false);
  	make_path_verbose(patch_engine::get_patches_path(), false);
-@@ -1340,6 +1386,22 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
+@@ -1340,6 +1387,22 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
  
  			launching_from_disc_archive = is_iso_file(disc_info, nullptr, &launching_from_optical_drive);
  
@@ -133779,7 +133780,7 @@ index 1f53c64..7df4fa7 100644
  			sys_log.notice("Savestate: is iso archive = %d ('%s')", launching_from_disc_archive, disc_info);
  
  			if (!klic[0])
-@@ -1355,12 +1417,19 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
+@@ -1355,12 +1418,19 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
  				// Load /dev_bdvd/ from game list if available
  				if (std::string game_path = m_games_config.get_path(m_title_id); !game_path.empty())
  				{
@@ -133801,7 +133802,7 @@ index 1f53c64..7df4fa7 100644
  					{
  						// Marked as PS3_GAME directory
  						inherited_ps3_game_path = std::move(game_path).substr(0, game_path.size() - 3);
-@@ -1387,6 +1456,9 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
+@@ -1387,6 +1457,9 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
  					fmt::throw_exception("TAR desrialization failed: Invalid size. TAR size: 0x%x, path='%s', ar: %s", size, path, *m_ar);
  				}
  
@@ -133811,7 +133812,7 @@ index 1f53c64..7df4fa7 100644
  				fs::remove_all(path, size == 0);
  
  				if (!special_file.empty())
-@@ -1408,6 +1480,9 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
+@@ -1408,6 +1481,9 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
  					m_ar->m_max_data = umax;
  					m_ar->breathe();
  				}
@@ -133821,7 +133822,7 @@ index 1f53c64..7df4fa7 100644
  			};
  
  			if (!hdd1.empty())
-@@ -1440,7 +1515,7 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
+@@ -1440,7 +1516,7 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
  				return game_boot_result::savestate_version_unsupported;
  			}
  
@@ -133830,7 +133831,7 @@ index 1f53c64..7df4fa7 100644
  			{
  				// Restore SFO directory for PSN games
  
-@@ -1470,6 +1545,11 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
+@@ -1470,6 +1546,11 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
  				sys_log.notice("Savestate: Loading iso archive");
  
  				load_iso(disc_info);
@@ -133842,7 +133843,7 @@ index 1f53c64..7df4fa7 100644
  				m_path = iso_device::virtual_device_name + "/" + argv[0];
  
  				resolve_path_as_vfs_path = false;
-@@ -1671,6 +1751,14 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
+@@ -1671,6 +1752,14 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
  		{
  			m_dir = "/dev_bdvd/PS3_GAME/";
  			m_cat = "DG"sv;
@@ -133857,7 +133858,7 @@ index 1f53c64..7df4fa7 100644
  		}
  
  		const std::string elf_dir = fs::get_parent_dir(m_path);
-@@ -1680,6 +1768,17 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
+@@ -1680,6 +1769,17 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
  
  		// Load PARAM.SFO (TODO)
  		{
@@ -133875,7 +133876,7 @@ index 1f53c64..7df4fa7 100644
  			if (fs::is_dir(m_path))
  			{
  				// Special case (directory scan)
-@@ -1733,6 +1832,30 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
+@@ -1733,6 +1833,30 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
  			// This one setting is global-only. Custom title files are complete cfg
  			// snapshots, so preserve config.yml's value before applying one.
  			const auto ios_global_persistent_spu_cache = g_cfg.ios_experimental.persistent_spu_object_cache.get();
@@ -133906,7 +133907,7 @@ index 1f53c64..7df4fa7 100644
  #endif
  
  			if (m_config_mode == cfg_mode::database_config || m_config_mode == cfg_mode::custom)
-@@ -1758,10 +1881,16 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
+@@ -1758,10 +1882,16 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
  				if (fs::file cfg_file{ m_config_path })
  				{
  					sys_log.notice("Applying %s: %s", m_config_mode, m_config_path);
@@ -133924,7 +133925,7 @@ index 1f53c64..7df4fa7 100644
  					}
  					else
  					{
-@@ -1787,20 +1916,43 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
+@@ -1787,20 +1917,43 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
  						continue;
  					}
  
@@ -133969,7 +133970,7 @@ index 1f53c64..7df4fa7 100644
  							}
  							break;
  						}
-@@ -1810,6 +1962,43 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
+@@ -1810,6 +1963,43 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
  				}
  			}
  
@@ -134013,7 +134014,7 @@ index 1f53c64..7df4fa7 100644
  			if (m_add_database_config && m_db_config && !m_db_config->empty())
  			{
  				// Add database config
-@@ -1818,6 +2007,9 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
+@@ -1818,6 +2008,9 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
  				if (g_cfg.from_string(*m_db_config))
  				{
  					g_cfg.name = "database_config";
@@ -134023,7 +134024,7 @@ index 1f53c64..7df4fa7 100644
  				}
  				else
  				{
-@@ -1825,6 +2017,52 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
+@@ -1825,6 +2018,66 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
  				}
  			}
  
@@ -134053,6 +134054,20 @@ index 1f53c64..7df4fa7 100644
 +				}
 +			}
 +
++			// Core 990 (Axe 2): promote GTA V from Safe to Mega SPU block size when the user did not
++			// explicitly override SPU Block Size (legacy custom config or sparse override key "cpu.spu_block_size").
++			// Mega keeps spu_verification=true + stack_mirror (safe for SPURS overlays) and uses an isolated
++			// disk/object cache (spu-mega-v1-tane.dat + block_size folded into spuobj key).
++			if (!m_ar && !ios_config_path_applied &&
++				rpcs3::ios::title_levers::is_gta_v_title(m_title_id) &&
++				g_cfg.core.spu_block_size.get() == spu_block_size_type::safe &&
++				!rpcs3::ios::patch_relief932::has_key(ios_override_keys, "cpu.spu_block_size") &&
++				(!ios_sparse_overrides_applied || !ios_override_keys.empty()))
++			{
++				g_cfg.core.spu_block_size.set(spu_block_size_type::mega);
++				sys_log.notice("REWINDBOX_SPU_MEGA_GTA5_990: promoted SPU Block Size Safe -> Mega for %s", m_title_id);
++			}
++
 +			// REWINDBOX_PATCH_RELIEF_932 (ios/IOSPatchRelief932.h): which relievable settings this boot holds from the
 +			// database alone. An overrides file that was applied but whose keys cannot be read back counts as unknown.
 +			{
@@ -134076,7 +134091,7 @@ index 1f53c64..7df4fa7 100644
  			// Disable incompatible settings
  			fixup_settings(&_psf, inherited_psf_resolution);
  
-@@ -1846,7 +2084,163 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
+@@ -1846,7 +2099,163 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
  				sys_log.warning("Ignoring 'Use native user interface: false' on iOS until SwiftUI guest-dialog fallbacks are complete");
  			}
  			g_cfg.misc.use_native_interface.set(true);
@@ -134240,7 +134255,7 @@ index 1f53c64..7df4fa7 100644
  #endif
  
  			// Backup config
-@@ -1873,6 +2267,30 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
+@@ -1873,6 +2282,30 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
  			// Load patches from different locations
  			g_fxo->get<patch_engine>().append_global_patches();
  			g_fxo->get<patch_engine>().append_title_patches(m_title_id);
@@ -134271,7 +134286,7 @@ index 1f53c64..7df4fa7 100644
  		}
  
  		// Set bdvd_dir
-@@ -2504,7 +2922,14 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
+@@ -2504,7 +2937,14 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
  				sys_log.warning("State Inspection Savestate Mode!");
  
  				vm::init();
@@ -134286,7 +134301,7 @@ index 1f53c64..7df4fa7 100644
  
  				if (!hdd1.empty())
  				{
-@@ -2513,6 +2938,9 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
+@@ -2513,6 +2953,9 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
  				}
  
  				init_fxo_for_exec(DeserialManager(), true);
@@ -134296,7 +134311,7 @@ index 1f53c64..7df4fa7 100644
  
  				return game_boot_result::no_errors;
  			}
-@@ -2586,7 +3014,14 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
+@@ -2586,7 +3029,14 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
  		{
  			if (m_ar)
  			{
@@ -134311,7 +134326,7 @@ index 1f53c64..7df4fa7 100644
  			}
  
  			// Mount /host_root/ if necessary (special value)
-@@ -2709,7 +3144,30 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
+@@ -2709,7 +3159,30 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
  
  			const auto _main = ensure(g_fxo->init<main_ppu_module<lv2_obj>>());
  
@@ -134343,7 +134358,7 @@ index 1f53c64..7df4fa7 100644
  			{
  				if (g_cfg.core.ppu_debug && had_been_decrypted)
  				{
-@@ -2864,6 +3322,11 @@ void Emulator::Run(bool start_playtime)
+@@ -2864,6 +3337,11 @@ void Emulator::Run(bool start_playtime)
  void Emulator::RunPPU()
  {
  	ensure(IsStarting());
@@ -134355,7 +134370,7 @@ index 1f53c64..7df4fa7 100644
  
  	bool signalled_thread = false;
  
-@@ -2943,6 +3406,10 @@ void Emulator::FixGuestTime()
+@@ -2943,6 +3421,10 @@ void Emulator::FixGuestTime()
  
  void Emulator::FinalizeRunRequest()
  {
@@ -134366,7 +134381,7 @@ index 1f53c64..7df4fa7 100644
  	const bool autostart = !m_ar || !!g_cfg.misc.autostart;
  
  	bs_t<cpu_flag> add_flags = cpu_flag::dbg_global_pause;
-@@ -2989,7 +3456,31 @@ void Emulator::FinalizeRunRequest()
+@@ -2989,7 +3471,31 @@ void Emulator::FinalizeRunRequest()
  	lv2_obj::make_scheduler_ready();
  
  	m_state.compare_and_swap_test(system_state::starting, system_state::running);
@@ -134398,7 +134413,7 @@ index 1f53c64..7df4fa7 100644
  	m_ar.reset();
  
  	if (!autostart)
-@@ -3337,9 +3828,13 @@ void Emulator::GracefulShutdown(bool allow_autoexit, bool async_op, bool savesta
+@@ -3337,9 +3843,13 @@ void Emulator::GracefulShutdown(bool allow_autoexit, bool async_op, bool savesta
  		bool read_sysutil_signal = false;
  		std::vector<stx::shared_ptr<named_thread<ppu_thread>>> ppu_thread_list;
  
@@ -134413,7 +134428,7 @@ index 1f53c64..7df4fa7 100644
  		int elapsed_ms = 0;
  
  		qt_events_aware_op(loop_timeout_ms, [&]()
-@@ -3361,7 +3856,11 @@ void Emulator::GracefulShutdown(bool allow_autoexit, bool async_op, bool savesta
+@@ -3361,7 +3871,11 @@ void Emulator::GracefulShutdown(bool allow_autoexit, bool async_op, bool savesta
  			if (!read_sysutil_signal && read_counter != get_sysutil_cb_manager_read_count() && rlock.try_lock())
  			{
  				sys_log.notice("The game received the exit request. Waiting for it to terminate itself...");
@@ -134425,7 +134440,7 @@ index 1f53c64..7df4fa7 100644
  				read_sysutil_signal = true;
  
  				// Observe PPU threads state since this stage
-@@ -3397,7 +3896,11 @@ void Emulator::GracefulShutdown(bool allow_autoexit, bool async_op, bool savesta
+@@ -3397,7 +3911,11 @@ void Emulator::GracefulShutdown(bool allow_autoexit, bool async_op, bool savesta
  				if (thread_exited_count)
  				{
  					// If some threads exited since last check, grant additional 250 miliseconds
@@ -134437,7 +134452,7 @@ index 1f53c64..7df4fa7 100644
  					sys_log.notice("Threads were terminated.. increasing termination timeout (threads=%d)", thread_exited_count);
  				}
  			}
-@@ -3479,6 +3982,12 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
+@@ -3479,6 +3997,12 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
  
  							// Reset after_kill_callback (which is usually used for Emu.Restart in combination with savestates)
  							Emu.after_kill_callback = nullptr;
@@ -134450,7 +134465,7 @@ index 1f53c64..7df4fa7 100644
  						}
  					}
  				} success_guard {};
-@@ -3493,9 +4002,22 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
+@@ -3493,9 +4017,22 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
  
  				std::vector<std::pair<shared_ptr<named_thread<spu_thread>>, u32>> paused_spus;
  
@@ -134473,7 +134488,7 @@ index 1f53c64..7df4fa7 100644
  
  					if (!g_cfg.savestate.compatible_mode)
  					{
-@@ -3536,6 +4058,7 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
+@@ -3536,6 +4073,7 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
  
  					if (vdec_error)
  					{
@@ -134481,7 +134496,7 @@ index 1f53c64..7df4fa7 100644
  						rsx::overlays::queue_message(localized_string_id::SAVESTATE_FAILED_DUE_TO_VDEC);
  
  						sys_log.error("Failed to savestate: HLE VDEC (video decoder) context(s) exist."
-@@ -3546,6 +4069,7 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
+@@ -3546,6 +4084,7 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
  
  					if (savedata_error)
  					{
@@ -134489,7 +134504,7 @@ index 1f53c64..7df4fa7 100644
  						rsx::overlays::queue_message(localized_string_id::SAVESTATE_FAILED_DUE_TO_SAVEDATA);
  
  						sys_log.error("Failed to savestate: Savedata operation is active."
-@@ -3555,6 +4079,7 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
+@@ -3555,6 +4094,7 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
  
  					if (sysutil_error)
  					{
@@ -134497,7 +134512,7 @@ index 1f53c64..7df4fa7 100644
  						rsx::overlays::queue_message(localized_string_id::SAVESTATE_FAILED_DUE_TO_SAVEDATA);
  						sys_log.error("Failed to savestate: pending sysutil callbacks did not complete before the timeout.");
  					}
-@@ -3642,6 +4167,10 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
+@@ -3642,6 +4182,10 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
  		// Ensure clean state
  		reset_emu_state();
  		after_kill_callback = nullptr;
@@ -134508,7 +134523,7 @@ index 1f53c64..7df4fa7 100644
  
  		// Enable logging
  		rpcs3::utils::configure_logs(true);
-@@ -3704,7 +4233,7 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
+@@ -3704,7 +4248,7 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
  
  		auto verbose_message = std::make_shared<atomic_ptr<std::string>>();
  		auto init_mtx = std::make_shared<stx::init_mutex>();
@@ -134517,7 +134532,7 @@ index 1f53c64..7df4fa7 100644
  		auto to_ar = std::make_shared<atomic_ptr<utils::serial>>();
  
  		auto stop_watchdog = make_ptr(new named_thread("Stop Watchdog"sv,
-@@ -3818,6 +4347,14 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
+@@ -3818,6 +4362,14 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
  			constexpr std::string_view save = ".SAVESTAT";
  			path.resize(path.rfind(save) + save.size());
  			path += ".zst";
@@ -134532,7 +134547,7 @@ index 1f53c64..7df4fa7 100644
  
  			if (!fs::create_path(fs::get_parent_dir(path)))
  			{
-@@ -3845,6 +4382,7 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
+@@ -3845,6 +4397,7 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
  
  		if (savestate)
  		{
@@ -134540,7 +134555,7 @@ index 1f53c64..7df4fa7 100644
  			// Savestate thread
  			named_thread emu_state_cap_thread("Emu State Capture Thread", [&]()
  			{
-@@ -3962,7 +4500,13 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
+@@ -3962,7 +4515,13 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
  					const auto iso_dev = dynamic_cast<const iso_device*>(device.get());
  
  					ar(m_path.substr(iso_device::virtual_device_name.size() + 1));
@@ -134554,7 +134569,7 @@ index 1f53c64..7df4fa7 100644
  				}
  				else if (auto dir = vfs::get("/dev_bdvd/PS3_GAME"); fs::is_dir(dir) && !fs::is_file(fs::get_parent_dir(dir) + "/PS3_DISC.SFB"))
  				{
-@@ -4011,6 +4555,12 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
+@@ -4011,6 +4570,12 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
  				// Final file write, the file is ready to be committed
  				ar.seek_end();
  				ar.m_file_handler->finalize(ar);
@@ -134567,7 +134582,7 @@ index 1f53c64..7df4fa7 100644
  			});
  
  			// Join it
-@@ -4075,10 +4625,19 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
+@@ -4075,10 +4640,19 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
  				const u64 max_files = g_cfg.savestate.max_files;
  				const u64 max_files_size_mb = g_cfg.savestate.max_files_size;
  
@@ -134587,7 +134602,7 @@ index 1f53c64..7df4fa7 100644
  		// Log additional debug information - do not do it on the main thread due to the concern of halting UI events
  
  		if (g_tty && sys_log.notice)
-@@ -4214,6 +4773,10 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
+@@ -4214,6 +4788,10 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
  
  			lv2_obj::cleanup();
  
@@ -134598,7 +134613,7 @@ index 1f53c64..7df4fa7 100644
  			g_fxo->reset();
  
  			sys_log.notice("Objects cleared...");
-@@ -4308,10 +4871,25 @@ game_boot_result Emulator::Restart(bool graceful, bool reset_path)
+@@ -4308,10 +4886,25 @@ game_boot_result Emulator::Restart(bool graceful, bool reset_path)
  {
  	if (m_state == system_state::stopping)
  	{
@@ -134624,7 +134639,7 @@ index 1f53c64..7df4fa7 100644
  	Emu.after_kill_callback = [this, reset_path]
  	{
  		// Reset boot path in case of ISO
-@@ -4381,6 +4959,9 @@ bool Emulator::Quit(bool force_quit)
+@@ -4381,6 +4974,9 @@ bool Emulator::Quit(bool force_quit)
  
  void Emulator::CleanUp()
  {
@@ -163233,7 +163248,7 @@ index 0000000..112f20b
 +}
 +} // namespace vk
 diff --git a/rpcs3/ios/RPCS3IOS.cpp b/rpcs3/ios/RPCS3IOS.cpp
-index 74a6dc7..def5b0b 100644
+index 74a6dc7..6e75dc3 100644
 --- a/rpcs3/ios/RPCS3IOS.cpp
 +++ b/rpcs3/ios/RPCS3IOS.cpp
 @@ -1,6 +1,21 @@
@@ -163422,7 +163437,7 @@ index 74a6dc7..def5b0b 100644
  }
  
  bool apply_database_settings_for_api(std::string_view title_id)
-@@ -478,6 +548,92 @@ bool apply_database_settings_for_api(std::string_view title_id)
+@@ -478,6 +548,137 @@ bool apply_database_settings_for_api(std::string_view title_id)
  	return false;
  }
  
@@ -163512,10 +163527,55 @@ index 74a6dc7..def5b0b 100644
 +		prev_ts ? 1 : 0, next.enable_time_stretching ? 1 : 0, prev_buf, next.desired_buffer_duration_ms));
 +}
 +
++// Core 990 (Axe 1): once per installation, migrate legacy global PPU LLVM Pipeline default from
++// Upstream ARM64 (0 IR passes) to Extended (EarlyCSE(true) + SimplifyCFG + InstCombine + DSE +
++// LICM + ADCE) when the legacy Build 444 boolean (PPU LLVM IR Passes) is false. Preserves EarlyCSE,
++// Extended, legacy_ir_passes=true, and any later manual user override after the marker is written.
++void migrate_ppu_llvm_pipeline_990()
++{
++	const std::string marker = fs::get_config_dir(true) + "rewindbox_ppu_pipeline_990.done";
++	if (fs::is_file(marker))
++	{
++		return;
++	}
++
++	settings_state_guard state_guard;
++	bool has_custom_config = false;
++	if (const auto result = rpcs3::ios::load_effective_settings({}, has_custom_config);
++		result != rpcs3::ios::settings_load_error::none)
++	{
++		emit_log(3, fmt::format("REWINDBOX_PPU_PIPELINE_990 global PPU LLVM Pipeline not migrated (%s); retried at the next launch",
++			std::string{rpcs3::ios::settings_load_error_detail(result)}));
++		return;
++	}
++
++	const ppu_llvm_pipeline_type previous = g_cfg.core.ppu_llvm_pipeline.get();
++	const bool legacy_ir_passes = g_cfg.core.ppu_llvm_ir_passes.get();
++	ppu_llvm_pipeline_type migrated = previous;
++	if (previous == ppu_llvm_pipeline_type::upstream && !legacy_ir_passes)
++	{
++		migrated = ppu_llvm_pipeline_type::extended;
++		g_cfg.core.ppu_llvm_pipeline.set(migrated);
++		if (!rpcs3::ios::save_global_settings())
++		{
++			emit_log(3, "REWINDBOX_PPU_PIPELINE_990 global PPU LLVM Pipeline not migrated (config.yml could not be saved); retried at the next launch");
++			return;
++		}
++	}
++
++	if (!fs::write_file(marker, fs::rewrite, std::string("1\n")))
++	{
++		emit_log(3, "REWINDBOX_PPU_PIPELINE_990 migration marker not written; the migration is checked again at the next launch");
++	}
++
++	emit_log(4, fmt::format("REWINDBOX_PPU_PIPELINE_990 global PPU LLVM Pipeline: %s -> %s (legacy_ir_passes=%d)",
++		previous, migrated, legacy_ir_passes ? 1 : 0));
++}
++
  rpcs3_ios_status validate_game_settings_target(const char* title_id, rpcs3::ios::installed_game* installed_game = nullptr)
  {
  	if (!title_id || !title_id[0])
-@@ -904,10 +1060,10 @@ EmuCallbacks make_callbacks()
+@@ -904,10 +1105,10 @@ EmuCallbacks make_callbacks()
  		g_config.main_thread_callback(g_config.user_context, &invoke_main_thread_payload, payload);
  	};
  
@@ -163528,7 +163588,7 @@ index 74a6dc7..def5b0b 100644
  	callbacks.on_ready = []() {};
  	callbacks.on_missing_fw = []() { emit_log(5, "PlayStation 3 firmware is not installed yet"); };
  	callbacks.on_emulation_stop_no_response = [](std::shared_ptr<atomic_t<bool>>, int)
-@@ -963,8 +1119,25 @@ EmuCallbacks make_callbacks()
+@@ -963,8 +1164,25 @@ EmuCallbacks make_callbacks()
  	};
  	callbacks.init_gs_render = [](utils::serial* archive)
  	{
@@ -163554,7 +163614,7 @@ index 74a6dc7..def5b0b 100644
  		case video_renderer::vulkan:
  #ifdef HAVE_VULKAN
  			g_fxo->init<rsx::thread, named_thread<VKGSRender>>(archive);
-@@ -1267,15 +1440,15 @@ extern "C" uint32_t rpcs3_ios_abi_version(void) noexcept
+@@ -1267,15 +1485,15 @@ extern "C" uint32_t rpcs3_ios_abi_version(void) noexcept
  
  extern "C" const char* rpcs3_ios_build_info(void) noexcept
  {
@@ -163573,7 +163633,7 @@ index 74a6dc7..def5b0b 100644
  		return RPCS3_IOS_INVALID_STATE;
  	}
  
-@@ -1289,40 +1462,105 @@ extern "C" rpcs3_ios_status rpcs3_ios_initialize(const rpcs3_ios_config* config)
+@@ -1289,40 +1507,105 @@ extern "C" rpcs3_ios_status rpcs3_ios_initialize(const rpcs3_ios_config* config)
  		return result;
  	}
  
@@ -163627,7 +163687,9 @@ index 74a6dc7..def5b0b 100644
 +	{
 +		return fail_initialize(RPCS3_IOS_JIT_MAPPING_FAILED, "arena_prepare",
 +			rpcs3::ios::jit::last_error());
-+	}
+ 	}
+-	if (!rpcs3::ios::jit::prepare_arena(config->expanded_jit_arena != 0) ||
+-		!rpcs3::ios::jit::seal_arena())
 +
 +	// No process-global runtime has been changed before this point. An early
 +	// reservation failure can be retried by the user after helper completion.
@@ -163654,9 +163716,7 @@ index 74a6dc7..def5b0b 100644
 +	{
 +		return fail_initialize(RPCS3_IOS_JIT_MAPPING_FAILED, "ppu_hle_trampolines",
 +			trampoline_error + "; " + rpcs3::ios::jit::last_error());
- 	}
--	if (!rpcs3::ios::jit::prepare_arena(config->expanded_jit_arena != 0) ||
--		!rpcs3::ios::jit::seal_arena())
++	}
 +	emit_log(2, "ppu_trampoline_init_end");
 +
 +	trampoline_error.clear();
@@ -163702,7 +163762,7 @@ index 74a6dc7..def5b0b 100644
  		// A developer can request one bounded SPU profile through the injected
  		// cache root. Consume the request so subsequent launches stay unchanged.
  		const std::string profile_request = fs::get_cache_dir() + "jit-profile.once";
-@@ -1383,20 +1621,36 @@ extern "C" rpcs3_ios_status rpcs3_ios_initialize(const rpcs3_ios_config* config)
+@@ -1383,20 +1666,39 @@ extern "C" rpcs3_ios_status rpcs3_ios_initialize(const rpcs3_ios_config* config)
  				jit_stats.expanded ? "expanded" : "standard"));
  		}
  		Emu.SetCallbacks(make_callbacks());
@@ -163729,6 +163789,9 @@ index 74a6dc7..def5b0b 100644
 +		migrate_global_shader_mode_939();
 +		// REWINDBOX_AUDIO_MIGRATION_953: migrate legacy pre-Core-952 global audio defaults once per install.
 +		migrate_audio_953();
++		// Core 990 (Axe 1): migrate legacy Upstream ARM64 (0 IR passes) global default to Extended
++		// (EarlyCSE(true) + SimplifyCFG + InstCombine + DSE + LICM + ADCE) once per install.
++		migrate_ppu_llvm_pipeline_990();
 +		// REWINDBOX_WORK_INTERVAL_PROBE_940: once per process, on its own short-lived thread, can this app hand iOS a
 +		// frame deadline (ios/IOSWorkInterval940.h)? A "start" line first: a process that stops during the probe leaves
 +		// it without its result.
@@ -163742,7 +163805,7 @@ index 74a6dc7..def5b0b 100644
  		emit_jit_arena_statistics("after core initialization");
  		return RPCS3_IOS_OK;
  	}
-@@ -1519,6 +1773,7 @@ extern "C" rpcs3_ios_status rpcs3_ios_run_llvm_self_test(uint64_t input, uint64_
+@@ -1519,6 +1821,7 @@ extern "C" rpcs3_ios_status rpcs3_ios_run_llvm_self_test(uint64_t input, uint64_
  
  		using test_function = uint64_t (*)(uint64_t);
  		const auto function_address = compiler.get("rpcs3_ios_test_function");
@@ -163750,7 +163813,7 @@ index 74a6dc7..def5b0b 100644
  		if (!function_address)
  		{
  			set_error("LLVM did not publish the self-test function");
-@@ -3161,7 +3416,7 @@ extern "C" rpcs3_ios_status rpcs3_ios_enumerate_game_settings(
+@@ -3161,7 +3464,7 @@ extern "C" rpcs3_ios_status rpcs3_ios_enumerate_game_settings(
  		}
  		bool custom_config = false;
  		const bool loaded = load_settings_for_api(title_id, custom_config);
@@ -163759,7 +163822,7 @@ index 74a6dc7..def5b0b 100644
  		if (!loaded)
  		{
  			return RPCS3_IOS_SETTINGS_SAVE_FAILED;
-@@ -3198,6 +3453,15 @@ extern "C" rpcs3_ios_status rpcs3_ios_set_game_setting(
+@@ -3198,6 +3501,15 @@ extern "C" rpcs3_ios_status rpcs3_ios_set_game_setting(
  		set_error("A setting key and value are required");
  		return RPCS3_IOS_INVALID_ARGUMENT;
  	}
@@ -163775,7 +163838,7 @@ index 74a6dc7..def5b0b 100644
  	if (const auto result = rpcs3::ios::validate_idle_operation_contract(
  		g_lifecycle.state(), current_emulation_state()); result != RPCS3_IOS_OK)
  	{
-@@ -3219,6 +3483,30 @@ extern "C" rpcs3_ios_status rpcs3_ios_set_game_setting(
+@@ -3219,6 +3531,30 @@ extern "C" rpcs3_ios_status rpcs3_ios_set_game_setting(
  			return RPCS3_IOS_SETTINGS_SAVE_FAILED;
  		}
  		normalize_current_game_resolution(game.resolution);
@@ -163806,7 +163869,7 @@ index 74a6dc7..def5b0b 100644
  		if (std::string_view{key} == "gpu.resolution")
  		{
  			const std::vector<std::string> options = supported_game_resolution_options(game.resolution);
-@@ -3233,12 +3521,15 @@ extern "C" rpcs3_ios_status rpcs3_ios_set_game_setting(
+@@ -3233,12 +3569,15 @@ extern "C" rpcs3_ios_status rpcs3_ios_set_game_setting(
  		{
  			return result;
  		}
@@ -163825,7 +163888,7 @@ index 74a6dc7..def5b0b 100644
  		return RPCS3_IOS_OK;
  	}
  	catch (const std::exception& error)
-@@ -3274,13 +3565,15 @@ extern "C" rpcs3_ios_status rpcs3_ios_reset_game_settings(const char* title_id)
+@@ -3274,13 +3613,15 @@ extern "C" rpcs3_ios_status rpcs3_ios_reset_game_settings(const char* title_id)
  		{
  			return RPCS3_IOS_SETTINGS_SAVE_FAILED;
  		}
@@ -163845,7 +163908,7 @@ index 74a6dc7..def5b0b 100644
  		return RPCS3_IOS_OK;
  	}
  	catch (const std::exception& error)
-@@ -3310,7 +3603,8 @@ extern "C" rpcs3_ios_status rpcs3_ios_remove_game_settings(const char* title_id)
+@@ -3310,7 +3651,8 @@ extern "C" rpcs3_ios_status rpcs3_ios_remove_game_settings(const char* title_id)
  
  	try
  	{
@@ -163855,7 +163918,7 @@ index 74a6dc7..def5b0b 100644
  		{
  			set_error(fmt::format("Unable to remove the custom configuration for %s", title_id));
  			return RPCS3_IOS_SETTINGS_SAVE_FAILED;
-@@ -3388,10 +3682,6 @@ extern "C" rpcs3_ios_status rpcs3_ios_save_game_settings_preset(
+@@ -3388,10 +3730,6 @@ extern "C" rpcs3_ios_status rpcs3_ios_save_game_settings_preset(
  		{
  			return RPCS3_IOS_SETTINGS_SAVE_FAILED;
  		}
@@ -163866,7 +163929,7 @@ index 74a6dc7..def5b0b 100644
  		normalize_current_game_resolution(game.resolution);
  		const auto result = finish_game_settings_preset_result(
  			rpcs3::ios::save_current_game_settings_preset(title_id, name));
-@@ -4353,6 +4643,7 @@ extern "C" rpcs3_ios_status rpcs3_ios_boot_big_picture_mode(void) noexcept
+@@ -4353,6 +4691,7 @@ extern "C" rpcs3_ios_status rpcs3_ios_boot_big_picture_mode(void) noexcept
  		set_error("RPCS3Core must be ready and emulation stopped before booting Big Picture Mode");
  		return result;
  	}
@@ -163874,7 +163937,7 @@ index 74a6dc7..def5b0b 100644
  	if (!g_display_surface.snapshot().valid())
  	{
  		set_error("Attach a valid iOS Metal display surface before booting Big Picture Mode");
-@@ -4396,6 +4687,7 @@ extern "C" rpcs3_ios_status rpcs3_ios_boot_vsh(void) noexcept
+@@ -4396,6 +4735,7 @@ extern "C" rpcs3_ios_status rpcs3_ios_boot_vsh(void) noexcept
  		set_error("RPCS3Core must be ready and emulation stopped before booting XMB");
  		return result;
  	}
@@ -163882,7 +163945,7 @@ index 74a6dc7..def5b0b 100644
  	if (!g_display_surface.snapshot().valid())
  	{
  		set_error("Attach a valid iOS Metal display surface before booting XMB");
-@@ -4444,6 +4736,12 @@ extern "C" rpcs3_ios_status rpcs3_ios_boot_game(
+@@ -4444,6 +4784,12 @@ extern "C" rpcs3_ios_status rpcs3_ios_boot_game(
  	const char* savestate_id) noexcept
  {
  	std::lock_guard lock(g_api_mutex);
@@ -163895,7 +163958,7 @@ index 74a6dc7..def5b0b 100644
  	if (!title_id || !title_id[0])
  	{
  		set_error("An installed title ID is required");
-@@ -4471,6 +4769,8 @@ extern "C" rpcs3_ios_status rpcs3_ios_boot_game(
+@@ -4471,6 +4817,8 @@ extern "C" rpcs3_ios_status rpcs3_ios_boot_game(
  		set_error("RPCS3Core must be ready and emulation stopped before booting a game");
  		return result;
  	}
@@ -163904,7 +163967,7 @@ index 74a6dc7..def5b0b 100644
  	if (!g_display_surface.snapshot().valid())
  	{
  		set_error("Attach a valid iOS Metal display surface before booting a game");
-@@ -4486,7 +4786,37 @@ extern "C" rpcs3_ios_status rpcs3_ios_boot_game(
+@@ -4486,7 +4834,37 @@ extern "C" rpcs3_ios_status rpcs3_ios_boot_game(
  			return RPCS3_IOS_GAME_NOT_FOUND;
  		}
  
@@ -163943,7 +164006,7 @@ index 74a6dc7..def5b0b 100644
  		if (!requested_savestate_id.empty())
  		{
  			const auto savestates = enumerate_title_savestates(game->title_id, game->path);
-@@ -4503,21 +4833,6 @@ extern "C" rpcs3_ios_status rpcs3_ios_boot_game(
+@@ -4503,21 +4881,6 @@ extern "C" rpcs3_ios_status rpcs3_ios_boot_game(
  				return RPCS3_IOS_BOOT_FAILED;
  			}
  			boot_path = selected->path;
@@ -163965,7 +164028,7 @@ index 74a6dc7..def5b0b 100644
  		}
  
  		if (requested_savestate_id.empty())
-@@ -4532,14 +4847,23 @@ extern "C" rpcs3_ios_status rpcs3_ios_boot_game(
+@@ -4532,14 +4895,23 @@ extern "C" rpcs3_ios_status rpcs3_ios_boot_game(
  		prepare_rpcn_for_guest_boot();
  		Emu.DeactivateBigPictureMode();
  		Emu.SetForceBoot(true);
@@ -163990,12 +164053,12 @@ index 74a6dc7..def5b0b 100644
  		emit_log(4, requested_savestate_id.empty()
  			? fmt::format("Installed game boot request completed: %s", game->title_id)
  			: fmt::format("Save-state boot request completed: %s", game->title_id));
-@@ -4644,7 +4968,37 @@ extern "C" rpcs3_ios_status rpcs3_ios_get_performance_metrics(
+@@ -4644,7 +5016,37 @@ extern "C" rpcs3_ios_status rpcs3_ios_get_performance_metrics(
  		if (result != RPCS3_IOS_OK)
  		{
  			set_error("Performance metrics require a compatible output structure");
 +			return result;
- 		}
++		}
 +
 +		// NEOSTATION_BUILD487_DIAGNOSTICS_V1 (D1): the snapshot leaves struct_size at
 +		// the Build 487 size only when the caller passed it; then the emulator state
@@ -164023,12 +164086,12 @@ index 74a6dc7..def5b0b 100644
 +				metrics->boot_progress_total = permille.total;
 +				metrics->valid_fields |= RPCS3_IOS_PERFORMANCE_BOOT_PROGRESS_VALID;
 +			}
-+		}
+ 		}
 +
  		return result;
  	}
  	catch (const std::exception& error)
-@@ -4730,15 +5084,210 @@ extern "C" rpcs3_ios_status rpcs3_ios_resume_emulation(void) noexcept
+@@ -4730,15 +5132,210 @@ extern "C" rpcs3_ios_status rpcs3_ios_resume_emulation(void) noexcept
  	return RPCS3_IOS_INTERNAL_ERROR;
  }
  
@@ -164239,7 +164302,7 @@ index 74a6dc7..def5b0b 100644
  	try
  	{
  		// An explicit wrapper stop leaves the full-screen session. It must not
-@@ -4783,7 +5332,15 @@ extern "C" rpcs3_ios_state rpcs3_ios_get_state(void) noexcept
+@@ -4783,7 +5380,15 @@ extern "C" rpcs3_ios_state rpcs3_ios_get_state(void) noexcept
  
  extern "C" rpcs3_ios_status rpcs3_ios_shutdown(void) noexcept
  {
@@ -164256,7 +164319,7 @@ index 74a6dc7..def5b0b 100644
  	bool should_run = false;
  	if (const auto result = g_lifecycle.begin_shutdown(should_run); result != RPCS3_IOS_OK)
  	{
-@@ -4822,7 +5379,18 @@ extern "C" rpcs3_ios_status rpcs3_ios_shutdown(void) noexcept
+@@ -4822,7 +5427,18 @@ extern "C" rpcs3_ios_status rpcs3_ios_shutdown(void) noexcept
  		g_display_surface.clear();
  		emit_jit_arena_statistics("before core shutdown completion");
  		logs::listener::sync_all();
@@ -164276,7 +164339,7 @@ index 74a6dc7..def5b0b 100644
  		emit_log(4, "RPCS3Core shutdown completed");
  		return RPCS3_IOS_OK;
  	}
-@@ -4846,9 +5414,485 @@ extern "C" const char* rpcs3_ios_last_error(void) noexcept
+@@ -4846,9 +5462,485 @@ extern "C" const char* rpcs3_ios_last_error(void) noexcept
  	return copy.c_str();
  }
  
