@@ -1359,6 +1359,11 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
         fiHasPublishedCurr_ = false;
         fiResetNext_ = true;
         fiSlotWaitEmaMs_ = 0.0;
+        fiRateSteppedTo60_ = false;
+        fiRateStepCooldown_ = 0u;
+        fiRateStepBackoff_ = 0u;
+        fiRateHealthyStreak_ = 0u;
+        fiRateGraceFrames_ = 0u;
         fiRateOverStreak_ = 0u;
         fiOverBudgetStreak_ = 0u;
         fiResumeGraceFrames_ = 12u;
@@ -1428,8 +1433,8 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
                 fiRateOverStreak_ += severe120Stall ? 5u : 1u;
                 if (fiRateOverStreak_ >= 10u) {
                     fiRateSteppedTo60_ = true;
-                    fiRateStepCooldown_ = 100u << std::min(fiRateStepBackoff_, 2u); // 4s, 8s, 16s @ 25 FPS
-                    fiRateStepBackoff_ = std::min(fiRateStepBackoff_ + 1u, 2u);
+                    fiRateStepCooldown_ = 100u << std::min(fiRateStepBackoff_, 1u); // 4s, 8s @ 25 FPS
+                    fiRateStepBackoff_ = std::min(fiRateStepBackoff_ + 1u, 1u);
                     fiRateOverStreak_ = 0u;
                     fiRateHealthyStreak_ = 0u;
                     fiRateGraceFrames_ = 40u; // ~1.6s grace for 120 Hz backlog & AGX power DVFS recovery
