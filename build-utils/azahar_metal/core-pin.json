@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 51827904151,
-  "job": 160229688486,
+  "run": 51851392164,
+  "job": 160304847609,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17864814532,
-  "name": "AzaharMetalCore-1cf2a43da8655e915db35f6a8b6d58b99778ba94",
-  "bytes": 8187730,
-  "sha256": "43bf4dc0938f515f999fca24b8aa8c39e7864074494e0844b911951c26a0c7bd",
-  "expiresAt": "2027-01-08T18:21:21Z",
+  "artifact": 17874781974,
+  "name": "AzaharMetalCore-80e1066113eb05353505138314f1cd0bcb589bfc",
+  "bytes": 8187726,
+  "sha256": "7edb5fe9dc5c70a2d5a2e534989e8cb22030b0129dc24f978fe2fe0a205b7c5a",
+  "expiresAt": "2027-01-08T21:50:52Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "f239ddab8312de37ca595046787b23370d29af45f07ff1445ff021ba9762b861",
-      "bytes": 31776512
+      "sha256": "4ddc422c3a675fa4c5b0e2584ac553dd8626458bb27a158d5cb13ec8aec49fde",
+      "bytes": 31776584
     }
   },
   "metallib": {
     "sha256": "870c8cf66b73bc98f77168033657717a38d6a5a54a831a322cb7761c2115a0be",
     "bytes": 144806
   },
-  "packagedFingerprint": "0d038840952655c84ba71ad020381fa6ab4a431171e612a2d0f4125a22731768",
+  "packagedFingerprint": "d423af9c6ea0811e02e02bdb0ee9b69b17ef47af3e8b5cade28457e3853d57b8",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 51804651507,
-    "artifact": 17855024508,
-    "packagedFingerprint": "7022c50db991b42a8ba1fa5f938a0a7fd4449192077fd5b0cbeaa65623ee10e8",
-    "reason": "rc76: remove temporary rc75 GPU pass probe; add 3 lossless multi-ms GPU fixes from Seg 79 (DontCare depth/stencil stores on full-clear passes, constant fullscreen clear-quad fusion + identical re-clear elision, 4x4 L1 R32Uint texture for uniform unshadowed Shadow2D)"
+    "run": 51827904151,
+    "artifact": 17864814532,
+    "packagedFingerprint": "0d038840952655c84ba71ad020381fa6ab4a431171e612a2d0f4125a22731768",
+    "reason": "rc77: fix pure_clear_candidate partial_detach_streak reset and major-pass flush (eliminates rc76 w_slot_reuse / 51MB DetachAndCopyForPartialWrite regression); unblock full_clear_dontcare across mid-pass virtual-stencil upgrades and menu transitions with 180u cooldown and PrepareForRecycle reset"
   }
 }
