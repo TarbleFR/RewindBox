@@ -1,0 +1,80 @@
+diff --git a/rpcs3/Emu/System.cpp b/rpcs3/Emu/System.cpp
+index d1e79c5..7df4fa7 100644
+--- a/rpcs3/Emu/System.cpp
++++ b/rpcs3/Emu/System.cpp
+@@ -48,7 +48,6 @@
+ #include "ios/IOSBackgroundPause931.h" // REWINDBOX_BACKGROUND_PAUSE_TRANSITION_932
+ #include "ios/IOSPatchRelief932.h" // REWINDBOX_PATCH_RELIEF_932
+ #include "ios/IOSLocalProfileStore933.h" // REWINDBOX_LOCAL_PROFILE_933
+-#include "ios/IOSTitleLevers.h" // Core 990: GTA V SPU Block Size Mega promotion
+ #endif
+ 
+ #include "Loader/PSF.h"
+@@ -2044,20 +2043,6 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
+ 				}
+ 			}
+ 
+-			// Core 990 (Axe 2): promote GTA V from Safe to Mega SPU block size when the user did not
+-			// explicitly override SPU Block Size (legacy custom config or sparse override key "cpu.spu_block_size").
+-			// Mega keeps spu_verification=true + stack_mirror (safe for SPURS overlays) and uses an isolated
+-			// disk/object cache (spu-mega-v1-tane.dat + block_size folded into spuobj key).
+-			if (!m_ar && !ios_config_path_applied &&
+-				rpcs3::ios::title_levers::is_gta_v_title(m_title_id) &&
+-				g_cfg.core.spu_block_size.get() == spu_block_size_type::safe &&
+-				!rpcs3::ios::patch_relief932::has_key(ios_override_keys, "cpu.spu_block_size") &&
+-				(!ios_sparse_overrides_applied || !ios_override_keys.empty()))
+-			{
+-				g_cfg.core.spu_block_size.set(spu_block_size_type::mega);
+-				sys_log.notice("REWINDBOX_SPU_MEGA_GTA5_990: promoted SPU Block Size Safe -> Mega for %s", m_title_id);
+-			}
+-
+ 			// REWINDBOX_PATCH_RELIEF_932 (ios/IOSPatchRelief932.h): which relievable settings this boot holds from the
+ 			// database alone. An overrides file that was applied but whose keys cannot be read back counts as unknown.
+ 			{
+diff --git a/rpcs3/ios/RPCS3IOSPerformance.cpp b/rpcs3/ios/RPCS3IOSPerformance.cpp
+index 47f7b29..7eedfc2 100644
+--- a/rpcs3/ios/RPCS3IOSPerformance.cpp
++++ b/rpcs3/ios/RPCS3IOSPerformance.cpp
+@@ -2936,6 +2936,32 @@ private:
+ 				profile_session, profile_window, group_cores(core_group::spu), rpcs3::ios::auto_spu_profile::bound_cores, rpcs3::ios::auto_spu_profile::windows_needed);
+ 		}
+ 
++		// REWINDBOX_TEMP_CPU_PROBE_991 (temporary one-shot instrumentation — remove after measurement):
++		// Segment 29 showed steady-state GTA V at 18.4-19.3 FPS with PPU 0.80-0.95 cores (max thread 0.41 < 0.85)
++		// and SPU 2.10-2.21 cores (< 2.50), so neither AUTOPPU916 nor AUTOSPU923 fired. Fire the existing
++		// one-shot 5 s PPUPROF912+SPUPROF923 reader once per boot during sustained sub-26 FPS heavy gameplay
++		// to attribute exact PPU PCs/waiting syscalls and SPU chunk PCs/wait sites on the critical path.
++		if (profile_session != m_temp_cpu_probe_991_session)
++		{
++			m_temp_cpu_probe_991_session = profile_session;
++			m_temp_cpu_probe_991_streak = 0;
++			m_temp_cpu_probe_991_asked = false;
++		}
++		const bool temp_probe_991_heavy = (state == system_state::running) && (guest_window_flips >= 30) &&
++			(group_cores(core_group::spu) >= 1.80) && (group_cores(core_group::ppu) >= 0.65) &&
++			(guest_progress.wall_guest_fps > 0.0 && guest_progress.wall_guest_fps < 26.0);
++		if (!temp_probe_991_heavy)
++		{
++			m_temp_cpu_probe_991_streak = 0;
++		}
++		else if (!m_temp_cpu_probe_991_asked && !m_auto_spu_profile.asked && ++m_temp_cpu_probe_991_streak >= 2)
++		{
++			m_temp_cpu_probe_991_asked = true;
++			rpcs3::ios::capture912::start_request::auto_spu.store(true, std::memory_order_release);
++			ios_core_profiler.notice("COREPROF TEMPCPU991 session=%llu window=%llu spu_cores=%.3f ppu_cores=%.3f wall_fps=%.2f request=spu_region_profile",
++				profile_session, profile_window, group_cores(core_group::spu), group_cores(core_group::ppu), guest_progress.wall_guest_fps);
++		}
++
+ 		// REWINDBOX_AUTO_STORM_CAPTURE_917 (ios/IOSAutoStorm917.h): heavy PUTLLC at a high rate in the second running
+ 		// window in a row: ask once per boot for the heavy PUTLLC trace and the PPU region profile.
+ 		if (m_auto_storm.observe(profile_session, state == system_state::running, guest_window_flips, ios_putllc_heavy_window))
+@@ -3192,6 +3218,9 @@ private:
+     rpcs3::ios::idle_windows::tracker m_idle_windows; // REWINDBOX_IDLE_WINDOWS_916: report thread only
+     rpcs3::ios::auto_ppu_profile::tracker m_auto_ppu_profile; // REWINDBOX_AUTO_PPU_PROFILE_916: report thread only
+     rpcs3::ios::auto_spu_profile::tracker m_auto_spu_profile; // REWINDBOX_SPU_PROFILE_923: report thread only
++    u64 m_temp_cpu_probe_991_session = ~0ull; // REWINDBOX_TEMP_CPU_PROBE_991: temporary one-shot trigger (remove after measurement)
++    u32 m_temp_cpu_probe_991_streak = 0;
++    bool m_temp_cpu_probe_991_asked = false;
+     rpcs3::ios::auto_storm::tracker m_auto_storm; // REWINDBOX_AUTO_STORM_CAPTURE_917: report thread only
+     rpcs3::ios::writer_park::compare::tracker m_park_compare; // REWINDBOX_PARK_SPIN_COMPARE_917: report thread only
+     task_events_sample m_task_events; // REWINDBOX_BUSY_WAIT_REFERENCE_918: the counts at the previous report, report thread only
