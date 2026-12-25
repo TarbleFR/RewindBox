@@ -35,7 +35,7 @@ index ae4be7d5a..9bdde78b7 100644
                  dead = 1;
                  atomic_fetch_add_explicit(&g_rb_live_stores, 1, memory_order_relaxed);
                  atomic_fetch_add_explicit(&g_rb_live_bytes, t->bytes, memory_order_relaxed);
-@@ -28852,10 +28854,328 @@ static void sdx_walk(const uint8_t *p, int depth) {
+@@ -28852,10 +28854,330 @@ static void sdx_walk(const uint8_t *p, int depth) {
          p += h.size;
      }
  }
@@ -308,6 +308,8 @@ index ae4be7d5a..9bdde78b7 100644
 +    }
 +    rb_subel_ev *sw = g_rb_subel_ev; g_rb_subel_ev = g_rb_subel_tmp; g_rb_subel_tmp = sw;
 +}
++static int rb_clear_readback_pending(void);
++static int rb_tile_scale_safe(const p_set_rt *first, const p_set_rt *second);
 +static unsigned rb_subel_dead_mask(void) {
 +    if (!g_rb_subel_ok || !g_rb_subel_n || !g_exec_cur || !g_rb_subel_seq ||
 +        g_rb_subel_op[g_rb_subel_seq - 1] != g_exec_cur ||
@@ -365,7 +367,7 @@ index ae4be7d5a..9bdde78b7 100644
      uint64_t rb_t0 = rb_tbdr_bl() ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;   // RewindBox (patch 0073, review): what the index costs the submit thread in this mode (encoding line)
      g_xv_block = 0;
      memset(g_sdx_hk, 0, sizeof g_sdx_hk); g_sdx_nb = 0;
-@@ -28877,6 +29197,10 @@ void nvn_be_sub_index(const uint64_t *h, int n) {   // Start of submit (hle_nvn.
+@@ -28877,6 +29199,10 @@ void nvn_be_sub_index(const uint64_t *h, int n) {   // Start of submit (hle_nvn.
      if (rb_t0) g_rb_sdx_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - rb_t0;   // RewindBox (patch 0073, review)
  }
  static inline void sdx_seq(const uint8_t *p) {   // Every operation in nvn_be_exec: check the sequence number against the index (on mismatch invalidate, and store everything for the rest)
