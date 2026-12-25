@@ -8049,7 +8049,7 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                                         it.offset,
                                         bufSpan,
                                         slotByteOffPtr[it.set][it.arg_id],
-                                        isWritableBuf ? 1u : 0u});
+                                        static_cast<uint8_t>(isWritableBuf ? 1u : 0u)});
                             }
                             usedValidBuf = true;
                         }
