@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 51711496533,
-  "job": 159856503842,
+  "run": 51723267597,
+  "job": 159894777502,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17820030265,
-  "name": "AzaharMetalCore-c800aaec0996494dd49fe6a81555889892808fde",
-  "bytes": 8190959,
-  "sha256": "1d7834f0e8f3ba1b2ac15c9ab2d57e2055dfbb64aeeafc84311da8e9a9bc5928",
-  "expiresAt": "2027-01-08T02:47:46Z",
+  "artifact": 17824241681,
+  "name": "AzaharMetalCore-5f5e1c36c066d3ddcdaf0cbc34465e2c0baea7e1",
+  "bytes": 8182225,
+  "sha256": "0decb40b3b8afd33a113c2f01cd2342748f7555d4ba7d73e05a2fb2bbe0b4458",
+  "expiresAt": "2027-01-08T04:22:26Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "10b0bfdf490199451dad98d5dcbab98c40bd92659582ef458db3489ebe76e9aa",
-      "bytes": 31793128
+      "sha256": "6dc1b5807044f05ffe19aa35b94e90014fc05365510e15edb4167515d25af21f",
+      "bytes": 31775376
     }
   },
   "metallib": {
     "sha256": "870c8cf66b73bc98f77168033657717a38d6a5a54a831a322cb7761c2115a0be",
     "bytes": 144806
   },
-  "packagedFingerprint": "dff97f45b9fd94adf7b3e54144308bd867bc113f463b60e6d13268a0a8922491",
+  "packagedFingerprint": "c2f6a3d7dd78b7b3f4de6af5f8f3dc283e9267e470e06324c09895620f4ce89a",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 51484751791,
-    "artifact": 17726019535,
-    "packagedFingerprint": "6fa0efa67c761b272270676b68939b3b25c97112887355cfdf55dc4b12cb130a",
-    "reason": "rc73: fix 30fps duplicate-frame probe disarm + persist upad origin on Surface (temp probe, revert after next capture)"
+    "run": 51711496533,
+    "artifact": 17820030265,
+    "packagedFingerprint": "dff97f45b9fd94adf7b3e54144308bd867bc113f463b60e6d13268a0a8922491",
+    "reason": "rc74: remove temp rc72/rc73 probe; ignore PoT upper-pad VRAM backfill (rect=0,400-256,512) in Surface::Upload to unlock 2560x5120 C:CS + TrySwapFeedbackCopy & clamp CopyImageView upper pad (Seg 77)"
   }
 }
