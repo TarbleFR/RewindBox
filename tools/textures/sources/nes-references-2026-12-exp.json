@@ -1,0 +1,201 @@
+[
+ {
+  "id": "nes-gb-47639-megaman-dos-remake-2-20b",
+  "system": "nes",
+  "engine": "mesen",
+  "title": "Mega Man — Megaman Dos Remake 2.20B",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Mega Man",
+    "identities": [
+     {
+      "type": "sha1",
+      "scheme": "nes-rom-sha1",
+      "value": "2F88381557339A14C20428455F6991C1EB902C99"
+     },
+     {
+      "type": "sha1",
+      "scheme": "nes-rom-sha1",
+      "value": "51A9FE7B5CB82833FC416E0F29B965495D9CE49A"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "KingstonCartel"
+  ],
+  "page_url": "https://gamebanana.com/mods/47639",
+  "source_id": "gamebanana:47639",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/47639"
+  },
+  "family": "nes-gb-47639-megaman-dos-remake-2-20b",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "nes-gb-47642-megaman-7-8bit-remake",
+  "system": "nes",
+  "engine": "mesen",
+  "title": "Mega Man — MegaMan 7 8bit Remake",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Mega Man",
+    "identities": [
+     {
+      "type": "sha1",
+      "scheme": "nes-rom-sha1",
+      "value": "2F88381557339A14C20428455F6991C1EB902C99"
+     },
+     {
+      "type": "sha1",
+      "scheme": "nes-rom-sha1",
+      "value": "51A9FE7B5CB82833FC416E0F29B965495D9CE49A"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "MasterChiefRulZ"
+  ],
+  "page_url": "https://gamebanana.com/mods/47642",
+  "source_id": "gamebanana:47642",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/47642"
+  },
+  "family": "nes-gb-47642-megaman-7-8bit-remake",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "nes-gb-47643-megaman-8-8bit-remake",
+  "system": "nes",
+  "engine": "mesen",
+  "title": "Mega Man — MegaMan 8 8bit Remake",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Mega Man",
+    "identities": [
+     {
+      "type": "sha1",
+      "scheme": "nes-rom-sha1",
+      "value": "2F88381557339A14C20428455F6991C1EB902C99"
+     },
+     {
+      "type": "sha1",
+      "scheme": "nes-rom-sha1",
+      "value": "51A9FE7B5CB82833FC416E0F29B965495D9CE49A"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "MasterChiefRulZ"
+  ],
+  "page_url": "https://gamebanana.com/mods/47643",
+  "source_id": "gamebanana:47643",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/47643"
+  },
+  "family": "nes-gb-47643-megaman-8-8bit-remake",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "nes-gb-582149-super-mario-bros-with-custom-font",
+  "system": "nes",
+  "engine": "mesen",
+  "title": "Super Mario Bros With custom font",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Super Mario Bros.",
+    "identities": [
+     {
+      "type": "sha1",
+      "scheme": "nes-rom-sha1",
+      "value": "EA343F4E445A9050D4B4FBAC2C77D0693B1D0922"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Baldigamer774"
+  ],
+  "page_url": "https://gamebanana.com/mods/582149",
+  "source_id": "gamebanana:582149",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/582149"
+  },
+  "family": "nes-gb-582149-super-mario-bros-with-custom-font",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "nes-gb-739042-sonic-bros-remake",
+  "system": "nes",
+  "engine": "mesen",
+  "title": "Super Mario Bros. — Sonic Bros (REMAKE)",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Super Mario Bros.",
+    "identities": [
+     {
+      "type": "sha1",
+      "scheme": "nes-rom-sha1",
+      "value": "EA343F4E445A9050D4B4FBAC2C77D0693B1D0922"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "CobysModMania"
+  ],
+  "page_url": "https://gamebanana.com/mods/739042",
+  "source_id": "gamebanana:739042",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/739042"
+  },
+  "family": "nes-gb-739042-sonic-bros-remake",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ }
+]

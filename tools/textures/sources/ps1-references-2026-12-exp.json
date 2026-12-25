@@ -1,0 +1,126 @@
+[
+ {
+  "id": "ps1-gb-630209-legend-of-legaia-super-arts-pack",
+  "system": "ps1",
+  "engine": "beetle",
+  "title": "Legend of Legaia Super Arts Pack",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Legend of Legaia",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps1-disc-serial",
+      "value": "SCUS-94254"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "ZetaPhoenix"
+  ],
+  "page_url": "https://gamebanana.com/mods/630209",
+  "source_id": "gamebanana:630209",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/630209"
+  },
+  "family": "ps1-gb-630209-legend-of-legaia-super-arts-pack",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps1-gb-751413-hd-backgrounds-for-parasite-eve-native-pc-po",
+  "system": "ps1",
+  "engine": "beetle",
+  "title": "HD Backgrounds for Parasite Eve Native PC Port",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Parasite Eve",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps1-disc-serial",
+      "value": "SLUS-00662"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps1-disc-serial",
+      "value": "SLUS-00668"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "sirebacon"
+  ],
+  "page_url": "https://gamebanana.com/mods/751413",
+  "source_id": "gamebanana:751413",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/751413"
+  },
+  "family": "ps1-gb-751413-hd-backgrounds-for-parasite-eve-native-pc-po",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps1-gb-763095-parasite-eve-hd-hud",
+  "system": "ps1",
+  "engine": "beetle",
+  "title": "Parasite Eve HD HUD",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Parasite Eve",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps1-disc-serial",
+      "value": "SLUS-00662"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps1-disc-serial",
+      "value": "SLUS-00668"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "nikitaluger"
+  ],
+  "page_url": "https://gamebanana.com/mods/763095",
+  "source_id": "gamebanana:763095",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/763095"
+  },
+  "family": "ps1-gb-763095-parasite-eve-hd-hud",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ }
+]

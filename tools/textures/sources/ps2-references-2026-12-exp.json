@@ -1,0 +1,1738 @@
+[
+ {
+  "id": "ps2-gb-14861-zg-boost-rush-style-hd",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Sonic Riders: Zero Gravity — ZG Boost: Rush Style HD",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Sonic Riders: Zero Gravity",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21642"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "FinalPhoenixSwitch"
+  ],
+  "page_url": "https://gamebanana.com/mods/14861",
+  "source_id": "gamebanana:14861",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/14861"
+  },
+  "family": "ps2-gb-14861-zg-boost-rush-style-hd",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-27433-shichigami-s-new-hud",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Grand Theft Auto: San Andreas — Shichigami's New HUD",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Grand Theft Auto: San Andreas",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLES-52541"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLES-52927"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLPM-55092"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLPM-55292"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLPM-65984"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLPM-66788"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-20946"
+     }
+    ],
+    "regions": [
+     "Europe",
+     "Japan",
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "FireBlast98"
+  ],
+  "page_url": "https://gamebanana.com/mods/27433",
+  "source_id": "gamebanana:27433",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/27433"
+  },
+  "family": "ps2-gb-27433-shichigami-s-new-hud",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-33836-persona-3-portable-opening",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Persona 3 FES — Persona 3 Portable Opening",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 FES",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21621"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "yoshi_saur"
+  ],
+  "page_url": "https://gamebanana.com/mods/33836",
+  "source_id": "gamebanana:33836",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/33836"
+  },
+  "family": "ps2-gb-33836-persona-3-portable-opening",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-34036-hd-race-placements-zg",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Sonic Riders: Zero Gravity — HD Race Placements ZG",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Sonic Riders: Zero Gravity",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21642"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "FinalPhoenixSwitch"
+  ],
+  "page_url": "https://gamebanana.com/mods/34036",
+  "source_id": "gamebanana:34036",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/34036"
+  },
+  "family": "ps2-gb-34036-hd-race-placements-zg",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-34037-hd-trick-ranks-with-start-and-goal",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Sonic Riders: Zero Gravity — HD Trick Ranks with Start and Goal",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Sonic Riders: Zero Gravity",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21642"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "FinalPhoenixSwitch"
+  ],
+  "page_url": "https://gamebanana.com/mods/34037",
+  "source_id": "gamebanana:34037",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/34037"
+  },
+  "family": "ps2-gb-34037-hd-trick-ranks-with-start-and-goal",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-34038-hd-loading-text-with-particles-going-extreme",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Sonic Riders: Zero Gravity — HD Loading Text with Particles; GOING EXTREME",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Sonic Riders: Zero Gravity",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21642"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "FinalPhoenixSwitch"
+  ],
+  "page_url": "https://gamebanana.com/mods/34038",
+  "source_id": "gamebanana:34038",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/34038"
+  },
+  "family": "ps2-gb-34038-hd-loading-text-with-particles-going-extreme",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-34039-hd-stage-titles",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Sonic Riders: Zero Gravity — HD Stage Titles",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Sonic Riders: Zero Gravity",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21642"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "FinalPhoenixSwitch"
+  ],
+  "page_url": "https://gamebanana.com/mods/34039",
+  "source_id": "gamebanana:34039",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/34039"
+  },
+  "family": "ps2-gb-34039-hd-stage-titles",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-38391-hud",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Grand Theft Auto: San Andreas — HUD",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Grand Theft Auto: San Andreas",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLES-52541"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLES-52927"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLPM-55092"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLPM-55292"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLPM-65984"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLPM-66788"
+     },
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-20946"
+     }
+    ],
+    "regions": [
+     "Europe",
+     "Japan",
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Ace_Of_Dead"
+  ],
+  "page_url": "https://gamebanana.com/mods/38391",
+  "source_id": "gamebanana:38391",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/38391"
+  },
+  "family": "ps2-gb-38391-hud",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-50322-p3f-community-enhancement-pack",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Persona 3 FES — P3F Community Enhancement Pack",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 FES",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21621"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Pixelguin"
+  ],
+  "page_url": "https://gamebanana.com/mods/50322",
+  "source_id": "gamebanana:50322",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/50322"
+  },
+  "family": "ps2-gb-50322-p3f-community-enhancement-pack",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-236969-enhanced-claude-speed",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Grand Theft Auto III — Enhanced Claude Speed",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Grand Theft Auto III",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-20062"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Commander-Skittles"
+  ],
+  "page_url": "https://gamebanana.com/mods/236969",
+  "source_id": "gamebanana:236969",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/236969"
+  },
+  "family": "ps2-gb-236969-enhanced-claude-speed",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-285765-product-sans-font-for-persona-3-fes",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Product Sans Font For Persona 3 FES",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 FES",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21621"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Karasu"
+  ],
+  "page_url": "https://gamebanana.com/mods/285765",
+  "source_id": "gamebanana:285765",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/285765"
+  },
+  "family": "ps2-gb-285765-product-sans-font-for-persona-3-fes",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-391534-xbox-button-prompts",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Persona 3 FES — Xbox Button Prompts",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 FES",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21621"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "acviper"
+  ],
+  "page_url": "https://gamebanana.com/mods/391534",
+  "source_id": "gamebanana:391534",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/391534"
+  },
+  "family": "ps2-gb-391534-xbox-button-prompts",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-391846-keyboard-mouse-button-prompts-for-persona-3",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Keyboard/Mouse Button Prompts for Persona 3 FES HD",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 FES",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21621"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "SlayerCakeYT"
+  ],
+  "page_url": "https://gamebanana.com/mods/391846",
+  "source_id": "gamebanana:391846",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/391846"
+  },
+  "family": "ps2-gb-391846-keyboard-mouse-button-prompts-for-persona-3",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-407881-hd-radar",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Grand Theft Auto: Vice City — HD Radar",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Grand Theft Auto: Vice City",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-20552"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Adriana Blythe"
+  ],
+  "page_url": "https://gamebanana.com/mods/407881",
+  "source_id": "gamebanana:407881",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/407881"
+  },
+  "family": "ps2-gb-407881-hd-radar",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-426428-steam-library-graphics-for-persona-3-fes",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Steam Library Graphics for Persona 3: FES",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 FES",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21621"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "cerebralpolicy"
+  ],
+  "page_url": "https://gamebanana.com/mods/426428",
+  "source_id": "gamebanana:426428",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/426428"
+  },
+  "family": "ps2-gb-426428-steam-library-graphics-for-persona-3-fes",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-427393-transformers-the-game-4k-60fps-movies",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Transformers the game 4K 60fps movies",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Transformers: The Game",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21602"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Quantum_Dog"
+  ],
+  "page_url": "https://gamebanana.com/mods/427393",
+  "source_id": "gamebanana:427393",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/427393"
+  },
+  "family": "ps2-gb-427393-transformers-the-game-4k-60fps-movies",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-433259-p3p-main-menu",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Persona 3 FES — P3P Main Menu",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 FES",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21621"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "StavaasEVG"
+  ],
+  "page_url": "https://gamebanana.com/mods/433259",
+  "source_id": "gamebanana:433259",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/433259"
+  },
+  "family": "ps2-gb-433259-p3p-main-menu",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-494821-persona-3-reload-cutin",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Persona 3 FES — Persona 3 Reload Cutin",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 FES",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21621"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "usrkitt"
+  ],
+  "page_url": "https://gamebanana.com/mods/494821",
+  "source_id": "gamebanana:494821",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/494821"
+  },
+  "family": "ps2-gb-494821-persona-3-reload-cutin",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-495871-persona-3-reload-party-panel",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Persona 3 FES — Persona 3 Reload Party Panel",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 FES",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21621"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "usrkitt"
+  ],
+  "page_url": "https://gamebanana.com/mods/495871",
+  "source_id": "gamebanana:495871",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/495871"
+  },
+  "family": "ps2-gb-495871-persona-3-reload-party-panel",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-498628-lucretia-ronin-trio-retexture",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Predator Concrete Jungle — Lucretia/Ronin Trio Retexture",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Predator Concrete Jungle",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-20875"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "NKL70"
+  ],
+  "page_url": "https://gamebanana.com/mods/498628",
+  "source_id": "gamebanana:498628",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/498628"
+  },
+  "family": "ps2-gb-498628-lucretia-ronin-trio-retexture",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-500057-high-quality-portraits-the-answer-update",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Persona 3 FES — High Quality Portraits (The Answer Update)",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 FES",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21621"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "SuperFunk"
+  ],
+  "page_url": "https://gamebanana.com/mods/500057",
+  "source_id": "gamebanana:500057",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/500057"
+  },
+  "family": "ps2-gb-500057-high-quality-portraits-the-answer-update",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-508827-doa2u-kasumi-costume-1",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Dead or Alive 2: Hardcore — DOA2U Kasumi Costume 1",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Dead or Alive 2: Hardcore",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SCES-50003"
+     }
+    ],
+    "regions": [
+     "Europe"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "SheikProject"
+  ],
+  "page_url": "https://gamebanana.com/mods/508827",
+  "source_id": "gamebanana:508827",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/508827"
+  },
+  "family": "ps2-gb-508827-doa2u-kasumi-costume-1",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-529252-texture-hd-ia",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Persona 4 — texture HD ia",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 4",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21782"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "kazuoaz"
+  ],
+  "page_url": "https://gamebanana.com/mods/529252",
+  "source_id": "gamebanana:529252",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/529252"
+  },
+  "family": "ps2-gb-529252-texture-hd-ia",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-552036-vegeta-scouter-fix",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Super Dragon Ball Z — Vegeta scouter fix",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Super Dragon Ball Z",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21442"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Gonzarudo"
+  ],
+  "page_url": "https://gamebanana.com/mods/552036",
+  "source_id": "gamebanana:552036",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/552036"
+  },
+  "family": "ps2-gb-552036-vegeta-scouter-fix",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-552041-yardrat-goku-edit",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Super Dragon Ball Z — Yardrat Goku edit",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Super Dragon Ball Z",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21442"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Gonzarudo"
+  ],
+  "page_url": "https://gamebanana.com/mods/552041",
+  "source_id": "gamebanana:552041",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/552041"
+  },
+  "family": "ps2-gb-552041-yardrat-goku-edit",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-552048-better-black-hair",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Super Dragon Ball Z — Better black hair",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Super Dragon Ball Z",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21442"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Gonzarudo"
+  ],
+  "page_url": "https://gamebanana.com/mods/552048",
+  "source_id": "gamebanana:552048",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/552048"
+  },
+  "family": "ps2-gb-552048-better-black-hair",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-552054-new-colors-for-saiyan-saga-vegeta",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Super Dragon Ball Z — New colors for Saiyan saga Vegeta",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Super Dragon Ball Z",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21442"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Gonzarudo"
+  ],
+  "page_url": "https://gamebanana.com/mods/552054",
+  "source_id": "gamebanana:552054",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/552054"
+  },
+  "family": "ps2-gb-552054-new-colors-for-saiyan-saga-vegeta",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-552220-yardrat-costume-with-turtle-gi-colors",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Super Dragon Ball Z — Yardrat costume with turtle gi colors",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Super Dragon Ball Z",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21442"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Gonzarudo"
+  ],
+  "page_url": "https://gamebanana.com/mods/552220",
+  "source_id": "gamebanana:552220",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/552220"
+  },
+  "family": "ps2-gb-552220-yardrat-costume-with-turtle-gi-colors",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-586101-dragon-ball-fighterz-colors-base-goku",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Super Dragon Ball Z — Dragon Ball FighterZ colors : Base Goku",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Super Dragon Ball Z",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21442"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Gonzarudo"
+  ],
+  "page_url": "https://gamebanana.com/mods/586101",
+  "source_id": "gamebanana:586101",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/586101"
+  },
+  "family": "ps2-gb-586101-dragon-ball-fighterz-colors-base-goku",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-599225-archival-enhanced-textures-for-psp-version",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Pac-Man World Rally — [ARCHIVAL] Enhanced textures for PSP version",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Pac-Man World Rally",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21328"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Super M 795"
+  ],
+  "page_url": "https://gamebanana.com/mods/599225",
+  "source_id": "gamebanana:599225",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/599225"
+  },
+  "family": "ps2-gb-599225-archival-enhanced-textures-for-psp-version",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-600450-pc-rainbow-of-terror",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Pac-Man World Rally — [PC] Rainbow of Terror",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Pac-Man World Rally",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21328"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Super M 795"
+  ],
+  "page_url": "https://gamebanana.com/mods/600450",
+  "source_id": "gamebanana:600450",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/600450"
+  },
+  "family": "ps2-gb-600450-pc-rainbow-of-terror",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-601680-pc-pseudo-lunar-launch",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Pac-Man World Rally — [PC] Pseudo-Lunar Launch",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Pac-Man World Rally",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21328"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Super M 795"
+  ],
+  "page_url": "https://gamebanana.com/mods/601680",
+  "source_id": "gamebanana:601680",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/601680"
+  },
+  "family": "ps2-gb-601680-pc-pseudo-lunar-launch",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-608698-kunoichi-with-mask-blood-texture",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Tenchu: Wrath of Heaven — Kunoichi with mask (blood texture)",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Tenchu: Wrath of Heaven",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-20397"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "CroftyNinjaboyo"
+  ],
+  "page_url": "https://gamebanana.com/mods/608698",
+  "source_id": "gamebanana:608698",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/608698"
+  },
+  "family": "ps2-gb-608698-kunoichi-with-mask-blood-texture",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-628425-p3hd-faithful-minimap-addon",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Persona 3 FES — P3HD Faithful MiniMap Addon",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 FES",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21621"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Turdal"
+  ],
+  "page_url": "https://gamebanana.com/mods/628425",
+  "source_id": "gamebanana:628425",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/628425"
+  },
+  "family": "ps2-gb-628425-p3hd-faithful-minimap-addon",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-643525-ivy-soulcalibur-3-p1-texture",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Soulcalibur II — Ivy Soulcalibur 3 P1 Texture",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Soulcalibur II",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-20643"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "dcooper"
+  ],
+  "page_url": "https://gamebanana.com/mods/643525",
+  "source_id": "gamebanana:643525",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/643525"
+  },
+  "family": "ps2-gb-643525-ivy-soulcalibur-3-p1-texture",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-651936-p3-reload-portraits",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Persona 3 FES — P3 Reload Portraits",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 FES",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21621"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Pandabelover"
+  ],
+  "page_url": "https://gamebanana.com/mods/651936",
+  "source_id": "gamebanana:651936",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/651936"
+  },
+  "family": "ps2-gb-651936-p3-reload-portraits",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-657125-p3p-navi-panel",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Persona 3 FES — P3P Navi Panel",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 FES",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21621"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "StavaasEVG"
+  ],
+  "page_url": "https://gamebanana.com/mods/657125",
+  "source_id": "gamebanana:657125",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/657125"
+  },
+  "family": "ps2-gb-657125-p3p-navi-panel",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-676277-donkey-hd",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Shrek SuperSlam — Donkey HD",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Shrek SuperSlam",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21197"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "SheikProject"
+  ],
+  "page_url": "https://gamebanana.com/mods/676277",
+  "source_id": "gamebanana:676277",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/676277"
+  },
+  "family": "ps2-gb-676277-donkey-hd",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-677346-xbox-buttons",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "God Hand — XBox Buttons",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "God Hand",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21503"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Tolos"
+  ],
+  "page_url": "https://gamebanana.com/mods/677346",
+  "source_id": "gamebanana:677346",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/677346"
+  },
+  "family": "ps2-gb-677346-xbox-buttons",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-677378-taki-nude-texture",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Soulcalibur III — Taki Nude Texture",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Soulcalibur III",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21216"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "MondyTS"
+  ],
+  "page_url": "https://gamebanana.com/mods/677378",
+  "source_id": "gamebanana:677378",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/677378"
+  },
+  "family": "ps2-gb-677378-taki-nude-texture",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-687883-spider-man-suit-pack-for-pcsx2",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Spider-Man 3 — Spider-Man Suit Pack For PCSX2",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Spider-Man 3",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21552"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "D3MISE3O7"
+  ],
+  "page_url": "https://gamebanana.com/mods/687883",
+  "source_id": "gamebanana:687883",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/687883"
+  },
+  "family": "ps2-gb-687883-spider-man-suit-pack-for-pcsx2",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-698035-invisible-tire-iron",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "25 to Life — Invisible Tire Iron",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "25 to Life",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-21016"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Some_Modder"
+  ],
+  "page_url": "https://gamebanana.com/mods/698035",
+  "source_id": "gamebanana:698035",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/698035"
+  },
+  "family": "ps2-gb-698035-invisible-tire-iron",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-723972-hud-editor",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Mercenaries: Playground of Destruction — HUD Editor",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Mercenaries: Playground of Destruction",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLUS-20932"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "dioculos"
+  ],
+  "page_url": "https://gamebanana.com/mods/723972",
+  "source_id": "gamebanana:723972",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/723972"
+  },
+  "family": "ps2-gb-723972-hud-editor",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "ps2-gb-736674-drakengard-overhaul",
+  "system": "ps2",
+  "engine": "armsx2",
+  "title": "Drakengard Overhaul",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Drakengard",
+    "identities": [
+     {
+      "type": "serial",
+      "scheme": "ps2-disc-serial",
+      "value": "SLES-52322"
+     }
+    ],
+    "regions": [
+     "Europe"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Shade04rek"
+  ],
+  "page_url": "https://gamebanana.com/mods/736674",
+  "source_id": "gamebanana:736674",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/736674"
+  },
+  "family": "ps2-gb-736674-drakengard-overhaul",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ }
+]

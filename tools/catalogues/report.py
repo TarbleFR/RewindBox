@@ -136,8 +136,46 @@ def shaders(tree):
     return out or None
 
 
+def community_skins(tree):
+    data = tree.json('assets/data/community_controller_skins.json')
+    if data is None:
+        return None
+    skins = data.get('skins') or []
+    sources = data.get('sources') or []
+    consoles = {c for s in skins for c in (s.get('systems') or [])}
+    return {
+        'skins': len(skins),
+        'sources': len(sources),
+        'consoles': len(consoles),
+    }
+
+
+def skin_overlays(tree):
+    data = tree.json('assets/data/libretro_skin_overlays.json')
+    if data is None:
+        return None
+    entries = data.get('entries') or []
+    sources = data.get('sources') or {}
+    candidates = [e for e in entries if 'excluded' not in e]
+    consoles = {c for e in candidates for c in (e.get('consoles') or [])}
+    return {
+        'overlays': len(entries),
+        'playable_candidates': len(candidates),
+        'excluded': len(entries) - len(candidates),
+        'sources': len(sources),
+        'consoles': len(consoles),
+    }
+
+
 def collect(tree):
-    return {'cheats': cheats(tree), 'enhancements': enhancements(tree), 'textures': textures(tree), 'shaders': shaders(tree)}
+    return {
+        'cheats': cheats(tree),
+        'enhancements': enhancements(tree),
+        'textures': textures(tree),
+        'shaders': shaders(tree),
+        'community_skins': community_skins(tree),
+        'skin_overlays': skin_overlays(tree),
+    }
 
 
 def flat(value, prefix=''):

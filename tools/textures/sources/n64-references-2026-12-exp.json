@@ -1,0 +1,282 @@
+[
+ {
+  "id": "n64-gb-9425-speed-garden-texture-pack-archive",
+  "system": "n64",
+  "engine": "mupen64plus",
+  "title": "Super Mario 64 — Speed Garden Texture Pack ARCHIVE",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Super Mario 64",
+    "identities": [
+     {
+      "type": "rom_name",
+      "scheme": "n64-rom-name-hex",
+      "value": "5355504552204D4152494F203634"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Soniceurs"
+  ],
+  "page_url": "https://gamebanana.com/mods/9425",
+  "source_id": "gamebanana:9425",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/9425"
+  },
+  "family": "n64-gb-9425-speed-garden-texture-pack-archive",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "n64-gb-9427-mariomario54321-s-texture-pack-archive-2008",
+  "system": "n64",
+  "engine": "mupen64plus",
+  "title": "Super Mario 64 — MarioMario54321's Texture Pack Archive (2008-2020)",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Super Mario 64",
+    "identities": [
+     {
+      "type": "rom_name",
+      "scheme": "n64-rom-name-hex",
+      "value": "5355504552204D4152494F203634"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "MarioMario54321"
+  ],
+  "page_url": "https://gamebanana.com/mods/9427",
+  "source_id": "gamebanana:9427",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/9427"
+  },
+  "family": "n64-gb-9427-mariomario54321-s-texture-pack-archive-2008",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "n64-gb-247015-tales-of-girls-double-skin-pack",
+  "system": "n64",
+  "engine": "mupen64plus",
+  "title": "Super Mario 64 — Tales of Girls Double Skin Pack",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Super Mario 64",
+    "identities": [
+     {
+      "type": "rom_name",
+      "scheme": "n64-rom-name-hex",
+      "value": "5355504552204D4152494F203634"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "PopCultureCorn"
+  ],
+  "page_url": "https://gamebanana.com/mods/247015",
+  "source_id": "gamebanana:247015",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/247015"
+  },
+  "family": "n64-gb-247015-tales-of-girls-double-skin-pack",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "n64-gb-311039-geno-pack-n64-pc",
+  "system": "n64",
+  "engine": "mupen64plus",
+  "title": "Super Mario 64 — Geno Pack [N64 + PC]",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Super Mario 64",
+    "identities": [
+     {
+      "type": "rom_name",
+      "scheme": "n64-rom-name-hex",
+      "value": "5355504552204D4152494F203634"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "kurobutt"
+  ],
+  "page_url": "https://gamebanana.com/mods/311039",
+  "source_id": "gamebanana:311039",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/311039"
+  },
+  "family": "n64-gb-311039-geno-pack-n64-pc",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "n64-gb-332217-luigi-plus-epic-gamer-texture-pack",
+  "system": "n64",
+  "engine": "mupen64plus",
+  "title": "Super Mario 64 — Luigi + plus epic gamer texture pack",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Super Mario 64",
+    "identities": [
+     {
+      "type": "rom_name",
+      "scheme": "n64-rom-name-hex",
+      "value": "5355504552204D4152494F203634"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Ghost1957611"
+  ],
+  "page_url": "https://gamebanana.com/mods/332217",
+  "source_id": "gamebanana:332217",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/332217"
+  },
+  "family": "n64-gb-332217-luigi-plus-epic-gamer-texture-pack",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "n64-gb-686732-star-fur-day",
+  "system": "n64",
+  "engine": "mupen64plus",
+  "title": "Star Fox 64 — Star Fur Day",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Star Fox 64",
+    "identities": [
+     {
+      "type": "rom_name",
+      "scheme": "n64-rom-name-hex",
+      "value": "53544152464F583634"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Seohaine"
+  ],
+  "page_url": "https://gamebanana.com/mods/686732",
+  "source_id": "gamebanana:686732",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/686732"
+  },
+  "family": "n64-gb-686732-star-fur-day",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "n64-gb-708946-lylat-the-final-line-1-2",
+  "system": "n64",
+  "engine": "mupen64plus",
+  "title": "Star Fox 64 — Lylat: The Final Line 1 & 2",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Star Fox 64",
+    "identities": [
+     {
+      "type": "rom_name",
+      "scheme": "n64-rom-name-hex",
+      "value": "53544152464F583634"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "RandomUser.z64"
+  ],
+  "page_url": "https://gamebanana.com/mods/708946",
+  "source_id": "gamebanana:708946",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/708946"
+  },
+  "family": "n64-gb-708946-lylat-the-final-line-1-2",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "n64-gb-717527-fumo-kart-64-touhou-character-pack",
+  "system": "n64",
+  "engine": "mupen64plus",
+  "title": "Mario Kart 64 — Fumo Kart 64 (Touhou Character Pack)",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Mario Kart 64",
+    "identities": [
+     {
+      "type": "rom_name",
+      "scheme": "n64-rom-name-hex",
+      "value": "4D4152494F4B4152543634"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Kaib0t"
+  ],
+  "page_url": "https://gamebanana.com/mods/717527",
+  "source_id": "gamebanana:717527",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/717527"
+  },
+  "family": "n64-gb-717527-fumo-kart-64-touhou-character-pack",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ }
+]

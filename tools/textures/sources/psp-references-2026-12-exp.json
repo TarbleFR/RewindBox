@@ -1,0 +1,2764 @@
+[
+ {
+  "id": "psp-gb-9079-gta-re-lcs-mobile-vehicle-textures",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Grand Theft Auto: Liberty City Stories — GTA Re: LCS - Mobile Vehicle Textures",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Grand Theft Auto: Liberty City Stories",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULES00151"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "MSX98FMDnB"
+  ],
+  "page_url": "https://gamebanana.com/mods/9079",
+  "source_id": "gamebanana:9079",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/9079"
+  },
+  "family": "psp-gb-9079-gta-re-lcs-mobile-vehicle-textures",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-239273-final-fantasy-viii-skins-pack",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "The Sims 2 — Final Fantasy VIII Skins Pack",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "The Sims 2",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10031"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULES00218"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Skullsmith"
+  ],
+  "page_url": "https://gamebanana.com/mods/239273",
+  "source_id": "gamebanana:239273",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/239273"
+  },
+  "family": "psp-gb-239273-final-fantasy-viii-skins-pack",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-286383-p3p-modded-logo",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Persona 3 Portable — P3P Modded logo",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 Portable",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10512"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "wxnder"
+  ],
+  "page_url": "https://gamebanana.com/mods/286383",
+  "source_id": "gamebanana:286383",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/286383"
+  },
+  "family": "psp-gb-286383-p3p-modded-logo",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-309876-hd-ui-for-shin-megami-tensei-persona",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "HD UI for Shin Megami Tensei: Persona",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Shin Megami Tensei: Persona",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10432"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULES01451"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Karasu"
+  ],
+  "page_url": "https://gamebanana.com/mods/309876",
+  "source_id": "gamebanana:309876",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/309876"
+  },
+  "family": "psp-gb-309876-hd-ui-for-shin-megami-tensei-persona",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-321527-ps5-ui-buttons",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Shin Megami Tensei: Persona — PS5 UI buttons",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Shin Megami Tensei: Persona",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10432"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULES01451"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Quantum_Dog"
+  ],
+  "page_url": "https://gamebanana.com/mods/321527",
+  "source_id": "gamebanana:321527",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/321527"
+  },
+  "family": "psp-gb-321527-ps5-ui-buttons",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-322343-persona-3-4-tarot-card-replaces-grey-card",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Shin Megami Tensei: Persona — Persona 3/4 tarot card replaces grey card",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Shin Megami Tensei: Persona",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10432"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULES01451"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Quantum_Dog"
+  ],
+  "page_url": "https://gamebanana.com/mods/322343",
+  "source_id": "gamebanana:322343",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/322343"
+  },
+  "family": "psp-gb-322343-persona-3-4-tarot-card-replaces-grey-card",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-345367-smt-v-status-replacer",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Shin Megami Tensei: Persona — SMT V status replacer",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Shin Megami Tensei: Persona",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10432"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULES01451"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Quantum_Dog"
+  ],
+  "page_url": "https://gamebanana.com/mods/345367",
+  "source_id": "gamebanana:345367",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/345367"
+  },
+  "family": "psp-gb-345367-smt-v-status-replacer",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-348548-ps4-button-icons-for-gta-re-liberty-city-sto",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Grand Theft Auto: Liberty City Stories — PS4 Button Icons for GTA Re: Liberty City Stories",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Grand Theft Auto: Liberty City Stories",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULES00151"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "M0VER"
+  ],
+  "page_url": "https://gamebanana.com/mods/348548",
+  "source_id": "gamebanana:348548",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/348548"
+  },
+  "family": "psp-gb-348548-ps4-button-icons-for-gta-re-liberty-city-sto",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-350905-femc-with-a-gun",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Persona 3 Portable — Femc with a gun",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 Portable",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10512"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Phem_See"
+  ],
+  "page_url": "https://gamebanana.com/mods/350905",
+  "source_id": "gamebanana:350905",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/350905"
+  },
+  "family": "psp-gb-350905-femc-with-a-gun",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-352212-persona-1-corruption-mod",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Shin Megami Tensei: Persona — Persona 1 corruption mod",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Shin Megami Tensei: Persona",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10432"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULES01451"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Quantum_Dog"
+  ],
+  "page_url": "https://gamebanana.com/mods/352212",
+  "source_id": "gamebanana:352212",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/352212"
+  },
+  "family": "psp-gb-352212-persona-1-corruption-mod",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-354109-p3p-button-prompt-replacements",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Persona 3 Portable — P3P Button Prompt Replacements",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 Portable",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10512"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "rabbitgirlkris"
+  ],
+  "page_url": "https://gamebanana.com/mods/354109",
+  "source_id": "gamebanana:354109",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/354109"
+  },
+  "family": "psp-gb-354109-p3p-button-prompt-replacements",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-361274-xbox-360-xbox-one-button-prompts",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Star Wars: The Force Unleashed — Xbox 360 / Xbox One Button Prompts (PSP)",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Star Wars: The Force Unleashed",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10345"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "-Dat Mental Gamer-"
+  ],
+  "page_url": "https://gamebanana.com/mods/361274",
+  "source_id": "gamebanana:361274",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/361274"
+  },
+  "family": "psp-gb-361274-xbox-360-xbox-one-button-prompts",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-368196-p4au-bustups-backport",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Persona 3 Portable — P4AU Bustups Backport",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 Portable",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10512"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Keku"
+  ],
+  "page_url": "https://gamebanana.com/mods/368196",
+  "source_id": "gamebanana:368196",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/368196"
+  },
+  "family": "psp-gb-368196-p4au-bustups-backport",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-370939-persona-3-portable-ui-background-changes",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Persona 3 Portable ui & background changes",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 Portable",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10512"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "jhjhgu"
+  ],
+  "page_url": "https://gamebanana.com/mods/370939",
+  "source_id": "gamebanana:370939",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/370939"
+  },
+  "family": "psp-gb-370939-persona-3-portable-ui-background-changes",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-379706-persona-1-25th-protag-card",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Shin Megami Tensei: Persona — Persona 1 25th Protag card.",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Shin Megami Tensei: Persona",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10432"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULES01451"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Quantum_Dog"
+  ],
+  "page_url": "https://gamebanana.com/mods/379706",
+  "source_id": "gamebanana:379706",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/379706"
+  },
+  "family": "psp-gb-379706-persona-1-25th-protag-card",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-384615-silver-haired-margaret",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Persona 3 Portable — Silver-Haired Margaret",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 Portable",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10512"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Sate"
+  ],
+  "page_url": "https://gamebanana.com/mods/384615",
+  "source_id": "gamebanana:384615",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/384615"
+  },
+  "family": "psp-gb-384615-silver-haired-margaret",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-384618-persona-2-maya-as-maya-s-avatar",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Persona 3 Portable — Persona 2 Maya as \"Maya's\" Avatar",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 Portable",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10512"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Sate"
+  ],
+  "page_url": "https://gamebanana.com/mods/384618",
+  "source_id": "gamebanana:384618",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/384618"
+  },
+  "family": "psp-gb-384618-persona-2-maya-as-maya-s-avatar",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-386306-ghostlight-logo-replaces-atlus",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Persona 3 Portable — Ghostlight logo replaces Atlus",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 Portable",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10512"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Quantum_Dog"
+  ],
+  "page_url": "https://gamebanana.com/mods/386306",
+  "source_id": "gamebanana:386306",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/386306"
+  },
+  "family": "psp-gb-386306-ghostlight-logo-replaces-atlus",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-386481-ps2-colors-junpei-all-out-attack",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Persona 3 Portable — PS2 Colors Junpei all-out attack",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 Portable",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10512"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Quantum_Dog"
+  ],
+  "page_url": "https://gamebanana.com/mods/386481",
+  "source_id": "gamebanana:386481",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/386481"
+  },
+  "family": "psp-gb-386481-ps2-colors-junpei-all-out-attack",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-387357-persona-1-psx-vishunu-loading-mask",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Shin Megami Tensei: Persona — Persona 1 PSX Vishunu loading mask",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Shin Megami Tensei: Persona",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10432"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULES01451"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Quantum_Dog"
+  ],
+  "page_url": "https://gamebanana.com/mods/387357",
+  "source_id": "gamebanana:387357",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/387357"
+  },
+  "family": "psp-gb-387357-persona-1-psx-vishunu-loading-mask",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-392017-hd-character-portraits-and-keboard-button-pr",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Shin Megami Tensei: Persona — HD Character Portraits and Keboard Button Prompts",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Shin Megami Tensei: Persona",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10432"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULES01451"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "SlayerCakeYT"
+  ],
+  "page_url": "https://gamebanana.com/mods/392017",
+  "source_id": "gamebanana:392017",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/392017"
+  },
+  "family": "psp-gb-392017-hd-character-portraits-and-keboard-button-pr",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-395051-persona-3-fes-battle-hud-and-icons-mod",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Persona 3 Portable — Persona 3: FES Battle hud and Icons Mod",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 Portable",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10512"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Commando/julian"
+  ],
+  "page_url": "https://gamebanana.com/mods/395051",
+  "source_id": "gamebanana:395051",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/395051"
+  },
+  "family": "psp-gb-395051-persona-3-fes-battle-hud-and-icons-mod",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-395927-colourful-skill-icons",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Shin Megami Tensei: Persona — Colourful Skill icons",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Shin Megami Tensei: Persona",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10432"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULES01451"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Katelyn Moon"
+  ],
+  "page_url": "https://gamebanana.com/mods/395927",
+  "source_id": "gamebanana:395927",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/395927"
+  },
+  "family": "psp-gb-395927-colourful-skill-icons",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-400318-soul-hackers-2-affinity-icons",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Persona 3 Portable — Soul Hackers 2 Affinity Icons",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 Portable",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10512"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Sate"
+  ],
+  "page_url": "https://gamebanana.com/mods/400318",
+  "source_id": "gamebanana:400318",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/400318"
+  },
+  "family": "psp-gb-400318-soul-hackers-2-affinity-icons",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-400834-modern-atlus-logo",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Shin Megami Tensei: Persona — Modern ATLUS Logo",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Shin Megami Tensei: Persona",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10432"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULES01451"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Katelyn Moon"
+  ],
+  "page_url": "https://gamebanana.com/mods/400834",
+  "source_id": "gamebanana:400834",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/400834"
+  },
+  "family": "psp-gb-400834-modern-atlus-logo",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-412018-no-hud",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Manhunt 2 — No HUD",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Manhunt 2",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10280"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "BlarkHoch"
+  ],
+  "page_url": "https://gamebanana.com/mods/412018",
+  "source_id": "gamebanana:412018",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/412018"
+  },
+  "family": "psp-gb-412018-no-hud",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-420385-hd-opening",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Persona 2: Eternal Punishment — HD opening",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 2: Eternal Punishment",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "NPJH50581"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Katelyn Moon"
+  ],
+  "page_url": "https://gamebanana.com/mods/420385",
+  "source_id": "gamebanana:420385",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/420385"
+  },
+  "family": "psp-gb-420385-hd-opening",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-449882-p3p-redrawn-partypanel-psp-version",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Persona 3 Portable — P3P Redrawn Partypanel (PSP Version)",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 Portable",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10512"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Joylery!"
+  ],
+  "page_url": "https://gamebanana.com/mods/449882",
+  "source_id": "gamebanana:449882",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/449882"
+  },
+  "family": "psp-gb-449882-p3p-redrawn-partypanel-psp-version",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-463084-p3fes-inspired-save-menu",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Persona 3 Portable — P3FES Inspired Save Menu",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 Portable",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10512"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "wxnder"
+  ],
+  "page_url": "https://gamebanana.com/mods/463084",
+  "source_id": "gamebanana:463084",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/463084"
+  },
+  "family": "psp-gb-463084-p3fes-inspired-save-menu",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-471301-persona-2-colorful-skills-mod",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Shin Megami Tensei: Persona 2: Innocent Sin — Persona 2 colorful skills mod",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Shin Megami Tensei: Persona 2: Innocent Sin",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10584"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULES01557"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Jadefohoss"
+  ],
+  "page_url": "https://gamebanana.com/mods/471301",
+  "source_id": "gamebanana:471301",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/471301"
+  },
+  "family": "psp-gb-471301-persona-2-colorful-skills-mod",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-514731-p3-p-reload-game-icon-opening-abandoned",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Persona 3 Portable — P3 (P)Reload Game Icon + Opening (PSP) (Abandoned)",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 Portable",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10512"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Endered25"
+  ],
+  "page_url": "https://gamebanana.com/mods/514731",
+  "source_id": "gamebanana:514731",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/514731"
+  },
+  "family": "psp-gb-514731-p3-p-reload-game-icon-opening-abandoned",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-554206-purple-moon-line",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Shin Megami Tensei: Persona — Purple Moon line",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Shin Megami Tensei: Persona",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10432"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULES01451"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Quantum_Dog"
+  ],
+  "page_url": "https://gamebanana.com/mods/554206",
+  "source_id": "gamebanana:554206",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/554206"
+  },
+  "family": "psp-gb-554206-purple-moon-line",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-564110-love-trial-remake",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Hatsune Miku: Project DIVA Extend — Love Trial - REMAKE -",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Hatsune Miku: Project DIVA Extend",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "NPJH50465"
+     }
+    ],
+    "regions": [
+     "Japan"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "rafonsio"
+  ],
+  "page_url": "https://gamebanana.com/mods/564110",
+  "source_id": "gamebanana:564110",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/564110"
+  },
+  "family": "psp-gb-564110-love-trial-remake",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-582761-kirby-skin-ui",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Hatsune Miku: Project DIVA Extend — kirby skin UI",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Hatsune Miku: Project DIVA Extend",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "NPJH50465"
+     }
+    ],
+    "regions": [
+     "Japan"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "kirby fan!!!!"
+  ],
+  "page_url": "https://gamebanana.com/mods/582761",
+  "source_id": "gamebanana:582761",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/582761"
+  },
+  "family": "psp-gb-582761-kirby-skin-ui",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-592441-colorful-skills",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Persona 3 Portable — Colorful Skills+",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 Portable",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10512"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "MadMax1960"
+  ],
+  "page_url": "https://gamebanana.com/mods/592441",
+  "source_id": "gamebanana:592441",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/592441"
+  },
+  "family": "psp-gb-592441-colorful-skills",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-592444-confident-akihiko-aoa",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Persona 3 Portable — Confident Akihiko AOA",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 Portable",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10512"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "MadMax1960"
+  ],
+  "page_url": "https://gamebanana.com/mods/592444",
+  "source_id": "gamebanana:592444",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/592444"
+  },
+  "family": "psp-gb-592444-confident-akihiko-aoa",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-592460-colourful-cut-ins",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Persona 3 Portable — Colourful Cut-Ins (PSP)",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 Portable",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10512"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "moddaman"
+  ],
+  "page_url": "https://gamebanana.com/mods/592460",
+  "source_id": "gamebanana:592460",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/592460"
+  },
+  "family": "psp-gb-592460-colourful-cut-ins",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-592462-colourful-aoa-cut-ins",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Persona 3 Portable — Colourful AOA Cut-Ins (PSP)",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 Portable",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10512"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "moddaman"
+  ],
+  "page_url": "https://gamebanana.com/mods/592462",
+  "source_id": "gamebanana:592462",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/592462"
+  },
+  "family": "psp-gb-592462-colourful-aoa-cut-ins",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-598161-ps2-beta-styled-blood-textures",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Manhunt 2 — PS2 Beta Styled Blood Textures",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Manhunt 2",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10280"
+     }
+    ],
+    "regions": [
+     "USA"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "BlarkHoch"
+  ],
+  "page_url": "https://gamebanana.com/mods/598161",
+  "source_id": "gamebanana:598161",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/598161"
+  },
+  "family": "psp-gb-598161-ps2-beta-styled-blood-textures",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-605640-kotone-ui-overhaul",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Persona 3 Portable — Kotone UI Overhaul (PSP)",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 Portable",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10512"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Dexxtrip2"
+  ],
+  "page_url": "https://gamebanana.com/mods/605640",
+  "source_id": "gamebanana:605640",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/605640"
+  },
+  "family": "psp-gb-605640-kotone-ui-overhaul",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-606042-ujl-now-lr-textures-duckstation-only",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "PaRappa the Rapper — ujl now LR textures (Duckstation Only)",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "PaRappa the Rapper",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "UCUS98702"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "UCES00775"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "wo wo"
+  ],
+  "page_url": "https://gamebanana.com/mods/606042",
+  "source_id": "gamebanana:606042",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/606042"
+  },
+  "family": "psp-gb-606042-ujl-now-lr-textures-duckstation-only",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-617054-qol-mod-pack",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Monster Hunter Portable 3rd — QOL Mod Pack",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Monster Hunter Portable 3rd",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "NPJB40001"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Kurogami2134"
+  ],
+  "page_url": "https://gamebanana.com/mods/617054",
+  "source_id": "gamebanana:617054",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/617054"
+  },
+  "family": "psp-gb-617054-qol-mod-pack",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-633926-buzz-and-doug-ui-skin",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Hatsune Miku: Project DIVA Extend — Buzz and Doug Ui Skin",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Hatsune Miku: Project DIVA Extend",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "NPJH50465"
+     }
+    ],
+    "regions": [
+     "Japan"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "VRTVE"
+  ],
+  "page_url": "https://gamebanana.com/mods/633926",
+  "source_id": "gamebanana:633926",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/633926"
+  },
+  "family": "psp-gb-633926-buzz-and-doug-ui-skin",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-636596-classic-style-buttons",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "PaRappa the Rapper — Classic style buttons!!! (PSP)",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "PaRappa the Rapper",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "UCUS98702"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "UCES00775"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "ARando0231"
+  ],
+  "page_url": "https://gamebanana.com/mods/636596",
+  "source_id": "gamebanana:636596",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/636596"
+  },
+  "family": "psp-gb-636596-classic-style-buttons",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-638634-parappa-the-rapper-hd-texture-pack-beta-ppss",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Parappa The Rapper HD Texture Pack Beta (PPSSPP)",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "PaRappa the Rapper",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "UCUS98702"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "UCES00775"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "itscamilo"
+  ],
+  "page_url": "https://gamebanana.com/mods/638634",
+  "source_id": "gamebanana:638634",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/638634"
+  },
+  "family": "psp-gb-638634-parappa-the-rapper-hd-texture-pack-beta-ppss",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-641163-parappa-the-rapper-hd-texture-pack-xbox-butt",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Parappa The Rapper HD Texture Pack Xbox Buttons",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "PaRappa the Rapper",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "UCUS98702"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "UCES00775"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "itscamilo"
+  ],
+  "page_url": "https://gamebanana.com/mods/641163",
+  "source_id": "gamebanana:641163",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/641163"
+  },
+  "family": "psp-gb-641163-parappa-the-rapper-hd-texture-pack-xbox-butt",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-647098-cogito-ergo-sum-typo-fix",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Shin Megami Tensei: Persona — Cogito, ergo sum typo fix",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Shin Megami Tensei: Persona",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10432"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULES01451"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Quantum_Dog"
+  ],
+  "page_url": "https://gamebanana.com/mods/647098",
+  "source_id": "gamebanana:647098",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/647098"
+  },
+  "family": "psp-gb-647098-cogito-ergo-sum-typo-fix",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-660623-night-fever-pack",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Hatsune Miku: Project DIVA Extend — Night fever pack",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Hatsune Miku: Project DIVA Extend",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "NPJH50465"
+     }
+    ],
+    "regions": [
+     "Japan"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "chucho_0w0"
+  ],
+  "page_url": "https://gamebanana.com/mods/660623",
+  "source_id": "gamebanana:660623",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/660623"
+  },
+  "family": "psp-gb-660623-night-fever-pack",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-662592-p2is-modern-atlus-and-p-studio-logos",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Shin Megami Tensei: Persona 2: Innocent Sin — P2IS Modern ATLUS and P-Studio Logos",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Shin Megami Tensei: Persona 2: Innocent Sin",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10584"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULES01557"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Kiseki9708"
+  ],
+  "page_url": "https://gamebanana.com/mods/662592",
+  "source_id": "gamebanana:662592",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/662592"
+  },
+  "family": "psp-gb-662592-p2is-modern-atlus-and-p-studio-logos",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-662594-p2ep-modern-atlus-and-p-studio-logos",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Persona 2: Eternal Punishment — P2EP Modern ATLUS and P-Studio Logos",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 2: Eternal Punishment",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "NPJH50581"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Kiseki9708"
+  ],
+  "page_url": "https://gamebanana.com/mods/662594",
+  "source_id": "gamebanana:662594",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/662594"
+  },
+  "family": "psp-gb-662594-p2ep-modern-atlus-and-p-studio-logos",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-681978-a-random-texture-pack",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "PaRappa the Rapper — A random texture pack",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "PaRappa the Rapper",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "UCUS98702"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "UCES00775"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Leonad"
+  ],
+  "page_url": "https://gamebanana.com/mods/681978",
+  "source_id": "gamebanana:681978",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/681978"
+  },
+  "family": "psp-gb-681978-a-random-texture-pack",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-682486-portable-3rd-item-icons",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Monster Hunter Freedom — Portable 3rd Item Icons",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Monster Hunter Freedom",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULES00318"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10084"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "SilverJolteon"
+  ],
+  "page_url": "https://gamebanana.com/mods/682486",
+  "source_id": "gamebanana:682486",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/682486"
+  },
+  "family": "psp-gb-682486-portable-3rd-item-icons",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-691892-persona-3-portable-true-remaster-project",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Persona 3 Portable True Remaster Project",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 Portable",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10512"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "keisui"
+  ],
+  "page_url": "https://gamebanana.com/mods/691892",
+  "source_id": "gamebanana:691892",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/691892"
+  },
+  "family": "psp-gb-691892-persona-3-portable-true-remaster-project",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-695977-project-diva-f2nd-skin-pack",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Hatsune Miku: Project DIVA Extend — Project Diva F2nd Skin Pack",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Hatsune Miku: Project DIVA Extend",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "NPJH50465"
+     }
+    ],
+    "regions": [
+     "Japan"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Mxtsukii"
+  ],
+  "page_url": "https://gamebanana.com/mods/695977",
+  "source_id": "gamebanana:695977",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/695977"
+  },
+  "family": "psp-gb-695977-project-diva-f2nd-skin-pack",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-698053-colorful-cut-ins-aoa-crit-co-op",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Persona 3 Portable — Colorful Cut-ins (AOA, Crit, Co-op)",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 Portable",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10512"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "gundamgamer"
+  ],
+  "page_url": "https://gamebanana.com/mods/698053",
+  "source_id": "gamebanana:698053",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/698053"
+  },
+  "family": "psp-gb-698053-colorful-cut-ins-aoa-crit-co-op",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-698081-colorful-skills",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Persona 3 Portable — Colorful Skills-",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 3 Portable",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10512"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "gundamgamer"
+  ],
+  "page_url": "https://gamebanana.com/mods/698081",
+  "source_id": "gamebanana:698081",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/698081"
+  },
+  "family": "psp-gb-698081-colorful-skills",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-698156-project-diva-1st-song-pack",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Hatsune Miku: Project DIVA Extend — Project Diva 1st Song Pack",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Hatsune Miku: Project DIVA Extend",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "NPJH50465"
+     }
+    ],
+    "regions": [
+     "Japan"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Shiuniru!"
+  ],
+  "page_url": "https://gamebanana.com/mods/698156",
+  "source_id": "gamebanana:698156",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/698156"
+  },
+  "family": "psp-gb-698156-project-diva-1st-song-pack",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-702448-ashes-to-ashes-doll-pack",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Hatsune Miku: Project DIVA Extend — Ashes To Ashes doll pack",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Hatsune Miku: Project DIVA Extend",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "NPJH50465"
+     }
+    ],
+    "regions": [
+     "Japan"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "chucho_0w0"
+  ],
+  "page_url": "https://gamebanana.com/mods/702448",
+  "source_id": "gamebanana:702448",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/702448"
+  },
+  "family": "psp-gb-702448-ashes-to-ashes-doll-pack",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-712180-maimai-ui",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Hatsune Miku: Project DIVA Extend — Maimai UI!!!",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Hatsune Miku: Project DIVA Extend",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "NPJH50465"
+     }
+    ],
+    "regions": [
+     "Japan"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "cisco@"
+  ],
+  "page_url": "https://gamebanana.com/mods/712180",
+  "source_id": "gamebanana:712180",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/712180"
+  },
+  "family": "psp-gb-712180-maimai-ui",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-712550-project-diva-f2nd-skin-pack-v2",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Hatsune Miku: Project DIVA Extend — Project Diva F2nd Skin Pack v2",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Hatsune Miku: Project DIVA Extend",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "NPJH50465"
+     }
+    ],
+    "regions": [
+     "Japan"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Mxtsukii"
+  ],
+  "page_url": "https://gamebanana.com/mods/712550",
+  "source_id": "gamebanana:712550",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/712550"
+  },
+  "family": "psp-gb-712550-project-diva-f2nd-skin-pack-v2",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-712848-transparent-ui",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Hatsune Miku: Project DIVA Extend — Transparent UI",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Hatsune Miku: Project DIVA Extend",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "NPJH50465"
+     }
+    ],
+    "regions": [
+     "Japan"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "cisco@"
+  ],
+  "page_url": "https://gamebanana.com/mods/712848",
+  "source_id": "gamebanana:712848",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/712848"
+  },
+  "family": "psp-gb-712848-transparent-ui",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-713394-megamix-nintendo-button-icons-pack",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Hatsune Miku: Project DIVA Extend — Megamix Nintendo Button Icons Pack",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Hatsune Miku: Project DIVA Extend",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "NPJH50465"
+     }
+    ],
+    "regions": [
+     "Japan"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Mxtsukii"
+  ],
+  "page_url": "https://gamebanana.com/mods/713394",
+  "source_id": "gamebanana:713394",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/713394"
+  },
+  "family": "psp-gb-713394-megamix-nintendo-button-icons-pack",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-714687-rainbow-button",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Hatsune Miku: Project DIVA Extend — Rainbow button",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Hatsune Miku: Project DIVA Extend",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "NPJH50465"
+     }
+    ],
+    "regions": [
+     "Japan"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "linhhebr"
+  ],
+  "page_url": "https://gamebanana.com/mods/714687",
+  "source_id": "gamebanana:714687",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/714687"
+  },
+  "family": "psp-gb-714687-rainbow-button",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-716256-perfectly-purple-persona-psp-ppsspp",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Shin Megami Tensei: Persona — Perfectly Purple Persona PSP (PPSSPP)",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Shin Megami Tensei: Persona",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10432"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULES01451"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Sansyboi611"
+  ],
+  "page_url": "https://gamebanana.com/mods/716256",
+  "source_id": "gamebanana:716256",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/716256"
+  },
+  "family": "psp-gb-716256-perfectly-purple-persona-psp-ppsspp",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-723025-summer-memories-skin-pack",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Hatsune Miku: Project DIVA Extend — Summer Memories Skin Pack",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Hatsune Miku: Project DIVA Extend",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "NPJH50465"
+     }
+    ],
+    "regions": [
+     "Japan"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Mxtsukii"
+  ],
+  "page_url": "https://gamebanana.com/mods/723025",
+  "source_id": "gamebanana:723025",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/723025"
+  },
+  "family": "psp-gb-723025-summer-memories-skin-pack",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-723844-god-of-war-ghost-of-sparta-remastered",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "God Of War: Ghost Of Sparta Remastered",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "God of War: Ghost of Sparta",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "UCES01401"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "TIREDnONFIRE"
+  ],
+  "page_url": "https://gamebanana.com/mods/723844",
+  "source_id": "gamebanana:723844",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/723844"
+  },
+  "family": "psp-gb-723844-god-of-war-ghost-of-sparta-remastered",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-724161-colorful-hd-skill-icons",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Persona 2: Eternal Punishment — Colorful HD Skill Icons",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Persona 2: Eternal Punishment",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "NPJH50581"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Nishinoya"
+  ],
+  "page_url": "https://gamebanana.com/mods/724161",
+  "source_id": "gamebanana:724161",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/724161"
+  },
+  "family": "psp-gb-724161-colorful-hd-skill-icons",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-729367-xbox-nintendo-buttons",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Monster Hunter Portable 3rd — XBox & Nintendo Buttons",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Monster Hunter Portable 3rd",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "NPJB40001"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "HolographicWings"
+  ],
+  "page_url": "https://gamebanana.com/mods/729367",
+  "source_id": "gamebanana:729367",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/729367"
+  },
+  "family": "psp-gb-729367-xbox-nintendo-buttons",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-732327-resource-maps-gathering-nodes",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Monster Hunter Freedom — Resource Maps / Gathering Nodes",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Monster Hunter Freedom",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULES00318"
+     },
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULUS10084"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Rastii"
+  ],
+  "page_url": "https://gamebanana.com/mods/732327",
+  "source_id": "gamebanana:732327",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/732327"
+  },
+  "family": "psp-gb-732327-resource-maps-gathering-nodes",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-738171-project-diva-f2nd-skin-pack-v3",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Hatsune Miku: Project DIVA Extend — Project Diva F2nd Skin Pack v3",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Hatsune Miku: Project DIVA Extend",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "NPJH50465"
+     }
+    ],
+    "regions": [
+     "Japan"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Mxtsukii"
+  ],
+  "page_url": "https://gamebanana.com/mods/738171",
+  "source_id": "gamebanana:738171",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/738171"
+  },
+  "family": "psp-gb-738171-project-diva-f2nd-skin-pack-v3",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-740867-clover-club-skin-pack-2nd-extend",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Hatsune Miku: Project DIVA Extend — Clover ♣️ Club Skin Pack 2nd/Extend",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Hatsune Miku: Project DIVA Extend",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "NPJH50465"
+     }
+    ],
+    "regions": [
+     "Japan"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Laloxdjaja"
+  ],
+  "page_url": "https://gamebanana.com/mods/740867",
+  "source_id": "gamebanana:740867",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/740867"
+  },
+  "family": "psp-gb-740867-clover-club-skin-pack-2nd-extend",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-745574-gs-charge-direction-fix-hd-ver",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Monster Hunter Portable 3rd — GS Charge Direction Fix (+HD ver.)",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Monster Hunter Portable 3rd",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "NPJB40001"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "MF9744"
+  ],
+  "page_url": "https://gamebanana.com/mods/745574",
+  "source_id": "gamebanana:745574",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/745574"
+  },
+  "family": "psp-gb-745574-gs-charge-direction-fix-hd-ver",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-749450-custom-weapon-pack-beta",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Monster Hunter Portable 3rd — Custom Weapon Pack (Beta)",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Monster Hunter Portable 3rd",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "NPJB40001"
+     }
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Kurogami2134"
+  ],
+  "page_url": "https://gamebanana.com/mods/749450",
+  "source_id": "gamebanana:749450",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/749450"
+  },
+  "family": "psp-gb-749450-custom-weapon-pack-beta",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ },
+ {
+  "id": "psp-gb-751702-super-armor-iframe-icons",
+  "system": "psp",
+  "engine": "ppsspp",
+  "title": "Monster Hunter Freedom Unite — Super Armor/Iframe Icons",
+  "version": "See the author's page",
+  "games": [
+   {
+    "title": "Monster Hunter Freedom Unite",
+    "identities": [
+     {
+      "type": "disc_id",
+      "scheme": "psp-param-sfo-disc-id",
+      "value": "ULES01213"
+     }
+    ],
+    "regions": [
+     "Europe"
+    ],
+    "confirm": true
+   }
+  ],
+  "authors": [
+   "Romuleto"
+  ],
+  "page_url": "https://gamebanana.com/mods/751702",
+  "source_id": "gamebanana:751702",
+  "licence": {
+   "summary": "See the author's GameBanana page for terms",
+   "redistribution": "Link only: NeoStation opens the author's page and does not download, host or redistribute this pack."
+  },
+  "download": {
+   "automatable": false,
+   "page": "https://gamebanana.com/mods/751702"
+  },
+  "family": "psp-gb-751702-super-armor-iframe-icons",
+  "notes": "GameBanana mod discovered via API v11 (2026-12-25); game identity matched from verified catalog games, to confirm against your release. Files were not downloaded or installed by RewindBox."
+ }
+]
