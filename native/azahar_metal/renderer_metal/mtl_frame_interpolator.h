@@ -2,9 +2,9 @@
 // Licensed under GPLv3 or any later version.
 //
 // Heap-allocated MetalFX Spatial Upscaling (default-on, active only when upscaling)
-// and opt-in Apple MetalFX Frame Interpolation (decoupled Metal 4 present_queue4 +
-// ready-gated 120 Hz CADisplayLink pacer with 4-slot snapshot ring; Metal 3 3-CB fallback;
-// zero allocations and zero threads when OFF).
+// and opt-in full-resolution t-space bidirectional YCoCg optical-flow Frame Interpolation
+// (decoupled Metal 4 present_queue4 + ready-gated 120 Hz CADisplayLink pacer with 5-slot
+// snapshot ring; Metal 3 synchronous fallback; zero allocations and zero threads when OFF).
 
 #pragma once
 
@@ -95,10 +95,11 @@ public:
                                 u32 dups_before_unique,
                                 LiveDebugLogger& live_debug);
 
-    // Runs CB1 (offscreen: Spatial + Compose + Luma/OpticalFlow + MetalFX FI) on `q4`.
-    // On Metal 4 with `present_queue4`, publishes into a 4-slot ring for the ready-gated
-    // 120 Hz CADisplayLink pacer (0 nextDrawable calls on EmuThread). Falls back to
-    // synchronous 3-CB split presentation on Metal 3 or if `present_queue4` is unavailable.
+    // Runs CB1 (offscreen: Spatial + Compose + Bidirectional YCoCg Optical Flow) on `q4`.
+    // On Metal 4 with `present_queue4`, publishes into a 5-slot ring for the ready-gated
+    // 120 Hz CADisplayLink pacer (0 nextDrawable calls on EmuThread, full-res t-space
+    // Catmull-Rom synthesis on present_queue4). Falls back to synchronous 3-CB split
+    // presentation on Metal 3 or if `present_queue4` is unavailable.
     // Writes the Metal 4 present tick of CB1 (the only CB reading 3DS source textures) to
     // `out_source_read_ptick`. Returns true if FI handled presentation.
     bool ExecuteSplitFiPresent(Scheduler& scheduler,
@@ -121,15 +122,18 @@ public:
 #endif
 
 private:
-    static constexpr u32 kFiSnapCount = 4u;
+    static constexpr u32 kFiSnapCount = 5u;
     static constexpr u32 kAsyncPresentSlots = 4u;
 
     struct AsyncFiSnapshot {
         u64 seq{0};
         u64 ready_val{0};
         u32 snap_idx{0};
+        u32 prev_snap_idx{0};
         u32 surf_w{0};
         u32 surf_h{0};
+        u32 mv_w{0};
+        u32 mv_h{0};
         u32 frame_step{1};
         u32 target_hz{120};
         bool do_interp{false};
@@ -154,7 +158,6 @@ private:
     void StopAsyncPacer() noexcept;
     void WaitAsyncPresentIdle() noexcept;
     void DrainAsyncFeedbackHandlers() noexcept;
-    void ClearDepthOnce(id cmd_obj, bool is_m4);
     void EncodeFlowAndInterpolate(Scheduler& scheduler,
                                   id cmd_obj,
                                   bool is_m4,
@@ -166,8 +169,10 @@ private:
                         id cmd_obj,
                         bool is_m4,
                         id<MTLTexture> dst_tex,
+                        u32 prev_snap_idx,
                         u32 snap_idx,
-                        bool use_cut_mid,
+                        bool use_interp,
+                        float phase_t,
                         const std::array<float, 4>& rect_ndc,
                         const std::array<float, 4>& bg_color);
     void ReleaseObjWithResidency(id __strong& obj, bool& need_commit);
@@ -182,7 +187,6 @@ private:
     u32 max_display_hz{60};
 
     bool fg_pipelines_init{false};
-    bool fg_depth_cleared{false};
     bool fg_has_prev{false};
     bool fg_reset_next{true};
     bool fg_uses_metal4{false};
@@ -194,12 +198,14 @@ private:
     u32 fg_h{0};
     u32 fg_mv_w{0};
     u32 fg_mv_h{0};
-    u32 fg_interp_w{0};
-    u32 fg_interp_h{0};
+    u32 fg_l16_w{0};
+    u32 fg_l16_h{0};
     u32 fg_coarse_bx{0};
     u32 fg_coarse_by{0};
     u32 fg_fine_bx{0};
     u32 fg_fine_by{0};
+    u32 fg_fine4_bx{0};
+    u32 fg_fine4_by{0};
     double fg_last_native_time_s{0.0};
     char last_status[48]{"off"};
 
@@ -226,11 +232,13 @@ private:
     u32 async_slot_cursor{0};
     u32 fi_snap_cursor{0};
     u64 async_publish_seq{0};
+    int last_published_snap_idx{-1};
     int pacer_in_use_slot{-1};
+    int pacer_in_use_prev_slot{-1};
     // PresentThread-only playback state (accessed strictly under async_tick_mutex)
     AsyncFiSnapshot active_async_snap{};
     u32 active_async_phase{0};
-    u32 active_async_phase_ticks{0};
+    u32 active_async_planned_ticks{2};
     u64 last_completed_async_seq{0};
     std::shared_ptr<AsyncHandlerState> async_handler_state{std::make_shared<AsyncHandlerState>()};
 
@@ -240,34 +248,42 @@ private:
     std::array<id<MTLTexture>, 3> mfx_in_tex{nil, nil, nil};
     std::array<id<MTLTexture>, 3> mfx_out_tex{nil, nil, nil};
 
-    // Frame Interpolation pipelines
+    // Full-resolution t-space optical-flow Frame Interpolation pipelines
     id<MTLRenderPipelineState> fg_copy_pso{nil};
-    id<MTLRenderPipelineState> fg_copy_cut_pso{nil};
+    id<MTLRenderPipelineState> fg_interp_pso{nil};
     id<MTLComputePipelineState> fg_luma_pso{nil};
     id<MTLComputePipelineState> fg_coarse_pso{nil};
+    id<MTLComputePipelineState> fg_coarse_smooth_pso{nil};
     id<MTLComputePipelineState> fg_fine_pso{nil};
+    id<MTLComputePipelineState> fg_refine4_pso{nil};
     id<MTLComputePipelineState> fg_upsample_pso{nil};
+    id<MTLComputePipelineState> fg_splat_mid_pso{nil};
+    id<MTLComputePipelineState> fg_resolve_mid_pso{nil};
 
     // Frame Interpolation GPU resources (nil when fi_mode == 0)
-    id fg_interpolator{nil};
-    id<MTLFence> fg_fence{nil};
-    std::array<id<MTLTexture>, kFiSnapCount> fg_composed_tex{nil, nil, nil, nil};
-    std::array<id<MTLTexture>, 2> fg_half_color{nil, nil};
+    std::array<id<MTLTexture>, kFiSnapCount> fg_composed_tex{nil, nil, nil, nil, nil};
+    std::array<id<MTLTexture>, kFiSnapCount> fg_motion_tex{nil, nil, nil, nil, nil};
+    std::array<id<MTLTexture>, kFiSnapCount> fg_conf_tex{nil, nil, nil, nil, nil};
+    std::array<id<MTLBuffer>, kFiSnapCount> fg_scene_cut_flag{nil, nil, nil, nil, nil};
     std::array<id<MTLTexture>, 2> fg_luma4{nil, nil};
     std::array<id<MTLTexture>, 2> fg_luma16{nil, nil};
-    std::array<id<MTLTexture>, kFiSnapCount> fg_mid_tex{nil, nil, nil, nil};
-    id<MTLTexture> fg_depth_tex{nil};
-    id<MTLTexture> fg_motion_tex{nil};
+    id<MTLTexture> fg_fwd_mv_tex{nil};
+    id<MTLTexture> fg_bwd_mv_tex{nil};
     id<MTLBuffer> fg_coarse_mv{nil};
+    id<MTLBuffer> fg_coarse_smooth{nil};
+    id<MTLBuffer> fg_global_mv{nil};
     id<MTLBuffer> fg_fine_mv{nil};
+    id<MTLBuffer> fg_bwd_mv{nil};
+    id<MTLBuffer> fg_fine4_mv{nil};
+    id<MTLBuffer> fg_bwd4_mv{nil};
+    id<MTLBuffer> fg_mid_packed{nil};
     id<MTLBuffer> fg_cut_counter{nil};
-    std::array<id<MTLBuffer>, kFiSnapCount> fg_scene_cut_flag{nil, nil, nil, nil};
 
     // Dedicated Metal 4 async presentation resources (nil when fi_mode == 0)
     id async_pacer{nil};
     CAMetalLayer* async_layer{nil};
     id<MTLSharedEvent> fi_ready_event{nil};
-    std::array<id<MTLSharedEvent>, kFiSnapCount> fi_consumed_event{nil, nil, nil, nil};
+    std::array<id<MTLSharedEvent>, kFiSnapCount> fi_consumed_event{nil, nil, nil, nil, nil};
     id<MTLSharedEvent> async_present_event{nil};
     std::array<id, kAsyncPresentSlots> async_allocators{nil, nil, nil, nil};
     std::array<id, kAsyncPresentSlots> async_cmdbufs{nil, nil, nil, nil};
