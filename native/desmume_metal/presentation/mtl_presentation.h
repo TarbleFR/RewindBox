@@ -168,7 +168,8 @@ private:
                                  id<MTLTexture> dstTex,
                                  const DirectScreenBinding& bind,
                                  bool ignoreMasterBrightness = false,
-                                 bool barrierBeforeFragment = false);
+                                 bool barrierBeforeFragment = false,
+                                 uint32_t postFilter = 0u);
     id<MTLTexture> EnsureVramCaptureTex(int blockID, uint32_t w, uint32_t h);
     id<MTLTexture> EnsureVramCaptureScratchTex(uint32_t w, uint32_t h);
     id<MTLTexture> EnsureVramSrcBNativeTex(int ringIdx);
@@ -234,6 +235,7 @@ private:
     id<MTLRenderPipelineState> directPresentPso_ = nil;
     id<MTLRenderPipelineState> directPresentFastPso_ = nil;
     id<MTLRenderPipelineState> directPrecompPso_ = nil;
+    id<MTLRenderPipelineState> directPrecompFilterPso_ = nil;
     id<MTLRenderPipelineState> capture3DCopyPso_ = nil;
     id<MTLRenderPipelineState> captureBlendPso_ = nil;
     id<MTLComputePipelineState> vramReduce5551Pso_ = nil;

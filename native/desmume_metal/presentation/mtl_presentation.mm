@@ -794,9 +794,10 @@ bool MetalPresenter::EnsurePipelines() {
     presentFastPso_       = makeRenderFmt(@"nds_present_vertex", @"nds_present_copy_fast_fragment", MTLPixelFormatBGRA8Unorm);
     directPresentPso_     = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_fragment", MTLPixelFormatBGRA8Unorm);
     directPresentFastPso_ = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_fast_fragment", MTLPixelFormatBGRA8Unorm);
-    directPrecompPso_     = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_fast_fragment", MTLPixelFormatRGBA8Unorm);
+    directPrecompPso_       = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_fast_fragment", MTLPixelFormatRGBA8Unorm);
+    directPrecompFilterPso_ = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_fragment", MTLPixelFormatRGBA8Unorm);
     if (!directPrecompPso_) {
-        directPrecompPso_ = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_fragment", MTLPixelFormatRGBA8Unorm);
+        directPrecompPso_ = directPrecompFilterPso_;
     }
     capture3DCopyPso_ = makeRenderFmt(@"nds_present_vertex", @"nds_capture_3d_copy_fragment", MTLPixelFormatRGBA8Unorm);
     captureBlendPso_  = makeRenderFmt(@"nds_present_vertex", @"nds_capture_blend_fragment", MTLPixelFormatRGBA8Unorm);
@@ -929,11 +930,21 @@ void MetalPresenter::EncodeDirectPrecompPass(FramePacket& pkt,
                                              id<MTLTexture> dstTex,
                                              const DirectScreenBinding& bind,
                                              bool ignoreMasterBrightness,
-                                             bool barrierBeforeFragment) {
+                                             bool barrierBeforeFragment,
+                                             uint32_t postFilter) {
     if (!dstTex || !bind.active || !bind.tex3D || !bind.underTex || !bind.overTex || !bind.lineBuf ||
         !directPrecompPso_) {
         return;
     }
+    const bool apply2DFilter = !ignoreMasterBrightness &&
+                               (postFilter >= NEO_NDS_POST_2D_SHARP) &&
+                               (directPrecompFilterPso_ != nil);
+    // Avoid double-softening 3D when postFilter == HD_SMOOTH (EncodeComposePass softens 3D once after MetalFX Spatial).
+    const uint32_t preFilter = apply2DFilter
+                                   ? ((postFilter == NEO_NDS_POST_HD_SMOOTH) ? NEO_NDS_POST_SMOOTH_TEXT : postFilter)
+                                   : 0u;
+    id<MTLRenderPipelineState> activePso = apply2DFilter ? directPrecompFilterPso_ : directPrecompPso_;
+
     NdsPresentUniforms u{};
     u.screenRect[0] = -1.0f;
     u.screenRect[1] = -1.0f;
@@ -943,7 +954,7 @@ void MetalPresenter::EncodeDirectPrecompPass(FramePacket& pkt,
     u.srcTexSize[1] = float(bind.height3D);
     u.dstPixelSize[0] = float(dstTex.width);
     u.dstPixelSize[1] = float(dstTex.height);
-    u.postFilter = 0u;
+    u.postFilter = preFilter;
     u.sharpness = 0.0f;
     u.saturation = 1.0f;
     u.brightness = 0.0f;
@@ -970,7 +981,7 @@ void MetalPresenter::EncodeDirectPrecompPass(FramePacket& pkt,
             UniformSlice sl = rt_->AllocUniform(pkt.slotIndex, sizeof(u));
             if (sl.cpuPtr) {
                 std::memcpy(sl.cpuPtr, &u, sizeof(u));
-                [enc setRenderPipelineState:directPrecompPso_];
+                [enc setRenderPipelineState:activePso];
                 id<MTL4ArgumentTable> tv = pkt.m4ArgTableV;
                 id<MTL4ArgumentTable> tf = pkt.m4ArgTableF;
                 [enc setArgumentTable:tv atStages:MTLRenderStageVertex];
@@ -999,7 +1010,7 @@ void MetalPresenter::EncodeDirectPrecompPass(FramePacket& pkt,
         id<MTLRenderCommandEncoder> enc = [pkt.m3CmdBuf renderCommandEncoderWithDescriptor:rp];
         if (!enc) return;
         enc.label = ignoreMasterBrightness ? @"DesmumeMetal.DirectCap3" : @"DesmumeMetal.DirectPrecomp3";
-        [enc setRenderPipelineState:directPrecompPso_];
+        [enc setRenderPipelineState:activePso];
         [enc setVertexBytes:&u length:sizeof(u) atIndex:0];
         [enc setFragmentBytes:&u length:sizeof(u) atIndex:0];
         [enc setFragmentBuffer:bind.lineBuf offset:0 atIndex:1];
@@ -2284,11 +2295,16 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
         const uint32_t topOutH = uint32_t(std::lround(rotMode != 0u ? topRect.w : topRect.h));
         const uint32_t botOutW = uint32_t(std::lround(rotMode != 0u ? botRect.h : botRect.w));
         const uint32_t botOutH = uint32_t(std::lround(rotMode != 0u ? botRect.w : botRect.h));
+        // Bypass MetalFX Spatial on native/low-res pure-2D screens (<= 512px) when vector 2D / smooth-text
+        // post-filtering is active, so 2D text & sprites go straight through our anti-pixel shader to Retina.
+        const bool bypassSpatialFor2D = (cfg.postFilter >= NEO_NDS_POST_2D_XBRZ);
         const bool willSpatialTop = cfg.metalfxSpatial && topRect.visible &&
                                     frame.topWidth >= 32 && frame.topHeight >= 32 &&
+                                    (!bypassSpatialFor2D || frame.topWidth > 512u) &&
                                     topOutW > frame.topWidth && topOutH > frame.topHeight;
         const bool willSpatialBot = cfg.metalfxSpatial && botRect.visible &&
                                     frame.bottomWidth >= 32 && frame.bottomHeight >= 32 &&
+                                    (!bypassSpatialFor2D || frame.bottomWidth > 512u) &&
                                     botOutW > frame.bottomWidth && botOutH > frame.bottomHeight;
 
         // 2. Ensure the 2-slot screen upload rings cannot overwrite a frame still being read on queue4_,
@@ -2592,7 +2608,7 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
         }
         for (int s = 0; s < 2; ++s) {
             if (directPrecompUsed[s] && directPrecompTex_[s]) {
-                EncodeDirectPrecompPass(pkt, directPrecompTex_[s], directBind[s], false);
+                EncodeDirectPrecompPass(pkt, directPrecompTex_[s], directBind[s], false, false, cfg.postFilter);
             }
         }
 

@@ -21,7 +21,7 @@ struct NdsPresentUniforms {
     float4 screenRect;      // (x, y, w, h) in NDC [-1..1]
     float2 srcTexSize;      // (width, height) in texels
     float2 dstPixelSize;    // (width, height) in destination pixels
-    uint   postFilter;      // 0=Nearest, 1=Bilinear, 2=LCD Grid, 3=CAS, 4=2D Sharp Bilinear, 5=2D xBRZ, 6=HD Smooth
+    uint   postFilter;      // 0=Nearest, 1=Bilinear, 2=LCD Grid, 3=CAS, 4=2D Sharp, 5=2D xBRZ, 6=HD Smooth, 7=Smooth Text
     float  sharpness;       // 0.0 .. 1.0
     float  saturation;      // 0.0 .. 2.0
     float  brightness;      // -0.5 .. 0.5
@@ -161,22 +161,52 @@ static inline half4 nds2d_mix_rgba_no_halo(half4 a, half4 b, half w) {
     return half4(0.0h);
 }
 
-// Smooth hermite-curved bilinear sample for gentle sub-pixel softening on orthogonal 2D edges
-// (keeps 2D text legible while smoothing harsh staircase blocks in HD Smooth mode).
-static inline half3 sample_2d_soft_hermite_rgb(texture2d<half, access::sample> tex,
-                                               float2 uv,
-                                               float2 texSize) {
-    constexpr sampler sLinear(coord::normalized, address::clamp_to_edge, filter::linear);
-    const float2 texel = uv * texSize - 0.5f;
-    const float2 base = floor(texel);
-    const float2 f = texel - base;
-    const float2 sf = smoothstep(0.18f, 0.82f, f);
-    return tex.sample(sLinear, (base + 0.5f + sf) / texSize).rgb;
+// Anti-pixel contour-smooth bilinear sample for 2D text & sprites (Smooth Text / HD Smooth):
+// tightens the bilinear transition to ~2 physical Retina pixels (crisp vector-like stems,
+// zero blocky DS pixel steps, zero blur, and zero dark halos on floating alpha overlays).
+static inline half4 sample_2d_smooth_contour_rgba(texture2d<half, access::sample> tex,
+                                                  float2 uv,
+                                                  float2 texSize,
+                                                  float2 pxScale,
+                                                  bool alphaOverlay) {
+    const int2 sz = max(int2(texSize + 0.5f), int2(1));
+    const float2 tc = uv * float2(sz) - 0.5f;
+    const int2 p0 = int2(floor(tc));
+    const float2 bf = tc - float2(p0);
+
+    const float halfW = clamp(1.05f / max(min(pxScale.x, pxScale.y), 1.0f), 0.14f, 0.36f);
+    const float2 sf = smoothstep(0.5f - halfW, 0.5f + halfW, bf);
+
+    const half4 q00 = nds2d_fetch_rgba_clamped(tex, p0 + int2(0, 0), sz, alphaOverlay);
+    const half4 q10 = nds2d_fetch_rgba_clamped(tex, p0 + int2(1, 0), sz, alphaOverlay);
+    const half4 q01 = nds2d_fetch_rgba_clamped(tex, p0 + int2(0, 1), sz, alphaOverlay);
+    const half4 q11 = nds2d_fetch_rgba_clamped(tex, p0 + int2(1, 1), sz, alphaOverlay);
+
+    const half w00 = half((1.0f - sf.x) * (1.0f - sf.y));
+    const half w10 = half(sf.x * (1.0f - sf.y));
+    const half w01 = half((1.0f - sf.x) * sf.y);
+    const half w11 = half(sf.x * sf.y);
+
+    if (!alphaOverlay) {
+        const half3 rgb = q00.rgb * w00 + q10.rgb * w10 + q01.rgb * w01 + q11.rgb * w11;
+        return half4(clamp(rgb, half3(0.0h), half3(1.0h)), 1.0h);
+    }
+
+    const half a00 = w00 * q00.a;
+    const half a10 = w10 * q10.a;
+    const half a01 = w01 * q01.a;
+    const half a11 = w11 * q11.a;
+    const half cov = clamp(a00 + a10 + a01 + a11, 0.0h, 1.0h);
+    if (cov <= 0.002h) {
+        return half4(0.0h);
+    }
+    const half3 rgb = (q00.rgb * a00 + q10.rgb * a10 + q01.rgb * a01 + q11.rgb * a11) / cov;
+    return half4(clamp(rgb, half3(0.0h), half3(1.0h)), cov);
 }
 
 // Alpha-aware 5x5 vector-edge 2D reconstruction for native 256x192 DS text, HUD, and pixel art.
-// Reconstructs BOTH RGB and smooth sub-pixel anti-aliased alpha contours along 45-deg and 2:1
-// slopes, eliminating blocky 256x192 text cutouts over high-res 3D with zero dark halos.
+// Reconstructs BOTH RGB and smooth sub-pixel anti-aliased contours along 45-deg, 2:1 slopes,
+// rounded 1-pixel glyph corners, and smooth non-pixelated orthogonal stems with zero dark halos.
 struct Nds2DReconResult {
     half4 rgba;          // Reconstructed color & coverage alpha [0..1]
     half4 semiOverlay;   // Optional neighbor BLDCNT semi-transparent texel (when rounding into a translucent box)
@@ -202,7 +232,9 @@ static inline Nds2DReconResult sample_2d_xbrz_rgba(texture2d<half, access::sampl
 
     const float2 effDst = (rotMode != 0u) ? dstSize.yx : dstSize;
     const float2 pxScale = max(effDst / max(texSize, float2(1.0f)), float2(1.0f));
-    const float aa = clamp(0.85f / min(pxScale.x, pxScale.y), 0.06f, 0.30f);
+    const float aa = softPixels
+                         ? clamp(1.05f / min(pxScale.x, pxScale.y), 0.14f, 0.32f)
+                         : clamp(0.85f / min(pxScale.x, pxScale.y), 0.06f, 0.30f);
 
     const int sx = (f.x >= 0.5f) ? 1 : -1;
     const int sy = (f.y >= 0.5f) ? 1 : -1;
@@ -225,12 +257,22 @@ static inline Nds2DReconResult sample_2d_xbrz_rgba(texture2d<half, access::sampl
     const bool hEqD = nds2d_rgba_dist(pxH, pxDiag) < eqTol;
 
     if ((eEqH && vEqD) || (eEqV && hEqD)) {
-        if (softPixels && !alphaOverlay) {
-            const half3 softRgb = sample_2d_soft_hermite_rgb(tex, uv, texSize);
-            res.rgba = half4(mix(E.rgb, softRgb, 0.42h), 1.0h);
-        } else if (softPixels && alphaOverlay && E.a > 0.5h && pxH.a > 0.5h && pxV.a > 0.5h && pxDiag.a > 0.5h) {
-            const half3 softRgb = sample_2d_soft_hermite_rgb(tex, uv, texSize);
-            res.rgba = half4(mix(E.rgb, softRgb, 0.35h), 1.0h);
+        if (softPixels) {
+            if (eEqH && eEqV && vEqD) {
+                // Uniform interior: skip extra contour math
+                res.rgba = E;
+            } else {
+                res.rgba = sample_2d_smooth_contour_rgba(tex, uv, texSize, pxScale, alphaOverlay);
+                if (alphaOverlay && E.a > 0.5h && res.rgba.a < 0.996h) {
+                    const int2 nbOff = (pxH.a < 0.5h) ? int2(sx, 0) : ((pxV.a < 0.5h) ? int2(0, sy) : int2(sx, sy));
+                    const half4 rawNb = nds2d_fetch_raw_clamped(tex, ip + nbOff, sz);
+                    const uint rawNbA = uint(rawNb.a * 255.0h + 0.5h);
+                    if (rawNbA >= 1u && rawNbA <= 16u) {
+                        res.semiOverlay = rawNb;
+                        res.hasSemiUnder = true;
+                    }
+                }
+            }
         } else {
             res.rgba = E;
         }
@@ -254,12 +296,17 @@ static inline Nds2DReconResult sample_2d_xbrz_rgba(texture2d<half, access::sampl
                      4.0f * nds2d_rgba_dist(pxH, pxV);
 
     if (k >= jg) {
-        if (softPixels && !alphaOverlay) {
-            const half3 softRgb = sample_2d_soft_hermite_rgb(tex, uv, texSize);
-            res.rgba = half4(mix(E.rgb, softRgb, 0.35h), 1.0h);
-        } else if (softPixels && alphaOverlay && E.a > 0.5h && pxH.a > 0.5h && pxV.a > 0.5h && pxDiag.a > 0.5h) {
-            const half3 softRgb = sample_2d_soft_hermite_rgb(tex, uv, texSize);
-            res.rgba = half4(mix(E.rgb, softRgb, 0.28h), 1.0h);
+        if (softPixels) {
+            res.rgba = sample_2d_smooth_contour_rgba(tex, uv, texSize, pxScale, alphaOverlay);
+            if (alphaOverlay && E.a > 0.5h && res.rgba.a < 0.996h) {
+                const int2 nbOff = (pxH.a < 0.5h) ? int2(sx, 0) : ((pxV.a < 0.5h) ? int2(0, sy) : int2(sx, sy));
+                const half4 rawNb = nds2d_fetch_raw_clamped(tex, ip + nbOff, sz);
+                const uint rawNbA = uint(rawNb.a * 255.0h + 0.5h);
+                if (rawNbA >= 1u && rawNbA <= 16u) {
+                    res.semiOverlay = rawNb;
+                    res.hasSemiUnder = true;
+                }
+            }
         } else {
             res.rgba = E;
         }
@@ -271,14 +318,19 @@ static inline Nds2DReconResult sample_2d_xbrz_rgba(texture2d<half, access::sampl
     const float qy = (sy > 0) ? f.y : (1.0f - f.y);
 
     const bool dominant = (jg > 3.6f * k);
-    const bool doLine = dominant || (!eEqH && !eEqV &&
-                                     !(nds2d_rgba_dist(pxH, pxT) < eqTol && nds2d_rgba_dist(pxH, pxC) < eqTol) &&
-                                     !(nds2d_rgba_dist(pxV, pxO) < eqTol && nds2d_rgba_dist(pxV, pxG) < eqTol));
+    const bool normalDoLine = dominant || (!eEqH && !eEqV &&
+                                           !(nds2d_rgba_dist(pxH, pxT) < eqTol && nds2d_rgba_dist(pxH, pxC) < eqTol) &&
+                                           !(nds2d_rgba_dist(pxV, pxO) < eqTol && nds2d_rgba_dist(pxV, pxG) < eqTol));
+    // Smooth convex 1-pixel glyph corners (ends of c/e/s/r/a/2/5 and punctuation dots)
+    // without breaking checkerboard dithering (requires hEqD && vEqD).
+    const bool convexGlyphCorner = softPixels && !normalDoLine && !eEqH && !eEqV && hEqD && vEqD;
 
-    const float halfAa = softPixels ? max(aa * 1.15f, 0.10f) : aa;
+    const float halfAa = aa;
     float edge = 0.0f;
-    if (!doLine) {
-        edge = smoothstep(1.68f - halfAa, 1.68f + halfAa, qx + qy) * (softPixels ? 0.52f : 0.45f);
+    if (!normalDoLine && !convexGlyphCorner) {
+        edge = smoothstep(1.66f - halfAa, 1.66f + halfAa, qx + qy) * (softPixels ? 0.58f : 0.45f);
+    } else if (convexGlyphCorner) {
+        edge = smoothstep(1.58f - halfAa, 1.58f + halfAa, qx + qy);
     } else {
         const float distFG = nds2d_rgba_dist(pxH, pxG);
         const float distHC = nds2d_rgba_dist(pxV, pxC);
@@ -402,12 +454,19 @@ fragment half4 nds_present_fragment(NdsPresentOut in [[stage_in]],
         } else {
             rgb = tex.sample(sLinear, in.uv).rgb;
         }
-    } else {
-        // HD Smooth (postFilter == 6): vector-smooth 2D text/sprites + gentle edge-preserving pixel softening
+    } else if (u.postFilter == 6u) {
+        // HD Smooth (postFilter == 6): anti-pixel smooth 2D text/sprites + gentle edge-preserving 3D softening
         if (u.srcTexSize.x <= 512.0f) {
             rgb = sample_2d_xbrz_rgba(tex, in.uv, u.srcTexSize, u.dstPixelSize, u.rotMode, false, true).rgba.rgb;
         } else {
             rgb = sample_edge_aware_soft_rgb(tex, in.uv, u.srcTexSize);
+        }
+    } else {
+        // Smooth Text (postFilter == 7): anti-pixel smooth 2D text/sprites only; keeps high-res 3D crisp bilinear
+        if (u.srcTexSize.x <= 512.0f) {
+            rgb = sample_2d_xbrz_rgba(tex, in.uv, u.srcTexSize, u.dstPixelSize, u.rotMode, false, true).rgba.rgb;
+        } else {
+            rgb = tex.sample(sLinear, in.uv).rgb;
         }
     }
 
@@ -512,8 +571,8 @@ static inline half3 compose_direct_3d_rgb(
     const half4 over = overTex.sample(sNear, uv);
     const uint overA = uint(over.a * 255.0h + 0.5h);
 
-    const bool useVector2D = allowCas && (u.postFilter == 5u || u.postFilter == 6u);
-    const bool soft2D = (u.postFilter == 6u);
+    const bool useVector2D = allowCas && (u.postFilter == 5u || u.postFilter == 6u || u.postFilter == 7u);
+    const bool soft2D = (u.postFilter == 6u || u.postFilter == 7u);
 
     Nds2DReconResult overRec;
     overRec.rgba = (overA >= 250u) ? half4(over.rgb, 1.0h) : half4(0.0h);
