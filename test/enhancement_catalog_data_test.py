@@ -32,8 +32,11 @@ EXEFS_SOURCES = ('fl4sh-zip', 'keatonthebot-pchtxt', 'stevensnd-port-mods', 'ste
 SWITCH_JSON_SOURCES = ('switch-cheats-db', 'sthetix-nx-cheats-db')
 SWITCH_TXT_SOURCES = ('chansey-nx-60fps', 'ibnux-switch-cheat', 'bad1dea-nxcheats',
                       'arch9sk7-mynxcheats', 'werwolv-edizon-cheats')
-AZAHAR_HOSTED_SOURCES = ('sharkive-3ds', 'simplysanatori-3ds-fixes', 'foxyxtn-oot-3ds')
-AZAHAR_ORIGIN_SOURCES = ('reshiban-3ds-60fps', 'stonedmodder-megantr', 'isharingan-ctrpf-3ds', 'carlosjc03-3ds-rare')
+AZAHAR_HOSTED_SOURCES = ('sharkive-3ds', 'simplysanatori-3ds-fixes', 'foxyxtn-oot-3ds',
+                         'foxyxtn-fnaf-3ds', 'foxyxtn-dementium-3ds')
+AZAHAR_ORIGIN_SOURCES = ('reshiban-3ds-60fps', 'stonedmodder-megantr', 'isharingan-ctrpf-3ds',
+                         'carlosjc03-3ds-rare', 'journeyover-ctrpf-3ds')
+DOLPHIN_ORIGIN_SOURCES = ('geckoarchive-dolphin',)
 ENGINES = ('melonx', 'rpcs3', 'armsx2', 'dolphin', 'azahar')
 ALT_GROUP = re.compile(r'^alt/(0100[0-9A-F]{12})/[0-9a-f]{10}$')
 
@@ -287,8 +290,18 @@ class CatalogueData(unittest.TestCase):
 
     def test_dolphin_entries_are_enhancements_off_by_default(self):
         kinds = {'onframe', 'gecko', 'ar'}
+        sources = {s['id']: s for s in self.index['sources']}
+        origin_entries = 0
         for stem, record in self.records('dolphin'):
             self.assertRegex(stem, r'^([A-Z0-9]{1}|[A-Z0-9]{3}|[A-Z0-9]{6})(r[0-9]+)?$')
+            origins = record.get('origin', [])
+            for origin in origins:
+                self.assertIn(origin['source'], DOLPHIN_ORIGIN_SOURCES)
+                self.assertRegex(sources[origin['source']]['origin'],
+                                 r'^https://raw\.githubusercontent\.com/[^/]+/[^/]+/[0-9a-f]{40}/$', 'pinned revision')
+                self.assertNotIn('..', origin['path'].split('/'))
+                self.assertRegex(origin['sha256'], r'^[0-9a-f]{64}$')
+                self.assertLessEqual(origin['size'], 512 * 1024)
             for entry in record['entries']:
                 self.assertIn(entry['kind'], kinds)
                 self.assertNotEqual(entry['cat'], 'cheat', 'gameplay codes stay in the unified cheat catalogue')
@@ -296,10 +309,20 @@ class CatalogueData(unittest.TestCase):
                 if entry['kind'] == 'gecko':
                     self.assertNotIn('[', entry['name'], 'Gecko names exclude the creator')
                 if 'body' in entry:
-                    pattern = (r'^0x[0-9A-Fa-f]{8}:(byte|word|dword):0x[0-9A-Fa-f]{1,8}$' if entry['kind'] == 'onframe'
-                               else r'^[0-9A-F]{8} [0-9A-F]{8}$')
-                    self.assertTrue(all(re.match(pattern, line) for line in entry['body']), entry['name'])
-                    self.assertNotEqual(entry['source'], 'dolphin-gamesettings', 'engine codes ship without a body')
+                    if entry['source'] in DOLPHIN_ORIGIN_SOURCES:
+                        self.assertEqual(len(entry['body']), 3, entry['name'])
+                        o_idx, start, end = entry['body']
+                        self.assertIsInstance(o_idx, int)
+                        self.assertIn(o_idx, range(len(origins)))
+                        self.assertEqual(origins[o_idx]['source'], entry['source'])
+                        self.assertTrue(0 <= start < end <= origins[o_idx]['size'], entry['name'])
+                        origin_entries += 1
+                    else:
+                        pattern = (r'^0x[0-9A-Fa-f]{8}:(byte|word|dword):0x[0-9A-Fa-f]{1,8}$' if entry['kind'] == 'onframe'
+                                   else r'^[0-9A-F]{8} [0-9A-F]{8}$')
+                        self.assertTrue(all(re.match(pattern, line) for line in entry['body']), entry['name'])
+                        self.assertNotEqual(entry['source'], 'dolphin-gamesettings', 'engine codes ship without a body')
+        self.assertGreater(origin_entries, 0, 'expected Dolphin Format 5 origin entries')
 
     def test_switch_groups_and_game_versions_in_the_catalogue(self):
         titles = with_versions = with_latest = 0
@@ -576,9 +599,10 @@ class CatalogueData(unittest.TestCase):
             'xs1l3n7x-pcsx2', 'shadowninja826-pcsx2', 'complicatiion-pcsx2',
             'yukixxl-ps2', 'theadmiester-pcsx2', 'e75-pcsx2', 'scottadkin-gt3', 'ike9000e-ps2-patches',
             'dolphin-gamesettings', 'dolphin-upstream', 'ishiiruka-gamesettings', 'slippi-gamesettings',
-            'mpn-gamesettings', 'primehack-gamesettings', 'admentus-enhancement-codes',
-            'sharkive-3ds', 'simplysanatori-3ds-fixes', 'foxyxtn-oot-3ds',
-            'reshiban-3ds-60fps', 'stonedmodder-megantr', 'isharingan-ctrpf-3ds', 'carlosjc03-3ds-rare'})
+            'mpn-gamesettings', 'primehack-gamesettings', 'admentus-enhancement-codes', 'geckoarchive-dolphin',
+            'sharkive-3ds', 'simplysanatori-3ds-fixes', 'foxyxtn-oot-3ds', 'foxyxtn-fnaf-3ds', 'foxyxtn-dementium-3ds',
+            'reshiban-3ds-60fps', 'stonedmodder-megantr', 'isharingan-ctrpf-3ds', 'carlosjc03-3ds-rare',
+            'journeyover-ctrpf-3ds'})
         used = set()
         for engine in ('melonx', 'rpcs3', 'armsx2', 'dolphin', 'azahar'):
             for _, record in self.records(engine):

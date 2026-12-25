@@ -1,9 +1,12 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:neostation/services/enhancements/adapters/dolphin_enhancement_adapter.dart';
 import 'package:neostation/services/enhancements/enhancement_models.dart';
+import 'package:neostation/services/enhancements/enhancement_origin.dart';
 import 'package:neostation/services/enhancements/enhancement_service.dart';
 import 'package:neostation/services/enhancements/enhancement_store.dart';
 import 'package:path/path.dart' as path;
@@ -156,5 +159,68 @@ void main() {
     expect(fps.payload['flags'], ['experimental']);
     expect(fps.payload['kind'], 'gecko');
     expect(view.items.firstWhere((item) => item.name == '16:9 Widescreen').payload.containsKey('flags'), isFalse);
+  });
+
+  test('Format 5 origin byte-range Dolphin code resolves, applies, and restores cleanly', () async {
+    const rawOriginText = 'SOUE01\nThe Legend of Zelda: Skyward Sword\n\nNo Black Bars [Anarion]\n04123456 60000000\n0412345A 60000000\n';
+    final originBytes = Uint8List.fromList(utf8.encode(rawOriginText));
+    final start = rawOriginText.indexOf('04123456');
+    final end = rawOriginText.length - 1;
+    final record = {
+      'title': 'Skyward Sword',
+      'defaults': <String, dynamic>{},
+      'origin': [
+        {
+          'source': 'geckoarchive-dolphin',
+          'path': 'codes/SOUE01.txt',
+          'size': originBytes.length,
+          'sha256': sha256.convert(originBytes).toString(),
+        },
+      ],
+      'entries': [
+        {
+          'id': 'dolphin-origin-test',
+          'cat': 'ultrawide',
+          'kind': 'gecko',
+          'name': 'No Black Bars',
+          'label': 'No Black Bars [Anarion]',
+          'lines': 2,
+          'body': [0, start, end],
+          'notes': '',
+          'group': '',
+          'source': 'geckoarchive-dolphin',
+        },
+      ],
+    };
+    final resolved = EnhancementOrigin.resolve(EnhancementEngine.dolphin, record, [originBytes]);
+    final entries = resolved['entries'] as List;
+    expect((entries.first as Map)['body'], ['04123456 60000000', '0412345A 60000000']);
+
+    final stripped = EnhancementOrigin.withoutOrigin(EnhancementEngine.dolphin, record)!;
+    expect(stripped['entries'], isEmpty);
+
+    final fixture = EnhancementService(
+      catalog: fixtureCatalog(Directory(path.join(temp.path, 'origin-fixture')), {
+        'dolphin': {'SOUE01': resolved},
+      }),
+      store: EnhancementStore(root: () async => Directory(path.join(temp.path, 'origin-store'))),
+      adapters: [
+        DolphinEnhancementAdapter(
+          userDirectory: () async => user,
+          nativeIdentity: (gamePath, system) async => {'system': system, 'gameId': 'SOUE01'},
+        ),
+      ],
+      texturesSupported: (_) => false,
+    );
+    final rom = File(path.join(temp.path, 'ss.wbfs'))..writeAsBytesSync([0]);
+    final game = testGame(name: 'Skyward Sword', romPath: rom.path);
+    var view = await fixture.open(game, 'wii', download: true);
+    final item = view.items.firstWhere((e) => e.id == 'dolphin-origin-test');
+    expect(item.status, EnhancementStatus.available);
+    view = await fixture.setActive(game, 'wii', view, item, true);
+    final ini = File(path.join(user.path, 'GameSettings', 'SOUE01.ini')).readAsStringSync();
+    expect(ini, contains('04123456 60000000\n0412345A 60000000'));
+    await fixture.restore(view.identity.storeKey);
+    expect(File(path.join(user.path, 'GameSettings', 'SOUE01.ini')).existsSync(), isFalse);
   });
 }

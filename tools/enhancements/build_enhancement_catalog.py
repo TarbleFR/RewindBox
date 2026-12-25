@@ -251,8 +251,8 @@ SOURCES = {
         'name': 'Gabominated/PCSX2 (FPS, widescreen and visual patches)',
         'url': 'https://github.com/Gabominated/PCSX2',
         'git': 'https://github.com/Gabominated/PCSX2.git',
-        'revision': 'ada144fcee70ee0f5d6a0ae02f8cc39005b55400',
-        'origin': 'https://raw.githubusercontent.com/Gabominated/PCSX2/ada144fcee70ee0f5d6a0ae02f8cc39005b55400/',
+        'revision': '5256e328979c88ee922157c94485872c7e12f072',
+        'origin': 'https://raw.githubusercontent.com/Gabominated/PCSX2/5256e328979c88ee922157c94485872c7e12f072/',
         'license': 'No licence; the patches belong to Gabominated and the authors each group names. Not hosted '
                    'by RewindBox: the app downloads the game\'s original file from this repository and revision.',
         'engines': ['armsx2'],
@@ -352,9 +352,9 @@ SOURCES = {
     },
     'dolphin-upstream': {
         'name': 'Dolphin Sys/GameSettings (dolphin-emu master)',
-        'url': 'https://github.com/dolphin-emu/dolphin/tree/413bd3dad0c594edfba8c06d38d3836d4536f0ff/Data/Sys/GameSettings',
+        'url': 'https://github.com/dolphin-emu/dolphin/tree/c1ec793b6955dfa39c63e5dca1d2412bdacaff49/Data/Sys/GameSettings',
         'git': 'https://github.com/dolphin-emu/dolphin.git',
-        'revision': '413bd3dad0c594edfba8c06d38d3836d4536f0ff',
+        'revision': 'c1ec793b6955dfa39c63e5dca1d2412bdacaff49',
         'sparse': 'Data/Sys/GameSettings/',
         'license': 'GPL-2.0-or-later (Dolphin); code credits kept in each name.',
         'engines': ['dolphin'],
@@ -379,9 +379,9 @@ SOURCES = {
     },
     'mpn-gamesettings': {
         'name': 'Dolphin-MPN (Mario Party Netplay) Sys/GameSettings',
-        'url': 'https://github.com/MarioPartyNetplay/Dolphin-MPN/tree/54d89595b3b947fa9f2c310b1e515cbc993483b7/Data/Sys/GameSettings',
+        'url': 'https://github.com/MarioPartyNetplay/Dolphin-MPN/tree/96084fa47291abf982b60c185cf88061fb439a91/Data/Sys/GameSettings',
         'git': 'https://github.com/MarioPartyNetplay/Dolphin-MPN.git',
-        'revision': '54d89595b3b947fa9f2c310b1e515cbc993483b7',
+        'revision': '96084fa47291abf982b60c185cf88061fb439a91',
         'sparse': 'Data/Sys/GameSettings/',
         'license': 'GPL-2.0-or-later (Dolphin).',
         'engines': ['dolphin'],
@@ -565,6 +565,45 @@ SOURCES = {
         'revision': 'd4027ba9cd1acd1a1653fb411ae8d6ea869c5e3e',
         'origin': 'https://raw.githubusercontent.com/carlosjc03/3DS-Rare-Cheats/'
                   'd4027ba9cd1acd1a1653fb411ae8d6ea869c5e3e/',
+        'license': 'No licence; codes belong to their original authors. Not hosted by RewindBox: '
+                   'the app downloads each file from this repository and revision.',
+        'engines': ['azahar'],
+    },
+    # ------------------------------------------------------------ Format 5 Pass 2 (Dec 2026)
+    'geckoarchive-dolphin': {
+        'name': 'SpaceXCheeseWheel/GeckoArchive (WiiRD/GeckoCodes graphics, HUD, FOV & aspect-ratio enhancements)',
+        'url': 'https://github.com/SpaceXCheeseWheel/GeckoArchive',
+        'git': 'https://github.com/SpaceXCheeseWheel/GeckoArchive.git',
+        'revision': 'd465c2190d32f954056dd1e6ba68a2ec3fc588ff',
+        'origin': 'https://raw.githubusercontent.com/SpaceXCheeseWheel/GeckoArchive/'
+                  'd465c2190d32f954056dd1e6ba68a2ec3fc588ff/',
+        'license': 'No licence; codes belong to the authors credited in each Gecko label. Not hosted by '
+                   'RewindBox: the app downloads each file from this repository and revision.',
+        'engines': ['dolphin'],
+    },
+    'foxyxtn-fnaf-3ds': {
+        'name': 'FoxyXTN/Fnaf-Remake-3ds-Ctrpf-Cheat-Codes (Apache-2.0 3DS CTRPF cheats)',
+        'url': 'https://github.com/FoxyXTN/Fnaf-Remake-3ds-Ctrpf-Cheat-Codes',
+        'git': 'https://github.com/FoxyXTN/Fnaf-Remake-3ds-Ctrpf-Cheat-Codes.git',
+        'revision': '525cf4306868d4543eeecd71a0be76679a00bb5a',
+        'license': 'Apache-2.0 (FoxyXTN).',
+        'engines': ['azahar'],
+    },
+    'foxyxtn-dementium-3ds': {
+        'name': 'FoxyXTN/Dementium-Remastered-3ds-Ctrpf-Cheat-Codes (Apache-2.0 3DS CTRPF cheats)',
+        'url': 'https://github.com/FoxyXTN/Dementium-Remastered-3ds-Ctrpf-Cheat-Codes',
+        'git': 'https://github.com/FoxyXTN/Dementium-Remastered-3ds-Ctrpf-Cheat-Codes.git',
+        'revision': '9e2120f124bade8bbdd6062d91baf3d4a722f85e',
+        'license': 'Apache-2.0 (FoxyXTN).',
+        'engines': ['azahar'],
+    },
+    'journeyover-ctrpf-3ds': {
+        'name': 'JourneyOver/CTRPF-AR-CHEAT-CODES (3DS CTRPF Action Replay collection)',
+        'url': 'https://github.com/JourneyOver/CTRPF-AR-CHEAT-CODES',
+        'git': 'https://github.com/JourneyOver/CTRPF-AR-CHEAT-CODES.git',
+        'revision': 'ca51e1de9a0d5b7ea0544da4477b1a11f720165e',
+        'origin': 'https://raw.githubusercontent.com/JourneyOver/CTRPF-AR-CHEAT-CODES/'
+                  'ca51e1de9a0d5b7ea0544da4477b1a11f720165e/',
         'license': 'No licence; codes belong to their original authors. Not hosted by RewindBox: '
                    'the app downloads each file from this repository and revision.',
         'engines': ['azahar'],
@@ -2478,7 +2517,25 @@ DOLPHIN_EXTRA = (
     ('admentus-enhancement-codes', 'Zelda, Master Quest (GC)/D43E01.ini'),
     ('admentus-enhancement-codes', 'Zelda, Master Quest (GC)/D43P01.ini'),
 )
-DOLPHIN_ORIGIN = ()
+DOLPHIN_ORIGIN = (
+    ('geckoarchive-dolphin', 'codes/*.txt'),
+)
+DOLPHIN_WIIRD_REAL = re.compile(
+    r'(\b\d{2,3}\s*fps\b|\bfps\s*(display|unlock|lock|mod|fix|counter)\b|frame\s*rate|\b60\s*hz\b|\b50\s*hz\b|'
+    r'\b(16|21|32)\s*:\s*(9|10)\b|wide\s*screen|ultra\s*wide|aspect\s*ratio|\bfov\b|field\s*of\s*view|'
+    r'black\s*bars?|letterbox|pillarbox|'
+    r'\bno\s+hud\b|\bhud\s*(on/?off|off|toggle|removal|disable|hide)\b|\b(disable|hide|remove)\s+(the\s+)?hud\b|'
+    r'\b(disable|remove|reduce[d]?|no|toggle)\s+(nintendo\s+)?(blur|motion\s*blur|bloom|dof|depth\s*of\s*field|'
+    r'anti.?alias\w*|fog|shadows?|deflicker|interlac\w*|dither\w*|vignette|film\s*grain|post.?process\w*|'
+    r'scanline\w*|heat\s*haze|distortion)\b|'
+    r'\b(deflicker|no[- ]?interlac\w*|progressive|480p|draw\s*distance|view\s*distance|\blod\b)\b)',
+    re.I,
+)
+DOLPHIN_WIIRD_BAD = re.compile(
+    r'(messed\s*up|funny|weird|glitch|psychedelic|rainbow|viewtiful|whetstone|power\s*bar|graphical\s*interface|'
+    r'cpu\s*\d|p\d+\s+|test\b|part\s*\d|enemy|your\s+|player\s*\d|always\s+have|max\s+|inf\b|infinite)',
+    re.I,
+)
 DOLPHIN_BODY = {
     'gecko': re.compile(r'^[0-9A-Fa-f]{8} [0-9A-Fa-f]{8}$'),
     'ar': re.compile(r'^[0-9A-Fa-f]{8} [0-9A-Fa-f]{8}$'),
@@ -2624,6 +2681,45 @@ def build_dolphin(roots, stats):
             offset = end + 1
         return blocks
 
+    def wiird_block_ranges(raw_bytes, pattern):
+        """Parse WiiRD/GeckoCodes .txt format: 2 header lines (GAMEID, title), then label lines without `$`."""
+        blocks = []
+        lines = raw_bytes.split(b'\n')
+        offsets = []
+        pos = 0
+        for raw_line in lines:
+            offsets.append((pos, pos + len(raw_line)))
+            pos += len(raw_line) + 1
+        i = 2
+        while i < len(lines):
+            s = lines[i].strip()
+            if s and not s.startswith((b'*', b'#', b'$')):
+                txt = s.decode('utf-8', errors='replace').strip()
+                if not pattern.match(txt):
+                    j = i + 1
+                    body_lines = []
+                    start = end = None
+                    while j < len(lines):
+                        sj = lines[j].strip()
+                        if not sj:
+                            break
+                        tj = sj.decode('utf-8', errors='replace').strip()
+                        if pattern.match(tj):
+                            if start is None:
+                                start = offsets[j][0]
+                            end = offsets[j][1]
+                            body_lines.append(tj.upper())
+                            j += 1
+                        else:
+                            body_lines = []
+                            break
+                    if body_lines and start is not None and end is not None:
+                        blocks.append([txt, start, end, body_lines])
+                        i = j + 1
+                        continue
+            i += 1
+        return blocks
+
     for source_id, pattern in DOLPHIN_ORIGIN:
         root = roots.get(source_id)
         if not root:
@@ -2638,14 +2734,19 @@ def build_dolphin(roots, stats):
                 continue
             rel = path.relative_to(root).as_posix()
             added_for_file = []
-            for label, start, end, body_lines in block_ranges(raw_bytes, DOLPHIN_BODY['gecko']):
+            seen_names_in_file = set()
+            is_wiird = source_id == 'geckoarchive-dolphin'
+            parsed_blocks = wiird_block_ranges(raw_bytes, DOLPHIN_BODY['gecko']) if is_wiird else block_ranges(raw_bytes, DOLPHIN_BODY['gecko'])
+            for label, start, end, body_lines in parsed_blocks:
                 if not body_lines or end <= start or len(body_lines) > 512:
+                    continue
+                if is_wiird and (not DOLPHIN_WIIRD_REAL.search(label) or DOLPHIN_WIIRD_BAD.search(label)):
                     continue
                 name = dolphin_code_name('gecko', label)
                 if not name or name.startswith('=') or re.search(r'\btest\b|\bpart ?\d', name, re.I):
                     continue
                 known = engine_names.get(stem, {}).get('gecko', set())
-                if name in known:
+                if name in known or name in seen_names_in_file:
                     continue
                 category = dolphin_category(label, stats)
                 if category is None:
@@ -2659,6 +2760,7 @@ def build_dolphin(roots, stats):
                     stats['dolphin_duplicate_codes'] += 1
                     continue
                 seen.add(tuple(body_lines))
+                seen_names_in_file.add(name)
                 added_for_file.append((name, label, category, start, end, len(body_lines)))
             if added_for_file:
                 record = stem_record(stem, '')
@@ -2773,12 +2875,15 @@ def azahar_label(name, suffix, labels):
 AZAHAR_HOSTED_EXTRA = (
     ('simplysanatori-3ds-fixes', 'simplysanatori/3ds-game-fixes (MIT)'),
     ('foxyxtn-oot-3ds', 'FoxyXTN (Apache-2.0)'),
+    ('foxyxtn-fnaf-3ds', 'FoxyXTN (Apache-2.0)'),
+    ('foxyxtn-dementium-3ds', 'FoxyXTN (Apache-2.0)'),
 )
 AZAHAR_ORIGIN = (
     ('reshiban-3ds-60fps', 'Reshiban/60FPS-AR-CHEATS-3DS'),
     ('stonedmodder-megantr', 'StonedModder/MegaNTR'),
     ('isharingan-ctrpf-3ds', 'iSharingan/CTRPF-AR-CHEAT-CODES'),
     ('carlosjc03-3ds-rare', 'carlosjc03/3DS-Rare-Cheats'),
+    ('journeyover-ctrpf-3ds', 'JourneyOver/CTRPF-AR-CHEAT-CODES'),
 )
 
 
