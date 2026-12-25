@@ -73722,16 +73722,17 @@ index 0000000..ca9b019
 +} // namespace spu_llvm::arm64
 diff --git a/rpcs3/Emu/Cell/SPUARM64Lowering.h b/rpcs3/Emu/Cell/SPUARM64Lowering.h
 new file mode 100644
-index 0000000..665988a
+index 0000000..290d76e
 --- /dev/null
 +++ b/rpcs3/Emu/Cell/SPUARM64Lowering.h
-@@ -0,0 +1,437 @@
+@@ -0,0 +1,624 @@
 +#pragma once
 +
 +#include <llvm/IR/Constants.h>
 +#include <llvm/IR/IRBuilder.h>
 +#include <llvm/IR/Instructions.h>
 +#include <llvm/IR/Module.h>
++#include <llvm/IR/ValueHandle.h>
 +#include <llvm/IR/IntrinsicsAArch64.h>
 +#include <llvm/IR/Intrinsics.h>
 +#include <llvm/ADT/SmallPtrSet.h>
@@ -73825,6 +73826,56 @@ index 0000000..665988a
 +	auto* call = dyn_cast<CallInst>(value);
 +	return call && call->getCalledFunction() &&
 +		call->getCalledFunction()->getIntrinsicID() == Intrinsic::aarch64_neon_tbl1 ? call : nullptr;
++}
++
++inline bool byte_lanes(Type* type);
++
++inline CallInst* multi_table_lookup(Value* value)
++{
++	auto* call = dyn_cast<CallInst>(value);
++	if (!call || !call->getCalledFunction() || !byte_lanes(call->getType()))
++		return nullptr;
++	const auto id = call->getCalledFunction()->getIntrinsicID();
++	return (id == Intrinsic::aarch64_neon_tbl2 || id == Intrinsic::aarch64_neon_tbx1 ||
++		id == Intrinsic::aarch64_neon_tbx2) ? call : nullptr;
++}
++
++inline bool is_hoisted_or_const(Value* op, const BasicBlock* user_bb)
++{
++	if (!op || !user_bb)
++		return false;
++	if (isa<Constant>(op))
++		return true;
++	if (isa<Argument>(op))
++		return user_bb != &user_bb->getParent()->getEntryBlock();
++	if (auto* inst = dyn_cast<Instruction>(op))
++		return !inst->isTerminator() && inst->getParent() != user_bb;
++	return false;
++}
++
++inline IRBuilder<> make_operand_builder(Value* op, Instruction* fallback)
++{
++	if (auto* inst = dyn_cast<Instruction>(op); inst && !inst->isTerminator() && inst->getParent() != fallback->getParent())
++	{
++		if (isa<PHINode>(inst))
++			return IRBuilder<>(inst->getParent(), inst->getParent()->getFirstInsertionPt());
++		return IRBuilder<>(inst->getParent(), std::next(inst->getIterator()));
++	}
++	if (isa<Argument>(op))
++	{
++		auto& entry = fallback->getFunction()->getEntryBlock();
++		if (fallback->getParent() != &entry)
++			return IRBuilder<>(entry.getTerminator());
++	}
++	return IRBuilder<>(fallback);
++}
++
++inline Constant* make_reverse_const(IRBuilder<>& ir)
++{
++	SmallVector<Constant*, 16> lanes;
++	for (unsigned i = 16; i > 0; --i)
++		lanes.push_back(ir.getInt8(i - 1));
++	return ConstantVector::get(lanes);
 +}
 +
 +inline bool is_reverse(Value* indices)
@@ -73985,11 +74036,70 @@ index 0000000..665988a
 +	return true;
 +}
 +
++inline Value* reverse_table_operand(Value* op, Instruction* fallback)
++{
++	if (is_splat(op))
++		return op;
++	if (isa<Constant>(op))
++	{
++		IRBuilder<> ir(fallback);
++		return reverse_lanes(ir, op);
++	}
++	auto ir = make_operand_builder(op, fallback);
++	if (free_lane_reverse(op))
++		return reverse_lanes(ir, op);
++	auto* intrinsic = Intrinsic::getOrInsertDeclaration(fallback->getModule(), Intrinsic::aarch64_neon_tbl1, {op->getType()});
++	return ir.CreateCall(intrinsic, {op, make_reverse_const(ir)});
++}
++
++inline bool can_fold_table_output_reverse(CallInst* inner, const BasicBlock* user_bb)
++{
++	if (!inner || !inner->getCalledFunction())
++		return false;
++	const auto id = inner->getCalledFunction()->getIntrinsicID();
++	if (id == Intrinsic::aarch64_neon_tbl2)
++		return free_lane_reverse(inner->getArgOperand(2)) || is_hoisted_or_const(inner->getArgOperand(2), user_bb);
++	if (id == Intrinsic::aarch64_neon_tbx1)
++		return (free_lane_reverse(inner->getArgOperand(0)) || is_hoisted_or_const(inner->getArgOperand(0), user_bb)) &&
++			(free_lane_reverse(inner->getArgOperand(2)) || is_hoisted_or_const(inner->getArgOperand(2), user_bb));
++	if (id == Intrinsic::aarch64_neon_tbx2)
++		return (free_lane_reverse(inner->getArgOperand(0)) || is_hoisted_or_const(inner->getArgOperand(0), user_bb)) &&
++			(free_lane_reverse(inner->getArgOperand(3)) || is_hoisted_or_const(inner->getArgOperand(3), user_bb));
++	return false;
++}
++
++inline Value* build_reversed_table(IRBuilder<>& ir, CallInst* inner, Instruction* anchor)
++{
++	const auto id = inner->getCalledFunction()->getIntrinsicID();
++	SmallVector<Value*, 4> args;
++	if (id == Intrinsic::aarch64_neon_tbl2)
++	{
++		args.push_back(inner->getArgOperand(0));
++		args.push_back(inner->getArgOperand(1));
++		args.push_back(reverse_table_operand(inner->getArgOperand(2), anchor));
++	}
++	else if (id == Intrinsic::aarch64_neon_tbx1)
++	{
++		args.push_back(reverse_table_operand(inner->getArgOperand(0), anchor));
++		args.push_back(inner->getArgOperand(1));
++		args.push_back(reverse_table_operand(inner->getArgOperand(2), anchor));
++	}
++	else
++	{
++		args.push_back(reverse_table_operand(inner->getArgOperand(0), anchor));
++		args.push_back(inner->getArgOperand(1));
++		args.push_back(inner->getArgOperand(2));
++		args.push_back(reverse_table_operand(inner->getArgOperand(3), anchor));
++	}
++	return ir.CreateCall(inner->getCalledFunction(), args);
++}
++
 +struct reverse_cost
 +{
 +	unsigned removed = 1; // The outer byte-reversal lookup.
 +	unsigned added = 0;
 +	unsigned visited = 0;
++	const BasicBlock* root_bb = nullptr;
 +	SmallPtrSet<Value*, 16> seen;
 +	bool inspect(Value* value)
 +	{
@@ -74006,6 +74116,8 @@ index 0000000..665988a
 +			removed += lookup->hasOneUse();
 +			return true;
 +		}
++		if (auto* inner = multi_table_lookup(value); inner && inner->hasOneUse() && can_fold_table_output_reverse(inner, root_bb))
++			return true;
 +		if (!value->hasOneUse())
 +		{
 +			const auto* type = dyn_cast<FixedVectorType>(value->getType());
@@ -74061,6 +74173,8 @@ index 0000000..665988a
 +{
 +	if (auto* lookup = table_lookup(value); lookup && is_reverse(lookup->getArgOperand(1)))
 +		return lookup->getArgOperand(0);
++	if (auto* inner = multi_table_lookup(value); inner && inner->hasOneUse() && can_fold_table_output_reverse(inner, ir.GetInsertBlock()))
++		return build_reversed_table(ir, inner, &*ir.GetInsertPoint());
 +	if (auto* cast = dyn_cast<BitCastInst>(value); cast && value->hasOneUse())
 +		return ir.CreateBitCast(reverse_bytes(ir, cast->getOperand(0)), value->getType());
 +	Value* average_a;
@@ -74126,25 +74240,32 @@ index 0000000..665988a
 +
 +inline unsigned fold_byte_reversals(Function& function)
 +{
-+	SmallVector<CallInst*, 32> lookups;
++	SmallVector<WeakTrackingVH, 32> lookups;
 +	for (auto& block : function)
 +		for (auto& instruction : block)
 +			if (auto* lookup = table_lookup(&instruction))
 +				lookups.push_back(lookup);
 +	unsigned changed = 0;
-+	for (auto* lookup : lookups)
++	for (const auto& handle : lookups)
 +	{
-+		if (lookup->use_empty())
++		auto* lookup = dyn_cast_or_null<CallInst>(static_cast<Value*>(handle));
++		if (!lookup || lookup->use_empty())
 +			continue;
 +		IRBuilder<> ir(lookup);
 +		auto* data = lookup->getArgOperand(0);
 +		auto* indices = lookup->getArgOperand(1);
 +		Value* result = nullptr;
++		CallInst* dead_inner = nullptr;
 +		if (is_reverse(indices))
 +		{
 +			if (auto* inner = table_lookup(data); inner && inner->hasOneUse() && free_lane_reverse(inner->getArgOperand(1)))
 +				result = ir.CreateCall(inner->getCalledFunction(), {inner->getArgOperand(0), reverse_lanes(ir, inner->getArgOperand(1))});
-+			else if (reverse_cost cost; cost.inspect(data) && cost.removed > cost.added)
++			else if (auto* inner = multi_table_lookup(data); inner && inner->hasOneUse() && can_fold_table_output_reverse(inner, lookup->getParent()))
++			{
++				result = build_reversed_table(ir, inner, lookup);
++				dead_inner = inner;
++			}
++			else if (reverse_cost cost; cost.root_bb = lookup->getParent(), cost.inspect(data) && cost.removed > cost.added)
 +				result = reverse_bytes(ir, data);
 +		}
 +		else if (auto* inner = table_lookup(data); inner && inner->hasOneUse() && is_reverse(inner->getArgOperand(1)))
@@ -74157,8 +74278,74 @@ index 0000000..665988a
 +		{
 +			lookup->replaceAllUsesWith(result);
 +			lookup->eraseFromParent();
++			if (dead_inner && dead_inner->use_empty())
++				dead_inner->eraseFromParent();
 +			++changed;
 +		}
++	}
++
++	// Fold input byte reversals into tbl2/tbx1/tbx2 index masks.
++	SmallVector<WeakTrackingVH, 32> multi_tables;
++	for (auto& block : function)
++		for (auto& instruction : block)
++			if (auto* call = multi_table_lookup(&instruction))
++				multi_tables.push_back(call);
++	for (const auto& handle : multi_tables)
++	{
++		auto* call = dyn_cast_or_null<CallInst>(static_cast<Value*>(handle));
++		if (!call || call->use_empty())
++			continue;
++		const auto id = call->getCalledFunction()->getIntrinsicID();
++		const bool extend = id == Intrinsic::aarch64_neon_tbx1 || id == Intrinsic::aarch64_neon_tbx2;
++		const bool two_src = id == Intrinsic::aarch64_neon_tbl2 || id == Intrinsic::aarch64_neon_tbx2;
++		auto* a = call->getArgOperand(unsigned(extend));
++		auto* b = two_src ? call->getArgOperand(unsigned(extend) + 1) : nullptr;
++		auto* idx = call->getArgOperand(unsigned(extend) + (two_src ? 2 : 1));
++		auto* a_rev = table_lookup(a);
++		if (a_rev && (!a_rev->hasOneUse() || !is_reverse(a_rev->getArgOperand(1))))
++			a_rev = nullptr;
++		auto* b_rev = two_src ? table_lookup(b) : nullptr;
++		if (b_rev && (!b_rev->hasOneUse() || !is_reverse(b_rev->getArgOperand(1))))
++			b_rev = nullptr;
++		if (!a_rev && !b_rev)
++			continue;
++		Value* new_idx = nullptr;
++		if ((!two_src && a_rev) || (a_rev && b_rev))
++		{
++			// XOR only the low nibble so out-of-range indices (incl. 0x80/0xC0/0xE0)
++			// stay out-of-range while both 0..15 and 16..31 flip within their source.
++			auto idx_ir = make_operand_builder(idx, call);
++			new_idx = idx_ir.CreateXor(idx, ConstantVector::getSplat(ElementCount::getFixed(16), idx_ir.getInt8(15)));
++		}
++		else if (is_hoisted_or_const(idx, call->getParent()))
++		{
++			// Single-side reversal on a 2-source table: only flip when the index
++			// mask is hoisted/constant so no extra mask ops enter the loop.
++			auto idx_ir = make_operand_builder(idx, call);
++			auto* bytes = cast<FixedVectorType>(call->getType());
++			auto* bit4 = idx_ir.CreateAnd(idx, ConstantVector::getSplat(ElementCount::getFixed(16), idx_ir.getInt8(16)));
++			auto* zero = ConstantAggregateZero::get(bytes);
++			auto* cond = a_rev ? idx_ir.CreateICmpEQ(bit4, zero) : idx_ir.CreateICmpNE(bit4, zero);
++			auto* flip = idx_ir.CreateAnd(idx_ir.CreateSExt(cond, bytes), ConstantVector::getSplat(ElementCount::getFixed(16), idx_ir.getInt8(15)));
++			new_idx = idx_ir.CreateXor(idx, flip);
++		}
++		if (!new_idx)
++			continue;
++		IRBuilder<> ir(call);
++		SmallVector<Value*, 4> args;
++		if (extend)
++			args.push_back(call->getArgOperand(0));
++		args.push_back(a_rev ? a_rev->getArgOperand(0) : a);
++		if (two_src)
++			args.push_back(b_rev ? b_rev->getArgOperand(0) : b);
++		args.push_back(new_idx);
++		call->replaceAllUsesWith(ir.CreateCall(call->getCalledFunction(), args));
++		call->eraseFromParent();
++		if (a_rev && a_rev->use_empty())
++			a_rev->eraseFromParent();
++		if (b_rev && b_rev->use_empty())
++			b_rev->eraseFromParent();
++		++changed;
 +	}
 +	return changed;
 +}
@@ -77452,7 +77639,7 @@ index 0000000..9d19266
 +}
 +}
 diff --git a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
-index 9a1e4c7..4e77fbd 100644
+index 9a1e4c7..2b97a4f 100644
 --- a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
 +++ b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
 @@ -1,5 +1,12 @@
@@ -78033,11 +78220,11 @@ index 9a1e4c7..4e77fbd 100644
 +
 +		const v128 rdata = read_from_ptr<v128>(_spu->rdata, ls_dst % 0x80);
 +		const v128 to_write = _spu->_ref<const nse_t<v128>>(ls_dst);
-+
-+		const auto dest = raddr | (ls_dst & 127);
-+		const auto _dest = vm::get_super_ptr<atomic_t<nse_t<v128>>>(dest);
  
 -		static const auto on_fail = [](spu_thread* _spu, u32 addr)
++		const auto dest = raddr | (ls_dst & 127);
++		const auto _dest = vm::get_super_ptr<atomic_t<nse_t<v128>>>(dest);
++
 +		if (rdata == to_write || ((lsa ^ ls_dst) & (SPU_LS_SIZE - 128)))
  		{
 -			if (const u32 raddr = _spu->raddr)
@@ -78309,39 +78496,11 @@ index 9a1e4c7..4e77fbd 100644
  			const auto md_name = llvm::MDString::get(m_context, "branch_weights");
  			const auto md_low = llvm::ValueAsMetadata::get(llvm::ConstantInt::get(GetType<u32>(), 1));
  			const auto md_high = llvm::ValueAsMetadata::get(llvm::ConstantInt::get(GetType<u32>(), 999));
-@@ -1629,33 +2077,200 @@ public:
- 					return fn_name.starts_with("spu_") || fn_name.starts_with("tr_");
- 				};
+@@ -1650,12 +2098,179 @@ public:
+ 		reset_transforms();
+ 	}
  
--				aarch64::GHC_frame_preservation_pass::config_t config =
--				{
--					.debug_info = false,         // Set to "true" to insert debug frames on x27
--					.use_stack_frames = false,   // We don't need this since the SPU GW allocates global scratch on the stack
--					.hypervisor_context_offset = ::offset32(&spu_thread::hv_ctx),
--					.exclusion_callback = should_exclude_function,
--					.base_register_lookup = {}   // Unused, always x19 on SPU
--				};
-+				aarch64::GHC_frame_preservation_pass::config_t config =
-+				{
-+					.debug_info = false,         // Set to "true" to insert debug frames on x27
-+					.use_stack_frames = false,   // We don't need this since the SPU GW allocates global scratch on the stack
-+					.hypervisor_context_offset = ::offset32(&spu_thread::hv_ctx),
-+					.exclusion_callback = should_exclude_function,
-+					.base_register_lookup = {}   // Unused, always x19 on SPU
-+				};
-+
-+				// Create transform pass
-+				std::unique_ptr<translator_pass> ghc_fixup_pass = std::make_unique<aarch64::GHC_frame_preservation_pass>(config);
-+
-+				// Register it
-+				register_transform_pass(ghc_fixup_pass);
-+			}
-+#endif
-+		}
-+
-+		reset_transforms();
-+	}
-+
+-	void init_luts()
 +	void init_luts()
 +	{
 +		// LUTs for some instructions
@@ -78483,9 +78642,7 @@ index 9a1e4c7..4e77fbd 100644
 +
 +			bindings.emplace(std::string(table[index].name), table[index].address);
 +		}
- 
--				// Create transform pass
--				std::unique_ptr<translator_pass> ghc_fixup_pass = std::make_unique<aarch64::GHC_frame_preservation_pass>(config);
++
 +		// The names tail_chunk() registers, regenerated, in ascending number. parse_patchpoint() accepts
 +		// only the module name, "-pp-" and the decimal number itself, so each is the symbol the classifier
 +		// accepted.
@@ -78493,24 +78650,19 @@ index 9a1e4c7..4e77fbd 100644
 +		{
 +			std::string ppname = fmt::format("%s-pp-%u", m_hash, id);
 +			u32 parsed = 0;
- 
--				// Register it
--				register_transform_pass(ghc_fixup_pass);
++
 +			if (!direct::parse_patchpoint(m_hash, ppname, parsed) || parsed != id || bindings.contains(ppname))
 +			{
 +				offending = std::move(ppname);
 +				return direct::reason::malformed_patchpoint;
- 			}
--#endif
++			}
 +
 +			patchpoints.push_back(std::move(ppname));
- 		}
- 
--		reset_transforms();
++		}
++
 +		return direct::reason::accepted;
- 	}
- 
--	void init_luts()
++	}
++
 +	// One fresh stub per patchpoint name, made as tail_chunk() makes it (data 0), in the ascending
 +	// number order of direct_object_bindings(); the names are moved into the bindings.
 +	void direct_object_patchpoints(std::unordered_map<std::string, u64>& bindings, std::vector<std::string>& patchpoints)
@@ -79040,8 +79192,9 @@ index 9a1e4c7..4e77fbd 100644
 +				}
 +#endif
 +			}
-+		}
-+
+ 		}
+ 
+-		for (const auto& func : m_functions)
 +#ifdef RPCS3_IOS
 +		const u64 codegen_started = utils::get_tsc();
 +		jit_phase::g_counters.add(jit_phase::spu_passes, codegen_started - passes_started, m_size);
@@ -79055,9 +79208,8 @@ index 9a1e4c7..4e77fbd 100644
 +		{
 +			m_test_state->eraseFromParent();
 +			m_test_state = nullptr;
- 		}
- 
--		for (const auto& func : m_functions)
++		}
++
 +		if (m_dispatch->use_empty())
  		{
 -			const auto f = func.second.fn ? func.second.fn : func.second.chunk;
@@ -79088,7 +79240,7 @@ index 9a1e4c7..4e77fbd 100644
 +			}
 +		};
 +		if (g_cfg.core.spu_debug)
- 		{
++		{
 +			append_llvm_ir();
 +		}
 +		std::string verification_log;
@@ -79099,7 +79251,7 @@ index 9a1e4c7..4e77fbd 100644
 +		constexpr bool verify_ir = true;
 +#endif
 +		if (verify_ir && verifyModule(*_module, &verification_out))
-+		{
+ 		{
 +			verification_out.flush();
 +			append_llvm_ir();
 +			out << verification_log;
@@ -79307,13 +79459,13 @@ index 9a1e4c7..4e77fbd 100644
 +		};
 +		const bool log_llvm_ir = g_cfg.core.spu_debug.get();
 +		if (log_llvm_ir)
- 		{
++		{
 +			append_llvm_ir();
 +		}
 +		std::string verification_log;
 +		raw_string_ostream verification_out(verification_log);
 +		if (verifyModule(*_module, &verification_out))
-+		{
+ 		{
 +			verification_out.flush();
 +			if (!log_llvm_ir)
 +			{
@@ -79388,26 +79540,14 @@ index 9a1e4c7..4e77fbd 100644
  		return m_ir->CreateTrunc(m_ir->CreateXor(shv, inv), get_type<u32>());
  	}
  
+-	llvm::Value* wait_rchcnt(u32 off, u32 inv = 0)
 +	// REWINDBOX_SPU_DIRECT_OBJECT_HIT_660: the lambda of wait_rchcnt, lifted so that the direct
 +	// cache-hit path binds the same function under the same name. Same body.
 +	static u32 exec_wait_on_channel(spu_thread* _spu, spu_channel* ch, u32 is_read)
-+	{
-+		if (is_read)
-+		{
-+			ch->pop_wait(*_spu, false);
-+		}
-+		else
-+		{
-+			ch->push_wait(*_spu, 0, false);
-+		}
-+
-+		return ch->get_count();
-+	}
-+
- 	llvm::Value* wait_rchcnt(u32 off, u32 inv = 0)
  	{
 -		auto wait_on_channel = [](spu_thread* _spu, spu_channel* ch, u32 is_read) -> u32
--		{
++		if (is_read)
+ 		{
 -			if (is_read)
 -			{
 -				ch->pop_wait(*_spu, false);
@@ -79416,11 +79556,24 @@ index 9a1e4c7..4e77fbd 100644
 -			{
 -				ch->push_wait(*_spu, 0, false);
 -			}
-+		return m_ir->CreateXor(call("wait_on_spu_channel", &exec_wait_on_channel, m_thread, _ptr(m_thread, off), m_ir->getInt32(inv == 0u)), m_ir->getInt32(inv));
-+	}
++			ch->pop_wait(*_spu, false);
++		}
++		else
++		{
++			ch->push_wait(*_spu, 0, false);
++		}
  
 -			return ch->get_count();
 -		};
++		return ch->get_count();
++	}
+ 
+-		return m_ir->CreateXor(call("wait_on_spu_channel", +wait_on_channel, m_thread, _ptr(m_thread, off), m_ir->getInt32(inv == 0u)), m_ir->getInt32(inv));
++	llvm::Value* wait_rchcnt(u32 off, u32 inv = 0)
++	{
++		return m_ir->CreateXor(call("wait_on_spu_channel", &exec_wait_on_channel, m_thread, _ptr(m_thread, off), m_ir->getInt32(inv == 0u)), m_ir->getInt32(inv));
++	}
++
 +	// REWINDBOX_SPU_DIRECT_OBJECT_HIT_660: the lambda of RCHCNT, lifted so that the direct
 +	// cache-hit path binds the same function under the same name. Same body.
 +	static u32 exec_wait_inbox(spu_thread* _spu, spu_channel_4_t* ch)
@@ -79429,8 +79582,7 @@ index 9a1e4c7..4e77fbd 100644
 +		{
 +			return count;
 +		}
- 
--		return m_ir->CreateXor(call("wait_on_spu_channel", +wait_on_channel, m_thread, _ptr(m_thread, off), m_ir->getInt32(inv == 0u)), m_ir->getInt32(inv));
++
 +		// A parked SPU must acknowledge suspend_all, just like RDCH.
 +		// Restore/check CPU state before continuing guest execution.
 +		_spu->state += cpu_flag::wait;
@@ -79443,16 +79595,20 @@ index 9a1e4c7..4e77fbd 100644
  	}
  
  	void RCHCNT(spu_opcode_t op) //
-@@ -4922,12 +6039,10 @@ public:
+@@ -4920,14 +6037,12 @@ public:
+ 				res.value = wait_rchcnt(::offset32(&spu_thread::ch_snr2));
+ 				break;
  			}
- 			case SPU_RdInMbox:
- 			{
+-			case SPU_RdInMbox:
+-			{
 -				auto wait_inbox = [](spu_thread* _spu, spu_channel_4_t* ch) -> u32
 -				{
 -					return ch->pop_wait(*_spu, false), ch->get_count();
 -				};
 -
 -				res.value = call("wait_spu_inbox", +wait_inbox, m_thread, spu_ptr(&spu_thread::ch_in_mbox));
++			case SPU_RdInMbox:
++			{
 +				// The wait may acknowledge a savestate/suspend request or escape.
 +				update_pc();
 +				ensure_gpr_stores();
@@ -80009,7 +80165,23 @@ index 9a1e4c7..4e77fbd 100644
  				set_vr(op.rt4, select(bitcast<s8[16]>(c) != 0, get_vr<u8[16]>(op.rb), get_vr<u8[16]>(op.ra)));
  				return;
  			}
-@@ -7451,6 +8754,18 @@ public:
+@@ -7439,7 +8742,15 @@ public:
+ 			return;
+ 		}
+ 
++#ifdef ARCH_ARM64
++		// Avoid creating ~c, which LICM hoists out of loops with an invariant
++		// mask and prevents AArch64 SelectionDAG from folding into BSL/BIT/BIF.
++		const auto a = get_vr(op.ra);
++		const auto b = get_vr(op.rb);
++		set_vr(op.rt4, a ^ ((a ^ b) & c));
++#else
+ 		set_vr(op.rt4, (get_vr(op.rb) & c) | (get_vr(op.ra) & ~c));
++#endif
+ 	}
+ 
+ 	void SHUFB(spu_opcode_t op) //
+@@ -7451,6 +8762,18 @@ public:
  			// If the mask comes from a constant generation instruction, replace SHUFB with insert
  			if (auto [ok, i] = match_expr(c, spu_get_insertion_shuffle_mask<VT>(match<u32>())); ok)
  			{
@@ -80028,7 +80200,7 @@ index 9a1e4c7..4e77fbd 100644
  				set_vr(op.rt4, insert(get_vr<VT>(op.rb), i, get_scalar(get_vr<VT>(op.ra))));
  				return true;
  			}
-@@ -7461,6 +8776,21 @@ public:
+@@ -7461,6 +8784,21 @@ public:
  			return;
  		}
  
@@ -80050,7 +80222,7 @@ index 9a1e4c7..4e77fbd 100644
  		const auto c = get_vr<u8[16]>(op.rc);
  
  		if (auto [ok, mask] = get_const_vector(c.value, m_pos); ok)
-@@ -7507,7 +8837,7 @@ public:
+@@ -7507,7 +8845,7 @@ public:
  					{ 0x1011121314151617, 0x000102031c1d1e1f, &cpu_translator::get_type<u32[4]>, 3, 1 },
  					{ 0x1011121314151617, 0x18191a1b00010203, &cpu_translator::get_type<u32[4]>, 3, 0 },
  					{ 0x0001020304050607, 0x18191a1b1c1d1e1f, &cpu_translator::get_type<u64[2]>, 1, 1 },
@@ -80059,7 +80231,7 @@ index 9a1e4c7..4e77fbd 100644
  				};
  
  				// Check important constants from CWD-like constant generation instructions
-@@ -7568,6 +8898,28 @@ public:
+@@ -7568,6 +8906,28 @@ public:
  		[[maybe_unused]] const bool consts_never_msb = known_idx.Zero[5];
  		[[maybe_unused]] const bool consts_never_allones = known_idx.One[5];
  		[[maybe_unused]] const bool idx_selects_single = known_idx.extractBits(1, 4).isConstant();
@@ -80088,7 +80260,7 @@ index 9a1e4c7..4e77fbd 100644
  
  		const auto a = get_vr<u8[16]>(op.ra);
  		const auto b = get_vr<u8[16]>(op.rb);
-@@ -7627,12 +8979,12 @@ public:
+@@ -7627,12 +8987,12 @@ public:
  			cv = eval(c ^ 0xf);
  		}
  
@@ -80106,7 +80278,7 @@ index 9a1e4c7..4e77fbd 100644
  #else
  		const std::optional<value_t<u8[16]>> single_src = (idx_selects_single || (op.ra == op.rb && !m_interp_magn))
  #endif
-@@ -7675,6 +9027,14 @@ public:
+@@ -7675,6 +9035,14 @@ public:
  				return;
  			}
  
@@ -80121,7 +80293,7 @@ index 9a1e4c7..4e77fbd 100644
  			const auto x = tbl(build<u8[16]>(0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0x80, 0x80), (c >> 4));
  			const auto xv = perm_or_zero_only ? eval(splat<u8[16]>(0)) : x;
  			const auto cm = eval(cv & 0x8f);
-@@ -7694,6 +9054,15 @@ public:
+@@ -7694,6 +9062,15 @@ public:
  			return;
  		}
  
@@ -80137,7 +80309,7 @@ index 9a1e4c7..4e77fbd 100644
  		if (perm_only)
  		{
  			const auto cm = eval(cv & 0x1f);
-@@ -7701,6 +9070,14 @@ public:
+@@ -7701,6 +9078,14 @@ public:
  			return;
  		}
  
@@ -80152,7 +80324,7 @@ index 9a1e4c7..4e77fbd 100644
  		const auto idx_consts = tbl(build<u8[16]>(0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0x80, 0x80), (c >> 4));
  		const auto idx_base = perm_or_zero_only ? eval(splat<u8[16]>(0)) : idx_consts;
  		const auto cm = eval(cv & 0x9f);
-@@ -7953,6 +9330,7 @@ public:
+@@ -7953,6 +9338,7 @@ public:
  	{
  		const auto known = known_opt.value_or(get_known_fp_class<3>(v, llvm::FPClassTest::fcNan | llvm::FPClassTest::fcInf));
  
@@ -80160,7 +80332,7 @@ index 9a1e4c7..4e77fbd 100644
  		// Avoid pessimation when full clamping isn't needed
  		if (m_use_avx512 && !(known.isKnownNeverNaN() && (known.isKnownNeverPosInfinity() || known.isKnownNeverNegInfinity())))
  		{
-@@ -7960,6 +9338,7 @@ public:
+@@ -7960,6 +9346,7 @@ public:
  			// Normally doesn't cause issues as SNaN frequently gets quieted beforehand
  			return eval(vrangeps(v, fsplat<f32[4]>(std::bit_cast<f32, u32>(0x7f7fffff)), 0x2, 0xff));
  		}
@@ -80168,7 +80340,7 @@ index 9a1e4c7..4e77fbd 100644
  
  		return eval(clamp_positive_smax(clamp_negative_smax(v, known), known));
  	}
-@@ -7993,6 +9372,7 @@ public:
+@@ -7993,6 +9380,7 @@ public:
  			const auto a_sign = (a & splat<u32[4]>(0x80000000));
  			value_t<u32[4]> final_result = eval(splat<u32[4]>(0));
  
@@ -80176,7 +80348,7 @@ index 9a1e4c7..4e77fbd 100644
  			if (m_use_avx512)
  			{
  				value_t<u32[16]> lo_lut;
-@@ -8003,6 +9383,7 @@ public:
+@@ -8003,6 +9391,7 @@ public:
  				final_result = vperm2d128From512(lo_lut, a_fraction, hi_lut);
  			}
  			else
@@ -80184,7 +80356,7 @@ index 9a1e4c7..4e77fbd 100644
  			{
  				for (u32 i = 0; i < 4; i++)
  				{
-@@ -8058,6 +9439,15 @@ public:
+@@ -8058,6 +9447,15 @@ public:
  	{
  		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate)
  		{
@@ -80200,7 +80372,33 @@ index 9a1e4c7..4e77fbd 100644
  			set_vr(op.rt, sext<s32[4]>(fcmp_ord(get_vr<f64[4]>(op.ra) > get_vr<f64[4]>(op.rb))));
  			return;
  		}
-@@ -8154,6 +9544,15 @@ public:
+@@ -8123,19 +9521,13 @@ public:
+ 			const auto ai = eval(bitcast<s32[4]>(a));
+ 			const auto bi = eval(bitcast<s32[4]>(b));
+ 
+-// Awful workaround to some awful LLVM codegen via inline assembly
+-// Once it is solved upstream we should remove it - Whatcookie
+-// https://github.com/llvm/llvm-project/issues/197360
+ #if defined(ARCH_ARM64)
+-			const auto select_bsl = [&](auto mask, auto t, auto f)
+-			{
+-				const auto asm_type = llvm::FunctionType::get(get_type<s32[4]>(), {get_type<s32[4]>(), get_type<s32[4]>(), get_type<s32[4]>()}, false);
+-				const auto bsl_asm = llvm::InlineAsm::get(asm_type, "bsl $0.16b, $1.16b, $2.16b", "=w,w,w,0", false);
+-
+-				return value<s32[4]>(m_ir->CreateCall(asm_type, bsl_asm, {eval(sext<s32[4]>(t)).value, eval(sext<s32[4]>(f)).value, eval(sext<s32[4]>(mask)).value}));
+-			};
+-
+-			return eval(sext<s32[4]>(fcmp_uno(a != b)) & select_bsl((ai & bi) >= 0, ai > bi, ai < bi));
++			// Bit-exact sign-magnitude order key: maps IEEE-754 floats and SPU
++			// extended-range NaN bit patterns monotonically to signed s32 without
++			// inline asm, enabling LICM/EarlyCSE and SELB -> select lowering.
++			const auto ka = eval(ai ^ bitcast<s32[4]>(bitcast<u32[4]>(ai >> 31) >> 1));
++			const auto kb = eval(bi ^ bitcast<s32[4]>(bitcast<u32[4]>(bi >> 31) >> 1));
++			return eval(sext<s32[4]>(fcmp_uno(a != b) & (ka > kb)));
+ #else
+ 			return eval(sext<s32[4]>(fcmp_uno(a != b) & select((ai & bi) >= 0, ai > bi, ai < bi)));
+ #endif		
+@@ -8154,6 +9546,15 @@ public:
  	{
  		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate)
  		{
@@ -80216,7 +80414,7 @@ index 9a1e4c7..4e77fbd 100644
  			set_vr(op.rt, sext<s32[4]>(fcmp_ord(fabs(get_vr<f64[4]>(op.ra)) > fabs(get_vr<f64[4]>(op.rb)))));
  			return;
  		}
-@@ -8432,6 +9831,15 @@ public:
+@@ -8432,6 +9833,15 @@ public:
  	{
  		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate)
  		{
@@ -80232,7 +80430,7 @@ index 9a1e4c7..4e77fbd 100644
  			set_vr(op.rt, sext<s32[4]>(fcmp_ord(get_vr<f64[4]>(op.ra) == get_vr<f64[4]>(op.rb))));
  			return;
  		}
-@@ -8481,6 +9889,15 @@ public:
+@@ -8481,6 +9891,15 @@ public:
  	{
  		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate)
  		{
@@ -80248,7 +80446,7 @@ index 9a1e4c7..4e77fbd 100644
  			set_vr(op.rt, sext<s32[4]>(fcmp_ord(fabs(get_vr<f64[4]>(op.ra)) == fabs(get_vr<f64[4]>(op.rb)))));
  			return;
  		}
-@@ -8669,6 +10086,7 @@ public:
+@@ -8669,6 +10088,7 @@ public:
  					return eval(select(fcmp_uno(b != fsplat<f32[4]>(0.)), normal_fma, c));
  				}
  
@@ -80256,7 +80454,7 @@ index 9a1e4c7..4e77fbd 100644
  				// Same number of operations well preventing a serial predicate chain pessimization
  				if (m_use_avx512)
  				{
-@@ -8677,6 +10095,7 @@ public:
+@@ -8677,6 +10097,7 @@ public:
  					const auto cb = vfixupimmps(b, a, splat<u32[4]>(0x00000800u), 0, 0xff);
  					return fma32x4(ca, cb, c, a_known, b_known);
  				}
@@ -80264,7 +80462,7 @@ index 9a1e4c7..4e77fbd 100644
  
  				const auto normal_fma = fma32x4(a, b, c, a_known, b_known);
  				const auto a_cmp = fcmp_uno(a != fsplat<f32[4]>(0.));
-@@ -8689,6 +10108,7 @@ public:
+@@ -8689,6 +10110,7 @@ public:
  			}
  		});
  
@@ -80272,7 +80470,7 @@ index 9a1e4c7..4e77fbd 100644
  		if (m_use_avx512)
  		{
  			register_intrinsic("spu_re_acc", [&](llvm::CallInst* ci)
-@@ -8702,6 +10122,7 @@ public:
+@@ -8702,6 +10124,7 @@ public:
  			});
  		}
  		else
@@ -80280,7 +80478,7 @@ index 9a1e4c7..4e77fbd 100644
  		{
  			register_intrinsic("spu_re_acc", [&](llvm::CallInst* ci)
  			{
-@@ -8910,17 +10331,38 @@ public:
+@@ -8910,17 +10333,38 @@ public:
  
  		if (auto [ok_re, mystery] = match_expr(a, spu_re(MT)); ok_re)
  		{
@@ -80319,7 +80517,7 @@ index 9a1e4c7..4e77fbd 100644
  		}
  
  		if (!m_interp_magn && op.ra == op.rb)
-@@ -9046,6 +10488,7 @@ public:
+@@ -9046,6 +10490,7 @@ public:
  				const auto a_sign = (a & splat<u32[4]>(0x80000000));
  				value_t<u32[4]> b = eval(splat<u32[4]>(0));
  
@@ -80327,7 +80525,7 @@ index 9a1e4c7..4e77fbd 100644
  				if (m_use_avx512)
  				{
  					value_t<u32[16]> lo_lut;
-@@ -9056,6 +10499,7 @@ public:
+@@ -9056,6 +10501,7 @@ public:
  					b = vperm2d128From512(lo_lut, a_fraction, hi_lut);
  				}
  				else
@@ -80335,7 +80533,38 @@ index 9a1e4c7..4e77fbd 100644
  				{
  					for (u32 i = 0; i < 4; i++)
  					{
-@@ -9311,6 +10755,7 @@ public:
+@@ -9219,6 +10665,7 @@ public:
+ 		else
+ 		{
+ 			value_t<f32[4]> a = get_vr<f32[4]>(op.ra);
++			const auto a_orig = a;
+ 			value_t<f32[4]> s;
+ 			if (m_interp_magn)
+ 				s = eval(vsplat<f32[4]>(load_const<f32>(m_scale_float_to, get_imm<u8>(op.i8))));
+@@ -9230,6 +10677,14 @@ public:
+ 			value_t<s32[4]> r;
+ 			r.value = m_ir->CreateFPToSI(a.value, get_type<s32[4]>());
+ #if defined(ARCH_ARM64)
++			if (!m_interp_magn && op.i8 >= 46)
++			{
++				// Finite positive power-of-two scale lets LLVM fold fmul+fptosi
++				// into a single saturating FCVTZS #k. Only NaN differs from SPU.
++				const auto nan_sat = eval((bitcast<s32[4]>(a_orig) >> 31) ^ splat<s32[4]>(0x7fffffff));
++				set_vr(op.rt, select(fcmp_uno(a_orig != a_orig), nan_sat, r));
++				return;
++			}
+ 			// FCVTZS already saturates on AArch64; the XOR below is an x86
+ 			// correction for cvttps2dq's integer-indefinite result and
+ 			// reverses the correct ARM64 high-side saturation.
+@@ -9301,6 +10756,7 @@ public:
+ 		else
+ 		{
+ 			value_t<f32[4]> a = get_vr<f32[4]>(op.ra);
++			const auto a_orig = a;
+ 			value_t<f32[4]> s;
+ 			if (m_interp_magn)
+ 				s = eval(vsplat<f32[4]>(load_const<f32>(m_scale_float_to, get_imm<u8>(op.i8))));
+@@ -9311,6 +10767,7 @@ public:
  
  			value_t<s32[4]> r;
  
@@ -80343,15 +80572,26 @@ index 9a1e4c7..4e77fbd 100644
  			if (m_use_avx512)
  			{
  				const auto sc = eval(bitcast<f32[4]>(max(bitcast<s32[4]>(a),splat<s32[4]>(0x0))));
-@@ -9318,6 +10763,7 @@ public:
+@@ -9318,8 +10775,18 @@ public:
  				set_vr(op.rt, r);
  				return;
  			}
 +#endif
  
  			r.value = m_ir->CreateFPToUI(a.value, get_type<s32[4]>());
++#ifdef ARCH_ARM64
++			if (!m_interp_magn && op.i8 >= 46)
++			{
++				// Finite positive power-of-two scale lets LLVM fold fmul+fptoui
++				// into a single saturating FCVTZU #k. Only +NaN differs from SPU.
++				set_vr(op.rt, r | sext<s32[4]>(bitcast<s32[4]>(a_orig) > splat<s32[4]>(0x7f800000)));
++				return;
++			}
++#endif
  			set_vr(op.rt, select(bitcast<s32[4]>(a) > splat<s32[4]>(((32 + 127) << 23) - 1), splat<s32[4]>(-1), r & ~(bitcast<s32[4]>(a) >> 31)));
-@@ -9650,7 +11096,7 @@ public:
+ 		}
+ 	}
+@@ -9650,7 +11117,7 @@ public:
  
  		if (_spu->ch_events.load().count)
  		{
@@ -80360,7 +80600,7 @@ index 9a1e4c7..4e77fbd 100644
  			_spu->srr0 = addr;
  
  			// Test for BR/BRA instructions (they are equivalent at zero pc)
-@@ -9667,6 +11113,13 @@ public:
+@@ -9667,6 +11134,13 @@ public:
  		return addr;
  	}
  
@@ -80374,7 +80614,7 @@ index 9a1e4c7..4e77fbd 100644
  	llvm::BasicBlock* add_block_indirect(spu_opcode_t op, value_t<u32> addr, bool ret = true)
  	{
  		if (m_interp_magn)
-@@ -9690,7 +11143,7 @@ public:
+@@ -9690,7 +11164,7 @@ public:
  			target->addIncoming(e_addr, e_exec);
  			m_ir->CreateCondBr(get_imm<bool>(op.d).value, d_exec, d_done, m_md_unlikely);
  			m_ir->SetInsertPoint(d_exec);
@@ -80383,7 +80623,7 @@ index 9a1e4c7..4e77fbd 100644
  			m_ir->CreateBr(d_done);
  			m_ir->SetInsertPoint(d_done);
  			m_ir->CreateBr(m_interp_bblock);
-@@ -9749,7 +11202,7 @@ public:
+@@ -9749,7 +11223,7 @@ public:
  
  		if (op.d)
  		{
@@ -80392,7 +80632,7 @@ index 9a1e4c7..4e77fbd 100644
  		}
  
  		m_ir->CreateStore(addr.value, spu_ptr(&spu_thread::pc));
-@@ -10036,7 +11489,7 @@ public:
+@@ -10036,7 +11510,7 @@ public:
  		if (op.d && tfound != m_targets.end() && tfound->second.size() == 1 && tfound->second[0] == spu_branch_target(m_pos, 1))
  		{
  			// Interrupts-disable pattern
@@ -80401,7 +80641,7 @@ index 9a1e4c7..4e77fbd 100644
  			return;
  		}
  
-@@ -10102,7 +11555,7 @@ public:
+@@ -10102,7 +11576,7 @@ public:
  			{
  				// Can't afford external tail call in true functions
  				m_ir->CreateStore(m_ir->getInt32("BIJT"_u32), _ptr(m_memptr, 0xffdead20));
@@ -86277,7 +86517,7 @@ index 8171927..ceb4bce 100644
  
  	protected:
 diff --git a/rpcs3/Emu/RSX/Common/texture_cache.cpp b/rpcs3/Emu/RSX/Common/texture_cache.cpp
-index 6b30665..985d4ec 100644
+index 6b30665..74107c8 100644
 --- a/rpcs3/Emu/RSX/Common/texture_cache.cpp
 +++ b/rpcs3/Emu/RSX/Common/texture_cache.cpp
 @@ -9,7 +9,23 @@
@@ -86795,12 +87035,12 @@ index 6b30665..985d4ec 100644
 +			// CELL559_TEXTURE_EPOCH: read the epoch before the bytes it covers.
 +			const u64 epoch = rpcs3::ios::texture_validation::current_epoch();
 +			rpcs3::ios::tex_epoch_filter955::global_tracker().note_validation();
-+			mem_hash = fast_hash_internal();
+ 			mem_hash = fast_hash_internal();
 +			validated_epoch = epoch;
 +			validated_frame = rpcs3::ios::texture_validation::current_validation_frame();
 +			clean_frames = 0;
 +#else
- 			mem_hash = fast_hash_internal();
++			mem_hash = fast_hash_internal();
 +#endif
  		}
  
@@ -86893,7 +87133,7 @@ index 6b30665..985d4ec 100644
  	bool buffered_section::sync() const
  	{
  		if (protection_strat == section_protection_strategy::lock || !locked)
-@@ -266,7 +773,127 @@ namespace rsx
+@@ -266,7 +773,122 @@ namespace rsx
  			return true;
  		}
  
@@ -86923,23 +87163,18 @@ index 6b30665..985d4ec 100644
 +			return true;
 +		}
 +
-+		// Core 983 + Core 992: proven-static hashed textures (!ios_ever_changed && clean_frames >= 4) revalidate on a
-+		// deterministic staggered progressive cadence (4 -> 16 -> 64 frames as clean_frames reaches 8 and 24).
-+		// Any memory mutation epoch, prehash_bypass, or mismatch forces an immediate full hash; validated_frame is NOT
-+		// bumped on skip so the cadence bound is strict.
++		// Core 983: proven-static hashed textures (!ios_ever_changed && clean_frames >= 4) revalidate on a
++		// deterministic staggered 4-frame cadence. Any memory mutation epoch, prehash_bypass, or mismatch forces
++		// an immediate full hash; validated_frame is NOT bumped on skip so the 4-frame bound is strict.
 +		if (epoch && !prehash_bypass && !ios_ever_changed && clean_frames >= 4 &&
-+			validated_frame != 0 && cur_frame > validated_frame &&
-+			rpcs3::ios::texture_validation::cross_frame_static_skip_allowed(validated_epoch))
++			validated_frame != 0 && cur_frame > validated_frame && (cur_frame - validated_frame) < 4u &&
++			rpcs3::ios::texture_validation::cross_frame_static_skip_allowed(validated_epoch) &&
++			(((cur_frame + (get_section_base() >> 12)) & 3u) != 0u))
 +		{
-+			const u64 cadence = (clean_frames >= 24) ? 64u : ((clean_frames >= 8) ? 16u : 4u);
-+			if ((cur_frame - validated_frame) < cadence &&
-+				(((cur_frame + (get_section_base() >> 12)) & (cadence - 1u)) != 0u))
-+			{
-+				validated_epoch = epoch;
-+				rpcs3::ios::texture_validation::epoch_skips.fetch_add(1, std::memory_order_relaxed);
-+				rpcs3::ios::texture_validation::epoch_skip_bytes.fetch_add(get_confirmed_range().length(), std::memory_order_relaxed);
-+				return true;
-+			}
++			validated_epoch = epoch;
++			rpcs3::ios::texture_validation::epoch_skips.fetch_add(1, std::memory_order_relaxed);
++			rpcs3::ios::texture_validation::epoch_skip_bytes.fetch_add(get_confirmed_range().length(), std::memory_order_relaxed);
++			return true;
 +		}
 +
 +		// CELL581_TEXTURE_PREHASH: a completed hash of this range taken in this epoch,
@@ -100090,10 +100325,10 @@ index 0000000..a44594c
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
 new file mode 100644
-index 0000000..c001d13
+index 0000000..12217f4
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
-@@ -0,0 +1,1547 @@
+@@ -0,0 +1,1546 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE: the native Metal 4 renderer (see MTLGSRender.h): device, frames, rings, presentation.
 +// The draw path is in MTLDraw.cpp, vertex and index uploads in MTLVertexBuffers.cpp.
@@ -100244,7 +100479,6 @@ index 0000000..c001d13
 +	m_ios_last_submit_fence = 0;
 +	m_ios_early_armed_watched = false;
 +	m_ios_early_armed_edge = false;
-+	m_ios_early_armed_idle = false;
 +#endif
 +	if (!m_device)
 +	{
@@ -101643,10 +101877,10 @@ index 0000000..c001d13
 +
 diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.h b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
 new file mode 100644
-index 0000000..e27d2e8
+index 0000000..6e6fa0f
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
-@@ -0,0 +1,550 @@
+@@ -0,0 +1,549 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -102186,7 +102420,6 @@ index 0000000..e27d2e8
 +	u64 m_ios_last_submit_fence = 0;
 +	bool m_ios_early_armed_watched = false;
 +	bool m_ios_early_armed_edge = false;
-+	bool m_ios_early_armed_idle = false;
 +	rpcs3::ios::zcull_watched::frame_budget m_ios_watched_budget;
 +	rpcs3::ios::zcull_edge_flush954::frame_state m_ios_edge_zcull_state;
 +	void ios_sync_external_submit();
@@ -106861,10 +107094,10 @@ index 0000000..4a2cbd0
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLQueries.cpp b/rpcs3/Emu/RSX/Metal/MTLQueries.cpp
 new file mode 100644
-index 0000000..529b891
+index 0000000..4376cc0
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLQueries.cpp
-@@ -0,0 +1,741 @@
+@@ -0,0 +1,684 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M4): ZCULL occlusion queries of the native Metal 4 renderer (see MTLQueries.h), and what the
 +// Vulkan renderer does around them: ZCULL sync hints, report pages, semaphore waits and native UI flips.
@@ -107341,8 +107574,6 @@ index 0000000..529b891
 +
 +	m_ios_last_submit_fence = submitted;
 +	m_ios_draws_since_submit = 0;
-+	const bool was_idle = m_ios_early_armed_idle;
-+	m_ios_early_armed_idle = false;
 +	if (m_ios_armed_draws)
 +	{
 +		m_ios_armed_draws = 0;
@@ -107354,10 +107585,6 @@ index 0000000..529b891
 +		{
 +			rpcs3::ios::zcull_watched::counters().carried.fetch_add(1, std::memory_order_relaxed);
 +		}
-+	}
-+	else if (was_idle)
-+	{
-+		early::disarmed.fetch_add(1, std::memory_order_relaxed);
 +	}
 +}
 +
@@ -107389,7 +107616,6 @@ index 0000000..529b891
 +
 +	m_ios_armed_draws = 1;
 +	m_ios_early_armed_watched = true;
-+	m_ios_early_armed_idle = false;
 +	early::armed.fetch_add(1, std::memory_order_relaxed);
 +	return watched::arm_result::armed;
 +}
@@ -107418,7 +107644,6 @@ index 0000000..529b891
 +
 +	m_ios_armed_draws = 1;
 +	m_ios_early_armed_edge = true;
-+	m_ios_early_armed_idle = false;
 +	early::armed.fetch_add(1, std::memory_order_relaxed);
 +}
 +
@@ -107429,22 +107654,6 @@ index 0000000..529b891
 +	ios_sync_external_submit();
 +	if (!m_ios_armed_draws)
 +	{
-+		if (m_ios_early_armed_idle && !ios_is_renderpass_open() && !m_offloader_deadlock)
-+		{
-+			const bool gpu_idle = (m_commands.completed() >= m_commands.last_submitted());
-+			if (early::enabled.load(std::memory_order_relaxed) &&
-+				m_ios_draws_since_submit >= early::min_draws &&
-+				m_ios_early_submits_this_frame < early::max_per_frame &&
-+				gpu_idle)
-+			{
-+				(after_textures ? early::boundary_textures : early::boundary_starts).fetch_add(1, std::memory_order_relaxed);
-+				ios_take_early_submit();
-+			}
-+			else
-+			{
-+				m_ios_early_armed_idle = false;
-+			}
-+		}
 +		return;
 +	}
 +
@@ -107530,34 +107739,8 @@ index 0000000..529b891
 +		}
 +	}
 +
-+	// Core 992: under native Metal 4, re-enable idle-GPU OPT561 early submits strictly at closed render-pass
-+	// boundaries (never touching m_ios_armed_draws, so fallback_submits remains 0 and TBDR passes are never split).
-+	if (!m_ios_early_armed_idle && m_ios_draws_since_submit >= early::min_draws)
-+	{
-+		const bool gpu_idle = (m_commands.completed() >= m_commands.last_submitted());
-+		switch (early::decide(true, m_ios_draws_since_submit, m_ios_early_submits_this_frame, gpu_idle))
-+		{
-+		case early::verdict::submit:
-+			if (!ios_is_renderpass_open())
-+			{
-+				ios_take_early_submit();
-+			}
-+			else
-+			{
-+				m_ios_early_armed_idle = true;
-+				early::armed.fetch_add(1, std::memory_order_relaxed);
-+			}
-+			break;
-+		case early::verdict::gpu_busy:
-+			early::gpu_busy.fetch_add(1, std::memory_order_relaxed);
-+			break;
-+		case early::verdict::capped:
-+			early::frame_capped.fetch_add(1, std::memory_order_relaxed);
-+			break;
-+		case early::verdict::keep:
-+			break;
-+		}
-+	}
++	// Core 971: under native Metal 4, keep ZCULL EDGE/watched boundary handling above and disable idle-GPU OPT561
++	// early submits that split TBDR render passes mid-frame (127-130 fallback_submits/5s in Segment 8).
 +}
 +
 +void MTLGSRender::ios_take_early_submit()
@@ -107570,7 +107753,6 @@ index 0000000..529b891
 +	m_ios_armed_draws = 0;
 +	m_ios_early_armed_watched = false;
 +	m_ios_early_armed_edge = false;
-+	m_ios_early_armed_idle = false;
 +	m_ios_draws_since_submit = 0;
 +	flush_command_queue(false);
 +	if (!watched && !edge_zcull)
@@ -107586,8 +107768,6 @@ index 0000000..529b891
 +	// VKGSRender::flush_command_queue: any other submission carries the armed draws, and with them a watched report.
 +	m_ios_last_submit_fence = m_commands.last_submitted();
 +	m_ios_draws_since_submit = 0;
-+	const bool was_idle = m_ios_early_armed_idle;
-+	m_ios_early_armed_idle = false;
 +	if (m_ios_armed_draws)
 +	{
 +		m_ios_armed_draws = 0;
@@ -107599,10 +107779,6 @@ index 0000000..529b891
 +		{
 +			rpcs3::ios::zcull_watched::counters().carried.fetch_add(1, std::memory_order_relaxed);
 +		}
-+	}
-+	else if (was_idle)
-+	{
-+		rpcs3::ios::early_submit::disarmed.fetch_add(1, std::memory_order_relaxed);
 +	}
 +}
 +#endif

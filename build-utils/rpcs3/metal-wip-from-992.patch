@@ -1,0 +1,553 @@
+diff --git a/rpcs3/Emu/Cell/SPUARM64Lowering.h b/rpcs3/Emu/Cell/SPUARM64Lowering.h
+index 665988a..290d76e 100644
+--- a/rpcs3/Emu/Cell/SPUARM64Lowering.h
++++ b/rpcs3/Emu/Cell/SPUARM64Lowering.h
+@@ -4,6 +4,7 @@
+ #include <llvm/IR/IRBuilder.h>
+ #include <llvm/IR/Instructions.h>
+ #include <llvm/IR/Module.h>
++#include <llvm/IR/ValueHandle.h>
+ #include <llvm/IR/IntrinsicsAArch64.h>
+ #include <llvm/IR/Intrinsics.h>
+ #include <llvm/ADT/SmallPtrSet.h>
+@@ -99,6 +100,56 @@ inline CallInst* table_lookup(Value* value)
+ 		call->getCalledFunction()->getIntrinsicID() == Intrinsic::aarch64_neon_tbl1 ? call : nullptr;
+ }
+ 
++inline bool byte_lanes(Type* type);
++
++inline CallInst* multi_table_lookup(Value* value)
++{
++	auto* call = dyn_cast<CallInst>(value);
++	if (!call || !call->getCalledFunction() || !byte_lanes(call->getType()))
++		return nullptr;
++	const auto id = call->getCalledFunction()->getIntrinsicID();
++	return (id == Intrinsic::aarch64_neon_tbl2 || id == Intrinsic::aarch64_neon_tbx1 ||
++		id == Intrinsic::aarch64_neon_tbx2) ? call : nullptr;
++}
++
++inline bool is_hoisted_or_const(Value* op, const BasicBlock* user_bb)
++{
++	if (!op || !user_bb)
++		return false;
++	if (isa<Constant>(op))
++		return true;
++	if (isa<Argument>(op))
++		return user_bb != &user_bb->getParent()->getEntryBlock();
++	if (auto* inst = dyn_cast<Instruction>(op))
++		return !inst->isTerminator() && inst->getParent() != user_bb;
++	return false;
++}
++
++inline IRBuilder<> make_operand_builder(Value* op, Instruction* fallback)
++{
++	if (auto* inst = dyn_cast<Instruction>(op); inst && !inst->isTerminator() && inst->getParent() != fallback->getParent())
++	{
++		if (isa<PHINode>(inst))
++			return IRBuilder<>(inst->getParent(), inst->getParent()->getFirstInsertionPt());
++		return IRBuilder<>(inst->getParent(), std::next(inst->getIterator()));
++	}
++	if (isa<Argument>(op))
++	{
++		auto& entry = fallback->getFunction()->getEntryBlock();
++		if (fallback->getParent() != &entry)
++			return IRBuilder<>(entry.getTerminator());
++	}
++	return IRBuilder<>(fallback);
++}
++
++inline Constant* make_reverse_const(IRBuilder<>& ir)
++{
++	SmallVector<Constant*, 16> lanes;
++	for (unsigned i = 16; i > 0; --i)
++		lanes.push_back(ir.getInt8(i - 1));
++	return ConstantVector::get(lanes);
++}
++
+ inline bool is_reverse(Value* indices)
+ {
+ 	auto* constant = dyn_cast<Constant>(indices);
+@@ -257,11 +308,70 @@ inline bool byte_average(Value* value, Value*& a, Value*& b)
+ 	return true;
+ }
+ 
++inline Value* reverse_table_operand(Value* op, Instruction* fallback)
++{
++	if (is_splat(op))
++		return op;
++	if (isa<Constant>(op))
++	{
++		IRBuilder<> ir(fallback);
++		return reverse_lanes(ir, op);
++	}
++	auto ir = make_operand_builder(op, fallback);
++	if (free_lane_reverse(op))
++		return reverse_lanes(ir, op);
++	auto* intrinsic = Intrinsic::getOrInsertDeclaration(fallback->getModule(), Intrinsic::aarch64_neon_tbl1, {op->getType()});
++	return ir.CreateCall(intrinsic, {op, make_reverse_const(ir)});
++}
++
++inline bool can_fold_table_output_reverse(CallInst* inner, const BasicBlock* user_bb)
++{
++	if (!inner || !inner->getCalledFunction())
++		return false;
++	const auto id = inner->getCalledFunction()->getIntrinsicID();
++	if (id == Intrinsic::aarch64_neon_tbl2)
++		return free_lane_reverse(inner->getArgOperand(2)) || is_hoisted_or_const(inner->getArgOperand(2), user_bb);
++	if (id == Intrinsic::aarch64_neon_tbx1)
++		return (free_lane_reverse(inner->getArgOperand(0)) || is_hoisted_or_const(inner->getArgOperand(0), user_bb)) &&
++			(free_lane_reverse(inner->getArgOperand(2)) || is_hoisted_or_const(inner->getArgOperand(2), user_bb));
++	if (id == Intrinsic::aarch64_neon_tbx2)
++		return (free_lane_reverse(inner->getArgOperand(0)) || is_hoisted_or_const(inner->getArgOperand(0), user_bb)) &&
++			(free_lane_reverse(inner->getArgOperand(3)) || is_hoisted_or_const(inner->getArgOperand(3), user_bb));
++	return false;
++}
++
++inline Value* build_reversed_table(IRBuilder<>& ir, CallInst* inner, Instruction* anchor)
++{
++	const auto id = inner->getCalledFunction()->getIntrinsicID();
++	SmallVector<Value*, 4> args;
++	if (id == Intrinsic::aarch64_neon_tbl2)
++	{
++		args.push_back(inner->getArgOperand(0));
++		args.push_back(inner->getArgOperand(1));
++		args.push_back(reverse_table_operand(inner->getArgOperand(2), anchor));
++	}
++	else if (id == Intrinsic::aarch64_neon_tbx1)
++	{
++		args.push_back(reverse_table_operand(inner->getArgOperand(0), anchor));
++		args.push_back(inner->getArgOperand(1));
++		args.push_back(reverse_table_operand(inner->getArgOperand(2), anchor));
++	}
++	else
++	{
++		args.push_back(reverse_table_operand(inner->getArgOperand(0), anchor));
++		args.push_back(inner->getArgOperand(1));
++		args.push_back(inner->getArgOperand(2));
++		args.push_back(reverse_table_operand(inner->getArgOperand(3), anchor));
++	}
++	return ir.CreateCall(inner->getCalledFunction(), args);
++}
++
+ struct reverse_cost
+ {
+ 	unsigned removed = 1; // The outer byte-reversal lookup.
+ 	unsigned added = 0;
+ 	unsigned visited = 0;
++	const BasicBlock* root_bb = nullptr;
+ 	SmallPtrSet<Value*, 16> seen;
+ 	bool inspect(Value* value)
+ 	{
+@@ -278,6 +388,8 @@ struct reverse_cost
+ 			removed += lookup->hasOneUse();
+ 			return true;
+ 		}
++		if (auto* inner = multi_table_lookup(value); inner && inner->hasOneUse() && can_fold_table_output_reverse(inner, root_bb))
++			return true;
+ 		if (!value->hasOneUse())
+ 		{
+ 			const auto* type = dyn_cast<FixedVectorType>(value->getType());
+@@ -333,6 +445,8 @@ inline Value* reverse_bytes(IRBuilder<>& ir, Value* value)
+ {
+ 	if (auto* lookup = table_lookup(value); lookup && is_reverse(lookup->getArgOperand(1)))
+ 		return lookup->getArgOperand(0);
++	if (auto* inner = multi_table_lookup(value); inner && inner->hasOneUse() && can_fold_table_output_reverse(inner, ir.GetInsertBlock()))
++		return build_reversed_table(ir, inner, &*ir.GetInsertPoint());
+ 	if (auto* cast = dyn_cast<BitCastInst>(value); cast && value->hasOneUse())
+ 		return ir.CreateBitCast(reverse_bytes(ir, cast->getOperand(0)), value->getType());
+ 	Value* average_a;
+@@ -398,25 +512,32 @@ inline Value* reverse_bytes(IRBuilder<>& ir, Value* value)
+ 
+ inline unsigned fold_byte_reversals(Function& function)
+ {
+-	SmallVector<CallInst*, 32> lookups;
++	SmallVector<WeakTrackingVH, 32> lookups;
+ 	for (auto& block : function)
+ 		for (auto& instruction : block)
+ 			if (auto* lookup = table_lookup(&instruction))
+ 				lookups.push_back(lookup);
+ 	unsigned changed = 0;
+-	for (auto* lookup : lookups)
++	for (const auto& handle : lookups)
+ 	{
+-		if (lookup->use_empty())
++		auto* lookup = dyn_cast_or_null<CallInst>(static_cast<Value*>(handle));
++		if (!lookup || lookup->use_empty())
+ 			continue;
+ 		IRBuilder<> ir(lookup);
+ 		auto* data = lookup->getArgOperand(0);
+ 		auto* indices = lookup->getArgOperand(1);
+ 		Value* result = nullptr;
++		CallInst* dead_inner = nullptr;
+ 		if (is_reverse(indices))
+ 		{
+ 			if (auto* inner = table_lookup(data); inner && inner->hasOneUse() && free_lane_reverse(inner->getArgOperand(1)))
+ 				result = ir.CreateCall(inner->getCalledFunction(), {inner->getArgOperand(0), reverse_lanes(ir, inner->getArgOperand(1))});
+-			else if (reverse_cost cost; cost.inspect(data) && cost.removed > cost.added)
++			else if (auto* inner = multi_table_lookup(data); inner && inner->hasOneUse() && can_fold_table_output_reverse(inner, lookup->getParent()))
++			{
++				result = build_reversed_table(ir, inner, lookup);
++				dead_inner = inner;
++			}
++			else if (reverse_cost cost; cost.root_bb = lookup->getParent(), cost.inspect(data) && cost.removed > cost.added)
+ 				result = reverse_bytes(ir, data);
+ 		}
+ 		else if (auto* inner = table_lookup(data); inner && inner->hasOneUse() && is_reverse(inner->getArgOperand(1)))
+@@ -429,9 +550,75 @@ inline unsigned fold_byte_reversals(Function& function)
+ 		{
+ 			lookup->replaceAllUsesWith(result);
+ 			lookup->eraseFromParent();
++			if (dead_inner && dead_inner->use_empty())
++				dead_inner->eraseFromParent();
+ 			++changed;
+ 		}
+ 	}
++
++	// Fold input byte reversals into tbl2/tbx1/tbx2 index masks.
++	SmallVector<WeakTrackingVH, 32> multi_tables;
++	for (auto& block : function)
++		for (auto& instruction : block)
++			if (auto* call = multi_table_lookup(&instruction))
++				multi_tables.push_back(call);
++	for (const auto& handle : multi_tables)
++	{
++		auto* call = dyn_cast_or_null<CallInst>(static_cast<Value*>(handle));
++		if (!call || call->use_empty())
++			continue;
++		const auto id = call->getCalledFunction()->getIntrinsicID();
++		const bool extend = id == Intrinsic::aarch64_neon_tbx1 || id == Intrinsic::aarch64_neon_tbx2;
++		const bool two_src = id == Intrinsic::aarch64_neon_tbl2 || id == Intrinsic::aarch64_neon_tbx2;
++		auto* a = call->getArgOperand(unsigned(extend));
++		auto* b = two_src ? call->getArgOperand(unsigned(extend) + 1) : nullptr;
++		auto* idx = call->getArgOperand(unsigned(extend) + (two_src ? 2 : 1));
++		auto* a_rev = table_lookup(a);
++		if (a_rev && (!a_rev->hasOneUse() || !is_reverse(a_rev->getArgOperand(1))))
++			a_rev = nullptr;
++		auto* b_rev = two_src ? table_lookup(b) : nullptr;
++		if (b_rev && (!b_rev->hasOneUse() || !is_reverse(b_rev->getArgOperand(1))))
++			b_rev = nullptr;
++		if (!a_rev && !b_rev)
++			continue;
++		Value* new_idx = nullptr;
++		if ((!two_src && a_rev) || (a_rev && b_rev))
++		{
++			// XOR only the low nibble so out-of-range indices (incl. 0x80/0xC0/0xE0)
++			// stay out-of-range while both 0..15 and 16..31 flip within their source.
++			auto idx_ir = make_operand_builder(idx, call);
++			new_idx = idx_ir.CreateXor(idx, ConstantVector::getSplat(ElementCount::getFixed(16), idx_ir.getInt8(15)));
++		}
++		else if (is_hoisted_or_const(idx, call->getParent()))
++		{
++			// Single-side reversal on a 2-source table: only flip when the index
++			// mask is hoisted/constant so no extra mask ops enter the loop.
++			auto idx_ir = make_operand_builder(idx, call);
++			auto* bytes = cast<FixedVectorType>(call->getType());
++			auto* bit4 = idx_ir.CreateAnd(idx, ConstantVector::getSplat(ElementCount::getFixed(16), idx_ir.getInt8(16)));
++			auto* zero = ConstantAggregateZero::get(bytes);
++			auto* cond = a_rev ? idx_ir.CreateICmpEQ(bit4, zero) : idx_ir.CreateICmpNE(bit4, zero);
++			auto* flip = idx_ir.CreateAnd(idx_ir.CreateSExt(cond, bytes), ConstantVector::getSplat(ElementCount::getFixed(16), idx_ir.getInt8(15)));
++			new_idx = idx_ir.CreateXor(idx, flip);
++		}
++		if (!new_idx)
++			continue;
++		IRBuilder<> ir(call);
++		SmallVector<Value*, 4> args;
++		if (extend)
++			args.push_back(call->getArgOperand(0));
++		args.push_back(a_rev ? a_rev->getArgOperand(0) : a);
++		if (two_src)
++			args.push_back(b_rev ? b_rev->getArgOperand(0) : b);
++		args.push_back(new_idx);
++		call->replaceAllUsesWith(ir.CreateCall(call->getCalledFunction(), args));
++		call->eraseFromParent();
++		if (a_rev && a_rev->use_empty())
++			a_rev->eraseFromParent();
++		if (b_rev && b_rev->use_empty())
++			b_rev->eraseFromParent();
++		++changed;
++	}
+ 	return changed;
+ }
+ }
+diff --git a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+index 4e77fbd..2b97a4f 100644
+--- a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
++++ b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+@@ -8742,7 +8742,15 @@ public:
+ 			return;
+ 		}
+ 
++#ifdef ARCH_ARM64
++		// Avoid creating ~c, which LICM hoists out of loops with an invariant
++		// mask and prevents AArch64 SelectionDAG from folding into BSL/BIT/BIF.
++		const auto a = get_vr(op.ra);
++		const auto b = get_vr(op.rb);
++		set_vr(op.rt4, a ^ ((a ^ b) & c));
++#else
+ 		set_vr(op.rt4, (get_vr(op.rb) & c) | (get_vr(op.ra) & ~c));
++#endif
+ 	}
+ 
+ 	void SHUFB(spu_opcode_t op) //
+@@ -9513,19 +9521,13 @@ public:
+ 			const auto ai = eval(bitcast<s32[4]>(a));
+ 			const auto bi = eval(bitcast<s32[4]>(b));
+ 
+-// Awful workaround to some awful LLVM codegen via inline assembly
+-// Once it is solved upstream we should remove it - Whatcookie
+-// https://github.com/llvm/llvm-project/issues/197360
+ #if defined(ARCH_ARM64)
+-			const auto select_bsl = [&](auto mask, auto t, auto f)
+-			{
+-				const auto asm_type = llvm::FunctionType::get(get_type<s32[4]>(), {get_type<s32[4]>(), get_type<s32[4]>(), get_type<s32[4]>()}, false);
+-				const auto bsl_asm = llvm::InlineAsm::get(asm_type, "bsl $0.16b, $1.16b, $2.16b", "=w,w,w,0", false);
+-
+-				return value<s32[4]>(m_ir->CreateCall(asm_type, bsl_asm, {eval(sext<s32[4]>(t)).value, eval(sext<s32[4]>(f)).value, eval(sext<s32[4]>(mask)).value}));
+-			};
+-
+-			return eval(sext<s32[4]>(fcmp_uno(a != b)) & select_bsl((ai & bi) >= 0, ai > bi, ai < bi));
++			// Bit-exact sign-magnitude order key: maps IEEE-754 floats and SPU
++			// extended-range NaN bit patterns monotonically to signed s32 without
++			// inline asm, enabling LICM/EarlyCSE and SELB -> select lowering.
++			const auto ka = eval(ai ^ bitcast<s32[4]>(bitcast<u32[4]>(ai >> 31) >> 1));
++			const auto kb = eval(bi ^ bitcast<s32[4]>(bitcast<u32[4]>(bi >> 31) >> 1));
++			return eval(sext<s32[4]>(fcmp_uno(a != b) & (ka > kb)));
+ #else
+ 			return eval(sext<s32[4]>(fcmp_uno(a != b) & select((ai & bi) >= 0, ai > bi, ai < bi)));
+ #endif		
+@@ -10663,6 +10665,7 @@ public:
+ 		else
+ 		{
+ 			value_t<f32[4]> a = get_vr<f32[4]>(op.ra);
++			const auto a_orig = a;
+ 			value_t<f32[4]> s;
+ 			if (m_interp_magn)
+ 				s = eval(vsplat<f32[4]>(load_const<f32>(m_scale_float_to, get_imm<u8>(op.i8))));
+@@ -10674,6 +10677,14 @@ public:
+ 			value_t<s32[4]> r;
+ 			r.value = m_ir->CreateFPToSI(a.value, get_type<s32[4]>());
+ #if defined(ARCH_ARM64)
++			if (!m_interp_magn && op.i8 >= 46)
++			{
++				// Finite positive power-of-two scale lets LLVM fold fmul+fptosi
++				// into a single saturating FCVTZS #k. Only NaN differs from SPU.
++				const auto nan_sat = eval((bitcast<s32[4]>(a_orig) >> 31) ^ splat<s32[4]>(0x7fffffff));
++				set_vr(op.rt, select(fcmp_uno(a_orig != a_orig), nan_sat, r));
++				return;
++			}
+ 			// FCVTZS already saturates on AArch64; the XOR below is an x86
+ 			// correction for cvttps2dq's integer-indefinite result and
+ 			// reverses the correct ARM64 high-side saturation.
+@@ -10745,6 +10756,7 @@ public:
+ 		else
+ 		{
+ 			value_t<f32[4]> a = get_vr<f32[4]>(op.ra);
++			const auto a_orig = a;
+ 			value_t<f32[4]> s;
+ 			if (m_interp_magn)
+ 				s = eval(vsplat<f32[4]>(load_const<f32>(m_scale_float_to, get_imm<u8>(op.i8))));
+@@ -10766,6 +10778,15 @@ public:
+ #endif
+ 
+ 			r.value = m_ir->CreateFPToUI(a.value, get_type<s32[4]>());
++#ifdef ARCH_ARM64
++			if (!m_interp_magn && op.i8 >= 46)
++			{
++				// Finite positive power-of-two scale lets LLVM fold fmul+fptoui
++				// into a single saturating FCVTZU #k. Only +NaN differs from SPU.
++				set_vr(op.rt, r | sext<s32[4]>(bitcast<s32[4]>(a_orig) > splat<s32[4]>(0x7f800000)));
++				return;
++			}
++#endif
+ 			set_vr(op.rt, select(bitcast<s32[4]>(a) > splat<s32[4]>(((32 + 127) << 23) - 1), splat<s32[4]>(-1), r & ~(bitcast<s32[4]>(a) >> 31)));
+ 		}
+ 	}
+diff --git a/rpcs3/Emu/RSX/Common/texture_cache.cpp b/rpcs3/Emu/RSX/Common/texture_cache.cpp
+index 985d4ec..74107c8 100644
+--- a/rpcs3/Emu/RSX/Common/texture_cache.cpp
++++ b/rpcs3/Emu/RSX/Common/texture_cache.cpp
+@@ -799,23 +799,18 @@ namespace rsx
+ 			return true;
+ 		}
+ 
+-		// Core 983 + Core 992: proven-static hashed textures (!ios_ever_changed && clean_frames >= 4) revalidate on a
+-		// deterministic staggered progressive cadence (4 -> 16 -> 64 frames as clean_frames reaches 8 and 24).
+-		// Any memory mutation epoch, prehash_bypass, or mismatch forces an immediate full hash; validated_frame is NOT
+-		// bumped on skip so the cadence bound is strict.
++		// Core 983: proven-static hashed textures (!ios_ever_changed && clean_frames >= 4) revalidate on a
++		// deterministic staggered 4-frame cadence. Any memory mutation epoch, prehash_bypass, or mismatch forces
++		// an immediate full hash; validated_frame is NOT bumped on skip so the 4-frame bound is strict.
+ 		if (epoch && !prehash_bypass && !ios_ever_changed && clean_frames >= 4 &&
+-			validated_frame != 0 && cur_frame > validated_frame &&
+-			rpcs3::ios::texture_validation::cross_frame_static_skip_allowed(validated_epoch))
++			validated_frame != 0 && cur_frame > validated_frame && (cur_frame - validated_frame) < 4u &&
++			rpcs3::ios::texture_validation::cross_frame_static_skip_allowed(validated_epoch) &&
++			(((cur_frame + (get_section_base() >> 12)) & 3u) != 0u))
+ 		{
+-			const u64 cadence = (clean_frames >= 24) ? 64u : ((clean_frames >= 8) ? 16u : 4u);
+-			if ((cur_frame - validated_frame) < cadence &&
+-				(((cur_frame + (get_section_base() >> 12)) & (cadence - 1u)) != 0u))
+-			{
+-				validated_epoch = epoch;
+-				rpcs3::ios::texture_validation::epoch_skips.fetch_add(1, std::memory_order_relaxed);
+-				rpcs3::ios::texture_validation::epoch_skip_bytes.fetch_add(get_confirmed_range().length(), std::memory_order_relaxed);
+-				return true;
+-			}
++			validated_epoch = epoch;
++			rpcs3::ios::texture_validation::epoch_skips.fetch_add(1, std::memory_order_relaxed);
++			rpcs3::ios::texture_validation::epoch_skip_bytes.fetch_add(get_confirmed_range().length(), std::memory_order_relaxed);
++			return true;
+ 		}
+ 
+ 		// CELL581_TEXTURE_PREHASH: a completed hash of this range taken in this epoch,
+diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
+index c001d13..12217f4 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
+@@ -148,7 +148,6 @@ void MTLGSRender::on_init_thread()
+ 	m_ios_last_submit_fence = 0;
+ 	m_ios_early_armed_watched = false;
+ 	m_ios_early_armed_edge = false;
+-	m_ios_early_armed_idle = false;
+ #endif
+ 	if (!m_device)
+ 	{
+diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.h b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
+index e27d2e8..6e6fa0f 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLGSRender.h
++++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
+@@ -537,7 +537,6 @@ private:
+ 	u64 m_ios_last_submit_fence = 0;
+ 	bool m_ios_early_armed_watched = false;
+ 	bool m_ios_early_armed_edge = false;
+-	bool m_ios_early_armed_idle = false;
+ 	rpcs3::ios::zcull_watched::frame_budget m_ios_watched_budget;
+ 	rpcs3::ios::zcull_edge_flush954::frame_state m_ios_edge_zcull_state;
+ 	void ios_sync_external_submit();
+diff --git a/rpcs3/Emu/RSX/Metal/MTLQueries.cpp b/rpcs3/Emu/RSX/Metal/MTLQueries.cpp
+index 529b891..4376cc0 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLQueries.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLQueries.cpp
+@@ -474,8 +474,6 @@ void MTLGSRender::ios_sync_external_submit()
+ 
+ 	m_ios_last_submit_fence = submitted;
+ 	m_ios_draws_since_submit = 0;
+-	const bool was_idle = m_ios_early_armed_idle;
+-	m_ios_early_armed_idle = false;
+ 	if (m_ios_armed_draws)
+ 	{
+ 		m_ios_armed_draws = 0;
+@@ -488,10 +486,6 @@ void MTLGSRender::ios_sync_external_submit()
+ 			rpcs3::ios::zcull_watched::counters().carried.fetch_add(1, std::memory_order_relaxed);
+ 		}
+ 	}
+-	else if (was_idle)
+-	{
+-		early::disarmed.fetch_add(1, std::memory_order_relaxed);
+-	}
+ }
+ 
+ rpcs3::ios::zcull_watched::arm_result MTLGSRender::ios_arm_watched_submit(rsx::reports::occlusion_query_info* query)
+@@ -522,7 +516,6 @@ rpcs3::ios::zcull_watched::arm_result MTLGSRender::ios_arm_watched_submit(rsx::r
+ 
+ 	m_ios_armed_draws = 1;
+ 	m_ios_early_armed_watched = true;
+-	m_ios_early_armed_idle = false;
+ 	early::armed.fetch_add(1, std::memory_order_relaxed);
+ 	return watched::arm_result::armed;
+ }
+@@ -551,7 +544,6 @@ void MTLGSRender::ios_arm_edge_zcull_submit(rsx::reports::occlusion_query_info*
+ 
+ 	m_ios_armed_draws = 1;
+ 	m_ios_early_armed_edge = true;
+-	m_ios_early_armed_idle = false;
+ 	early::armed.fetch_add(1, std::memory_order_relaxed);
+ }
+ 
+@@ -562,22 +554,6 @@ void MTLGSRender::ios_watched_submit_at_boundary(bool after_textures)
+ 	ios_sync_external_submit();
+ 	if (!m_ios_armed_draws)
+ 	{
+-		if (m_ios_early_armed_idle && !ios_is_renderpass_open() && !m_offloader_deadlock)
+-		{
+-			const bool gpu_idle = (m_commands.completed() >= m_commands.last_submitted());
+-			if (early::enabled.load(std::memory_order_relaxed) &&
+-				m_ios_draws_since_submit >= early::min_draws &&
+-				m_ios_early_submits_this_frame < early::max_per_frame &&
+-				gpu_idle)
+-			{
+-				(after_textures ? early::boundary_textures : early::boundary_starts).fetch_add(1, std::memory_order_relaxed);
+-				ios_take_early_submit();
+-			}
+-			else
+-			{
+-				m_ios_early_armed_idle = false;
+-			}
+-		}
+ 		return;
+ 	}
+ 
+@@ -663,34 +639,8 @@ void MTLGSRender::ios_watched_submit_at_draw_end()
+ 		}
+ 	}
+ 
+-	// Core 992: under native Metal 4, re-enable idle-GPU OPT561 early submits strictly at closed render-pass
+-	// boundaries (never touching m_ios_armed_draws, so fallback_submits remains 0 and TBDR passes are never split).
+-	if (!m_ios_early_armed_idle && m_ios_draws_since_submit >= early::min_draws)
+-	{
+-		const bool gpu_idle = (m_commands.completed() >= m_commands.last_submitted());
+-		switch (early::decide(true, m_ios_draws_since_submit, m_ios_early_submits_this_frame, gpu_idle))
+-		{
+-		case early::verdict::submit:
+-			if (!ios_is_renderpass_open())
+-			{
+-				ios_take_early_submit();
+-			}
+-			else
+-			{
+-				m_ios_early_armed_idle = true;
+-				early::armed.fetch_add(1, std::memory_order_relaxed);
+-			}
+-			break;
+-		case early::verdict::gpu_busy:
+-			early::gpu_busy.fetch_add(1, std::memory_order_relaxed);
+-			break;
+-		case early::verdict::capped:
+-			early::frame_capped.fetch_add(1, std::memory_order_relaxed);
+-			break;
+-		case early::verdict::keep:
+-			break;
+-		}
+-	}
++	// Core 971: under native Metal 4, keep ZCULL EDGE/watched boundary handling above and disable idle-GPU OPT561
++	// early submits that split TBDR render passes mid-frame (127-130 fallback_submits/5s in Segment 8).
+ }
+ 
+ void MTLGSRender::ios_take_early_submit()
+@@ -703,7 +653,6 @@ void MTLGSRender::ios_take_early_submit()
+ 	m_ios_armed_draws = 0;
+ 	m_ios_early_armed_watched = false;
+ 	m_ios_early_armed_edge = false;
+-	m_ios_early_armed_idle = false;
+ 	m_ios_draws_since_submit = 0;
+ 	flush_command_queue(false);
+ 	if (!watched && !edge_zcull)
+@@ -719,8 +668,6 @@ void MTLGSRender::ios_on_submit()
+ 	// VKGSRender::flush_command_queue: any other submission carries the armed draws, and with them a watched report.
+ 	m_ios_last_submit_fence = m_commands.last_submitted();
+ 	m_ios_draws_since_submit = 0;
+-	const bool was_idle = m_ios_early_armed_idle;
+-	m_ios_early_armed_idle = false;
+ 	if (m_ios_armed_draws)
+ 	{
+ 		m_ios_armed_draws = 0;
+@@ -733,9 +680,5 @@ void MTLGSRender::ios_on_submit()
+ 			rpcs3::ios::zcull_watched::counters().carried.fetch_add(1, std::memory_order_relaxed);
+ 		}
+ 	}
+-	else if (was_idle)
+-	{
+-		rpcs3::ios::early_submit::disarmed.fetch_add(1, std::memory_order_relaxed);
+-	}
+ }
+ #endif
