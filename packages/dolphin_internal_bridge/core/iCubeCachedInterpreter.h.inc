@@ -516,6 +516,10 @@ private:
   struct CmpBranchOperands;
   struct CmpBranchLinkOperands;
   struct CmpBranchMidLinkOperands;
+  struct FpCmpBranchLinkOperands;
+  struct FpCmpBranchMidLinkOperands;
+  struct TestBranchLinkOperands;
+  struct TestBranchMidLinkOperands;
   struct AddiCmpBranchLinkOperands;
   struct EpilogueBlrLinkOperands;
   struct OpBlrLinkOperands;
@@ -533,6 +537,20 @@ private:
   [[gnu::cold]] static s32 CmpBranchMidLinkDisasm(std::ostream& stream, const void* payload);
   [[gnu::cold]] static AnyCallback GetCmpBranchMidLinkCallback(int cmp, u32 cr_bit);
   [[gnu::cold]] static std::vector<AnyCallback> GetCmpBranchMidLinkCallbacks();
+  // RewindBox CIR+: compact 4-handler FP compare + bc and bit-test (rlwinm./andi./andis.) + bc
+  // super-records (zero template explosion: ~0.9 KiB total L1I, dual ITTAGE BR sites preserved).
+  [[gnu::cold, gnu::noinline]] static s32 FpCmpBranchLinkNanCold(PowerPC::PowerPCState& ppc_state,
+                                                                 const void* payload);
+  static s32 FpCmpBranchLink(PowerPC::PowerPCState& ppc_state, const void* payload);
+  [[gnu::cold]] static s32 FpCmpBranchLinkDisasm(std::ostream& stream, const void* payload);
+  [[gnu::cold, gnu::noinline]] static s32 FpCmpBranchMidLinkNanCold(
+      PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 FpCmpBranchMidLink(PowerPC::PowerPCState& ppc_state, const void* payload);
+  [[gnu::cold]] static s32 FpCmpBranchMidLinkDisasm(std::ostream& stream, const void* payload);
+  static s32 TestBranchLink(PowerPC::PowerPCState& ppc_state, const void* payload);
+  [[gnu::cold]] static s32 TestBranchLinkDisasm(std::ostream& stream, const void* payload);
+  static s32 TestBranchMidLink(PowerPC::PowerPCState& ppc_state, const void* payload);
+  [[gnu::cold]] static s32 TestBranchMidLinkDisasm(std::ostream& stream, const void* payload);
   template <bool is_unsigned, u32 cr_bit>
   static s32 AddiCmpBranchLink(PowerPC::PowerPCState& ppc_state, const void* payload);
   [[gnu::cold]] static s32 AddiCmpBranchLinkDisasm(std::ostream& stream, const void* payload);
@@ -1001,6 +1019,58 @@ struct CachedInterpreter::CmpBranchMidLinkOperands
   u8 rb;
   u8 crfd;
   u8 bo_true;
+};
+
+struct CachedInterpreter::FpCmpBranchLinkOperands
+{
+  CIRStaticEdge edges[2];
+  u32 downcount;
+  u32 taken_pc;
+  u32 fallthrough_pc;
+  UGeckoInstruction cmp_inst;
+  u8 cr_bit_mask;  // 8=LT, 4=GT, 2=EQ, 1=UN/SO
+  u8 bo_true;      // 0 or 1
+  u8 lane;         // 0=PS0/scalar, 1=PS1
+  u8 pad0;
+  u32 pad1;
+};
+
+struct CachedInterpreter::FpCmpBranchMidLinkOperands
+{
+  CIRStaticEdge taken_edge;
+  u32 downcount;
+  u32 taken_pc;
+  UGeckoInstruction cmp_inst;
+  u8 cr_bit_mask;
+  u8 bo_true;
+  u8 lane;
+  u8 pad0;
+};
+
+struct CachedInterpreter::TestBranchLinkOperands
+{
+  CIRStaticEdge edges[2];
+  u32 downcount;
+  u32 taken_pc;
+  u32 fallthrough_pc;
+  u32 mask;
+  u8 rd;
+  u8 ra;
+  u8 sh;
+  u8 cr_bit_bo;  // bits 0..3 = cr_bit_mask (8/4/2), bit 7 = bo_true
+  u32 pad;
+};
+
+struct CachedInterpreter::TestBranchMidLinkOperands
+{
+  CIRStaticEdge taken_edge;
+  u32 downcount;
+  u32 taken_pc;
+  u32 mask;
+  u8 rd;
+  u8 ra;
+  u8 sh;
+  u8 cr_bit_bo;  // bits 0..3 = cr_bit_mask (8/4/2), bit 7 = bo_true
 };
 
 struct CachedInterpreter::AddiCmpBranchLinkOperands

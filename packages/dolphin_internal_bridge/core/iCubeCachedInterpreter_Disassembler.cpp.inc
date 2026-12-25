@@ -259,6 +259,10 @@ CachedInterpreter::BuildDisasmLookupTable()
       add(cb, static_cast<ErasedDisassemble>(CmpBranchLink));
     for (const AnyCallback cb : GetCmpBranchMidLinkCallbacks())
       add(cb, static_cast<ErasedDisassemble>(CmpBranchMidLinkDisasm));
+    add(AnyCallback{FpCmpBranchLink}, static_cast<ErasedDisassemble>(FpCmpBranchLinkDisasm));
+    add(AnyCallback{FpCmpBranchMidLink}, static_cast<ErasedDisassemble>(FpCmpBranchMidLinkDisasm));
+    add(AnyCallback{TestBranchLink}, static_cast<ErasedDisassemble>(TestBranchLinkDisasm));
+    add(AnyCallback{TestBranchMidLink}, static_cast<ErasedDisassemble>(TestBranchMidLinkDisasm));
     for (const AnyCallback cb : GetAddiCmpBranchLinkCallbacks())
       add(cb, static_cast<ErasedDisassemble>(AddiCmpBranchLinkDisasm));
     add(AnyCallback{EpilogueBlrLink}, static_cast<ErasedDisassemble>(EpilogueBlrLinkDisasm));
