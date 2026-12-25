@@ -45,7 +45,7 @@ struct MeloNXSessionMenuContext {
     let applySkinChoice: (_ id: String) -> Bool
     let translationTitle: String?
     let readTranslationSummary: (() -> String?)?
-    let makeTranslationSettings: (() -> UIViewController?)?
+    let makeTranslationSettings: (@MainActor () -> UIViewController?)?
     let invokeBridge: ((_ method: String, _ args: [String: Any], _ completion: @escaping (Any?) -> Void) -> Void)?
     let resumeGame: () -> Void
     let quitGame: () -> Void

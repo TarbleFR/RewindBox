@@ -663,7 +663,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
             let key = self.titleID ?? self.game.deletingPathExtension().lastPathComponent
             return RBTranslationBridgeFacade.menuSummary(gameId: key, locale: MeloNXStrings.locale)
         } : nil
-        let trFactory: (() -> UIViewController?)? = translationSession.map { trSession in
+        let trFactory: (@MainActor () -> UIViewController?)? = translationSession.map { trSession in
             { [weak trSession] in
                 guard let trSession else { return nil }
                 return trSession.makeSettingsViewController(onDismiss: nil, onCloseAndResume: {
@@ -674,7 +674,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
         #else
         let trTitle: String? = nil
         let trSummaryProvider: (() -> String?)? = nil
-        let trFactory: (() -> UIViewController?)? = nil
+        let trFactory: (@MainActor () -> UIViewController?)? = nil
         #endif
         let context = MeloNXSessionMenuContext(
             gameTitle: gameTitle,
