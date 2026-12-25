@@ -1,0 +1,610 @@
+diff --git a/rpcs3/Emu/Cell/SPUARM64CompareLowering.h b/rpcs3/Emu/Cell/SPUARM64CompareLowering.h
+index 2344206..8e8d8f9 100644
+--- a/rpcs3/Emu/Cell/SPUARM64CompareLowering.h
++++ b/rpcs3/Emu/Cell/SPUARM64CompareLowering.h
+@@ -12,18 +12,19 @@ namespace spu_llvm::arm64
+ // duplicate live/shared expressions or move any memory operation.
+ inline unsigned fold_wide_comparison_reversals(Function& function)
+ {
+-	SmallVector<CallInst*, 16> outputs;
++	SmallVector<Instruction*, 16> outputs;
+ 	for (auto& block : function)
+ 		for (auto& instruction : block)
+-			if (auto* lookup = table_lookup(&instruction); lookup && is_reverse(lookup->getArgOperand(1)))
+-				outputs.push_back(lookup);
++			if (byte_reversal_source(&instruction))
++				outputs.push_back(&instruction);
+ 
+ 	unsigned changed = 0;
+ 	for (auto* output : outputs)
+ 	{
+ 		if (output->use_empty())
+ 			continue;
+-		auto* bytes = dyn_cast<BitCastInst>(output->getArgOperand(0));
++		Value* output_src = byte_reversal_source(output);
++		auto* bytes = output_src ? dyn_cast<BitCastInst>(output_src) : nullptr;
+ 		auto* extend = bytes ? dyn_cast<CastInst>(bytes->getOperand(0)) : nullptr;
+ 		if (!extend || (!isa<SExtInst>(extend) && !isa<ZExtInst>(extend)))
+ 			continue;
+@@ -53,7 +54,7 @@ inline unsigned fold_wide_comparison_reversals(Function& function)
+ 		}
+ 
+ 		SmallPtrSet<Instruction*, 16> nodes{output, bytes, extend, compare};
+-		SmallMapVector<Value*, CallInst*, 4> inputs;
++		SmallMapVector<Value*, Value*, 4> inputs;
+ 		auto inspect = [&](Value* value)
+ 		{
+ 			if (value->getType() != type)
+@@ -61,12 +62,13 @@ inline unsigned fold_wide_comparison_reversals(Function& function)
+ 			if (isa<Constant>(value))
+ 				return true;
+ 			auto* cast = dyn_cast<BitCastInst>(value);
+-			auto* lookup = cast ? table_lookup(cast->getOperand(0)) : nullptr;
+-			if (!lookup || !is_reverse(lookup->getArgOperand(1)))
++			Instruction* lookup = nullptr;
++			Value* src = cast ? byte_reversal_source(cast->getOperand(0), lookup) : nullptr;
++			if (!src || !lookup)
+ 				return false;
+ 			nodes.insert(cast);
+ 			nodes.insert(lookup);
+-			inputs.insert({value, lookup});
++			inputs.insert({value, src});
+ 			return true;
+ 		};
+ 		if (carry_sum)
+@@ -91,8 +93,8 @@ inline unsigned fold_wide_comparison_reversals(Function& function)
+ 		IRBuilder<> ir(output);
+ 		SmallMapVector<Value*, Value*, 4> converted;
+ 		auto* swap = Intrinsic::getOrInsertDeclaration(function.getParent(), Intrinsic::bswap, {type});
+-		for (const auto& [value, lookup] : inputs)
+-			converted.insert({value, ir.CreateCall(swap, {ir.CreateBitCast(lookup->getArgOperand(0), type)})});
++		for (const auto& [value, src] : inputs)
++			converted.insert({value, ir.CreateCall(swap, {ir.CreateBitCast(src, type)})});
+ 		auto lane_reverse = [&](Value* value) -> Value*
+ 		{
+ 			if (isa<Constant>(value))
+diff --git a/rpcs3/Emu/Cell/SPUARM64ConstantTable.h b/rpcs3/Emu/Cell/SPUARM64ConstantTable.h
+index ca9b019..c197680 100644
+--- a/rpcs3/Emu/Cell/SPUARM64ConstantTable.h
++++ b/rpcs3/Emu/Cell/SPUARM64ConstantTable.h
+@@ -46,18 +46,95 @@ namespace spu_llvm::arm64
+ 				source = inner->getArgOperand(0);
+ 				composed = true;
+ 			}
+-			bool identity = true, zero = true;
++			bool identity = true, zero = true, reverse = true;
++			bool splat = indices[0] < 16;
++			bool rev16 = true, rev32 = true, rev64 = true;
+ 			for (unsigned i = 0; i < 16; ++i)
+ 			{
+ 				identity &= indices[i] == i;
+ 				zero &= indices[i] >= 16;
++				reverse &= indices[i] == 15 - i;
++				splat &= indices[i] == indices[0];
++				rev16 &= indices[i] == (i ^ 1u);
++				rev32 &= indices[i] == (i ^ 3u);
++				rev64 &= indices[i] == (i ^ 7u);
+ 			}
++			// Keep full 16-byte reversals as tbl1 for fold_byte_reversals ordering.
++			if (!identity && !zero && reverse && !composed)
++				continue;
++
++			unsigned shift_left = 0;
++			unsigned shift_right = 0;
++			unsigned rotate = 0;
++			if (!identity && !zero && !splat && !rev16 && !rev32 && !rev64)
++			{
++				for (unsigned k = 1; k < 16; ++k)
++				{
++					bool ok_l = true, ok_r = true, ok_rot = true;
++					for (unsigned i = 0; i < 16; ++i)
++					{
++						ok_l &= (i < k) ? (indices[i] >= 16) : (indices[i] == i - k);
++						ok_r &= (i < 16 - k) ? (indices[i] == i + k) : (indices[i] >= 16);
++						ok_rot &= indices[i] == ((i + k) & 15u);
++					}
++					if (ok_l)
++					{
++						shift_left = k;
++						break;
++					}
++					if (ok_r)
++					{
++						shift_right = k;
++						break;
++					}
++					if (ok_rot)
++					{
++						rotate = k;
++						break;
++					}
++				}
++			}
++
+ 			llvm::IRBuilder<> ir(call);
+ 			llvm::Value* result = nullptr;
+ 			if (identity)
+ 				result = source;
+ 			else if (zero)
+ 				result = llvm::Constant::getNullValue(call->getType());
++			else if (splat)
++			{
++				llvm::SmallVector<int, 16> mask(16, static_cast<int>(indices[0]));
++				result = ir.CreateShuffleVector(source, llvm::PoisonValue::get(call->getType()), mask);
++			}
++			else if (rev16 || rev32 || rev64)
++			{
++				const unsigned xor_mask = rev16 ? 1u : (rev32 ? 3u : 7u);
++				llvm::SmallVector<int, 16> mask;
++				for (unsigned i = 0; i < 16; ++i)
++					mask.push_back(static_cast<int>(i ^ xor_mask));
++				result = ir.CreateShuffleVector(source, llvm::PoisonValue::get(call->getType()), mask);
++			}
++			else if (shift_left)
++			{
++				llvm::SmallVector<int, 16> mask;
++				for (unsigned i = 0; i < 16; ++i)
++					mask.push_back(static_cast<int>(16u - shift_left + i));
++				result = ir.CreateShuffleVector(llvm::Constant::getNullValue(call->getType()), source, mask);
++			}
++			else if (shift_right)
++			{
++				llvm::SmallVector<int, 16> mask;
++				for (unsigned i = 0; i < 16; ++i)
++					mask.push_back(static_cast<int>(shift_right + i));
++				result = ir.CreateShuffleVector(source, llvm::Constant::getNullValue(call->getType()), mask);
++			}
++			else if (rotate)
++			{
++				llvm::SmallVector<int, 16> mask;
++				for (unsigned i = 0; i < 16; ++i)
++					mask.push_back(static_cast<int>((i + rotate) & 15u));
++				result = ir.CreateShuffleVector(source, llvm::PoisonValue::get(call->getType()), mask);
++			}
+ 			else if (composed)
+ 			{
+ 				llvm::SmallVector<llvm::Constant*, 16> mask;
+diff --git a/rpcs3/Emu/Cell/SPUARM64Lowering.h b/rpcs3/Emu/Cell/SPUARM64Lowering.h
+index 290d76e..c0c112d 100644
+--- a/rpcs3/Emu/Cell/SPUARM64Lowering.h
++++ b/rpcs3/Emu/Cell/SPUARM64Lowering.h
+@@ -102,6 +102,125 @@ inline CallInst* table_lookup(Value* value)
+ 
+ inline bool byte_lanes(Type* type);
+ 
++inline bool is_128bit_int_vec(Type* type)
++{
++	const auto* vec = dyn_cast_or_null<FixedVectorType>(type);
++	return vec && vec->getElementType()->isIntegerTy() && vec->getPrimitiveSizeInBits() == 128;
++}
++
++inline Value* byte_reversal_source(Value* value, Instruction*& rev_inst)
++{
++	rev_inst = nullptr;
++	if (!value || !byte_lanes(value->getType()))
++		return nullptr;
++	if (auto* call = table_lookup(value))
++	{
++		if (call->getArgOperand(0)->getType() == call->getType() && is_reverse(call->getArgOperand(1)))
++		{
++			rev_inst = call;
++			return call->getArgOperand(0);
++		}
++		return nullptr;
++	}
++	if (auto* shuf = dyn_cast<ShuffleVectorInst>(value))
++	{
++		if (!byte_lanes(shuf->getOperand(0)->getType()) || !byte_lanes(shuf->getOperand(1)->getType()))
++			return nullptr;
++		const auto mask = shuf->getShuffleMask();
++		if (mask.size() != 16)
++			return nullptr;
++		bool from0 = true;
++		bool from1 = true;
++		for (unsigned i = 0; i < 16; ++i)
++		{
++			from0 &= mask[i] == static_cast<int>(15 - i);
++			from1 &= mask[i] == static_cast<int>(31 - i);
++		}
++		if (from0)
++		{
++			rev_inst = shuf;
++			return shuf->getOperand(0);
++		}
++		if (from1)
++		{
++			rev_inst = shuf;
++			return shuf->getOperand(1);
++		}
++	}
++	return nullptr;
++}
++
++inline Value* byte_reversal_source(Value* value)
++{
++	Instruction* rev = nullptr;
++	return byte_reversal_source(value, rev);
++}
++
++inline bool is_owned_by_pair(Value* value, const Instruction* user0, const Instruction* user1)
++{
++	if (!isa<Instruction>(value) || user0 == user1)
++		return false;
++	bool seen0 = false;
++	bool seen1 = false;
++	for (const Use& use : value->uses())
++	{
++		const User* user = use.getUser();
++		if (user == user0)
++			seen0 = true;
++		else if (user == user1)
++			seen1 = true;
++		else
++			return false;
++	}
++	return seen0 && seen1;
++}
++
++inline bool match_selb_xor(Value* value, Value*& a, Value*& b, Value*& c, bool& a_owned)
++{
++	auto* outer = dyn_cast<BinaryOperator>(value);
++	if (!outer || outer->getOpcode() != Instruction::Xor || !is_128bit_int_vec(outer->getType()))
++		return false;
++
++	for (unsigned side = 0; side < 2; ++side)
++	{
++		Value* cand_a = outer->getOperand(side);
++		auto* inner_and = dyn_cast<BinaryOperator>(outer->getOperand(1 - side));
++		if (!inner_and || inner_and->getOpcode() != Instruction::And || !inner_and->hasOneUse())
++			continue;
++
++		for (unsigned and_side = 0; and_side < 2; ++and_side)
++		{
++			auto* inner_xor = dyn_cast<BinaryOperator>(inner_and->getOperand(and_side));
++			Value* cand_c = inner_and->getOperand(1 - and_side);
++			if (!inner_xor || inner_xor->getOpcode() != Instruction::Xor || !inner_xor->hasOneUse())
++				continue;
++
++			Value* cand_b = nullptr;
++			if (inner_xor->getOperand(0) == cand_a)
++				cand_b = inner_xor->getOperand(1);
++			else if (inner_xor->getOperand(1) == cand_a)
++				cand_b = inner_xor->getOperand(0);
++			else
++				continue;
++
++			if (cand_b == cand_a)
++				continue;
++
++			const bool owned = is_owned_by_pair(cand_a, outer, inner_xor);
++			if (!owned && !byte_reversal_source(cand_a) && !isa<Constant>(cand_a) &&
++				!(byte_lanes(cand_a->getType()) && is_splat(cand_a)))
++				continue;
++
++			a = cand_a;
++			b = cand_b;
++			c = cand_c;
++			a_owned = owned;
++			return true;
++		}
++	}
++	return false;
++}
++
+ inline CallInst* multi_table_lookup(Value* value)
+ {
+ 	auto* call = dyn_cast<CallInst>(value);
+@@ -373,7 +492,7 @@ struct reverse_cost
+ 	unsigned visited = 0;
+ 	const BasicBlock* root_bb = nullptr;
+ 	SmallPtrSet<Value*, 16> seen;
+-	bool inspect(Value* value)
++	bool inspect(Value* value, bool owned = false)
+ 	{
+ 		if (!seen.insert(value).second)
+ 			return true;
+@@ -383,14 +502,14 @@ struct reverse_cost
+ 			return true;
+ 		// Do not duplicate a shared expression or leave its original work
+ 		// live. A shared byte reversal itself can still be read through.
+-		if (auto* lookup = table_lookup(value); lookup && is_reverse(lookup->getArgOperand(1)))
++		if (Instruction* rev = nullptr; byte_reversal_source(value, rev))
+ 		{
+-			removed += lookup->hasOneUse();
++			removed += rev->hasOneUse();
+ 			return true;
+ 		}
+-		if (auto* inner = multi_table_lookup(value); inner && inner->hasOneUse() && can_fold_table_output_reverse(inner, root_bb))
++		if (auto* inner = multi_table_lookup(value); inner && (owned || inner->hasOneUse()) && can_fold_table_output_reverse(inner, root_bb))
+ 			return true;
+-		if (!value->hasOneUse())
++		if (!owned && !value->hasOneUse())
+ 		{
+ 			const auto* type = dyn_cast<FixedVectorType>(value->getType());
+ 			if (type && type->getElementType()->isIntegerTy(8) && is_splat(value))
+@@ -398,6 +517,12 @@ struct reverse_cost
+ 			++added;
+ 			return true;
+ 		}
++		Value* selb_a = nullptr;
++		Value* selb_b = nullptr;
++		Value* selb_c = nullptr;
++		bool selb_a_owned = false;
++		if (match_selb_xor(value, selb_a, selb_b, selb_c, selb_a_owned))
++			return inspect(selb_a, selb_a_owned) && inspect(selb_b, false) && inspect(selb_c, false);
+ 		Value* average_a;
+ 		Value* average_b;
+ 		if (byte_average(value, average_a, average_b))
+@@ -430,7 +555,7 @@ struct reverse_cost
+ 			return true;
+ 		// A single-use shuffle can compose its fixed lane selection with this
+ 		// reversal instead of materializing a second intermediate shuffle.
+-		if (isa<ShuffleVectorInst>(value) && value->hasOneUse())
++		if (isa<ShuffleVectorInst>(value) && (owned || value->hasOneUse()))
+ 		{
+ 			const auto lane_bits = value->getType()->getScalarSizeInBits();
+ 			if (lane_bits >= 8 && lane_bits % 8 == 0)
+@@ -441,47 +566,59 @@ struct reverse_cost
+ 	}
+ };
+ 
+-inline Value* reverse_bytes(IRBuilder<>& ir, Value* value)
++inline Value* reverse_bytes(IRBuilder<>& ir, Value* value, bool owned = false)
+ {
+-	if (auto* lookup = table_lookup(value); lookup && is_reverse(lookup->getArgOperand(1)))
+-		return lookup->getArgOperand(0);
+-	if (auto* inner = multi_table_lookup(value); inner && inner->hasOneUse() && can_fold_table_output_reverse(inner, ir.GetInsertBlock()))
++	if (Value* src = byte_reversal_source(value))
++		return src;
++	const bool single_owner = owned || value->hasOneUse();
++	if (auto* inner = multi_table_lookup(value); inner && single_owner && can_fold_table_output_reverse(inner, ir.GetInsertBlock()))
+ 		return build_reversed_table(ir, inner, &*ir.GetInsertPoint());
+-	if (auto* cast = dyn_cast<BitCastInst>(value); cast && value->hasOneUse())
++	Value* selb_a = nullptr;
++	Value* selb_b = nullptr;
++	Value* selb_c = nullptr;
++	bool selb_a_owned = false;
++	if (single_owner && match_selb_xor(value, selb_a, selb_b, selb_c, selb_a_owned))
++	{
++		Value* ra = reverse_bytes(ir, selb_a, selb_a_owned);
++		Value* rb = reverse_bytes(ir, selb_b, false);
++		Value* rc = reverse_bytes(ir, selb_c, false);
++		return ir.CreateXor(ra, ir.CreateAnd(ir.CreateXor(ra, rb), rc));
++	}
++	if (auto* cast = dyn_cast<BitCastInst>(value); cast && single_owner)
+ 		return ir.CreateBitCast(reverse_bytes(ir, cast->getOperand(0)), value->getType());
+ 	Value* average_a;
+ 	Value* average_b;
+-	if (value->hasOneUse() && byte_average(value, average_a, average_b))
++	if (single_owner && byte_average(value, average_a, average_b))
+ 	{
+ 		auto* average = Intrinsic::getOrInsertDeclaration(ir.GetInsertBlock()->getModule(),
+ 			Intrinsic::aarch64_neon_urhadd, {value->getType()});
+ 		return ir.CreateCall(average, {reverse_bytes(ir, average_a), reverse_bytes(ir, average_b)});
+ 	}
+-	if (auto* binary = dyn_cast<BinaryOperator>(value); binary && value->hasOneUse() && (binary->isBitwiseLogicOp() || byte_binary(binary)))
++	if (auto* binary = dyn_cast<BinaryOperator>(value); binary && single_owner && (binary->isBitwiseLogicOp() || byte_binary(binary)))
+ 	{
+ 		auto* result = ir.CreateBinOp(binary->getOpcode(), reverse_bytes(ir, binary->getOperand(0)), reverse_bytes(ir, binary->getOperand(1)));
+ 		if (auto* instruction = dyn_cast<Instruction>(result))
+ 			instruction->copyIRFlags(binary);
+ 		return result;
+ 	}
+-	if (auto* cast = dyn_cast<CastInst>(value); cast && value->hasOneUse() && byte_predicate_extension(cast))
++	if (auto* cast = dyn_cast<CastInst>(value); cast && single_owner && byte_predicate_extension(cast))
+ 		return ir.CreateCast(cast->getOpcode(), reverse_bytes(ir, cast->getOperand(0)), cast->getType());
+-	if (auto* compare = dyn_cast<ICmpInst>(value); compare && value->hasOneUse() && reversible_integer_predicate(compare))
++	if (auto* compare = dyn_cast<ICmpInst>(value); compare && single_owner && reversible_integer_predicate(compare))
+ 		return ir.CreateICmp(compare->getPredicate(), reverse_bytes(ir, compare->getOperand(0)), reverse_bytes(ir, compare->getOperand(1)));
+-	if (auto* call = dyn_cast<CallInst>(value); call && value->hasOneUse() && byte_intrinsic(call))
++	if (auto* call = dyn_cast<CallInst>(value); call && single_owner && byte_intrinsic(call))
+ 	{
+ 		SmallVector<Value*, 2> args;
+ 		for (auto& operand : call->args())
+ 			args.push_back(reverse_bytes(ir, operand.get()));
+ 		return ir.CreateCall(call->getCalledFunction(), args);
+ 	}
+-	if (auto* select = dyn_cast<SelectInst>(value); select && value->hasOneUse())
++	if (auto* select = dyn_cast<SelectInst>(value); select && single_owner)
+ 		return ir.CreateSelect(byte_minmax(select) ? reverse_bytes(ir, select->getCondition()) : reverse_lanes(ir, select->getCondition()),
+ 			reverse_bytes(ir, select->getTrueValue()), reverse_bytes(ir, select->getFalseValue()));
+ 	const auto bytes = FixedVectorType::get(ir.getInt8Ty(), 16);
+ 	if (value->getType() == bytes && is_splat(value))
+ 		return value;
+-	if (auto* shuffle = dyn_cast<ShuffleVectorInst>(value); shuffle && value->hasOneUse())
++	if (auto* shuffle = dyn_cast<ShuffleVectorInst>(value); shuffle && single_owner)
+ 	{
+ 		// Compose at byte granularity here: the SPU pipeline deliberately
+ 		// has no InstCombine pass to merge two generic shufflevectors.
+@@ -515,41 +652,45 @@ inline unsigned fold_byte_reversals(Function& function)
+ 	SmallVector<WeakTrackingVH, 32> lookups;
+ 	for (auto& block : function)
+ 		for (auto& instruction : block)
+-			if (auto* lookup = table_lookup(&instruction))
+-				lookups.push_back(lookup);
++			if (table_lookup(&instruction) || byte_reversal_source(&instruction))
++				lookups.push_back(&instruction);
+ 	unsigned changed = 0;
+ 	for (const auto& handle : lookups)
+ 	{
+-		auto* lookup = dyn_cast_or_null<CallInst>(static_cast<Value*>(handle));
+-		if (!lookup || lookup->use_empty())
++		auto* rev_inst = dyn_cast_or_null<Instruction>(static_cast<Value*>(handle));
++		if (!rev_inst || rev_inst->use_empty())
+ 			continue;
+-		IRBuilder<> ir(lookup);
+-		auto* data = lookup->getArgOperand(0);
+-		auto* indices = lookup->getArgOperand(1);
++		IRBuilder<> ir(rev_inst);
+ 		Value* result = nullptr;
+ 		CallInst* dead_inner = nullptr;
+-		if (is_reverse(indices))
++		if (Value* data = byte_reversal_source(rev_inst))
+ 		{
+ 			if (auto* inner = table_lookup(data); inner && inner->hasOneUse() && free_lane_reverse(inner->getArgOperand(1)))
+ 				result = ir.CreateCall(inner->getCalledFunction(), {inner->getArgOperand(0), reverse_lanes(ir, inner->getArgOperand(1))});
+-			else if (auto* inner = multi_table_lookup(data); inner && inner->hasOneUse() && can_fold_table_output_reverse(inner, lookup->getParent()))
++			else if (auto* inner = multi_table_lookup(data); inner && inner->hasOneUse() && can_fold_table_output_reverse(inner, rev_inst->getParent()))
+ 			{
+-				result = build_reversed_table(ir, inner, lookup);
++				result = build_reversed_table(ir, inner, rev_inst);
+ 				dead_inner = inner;
+ 			}
+-			else if (reverse_cost cost; cost.root_bb = lookup->getParent(), cost.inspect(data) && cost.removed > cost.added)
++			else if (reverse_cost cost; cost.root_bb = rev_inst->getParent(), cost.inspect(data) && cost.removed > cost.added)
+ 				result = reverse_bytes(ir, data);
+ 		}
+-		else if (auto* inner = table_lookup(data); inner && inner->hasOneUse() && is_reverse(inner->getArgOperand(1)))
++		else if (auto* lookup = table_lookup(rev_inst))
+ 		{
+-			// XOR only the low nibble. Out-of-range TBL indices stay out of
+-			// range, including bit-7 selectors, so their zero result is kept.
+-			result = ir.CreateCall(lookup->getCalledFunction(), {inner->getArgOperand(0), ir.CreateXor(indices, ConstantVector::getSplat(ElementCount::getFixed(16), ir.getInt8(15)))});
++			auto* data = lookup->getArgOperand(0);
++			auto* indices = lookup->getArgOperand(1);
++			Instruction* inner_rev = nullptr;
++			if (Value* inner_src = byte_reversal_source(data, inner_rev); inner_src && inner_rev->hasOneUse())
++			{
++				// XOR only the low nibble. Out-of-range TBL indices stay out of
++				// range, including bit-7 selectors, so their zero result is kept.
++				result = ir.CreateCall(lookup->getCalledFunction(), {inner_src, ir.CreateXor(indices, ConstantVector::getSplat(ElementCount::getFixed(16), ir.getInt8(15)))});
++			}
+ 		}
+ 		if (result)
+ 		{
+-			lookup->replaceAllUsesWith(result);
+-			lookup->eraseFromParent();
++			rev_inst->replaceAllUsesWith(result);
++			rev_inst->eraseFromParent();
+ 			if (dead_inner && dead_inner->use_empty())
+ 				dead_inner->eraseFromParent();
+ 			++changed;
+@@ -573,12 +714,20 @@ inline unsigned fold_byte_reversals(Function& function)
+ 		auto* a = call->getArgOperand(unsigned(extend));
+ 		auto* b = two_src ? call->getArgOperand(unsigned(extend) + 1) : nullptr;
+ 		auto* idx = call->getArgOperand(unsigned(extend) + (two_src ? 2 : 1));
+-		auto* a_rev = table_lookup(a);
+-		if (a_rev && (!a_rev->hasOneUse() || !is_reverse(a_rev->getArgOperand(1))))
++		Instruction* a_rev = nullptr;
++		Value* a_src = byte_reversal_source(a, a_rev);
++		if (a_rev && !a_rev->hasOneUse())
++		{
+ 			a_rev = nullptr;
+-		auto* b_rev = two_src ? table_lookup(b) : nullptr;
+-		if (b_rev && (!b_rev->hasOneUse() || !is_reverse(b_rev->getArgOperand(1))))
++			a_src = nullptr;
++		}
++		Instruction* b_rev = nullptr;
++		Value* b_src = two_src ? byte_reversal_source(b, b_rev) : nullptr;
++		if (b_rev && !b_rev->hasOneUse())
++		{
+ 			b_rev = nullptr;
++			b_src = nullptr;
++		}
+ 		if (!a_rev && !b_rev)
+ 			continue;
+ 		Value* new_idx = nullptr;
+@@ -607,9 +756,9 @@ inline unsigned fold_byte_reversals(Function& function)
+ 		SmallVector<Value*, 4> args;
+ 		if (extend)
+ 			args.push_back(call->getArgOperand(0));
+-		args.push_back(a_rev ? a_rev->getArgOperand(0) : a);
++		args.push_back(a_rev ? a_src : a);
+ 		if (two_src)
+-			args.push_back(b_rev ? b_rev->getArgOperand(0) : b);
++			args.push_back(b_rev ? b_src : b);
+ 		args.push_back(new_idx);
+ 		call->replaceAllUsesWith(ir.CreateCall(call->getCalledFunction(), args));
+ 		call->eraseFromParent();
+diff --git a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+index 2b97a4f..0607883 100644
+--- a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
++++ b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+@@ -78,8 +78,11 @@ bool should_emit_spu_compile_diagnostic() noexcept
+ #include <llvm/Transforms/Scalar/ADCE.h>
+ #include <llvm/Transforms/Scalar/DeadStoreElimination.h>
+ #include <llvm/Transforms/Scalar/EarlyCSE.h>
++#include <llvm/Transforms/Scalar/GVN.h>
+ #include <llvm/Transforms/Scalar/LICM.h>
+ #include <llvm/Transforms/Scalar/LoopPassManager.h>
++#include <llvm/Transforms/Scalar/LoopRotation.h>
++#include <llvm/Transforms/Scalar/Reassociate.h>
+ #include <llvm/Transforms/Scalar/SimplifyCFG.h>
+ #include <llvm/Transforms/InstCombine/InstCombine.h>
+ #include <llvm/Object/ObjectFile.h> // REWINDBOX_SPU_DIRECT_OBJECT_HIT_660
+@@ -4789,10 +4792,21 @@ public:
+ 			// unreachable. "Reference 481" keeps the previous pipeline to compare.
+ 			if (g_cfg.core.spu_llvm_pipeline == spu_llvm_pipeline_type::upstream)
+ 			{
++				fpm.addPass(ReassociatePass());
+ 				fpm.addPass(InstCombinePass());
+ 			}
+ 			fpm.addPass(DSEPass());
++			if (g_cfg.core.spu_llvm_pipeline == spu_llvm_pipeline_type::upstream)
++			{
++				fpm.addPass(createFunctionToLoopPassAdaptor(LoopRotatePass(), true));
++			}
+ 			fpm.addPass(createFunctionToLoopPassAdaptor(LICMPass(LICMOptions()), true));
++			if (g_cfg.core.spu_llvm_pipeline == spu_llvm_pipeline_type::upstream)
++			{
++				fpm.addPass(GVNPass());
++				fpm.addPass(InstCombinePass());
++				fpm.addPass(SimplifyCFGPass());
++			}
+ 			fpm.addPass(ADCEPass());
+ 
+ #ifdef ARCH_ARM64
+@@ -10960,20 +10974,45 @@ public:
+ 		return m_ir->CreateAdd(m_ir->CreateZExt(m_base_pc, get_type<u64>()), m_ir->getInt64(addr - m_base));
+ 	}
+ 
+-	void STQR(spu_opcode_t op) //
++	value_t<u64> make_pc_relative_ls_addr(spu_opcode_t op)
+ 	{
++		if (m_interp_magn)
++		{
++			value_t<u64> addr;
++			addr.value = m_ir->CreateZExt(m_interp_pc, get_type<u64>());
++			return eval(((get_imm<u64>(op.i16, false) << 2) + addr) & 0x3fff0);
++		}
++
++		// Wrap PC-relative offset into [-128 KiB, +128 KiB) so m_base_pc + rel stays
++		// inside [-128 KiB, +384 KiB), well within the [-512 KiB, +768 KiB) LS mirrors.
++		// Split rel = hi + lo (lo in {0, 4, 8, 12}, hi multiple of 16) so the aligned
++		// base ((zext(m_base_pc) + lo) & ~0xf) is CSE'd across LQR/STQR instructions
++		// and hi folds into immediate load/store offsets and ARM64 LDP/STP pairs.
++		const s64 rel_raw = (static_cast<s64>(op.si16) << 2) + static_cast<s64>(m_pos) - static_cast<s64>(m_base);
++		const s64 rel = ((rel_raw + 0x20000) & 0x3ffff) - 0x20000;
++		const u64 lo = static_cast<u64>(rel & 0xf);
++		const s64 hi = rel - static_cast<s64>(lo);
++
++		llvm::Value* base = m_ir->CreateZExt(m_base_pc, get_type<u64>());
++		if (lo)
++		{
++			base = m_ir->CreateAdd(base, m_ir->getInt64(lo));
++		}
++		base = m_ir->CreateAnd(base, m_ir->getInt64(~u64{0xf}));
++
+ 		value_t<u64> addr;
+-		addr.value = m_interp_magn ? m_ir->CreateZExt(m_interp_pc, get_type<u64>()) : get_pc_as_u64(m_pos);
+-		addr = eval(((get_imm<u64>(op.i16, false) << 2) + addr) & (m_interp_magn ? 0x3fff0 : ~0xf));
+-		make_store_ls(addr, get_vr<u8[16]>(op.rt));
++		addr.value = hi ? m_ir->CreateAdd(base, m_ir->getInt64(static_cast<u64>(hi))) : base;
++		return addr;
++	}
++
++	void STQR(spu_opcode_t op) //
++	{
++		make_store_ls(make_pc_relative_ls_addr(op), get_vr<u8[16]>(op.rt));
+ 	}
+ 
+ 	void LQR(spu_opcode_t op) //
+ 	{
+-		value_t<u64> addr;
+-		addr.value = m_interp_magn ? m_ir->CreateZExt(m_interp_pc, get_type<u64>()) : get_pc_as_u64(m_pos);
+-		addr = eval(((get_imm<u64>(op.i16, false) << 2) + addr) & (m_interp_magn ? 0x3fff0 : ~0xf));
+-		set_vr(op.rt, make_load_ls(addr));
++		set_vr(op.rt, make_load_ls(make_pc_relative_ls_addr(op)));
+ 	}
+ 
+ 	void STQD(spu_opcode_t op)
