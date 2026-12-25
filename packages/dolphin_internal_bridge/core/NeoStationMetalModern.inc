@@ -137,6 +137,8 @@ u64 Metal4ThreadSyncWaitNs();
 void Metal4RecordPassTraits(bool depth_free, bool is_clear, u32 rt_w, u32 rt_h, u32 fb_w,
                             u32 fb_h);
 void Metal4RecordSelfHealSplit();
+// TEMP PROBE Seg66 - remove cleanly after next physical iPhone capture.
+void SnapshotSeg66MetalProbe(uint64_t* out_u64_6);
 
 // Safe CAMetalLayer helpers: avoid redundant CoreAnimation surface reconfigurations
 // when device, pixel format, and drawable size already match.
@@ -1171,6 +1173,14 @@ struct Metal4ContextState
   std::atomic<u64> efb_tex_usage[2] = {{0}, {0}};
   std::atomic<u64> efb_tex_storage[2] = {{0}, {0}};
   std::atomic<u64> efb_tex_type[2] = {{0}, {0}};
+  // TEMP PROBE Seg66 - remove cleanly after next physical iPhone capture.
+  std::atomic<u64> seg66_vid_mhz{0};
+  std::atomic<u64> seg66_cb_end_us{0};
+  std::atomic<u64> seg66_res_commit_us{0};
+  std::atomic<u64> seg66_q_commit_us{0};
+  std::atomic<u64> seg66_present_us{0};
+  std::atomic<u64> seg66_commit_n{0};
+  u64 seg66_last_vid_clk_ns = 0;
 
   // 4 MiB shared write-combined resident inline uniform ring (replaces set*Bytes).
   MRCOwned<id<MTLBuffer>> inline_ring_buf;
@@ -1494,10 +1504,85 @@ void Metal::Metal4RecordEfbTextureInfo(bool is_depth, int compression_type, int 
   ctx.efb_tex_type[idx].store(tex_type, std::memory_order_relaxed);
 }
 
+[[gnu::cold, gnu::noinline]] static u64 M4_ProbeMeasureCoreMhz()
+{
+#if defined(__aarch64__) || defined(_M_ARM_64)
+  u64 freq = 0;
+  asm volatile("mrs %0, cntfrq_el0" : "=r"(freq));
+  const double ticks_per_ms = freq > 0 ? static_cast<double>(freq) / 1000.0 : 24000.0;
+  u64 best_ticks = UINT64_MAX;
+  for (int trial = 0; trial < 2; ++trial)
+  {
+    u64 v = static_cast<u64>(trial + 1);
+    u64 t0 = 0;
+    u64 t1 = 0;
+    asm volatile("isb\n mrs %0, cntvct_el0" : "=r"(t0) :: "memory");
+    for (u32 k = 0; k < 2048; ++k)
+    {
+      asm volatile("add %0, %0, #1\n"
+                   "add %0, %0, #1\n"
+                   "add %0, %0, #1\n"
+                   "add %0, %0, #1\n"
+                   "add %0, %0, #1\n"
+                   "add %0, %0, #1\n"
+                   "add %0, %0, #1\n"
+                   "add %0, %0, #1\n"
+                   "add %0, %0, #1\n"
+                   "add %0, %0, #1\n"
+                   "add %0, %0, #1\n"
+                   "add %0, %0, #1\n"
+                   "add %0, %0, #1\n"
+                   "add %0, %0, #1\n"
+                   "add %0, %0, #1\n"
+                   "add %0, %0, #1\n"
+                   : "+r"(v));
+    }
+    asm volatile("cbz %1, 1f\n"
+                 "1: isb\n"
+                 "mrs %0, cntvct_el0\n"
+                 : "=r"(t1)
+                 : "r"(v)
+                 : "memory");
+    const u64 dt = t1 - t0;
+    if (v != 0 && dt > 0 && dt < best_ticks)
+      best_ticks = dt;
+  }
+  if (best_ticks == UINT64_MAX || best_ticks == 0)
+    return 0;
+  const double dt_ms = static_cast<double>(best_ticks) / ticks_per_ms;
+  const double mhz = (dt_ms > 0.0) ? ((32768.0 / dt_ms) / 1000.0) : 0.0;
+  return (mhz > 100.0 && mhz < 10000.0) ? static_cast<u64>(mhz + 0.5) : 0;
+#else
+  return 0;
+#endif
+}
+
 void Metal::Metal4RecordCpuEncodeUs(u64 encode_us)
 {
+  auto& ctx = GetMetal4();
   if (encode_us != 0)
-    GetMetal4().stats_cpu_encode_us.fetch_add(encode_us, std::memory_order_relaxed);
+    ctx.stats_cpu_encode_us.fetch_add(encode_us, std::memory_order_relaxed);
+  const u64 now_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+  if (ctx.seg66_last_vid_clk_ns == 0 || now_ns - ctx.seg66_last_vid_clk_ns >= 2000000000ULL)
+  {
+    ctx.seg66_last_vid_clk_ns = now_ns;
+    const u64 mhz = M4_ProbeMeasureCoreMhz();
+    if (mhz > 0)
+      ctx.seg66_vid_mhz.store(mhz, std::memory_order_relaxed);
+  }
+}
+
+void Metal::SnapshotSeg66MetalProbe(uint64_t* out_u64_6)
+{
+  if (!out_u64_6)
+    return;
+  const auto& ctx = GetMetal4();
+  out_u64_6[0] = ctx.seg66_vid_mhz.load(std::memory_order_relaxed);
+  out_u64_6[1] = ctx.seg66_cb_end_us.load(std::memory_order_relaxed);
+  out_u64_6[2] = ctx.seg66_res_commit_us.load(std::memory_order_relaxed);
+  out_u64_6[3] = ctx.seg66_q_commit_us.load(std::memory_order_relaxed);
+  out_u64_6[4] = ctx.seg66_present_us.load(std::memory_order_relaxed);
+  out_u64_6[5] = ctx.seg66_commit_n.load(std::memory_order_relaxed);
 }
 
 void Metal::Metal4RecordCpuGpuSyncWaitNs(u64 wait_ns)
@@ -1694,6 +1779,13 @@ bool Metal::Metal4Init(id<MTLDevice> device)
       ctx.stats_ad_ras.store(0, std::memory_order_relaxed);
       ctx.stats_ad_other.store(0, std::memory_order_relaxed);
       ctx.stats_dc_uber.store(0, std::memory_order_relaxed);
+      ctx.seg66_vid_mhz.store(0, std::memory_order_relaxed);
+      ctx.seg66_cb_end_us.store(0, std::memory_order_relaxed);
+      ctx.seg66_res_commit_us.store(0, std::memory_order_relaxed);
+      ctx.seg66_q_commit_us.store(0, std::memory_order_relaxed);
+      ctx.seg66_present_us.store(0, std::memory_order_relaxed);
+      ctx.seg66_commit_n.store(0, std::memory_order_relaxed);
+      ctx.seg66_last_vid_clk_ns = 0;
 
       bool slots_ok = true;
       for (int i = 0; i < Metal4ContextState::kSlotCount; ++i)
@@ -2694,6 +2786,7 @@ u64 Metal::Metal4CommitBatch(
 
     @autoreleasepool
     {
+      const u64 p_t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
       id<MTL4CommandBuffer> cbs[4];
       size_t valid = 0;
       for (size_t i = 0; i < count; ++i)
@@ -2708,8 +2801,10 @@ u64 Metal::Metal4CommitBatch(
       }
       if (valid == 0)
         return 0;
+      const u64 p_t1 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 
       Metal4CommitResidencyIfNeeded();
+      const u64 p_t2 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 
       const u64 tick = ctx.timeline_seq.fetch_add(1, std::memory_order_acq_rel) + 1;
       if (ctx.inline_dirty_halves & 1u)
@@ -2779,17 +2874,24 @@ u64 Metal::Metal4CommitBatch(
         [q4 commit:cbs count:valid options:opts.Get()];
       }
       ctx.stats_commits.fetch_add(1, std::memory_order_relaxed);
+      const u64 p_t3 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
       if (drawable)
       {
         [q4 signalDrawable:drawable];
         [drawable present];
       }
+      const u64 p_t4 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
       [q4 signalEvent:static_cast<id<MTLSharedEvent>>(ctx.timeline_event4.Get()) value:tick];
       if (signal_extra_shared_event && signal_extra_value > 0)
       {
         [q4 signalEvent:static_cast<id<MTLSharedEvent>>(signal_extra_shared_event)
                   value:signal_extra_value];
       }
+      ctx.seg66_cb_end_us.fetch_add((p_t1 - p_t0) / 1000u, std::memory_order_relaxed);
+      ctx.seg66_res_commit_us.fetch_add((p_t2 - p_t1) / 1000u, std::memory_order_relaxed);
+      ctx.seg66_q_commit_us.fetch_add((p_t3 - p_t2) / 1000u, std::memory_order_relaxed);
+      ctx.seg66_present_us.fetch_add((p_t4 - p_t3) / 1000u, std::memory_order_relaxed);
+      ctx.seg66_commit_n.fetch_add(1, std::memory_order_relaxed);
 
       for (size_t i = 0; i < count; ++i)
       {

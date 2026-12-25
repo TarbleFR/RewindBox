@@ -6,6 +6,13 @@
 namespace CIRProfiler
 {
 std::string BuildSliceSampleReport(uint32_t top_n, uint64_t min_samples);
+// TEMP PROBE Seg66 - remove cleanly after next physical iPhone capture.
+void SnapshotSeg66CirProbe(uint64_t* out_u64_28);
+std::string BuildSeg66CirEmitSummary();
+}
+namespace Metal
+{
+void SnapshotSeg66MetalProbe(uint64_t* out_u64_6);
 }
 
 #pragma GCC visibility push(default)
@@ -48,6 +55,8 @@ std::atomic<uint64_t> g_wii_input_active_polls[4] = {};
 // Per-stage CPU timing buckets in microseconds: 0=Fifo::RunGpuOnCpu, 1=AchievementManager::DoFrame,
 // 2=VertexManagerBase::Flush.
 std::atomic<uint64_t> g_cpu_stage_us[3] = {};
+// TEMP PROBE Seg66 - remove cleanly after next physical iPhone capture.
+std::atomic<bool> g_seg66_probe_reset{true};
 
 void DOLResetInputTelemetryCounters()
 {
@@ -60,6 +69,246 @@ void DOLResetInputTelemetryCounters()
   }
   for (int i = 0; i < 3; ++i)
     g_cpu_stage_us[i].store(0, std::memory_order_relaxed);
+  g_seg66_probe_reset.store(true, std::memory_order_release);
+}
+
+struct DOLSeg66ThrPrev
+{
+  uint64_t tid = 0;
+  uint64_t user_us = 0;
+  uint64_t sys_us = 0;
+  char name[36] = {};
+};
+
+struct DOLSeg66ProbeState
+{
+  bool initialized = false;
+  double last_ts_ms = 0.0;
+  uint64_t prev_cir[28] = {};
+  uint64_t prev_mtl[6] = {};
+  uint64_t prev_frames = 0;
+  std::vector<DOLSeg66ThrPrev> prev_threads;
+};
+
+DOLSeg66ProbeState g_seg66_probe;
+
+void DOLMaybeEmitSeg66AttributionProbe(double timestamp_ms, bool is_cir, double fps,
+                                       double goff_ms, double gpr_ms, double enc_ms, double nd_ms,
+                                       uint64_t total_gpu_frames, uint64_t latched_dc,
+                                       uint64_t latched_frames)
+{
+  auto& st = g_seg66_probe;
+  if (g_seg66_probe_reset.exchange(false, std::memory_order_acquire) || !st.initialized ||
+      timestamp_ms < st.last_ts_ms || total_gpu_frames < st.prev_frames)
+  {
+    st.initialized = false;
+    st.prev_threads.clear();
+  }
+  const double dt_ms = st.initialized ? (timestamp_ms - st.last_ts_ms) : 0.0;
+  if (st.initialized && dt_ms < 2400.0)
+    return;
+
+  uint64_t cur_cir[28] = {};
+  uint64_t cur_mtl[6] = {};
+  if (is_cir)
+    CIRProfiler::SnapshotSeg66CirProbe(cur_cir);
+  Metal::SnapshotSeg66MetalProbe(cur_mtl);
+
+  struct ThrDelta
+  {
+    uint64_t tot_us = 0;
+    uint64_t u_us = 0;
+    uint64_t s_us = 0;
+    char name[36] = {};
+  };
+  std::vector<DOLSeg66ThrPrev> cur_threads;
+  std::vector<ThrDelta> deltas;
+  thread_act_array_t threads = nullptr;
+  mach_msg_type_number_t count = 0;
+  if (task_threads(mach_task_self(), &threads, &count) == KERN_SUCCESS && threads != nullptr)
+  {
+    cur_threads.reserve(count);
+    deltas.reserve(count);
+    for (mach_msg_type_number_t i = 0; i < count; ++i)
+    {
+      const thread_t t = threads[i];
+      thread_identifier_info_data_t id_info{};
+      mach_msg_type_number_t id_cnt = THREAD_IDENTIFIER_INFO_COUNT;
+      const bool has_id =
+          thread_info(t, THREAD_IDENTIFIER_INFO, reinterpret_cast<thread_info_t>(&id_info),
+                      &id_cnt) == KERN_SUCCESS;
+      thread_basic_info_data_t basic{};
+      mach_msg_type_number_t b_cnt = THREAD_BASIC_INFO_COUNT;
+      const bool has_basic =
+          thread_info(t, THREAD_BASIC_INFO, reinterpret_cast<thread_info_t>(&basic), &b_cnt) ==
+          KERN_SUCCESS;
+      thread_extended_info_data_t ext{};
+      mach_msg_type_number_t e_cnt = THREAD_EXTENDED_INFO_COUNT;
+      const bool has_ext =
+          thread_info(t, THREAD_EXTENDED_INFO, reinterpret_cast<thread_info_t>(&ext), &e_cnt) ==
+          KERN_SUCCESS;
+      mach_port_deallocate(mach_task_self(), t);
+      if (!has_id || !has_basic)
+        continue;
+      DOLSeg66ThrPrev s{};
+      s.tid = id_info.thread_id;
+      s.user_us = static_cast<uint64_t>(basic.user_time.seconds) * 1000000ull +
+                  static_cast<uint64_t>(basic.user_time.microseconds);
+      s.sys_us = static_cast<uint64_t>(basic.system_time.seconds) * 1000000ull +
+                 static_cast<uint64_t>(basic.system_time.microseconds);
+      if (has_ext && ext.pth_name[0] != '\0')
+      {
+        std::snprintf(s.name, sizeof(s.name), "%s", ext.pth_name);
+        for (char* p = s.name; *p; ++p)
+        {
+          const unsigned char c = static_cast<unsigned char>(*p);
+          if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                c == '.' || c == '_' || c == '-'))
+            *p = '_';
+        }
+      }
+      else
+      {
+        std::snprintf(s.name, sizeof(s.name), "t%llx",
+                      static_cast<unsigned long long>(s.tid & 0xFFFFFull));
+      }
+      if (st.initialized)
+      {
+        for (const auto& prev : st.prev_threads)
+        {
+          if (prev.tid == s.tid)
+          {
+            const uint64_t du = s.user_us >= prev.user_us ? (s.user_us - prev.user_us) : 0;
+            const uint64_t ds = s.sys_us >= prev.sys_us ? (s.sys_us - prev.sys_us) : 0;
+            if (du + ds > 0)
+            {
+              ThrDelta td{};
+              td.tot_us = du + ds;
+              td.u_us = du;
+              td.s_us = ds;
+              std::snprintf(td.name, sizeof(td.name), "%s", s.name);
+              deltas.push_back(td);
+            }
+            break;
+          }
+        }
+      }
+      cur_threads.push_back(s);
+    }
+    vm_deallocate(mach_task_self(), reinterpret_cast<vm_address_t>(threads),
+                  static_cast<vm_size_t>(count) * sizeof(thread_t));
+  }
+
+  if (st.initialized && dt_ms > 100.0)
+  {
+    const uint64_t d_frames = total_gpu_frames - st.prev_frames;
+    const double fr = d_frames > 0 ? static_cast<double>(d_frames) : 1.0;
+    const double dc_per_f =
+        latched_frames > 0 ? (static_cast<double>(latched_dc) / static_cast<double>(latched_frames))
+                           : 0.0;
+    const double d_end_ms =
+        (cur_mtl[1] >= st.prev_mtl[1])
+            ? (static_cast<double>(cur_mtl[1] - st.prev_mtl[1]) / (fr * 1000.0))
+            : 0.0;
+    const double d_res_ms =
+        (cur_mtl[2] >= st.prev_mtl[2])
+            ? (static_cast<double>(cur_mtl[2] - st.prev_mtl[2]) / (fr * 1000.0))
+            : 0.0;
+    const double d_qcom_ms =
+        (cur_mtl[3] >= st.prev_mtl[3])
+            ? (static_cast<double>(cur_mtl[3] - st.prev_mtl[3]) / (fr * 1000.0))
+            : 0.0;
+    const double d_pres_ms =
+        (cur_mtl[4] >= st.prev_mtl[4])
+            ? (static_cast<double>(cur_mtl[4] - st.prev_mtl[4]) / (fr * 1000.0))
+            : 0.0;
+
+    std::sort(deltas.begin(), deltas.end(),
+              [](const ThrDelta& a, const ThrDelta& b) { return a.tot_us > b.tot_us; });
+
+    char line[1024];
+    auto append_fmt = [&](int& pos, int written) {
+      if (written <= 0)
+        return;
+      const int max_rem = static_cast<int>(sizeof(line)) - 1 - pos;
+      pos += std::min(written, max_rem);
+    };
+    int pos = 0;
+    append_fmt(
+        pos,
+        std::snprintf(
+            line, sizeof(line),
+            "dt=%.0fms fr=%llu fps=%.1f dc/f=%.0f cpuMhz=%llu vidMhz=%llu goff=%.2f gpr=%.2f "
+            "nd=%.2f enc=%.2f(end=%.2f res=%.2f qcom=%.2f pres=%.2f)",
+            dt_ms, static_cast<unsigned long long>(d_frames), fps, dc_per_f,
+            static_cast<unsigned long long>(cur_cir[26]),
+            static_cast<unsigned long long>(cur_mtl[0]), goff_ms, gpr_ms, nd_ms, enc_ms, d_end_ms,
+            d_res_ms, d_qcom_ms, d_pres_ms));
+
+    if (is_cir && cur_cir[27] > 0 && static_cast<size_t>(pos) < sizeof(line) - 64)
+    {
+      const double tpm = static_cast<double>(cur_cir[27]) / 1000.0;
+      auto diff_c = [&](int idx) -> uint64_t {
+        return cur_cir[idx] >= st.prev_cir[idx] ? (cur_cir[idx] - st.prev_cir[idx]) : 0;
+      };
+      const double adv_ms_f = (static_cast<double>(diff_c(0)) / tpm) / fr;
+      const double exec_ms_f = (static_cast<double>(diff_c(1)) / tpm) / fr;
+      const double idle_ms_f = (static_cast<double>(diff_c(2)) / tpm) / fr;
+      const double jit_ms_f = (static_cast<double>(diff_c(3)) / tpm) / fr;
+      const uint64_t jit_n = diff_c(4);
+      const double sl_f = static_cast<double>(diff_c(5)) / fr;
+      const double ent_f = static_cast<double>(diff_c(6)) / fr;
+      const double dm_f = static_cast<double>(diff_c(7)) / fr;
+      const double nc_f = static_cast<double>(diff_c(8)) / fr;
+      const double bc_f = static_cast<double>(diff_c(9)) / fr;
+      const double ms_f = static_cast<double>(diff_c(10)) / fr;
+      const double gp_f = static_cast<double>(diff_c(11)) / fr;
+      const double fc_f = static_cast<double>(diff_c(12)) / fr;
+      const double ic_f = static_cast<double>(diff_c(13)) / fr;
+      const double tc_blr = static_cast<double>(diff_c(14 + 3)) / fr;
+      const double tc_bctr = static_cast<double>(diff_c(14 + 4)) / fr;
+      const double tc_oth = static_cast<double>(diff_c(14 + 0) + diff_c(14 + 1) + diff_c(14 + 2) +
+                                                diff_c(14 + 5)) /
+                            fr;
+      const double ex_blr = static_cast<double>(diff_c(20 + 3)) / fr;
+      const double ex_bctr = static_cast<double>(diff_c(20 + 4)) / fr;
+      const double ex_oth = static_cast<double>(diff_c(20 + 0) + diff_c(20 + 1) + diff_c(20 + 2) +
+                                                diff_c(20 + 5)) /
+                            fr;
+      append_fmt(
+          pos,
+          std::snprintf(
+              line + pos, sizeof(line) - static_cast<size_t>(pos),
+              " | cir_ms/f[adv=%.2f exec=%.2f idle=%.2f jit=%.2f(%llu)] "
+              "cnt/f[sl=%.1f ent=%.1f disp=%.1f nch=%.1f bcctr=%.1f memS=%.1f gpC=%.1f fpC=%.1f iCh=%.1f] "
+              "dynMiss/f[tc=%.1f(blr=%.1f bctr=%.1f o=%.1f) ex=%.1f(blr=%.1f bctr=%.1f o=%.1f)]",
+              adv_ms_f, exec_ms_f, idle_ms_f, jit_ms_f, static_cast<unsigned long long>(jit_n),
+              sl_f, ent_f, dm_f, nc_f, bc_f, ms_f, gp_f, fc_f, ic_f, tc_blr + tc_bctr + tc_oth,
+              tc_blr, tc_bctr, tc_oth, ex_blr + ex_bctr + ex_oth, ex_blr, ex_bctr, ex_oth));
+    }
+
+    if (static_cast<size_t>(pos) < sizeof(line) - 32)
+    {
+      append_fmt(pos, std::snprintf(line + pos, sizeof(line) - static_cast<size_t>(pos), " | thr["));
+      const size_t n_show = std::min<size_t>(deltas.size(), 4u);
+      for (size_t i = 0; i < n_show && static_cast<size_t>(pos) < sizeof(line) - 24; ++i)
+      {
+        const double pct = static_cast<double>(deltas[i].tot_us) / (dt_ms * 10.0);
+        append_fmt(pos, std::snprintf(line + pos, sizeof(line) - static_cast<size_t>(pos),
+                                      "%s%s=%.1f%%", i > 0 ? " " : "", deltas[i].name, pct));
+      }
+      if (static_cast<size_t>(pos) < sizeof(line) - 2)
+        append_fmt(pos, std::snprintf(line + pos, sizeof(line) - static_cast<size_t>(pos), "]"));
+    }
+    Log("probe.seg66", line);
+  }
+
+  st.initialized = true;
+  st.last_ts_ms = timestamp_ms;
+  st.prev_frames = total_gpu_frames;
+  std::memcpy(st.prev_cir, cur_cir, sizeof(cur_cir));
+  std::memcpy(st.prev_mtl, cur_mtl, sizeof(cur_mtl));
+  st.prev_threads = std::move(cur_threads);
 }
 
 struct DOLMetal4LastCounters
@@ -542,7 +791,15 @@ char* neostation_dolphin_performance_snapshot(void)
         const std::string hot_report = CIRProfiler::BuildSliceSampleReport(12, 4000);
         if (!hot_report.empty())
           Log("cir.hot_blocks", hot_report);
+        const std::string emit_report = CIRProfiler::BuildSeg66CirEmitSummary();
+        if (!emit_report.empty())
+          Log("probe.seg66.emit", emit_report);
       }
+    }
+    if (should_latch && g_running.load(std::memory_order_relaxed))
+    {
+      DOLMaybeEmitSeg66AttributionProbe(timestamp, is_cir, perf.GetFPS(), gpu_off_ms, gpu_pres_ms,
+                                        cpu_encode_ms, nd_ms, gpu_fr, d_dc, frame_denom);
     }
     NSString* cpu_core_label = is_jit_arm64
                                    ? @"JITARM64"
