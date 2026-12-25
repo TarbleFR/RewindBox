@@ -9,7 +9,6 @@
 #pragma once
 
 #include <functional>
-#include <string>
 
 #include "common/common_types.h"
 #include "common/math_util.h"
@@ -69,23 +68,6 @@ public:
     /// Tracks how many Present boundaries the currently open pass has spanned.
     u32 KeptOpenFrames() const noexcept { return kept_open_frames; }
     void NoteKeptOpenFrame() noexcept { ++kept_open_frames; }
-
-    // TEMP Segment 72 attribution probe (revert cleanly after capture).
-    void TickProbeFrame(u64 frame_idx) noexcept;
-    void NoteFrameDraw(bool shadow) noexcept {
-        ++frame_total_draws;
-        if (shadow) {
-            ++frame_shw_draws;
-        }
-    }
-    [[nodiscard]] bool IsProbeActive() const noexcept { return probe_active; }
-    [[nodiscard]] bool IsProbeTimed() const noexcept { return probe_active && probe_timed; }
-    [[nodiscard]] u64 ProbeFrame() const noexcept { return probe_frame; }
-    [[nodiscard]] u32 ProbePassIdx() const noexcept { return probe_pass_idx; }
-    [[nodiscard]] bool ProbeHasD0() const noexcept { return probe_has_d0; }
-    void NoteProbeDraw(u32 vtx, bool bl_raw, bool bl_eff, bool at_raw, bool at_eff, bool zwr,
-                       bool sh2, bool cube, bool fog, bool color_sampled, bool feedback_swapped,
-                       const char* d0_str, const char* fswap_fail_str = nullptr) noexcept;
 
 #ifdef __OBJC__
     /// Returns true if `tex` is bound as color or depth attachment of the open render pass.
@@ -154,49 +136,6 @@ private:
     u64 pass_generation{0};
     std::function<void()> on_end_rendering;
     bool in_end_rendering_callback{false};
-
-    // TEMP Segment 75 attribution probe state (revert cleanly after capture).
-    bool probe_active{false};
-    bool probe_timed{false};
-    bool probe_pass_open{false};
-    bool probe_shadow{false};
-    bool probe_c_upad{false};
-    bool probe_c_pin{false};
-    bool probe_has_d0{false};
-    u64 probe_frame{0};
-    u64 probe_last_ep1_frame{0};
-    u64 probe_last_deck_frame{0};
-    u32 probe_boot_logged{0};
-    u32 probe_ep1_logged{0};
-    u32 probe_deck_logged{0};
-    u32 probe_pass_idx{0};
-    u8 probe_active_bucket{0};
-    u32 probe_c_upad_top{0};
-    const char* probe_c_upad_site{"none"};
-    u32 frame_passes_seen{0};
-    u32 frame_total_draws{0};
-    u32 frame_shw_draws{0};
-    u32 probe_w{0};
-    u32 probe_h{0};
-    u32 probe_c_addr{0};
-    u32 probe_d_addr{0};
-    u32 probe_drw{0};
-    u32 probe_vtx{0};
-    u32 probe_bl_raw{0};
-    u32 probe_bl_eff{0};
-    u32 probe_at_raw{0};
-    u32 probe_at_eff{0};
-    u32 probe_zwr{0};
-    u32 probe_sh2{0};
-    u32 probe_cube{0};
-    u32 probe_fog{0};
-    u32 probe_fbc{0};
-    u32 probe_fswap{0};
-    const char* probe_c_ls{"--"};
-    const char* probe_d_ls{"--"};
-    const char* probe_s_ls{"--"};
-    std::string probe_d0_str{};
-    std::string probe_fswap_fail_str{};
 };
 
 } // namespace Metal

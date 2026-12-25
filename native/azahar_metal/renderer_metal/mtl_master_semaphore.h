@@ -10,7 +10,6 @@
 #include <condition_variable>
 #include <memory>
 #include <mutex>
-#include <string>
 
 #include "common/common_types.h"
 #include "video_core/renderer_metal/mtl_common.h"
@@ -70,8 +69,7 @@ public:
 
 #ifdef __OBJC__
     void EncodeSignal(id<MTLCommandBuffer> cmdbuf, u64 tick);
-    id MakeCommitOptions4(u64 tick, bool record_gpu_time = true, bool is_3ds_commit = false,
-                          std::string probe_tag = {});
+    id MakeCommitOptions4(u64 tick, bool record_gpu_time = true, bool is_3ds_commit = false);
     void SignalOnQueue4(id queue4, u64 tick);
     id<MTLSharedEvent> Event() const noexcept { return shared_event; }
 #endif

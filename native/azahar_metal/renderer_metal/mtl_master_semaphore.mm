@@ -5,7 +5,6 @@
 #import <Metal/Metal.h>
 
 #include <chrono>
-#include <cstdio>
 #include <string>
 
 #include "common/logging/log.h"
@@ -89,14 +88,12 @@ void MasterSemaphore::EncodeSignal(id<MTLCommandBuffer> cmdbuf, u64 tick) {
     }];
 }
 
-id MasterSemaphore::MakeCommitOptions4(u64 tick, bool record_gpu_time, bool is_3ds_commit,
-                                       std::string probe_tag) {
+id MasterSemaphore::MakeCommitOptions4(u64 tick, bool record_gpu_time, bool is_3ds_commit) {
 #if RB_HAS_METAL4_SDK
     if (@available(iOS 26.0, *)) {
         MTL4CommitOptions* opts = [[MTL4CommitOptions alloc] init];
         MasterSemaphore* self = this;
         std::shared_ptr<HandlerDrainState> drain = AcquireHandlerToken();
-        std::string captured_tag = std::move(probe_tag);
         [opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
             if (fb.error) {
                 NSError* err = fb.error;
@@ -116,12 +113,6 @@ id MasterSemaphore::MakeCommitOptions4(u64 tick, bool record_gpu_time, bool is_3
                 if (end > start && start > 0.0) {
                     self->instance.Metrics().RecordGpuInterval(start, end,
                                                                (tick > 0) || is_3ds_commit);
-                    if (!captured_tag.empty()) {
-                        char ms_buf[32]{};
-                        std::snprintf(ms_buf, sizeof(ms_buf), " gpu_ms=%.3f",
-                                      (end - start) * 1000.0);
-                        self->instance.EmitDiagnostic("rb-metal-gpu-pass", captured_tag + ms_buf);
-                    }
                 }
             }
             if (tick > 0) {
@@ -135,7 +126,6 @@ id MasterSemaphore::MakeCommitOptions4(u64 tick, bool record_gpu_time, bool is_3
     (void)tick;
     (void)record_gpu_time;
     (void)is_3ds_commit;
-    (void)probe_tag;
 #endif
     return nil;
 }

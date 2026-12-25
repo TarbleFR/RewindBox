@@ -438,25 +438,16 @@ public:
         }
         copy_view_dirty = true;
     }
-    void LatchUpperPadWrite(const char* site, u32 r_left, u32 r_bottom, u32 r_right, u32 r_top,
-                            bool scaled_coords, bool full, PAddr src_addr = 0u) noexcept;
-    void NoteWriteRect(u32 rect_top, bool scaled_coords, const char* site = "unk",
-                       u32 r_left = 0u, u32 r_bottom = 0u, u32 r_right = 0u,
-                       bool full = false) noexcept {
-        if (has_upper_pad_write) {
-            return;
-        }
+    void NoteWriteRect(u32 rect_top, bool scaled_coords) noexcept {
         if (width == 256u && height == 512u) {
             const u32 threshold = scaled_coords ? (400u * res_scale) : 400u;
             if (rect_top > threshold) {
-                LatchUpperPadWrite(site, r_left, r_bottom, r_right, rect_top, scaled_coords, full,
-                                   0u);
+                has_upper_pad_write = true;
             }
         } else if (width == 128u && height == 256u) {
             const u32 threshold = scaled_coords ? (200u * res_scale) : 200u;
             if (rect_top > threshold) {
-                LatchUpperPadWrite(site, r_left, r_bottom, r_right, rect_top, scaled_coords, full,
-                                   0u);
+                has_upper_pad_write = true;
             }
         }
     }
@@ -481,8 +472,7 @@ public:
         return Texture();
     }
     id<MTLTexture> CopyImageView() noexcept;
-    id<MTLTexture> TrySwapFeedbackCopy(bool& swapped_out, const char** reason_out = nullptr,
-                                       u32* usage_out = nullptr) noexcept;
+    id<MTLTexture> TrySwapFeedbackCopy(bool& swapped_out) noexcept;
     void UndoSwapFeedbackCopy() noexcept;
     id<MTLTexture> StencilView() noexcept;
     id<MTLTexture> RawStencilView() noexcept;
@@ -555,8 +545,6 @@ public:
     bool depth_loaded_in_frame{false};
     u32 single_pass_clear_streak{0};
     bool has_upper_pad_write{false};
-    const char* upper_pad_site{"none"};
-    u32 upper_pad_rect_top{0u};
     u32 partial_detach_streak{0};
     u64 last_render_frame{~u64{0}};
     u32 render_frame_count{0};

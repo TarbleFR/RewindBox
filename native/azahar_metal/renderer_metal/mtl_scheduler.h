@@ -11,7 +11,6 @@
 #include <functional>
 #include <memory>
 #include <mutex>
-#include <string>
 #include <utility>
 
 #include "common/common_funcs.h"
@@ -120,11 +119,6 @@ public:
 
     [[nodiscard]] bool IsSubmitting() const noexcept {
         return is_submitting;
-    }
-
-    // TEMP diagnostic probe tag for the next Metal 4 main-queue commit (revert after Seg 72).
-    void SetNextCommitProbeTag4(std::string tag) {
-        next_probe_tag4 = std::move(tag);
     }
 
     void SetBackgrounded(bool bg) noexcept {
@@ -250,7 +244,6 @@ private:
     std::array<u64, 4> inline_quarter_ticks4{0, 0, 0, 0};
     u8* inline_mapped4{nullptr};
     u32 pending_write_stages4{0};
-    std::string next_probe_tag4{};
 
 #ifdef __OBJC__
     struct CmdSlot4 {

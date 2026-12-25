@@ -80,12 +80,10 @@ private:
     void SyncAndUploadLUTsLF();
     void SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool shadow_rendering, u8 used_tex_mask,
                           bool& tex0_is_2d, u8& tex0_diag_kind, bool allow_feedback_swap = false,
-                          bool* feedback_swapped = nullptr, const char** fswap_reason_out = nullptr,
-                          u32* fswap_usage_out = nullptr);
+                          bool* feedback_swapped = nullptr);
     void RefreshCachedVSPica();
     bool EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w, u32 req_h,
-                                        bool depth_clamp, const char** reject_out = nullptr,
-                                        u32* detail_out = nullptr) noexcept;
+                                        bool depth_clamp) noexcept;
     void UploadUniforms(bool accelerate_draw);
     bool Draw(bool accelerate, bool is_indexed);
     bool SetupVertexArray();
