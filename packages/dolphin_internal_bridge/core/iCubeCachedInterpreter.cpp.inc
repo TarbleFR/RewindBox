@@ -1137,13 +1137,13 @@ struct CIRSliceSampler
     idle_ticks.store(0, std::memory_order_relaxed);
   }
 
-  void RecordIdle(u64 dt)
+  [[gnu::cold]] void RecordIdle(u64 dt)
   {
     idle_samples.store(idle_samples.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
     idle_ticks.store(idle_ticks.load(std::memory_order_relaxed) + dt, std::memory_order_relaxed);
   }
 
-  void RecordActive(u32 pc, u64 dt)
+  [[gnu::cold, gnu::noinline]] void RecordActive(u32 pc, u64 dt)
   {
     const u64 w = dt > 0 ? dt : 1u;
     u32 idx = (pc * 2654435761u) & kMask;
@@ -1327,7 +1327,7 @@ struct CI_LoadStoreForm
   bool indexed;
   bool update;
 };
-std::optional<CI_LoadStoreForm> CI_ClassifyLoadStore(UGeckoInstruction inst);
+[[gnu::cold, gnu::noinline]] std::optional<CI_LoadStoreForm> CI_ClassifyLoadStore(UGeckoInstruction inst);
 
 struct CIRCensusRow
 {
@@ -1419,7 +1419,7 @@ static void CIR_AccumulateBlockClasses(u32 entry_pc, u64 runs, u64* class_runs, 
 // an unreadable word prints "    0xADDR: <unreadable>" and ends the walk (the rest of the block lives in
 // the same region, so one miss means the block is gone/invalid). The short lwz/cmpw/bne-to-self shape of
 // an idle poll the idle-detector missed is meant to be obvious at a glance here.
-static void CIR_AppendBlockDisasm(std::ostringstream& out, u32 entry_pc)
+[[gnu::cold, gnu::noinline]] static void CIR_AppendBlockDisasm(std::ostringstream& out, u32 entry_pc)
 {
   constexpr u32 kMaxInsts = 12;
   if (!s_profile_memory)
@@ -1450,12 +1450,12 @@ static void CIR_AppendBlockDisasm(std::ostringstream& out, u32 entry_pc)
 
 namespace CIRProfiler
 {
-void Reset()
+[[gnu::cold]] void Reset()
 {
   s_block_profile.Clear();
 }
 
-std::string BuildHotBlocksReport(u32 top_n)
+[[gnu::cold, gnu::noinline]] std::string BuildHotBlocksReport(u32 top_n)
 {
   if (!s_cir_profile)
     return "(CIR profiler off — set Main.Core.CIRProfile=true / icube.cirProfile and reboot game)\n";
@@ -1663,7 +1663,7 @@ std::string BuildHotBlocksReport(u32 top_n)
   return std::move(out).str();
 }
 
-std::string BuildSliceSampleReport(u32 top_n, u64 min_samples)
+[[gnu::cold, gnu::noinline]] std::string BuildSliceSampleReport(u32 top_n, u64 min_samples)
 {
   const u64 active_n = s_slice_sampler.total_samples.load(std::memory_order_relaxed);
   const u64 idle_n = s_slice_sampler.idle_samples.load(std::memory_order_relaxed);
@@ -2242,7 +2242,7 @@ static CacheLoopMatch RecognizeCacheLoop(const PPCAnalyst::CodeOp* code, u32 num
 // for it (dcbz excepted, see LoadStoreFast).
 namespace
 {
-std::optional<CI_LoadStoreForm> CI_ClassifyLoadStore(UGeckoInstruction inst)
+[[gnu::cold, gnu::noinline]] std::optional<CI_LoadStoreForm> CI_ClassifyLoadStore(UGeckoInstruction inst)
 {
   std::optional<CI_LoadStoreForm> form;
   // clang-format off
@@ -2838,14 +2838,13 @@ static inline const u8* CIR_StaticEdgeEntry(const CIRStaticEdge& edge,
   return static_cast<const u8*>(edge.payload) - sizeof(CIRAnyCallback);
 }
 
-template <bool instrumented, int edge, bool tail, int terminal>
+template <int edge, int terminal>
 s32 CachedInterpreter::LinkBlock(PowerPC::PowerPCState& ppc_state, const void* payload)
 {
   const auto& operands = *static_cast<const LinkBlockOperands*>(payload);
-  // Fast uninstrumented chained path: pre-resolved CIRStaticEdge {cb, payload} eliminates rel
-  // arithmetic, dependent target slot loads, NONCHAIN_TAG checks, and global s_linked_hops RMW
-  // (emitter guarantees operands.downcount >= 1 on every uninstrumented LinkBlock).
-  if constexpr (!instrumented && tail)
+  // Hot uninstrumented chained path (6 forms only): pre-resolved CIRStaticEdge {cb, payload}
+  // eliminates rel arithmetic, dependent target slot loads, NONCHAIN_TAG checks, and global
+  // s_linked_hops RMW (emitter guarantees operands.downcount >= 1).
   {
     u32 next_pc;
     if constexpr (terminal == 1)
@@ -2953,7 +2952,13 @@ s32 CachedInterpreter::LinkBlock(PowerPC::PowerPCState& ppc_state, const void* p
     ppc_state.npc = next_pc;
     CI_MUSTTAIL return LinkBlockDynMiss(ppc_state, payload);
   }
+}
 
+template <bool instrumented, int edge, bool tail, int terminal>
+[[gnu::cold]] s32 CachedInterpreter::LinkBlockCold(PowerPC::PowerPCState& ppc_state,
+                                                   const void* payload)
+{
+  const auto& operands = *static_cast<const LinkBlockOperands*>(payload);
   const u8* const callback_site = static_cast<const u8*>(payload) - sizeof(AnyCallback);
   // (0) The folded terminal: exactly what InterpretBclr / InterpretBx leave in npc and LR for an
   // unconditional blr / b / bl (their pc write is dead: step (1) overwrites it).
@@ -3157,15 +3162,15 @@ cir_follow_link:
   return static_cast<s32>(target - s_chain_base);
 }
 
-CachedInterpreter::AnyCallback CachedInterpreter::GetLinkBlockCallback(int edge, bool tail,
-                                                                       bool instrumented,
-                                                                       int terminal)
+[[gnu::cold]] CachedInterpreter::AnyCallback CachedInterpreter::GetLinkBlockCallback(
+    int edge, bool tail, bool instrumented, int terminal)
 {
 #define CI_LINK_FORM(EDGE, TERMINAL)                                                               \
-  (instrumented ? (tail ? AnyCallback{LinkBlock<true, EDGE, true, TERMINAL>} :                     \
-                          AnyCallback{LinkBlock<true, EDGE, false, TERMINAL>}) :                   \
-                  (tail ? AnyCallback{LinkBlock<false, EDGE, true, TERMINAL>} :                    \
-                          AnyCallback{LinkBlock<false, EDGE, false, TERMINAL>}))
+  ((!instrumented && tail)                                                                         \
+       ? AnyCallback{LinkBlock<EDGE, TERMINAL>}                                                    \
+       : (instrumented ? (tail ? AnyCallback{LinkBlockCold<true, EDGE, true, TERMINAL>} :          \
+                                 AnyCallback{LinkBlockCold<true, EDGE, false, TERMINAL>}) :        \
+                         AnyCallback{LinkBlockCold<false, EDGE, false, TERMINAL>}))
   if (edge == 0 && terminal == 0)
     return CI_LINK_FORM(0, 0);
   if (edge == 1 && terminal == 0)
@@ -3182,13 +3187,13 @@ CachedInterpreter::AnyCallback CachedInterpreter::GetLinkBlockCallback(int edge,
   return nullptr;
 }
 
-bool CachedInterpreter::ExitIsLinkBlock(u32 link_target, bool dyn_linkable) const
+[[gnu::cold]] bool CachedInterpreter::ExitIsLinkBlock(u32 link_target, bool dyn_linkable) const
 {
   const bool link_ok = s_block_linking && !IsProfilingEnabled() && !IsDebuggingEnabled();
   return link_ok && (link_target != 0xFFFFFFFF || (s_dyn_linking && dyn_linkable));
 }
 
-void CachedInterpreter::ValidateLinkTarget(const PowerPC::PowerPCState& ppc_state,
+[[gnu::cold]] void CachedInterpreter::ValidateLinkTarget(const PowerPC::PowerPCState& ppc_state,
                                            const u8* target_entry)
 {
   JitBlock* expected = s_validate_instance->m_block_cache.GetBlockFromStartAddress(
@@ -3217,7 +3222,7 @@ void CachedInterpreter::BumpDynLinkGeneration()
   s_ras_sp = 0;
 }
 
-s32 CachedInterpreter::LinkBlock(std::ostream& stream, const void* payload)
+[[gnu::cold]] s32 CachedInterpreter::LinkBlock(std::ostream& stream, const void* payload)
 {
   const auto& operands = *static_cast<const LinkBlockOperands*>(payload);
   fmt::print(stream, "LinkBlock(downcount={}, expected_pc={:#010x}, linked={})\n",
@@ -3230,7 +3235,7 @@ s32 CachedInterpreter::ChainBreak(PowerPC::PowerPCState& ppc_state, const void* 
   return static_cast<s32>(static_cast<const u8*>(payload) - s_chain_base);
 }
 
-s32 CachedInterpreter::ChainBreakDisasm(std::ostream& stream, const void* payload)
+[[gnu::cold]] s32 CachedInterpreter::ChainBreakDisasm(std::ostream& stream, const void* payload)
 {
   stream << "ChainBreak()\n";
   return sizeof(AnyCallback);
@@ -3296,7 +3301,7 @@ s32 CachedInterpreter::InterpretBcx(PowerPC::PowerPCState& ppc_state, const void
   CI_CHAIN_EXIT(payload, sizeof(InterpretOperands));
 }
 
-s32 CachedInterpreter::InterpretBcx(std::ostream& stream, const void* payload)
+[[gnu::cold]] s32 CachedInterpreter::InterpretBcx(std::ostream& stream, const void* payload)
 {
   const auto& operands = *static_cast<const InterpretOperands*>(payload);
   stream << "InterpretBcx(pc=0x" << std::hex << operands.current_pc << ", inst=0x"
@@ -3322,7 +3327,7 @@ s32 CachedInterpreter::InterpretBx(PowerPC::PowerPCState& ppc_state, const void*
   CI_CHAIN_EXIT(payload, sizeof(InterpretOperands));
 }
 
-s32 CachedInterpreter::InterpretBx(std::ostream& stream, const void* payload)
+[[gnu::cold]] s32 CachedInterpreter::InterpretBx(std::ostream& stream, const void* payload)
 {
   const auto& operands = *static_cast<const InterpretOperands*>(payload);
   stream << "InterpretBx(pc=0x" << std::hex << operands.current_pc << ", inst=0x" << operands.inst.hex
@@ -3374,7 +3379,7 @@ s32 CachedInterpreter::InterpretBcctr(PowerPC::PowerPCState& ppc_state, const vo
   CI_CHAIN_EXIT(payload, sizeof(InterpretOperands));
 }
 
-s32 CachedInterpreter::InterpretBcctr(std::ostream& stream, const void* payload)
+[[gnu::cold]] s32 CachedInterpreter::InterpretBcctr(std::ostream& stream, const void* payload)
 {
   const auto& operands = *static_cast<const InterpretOperands*>(payload);
   stream << "InterpretBcctr(pc=0x" << std::hex << operands.current_pc << ", inst=0x"
@@ -3382,7 +3387,7 @@ s32 CachedInterpreter::InterpretBcctr(std::ostream& stream, const void* payload)
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
-s32 CachedInterpreter::InterpretBclr(std::ostream& stream, const void* payload)
+[[gnu::cold]] s32 CachedInterpreter::InterpretBclr(std::ostream& stream, const void* payload)
 {
   const auto& operands = *static_cast<const InterpretOperands*>(payload);
   stream << "InterpretBclr(pc=0x" << std::hex << operands.current_pc << ", inst=0x"
@@ -3433,7 +3438,7 @@ static bool IsLoadStoreSpecOp(CirSpecOp id)
 // handler is invoked by its compile-time-constant pointer (direct/inlinable) via the switch instead
 // of operands.func (indirect). write_pc pc/npc writes and the return distance are reproduced exactly.
 template <bool write_pc>
-[[gnu::cold]] s32 CachedInterpreter::InterpretSpecialized(PowerPC::PowerPCState& ppc_state,
+[[gnu::cold, gnu::noinline]] s32 CachedInterpreter::InterpretSpecialized(PowerPC::PowerPCState& ppc_state,
                                             const SpecializedInterpretOperands& operands)
 {
   const auto id = static_cast<CirSpecOp>(operands.op_id);
@@ -3618,7 +3623,7 @@ s32 CachedInterpreter::InterpretDirect(PowerPC::PowerPCState& ppc_state, const v
   CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
 }
 
-s32 CachedInterpreter::InterpretDirectDisasm(std::ostream& stream, const void* payload)
+[[gnu::cold]] s32 CachedInterpreter::InterpretDirectDisasm(std::ostream& stream, const void* payload)
 {
   const auto& operands = *static_cast<const CompactInstOperands*>(payload);
   fmt::println(stream, "InterpretDirect(inst=0x{:08x})", operands.inst.hex);
@@ -4232,14 +4237,14 @@ s32 CachedInterpreter::LoadStoreFast(PowerPC::PowerPCState& ppc_state, const voi
   CI_CHAIN_EXIT(payload, sizeof(Record));
 }
 
-s32 CachedInterpreter::LoadStoreFast(std::ostream& stream, const void* payload)
+[[gnu::cold]] s32 CachedInterpreter::LoadStoreFast(std::ostream& stream, const void* payload)
 {
   const auto& operands = *static_cast<const CompactInstOperands*>(payload);
   fmt::println(stream, "LoadStoreFast(inst={:#010x})", operands.inst.hex);
   return sizeof(AnyCallback) + sizeof(CompactInstOperands);
 }
 
-s32 CachedInterpreter::LoadStoreFastChecked(std::ostream& stream, const void* payload)
+[[gnu::cold]] s32 CachedInterpreter::LoadStoreFastChecked(std::ostream& stream, const void* payload)
 {
   const auto& operands = *static_cast<const InterpretAndCheckExceptionsOperands*>(payload);
   fmt::println(stream, "LoadStoreFastChecked(pc={:#010x}, inst={:#010x}, downcount={})",
@@ -4380,7 +4385,7 @@ s32 CachedInterpreter::CmpBranch(PowerPC::PowerPCState& ppc_state, const void* p
   CI_BRANCH_SUCCESSOR(CmpBranchOperands);
 }
 
-s32 CachedInterpreter::CmpBranch(std::ostream& stream, const void* payload)
+[[gnu::cold]] s32 CachedInterpreter::CmpBranch(std::ostream& stream, const void* payload)
 {
   const auto& operands = *static_cast<const CmpBranchOperands*>(payload);
   fmt::println(stream, "CmpBranch(pc={:#010x}, inst={:#010x}, ra={}, rb={}, crfd={}, imm={:#x})",
@@ -4389,7 +4394,7 @@ s32 CachedInterpreter::CmpBranch(std::ostream& stream, const void* payload)
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
-CachedInterpreter::AnyCallback CachedInterpreter::GetCmpBranchCallback(int cmp, u32 cr_bit,
+[[gnu::cold]] CachedInterpreter::AnyCallback CachedInterpreter::GetCmpBranchCallback(int cmp, u32 cr_bit,
                                                                        bool mid_block)
 {
 #define CI_CB_FORM(CMP, BIT)                                                                       \
@@ -4421,7 +4426,7 @@ CachedInterpreter::AnyCallback CachedInterpreter::GetCmpBranchCallback(int cmp, 
 #undef CI_CB_FORM
 }
 
-s32 CachedInterpreter::BranchCond(std::ostream& stream, const void* payload)
+[[gnu::cold]] s32 CachedInterpreter::BranchCond(std::ostream& stream, const void* payload)
 {
   const auto& operands = *static_cast<const CondBranchOperands*>(payload);
   fmt::println(stream, "BranchCond(pc={:#010x}, inst={:#010x}, skip={})", operands.current_pc,
@@ -4429,7 +4434,7 @@ s32 CachedInterpreter::BranchCond(std::ostream& stream, const void* payload)
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
-CachedInterpreter::AnyCallback CachedInterpreter::GetBranchCondCallback(u32 cr_bit, bool dec_ctr,
+[[gnu::cold]] CachedInterpreter::AnyCallback CachedInterpreter::GetBranchCondCallback(u32 cr_bit, bool dec_ctr,
                                                                         bool to_lr, bool mid_block)
 {
 #define CI_BC_FORM(BIT, CTRF, LRF)                                                                 \
@@ -4649,7 +4654,7 @@ s32 CachedInterpreter::BranchCondLink(PowerPC::PowerPCState& ppc_state, const vo
   CI_FOLLOW_COND_STATIC(operands, taken);
 }
 
-s32 CachedInterpreter::BranchCondLink(std::ostream& stream, const void* payload)
+[[gnu::cold]] s32 CachedInterpreter::BranchCondLink(std::ostream& stream, const void* payload)
 {
   const auto& operands = *static_cast<const CondBranchLinkOperands*>(payload);
   fmt::println(stream,
@@ -4659,7 +4664,7 @@ s32 CachedInterpreter::BranchCondLink(std::ostream& stream, const void* payload)
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
-CachedInterpreter::AnyCallback CachedInterpreter::GetBranchCondLinkCallback(u32 cr_bit,
+[[gnu::cold]] CachedInterpreter::AnyCallback CachedInterpreter::GetBranchCondLinkCallback(u32 cr_bit,
                                                                             bool dec_ctr)
 {
   if (dec_ctr)
@@ -4677,7 +4682,7 @@ CachedInterpreter::AnyCallback CachedInterpreter::GetBranchCondLinkCallback(u32 
   }
 }
 
-std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetBranchCondLinkCallbacks()
+[[gnu::cold]] std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetBranchCondLinkCallbacks()
 {
   return {
       AnyCallback{BranchCondLink<0, true>},
@@ -4717,7 +4722,7 @@ s32 CachedInterpreter::BranchCondMidLink(PowerPC::PowerPCState& ppc_state, const
   CI_FOLLOW_MID_COND_STATIC(operands, taken, sizeof(CondBranchMidLinkOperands));
 }
 
-s32 CachedInterpreter::BranchCondMidLinkDisasm(std::ostream& stream, const void* payload)
+[[gnu::cold]] s32 CachedInterpreter::BranchCondMidLinkDisasm(std::ostream& stream, const void* payload)
 {
   const auto& operands = *static_cast<const CondBranchMidLinkOperands*>(payload);
   fmt::println(stream, "BranchCondMidLink(downcount={}, taken={:#010x} [{}])", operands.downcount,
@@ -4725,7 +4730,7 @@ s32 CachedInterpreter::BranchCondMidLinkDisasm(std::ostream& stream, const void*
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
-CachedInterpreter::AnyCallback CachedInterpreter::GetBranchCondMidLinkCallback(u32 cr_bit,
+[[gnu::cold]] CachedInterpreter::AnyCallback CachedInterpreter::GetBranchCondMidLinkCallback(u32 cr_bit,
                                                                                bool dec_ctr)
 {
   if (dec_ctr)
@@ -4743,7 +4748,7 @@ CachedInterpreter::AnyCallback CachedInterpreter::GetBranchCondMidLinkCallback(u
   }
 }
 
-std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetBranchCondMidLinkCallbacks()
+[[gnu::cold]] std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetBranchCondMidLinkCallbacks()
 {
   return {
       AnyCallback{BranchCondMidLink<0, true>},
@@ -4786,7 +4791,7 @@ s32 CachedInterpreter::CondBlrLink(PowerPC::PowerPCState& ppc_state, const void*
   return 0;
 }
 
-s32 CachedInterpreter::CondBlrLinkDisasm(std::ostream& stream, const void* payload)
+[[gnu::cold]] s32 CachedInterpreter::CondBlrLinkDisasm(std::ostream& stream, const void* payload)
 {
   const auto& operands = *static_cast<const CondBlrLinkOperands*>(payload);
   fmt::println(stream, "CondBlrLink(downcount={}, fall={:#010x} [{}])", operands.link.downcount,
@@ -4794,7 +4799,7 @@ s32 CachedInterpreter::CondBlrLinkDisasm(std::ostream& stream, const void* paylo
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
-CachedInterpreter::AnyCallback CachedInterpreter::GetCondBlrLinkCallback(u32 cr_bit)
+[[gnu::cold]] CachedInterpreter::AnyCallback CachedInterpreter::GetCondBlrLinkCallback(u32 cr_bit)
 {
   switch (cr_bit & 3)
   {
@@ -4809,7 +4814,7 @@ CachedInterpreter::AnyCallback CachedInterpreter::GetCondBlrLinkCallback(u32 cr_
   }
 }
 
-std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetCondBlrLinkCallbacks()
+[[gnu::cold]] std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetCondBlrLinkCallbacks()
 {
   return {
       AnyCallback{CondBlrLink<0>},
@@ -4856,7 +4861,7 @@ s32 CachedInterpreter::CmpBranchLink(PowerPC::PowerPCState& ppc_state, const voi
   CI_FOLLOW_COND_STATIC(operands, taken);
 }
 
-s32 CachedInterpreter::CmpBranchLink(std::ostream& stream, const void* payload)
+[[gnu::cold]] s32 CachedInterpreter::CmpBranchLink(std::ostream& stream, const void* payload)
 {
   const auto& operands = *static_cast<const CmpBranchLinkOperands*>(payload);
   fmt::println(
@@ -4869,7 +4874,7 @@ s32 CachedInterpreter::CmpBranchLink(std::ostream& stream, const void* payload)
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
-CachedInterpreter::AnyCallback CachedInterpreter::GetCmpBranchLinkCallback(int cmp, u32 cr_bit)
+[[gnu::cold]] CachedInterpreter::AnyCallback CachedInterpreter::GetCmpBranchLinkCallback(int cmp, u32 cr_bit)
 {
 #define CI_CBL_BITS(CMP)                                                                           \
   switch (cr_bit & 3)                                                                              \
@@ -4899,7 +4904,7 @@ CachedInterpreter::AnyCallback CachedInterpreter::GetCmpBranchLinkCallback(int c
 #undef CI_CBL_BITS
 }
 
-std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetCmpBranchLinkCallbacks()
+[[gnu::cold]] std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetCmpBranchLinkCallbacks()
 {
   return {
       AnyCallback{CmpBranchLink<0, 0>}, AnyCallback{CmpBranchLink<0, 1>},
@@ -4949,7 +4954,7 @@ s32 CachedInterpreter::CmpBranchMidLink(PowerPC::PowerPCState& ppc_state, const 
   CI_FOLLOW_MID_COND_STATIC(operands, taken, sizeof(CmpBranchMidLinkOperands));
 }
 
-s32 CachedInterpreter::CmpBranchMidLinkDisasm(std::ostream& stream, const void* payload)
+[[gnu::cold]] s32 CachedInterpreter::CmpBranchMidLinkDisasm(std::ostream& stream, const void* payload)
 {
   const auto& operands = *static_cast<const CmpBranchMidLinkOperands*>(payload);
   fmt::println(stream,
@@ -4960,7 +4965,7 @@ s32 CachedInterpreter::CmpBranchMidLinkDisasm(std::ostream& stream, const void* 
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
-CachedInterpreter::AnyCallback CachedInterpreter::GetCmpBranchMidLinkCallback(int cmp, u32 cr_bit)
+[[gnu::cold]] CachedInterpreter::AnyCallback CachedInterpreter::GetCmpBranchMidLinkCallback(int cmp, u32 cr_bit)
 {
 #define CI_CBML_BITS(CMP)                                                                          \
   switch (cr_bit & 3)                                                                              \
@@ -4990,7 +4995,7 @@ CachedInterpreter::AnyCallback CachedInterpreter::GetCmpBranchMidLinkCallback(in
 #undef CI_CBML_BITS
 }
 
-std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetCmpBranchMidLinkCallbacks()
+[[gnu::cold]] std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetCmpBranchMidLinkCallbacks()
 {
   return {
       AnyCallback{CmpBranchMidLink<0, 0>}, AnyCallback{CmpBranchMidLink<0, 1>},
@@ -5039,7 +5044,7 @@ s32 CachedInterpreter::AddiCmpBranchLink(PowerPC::PowerPCState& ppc_state, const
   CI_FOLLOW_COND_STATIC(ops, taken);
 }
 
-s32 CachedInterpreter::AddiCmpBranchLinkDisasm(std::ostream& stream, const void* payload)
+[[gnu::cold]] s32 CachedInterpreter::AddiCmpBranchLinkDisasm(std::ostream& stream, const void* payload)
 {
   const auto& ops = *static_cast<const AddiCmpBranchLinkOperands*>(payload);
   fmt::println(stream,
@@ -5049,7 +5054,7 @@ s32 CachedInterpreter::AddiCmpBranchLinkDisasm(std::ostream& stream, const void*
   return sizeof(AnyCallback) + sizeof(ops);
 }
 
-CachedInterpreter::AnyCallback CachedInterpreter::GetAddiCmpBranchLinkCallback(bool is_unsigned,
+[[gnu::cold]] CachedInterpreter::AnyCallback CachedInterpreter::GetAddiCmpBranchLinkCallback(bool is_unsigned,
                                                                                u32 cr_bit)
 {
   switch (cr_bit & 3)
@@ -5068,7 +5073,7 @@ CachedInterpreter::AnyCallback CachedInterpreter::GetAddiCmpBranchLinkCallback(b
   }
 }
 
-std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetAddiCmpBranchLinkCallbacks()
+[[gnu::cold]] std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetAddiCmpBranchLinkCallbacks()
 {
   return {
       AnyCallback{AddiCmpBranchLink<false, 0>}, AnyCallback{AddiCmpBranchLink<false, 1>},
@@ -5106,7 +5111,7 @@ s32 CachedInterpreter::BlMidPushRas(PowerPC::PowerPCState& ppc_state, const void
   CI_CHAIN_EXIT(payload, sizeof(BlMidPushRasOperands));
 }
 
-s32 CachedInterpreter::BlMidPushRasDisasm(std::ostream& stream, const void* payload)
+[[gnu::cold]] s32 CachedInterpreter::BlMidPushRasDisasm(std::ostream& stream, const void* payload)
 {
   const auto& ops = *static_cast<const BlMidPushRasOperands*>(payload);
   fmt::println(stream, "BlMidPushRas(lr={:#010x})", ops.ret.pc);
@@ -5173,7 +5178,7 @@ s32 CachedInterpreter::MtmsrLink(PowerPC::PowerPCState& ppc_state, const void* p
   return 0;
 }
 
-s32 CachedInterpreter::MtmsrLink(std::ostream& stream, const void* payload)
+[[gnu::cold]] s32 CachedInterpreter::MtmsrLink(std::ostream& stream, const void* payload)
 {
   const auto& operands = *static_cast<const MtmsrLinkOperands*>(payload);
   fmt::println(stream, "MtmsrLink(pc={:#010x}, inst={:#010x}, downcount={}, next={:#010x} [{}])",
@@ -5204,7 +5209,7 @@ s32 CachedInterpreter::ContinueIfNpc(PowerPC::PowerPCState& ppc_state, const voi
   CI_CHAIN_EXIT(payload, sizeof(ContinueIfNpcOperands));
 }
 
-s32 CachedInterpreter::ContinueIfNpc(std::ostream& stream, const void* payload)
+[[gnu::cold]] s32 CachedInterpreter::ContinueIfNpc(std::ostream& stream, const void* payload)
 {
   const auto& operands = *static_cast<const ContinueIfNpcOperands*>(payload);
   fmt::println(stream, "ContinueIfNpc(continue_pc={:#010x}, skip={})", operands.continue_pc,
@@ -6571,7 +6576,7 @@ s32 CachedInterpreter::EpilogueLwzMtlrAddi(PowerPC::PowerPCState& ppc_state, con
   CI_CHAIN_EXIT(payload, sizeof(StackFrameOpOperands));
 }
 
-std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetStackFrameOpCallbacks()
+[[gnu::cold]] std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetStackFrameOpCallbacks()
 {
   return {
       AnyCallback{PrologueStwuMflrStw},
@@ -6579,7 +6584,7 @@ std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetStackFrameOpCa
   };
 }
 
-s32 CachedInterpreter::StackFrameOpDisasm(std::ostream& stream, const void* payload)
+[[gnu::cold]] s32 CachedInterpreter::StackFrameOpDisasm(std::ostream& stream, const void* payload)
 {
   const auto& ops = *static_cast<const StackFrameOpOperands*>(payload);
   fmt::println(stream, "StackFrameOp(rA=r{}, rT=r{}, d0={}, d1={})", ops.ra, ops.rt, ops.d0, ops.d1);
@@ -6619,7 +6624,7 @@ s32 CachedInterpreter::EpilogueBlrLink(PowerPC::PowerPCState& ppc_state, const v
   CI_FOLLOW_BLR_EXIT(ops.link, next_pc);
 }
 
-s32 CachedInterpreter::EpilogueBlrLinkDisasm(std::ostream& stream, const void* payload)
+[[gnu::cold]] s32 CachedInterpreter::EpilogueBlrLinkDisasm(std::ostream& stream, const void* payload)
 {
   const auto& ops = *static_cast<const EpilogueBlrLinkOperands*>(payload);
   fmt::println(stream, "EpilogueBlrLink(rA=r{}, rT=r{}, d0={}, d1={}, downcount={})", ops.frame.ra,
@@ -6667,7 +6672,7 @@ s32 CachedInterpreter::OpBlrLink(PowerPC::PowerPCState& ppc_state, const void* p
   CI_FOLLOW_BLR_EXIT(ops.link, next_pc);
 }
 
-s32 CachedInterpreter::OpBlrLinkDisasm(std::ostream& stream, const void* payload)
+[[gnu::cold]] s32 CachedInterpreter::OpBlrLinkDisasm(std::ostream& stream, const void* payload)
 {
   const auto& ops = *static_cast<const OpBlrLinkOperands*>(payload);
   fmt::println(stream, "OpBlrLink(rd={}, ra={}, imm={:#010x}, downcount={})", ops.op.rd, ops.op.ra,
@@ -6675,7 +6680,7 @@ s32 CachedInterpreter::OpBlrLinkDisasm(std::ostream& stream, const void* payload
   return sizeof(AnyCallback) + sizeof(ops);
 }
 
-CachedInterpreter::AnyCallback CachedInterpreter::GetOpBlrLinkCallback(MicroOpCode code)
+[[gnu::cold]] CachedInterpreter::AnyCallback CachedInterpreter::GetOpBlrLinkCallback(MicroOpCode code)
 {
   switch (code)
   {
@@ -6692,7 +6697,7 @@ CachedInterpreter::AnyCallback CachedInterpreter::GetOpBlrLinkCallback(MicroOpCo
   }
 }
 
-std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetOpBlrLinkCallbacks()
+[[gnu::cold]] std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetOpBlrLinkCallbacks()
 {
   return {
       AnyCallback{OpBlrLink<0>},
@@ -6862,7 +6867,7 @@ s32 CachedInterpreter::QuadMem(PowerPC::PowerPCState& ppc_state, const void* pay
   CI_CHAIN_EXIT(payload, sizeof(QuadMemOperands));
 }
 
-CachedInterpreter::AnyCallback CachedInterpreter::GetQuadMemCallback(int kind)
+[[gnu::cold]] CachedInterpreter::AnyCallback CachedInterpreter::GetQuadMemCallback(int kind)
 {
   switch (kind)
   {
@@ -6878,7 +6883,7 @@ CachedInterpreter::AnyCallback CachedInterpreter::GetQuadMemCallback(int kind)
   }
 }
 
-std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetQuadMemCallbacks()
+[[gnu::cold]] std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetQuadMemCallbacks()
 {
   std::vector<AnyCallback> out;
   for (int k = 0; k < 8; ++k)
@@ -6886,7 +6891,7 @@ std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetQuadMemCallbac
   return out;
 }
 
-s32 CachedInterpreter::QuadMemDisasm(std::ostream& stream, const void* payload)
+[[gnu::cold]] s32 CachedInterpreter::QuadMemDisasm(std::ostream& stream, const void* payload)
 {
   const auto& ops = *static_cast<const QuadMemOperands*>(payload);
   fmt::println(stream, "QuadMem(ra=r{}, count={}, r=[{},{},{},{}], off=[{},{},{},{}])", ops.ra,
@@ -6906,7 +6911,7 @@ s32 CachedInterpreter::QuadAddImm(PowerPC::PowerPCState& ppc_state, const void* 
   CI_CHAIN_EXIT(payload, sizeof(QuadAddImmOperands));
 }
 
-s32 CachedInterpreter::QuadAddImmDisasm(std::ostream& stream, const void* payload)
+[[gnu::cold]] s32 CachedInterpreter::QuadAddImmDisasm(std::ostream& stream, const void* payload)
 {
   const auto& ops = *static_cast<const QuadAddImmOperands*>(payload);
   fmt::println(stream, "QuadAddImm(r{}=r{}+{}, r{}=r{}+{}, r{}=r{}+{}, r{}=r{}+{})", ops.rd[0],
@@ -6966,7 +6971,7 @@ s32 CachedInterpreter::FctiwzStfdLwz(PowerPC::PowerPCState& ppc_state, const voi
   CI_CHAIN_EXIT(payload, sizeof(FctiwzStfdLwzOperands));
 }
 
-s32 CachedInterpreter::FctiwzStfdLwzDisasm(std::ostream& stream, const void* payload)
+[[gnu::cold]] s32 CachedInterpreter::FctiwzStfdLwzDisasm(std::ostream& stream, const void* payload)
 {
   const auto& ops = *static_cast<const FctiwzStfdLwzOperands*>(payload);
   fmt::println(stream, "FctiwzStfdLwz(f{}->f{}, d={}(r{})->r{})", ops.fs, ops.ft, ops.d, ops.ra,
@@ -7315,7 +7320,7 @@ template <bool write_pc>
 }
 
 template <bool write_pc>
-s32 CachedInterpreter::ExecuteMicroOpsValidate(std::ostream& stream,
+[[gnu::cold]] s32 CachedInterpreter::ExecuteMicroOpsValidate(std::ostream& stream,
                                                const ExecuteMicroOpsValidateOperands& operands)
 {
   fmt::print(stream, "MicroOpsValidate (count={}, generic_count={}) at PC={:#010x}\n", operands.count,
@@ -7392,7 +7397,7 @@ template <bool write_pc>
 }
 
 template <bool write_pc>
-s32 CachedInterpreter::InterpretDeadFlagValidate(std::ostream& stream,
+[[gnu::cold]] s32 CachedInterpreter::InterpretDeadFlagValidate(std::ostream& stream,
                                                  const InterpretDeadFlagValidateOperands& operands)
 {
   fmt::print(stream, "InterpretDeadFlagValidate(elim_mask={:#04x}) at PC={:#010x}\n",
@@ -8651,7 +8656,7 @@ struct CachedInterpreter::FastFpHandlers
   return callbacks;
 }
 
-s32 CachedInterpreter::FastFpPairDisasm(std::ostream& stream, const void* payload)
+[[gnu::cold]] s32 CachedInterpreter::FastFpPairDisasm(std::ostream& stream, const void* payload)
 {
   const auto& ops = *static_cast<const PairInstOperands*>(payload);
   fmt::println(stream, "FastFpPair(inst0={:#010x}, inst1={:#010x})", ops.inst0.hex, ops.inst1.hex);
@@ -8790,7 +8795,7 @@ template <bool write_pc>
 }
 
 template <bool write_pc>
-s32 CachedInterpreter::InterpretFPRFElimValidate(std::ostream& stream,
+[[gnu::cold]] s32 CachedInterpreter::InterpretFPRFElimValidate(std::ostream& stream,
                                                  const InterpretOperands& operands)
 {
   fmt::print(stream, "InterpretFPRFElimValidate at PC={:#010x}\n", operands.current_pc);
@@ -9043,7 +9048,7 @@ static u8* ResolveContiguousRamRange(PowerPC::MMU& mmu, Memory::MemoryManager& m
   return normal_distance;
 }
 
-s32 CachedInterpreter::StoreLoopFill(std::ostream& stream, const StoreLoopFillOperands& operands)
+[[gnu::cold]] s32 CachedInterpreter::StoreLoopFill(std::ostream& stream, const StoreLoopFillOperands& operands)
 {
   fmt::print(stream, "StoreLoopFill(rS=r{}, rB=r{}, stride={}, elem={}, off={}) at PC={:#010x}\n",
              operands.reg_s, operands.reg_b, operands.stride, operands.elem_size,
@@ -9128,7 +9133,7 @@ s32 CachedInterpreter::StoreLoopFill(std::ostream& stream, const StoreLoopFillOp
   return normal_distance;
 }
 
-s32 CachedInterpreter::CopyLoopFast(std::ostream& stream, const CopyLoopFastOperands& operands)
+[[gnu::cold]] s32 CachedInterpreter::CopyLoopFast(std::ostream& stream, const CopyLoopFastOperands& operands)
 {
   fmt::print(stream,
              "CopyLoopFast(rSrc=r{}, rDst=r{}, cnt={}, stride={}, elem={}, off={}) at PC={:#010x}\n",
@@ -9251,7 +9256,7 @@ s32 CachedInterpreter::CopyLoopFast(std::ostream& stream, const CopyLoopFastOper
   return normal_distance;
 }
 
-s32 CachedInterpreter::CacheLoopFlush(std::ostream& stream, const CacheLoopFlushOperands& operands)
+[[gnu::cold]] s32 CachedInterpreter::CacheLoopFlush(std::ostream& stream, const CacheLoopFlushOperands& operands)
 {
   const char* name = operands.kind == CacheLoopFlushOperands::CacheOp::Dcbi ?
                          "dcbi" :
@@ -11819,13 +11824,13 @@ std::vector<JitBase::MemoryStats> CachedInterpreter::GetMemoryStats() const
   return {{"free", m_free_ranges.get_stats()}};
 }
 
-std::size_t CachedInterpreter::DisassembleNearCode(const JitBlock& block,
+[[gnu::cold]] std::size_t CachedInterpreter::DisassembleNearCode(const JitBlock& block,
                                                    std::ostream& stream) const
 {
   return Disassemble(block, stream);
 }
 
-std::size_t CachedInterpreter::DisassembleFarCode(const JitBlock& block, std::ostream& stream) const
+[[gnu::cold]] std::size_t CachedInterpreter::DisassembleFarCode(const JitBlock& block, std::ostream& stream) const
 {
   stream << "N/A\n";
   return 0;

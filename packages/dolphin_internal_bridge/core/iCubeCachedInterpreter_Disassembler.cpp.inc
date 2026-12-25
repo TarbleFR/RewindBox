@@ -15,13 +15,13 @@
 
 #include "Core/HLE/HLE.h"
 
-s32 CachedInterpreterEmitter::PoisonCallback(std::ostream& stream, const void* operands)
+[[gnu::cold]] s32 CachedInterpreterEmitter::PoisonCallback(std::ostream& stream, const void* operands)
 {
   stream << "PoisonCallback()\n";
   return sizeof(AnyCallback);
 }
 
-s32 CachedInterpreter::StartProfiledBlock(std::ostream& stream,
+[[gnu::cold]] s32 CachedInterpreter::StartProfiledBlock(std::ostream& stream,
                                           const StartProfiledBlockOperands& operands)
 {
   stream << "StartProfiledBlock()\n";
@@ -29,7 +29,7 @@ s32 CachedInterpreter::StartProfiledBlock(std::ostream& stream,
 }
 
 template <bool profiled>
-s32 CachedInterpreter::EndBlock(std::ostream& stream, const EndBlockOperands<profiled>& operands)
+[[gnu::cold]] s32 CachedInterpreter::EndBlock(std::ostream& stream, const EndBlockOperands<profiled>& operands)
 {
   fmt::println(stream, "EndBlock<profiled={}>(downcount={}, num_load_stores={}, num_fp_inst={})",
                profiled, operands.downcount, operands.num_load_stores, operands.num_fp_inst);
@@ -37,7 +37,7 @@ s32 CachedInterpreter::EndBlock(std::ostream& stream, const EndBlockOperands<pro
 }
 
 template <bool write_pc>
-s32 CachedInterpreter::Interpret(std::ostream& stream, const InterpretOperands& operands)
+[[gnu::cold]] s32 CachedInterpreter::Interpret(std::ostream& stream, const InterpretOperands& operands)
 {
   fmt::println(stream, "Interpret<write_pc={:5}>(current_pc=0x{:08x}, inst=0x{:08x})", write_pc,
                operands.current_pc, operands.inst.hex);
@@ -45,7 +45,7 @@ s32 CachedInterpreter::Interpret(std::ostream& stream, const InterpretOperands& 
 }
 
 template <bool write_pc>
-s32 CachedInterpreter::InterpretAndCheckExceptions(
+[[gnu::cold]] s32 CachedInterpreter::InterpretAndCheckExceptions(
     std::ostream& stream, const InterpretAndCheckExceptionsOperands& operands)
 {
   fmt::println(stream,
@@ -55,7 +55,7 @@ s32 CachedInterpreter::InterpretAndCheckExceptions(
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
-s32 CachedInterpreter::HLEFunction(std::ostream& stream, const HLEFunctionOperands& operands)
+[[gnu::cold]] s32 CachedInterpreter::HLEFunction(std::ostream& stream, const HLEFunctionOperands& operands)
 {
   const auto& [system, current_pc, hook_index] = operands;
   fmt::println(stream, "HLEFunction(current_pc=0x{:08x}, hook_index={}) [\"{}\"]", current_pc,
@@ -63,7 +63,7 @@ s32 CachedInterpreter::HLEFunction(std::ostream& stream, const HLEFunctionOperan
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
-s32 CachedInterpreter::WriteBrokenBlockNPC(std::ostream& stream,
+[[gnu::cold]] s32 CachedInterpreter::WriteBrokenBlockNPC(std::ostream& stream,
                                            const WriteBrokenBlockNPCOperands& operands)
 {
   const auto& [current_pc] = operands;
@@ -71,28 +71,28 @@ s32 CachedInterpreter::WriteBrokenBlockNPC(std::ostream& stream,
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
-s32 CachedInterpreter::CheckFPU(std::ostream& stream, const CheckHaltOperands& operands)
+[[gnu::cold]] s32 CachedInterpreter::CheckFPU(std::ostream& stream, const CheckHaltOperands& operands)
 {
   const auto& [power_pc, current_pc, downcount] = operands;
   fmt::println(stream, "CheckFPU(current_pc=0x{:08x}, downcount={})", current_pc, downcount);
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
-s32 CachedInterpreter::CheckBreakpoint(std::ostream& stream, const CheckHaltOperands& operands)
+[[gnu::cold]] s32 CachedInterpreter::CheckBreakpoint(std::ostream& stream, const CheckHaltOperands& operands)
 {
   const auto& [power_pc, current_pc, downcount] = operands;
   fmt::println(stream, "CheckBreakpoint(current_pc=0x{:08x}, downcount={})", current_pc, downcount);
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
-s32 CachedInterpreter::CheckIdle(std::ostream& stream, const CheckIdleOperands& operands)
+[[gnu::cold]] s32 CachedInterpreter::CheckIdle(std::ostream& stream, const CheckIdleOperands& operands)
 {
   const auto& [core_timing, idle_pc] = operands;
   fmt::println(stream, "CheckIdle(idle_pc=0x{:08x})", idle_pc);
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
-s32 CachedInterpreter::FastForwardCtrIdle(std::ostream& stream, const CheckCtrIdleOperands& operands)
+[[gnu::cold]] s32 CachedInterpreter::FastForwardCtrIdle(std::ostream& stream, const CheckCtrIdleOperands& operands)
 {
   const auto& [core_timing, idle_pc, fallthrough_pc] = operands;
   fmt::println(stream, "FastForwardCtrIdle(idle_pc=0x{:08x}, fallthrough_pc=0x{:08x})", idle_pc,
@@ -100,7 +100,7 @@ s32 CachedInterpreter::FastForwardCtrIdle(std::ostream& stream, const CheckCtrId
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
-s32 CachedInterpreter::MicroOpRecord(std::ostream& stream, const void* payload)
+[[gnu::cold]] s32 CachedInterpreter::MicroOpRecord(std::ostream& stream, const void* payload)
 {
   const auto& m = *static_cast<const MicroOpPayload*>(payload);
   fmt::println(stream, "MicroOp(rd={}, ra={}, rb={}, rc={}, imm={:#010x})", m.rd, m.ra, m.rb, m.rc,
@@ -108,7 +108,7 @@ s32 CachedInterpreter::MicroOpRecord(std::ostream& stream, const void* payload)
   return sizeof(AnyCallback) + sizeof(MicroOpPayload);
 }
 
-s32 CachedInterpreter::MicroOpPairRecord(std::ostream& stream, const void* payload)
+[[gnu::cold]] s32 CachedInterpreter::MicroOpPairRecord(std::ostream& stream, const void* payload)
 {
   const auto* const m = static_cast<const MicroOpPayload*>(payload);
   fmt::println(stream, "MicroOpPair(rd={}, ra={}, imm={:#010x} | rd={}, ra={}, imm={:#010x})", m[0].rd,
@@ -116,13 +116,13 @@ s32 CachedInterpreter::MicroOpPairRecord(std::ostream& stream, const void* paylo
   return sizeof(AnyCallback) + 2 * sizeof(MicroOpPayload);
 }
 
-s32 CachedInterpreter::InterpretChained(std::ostream& stream, const void* payload)
+[[gnu::cold]] s32 CachedInterpreter::InterpretChained(std::ostream& stream, const void* payload)
 {
   return Interpret<false>(stream, *static_cast<const InterpretOperands*>(payload));
 }
 
 template <bool write_pc>
-s32 CachedInterpreter::ExecuteFusedPsqSeq(std::ostream& stream,
+[[gnu::cold]] s32 CachedInterpreter::ExecuteFusedPsqSeq(std::ostream& stream,
                                           const ExecuteFusedPsqSeqOperands& operands)
 {
   fmt::print(stream, "FusedPsqSeq (count={}) at PC={:#010x}\n", operands.count,
@@ -131,7 +131,7 @@ s32 CachedInterpreter::ExecuteFusedPsqSeq(std::ostream& stream,
 }
 
 template <bool write_pc>
-s32 CachedInterpreter::ExecuteFusedGpCopy(std::ostream& stream,
+[[gnu::cold]] s32 CachedInterpreter::ExecuteFusedGpCopy(std::ostream& stream,
                                           const ExecuteFusedGpCopyOperands& operands)
 {
   static constexpr const char* kKindNames[5] = {"lbz/stb", "lwz/stw", "lfs/stfs", "lfd/stfd",
@@ -143,9 +143,9 @@ s32 CachedInterpreter::ExecuteFusedGpCopy(std::ostream& stream,
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
-static std::once_flag s_sorted_lookup_flag;
-
-[[gnu::cold]] std::size_t CachedInterpreter::Disassemble(const JitBlock& block, std::ostream& stream)
+[[gnu::cold, gnu::noinline]] std::vector<
+    std::pair<CachedInterpreter::AnyCallback, CachedInterpreter::AnyDisassemble>>
+CachedInterpreter::BuildDisasmLookupTable()
 {
   using LookupKV = std::pair<AnyCallback, AnyDisassemble>;
 
@@ -157,7 +157,7 @@ static std::once_flag s_sorted_lookup_flag;
   // Only records the emitter still writes with a typed callback. The chain-capable forms (which
   // replaced EndBlock<false>, Interpret<false>, ExecuteFusedPsqSeq<false>, ...) are added below;
   // naming a template here that nothing emits would leave it uninstantiated at link time.
-  static auto base_lookup = std::to_array<LookupKV>({
+  static const auto base_lookup = std::to_array<LookupKV>({
       LOOKUP_KV(CachedInterpreter::PoisonCallback),
       LOOKUP_KV(CachedInterpreter::StartProfiledBlock),
       LOOKUP_KV(CachedInterpreter::EndBlock<true>),
@@ -177,13 +177,11 @@ static std::once_flag s_sorted_lookup_flag;
 
 #undef LOOKUP_KV
 
-  // iCube / RewindBox CIR+: chain-capable records (erased signature; one disassembler per record
-  // type whichever variant is on the tape). Non-chain slots carry NONCHAIN_TAG, stripped below.
-  static std::vector<LookupKV> sorted_lookup(base_lookup.begin(), base_lookup.end());
-
-  std::call_once(s_sorted_lookup_flag, [] {
-    using ErasedDisassemble = s32 (*)(std::ostream&, const void*);
-    const auto add = [](AnyCallback callback, ErasedDisassemble disassemble) {
+      // iCube / RewindBox CIR+: chain-capable records (erased signature; one disassembler per record
+      // type whichever variant is on the tape). Non-chain slots carry NONCHAIN_TAG, stripped below.
+      std::vector<LookupKV> sorted_lookup(base_lookup.begin(), base_lookup.end());
+      using ErasedDisassemble = s32 (*)(std::ostream&, const void*);
+      const auto add = [&](AnyCallback callback, ErasedDisassemble disassemble) {
       // Several template forms can share one instantiation (and the linker may fold identical
       // ones), and the table must not hold duplicate keys.
       const bool known = std::ranges::any_of(
@@ -275,10 +273,16 @@ static std::once_flag s_sorted_lookup_flag;
       add(direct, static_cast<ErasedDisassemble>(CachedInterpreter::InterpretDirectDisasm));
     for (const AnyCallback pair : GetFastFpPairCallbacks())
       add(pair, static_cast<ErasedDisassemble>(CachedInterpreter::FastFpPairDisasm));
-    const auto end = std::ranges::sort(sorted_lookup, {}, &LookupKV::first);
-    ASSERT_MSG(DYNA_REC, std::ranges::adjacent_find(sorted_lookup, {}, &LookupKV::first) == end,
-               "Sorted lookup should not contain duplicate keys.");
-  });
+      const auto end = std::ranges::sort(sorted_lookup, {}, &LookupKV::first);
+      ASSERT_MSG(DYNA_REC, std::ranges::adjacent_find(sorted_lookup, {}, &LookupKV::first) == end,
+                 "Sorted lookup should not contain duplicate keys.");
+      return sorted_lookup;
+}
+
+[[gnu::cold]] std::size_t CachedInterpreter::Disassemble(const JitBlock& block, std::ostream& stream)
+{
+  using LookupKV = std::pair<AnyCallback, AnyDisassemble>;
+  static const std::vector<LookupKV> sorted_lookup = BuildDisasmLookupTable();
 
   std::size_t instruction_count = 0;
   for (const u8* normal_entry = block.normalEntry; normal_entry != block.near_end;
