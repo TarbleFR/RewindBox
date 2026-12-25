@@ -938,6 +938,30 @@ GPU_COLD_LOG_OLD = '''                $"{stats.GpuData} ({stats.GpuDataBytes / T
 GPU_COLD_LOG_NEW = '''                $"{stats.GpuData} ({stats.GpuDataBytes / TrimMiB} MiB), kept {stats.Kept}; pruned arrays {prunedArrays}; " +
                 $"targetSkipped {Image.TextureBindingsArrayCache.ConsumeTargetIncompatibleSkips()}; " +'''
 
+# --- Step 3 (Segment 77 P0 #2): submit hot CPU-feedback Copy/Compute syncpoints immediately (no render-pass split) ---
+
+GPU_HOT_FB_FIELD_OLD = '''        private StrictSyncPacer _strictSyncPacer; // GPU thread only'''
+GPU_HOT_FB_FIELD_NEW = '''        private StrictSyncPacer _strictSyncPacer; // GPU thread only
+        private bool _hasPendingHotBufferFeedback;
+
+        internal void MarkPendingHotBufferFeedback() => _hasPendingHotBufferFeedback = true;'''
+
+GPU_HOT_FB_SYNC_OLD = '''                if (strict && !force && _strictSyncPacer.Defer(caller, System.Diagnostics.Stopwatch.GetTimestamp(), System.Diagnostics.Stopwatch.Frequency))
+                {
+                    strict = false;
+                }'''
+GPU_HOT_FB_SYNC_NEW = '''                bool hotFeedback = _hasPendingHotBufferFeedback;
+                _hasPendingHotBufferFeedback = false;
+                if (hotFeedback)
+                {
+                    strict = true;
+                }
+
+                if (strict && !force && !hotFeedback && _strictSyncPacer.Defer(caller, System.Diagnostics.Stopwatch.GetTimestamp(), System.Diagnostics.Stopwatch.Frequency))
+                {
+                    strict = false;
+                }'''
+
 
 def once(path: Path, old: str, new: str) -> None:
     text = path.read_text(encoding='utf-8').replace('\r\n', '\n')
@@ -991,5 +1015,7 @@ def apply(source):
     once(gpu_context, GPU_TRIM_OLD, GPU_TRIM_NEW)
     once(gpu_context, GPU_TRIM_LOG_OLD, GPU_TRIM_LOG_NEW)
     once(gpu_context, GPU_COLD_LOG_OLD, GPU_COLD_LOG_NEW)
+    once(gpu_context, GPU_HOT_FB_FIELD_OLD, GPU_HOT_FB_FIELD_NEW)
+    once(gpu_context, GPU_HOT_FB_SYNC_OLD, GPU_HOT_FB_SYNC_NEW)
 
     return [source / rel for rel in BASELINE]

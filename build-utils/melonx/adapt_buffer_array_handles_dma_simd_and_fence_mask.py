@@ -950,6 +950,11 @@ def apply(source):
     once(dma_class, DMA_READ_OLD, DMA_READ_NEW)
     once(dma_class, DMA_DISPATCH_OLD, DMA_DISPATCH_NEW)
     once(dma_class, DMA_COPY_OLD, DMA_COPY_NEW)
+    once(
+        dma_class,
+        '            _context.CreateHostSyncIfNeeded(Ryujinx.Graphics.Gpu.Synchronization.HostSyncFlags.Force);\n            _gpuReadBacks++;\n            _bufferReadBacks++;',
+        '            // RewindBox (Segment 77 P0 #2): submit DMA buffer read-backs immediately (matching TryReadBackGpuRegion)\n            // so CPU read-back waits do not stall behind queued 3D render passes.\n            _context.CreateHostSyncIfNeeded(Ryujinx.Graphics.Gpu.Synchronization.HostSyncFlags.Force |\n                                            Ryujinx.Graphics.Gpu.Synchronization.HostSyncFlags.Strict);\n            _gpuReadBacks++;\n            _bufferReadBacks++;',
+    )
 
     multi_fence = source / MULTI_FENCE
     once(multi_fence, MF_USINGS_OLD, MF_USINGS_NEW)

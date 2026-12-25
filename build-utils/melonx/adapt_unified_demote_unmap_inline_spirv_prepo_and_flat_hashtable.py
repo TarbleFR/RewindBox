@@ -1168,6 +1168,33 @@ def apply(source: Path) -> list:
     buf = source / BUFFER
     once(buf, BUF_OLD_1, BUF_NEW_1)
     once(buf, BUF_OLD_2, BUF_NEW_2)
+    once(
+        buf,
+        '        internal BufferStage LastModifiedStage = BufferStage.None;',
+        '        internal BufferStage LastModifiedStage = BufferStage.None;\n'
+        '        // RewindBox (Segment 77 P0 #2): play-time epoch of the last CPU ExternalFlush on this buffer (-1 if never).\n'
+        '        private int _cpuFeedbackEpoch = -1;',
+    )
+    once(
+        buf,
+        '            LastModifiedStage = stage; // RewindBox (adapt_guest_flush_access_kind)',
+        '            LastModifiedStage = stage; // RewindBox (adapt_guest_flush_access_kind)\n'
+        '            BufferStage maskedStage = stage & BufferStage.StageMask;\n'
+        '            if (maskedStage == BufferStage.Copy || maskedStage == BufferStage.Compute)\n'
+        '            {\n'
+        '                int feedbackEpoch = Volatile.Read(ref _cpuFeedbackEpoch);\n'
+        '                if (feedbackEpoch >= 0 && _context.TextureUseEpoch - feedbackEpoch <= 10)\n'
+        '                {\n'
+        '                    _context.MarkPendingHotBufferFeedback();\n'
+        '                }\n'
+        '            }',
+    )
+    once(
+        buf,
+        '            BackingState.RecordFlush();',
+        '            BackingState.RecordFlush();\n'
+        '            Volatile.Write(ref _cpuFeedbackEpoch, _context.TextureUseEpoch);',
+    )
 
     sh = source / SHADER
     once(sh, SHADER_OLD_1, SHADER_NEW_1)
