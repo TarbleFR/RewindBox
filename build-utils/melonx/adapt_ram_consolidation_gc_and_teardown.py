@@ -216,15 +216,19 @@ EM_HELPER_NEW = '''    internal static int StallCompactions => System.Threading.
 
             long lohSize = info.GenerationInfo[3].SizeAfterBytes;
             long lohFrag = info.GenerationInfo[3].FragmentationAfterBytes;
-            long lohOccupied = lohSize - lohFrag;
-            if (sinceFirst >= 20_000 &&
-                lohOccupied >= 128 * MiB &&
+            if (sinceFirst >= 15_000 &&
+                lohSize >= 144 * MiB &&
                 System.Threading.Interlocked.Exchange(ref _bootLohSweepDone, 1) == 0)
             {
-                System.GC.Collect(2, System.GCCollectionMode.Optimized, blocking: false);
-                info = System.GC.GetGCMemoryInfo();
-                lohSize = info.GenerationInfo[3].SizeAfterBytes;
-                lohFrag = info.GenerationInfo[3].FragmentationAfterBytes;
+                // Reclaim boot/shader-cache LOH (~180-230 MiB) during a genuine >= 500 ms loading screen gap
+                // instead of burning the flag on a non-blocking sweep and freezing gameplay for 500-640 ms later.
+                int beforeBoot = System.Threading.Volatile.Read(ref Compactions);
+                Compact("selectiveLohGap");
+                if (System.Threading.Volatile.Read(ref Compactions) != beforeBoot)
+                {
+                    System.Threading.Interlocked.Increment(ref _selectiveCompactions);
+                }
+                return;
             }
 
             long combined = info.GenerationInfo[2].FragmentationAfterBytes + lohFrag;
@@ -255,10 +259,10 @@ EM_HELPER_NEW = '''    internal static int StallCompactions => System.Threading.
             return;
         }
 
-        // RewindBox (Segment 79): keep severe dead LOH compaction strictly in genuine load gaps (>= 500 ms)
-        // or real critical pressure (device <= 7% or avail <= 512 MiB). Triggering full blocking compaction
-        // during active gameplay at device 10-12% with > 3 GiB process headroom caused a 517.4 ms freeze.
-        bool activePressure = (devicePercent >= 0 && devicePercent <= 7) || (avail != 0 && avail <= 512UL * MiB);
+        // RewindBox (Segment 82): keep severe dead LOH compaction strictly in genuine load gaps (>= 500 ms)
+        // or real OOM emergency (device <= 4% or avail <= 512 MiB). Triggering full blocking compaction
+        // during active gameplay at device 7-9% with 2.8 GiB headroom caused a 637.2 ms freeze.
+        bool activePressure = (devicePercent >= 0 && devicePercent <= 4) || (avail != 0 && avail <= 512UL * MiB);
         if (!activePressure ||
             !ShouldCompactSelective(
                 info,

@@ -77,11 +77,12 @@ final class MeloNXRuntimeAPI {
     private let prepareJitFunction: Version
 
     // The engine's NativeAOT runtime reads its GC configuration from the environment
-    // when it starts, at the first load of the engine below. A 16 MiB gen0 budget
-    // bounds STW gen1 pause times (64 MiB promoted 20-27.5 MiB into 75-117 ms pauses
-    // in Hogwarts Legacy Segment 81). An existing value is kept.
+    // when it starts, at the first load of the engine below. A 32 MiB gen0 budget
+    // halves boot/play gen0 frequency compared to 16 MiB while keeping gen1 promotion
+    // well below 64 MiB once boot LOH is compacted on the loading screen.
+    // An existing value is kept.
     static let gen0BudgetVariable = "DOTNET_GCgen0size"
-    static let gen0BudgetHex = "1000000"
+    static let gen0BudgetHex = "2000000"
 
     init(library: URL, frameworks: URL, root: URL, moltenVk requested: Int32 = 0) throws {
         MeloNXLaunchJournal.record("frameworks", "begin", detail:"Loading the private ARM64 MeloNX engine and resolving its ABI.")
