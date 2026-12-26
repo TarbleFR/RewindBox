@@ -1,0 +1,874 @@
+{
+  "result": "passed",
+  "build": 981,
+  "ipaSHA256": "db7a88403a86a961160d61e8b700b884b1b2dea6eeb3f57da6b92f3445bda97a",
+  "ipaBytes": 378114182,
+  "identity": {
+    "schema": 1,
+    "build": 981,
+    "recipe": "standard",
+    "manifest": {
+      "path": "build-utils/delivery/981.json",
+      "sha256": "3372013530ec0bf8f010f2eeadbe7e12c033ffc5367265eb334d6c17de1f48ac"
+    },
+    "base": {
+      "build": 980,
+      "source": "cf6ffccf40285f513d5598397f4034185c6f5221",
+      "ipaSHA256": "d09fc31bc6fef9bb386bbbef6686beca9e1a28e6402db9177054d07ac681eb4b"
+    },
+    "application": {
+      "result": "passed",
+      "build": 981,
+      "source": "462098c087e2a4ba4384f3e57bbd3366629f4fab",
+      "tree": "c8aa46dc8d90b801e54ad2f7871ec81d0c7f831e",
+      "manifest": {
+        "path": "build-utils/delivery/981.json",
+        "sha256": "3372013530ec0bf8f010f2eeadbe7e12c033ffc5367265eb334d6c17de1f48ac"
+      },
+      "base": {
+        "build": 980,
+        "source": "cf6ffccf40285f513d5598397f4034185c6f5221",
+        "ipaSHA256": "d09fc31bc6fef9bb386bbbef6686beca9e1a28e6402db9177054d07ac681eb4b",
+        "images": 104
+      },
+      "effective": {
+        "result": "verified",
+        "effectiveDigest": "af020c209860ddb808ff1e18623a8a9d57a72cb0b75bcdc032da32e1b6f21423",
+        "productFiles": 11969,
+        "restored": 171,
+        "freezeCommit": "e55ae2331c9feaa2a3642ee8d346de5822e1d799",
+        "laterRecipeOnlyCommits": [
+          "462098c087e2a4ba4384f3e57bbd3366629f4fab"
+        ]
+      },
+      "reviewedCommits": [
+        "8b6734cf77a97d6c46d1f228988f2611f3f3f68b",
+        "f5c308ac4bd03eb7cb27e8a613e9325181c2d272",
+        "7c79d67770c0eaa3a2d0536382c7dac58ef5167b",
+        "5cf8bd5ddb8707d36279c3c5877e3385a6488268",
+        "e5ecb515a329ac96a353d792b810815107f233c4",
+        "62a5e9cad818e0650ccc603e343657fa3c4e1ce6",
+        "fd1750d5e6849ab1c03b630ef39d41b654a57f00",
+        "379a1f62f8da8cd27b0c4e9332f4dbd2230b9ff5",
+        "bd397351fc973400f3e8dc258dca7a50e94c9193",
+        "a2d0fb0428c2c57c2b3d011c9b47e22196e845a7",
+        "982b5dc21d78e585c43518779e29580260a6a494",
+        "97838985f61a55bdf61697918c1a21a13f2397e6",
+        "55f7d6a783e232d400c080c2a61486b6f8284c42",
+        "99d472765a2eef31103716e76a567a9be3ceff72",
+        "c8174533a8ecdaa5255f7a221beef89cb0d23807",
+        "f27d94a1914a1df5e1efc98bcd04c53de1ce313c",
+        "25db959474baed35733a40dbb62f1ba454dd8f84",
+        "816385e0b758d5396ac7a10398a34721e563082b",
+        "e2bb778aa3a6621ef8b8a3e6226a844754edcbe7",
+        "06691cf66734ba33a7dacb67716de09d6615f787",
+        "e1a72a3350ae300ce641b388d86f1a20908e07e6",
+        "40165a14e08d98f90b2432fa46d8787bd41489d1",
+        "0f9f1c33bf0dcf53314f5d47b926b8a399d3ec6b",
+        "96c16c25d32ca0bc349329934789a404b9bd6267",
+        "81bda64f6336930ba50386acfb74e6e0060363da"
+      ],
+      "sourceOnly": [],
+      "componentPins": {
+        "rpcs3": "c4acda3d1eb638c053208f6cb41195a88822ed57",
+        "melonx": "982b5dc21d78e585c43518779e29580260a6a494"
+      },
+      "retainedInputs": 43,
+      "recipient": {
+        "path": "build-utils/delivery-rewindbox-recipient.pem",
+        "sha256": "e69038be1c51d6c2e89283996fd0b185635b8ed5924a824f82dc00e8fd09cff2"
+      },
+      "replacedComponents": [
+        "dolphin",
+        "melonx",
+        "rpcs3"
+      ],
+      "retainedComponents": [
+        "armsx2",
+        "azahar_metal",
+        "beetle_metal",
+        "desmume_metal",
+        "donor",
+        "libretro",
+        "melonx-dependencies",
+        "melonx-upstream",
+        "s2arm",
+        "stikjit",
+        "xenia"
+      ],
+      "rebuiltForDelivery": [
+        "Flutter application and host plugins"
+      ],
+      "testsRun": {
+        "flutter": "not-run",
+        "native": "not-run",
+        "delivery-contract": "fresh"
+      },
+      "testsExecutedInThisRun": [
+        "delivery-contract"
+      ],
+      "physicalDeviceTested": false
+    },
+    "testEvidence": {
+      "flutter": {
+        "result": "not-run",
+        "evidenceMode": "not-run",
+        "kind": "flutter",
+        "execution": {
+          "source": "462098c087e2a4ba4384f3e57bbd3366629f4fab",
+          "tree": "c8aa46dc8d90b801e54ad2f7871ec81d0c7f831e",
+          "run": 51994447975,
+          "attempt": 1
+        },
+        "job": 160760683929,
+        "commands": [],
+        "reason": "Private build-only delivery; mandatory delivery checks and component producer verification remain active.",
+        "fullRegressionSuiteExecuted": false
+      },
+      "native": {
+        "result": "not-run",
+        "evidenceMode": "not-run",
+        "kind": "native",
+        "execution": {
+          "source": "462098c087e2a4ba4384f3e57bbd3366629f4fab",
+          "tree": "c8aa46dc8d90b801e54ad2f7871ec81d0c7f831e",
+          "run": 51994447975,
+          "attempt": 1
+        },
+        "job": 160760683439,
+        "commands": [],
+        "reason": "Private build-only delivery; mandatory delivery checks and component producer verification remain active.",
+        "fullRegressionSuiteExecuted": false
+      },
+      "deliveryContract": {
+        "result": "authenticated",
+        "evidenceMode": "fresh",
+        "command": "python3 -B test/standard_delivery_contract_test.py",
+        "rerunInThisRun": true,
+        "job": 160759948263,
+        "artifact": 17930001733,
+        "archiveSHA256": "2c438ab19ee01463f506d56264bf330eeec11280b169d3b157ffe1dde7f1789a",
+        "logSHA256": "0f11f0402dc4096ade5ff034c05e871f424abbf7e07ab584f6c95b64637bb8d4",
+        "execution": {
+          "source": "462098c087e2a4ba4384f3e57bbd3366629f4fab",
+          "tree": "c8aa46dc8d90b801e54ad2f7871ec81d0c7f831e",
+          "run": 51994447975,
+          "attempt": 1
+        }
+      },
+      "testsExecutedInThisRun": [
+        "delivery-contract"
+      ],
+      "testsRun": {
+        "flutter": {
+          "mode": "not-run",
+          "run": 51994447975,
+          "attempt": 1,
+          "job": 160760683929,
+          "source": "462098c087e2a4ba4384f3e57bbd3366629f4fab"
+        },
+        "native": {
+          "mode": "not-run",
+          "run": 51994447975,
+          "attempt": 1,
+          "job": 160760683439,
+          "source": "462098c087e2a4ba4384f3e57bbd3366629f4fab"
+        },
+        "delivery-contract": {
+          "mode": "fresh",
+          "run": 51994447975,
+          "attempt": 1,
+          "job": 160759948263
+        }
+      }
+    },
+    "evidenceModes": {
+      "flutter": "not-run",
+      "native": "not-run"
+    },
+    "components": {
+      "rpcs3": {
+        "type": "rpcs3-ios-core996",
+        "coreSource": "c4acda3d1eb638c053208f6cb41195a88822ed57",
+        "coreRun": 51873022371,
+        "coreJob": 160374446623,
+        "coreArtifact": 17881783996,
+        "coreSHA256": "98ab9b2b8be57751f0ac90aa4f5dbce1157965b5578bde7314b8b90b8fd6c5dc",
+        "corePayloadFingerprint": "22187a0a6c7967b00ecb5a6cb452ef48adbc7eca5c351ad6a3a2193008a2de72",
+        "identitySHA256": "ba0e128e498f1f31ad8eecc77adef0d291a62df2daf5a5e0a655c8ce53751048",
+        "proofSHA256": "396d9cf1dc87ba548d4028e7418869a6034a8e71fa969c1ba796396ab5b92420",
+        "sourcePatchSHA256": "efdb2c0a73361231bcd1aa8a480011313112049f8485f4c9a781182febfdbd54",
+        "codegen": {
+          "PPU": "aa9b589719d97a63",
+          "SPU": "c2d5284ab0cbbca3"
+        },
+        "exports": 92,
+        "addedExports": [
+          "_rpcs3_ios_ra_api_version",
+          "_rpcs3_ios_ra_get_session_info",
+          "_rpcs3_ios_ra_read_memory",
+          "_rpcs3_ios_ra_set_frame_callback"
+        ],
+        "origin": {
+          "core": {
+            "run": 51873022371,
+            "job": 160374446623,
+            "source": "c4acda3d1eb638c053208f6cb41195a88822ed57",
+            "artifact": 17881783996,
+            "archiveSHA256": "46ed630c9670a833f18ba8cef2c6a771c974aa908d8e4996cf0a5a2e817bd0e6",
+            "runConclusion": "success",
+            "jobConclusion": "success",
+            "expiresAt": "2027-01-25T00:55:52Z"
+          },
+          "appleHostTests": {
+            "result": "not-run"
+          },
+          "validationMode": "build-only",
+          "coreRecompiledForDelivery": false,
+          "nativeSuitesExecutedByDelivery": 0
+        },
+        "appleHostTests": {
+          "result": "not-run",
+          "commands": [],
+          "validationMode": "build-only",
+          "fullRegressionSuiteExecuted": false
+        },
+        "compatibility": {
+          "abiVersion": 30,
+          "hostCoreHeadersSHA256": {
+            "packages/neo_swap/ios/Classes/NeoSwap.h": "88b334240200a68775aef35f1f5d632e04b8fcc43e504d42f65096760c7c292c",
+            "packages/neo_swap/ios/Classes/NeoSwapCompilerAPI.h": "7059ae33e69bcce8160946b41e2ff3410e29c3f0a5a403a27c670519669b75d5",
+            "packages/neo_swap/ios/Classes/NeoSwapClientStats.h": "55e745b85142d109075f2b8f220a288e1a5501f69a79eb8d4de15c7b993902fc",
+            "packages/neo_swap/ios/Classes/NeoSwapRelay.h": "11027a70e37efb55a0ca096b9a7c027519d4fdc8a175f98a6bcea38b0b4810dc",
+            "native/neoswap/NeoSwapClient.h": "ed6bf9bc70d4bf106463359aa87158f3352d9d0be46896c084d0c21638b5a9ab",
+            "native/neoswap-storage/StorageABI.h": "561696eecc439a6c55a685b4c456c944411fa689f822a13b709ed652032d7b7c",
+            "native/neoswap-storage/Client.h": "5698f528fe8e8916f2e9d2901234f8d719ab90df67fa724d97d6340ee82a1c79",
+            "native/neoswap-storage/ShaderKey.h": "95c492262f49f3d22791596cef412f446c9ae3a6ec5d2696302863a2a6697bdd",
+            "native/neoswap-storage/SourceABI.h": "395955dc389c492bace3584f7818b48676ac977eb43ec117a322e90aade207e9",
+            "native/neoswap-storage/SourceClient.h": "514dfe36544460ce3b5826a1493f1ebd81abc16151efa9126d50d83bd97d8f45",
+            "native/neoswap-storage/SourceClient.cpp": "938f1a0add50445fe03e1eb5d554f60feac9eb9d8d73b1f7269dcd8e3c9994d0",
+            "native/neoswap-storage/FrameClient.h": "8893b1c6f7e4a068895abf4740a6505b3b4b4978eda8807377b0ddd1ebd31f3a",
+            "native/neoswap-storage/VideoBuffer.h": "96969e0c76af6e506815a6cdc9323c523e68bf636445bb511dcb844723ffe140"
+          },
+          "neoswapStoreSHA256": "87df68227cf9e113af51ec2ea8968d8af88170834611d560ce711cf168f1ca46",
+          "hostPluginSHA256": "c4ca660e9f646a3630b1afe872275006927ddb9028b8255e67ec9112cf6430bc",
+          "physicalDeviceTested": false
+        },
+        "inputs": {
+          ".github/diagnostics/rpcs3_core610.py": "d892037769a142a85c717832392283a52e0c5fb5a1d3ee2ebbf887c9234b7214",
+          ".github/diagnostics/rpcs3_mvk_cache_core.py": "e1f65f5cfa14e474c7632bc6aac3f33effc903330230c664eff45d16b8825ac4",
+          ".github/diagnostics/rpcs3_mvk_dependency_artifact.py": "1c885f829e7cb24c62c946a1b2c2ac2e90928670b5ba4244d082e7b24589fd33",
+          ".github/diagnostics/rpcs3_static_deps_artifact.py": "5cb095b37d9d56b23a624a62aa5be9912bb4c5a7fa93b53352321675b4f101f4",
+          ".github/diagnostics/rpcs3_core_apple_host.py": "56f9a11cad7c7754c6cf8536fca5201e5650477951f73dfefd118fd0cb276ee0",
+          ".github/workflows/rpcs3-core610.yml": "c28aceae97c01604493b2507a5f06a0253689b1f523ffc2590c29c4038f163b0",
+          ".github/workflows/rpcs3-static-deps.yml": "0d10e62c88489c9fb8b5bc66f52df50fe8d16fe1ea93a42b66ef4743fc95226f",
+          "build-utils/rpcs3/core-build.json": "427b08d71af6d27d40cf80c3e6540219e82b86db2b7a83bdd036a45ab688f96b",
+          "build-utils/rpcs3/core996-delta.json": "5d216c71be7cf84cf01df7c4316e6e827c6668b3db66de0ca88c535139dd0312",
+          "build-utils/rpcs3/core996-delta.patch": "01e9688232d53444f9c02e33b3d1f160a76a321305ab778f8abf0c82d2fb0d50",
+          "build-utils/rpcs3/build_rpcs3_core610.py": "c4350c7c863eb3ec94927ca0b1d12f3bb3fecebc7cee6a349cf913406329e224",
+          "build-utils/rpcs3/patches/core610-recipe.patch": "1bd79f20f8019fe46e769d5b06b375b8021c1c9dbd154303303b0cb30144ac11",
+          "build-utils/rpcs3/build_rpcs3_static_deps.py": "34a6d0765fe2c5fcba8950dc7e144e4125b06df03e490d2e2d2cef41dab18580",
+          "build-utils/rpcs3/fetch_ios_submodules.py": "360ed79f1549e3508ef1f594a7e91995a25c463b6c3c74553a4996ffaf8748ee",
+          "build-utils/rpcs3/run_syntax_gate_parallel.py": "ae310fbf90c69a31a0ef244c1f0f3bf61c99af49a010d6baff08f18c8fe03467",
+          "build-utils/rpcs3/verify_prebuilt_build_graph.py": "7d33fb8da7aaed92eabfdc8bc9ad4a9844caf2db48e646e03103cd08f635d1aa",
+          "build-utils/rpcs3/rpcs3_objcache_seed.py": "89571157c386ca361de2d7b2707ff25b98f28f6d3bbe571955ad1d6cbee19b31",
+          "build-utils/rpcs3/build_moltenvk_deferred_cache.py": "40bc8ad3cdd06f5bed1b56faf884714890b69f30ab1204ea689dac8d14cc6e6d",
+          "build-utils/rpcs3/patch_moltenvk_deferred_cache.py": "efb10b1999fd56aedea32d629a6f6a25ba96b3c06bb8a15436fa5c99f8271720",
+          "build-utils/rpcs3/patches/moltenvk-1.4.2-deferred-cache.patch": "ded08afe8f4e72188ced12bf7a7a3f411aa739875563c597453f617d4b781d50",
+          "build-utils/rpcs3/collect_rpcs3_mvk_unverified_core.py": "dd95e2bb80c58599d6dbb57b88403a35759eab85153fc748b121fa05a19ce0ff",
+          "test/rpcs3_mvk_dependency_artifact_test.py": "3a3cac5d105b6d6bfef943304ff15c66c99209870ef14070fc9bf32105c7b622",
+          "test/rpcs3_pipeline_cache_milestones_test.py": "d090e0a63faef76ee20264a2738f5e0a8964e2aca71bf29b2833e6787fa42d27",
+          "test/fixtures/rpcs3_git_version_22f11527.cmake": "ff5ab78fe7e35c78f4fd7efe49d13e4bd5b85b99ff9070a36f74080f913696f0",
+          "test/rpcs3_core610_reuse_audit_test.py": "5d2c864bb5dfe82b1b44c9aee8a6217356736a15c76445a927d53ac24f8b12e7",
+          "test/rpcs3_core610_codegen_test.py": "3e6e53ea8c48c11a59d0d5904ab7ea28c2c552b6afecdb375abc8d6e8c603b1d",
+          "test/rpcs3_retroachievements_test.py": "28cc9129f4e88c508b8ae13bd401a7f5dc5ba9e081a67f537e392a496269fee8",
+          "test/rpcs3_retroachievements_core_test.cpp": "dd60ac64631192dc99883cdfdb0f73f7217f858107ad6d617407a72e454c483f",
+          "test/rpcs3_retroachievements_policy_test.cpp": "36a238ab773baaad68b8d581a82d3e7fed784ba496df0d7b34d326857e47a61f",
+          "docs/evidence/rpcs3-core610-20261101/historical-harnesses/reuse-audit.json": "64defc9dced498da137436d9783023d073aa41777f51ef65b874470feb8cbc14",
+          "test/rpcs3_restore_eof_test.py": "866bb431a21ba7159a8dd3df9cbf556eeab36e482fd95bc4d75c1ecc967c744b",
+          "test/native/rpcs3_savestate_harness.cpp": "16740ecf9009a7c3f6597f7f9e160aeb6ebded8a648c27d760d00abeeb2e25dc",
+          "test/rpcs3_build265_core_test.py": "8b7964f38cabba94ee98b21e3bfa87babbbfbf12ac26a79d689465bb62666658",
+          "packages/rpcs3_internal_bridge/ios/Classes/Rpcs3InternalBridgePlugin.mm": "f1d56c690514d7fc38f393f86295a9ed12334d97f6fdae1363883ca7fc715267",
+          "test/rpcs3_gow3_restore_regression_test.py": "a1cff8eac96fe40f696e715f8d6bcab872df20f32f5fab340d0f34a56a9df30c",
+          "test/fixtures/rpcs3_gow3_restore.diff": "de97e829e1b6b4781a5931ebb8e1e6039d84e47d664e6ea920bef8b0010d1084",
+          ".github/diagnostics/rpcs3gow3_core.py": "2c2c83cd5f594040477e46b48f84f27231f5db15110ae038838323fc38c8d661",
+          "test/rpcs3_gow3_boot_regression_test.py": "23b89e483f93cb9ae4b83f93a5c8d4b22f619455d1b887e6c0a9bb15a064800b",
+          "test/fixtures/rpcs3_memory_audit/JITLLVM.diff": "9f883117157a1ded4a069adc1cae7f6a0751b282f29568e01cf9503a26220714",
+          ".github/workflows/rpcs3-memory-audit.yml": "362b78b2f9c586410162c6f09ed480ef33b73db7e53abdb129b862f7dcadfe91",
+          "test/rpcs3_core_syntax_gate_test.py": "ca3692bd1549f40f07a7ea9d78b6af88dd65f41678d59d222f924e9d4bd8103a",
+          "test/rpcs3_memory_audit_test.py": "ddf8fee13f91f1aab5f1739035d1061610e669c332186bef84308bb6b7ba3cde",
+          "test/native/rpcs3_memory_audit_test.cpp": "b2c2048b09d2a2ce3891fedaeaae40a13d4e24dff57ef432b6a0e5b4c6b15ebc",
+          "packages/neo_swap/ios/Classes/NeoSwapCompilerAPI.h": "7059ae33e69bcce8160946b41e2ff3410e29c3f0a5a403a27c670519669b75d5",
+          "packages/neo_swap/ios/Classes/NeoSwapCompilerBudget.h": "2c2aaf6fad9aaf138145174034a0e8ac7653dffce35fc9624585688b66b25d71",
+          "native/neoswap-storage/StorageABI.h": "561696eecc439a6c55a685b4c456c944411fa689f822a13b709ed652032d7b7c",
+          "native/neoswap-storage/Client.h": "5698f528fe8e8916f2e9d2901234f8d719ab90df67fa724d97d6340ee82a1c79",
+          "native/neoswap-storage/ShaderKey.h": "95c492262f49f3d22791596cef412f446c9ae3a6ec5d2696302863a2a6697bdd",
+          "test/rpcs3_shader_storage_test.py": "67151cdd1b9ec4e6b3d9d1549aa337b6389140ce2d7b6eb80d12777f6409ef64",
+          "test/native/rpcs3_shader_storage_client_test.cpp": "1db819e79809f41dc58915db75a4ca2c0962b243f7f21a291848abf5aa6e106f",
+          "native/neoswap-storage/SourceABI.h": "395955dc389c492bace3584f7818b48676ac977eb43ec117a322e90aade207e9",
+          "native/neoswap-storage/SourceClient.h": "514dfe36544460ce3b5826a1493f1ebd81abc16151efa9126d50d83bd97d8f45",
+          "native/neoswap-storage/SourceClient.cpp": "938f1a0add50445fe03e1eb5d554f60feac9eb9d8d73b1f7269dcd8e3c9994d0",
+          "native/neoswap-storage/FrameClient.h": "8893b1c6f7e4a068895abf4740a6505b3b4b4978eda8807377b0ddd1ebd31f3a",
+          "native/neoswap-storage/VideoBuffer.h": "96969e0c76af6e506815a6cdc9323c523e68bf636445bb511dcb844723ffe140",
+          "test/rpcs3_video_frame_archive_test.py": "63d52127195d7ca6bd4fa6b8209f5396184dd4b5be71d0b4a443115ee1eea34b",
+          "test/native/rpcs3_video_frame_archive_test.cpp": "ffe75a00448fc8af9b85a6f457ee686e5a45357620c8257645c7468554cb9e4d",
+          "build-utils/run_vdec_archive_validation.sh": "727177595d1c0e43e6d86b52b35683b21c951aad44b2f68f22b22a1b6b72c979",
+          "test/rpcs3_source_archive_test.py": "81cf54411611fa51f7a4bffaccb0a7cdf765e90237f9474163c532b5f0a50499",
+          "test/native/rpcs3_source_archive_client_test.cpp": "436972a9549e6e811f24f86a36fa775b6e08adda6e5ec4a658d04f37493ad5dd",
+          "build-utils/build_rpcs3_embedded_core.sh": "ec79fb073908151d8413a201ef61d242078d363eb317395b6c98f01421eb9a5d",
+          "build-utils/materialize_rpcs3_core.py": "0f06b5befb249a398fa6e22d326f57794979bfa01eae971d7f28cbb2f3933889",
+          "build-utils/apply_rpcs3_llvm_patch.py": "a9a06a9c2d3639b980901585af6456f9fc9a561ec82760bebc78be56a1ebacfc",
+          "build-utils/rpcs3/canonical-source.json": "f26620ba0529f99896831e2074e95ded56dd8a00f0a35b5aced0b1740bc7fd90",
+          "build-utils/rpcs3/embedded-core.patch": "efdb2c0a73361231bcd1aa8a480011313112049f8485f4c9a781182febfdbd54",
+          "build-utils/rpcs3/llvm-aarch64-ghc-emergency-spill.patch": "8db9dc0e3701069ca3d42c534b2bcd0bba5eea1f21fbd54c466fb454130a9a3f",
+          "build-utils/rpcs3_core_syntax_gate.py": "1843d58c15988f4fe240f5285ae6cedbddb4c06cfb09b0488a6f2b34e5e6e5ff",
+          "build-utils/validate_rpcs3_embedded_core.py": "f0a70357087e099c6dfb7187d8564c724f7b9b5ce8c7cbacb808539f03e0ca89",
+          "build-utils/validate_rpcs3_passive_dlopen.py": "e051ffc47d722e1f53e28a9919ef29502022edb68b34a545e81d2b5f01258b9a",
+          "build-utils/patch_rpcs3_build301_passive_dlopen.py": "bd22b3f77aedab664b64088c7691b1230a88c547a0dff32d6fc7599ddbea998a",
+          "packages/rpcs3_internal_bridge/ios/Classes/Rpcs3CoreABI.h": "b819a02685eb2b74b8e10aee3a2c74b086033540559c712a4815729e998ea99b",
+          "packages/neo_swap/ios/Classes/NeoSwap.h": "88b334240200a68775aef35f1f5d632e04b8fcc43e504d42f65096760c7c292c",
+          "packages/neo_swap/ios/Classes/NeoSwapClientStats.h": "55e745b85142d109075f2b8f220a288e1a5501f69a79eb8d4de15c7b993902fc",
+          "packages/neo_swap/ios/Classes/NeoSwapRelay.h": "11027a70e37efb55a0ca096b9a7c027519d4fdc8a175f98a6bcea38b0b4810dc",
+          "native/neoswap/NeoSwapClient.h": "ed6bf9bc70d4bf106463359aa87158f3352d9d0be46896c084d0c21638b5a9ab",
+          "test/neo_swap_core_pin_test.py": "c9424546ad2a5d07c5e5352cbfbcc72a5e88abb780a19095e3a928157e213dde",
+          "test/neoswap_rpcs3_allocator_test.cpp": "20d262c5bb2a97a348e9b9b1a6aa64e8875e409ba75fb84fc51a95b9ea984d5c",
+          "test/neoswap_cpu_buffers_test.cpp": "78d8cd9dc0de795f0dcd8c6e3e5d9d4b40ec81d1f9b270ca3b1308d5b344bc0b",
+          "test/rpcs3_neoswap_vulkan_buffer_test.py": "6f694f9fc0538087e5e40f6412c627a342af7b816432ffc06ed77976d2032672",
+          "test/native/rpcs3_neoswap_vulkan_buffer_test.cpp": "38aeedc549ce7d34f53c86d50c8e16e846cad9de4cd5b9c423e0edd870ec4dbe",
+          "test/rpcs3_neoswap_relay_test.py": "231b55231573bf2600d807e7e73d5447822643b1039d68817fa9d0c1c9402c08",
+          "test/native/rpcs3_neoswap_relay_test.cpp": "58548d5bab23a36fcf08d728c5640d92cd63bc76503ee4ea768f9735717db646",
+          "test/rpcs3_embedded_core_validator_test.py": "889a07d7b85530f79ad216276ac2a176f776a9d1366d8852f0e791d3ecf37cc1",
+          "test/rpcs3_preprocessor_balance_test.py": "e28414917ba428816afbe83e06d698c272a442264b9d25b7fc3cfba01982d491",
+          "test/rpcs3_build301_passive_dlopen_test.py": "9c51fa9479c13a12be04f0d1e14118548849ec04a7c85e382e222a1f520994c7",
+          "test/rpcs3_atomic_startup_test.py": "a6ae0de05363681d5c82a1ed69ee4c1b137d2dce655eef1a3918c934d5e691c3",
+          "test/rpcs3_failed_startup_test.py": "b35bb9911c63605884d5b5d0ddcdc1e05b4bb86cd1dff535b07db71a0153f853",
+          "test/rpcs3_build264_gow3_core_test.py": "f7abfcece81dca34f85706c3e6e510fc882dc11afd07b21511aba9cad624a8ed",
+          "test/rpcs3_build351_gow3_engine_test.py": "4477bc70d0221a5293901eeeeaf53d8cf9295bc3e3464c8cc63ffa856e139f8c",
+          "test/rpcs3_build352_gow3_memory_test.py": "4f94744c8c905e64cb3cb593b19f24627fda3b643321e2b86e335f6c63b56450",
+          "test/rpcs3_build353_xitrix_v010_test.py": "663aeced15af5cb343fbcfd8c5faea17a188d39e8988e2913bf99f9a7cff8435",
+          "test/rpcs3_armsx3_performance_patch_test.py": "f5ee563929ff520aa0f4385bb54e2ce5628141f4594934a39a3d3bd901257d8e",
+          "test/rpcs3_build435_core_delta_test.py": "648cabf9ff7cfe601c486928f40d3677b0c58991540f319d211b6c4092e8c8a0",
+          "test/native/rpcs3_build435_core_delta_test.cpp": "8aef04558a2522899c5ed0b9d4b9dc7803a7d094d568c25c4c275fb15043e10a",
+          "test/rpcs3_build444_core_delta_test.py": "f3f474628cfbc7d1a20ff40080a51be41ec36f9bd5f8831f4b0e33fe2657ca1a",
+          "test/native/rpcs3_build444_core_delta_test.cpp": "e72d9c167cc9d7055164e93c6eb02217f59769d6b10cb6764f447dd343b516f5",
+          "test/rpcs3_build481_spu_object_cache_test.py": "f784c65d9c8a8842a11cda3e8cd226a7dc1bac043fa4c8e2b315a80cf9fcad25",
+          "test/native/rpcs3_build481_spu_object_cache_test.cpp": "79775e43775ea0eb1595df4a778c1249cfe885e818225297643e09dac3cbc2c7",
+          "test/native/rpcs3_spu_object_relocation_test.cpp": "892308f964f507aa02aadd20b784dac62af1091834e142d78826f9d485cfd378",
+          "test/rpcs3_build483_llvm_pipeline_test.py": "d0fcdf0f14be9fbebf65216f13ce5a8c9934599a91ca0338320ca1e2187eda4d",
+          "test/native/rpcs3_llvm_pipeline_harness.cpp": "6b86bc751a97b56d53aa21b482d0f2b740ea2b52d33c8f211c03c08933e32aa9",
+          "test/rpcs3_build499_spu_audit_test.py": "2738bb4c3de4fe1efacf9c4c19321009dbe3e799b31da54b2b48ad8191d18867",
+          "test/native/rpcs3_build499_spu_audit_test.cpp": "848bda735b932beb91cbf1ced6c67e094c1967a4a0614c06f6e0569f2d5611d3",
+          "test/rpcs3_build487_core_diagnostics_test.py": "1fe3661903dde902d131c37e37155b3a73e0de651b56e1b461d9a59224b052dd",
+          "test/native/rpcs3_build487_profiler_helpers_test.cpp": "a28b0404046cab9cbb194d9d5444855e23cfd922c685feb3934c3452b075b808",
+          "test/native/rpcs3_build487_boot_diagnostics_test.cpp": "3f61bbf86af16481f1466d73a8a8dd2a06a845b3253a1e5259027438319dd78d",
+          "test/native/rpcs3_build487_lever_helpers_test.cpp": "e834f6ec1082a4b8022fbce892f417a03205029da8af63a3b5454c105b263116",
+          "test/native/rpcs3_build487_retention_sequence_test.cpp": "10247800219dc4d2ce755a97c5b26835b68b165800eec3d071cb23bea9a5222f",
+          "test/rpcs3_build487_host_diagnostics_test.py": "dc2aa027e0036cee92591bfb47e8e44958718a444f50e9700a80d8418b1a0a31",
+          "test/rpcs3_build258_core_architecture_test.py": "509fdee858f18a85b5de87f9129b5492d7c4d3d316b10577127ce6305ef746f3",
+          "test/rpcs3_ios_ppu_compile_budget_test.cpp": "b3461cf3032805e77e2f1493e038857dadabe16056a064b7b90a33f3f456d41c",
+          "test/rpcs3_ppu_no_size_split_policy_test.cpp": "85b4938ca30d40379006b07938d0cc22d710a5674768515270b732bd4d1926b6",
+          "test/rpcs3_xitrix_v0101_native_test.py": "292d2a28389cf1b3fcb731d03c11c442d1881b2d5fa569e526cfd639cdbdf340",
+          "test/rpcs3_xitrix_v011_native_test.py": "a6b055c93589a065375a7f336599e2d2ae5e784b06a6cf5a3f6b5dfe6d33b4c0",
+          "test/native/rpcs3_spu_analyzer_support.h": "67e90e91c47a394a71a7bbedbc0986fbe16910bb0a5edf5635ea4d9a68333864",
+          "test/native/rpcs3_spu_branch_analyzer_test.cpp": "69c855b80c49f6d9b4c9fe06211c61e774ef7afdc4ac454d348e072db36ef33e",
+          "test/rpcs3_spu_warmup_test.py": "98f4ba81dd6b5ff8f5bc83f41e2fdf4aec23df946603253f8ae9a86cff326661",
+          "test/native/rpcs3_spu_warmup_test.cpp": "eae4b3c3196ec2c55a8f0ed44ab54cc1cbc2b94c45f805f0a53548fec700cb94",
+          "test/native/rpcs3_vk_memory_pressure_test.cpp": "b7033e5e27d9259591df5b5a62fbacafe98c527df508fec1be84c60aff7d8fab",
+          "test/native/rpcs3_vk_conditional_render_test.cpp": "fb925a69c80a7a07a53ed64f71bbcf35e01d857746476edefcf68eacca1634d1",
+          "test/native/rpcs3_neoswap_stats_getter_test.cpp": "72b4c84a0c06335ed302be1af18057972057a92cde068fc6dca94d57756044b0",
+          ".github/workflows/rpcs3-core.yml": "29f560a12cf0c39a1c16517c1ebd2bf7dad36701a305bfb806a53375d885b68d"
+        },
+        "replaces": {
+          "source": "9a427fe1dc1af4eb0490a19387624a2b3ab4cd8c",
+          "run": 51857987075,
+          "artifact": 17876788065,
+          "payloadFingerprint": "91056d25438633362b0f9d2b54ac3ad0766368fc461910f0bc387e8f4151299a"
+        },
+        "coreRecompiledForDelivery": false,
+        "nativeSuitesExecutedByDelivery": 0,
+        "physicalDeviceTested": false,
+        "gameplayMeasured": false,
+        "fpsGainMeasured": false
+      },
+      "melonx": {
+        "result": "passed",
+        "component": "melonx-hogwarts-dma-copy-core",
+        "origin": {
+          "result": "authenticated",
+          "source": "982b5dc21d78e585c43518779e29580260a6a494",
+          "run": 51981364286,
+          "job": 160718388445,
+          "attempt": 1,
+          "artifact": 17925537547,
+          "archiveSHA256": "47e67c29ad12cd274059bc1b5e50df5ea6b838460ae3a79c89567648b89b4419",
+          "testsExecutedByDelivery": 0
+        },
+        "source": "982b5dc21d78e585c43518779e29580260a6a494",
+        "binaries": {
+          "ios-arm64": {
+            "sha256": "4c10bf41b8260b0d01f0b6472b893837811d1f9896c7587fe44ae22dbc8f7bce",
+            "bytes": 43024352
+          },
+          "iossimulator-arm64": {
+            "sha256": "74a810b569675ed237db8b0d6480abb4af9cebcfd97e1bf0ec9c3b709dc1fae9",
+            "bytes": 43276456
+          }
+        },
+        "identities": {
+          "ios-arm64": "63e8ff23e3a408dc5110c99be82917276eb6848aeceb46382b42bbc4f67130d1",
+          "iossimulator-arm64": "2fe82f20c8c9fb5e909f88664651487bfcd0137072f488f065303bf8f31c1b84"
+        },
+        "payloadFingerprint": "e92ffa472120300e0405ed3a5d5a3bd4191ff82d20f1de1b00ca88712d41c872",
+        "replacedCoreSource": "b181cbe19164b5c10da4d0412209d2067f97ea3e",
+        "replacedCorePackagedFingerprint": "bf7de0ddaa36aefe29f1ae6cdbc9d2c543c13aedc6ba501a96c54fa53b104e5b",
+        "validationMode": "build-smoke",
+        "fullRegressionSuiteExecuted": false,
+        "deferredAppleGatesInProducer": 132,
+        "freshAppleGatesInProducer": 0,
+        "reusedScopedAppleGatesInProducer": 14,
+        "historicalAppleReceiptsInProducer": 61,
+        "producerSimulatorSessions": 2,
+        "engineRecompiledForDelivery": false,
+        "priorGatesReexecuted": false,
+        "physicalDeviceTested": false,
+        "gameTested": false,
+        "fpsGainProven": false,
+        "deviceAllocationReductionProven": false,
+        "packagedCoreSHA256": "23c8a5c7ab737221de83cc1d3829a0bda7aaa02dbf057cdb0ccefcd7ddb526b7"
+      },
+      "dolphin": {
+        "result": "authenticated",
+        "kind": "dolphin",
+        "execution": {
+          "source": "e1a72a3350ae300ce641b388d86f1a20908e07e6",
+          "tree": "c9e274600c413c0b2d7cc904509687a14bb05c97",
+          "run": 51985963074,
+          "attempt": 1
+        },
+        "job": 160732983990,
+        "artifact": 17926349454,
+        "archiveSHA256": "3c38a5489e97a9c80e72845cad3d7a1e1b7c9cd303020e3bafff249ff40b2704",
+        "archiveBytes": 10359618,
+        "artifactName": "DolphinCore-AchievementTranslation-e1a72a3350ae300ce641b388d86f1a20908e07e6",
+        "republished": null,
+        "identity": {
+          "schema_version": 1,
+          "repository": "https://github.com/OatmealDome/dolphin-ios.git",
+          "dolphin_engine_repository": "https://github.com/dolphin-emu/dolphin.git",
+          "dolphin_engine_revision": "0678b22da67efe193456c79b27a3922a826d7047",
+          "host_commit": "e1a72a3350ae300ce641b388d86f1a20908e07e6",
+          "source_revision": "7cac54161659421ed95c2cd1c0b0746539a4cd38",
+          "sha256": "be10ea6780483136f32b1f1af5faa33f3e3612dc2603f15c901cb72221d2f6b2",
+          "architectures": [
+            "arm64"
+          ],
+          "abi": "NeoStation Dolphin internal v3 + cheat manager",
+          "cheat_catalogues": [
+            "Gecko/WiiRD",
+            "Action Replay/local INI"
+          ],
+          "device_runtime_tested": false,
+          "achievement_presenter": 1,
+          "netplay_abi": 1,
+          "use_retro_achievements": true,
+          "source_inputs": {
+            "build-utils/patch_dolphin_internal_core_v2.py": "cc4aa940c8f5e16f09f2899b8e3ce4e82115fe1de00956636a927cdd6edd9cd3",
+            "packages/dolphin_internal_bridge/core/NeoStationAchievementPresentation.inc": "8402b3b8600a6b95ac71582023257eca506f223933ff4ca8994ace7560228980",
+            "packages/dolphin_internal_bridge/core/NeoStationAchievementSession.inc": "5ac165e4bd027155b708bfba3a715f06be7fdd59570c6fa805d873a700b9a730",
+            "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "04574c0bbc4a72f0bd278fb0633d331fcbc49431318cac89e2653c6b133443e7",
+            "packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc": "17e4f2d7cfc14c02b855739f6686a55d7bb7ff7fdb78a2c030e9734e1a298b4b",
+            "packages/dolphin_internal_bridge/core/NeoStationPerformance.inc": "d20b1f552d36db92869226df7a3a8e9e5733fe21316b5a2fc578467f71af135d",
+            "packages/dolphin_internal_bridge/core/NeoStationSavestates.inc": "b65ffe87f347d579314316d09980a7d9ee6a3a016045c839f71eb8cd7637df20",
+            "packages/dolphin_internal_bridge/core/NeoStationSession.inc": "cb01b549f3453461625a7ad7586b25d11680890a33a89b27cc9fb4a3595ec3b9",
+            "packages/dolphin_internal_bridge/core/NeoStationStateCompression.inc": "99810629d90591bbd0dd614e77b283a75c2f3332e29ab0d1a938e34305d61780",
+            "packages/dolphin_internal_bridge/core/iCubeCachedInterpreter.cpp.inc": "2b3fa1da23e2d1aa6f2b5a500468275dcefecc5b978ca5d4647b01979adef8b7",
+            "packages/dolphin_internal_bridge/core/iCubeCachedInterpreter.h.inc": "fe8c45e1c39cdd153abf06dd149bc5e595222f78ee32dd82575232c8b8bd4af5",
+            "packages/dolphin_internal_bridge/core/iCubeCachedInterpreterBlockCache.cpp.inc": "dd3caa0aa1e31afb384f6f0e65c9f6097a2249c9391c9da3ebaca56cc7a2742f",
+            "packages/dolphin_internal_bridge/core/iCubeCachedInterpreterBlockCache.h.inc": "cdbb584d294501d3f4984b9327644a92356d300059b5c6d8945e9172c6846a38",
+            "packages/dolphin_internal_bridge/core/iCubeCachedInterpreterEmitter.cpp.inc": "6cd78a361de5d543cafde4cf01d6e4715546aaee20e5b1ad3f56c4b71142f745",
+            "packages/dolphin_internal_bridge/core/iCubeCachedInterpreterEmitter.h.inc": "2217e4ab627051faf69754359af089928e9c05b206e078bf92adb889f7f5653a",
+            "packages/dolphin_internal_bridge/core/iCubeCachedInterpreter_Disassembler.cpp.inc": "d783e28c0b62afc0f30cd916e390a3040a4d8dd2d13047533f0ca2c6d07111be",
+            "packages/dolphin_internal_bridge/core/iCubeInterpreter_Paired.cpp.inc": "ecd1f7da9edb9d88398321f9566728527d5d6be4ae9e1636bf62353e969ce765"
+          }
+        },
+        "payloadFingerprint": "868c8a802051d4599cf9fb925a526a7a12bfe9910e0e04bf113c032b965718f3",
+        "sourceInputs": {
+          "build-utils/patch_dolphin_internal_core_v2.py": "cc4aa940c8f5e16f09f2899b8e3ce4e82115fe1de00956636a927cdd6edd9cd3",
+          "packages/dolphin_internal_bridge/core/NeoStationAchievementPresentation.inc": "8402b3b8600a6b95ac71582023257eca506f223933ff4ca8994ace7560228980",
+          "packages/dolphin_internal_bridge/core/NeoStationAchievementSession.inc": "5ac165e4bd027155b708bfba3a715f06be7fdd59570c6fa805d873a700b9a730",
+          "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "04574c0bbc4a72f0bd278fb0633d331fcbc49431318cac89e2653c6b133443e7",
+          "packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc": "17e4f2d7cfc14c02b855739f6686a55d7bb7ff7fdb78a2c030e9734e1a298b4b",
+          "packages/dolphin_internal_bridge/core/NeoStationPerformance.inc": "d20b1f552d36db92869226df7a3a8e9e5733fe21316b5a2fc578467f71af135d",
+          "packages/dolphin_internal_bridge/core/NeoStationSavestates.inc": "b65ffe87f347d579314316d09980a7d9ee6a3a016045c839f71eb8cd7637df20",
+          "packages/dolphin_internal_bridge/core/NeoStationSession.inc": "cb01b549f3453461625a7ad7586b25d11680890a33a89b27cc9fb4a3595ec3b9",
+          "packages/dolphin_internal_bridge/core/NeoStationStateCompression.inc": "99810629d90591bbd0dd614e77b283a75c2f3332e29ab0d1a938e34305d61780",
+          "packages/dolphin_internal_bridge/core/iCubeCachedInterpreter.cpp.inc": "2b3fa1da23e2d1aa6f2b5a500468275dcefecc5b978ca5d4647b01979adef8b7",
+          "packages/dolphin_internal_bridge/core/iCubeCachedInterpreter.h.inc": "fe8c45e1c39cdd153abf06dd149bc5e595222f78ee32dd82575232c8b8bd4af5",
+          "packages/dolphin_internal_bridge/core/iCubeCachedInterpreterBlockCache.cpp.inc": "dd3caa0aa1e31afb384f6f0e65c9f6097a2249c9391c9da3ebaca56cc7a2742f",
+          "packages/dolphin_internal_bridge/core/iCubeCachedInterpreterBlockCache.h.inc": "cdbb584d294501d3f4984b9327644a92356d300059b5c6d8945e9172c6846a38",
+          "packages/dolphin_internal_bridge/core/iCubeCachedInterpreterEmitter.cpp.inc": "6cd78a361de5d543cafde4cf01d6e4715546aaee20e5b1ad3f56c4b71142f745",
+          "packages/dolphin_internal_bridge/core/iCubeCachedInterpreterEmitter.h.inc": "2217e4ab627051faf69754359af089928e9c05b206e078bf92adb889f7f5653a",
+          "packages/dolphin_internal_bridge/core/iCubeCachedInterpreter_Disassembler.cpp.inc": "d783e28c0b62afc0f30cd916e390a3040a4d8dd2d13047533f0ca2c6d07111be",
+          "packages/dolphin_internal_bridge/core/iCubeInterpreter_Paired.cpp.inc": "ecd1f7da9edb9d88398321f9566728527d5d6be4ae9e1636bf62353e969ce765"
+        },
+        "compiledSourcePostimages": {
+          "AchievementManager.cpp": "5cb5fa80bf2d1aac7dcf1d67117316eb09e4f03f210f4b4b0eb3526555dca716",
+          "NeoStationBridge.mm": "a319e1d830d59447170296f60053169b76e2d5d5dc525c2f8e93a54125a750dc"
+        },
+        "compiledHostInputs": {
+          "build-utils/patch_dolphin_internal_core_v2.py": "cc4aa940c8f5e16f09f2899b8e3ce4e82115fe1de00956636a927cdd6edd9cd3",
+          "packages/dolphin_internal_bridge/core/NeoStationAchievementPresentation.inc": "8402b3b8600a6b95ac71582023257eca506f223933ff4ca8994ace7560228980",
+          "packages/dolphin_internal_bridge/core/NeoStationAchievementSession.inc": "5ac165e4bd027155b708bfba3a715f06be7fdd59570c6fa805d873a700b9a730",
+          "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "04574c0bbc4a72f0bd278fb0633d331fcbc49431318cac89e2653c6b133443e7",
+          "packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc": "17e4f2d7cfc14c02b855739f6686a55d7bb7ff7fdb78a2c030e9734e1a298b4b",
+          "packages/dolphin_internal_bridge/core/NeoStationPerformance.inc": "d20b1f552d36db92869226df7a3a8e9e5733fe21316b5a2fc578467f71af135d",
+          "packages/dolphin_internal_bridge/core/NeoStationSavestates.inc": "b65ffe87f347d579314316d09980a7d9ee6a3a016045c839f71eb8cd7637df20",
+          "packages/dolphin_internal_bridge/core/NeoStationSession.inc": "cb01b549f3453461625a7ad7586b25d11680890a33a89b27cc9fb4a3595ec3b9",
+          "packages/dolphin_internal_bridge/core/NeoStationStateCompression.inc": "99810629d90591bbd0dd614e77b283a75c2f3332e29ab0d1a938e34305d61780",
+          "packages/dolphin_internal_bridge/core/iCubeCachedInterpreter.cpp.inc": "2b3fa1da23e2d1aa6f2b5a500468275dcefecc5b978ca5d4647b01979adef8b7",
+          "packages/dolphin_internal_bridge/core/iCubeCachedInterpreter.h.inc": "fe8c45e1c39cdd153abf06dd149bc5e595222f78ee32dd82575232c8b8bd4af5",
+          "packages/dolphin_internal_bridge/core/iCubeCachedInterpreterBlockCache.cpp.inc": "dd3caa0aa1e31afb384f6f0e65c9f6097a2249c9391c9da3ebaca56cc7a2742f",
+          "packages/dolphin_internal_bridge/core/iCubeCachedInterpreterBlockCache.h.inc": "cdbb584d294501d3f4984b9327644a92356d300059b5c6d8945e9172c6846a38",
+          "packages/dolphin_internal_bridge/core/iCubeCachedInterpreterEmitter.cpp.inc": "6cd78a361de5d543cafde4cf01d6e4715546aaee20e5b1ad3f56c4b71142f745",
+          "packages/dolphin_internal_bridge/core/iCubeCachedInterpreterEmitter.h.inc": "2217e4ab627051faf69754359af089928e9c05b206e078bf92adb889f7f5653a",
+          "packages/dolphin_internal_bridge/core/iCubeCachedInterpreter_Disassembler.cpp.inc": "d783e28c0b62afc0f30cd916e390a3040a4d8dd2d13047533f0ca2c6d07111be",
+          "packages/dolphin_internal_bridge/core/iCubeInterpreter_Paired.cpp.inc": "ecd1f7da9edb9d88398321f9566728527d5d6be4ae9e1636bf62353e969ce765"
+        },
+        "physicalDeviceTested": false,
+        "installed": true,
+        "coreRecompiled": true
+      },
+      "armsx2": {
+        "result": "authenticated",
+        "kind": "armsx2",
+        "execution": {
+          "source": "8cbc70c13d16870a270141a5576e5d6f22132781",
+          "tree": "93da03c5fdf1581ff6ec00be40ac4730c3dd0213",
+          "run": 50420767389,
+          "attempt": 1
+        },
+        "job": 155570251834,
+        "artifact": 17283796626,
+        "archiveSHA256": "dd24258372a3a6cb2872cdcb414216b95168dcb958c7821e6464c8d2b427d4c6",
+        "archiveBytes": 19309361,
+        "artifactName": "ARMSX2Core-8cbc70c13d16870a270141a5576e5d6f22132781",
+        "republished": null,
+        "identity": {
+          "schema_version": 1,
+          "repository": "https://github.com/ARMSX2/ARMSX2.git",
+          "revision": "8bf12a1a42e5181a04e7e653ac94a95a47008e16",
+          "release": "iOSv2.6.1",
+          "baseline": "9d989ca933a85bb2f1d111fd3b9e5742ac7d2fbe",
+          "abi_version": 11,
+          "host_commit": "8cbc70c13d16870a270141a5576e5d6f22132781",
+          "sha256": "4f703dc9cc961b8b9cbe4d41af3b309988895522c99a6e334cc2bcb5bf4ad5f5",
+          "architectures": [
+            "arm64"
+          ],
+          "signature": "ad-hoc; sideloading must re-sign",
+          "shader_chains": true,
+          "bundled_shader_presets": 12,
+          "bundled_shader_files": 28,
+          "bundled_shader_sha256": {
+            "ATTRIBUTION.md": "b19d6ac810da2d9167796fbc4ab98d188dd1cd89095d58b12024c59a435fae0d",
+            "armsx2-tracer/armsx2-scanline.slang": "e7e8300dc165d6520653337cc1734ef4ee04540407c63ab0251786460c8e0737",
+            "armsx2-tracer/armsx2-scanline.slangp": "f5a3be45776adf907e09027c9a67272725287212947f6b0bf4c5a91bc986bdb6",
+            "presets/.gitattributes": "209b77ca21b2faff6b7b0fce90dfd863d0598655c77890f0d86bf6f94d59845d",
+            "presets/crt/crt-aperture.slangp": "71ea5ae6ca681ac45e74bb1af694d72a5bebf80a272b0766a2e7f1f62d78cc06",
+            "presets/crt/crt-easymode.slangp": "3e624916ca4e3bc8660c0b00b3abcb262b03b2699137a03d8171d936054a1fd5",
+            "presets/crt/crt-geom.slangp": "094d5133a3b6fbb4c2e6cba65141e5b850517aa3201bea7bdb41e4899087b60b",
+            "presets/crt/crt-hyllian-fast.slangp": "7fda3944ba33c65e9ff8fff440628ba7a0113312d420d06f69c666136e1ae201",
+            "presets/crt/shaders/crt-aperture.slang": "c4089fefc87e968c91d55d31c0f54f4bfb573b7a458cdde7f76c3e3e4c877958",
+            "presets/crt/shaders/crt-easymode.slang": "cacb1595c7988619c29b46cc283e2140f25cf14a9d104fcf6c28f197ee4b29a3",
+            "presets/crt/shaders/crt-geom.slang": "6533ad97601445f35a1b4f25ad54974ee9983fef0337ffec11c9c372226dbb58",
+            "presets/crt/shaders/hyllian/crt-hyllian-fast.slang": "4b8dc17d092440d6e1edd31aaea41165bc491e82e112ddb974f1db2d450be11e",
+            "presets/crt/shaders/zfast_crt/zfast_crt_finemask.slang": "0214419beed4c08d991288e90f8a73700fd7da567a454ad2ffe725b3b6eea366",
+            "presets/crt/shaders/zfast_crt/zfast_crt_impl.inc": "e1006274577b85f18ed793856b46f92d5cd6f6207a98af398004644006907bf1",
+            "presets/crt/zfast-crt.slangp": "fa3a7f37344f351572e692bc317a21f89f30628c08c09adc1091e4900f1f8e11",
+            "presets/handheld/lcd3x.slangp": "73aad2f4b1b548d9ea566cd3c72dbad433594235aed00115013b1ec46bf4c2d9",
+            "presets/handheld/sameboy-lcd.slangp": "77e23ca1b427e99fcd2cc0821d8b6370a51339e63f613bcbbbae31b1b5b370a6",
+            "presets/handheld/shaders/lcd3x.slang": "58cb684d42d3ab336aefedb7f961bf551428d21d7371d2fa9eae64cbdaafcdec",
+            "presets/handheld/shaders/sameboy-lcd.slang": "9cb12c233a13b2a6ca4d87c7e828859c5737577409844dc95c4ea8cc63826142",
+            "presets/include/subpixel_masks.h": "540385326e9f4bb0aedd4e669f59dd7ce947b1232ea3fc6b9ca6b685aac6c22c",
+            "presets/pixel-art-scaling/shaders/sharp-bilinear-simple.slang": "d97d47b9f7b399d5bdb9c6d67d11393b80e3e2f4fbec7db4e364f0ccbb5907ae",
+            "presets/pixel-art-scaling/shaders/sharp-bilinear.slang": "c4f6fe011e5e735bd79d7005e57e94798fcd351cc9094a0625f1ffd86c4e423e",
+            "presets/pixel-art-scaling/sharp-bilinear-simple.slangp": "310b6193f770baef6a7485fbc7115b5bdf9e237203aaa1ebe39e154b6895a50d",
+            "presets/pixel-art-scaling/sharp-bilinear.slangp": "059a79b17fe4635420f032cb8c1c42072bf7e9104052f3a6cce564cca17f9b5d",
+            "presets/scanlines/res-independent-scanlines.slangp": "c3ff08a03aa0c44c3ea91920a4cb53f21e681c49f85dbed37ea64e4c0d78d306",
+            "presets/scanlines/scanlines-sine-abs.slangp": "97d1bd369bb9e4a6771b8e0dd5e00e8a2690f936467f5849d27fec1c0d26c376",
+            "presets/scanlines/shaders/res-independent-scanlines.slang": "9f29c110cc191ed599a5fa8f99d393004b7f232a4cd37c12346a60cb32cd6dc8",
+            "presets/scanlines/shaders/scanlines-sine-abs.slang": "8b9aba47622b3e75e9f5475990bee32a513bd3c67e53e0c05516b65fadc681c5"
+          },
+          "performance_overlays": true,
+          "vulkan_moltenvk": true,
+          "device_runtime_tested": false
+        },
+        "payloadFingerprint": "b6b7f9a895a5dd51d3788825ea5f356e23191d764ba58c0a38eaf28191753255",
+        "sourceInputs": {
+          ".github/diagnostics/armsx2_core_component.py": "ed93f6d1b4729f6cac56fee82155a960a465f25751e71134b5ad5bc4f930e4fb",
+          ".github/workflows/armsx2-core.yml": "1256a10a162f96948b5e4ae72886e3b572d3f49e85f1119dcabb9b68a5e91a71",
+          "build-utils/armsx2/build_core.sh": "b0f316e7242b30d912d1b2b30bdfb90f8301a7a252be88578589f23f7e006a1b",
+          "build-utils/armsx2/neostation-core.patch": "a6e62d63d41668f94aac2e50fc2bd5a6f8e03ac65dc2308d1087f84dd8551bd0",
+          "build-utils/armsx2/prepare_source.py": "820e5228b89e089855b9aef0870b913f477dee81c87028390a9891c2c891765c",
+          "build-utils/armsx2/source.json": "37dcff4ad401e16cde0600f921eb7182becb09b1a41334a32c2998600098e146",
+          "build-utils/armsx2/upstream-files.json": "474a96739194120ccb8ab732d3096471749e87597951c753c3ce83030f5fee9d",
+          "build-utils/armsx2/verify_core.py": "381de70ddcb991cf5ef9eb8682c28ae288c841a2ffe73b84ac4f1ac1bba2f76f",
+          "packages/armsx2_internal_bridge/core/ARMSX2BlendingAccuracy.h": "d1ea3a2c8de4d8f5fd8bcf5b84cb095bf17df7d5591b7b3e7c5a87fece31fd25",
+          "packages/armsx2_internal_bridge/core/ARMSX2BlendingAccuracy.inc": "884095f1beaa0e0941e478ac2dbb334725de9dfacf05c371b4731f0b754efe74",
+          "packages/armsx2_internal_bridge/core/ARMSX2Core.mm": "50f6e6f95d3fa1843e9278e7261680bacd5eae81ff6f5a62135300199b033346",
+          "packages/armsx2_internal_bridge/core/ARMSX2GraphicsAssets.inc": "a65adc1f0570c7c25fb2215555fef11dbbc4825b5284575dcc7454c820b73171",
+          "packages/armsx2_internal_bridge/core/ARMSX2MetalSettings.inc": "532002c6689025ad430c1f585cbcc8410e754f2d5eb9939b96b7132d08f13a1d",
+          "packages/armsx2_internal_bridge/core/ARMSX2Patches.inc": "d8c3b357e74f9947b752316d9d4ae494eef580c3ef977d4f028c428a333bde40",
+          "packages/armsx2_internal_bridge/core/ARMSX2RALaunchSettings.h": "8c1d5ff315f5118c25a87ce0ae4cae88f2f18fdac3f687b7ea2a47d8f2c23ab8",
+          "packages/armsx2_internal_bridge/core/ARMSX2ShaderLibrary.h": "40fe839454ddad11820a28405abafbbae0aa82359231c8526c3d29f02e6052b8",
+          "packages/armsx2_internal_bridge/core/ARMSX2TextureReplacements.inc": "a747bbd973b15910f4993550653e59e3efc68397eb0c54269ae38c961942b8d3",
+          "packages/armsx2_internal_bridge/core/RETROACHIEVEMENTS_SESSION.md": "b007786a3586e61de7eab338cfffc4a9e7d70069c61bd9965c85f4f38e0484c9",
+          "packages/armsx2_internal_bridge/core/exports.txt": "6d645df4e4df141cc5b35ad83d469e0c167f897e92e6c8a46dff8704d108be83",
+          "packages/armsx2_internal_bridge/core/shaderc-exports.txt": "837204ca2f25390656dd526524fbd13a5aee733c3b4d81169ae676afe7c741cf",
+          "packages/armsx2_internal_bridge/core/target.cmake": "ecf77a93c0292977d9828aad0bdfa8909abe1850cc4bc452994d01051008327a",
+          "packages/armsx2_internal_bridge/ios/Classes/ARMSX2CoreABI.h": "6e1c5cb83564b7ca6a01e200a5ab38a3856a1f41dc536e76f4ad62ad83ee1294",
+          "packages/armsx2_internal_bridge/ios/Classes/ARMSX2GraphicsHacks.h": "fa1e193bc9f63f1a8177bfe3a49f6820233fb8108ff071d9c771fe10b30c0cb1",
+          "packages/armsx2_internal_bridge/ios/Classes/ARMSX2MetalSettings.h": "b315dc04a8cbed879949ea180cb52e69622bd73d62f06f6b16d9d1ca2c70fe08",
+          "test/armsx2_core_build_test.py": "e88a380248125ae5afb22cc82cf27606eac45bb8d4c3a0ac0f6d0526a3e25e78"
+        },
+        "compiledSourcePostimages": {
+          "common/Darwin/DarwinMisc.cpp": "098e4ab16520386e400d167274abdec356f8e82b10477c2935dc465baa2aefaa",
+          "pcsx2/CDVD/CDVD.cpp": "4cbe5fa3f21540d2b3ff19becaa08c4cd1baf07ea64c2bda807cd31504d60eee",
+          "pcsx2/GS/Renderers/HW/GSTextureReplacements.cpp": "f49266607411c1f7966308b83e4172d8b6504e0ce3e8e52a0185948b854a05e6",
+          "pcsx2/GS/Renderers/HW/GSTextureReplacements.h": "a075c5d039c6c516f4796035d15b5bfba014059e0b6d158e45433798cae0c4cf",
+          "pcsx2/GS/Renderers/Metal/GSMTLDeviceInfo.mm": "5d5ed26233d1e518a30f598d8d371a7dde44bc926a75c73ec683e408fcf755bc",
+          "pcsx2/GS/Renderers/Vulkan/GSDeviceVK.cpp": "36391e72a25a3440ac1be5daaa720892ca584a72ecb5eb59e1ff597f4322680f",
+          "pcsx2/GS/Renderers/Vulkan/VKSwapChain.cpp": "c8191fbf795fdd29be6385ff0cd237e1d58c32ff45c83bc295329adcb542208f",
+          "pcsx2/Host.cpp": "b0c1ea62ce466acd88059c69690f0710cb46090116ac7e326cbe7444c98e7e11",
+          "platforms/ios/3rdparty/librashader/CMakeLists.txt": "4cbc63a2fa8499d1be7268053e600cf20071a7c6db6ac09d201db3aa00d701e4",
+          "platforms/ios/Bridge/ARMSX2Bridge+Input.mm": "f58c623aa214f296b3d6401cec8d4f4b2c1e0b44db50e839141312315fdcd935",
+          "platforms/ios/CMakeLists.txt": "3cfe8989a76fb2f6e668afc6fbfa0dee22d42f961f89d4e4482e6661c21b9f06",
+          "platforms/ios/Runtime/HostImpls.mm": "a823a5e1ce6514aaad4091ff4da4461515950748b705ee743aaef5e88bb6984d",
+          "platforms/ios/Runtime/IOSRuntime.mm": "803d534d371053f1375a9852bc01b6c7918261d307f2f2482fd975e8f441058e",
+          "platforms/ios/cmake/SearchForStuff.cmake": "dc44dcf37cedfce6c1cf3e8632979e58fe45080f89ca5c0b50900157562c9948"
+        },
+        "physicalDeviceTested": false,
+        "installed": true,
+        "coreRecompiled": false
+      },
+      "libretro": {
+        "result": "authenticated",
+        "kind": "libretro",
+        "artifact": 17770056658,
+        "run": 51588286264,
+        "source": "7d7f7f7ea6290557afdfb14fdac3b0e6ff568e62",
+        "name": "LibretroCores-7d7f7f7ea6290557afdfb14fdac3b0e6ff568e62",
+        "bytes": 56763833,
+        "sha256": "34fd437e05806cf20eaa8139ebb49141c7e46382b0727e5e3a4e568218991797",
+        "destination": "dist/libretro",
+        "workflow": ".github/workflows/libretro-cores.yml",
+        "expiresAt": "2027-01-07T13:06:28Z",
+        "republished": null
+      },
+      "melonx-dependencies": {
+        "result": "authenticated",
+        "kind": "melonx-dependencies",
+        "artifact": 12458409441,
+        "run": 39854858591,
+        "source": "66737aa9c959eb5915264bf178f179bda8643314",
+        "name": "MeloNX-native-dependencies-66737aa9c959eb5915264bf178f179bda8643314",
+        "bytes": 49178074,
+        "sha256": "12a1e4c7bf1c970c218ebddead965a51c3aa57af4d0e1fb5c0523ca8b1340261",
+        "destination": "dist/melonx-native",
+        "workflow": ".github/workflows/melonx-native-dependencies.yml",
+        "expiresAt": "2026-11-05T21:09:37Z",
+        "republished": {
+          "build": 916,
+          "source": "1e3299179eeaba9ae8f54925fd93b67d44cfc60c",
+          "run": 48898440196,
+          "attempt": 1,
+          "job": 150384147051,
+          "artifact": 16581153322,
+          "name": "RewindBox-Build916-1e3299179eeaba9ae8f54925fd93b67d44cfc60c-attempt1-component-melonx-dependencies",
+          "bytes": 49179302,
+          "sha256": "17bc9908a73e09aa35a80a608160d37a8c5a50500d0dd5bf4a3575934a10480a"
+        },
+        "originPurged": true
+      },
+      "xenia": {
+        "component": "xenia",
+        "pin": "build-utils/xenia/core-pin.json",
+        "pinSha256": "d676a6db818e405e2dc8e2b7829259b1dd02713cb58271e8ce84922d2ddf20ba",
+        "payloadFingerprint": "97aa189a12af64d87c9ff97ad6896f33dd4f747f42189e6361522b50e2e1f2c6",
+        "packagedFingerprint": "97aa189a12af64d87c9ff97ad6896f33dd4f747f42189e6361522b50e2e1f2c6",
+        "binaries": {
+          "ios-arm64": "71cbe55c14e01632727016914ade45adbd4bdc8a47c8a5f704403863f6d69cbe"
+        },
+        "sideImages": []
+      },
+      "s2arm": {
+        "component": "s2arm",
+        "pin": "build-utils/s2arm/engine-pin.json",
+        "pinSha256": "73eaa5aac4b9847ed82e698efe10c2a5608a676cec5b4c4ea140df1f9d82c3bb",
+        "payloadFingerprint": "3c8994e2b432e8517198ce8c62d2c3e0f9fc5e6aa9af9fbede23057e7532ab4a",
+        "packagedFingerprint": "3c8994e2b432e8517198ce8c62d2c3e0f9fc5e6aa9af9fbede23057e7532ab4a",
+        "binaries": {
+          "NS2Pro.framework/Info.plist": "44dac793ca3bc49870f56c528aefebb7cb2b7b9b44cb0c8d7f27472e0020856f",
+          "NS2Pro.framework/LICENSE": "fabdc0b5765c50ec6cd12f2c64900946fd2bc990a5a9d1575400400086175c24",
+          "NS2Pro.framework/NS2Pro": "08a4abe87c8f4c940f9a81c30b85d86ac1b1c923a54c2b0622f632973629e4a4",
+          "S2ArmEngine.framework/Headers/rb_guest.h": "87f01b8b1e1a72c99a4c688a2e29af750d5f0796ace38b30c4e2ca48f65bf7fe",
+          "S2ArmEngine.framework/Info.plist": "fff7a6d26519626cd7ef3d92e1bc3b3c53bfc22cd6002559a3c2673914f0028e",
+          "S2ArmEngine.framework/RBIndirect/expand.metallib": "393599e1d509b016579b36922e44ad8a976d38cf4e4920bb0f09c67e8fa593b8",
+          "S2ArmEngine.framework/RBIndirect/mask-check.metallib": "cb815a03224602197fd8f330343987c6881b60eff7a136436bc652c14aa40b86",
+          "S2ArmEngine.framework/RBIndirect/mask.metallib": "e39c8b7958d8f4f8b2ebdefbf835e97dfe1ab961e56bbb3ed0f3b74d60d2c15c",
+          "S2ArmEngine.framework/RBIndirect/widen.metallib": "6ec2f2140a580d68fae4408a74ddb0cd72712ddade32220326eebf6a70f408be",
+          "S2ArmEngine.framework/S2ArmDirectChain.txt": "f7d62a4cfac858ef5ec9a66a0c3fde00ac282d07e647bc7bd9e7b894e13c1c65",
+          "S2ArmEngine.framework/S2ArmEngine": "c84dabd9494064937ebdbf4584e26e07d971568d5a03bf5ba67b7fc2375d3d5c",
+          "S2ArmEngine.framework/S2ArmShaderXfp.txt": "ff27ab24225d19bbaccc9c542807f476e6aa0e04f614bd4e2dbc9f27914b1cb3",
+          "S2ArmEngine.framework/en.lproj/InfoPlist.strings": "a0d7779fc0fd3092ff2eb5a3d6e548a7d0f173a3b67427d8233bc0141d6b166d",
+          "S2ArmEngine.framework/en.lproj/S2ArmHost.strings": "ab2176ab6120625ed26fec53bfb35c7019221f53e37da4d8f405cff9e558fb8a",
+          "S2ArmEngine.framework/fr.lproj/S2ArmHost.strings": "c0470855b2cf94914507c58fdf2105b9140adc166a913b3841bab0c6207ad731",
+          "S2ArmEngine.framework/zh-Hans.lproj/InfoPlist.strings": "78c7f16614b9144af93c0ea52a182587046abd4fcade2d941e16f26c983d1b1d",
+          "S2ArmEngine.framework/zh-Hans.lproj/S2ArmHost.strings": "1d6cf8c6915c23f42083a76ae4accfe50b61f5c435af9a8c14ef4081f3c2e15c",
+          "prepare/S2ArmPrepare.xcframework.zip": "5dabe74b8951efb0970ca89e341810752a84a7957049d07d70f5992be6799008",
+          "sysdata/SHA256SUMS": "d69cee225120276ede73c2a7710a2f40df0fc85443f498254538b24f557ace29"
+        },
+        "sideImages": []
+      },
+      "azahar_metal": {
+        "component": "azahar_metal",
+        "pin": "build-utils/azahar_metal/core-pin.json",
+        "pinSha256": "1fadba7aaebb03b5210fe6f354a60b98823b40944df0288e827743d7aea83b64",
+        "payloadFingerprint": "b32a0b5bd1ffca7eb966c9eddc1ded82ebd5db4c8d8e46cd49c2c7f7f3c9e562",
+        "packagedFingerprint": "b32a0b5bd1ffca7eb966c9eddc1ded82ebd5db4c8d8e46cd49c2c7f7f3c9e562",
+        "binaries": {
+          "ios-arm64": "0a78ac4406459251cf4709e21c61710d4c16bca6b2efb5776bb31a2fec70d99d"
+        },
+        "sideImages": []
+      },
+      "beetle_metal": {
+        "component": "beetle_metal",
+        "pin": "build-utils/beetle_metal/core-pin.json",
+        "pinSha256": "5c45ff0584b2352dd59c14d989315a6e682e441cdb56a78ae68a4cd7fcafc40f",
+        "payloadFingerprint": "d734d412cef3a7204349d8530ffa991bbdb5f4515c0b7370ac5b10ab031218f0",
+        "packagedFingerprint": "d734d412cef3a7204349d8530ffa991bbdb5f4515c0b7370ac5b10ab031218f0",
+        "binaries": {
+          "ios-arm64": "563afe1ba36e265d2aad226ca04e2d0ad3f4640b00637e6bbb0107ccf9635ab6"
+        },
+        "sideImages": []
+      },
+      "desmume_metal": {
+        "component": "desmume_metal",
+        "pin": "build-utils/desmume_metal/core-pin.json",
+        "pinSha256": "bf81eeadf69d344804a1ae5f3e17ead5443e4bcb657075a25beb3629a4b96096",
+        "payloadFingerprint": "64e9318b8667d80c6c6b42db228b71193748c20a2f19e903ee3d513afbe41a59",
+        "packagedFingerprint": "64e9318b8667d80c6c6b42db228b71193748c20a2f19e903ee3d513afbe41a59",
+        "binaries": {
+          "ios-arm64": "fdeff9947be60b994afe2ae4a1f9a715badb5319e99b2f9ff11d45fb415b0e9f"
+        },
+        "sideImages": []
+      }
+    },
+    "physicalDeviceTested": false,
+    "gameTested": false,
+    "fpsGainProven": false
+  },
+  "nativeImages": 104,
+  "images": {
+    "imageCount": 104,
+    "changedFromBase": [
+      "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
+      "Frameworks/BeetleMetalCore.framework/BeetleMetalCore",
+      "Frameworks/DesmumeMetalCore.framework/DesmumeMetalCore",
+      "Frameworks/DolphinCore.framework/DolphinCore",
+      "Frameworks/MeloNXCore.framework/MeloNXCore",
+      "Frameworks/S2ArmEngine.framework/S2ArmEngine",
+      "Frameworks/libretro_internal_bridge.framework/libretro_internal_bridge",
+      "Frameworks/melonx_internal_bridge.framework/melonx_internal_bridge",
+      "Frameworks/rpcs3_internal_bridge.framework/rpcs3_internal_bridge",
+      "Runner"
+    ],
+    "undeclaredChanges": [
+      "Frameworks/libretro_internal_bridge.framework/libretro_internal_bridge",
+      "Frameworks/melonx_internal_bridge.framework/melonx_internal_bridge",
+      "Frameworks/rpcs3_internal_bridge.framework/rpcs3_internal_bridge"
+    ],
+    "added": [],
+    "removed": [],
+    "retainedVerified": 45,
+    "replacedVerified": 2,
+    "mustChangeVerified": 7
+  },
+  "newRPCS3Payload": {
+    "compiledPayloadFingerprint": "22187a0a6c7967b00ecb5a6cb452ef48adbc7eca5c351ad6a3a2193008a2de72",
+    "installName": "@rpath/libRPCS3Core.dylib",
+    "signed": true,
+    "definedSymbols": 92,
+    "metadata": {
+      "nonSignatureLoadCommandsSHA256": "37edfaf6f534d18f34a39fcb2d262d70e7d6e222bc9f73f23bea6a9873a08375",
+      "nonSignatureLinkeditSHA256": "e6d271ee0751527a2ae0e36beafef41eb20e697b4eb48ddc8796304ce3fb24f6",
+      "nonSignatureLoadCommandsUnchanged": true,
+      "nonSignatureLinkeditUnchanged": true,
+      "alignmentPaddingDifference": 8
+    }
+  },
+  "newMeloNXPayload": {
+    "source": "982b5dc21d78e585c43518779e29580260a6a494",
+    "run": 51981364286,
+    "originalCoreSHA256": "4c10bf41b8260b0d01f0b6472b893837811d1f9896c7587fe44ae22dbc8f7bce",
+    "packagedCoreFingerprint": "e92ffa472120300e0405ed3a5d5a3bd4191ff82d20f1de1b00ca88712d41c872",
+    "originalPayloadMatched": true,
+    "requiredExports": 47,
+    "signatureCryptographicallyVerifiedHere": false,
+    "physicalDeviceTested": false
+  },
+  "retainedNativePayloadsVerified": true,
+  "pinnedEngines": {
+    "xenia": {
+      "component": "xenia",
+      "packagedFingerprint": "97aa189a12af64d87c9ff97ad6896f33dd4f747f42189e6361522b50e2e1f2c6",
+      "sideImages": []
+    },
+    "s2arm": {
+      "component": "s2arm",
+      "packagedFingerprint": "3c8994e2b432e8517198ce8c62d2c3e0f9fc5e6aa9af9fbede23057e7532ab4a",
+      "sideImages": []
+    },
+    "azahar_metal": {
+      "component": "azahar_metal",
+      "packagedFingerprint": "b32a0b5bd1ffca7eb966c9eddc1ded82ebd5db4c8d8e46cd49c2c7f7f3c9e562",
+      "sideImages": []
+    },
+    "beetle_metal": {
+      "component": "beetle_metal",
+      "packagedFingerprint": "d734d412cef3a7204349d8530ffa991bbdb5f4515c0b7370ac5b10ab031218f0",
+      "sideImages": []
+    },
+    "desmume_metal": {
+      "component": "desmume_metal",
+      "packagedFingerprint": "64e9318b8667d80c6c6b42db228b71193748c20a2f19e903ee3d513afbe41a59",
+      "sideImages": []
+    }
+  },
+  "rpcs3BridgeLinksCentralSession": true,
+  "actualTranslationAndSessionPluginsPresent": true,
+  "retainedNeoPlay": {
+    "build": "981",
+    "commit": "462098c087e2a4ba4384f3e57bbd3366629f4fab",
+    "neoplayPackaged": true,
+    "controllerBatteryPackaged": true,
+    "appleTVSystemRoutePackaged": true,
+    "nativeLinkage": "static_framework",
+    "nativeImage": "Payload/NeoStation.app/Runner",
+    "nativeImageSHA256": "6dd265a98c41b7ff603200feedbf91fcc026f21fec2cdcd59599886b7c0b9a4b",
+    "physicalTVValidation": false,
+    "physicalControllerValidation": false
+  },
+  "shaderCompilerIsolation": {
+    "build": "981",
+    "kitSha256": "0830277754be3cff1801b23d9be2d13c486884fc3328c2e52489dd33ca8f71c9",
+    "publicExportCount": 62,
+    "compilerExports": 0,
+    "oldDolphinWeakSwizzles": [],
+    "compilerIsolationPackaged": true,
+    "physicalDeviceGameplayValidated": false
+  },
+  "physicalDeviceTested": false,
+  "gameTested": false,
+  "fpsGainProven": false
+}
