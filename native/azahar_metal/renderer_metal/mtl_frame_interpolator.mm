@@ -989,8 +989,16 @@ bool PresentEnhancer::EnsureFiResources(Scheduler& scheduler, u32 surf_w, u32 su
             return false;
         }
 
-        const u32 mv_w = std::max<u32>(surf_w / 4u, 16u);
-        const u32 mv_h = std::max<u32>(surf_h / 4u, 16u);
+        // Cap the flow grid at 320px preserving aspect ratio to cut ALU/RANSAC/DRAM cost ~3.7x
+        // while keeping full-resolution Retina synthesis sharp.
+        constexpr u32 kMaxFlowDim = 320u;
+        u32 mv_w = std::max<u32>(surf_w / 4u, 16u);
+        u32 mv_h = std::max<u32>(surf_h / 4u, 16u);
+        const u32 mv_max = std::max<u32>(mv_w, mv_h);
+        if (mv_max > kMaxFlowDim) {
+            mv_w = std::max<u32>(16u, (mv_w * kMaxFlowDim + mv_max / 2u) / mv_max);
+            mv_h = std::max<u32>(16u, (mv_h * kMaxFlowDim + mv_max / 2u) / mv_max);
+        }
         const u32 l16_w = std::max<u32>(mv_w / 4u, 8u);
         const u32 l16_h = std::max<u32>(mv_h / 4u, 8u);
         const u32 coarse_bx = (l16_w + 7u) / 8u;
@@ -1272,7 +1280,7 @@ void PresentEnhancer::EncodeFlowAndInterpolate(Scheduler& scheduler,
                                    beforeEncoderStages:MTLStageDispatch
                                      visibilityOptions:MTL4VisibilityOptionDevice];
 
-                        // Step 2: Wide coarse 1/16 YCoCg search [-24,+24] x [-12,+12]
+                        // Step 2: Coarse 1/16 YCoCg search [-16,+16] x [-8,+8]
                         [enc setComputePipelineState:fg_coarse_pso];
                         [tc setTexture:fg_luma16[curr].gpuResourceID atIndex:0];
                         [tc setTexture:fg_luma16[prev].gpuResourceID atIndex:1];

@@ -1093,8 +1093,8 @@ kernel void azahar_fg_luma_pyramid(
     }
 }
 
-// Coarse 8x8 YCoCg block matcher at 1/16 res spanning [-24,+24] x [-12,+12]
-// (+/-384 full-res px/frame). Threadgroup: 16x8 (128 threads).
+// Coarse 8x8 YCoCg block matcher at 1/16 res spanning [-16,+16] x [-8,+8].
+// Threadgroup: 16x8 (128 threads).
 kernel void azahar_fg_block_match_coarse(
     texture2d<half, access::read> cur  [[texture(0)]],
     texture2d<half, access::read> prev [[texture(1)]],
@@ -1110,7 +1110,7 @@ kernel void azahar_fg_block_match_coarse(
     if (b.x >= p.block_grid.x || b.y >= p.block_grid.y) return;
 
     threadgroup half4 blk[64];
-    threadgroup half4 win[56 * 32];
+    threadgroup half4 win[40 * 24];
     threadgroup uint  sg_best[8];
     threadgroup float sg_zsad[8];
     threadgroup float3 sg_mean[8];
@@ -1170,38 +1170,38 @@ kernel void azahar_fg_block_match_coarse(
         return;
     }
 
-    for (uint k = li; k < 1792u; k += 128u) {
-        const int wy = int(k / 56u);
-        const int wx = int(k - uint(wy) * 56u);
-        const int2 qpos = clamp(orig + int2(wx - 24, wy - 12), int2(0), int2(W - 1, H - 1));
+    for (uint k = li; k < 960u; k += 128u) {
+        const int wy = int(k / 40u);
+        const int wx = int(k - uint(wy) * 40u);
+        const int2 qpos = clamp(orig + int2(wx - 16, wy - 8), int2(0), int2(W - 1, H - 1));
         win[k] = prev.read(uint2(qpos));
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    // Stage 1: step-2 25x13 grid (325 positions) covering [-24,+24] x [-12,+12].
+    // Stage 1: step-2 17x9 grid (153 positions) covering [-16,+16] x [-8,+8].
     uint key1 = 0xFFFFFFFFu;
-    for (uint idx = li; idx < 325u; idx += 128u) {
-        const uint gy = idx / 25u;
-        const uint gx = idx - gy * 25u;
+    for (uint idx = li; idx < 153u; idx += 128u) {
+        const uint gy = idx / 17u;
+        const uint gx = idx - gy * 17u;
         const uint ox = gx * 2u;
         const uint oy = gy * 2u;
         half acc = 0.0h;
-        const int base = int(oy) * 56 + int(ox);
+        const int base = int(oy) * 40 + int(ox);
         for (int y = 0; y < 8; y += 2) {
             const int bi0 = y * 8;
-            const int wi0 = base + y * 56;
+            const int wi0 = base + y * 40;
             acc += azahar_fi_ycocg_dist(blk[bi0],     win[wi0])
                  + azahar_fi_ycocg_dist(blk[bi0 + 2], win[wi0 + 2])
                  + azahar_fi_ycocg_dist(blk[bi0 + 4], win[wi0 + 4])
                  + azahar_fi_ycocg_dist(blk[bi0 + 6], win[wi0 + 6]);
             const int bi1 = bi0 + 8;
-            const int wi1 = wi0 + 56;
+            const int wi1 = wi0 + 40;
             acc += azahar_fi_ycocg_dist(blk[bi1 + 1], win[wi1 + 1])
                  + azahar_fi_ycocg_dist(blk[bi1 + 3], win[wi1 + 3])
                  + azahar_fi_ycocg_dist(blk[bi1 + 5], win[wi1 + 5])
                  + azahar_fi_ycocg_dist(blk[bi1 + 7], win[wi1 + 7]);
         }
-        const float sad1 = float(acc) + 0.0005f * float(abs(int(ox) - 24) + abs(int(oy) - 12));
+        const float sad1 = float(acc) + 0.0005f * float(abs(int(ox) - 16) + abs(int(oy) - 8));
         const uint k1 = (as_type<uint>(sad1) & ~0x7FFu) | (oy << 6u) | ox;
         key1 = min(key1, k1);
     }
@@ -1220,13 +1220,13 @@ kernel void azahar_fg_block_match_coarse(
         const int best1_y = int((best1 >> 6u) & 0x1Fu);
         const int ry = int(li / 3u) - 1;
         const int rx = int(li % 3u) - 1;
-        const uint cx = uint(clamp(best1_x + rx, 0, 48));
-        const uint cy = uint(clamp(best1_y + ry, 0, 24));
+        const uint cx = uint(clamp(best1_x + rx, 0, 32));
+        const uint cy = uint(clamp(best1_y + ry, 0, 16));
         half acc = 0.0h;
-        const int base = int(cy) * 56 + int(cx);
+        const int base = int(cy) * 40 + int(cx);
         for (int y = 0; y < 8; ++y) {
             const int bi = y * 8;
-            const int wi = base + y * 56;
+            const int wi = base + y * 40;
             acc += azahar_fi_ycocg_dist(blk[bi],     win[wi])
                  + azahar_fi_ycocg_dist(blk[bi + 1], win[wi + 1])
                  + azahar_fi_ycocg_dist(blk[bi + 2], win[wi + 2])
@@ -1236,7 +1236,7 @@ kernel void azahar_fg_block_match_coarse(
                  + azahar_fi_ycocg_dist(blk[bi + 6], win[wi + 6])
                  + azahar_fi_ycocg_dist(blk[bi + 7], win[wi + 7]);
         }
-        const float sad2 = float(acc) + 0.0005f * float(abs(int(cx) - 24) + abs(int(cy) - 12));
+        const float sad2 = float(acc) + 0.0005f * float(abs(int(cx) - 16) + abs(int(cy) - 8));
         key2 = (as_type<uint>(sad2) & ~0x7FFu) | (cy << 6u) | cx;
     }
     key2 = simd_min(key2);
@@ -1246,8 +1246,8 @@ kernel void azahar_fg_block_match_coarse(
     if (sg == 0u) {
         const uint k2 = simd_min(sl < sg_count ? sg_best[sl] : 0xFFFFFFFFu);
         if (sl == 0u) {
-            const int dx = int(k2 & 0x3Fu) - 24;
-            const int dy = int((k2 >> 6u) & 0x1Fu) - 12;
+            const int dx = int(k2 & 0x3Fu) - 16;
+            const int dy = int((k2 >> 6u) & 0x1Fu) - 8;
             float best = as_type<float>(k2 & ~0x7FFu);
             int2 vec = int2(dx, dy);
             if (zsad <= best * 1.01f + 0.04f) {
@@ -1354,7 +1354,7 @@ kernel void azahar_fg_coarse_smooth(
             }
             const uint wi = wk & 0xFFu;
             const uint wc = th_cnt[wi];
-            tg_global_c = (wc * 6u >= tg_n_tex && wc >= 4u) ? (th_sum[wi] / float(wc)) : float2(0.0f);
+            tg_global_c = (wc * 6u >= tg_n_tex && wc >= 3u) ? (th_sum[wi] / float(wc)) : float2(0.0f);
             global_mv_out[0] = tg_global_c * 4.0f; // mv4 units
         }
     } else if (li == 0u) {
