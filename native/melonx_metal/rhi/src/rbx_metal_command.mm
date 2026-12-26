@@ -1254,7 +1254,8 @@ static void AttachMetal4CommitFeedback(
     uint64_t cmdSeq,
     uint64_t signalVal,
     uint64_t preloadTag,
-    const char *origin) API_AVAILABLE(ios(26.0), macos(26.0)) {
+    const char *origin,
+    bool isPresent = false) API_AVAILABLE(ios(26.0), macos(26.0)) {
     if (!opts) return;
     if (state) {
         state->inFlightHandlers.fetch_add(1u, std::memory_order_acq_rel);
@@ -1283,6 +1284,21 @@ static void AttachMetal4CommitFeedback(
                       errCode,
                       err ? err.localizedDescription : @"unknown",
                       err ? err.userInfo : @{});
+            }
+        } else if (fb && !fb.error && state) {
+            // Temporary Segment 79 diagnostic: measure HW GPU execution time split by non-present vs present commits.
+            const double t0 = fb.GPUStartTime;
+            const double t1 = fb.GPUEndTime;
+            const double dtSec = t1 - t0;
+            if (t0 > 0.0 && dtSec > 0.0 && dtSec < 10.0) {
+                const uint64_t us = static_cast<uint64_t>(dtSec * 1000000.0);
+                if (isPresent) {
+                    state->m4GpuPresentUs.fetch_add(us, std::memory_order_relaxed);
+                    state->m4GpuPresentCount.fetch_add(1u, std::memory_order_relaxed);
+                } else {
+                    state->m4GpuWorkUs.fetch_add(us, std::memory_order_relaxed);
+                    state->m4GpuWorkCount.fetch_add(1u, std::memory_order_relaxed);
+                }
             }
         }
         if (state) {
@@ -1974,7 +1990,7 @@ static rbx_metal_status_t CommitActiveOrSlotM4Locked(
         bool semOwned = acquiredFrameSem;
         acquiredFrameSem = false;
         AttachMetal4CommitFeedback(
-            opts, ctx->asyncState, frameSem, semOwned, m4Tick, cmdSeq, signalVal, preloadTag, origin);
+            opts, ctx->asyncState, frameSem, semOwned, m4Tick, cmdSeq, signalVal, preloadTag, origin, drawable != nil);
 
         id<MTL4CommandQueue> q4 = (id<MTL4CommandQueue>)ctx->queue4;
         if (waitBeforeCommitTick > 0ull && ctx->timelineEvent4) {
@@ -2339,6 +2355,7 @@ static id<MTL4ComputeCommandEncoder> PrepareM4BlitEncoderLocked(
                                  beforeStages:MTLStageBlit
                             visibilityOptions:MTL4VisibilityOptionDevice];
                 ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
+                ctx->m4BarPre.fetch_add(1u, std::memory_order_relaxed);
             }
             ctx->m4PreloadQueueBarrierEmitted = true;
         }
@@ -2356,6 +2373,7 @@ static id<MTL4ComputeCommandEncoder> PrepareM4BlitEncoderLocked(
                             beforeEncoderStages:MTLStageBlit
                               visibilityOptions:MTL4VisibilityOptionDevice];
                 ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
+                ctx->m4BarPre.fetch_add(1u, std::memory_order_relaxed);
                 ctx->m4PreloadBlitWrittenRanges.clear();
                 ctx->m4PreloadBlitReadRanges.clear();
                 ctx->m4PreloadBlitOverflow = false;
@@ -2380,6 +2398,7 @@ static id<MTL4ComputeCommandEncoder> PrepareM4BlitEncoderLocked(
                          beforeStages:(MTLStageBlit | MTLStageDispatch)
                     visibilityOptions:MTL4VisibilityOptionDevice];
         ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
+        ctx->m4BarBlitQ.fetch_add(1u, std::memory_order_relaxed);
         ctx->m4ActiveCoveredPreloadStages |= (kM4StageBlit | kM4StageDispatch);
         ctx->m4CommittedDirtyStages &= ~waited;
         ctx->m4ActiveDirtyStages &= ~waited;
@@ -2424,6 +2443,7 @@ static id<MTL4ComputeCommandEncoder> PrepareM4BlitEncoderLocked(
                     beforeEncoderStages:(MTLStageBlit | MTLStageDispatch)
                       visibilityOptions:MTL4VisibilityOptionDevice];
         ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
+        ctx->m4BarBlitI.fetch_add(1u, std::memory_order_relaxed);
         ctx->m4ComputeEncDirtyStages &= ~intraAfter;
         ctx->m4ComputeEncExplicitBarrierAfter &= ~intraAfter;
         if ((intraAfter & kM4StageBlit) != 0u) {
@@ -2471,6 +2491,7 @@ void PrepareM4ComputeDispatchBarrierLocked(
                          beforeStages:(MTLStageBlit | MTLStageDispatch)
                     visibilityOptions:MTL4VisibilityOptionDevice];
         ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
+        ctx->m4BarCmpQ.fetch_add(1u, std::memory_order_relaxed);
         ctx->m4ActiveCoveredPreloadStages |= (kM4StageBlit | kM4StageDispatch);
         ctx->m4CommittedDirtyStages &= ~waited;
         ctx->m4ActiveDirtyStages &= ~waited;
@@ -2561,6 +2582,7 @@ void PrepareM4ComputeDispatchBarrierLocked(
                     beforeEncoderStages:(MTLStageBlit | MTLStageDispatch)
                       visibilityOptions:MTL4VisibilityOptionDevice];
         ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
+        ctx->m4BarCmpI.fetch_add(1u, std::memory_order_relaxed);
         ctx->m4ComputeEncDirtyStages &= ~intraAfter;
         ctx->m4ComputeEncExplicitBarrierAfter &= ~intraAfter;
         if ((intraAfter & kM4StageBlit) != 0u) {
@@ -2615,6 +2637,7 @@ static inline void PrepareM4RenderDrawLocked(DeviceContext *ctx, id<MTL4RenderCo
                     beforeEncoderStages:(MTLStageVertex | MTLStageFragment)
                       visibilityOptions:MTL4VisibilityOptionDevice];
         ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
+        ctx->m4BarVtx.fetch_add(1u, std::memory_order_relaxed);
         ctx->m4RenderEncPendingVertexBarrier = false;
     }
     ctx->m4RenderEncHadDraw = true;
@@ -3217,6 +3240,7 @@ static id<MTL4RenderCommandEncoder> OpenRenderEncoderOnCb4Locked(
                              beforeStages:before
                         visibilityOptions:MTL4VisibilityOptionDevice];
             ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
+            ctx->m4BarRenQ.fetch_add(1u, std::memory_order_relaxed);
             if (!isDedicated) {
                 ctx->m4ActiveCoveredPreloadStages |= clearOnlyPass
                     ? kM4StageFragment
@@ -3731,6 +3755,7 @@ bool EncodeInternalComputeDispatchLocked(
                                      beforeStages:(MTLStageBlit | MTLStageDispatch)
                                 visibilityOptions:MTL4VisibilityOptionDevice];
                     ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
+                    ctx->m4BarCmpQ.fetch_add(1u, std::memory_order_relaxed);
                     ctx->m4ActiveCoveredPreloadStages |= (kM4StageBlit | kM4StageDispatch);
                     ctx->m4CommittedDirtyStages &= ~waited;
                     ctx->m4ActiveDirtyStages &= ~waited;
@@ -3767,6 +3792,7 @@ bool EncodeInternalComputeDispatchLocked(
                                 beforeEncoderStages:(MTLStageBlit | MTLStageDispatch)
                                   visibilityOptions:MTL4VisibilityOptionDevice];
                     ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
+                    ctx->m4BarCmpI.fetch_add(1u, std::memory_order_relaxed);
                     ctx->m4ComputeEncDirtyStages &= ~intraAfter;
                     ctx->m4ComputeEncExplicitBarrierAfter &= ~intraAfter;
                     if ((intraAfter & kM4StageBlit) != 0u) {
@@ -3870,6 +3896,7 @@ rbx_metal_status_t EncodeDedicatedReadbackCopyBufferUnlocked(
                                  beforeStages:MTLStageBlit
                             visibilityOptions:MTL4VisibilityOptionDevice];
                 ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
+                ctx->m4BarBlitQ.fetch_add(1u, std::memory_order_relaxed);
             }
             [enc4 copyFromBuffer:srcBuf
                     sourceOffset:static_cast<NSUInteger>(offset)
@@ -4073,6 +4100,7 @@ rbx_metal_status_t EncodeTextureReadback2DUnlocked(
                                   beforeStages:MTLStageBlit
                              visibilityOptions:MTL4VisibilityOptionDevice];
                 ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
+                ctx->m4BarBlitQ.fetch_add(1u, std::memory_order_relaxed);
                 if (!needDedicated) {
                     ctx->m4CommittedDirtyStages &= ~beforeMask;
                     ctx->m4ActiveDirtyStages &= ~beforeMask;

@@ -322,13 +322,13 @@ internal sealed class MetalMemoryAllocator : IDisposable
 
     public unsafe string FormatSummary()
     {
-        byte* buffer = stackalloc byte[1024];
-        int len = MetalRhiNative.FormatMemorySummary(_device, buffer, 1024);
+        byte* buffer = stackalloc byte[1280];
+        int len = MetalRhiNative.FormatMemorySummary(_device, buffer, 1280);
         if (len <= 0)
         {
             return string.Empty;
         }
-        int bounded = len < 1024 ? len : 1023;
+        int bounded = len < 1280 ? len : 1279;
         return Encoding.UTF8.GetString(buffer, bounded);
     }
 

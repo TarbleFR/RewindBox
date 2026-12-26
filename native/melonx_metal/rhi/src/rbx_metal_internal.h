@@ -743,6 +743,11 @@ struct AsyncDeviceState {
     std::condition_variable m4TickCv;
     std::atomic<uint32_t> m4TimeoutCount{0};
     std::atomic<bool> m4FallbackRequested{false};
+    // Temporary Segment 79 diagnostic (remove after IPA measurement): HW GPU time split by non-present vs present commits.
+    std::atomic<uint64_t> m4GpuWorkUs{0};
+    std::atomic<uint64_t> m4GpuWorkCount{0};
+    std::atomic<uint64_t> m4GpuPresentUs{0};
+    std::atomic<uint64_t> m4GpuPresentCount{0};
     std::atomic<uint64_t> waitingSyncTarget{0};
     std::atomic<uint64_t> lastPresentedTimeNs{0};
     std::atomic<uint32_t> inFlightHandlers{0};
@@ -954,6 +959,14 @@ struct DeviceContext {
     uint64_t lastPreloadM4Tick = 0ull;
     std::atomic<uint64_t> m4Commits{0};
     std::atomic<uint64_t> m4Barriers{0};
+    // Temporary Segment 79 diagnostic (remove after IPA measurement): per-site Metal 4 barrier counts.
+    std::atomic<uint64_t> m4BarRenQ{0};
+    std::atomic<uint64_t> m4BarBlitQ{0};
+    std::atomic<uint64_t> m4BarBlitI{0};
+    std::atomic<uint64_t> m4BarCmpQ{0};
+    std::atomic<uint64_t> m4BarCmpI{0};
+    std::atomic<uint64_t> m4BarVtx{0};
+    std::atomic<uint64_t> m4BarPre{0};
     std::atomic<uint64_t> m4SlotWaits{0};
     std::atomic<uint64_t> m4SlotWaitUs{0};
     uint32_t featureFlags = 0u;
