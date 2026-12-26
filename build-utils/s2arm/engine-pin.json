@@ -1,20 +1,20 @@
 {
   "status": "verified",
-  "packagedFingerprint": "1629bd411aec44e15fe2a8f366e7945b30e02f46c603258f427af65c83af6406",
+  "packagedFingerprint": "3c8994e2b432e8517198ce8c62d2c3e0f9fc5e6aa9af9fbede23057e7532ab4a",
   "producers": {
     "engine": {
-      "run": 51945070421,
+      "run": 51982621312,
       "attempt": 1,
-      "artifact": 17910948534,
-      "name": "s2arm-engine-framework-76f59e19bf2e93c7385e2640f7a0ae5fa67d6ed0",
-      "bytes": 25975039,
-      "sha256": "faf1208843fe38e0bfe9e24448c6fe21ec088ec7a76f97f38547435439656c79",
-      "headSha": "76f59e19bf2e93c7385e2640f7a0ae5fa67d6ed0",
+      "artifact": 17925464380,
+      "name": "s2arm-engine-framework-55f7d6a783e232d400c080c2a61486b6f8284c42",
+      "bytes": 25982700,
+      "sha256": "b2587fb9a542321cf693319617ab952eb0ea816650a5b28085f622fa200acac7",
+      "headSha": "55f7d6a783e232d400c080c2a61486b6f8284c42",
       "headBranch": "Claude",
-      "expiresAt": "2027-01-25T12:21:38Z",
+      "expiresAt": "2027-01-25T17:44:07Z",
       "members": {
-        "S2ArmEngine.framework.zip": "935ee00187b963a71ab742481006771df8f6bcaa93c8a05706d0fbde06e826e5",
-        "NS2Pro.framework.zip": "7f23fdb579612e51fd26e0abd56524338e129910d9a0f1ae31fbd91e258b222f"
+        "S2ArmEngine.framework.zip": "35132170c6eacad9006bca8c917a34ed713a13f461749cf01759f1eb333dbfac",
+        "NS2Pro.framework.zip": "6cf796d08b580801b16331ac5726d4bdf43f3f62e23cb09a7f06d4bb438a703a"
       },
       "unpack": [
         "S2ArmEngine.framework.zip",
@@ -59,7 +59,7 @@
     }
   },
   "zips": {
-    "engine": "faf1208843fe38e0bfe9e24448c6fe21ec088ec7a76f97f38547435439656c79",
+    "engine": "b2587fb9a542321cf693319617ab952eb0ea816650a5b28085f622fa200acac7",
     "prepare": "466034b26136fd49754df7714ab67a2ee480e1de2d4fd6a97337014ba9349f26",
     "sysdata": "28e7c0b5f9bbf809163c2e80210ea7cea793c14afedbf3e9d2a86fae9ec5be78"
   },
@@ -106,9 +106,9 @@
       "bytes": 13
     },
     "S2ArmEngine.framework/S2ArmEngine": {
-      "sha256": "214e88fbc73169af04a198d9fb01ab33a1b510f16d04274b0b57ead0c9bb41ab",
-      "bytes": 117411704,
-      "fingerprint": "1629bd411aec44e15fe2a8f366e7945b30e02f46c603258f427af65c83af6406"
+      "sha256": "c84dabd9494064937ebdbf4584e26e07d971568d5a03bf5ba67b7fc2375d3d5c",
+      "bytes": 117412832,
+      "fingerprint": "3c8994e2b432e8517198ce8c62d2c3e0f9fc5e6aa9af9fbede23057e7532ab4a"
     },
     "S2ArmEngine.framework/S2ArmShaderXfp.txt": {
       "sha256": "ff27ab24225d19bbaccc9c542807f476e6aa0e04f614bd4e2dbc9f27914b1cb3",
@@ -145,9 +145,9 @@
   },
   "identity": {
     "sourceIdentity": {
-      "run": 51945070421,
+      "run": 51982621312,
       "attempt": 1,
-      "head_sha": "76f59e19bf2e93c7385e2640f7a0ae5fa67d6ed0",
+      "head_sha": "55f7d6a783e232d400c080c2a61486b6f8284c42",
       "s2arm_commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
       "xcode": "Xcode 26.6",
       "patches": [
@@ -2210,11 +2210,15 @@
         {
           "name": "0537-reset-gpu-timing-rings-on-session-shutdown.patch",
           "sha256": "b4a13e52753c6fe08b29a1c300a48c1b608aea09a61abd592103aecc45c06660"
+        },
+        {
+          "name": "0538-temp-gpu-attribution-probe.patch",
+          "sha256": "2d73304455c6b129c550c6e85a0ac007a922abf245381c4f215b58e7489f7d9c"
         }
       ],
       "files": {
-        "S2ArmEngine.framework.zip": "935ee00187b963a71ab742481006771df8f6bcaa93c8a05706d0fbde06e826e5",
-        "NS2Pro.framework.zip": "7f23fdb579612e51fd26e0abd56524338e129910d9a0f1ae31fbd91e258b222f"
+        "S2ArmEngine.framework.zip": "35132170c6eacad9006bca8c917a34ed713a13f461749cf01759f1eb333dbfac",
+        "NS2Pro.framework.zip": "6cf796d08b580801b16331ac5726d4bdf43f3f62e23cb09a7f06d4bb438a703a"
       },
       "licenses": {
         "manifest": "licenses/license-sources.json",
