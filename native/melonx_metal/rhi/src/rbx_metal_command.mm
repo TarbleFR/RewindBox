@@ -2456,6 +2456,9 @@ static id<MTL4ComputeCommandEncoder> PrepareM4BlitEncoderLocked(
     }
     if (!dstNoQueueHazard && ctx->m4PendingQueueAfterForBlit != 0u) {
         if (dstPureWarQueueHazard && ctx->pendingPreloadCmd4 == nil) {
+            if ((ctx->m4ActiveCoveredPreloadStages & kM4StageBlit) == 0u) {
+                ctx->m4ActivePreloadBarrierSafe = false;
+            }
             // Pure-WAR queue hazard: only wait for prior readers to finish before overwriting.
             // Keep dirty/pending masks intact so any subsequent RAW/WAW still gets VisibilityDevice.
             uint32_t needWar = ctx->m4PendingQueueAfterForBlit & ~ctx->m4BlitWarCoveredStages;
@@ -2468,8 +2471,9 @@ static id<MTL4ComputeCommandEncoder> PrepareM4BlitEncoderLocked(
             }
         } else {
             uint32_t waited = ctx->m4PendingQueueAfterForBlit;
+            uint32_t preStages = ctx->m4PreloadHadDispatch ? (kM4StageBlit | kM4StageDispatch) : kM4StageBlit;
             // Coalesce Blit + Dispatch queue-stage wait once per unified MTL4ComputeCommandEncoder.
-            [enc4 barrierAfterQueueStages:ToMTLStages(waited | kM4StageBlit)
+            [enc4 barrierAfterQueueStages:ToMTLStages(waited | preStages)
                              beforeStages:(MTLStageBlit | MTLStageDispatch)
                         visibilityOptions:MTL4VisibilityOptionDevice];
             ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
@@ -2582,8 +2586,9 @@ void PrepareM4ComputeDispatchBarrierLocked(
     }
     if (ctx->m4PendingQueueAfterForDispatch != 0u) {
         uint32_t waited = ctx->m4PendingQueueAfterForDispatch;
+        uint32_t preStages = ctx->m4PreloadHadDispatch ? (kM4StageBlit | kM4StageDispatch) : kM4StageBlit;
         // Coalesce Blit + Dispatch queue-stage wait once per unified MTL4ComputeCommandEncoder.
-        [enc4 barrierAfterQueueStages:ToMTLStages(waited | kM4StageBlit)
+        [enc4 barrierAfterQueueStages:ToMTLStages(waited | preStages)
                          beforeStages:(MTLStageBlit | MTLStageDispatch)
                     visibilityOptions:MTL4VisibilityOptionDevice];
         ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
@@ -2592,6 +2597,7 @@ void PrepareM4ComputeDispatchBarrierLocked(
         ctx->m4ActiveDirtyStages &= ~waited;
         ctx->m4PendingQueueAfterForDispatch = 0u;
         ctx->m4PendingQueueAfterForBlit &= ~waited;
+        ctx->m4BlitWarCoveredStages = 0u;
     } else if ((ctx->m4ActiveCoveredPreloadStages & kM4StageDispatch) == 0u) {
         ctx->m4ActivePreloadBarrierSafe = false;
     }
@@ -2662,10 +2668,10 @@ void PrepareM4ComputeDispatchBarrierLocked(
         bool dispRawWaw = curOpaque ||
                           ctx->m4ComputeDispatchOpaque ||
                           (curReadTexOpaque && ctx->m4ComputeDispatchWroteBindlessTex) ||
-                          (curWriteTexOpaque && ctx->m4ComputeDispatchWroteTexture);
+                          (curWriteTexOpaque && ctx->m4ComputeDispatchWroteTexture) ||
+                          (curReadsTex && ctx->m4ComputeDispatchWriteTexOpaque);
         bool dispWarOnly = (curWritesBindlessTex && ctx->m4ComputeDispatchReadTexOpaque) ||
-                           (curWriteTexOpaque && ctx->m4ComputeDispatchReadsTex) ||
-                           (curReadsTex && ctx->m4ComputeDispatchWriteTexOpaque);
+                           (curWriteTexOpaque && ctx->m4ComputeDispatchReadsTex);
         for (uint32_t s = 0u; !dispRawWaw && s < 12u; ++s) {
             if ((activeSets & (1u << s)) == 0u) continue;
             for (const auto &r : ctx->m4ComputeBoundSetReads[s]) {
@@ -4032,9 +4038,22 @@ bool EncodeInternalComputeDispatchLocked(
                 [tbl setAddress:(static_cast<uint64_t>([b0 gpuAddress]) + off0) atIndex:0];
                 [tbl setAddress:(static_cast<uint64_t>([b1 gpuAddress]) + off1) atIndex:1];
                 if (uniforms && uniformsSize > 0ull) {
-                    uint64_t uAddr = 0ull;
-                    if (!CopyInlineToArgRingLocked(ctx, uniforms, uniformsSize, &uAddr)) return false;
-                    [tbl setAddress:uAddr atIndex:uniformSlot];
+                    __unsafe_unretained id<MTLBuffer> uBuf = nil;
+                    uint64_t uOff = 0ull;
+                    if (!AllocateUploadSpaceLocked(ctx, uniformsSize, 16ull, &uBuf, &uOff) || !uBuf) {
+                        return false;
+                    }
+                    if (ctx->uploadRingActive) {
+                        ctx->uploadRingActivePreloadTag = std::max(ctx->uploadRingActivePreloadTag, ctx->pendingPreloadTag);
+                    }
+                    uint8_t *uBase = (uBuf == ctx->uploadRingActive && ctx->uploadRingActivePtr)
+                        ? ctx->uploadRingActivePtr
+                        : static_cast<uint8_t *>([uBuf contents]);
+                    std::memcpy(uBase + uOff, uniforms, static_cast<size_t>(uniformsSize));
+                    uint64_t uBaseGpu = (uBuf == ctx->uploadRingActive && ctx->uploadRingActiveGpuAddr != 0ull)
+                        ? ctx->uploadRingActiveGpuAddr
+                        : static_cast<uint64_t>([uBuf gpuAddress]);
+                    [tbl setAddress:(uBaseGpu + uOff) atIndex:uniformSlot];
                 }
                 NSUInteger gx = (gridThreads.width + tgSize.width - 1u) / std::max<NSUInteger>(1u, tgSize.width);
                 NSUInteger gy = (gridThreads.height + tgSize.height - 1u) / std::max<NSUInteger>(1u, tgSize.height);
@@ -4046,12 +4065,17 @@ bool EncodeInternalComputeDispatchLocked(
             if (!enc4 || !ctx->csArgTable4) return false;
             bool exactBufTracked = (!t0 && !t1 && b0 && b1 && b0Size > 0ull && b1Size > 0ull);
             if (exactBufTracked) {
-                if (ctx->pendingPreloadCmd4 != nil && (ctx->m4ActiveCoveredPreloadStages & kM4StageDispatch) == 0u) {
-                    ctx->m4PendingQueueAfterForDispatch |= kM4StageBlit;
+                if (ctx->pendingPreloadCmd4 != nil) {
+                    uint32_t preStages = ctx->m4PreloadHadDispatch ? (kM4StageBlit | kM4StageDispatch) : kM4StageBlit;
+                    if ((ctx->m4ActiveCoveredPreloadStages & kM4StageDispatch) == 0u ||
+                        (preStages & ~ctx->m4ActiveCoveredPreloadStages) != 0u) {
+                        ctx->m4PendingQueueAfterForDispatch |= preStages;
+                    }
                 }
                 if (ctx->m4PendingQueueAfterForDispatch != 0u) {
                     uint32_t waited = ctx->m4PendingQueueAfterForDispatch;
-                    [enc4 barrierAfterQueueStages:ToMTLStages(waited | kM4StageBlit)
+                    uint32_t preStages = ctx->m4PreloadHadDispatch ? (kM4StageBlit | kM4StageDispatch) : kM4StageBlit;
+                    [enc4 barrierAfterQueueStages:ToMTLStages(waited | preStages)
                                      beforeStages:(MTLStageBlit | MTLStageDispatch)
                                 visibilityOptions:MTL4VisibilityOptionDevice];
                     ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
@@ -4060,6 +4084,7 @@ bool EncodeInternalComputeDispatchLocked(
                     ctx->m4ActiveDirtyStages &= ~waited;
                     ctx->m4PendingQueueAfterForDispatch = 0u;
                     ctx->m4PendingQueueAfterForBlit &= ~waited;
+                    ctx->m4BlitWarCoveredStages = 0u;
                 } else if ((ctx->m4ActiveCoveredPreloadStages & kM4StageDispatch) == 0u) {
                     ctx->m4ActivePreloadBarrierSafe = false;
                 }
@@ -4098,6 +4123,7 @@ bool EncodeInternalComputeDispatchLocked(
                         ctx->m4ComputeBlitReadRanges.clear();
                         ctx->m4ComputeBlitOverflow = false;
                         ctx->m4ComputeBlitWroteTexture = false;
+                        ctx->m4ComputeBlitWroteBindlessTex = false;
                         ctx->m4ComputeBlitReadTexture = false;
                     }
                     if ((intraAfter & kM4StageDispatch) != 0u) {
@@ -4106,6 +4132,7 @@ bool EncodeInternalComputeDispatchLocked(
                         ctx->m4ComputeDispatchOpaque = false;
                         ctx->m4ComputeDispatchReadsTex = false;
                         ctx->m4ComputeDispatchWroteTexture = false;
+                        ctx->m4ComputeDispatchWroteBindlessTex = false;
                         ctx->m4ComputeDispatchReadTexOpaque = false;
                         ctx->m4ComputeDispatchWriteTexOpaque = false;
                     }
