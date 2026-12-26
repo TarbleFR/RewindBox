@@ -1582,8 +1582,9 @@ static inline half3 eval_fi_fullres_rgb(
     const bool cam_in_c = (uv_cam_c.x >= 0.0f && uv_cam_c.x <= 1.0f && uv_cam_c.y >= 0.0f && uv_cam_c.y <= 1.0f);
     const bool v0_is_gmv = ((abs(v0.x - gmv.x) + abs(v0.y - gmv.y)) < 0.01f);
 
-    const bool has_valid_match = (bestConf.b >= 0.45h && bestErr <= 0.048h) ||
-                                 (bestConf.b >= 0.30h && bestErr <= 0.028h);
+    const bool has_valid_match = (bestConf.b >= 0.35h && bestErr <= 0.062h) ||
+                                 (bestConf.b >= 0.18h && bestErr <= 0.038h) ||
+                                 (bestErr <= 0.020h && bestInP && bestInC);
     const half4 eff_conf = has_valid_match ? bestConf : conf0;
     const bool is_bg_vec = (length(bestV - gmv) <= 3.5f);
     const bool disocc_cur = (is_bg_vec || bestErr > 0.035h || !has_valid_match) &&
@@ -1593,9 +1594,14 @@ static inline half3 eval_fi_fullres_rgb(
                              (eff_conf.y > 0.5h && eff_conf.x < 0.25h) &&
                              (has_valid_match ? bestInP : cam_in_p);
 
+    const half s_nr  = half(smoothstep(0.32f, 0.68f, t));
+    const half s_far = anchor_curr ? (1.0h - s_nr) : s_nr;
+
     bool   sel_curr = anchor_curr;
     float2 sel_uv = uv;
     half3  sel_rgb = half3(0.0h);
+    half3  sel_far_rgb = half3(0.0h);
+    half   sel_far_w = 0.0h;
     bool   sel_skip_bic = false;
 
     if (!bestInP && bestInC) {
@@ -1634,31 +1640,62 @@ static inline half3 eval_fi_fullres_rgb(
             sel_rgb = mix(bestP, bestC, half(t));
             sel_skip_bic = true;
         } else {
-            // Moving matched pixel: strictly single crisp anchor (zero temporal double-blend blur!)
+            // Moving matched pixel: C0 continuous temporal interpolation (Dec 23 fluidity),
+            // fading cleanly to single crisp anchor on slight misalignment (0.025..0.060h)
             sel_curr = anchor_curr;
             sel_uv = clamp(anchor_curr ? bestUvC : bestUvP, 0.0f, 1.0f);
             sel_rgb = anchor_curr ? bestC : bestP;
+            sel_far_rgb = anchor_curr ? bestP : bestC;
+            const half align_w = (1.0h - smoothstep(0.025h, 0.060h, bestErr))
+                               * smoothstep(0.15h, 0.40h, bestConf.b);
+            sel_far_w = (anchor_curr ? half(one_m_t) : half(t)) * align_w;
         }
     } else if (is_fg_pixel) {
-        // Non-rigid animating foreground with failed match: hold unwarped crisp anchor at uv
-        // (prevents failed motion vectors from tearing wings, tail, snout, or chests).
-        const bool use_small_v = (length(bestV) <= 1.5f);
-        const bool pick_curr = use_small_v ? ((anchor_curr && bestInC) || (!bestInP && bestInC)) : anchor_curr;
-        sel_curr = pick_curr;
-        sel_uv = use_small_v ? clamp(pick_curr ? bestUvC : bestUvP, 0.0f, 1.0f) : uv;
-        sel_rgb = use_small_v ? (pick_curr ? bestC : bestP)
-                              : (pick_curr ? texCurr.sample(s_lin, uv).rgb : texPrev.sample(s_lin, uv).rgb);
+        // Foreground/parallax pixel with lower confidence: keep coherent trajectory bestV instead
+        // of freezing to uv, and cross-fade gently over t in (0.32, 0.68) only when color agrees.
+        const bool keep_v = v0_coherent || (length(bestV) <= 2.5f);
+        if (keep_v) {
+            const bool pick_curr = (anchor_curr && bestInC) || (!bestInP && bestInC);
+            sel_curr = pick_curr;
+            sel_uv = clamp(pick_curr ? bestUvC : bestUvP, 0.0f, 1.0f);
+            sel_rgb = pick_curr ? bestC : bestP;
+            if (bestInP && bestInC && s_far > 0.01h) {
+                sel_far_rgb = pick_curr ? bestP : bestC;
+                sel_far_w = s_far * (1.0h - smoothstep(0.06h, 0.16h, bestErr));
+            }
+        } else {
+            sel_curr = anchor_curr;
+            sel_uv = uv;
+            sel_rgb = anchor_curr ? texCurr.sample(s_lin, uv).rgb : texPrev.sample(s_lin, uv).rgb;
+            if (s_far > 0.01h) {
+                const half3 opp_rgb = anchor_curr ? texPrev.sample(s_lin, uv).rgb : texCurr.sample(s_lin, uv).rgb;
+                const half err_nr = fi_rgb_err(sel_rgb, opp_rgb);
+                sel_far_rgb = opp_rgb;
+                sel_far_w = s_far * (1.0h - smoothstep(0.06h, 0.16h, err_nr));
+            }
+        }
     } else {
-        // Unreliable flow / non-rigid animation / incoming text: single camera-compensated anchor
+        // Unreliable flow / non-rigid animation / incoming text: camera-compensated anchor
+        // with color-gated S-curve blend across t=0.50 to remove 25 Hz pose pop.
         const bool pick_curr = (anchor_curr && cam_in_c) || (!cam_in_p && cam_in_c);
         if (pick_curr) {
             sel_curr = true;
             sel_uv = clamp(uv_cam_c, 0.0f, 1.0f);
             sel_rgb = v0_is_gmv ? c0 : texCurr.sample(s_lin, sel_uv).rgb;
+            if (cam_in_p && s_far > 0.01h) {
+                const half3 opp_rgb = v0_is_gmv ? p0 : texPrev.sample(s_lin, clamp(uv_cam_p, 0.0f, 1.0f)).rgb;
+                sel_far_rgb = opp_rgb;
+                sel_far_w = s_far * (1.0h - smoothstep(0.06h, 0.16h, fi_rgb_err(sel_rgb, opp_rgb)));
+            }
         } else {
             sel_curr = false;
             sel_uv = clamp(uv_cam_p, 0.0f, 1.0f);
             sel_rgb = v0_is_gmv ? p0 : texPrev.sample(s_lin, sel_uv).rgb;
+            if (cam_in_c && s_far > 0.01h) {
+                const half3 opp_rgb = v0_is_gmv ? c0 : texCurr.sample(s_lin, clamp(uv_cam_c, 0.0f, 1.0f)).rgb;
+                sel_far_rgb = opp_rgb;
+                sel_far_w = s_far * (1.0h - smoothstep(0.06h, 0.16h, fi_rgb_err(sel_rgb, opp_rgb)));
+            }
         }
     }
 
@@ -1673,7 +1710,7 @@ static inline half3 eval_fi_fullres_rgb(
     const half  q_edge = max(qmx.r - qmn.r, max(qmx.g - qmn.g, qmx.b - qmn.b));
 
     half3 out_rgb = sel_rgb;
-    const bool want_bic = !sel_skip_bic && (q_edge >= 0.006h);
+    const bool want_bic = !sel_skip_bic && (q_edge >= 0.008h);
     if (!simd_all(!want_bic)) {
         if (want_bic) {
             half bic_edge = 0.0h;
@@ -1682,6 +1719,12 @@ static inline half3 eval_fi_fullres_rgb(
                 : sample_fi_bicubic_5tap(texPrev, s_lin, sel_uv, sel_rgb, tex_size, work_inv, bic_edge);
             (void)bic_edge;
         }
+    }
+
+    if (sel_far_w > 0.005h) {
+        // Detail-preserving C0 temporal blend: transfers full Catmull-Rom micro-contrast
+        // (out_rgb - sel_rgb) onto continuous mix(sel_rgb, sel_far_rgb, sel_far_w) with 0 extra taps!
+        out_rgb = saturate(fma(sel_far_w, sel_far_rgb - sel_rgb, out_rgb));
     }
 
     if (kWantSharp) {
