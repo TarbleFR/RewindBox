@@ -615,6 +615,15 @@ internal sealed class MetalRenderer : IRenderer
                 flushNow = false;
             }
         }
+        else if (strict && !_pipeline.IsRenderPassActive && !_pipeline.HasPendingReadbackCopy && !_pipeline.HasPendingBufferCopy && !hasUnflushedQueries)
+        {
+            long lastCommit = _pipeline.LastCommitTicks;
+            long minInterPassInterval = Stopwatch.Frequency / 500L; // 2 ms inter-pass commit coalescing
+            if (lastCommit != 0 && (Stopwatch.GetTimestamp() - lastCommit) < minInterPassInterval)
+            {
+                flushNow = false;
+            }
+        }
         else if (!strict && !_pipeline.IsRenderPassActive)
         {
             // Commit true DMA texture-to-buffer readback copies immediately before the next 3D

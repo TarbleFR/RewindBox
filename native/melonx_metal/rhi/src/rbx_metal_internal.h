@@ -957,6 +957,7 @@ struct DeviceContext {
     bool m4RenderEncHadDraw = false;
     bool m4RenderEncWroteBuffer = false;
     bool m4RenderEncPendingVertexBarrier = false;
+    bool m4RenderEncPendingQueueBarrier = false;
     bool m4PreloadQueueBarrierEmitted = false;
     uint32_t m4ActiveCoveredPreloadStages = 0u;
     bool m4ActivePreloadBarrierSafe = true;

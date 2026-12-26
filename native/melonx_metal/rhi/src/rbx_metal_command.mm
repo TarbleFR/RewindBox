@@ -328,6 +328,11 @@ void ClearInPassShadowsWithoutReplayLocked(DeviceContext *ctx) {
 }
 
 #if RBX_HAS_METAL4_SDK
+static void FlushDeferredM4RenderQueueBarrierLocked(
+    DeviceContext *ctx,
+    id<MTL4RenderCommandEncoder> enc4,
+    bool needVertex) API_AVAILABLE(ios(26.0), macos(26.0));
+
 static void CloseM4ComputeEncoderLocked(DeviceContext *ctx) API_AVAILABLE(ios(26.0), macos(26.0)) {
     if (!ctx || !ctx->computeEnc4) return;
     FlushPendingBcCopiesLocked(ctx, /*preload=*/false);
@@ -394,6 +399,10 @@ void EndActiveEncodersLocked(
 #if RBX_HAS_METAL4_SDK
     if (@available(iOS 26.0, macOS 26.0, *)) {
         if (ctx->renderEnc4) {
+            if (ctx->m4RenderEncPendingQueueBarrier) {
+                FlushDeferredM4RenderQueueBarrierLocked(
+                    ctx, (id<MTL4RenderCommandEncoder>)ctx->renderEnc4, /*needVertex=*/false);
+            }
             [(id<MTL4RenderCommandEncoder>)ctx->renderEnc4 endEncoding];
             ctx->renderEnc4 = nil;
             uint32_t rStages = ctx->m4RenderEncHadDraw
@@ -1592,6 +1601,7 @@ static void ResetMetal4BarrierTrackingLocked(DeviceContext *ctx, bool clearCommi
     ctx->m4ComputeEncHadBlit = false;
     ctx->m4RenderEncHadDraw = false;
     ctx->m4RenderEncPendingVertexBarrier = false;
+    ctx->m4RenderEncPendingQueueBarrier = false;
     ctx->m4PreloadQueueBarrierEmitted = false;
     ctx->m4ActiveCoveredPreloadStages = 0u;
     ctx->m4ActivePreloadBarrierSafe = true;
@@ -2865,12 +2875,51 @@ void PrepareM4ComputeDispatchBarrierLocked(
     ctx->m4ComputeEncHadDispatch = true;
 }
 
+static void FlushDeferredM4RenderQueueBarrierLocked(
+    DeviceContext *ctx,
+    id<MTL4RenderCommandEncoder> enc4,
+    bool needVertex) API_AVAILABLE(ios(26.0), macos(26.0)) {
+    if (!ctx || !enc4 || !ctx->m4RenderEncPendingQueueBarrier) return;
+    ctx->m4RenderEncPendingQueueBarrier = false;
+    RefreshM4CommittedDirtyStagesLocked(ctx);
+    uint32_t dirty = ctx->m4CommittedDirtyStages | ctx->m4ActiveDirtyStages;
+    bool needV = needVertex ||
+                 ctx->m4DirtyBufferWriteStagesForVertex != 0u ||
+                 ctx->pendingPreloadCmd4 != nil;
+    uint32_t effectiveDirty = dirty | (needV ? ctx->m4QueueDirtyStagesForVertex : 0u);
+    if (effectiveDirty != 0u) {
+        MTLStages before = needV ? (MTLStageVertex | MTLStageFragment) : MTLStageFragment;
+        uint32_t preloadStages = ctx->m4PreloadHadDispatch ? (kM4StageBlit | kM4StageDispatch) : kM4StageBlit;
+        uint32_t barrierAfter = effectiveDirty | preloadStages;
+        [enc4 barrierAfterQueueStages:ToMTLStages(barrierAfter)
+                         beforeStages:before
+                    visibilityOptions:MTL4VisibilityOptionDevice];
+        ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
+        ctx->m4ActiveCoveredPreloadStages |= needV
+            ? (kM4StageVertex | kM4StageFragment)
+            : kM4StageFragment;
+        ctx->m4CommittedDirtyStages &= ~effectiveDirty;
+        ctx->m4ActiveDirtyStages &= ~effectiveDirty;
+        if (needV) {
+            ctx->m4QueueDirtyStagesForVertex = 0u;
+            ctx->m4DirtyBufferWriteStagesForVertex = 0u;
+        }
+    } else if ((ctx->m4ActiveCoveredPreloadStages & (kM4StageVertex | kM4StageFragment)) !=
+               (kM4StageVertex | kM4StageFragment)) {
+        ctx->m4ActivePreloadBarrierSafe = false;
+    }
+}
+
 static inline void PrepareM4RenderDrawLocked(
     DeviceContext *ctx,
     id<MTL4RenderCommandEncoder> enc4,
     bool isIndirect = false,
     bool isClear = false) API_AVAILABLE(ios(26.0), macos(26.0)) {
     if (!ctx || !enc4) return;
+    if (ctx->m4RenderEncPendingQueueBarrier) {
+        FlushDeferredM4RenderQueueBarrierLocked(
+            ctx, enc4, !isClear && (isIndirect || ctx->boundVsReadsTextures));
+    }
     if (!isClear && ctx->m4QueueDirtyStagesForVertex != 0u &&
         (isIndirect || ctx->boundVsReadsTextures || ctx->m4DirtyBufferWriteStagesForVertex != 0u)) {
         [enc4 barrierAfterQueueStages:ToMTLStages(ctx->m4QueueDirtyStagesForVertex)
@@ -3408,7 +3457,8 @@ static id<MTL4RenderCommandEncoder> OpenRenderEncoderOnCb4Locked(
     bool useVisibilityBuffer,
     bool emitQueueBarrier,
     bool clearOnlyPass = false,
-    bool isDedicated = false) API_AVAILABLE(ios(26.0), macos(26.0)) {
+    bool isDedicated = false,
+    bool deferQueueBarrier = false) API_AVAILABLE(ios(26.0), macos(26.0)) {
     if (!ctx || !cb4 || !rp) return nil;
     MTL4RenderPassDescriptor *d4 = (MTL4RenderPassDescriptor *)ctx->cachedRpDesc4;
     if (!d4) {
@@ -3501,7 +3551,10 @@ static id<MTL4RenderCommandEncoder> OpenRenderEncoderOnCb4Locked(
     if (ctx->fsArgTable4) {
         [enc4 setArgumentTable:(id<MTL4ArgumentTable>)ctx->fsArgTable4 atStages:MTLRenderStageFragment];
     }
-    if (emitQueueBarrier) {
+    if (emitQueueBarrier && deferQueueBarrier && !isDedicated && !clearOnlyPass) {
+        ctx->m4RenderEncPendingQueueBarrier = true;
+    } else if (emitQueueBarrier) {
+        if (!isDedicated) ctx->m4RenderEncPendingQueueBarrier = false;
         RefreshM4CommittedDirtyStagesLocked(ctx);
         uint32_t dirty = isDedicated
             ? ctx->m4QueueDirtyStages
@@ -3537,6 +3590,7 @@ static id<MTL4RenderCommandEncoder> OpenRenderEncoderOnCb4Locked(
             }
         }
     } else if (!isDedicated) {
+        ctx->m4RenderEncPendingQueueBarrier = false;
         ctx->m4ActivePreloadBarrierSafe = false;
     }
     return enc4;
@@ -3556,7 +3610,8 @@ id OpenRenderEncoderFromM3DescLocked(
             if (!EnsureActiveCommandBufferLocked(ctx) || !ctx->activeCmd4) return nil;
             id<MTL4RenderCommandEncoder> enc4 = OpenRenderEncoderOnCb4Locked(
                 ctx, (id<MTL4CommandBuffer>)ctx->activeCmd4, rp, useVisibilityBuffer,
-                /*emitQueueBarrier=*/true, clearOnlyPass, /*isDedicated=*/false);
+                /*emitQueueBarrier=*/true, clearOnlyPass, /*isDedicated=*/false,
+                /*deferQueueBarrier=*/(persistentPass && !clearOnlyPass));
             if (enc4 && persistentPass) {
                 ctx->renderEnc4 = enc4;
                 ctx->m4RenderEncHadDraw = false;
@@ -3565,6 +3620,8 @@ id OpenRenderEncoderFromM3DescLocked(
                     !ctx->activeRenderWriteBuffers[1].empty() ||
                     ctx->inPassHasUntrackedStageBinds;
                 ctx->m4RenderEncPendingVertexBarrier = false;
+            } else if (!enc4) {
+                ctx->m4RenderEncPendingQueueBarrier = false;
             }
             return enc4;
         }

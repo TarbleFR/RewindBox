@@ -653,6 +653,7 @@ GPU_COLD_LOG_NEW = '''                $"Host memory: pool-only textures {pools.P
 GPU_HOT_FB_FIELD_OLD = '''        private StrictSyncPacer _strictSyncPacer; // GPU thread only'''
 GPU_HOT_FB_FIELD_NEW = '''        private StrictSyncPacer _strictSyncPacer; // GPU thread only
         private bool _hasPendingHotBufferFeedback;
+        private long _lastHotFeedbackStrictTicks;
         private long _lastQueuedCounterPollTicks;
 
         internal void MarkPendingHotBufferFeedback() => _hasPendingHotBufferFeedback = true;'''
@@ -689,17 +690,24 @@ GPU_QUEUED_POLL_NEW = '''        internal void ProcessQueuedSyncpoints()
                 }'''
 
 GPU_HOT_FB_GUARD_OLD = '''            if (force || _pendingSync || (syncPoint && SyncpointActions.Count > 0))'''
-GPU_HOT_FB_GUARD_NEW = '''            if (force || _pendingSync || _hasPendingHotBufferFeedback || (syncPoint && SyncpointActions.Count > 0))'''
+GPU_HOT_FB_GUARD_NEW = '''            if (force || _pendingSync || (_hasPendingHotBufferFeedback && caller != "CreatePendingSyncs") || (syncPoint && SyncpointActions.Count > 0))'''
 
 GPU_HOT_FB_SYNC_OLD = '''                if (strict && !force && _strictSyncPacer.Defer(caller, System.Diagnostics.Stopwatch.GetTimestamp(), System.Diagnostics.Stopwatch.Frequency))
                 {
                     strict = false;
                 }'''
-GPU_HOT_FB_SYNC_NEW = '''                bool hotFeedback = _hasPendingHotBufferFeedback;
-                _hasPendingHotBufferFeedback = false;
-                if (hotFeedback)
+GPU_HOT_FB_SYNC_NEW = '''                bool hotFeedback = false;
+                if (_hasPendingHotBufferFeedback && caller != "CreatePendingSyncs")
                 {
-                    strict = true;
+                    _hasPendingHotBufferFeedback = false;
+                    long nowHot = System.Diagnostics.Stopwatch.GetTimestamp();
+                    if (_lastHotFeedbackStrictTicks == 0 ||
+                        nowHot - _lastHotFeedbackStrictTicks >= System.Diagnostics.Stopwatch.Frequency / 500L)
+                    {
+                        _lastHotFeedbackStrictTicks = nowHot;
+                        hotFeedback = true;
+                        strict = true;
+                    }
                 }
 
                 if (strict && !force && !hotFeedback && _strictSyncPacer.Defer(caller, System.Diagnostics.Stopwatch.GetTimestamp(), System.Diagnostics.Stopwatch.Frequency))
