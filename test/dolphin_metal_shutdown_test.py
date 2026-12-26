@@ -634,6 +634,15 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('CachedInterpreter::PrologueStwuMflrStw(', cir)
         self.assertIn('CachedInterpreter::EpilogueLwzMtlrAddi(', cir)
         self.assertIn('GetStackFrameOpCallbacks()', cir_disasm)
+        # Segment 69 region-tracked lazy EFB RGB8<->RGBA6 reinterpret contract
+        self.assertIn('virtual bool GetCurrentScissorRect(MathUtil::Rectangle<int>* out_rect) const', patch_src)
+        self.assertIn('const MathUtil::Rectangle<int>& GetScissorRect() const { return m_state.scissor_rect; }', patch_src)
+        self.assertIn('bool Metal::Gfx::GetCurrentScissorRect(MathUtil::Rectangle<int>* out_rect) const', patch_src)
+        self.assertIn('void EnsureReinterpreted(const MathUtil::Rectangle<int>& rect);', patch_src)
+        self.assertIn('MathUtil::Rectangle<int> m_reinterpret_done_rect{0, 0, 0, 0};', patch_src)
+        self.assertIn('bool FramebufferManager::CanUsePartialInPlaceReinterpret(', patch_src)
+        self.assertIn('path=fbfetch_rect', patch_src)
+        self.assertIn('if (color_tex && !color_tex->ValidBoundsContainedIn(pc.clear_rect))', patch_src)
 
 
 if __name__ == '__main__':
