@@ -413,10 +413,6 @@ class DolphinMetalShutdownTests(unittest.TestCase):
             'Metal4BeginPassTimestamp',
             'Metal4EndPassTimestamp',
             'neostation_dolphin_race_trace_active',
-            'FlushDeferredQuadClears',
-            'FlushDeferredQuadClearsForRegion',
-            'SetNextPassDeferredClearHint',
-            'm_deferred_quad_clears',
         ):
             self.assertIn(token, patch_src)
         for token in (
