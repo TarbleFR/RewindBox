@@ -13,6 +13,14 @@
 
 namespace Metal::ShaderGen {
 
+namespace MetalFSFlag {
+constexpr u8 None = 0u;
+constexpr u8 Shadow2DUnshadowed = 1u << 0;
+constexpr u8 LodFreeTex0 = 1u << 1;
+constexpr u8 LodFreeTex1 = 1u << 2;
+constexpr u8 LodFreeTex2 = 1u << 3;
+} // namespace MetalFSFlag
+
 struct GeneratedFragmentMSL {
     std::string source;
     bool writes_depth{false};
@@ -29,6 +37,7 @@ struct GeneratedFragmentMSL {
 
 GeneratedFragmentMSL GenerateFragmentShaderMSL(const Pica::Shader::FSConfig& config,
                                                const Pica::Shader::UserConfig& user,
-                                               const Pica::Shader::Profile& profile);
+                                               const Pica::Shader::Profile& profile,
+                                               u8 metal_fs_flags = MetalFSFlag::None);
 
 } // namespace Metal::ShaderGen

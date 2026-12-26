@@ -2355,7 +2355,8 @@ u8 PipelineCache::PeekFSUsedTexMask(const Pica::RegsInternal& regs,
 }
 
 void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
-                                      const Pica::Shader::UserConfig& user, u8 fs_overrides) {
+                                      const Pica::Shader::UserConfig& user, u8 fs_overrides,
+                                      u8 metal_fs_flags) {
     u8 cfg_tex_mask = Pica::Shader::FSResource::AllTex;
     FSConfig config{regs, fs_overrides, &cfg_tex_mask};
     config.ApplyProfile(profile);
@@ -2398,8 +2399,11 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
         config.framebuffer.custom_depth_map.Assign(0);
     }
     config.texture.lod_single_level.Assign(0);
+    const u8 shadow_flag =
+        static_cast<u8>(metal_fs_flags & ShaderGen::MetalFSFlag::Shadow2DUnshadowed);
     u64 cfg_hash = config.Hash();
     cfg_hash = HashBytes(&user, sizeof(user), cfg_hash);
+    cfg_hash = HashBytes(&shadow_flag, sizeof(shadow_flag), cfg_hash);
 
     if (auto map_it = fs_config_to_hash.find(cfg_hash); map_it != fs_config_to_hash.end()) {
         const u64 canonical_hash = map_it->second.canonical_hash;
@@ -2426,7 +2430,7 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
     }
 
     const u16 diag_bits = ComputeFsDiagBits(config);
-    auto generated = ShaderGen::GenerateFragmentShaderMSL(config, user, profile);
+    auto generated = ShaderGen::GenerateFragmentShaderMSL(config, user, profile, shadow_flag);
     const u8 meta_bits = (generated.writes_depth ? 0x01u : 0u) |
                          (generated.uses_framebuffer_fetch ? 0x02u : 0u) |
                          (generated.is_shadow_rendering ? 0x04u : 0u) |

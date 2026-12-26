@@ -22,6 +22,7 @@
 #include "video_core/pica/pica_core.h"
 #include "video_core/pica/shader_setup.h"
 #include "video_core/rasterizer_cache/utils.h"
+#include "video_core/renderer_metal/msl_fs_shader_gen.h"
 #include "video_core/renderer_metal/mtl_instance.h"
 #include "video_core/renderer_metal/mtl_rasterizer.h"
 #include "video_core/renderer_metal/mtl_render_manager.h"
@@ -2971,8 +2972,22 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     }
 
     // Select fragment shader first so SyncTextureUnits skips any texture unit unused by MSL!
+    u8 metal_fs_flags = ShaderGen::MetalFSFlag::None;
+    if (!shadow_rendering && regs.texturing.main_config.texture0_enable != 0 &&
+        regs.texturing.texture0.type.Value() ==
+            Pica::TexturingRegs::TextureConfig::TextureType::Shadow2D &&
+        fs_data.shadow_texture_bias > 0) {
+        const PAddr t0_addr = regs.texturing.texture0.GetPhysicalAddress();
+        if (t0_addr != 0 && t0_addr != fb_color_addr && t0_addr != fb_depth_addr) {
+            const auto pica_textures = regs.texturing.GetTextures();
+            Surface& s0 = res_cache.GetTextureSurface(pica_textures[0]);
+            if (s0.IsUniformClearWhite()) {
+                metal_fs_flags |= ShaderGen::MetalFSFlag::Shadow2DUnshadowed;
+            }
+        }
+    }
     user_config.use_custom_normal.Assign(0);
-    pipeline_cache.UseFragmentShader(regs, user_config, fs_overrides);
+    pipeline_cache.UseFragmentShader(regs, user_config, fs_overrides, metal_fs_flags);
     if (pipeline_cache.CurrentFSAlphaTestNever()) {
         vertex_batch.clear();
         return true;
@@ -3066,7 +3081,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         }
     } feedback_swap_guard{res_cache, feedback_swap_id, drew};
     if (user_config.use_custom_normal != 0) {
-        pipeline_cache.UseFragmentShader(regs, user_config, fs_overrides);
+        pipeline_cache.UseFragmentShader(regs, user_config, fs_overrides, metal_fs_flags);
     }
     // Resolve live Surface* strictly AFTER SyncTextureUnits() so SlotVector::Reserve() during
     // texture cache insertions can never leave dangling color_surf / depth_surf pointers!

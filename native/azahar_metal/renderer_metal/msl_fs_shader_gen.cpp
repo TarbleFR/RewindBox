@@ -171,10 +171,13 @@ static inline half3 quaternion_rotate_unit_z_h(half4 q) {
 
 class MSLFragmentModule {
 public:
-    MSLFragmentModule(const FSConfig& cfg_, const UserConfig& usr_, const Profile& prof_)
-        : config(cfg_), user(usr_), profile(prof_) {
+    MSLFragmentModule(const FSConfig& cfg_, const UserConfig& usr_, const Profile& prof_,
+                      u8 metal_fs_flags_)
+        : config(cfg_), user(usr_), profile(prof_), metal_fs_flags(metal_fs_flags_) {
         // Caller (PipelineCache::UseFragmentShader) has already applied `profile` and populated
         // any companion non-Min/Max blend channel; do not re-run ApplyProfile() here.
+        shadow2d_const_one = ((metal_fs_flags & MetalFSFlag::Shadow2DUnshadowed) != 0u) &&
+                             (config.texture.texture0_type.Value() == TextureType::Shadow2D);
         out.reserve(32 * 1024);
     }
 
@@ -581,7 +584,8 @@ private:
             if (is_alpha_chain) early_ok = false;
             break;
         case Src::Texture0:
-            if (config.texture.texture0_type.Value() != TextureType::Disabled) {
+            if (config.texture.texture0_type.Value() != TextureType::Disabled &&
+                !shadow2d_const_one) {
                 used_tex_mask |= 0x01u;
                 if (is_alpha_chain) alpha_tex_mask |= 0x01u;
             }
@@ -682,7 +686,9 @@ private:
                  lighting.bump_mode == LightingRegs::LightingBumpMode::TangentMap)) {
                 const u32 sel = lighting.bump_selector.Value();
                 if (sel == 0 && config.texture.texture0_type.Value() != TextureType::Disabled) {
-                    used_tex_mask |= 0x01u;
+                    if (!shadow2d_const_one) {
+                        used_tex_mask |= 0x01u;
+                    }
                 } else if (sel == 1 || sel == 2) {
                     used_tex_mask |= static_cast<u8>(1u << sel);
                 } else if (sel == 3 && config.proctex.enable) {
@@ -693,7 +699,9 @@ private:
             if (lighting.enable_shadow) {
                 const u32 sel = lighting.shadow_selector.Value();
                 if (sel == 0 && config.texture.texture0_type.Value() != TextureType::Disabled) {
-                    used_tex_mask |= 0x01u;
+                    if (!shadow2d_const_one) {
+                        used_tex_mask |= 0x01u;
+                    }
                 } else if (sel == 1 || sel == 2) {
                     used_tex_mask |= static_cast<u8>(1u << sel);
                 } else if (sel == 3 && config.proctex.enable) {
@@ -725,6 +733,9 @@ private:
     }
 
     std::string TexValExpr(u32 idx) const {
+        if (idx == 0 && shadow2d_const_one) {
+            return "half4(1.0h)";
+        }
         if ((used_tex_mask & static_cast<u8>(1u << idx)) != 0) {
             return fmt::format("tex_val{}", idx);
         }
@@ -1282,7 +1293,11 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
         }
         out += "    half3 view_norm = half3(in.view * rsqrt(max(dot(in.view, in.view), 1e-12f)));\n";
 
-        if (lighting.enable_shadow) {
+        const bool shadow_from_const_2d =
+            lighting.enable_shadow && shadow2d_const_one && (lighting.shadow_selector.Value() == 0u);
+        const bool shadow_const_one = shadow_from_const_2d && !lighting.shadow_invert;
+        const bool shadow_const_zero = shadow_from_const_2d && lighting.shadow_invert;
+        if (lighting.enable_shadow && !shadow_from_const_2d) {
             const std::string stex = TexValExpr(lighting.shadow_selector.Value());
             out += lighting.shadow_invert
                        ? fmt::format("    half4 shadow = half4(1.0h) - {};\n", stex)
@@ -1654,25 +1669,38 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                 spot_after_dist ? "                " : (gate_on_atten ? "            " : "        ");
 
             if (uses_primary_frag) {
-                const char* sp =
-                    (lighting.enable_shadow && lighting.shadow_primary && lc.shadow_enable)
-                        ? " * shadow.rgb"
-                        : "";
-                if (has_atten) {
-                    out += fmt::format(
-                        "{0}diffuse_sum.rgb = fma(fma(half3({1}.diffuse), "
-                        "half3(dot_product){2}, half3({1}.ambient)), half3(_atten), "
-                        "diffuse_sum.rgb);\n",
-                        ind, lsrc, sp);
+                const bool apply_sh_prim = lighting.enable_shadow && lighting.shadow_primary &&
+                                           lc.shadow_enable && !shadow_const_one;
+                if (shadow_const_zero && lighting.shadow_primary && lc.shadow_enable) {
+                    if (has_atten) {
+                        out += fmt::format(
+                            "{0}diffuse_sum.rgb = fma(half3({1}.ambient), half3(_atten), "
+                            "diffuse_sum.rgb);\n",
+                            ind, lsrc);
+                    } else {
+                        out += fmt::format("{0}diffuse_sum.rgb += half3({1}.ambient);\n", ind,
+                                           lsrc);
+                    }
                 } else {
-                    out += fmt::format(
-                        "{0}diffuse_sum.rgb += fma(half3({1}.diffuse), "
-                        "half3(dot_product){2}, half3({1}.ambient));\n",
-                        ind, lsrc, sp);
+                    const char* sp = apply_sh_prim ? " * shadow.rgb" : "";
+                    if (has_atten) {
+                        out += fmt::format(
+                            "{0}diffuse_sum.rgb = fma(fma(half3({1}.diffuse), "
+                            "half3(dot_product){2}, half3({1}.ambient)), half3(_atten), "
+                            "diffuse_sum.rgb);\n",
+                            ind, lsrc, sp);
+                    } else {
+                        out += fmt::format(
+                            "{0}diffuse_sum.rgb += fma(half3({1}.diffuse), "
+                            "half3(dot_product){2}, half3({1}.ambient));\n",
+                            ind, lsrc, sp);
+                    }
                 }
             }
 
-            if (uses_secondary_frag) {
+            const bool spec_shadow_zeroed =
+                shadow_const_zero && lighting.shadow_secondary && lc.shadow_enable;
+            if (uses_secondary_frag && !spec_shadow_zeroed) {
                 if (gate_spec_on_dot) {
                     out += fmt::format("{}if (dot_product > 0.0h) {{\n", ind);
                 }
@@ -1774,7 +1802,8 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                 if (has_atten) {
                     spec_mul = spec_mul.empty() ? "_atten" : fmt::format("({} * _atten)", spec_mul);
                 }
-                if (lighting.enable_shadow && lighting.shadow_secondary && lc.shadow_enable) {
+                if (lighting.enable_shadow && lighting.shadow_secondary && lc.shadow_enable &&
+                    !shadow_const_one) {
                     if (spec_mul.empty()) {
                         out += fmt::format(
                             "{}specular_sum.rgb = fma(_spec, shadow.rgb, specular_sum.rgb);\n",
@@ -1822,12 +1851,21 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
             out += "    }\n";
         }
 
-        if (lighting.enable_shadow && lighting.shadow_alpha) {
-            if (uses_primary_frag && lighting.enable_primary_alpha) {
-                out += "    diffuse_sum.a *= shadow.a;\n";
-            }
-            if (uses_secondary_frag && lighting.enable_secondary_alpha) {
-                out += "    specular_sum.a *= shadow.a;\n";
+        if (lighting.enable_shadow && lighting.shadow_alpha && !shadow_const_one) {
+            if (shadow_const_zero) {
+                if (uses_primary_frag && lighting.enable_primary_alpha) {
+                    out += "    diffuse_sum.a = 0.0h;\n";
+                }
+                if (uses_secondary_frag && lighting.enable_secondary_alpha) {
+                    out += "    specular_sum.a = 0.0h;\n";
+                }
+            } else {
+                if (uses_primary_frag && lighting.enable_primary_alpha) {
+                    out += "    diffuse_sum.a *= shadow.a;\n";
+                }
+                if (uses_secondary_frag && lighting.enable_secondary_alpha) {
+                    out += "    specular_sum.a *= shadow.a;\n";
+                }
             }
         }
 
@@ -2383,6 +2421,8 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
     FSConfig config;
     const UserConfig& user;
     const Profile& profile;
+    u8 metal_fs_flags{0};
+    bool shadow2d_const_one{false};
     std::string out;
 
     u8 used_tex_mask{0};
@@ -2408,8 +2448,8 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
 } // namespace
 
 GeneratedFragmentMSL GenerateFragmentShaderMSL(const FSConfig& config, const UserConfig& user,
-                                               const Profile& profile) {
-    MSLFragmentModule mod(config, user, profile);
+                                               const Profile& profile, u8 metal_fs_flags) {
+    MSLFragmentModule mod(config, user, profile, metal_fs_flags);
     return mod.Generate();
 }
 
