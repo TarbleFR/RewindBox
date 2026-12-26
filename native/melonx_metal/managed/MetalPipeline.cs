@@ -2228,7 +2228,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 if (!_program.TryGetCachedGraphicsPipeline(in psoKey, out pso))
                 {
                     EnsureFramebufferClassified(out bool useBoundedHold, out bool canSkipAsync);
-                    if (canSkipAsync && _program.IsGraphicsPipelinePendingOrFailed(in psoKey))
+                    if (canSkipAsync && _program.ShouldSkipPendingGraphicsPipeline(in psoKey))
                     {
                         _currentPassHadSkippedDraw = true;
                         _skipDrawNoPso++;
@@ -2627,7 +2627,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 if (!_program.TryGetCachedGraphicsPipeline(in key, out ulong pso))
                 {
                     EnsureFramebufferClassified(out bool useBoundedHold, out bool canSkipAsync);
-                    if (canSkipAsync && _program.IsGraphicsPipelinePendingOrFailed(in key))
+                    if (canSkipAsync && _program.ShouldSkipPendingGraphicsPipeline(in key))
                     {
                         _currentPassHadSkippedDraw = true;
                         _skipDrawNoPso++;

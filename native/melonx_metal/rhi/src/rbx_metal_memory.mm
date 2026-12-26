@@ -5382,170 +5382,179 @@ rbx_metal_status_t rbx_metal_memory_trim(
     uint64_t reclaimed = 0;
     rbx_metal::ApplyDirectSsdStreamingToOpenGameFds(false);
     @autoreleasepool {
-        std::lock_guard<std::mutex> lock(ctx->mutex);
-        uint64_t completedSeq = ctx->asyncState
-            ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
-            : 0ull;
-        uint64_t doneM4 = rbx_metal::Metal4CompletedTickLocked(ctx);
-        bool m4Idle = rbx_metal::IsMetal4QueueIdleLocked(ctx);
-        bool memWarn = ctx->asyncState &&
-                       (ctx->asyncState->memoryWarningActive.load(std::memory_order_acquire) ||
-                        ctx->asyncState->pendingMemoryTrim.load(std::memory_order_acquire));
-        bool hardPressure = memWarn || (device_available_percent >= 0 && device_available_percent <= 5);
-        bool critical = device_available_percent >= 0 && device_available_percent <= 10;
-        bool constrained = device_available_percent >= 0 && device_available_percent <= 15;
-        bool moderate = device_available_percent >= 0 && device_available_percent <= 20;
-        uint32_t keepEmptyPerClass = (hardPressure || critical) ? 0u : (constrained ? 1u : 2u);
-        uint32_t emptyKept[3] = {0, 0, 0};
-
-        for (auto it = ctx->heaps.begin(); it != ctx->heaps.end();) {
-            if (it->second.activeAllocations == 0) {
-                uint8_t cls = static_cast<uint8_t>(it->second.heapClass);
-                if (cls < 3 && emptyKept[cls] < keepEmptyPerClass) {
-                    emptyKept[cls]++;
-                    ++it;
-                    continue;
-                }
-                reclaimed += it->second.sizeBytes;
-                if (it->second.heap) {
-                    rbx_metal::UntrackResidencyResourceLocked(ctx, it->second.heap, it->second.sizeBytes);
-                    if (it->second.lastUsedCmdSeq > completedSeq ||
-                        (!m4Idle && it->second.lastUsedM4Tick > doneM4)) {
-                        rbx_metal::DeferObjectRetirementLocked(ctx, it->second.heap);
-                    }
-                }
-                it = ctx->heaps.erase(it);
-            } else {
-                ++it;
-            }
-        }
-        // Non-destructive LRU pruning across all pressure tiers (never wipe the full hot cache
-        // on iOS memoryWarning, which otherwise triggers recompile thrash of active shaders).
-        if (hardPressure && ctx->presentUpscalerMode == 0u) {
-            rbx_metal::ReleaseMetalFxStateLocked(ctx);
-        }
-        if (hardPressure || critical || moderate) {
-            size_t totalCached = 0u;
-            for (const auto &kv : ctx->compiledShaderCache) {
-                totalCached += kv.second.size();
-            }
-            const size_t keepShaderEntries = hardPressure ? 0u : (critical ? 32u : 64u);
-            if (totalCached > keepShaderEntries) {
-                std::vector<uint64_t> ticks;
-                ticks.reserve(totalCached);
-                for (const auto &kv : ctx->compiledShaderCache) {
-                    for (const auto &entry : kv.second) {
-                        ticks.push_back(entry.lastUseTick);
-                    }
-                }
-                size_t dropCount = ticks.size() - keepShaderEntries;
-                std::nth_element(ticks.begin(), ticks.begin() + static_cast<ptrdiff_t>(dropCount), ticks.end());
-                uint64_t cutoff = ticks[dropCount];
-                for (auto it = ctx->compiledShaderCache.begin(); it != ctx->compiledShaderCache.end() && totalCached > keepShaderEntries;) {
-                    auto &vec = it->second;
-                    for (size_t i = 0; i < vec.size() && totalCached > keepShaderEntries;) {
-                        if (vec[i].lastUseTick < cutoff) {
-                            vec[i] = std::move(vec.back());
-                            vec.pop_back();
-                            totalCached--;
-                        } else {
-                            ++i;
-                        }
-                    }
-                    if (vec.empty()) {
-                        it = ctx->compiledShaderCache.erase(it);
-                    } else {
-                        ++it;
-                    }
-                }
-                for (auto it = ctx->compiledShaderCache.begin(); it != ctx->compiledShaderCache.end() && totalCached > keepShaderEntries;) {
-                    auto &vec = it->second;
-                    for (size_t i = 0; i < vec.size() && totalCached > keepShaderEntries;) {
-                        if (vec[i].lastUseTick == cutoff) {
-                            vec[i] = std::move(vec.back());
-                            vec.pop_back();
-                            totalCached--;
-                        } else {
-                            ++i;
-                        }
-                    }
-                    if (vec.empty()) {
-                        it = ctx->compiledShaderCache.erase(it);
-                    } else {
-                        ++it;
-                    }
-                }
-            }
-        }
+        std::vector<rbx_metal::CompiledShaderCacheEntry> evictedShaders;
+        std::vector<id> evictedObjs;
         {
+            std::lock_guard<std::mutex> lock(ctx->mutex);
             uint64_t completedSeq = ctx->asyncState
                 ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
-                : 0u;
+                : 0ull;
             uint64_t doneM4 = rbx_metal::Metal4CompletedTickLocked(ctx);
             bool m4Idle = rbx_metal::IsMetal4QueueIdleLocked(ctx);
-            size_t keepTbo = hardPressure ? 0u : (constrained ? 4u : (moderate ? 8u : 16u));
-            size_t idx = 0u;
-            while (idx < ctx->tboFallbackPool.size() &&
-                   (ctx->tboFallbackPool.size() > keepTbo ||
-                    (hardPressure && ctx->tboFallbackPoolBytes > 0ull))) {
-                if (ctx->tboFallbackPool[idx].retireSeq <= completedSeq &&
-                    (m4Idle || ctx->tboFallbackPool[idx].retireM4Tick <= doneM4)) {
-                    uint64_t sb = ctx->tboFallbackPool[idx].sizeBytes;
-                    if (ctx->tboFallbackPool[idx].buffer) {
-                        if (ctx->tboFallbackPool[idx].isVolatile) {
-                            [ctx->tboFallbackPool[idx].buffer setPurgeableState:MTLPurgeableStateNonVolatile];
-                        }
-                        rbx_metal::UntrackResidencyResourceLocked(ctx, ctx->tboFallbackPool[idx].buffer, sb);
+            bool memWarn = ctx->asyncState &&
+                           (ctx->asyncState->memoryWarningActive.load(std::memory_order_acquire) ||
+                            ctx->asyncState->pendingMemoryTrim.load(std::memory_order_acquire));
+            bool hardPressure = memWarn || (device_available_percent >= 0 && device_available_percent <= 5);
+            bool critical = device_available_percent >= 0 && device_available_percent <= 10;
+            bool constrained = device_available_percent >= 0 && device_available_percent <= 15;
+            bool moderate = device_available_percent >= 0 && device_available_percent <= 20;
+            uint32_t keepEmptyPerClass = (hardPressure || critical) ? 0u : (constrained ? 1u : 2u);
+            uint32_t emptyKept[3] = {0, 0, 0};
+
+            for (auto it = ctx->heaps.begin(); it != ctx->heaps.end();) {
+                if (it->second.activeAllocations == 0) {
+                    uint8_t cls = static_cast<uint8_t>(it->second.heapClass);
+                    if (cls < 3 && emptyKept[cls] < keepEmptyPerClass) {
+                        emptyKept[cls]++;
+                        ++it;
+                        continue;
                     }
-                    reclaimed += sb;
-                    ctx->tboFallbackPoolBytes -= std::min(ctx->tboFallbackPoolBytes, sb);
-                    ctx->tboFallbackPool.erase(ctx->tboFallbackPool.begin() + static_cast<ptrdiff_t>(idx));
+                    reclaimed += it->second.sizeBytes;
+                    if (it->second.heap) {
+                        evictedObjs.push_back(it->second.heap);
+                        rbx_metal::UntrackResidencyResourceLocked(ctx, it->second.heap, it->second.sizeBytes);
+                        if (it->second.lastUsedCmdSeq > completedSeq ||
+                            (!m4Idle && it->second.lastUsedM4Tick > doneM4)) {
+                            rbx_metal::DeferObjectRetirementLocked(ctx, it->second.heap);
+                        }
+                    }
+                    it = ctx->heaps.erase(it);
                 } else {
-                    ++idx;
+                    ++it;
                 }
             }
-            for (auto &entry : ctx->tboFallbackPool) {
-                if (entry.buffer && !entry.isVolatile &&
-                    entry.retireSeq <= completedSeq &&
-                    (m4Idle || entry.retireM4Tick <= doneM4)) {
-                    [entry.buffer setPurgeableState:MTLPurgeableStateVolatile];
-                    entry.isVolatile = true;
+            // Non-destructive LRU pruning across all pressure tiers: only wipe to 0 on an actual
+            // OS memoryWarning so soft/VRAM-pressure trims don't thrash active shader libraries.
+            if (hardPressure && ctx->presentUpscalerMode == 0u) {
+                rbx_metal::ReleaseMetalFxStateLocked(ctx);
+            }
+            if (hardPressure || critical || moderate) {
+                size_t totalCached = 0u;
+                for (const auto &kv : ctx->compiledShaderCache) {
+                    totalCached += kv.second.size();
+                }
+                const size_t keepShaderEntries = memWarn ? 0u : (hardPressure ? 32u : (critical ? 48u : 96u));
+                if (totalCached > keepShaderEntries) {
+                    std::vector<uint64_t> ticks;
+                    ticks.reserve(totalCached);
+                    for (const auto &kv : ctx->compiledShaderCache) {
+                        for (const auto &entry : kv.second) {
+                            ticks.push_back(entry.lastUseTick);
+                        }
+                    }
+                    size_t dropCount = ticks.size() - keepShaderEntries;
+                    std::nth_element(ticks.begin(), ticks.begin() + static_cast<ptrdiff_t>(dropCount), ticks.end());
+                    uint64_t cutoff = ticks[dropCount];
+                    evictedShaders.reserve(dropCount);
+                    for (auto it = ctx->compiledShaderCache.begin(); it != ctx->compiledShaderCache.end() && totalCached > keepShaderEntries;) {
+                        auto &vec = it->second;
+                        for (size_t i = 0; i < vec.size() && totalCached > keepShaderEntries;) {
+                            if (vec[i].lastUseTick < cutoff) {
+                                evictedShaders.push_back(std::move(vec[i]));
+                                vec[i] = std::move(vec.back());
+                                vec.pop_back();
+                                totalCached--;
+                            } else {
+                                ++i;
+                            }
+                        }
+                        if (vec.empty()) {
+                            it = ctx->compiledShaderCache.erase(it);
+                        } else {
+                            ++it;
+                        }
+                    }
+                    for (auto it = ctx->compiledShaderCache.begin(); it != ctx->compiledShaderCache.end() && totalCached > keepShaderEntries;) {
+                        auto &vec = it->second;
+                        for (size_t i = 0; i < vec.size() && totalCached > keepShaderEntries;) {
+                            if (vec[i].lastUseTick == cutoff) {
+                                evictedShaders.push_back(std::move(vec[i]));
+                                vec[i] = std::move(vec.back());
+                                vec.pop_back();
+                                totalCached--;
+                            } else {
+                                ++i;
+                            }
+                        }
+                        if (vec.empty()) {
+                            it = ctx->compiledShaderCache.erase(it);
+                        } else {
+                            ++it;
+                        }
+                    }
                 }
             }
-        }
-        if (constrained) {
             {
-                std::lock_guard<std::mutex> scratchLk(ctx->argTemplateScratchMutex);
-                ctx->argTemplateScratchPool.clear();
+                uint64_t completedSeq = ctx->asyncState
+                    ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
+                    : 0u;
+                uint64_t doneM4 = rbx_metal::Metal4CompletedTickLocked(ctx);
+                bool m4Idle = rbx_metal::IsMetal4QueueIdleLocked(ctx);
+                size_t keepTbo = hardPressure ? 0u : (constrained ? 4u : (moderate ? 8u : 16u));
+                size_t idx = 0u;
+                while (idx < ctx->tboFallbackPool.size() &&
+                       (ctx->tboFallbackPool.size() > keepTbo ||
+                        (hardPressure && ctx->tboFallbackPoolBytes > 0ull))) {
+                    if (ctx->tboFallbackPool[idx].retireSeq <= completedSeq &&
+                        (m4Idle || ctx->tboFallbackPool[idx].retireM4Tick <= doneM4)) {
+                        uint64_t sb = ctx->tboFallbackPool[idx].sizeBytes;
+                        if (ctx->tboFallbackPool[idx].buffer) {
+                            if (ctx->tboFallbackPool[idx].isVolatile) {
+                                [ctx->tboFallbackPool[idx].buffer setPurgeableState:MTLPurgeableStateNonVolatile];
+                            }
+                            evictedObjs.push_back(ctx->tboFallbackPool[idx].buffer);
+                            rbx_metal::UntrackResidencyResourceLocked(ctx, ctx->tboFallbackPool[idx].buffer, sb);
+                        }
+                        reclaimed += sb;
+                        ctx->tboFallbackPoolBytes -= std::min(ctx->tboFallbackPoolBytes, sb);
+                        ctx->tboFallbackPool.erase(ctx->tboFallbackPool.begin() + static_cast<ptrdiff_t>(idx));
+                    } else {
+                        ++idx;
+                    }
+                }
+                for (auto &entry : ctx->tboFallbackPool) {
+                    if (entry.buffer && !entry.isVolatile &&
+                        entry.retireSeq <= completedSeq &&
+                        (m4Idle || entry.retireM4Tick <= doneM4)) {
+                        [entry.buffer setPurgeableState:MTLPurgeableStateVolatile];
+                        entry.isVolatile = true;
+                    }
+                }
             }
-            const size_t keepCount = hardPressure ? 0u : (critical ? 1u : 2u);
-            rbx_metal::ReleaseRingPoolsLocked(
-                ctx,
-                keepCount,
-                /*includeActive=*/false,
-                /*markRemainingVolatile=*/(critical || hardPressure),
-                &reclaimed);
-            if (hardPressure || critical) {
-                rbx_metal::ReleaseReadbackStagingLocked(ctx, &reclaimed);
+            if (constrained) {
+                {
+                    std::lock_guard<std::mutex> scratchLk(ctx->argTemplateScratchMutex);
+                    ctx->argTemplateScratchPool.clear();
+                }
+                const size_t keepCount = hardPressure ? 0u : (critical ? 1u : 2u);
+                rbx_metal::ReleaseRingPoolsLocked(
+                    ctx,
+                    keepCount,
+                    /*includeActive=*/false,
+                    /*markRemainingVolatile=*/(critical || hardPressure),
+                    &reclaimed);
+                if (hardPressure || critical) {
+                    rbx_metal::ReleaseReadbackStagingLocked(ctx, &reclaimed);
+                }
+                if (ctx->asyncState) {
+                    ctx->asyncState->pendingMemoryTrim.store(false, std::memory_order_release);
+                }
+            } else {
+                rbx_metal::ReclaimCompletedRingChunksLocked(ctx, false);
             }
-            if (ctx->asyncState) {
-                ctx->asyncState->pendingMemoryTrim.store(false, std::memory_order_release);
+            rbx_metal::TrimMetal4OverflowSlotsLocked(ctx);
+            if (hardPressure) {
+                rbx_metal::RecycleIdleMetal4CommandAllocatorsLocked(ctx, 4u);
             }
-        } else {
-            rbx_metal::ReclaimCompletedRingChunksLocked(ctx, false);
+            rbx_metal::DrainDeferredRetirementsLocked(ctx, false);
+            bool residencyDirty = ctx->residencyHasAdditions || ctx->residencyPendingRemovedCount > 0u ||
+                                  ctx->recentResidencyHasAdditions || ctx->recentResidencyPendingRemovedCount > 0u ||
+                                  !ctx->recentResidencyMembers.empty() ||
+                                  ctx->transientResidencyHasAdditions || ctx->transientResidencyPendingRemovedCount > 0u;
+            rbx_metal::CommitResidencyIfNeededLocked(ctx, residencyDirty || critical || hardPressure);
+            ctx->trimPasses++;
+            ctx->trimReclaimedBytes += reclaimed;
         }
-        rbx_metal::TrimMetal4OverflowSlotsLocked(ctx);
-        if (hardPressure) {
-            rbx_metal::RecycleIdleMetal4CommandAllocatorsLocked(ctx, 4u);
-        }
-        rbx_metal::DrainDeferredRetirementsLocked(ctx, false);
-        bool residencyDirty = ctx->residencyHasAdditions || ctx->residencyPendingRemovedCount > 0u ||
-                              ctx->recentResidencyHasAdditions || ctx->recentResidencyPendingRemovedCount > 0u ||
-                              !ctx->recentResidencyMembers.empty() ||
-                              ctx->transientResidencyHasAdditions || ctx->transientResidencyPendingRemovedCount > 0u;
-        rbx_metal::CommitResidencyIfNeededLocked(ctx, residencyDirty || critical || hardPressure);
-        ctx->trimPasses++;
-        ctx->trimReclaimedBytes += reclaimed;
     }
     if (out_reclaimed_bytes) {
         *out_reclaimed_bytes = reclaimed;

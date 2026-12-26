@@ -284,9 +284,9 @@ internal sealed partial class MetalCompileScheduler : IDisposable
     }
 
     private const ulong AotGenerousHeadroomBytes = 1536UL * 1024UL * 1024UL;
-    private const ulong AotGenerousMaxDeviceAllocatedBytes = 1792UL * 1024UL * 1024UL;
+    private const ulong AotGenerousMaxDeviceAllocatedBytes = 1024UL * 1024UL * 1024UL;
     private const ulong AotComfortableHeadroomBytes = 1024UL * 1024UL * 1024UL;
-    private const ulong AotComfortableMaxDeviceAllocatedBytes = 1152UL * 1024UL * 1024UL;
+    private const ulong AotComfortableMaxDeviceAllocatedBytes = 900UL * 1024UL * 1024UL;
     private const ulong AotMaxDeviceAllocatedBytes = 700UL * 1024UL * 1024UL;
     private const ulong AotSecondaryMaxDeviceAllocatedBytes = 512UL * 1024UL * 1024UL;
 
@@ -327,13 +327,13 @@ internal sealed partial class MetalCompileScheduler : IDisposable
         // 2.3-2.8 GiB of free process headroom. Allow zero-XPC archive AOT preload down to 5%
         // whenever process headroom >= 1 GiB; keep strict 8/9% gates if headroom drops below 1 GiB.
         bool ampleHeadroom = HostMemoryBudget.AvailableBytes >= AotComfortableHeadroomBytes;
-        int minAvail = isStageOnly ? (ampleHeadroom ? 7 : 9) : (ampleHeadroom ? 5 : 8);
+        int minAvail = isStageOnly ? 9 : (ampleHeadroom ? 7 : 8);
         return avail >= minAvail;
     }
 
     public void EnqueueAot(Func<bool> work)
     {
-        if (_disposed || work == null || _aotQueue.Count >= 4096) return;
+        if (_disposed || work == null || _aotQueue.Count >= 2048) return;
         try
         {
             _aotQueue.Enqueue(work);
@@ -464,9 +464,9 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                     bool gameplay = _isGameplayActive?.Invoke() == true;
                     if (!gameplay)
                     {
-                        if ((++consecutiveHits & 7) == 0)
+                        if ((++consecutiveHits & 3) == 0)
                         {
-                            Thread.Yield();
+                            if (_shutdownCts.Token.WaitHandle.WaitOne(1)) return;
                         }
                     }
                     else
@@ -1086,8 +1086,8 @@ internal sealed class MetalShaderCache : IDisposable
     private bool _hasSavedOnce;
     private bool _disposed;
 
-    public const int MaxRetainedAotPrograms = 2400;
-    public const int MaxRetainedAotStageOnlyPrograms = 512;
+    public const int MaxRetainedAotPrograms = 1400;
+    public const int MaxRetainedAotStageOnlyPrograms = 256;
     public bool IsAotRetainedFull => Volatile.Read(ref _aotRetainedPrograms) >= MaxRetainedAotPrograms;
     public bool IsAotStageOnlyRetainedFull => Volatile.Read(ref _aotStageOnlyRetainedPrograms) >= MaxRetainedAotStageOnlyPrograms;
     public bool IsInitialized => Volatile.Read(ref _initialized) != 0;
@@ -2816,6 +2816,11 @@ internal sealed class MetalProgram : IProgram
     internal bool IsGraphicsPipelinePendingOrFailed(in GraphicsPipelineKey key)
         => _pendingGraphicsPipelines.ContainsKey(key) || _failedGraphicsPipelines.ContainsKey(key);
 
+    internal bool ShouldSkipPendingGraphicsPipeline(in GraphicsPipelineKey key)
+        => _failedGraphicsPipelines.ContainsKey(key) ||
+           (_pendingGraphicsPipelines.ContainsKey(key) &&
+            (_shaderCache == null || _shaderCache.NativeHandle == 0 || _archiveMissedPipelines.ContainsKey(key)));
+
     internal bool TryGetCachedGraphicsPipeline(in GraphicsPipelineKey key, out ulong pso)
     {
         if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _nativeReady) == 0)
@@ -2967,7 +2972,6 @@ internal sealed class MetalProgram : IProgram
 
         if (_shaderCache != null &&
             _shaderCache.NativeHandle != 0 &&
-            !_pendingGraphicsPipelines.ContainsKey(key) &&
             !_archiveMissedPipelines.ContainsKey(key))
         {
             PrimitiveTopology vsTopo = key.TopologyClass == RbxMetalTopologyClass.Point

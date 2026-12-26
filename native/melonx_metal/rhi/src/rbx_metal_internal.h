@@ -214,7 +214,7 @@ inline constexpr uint64_t kSmallPrivateTextureMaxBytes  = 512ull * 1024ull;
 inline constexpr uint64_t kSmallPrivateTextureHeapBytes = 4ull * 1024ull * 1024ull;
 inline constexpr uint64_t kAstcPrivateTextureMaxBytes   = 512ull * 1024ull;
 inline constexpr uint64_t kAstcPrivateTextureHeapBytes  = 4ull * 1024ull * 1024ull;
-inline constexpr size_t   kRecentResidencyPromoteThreshold = 256u;
+inline constexpr size_t   kRecentResidencyPromoteThreshold = 512u;
 inline constexpr uint32_t kMaxOcclusionQuerySlots       = 16384u;
 inline constexpr uint32_t kBufferSizeSlot               = 29u;
 inline constexpr uint64_t kArgRingChunkBytes            = 4ull * 1024ull * 1024ull;
@@ -229,7 +229,7 @@ inline constexpr uint32_t kMaxFramesInFlight            = 3u;
 #if TARGET_OS_OSX
 inline constexpr size_t   kMaxCompiledShaderCache       = 4096u;
 #else
-inline constexpr size_t   kMaxCompiledShaderCache       = 1024u;
+inline constexpr size_t   kMaxCompiledShaderCache       = 256u;
 #endif
 inline constexpr size_t   kMaxArgRingPoolChunks            = 4u;
 inline constexpr size_t   kMaxUploadRingPoolChunks         = 2u;

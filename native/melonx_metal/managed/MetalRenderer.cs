@@ -678,7 +678,7 @@ internal sealed class MetalRenderer : IRenderer
                 Volatile.Write(ref _lastDeviceAllocatedBytes, (long)deviceBytes);
             }
             const ulong SoftVramBytes = 1050UL * 1024UL * 1024UL;
-            const ulong HardVramBytes = 1100UL * 1024UL * 1024UL;
+            const ulong HardVramBytes = 1200UL * 1024UL * 1024UL;
             bool vramHigh = deviceBytes >= SoftVramBytes;
             bool vramHard = deviceBytes >= HardVramBytes;
 
@@ -761,8 +761,8 @@ internal sealed class MetalRenderer : IRenderer
                 }
             }
 
-            const ulong ShaderEvictDistressVramBytes = 1280UL * 1024UL * 1024UL;
-            bool evictDistress = deviceBytes >= ShaderEvictDistressVramBytes || (availPct >= 0 && availPct <= 4);
+            const ulong ShaderEvictDistressVramBytes = 1450UL * 1024UL * 1024UL;
+            bool evictDistress = deviceBytes >= ShaderEvictDistressVramBytes || (availPct >= 0 && availPct <= 6);
             bool evictTrigger = _programs.Count > 512 && evictDistress;
             long evictIntervalTicks = freq * 30L;
             long prevEvictTick = Interlocked.Read(ref _lastColdEvictTick);
@@ -772,7 +772,7 @@ internal sealed class MetalRenderer : IRenderer
                 {
                     long nowMs = Environment.TickCount64;
                     long bootAgeMs = Math.Max(0L, nowMs - _sessionStartMs);
-                    const long minIdleMs = 90_000L;
+                    const long minIdleMs = 150_000L;
                     const int evictCap = 32;
                     MetalProgram activeProgram = _pipeline.CurrentProgram;
                     int evicted = 0;
