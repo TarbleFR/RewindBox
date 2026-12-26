@@ -1092,12 +1092,8 @@ kernel void nds3d_shadow_depth_down(
     const int2 fp = clamp(int2(uvC * float2(float(p.fbWidth), float(p.fbHeight))), int2(0), fbMax);
 
     const float dC = inDepth.read(uint2(fp)).r;
-    if (sh_is_sky_depth(dC, p.clearDepth)) {
-        outLinDepth.write(half4(0.0h, -1.0h, 0.0h, 1.0h), gid);
-        return;
-    }
     const half4 cC = inColor.read(uint2(fp));
-    if (cC.a < 0.05h) {
+    if (cC.a < 0.05h || sh_is_sky_depth(dC, p.clearDepth)) {
         outLinDepth.write(half4(0.0h, -1.0h, 0.0h, 1.0h), gid);
         return;
     }
@@ -1353,14 +1349,6 @@ static inline half aa_safe_luma(half4 c, half fallbackLuma) {
     return (c.a >= 0.5h) ? sh_luma(c.rgb) : fallbackLuma;
 }
 
-static inline half aa_pack_luma(half4 c) {
-    return (c.a >= 0.5h) ? sh_luma(c.rgb) : -1.0h;
-}
-
-static inline half aa_unpack_luma(half cached, half fallbackLuma) {
-    return (cached >= 0.0h) ? cached : fallbackLuma;
-}
-
 // Pass 4 (FUSED SINGLE FULL-RES PASS): Progressive Subpixel Morphological Edge-Directed AA
 // + Depth-Guided Bilateral Shadow Upsample (single RG16Float read, zero exp()).
 kernel void nds3d_post_enhance(
@@ -1369,71 +1357,15 @@ kernel void nds3d_post_enhance(
     texture2d<half,  access::read>   inShadowDepth [[texture(2)]],
     texture2d<half,  access::write>  outColor      [[texture(3)]],
     constant Nds3DShadowParams&      p             [[buffer(0)]],
-    uint2 gid      [[thread_position_in_grid]],
-    uint2 lid      [[thread_position_in_threadgroup]],
-    uint2 tgid     [[threadgroup_position_in_grid]],
-    uint  li       [[thread_index_in_threadgroup]],
-    uint  sl       [[thread_index_in_simdgroup]],
-    uint  sg       [[simdgroup_index_in_threadgroup]],
-    uint  sg_count [[simdgroups_per_threadgroup]]) {
-    // 1,064 B threadgroup SRAM: eliminates redundant neighbor color fetches & 4x/px shadow reads
-    threadgroup half  sLuma[18][18];
-    threadgroup half2 sSh[10][10];
-    threadgroup uchar sSgShadow[16];
+    uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= p.fbWidth || gid.y >= p.fbHeight) return;
 
     constexpr sampler sNear(coord::normalized, address::clamp_to_edge, filter::nearest);
     constexpr sampler sLin(coord::normalized, address::clamp_to_edge, filter::linear);
-    const bool inBounds = (gid.x < p.fbWidth) && (gid.y < p.fbHeight);
     const float2 invFb = 1.0f / float2(float(p.fbWidth), float(p.fbHeight));
     const float2 uv = (float2(gid) + 0.5f) * invFb;
-    const uint tx = lid.x + 1u;
-    const uint ty = lid.y + 1u;
 
     const half4 cM = inColor.sample(sNear, uv);
-
-    // Preload 1: 18x18 luma halo into threadgroup SRAM when AA is enabled
-    if (p.aaPreset > 0u) {
-        sLuma[ty][tx] = aa_pack_luma(cM);
-        if (lid.x == 0u)  sLuma[ty][0]  = aa_pack_luma(inColor.sample(sNear, uv + float2(-invFb.x, 0.0f)));
-        if (lid.x == 15u) sLuma[ty][17] = aa_pack_luma(inColor.sample(sNear, uv + float2( invFb.x, 0.0f)));
-        if (lid.y == 0u)  sLuma[0][tx]  = aa_pack_luma(inColor.sample(sNear, uv + float2(0.0f, -invFb.y)));
-        if (lid.y == 15u) sLuma[17][tx] = aa_pack_luma(inColor.sample(sNear, uv + float2(0.0f,  invFb.y)));
-        if (lid.x == 0u  && lid.y == 0u)  sLuma[0][0]   = aa_pack_luma(inColor.sample(sNear, uv + float2(-invFb.x, -invFb.y)));
-        if (lid.x == 15u && lid.y == 0u)  sLuma[0][17]  = aa_pack_luma(inColor.sample(sNear, uv + float2( invFb.x, -invFb.y)));
-        if (lid.x == 0u  && lid.y == 15u) sLuma[17][0]  = aa_pack_luma(inColor.sample(sNear, uv + float2(-invFb.x,  invFb.y)));
-        if (lid.x == 15u && lid.y == 15u) sLuma[17][17] = aa_pack_luma(inColor.sample(sNear, uv + float2( invFb.x,  invFb.y)));
-    }
-
-    // Preload 2: quarter-res shadow tile + per-simdgroup shadow-presence summary
-    const bool wantShadow = ((p.shadowMode & 3u) > 0u);
-    const int2 shMax = int2(int(max(p.shWidth, 1u)) - 1, int(max(p.shHeight, 1u)) - 1);
-    const float2 shRatio = float2(float(p.shWidth), float(p.shHeight)) * invFb;
-    const int2 gBase = int2(tgid * 16u);
-    const int2 shOrigin = clamp(int2(floor((float2(gBase) + 0.5f) * shRatio - 0.5f)), int2(0), shMax);
-    const int2 shEnd = clamp(int2(floor((float2(gBase + int2(15, 15)) + 0.5f) * shRatio - 0.5f)) + int2(1, 1), int2(0), shMax);
-    const int2 shSpan = shEnd - shOrigin + int2(1, 1);
-    const bool useShSram = wantShadow && (shSpan.x <= 10) && (shSpan.y <= 10);
-    if (useShSram) {
-        const uint shTotal = uint(shSpan.x * shSpan.y);
-        bool laneHasSh = false;
-        if (li < shTotal) {
-            const int sy = int(li) / shSpan.x;
-            const int sx = int(li) - sy * shSpan.x;
-            const half2 sv = inShadowDepth.read(uint2(shOrigin + int2(sx, sy))).rg;
-            sSh[sy][sx] = sv;
-            laneHasSh = (sv.r < 0.996h);
-        }
-        const bool sgHas = simd_any(laneHasSh);
-        if (sl == 0u && sg < 16u) {
-            sSgShadow[sg] = sgHas ? 1u : 0u;
-        }
-    }
-
-    if (p.aaPreset > 0u || useShSram) {
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-    }
-
-    if (!inBounds) return;
     if (cM.a < 0.05h) {
         outColor.write(cM, gid);
         return;
@@ -1443,11 +1375,16 @@ kernel void nds3d_post_enhance(
 
     // 1. Optional Fast Subpixel Edge-Directed Anti-Aliasing (alpha-cutout safe)
     if (p.aaPreset > 0u && cM.a >= 0.5h) {
-        const half lM = sLuma[ty][tx];
-        const half lN = aa_unpack_luma(sLuma[ty - 1u][tx], lM);
-        const half lS = aa_unpack_luma(sLuma[ty + 1u][tx], lM);
-        const half lW = aa_unpack_luma(sLuma[ty][tx - 1u], lM);
-        const half lE = aa_unpack_luma(sLuma[ty][tx + 1u], lM);
+        const half lM = sh_luma(rgb);
+        const half4 cN = inColor.sample(sNear, uv + float2(0.0f, -invFb.y));
+        const half4 cS = inColor.sample(sNear, uv + float2(0.0f,  invFb.y));
+        const half4 cW = inColor.sample(sNear, uv + float2(-invFb.x, 0.0f));
+        const half4 cE = inColor.sample(sNear, uv + float2( invFb.x, 0.0f));
+
+        const half lN = aa_safe_luma(cN, lM);
+        const half lS = aa_safe_luma(cS, lM);
+        const half lW = aa_safe_luma(cW, lM);
+        const half lE = aa_safe_luma(cE, lM);
 
         const half lMin = min(lM, min(min(lN, lS), min(lW, lE)));
         const half lMax = max(lM, max(max(lN, lS), max(lW, lE)));
@@ -1457,10 +1394,10 @@ kernel void nds3d_post_enhance(
         const half edgeRel = (p.aaPreset >= 2u) ? 0.125h : 0.16h;
 
         if (lRange >= max(edgeMin, lMax * edgeRel)) {
-            const half lNW = aa_unpack_luma(sLuma[ty - 1u][tx - 1u], lM);
-            const half lNE = aa_unpack_luma(sLuma[ty - 1u][tx + 1u], lM);
-            const half lSW = aa_unpack_luma(sLuma[ty + 1u][tx - 1u], lM);
-            const half lSE = aa_unpack_luma(sLuma[ty + 1u][tx + 1u], lM);
+            const half lNW = aa_safe_luma(inColor.sample(sNear, uv + float2(-invFb.x, -invFb.y)), lM);
+            const half lNE = aa_safe_luma(inColor.sample(sNear, uv + float2( invFb.x, -invFb.y)), lM);
+            const half lSW = aa_safe_luma(inColor.sample(sNear, uv + float2(-invFb.x,  invFb.y)), lM);
+            const half lSE = aa_safe_luma(inColor.sample(sNear, uv + float2( invFb.x,  invFb.y)), lM);
 
             const half lNS = lN + lS;
             const half lWE = lW + lE;
@@ -1541,65 +1478,45 @@ kernel void nds3d_post_enhance(
     }
 
     // 2. Optional Depth-Guided Bilateral Upsample of Quarter-Res Realistic Shadows (single RG16Float read)
-    //    Uses threadgroup SRAM + simdgroup shadow-presence flag to skip all reads on unoccluded tiles.
-    if (wantShadow) {
-        bool tileHasShadow = true;
-        if (useShSram) {
-            uchar anySh = 0u;
-            const uint sgLim = min(sg_count, 16u);
-            for (uint i = 0u; i < sgLim; ++i) {
-                anySh |= sSgShadow[i];
-            }
-            tileHasShadow = (anySh != 0u);
-        }
-        if (tileHasShadow) {
-            const float2 shCoord = (float2(gid) + 0.5f) * shRatio - 0.5f;
-            const int2 s0 = clamp(int2(floor(shCoord)), int2(0), shMax);
-            const int2 s1 = min(s0 + int2(1, 1), shMax);
-            half2 sh00, sh10, sh01, sh11;
-            if (useShSram) {
-                const int2 sSpanMax = shSpan - int2(1, 1);
-                const int2 o0 = clamp(s0 - shOrigin, int2(0), sSpanMax);
-                const int2 o1 = clamp(s1 - shOrigin, int2(0), sSpanMax);
-                sh00 = sSh[o0.y][o0.x];
-                sh10 = sSh[o0.y][o1.x];
-                sh01 = sSh[o1.y][o0.x];
-                sh11 = sSh[o1.y][o1.x];
-            } else {
-                sh00 = inShadowDepth.read(uint2(s0.x, s0.y)).rg;
-                sh10 = inShadowDepth.read(uint2(s1.x, s0.y)).rg;
-                sh01 = inShadowDepth.read(uint2(s0.x, s1.y)).rg;
-                sh11 = inShadowDepth.read(uint2(s1.x, s1.y)).rg;
-            }
-            const half vMin = min(min(sh00.r, sh10.r), min(sh01.r, sh11.r));
-            if (vMin < 0.996h) {
-                const float dC = inDepth.read(gid).r;
-                if (!sh_is_sky_depth(dC, p.clearDepth)) {
-                    const float zC = sh_linear_depth(dC, p.useWBuffer);
-                    const float2 fr = saturate(shCoord - float2(s0));
-                    const half2 shd[4] = { sh00, sh10, sh01, sh11 };
-                    const float bw[4] = {
-                        (1.0f - fr.x) * (1.0f - fr.y), fr.x * (1.0f - fr.y),
-                        (1.0f - fr.x) * fr.y,          fr.x * fr.y
-                    };
+    //    Reads the 4 L2-resident quarter-res shadow texels FIRST to skip the 19.66 MiB full-res inDepth
+    //    DRAM read on fully unoccluded pixels (~80% of screen).
+    if ((p.shadowMode & 3u) > 0u) {
+        const int2 shMax = int2(int(p.shWidth) - 1, int(p.shHeight) - 1);
+        const float2 shCoord = uv * float2(float(p.shWidth), float(p.shHeight)) - 0.5f;
+        const int2 s0 = clamp(int2(floor(shCoord)), int2(0), shMax);
+        const int2 s1 = min(s0 + int2(1, 1), shMax);
+        const half2 sh00 = inShadowDepth.read(uint2(s0.x, s0.y)).rg;
+        const half2 sh10 = inShadowDepth.read(uint2(s1.x, s0.y)).rg;
+        const half2 sh01 = inShadowDepth.read(uint2(s0.x, s1.y)).rg;
+        const half2 sh11 = inShadowDepth.read(uint2(s1.x, s1.y)).rg;
+        const half vMin = min(min(sh00.r, sh10.r), min(sh01.r, sh11.r));
+        if (vMin < 0.996h) {
+            const float dC = inDepth.read(gid).r;
+            if (!sh_is_sky_depth(dC, p.clearDepth)) {
+                const float zC = sh_linear_depth(dC, p.useWBuffer);
+                const float2 fr = saturate(shCoord - float2(s0));
+                const half2 shd[4] = { sh00, sh10, sh01, sh11 };
+                const float bw[4] = {
+                    (1.0f - fr.x) * (1.0f - fr.y), fr.x * (1.0f - fr.y),
+                    (1.0f - fr.x) * fr.y,          fr.x * fr.y
+                };
 
-                    float shAcc = 0.0f;
-                    float wAcc = 0.0f;
-                    const float invTol = 1.0f / (0.050f * zC + 1e-4f);
-                    for (int i = 0; i < 4; ++i) {
-                        const float zs = float(shd[i].g);
-                        const float dx = abs(zs - zC) * invTol;
-                        const float dw = (zs > 0.0f) ? (1.0f / (1.0f + dx + 0.5f * dx * dx)) : 0.01f;
-                        const float w = bw[i] * dw + 1e-4f;
-                        shAcc += float(shd[i].r) * w;
-                        wAcc += w;
-                    }
-                    const half vis = half(saturate(shAcc / max(wAcc, 1e-5f)));
-                    const half3 deepShadow = ((p.shadowMode & 4u) != 0u)
-                                                 ? (rgb * half3(0.44h, 0.48h, 0.58h))
-                                                 : (rgb * (rgb * 0.22h + half3(0.14h, 0.17h, 0.28h)));
-                    rgb = clamp(mix(deepShadow, rgb, vis), half3(0.0h), half3(1.0h));
+                float shAcc = 0.0f;
+                float wAcc = 0.0f;
+                const float invTol = 1.0f / (0.050f * zC + 1e-4f);
+                for (int i = 0; i < 4; ++i) {
+                    const float zs = float(shd[i].g);
+                    const float dx = abs(zs - zC) * invTol;
+                    const float dw = (zs > 0.0f) ? (1.0f / (1.0f + dx + 0.5f * dx * dx)) : 0.01f;
+                    const float w = bw[i] * dw + 1e-4f;
+                    shAcc += float(shd[i].r) * w;
+                    wAcc += w;
                 }
+                const half vis = half(saturate(shAcc / max(wAcc, 1e-5f)));
+                const half3 deepShadow = ((p.shadowMode & 4u) != 0u)
+                                             ? (rgb * half3(0.44h, 0.48h, 0.58h))
+                                             : (rgb * (rgb * 0.22h + half3(0.14h, 0.17h, 0.28h)));
+                rgb = clamp(mix(deepShadow, rgb, vis), half3(0.0h), half3(1.0h));
             }
         }
     }
