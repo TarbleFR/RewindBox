@@ -398,7 +398,6 @@ struct MetalVramSurface {
     id<MTLTexture> colorTex = nil;
     id<MTLTexture> depthTex = nil;
     bool depthStoragePrivate = false;
-    bool hasValidDepthForPresent = false;
 
     // TBDR optimization & FBAtlas provenance states
     bool pendingClear = false;
@@ -2206,7 +2205,6 @@ static void ReclaimIdleResources(int activeDispIdx) {
             s.depthTex = nil;
             s.depthStoragePrivate = false;
             s.pendingDepthClear = true;
-            s.hasValidDepthForPresent = false;
         }
         if (i == activeDispIdx) continue;
         if (SurfaceReferencedByPendingBatches(i)) continue;
@@ -2281,7 +2279,6 @@ static void EnsureDepthTexture(MetalVramSurface& s, bool forcePrivate) {
         s.depthTex = nil;
         s.depthStoragePrivate = false;
         s.pendingDepthClear = true;
-        s.hasValidDepthForPresent = false;
         return;
     }
     const bool wantPrivate = forcePrivate || (gMtl.cfg.memoryless_depth == 0);
@@ -2295,12 +2292,11 @@ static void EnsureDepthTexture(MetalVramSurface& s, bool forcePrivate) {
                                                                                  height:s.texH
                                                                               mipmapped:NO];
     dd.storageMode = wantPrivate ? MTLStorageModePrivate : MTLStorageModeMemoryless;
-    dd.usage = wantPrivate ? (MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead) : MTLTextureUsageRenderTarget;
+    dd.usage = MTLTextureUsageRenderTarget;
     s.depthTex = [gMtl.device newTextureWithDescriptor:dd];
     if (wantPrivate && s.depthTex) gMtl.rt.TrackAllocation(s.depthTex);
     s.depthStoragePrivate = wantPrivate;
     s.pendingDepthClear = true;
-    s.hasValidDepthForPresent = false;
 }
 
 static void MarkSurfaceEverDrawnRect(MetalVramSurface& s, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
@@ -2366,7 +2362,6 @@ static bool AllocateSurfaceTextures(MetalVramSurface& s, bool preserveOnFormatCh
         s.baseClearIsBlack = hadPendingClear ? savedBaseClearIsBlack : true;
         s.maskKnownZero = true;
         s.pendingDepthClear = true;
-        s.hasValidDepthForPresent = false;
         s.lastWriteGen = ++gMtl.vramWriteGen;
     }
 
@@ -3424,20 +3419,16 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
         }
     }
 
-    bool surfStoredForFi[kMaxSurfaces] = {};
     for (const auto& b : gMtl.batches) {
         if (b.surfaceIndex < 0 || b.surfaceIndex >= (int)kMaxSurfaces) continue;
         MetalVramSurface& surf = gMtl.surfaces[b.surfaceIndex];
         if (!surf.colorTex) continue;
         const bool passWantsDepth = surfNeedsDepth[b.surfaceIndex];
         const bool needPersistentDepth = passWantsDepth && !isEndOfFrame && !gMtl.disp24bpp;
-        const bool wantFiPrivateDepth = passWantsDepth && isEndOfFrame && !gMtl.disp24bpp &&
-                                        (gMtl.cfg.frame_interp_mode != NEO_PS1_FI_OFF) &&
-                                        (uint64_t(surf.texW) * uint64_t(surf.texH) <= 22000000ull);
-        if (needPersistentDepth || wantFiPrivateDepth) {
+        if (needPersistentDepth) {
             surf.lastDepthSplitFrame = gMtl.frameCounter;
             if (!surf.depthStoragePrivate) {
-                // Mid-frame pass split or active FI with PGXP Z-buffer: promote depth to Private storage so Z survives!
+                // Mid-frame pass split with active 3D PGXP Z-buffer: promote depth to Private storage so Z survives!
                 EnsureDepthTexture(surf, true);
             }
         } else if (passWantsDepth && !surf.depthTex) {
@@ -3470,18 +3461,9 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
             if (surfHasDepth) {
                 const bool canLoadDepth = surf.depthStoragePrivate && !surf.pendingDepthClear;
                 depthLoad = canLoadDepth ? MTLLoadActionLoad : MTLLoadActionClear;
-                const bool needStoreForFi = isEndOfFrame && !gMtl.disp24bpp &&
-                                            surf.depthStoragePrivate &&
-                                            (gMtl.cfg.frame_interp_mode != NEO_PS1_FI_OFF);
-                const bool needStoreDepth = ((!isEndOfFrame || needStoreForFi) && surf.depthStoragePrivate);
+                const bool needStoreDepth = (!isEndOfFrame && surf.depthStoragePrivate);
                 depthStore = needStoreDepth ? MTLStoreActionStore : MTLStoreActionDontCare;
                 surf.pendingDepthClear = !needStoreDepth;
-                surf.hasValidDepthForPresent = needStoreDepth;
-                if (needStoreForFi) {
-                    surfStoredForFi[b.surfaceIndex] = true;
-                }
-            } else {
-                surf.hasValidDepthForPresent = false;
             }
 
             if (useM4) {
@@ -3712,15 +3694,6 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
     }
 
     closeEncoder();
-    if (isEndOfFrame) {
-        // Depth stored at end-of-frame is consumed only by this frame's MetalFX FI pass;
-        // ensure the next frame always starts with a fresh depth clear instead of loading stale Z.
-        for (int i = 0; i < (int)kMaxSurfaces; ++i) {
-            if (surfStoredForFi[i]) {
-                gMtl.surfaces[i].pendingDepthClear = true;
-            }
-        }
-    }
     gMtl.rt.EndGpuPass(rasterTsToken);
     ReleaseBatchResources();
     gMtl.winEncodeNs += (NowUptimeNs() - encT0);
@@ -4177,7 +4150,6 @@ static bool TryPromoteFlatFullCoverClear(
     surf.baseClearIsBlack = isBlackClear;
     surf.maskKnownZero = true;
     surf.pendingDepthClear = true;
-    surf.hasValidDepthForPresent = false;
     surf.drawOrderCounter = 0;
 
     if (skipDirtyMark) {
@@ -6693,7 +6665,6 @@ void rhi_metal_fill_rect(uint32_t color, uint16_t x, uint16_t y, uint16_t w, uin
                 s.everDrawnValid = false;
                 s.baseClearIsBlack = (fill16 == 0u);
                 s.pendingDepthClear = true;
-                s.hasValidDepthForPresent = false;
                 s.maskKnownZero = true; // GP0(02h) clears bit 15 to 0
                 s.drawOrderCounter = 0;
                 s.lastWriteGen = ++gMtl.vramWriteGen;
@@ -7205,7 +7176,6 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
                 gMtl.rt.EncodeClearTexture(ds.colorTex, ds.clearColor, false);
             }
             ds.pendingClear = false;
-            ds.hasValidDepthForPresent = false;
             gMtl.frameRenderPasses++;
         }
     }
@@ -7337,14 +7307,6 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
     // VRAM resolve encodes into the offscreen CB prior to FlushOffscreenBeforePresent(),
     // keeping presentCb_ strictly Present-only.
     ReclaimIdleResources(dispSurfIdx);
-
-    if (directHiResPresent && dispSurfIdx >= 0 && !deferBackbuffer &&
-        gMtl.cfg.pgxp_depth_buffer != 0 && !gMtl.disp24bpp) {
-        const auto& ds = gMtl.surfaces[dispSurfIdx];
-        if (ds.depthTex != nil && ds.depthStoragePrivate && ds.hasValidDepthForPresent) {
-            pIn.depthTexture = ds.depthTex;
-        }
-    }
 
     pIn.isDuplicateFrame = !visibleFrameChanged;
 

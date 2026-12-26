@@ -23,7 +23,6 @@ namespace BeetleMetal {
 
 struct PresentFrameInput {
     id<MTLTexture> sourceTexture = nil;
-    id<MTLTexture> depthTexture = nil;
     uint32_t srcWidth = 0;
     uint32_t srcHeight = 0;
     float srcUvRect[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
@@ -205,55 +204,47 @@ private:
     MTLPixelFormat mfxFmt_ = MTLPixelFormatInvalid;
     bool mfxWasMetal4_ = false;
 
-    // Full-resolution t-space optical-flow Frame Interpolation runtime handles & snapshot ring.
-    // kFiSnapCount=5 (200 ms @ 25 FPS / 100 ms @ 50 FPS) keeps both the previous and current
-    // full-res native anchors alive across ready-gated async presentation on presentQ4_.
-    static constexpr uint32_t kFiSnapCount = 5u;
+    // Opt-in iOS 26 MetalFX Frame Interpolation runtime handles & optical-flow ring
+    // kFiSnapCount=4 (160 ms @ 25 FPS / 80 ms @ 50 FPS) allows 1-frame ready-gated async
+    // presentation on presentQ4_ while q4_ renders the next frame with zero cross-queue stall.
+    static constexpr uint32_t kFiSnapCount = 4u;
+    static constexpr uint32_t kFiHalfCount = 5u;
     id vtProcessor_ = nil;
+    id mfxInterpolator_ = nil;
+    id<MTLFence> fiFence_ = nil;
     id<MTLComputePipelineState> fiLumaPso_ = nil;
     id<MTLComputePipelineState> fiCoarsePso_ = nil;
-    id<MTLComputePipelineState> fiCoarseSmoothPso_ = nil;
     id<MTLComputePipelineState> fiFinePso_ = nil;
-    id<MTLComputePipelineState> fiRefine4Pso_ = nil;
     id<MTLComputePipelineState> fiUpsamplePso_ = nil;
-    id<MTLComputePipelineState> fiSplatMidPso_ = nil;
-    id<MTLComputePipelineState> fiResolveMidPso_ = nil;
+    id<MTLTexture> fiHalfColor_[kFiHalfCount]   = { nil, nil, nil, nil, nil };
     id<MTLTexture> fiLuma4_[2]                  = { nil, nil };
     id<MTLTexture> fiLuma16_[2]                 = { nil, nil };
-    id<MTLTexture> fiFwdMvTex_                  = nil;
-    id<MTLTexture> fiBwdMvTex_                  = nil;
-    id<MTLTexture> fiCurrTex_[kFiSnapCount]     = {};
-    id<MTLTexture> fiBloomTex_[kFiSnapCount]    = {};
-    id<MTLTexture> fiMotionTex_[kFiSnapCount]   = {};
-    id<MTLTexture> fiConfTex_[kFiSnapCount]     = {};
+    id<MTLTexture> fiCurrTex_[kFiSnapCount]     = { nil, nil, nil, nil };
+    id<MTLTexture> fiBloomTex_[kFiSnapCount]    = { nil, nil, nil, nil };
+    id<MTLTexture> fiDepthTex_                  = nil;
+    id<MTLTexture> fiMotionTex_[kFiSnapCount]   = { nil, nil, nil, nil };
+    id<MTLTexture> fiMidTex_[kFiSnapCount]      = { nil, nil, nil, nil };
     id<MTLBuffer>  fiCoarseMvBuf_               = nil;
-    id<MTLBuffer>  fiCoarseSmoothBuf_           = nil;
-    id<MTLBuffer>  fiGlobalMvBuf_               = nil;
     id<MTLBuffer>  fiFineMvBuf_                 = nil;
-    id<MTLBuffer>  fiBwdMvBuf_                  = nil;
-    id<MTLBuffer>  fiFine4MvBuf_                = nil;
-    id<MTLBuffer>  fiBwd4MvBuf_                 = nil;
-    id<MTLBuffer>  fiMidPackedBuf_              = nil;
     id<MTLBuffer>  fiCutCounterBuf_             = nil;
-    id<MTLBuffer>  fiSceneCutBuf_[kFiSnapCount] = {};
+    id<MTLBuffer>  fiSceneCutBuf_[kFiSnapCount] = { nil, nil, nil, nil };
     uint32_t fiW_ = 0, fiH_ = 0;
-    uint32_t fiMvW_ = 0, fiMvH_ = 0;
+    uint32_t fiMvW_ = 0, fiMvH_ = 0, fiInterpW_ = 0, fiInterpH_ = 0;
     uint32_t fiL16W_ = 0, fiL16H_ = 0;
     uint32_t fiCoarseBx_ = 0, fiCoarseBy_ = 0, fiFineBx_ = 0, fiFineBy_ = 0;
-    uint32_t fiFine4Bx_ = 0, fiFine4By_ = 0;
     MTLPixelFormat fiFmt_ = MTLPixelFormatInvalid;
     bool fiWasMetal4_ = false;
+    bool fiDepthCleared_ = false;
     uint32_t fiLumaSlot_ = 0;
+    uint32_t fiHalfCursor_ = 0;
+    uint32_t fiLastPrevHalfIdx_ = 0;
+    uint32_t fiLastCurrHalfIdx_ = 0;
     uint32_t fiSnapCursor_ = 0;
-    uint32_t fiLastPublishedSnapIdx_ = 0;
-    bool fiHasPublishedCurr_ = false;
     uint32_t fiLastSyncSnapIdx_ = 0;
-    uint32_t fiPrevSyncSnapIdx_ = 0;
-    bool fiHasPrevSyncSnap_ = false;
     bool fiHasPrev_ = false;
     bool fiResetNext_ = true;
 
-    // Asynchronous background compilation for optical-flow compute PSOs (0 ms EmuThread stall)
+    // Asynchronous background compilation for MetalFX FI + optical-flow compute PSOs (0 ms EmuThread stall)
     struct PendingFiBuild {
         uint64_t gen = 0;
         uint32_t w = 0;
@@ -265,12 +256,14 @@ private:
         bool ok = false;
         id<MTLComputePipelineState> lumaPso = nil;
         id<MTLComputePipelineState> coarsePso = nil;
-        id<MTLComputePipelineState> coarseSmoothPso = nil;
         id<MTLComputePipelineState> finePso = nil;
-        id<MTLComputePipelineState> refine4Pso = nil;
         id<MTLComputePipelineState> upsamplePso = nil;
-        id<MTLComputePipelineState> splatMidPso = nil;
-        id<MTLComputePipelineState> resolveMidPso = nil;
+        id mfxInterpolator = nil;
+        id<MTLFence> fiFence = nil;
+        MTLTextureUsage colorUsage = MTLTextureUsageShaderRead;
+        MTLTextureUsage outputUsage = MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
+        MTLTextureUsage depthUsage = MTLTextureUsageShaderRead;
+        MTLTextureUsage motionUsage = MTLTextureUsageShaderRead;
     };
     dispatch_queue_t fiBuildQueue_ = nil;
     std::mutex fiBuildMutex_;
@@ -298,13 +291,15 @@ private:
         MTLLoadAction loadAct = MTLLoadActionClear;
         bool hasBloom = false;
         PSXPostUniforms pu{};
-        id<MTLTexture> prevNativeTex = nil;
+        id<MTLTexture> prevHalfTex = nil;
+        id<MTLTexture> currHalfTex = nil;
+        id<MTLTexture> midTex = nil;
         id<MTLTexture> currTex = nil;
         id<MTLTexture> motionTex = nil;
-        id<MTLTexture> confTex = nil;
         id<MTLTexture> bloomTex = nil;
         id<MTLBuffer>  sceneCutBuf = nil;
-        id<MTLRenderPipelineState> interpPso = nil;
+        id<MTLRenderPipelineState> quarterPso = nil;
+        id<MTLRenderPipelineState> midPso = nil;
         id<MTLRenderPipelineState> nativePso = nil;
     };
     id asyncPacerObj_ = nil;
@@ -336,7 +331,6 @@ private:
 
     // Synchronous fallback 4x state (used only when Metal 4 async queue is unavailable)
     bool fiPendingSecondHalf_ = false;
-    id<MTLTexture> fiPendingPrevTex_ = nil;
     id<MTLTexture> fiPendingCurTex_ = nil;
     id<MTLTexture> fiPendingBloomTex_ = nil;
     id<MTLTexture> fiPendingAuxTex_ = nil;
