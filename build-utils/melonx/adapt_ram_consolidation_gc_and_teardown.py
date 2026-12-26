@@ -229,8 +229,8 @@ EM_HELPER_NEW = '''    internal static int StallCompactions => System.Threading.
 
             long combined = info.GenerationInfo[2].FragmentationAfterBytes + lohFrag;
             bool gapCompact = done < SelectiveMaxPerSession &&
-                sinceLast >= 30_000 &&
-                (lohFrag >= 64 * MiB || (combined >= 96 * MiB && devicePercent >= 0 && devicePercent <= 18));
+                ((sinceLast >= 30_000 && (lohFrag >= 64 * MiB || (combined >= 96 * MiB && devicePercent >= 0 && devicePercent <= 18))) ||
+                 (sinceLast >= 15_000 && lohFrag >= 128 * MiB));
             if (!gapCompact)
             {
                 return;
@@ -255,18 +255,11 @@ EM_HELPER_NEW = '''    internal static int StallCompactions => System.Threading.
             return;
         }
 
-        bool severeLohFrag = info.GenerationInfo.Length >= 4 &&
-            devicePercent >= 0 &&
-            devicePercent <= 10 &&
-            info.GenerationInfo[3].FragmentationAfterBytes >= SelectiveLohFreeBytes &&
-            info.GenerationInfo[3].SizeAfterBytes > 0 &&
-            info.GenerationInfo[3].FragmentationAfterBytes * 2 >= info.GenerationInfo[3].SizeAfterBytes &&
-            done < 2 &&
-            sinceLast >= 90_000 &&
-            Ryujinx.Common.EmbeddedPerformanceDiagnostics.RenderDrainInFlightMs() < 50;
-
+        // RewindBox (Segment 79): keep severe dead LOH compaction strictly in genuine load gaps (>= 500 ms)
+        // or real critical pressure (device <= 7% or avail <= 512 MiB). Triggering full blocking compaction
+        // during active gameplay at device 10-12% with > 3 GiB process headroom caused a 517.4 ms freeze.
         bool activePressure = (devicePercent >= 0 && devicePercent <= 7) || (avail != 0 && avail <= 512UL * MiB);
-        if (!(activePressure || severeLohFrag) ||
+        if (!activePressure ||
             !ShouldCompactSelective(
                 info,
                 devicePercent,
