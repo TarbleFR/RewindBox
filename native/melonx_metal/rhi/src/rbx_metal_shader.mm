@@ -3805,7 +3805,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
         }
 
         std::lock_guard<std::mutex> lock(ctx->mutex);
-        if (!ctx->device) {
+        if (!ctx->device || (ctx->asyncState && ctx->asyncState->destroyed.load(std::memory_order_acquire))) {
             return RBX_METAL_ERR_NO_DEVICE;
         }
         if (ctx->compileCancelEpoch.load(std::memory_order_acquire) != epochStart) {
@@ -4522,38 +4522,45 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                         !ctx->m4FastLookupDisabled.load(std::memory_order_acquire)) {
                         auto slot = GetOrCreateWorkerCompilerSlot(ctx, mtlDev);
                         if (slot) {
-                            std::lock_guard<std::mutex> libLk(slot->libMutex);
-                            id<MTL4Compiler> libComp4 = (id<MTL4Compiler>)slot->libCompiler;
-                            if (libComp4) {
-                                attemptedFastLookup4 = true;
-                                err = nil;
-                                auto t0 = std::chrono::steady_clock::now();
-                                @try {
-                                    pso = [libComp4 newRenderPipelineStateWithDescriptor:rp4
-                                                                     compilerTaskOptions:topts4
-                                                                                   error:&err];
-                                } @catch (NSException *) {
-                                    pso = nil;
-                                }
-                                fastLookupUs = std::chrono::duration_cast<std::chrono::microseconds>(
-                                    std::chrono::steady_clock::now() - t0).count();
-                                if (pso && fastLookupUs < 8000) {
-                                    ctx->m4FastLookupConsecutiveSlow.store(0u, std::memory_order_relaxed);
-                                } else {
-                                    if (!pso || fastLookupUs >= 12000) {
-                                        evictStaleArchiveKey4();
+                            bool needEvictArchiveKey4 = false;
+                            {
+                                std::lock_guard<std::mutex> libLk(slot->libMutex);
+                                id<MTL4Compiler> libComp4 = (id<MTL4Compiler>)slot->libCompiler;
+                                if (libComp4) {
+                                    attemptedFastLookup4 = true;
+                                    err = nil;
+                                    auto t0 = std::chrono::steady_clock::now();
+                                    @try {
+                                        pso = [libComp4 newRenderPipelineStateWithDescriptor:rp4
+                                                                         compilerTaskOptions:topts4
+                                                                                       error:&err];
+                                    } @catch (NSException *) {
+                                        pso = nil;
                                     }
-                                    if (fastLookupUs >= 15000) {
-                                        uint32_t slowStreak =
-                                            ctx->m4FastLookupConsecutiveSlow.fetch_add(1u, std::memory_order_acq_rel) + 1u;
-                                        if (slowStreak >= 3u) {
-                                            ctx->m4FastLookupDisabled.store(true, std::memory_order_release);
-                                            NSLog(@"[RewindBoxMetalRHI] Disabled synchronous Metal 4 archive_only_fast_lookup after %u consecutive slow misses (last=%lld us)",
-                                                  slowStreak,
-                                                  static_cast<long long>(fastLookupUs));
+                                    fastLookupUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                                        std::chrono::steady_clock::now() - t0).count();
+                                    if (pso && fastLookupUs < 8000) {
+                                        ctx->m4FastLookupConsecutiveSlow.store(0u, std::memory_order_relaxed);
+                                    } else {
+                                        if (!pso || fastLookupUs >= 12000) {
+                                            needEvictArchiveKey4 = true;
+                                        }
+                                        if (fastLookupUs >= 15000) {
+                                            uint32_t slowStreak =
+                                                ctx->m4FastLookupConsecutiveSlow.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+                                            if (slowStreak >= 3u) {
+                                                ctx->m4FastLookupDisabled.store(true, std::memory_order_release);
+                                                NSLog(@"[RewindBoxMetalRHI] Disabled synchronous Metal 4 archive_only_fast_lookup after %u consecutive slow misses (last=%lld us)",
+                                                      slowStreak,
+                                                      static_cast<long long>(fastLookupUs));
+                                            }
                                         }
                                     }
                                 }
+                            }
+                            // Evict outside slot->libMutex to preserve ctx->mutex -> slot mutex lock order.
+                            if (needEvictArchiveKey4) {
+                                evictStaleArchiveKey4();
                             }
                         }
                     }
@@ -4589,34 +4596,40 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                     if (slot) {
                         if (knownInArchive4 && topts4 != nil) {
                             // Fast warm hit via serializer-free compiler + lookupArchives (zero capture lock / zero dup).
-                            std::lock_guard<std::mutex> libLk(slot->libMutex);
-                            id<MTL4Compiler> libComp4 = (id<MTL4Compiler>)slot->libCompiler;
-                            if (libComp4) {
-                                err = nil;
-                                auto t0 = std::chrono::steady_clock::now();
-                                @try {
-                                    pso = [libComp4 newRenderPipelineStateWithDescriptor:rp4
-                                                                     compilerTaskOptions:topts4
-                                                                                   error:&err];
-                                } @catch (NSException *ex) {
-                                    m4CompileEx = ex.reason ?: ex.name;
-                                    pso = nil;
-                                }
-                                compileElapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
-                                    std::chrono::steady_clock::now() - t0).count();
-                            }
-                            if (pso) {
-                                if (compileElapsedUs < 10000) {
-                                    ctx->binaryArchiveHits.fetch_add(1u, std::memory_order_relaxed);
-                                    ctx->renderArchiveHits.fetch_add(1u, std::memory_order_relaxed);
-                                } else {
-                                    evictStaleArchiveKey4();
-                                    if (!skipRedundantArchiveProbe) {
-                                        ctx->binaryArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
-                                        ctx->renderArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
+                            bool needEvictArchiveKey4 = false;
+                            {
+                                std::lock_guard<std::mutex> libLk(slot->libMutex);
+                                id<MTL4Compiler> libComp4 = (id<MTL4Compiler>)slot->libCompiler;
+                                if (libComp4) {
+                                    err = nil;
+                                    auto t0 = std::chrono::steady_clock::now();
+                                    @try {
+                                        pso = [libComp4 newRenderPipelineStateWithDescriptor:rp4
+                                                                         compilerTaskOptions:topts4
+                                                                                       error:&err];
+                                    } @catch (NSException *ex) {
+                                        m4CompileEx = ex.reason ?: ex.name;
+                                        pso = nil;
                                     }
+                                    compileElapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                                        std::chrono::steady_clock::now() - t0).count();
                                 }
-                            } else {
+                                if (pso) {
+                                    if (compileElapsedUs < 10000) {
+                                        ctx->binaryArchiveHits.fetch_add(1u, std::memory_order_relaxed);
+                                        ctx->renderArchiveHits.fetch_add(1u, std::memory_order_relaxed);
+                                    } else {
+                                        needEvictArchiveKey4 = true;
+                                        if (!skipRedundantArchiveProbe) {
+                                            ctx->binaryArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
+                                            ctx->renderArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
+                                        }
+                                    }
+                                } else {
+                                    needEvictArchiveKey4 = true;
+                                }
+                            }
+                            if (needEvictArchiveKey4) {
                                 evictStaleArchiveKey4();
                             }
                         } else {
@@ -4798,6 +4811,9 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
         }
 
         std::lock_guard<std::mutex> lock(ctx->mutex);
+        if (!ctx->device || (ctx->asyncState && ctx->asyncState->destroyed.load(std::memory_order_acquire))) {
+            return RBX_METAL_ERR_NO_DEVICE;
+        }
         auto &sharedEntry = ctx->sharedRenderPsos[psoHash];
         if (!sharedEntry.pso) {
             sharedEntry.pso = pso;
@@ -5002,32 +5018,38 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
                 int64_t compileElapsedUs = 0;
                 if (slot) {
                     if (knownInArchive4 && topts4 != nil) {
-                        std::lock_guard<std::mutex> libLk(slot->libMutex);
-                        id<MTL4Compiler> libComp4 = (id<MTL4Compiler>)slot->libCompiler;
-                        if (libComp4) {
-                            err = nil;
-                            auto t0 = std::chrono::steady_clock::now();
-                            @try {
-                                pso = [libComp4 newComputePipelineStateWithDescriptor:cp4
-                                                                  compilerTaskOptions:topts4
-                                                                                error:&err];
-                            } @catch (NSException *ex) {
-                                m4CompileEx = ex.reason ?: ex.name;
-                                pso = nil;
+                        bool needEvictComputeKey4 = false;
+                        {
+                            std::lock_guard<std::mutex> libLk(slot->libMutex);
+                            id<MTL4Compiler> libComp4 = (id<MTL4Compiler>)slot->libCompiler;
+                            if (libComp4) {
+                                err = nil;
+                                auto t0 = std::chrono::steady_clock::now();
+                                @try {
+                                    pso = [libComp4 newComputePipelineStateWithDescriptor:cp4
+                                                                      compilerTaskOptions:topts4
+                                                                                    error:&err];
+                                } @catch (NSException *ex) {
+                                    m4CompileEx = ex.reason ?: ex.name;
+                                    pso = nil;
+                                }
+                                compileElapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                                    std::chrono::steady_clock::now() - t0).count();
                             }
-                            compileElapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
-                                std::chrono::steady_clock::now() - t0).count();
-                        }
-                        if (pso) {
-                            if (compileElapsedUs < 10000) {
-                                ctx->binaryArchiveHits.fetch_add(1u, std::memory_order_relaxed);
-                                ctx->computeArchiveHits.fetch_add(1u, std::memory_order_relaxed);
+                            if (pso) {
+                                if (compileElapsedUs < 10000) {
+                                    ctx->binaryArchiveHits.fetch_add(1u, std::memory_order_relaxed);
+                                    ctx->computeArchiveHits.fetch_add(1u, std::memory_order_relaxed);
+                                } else {
+                                    needEvictComputeKey4 = true;
+                                    ctx->binaryArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
+                                    ctx->computeArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
+                                }
                             } else {
-                                evictStaleComputeKey4();
-                                ctx->binaryArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
-                                ctx->computeArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
+                                needEvictComputeKey4 = true;
                             }
-                        } else {
+                        }
+                        if (needEvictComputeKey4) {
                             evictStaleComputeKey4();
                         }
                     } else {
@@ -5189,6 +5211,9 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
         }
 
         std::lock_guard<std::mutex> lock(ctx->mutex);
+        if (!ctx->device || (ctx->asyncState && ctx->asyncState->destroyed.load(std::memory_order_acquire))) {
+            return RBX_METAL_ERR_NO_DEVICE;
+        }
         rbx_metal::PipelineRecord rec;
         rec.computePso = pso;
         rec.tgSizeX = tgX;

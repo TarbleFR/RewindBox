@@ -7995,6 +7995,52 @@ int main() {
     rbx_metal_buffer_destroy(dev, sharedBuf);
     rbx_metal_buffer_destroy(dev, unifiedBuf);
     rbx_metal_device_destroy(dev);
+
+    // 61. Teardown purge & recreate probe: ensure MTLPurgeableStateEmpty on live heaps,
+    // dedicated buffers/textures, views, and memoryless targets never asserts, and a
+    // second device can be created and destroyed cleanly in the same process.
+    {
+        rbx_metal_device_t dev61 = 0;
+        rbx_metal_caps_t caps61{};
+        CHECK(rbx_metal_device_create(nullptr, &dev61, &caps61) == RBX_METAL_OK && dev61 != 0,
+              "61 second device create failed");
+        rbx_metal_buffer_t buf61 = 0;
+        CHECK(rbx_metal_buffer_create(dev61, 256u * 1024u, RBX_METAL_STORAGE_PRIVATE, RBX_METAL_BUF_STORAGE, 0u, &buf61) == RBX_METAL_OK && buf61 != 0,
+              "61 buffer create failed");
+        rbx_metal_texture_desc_t td61{};
+        td61.width = 64u;
+        td61.height = 64u;
+        td61.depth_or_layers = 1u;
+        td61.mip_levels = 1u;
+        td61.sample_count = 1u;
+        td61.texture_type = RBX_METAL_TEX_2D;
+        td61.pixel_format = RBX_METAL_FMT_RGBA8_UNORM;
+        td61.usage = RBX_METAL_TEX_USAGE_SHADER_READ | RBX_METAL_TEX_USAGE_RENDER_TARGET | RBX_METAL_TEX_USAGE_SHADER_WRITE;
+        td61.storage_hint = RBX_METAL_STORAGE_PRIVATE;
+        rbx_metal_texture_t tex61 = 0;
+        CHECK(rbx_metal_texture_create(dev61, &td61, &tex61, nullptr) == RBX_METAL_OK && tex61 != 0,
+              "61 texture create failed");
+        rbx_metal_texture_view_desc_t vd61{};
+        vd61.source_texture = tex61;
+        vd61.texture_type = RBX_METAL_TEX_2D;
+        vd61.pixel_format = RBX_METAL_FMT_RGBA8_UNORM;
+        vd61.level_count = 1u;
+        vd61.layer_count = 1u;
+        vd61.swizzle = {2, 3, 4, 5};
+        rbx_metal_texture_t view61 = 0;
+        CHECK(rbx_metal_texture_create_view(dev61, &vd61, &view61) == RBX_METAL_OK && view61 != 0,
+              "61 texture view create failed");
+        rbx_metal_texture_desc_t ml61Desc = td61;
+        ml61Desc.pixel_format = RBX_METAL_FMT_D32_FLOAT;
+        ml61Desc.usage = RBX_METAL_TEX_USAGE_RENDER_TARGET | RBX_METAL_TEX_USAGE_TRANSIENT_RT;
+        ml61Desc.storage_hint = RBX_METAL_STORAGE_MEMORYLESS;
+        rbx_metal_texture_t ml61 = 0;
+        uint32_t ml61Eff = 0;
+        CHECK(rbx_metal_texture_create(dev61, &ml61Desc, &ml61, &ml61Eff) == RBX_METAL_OK && ml61 != 0,
+              "61 memoryless texture create failed");
+        // Intentionally leave all resources alive into rbx_metal_device_destroy.
+        rbx_metal_device_destroy(dev61);
+    }
     std::free(alignedMem);
     return 0;
 }

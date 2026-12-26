@@ -531,6 +531,11 @@ internal sealed partial class MetalCompileScheduler : IDisposable
         _disposed = true;
         _shutdownCts.Cancel();
         _backgroundQueue.CompleteAdding();
+        while (_urgentDemandQueue.TryDequeue(out _)) { }
+        while (_normalDemandQueue.TryDequeue(out _)) { }
+        while (_aotQueue.TryDequeue(out _)) { }
+        while (_aotStageQueue.TryDequeue(out _)) { }
+        while (_backgroundQueue.TryTake(out _)) { }
         bool allJoined = true;
         for (int i = 0; i < _demandThreads.Length; i++) allJoined &= _demandThreads[i].Join(millisecondsTimeout: 3000);
         for (int i = 0; i < _backgroundThreads.Length; i++) allJoined &= _backgroundThreads[i].Join(millisecondsTimeout: 3000);

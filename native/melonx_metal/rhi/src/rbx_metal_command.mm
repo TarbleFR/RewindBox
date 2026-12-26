@@ -707,7 +707,9 @@ void ReleaseRingPoolsLocked(
         ctx->argRingFree.pop_back();
         if (b) {
             uint64_t len = static_cast<uint64_t>([b length]);
-            if (ctx->argRingFreeVolatile) {
+            if (includeActive && b.heap == nil && b.storageMode != MTLStorageModeMemoryless) {
+                [b setPurgeableState:MTLPurgeableStateEmpty];
+            } else if (ctx->argRingFreeVolatile) {
                 [b setPurgeableState:MTLPurgeableStateNonVolatile];
             }
             UntrackResidencyResourceLocked(ctx, b, len);
@@ -719,7 +721,9 @@ void ReleaseRingPoolsLocked(
         ctx->uploadRingFree.pop_back();
         if (b) {
             uint64_t len = static_cast<uint64_t>([b length]);
-            if (ctx->uploadRingFreeVolatile) {
+            if (includeActive && b.heap == nil && b.storageMode != MTLStorageModeMemoryless) {
+                [b setPurgeableState:MTLPurgeableStateEmpty];
+            } else if (ctx->uploadRingFreeVolatile) {
                 [b setPurgeableState:MTLPurgeableStateNonVolatile];
             }
             UntrackResidencyResourceLocked(ctx, b, len);
@@ -731,7 +735,9 @@ void ReleaseRingPoolsLocked(
         ctx->privateScratchRingFree.pop_back();
         if (b) {
             uint64_t len = static_cast<uint64_t>([b length]);
-            if (ctx->privateScratchRingFreeVolatile) {
+            if (includeActive && b.heap == nil && b.storageMode != MTLStorageModeMemoryless) {
+                [b setPurgeableState:MTLPurgeableStateEmpty];
+            } else if (ctx->privateScratchRingFreeVolatile) {
                 [b setPurgeableState:MTLPurgeableStateNonVolatile];
             }
             UntrackResidencyResourceLocked(ctx, b, len);

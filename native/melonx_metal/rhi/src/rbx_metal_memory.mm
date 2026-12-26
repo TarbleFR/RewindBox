@@ -24,6 +24,9 @@ void ReleaseReadbackStagingLocked(DeviceContext *ctx, uint64_t *outReclaimedByte
     // The persistent readback buffer is only ever used by synchronous waits that completed
     // before readbackStagingBusy was cleared, so immediate residency removal is safe.
     RemoveResidencyResourceImmediateLocked(ctx, oldBuf, oldCap);
+    if (oldBuf.heap == nil && oldBuf.storageMode != MTLStorageModeMemoryless) {
+        [oldBuf setPurgeableState:MTLPurgeableStateEmpty];
+    }
     if (outReclaimedBytes) {
         *outReclaimedBytes += oldCap;
     }
@@ -532,6 +535,7 @@ void ReleaseAllHeapsLocked(DeviceContext *ctx) {
     for (const auto &kv : ctx->heaps) {
         if (kv.second.heap) {
             UntrackResidencyResourceLocked(ctx, kv.second.heap);
+            [kv.second.heap setPurgeableState:MTLPurgeableStateEmpty];
         }
     }
     ctx->heaps.clear();

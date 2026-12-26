@@ -2601,7 +2601,15 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
     rbx_metal::DeviceContext *ctx = ctxSp.get();
     if (!ctx) return;
 
+    id<MTLDevice> mtlDevForLog = nil;
+    uint64_t allocBefore = 0ull;
+    std::vector<std::shared_ptr<rbx_metal::Metal4WorkerCompilerSlot>> m4SlotsToRelease;
     @autoreleasepool {
+        {
+            std::lock_guard<std::mutex> lock(ctx->mutex);
+            mtlDevForLog = ctx->device;
+            allocBefore = mtlDevForLog ? static_cast<uint64_t>([mtlDevForLog currentAllocatedSize]) : 0ull;
+        }
         {
             NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
             std::vector<id> observers;
@@ -2679,6 +2687,18 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
             });
         }
 
+        auto markBufferEmpty = [](id<MTLBuffer> buf) {
+            if (buf && buf.heap == nil && buf.storageMode != MTLStorageModeMemoryless) {
+                [buf setPurgeableState:MTLPurgeableStateEmpty];
+            }
+        };
+        auto markTextureEmpty = [](id<MTLTexture> tex) {
+            if (tex && tex.heap == nil && tex.storageMode != MTLStorageModeMemoryless &&
+                tex.parentTexture == nil && tex.buffer == nil) {
+                [tex setPurgeableState:MTLPurgeableStateEmpty];
+            }
+        };
+
         std::lock_guard<std::mutex> lock(ctx->mutex);
         if (ctx->asyncState) {
             if (ctx->asyncState->inFlightFramesSem) {
@@ -2694,6 +2714,33 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         ctx->liveNonAliasSourceBufTextures = 0u;
         ctx->staleSourceBufTextures.clear();
 
+        // Clear all active stage/draw/resource bindings before dropping textures/buffers/PSOs.
+        for (int s = 0; s < 3; ++s) {
+            auto &args = ctx->activeStageArgs[s];
+            args.shaderHandle = 0;
+            for (int i = 0; i < 4; ++i) {
+                args.setBuf[i] = nil;
+                args.setOff[i] = 0;
+                args.setSlot[i] = UINT32_MAX;
+                args.setBufSizesId[i] = UINT32_MAX;
+                args.setEnc[i] = nil;
+                args.setUsed[i] = false;
+            }
+            args.discreteFallback = 0;
+            args.pendingBufferSizes.clear();
+            args.usedReadRes.clear();
+            args.usedWriteRes.clear();
+        }
+        ctx->pendingUseResources.clear();
+        ctx->pendingUseStages.clear();
+        ctx->encoderUsedResMask.clear();
+        ctx->activeCmdTextures.clear();
+        ctx->scratchBatchRead.clear();
+        ctx->scratchBatchWrite.clear();
+        ctx->boundRenderPso = nil;
+        ctx->boundComputePso = nil;
+        ctx->lastBoundDsState = nil;
+
         ctx->queries.clear();
         ctx->resourceArrays.clear();
         ctx->pipelines.clear();
@@ -2704,7 +2751,14 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         ctx->stageDiskCache.reset();
         ctx->archives.clear();
         ctx->samplers.clear();
+        for (auto &kv : ctx->textures) {
+            markTextureEmpty(kv.second.texture);
+            markBufferEmpty(kv.second.backingBuffer);
+        }
         ctx->textures.clear();
+        for (auto &kv : ctx->buffers) {
+            markBufferEmpty(kv.second.buffer);
+        }
         ctx->buffers.clear();
         ctx->depthStencilCache.clear();
         ctx->blitPipelines.clear();
@@ -2716,50 +2770,38 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         rbx_metal::ReleaseMetalFxStateLocked(ctx);
         {
             std::lock_guard<std::mutex> scratchLk(ctx->argTemplateScratchMutex);
+            for (id<MTLBuffer> buf : ctx->argTemplateScratchPool) {
+                markBufferEmpty(buf);
+            }
             ctx->argTemplateScratchPool.clear();
         }
-        ctx->deferredResidencyRemovals.clear();
-        ctx->deferredTransientResidencyRemovals.clear();
-        ctx->deferredVisibilitySlotReleases.clear();
         for (const auto &entry : ctx->tboFallbackPool) {
-            if (entry.buffer && entry.isVolatile) {
-                [entry.buffer setPurgeableState:MTLPurgeableStateNonVolatile];
-            }
+            markBufferEmpty(entry.buffer);
         }
         ctx->tboFallbackPool.clear();
         ctx->tboFallbackPoolBytes = 0ull;
         ctx->dirtyFallbackTextures.clear();
+
+        // Release heaps BEFORE clearing deferred residency queues so UntrackResidencyResourceLocked
+        // inside ReleaseAllHeapsLocked cannot re-populate deferredResidencyRemovals after clear().
+        rbx_metal::ReleaseAllHeapsLocked(ctx);
         rbx_metal::DrainDeferredRetirementsLocked(ctx, true);
+        ctx->deferredResidencyRemovals.clear();
+        ctx->deferredRecentResidencyRemovals.clear();
+        ctx->deferredTransientResidencyRemovals.clear();
+        ctx->deferredVisibilitySlotReleases.clear();
         ctx->residencyRefcounts.clear();
         ctx->recentResidencyMembers.clear();
-        ctx->deferredRecentResidencyRemovals.clear();
         ctx->transientResidencyRefcounts.clear();
-        rbx_metal::ReleaseAllHeapsLocked(ctx);
 
         DetachLayerResidencyLocked(ctx);
+        ctx->layerResidencySet = nil;
         rbx_metal::ShutdownMetal4RuntimeLocked(ctx);
 
         ctx->metalFxCompiler4 = nil;
         {
-            std::vector<std::shared_ptr<rbx_metal::Metal4WorkerCompilerSlot>> slots;
-            {
-                std::lock_guard<std::mutex> regLk(ctx->m4CompilerRegistryMutex);
-                slots.swap(ctx->m4WorkerCompilers);
-            }
-            for (auto &slot : slots) {
-                if (!slot) continue;
-                {
-                    std::lock_guard<std::mutex> libLk(slot->libMutex);
-                    slot->libCompiler = nil;
-                }
-                {
-                    std::lock_guard<std::mutex> capLk(slot->captureMutex);
-                    slot->captureCompiler = nil;
-                    slot->serializer = nil;
-                    slot->capturedPsoHashes.clear();
-                    slot->harvestedCount.store(0u, std::memory_order_release);
-                }
-            }
+            std::lock_guard<std::mutex> regLk(ctx->m4CompilerRegistryMutex);
+            m4SlotsToRelease.swap(ctx->m4WorkerCompilers);
         }
 
         if (@available(iOS 18.0, macOS 15.0, *)) {
@@ -2846,15 +2888,49 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         ctx->altDummyTex2DMs = nil;
         ctx->altDummyTex2DMsArray = nil;
         ctx->altDummyTexBuffer = nil;
+        markBufferEmpty(ctx->zeroBuffer);
         ctx->zeroBuffer = nil;
+        markBufferEmpty(ctx->visibilityBuffer);
         ctx->visibilityBuffer = nil;
         ctx->sharedEvent = nil;
         ctx->layer = nil;
         ctx->queue = nil;
         ctx->device = nil;
     }
+    // Release worker compiler slots outside ctx->mutex using try_to_lock so a worker hung
+    // inside Metal/MTLCompilerService can never deadlock or stall device destruction.
+    for (auto &slot : m4SlotsToRelease) {
+        if (!slot) continue;
+        {
+            std::unique_lock<std::mutex> libLk(slot->libMutex, std::try_to_lock);
+            if (libLk.owns_lock()) {
+                slot->libCompiler = nil;
+            }
+        }
+        {
+            std::unique_lock<std::mutex> capLk(slot->captureMutex, std::try_to_lock);
+            if (capLk.owns_lock()) {
+                slot->captureCompiler = nil;
+                slot->serializer = nil;
+                slot->capturedPsoHashes.clear();
+                slot->harvestedCount.store(0u, std::memory_order_release);
+            }
+        }
+    }
+    m4SlotsToRelease.clear();
+    const long remainingCtxRefs = ctxSp.use_count() - 1;
     ctxSp.reset();
     malloc_zone_pressure_relief(nullptr, 0);
+    if (mtlDevForLog) {
+        const uint64_t allocAfter = static_cast<uint64_t>([mtlDevForLog currentAllocatedSize]);
+        const double beforeMiB = static_cast<double>(allocBefore) / 1048576.0;
+        const double afterMiB = static_cast<double>(allocAfter) / 1048576.0;
+        NSLog(@"[RewindBoxMetalRHI] device_destroy: mtlAllocated before=%.1f MiB after=%.1f MiB (freed=%.1f MiB) remainingCtxRefs=%ld",
+              beforeMiB,
+              afterMiB,
+              beforeMiB - afterMiB,
+              remainingCtxRefs);
+    }
 }
 
 rbx_metal_status_t rbx_metal_device_set_layer(
