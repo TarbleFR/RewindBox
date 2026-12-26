@@ -256,7 +256,7 @@ static inline Nds2DReconResult sample_2d_xbrz_rgba(texture2d<half, access::sampl
     if (alphaOverlay) {
         constexpr sampler sGather(coord::normalized, address::clamp_to_edge, filter::nearest);
         const int2 pMin = int2((sx > 0) ? ip.x : (ip.x - 1), (sy > 0) ? ip.y : (ip.y - 1));
-        const half4 gA = tex.gather(sGather, (float2(pMin) + 1.0f) / float2(sz), component::alpha);
+        const half4 gA = tex.gather(sGather, (float2(pMin) + 1.0f) / float2(sz), int2(0), component::w);
         if (max(max(gA.x, gA.y), max(gA.z, gA.w)) < 0.98h) {
             return res;
         }
@@ -875,7 +875,7 @@ fragment half4 nds_present_direct3d_over_vec2d_fragment(
     const int sx = (f.x >= 0.5f) ? 1 : -1;
     const int sy = (f.y >= 0.5f) ? 1 : -1;
     const int2 pMin = int2((sx > 0) ? ip.x : (ip.x - 1), (sy > 0) ? ip.y : (ip.y - 1));
-    const half4 gA = overTex.gather(sNear, (float2(pMin) + 1.0f) / float2(sz), component::alpha);
+    const half4 gA = overTex.gather(sNear, (float2(pMin) + 1.0f) / float2(sz), int2(0), component::w);
     const half maxGa = max(max(gA.x, gA.y), max(gA.z, gA.w));
 
     if (maxGa >= 0.002h) {
