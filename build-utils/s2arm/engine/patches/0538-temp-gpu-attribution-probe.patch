@@ -1,0 +1,445 @@
+From: RewindBox <rewindbox@local>
+Subject: [PATCH] 0538: temporary GPU attribution probe for shaders, formats, stores, copies, and DLSS-M3 (remove after next IPA capture)
+
+TEMPORARY PROBE (remove immediately after next IPA capture).
+Segment 77 (IPA 980, Fire Emblem 04007EF01F8AE000) confirms a pure GPU P0 wall
+(GPU p50 30.8-33.3 ms, p95 33.5-38.5 ms, GPU busy 826.5-854.6 ms/s, 47-68/300
+late frames presented after target, vs submit+present p50 12.6-15.4 ms). Cross-
+checking Seg 71 F2282 shows 22.3 ms / 37.17 ms (60%) sits in passes/gaps whose
+shader hashes, formats, store/load bytes, texture copies, and DLSS-M3 gpu_ms
+vs MTLSharedEvent sync latency are unattributed.
+
+Adds zero-overhead POD fields to gp_lab (populated only while g_gp_cur >= 0),
+logs DLSS-M3 GPUStartTime/GPUEndTime/flags once per probed frame, enables
+CB=... feedback during probed frames (unless S2A_RB_GPU_FX_TRACE=0), and
+relaxes rb_race_gpu_probe() temporarily (max 4, non-MKW + mid-session GPU
+wall, zero thread suspension, opt-out S2A_RB_RACE_GPU_PROBE=0).
+---
+diff --git a/graphics/nvn/gfx/nvn/nvn_dlss.inc b/graphics/nvn/gfx/nvn/nvn_dlss.inc
+index 621520e0..0ece3bdb 100644
+--- a/graphics/nvn/gfx/nvn/nvn_dlss.inc
++++ b/graphics/nvn/gfx/nvn/nvn_dlss.inc
+@@ -676,6 +676,11 @@ static void dlss_eval(const p_dlss *d, uint32_t size) {
+             id<MTLSharedEvent> ev = g_dlss_m3_ev;
+             uint64_t cur_frame = atomic_load(&g_cur_frame);
+             BOOL b_reset = reset; NSUInteger b_cw = cw, b_ch = ch;
++            // TEMPORARY PROBE (patch 0538): capture POD metadata for DLSS-M3 attribution on probed frame.
++            BOOL gp_dlss = (atomic_load_explicit(&g_gp_state, memory_order_relaxed) == 1 && cur_frame == g_gp_frame);
++            NSUInteger gp_in_w = c3.width, gp_in_h = c3.height, gp_out_w = o3.width, gp_out_h = o3.height;
++            NSUInteger gp_cf = c3.pixelFormat, gp_df = dp3.pixelFormat, gp_mf = mv3.pixelFormat, gp_of = o3.pixelFormat;
++            BOOL gp_has_ex = ex3 != nil;
+             rec_queue_block(^{
+                 if (mtl_gpu_halted() || atomic_load_explicit(&g_dlss_m3_faulted, memory_order_acquire)) return;
+                 if (@available(macOS 26.0, iOS 26.0, *)) {
+@@ -697,7 +702,17 @@ static void dlss_eval(const p_dlss *d, uint32_t size) {
+                     double gpu_sub = gpu_tag_begin(cur_frame);
+                     [cb3 addCompletedHandler:^(id<MTLCommandBuffer> b) {
+                         int rb_gtag = rb_gcd_tag_enter("dlss3");
+-                        gpu_tag_done(cur_frame, 2, gpu_sub, b.GPUStartTime, b.GPUEndTime);
++                        double gp_g0 = b.GPUStartTime, gp_g1 = b.GPUEndTime;
++                        gpu_tag_done(cur_frame, 2, gpu_sub, gp_g0, gp_g1);
++                        if (gp_dlss) {
++                            double gms = (gp_g0 > 0 && gp_g1 >= gp_g0) ? (gp_g1 - gp_g0) * 1000.0 : -1.0;
++                            MLOG("[gpuprof] F%llu DLSS-M3 gpu_start_s=%.9f gpu_end_s=%.9f gpu_ms=%.3f reset=%d ex=%d in=%lux%lu content=%lux%lu out=%lux%lu fmt=%lu/%lu/%lu->%lu v=%llu..%llu err=%d",
++                                 (unsigned long long)cur_frame, gp_g0, gp_g1, gms, (int)b_reset, (int)gp_has_ex,
++                                 (unsigned long)gp_in_w, (unsigned long)gp_in_h, (unsigned long)b_cw, (unsigned long)b_ch,
++                                 (unsigned long)gp_out_w, (unsigned long)gp_out_h,
++                                 (unsigned long)gp_cf, (unsigned long)gp_df, (unsigned long)gp_mf, (unsigned long)gp_of,
++                                 (unsigned long long)v1, (unsigned long long)v2, b.error != nil);
++                        }
+                         if (b.error) {
+                             if (!atomic_exchange_explicit(&g_dlss_m3_faulted, 1, memory_order_release))
+                                 MLOG("【黄】 DLSS → Metal 3 temporal bridge error on frame %llu (%s); falling back to Metal 4 spatial scaler without stopping session",
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 54d7de8f..536e9e9c 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -2572,6 +2572,20 @@ enum { GP_MAX = 4096 };   // the largest timestamp heap Metal makes
+ typedef struct { char kind; uint16_t w, h; uint8_t nc, depth, loads; uint32_t draws, seg; uint64_t pass; uint32_t gm;
+     const char *render_source;
+     uint64_t cb, submission; uint8_t fx; uint16_t fx_pair; uint32_t in_w, in_h, out_w, out_h;
++    // TEMPORARY PROBE (patch 0538, remove after next IPA capture): POD-only GPU attribution fields.
++    char vs[20];
++    char fs[4][20];
++    uint32_t fs_n[4];
++    uint32_t fs_more;
++    uint16_t att_fmt[10];     // 0..7 color, 8 depth, 9 stencil (MTLPixelFormat)
++    uint8_t  att_la[10];      // 0=none, 1=DontCare, 2=Clear, 3=Load
++    uint64_t att_ser[10];     // guest texture serial (filled in sd_finish)
++    uint16_t store_mask;      // bit i = 1 if slot i stored (!dead)
++    uint32_t load_kb, store_kb;
++    uint16_t tcopies, bcopies, cbar;
++    uint32_t tcopy_kb, bcopy_kb;
++    uint16_t tcopy_w, tcopy_h, tcopy_fmt;
++    uint8_t  bar_kind;        // 1=full, 2=covered, 3=relaxed, 4=alias, 5=prim_narrow
+ } gp_lab;   // gm：本编码器里绑原始内存池表的绘制 / 派发数（gmem_count_draw）
+ static uint64_t g_gmem_draws, g_gmem_draws_all, g_gmem_disp, g_gmem_disp_all;   // 原始内存池表动态占比（gmem_count_draw；提交线程独占）   // seg: the command buffer (segment) of the submission it is in
+ // Encoder samples grow up from zero. Pairs around MetalFX grow down from the end.
+@@ -2628,18 +2642,84 @@ static int gp_m3_ready(void) {
+     if (!g_gp_sb) { MLOG("【红】 GPUPROF: no Metal 3 sample buffer: %s", er.description.UTF8String); g_gp_sb_bad = 1; return 0; }
+     return 1;
+ }
++static uint8_t rb_gp_la_code(MTLLoadAction la) {
++    return la == MTLLoadActionLoad ? 3 : la == MTLLoadActionClear ? 2 : 1;
++}
++static uint32_t rb_gp_pf_bpp(MTLPixelFormat f) {
++    switch (f) {
++        case MTLPixelFormatA8Unorm: case MTLPixelFormatR8Unorm: case MTLPixelFormatR8Snorm:
++        case MTLPixelFormatR8Uint: case MTLPixelFormatR8Sint:
++            return 1;
++        case MTLPixelFormatR16Unorm: case MTLPixelFormatR16Snorm: case MTLPixelFormatR16Uint:
++        case MTLPixelFormatR16Sint: case MTLPixelFormatR16Float:
++        case MTLPixelFormatRG8Unorm: case MTLPixelFormatRG8Snorm: case MTLPixelFormatRG8Uint:
++        case MTLPixelFormatRG8Sint: case MTLPixelFormatDepth16Unorm:
++            return 2;
++        case MTLPixelFormatRGBA16Unorm: case MTLPixelFormatRGBA16Snorm: case MTLPixelFormatRGBA16Uint:
++        case MTLPixelFormatRGBA16Sint: case MTLPixelFormatRGBA16Float:
++        case MTLPixelFormatRG32Uint: case MTLPixelFormatRG32Sint: case MTLPixelFormatRG32Float:
++        case MTLPixelFormatDepth32Float_Stencil8:
++            return 8;
++        case MTLPixelFormatRGBA32Uint: case MTLPixelFormatRGBA32Sint: case MTLPixelFormatRGBA32Float:
++            return 16;
++        default:
++            return 4;
++    }
++}
++static void rb_gp_key_add(gp_lab *l, const char *key) {
++    if (!l || !key || !key[0]) return;
++    for (int i = 0; i < 4; i++) {
++        if (l->fs_n[i] && !strncmp(l->fs[i], key, 19)) {
++            l->fs_n[i]++;
++            return;
++        }
++    }
++    for (int i = 0; i < 4; i++) {
++        if (!l->fs_n[i]) {
++            snprintf(l->fs[i], sizeof l->fs[i], "%.19s", key);
++            l->fs_n[i] = 1;
++            return;
++        }
++    }
++    l->fs_more++;
++}
++static void rb_gp_format_keys(const gp_lab *l, const char *tag, char *out, size_t cap) {
++    int ord[4] = {0, 1, 2, 3};
++    for (int i = 0; i < 4; i++)
++        for (int j = i + 1; j < 4; j++)
++            if (l->fs_n[ord[j]] > l->fs_n[ord[i]]) { int tmp = ord[i]; ord[i] = ord[j]; ord[j] = tmp; }
++    if (!l->fs_n[ord[0]]) { snprintf(out, cap, "%s=-", tag); return; }
++    size_t pos = 0;
++    int wn = snprintf(out, cap, "%s=%s:%u", tag, l->fs[ord[0]], l->fs_n[ord[0]]);
++    if (wn > 0 && (size_t)wn < cap) pos = (size_t)wn; else return;
++    if (l->fs_n[ord[1]] && pos < cap) {
++        wn = snprintf(out + pos, cap - pos, "+%s:%u", l->fs[ord[1]], l->fs_n[ord[1]]);
++        if (wn > 0 && (size_t)wn < cap - pos) pos += (size_t)wn; else return;
++    }
++    if (l->fs_n[ord[2]] && pos < cap) {
++        wn = snprintf(out + pos, cap - pos, "+%s:%u", l->fs[ord[2]], l->fs_n[ord[2]]);
++        if (wn > 0 && (size_t)wn < cap - pos) pos += (size_t)wn; else return;
++    }
++    if ((l->fs_n[ord[3]] || l->fs_more) && pos < cap)
++        snprintf(out + pos, cap - pos, "+more=%u", l->fs_n[ord[3]] + l->fs_more);
++}
+ static gp_lab gp_lab_make(char kind, id d) {
+     gp_lab l = {kind, 0, 0, 0, 0, 0, kind == 'R' ? (uint32_t)g_stat_draw : g_gp_copies, g_seg, g_stat_pass, (uint32_t)(g_gmem_draws + g_gmem_disp)}; if (kind != 'R') { l.w = (uint16_t)g_gp_disp; l.h = (uint16_t)g_gp_ubd; }
+     l.cb = g_rb_main_cb_serial; l.submission = g_sub_serial;
+     if (d) { for (int i = 0; i < 8; i++) { MTLRenderPassColorAttachmentDescriptor *c = ((MTLRenderPassDescriptor *)d).colorAttachments[i]; if (!c.texture) continue;
+-            l.nc++; l.w = (uint16_t)MAX(c.texture.width >> c.level, 1); l.h = (uint16_t)MAX(c.texture.height >> c.level, 1); l.loads += c.loadAction == MTLLoadActionLoad; }
++            l.nc++; l.w = (uint16_t)MAX(c.texture.width >> c.level, 1); l.h = (uint16_t)MAX(c.texture.height >> c.level, 1); l.loads += c.loadAction == MTLLoadActionLoad;
++            l.att_fmt[i] = (uint16_t)c.texture.pixelFormat; l.att_la[i] = rb_gp_la_code(c.loadAction); }
+         MTLRenderPassDepthAttachmentDescriptor *z = ((MTLRenderPassDescriptor *)d).depthAttachment;
+-        if (z.texture) { l.depth = 1; l.w = (uint16_t)MAX(z.texture.width >> z.level, 1); l.h = (uint16_t)MAX(z.texture.height >> z.level, 1); l.loads += z.loadAction == MTLLoadActionLoad; }
++        if (z.texture) { l.depth = 1; l.w = (uint16_t)MAX(z.texture.width >> z.level, 1); l.h = (uint16_t)MAX(z.texture.height >> z.level, 1); l.loads += z.loadAction == MTLLoadActionLoad;
++            l.att_fmt[8] = (uint16_t)z.texture.pixelFormat; l.att_la[8] = rb_gp_la_code(z.loadAction); }
+         MTLRenderPassStencilAttachmentDescriptor *st = ((MTLRenderPassDescriptor *)d).stencilAttachment;
+-        if (st.texture && !z.texture) {
+-            l.w = (uint16_t)MAX(st.texture.width >> st.level, 1);
+-            l.h = (uint16_t)MAX(st.texture.height >> st.level, 1);
+-            l.loads += st.loadAction == MTLLoadActionLoad;
++        if (st.texture) {
++            if (!z.texture) {
++                l.w = (uint16_t)MAX(st.texture.width >> st.level, 1);
++                l.h = (uint16_t)MAX(st.texture.height >> st.level, 1);
++                l.loads += st.loadAction == MTLLoadActionLoad;
++            }
++            l.att_fmt[9] = (uint16_t)st.texture.pixelFormat; l.att_la[9] = rb_gp_la_code(st.loadAction);
+         }
+     }
+     return l;
+@@ -2672,8 +2752,19 @@ static int rb_fx_trace(void) {
+     static _Atomic int mode;
+     return !g_m3 && rb_direct_option(&mode, "S2A_RB_GPU_FX_TRACE");
+ }
++static int rb_gp_race_env_on(void) {
++    static int enabled = -1;
++    if (enabled < 0) { const char *e = getenv("S2A_RB_RACE_GPU_PROBE"); enabled = !(e && !strcmp(e, "0")); }
++    return enabled;
++}
++static int rb_gp_fx_commit_on(void) {
++    static int explicit_off = -1;
++    if (explicit_off < 0) { const char *e = getenv("S2A_RB_GPU_FX_TRACE"); explicit_off = (e && !strcmp(e, "0")) ? 1 : 0; }
++    if (g_m3 || explicit_off) return 0;
++    return rb_fx_trace() || rb_gp_race_env_on();
++}
+ static void rb_fx_commit_feedback(id options, uint64_t frame, uint32_t seg, const char *reason) {
+-    if (g_gp_state != 1 || g_gp_frame != frame || !rb_fx_trace()) return;
++    if (g_gp_state != 1 || g_gp_frame != frame || !rb_gp_fx_commit_on()) return;
+     uint64_t serial = g_rb_main_cb_serial, submission = g_sub_serial;
+     fb_add(options, ^(id<MTL4CommitFeedback> fb) {
+         // Both values use Metal's host-time seconds. Compare these intervals only
+@@ -2759,8 +2850,30 @@ static void gp_print(NSData *r, NSData *fx, int n, int dropped, gp_lab *lab, uin
+         if (!t0 || a < t0) t0 = a; if (b > t1) t1 = b;
+         if (l->kind == 'P' || l->kind == 'K') MLOG("[gpuprof] F%llu %4d %8.1f us geometry run %s, %u geometry draws, after pass %llu start %+.1f seg %u", (unsigned long long)frame, i, us,
+             l->kind == 'P' ? "captures (render)" : "geometry kernels + compaction (compute)", l->draws, (unsigned long long)l->pass, gp_delta_us(origin, a, tick_ns), l->seg);
+-        else if (l->kind == 'R') MLOG("[gpuprof] F%llu %4d %8.1f us render pass %llu %ux%u colors %u depth %u loads %u draws %u start %+.1f seg %u source=%s", (unsigned long long)frame, i, us, (unsigned long long)l->pass, l->w, l->h, l->nc, l->depth, l->loads, l->draws, gp_delta_us(origin, a, tick_ns), l->seg, l->render_source ?: "auxiliary");
+-        else MLOG("[gpuprof] F%llu %4d %8.1f us compute / copy after pass %llu start %+.1f seg %u copies %u (uniform updates %u) dispatches %u", (unsigned long long)frame, i, us, (unsigned long long)l->pass, gp_delta_us(origin, a, tick_ns), l->seg, l->draws, l->h, l->w); }
++        else if (l->kind == 'R') {
++            char fs_buf[140]; rb_gp_format_keys(l, "fs", fs_buf, sizeof fs_buf);
++            const char *bar = l->bar_kind == 1 ? "full" : l->bar_kind == 2 ? "cov" : l->bar_kind == 3 ? "rel" : l->bar_kind == 4 ? "alias" : l->bar_kind == 5 ? "prim" : "-";
++            char atts[256]; size_t ap = 0; atts[0] = 0;
++            static const char la_ch[4] = {'-', 'D', 'C', 'L'};
++            for (int s = 0; s < 10 && ap < sizeof atts - 40; s++) {
++                if (!l->att_fmt[s] && !l->att_ser[s]) continue;
++                const char sc = (l->store_mask & (1u << s)) ? 'S' : 'D';
++                const char lc = la_ch[l->att_la[s] < 4 ? l->att_la[s] : 0];
++                int wn = s < 8
++                    ? snprintf(atts + ap, sizeof atts - ap, "%sc%d#%llu:%u:%c>%c", ap ? "," : "", s, (unsigned long long)l->att_ser[s], (unsigned)l->att_fmt[s], lc, sc)
++                    : snprintf(atts + ap, sizeof atts - ap, "%s%c#%llu:%u:%c>%c", ap ? "," : "", s == 8 ? 'd' : 's', (unsigned long long)l->att_ser[s], (unsigned)l->att_fmt[s], lc, sc);
++                if (wn > 0 && (size_t)wn < sizeof atts - ap) ap += (size_t)wn; else break;
++            }
++            MLOG("[gpuprof] F%llu %4d %8.1f us render pass %llu %ux%u colors %u depth %u loads %u draws %u start %+.1f seg %u source=%s vs=%s %s lk=%u sk=%u bar=%s atts=%s",
++                 (unsigned long long)frame, i, us, (unsigned long long)l->pass, l->w, l->h, l->nc, l->depth, l->loads, l->draws, gp_delta_us(origin, a, tick_ns), l->seg, l->render_source ?: "auxiliary",
++                 l->vs[0] ? l->vs : "-", fs_buf, l->load_kb, l->store_kb, bar, atts[0] ? atts : "-");
++        } else {
++            char cs_buf[140]; rb_gp_format_keys(l, "cs", cs_buf, sizeof cs_buf);
++            MLOG("[gpuprof] F%llu %4d %8.1f us compute / copy after pass %llu start %+.1f seg %u copies %u (uniform updates %u) dispatches %u tcopies=%u(%uKB %ux%u:%u) bcopies=%u(%uKB) cbar=%u %s",
++                 (unsigned long long)frame, i, us, (unsigned long long)l->pass, gp_delta_us(origin, a, tick_ns), l->seg, l->draws, l->h, l->w,
++                 (unsigned)l->tcopies, l->tcopy_kb, (unsigned)l->tcopy_w, (unsigned)l->tcopy_h, (unsigned)l->tcopy_fmt,
++                 (unsigned)l->bcopies, l->bcopy_kb, (unsigned)l->cbar, cs_buf);
++        } }
+     for (int i = 0; i < n; i++) {
+         const gp_lab *pre = &lab[i];
+         if (!pre->fx) continue;
+@@ -2848,26 +2961,31 @@ static inline id enc_r_begin_pass_scoped(id d, int private_clear, id<MTLTexture>
+     const int entry = rb_draw_barrier_entry(barrier_game(), g_last_end_relaxed, (uint32_t)g_game_barrier);   // RewindBox (patch 0353): a game barrier takes the full barrier only for the bits rb_bar_bits_full names
+     int relaxed = rb_draw_barrier_relaxed(entry);
+     int full = !relaxed;
++    uint8_t rb_gp_bar = relaxed ? 3 : 1;
+     atomic_fetch_add_explicit(&g_rb_dbar[entry], 1, memory_order_relaxed);
+     if (g_m3) m3_wait(e, 1, relaxed);
+     else if (!relaxed && entry == RB_DBAR_BITS && rb_prim_narrow_barrier_on() && rb_bar_bits_prim_only((uint32_t)g_game_barrier)) {
+         if (producer_cover_on()) {
+             g_bar_main_cb = g_cb; g_bar_main_encoder = e; g_bar_main_full = 0; g_bar_full_entry = nil;
+         }
+-        if (@available(macOS 26.0, iOS 26.0, *)) enc_prim_barrier_begin(e);
+-        else enc_full_barrier_begin(e);
++        if (@available(macOS 26.0, iOS 26.0, *)) { enc_prim_barrier_begin(e); rb_gp_bar = 5; }
++        else { enc_full_barrier_begin(e); rb_gp_bar = 1; }
+         atomic_fetch_add_explicit(&g_rb_dbar_prim_narrow, 1, memory_order_relaxed);
+         full = 0;
+         if (rb_pass_stats()) atomic_fetch_add_explicit(&g_rb_draw_entries[RB_ENTRY_RELAXED], 1, memory_order_relaxed);
+     } else {
+         enum rb_entry_barrier why = main_barrier_begin(e, relaxed, private_clear);
+         full = why == RB_ENTRY_NO_PROOF || why == RB_ENTRY_ALIAS;
++        rb_gp_bar = why == RB_ENTRY_ALIAS ? 4 : why == RB_ENTRY_NO_PROOF ? 1 : why == RB_ENTRY_COVERED ? 2 : 3;
+         if (rb_pass_stats()) atomic_fetch_add_explicit(&g_rb_draw_entries[why], 1, memory_order_relaxed);
+         if (why == RB_ENTRY_COVERED || why == RB_ENTRY_ALIAS) atomic_fetch_add_explicit(&g_rb_dbar_out[why == RB_ENTRY_ALIAS], 1, memory_order_relaxed);   // RewindBox (patch 0353)
+     }
+     if (full) g_bar_full++; else g_bar_skip++;
+     g_game_barrier = 0;
+-    enc_r_table(e, g_vt, MTLRenderStageVertex); enc_r_table(e, g_ft, MTLRenderStageFragment); gp_begin(e, 'R', d); return e;
++    enc_r_table(e, g_vt, MTLRenderStageVertex); enc_r_table(e, g_ft, MTLRenderStageFragment); gp_begin(e, 'R', d);
++    if (__builtin_expect(g_gp_cur >= 0 && (g_m3 || e == g_gp_enc) && g_gp_lab[g_gp_cur].kind == 'R', 0))
++        g_gp_lab[g_gp_cur].bar_kind = rb_gp_bar;
++    return e;
+ }
+ static inline id<MTL4RenderCommandEncoder> enc_r_begin_pass(MTL4RenderPassDescriptor *d) {
+     return enc_r_begin_pass_scoped(d, 0, nil, 0);
+@@ -3052,10 +3170,45 @@ static inline void enc_c_dispatch_indirect(id e, uint64_t ind, MTLSize t) {
+ }
+ static inline id enc_b_begin(id cb) { return [cb respondsToSelector:@selector(beginCommandBufferWithAllocator:)] ? [cb computeCommandEncoder] : [cb blitCommandEncoder]; }
+ static inline void enc_b_end(id e) { if (e == g_blit) g_rb_blit_c_pso = NULL; m4_end(e); }
+-static inline void enc_b_copy_buffer(id e, id<MTLBuffer> s, NSUInteger so, id<MTLBuffer> d, NSUInteger doff, NSUInteger n) { [e copyFromBuffer:s sourceOffset:so toBuffer:d destinationOffset:doff size:n]; }
+-static inline void enc_b_copy_buffer_texture(id e, id<MTLBuffer> s, NSUInteger so, NSUInteger row, NSUInteger img, MTLSize z, id<MTLTexture> d, NSUInteger sl, NSUInteger lv, MTLOrigin o) { [e copyFromBuffer:s sourceOffset:so sourceBytesPerRow:row sourceBytesPerImage:img sourceSize:z toTexture:d destinationSlice:sl destinationLevel:lv destinationOrigin:o]; }
+-static inline void enc_b_copy_texture_buffer(id e, id<MTLTexture> s, NSUInteger sl, NSUInteger lv, MTLOrigin o, MTLSize z, id<MTLBuffer> d, NSUInteger doff, NSUInteger row, NSUInteger img) { [e copyFromTexture:s sourceSlice:sl sourceLevel:lv sourceOrigin:o sourceSize:z toBuffer:d destinationOffset:doff destinationBytesPerRow:row destinationBytesPerImage:img]; }
+-static inline void enc_b_copy_texture(id e, id<MTLTexture> s, NSUInteger sl, NSUInteger lv, MTLOrigin so, MTLSize z, id<MTLTexture> d, NSUInteger dl, NSUInteger dv, MTLOrigin doo) { [e copyFromTexture:s sourceSlice:sl sourceLevel:lv sourceOrigin:so sourceSize:z toTexture:d destinationSlice:dl destinationLevel:dv destinationOrigin:doo]; }
++static inline void enc_b_copy_buffer(id e, id<MTLBuffer> s, NSUInteger so, id<MTLBuffer> d, NSUInteger doff, NSUInteger n) {
++    if (__builtin_expect(g_gp_cur >= 0 && e == g_gp_enc && g_gp_lab[g_gp_cur].kind != 'R', 0)) {
++        gp_lab *gl = &g_gp_lab[g_gp_cur]; gl->bcopies++; gl->bcopy_kb += (uint32_t)(((uint64_t)n + 512u) >> 10);
++    }
++    [e copyFromBuffer:s sourceOffset:so toBuffer:d destinationOffset:doff size:n];
++}
++static inline void enc_b_copy_buffer_texture(id e, id<MTLBuffer> s, NSUInteger so, NSUInteger row, NSUInteger img, MTLSize z, id<MTLTexture> d, NSUInteger sl, NSUInteger lv, MTLOrigin o) {
++    if (__builtin_expect(g_gp_cur >= 0 && e == g_gp_enc && g_gp_lab[g_gp_cur].kind != 'R', 0)) {
++        gp_lab *gl = &g_gp_lab[g_gp_cur]; gl->tcopies++;
++        uint64_t bytes = (uint64_t)(img ? img : row * z.height) * MAX(z.depth, (NSUInteger)1);
++        gl->tcopy_kb += (uint32_t)((bytes + 512u) >> 10);
++        if ((uint64_t)z.width * z.height >= (uint64_t)gl->tcopy_w * gl->tcopy_h) {
++            gl->tcopy_w = (uint16_t)MIN(z.width, (NSUInteger)65535); gl->tcopy_h = (uint16_t)MIN(z.height, (NSUInteger)65535); gl->tcopy_fmt = (uint16_t)d.pixelFormat;
++        }
++    }
++    [e copyFromBuffer:s sourceOffset:so sourceBytesPerRow:row sourceBytesPerImage:img sourceSize:z toTexture:d destinationSlice:sl destinationLevel:lv destinationOrigin:o];
++}
++static inline void enc_b_copy_texture_buffer(id e, id<MTLTexture> s, NSUInteger sl, NSUInteger lv, MTLOrigin o, MTLSize z, id<MTLBuffer> d, NSUInteger doff, NSUInteger row, NSUInteger img) {
++    if (__builtin_expect(g_gp_cur >= 0 && e == g_gp_enc && g_gp_lab[g_gp_cur].kind != 'R', 0)) {
++        gp_lab *gl = &g_gp_lab[g_gp_cur]; gl->tcopies++;
++        uint64_t bytes = (uint64_t)(img ? img : row * z.height) * MAX(z.depth, (NSUInteger)1);
++        gl->tcopy_kb += (uint32_t)((bytes + 512u) >> 10);
++        if ((uint64_t)z.width * z.height >= (uint64_t)gl->tcopy_w * gl->tcopy_h) {
++            gl->tcopy_w = (uint16_t)MIN(z.width, (NSUInteger)65535); gl->tcopy_h = (uint16_t)MIN(z.height, (NSUInteger)65535); gl->tcopy_fmt = (uint16_t)s.pixelFormat;
++        }
++    }
++    [e copyFromTexture:s sourceSlice:sl sourceLevel:lv sourceOrigin:o sourceSize:z toBuffer:d destinationOffset:doff destinationBytesPerRow:row destinationBytesPerImage:img];
++}
++static inline void enc_b_copy_texture(id e, id<MTLTexture> s, NSUInteger sl, NSUInteger lv, MTLOrigin so, MTLSize z, id<MTLTexture> d, NSUInteger dl, NSUInteger dv, MTLOrigin doo) {
++    if (__builtin_expect(g_gp_cur >= 0 && e == g_gp_enc && g_gp_lab[g_gp_cur].kind != 'R', 0)) {
++        gp_lab *gl = &g_gp_lab[g_gp_cur]; gl->tcopies++;
++        uint64_t bytes = (uint64_t)z.width * z.height * MAX(z.depth, (NSUInteger)1) * rb_gp_pf_bpp(s.pixelFormat);
++        gl->tcopy_kb += (uint32_t)((bytes + 512u) >> 10);
++        if ((uint64_t)z.width * z.height >= (uint64_t)gl->tcopy_w * gl->tcopy_h) {
++            gl->tcopy_w = (uint16_t)MIN(z.width, (NSUInteger)65535); gl->tcopy_h = (uint16_t)MIN(z.height, (NSUInteger)65535); gl->tcopy_fmt = (uint16_t)s.pixelFormat;
++        }
++    }
++    [e copyFromTexture:s sourceSlice:sl sourceLevel:lv sourceOrigin:so sourceSize:z toTexture:d destinationSlice:dl destinationLevel:dv destinationOrigin:doo];
++}
+ static void blit_note(void);   // Per-pass dump: a copy / buffer update ended the render pass (defined after PD)
+ // Ordering inside the copy encoder: Metal 4 does not order copies / fills within one encoder (no automatic hazard tracking); an operation reading or writing a range an earlier one wrote needs an intra-encoder barrier.
+ // Without it, SMBW's two updates per frame to the same uniform slot ("write 4 bytes −1, then 16 bytes of coefficients") occasionally landed in reverse order; the fountain water wave simulation took −1 as its self coefficient, diverged, and the water vertices were pushed to the top of the screen.
+@@ -3141,6 +3294,7 @@ static void blit_barrier(void) {
+     // Metal 3: compute encoders have a barrier inside them (memoryBarrierWithScope, iOS 12 on); copy encoders have none, so the copy encoder ends and a new one begins after the fence.
+     // Callers take g_blit again after this
+     else if (!off) { enc_b_end(g_blit); g_blit = nil; blit_open_k(0); g_blit_splits3++; }
++    if (__builtin_expect(g_gp_cur >= 0 && g_blit == g_gp_enc && g_gp_lab[g_gp_cur].kind != 'R', 0)) g_gp_lab[g_gp_cur].cbar++;
+     g_bw_n = g_br_n = g_dw_n = g_dr_n = g_dw_ser_n = g_dr_ser_n = g_dr_texp = g_dsp_game_bar = 0; g_blit_ops = 0; g_blit_barriers++;
+ }
+ uint64_t mtl_blit_barriers(void) { return g_blit_barriers; }
+@@ -27011,6 +27165,8 @@ static void sd_finish(void) {
+     if (!g_nsd) {
+         return;
+     }
++    const int rb_gp_sd = __builtin_expect(g_gp_cur >= 0 && (g_m3 || g_enc == g_gp_enc) && g_gp_lab[g_gp_cur].kind == 'R', 0);
++    uint64_t rb_gp_lb = 0, rb_gp_sb = 0;
+     if (!tbdr_on()) {   // TBDR set off: write back everything except an attachment loaded and not written in this pass (udc_on, needs no reader inference)
+         for (int i = 0; i < g_nsd; i++) {
+             sd_att *t = &g_sd[i];
+@@ -27036,10 +27192,18 @@ static void sd_finish(void) {
+                 if (g_noload_wrong <= 8) MLOG("【红】 color attachment ser=%llu was not loaded (proven unwritten to the pass end) but a draw wrote it: lookahead wrong (pass %llu, #%llu); first write: wwhy=%d (1 image 2 color mask 4 depth 5 stencil 6 imprecise encode) precise=%d (1 draw 0 encode 2 clear) pass %llu draw %llu vs=%s fs=%s gs=%s geo_program=%d geo_run=%d widen=%d wmode=%d; geometry draws in this pass %u",
+                     (unsigned long long)t->ser, (unsigned long long)g_stat_pass, (unsigned long long)g_noload_wrong, w->wwhy, w->prec, (unsigned long long)w->pass, (unsigned long long)w->draw, w->vs, w->fs, w->gs, w->geo, w->run, w->wd, w->wdm, g_pass_geo);
+                 else if (!(g_noload_wrong & (g_noload_wrong - 1))) MLOG("【红】 color attachments not loaded but written (lookahead wrong): %llu so far", (unsigned long long)g_noload_wrong); }
++            if (rb_gp_sd) {
++                gp_lab *gl = &g_gp_lab[g_gp_cur];
++                int slot = t->depth == 1 ? 8 : t->depth == 2 ? 9 : (t->idx >= 0 && t->idx < 8 ? t->idx : -1);
++                if (slot >= 0) { gl->att_ser[slot] = t->ser; if (!dead) gl->store_mask |= (uint16_t)(1u << slot); }
++                if (t->load) rb_gp_lb += t->bytes;
++                if (!dead) rb_gp_sb += t->bytes;
++            }
+             if (t->depth == 1) [g_enc setDepthStoreAction:sa]; else if (t->depth == 2) [g_enc setStencilStoreAction:sa]; else [g_enc setColorStoreAction:sa atIndex:(NSUInteger)t->idx];
+             if (!t->depth && g_rb_disp_mask) rb_disp_store(t->idx, dead);   // RewindBox (lean 0329): [rb-disp-crop]
+             g_sd_n_all++; if (dead) { g_sd_n_dead++; g_sd_dead_bytes += t->bytes; g_bw_store -= t->bytes; if (unwritten) g_udc_saved_bytes += t->bytes; }
+             PD("Z %llu %s ser=%llu lv%u sl%u %s load=%d wrote=%d wwhy=%d (TBDR set off)", g_stat_pass, t->depth == 1 ? "d" : t->depth == 2 ? "s" : "c", (unsigned long long)t->ser, t->lv, t->sl, dead ? "dontcare" : "store", t->load, t->wrote, t->wwhy); }
++        if (rb_gp_sd) { g_gp_lab[g_gp_cur].load_kb = (uint32_t)((rb_gp_lb + 512u) >> 10); g_gp_lab[g_gp_cur].store_kb = (uint32_t)((rb_gp_sb + 512u) >> 10); }
+         g_nsd = 0; return; }
+     uint8_t nst[SD_MAX];
+     if (sdx_decide(nst)) { for (int i = 0; i < g_nsd; i++) if (nst[i] == 2) g_sd[i].state = 2; else sd_need(&g_sd[i], nst[i] >> 2); }
+@@ -27059,6 +27223,13 @@ static void sd_finish(void) {
+         if (dead) g_rb_all_loaded = 0;
+         MTLStoreAction sa = dead ? MTLStoreActionDontCare : MTLStoreActionStore;
+         if (xvdead) { xv_set(t->ser, t->lv, t->sl, XV_INVALID, xtag); g_xv_dc++; }
++        if (rb_gp_sd) {
++            gp_lab *gl = &g_gp_lab[g_gp_cur];
++            int slot = t->depth == 1 ? 8 : t->depth == 2 ? 9 : (t->idx >= 0 && t->idx < 8 ? t->idx : -1);
++            if (slot >= 0) { gl->att_ser[slot] = t->ser; if (!dead) gl->store_mask |= (uint16_t)(1u << slot); }
++            if (t->load) rb_gp_lb += t->bytes;
++            if (!dead) rb_gp_sb += t->bytes;
++        }
+         if (t->depth == 1) [g_enc setDepthStoreAction:sa]; else if (t->depth == 2) [g_enc setStencilStoreAction:sa]; else [g_enc setColorStoreAction:sa atIndex:(NSUInteger)t->idx];
+         if (!t->depth && g_rb_disp_mask) rb_disp_store(t->idx, dead);   // RewindBox (lean 0329): [rb-disp-crop]
+         g_sd_n_all++; if (dead) { g_sd_n_dead++; g_sd_dead_bytes += t->bytes; g_bw_store -= t->bytes; if (udc_dead) g_udc_saved_bytes += t->bytes; }
+@@ -27066,6 +27237,7 @@ static void sd_finish(void) {
+         PD("Z %llu %s ser=%llu lv%u sl%u %s why=%d by=%s slot=%d", g_stat_pass, t->depth == 1 ? "d" : t->depth == 2 ? "s" : "c", (unsigned long long)t->ser, t->lv, t->sl, xvdead ? "dontcare-xv" : dead ? "dontcare" : "store", dead ? 0 : t->why, t->why == 1 && t->wkey ? t->wkey : "-", t->wslot);
+         if (udc_on()) PD("U %llu %s ser=%llu lv%u sl%u runtime=%s reason=%s state=%d load=%d", g_stat_pass, t->depth == 1 ? "d" : t->depth == 2 ? "s" : "c", (unsigned long long)t->ser, t->lv, t->sl, t->wrote ? "written" : "unwritten", t->wwhy == 1 ? "image_write" : t->wwhy == 2 ? "color_write_mask" : t->wwhy == 3 ? "fragment_output" : t->wwhy == 4 ? "depth_write" : t->wwhy == 5 ? "stencil_write" : "none", t->state, t->load);
+     }
++    if (rb_gp_sd) { g_gp_lab[g_gp_cur].load_kb = (uint32_t)((rb_gp_lb + 512u) >> 10); g_gp_lab[g_gp_cur].store_kb = (uint32_t)((rb_gp_sb + 512u) >> 10); }
+     g_nsd = 0;
+ }
+ // Continue scanning in real replay order: current list -> callers at each level (return stack from the top down) -> remaining handles of this submit; the render pass necessarily ends when the submit ends (rp_flush before commit)
+@@ -35067,6 +35239,11 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+     fsig_draw((const void *)(uintptr_t)(fsig_shkey(pr->sh[0]) ^ fsig_shkey(pr->sh[3]) * 3 ^ fsig_shkey(pr->sh[4]) * 5), (const void *)(uintptr_t)fsig_shkey(pr->sh[1]),   // RewindBox (patch 0059): vertex, task and mesh stages / fragment stage
+               dw ? dw->ind : di->ind, dw ? dw->mdi_cnt : di->mdi_cnt, (uint32_t)(dw ? dw->count : di->count), (uint32_t)(dw ? dw->instances : di->instances), g_mtk.on, !dw, dw ? dw->mdi_i : di->mdi_i);   // RewindBox (patch 0067): !dw, an indexed draw; its place in a multi-draw
+     if (enc_label_on() && !g_el_draws++ && pr->sh[1]) { memcpy(g_el_key, pr->sh[1]->key, 8); g_el_key[8] = 0; }
++    if (__builtin_expect(g_gp_cur >= 0 && (g_m3 || en == g_gp_enc) && g_gp_lab[g_gp_cur].kind == 'R', 0)) {
++        gp_lab *gl = &g_gp_lab[g_gp_cur];
++        if (!gl->vs[0] && pr->sh[0] && pr->sh[0]->key[0]) snprintf(gl->vs, sizeof gl->vs, "%.19s", pr->sh[0]->key);
++        if (pr->sh[1] && pr->sh[1]->key[0]) rb_gp_key_add(gl, pr->sh[1]->key);
++    }
+     if (passdump()) {   // Characteristics of a render pass's first draw (to judge whether the load can be omitted: full screen, no blending, writes all channels, does not depend on depth); with DM_NVN_PASSDUMP_ALL every draw is recorded
+         static uint64_t last_pass = ~0ull; static int all = -1; if (all < 0) all = getenv("DM_NVN_PASSDUMP_ALL") != NULL;
+         if (all || g_kd_force || cap_all()) PD("d %llu bv=%d bi=%d first=%d vs=%s fs=%s vc=%d inst=%d blend=%#x b0=%#llx dt=%d dw=%d df=%d cull=%d st=%d sf=%d,%d sop=%d,%d,%d/%d,%d,%d smask=%#x,%#x/%#x,%#x sref=%#x,%#x ib=%#llx it=%d cmask=%#x b1=%#llx b2=%#llx b3=%#llx po=%d/%g,%g,%g dc=%d", g_stat_pass, di ? di->base_vertex : 0, di ? di->base_instance : 0, dw ? dw->first : 0, pr->sh[0] ? pr->sh[0]->key : "-", pr->sh[1] ? pr->sh[1]->key : "-",
+@@ -36135,9 +36312,20 @@ static void dispatch(const p_dispatch *dp) {
+             static int once; if (!once++) MLOG("Metal 3 indirect dispatch: GPU counts copied to c0 through a blit encoder");
+         } else if (g_c0_dim_buf) { [(id<MTL4ComputeCommandEncoder>)ce copyFromBuffer:(__bridge id<MTLBuffer>)ib sourceOffset:io toBuffer:g_c0_dim_buf destinationOffset:g_c0_dim_off size:12];
+             [(id<MTL4ComputeCommandEncoder>)ce barrierAfterEncoderStages:MTLStageBlit beforeEncoderStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice]; }
+-        if (!own) g_gp_disp++;
++        if (!own) {
++            g_gp_disp++;
++            if (__builtin_expect(g_gp_cur >= 0 && (g_m3 || ce == g_gp_enc) && g_gp_lab[g_gp_cur].kind != 'R' && cs && cs->key[0], 0))
++                rb_gp_key_add(&g_gp_lab[g_gp_cur], cs->key);
++        }
+         enc_c_dispatch_indirect(ce, ig, MTLSizeMake(tg[0], tg[1], tg[2]));
+-    } else { if (!own) g_gp_disp++; enc_c_dispatch(ce, MTLSizeMake(gx, gy, dp->z), MTLSizeMake(tg[0], tg[1], tg[2])); }
++    } else {
++        if (!own) {
++            g_gp_disp++;
++            if (__builtin_expect(g_gp_cur >= 0 && (g_m3 || ce == g_gp_enc) && g_gp_lab[g_gp_cur].kind != 'R' && cs && cs->key[0], 0))
++                rb_gp_key_add(&g_gp_lab[g_gp_cur], cs->key);
++        }
++        enc_c_dispatch(ce, MTLSizeMake(gx, gy, dp->z), MTLSizeMake(tg[0], tg[1], tg[2]));
++    }
+     if (rb_pass_why_on()) rb_dispatch_order_mark(own, dp->ind != 0);   // RewindBox (lean 0329): [rb-dispatch-order], after the encode
+     if (own) enc_c_end(ce);
+ }
+@@ -38356,9 +38544,8 @@ static struct {
+     double baseline_gpu;
+ } g_race_probe;
+ static void rb_race_gpu_probe(uint64_t f, uint32_t dur_us, uint32_t draws) {
+-    static int enabled = -1;
+-    if (enabled < 0) enabled = rb_env_on("S2A_RB_RACE_GPU_PROBE");
+-    if (!enabled || !rb_course_exact() || !dur_us) return;
++    // TEMPORARY PROBE (patch 0538, Seg 77 -> remove immediately after next IPA capture)
++    if (!rb_gp_race_env_on() || !dur_us) return;
+     unsigned k = (unsigned)(g_race_probe.count++ % 120);
+     double ms = f > 4 ? nvn_be_gpu_ms(f - 4) : -1;
+     uint32_t gpu = ms >= 0 ? (uint32_t)MIN(ms * 1000.0, 1e9) : 0;
+@@ -38368,23 +38555,25 @@ static void rb_race_gpu_probe(uint64_t f, uint32_t dur_us, uint32_t draws) {
+     g_race_probe.valid_sum += ms >= 0; g_race_probe.valid_sum -= g_race_probe.valid[k];
+     g_race_probe.duration[k] = dur_us; g_race_probe.draws[k] = draws;
+     g_race_probe.gpu[k] = gpu; g_race_probe.valid[k] = ms >= 0;
+-    if (g_race_probe.count < 120 || f < 1200 || f % 120 || g_race_probe.taken >= 3 ||
+-        g_race_probe.draws_sum / 120 < 800 || g_race_probe.valid_sum < 60) return;
++    if (g_race_probe.count < 120 || f < 600 || f % 120 || g_race_probe.taken >= 4 ||
++        g_race_probe.draws_sum / 120 < 400 || g_race_probe.valid_sum < 60) return;
+     uint64_t now = now_ns();
+     if (!g_race_probe.started) g_race_probe.started = now;
+     double period = 1e6 * nvn_fps_period(1.0 / nvn_be_fps_target());
+-    if (g_race_probe.duration_sum / 120.0 < period * 1.2) return;
+-    if (g_race_probe.last && now - g_race_probe.last < 30000000000ull) return;
+     double gm = (double)g_race_probe.gpu_sum / g_race_probe.valid_sum;
++    if (g_race_probe.duration_sum / 120.0 < period * 1.15 && gm < period * 0.85) return;
++    uint64_t cooldown_ns = g_race_probe.taken < 2 ? 20000000000ull : 45000000000ull;
++    if (g_race_probe.last && now - g_race_probe.last < cooldown_ns) return;
+     const char *reason = !g_race_probe.taken ? "baseline slow 3D window" :
+-        g_race_probe.taken == 1 && gm > g_race_probe.baseline_gpu * 1.6 ? "GPU duration regime change" :
+-        now - g_race_probe.started >= 1200000000000ull ? "twenty-minute slow 3D window" : NULL;
++        g_race_probe.taken == 1 && gm > g_race_probe.baseline_gpu * 1.25 ? "GPU duration regime change" :
++        g_race_probe.taken == 1 && now - g_race_probe.last >= 25000000000ull && gm >= period * 0.85 ? "sustained GPU wall" :
++        g_race_probe.taken >= 2 && now - g_race_probe.last >= 45000000000ull && gm >= period * 0.85 ? "mid-session GPU wall" : NULL;
+     if (!reason || g_cap_dir[0] || atomic_load(&g_cap_req) || atomic_load(&g_rb_gp_req) >= 0 ||
+         atomic_load(&g_gp_state) != 0 || (long)f <= g_gp_f1) return;
+     if (!g_race_probe.taken) g_race_probe.baseline_gpu = gm;
+     g_race_probe.taken++; g_race_probe.last = now;
+     atomic_store(&g_rb_race_gp_req, (long)f + 1);
+-    MLOG("RewindBox GPU-only probe %u/3 request_frame=%llu reason=%s frame_mean_ms=%.3f gpu_mean_ms=%.3f draws_mean=%llu; one frame, no thread suspension; S2A_RB_RACE_GPU_PROBE=0 disables",
++    MLOG("RewindBox GPU-only probe %u/4 request_frame=%llu reason=%s frame_mean_ms=%.3f gpu_mean_ms=%.3f draws_mean=%llu; one frame, no thread suspension; S2A_RB_RACE_GPU_PROBE=0 disables",
+          g_race_probe.taken, (unsigned long long)f, reason, g_race_probe.duration_sum / 120000.0,
+          gm / 1000.0, (unsigned long long)(g_race_probe.draws_sum / 120));
+ }
