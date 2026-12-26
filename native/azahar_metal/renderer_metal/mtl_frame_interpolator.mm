@@ -194,19 +194,7 @@ struct AzaharFGMatchParams {
     u32 bx, by;
     u32 pred_bx, pred_by;
     u32 pred_stride;
-    u32 flags;
-};
-
-struct AzaharFGUpsampleParams {
-    u32 mv_w, mv_h;
-    u32 bx4, by4;
-    u32 bx8, by8;
-    u32 flags, pad1;
-};
-
-struct AzaharFGInterpUniforms {
-    float phase[4];     // { t, 1.0 - t, t - 0.5, 0.0 }
-    float inv_sizes[4]; // { 1/mv_w, 1/mv_h, 1/surf_w, 1/surf_h }
+    u32 pad0;
 };
 
 static bool IsThermalOrPowerConstrained() {
@@ -257,6 +245,8 @@ PresentEnhancer::~PresentEnhancer() {
             ReleaseObjWithResidency(obj, need_commit);
             mfx_out_tex[i] = nil;
         }
+        fg_interpolator = nil;
+        fg_fence = nil;
         auto rel_tex = [&](id<MTLTexture> __strong& t) {
             id obj = t;
             ReleaseObjWithResidency(obj, need_commit);
@@ -269,25 +259,19 @@ PresentEnhancer::~PresentEnhancer() {
         };
         for (u32 i = 0; i < kFiSnapCount; ++i) {
             rel_tex(fg_composed_tex[i]);
-            rel_tex(fg_motion_tex[i]);
-            rel_tex(fg_conf_tex[i]);
+            rel_tex(fg_mid_tex[i]);
             rel_buf(fg_scene_cut_flag[i]);
             fi_consumed_event[i] = nil;
         }
         for (int i = 0; i < 2; ++i) {
+            rel_tex(fg_half_color[i]);
             rel_tex(fg_luma4[i]);
             rel_tex(fg_luma16[i]);
         }
-        rel_tex(fg_fwd_mv_tex);
-        rel_tex(fg_bwd_mv_tex);
+        rel_tex(fg_depth_tex);
+        rel_tex(fg_motion_tex);
         rel_buf(fg_coarse_mv);
-        rel_buf(fg_coarse_smooth);
-        rel_buf(fg_global_mv);
         rel_buf(fg_fine_mv);
-        rel_buf(fg_bwd_mv);
-        rel_buf(fg_fine4_mv);
-        rel_buf(fg_bwd4_mv);
-        rel_buf(fg_mid_packed);
         rel_buf(fg_cut_counter);
         rel_buf(async_rect_buf);
         async_pacer = nil;
@@ -323,14 +307,6 @@ void PresentEnhancer::SetFrameInterpolation(u32 mode, u32 target_hz, u32 max_hz)
         fg_has_prev = false;
         fg_last_native_time_s = 0.0;
         last_unique_fi_active = false;
-        fi_adaptive_2x = false;
-        fi_rate_samples = 0u;
-        fi_heavy_windows = 0u;
-        fi_light_windows = 0u;
-        fi_rate_last_gpu_ns = 0u;
-        fi_rate_last_gf = 0u;
-        fi_rate_dt_sum_s = 0.0;
-        fi_rate_nom_sum_s = 0.0;
     }
     fi_mode = clamped_mode;
     fi_target_hz = clamped_target;
@@ -364,8 +340,7 @@ void PresentEnhancer::PauseAsyncPacerAndDrain() noexcept {
         std::lock_guard<std::mutex> tlk(async_tick_mutex);
         active_async_snap = {};
         active_async_phase = 0u;
-        active_async_planned_ticks = 2u;
-        active_async_mid_skip = 0u;
+        active_async_phase_ticks = 0u;
         last_completed_async_seq = 0u;
     }
     {
@@ -374,8 +349,6 @@ void PresentEnhancer::PauseAsyncPacerAndDrain() noexcept {
             async_snaps[i] = AsyncFiSnapshot{};
         }
         pacer_in_use_slot = -1;
-        pacer_in_use_prev_slot = -1;
-        last_published_snap_idx = -1;
         async_layer = nil;
         async_latest_seq.store(0u, std::memory_order_release);
     }
@@ -452,8 +425,8 @@ bool PresentEnhancer::EnsureAsyncPresentResources() {
                 async_vs_arg_table = [dev newArgumentTableWithDescriptor:vdesc error:&verr];
 
                 MTL4ArgumentTableDescriptor* desc = [[MTL4ArgumentTableDescriptor alloc] init];
-                desc.maxBufferBindCount = 4;
-                desc.maxTextureBindCount = 6;
+                desc.maxBufferBindCount = 2;
+                desc.maxTextureBindCount = 4;
                 desc.maxSamplerStateBindCount = 2;
                 NSError* err = nil;
                 async_fs_arg_table = [dev newArgumentTableWithDescriptor:desc error:&err];
@@ -504,14 +477,6 @@ void PresentEnhancer::OnPause() noexcept {
     fg_reset_next = true;
     fg_has_prev = false;
     fg_last_native_time_s = 0.0;
-    fi_adaptive_2x = false;
-    fi_rate_samples = 0u;
-    fi_heavy_windows = 0u;
-    fi_light_windows = 0u;
-    fi_rate_last_gpu_ns = 0u;
-    fi_rate_last_gf = 0u;
-    fi_rate_dt_sum_s = 0.0;
-    fi_rate_nom_sum_s = 0.0;
 }
 
 void PresentEnhancer::OnResume() noexcept {
@@ -523,14 +488,6 @@ void PresentEnhancer::OnSurfaceChanged() noexcept {
     fg_reset_next = true;
     fg_has_prev = false;
     fg_last_native_time_s = 0.0;
-    fi_adaptive_2x = false;
-    fi_rate_samples = 0u;
-    fi_heavy_windows = 0u;
-    fi_light_windows = 0u;
-    fi_rate_last_gpu_ns = 0u;
-    fi_rate_last_gf = 0u;
-    fi_rate_dt_sum_s = 0.0;
-    fi_rate_nom_sum_s = 0.0;
 }
 
 void PresentEnhancer::HandleMemoryWarning(Scheduler& scheduler) {
@@ -787,19 +744,14 @@ void PresentEnhancer::EncodeSpatial(id cmd_obj, bool is_m4, const std::array<boo
 }
 
 // ============================================================================
-// Full-Resolution t-space Bidirectional YCoCg Optical Flow Frame Interpolation
+// MetalFX Frame Interpolation (Opt-In, 3-CB Split)
 // ============================================================================
 
 bool PresentEnhancer::EnsureFiPipelines() {
-    auto all_ok = [&]() {
-        return fg_copy_pso != nil && fg_interp_pso != nil &&
-               fg_luma_pso != nil && fg_coarse_pso != nil &&
-               fg_coarse_smooth_pso != nil && fg_fine_pso != nil &&
-               fg_refine4_pso != nil && fg_upsample_pso != nil &&
-               fg_splat_mid_pso != nil && fg_resolve_mid_pso != nil;
-    };
     if (fg_pipelines_init) {
-        return all_ok();
+        return fg_copy_pso != nil && fg_copy_cut_pso != nil &&
+               fg_luma_pso != nil && fg_coarse_pso != nil &&
+               fg_fine_pso != nil && fg_upsample_pso != nil;
     }
     fg_pipelines_init = true;
     id<MTLDevice> dev = instance.GetDevice();
@@ -841,15 +793,11 @@ bool PresentEnhancer::EnsureFiPipelines() {
                                                                   error:&err];
                 };
                 fg_copy_pso = make_r4(@"azahar_fg_copy_vert", @"azahar_fg_copy_frag");
-                fg_interp_pso = make_r4(@"azahar_fg_copy_vert", @"azahar_fg_interp_frag");
+                fg_copy_cut_pso = make_r4(@"azahar_fg_copy_vert", @"azahar_fg_copy_cut_frag");
                 fg_luma_pso = make_c4(@"azahar_fg_luma_pyramid");
                 fg_coarse_pso = make_c4(@"azahar_fg_block_match_coarse");
-                fg_coarse_smooth_pso = make_c4(@"azahar_fg_coarse_smooth");
                 fg_fine_pso = make_c4(@"azahar_fg_block_match_fine");
-                fg_refine4_pso = make_c4(@"azahar_fg_refine_4x4");
                 fg_upsample_pso = make_c4(@"azahar_fg_upsample_mv");
-                fg_splat_mid_pso = make_c4(@"azahar_fg_splat_mid");
-                fg_resolve_mid_pso = make_c4(@"azahar_fg_resolve_mid");
             }
 #endif
         } else {
@@ -871,27 +819,24 @@ bool PresentEnhancer::EnsureFiPipelines() {
                 return [dev newComputePipelineStateWithFunction:fn error:&err];
             };
             fg_copy_pso = make_r3(@"azahar_fg_copy_vert", @"azahar_fg_copy_frag");
-            fg_interp_pso = make_r3(@"azahar_fg_copy_vert", @"azahar_fg_interp_frag");
+            fg_copy_cut_pso = make_r3(@"azahar_fg_copy_vert", @"azahar_fg_copy_cut_frag");
             fg_luma_pso = make_c3(@"azahar_fg_luma_pyramid");
             fg_coarse_pso = make_c3(@"azahar_fg_block_match_coarse");
-            fg_coarse_smooth_pso = make_c3(@"azahar_fg_coarse_smooth");
             fg_fine_pso = make_c3(@"azahar_fg_block_match_fine");
-            fg_refine4_pso = make_c3(@"azahar_fg_refine_4x4");
             fg_upsample_pso = make_c3(@"azahar_fg_upsample_mv");
-            fg_splat_mid_pso = make_c3(@"azahar_fg_splat_mid");
-            fg_resolve_mid_pso = make_c3(@"azahar_fg_resolve_mid");
         }
     }
 
-    return all_ok();
+    return fg_copy_pso != nil && fg_copy_cut_pso != nil &&
+           fg_luma_pso != nil && fg_coarse_pso != nil &&
+           fg_fine_pso != nil && fg_upsample_pso != nil;
 }
 
 void PresentEnhancer::ReleaseFiResources(Scheduler& scheduler) {
     bool has_ring = false;
     for (u32 i = 0; i < kFiSnapCount; ++i) {
-        if (fg_composed_tex[i] != nil || fg_motion_tex[i] != nil ||
-            fg_conf_tex[i] != nil || fg_scene_cut_flag[i] != nil ||
-            fi_consumed_event[i] != nil) {
+        if (fg_composed_tex[i] != nil || fg_mid_tex[i] != nil ||
+            fg_scene_cut_flag[i] != nil || fi_consumed_event[i] != nil) {
             has_ring = true;
             break;
         }
@@ -907,12 +852,11 @@ void PresentEnhancer::ReleaseFiResources(Scheduler& scheduler) {
         has_ring || has_async_slots || async_pacer != nil ||
         fi_ready_event != nil || async_present_event != nil ||
         async_vs_arg_table != nil || async_fs_arg_table != nil || async_rect_buf != nil ||
-        fg_fwd_mv_tex != nil || fg_bwd_mv_tex != nil ||
+        fg_interpolator != nil || fg_depth_tex != nil || fg_motion_tex != nil ||
+        fg_half_color[0] != nil || fg_half_color[1] != nil ||
         fg_luma4[0] != nil || fg_luma4[1] != nil ||
         fg_luma16[0] != nil || fg_luma16[1] != nil ||
-        fg_coarse_mv != nil || fg_coarse_smooth != nil || fg_global_mv != nil ||
-        fg_fine_mv != nil || fg_bwd_mv != nil || fg_fine4_mv != nil ||
-        fg_bwd4_mv != nil || fg_mid_packed != nil || fg_cut_counter != nil;
+        fg_coarse_mv != nil || fg_fine_mv != nil || fg_cut_counter != nil;
     if (!has_any) {
         instance.Metrics().fi_active.store(false, std::memory_order_relaxed);
         last_unique_fi_active = false;
@@ -923,6 +867,8 @@ void PresentEnhancer::ReleaseFiResources(Scheduler& scheduler) {
     scheduler.Finish();
     @autoreleasepool {
         bool need_commit = false;
+        fg_interpolator = nil;
+        fg_fence = nil;
         auto rel_tex = [&](id<MTLTexture> __strong& t) {
             id obj = t;
             ReleaseObjWithResidency(obj, need_commit);
@@ -935,25 +881,19 @@ void PresentEnhancer::ReleaseFiResources(Scheduler& scheduler) {
         };
         for (u32 i = 0; i < kFiSnapCount; ++i) {
             rel_tex(fg_composed_tex[i]);
-            rel_tex(fg_motion_tex[i]);
-            rel_tex(fg_conf_tex[i]);
+            rel_tex(fg_mid_tex[i]);
             rel_buf(fg_scene_cut_flag[i]);
             fi_consumed_event[i] = nil;
         }
         for (int i = 0; i < 2; ++i) {
+            rel_tex(fg_half_color[i]);
             rel_tex(fg_luma4[i]);
             rel_tex(fg_luma16[i]);
         }
-        rel_tex(fg_fwd_mv_tex);
-        rel_tex(fg_bwd_mv_tex);
+        rel_tex(fg_depth_tex);
+        rel_tex(fg_motion_tex);
         rel_buf(fg_coarse_mv);
-        rel_buf(fg_coarse_smooth);
-        rel_buf(fg_global_mv);
         rel_buf(fg_fine_mv);
-        rel_buf(fg_bwd_mv);
-        rel_buf(fg_fine4_mv);
-        rel_buf(fg_bwd4_mv);
-        rel_buf(fg_mid_packed);
         rel_buf(fg_cut_counter);
         rel_buf(async_rect_buf);
         fi_ready_event = nil;
@@ -977,26 +917,13 @@ void PresentEnhancer::ReleaseFiResources(Scheduler& scheduler) {
     async_slot_cursor = 0u;
     fi_snap_cursor = 0u;
     async_publish_seq = 0u;
-    last_published_snap_idx = -1;
-    pacer_in_use_slot = -1;
-    pacer_in_use_prev_slot = -1;
-    active_async_planned_ticks = 2u;
-    active_async_mid_skip = 0u;
-    fi_adaptive_2x = false;
-    fi_rate_samples = 0u;
-    fi_heavy_windows = 0u;
-    fi_light_windows = 0u;
-    fi_rate_last_gpu_ns = 0u;
-    fi_rate_last_gf = 0u;
-    fi_rate_dt_sum_s = 0.0;
-    fi_rate_nom_sum_s = 0.0;
     async_latest_seq.store(0u, std::memory_order_relaxed);
     fg_box_x = fg_box_y = 0;
     fg_w = fg_h = 0;
-    fg_mv_w = fg_mv_h = fg_l16_w = fg_l16_h = 0;
+    fg_mv_w = fg_mv_h = fg_interp_w = fg_interp_h = 0;
     fg_coarse_bx = fg_coarse_by = fg_fine_bx = fg_fine_by = 0;
-    fg_fine4_bx = fg_fine4_by = 0;
     fg_has_prev = false;
+    fg_depth_cleared = false;
     fg_reset_next = true;
     fg_slot = 0;
     last_unique_fi_active = false;
@@ -1011,123 +938,168 @@ bool PresentEnhancer::EnsureFiResources(Scheduler& scheduler, u32 surf_w, u32 su
         return false;
     }
     const bool want_m4 = instance.IsMetal4Active();
-    if (fg_composed_tex[0] && fg_w == surf_w && fg_h == surf_h && fg_uses_metal4 == want_m4) {
+    if (fg_interpolator && fg_w == surf_w && fg_h == surf_h && fg_uses_metal4 == want_m4) {
         return true;
     }
 
     ReleaseFiResources(scheduler);
+    Instance::EnsureMetalFXLoaded();
 
-    @autoreleasepool {
-        id<MTLDevice> dev = instance.GetDevice();
-        if (!dev) {
-            return false;
-        }
-
-        // Cap the flow grid at 320px preserving aspect ratio to cut ALU/RANSAC/DRAM cost ~3.7x
-        // while keeping full-resolution Retina synthesis sharp.
-        constexpr u32 kMaxFlowDim = 320u;
-        u32 mv_w = std::max<u32>(surf_w / 4u, 16u);
-        u32 mv_h = std::max<u32>(surf_h / 4u, 16u);
-        const u32 mv_max = std::max<u32>(mv_w, mv_h);
-        if (mv_max > kMaxFlowDim) {
-            mv_w = std::max<u32>(16u, (mv_w * kMaxFlowDim + mv_max / 2u) / mv_max);
-            mv_h = std::max<u32>(16u, (mv_h * kMaxFlowDim + mv_max / 2u) / mv_max);
-        }
-        const u32 l16_w = std::max<u32>(mv_w / 4u, 8u);
-        const u32 l16_h = std::max<u32>(mv_h / 4u, 8u);
-        const u32 coarse_bx = (l16_w + 7u) / 8u;
-        const u32 coarse_by = (l16_h + 7u) / 8u;
-        const u32 fine_bx = (mv_w + 7u) / 8u;
-        const u32 fine_by = (mv_h + 7u) / 8u;
-        const u32 fine4_bx = (mv_w + 3u) / 4u;
-        const u32 fine4_by = (mv_h + 3u) / 4u;
-
-        // Keep fg_composed_tex strictly RenderTarget | ShaderRead (never ShaderWrite) so Apple
-        // Silicon preserves Lossless Color Compression (LCC) on full-res native anchor frames.
-        const MTLTextureUsage native_u = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-        const MTLTextureUsage rw_u = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-
-        // 5-slot snapshot ring for Metal 4 decoupled presentation; 2 slots on Metal 3 sync
-        // fallback so prev and curr anchors never alias.
-        const u32 ring_slots =
-            (want_m4 && instance.GetPresentQueue4() != nil) ? kFiSnapCount : 2u;
-        bool ring_ok = true;
-        for (u32 i = 0; i < ring_slots; ++i) {
-            fg_composed_tex[i] = MakePrivateTex(
-                instance, MTLPixelFormatBGRA8Unorm, surf_w, surf_h, native_u,
-                [NSString stringWithFormat:@"AzaharMetal.FG.Composed.%u", i]);
-            fg_motion_tex[i] = MakePrivateTex(
-                instance, MTLPixelFormatRG16Float, mv_w, mv_h, rw_u,
-                [NSString stringWithFormat:@"AzaharMetal.FG.Motion.%u", i]);
-            fg_conf_tex[i] = MakePrivateTex(
-                instance, MTLPixelFormatRGBA8Unorm, mv_w, mv_h, rw_u,
-                [NSString stringWithFormat:@"AzaharMetal.FG.Conf.%u", i]);
-            fg_scene_cut_flag[i] =
-                [dev newBufferWithLength:16 options:MTLResourceStorageModePrivate];
-            if (!fg_composed_tex[i] || !fg_motion_tex[i] || !fg_conf_tex[i] ||
-                !fg_scene_cut_flag[i]) {
-                ring_ok = false;
-                break;
+#if AZAHAR_HAS_METALFX_SDK
+    if (@available(iOS 26.0, *)) {
+        @autoreleasepool {
+            id<MTLDevice> dev = instance.GetDevice();
+            Class cls = NSClassFromString(@"MTLFXFrameInterpolatorDescriptor");
+            if (!dev || !cls || ![cls supportsDevice:dev]) {
+                return false;
             }
-            instance.RegisterAllocation(fg_scene_cut_flag[i]);
-        }
-        for (int i = 0; i < 2; ++i) {
-            fg_luma4[i] = MakePrivateTex(
-                instance, MTLPixelFormatRGBA8Unorm, mv_w, mv_h, rw_u,
-                i == 0 ? @"AzaharMetal.FG.Luma4.0" : @"AzaharMetal.FG.Luma4.1");
-            fg_luma16[i] = MakePrivateTex(
-                instance, MTLPixelFormatRGBA8Unorm, l16_w, l16_h, rw_u,
-                i == 0 ? @"AzaharMetal.FG.Luma16.0" : @"AzaharMetal.FG.Luma16.1");
-        }
-        fg_fwd_mv_tex = MakePrivateTex(instance, MTLPixelFormatRG16Float, mv_w, mv_h, rw_u,
-                                       @"AzaharMetal.FG.FwdMV");
-        fg_bwd_mv_tex = MakePrivateTex(instance, MTLPixelFormatRG16Float, mv_w, mv_h, rw_u,
-                                       @"AzaharMetal.FG.BwdMV");
 
-        auto make_buf = [&](size_t bytes) -> id<MTLBuffer> {
-            id<MTLBuffer> b = [dev newBufferWithLength:std::max<size_t>(bytes, 16u)
-                                               options:MTLResourceStorageModePrivate];
-            if (b) instance.RegisterAllocation(b);
-            return b;
-        };
-        fg_coarse_mv = make_buf(size_t(coarse_bx) * coarse_by * 16u);
-        fg_coarse_smooth = make_buf(size_t(coarse_bx) * coarse_by * 8u);
-        fg_global_mv = make_buf(16u);
-        fg_fine_mv = make_buf(size_t(fine_bx) * fine_by * 8u);
-        fg_bwd_mv = make_buf(size_t(fine_bx) * fine_by * 8u);
-        fg_fine4_mv = make_buf(size_t(fine4_bx) * fine4_by * 8u);
-        fg_bwd4_mv = make_buf(size_t(fine4_bx) * fine4_by * 8u);
-        fg_mid_packed = make_buf(size_t(mv_w) * mv_h * 4u);
-        fg_cut_counter = make_buf(16u);
+            const u32 mv_w = std::max<u32>(surf_w / 4u, 16u);
+            const u32 mv_h = std::max<u32>(surf_h / 4u, 16u);
+            const u32 interp_w = mv_w * 2u;
+            const u32 interp_h = mv_h * 2u;
+            const u32 l16_w = std::max<u32>(mv_w / 4u, 8u);
+            const u32 l16_h = std::max<u32>(mv_h / 4u, 8u);
 
-        if (!ring_ok || !fg_luma4[0] || !fg_luma4[1] || !fg_luma16[0] || !fg_luma16[1] ||
-            !fg_fwd_mv_tex || !fg_bwd_mv_tex ||
-            !fg_coarse_mv || !fg_coarse_smooth || !fg_global_mv ||
-            !fg_fine_mv || !fg_bwd_mv || !fg_fine4_mv || !fg_bwd4_mv ||
-            !fg_mid_packed || !fg_cut_counter) {
-            ReleaseFiResources(scheduler);
-            return false;
+            MTLFXFrameInterpolatorDescriptor* desc =
+                [[MTLFXFrameInterpolatorDescriptor alloc] init];
+            desc.colorTextureFormat = MTLPixelFormatBGRA8Unorm;
+            desc.outputTextureFormat = MTLPixelFormatBGRA8Unorm;
+            desc.depthTextureFormat = MTLPixelFormatR32Float;
+            desc.motionTextureFormat = MTLPixelFormatRG16Float;
+            desc.inputWidth = mv_w;
+            desc.inputHeight = mv_h;
+            desc.outputWidth = interp_w;
+            desc.outputHeight = interp_h;
+
+            id fi_obj = nil;
+            id<MTLFence> fence = nil;
+            MTLTextureUsage color_u = MTLTextureUsageShaderRead;
+            MTLTextureUsage out_u = MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
+            MTLTextureUsage depth_u = MTLTextureUsageShaderRead;
+            MTLTextureUsage motion_u = MTLTextureUsageShaderRead;
+            bool built_m4 = false;
+
+#if RB_HAS_METAL4_SDK
+            if (want_m4) {
+                id<MTL4Compiler> comp4 = (id<MTL4Compiler>)instance.GetCompiler4();
+                if (comp4 &&
+                    [cls respondsToSelector:@selector(supportsMetal4FX:)] &&
+                    [cls supportsMetal4FX:dev] &&
+                    [desc respondsToSelector:@selector(newFrameInterpolatorWithDevice:compiler:)]) {
+                    id<MTL4FXFrameInterpolator> fi4 =
+                        [desc newFrameInterpolatorWithDevice:dev compiler:comp4];
+                    if (fi4) {
+                        fence = [dev newFence];
+                        if (fence) fi4.fence = fence;
+                        color_u = fi4.colorTextureUsage;
+                        out_u = fi4.outputTextureUsage;
+                        depth_u = fi4.depthTextureUsage;
+                        motion_u = fi4.motionTextureUsage;
+                        fi_obj = fi4;
+                        built_m4 = true;
+                    }
+                }
+            }
+#endif
+            if (!fi_obj) {
+                id<MTLFXFrameInterpolator> fi3 = [desc newFrameInterpolatorWithDevice:dev];
+                if (!fi3) return false;
+                color_u = fi3.colorTextureUsage;
+                out_u = fi3.outputTextureUsage;
+                depth_u = fi3.depthTextureUsage;
+                motion_u = fi3.motionTextureUsage;
+                fi_obj = fi3;
+                built_m4 = false;
+            }
+
+            const MTLTextureUsage native_u = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+            const MTLTextureUsage half_u =
+                color_u | MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead;
+            const MTLTextureUsage mid_u = out_u | MTLTextureUsageShaderRead;
+            const MTLTextureUsage depth_final_u = depth_u | MTLTextureUsageRenderTarget;
+            const MTLTextureUsage motion_final_u = motion_u | MTLTextureUsageShaderWrite |
+                                                   MTLTextureUsageShaderRead |
+                                                   MTLTextureUsageRenderTarget;
+
+            // 4-slot snapshot ring for Metal 4 decoupled presentation (only 1 slot allocated on Metal 3).
+            const u32 ring_slots = (built_m4 && instance.GetPresentQueue4() != nil) ? kFiSnapCount : 1u;
+            bool ring_ok = true;
+            for (u32 i = 0; i < ring_slots; ++i) {
+                fg_composed_tex[i] = MakePrivateTex(
+                    instance, MTLPixelFormatBGRA8Unorm, surf_w, surf_h, native_u,
+                    [NSString stringWithFormat:@"AzaharMetal.FG.Composed.%u", i]);
+                fg_mid_tex[i] = MakePrivateTex(
+                    instance, MTLPixelFormatBGRA8Unorm, interp_w, interp_h, mid_u,
+                    [NSString stringWithFormat:@"AzaharMetal.FG.Mid.%u", i]);
+                fg_scene_cut_flag[i] =
+                    [dev newBufferWithLength:16 options:MTLResourceStorageModePrivate];
+                if (!fg_composed_tex[i] || !fg_mid_tex[i] || !fg_scene_cut_flag[i]) {
+                    ring_ok = false;
+                    break;
+                }
+                instance.RegisterAllocation(fg_scene_cut_flag[i]);
+            }
+            for (int i = 0; i < 2; ++i) {
+                fg_half_color[i] =
+                    MakePrivateTex(instance, MTLPixelFormatBGRA8Unorm, interp_w, interp_h, half_u,
+                                   i == 0 ? @"AzaharMetal.FG.Half0" : @"AzaharMetal.FG.Half1");
+                fg_luma4[i] = MakePrivateTex(instance, MTLPixelFormatR8Unorm, mv_w, mv_h,
+                                             MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite,
+                                             @"AzaharMetal.FG.Luma4");
+                fg_luma16[i] = MakePrivateTex(
+                    instance, MTLPixelFormatR8Unorm, l16_w, l16_h,
+                    MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite,
+                    @"AzaharMetal.FG.Luma16");
+            }
+            fg_depth_tex = MakePrivateTex(instance, MTLPixelFormatR32Float, mv_w, mv_h,
+                                          depth_final_u, @"AzaharMetal.FG.Depth");
+            fg_motion_tex = MakePrivateTex(instance, MTLPixelFormatRG16Float, mv_w, mv_h,
+                                           motion_final_u, @"AzaharMetal.FG.Motion");
+
+            fg_coarse_bx = (l16_w + 7u) / 8u;
+            fg_coarse_by = (l16_h + 7u) / 8u;
+            fg_fine_bx = (mv_w + 7u) / 8u;
+            fg_fine_by = (mv_h + 7u) / 8u;
+
+            fg_coarse_mv = [dev
+                newBufferWithLength:std::max<size_t>(size_t(fg_coarse_bx) * fg_coarse_by * 8u, 16u)
+                            options:MTLResourceStorageModePrivate];
+            fg_fine_mv = [dev
+                newBufferWithLength:std::max<size_t>(size_t(fg_fine_bx) * fg_fine_by * 8u, 16u)
+                            options:MTLResourceStorageModePrivate];
+            fg_cut_counter = [dev newBufferWithLength:16 options:MTLResourceStorageModePrivate];
+
+            if (!ring_ok || !fg_half_color[0] || !fg_half_color[1] ||
+                !fg_luma4[0] || !fg_luma4[1] || !fg_luma16[0] || !fg_luma16[1] ||
+                !fg_depth_tex || !fg_motion_tex ||
+                !fg_coarse_mv || !fg_fine_mv || !fg_cut_counter) {
+                ReleaseFiResources(scheduler);
+                return false;
+            }
+
+            instance.RegisterAllocation(fg_coarse_mv);
+            instance.RegisterAllocation(fg_fine_mv);
+            instance.RegisterAllocation(fg_cut_counter);
+
+            fg_interpolator = fi_obj;
+            fg_fence = fence;
+            fg_uses_metal4 = built_m4;
+            fg_w = surf_w;
+            fg_h = surf_h;
+            fg_mv_w = mv_w;
+            fg_mv_h = mv_h;
+            fg_interp_w = interp_w;
+            fg_interp_h = interp_h;
+            fg_depth_cleared = false;
+            fg_has_prev = false;
+            fg_reset_next = true;
+            fg_slot = 0;
+            return true;
         }
-
-        fg_uses_metal4 = want_m4;
-        fg_w = surf_w;
-        fg_h = surf_h;
-        fg_mv_w = mv_w;
-        fg_mv_h = mv_h;
-        fg_l16_w = l16_w;
-        fg_l16_h = l16_h;
-        fg_coarse_bx = coarse_bx;
-        fg_coarse_by = coarse_by;
-        fg_fine_bx = fine_bx;
-        fg_fine_by = fine_by;
-        fg_fine4_bx = fine4_bx;
-        fg_fine4_by = fine4_by;
-        fg_has_prev = false;
-        fg_reset_next = true;
-        fg_slot = 0;
-        last_published_snap_idx = -1;
-        return true;
     }
+#endif
+    return false;
 }
 
 FiFramePlan PresentEnhancer::EvaluateFiFrame(Scheduler& scheduler,
@@ -1141,7 +1113,7 @@ FiFramePlan PresentEnhancer::EvaluateFiFrame(Scheduler& scheduler,
                                              LiveDebugLogger& live_debug) {
     FiFramePlan plan{};
     if (fi_mode == 0u) {
-        if (fg_composed_tex[0] || async_pacer) {
+        if (fg_interpolator || fg_composed_tex[0] || async_pacer) {
             ReleaseFiResources(scheduler);
         }
         UpdateStatus(live_debug, "off");
@@ -1178,11 +1150,11 @@ FiFramePlan PresentEnhancer::EvaluateFiFrame(Scheduler& scheduler,
         UpdateStatus(live_debug, plan.status);
         return plan;
     }
-    if (!instance.GetDevice()) {
+    if (!instance.SupportsMetalFXFrameInterp()) {
         if (async_pacer_enabled.load(std::memory_order_acquire)) {
             PauseAsyncPacerAndDrain();
         }
-        plan.status = "init_failed";
+        plan.status = "unsupported_ios";
         UpdateStatus(live_debug, plan.status);
         instance.Metrics().fi_active.store(false, std::memory_order_relaxed);
         last_unique_fi_active = false;
@@ -1242,65 +1214,36 @@ FiFramePlan PresentEnhancer::EvaluateFiFrame(Scheduler& scheduler,
     plan.do_interp = fg_has_prev && steady_dt;
     plan.reset_history = fg_reset_next;
     plan.status = fg_uses_metal4 ? "active_metal4" : "active_metal3";
-
-    // Adaptive 2x (60 FPS) pacing for GPU-bound 30 FPS titles so present_queue4 synthesis
-    // stops contending with q4 at 10x IR while keeping light 30 FPS and 60 FPS titles at 120 FPS.
-    if (fi_target_hz >= 100u && frame_step >= 2u && steady_dt) {
-        const u64 cur_gpu_ns = instance.Metrics().gpu_time_ns.load(std::memory_order_relaxed);
-        const u64 cur_gf = instance.Metrics().guest_frames.load(std::memory_order_relaxed);
-        if (fi_rate_last_gf == 0u || cur_gpu_ns < fi_rate_last_gpu_ns ||
-            cur_gf < fi_rate_last_gf) {
-            fi_rate_last_gpu_ns = cur_gpu_ns;
-            fi_rate_last_gf = cur_gf;
-            fi_rate_samples = 0u;
-            fi_rate_dt_sum_s = 0.0;
-            fi_rate_nom_sum_s = 0.0;
-        } else {
-            fi_rate_dt_sum_s += dt_s;
-            fi_rate_nom_sum_s += plan.nom_dt_s;
-            if (++fi_rate_samples >= 15u) {
-                const u64 d_gf = cur_gf - fi_rate_last_gf;
-                const u64 d_gpu_ns = cur_gpu_ns - fi_rate_last_gpu_ns;
-                const double gpu_ms_sf = (d_gf > 0u)
-                                             ? (static_cast<double>(d_gpu_ns) / 1e6 /
-                                                static_cast<double>(d_gf))
-                                             : 0.0;
-                const bool heavy = (gpu_ms_sf > 13.5) ||
-                                   (fi_rate_dt_sum_s > fi_rate_nom_sum_s * 1.06);
-                const bool light = (gpu_ms_sf > 0.0 && gpu_ms_sf < 10.5) &&
-                                   (fi_rate_dt_sum_s <= fi_rate_nom_sum_s * 1.02);
-                if (heavy) {
-                    fi_light_windows = 0u;
-                    if (++fi_heavy_windows >= 2u) {
-                        fi_adaptive_2x = true;
-                    }
-                } else if (light) {
-                    fi_heavy_windows = 0u;
-                    if (++fi_light_windows >= 6u) {
-                        fi_adaptive_2x = false;
-                    }
-                } else {
-                    fi_heavy_windows = 0u;
-                    fi_light_windows = 0u;
-                }
-                fi_rate_last_gpu_ns = cur_gpu_ns;
-                fi_rate_last_gf = cur_gf;
-                fi_rate_samples = 0u;
-                fi_rate_dt_sum_s = 0.0;
-                fi_rate_nom_sum_s = 0.0;
-            }
-        }
-    } else if (frame_step == 1u) {
-        fi_adaptive_2x = false;
-        fi_rate_samples = 0u;
-        fi_heavy_windows = 0u;
-        fi_light_windows = 0u;
-        fi_rate_last_gpu_ns = 0u;
-        fi_rate_last_gf = 0u;
-        fi_rate_dt_sum_s = 0.0;
-        fi_rate_nom_sum_s = 0.0;
-    }
     return plan;
+}
+
+void PresentEnhancer::ClearDepthOnce(id cmd_obj, bool is_m4) {
+    if (fg_depth_cleared || !fg_depth_tex || !cmd_obj) return;
+#if RB_HAS_METAL4_SDK
+    if (is_m4) {
+        if (@available(iOS 26.0, *)) {
+            MTL4RenderPassDescriptor* drp = [[MTL4RenderPassDescriptor alloc] init];
+            drp.colorAttachments[0].texture = fg_depth_tex;
+            drp.colorAttachments[0].loadAction = MTLLoadActionClear;
+            drp.colorAttachments[0].storeAction = MTLStoreActionStore;
+            drp.colorAttachments[0].clearColor = MTLClearColorMake(1.0, 0.0, 0.0, 1.0);
+            id<MTL4RenderCommandEncoder> denc =
+                [(id<MTL4CommandBuffer>)cmd_obj renderCommandEncoderWithDescriptor:drp];
+            [denc endEncoding];
+        }
+    } else
+#endif
+    {
+        MTLRenderPassDescriptor* drp = [MTLRenderPassDescriptor renderPassDescriptor];
+        drp.colorAttachments[0].texture = fg_depth_tex;
+        drp.colorAttachments[0].loadAction = MTLLoadActionClear;
+        drp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        drp.colorAttachments[0].clearColor = MTLClearColorMake(1.0, 0.0, 0.0, 1.0);
+        id<MTLRenderCommandEncoder> denc =
+            [(id<MTLCommandBuffer>)cmd_obj renderCommandEncoderWithDescriptor:drp];
+        [denc endEncoding];
+    }
+    fg_depth_cleared = true;
 }
 
 void PresentEnhancer::EncodeFlowAndInterpolate(Scheduler& scheduler,
@@ -1312,200 +1255,125 @@ void PresentEnhancer::EncodeFlowAndInterpolate(Scheduler& scheduler,
                                                const FiFramePlan& plan) {
     if (!cmd_obj || snap_idx >= kFiSnapCount) return;
     id<MTLTexture> comp_tex = fg_composed_tex[snap_idx];
-    id<MTLTexture> motion_tex = fg_motion_tex[snap_idx];
-    id<MTLTexture> conf_tex = fg_conf_tex[snap_idx];
+    id<MTLTexture> mid_tex = fg_mid_tex[snap_idx];
     id<MTLBuffer> cut_buf = fg_scene_cut_flag[snap_idx];
-    if (!comp_tex || !motion_tex || !conf_tex || !cut_buf) return;
-
-    const AzaharFGMatchParams coarse_p = {
-        fg_l16_w, fg_l16_h, fg_coarse_bx, fg_coarse_by, 0u, 0u, 1u, 0u};
-    const AzaharFGMatchParams fine_p = {
-        fg_mv_w, fg_mv_h, fg_fine_bx, fg_fine_by, fg_coarse_bx, fg_coarse_by, 4u, 0u};
-    const AzaharFGMatchParams bwd_fine_p = {
-        fg_mv_w, fg_mv_h, fg_fine_bx, fg_fine_by, fg_coarse_bx, fg_coarse_by, 4u, 3u};
-    const AzaharFGMatchParams refine4_p = {
-        fg_mv_w, fg_mv_h, fg_fine4_bx, fg_fine4_by, fg_fine_bx, fg_fine_by, 2u, 0u};
-    const AzaharFGMatchParams bwd_ref4_p = {
-        fg_mv_w, fg_mv_h, fg_fine4_bx, fg_fine4_by, fg_fine_bx, fg_fine_by, 2u, 1u};
-    const AzaharFGUpsampleParams up_fwd_p = {
-        fg_mv_w, fg_mv_h, fg_fine4_bx, fg_fine4_by, fg_fine_bx, fg_fine_by, 0u, 0u};
-    const AzaharFGUpsampleParams up_bwd_p = {
-        fg_mv_w, fg_mv_h, fg_fine4_bx, fg_fine4_by, fg_fine_bx, fg_fine_by, 1u, 0u};
-    const size_t mid_packed_bytes = size_t(fg_mv_w) * size_t(fg_mv_h) * 4u;
-    const MTLSize luma_groups = MTLSizeMake((fg_mv_w + 15u) / 16u, (fg_mv_h + 15u) / 16u, 1u);
-
+    if (!comp_tex || !mid_tex || !cut_buf) return;
 #if RB_HAS_METAL4_SDK
     if (is_m4) {
         if (@available(iOS 26.0, *)) {
             id<MTL4CommandBuffer> cb4 = (id<MTL4CommandBuffer>)cmd_obj;
             id<MTL4ComputeCommandEncoder> enc = [cb4 computeCommandEncoder];
             if (enc) {
-                enc.label = @"AzaharMetal.FG.OpticalFlow4";
+                enc.label = @"AzaharMetal.FG.LumaFlow4";
                 [enc barrierAfterQueueStages:(MTLStageFragment | MTLStageDispatch)
                                 beforeStages:(MTLStageDispatch | MTLStageBlit)
                            visibilityOptions:MTL4VisibilityOptionDevice];
                 id<MTL4ArgumentTable> tc = (id<MTL4ArgumentTable>)scheduler.PresentCsArgTable();
                 [enc setArgumentTable:tc];
 
-                // Step 1: 1/4 & 1/16 shadow-lifted YCoCg feature pyramid
                 [enc setComputePipelineState:fg_luma_pso];
                 [tc setTexture:comp_tex.gpuResourceID atIndex:0];
                 [tc setTexture:fg_luma4[curr].gpuResourceID atIndex:1];
                 [tc setTexture:fg_luma16[curr].gpuResourceID atIndex:2];
-                [enc dispatchThreadgroups:luma_groups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+                [tc setTexture:fg_half_color[curr].gpuResourceID atIndex:3];
+                [enc dispatchThreadgroups:MTLSizeMake((fg_mv_w + 15u) / 16u, (fg_mv_h + 15u) / 16u, 1)
+                    threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
 
                 if (plan.do_interp) {
-                    auto [u_gpu, u_cpu] = scheduler.AllocateInline4(512u, 16u);
+                    auto [u_gpu, u_cpu] = scheduler.AllocateInline4(256u, 16u);
                     if (u_cpu) {
                         u8* pbase = static_cast<u8*>(u_cpu);
-                        std::memcpy(pbase + 0,   &coarse_p,   sizeof(coarse_p));
-                        std::memcpy(pbase + 64,  &fine_p,     sizeof(fine_p));
-                        std::memcpy(pbase + 128, &bwd_fine_p, sizeof(bwd_fine_p));
-                        std::memcpy(pbase + 192, &refine4_p,  sizeof(refine4_p));
-                        std::memcpy(pbase + 256, &bwd_ref4_p, sizeof(bwd_ref4_p));
-                        std::memcpy(pbase + 320, &up_fwd_p,   sizeof(up_fwd_p));
-                        std::memcpy(pbase + 384, &up_bwd_p,   sizeof(up_bwd_p));
+                        AzaharFGMatchParams coarse_p = {
+                            static_cast<u32>(fg_luma16[curr].width),
+                            static_cast<u32>(fg_luma16[curr].height),
+                            fg_coarse_bx, fg_coarse_by, 0u, 0u, 1u, 0u};
+                        AzaharFGMatchParams fine_p = {
+                            fg_mv_w, fg_mv_h, fg_fine_bx, fg_fine_by,
+                            fg_coarse_bx, fg_coarse_by, 4u, 0u};
+                        u32 dims[4] = {fg_mv_w, fg_mv_h, fg_fine_bx, fg_fine_by};
+                        std::memcpy(pbase + 0, &coarse_p, sizeof(coarse_p));
+                        std::memcpy(pbase + 64, &fine_p, sizeof(fine_p));
+                        std::memcpy(pbase + 128, dims, sizeof(dims));
 
                         [enc fillBuffer:fg_cut_counter range:NSMakeRange(0, 16) value:0];
-                        [enc fillBuffer:fg_mid_packed range:NSMakeRange(0, mid_packed_bytes) value:0];
                         [enc barrierAfterEncoderStages:(MTLStageDispatch | MTLStageBlit)
                                    beforeEncoderStages:MTLStageDispatch
                                      visibilityOptions:MTL4VisibilityOptionDevice];
 
-                        // Step 2: Coarse 1/16 YCoCg search [-16,+16] x [-8,+8]
                         [enc setComputePipelineState:fg_coarse_pso];
                         [tc setTexture:fg_luma16[curr].gpuResourceID atIndex:0];
                         [tc setTexture:fg_luma16[prev].gpuResourceID atIndex:1];
                         [tc setAddress:(u_gpu + 0) atIndex:0];
                         [tc setAddress:fg_coarse_mv.gpuAddress atIndex:1];
                         [enc dispatchThreadgroups:MTLSizeMake(fg_coarse_bx, fg_coarse_by, 1)
-                            threadsPerThreadgroup:MTLSizeMake(16, 8, 1)];
+                            threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
                         [enc barrierAfterEncoderStages:MTLStageDispatch
                                    beforeEncoderStages:MTLStageDispatch
                                      visibilityOptions:MTL4VisibilityOptionDevice];
 
-                        // Step 2b: RANSAC global pan mode + 3x3 confidence-aware coarse VMF
-                        [enc setComputePipelineState:fg_coarse_smooth_pso];
-                        [tc setAddress:(u_gpu + 0) atIndex:0];
-                        [tc setAddress:fg_coarse_mv.gpuAddress atIndex:1];
-                        [tc setAddress:fg_coarse_smooth.gpuAddress atIndex:2];
-                        [tc setAddress:fg_global_mv.gpuAddress atIndex:3];
-                        [enc dispatchThreadgroups:MTLSizeMake(1, 1, 1)
-                            threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
-                        [enc barrierAfterEncoderStages:MTLStageDispatch
-                                   beforeEncoderStages:MTLStageDispatch
-                                     visibilityOptions:MTL4VisibilityOptionDevice];
-
-                        // Step 3a+3b: Concurrent forward & backward 8x8 YCoCg refinement
                         [enc setComputePipelineState:fg_fine_pso];
                         [tc setTexture:fg_luma4[curr].gpuResourceID atIndex:0];
                         [tc setTexture:fg_luma4[prev].gpuResourceID atIndex:1];
                         [tc setAddress:(u_gpu + 64) atIndex:0];
-                        [tc setAddress:fg_coarse_smooth.gpuAddress atIndex:1];
+                        [tc setAddress:fg_coarse_mv.gpuAddress atIndex:1];
                         [tc setAddress:fg_fine_mv.gpuAddress atIndex:2];
                         [tc setAddress:fg_cut_counter.gpuAddress atIndex:3];
-                        [tc setAddress:fg_global_mv.gpuAddress atIndex:4];
-                        [enc dispatchThreadgroups:MTLSizeMake(fg_fine_bx, fg_fine_by, 1)
-                            threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
-
-                        [tc setTexture:fg_luma4[prev].gpuResourceID atIndex:0];
-                        [tc setTexture:fg_luma4[curr].gpuResourceID atIndex:1];
-                        [tc setAddress:(u_gpu + 128) atIndex:0];
-                        [tc setAddress:fg_coarse_smooth.gpuAddress atIndex:1];
-                        [tc setAddress:fg_bwd_mv.gpuAddress atIndex:2];
-                        [tc setAddress:fg_cut_counter.gpuAddress atIndex:3];
-                        [tc setAddress:fg_global_mv.gpuAddress atIndex:4];
                         [enc dispatchThreadgroups:MTLSizeMake(fg_fine_bx, fg_fine_by, 1)
                             threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
                         [enc barrierAfterEncoderStages:MTLStageDispatch
                                    beforeEncoderStages:MTLStageDispatch
                                      visibilityOptions:MTL4VisibilityOptionDevice];
 
-                        // Step 4a+4b: Concurrent forward & backward 4x4 sub-pixel refinement
-                        [enc setComputePipelineState:fg_refine4_pso];
-                        [tc setTexture:fg_luma4[curr].gpuResourceID atIndex:0];
-                        [tc setTexture:fg_luma4[prev].gpuResourceID atIndex:1];
-                        [tc setAddress:(u_gpu + 192) atIndex:0];
-                        [tc setAddress:fg_fine_mv.gpuAddress atIndex:1];
-                        [tc setAddress:fg_fine4_mv.gpuAddress atIndex:2];
-                        [tc setAddress:fg_global_mv.gpuAddress atIndex:3];
-                        [enc dispatchThreadgroups:MTLSizeMake(fg_fine4_bx, fg_fine4_by, 1)
-                            threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
-
-                        [tc setTexture:fg_luma4[prev].gpuResourceID atIndex:0];
-                        [tc setTexture:fg_luma4[curr].gpuResourceID atIndex:1];
-                        [tc setAddress:(u_gpu + 256) atIndex:0];
-                        [tc setAddress:fg_bwd_mv.gpuAddress atIndex:1];
-                        [tc setAddress:fg_bwd4_mv.gpuAddress atIndex:2];
-                        [tc setAddress:fg_global_mv.gpuAddress atIndex:3];
-                        [enc dispatchThreadgroups:MTLSizeMake(fg_fine4_bx, fg_fine4_by, 1)
-                            threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
-                        [enc barrierAfterEncoderStages:MTLStageDispatch
-                                   beforeEncoderStages:MTLStageDispatch
-                                     visibilityOptions:MTL4VisibilityOptionDevice];
-
-                        // Step 5a+5b: Concurrent forward & backward 3x3 VMF + edge-preserving upsample
                         [enc setComputePipelineState:fg_upsample_pso];
-                        [tc setAddress:fg_fine4_mv.gpuAddress atIndex:0];
+                        [tc setAddress:fg_fine_mv.gpuAddress atIndex:0];
                         [tc setAddress:fg_cut_counter.gpuAddress atIndex:1];
                         [tc setAddress:cut_buf.gpuAddress atIndex:2];
-                        [tc setAddress:fg_global_mv.gpuAddress atIndex:3];
-                        [tc setAddress:(u_gpu + 320) atIndex:4];
-                        [tc setTexture:fg_fwd_mv_tex.gpuResourceID atIndex:0];
+                        [tc setAddress:(u_gpu + 128) atIndex:3];
+                        [tc setTexture:fg_motion_tex.gpuResourceID atIndex:0];
                         [tc setTexture:fg_luma4[curr].gpuResourceID atIndex:1];
                         [tc setTexture:fg_luma4[prev].gpuResourceID atIndex:2];
-                        [enc dispatchThreadgroups:luma_groups
-                            threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
-
-                        [tc setAddress:fg_bwd4_mv.gpuAddress atIndex:0];
-                        [tc setAddress:fg_cut_counter.gpuAddress atIndex:1];
-                        [tc setAddress:cut_buf.gpuAddress atIndex:2];
-                        [tc setAddress:fg_global_mv.gpuAddress atIndex:3];
-                        [tc setAddress:(u_gpu + 384) atIndex:4];
-                        [tc setTexture:fg_bwd_mv_tex.gpuResourceID atIndex:0];
-                        [tc setTexture:fg_luma4[prev].gpuResourceID atIndex:1];
-                        [tc setTexture:fg_luma4[curr].gpuResourceID atIndex:2];
-                        [enc dispatchThreadgroups:luma_groups
-                            threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
-                        [enc barrierAfterEncoderStages:MTLStageDispatch
-                                   beforeEncoderStages:MTLStageDispatch
-                                     visibilityOptions:MTL4VisibilityOptionDevice];
-
-                        // Step 6: Midpoint (t=0.5) forward-backward splatting
-                        [enc setComputePipelineState:fg_splat_mid_pso];
-                        [tc setAddress:fg_mid_packed.gpuAddress atIndex:0];
-                        [tc setAddress:fg_global_mv.gpuAddress atIndex:1];
-                        [tc setAddress:(u_gpu + 320) atIndex:2];
-                        [tc setTexture:fg_fwd_mv_tex.gpuResourceID atIndex:0];
-                        [tc setTexture:fg_bwd_mv_tex.gpuResourceID atIndex:1];
-                        [tc setTexture:fg_luma4[curr].gpuResourceID atIndex:2];
-                        [tc setTexture:fg_luma4[prev].gpuResourceID atIndex:3];
-                        [enc dispatchThreadgroups:luma_groups
-                            threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
-                        [enc barrierAfterEncoderStages:MTLStageDispatch
-                                   beforeEncoderStages:MTLStageDispatch
-                                     visibilityOptions:MTL4VisibilityOptionDevice];
-
-                        // Step 7: Resolve midpoint flow + 4-channel disocclusion/confidence map
-                        [enc setComputePipelineState:fg_resolve_mid_pso];
-                        [tc setAddress:fg_mid_packed.gpuAddress atIndex:0];
-                        [tc setAddress:fg_global_mv.gpuAddress atIndex:1];
-                        [tc setAddress:(u_gpu + 320) atIndex:2];
-                        [tc setTexture:motion_tex.gpuResourceID atIndex:0];
-                        [tc setTexture:conf_tex.gpuResourceID atIndex:1];
-                        [tc setTexture:fg_fwd_mv_tex.gpuResourceID atIndex:2];
-                        [tc setTexture:fg_bwd_mv_tex.gpuResourceID atIndex:3];
-                        [tc setTexture:fg_luma4[curr].gpuResourceID atIndex:4];
-                        [tc setTexture:fg_luma4[prev].gpuResourceID atIndex:5];
-                        [enc dispatchThreadgroups:luma_groups
+                        [enc dispatchThreadgroups:MTLSizeMake((fg_mv_w + 15u) / 16u,
+                                                              (fg_mv_h + 15u) / 16u, 1)
                             threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
                     }
-                    fg_reset_next = false;
+                    // Make fg_half_color[curr] & fg_motion_tex visible to MTL4FXFrameInterpolator.
+                    [enc barrierAfterStages:(MTLStageDispatch | MTLStageBlit)
+                          beforeQueueStages:MTLStageAll
+                          visibilityOptions:MTL4VisibilityOptionDevice];
                 }
-                [enc barrierAfterStages:(MTLStageDispatch | MTLStageBlit)
-                      beforeQueueStages:MTLStageAll
-                      visibilityOptions:MTL4VisibilityOptionDevice];
                 [enc endEncoding];
+            }
+
+            if (plan.do_interp) {
+#if AZAHAR_HAS_METALFX_SDK
+                if (fg_uses_metal4 && fg_interpolator) {
+                    id<MTL4FXFrameInterpolator> fi4 = fg_interpolator;
+                    fi4.colorTexture = fg_half_color[curr];
+                    fi4.prevColorTexture = fg_half_color[prev];
+                    fi4.depthTexture = fg_depth_tex;
+                    fi4.motionTexture = fg_motion_tex;
+                    fi4.outputTexture = mid_tex;
+                    fi4.motionVectorScaleX = 1.0f;
+                    fi4.motionVectorScaleY = 1.0f;
+                    fi4.deltaTime = static_cast<float>(plan.nom_dt_s);
+                    fi4.nearPlane = 0.1f;
+                    fi4.farPlane = 1000.0f;
+                    fi4.fieldOfView = 60.0f;
+                    fi4.aspectRatio =
+                        static_cast<float>(fg_interp_w) / static_cast<float>(std::max(1u, fg_interp_h));
+                    fi4.jitterOffsetX = 0.0f;
+                    fi4.jitterOffsetY = 0.0f;
+                    fi4.depthReversed = NO;
+                    fi4.shouldResetHistory = plan.reset_history;
+                    [fi4 encodeToCommandBuffer:cb4];
+                    fi4.colorTexture = nil;
+                    fi4.prevColorTexture = nil;
+                    fi4.depthTexture = nil;
+                    fi4.motionTexture = nil;
+                    fi4.outputTexture = nil;
+                }
+#endif
+                fg_reset_next = false;
             }
         }
         return;
@@ -1514,166 +1382,119 @@ void PresentEnhancer::EncodeFlowAndInterpolate(Scheduler& scheduler,
 
     // Metal 3 path
     id<MTLCommandBuffer> cb3 = (id<MTLCommandBuffer>)cmd_obj;
+    {
+        id<MTLComputeCommandEncoder> enc = [cb3 computeCommandEncoder];
+        [enc setComputePipelineState:fg_luma_pso];
+        [enc setTexture:comp_tex atIndex:0];
+        [enc setTexture:fg_luma4[curr] atIndex:1];
+        [enc setTexture:fg_luma16[curr] atIndex:2];
+        [enc setTexture:fg_half_color[curr] atIndex:3];
+        [enc dispatchThreadgroups:MTLSizeMake((fg_mv_w + 15u) / 16u, (fg_mv_h + 15u) / 16u, 1)
+            threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+        [enc endEncoding];
+    }
+
     if (plan.do_interp) {
         id<MTLBlitCommandEncoder> blit = [cb3 blitCommandEncoder];
         [blit fillBuffer:fg_cut_counter range:NSMakeRange(0, 16) value:0];
-        [blit fillBuffer:fg_mid_packed range:NSMakeRange(0, mid_packed_bytes) value:0];
         [blit endEncoding];
-    }
 
-    id<MTLComputeCommandEncoder> enc = [cb3 computeCommandEncoder];
-    if (!enc) return;
-
-    [enc setComputePipelineState:fg_luma_pso];
-    [enc setTexture:comp_tex atIndex:0];
-    [enc setTexture:fg_luma4[curr] atIndex:1];
-    [enc setTexture:fg_luma16[curr] atIndex:2];
-    [enc dispatchThreadgroups:luma_groups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
-
-    if (plan.do_interp) {
+        id<MTLComputeCommandEncoder> enc = [cb3 computeCommandEncoder];
+        AzaharFGMatchParams coarse_p = {
+            static_cast<u32>(fg_luma16[curr].width),
+            static_cast<u32>(fg_luma16[curr].height),
+            fg_coarse_bx, fg_coarse_by, 0u, 0u, 1u, 0u};
         [enc setComputePipelineState:fg_coarse_pso];
         [enc setTexture:fg_luma16[curr] atIndex:0];
         [enc setTexture:fg_luma16[prev] atIndex:1];
         [enc setBytes:&coarse_p length:sizeof(coarse_p) atIndex:0];
         [enc setBuffer:fg_coarse_mv offset:0 atIndex:1];
         [enc dispatchThreadgroups:MTLSizeMake(fg_coarse_bx, fg_coarse_by, 1)
-            threadsPerThreadgroup:MTLSizeMake(16, 8, 1)];
+            threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
 
-        [enc setComputePipelineState:fg_coarse_smooth_pso];
-        [enc setBytes:&coarse_p length:sizeof(coarse_p) atIndex:0];
-        [enc setBuffer:fg_coarse_mv offset:0 atIndex:1];
-        [enc setBuffer:fg_coarse_smooth offset:0 atIndex:2];
-        [enc setBuffer:fg_global_mv offset:0 atIndex:3];
-        [enc dispatchThreadgroups:MTLSizeMake(1, 1, 1)
-            threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
-
+        AzaharFGMatchParams fine_p = {
+            fg_mv_w, fg_mv_h, fg_fine_bx, fg_fine_by,
+            fg_coarse_bx, fg_coarse_by, 4u, 0u};
         [enc setComputePipelineState:fg_fine_pso];
         [enc setTexture:fg_luma4[curr] atIndex:0];
         [enc setTexture:fg_luma4[prev] atIndex:1];
         [enc setBytes:&fine_p length:sizeof(fine_p) atIndex:0];
-        [enc setBuffer:fg_coarse_smooth offset:0 atIndex:1];
+        [enc setBuffer:fg_coarse_mv offset:0 atIndex:1];
         [enc setBuffer:fg_fine_mv offset:0 atIndex:2];
         [enc setBuffer:fg_cut_counter offset:0 atIndex:3];
-        [enc setBuffer:fg_global_mv offset:0 atIndex:4];
         [enc dispatchThreadgroups:MTLSizeMake(fg_fine_bx, fg_fine_by, 1)
             threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
 
-        [enc setTexture:fg_luma4[prev] atIndex:0];
-        [enc setTexture:fg_luma4[curr] atIndex:1];
-        [enc setBytes:&bwd_fine_p length:sizeof(bwd_fine_p) atIndex:0];
-        [enc setBuffer:fg_coarse_smooth offset:0 atIndex:1];
-        [enc setBuffer:fg_bwd_mv offset:0 atIndex:2];
-        [enc setBuffer:fg_cut_counter offset:0 atIndex:3];
-        [enc setBuffer:fg_global_mv offset:0 atIndex:4];
-        [enc dispatchThreadgroups:MTLSizeMake(fg_fine_bx, fg_fine_by, 1)
-            threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
-
-        [enc setComputePipelineState:fg_refine4_pso];
-        [enc setTexture:fg_luma4[curr] atIndex:0];
-        [enc setTexture:fg_luma4[prev] atIndex:1];
-        [enc setBytes:&refine4_p length:sizeof(refine4_p) atIndex:0];
-        [enc setBuffer:fg_fine_mv offset:0 atIndex:1];
-        [enc setBuffer:fg_fine4_mv offset:0 atIndex:2];
-        [enc setBuffer:fg_global_mv offset:0 atIndex:3];
-        [enc dispatchThreadgroups:MTLSizeMake(fg_fine4_bx, fg_fine4_by, 1)
-            threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
-
-        [enc setTexture:fg_luma4[prev] atIndex:0];
-        [enc setTexture:fg_luma4[curr] atIndex:1];
-        [enc setBytes:&bwd_ref4_p length:sizeof(bwd_ref4_p) atIndex:0];
-        [enc setBuffer:fg_bwd_mv offset:0 atIndex:1];
-        [enc setBuffer:fg_bwd4_mv offset:0 atIndex:2];
-        [enc setBuffer:fg_global_mv offset:0 atIndex:3];
-        [enc dispatchThreadgroups:MTLSizeMake(fg_fine4_bx, fg_fine4_by, 1)
-            threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
-
+        u32 dims[4] = {fg_mv_w, fg_mv_h, fg_fine_bx, fg_fine_by};
         [enc setComputePipelineState:fg_upsample_pso];
-        [enc setBuffer:fg_fine4_mv offset:0 atIndex:0];
+        [enc setBuffer:fg_fine_mv offset:0 atIndex:0];
         [enc setBuffer:fg_cut_counter offset:0 atIndex:1];
         [enc setBuffer:cut_buf offset:0 atIndex:2];
-        [enc setBuffer:fg_global_mv offset:0 atIndex:3];
-        [enc setBytes:&up_fwd_p length:sizeof(up_fwd_p) atIndex:4];
-        [enc setTexture:fg_fwd_mv_tex atIndex:0];
+        [enc setBytes:dims length:sizeof(dims) atIndex:3];
+        [enc setTexture:fg_motion_tex atIndex:0];
         [enc setTexture:fg_luma4[curr] atIndex:1];
         [enc setTexture:fg_luma4[prev] atIndex:2];
-        [enc dispatchThreadgroups:luma_groups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+        [enc dispatchThreadgroups:MTLSizeMake((fg_mv_w + 15u) / 16u, (fg_mv_h + 15u) / 16u, 1)
+            threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+        [enc endEncoding];
 
-        [enc setBuffer:fg_bwd4_mv offset:0 atIndex:0];
-        [enc setBuffer:fg_cut_counter offset:0 atIndex:1];
-        [enc setBuffer:cut_buf offset:0 atIndex:2];
-        [enc setBuffer:fg_global_mv offset:0 atIndex:3];
-        [enc setBytes:&up_bwd_p length:sizeof(up_bwd_p) atIndex:4];
-        [enc setTexture:fg_bwd_mv_tex atIndex:0];
-        [enc setTexture:fg_luma4[prev] atIndex:1];
-        [enc setTexture:fg_luma4[curr] atIndex:2];
-        [enc dispatchThreadgroups:luma_groups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
-
-        [enc setComputePipelineState:fg_splat_mid_pso];
-        [enc setBuffer:fg_mid_packed offset:0 atIndex:0];
-        [enc setBuffer:fg_global_mv offset:0 atIndex:1];
-        [enc setBytes:&up_fwd_p length:sizeof(up_fwd_p) atIndex:2];
-        [enc setTexture:fg_fwd_mv_tex atIndex:0];
-        [enc setTexture:fg_bwd_mv_tex atIndex:1];
-        [enc setTexture:fg_luma4[curr] atIndex:2];
-        [enc setTexture:fg_luma4[prev] atIndex:3];
-        [enc dispatchThreadgroups:luma_groups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
-
-        [enc setComputePipelineState:fg_resolve_mid_pso];
-        [enc setBuffer:fg_mid_packed offset:0 atIndex:0];
-        [enc setBuffer:fg_global_mv offset:0 atIndex:1];
-        [enc setBytes:&up_fwd_p length:sizeof(up_fwd_p) atIndex:2];
-        [enc setTexture:motion_tex atIndex:0];
-        [enc setTexture:conf_tex atIndex:1];
-        [enc setTexture:fg_fwd_mv_tex atIndex:2];
-        [enc setTexture:fg_bwd_mv_tex atIndex:3];
-        [enc setTexture:fg_luma4[curr] atIndex:4];
-        [enc setTexture:fg_luma4[prev] atIndex:5];
-        [enc dispatchThreadgroups:luma_groups threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
-
+#if AZAHAR_HAS_METALFX_SDK
+        if (@available(iOS 26.0, *)) {
+            if (!fg_uses_metal4 && fg_interpolator) {
+                id<MTLFXFrameInterpolator> fi3 = fg_interpolator;
+                fi3.colorTexture = fg_half_color[curr];
+                fi3.prevColorTexture = fg_half_color[prev];
+                fi3.depthTexture = fg_depth_tex;
+                fi3.motionTexture = fg_motion_tex;
+                fi3.outputTexture = mid_tex;
+                fi3.motionVectorScaleX = 1.0f;
+                fi3.motionVectorScaleY = 1.0f;
+                fi3.deltaTime = static_cast<float>(plan.nom_dt_s);
+                fi3.nearPlane = 0.1f;
+                fi3.farPlane = 1000.0f;
+                fi3.fieldOfView = 60.0f;
+                fi3.aspectRatio =
+                    static_cast<float>(fg_interp_w) / static_cast<float>(std::max(1u, fg_interp_h));
+                fi3.jitterOffsetX = 0.0f;
+                fi3.jitterOffsetY = 0.0f;
+                fi3.depthReversed = NO;
+                fi3.shouldResetHistory = plan.reset_history;
+                [fi3 encodeToCommandBuffer:cb3];
+                fi3.colorTexture = nil;
+                fi3.prevColorTexture = nil;
+                fi3.depthTexture = nil;
+                fi3.motionTexture = nil;
+                fi3.outputTexture = nil;
+            }
+        }
+#endif
         fg_reset_next = false;
     }
-    [enc endEncoding];
 }
 
 void PresentEnhancer::EncodeCopyPass(Scheduler& scheduler,
                                      id cmd_obj,
                                      bool is_m4,
                                      id<MTLTexture> dst_tex,
-                                     u32 prev_snap_idx,
                                      u32 snap_idx,
-                                     bool use_interp,
-                                     float phase_t,
+                                     bool use_cut_mid,
                                      const std::array<float, 4>& rect_ndc,
                                      const std::array<float, 4>& bg_color) {
     if (!cmd_obj || !dst_tex || snap_idx >= kFiSnapCount) return;
     id<MTLTexture> comp_tex = fg_composed_tex[snap_idx];
-    id<MTLTexture> prev_tex = (prev_snap_idx < kFiSnapCount) ? fg_composed_tex[prev_snap_idx] : nil;
-    id<MTLTexture> mv_tex = fg_motion_tex[snap_idx];
-    id<MTLTexture> conf_tex = fg_conf_tex[snap_idx];
+    id<MTLTexture> mid_tex = fg_mid_tex[snap_idx];
     id<MTLBuffer> cut_buf = fg_scene_cut_flag[snap_idx];
-    if (!comp_tex || (use_interp && (!prev_tex || !mv_tex || !conf_tex || !cut_buf))) return;
+    if (!comp_tex || (use_cut_mid && (!mid_tex || !cut_buf))) return;
     const u32 dw = static_cast<u32>(dst_tex.width);
     const u32 dh = static_cast<u32>(dst_tex.height);
     if (dw == 0u || dh == 0u) return;
 
-    AzaharFGInterpUniforms interp_u{};
-    interp_u.phase[0] = phase_t;
-    interp_u.phase[1] = 1.0f - phase_t;
-    interp_u.phase[2] = phase_t - 0.5f;
-    interp_u.phase[3] = 0.0f;
-    interp_u.inv_sizes[0] = 1.0f / static_cast<float>(std::max(1u, fg_mv_w));
-    interp_u.inv_sizes[1] = 1.0f / static_cast<float>(std::max(1u, fg_mv_h));
-    interp_u.inv_sizes[2] = 1.0f / static_cast<float>(std::max(1u, fg_w));
-    interp_u.inv_sizes[3] = 1.0f / static_cast<float>(std::max(1u, fg_h));
-
 #if RB_HAS_METAL4_SDK
     if (is_m4) {
         if (@available(iOS 26.0, *)) {
-            auto [r_gpu, r_cpu] = scheduler.AllocateInline4(256u, 16u);
+            auto [r_gpu, r_cpu] = scheduler.AllocateInline4(sizeof(rect_ndc), 16u);
             if (!r_cpu) return;
-            u8* base = static_cast<u8*>(r_cpu);
-            std::memcpy(base + 0, rect_ndc.data(), sizeof(rect_ndc));
-            std::memcpy(base + 64, &interp_u, sizeof(interp_u));
+            std::memcpy(r_cpu, rect_ndc.data(), sizeof(rect_ndc));
 
             MTL4RenderPassDescriptor* crp = [[MTL4RenderPassDescriptor alloc] init];
             crp.colorAttachments[0].texture = dst_tex;
@@ -1697,19 +1518,18 @@ void PresentEnhancer::EncodeCopyPass(Scheduler& scheduler,
                 [enc setArgumentTable:tv atStages:MTLRenderStageVertex];
                 [enc setArgumentTable:tf atStages:MTLRenderStageFragment];
                 [tv setAddress:r_gpu atIndex:0];
-                if (use_interp) {
-                    [enc setRenderPipelineState:fg_interp_pso];
-                    [tf setTexture:prev_tex.gpuResourceID atIndex:0];
+                if (use_cut_mid) {
+                    [enc setRenderPipelineState:fg_copy_cut_pso];
+                    [tf setTexture:mid_tex.gpuResourceID atIndex:0];
                     [tf setTexture:comp_tex.gpuResourceID atIndex:1];
-                    [tf setTexture:mv_tex.gpuResourceID atIndex:2];
-                    [tf setTexture:conf_tex.gpuResourceID atIndex:3];
-                    [tf setAddress:(r_gpu + 64u) atIndex:0];
-                    [tf setAddress:cut_buf.gpuAddress atIndex:1];
+                    [tf setAddress:cut_buf.gpuAddress atIndex:0];
                 } else {
                     [enc setRenderPipelineState:fg_copy_pso];
                     [tf setTexture:comp_tex.gpuResourceID atIndex:0];
                 }
                 [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+                // No trailing queue barrier: drawable.texture is handed directly to display scanout
+                // via signalDrawable and is never read by any subsequent GPU pass.
                 [enc endEncoding];
             }
         }
@@ -1730,14 +1550,11 @@ void PresentEnhancer::EncodeCopyPass(Scheduler& scheduler,
                                      static_cast<double>(dh), 0.0, 1.0}];
         [enc setScissorRect:MTLScissorRect{0, 0, dw, dh}];
         [enc setVertexBytes:rect_ndc.data() length:sizeof(rect_ndc) atIndex:0];
-        if (use_interp) {
-            [enc setRenderPipelineState:fg_interp_pso];
-            [enc setFragmentTexture:prev_tex atIndex:0];
+        if (use_cut_mid) {
+            [enc setRenderPipelineState:fg_copy_cut_pso];
+            [enc setFragmentTexture:mid_tex atIndex:0];
             [enc setFragmentTexture:comp_tex atIndex:1];
-            [enc setFragmentTexture:mv_tex atIndex:2];
-            [enc setFragmentTexture:conf_tex atIndex:3];
-            [enc setFragmentBytes:&interp_u length:sizeof(interp_u) atIndex:0];
-            [enc setFragmentBuffer:cut_buf offset:0 atIndex:1];
+            [enc setFragmentBuffer:cut_buf offset:0 atIndex:0];
         } else {
             [enc setRenderPipelineState:fg_copy_pso];
             [enc setFragmentTexture:comp_tex atIndex:0];
@@ -1770,14 +1587,7 @@ void PresentEnhancer::OnAsyncDisplayTick(double /*observed_display_hz*/) {
         }
         id<MTL4CommandQueue> pq4 = (id<MTL4CommandQueue>)instance.GetPresentQueue4();
         if (!pq4 || !async_vs_arg_table || !async_fs_arg_table || !async_rect_buf ||
-            !fg_copy_pso || !fg_interp_pso) {
-            return;
-        }
-
-        // Backpressure guard: never queue a 3rd drawable on present_queue4 while 2 async
-        // presents are still in flight on GPU (prevents nextDrawable stalls & q4 contention).
-        if (async_present_seq > 0u && async_present_event &&
-            (async_present_seq - async_present_event.signaledValue >= 2u)) {
+            !fg_copy_pso || !fg_copy_cut_pso) {
             return;
         }
 
@@ -1788,15 +1598,11 @@ void PresentEnhancer::OnAsyncDisplayTick(double /*observed_display_hz*/) {
 
         CAMetalLayer* layer = nil;
         AsyncFiSnapshot snap_to_show{};
-        u32 phase_k = 0u;
-        bool show_interp = false;
-        float phase_t = 1.0f;
+        bool show_mid = false;
         bool has_work = false;
         bool will_finish_snap = false;
         id<MTLTexture> comp_tex = nil;
-        id<MTLTexture> prev_tex = nil;
-        id<MTLTexture> mv_tex = nil;
-        id<MTLTexture> conf_tex = nil;
+        id<MTLTexture> mid_tex = nil;
         id<MTLBuffer> cut_buf = nil;
 
         {
@@ -1821,32 +1627,25 @@ void PresentEnhancer::OnAsyncDisplayTick(double /*observed_display_hz*/) {
                 }
             }
 
-            if (active_async_snap.seq > 0u && active_async_phase < active_async_planned_ticks) {
-                // In adaptive 2x mode on GPU-bound 30 FPS titles, hold t=0.5 for 1 extra 120 Hz
-                // tick (60 FPS cadence) unless a newer snapshot is already GPU-ready.
-                if (active_async_mid_skip > 0u && newest_ready.seq <= active_async_snap.seq) {
-                    active_async_mid_skip--;
+            if (active_async_phase == 1u && active_async_snap.seq > 0u) {
+                const u32 ticks_per_phase =
+                    (active_async_snap.target_hz >= 100u && active_async_snap.frame_step >= 2u)
+                        ? 2u
+                        : 1u;
+                const bool newer_ready = (newest_ready.seq > active_async_snap.seq);
+                ++active_async_phase_ticks;
+                if (active_async_phase_ticks < ticks_per_phase && !newer_ready) {
                     return;
                 }
-                active_async_mid_skip = 0u;
-                // If a newer GPU-completed snapshot is already ready while interpolated ticks
-                // remain, jump directly to the native frame tick on this VSYNC to bound lag.
-                if (newest_ready.seq > active_async_snap.seq &&
-                    active_async_phase < active_async_planned_ticks - 1u) {
-                    active_async_phase = active_async_planned_ticks - 1u;
-                }
                 snap_to_show = active_async_snap;
-                phase_k = active_async_phase;
-                const u32 planned_n = std::max<u32>(1u, active_async_planned_ticks);
-                will_finish_snap = (phase_k + 1u >= planned_n);
-                show_interp = snap_to_show.do_interp && !will_finish_snap;
-                phase_t = will_finish_snap
-                              ? 1.0f
-                              : (static_cast<float>(phase_k + 1u) / static_cast<float>(planned_n));
+                show_mid = false;
+                will_finish_snap = true;
                 has_work = true;
             } else if (newest_ready.seq > last_completed_async_seq) {
-                // Consume GPU-completed snapshots in strict FIFO order (K -> K+1 -> K+2); jump
-                // to newest_ready only on startup/reset or genuine >= 3-frame backlog.
+                // Consume GPU-completed snapshots in strict FIFO order (K -> K+1 -> K+2) so 1-2
+                // frames of offscreen buffering on q4 never drop an intermediate snapshot and
+                // starve the next VSync; jump to newest_ready only on startup/reset or genuine
+                // >= 3-frame backlog to keep display latency bounded.
                 const u64 backlog =
                     (last_completed_async_seq > 0u)
                         ? (newest_ready.seq - last_completed_async_seq)
@@ -1855,48 +1654,34 @@ void PresentEnhancer::OnAsyncDisplayTick(double /*observed_display_hz*/) {
                     (last_completed_async_seq == 0u || backlog >= 3u || next_ready.seq == 0u)
                         ? newest_ready
                         : next_ready;
-                const u32 planned_ticks =
-                    (!chosen.do_interp)
-                        ? 1u
-                        : ((chosen.target_hz >= 100u && !chosen.adaptive_2x)
-                               ? std::clamp<u32>(chosen.frame_step * 2u, 2u, 4u)
-                               : 2u);
                 active_async_snap = chosen;
-                active_async_planned_ticks = planned_ticks;
-                active_async_phase = 0u;
-                active_async_mid_skip = 0u;
                 pacer_in_use_slot = static_cast<int>(chosen.snap_idx);
-                pacer_in_use_prev_slot =
-                    chosen.do_interp ? static_cast<int>(chosen.prev_snap_idx) : -1;
+                active_async_phase_ticks = 0u;
                 snap_to_show = chosen;
-                phase_k = 0u;
-                will_finish_snap = (planned_ticks <= 1u);
-                show_interp = chosen.do_interp && !will_finish_snap;
-                phase_t = will_finish_snap
-                              ? 1.0f
-                              : (1.0f / static_cast<float>(planned_ticks));
+                if (chosen.do_interp) {
+                    show_mid = true;
+                    will_finish_snap = false;
+                } else {
+                    show_mid = false;
+                    will_finish_snap = true;
+                }
                 has_work = true;
             } else {
                 pacer_in_use_slot = -1;
-                pacer_in_use_prev_slot = -1;
                 return;
             }
 
             const u32 idx = snap_to_show.snap_idx;
-            const u32 prev_idx = snap_to_show.prev_snap_idx;
             comp_tex = (idx < kFiSnapCount) ? fg_composed_tex[idx] : nil;
-            prev_tex = (prev_idx < kFiSnapCount) ? fg_composed_tex[prev_idx] : nil;
-            mv_tex = (idx < kFiSnapCount) ? fg_motion_tex[idx] : nil;
-            conf_tex = (idx < kFiSnapCount) ? fg_conf_tex[idx] : nil;
+            mid_tex = (idx < kFiSnapCount) ? fg_mid_tex[idx] : nil;
             cut_buf = (idx < kFiSnapCount) ? fg_scene_cut_flag[idx] : nil;
-            if (!comp_tex || (show_interp && (!prev_tex || !mv_tex || !conf_tex || !cut_buf))) {
-                last_completed_async_seq = snap_to_show.seq;
-                active_async_phase = 0u;
-                active_async_planned_ticks = 2u;
-                active_async_mid_skip = 0u;
-                active_async_snap = {};
-                pacer_in_use_slot = -1;
-                pacer_in_use_prev_slot = -1;
+            if (!comp_tex || (show_mid && (!mid_tex || !cut_buf))) {
+                if (will_finish_snap) {
+                    last_completed_async_seq = snap_to_show.seq;
+                    active_async_phase = 0u;
+                    active_async_snap = {};
+                    pacer_in_use_slot = -1;
+                }
                 return;
             }
         }
@@ -1930,11 +1715,8 @@ void PresentEnhancer::OnAsyncDisplayTick(double /*observed_display_hz*/) {
             std::lock_guard<std::mutex> slk(async_snap_mutex);
             last_completed_async_seq = snap_to_show.seq;
             active_async_phase = 0u;
-            active_async_planned_ticks = 2u;
-            active_async_mid_skip = 0u;
             active_async_snap = {};
             pacer_in_use_slot = -1;
-            pacer_in_use_prev_slot = -1;
             return;
         }
 
@@ -1956,22 +1738,10 @@ void PresentEnhancer::OnAsyncDisplayTick(double /*observed_display_hz*/) {
         const u32 rect_off = slot * 256u;
         std::memcpy(rect_base + rect_off, snap_to_show.rect_ndc.data(),
                     sizeof(snap_to_show.rect_ndc));
-        AzaharFGInterpUniforms interp_u{};
-        interp_u.phase[0] = phase_t;
-        interp_u.phase[1] = 1.0f - phase_t;
-        interp_u.phase[2] = phase_t - 0.5f;
-        interp_u.phase[3] = 0.0f;
-        interp_u.inv_sizes[0] = 1.0f / static_cast<float>(std::max(1u, snap_to_show.mv_w));
-        interp_u.inv_sizes[1] = 1.0f / static_cast<float>(std::max(1u, snap_to_show.mv_h));
-        interp_u.inv_sizes[2] =
-            1.0f / static_cast<float>(std::max<NSUInteger>(1u, comp_tex.width));
-        interp_u.inv_sizes[3] =
-            1.0f / static_cast<float>(std::max<NSUInteger>(1u, comp_tex.height));
-        std::memcpy(rect_base + rect_off + 64u, &interp_u, sizeof(interp_u));
 
         [alloc reset];
         [cb beginCommandBufferWithAllocator:alloc];
-        cb.label = show_interp ? @"AzaharMetal.FG.AsyncMid4" : @"AzaharMetal.FG.AsyncNative4";
+        cb.label = show_mid ? @"AzaharMetal.FG.AsyncMid4" : @"AzaharMetal.FG.AsyncNative4";
 
         MTL4RenderPassDescriptor* crp = [[MTL4RenderPassDescriptor alloc] init];
         crp.colorAttachments[0].texture = drawable.texture;
@@ -1990,14 +1760,11 @@ void PresentEnhancer::OnAsyncDisplayTick(double /*observed_display_hz*/) {
             [enc setArgumentTable:tv atStages:MTLRenderStageVertex];
             [enc setArgumentTable:tf atStages:MTLRenderStageFragment];
             [tv setAddress:(async_rect_buf.gpuAddress + rect_off) atIndex:0];
-            if (show_interp) {
-                [enc setRenderPipelineState:fg_interp_pso];
-                [tf setTexture:prev_tex.gpuResourceID atIndex:0];
+            if (show_mid) {
+                [enc setRenderPipelineState:fg_copy_cut_pso];
+                [tf setTexture:mid_tex.gpuResourceID atIndex:0];
                 [tf setTexture:comp_tex.gpuResourceID atIndex:1];
-                [tf setTexture:mv_tex.gpuResourceID atIndex:2];
-                [tf setTexture:conf_tex.gpuResourceID atIndex:3];
-                [tf setAddress:(async_rect_buf.gpuAddress + rect_off + 64u) atIndex:0];
-                [tf setAddress:cut_buf.gpuAddress atIndex:1];
+                [tf setAddress:cut_buf.gpuAddress atIndex:0];
             } else {
                 [enc setRenderPipelineState:fg_copy_pso];
                 [tf setTexture:comp_tex.gpuResourceID atIndex:0];
@@ -2034,7 +1801,7 @@ void PresentEnhancer::OnAsyncDisplayTick(double /*observed_display_hz*/) {
         }];
 
         // Cross-queue wait on fi_ready_event ensures full Metal 4 memory visibility of CB1's
-        // writes on q4 before present_queue4 samples comp_tex / prev_tex / mv_tex / conf_tex.
+        // writes on q4 before present_queue4 samples comp_tex / mid_tex / cut_buf.
         [pq4 waitForEvent:fi_ready_event value:snap_to_show.ready_val];
         [pq4 waitForDrawable:drawable];
         id<MTL4CommandBuffer> cbs[1] = {cb};
@@ -2042,21 +1809,10 @@ void PresentEnhancer::OnAsyncDisplayTick(double /*observed_display_hz*/) {
         [pq4 signalDrawable:drawable];
         [drawable present];
 
-        // Signal consumed events for BOTH curr and prev slots so q4 can never overwrite either
-        // texture while present_queue4 is still sampling it.
         const u32 sidx = snap_to_show.snap_idx;
-        const u32 prev_sidx = snap_to_show.prev_snap_idx;
         const u64 cval = ++fi_consumed_next[sidx];
         if (fi_consumed_event[sidx]) {
             [pq4 signalEvent:fi_consumed_event[sidx] value:cval];
-        }
-        const bool sig_prev = show_interp && (prev_sidx < kFiSnapCount) && (prev_sidx != sidx);
-        u64 prev_cval = 0u;
-        if (sig_prev) {
-            prev_cval = ++fi_consumed_next[prev_sidx];
-            if (fi_consumed_event[prev_sidx]) {
-                [pq4 signalEvent:fi_consumed_event[prev_sidx] value:prev_cval];
-            }
         }
         const u64 ptick = ++async_present_seq;
         if (async_present_event) {
@@ -2064,32 +1820,24 @@ void PresentEnhancer::OnAsyncDisplayTick(double /*observed_display_hz*/) {
         }
         async_slot_ticks[slot] = ptick;
 
+        // Publish consumed sequence and release pacer_in_use_slot AFTER signaling fi_consumed_event
+        // on present_queue4 so q4 can never wait on an unqueued signal value.
         {
             std::lock_guard<std::mutex> slk(async_snap_mutex);
             fi_consumed_seq[sidx] = cval;
-            if (sig_prev) {
-                fi_consumed_seq[prev_sidx] = prev_cval;
-            }
             if (will_finish_snap) {
                 last_completed_async_seq = snap_to_show.seq;
                 active_async_phase = 0u;
-                active_async_planned_ticks = 2u;
-                active_async_mid_skip = 0u;
                 active_async_snap = {};
                 pacer_in_use_slot = -1;
-                pacer_in_use_prev_slot = -1;
             } else {
-                active_async_phase = phase_k + 1u;
-                active_async_mid_skip =
-                    (snap_to_show.adaptive_2x && snap_to_show.target_hz >= 100u &&
-                     snap_to_show.frame_step >= 2u)
-                        ? 1u
-                        : 0u;
+                active_async_phase = 1u;
+                active_async_phase_ticks = 0u;
             }
         }
 
         instance.Metrics().presented_frames.fetch_add(1, std::memory_order_relaxed);
-        if (show_interp) {
+        if (show_mid) {
             instance.Metrics().interpolated_frames.fetch_add(1, std::memory_order_relaxed);
         }
     }
@@ -2113,7 +1861,7 @@ bool PresentEnhancer::ExecuteSplitFiPresent(
     u64& out_source_read_ptick,
     double& drawable_wait_ms) {
     out_source_read_ptick = 0u;
-    if (!plan.run_fi || !layer || !fg_composed_tex[0] || !fg_motion_tex[0] || !fg_conf_tex[0]) {
+    if (!plan.run_fi || !layer || !fg_composed_tex[0] || !fg_interpolator) {
         return false;
     }
 
@@ -2122,39 +1870,25 @@ bool PresentEnhancer::ExecuteSplitFiPresent(
     const u32 prev = curr ^ 1u;
 
     // Decoupled Metal 4 async path:
-    //   - q4 runs ONLY CB1 (Spatial + Compose + Bidirectional YCoCg Optical Flow) into a 5-slot
-    //     snapshot ring and signals fi_ready_event (ZERO nextDrawable calls on EmuThread).
-    //   - Dedicated high-QoS 120 Hz CADisplayLink pacer synthesizes full-resolution t-space
-    //     Catmull-Rom intermediate frames directly on present_queue4 (1 drawable per 8.33 ms VSync).
+    //   - q4 runs ONLY CB1 (Spatial + Compose + Luma/OpticalFlow + MetalFX FI) into a 4-slot
+    //     snapshot ring and signals fi_ready_event (ZERO nextDrawable calls on EmuThread, ZERO
+    //     waitForDrawable stalls on q4).
+    //   - Dedicated high-QoS 120 Hz CADisplayLink pacer submits Mid then crisp Native onto
+    //     present_queue4 (1 single drawable per 8.33 ms VSync, ready-gated on fi_ready_event).
     const bool use_async_m4 =
         is_m4 && fg_uses_metal4 && (instance.GetPresentQueue4() != nil) &&
         (fg_composed_tex[kFiSnapCount - 1u] != nil) && EnsureAsyncPresentResources();
     if (use_async_m4) {
         u32 snap_idx = 0u;
-        u32 prev_snap_idx = 0u;
-        bool effective_do_interp = false;
         u64 wait_consumed_val = 0u;
         {
             std::lock_guard<std::mutex> slk(async_snap_mutex);
             async_layer = layer;
-
-            auto is_protected = [&](u32 cand) -> bool {
-                if (static_cast<int>(cand) == pacer_in_use_slot ||
-                    static_cast<int>(cand) == pacer_in_use_prev_slot ||
-                    static_cast<int>(cand) == last_published_snap_idx) {
-                    return true;
-                }
-                for (u32 j = 0; j < kFiSnapCount; ++j) {
-                    const auto& s = async_snaps[j];
-                    if (s.seq > 0u && s.seq > last_completed_async_seq) {
-                        if (s.snap_idx == cand || (s.do_interp && s.prev_snap_idx == cand)) {
-                            return true;
-                        }
-                    }
-                }
-                return false;
-            };
-
+            // 3-pass snapshot slot selection avoiding cross-queue [q4 waitForEvent] stalls:
+            //   1. Prefer a slot already GPU-consumed by present_queue4 AND already displayed
+            //      (zero wait on q4 and preserves every unshown FIFO snapshot).
+            //   2. Otherwise pick an already GPU-consumed slot with the oldest seq (zero wait).
+            //   3. Fallback to the oldest in-flight slot != pacer_in_use_slot (shortest wait).
             int pass1_idx = -1;
             int pass2_idx = -1;
             u64 pass2_min_seq = ~u64{0};
@@ -2163,7 +1897,7 @@ bool PresentEnhancer::ExecuteSplitFiPresent(
             const u32 start = fi_snap_cursor % kFiSnapCount;
             for (u32 attempt = 0; attempt < kFiSnapCount; ++attempt) {
                 const u32 cand = (start + attempt) % kFiSnapCount;
-                if (is_protected(cand)) {
+                if (static_cast<int>(cand) == pacer_in_use_slot) {
                     continue;
                 }
                 const u64 cseq = fi_consumed_seq[cand];
@@ -2192,33 +1926,11 @@ bool PresentEnhancer::ExecuteSplitFiPresent(
                 snap_idx = static_cast<u32>(pass2_idx);
             } else if (pass3_idx >= 0) {
                 snap_idx = static_cast<u32>(pass3_idx);
-            } else {
-                // Extreme fallback: pick any slot != pacer_in_use_slot && != pacer_in_use_prev_slot.
-                for (u32 attempt = 0; attempt < kFiSnapCount; ++attempt) {
-                    const u32 cand = (start + attempt) % kFiSnapCount;
-                    if (static_cast<int>(cand) != pacer_in_use_slot &&
-                        static_cast<int>(cand) != pacer_in_use_prev_slot) {
-                        snap_idx = cand;
-                        break;
-                    }
-                }
-            }
-            if (fg_has_prev && last_published_snap_idx >= 0 &&
-                last_published_snap_idx < static_cast<int>(kFiSnapCount) &&
-                static_cast<u32>(last_published_snap_idx) != snap_idx && plan.do_interp) {
-                prev_snap_idx = static_cast<u32>(last_published_snap_idx);
-                effective_do_interp = true;
-            } else {
-                prev_snap_idx = snap_idx;
-                effective_do_interp = false;
             }
             fi_snap_cursor = (snap_idx + 1u) % kFiSnapCount;
             async_snaps[snap_idx] = AsyncFiSnapshot{};
             wait_consumed_val = fi_consumed_seq[snap_idx];
         }
-
-        FiFramePlan eff_plan = plan;
-        eff_plan.do_interp = effective_do_interp;
 
         const u64 ready_val = fi_ready_seq.fetch_add(1u, std::memory_order_acq_rel) + 1u;
         id<MTLTexture> target_comp = fg_composed_tex[snap_idx];
@@ -2230,7 +1942,8 @@ bool PresentEnhancer::ExecuteSplitFiPresent(
                 if (encode_compose) {
                     encode_compose(cmd_obj, target_comp, fi_box_w, fi_box_h);
                 }
-                EncodeFlowAndInterpolate(scheduler, cmd_obj, true, curr, prev, snap_idx, eff_plan);
+                ClearDepthOnce(cmd_obj, true);
+                EncodeFlowAndInterpolate(scheduler, cmd_obj, true, curr, prev, snap_idx, plan);
             },
             fi_consumed_event[snap_idx], wait_consumed_val, fi_ready_event, ready_val,
             @"AzaharMetal.FG.Offscreen4");
@@ -2243,32 +1956,21 @@ bool PresentEnhancer::ExecuteSplitFiPresent(
                 snap.seq = seq;
                 snap.ready_val = ready_val;
                 snap.snap_idx = snap_idx;
-                snap.prev_snap_idx = prev_snap_idx;
                 snap.surf_w = surf_w;
                 snap.surf_h = surf_h;
-                snap.mv_w = fg_mv_w;
-                snap.mv_h = fg_mv_h;
-                snap.frame_step = eff_plan.frame_step;
+                snap.frame_step = plan.frame_step;
                 snap.target_hz = fi_target_hz;
-                snap.do_interp = eff_plan.do_interp;
-                snap.adaptive_2x =
-                    (fi_target_hz >= 100u && eff_plan.frame_step >= 2u && fi_adaptive_2x);
+                snap.do_interp = plan.do_interp;
                 snap.rect_ndc = fi_rect_ndc;
                 snap.bg_color = bg_color;
                 async_snaps[snap_idx] = snap;
-                last_published_snap_idx = static_cast<int>(snap_idx);
                 async_latest_seq.store(seq, std::memory_order_release);
             }
             StartOrUpdateAsyncPacer(fi_target_hz);
             async_pacer_enabled.store(true, std::memory_order_release);
-            instance.Metrics().fi_active.store(eff_plan.do_interp, std::memory_order_relaxed);
-            last_unique_fi_active = eff_plan.do_interp;
-            const bool use_adp_2x =
-                (fi_target_hz >= 100u && eff_plan.frame_step >= 2u && fi_adaptive_2x);
-            UpdateStatus(live_debug, !eff_plan.do_interp
-                                         ? "warming_up"
-                                         : (use_adp_2x ? "active_metal4_async_2x"
-                                                       : "active_metal4_async"));
+            instance.Metrics().fi_active.store(plan.do_interp, std::memory_order_relaxed);
+            last_unique_fi_active = plan.do_interp;
+            UpdateStatus(live_debug, plan.do_interp ? "active_metal4_async" : "warming_up");
         }
 
         fg_has_prev = true;
@@ -2280,8 +1982,7 @@ bool PresentEnhancer::ExecuteSplitFiPresent(
     if (async_pacer_enabled.load(std::memory_order_acquire)) {
         PauseAsyncPacerAndDrain();
     }
-    const u32 sync_snap_idx = curr;
-    const u32 sync_prev_idx = prev;
+    constexpr u32 kSyncSnapIdx = 0u;
 
     scheduler.PresentSubBuffer(
         nil,
@@ -2290,18 +1991,19 @@ bool PresentEnhancer::ExecuteSplitFiPresent(
                 EncodeSpatial(cmd_obj, is_m4, spatial_active_slots);
             }
             if (encode_compose) {
-                encode_compose(cmd_obj, fg_composed_tex[sync_snap_idx], fi_box_w, fi_box_h);
+                encode_compose(cmd_obj, fg_composed_tex[kSyncSnapIdx], fi_box_w, fi_box_h);
             }
-            EncodeFlowAndInterpolate(scheduler, cmd_obj, is_m4, curr, prev, sync_snap_idx, plan);
+            ClearDepthOnce(cmd_obj, is_m4);
+            EncodeFlowAndInterpolate(scheduler, cmd_obj, is_m4, curr, prev, kSyncSnapIdx, plan);
         },
         0.0, @"AzaharMetal.FG.Offscreen");
     if (is_m4) {
         out_source_read_ptick = scheduler.LastPresentTick4();
     }
 
-    auto encode_copy = [&](id cmd_obj, id<MTLTexture> dst_tex, bool use_interp, float phase_t) {
-        EncodeCopyPass(scheduler, cmd_obj, is_m4, dst_tex, sync_prev_idx, sync_snap_idx,
-                       use_interp, phase_t, fi_rect_ndc, bg_color);
+    auto encode_copy = [&](id cmd_obj, id<MTLTexture> dst_tex, bool use_cut_mid) {
+        EncodeCopyPass(scheduler, cmd_obj, is_m4, dst_tex, kSyncSnapIdx, use_cut_mid, fi_rect_ndc,
+                       bg_color);
     };
 
     const auto d1_start = std::chrono::steady_clock::now();
@@ -2316,7 +2018,7 @@ bool PresentEnhancer::ExecuteSplitFiPresent(
     } else if (plan.do_interp) {
         scheduler.PresentSubBuffer(
             drawable1,
-            [&](id cmd_obj) { encode_copy(cmd_obj, drawable1.texture, true, 0.5f); },
+            [&](id cmd_obj) { encode_copy(cmd_obj, drawable1.texture, true); },
             0.0, @"AzaharMetal.FG.Mid");
 
         const auto d2_start = std::chrono::steady_clock::now();
@@ -2327,7 +2029,7 @@ bool PresentEnhancer::ExecuteSplitFiPresent(
         if (drawable2 && drawable2.texture) {
             scheduler.PresentSubBuffer(
                 drawable2,
-                [&](id cmd_obj) { encode_copy(cmd_obj, drawable2.texture, false, 1.0f); },
+                [&](id cmd_obj) { encode_copy(cmd_obj, drawable2.texture, false); },
                 plan.min_duration_s, @"AzaharMetal.FG.Native");
             instance.Metrics().presented_frames.fetch_add(2, std::memory_order_relaxed);
             instance.Metrics().interpolated_frames.fetch_add(1, std::memory_order_relaxed);
@@ -2343,7 +2045,7 @@ bool PresentEnhancer::ExecuteSplitFiPresent(
     } else {
         scheduler.PresentSubBuffer(
             drawable1,
-            [&](id cmd_obj) { encode_copy(cmd_obj, drawable1.texture, false, 1.0f); },
+            [&](id cmd_obj) { encode_copy(cmd_obj, drawable1.texture, false); },
             0.0, @"AzaharMetal.FG.Warmup");
         instance.Metrics().presented_frames.fetch_add(1, std::memory_order_relaxed);
         instance.Metrics().fi_active.store(false, std::memory_order_relaxed);

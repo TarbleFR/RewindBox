@@ -59,8 +59,8 @@ Scheduler::Scheduler(const Instance& instance_)
                     fs_arg_table = make_table(8, 8, 4);
                     cs_arg_table = make_table(4, 4, 2);
                     present_vs_arg_table = make_table(4, 0, 0);
-                    present_fs_arg_table = make_table(4, 6, 2);
-                    present_cs_arg_table = make_table(8, 8, 2);
+                    present_fs_arg_table = make_table(4, 4, 2);
+                    present_cs_arg_table = make_table(4, 4, 2);
 
                     inline_ring_buf4 =
                         [dev newBufferWithLength:kInlineRingSize4
