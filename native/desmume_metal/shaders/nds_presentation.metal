@@ -441,29 +441,6 @@ static inline Nds2DReconResult sample_2d_xbrz_rgba(texture2d<half, access::sampl
     return res;
 }
 
-// Gentle edge-preserving pixel softener for high-res 3D & pure-2D surfaces in HD Smooth mode:
-// softens harsh pixel steps & low-contrast dithering while preserving crisp high-contrast edges.
-static inline half3 sample_edge_aware_soft_rgb(texture2d<half, access::sample> tex,
-                                               float2 uv,
-                                               float2 srcTexSize) {
-    constexpr sampler sLinear(coord::normalized, address::clamp_to_edge, filter::linear);
-    const half3 c = tex.sample(sLinear, uv).rgb;
-    const float2 inv = 0.65f / max(srcTexSize, float2(1.0f));
-    const half3 nw = tex.sample(sLinear, uv + float2(-inv.x, -inv.y)).rgb;
-    const half3 ne = tex.sample(sLinear, uv + float2( inv.x, -inv.y)).rgb;
-    const half3 sw = tex.sample(sLinear, uv + float2(-inv.x,  inv.y)).rgb;
-    const half3 se = tex.sample(sLinear, uv + float2( inv.x,  inv.y)).rgb;
-
-    const half invSigma2 = 32.0h; // Softens pixel steps (<~0.18 delta), keeps hard silhouettes sharp
-    const half3 dNW = nw - c; const half wNW = exp(-dot(dNW, dNW) * invSigma2);
-    const half3 dNE = ne - c; const half wNE = exp(-dot(dNE, dNE) * invSigma2);
-    const half3 dSW = sw - c; const half wSW = exp(-dot(dSW, dSW) * invSigma2);
-    const half3 dSE = se - c; const half wSE = exp(-dot(dSE, dSE) * invSigma2);
-
-    const half wSum = 2.4h + wNW + wNE + wSW + wSE;
-    return clamp((c * 2.4h + nw * wNW + ne * wNE + sw * wSW + se * wSE) / wSum, half3(0.0h), half3(1.0h));
-}
-
 fragment half4 nds_present_fragment(NdsPresentOut in [[stage_in]],
                                     texture2d<half, access::sample> tex [[texture(0)]],
                                     constant NdsPresentUniforms& u [[buffer(0)]]) {
@@ -516,11 +493,11 @@ fragment half4 nds_present_fragment(NdsPresentOut in [[stage_in]],
             rgb = tex.sample(sLinear, in.uv).rgb;
         }
     } else if (u.postFilter == 6u) {
-        // HD Smooth (postFilter == 6): anti-pixel smooth 2D text/sprites + gentle edge-preserving 3D softening
+        // HD Smooth (postFilter == 6): anti-pixel smooth 2D text/sprites; high-res 3D already AA/xBRZ-smoothed
         if (u.srcTexSize.x <= 512.0f) {
             rgb = sample_2d_xbrz_rgba(tex, in.uv, u.srcTexSize, u.dstPixelSize, u.rotMode, false, true).rgba.rgb;
         } else {
-            rgb = sample_edge_aware_soft_rgb(tex, in.uv, u.srcTexSize);
+            rgb = tex.sample(sLinear, in.uv).rgb;
         }
     } else {
         // Smooth Text (postFilter == 7): anti-pixel smooth 2D text/sprites only; keeps high-res 3D crisp bilinear
@@ -595,25 +572,25 @@ static inline half4 sample_direct_3d(texture2d<half, access::sample> tex3d,
             c3d.rgb = clamp((c3d.rgb + (n.rgb + s.rgb + w.rgb + e.rgb) * wgt) / (half3(1.0h) + 4.0h * wgt),
                             half3(0.0h), half3(1.0h));
         }
-    } else if (postFilter == 6u && c3d.a >= 0.996h) {
-        // Gentle edge-preserving sub-pixel softening on opaque 3D interiors (zero alpha-edge fringes)
-        const float2 inv = 0.65f / max(srcTexSize, float2(1.0f));
-        const half4 nw = tex3d.sample(sLin, uv3d + float2(-inv.x, -inv.y));
-        const half4 ne = tex3d.sample(sLin, uv3d + float2( inv.x, -inv.y));
-        const half4 sw = tex3d.sample(sLin, uv3d + float2(-inv.x,  inv.y));
-        const half4 se = tex3d.sample(sLin, uv3d + float2( inv.x,  inv.y));
-        if (min(min(nw.a, ne.a), min(sw.a, se.a)) >= 0.996h) {
-            const half invSigma2 = 32.0h;
-            const half3 dNW = nw.rgb - c3d.rgb; const half wNW = exp(-dot(dNW, dNW) * invSigma2);
-            const half3 dNE = ne.rgb - c3d.rgb; const half wNE = exp(-dot(dNE, dNE) * invSigma2);
-            const half3 dSW = sw.rgb - c3d.rgb; const half wSW = exp(-dot(dSW, dSW) * invSigma2);
-            const half3 dSE = se.rgb - c3d.rgb; const half wSE = exp(-dot(dSE, dSE) * invSigma2);
-            const half wSum = 2.4h + wNW + wNE + wSW + wSE;
-            c3d.rgb = clamp((c3d.rgb * 2.4h + nw.rgb * wNW + ne.rgb * wNE + sw.rgb * wSW + se.rgb * wSE) / wSum,
-                            half3(0.0h), half3(1.0h));
-        }
     }
     return c3d;
+}
+
+static inline half3 sample_direct_under_rgb(texture2d<half, access::sample> underTex,
+                                            float2 uv,
+                                            half4 underNear,
+                                            constant NdsPresentUniforms& u,
+                                            bool allowCas,
+                                            bool useVector2D,
+                                            bool soft2D) {
+    if (allowCas && u.postFilter == 4u) {
+        return sample_2d_sharp_rgb(underTex, uv, float2(256.0f, 192.0f), u.dstPixelSize, false, underNear.rgb);
+    }
+    if (useVector2D) {
+        return sample_2d_xbrz_rgba(
+            underTex, uv, float2(256.0f, 192.0f), u.dstPixelSize, u.rotMode, false, soft2D).rgba.rgb;
+    }
+    return underNear.rgb;
 }
 
 static inline half3 compose_direct_3d_rgb(
@@ -657,14 +634,8 @@ static inline half3 compose_direct_3d_rgb(
         }
     } else {
         const half4 under = underTex.sample(sNear, uv);
-        if (allowCas && u.postFilter == 4u) {
-            rgb = sample_2d_sharp_rgb(underTex, uv, float2(256.0f, 192.0f), u.dstPixelSize, false, under.rgb);
-        } else if (useVector2D) {
-            rgb = sample_2d_xbrz_rgba(
-                underTex, uv, float2(256.0f, 192.0f), u.dstPixelSize, u.rotMode, false, soft2D).rgba.rgb;
-        } else {
-            rgb = under.rgb;
-        }
+        bool needUnder = true;
+        rgb = half3(0.0h);
 
         if ((ln.flags & 1u) != 0u) {
             const uint uFlags = uint(under.a * 255.0h + 0.5h);
@@ -677,23 +648,21 @@ static inline half3 compose_direct_3d_rgb(
                                         : (float(int(ln.hofs) - 512) * (1.0f / 256.0f));
             const float u3d = uv.x + hofsShift;
             if (winPassBG0 && u3d >= 0.0f && u3d < 1.0f) {
-                const uint effFilter = allowCas ? ((u.postFilter <= 3u || u.postFilter == 6u) ? u.postFilter : 1u)
+                const uint effFilter = allowCas ? ((u.postFilter <= 3u) ? u.postFilter : 1u)
                                                 : min(u.postFilter, 1u);
                 const half4 c3d = sample_direct_3d(
                     tex3d, float2(u3d, uv.y), effFilter, u.srcTexSize, u.sharpness);
                 const uint a3 = uint(c3d.a * 255.0h + 0.5h);
                 if (a3 != 0u || ((ln.flags & 64u) != 0u)) {
                     half3 r3 = c3d.rgb;
-                    if (dstBlend3D) {
-                        if (a3 < 255u) {
-                            const half wSrc = half(a3 + 1u) * (1.0h / 256.0h);
-                            const half wDst = half(255u - a3) * (1.0h / 256.0h);
-                            rgb = clamp(r3 * wSrc + rgb * wDst, half3(0.0h), half3(1.0h));
-                        } else {
-                            rgb = r3;
-                        }
+                    if (dstBlend3D && a3 < 255u) {
+                        const half3 underRgb = sample_direct_under_rgb(
+                            underTex, uv, under, u, allowCas, useVector2D, soft2D);
+                        const half wSrc = half(a3 + 1u) * (1.0h / 256.0h);
+                        const half wDst = half(255u - a3) * (1.0h / 256.0h);
+                        rgb = clamp(r3 * wSrc + underRgb * wDst, half3(0.0h), half3(1.0h));
                     } else {
-                        if (winEffBG0 && ln.evy != 0u) {
+                        if (!dstBlend3D && winEffBG0 && ln.evy != 0u) {
                             const half evy = half(min(uint(ln.evy), 16u)) * (1.0h / 16.0h);
                             if ((ln.flags & 2u) != 0u) {
                                 r3 = r3 + (half3(1.0h) - r3) * evy;
@@ -703,8 +672,13 @@ static inline half3 compose_direct_3d_rgb(
                         }
                         rgb = r3;
                     }
+                    needUnder = false;
                 }
             }
+        }
+
+        if (needUnder) {
+            rgb = sample_direct_under_rgb(underTex, uv, under, u, allowCas, useVector2D, soft2D);
         }
 
         if (overA >= 1u && overA <= 16u) {
