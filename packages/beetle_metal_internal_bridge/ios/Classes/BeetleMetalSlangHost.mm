@@ -2,6 +2,7 @@
 // Licensed under GPLv3 or any later version.
 
 #import "BeetleMetalSlangHost.h"
+#import "BeetleMetalLocalization.h"
 
 #if __has_include(<neo_shader_kit/NeoSlangRenderer.h>) && \
     __has_include(<neo_shader_kit/NeoShaderCatalog.h>) && \
@@ -21,7 +22,7 @@
 static NSString* const kBMSlangPrefix = @"slang:";
 
 static inline NSString* BMSlangLoc(NSString* _Nullable localeTag, NSString* fr, NSString* en) {
-    return (localeTag.length > 0 && [localeTag.lowercaseString hasPrefix:@"fr"]) ? fr : en;
+    return BeetleMetalLocalized(localeTag, fr, en);
 }
 
 static NSString* BMSlangDefaultFrontendDir(NSString* frontendDir) {

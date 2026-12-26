@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../../l10n/metal_fx_interpolation_locale.dart';
+import '../../l10n/metal_settings_locale.dart';
 import '../../l10n/texture_catalog_locale.dart';
 import '../../services/beetle_metal_internal_service.dart';
 import '../../services/libretro_internal_service.dart';
@@ -45,8 +46,7 @@ class _LibretroPs1MetalSettingsScreenState
   double _batchProgress = 0.0;
   StreamSubscription<Map<String, dynamic>>? _sub;
 
-  bool get _fr => Localizations.localeOf(context).languageCode.toLowerCase().startsWith('fr');
-  String _tr(String fr, String en) => _fr ? fr : en;
+  String _tr(String fr, String en) => MetalSettingsLocale.translate(context, en, fr);
   String _mfx(String key) => MetalFxInterpolationLocale.text(context, key);
 
   @override
@@ -125,7 +125,12 @@ class _LibretroPs1MetalSettingsScreenState
       setState(() {
         _selectedModelPath = res['path']?.toString();
         _upscaleBackend = 'coreml';
-        _studioStatus = _tr('Modèle Core ML importé : ${res['name']}', 'Imported Core ML model: ${res['name']}');
+        _studioStatus = MetalSettingsLocale.format(
+          context,
+          'Imported Core ML model: {name}',
+          'Modèle Core ML importé : {name}',
+          <String, Object?>{'name': res['name']},
+        );
       });
       await _load();
     } else {
@@ -175,9 +180,15 @@ class _LibretroPs1MetalSettingsScreenState
     setState(() {
       _batchRunning = false;
       _studioStatus = res['success'] == true
-          ? _tr(
-              'Terminé : ${res['processed']} traitées, ${res['skipped']} en cache, ${res['failed']} échecs.',
-              'Done: ${res['processed']} upscaled, ${res['skipped']} cached, ${res['failed']} failed.',
+          ? MetalSettingsLocale.format(
+              context,
+              'Done: {processed} upscaled, {skipped} cached, {failed} failed.',
+              'Terminé : {processed} traitées, {skipped} en cache, {failed} échecs.',
+              <String, Object?>{
+                'processed': res['processed'],
+                'skipped': res['skipped'],
+                'failed': res['failed'],
+              },
             )
           : (res['error']?.toString() ?? 'Batch failed');
     });

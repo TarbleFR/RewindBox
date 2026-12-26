@@ -2,6 +2,7 @@
 // Licensed under GPLv3 or any later version.
 
 #import "BeetleMetalCheats.h"
+#import "BeetleMetalLocalization.h"
 
 #import <CommonCrypto/CommonDigest.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -28,13 +29,8 @@ static NSArray* BMCArr(id value) {
     return [value isKindOfClass:NSArray.class] ? (NSArray*)value : @[];
 }
 
-static BOOL BMCIsFrench(NSString* localeTag) {
-    NSString* lower = (localeTag.length > 0 ? localeTag : @"en").lowercaseString;
-    return [lower hasPrefix:@"fr"];
-}
-
 static NSString* BMCLoc(NSString* localeTag, NSString* fr, NSString* en) {
-    return BMCIsFrench(localeTag) ? fr : en;
+    return BeetleMetalLocalized(localeTag, fr, en);
 }
 
 static NSString* BMCHex(const unsigned char* bytes, NSUInteger len) {

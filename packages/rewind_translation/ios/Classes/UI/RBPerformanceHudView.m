@@ -132,7 +132,47 @@ static NSString *RBPerfHudResolveLocale(NSString * _Nullable explicitLocale,
     if (explicitLocale.length > 0) return explicitLocale;
     if (fallbackLocale.length > 0) return fallbackLocale;
     NSString *preferred = NSLocale.preferredLanguages.firstObject;
-    return preferred.length > 0 ? preferred : @"fr";
+    return preferred.length > 0 ? preferred : @"en";
+}
+
+static NSString *RBPerfHudCanonicalLocale(NSString * _Nullable localeId) {
+    NSString *lower = [[localeId ?: @"en" stringByReplacingOccurrencesOfString:@"-" withString:@"_"] lowercaseString];
+    if ([lower hasPrefix:@"zh_hant"] || [lower hasPrefix:@"zh_tw"] ||
+        [lower hasPrefix:@"zh_hk"] || [lower hasPrefix:@"zh_mo"]) {
+        return @"zh_Hant";
+    }
+    if ([lower hasPrefix:@"zh"]) return @"zh";
+    NSString *lang = [lower componentsSeparatedByString:@"_"].firstObject ?: @"en";
+    static NSSet<NSString *> *supported;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        supported = [NSSet setWithArray:@[ @"en", @"fr", @"de", @"es", @"it", @"pt",
+                                           @"ru", @"id", @"ja", @"ko", @"zh", @"zh_Hant" ]];
+    });
+    return [supported containsObject:lang] ? lang : @"en";
+}
+
+static NSString *RBPerfHudStartingText(NSString * _Nullable localeId) {
+    NSString *code = RBPerfHudCanonicalLocale(localeId);
+    static NSDictionary<NSString *, NSString *> *table;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        table = @{
+            @"en" : @"starting…",
+            @"fr" : @"démarrage…",
+            @"de" : @"Startet…",
+            @"es" : @"iniciando…",
+            @"it" : @"avvio…",
+            @"pt" : @"iniciando…",
+            @"ru" : @"запуск…",
+            @"id" : @"memulai…",
+            @"ja" : @"起動中…",
+            @"ko" : @"시작 중…",
+            @"zh" : @"启动中…",
+            @"zh_Hant" : @"啟動中…",
+        };
+    });
+    return table[code] ?: @"starting…";
 }
 
 - (void)setEngineName:(NSString *)engineName {
@@ -152,8 +192,7 @@ static NSString *RBPerfHudResolveLocale(NSString * _Nullable explicitLocale,
 - (void)updateStartupPlaceholders {
     NSString *title = _engineName.length > 0 ? _engineName : @"RewindBox";
     NSString *localeId = RBPerfHudResolveLocale(self.localeIdentifier, nil);
-    const BOOL isEnglish = [localeId.lowercaseString hasPrefix:@"en"];
-    _primaryLabel.text = [NSString stringWithFormat:@"%@ · %@", title, isEnglish ? @"starting…" : @"démarrage…"];
+    _primaryLabel.text = [NSString stringWithFormat:@"%@ · %@", title, RBPerfHudStartingText(localeId)];
     _primaryLabel.textColor = [UIColor colorWithWhite:0.90 alpha:1.0];
     _timingLabel.text = @"GPU — ms · p99 — ms";
     _systemLabel.attributedText =
@@ -333,15 +372,15 @@ static UIColor *RBPerfHudColorForMetrics(double fps, double speedPercent, double
     }
 
     NSString *localeId = RBPerfHudResolveLocale(snapshot.localeIdentifier, self.localeIdentifier);
-    const BOOL isEnglish = [localeId.lowercaseString hasPrefix:@"en"];
+    const BOOL isFrench = [RBPerfHudCanonicalLocale(localeId) isEqualToString:@"fr"];
     const double ramMb = (isfinite(snapshot.ramMb) && snapshot.ramMb > 0.0)
                              ? snapshot.ramMb
                              : [RBPerformanceHudView processFootprintMB];
     NSString *ramText = nil;
     if (ramMb >= 1024.0) {
-        ramText = [NSString stringWithFormat:@"RAM %.2f %@", ramMb / 1024.0, isEnglish ? @"GB" : @"Go"];
+        ramText = [NSString stringWithFormat:@"RAM %.2f %@", ramMb / 1024.0, isFrench ? @"Go" : @"GB"];
     } else if (ramMb > 0.0) {
-        ramText = [NSString stringWithFormat:@"RAM %.0f %@", ramMb, isEnglish ? @"MB" : @"Mo"];
+        ramText = [NSString stringWithFormat:@"RAM %.0f %@", ramMb, isFrench ? @"Mo" : @"MB"];
     } else {
         ramText = @"RAM —";
     }
@@ -609,13 +648,27 @@ static UIColor *RBPerfHudColorForMetrics(double fps, double speedPercent, double
 }
 
 + (NSString *)thermalDisplayNameForState:(NSInteger)state localeIdentifier:(nullable NSString *)localeIdentifier {
-    NSString *code = RBPerfHudResolveLocale(localeIdentifier, nil).lowercaseString;
-    if ([code hasPrefix:@"en"]) {
-        NSArray<NSString *> *en = @[ @"Nominal", @"Fair", @"Hot", @"Critical" ];
-        return en[MAX(0, MIN(3, (int)state))];
-    }
-    NSArray<NSString *> *fr = @[ @"Nominal", @"Modéré", @"Élevé", @"Critique" ];
-    return fr[MAX(0, MIN(3, (int)state))];
+    NSString *code = RBPerfHudCanonicalLocale(RBPerfHudResolveLocale(localeIdentifier, nil));
+    static NSDictionary<NSString *, NSArray<NSString *> *> *table;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        table = @{
+            @"en" : @[ @"Nominal", @"Fair", @"Hot", @"Critical" ],
+            @"fr" : @[ @"Nominal", @"Modéré", @"Élevé", @"Critique" ],
+            @"de" : @[ @"Normal", @"Warm", @"Heiß", @"Kritisch" ],
+            @"es" : @[ @"Normal", @"Templado", @"Caliente", @"Crítico" ],
+            @"it" : @[ @"Normale", @"Tiepido", @"Caldo", @"Critico" ],
+            @"pt" : @[ @"Normal", @"Morno", @"Quente", @"Crítico" ],
+            @"ru" : @[ @"Норма", @"Тёплый", @"Горячий", @"Критич." ],
+            @"id" : @[ @"Normal", @"Hangat", @"Panas", @"Kritis" ],
+            @"ja" : @[ @"通常", @"やや高い", @"高温", @"危険" ],
+            @"ko" : @[ @"정상", @"약간 높음", @"높음", @"위험" ],
+            @"zh" : @[ @"正常", @"温热", @"过热", @"严重" ],
+            @"zh_Hant" : @[ @"正常", @"溫熱", @"過熱", @"嚴重" ],
+        };
+    });
+    NSArray<NSString *> *names = table[code] ?: table[@"en"];
+    return names[MAX(0, MIN(3, (int)state))];
 }
 
 + (UIColor *)thermalColorForState:(NSInteger)state {

@@ -8,6 +8,7 @@
 // RAM is never accessed.
 
 #import "DesmumeMetalAchievements.h"
+#import "DesmumeMetalLocalization.h"
 
 #import <achievement_translation/RBAchievementTranslation.h>
 #import <retro_achievements_session/RBRASession.h>
@@ -423,10 +424,10 @@ static void DMRATokenLogin(int result, const char* message, rc_client_t* client,
 }
 
 - (NSString*)statusSummary {
-    const BOOL fr = [[_configuration[@"language"] isKindOfClass:NSString.class]
-                         ? ((NSString*)_configuration[@"language"]).lowercaseString
-                         : @"en" hasPrefix:@"fr"];
-    if (![_configuration[@"enabled"] boolValue]) return fr ? @"Désactivé" : @"Disabled";
+    NSString* lang = [_configuration[@"language"] isKindOfClass:NSString.class]
+                         ? (NSString*)_configuration[@"language"]
+                         : @"en";
+    if (![_configuration[@"enabled"] boolValue]) return DesmumeMetalLocalized(lang, @"Désactivé", @"Disabled");
     if (_active.load() || (_gameReady.load() && _total.load() > 0)) {
         const bool hc = _hardcoreActive.load() || (!_evaluated.load() && _restrictions.load());
         return [NSString stringWithFormat:@"%u/%u%@",
@@ -435,18 +436,18 @@ static void DMRATokenLogin(int result, const char* message, rc_client_t* client,
     }
     if (_failed.load()) {
         if ([_errorCode isEqualToString:@"RA_GAME_NOT_RECOGNIZED"]) {
-            return fr ? @"Jeu non reconnu" : @"Game not recognized";
+            return DesmumeMetalLocalized(lang, @"Jeu non reconnu", @"Game not recognized");
         }
         if ([_errorCode isEqualToString:@"RA_NO_ACHIEVEMENTS"]) {
-            return fr ? @"Aucun succès" : @"No achievements";
+            return DesmumeMetalLocalized(lang, @"Aucun succès", @"No achievements");
         }
         if ([_errorCode isEqualToString:@"RA_NETWORK_UNAVAILABLE"]) {
-            return fr ? @"Hors ligne" : @"Offline";
+            return DesmumeMetalLocalized(lang, @"Hors ligne", @"Offline");
         }
-        return fr ? @"Inactif" : @"Inactive";
+        return DesmumeMetalLocalized(lang, @"Inactif", @"Inactive");
     }
-    if (_loggedIn.load()) return fr ? @"Identification…" : @"Identifying…";
-    return fr ? @"Connexion…" : @"Connecting…";
+    if (_loggedIn.load()) return DesmumeMetalLocalized(lang, @"Identification…", @"Identifying…");
+    return DesmumeMetalLocalized(lang, @"Connexion…", @"Connecting…");
 }
 
 - (void)note:(NSString*)event detail:(NSString*)detail {

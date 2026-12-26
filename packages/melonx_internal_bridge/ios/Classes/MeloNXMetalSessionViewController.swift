@@ -828,7 +828,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
                 }
                 if let donor = (values["donorUsedBytes"] as? NSNumber)?.uint64Value, donor > 0 {
                     let go = Double(donor) / 1e9
-                    let unit = localeId.lowercased().hasPrefix("en") ? "GB" : "Go"
+                    let unit = MeloNXText("GB")
                     snap.secondarySystemText = String(format: "Donor %.2f %@", go, unit)
                     snap.highlightSecondarySystem = true
                 }
@@ -911,7 +911,6 @@ final class MeloNXMetalSessionViewController: UIViewController {
         let activeLandscape = selectedFor("landscape")
         let activeId = activeLandscape ?? activePortrait
         let skinsDir = libretro.appendingPathComponent("Skins")
-        let isFr = MeloNXStrings.canonical(MeloNXStrings.locale) == "fr"
         let fm = FileManager.default
         let names = ((try? fm.contentsOfDirectory(atPath: skinsDir.path)) ?? []).sorted {
             $0.localizedStandardCompare($1) == .orderedAscending
@@ -935,9 +934,9 @@ final class MeloNXMetalSessionViewController: UIViewController {
             guard hasPortrait || hasLandscape else { continue }
             let title = (info["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? ident
             let subtitle: String
-            if hasPortrait && hasLandscape { subtitle = isFr ? "Portrait · Paysage" : "Portrait · Landscape" }
-            else if hasPortrait { subtitle = "Portrait" }
-            else { subtitle = isFr ? "Paysage" : "Landscape" }
+            if hasPortrait && hasLandscape { subtitle = MeloNXText("Portrait") + " · " + MeloNXText("Landscape") }
+            else if hasPortrait { subtitle = MeloNXText("Portrait") }
+            else { subtitle = MeloNXText("Landscape") }
             let selected = activeId != nil && (ident == activePortrait || ident == activeLandscape)
             entries.append(MeloNXSkinChoice(id: ident, title: title, subtitle: subtitle, selected: selected,
                                             hasPortrait: hasPortrait, hasLandscape: hasLandscape))

@@ -798,6 +798,34 @@
       "GB",
       "GB"
     ],
+    "Portrait": [
+      "Portrait",
+      "Portrait",
+      "Hochformat",
+      "Vertical",
+      "Verticale",
+      "Retrato",
+      "Портрет",
+      "Potret",
+      "縦向き",
+      "세로",
+      "竖屏",
+      "直向"
+    ],
+    "Landscape": [
+      "Landscape",
+      "Paysage",
+      "Querformat",
+      "Horizontal",
+      "Orizzontale",
+      "Paisagem",
+      "Альбом",
+      "Lanskap",
+      "横向き",
+      "가로",
+      "横屏",
+      "橫向"
+    ],
     "RamDonor lent": [
       "RamDonor lent",
       "Prêté par RamDonor",

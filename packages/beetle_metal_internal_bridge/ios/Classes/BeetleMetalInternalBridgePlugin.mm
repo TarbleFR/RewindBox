@@ -20,6 +20,7 @@
 #import "BeetleMetalCoreABI.h"
 #import "BeetleMetalJitArena.h"
 #import "BeetleMetalJitSession.h"
+#import "BeetleMetalLocalizationTable.h"
 #import "BeetleMetalSkinOverlay.h"
 #import "BeetleMetalSlangHost.h"
 #import "BeetleMetalUpscaleStudio.h"
@@ -821,7 +822,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 @end
 
 static inline NSString* BMLoc(NSString* _Nullable localeTag, NSString* fr, NSString* en) {
-    return (localeTag.length > 0 && [localeTag.lowercaseString hasPrefix:@"fr"]) ? fr : en;
+    return BeetleMetalLocalized(localeTag, fr, en);
 }
 
 @interface RBBeetleMetalMenuViewController : UITableViewController

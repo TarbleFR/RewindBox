@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import '../../l10n/metal_fx_interpolation_locale.dart';
+import '../../l10n/metal_settings_locale.dart';
 import '../../services/armsx2_settings_service.dart';
 
 /// Complete PlayStation 2 (ARMSX2) Metal & Vulkan Graphics Settings screen.
@@ -41,12 +42,7 @@ class _Armsx2MetalSettingsScreenState extends State<Armsx2MetalSettingsScreen> {
   bool _saving = false;
   int _pendingSaves = 0;
 
-  bool get _fr => Localizations.localeOf(context)
-      .languageCode
-      .toLowerCase()
-      .startsWith('fr');
-
-  String _tr(String fr, String en) => _fr ? fr : en;
+  String _tr(String fr, String en) => MetalSettingsLocale.translate(context, en, fr);
   String _mfx(String key) => MetalFxInterpolationLocale.text(context, key);
 
   @override

@@ -19,6 +19,7 @@
 #import "DesmumeMetalCoreABI.h"
 #import "DesmumeMetalJitArena.h"
 #import "DesmumeMetalJitSession.h"
+#import "DesmumeMetalLocalizationTable.h"
 #import "DesmumeMetalSkinOverlay.h"
 
 #import <AVFoundation/AVFoundation.h>
@@ -594,7 +595,7 @@ static void DesmumeMetalSetGameOrientationMask(UIInterfaceOrientationMask mask) 
 @end
 
 static inline NSString* DMMLoc(NSString* localeTag, NSString* fr, NSString* en) {
-    return (localeTag.length > 0 && [localeTag.lowercaseString hasPrefix:@"fr"]) ? fr : en;
+    return DesmumeMetalLocalized(localeTag, fr, en);
 }
 
 @interface RBDesmumeMetalMenuViewController : UITableViewController

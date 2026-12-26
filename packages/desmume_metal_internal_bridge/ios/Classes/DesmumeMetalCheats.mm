@@ -2,6 +2,7 @@
 // Licensed under GPLv3 or any later version.
 
 #import "DesmumeMetalCheats.h"
+#import "DesmumeMetalLocalization.h"
 
 #import <CommonCrypto/CommonDigest.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -28,13 +29,8 @@ static NSArray* DMCArr(id value) {
     return [value isKindOfClass:NSArray.class] ? (NSArray*)value : @[];
 }
 
-static BOOL DMCIsFrench(NSString* localeTag) {
-    NSString* lower = (localeTag.length > 0 ? localeTag : @"en").lowercaseString;
-    return [lower hasPrefix:@"fr"];
-}
-
 static NSString* DMCLoc(NSString* localeTag, NSString* fr, NSString* en) {
-    return DMCIsFrench(localeTag) ? fr : en;
+    return DesmumeMetalLocalized(localeTag, fr, en);
 }
 
 static NSString* DMCHex(const unsigned char* bytes, NSUInteger len) {

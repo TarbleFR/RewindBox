@@ -117,11 +117,11 @@ double RPCS3ResolveTargetFps(NSString* _Nullable frameLimit, double recentPeakFp
     hud.ramMb = (double)swapPoint.footprint / (1024.0 * 1024.0);
   }
   if (swapPoint.donatedValid && swapPoint.donated > 0) {
-    NSString* effLocale = locale.length > 0 ? locale : (NSLocale.preferredLanguages.firstObject ?: @"fr");
-    const BOOL isEn = [effLocale.lowercaseString hasPrefix:@"en"];
+    NSString* effLocale = locale.length > 0 ? locale : (NSLocale.preferredLanguages.firstObject ?: @"en");
+    const BOOL isFr = [effLocale.lowercaseString hasPrefix:@"fr"];
     hud.secondarySystemText = [NSString stringWithFormat:@"Swap %.2f %@",
                                                          NeoSwapDecimalGB(swapPoint.donated),
-                                                         isEn ? @"GB" : @"Go"];
+                                                         isFr ? @"Go" : @"GB"];
     hud.highlightSecondarySystem = YES;
   }
   hud.thermalState = (NSInteger)NSProcessInfo.processInfo.thermalState;

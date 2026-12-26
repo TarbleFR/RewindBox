@@ -4,6 +4,7 @@ import 'package:desmume_metal_internal_bridge/desmume_metal_internal_bridge.dart
 import 'package:flutter/material.dart';
 
 import '../../l10n/metal_fx_interpolation_locale.dart';
+import '../../l10n/metal_settings_locale.dart';
 import '../../services/desmume_metal_internal_service.dart';
 import '../../services/ui_refresh_rate_service.dart';
 import 'libretro_skin_manager_screen.dart';
@@ -26,9 +27,7 @@ class _LibretroDsMetalSettingsScreenState
   bool _supports120Hz = true;
   StreamSubscription<Map<String, dynamic>>? _sub;
 
-  bool get _fr =>
-      Localizations.localeOf(context).languageCode.toLowerCase().startsWith('fr');
-  String _tr(String fr, String en) => _fr ? fr : en;
+  String _tr(String fr, String en) => MetalSettingsLocale.translate(context, en, fr);
   String _mfx(String key) => MetalFxInterpolationLocale.text(context, key);
 
   @override

@@ -10,6 +10,7 @@
 #import "AzaharMetalCoreABI.h"
 #import "AzaharMetalJitArena.h"
 #import "AzaharMetalJitSession.h"
+#import "AzaharMetalLocalization.h"
 #import "AzaharMetalSkinOverlay.h"
 
 #import <AVFoundation/AVFoundation.h>
@@ -1117,7 +1118,7 @@ static void AzaharMetalRestoreAppOrientations(UIViewController* _Nullable presen
 @end
 
 static inline NSString* AZMLoc(NSString* _Nullable localeTag, NSString* fr, NSString* en) {
-    return (localeTag.length > 0 && [localeTag.lowercaseString hasPrefix:@"fr"]) ? fr : en;
+    return AzaharMetalLocalized(localeTag, fr, en);
 }
 
 @interface RBAzaharMetalMenuViewController : UITableViewController
