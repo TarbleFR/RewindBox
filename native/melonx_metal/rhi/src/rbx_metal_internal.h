@@ -229,7 +229,7 @@ inline constexpr uint32_t kMaxFramesInFlight            = 3u;
 #if TARGET_OS_OSX
 inline constexpr size_t   kMaxCompiledShaderCache       = 4096u;
 #else
-inline constexpr size_t   kMaxCompiledShaderCache       = 192u;
+inline constexpr size_t   kMaxCompiledShaderCache       = 1024u;
 #endif
 inline constexpr size_t   kMaxArgRingPoolChunks            = 4u;
 inline constexpr size_t   kMaxUploadRingPoolChunks         = 2u;

@@ -283,9 +283,20 @@ internal sealed partial class MetalCompileScheduler : IDisposable
         }
     }
 
+    private const ulong AotGenerousHeadroomBytes = 1536UL * 1024UL * 1024UL;
+    private const ulong AotGenerousMaxDeviceAllocatedBytes = 1792UL * 1024UL * 1024UL;
     private const ulong AotComfortableHeadroomBytes = 1024UL * 1024UL * 1024UL;
+    private const ulong AotComfortableMaxDeviceAllocatedBytes = 1152UL * 1024UL * 1024UL;
     private const ulong AotMaxDeviceAllocatedBytes = 700UL * 1024UL * 1024UL;
     private const ulong AotSecondaryMaxDeviceAllocatedBytes = 512UL * 1024UL * 1024UL;
+
+    private static ulong GetAotMaxDeviceAllocatedBytes()
+    {
+        ulong availBytes = HostMemoryBudget.AvailableBytes;
+        if (availBytes >= AotGenerousHeadroomBytes) return AotGenerousMaxDeviceAllocatedBytes;
+        if (availBytes >= AotComfortableHeadroomBytes) return AotComfortableMaxDeviceAllocatedBytes;
+        return AotMaxDeviceAllocatedBytes;
+    }
 
     private bool IsAotAllowedByMemory(bool isStageOnly, bool secondaryWorker)
     {
@@ -298,7 +309,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
             return false;
         }
         ulong devBytes = _getDeviceAllocatedBytes != null ? _getDeviceAllocatedBytes() : 0UL;
-        if (devBytes >= AotMaxDeviceAllocatedBytes)
+        if (devBytes >= GetAotMaxDeviceAllocatedBytes())
         {
             return false;
         }
@@ -322,8 +333,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
 
     public void EnqueueAot(Func<bool> work)
     {
-        if (_disposed || work == null) return;
-        if (!IsAotAllowedByMemory(isStageOnly: false, secondaryWorker: false)) return;
+        if (_disposed || work == null || _aotQueue.Count >= 4096) return;
         try
         {
             _aotQueue.Enqueue(work);
@@ -378,6 +388,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
         try
         {
             int consecutiveSkips = 0;
+            int consecutiveHits = 0;
             while (!_disposed && !_shutdownCts.IsCancellationRequested)
             {
                 bool gameplayAtEntry = _isGameplayActive?.Invoke() == true;
@@ -451,11 +462,22 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                 {
                     consecutiveSkips = 0;
                     bool gameplay = _isGameplayActive?.Invoke() == true;
-                    int postAvail = HostMemoryBudget.DeviceAvailablePercent;
-                    int paceMs = (!gameplay || postAvail < 0 || postAvail >= 12)
-                        ? 2
-                        : (isStageOnly ? 15 : 10);
-                    if (_shutdownCts.Token.WaitHandle.WaitOne(paceMs)) return;
+                    if (!gameplay)
+                    {
+                        if ((++consecutiveHits & 7) == 0)
+                        {
+                            Thread.Yield();
+                        }
+                    }
+                    else
+                    {
+                        consecutiveHits = 0;
+                        int postAvail = HostMemoryBudget.DeviceAvailablePercent;
+                        int paceMs = (postAvail < 0 || postAvail >= 8)
+                            ? 4
+                            : (isStageOnly ? 15 : 10);
+                        if (_shutdownCts.Token.WaitHandle.WaitOne(paceMs)) return;
+                    }
                 }
                 else if ((++consecutiveSkips & 127) == 0)
                 {
@@ -1064,8 +1086,8 @@ internal sealed class MetalShaderCache : IDisposable
     private bool _hasSavedOnce;
     private bool _disposed;
 
-    public const int MaxRetainedAotPrograms = 768;
-    public const int MaxRetainedAotStageOnlyPrograms = 256;
+    public const int MaxRetainedAotPrograms = 2400;
+    public const int MaxRetainedAotStageOnlyPrograms = 512;
     public bool IsAotRetainedFull => Volatile.Read(ref _aotRetainedPrograms) >= MaxRetainedAotPrograms;
     public bool IsAotStageOnlyRetainedFull => Volatile.Read(ref _aotStageOnlyRetainedPrograms) >= MaxRetainedAotStageOnlyPrograms;
     public bool IsInitialized => Volatile.Read(ref _initialized) != 0;
@@ -1812,7 +1834,8 @@ internal sealed class MetalProgram : IProgram
         }
 
         int avail = HostMemoryBudget.DeviceAvailablePercent;
-        if (avail >= 0 && avail < 8)
+        int minAvail = HostMemoryBudget.AvailableBytes >= 1024UL * 1024UL * 1024UL ? 5 : 8;
+        if (avail >= 0 && avail < minAvail)
         {
             return false;
         }
