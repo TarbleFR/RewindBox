@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
   "release": "beetle-psx-10e4b0c6-lot30",
-  "run": 51992757962,
-  "job": 160754573084,
+  "run": 52025956211,
+  "job": 160860872037,
   "attempt": 1,
   "workflow": ".github/workflows/beetle-metal-core.yml",
-  "artifact": 17930066098,
-  "name": "BeetleMetalCore-96c16c25d32ca0bc349329934789a404b9bd6267",
-  "bytes": 1899951,
-  "sha256": "a4a586ab0ca51bc534d53e5d65dc2779174d6beda8d7c8146a9442852e3dff36",
-  "expiresAt": "2027-01-09T18:56:47Z",
+  "artifact": 17942134730,
+  "name": "BeetleMetalCore-e17a92e6170eb91e434335031c2b4fe7b753859a",
+  "bytes": 1903871,
+  "sha256": "3cf6e0e694d0d798566d3f0795bd426b06f436f7eac8046ea93f6cdaec2835de",
+  "expiresAt": "2027-01-09T23:41:15Z",
   "image": "Frameworks/BeetleMetalCore.framework/BeetleMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "563afe1ba36e265d2aad226ca04e2d0ad3f4640b00637e6bbb0107ccf9635ab6",
+      "sha256": "2d49e614910f145a49a76d9a4276222fd4c3ec1fc65e626d027f41f916e489b4",
       "bytes": 10281640
     }
   },
   "metallib": {
-    "sha256": "38e7ee06327908239afdcfe08aa444780556b5b1a14fbbd3b4aac36fe83c8500",
-    "bytes": 345200
+    "sha256": "e7e6a3b645922234669143cbee35c5ae748f507bd166a0fe2371e8cfffa39623",
+    "bytes": 352752
   },
-  "packagedFingerprint": "d734d412cef3a7204349d8530ffa991bbdb5f4515c0b7370ac5b10ab031218f0",
+  "packagedFingerprint": "36f62fe0aed30277f9cb7d20a4817d47323c10d032cc0cc8d0e977a0c21d9b56",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
-    "run": 51942609001,
-    "artifact": 17910106417,
-    "packagedFingerprint": "069ff8aa7e10239c809774655e053e31344e1faa75ba6a2c2b792e7e4c7c98d1",
+    "run": 51992757962,
+    "artifact": 17930066098,
+    "packagedFingerprint": "d734d412cef3a7204349d8530ffa991bbdb5f4515c0b7370ac5b10ab031218f0",
     "reason": ""
   }
 }
