@@ -1196,8 +1196,8 @@ kernel void nds3d_shadow_map(
             }
         }
         const float mxao = saturate((tightOcc * 0.60f + wideOcc * 0.40f) * (1.0f / 3.2f)) *
-                           ((shMode >= 2u) ? 0.54f : 0.42f);
-        const float minVis = (shMode >= 2u) ? 0.46f : 0.56f;
+                           ((shMode >= 2u) ? 0.46f : 0.36f);
+        const float minVis = (shMode >= 2u) ? 0.54f : 0.62f;
         const float vis = max(1.0f - mxao * nearFade, minVis);
         outShadow.write(half4(half(vis), 0.0h, 0.0h, 1.0h), gid);
         return;
@@ -1498,8 +1498,11 @@ kernel void nds3d_post_enhance(
                 wAcc += w;
             }
             const half vis = half(saturate(shAcc / max(wAcc, 1e-5f)));
-            // Rich sunlit sky shadow bounce (cool ambient skylight tint + preserved hue richness)
-            const half3 deepShadow = rgb * (rgb * 0.22h + half3(0.14h, 0.17h, 0.28h));
+            // When True 3D Sun Shadow Map is active, use clean linear cool-indigo ambient bounce
+            // so recessed doorway corners and tree undersides keep detail instead of crushing to black.
+            const half3 deepShadow = ((p.shadowMode & 4u) != 0u)
+                                         ? (rgb * half3(0.44h, 0.48h, 0.58h))
+                                         : (rgb * (rgb * 0.22h + half3(0.14h, 0.17h, 0.28h)));
             rgb = clamp(mix(deepShadow, rgb, vis), half3(0.0h), half3(1.0h));
         }
     }
@@ -1513,10 +1516,11 @@ kernel void nds3d_post_enhance(
 // ============================================================================
 
 struct Nds3DEnhanceUniforms {
-    float4x4 sunVP;   // offset  0 (64 B): eye-space E -> Sun clip [-1..1, -1..1, 0..1]
-    float4   sunDir;  // offset 64 (16 B): xyz = unit dir toward Sun in E space, w = shadowStrength
-    float4   params;  // offset 80 (16 B): x = rimStrength, y = smoothNormalStrength, z = invShadowMapSize, w = normalBiasWorld
-    uint     flags;   // offset 96 ( 4 B): bit0=hasSunShadow, bit1=enableRim, bit2=enableSmoothNormals
+    float4x4 sunVP;     // offset   0 (64 B): eye-space E -> Sun clip [-1..1, -1..1, 0..1]
+    float4   sunDir;    // offset  64 (16 B): xyz = unit dir toward Sun in E space, w = shadowStrength
+    float4   params;    // offset  80 (16 B): x = rimStrength, y = smoothNormalStrength, z = invShadowMapSize, w = normalBiasWorld
+    float4   groundUp;  // offset  96 (16 B): xyz = unit scene ground-up vector W_up in E space, w = sunLiftStrength
+    uint     flags;     // offset 112 ( 4 B): bit0=hasSunShadow, bit1=enableRim, bit2=enableSmoothNormals
     uint     pad0;
     uint     pad1;
     uint     pad2;
@@ -1557,7 +1561,9 @@ fragment void nds3d_shadow_depth_alphatest_fragment(Nds3DSunVOut in [[stage_in]]
                                  wrap_coord(in.texCoord.y, wrapT));
         constexpr sampler sNear(coord::normalized, address::clamp_to_edge, filter::nearest);
         const half a = tex.sample(sNear, uv).a;
-        const half cut = (u.enableAlphaTest != 0u) ? max(0.05h, half(u.alphaTestRef)) : 0.05h;
+        const bool singleBitAlpha = ((in.polyFlags >> 12u) & 1u) != 0u;
+        const half baseCut = singleBitAlpha ? 0.35h : 0.45h;
+        const half cut = (u.enableAlphaTest != 0u) ? max(baseCut, half(u.alphaTestRef)) : baseCut;
         if (a < cut) {
             discard_fragment();
         }
@@ -1612,6 +1618,7 @@ static inline half4 apply_nds3d_enhanced_lighting(half4 baseCol,
         return clamp(baseCol, half4(0.0h), half4(1.0h));
     }
 
+    const bool isDecal = ((in.polyFlags >> 11u) & 1u) != 0u;
     const bool doubleSided = ((in.polyFlags >> 21u) & 1u) != 0u;
     const float nLenSq = dot(float3(in.smoothNormal), float3(in.smoothNormal));
     float3 N = (nLenSq > 1e-4f) ? (float3(in.smoothNormal) * rsqrt(nLenSq)) : float3(0.0f, 0.0f, -1.0f);
@@ -1622,71 +1629,71 @@ static inline half4 apply_nds3d_enhanced_lighting(half4 baseCol,
     }
 
     const float3 L = normalize(enh.sunDir.xyz);
+    const float3 W_up = normalize(enh.groundUp.xyz);
     const float ndl = dot(N, L);
     half3 rgb = clamp(baseCol.rgb, half3(0.0h), half3(1.0h));
 
-    // A. True 3D Sun Shadow Map (8-tap IGN-rotated Poisson-disk hardware PCF)
+    // Preserve self-lit emissive warm pixels (nighttime glowing windows / lamps)
+    const half warmMax = max(rgb.r, rgb.g);
+    const half emissiveKeep = smoothstep(0.76h, 0.96h, warmMax) *
+                              smoothstep(0.22h, 0.46h, warmMax - rgb.b);
+    const half shadeScale = 1.0h - emissiveKeep * 0.85h;
+
+    // A. True 3D Sun Shadow Map (2048x2048 texel-snapped, 16-tap IGN-rotated Vogel disk hardware PCF)
     float sunVis = 1.0f;
     if ((enh.flags & 1u) != 0u) {
-        const float3 Esh = in.eyePos + N * enh.params.w + L * (enh.params.w * 0.55f);
+        const float nBiasMul = isDecal ? 1.85f : 1.0f;
+        const float3 Esh = in.eyePos + N * (enh.params.w * nBiasMul) + L * (enh.params.w * 0.55f);
         const float4 sc = enh.sunVP * float4(Esh, 1.0f);
         // Metal Y-flip: clip +Y is top row 0 in shadow texture
         const float2 suv = float2(sc.x * 0.5f + 0.5f, 0.5f - sc.y * 0.5f);
-        const float refZ = sc.z - max(0.0014f, (1.0f - saturate(ndl)) * 0.0030f);
+        const float refZ = sc.z - (0.00055f + (1.0f - saturate(ndl)) * 0.0012f);
 
         if (suv.x > 0.005f && suv.x < 0.995f && suv.y > 0.005f && suv.y < 0.995f &&
             refZ > 0.0f && refZ < 0.999f) {
             constexpr sampler sShadow(coord::normalized, address::clamp_to_edge, filter::linear, compare_func::less);
-            const float ang = fract(52.9829189f * fract(dot(in.position.xy, float2(0.06711056f, 0.00583715f)))) * 6.2831853f;
-            const float cs = cos(ang);
-            const float sn = sin(ang);
-            const float radius = enh.params.z * 2.35f;
-
-            constexpr float2 kPoisson8[8] = {
-                float2(-0.7071f,  0.7071f), float2(-0.0000f, -0.8750f),
-                float2( 0.5303f,  0.5303f), float2(-0.2500f, -0.2500f),
-                float2( 0.7071f, -0.7071f), float2( 0.0000f,  0.8750f),
-                float2(-0.5303f, -0.5303f), float2( 0.2500f,  0.2500f),
-            };
+            const float baseAng = fract(52.9829189f * fract(dot(in.position.xy, float2(0.06711056f, 0.00583715f)))) * 6.2831853f;
+            const float radius = enh.params.z * 2.65f;
             float pcfAcc = 0.0f;
-            for (uint i = 0u; i < 8u; ++i) {
-                const float2 o = kPoisson8[i];
-                const float2 rotOff = float2(o.x * cs - o.y * sn, o.x * sn + o.y * cs) * radius;
-                pcfAcc += sunShadowMap.sample_compare(sShadow, suv + rotOff, refZ);
+            for (uint i = 0u; i < 16u; ++i) {
+                const float r = sqrt((float(i) + 0.5f) * (1.0f / 16.0f)) * radius;
+                const float a = baseAng + float(i) * 2.39996323f; // Golden angle
+                pcfAcc += sunShadowMap.sample_compare(sShadow, suv + float2(cos(a), sin(a)) * r, refZ);
             }
-            const float pcfVis = pcfAcc * 0.125f;
+            const float pcfVis = pcfAcc * (1.0f / 16.0f);
             const float edgeFade = 1.0f - smoothstep(0.84f, 0.995f, max(abs(sc.x), abs(sc.y)));
             sunVis = mix(1.0f, pcfVis, edgeFade);
         }
-        // Soft grazing self-shadow terminator to smoothly round trunks, heads, rocks & karts
-        sunVis = min(sunVis, smoothstep(-0.14f, 0.24f, ndl) * 0.72f + 0.28f);
+        // Gentle back-face terminator so fronts/faces stay bright while trunks/heads round smoothly
+        sunVis = min(sunVis, smoothstep(-0.48f, -0.08f, ndl) * 0.34f + 0.66f);
     }
 
-    // B. Crease-aware Smooth Vertex Normal Shading (wrap diffuse + hemisphere sky/ground bounce)
+    // B. Crease-aware Smooth Vertex Normal Shading (wrap diffuse + auto ground-up hemisphere bounce)
     if ((enh.flags & 4u) != 0u) {
-        const half wrap = half(saturate((ndl + 0.42f) / 1.42f));
-        const half hemi = half(N.y * 0.5f + 0.5f);
+        const half wrap = half(saturate((ndl + 0.65f) / 1.65f));
+        const half hemi = half(dot(N, W_up) * 0.5f + 0.5f);
         const half3 litTint = mix(half3(0.86h, 0.90h, 1.00h), half3(1.08h, 1.05h, 0.98h), wrap) *
                               mix(half3(0.93h, 0.94h, 0.97h), half3(1.04h, 1.04h, 1.03h), hemi);
-        rgb = clamp(rgb * mix(half3(1.0h), litTint, half(enh.params.y)), half3(0.0h), half3(1.0h));
+        rgb = clamp(rgb * mix(half3(1.0h), litTint, half(enh.params.y) * shadeScale), half3(0.0h), half3(1.0h));
     }
 
-    // C. Directional Sun Shadow with Rich Cool-Sky Ambient Bounce
+    // C. Directional Sun Shadow (crisp linear cool-indigo bounce + subtle sunlit key lift)
     if ((enh.flags & 1u) != 0u) {
-        const half shFactor = mix(1.0h, half(sunVis), half(enh.sunDir.w));
-        const half3 deepSun = rgb * (rgb * 0.22h + half3(0.16h, 0.20h, 0.34h));
-        rgb = mix(deepSun, rgb, shFactor);
+        const half shFactor = mix(1.0h, half(sunVis), half(enh.sunDir.w) * shadeScale);
+        const half3 shadowedRgb = rgb * half3(0.32h, 0.36h, 0.48h);
+        const half sunLift = half(sunVis) * half(saturate(ndl * 0.55f + 0.55f)) * half(enh.groundUp.w) * shadeScale;
+        rgb = clamp(mix(shadowedRgb, rgb, shFactor) * (1.0h + sunLift), half3(0.0h), half3(1.0h));
     }
 
-    // D. Subtle Rim Light (suppressed on flat upward ground so only 3D subjects glow softly)
+    // D. Subtle Rim Light (suppressed on upward ground relative to detected ground-up vector)
     if ((enh.flags & 2u) != 0u) {
         const half ndv = half(saturate(dot(N, V)));
         const half rim = pow(1.0h - ndv, 3.0h);
-        const half groundSuppress = 1.0h - smoothstep(0.55h, 0.88h, half(N.y));
+        const half groundSuppress = 1.0h - smoothstep(0.62h, 0.88h, half(dot(N, W_up)));
         const half sunMask = mix(0.30h, 1.0h, half(saturate(ndl * 0.65f + 0.55f))) *
                              mix(0.35h, 1.0h, half(sunVis));
         const half3 rimCol = mix(half3(0.08h, 0.10h, 0.14h), rgb * 0.48h + half3(0.11h, 0.12h, 0.15h), 0.72h);
-        rgb = clamp(rgb + rimCol * (rim * groundSuppress * sunMask * half(enh.params.x)), half3(0.0h), half3(1.0h));
+        rgb = clamp(rgb + rimCol * (rim * groundSuppress * sunMask * half(enh.params.x) * shadeScale), half3(0.0h), half3(1.0h));
     }
 
     return half4(clamp(rgb, half3(0.0h), half3(1.0h)), baseCol.a);

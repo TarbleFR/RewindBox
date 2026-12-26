@@ -82,6 +82,7 @@ struct DrawBatch {
     bool wireframe = false;
     bool noDiscard = false;
     bool isShadowCaster = false;
+    bool isTranslucentCaster = false;
 };
 
 struct CachedMetalTex {
@@ -116,15 +117,16 @@ struct alignas(16) Nds3DShadowParams {
 static_assert(sizeof(Nds3DShadowParams) == 32, "Nds3DShadowParams must match MSL layout");
 
 struct alignas(16) Nds3DEnhanceUniforms {
-    float sunVP[16];     // offset  0 (64 B): column-major eye-space E -> Sun clip [-1..1, -1..1, 0..1]
-    float sunDir[4];     // offset 64 (16 B): xyz = unit dir toward Sun in E space, w = shadowStrength
-    float params[4];     // offset 80 (16 B): x = rimStrength, y = smoothNormalStrength, z = invShadowMapSize, w = normalBiasWorld
-    uint32_t flags = 0;  // offset 96 ( 4 B): bit0=hasSunShadow, bit1=enableRim, bit2=enableSmoothNormals
+    float sunVP[16];     // offset   0 (64 B): column-major eye-space E -> Sun clip [-1..1, -1..1, 0..1]
+    float sunDir[4];     // offset  64 (16 B): xyz = unit dir toward Sun in E space, w = shadowStrength
+    float params[4];     // offset  80 (16 B): x = rimStrength, y = smoothNormalStrength, z = invShadowMapSize, w = normalBiasWorld
+    float groundUp[4];   // offset  96 (16 B): xyz = unit scene ground-up vector W_up in E space, w = sunLiftStrength
+    uint32_t flags = 0;  // offset 112 ( 4 B): bit0=hasSunShadow, bit1=enableRim, bit2=enableSmoothNormals
     uint32_t pad0 = 0;
     uint32_t pad1 = 0;
     uint32_t pad2 = 0;
 };
-static_assert(sizeof(Nds3DEnhanceUniforms) == 112, "Nds3DEnhanceUniforms must match MSL layout");
+static_assert(sizeof(Nds3DEnhanceUniforms) == 128, "Nds3DEnhanceUniforms must match MSL layout");
 
 struct SmoothNormalBucket {
     float nx[3] = {0.0f, 0.0f, 0.0f};
@@ -133,7 +135,7 @@ struct SmoothNormalBucket {
     uint8_t count = 0;
 };
 
-static constexpr uint32_t kSunShadowMapSize = 1024u;
+static constexpr uint32_t kSunShadowMapSize = 2048u;
 
 struct PendingTexUpscale {
     id<MTLTexture> dstTex = nil;
@@ -579,6 +581,11 @@ public:
         shadowIdleFrames_ = 0;
         postScratchIdleFrames_ = 0;
         hasSunShadowThisFrame_ = false;
+        smoothGroundUp_[0] = 0.0f;
+        smoothGroundUp_[1] = 0.766f;
+        smoothGroundUp_[2] = -0.643f;
+        hasSmoothGroundUp_ = false;
+        smoothShadowSpan_ = 0.0f;
         gRbMetalDirect2D3D.rendererReady = 0;
         // Mirror Render3D::Reset() without faulting 19.66 MiB of unused CPU _3DFramebufferMain.
         _clearColor6665.color = 0;
@@ -855,8 +862,13 @@ public:
                 sumNdcZ += 0.5f * (cpoly.clipVerts[k].coord[2] * iw + 1.0f);
             }
             const float avgNdcZ = sumNdcZ / float(vCount);
-            const bool isScene3D = !isShadow && !isWireframe && (avgNdcZ > 0.015f) && (avgNdcZ < 0.996f);
+            const bool isNearHudOverlay = (avgNdcZ <= 0.0005f);
+            const bool isFarSkybox = (avgNdcZ >= 0.99999f);
+            const bool isScene3D = !isShadow && !isWireframe && !isNearHudOverlay && !isFarSkybox;
+            const bool isStrongAlpha = (poly.attribute.Alpha >= 24u);
+            const bool isReceiver = isScene3D && (!isTranslucent || isStrongAlpha);
             const bool isShadowCaster = isScene3D && !isTranslucent;
+            const bool isTranslucentCaster = isScene3D && isTranslucent && isStrongAlpha;
 
             id<MTLTexture> tex = whiteTex_;
             bool texIsOpaque = true;
@@ -908,7 +920,7 @@ public:
                 (singleBitAlpha ? (1u << 12u) : 0u) |
                 (wrapS << 15u) |
                 (wrapT << 17u) |
-                (isScene3D ? (1u << 20u) : 0u) |
+                (isReceiver ? (1u << 20u) : 0u) |
                 ((cullMode == 3u) ? (1u << 21u) : 0u);
 
             const uint32_t polyAlpha8 =
@@ -973,7 +985,8 @@ public:
                     prev.depthWrite == depthWrite &&
                     prev.wireframe == isWireframe &&
                     prev.noDiscard == noDiscard &&
-                    prev.isShadowCaster == isShadowCaster) {
+                    prev.isShadowCaster == isShadowCaster &&
+                    prev.isTranslucentCaster == isTranslucentCaster) {
                     prev.vertexCount += addedVerts;
                     continue;
                 }
@@ -994,6 +1007,7 @@ public:
             b.wireframe = isWireframe;
             b.noDiscard = noDiscard;
             b.isShadowCaster = isShadowCaster;
+            b.isTranslucentCaster = isTranslucentCaster;
             batches_.push_back(b);
         }
 
@@ -1282,6 +1296,11 @@ public:
                 useEnhLighting
                     ? (use1Mrt ? ((useZBufFast && enhOpaqueZBufNoDiscard1MrtPso_) ? enhOpaqueZBufNoDiscard1MrtPso_ : activeEnhOpaquePso)
                                : ((useZBufFast && enhOpaqueZBufNoDiscardPso_) ? enhOpaqueZBufNoDiscardPso_ : activeEnhOpaquePso))
+                    : nil;
+            id<MTLRenderPipelineState> activeEnhBlendPso =
+                useEnhLighting
+                    ? (use1Mrt ? (useZBufFast ? enhBlendZBuf1MrtPso_ : enhBlend1MrtPso_)
+                               : (useZBufFast ? enhBlendZBufPso_ : enhBlendPso_))
                     : nil;
             id<MTLRenderPipelineState> activeBlendPso =
                 useMsaa ? (useZBufFast ? msaaBlendZBuf1MrtPso_[msaaIdx] : msaaBlend1MrtPso_[msaaIdx])
@@ -1586,9 +1605,12 @@ public:
                                 } else {
                                     id<MTLRenderPipelineState> pso =
                                         b.blend
-                                            ? activeBlendPso
+                                            ? (useEnhLighting ? (activeEnhBlendPso ?: activeBlendPso) : activeBlendPso)
                                             : (b.isTranslucent
-                                                   ? (b.noDiscard ? activeOpaqueNoDiscardPso : activeOpaquePso)
+                                                   ? (useEnhLighting
+                                                          ? (b.noDiscard ? (activeEnhOpaqueNoDiscardPso ?: activeOpaqueNoDiscardPso)
+                                                                         : (activeEnhOpaquePso ?: activeOpaquePso))
+                                                          : (b.noDiscard ? activeOpaqueNoDiscardPso : activeOpaquePso))
                                                    : (useEnhLighting
                                                           ? (b.noDiscard ? (activeEnhOpaqueNoDiscardPso ?: activeOpaqueNoDiscardPso)
                                                                          : (activeEnhOpaquePso ?: activeOpaquePso))
@@ -2001,9 +2023,12 @@ public:
                             } else {
                                 id<MTLRenderPipelineState> pso =
                                     b.blend
-                                        ? activeBlendPso
+                                        ? (useEnhLighting ? (activeEnhBlendPso ?: activeBlendPso) : activeBlendPso)
                                         : (b.isTranslucent
-                                               ? (b.noDiscard ? activeOpaqueNoDiscardPso : activeOpaquePso)
+                                               ? (useEnhLighting
+                                                      ? (b.noDiscard ? (activeEnhOpaqueNoDiscardPso ?: activeOpaqueNoDiscardPso)
+                                                                     : (activeEnhOpaquePso ?: activeOpaquePso))
+                                                      : (b.noDiscard ? activeOpaqueNoDiscardPso : activeOpaquePso))
                                                : (useEnhLighting
                                                       ? (b.noDiscard ? (activeEnhOpaqueNoDiscardPso ?: activeOpaqueNoDiscardPso)
                                                                      : (activeEnhOpaquePso ?: activeOpaquePso))
@@ -2788,7 +2813,9 @@ private:
 
     bool EnsureEnhancedPipelines() {
         if (enhPipelinesAttempted_) {
-            return sunDepthOpaquePso_ != nil && enhOpaqueZBuf1MrtPso_ != nil && enhOpaqueZBufPso_ != nil;
+            return sunDepthOpaquePso_ != nil && sunDepthAlphaPso_ != nil &&
+                   enhOpaqueZBuf1MrtPso_ != nil && enhOpaqueZBufPso_ != nil &&
+                   enhBlendZBuf1MrtPso_ != nil && enhBlendZBufPso_ != nil;
         }
         enhPipelinesAttempted_ = true;
         if (!gRuntime || !gRuntime->Device() || !gLibrary) return false;
@@ -2823,6 +2850,41 @@ private:
         sdd.depthWriteEnabled = YES;
         dssSunDepth_ = [dev newDepthStencilStateWithDescriptor:sdd];
 
+        auto makeEnhPair = [&](id<MTLFunction> fragFn,
+                               bool twoMrt,
+                               id<MTLRenderPipelineState> __strong& outOpq,
+                               id<MTLRenderPipelineState> __strong& outBlend) {
+            if (!fragFn) return;
+            MTLRenderPipelineDescriptor* d = [MTLRenderPipelineDescriptor new];
+            d.vertexFunction = vEnh;
+            d.fragmentFunction = fragFn;
+            d.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+            if (twoMrt) {
+                d.colorAttachments[1].pixelFormat = MTLPixelFormatRGBA8Unorm;
+            }
+            d.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+            d.stencilAttachmentPixelFormat = MTLPixelFormatStencil8;
+            outOpq = gRuntime->NewRenderPSO(d, gArchive, &err);
+
+            d.colorAttachments[0].blendingEnabled = YES;
+            d.colorAttachments[0].rgbBlendOperation = MTLBlendOperationAdd;
+            d.colorAttachments[0].alphaBlendOperation = MTLBlendOperationMax;
+            d.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+            d.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+            d.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
+            d.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOne;
+            if (twoMrt) {
+                // Preserve underlying opaque polyID/fog when blending translucent fragments (out.polyInfo.a == 0)
+                d.colorAttachments[1].blendingEnabled = YES;
+                d.colorAttachments[1].rgbBlendOperation = MTLBlendOperationAdd;
+                d.colorAttachments[1].alphaBlendOperation = MTLBlendOperationMax;
+                d.colorAttachments[1].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+                d.colorAttachments[1].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+                d.colorAttachments[1].sourceAlphaBlendFactor = MTLBlendFactorOne;
+                d.colorAttachments[1].destinationAlphaBlendFactor = MTLBlendFactorOne;
+            }
+            outBlend = gRuntime->NewRenderPSO(d, gArchive, &err);
+        };
         auto makeEnhPso = [&](id<MTLFunction> fragFn, bool twoMrt) -> id<MTLRenderPipelineState> {
             if (!fragFn) return nil;
             MTLRenderPipelineDescriptor* d = [MTLRenderPipelineDescriptor new];
@@ -2836,13 +2898,15 @@ private:
             d.stencilAttachmentPixelFormat = MTLPixelFormatStencil8;
             return gRuntime->NewRenderPSO(d, gArchive, &err);
         };
-        enhOpaquePso_ = makeEnhPso(fEnh, true);
-        enhOpaqueZBufPso_ = makeEnhPso(fEnhZ, true);
+        makeEnhPair(fEnh, true, enhOpaquePso_, enhBlendPso_);
+        makeEnhPair(fEnhZ, true, enhOpaqueZBufPso_, enhBlendZBufPso_);
         enhOpaqueZBufNoDiscardPso_ = makeEnhPso(fEnhZOpq, true);
-        enhOpaque1MrtPso_ = makeEnhPso(fEnh1, false);
-        enhOpaqueZBuf1MrtPso_ = makeEnhPso(fEnhZ1, false);
+        makeEnhPair(fEnh1, false, enhOpaque1MrtPso_, enhBlend1MrtPso_);
+        makeEnhPair(fEnhZ1, false, enhOpaqueZBuf1MrtPso_, enhBlendZBuf1MrtPso_);
         enhOpaqueZBufNoDiscard1MrtPso_ = makeEnhPso(fEnhZOpq1, false);
-        return sunDepthOpaquePso_ != nil && enhOpaqueZBuf1MrtPso_ != nil && enhOpaqueZBufPso_ != nil;
+        return sunDepthOpaquePso_ != nil && sunDepthAlphaPso_ != nil &&
+               enhOpaqueZBuf1MrtPso_ != nil && enhOpaqueZBufPso_ != nil &&
+               enhBlendZBuf1MrtPso_ != nil && enhBlendZBufPso_ != nil;
     }
 
     bool EnsureSunShadowTarget() {
@@ -2908,23 +2972,38 @@ private:
             out[2] = 2.0f * std::max(p[3], 1e-4f);
         };
 
-        // Pass 1: Scene eye-space bounds for quantization + shadow frustum
-        float minW = 1e30f, maxW = -1e30f;
-        size_t casterVertCount = 0u;
+        // Pass 1: Scale-invariant depth percentiles across opaque & strong-alpha translucent casters
+        casterWs_.clear();
+        casterWs_.reserve(totalVerts);
+        float maxW = 0.0f;
         for (const DrawBatch& b : batches_) {
-            if (!b.isShadowCaster || b.wireframe) continue;
+            if ((!b.isShadowCaster && !b.isTranslucentCaster) || b.wireframe) continue;
             const uint32_t end = b.firstVertex + b.vertexCount;
             for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
                 const float w = std::max(verts[vi].position[3], 1e-4f);
-                if (w < minW) minW = w;
+                casterWs_.push_back(w);
                 if (w > maxW) maxW = w;
-                casterVertCount++;
             }
         }
 
-        const float sceneSpan = (casterVertCount >= 3u) ? std::max(maxW - minW, 1.0f) : 16.0f;
-        const float eps = std::max(sceneSpan * 1.5e-4f, 1e-4f);
+        float wP05 = 1.0f, wP50 = 4.0f, wP92 = 16.0f;
+        if (casterWs_.size() >= 3u) {
+            const size_t n = casterWs_.size();
+            const size_t i05 = std::min(n - 1u, (n * 5u) / 100u);
+            const size_t i50 = n / 2u;
+            const size_t i92 = std::min(n - 1u, (n * 92u) / 100u);
+            std::nth_element(casterWs_.begin(), casterWs_.begin() + i05, casterWs_.end());
+            wP05 = casterWs_[i05];
+            std::nth_element(casterWs_.begin() + i05, casterWs_.begin() + i50, casterWs_.end());
+            wP50 = casterWs_[i50];
+            std::nth_element(casterWs_.begin() + i50, casterWs_.begin() + i92, casterWs_.end());
+            wP92 = casterWs_[i92];
+        }
+
+        const float sceneSpan = std::max(std::max(wP92 - wP05, wP50 * 0.15f), 1e-4f);
+        const float eps = std::max(sceneSpan * 2.0e-4f, 1e-6f);
         const float invEps = 1.0f / eps;
+        const float area2Min = std::max(sceneSpan * sceneSpan * 1e-12f, 1e-18f);
 
         auto quantKey = [&](const float e[3]) -> uint64_t {
             const float sx = std::clamp(e[0] * invEps, -1048575.0f, 1048575.0f);
@@ -2936,7 +3015,9 @@ private:
             return qx | (qy << 21u) | (qz << 42u);
         };
 
-        // Pass 2: Crease-aware area-weighted smooth vertex normal accumulation
+        // Pass 2: Crease-aware area-weighted smooth vertex normal accumulation + auto ground-up G_up
+        float gxSum = 0.0f, gySum = 0.0f, gzSum = 0.0f;
+        float groundWeightSum = 0.0f;
         normalBuckets_.clear();
         normalBuckets_.reserve(totalVerts);
         for (const DrawBatch& b : batches_) {
@@ -2953,8 +3034,9 @@ private:
                 float fny = d1z * d2x - d1x * d2z;
                 float fnz = d1x * d2y - d1y * d2x;
                 const float area2 = fnx * fnx + fny * fny + fnz * fnz;
-                if (area2 < 1e-12f) continue;
-                const float invLen = 1.0f / std::sqrt(area2);
+                if (area2 < area2Min) continue;
+                const float triArea = std::sqrt(area2);
+                const float invLen = 1.0f / triArea;
                 if (b.cullMode == 1u) {
                     fnx = -fnx; fny = -fny; fnz = -fnz;
                 } else if (b.cullMode == 3u) {
@@ -2966,13 +3048,19 @@ private:
                     }
                 }
                 const float ux = fnx * invLen, uy = fny * invLen, uz = fnz * invLen;
+                if (uy > 0.25f && uz < 0.25f && uz > -0.94f) {
+                    gxSum += fnx;
+                    gySum += fny;
+                    gzSum += fnz;
+                    groundWeightSum += triArea;
+                }
                 const float* ep[3] = {e0, e1, e2};
                 for (int k = 0; k < 3; ++k) {
                     SmoothNormalBucket& bk = normalBuckets_[quantKey(ep[k])];
                     int hit = -1;
                     for (int c = 0; c < bk.count; ++c) {
                         const float cl2 = bk.nx[c] * bk.nx[c] + bk.ny[c] * bk.ny[c] + bk.nz[c] * bk.nz[c];
-                        if (cl2 > 1e-12f) {
+                        if (cl2 > 1e-18f) {
                             const float cil = 1.0f / std::sqrt(cl2);
                             const float dp = (bk.nx[c] * ux + bk.ny[c] * uy + bk.nz[c] * uz) * cil;
                             if (dp > 0.25f) {
@@ -2991,6 +3079,100 @@ private:
                         bk.ny[c] = fny;
                         bk.nz[c] = fnz;
                     }
+                }
+            }
+        }
+
+        float targetUp[3] = {0.0f, 0.766f, -0.643f};
+        const float gLen2 = gxSum * gxSum + gySum * gySum + gzSum * gzSum;
+        if (groundWeightSum >= sceneSpan * sceneSpan * 1e-4f && gLen2 > 1e-12f) {
+            const float invG = 1.0f / std::sqrt(gLen2);
+            targetUp[0] = gxSum * invG;
+            targetUp[1] = gySum * invG;
+            targetUp[2] = gzSum * invG;
+        }
+        if (!hasSmoothGroundUp_) {
+            smoothGroundUp_[0] = targetUp[0];
+            smoothGroundUp_[1] = targetUp[1];
+            smoothGroundUp_[2] = targetUp[2];
+            hasSmoothGroundUp_ = true;
+        } else {
+            const float dotUp = smoothGroundUp_[0] * targetUp[0] +
+                                smoothGroundUp_[1] * targetUp[1] +
+                                smoothGroundUp_[2] * targetUp[2];
+            if (dotUp < 0.70f) {
+                smoothGroundUp_[0] = targetUp[0];
+                smoothGroundUp_[1] = targetUp[1];
+                smoothGroundUp_[2] = targetUp[2];
+            } else {
+                const float ax = smoothGroundUp_[0] + 0.15f * (targetUp[0] - smoothGroundUp_[0]);
+                const float ay = smoothGroundUp_[1] + 0.15f * (targetUp[1] - smoothGroundUp_[1]);
+                const float az = smoothGroundUp_[2] + 0.15f * (targetUp[2] - smoothGroundUp_[2]);
+                const float aLen = std::sqrt(ax * ax + ay * ay + az * az);
+                if (aLen > 1e-5f) {
+                    smoothGroundUp_[0] = ax / aLen;
+                    smoothGroundUp_[1] = ay / aLen;
+                    smoothGroundUp_[2] = az / aLen;
+                }
+            }
+        }
+        const float W_up[3] = {smoothGroundUp_[0], smoothGroundUp_[1], smoothGroundUp_[2]};
+        // W_right = normalize(cross(W_up, (0, 0, 1))) = normalize((W_up.y, -W_up.x, 0))
+        const float wrLen = std::sqrt(W_up[1] * W_up[1] + W_up[0] * W_up[0]);
+        const float W_right[3] = {
+            (wrLen > 1e-5f) ? (W_up[1] / wrLen) : 1.0f,
+            (wrLen > 1e-5f) ? (-W_up[0] / wrLen) : 0.0f,
+            0.0f
+        };
+        // W_fwd = normalize(cross(W_right, W_up))
+        float wfx = W_right[1] * W_up[2] - W_right[2] * W_up[1];
+        float wfy = W_right[2] * W_up[0] - W_right[0] * W_up[2];
+        float wfz = W_right[0] * W_up[1] - W_right[1] * W_up[0];
+        const float wfLen = std::sqrt(wfx * wfx + wfy * wfy + wfz * wfz);
+        const float W_fwd[3] = {
+            (wfLen > 1e-5f) ? (wfx / wfLen) : 0.0f,
+            (wfLen > 1e-5f) ? (wfy / wfLen) : 0.0f,
+            (wfLen > 1e-5f) ? (wfz / wfLen) : 1.0f
+        };
+
+        // Pass 2b: Promote upright A3I5/A5I3 translucent casters (trees, pine needles, fences)
+        for (DrawBatch& b : batches_) {
+            if (!b.isTranslucentCaster || b.wireframe || b.isShadow) continue;
+            if (b.depthWrite) {
+                b.isShadowCaster = true;
+                continue;
+            }
+            float bnx = 0.0f, bny = 0.0f, bnz = 0.0f;
+            const uint32_t end = b.firstVertex + b.vertexCount;
+            for (uint32_t vi = b.firstVertex; vi + 2u < end; vi += 3u) {
+                float e0[3], e1[3], e2[3];
+                toEye(verts[vi].position, e0);
+                toEye(verts[vi + 1u].position, e1);
+                toEye(verts[vi + 2u].position, e2);
+                const float d1x = e2[0] - e0[0], d1y = e2[1] - e0[1], d1z = e2[2] - e0[2];
+                const float d2x = e1[0] - e0[0], d2y = e1[1] - e0[1], d2z = e1[2] - e0[2];
+                float fnx = d1y * d2z - d1z * d2y;
+                float fny = d1z * d2x - d1x * d2z;
+                float fnz = d1x * d2y - d1y * d2x;
+                const float area2 = fnx * fnx + fny * fny + fnz * fnz;
+                if (area2 < area2Min) continue;
+                if (b.cullMode == 1u) {
+                    fnx = -fnx; fny = -fny; fnz = -fnz;
+                } else if (b.cullMode == 3u) {
+                    const float cx = (e0[0] + e1[0] + e2[0]) * (1.0f / 3.0f);
+                    const float cy = (e0[1] + e1[1] + e2[1]) * (1.0f / 3.0f);
+                    const float cz = (e0[2] + e1[2] + e2[2]) * (1.0f / 3.0f);
+                    if (-(fnx * cx + fny * cy + fnz * cz) < 0.0f) {
+                        fnx = -fnx; fny = -fny; fnz = -fnz;
+                    }
+                }
+                bnx += fnx; bny += fny; bnz += fnz;
+            }
+            const float bLen = std::sqrt(bnx * bnx + bny * bny + bnz * bnz);
+            if (bLen > 1e-9f) {
+                const float upDot = std::fabs((bnx * W_up[0] + bny * W_up[1] + bnz * W_up[2]) / bLen);
+                if (upDot < 0.85f) {
+                    b.isShadowCaster = true;
                 }
             }
         }
@@ -3017,7 +3199,7 @@ private:
                 float fny = d1z * d2x - d1x * d2z;
                 float fnz = d1x * d2y - d1y * d2x;
                 const float area2 = fnx * fnx + fny * fny + fnz * fnz;
-                if (area2 < 1e-12f) continue;
+                if (area2 < area2Min) continue;
                 const float invLen = 1.0f / std::sqrt(area2);
                 if (b.cullMode == 1u) {
                     fnx = -fnx; fny = -fny; fnz = -fnz;
@@ -3040,7 +3222,7 @@ private:
                         float bestDot = 0.25f;
                         for (int c = 0; c < bk.count; ++c) {
                             const float cl2 = bk.nx[c] * bk.nx[c] + bk.ny[c] * bk.ny[c] + bk.nz[c] * bk.nz[c];
-                            if (cl2 > 1e-12f) {
+                            if (cl2 > 1e-18f) {
                                 const float cil = 1.0f / std::sqrt(cl2);
                                 const float cx = bk.nx[c] * cil, cy = bk.ny[c] * cil, cz = bk.nz[c] * cil;
                                 const float dp = cx * ux + cy * uy + cz * uz;
@@ -3059,15 +3241,26 @@ private:
             }
         }
 
-        // Pass 4: Build orthographic Sun VP matrix (Sun upper-left, shadows stretch down-right)
+        // Pass 4: Build dramatic texel-snapped orthographic Sun VP matrix (2048x2048, scale-invariant)
         std::memset(&enhUniforms_, 0, sizeof(enhUniforms_));
-        const float lRaw[3] = {-0.72f, 0.64f, -0.26f};
+        const float lRaw[3] = {
+            -0.84f * W_right[0] + 0.46f * W_up[0] + 0.28f * W_fwd[0],
+            -0.84f * W_right[1] + 0.46f * W_up[1] + 0.28f * W_fwd[1],
+            -0.84f * W_right[2] + 0.46f * W_up[2] + 0.28f * W_fwd[2]
+        };
         const float lInv = 1.0f / std::sqrt(lRaw[0] * lRaw[0] + lRaw[1] * lRaw[1] + lRaw[2] * lRaw[2]);
         const float L[3] = {lRaw[0] * lInv, lRaw[1] * lInv, lRaw[2] * lInv};
         const float F[3] = {-L[0], -L[1], -L[2]};
-        // R = normalize(cross((0, 1, 0), F)) = normalize((F.z, 0, -F.x))
-        const float rLen = std::sqrt(F[2] * F[2] + F[0] * F[0]);
-        const float R[3] = {(rLen > 1e-5f) ? (F[2] / rLen) : 1.0f, 0.0f, (rLen > 1e-5f) ? (-F[0] / rLen) : 0.0f};
+        // R = normalize(cross(W_up, F))
+        float rx = W_up[1] * F[2] - W_up[2] * F[1];
+        float ry = W_up[2] * F[0] - W_up[0] * F[2];
+        float rz = W_up[0] * F[1] - W_up[1] * F[0];
+        const float rLen = std::sqrt(rx * rx + ry * ry + rz * rz);
+        const float R[3] = {
+            (rLen > 1e-5f) ? (rx / rLen) : 1.0f,
+            (rLen > 1e-5f) ? (ry / rLen) : 0.0f,
+            (rLen > 1e-5f) ? (rz / rLen) : 0.0f
+        };
         // U = cross(F, R)
         const float U[3] = {
             F[1] * R[2] - F[2] * R[1],
@@ -3075,17 +3268,31 @@ private:
             F[0] * R[1] - F[1] * R[0]
         };
 
-        hasSunShadowThisFrame_ = (casterVertCount >= 3u) && (maxW > minW * 1.12f);
-        float maxSpan = 16.0f;
+        size_t finalCasterVerts = 0u;
+        for (const DrawBatch& b : batches_) {
+            if (b.isShadowCaster && !b.wireframe) {
+                finalCasterVerts += b.vertexCount;
+            }
+        }
+
+        hasSunShadowThisFrame_ = (finalCasterVerts >= 3u) && (wP92 > wP05 * 1.08f);
+        float maxSpan = sceneSpan;
+        float texelWorld = maxSpan / float(kSunShadowMapSize);
         if (hasSunShadowThisFrame_) {
-            const float focusMaxW = std::min(maxW, std::max(minW * 12.0f, minW + 24.0f));
+            const float focusMaxW = std::min(maxW, std::max(wP92 * 1.35f, wP50 * 4.0f));
             float minX = 1e30f, maxX = -1e30f, minY = 1e30f, maxY = -1e30f;
             size_t focusedCount = 0u;
             for (const DrawBatch& b : batches_) {
                 if (!b.isShadowCaster || b.wireframe) continue;
                 const uint32_t end = b.firstVertex + b.vertexCount;
                 for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
-                    if (verts[vi].position[3] > focusMaxW) continue;
+                    const float w = verts[vi].position[3];
+                    if (w <= 1e-4f || w > focusMaxW) continue;
+                    const float invW = 1.0f / w;
+                    if (std::fabs(verts[vi].position[0] * invW) > 1.35f ||
+                        std::fabs(verts[vi].position[1] * invW) > 1.35f) {
+                        continue;
+                    }
                     float e[3];
                     toEye(verts[vi].position, e);
                     const float lx = e[0] * R[0] + e[1] * R[1] + e[2] * R[2];
@@ -3096,6 +3303,7 @@ private:
                 }
             }
             if (focusedCount < 3u) {
+                minX = 1e30f; maxX = -1e30f; minY = 1e30f; maxY = -1e30f;
                 for (const DrawBatch& b : batches_) {
                     if (!b.isShadowCaster || b.wireframe) continue;
                     const uint32_t end = b.firstVertex + b.vertexCount;
@@ -3109,12 +3317,19 @@ private:
                     }
                 }
             }
-            const float spanX = std::max(maxX - minX, 0.5f);
-            const float spanY = std::max(maxY - minY, 0.5f);
-            maxSpan = std::max(spanX, spanY) * 1.10f;
-            const float cx = 0.5f * (minX + maxX);
-            const float cy = 0.5f * (minY + maxY);
+            const float rawSpan = std::max(std::max(maxX - minX, maxY - minY), sceneSpan * 0.10f) * 1.08f;
+            if (smoothShadowSpan_ <= 0.0f || rawSpan < smoothShadowSpan_ * 0.4f || rawSpan > smoothShadowSpan_ * 2.5f) {
+                smoothShadowSpan_ = rawSpan;
+            } else if (rawSpan > smoothShadowSpan_) {
+                smoothShadowSpan_ = rawSpan;
+            } else {
+                smoothShadowSpan_ += 0.04f * (rawSpan - smoothShadowSpan_);
+            }
+            maxSpan = std::max(rawSpan, smoothShadowSpan_);
+            texelWorld = maxSpan / float(kSunShadowMapSize);
             const float halfSpan = 0.5f * maxSpan;
+            const float cx = std::floor(0.5f * (minX + maxX) / texelWorld + 0.5f) * texelWorld;
+            const float cy = std::floor(0.5f * (minY + maxY) / texelWorld + 0.5f) * texelWorld;
 
             float minZ = 1e30f, maxZ = -1e30f;
             bool anyZ = false;
@@ -3126,8 +3341,8 @@ private:
                     toEye(verts[vi].position, e);
                     const float lx = e[0] * R[0] + e[1] * R[1] + e[2] * R[2];
                     const float ly = e[0] * U[0] + e[1] * U[1] + e[2] * U[2];
-                    if (lx < cx - halfSpan * 1.15f || lx > cx + halfSpan * 1.15f ||
-                        ly < cy - halfSpan * 1.15f || ly > cy + halfSpan * 1.15f) {
+                    if (lx < cx - halfSpan * 1.25f || lx > cx + halfSpan * 1.25f ||
+                        ly < cy - halfSpan * 1.25f || ly > cy + halfSpan * 1.25f) {
                         continue;
                     }
                     const float lz = e[0] * F[0] + e[1] * F[1] + e[2] * F[2];
@@ -3136,14 +3351,28 @@ private:
                     anyZ = true;
                 }
             }
-            if (!anyZ || maxZ <= minZ + 1e-4f) {
+            if (!anyZ) {
+                for (const DrawBatch& b : batches_) {
+                    if (!b.isShadowCaster || b.wireframe) continue;
+                    const uint32_t end = b.firstVertex + b.vertexCount;
+                    for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
+                        float e[3];
+                        toEye(verts[vi].position, e);
+                        const float lz = e[0] * F[0] + e[1] * F[1] + e[2] * F[2];
+                        minZ = std::min(minZ, lz);
+                        maxZ = std::max(maxZ, lz);
+                        anyZ = true;
+                    }
+                }
+            }
+            if (!anyZ || maxZ <= minZ + 1e-6f) {
                 hasSunShadowThisFrame_ = false;
             } else {
                 const float zPad = std::max((maxZ - minZ) * 0.12f, maxSpan * 0.08f);
                 minZ -= zPad;
                 maxZ += zPad;
                 const float invHalf = 1.0f / halfSpan;
-                const float invSpanZ = 1.0f / std::max(maxZ - minZ, 0.5f);
+                const float invSpanZ = 1.0f / std::max(maxZ - minZ, sceneSpan * 0.05f);
                 // Column-major 4x4 matrix matching MSL float4x4 * float4(E, 1)
                 float* m = enhUniforms_.sunVP;
                 m[0]  = R[0] * invHalf;  m[1]  = U[0] * invHalf;  m[2]  = F[0] * invSpanZ; m[3]  = 0.0f;
@@ -3157,11 +3386,15 @@ private:
         enhUniforms_.sunDir[0] = L[0];
         enhUniforms_.sunDir[1] = L[1];
         enhUniforms_.sunDir[2] = L[2];
-        enhUniforms_.sunDir[3] = isMax ? 0.68f : 0.58f;
-        enhUniforms_.params[0] = isMax ? 0.36f : 0.24f; // Subtle Rim Light
-        enhUniforms_.params[1] = isMax ? 0.58f : 0.38f; // Smooth Normal Shading strength
+        enhUniforms_.sunDir[3] = isMax ? 0.80f : 0.66f;
+        enhUniforms_.params[0] = isMax ? 0.34f : 0.22f; // Subtle Rim Light
+        enhUniforms_.params[1] = isMax ? 0.48f : 0.34f; // Smooth Normal Shading strength
         enhUniforms_.params[2] = 1.0f / float(kSunShadowMapSize);
-        enhUniforms_.params[3] = (maxSpan / float(kSunShadowMapSize)) * 1.85f; // Normal-offset bias
+        enhUniforms_.params[3] = texelWorld * 1.35f;    // Normal-offset bias
+        enhUniforms_.groundUp[0] = W_up[0];
+        enhUniforms_.groundUp[1] = W_up[1];
+        enhUniforms_.groundUp[2] = W_up[2];
+        enhUniforms_.groundUp[3] = isMax ? 0.11f : 0.07f; // Subtle sunlit key lift
         enhUniforms_.flags = (hasSunShadowThisFrame_ ? 1u : 0u) | 2u | 4u;
     }
 
@@ -3334,6 +3567,11 @@ private:
         postAuxIdleFrames_ = 0;
         shadowIdleFrames_ = 0;
         postScratchIdleFrames_ = 0;
+        smoothGroundUp_[0] = 0.0f;
+        smoothGroundUp_[1] = 0.766f;
+        smoothGroundUp_[2] = -0.643f;
+        hasSmoothGroundUp_ = false;
+        smoothShadowSpan_ = 0.0f;
         targetW_ = targetH_ = 0;
     }
 
@@ -3656,9 +3894,13 @@ private:
     id<MTLRenderPipelineState> enhOpaquePso_ = nil;
     id<MTLRenderPipelineState> enhOpaqueZBufPso_ = nil;
     id<MTLRenderPipelineState> enhOpaqueZBufNoDiscardPso_ = nil;
+    id<MTLRenderPipelineState> enhBlendPso_ = nil;
+    id<MTLRenderPipelineState> enhBlendZBufPso_ = nil;
     id<MTLRenderPipelineState> enhOpaque1MrtPso_ = nil;
     id<MTLRenderPipelineState> enhOpaqueZBuf1MrtPso_ = nil;
     id<MTLRenderPipelineState> enhOpaqueZBufNoDiscard1MrtPso_ = nil;
+    id<MTLRenderPipelineState> enhBlend1MrtPso_ = nil;
+    id<MTLRenderPipelineState> enhBlendZBuf1MrtPso_ = nil;
     id<MTLDepthStencilState> dssSunDepth_ = nil;
     id<MTLDepthStencilState> dssOpaque_[4] = {nil, nil, nil, nil};
     id<MTLDepthStencilState> dssTranslucent_[4] = {nil, nil, nil, nil};
@@ -3726,6 +3968,10 @@ private:
     id<MTLBuffer> smoothNormalBuf_[2] = {nil, nil};
     id<MTLBuffer> texStageBuf_[2] = {nil, nil};
     std::unordered_map<uint64_t, SmoothNormalBucket> normalBuckets_;
+    std::vector<float> casterWs_;
+    float smoothGroundUp_[3] = {0.0f, 0.766f, -0.643f};
+    bool hasSmoothGroundUp_ = false;
+    float smoothShadowSpan_ = 0.0f;
     Nds3DEnhanceUniforms enhUniforms_{};
     bool hasSunShadowThisFrame_ = false;
     size_t texStageOffset_[2] = {0, 0};
