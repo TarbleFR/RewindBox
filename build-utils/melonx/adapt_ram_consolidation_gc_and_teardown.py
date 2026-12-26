@@ -38,6 +38,7 @@ EMBEDDED_MEMORY = 'src/Ryujinx.Library/EmbeddedMemory.cs'
 GPU_CONTEXT = 'src/Ryujinx.Graphics.Gpu/GpuContext.cs'
 ARRAY_CACHE = 'src/Ryujinx.Graphics.Gpu/Image/TextureBindingsArrayCache.cs'
 THREADED_POOL = 'src/Ryujinx.Graphics.GAL/Multithreading/Model/ThreadedArrayPool.cs'
+MEMORY_OWNER = 'src/Ryujinx.Common/Memory/MemoryOwner.cs'
 LIBRARY = 'src/Ryujinx.Library/Library.cs'
 
 BASELINE = {
@@ -45,6 +46,7 @@ BASELINE = {
     GPU_CONTEXT: 'e3eef4d2c4e2acb6a7c634008eb9682933dd951c4287db90278174aaebc7dad9',
     ARRAY_CACHE: '5ea56583a3c04157300f3ea4ec976e23c49cd9aee7dfe62aa6ae0ce084d0da0f',
     THREADED_POOL: '17a5647b5a999756d4ef51eafdf327fa5098702c8f4469b8a2fb0eab0d9d8c71',
+    MEMORY_OWNER: '77076224af7cd61ea796832f7d52d34383f67bfbdbf83d63b53712f579cdb816',
     LIBRARY: '3467d63da836ded5b773238832776b1cdaeb46282b7ac74aa76dad2551b9e66c',
 }
 
@@ -394,8 +396,150 @@ LIB_TEARDOWN_OLD = '''            lock (inputConfigurationLock) _inputConfigurat
             
             GC.Collect();'''
 
+MO_CLASS_HEADER_OLD = '''    public sealed class MemoryOwner<T> : IMemoryOwner<T>
+    {
+        private static class ArrayPooling'''
+
+MO_CLASS_HEADER_NEW = '''    // RewindBox (adapt_ram_consolidation_gc_and_teardown): releases static MemoryOwner<T> managed and native
+    // pools at session teardown so close-only LOH+Gen2 compaction reclaims every pooled block.
+    public static class MemoryOwnerCleanup
+    {
+        private static readonly Lock _sync = new();
+        private static readonly List<Func<long>> _clearActions = new();
+
+        internal static void Register(Func<long> clear)
+        {
+            lock (_sync)
+            {
+                _clearActions.Add(clear);
+            }
+        }
+
+        public static long ClearAll()
+        {
+            Func<long>[] actions;
+            lock (_sync)
+            {
+                actions = _clearActions.ToArray();
+            }
+
+            long totalBytes = 0;
+            for (int i = 0; i < actions.Length; i++)
+            {
+                totalBytes += actions[i]();
+            }
+
+            return totalBytes;
+        }
+    }
+
+    public sealed class MemoryOwner<T> : IMemoryOwner<T>
+    {
+        private static class ArrayPooling'''
+
+MO_ARRAY_POOL_LOCK_OLD = '''            // ReSharper disable once StaticMemberInGenericType
+            static readonly Lock _lock = new();
+            
+            private static int BinarySearch(List<Holder> list, int size)'''
+
+MO_ARRAY_POOL_LOCK_NEW = '''            // ReSharper disable once StaticMemberInGenericType
+            static readonly Lock _lock = new();
+
+            static ArrayPooling()
+            {
+                MemoryOwnerCleanup.Register(ClearAll);
+            }
+
+            private static long ClearAll()
+            {
+                lock (_lock)
+                {
+                    long bytes = _spareBytes + _smallSpareBytes;
+                    for (int i = 0; i < _pool.Count; i++)
+                    {
+                        T[]? array = _pool[i].Array;
+                        if (array is not null)
+                        {
+                            bytes += Bytes(array);
+                        }
+                    }
+
+                    _pool.Clear();
+                    _spares.Clear();
+                    _sparesByLength.Clear();
+                    _spareLists.Clear();
+                    _smallSpares.Clear();
+                    _primaryBytes = 0;
+                    _spareBytes = 0;
+                    _smallSpareBytes = 0;
+                    _arrayTrimScheduled = false;
+                    _spareTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+                    _arrayTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+                    _smallSpareTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+                    return bytes;
+                }
+            }
+
+            private static int BinarySearch(List<Holder> list, int size)'''
+
+MO_NATIVE_POOL_TIMER_OLD = '''            // ReSharper disable once StaticMemberInGenericType
+            private static Timer? _timer;
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static bool ShouldUseNative(int length)'''
+
+MO_NATIVE_POOL_TIMER_NEW = '''            // ReSharper disable once StaticMemberInGenericType
+            private static Timer? _timer;
+
+            static NativePooling()
+            {
+                MemoryOwnerCleanup.Register(ClearAll);
+            }
+
+            private static long ClearAll()
+            {
+                List<NativeBufferManager>? evicted = null;
+                lock (_lock)
+                {
+                    if (_age.Count > 0)
+                    {
+                        evicted = new List<NativeBufferManager>(_age.Count);
+                        for (LinkedListNode<NativeBufferManager>? node = _age.First; node is not null; node = node.Next)
+                        {
+                            evicted.Add(node.Value);
+                        }
+                    }
+
+                    _age.Clear();
+                    _byLength.Clear();
+                    _lists.Clear();
+                    _pooledBytes = 0;
+                    _timer?.Change(Timeout.Infinite, Timeout.Infinite);
+                }
+
+                long bytes = 0;
+                if (evicted is not null)
+                {
+                    for (int i = 0; i < evicted.Count; i++)
+                    {
+                        bytes += evicted[i].ByteLength;
+                        evicted[i].FreeNow();
+                    }
+                }
+
+                return bytes;
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static bool ShouldUseNative(int length)'''
+
 LIB_TEARDOWN_NEW = '''            lock (inputConfigurationLock) _inputConfiguration.Clear();
-            // RewindBox (adapt_ram_consolidation_gc_and_teardown): purge static pooled arrays and force LOH+Gen2 compaction.
+            // RewindBox (adapt_ram_consolidation_gc_and_teardown): purge static managed/native pools and online delivery
+            // cache before close-only LOH+Gen2 compaction.
+            System.GCMemoryInfo gcBefore = GC.GetGCMemoryInfo();
+            long managedBefore = GC.GetTotalMemory(false);
+            long clearedOwnerBytes = Ryujinx.Common.Memory.MemoryOwnerCleanup.ClearAll();
+            Ryujinx.HLE.EmbeddedOnline.Clear();
             Ryujinx.Graphics.GAL.Multithreading.Model.ThreadedArrayPoolCleanup.ClearAll();
 
             System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
@@ -404,7 +548,31 @@ LIB_TEARDOWN_NEW = '''            lock (inputConfigurationLock) _inputConfigurat
             GC.WaitForPendingFinalizers();
 
             System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
-            GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);'''
+            GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+
+            System.GCMemoryInfo gcAfter = GC.GetGCMemoryInfo();
+            long managedAfter = GC.GetTotalMemory(false);
+            long lohBefore = gcBefore.GenerationInfo.Length >= 4 ? gcBefore.GenerationInfo[3].SizeAfterBytes : 0L;
+            long lohFreeBefore = gcBefore.GenerationInfo.Length >= 4 ? gcBefore.GenerationInfo[3].FragmentationAfterBytes : 0L;
+            long lohAfter = gcAfter.GenerationInfo.Length >= 4 ? gcAfter.GenerationInfo[3].SizeAfterBytes : 0L;
+            long lohFreeAfter = gcAfter.GenerationInfo.Length >= 4 ? gcAfter.GenerationInfo[3].FragmentationAfterBytes : 0L;
+            Ryujinx.Common.EmbeddedLaunchDiagnostics.Record(
+                "teardown",
+                "gcCompact",
+                detail: string.Format(
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    "Close GC purge: ownerClearedMiB={0:F1}; managedMiB={1:F1}->{2:F1}; committedMiB={3:F1}->{4:F1}; heapMiB={5:F1}->{6:F1}; lohMiB={7:F1}(free {8:F1})->{9:F1}(free {10:F1})",
+                    clearedOwnerBytes / 1048576.0,
+                    managedBefore / 1048576.0,
+                    managedAfter / 1048576.0,
+                    gcBefore.TotalCommittedBytes / 1048576.0,
+                    gcAfter.TotalCommittedBytes / 1048576.0,
+                    gcBefore.HeapSizeBytes / 1048576.0,
+                    gcAfter.HeapSizeBytes / 1048576.0,
+                    lohBefore / 1048576.0,
+                    lohFreeBefore / 1048576.0,
+                    lohAfter / 1048576.0,
+                    lohFreeAfter / 1048576.0));'''
 
 
 def _once_lf(path: Path, old: str, new: str) -> None:
@@ -435,6 +603,9 @@ def apply(source):
     _once_lf(source / GPU_CONTEXT, GC_COLD_GATE_OLD, GC_COLD_GATE_NEW)
     _once_lf(source / GPU_CONTEXT, GC_COLD_BUDGET_OLD, GC_COLD_BUDGET_NEW)
     _once_lf(source / THREADED_POOL, POOL_HEADER_OLD, POOL_HEADER_NEW)
+    _once_lf(source / MEMORY_OWNER, MO_CLASS_HEADER_OLD, MO_CLASS_HEADER_NEW)
+    _once_lf(source / MEMORY_OWNER, MO_ARRAY_POOL_LOCK_OLD, MO_ARRAY_POOL_LOCK_NEW)
+    _once_lf(source / MEMORY_OWNER, MO_NATIVE_POOL_TIMER_OLD, MO_NATIVE_POOL_TIMER_NEW)
     _once_lf(source / LIBRARY, LIB_TEARDOWN_OLD, LIB_TEARDOWN_NEW)
 
     return [source / rel for rel in BASELINE]
