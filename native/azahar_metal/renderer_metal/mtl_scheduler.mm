@@ -1195,7 +1195,11 @@ void Scheduler::FlushAndWait(WaitReason reason) {
     }
     {
         std::scoped_lock lock{submit_mutex};
-        if (active_slot4_idx < 0 && last_submitted_tick == wait_tick) {
+        const bool present_done = IsPresentFree(present_seq4);
+        const bool prepass_done =
+            !prepass_event4 || prepass_event4.signaledValue >= prepass_seq4;
+        if (active_slot4_idx < 0 && last_submitted_tick == wait_tick && present_done &&
+            prepass_done) {
             ClearHazardTables4();
         }
     }
