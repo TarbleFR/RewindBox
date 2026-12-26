@@ -395,7 +395,10 @@ static void BMRATokenLogin(int result, const char* message, rc_client_t* client,
 }
 
 - (NSString*)statusSummary {
-    if (![_configuration[@"enabled"] boolValue]) return @"Désactivé";
+    const BOOL fr = [[_configuration[@"language"] isKindOfClass:NSString.class]
+                         ? ((NSString*)_configuration[@"language"]).lowercaseString
+                         : @"en" hasPrefix:@"fr"];
+    if (![_configuration[@"enabled"] boolValue]) return fr ? @"Désactivé" : @"Disabled";
     if (_active.load() || (_gameReady.load() && _total.load() > 0)) {
         const bool hc = _hardcoreActive.load() || (!_evaluated.load() && _restrictions.load());
         return [NSString stringWithFormat:@"%u/%u%@",
@@ -403,13 +406,19 @@ static void BMRATokenLogin(int result, const char* message, rc_client_t* client,
                 hc ? @" (Hardcore)" : @""];
     }
     if (_failed.load()) {
-        if ([_errorCode isEqualToString:@"RA_GAME_NOT_RECOGNIZED"]) return @"Jeu non reconnu";
-        if ([_errorCode isEqualToString:@"RA_NO_ACHIEVEMENTS"]) return @"Aucun succès";
-        if ([_errorCode isEqualToString:@"RA_NETWORK_UNAVAILABLE"]) return @"Hors ligne";
-        return @"Inactif";
+        if ([_errorCode isEqualToString:@"RA_GAME_NOT_RECOGNIZED"]) {
+            return fr ? @"Jeu non reconnu" : @"Game not recognized";
+        }
+        if ([_errorCode isEqualToString:@"RA_NO_ACHIEVEMENTS"]) {
+            return fr ? @"Aucun succès" : @"No achievements";
+        }
+        if ([_errorCode isEqualToString:@"RA_NETWORK_UNAVAILABLE"]) {
+            return fr ? @"Hors ligne" : @"Offline";
+        }
+        return fr ? @"Inactif" : @"Inactive";
     }
-    if (_loggedIn.load()) return @"Identification…";
-    return @"Connexion…";
+    if (_loggedIn.load()) return fr ? @"Identification…" : @"Identifying…";
+    return fr ? @"Connexion…" : @"Connecting…";
 }
 
 - (void)note:(NSString*)event detail:(NSString*)detail {

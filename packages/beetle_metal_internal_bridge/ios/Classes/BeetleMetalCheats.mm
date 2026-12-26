@@ -29,7 +29,7 @@ static NSArray* BMCArr(id value) {
 }
 
 static BOOL BMCIsFrench(NSString* localeTag) {
-    NSString* lower = (localeTag ?: @"fr").lowercaseString;
+    NSString* lower = (localeTag.length > 0 ? localeTag : @"en").lowercaseString;
     return [lower hasPrefix:@"fr"];
 }
 
@@ -608,7 +608,7 @@ static NSDictionary* _Nullable BMCComputePS1Identity(NSString* romPath,
     _romTitle = [romTitle copy] ?: _contentName;
     _discSerial = [BMCNormalizeSerial(discSerial) copy] ?: @"";
     _cheatsDir = (cheatsDir.length > 0) ? [cheatsDir copy] : BMCDefaultCheatsDir();
-    _localeTag = (localeTag.length > 0) ? [localeTag copy] : @"fr";
+    _localeTag = (localeTag.length > 0) ? [localeTag copy] : @"en";
     _storagePath = [[_cheatsDir stringByAppendingPathComponent:@"Beetle PSX HW"]
         stringByAppendingPathComponent:[BMCSanitizeFilename(_contentName) stringByAppendingPathExtension:@"json"]];
     _records = [NSMutableArray array];

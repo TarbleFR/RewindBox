@@ -721,7 +721,7 @@ static void AzaharMetalRestoreAppOrientations(UIViewController* _Nullable presen
     _menuBtn.tintColor = [UIColor whiteColor];
     [_menuBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     _menuBtn.accessibilityIdentifier = @"azahar-metal-menu-button";
-    _menuBtn.accessibilityLabel = @"Menu RewindBox";
+    _menuBtn.accessibilityLabel = @"RewindBox Menu";
     _menuBtn.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.65];
     _menuBtn.layer.cornerRadius = 22;
     _menuBtn.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.35].CGColor;
@@ -743,7 +743,7 @@ static void AzaharMetalRestoreAppOrientations(UIViewController* _Nullable presen
         _perfBtn.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightBold];
     }
     _perfBtn.accessibilityIdentifier = @"azahar-metal-performance-button";
-    _perfBtn.accessibilityLabel = @"Graphique performances";
+    _perfBtn.accessibilityLabel = @"Performance Graph";
     _perfBtn.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.65];
     _perfBtn.layer.cornerRadius = 22;
     _perfBtn.layer.borderWidth = 1.25;
@@ -820,7 +820,7 @@ static void AzaharMetalRestoreAppOrientations(UIViewController* _Nullable presen
     _perfBtn.accessibilityTraits =
         on ? (UIAccessibilityTraitButton | UIAccessibilityTraitSelected)
            : UIAccessibilityTraitButton;
-    _perfBtn.accessibilityValue = on ? @"Activé" : @"Désactivé";
+    _perfBtn.accessibilityValue = on ? @"On" : @"Off";
 }
 
 - (void)setHudActive:(BOOL)hudActive {
@@ -1116,8 +1116,13 @@ static void AzaharMetalRestoreAppOrientations(UIViewController* _Nullable presen
 }
 @end
 
+static inline NSString* AZMLoc(NSString* _Nullable localeTag, NSString* fr, NSString* en) {
+    return (localeTag.length > 0 && [localeTag.lowercaseString hasPrefix:@"fr"]) ? fr : en;
+}
+
 @interface RBAzaharMetalMenuViewController : UITableViewController
 @property(nonatomic, copy) NSArray<NSDictionary*>* sections;
+@property(nonatomic, copy, nullable) NSString* localeTag;
 @property(nonatomic, copy) void (^onResume)(void);
 @property(nonatomic, copy) void (^onQuit)(void);
 @property(nonatomic, copy, nullable) void (^onWillAppear)(void);
@@ -1145,14 +1150,14 @@ static void AzaharMetalRestoreAppOrientations(UIViewController* _Nullable presen
     }
     if (self.navigationController == nil || self.navigationController.viewControllers.count <= 1) {
         self.navigationItem.leftBarButtonItem =
-            [[UIBarButtonItem alloc] initWithTitle:@"Quitter"
+            [[UIBarButtonItem alloc] initWithTitle:AZMLoc(self.localeTag, @"Quitter", @"Quit")
                                              style:UIBarButtonItemStylePlain
                                             target:self
                                             action:@selector(quitTapped)];
         self.navigationItem.leftBarButtonItem.tintColor = UIColor.systemRedColor;
     }
     self.navigationItem.rightBarButtonItem =
-        [[UIBarButtonItem alloc] initWithTitle:@"Reprendre"
+        [[UIBarButtonItem alloc] initWithTitle:AZMLoc(self.localeTag, @"Reprendre", @"Resume")
                                          style:UIBarButtonItemStyleDone
                                         target:self
                                         action:@selector(resumeTapped)];
@@ -1564,7 +1569,8 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
 }
 
 - (NSString*)effectiveLocale {
-    return (self.uiLocale.length > 0) ? self.uiLocale : @"fr";
+    if (self.uiLocale.length > 0) return self.uiLocale;
+    return NSLocale.preferredLanguages.firstObject ?: @"en";
 }
 
 - (NSString*)effectiveTranslationGameId {
@@ -2390,18 +2396,21 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
 }
 
 - (NSString*)layoutModeLabel:(uint32_t)mode {
+    NSString* loc = [self effectiveLocale];
     switch (mode) {
-    case NEO_N3DS_LAYOUT_LARGE_TOP: return @"Grand écran haut";
-    case NEO_N3DS_LAYOUT_SIDE_BY_SIDE: return @"Côte à côte";
-    case NEO_N3DS_LAYOUT_SINGLE_TOP: return @"Écran haut seul";
-    case NEO_N3DS_LAYOUT_SINGLE_BOTTOM: return @"Écran bas seul";
+    case NEO_N3DS_LAYOUT_LARGE_TOP: return AZMLoc(loc, @"Grand écran haut", @"Large Top Screen");
+    case NEO_N3DS_LAYOUT_SIDE_BY_SIDE: return AZMLoc(loc, @"Côte à côte", @"Side-by-Side");
+    case NEO_N3DS_LAYOUT_SINGLE_TOP: return AZMLoc(loc, @"Écran haut seul", @"Top Screen Only");
+    case NEO_N3DS_LAYOUT_SINGLE_BOTTOM: return AZMLoc(loc, @"Écran bas seul", @"Bottom Screen Only");
     case NEO_N3DS_LAYOUT_DEFAULT:
     default: return @"Auto";
     }
 }
 
 - (NSString*)slotTitle:(uint32_t)slot {
-    return (slot == 0) ? @"Rapide (Slot 0)" : [NSString stringWithFormat:@"Slot %u", slot];
+    NSString* loc = [self effectiveLocale];
+    return (slot == 0) ? AZMLoc(loc, @"Rapide (Slot 0)", @"Quick (Slot 0)")
+                       : [NSString stringWithFormat:@"Slot %u", slot];
 }
 
 - (nullable NSDate*)stateModificationDateForSlot:(uint32_t)slot {
@@ -2431,17 +2440,14 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
 }
 
 - (NSString*)formattedDateForSlot:(uint32_t)slot {
+    NSString* loc = [self effectiveLocale];
     NSDate* date = [self stateModificationDateForSlot:slot];
-    if (!date) return @"Vide";
-    static NSDateFormatter* formatter = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        formatter = [[NSDateFormatter alloc] init];
-        formatter.locale = [NSLocale localeWithLocaleIdentifier:@"fr_FR"];
-        formatter.dateStyle = NSDateFormatterShortStyle;
-        formatter.timeStyle = NSDateFormatterShortStyle;
-    });
-    return [formatter stringFromDate:date] ?: @"Disponible";
+    if (!date) return AZMLoc(loc, @"Vide", @"Empty");
+    NSDateFormatter* formatter = [[NSDateFormatter alloc] init];
+    formatter.locale = [NSLocale localeWithLocaleIdentifier:loc];
+    formatter.dateStyle = NSDateFormatterShortStyle;
+    formatter.timeStyle = NSDateFormatterShortStyle;
+    return [formatter stringFromDate:date] ?: AZMLoc(loc, @"Disponible", @"Available");
 }
 
 - (void)showToast:(NSString*)text isError:(BOOL)isError {
@@ -2472,32 +2478,35 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
         return;
     }
     __weak __typeof__(self) weakSelf = self;
+    NSString* loc = [self effectiveLocale];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         char err[256] = {0};
         const int rc = fn(slot, err, sizeof(err));
         NSString* errStr = (rc != 0)
                                ? ([NSString stringWithUTF8String:err]
-                                      ?: @"Échec de l'opération d'état")
+                                      ?: AZMLoc(loc, @"Échec de l'opération d'état", @"Save state operation failed"))
                                : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong __typeof__(weakSelf) s = weakSelf;
             if (!s) return;
             s->_stateOpInFlight = NO;
             if (s->_closed.load(std::memory_order_acquire)) return;
+            NSString* sLoc = [s effectiveLocale];
             NSString* label = [s slotTitle:slot];
             if (rc == 0) {
                 [s closeQuickMenuAndResume];
                 [s showToast:[NSString
                                  stringWithFormat:@"%@ (%@)",
-                                                  saving ? @"État sauvegardé" : @"État chargé",
+                                                  saving ? AZMLoc(sLoc, @"État sauvegardé", @"State saved")
+                                                         : AZMLoc(sLoc, @"État chargé", @"State loaded"),
                                                   label]
                      isError:NO];
             } else {
                 [s reloadMenuData];
                 UIViewController* anchor = s->_menuNav ?: s;
                 UIAlertController* alert = [UIAlertController
-                    alertControllerWithTitle:(saving ? @"Sauvegarde impossible"
-                                                     : @"Chargement impossible")
+                    alertControllerWithTitle:(saving ? AZMLoc(sLoc, @"Sauvegarde impossible", @"Save Failed")
+                                                     : AZMLoc(sLoc, @"Chargement impossible", @"Load Failed"))
                                      message:errStr
                               preferredStyle:UIAlertControllerStyleAlert];
                 [alert addAction:[UIAlertAction actionWithTitle:@"OK"
@@ -2582,12 +2591,13 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
         return;
     }
     __weak __typeof__(self) weakSelf = self;
+    NSString* loc = [self effectiveLocale];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         char err[256] = {0};
         const int rc = self->_api->reload_cheats(err, sizeof(err));
         NSString* errStr = (rc != 0)
                                ? ([NSString stringWithUTF8String:err]
-                                      ?: @"Rechargement des cheats échoué")
+                                      ?: AZMLoc(loc, @"Rechargement des cheats échoué", @"Failed to reload cheats"))
                                : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong __typeof__(weakSelf) s = weakSelf;
@@ -2733,6 +2743,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
 
 - (NSArray<NSDictionary*>*)buildCheatsSections {
     __weak __typeof__(self) weakSelf = self;
+    NSString* loc = [self effectiveLocale];
     NSMutableArray<NSDictionary*>* sections = [NSMutableArray array];
 
     NSString* cheatPath = [self activeCheatFilePath];
@@ -2752,9 +2763,13 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
     NSMutableArray<RBAzaharMetalMenuRow*>* actionRows = [NSMutableArray array];
     if (catalogItems.count > 8 || localEntries.count > 8) {
         NSString* searchDetail =
-            _cheatsSearchQuery.length > 0 ? [NSString stringWithFormat:@"« %@ »", _cheatsSearchQuery] : @"Tous";
+            _cheatsSearchQuery.length > 0
+                ? [NSString stringWithFormat:AZMLoc(loc, @"« %@ »", @"“%@”"), _cheatsSearchQuery]
+                : AZMLoc(loc, @"Tous", @"All");
         [actionRows addObject:[RBAzaharMetalMenuRow
-            rowWithTitle:(_cheatsSearchQuery.length > 0 ? @"Filtre actif" : @"Rechercher un code")
+            rowWithTitle:(_cheatsSearchQuery.length > 0
+                              ? AZMLoc(loc, @"Filtre actif", @"Active Filter")
+                              : AZMLoc(loc, @"Rechercher un code", @"Search Cheats"))
                   detail:searchDetail
              destructive:NO
                  handler:^{
@@ -2762,18 +2777,20 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
                  }]];
     }
     [actionRows addObject:[RBAzaharMetalMenuRow
-        rowWithTitle:@"Ajouter un code Gateway personnalisé"
+        rowWithTitle:AZMLoc(loc, @"Ajouter un code Gateway personnalisé", @"Add Custom Gateway Code")
               detail:nil
          destructive:NO
              handler:^{
                  [weakSelf presentAddGatewayCheatAlert];
              }]];
     if (activeCount > 0) {
+        NSString* activeDetail = [NSString stringWithFormat:
+            (activeCount > 1 ? AZMLoc(loc, @"%lu actifs", @"%lu active")
+                             : AZMLoc(loc, @"%lu actif", @"%lu active")),
+            (unsigned long)activeCount];
         RBAzaharMetalMenuRow* disableRow = [RBAzaharMetalMenuRow
-            rowWithTitle:@"Tout désactiver"
-                  detail:[NSString stringWithFormat:@"%lu actif%@",
-                                                    (unsigned long)activeCount,
-                                                    activeCount > 1 ? @"s" : @""]
+            rowWithTitle:AZMLoc(loc, @"Tout désactiver", @"Disable All")
+                  detail:activeDetail
              destructive:YES
                  handler:^{
                      [weakSelf disableAllCheatsAction];
@@ -2783,16 +2800,18 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
     }
     if (!snapOk && !_cheatsLoading) {
         [actionRows addObject:[RBAzaharMetalMenuRow
-            rowWithTitle:@"Télécharger le catalogue 3DS"
+            rowWithTitle:AZMLoc(loc, @"Télécharger le catalogue 3DS", @"Download 3DS Catalog")
                   detail:nil
              destructive:NO
                  handler:^{
                      [weakSelf fetchCheatsCatalogWithDownload:YES];
                  }]];
     }
-    NSString* tidDisplay = [self effectiveCheatTitleId] ?: @"Inconnu";
+    NSString* tidDisplay = [self effectiveCheatTitleId] ?: AZMLoc(loc, @"Inconnu", @"Unknown");
     NSString* actionsFooter = [NSString
-        stringWithFormat:@"Title ID %@ · Les codes s’appliquent en direct dès la reprise du jeu.",
+        stringWithFormat:AZMLoc(loc,
+                                @"Title ID %@ · Les codes s’appliquent en direct dès la reprise du jeu.",
+                                @"Title ID %@ · Cheats apply live as soon as you resume the game."),
                          tidDisplay];
     [sections addObject:@{@"title" : @"Actions", @"rows" : actionRows, @"footer" : actionsFooter}];
 
@@ -2826,21 +2845,22 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
                      }];
             r.checked = enabled;
             r.disabled = _cheatsBusy;
+            NSString* stateStr = enabled ? AZMLoc(loc, @"Activé", @"Enabled")
+                                         : AZMLoc(loc, @"Désactivé", @"Disabled");
             r.subtitle = commentStr.length > 0
-                             ? [NSString stringWithFormat:@"%@ · %@",
-                                                          enabled ? @"Activé" : @"Désactivé",
-                                                          commentStr]
-                             : [NSString stringWithFormat:@"%@ · %lu ligne%@",
-                                                          enabled ? @"Activé" : @"Désactivé",
-                                                          (unsigned long)lines.count,
-                                                          lines.count > 1 ? @"s" : @""];
+                             ? [NSString stringWithFormat:@"%@ · %@", stateStr, commentStr]
+                             : [NSString stringWithFormat:
+                                   (lines.count > 1 ? AZMLoc(loc, @"%@ · %lu lignes", @"%@ · %lu lines")
+                                                    : AZMLoc(loc, @"%@ · %lu ligne", @"%@ · %lu line")),
+                                   stateStr,
+                                   (unsigned long)lines.count];
             [localRows addObject:r];
         }
         if (localRows.count > 0) {
             if (userFilePresent) {
                 RBAzaharMetalMenuRow* resetLocalRow = [RBAzaharMetalMenuRow
-                    rowWithTitle:@"Supprimer le fichier local"
-                          detail:@"Revenir au catalogue"
+                    rowWithTitle:AZMLoc(loc, @"Supprimer le fichier local", @"Delete Local File")
+                          detail:AZMLoc(loc, @"Revenir au catalogue", @"Return to catalog")
                      destructive:YES
                          handler:^{
                              [weakSelf confirmDeleteLocalCheatFile];
@@ -2849,9 +2869,11 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
                 [localRows addObject:resetLocalRow];
             }
             [sections addObject:@{
-                @"title" : [NSString stringWithFormat:@"Fichier local (%@.txt)", tidDisplay],
+                @"title" : [NSString stringWithFormat:AZMLoc(loc, @"Fichier local (%@.txt)", @"Local File (%@.txt)"), tidDisplay],
                 @"rows" : localRows,
-                @"footer" : @"Fichier personnel détecté : RewindBox ne l’écrase pas. Touchez un code pour l’activer ou le désactiver en direct."
+                @"footer" : AZMLoc(loc,
+                                   @"Fichier personnel détecté : RewindBox ne l’écrase pas. Touchez un code pour l’activer ou le désactiver en direct.",
+                                   @"Personal file detected: RewindBox will not overwrite it. Tap a cheat to toggle it live.")
             }];
         }
     }
@@ -2859,33 +2881,33 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
     // Section 3: RewindBox 3DS Catalog (FlagBrew / Sharkive)
     if (_cheatsLoading) {
         RBAzaharMetalMenuRow* loadingRow =
-            [RBAzaharMetalMenuRow rowWithTitle:@"Chargement du catalogue 3DS…"
+            [RBAzaharMetalMenuRow rowWithTitle:AZMLoc(loc, @"Chargement du catalogue 3DS…", @"Loading 3DS catalog…")
                                        detail:nil
                                   destructive:NO
                                       handler:^{}];
         loadingRow.disabled = YES;
-        [sections addObject:@{@"title" : @"Catalogue 3DS (Sharkive)", @"rows" : @[ loadingRow ]}];
+        [sections addObject:@{@"title" : AZMLoc(loc, @"Catalogue 3DS (Sharkive)", @"3DS Catalog (Sharkive)"), @"rows" : @[ loadingRow ]}];
     } else if (snapOk) {
         const BOOL known = [snap[@"known"] boolValue];
         const BOOL downloaded = [snap[@"downloaded"] boolValue];
         if (!known) {
             NSString* problem = [snap[@"problem"] isKindOfClass:NSString.class] ? snap[@"problem"] : @"";
             NSString* msg = [problem isEqualToString:@"notInCatalogue"]
-                                ? @"Aucun code répertorié pour ce Title ID dans le catalogue."
-                                : @"Identifiant du jeu non reconnu dans le catalogue.";
+                                ? AZMLoc(loc, @"Aucun code répertorié pour ce Title ID dans le catalogue.", @"No cheats listed for this Title ID in the catalog.")
+                                : AZMLoc(loc, @"Identifiant du jeu non reconnu dans le catalogue.", @"Game ID not recognized in the catalog.");
             RBAzaharMetalMenuRow* infoRow =
                 [RBAzaharMetalMenuRow rowWithTitle:msg detail:nil destructive:NO handler:^{}];
             infoRow.disabled = YES;
-            [sections addObject:@{@"title" : @"Catalogue 3DS (Sharkive)", @"rows" : @[ infoRow ]}];
+            [sections addObject:@{@"title" : AZMLoc(loc, @"Catalogue 3DS (Sharkive)", @"3DS Catalog (Sharkive)"), @"rows" : @[ infoRow ]}];
         } else if (!downloaded) {
             RBAzaharMetalMenuRow* dlRow = [RBAzaharMetalMenuRow
-                rowWithTitle:@"Télécharger les codes de ce jeu"
-                      detail:@"Catalogue 3DS"
+                rowWithTitle:AZMLoc(loc, @"Télécharger les codes de ce jeu", @"Download Cheats for This Game")
+                      detail:AZMLoc(loc, @"Catalogue 3DS", @"3DS Catalog")
                  destructive:NO
                      handler:^{
                          [weakSelf fetchCheatsCatalogWithDownload:YES];
                      }];
-            [sections addObject:@{@"title" : @"Catalogue 3DS (Sharkive)", @"rows" : @[ dlRow ]}];
+            [sections addObject:@{@"title" : AZMLoc(loc, @"Catalogue 3DS (Sharkive)", @"3DS Catalog (Sharkive)"), @"rows" : @[ dlRow ]}];
         } else {
             NSMutableArray<RBAzaharMetalMenuRow*>* compatRows = [NSMutableArray array];
             NSMutableArray<RBAzaharMetalMenuRow*>* enhanceRows = [NSMutableArray array];
@@ -2905,11 +2927,12 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
 
                 NSMutableArray<NSString*>* subParts = [NSMutableArray array];
                 if (!canAct) {
-                    [subParts addObject:@"Mise à jour du jeu requise"];
+                    [subParts addObject:AZMLoc(loc, @"Mise à jour du jeu requise", @"Game update required")];
                 } else if (userFilePresent) {
-                    [subParts addObject:@"Ajouter au fichier local"];
+                    [subParts addObject:AZMLoc(loc, @"Ajouter au fichier local", @"Add to local file")];
                 } else {
-                    [subParts addObject:(active ? @"Activé" : @"Disponible")];
+                    [subParts addObject:(active ? AZMLoc(loc, @"Activé", @"Enabled")
+                                                : AZMLoc(loc, @"Disponible", @"Available"))];
                 }
                 if (ver.length > 0) [subParts addObject:[NSString stringWithFormat:@"v%@", ver]];
                 if ([item[@"combo"] isKindOfClass:NSArray.class]) {
@@ -2917,13 +2940,13 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
                     if (combos.count > 0 && [combos[0] isKindOfClass:NSArray.class]) {
                         NSString* cStr = [(NSArray*)combos[0] componentsJoinedByString:@"+"];
                         if (cStr.length > 0) {
-                            [subParts addObject:[NSString stringWithFormat:@"Touche : %@", cStr]];
+                            [subParts addObject:[NSString stringWithFormat:AZMLoc(loc, @"Touche : %@", @"Button: %@"), cStr]];
                         }
                     }
                 }
                 if ([item[@"flags"] isKindOfClass:NSArray.class] &&
                     [(NSArray*)item[@"flags"] containsObject:@"crashRisk"]) {
-                    [subParts addObject:@"⚠ Risque d’instabilité"];
+                    [subParts addObject:AZMLoc(loc, @"⚠ Risque d’instabilité", @"⚠ Stability risk")];
                 }
                 if (desc.length > 0) [subParts addObject:desc];
 
@@ -2959,7 +2982,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
                     credits = [(NSArray*)snap[@"credits"] componentsJoinedByString:@" · "];
                 }
                 [sections addObject:@{
-                    @"title" : [NSString stringWithFormat:@"Catalogue 3DS (%lu)",
+                    @"title" : [NSString stringWithFormat:AZMLoc(loc, @"Catalogue 3DS (%lu)", @"3DS Catalog (%lu)"),
                                                           (unsigned long)compatRows.count],
                     @"rows" : compatRows,
                     @"footer" : credits.length > 0 ? credits : @"",
@@ -2967,26 +2990,28 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
             }
             if (enhanceRows.count > 0) {
                 [sections addObject:@{
-                    @"title" : @"Performance & Écran large",
+                    @"title" : AZMLoc(loc, @"Performance & Écran large", @"Performance & Widescreen"),
                     @"rows" : enhanceRows,
                 }];
             }
             if (incompatRows.count > 0) {
                 [sections addObject:@{
-                    @"title" : @"Autres versions du jeu (incompatibles)",
+                    @"title" : AZMLoc(loc, @"Autres versions du jeu (incompatibles)", @"Other Game Versions (Incompatible)"),
                     @"rows" : incompatRows,
-                    @"footer" : @"Ces codes ciblent une mise à jour non installée dans la carte SD virtuelle 3DS.",
+                    @"footer" : AZMLoc(loc,
+                                       @"Ces codes ciblent une mise à jour non installée dans la carte SD virtuelle 3DS.",
+                                       @"These cheats target a game update not installed in the virtual 3DS SD card."),
                 }];
             }
             if (compatRows.count == 0 && enhanceRows.count == 0 && incompatRows.count == 0) {
                 RBAzaharMetalMenuRow* emptyRow = [RBAzaharMetalMenuRow
-                    rowWithTitle:(q.length > 0 ? @"Aucun code ne correspond au filtre"
-                                               : @"Aucun code disponible")
+                    rowWithTitle:(q.length > 0 ? AZMLoc(loc, @"Aucun code ne correspond au filtre", @"No cheats match the filter")
+                                               : AZMLoc(loc, @"Aucun code disponible", @"No cheats available"))
                           detail:nil
                      destructive:NO
                          handler:^{}];
                 emptyRow.disabled = YES;
-                [sections addObject:@{@"title" : @"Catalogue 3DS", @"rows" : @[ emptyRow ]}];
+                [sections addObject:@{@"title" : AZMLoc(loc, @"Catalogue 3DS", @"3DS Catalog"), @"rows" : @[ emptyRow ]}];
             }
         }
     }
@@ -3050,14 +3075,17 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
             if ([result isKindOfClass:NSDictionary.class] && [result[@"success"] boolValue]) {
                 s->_cheatsCatalogSnapshot = (NSDictionary*)result;
                 [s reloadCheatsPageData];
-                [s triggerCoreReloadCheatsWithToast:(enabled ? @"Cheat activé (en direct)"
-                                                             : @"Cheat désactivé")];
+                NSString* sLoc = [s effectiveLocale];
+                [s triggerCoreReloadCheatsWithToast:(enabled ? AZMLoc(sLoc, @"Cheat activé (en direct)", @"Cheat enabled (live)")
+                                                             : AZMLoc(sLoc, @"Cheat désactivé", @"Cheat disabled"))];
             } else {
+                NSString* sLoc = [s effectiveLocale];
+                NSString* fallback = AZMLoc(sLoc, @"Impossible d’appliquer ce code", @"Unable to apply this cheat");
                 NSString* msg = [result isKindOfClass:NSDictionary.class]
                                     ? ([result[@"message"] isKindOfClass:NSString.class]
                                            ? result[@"message"]
-                                           : @"Impossible d’appliquer ce code")
-                                    : @"Impossible d’appliquer ce code";
+                                           : fallback)
+                                    : fallback;
                 [s reloadCheatsPageData];
                 [s showToast:msg isError:YES];
             }
@@ -3065,6 +3093,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
 }
 
 - (void)toggleLocalCheatAtIndex:(NSUInteger)index {
+    NSString* loc = [self effectiveLocale];
     NSString* path = [self activeCheatFilePath];
     if (path.length == 0 || _cheatsBusy) return;
     NSMutableArray<NSMutableDictionary<NSString*, id>*>* entries = AzaharParseGatewayCheatFile(path);
@@ -3072,19 +3101,21 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
     const BOOL next = ![entries[index][@"enabled"] boolValue];
     entries[index][@"enabled"] = @(next);
     if (!AzaharWriteGatewayCheatFile(path, entries)) {
-        [self showToast:@"Impossible d’écrire le fichier de cheats" isError:YES];
+        [self showToast:AZMLoc(loc, @"Impossible d’écrire le fichier de cheats", @"Failed to write cheat file") isError:YES];
         return;
     }
     [self reloadCheatsPageData];
-    [self triggerCoreReloadCheatsWithToast:(next ? @"Cheat activé (en direct)" : @"Cheat désactivé")];
+    [self triggerCoreReloadCheatsWithToast:(next ? AZMLoc(loc, @"Cheat activé (en direct)", @"Cheat enabled (live)")
+                                                 : AZMLoc(loc, @"Cheat désactivé", @"Cheat disabled"))];
 }
 
 - (void)appendCatalogItemToLocalFile:(NSDictionary*)item {
+    NSString* loc = [self effectiveLocale];
     NSString* path = [self activeCheatFilePath];
     NSArray* lines = [item[@"lines"] isKindOfClass:NSArray.class] ? item[@"lines"] : @[];
     NSString* name = [item[@"name"] isKindOfClass:NSString.class] ? item[@"name"] : @"Cheat";
     if (path.length == 0 || lines.count == 0) {
-        [self showToast:@"Lignes de code indisponibles" isError:YES];
+        [self showToast:AZMLoc(loc, @"Lignes de code indisponibles", @"Cheat code lines unavailable") isError:YES];
         return;
     }
     NSMutableArray<NSMutableDictionary<NSString*, id>*>* entries = AzaharParseGatewayCheatFile(path);
@@ -3105,15 +3136,16 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
         } mutableCopy]];
     }
     if (!AzaharWriteGatewayCheatFile(path, entries)) {
-        [self showToast:@"Impossible d’enregistrer le code" isError:YES];
+        [self showToast:AZMLoc(loc, @"Impossible d’enregistrer le code", @"Failed to save cheat") isError:YES];
         return;
     }
     [self reloadCheatsPageData];
-    [self triggerCoreReloadCheatsWithToast:@"Code ajouté et activé (en direct)"];
+    [self triggerCoreReloadCheatsWithToast:AZMLoc(loc, @"Code ajouté et activé (en direct)", @"Cheat added and enabled (live)")];
 }
 
 - (void)disableAllCheatsAction {
     if (_cheatsBusy) return;
+    NSString* loc = [self effectiveLocale];
     const BOOL userFilePresent =
         [_cheatsCatalogSnapshot isKindOfClass:NSDictionary.class] &&
         [_cheatsCatalogSnapshot[@"userFilePresent"] boolValue];
@@ -3135,7 +3167,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
                     s->_cheatsCatalogSnapshot = (NSDictionary*)result;
                 }
                 [s reloadCheatsPageData];
-                [s triggerCoreReloadCheatsWithToast:@"Tous les cheats désactivés"];
+                [s triggerCoreReloadCheatsWithToast:AZMLoc([s effectiveLocale], @"Tous les cheats désactivés", @"All cheats disabled")];
             });
         return;
     }
@@ -3146,24 +3178,27 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
     }
     if (AzaharWriteGatewayCheatFile(path, entries)) {
         [self reloadCheatsPageData];
-        [self triggerCoreReloadCheatsWithToast:@"Tous les cheats désactivés"];
+        [self triggerCoreReloadCheatsWithToast:AZMLoc(loc, @"Tous les cheats désactivés", @"All cheats disabled")];
     }
 }
 
 - (void)presentSearchCheatsAlert {
+    NSString* loc = [self effectiveLocale];
     UIViewController* anchor = _menuNav ?: self;
     UIAlertController* alert = [UIAlertController
-        alertControllerWithTitle:@"Rechercher un code"
-                         message:@"Filtrez les codes de triche par nom ou description."
+        alertControllerWithTitle:AZMLoc(loc, @"Rechercher un code", @"Search Cheats")
+                         message:AZMLoc(loc,
+                                        @"Filtrez les codes de triche par nom ou description.",
+                                        @"Filter cheats by name or description.")
                   preferredStyle:UIAlertControllerStyleAlert];
     __weak __typeof__(self) weakSelf = self;
     [alert addTextFieldWithConfigurationHandler:^(UITextField* tf) {
         __strong __typeof__(weakSelf) s = weakSelf;
-        tf.placeholder = @"Ex. pièces, vitesse, invincible…";
+        tf.placeholder = AZMLoc(loc, @"Ex. pièces, vitesse, invincible…", @"e.g. coins, speed, invincible…");
         tf.text = s ? s->_cheatsSearchQuery : @"";
         tf.clearButtonMode = UITextFieldViewModeWhileEditing;
     }];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Effacer"
+    [alert addAction:[UIAlertAction actionWithTitle:AZMLoc(loc, @"Effacer", @"Clear")
                                               style:UIAlertActionStyleDestructive
                                             handler:^(__unused UIAlertAction* a) {
                                                 __strong __typeof__(weakSelf) s = weakSelf;
@@ -3171,10 +3206,10 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
                                                 s->_cheatsSearchQuery = nil;
                                                 [s reloadCheatsPageData];
                                             }]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Annuler"
+    [alert addAction:[UIAlertAction actionWithTitle:AZMLoc(loc, @"Annuler", @"Cancel")
                                               style:UIAlertActionStyleCancel
                                             handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Filtrer"
+    [alert addAction:[UIAlertAction actionWithTitle:AZMLoc(loc, @"Filtrer", @"Filter")
                                               style:UIAlertActionStyleDefault
                                             handler:^(__unused UIAlertAction* a) {
                                                 __strong __typeof__(weakSelf) s = weakSelf;
@@ -3186,18 +3221,21 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
 }
 
 - (void)presentAddGatewayCheatAlert {
+    NSString* loc = [self effectiveLocale];
     NSString* path = [self activeCheatFilePath];
     if (path.length == 0) {
-        [self showToast:@"Title ID 3DS indisponible pour ce jeu" isError:YES];
+        [self showToast:AZMLoc(loc, @"Title ID 3DS indisponible pour ce jeu", @"3DS Title ID unavailable for this game") isError:YES];
         return;
     }
     UIViewController* anchor = _menuNav ?: self;
     UIAlertController* alert = [UIAlertController
-        alertControllerWithTitle:@"Ajouter un code Gateway 3DS"
-                         message:@"Format : XXXXXXXX YYYYYYYY (séparez plusieurs lignes par « ; »)."
+        alertControllerWithTitle:AZMLoc(loc, @"Ajouter un code Gateway 3DS", @"Add 3DS Gateway Code")
+                         message:AZMLoc(loc,
+                                        @"Format : XXXXXXXX YYYYYYYY (séparez plusieurs lignes par « ; »).",
+                                        @"Format: XXXXXXXX YYYYYYYY (separate multiple lines with “;”).")
                   preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField* tf) {
-        tf.placeholder = @"Nom du code";
+        tf.placeholder = AZMLoc(loc, @"Nom du code", @"Cheat name");
     }];
     [alert addTextFieldWithConfigurationHandler:^(UITextField* tf) {
         tf.placeholder = @"08C6A69C 0098967F";
@@ -3205,14 +3243,15 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
         tf.autocorrectionType = UITextAutocorrectionTypeNo;
     }];
     __weak __typeof__(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:@"Annuler"
+    [alert addAction:[UIAlertAction actionWithTitle:AZMLoc(loc, @"Annuler", @"Cancel")
                                               style:UIAlertActionStyleCancel
                                             handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Ajouter et activer"
+    [alert addAction:[UIAlertAction actionWithTitle:AZMLoc(loc, @"Ajouter et activer", @"Add & Enable")
                                               style:UIAlertActionStyleDefault
                                             handler:^(__unused UIAlertAction* a) {
                                                 __strong __typeof__(weakSelf) s = weakSelf;
                                                 if (!s) return;
+                                                NSString* sLoc = [s effectiveLocale];
                                                 NSString* name = [alert.textFields[0].text
                                                     stringByTrimmingCharactersInSet:
                                                         NSCharacterSet.whitespaceAndNewlineCharacterSet];
@@ -3221,11 +3260,13 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
                                                                               withString:@"\n"];
                                                 rawCode = [rawCode stringByReplacingOccurrencesOfString:@","
                                                                                              withString:@"\n"];
-                                                if (name.length == 0) name = @"Code personnalisé";
+                                                if (name.length == 0) name = AZMLoc(sLoc, @"Code personnalisé", @"Custom Cheat");
                                                 NSArray<NSString*>* validLines =
                                                     AzaharValidateGatewayCodeText(rawCode);
                                                 if (validLines.count == 0) {
-                                                    [s showToast:@"Format Gateway invalide (attendu : XXXXXXXX YYYYYYYY)"
+                                                    [s showToast:AZMLoc(sLoc,
+                                                                        @"Format Gateway invalide (attendu : XXXXXXXX YYYYYYYY)",
+                                                                        @"Invalid Gateway format (expected: XXXXXXXX YYYYYYYY)")
                                                          isError:YES];
                                                     return;
                                                 }
@@ -3237,29 +3278,34 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
                                                     @"lines" : validLines,
                                                 } mutableCopy]];
                                                 if (!AzaharWriteGatewayCheatFile(path, entries)) {
-                                                    [s showToast:@"Impossible d’écrire le fichier de cheats"
+                                                    [s showToast:AZMLoc(sLoc,
+                                                                        @"Impossible d’écrire le fichier de cheats",
+                                                                        @"Failed to write cheat file")
                                                          isError:YES];
                                                     return;
                                                 }
                                                 [s fetchCheatsCatalogWithDownload:NO];
-                                                [s triggerCoreReloadCheatsWithToast:@"Code personnalisé activé"];
+                                                [s triggerCoreReloadCheatsWithToast:AZMLoc(sLoc, @"Code personnalisé activé", @"Custom cheat enabled")];
                                             }]];
     [anchor presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)confirmDeleteLocalCheatFile {
+    NSString* loc = [self effectiveLocale];
     NSString* path = [self activeCheatFilePath];
     if (path.length == 0) return;
     UIViewController* anchor = _menuNav ?: self;
     UIAlertController* alert = [UIAlertController
-        alertControllerWithTitle:@"Supprimer le fichier local ?"
-                         message:@"Supprime le fichier .txt personnel de ce jeu pour gérer les codes directement depuis le catalogue 3DS RewindBox."
+        alertControllerWithTitle:AZMLoc(loc, @"Supprimer le fichier local ?", @"Delete Local File?")
+                         message:AZMLoc(loc,
+                                        @"Supprime le fichier .txt personnel de ce jeu pour gérer les codes directement depuis le catalogue 3DS RewindBox.",
+                                        @"Removes this game’s personal .txt file so cheats can be managed directly from the RewindBox 3DS catalog.")
                   preferredStyle:UIAlertControllerStyleAlert];
     __weak __typeof__(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:@"Annuler"
+    [alert addAction:[UIAlertAction actionWithTitle:AZMLoc(loc, @"Annuler", @"Cancel")
                                               style:UIAlertActionStyleCancel
                                             handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Supprimer"
+    [alert addAction:[UIAlertAction actionWithTitle:AZMLoc(loc, @"Supprimer", @"Delete")
                                               style:UIAlertActionStyleDestructive
                                             handler:^(__unused UIAlertAction* a) {
                                                 __strong __typeof__(weakSelf) s = weakSelf;
@@ -3267,15 +3313,17 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
                                                 [NSFileManager.defaultManager removeItemAtPath:path
                                                                                          error:nil];
                                                 [s fetchCheatsCatalogWithDownload:YES];
-                                                [s triggerCoreReloadCheatsWithToast:@"Fichier local supprimé"];
+                                                [s triggerCoreReloadCheatsWithToast:AZMLoc([s effectiveLocale], @"Fichier local supprimé", @"Local file deleted")];
                                             }]];
     [anchor presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)pushCheatsMenu {
     if (!_menuNav) return;
+    NSString* loc = [self effectiveLocale];
     RBAzaharMetalMenuViewController* sub = [[RBAzaharMetalMenuViewController alloc] init];
-    sub.title = @"Codes de triche 3DS";
+    sub.localeTag = loc;
+    sub.title = AZMLoc(loc, @"Codes de triche 3DS", @"3DS Cheats");
     _cheatsVC = sub;
     __weak __typeof__(self) weakSelf = self;
     sub.onResume = ^{
@@ -3288,9 +3336,11 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
 
 - (NSArray<NSDictionary*>*)buildSkinsSections {
     __weak __typeof__(self) weakSelf = self;
+    NSString* loc = [self effectiveLocale];
     const BOOL isPortrait = (self.view.bounds.size.height > self.view.bounds.size.width);
     NSString* orient = isPortrait ? @"portrait" : @"landscape";
-    NSString* orientLabel = isPortrait ? @"Portrait" : @"Paysage";
+    NSString* orientLabel = isPortrait ? AZMLoc(loc, @"Portrait", @"Portrait")
+                                       : AZMLoc(loc, @"Paysage", @"Landscape");
     NSString* scopeGameKey = _skinScopePerGame ? self.gameKey : nil;
 
     NSString* selectedId = [AzaharMetalSkinOverlay selectedSkinIdForOrientation:orient
@@ -3303,8 +3353,9 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
                                               hasExplicit:&hasOp];
 
     RBAzaharMetalMenuRow* scopeRow = [RBAzaharMetalMenuRow
-        rowWithTitle:@"Portée du choix"
-              detail:(_skinScopePerGame ? @"Ce jeu uniquement" : @"Console 3DS")
+        rowWithTitle:AZMLoc(loc, @"Portée du choix", @"Scope")
+              detail:(_skinScopePerGame ? AZMLoc(loc, @"Ce jeu uniquement", @"This game only")
+                                        : AZMLoc(loc, @"Console 3DS", @"All 3DS games"))
          destructive:NO
              handler:^{
                  __strong __typeof__(weakSelf) s = weakSelf;
@@ -3313,8 +3364,8 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
                  [s reloadSkinsPageData];
              }];
     RBAzaharMetalMenuRow* opacityRow = [RBAzaharMetalMenuRow
-        rowWithTitle:@"Opacité des contrôles"
-              detail:[NSString stringWithFormat:@"%.0f %%", round(opacity * 100.0)]
+        rowWithTitle:AZMLoc(loc, @"Opacité des contrôles", @"Controls Opacity")
+              detail:[NSString stringWithFormat:AZMLoc(loc, @"%.0f %%", @"%.0f%%"), round(opacity * 100.0)]
          destructive:NO
              handler:^{
                  [weakSelf pushSkinOpacityPicker];
@@ -3322,7 +3373,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
 
     NSMutableArray<RBAzaharMetalMenuRow*>* skinRows = [NSMutableArray array];
     RBAzaharMetalMenuRow* defaultRow = [RBAzaharMetalMenuRow
-        rowWithTitle:@"Par défaut (RewindBox)"
+        rowWithTitle:AZMLoc(loc, @"Par défaut (RewindBox)", @"Default (RewindBox)")
               detail:nil
          destructive:NO
              handler:^{
@@ -3346,8 +3397,9 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
         const BOOL hasL = [skin[@"landscape"] boolValue];
         const BOOL supportsCur = isPortrait ? hasP : hasL;
         NSString* orientHint =
-            (hasP && hasL) ? @"Portrait & Paysage"
-                           : (hasP ? @"Portrait uniquement" : @"Paysage uniquement");
+            (hasP && hasL) ? AZMLoc(loc, @"Portrait & Paysage", @"Portrait & Landscape")
+                           : (hasP ? AZMLoc(loc, @"Portrait uniquement", @"Portrait only")
+                                   : AZMLoc(loc, @"Paysage uniquement", @"Landscape only"));
         RBAzaharMetalMenuRow* r = [RBAzaharMetalMenuRow
             rowWithTitle:name
                   detail:nil
@@ -3369,13 +3421,17 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
 
     NSString* footer =
         installed.count > 0
-            ? @"Les skins proviennent du catalogue unifié RewindBox (Paramètres 3DS › Skins) et s’appliquent immédiatement."
-            : @"Aucun skin 3DS personnalisé installé. Téléchargez des skins depuis Paramètres › Émulateurs › Nintendo 3DS › Skins.";
+            ? AZMLoc(loc,
+                     @"Les skins proviennent du catalogue unifié RewindBox (Paramètres 3DS › Skins) et s’appliquent immédiatement.",
+                     @"Skins come from the RewindBox unified catalog (3DS Settings › Skins) and apply immediately.")
+            : AZMLoc(loc,
+                     @"Aucun skin 3DS personnalisé installé. Téléchargez des skins depuis Paramètres › Émulateurs › Nintendo 3DS › Skins.",
+                     @"No custom 3DS skins installed. Download skins from Settings › Emulators › Nintendo 3DS › Skins.");
 
     return @[
-        @{@"title" : @"Réglages", @"rows" : @[ scopeRow, opacityRow ]},
+        @{@"title" : AZMLoc(loc, @"Réglages", @"Settings"), @"rows" : @[ scopeRow, opacityRow ]},
         @{
-            @"title" : [NSString stringWithFormat:@"Skins 3DS (%@)", orientLabel],
+            @"title" : [NSString stringWithFormat:AZMLoc(loc, @"Skins 3DS (%@)", @"3DS Skins (%@)"), orientLabel],
             @"rows" : skinRows,
             @"footer" : footer,
         },
@@ -3405,8 +3461,10 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
 
 - (void)pushSkinOpacityPicker {
     if (!_menuNav) return;
+    NSString* loc = [self effectiveLocale];
     RBAzaharMetalMenuViewController* sub = [[RBAzaharMetalMenuViewController alloc] init];
-    sub.title = @"Opacité des contrôles";
+    sub.localeTag = loc;
+    sub.title = AZMLoc(loc, @"Opacité des contrôles", @"Controls Opacity");
     NSString* scopeGameKey = _skinScopePerGame ? self.gameKey : nil;
     const CGFloat current =
         [AzaharMetalSkinOverlay savedOpacityInFrontendDir:self.frontendDir
@@ -3417,7 +3475,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
     for (NSNumber* pct in @[ @25, @40, @55, @70, @75, @85, @100 ]) {
         const CGFloat val = pct.doubleValue / 100.0;
         RBAzaharMetalMenuRow* r = [RBAzaharMetalMenuRow
-            rowWithTitle:[NSString stringWithFormat:@"%d %%", pct.intValue]
+            rowWithTitle:[NSString stringWithFormat:AZMLoc(loc, @"%d %%", @"%d%%"), pct.intValue]
                   detail:nil
              destructive:NO
                  handler:^{
@@ -3432,7 +3490,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
         r.checked = (std::fabs(current - val) < 0.03);
         [rows addObject:r];
     }
-    sub.sections = @[ @{@"title" : @"Opacité", @"rows" : rows} ];
+    sub.sections = @[ @{@"title" : AZMLoc(loc, @"Opacité", @"Opacity"), @"rows" : rows} ];
     sub.onResume = ^{
         [weakSelf closeQuickMenuAndResume];
     };
@@ -3441,8 +3499,10 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
 
 - (void)pushSkinsMenu {
     if (!_menuNav) return;
+    NSString* loc = [self effectiveLocale];
     RBAzaharMetalMenuViewController* sub = [[RBAzaharMetalMenuViewController alloc] init];
-    sub.title = @"Skins manette 3DS";
+    sub.localeTag = loc;
+    sub.title = AZMLoc(loc, @"Skins manette 3DS", @"3DS Controller Skins");
     _skinsVC = sub;
     __weak __typeof__(self) weakSelf = self;
     sub.onResume = ^{
@@ -3453,15 +3513,20 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
 }
 
 - (NSString*)frameInterpDetail {
-    if (!self.metalfxFiSupported) return @"Indisponible";
-    if (self.frameInterpMode == NEO_N3DS_FI_OFF) return @"Désactivée";
-    return (self.frameInterpTargetHz >= 100u) ? @"120 Hz (ProMotion)" : @"60 Hz (jeux 30 i/s)";
+    NSString* loc = [self effectiveLocale];
+    if (!self.metalfxFiSupported) return AZMLoc(loc, @"Indisponible", @"Unavailable");
+    if (self.frameInterpMode == NEO_N3DS_FI_OFF) return AZMLoc(loc, @"Désactivée", @"Off");
+    return (self.frameInterpTargetHz >= 100u)
+               ? @"120 Hz (ProMotion)"
+               : AZMLoc(loc, @"60 Hz (jeux 30 i/s)", @"60 Hz (30 fps games)");
 }
 
 - (void)pushFrameInterpPicker {
     if (!_menuNav || ![self hasSetFrameInterpABI]) return;
+    NSString* loc = [self effectiveLocale];
     RBAzaharMetalMenuViewController* sub = [[RBAzaharMetalMenuViewController alloc] init];
-    sub.title = @"Interpolation d’images";
+    sub.localeTag = loc;
+    sub.title = AZMLoc(loc, @"Interpolation d’images", @"Frame Interpolation");
     NSMutableArray<RBAzaharMetalMenuRow*>* rows = [NSMutableArray array];
     __weak __typeof__(self) weakSelf = self;
     const uint32_t maxHz = static_cast<uint32_t>(
@@ -3491,21 +3556,26 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
         [rows addObject:r];
     };
 
-    addChoice(@"Désactivée", @"Natif 60 Hz", NEO_N3DS_FI_OFF, self.frameInterpTargetHz,
+    addChoice(AZMLoc(loc, @"Désactivée", @"Off"),
+              AZMLoc(loc, @"Natif 60 Hz", @"Native 60 Hz"),
+              NEO_N3DS_FI_OFF, self.frameInterpTargetHz,
               self.frameInterpMode == NEO_N3DS_FI_OFF, NO);
     if (self.metalfxFiSupported) {
         addChoice(@"MetalFX 120 Hz (ProMotion)",
-                  supports120 ? @"60 → 120 i/s" : RBFoldableIncompatibleIPhoneLabel(nil),
+                  supports120 ? AZMLoc(loc, @"60 → 120 i/s", @"60 → 120 fps")
+                              : RBFoldableIncompatibleIPhoneLabel(loc),
                   NEO_N3DS_FI_METALFX, 120u,
                   self.frameInterpMode == NEO_N3DS_FI_METALFX && self.frameInterpTargetHz >= 100u,
                   !supports120);
-        addChoice(@"MetalFX 60 Hz", @"Jeux 30 → 60 i/s", NEO_N3DS_FI_METALFX, 60u,
+        addChoice(@"MetalFX 60 Hz",
+                  AZMLoc(loc, @"Jeux 30 → 60 i/s", @"30 → 60 fps games"),
+                  NEO_N3DS_FI_METALFX, 60u,
                   self.frameInterpMode == NEO_N3DS_FI_METALFX &&
                       (self.frameInterpTargetHz < 100u || !supports120),
                   NO);
     }
 
-    sub.sections = @[ @{@"title" : @"Interpolation d’images (MetalFX)", @"rows" : rows} ];
+    sub.sections = @[ @{@"title" : AZMLoc(loc, @"Interpolation d’images (MetalFX)", @"Frame Interpolation (MetalFX)"), @"rows" : rows} ];
     sub.onResume = ^{
         [weakSelf closeQuickMenuAndResume];
     };
@@ -3514,18 +3584,19 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
 
 - (NSArray<NSDictionary*>*)buildMenuSections {
     __weak __typeof__(self) weakSelf = self;
+    NSString* loc = [self effectiveLocale];
     NSString* slotLabel = [self slotTitle:_selectedSaveSlot];
     NSString* slotStateDetail = [self formattedDateForSlot:_selectedSaveSlot];
 
     RBAzaharMetalMenuRow* resumeRow =
-        [RBAzaharMetalMenuRow rowWithTitle:@"Reprendre la partie"
+        [RBAzaharMetalMenuRow rowWithTitle:AZMLoc(loc, @"Reprendre la partie", @"Resume Game")
                                    detail:nil
                               destructive:NO
                                   handler:^{
                                       [weakSelf closeQuickMenuAndResume];
                                   }];
     RBAzaharMetalMenuRow* resetRow =
-        [RBAzaharMetalMenuRow rowWithTitle:@"Redémarrer le jeu"
+        [RBAzaharMetalMenuRow rowWithTitle:AZMLoc(loc, @"Redémarrer le jeu", @"Restart Game")
                                    detail:nil
                               destructive:NO
                                   handler:^{
@@ -3536,7 +3607,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
                                       [s closeQuickMenuAndResume];
                                   }];
     RBAzaharMetalMenuRow* quitRow =
-        [RBAzaharMetalMenuRow rowWithTitle:@"Quitter vers RewindBox"
+        [RBAzaharMetalMenuRow rowWithTitle:AZMLoc(loc, @"Quitter vers RewindBox", @"Quit to RewindBox")
                                    detail:nil
                               destructive:YES
                                   handler:^{
@@ -3544,14 +3615,14 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
                                   }];
 
     RBAzaharMetalMenuRow* slotRow =
-        [RBAzaharMetalMenuRow rowWithTitle:@"Emplacement actif"
+        [RBAzaharMetalMenuRow rowWithTitle:AZMLoc(loc, @"Emplacement actif", @"Active Slot")
                                    detail:slotLabel
                               destructive:NO
                                   handler:^{
                                       [weakSelf pushSaveSlotPicker];
                                   }];
     RBAzaharMetalMenuRow* saveRow = [RBAzaharMetalMenuRow
-        rowWithTitle:[NSString stringWithFormat:@"Sauvegarder (%@)", slotLabel]
+        rowWithTitle:[NSString stringWithFormat:AZMLoc(loc, @"Sauvegarder (%@)", @"Save (%@)"), slotLabel]
               detail:nil
          destructive:NO
              handler:^{
@@ -3560,7 +3631,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
                  [s performSaveState:YES slot:s->_selectedSaveSlot];
              }];
     RBAzaharMetalMenuRow* loadRow = [RBAzaharMetalMenuRow
-        rowWithTitle:[NSString stringWithFormat:@"Charger (%@)", slotLabel]
+        rowWithTitle:[NSString stringWithFormat:AZMLoc(loc, @"Charger (%@)", @"Load (%@)"), slotLabel]
               detail:slotStateDetail
          destructive:NO
              handler:^{
@@ -3570,8 +3641,8 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
              }];
 
     RBAzaharMetalMenuRow* resRow = [RBAzaharMetalMenuRow
-        rowWithTitle:@"Résolution interne"
-              detail:[NSString stringWithFormat:@"%u× natif", self.resolutionScale]
+        rowWithTitle:AZMLoc(loc, @"Résolution interne", @"Internal Resolution")
+              detail:[NSString stringWithFormat:AZMLoc(loc, @"%u× natif", @"%u× native"), self.resolutionScale]
          destructive:NO
              handler:^{
                  [weakSelf pushResolutionPicker];
@@ -3579,8 +3650,9 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
     RBAzaharMetalMenuRow* mfxRow = [RBAzaharMetalMenuRow
         rowWithTitle:@"MetalFX Spatial"
               detail:self.metalfxSpatialSupported
-                         ? (self.metalfxSpatial ? @"Activé" : @"Désactivé")
-                         : @"Indisponible"
+                         ? (self.metalfxSpatial ? AZMLoc(loc, @"Activé", @"On")
+                                                : AZMLoc(loc, @"Désactivé", @"Off"))
+                         : AZMLoc(loc, @"Indisponible", @"Unavailable")
          destructive:NO
              handler:^{
                  __strong __typeof__(weakSelf) s = weakSelf;
@@ -3593,22 +3665,23 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
                  [s reloadMenuData];
              }];
     RBAzaharMetalMenuRow* fiRow = [RBAzaharMetalMenuRow
-        rowWithTitle:@"Interpolation d’images"
+        rowWithTitle:AZMLoc(loc, @"Interpolation d’images", @"Frame Interpolation")
               detail:[self frameInterpDetail]
          destructive:NO
              handler:^{
                  [weakSelf pushFrameInterpPicker];
              }];
     RBAzaharMetalMenuRow* layoutRow =
-        [RBAzaharMetalMenuRow rowWithTitle:@"Disposition des écrans"
+        [RBAzaharMetalMenuRow rowWithTitle:AZMLoc(loc, @"Disposition des écrans", @"Screen Layout")
                                    detail:[self layoutModeLabel:self.layoutMode]
                               destructive:NO
                                   handler:^{
                                       [weakSelf pushLayoutPicker];
                                   }];
     RBAzaharMetalMenuRow* swapRow =
-        [RBAzaharMetalMenuRow rowWithTitle:@"Inverser haut / bas"
-                                   detail:self.swapScreens ? @"Activé" : @"Désactivé"
+        [RBAzaharMetalMenuRow rowWithTitle:AZMLoc(loc, @"Inverser haut / bas", @"Swap Top / Bottom")
+                                   detail:self.swapScreens ? AZMLoc(loc, @"Activé", @"On")
+                                                           : AZMLoc(loc, @"Désactivé", @"Off")
                               destructive:NO
                                   handler:^{
                                       __strong __typeof__(weakSelf) s = weakSelf;
@@ -3621,8 +3694,9 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
                                       [s reloadMenuData];
                                   }];
     RBAzaharMetalMenuRow* hudRow =
-        [RBAzaharMetalMenuRow rowWithTitle:@"Graphique performances Metal"
-                                   detail:self.showHud ? @"Activé" : @"Masqué"
+        [RBAzaharMetalMenuRow rowWithTitle:AZMLoc(loc, @"Graphique performances Metal", @"Metal Performance Graph")
+                                   detail:self.showHud ? AZMLoc(loc, @"Activé", @"On")
+                                                       : AZMLoc(loc, @"Masqué", @"Hidden")
                               destructive:NO
                                   handler:^{
                                       __strong __typeof__(weakSelf) s = weakSelf;
@@ -3630,8 +3704,10 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
                                       [s setPerformanceHudVisible:!s.showHud persist:YES];
                                   }];
     RBAzaharMetalMenuRow* touchRow = [RBAzaharMetalMenuRow
-        rowWithTitle:@"Contrôles tactiles"
-              detail:(_overlayView.controlsHidden && !_skinOverlay.layoutActive) ? @"Masqués" : @"Affichés"
+        rowWithTitle:AZMLoc(loc, @"Contrôles tactiles", @"Touch Controls")
+              detail:(_overlayView.controlsHidden && !_skinOverlay.layoutActive)
+                         ? AZMLoc(loc, @"Masqués", @"Hidden")
+                         : AZMLoc(loc, @"Affichés", @"Visible")
          destructive:NO
              handler:^{
                  __strong __typeof__(weakSelf) s = weakSelf;
@@ -3647,11 +3723,13 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
     const NSUInteger enabledCheats = [self countEnabledCheatsInFile];
     NSString* cheatsDetail =
         (enabledCheats > 0)
-            ? [NSString stringWithFormat:@"%lu actif%@ ›", (unsigned long)enabledCheats,
-                                         enabledCheats > 1 ? @"s" : @""]
-            : @"Aucun ›";
+            ? [NSString stringWithFormat:
+                  (enabledCheats > 1 ? AZMLoc(loc, @"%lu actifs ›", @"%lu active ›")
+                                     : AZMLoc(loc, @"%lu actif ›", @"%lu active ›")),
+                  (unsigned long)enabledCheats]
+            : AZMLoc(loc, @"Aucun ›", @"None ›");
     RBAzaharMetalMenuRow* cheatsRow =
-        [RBAzaharMetalMenuRow rowWithTitle:@"Codes de triche"
+        [RBAzaharMetalMenuRow rowWithTitle:AZMLoc(loc, @"Codes de triche", @"Cheats")
                                    detail:cheatsDetail
                               destructive:NO
                                   handler:^{
@@ -3662,8 +3740,9 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
 
     if ([self hdTexturesPageClass] != nil) {
         RBAzaharMetalMenuRow* hdRow = [RBAzaharMetalMenuRow
-            rowWithTitle:@"Textures HD"
-                  detail:(self.customTexturesEnabled ? @"Activées ›" : @"Désactivées ›")
+            rowWithTitle:AZMLoc(loc, @"Textures HD", @"HD Textures")
+                  detail:(self.customTexturesEnabled ? AZMLoc(loc, @"Activées ›", @"On ›")
+                                                     : AZMLoc(loc, @"Désactivées ›", @"Off ›"))
              destructive:NO
                  handler:^{
                      [weakSelf pushHDTexturesPage];
@@ -3672,7 +3751,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
     }
     if (self.customTexturesEnabled && [self hasSetCustomTexturesABI]) {
         RBAzaharMetalMenuRow* reloadHdRow = [RBAzaharMetalMenuRow
-            rowWithTitle:@"Recharger les textures HD"
+            rowWithTitle:AZMLoc(loc, @"Recharger les textures HD", @"Reload HD Textures")
                   detail:nil
              destructive:NO
                  handler:^{
@@ -3680,15 +3759,14 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
                      if (!s || s->_closed || ![s hasSetCustomTexturesABI]) return;
                      s->_api->set_custom_textures(1);
                      [s closeQuickMenuAndResume];
-                     [s showToast:@"Textures HD rechargées" isError:NO];
+                     [s showToast:AZMLoc([s effectiveLocale], @"Textures HD rechargées", @"HD textures reloaded") isError:NO];
                  }];
         [catalogRows addObject:reloadHdRow];
     }
     if (_translationSession != nil) {
-        NSString* trLocale = [self effectiveLocale];
-        NSString* trSummary = RBTranslationMenuSummary([self effectiveTranslationGameId], trLocale);
+        NSString* trSummary = RBTranslationMenuSummary([self effectiveTranslationGameId], loc);
         RBAzaharMetalMenuRow* trRow = [RBAzaharMetalMenuRow
-            rowWithTitle:RBTranslationMenuTitle(trLocale)
+            rowWithTitle:RBTranslationMenuTitle(loc)
                   detail:(trSummary.length > 0 ? [trSummary stringByAppendingString:@" ›"] : @"›")
              destructive:NO
                  handler:^{
@@ -3700,9 +3778,9 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
     NSString* skinDetail =
         (_skinOverlay.activeSkinName.length > 0)
             ? [_skinOverlay.activeSkinName stringByAppendingString:@" ›"]
-            : @"Par défaut ›";
+            : AZMLoc(loc, @"Par défaut ›", @"Default ›");
     RBAzaharMetalMenuRow* skinRow =
-        [RBAzaharMetalMenuRow rowWithTitle:@"Skin manette 3DS"
+        [RBAzaharMetalMenuRow rowWithTitle:AZMLoc(loc, @"Skin manette 3DS", @"3DS Controller Skin")
                                    detail:skinDetail
                               destructive:NO
                                   handler:^{
@@ -3711,10 +3789,10 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
 
     return @[
         @{@"title" : @"Session", @"rows" : @[ resumeRow, resetRow, quitRow ]},
-        @{@"title" : @"États de sauvegarde", @"rows" : @[ slotRow, saveRow, loadRow ]},
-        @{@"title" : @"Catalogues & Outils 3DS", @"rows" : catalogRows},
+        @{@"title" : AZMLoc(loc, @"États de sauvegarde", @"Save States"), @"rows" : @[ slotRow, saveRow, loadRow ]},
+        @{@"title" : AZMLoc(loc, @"Catalogues & Outils 3DS", @"3DS Catalogs & Tools"), @"rows" : catalogRows},
         @{
-            @"title" : @"Affichage & Skins 3DS",
+            @"title" : AZMLoc(loc, @"Affichage & Skins 3DS", @"3DS Display & Skins"),
             @"rows" : @[ resRow, mfxRow, fiRow, layoutRow, swapRow, skinRow, hudRow, touchRow ]
         },
     ];
@@ -3750,6 +3828,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
     [self updateDisplayRefreshRate];
 
     RBAzaharMetalMenuViewController* vc = [[RBAzaharMetalMenuViewController alloc] init];
+    vc.localeTag = [self effectiveLocale];
     vc.title = [NSString stringWithFormat:@"Azahar Metal • %u×", self.resolutionScale];
     vc.sections = [self buildMenuSections];
     __weak __typeof__(self) weakSelf = self;
@@ -3814,14 +3893,16 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
 
 - (void)pushSaveSlotPicker {
     if (!_menuNav) return;
+    NSString* loc = [self effectiveLocale];
     RBAzaharMetalMenuViewController* sub = [[RBAzaharMetalMenuViewController alloc] init];
-    sub.title = @"Emplacement de sauvegarde";
+    sub.localeTag = loc;
+    sub.title = AZMLoc(loc, @"Emplacement de sauvegarde", @"Save State Slot");
     NSMutableArray<RBAzaharMetalMenuRow*>* rows = [NSMutableArray array];
     __weak __typeof__(self) weakSelf = self;
     for (uint32_t slot = 0; slot <= 5; ++slot) {
         NSString* title =
-            (slot == 0) ? @"Sauvegarde rapide (Slot 0)"
-                        : [NSString stringWithFormat:@"Emplacement %u", slot];
+            (slot == 0) ? AZMLoc(loc, @"Sauvegarde rapide (Slot 0)", @"Quick Save (Slot 0)")
+                        : [NSString stringWithFormat:AZMLoc(loc, @"Emplacement %u", @"Slot %u"), slot];
         RBAzaharMetalMenuRow* r = [RBAzaharMetalMenuRow
             rowWithTitle:title
                   detail:[self formattedDateForSlot:slot]
@@ -3836,7 +3917,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
         r.checked = (_selectedSaveSlot == slot);
         [rows addObject:r];
     }
-    sub.sections = @[ @{@"title" : @"Emplacements", @"rows" : rows} ];
+    sub.sections = @[ @{@"title" : AZMLoc(loc, @"Emplacements", @"Slots"), @"rows" : rows} ];
     sub.onResume = ^{
         [weakSelf closeQuickMenuAndResume];
     };
@@ -3845,14 +3926,16 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
 
 - (void)pushResolutionPicker {
     if (!_menuNav) return;
+    NSString* loc = [self effectiveLocale];
     RBAzaharMetalMenuViewController* sub = [[RBAzaharMetalMenuViewController alloc] init];
-    sub.title = @"Résolution interne Metal";
+    sub.localeTag = loc;
+    sub.title = AZMLoc(loc, @"Résolution interne Metal", @"Metal Internal Resolution");
     NSMutableArray<RBAzaharMetalMenuRow*>* rows = [NSMutableArray array];
     __weak __typeof__(self) weakSelf = self;
     for (NSNumber* scale in @[ @1, @2, @3, @4, @5, @6, @7, @8, @9, @10 ]) {
         const uint32_t sc = scale.unsignedIntValue;
         RBAzaharMetalMenuRow* r =
-            [RBAzaharMetalMenuRow rowWithTitle:[NSString stringWithFormat:@"%u× natif", sc]
+            [RBAzaharMetalMenuRow rowWithTitle:[NSString stringWithFormat:AZMLoc(loc, @"%u× natif", @"%u× native"), sc]
                                        detail:nil
                                   destructive:NO
                                       handler:^{
@@ -3871,7 +3954,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
         r.checked = (self.resolutionScale == sc);
         [rows addObject:r];
     }
-    sub.sections = @[ @{@"title" : @"Échelle interne", @"rows" : rows} ];
+    sub.sections = @[ @{@"title" : AZMLoc(loc, @"Échelle interne", @"Internal Scale"), @"rows" : rows} ];
     sub.onResume = ^{
         [weakSelf closeQuickMenuAndResume];
     };
@@ -3880,8 +3963,10 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
 
 - (void)pushLayoutPicker {
     if (!_menuNav) return;
+    NSString* loc = [self effectiveLocale];
     RBAzaharMetalMenuViewController* sub = [[RBAzaharMetalMenuViewController alloc] init];
-    sub.title = @"Disposition des écrans";
+    sub.localeTag = loc;
+    sub.title = AZMLoc(loc, @"Disposition des écrans", @"Screen Layout");
     NSMutableArray<RBAzaharMetalMenuRow*>* rows = [NSMutableArray array];
     __weak __typeof__(self) weakSelf = self;
     const uint32_t modes[] = {
@@ -3908,7 +3993,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
         r.checked = (self.layoutMode == mode);
         [rows addObject:r];
     }
-    sub.sections = @[ @{@"title" : @"Disposition", @"rows" : rows} ];
+    sub.sections = @[ @{@"title" : AZMLoc(loc, @"Disposition", @"Layout"), @"rows" : rows} ];
     sub.onResume = ^{
         [weakSelf closeQuickMenuAndResume];
     };
@@ -4248,7 +4333,11 @@ static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, co
         vc.skinsDir = [args[@"skinsDir"] isKindOfClass:NSString.class] ? args[@"skinsDir"] : nil;
         vc.frontendDir =
             [args[@"frontendDir"] isKindOfClass:NSString.class] ? args[@"frontendDir"] : nil;
-        vc.uiLocale = [args[@"uiLocale"] isKindOfClass:NSString.class] ? args[@"uiLocale"] : @"fr";
+        vc.uiLocale = [args[@"uiLocale"] isKindOfClass:NSString.class] && [args[@"uiLocale"] length] > 0
+                          ? args[@"uiLocale"]
+                          : ([args[@"locale"] isKindOfClass:NSString.class] && [args[@"locale"] length] > 0
+                                 ? args[@"locale"]
+                                 : (NSLocale.preferredLanguages.firstObject ?: @"en"));
         vc.customTexturesEnabled = (cfg.custom_textures != 0);
         vc.statesDir = statesDir;
         vc.resolutionScale = cfg.resolution_scale;

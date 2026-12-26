@@ -356,7 +356,7 @@ static void DesmumeMetalSetGameOrientationMask(UIInterfaceOrientationMask mask) 
     }
     _menuBtn.tintColor = UIColor.whiteColor;
     _menuBtn.accessibilityIdentifier = @"desmume-metal-menu-button";
-    _menuBtn.accessibilityLabel = @"Menu RewindBox";
+    _menuBtn.accessibilityLabel = @"RewindBox Menu";
     _menuBtn.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.65];
     _menuBtn.layer.cornerRadius = 22.0;
     _menuBtn.layer.borderColor = [UIColor.whiteColor colorWithAlphaComponent:0.35].CGColor;
@@ -374,7 +374,7 @@ static void DesmumeMetalSetGameOrientationMask(UIInterfaceOrientationMask mask) 
         [_perfBtn setTitle:@"FPS" forState:UIControlStateNormal];
     }
     _perfBtn.accessibilityIdentifier = @"desmume-metal-performance-button";
-    _perfBtn.accessibilityLabel = @"Graphique performances";
+    _perfBtn.accessibilityLabel = @"Performance Graph";
     _perfBtn.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.65];
     _perfBtn.layer.cornerRadius = 22.0;
     _perfBtn.layer.borderWidth = 1.25;
@@ -905,7 +905,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
                                                  romTitle:(self.romTitle ?: [self effectiveContentStem])
                                                  cacheDir:(self.cacheDir ?: @"")
                                                 cheatsDir:(self.cheatsDir ?: @"")
-                                                localeTag:(self.localeTag ?: @"fr")];
+                                                localeTag:(self.localeTag.length > 0 ? self.localeTag : @"en")];
     _cheats.hardcoreBlockedProvider = ^BOOL {
         __strong __typeof__(weakSelf) s = weakSelf;
         if (!s) return NO;
@@ -2958,7 +2958,11 @@ static UIViewController* TopPresenterViewController(void) {
                 ? args[@"contentName"]
                 : (romPath.lastPathComponent.stringByDeletingPathExtension ?: @"game");
         NSString* romTitle  = [args[@"title"] isKindOfClass:NSString.class] ? args[@"title"] : romPath.lastPathComponent;
-        NSString* localeTag = [args[@"locale"] isKindOfClass:NSString.class] ? args[@"locale"] : @"en";
+        NSString* localeTag = [args[@"locale"] isKindOfClass:NSString.class] && [args[@"locale"] length] > 0
+                                  ? args[@"locale"]
+                                  : ([args[@"uiLocale"] isKindOfClass:NSString.class] && [args[@"uiLocale"] length] > 0
+                                         ? args[@"uiLocale"]
+                                         : (NSLocale.preferredLanguages.firstObject ?: @"en"));
         NSDictionary* raConfig = RBRATakeLaunchConfiguration(args, @"desmume_metal");
         NSString* raGameHash = [args[@"raGameHash"] isKindOfClass:NSString.class] ? args[@"raGameHash"] : nil;
         NSDictionary* gfxDict = [args[@"graphics"] isKindOfClass:NSDictionary.class] ? args[@"graphics"] : @{};

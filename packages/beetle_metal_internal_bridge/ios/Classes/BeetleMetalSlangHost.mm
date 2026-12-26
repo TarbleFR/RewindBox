@@ -20,6 +20,10 @@
 
 static NSString* const kBMSlangPrefix = @"slang:";
 
+static inline NSString* BMSlangLoc(NSString* _Nullable localeTag, NSString* fr, NSString* en) {
+    return (localeTag.length > 0 && [localeTag.lowercaseString hasPrefix:@"fr"]) ? fr : en;
+}
+
 static NSString* BMSlangDefaultFrontendDir(NSString* frontendDir) {
     if (frontendDir.length > 0) return frontendDir;
     NSString* docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject ?: @"";
@@ -406,13 +410,13 @@ static int BeetleMetalSlangHookCallback(void* user_data,
         NeoSlangProgram* program = nil;
 
         if (!inst || ![storage installationIsComplete:inst]) {
-            errMsg = @"Shader non installé.";
+            errMsg = BMSlangLoc(s.localeTag, @"Shader non installé.", @"Shader not installed.");
         } else if (!device) {
-            errMsg = @"Appareil Metal indisponible.";
+            errMsg = BMSlangLoc(s.localeTag, @"Appareil Metal indisponible.", @"Metal device unavailable.");
         } else {
             NeoShaderResult* val = catalog ? [storage validateInstallation:inst catalog:catalog] : nil;
             if (val && !val.success) {
-                errMsg = val.code ?: @"Validation SHA-256 échouée.";
+                errMsg = val.code ?: BMSlangLoc(s.localeTag, @"Validation SHA-256 échouée.", @"SHA-256 validation failed.");
             } else {
                 NSError* compErr = nil;
                 program = [NeoSlangProgram programWithRoot:[storage filesDirectoryForRevision:inst.revision]
@@ -421,7 +425,8 @@ static int BeetleMetalSlangHookCallback(void* user_data,
                                                iosPlatform:YES
                                                      error:&compErr];
                 if (!program) {
-                    errMsg = compErr.userInfo[NeoSlangErrorCodeKey] ?: @"Échec de compilation Metal Slang.";
+                    errMsg = compErr.userInfo[NeoSlangErrorCodeKey]
+                                 ?: BMSlangLoc(s.localeTag, @"Échec de compilation Metal Slang.", @"Metal Slang compilation failed.");
                 }
             }
         }
@@ -452,7 +457,7 @@ static int BeetleMetalSlangHookCallback(void* user_data,
             }
         } else {
             std::lock_guard<std::mutex> lk(s->_chainMutex);
-            s->_lastErrorMessage = errMsg ?: @"Échec du chargement Slang.";
+            s->_lastErrorMessage = errMsg ?: BMSlangLoc(s.localeTag, @"Échec du chargement Slang.", @"Slang shader load failed.");
         }
         s->_compiling.store(false, std::memory_order_release);
         [s notifyChangedOnMain];
@@ -480,7 +485,7 @@ static int BeetleMetalSlangHookCallback(void* user_data,
     if (!entry || !catalog) {
         {
             std::lock_guard<std::mutex> lk(_chainMutex);
-            _lastErrorMessage = @"Entrée introuvable dans le catalogue Slang.";
+            _lastErrorMessage = BMSlangLoc(self.localeTag, @"Entrée introuvable dans le catalogue Slang.", @"Entry not found in Slang catalog.");
         }
         [self notifyChangedOnMain];
         return;
@@ -500,7 +505,7 @@ static int BeetleMetalSlangHookCallback(void* user_data,
                    } else {
                        {
                            std::lock_guard<std::mutex> lk(s->_chainMutex);
-                           s->_lastErrorMessage = result.code ?: @"Téléchargement échoué.";
+                           s->_lastErrorMessage = result.code ?: BMSlangLoc(s.localeTag, @"Téléchargement échoué.", @"Download failed.");
                        }
                        [s notifyChangedOnMain];
                    }

@@ -820,8 +820,13 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 }
 @end
 
+static inline NSString* BMLoc(NSString* _Nullable localeTag, NSString* fr, NSString* en) {
+    return (localeTag.length > 0 && [localeTag.lowercaseString hasPrefix:@"fr"]) ? fr : en;
+}
+
 @interface RBBeetleMetalMenuViewController : UITableViewController
 @property(nonatomic, copy) NSArray<NSDictionary*>* sections;
+@property(nonatomic, copy, nullable) NSString* localeTag;
 @property(nonatomic, copy, nullable) void (^onWillAppear)(void);
 @property(nonatomic, copy) void (^onResume)(void);
 @property(nonatomic, copy) void (^onQuit)(void);
@@ -848,14 +853,14 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     }
     if (self.navigationController == nil || self.navigationController.viewControllers.count <= 1) {
         self.navigationItem.leftBarButtonItem =
-            [[UIBarButtonItem alloc] initWithTitle:@"Quitter"
+            [[UIBarButtonItem alloc] initWithTitle:BMLoc(self.localeTag, @"Quitter", @"Quit")
                                              style:UIBarButtonItemStylePlain
                                             target:self
                                             action:@selector(quitTapped)];
         self.navigationItem.leftBarButtonItem.tintColor = UIColor.systemRedColor;
     }
     self.navigationItem.rightBarButtonItem =
-        [[UIBarButtonItem alloc] initWithTitle:@"Reprendre"
+        [[UIBarButtonItem alloc] initWithTitle:BMLoc(self.localeTag, @"Reprendre", @"Resume")
                                          style:UIBarButtonItemStyleDone
                                         target:self
                                         action:@selector(resumeTapped)];
@@ -1280,7 +1285,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     _menuButton.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.28].CGColor;
     _menuButton.layer.borderWidth = 1;
     _menuButton.accessibilityIdentifier = @"beetle-metal-game-menu";
-    _menuButton.accessibilityLabel = @"Menu PlayStation";
+    _menuButton.accessibilityLabel = @"PlayStation Menu";
     [_menuButton addTarget:self action:@selector(openQuickMenu) forControlEvents:UIControlEventTouchUpInside];
     [self.view addSubview:_menuButton];
 
@@ -1593,27 +1598,28 @@ static const int kBeetleMetalStateSlots = 5;
 }
 
 - (NSString*)slotLabel:(int)slot {
-    return (slot <= 0) ? @"Rapide" : [NSString stringWithFormat:@"Slot %d", slot];
+    NSString* loc = [self translationLocale];
+    return (slot <= 0) ? BMLoc(loc, @"Rapide", @"Quick")
+                       : [NSString stringWithFormat:BMLoc(loc, @"Slot %d", @"Slot %d"), slot];
 }
 
 - (NSString*)stateDateDetailForSlot:(int)slot {
+    NSString* loc = [self translationLocale];
     NSString* path = [self existingStatePathForSlot:slot];
-    if (!path) return @"Vide";
+    if (!path) return BMLoc(loc, @"Vide", @"Empty");
     NSDictionary* attrs = [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
     NSDate* date = attrs.fileModificationDate;
-    if (!date) return @"Présente";
-    static NSDateFormatter* fmt = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        fmt = [[NSDateFormatter alloc] init];
-        fmt.dateStyle = NSDateFormatterShortStyle;
-        fmt.timeStyle = NSDateFormatterShortStyle;
-    });
-    return [fmt stringFromDate:date] ?: @"Présente";
+    if (!date) return BMLoc(loc, @"Présente", @"Saved");
+    NSDateFormatter* fmt = [[NSDateFormatter alloc] init];
+    fmt.locale = [NSLocale localeWithLocaleIdentifier:loc];
+    fmt.dateStyle = NSDateFormatterShortStyle;
+    fmt.timeStyle = NSDateFormatterShortStyle;
+    return [fmt stringFromDate:date] ?: BMLoc(loc, @"Présente", @"Saved");
 }
 
 - (void)performSaveStateSlot:(int)slot closeMenu:(BOOL)closeMenu {
     if (!self.api || !self.instance) return;
+    NSString* loc = [self translationLocale];
     if (self.statesDir.length > 0) {
         [NSFileManager.defaultManager createDirectoryAtPath:self.statesDir
                                 withIntermediateDirectories:YES
@@ -1624,28 +1630,29 @@ static const int kBeetleMetalStateSlots = 5;
     const int rc = self.api->save_state_file(self.instance, p.fileSystemRepresentation);
     if (closeMenu) [self closeQuickMenuAndResume];
     NSString* label = [self slotLabel:slot];
-    [self showToast:(rc == 0 ? [NSString stringWithFormat:@"Sauvegarde %@ enregistrée", label]
-                             : [NSString stringWithFormat:@"Échec sauvegarde %@", label])];
+    [self showToast:(rc == 0 ? [NSString stringWithFormat:BMLoc(loc, @"Sauvegarde %@ enregistrée", @"Saved state to %@"), label]
+                             : [NSString stringWithFormat:BMLoc(loc, @"Échec sauvegarde %@", @"Failed to save %@"), label])];
 }
 
 - (void)performLoadStateSlot:(int)slot closeMenu:(BOOL)closeMenu {
     if (!self.api || !self.instance) return;
+    NSString* loc = [self translationLocale];
     if (_achievements && _achievements.hardcoreRestrictionsActive) {
         if (closeMenu) [self closeQuickMenuAndResume];
-        [self showToast:@"Chargement bloqué (Mode Hardcore RA)"];
+        [self showToast:BMLoc(loc, @"Chargement bloqué (Mode Hardcore RA)", @"Loading blocked (RA Hardcore Mode)")];
         return;
     }
     NSString* p = [self existingStatePathForSlot:slot];
     NSString* label = [self slotLabel:slot];
     if (!p) {
         if (closeMenu) [self closeQuickMenuAndResume];
-        [self showToast:[NSString stringWithFormat:@"Aucune sauvegarde %@", label]];
+        [self showToast:[NSString stringWithFormat:BMLoc(loc, @"Aucune sauvegarde %@", @"No saved state in %@"), label]];
         return;
     }
     const int rc = self.api->load_state_file(self.instance, p.fileSystemRepresentation);
     if (closeMenu) [self closeQuickMenuAndResume];
-    [self showToast:(rc == 0 ? [NSString stringWithFormat:@"Sauvegarde %@ chargée", label]
-                             : [NSString stringWithFormat:@"Échec du chargement %@", label])];
+    [self showToast:(rc == 0 ? [NSString stringWithFormat:BMLoc(loc, @"Sauvegarde %@ chargée", @"Loaded state from %@"), label]
+                             : [NSString stringWithFormat:BMLoc(loc, @"Échec du chargement %@", @"Failed to load %@"), label])];
 }
 
 - (void)performQuickSaveSlot1 {
@@ -1659,11 +1666,12 @@ static const int kBeetleMetalStateSlots = 5;
 - (void)pushStateSlotsPageSaving:(BOOL)saving {
     if (!_menuNav) return;
     __weak __typeof__(self) weakSelf = self;
+    NSString* loc = [self translationLocale];
     const BOOL hardcoreBlocked = !saving && (_achievements != nil && _achievements.hardcoreRestrictionsActive);
     NSMutableArray* rows = [NSMutableArray array];
     for (int slot = 1; slot <= kBeetleMetalStateSlots; ++slot) {
-        NSString* title = [NSString stringWithFormat:@"Slot %d", slot];
-        NSString* detail = hardcoreBlocked ? @"Bloqué (Hardcore)" : [self stateDateDetailForSlot:slot];
+        NSString* title = [NSString stringWithFormat:BMLoc(loc, @"Slot %d", @"Slot %d"), slot];
+        NSString* detail = hardcoreBlocked ? BMLoc(loc, @"Bloqué (Hardcore)", @"Blocked (Hardcore)") : [self stateDateDetailForSlot:slot];
         [rows addObject:[RBBeetleMetalMenuRow rowWithTitle:title detail:detail destructive:NO handler:^{
             __typeof__(self) s = weakSelf;
             if (!s) return;
@@ -1675,8 +1683,10 @@ static const int kBeetleMetalStateSlots = 5;
         }]];
     }
     RBBeetleMetalMenuViewController* page = [[RBBeetleMetalMenuViewController alloc] init];
-    page.title = saving ? @"Sauvegarder (Slots)" : @"Charger une sauvegarde";
-    page.sections = @[ @{ @"title" : @"Slots compatibles Libretro (1 à 5)", @"rows" : rows } ];
+    page.localeTag = loc;
+    page.title = saving ? BMLoc(loc, @"Sauvegarder (Slots)", @"Save State (Slots)")
+                        : BMLoc(loc, @"Charger une sauvegarde", @"Load State");
+    page.sections = @[ @{ @"title" : BMLoc(loc, @"Slots compatibles Libretro (1 à 5)", @"Libretro-compatible slots (1 to 5)"), @"rows" : rows } ];
     page.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
     page.onQuit = ^{ [weakSelf stopAndDismiss]; };
     [_menuNav pushViewController:page animated:YES];
@@ -1869,14 +1879,16 @@ static const int kBeetleMetalStateSlots = 5;
                                                           instance:self.instance
                                                        frontendDir:self.frontendDir
                                                            gameKey:self.gameKey];
+        _slangHost.localeTag = [self translationLocale];
         _shaderScopeGame = _slangHost.hasGameSpecificShader;
         _slangHost.onStateChanged = ^{
             __typeof__(self) s = weakSelf;
             if (!s) return;
             [s reloadMenuData];
             UIViewController* top = s->_menuNav.topViewController;
+            NSString* slangTitle = BMLoc([s translationLocale], @"Shaders Slang", @"Slang Shaders");
             if ([top isKindOfClass:RBBeetleMetalMenuViewController.class] &&
-                [top.title isEqualToString:@"Shaders Slang"]) {
+                [top.title isEqualToString:slangTitle]) {
                 RBBeetleMetalMenuViewController* p = (RBBeetleMetalMenuViewController*)top;
                 p.sections = [s buildSlangPageSections];
                 [p.tableView reloadData];
@@ -2380,96 +2392,97 @@ static const int kBeetleMetalStateSlots = 5;
     [_perfOverlay updateWithSnapshot:snap];
 }
 
-static NSString* ControllerModeShortLabel(uint32_t mode) {
+static NSString* ControllerModeShortLabel(uint32_t mode, NSString* loc) {
     switch (mode) {
-        case NEO_PS1_CTRL_AUTO:              return @"Automatique";
-        case NEO_PS1_CTRL_DIGITAL:           return @"Numérique";
+        case NEO_PS1_CTRL_AUTO:              return BMLoc(loc, @"Automatique", @"Automatic");
+        case NEO_PS1_CTRL_DIGITAL:           return BMLoc(loc, @"Numérique", @"Digital");
         case NEO_PS1_CTRL_DUALSHOCK_DIGITAL: return @"DualShock (0x41)";
-        case NEO_PS1_CTRL_DUALSHOCK:         return @"DualShock analog.";
-        case NEO_PS1_CTRL_ANALOG:            return @"Analogique compat.";
-        case NEO_PS1_CTRL_NONE:              return @"Aucun";
-        default:                             return @"Automatique";
+        case NEO_PS1_CTRL_DUALSHOCK:         return BMLoc(loc, @"DualShock analog.", @"DualShock Analog");
+        case NEO_PS1_CTRL_ANALOG:            return BMLoc(loc, @"Analogique compat.", @"Analog Compat.");
+        case NEO_PS1_CTRL_NONE:              return BMLoc(loc, @"Aucun", @"None");
+        default:                             return BMLoc(loc, @"Automatique", @"Automatic");
     }
 }
 
-static NSString* ControllerModeFullLabel(uint32_t mode) {
+static NSString* ControllerModeFullLabel(uint32_t mode, NSString* loc) {
     switch (mode) {
-        case NEO_PS1_CTRL_AUTO:              return @"Automatique";
-        case NEO_PS1_CTRL_DIGITAL:           return @"Manette PlayStation numérique";
-        case NEO_PS1_CTRL_DUALSHOCK_DIGITAL: return @"DualShock avec démarrage numérique";
-        case NEO_PS1_CTRL_DUALSHOCK:         return @"DualShock analogique";
-        case NEO_PS1_CTRL_ANALOG:            return @"Contrôleur analogique compatible";
-        case NEO_PS1_CTRL_NONE:              return @"Aucun périphérique";
-        default:                             return @"Automatique";
+        case NEO_PS1_CTRL_AUTO:              return BMLoc(loc, @"Automatique", @"Automatic");
+        case NEO_PS1_CTRL_DIGITAL:           return BMLoc(loc, @"Manette PlayStation numérique", @"PlayStation Digital Controller");
+        case NEO_PS1_CTRL_DUALSHOCK_DIGITAL: return BMLoc(loc, @"DualShock avec démarrage numérique", @"DualShock (Digital Startup)");
+        case NEO_PS1_CTRL_DUALSHOCK:         return BMLoc(loc, @"DualShock analogique", @"DualShock Analog");
+        case NEO_PS1_CTRL_ANALOG:            return BMLoc(loc, @"Contrôleur analogique compatible", @"Compatible Analog Controller");
+        case NEO_PS1_CTRL_NONE:              return BMLoc(loc, @"Aucun périphérique", @"No Device");
+        default:                             return BMLoc(loc, @"Automatique", @"Automatic");
     }
 }
 
-static NSString* ControllerModeDetail(uint32_t mode) {
+static NSString* ControllerModeDetail(uint32_t mode, NSString* loc) {
     switch (mode) {
-        case NEO_PS1_CTRL_AUTO:              return @"Base PS1 + 0x41";
+        case NEO_PS1_CTRL_AUTO:              return BMLoc(loc, @"Base PS1 + 0x41", @"PS1 Base + 0x41");
         case NEO_PS1_CTRL_DIGITAL:           return @"SCPH-1080 (0x41)";
         case NEO_PS1_CTRL_DUALSHOCK_DIGITAL: return @"0x41 → 0x73 auto";
-        case NEO_PS1_CTRL_DUALSHOCK:         return @"Analogique 0x73";
+        case NEO_PS1_CTRL_DUALSHOCK:         return BMLoc(loc, @"Analogique 0x73", @"Analog 0x73");
         case NEO_PS1_CTRL_ANALOG:            return @"DualAnalog 0x73";
-        case NEO_PS1_CTRL_NONE:              return @"Débranché";
+        case NEO_PS1_CTRL_NONE:              return BMLoc(loc, @"Débranché", @"Unplugged");
         default:                             return nil;
     }
 }
 
-static NSString* LeftStickDpadLabel(uint8_t mode) {
+static NSString* LeftStickDpadLabel(uint8_t mode, NSString* loc) {
     switch (mode) {
-        case 1:  return @"Forcé (toujours)";
-        case 2:  return @"Désactivé";
-        default: return @"Auto (jeux numériques)";
+        case 1:  return BMLoc(loc, @"Forcé (toujours)", @"Forced (always)");
+        case 2:  return BMLoc(loc, @"Désactivé", @"Off");
+        default: return BMLoc(loc, @"Auto (jeux numériques)", @"Auto (digital games)");
     }
 }
 
-static NSString* RightStickModeShortLabel(uint32_t mode) {
+static NSString* RightStickModeShortLabel(uint32_t mode, NSString* loc) {
     switch (mode) {
-        case RBBMRightStickAuto:    return @"Automatique";
+        case RBBMRightStickAuto:    return BMLoc(loc, @"Automatique", @"Automatic");
         case RBBMRightStickL2R2:    return @"L2 / R2";
-        case RBBMRightStickL2R2Inv: return @"L2 / R2 inv.";
+        case RBBMRightStickL2R2Inv: return BMLoc(loc, @"L2 / R2 inv.", @"L2 / R2 inv.");
         case RBBMRightStickL1R1:    return @"L1 / R1";
-        case RBBMRightStickL1R1Inv: return @"L1 / R1 inv.";
-        case RBBMRightStick4Axis:   return @"4 axes (L1/R1+L2/R2)";
-        case RBBMRightStickNative:  return @"Natif DualShock";
-        default:                    return @"Automatique";
+        case RBBMRightStickL1R1Inv: return BMLoc(loc, @"L1 / R1 inv.", @"L1 / R1 inv.");
+        case RBBMRightStick4Axis:   return BMLoc(loc, @"4 axes (L1/R1+L2/R2)", @"4-Axis (L1/R1+L2/R2)");
+        case RBBMRightStickNative:  return BMLoc(loc, @"Natif DualShock", @"Native DualShock");
+        default:                    return BMLoc(loc, @"Automatique", @"Automatic");
     }
 }
 
-static NSString* RightStickModeFullLabel(uint32_t mode) {
+static NSString* RightStickModeFullLabel(uint32_t mode, NSString* loc) {
     switch (mode) {
-        case RBBMRightStickAuto:    return @"Automatique (Caméra PS1)";
-        case RBBMRightStickL2R2:    return @"Caméra L2 / R2";
-        case RBBMRightStickL2R2Inv: return @"Caméra L2 / R2 inversée";
-        case RBBMRightStickL1R1:    return @"Caméra L1 / R1";
-        case RBBMRightStickL1R1Inv: return @"Caméra L1 / R1 inversée";
-        case RBBMRightStick4Axis:   return @"4 axes (L1/R1 + L2/R2)";
-        case RBBMRightStickNative:  return @"Natif (DualShock uniquement)";
-        default:                    return @"Automatique (Caméra PS1)";
+        case RBBMRightStickAuto:    return BMLoc(loc, @"Automatique (Caméra PS1)", @"Automatic (PS1 Camera)");
+        case RBBMRightStickL2R2:    return BMLoc(loc, @"Caméra L2 / R2", @"L2 / R2 Camera");
+        case RBBMRightStickL2R2Inv: return BMLoc(loc, @"Caméra L2 / R2 inversée", @"L2 / R2 Camera (Inverted)");
+        case RBBMRightStickL1R1:    return BMLoc(loc, @"Caméra L1 / R1", @"L1 / R1 Camera");
+        case RBBMRightStickL1R1Inv: return BMLoc(loc, @"Caméra L1 / R1 inversée", @"L1 / R1 Camera (Inverted)");
+        case RBBMRightStick4Axis:   return BMLoc(loc, @"4 axes (L1/R1 + L2/R2)", @"4-Axis (L1/R1 + L2/R2)");
+        case RBBMRightStickNative:  return BMLoc(loc, @"Natif (DualShock uniquement)", @"Native (DualShock only)");
+        default:                    return BMLoc(loc, @"Automatique (Caméra PS1)", @"Automatic (PS1 Camera)");
     }
 }
 
-static NSString* RightStickModeDetail(uint32_t mode) {
+static NSString* RightStickModeDetail(uint32_t mode, NSString* loc) {
     switch (mode) {
-        case RBBMRightStickAuto:    return @"Spyro→L2/R2 · SH→L1/R1 · GT→Natif";
-        case RBBMRightStickL2R2:    return @"Gauche = R2 · Droite = L2";
-        case RBBMRightStickL2R2Inv: return @"Gauche = L2 · Droite = R2";
-        case RBBMRightStickL1R1:    return @"Gauche = L1 · Droite = R1";
-        case RBBMRightStickL1R1Inv: return @"Gauche = R1 · Droite = L1";
+        case RBBMRightStickAuto:    return BMLoc(loc, @"Spyro→L2/R2 · SH→L1/R1 · GT→Natif", @"Spyro→L2/R2 · SH→L1/R1 · GT→Native");
+        case RBBMRightStickL2R2:    return BMLoc(loc, @"Gauche = R2 · Droite = L2", @"Left = R2 · Right = L2");
+        case RBBMRightStickL2R2Inv: return BMLoc(loc, @"Gauche = L2 · Droite = R2", @"Left = L2 · Right = R2");
+        case RBBMRightStickL1R1:    return BMLoc(loc, @"Gauche = L1 · Droite = R1", @"Left = L1 · Right = R1");
+        case RBBMRightStickL1R1Inv: return BMLoc(loc, @"Gauche = R1 · Droite = L1", @"Left = R1 · Right = L1");
         case RBBMRightStick4Axis:   return @"X = L1/R1 · Y = L2/R2";
-        case RBBMRightStickNative:  return @"Axes analogiques droits bruts";
+        case RBBMRightStickNative:  return BMLoc(loc, @"Axes analogiques droits bruts", @"Raw right analog axes");
         default:                    return nil;
     }
 }
 
 - (NSString*)rightStickStatusSummary {
+    NSString* loc = [self translationLocale];
     const uint32_t mode = RBBMSanitizeRightStickMode(self.rightStickCameraMode);
     if (mode == RBBMRightStickAuto) {
         const uint32_t eff = [self effectiveRightStickModeForPort:0];
-        return [NSString stringWithFormat:@"Auto (%@) ›", RightStickModeShortLabel(eff)];
+        return [NSString stringWithFormat:@"Auto (%@) ›", RightStickModeShortLabel(eff, loc)];
     }
-    return [RightStickModeShortLabel(mode) stringByAppendingString:@" ›"];
+    return [RightStickModeShortLabel(mode, loc) stringByAppendingString:@" ›"];
 }
 
 - (void)applyLeftStickMode:(uint8_t)mode persist:(BOOL)persist {
@@ -2502,11 +2515,12 @@ static NSString* RightStickModeDetail(uint32_t mode) {
 - (void)pushLeftStickModePage {
     if (!_menuNav) return;
     __weak __typeof__(self) weakSelf = self;
+    NSString* loc = [self translationLocale];
     const uint8_t current = self.graphicsConfig.left_stick_to_dpad;
     NSArray<NSDictionary*>* opts = @[
-        @{ @"mode" : @0, @"title" : @"Automatique", @"detail" : @"Jeux numériques (0x41)" },
-        @{ @"mode" : @1, @"title" : @"Forcé (toujours actif)", @"detail" : @"Stick gauche → Croix partout" },
-        @{ @"mode" : @2, @"title" : @"Désactivé", @"detail" : @"Stick analogique natif uniquement" },
+        @{ @"mode" : @0, @"title" : BMLoc(loc, @"Automatique", @"Automatic"), @"detail" : BMLoc(loc, @"Jeux numériques (0x41)", @"Digital games (0x41)") },
+        @{ @"mode" : @1, @"title" : BMLoc(loc, @"Forcé (toujours actif)", @"Forced (always on)"), @"detail" : BMLoc(loc, @"Stick gauche → Croix partout", @"Left stick → D-Pad everywhere") },
+        @{ @"mode" : @2, @"title" : BMLoc(loc, @"Désactivé", @"Off"), @"detail" : BMLoc(loc, @"Stick analogique natif uniquement", @"Native analog stick only") },
     ];
     NSMutableArray* rows = [NSMutableArray array];
     for (NSDictionary* opt in opts) {
@@ -2517,17 +2531,19 @@ static NSString* RightStickModeDetail(uint32_t mode) {
                                                                handler:^{
             __typeof__(self) s = weakSelf;
             if (!s) return;
+            NSString* sLoc = [s translationLocale];
             [s applyLeftStickMode:mode persist:YES];
             [s reloadMenuData];
             [s->_menuNav popViewControllerAnimated:YES];
-            [s showToast:[NSString stringWithFormat:@"Stick gauche : %@", LeftStickDpadLabel(mode)]];
+            [s showToast:[NSString stringWithFormat:BMLoc(sLoc, @"Stick gauche : %@", @"Left stick: %@"), LeftStickDpadLabel(mode, sLoc)]];
         }];
         row.checked = (mode == current);
         [rows addObject:row];
     }
     RBBeetleMetalMenuViewController* page = [[RBBeetleMetalMenuViewController alloc] init];
-    page.title = @"Stick gauche → Croix";
-    page.sections = @[ @{ @"title" : @"Déplacement au stick gauche (enregistré pour ce jeu)", @"rows" : rows } ];
+    page.localeTag = loc;
+    page.title = BMLoc(loc, @"Stick gauche → Croix", @"Left Stick → D-Pad");
+    page.sections = @[ @{ @"title" : BMLoc(loc, @"Déplacement au stick gauche (enregistré pour ce jeu)", @"Left stick movement (saved for this game)"), @"rows" : rows } ];
     page.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
     page.onQuit = ^{ [weakSelf stopAndDismiss]; };
     [_menuNav pushViewController:page animated:YES];
@@ -2536,6 +2552,7 @@ static NSString* RightStickModeDetail(uint32_t mode) {
 - (void)pushRightStickModePage {
     if (!_menuNav) return;
     __weak __typeof__(self) weakSelf = self;
+    NSString* loc = [self translationLocale];
     static const uint32_t kModes[] = {
         RBBMRightStickAuto,
         RBBMRightStickL2R2,
@@ -2549,25 +2566,27 @@ static NSString* RightStickModeDetail(uint32_t mode) {
     NSMutableArray* rows = [NSMutableArray array];
     for (size_t i = 0; i < sizeof(kModes) / sizeof(kModes[0]); ++i) {
         const uint32_t mode = kModes[i];
-        RBBeetleMetalMenuRow* row = [RBBeetleMetalMenuRow rowWithTitle:RightStickModeFullLabel(mode)
-                                                                detail:RightStickModeDetail(mode)
+        RBBeetleMetalMenuRow* row = [RBBeetleMetalMenuRow rowWithTitle:RightStickModeFullLabel(mode, loc)
+                                                                detail:RightStickModeDetail(mode, loc)
                                                            destructive:NO
                                                                handler:^{
             __typeof__(self) s = weakSelf;
             if (!s) return;
+            NSString* sLoc = [s translationLocale];
             [s applyRightStickMode:mode persist:YES];
             [s reloadMenuData];
             [s->_menuNav popViewControllerAnimated:YES];
-            [s showToast:[NSString stringWithFormat:@"Stick droit : %@", RightStickModeShortLabel(mode)]];
+            [s showToast:[NSString stringWithFormat:BMLoc(sLoc, @"Stick droit : %@", @"Right stick: %@"), RightStickModeShortLabel(mode, sLoc)]];
         }];
         row.checked = (mode == current);
         [rows addObject:row];
     }
     const uint32_t eff = [self effectiveRightStickModeForPort:0];
-    NSString* header = [NSString stringWithFormat:@"Actif : %@ (enregistré pour ce jeu)",
-                        RightStickModeFullLabel(eff)];
+    NSString* header = [NSString stringWithFormat:BMLoc(loc, @"Actif : %@ (enregistré pour ce jeu)", @"Active: %@ (saved for this game)"),
+                        RightStickModeFullLabel(eff, loc)];
     RBBeetleMetalMenuViewController* page = [[RBBeetleMetalMenuViewController alloc] init];
-    page.title = @"Stick droit → Caméra";
+    page.localeTag = loc;
+    page.title = BMLoc(loc, @"Stick droit → Caméra", @"Right Stick → Camera");
     page.sections = @[ @{ @"title" : header, @"rows" : rows } ];
     page.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
     page.onQuit = ^{ [weakSelf stopAndDismiss]; };
@@ -2575,8 +2594,9 @@ static NSString* RightStickModeDetail(uint32_t mode) {
 }
 
 - (NSString*)portStatusSummary:(uint32_t)port {
+    NSString* loc = [self translationLocale];
     const uint32_t mode = (port == 0) ? self.port1ControllerMode : self.port2ControllerMode;
-    NSString* base = ControllerModeShortLabel(mode);
+    NSString* base = ControllerModeShortLabel(mode, loc);
     NeoBeetleMetalPortInfo pi{};
     if ([self queryPortInfo:port outInfo:&pi] && pi.last_reply_id != 0) {
         return [NSString stringWithFormat:@"%@ (0x%02X) ›", base, (unsigned)pi.last_reply_id];
@@ -2605,6 +2625,7 @@ static NSString* RightStickModeDetail(uint32_t mode) {
 - (void)pushControllerModePageForPort:(uint32_t)port {
     if (!_menuNav) return;
     __weak __typeof__(self) weakSelf = self;
+    NSString* loc = [self translationLocale];
     static const uint32_t kCtrlModes[] = {
         NEO_PS1_CTRL_AUTO,
         NEO_PS1_CTRL_DIGITAL,
@@ -2617,45 +2638,47 @@ static NSString* RightStickModeDetail(uint32_t mode) {
     NSMutableArray* rows = [NSMutableArray array];
     for (size_t i = 0; i < sizeof(kCtrlModes) / sizeof(kCtrlModes[0]); ++i) {
         const uint32_t mode = kCtrlModes[i];
-        RBBeetleMetalMenuRow* row = [RBBeetleMetalMenuRow rowWithTitle:ControllerModeFullLabel(mode)
-                                                                detail:ControllerModeDetail(mode)
+        RBBeetleMetalMenuRow* row = [RBBeetleMetalMenuRow rowWithTitle:ControllerModeFullLabel(mode, loc)
+                                                                detail:ControllerModeDetail(mode, loc)
                                                            destructive:NO
                                                                handler:^{
             __typeof__(self) s = weakSelf;
             if (!s) return;
+            NSString* sLoc = [s translationLocale];
             [s applyPort:port controllerMode:mode persist:YES];
             [s reloadMenuData];
             [s->_menuNav popViewControllerAnimated:YES];
-            [s showToast:[NSString stringWithFormat:@"Port %u : %@", port + 1u, ControllerModeShortLabel(mode)]];
+            [s showToast:[NSString stringWithFormat:BMLoc(sLoc, @"Port %u : %@", @"Port %u: %@"), port + 1u, ControllerModeShortLabel(mode, sLoc)]];
         }];
         row.checked = (mode == current);
         [rows addObject:row];
     }
 
-    NSString* header = [NSString stringWithFormat:@"Manette Port %u (enregistré pour ce jeu)", port + 1u];
+    NSString* header = [NSString stringWithFormat:BMLoc(loc, @"Manette Port %u (enregistré pour ce jeu)", @"Port %u Controller (saved for this game)"), port + 1u];
     NeoBeetleMetalPortInfo pi{};
     if ([self queryPortInfo:port outInfo:&pi]) {
-        header = [NSString stringWithFormat:@"Port %u · actif : %s (0x%02X, %u lectures)",
+        header = [NSString stringWithFormat:BMLoc(loc, @"Port %u · actif : %s (0x%02X, %u lectures)", @"Port %u · active: %s (0x%02X, %u polls)"),
                   port + 1u, pi.effective_name, (unsigned)pi.last_reply_id, pi.sio_poll_count];
     }
 
     RBBeetleMetalMenuViewController* page = [[RBBeetleMetalMenuViewController alloc] init];
-    page.title = [NSString stringWithFormat:@"Manette Port %u", port + 1u];
+    page.localeTag = loc;
+    page.title = [NSString stringWithFormat:BMLoc(loc, @"Manette Port %u", @"Port %u Controller"), port + 1u];
     page.sections = @[ @{ @"title" : header, @"rows" : rows } ];
     page.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
     page.onQuit = ^{ [weakSelf stopAndDismiss]; };
     [_menuNav pushViewController:page animated:YES];
 }
 
-static NSString* AspectModeLabel(uint32_t m) {
+static NSString* AspectModeLabel(uint32_t m, NSString* loc) {
     switch (m) {
         case NEO_PS1_ASPECT_16_9:   return @"16:9";
         case NEO_PS1_ASPECT_16_10:  return @"16:10";
-        case NEO_PS1_ASPECT_19_5_9: return @"19,5:9";
+        case NEO_PS1_ASPECT_19_5_9: return BMLoc(loc, @"19,5:9", @"19.5:9");
         case NEO_PS1_ASPECT_20_9:   return @"20:9";
         case NEO_PS1_ASPECT_21_9:   return @"21:9";
-        case NEO_PS1_ASPECT_STRETCH:return @"Étiré";
-        case NEO_PS1_ASPECT_INTEGER:return @"Échelle entière";
+        case NEO_PS1_ASPECT_STRETCH:return BMLoc(loc, @"Étiré", @"Stretch");
+        case NEO_PS1_ASPECT_INTEGER:return BMLoc(loc, @"Échelle entière", @"Integer Scale");
         case NEO_PS1_ASPECT_AUTO_4_3:
         default:                    return @"Auto (4:3)";
     }
@@ -2664,6 +2687,7 @@ static NSString* AspectModeLabel(uint32_t m) {
 - (void)pushAspectModePage {
     if (!_menuNav) return;
     __weak __typeof__(self) weakSelf = self;
+    NSString* loc = [self translationLocale];
     static const uint32_t kModes[] = {
         NEO_PS1_ASPECT_AUTO_4_3,
         NEO_PS1_ASPECT_STRETCH,
@@ -2679,9 +2703,9 @@ static NSString* AspectModeLabel(uint32_t m) {
     for (size_t i = 0; i < sizeof(kModes) / sizeof(kModes[0]); ++i) {
         const uint32_t mode = kModes[i];
         NSString* detail = (mode == NEO_PS1_ASPECT_STRETCH)
-            ? @"Plein écran"
-            : ((mode == NEO_PS1_ASPECT_AUTO_4_3) ? @"Rapport natif" : nil);
-        RBBeetleMetalMenuRow* row = [RBBeetleMetalMenuRow rowWithTitle:AspectModeLabel(mode)
+            ? BMLoc(loc, @"Plein écran", @"Full screen")
+            : ((mode == NEO_PS1_ASPECT_AUTO_4_3) ? BMLoc(loc, @"Rapport natif", @"Native ratio") : nil);
+        RBBeetleMetalMenuRow* row = [RBBeetleMetalMenuRow rowWithTitle:AspectModeLabel(mode, loc)
                                                                 detail:detail
                                                            destructive:NO
                                                                handler:^{
@@ -2697,8 +2721,9 @@ static NSString* AspectModeLabel(uint32_t m) {
         [rows addObject:row];
     }
     RBBeetleMetalMenuViewController* page = [[RBBeetleMetalMenuViewController alloc] init];
-    page.title = @"Format d’écran";
-    page.sections = @[ @{ @"title" : @"Rapport d’affichage", @"rows" : rows } ];
+    page.localeTag = loc;
+    page.title = BMLoc(loc, @"Format d’écran", @"Aspect Ratio");
+    page.sections = @[ @{ @"title" : BMLoc(loc, @"Rapport d’affichage", @"Display Ratio"), @"rows" : rows } ];
     page.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
     page.onQuit = ^{ [weakSelf stopAndDismiss]; };
     [_menuNav pushViewController:page animated:YES];
@@ -2707,39 +2732,40 @@ static NSString* AspectModeLabel(uint32_t m) {
 - (void)pushFrameInterpPage {
     if (!_menuNav) return;
     __weak __typeof__(self) weakSelf = self;
+    NSString* loc = [self translationLocale];
     const BOOL fiSupported = (NSClassFromString(@"MTLFXFrameInterpolatorDescriptor") != nil);
     const NeoBeetleMetalGraphicsConfig g = self.graphicsConfig;
     const BOOL fiOn = (g.frame_interp_mode != NEO_PS1_FI_OFF);
     const BOOL hz120 = (g.frame_interp_target_hz >= 100);
     const BOOL screen120 = RBFoldableSupportsProMotion120Hz(self.isViewLoaded ? self.view : nil);
 
-    NSString* liveStatus = @"Désactivée";
+    NSString* liveStatus = BMLoc(loc, @"Désactivée", @"Off");
     if (self.api && self.instance) {
         NeoBeetleMetalMetrics mm{};
         self.api->get_metrics(self.instance, &mm);
         if (mm.fi_status[0] != '\0') {
             NSString* raw = [NSString stringWithUTF8String:mm.fi_status];
-            if ([raw hasPrefix:@"active:"]) liveStatus = @"Active (MetalFX iOS 26)";
-            else if ([raw isEqualToString:@"warming_up"]) liveStatus = @"Préparation…";
-            else if ([raw isEqualToString:@"bypass:thermal"]) liveStatus = @"En pause (thermique)";
-            else if ([raw isEqualToString:@"bypass:low_power"]) liveStatus = @"En pause (économie d'énergie)";
-            else if ([raw isEqualToString:@"bypass:airplay"]) liveStatus = @"En pause (écran externe)";
-            else if ([raw isEqualToString:@"bypass:low_refresh"]) liveStatus = @"Écran 60 Hz détecté (choisir 60 Hz)";
-            else if ([raw isEqualToString:@"bypass:gpu_budget"]) liveStatus = @"En pause (charge GPU)";
-            else if ([raw isEqualToString:@"bypass:drawable_busy"]) liveStatus = @"En pause (affichage saturé)";
-            else if ([raw isEqualToString:@"bypass:fmv24bpp"]) liveStatus = @"En pause (cinématique FMV)";
-            else if ([raw isEqualToString:@"bypass:hdr_format"]) liveStatus = @"Indisponible en mode HDR";
-            else if ([raw isEqualToString:@"bypass:native_at_60hz"]) liveStatus = @"Jeu déjà à 50/60 FPS (choisir 120 Hz)";
-            else if ([raw isEqualToString:@"bypass:duplicate"]) liveStatus = @"Image fixe";
-            else if ([raw hasPrefix:@"unavailable:"]) liveStatus = @"Nécessite iOS 26+ (MetalFX)";
-            else if ([raw isEqualToString:@"off"]) liveStatus = @"Désactivée";
+            if ([raw hasPrefix:@"active:"]) liveStatus = BMLoc(loc, @"Active (MetalFX iOS 26)", @"Active (MetalFX iOS 26)");
+            else if ([raw isEqualToString:@"warming_up"]) liveStatus = BMLoc(loc, @"Préparation…", @"Warming up…");
+            else if ([raw isEqualToString:@"bypass:thermal"]) liveStatus = BMLoc(loc, @"En pause (thermique)", @"Paused (thermal)");
+            else if ([raw isEqualToString:@"bypass:low_power"]) liveStatus = BMLoc(loc, @"En pause (économie d'énergie)", @"Paused (Low Power Mode)");
+            else if ([raw isEqualToString:@"bypass:airplay"]) liveStatus = BMLoc(loc, @"En pause (écran externe)", @"Paused (external display)");
+            else if ([raw isEqualToString:@"bypass:low_refresh"]) liveStatus = BMLoc(loc, @"Écran 60 Hz détecté (choisir 60 Hz)", @"60 Hz display detected (select 60 Hz)");
+            else if ([raw isEqualToString:@"bypass:gpu_budget"]) liveStatus = BMLoc(loc, @"En pause (charge GPU)", @"Paused (GPU load)");
+            else if ([raw isEqualToString:@"bypass:drawable_busy"]) liveStatus = BMLoc(loc, @"En pause (affichage saturé)", @"Paused (display busy)");
+            else if ([raw isEqualToString:@"bypass:fmv24bpp"]) liveStatus = BMLoc(loc, @"En pause (cinématique FMV)", @"Paused (FMV cutscene)");
+            else if ([raw isEqualToString:@"bypass:hdr_format"]) liveStatus = BMLoc(loc, @"Indisponible en mode HDR", @"Unavailable in HDR mode");
+            else if ([raw isEqualToString:@"bypass:native_at_60hz"]) liveStatus = BMLoc(loc, @"Jeu déjà à 50/60 FPS (choisir 120 Hz)", @"Game already at 50/60 FPS (select 120 Hz)");
+            else if ([raw isEqualToString:@"bypass:duplicate"]) liveStatus = BMLoc(loc, @"Image fixe", @"Static frame");
+            else if ([raw hasPrefix:@"unavailable:"]) liveStatus = BMLoc(loc, @"Nécessite iOS 26+ (MetalFX)", @"Requires iOS 26+ (MetalFX)");
+            else if ([raw isEqualToString:@"off"]) liveStatus = BMLoc(loc, @"Désactivée", @"Off");
             else liveStatus = raw;
         }
     }
 
     RBBeetleMetalMenuRow* offRow = [RBBeetleMetalMenuRow
-        rowWithTitle:@"Désactivée"
-              detail:@"Cadence native uniquement"
+        rowWithTitle:BMLoc(loc, @"Désactivée", @"Off")
+              detail:BMLoc(loc, @"Cadence native uniquement", @"Native frame rate only")
          destructive:NO
              handler:^{
         __typeof__(self) s = weakSelf;
@@ -2754,13 +2780,14 @@ static NSString* AspectModeLabel(uint32_t m) {
 
     RBBeetleMetalMenuRow* mfxFiRow = [RBBeetleMetalMenuRow
         rowWithTitle:@"MetalFX Frame Interpolation"
-              detail:(fiSupported ? @"iOS 26+ · flux optique GPU" : @"Indisponible (iOS 26+)")
+              detail:(fiSupported ? BMLoc(loc, @"iOS 26+ · flux optique GPU", @"iOS 26+ · GPU optical flow")
+                                  : BMLoc(loc, @"Indisponible (iOS 26+)", @"Unavailable (iOS 26+)"))
          destructive:NO
              handler:^{
         __typeof__(self) s = weakSelf;
         if (!s) return;
         if (!fiSupported) {
-            [s showToast:@"Frame Interpolation nécessite iOS 26+"];
+            [s showToast:BMLoc([s translationLocale], @"Frame Interpolation nécessite iOS 26+", @"Frame Interpolation requires iOS 26+")];
             return;
         }
         NeoBeetleMetalGraphicsConfig cfg = s.graphicsConfig;
@@ -2776,7 +2803,7 @@ static NSString* AspectModeLabel(uint32_t m) {
 
     RBBeetleMetalMenuRow* hz60Row = [RBBeetleMetalMenuRow
         rowWithTitle:@"60 Hz"
-              detail:@"Jeux 25/30 FPS → 50/60 FPS"
+              detail:BMLoc(loc, @"Jeux 25/30 FPS → 50/60 FPS", @"25/30 FPS games → 50/60 FPS")
          destructive:NO
              handler:^{
         __typeof__(self) s = weakSelf;
@@ -2791,7 +2818,7 @@ static NSString* AspectModeLabel(uint32_t m) {
 
     RBBeetleMetalMenuRow* hz120Row = [RBBeetleMetalMenuRow
         rowWithTitle:@"120 Hz (ProMotion)"
-              detail:(screen120 ? @"30→60 · 50→100 · 60→120 FPS" : RBFoldableIncompatibleIPhoneLabel(self.uiLocale))
+              detail:(screen120 ? @"30→60 · 50→100 · 60→120 FPS" : RBFoldableIncompatibleIPhoneLabel(loc))
          destructive:NO
              handler:^{
         __typeof__(self) s = weakSelf;
@@ -2806,17 +2833,18 @@ static NSString* AspectModeLabel(uint32_t m) {
     hz120Row.disabled = !screen120;
 
     RBBeetleMetalMenuRow* statusRow = [RBBeetleMetalMenuRow
-        rowWithTitle:@"État en direct"
+        rowWithTitle:BMLoc(loc, @"État en direct", @"Live Status")
               detail:liveStatus
          destructive:NO
              handler:^{}];
 
     RBBeetleMetalMenuViewController* page = [[RBBeetleMetalMenuViewController alloc] init];
+    page.localeTag = loc;
     page.title = @"Frame Interpolation";
     page.sections = @[
-        @{ @"title" : @"Interpolation d’images", @"rows" : @[ offRow, mfxFiRow ] },
-        @{ @"title" : @"Fréquence cible", @"rows" : @[ hz60Row, hz120Row ] },
-        @{ @"title" : @"Diagnostic", @"rows" : @[ statusRow ] },
+        @{ @"title" : BMLoc(loc, @"Interpolation d’images", @"Frame Interpolation"), @"rows" : @[ offRow, mfxFiRow ] },
+        @{ @"title" : BMLoc(loc, @"Fréquence cible", @"Target Refresh Rate"), @"rows" : @[ hz60Row, hz120Row ] },
+        @{ @"title" : BMLoc(loc, @"Diagnostic", @"Diagnostics"), @"rows" : @[ statusRow ] },
     ];
     page.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
     page.onQuit = ^{ [weakSelf stopAndDismiss]; };
@@ -3010,6 +3038,7 @@ static NSString* AspectModeLabel(uint32_t m) {
 
 - (NSArray<NSDictionary*>*)buildSkinPageSections {
     __weak __typeof__(self) weakSelf = self;
+    NSString* loc = [self translationLocale];
     BeetleMetalSkinOverlay* overlay = [self ensureSkinOverlayLoaded];
     NSArray<NSDictionary<NSString*, id>*>* installed =
         [BeetleMetalSkinOverlay installedPlayStationSkinsInDirectory:self.skinsDir];
@@ -3021,8 +3050,9 @@ static NSString* AspectModeLabel(uint32_t m) {
     NSMutableArray* sections = [NSMutableArray array];
     if (self.gameKey.length > 0) {
         RBBeetleMetalMenuRow* scopeRow = [RBBeetleMetalMenuRow
-            rowWithTitle:@"Portée du réglage"
-                  detail:(gameScope ? @"Ce jeu uniquement" : @"Toute la console PlayStation")
+            rowWithTitle:BMLoc(loc, @"Portée du réglage", @"Scope")
+                  detail:(gameScope ? BMLoc(loc, @"Ce jeu uniquement", @"This game only")
+                                    : BMLoc(loc, @"Toute la console PlayStation", @"All PlayStation games"))
              destructive:NO
                  handler:^{
             __typeof__(self) s = weakSelf;
@@ -3035,14 +3065,14 @@ static NSString* AspectModeLabel(uint32_t m) {
                 [p.tableView reloadData];
             }
         }];
-        [sections addObject:@{ @"title" : @"Application", @"rows" : @[ scopeRow ] }];
+        [sections addObject:@{ @"title" : BMLoc(loc, @"Application", @"Applies To"), @"rows" : @[ scopeRow ] }];
     }
 
     auto makeOrientationRows = ^NSArray*(NSString* orientation, NSString* selectedId) {
         NSMutableArray* rows = [NSMutableArray array];
         RBBeetleMetalMenuRow* defRow = [RBBeetleMetalMenuRow
-            rowWithTitle:@"Manette par défaut RewindBox"
-                  detail:@"Contrôles tactiles intégrés"
+            rowWithTitle:BMLoc(loc, @"Manette par défaut RewindBox", @"RewindBox Default Controller")
+                  detail:BMLoc(loc, @"Contrôles tactiles intégrés", @"Built-in touch controls")
              destructive:NO
                  handler:^{
             __typeof__(self) s = weakSelf;
@@ -3069,7 +3099,7 @@ static NSString* AspectModeLabel(uint32_t m) {
             NSString* author = skin[@"author"];
             RBBeetleMetalMenuRow* row = [RBBeetleMetalMenuRow
                 rowWithTitle:name
-                      detail:(author.length > 0 ? [NSString stringWithFormat:@"Par %@", author] : nil)
+                      detail:(author.length > 0 ? [NSString stringWithFormat:BMLoc(loc, @"Par %@", @"By %@"), author] : nil)
                  destructive:NO
                      handler:^{
                 __typeof__(self) s = weakSelf;
@@ -3093,11 +3123,11 @@ static NSString* AspectModeLabel(uint32_t m) {
     };
 
     [sections addObject:@{
-        @"title" : @"Skin Portrait",
+        @"title" : BMLoc(loc, @"Skin Portrait", @"Portrait Skin"),
         @"rows" : makeOrientationRows(@"portrait", selPortrait),
     }];
     [sections addObject:@{
-        @"title" : @"Skin Paysage",
+        @"title" : BMLoc(loc, @"Skin Paysage", @"Landscape Skin"),
         @"rows" : makeOrientationRows(@"landscape", selLandscape),
     }];
 
@@ -3106,7 +3136,7 @@ static NSString* AspectModeLabel(uint32_t m) {
     for (size_t i = 0; i < sizeof(kOpacities) / sizeof(kOpacities[0]); ++i) {
         const double val = kOpacities[i];
         RBBeetleMetalMenuRow* row = [RBBeetleMetalMenuRow
-            rowWithTitle:[NSString stringWithFormat:@"%d %%", (int)std::lround(val * 100.0)]
+            rowWithTitle:[NSString stringWithFormat:BMLoc(loc, @"%d %%", @"%d%%"), (int)std::lround(val * 100.0)]
                   detail:nil
              destructive:NO
                  handler:^{
@@ -3126,15 +3156,15 @@ static NSString* AspectModeLabel(uint32_t m) {
         row.checked = (std::fabs((double)opacity - val) < 0.08);
         [opRows addObject:row];
     }
-    [sections addObject:@{ @"title" : @"Opacité des contrôles", @"rows" : opRows }];
+    [sections addObject:@{ @"title" : BMLoc(loc, @"Opacité des contrôles", @"Controls Opacity"), @"rows" : opRows }];
 
     if (installed.count == 0) {
         RBBeetleMetalMenuRow* hint = [RBBeetleMetalMenuRow
-            rowWithTitle:@"Installer d’autres skins"
-                  detail:@"Consoles › PlayStation › Skins (catalogue unifié)"
+            rowWithTitle:BMLoc(loc, @"Installer d’autres skins", @"Install More Skins")
+                  detail:BMLoc(loc, @"Consoles › PlayStation › Skins (catalogue unifié)", @"Consoles › PlayStation › Skins (unified catalog)")
              destructive:NO
                  handler:^{}];
-        [sections addObject:@{ @"title" : @"Catalogue de skins", @"rows" : @[ hint ] }];
+        [sections addObject:@{ @"title" : BMLoc(loc, @"Catalogue de skins", @"Skin Catalog"), @"rows" : @[ hint ] }];
     }
     return sections;
 }
@@ -3142,8 +3172,10 @@ static NSString* AspectModeLabel(uint32_t m) {
 - (void)pushSkinsPage {
     if (!_menuNav) return;
     __weak __typeof__(self) weakSelf = self;
+    NSString* loc = [self translationLocale];
     RBBeetleMetalMenuViewController* page = [[RBBeetleMetalMenuViewController alloc] init];
-    page.title = @"Skins & Overlays";
+    page.localeTag = loc;
+    page.title = BMLoc(loc, @"Skins & Overlays", @"Skins & Overlays");
     page.sections = [self buildSkinPageSections];
     page.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
     page.onQuit = ^{ [weakSelf stopAndDismiss]; };
@@ -3152,6 +3184,7 @@ static NSString* AspectModeLabel(uint32_t m) {
 
 - (NSArray<NSDictionary*>*)buildSlangPageSections {
     __weak __typeof__(self) weakSelf = self;
+    NSString* loc = [self translationLocale];
     NSMutableArray* sections = [NSMutableArray array];
     const BOOL gameScope = _shaderScopeGame && self.gameKey.length > 0;
     NSString* activeId = _slangHost.activePresetId;
@@ -3159,8 +3192,9 @@ static NSString* AspectModeLabel(uint32_t m) {
     NSMutableArray* statusRows = [NSMutableArray array];
     if (self.gameKey.length > 0) {
         [statusRows addObject:[RBBeetleMetalMenuRow
-            rowWithTitle:@"Portée du réglage"
-                  detail:(gameScope ? @"Ce jeu uniquement" : @"Toute la console PlayStation")
+            rowWithTitle:BMLoc(loc, @"Portée du réglage", @"Scope")
+                  detail:(gameScope ? BMLoc(loc, @"Ce jeu uniquement", @"This game only")
+                                    : BMLoc(loc, @"Toute la console PlayStation", @"All PlayStation games"))
              destructive:NO
                  handler:^{
             __typeof__(self) s = weakSelf;
@@ -3175,8 +3209,8 @@ static NSString* AspectModeLabel(uint32_t m) {
         }]];
     }
     RBBeetleMetalMenuRow* offRow = [RBBeetleMetalMenuRow
-        rowWithTitle:@"Aucun (shaders Metal natifs)"
-              detail:(_slangHost.compiling ? @"Compilation Slang en cours…" : _slangHost.lastErrorMessage)
+        rowWithTitle:BMLoc(loc, @"Aucun (shaders Metal natifs)", @"None (native Metal shaders)")
+              detail:(_slangHost.compiling ? BMLoc(loc, @"Compilation Slang en cours…", @"Compiling Slang shader…") : _slangHost.lastErrorMessage)
          destructive:NO
              handler:^{
         __typeof__(self) s = weakSelf;
@@ -3186,7 +3220,7 @@ static NSString* AspectModeLabel(uint32_t m) {
     }];
     offRow.checked = (activeId.length == 0);
     [statusRows addObject:offRow];
-    [sections addObject:@{ @"title" : @"Shader Slang actif", @"rows" : statusRows }];
+    [sections addObject:@{ @"title" : BMLoc(loc, @"Shader Slang actif", @"Active Slang Shader"), @"rows" : statusRows }];
 
     NSArray<NSDictionary<NSString*, NSString*>*>* installed = [_slangHost installedPresets];
     if (installed.count > 0) {
@@ -3208,7 +3242,7 @@ static NSString* AspectModeLabel(uint32_t m) {
             row.checked = [activeId isEqualToString:pid];
             [instRows addObject:row];
         }
-        [sections addObject:@{ @"title" : @"Installés (partagés Libretro)", @"rows" : instRows }];
+        [sections addObject:@{ @"title" : BMLoc(loc, @"Installés (partagés Libretro)", @"Installed (shared with Libretro)"), @"rows" : instRows }];
     }
 
     NSArray<NSString*>* categories = [_slangHost catalogCategories];
@@ -3217,13 +3251,13 @@ static NSString* AspectModeLabel(uint32_t m) {
         for (NSString* cat in categories) {
             [catRows addObject:[RBBeetleMetalMenuRow
                 rowWithTitle:cat.capitalizedString
-                      detail:@"Catalogue unifié ›"
+                      detail:BMLoc(loc, @"Catalogue unifié ›", @"Unified catalog ›")
                  destructive:NO
                      handler:^{
                 [weakSelf pushSlangCategoryPage:cat];
             }]];
         }
-        [sections addObject:@{ @"title" : @"Catalogue unifié (slang-shaders)", @"rows" : catRows }];
+        [sections addObject:@{ @"title" : BMLoc(loc, @"Catalogue unifié (slang-shaders)", @"Unified Catalog (slang-shaders)"), @"rows" : catRows }];
     }
     return sections;
 }
@@ -3231,6 +3265,7 @@ static NSString* AspectModeLabel(uint32_t m) {
 - (void)pushSlangCategoryPage:(NSString*)category {
     if (!_menuNav || !_slangHost) return;
     __weak __typeof__(self) weakSelf = self;
+    NSString* loc = [self translationLocale];
     NSArray<NSDictionary<NSString*, id>*>* entries = [_slangHost catalogEntriesInCategory:category];
     NSString* activeId = _slangHost.activePresetId;
     NSMutableArray* rows = [NSMutableArray array];
@@ -3241,7 +3276,9 @@ static NSString* AspectModeLabel(uint32_t m) {
         NSString* name = entry[@"name"] ?: pid;
         const BOOL installed = [entry[@"installed"] boolValue];
         const BOOL installing = [entry[@"installing"] boolValue];
-        NSString* detail = installing ? @"Téléchargement…" : (installed ? @"Installé" : @"Télécharger & activer");
+        NSString* detail = installing ? BMLoc(loc, @"Téléchargement…", @"Downloading…")
+                                      : (installed ? BMLoc(loc, @"Installé", @"Installed")
+                                                   : BMLoc(loc, @"Télécharger & activer", @"Download & enable"));
         RBBeetleMetalMenuRow* row = [RBBeetleMetalMenuRow
             rowWithTitle:name
                   detail:detail
@@ -3257,8 +3294,9 @@ static NSString* AspectModeLabel(uint32_t m) {
         [rows addObject:row];
     }
     RBBeetleMetalMenuViewController* page = [[RBBeetleMetalMenuViewController alloc] init];
+    page.localeTag = loc;
     page.title = category.capitalizedString;
-    page.sections = @[ @{ @"title" : @"Presets Slang vérifiés", @"rows" : rows } ];
+    page.sections = @[ @{ @"title" : BMLoc(loc, @"Presets Slang vérifiés", @"Verified Slang Presets"), @"rows" : rows } ];
     page.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
     page.onQuit = ^{ [weakSelf stopAndDismiss]; };
     [_menuNav pushViewController:page animated:YES];
@@ -3267,8 +3305,10 @@ static NSString* AspectModeLabel(uint32_t m) {
 - (void)pushSlangShadersPage {
     if (!_menuNav || !_slangHost) return;
     __weak __typeof__(self) weakSelf = self;
+    NSString* loc = [self translationLocale];
     RBBeetleMetalMenuViewController* page = [[RBBeetleMetalMenuViewController alloc] init];
-    page.title = @"Shaders Slang";
+    page.localeTag = loc;
+    page.title = BMLoc(loc, @"Shaders Slang", @"Slang Shaders");
     page.sections = [self buildSlangPageSections];
     page.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
     page.onQuit = ^{ [weakSelf stopAndDismiss]; };
@@ -3277,29 +3317,30 @@ static NSString* AspectModeLabel(uint32_t m) {
 
 - (NSArray<NSDictionary*>*)buildMenuSections {
     __weak __typeof__(self) weakSelf = self;
+    NSString* loc = [self translationLocale];
 
     auto scaleName = ^NSString*(uint32_t s) {
         if (s % 100 == 0) return [NSString stringWithFormat:@"%u×", s / 100u];
         return [NSString stringWithFormat:@"%.2f×", double(s) / 100.0];
     };
     auto texFilterName = ^NSString*(uint32_t f) {
-        static NSArray<NSString*>* names = @[ @"Nearest", @"Bilinéaire", @"3-Point", @"SABR", @"xBR", @"xBRZ", @"JINC2" ];
+        NSArray<NSString*>* names = @[ @"Nearest", BMLoc(loc, @"Bilinéaire", @"Bilinear"), @"3-Point", @"SABR", @"xBR", @"xBRZ", @"JINC2" ];
         return (f < names.count) ? names[f] : @"Nearest";
     };
     auto postFilterName = ^NSString*(uint32_t f) {
-        static NSArray<NSString*>* names = @[ @"Aucun", @"FSR 1", @"CAS", @"FXAA", @"Anime4K", @"CRT" ];
-        return (f < names.count) ? names[f] : @"Aucun";
+        NSArray<NSString*>* names = @[ BMLoc(loc, @"Aucun", @"None"), @"FSR 1", @"CAS", @"FXAA", @"Anime4K", @"CRT" ];
+        return (f < names.count) ? names[f] : BMLoc(loc, @"Aucun", @"None");
     };
     auto smaaName = ^NSString*(uint32_t p) {
-        static NSArray<NSString*>* names = @[ @"Désactivé", @"Bas", @"Moyen", @"Élevé", @"Ultra" ];
-        return (p < names.count) ? names[p] : @"Désactivé";
+        NSArray<NSString*>* names = @[ BMLoc(loc, @"Désactivé", @"Off"), BMLoc(loc, @"Bas", @"Low"), BMLoc(loc, @"Moyen", @"Medium"), BMLoc(loc, @"Élevé", @"High"), @"Ultra" ];
+        return (p < names.count) ? names[p] : BMLoc(loc, @"Désactivé", @"Off");
     };
 
     NSArray* sessionRows = @[
-        [RBBeetleMetalMenuRow rowWithTitle:@"Reprendre la partie" detail:nil destructive:NO handler:^{
+        [RBBeetleMetalMenuRow rowWithTitle:BMLoc(loc, @"Reprendre la partie", @"Resume Game") detail:nil destructive:NO handler:^{
             [weakSelf closeQuickMenuAndResume];
         }],
-        [RBBeetleMetalMenuRow rowWithTitle:@"Quitter le jeu" detail:nil destructive:YES handler:^{
+        [RBBeetleMetalMenuRow rowWithTitle:BMLoc(loc, @"Quitter le jeu", @"Quit Game") detail:nil destructive:YES handler:^{
             [weakSelf stopAndDismiss];
         }],
     ];
@@ -3312,26 +3353,26 @@ static NSString* AspectModeLabel(uint32_t m) {
     NSString* quickDetail = [self stateDateDetailForSlot:0];
     NSString* slotsDetail = [NSString stringWithFormat:@"%d / %d ›", occupiedSlots, kBeetleMetalStateSlots];
     NSArray* stateRows = @[
-        [RBBeetleMetalMenuRow rowWithTitle:@"Sauvegarde rapide"
+        [RBBeetleMetalMenuRow rowWithTitle:BMLoc(loc, @"Sauvegarde rapide", @"Quick Save")
                                     detail:quickDetail
                                destructive:NO
                                    handler:^{
             [weakSelf performSaveStateSlot:0 closeMenu:YES];
         }],
-        [RBBeetleMetalMenuRow rowWithTitle:@"Charger sauvegarde rapide"
-                                    detail:(hardcoreBlocked ? @"Bloqué (Hardcore)" : quickDetail)
+        [RBBeetleMetalMenuRow rowWithTitle:BMLoc(loc, @"Charger sauvegarde rapide", @"Load Quick Save")
+                                    detail:(hardcoreBlocked ? BMLoc(loc, @"Bloqué (Hardcore)", @"Blocked (Hardcore)") : quickDetail)
                                destructive:NO
                                    handler:^{
             [weakSelf performLoadStateSlot:0 closeMenu:YES];
         }],
-        [RBBeetleMetalMenuRow rowWithTitle:@"Sauvegarder dans un slot"
+        [RBBeetleMetalMenuRow rowWithTitle:BMLoc(loc, @"Sauvegarder dans un slot", @"Save to Slot")
                                     detail:slotsDetail
                                destructive:NO
                                    handler:^{
             [weakSelf pushStateSlotsPageSaving:YES];
         }],
-        [RBBeetleMetalMenuRow rowWithTitle:@"Charger une sauvegarde"
-                                    detail:(hardcoreBlocked ? @"Bloqué (Hardcore)" : slotsDetail)
+        [RBBeetleMetalMenuRow rowWithTitle:BMLoc(loc, @"Charger une sauvegarde", @"Load State")
+                                    detail:(hardcoreBlocked ? BMLoc(loc, @"Bloqué (Hardcore)", @"Blocked (Hardcore)") : slotsDetail)
                                destructive:NO
                                    handler:^{
             [weakSelf pushStateSlotsPageSaving:NO];
@@ -3340,7 +3381,7 @@ static NSString* AspectModeLabel(uint32_t m) {
 
     const NeoBeetleMetalGraphicsConfig g = self.graphicsConfig;
     NSArray* gfxRows = @[
-        [RBBeetleMetalMenuRow rowWithTitle:@"Résolution interne"
+        [RBBeetleMetalMenuRow rowWithTitle:BMLoc(loc, @"Résolution interne", @"Internal Resolution")
                                     detail:scaleName(g.resolution_scale_x100)
                                destructive:NO
                                    handler:^{
@@ -3359,14 +3400,14 @@ static NSString* AspectModeLabel(uint32_t m) {
             [s applyLiveGraphicsConfig:cfg persist:YES resolutionExplicit:YES];
             [s reloadMenuData];
         }],
-        [RBBeetleMetalMenuRow rowWithTitle:@"Format d’écran"
-                                    detail:[AspectModeLabel(g.aspect_mode) stringByAppendingString:@" ›"]
+        [RBBeetleMetalMenuRow rowWithTitle:BMLoc(loc, @"Format d’écran", @"Aspect Ratio")
+                                    detail:[AspectModeLabel(g.aspect_mode, loc) stringByAppendingString:@" ›"]
                                destructive:NO
                                    handler:^{
             [weakSelf pushAspectModePage];
         }],
-        [RBBeetleMetalMenuRow rowWithTitle:@"Lissage adaptatif"
-                                    detail:(g.adaptive_smoothing ? @"Activé" : @"Désactivé")
+        [RBBeetleMetalMenuRow rowWithTitle:BMLoc(loc, @"Lissage adaptatif", @"Adaptive Smoothing")
+                                    detail:(g.adaptive_smoothing ? BMLoc(loc, @"Activé", @"On") : BMLoc(loc, @"Désactivé", @"Off"))
                                destructive:NO
                                    handler:^{
             __typeof__(self) s = weakSelf;
@@ -3376,7 +3417,7 @@ static NSString* AspectModeLabel(uint32_t m) {
             [s applyLiveGraphicsConfig:cfg persist:YES resolutionExplicit:NO];
             [s reloadMenuData];
         }],
-        [RBBeetleMetalMenuRow rowWithTitle:@"Filtre textures"
+        [RBBeetleMetalMenuRow rowWithTitle:BMLoc(loc, @"Filtre textures", @"Texture Filter")
                                     detail:texFilterName(g.texture_filter)
                                destructive:NO
                                    handler:^{
@@ -3387,7 +3428,7 @@ static NSString* AspectModeLabel(uint32_t m) {
             [s applyLiveGraphicsConfig:cfg persist:YES resolutionExplicit:NO];
             [s reloadMenuData];
         }],
-        [RBBeetleMetalMenuRow rowWithTitle:@"Post-filtre Metal"
+        [RBBeetleMetalMenuRow rowWithTitle:BMLoc(loc, @"Post-filtre Metal", @"Metal Post-Filter")
                                     detail:postFilterName(g.post_filter)
                                destructive:NO
                                    handler:^{
@@ -3398,15 +3439,15 @@ static NSString* AspectModeLabel(uint32_t m) {
             [s applyLiveGraphicsConfig:cfg persist:YES resolutionExplicit:NO];
             [s reloadMenuData];
         }],
-        [RBBeetleMetalMenuRow rowWithTitle:@"Shaders Slang (Catalogue)"
+        [RBBeetleMetalMenuRow rowWithTitle:BMLoc(loc, @"Shaders Slang (Catalogue)", @"Slang Shaders (Catalog)")
                                     detail:(_slangHost.compiling
-                                                ? @"Compilation… ›"
-                                                : [(_slangHost.activePresetName ?: @"Aucun") stringByAppendingString:@" ›"])
+                                                ? BMLoc(loc, @"Compilation… ›", @"Compiling… ›")
+                                                : [(_slangHost.activePresetName ?: BMLoc(loc, @"Aucun", @"None")) stringByAppendingString:@" ›"])
                                destructive:NO
                                    handler:^{
             [weakSelf pushSlangShadersPage];
         }],
-        [RBBeetleMetalMenuRow rowWithTitle:@"Anti-aliasing SMAA"
+        [RBBeetleMetalMenuRow rowWithTitle:BMLoc(loc, @"Anti-aliasing SMAA", @"SMAA Anti-Aliasing")
                                     detail:smaaName(g.smaa_preset)
                                destructive:NO
                                    handler:^{
@@ -3418,7 +3459,7 @@ static NSString* AspectModeLabel(uint32_t m) {
             [s reloadMenuData];
         }],
         [RBBeetleMetalMenuRow rowWithTitle:@"MetalFX Spatial"
-                                    detail:(g.metalfx_spatial ? @"Activé" : @"Désactivé")
+                                    detail:(g.metalfx_spatial ? BMLoc(loc, @"Activé", @"On") : BMLoc(loc, @"Désactivé", @"Off"))
                                destructive:NO
                                    handler:^{
             __typeof__(self) s = weakSelf;
@@ -3429,7 +3470,7 @@ static NSString* AspectModeLabel(uint32_t m) {
                 mfxOk = (dev != nil && [MTLFXSpatialScalerDescriptor supportsDevice:dev]);
             }
             if (!mfxOk) {
-                [s showToast:@"MetalFX Spatial indisponible sur cet appareil"];
+                [s showToast:BMLoc([s translationLocale], @"MetalFX Spatial indisponible sur cet appareil", @"MetalFX Spatial is unavailable on this device")];
                 return;
             }
             NeoBeetleMetalGraphicsConfig cfg = s.graphicsConfig;
@@ -3441,13 +3482,13 @@ static NSString* AspectModeLabel(uint32_t m) {
                                     detail:(g.frame_interp_mode != NEO_PS1_FI_OFF
                                                 ? [NSString stringWithFormat:@"MetalFX · %u Hz ›",
                                                    g.frame_interp_target_hz >= 100 ? 120u : 60u]
-                                                : @"Désactivée ›")
+                                                : BMLoc(loc, @"Désactivée ›", @"Off ›"))
                                destructive:NO
                                    handler:^{
             [weakSelf pushFrameInterpPage];
         }],
-        [RBBeetleMetalMenuRow rowWithTitle:@"HUD Performance"
-                                    detail:(g.show_hud ? @"Affiché" : @"Masqué")
+        [RBBeetleMetalMenuRow rowWithTitle:BMLoc(loc, @"HUD Performance", @"Performance HUD")
+                                    detail:(g.show_hud ? BMLoc(loc, @"Affiché", @"Visible") : BMLoc(loc, @"Masqué", @"Hidden"))
                                destructive:NO
                                    handler:^{
             __typeof__(self) s = weakSelf;
@@ -3466,7 +3507,7 @@ static NSString* AspectModeLabel(uint32_t m) {
             const uint32_t curDisc = self.api->disc_get_index(self.instance);
             const uint32_t nextDisc = (curDisc + 1u) % discCount;
             [sysRows addObject:[RBBeetleMetalMenuRow
-                rowWithTitle:@"Changer de disque"
+                rowWithTitle:BMLoc(loc, @"Changer de disque", @"Switch Disc")
                       detail:[NSString stringWithFormat:@"%u / %u", curDisc + 1u, discCount]
                  destructive:NO
                      handler:^{
@@ -3474,15 +3515,14 @@ static NSString* AspectModeLabel(uint32_t m) {
                 if (!s || !s.api || !s.instance) return;
                 s.api->disc_set_index(s.instance, nextDisc);
                 [s closeQuickMenuAndResume];
-                [s showToast:[NSString stringWithFormat:@"Disque %u / %u", nextDisc + 1u, discCount]];
+                [s showToast:[NSString stringWithFormat:BMLoc([s translationLocale], @"Disque %u / %u", @"Disc %u / %u"), nextDisc + 1u, discCount]];
             }]];
         }
     }
     NSString* trGameId = [self translationGameId];
-    NSString* trLocale = [self translationLocale];
-    NSString* trSummary = RBTranslationMenuSummary(trGameId, trLocale);
+    NSString* trSummary = RBTranslationMenuSummary(trGameId, loc);
     [sysRows addObject:[RBBeetleMetalMenuRow
-        rowWithTitle:RBTranslationMenuTitle(trLocale)
+        rowWithTitle:RBTranslationMenuTitle(loc)
               detail:(trSummary.length > 0 ? [trSummary stringByAppendingString:@" ›"] : @"›")
          destructive:NO
              handler:^{
@@ -3501,10 +3541,10 @@ static NSString* AspectModeLabel(uint32_t m) {
             [s->_menuNav pushViewController:trVC animated:YES];
         }
     }]];
-    NSString* raTitle = RBAchievementMenuTitle(trLocale);
+    NSString* raTitle = RBAchievementMenuTitle(loc);
     NSString* raDetail = _achievements
         ? [(_achievements.statusSummary ?: @"") stringByAppendingString:@" ›"]
-        : @"Désactivé";
+        : BMLoc(loc, @"Désactivé", @"Disabled");
     [sysRows addObject:[RBBeetleMetalMenuRow rowWithTitle:raTitle
                                                    detail:raDetail
                                               destructive:NO
@@ -3519,7 +3559,7 @@ static NSString* AspectModeLabel(uint32_t m) {
             });
         [s->_menuNav pushViewController:raVC animated:YES];
     }]];
-    NSString* activeSkinLabel = _skinOverlay.activeSkinName ?: @"Par défaut";
+    NSString* activeSkinLabel = _skinOverlay.activeSkinName ?: BMLoc(loc, @"Par défaut", @"Default");
     [sysRows addObject:[RBBeetleMetalMenuRow rowWithTitle:@"Skins & Overlays"
                                                    detail:[activeSkinLabel stringByAppendingString:@" ›"]
                                               destructive:NO
@@ -3527,15 +3567,17 @@ static NSString* AspectModeLabel(uint32_t m) {
         [weakSelf pushSkinsPage];
     }]];
     if ([self hdTexturesPageClass] != Nil) {
-        NSString* hdTitle = @"Textures HD";
+        NSString* hdTitle = BMLoc(loc, @"Textures HD", @"HD Textures");
         SEL textSel = NSSelectorFromString(@"text:locale:");
         Class hdPage = [self hdTexturesPageClass];
         if ([hdPage respondsToSelector:textSel]) {
             NSString* locTitle = ((NSString* (*)(id, SEL, NSString*, NSString*))objc_msgSend)(
-                hdPage, textSel, @"title", [self translationLocale]);
+                hdPage, textSel, @"title", loc);
             if (locTitle.length > 0) hdTitle = locTitle;
         }
-        NSString* hdDetail = (g.hd_textures_enabled != 0) ? @"Catalogue · Activé ›" : @"Catalogue · Désactivé ›";
+        NSString* hdDetail = (g.hd_textures_enabled != 0)
+            ? BMLoc(loc, @"Catalogue · Activé ›", @"Catalog · On ›")
+            : BMLoc(loc, @"Catalogue · Désactivé ›", @"Catalog · Off ›");
         [sysRows addObject:[RBBeetleMetalMenuRow rowWithTitle:hdTitle
                                                        detail:hdDetail
                                                   destructive:NO
@@ -3543,19 +3585,19 @@ static NSString* AspectModeLabel(uint32_t m) {
             [weakSelf openHDTexturesCatalog];
         }]];
     }
-    [sysRows addObject:[RBBeetleMetalMenuRow rowWithTitle:@"Recharger textures HD" detail:nil destructive:NO handler:^{
+    [sysRows addObject:[RBBeetleMetalMenuRow rowWithTitle:BMLoc(loc, @"Recharger textures HD", @"Reload HD Textures") detail:nil destructive:NO handler:^{
         __typeof__(self) s = weakSelf;
         if (!s || !s.api || !s.instance) return;
         s.api->reload_hd_textures(s.instance);
         [s closeQuickMenuAndResume];
-        [s showToast:@"Textures HD rechargées"];
+        [s showToast:BMLoc([s translationLocale], @"Textures HD rechargées", @"HD textures reloaded")];
     }]];
     NSString* cheatsDetail = hardcoreBlocked
-        ? @"Bloqué (Hardcore) ›"
+        ? BMLoc(loc, @"Bloqué (Hardcore) ›", @"Blocked (Hardcore) ›")
         : (_cheatManager.enabledCount > 0
-               ? [NSString stringWithFormat:@"%lu actif(s) ›", (unsigned long)_cheatManager.enabledCount]
-               : @"Catalogue PS1 ›");
-    [sysRows addObject:[RBBeetleMetalMenuRow rowWithTitle:@"Codes de triche"
+               ? [NSString stringWithFormat:BMLoc(loc, @"%lu actif(s) ›", @"%lu active ›"), (unsigned long)_cheatManager.enabledCount]
+               : BMLoc(loc, @"Catalogue PS1 ›", @"PS1 Catalog ›"));
+    [sysRows addObject:[RBBeetleMetalMenuRow rowWithTitle:BMLoc(loc, @"Codes de triche", @"Cheats")
                                                    detail:cheatsDetail
                                               destructive:NO
                                                   handler:^{
@@ -3569,7 +3611,7 @@ static NSString* AspectModeLabel(uint32_t m) {
             [s->_menuNav pushViewController:vc animated:YES];
         }
     }]];
-    [sysRows addObject:[RBBeetleMetalMenuRow rowWithTitle:@"Réinitialiser la console" detail:nil destructive:NO handler:^{
+    [sysRows addObject:[RBBeetleMetalMenuRow rowWithTitle:BMLoc(loc, @"Réinitialiser la console", @"Reset Console") detail:nil destructive:NO handler:^{
         __typeof__(self) s = weakSelf;
         if (!s || !s.api || !s.instance) return;
         s.api->reset(s.instance);
@@ -3579,32 +3621,32 @@ static NSString* AspectModeLabel(uint32_t m) {
     }]];
 
     NSArray* ctrlRows = @[
-        [RBBeetleMetalMenuRow rowWithTitle:@"Manette Port 1"
+        [RBBeetleMetalMenuRow rowWithTitle:BMLoc(loc, @"Manette Port 1", @"Port 1 Controller")
                                     detail:[self portStatusSummary:0]
                                destructive:NO
                                    handler:^{
             [weakSelf pushControllerModePageForPort:0];
         }],
-        [RBBeetleMetalMenuRow rowWithTitle:@"Manette Port 2"
+        [RBBeetleMetalMenuRow rowWithTitle:BMLoc(loc, @"Manette Port 2", @"Port 2 Controller")
                                     detail:[self portStatusSummary:1]
                                destructive:NO
                                    handler:^{
             [weakSelf pushControllerModePageForPort:1];
         }],
-        [RBBeetleMetalMenuRow rowWithTitle:@"Stick gauche → Croix"
-                                    detail:[LeftStickDpadLabel(g.left_stick_to_dpad) stringByAppendingString:@" ›"]
+        [RBBeetleMetalMenuRow rowWithTitle:BMLoc(loc, @"Stick gauche → Croix", @"Left Stick → D-Pad")
+                                    detail:[LeftStickDpadLabel(g.left_stick_to_dpad, loc) stringByAppendingString:@" ›"]
                                destructive:NO
                                    handler:^{
             [weakSelf pushLeftStickModePage];
         }],
-        [RBBeetleMetalMenuRow rowWithTitle:@"Stick droit → Caméra"
+        [RBBeetleMetalMenuRow rowWithTitle:BMLoc(loc, @"Stick droit → Caméra", @"Right Stick → Camera")
                                     detail:[self rightStickStatusSummary]
                                destructive:NO
                                    handler:^{
             [weakSelf pushRightStickModePage];
         }],
-        [RBBeetleMetalMenuRow rowWithTitle:@"Vibrations (manette & téléphone)"
-                                    detail:(self.rumbleEnabled ? @"Activées" : @"Désactivées")
+        [RBBeetleMetalMenuRow rowWithTitle:BMLoc(loc, @"Vibrations (manette & téléphone)", @"Rumble (controller & phone)")
+                                    detail:(self.rumbleEnabled ? BMLoc(loc, @"Activées", @"On") : BMLoc(loc, @"Désactivées", @"Off"))
                                destructive:NO
                                    handler:^{
             __typeof__(self) s = weakSelf;
@@ -3622,10 +3664,11 @@ static NSString* AspectModeLabel(uint32_t m) {
     }
     NSMutableArray* sections = [@[
         @{ @"title" : @"Session", @"rows" : sessionRows },
-        @{ @"title" : @"Manettes (ce jeu)", @"rows" : ctrlRows },
-        @{ @"title" : @"Sauvegardes", @"rows" : stateRows },
-        @{ @"title" : (isM4Menu ? @"Rendu Metal 4" : @"Rendu Metal 3.0"), @"rows" : gfxRows },
-        @{ @"title" : @"Système", @"rows" : sysRows },
+        @{ @"title" : BMLoc(loc, @"Manettes (ce jeu)", @"Controllers (this game)"), @"rows" : ctrlRows },
+        @{ @"title" : BMLoc(loc, @"Sauvegardes", @"Save States"), @"rows" : stateRows },
+        @{ @"title" : (isM4Menu ? BMLoc(loc, @"Rendu Metal 4", @"Metal 4 Rendering")
+                                : BMLoc(loc, @"Rendu Metal 3.0", @"Metal 3.0 Rendering")), @"rows" : gfxRows },
+        @{ @"title" : BMLoc(loc, @"Système", @"System"), @"rows" : sysRows },
     ] mutableCopy];
 
     return sections;
@@ -3656,6 +3699,7 @@ static NSString* AspectModeLabel(uint32_t m) {
     if (self.api && self.instance) self.api->set_paused(self.instance, 1);
 
     RBBeetleMetalMenuViewController* menu = [[RBBeetleMetalMenuViewController alloc] init];
+    menu.localeTag = [self translationLocale];
     menu.sections = [self buildMenuSections];
     __weak __typeof__(self) weakSelf = self;
     menu.onWillAppear = ^{
@@ -3961,7 +4005,7 @@ static NSString* AspectModeLabel(uint32_t m) {
         NSDictionary* raConfig = RBRATakeLaunchConfiguration(args, @"beetle_metal");
         if (self.activeSession) {
             if (raConfig) RBRAEndSession(raConfig);
-            result(@{@"success" : @NO, @"code" : @"SESSION_ACTIVE", @"message" : @"Une session PS1 Metal est déjà active."});
+            result(@{@"success" : @NO, @"code" : @"SESSION_ACTIVE", @"message" : @"A PS1 Metal session is already active."});
             return;
         }
         NSString* loadErr = nil;
@@ -4005,7 +4049,11 @@ static NSString* AspectModeLabel(uint32_t m) {
         NSString* frontendDir= [args[@"frontendDir"] isKindOfClass:NSString.class] ? args[@"frontendDir"] : nil;
         NSString* gameKey    = [args[@"gameKey"] isKindOfClass:NSString.class] ? args[@"gameKey"] : nil;
         NSString* gameTitle  = [args[@"gameTitle"] isKindOfClass:NSString.class] ? args[@"gameTitle"] : nil;
-        NSString* uiLocale   = [args[@"uiLocale"] isKindOfClass:NSString.class] ? args[@"uiLocale"] : nil;
+        NSString* uiLocale   = [args[@"uiLocale"] isKindOfClass:NSString.class] && [args[@"uiLocale"] length] > 0
+                                   ? args[@"uiLocale"]
+                                   : ([args[@"locale"] isKindOfClass:NSString.class] && [args[@"locale"] length] > 0
+                                          ? args[@"locale"]
+                                          : (NSLocale.preferredLanguages.firstObject ?: @"en"));
         NSString* raGameHash = [args[@"raGameHash"] isKindOfClass:NSString.class] ? args[@"raGameHash"] : nil;
         NSString* cacheDir   = args[@"cacheDir"] ?: @"";
         NSString* logPath    = args[@"logPath"] ?: @"";

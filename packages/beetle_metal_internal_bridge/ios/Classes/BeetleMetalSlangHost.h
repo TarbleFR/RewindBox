@@ -43,6 +43,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// Called on the main queue whenever active preset, compilation state, or downloads change.
 @property(nonatomic, copy, nullable) void (^onStateChanged)(void);
 
+/// UI locale tag used for error messages (defaults to English when nil/empty).
+@property(nonatomic, copy, nullable) NSString *localeTag;
+
 /// Reads saved Slang selection from Config/Frontend/psx.json and compiles/attaches if enabled.
 - (void)restoreSavedShaderOnBoot;
 
