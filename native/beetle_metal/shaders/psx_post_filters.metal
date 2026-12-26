@@ -1778,9 +1778,9 @@ kernel void psx_fi_luma_pyramid_comp(
     }
 }
 
-// Coarse 8x8 YCoCg block matcher at 1/16 res spanning [-24,+24] x [-12,+12]
-// ([-96,+96] x [-48,+48] mv4 px = +/-384 full-res px/frame).
-// Writes float4(dx, dy, best_sad, blk_var).
+    // Coarse 8x8 YCoCg block matcher at 1/16 res spanning [-32,+32] x [-12,+12]
+    // ([-128,+128] x [-48,+48] mv4 px = +/-512 full-res px/frame).
+    // Writes float4(dx, dy, best_sad, blk_var).
 kernel void psx_fi_block_match_coarse_comp(
     texture2d<half, access::read> cur  [[texture(0)]],
     texture2d<half, access::read> prev [[texture(1)]],
@@ -1797,7 +1797,7 @@ kernel void psx_fi_block_match_coarse_comp(
     if (b.x >= p.block_grid.x || b.y >= p.block_grid.y) return;
 
     threadgroup half4 blk[64];
-    threadgroup half4 win[56 * 32];
+    threadgroup half4 win[72 * 32];
     threadgroup uint  sg_best[8];
     threadgroup float sg_zsad[8];
     threadgroup float3 sg_mean[8];
@@ -1857,40 +1857,40 @@ kernel void psx_fi_block_match_coarse_comp(
         return;
     }
 
-    for (uint k = li; k < 1792u; k += 128u) {
-        int wy = int(k / 56u);
-        int wx = int(k - uint(wy) * 56u);
-        int2 qpos = clamp(orig + int2(wx - 24, wy - 12), int2(0), int2(W - 1, H - 1));
+    for (uint k = li; k < 2304u; k += 128u) {
+        int wy = int(k / 72u);
+        int wx = int(k - uint(wy) * 72u);
+        int2 qpos = clamp(orig + int2(wx - 32, wy - 12), int2(0), int2(W - 1, H - 1));
         win[k] = prev.read(uint2(qpos));
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    // Stage 1: Exact step-2 25x13 grid (325 positions) covering [-24,+24] x [-12,+12]
-    // Bit-packing: ox in [0..48] (6 bits, 0x3F), oy in [0..24] (5 bits, 0x1F << 6) -> mask ~0x7FFu.
+    // Stage 1: Exact step-2 33x13 grid (429 positions) covering [-32,+32] x [-12,+12]
+    // Bit-packing: ox in [0..64] (7 bits, 0x7F), oy in [0..24] (5 bits, 0x1F << 7) -> mask ~0xFFFu.
     uint key1 = 0xFFFFFFFFu;
-    for (uint idx = li; idx < 325u; idx += 128u) {
-        uint gy = idx / 25u;
-        uint gx = idx - gy * 25u;
+    for (uint idx = li; idx < 429u; idx += 128u) {
+        uint gy = idx / 33u;
+        uint gx = idx - gy * 33u;
         uint ox = gx * 2u;
         uint oy = gy * 2u;
         half acc = 0.0h;
-        int base = int(oy) * 56 + int(ox);
+        int base = int(oy) * 72 + int(ox);
         for (int y = 0; y < 8; y += 2) {
             int bi0 = y * 8;
-            int wi0 = base + y * 56;
+            int wi0 = base + y * 72;
             acc += fi_ycocg_dist(blk[bi0],     win[wi0])
                  + fi_ycocg_dist(blk[bi0 + 2], win[wi0 + 2])
                  + fi_ycocg_dist(blk[bi0 + 4], win[wi0 + 4])
                  + fi_ycocg_dist(blk[bi0 + 6], win[wi0 + 6]);
             int bi1 = bi0 + 8;
-            int wi1 = wi0 + 56;
+            int wi1 = wi0 + 72;
             acc += fi_ycocg_dist(blk[bi1 + 1], win[wi1 + 1])
                  + fi_ycocg_dist(blk[bi1 + 3], win[wi1 + 3])
                  + fi_ycocg_dist(blk[bi1 + 5], win[wi1 + 5])
                  + fi_ycocg_dist(blk[bi1 + 7], win[wi1 + 7]);
         }
-        float sad1 = float(acc) + 0.0005f * float(abs(int(ox) - 24) + abs(int(oy) - 12));
-        uint k1 = (as_type<uint>(sad1) & ~0x7FFu) | (oy << 6u) | ox;
+        float sad1 = float(acc) + 0.0005f * float(abs(int(ox) - 32) + abs(int(oy) - 12));
+        uint k1 = (as_type<uint>(sad1) & ~0xFFFu) | (oy << 7u) | ox;
         key1 = min(key1, k1);
     }
     key1 = simd_min(key1);
@@ -1904,17 +1904,17 @@ kernel void psx_fi_block_match_coarse_comp(
         for (uint i = 0u; i < sg_count; ++i) {
             best1 = min(best1, sg_best[i]);
         }
-        int best1_x = int(best1 & 0x3Fu);
-        int best1_y = int((best1 >> 6u) & 0x1Fu);
+        int best1_x = int(best1 & 0x7Fu);
+        int best1_y = int((best1 >> 7u) & 0x1Fu);
         int ry = int(li / 3u) - 1;
         int rx = int(li % 3u) - 1;
-        uint cx = uint(clamp(best1_x + rx, 0, 48));
+        uint cx = uint(clamp(best1_x + rx, 0, 64));
         uint cy = uint(clamp(best1_y + ry, 0, 24));
         half acc = 0.0h;
-        int base = int(cy) * 56 + int(cx);
+        int base = int(cy) * 72 + int(cx);
         for (int y = 0; y < 8; ++y) {
             int bi = y * 8;
-            int wi = base + y * 56;
+            int wi = base + y * 72;
             acc += fi_ycocg_dist(blk[bi],     win[wi])
                  + fi_ycocg_dist(blk[bi + 1], win[wi + 1])
                  + fi_ycocg_dist(blk[bi + 2], win[wi + 2])
@@ -1924,8 +1924,8 @@ kernel void psx_fi_block_match_coarse_comp(
                  + fi_ycocg_dist(blk[bi + 6], win[wi + 6])
                  + fi_ycocg_dist(blk[bi + 7], win[wi + 7]);
         }
-        float sad2 = float(acc) + 0.0005f * float(abs(int(cx) - 24) + abs(int(cy) - 12));
-        key2 = (as_type<uint>(sad2) & ~0x7FFu) | (cy << 6u) | cx;
+        float sad2 = float(acc) + 0.0005f * float(abs(int(cx) - 32) + abs(int(cy) - 12));
+        key2 = (as_type<uint>(sad2) & ~0xFFFu) | (cy << 7u) | cx;
     }
     key2 = simd_min(key2);
     if (sl == 0u) sg_best[sg] = key2;
@@ -1934,9 +1934,9 @@ kernel void psx_fi_block_match_coarse_comp(
     if (sg == 0u) {
         uint k2 = simd_min(sl < sg_count ? sg_best[sl] : 0xFFFFFFFFu);
         if (sl == 0u) {
-            int dx = int(k2 & 0x3Fu) - 24;
-            int dy = int((k2 >> 6u) & 0x1Fu) - 12;
-            float best = as_type<float>(k2 & ~0x7FFu);
+            int dx = int(k2 & 0x7Fu) - 32;
+            int dy = int((k2 >> 7u) & 0x1Fu) - 12;
+            float best = as_type<float>(k2 & ~0xFFFu);
             int2 vec = int2(dx, dy);
             if (zsad <= best * 1.01f + 0.04f) {
                 vec = int2(0);
@@ -2102,6 +2102,7 @@ kernel void psx_fi_block_match_fine_comp(
     device float2* out_mv              [[buffer(2)]],
     device atomic_uint* cut_blocks     [[buffer(3)]],
     device const float2* global_mv_buf [[buffer(4)]],
+    device const float4* raw_pred      [[buffer(5)]],
     uint2 b        [[threadgroup_position_in_grid]],
     uint2 t        [[thread_position_in_threadgroup]],
     uint li        [[thread_index_in_threadgroup]],
@@ -2118,7 +2119,9 @@ kernel void psx_fi_block_match_fine_comp(
     threadgroup float sg_zsad[4];
     threadgroup float3 sg_mean[4];
     threadgroup float sg_var[4];
-    threadgroup float sg_cand[6][4];
+    threadgroup float sg_cand[8][4];
+    threadgroup float tg_best;
+    threadgroup int2  tg_vec;
 
     const int W = int(p.cur_size.x);
     const int H = int(p.cur_size.y);
@@ -2160,10 +2163,17 @@ kernel void psx_fi_block_match_fine_comp(
     const int2 gmv_i = int2(round(gmv));
     const bool has_gmv = ((abs(gmv.x) + abs(gmv.y)) >= 0.5f);
 
-    int2 cands[6];
+    int2 cands[8];
     uint n_cand = 0u;
     if (gmv_i.x != 0 || gmv_i.y != 0) {
         cands[n_cand++] = gmv_i;
+    }
+    if ((abs(gmv.x) + abs(gmv.y)) >= 4.0f) {
+        int2 half_gmv = int2(round(gmv * 0.5f));
+        if ((half_gmv.x != 0 || half_gmv.y != 0) &&
+            (half_gmv.x != gmv_i.x || half_gmv.y != gmv_i.y)) {
+            cands[n_cand++] = half_gmv;
+        }
     }
     if (p.pred_grid.x > 0u && p.pred_grid.y > 0u) {
         const float pred_scale = 4.0f * pred_sign;
@@ -2177,19 +2187,23 @@ kernel void psx_fi_block_match_fine_comp(
         const uint2 rem = uint2(b_src) - pb * stride;
         const int hx = clamp(int(pb.x) + ((rem.x * 2u < stride) ? -1 : 1), 0, int(p.pred_grid.x) - 1);
         const int hy = clamp(int(pb.y) + ((rem.y * 2u < stride) ? -1 : 1), 0, int(p.pred_grid.y) - 1);
-        int2 raw_c[4];
+        int2 raw_c[5];
         raw_c[0] = int2(round(pred[pb.y * p.pred_grid.x + pb.x] * pred_scale));
         raw_c[1] = int2(round(pred[pb.y * p.pred_grid.x + uint(hx)] * pred_scale));
         raw_c[2] = int2(round(pred[uint(hy) * p.pred_grid.x + pb.x] * pred_scale));
         raw_c[3] = int2(round(pred[uint(hy) * p.pred_grid.x + uint(hx)] * pred_scale));
-        for (uint i = 0u; i < 4u; ++i) {
+        const float4 raw_e = raw_pred[pb.y * p.pred_grid.x + pb.x];
+        raw_c[4] = (raw_e.w >= 0.018f && raw_e.z < 14.0f)
+                       ? int2(round(raw_e.xy * pred_scale))
+                       : int2(0);
+        for (uint i = 0u; i < 5u; ++i) {
             int2 c = raw_c[i];
             if (c.x == 0 && c.y == 0) continue;
             bool dup = false;
             for (uint j = 0u; j < n_cand; ++j) {
                 if (cands[j].x == c.x && cands[j].y == c.y) { dup = true; break; }
             }
-            if (!dup && n_cand < 6u) {
+            if (!dup && n_cand < 8u) {
                 cands[n_cand++] = c;
             }
         }
@@ -2316,10 +2330,108 @@ kernel void psx_fi_block_match_fine_comp(
                 vec = int2(0);
                 best = zsad;
             }
-            out_mv[b.y * p.block_grid.x + b.x] = float2(vec);
-            if (((p.flags & 2u) == 0u) && (best * (1.0f / 64.0f)) > 0.19f) {
-                atomic_fetch_add_explicit(cut_blocks, 1u, memory_order_relaxed);
+            tg_vec = vec;
+            tg_best = best;
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // Zero-centered local rescue for disagreeing foreground blocks during pan (saves limbs/wings/tail/HUD)
+    const bool need_zero_rescue = has_gmv && (pred_off.x != 0 || pred_off.y != 0) && (tg_best > 2.2f);
+    if (need_zero_rescue) {
+        for (uint k = li; k < 256u; k += 64u) {
+            int wx = int(k & 15u);
+            int wy = int(k >> 4u);
+            int2 qpos = clamp(orig + int2(wx - 4, wy - 4), int2(0), int2(W - 1, H - 1));
+            win[k] = prev.read(uint2(qpos));
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        uint key1_0 = 0xFFFFFFFFu;
+        if (li < 25u) {
+            uint gy = li / 5u;
+            uint gx = li - gy * 5u;
+            uint ox = min(gx * 2u, 7u);
+            uint oy = min(gy * 2u, 7u);
+            half acc = 0.0h;
+            int base = int(oy) * 16 + int(ox);
+            for (int y = 0; y < 8; y += 2) {
+                int bi0 = y * 8;
+                int wi0 = base + y * 16;
+                acc += fi_ycocg_dist(blk[bi0],     win[wi0])
+                     + fi_ycocg_dist(blk[bi0 + 2], win[wi0 + 2])
+                     + fi_ycocg_dist(blk[bi0 + 4], win[wi0 + 4])
+                     + fi_ycocg_dist(blk[bi0 + 6], win[wi0 + 6]);
+                int bi1 = bi0 + 8;
+                int wi1 = wi0 + 16;
+                acc += fi_ycocg_dist(blk[bi1 + 1], win[wi1 + 1])
+                     + fi_ycocg_dist(blk[bi1 + 3], win[wi1 + 3])
+                     + fi_ycocg_dist(blk[bi1 + 5], win[wi1 + 5])
+                     + fi_ycocg_dist(blk[bi1 + 7], win[wi1 + 7]);
             }
+            float sad1 = float(acc) + 0.015f * float(abs(int(ox) - 4) + abs(int(oy) - 4));
+            key1_0 = (as_type<uint>(sad1) & ~0x3FFu) | (oy << 5u) | ox;
+        }
+        key1_0 = simd_min(key1_0);
+        if (sl == 0u) sg_best[sg] = key1_0;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        uint key2_0 = 0xFFFFFFFFu;
+        if (li < 9u) {
+            uint best1 = 0xFFFFFFFFu;
+            for (uint i = 0u; i < sg_count; ++i) {
+                best1 = min(best1, sg_best[i]);
+            }
+            int best1_x = int(best1 & 31u);
+            int best1_y = int((best1 >> 5u) & 31u);
+            int ry = int(li / 3u) - 1;
+            int rx = int(li % 3u) - 1;
+            uint cx = uint(clamp(best1_x + rx, 0, 7));
+            uint cy = uint(clamp(best1_y + ry, 0, 7));
+            half acc = 0.0h;
+            int base = int(cy) * 16 + int(cx);
+            for (int y = 0; y < 8; ++y) {
+                int bi = y * 8;
+                int wi = base + y * 16;
+                acc += fi_ycocg_dist(blk[bi],     win[wi])
+                     + fi_ycocg_dist(blk[bi + 1], win[wi + 1])
+                     + fi_ycocg_dist(blk[bi + 2], win[wi + 2])
+                     + fi_ycocg_dist(blk[bi + 3], win[wi + 3])
+                     + fi_ycocg_dist(blk[bi + 4], win[wi + 4])
+                     + fi_ycocg_dist(blk[bi + 5], win[wi + 5])
+                     + fi_ycocg_dist(blk[bi + 6], win[wi + 6])
+                     + fi_ycocg_dist(blk[bi + 7], win[wi + 7]);
+            }
+            float sad2 = float(acc) + 0.015f * float(abs(int(cx) - 4) + abs(int(cy) - 4));
+            key2_0 = (as_type<uint>(sad2) & ~0x3FFu) | (cy << 5u) | cx;
+        }
+        key2_0 = simd_min(key2_0);
+        if (sl == 0u) sg_best[sg] = key2_0;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        if (sg == 0u) {
+            uint k2_0 = simd_min(sl < sg_count ? sg_best[sl] : 0xFFFFFFFFu);
+            if (sl == 0u) {
+                int dx0 = int(k2_0 & 31u) - 4;
+                int dy0 = int((k2_0 >> 5u) & 31u) - 4;
+                float best0 = as_type<float>(k2_0 & ~0x3FFu);
+                if (best0 < tg_best * 0.96f) {
+                    tg_vec = int2(dx0, dy0);
+                    tg_best = best0;
+                }
+                if (blk_var >= 0.015f && zsad < tg_best * 0.90f) {
+                    tg_vec = int2(0);
+                    tg_best = zsad;
+                }
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    if (sg == 0u && sl == 0u) {
+        out_mv[b.y * p.block_grid.x + b.x] = float2(tg_vec);
+        if (((p.flags & 2u) == 0u) && (tg_best * (1.0f / 64.0f)) > 0.19f) {
+            atomic_fetch_add_explicit(cut_blocks, 1u, memory_order_relaxed);
         }
     }
 }
@@ -2350,6 +2462,7 @@ kernel void psx_fi_refine_4x4_comp(
     threadgroup float sg_var[4];
     threadgroup float sg_cand[5][4];
     threadgroup uint  sg_best[4];
+    threadgroup float tg_bestSad;
 
     const bool single_sg = (sg_count == 1u && sg_size == 32u);
     const int2 maxP = int2(max(int(p.cur_size.x), 1) - 1, max(int(p.cur_size.y), 1) - 1);
@@ -2563,6 +2676,80 @@ kernel void psx_fi_refine_4x4_comp(
     }
 
     if (li == 0u) {
+        tg_bestSad = bestSad;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // Zero-centered local rescue for disagreeing 4x4 foreground blocks during pan
+    const bool need_zero_rescue = has_gmv && (pred_off.x != 0 || pred_off.y != 0) && (tg_bestSad > 0.65f);
+    if (need_zero_rescue) {
+        for (uint k = li; k < 64u; k += 32u) {
+            int wx = int(k & 7u);
+            int wy = int(k >> 3u);
+            int2 qpos = clamp(orig + int2(wx - 2, wy - 2), int2(0), maxP);
+            win[k] = prev.read(uint2(qpos));
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        uint key0 = 0xFFFFFFFFu;
+        float sad0 = 0.0f;
+        if (li < 25u) {
+            uint oy = li / 5u;
+            uint ox = li - oy * 5u;
+            half acc = 0.0h;
+            int base = int(oy) * 8 + int(ox);
+            for (int y = 0; y < 4; ++y) {
+                int bi = y * 4;
+                int wi = base + y * 8;
+                acc += fi_ycocg_dist(blk[bi],     win[wi])
+                     + fi_ycocg_dist(blk[bi + 1], win[wi + 1])
+                     + fi_ycocg_dist(blk[bi + 2], win[wi + 2])
+                     + fi_ycocg_dist(blk[bi + 3], win[wi + 3]);
+            }
+            sad0 = float(acc);
+            if (!single_sg) {
+                sh_sad[li] = sad0;
+            }
+            float sad_biased = sad0 + 0.006f * float(abs(int(ox) - 2) + abs(int(oy) - 2));
+            key0 = (as_type<uint>(sad_biased) & ~0x3FFu) | (oy << 5u) | ox;
+        }
+        uint k_best0 = simd_min(key0);
+
+        uint bestOx0 = 0u, bestOy0 = 0u;
+        float bestSad0 = 0.0f, cL0 = 0.0f, cR0 = 0.0f, cU0 = 0.0f, cD0 = 0.0f;
+        if (single_sg) {
+            bestOx0 = min(k_best0 & 31u, 4u);
+            bestOy0 = min((k_best0 >> 5u) & 31u, 4u);
+            bestSad0 = simd_shuffle(sad0, ushort(bestOy0 * 5u + bestOx0));
+            cL0 = simd_shuffle(sad0, ushort(bestOy0 * 5u + (bestOx0 > 0u ? bestOx0 - 1u : 0u)));
+            cR0 = simd_shuffle(sad0, ushort(bestOy0 * 5u + (bestOx0 < 4u ? bestOx0 + 1u : 4u)));
+            cU0 = simd_shuffle(sad0, ushort((bestOy0 > 0u ? bestOy0 - 1u : 0u) * 5u + bestOx0));
+            cD0 = simd_shuffle(sad0, ushort((bestOy0 < 4u ? bestOy0 + 1u : 4u) * 5u + bestOx0));
+        } else {
+            if (sl == 0u) sg_best[sg] = k_best0;
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (li == 0u) {
+                k_best0 = 0xFFFFFFFFu;
+                for (uint i = 0u; i < sg_count; ++i) k_best0 = min(k_best0, sg_best[i]);
+                bestOx0 = min(k_best0 & 31u, 4u);
+                bestOy0 = min((k_best0 >> 5u) & 31u, 4u);
+                bestSad0 = sh_sad[bestOy0 * 5u + bestOx0];
+                cL0 = sh_sad[bestOy0 * 5u + (bestOx0 > 0u ? bestOx0 - 1u : 0u)];
+                cR0 = sh_sad[bestOy0 * 5u + (bestOx0 < 4u ? bestOx0 + 1u : 4u)];
+                cU0 = sh_sad[(bestOy0 > 0u ? bestOy0 - 1u : 0u) * 5u + bestOx0];
+                cD0 = sh_sad[(bestOy0 < 4u ? bestOy0 + 1u : 4u) * 5u + bestOx0];
+            }
+        }
+        if (li == 0u && bestSad0 < bestSad * 0.96f) {
+            pred_off = int2(0);
+            bestOx = bestOx0;
+            bestOy = bestOy0;
+            bestSad = bestSad0;
+            cL = cL0; cR = cR0; cU = cU0; cD = cD0;
+        }
+    }
+
+    if (li == 0u) {
         int2 vec = pred_off + int2(int(bestOx) - 2, int(bestOy) - 2);
         if (!has_gmv) {
             if ((vec.x != 0 || vec.y != 0) && zsad <= bestSad * 1.03f + 0.02f) {
@@ -2771,12 +2958,14 @@ kernel void psx_fi_upsample_mv_comp(
     const float spread = max(max(abs(v10.x - v00.x) + abs(v10.y - v00.y),
                                  abs(v01.x - v00.x) + abs(v01.y - v00.y)),
                              abs(v11.x - v00.x) + abs(v11.y - v00.y));
+    const float max_vlen = max(max(length(v00), length(v10)), max(length(v01), length(v11)));
+    const float smooth_tol = max(1.5f, 0.12f * max_vlen);
     const float2 gid_c = float2(gid) + 0.5f;
     const half4 c0 = tg_cur[tid.y + 1u][tid.x + 1u];
     const half4 cx = tg_cur[tid.y + 1u][tid.x + 2u];
     const half4 cy = tg_cur[tid.y + 2u][tid.x + 1u];
     float2 mv;
-    if (spread <= 1.0f) {
+    if (spread <= smooth_tol) {
         mv = mix(mix(v00, v10, frac.x), mix(v01, v11, frac.x), frac.y);
     } else {
         float e00 = fi_corner_photo_err(prev_l4, gid_c, c0, cx, cy, v00);
@@ -2949,7 +3138,8 @@ kernel void psx_fi_resolve_mid_comp(
     uint  li  [[thread_index_in_threadgroup]])
 {
     const uint mw = up.mv_size.x, mh = up.mv_size.y;
-    threadgroup uint sh_p[18][18];
+    threadgroup uint   sh_p[18][18];
+    threadgroup float2 sh_mv[16][16];
     const int2 maxP = int2(max(int(mw), 1) - 1, max(int(mh), 1) - 1);
     const int2 baseP = int2(tg) * 16 - int2(1, 1);
 
@@ -2961,108 +3151,191 @@ kernel void psx_fi_resolve_mid_comp(
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    if (gid.x >= mw || gid.y >= mh) return;
-
     constexpr sampler s_near(coord::pixel, address::clamp_to_edge, filter::nearest);
+    const bool in_bounds = (gid.x < mw && gid.y < mh);
     const float2 gid_c = float2(gid) + 0.5f;
     const float2 gmv = global_mv_buf[0];
-    const uint center_p = sh_p[tid.y + 1u][tid.x + 1u];
+    uint center_p = 0u;
     float2 mv = gmv;
-    if (center_p != 0u) {
-        mv = fi_unpack_mid_mv(center_p);
-    } else {
-        float2 nb_v[8];
-        uint nb_cnt = 0u;
-        for (uint oy = 0u; oy < 3u; ++oy) {
-            for (uint ox = 0u; ox < 3u; ++ox) {
-                if (ox == 1u && oy == 1u) continue;
-                uint np = sh_p[tid.y + oy][tid.x + ox];
-                if (np == 0u) continue;
-                nb_v[nb_cnt++] = fi_unpack_mid_mv(np);
+    bool has_ref = false;
+    float2 ref_pos = gid_c;
+
+    if (in_bounds) {
+        center_p = sh_p[tid.y + 1u][tid.x + 1u];
+        if (center_p != 0u) {
+            mv = fi_unpack_mid_mv(center_p);
+        } else {
+            float2 nb_v[8];
+            int2 nb_off[8];
+            uint nb_cnt = 0u;
+            for (uint oy = 0u; oy < 3u; ++oy) {
+                for (uint ox = 0u; ox < 3u; ++ox) {
+                    if (ox == 1u && oy == 1u) continue;
+                    uint np = sh_p[tid.y + oy][tid.x + ox];
+                    if (np == 0u) continue;
+                    nb_v[nb_cnt] = fi_unpack_mid_mv(np);
+                    nb_off[nb_cnt] = int2(int(ox) - 1, int(oy) - 1);
+                    nb_cnt++;
+                }
             }
-        }
-        bool filled_interior = false;
-        if (nb_cnt >= 5u) {
-            float2 v_med = fi_vec_median(nb_v, nb_cnt, gmv);
-            uint coh_cnt = 0u;
-            for (uint i = 0u; i < nb_cnt; ++i) {
-                if (length(nb_v[i] - v_med) <= 2.0f) coh_cnt++;
-            }
-            if (coh_cnt >= 4u) {
-                mv = v_med;
-                filled_interior = true;
-            }
-        }
-        if (!filled_interior && length(gmv) > 1.5f && nb_cnt >= 2u) {
-            // Preserve thin animating foreground limbs (wings/tail/Sparx) against background gmv
-            // bleed when local fwd/bwd flow shows no background evidence at gid.
-            const float2 fwd_c = float2(fwd_mv.sample(s_near, gid_c).rg);
-            const float2 bwd_c = -float2(bwd_mv.sample(s_near, gid_c).rg);
-            const bool bg_ev = (length(fwd_c - gmv) <= 3.5f) || (length(bwd_c - gmv) <= 3.5f);
-            if (!bg_ev) {
-                float2 fg_nb[8];
-                uint fg_cnt = 0u;
+            bool filled_interior = false;
+            if (nb_cnt >= 5u) {
+                float2 v_med = fi_vec_median(nb_v, nb_cnt, gmv);
+                uint coh_cnt = 0u;
+                float best_ref_d = 1e30f;
+                int2 best_off = int2(0);
                 for (uint i = 0u; i < nb_cnt; ++i) {
-                    if (length(nb_v[i] - gmv) > 3.5f) {
-                        fg_nb[fg_cnt++] = nb_v[i];
+                    float d = length(nb_v[i] - v_med);
+                    if (d <= 2.0f) {
+                        coh_cnt++;
+                        if (d < best_ref_d) { best_ref_d = d; best_off = nb_off[i]; }
                     }
                 }
-                if (fg_cnt >= 2u) {
-                    mv = fi_vec_median(fg_nb, fg_cnt, float2(0.0f));
+                if (coh_cnt >= 4u) {
+                    mv = v_med;
+                    ref_pos = float2(clamp(int2(gid) + best_off, int2(0), maxP)) + 0.5f;
+                    has_ref = true;
                     filled_interior = true;
                 }
             }
-        }
-        if (!filled_interior) {
-            // Hole-fill with closest-to-global (background) neighbor, never foreground bleed
-            bool found = false;
-            float best_d = 1e30f;
-            for (uint i = 0u; i < nb_cnt; ++i) {
-                float d = length(nb_v[i] - gmv);
-                if (!found || d < best_d) { found = true; best_d = d; mv = nb_v[i]; }
+            if (!filled_interior && length(gmv) > 1.5f && nb_cnt >= 2u) {
+                // Preserve thin animating foreground limbs (wings/tail/Sparx) against background gmv
+                // bleed when local fwd/bwd flow shows no background evidence at gid.
+                const float2 fwd_c = float2(fwd_mv.sample(s_near, gid_c).rg);
+                const float2 bwd_c = -float2(bwd_mv.sample(s_near, gid_c).rg);
+                const bool bg_ev = (length(fwd_c - gmv) <= 3.5f) || (length(bwd_c - gmv) <= 3.5f);
+                if (!bg_ev) {
+                    float2 fg_nb[8];
+                    int2 fg_off[8];
+                    uint fg_cnt = 0u;
+                    for (uint i = 0u; i < nb_cnt; ++i) {
+                        if (length(nb_v[i] - gmv) > 3.5f) {
+                            fg_nb[fg_cnt] = nb_v[i];
+                            fg_off[fg_cnt] = nb_off[i];
+                            fg_cnt++;
+                        }
+                    }
+                    if (fg_cnt >= 2u) {
+                        mv = fi_vec_median(fg_nb, fg_cnt, float2(0.0f));
+                        float best_ref_d = 1e30f;
+                        int2 best_off = fg_off[0];
+                        for (uint i = 0u; i < fg_cnt; ++i) {
+                            float d = length(fg_nb[i] - mv);
+                            if (d < best_ref_d) { best_ref_d = d; best_off = fg_off[i]; }
+                        }
+                        ref_pos = float2(clamp(int2(gid) + best_off, int2(0), maxP)) + 0.5f;
+                        has_ref = true;
+                        filled_interior = true;
+                    }
+                }
             }
-            if (!found) {
-                const int2 offs[8] = {
-                    int2(3, 0), int2(-3, 0), int2(0, 3), int2(0, -3),
-                    int2(6, 0), int2(-6, 0), int2(0, 6), int2(0, -6)
-                };
-                for (uint i = 0u; i < 8u; ++i) {
-                    int2 qp = clamp(int2(gid) + offs[i], int2(0), maxP);
-                    uint np = mid_packed[uint(qp.y) * mw + uint(qp.x)];
-                    if (np == 0u) continue;
-                    float2 nv = fi_unpack_mid_mv(np);
-                    float d = length(nv - gmv);
-                    if (!found || d < best_d) { found = true; best_d = d; mv = nv; }
+            if (!filled_interior) {
+                // Hole-fill with closest-to-global (background) neighbor, never foreground bleed
+                bool found = false;
+                float best_d = 1e30f;
+                for (uint i = 0u; i < nb_cnt; ++i) {
+                    float d = length(nb_v[i] - gmv);
+                    if (!found || d < best_d) {
+                        found = true; best_d = d; mv = nb_v[i];
+                        ref_pos = float2(clamp(int2(gid) + nb_off[i], int2(0), maxP)) + 0.5f;
+                        has_ref = true;
+                    }
+                }
+                if (!found) {
+                    const int2 offs[8] = {
+                        int2(3, 0), int2(-3, 0), int2(0, 3), int2(0, -3),
+                        int2(6, 0), int2(-6, 0), int2(0, 6), int2(0, -6)
+                    };
+                    for (uint i = 0u; i < 8u; ++i) {
+                        int2 qp = clamp(int2(gid) + offs[i], int2(0), maxP);
+                        uint np = mid_packed[uint(qp.y) * mw + uint(qp.x)];
+                        if (np == 0u) continue;
+                        float2 nv = fi_unpack_mid_mv(np);
+                        float d = length(nv - gmv);
+                        if (!found || d < best_d) {
+                            found = true; best_d = d; mv = nv;
+                            ref_pos = float2(qp) + 0.5f;
+                            has_ref = true;
+                        }
+                    }
                 }
             }
         }
     }
+    sh_mv[tid.y][tid.x] = mv;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (!in_bounds) return;
 
     const float2 q_cur  = gid_c - 0.5f * mv;
     const float2 q_prev = gid_c + 0.5f * mv;
     const bool in_cur  = (q_cur.x >= 0.0f && q_cur.x < float(mw) && q_cur.y >= 0.0f && q_cur.y < float(mh));
     const bool in_prev = (q_prev.x >= 0.0f && q_prev.x < float(mw) && q_prev.y >= 0.0f && q_prev.y < float(mh));
-    const float tol = max(1.25f, 0.14f * length(mv));
-    const bool cur_ok  = in_cur  && (length(float2(fwd_mv.sample(s_near, q_cur).rg) - mv) <= tol);
-    const bool prev_ok = in_prev && (length(-float2(bwd_mv.sample(s_near, q_prev).rg) - mv) <= tol);
-    const half disocc_cur = (cur_ok && !prev_ok) ? 1.0h : 0.0h;
-    const half occ_prev   = (prev_ok && !cur_ok) ? 1.0h : 0.0h;
-    half flow_quality = 0.0h;
-    if (cur_ok && prev_ok) {
-        const float perr = fi_patch5_err(cur_l4, prev_l4, q_cur, q_prev);
-        flow_quality = saturate(1.0h - (half(perr) - 0.045h) * 10.0h);
+    const float tol = max(1.5f, 0.16f * length(mv));
+    const float2 vf_at_cur  = in_cur  ? float2(fwd_mv.sample(s_near, q_cur).rg)  : float2(0.0f);
+    const float2 vb_at_prev = in_prev ? float2(bwd_mv.sample(s_near, q_prev).rg) : float2(0.0f);
+    const bool cur_ok  = in_cur  && (length(vf_at_cur - mv) <= tol);
+    const bool prev_ok = in_prev && (length(-vb_at_prev - mv) <= tol);
+    const float perr = (in_cur && in_prev) ? fi_patch5_err(cur_l4, prev_l4, q_cur, q_prev) : 1.0f;
+    half disocc_cur = (cur_ok && !prev_ok) ? 1.0h : 0.0h;
+    half occ_prev   = (prev_ok && !cur_ok) ? 1.0h : 0.0h;
+    half flow_quality = (cur_ok && prev_ok)
+                            ? saturate(1.0h - (half(perr) - 0.045h) * 10.0h)
+                            : 0.0h;
+
+    if (in_cur && in_prev && disocc_cur < 0.5h && occ_prev < 0.5h && (!cur_ok || !prev_ok || perr >= 0.12f)) {
+        // (a) Geometric foreground-occlusion round-trip test
+        const float2 vf_rt = float2(fwd_mv.sample(s_near, q_prev + vb_at_prev).rg);
+        const bool prev_self_ok = (length(vb_at_prev + vf_rt) <= max(1.5f, 0.15f * length(vb_at_prev)));
+        const bool prev_occ = prev_self_ok && (length(-vb_at_prev - mv) > tol);
+        const float2 vb_rt = float2(bwd_mv.sample(s_near, q_cur + vf_at_cur).rg);
+        const bool cur_self_ok = (length(vf_at_cur + vb_rt) <= max(1.5f, 0.15f * length(vf_at_cur)));
+        const bool cur_occ = cur_self_ok && (length(vf_at_cur - mv) > tol);
+        if (prev_occ && !cur_occ) {
+            disocc_cur = 1.0h;
+            flow_quality = 0.0h;
+        } else if (cur_occ && !prev_occ) {
+            occ_prev = 1.0h;
+            flow_quality = 0.0h;
+        }
+        // (b) Photometric tie-breaker against coherent neighbor (catches non-rigid occluders)
+        if (disocc_cur < 0.5h && occ_prev < 0.5h && center_p == 0u && has_ref) {
+            constexpr sampler s_lin(coord::pixel, address::clamp_to_edge, filter::linear);
+            const half4 ref_ycc = 0.5h * (cur_l4.sample(s_lin, ref_pos - 0.5f * mv) +
+                                          prev_l4.sample(s_lin, ref_pos + 0.5f * mv));
+            const half d_cur  = fi_ycocg_dist(cur_l4.sample(s_lin, q_cur), ref_ycc);
+            const half d_prev = fi_ycocg_dist(prev_l4.sample(s_lin, q_prev), ref_ycc);
+            if (d_cur + 0.04h < d_prev) {
+                disocc_cur = 1.0h;
+                flow_quality = 0.0h;
+            } else if (d_prev + 0.04h < d_cur) {
+                occ_prev = 1.0h;
+                flow_quality = 0.0h;
+            }
+        }
     }
-    const uint pL = sh_p[tid.y + 1u][tid.x];
-    const uint pR = sh_p[tid.y + 1u][tid.x + 2u];
-    const uint pU = sh_p[tid.y][tid.x + 1u];
-    const uint pD = sh_p[tid.y + 2u][tid.x + 1u];
+
+    const float sm_tol = max(1.5f, 0.12f * length(mv));
     half smooth_mv = 0.0h;
-    if (pL != 0u && pR != 0u && pU != 0u && pD != 0u) {
-        const bool okL = (length(fi_unpack_mid_mv(pL) - mv) <= 1.25f);
-        const bool okR = (length(fi_unpack_mid_mv(pR) - mv) <= 1.25f);
-        const bool okU = (length(fi_unpack_mid_mv(pU) - mv) <= 1.25f);
-        const bool okD = (length(fi_unpack_mid_mv(pD) - mv) <= 1.25f);
+    if (tid.x > 0u && tid.x < 15u && tid.y > 0u && tid.y < 15u) {
+        const bool okL = (length(sh_mv[tid.y][tid.x - 1u] - mv) <= sm_tol);
+        const bool okR = (length(sh_mv[tid.y][tid.x + 1u] - mv) <= sm_tol);
+        const bool okU = (length(sh_mv[tid.y - 1u][tid.x] - mv) <= sm_tol);
+        const bool okD = (length(sh_mv[tid.y + 1u][tid.x] - mv) <= sm_tol);
         if (okL && okR && okU && okD) {
+            smooth_mv = 1.0h;
+        }
+    } else {
+        const uint pL = sh_p[tid.y + 1u][tid.x];
+        const uint pR = sh_p[tid.y + 1u][tid.x + 2u];
+        const uint pU = sh_p[tid.y][tid.x + 1u];
+        const uint pD = sh_p[tid.y + 2u][tid.x + 1u];
+        const uint nz_cnt = uint(pL != 0u) + uint(pR != 0u) + uint(pU != 0u) + uint(pD != 0u);
+        const bool okL = (pL != 0u) ? (length(fi_unpack_mid_mv(pL) - mv) <= sm_tol) : (center_p != 0u);
+        const bool okR = (pR != 0u) ? (length(fi_unpack_mid_mv(pR) - mv) <= sm_tol) : (center_p != 0u);
+        const bool okU = (pU != 0u) ? (length(fi_unpack_mid_mv(pU) - mv) <= sm_tol) : (center_p != 0u);
+        const bool okD = (pD != 0u) ? (length(fi_unpack_mid_mv(pD) - mv) <= sm_tol) : (center_p != 0u);
+        if (nz_cnt >= 3u && okL && okR && okU && okD) {
             smooth_mv = 1.0h;
         }
     }

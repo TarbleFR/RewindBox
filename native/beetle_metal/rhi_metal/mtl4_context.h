@@ -2266,7 +2266,7 @@ public:
                               beforeEncoderStages:MTLStageDispatch
                                 visibilityOptions:MTL4VisibilityOptionDevice];
 
-                    // Step 2: Wide coarse 1/16 YCoCg search [-24,+24] x [-12,+12]
+                    // Step 2: Wide coarse 1/16 YCoCg search [-32,+32] x [-12,+12]
                     [ce setComputePipelineState:psoCoarse];
                     [ct setTexture:curLuma16.gpuResourceID  atIndex:0];
                     [ct setTexture:prevLuma16.gpuResourceID atIndex:1];
@@ -2299,6 +2299,7 @@ public:
                     [ct setAddress:fineMvBuf.gpuAddress       atIndex:2];
                     [ct setAddress:cutCounterBuf.gpuAddress   atIndex:3];
                     [ct setAddress:globalMvBuf.gpuAddress     atIndex:4];
+                    [ct setAddress:coarseMvBuf.gpuAddress     atIndex:5];
                     [ce dispatchThreadgroups:MTLSizeMake(fineBx, fineBy, 1)
                        threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
 
@@ -2309,6 +2310,7 @@ public:
                     [ct setAddress:bwdMvBuf.gpuAddress        atIndex:2];
                     [ct setAddress:cutCounterBuf.gpuAddress   atIndex:3];
                     [ct setAddress:globalMvBuf.gpuAddress     atIndex:4];
+                    [ct setAddress:coarseMvBuf.gpuAddress     atIndex:5];
                     [ce dispatchThreadgroups:MTLSizeMake(fineBx, fineBy, 1)
                        threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
                     [ce barrierAfterEncoderStages:MTLStageDispatch
@@ -2438,6 +2440,7 @@ public:
             [ce setBuffer:fineMvBuf       offset:0 atIndex:2];
             [ce setBuffer:cutCounterBuf   offset:0 atIndex:3];
             [ce setBuffer:globalMvBuf     offset:0 atIndex:4];
+            [ce setBuffer:coarseMvBuf     offset:0 atIndex:5];
             [ce dispatchThreadgroups:MTLSizeMake(fineBx, fineBy, 1)
                threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
 
@@ -2448,6 +2451,7 @@ public:
             [ce setBuffer:bwdMvBuf        offset:0 atIndex:2];
             [ce setBuffer:cutCounterBuf   offset:0 atIndex:3];
             [ce setBuffer:globalMvBuf     offset:0 atIndex:4];
+            [ce setBuffer:coarseMvBuf     offset:0 atIndex:5];
             [ce dispatchThreadgroups:MTLSizeMake(fineBx, fineBy, 1)
                threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
 
