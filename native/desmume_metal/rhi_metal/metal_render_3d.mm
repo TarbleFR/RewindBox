@@ -128,11 +128,28 @@ struct alignas(16) Nds3DEnhanceUniforms {
 };
 static_assert(sizeof(Nds3DEnhanceUniforms) == 128, "Nds3DEnhanceUniforms must match MSL layout");
 
-struct SmoothNormalBucket {
+struct FlatNormalSlot {
+    uint64_t key = 0;
+    uint32_t gen = 0;
+    uint8_t count = 0;
     float nx[3] = {0.0f, 0.0f, 0.0f};
     float ny[3] = {0.0f, 0.0f, 0.0f};
     float nz[3] = {0.0f, 0.0f, 0.0f};
-    uint8_t count = 0;
+};
+
+struct CachedTriNormal {
+    uint32_t firstVtx = 0;
+    float ux = 0.0f;
+    float uy = 0.0f;
+    float uz = -1.0f;
+    uint64_t key[3] = {0, 0, 0};
+};
+
+struct TransBatchNormalAcc {
+    size_t batchIdx = 0;
+    float nx = 0.0f;
+    float ny = 0.0f;
+    float nz = 0.0f;
 };
 
 static constexpr uint32_t kSunShadowMapSize = 2048u;
@@ -670,7 +687,13 @@ public:
         drawSlot_ = hasValidDisp_ ? (1u - dispSlot_) : 0u;
         // Wait ONLY if this exact drawSlot_ (2 frames ago) is still active on queue3D,
         // ensuring vertexBuf_[drawSlot_], texStageBuf_[drawSlot_], clear*Tex_[drawSlot_], and altTexture are safe to write.
+#ifdef REWINDBOX_PERF
+        const u64 w0 = rb_perf_now();
+#endif
         gRuntime->Wait3DSlot(drawSlot_, 250u);
+#ifdef REWINDBOX_PERF
+        rb_perf.wait3d += rb_perf_now() - w0;
+#endif
         pendingTexUpscales_.clear();
         texStageOffset_[drawSlot_] = 0;
 
@@ -3015,13 +3038,76 @@ private:
             return qx | (qy << 21u) | (qz << 42u);
         };
 
-        // Pass 2: Crease-aware area-weighted smooth vertex normal accumulation + auto ground-up G_up
+        // Pass 2 (fused with Pass 2b translucent batch normal accumulation):
+        // flat generation-stamped open-addressing hash table (zero heap alloc/free per frame),
+        // computing each triangle's eye-space positions, cross product, sqrt and quantKeys ONCE.
+        size_t wantTableSize = 4096u;
+        const size_t targetTableSize = std::min<size_t>(262144u, std::max<size_t>(4096u, totalVerts * 2u));
+        while (wantTableSize < targetTableSize && wantTableSize < 262144u) {
+            wantTableSize <<= 1u;
+        }
+        if (flatNormalTable_.size() < wantTableSize) {
+            flatNormalTable_.assign(wantTableSize, FlatNormalSlot{});
+            flatNormalGen_ = 1u;
+        } else {
+            flatNormalGen_++;
+            if (flatNormalGen_ == 0u) {
+                for (FlatNormalSlot& s : flatNormalTable_) {
+                    s.gen = 0u;
+                }
+                flatNormalGen_ = 1u;
+            }
+        }
+        const uint32_t tableMask = uint32_t(flatNormalTable_.size() - 1u);
+        const uint32_t curGen = flatNormalGen_;
+        auto hashKey = [tableMask](uint64_t key) -> uint32_t {
+            return uint32_t(((key ^ (key >> 30u)) * 0xbf58476d1ce4e5b9ull) >> 32u) & tableMask;
+        };
+        auto lookupOrInsert = [&](uint64_t key) -> FlatNormalSlot* {
+            uint32_t idx = hashKey(key);
+            for (uint32_t probe = 0u; probe < 64u; ++probe) {
+                FlatNormalSlot& s = flatNormalTable_[idx];
+                if (s.gen != curGen) {
+                    s.key = key;
+                    s.gen = curGen;
+                    s.count = 0u;
+                    return &s;
+                }
+                if (s.key == key) {
+                    return &s;
+                }
+                idx = (idx + 1u) & tableMask;
+            }
+            return nullptr;
+        };
+        auto lookupOnly = [&](uint64_t key) -> const FlatNormalSlot* {
+            uint32_t idx = hashKey(key);
+            for (uint32_t probe = 0u; probe < 64u; ++probe) {
+                const FlatNormalSlot& s = flatNormalTable_[idx];
+                if (s.gen != curGen) {
+                    return nullptr;
+                }
+                if (s.key == key) {
+                    return &s;
+                }
+                idx = (idx + 1u) & tableMask;
+            }
+            return nullptr;
+        };
+
         float gxSum = 0.0f, gySum = 0.0f, gzSum = 0.0f;
         float groundWeightSum = 0.0f;
-        normalBuckets_.clear();
-        normalBuckets_.reserve(totalVerts);
-        for (const DrawBatch& b : batches_) {
+        triNormalsScratch_.clear();
+        triNormalsScratch_.reserve(totalVerts / 3u + 1u);
+        transBatchNormalScratch_.clear();
+        for (size_t bi = 0u; bi < batches_.size(); ++bi) {
+            DrawBatch& b = batches_[bi];
             if (b.wireframe || b.isShadow) continue;
+            const bool isTransCasterNoDw = b.isTranslucentCaster && !b.depthWrite;
+            if (b.isTranslucentCaster && b.depthWrite) {
+                b.isShadowCaster = true;
+            }
+            float bnx = 0.0f, bny = 0.0f, bnz = 0.0f;
             const uint32_t end = b.firstVertex + b.vertexCount;
             for (uint32_t vi = b.firstVertex; vi + 2u < end; vi += 3u) {
                 float e0[3], e1[3], e2[3];
@@ -3047,6 +3133,9 @@ private:
                         fnx = -fnx; fny = -fny; fnz = -fnz;
                     }
                 }
+                if (isTransCasterNoDw) {
+                    bnx += fnx; bny += fny; bnz += fnz;
+                }
                 const float ux = fnx * invLen, uy = fny * invLen, uz = fnz * invLen;
                 if (uy > 0.25f && uz < 0.25f && uz > -0.94f) {
                     gxSum += fnx;
@@ -3054,15 +3143,23 @@ private:
                     gzSum += fnz;
                     groundWeightSum += triArea;
                 }
+                CachedTriNormal tri{};
+                tri.firstVtx = vi;
+                tri.ux = ux;
+                tri.uy = uy;
+                tri.uz = uz;
                 const float* ep[3] = {e0, e1, e2};
                 for (int k = 0; k < 3; ++k) {
-                    SmoothNormalBucket& bk = normalBuckets_[quantKey(ep[k])];
+                    const uint64_t key = quantKey(ep[k]);
+                    tri.key[k] = key;
+                    FlatNormalSlot* bk = lookupOrInsert(key);
+                    if (!bk) continue;
                     int hit = -1;
-                    for (int c = 0; c < bk.count; ++c) {
-                        const float cl2 = bk.nx[c] * bk.nx[c] + bk.ny[c] * bk.ny[c] + bk.nz[c] * bk.nz[c];
+                    for (int c = 0; c < bk->count; ++c) {
+                        const float cl2 = bk->nx[c] * bk->nx[c] + bk->ny[c] * bk->ny[c] + bk->nz[c] * bk->nz[c];
                         if (cl2 > 1e-18f) {
                             const float cil = 1.0f / std::sqrt(cl2);
-                            const float dp = (bk.nx[c] * ux + bk.ny[c] * uy + bk.nz[c] * uz) * cil;
+                            const float dp = (bk->nx[c] * ux + bk->ny[c] * uy + bk->nz[c] * uz) * cil;
                             if (dp > 0.25f) {
                                 hit = c;
                                 break;
@@ -3070,16 +3167,20 @@ private:
                         }
                     }
                     if (hit >= 0) {
-                        bk.nx[hit] += fnx;
-                        bk.ny[hit] += fny;
-                        bk.nz[hit] += fnz;
-                    } else if (bk.count < 3) {
-                        const int c = bk.count++;
-                        bk.nx[c] = fnx;
-                        bk.ny[c] = fny;
-                        bk.nz[c] = fnz;
+                        bk->nx[hit] += fnx;
+                        bk->ny[hit] += fny;
+                        bk->nz[hit] += fnz;
+                    } else if (bk->count < 3u) {
+                        const uint8_t c = bk->count++;
+                        bk->nx[c] = fnx;
+                        bk->ny[c] = fny;
+                        bk->nz[c] = fnz;
                     }
                 }
+                triNormalsScratch_.push_back(tri);
+            }
+            if (isTransCasterNoDw) {
+                transBatchNormalScratch_.push_back({bi, bnx, bny, bnz});
             }
         }
 
@@ -3135,109 +3236,48 @@ private:
             (wfLen > 1e-5f) ? (wfz / wfLen) : 1.0f
         };
 
-        // Pass 2b: Promote upright A3I5/A5I3 translucent casters (trees, pine needles, fences)
-        for (DrawBatch& b : batches_) {
-            if (!b.isTranslucentCaster || b.wireframe || b.isShadow) continue;
-            if (b.depthWrite) {
-                b.isShadowCaster = true;
-                continue;
-            }
-            float bnx = 0.0f, bny = 0.0f, bnz = 0.0f;
-            const uint32_t end = b.firstVertex + b.vertexCount;
-            for (uint32_t vi = b.firstVertex; vi + 2u < end; vi += 3u) {
-                float e0[3], e1[3], e2[3];
-                toEye(verts[vi].position, e0);
-                toEye(verts[vi + 1u].position, e1);
-                toEye(verts[vi + 2u].position, e2);
-                const float d1x = e2[0] - e0[0], d1y = e2[1] - e0[1], d1z = e2[2] - e0[2];
-                const float d2x = e1[0] - e0[0], d2y = e1[1] - e0[1], d2z = e1[2] - e0[2];
-                float fnx = d1y * d2z - d1z * d2y;
-                float fny = d1z * d2x - d1x * d2z;
-                float fnz = d1x * d2y - d1y * d2x;
-                const float area2 = fnx * fnx + fny * fny + fnz * fnz;
-                if (area2 < area2Min) continue;
-                if (b.cullMode == 1u) {
-                    fnx = -fnx; fny = -fny; fnz = -fnz;
-                } else if (b.cullMode == 3u) {
-                    const float cx = (e0[0] + e1[0] + e2[0]) * (1.0f / 3.0f);
-                    const float cy = (e0[1] + e1[1] + e2[1]) * (1.0f / 3.0f);
-                    const float cz = (e0[2] + e1[2] + e2[2]) * (1.0f / 3.0f);
-                    if (-(fnx * cx + fny * cy + fnz * cz) < 0.0f) {
-                        fnx = -fnx; fny = -fny; fnz = -fnz;
-                    }
-                }
-                bnx += fnx; bny += fny; bnz += fnz;
-            }
-            const float bLen = std::sqrt(bnx * bnx + bny * bny + bnz * bnz);
+        // Pass 2b: Promote upright A3I5/A5I3 translucent casters using normals accumulated in Pass 2
+        for (const TransBatchNormalAcc& tb : transBatchNormalScratch_) {
+            const float bLen = std::sqrt(tb.nx * tb.nx + tb.ny * tb.ny + tb.nz * tb.nz);
             if (bLen > 1e-9f) {
-                const float upDot = std::fabs((bnx * W_up[0] + bny * W_up[1] + bnz * W_up[2]) / bLen);
+                const float upDot = std::fabs((tb.nx * W_up[0] + tb.ny * W_up[1] + tb.nz * W_up[2]) / bLen);
                 if (upDot < 0.85f) {
-                    b.isShadowCaster = true;
+                    batches_[tb.batchIdx].isShadowCaster = true;
                 }
             }
         }
 
-        // Pass 3: Pack smooth normals to signed int8_t[4]
-        int8_t* __restrict dstN = static_cast<int8_t*>(nBuf.contents);
+        // Pass 3: Pack smooth normals to packed uint32_t (signed int8_t[4]) for WriteCombined efficiency
+        uint32_t* __restrict dstN32 = static_cast<uint32_t*>(nBuf.contents);
+        constexpr uint32_t kDefaultPackedNormal = 0x00810000u; // int8_t{0, 0, -127, 0} little-endian
         for (size_t vi = 0u; vi < totalVerts; ++vi) {
-            dstN[vi * 4u + 0u] = 0;
-            dstN[vi * 4u + 1u] = 0;
-            dstN[vi * 4u + 2u] = -127;
-            dstN[vi * 4u + 3u] = 0;
+            dstN32[vi] = kDefaultPackedNormal;
         }
-        for (const DrawBatch& b : batches_) {
-            if (b.wireframe || b.isShadow) continue;
-            const uint32_t end = b.firstVertex + b.vertexCount;
-            for (uint32_t vi = b.firstVertex; vi + 2u < end; vi += 3u) {
-                float e0[3], e1[3], e2[3];
-                toEye(verts[vi].position, e0);
-                toEye(verts[vi + 1u].position, e1);
-                toEye(verts[vi + 2u].position, e2);
-                const float d1x = e2[0] - e0[0], d1y = e2[1] - e0[1], d1z = e2[2] - e0[2];
-                const float d2x = e1[0] - e0[0], d2y = e1[1] - e0[1], d2z = e1[2] - e0[2];
-                float fnx = d1y * d2z - d1z * d2y;
-                float fny = d1z * d2x - d1x * d2z;
-                float fnz = d1x * d2y - d1y * d2x;
-                const float area2 = fnx * fnx + fny * fny + fnz * fnz;
-                if (area2 < area2Min) continue;
-                const float invLen = 1.0f / std::sqrt(area2);
-                if (b.cullMode == 1u) {
-                    fnx = -fnx; fny = -fny; fnz = -fnz;
-                } else if (b.cullMode == 3u) {
-                    const float cx = (e0[0] + e1[0] + e2[0]) * (1.0f / 3.0f);
-                    const float cy = (e0[1] + e1[1] + e2[1]) * (1.0f / 3.0f);
-                    const float cz = (e0[2] + e1[2] + e2[2]) * (1.0f / 3.0f);
-                    if (-(fnx * cx + fny * cy + fnz * cz) < 0.0f) {
-                        fnx = -fnx; fny = -fny; fnz = -fnz;
-                    }
-                }
-                const float ux = fnx * invLen, uy = fny * invLen, uz = fnz * invLen;
-                const float* ep[3] = {e0, e1, e2};
-                for (int k = 0; k < 3; ++k) {
-                    const uint32_t outIdx = vi + uint32_t(k);
-                    float ox = ux, oy = uy, oz = uz;
-                    auto it = normalBuckets_.find(quantKey(ep[k]));
-                    if (it != normalBuckets_.end()) {
-                        const SmoothNormalBucket& bk = it->second;
-                        float bestDot = 0.25f;
-                        for (int c = 0; c < bk.count; ++c) {
-                            const float cl2 = bk.nx[c] * bk.nx[c] + bk.ny[c] * bk.ny[c] + bk.nz[c] * bk.nz[c];
-                            if (cl2 > 1e-18f) {
-                                const float cil = 1.0f / std::sqrt(cl2);
-                                const float cx = bk.nx[c] * cil, cy = bk.ny[c] * cil, cz = bk.nz[c] * cil;
-                                const float dp = cx * ux + cy * uy + cz * uz;
-                                if (dp > bestDot) {
-                                    bestDot = dp;
-                                    ox = cx; oy = cy; oz = cz;
-                                }
+        for (const CachedTriNormal& tri : triNormalsScratch_) {
+            const float ux = tri.ux, uy = tri.uy, uz = tri.uz;
+            for (int k = 0; k < 3; ++k) {
+                const uint32_t outIdx = tri.firstVtx + uint32_t(k);
+                float ox = ux, oy = uy, oz = uz;
+                const FlatNormalSlot* bk = lookupOnly(tri.key[k]);
+                if (bk) {
+                    float bestDot = 0.25f;
+                    for (uint8_t c = 0u; c < bk->count; ++c) {
+                        const float cl2 = bk->nx[c] * bk->nx[c] + bk->ny[c] * bk->ny[c] + bk->nz[c] * bk->nz[c];
+                        if (cl2 > 1e-18f) {
+                            const float cil = 1.0f / std::sqrt(cl2);
+                            const float cx = bk->nx[c] * cil, cy = bk->ny[c] * cil, cz = bk->nz[c] * cil;
+                            const float dp = cx * ux + cy * uy + cz * uz;
+                            if (dp > bestDot) {
+                                bestDot = dp;
+                                ox = cx; oy = cy; oz = cz;
                             }
                         }
                     }
-                    dstN[outIdx * 4u + 0u] = int8_t(std::clamp(int(std::lround(ox * 127.0f)), -127, 127));
-                    dstN[outIdx * 4u + 1u] = int8_t(std::clamp(int(std::lround(oy * 127.0f)), -127, 127));
-                    dstN[outIdx * 4u + 2u] = int8_t(std::clamp(int(std::lround(oz * 127.0f)), -127, 127));
-                    dstN[outIdx * 4u + 3u] = 0;
                 }
+                const uint32_t qx = uint32_t(uint8_t(int8_t(std::clamp(int(std::lround(ox * 127.0f)), -127, 127))));
+                const uint32_t qy = uint32_t(uint8_t(int8_t(std::clamp(int(std::lround(oy * 127.0f)), -127, 127))));
+                const uint32_t qz = uint32_t(uint8_t(int8_t(std::clamp(int(std::lround(oz * 127.0f)), -127, 127))));
+                dstN32[outIdx] = qx | (qy << 8u) | (qz << 16u);
             }
         }
 
@@ -3967,7 +4007,10 @@ private:
     id<MTLBuffer> vertexBuf_[2] = {nil, nil};
     id<MTLBuffer> smoothNormalBuf_[2] = {nil, nil};
     id<MTLBuffer> texStageBuf_[2] = {nil, nil};
-    std::unordered_map<uint64_t, SmoothNormalBucket> normalBuckets_;
+    std::vector<FlatNormalSlot> flatNormalTable_;
+    uint32_t flatNormalGen_ = 0;
+    std::vector<CachedTriNormal> triNormalsScratch_;
+    std::vector<TransBatchNormalAcc> transBatchNormalScratch_;
     std::vector<float> casterWs_;
     float smoothGroundUp_[3] = {0.0f, 0.766f, -0.643f};
     bool hasSmoothGroundUp_ = false;

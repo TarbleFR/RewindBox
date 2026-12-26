@@ -1298,14 +1298,14 @@ static size_t DetectEfficiencyCoreCount() {
 #endif
 
 // Keeps DesmumeMetal.Emu on an Apple Silicon Performance Core while the device is
-// Nominal or Fair (thermalState <= 1) using a bounded 60 Hz Mach RT tuple
+// Nominal (thermalState == 0) using a bounded 60 Hz Mach RT tuple
 // (period 16.715 ms, computation 8 ms, constraint 16 ms, preemptible = 1 -> 47.9% of
 // 1 core with exact 2x constraint ratio and zero XNU silent inflation, covering a full
 // 5.5-6.5 ms DS frame without triggering XNU RT overrun demotion to E-cores/half-clock)
 // with thread_policy_get read-back verification. Releases cleanly on Pause, Fast Forward,
-// Low Power Mode, Serious/Critical thermal (>= 2), or Shutdown, restoring time-share
-// priority 47 via THREAD_PRECEDENCE_POLICY so XNU's EPERM on pthread QoS restoration
-// never leaves the thread demoted to base priority 31.
+// Low Power Mode, Fair/Serious/Critical thermal (>= 1), sustained RT overruns, or Shutdown,
+// restoring time-share priority 47 via THREAD_PRECEDENCE_POLICY so XNU's EPERM on pthread
+// QoS restoration never leaves the thread demoted to base priority 31.
 class EmuThreadRtPolicy {
 public:
     using Clock = std::chrono::steady_clock;
@@ -1318,9 +1318,25 @@ public:
         }
     }
 
+    void RecordFrameMs(double emuMs) {
+        emaEmuMs_ = (emaEmuMs_ <= 0.0) ? emuMs : (emaEmuMs_ * 0.90 + emuMs * 0.10);
+        if (state_ != State::Held) return;
+        overrunWindowFrames_++;
+        if (emuMs > effComputationMs_ * 0.90) {
+            overrunHits_++;
+        }
+        if (overrunWindowFrames_ >= 30u) {
+            if (overrunHits_ >= 15u) {
+                overrunTriggered_ = true;
+            }
+            overrunWindowFrames_ = 0u;
+            overrunHits_ = 0u;
+        }
+    }
+
     void Update(NeoDesmumeMetalInstance* inst, Clock::time_point now, bool fastForward) {
         if (state_ == State::Refused) return;
-        const bool urgentRelease = (state_ == State::Held && fastForward);
+        const bool urgentRelease = (state_ == State::Held && (fastForward || overrunTriggered_));
         if (!urgentRelease && hasNextCheck_ && now < nextCheck_) return;
         nextCheck_ = now + std::chrono::milliseconds(500);
         hasNextCheck_ = true;
@@ -1332,11 +1348,23 @@ public:
             thermal = int([info thermalState]);
             lowPower = ([info isLowPowerModeEnabled] != NO);
         }
-        const bool cool = !lowPower && (thermal >= 0) && (thermal <= int(NSProcessInfoThermalStateFair));
+        const bool cool = !lowPower && (thermal == int(NSProcessInfoThermalStateNominal));
         const bool wantRt = !fastForward && cool;
 
         if (state_ == State::Held) {
+            if (overrunTriggered_) {
+                overrunTriggered_ = false;
+                overrunWindowFrames_ = 0u;
+                overrunHits_ = 0u;
+                Release(inst, "overrun", thermal, false);
+                state_ = State::OverrunReleased;
+                overrunReleasedAt_ = now;
+                return;
+            }
             if (!wantRt) {
+                overrunTriggered_ = false;
+                overrunWindowFrames_ = 0u;
+                overrunHits_ = 0u;
                 Release(inst, fastForward ? "fast_forward" : (lowPower ? "low_power" : "thermal"),
                         thermal, !cool);
             }
@@ -1346,6 +1374,13 @@ public:
         if (!cool) {
             hasCoolSince_ = false;
             return;
+        }
+
+        if (state_ == State::OverrunReleased) {
+            if (!wantRt || (now - overrunReleasedAt_) < std::chrono::seconds(15) ||
+                !(emaEmuMs_ > 0.0 && emaEmuMs_ < effComputationMs_ * 0.75)) {
+                return;
+            }
         }
 
         if (state_ == State::ThermalReleased) {
@@ -1367,6 +1402,9 @@ public:
         if (state_ == State::Held) {
             Release(inst, "paused", -1, false);
         }
+        overrunTriggered_ = false;
+        overrunWindowFrames_ = 0u;
+        overrunHits_ = 0u;
         hasNextCheck_ = false;
     }
 
@@ -1377,7 +1415,7 @@ public:
     }
 
 private:
-    enum class State { Idle, Held, ThermalReleased, Refused };
+    enum class State { Idle, Held, ThermalReleased, OverrunReleased, Refused };
 
     static constexpr uint64_t kPeriodNs = 16715112ull;      // 1 / 59.8261 Hz
     static constexpr uint64_t kComputationNs = 8000000ull;  // 8.0 ms (47.9% of 1 core; avoids XNU RT overrun demotion on 5.5-6.5 ms frames)
@@ -1464,12 +1502,16 @@ private:
             (eff.computation > 0u) && (eff.constraint >= eff.computation);
 
         if (verified) {
+            effComputationMs_ = TicksToMs(eff.computation);
+            overrunTriggered_ = false;
+            overrunWindowFrames_ = 0u;
+            overrunHits_ = 0u;
             state_ = State::Held;
             hasCoolSince_ = false;
             if (logLines_ < kMaxLogLines) {
                 logLines_++;
                 WriteSessionLog(inst, "rt_policy=held period=%.2f comp=%.2f con=%.2f preempt=%d th=%d",
-                                TicksToMs(eff.period), TicksToMs(eff.computation),
+                                TicksToMs(eff.period), effComputationMs_,
                                 TicksToMs(eff.constraint), eff.preemptible ? 1 : 0, thermal);
             }
             return;
@@ -1509,8 +1551,14 @@ private:
     State state_ = State::Idle;
     Clock::time_point nextCheck_{};
     Clock::time_point coolSince_{};
+    Clock::time_point overrunReleasedAt_{};
     bool hasNextCheck_ = false;
     bool hasCoolSince_ = false;
+    bool overrunTriggered_ = false;
+    double effComputationMs_ = 8.0;
+    double emaEmuMs_ = 0.0;
+    uint32_t overrunWindowFrames_ = 0u;
+    uint32_t overrunHits_ = 0u;
     uint32_t logLines_ = 0;
 };
 
@@ -1830,6 +1878,7 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
             const double emuMs = std::chrono::duration<double, std::milli>(afterEmu - frameStart).count();
             const double presMs = std::chrono::duration<double, std::milli>(now - afterEmu).count();
             const double cpuMs = emuMs + presMs;
+            rtPolicy.RecordFrameMs(emuMs);
             const bool ran3D = usedDirect3D ||
                                dsf.directCapture.active ||
                                di.didPerformCustomRender[NDSDisplayID_Main] ||
