@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:xenia_internal_bridge/xenia_internal_bridge.dart';
 
 import 'config_service.dart';
+import 'emulator_memory_cleanup.dart';
 import 'logger_service.dart';
 import 'storage/storage_import_activity.dart';
 import 'storage/storage_picker_copies.dart';
@@ -982,7 +983,13 @@ abstract final class XeniaInternalService {
       (level) => unawaited(onOverlayChanged(level)),
     );
     _sessionSubscription ??= XeniaInternalBridge.sessionEvents.listen((event) {
-      if (event['event'] == 'ended') _sessionGameKey = null;
+      if (event['event'] == 'ended') {
+        _sessionGameKey = null;
+        if (event['requiresRestart'] == true ||
+            event['cleanShutdown'] == false) {
+          EmulatorMemoryCleanup.markEngineQuarantined('xbox360');
+        }
+      }
     });
   }
 

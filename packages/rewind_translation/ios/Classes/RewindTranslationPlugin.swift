@@ -1,4 +1,5 @@
 @preconcurrency import Flutter
+import Darwin
 import Foundation
 import UIKit
 
@@ -104,6 +105,29 @@ public final class RewindTranslationPlugin: NSObject, FlutterPlugin {
                 await RBTranslationCache.shared.clearAll()
                 await MainActor.run {
                     reply.deliver(nil)
+                }
+            }
+
+        case "relieveAndSnapshotHostMemory":
+            let relieve = (args["relieve"] as? Bool) ?? true
+            let reply = RBFlutterReplyBox(send: result)
+            DispatchQueue.global(qos: .userInitiated).async {
+                var relieved: Int = 0
+                if relieve {
+                    URLCache.shared.removeAllCachedResponses()
+                    relieved = malloc_zone_pressure_relief(nil, 0)
+                }
+                let snap = RBLiveTelemetryClock.captureProcessSnapshot()
+                let payload: [String: Any] = [
+                    "footprintBytes": NSNumber(value: snap.footprintBytes),
+                    "residentBytes": NSNumber(value: snap.residentBytes),
+                    "compressedBytes": NSNumber(value: snap.compressedLedgerBytes),
+                    "availableBytes": NSNumber(value: snap.availableBytes),
+                    "physicalMemoryBytes": NSNumber(value: RBLiveTelemetryClock.physicalMemoryBytes),
+                    "mallocReliefBytes": NSNumber(value: UInt64(max(0, relieved))),
+                ]
+                DispatchQueue.main.async {
+                    reply.deliver(payload)
                 }
             }
 

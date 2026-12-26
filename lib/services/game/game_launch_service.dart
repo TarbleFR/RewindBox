@@ -148,6 +148,13 @@ class GameLaunchService {
       await FrontendMediaGate.instance.quiet;
       EmulatorMemoryCleanup.releaseFrontendCaches(stage: 'before_launch');
       if (!context.mounted) return GameLaunchResult.failure('', '');
+      final memorySafe =
+          await EmulatorMemoryCleanup.confirmPreLaunchMemorySafety(
+            context,
+            systemFolderName: system.folderName,
+          );
+      if (!memorySafe) return GameLaunchResult.cancelled();
+      if (!context.mounted) return GameLaunchResult.failure('', '');
       final result = await _launchGameImpl(context, system, game);
       if (Platform.isIOS && system.folderName.toLowerCase() == 'switch' && !result.success) {
         GameLaunchManager().markInitializationFailed(nativeStillActive: MelonxInternalService.nativeQuarantined);

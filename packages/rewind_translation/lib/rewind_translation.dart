@@ -295,4 +295,68 @@ class RewindTranslationClient {
       // Ignored.
     }
   }
+
+  /// Optionally relieves free malloc pages and returns the current iOS process
+  /// memory ledger (`TASK_VM_INFO` + `os_proc_available_memory`). Returns `null`
+  /// on unsupported platforms or when the native plugin is unavailable.
+  Future<HostProcessMemorySnapshot?> relieveAndSnapshotHostMemory({
+    bool relieve = true,
+  }) async {
+    if (!_supported) return null;
+    try {
+      final raw = await _channel.invokeMapMethod<Object?, Object?>(
+        'relieveAndSnapshotHostMemory',
+        <String, Object?>{'relieve': relieve},
+      );
+      if (raw == null) return null;
+      return HostProcessMemorySnapshot.fromMap(raw);
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+}
+
+/// Snapshot of the current host process memory accounting on iOS.
+@immutable
+class HostProcessMemorySnapshot {
+  const HostProcessMemorySnapshot({
+    required this.footprintBytes,
+    required this.residentBytes,
+    required this.compressedBytes,
+    required this.availableBytes,
+    required this.physicalMemoryBytes,
+    required this.mallocReliefBytes,
+  });
+
+  final int footprintBytes;
+  final int residentBytes;
+  final int compressedBytes;
+  final int availableBytes;
+  final int physicalMemoryBytes;
+  final int mallocReliefBytes;
+
+  double get footprintMiB => footprintBytes / (1024.0 * 1024.0);
+  double get compressedMiB => compressedBytes / (1024.0 * 1024.0);
+  double get availableMiB => availableBytes / (1024.0 * 1024.0);
+  double get physicalMemoryMiB => physicalMemoryBytes / (1024.0 * 1024.0);
+
+  factory HostProcessMemorySnapshot.fromMap(Map<Object?, Object?> map) {
+    int readInt(String key) {
+      final raw = map[key];
+      if (raw is int) return raw;
+      if (raw is num) return raw.toInt();
+      return 0;
+    }
+
+    return HostProcessMemorySnapshot(
+      footprintBytes: readInt('footprintBytes'),
+      residentBytes: readInt('residentBytes'),
+      compressedBytes: readInt('compressedBytes'),
+      availableBytes: readInt('availableBytes'),
+      physicalMemoryBytes: readInt('physicalMemoryBytes'),
+      mallocReliefBytes: readInt('mallocReliefBytes'),
+    );
+  }
 }

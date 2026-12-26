@@ -77,6 +77,15 @@ void main() {
             return 'installed';
           case 'supportedLanguages':
             return <String>['fr', 'en', 'ja', 'zh-Hans', 'ko'];
+          case 'relieveAndSnapshotHostMemory':
+            return <String, Object?>{
+              'footprintBytes': 512 * 1024 * 1024,
+              'residentBytes': 320 * 1024 * 1024,
+              'compressedBytes': 64 * 1024 * 1024,
+              'availableBytes': 4096 * 1024 * 1024,
+              'physicalMemoryBytes': 8192 * 1024 * 1024,
+              'mallocReliefBytes': 16 * 1024 * 1024,
+            };
           default:
             return null;
         }
@@ -120,6 +129,16 @@ void main() {
 
       await client.clearCache();
       await client.resetGameSettings('SLPM-65001');
+      final mem = await client.relieveAndSnapshotHostMemory(relieve: true);
+      expect(mem, isNotNull);
+      expect(mem!.footprintMiB, closeTo(512.0, 0.01));
+      expect(mem.compressedMiB, closeTo(64.0, 0.01));
+      expect(mem.availableMiB, closeTo(4096.0, 0.01));
+      expect(mem.physicalMemoryMiB, closeTo(8192.0, 0.01));
+      expect(mem.mallocReliefBytes, 16 * 1024 * 1024);
+
+      final unsupported = RewindTranslationClient(channel: channel, supported: false);
+      expect(await unsupported.relieveAndSnapshotHostMemory(), isNull);
 
       expect(
         recordedCalls.map((c) => c.method).toList(),
@@ -132,6 +151,7 @@ void main() {
           'supportedLanguages',
           'clearCache',
           'resetGameSettings',
+          'relieveAndSnapshotHostMemory',
         ],
       );
     });
