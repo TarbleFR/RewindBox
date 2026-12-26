@@ -1,0 +1,997 @@
+diff --git a/rpcs3/Emu/Cell/PPUThread.cpp b/rpcs3/Emu/Cell/PPUThread.cpp
+index c725bbd..31d09d4 100644
+--- a/rpcs3/Emu/Cell/PPUThread.cpp
++++ b/rpcs3/Emu/Cell/PPUThread.cpp
+@@ -57,14 +57,21 @@
+ #include <llvm/Passes/PassBuilder.h>
+ #include <llvm/Transforms/Scalar/EarlyCSE.h>
+ #include <llvm/Transforms/Scalar/GVN.h>
++#include <llvm/Transforms/Scalar/IndVarSimplify.h>
++#include <llvm/Transforms/Scalar/JumpThreading.h>
+ #include <llvm/Transforms/Scalar/SimplifyCFG.h>
+ #include <llvm/Transforms/Scalar/DeadStoreElimination.h>
+ #include <llvm/Transforms/Scalar/LICM.h>
+ #include <llvm/Transforms/Scalar/LoopPassManager.h>
+ #include <llvm/Transforms/Scalar/LoopRotation.h>
++#include <llvm/Transforms/Scalar/LoopUnrollPass.h>
+ #include <llvm/Transforms/Scalar/Reassociate.h>
+ #include <llvm/Transforms/Scalar/ADCE.h>
++#include <llvm/Transforms/Scalar/BDCE.h>
++#include <llvm/Transforms/Scalar/SROA.h>
+ #include <llvm/Transforms/InstCombine/InstCombine.h>
++#include <llvm/Transforms/Vectorize/SLPVectorizer.h>
++#include <llvm/Transforms/Vectorize/VectorCombine.h>
+ #ifdef _MSC_VER
+ #pragma warning(pop)
+ #else
+@@ -6595,12 +6602,23 @@ static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module
+ 		FunctionPassManager fpm_extended;
+ 		fpm_extended.addPass(EarlyCSEPass(true));
+ 		fpm_extended.addPass(SimplifyCFGPass());
++		fpm_extended.addPass(SROAPass(SROAOptions::ModifyCFG));
++		fpm_extended.addPass(JumpThreadingPass());
+ 		fpm_extended.addPass(ReassociatePass());
+ 		fpm_extended.addPass(InstCombinePass());
+ 		fpm_extended.addPass(DSEPass());
+-		fpm_extended.addPass(createFunctionToLoopPassAdaptor(LoopRotatePass(), true));
+-		fpm_extended.addPass(createFunctionToLoopPassAdaptor(LICMPass(LICMOptions()), true));
++		{
++			LoopPassManager lpm;
++			lpm.addPass(LoopRotatePass());
++			lpm.addPass(LICMPass(LICMOptions()));
++			lpm.addPass(IndVarSimplifyPass());
++			fpm_extended.addPass(createFunctionToLoopPassAdaptor(std::move(lpm), /*UseMemorySSA=*/true));
++		}
+ 		fpm_extended.addPass(GVNPass());
++		fpm_extended.addPass(BDCEPass());
++		fpm_extended.addPass(LoopUnrollPass(LoopUnrollOptions(/*OptLevel=*/2).setPartial(true).setRuntime(false).setUpperBound(true).setPeeling(true)));
++		fpm_extended.addPass(SLPVectorizerPass());
++		fpm_extended.addPass(VectorCombinePass());
+ 		fpm_extended.addPass(InstCombinePass());
+ 		fpm_extended.addPass(SimplifyCFGPass());
+ 		fpm_extended.addPass(ADCEPass());
+diff --git a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+index 48fb055..a51efa6 100644
+--- a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
++++ b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+@@ -67,6 +67,7 @@ bool should_emit_spu_compile_diagnostic() noexcept
+ #endif
+ #include <llvm/ADT/PostOrderIterator.h>
+ #include <llvm/Analysis/PostDominators.h>
++#include <llvm/Config/llvm-config.h>
+ #include <llvm/IR/InlineAsm.h>
+ #include <llvm/IR/Verifier.h>
+ #include <llvm/TargetParser/Host.h>
+@@ -76,15 +77,21 @@ bool should_emit_spu_compile_diagnostic() noexcept
+ #include <llvm/IR/PassManager.h>
+ #include <llvm/Passes/PassBuilder.h>
+ #include <llvm/Transforms/Scalar/ADCE.h>
++#include <llvm/Transforms/Scalar/BDCE.h>
+ #include <llvm/Transforms/Scalar/DeadStoreElimination.h>
+ #include <llvm/Transforms/Scalar/EarlyCSE.h>
+ #include <llvm/Transforms/Scalar/GVN.h>
++#include <llvm/Transforms/Scalar/IndVarSimplify.h>
++#include <llvm/Transforms/Scalar/JumpThreading.h>
+ #include <llvm/Transforms/Scalar/LICM.h>
+ #include <llvm/Transforms/Scalar/LoopPassManager.h>
+ #include <llvm/Transforms/Scalar/LoopRotation.h>
++#include <llvm/Transforms/Scalar/LoopUnrollPass.h>
+ #include <llvm/Transforms/Scalar/Reassociate.h>
+ #include <llvm/Transforms/Scalar/SimplifyCFG.h>
++#include <llvm/Transforms/Scalar/SROA.h>
+ #include <llvm/Transforms/InstCombine/InstCombine.h>
++#include <llvm/Transforms/Vectorize/SLPVectorizer.h>
+ #include <llvm/Transforms/Vectorize/VectorCombine.h>
+ #include <llvm/Object/ObjectFile.h> // REWINDBOX_SPU_DIRECT_OBJECT_HIT_660
+ #include <llvm/Support/MemoryBuffer.h> // REWINDBOX_SPU_DIRECT_OBJECT_HIT_660
+@@ -380,6 +387,7 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
+ 		result->setLinkage(llvm::GlobalValue::InternalLinkage);
+ 		result->addParamAttr(0, llvm::Attribute::NoAlias);
+ 		result->addParamAttr(1, llvm::Attribute::NoAlias);
++		result->addFnAttr(llvm::Attribute::NoUnwind);
+ #if 1
+ 		result->setCallingConv(llvm::CallingConv::GHC);
+ #endif
+@@ -404,6 +412,7 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
+ 				fn->setLinkage(llvm::GlobalValue::InternalLinkage);
+ 				fn->addParamAttr(0, llvm::Attribute::NoAlias);
+ 				fn->addParamAttr(1, llvm::Attribute::NoAlias);
++				fn->addFnAttr(llvm::Attribute::NoUnwind);
+ #if 1
+ 				fn->setCallingConv(llvm::CallingConv::GHC);
+ #endif
+@@ -2703,6 +2712,7 @@ public:
+ 		const auto main_func = llvm::cast<llvm::Function>(m_module->getOrInsertFunction(m_hash, get_ftype<void, u8*, u8*, u64>()).getCallee());
+ 		const auto main_arg2 = main_func->getArg(2);
+ 		main_func->setCallingConv(CallingConv::GHC);
++		main_func->addFnAttr(llvm::Attribute::NoUnwind);
+ 		set_function(main_func);
+ 
+ 		init_luts();
+@@ -3443,10 +3453,15 @@ public:
+ 		// Function that executes check_state and escapes if necessary
+ 		m_test_state = llvm::cast<llvm::Function>(m_module->getOrInsertFunction("spu_test_state", get_ftype<void, u8*>()).getCallee());
+ 		m_test_state->setLinkage(GlobalValue::InternalLinkage);
+-#ifdef ARCH_ARM64
+-		// LLVM doesn't support PreserveAll on arm64.
++		m_test_state->addFnAttr(llvm::Attribute::Cold);
++		m_test_state->addFnAttr(llvm::Attribute::NoInline);
++		m_test_state->addFnAttr(llvm::Attribute::NoUnwind);
++#if defined(ARCH_ARM64) && LLVM_VERSION_MAJOR < 19
++		// Older LLVM didn't support PreserveAll on arm64.
+ 		m_test_state->setCallingConv(CallingConv::PreserveMost);
+ #else
++		// LLVM 19+ AArch64 CSR_Darwin_AArch64_RT_AllRegs preserves Q8-Q31 + X9-X15/X19-X28
++		// so loop-header check_state() calls no longer clobber 128-bit NEON SPU GPRs.
+ 		m_test_state->setCallingConv(CallingConv::PreserveAll);
+ #endif
+ 		m_ir->SetInsertPoint(BasicBlock::Create(m_context, "", m_test_state));
+@@ -4793,22 +4808,31 @@ public:
+ 			// unreachable. "Reference 481" keeps the previous pipeline to compare.
+ 			if (g_cfg.core.spu_llvm_pipeline == spu_llvm_pipeline_type::upstream)
+ 			{
++				fpm.addPass(SROAPass(SROAOptions::ModifyCFG));
++				fpm.addPass(JumpThreadingPass());
+ 				fpm.addPass(ReassociatePass());
+ 				fpm.addPass(InstCombinePass());
+ 			}
+ 			fpm.addPass(DSEPass());
+ 			if (g_cfg.core.spu_llvm_pipeline == spu_llvm_pipeline_type::upstream)
+ 			{
+-				fpm.addPass(createFunctionToLoopPassAdaptor(LoopRotatePass(), true));
+-			}
+-			fpm.addPass(createFunctionToLoopPassAdaptor(LICMPass(LICMOptions()), true));
+-			if (g_cfg.core.spu_llvm_pipeline == spu_llvm_pipeline_type::upstream)
+-			{
++				LoopPassManager lpm;
++				lpm.addPass(LoopRotatePass());
++				lpm.addPass(LICMPass(LICMOptions()));
++				lpm.addPass(IndVarSimplifyPass());
++				fpm.addPass(createFunctionToLoopPassAdaptor(std::move(lpm), /*UseMemorySSA=*/true));
+ 				fpm.addPass(GVNPass());
++				fpm.addPass(BDCEPass());
++				fpm.addPass(LoopUnrollPass(LoopUnrollOptions(/*OptLevel=*/2).setPartial(true).setRuntime(false).setUpperBound(true).setPeeling(true)));
++				fpm.addPass(SLPVectorizerPass());
+ 				fpm.addPass(VectorCombinePass());
+ 				fpm.addPass(InstCombinePass());
+ 				fpm.addPass(SimplifyCFGPass());
+ 			}
++			else
++			{
++				fpm.addPass(createFunctionToLoopPassAdaptor(LICMPass(LICMOptions()), true));
++			}
+ 			fpm.addPass(ADCEPass());
+ 
+ #ifdef ARCH_ARM64
+@@ -9509,8 +9533,8 @@ public:
+ 				}
+ 			}
+ 
+-			const auto a_known = get_known_fp_class<2>(a, llvm::FPClassTest::fcNan | llvm::FPClassTest::fcInf);
+-			const auto b_known = get_known_fp_class<2>(b, llvm::FPClassTest::fcNan | llvm::FPClassTest::fcInf);
++			const auto a_known = get_known_fp_class<4>(a, llvm::FPClassTest::fcNan | llvm::FPClassTest::fcInf);
++			const auto b_known = get_known_fp_class<4>(b, llvm::FPClassTest::fcNan | llvm::FPClassTest::fcInf);
+ 			const bool a_notnan = a_known.isKnownNeverNaN() || (m_reduced_loop_info && m_reduced_loop_info->is_gpr_not_NaN_hint(op.ra));
+ 			const bool b_notnan = b_known.isKnownNeverNaN() || (m_reduced_loop_info && m_reduced_loop_info->is_gpr_not_NaN_hint(op.rb));
+ 
+@@ -9648,12 +9672,6 @@ public:
+ 		set_vr(op.rt, fcmgt(get_vr<f32[4]>(op.ra), get_vr<f32[4]>(op.rb)));
+ 	}
+ 
+-	template <typename T, typename U>
+-	static llvm_calli<f32[4], T, U> fa(T&& a, U&& b)
+-	{
+-		return {"spu_fa", {std::forward<T>(a), std::forward<U>(b)}};
+-	}
+-
+ 	void FA(spu_opcode_t op)
+ 	{
+ 		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate)
+@@ -9662,15 +9680,7 @@ public:
+ 			return;
+ 		}
+ 
+-		register_intrinsic("spu_fa", [&](llvm::CallInst* ci)
+-		{
+-			const auto a = value<f32[4]>(ci->getOperand(0));
+-			const auto b = value<f32[4]>(ci->getOperand(1));
+-
+-			return a + b;
+-		});
+-
+-		set_vr(op.rt, fa(get_vr<f32[4]>(op.ra), get_vr<f32[4]>(op.rb)));
++		set_vr(op.rt, eval(get_vr<f32[4]>(op.ra) + get_vr<f32[4]>(op.rb)));
+ 	}
+ 
+ 	void FS(spu_opcode_t op)
+@@ -9716,8 +9726,8 @@ public:
+ 			const auto a = value<f32[4]>(ci->getOperand(0));
+ 			const auto b = value<f32[4]>(ci->getOperand(1));
+ 
+-			const auto a_known = get_known_fp_class<2>(a, llvm::FPClassTest::fcNan);
+-			const auto b_known = get_known_fp_class<2>(b, llvm::FPClassTest::fcNan);
++			const auto a_known = get_known_fp_class<4>(a, llvm::FPClassTest::fcNan);
++			const auto b_known = get_known_fp_class<4>(b, llvm::FPClassTest::fcNan);
+ 
+ 			const bool a_notnan = a_known.isKnownNeverNaN() || llvm::cast<llvm::ConstantInt>(ci->getOperand(2))->getZExtValue() != 0;
+ 			const bool b_notnan = b_known.isKnownNeverNaN() || llvm::cast<llvm::ConstantInt>(ci->getOperand(3))->getZExtValue() != 0;
+@@ -9888,8 +9898,8 @@ public:
+ 			const auto b = value<f32[4]>(ci->getOperand(1));
+ 
+ 			constexpr auto interested_classes = llvm::FPClassTest::fcNan | spu_zero_fp_classes;
+-			const auto a_known = get_known_fp_class<2>(a, interested_classes);
+-			const auto b_known = get_known_fp_class<2>(b, interested_classes);
++			const auto a_known = get_known_fp_class<4>(a, interested_classes);
++			const auto b_known = get_known_fp_class<4>(b, interested_classes);
+ 
+ 			const bool safe_float_compare = a_known.isKnownNeverNaN() && b_known.isKnownNeverNaN();
+ 			const bool safe_int_compare = a_known.isKnownNever(spu_zero_fp_classes) && b_known.isKnownNever(spu_zero_fp_classes);
+@@ -9946,8 +9956,8 @@ public:
+ 			const auto b = value<f32[4]>(ci->getOperand(1));
+ 
+ 			constexpr auto interested_classes = llvm::FPClassTest::fcNan | spu_zero_fp_classes;
+-			const auto a_known = get_known_fp_class<2>(a, interested_classes);
+-			const auto b_known = get_known_fp_class<2>(b, interested_classes);
++			const auto a_known = get_known_fp_class<4>(a, interested_classes);
++			const auto b_known = get_known_fp_class<4>(b, interested_classes);
+ 
+ 			const bool safe_float_compare = a_known.isKnownNeverNaN() && b_known.isKnownNeverNaN();
+ 			const bool safe_int_compare = a_known.isKnownNever(spu_zero_fp_classes) && b_known.isKnownNever(spu_zero_fp_classes);
+@@ -10100,8 +10110,8 @@ public:
+ 			constexpr auto interested_classes = llvm::FPClassTest::fcNan | spu_zero_fp_classes;
+ 
+ 			// The "mask away with zero multiplier" case is already optimized for in fma32x4
+-			const auto a_known = get_known_fp_class<2>(a, interested_classes);
+-			const auto b_known = get_known_fp_class<2>(b, interested_classes);
++			const auto a_known = get_known_fp_class<4>(a, interested_classes);
++			const auto b_known = get_known_fp_class<4>(b, interested_classes);
+ 
+ 			const bool a_notnan = a_known.isKnownNeverNaN() || llvm::cast<llvm::ConstantInt>(ci->getOperand(3))->getZExtValue() != 0;
+ 			const bool b_notnan = b_known.isKnownNeverNaN() || llvm::cast<llvm::ConstantInt>(ci->getOperand(4))->getZExtValue() != 0;
+diff --git a/rpcs3/Emu/RSX/Common/texture_cache.cpp b/rpcs3/Emu/RSX/Common/texture_cache.cpp
+index 74107c8..042b0e4 100644
+--- a/rpcs3/Emu/RSX/Common/texture_cache.cpp
++++ b/rpcs3/Emu/RSX/Common/texture_cache.cpp
+@@ -799,13 +799,15 @@ namespace rsx
+ 			return true;
+ 		}
+ 
+-		// Core 983: proven-static hashed textures (!ios_ever_changed && clean_frames >= 4) revalidate on a
+-		// deterministic staggered 4-frame cadence. Any memory mutation epoch, prehash_bypass, or mismatch forces
+-		// an immediate full hash; validated_frame is NOT bumped on skip so the 4-frame bound is strict.
+-		if (epoch && !prehash_bypass && !ios_ever_changed && clean_frames >= 4 &&
+-			validated_frame != 0 && cur_frame > validated_frame && (cur_frame - validated_frame) < 4u &&
++		// Core 983 + Core 997: proven-static hashed textures (!ios_ever_changed) revalidate on a
++		// deterministic progressive staggered cadence (4 frames at clean_frames >= 4, 16 at >= 16, 32 at >= 32).
++		// Any memory mutation epoch, prehash_bypass, reset_validation(), or mismatch forces an immediate full
++		// hash (and permanently marks ios_ever_changed = true on mismatch); validated_frame is NOT bumped on skip.
++		const u64 static_period = (clean_frames >= 32u) ? 32u : (clean_frames >= 16u ? 16u : 4u);
++		if (epoch && !prehash_bypass && !ios_ever_changed && clean_frames >= 4u &&
++			validated_frame != 0 && cur_frame > validated_frame && (cur_frame - validated_frame) < static_period &&
+ 			rpcs3::ios::texture_validation::cross_frame_static_skip_allowed(validated_epoch) &&
+-			(((cur_frame + (get_section_base() >> 12)) & 3u) != 0u))
++			(((cur_frame + (get_section_base() >> 12)) & (static_period - 1u)) != 0u))
+ 		{
+ 			validated_epoch = epoch;
+ 			rpcs3::ios::texture_validation::epoch_skips.fetch_add(1, std::memory_order_relaxed);
+diff --git a/rpcs3/Emu/RSX/Metal/MTLBlit.cpp b/rpcs3/Emu/RSX/Metal/MTLBlit.cpp
+index ab38195..877f1c7 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLBlit.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLBlit.cpp
+@@ -6,6 +6,7 @@
+ #include "MTLBlit.h"
+ #include "MTLCommandContext.h"
+ #include "MTLComputeTasks.h"
++#include "MTLM4Shaders.h"
+ #include "MTLRenderTargets.h"
+ 
+ #include "util/asm.hpp"
+@@ -89,6 +90,17 @@ fragment int4 blit_nearest_sint(blit_vertex_out in [[stage_in]], texture2d<int,
+ 			f32 reserved[2];
+ 		};
+ 
++		struct blit_cs_params
++		{
++			f32 src_origin[2];
++			f32 scale[2];
++			f32 dst_origin[2];
++			u32 dst_min[2];
++			u32 dst_size[2];
++			u32 reserved[2];
++		};
++		static_assert(sizeof(blit_cs_params) == 48);
++
+ 		data_heap& staging_heap()
+ 		{
+ 			return *ensure(get_upload_heap(), "Metal: no upload heap for transfers");
+@@ -188,6 +200,9 @@ fragment int4 blit_nearest_sint(blit_vertex_out in [[stage_in]], texture2d<int,
+ 		m_pipelines.init(compiler);  // M4
+ 		m_library = compile_library(compiler, blit_source, error);
+ 		m_table = new_argument_table(device, 1, 1, 1);
++		std::string cs_error;
++		m_cs_library = compile_library(compiler, m4_shaders::blit_cs_library_source(), cs_error);
++		m_cs_table = new_argument_table(device, 1, 2, 0);
+ 		return m_library && m_table;
+ 	}
+ 
+@@ -195,6 +210,12 @@ fragment int4 blit_nearest_sint(blit_vertex_out in [[stage_in]], texture2d<int,
+ 	{
+ 		m_helpers.clear();
+ 		m_pipelines.clear();
++		m_cs_linear.reset();
++		m_cs_nearest.reset();
++		m_cs_table.reset();
++		m_cs_library.reset();
++		m_cs_nearest_failed = false;
++		m_cs_linear_failed = false;
+ 		m_table.reset();
+ 		m_library.reset();
+ 		m_compiler.reset();
+@@ -297,6 +318,68 @@ fragment int4 blit_nearest_sint(blit_vertex_out in [[stage_in]], texture2d<int,
+ 			counters.filters_downgraded++;
+ 		}
+ 
++		// Core 997: execute scaled floating blits directly inside MTL4ComputeCommandEncoder when dst supports
++		// shader write (typeless helpers / cached color textures), coalescing with neighboring compute copies instead
++		// of breaking out into an auxiliary TBDR render pass. Live RTTs keep lossless compression and fall back below.
++		const bool can_compute_blit = src.type == texture_type::type_2d && dst.type == texture_type::type_2d &&
++			dst_level == 0 && dst_slice == 0 && dst_z == 0 &&
++			(dst.usage & usage_shader_write) != 0 && supports_typeless_compute_write(dst.format()) &&
++			values == blit_values::floating && m_cs_library && m_cs_table;
++		if (can_compute_blit)
++		{
++			object& cs_pso = (filter == blit_filter::linear) ? m_cs_linear : m_cs_nearest;
++			bool& cs_failed = (filter == blit_filter::linear) ? m_cs_linear_failed : m_cs_nearest_failed;
++			if (!cs_pso && !cs_failed)
++			{
++				const char* fn = (filter == blit_filter::linear) ? "blit_cs_linear" : "blit_cs_nearest";
++				std::string cs_err;
++				cs_pso = new_compute_pipeline(m_compiler, m_cs_library, fn, fn, cs_err);
++				if (!cs_pso)
++				{
++					cs_failed = true;
++					log_once("blit-cs-pipeline", fmt::format("compute blit pipeline %s: %s", fn, cs_err));
++				}
++			}
++
++			if (cs_pso)
++			{
++				auto params = allocate_staging(ctx, staging_heap(), sizeof(blit_cs_params));
++				blit_cs_params p{};
++				p.src_origin[0] = static_cast<f32>(src_area.x1);
++				p.src_origin[1] = static_cast<f32>(src_area.y1);
++				p.scale[0] = blit_scale(src_area.x1, src_area.x2, dst_area.x1, dst_area.x2);
++				p.scale[1] = blit_scale(src_area.y1, src_area.y2, dst_area.y1, dst_area.y2);
++				p.dst_origin[0] = static_cast<f32>(dst_area.x1);
++				p.dst_origin[1] = static_cast<f32>(dst_area.y1);
++				p.dst_min[0] = d.x;
++				p.dst_min[1] = d.y;
++				p.dst_size[0] = d.w;
++				p.dst_size[1] = d.h;
++				std::memcpy(params.data, &p, sizeof(p));
++
++				const texture_box src_box = texture_box::make(0, 0, s.x, s.y, 0, s.w, s.h);
++				const texture_box dst_box = texture_box::make(0, 0, d.x, d.y, 0, d.w, d.h);
++				const object& enc = ctx.compute_texture_dispatch(
++					(filter == blit_filter::linear) ? "RSX blit CS linear" : "RSX blit CS nearest",
++					src.texture.get(), &src_box, dst.texture.get(), &dst_box);
++				if (enc)
++				{
++					table_set_buffer(m_cs_table, params.buffer, params.offset, 0);
++					table_set_texture(m_cs_table, src.texture, 0);
++					table_set_texture(m_cs_table, dst.texture, 1);
++					set_compute_pipeline(enc, cs_pso);
++					set_compute_argument_table(enc, m_cs_table);
++					const size3 groups{ (d.w + 15u) / 16u, (d.h + 15u) / 16u, 1u };
++					const size3 threads{ 16u, 16u, 1u };
++					dispatch_threadgroups(enc, groups, threads);
++
++					dst.mark_modified();
++					counters.scaled_copies++;
++					return true;
++				}
++			}
++		}
++
+ 		const auto& pipeline = get_pipeline(dst.format(), filter);
+ 		if (!pipeline)
+ 		{
+diff --git a/rpcs3/Emu/RSX/Metal/MTLBlit.h b/rpcs3/Emu/RSX/Metal/MTLBlit.h
+index f4f7bbc..c6993cb 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLBlit.h
++++ b/rpcs3/Emu/RSX/Metal/MTLBlit.h
+@@ -66,6 +66,12 @@ namespace mtl
+ 		object m_compiler;
+ 		object m_library;
+ 		object m_table;
++		object m_cs_library;
++		object m_cs_table;
++		object m_cs_nearest;
++		object m_cs_linear;
++		bool m_cs_nearest_failed = false;
++		bool m_cs_linear_failed = false;
+ 		bool m_float32_filtering = false;
+ 		transfer_pipeline_cache m_pipelines;  // M4: shared with the MSAA resolve passes
+ 		std::unordered_map<u64, std::unique_ptr<image>> m_helpers;
+diff --git a/rpcs3/Emu/RSX/Metal/MTLDraw.cpp b/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
+index 1e6f20c..8f8edd3 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
+@@ -478,7 +478,13 @@ void MTLGSRender::prepare_rtts(rsx::framebuffer_creation_context context)
+ 	m_draw_buffers_stale = false;
+ 	m_cached_attachment_layout = compute_attachment_layout();
+ 	m_attachment_layout_valid = true;
+-	m_render_pass_dirty = true;
++	const auto next_pass_key = compute_active_render_pass_key();
++	if (m_commands.kind() != mtl::command_context::encoder_kind::render ||
++		m_commands.render_pass_id() != m_render_pass_serial ||
++		next_pass_key != m_active_render_pass_key)
++	{
++		m_render_pass_dirty = true;
++	}
+ 
+ 	// As VKGSRender::set_scissor: the scissor changes only when get_scissor recomputed it.
+ 	areau scissor;
+@@ -529,23 +535,61 @@ mtl::attachment_layout MTLGSRender::current_attachment_layout() const
+ 	return m_attachment_layout_valid ? m_cached_attachment_layout : compute_attachment_layout();
+ }
+ 
++MTLGSRender::active_render_pass_key MTLGSRender::compute_active_render_pass_key() const
++{
++	active_render_pass_key key{};
++	u32 width = umax, height = umax;
++	for (u8 index : m_draw_buffers)
++	{
++		if (auto surface = std::get<1>(m_rtts.m_bound_render_targets[index]); surface && surface->texture)
++		{
++			if (key.color_count < key.color.size())
++			{
++				key.color[key.color_count++] = surface->texture.get();
++			}
++			width = std::min(width, surface->width());
++			height = std::min(height, surface->height());
++		}
++	}
++	if (auto ds = std::get<1>(m_rtts.m_bound_depth_stencil); ds && ds->texture)
++	{
++		key.depth = ds->texture.get();
++		width = std::min(width, ds->width());
++		height = std::min(height, ds->height());
++	}
++	if (width == umax)
++	{
++		const auto [w, h] = rsx::apply_resolution_scale<true>(resolution_scaling_config, m_framebuffer_layout.width, m_framebuffer_layout.height);
++		width = w;
++		height = h;
++	}
++	key.width = std::max(width, 1u);
++	key.height = std::max(height, 1u);
++	key.samples = current_attachment_layout().samples;
++	return key;
++}
++
+ void MTLGSRender::open_render_pass(bool /*vertex_reads_gpu*/)
+ {
+-	auto has_deferred_clear = [](const mtl::render_target* s) noexcept -> bool
++	auto has_deferred_erase = [](const mtl::render_target* s) noexcept -> bool
+ 	{
+ 		return s && s->texture && (s->state_flags & rsx::surface_state_flags::erase_bkgnd) &&
+ 			s->old_contents.empty() && s->sample_count == 1;
+ 	};
++	auto has_any_deferred = [&](const mtl::render_target* s) noexcept -> bool
++	{
++		return s && s->texture && (has_deferred_erase(s) || s->has_pending_clear());
++	};
+ 	bool any_deferred_clear = false;
+ 	for (u8 index : m_draw_buffers)
+ 	{
+-		if (has_deferred_clear(std::get<1>(m_rtts.m_bound_render_targets[index])))
++		if (has_any_deferred(std::get<1>(m_rtts.m_bound_render_targets[index])))
+ 		{
+ 			any_deferred_clear = true;
+ 			break;
+ 		}
+ 	}
+-	if (!any_deferred_clear && has_deferred_clear(std::get<1>(m_rtts.m_bound_depth_stencil)))
++	if (!any_deferred_clear && has_any_deferred(std::get<1>(m_rtts.m_bound_depth_stencil)))
+ 	{
+ 		any_deferred_clear = true;
+ 	}
+@@ -572,15 +616,32 @@ void MTLGSRender::open_render_pass(bool /*vertex_reads_gpu*/)
+ 		{
+ 			auto& color = pass.color[attachment++];
+ 			color.texture = surface->texture;
+-			if (has_deferred_clear(surface))
++			const bool c_erase = has_deferred_erase(surface);
++			if (surface->pending_clear_color || c_erase)
+ 			{
+ 				color.load = mtl::load_action::clear;
+-				color.clear = { 0., 0., 0., 1. };
+-				surface->state_flags &= ~rsx::surface_state_flags::erase_bkgnd;
+-				surface->msaa_flags = rsx::surface_state_flags::ready;
++				if (surface->pending_clear_color)
++				{
++					color.clear = {
++						surface->pending_clear_color_val[0],
++						surface->pending_clear_color_val[1],
++						surface->pending_clear_color_val[2],
++						surface->pending_clear_color_val[3],
++					};
++				}
++				else
++				{
++					color.clear = { 0., 0., 0., 1. };
++				}
++				surface->pending_clear_color = false;
+ 				surface->mark_modified();
+-				surface->on_write(rsx::get_shared_tag(), rsx::surface_state_flags::ready);
+-				mtl::get_surface_counters().cleared++;
++				if (c_erase)
++				{
++					surface->state_flags &= ~rsx::surface_state_flags::erase_bkgnd;
++					surface->msaa_flags = rsx::surface_state_flags::ready;
++					surface->on_write(rsx::get_shared_tag(), rsx::surface_state_flags::ready);
++					mtl::get_surface_counters().cleared++;
++				}
+ 				cleared_color = true;
+ 			}
+ 			else
+@@ -595,13 +656,16 @@ void MTLGSRender::open_render_pass(bool /*vertex_reads_gpu*/)
+ 
+ 	if (auto ds = std::get<1>(m_rtts.m_bound_depth_stencil); ds && ds->texture)
+ 	{
+-		const bool ds_clear = has_deferred_clear(ds);
++		const bool ds_erase = has_deferred_erase(ds);
+ 		const bool with_stencil = mtl::has_stencil(ds->native_format);
++		const bool do_depth_clear = ds->pending_clear_depth || ds_erase;
++		const bool do_stencil_clear = with_stencil && (ds->pending_clear_stencil || ds_erase);
+ 		pass.depth.texture = ds->texture;
+-		if (ds_clear)
++		if (do_depth_clear)
+ 		{
+ 			pass.depth.load = mtl::load_action::clear;
+-			pass.depth.clear_depth = 1.0;
++			pass.depth.clear_depth = ds->pending_clear_depth ? ds->pending_clear_depth_val : 1.0;
++			cleared_depth = true;
+ 		}
+ 		else
+ 		{
+@@ -611,10 +675,11 @@ void MTLGSRender::open_render_pass(bool /*vertex_reads_gpu*/)
+ 		if (with_stencil)
+ 		{
+ 			pass.stencil.texture = ds->texture;
+-			if (ds_clear)
++			if (do_stencil_clear)
+ 			{
+ 				pass.stencil.load = mtl::load_action::clear;
+-				pass.stencil.clear_stencil = 255;
++				pass.stencil.clear_stencil = ds->pending_clear_stencil ? ds->pending_clear_stencil_val : 255u;
++				cleared_stencil = true;
+ 			}
+ 			else
+ 			{
+@@ -622,15 +687,18 @@ void MTLGSRender::open_render_pass(bool /*vertex_reads_gpu*/)
+ 			}
+ 			pass.stencil.store = mtl::store_action::store;
+ 		}
+-		if (ds_clear)
++		ds->pending_clear_depth = false;
++		ds->pending_clear_stencil = false;
++		if (do_depth_clear || do_stencil_clear)
++		{
++			ds->mark_modified();
++		}
++		if (ds_erase)
+ 		{
+ 			ds->state_flags &= ~rsx::surface_state_flags::erase_bkgnd;
+ 			ds->msaa_flags = rsx::surface_state_flags::ready;
+-			ds->mark_modified();
+ 			ds->on_write(rsx::get_shared_tag(), rsx::surface_state_flags::ready);
+ 			mtl::get_surface_counters().cleared++;
+-			cleared_depth = true;
+-			cleared_stencil = with_stencil;
+ 		}
+ 		width = std::min(width, ds->width());
+ 		height = std::min(height, ds->height());
+@@ -654,6 +722,7 @@ void MTLGSRender::open_render_pass(bool /*vertex_reads_gpu*/)
+ 	m_render_pass_size = { pass.render_target_width, pass.render_target_height };
+ 
+ 	m_commands.begin_render(pass, ++m_render_pass_serial, "RSX pass", false);
++	m_active_render_pass_key = compute_active_render_pass_key();
+ 	m_render_pass_dirty = false;
+ 	m_encoder_state_dirty = true;
+ 	m_depth_plane_written_in_pass = cleared_depth;
+@@ -1297,6 +1366,10 @@ mtl::image_view* MTLGSRender::snapshot_if_attachment(mtl::image_view* view, bool
+ 				rtt->clear_memory(m_commands);
+ 				rtt->on_write(rsx::get_shared_tag(), static_cast<rsx::surface_state_flags>(rtt->msaa_flags));
+ 			}
++			else if (rtt && rtt->has_pending_clear())
++			{
++				rtt->materialize_pending_clear(m_commands);
++			}
+ 			const auto full_box = mtl::texture_box::make(0, 0, 0, 0, 0, source->width(), source->height());
+ 			const mtl::object& enc = m_commands.compute_blit("feedback snapshot",
+ 				source->texture.get(), &full_box, copy->texture.get(), &full_box);
+@@ -2521,6 +2594,89 @@ bool MTLGSRender::try_clear_as_load_op(u32 color_write_mask, bool clear_depth, b
+ 		return false;
+ 	}
+ 
++	const bool want_color = (color_write_mask == mtl::write_all);
++	const bool want_ds = (clear_depth || clear_stencil) && ds && ds->texture;
++	if (!want_color && !want_ds)
++	{
++		return false;
++	}
++
++	// Core 997: defer single-sampled full-surface clears onto render_target so the next draw folds them into
++	// load_action::clear with zero standalone "RSX pass (clear)" TBDR encoder. Any read/copy/present/non-deferred
++	// barrier calls materialize_pending_clear() before touching the surface.
++	if (current_attachment_layout().samples == 1)
++	{
++		const auto full_scissor = [&](const mtl::render_target* s) noexcept -> bool
++		{
++			return s && s->texture && s->sample_count == 1 &&
++				m_scissor.x == 0 && m_scissor.y == 0 &&
++				m_scissor.width >= s->width() && m_scissor.height >= s->height();
++		};
++		bool can_defer = true;
++		if (want_color)
++		{
++			bool any_color = false;
++			for (u8 index : m_draw_buffers)
++			{
++				if (auto surface = std::get<1>(m_rtts.m_bound_render_targets[index]); surface && surface->texture)
++				{
++					any_color = true;
++					if (!full_scissor(surface))
++					{
++						can_defer = false;
++						break;
++					}
++				}
++			}
++			can_defer = can_defer && (any_color || want_ds);
++		}
++		if (can_defer && want_ds && !full_scissor(ds))
++		{
++			can_defer = false;
++		}
++		if (can_defer)
++		{
++			if (m_commands.kind() == mtl::command_context::encoder_kind::render)
++			{
++				m_commands.end_encoder();
++				m_render_pass_dirty = true;
++			}
++			if (want_color)
++			{
++				for (u8 index : m_draw_buffers)
++				{
++					if (auto surface = std::get<1>(m_rtts.m_bound_render_targets[index]); surface && surface->texture)
++					{
++						surface->pending_clear_color = true;
++						surface->pending_clear_color_val = { color[0], color[1], color[2], color[3] };
++						surface->state_flags &= ~rsx::surface_state_flags::erase_bkgnd;
++						surface->mark_modified();
++					}
++				}
++			}
++			if (want_ds)
++			{
++				if (clear_depth)
++				{
++					ds->pending_clear_depth = true;
++					ds->pending_clear_depth_val = depth;
++				}
++				if (clear_stencil && mtl::has_stencil(ds->native_format))
++				{
++					ds->pending_clear_stencil = true;
++					ds->pending_clear_stencil_val = stencil;
++				}
++				if (clear_depth && (!mtl::has_stencil(ds->native_format) || clear_stencil))
++				{
++					ds->state_flags &= ~rsx::surface_state_flags::erase_bkgnd;
++				}
++				ds->mark_modified();
++			}
++			mtl::counters().clears.fetch_add(1, std::memory_order_relaxed);
++			return true;
++		}
++	}
++
+ 	u32 width = umax, height = umax;
+ 	u32 max_w = 0, max_h = 0;
+ 	for (u8 index : m_draw_buffers)
+@@ -2617,6 +2773,7 @@ bool MTLGSRender::try_clear_as_load_op(u32 color_write_mask, bool clear_depth, b
+ 	m_render_pass_size = { width, height };
+ 
+ 	m_commands.begin_render(pass, ++m_render_pass_serial, "RSX pass (clear)", false);
++	m_active_render_pass_key = compute_active_render_pass_key();
+ 	m_render_pass_dirty = false;
+ 	m_encoder_state_dirty = true;
+ 	m_depth_plane_written_in_pass = clear_depth;
+@@ -2804,6 +2961,7 @@ void MTLGSRender::clear_surface(u32 mask)
+ 		{
+ 			surface->clear_rw_barrier();
+ 		}
++		surface->clear_pending_clear();
+ 		surface->state_flags = rsx::surface_state_flags::ready;
+ 		surface->msaa_flags = (surface->sample_count > 1)
+ 			? rsx::surface_state_flags::require_resolve
+@@ -2868,6 +3026,14 @@ void MTLGSRender::clear_surface(u32 mask)
+ 					ds->stencil_init_flags = stencil_clear;
+ 				}
+ 			}
++			else if (ds_full_rect && ds->sample_count == 1 && ds->old_contents.empty() &&
++				!(ds->state_flags & rsx::surface_state_flags::erase_bkgnd) &&
++				ds->has_pending_clear() &&
++				(!clear_stencil || effective_stencil_mask == 0xff) &&
++				(m_commands.kind() != mtl::command_context::encoder_kind::render || m_render_pass_dirty))
++			{
++				// Keep the sibling plane's deferred clear armed so depth-only + stencil-only clears coalesce into one load_action::clear.
++			}
+ 			else
+ 			{
+ 				ds->write_barrier(m_commands);
+diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.h b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
+index 8840ea9..e5a5187 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLGSRender.h
++++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
+@@ -478,6 +478,18 @@ private:
+ 	bool m_pending_stencil_plane_direct_sample = false;
+ 	bool m_pending_color_direct_sample = false;
+ 	u64 m_render_pass_serial = 0;
++	struct active_render_pass_key
++	{
++		std::array<const void*, 4> color{};
++		u32 color_count = 0;
++		const void* depth = nullptr;
++		u32 width = 0;
++		u32 height = 0;
++		u8 samples = 1;
++		bool operator==(const active_render_pass_key&) const = default;
++	};
++	active_render_pass_key compute_active_render_pass_key() const;
++	active_render_pass_key m_active_render_pass_key{};
+ 	struct { u32 width = 0, height = 0; } m_render_pass_size;
+ 	u32 m_subdraw_id = 0;
+ 
+diff --git a/rpcs3/Emu/RSX/Metal/MTLM4Shaders.h b/rpcs3/Emu/RSX/Metal/MTLM4Shaders.h
+index c6eb118..7f68b9f 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLM4Shaders.h
++++ b/rpcs3/Emu/RSX/Metal/MTLM4Shaders.h
+@@ -802,4 +802,56 @@ fragment float4 fg_blit_fragment(fg_blit_vout in [[stage_in]],
+ 		source += framegen_kernels;
+ 		return source;
+ 	}
++
++	inline constexpr std::string_view blit_cs_kernels = R"(
++struct blit_cs_params
++{
++	float2 src_origin;
++	float2 scale;
++	float2 dst_origin;
++	uint2 dst_min;
++	uint2 dst_size;
++	uint2 reserved;
++};
++
++constexpr sampler blit_cs_nearest_sampler(coord::pixel, filter::nearest, address::clamp_to_edge);
++constexpr sampler blit_cs_linear_sampler(coord::pixel, filter::linear, address::clamp_to_edge);
++
++kernel void blit_cs_nearest(
++	texture2d<float, access::sample> src [[texture(0)]],
++	texture2d<float, access::write> dst [[texture(1)]],
++	constant blit_cs_params& p [[buffer(0)]],
++	uint2 gid [[thread_position_in_grid]])
++{
++	if (gid.x >= p.dst_size.x || gid.y >= p.dst_size.y)
++	{
++		return;
++	}
++	const uint2 pos = p.dst_min + gid;
++	const float2 coord = p.src_origin + (float2(pos) + 0.5f - p.dst_origin) * p.scale;
++	dst.write(src.sample(blit_cs_nearest_sampler, coord), pos);
++}
++
++kernel void blit_cs_linear(
++	texture2d<float, access::sample> src [[texture(0)]],
++	texture2d<float, access::write> dst [[texture(1)]],
++	constant blit_cs_params& p [[buffer(0)]],
++	uint2 gid [[thread_position_in_grid]])
++{
++	if (gid.x >= p.dst_size.x || gid.y >= p.dst_size.y)
++	{
++		return;
++	}
++	const uint2 pos = p.dst_min + gid;
++	const float2 coord = p.src_origin + (float2(pos) + 0.5f - p.dst_origin) * p.scale;
++	dst.write(src.sample(blit_cs_linear_sampler, coord), pos);
++}
++)";
++
++	inline std::string blit_cs_library_source()
++	{
++		std::string source(prelude);
++		source += blit_cs_kernels;
++		return source;
++	}
+ }
+diff --git a/rpcs3/Emu/RSX/Metal/MTLRenderTargets.cpp b/rpcs3/Emu/RSX/Metal/MTLRenderTargets.cpp
+index 0f703c9..01e641d 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLRenderTargets.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLRenderTargets.cpp
+@@ -116,10 +116,12 @@ namespace mtl
+ 	void render_target::reset_surface_counters()
+ 	{
+ 		frame_tag = 0;
++		clear_pending_clear();
+ 	}
+ 
+ 	bool render_target::allocate(command_context& ctx, pixel_format format, u32 width_, u32 height_, bool depth, u8 samples)
+ 	{
++		clear_pending_clear();
+ 		texture_descriptor desc{};
+ 		desc.type = texture_type::type_2d;
+ 		desc.format = format;
+@@ -277,9 +279,66 @@ namespace mtl
+ 		}
+ 
+ 		g_surface_counters.memory_loads++;
++		clear_pending_clear();
+ 		return true;
+ 	}
+ 
++	void render_target::materialize_pending_clear(command_context& ctx)
++	{
++		if (!has_pending_clear() || !texture)
++		{
++			clear_pending_clear();
++			return;
++		}
++
++		render_pass_descriptor pass{};
++		pass.render_target_width = texture_width;
++		pass.render_target_height = texture_height;
++
++		if (is_depth_surface())
++		{
++			pass.depth.texture = texture;
++			if (pending_clear_depth)
++			{
++				pass.depth.load = load_action::clear;
++				pass.depth.clear_depth = pending_clear_depth_val;
++			}
++			else
++			{
++				pass.depth.load = load_action::load;
++			}
++			pass.depth.store = store_action::store;
++
++			if (has_stencil(native_format))
++			{
++				pass.stencil.texture = texture;
++				if (pending_clear_stencil)
++				{
++					pass.stencil.load = load_action::clear;
++					pass.stencil.clear_stencil = pending_clear_stencil_val;
++				}
++				else
++				{
++					pass.stencil.load = load_action::load;
++				}
++				pass.stencil.store = store_action::store;
++			}
++		}
++		else
++		{
++			pass.color[0].texture = texture;
++			pass.color[0].load = load_action::clear;
++			pass.color[0].clear = { pending_clear_color_val[0], pending_clear_color_val[1], pending_clear_color_val[2], pending_clear_color_val[3] };
++			pass.color[0].store = store_action::store;
++		}
++
++		ctx.begin_render(pass, 0, "surface deferred clear");
++		ctx.end_encoder();
++
++		clear_pending_clear();
++		mark_modified();
++	}
++
+ 	void render_target::clear_memory(command_context& ctx)
+ 	{
+ 		// VKRenderTargets.cpp clear_memory: colour (0, 0, 0, 1), depth 1.0, stencil 255.
+@@ -314,6 +373,7 @@ namespace mtl
+ 		ctx.end_encoder();
+ 
+ 		mark_modified();
++		clear_pending_clear();
+ 		state_flags &= ~rsx::surface_state_flags::erase_bkgnd;
+ 		g_surface_counters.cleared++;
+ 	}
+@@ -362,6 +422,17 @@ namespace mtl
+ 			return;
+ 		}
+ 
++		if (has_pending_clear())
++		{
++			const bool can_keep_deferred = defer_clear && sample_count == 1 &&
++				access == rsx::surface_access::shader_write && old_contents.empty() &&
++				!(state_flags & rsx::surface_state_flags::erase_bkgnd);
++			if (!can_keep_deferred)
++			{
++				materialize_pending_clear(ctx);
++			}
++		}
++
+ 		const bool is_depth = is_depth_surface();
+ 		const bool read_buffers_config = is_depth ? !!g_cfg.video.read_depth_buffer : !!g_cfg.video.read_color_buffers;
+ 		const bool should_read_buffers = (state_flags & rsx::surface_state_flags::force_data_load) || read_buffers_config;
+diff --git a/rpcs3/Emu/RSX/Metal/MTLRenderTargets.h b/rpcs3/Emu/RSX/Metal/MTLRenderTargets.h
+index 516ad39..80d3537 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLRenderTargets.h
++++ b/rpcs3/Emu/RSX/Metal/MTLRenderTargets.h
+@@ -86,6 +86,24 @@ namespace mtl
+ 		// M4 end
+ 
+ 		// Synchronization (the command context inserts the hazard barriers between encoders)
++		bool pending_clear_color = false;
++		std::array<f64, 4> pending_clear_color_val{ 0., 0., 0., 1. };
++		bool pending_clear_depth = false;
++		f64 pending_clear_depth_val = 1.0;
++		bool pending_clear_stencil = false;
++		u32 pending_clear_stencil_val = 0;
++
++		bool has_pending_clear() const noexcept
++		{
++			return pending_clear_color || pending_clear_depth || pending_clear_stencil;
++		}
++		void clear_pending_clear() noexcept
++		{
++			pending_clear_color = false;
++			pending_clear_depth = false;
++			pending_clear_stencil = false;
++		}
++		void materialize_pending_clear(command_context& ctx);
+ 		void clear_memory(command_context& ctx);
+ 		void memory_barrier(command_context& ctx, rsx::surface_access access, bool defer_clear = false);
+ 		void read_barrier(command_context& ctx) { memory_barrier(ctx, rsx::surface_access::shader_read); }
+@@ -167,6 +185,7 @@ namespace mtl
+ 		static std::unique_ptr<render_target> convert_pitch(command_context&, std::unique_ptr<render_target>& src, usz)
+ 		{
+ 			// Same as the Vulkan renderer (TODO there too): the surface is re-initialised.
++			src->clear_pending_clear();
+ 			src->state_flags = rsx::surface_state_flags::erase_bkgnd;
+ 			return {};
+ 		}
+diff --git a/rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp b/rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp
+index e6b00fd..b404cab 100644
+--- a/rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp
++++ b/rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp
+@@ -606,6 +606,7 @@ namespace
+ 		const std::string tiling = m4_shaders::tiling_library_source();
+ 		const std::string typeless_direct = m4_shaders::typeless_direct_library_source();
+ 		const std::string framegen = m4_shaders::framegen_library_source();
++		const std::string blit_cs = m4_shaders::blit_cs_library_source();
+ 		check(tiling.find(m4_source::tiling_math) != std::string::npos && tiling.find(std::string("kernel void ") + std::string(m4_shaders::tile_decode_kernel_name) + "(") != std::string::npos,
+ 			"the tile decoder library holds the tested math and its kernel");
+ 		check(compute.find("m4_tile_decode_kernel") == std::string::npos, "the conversion kernels do not depend on the tile decoder");
+@@ -639,6 +640,10 @@ namespace
+ 		{
+ 			check(framegen.find(std::string(" ") + fn + "(") != std::string::npos, "framegen function present");
+ 		}
++		for (const char* fn : { "blit_cs_nearest", "blit_cs_linear" })
++		{
++			check(blit_cs.find(std::string(" ") + fn + "(") != std::string::npos, "compute blit function present");
++		}
+ 
+ 		if (directory)
+ 		{
+@@ -647,6 +652,7 @@ namespace
+ 			std::ofstream(std::string(directory) + "/m4_tiling.metal", std::ios::binary) << tiling;
+ 			std::ofstream(std::string(directory) + "/m4_typeless_direct.metal", std::ios::binary) << typeless_direct;
+ 			std::ofstream(std::string(directory) + "/m4_framegen.metal", std::ios::binary) << framegen;
++			std::ofstream(std::string(directory) + "/m4_blit_cs.metal", std::ios::binary) << blit_cs;
+ 		}
+ 	}
+ 
