@@ -289,9 +289,11 @@ internal sealed partial class MetalCompileScheduler : IDisposable
 
     private bool IsAotAllowedByMemory(bool isStageOnly, bool secondaryWorker)
     {
-        // Pause all AOT preload during active gameplay: Segment 78 showed dual AOT
-        // hanging in Metal+0x29cc0 and contending with RenderThread (87/300 samples).
-        if (_isGameplayActive?.Invoke() == true)
+        // Pause secondary worker and speculative stage-only AOT preload after the first Present:
+        // Segment 78 showed dual-lane AOT hanging in Metal+0x29cc0 and contending with RenderThread.
+        // Single-lane zero-XPC archive-only preload (worker 0, isStageOnly == false) remains allowed
+        // so menu/loading screens hydrate archived PSOs instead of spiking skip[2] (1,802 in Seg 79).
+        if ((isStageOnly || secondaryWorker) && _isGameplayActive?.Invoke() == true)
         {
             return false;
         }
@@ -378,18 +380,20 @@ internal sealed partial class MetalCompileScheduler : IDisposable
             int consecutiveSkips = 0;
             while (!_disposed && !_shutdownCts.IsCancellationRequested)
             {
-                if (_isGameplayActive?.Invoke() == true)
-                {
-                    if (_shutdownCts.Token.WaitHandle.WaitOne(500)) return;
-                    continue;
-                }
+                bool gameplayAtEntry = _isGameplayActive?.Invoke() == true;
                 if (workerIndex > 0)
                 {
-                    if (!IsAotAllowedByMemory(isStageOnly: false, secondaryWorker: true))
+                    if (gameplayAtEntry || !IsAotAllowedByMemory(isStageOnly: false, secondaryWorker: true))
                     {
                         if (_shutdownCts.Token.WaitHandle.WaitOne(500)) return;
                         continue;
                     }
+                }
+                if (gameplayAtEntry && _aotQueue.IsEmpty)
+                {
+                    // Avoid spinning on semaphore tokens belonging to paused stage-only work.
+                    if (_shutdownCts.Token.WaitHandle.WaitOne(500)) return;
+                    continue;
                 }
                 _aotSignal.Wait(_shutdownCts.Token);
                 if (_disposed || _shutdownCts.IsCancellationRequested) return;
@@ -398,7 +402,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                 Func<bool> work = null;
                 if (!_aotQueue.TryDequeue(out work))
                 {
-                    if (_aotStageQueue.TryDequeue(out work))
+                    if (_isGameplayActive?.Invoke() != true && _aotStageQueue.TryDequeue(out work))
                     {
                         isStageOnly = true;
                     }
@@ -406,21 +410,15 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                 if (work == null) continue;
 
                 bool skipUnderPressure = false;
-                bool deferredForGameplay = false;
                 while (!_disposed && !_shutdownCts.IsCancellationRequested)
                 {
                     bool gameplay = _isGameplayActive?.Invoke() == true;
-                    if (gameplay)
+                    if (gameplay && isStageOnly)
                     {
-                        if (!isStageOnly)
-                        {
-                            _aotQueue.Enqueue(work);
-                            try { _aotSignal.Release(); } catch (ObjectDisposedException) { }
-                        }
-                        deferredForGameplay = true;
+                        skipUnderPressure = true;
                         break;
                     }
-                    long quietMs = 50L;
+                    long quietMs = gameplay ? 150L : 50L;
                     bool memAllowed = IsAotAllowedByMemory(isStageOnly, secondaryWorker: false);
                     if (isStageOnly && !memAllowed)
                     {
@@ -438,11 +436,6 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                     if (_shutdownCts.Token.WaitHandle.WaitOne(250)) return;
                 }
                 if (_disposed || _shutdownCts.IsCancellationRequested) return;
-                if (deferredForGameplay)
-                {
-                    if (_shutdownCts.Token.WaitHandle.WaitOne(500)) return;
-                    continue;
-                }
                 if (skipUnderPressure) continue;
 
                 bool didCompile = false;
@@ -1810,7 +1803,6 @@ internal sealed class MetalProgram : IProgram
             Volatile.Read(ref _nativeReady) != 0 ||
             Volatile.Read(ref _everBound) != 0 ||
             Volatile.Read(ref _compileClaimed) != 0 ||
-            _isGameplayActive?.Invoke() == true ||
             _isCompute ||
             _shaderCache == null ||
             _shaderCache.NativeHandle == 0 ||
