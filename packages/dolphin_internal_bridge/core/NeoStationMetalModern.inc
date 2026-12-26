@@ -144,6 +144,7 @@ void Metal4RecordRenderPassDetails(Metal4RenderPassKind kind, u32 fbfetch_draws,
                                    u32 alpha_discard_draws);
 void Metal4RecordAlphaDiscardKind(u32 tex_draws, u32 ras_draws, u32 other_draws);
 void Metal4RecordUberDraws(u32 uber_draws);
+void Metal4RecordHalfTexShaderCompile(bool ok, bool had_warn);
 bool Metal4RaceTraceActive();
 void Metal4RaceTraceLog(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 void Metal4RaceTraceOnFrameEnd(u32 rp_efb_3d, u32 rp_efb_copy, u32 dc_fbfetch,
@@ -1211,6 +1212,9 @@ struct Metal4ContextState
   std::atomic<u64> stats_ad_ras{0};
   std::atomic<u64> stats_ad_other{0};
   std::atomic<u64> stats_dc_uber{0};
+  std::atomic<u64> stats_half_tex_ok{0};
+  std::atomic<u64> stats_half_tex_warn{0};
+  std::atomic<u64> stats_half_tex_fail{0};
   std::atomic<u64> stats_gpu_stage_us[static_cast<size_t>(Metal::Metal4GpuPassStage::Count)]{};
   std::atomic<u64> stats_gpu_ts_frames{0};
   std::atomic<int> race_trace_state{0};
@@ -1555,6 +1559,21 @@ void Metal::Metal4RecordUberDraws(u32 uber_draws)
 {
   if (uber_draws != 0)
     GetMetal4().stats_dc_uber.fetch_add(uber_draws, std::memory_order_relaxed);
+}
+
+void Metal::Metal4RecordHalfTexShaderCompile(bool ok, bool had_warn)
+{
+  auto& ctx = GetMetal4();
+  if (ok)
+  {
+    ctx.stats_half_tex_ok.fetch_add(1, std::memory_order_relaxed);
+    if (had_warn)
+      ctx.stats_half_tex_warn.fetch_add(1, std::memory_order_relaxed);
+  }
+  else
+  {
+    ctx.stats_half_tex_fail.fetch_add(1, std::memory_order_relaxed);
+  }
 }
 
 int Metal::Metal4BeginPassTimestamp(int slot_idx, id cb4)
@@ -1906,6 +1925,9 @@ bool Metal::Metal4Init(id<MTLDevice> device)
       ctx.stats_ad_ras.store(0, std::memory_order_relaxed);
       ctx.stats_ad_other.store(0, std::memory_order_relaxed);
       ctx.stats_dc_uber.store(0, std::memory_order_relaxed);
+      ctx.stats_half_tex_ok.store(0, std::memory_order_relaxed);
+      ctx.stats_half_tex_warn.store(0, std::memory_order_relaxed);
+      ctx.stats_half_tex_fail.store(0, std::memory_order_relaxed);
       for (size_t i = 0; i < static_cast<size_t>(Metal::Metal4GpuPassStage::Count); ++i)
         ctx.stats_gpu_stage_us[i].store(0, std::memory_order_relaxed);
       ctx.stats_gpu_ts_frames.store(0, std::memory_order_relaxed);
@@ -3378,7 +3400,10 @@ void Metal::PipelineBinaryArchive::Initialize(id<MTLDevice> device, const std::s
       const std::string legacy_v2 = dir + "Metal-BinArchive-v2-" + suffix;
       if (File::Exists(legacy_v2))
         File::Delete(legacy_v2);
-      const std::string path = dir + "Metal-BinArchive-v3-" + suffix;
+      const std::string legacy_v3 = dir + "Metal-BinArchive-v3-" + suffix;
+      if (File::Exists(legacy_v3))
+        File::Delete(legacy_v3);
+      const std::string path = dir + "Metal-BinArchive-v4-" + suffix;
 
       auto bdesc = MRCTransfer([MTLBinaryArchiveDescriptor new]);
       NSString* ns_path = [NSString stringWithUTF8String:path.c_str()];
