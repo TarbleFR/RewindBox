@@ -1158,14 +1158,17 @@ static BOOL S2ArmStageNxnativeCatalog(NSString *_Nullable catalogPath, NSString 
   }
   setenv("DOTNET_GCSegmentSize", kGcSegmentSize.UTF8String, 0);
   setenv("MTL_SHADER_CACHE_SIZE", kShaderCacheSize.UTF8String, 0);
-  // IPA 783: the engine refused to park with the workgroup enabled (-2), then took 304 ms for terminal shutdown.
-  // Use the park-compatible path (0097) by default. A/B can restore the old default or explicitly select the workgroup.
+  // IPA 783: the engine refused to park with the workgroup enabled (-2) because session.c blacklisted S2A_WORKGROUP.
+  // Engine patches 0532 + 0535 make the adaptive 30 Hz frame workgroup ("auto") park-safe (and Seg 73 proved
+  // S2A_WORKGROUP=0 left Fire Emblem at 0% P-core / 1.13 GHz / 0.18 W). Default to "auto" under park-compat;
+  // explicit env.txt (S2A_WORKGROUP=0) or S2A_RB_PARK_COMPAT=0 still wins.
   setenv("S2A_RB_PARK_COMPAT", "1", 0);
   const char *parkCompat = getenv("S2A_RB_PARK_COMPAT");
   BOOL parkEnabled = parkCompat && strcmp(parkCompat, "1") == 0;
-  setenv("S2A_WORKGROUP", parkEnabled ? "0" : "1", 0);
+  setenv("S2A_WORKGROUP", parkEnabled ? "auto" : "1", 0);
   const char *workgroup = getenv("S2A_WORKGROUP");
-  s2arm_journal("parkMode", parkEnabled && workgroup && !strcmp(workgroup, "0") ? "compatible" : "legacy", NULL);
+  BOOL parkWorkgroupCompatible = workgroup && (!strcmp(workgroup, "0") || !strcmp(workgroup, "auto"));
+  s2arm_journal("parkMode", parkEnabled && parkWorkgroupCompatible ? "compatible" : "legacy", NULL);
   // Select measured engine changes before loading the framework. A value supplied for an A/B run (env.txt) wins.
   // IPA 845: enable the 17 proven title-agnostic CPU/render optimizations across ALL Switch 2 titles
   // instead of restricting them to Mario Kart World alone.
