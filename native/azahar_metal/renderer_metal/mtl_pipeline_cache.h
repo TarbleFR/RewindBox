@@ -212,7 +212,9 @@ struct CompiledFunctionEntry {
     bool depth_only_noop{false};
     bool gas_mode{false};
     bool uses_lighting{false};
+    bool uses_early_alpha{false};
     u8 used_tex_mask{0x0Fu};
+    u32 msl_bytes{0};
     std::string msl_source;
 #ifdef __OBJC__
     id<MTLFunction> function{nil};
@@ -278,6 +280,15 @@ public:
     u8 CurrentFSUsedTexMask() const noexcept { return current_fs_used_tex_mask; }
     bool CurrentFSAlphaTestNever() const noexcept { return current_fs_alpha_test_never; }
     u16 CurrentFSDiagBits() const noexcept { return current_fs_diag_bits; }
+    bool CurrentFSUsesEarlyAlpha() const noexcept { return current_fs_uses_early_alpha; }
+    bool CurrentFSUsesLighting() const noexcept { return current_fs_uses_lighting; }
+    u64 CurrentFSHash() const noexcept { return current_fs_hash; }
+    u32 CurrentFSMslBytes() const noexcept { return current_fs_msl_bytes; }
+    void SetProbeContext(u64 frame, u8 metal_fs_flags, u8 fs_overrides) noexcept {
+        probe_frame = frame;
+        probe_metal_flags = metal_fs_flags;
+        probe_fs_ov = fs_overrides;
+    }
 
     /// Binds pipeline, depth-stencil, viewport, scissor, cull, and blend state onto active encoder.
     /// Returns true if a valid pipeline (specialized or fallback) was bound.
@@ -451,6 +462,13 @@ private:
     u8 current_fs_used_tex_mask{0x0Fu};
     bool current_fs_alpha_test_never{false};
     u16 current_fs_diag_bits{0};
+    bool current_fs_uses_early_alpha{false};
+    bool current_fs_uses_lighting{false};
+    u32 current_fs_msl_bytes{0};
+    u64 probe_frame{0};
+    u8 probe_metal_flags{0};
+    u8 probe_fs_ov{0};
+    u32 probe_pso_miss_logs{0};
 
 #ifdef __OBJC__
     static constexpr std::size_t PSO_MRU_SIZE = 32;

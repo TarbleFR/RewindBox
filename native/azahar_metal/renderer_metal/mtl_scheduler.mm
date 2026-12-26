@@ -293,6 +293,7 @@ void Scheduler::DiscardActiveSlot4() {
     }
 #endif
     has_pre_pass_commands = false;
+    next_probe_tag4.clear();
     ClearHazardTables4();
     ResetTouchedTextures4();
     MakeDirty(StateFlags::AllDirty);
@@ -336,8 +337,11 @@ void Scheduler::CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable
             const auto t1 = std::chrono::steady_clock::now();
             instance.CommitResidencyIfNeeded();
             const auto t2 = std::chrono::steady_clock::now();
+            std::string probe_tag = std::move(next_probe_tag4);
+            next_probe_tag4.clear();
             MTL4CommitOptions* opts = static_cast<MTL4CommitOptions*>(
-                master_semaphore->MakeCommitOptions4(tick, drawable == nil));
+                master_semaphore->MakeCommitOptions4(tick, drawable == nil, false,
+                                                     std::move(probe_tag)));
             if (drawable) {
                 [q4 waitForDrawable:drawable];
             }
@@ -712,7 +716,10 @@ void Scheduler::EmitRenderPassEntryBarrier4(id render_encoder, id<MTLTexture> co
         const u32 war =
             QueryHazardTex4(frag_pending_reads4, frag_pending_reads_count4,
                             frag_reads_overflow_stages4, writes, write_count);
+        probe_bar4.ovf_writes |= frag_dirty_overflow_stages4;
+        probe_bar4.ovf_reads |= frag_reads_overflow_stages4;
         if (raw_waw != 0) {
+            ++probe_bar4.raw_waw;
             const u32 combined = raw_waw | war;
             const MTLStages after_stages = ToMtlStages4(combined);
             if (after_stages != 0) {
@@ -729,6 +736,7 @@ void Scheduler::EmitRenderPassEntryBarrier4(id render_encoder, id<MTLTexture> co
             ClearHazardStages4(frag_pending_reads4, frag_pending_reads_count4,
                                frag_reads_overflow_stages4, combined);
         } else if (war != 0) {
+            ++probe_bar4.war;
             const MTLStages after_stages = ToMtlStages4(war);
             if (after_stages != 0) {
                 // Pure-WAR: enforce execution order only with zero L2 flush; keep
@@ -740,6 +748,8 @@ void Scheduler::EmitRenderPassEntryBarrier4(id render_encoder, id<MTLTexture> co
             }
             ClearHazardStages4(frag_pending_reads4, frag_pending_reads_count4,
                                frag_reads_overflow_stages4, war);
+        } else {
+            ++probe_bar4.skipped;
         }
         if (reads) {
             for (u32 i = 0; i < read_count; ++i) {
@@ -767,6 +777,7 @@ void Scheduler::EnsureFragmentTextureReadable4(id render_encoder, id<MTLTexture>
         const u32 raw = QueryHazardTex4(frag_dirty_writes4, frag_dirty_writes_count4,
                                         frag_dirty_overflow_stages4, &tex, 1u);
         if (raw != 0) {
+            ++probe_bar4.mid_raw;
             const MTLStages after_stages = ToMtlStages4(raw);
             if (after_stages != 0) {
                 [(id<MTL4CommandEncoder>)render_encoder
@@ -810,6 +821,7 @@ void Scheduler::Flush() {
     EndActiveRenderPass();
     if (instance.IsMetal4Active()) {
         if (active_slot4_idx < 0) {
+            next_probe_tag4.clear();
             return;
         }
         if (backgrounded.load(std::memory_order_acquire)) {
@@ -1293,6 +1305,16 @@ void Scheduler::Wait(u64 tick, WaitReason reason) {
         Flush();
     }
     master_semaphore->Wait(tick, reason);
+}
+
+void Scheduler::WaitSilent(u64 tick) {
+    if (tick == 0) {
+        return;
+    }
+    if (tick >= master_semaphore->CurrentTick()) {
+        Flush();
+    }
+    master_semaphore->WaitSilent(tick);
 }
 
 void Scheduler::WaitPresent4(u64 ptick, WaitReason reason) {

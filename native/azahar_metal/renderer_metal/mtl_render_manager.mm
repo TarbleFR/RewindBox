@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <utility>
 
 #include "common/scope_exit.h"
@@ -109,6 +110,141 @@ int RenderManager::FindOrCreateTrimEntry(u32 color_addr, u32 depth_addr, u16 col
         .last_use_gen = gen,
     };
     return dst_idx;
+}
+
+void RenderManager::TickProbeFrame(u64 frame_num, u32 prev_passes, u32 prev_draws, u32 prev_shw,
+                                   u32 prev_fog, bool prev_memless) {
+    (void)prev_memless;
+    if (!instance.IsMetal4Active()) {
+        return;
+    }
+    if (probe_frame_active && probe_passes_this_frame > 0u) {
+        if (probe_active_bucket == 1u) {
+            ++b1_done;
+            b1_next_frame = frame_num + 90u;
+        } else if (probe_active_bucket == 2u) {
+            ++b2_done;
+            b2_next_frame = frame_num + 90u;
+        } else if (probe_active_bucket == 3u) {
+            ++b3_done;
+            b3_next_frame = frame_num + 90u;
+        }
+        probe_frame_active = false;
+        probe_active_bucket = 0u;
+        probe_passes_this_frame = 0u;
+    }
+    if (probe_frame_active || frame_num < 120u) {
+        return;
+    }
+    u8 pick = 0u;
+    if (b1_done < 2u && frame_num >= b1_next_frame && prev_passes >= 14u && prev_draws >= 40u) {
+        pick = 1u;
+    } else if (b2_done < 2u && frame_num >= b2_next_frame && prev_shw > 0u &&
+               (prev_draws >= 95u || (frame_num >= 1800u && b2_done == 0u && prev_draws >= 65u))) {
+        pick = 2u;
+    } else if (b3_done < 2u && frame_num >= b3_next_frame && prev_shw == 0u &&
+               prev_passes >= 8u && prev_passes <= 14u &&
+               ((prev_fog >= 40u && prev_draws >= 55u) ||
+                (frame_num >= 2400u && b3_done == 0u && prev_fog >= 30u && prev_draws >= 45u))) {
+        pick = 3u;
+    }
+    if (pick != 0u) {
+        probe_frame_active = true;
+        probe_active_bucket = pick;
+        probe_frame_id = frame_num;
+        probe_pass_idx = 0u;
+        probe_passes_this_frame = 0u;
+        probe_pending_fbc = 0u;
+        probe_pending_fswap = 0u;
+    }
+}
+
+void RenderManager::NoteProbeDraw(const ProbeDrawInfo& d) noexcept {
+    if (!probe_pass_open) {
+        return;
+    }
+    ++probe_pass_draws;
+    probe_pass_vtx += d.vtx_count;
+    if (d.blended) ++probe_pass_bl;
+    if (d.alpha_test_raw) ++probe_pass_at_raw;
+    if (d.alpha_test_kept) ++probe_pass_at_kept;
+    if (d.alpha_test_folded_by_min_alpha) ++probe_pass_at_fold;
+    if (d.early_alpha) ++probe_pass_ea;
+    if (d.at_keep_reason > 0u && d.at_keep_reason < probe_at_why.size()) {
+        ++probe_at_why[d.at_keep_reason];
+    }
+    const u32 tu = static_cast<u32>(__builtin_popcount(d.used_tex_mask & 0x7u));
+    const u32 lf = static_cast<u32>(__builtin_popcount(d.lod_free_mask & d.used_tex_mask & 0x7u));
+    probe_pass_tu += tu;
+    probe_pass_lodf += lf;
+    if (d.lit_count > 0u) {
+        ++probe_pass_lit;
+        probe_pass_ls += d.lit_count;
+        probe_pass_zc += d.zero_color_lights;
+        probe_pass_zs += d.zero_spec_lights;
+        probe_pass_luts += d.active_luts_count;
+        if ((d.light_lut_bits & (1u << 8)) != 0u) ++probe_pass_bmp;
+    }
+    if (d.sh2) ++probe_pass_sh2;
+    if (d.sh2_unshadowed) ++probe_pass_sh2u;
+    if (d.cube) ++probe_pass_cube;
+    if (d.fog) ++probe_pass_fog;
+    if (d.dmap) ++probe_pass_dmap;
+    if (d.wbuf) ++probe_pass_wbuf;
+    if (d.fbf) ++probe_pass_fbf;
+
+    if (d.fs_hash != 0u) {
+        ProbeFsBucket* dst = nullptr;
+        for (u32 i = 0; i < probe_fs_bucket_count; ++i) {
+            if (probe_fs_buckets[i].fs_hash == d.fs_hash) {
+                dst = &probe_fs_buckets[i];
+                break;
+            }
+        }
+        if (!dst && probe_fs_bucket_count < kMaxProbeFsBuckets) {
+            dst = &probe_fs_buckets[probe_fs_bucket_count++];
+            *dst = ProbeFsBucket{};
+            dst->fs_hash = d.fs_hash;
+            dst->msl_bytes = d.msl_bytes;
+            dst->lit_n = d.lit_count;
+            dst->zc = d.zero_color_lights;
+            dst->zs = d.zero_spec_lights;
+            dst->luts = d.active_luts_count;
+            dst->lut_bits = d.light_lut_bits;
+            dst->tev_st = d.tev_active_stages;
+            dst->tex_mask = d.used_tex_mask;
+            dst->lodf_mask = d.lod_free_mask;
+            dst->t0_type = d.t0_type;
+            dst->t0_w = d.t0_w;
+            dst->t0_h = d.t0_h;
+            dst->t1_w = d.t1_w;
+            dst->t1_h = d.t1_h;
+        }
+        if (dst) {
+            ++dst->draws;
+            dst->vtx += d.vtx_count;
+            if (d.blended) ++dst->bl;
+            if (d.alpha_test_raw) ++dst->at_raw;
+            if (d.alpha_test_kept) ++dst->at_kept;
+            if (d.early_alpha) ++dst->ea;
+            if (d.depth_write) ++dst->zwr;
+            if (d.fog) dst->fog = 1u;
+            if (d.sh2) dst->sh2 = 1u;
+            if (d.sh2_unshadowed) dst->sh2u = 1u;
+            if (d.cube) dst->cube = 1u;
+            if (d.at_keep_reason > 0u && d.at_keep_reason < 8u) {
+                dst->at_reason_mask |= static_cast<u8>(1u << (d.at_keep_reason - 1u));
+            }
+        }
+    }
+}
+
+void RenderManager::LogProbePostPass(const std::string& line) {
+    if (probe_post_pass_logs >= 24u) {
+        return;
+    }
+    ++probe_post_pass_logs;
+    instance.EmitDiagnostic("rb-metal-post-pass", line);
 }
 
 void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* color_surf_in,
@@ -219,6 +355,11 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
         }
         trim_split_aborted = true;
         if (current_depth_discarded && depth_surf) {
+            if (depth_surf->res_scale > 1u) {
+                depth_surf->runtime.NoteMemlessBlock(depth_surf->addr, depth_surf->width,
+                                                     depth_surf->height, "trim_split", draw_r,
+                                                     draw_t, depth_surf->last_depth_pass_was_full_clear ? 1u : 0u);
+            }
             depth_surf->runtime.MarkFullClearDepthRead(depth_surf->addr, depth_surf->width,
                                                        depth_surf->height, 180u);
             depth_surf->full_clear_dead_store_streak = 0u;
@@ -282,6 +423,11 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
             }
             ++depth_surf->depth_pass_count_in_frame;
             if (!depth_needs_clear && !eff_overrides.discard_depth_load) {
+                if (depth_surf->res_scale > 1u && !same_depth_stencil_upgrade) {
+                    depth_surf->runtime.NoteMemlessBlock(
+                        depth_surf->addr, depth_surf->width, depth_surf->height, "depth_load",
+                        draw_r, draw_t, depth_surf->last_depth_pass_was_full_clear ? 1u : 0u);
+                }
                 depth_surf->depth_loaded_in_frame = true;
                 depth_surf->single_pass_clear_streak = 0;
                 depth_surf->runtime.MarkPersistentDepth(depth_surf->addr, depth_surf->width,
@@ -501,6 +647,17 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
         if (instance.IsMetal4Active()) {
 #if RB_HAS_METAL4_SDK
             if (@available(iOS 26.0, *)) {
+                // Isolate pre-pass non-render commands (FeedbackCopy4, uploads, clears) before
+                // opening a probed render pass so its GPU timestamp reflects strictly this pass.
+                if (probe_frame_active && !in_probe_flush && !scheduler.IsSubmitting() &&
+                    scheduler.HasActiveCommandBuffer() && scheduler.HasPrePassCommands()) {
+                    in_probe_flush = true;
+                    scheduler.Flush();
+                    if (const u64 t = scheduler.LastSubmittedTick(); t > 0u) {
+                        scheduler.WaitSilent(t);
+                    }
+                    in_probe_flush = false;
+                }
                 id cb4 = scheduler.CommandBuffer4();
                 if (!cb4) {
                     return;
@@ -528,8 +685,75 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                         pass_writes[pass_write_count++] = depth_tex;
                     }
                 }
+                if (probe_frame_active) {
+                    scheduler.ResetProbeBarrierStats4();
+                }
                 scheduler.EmitRenderPassEntryBarrier4(enc4, pass_writes.data(), pass_write_count,
                                                       initial_reads, initial_read_count);
+                if (probe_frame_active) {
+                    auto act_c = [](MTLLoadAction la) noexcept -> char {
+                        return (la == MTLLoadActionClear) ? 'C'
+                                                          : ((la == MTLLoadActionLoad) ? 'L' : 'D');
+                    };
+                    auto act_s = [](MTLStoreAction sa) noexcept -> char {
+                        return (sa == MTLStoreActionStore) ? 'S' : 'D';
+                    };
+                    probe_pass_open = true;
+                    probe_is_shadow = shadow_rendering;
+                    probe_color_addr = shadow_rendering
+                                           ? (color_surf_in ? static_cast<u32>(color_surf_in->addr) : 0u)
+                                           : (color_surf ? static_cast<u32>(color_surf->addr) : 0u);
+                    probe_depth_addr = depth_surf ? static_cast<u32>(depth_surf->addr) : 0u;
+                    probe_tw = std::max<u32>(1u, target_w);
+                    probe_th = std::max<u32>(1u, target_h);
+                    probe_fw = std::max<u32>(1u, full_w);
+                    probe_fh = std::max<u32>(1u, full_h);
+                    probe_c_load = (!shadow_rendering && desc4.colorAttachments[0].texture)
+                                       ? act_c(desc4.colorAttachments[0].loadAction)
+                                       : '-';
+                    probe_c_store = (!shadow_rendering && desc4.colorAttachments[0].texture)
+                                        ? act_s(desc4.colorAttachments[0].storeAction)
+                                        : '-';
+                    probe_d_load = (!shadow_rendering && desc4.depthAttachment.texture)
+                                       ? act_c(desc4.depthAttachment.loadAction)
+                                       : '-';
+                    probe_d_store = (!shadow_rendering && desc4.depthAttachment.texture)
+                                        ? act_s(desc4.depthAttachment.storeAction)
+                                        : '-';
+                    probe_s_load = (!shadow_rendering && desc4.stencilAttachment.texture)
+                                       ? act_c(desc4.stencilAttachment.loadAction)
+                                       : '-';
+                    probe_s_store = (!shadow_rendering && desc4.stencilAttachment.texture)
+                                        ? act_s(desc4.stencilAttachment.storeAction)
+                                        : '-';
+                    probe_pass_draws = 0u;
+                    probe_pass_vtx = 0u;
+                    probe_pass_bl = 0u;
+                    probe_pass_at_raw = 0u;
+                    probe_pass_at_kept = 0u;
+                    probe_pass_at_fold = 0u;
+                    probe_pass_ea = 0u;
+                    probe_at_why.fill(0u);
+                    probe_pass_lodf = 0u;
+                    probe_pass_tu = 0u;
+                    probe_pass_lit = 0u;
+                    probe_pass_ls = 0u;
+                    probe_pass_zc = 0u;
+                    probe_pass_zs = 0u;
+                    probe_pass_luts = 0u;
+                    probe_pass_bmp = 0u;
+                    probe_pass_sh2 = 0u;
+                    probe_pass_sh2u = 0u;
+                    probe_pass_cube = 0u;
+                    probe_pass_fog = 0u;
+                    probe_pass_dmap = 0u;
+                    probe_pass_wbuf = 0u;
+                    probe_pass_fbf = 0u;
+                    probe_pass_fbc = std::exchange(probe_pending_fbc, 0u);
+                    probe_pass_fswap = std::exchange(probe_pending_fswap, 0u);
+                    probe_fs_bucket_count = 0u;
+                    ++probe_passes_this_frame;
+                }
                 [enc4 setArgumentTable:(id<MTL4ArgumentTable>)scheduler.VsArgTable()
                               atStages:MTLRenderStageVertex];
                 [enc4 setArgumentTable:(id<MTL4ArgumentTable>)scheduler.FsArgTable()
@@ -636,6 +860,69 @@ void RenderManager::EndRendering() {
     }
     id<MTLTexture> closed_depth_tex = current_depth;
     const u32 closed_pass_draws = pass_draws;
+    std::string closed_probe_tag;
+    if (probe_pass_open && instance.IsMetal4Active()) {
+        const auto bar = scheduler.ConsumeProbeBarrierStats4();
+        char buf[640]{};
+        std::snprintf(
+            buf, sizeof(buf),
+            "b=%u f=%llu p=%u %s %ux%u(full=%ux%u) C:%c%c D:%c%c S:%c%c addr=0x%x/0x%x "
+            "drw=%u vtx=%u bl=%u at=%u/%u(fold=%u,ea=%u,why=p:%u,m0:%u,nu:%u,mk:%u,c:%u,o:%u) "
+            "lodf=%u/%u lit=%u(ls=%u,zc=%u,zs=%u,lut=%u,bmp=%u) sh2=%u(u=%u) cube=%u fog=%u "
+            "dmap=%u wbuf=%u fbf=%u fbc=%u(sw=%u) bar=r:%u,w:%u,s:%u,m:%u,ov:%u/%u",
+            static_cast<unsigned>(probe_active_bucket),
+            static_cast<unsigned long long>(probe_frame_id), probe_pass_idx,
+            probe_is_shadow ? "SHADOW" : "rp", probe_tw, probe_th, probe_fw, probe_fh,
+            probe_c_load, probe_c_store, probe_d_load, probe_d_store, probe_s_load, probe_s_store,
+            probe_color_addr, probe_depth_addr, probe_pass_draws, probe_pass_vtx, probe_pass_bl,
+            probe_pass_at_raw, probe_pass_at_kept, probe_pass_at_fold, probe_pass_ea,
+            probe_at_why[1], probe_at_why[2], probe_at_why[3], probe_at_why[4], probe_at_why[5],
+            probe_at_why[6], probe_pass_lodf, probe_pass_tu, probe_pass_lit, probe_pass_ls,
+            probe_pass_zc, probe_pass_zs, probe_pass_luts, probe_pass_bmp, probe_pass_sh2,
+            probe_pass_sh2u, probe_pass_cube, probe_pass_fog, probe_pass_dmap, probe_pass_wbuf,
+            probe_pass_fbf, probe_pass_fbc, probe_pass_fswap, bar.raw_waw, bar.war, bar.skipped,
+            bar.mid_raw, bar.ovf_writes, bar.ovf_reads);
+        closed_probe_tag = buf;
+
+        if (probe_pass_draws >= 30u &&
+            static_cast<u64>(probe_tw) * static_cast<u64>(probe_th) >= 1'500'000ULL &&
+            (probe_active_bucket == 2u || probe_active_bucket == 3u) &&
+            !fs_top_emitted_for_bucket[probe_active_bucket] && probe_fs_bucket_count > 0u) {
+            fs_top_emitted_for_bucket[probe_active_bucket] = true;
+            std::array<ProbeFsBucket, kMaxProbeFsBuckets> sorted{};
+            for (u32 i = 0; i < probe_fs_bucket_count; ++i) {
+                sorted[i] = probe_fs_buckets[i];
+            }
+            std::sort(sorted.begin(), sorted.begin() + probe_fs_bucket_count,
+                      [](const ProbeFsBucket& a, const ProbeFsBucket& b) {
+                          return (a.draws != b.draws) ? (a.draws > b.draws) : (a.vtx > b.vtx);
+                      });
+            const u32 emit_n = std::min<u32>(probe_fs_bucket_count, 12u);
+            for (u32 i = 0; i < emit_n; ++i) {
+                const auto& e = sorted[i];
+                char fbuf[384]{};
+                std::snprintf(
+                    fbuf, sizeof(fbuf),
+                    "b=%u f=%llu p=%u r=%u fs=%llx drw=%u vtx=%u msl=%u bl=%u at=%u/%u(ea=%u,why=0x%x) "
+                    "zwr=%u lit=%u(zc=%u,zs=%u,luts=%u,lbits=0x%x) tev=%u fog=%u sh2=%u(u=%u) "
+                    "cube=%u tm=0x%x lf=0x%x t0=%u(%ux%u) t1=%ux%u",
+                    static_cast<unsigned>(probe_active_bucket),
+                    static_cast<unsigned long long>(probe_frame_id), probe_pass_idx, i,
+                    static_cast<unsigned long long>(e.fs_hash), e.draws, e.vtx, e.msl_bytes, e.bl,
+                    e.at_raw, e.at_kept, e.ea, static_cast<unsigned>(e.at_reason_mask), e.zwr,
+                    e.lit_n, e.zc, e.zs, e.luts, static_cast<unsigned>(e.lut_bits),
+                    static_cast<unsigned>(e.tev_st), static_cast<unsigned>(e.fog),
+                    static_cast<unsigned>(e.sh2), static_cast<unsigned>(e.sh2u),
+                    static_cast<unsigned>(e.cube), static_cast<unsigned>(e.tex_mask),
+                    static_cast<unsigned>(e.lodf_mask), static_cast<unsigned>(e.t0_type),
+                    static_cast<unsigned>(e.t0_w), static_cast<unsigned>(e.t0_h),
+                    static_cast<unsigned>(e.t1_w), static_cast<unsigned>(e.t1_h));
+                instance.EmitDiagnostic("rb-metal-fs-top", fbuf);
+            }
+        }
+        ++probe_pass_idx;
+        probe_pass_open = false;
+    }
     @autoreleasepool {
         if (active_encoder4) {
 #if RB_HAS_METAL4_SDK
@@ -745,6 +1032,16 @@ void RenderManager::EndRendering() {
         scheduler.MakeDirty(StateFlags::AllDirty);
     }
     last_closed_depth_tex = (closed_pass_draws > 0) ? closed_depth_tex : nil;
+    if (!closed_probe_tag.empty() && !in_probe_flush && !scheduler.IsSubmitting() &&
+        instance.IsMetal4Active()) {
+        scheduler.SetNextProbeTag4(std::move(closed_probe_tag));
+        in_probe_flush = true;
+        scheduler.Flush();
+        if (const u64 t = scheduler.LastSubmittedTick(); t > 0u) {
+            scheduler.WaitSilent(t);
+        }
+        in_probe_flush = false;
+    }
     if (on_end_rendering && !in_end_rendering_callback) {
         in_end_rendering_callback = true;
         SCOPE_EXIT({

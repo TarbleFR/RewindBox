@@ -11,6 +11,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <utility>
 
 #include "common/common_funcs.h"
@@ -57,6 +58,9 @@ public:
 
     /// Waits until the GPU passes the specified timeline tick.
     void Wait(u64 tick, WaitReason reason = WaitReason::Other);
+
+    /// Waits without recording a sync-wait metric (for temporary isolated GPU pass probes).
+    void WaitSilent(u64 tick);
 
     /// Checks if a Metal 4 present-queue event tick has completed on GPU.
     [[nodiscard]] bool IsPresentFree(u64 ptick) const noexcept;
@@ -200,6 +204,21 @@ public:
     void NoteTextureTouchedInCb4(id<MTLTexture> tex) noexcept;
     [[nodiscard]] bool IsTextureTouchedInCb4(id<MTLTexture> tex) const noexcept;
     bool SubmitPrePassUpload4(const std::function<void(id)>& encode_cb);
+    void SetNextProbeTag4(std::string tag) { next_probe_tag4 = std::move(tag); }
+    struct ProbeBarrierStats4 {
+        u32 raw_waw{0};
+        u32 war{0};
+        u32 skipped{0};
+        u32 mid_raw{0};
+        u32 ovf_writes{0};
+        u32 ovf_reads{0};
+    };
+    ProbeBarrierStats4 ConsumeProbeBarrierStats4() noexcept {
+        ProbeBarrierStats4 out = probe_bar4;
+        probe_bar4 = {};
+        return out;
+    }
+    void ResetProbeBarrierStats4() noexcept { probe_bar4 = {}; }
 #endif
 
     /// Invokes on_submit (closes open render pass) before blit/compute encoders start.
@@ -228,6 +247,15 @@ private:
     double last_present_slot_wait_ms{0.0};
     std::atomic<bool> backgrounded{false};
     std::atomic<u32> present_error_log_count{0};
+    std::string next_probe_tag4;
+    struct {
+        u32 raw_waw{0};
+        u32 war{0};
+        u32 skipped{0};
+        u32 mid_raw{0};
+        u32 ovf_writes{0};
+        u32 ovf_reads{0};
+    } probe_bar4{};
 
     static constexpr u32 kCmdSlotCount4 = 16;
     static constexpr u32 kPresentSlotCount4 = 8;

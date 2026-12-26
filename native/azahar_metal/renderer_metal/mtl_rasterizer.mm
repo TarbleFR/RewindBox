@@ -1238,6 +1238,22 @@ bool RasterizerMetal::TickFrame() {
 
     const u64 cur_passes = instance.Metrics().render_passes.load(std::memory_order_relaxed);
     const u64 cur_draws = instance.Metrics().draw_calls.load(std::memory_order_relaxed);
+    const u64 cur_shw =
+        instance.Metrics().pica_diag[static_cast<std::size_t>(PicaDiagStat::ShadowWr)].load(
+            std::memory_order_relaxed);
+    const u64 cur_fog =
+        instance.Metrics().pica_diag[static_cast<std::size_t>(PicaDiagStat::Fog)].load(
+            std::memory_order_relaxed);
+    const u32 d_passes =
+        (cur_passes >= last_tick_passes) ? static_cast<u32>(cur_passes - last_tick_passes) : 0u;
+    const u32 d_draws =
+        (cur_draws >= last_tick_draws) ? static_cast<u32>(cur_draws - last_tick_draws) : 0u;
+    const u32 d_shw =
+        (cur_shw >= last_tick_shw) ? static_cast<u32>(cur_shw - last_tick_shw) : 0u;
+    const u32 d_fog =
+        (cur_fog >= last_tick_fog) ? static_cast<u32>(cur_fog - last_tick_fog) : 0u;
+    last_tick_shw = cur_shw;
+    last_tick_fog = cur_fog;
     if (cur_passes == last_tick_passes && cur_draws == last_tick_draws) {
         if (consecutive_zero_draw_frames < 1000u) {
             ++consecutive_zero_draw_frames;
@@ -1247,6 +1263,9 @@ bool RasterizerMetal::TickFrame() {
         last_tick_passes = cur_passes;
         last_tick_draws = cur_draws;
     }
+    renderpass_cache.TickProbeFrame(
+        frame_counter, d_passes, d_draws, d_shw, d_fog,
+        instance.Metrics().memoryless_depth_active.load(std::memory_order_relaxed));
 
     const u32 avail_mb = instance.Metrics().last_avail_ram_mb.load(std::memory_order_relaxed);
     const u32 ram_x10 = instance.Metrics().last_ram_mb_x10.load(std::memory_order_relaxed);
@@ -2161,9 +2180,13 @@ void RasterizerMetal::RefreshCachedVSPica() {
 
 bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w, u32 req_h,
                                                      bool depth_clamp,
-                                                     FullscreenClearInfo* out_clear) noexcept {
+                                                     FullscreenClearInfo* out_clear,
+                                                     std::array<f32, 8>* out_uv0) noexcept {
     if (out_clear) {
         *out_clear = {};
+    }
+    if (out_uv0) {
+        out_uv0->fill(0.0f);
     }
     if (req_w == 0u || req_h == 0u) {
         return false;
@@ -2399,6 +2422,10 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
             return false;
         }
         pts[k] = Pt2f{vp_x + (ndc_x * 0.5f + 0.5f) * vp_w, vp_y + (0.5f - ndc_y * 0.5f) * vp_h};
+        if (out_uv0 && k < 4u) {
+            (*out_uv0)[k * 2u + 0u] = read_sem(reg_out, Sem::TEXCOORD0_U);
+            (*out_uv0)[k * 2u + 1u] = read_sem(reg_out, Sem::TEXCOORD0_V);
+        }
         if (out_clear) {
             z_vals[k] = std::clamp(ndc_z, 0.0f, 1.0f);
             if (color_mapped) {
@@ -2894,6 +2921,8 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         bool queried{false};
         bool is_custom{false};
         bool is_uniform_white{false};
+        bool uploaded_alpha_valid{false};
+        bool alpha_mask_miss{false};
         u8 min_alpha{0};
         u32 levels{0};
     };
@@ -2920,12 +2949,24 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         Surface& s = res_cache.GetTextureSurface(tex);
         q.is_custom = s.IsCustom();
         q.is_uniform_white = s.IsUniformClearWhite();
+        q.uploaded_alpha_valid = s.uploaded_alpha_valid;
         q.min_alpha = s.EffectiveMinAlpha(eff_max_level);
         q.levels = s.levels;
+        const u32 chk_lvls = std::min<u32>(s.levels, eff_max_level + 1u);
+        const u16 req_mask =
+            (chk_lvls > 0u && chk_lvls <= Surface::kMaxTrackedAlphaLevels)
+                ? static_cast<u16>((1u << chk_lvls) - 1u)
+                : u16{0};
+        q.alpha_mask_miss =
+            s.uploaded_alpha_valid &&
+            ((s.levels == 0u || s.levels > Surface::kMaxTrackedAlphaLevels) ||
+             ((s.level_min_alpha_known_mask & req_mask) != req_mask));
         return q;
     };
 
     u8 fs_overrides = Pica::Shader::FSOverride::None;
+    bool probe_at_folded_by_min_alpha = false;
+    u8 probe_at_keep_reason = 0u;
     {
         using CF = Pica::FramebufferRegs::CompareFunc;
         using TexType = Pica::TexturingRegs::TextureConfig::TextureType;
@@ -2989,6 +3030,8 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                                         : AlphaTestEval::AlwaysPass;
 
             // Pass 2: query uploaded Surface::EffectiveMinAlpha() when still unresolved.
+            const bool alpha_always_after_pass1 =
+                (need_alpha_test_fold && at_eval == AlphaTestEval::AlwaysPass);
             const bool need_pass2 =
                 (need_alpha_test_fold && at_eval == AlphaTestEval::Dynamic) ||
                 (blend_reads_src_a && !a_range.IsExact());
@@ -3032,6 +3075,9 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                 a_range = EvaluateTevAlphaInterval(regs, tex_alpha);
                 if (need_alpha_test_fold) {
                     at_eval = EvaluateAlphaTestRange(a_range, afunc, aref);
+                    if (!alpha_always_after_pass1 && at_eval == AlphaTestEval::AlwaysPass) {
+                        probe_at_folded_by_min_alpha = true;
+                    }
                 }
             }
 
@@ -3041,6 +3087,35 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                 } else if (at_eval == AlphaTestEval::AlwaysFail) {
                     vertex_batch.clear();
                     return true;
+                } else if (renderpass_cache.IsProbeFrameActive()) {
+                    const auto tev_stages = regs.texturing.GetTevStages();
+                    bool uses_prim = false;
+                    for (u32 si = 0; si < 6u && si < tev_stages.size(); ++si) {
+                        const auto& stg = tev_stages[si];
+                        if (stg.alpha_source1 == Pica::TexturingRegs::TevStageConfig::Source::PrimaryColor ||
+                            stg.alpha_source2 == Pica::TexturingRegs::TevStageConfig::Source::PrimaryColor ||
+                            stg.alpha_source3 == Pica::TexturingRegs::TevStageConfig::Source::PrimaryColor) {
+                            uses_prim = true;
+                            break;
+                        }
+                    }
+                    if (uses_prim) {
+                        probe_at_keep_reason = 1u;
+                    } else {
+                        u8 r = 6u;
+                        for (u32 u = 0; u < 3u && u < pica_textures_all.size(); ++u) {
+                            const auto& q = queried_units[u];
+                            if (!q.queried || !pica_textures_all[u].enabled ||
+                                IsOpaquePicaTextureFormat(pica_textures_all[u].format)) {
+                                continue;
+                            }
+                            if (q.is_custom) { r = 5u; break; }
+                            if (!q.uploaded_alpha_valid) { r = 3u; break; }
+                            if (q.alpha_mask_miss) { r = 4u; break; }
+                            if (q.min_alpha == 0u) { r = 2u; break; }
+                        }
+                        probe_at_keep_reason = r;
+                    }
                 }
             }
             if (blend_reads_src_a && a_range.IsExact()) {
@@ -3810,6 +3885,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         bl.color_write_mask == 0u;
 
     bool succeeded = true;
+    pipeline_cache.SetProbeContext(frame_counter, metal_fs_flags, fs_overrides);
     if (accelerate) {
         const u32 num_vertices = regs.pipeline.num_vertices;
         const bool wait_built =
@@ -3991,6 +4067,163 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
             }
             if ((fs_diag & PicaFsDiagBit::TwoSidedLit) != 0u) {
                 metrics.RecordPicaStat(PicaDiagStat::TwoSidedLit);
+            }
+        }
+        if (renderpass_cache.IsProbeFrameActive()) {
+            RenderManager::ProbeDrawInfo pinfo{};
+            pinfo.fs_hash = pipeline_cache.CurrentFSHash();
+            pinfo.msl_bytes = pipeline_cache.CurrentFSMslBytes();
+            pinfo.vtx_count = accelerate ? regs.pipeline.num_vertices : sw_vertex_count;
+            pinfo.used_tex_mask = pipeline_cache.CurrentFSUsedTexMask();
+            pinfo.lod_free_mask =
+                static_cast<u8>((metal_fs_flags >> 1u) & 0x7u) |
+                static_cast<u8>(Pica::Shader::TextureConfig::LodUnitsMask(regs.texturing) & 0x7u);
+            pinfo.t0_type = static_cast<u8>(regs.texturing.texture0.type.Value());
+            if (pica_textures_all[0].enabled) {
+                pinfo.t0_w = static_cast<u16>(pica_textures_all[0].config.width);
+                pinfo.t0_h = static_cast<u16>(pica_textures_all[0].config.height);
+            }
+            if (pica_textures_all[1].enabled) {
+                pinfo.t1_w = static_cast<u16>(pica_textures_all[1].config.width);
+                pinfo.t1_h = static_cast<u16>(pica_textures_all[1].config.height);
+            }
+            pinfo.blended = (bl.blend_enable != 0u) || (bl.rgb_blend_emulation != 0u) ||
+                            (bl.alpha_blend_emulation != 0u);
+            pinfo.alpha_test_raw = (alpha_test.enable != 0u);
+            pinfo.alpha_test_kept = (alpha_test.enable != 0u) && !alpha_always_draw;
+            pinfo.alpha_test_folded_by_min_alpha = probe_at_folded_by_min_alpha;
+            pinfo.at_keep_reason = probe_at_keep_reason;
+            pinfo.early_alpha = pipeline_cache.CurrentFSUsesEarlyAlpha();
+            pinfo.depth_write = write_depth_fb;
+            pinfo.sh2 = (tex0_diag_kind == 2u);
+            pinfo.sh2_unshadowed =
+                ((metal_fs_flags & ShaderGen::MetalFSFlag::Shadow2DUnshadowed) != 0u);
+            pinfo.cube = (tex0_diag_kind == 1u);
+            pinfo.fog = ((fs_diag & PicaFsDiagBit::Fog) != 0u);
+            pinfo.dmap = pipeline_info.dynamic_info.depth_clamp;
+            pinfo.wbuf = ((fs_diag & PicaFsDiagBit::WBuf) != 0u);
+            pinfo.fbf = pipeline_cache.CurrentFSUsesFramebufferFetch();
+
+            const auto tev_stages = regs.texturing.GetTevStages();
+            u8 active_tev = 0u;
+            for (u32 si = 0; si < 6u && si < tev_stages.size(); ++si) {
+                const auto& stg = tev_stages[si];
+                const bool pass_c =
+                    (si > 0u && stg.color_op == Pica::TexturingRegs::TevStageConfig::Operation::Replace &&
+                     stg.color_source1 == Pica::TexturingRegs::TevStageConfig::Source::Previous &&
+                     stg.color_modifier1 == Pica::TexturingRegs::TevStageConfig::ColorModifier::SourceColor &&
+                     stg.GetColorMultiplier() == 1u);
+                const bool pass_a =
+                    (si > 0u && stg.color_op != Pica::TexturingRegs::TevStageConfig::Operation::Dot3_RGBA &&
+                     stg.alpha_op == Pica::TexturingRegs::TevStageConfig::Operation::Replace &&
+                     stg.alpha_source1 == Pica::TexturingRegs::TevStageConfig::Source::Previous &&
+                     stg.alpha_modifier1 == Pica::TexturingRegs::TevStageConfig::AlphaModifier::SourceAlpha &&
+                     stg.GetAlphaMultiplier() == 1u);
+                if (!pass_c || !pass_a) ++active_tev;
+            }
+            pinfo.tev_active_stages = active_tev;
+
+            if (pipeline_cache.CurrentFSUsesLighting()) {
+                Pica::Shader::FSConfig lcfg{regs, fs_overrides};
+                const auto& lighting = lcfg.lighting;
+                pinfo.lit_count = static_cast<u8>(std::min<u32>(lighting.src_num, 8u));
+                u16 lbits = 0u;
+                u8 lcnt = 0u;
+                if (lighting.lut_d0.enable) { lbits |= (1u << 0); ++lcnt; }
+                if (lighting.lut_d1.enable) { lbits |= (1u << 1); ++lcnt; }
+                if (lighting.lut_rr.enable) { lbits |= (1u << 2); ++lcnt; }
+                if (lighting.lut_rg.enable) { lbits |= (1u << 3); ++lcnt; }
+                if (lighting.lut_rb.enable) { lbits |= (1u << 4); ++lcnt; }
+                if (lighting.lut_fr.enable) { lbits |= (1u << 7); ++lcnt; }
+                if (lighting.bump_mode == Pica::LightingRegs::LightingBumpMode::NormalMap ||
+                    lighting.bump_mode == Pica::LightingRegs::LightingBumpMode::TangentMap) {
+                    lbits |= (1u << 8);
+                }
+                if (lighting.enable_shadow && lighting.shadow_primary) lbits |= (1u << 9);
+                if (lighting.enable_shadow && lighting.shadow_secondary) lbits |= (1u << 10);
+                bool any_spot = false;
+                bool any_dist = false;
+                for (u32 li = 0; li < pinfo.lit_count; ++li) {
+                    const auto& lc = lighting.lights[li];
+                    if (lc.spot_atten_enable) any_spot = true;
+                    if (lc.dist_atten_enable) any_dist = true;
+                    const auto& ls = fs_data.light_src[lc.num.Value()];
+                    const bool z_spec = (ls.specular_0.x == 0.0f && ls.specular_0.y == 0.0f &&
+                                         ls.specular_0.z == 0.0f && ls.specular_1.x == 0.0f &&
+                                         ls.specular_1.y == 0.0f && ls.specular_1.z == 0.0f);
+                    const bool z_diff = (ls.diffuse.x == 0.0f && ls.diffuse.y == 0.0f &&
+                                         ls.diffuse.z == 0.0f && ls.ambient.x == 0.0f &&
+                                         ls.ambient.y == 0.0f && ls.ambient.z == 0.0f);
+                    if (z_spec && z_diff) {
+                        ++pinfo.zero_color_lights;
+                    } else if (z_spec) {
+                        ++pinfo.zero_spec_lights;
+                    }
+                }
+                if (any_spot) { lbits |= (1u << 5); ++lcnt; }
+                if (any_dist) { lbits |= (1u << 6); ++lcnt; }
+                pinfo.active_luts_count = lcnt;
+                pinfo.light_lut_bits = lbits;
+            }
+            renderpass_cache.NoteProbeDraw(pinfo);
+
+            if (renderpass_cache.WantPostPassUvDiag() && !shadow_rendering &&
+                depth_surf == nullptr && color_surf != nullptr && accelerate &&
+                regs.pipeline.num_vertices <= 6u &&
+                static_cast<u64>(renderpass_cache.CurrentWidth()) *
+                        static_cast<u64>(renderpass_cache.CurrentHeight()) >=
+                    1'500'000ULL) {
+                std::array<f32, 8> uv0{};
+                (void)EvaluateFullscreenQuadCoverage(
+                    is_indexed, renderpass_cache.CurrentWidth(),
+                    renderpass_cache.CurrentHeight(), pipeline_info.dynamic_info.depth_clamp,
+                    nullptr, &uv0);
+                const PAddr t0_addr = pica_textures_all[0].enabled
+                                          ? pica_textures_all[0].config.GetPhysicalAddress()
+                                          : 0u;
+                using TFilter = Pica::TexturingRegs::TextureConfig::TextureFilter;
+                using TevOp = Pica::TexturingRegs::TevStageConfig::Operation;
+                using TevSrc = Pica::TexturingRegs::TevStageConfig::Source;
+                const auto st0 = regs.texturing.GetTevStages()[0];
+                const u32 t0_minf =
+                    pica_textures_all[0].enabled
+                        ? static_cast<u32>(static_cast<TFilter>(pica_textures_all[0].config.min_filter))
+                        : 0u;
+                const u32 t0_magf =
+                    pica_textures_all[0].enabled
+                        ? static_cast<u32>(static_cast<TFilter>(pica_textures_all[0].config.mag_filter))
+                        : 0u;
+                char ubuf[448]{};
+                std::snprintf(
+                    ubuf, sizeof(ubuf),
+                    "b=%u f=%llu p=%u dst=0x%x t0=0x%x same_fb=%u u=0x%x bl=%u eq=%u/%u sf=%u/%u "
+                    "df=%u/%u cmask=0x%x t0_filt=%u/%u tev0=%u/%u(%u,%u,%u) tev_n=%u vtx=%u "
+                    "uv0=(%.4f,%.4f) uv1=(%.4f,%.4f) uv2=(%.4f,%.4f) uv3=(%.4f,%.4f)",
+                    static_cast<unsigned>(renderpass_cache.ActiveProbeBucket()),
+                    static_cast<unsigned long long>(frame_counter),
+                    renderpass_cache.ActiveProbePassIndex(),
+                    static_cast<unsigned>(fb_color_addr), static_cast<unsigned>(t0_addr),
+                    (t0_addr != 0u && t0_addr == fb_color_addr) ? 1u : 0u,
+                    static_cast<unsigned>(pinfo.used_tex_mask),
+                    static_cast<unsigned>(bl.blend_enable != 0u ? 1u : 0u),
+                    static_cast<unsigned>(bl.color_blend_eq.Value()),
+                    static_cast<unsigned>(bl.alpha_blend_eq.Value()),
+                    static_cast<unsigned>(bl.src_color_blend_factor.Value()),
+                    static_cast<unsigned>(bl.src_alpha_blend_factor.Value()),
+                    static_cast<unsigned>(bl.dst_color_blend_factor.Value()),
+                    static_cast<unsigned>(bl.dst_alpha_blend_factor.Value()),
+                    static_cast<unsigned>(bl.color_write_mask),
+                    static_cast<unsigned>(t0_minf),
+                    static_cast<unsigned>(t0_magf),
+                    static_cast<unsigned>(static_cast<TevOp>(st0.color_op)),
+                    static_cast<unsigned>(static_cast<TevOp>(st0.alpha_op)),
+                    static_cast<unsigned>(static_cast<TevSrc>(st0.color_source1)),
+                    static_cast<unsigned>(static_cast<TevSrc>(st0.color_source2)),
+                    static_cast<unsigned>(static_cast<TevSrc>(st0.color_source3)),
+                    static_cast<unsigned>(active_tev),
+                    static_cast<unsigned>(regs.pipeline.num_vertices),
+                    uv0[0], uv0[1], uv0[2], uv0[3], uv0[4], uv0[5], uv0[6], uv0[7]);
+                renderpass_cache.LogProbePostPass(ubuf);
             }
         }
     }

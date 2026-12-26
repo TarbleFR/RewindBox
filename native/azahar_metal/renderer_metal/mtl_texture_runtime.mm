@@ -937,6 +937,21 @@ bool TextureRuntime::IsFullClearDepthRead(PAddr addr, u32 width, u32 height) con
     return it != full_clear_depth_read_cooldowns.end() && current_frame < it->second;
 }
 
+void TextureRuntime::NoteMemlessBlock(PAddr addr, u32 width, u32 height, const char* reason,
+                                      u32 sc_r, u32 sc_t, u32 last_fc) {
+    if (probe_ml_why_logs >= 12u || addr == 0u || (width < 240u && height < 240u)) {
+        return;
+    }
+    ++probe_ml_why_logs;
+    char buf[160]{};
+    std::snprintf(buf, sizeof(buf),
+                  "f=%llu addr=0x%x %ux%u reason=%s sc=%ux%u last_fc=%u",
+                  static_cast<unsigned long long>(current_frame),
+                  static_cast<unsigned>(addr), width, height,
+                  reason ? reason : "?", sc_r, sc_t, last_fc);
+    instance.EmitDiagnostic("rb-metal-ml-why", buf);
+}
+
 bool TextureRuntime::HasPendingClearSurface(PAddr addr, u32 width, u32 height) const noexcept {
     if (addr == 0) {
         return false;
@@ -2861,6 +2876,9 @@ void Surface::EnsureBaseHandle() {
 id<MTLTexture> Surface::SampleView(Type view_type) noexcept {
     last_used_frame = runtime.CurrentFrame();
     if (this->type == SurfaceType::Depth || this->type == SurfaceType::DepthStencil) {
+        if (res_scale > 1u) {
+            runtime.NoteMemlessBlock(addr, width, height, "sample");
+        }
         runtime.MarkPersistentDepth(addr, width, height);
         runtime.MarkFullClearDepthRead(addr, width, height, 3600u);
         single_pass_clear_streak = 0;
@@ -2878,6 +2896,9 @@ id<MTLTexture> Surface::SampleView(Type view_type) noexcept {
 }
 
 id<MTLTexture> Surface::StencilView() noexcept {
+    if (res_scale > 1u) {
+        runtime.NoteMemlessBlock(addr, width, height, "stencil_view");
+    }
     runtime.MarkPersistentDepth(addr, width, height);
     runtime.MarkFullClearDepthRead(addr, width, height, 3600u);
     single_pass_clear_streak = 0;
@@ -3022,6 +3043,9 @@ id<MTLTexture> Surface::CopyImageView() noexcept {
     }
     if (copied) {
         instance.Metrics().RecordPicaStat(PicaDiagStat::FbCopy);
+        if (runtime.renderpass_cache.IsProbeFrameActive()) {
+            runtime.renderpass_cache.NoteProbeFbc(false);
+        }
         copy_view_dirty = false;
         copy_view_full_dirty = false;
         copy_dirty_x0 = 0u;
@@ -3075,6 +3099,9 @@ id<MTLTexture> Surface::TrySwapFeedbackCopy(bool& swapped_out) noexcept {
     InvalidateUniformClear();
     MarkCopyViewDirty();
     swapped_out = true;
+    if (runtime.renderpass_cache.IsProbeFrameActive()) {
+        runtime.renderpass_cache.NoteProbeFbc(true);
+    }
     return handles[Type::Copy].Texture();
 }
 
@@ -3618,6 +3645,9 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
     if (pixel_format == PixelFormat::D24S8) {
         runtime.FlushDeferredDepthCopiesForTexture(Texture());
         if (!has_pending_clear) {
+            if (res_scale > 1u) {
+                runtime.NoteMemlessBlock(addr, width, height, "download");
+            }
             runtime.MarkPersistentDepth(addr, width, height);
             runtime.MarkFullClearDepthRead(addr, width, height, 3600u);
             single_pass_clear_streak = 0;

@@ -1084,6 +1084,9 @@ void PipelineCache::PrewarmFromManifest() {
             entry->gas_mode = r.gas_mode;
             entry->uses_lighting = r.uses_lighting;
             entry->used_tex_mask = r.used_tex_mask;
+            entry->msl_bytes = static_cast<u32>(r.msl_source.size());
+            entry->uses_early_alpha =
+                (r.msl_source.find("early_alpha_out") != std::string::npos);
             entry->msl_source = std::move(r.msl_source);
             entry->has_source.store(!entry->msl_source.empty(), std::memory_order_relaxed);
             fs_cache.emplace(r.hash, entry);
@@ -1839,6 +1842,9 @@ void PipelineCache::ClearMemoryCaches() {
         current_fs_used_tex_mask = 0x0Fu;
         current_fs_alpha_test_never = false;
         current_fs_diag_bits = 0;
+        current_fs_uses_early_alpha = false;
+        current_fs_uses_lighting = false;
+        current_fs_msl_bytes = 0;
         ResetBoundState();
     }
 }
@@ -2430,6 +2436,9 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
             current_fs_uses_fb_fetch = current_fs->uses_fb_fetch;
             current_fs_used_tex_mask = current_fs->used_tex_mask;
             current_fs_alpha_test_never = current_fs->alpha_test_never;
+            current_fs_uses_early_alpha = current_fs->uses_early_alpha;
+            current_fs_uses_lighting = current_fs->uses_lighting;
+            current_fs_msl_bytes = current_fs->msl_bytes;
             return;
         }
     }
@@ -2471,6 +2480,9 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
             entry->gas_mode = generated.gas_mode;
             entry->uses_lighting = generated.uses_lighting;
             entry->used_tex_mask = generated.used_tex_mask;
+            entry->msl_bytes = static_cast<u32>(generated.source.size());
+            entry->uses_early_alpha =
+                (generated.source.find("early_alpha_out") != std::string::npos);
             entry->msl_source = std::move(generated.source);
             entry->has_source.store(!entry->msl_source.empty(), std::memory_order_release);
             fs_cache.emplace(msl_hash, entry);
@@ -2505,6 +2517,9 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
     current_fs_uses_fb_fetch = entry->uses_fb_fetch;
     current_fs_used_tex_mask = entry->used_tex_mask;
     current_fs_alpha_test_never = entry->alpha_test_never;
+    current_fs_uses_early_alpha = entry->uses_early_alpha;
+    current_fs_uses_lighting = entry->uses_lighting;
+    current_fs_msl_bytes = entry->msl_bytes;
 }
 
 void PipelineCache::QueryBlendEmulation(const Pica::RegsInternal& regs, bool& rgb_emulation,
@@ -3593,6 +3608,24 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built, bool
         };
 
         if (need_build) {
+            if (probe_frame > 180u && probe_pso_miss_logs < 20u) {
+                ++probe_pso_miss_logs;
+                char pbuf[224]{};
+                std::snprintf(
+                    pbuf, sizeof(pbuf),
+                    "f=%llu vs=%llx fs=%llx sh2u=%u lodf=%u at_ov=%u aou=%u bl=%u mask=0x%x msl=%u",
+                    static_cast<unsigned long long>(probe_frame),
+                    static_cast<unsigned long long>(st.vs_hash),
+                    static_cast<unsigned long long>(st.fs_hash),
+                    static_cast<unsigned>((probe_metal_flags & 1u) != 0u ? 1u : 0u),
+                    static_cast<unsigned>((probe_metal_flags >> 1u) & 0x7u),
+                    static_cast<unsigned>((probe_fs_ov & Pica::Shader::FSOverride::AlphaTestAlways) != 0u ? 1u : 0u),
+                    static_cast<unsigned>((probe_fs_ov & Pica::Shader::FSOverride::AlphaOutUnused) != 0u ? 1u : 0u),
+                    static_cast<unsigned>(st.blending.blend_enable != 0u ? 1u : 0u),
+                    static_cast<unsigned>(st.blending.color_write_mask),
+                    static_cast<unsigned>(current_fs_msl_bytes));
+                instance.EmitDiagnostic("rb-metal-pso-miss", pbuf);
+            }
             {
                 std::scoped_lock mlk{manifest_mutex};
                 if (manifest_psos.try_emplace(key, ManifestPsoRecord{
