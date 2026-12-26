@@ -28,6 +28,8 @@ internal sealed class MetalCounterEvent : ICounterEvent
     internal bool IsHostReserved => _hostReserved;
     internal long EndedCmdEpoch { get; private set; } = -1L;
     internal bool IsConsumed => Volatile.Read(ref _consumed);
+    internal int CallbackQueued;
+    internal bool ReturnRequested;
 
     internal MetalCounterEvent(
         MetalCounterPool pool,
@@ -63,6 +65,8 @@ internal sealed class MetalCounterEvent : ICounterEvent
         _consumed = false;
         Invalid = false;
         ClearRequested = false;
+        CallbackQueued = 0;
+        ReturnRequested = false;
         EndedCmdEpoch = endedCmdEpoch;
         Volatile.Write(ref _disposed, 0);
     }
@@ -73,6 +77,8 @@ internal sealed class MetalCounterEvent : ICounterEvent
         _queryHandle = 0;
         Invalid = false;
         ClearRequested = false;
+        CallbackQueued = 0;
+        ReturnRequested = false;
     }
 
     public bool ReserveForHostAccess()
@@ -161,9 +167,10 @@ internal sealed class MetalCounterEvent : ICounterEvent
 
     internal void InvokeResult(ulong value)
     {
+        EventHandler<ulong> handler = _resultHandler;
         if (Volatile.Read(ref _disposed) == 0)
         {
-            _resultHandler?.Invoke(this, value);
+            handler?.Invoke(this, value);
         }
     }
 
@@ -179,9 +186,8 @@ internal sealed class MetalCounterEvent : ICounterEvent
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        _pool.OnEventDisposed(this);
         ReleaseQueryHandle();
-        _pool.TryReturnToPool(this);
+        _pool.OnEventDisposedAndMaybeReturn(this);
     }
 }
 
@@ -220,15 +226,27 @@ internal sealed class MetalCounterPool : IDisposable
         return new MetalCounterEvent(this, _device, type, resultHandler, divisor, hostReserved, queryHandle, alreadyEnded, endedCmdEpoch);
     }
 
-    internal void TryReturnToPool(MetalCounterEvent evt)
+    internal void OnEventDisposedAndMaybeReturn(MetalCounterEvent evt)
     {
         if (evt == null) return;
-        evt.ClearForPool();
         lock (_sync)
         {
-            if (!_disposed && _eventPool.Count < MaxPooledEvents)
+            if (!_disposed)
             {
-                _eventPool.Push(evt);
+                _pending.Remove(evt);
+                Volatile.Write(ref _pendingCount, _pending.Count);
+                if (evt.CallbackQueued > 0)
+                {
+                    evt.ReturnRequested = true;
+                }
+                else
+                {
+                    evt.ClearForPool();
+                    if (_eventPool.Count < MaxPooledEvents)
+                    {
+                        _eventPool.Push(evt);
+                    }
+                }
             }
         }
     }
@@ -418,6 +436,7 @@ internal sealed class MetalCounterPool : IDisposable
                     _pending.RemoveAt(i);
                     if (shouldInvoke)
                     {
+                        evt.CallbackQueued++;
                         _readyCallbacks.Add((evt, resultVal));
                     }
                     if (isTarget)
@@ -456,26 +475,26 @@ internal sealed class MetalCounterPool : IDisposable
         }
         finally
         {
-            readyCallbacks.Clear();
             lock (_sync)
             {
+                for (int i = 0; i < readyCallbacks.Count; i++)
+                {
+                    MetalCounterEvent evt = readyCallbacks[i].Evt;
+                    if (evt.CallbackQueued > 0) evt.CallbackQueued--;
+                    if (!_disposed && evt.CallbackQueued == 0 && evt.ReturnRequested)
+                    {
+                        evt.ClearForPool();
+                        if (_eventPool.Count < MaxPooledEvents)
+                        {
+                            _eventPool.Push(evt);
+                        }
+                    }
+                }
+                readyCallbacks.Clear();
                 if (_spareCallbacks == null)
                 {
                     _spareCallbacks = readyCallbacks;
                 }
-            }
-        }
-    }
-
-    public void OnEventDisposed(MetalCounterEvent evt)
-    {
-        if (evt == null) return;
-        lock (_sync)
-        {
-            if (!_disposed)
-            {
-                _pending.Remove(evt);
-                Volatile.Write(ref _pendingCount, _pending.Count);
             }
         }
     }
@@ -498,6 +517,7 @@ internal sealed class MetalCounterPool : IDisposable
                     _pending.RemoveAt(i);
                     if (shouldInvoke)
                     {
+                        evt.CallbackQueued++;
                         _readyCallbacks.Add((evt, resultVal));
                     }
                 }
@@ -517,27 +537,7 @@ internal sealed class MetalCounterPool : IDisposable
             }
         }
 
-        if (readyCallbacks != null)
-        {
-            try
-            {
-                for (int i = 0; i < readyCallbacks.Count; i++)
-                {
-                    readyCallbacks[i].Evt.InvokeResult(readyCallbacks[i].Value);
-                }
-            }
-            finally
-            {
-                readyCallbacks.Clear();
-                lock (_sync)
-                {
-                    if (_spareCallbacks == null)
-                    {
-                        _spareCallbacks = readyCallbacks;
-                    }
-                }
-            }
-        }
+        InvokeReadyCallbacks(readyCallbacks);
     }
 
     public void Dispose()

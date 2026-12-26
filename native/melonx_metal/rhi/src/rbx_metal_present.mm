@@ -496,10 +496,10 @@ rbx_metal_status_t rbx_metal_present(
                                    [srcTex textureType] == MTLTextureType2D &&
                                    ([srcTex usage] & MTLTextureUsageShaderRead) != 0 &&
                                    IsMetalFxInputFormatSupported([srcTex pixelFormat]);
-            // On Metal 4 without MetalFX spatial scaling, keep activeCmd4 open so
+            // On Metal 4 without MetalFX spatial scaling (and no pending preload CB), keep activeCmd4 open so
             // CommitMetal4PresentLocked merges the scene work and present quad into ONE commit.
-            // On Metal 3 or MetalFX, commit queued scene work before acquiring frameSem/nextDrawable.
-            if (!ctx->useMetal4Commands || mightRunMetalFx) {
+            // On Metal 3, MetalFX, or pending preload, commit queued scene work before acquiring frameSem/nextDrawable.
+            if (!ctx->useMetal4Commands || mightRunMetalFx || ctx->pendingPreloadCmd4 != nil) {
                 rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
             }
         }

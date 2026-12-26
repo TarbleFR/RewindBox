@@ -477,6 +477,7 @@ struct TextureRecord {
     uint64_t lastWriteCmdSeq = 0ull;
     uint64_t lastPreloadTag = 0u;
     bool everBoundToGpu = false;
+    bool everInBindlessImage = false;
     uint64_t sourceBufferHandle = 0u;
     uint64_t sourceBufferOffset = 0u;
     uint64_t sourceBufferSize = 0u;
@@ -953,6 +954,7 @@ struct DeviceContext {
     bool m4ComputeEncHadDispatch = false;
     bool m4ComputeEncHadBlit = false;
     bool m4RenderEncHadDraw = false;
+    bool m4RenderEncWroteBuffer = false;
     bool m4RenderEncPendingVertexBarrier = false;
     bool m4PreloadQueueBarrierEmitted = false;
     uint32_t m4ActiveCoveredPreloadStages = 0u;

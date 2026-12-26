@@ -401,12 +401,14 @@ void EndActiveEncodersLocked(
                 : kM4StageFragment;
             ctx->m4ActiveDirtyStages |= rStages;
             ctx->m4QueueDirtyStagesForVertex |= rStages;
-            if (!ctx->activeRenderWriteBuffers[0].empty() ||
+            if (ctx->m4RenderEncWroteBuffer ||
+                !ctx->activeRenderWriteBuffers[0].empty() ||
                 !ctx->activeRenderWriteBuffers[1].empty() ||
                 ctx->inPassHasUntrackedStageBinds) {
                 ctx->m4DirtyBufferWriteStagesForVertex |= rStages;
             }
             ctx->m4RenderEncHadDraw = false;
+            ctx->m4RenderEncWroteBuffer = false;
             ctx->m4RenderEncPendingVertexBarrier = false;
         }
         CloseM4ComputeEncoderLocked(ctx);
@@ -2151,7 +2153,7 @@ static inline void RefreshM4CommittedDirtyStagesLocked(DeviceContext *ctx) {
         Metal4CompletedTickLocked(ctx) >= ctx->m4TimelineSeq.load(std::memory_order_acquire)) {
         ctx->m4CommittedDirtyStages = 0u;
         ctx->m4QueueDirtyStages = 0u;
-        if (!ctx->activeCmd4) {
+        if (!ctx->activeCmd4 && ctx->m4ActiveDirtyStages == 0u) {
             ctx->m4QueueDirtyStagesForVertex = 0u;
             ctx->m4DirtyBufferWriteStagesForVertex = 0u;
         }
@@ -2914,6 +2916,7 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
             id cb4 = ctx->activeCmd4;
             uint64_t waitBeforeTick = ctx->m4ActiveWaitTickBeforeCommit;
             uint32_t activeStages = ctx->m4ActiveDirtyStages;
+            uint32_t coveredPreloadStages = ctx->m4ActiveCoveredPreloadStages;
             ctx->activeM4Slot = -1;
             ctx->activeCmd4 = nil;
             rbx_metal::ClearActiveCmdTexturesLocked(ctx);
@@ -2944,7 +2947,7 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
             uint32_t preloadStages = ctx->m4PreloadHadDispatch ? (kM4StageBlit | kM4StageDispatch) : kM4StageBlit;
             if (coalescedM4Preload) {
                 ctx->m4PreloadHadDispatch = false;
-                if ((ctx->m4ActiveCoveredPreloadStages & kM4StageVertex) == 0u) {
+                if ((coveredPreloadStages & kM4StageVertex) == 0u) {
                     ctx->m4QueueDirtyStagesForVertex |= preloadStages;
                     ctx->m4DirtyBufferWriteStagesForVertex |= preloadStages;
                 }
@@ -3426,14 +3429,15 @@ static id<MTL4RenderCommandEncoder> OpenRenderEncoderOnCb4Locked(
         uint32_t dirty = isDedicated
             ? ctx->m4QueueDirtyStages
             : (ctx->m4CommittedDirtyStages | ctx->m4ActiveDirtyStages);
-        if (dirty != 0u) {
-            bool needVertexUpfront = !clearOnlyPass &&
-                                     (isDedicated ||
-                                      ctx->m4DirtyBufferWriteStagesForVertex != 0u ||
-                                      ctx->pendingPreloadCmd4 != nil);
+        bool needVertexUpfront = !clearOnlyPass &&
+                                 (isDedicated ||
+                                  ctx->m4DirtyBufferWriteStagesForVertex != 0u ||
+                                  ctx->pendingPreloadCmd4 != nil);
+        uint32_t effectiveDirty = dirty | (needVertexUpfront ? ctx->m4QueueDirtyStagesForVertex : 0u);
+        if (effectiveDirty != 0u) {
             MTLStages before = needVertexUpfront ? (MTLStageVertex | MTLStageFragment) : MTLStageFragment;
             uint32_t preloadStages = ctx->m4PreloadHadDispatch ? (kM4StageBlit | kM4StageDispatch) : kM4StageBlit;
-            uint32_t barrierAfter = isDedicated ? dirty : (dirty | preloadStages);
+            uint32_t barrierAfter = isDedicated ? effectiveDirty : (effectiveDirty | preloadStages);
             [enc4 barrierAfterQueueStages:ToMTLStages(barrierAfter)
                              beforeStages:before
                         visibilityOptions:MTL4VisibilityOptionDevice];
@@ -3442,8 +3446,8 @@ static id<MTL4RenderCommandEncoder> OpenRenderEncoderOnCb4Locked(
                 ctx->m4ActiveCoveredPreloadStages |= needVertexUpfront
                     ? (kM4StageVertex | kM4StageFragment)
                     : kM4StageFragment;
-                ctx->m4CommittedDirtyStages &= ~dirty;
-                ctx->m4ActiveDirtyStages &= ~dirty;
+                ctx->m4CommittedDirtyStages &= ~effectiveDirty;
+                ctx->m4ActiveDirtyStages &= ~effectiveDirty;
                 if (needVertexUpfront) {
                     ctx->m4QueueDirtyStagesForVertex = 0u;
                     ctx->m4DirtyBufferWriteStagesForVertex = 0u;
@@ -3479,6 +3483,10 @@ id OpenRenderEncoderFromM3DescLocked(
             if (enc4 && persistentPass) {
                 ctx->renderEnc4 = enc4;
                 ctx->m4RenderEncHadDraw = false;
+                ctx->m4RenderEncWroteBuffer =
+                    !ctx->activeRenderWriteBuffers[0].empty() ||
+                    !ctx->activeRenderWriteBuffers[1].empty() ||
+                    ctx->inPassHasUntrackedStageBinds;
                 ctx->m4RenderEncPendingVertexBarrier = false;
             }
             return enc4;
@@ -3503,9 +3511,11 @@ void EndOneShotRenderEncoderLocked(DeviceContext *ctx, id enc, bool clearOnlyPas
     if (ctx->useMetal4Commands) {
         if (@available(iOS 26.0, macOS 26.0, *)) {
             [(id<MTL4RenderCommandEncoder>)enc endEncoding];
-            ctx->m4ActiveDirtyStages |= clearOnlyPass
+            uint32_t stages = clearOnlyPass
                 ? kM4StageFragment
                 : (kM4StageVertex | kM4StageFragment);
+            ctx->m4ActiveDirtyStages |= stages;
+            ctx->m4QueueDirtyStagesForVertex |= stages;
             return;
         }
     }
@@ -3794,12 +3804,19 @@ bool EncodeCopyBufferToTextureLocked(
                 auto dit = ctx->textures.find(dstTexHandle);
                 if (dit != ctx->textures.end()) {
                     bool everBound = dit->second.everBoundToGpu;
+                    bool unsafeAliasOrImage = (dit->second.sourceBufferHandle != 0u) ||
+                                              (dit->second.isAlias != 0u) ||
+                                              dit->second.everInBindlessImage;
                     uint64_t lastWriteSeq = dit->second.lastWriteCmdSeq;
                     uint32_t lastWriteTag = dit->second.lastActiveWriteTag;
                     if (dit->second.parentTexHandle != 0ull) {
                         auto pit = ctx->textures.find(dit->second.parentTexHandle);
                         if (pit != ctx->textures.end()) {
                             everBound = everBound || pit->second.everBoundToGpu;
+                            unsafeAliasOrImage = unsafeAliasOrImage ||
+                                                 (pit->second.sourceBufferHandle != 0u) ||
+                                                 (pit->second.isAlias != 0u) ||
+                                                 pit->second.everInBindlessImage;
                             lastWriteSeq = std::max(lastWriteSeq, pit->second.lastWriteCmdSeq);
                             if (pit->second.lastActiveWriteTag == ctx->activeCmdTag) {
                                 lastWriteTag = ctx->activeCmdTag;
@@ -3809,11 +3826,13 @@ bool EncodeCopyBufferToTextureLocked(
                     uint64_t completedSeq = ctx->asyncState
                         ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
                         : 0ull;
-                    if (!everBound && lastWriteSeq == 0ull && lastWriteTag != ctx->activeCmdTag) {
-                        dstNoQueueHazard = true;
-                    } else if (lastWriteTag != ctx->activeCmdTag &&
-                               (lastWriteSeq == 0ull || lastWriteSeq <= completedSeq)) {
-                        dstPureWarQueueHazard = true;
+                    if (!unsafeAliasOrImage) {
+                        if (!everBound && !dstInBindless && lastWriteSeq == 0ull && lastWriteTag != ctx->activeCmdTag) {
+                            dstNoQueueHazard = true;
+                        } else if (lastWriteTag != ctx->activeCmdTag &&
+                                   (lastWriteSeq == 0ull || lastWriteSeq <= completedSeq)) {
+                            dstPureWarQueueHazard = true;
+                        }
                     }
                 }
             }
@@ -4396,6 +4415,7 @@ rbx_metal_status_t EncodeFullscreenBlitPassLocked(
             [enc4 drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
             [enc4 endEncoding];
             ctx->m4ActiveDirtyStages |= (kM4StageVertex | kM4StageFragment);
+            ctx->m4QueueDirtyStagesForVertex |= (kM4StageVertex | kM4StageFragment);
             return RBX_METAL_OK;
         }
     }
@@ -7048,6 +7068,7 @@ rbx_metal_status_t rbx_metal_cmd_bind_buffer(
         if (slot > 30u) return RBX_METAL_ERR_INVALID_ARG;
         if (rbx_metal::HasActiveRenderEncLocked(ctx)) {
             ctx->inPassHasUntrackedStageBinds = true;
+            ctx->m4RenderEncWroteBuffer = true;
             if (!ctx->inPassShadowBufHandles.empty()) {
                 rbx_metal::EndActiveEncodersLocked(ctx);
                 return RBX_METAL_ERR_PIPELINE;
@@ -7418,11 +7439,17 @@ static rbx_metal_status_t BindResourceArrayBatchLocked(
                     outRead,
                     outWrite);
                 size_t after = canWrite ? outWrite.size() : outRead.size();
-                if (after > before && rec.hasTextures != 0u && tit->second.lastActiveCmdTag != ctx->activeCmdTag) {
-                    tit->second.lastActiveCmdTag = ctx->activeCmdTag;
-                    tit->second.lastUsedCmdSeq = nextSeq;
-                    rbx_metal::MarkTextureGpuBoundLocked(ctx, tit->first);
-                    rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, (id<MTLTexture>)r);
+                if (after > before && rec.hasTextures != 0u) {
+                    if (canWrite) {
+                        rbx_metal::MarkTextureGpuWrittenLocked(ctx, tit->first, nextSeq);
+                    } else if (!tit->second.everBoundToGpu) {
+                        rbx_metal::MarkTextureGpuBoundLocked(ctx, tit->first);
+                    }
+                    if (tit->second.lastActiveCmdTag != ctx->activeCmdTag) {
+                        tit->second.lastActiveCmdTag = ctx->activeCmdTag;
+                        tit->second.lastUsedCmdSeq = nextSeq;
+                        rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, (id<MTLTexture>)r);
+                    }
                 }
             } else if (th != 0ull) {
                 // Texture handle was already destroyed; never re-pin its GPU pages via useResources.
@@ -7778,6 +7805,7 @@ rbx_metal_status_t rbx_metal_cmd_set_stage_arg_buffer(
                     } else {
                         int stIdx = (stage == RBX_METAL_STAGE_VERTEX) ? 0 : 1;
                         PushUniqueU64Bounded(ctx->activeRenderWriteBuffers[stIdx], buffer);
+                        ctx->m4RenderEncWroteBuffer = true;
                     }
                 }
             }
@@ -7924,6 +7952,7 @@ rbx_metal_status_t rbx_metal_cmd_commit_stage_args(
         if (sa.shaderHandle == 0u) return RBX_METAL_OK;
         if (stage != RBX_METAL_STAGE_COMPUTE && rbx_metal::HasActiveRenderEncLocked(ctx)) {
             ctx->inPassHasUntrackedStageBinds = true;
+            ctx->m4RenderEncWroteBuffer = true;
             if (!ctx->inPassShadowBufHandles.empty()) {
                 rbx_metal::EndActiveEncodersLocked(ctx);
                 sa.shaderHandle = 0u;
@@ -8586,6 +8615,7 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                                 } else {
                                     int stIdx = (stage == RBX_METAL_STAGE_VERTEX) ? 0 : 1;
                                     PushUniqueU64Bounded(ctx->activeRenderWriteBuffers[stIdx], it.handle);
+                                    ctx->m4RenderEncWroteBuffer = true;
                                 }
                             }
                             if (isCompute) {
@@ -8757,14 +8787,14 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                                 batchRead,
                                 batchWrite);
                         }
+                        if (canWrite) {
+                            rbx_metal::MarkTextureGpuWrittenLocked(ctx, tit->first, nextSeq);
+                        } else if (!tit->second.everBoundToGpu) {
+                            rbx_metal::MarkTextureGpuBoundLocked(ctx, tit->first);
+                        }
                         if (tit->second.lastActiveCmdTag != ctx->activeCmdTag) {
                             tit->second.lastActiveCmdTag = ctx->activeCmdTag;
                             tit->second.lastUsedCmdSeq = nextSeq;
-                            if (canWrite) {
-                                rbx_metal::MarkTextureGpuWrittenLocked(ctx, tit->first, nextSeq);
-                            } else {
-                                rbx_metal::MarkTextureGpuBoundLocked(ctx, tit->first);
-                            }
                             rbx_metal::MarkTextureRecordUsedInActiveCmdLocked(ctx, tit->second, mtlTex);
                         }
                         if (tit->second.sourceBufferHandle != 0u) {

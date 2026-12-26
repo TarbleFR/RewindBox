@@ -937,12 +937,13 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
             if (_extraSubs != null && _extraSubs.Count > 0)
             {
                 extraCount = _extraSubs.Count;
-                if (_extraSubsScratch == null || _extraSubsScratch.Length < extraCount)
+                TboSubscriberEntry[] scratch = Interlocked.Exchange(ref _extraSubsScratch, null);
+                if (scratch == null || scratch.Length < extraCount)
                 {
-                    _extraSubsScratch = new TboSubscriberEntry[Math.Max(4, extraCount)];
+                    scratch = new TboSubscriberEntry[Math.Max(4, extraCount)];
                 }
-                _extraSubs.CopyTo(0, _extraSubsScratch, 0, extraCount);
-                extras = _extraSubsScratch;
+                _extraSubs.CopyTo(0, scratch, 0, extraCount);
+                extras = scratch;
             }
             if (clearSubscribers)
             {
@@ -956,9 +957,17 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
         s1.Array?.NotifyTboSlotDirty(s1.Slot, this);
         if (extras != null)
         {
-            for (int i = 0; i < extraCount; i++)
+            try
             {
-                extras[i].Array?.NotifyTboSlotDirty(extras[i].Slot, this);
+                for (int i = 0; i < extraCount; i++)
+                {
+                    extras[i].Array?.NotifyTboSlotDirty(extras[i].Slot, this);
+                }
+            }
+            finally
+            {
+                Array.Clear(extras, 0, extraCount);
+                Interlocked.CompareExchange(ref _extraSubsScratch, extras, null);
             }
         }
     }

@@ -88,17 +88,25 @@ bool AddHandleSlotMapping(rbx_metal::ResourceArrayRecord &rec, uint64_t handle, 
     return isNew;
 }
 
-void RetainBindlessRefLocked(rbx_metal::DeviceContext *ctx, uint64_t handle) {
+void RetainBindlessRefLocked(rbx_metal::DeviceContext *ctx, uint64_t handle, bool isImage) {
     if (!ctx || handle == 0ull) return;
     auto tit = ctx->textures.find(handle);
     if (tit == ctx->textures.end()) return;
     tit->second.bindlessRefCount++;
     tit->second.inBindlessArray = 1u;
+    tit->second.everBoundToGpu = true;
+    if (isImage) {
+        tit->second.everInBindlessImage = true;
+    }
     if (tit->second.parentTexHandle != 0u && tit->second.parentTexHandle != handle) {
         auto pit = ctx->textures.find(tit->second.parentTexHandle);
         if (pit != ctx->textures.end()) {
             pit->second.bindlessRefCount++;
             pit->second.inBindlessArray = 1u;
+            pit->second.everBoundToGpu = true;
+            if (isImage) {
+                pit->second.everInBindlessImage = true;
+            }
         }
     }
 }
@@ -463,7 +471,7 @@ rbx_metal_status_t rbx_metal_resource_array_set_textures(
                     ReleaseBindlessRefLocked(ctx, oldSlotHandle, 0ull, /*skipSelf=*/false);
                 }
                 if (AddHandleSlotMapping(rec, newSlotHandle, slotIdx)) {
-                    RetainBindlessRefLocked(ctx, newSlotHandle);
+                    RetainBindlessRefLocked(ctx, newSlotHandle, rec.isImage != 0u);
                 }
                 if (newSlotHandle != 0ull && slotIdx >= rec.slotTextureHandles.size()) {
                     rec.slotTextureHandles.resize(GrowSlotVectorSize(rec.slotTextureHandles.size(), slotIdx, rec.count), 0ull);
