@@ -487,7 +487,7 @@ static u64 s_dyn_miss_by_kind_reason[kCIRDynKinds][4] = {};
 //     That is the same mechanism the per-site slot already relies on.
 //   * On any mismatch the cost is exactly one dispatcher round-trip — the unlinked behaviour.
 // CPU-thread only, like everything else on this path.
-using CIRAnyCallback = CachedInterpreterEmitter::AnyCallback;
+using CIRAnyCallback = s32 (*)(PowerPC::PowerPCState&, const void*, const void* const*, const u32*);
 
 struct CIRTargetCacheEntry
 {
