@@ -5882,12 +5882,15 @@ struct CachedInterpreter::MicroOpHandlers
     CI_MICRO_NEXT();
   }
 
-  static s32 CNTLZW(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
+  static inline void CNTLZW_body(PowerPC::PowerPCState& ppc_state, const MicroOpPayload& m)
   {
-    const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
     ppc_state.gpr[m.rd] = static_cast<u32>(std::countl_zero(ppc_state.gpr[m.ra]));
     if (m.rc)
       CI_UpdateCR0(ppc_state, ppc_state.gpr[m.rd]);
+  }
+  static s32 CNTLZW(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
+  {
+    CNTLZW_body(ppc_state, *static_cast<const MicroOpPayload*>(payload));
     CI_MICRO_NEXT();
   }
 
@@ -5900,12 +5903,15 @@ struct CachedInterpreter::MicroOpHandlers
     CI_MICRO_NEXT();
   }
 
-  static s32 EXTSH(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
+  static inline void EXTSH_body(PowerPC::PowerPCState& ppc_state, const MicroOpPayload& m)
   {
-    const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
     ppc_state.gpr[m.rd] = static_cast<u32>(static_cast<s32>(static_cast<s16>(ppc_state.gpr[m.ra])));
     if (m.rc)
       CI_UpdateCR0(ppc_state, ppc_state.gpr[m.rd]);
+  }
+  static s32 EXTSH(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
+  {
+    EXTSH_body(ppc_state, *static_cast<const MicroOpPayload*>(payload));
     CI_MICRO_NEXT();
   }
 
@@ -6154,12 +6160,15 @@ struct CachedInterpreter::MicroOpHandlers
     CI_MICRO_NEXT();
   }
 
-  static s32 SUBFIC(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
+  static inline void SUBFIC_body(PowerPC::PowerPCState& ppc_state, const MicroOpPayload& m)
   {
-    const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
     const u32 a = ppc_state.gpr[m.ra];
     ppc_state.gpr[m.rd] = m.imm - a;
     ppc_state.SetCarry(a == 0 || CI_Helper_Carry(0 - a, m.imm));
+  }
+  static s32 SUBFIC(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
+  {
+    SUBFIC_body(ppc_state, *static_cast<const MicroOpPayload*>(payload));
     CI_MICRO_NEXT();
   }
 
@@ -6548,6 +6557,10 @@ const CachedInterpreter::AnyCallback
     CI_PICK(PairAA, &ADD_IMM32_body, &RLWNM_VAR_body)
   if (a == MicroOpCode::RLWINM_IMM && b == MicroOpCode::MEM_STHX)
     return AnyCallback{PairAM<&RLWINM_IMM_body, CIMemKind::STH, true>};
+  if (a == MicroOpCode::CNTLZW && b == MicroOpCode::SUBFIC)
+    CI_PICK(PairAA, &CNTLZW_body, &SUBFIC_body)
+  if (a == MicroOpCode::EXTSH && b == MicroOpCode::SUBFIC)
+    CI_PICK(PairAA, &EXTSH_body, &SUBFIC_body)
   if (a == MicroOpCode::ADD_IMM32 && b == MicroOpCode::MEM_STWX)
     return AnyCallback{PairAM<&ADD_IMM32_body, CIMemKind::STW, true>};
   if (a == MicroOpCode::MEM_LWZX && b == MicroOpCode::ADD_RR)
@@ -8583,7 +8596,10 @@ struct CachedInterpreter::FastFpHandlers
   X(FMULS, STFS)    X(FADDS, STFS)    X(FSUBS, STFS)    X(FMR, LFS)                                \
   X(LFS, FMR)       X(FMR, FMULS)     X(FMR, FMADDS)    X(FNEG, FMULS)                             \
   X(FNEG, FMADDS)   X(FABS, LFS)      X(FMULS, FMR)     X(FMADDS, FMR)                             \
-  X(FMR, STFS)
+  X(FMR, STFS)      X(FMADDS, FMSUBS) X(FMSUBS, FMADDS) X(FMADDS, FNMADDS)                         \
+  X(FNMADDS, FMADDS) X(FMADDS, FNMSUBS) X(FSUBS, FSUBS) X(FADDS, FSUBS)                            \
+  X(FSUBS, FADDS)   X(FSUBS, LFS)     X(FMSUBS, FMSUBS) X(STFS, FMULS)                             \
+  X(STFS, FMADDS)   X(STFS, FADDS)    X(STFS, FSUBS)
 
 #define CIR_FASTFP_NEON_PAIRS(X)                                                                   \
   X(PSQL, PSQL)         X(PSQST, PSQST)       X(PSQL, PS_MUL)       X(PSQL, PS_MULS0)              \
@@ -8596,7 +8612,12 @@ struct CachedInterpreter::FastFpHandlers
   X(PS_MUL, PS_SUM0)    X(PS_MADD, PS_SUM0)   X(PS_MADDS0, PSQST)   X(PS_MADDS1, PSQST)            \
   X(PS_MUL, PSQST)      X(PS_ADD, PSQST)      X(PS_SUB, PSQST)      X(PS_MSUB, PSQST)              \
   X(PS_MADD, PSQST)     X(PS_SUM0, PSQST)     X(PS_MERGE00, PSQL)   X(PSQL, PS_MERGE00)            \
-  X(PS_MERGE01, PS_MERGE11) X(PS_MR, PSQL)    X(PSQL, PS_MR)
+  X(PS_MERGE01, PS_MERGE11) X(PS_MR, PSQL)    X(PSQL, PS_MR)                                       \
+  X(PS_MSUB, PS_SUB)    X(PS_SUB, PS_ADD)     X(PS_ADD, PS_ADD)     X(PS_SUB, PS_SUB)              \
+  X(PS_MADD, PS_ADD)    X(PS_MADD, PS_SUB)    X(PS_MSUB, PS_ADD)    X(PS_MSUB, PS_MSUB)            \
+  X(PS_MADD, PS_MSUB)   X(PS_MSUB, PS_MADD)   X(PS_MUL, PS_MUL)     X(PS_MUL, PS_MADD)             \
+  X(PS_MUL, PS_MSUB)    X(PS_MADD, PSQL)      X(PS_MUL, PSQL)       X(PS_MULS1, PS_MADDS0)         \
+  X(PS_MULS1, PS_SUB)   X(PS_MULS0, PS_SUB)   X(PS_MADDS0, PS_SUB)  X(PS_MADDS1, PS_SUB)
 
   [[gnu::cold]] static AnyCallback PickPair(PairOp a, PairOp b)
   {
