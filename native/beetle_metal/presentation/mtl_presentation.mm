@@ -996,6 +996,8 @@ void MetalPresenter::ReleaseFrameInterpolator() {
     fiLastPrevHalfIdx_ = 0;
     fiLastCurrHalfIdx_ = 0;
     fiSnapCursor_ = 0;
+    fiLastPublishedSnapIdx_ = 0;
+    fiHasPublishedCurr_ = false;
     fiLastSyncSnapIdx_ = 0;
     fiHasPrev_ = false;
     fiResetNext_ = true;
@@ -1249,6 +1251,8 @@ bool MetalPresenter::EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFor
     fiLastPrevHalfIdx_ = 0;
     fiLastCurrHalfIdx_ = 0;
     fiSnapCursor_ = 0;
+    fiLastPublishedSnapIdx_ = 0;
+    fiHasPublishedCurr_ = false;
     fiLastSyncSnapIdx_ = 0;
     fiHasPrev_ = false;
     fiResetNext_ = true;
@@ -1290,24 +1294,28 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
     NSProcessInfo* procInfo = [NSProcessInfo processInfo];
     if (procInfo.thermalState >= NSProcessInfoThermalStateCritical) {
         fiHasPrev_ = false;
+        fiHasPublishedCurr_ = false;
         fiResetNext_ = true;
         std::strncpy(stats.fiStatus, "bypass:thermal", sizeof(stats.fiStatus) - 1);
         return false;
     }
     if (procInfo.lowPowerModeEnabled) {
         fiHasPrev_ = false;
+        fiHasPublishedCurr_ = false;
         fiResetNext_ = true;
         std::strncpy(stats.fiStatus, "bypass:low_power", sizeof(stats.fiStatus) - 1);
         return false;
     }
     if (hasExternalDisplay) {
         fiHasPrev_ = false;
+        fiHasPublishedCurr_ = false;
         fiResetNext_ = true;
         std::strncpy(stats.fiStatus, "bypass:airplay", sizeof(stats.fiStatus) - 1);
         return false;
     }
     if (cfg_.frame_interp_target_hz >= 100 && maxDisplayHz_.load(std::memory_order_relaxed) < 100u) {
         fiHasPrev_ = false;
+        fiHasPublishedCurr_ = false;
         fiResetNext_ = true;
         std::strncpy(stats.fiStatus, "bypass:low_refresh", sizeof(stats.fiStatus) - 1);
         return false;
@@ -1323,12 +1331,14 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
     }
     if (input.is24bppFmv) {
         fiHasPrev_ = false;
+        fiHasPublishedCurr_ = false;
         fiResetNext_ = true;
         std::strncpy(stats.fiStatus, "bypass:fmv24bpp", sizeof(stats.fiStatus) - 1);
         return false;
     }
     if (cfg_.hdr_enabled != 0) {
         fiHasPrev_ = false;
+        fiHasPublishedCurr_ = false;
         fiResetNext_ = true;
         std::strncpy(stats.fiStatus, "bypass:hdr_format", sizeof(stats.fiStatus) - 1);
         return false;
@@ -1339,6 +1349,7 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
     // unique 50/60 Hz frames — using wall-clock measuredDt would cause a 20 FPS death spiral!
     if (cfg_.frame_interp_target_hz < 100 && dupsBeforeUnique == 0u) {
         fiHasPrev_ = false;
+        fiHasPublishedCurr_ = false;
         fiResetNext_ = true;
         std::strncpy(stats.fiStatus, "bypass:native_at_60hz", sizeof(stats.fiStatus) - 1);
         return false;
@@ -1349,6 +1360,7 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
     // slot waits never step 120 Hz down to 60hz_adapt before steady gameplay starts.
     if (dupsBeforeUnique >= 6u || fiPendingResumeGrace_.exchange(false, std::memory_order_acq_rel)) {
         fiHasPrev_ = false;
+        fiHasPublishedCurr_ = false;
         fiResetNext_ = true;
         fiSlotWaitEmaMs_ = 0.0;
         fiRateSteppedTo60_ = false;
@@ -1499,6 +1511,7 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
             }
         } else {
             fiHasPrev_ = false;
+            fiHasPublishedCurr_ = false;
             fiResetNext_ = true;
             std::strncpy(stats.fiStatus, "bypass:gpu_budget", sizeof(stats.fiStatus) - 1);
             return false;
@@ -1511,6 +1524,7 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
             fiBudgetBackoff_ = std::min(fiBudgetBackoff_ + 1u, 3u);
             fiOverBudgetStreak_ = 0u;
             fiHasPrev_ = false;
+            fiHasPublishedCurr_ = false;
             fiResetNext_ = true;
             std::strncpy(stats.fiStatus, "bypass:gpu_budget", sizeof(stats.fiStatus) - 1);
             return false;
@@ -1552,6 +1566,7 @@ void MetalPresenter::TryEmitInterpolatedFrame(id<MTLTexture> curTex,
     }
     if (curTex.pixelFormat != MTLPixelFormatRGBA8Unorm && curTex.pixelFormat != MTLPixelFormatBGRA8Unorm) {
         fiHasPrev_ = false;
+        fiHasPublishedCurr_ = false;
         fiResetNext_ = true;
         std::strncpy(stats.fiStatus, "bypass:hdr_format", sizeof(stats.fiStatus) - 1);
         return;
@@ -1699,6 +1714,7 @@ void MetalPresenter::OnAsyncDisplayTick(double observedDisplayHz) {
                 s.configGen == curConfigGen &&
                 s.currTex != nil &&
                 s.midTex != nil &&
+                s.motionTex != nil &&
                 s.seq > bestReady.seq) {
                 bestReady = s;
             }
@@ -1877,7 +1893,7 @@ void MetalPresenter::OnAsyncDisplayTick(double observedDisplayHz) {
                     s.configGen == curConfigGen &&
                     s.drawW == dTexW && s.drawH == dTexH &&
                     s.drawableFmt == dTexFmt &&
-                    s.currTex != nil && s.midTex != nil &&
+                    s.currTex != nil && s.midTex != nil && s.motionTex != nil &&
                     s.seq > freshReady.seq) {
                     freshReady = s;
                 }
@@ -1923,20 +1939,21 @@ void MetalPresenter::OnAsyncDisplayTick(double observedDisplayHz) {
         t0 = activeAsyncSnap_.midTex;
         t1 = activeAsyncSnap_.currTex;
         t2 = bloomTex;
+        t3 = activeAsyncSnap_.motionTex ? activeAsyncSnap_.motionTex : activeAsyncSnap_.currTex;
         extraBuf = activeAsyncSnap_.sceneCutBuf;
-    } else if (phaseT < 0.50f && activeAsyncSnap_.prevHalfTex && activeAsyncSnap_.motionTex) {
+    } else if (phaseT < 0.50f && activeAsyncSnap_.prevNativeTex && activeAsyncSnap_.motionTex) {
         const float w = std::clamp(2.0f * phaseT, 0.05f, 0.95f);
         const float invMvW = 1.0f / std::max(float(activeAsyncSnap_.motionTex.width), 1.0f);
         const float invMvH = 1.0f / std::max(float(activeAsyncSnap_.motionTex.height), 1.0f);
         pu.adaptive_params = { 0.5f * w, 0.5f * (1.0f - w), 1.0f - phaseT, w };
         pu.smaa_params     = { invMvW, invMvH, 0.0f, 0.0f };
         pso = activeAsyncSnap_.quarterPso;
-        t0 = activeAsyncSnap_.prevHalfTex;
+        t0 = activeAsyncSnap_.prevNativeTex;
         t1 = activeAsyncSnap_.midTex;
         t2 = activeAsyncSnap_.motionTex;
         t3 = bloomTex;
         extraBuf = activeAsyncSnap_.sceneCutBuf;
-    } else if (activeAsyncSnap_.motionTex) {
+    } else if (phaseT >= 0.50f && activeAsyncSnap_.motionTex) {
         const float w = std::clamp(2.0f * (phaseT - 0.5f), 0.05f, 0.95f);
         const float invMvW = 1.0f / std::max(float(activeAsyncSnap_.motionTex.width), 1.0f);
         const float invMvH = 1.0f / std::max(float(activeAsyncSnap_.motionTex.height), 1.0f);
@@ -1944,7 +1961,7 @@ void MetalPresenter::OnAsyncDisplayTick(double observedDisplayHz) {
         pu.smaa_params     = { invMvW, invMvH, 1.0f, 0.0f };
         pso = activeAsyncSnap_.quarterPso;
         t0 = activeAsyncSnap_.midTex;
-        t1 = activeAsyncSnap_.currHalfTex ? activeAsyncSnap_.currHalfTex : activeAsyncSnap_.currTex;
+        t1 = activeAsyncSnap_.currTex;
         t2 = activeAsyncSnap_.motionTex;
         t3 = bloomTex;
         extraBuf = activeAsyncSnap_.sceneCutBuf;
@@ -1953,6 +1970,7 @@ void MetalPresenter::OnAsyncDisplayTick(double observedDisplayHz) {
         t0 = activeAsyncSnap_.midTex;
         t1 = activeAsyncSnap_.currTex;
         t2 = bloomTex;
+        t3 = activeAsyncSnap_.motionTex ? activeAsyncSnap_.motionTex : activeAsyncSnap_.currTex;
         extraBuf = activeAsyncSnap_.sceneCutBuf;
     }
 
@@ -2140,6 +2158,7 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         PauseAsyncPacerAndDrain();
         ClearPendingQuadFi();
         fiHasPrev_ = false;
+        fiHasPublishedCurr_ = false;
         fiResetNext_ = true;
         fiDupsSinceUnique_ = 0u;
         const char* blankStatus = (cfg_.frame_interp_mode == NEO_PS1_FI_OFF) ? "off" : "bypass:duplicate";
@@ -2446,13 +2465,28 @@ void MetalPresenter::Present(const PresentFrameInput& input,
     }
     const uint32_t asyncSnapIdx = fiSnapCursor_ % kFiSnapCount;
     if (wantAsyncFi) {
+        const uint32_t nextSnapIdx = (asyncSnapIdx + 1u) % kFiSnapCount;
+        bool clearNextSnap = false;
         {
             std::lock_guard<std::mutex> slk(asyncSnapMutex_);
             asyncSnaps_[asyncSnapIdx] = AsyncFiSnapshot{};
             asyncSlotLiveSeq_[asyncSnapIdx].store(0u, std::memory_order_release);
+            if (fiCurrTex_[asyncSnapIdx] != nil &&
+                asyncSnaps_[nextSnapIdx].prevNativeTex == fiCurrTex_[asyncSnapIdx]) {
+                asyncSnaps_[nextSnapIdx] = AsyncFiSnapshot{};
+                asyncSlotLiveSeq_[nextSnapIdx].store(0u, std::memory_order_release);
+                clearNextSnap = true;
+            }
+        }
+        if (fiHasPublishedCurr_ && fiLastPublishedSnapIdx_ == asyncSnapIdx) {
+            fiHasPublishedCurr_ = false;
         }
         rt_->QueueMainWaitFiSnapConsumed(
             asyncSnapIdx, fiSnapConsumedVal_[asyncSnapIdx].load(std::memory_order_acquire));
+        if (clearNextSnap) {
+            rt_->QueueMainWaitFiSnapConsumed(
+                nextSnapIdx, fiSnapConsumedVal_[nextSnapIdx].load(std::memory_order_acquire));
+        }
     }
 
     if (needWorkTargets) {
@@ -2938,8 +2972,12 @@ void MetalPresenter::Present(const PresentFrameInput& input,
             snap.loadAct = loadAct;
             snap.hasBloom = wantBloom;
             snap.pu = pu;
-            snap.prevHalfTex = fiHalfColor_[fiLastPrevHalfIdx_];
-            snap.currHalfTex = fiHalfColor_[fiLastCurrHalfIdx_];
+            const bool havePrevNative =
+                fiHasPublishedCurr_ &&
+                (fiLastPublishedSnapIdx_ < kFiSnapCount) &&
+                (fiLastPublishedSnapIdx_ != asyncSnapIdx) &&
+                (fiCurrTex_[fiLastPublishedSnapIdx_] != nil);
+            snap.prevNativeTex = havePrevNative ? fiCurrTex_[fiLastPublishedSnapIdx_] : nil;
             snap.midTex = fiMidTex_[asyncSnapIdx];
             snap.currTex = cur;
             snap.motionTex = fiMotionTex_[asyncSnapIdx];
@@ -2954,6 +2992,8 @@ void MetalPresenter::Present(const PresentFrameInput& input,
                 asyncSnaps_[asyncSnapIdx] = snap;
                 asyncSlotLiveSeq_[asyncSnapIdx].store(snap.seq, std::memory_order_release);
             }
+            fiLastPublishedSnapIdx_ = asyncSnapIdx;
+            fiHasPublishedCurr_ = true;
             if (outStats.fiStatus[0] != '\0') {
                 std::strncpy(fiLastUniqueStatus_, outStats.fiStatus, sizeof(fiLastUniqueStatus_) - 1);
                 fiLastUniqueStatus_[sizeof(fiLastUniqueStatus_) - 1] = '\0';
@@ -2980,6 +3020,7 @@ void MetalPresenter::Present(const PresentFrameInput& input,
     const uint32_t syncSnap = fiLastSyncSnapIdx_ % kFiSnapCount;
     const bool willEmitDualFi = (outStats.interpolatedCount > 0u) &&
                                 fiMidTex_[syncSnap] != nil && fiSceneCutBuf_[syncSnap] != nil &&
+                                fiMotionTex_[syncSnap] != nil &&
                                 fiMinDurationSec > 0.0 && (extL == nil);
     const bool willEmitQuadFi = willEmitDualFi && fiQuadMode &&
                                 fiHalfColor_[fiLastPrevHalfIdx_] != nil && fiMotionTex_[syncSnap] != nil;
@@ -3071,7 +3112,7 @@ void MetalPresenter::Present(const PresentFrameInput& input,
                                               fiMidTex_[syncSnap], cur, bloomTex,
                                               &pu, sizeof(pu), true,
                                               MTLPrimitiveTypeTriangleStrip, 4u, false,
-                                              fiSceneCutBuf_[syncSnap]);
+                                              fiSceneCutBuf_[syncSnap], fiMotionTex_[syncSnap]);
                 }
                 rt_->QueuePendingDrawableAfterMinDuration(midDrawable, fiMinDurationSec);
                 outStats.presentedCount = 2u;
@@ -3110,7 +3151,7 @@ void MetalPresenter::Present(const PresentFrameInput& input,
                                               fiMidTex_[syncSnap], cur, wantBloom ? bloomSrc : cur,
                                               &pu, sizeof(pu), true,
                                               MTLPrimitiveTypeTriangleStrip, 4u, false,
-                                              fiSceneCutBuf_[syncSnap]);
+                                              fiSceneCutBuf_[syncSnap], fiMotionTex_[syncSnap]);
                 }
                 rt_->QueuePendingDrawable(drawable, 0.0);
                 rt_->FlushPresentMidDrawable();
