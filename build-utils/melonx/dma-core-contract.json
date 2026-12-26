@@ -1467,7 +1467,7 @@
     "native/melonx_metal/managed/MetalTexture.cs": "2d5187c04f2ddf601ee5dfb6353c373de04da4e98f9701b0e806314ec72e0e06",
     "native/melonx_metal/managed/MetalCounterEvent.cs": "2d2bed615c468631411a72db752eadeef0769378e1d6312c8042772079e2c806",
     "native/melonx_metal/managed/MetalPipeline.cs": "aa6743b089c6629cae6cf0487315694a58666d206d7a6c48801175d0297a6338",
-    "native/melonx_metal/managed/MetalRenderer.cs": "32fe763f09d0239fe643e653d4e3720cbd5ca4e9faffeacf9e0732b7c27c8c75",
+    "native/melonx_metal/managed/MetalRenderer.cs": "be2aabc0d1d85ba48da18af8807058fd8f1b57f20a03426211ce70beeccb2a80",
     "native/melonx_metal/managed/MetalResourceArrays.cs": "fc063df17dbe766747c9eb86d41615a2dedcfd4b5807144e8e1da4a8fe944065",
     "native/melonx_metal/managed/MetalSampler.cs": "e1f9bd39f1c409913ee891ada3d7149c3b1fc143a0fbea1eb813bef920069794",
     "native/melonx_metal/managed/MetalShaderProgram.cs": "54ad88c2fb89bf26df02cba99163fdadb35d696f21197279879fe64e7a302c0c",

@@ -490,9 +490,18 @@ rbx_metal_status_t rbx_metal_present(
                 rbx_metal::AttachLayerResidencyToQueue4Locked(ctx, layer);
             }
             rbx_metal::EndActiveEncodersLocked(ctx);
-            // Commit queued GPU scene work BEFORE acquiring frameSem / blocking on CAMetalLayer nextDrawable
-            // so the GPU executes scene rendering overlapped with presentation acquisition.
-            rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
+            bool mightRunMetalFx = ctx->useMetal4Commands && ctx->queue4 && pso &&
+                                   ctx->supportsMetalFxSpatial && ctx->presentUpscalerMode != 0u &&
+                                   ctx->hasMetal4Compiler && srcTex != ctx->dummyTexture &&
+                                   [srcTex textureType] == MTLTextureType2D &&
+                                   ([srcTex usage] & MTLTextureUsageShaderRead) != 0 &&
+                                   IsMetalFxInputFormatSupported([srcTex pixelFormat]);
+            // On Metal 4 without MetalFX spatial scaling, keep activeCmd4 open so
+            // CommitMetal4PresentLocked merges the scene work and present quad into ONE commit.
+            // On Metal 3 or MetalFX, commit queued scene work before acquiring frameSem/nextDrawable.
+            if (!ctx->useMetal4Commands || mightRunMetalFx) {
+                rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
+            }
         }
 
         if (state && state->backgrounded.load(std::memory_order_acquire)) {

@@ -4302,7 +4302,8 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
                     MTLOriginMake(x, effY, z), blitOpts,
                     /*srcIsImmutableStaging=*/true,
                     /*srcByteSizeOverride=*/0ull,
-                    dstTexInBindless)) {
+                    dstTexInBindless,
+                    texture)) {
                 return RBX_METAL_ERR_INTERNAL;
             }
         }
@@ -4310,9 +4311,11 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
         if (usedPreload) {
             it->second.lastUsedCmdSeq = std::max(it->second.lastUsedCmdSeq, boundSeq);
             it->second.lastPreloadTag = ctx->pendingPreloadTag;
+            rbx_metal::MarkTextureGpuWrittenLocked(ctx, texture, boundSeq);
         } else {
             it->second.lastActiveCmdTag = ctx->activeCmdTag;
             it->second.lastUsedCmdSeq = boundSeq;
+            rbx_metal::MarkTextureGpuWrittenLocked(ctx, texture, boundSeq);
             rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, dstTex);
         }
         rbx_metal::TouchAliasSourceBufferLocked(ctx, it->second, boundSeq, /*isWrite=*/true, /*usedPreload=*/usedPreload);
@@ -4918,6 +4921,8 @@ rbx_metal_status_t rbx_metal_texture_copy(
         sit->second.lastUsedCmdSeq = nextSeq;
         dit->second.lastActiveCmdTag = ctx->activeCmdTag;
         dit->second.lastUsedCmdSeq = nextSeq;
+        rbx_metal::MarkTextureGpuBoundLocked(ctx, src_texture);
+        rbx_metal::MarkTextureGpuWrittenLocked(ctx, dst_texture, nextSeq);
         rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, sTex);
         rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, dTex);
         rbx_metal::TouchAliasSourceBufferLocked(ctx, sit->second, nextSeq, /*isWrite=*/false);

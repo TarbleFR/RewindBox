@@ -604,7 +604,7 @@ internal sealed class MetalRenderer : IRenderer
         if (Volatile.Read(ref _disposed) != 0) return;
         _pipeline.BindRenderThread();
         bool flushNow = strict;
-        if (strict && _pipeline.IsRenderPassActive && !_pipeline.HasPendingReadbackCopy)
+        if (strict && _pipeline.IsRenderPassActive && !_pipeline.HasPendingReadbackCopy && !_pipeline.HasPendingBufferCopy)
         {
             long lastCommit = _pipeline.LastCommitTicks;
             long minInterval = Stopwatch.Frequency / 250L; // 4 ms TBDR render-pass pacing
@@ -616,9 +616,8 @@ internal sealed class MetalRenderer : IRenderer
         else if (!strict && !_pipeline.IsRenderPassActive)
         {
             // Commit true DMA texture-to-buffer readback copies immediately before the next 3D
-            // pass queues behind them, and pace compute-storage-write / GPU CopyBuffer syncs at
-            // 2 ms (only when no TBDR render pass is active) so NoteGuestFlushWaits never queues
-            // 4+ syncs behind pending copies or compute writes.
+            // pass queues behind them, and pace non-strict compute-storage-write / CopyBuffer
+            // syncs at 8 ms to prevent 13-19 commits/frame storming Metal 4.
             if (_pipeline.HasPendingReadbackCopy)
             {
                 flushNow = true;
@@ -626,7 +625,7 @@ internal sealed class MetalRenderer : IRenderer
             else if (_pipeline.HasPendingComputeWrite || _pipeline.HasPendingBufferCopy)
             {
                 long lastCommit = _pipeline.LastCommitTicks;
-                long minAsyncWriteInterval = Stopwatch.Frequency / 500L; // 2 ms pacing (restored from 4 ms after Segment 51 NoteGuestFlushWaits regression)
+                long minAsyncWriteInterval = Stopwatch.Frequency / 125L; // 8 ms pacing
                 if (lastCommit == 0 || (Stopwatch.GetTimestamp() - lastCommit) >= minAsyncWriteInterval)
                 {
                     flushNow = true;

@@ -472,8 +472,11 @@ struct TextureRecord {
     uint8_t isAlias = 0;
     uint8_t ownsBufferAliasRef = 0u;
     uint32_t lastActiveCmdTag = 0u;
+    uint32_t lastActiveWriteTag = 0u;
     uint64_t lastUsedCmdSeq = 0u;
+    uint64_t lastWriteCmdSeq = 0ull;
     uint64_t lastPreloadTag = 0u;
+    bool everBoundToGpu = false;
     uint64_t sourceBufferHandle = 0u;
     uint64_t sourceBufferOffset = 0u;
     uint64_t sourceBufferSize = 0u;
@@ -530,6 +533,7 @@ struct ShaderRecord {
     std::string entryName = "main0";
     std::vector<rbx_metal_shader_binding_t> bindings;
     uint32_t usedSetsMask = 0u;
+    bool readsTextures = true;
     uint32_t setArgBufSlot[8]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
     uint32_t setBufferSizesArgId[4]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
     uint8_t extraSetKind[4]{ 0u, 0u, 0u, 0u }; // 0=unused, 1=texture-only, 2=sampler-only, 3=combined(tex+samp), 4=image
@@ -567,6 +571,7 @@ struct CompiledShaderCacheEntry {
     std::string entryName = "main0";
     std::vector<rbx_metal_shader_binding_t> bindings;
     uint32_t usedSetsMask = 0u;
+    bool readsTextures = true;
     uint32_t setArgBufSlot[8]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
     uint32_t setBufferSizesArgId[4]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
     uint8_t extraSetKind[4]{ 0u, 0u, 0u, 0u };
@@ -637,6 +642,7 @@ struct PipelineRecord {
     uint32_t requiredVertexBufMask = 0u;
     uint32_t requiredFragmentBufMask = 0u;
     uint32_t requiredComputeBufMask = 0u;
+    bool vsReadsTextures = true;
 };
 
 struct StridedCombinedBuffer {
@@ -933,6 +939,9 @@ struct DeviceContext {
     id computeEnc4 = nil;             // id<MTL4ComputeCommandEncoder> (unified compute + blit)
     uint32_t m4CommittedDirtyStages = 0u;
     uint32_t m4QueueDirtyStages = 0u;
+    uint32_t m4QueueDirtyStagesForVertex = 0u;
+    uint32_t m4DirtyBufferWriteStagesForVertex = 0u;
+    bool boundVsReadsTextures = true;
     uint32_t m4ActiveDirtyStages = 0u;
     uint32_t m4PendingQueueAfterForBlit = 0u;
     uint32_t m4PendingQueueAfterForDispatch = 0u;
@@ -1812,6 +1821,66 @@ bool EncodeMetal4ClearProbeLocked(
     float a);
 
 void TrackTransientResidencyLocked(DeviceContext *ctx, id allocation, uint64_t bytes = 0);
+inline bool ComputeShaderReadsTextures(const ShaderRecord &rec) {
+    for (uint32_t s = 0u; s < 4u; ++s) {
+        if (rec.extraSetKind[s] == 1u || rec.extraSetKind[s] == 3u || rec.extraSetKind[s] == 4u) {
+            return true;
+        }
+        for (uint8_t k : rec.setSlotKind[s]) {
+            if (k == 1u) {
+                return true;
+            }
+        }
+        for (const auto &d : rec.setArgDescs[s]) {
+            if (d.kind == 1u) {
+                return true;
+            }
+        }
+    }
+    for (const auto &b : rec.bindings) {
+        if (b.kind == RBX_METAL_BIND_TEXTURE ||
+            b.kind == RBX_METAL_BIND_SAMPLED_IMAGE ||
+            b.kind == RBX_METAL_BIND_IMAGE ||
+            b.kind == RBX_METAL_BIND_BUFFER_TEXTURE) {
+            return true;
+        }
+        if (b.kind == RBX_METAL_BIND_ARG_BUFFER && b.set >= 4u) {
+            return true;
+        }
+    }
+    return false;
+}
+
+inline void MarkTextureGpuBoundLocked(DeviceContext *ctx, uint64_t texHandle) {
+    if (!ctx || texHandle == 0ull) return;
+    auto it = ctx->textures.find(texHandle);
+    if (it == ctx->textures.end()) return;
+    it->second.everBoundToGpu = true;
+    if (it->second.parentTexHandle != 0ull) {
+        auto pit = ctx->textures.find(it->second.parentTexHandle);
+        if (pit != ctx->textures.end()) {
+            pit->second.everBoundToGpu = true;
+        }
+    }
+}
+
+inline void MarkTextureGpuWrittenLocked(DeviceContext *ctx, uint64_t texHandle, uint64_t nextSeq) {
+    if (!ctx || texHandle == 0ull) return;
+    auto it = ctx->textures.find(texHandle);
+    if (it == ctx->textures.end()) return;
+    it->second.everBoundToGpu = true;
+    it->second.lastActiveWriteTag = ctx->activeCmdTag;
+    it->second.lastWriteCmdSeq = std::max(it->second.lastWriteCmdSeq, nextSeq);
+    if (it->second.parentTexHandle != 0ull) {
+        auto pit = ctx->textures.find(it->second.parentTexHandle);
+        if (pit != ctx->textures.end()) {
+            pit->second.everBoundToGpu = true;
+            pit->second.lastActiveWriteTag = ctx->activeCmdTag;
+            pit->second.lastWriteCmdSeq = std::max(pit->second.lastWriteCmdSeq, nextSeq);
+        }
+    }
+}
+
 inline uint32_t ComputeShaderUsedSetsMask(const ShaderRecord &rec) {
     uint32_t mask = 0u;
     for (const auto &b : rec.bindings) {
@@ -1861,7 +1930,8 @@ bool EncodeCopyBufferToTextureLocked(
     MTLBlitOption options,
     bool srcIsImmutableStaging = false,
     uint64_t srcByteSizeOverride = 0ull,
-    bool dstInBindless = true);
+    bool dstInBindless = true,
+    uint64_t dstTexHandle = 0ull);
 bool EncodeCopyTextureToBufferLocked(
     DeviceContext *ctx,
     id<MTLTexture> src,

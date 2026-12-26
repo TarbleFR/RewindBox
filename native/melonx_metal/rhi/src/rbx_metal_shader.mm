@@ -2901,6 +2901,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                         rec.setSlotByteOffset[s] = entry.setSlotByteOffset[s];
                         rec.setDirectArgWriteOk[s] = entry.setDirectArgWriteOk[s];
                     }
+                    rec.readsTextures = rbx_metal::ComputeShaderReadsTextures(rec);
                     rec.spirvHashHi = cacheHash;
                     rec.spirvHashLo = cacheHashLo;
                     rec.spirvSize = desc->spirv_byte_length;
@@ -3883,6 +3884,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
             rec.setSlotByteOffset[s] = slotByteOffset[s];
             rec.setDirectArgWriteOk[s] = directArgWriteOk[s];
         }
+        rec.readsTextures = rbx_metal::ComputeShaderReadsTextures(rec);
         rec.spirvHashHi = cacheHash;
         rec.spirvHashLo = cacheHashLo;
         rec.spirvSize = desc->spirv_byte_length;
@@ -4151,6 +4153,7 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
             rec.sampleCount = cs.sampleCount;
             rec.requiredVertexBufMask = cs.requiredVertexBufMask;
             rec.requiredFragmentBufMask = cs.requiredFragmentBufMask;
+            rec.vsReadsTextures = vit->second.readsTextures;
             uint64_t handle = ctx->pipelines.insert(std::move(rec));
             ctx->pipelinesShared.fetch_add(1u, std::memory_order_relaxed);
             *out_pipeline = handle;
@@ -4841,6 +4844,8 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
         rec.sampleCount = sharedEntry.sampleCount;
         rec.requiredVertexBufMask = sharedEntry.requiredVertexBufMask;
         rec.requiredFragmentBufMask = sharedEntry.requiredFragmentBufMask;
+        auto vit2 = ctx->shaders.find(desc->vertex_shader);
+        rec.vsReadsTextures = (vit2 != ctx->shaders.end()) ? vit2->second.readsTextures : true;
         uint64_t handle = ctx->pipelines.insert(std::move(rec));
         ctx->pipelinesCompiled.fetch_add(1u, std::memory_order_relaxed);
         *out_pipeline = handle;
