@@ -200,9 +200,6 @@ CachedInterpreter::BuildDisasmLookupTable()
         };
         add(pick(false), static_cast<ErasedDisassemble>(CachedInterpreter::LoadStoreFast));
         add(pick(true), static_cast<ErasedDisassemble>(CachedInterpreter::LoadStoreFastChecked));
-        add(GetLoadStoreFastPsqQuantizedCallback(static_cast<CIMemKind>(kind), (form & 1) != 0,
-                                                 (form & 2) != 0),
-            static_cast<ErasedDisassemble>(CachedInterpreter::LoadStoreFast));
       }
     }
     for (const AnyCallback handler : GetMicroOpCallbacks())
@@ -241,33 +238,7 @@ CachedInterpreter::BuildDisasmLookupTable()
       return ExecuteFusedGpCopy<false>(stream,
                                        *static_cast<const ExecuteFusedGpCopyOperands*>(payload));
     };
-    const ErasedDisassemble store_loop = +[](std::ostream& stream, const void* payload) -> s32 {
-      return StoreLoopFill(stream, *static_cast<const StoreLoopFillOperands*>(payload));
-    };
-    const ErasedDisassemble copy_loop = +[](std::ostream& stream, const void* payload) -> s32 {
-      return CopyLoopFast(stream, *static_cast<const CopyLoopFastOperands*>(payload));
-    };
-    const ErasedDisassemble cache_loop = +[](std::ostream& stream, const void* payload) -> s32 {
-      return CacheLoopFlush(stream, *static_cast<const CacheLoopFlushOperands*>(payload));
-    };
-    const ErasedDisassemble check_idle = +[](std::ostream& stream, const void* payload) -> s32 {
-      return CheckIdle(stream, *static_cast<const CheckIdleOperands*>(payload));
-    };
-    const ErasedDisassemble ctr_idle = +[](std::ostream& stream, const void* payload) -> s32 {
-      return FastForwardCtrIdle(stream, *static_cast<const CheckCtrIdleOperands*>(payload));
-    };
-    const ErasedDisassemble interpret_wpc = +[](std::ostream& stream, const void* payload) -> s32 {
-      return Interpret<true>(stream, *static_cast<const InterpretOperands*>(payload));
-    };
     add(AnyCallback{ExecuteFusedGpCopyChained}, gp_copy);
-    add(AnyCallback{StoreLoopFillChained}, store_loop);
-    add(AnyCallback{CopyLoopFastChained}, copy_loop);
-    add(AnyCallback{CacheLoopFlushChained}, cache_loop);
-    add(AnyCallback{CheckIdleChained}, check_idle);
-    add(AnyCallback{FastForwardCtrIdleChained}, ctr_idle);
-    add(AnyCallback{InterpretWritePcChained}, interpret_wpc);
-    add(AnyCallback{InterpretFPRFElimChained},
-        static_cast<ErasedDisassemble>(InterpretFPRFElimChainedDisasm));
     for (u32 form = 0; form < 32; ++form)
     {
       add(GetBranchCondCallback(form & 3, (form & 4) != 0, (form & 8) != 0, (form & 16) != 0),
@@ -299,8 +270,6 @@ CachedInterpreter::BuildDisasmLookupTable()
       add(cb, static_cast<ErasedDisassemble>(OpBlrLinkDisasm));
     add(AnyCallback{MtmsrLink}, static_cast<ErasedDisassemble>(MtmsrLink));
     add(AnyCallback{BlMidPushRas}, static_cast<ErasedDisassemble>(BlMidPushRasDisasm));
-    add(AnyCallback{BctrLink}, static_cast<ErasedDisassemble>(BctrLinkDisasm));
-    add(AnyCallback{BctrlLink}, static_cast<ErasedDisassemble>(BctrlLinkDisasm));
     add(AnyCallback{ContinueIfNpc}, static_cast<ErasedDisassemble>(ContinueIfNpc));
     add(AnyCallback{InterpretChained},
         static_cast<ErasedDisassemble>(CachedInterpreter::InterpretChained));

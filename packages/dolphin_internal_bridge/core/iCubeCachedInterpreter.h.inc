@@ -476,8 +476,6 @@ private:
   // Null when the (kind, indexed, update) combination does not exist.
   [[gnu::cold]] static AnyCallback GetLoadStoreFastCallback(CIMemKind kind, bool indexed, bool update,
                                               bool checked);
-  [[gnu::cold]] static AnyCallback GetLoadStoreFastPsqQuantizedCallback(CIMemKind kind,
-                                                                        bool indexed, bool update);
   // iCube: specialized conditional branch (bc / bclr without LK, testing EITHER a CR bit OR the CTR).
   // The generic inline terminal decodes BO/BI on every execution, builds the whole 4-bit CR field to
   // read one bit, and branches on the guest outcome; mid-block it was then followed by a
@@ -525,8 +523,6 @@ private:
   struct AddiCmpBranchLinkOperands;
   struct EpilogueBlrLinkOperands;
   struct OpBlrLinkOperands;
-  struct BctrLinkOperands;
-  struct BctrlLinkOperands;
   template <int cmp, u32 cr_bit, bool mid_block>
   static s32 CmpBranch(PowerPC::PowerPCState& ppc_state, const void* payload);
   [[gnu::cold]] static s32 CmpBranch(std::ostream& stream, const void* payload);
@@ -571,13 +567,6 @@ private:
   [[gnu::cold]] static std::vector<AnyCallback> GetOpBlrLinkCallbacks();
   // Shared out-of-line cold dynamic target-cache miss handler for folded LinkBlock trampolines.
   static s32 LinkBlockDynMiss(PowerPC::PowerPCState& ppc_state, const void* payload);
-  // RewindBox CIR+: folded unconditional bctr / bctrl (2-way inline polymorphic target cache;
-  // bctrl pushes its return address onto L1D s_ras with a dedicated return target cache).
-  static s32 BctrLinkDynMiss(PowerPC::PowerPCState& ppc_state, const void* payload);
-  static s32 BctrLink(PowerPC::PowerPCState& ppc_state, const void* payload);
-  static s32 BctrlLink(PowerPC::PowerPCState& ppc_state, const void* payload);
-  [[gnu::cold]] static s32 BctrLinkDisasm(std::ostream& stream, const void* payload);
-  [[gnu::cold]] static s32 BctrlLinkDisasm(std::ostream& stream, const void* payload);
   // RewindBox CIR+: 16-byte leaf mfmsr, statically linked mtmsr, and mid-block bl RAS push.
   struct MtmsrLinkOperands;
   struct BlMidPushRasOperands;
@@ -603,14 +592,6 @@ private:
   static s32 EndBlockChained(PowerPC::PowerPCState& ppc_state, const void* payload);
   [[gnu::cold]] static s32 ExecuteFusedPsqSeqChained(PowerPC::PowerPCState& ppc_state, const void* payload);
   static s32 ExecuteFusedGpCopyChained(PowerPC::PowerPCState& ppc_state, const void* payload);
-  static s32 StoreLoopFillChained(PowerPC::PowerPCState& ppc_state, const void* payload);
-  static s32 CopyLoopFastChained(PowerPC::PowerPCState& ppc_state, const void* payload);
-  static s32 CacheLoopFlushChained(PowerPC::PowerPCState& ppc_state, const void* payload);
-  static s32 CheckIdleChained(PowerPC::PowerPCState& ppc_state, const void* payload);
-  static s32 FastForwardCtrIdleChained(PowerPC::PowerPCState& ppc_state, const void* payload);
-  static s32 InterpretWritePcChained(PowerPC::PowerPCState& ppc_state, const void* payload);
-  static s32 InterpretFPRFElimChained(PowerPC::PowerPCState& ppc_state, const void* payload);
-  [[gnu::cold]] static s32 InterpretFPRFElimChainedDisasm(std::ostream& stream, const void* payload);
   // iCube: chain-capable forms of the generic and the specialized non-terminal records.
   static s32 InterpretChained(PowerPC::PowerPCState& ppc_state, const void* payload);
   [[gnu::cold]] static s32 InterpretChained(std::ostream& stream, const void* payload);
@@ -664,10 +645,6 @@ private:
   static s32 QuadMemCold(PowerPC::PowerPCState& ppc_state, const void* payload);
   template <int kind>
   static s32 QuadMem(PowerPC::PowerPCState& ppc_state, const void* payload);
-  template <bool is_store>
-  static s32 QuadMemPsqQuantized(PowerPC::PowerPCState& ppc_state, const void* payload);
-  template <int kind>
-  static s32 QuadMemGpStore(PowerPC::PowerPCState& ppc_state, const void* payload);
   [[gnu::cold]] static AnyCallback GetQuadMemCallback(int kind);
   [[gnu::cold]] static std::vector<AnyCallback> GetQuadMemCallbacks();
   [[gnu::cold]] static s32 QuadMemDisasm(std::ostream& stream, const void* payload);
@@ -1120,19 +1097,6 @@ struct CachedInterpreter::OpBlrLinkOperands
 {
   LinkBlockOperands link;
   MicroOpPayload op;
-};
-
-struct CachedInterpreter::BctrLinkOperands
-{
-  LinkBlockOperands link;
-  CIRDirectTarget dyn2;
-};
-
-struct CachedInterpreter::BctrlLinkOperands
-{
-  LinkBlockOperands link;
-  CIRDirectTarget dyn2;
-  CIRDirectTarget ret;
 };
 
 struct CachedInterpreter::MtmsrLinkOperands
