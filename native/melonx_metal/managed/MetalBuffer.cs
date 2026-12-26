@@ -14,13 +14,13 @@ internal sealed class MetalBuffer : IDisposable
     private ulong _handle;
     private int _refCount = 1;
     private int _disposed;
-    private readonly Action _releaseAction;
+    private Action _releaseAction;
 
     public ulong NativeHandle => Volatile.Read(ref _handle);
     public ulong SizeBytes { get; }
     public RbxMetalStorage Storage { get; }
     public nint HostPtr { get; }
-    public Action ReleaseAction => _releaseAction;
+    public Action ReleaseAction => _releaseAction ??= Release;
     public bool IsUnifiedNoCopy => Storage == RbxMetalStorage.UnifiedNoCopy;
     public bool IsDemoted { get; internal set; }
     public ulong LastWrittenSync { get; set; }
@@ -35,7 +35,6 @@ internal sealed class MetalBuffer : IDisposable
         HostPtr = (handle != 0 && storage != RbxMetalStorage.Private)
             ? MetalRhiNative.BufferContents(device, handle, out _)
             : nint.Zero;
-        _releaseAction = Release;
     }
 
     public static BufferHandle ToGalHandle(ulong id) => Unsafe.As<ulong, BufferHandle>(ref id);

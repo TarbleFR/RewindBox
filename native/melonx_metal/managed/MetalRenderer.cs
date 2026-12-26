@@ -47,6 +47,7 @@ internal sealed class MetalRenderer : IRenderer
     private int _mathModeLogged;
     private int _hasEnteredGameplay;
     private int _disposed;
+    private readonly Func<bool> _isGameplayActiveDelegate;
 
     public static Func<string> PipelineCacheScope { get; set; }
 
@@ -76,8 +77,9 @@ internal sealed class MetalRenderer : IRenderer
         _device = device;
         _caps = caps;
         _allocator = new MetalMemoryAllocator(device, caps);
+        _isGameplayActiveDelegate = () => HasEnteredGameplay;
         _compileScheduler = new MetalCompileScheduler(
-            () => HasEnteredGameplay,
+            _isGameplayActiveDelegate,
             () => (ulong)Math.Max(0L, Volatile.Read(ref _lastDeviceAllocatedBytes)));
         // Defer archive open until CreateProgram/PreFrame after LoadApplication sets GraphicsConfig.TitleId,
         // preventing every fresh process from colliding in games/default/cache/metal/.
@@ -418,7 +420,7 @@ internal sealed class MetalRenderer : IRenderer
             info,
             preciseMath,
             () => { if (prog != null) _programs.TryRemove(prog, out _); },
-            () => HasEnteredGameplay);
+            _isGameplayActiveDelegate);
         _programs[prog] = 0;
         return prog;
     }

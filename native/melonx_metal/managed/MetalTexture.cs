@@ -804,6 +804,7 @@ internal sealed class MetalTexture : ITexture, IDisposable
 
 internal sealed class MetalTextureBuffer : ITexture, IDisposable
 {
+    private const int InitialStorageCacheCapacity = 16;
     private const int StorageCacheCapacity = 64;
 
     private struct StorageCacheEntry
@@ -825,7 +826,7 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
     private readonly ulong _device;
     private readonly TextureCreateInfo _info;
     private readonly RbxMetalPixelFormat _pixelFormat;
-    private readonly StorageCacheEntry[] _storageCache = new StorageCacheEntry[StorageCacheCapacity];
+    private StorageCacheEntry[] _storageCache;
     private int _storageCacheUsed;
     private uint _storageCacheClock;
     private BufferHandle _bufferHandle;
@@ -840,6 +841,7 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
     private TboSubscriberEntry _sub0;
     private TboSubscriberEntry _sub1;
     private List<TboSubscriberEntry> _extraSubs;
+    private TboSubscriberEntry[] _extraSubsScratch;
     private int _subCount;
 
     public int Width => _info.Width;
@@ -927,13 +929,20 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
         TboSubscriberEntry s0;
         TboSubscriberEntry s1;
         TboSubscriberEntry[] extras = null;
+        int extraCount = 0;
         lock (_subLock)
         {
             s0 = _sub0;
             s1 = _sub1;
             if (_extraSubs != null && _extraSubs.Count > 0)
             {
-                extras = _extraSubs.ToArray();
+                extraCount = _extraSubs.Count;
+                if (_extraSubsScratch == null || _extraSubsScratch.Length < extraCount)
+                {
+                    _extraSubsScratch = new TboSubscriberEntry[Math.Max(4, extraCount)];
+                }
+                _extraSubs.CopyTo(0, _extraSubsScratch, 0, extraCount);
+                extras = _extraSubsScratch;
             }
             if (clearSubscribers)
             {
@@ -947,7 +956,7 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
         s1.Array?.NotifyTboSlotDirty(s1.Slot, this);
         if (extras != null)
         {
-            for (int i = 0; i < extras.Length; i++)
+            for (int i = 0; i < extraCount; i++)
             {
                 extras[i].Array?.NotifyTboSlotDirty(extras[i].Slot, this);
             }
@@ -1026,10 +1035,12 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
         {
             return true;
         }
+        StorageCacheEntry[] cache = _storageCache;
+        if (cache == null) return false;
         int used = _storageCacheUsed;
         for (int i = 0; i < used; i++)
         {
-            if (_storageCache[i].BufNative == bufNative)
+            if (cache[i].BufNative == bufNative)
             {
                 return true;
             }
@@ -1071,32 +1082,35 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
         }
 
         int used = _storageCacheUsed;
-        for (int i = 0; i < used; i++)
+        if (_storageCache != null)
         {
-            if (_storageCache[i].Handle != 0 &&
-                _storageCache[i].BufNative == bufNative &&
-                _storageCache[i].Offset == buffer.Offset &&
-                _storageCache[i].Size == buffer.Size)
+            for (int i = 0; i < used; i++)
             {
-                StorageCacheEntry hitEntry = _storageCache[i];
-                hitEntry.Stamp = ++_storageCacheClock;
-                if (i > 0)
+                if (_storageCache[i].Handle != 0 &&
+                    _storageCache[i].BufNative == bufNative &&
+                    _storageCache[i].Offset == buffer.Offset &&
+                    _storageCache[i].Size == buffer.Size)
                 {
-                    // Move-to-front so active TBO ranges hit in O(1) without scanning up to 64 entries.
-                    _storageCache[i] = _storageCache[0];
-                    _storageCache[0] = hitEntry;
+                    StorageCacheEntry hitEntry = _storageCache[i];
+                    hitEntry.Stamp = ++_storageCacheClock;
+                    if (i > 0)
+                    {
+                        // Move-to-front so active TBO ranges hit in O(1) without scanning up to 64 entries.
+                        _storageCache[i] = _storageCache[0];
+                        _storageCache[0] = hitEntry;
+                    }
+                    else
+                    {
+                        _storageCache[0] = hitEntry;
+                    }
+                    ulong hitHandle = hitEntry.Handle;
+                    Volatile.Write(ref _textureHandle, hitHandle);
+                    if (prevHandle != hitHandle)
+                    {
+                        NotifyStorageHandleChanged();
+                    }
+                    return;
                 }
-                else
-                {
-                    _storageCache[0] = hitEntry;
-                }
-                ulong hitHandle = hitEntry.Handle;
-                Volatile.Write(ref _textureHandle, hitHandle);
-                if (prevHandle != hitHandle)
-                {
-                    NotifyStorageHandleChanged();
-                }
-                return;
             }
         }
 
@@ -1116,6 +1130,7 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
         {
             int targetIdx = -1;
             uint oldestStamp = uint.MaxValue;
+            _storageCache ??= new StorageCacheEntry[InitialStorageCacheCapacity];
             if (used < StorageCacheCapacity)
             {
                 for (int i = 0; i < used; i++)
@@ -1128,6 +1143,10 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
                 }
                 if (targetIdx < 0)
                 {
+                    if (used >= _storageCache.Length)
+                    {
+                        Array.Resize(ref _storageCache, StorageCacheCapacity);
+                    }
                     targetIdx = used;
                     _storageCacheUsed = used + 1;
                 }
@@ -1209,6 +1228,7 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
         {
             return 0;
         }
+        if (_storageCache == null) return 0;
         ulong active = Volatile.Read(ref _textureHandle);
         int freed = 0;
         int used = _storageCacheUsed;
@@ -1256,24 +1276,27 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
             return;
         }
         bool evictedAny = false;
-        int used = _storageCacheUsed;
-        for (int i = 0; i < used; i++)
+        if (_storageCache != null)
         {
-            if (_storageCache[i].BufNative == bufNative)
+            int used = _storageCacheUsed;
+            for (int i = 0; i < used; i++)
             {
-                _storageCache[i].BufNative = 0;
-                _storageCache[i].Offset = 0;
-                _storageCache[i].Size = 0;
-                _storageCache[i].Stamp = 0;
-                ulong h = Interlocked.Exchange(ref _storageCache[i].Handle, 0);
-                if (h != 0)
+                if (_storageCache[i].BufNative == bufNative)
                 {
-                    if (Volatile.Read(ref _textureHandle) == h)
+                    _storageCache[i].BufNative = 0;
+                    _storageCache[i].Offset = 0;
+                    _storageCache[i].Size = 0;
+                    _storageCache[i].Stamp = 0;
+                    ulong h = Interlocked.Exchange(ref _storageCache[i].Handle, 0);
+                    if (h != 0)
                     {
-                        Interlocked.CompareExchange(ref _textureHandle, 0, h);
+                        if (Volatile.Read(ref _textureHandle) == h)
+                        {
+                            Interlocked.CompareExchange(ref _textureHandle, 0, h);
+                        }
+                        MetalRhiNative.TextureDestroy(_device, h);
+                        evictedAny = true;
                     }
-                    MetalRhiNative.TextureDestroy(_device, h);
-                    evictedAny = true;
                 }
             }
         }
@@ -1305,23 +1328,26 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
         ulong cur = Interlocked.Exchange(ref _textureHandle, 0);
         int used = _storageCacheUsed;
         _storageCacheUsed = 0;
-        for (int i = 0; i < used; i++)
+        if (_storageCache != null)
         {
-            ulong slotBuf = _storageCache[i].BufNative;
-            _storageCache[i].BufNative = 0;
-            _storageCache[i].Offset = 0;
-            _storageCache[i].Size = 0;
-            _storageCache[i].Stamp = 0;
-            if (slotBuf != 0)
+            for (int i = 0; i < used; i++)
             {
-                _renderer?.UntrackTextureBufferRef(slotBuf, this);
-            }
-            ulong ch = Interlocked.Exchange(ref _storageCache[i].Handle, 0);
-            if (ch != 0)
-            {
-                if (ch == cur) cur = 0;
-                MetalRhiNative.TextureDestroy(_device, ch);
-                destroyedAny = true;
+                ulong slotBuf = _storageCache[i].BufNative;
+                _storageCache[i].BufNative = 0;
+                _storageCache[i].Offset = 0;
+                _storageCache[i].Size = 0;
+                _storageCache[i].Stamp = 0;
+                if (slotBuf != 0)
+                {
+                    _renderer?.UntrackTextureBufferRef(slotBuf, this);
+                }
+                ulong ch = Interlocked.Exchange(ref _storageCache[i].Handle, 0);
+                if (ch != 0)
+                {
+                    if (ch == cur) cur = 0;
+                    MetalRhiNative.TextureDestroy(_device, ch);
+                    destroyedAny = true;
+                }
             }
         }
         if (activeBuf != 0)

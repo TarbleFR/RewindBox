@@ -298,10 +298,10 @@ MEMORY_OWNER_PAIRS = (
 
         private static class NativePooling
         {
-            private const long NativeThresholdBytes = 85000;
+            private const long NativeThresholdBytes = 4096;
             private const long MaxSingleNativeBytes = 8L * 1024 * 1024;
-            private const long MaxNativePoolBytes = 16L * 1024 * 1024;
-            private const int NativeIdleMilliseconds = 5000;
+            private const long MaxNativePoolBytes = 24L * 1024 * 1024;
+            private const int NativeIdleMilliseconds = 15000;
 
             // ReSharper disable once StaticMemberInGenericType
             private static readonly bool s_enabled = !RuntimeHelpers.IsReferenceOrContainsReferences<T>();

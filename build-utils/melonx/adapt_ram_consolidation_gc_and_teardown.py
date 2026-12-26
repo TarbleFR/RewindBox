@@ -355,9 +355,9 @@ POOL_HEADER_NEW = '''    // RewindBox (adapt_ram_consolidation_gc_and_teardown):
     static class ThreadedArrayPool<T> where T : class
     {
         // RewindBox (adapt_array_snapshot_classes): runs of 2 to 4096 elements share slabs of SlabLength references (64 KiB,
-        // below the large object heap threshold); at most FreeSlabs cleared slabs are kept (512 KiB per element type).
+        // below the large object heap threshold); at most FreeSlabs cleared slabs are kept (3 MiB per element type).
         private const int SlabLength = 8192;
-        private const int FreeSlabs = 16;
+        private const int FreeSlabs = 48;
         private static readonly ArraySlab<T>[] _freeSlabs = new ArraySlab<T>[FreeSlabs];
         private static int _freeSlabCount;
         private static ArraySlab<T> _currentSlab;
