@@ -757,6 +757,7 @@ struct RingRetiredChunk {
     uint64_t retireSeq = 0;
     uint64_t preloadTag = 0;
     uint64_t retireM4Tick = 0;
+    uint64_t sizeBytes = 0ull;
 };
 
 struct AsyncDeviceState {
@@ -1146,6 +1147,7 @@ struct DeviceContext {
     bool uploadRingActiveDirty = false;
     bool uploadRingFreeVolatile = false;
     std::deque<RingRetiredChunk> uploadRingRetired;
+    uint64_t uploadRingRetiredBytes = 0ull;
     std::vector<id<MTLBuffer>> uploadRingFree;
     id<MTLBuffer> privateScratchRingActive = nil;
     uint64_t privateScratchRingActiveLen = 0;
@@ -1156,6 +1158,7 @@ struct DeviceContext {
     bool privateScratchRingActiveDirty = false;
     bool privateScratchRingFreeVolatile = false;
     std::deque<RingRetiredChunk> privateScratchRingRetired;
+    uint64_t privateScratchRingRetiredBytes = 0ull;
     std::vector<id<MTLBuffer>> privateScratchRingFree;
     id<MTLBuffer> readbackStagingBuf = nil;
     uint64_t readbackStagingCap = 0ull;
@@ -2072,6 +2075,7 @@ void ReleaseHeapOrResidencyBufferLocked(
     bool inUse);
 void NoteRingChunksCommittedLocked(DeviceContext *ctx, uint64_t cmdSeq, uint64_t m4Tick = 0ull);
 void ReclaimCompletedRingChunksLocked(DeviceContext *ctx, bool forceAll = false);
+void MaybePaceRingRetiredMemoryLocked(DeviceContext *ctx);
 void ReleaseRingPoolsLocked(
     DeviceContext *ctx,
     size_t keepFreeCount,

@@ -617,7 +617,11 @@ void ReclaimCompletedRingChunksLocked(DeviceContext *ctx, bool forceAll) {
             break;
         }
         id<MTLBuffer> b = front.buffer;
+        uint64_t chunkBytes = front.sizeBytes;
         ctx->uploadRingRetired.pop_front();
+        ctx->uploadRingRetiredBytes = (ctx->uploadRingRetiredBytes > chunkBytes)
+            ? (ctx->uploadRingRetiredBytes - chunkBytes)
+            : 0ull;
         if (!b) continue;
         uint64_t len = static_cast<uint64_t>([b length]);
         if (!forceAll && len <= kUploadRingChunkBytes && ctx->uploadRingFree.size() < kMaxUploadRingPoolChunks) {
@@ -639,7 +643,11 @@ void ReclaimCompletedRingChunksLocked(DeviceContext *ctx, bool forceAll) {
             break;
         }
         id<MTLBuffer> b = front.buffer;
+        uint64_t chunkBytes = front.sizeBytes;
         ctx->privateScratchRingRetired.pop_front();
+        ctx->privateScratchRingRetiredBytes = (ctx->privateScratchRingRetiredBytes > chunkBytes)
+            ? (ctx->privateScratchRingRetiredBytes - chunkBytes)
+            : 0ull;
         if (!b) continue;
         uint64_t len = static_cast<uint64_t>([b length]);
         if (!forceAll && len <= kPrivateScratchRingChunkBytes &&
@@ -652,6 +660,71 @@ void ReclaimCompletedRingChunksLocked(DeviceContext *ctx, bool forceAll) {
             UntrackResidencyResourceLocked(ctx, b, len);
         }
     }
+}
+
+void MaybePaceRingRetiredMemoryLocked(DeviceContext *ctx) {
+    constexpr uint64_t kRingFlushBytes = 48ull * 1024ull * 1024ull;
+    constexpr uint64_t kRingHardCapBytes = 96ull * 1024ull * 1024ull;
+    if (!ctx || (ctx->uploadRingRetiredBytes + ctx->privateScratchRingRetiredBytes) < kRingFlushBytes) {
+        return;
+    }
+    if (HasActiveRenderEncLocked(ctx) ||
+        ctx->inPassShadowFlushing ||
+        ctx->m4FlushingBcCopies ||
+        (ctx->asyncState && ctx->asyncState->backgrounded.load(std::memory_order_acquire))) {
+        return;
+    }
+    ReclaimCompletedRingChunksLocked(ctx, false);
+    uint64_t retired = ctx->uploadRingRetiredBytes + ctx->privateScratchRingRetiredBytes;
+    if (retired < kRingFlushBytes) {
+        return;
+    }
+    if (HasActiveCmdLocked(ctx)) {
+        CommitActiveCommandBufferLocked(ctx, false);
+    } else if (HasPendingPreloadLocked(ctx)) {
+        FlushPendingPreloadLocked(ctx, false);
+    }
+    ReclaimCompletedRingChunksLocked(ctx, false);
+    retired = ctx->uploadRingRetiredBytes + ctx->privateScratchRingRetiredBytes;
+    if (retired < kRingHardCapBytes) {
+        return;
+    }
+#if RBX_HAS_METAL4_SDK
+    if (@available(iOS 26.0, macOS 26.0, *)) {
+        if (ctx->useMetal4Commands && ctx->timelineEvent4) {
+            uint64_t oldestTick = UINT64_MAX;
+            if (!ctx->uploadRingRetired.empty() && ctx->uploadRingRetired.front().retireM4Tick > 0ull) {
+                oldestTick = std::min(oldestTick, ctx->uploadRingRetired.front().retireM4Tick);
+            }
+            if (!ctx->privateScratchRingRetired.empty() && ctx->privateScratchRingRetired.front().retireM4Tick > 0ull) {
+                oldestTick = std::min(oldestTick, ctx->privateScratchRingRetired.front().retireM4Tick);
+            }
+            if (oldestTick != UINT64_MAX) {
+                oldestTick = std::min(oldestTick, ctx->m4TimelineSeq.load(std::memory_order_acquire));
+                if (oldestTick > 0ull && Metal4CompletedTickLocked(ctx) < oldestTick) {
+                    id<MTLSharedEvent> ev4 = (id<MTLSharedEvent>)ctx->timelineEvent4;
+                    [ev4 waitUntilSignaledValue:oldestTick timeoutMS:50];
+                    uint64_t obs = [ev4 signaledValue];
+                    if (ctx->asyncState && obs > 0ull) {
+                        uint64_t prev = ctx->asyncState->m4CompletedTick.load(std::memory_order_relaxed);
+                        while (obs > prev &&
+                               !ctx->asyncState->m4CompletedTick.compare_exchange_weak(
+                                   prev, obs, std::memory_order_release)) {
+                        }
+                    }
+                }
+            }
+        }
+    }
+#endif
+    if (!ctx->useMetal4Commands && ctx->lastSubmittedCmd != nil) {
+        [ctx->lastSubmittedCmd waitUntilCompleted];
+        if (ctx->lastSubmittedCmdSeq > 0ull) {
+            AdvanceCompletedSeq(ctx->asyncState, ctx->lastSubmittedCmdSeq);
+        }
+    }
+    ReclaimCompletedRingChunksLocked(ctx, false);
+    CommitResidencyIfNeededLocked(ctx, false);
 }
 
 void NoteRingChunksCommittedLocked(DeviceContext *ctx, uint64_t cmdSeq, uint64_t m4Tick) {
@@ -843,7 +916,7 @@ bool AllocateArgSpaceLocked(
         uint64_t retireM4 = ctx->argRingActiveDirty
             ? NextRetireM4TickLocked(ctx)
             : ctx->argRingActiveLastM4Tick;
-        ctx->argRingRetired.push_back(RingRetiredChunk{ctx->argRingActive, retireSeq, 0ull, retireM4});
+        ctx->argRingRetired.push_back(RingRetiredChunk{ctx->argRingActive, retireSeq, 0ull, retireM4, ctx->argRingActiveLen});
         ctx->argRingActive = nil;
         ctx->argRingActiveLen = 0;
         ctx->argRingActivePtr = nullptr;
@@ -933,7 +1006,9 @@ bool AllocateUploadSpaceLocked(
             retireSeq,
             ctx->uploadRingActivePreloadTag,
             retireM4,
+            ctx->uploadRingActiveLen,
         });
+        ctx->uploadRingRetiredBytes += ctx->uploadRingActiveLen;
         ctx->uploadRingActive = nil;
         ctx->uploadRingActiveLen = 0;
         ctx->uploadRingActivePtr = nullptr;
@@ -1024,7 +1099,9 @@ bool AllocatePrivateScratchSpaceLocked(
             retireSeq,
             ctx->privateScratchRingActivePreloadTag,
             retireM4,
+            ctx->privateScratchRingActiveLen,
         });
+        ctx->privateScratchRingRetiredBytes += ctx->privateScratchRingActiveLen;
         ctx->privateScratchRingActive = nil;
         ctx->privateScratchRingActiveLen = 0;
         ctx->privateScratchRingOffset = 0;

@@ -2010,6 +2010,7 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
 
     {
         std::lock_guard<std::mutex> lock(ctx->mutex);
+        rbx_metal::MaybePaceRingRetiredMemoryLocked(ctx);
         auto it = ctx->buffers.find(buffer);
         if (it == ctx->buffers.end() || offset > it->second.sizeBytes || size > it->second.sizeBytes - offset) {
             return RBX_METAL_ERR_INVALID_ARG;
@@ -3877,6 +3878,7 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
 
     @autoreleasepool {
         std::unique_lock<std::mutex> lock(ctx->mutex);
+        rbx_metal::MaybePaceRingRetiredMemoryLocked(ctx);
         auto it = ctx->textures.find(texture);
         if (it == ctx->textures.end() || !it->second.texture) return RBX_METAL_ERR_INVALID_ARG;
         if (rbx_metal::HasPendingPreloadLocked(ctx) && it->second.lastPreloadTag == ctx->pendingPreloadTag) {
