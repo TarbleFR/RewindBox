@@ -1467,6 +1467,7 @@ public:
                         [enc setArgumentTable:tf atStages:MTLRenderStageFragment];
 
                         if (useClearImage_ && activeClearImagePso && cClr && cDep && cFog) {
+                            [enc setDepthBias:0.0f slopeScale:0.0f clamp:0.0f];
                             [enc setRenderPipelineState:activeClearImagePso];
                             [enc setDepthStencilState:dssAlwaysWrite_];
                             [enc setStencilReferenceValue:(uniforms_.clearPolyID & 0x3Fu)];
@@ -1495,6 +1496,7 @@ public:
                             id<MTLDepthStencilState> lastDss = nil;
                             uint32_t lastStencilRef = UINT32_MAX;
                             id<MTLTexture> lastTex = nil;
+                            int lastDepthBiasState = -1;
                             auto bindPso = [&](id<MTLRenderPipelineState> pso) {
                                 if (pso && pso != lastPso) {
                                     [enc setRenderPipelineState:pso];
@@ -1519,6 +1521,17 @@ public:
                                     lastTex = tex;
                                 }
                             };
+                            auto bindDepthBias = [&](bool enableDepthEqualBias) {
+                                const int want = enableDepthEqualBias ? 1 : 0;
+                                if (want != lastDepthBiasState) {
+                                    if (want == 1) {
+                                        [enc setDepthBias:-128.0f slopeScale:-2.0f clamp:-0.000031f];
+                                    } else {
+                                        [enc setDepthBias:0.0f slopeScale:0.0f clamp:0.0f];
+                                    }
+                                    lastDepthBiasState = want;
+                                }
+                            };
 
                             for (const DrawBatch& b : batches_) {
                                 if (b.viewportVal != lastVp) {
@@ -1533,6 +1546,7 @@ public:
                                     b.wireframe ? MTLPrimitiveTypeLine : MTLPrimitiveTypeTriangle;
 
                                 if (b.isShadow) {
+                                    bindDepthBias(false);
                                     const int de = b.depthEqual ? 1 : 0;
                                     if (!activeShadowPso) continue;
                                     if (b.polyID == 0u) {
@@ -1581,6 +1595,7 @@ public:
                                                           : (b.noDiscard ? activeOpaqueNoDiscardPso : activeOpaquePso)));
                                     if (!pso) continue;
                                     bindPso(pso);
+                                    bindDepthBias(useZBufFast && b.depthEqual);
                                     if (b.isTranslucent) {
                                         bindDss(selectTranslucentDss(b.depthEqual, b.depthWrite));
                                         bindStencil(0x40u | b.polyID);
@@ -1872,6 +1887,7 @@ public:
                     [enc setFrontFacingWinding:MTLWindingCounterClockwise];
 
                     if (useClearImage_ && activeClearImagePso && cClr && cDep && cFog) {
+                        [enc setDepthBias:0.0f slopeScale:0.0f clamp:0.0f];
                         [enc setRenderPipelineState:activeClearImagePso];
                         [enc setDepthStencilState:dssAlwaysWrite_];
                         [enc setStencilReferenceValue:(uniforms_.clearPolyID & 0x3Fu)];
@@ -1900,6 +1916,7 @@ public:
                         id<MTLDepthStencilState> lastDss = nil;
                         uint32_t lastStencilRef = UINT32_MAX;
                         id<MTLTexture> lastTex = nil;
+                        int lastDepthBiasState = -1;
                         auto bindPso = [&](id<MTLRenderPipelineState> pso) {
                             if (pso && pso != lastPso) {
                                 [enc setRenderPipelineState:pso];
@@ -1924,6 +1941,17 @@ public:
                                 lastTex = tex;
                             }
                         };
+                        auto bindDepthBias = [&](bool enableDepthEqualBias) {
+                            const int want = enableDepthEqualBias ? 1 : 0;
+                            if (want != lastDepthBiasState) {
+                                if (want == 1) {
+                                    [enc setDepthBias:-128.0f slopeScale:-2.0f clamp:-0.000031f];
+                                } else {
+                                    [enc setDepthBias:0.0f slopeScale:0.0f clamp:0.0f];
+                                }
+                                lastDepthBiasState = want;
+                            }
+                        };
 
                         for (const DrawBatch& b : batches_) {
                             if (b.viewportVal != lastVp) {
@@ -1938,6 +1966,7 @@ public:
                                 b.wireframe ? MTLPrimitiveTypeLine : MTLPrimitiveTypeTriangle;
 
                             if (b.isShadow) {
+                                bindDepthBias(false);
                                 const int de = b.depthEqual ? 1 : 0;
                                 if (!activeShadowPso) continue;
                                 if (b.polyID == 0u) {
@@ -1981,6 +2010,7 @@ public:
                                                       : (b.noDiscard ? activeOpaqueNoDiscardPso : activeOpaquePso)));
                                 if (!pso) continue;
                                 bindPso(pso);
+                                bindDepthBias(useZBufFast && b.depthEqual);
                                 if (b.isTranslucent) {
                                     bindDss(selectTranslucentDss(b.depthEqual, b.depthWrite));
                                     bindStencil(0x40u | b.polyID);

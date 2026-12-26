@@ -58,7 +58,7 @@ struct Nds3DFrameUniforms {
 };
 
 struct Nds3DVOut {
-    float4 position [[position]];
+    float4 position [[position, invariant]];
     float2 texCoord;
     half4  color;
     float  clipW;
@@ -109,10 +109,14 @@ static inline float wrap_coord(float c, uint mode) {
 }
 
 static inline float compute_nds3d_depth(Nds3DVOut in, constant Nds3DFrameUniforms& u) {
-    if (u.useWBuffer != 0u) {
-        return clamp((4096.0f * max(in.clipW, 0.0f)) / 16777215.0f, 0.0f, 1.0f);
+    const bool depthEqual = ((in.polyFlags >> 11u) & 1u) != 0u;
+    const float d = (u.useWBuffer != 0u)
+                        ? clamp((4096.0f * max(in.clipW, 0.0f)) / 16777215.0f, 0.0f, 1.0f)
+                        : clamp((floor(clamp(in.position.z, 0.0f, 1.0f) * 4194303.0f) * 4.0f) / 16777215.0f, 0.0f, 1.0f);
+    if (depthEqual) {
+        return max(0.0f, d - (512.0f / 16777215.0f));
     }
-    return clamp((floor(clamp(in.position.z, 0.0f, 1.0f) * 4194303.0f) * 4.0f) / 16777215.0f, 0.0f, 1.0f);
+    return d;
 }
 
 static inline half4 make_poly_info(uint polyFlags, half alpha) {
@@ -1561,7 +1565,7 @@ fragment void nds3d_shadow_depth_alphatest_fragment(Nds3DSunVOut in [[stage_in]]
 }
 
 struct Nds3DVOutEnh {
-    float4 position [[position]];
+    float4 position [[position, invariant]];
     float2 texCoord;
     half4  color;
     float  clipW;
