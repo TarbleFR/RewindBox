@@ -14,6 +14,9 @@ History & Segment 78 retirement:
   Widen Warning cold flush to `device <= 12%` (age 45 s; 30 s at `device <= DeviceShortPercent`).
 - Segment 77 P0 #2 (`MarkPendingHotBufferFeedback`) IS KEPT: reduced `Compute+StorageWrite` waits from
   128-210 ms/5 s to 12.9-35.3 ms/5 s.
+- Segment 79 retirement of `b398b06a6`: forcing `Force | Strict` in `CopyBufferSingleRange` added
+  40-74 strict `other` syncs per 5 s without reducing `syncs behind 4` on the four `Copy 14400 B` buffers
+  (`NoteGuestFlushWaits` remained 1,872-3,337 ms/5 s in Segment 79), so it is reverted cleanly here.
 
 Changes (fail-closed against post-adapt_memory_budget_cache_and_array_lru digests, UTF-8 LF):
 - TexturePool.cs / TextureBindingsArrayCache.cs:
@@ -32,7 +35,6 @@ GPU_CONTEXT = 'src/Ryujinx.Graphics.Gpu/GpuContext.cs'
 TEXTURE_POOL = 'src/Ryujinx.Graphics.Gpu/Image/TexturePool.cs'
 AUTO_DELETE_CACHE = 'src/Ryujinx.Graphics.Gpu/Image/AutoDeleteCache.cs'
 TEXTURE_CACHE = 'src/Ryujinx.Graphics.Gpu/Image/TextureCache.cs'
-BUFFER_CACHE = 'src/Ryujinx.Graphics.Gpu/Memory/BufferCache.cs'
 
 BASELINE = {
     ARRAY_CACHE: '8cd914ed62b01ba4931b49112ece75170f01eb6557143bc397e19491e48d02d4',
@@ -40,7 +42,6 @@ BASELINE = {
     TEXTURE_POOL: '8aecffd320338bed71f94089456947083467eb2e960d96e163a3f649f2ee946c',
     AUTO_DELETE_CACHE: '3761feac1985f1b80ac16e5d49553adfa878c8e558aaab4ca40b39e241d86f81',
     TEXTURE_CACHE: 'd6e8226a23035446af5c2a2234268a0105e173e57f4cbf752bbf027c888daebf',
-    BUFFER_CACHE: 'd9faed2052b8f467cdf29575120226751c86d8ca26dda961be545c673623d23e',
 }
 
 # --- Step 1 (Segment 77 P0 #1B): target compatibility filter for direct bindless pools + cold unreferenced GPU flush ---
@@ -631,8 +632,6 @@ GPU_HOT_FB_FIELD_OLD = '''        private StrictSyncPacer _strictSyncPacer; // G
 GPU_HOT_FB_FIELD_NEW = '''        private StrictSyncPacer _strictSyncPacer; // GPU thread only
         private bool _hasPendingHotBufferFeedback;
 
-        internal bool HasPendingHotBufferFeedback => _hasPendingHotBufferFeedback;
-
         internal void MarkPendingHotBufferFeedback() => _hasPendingHotBufferFeedback = true;'''
 
 GPU_HOT_FB_GUARD_OLD = '''            if (force || _pendingSync || (syncPoint && SyncpointActions.Count > 0))'''
@@ -653,29 +652,6 @@ GPU_HOT_FB_SYNC_NEW = '''                bool hotFeedback = _hasPendingHotBuffer
                 {
                     strict = false;
                 }'''
-
-BC_HOT_COPY_FB_OLD = '''            dstBuffer.CopyToDependantVirtualBuffers(dstAddress, size);
-        }
-
-        /// <summary>
-        /// Clears a buffer at a given address with the specified value.'''
-
-BC_HOT_COPY_FB_NEW = '''            dstBuffer.CopyToDependantVirtualBuffers(dstAddress, size);
-
-            // RewindBox (Segment 78 Pattern B): submit hot CPU-feedback GPU buffer copies immediately
-            // after the blit (which already closed any render pass) so CPU read-back waits do not queue
-            // 3-4 syncs behind subsequent 3D geometry.
-            if (_context.HasPendingHotBufferFeedback)
-            {
-                _context.CreateHostSyncIfNeeded(
-                    Ryujinx.Graphics.Gpu.Synchronization.HostSyncFlags.Force |
-                    Ryujinx.Graphics.Gpu.Synchronization.HostSyncFlags.Strict);
-            }
-        }
-
-        /// <summary>
-        /// Clears a buffer at a given address with the specified value.'''
-
 
 def once(path: Path, old: str, new: str) -> None:
     text = path.read_text(encoding='utf-8').replace('\r\n', '\n')
@@ -722,8 +698,5 @@ def apply(source):
     once(gpu_context, GPU_HOT_FB_FIELD_OLD, GPU_HOT_FB_FIELD_NEW)
     once(gpu_context, GPU_HOT_FB_GUARD_OLD, GPU_HOT_FB_GUARD_NEW)
     once(gpu_context, GPU_HOT_FB_SYNC_OLD, GPU_HOT_FB_SYNC_NEW)
-
-    buffer_cache = source / BUFFER_CACHE
-    once(buffer_cache, BC_HOT_COPY_FB_OLD, BC_HOT_COPY_FB_NEW)
 
     return [source / rel for rel in BASELINE]
