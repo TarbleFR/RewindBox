@@ -43,6 +43,30 @@ struct Metal3DDirectOutput {
 };
 Metal3DDirectOutput GetMetal3DDirectOutput();
 
+// Temporary targeted diagnostics (to be reverted after measuring next physical IPA)
+struct Metal3DDiagSnapshot {
+    uint64_t beginNs = 0;
+    uint64_t geomLoopNs = 0;
+    uint64_t texResolveNs = 0;
+    uint64_t enhLightNs = 0;
+    uint64_t endNs = 0;
+    uint64_t frames = 0;
+    uint64_t sumVerts = 0;
+    uint64_t sumBatches = 0;
+    uint64_t texReloads = 0;
+    uint64_t xbrzJobs = 0;
+    uint64_t texEvicts = 0;
+    uint64_t lastScaledTexBytes = 0;
+    uint32_t lastUseEnh = 0;
+    uint32_t lastUse1Mrt = 0;
+    uint32_t lastFog = 0;
+    uint32_t lastEdge = 0;
+    uint32_t lastShadowMode = 0;
+    uint32_t lastSmaaPreset = 0;
+    uint32_t lastTexScale = 1;
+};
+Metal3DDiagSnapshot GetMetal3DDiagSnapshot();
+
 } // namespace DesmumeMetal
 
 extern GPU3DInterface gpu3DMetal;

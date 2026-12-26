@@ -64,6 +64,39 @@ static constexpr uint32_t kFiSnapSlots = 4;
 static constexpr uint32_t k3DSlots = 2;
 static constexpr size_t kUniformRingSlotBytes = 256u * 1024u; // 256 KiB per frame slot (1 MiB total)
 
+// Temporary targeted diagnostics (to be reverted after measuring next physical IPA)
+enum class Gpu3DPassStage : uint8_t {
+    TexXbrz = 0,
+    SunShadow = 1,
+    Geom = 2,
+    EdgeFog = 3,
+    ShadowMxao = 4,
+    PostEnhance = 5,
+    Count = 6,
+};
+
+enum class GpuPresPassStage : uint8_t {
+    PreSpatial = 0,
+    Compose = 1,
+    Flow = 2,
+    MetalFxFi = 3,
+    Count = 4,
+};
+
+struct RuntimeDiagSnapshot {
+    uint64_t gpu3dSumNs = 0;
+    uint64_t gpu3dCount = 0;
+    uint64_t q4SumNs = 0;
+    uint64_t q4Count = 0;
+    uint64_t overlapSumNs = 0;
+    uint64_t overlapCount = 0;
+    uint64_t stage3DNs[size_t(Gpu3DPassStage::Count)] = {};
+    uint64_t ts3DFrames = 0;
+    uint64_t stagePresNs[size_t(GpuPresPassStage::Count)] = {};
+    uint64_t tsPresFrames = 0;
+    bool tsAvailable = false;
+};
+
 struct UniformSlice {
     id<MTLBuffer> buffer = nil;
     size_t offset = 0;
@@ -168,6 +201,7 @@ public:
         device_ = dev;
         state3D_ = std::make_shared<State3D>();
         presentState_ = std::make_shared<PresentState>();
+        overlapTracker_ = std::make_shared<OverlapTracker>();
         if (!feedbackGroup_) {
             feedbackGroup_ = dispatch_group_create();
         }
@@ -349,6 +383,47 @@ public:
                     for (uint32_t i = 0; i < k3DSlots; ++i) {
                         if (uniform3D_[i]) [resSet addAllocation:uniform3D_[i]];
                     }
+                    // Temporary per-pass hardware GPU timestamp heaps (Metal 4, iOS 26+)
+                    tsFreq_ = 0;
+                    for (uint32_t i = 0; i < k3DSlots; ++i) tsHeap3D_[i] = nil;
+                    for (uint32_t i = 0; i < kFrameSlots; ++i) tsHeapPres_[i] = nil;
+                    if ([device_ respondsToSelector:@selector(queryTimestampFrequency)]) {
+                        const uint64_t freq = [device_ queryTimestampFrequency];
+                        if (freq > 0) {
+                            MTL4CounterHeapDescriptor* chd = [MTL4CounterHeapDescriptor new];
+                            chd.type = MTL4CounterHeapTypeTimestamp;
+                            chd.count = kMaxDiagTsEntries;
+                            bool heapsOk = true;
+                            for (uint32_t i = 0; i < k3DSlots && heapsOk; ++i) {
+                                NSError* che = nil;
+                                id<MTL4CounterHeap> h = [device_ newCounterHeapWithDescriptor:chd error:&che];
+                                if (!h) heapsOk = false;
+                                else tsHeap3D_[i] = h;
+                            }
+                            for (uint32_t i = 0; i < kFrameSlots && heapsOk; ++i) {
+                                NSError* che = nil;
+                                id<MTL4CounterHeap> h = [device_ newCounterHeapWithDescriptor:chd error:&che];
+                                if (!h) heapsOk = false;
+                                else tsHeapPres_[i] = h;
+                            }
+                            if (heapsOk) {
+                                tsFreq_ = freq;
+                                for (uint32_t i = 0; i < k3DSlots; ++i) {
+                                    if ([tsHeap3D_[i] conformsToProtocol:@protocol(MTLAllocation)]) {
+                                        [resSet addAllocation:static_cast<id<MTLAllocation>>(tsHeap3D_[i])];
+                                    }
+                                }
+                                for (uint32_t i = 0; i < kFrameSlots; ++i) {
+                                    if ([tsHeapPres_[i] conformsToProtocol:@protocol(MTLAllocation)]) {
+                                        [resSet addAllocation:static_cast<id<MTLAllocation>>(tsHeapPres_[i])];
+                                    }
+                                }
+                            } else {
+                                for (uint32_t i = 0; i < k3DSlots; ++i) tsHeap3D_[i] = nil;
+                                for (uint32_t i = 0; i < kFrameSlots; ++i) tsHeapPres_[i] = nil;
+                            }
+                        }
+                    }
                     [resSet commit];
                     [q4 addResidencySet:resSet];
                     [q3d4 addResidencySet:resSet];
@@ -492,6 +567,7 @@ public:
             m4ArgF3D_[i] = nil;
             m4ArgC3D_[i] = nil;
             gpu3dConsumedEvent_[i] = nil;
+            tsHeap3D_[i] = nil;
         }
         gpu3dReadyEvent_ = nil;
         asyncPresIdleAlloc_ = nil;
@@ -517,7 +593,9 @@ public:
             asyncPresArgF_[i] = nil;
             asyncPresRectBuf_[i] = nil;
             asyncPresSem_[i] = nil;
+            tsHeapPres_[i] = nil;
         }
+        tsFreq_ = 0;
         for (uint32_t i = 0; i < kFiSnapSlots; ++i) {
             fiConsumedEvent_[i] = nil;
         }
@@ -569,6 +647,118 @@ public:
     }
     double Last3DGpuMs() const {
         return state3D_ ? state3D_->lastGpuMs.load(std::memory_order_relaxed) : 0.0;
+    }
+
+    RuntimeDiagSnapshot GetDiagSnapshot() const {
+        RuntimeDiagSnapshot out{};
+        if (state3D_) {
+            out.gpu3dSumNs = state3D_->cbSumNs.load(std::memory_order_relaxed);
+            out.gpu3dCount = state3D_->cbCount.load(std::memory_order_relaxed);
+            out.ts3DFrames = state3D_->tsFrames.load(std::memory_order_relaxed);
+            for (size_t i = 0; i < size_t(Gpu3DPassStage::Count); ++i) {
+                out.stage3DNs[i] = state3D_->stageNs[i].load(std::memory_order_relaxed);
+            }
+        }
+        if (presentState_) {
+            out.q4SumNs = presentState_->q4SumNs.load(std::memory_order_relaxed);
+            out.q4Count = presentState_->q4Count.load(std::memory_order_relaxed);
+            out.tsPresFrames = presentState_->tsFrames.load(std::memory_order_relaxed);
+            for (size_t i = 0; i < size_t(GpuPresPassStage::Count); ++i) {
+                out.stagePresNs[i] = presentState_->stageNs[i].load(std::memory_order_relaxed);
+            }
+        }
+        if (overlapTracker_) {
+            out.overlapSumNs = overlapTracker_->overlapSumNs.load(std::memory_order_relaxed);
+            out.overlapCount = overlapTracker_->overlapCount.load(std::memory_order_relaxed);
+        }
+        out.tsAvailable = (useMetal4_ && tsFreq_ > 0 && tsHeap3D_[0] != nil && tsHeapPres_[0] != nil);
+        return out;
+    }
+
+    int Begin3DGpuPass(Frame3DPacket& pkt, Gpu3DPassStage stage) {
+#if DM_HAS_METAL4_SDK
+        if (@available(iOS 26.0, *)) {
+            const uint32_t slot = pkt.slot;
+            if (!pkt.useMetal4 || !pkt.m4CmdBuf || slot >= k3DSlots || !tsHeap3D_[slot] || tsFreq_ == 0) {
+                return -1;
+            }
+            DiagSpanList& list = slot3DSpans_[slot];
+            if (!list.active || list.count >= kMaxDiagSpans || list.tsUsed + 2u > kMaxDiagTsEntries) {
+                return -1;
+            }
+            const uint16_t startIdx = list.tsUsed;
+            list.tsUsed += 2u;
+            [static_cast<id<MTL4CommandBuffer>>(pkt.m4CmdBuf)
+                writeTimestampIntoHeap:static_cast<id<MTL4CounterHeap>>(tsHeap3D_[slot])
+                               atIndex:startIdx];
+            list.spans[list.count] = DiagSpan{uint8_t(stage), startIdx, uint16_t(startIdx + 1u)};
+            return int(list.count++);
+        }
+#else
+        (void)pkt; (void)stage;
+#endif
+        return -1;
+    }
+
+    void End3DGpuPass(Frame3DPacket& pkt, int token) {
+#if DM_HAS_METAL4_SDK
+        if (@available(iOS 26.0, *)) {
+            const uint32_t slot = pkt.slot;
+            if (token < 0 || !pkt.useMetal4 || !pkt.m4CmdBuf || slot >= k3DSlots || !tsHeap3D_[slot]) {
+                return;
+            }
+            const DiagSpanList& list = slot3DSpans_[slot];
+            if (uint32_t(token) >= list.count) return;
+            [static_cast<id<MTL4CommandBuffer>>(pkt.m4CmdBuf)
+                writeTimestampIntoHeap:static_cast<id<MTL4CounterHeap>>(tsHeap3D_[slot])
+                               atIndex:list.spans[token].endIdx];
+        }
+#else
+        (void)pkt; (void)token;
+#endif
+    }
+
+    int BeginPresGpuPass(FramePacket& pkt, GpuPresPassStage stage) {
+#if DM_HAS_METAL4_SDK
+        if (@available(iOS 26.0, *)) {
+            const uint32_t slot = pkt.slotIndex;
+            if (!pkt.useMetal4 || !pkt.m4CmdBuf || slot >= kFrameSlots || !tsHeapPres_[slot] || tsFreq_ == 0) {
+                return -1;
+            }
+            DiagSpanList& list = slotPresSpans_[slot];
+            if (!list.active || list.count >= kMaxDiagSpans || list.tsUsed + 2u > kMaxDiagTsEntries) {
+                return -1;
+            }
+            const uint16_t startIdx = list.tsUsed;
+            list.tsUsed += 2u;
+            [static_cast<id<MTL4CommandBuffer>>(pkt.m4CmdBuf)
+                writeTimestampIntoHeap:static_cast<id<MTL4CounterHeap>>(tsHeapPres_[slot])
+                               atIndex:startIdx];
+            list.spans[list.count] = DiagSpan{uint8_t(stage), startIdx, uint16_t(startIdx + 1u)};
+            return int(list.count++);
+        }
+#else
+        (void)pkt; (void)stage;
+#endif
+        return -1;
+    }
+
+    void EndPresGpuPass(FramePacket& pkt, int token) {
+#if DM_HAS_METAL4_SDK
+        if (@available(iOS 26.0, *)) {
+            const uint32_t slot = pkt.slotIndex;
+            if (token < 0 || !pkt.useMetal4 || !pkt.m4CmdBuf || slot >= kFrameSlots || !tsHeapPres_[slot]) {
+                return;
+            }
+            const DiagSpanList& list = slotPresSpans_[slot];
+            if (uint32_t(token) >= list.count) return;
+            [static_cast<id<MTL4CommandBuffer>>(pkt.m4CmdBuf)
+                writeTimestampIntoHeap:static_cast<id<MTL4CounterHeap>>(tsHeapPres_[slot])
+                               atIndex:list.spans[token].endIdx];
+        }
+#else
+        (void)pkt; (void)token;
+#endif
     }
 
     void TrackResource(id<MTLAllocation> alloc) {
@@ -831,6 +1021,12 @@ public:
                 pkt.m4ArgTableV = m4ArgV3D_[slot];
                 pkt.m4ArgTableF = m4ArgF3D_[slot];
                 pkt.m4ArgTableC = m4ArgC3D_[slot];
+                slot3DSpans_[slot] = DiagSpanList{};
+                if (tsHeap3D_[slot] && tsFreq_ > 0) {
+                    [static_cast<id<MTL4CounterHeap>>(tsHeap3D_[slot])
+                        invalidateCounterRange:NSMakeRange(0, kMaxDiagTsEntries)];
+                    slot3DSpans_[slot].active = true;
+                }
                 return pkt;
             }
         }
@@ -879,6 +1075,11 @@ public:
                 [cb endCommandBuffer];
 
                 if (fbGroup) dispatch_group_enter(fbGroup);
+                std::shared_ptr<OverlapTracker> ovl = overlapTracker_;
+                const DiagSpanList tsSnap = slot3DSpans_[slot];
+                slot3DSpans_[slot] = DiagSpanList{};
+                id heapObj = (tsSnap.active && tsSnap.count > 0) ? tsHeap3D_[slot] : nil;
+                const uint64_t freq = tsFreq_;
                 MTL4CommitOptions* opts = [MTL4CommitOptions new];
                 [opts addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
                     if (st) {
@@ -887,7 +1088,42 @@ public:
                         }
                         const CFTimeInterval dt = feedback.GPUEndTime - feedback.GPUStartTime;
                         if (dt > 0.0 && dt < 1.0) {
+                            const uint64_t ns = uint64_t(dt * 1e9);
                             st->lastGpuMs.store(dt * 1000.0, std::memory_order_relaxed);
+                            st->cbSumNs.fetch_add(ns, std::memory_order_relaxed);
+                            st->cbCount.fetch_add(1u, std::memory_order_relaxed);
+                            if (ovl) {
+                                ovl->Record3D(feedback.GPUStartTime, feedback.GPUEndTime);
+                            }
+                        }
+                        if (heapObj && freq > 0 && tsSnap.tsUsed > 0 && tsSnap.count > 0) {
+                            @autoreleasepool {
+                                NSData* data = [static_cast<id<MTL4CounterHeap>>(heapObj)
+                                    resolveCounterRange:NSMakeRange(0, tsSnap.tsUsed)];
+                                if (data && data.length >= size_t(tsSnap.tsUsed) * sizeof(MTL4TimestampHeapEntry)) {
+                                    const auto* entries =
+                                        reinterpret_cast<const MTL4TimestampHeapEntry*>(data.bytes);
+                                    const double ticksToNs = 1e9 / double(freq);
+                                    bool anyValid = false;
+                                    for (uint32_t i = 0; i < tsSnap.count; ++i) {
+                                        const auto& sp = tsSnap.spans[i];
+                                        if (sp.startIdx < tsSnap.tsUsed && sp.endIdx < tsSnap.tsUsed &&
+                                            sp.stage < uint8_t(Gpu3DPassStage::Count)) {
+                                            const uint64_t t0 = entries[sp.startIdx].timestamp;
+                                            const uint64_t t1 = entries[sp.endIdx].timestamp;
+                                            if (t0 != 0 && t1 > t0) {
+                                                st->stageNs[sp.stage].fetch_add(
+                                                    uint64_t(double(t1 - t0) * ticksToNs),
+                                                    std::memory_order_relaxed);
+                                                anyValid = true;
+                                            }
+                                        }
+                                    }
+                                    if (anyValid) {
+                                        st->tsFrames.fetch_add(1u, std::memory_order_relaxed);
+                                    }
+                                }
+                            }
                         }
                         {
                             std::lock_guard<std::mutex> lk(st->mtx);
@@ -1014,6 +1250,13 @@ public:
                 pkt.m4ArgTableV = m4ArgV_[slot];
                 pkt.m4ArgTableF = m4ArgF_[slot];
                 pkt.m4ArgTableC = m4ArgC_[slot];
+                slotPresSpans_[slot] = DiagSpanList{};
+                if (tsHeapPres_[slot] && tsFreq_ > 0 && presentState_ &&
+                    !presentState_->presTsBusy[slot].load(std::memory_order_acquire)) {
+                    [static_cast<id<MTL4CounterHeap>>(tsHeapPres_[slot])
+                        invalidateCounterRange:NSMakeRange(0, kMaxDiagTsEntries)];
+                    slotPresSpans_[slot].active = true;
+                }
                 return pkt;
             }
         }
@@ -1061,6 +1304,15 @@ public:
                 [cb endCommandBuffer];
 
                 if (fbGroup) dispatch_group_enter(fbGroup);
+                std::shared_ptr<OverlapTracker> ovl = overlapTracker_;
+                const uint32_t presSlot = pkt.slotIndex;
+                const DiagSpanList tsSnap = (presSlot < kFrameSlots) ? slotPresSpans_[presSlot] : DiagSpanList{};
+                if (presSlot < kFrameSlots) slotPresSpans_[presSlot] = DiagSpanList{};
+                id heapObj = (presSlot < kFrameSlots && tsSnap.active && tsSnap.count > 0) ? tsHeapPres_[presSlot] : nil;
+                const uint64_t freq = tsFreq_;
+                if (heapObj && ps) {
+                    ps->presTsBusy[presSlot].store(true, std::memory_order_release);
+                }
                 MTL4CommitOptions* opts = [MTL4CommitOptions new];
                 [opts addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
                     if (ps) {
@@ -1073,6 +1325,43 @@ public:
                             const uint64_t totalNs =
                                 ps->frameGpuNs[bucket].fetch_add(ns, std::memory_order_relaxed) + ns;
                             ps->lastGpuMs.store(double(totalNs) * 1e-6, std::memory_order_relaxed);
+                            ps->q4SumNs.fetch_add(ns, std::memory_order_relaxed);
+                            ps->q4Count.fetch_add(1u, std::memory_order_relaxed);
+                            if (ovl) {
+                                ovl->AccumulatePresentOverlap(feedback.GPUStartTime, feedback.GPUEndTime);
+                            }
+                        }
+                        if (heapObj) {
+                            if (freq > 0 && tsSnap.tsUsed > 0 && tsSnap.count > 0) {
+                                @autoreleasepool {
+                                    NSData* data = [static_cast<id<MTL4CounterHeap>>(heapObj)
+                                        resolveCounterRange:NSMakeRange(0, tsSnap.tsUsed)];
+                                    if (data && data.length >= size_t(tsSnap.tsUsed) * sizeof(MTL4TimestampHeapEntry)) {
+                                        const auto* entries =
+                                            reinterpret_cast<const MTL4TimestampHeapEntry*>(data.bytes);
+                                        const double ticksToNs = 1e9 / double(freq);
+                                        bool anyValid = false;
+                                        for (uint32_t i = 0; i < tsSnap.count; ++i) {
+                                            const auto& sp = tsSnap.spans[i];
+                                            if (sp.startIdx < tsSnap.tsUsed && sp.endIdx < tsSnap.tsUsed &&
+                                                sp.stage < uint8_t(GpuPresPassStage::Count)) {
+                                                const uint64_t t0 = entries[sp.startIdx].timestamp;
+                                                const uint64_t t1 = entries[sp.endIdx].timestamp;
+                                                if (t0 != 0 && t1 > t0) {
+                                                    ps->stageNs[sp.stage].fetch_add(
+                                                        uint64_t(double(t1 - t0) * ticksToNs),
+                                                        std::memory_order_relaxed);
+                                                    anyValid = true;
+                                                }
+                                            }
+                                        }
+                                        if (anyValid) {
+                                            ps->tsFrames.fetch_add(1u, std::memory_order_relaxed);
+                                        }
+                                    }
+                                }
+                            }
+                            ps->presTsBusy[presSlot].store(false, std::memory_order_release);
                         }
                     }
                     if (fbGroup) dispatch_group_leave(fbGroup);
@@ -1260,6 +1549,15 @@ public:
                 [cb endCommandBuffer];
 
                 if (fbGroup) dispatch_group_enter(fbGroup);
+                std::shared_ptr<OverlapTracker> ovl = overlapTracker_;
+                const uint32_t presSlot = pkt.slotIndex;
+                const DiagSpanList tsSnap = (presSlot < kFrameSlots) ? slotPresSpans_[presSlot] : DiagSpanList{};
+                if (presSlot < kFrameSlots) slotPresSpans_[presSlot] = DiagSpanList{};
+                id heapObj = (presSlot < kFrameSlots && tsSnap.active && tsSnap.count > 0) ? tsHeapPres_[presSlot] : nil;
+                const uint64_t freq = tsFreq_;
+                if (heapObj && ps) {
+                    ps->presTsBusy[presSlot].store(true, std::memory_order_release);
+                }
                 MTL4CommitOptions* opts = [MTL4CommitOptions new];
                 [opts addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
                     if (ps) {
@@ -1272,6 +1570,43 @@ public:
                             const uint64_t totalNs =
                                 ps->frameGpuNs[bucket].fetch_add(ns, std::memory_order_relaxed) + ns;
                             ps->lastGpuMs.store(double(totalNs) * 1e-6, std::memory_order_relaxed);
+                            ps->q4SumNs.fetch_add(ns, std::memory_order_relaxed);
+                            ps->q4Count.fetch_add(1u, std::memory_order_relaxed);
+                            if (ovl) {
+                                ovl->AccumulatePresentOverlap(feedback.GPUStartTime, feedback.GPUEndTime);
+                            }
+                        }
+                        if (heapObj) {
+                            if (freq > 0 && tsSnap.tsUsed > 0 && tsSnap.count > 0) {
+                                @autoreleasepool {
+                                    NSData* data = [static_cast<id<MTL4CounterHeap>>(heapObj)
+                                        resolveCounterRange:NSMakeRange(0, tsSnap.tsUsed)];
+                                    if (data && data.length >= size_t(tsSnap.tsUsed) * sizeof(MTL4TimestampHeapEntry)) {
+                                        const auto* entries =
+                                            reinterpret_cast<const MTL4TimestampHeapEntry*>(data.bytes);
+                                        const double ticksToNs = 1e9 / double(freq);
+                                        bool anyValid = false;
+                                        for (uint32_t i = 0; i < tsSnap.count; ++i) {
+                                            const auto& sp = tsSnap.spans[i];
+                                            if (sp.startIdx < tsSnap.tsUsed && sp.endIdx < tsSnap.tsUsed &&
+                                                sp.stage < uint8_t(GpuPresPassStage::Count)) {
+                                                const uint64_t t0 = entries[sp.startIdx].timestamp;
+                                                const uint64_t t1 = entries[sp.endIdx].timestamp;
+                                                if (t0 != 0 && t1 > t0) {
+                                                    ps->stageNs[sp.stage].fetch_add(
+                                                        uint64_t(double(t1 - t0) * ticksToNs),
+                                                        std::memory_order_relaxed);
+                                                    anyValid = true;
+                                                }
+                                            }
+                                        }
+                                        if (anyValid) {
+                                            ps->tsFrames.fetch_add(1u, std::memory_order_relaxed);
+                                        }
+                                    }
+                                }
+                            }
+                            ps->presTsBusy[presSlot].store(false, std::memory_order_release);
                         }
                     }
                     if (fbGroup) dispatch_group_leave(fbGroup);
@@ -1510,6 +1845,15 @@ public:
                 [cb endCommandBuffer];
 
                 if (fbGroup) dispatch_group_enter(fbGroup);
+                std::shared_ptr<OverlapTracker> ovl = overlapTracker_;
+                const uint32_t presSlot = pkt.slotIndex;
+                const DiagSpanList tsSnap = (presSlot < kFrameSlots) ? slotPresSpans_[presSlot] : DiagSpanList{};
+                if (presSlot < kFrameSlots) slotPresSpans_[presSlot] = DiagSpanList{};
+                id heapObj = (presSlot < kFrameSlots && tsSnap.active && tsSnap.count > 0) ? tsHeapPres_[presSlot] : nil;
+                const uint64_t freq = tsFreq_;
+                if (heapObj && ps) {
+                    ps->presTsBusy[presSlot].store(true, std::memory_order_release);
+                }
                 MTL4CommitOptions* opts = [MTL4CommitOptions new];
                 [opts addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
                     if (ps) {
@@ -1518,7 +1862,45 @@ public:
                         }
                         const CFTimeInterval dt = feedback.GPUEndTime - feedback.GPUStartTime;
                         if (dt > 0.0 && dt < 1.0) {
+                            const uint64_t ns = uint64_t(dt * 1e9);
                             ps->lastGpuMs.store(dt * 1000.0, std::memory_order_relaxed);
+                            ps->q4SumNs.fetch_add(ns, std::memory_order_relaxed);
+                            ps->q4Count.fetch_add(1u, std::memory_order_relaxed);
+                            if (ovl) {
+                                ovl->AccumulatePresentOverlap(feedback.GPUStartTime, feedback.GPUEndTime);
+                            }
+                        }
+                        if (heapObj) {
+                            if (freq > 0 && tsSnap.tsUsed > 0 && tsSnap.count > 0) {
+                                @autoreleasepool {
+                                    NSData* data = [static_cast<id<MTL4CounterHeap>>(heapObj)
+                                        resolveCounterRange:NSMakeRange(0, tsSnap.tsUsed)];
+                                    if (data && data.length >= size_t(tsSnap.tsUsed) * sizeof(MTL4TimestampHeapEntry)) {
+                                        const auto* entries =
+                                            reinterpret_cast<const MTL4TimestampHeapEntry*>(data.bytes);
+                                        const double ticksToNs = 1e9 / double(freq);
+                                        bool anyValid = false;
+                                        for (uint32_t i = 0; i < tsSnap.count; ++i) {
+                                            const auto& sp = tsSnap.spans[i];
+                                            if (sp.startIdx < tsSnap.tsUsed && sp.endIdx < tsSnap.tsUsed &&
+                                                sp.stage < uint8_t(GpuPresPassStage::Count)) {
+                                                const uint64_t t0 = entries[sp.startIdx].timestamp;
+                                                const uint64_t t1 = entries[sp.endIdx].timestamp;
+                                                if (t0 != 0 && t1 > t0) {
+                                                    ps->stageNs[sp.stage].fetch_add(
+                                                        uint64_t(double(t1 - t0) * ticksToNs),
+                                                        std::memory_order_relaxed);
+                                                    anyValid = true;
+                                                }
+                                            }
+                                        }
+                                        if (anyValid) {
+                                            ps->tsFrames.fetch_add(1u, std::memory_order_relaxed);
+                                        }
+                                    }
+                                }
+                            }
+                            ps->presTsBusy[presSlot].store(false, std::memory_order_release);
                         }
                     }
                     if (fbGroup) dispatch_group_leave(fbGroup);
@@ -1642,6 +2024,76 @@ private:
         id object = nil;
     };
 
+    static constexpr uint32_t kMaxDiagSpans = 8u;
+    static constexpr uint32_t kMaxDiagTsEntries = kMaxDiagSpans * 2u;
+
+    struct DiagSpan {
+        uint8_t stage = 0;
+        uint16_t startIdx = 0;
+        uint16_t endIdx = 0;
+    };
+
+    struct DiagSpanList {
+        DiagSpan spans[kMaxDiagSpans]{};
+        uint32_t count = 0;
+        uint16_t tsUsed = 0;
+        bool active = false;
+    };
+
+    struct OverlapTracker {
+        static constexpr size_t kHist = 8;
+        std::mutex mtx;
+        double start3d[kHist] = {};
+        double end3d[kHist] = {};
+        size_t cursor = 0;
+        size_t count = 0;
+        std::atomic<uint64_t> overlapSumNs{0};
+        std::atomic<uint64_t> overlapCount{0};
+
+        void Record3D(double s, double e) {
+            if (!(e > s)) return;
+            std::lock_guard<std::mutex> lk(mtx);
+            start3d[cursor] = s;
+            end3d[cursor] = e;
+            cursor = (cursor + 1u) % kHist;
+            if (count < kHist) count++;
+        }
+
+        void AccumulatePresentOverlap(double ps, double pe) {
+            if (!(pe > ps)) return;
+            std::pair<double, double> segs[kHist];
+            size_t n = 0;
+            {
+                std::lock_guard<std::mutex> lk(mtx);
+                for (size_t i = 0; i < count; ++i) {
+                    const double a = std::max(ps, start3d[i]);
+                    const double b = std::min(pe, end3d[i]);
+                    if (b > a) {
+                        segs[n++] = {a, b};
+                    }
+                }
+            }
+            double ovlS = 0.0;
+            if (n > 0) {
+                std::sort(segs, segs + n);
+                double curA = segs[0].first;
+                double curB = segs[0].second;
+                for (size_t i = 1; i < n; ++i) {
+                    if (segs[i].first <= curB) {
+                        curB = std::max(curB, segs[i].second);
+                    } else {
+                        ovlS += (curB - curA);
+                        curA = segs[i].first;
+                        curB = segs[i].second;
+                    }
+                }
+                ovlS += (curB - curA);
+            }
+            overlapSumNs.fetch_add(uint64_t(ovlS * 1e9), std::memory_order_relaxed);
+            overlapCount.fetch_add(1u, std::memory_order_relaxed);
+        }
+    };
+
     struct State3D {
         std::mutex mtx;
         std::condition_variable cv;
@@ -1649,13 +2101,29 @@ private:
         std::atomic<uint64_t> doneSeqAtomic{0};
         std::atomic<double> lastGpuMs{0.0};
         std::atomic<bool> faulted{false};
+        std::atomic<uint64_t> cbSumNs{0};
+        std::atomic<uint64_t> cbCount{0};
+        std::atomic<uint64_t> stageNs[size_t(Gpu3DPassStage::Count)]{};
+        std::atomic<uint64_t> tsFrames{0};
     };
 
     struct PresentState {
         std::atomic<uint64_t> frameGpuNs[16]{};
         std::atomic<bool> faulted{false};
         std::atomic<double> lastGpuMs{0.0};
+        std::atomic<uint64_t> q4SumNs{0};
+        std::atomic<uint64_t> q4Count{0};
+        std::atomic<uint64_t> stageNs[size_t(GpuPresPassStage::Count)]{};
+        std::atomic<uint64_t> tsFrames{0};
+        std::atomic<bool> presTsBusy[kFrameSlots]{};
     };
+
+    id tsHeap3D_[k3DSlots] = {nil, nil};
+    id tsHeapPres_[kFrameSlots] = {nil, nil, nil, nil};
+    uint64_t tsFreq_ = 0;
+    DiagSpanList slot3DSpans_[k3DSlots]{};
+    DiagSpanList slotPresSpans_[kFrameSlots]{};
+    std::shared_ptr<OverlapTracker> overlapTracker_;
 
     id<MTLDevice> device_ = nil;
     id<MTLCommandQueue> queue3_ = nil;
