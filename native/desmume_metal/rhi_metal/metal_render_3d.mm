@@ -1104,11 +1104,12 @@ public:
 
             const bool needPostAux = (uniforms_.enableEdgeMark != 0u) || (uniforms_.enableFog != 0u) ||
                                      (wantCpuCopy && !postCopyFastPso_);
+            const bool hasPostEnhance = (postEnhanceRenderPso_ != nil) || (postEnhancePso_ != nil);
             bool needShadows = (activeShadowMode_ > 0u) && (postCopyFastPso_ != nil) &&
                                (shadowDepthDownPso_ != nil) && (shadowMapPso_ != nil) &&
-                               (shadowBlurHPso_ != nil) && (shadowBlurVPso_ != nil) && (postEnhancePso_ != nil);
+                               (shadowBlurHPso_ != nil) && (shadowBlurVPso_ != nil) && hasPostEnhance;
             const bool needAa = (activeSmaaPreset_ > 0u) && (postCopyFastPso_ != nil) &&
-                                (postEnhancePso_ != nil);
+                                hasPostEnhance;
 
             if (needPostAux) {
                 postAuxIdleFrames_ = 0u;
@@ -1184,16 +1185,9 @@ public:
             }
 
             id<MTLTexture> postTex = nil;
+            bool wantRenderEnhance = false;
             if (runTexPostChain) {
-                EnsurePostColorTex(slot);
-                postTex = postColorTex_[slot];
-                if (!postTex) {
-                    runTexPostChain = false;
-                    needShadows = false;
-                    needEnhance = false;
-                    gpuPostStages = 0u;
-                    if (!wantCpuCopy && needPostAux) wantCpuCopy = true;
-                } else if (gpuPostStages >= 2u) {
+                if (gpuPostStages >= 2u) {
                     postScratchIdleFrames_ = 0u;
                     EnsurePostScratchTex();
                     if (!postScratchTex_) {
@@ -1203,7 +1197,21 @@ public:
                         runTexPostChain = (!wantCpuCopy && gpuPostStages > 0u);
                     }
                 }
+                if (runTexPostChain) {
+                    wantRenderEnhance = needEnhance && (postEnhanceRenderPso_ != nil);
+                    EnsurePostColorTex(slot, !wantRenderEnhance);
+                    postTex = postColorTex_[slot];
+                    if (!postTex) {
+                        runTexPostChain = false;
+                        needShadows = false;
+                        needEnhance = false;
+                        wantRenderEnhance = false;
+                        gpuPostStages = 0u;
+                        if (!wantCpuCopy && needPostAux) wantCpuCopy = true;
+                    }
+                }
             }
+            const bool useRenderEnhance = wantRenderEnhance && postTex && !postColorWritable_[slot];
             if (gpuPostStages < 2u) {
                 if (postScratchIdleFrames_ < 181u) {
                     postScratchIdleFrames_++;
@@ -1664,11 +1672,136 @@ public:
                         [enc endEncoding];
                     }
 
-                    // Post-3D compute chain (EdgeMark/Fog -> Quarter-Res SSCS+AO Shadows & Fused AA -> optional CPU copy):
+                    // Post-3D chain:
                     //   - GPU-Direct & zero post stages: ZERO compute pass (-39.3 MiB/frame DRAM!)
-                    //   - Parity ping-pong guarantees final output always lands in postColorTex_[slot]
+                    //   - useRenderEnhance: EdgeMark/Fog & quarter-res shadow compute -> compressed fullscreen
+                    //     PostEnhance render pass (NO ShaderWrite!) -> optional CPU copy.
                     bool usedPostTexThisFrame = false;
-                    if (runTexPostChain && postTex && gpuPostStages > 0u) {
+                    if (runTexPostChain && postTex && gpuPostStages > 0u && useRenderEnhance && shSlice.cpuPtr) {
+                        id<MTLTexture> curTex = cTex;
+                        bool didCompute = false;
+                        const MTLSize fullGroups = MTLSizeMake((_framebufferWidth + 15u) / 16u,
+                                                               (_framebufferHeight + 15u) / 16u, 1);
+                        const MTLSize tg16 = MTLSizeMake(16, 16, 1);
+                        const bool needEdgeCompute = needEdgeOrFog && (activePostTexPso != nil);
+                        const bool needShadowCompute = needShadows && (shadowTexA_ != nil) && (shadowTexB_ != nil);
+
+                        if (needEdgeCompute || needShadowCompute) {
+                            id<MTL4ComputeCommandEncoder> cenc = [cb4 computeCommandEncoder];
+                            if (cenc) {
+                                cenc.label = @"DesmumeMetal.3D.PostShadow4";
+                                [cenc barrierAfterQueueStages:MTLStageFragment
+                                                 beforeStages:MTLStageDispatch
+                                            visibilityOptions:MTL4VisibilityOptionDevice];
+                                id<MTL4ArgumentTable> tc = pkt.m4ArgTableC;
+                                [cenc setArgumentTable:tc];
+
+                                if (needEdgeCompute) {
+                                    [cenc setComputePipelineState:activePostTexPso];
+                                    [tc setTexture:curTex.gpuResourceID atIndex:0];
+                                    [tc setTexture:polyInfoTex_.gpuResourceID atIndex:1];
+                                    [tc setTexture:depthTex_.gpuResourceID atIndex:2];
+                                    [tc setTexture:postScratchTex_.gpuResourceID atIndex:3];
+                                    [tc setAddress:uSlice.gpuAddress atIndex:0];
+                                    [cenc dispatchThreadgroups:fullGroups threadsPerThreadgroup:tg16];
+                                    curTex = postScratchTex_;
+                                    didCompute = true;
+                                }
+
+                                if (needShadowCompute) {
+                                    if (didCompute) {
+                                        [cenc barrierAfterEncoderStages:MTLStageDispatch
+                                                    beforeEncoderStages:MTLStageDispatch
+                                                      visibilityOptions:MTL4VisibilityOptionDevice];
+                                    }
+                                    const MTLSize shGroups = MTLSizeMake((shParams.shWidth + 15u) / 16u,
+                                                                         (shParams.shHeight + 15u) / 16u, 1);
+
+                                    [cenc setComputePipelineState:shadowDepthDownPso_];
+                                    [tc setTexture:curTex.gpuResourceID atIndex:0];
+                                    [tc setTexture:depthTex_.gpuResourceID atIndex:1];
+                                    [tc setTexture:shadowTexB_.gpuResourceID atIndex:2];
+                                    [tc setAddress:shSlice.gpuAddress atIndex:0];
+                                    [cenc dispatchThreadgroups:shGroups threadsPerThreadgroup:tg16];
+
+                                    [cenc barrierAfterEncoderStages:MTLStageDispatch
+                                                beforeEncoderStages:MTLStageDispatch
+                                                  visibilityOptions:MTL4VisibilityOptionDevice];
+                                    [cenc setComputePipelineState:shadowMapPso_];
+                                    [tc setTexture:shadowTexB_.gpuResourceID atIndex:0];
+                                    [tc setTexture:shadowTexA_.gpuResourceID atIndex:1];
+                                    [tc setAddress:shSlice.gpuAddress atIndex:0];
+                                    [cenc dispatchThreadgroups:shGroups threadsPerThreadgroup:tg16];
+
+                                    [cenc barrierAfterEncoderStages:MTLStageDispatch
+                                                beforeEncoderStages:MTLStageDispatch
+                                                  visibilityOptions:MTL4VisibilityOptionDevice];
+                                    [cenc setComputePipelineState:shadowBlurHPso_];
+                                    [tc setTexture:shadowTexA_.gpuResourceID atIndex:0];
+                                    [tc setTexture:shadowTexB_.gpuResourceID atIndex:1];
+                                    [tc setAddress:shSlice.gpuAddress atIndex:0];
+                                    [cenc dispatchThreadgroups:shGroups threadsPerThreadgroup:tg16];
+
+                                    [cenc barrierAfterEncoderStages:MTLStageDispatch
+                                                beforeEncoderStages:MTLStageDispatch
+                                                  visibilityOptions:MTL4VisibilityOptionDevice];
+                                    [cenc setComputePipelineState:shadowBlurVPso_];
+                                    [tc setTexture:shadowTexB_.gpuResourceID atIndex:0];
+                                    [tc setTexture:shadowTexA_.gpuResourceID atIndex:1];
+                                    [tc setAddress:shSlice.gpuAddress atIndex:0];
+                                    [cenc dispatchThreadgroups:shGroups threadsPerThreadgroup:tg16];
+                                    didCompute = true;
+                                }
+                                [cenc endEncoding];
+                            }
+                        }
+
+                        MTL4RenderPassDescriptor* prp = [MTL4RenderPassDescriptor new];
+                        prp.colorAttachments[0].texture = postTex;
+                        prp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+                        prp.colorAttachments[0].storeAction = MTLStoreActionStore;
+                        id<MTL4RenderCommandEncoder> penc = [cb4 renderCommandEncoderWithDescriptor:prp];
+                        if (penc) {
+                            penc.label = @"DesmumeMetal.3D.PostEnhance4";
+                            [penc barrierAfterQueueStages:(didCompute ? MTLStageDispatch : MTLStageFragment)
+                                             beforeStages:MTLStageFragment
+                                        visibilityOptions:MTL4VisibilityOptionDevice];
+                            id<MTL4ArgumentTable> tf = pkt.m4ArgTableF;
+                            id<MTLTexture> depthBind = needShadows ? depthTex_ : dummyFloatTex_;
+                            id<MTLTexture> shBind = needShadows ? shadowTexA_ : whiteTex_;
+                            [penc setRenderPipelineState:postEnhanceRenderPso_];
+                            [penc setArgumentTable:tf atStages:MTLRenderStageFragment];
+                            [tf setTexture:curTex.gpuResourceID atIndex:0];
+                            [tf setTexture:depthBind.gpuResourceID atIndex:1];
+                            [tf setTexture:shBind.gpuResourceID atIndex:2];
+                            [tf setAddress:shSlice.gpuAddress atIndex:0];
+                            [penc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+                            [penc endEncoding];
+                            curTex = postTex;
+                            usedPostTexThisFrame = true;
+                        }
+
+                        if (wantCpuCopy && outBuf && postCopyFastPso_) {
+                            id<MTL4ComputeCommandEncoder> ccenc = [cb4 computeCommandEncoder];
+                            if (ccenc) {
+                                ccenc.label = @"DesmumeMetal.3D.PostCopy4";
+                                [ccenc barrierAfterQueueStages:MTLStageFragment
+                                                  beforeStages:MTLStageDispatch
+                                             visibilityOptions:MTL4VisibilityOptionDevice];
+                                id<MTL4ArgumentTable> tc = pkt.m4ArgTableC;
+                                [ccenc setArgumentTable:tc];
+                                [ccenc setComputePipelineState:postCopyFastPso_];
+                                [tc setTexture:curTex.gpuResourceID atIndex:0];
+                                [tc setAddress:outBuf.gpuAddress atIndex:0];
+                                [tc setAddress:out16Buf.gpuAddress atIndex:1];
+                                [tc setAddress:uSlice.gpuAddress atIndex:2];
+                                const size_t xGroups = ((_framebufferWidth + 3u) / 4u + 15u) / 16u;
+                                [ccenc dispatchThreadgroups:MTLSizeMake(xGroups, (_framebufferHeight + 15u) / 16u, 1)
+                                      threadsPerThreadgroup:tg16];
+                                [ccenc endEncoding];
+                            }
+                        }
+                    } else if (runTexPostChain && postTex && gpuPostStages > 0u) {
                         id<MTL4ComputeCommandEncoder> cenc = [cb4 computeCommandEncoder];
                         if (cenc) {
                             cenc.label = @"DesmumeMetal.3D.PostChain4";
@@ -2088,7 +2221,98 @@ public:
                 }
 
                 bool usedPostTexThisFrame = false;
-                if (runTexPostChain && postTex && gpuPostStages > 0u) {
+                if (runTexPostChain && postTex && gpuPostStages > 0u && useRenderEnhance) {
+                    id<MTLTexture> curTex = cTex;
+                    const MTLSize fullGroups = MTLSizeMake((_framebufferWidth + 15u) / 16u,
+                                                           (_framebufferHeight + 15u) / 16u, 1);
+                    const MTLSize tg16 = MTLSizeMake(16, 16, 1);
+                    const bool needEdgeCompute = needEdgeOrFog && (activePostTexPso != nil);
+                    const bool needShadowCompute = needShadows && (shadowTexA_ != nil) && (shadowTexB_ != nil);
+
+                    if (needEdgeCompute || needShadowCompute) {
+                        id<MTLComputeCommandEncoder> cenc = [pkt.m3CmdBuf computeCommandEncoder];
+                        if (cenc) {
+                            cenc.label = @"DesmumeMetal.3D.PostShadow3";
+                            if (needEdgeCompute) {
+                                [cenc setComputePipelineState:activePostTexPso];
+                                [cenc setTexture:curTex atIndex:0];
+                                [cenc setTexture:polyInfoTex_ atIndex:1];
+                                [cenc setTexture:depthTex_ atIndex:2];
+                                [cenc setTexture:postScratchTex_ atIndex:3];
+                                [cenc setBytes:&uniforms_ length:sizeof(uniforms_) atIndex:0];
+                                [cenc dispatchThreadgroups:fullGroups threadsPerThreadgroup:tg16];
+                                curTex = postScratchTex_;
+                            }
+
+                            if (needShadowCompute) {
+                                const MTLSize shGroups = MTLSizeMake((shParams.shWidth + 15u) / 16u,
+                                                                     (shParams.shHeight + 15u) / 16u, 1);
+
+                                [cenc setComputePipelineState:shadowDepthDownPso_];
+                                [cenc setTexture:curTex atIndex:0];
+                                [cenc setTexture:depthTex_ atIndex:1];
+                                [cenc setTexture:shadowTexB_ atIndex:2];
+                                [cenc setBytes:&shParams length:sizeof(shParams) atIndex:0];
+                                [cenc dispatchThreadgroups:shGroups threadsPerThreadgroup:tg16];
+
+                                [cenc setComputePipelineState:shadowMapPso_];
+                                [cenc setTexture:shadowTexB_ atIndex:0];
+                                [cenc setTexture:shadowTexA_ atIndex:1];
+                                [cenc setBytes:&shParams length:sizeof(shParams) atIndex:0];
+                                [cenc dispatchThreadgroups:shGroups threadsPerThreadgroup:tg16];
+
+                                [cenc setComputePipelineState:shadowBlurHPso_];
+                                [cenc setTexture:shadowTexA_ atIndex:0];
+                                [cenc setTexture:shadowTexB_ atIndex:1];
+                                [cenc setBytes:&shParams length:sizeof(shParams) atIndex:0];
+                                [cenc dispatchThreadgroups:shGroups threadsPerThreadgroup:tg16];
+
+                                [cenc setComputePipelineState:shadowBlurVPso_];
+                                [cenc setTexture:shadowTexB_ atIndex:0];
+                                [cenc setTexture:shadowTexA_ atIndex:1];
+                                [cenc setBytes:&shParams length:sizeof(shParams) atIndex:0];
+                                [cenc dispatchThreadgroups:shGroups threadsPerThreadgroup:tg16];
+                            }
+                            [cenc endEncoding];
+                        }
+                    }
+
+                    MTLRenderPassDescriptor* prp = [MTLRenderPassDescriptor renderPassDescriptor];
+                    prp.colorAttachments[0].texture = postTex;
+                    prp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+                    prp.colorAttachments[0].storeAction = MTLStoreActionStore;
+                    id<MTLRenderCommandEncoder> penc = [pkt.m3CmdBuf renderCommandEncoderWithDescriptor:prp];
+                    if (penc) {
+                        penc.label = @"DesmumeMetal.3D.PostEnhance3";
+                        id<MTLTexture> depthBind = needShadows ? depthTex_ : dummyFloatTex_;
+                        id<MTLTexture> shBind = needShadows ? shadowTexA_ : whiteTex_;
+                        [penc setRenderPipelineState:postEnhanceRenderPso_];
+                        [penc setFragmentTexture:curTex atIndex:0];
+                        [penc setFragmentTexture:depthBind atIndex:1];
+                        [penc setFragmentTexture:shBind atIndex:2];
+                        [penc setFragmentBytes:&shParams length:sizeof(shParams) atIndex:0];
+                        [penc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+                        [penc endEncoding];
+                        curTex = postTex;
+                        usedPostTexThisFrame = true;
+                    }
+
+                    if (wantCpuCopy && outBuf && postCopyFastPso_) {
+                        id<MTLComputeCommandEncoder> ccenc = [pkt.m3CmdBuf computeCommandEncoder];
+                        if (ccenc) {
+                            ccenc.label = @"DesmumeMetal.3D.PostCopy3";
+                            [ccenc setComputePipelineState:postCopyFastPso_];
+                            [ccenc setTexture:curTex atIndex:0];
+                            [ccenc setBuffer:outBuf offset:0 atIndex:0];
+                            [ccenc setBuffer:out16Buf offset:0 atIndex:1];
+                            [ccenc setBytes:&uniforms_ length:sizeof(uniforms_) atIndex:2];
+                            const size_t xGroups = ((_framebufferWidth + 3u) / 4u + 15u) / 16u;
+                            [ccenc dispatchThreadgroups:MTLSizeMake(xGroups, (_framebufferHeight + 15u) / 16u, 1)
+                                  threadsPerThreadgroup:tg16];
+                            [ccenc endEncoding];
+                        }
+                    }
+                } else if (runTexPostChain && postTex && gpuPostStages > 0u) {
                     id<MTLComputeCommandEncoder> cenc = [pkt.m3CmdBuf computeCommandEncoder];
                     if (cenc) {
                         cenc.label = @"DesmumeMetal.3D.PostChain3";
@@ -2322,6 +2546,7 @@ private:
         id<MTLFunction> cShadowBlurH = [gLibrary newFunctionWithName:@"nds3d_shadow_blur_h"];
         id<MTLFunction> cShadowBlurV = [gLibrary newFunctionWithName:@"nds3d_shadow_blur_v"];
         id<MTLFunction> cPostEnhance = [gLibrary newFunctionWithName:@"nds3d_post_enhance"];
+        id<MTLFunction> fPostEnhance = [gLibrary newFunctionWithName:@"nds3d_post_enhance_fragment"];
         if (!vGeom || !fGeom || !fShdw || !vFull || !fClr || !cPost) return false;
 
         auto makeGeomPair = [&](id<MTLFunction> fragFn,
@@ -2432,6 +2657,13 @@ private:
         shadowBlurHPso_ = cShadowBlurH ? gRuntime->NewComputePSO(cShadowBlurH, &err) : nil;
         shadowBlurVPso_ = cShadowBlurV ? gRuntime->NewComputePSO(cShadowBlurV, &err) : nil;
         postEnhancePso_ = cPostEnhance ? gRuntime->NewComputePSO(cPostEnhance, &err) : nil;
+        if (fPostEnhance) {
+            MTLRenderPipelineDescriptor* peDesc = [MTLRenderPipelineDescriptor new];
+            peDesc.vertexFunction = vFull;
+            peDesc.fragmentFunction = fPostEnhance;
+            peDesc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+            postEnhanceRenderPso_ = gRuntime->NewRenderPSO(peDesc, gArchive, &err);
+        }
 
         auto makeDss = [&](MTLCompareFunction depthCmp, bool depthWrite,
                            MTLCompareFunction stencilCmp, uint32_t readMask, uint32_t writeMask,
@@ -2706,6 +2938,7 @@ private:
 
         for (int i = 0; i < 2; ++i) {
             postColorTex_[i] = nil;
+            postColorWritable_[i] = false;
             outColor8888Buf_[i] = nil;
             slotToken_[i] = 0;
             slotSeq_[i] = 0;
@@ -2747,19 +2980,31 @@ private:
         }
     }
 
-    void EnsurePostColorTex(uint32_t slot) {
+    void EnsurePostColorTex(uint32_t slot, bool needShaderWrite) {
         slot &= 1u;
-        if (postColorTex_[slot] || !gRuntime || !gRuntime->Device() || targetW_ == 0 || targetH_ == 0) return;
+        if (!gRuntime || !gRuntime->Device() || targetW_ == 0 || targetH_ == 0) return;
+        if (postColorTex_[slot] && postColorWritable_[slot] == needShaderWrite) return;
+        if (postColorTex_[slot]) {
+            if (slotSeq_[slot] > 0 && !gRuntime->Is3DComplete(slotSeq_[slot])) {
+                gRuntime->Wait3D(slotSeq_[slot], 250u);
+            }
+            gRuntime->UntrackAndDeferRelease(postColorTex_[slot]);
+            postColorTex_[slot] = nil;
+            postColorWritable_[slot] = false;
+        }
         MTLTextureDescriptor* td =
             [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
                                                                width:targetW_
                                                               height:targetH_
                                                            mipmapped:NO];
         td.storageMode = MTLStorageModePrivate;
-        td.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+        td.usage = needShaderWrite
+                       ? (MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite)
+                       : (MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
         postColorTex_[slot] = [gRuntime->Device() newTextureWithDescriptor:td];
         if (postColorTex_[slot]) {
             postColorTex_[slot].label = (slot == 0) ? @"DesmumeMetal.3D.PostColor.0" : @"DesmumeMetal.3D.PostColor.1";
+            postColorWritable_[slot] = needShaderWrite;
             gRuntime->TrackResource(postColorTex_[slot]);
         }
     }
@@ -3576,6 +3821,7 @@ private:
             if (postColorTex_[i]) {
                 gRuntime->UntrackAndDeferRelease(postColorTex_[i]);
                 postColorTex_[i] = nil;
+                postColorWritable_[i] = false;
             }
         }
         DemotePolyInfoToMemoryless();
@@ -3602,6 +3848,7 @@ private:
             if (outColor8888Buf_[i]) gRuntime->UntrackAndDeferRelease(outColor8888Buf_[i]);
             colorTex_[i] = nil;
             postColorTex_[i] = nil;
+            postColorWritable_[i] = false;
             outColor8888Buf_[i] = nil;
             slotToken_[i] = 0;
             slotSeq_[i] = 0;
@@ -3955,6 +4202,7 @@ private:
     id<MTLComputePipelineState> shadowBlurHPso_ = nil;
     id<MTLComputePipelineState> shadowBlurVPso_ = nil;
     id<MTLComputePipelineState> postEnhancePso_ = nil;
+    id<MTLRenderPipelineState> postEnhanceRenderPso_ = nil;
     bool enhPipelinesAttempted_ = false;
     id<MTLRenderPipelineState> sunDepthOpaquePso_ = nil;
     id<MTLRenderPipelineState> sunDepthAlphaPso_ = nil;
@@ -3982,6 +4230,7 @@ private:
     id<MTLTexture> dummyFloatTex_ = nil;
     id<MTLTexture> colorTex_[2] = {nil, nil};
     id<MTLTexture> postColorTex_[2] = {nil, nil};
+    bool postColorWritable_[2] = {false, false};
     id<MTLTexture> postScratchTex_ = nil;
     id<MTLTexture> shadowTexA_ = nil;
     id<MTLTexture> shadowTexB_ = nil;

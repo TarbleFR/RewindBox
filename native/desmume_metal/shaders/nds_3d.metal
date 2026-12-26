@@ -1092,8 +1092,12 @@ kernel void nds3d_shadow_depth_down(
     const int2 fp = clamp(int2(uvC * float2(float(p.fbWidth), float(p.fbHeight))), int2(0), fbMax);
 
     const float dC = inDepth.read(uint2(fp)).r;
+    if (sh_is_sky_depth(dC, p.clearDepth)) {
+        outLinDepth.write(half4(0.0h, -1.0h, 0.0h, 1.0h), gid);
+        return;
+    }
     const half4 cC = inColor.read(uint2(fp));
-    if (cC.a < 0.05h || sh_is_sky_depth(dC, p.clearDepth)) {
+    if (cC.a < 0.05h) {
         outLinDepth.write(half4(0.0h, -1.0h, 0.0h, 1.0h), gid);
         return;
     }
@@ -1522,6 +1526,176 @@ kernel void nds3d_post_enhance(
     }
 
     outColor.write(half4(clamp(rgb, half3(0.0h), half3(1.0h)), cM.a), gid);
+}
+
+// Pass 4 (Render-Pass Compressed Path): Fullscreen fragment shader writing to a
+// RenderTarget-only (NO ShaderWrite) RGBA8Unorm texture to unlock Apple Lossless
+// Compression on both PostEnhance write and Compose4 read, with gather4 shadow fast-skip.
+fragment half4 nds3d_post_enhance_fragment(
+    Nds3DFullOut                     in            [[stage_in]],
+    texture2d<half,  access::sample> inColor       [[texture(0)]],
+    texture2d<float, access::read>   inDepth       [[texture(1)]],
+    texture2d<half,  access::sample> inShadowDepth [[texture(2)]],
+    constant Nds3DShadowParams&      p             [[buffer(0)]]) {
+    constexpr sampler sNear(coord::normalized, address::clamp_to_edge, filter::nearest);
+    constexpr sampler sLin(coord::normalized, address::clamp_to_edge, filter::linear);
+    const uint2 gid = uint2(in.pos.xy);
+    const float2 invFb = 1.0f / float2(float(p.fbWidth), float(p.fbHeight));
+    const float2 uv = in.uv;
+
+    const half4 cM = inColor.sample(sNear, uv);
+    if (cM.a < 0.05h) {
+        return cM;
+    }
+
+    half3 rgb = cM.rgb;
+
+    // 1. Optional Fast Subpixel Edge-Directed Anti-Aliasing (alpha-cutout safe)
+    if (p.aaPreset > 0u && cM.a >= 0.5h) {
+        const half lM = sh_luma(rgb);
+        const half4 cN = inColor.sample(sNear, uv + float2(0.0f, -invFb.y));
+        const half4 cS = inColor.sample(sNear, uv + float2(0.0f,  invFb.y));
+        const half4 cW = inColor.sample(sNear, uv + float2(-invFb.x, 0.0f));
+        const half4 cE = inColor.sample(sNear, uv + float2( invFb.x, 0.0f));
+
+        const half lN = aa_safe_luma(cN, lM);
+        const half lS = aa_safe_luma(cS, lM);
+        const half lW = aa_safe_luma(cW, lM);
+        const half lE = aa_safe_luma(cE, lM);
+
+        const half lMin = min(lM, min(min(lN, lS), min(lW, lE)));
+        const half lMax = max(lM, max(max(lN, lS), max(lW, lE)));
+        const half lRange = lMax - lMin;
+
+        const half edgeMin = (p.aaPreset >= 2u) ? 0.050h : 0.068h;
+        const half edgeRel = (p.aaPreset >= 2u) ? 0.125h : 0.16h;
+
+        if (lRange >= max(edgeMin, lMax * edgeRel)) {
+            const half lNW = aa_safe_luma(inColor.sample(sNear, uv + float2(-invFb.x, -invFb.y)), lM);
+            const half lNE = aa_safe_luma(inColor.sample(sNear, uv + float2( invFb.x, -invFb.y)), lM);
+            const half lSW = aa_safe_luma(inColor.sample(sNear, uv + float2(-invFb.x,  invFb.y)), lM);
+            const half lSE = aa_safe_luma(inColor.sample(sNear, uv + float2( invFb.x,  invFb.y)), lM);
+
+            const half lNS = lN + lS;
+            const half lWE = lW + lE;
+            const half edgeH = abs(-2.0h * lW + (lNW + lSW)) + 2.0h * abs(-2.0h * lM + lNS) + abs(-2.0h * lE + (lNE + lSE));
+            const half edgeV = abs(-2.0h * lN + (lNW + lNE)) + 2.0h * abs(-2.0h * lM + lWE) + abs(-2.0h * lS + (lSW + lSE));
+            const bool isHoriz = (edgeH >= edgeV);
+
+            const half l1 = isHoriz ? lN : lW;
+            const half l2 = isHoriz ? lS : lE;
+            const half g1 = abs(l1 - lM);
+            const half g2 = abs(l2 - lM);
+            const bool is1Steeper = (g1 >= g2);
+            const half gradScaled = 0.25h * max(g1, g2);
+
+            float stepLen = isHoriz ? invFb.y : invFb.x;
+            half lLocalAvg;
+            if (is1Steeper) {
+                stepLen = -stepLen;
+                lLocalAvg = 0.5h * (l1 + lM);
+            } else {
+                lLocalAvg = 0.5h * (l2 + lM);
+            }
+
+            float2 curUv = uv;
+            if (isHoriz) curUv.y += stepLen * 0.5f;
+            else         curUv.x += stepLen * 0.5f;
+
+            const float2 tang = isHoriz ? float2(invFb.x, 0.0f) : float2(0.0f, invFb.y);
+            float2 uv1 = curUv - tang;
+            float2 uv2 = curUv + tang;
+
+            half lEnd1 = aa_safe_luma(inColor.sample(sLin, uv1), lLocalAvg) - lLocalAvg;
+            half lEnd2 = aa_safe_luma(inColor.sample(sLin, uv2), lLocalAvg) - lLocalAvg;
+            bool done1 = abs(lEnd1) >= gradScaled;
+            bool done2 = abs(lEnd2) >= gradScaled;
+
+            const uint maxIter = (p.aaPreset >= 2u) ? 3u : 2u;
+            for (uint it = 0u; it < maxIter && (!done1 || !done2); ++it) {
+                const float stride = (it == 0u) ? 1.5f : ((it == 1u) ? 2.5f : 4.0f);
+                if (!done1) {
+                    uv1 -= tang * stride;
+                    lEnd1 = aa_safe_luma(inColor.sample(sLin, uv1), lLocalAvg) - lLocalAvg;
+                    done1 = abs(lEnd1) >= gradScaled;
+                }
+                if (!done2) {
+                    uv2 += tang * stride;
+                    lEnd2 = aa_safe_luma(inColor.sample(sLin, uv2), lLocalAvg) - lLocalAvg;
+                    done2 = abs(lEnd2) >= gradScaled;
+                }
+            }
+
+            const float dist1 = isHoriz ? (uv.x - uv1.x) : (uv.y - uv1.y);
+            const float dist2 = isHoriz ? (uv2.x - uv.x) : (uv2.y - uv.y);
+            const bool isDir1 = (dist1 < dist2);
+            const float distFinal = min(dist1, dist2);
+            const float edgeSpan = max(dist1 + dist2, 1e-6f);
+            const bool isCenterSmaller = (lM < lLocalAvg);
+            const bool correctVar = ((isDir1 ? lEnd1 : lEnd2) < 0.0h) != isCenterSmaller;
+            float edgeOff = correctVar ? max(0.0f, 0.5f - distFinal / edgeSpan) : 0.0f;
+
+            const half lAvg = (2.0h * (lNS + lWE) + (lNW + lNE + lSW + lSE)) * (1.0h / 12.0h);
+            const half subTmp = clamp(abs(lAvg - lM) / max(lRange, 1e-4h), 0.0h, 1.0h);
+            const half subSmooth = (-2.0h * subTmp + 3.0h) * subTmp * subTmp;
+            const float subOff = float(subSmooth * subSmooth) * ((p.aaPreset >= 2u) ? 0.55f : 0.38f);
+            const float finalOff = max(edgeOff, subOff);
+
+            if (finalOff > 0.01f) {
+                float2 sampleUv = uv;
+                if (isHoriz) sampleUv.y += finalOff * stepLen;
+                else         sampleUv.x += finalOff * stepLen;
+                const half4 blended = inColor.sample(sLin, sampleUv);
+                if (blended.a >= 0.95h) {
+                    rgb = blended.rgb;
+                }
+            }
+        }
+    }
+
+    // 2. Depth-Guided Bilateral Upsample via gather4 (1 visibility gather fast-skip; 1 depth gather only if occluded)
+    if ((p.shadowMode & 3u) > 0u) {
+        const float2 shSize = float2(float(max(p.shWidth, 1u)), float(max(p.shHeight, 1u)));
+        const int2 shMax = int2(int(max(p.shWidth, 1u)) - 1, int(max(p.shHeight, 1u)) - 1);
+        const float2 shCoord = uv * shSize - 0.5f;
+        const int2 s0 = clamp(int2(floor(shCoord)), int2(0), shMax);
+        const float2 shGatherUv = (float2(s0) + 1.0f) / shSize;
+        const half4 gV = inShadowDepth.gather(sNear, shGatherUv, int2(0), component::x);
+        const half vMin = min(min(gV.w, gV.z), min(gV.x, gV.y));
+        if (vMin < 0.996h) {
+            const float dC = inDepth.read(gid).r;
+            if (!sh_is_sky_depth(dC, p.clearDepth)) {
+                const half4 gZ = inShadowDepth.gather(sNear, shGatherUv, int2(0), component::y);
+                const float zC = sh_linear_depth(dC, p.useWBuffer);
+                const float2 fr = saturate(shCoord - float2(s0));
+                const half vis4[4] = { gV.w, gV.z, gV.x, gV.y };
+                const half z4[4]   = { gZ.w, gZ.z, gZ.x, gZ.y };
+                const float bw[4] = {
+                    (1.0f - fr.x) * (1.0f - fr.y), fr.x * (1.0f - fr.y),
+                    (1.0f - fr.x) * fr.y,          fr.x * fr.y
+                };
+
+                float shAcc = 0.0f;
+                float wAcc = 0.0f;
+                const float invTol = 1.0f / (0.050f * zC + 1e-4f);
+                for (int i = 0; i < 4; ++i) {
+                    const float zs = float(z4[i]);
+                    const float dx = abs(zs - zC) * invTol;
+                    const float dw = (zs > 0.0f) ? (1.0f / (1.0f + dx + 0.5f * dx * dx)) : 0.01f;
+                    const float w = bw[i] * dw + 1e-4f;
+                    shAcc += float(vis4[i]) * w;
+                    wAcc += w;
+                }
+                const half vis = half(saturate(shAcc / max(wAcc, 1e-5f)));
+                const half3 deepShadow = ((p.shadowMode & 4u) != 0u)
+                                             ? (rgb * half3(0.44h, 0.48h, 0.58h))
+                                             : (rgb * (rgb * 0.22h + half3(0.14h, 0.17h, 0.28h)));
+                rgb = clamp(mix(deepShadow, rgb, vis), half3(0.0h), half3(1.0h));
+            }
+        }
+    }
+
+    return half4(clamp(rgb, half3(0.0h), half3(1.0h)), cM.a);
 }
 
 // ============================================================================
