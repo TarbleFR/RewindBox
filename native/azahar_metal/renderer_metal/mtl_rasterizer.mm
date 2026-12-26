@@ -3208,7 +3208,13 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                                     color_surf->pixel_format == VideoCore::PixelFormat::RGB8) {
                                     cv.color[3] = 1.0f;
                                 }
-                                color_surf->SetPendingClear(cv);
+                                u32 cw = 0u;
+                                u32 ch = 0u;
+                                if (!GetRequiredClearExtent(color_surf, 0u, cw, ch)) {
+                                    cw = 0u;
+                                    ch = 0u;
+                                }
+                                color_surf->SetPendingClear(cv, cw, ch);
                                 color_surf->NoteRenderFrame(runtime.CurrentFrame());
                                 color_surf->last_used_frame = runtime.CurrentFrame();
                             }
@@ -3228,7 +3234,13 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                                 dv.depth = cached_clear_info.z;
                                 dv.stencil = static_cast<u8>(
                                     pipeline_info.dynamic_info.stencil_reference & 0xFFu);
-                                depth_surf->SetPendingClear(dv);
+                                u32 dw = 0u;
+                                u32 dh = 0u;
+                                if (!GetRequiredClearExtent(depth_surf, 0u, dw, dh)) {
+                                    dw = 0u;
+                                    dh = 0u;
+                                }
+                                depth_surf->SetPendingClear(dv, dw, dh);
                                 if (depth_surf->pixel_format == VideoCore::PixelFormat::D24S8) {
                                     depth_surf->stencil_virtual = true;
                                     depth_surf->stencil_value = dv.stencil;
@@ -3509,9 +3521,8 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         }
     }
 
-    renderpass_cache.BeginRendering(framebuffer, color_surf, depth_surf,
-                                    fb_helper.FramebufferRect(), shadow_rendering, stencil_plan,
-                                    keep_open_depth, load_overrides);
+    renderpass_cache.BeginRendering(framebuffer, color_surf, depth_surf, scissor, shadow_rendering,
+                                    stencil_plan, keep_open_depth, load_overrides);
     if (keep_open_depth && renderpass_cache.PassGeneration() != kept_pass_gen) {
         keep_open_depth = false;
         pipeline_info.state.attachments.depth = framebuffer->Format(SurfaceType::Depth);

@@ -4,7 +4,9 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 
+#include <algorithm>
 #include <chrono>
+#include <utility>
 
 #include "common/scope_exit.h"
 #include "video_core/renderer_metal/mtl_common.h"
@@ -42,8 +44,75 @@ void RenderManager::EmitMidPassBlitBarrier4() {
 #endif
 }
 
+namespace {
+
+constexpr u32 AlignUp32(u32 v, u32 cap) noexcept {
+    return std::min<u32>(cap, (v + 31u) & ~31u);
+}
+
+constexpr u32 QuantizeKey128(u32 v) noexcept {
+    return (v + 127u) & ~127u;
+}
+
+std::pair<u32, u32> MinActiveExtentForDiscardDepth(const Surface* s, u32 full_w,
+                                                   u32 full_h) noexcept {
+    if (s && !s->IsCustom() && !s->has_upper_pad_write && s->levels == 1u &&
+        s->texture_type == VideoCore::TextureType::Texture2D) {
+        if (s->width == 256u && s->height == 512u) {
+            return {std::min(full_w, 240u * s->res_scale), std::min(full_h, 400u * s->res_scale)};
+        }
+        if (s->width == 128u && s->height == 256u) {
+            return {std::min(full_w, 120u * s->res_scale), std::min(full_h, 200u * s->res_scale)};
+        }
+    }
+    return {full_w, full_h};
+}
+
+} // namespace
+
+int RenderManager::FindOrCreateTrimEntry(u32 color_addr, u32 depth_addr, u16 color_lvl,
+                                         u16 depth_lvl, u32 full_w, u32 full_h, u32 first_key_r,
+                                         u32 first_key_t) noexcept {
+    const u64 gen = ++trim_use_gen;
+    int free_idx = -1;
+    int lru_idx = 0;
+    u64 lru_gen = trim_history[0].last_use_gen;
+    for (u32 i = 0; i < kTrimHistorySize; ++i) {
+        TrimEntry& e = trim_history[i];
+        if (e.full_w == 0u) {
+            if (free_idx < 0) {
+                free_idx = static_cast<int>(i);
+            }
+            continue;
+        }
+        if (e.color_addr == color_addr && e.depth_addr == depth_addr &&
+            e.color_level == color_lvl && e.depth_level == depth_lvl && e.full_w == full_w &&
+            e.full_h == full_h && e.first_key_r == first_key_r && e.first_key_t == first_key_t) {
+            e.last_use_gen = gen;
+            return static_cast<int>(i);
+        }
+        if (e.last_use_gen < lru_gen) {
+            lru_gen = e.last_use_gen;
+            lru_idx = static_cast<int>(i);
+        }
+    }
+    const int dst_idx = (free_idx >= 0) ? free_idx : lru_idx;
+    trim_history[dst_idx] = TrimEntry{
+        .color_addr = color_addr,
+        .depth_addr = depth_addr,
+        .color_level = color_lvl,
+        .depth_level = depth_lvl,
+        .full_w = full_w,
+        .full_h = full_h,
+        .first_key_r = first_key_r,
+        .first_key_t = first_key_t,
+        .last_use_gen = gen,
+    };
+    return dst_idx;
+}
+
 void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* color_surf_in,
-                                   Surface* depth_surf_in, Common::Rectangle<u32>,
+                                   Surface* depth_surf_in, Common::Rectangle<u32> draw_scissor,
                                    bool shadow_rendering, const StencilPlan& stencil_plan,
                                    bool keep_open_depth, const PassLoadOverrides& load_overrides) {
     if (!framebuffer) {
@@ -63,12 +132,12 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
     const u32 color_lvl = shadow_rendering ? 0u : framebuffer->ColorLevel();
     const u32 depth_lvl = shadow_rendering ? 0u : framebuffer->DepthLevel();
 
-    u32 target_w = 0;
-    u32 target_h = 0;
+    u32 full_w = 0;
+    u32 full_h = 0;
     bool mismatched_dims = false;
     if (shadow_rendering) {
-        target_w = std::max<u32>(1u, framebuffer->Width());
-        target_h = std::max<u32>(1u, framebuffer->Height());
+        full_w = std::max<u32>(1u, framebuffer->Width());
+        full_h = std::max<u32>(1u, framebuffer->Height());
         // Flush any pending clear on the shadow storage texture before binding it read/write.
         if (color_surf_in) {
             color_surf_in->EnsureMaterialized();
@@ -81,16 +150,25 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
         // Never silently drop a needed depth attachment when color & depth mip dimensions differ:
         // Metal supports mismatched attachment dimensions when renderTargetWidth/Height are set to
         // their shared minimum extent!
-        target_w = std::min(cw, dw);
-        target_h = std::min(ch, dh);
+        full_w = std::min(cw, dw);
+        full_h = std::min(ch, dh);
         mismatched_dims = (cw != dw || ch != dh);
     } else if (color_tex) {
-        target_w = std::max<u32>(1u, static_cast<u32>(color_tex.width) >> color_lvl);
-        target_h = std::max<u32>(1u, static_cast<u32>(color_tex.height) >> color_lvl);
+        full_w = std::max<u32>(1u, static_cast<u32>(color_tex.width) >> color_lvl);
+        full_h = std::max<u32>(1u, static_cast<u32>(color_tex.height) >> color_lvl);
     } else if (depth_tex) {
-        target_w = std::max<u32>(1u, static_cast<u32>(depth_tex.width) >> depth_lvl);
-        target_h = std::max<u32>(1u, static_cast<u32>(depth_tex.height) >> depth_lvl);
+        full_w = std::max<u32>(1u, static_cast<u32>(depth_tex.width) >> depth_lvl);
+        full_h = std::max<u32>(1u, static_cast<u32>(depth_tex.height) >> depth_lvl);
     }
+
+    const u32 draw_r =
+        (!shadow_rendering && full_w > 0u)
+            ? std::clamp<u32>(std::max(draw_scissor.left, draw_scissor.right), 1u, full_w)
+            : full_w;
+    const u32 draw_t =
+        (!shadow_rendering && full_h > 0u)
+            ? std::clamp<u32>(std::max(draw_scissor.bottom, draw_scissor.top), 1u, full_h)
+            : full_h;
 
     const bool color_needs_clear = color_surf && color_surf->HasPendingClear();
     const bool depth_needs_clear = depth_surf && depth_surf->HasPendingClear();
@@ -105,17 +183,52 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
         !current_depth_discarded && has_stencil_att && want_stencil_store && !current_stencil_stored;
 
     // Fast path: merge into the already-open TBDR render pass if attachments match
-    // and neither a pending clear nor a virtual-stencil upgrade requires starting a fresh pass!
+    // and neither a pending clear, a virtual-stencil upgrade, nor a trim expansion requires
+    // starting a fresh pass!
     // When `keep_open_depth` is set (depth/stencil test & write all disabled on the same color
     // target), keep the open pass's depth attachment bound untouched to avoid splitting TBDR passes.
     const bool depth_matches =
         (keep_open_depth && !shadow_rendering && depth_tex == nil && current_depth != nil) ||
         (current_depth == depth_tex && current_depth_level == depth_lvl);
-    if ((active_encoder || active_encoder4) && current_shadow_pass == shadow_rendering &&
+    const bool same_open_targets =
+        (active_encoder || active_encoder4) && current_shadow_pass == shadow_rendering &&
         current_color == color_tex && current_color_level == color_lvl && depth_matches &&
-        (!shadow_rendering || (current_width == target_w && current_height == target_h)) &&
-        !color_needs_clear && !depth_needs_clear && !stencil_needs_upgrade) {
+        (!shadow_rendering || (current_width == full_w && current_height == full_h)) &&
+        !color_needs_clear && !depth_needs_clear && !stencil_needs_upgrade;
+    const bool fits_current_trim =
+        !current_trimmed || (draw_r <= current_width && draw_t <= current_height);
+    if (same_open_targets && fits_current_trim) {
+        if (!shadow_rendering) {
+            pass_max_r = std::max(pass_max_r, draw_r);
+            pass_max_t = std::max(pass_max_t, draw_t);
+        }
         return;
+    }
+
+    const bool same_pass_trim_split = same_open_targets && !shadow_rendering && !fits_current_trim;
+    if (same_pass_trim_split) {
+        if (active_trim_idx >= 0 && active_trim_idx < static_cast<int>(kTrimHistorySize)) {
+            TrimEntry& e = trim_history[active_trim_idx];
+            e.width = std::max(e.width, current_full_w);
+            e.height = std::max(e.height, current_full_h);
+            e.stable_count = 0u;
+            e.shrink_streak = 0u;
+            e.shrink_max_w = 0u;
+            e.shrink_max_h = 0u;
+        }
+        trim_split_aborted = true;
+        if (current_depth_discarded && depth_surf) {
+            depth_surf->runtime.MarkFullClearDepthRead(depth_surf->addr, depth_surf->width,
+                                                       depth_surf->height, 180u);
+            depth_surf->full_clear_dead_store_streak = 0u;
+        }
+    }
+
+    PassLoadOverrides eff_overrides = load_overrides;
+    if (same_pass_trim_split) {
+        eff_overrides.discard_color_load = false;
+        eff_overrides.discard_depth_load = false;
+        eff_overrides.discard_stencil_load = false;
     }
 
     const bool same_depth_stencil_upgrade =
@@ -140,10 +253,10 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
         bool started_with_full_clear = false;
         bool pass_owns_full_clear = false;
         if (depth_surf) {
-            const bool full_clear_depth = depth_needs_clear || load_overrides.discard_depth_load;
+            const bool full_clear_depth = depth_needs_clear || eff_overrides.discard_depth_load;
             const bool full_clear_stencil = !has_stencil_att || depth_needs_clear ||
                                             stencil_plan.virtual_plane ||
-                                            load_overrides.discard_stencil_load;
+                                            eff_overrides.discard_stencil_load;
             started_with_full_clear = full_clear_depth && full_clear_stencil;
             pass_owns_full_clear =
                 started_with_full_clear ||
@@ -157,7 +270,7 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                 // Mid-pass virtual-stencil upgrade on the same render pass is not a cross-pass
                 // depth read; keep streak & full-clear ownership intact so full_clear_dontcare
                 // can promote (once active, stencil stays on-chip and upgrades do not occur).
-            } else if (load_overrides.depth_overwrite_only) {
+            } else if (eff_overrides.depth_overwrite_only) {
                 if (depth_surf->last_depth_pass_discarded) {
                     clear_after_discard = true;
                 }
@@ -167,7 +280,7 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                 depth_surf->full_clear_dead_store_streak = 0u;
             }
             ++depth_surf->depth_pass_count_in_frame;
-            if (!depth_needs_clear && !load_overrides.discard_depth_load) {
+            if (!depth_needs_clear && !eff_overrides.discard_depth_load) {
                 depth_surf->depth_loaded_in_frame = true;
                 depth_surf->single_pass_clear_streak = 0;
                 depth_surf->runtime.MarkPersistentDepth(depth_surf->addr, depth_surf->width,
@@ -180,12 +293,12 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                         const u32 ch = std::max<u32>(1u, static_cast<u32>(color_tex.height) >> color_lvl);
                         const u32 dw = std::max<u32>(1u, static_cast<u32>(depth_tex.width) >> depth_lvl);
                         const u32 dh = std::max<u32>(1u, static_cast<u32>(depth_tex.height) >> depth_lvl);
-                        target_w = std::min(cw, dw);
-                        target_h = std::min(ch, dh);
+                        full_w = std::min(cw, dw);
+                        full_h = std::min(ch, dh);
                         mismatched_dims = (cw != dw || ch != dh);
                     } else if (depth_tex) {
-                        target_w = std::max<u32>(1u, static_cast<u32>(depth_tex.width) >> depth_lvl);
-                        target_h = std::max<u32>(1u, static_cast<u32>(depth_tex.height) >> depth_lvl);
+                        full_w = std::max<u32>(1u, static_cast<u32>(depth_tex.width) >> depth_lvl);
+                        full_h = std::max<u32>(1u, static_cast<u32>(depth_tex.height) >> depth_lvl);
                     }
                     has_stencil_att =
                         depth_tex != nil &&
@@ -209,6 +322,74 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
             return;
         }
 
+        const u32 clamped_draw_r =
+            (!shadow_rendering && full_w > 0u) ? std::min(draw_r, full_w) : full_w;
+        const u32 clamped_draw_t =
+            (!shadow_rendering && full_h > 0u) ? std::min(draw_t, full_h) : full_h;
+        const bool discard_depth_store_plan =
+            (depth_tex != nil) &&
+            ((depth_tex.storageMode == MTLStorageModeMemoryless) || full_clear_dontcare);
+
+        u32 target_w = full_w;
+        u32 target_h = full_h;
+        bool is_trimmed = false;
+        int trim_idx = -1;
+        const bool trim_candidate =
+            !shadow_rendering && !same_pass_trim_split && !same_depth_stencil_upgrade &&
+            full_w >= 256u && full_h >= 256u &&
+            !(stencil_plan.virtual_plane && stencil_plan.store);
+        if (trim_candidate) {
+            u32 req_clear_w = 0u;
+            u32 req_clear_h = 0u;
+            if (color_needs_clear) {
+                const u32 cw = color_surf->PendingClearWidth();
+                const u32 ch = color_surf->PendingClearHeight();
+                if (cw == 0u || ch == 0u) {
+                    req_clear_w = full_w;
+                    req_clear_h = full_h;
+                } else {
+                    req_clear_w = std::max(req_clear_w, std::min(cw, full_w));
+                    req_clear_h = std::max(req_clear_h, std::min(ch, full_h));
+                }
+            }
+            if (depth_needs_clear) {
+                if (!discard_depth_store_plan) {
+                    const u32 dw = depth_surf->PendingClearWidth();
+                    const u32 dh = depth_surf->PendingClearHeight();
+                    if (dw == 0u || dh == 0u) {
+                        req_clear_w = full_w;
+                        req_clear_h = full_h;
+                    } else {
+                        req_clear_w = std::max(req_clear_w, std::min(dw, full_w));
+                        req_clear_h = std::max(req_clear_h, std::min(dh, full_h));
+                    }
+                } else {
+                    const auto [min_dw, min_dh] =
+                        MinActiveExtentForDiscardDepth(depth_surf, full_w, full_h);
+                    req_clear_w = std::max(req_clear_w, min_dw);
+                    req_clear_h = std::max(req_clear_h, min_dh);
+                }
+            }
+            const u32 color_addr = color_surf ? static_cast<u32>(color_surf->addr) : 0u;
+            const u32 depth_addr = depth_surf ? static_cast<u32>(depth_surf->addr) : 0u;
+            trim_idx = FindOrCreateTrimEntry(color_addr, depth_addr,
+                                             static_cast<u16>(color_lvl),
+                                             static_cast<u16>(depth_lvl), full_w, full_h,
+                                             QuantizeKey128(clamped_draw_r),
+                                             QuantizeKey128(clamped_draw_t));
+            const TrimEntry& e = trim_history[trim_idx];
+            const u32 min_stable = discard_depth_store_plan ? 4u : 2u;
+            if (e.stable_count >= min_stable) {
+                const u32 tw = AlignUp32(std::max({e.width, clamped_draw_r, req_clear_w}), full_w);
+                const u32 th = AlignUp32(std::max({e.height, clamped_draw_t, req_clear_h}), full_h);
+                if (tw < full_w || th < full_h) {
+                    target_w = tw;
+                    target_h = th;
+                    is_trimmed = true;
+                }
+            }
+        }
+
         MTLPixelFormat color_fmt = MTLPixelFormatInvalid;
         MTLPixelFormat depth_fmt = MTLPixelFormatInvalid;
         MTLPixelFormat stencil_fmt = MTLPixelFormatInvalid;
@@ -222,7 +403,7 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                 desc.defaultRasterSampleCount = 1;
                 return;
             }
-            if (mismatched_dims) {
+            if (mismatched_dims || is_trimmed) {
                 desc.renderTargetWidth = target_w;
                 desc.renderTargetHeight = target_h;
             }
@@ -242,7 +423,7 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                     att.loadAction = MTLLoadActionClear;
                     att.clearColor = MTLClearColorMake(cv.color[0], cv.color[1], cv.color[2],
                                                        clear_alpha);
-                } else if (load_overrides.discard_color_load) {
+                } else if (eff_overrides.discard_color_load) {
                     const double clear_alpha =
                         (color_surf->pixel_format == VideoCore::PixelFormat::RGB565 ||
                          color_surf->pixel_format == VideoCore::PixelFormat::RGB8)
@@ -276,7 +457,7 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                 if (depth_needs_clear) {
                     desc.depthAttachment.loadAction = MTLLoadActionClear;
                     desc.depthAttachment.clearDepth = dv.depth;
-                } else if (is_memoryless || load_overrides.discard_depth_load ||
+                } else if (is_memoryless || eff_overrides.discard_depth_load ||
                            clear_after_discard) {
                     desc.depthAttachment.loadAction = MTLLoadActionClear;
                     desc.depthAttachment.clearDepth = 1.0;
@@ -299,7 +480,7 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                         // on-chip tile clear (zero DRAM read!) and only store if writes occur.
                         desc.stencilAttachment.loadAction = MTLLoadActionClear;
                         desc.stencilAttachment.clearStencil = stencil_plan.value;
-                    } else if (is_memoryless || load_overrides.discard_stencil_load ||
+                    } else if (is_memoryless || eff_overrides.discard_stencil_load ||
                                clear_after_discard) {
                         desc.stencilAttachment.loadAction = MTLLoadActionClear;
                         desc.stencilAttachment.clearStencil = 0;
@@ -368,6 +549,13 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
         current_depth_level = depth_lvl;
         current_width = std::max<u32>(1u, target_w);
         current_height = std::max<u32>(1u, target_h);
+        current_full_w = std::max<u32>(1u, full_w);
+        current_full_h = std::max<u32>(1u, full_h);
+        current_trimmed = is_trimmed;
+        active_trim_idx = trim_idx;
+        pass_max_r = clamped_draw_r;
+        pass_max_t = clamped_draw_t;
+        trim_split_aborted = false;
         if (shadow_rendering) {
             if (color_surf_in) {
                 color_surf_in->InvalidateUniformClear();
@@ -454,6 +642,47 @@ void RenderManager::EndRendering() {
         current_depth = nil;
         current_color_level = 0;
         current_depth_level = 0;
+        if (active_trim_idx >= 0 && active_trim_idx < static_cast<int>(kTrimHistorySize) &&
+            !trim_split_aborted && pass_max_r > 0u && pass_max_t > 0u) {
+            TrimEntry& e = trim_history[active_trim_idx];
+            const u32 obs_w = AlignUp32(pass_max_r, current_full_w);
+            const u32 obs_h = AlignUp32(pass_max_t, current_full_h);
+            if (e.width == 0u || obs_w > e.width || obs_h > e.height) {
+                e.width = std::max(e.width, obs_w);
+                e.height = std::max(e.height, obs_h);
+                e.stable_count = 1u;
+                e.shrink_streak = 0u;
+                e.shrink_max_w = 0u;
+                e.shrink_max_h = 0u;
+            } else {
+                if (e.stable_count < 32u) {
+                    ++e.stable_count;
+                }
+                if (obs_w < e.width || obs_h < e.height) {
+                    e.shrink_max_w = std::max(e.shrink_max_w, obs_w);
+                    e.shrink_max_h = std::max(e.shrink_max_h, obs_h);
+                    ++e.shrink_streak;
+                    if (e.shrink_streak >= 60u) {
+                        e.width = e.shrink_max_w;
+                        e.height = e.shrink_max_h;
+                        e.shrink_streak = 0u;
+                        e.shrink_max_w = 0u;
+                        e.shrink_max_h = 0u;
+                    }
+                } else {
+                    e.shrink_streak = 0u;
+                    e.shrink_max_w = 0u;
+                    e.shrink_max_h = 0u;
+                }
+            }
+        }
+        active_trim_idx = -1;
+        pass_max_r = 0u;
+        pass_max_t = 0u;
+        current_full_w = 1u;
+        current_full_h = 1u;
+        current_trimmed = false;
+        trim_split_aborted = false;
         current_width = 1;
         current_height = 1;
         current_shadow_pass = false;

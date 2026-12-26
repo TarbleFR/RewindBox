@@ -369,14 +369,19 @@ public:
     u32 GetResScale() const noexcept { return res_scale; }
     u32 GetInternalBytesPerPixel() const noexcept { return traits.native_bpp; }
 
-    /// Pending TBDR tile clear fusion
+    /// Pending TBDR tile clear fusion (0x0 = full texture clear required)
     bool HasPendingClear() const noexcept { return has_pending_clear; }
     const VideoCore::ClearValue& PendingClearValue() const noexcept { return pending_clear_value; }
+    u32 PendingClearWidth() const noexcept { return pending_clear_w; }
+    u32 PendingClearHeight() const noexcept { return pending_clear_h; }
     VideoCore::ClearValue ConsumePendingClear() noexcept {
         has_pending_clear = false;
+        pending_clear_w = 0u;
+        pending_clear_h = 0u;
         return pending_clear_value;
     }
-    void SetPendingClear(const VideoCore::ClearValue& val) noexcept;
+    void SetPendingClear(const VideoCore::ClearValue& val, u32 clear_w = 0u,
+                         u32 clear_h = 0u) noexcept;
     bool IsUniformClearValid() const noexcept { return uniform_clear_valid; }
     const VideoCore::ClearValue& UniformClearValue() const noexcept { return uniform_clear_value; }
     void InvalidateUniformClear() noexcept { uniform_clear_valid = false; }
@@ -520,6 +525,8 @@ public:
     bool is_memoryless{false};
     bool has_pending_clear{false};
     VideoCore::ClearValue pending_clear_value{};
+    u32 pending_clear_w{0};
+    u32 pending_clear_h{0};
     bool uniform_clear_valid{false};
     VideoCore::ClearValue uniform_clear_value{};
     // Virtual stencil plane (TBDR bandwidth win without losing depth fidelity).

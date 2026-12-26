@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <array>
 #include <functional>
 
 #include "common/common_types.h"
@@ -50,7 +51,7 @@ public:
     /// `color_surf` and `depth_surf` must be freshly resolved from RasterizerCache after all
     /// slot_surfaces insertions for this draw (never cached across SlotVector::Reserve()).
     void BeginRendering(const Framebuffer* framebuffer, Surface* color_surf, Surface* depth_surf,
-                        Common::Rectangle<u32> render_rect, bool shadow_rendering = false,
+                        Common::Rectangle<u32> draw_scissor, bool shadow_rendering = false,
                         const StencilPlan& stencil_plan = {}, bool keep_open_depth = false,
                         const PassLoadOverrides& load_overrides = {});
 
@@ -129,13 +130,44 @@ private:
     void* current_depth{nullptr};
 #endif
 
+    static constexpr u32 kTrimHistorySize = 32u;
+    struct TrimEntry {
+        u32 color_addr{0};
+        u32 depth_addr{0};
+        u16 color_level{0};
+        u16 depth_level{0};
+        u32 full_w{0};
+        u32 full_h{0};
+        u32 first_key_r{0};
+        u32 first_key_t{0};
+        u32 width{0};
+        u32 height{0};
+        u32 stable_count{0};
+        u32 shrink_max_w{0};
+        u32 shrink_max_h{0};
+        u32 shrink_streak{0};
+        u64 last_use_gen{0};
+    };
+
+    int FindOrCreateTrimEntry(u32 color_addr, u32 depth_addr, u16 color_lvl, u16 depth_lvl,
+                              u32 full_w, u32 full_h, u32 first_key_r, u32 first_key_t) noexcept;
+
     u32 current_color_level{0};
     u32 current_depth_level{0};
     u32 current_width{1};
     u32 current_height{1};
+    u32 current_full_w{1};
+    u32 current_full_h{1};
     bool current_shadow_pass{false};
     bool current_stencil_stored{true};
     bool current_depth_discarded{false};
+    bool current_trimmed{false};
+    bool trim_split_aborted{false};
+    int active_trim_idx{-1};
+    u32 pass_max_r{0};
+    u32 pass_max_t{0};
+    u64 trim_use_gen{0};
+    std::array<TrimEntry, kTrimHistorySize> trim_history{};
     u32 pass_draws{0};
     u32 kept_open_frames{0};
     u64 pass_generation{0};

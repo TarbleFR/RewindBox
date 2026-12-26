@@ -1289,7 +1289,10 @@ bool TextureRuntime::PropagateClear(Surface& source, Surface& dest, u32 src_leve
     if (dest.IsPinned()) {
         dest.RotateSlot();
     }
-    dest.SetPendingClear(source.PendingClearValue());
+    const bool same_dims = (dest.GetScaledWidth() == source.GetScaledWidth() &&
+                            dest.GetScaledHeight() == source.GetScaledHeight());
+    dest.SetPendingClear(source.PendingClearValue(), same_dims ? source.PendingClearWidth() : 0u,
+                         same_dims ? source.PendingClearHeight() : 0u);
     return true;
 }
 
@@ -1446,7 +1449,12 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
         if (id<MTLTexture> tex = surface.Texture(); tex && renderpass_cache.UsesTexture(tex)) {
             renderpass_cache.EndRendering();
         }
-        surface.SetPendingClear(clear.value);
+        if (exact_full_surface) {
+            surface.SetPendingClear(clear.value, 0u, 0u);
+        } else {
+            surface.SetPendingClear(clear.value, std::min<u32>(w, clear.texture_rect.right),
+                                    std::min<u32>(h, clear.texture_rect.top));
+        }
         if (surface.pixel_format == PixelFormat::D24S8) {
             surface.stencil_virtual = true;
             surface.stencil_value = clear.value.stencil;
@@ -2146,6 +2154,8 @@ Surface::Surface(Surface&& other) noexcept
       is_memoryless{std::exchange(other.is_memoryless, false)},
       has_pending_clear{std::exchange(other.has_pending_clear, false)},
       pending_clear_value{std::exchange(other.pending_clear_value, VideoCore::ClearValue{})},
+      pending_clear_w{std::exchange(other.pending_clear_w, 0u)},
+      pending_clear_h{std::exchange(other.pending_clear_h, 0u)},
       uniform_clear_valid{std::exchange(other.uniform_clear_valid, false)},
       uniform_clear_value{std::exchange(other.uniform_clear_value, VideoCore::ClearValue{})},
       stencil_virtual{std::exchange(other.stencil_virtual, false)},
@@ -2227,7 +2237,8 @@ void Surface::DetachAllPins() noexcept {
     ring_slots.clear();
 }
 
-void Surface::SetPendingClear(const VideoCore::ClearValue& val) noexcept {
+void Surface::SetPendingClear(const VideoCore::ClearValue& val, u32 clear_w,
+                              u32 clear_h) noexcept {
     if (uniform_clear_valid && !has_pending_clear && !HasDeferredBlit() && !IsPinned()) {
         if (IsDepthFormat(traits.native)) {
             const bool depth_same = std::fabs(val.depth - uniform_clear_value.depth) <= 1e-6f;
@@ -2255,6 +2266,15 @@ void Surface::SetPendingClear(const VideoCore::ClearValue& val) noexcept {
         }
     }
     uniform_clear_valid = false;
+    if (has_pending_clear) {
+        pending_clear_w =
+            (pending_clear_w == 0u || clear_w == 0u) ? 0u : std::max(pending_clear_w, clear_w);
+        pending_clear_h =
+            (pending_clear_h == 0u || clear_h == 0u) ? 0u : std::max(pending_clear_h, clear_h);
+    } else {
+        pending_clear_w = clear_w;
+        pending_clear_h = clear_h;
+    }
     has_pending_clear = true;
     pending_clear_value = val;
     MarkCopyViewDirty();
@@ -2304,6 +2324,8 @@ void Surface::MaterializeDeferredBlit() {
         .dst_rect = deferred_blit.dst_rect,
     };
     has_pending_clear = false;
+    pending_clear_w = 0u;
+    pending_clear_h = 0u;
     InvalidateUniformClear();
     MarkCopyViewDirty();
     EnsureCurrentHandle();
@@ -2534,6 +2556,8 @@ void Surface::PrepareForRecycle() noexcept {
     DetachAllPins();
     populated_by_copy = false;
     has_pending_clear = false;
+    pending_clear_w = 0u;
+    pending_clear_h = 0u;
     InvalidateUniformClear();
     stencil_virtual = false;
     stencil_value = 0;
