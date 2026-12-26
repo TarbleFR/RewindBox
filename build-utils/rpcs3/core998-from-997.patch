@@ -1,0 +1,750 @@
+diff --git a/rpcs3/Emu/Cell/PPUThread.cpp b/rpcs3/Emu/Cell/PPUThread.cpp
+index 31d09d4..7395d1b 100644
+--- a/rpcs3/Emu/Cell/PPUThread.cpp
++++ b/rpcs3/Emu/Cell/PPUThread.cpp
+@@ -52,6 +52,7 @@
+ #endif
+ #include <llvm/IR/Verifier.h>
+ #include <llvm/Transforms/Utils/BasicBlockUtils.h>
++#include <llvm/Transforms/Utils/Cloning.h>
+ #include <llvm/Analysis/CGSCCPassManager.h>
+ #include <llvm/Analysis/LoopAnalysisManager.h>
+ #include <llvm/Passes/PassBuilder.h>
+@@ -6632,6 +6633,14 @@ static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module
+ 
+ 		// Translate functions
+ 		// Start with the lowest bound of the module, function list is sorted
++#ifdef RPCS3_IOS
++		const bool defer_ppu_extended = (ppu_pipeline == ppu_llvm_pipeline_type::extended);
++		std::vector<std::pair<llvm::Function*, u32>> translated_funcs;
++		if (defer_ppu_extended)
++		{
++			translated_funcs.reserve(module_part.get_funcs().size());
++		}
++#endif
+ 		for (const auto& mod_func : module_part.get_funcs())
+ 		{
+ 			if (Emu.IsStopped())
+@@ -6654,7 +6663,11 @@ static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module
+ 
+ 				// Translate
+ 				const u64 translate_started = utils::get_tsc();
++#ifdef RPCS3_IOS
++				[[maybe_unused]] const auto func = translator.Translate(mod_func, defer_ppu_extended);
++#else
+ 				[[maybe_unused]] const auto func = translator.Translate(mod_func);
++#endif
+ 				jit_phase::g_counters.add(jit_phase::ppu_translate, utils::get_tsc() - translate_started, mod_func.size);
+ 
+ 				if (func)
+@@ -6663,7 +6676,11 @@ static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module
+ 					// Run optimization passes
+ 					fpm.run(*func, fam);
+ #elif defined(RPCS3_IOS)
+-					if (run_ir_passes)
++					if (defer_ppu_extended)
++					{
++						translated_funcs.emplace_back(func, mod_func.size);
++					}
++					else if (run_ir_passes)
+ 					{
+ 						const u64 opt_started = utils::get_tsc();
+ 						fpm_selected.run(*func, fam);
+@@ -6679,6 +6696,92 @@ static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module
+ 			}
+ 		}
+ 
++#ifdef RPCS3_IOS
++		if (defer_ppu_extended)
++		{
++			// Core 998: bounded intra-module inlining of small direct GHC leaf/thunk targets before
++			// GHC_frame_preservation_pass. All __0x... symbols retain external linkage for __resolve_symbols.
++			auto is_inline_safe_ppu = [&](const llvm::Function* caller, const llvm::Function* callee, const llvm::CallInst* ci) -> bool
++			{
++				if (!callee || callee == caller || callee->isDeclaration())
++					return false;
++				if (callee->getCallingConv() != CallingConv::GHC || ci->getCallingConv() != CallingConv::GHC || ci->isMustTailCall())
++					return false;
++				const auto name = callee->getName();
++				if (!name.starts_with("__0x") || callee->hasFnAttribute(Attribute::NoInline))
++					return false;
++				if (translator.IsFauxFunction(name.str()))
++					return false;
++				if (callee->isVarArg() || callee->getFunctionType() != caller->getFunctionType())
++					return false;
++				if (callee->size() > 4 || callee->getInstructionCount() > 32)
++					return false;
++				if (caller->getInstructionCount() + callee->getInstructionCount() > 256)
++					return false;
++				for (const auto& bb : *callee)
++				{
++					for (const auto& inst : bb)
++					{
++						if (const auto* sub_ci = dyn_cast<CallInst>(&inst))
++						{
++							if (sub_ci->isInlineAsm() || sub_ci->isMustTailCall())
++								return false;
++							const llvm::Function* sub_fn = sub_ci->getCalledFunction();
++							if (sub_fn && !sub_fn->isIntrinsic() && sub_fn->getCallingConv() != CallingConv::GHC && sub_fn->getName() != "__check")
++								return false;
++						}
++					}
++				}
++				return true;
++			};
++
++			std::unordered_set<const llvm::Function*> mutated_callers;
++			for (const auto& [caller, _] : translated_funcs)
++			{
++				if (!caller || caller->isDeclaration() || caller->getCallingConv() != CallingConv::GHC)
++					continue;
++				std::vector<llvm::CallInst*> sites;
++				for (auto& bb : *caller)
++				{
++					for (auto& inst : bb)
++					{
++						auto* ci = dyn_cast<CallInst>(&inst);
++						if (!ci)
++							continue;
++						const llvm::Function* callee = ci->getCalledFunction();
++						if (!mutated_callers.contains(callee) && is_inline_safe_ppu(caller, callee, ci))
++						{
++							sites.push_back(ci);
++							if (sites.size() >= 2)
++								break;
++						}
++					}
++					if (sites.size() >= 2)
++						break;
++				}
++				for (llvm::CallInst* ci : sites)
++				{
++					const llvm::Function* callee = ci->getCalledFunction();
++					if (!callee || mutated_callers.contains(callee) || !is_inline_safe_ppu(caller, callee, ci))
++						continue;
++					InlineFunctionInfo ifi;
++					if (InlineFunction(*ci, ifi).isSuccess())
++					{
++						mutated_callers.insert(caller);
++					}
++				}
++			}
++
++			for (const auto& [func, func_size] : translated_funcs)
++			{
++				translator.RunTransforms(*func);
++				const u64 opt_started = utils::get_tsc();
++				fpm_selected.run(*func, fam);
++				jit_phase::g_counters.add(jit_phase::ppu_opt, utils::get_tsc() - opt_started, func_size);
++			}
++		}
++#endif
++
+ 		// Run this only in one module for all functions compiled
+ 		if (module_part.jit_bounds)
+ 		{
+diff --git a/rpcs3/Emu/Cell/PPUTranslator.cpp b/rpcs3/Emu/Cell/PPUTranslator.cpp
+index f5a7524..b5edcf4 100644
+--- a/rpcs3/Emu/Cell/PPUTranslator.cpp
++++ b/rpcs3/Emu/Cell/PPUTranslator.cpp
+@@ -56,7 +56,9 @@ PPUTranslator::PPUTranslator(LLVMContext& context, Module* _module, const ppu_mo
+ 		std::vector<std::string> faux_functions_list;
+ 		for (const auto& a : g_fxo->get<ppu_patch_block_registry_t>().block_addresses)
+ 		{
+-			faux_functions_list.push_back(fmt::format("__0x%x", a));
++			auto name = fmt::format("__0x%x", a);
++			m_faux_functions.insert(name);
++			faux_functions_list.push_back(std::move(name));
+ 		}
+ 
+ 		aarch64::GHC_frame_preservation_pass::config_t config =
+@@ -210,7 +212,7 @@ Type* PPUTranslator::GetContextType()
+ u32 ppu_get_far_jump(u32 pc);
+ bool ppu_test_address_may_be_mmio(std::span<const be_t<u32>> insts);
+ 
+-Function* PPUTranslator::Translate(const ppu_function& info)
++Function* PPUTranslator::Translate(const ppu_function& info, bool defer_transforms)
+ {
+ 	// Instruction address is (m_addr + base)
+ 	const u64 base = m_reloc ? m_reloc->addr : 0;
+@@ -346,7 +348,10 @@ Function* PPUTranslator::Translate(const ppu_function& info)
+ 		}
+ 	}
+ 
+-	run_transforms(*m_function);
++	if (!defer_transforms)
++	{
++		run_transforms(*m_function);
++	}
+ 	return m_function;
+ }
+ 
+@@ -469,7 +474,10 @@ Function* PPUTranslator::GetSymbolResolver(const ppu_module<lv2_obj>& info)
+ 
+ 	m_ir->CreateRetVoid();
+ 
+-	run_transforms(*m_function);
++	if (!defer_transforms)
++	{
++		run_transforms(*m_function);
++	}
+ 	return m_function;
+ }
+ 
+diff --git a/rpcs3/Emu/Cell/PPUTranslator.h b/rpcs3/Emu/Cell/PPUTranslator.h
+index eb05475..e5e5cca 100644
+--- a/rpcs3/Emu/Cell/PPUTranslator.h
++++ b/rpcs3/Emu/Cell/PPUTranslator.h
+@@ -7,6 +7,7 @@
+ #include "PPUAnalyser.h"
+ 
+ #include "util/types.hpp"
++#include <unordered_set>
+ 
+ template <typename T>
+ struct ppu_module;
+@@ -74,6 +75,7 @@ class PPUTranslator final : public cpu_translator
+ 
+ 	llvm::Value* nan_vec4;
+ 	bool m_may_be_mmio = false;
++	std::unordered_set<std::string> m_faux_functions;
+ 
+ #define DEF_VALUE(loc, glb, pos)\
+ 	llvm::Value*& loc = m_locals[pos];\
+@@ -346,7 +348,9 @@ public:
+ 	llvm::Type* GetContextType();
+ 
+ 	// Parses PPU opcodes and translate them into LLVM IR
+-	llvm::Function* Translate(const ppu_function& info);
++	llvm::Function* Translate(const ppu_function& info, bool defer_transforms = false);
++	void RunTransforms(llvm::Function& func) { run_transforms(func); }
++	bool IsFauxFunction(const std::string& name) const { return m_faux_functions.contains(name); }
+ 	llvm::Function* GetSymbolResolver(const ppu_module<lv2_obj>& info);
+ 
+ 	void MFVSCR(ppu_opcode_t op);
+diff --git a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+index a51efa6..a547a93 100644
+--- a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
++++ b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+@@ -30,6 +30,7 @@
+ #include "SPUInterpreter.h"
+ #include <algorithm>
+ #include <thread>
++#include <unordered_set>
+ 
+ #include "util/v128.hpp"
+ #include "util/simd.hpp"
+@@ -72,6 +73,7 @@ bool should_emit_spu_compile_diagnostic() noexcept
+ #include <llvm/IR/Verifier.h>
+ #include <llvm/TargetParser/Host.h>
+ #include <llvm/Transforms/Utils/BasicBlockUtils.h>
++#include <llvm/Transforms/Utils/Cloning.h>
+ #include <llvm/Analysis/CGSCCPassManager.h>
+ #include <llvm/Analysis/LoopAnalysisManager.h>
+ #include <llvm/IR/PassManager.h>
+@@ -4823,7 +4825,7 @@ public:
+ 				fpm.addPass(createFunctionToLoopPassAdaptor(std::move(lpm), /*UseMemorySSA=*/true));
+ 				fpm.addPass(GVNPass());
+ 				fpm.addPass(BDCEPass());
+-				fpm.addPass(LoopUnrollPass(LoopUnrollOptions(/*OptLevel=*/2).setPartial(true).setRuntime(false).setUpperBound(true).setPeeling(true)));
++				fpm.addPass(LoopUnrollPass(LoopUnrollOptions(/*OptLevel=*/2).setPartial(true).setRuntime(true).setUpperBound(true).setPeeling(true)));
+ 				fpm.addPass(SLPVectorizerPass());
+ 				fpm.addPass(VectorCombinePass());
+ 				fpm.addPass(InstCombinePass());
+@@ -4842,6 +4844,86 @@ public:
+ 			fpm_arm64_post.addPass(ADCEPass());
+ #endif
+ 
++			// Core 998: bounded intra-module inlining of small internal __spu-cx chunks before GHC lowering
++			// so SROA/EarlyCSE/GVN/DSE eliminate spu_thread::gpr[] spill/reload roundtrips across chunk edges.
++			if (g_cfg.core.spu_llvm_pipeline == spu_llvm_pipeline_type::upstream)
++			{
++				auto is_inline_safe_chunk = [&](const llvm::Function* caller, const llvm::Function* callee, const llvm::CallInst* ci) -> bool
++				{
++					if (!callee || callee == caller || callee == main_func || callee == m_test_state || callee == m_dispatch)
++						return false;
++					if (!callee->hasInternalLinkage() || callee->isDeclaration())
++						return false;
++					if (callee->getCallingConv() != llvm::CallingConv::GHC || ci->getCallingConv() != llvm::CallingConv::GHC)
++						return false;
++					if (ci->isMustTailCall() || !callee->getName().starts_with("__spu-cx") || callee->hasFnAttribute(llvm::Attribute::NoInline))
++						return false;
++					if (callee->isVarArg() || callee->getFunctionType() != caller->getFunctionType())
++						return false;
++					if (callee->size() > 4 || callee->getInstructionCount() > 48)
++						return false;
++					if (caller->getInstructionCount() + callee->getInstructionCount() > 384)
++						return false;
++					for (const auto& bb : *callee)
++					{
++						for (const auto& inst : bb)
++						{
++							if (const auto* sub_ci = llvm::dyn_cast<llvm::CallInst>(&inst))
++							{
++								if (sub_ci->isInlineAsm() || sub_ci->isMustTailCall())
++									return false;
++							}
++						}
++					}
++					return true;
++				};
++
++				std::unordered_set<const llvm::Function*> mutated_callers;
++				u32 spu_inlines = 0;
++				constexpr u32 max_spu_inlines = 32;
++				for (const auto& func : m_functions)
++				{
++					if (spu_inlines >= max_spu_inlines)
++						break;
++					llvm::Function* caller = func.second.fn ? func.second.fn : func.second.chunk;
++					if (!caller || caller->isDeclaration() || caller->getCallingConv() != llvm::CallingConv::GHC)
++						continue;
++					std::vector<llvm::CallInst*> sites;
++					for (auto& bb : *caller)
++					{
++						for (auto& inst : bb)
++						{
++							auto* ci = llvm::dyn_cast<llvm::CallInst>(&inst);
++							if (!ci)
++								continue;
++							const llvm::Function* callee = ci->getCalledFunction();
++							if (!mutated_callers.contains(callee) && is_inline_safe_chunk(caller, callee, ci))
++							{
++								sites.push_back(ci);
++								if (sites.size() >= 4)
++									break;
++							}
++						}
++						if (sites.size() >= 4)
++							break;
++					}
++					for (llvm::CallInst* ci : sites)
++					{
++						if (spu_inlines >= max_spu_inlines)
++							break;
++						const llvm::Function* callee = ci->getCalledFunction();
++						if (!callee || mutated_callers.contains(callee) || !is_inline_safe_chunk(caller, callee, ci))
++							continue;
++						llvm::InlineFunctionInfo ifi;
++						if (llvm::InlineFunction(*ci, ifi).isSuccess())
++						{
++							mutated_callers.insert(caller);
++							++spu_inlines;
++						}
++					}
++				}
++			}
++
+ 			for (auto& f : *m_module)
+ 			{
+ 				run_transforms(f);
+@@ -4874,6 +4956,9 @@ public:
+ 				}
+ #endif
+ 			}
++
++			// Core 998: optimize the entry wrapper and its 96-byte NEON checksum loop as well.
++			fpm.run(*main_func, fam);
+ 		}
+ 
+ #ifdef RPCS3_IOS
+@@ -9355,7 +9440,7 @@ public:
+ 	value_t<f32[4]> clamp_positive_smax(value_t<f32[4]> v, std::optional<llvm::KnownFPClass> known_opt = std::nullopt)
+ 	{
+ 		constexpr auto overflow_classes = llvm::FPClassTest::fcNan | llvm::FPClassTest::fcPosInf;
+-		const auto known = known_opt.value_or(get_known_fp_class<3>(v, overflow_classes));
++		const auto known = known_opt.value_or(get_known_fp_class<4>(v, overflow_classes));
+ 		
+ 		if (known.isKnownNever(overflow_classes))
+ 			return v;
+@@ -9366,7 +9451,7 @@ public:
+ 	value_t<f32[4]> clamp_negative_smax(value_t<f32[4]> v, std::optional<llvm::KnownFPClass> known_opt = std::nullopt)
+ 	{
+ 		constexpr auto overflow_classes = llvm::FPClassTest::fcNan | llvm::FPClassTest::fcNegInf;
+-		const auto known = known_opt.value_or(get_known_fp_class<3>(v, overflow_classes));
++		const auto known = known_opt.value_or(get_known_fp_class<4>(v, overflow_classes));
+ 
+ 		if (known.isKnownNever(overflow_classes))
+ 			return v;
+@@ -9376,7 +9461,7 @@ public:
+ 
+ 	value_t<f32[4]> clamp_smax(value_t<f32[4]> v, std::optional<llvm::KnownFPClass> known_opt = std::nullopt)
+ 	{
+-		const auto known = known_opt.value_or(get_known_fp_class<3>(v, llvm::FPClassTest::fcNan | llvm::FPClassTest::fcInf));
++		const auto known = known_opt.value_or(get_known_fp_class<4>(v, llvm::FPClassTest::fcNan | llvm::FPClassTest::fcInf));
+ 
+ #ifdef ARCH_X64
+ 		// Avoid pessimation when full clamping isn't needed
+@@ -9990,15 +10075,15 @@ public:
+ 
+ 	value_t<f32[4]> fma32x4(value_t<f32[4]> a, value_t<f32[4]> b, value_t<f32[4]> c)
+ 	{
+-		const auto a_known = get_known_fp_class<2>(a, spu_zero_fp_classes);
+-		const auto b_known = get_known_fp_class<2>(b, spu_zero_fp_classes);
++		const auto a_known = get_known_fp_class<4>(a, spu_zero_fp_classes);
++		const auto b_known = get_known_fp_class<4>(b, spu_zero_fp_classes);
+ 
+ 		return fma32x4(a, b, c, a_known, b_known);
+ 	}
+ 
+ 	value_t<f32[4]> fma32x4(value_t<f32[4]> a, value_t<f32[4]> b, value_t<f32[4]> c, llvm::KnownFPClass a_known, llvm::KnownFPClass b_known)
+ 	{
+-		const auto c_known = get_known_fp_class<2>(c, spu_zero_fp_classes);
++		const auto c_known = get_known_fp_class<4>(c, spu_zero_fp_classes);
+ 
+ 		// Optimization: Emit only a floating multiply if the addend is zero
+ 		// This is odd since SPU code could just use the FM instruction, but it seems common enough
+diff --git a/rpcs3/Emu/RSX/Common/texture_cache.h b/rpcs3/Emu/RSX/Common/texture_cache.h
+index 3cf0665..33f07f0 100644
+--- a/rpcs3/Emu/RSX/Common/texture_cache.h
++++ b/rpcs3/Emu/RSX/Common/texture_cache.h
+@@ -4167,8 +4167,14 @@ namespace rsx
+ 				}
+ 			}
+ 			// The first reuse of each (slot, key) of the boot, then the sampled hits (IOSTextureLookupMemo.h).
+-			const bool first_reuse = found.value && memo_mode != memo::mode::verify_all &&
+-				memo::verify_first_reuse.load(std::memory_order_relaxed) && m_lookup_memo.first_reuse(index, key);
++			// Core 998: probe m_seen once per stored entry and reuse cached bound_start/bound_length on hits.
++			const bool check_first_reuse = found.value && found.needs_first_reuse &&
++				memo_mode != memo::mode::verify_all && memo::verify_first_reuse.load(std::memory_order_relaxed);
++			const bool first_reuse = check_first_reuse && m_lookup_memo.first_reuse(index, key);
++			if (check_first_reuse)
++			{
++				m_lookup_memo.mark_seen_verified(found.index);
++			}
+ 			const bool verify = found.value && (memo::should_verify(memo_mode, memo::boot_hits.fetch_add(1, std::memory_order_relaxed)) || first_reuse);
+ 			if (first_reuse)
+ 			{
+@@ -4178,9 +4184,10 @@ namespace rsx
+ 			{
+ 				rpcs3::ios::tex_epoch_filter955::global_tracker().note_validation();
+ 				sampled_image_descriptor result = *found.value;
++				result.ios_direct_framebuffer = false;
+ 				result.surface_cache_tag = m_rtts.write_tag;
+ 				result.ios_validation_stamp = validation_stamp;
+-				finish_sampler_validation_locked(index, result, m_rtts);
++				m_sampler_validation.set_range(index, found.bound_start, found.bound_length);
+ 				if (auto* const sec = result.ios_validation_section)
+ 				{
+ 					const u64 cur_frame = rpcs3::ios::texture_residency::current_frame();
+diff --git a/rpcs3/Emu/RSX/Metal/MTLDraw.cpp b/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
+index 8f8edd3..3e0b094 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
+@@ -352,6 +352,7 @@ void MTLGSRender::prepare_rtts(rsx::framebuffer_creation_context context)
+ 		m_commands.collect();
+ 		invalidate_environment();
+ 		m_render_pass_dirty = true;
++		m_render_pass_has_visibility_buffer = false;
+ 		m_depth_plane_written_in_pass = false;
+ 		m_stencil_plane_written_in_pass = false;
+ 		m_color_written_in_pass = false;
+@@ -594,12 +595,16 @@ void MTLGSRender::open_render_pass(bool /*vertex_reads_gpu*/)
+ 		any_deferred_clear = true;
+ 	}
+ 
+-	if (!any_deferred_clear && !m_render_pass_dirty && m_commands.kind() == mtl::command_context::encoder_kind::render &&
++	const bool need_visibility_buffer = m_occlusion_query_active;
++	if (!any_deferred_clear && !m_render_pass_dirty &&
++		(!need_visibility_buffer || m_render_pass_has_visibility_buffer) &&
++		m_commands.kind() == mtl::command_context::encoder_kind::render &&
+ 		m_commands.render_pass_id() == m_render_pass_serial)
+ 	{
+ 		return;
+ 	}
+-	if (any_deferred_clear && m_commands.kind() == mtl::command_context::encoder_kind::render)
++	if ((any_deferred_clear || (need_visibility_buffer && !m_render_pass_has_visibility_buffer)) &&
++		m_commands.kind() == mtl::command_context::encoder_kind::render)
+ 	{
+ 		m_commands.end_encoder();
+ 	}
+@@ -715,15 +720,24 @@ void MTLGSRender::open_render_pass(bool /*vertex_reads_gpu*/)
+ 	pass.render_target_width = std::max(width, 1u);
+ 	pass.render_target_height = std::max(height, 1u);
+ 	pass.default_raster_sample_count = current_attachment_layout().samples;  // M4: needed when every target is disabled
+-	// M4: every RSX pass may count occlusion queries (MTLQueries.cpp): zeroed slots, accumulated
+-	pass.visibility_result_buffer = m_query_buffer;
+-	pass.visibility_accumulate = true;
++	// M4 / Core 998: attach the visibility result buffer only when an occlusion query is active.
++	if (need_visibility_buffer)
++	{
++		pass.visibility_result_buffer = m_query_buffer;
++		pass.visibility_accumulate = true;
++	}
++	else
++	{
++		pass.visibility_result_buffer = {};
++		pass.visibility_accumulate = false;
++	}
+ 	// M4 end
+ 	m_render_pass_size = { pass.render_target_width, pass.render_target_height };
+ 
+ 	m_commands.begin_render(pass, ++m_render_pass_serial, "RSX pass", false);
+ 	m_active_render_pass_key = compute_active_render_pass_key();
+ 	m_render_pass_dirty = false;
++	m_render_pass_has_visibility_buffer = need_visibility_buffer;
+ 	m_encoder_state_dirty = true;
+ 	m_depth_plane_written_in_pass = cleared_depth;
+ 	m_stencil_plane_written_in_pass = cleared_stencil;
+@@ -1250,6 +1264,7 @@ mtl::image_view* MTLGSRender::snapshot_if_attachment(mtl::image_view* view, bool
+ 			{
+ 				m_commands.end_encoder();
+ 				m_render_pass_dirty = true;
++				m_render_pass_has_visibility_buffer = false;
+ 			}
+ 			m_pending_depth_plane_direct_sample = true;
+ 			if (samples_stencil)
+@@ -2499,6 +2514,7 @@ void MTLGSRender::end()
+ 			// Cross-tile WAR guard: an earlier read-only draw sampled the written plane directly inside this open pass.
+ 			m_commands.end_encoder();
+ 			m_render_pass_dirty = true;
++			m_render_pass_has_visibility_buffer = false;
+ 		}
+ 	}
+ #endif
+@@ -2640,6 +2656,7 @@ bool MTLGSRender::try_clear_as_load_op(u32 color_write_mask, bool clear_depth, b
+ 			{
+ 				m_commands.end_encoder();
+ 				m_render_pass_dirty = true;
++				m_render_pass_has_visibility_buffer = false;
+ 			}
+ 			if (want_color)
+ 			{
+@@ -2768,13 +2785,14 @@ bool MTLGSRender::try_clear_as_load_op(u32 color_write_mask, bool clear_depth, b
+ 	pass.render_target_width = width;
+ 	pass.render_target_height = height;
+ 	pass.default_raster_sample_count = current_attachment_layout().samples;
+-	pass.visibility_result_buffer = m_query_buffer;
+-	pass.visibility_accumulate = true;
++	pass.visibility_result_buffer = {};
++	pass.visibility_accumulate = false;
+ 	m_render_pass_size = { width, height };
+ 
+ 	m_commands.begin_render(pass, ++m_render_pass_serial, "RSX pass (clear)", false);
+ 	m_active_render_pass_key = compute_active_render_pass_key();
+ 	m_render_pass_dirty = false;
++	m_render_pass_has_visibility_buffer = false;
+ 	m_encoder_state_dirty = true;
+ 	m_depth_plane_written_in_pass = clear_depth;
+ 	m_stencil_plane_written_in_pass = clear_stencil;
+diff --git a/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
+index 53d10c5..ee71fee 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
+@@ -634,6 +634,7 @@ namespace mtl
+ 			? std::string_view(source).substr(fs_main_pos, main_pos - fs_main_pos)
+ 			: std::string_view{};
+ 		const bool has_32bit_exports = (prog.ctrl & CELL_GCM_SHADER_CONTROL_32_BITS_EXPORTS) != 0;
++		const bool need_post_rop_sanitize = (prog.ctrl & (RSX_SHADER_CONTROL_PROGRAMMABLE_BLENDING | RSX_SHADER_CONTROL_SRGB_FRAMEBUFFER)) != 0;
+ 		const u32 tainted_outputs = pipeline_cache::bitpack_tainted_outputs(fs_body, has_32bit_exports, decompiler.properties.has_pkg);
+ 		std::string pre_rop;
+ 		std::string post_rop;
+@@ -646,7 +647,10 @@ namespace mtl
+ 					continue;
+ 				}
+ 				pre_rop += fmt::format("\tcol%u = _mrt_color_t(_mtl_sanitize_color(vec4(col%u)));\n", i, i);
+-				post_rop += fmt::format("\tocol%u = _mtl_sanitize_color(ocol%u);\n", i, i);
++				if (need_post_rop_sanitize)
++				{
++					post_rop += fmt::format("\tocol%u = _mtl_sanitize_color(ocol%u);\n", i, i);
++				}
+ 			}
+ 		}
+ 		const std::string sanitize_helper = pre_rop.empty()
+diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
+index c84c937..9c87f52 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
+@@ -546,6 +546,7 @@ void MTLGSRender::begin_frame()
+ 	m_commands.begin(slot.allocator, "RSX frame");
+ 	m_current_frame = &slot;
+ 	m_render_pass_dirty = true;
++	m_render_pass_has_visibility_buffer = false;
+ 	invalidate_environment();
+ }
+ 
+@@ -577,6 +578,7 @@ void MTLGSRender::flush_command_queue(bool wait)
+ 
+ 	m_commands.begin(m_current_frame->allocator, "RSX frame (continued)");
+ 	m_render_pass_dirty = true;
++	m_render_pass_has_visibility_buffer = false;
+ }
+ 
+ bool MTLGSRender::on_ring_exhausted(usz size)
+@@ -1371,6 +1373,7 @@ bool MTLGSRender::flush_pending_requests()
+ 	{
+ 		// The flush submitted and waited: the next draw opens its render pass again.
+ 		m_render_pass_dirty = true;
++		m_render_pass_has_visibility_buffer = false;
+ 	}
+ 
+ 	return true;
+diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.h b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
+index e5a5187..4d52084 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLGSRender.h
++++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
+@@ -524,6 +524,7 @@ private:
+ 	std::vector<mtl::occlusion_record> m_query_records;  // by occlusion_query_info::driver_handle
+ 	rsx::reports::occlusion_query_info* m_active_query_info = nullptr;
+ 	bool m_occlusion_query_active = false;
++	bool m_render_pass_has_visibility_buffer = false;
+ 	u64 m_query_segment_pass = 0;      // the RSX pass (m_render_pass_serial) in which the active query counts, 0 if none
+ 	u64 m_query_cb_fence = 0;          // the submission in which a segment was last opened (VK cb_has_occlusion_task)
+ 	bool m_zcull_flush_pending = false;  // VK m_flush_requests posted by a conditional render evaluation hint
+diff --git a/rpcs3/Emu/RSX/Metal/MTLQueries.cpp b/rpcs3/Emu/RSX/Metal/MTLQueries.cpp
+index 4376cc0..7b70af6 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLQueries.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLQueries.cpp
+@@ -50,6 +50,7 @@ void MTLGSRender::destroy_queries()
+ 	m_commands.dispose(std::move(m_query_buffer), true);
+ 	m_active_query_info = nullptr;
+ 	m_occlusion_query_active = false;
++	m_render_pass_has_visibility_buffer = false;
+ 	m_query_segment_pass = 0;
+ }
+ 
+diff --git a/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
+index ed08ef8..5ab7ccf 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
+@@ -806,7 +806,7 @@ namespace mtl
+ 		return mapping;
+ 	}
+ 
+-	std::unique_ptr<mtl::image> texture_cache::create_image(command_context& cmd, u32 gcm_format, texture_type type, u16 width, u16 height, u16 depth, u8 mips) const
++	std::unique_ptr<mtl::image> texture_cache::create_image(command_context& cmd, u32 gcm_format, texture_type type, u16 width, u16 height, u16 depth, u8 mips, bool allow_compute_write) const
+ 	{
+ 		const pixel_format format = get_compatible_sampler_format(gcm_format, m_supports_bc);
+ 		if (format == pixel_format::invalid)
+@@ -829,8 +829,10 @@ namespace mtl
+ 
+ 		// Views reinterpret formats (hardware SNORM/sRGB, bit-compatible copies) and swizzle; depth images are cleared
+ 		// and every uncompressed image is a scaled-copy (blit) destination through a render pass.
++		// Core 998: omit usage_shader_write on CPU-uploaded shader_read / blit_engine_src 2D textures so Apple GPUs
++		// keep lossless AFBC compression; compute blit/typeless callers already check usage_shader_write and fall back.
+ 		desc.usage = usage_shader_read | usage_pixel_format_view | (is_compressed_format(format) ? 0 : usage_render_target);
+-		if (type == texture_type::type_2d && supports_typeless_compute_write(format))
++		if (allow_compute_write && type == texture_type::type_2d && supports_typeless_compute_write(format))
+ 		{
+ 			desc.usage |= usage_shader_write;
+ 		}
+@@ -1374,7 +1376,9 @@ namespace mtl
+ 
+ 		if (!image)
+ 		{
+-			auto created = create_image(cmd, gcm_format, image_type, width, height, depth, static_cast<u8>(std::min<u16>(mipmaps, 255)));
++			const bool allow_compute_write = (context != rsx::texture_upload_context::shader_read &&
++				context != rsx::texture_upload_context::blit_engine_src);
++			auto created = create_image(cmd, gcm_format, image_type, width, height, depth, static_cast<u8>(std::min<u16>(mipmaps, 255)), allow_compute_write);
+ 			image = ensure(created.release(), "Metal: texture cache image allocation failed");
+ 
+ 			// New section, we must prepare it
+diff --git a/rpcs3/Emu/RSX/Metal/MTLTextureCache.h b/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
+index 2b0c44b..6c15700 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
++++ b/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
+@@ -203,7 +203,7 @@ namespace mtl
+ 		u32 copy_transfer_regions_impl(command_context& cmd, mtl::image* dst, const rsx::simple_array<copy_region_descriptor>& sections_to_transfer) const;
+ 		bool subresource_fully_covered(const mtl::image* dst, const rsx::simple_array<copy_region_descriptor>& sections, u32 level, u32 slice) const;
+ 		mtl::image* get_template_from_collection_impl(const rsx::simple_array<copy_region_descriptor>& sections_to_transfer) const;
+-		std::unique_ptr<mtl::image> create_image(command_context& cmd, u32 gcm_format, texture_type type, u16 width, u16 height, u16 depth, u8 mips) const;
++		std::unique_ptr<mtl::image> create_image(command_context& cmd, u32 gcm_format, texture_type type, u16 width, u16 height, u16 depth, u8 mips, bool allow_compute_write = true) const;
+ 
+ 	protected:
+ 		image_view* create_temporary_subresource_view_impl(command_context& cmd, mtl::image* source, texture_type type,
+diff --git a/rpcs3/ios/IOSTextureLookupMemo.h b/rpcs3/ios/IOSTextureLookupMemo.h
+index 682a16a..eb07dd1 100644
+--- a/rpcs3/ios/IOSTextureLookupMemo.h
++++ b/rpcs3/ios/IOSTextureLookupMemo.h
+@@ -325,8 +325,11 @@ class table
+ 		std::uint8_t slot = 0;
+ 		bool compressed = false;
+ 		bool valid = false;
++		bool seen_verified = false;
+ 		// REWINDBOX_TEXMEMO_GHOST_910: start | length << 32 of the slot binding at end(); 0: unknown.
+ 		std::uint64_t range = 0;
++		std::uint32_t bound_start = 0;
++		std::uint64_t bound_length = 0;
+ 	};
+ 
+ 	// Compact SoA metadata arrays for hot-path find()/begin() scans: 64 B per 16-way slot
+@@ -664,13 +667,16 @@ public:
+ 		std::size_t index = 0;
+ 		std::uint64_t epoch = 0;
+ 		std::uint64_t rev = 0;
++		std::uint32_t bound_start = 0;
++		std::uint64_t bound_length = 0;
++		bool needs_first_reuse = false;
+ 	};
+ 
+ 	revalidatable_found find_for_revalidation(std::size_t slot, const key& k, bool compressed, bool bound) noexcept
+ 	{
+ 		if (disabled.load(std::memory_order_relaxed))
+ 		{
+-			return { nullptr, miss::disabled, 0, 0, 0 };
++			return { nullptr, miss::disabled, 0, 0, 0, 0, 0, false };
+ 		}
+ 
+ 		const std::uint32_t tag = make_find_tag(make_key_tag(k), compressed);
+@@ -707,23 +713,28 @@ public:
+ 				e.valid = false;
+ 				m_find_tags[index] = 0;
+ 				m_ranges.forget(index);
+-				return { nullptr, reason, 0, 0, 0 };
++				return { nullptr, reason, 0, 0, 0, 0, 0, false };
+ 			}
+ 
+ 			if (e.gen.epoch != epoch || e.stamp.memory != rev) [[unlikely]]
+ 			{
+-				return { &e.value, (e.gen.epoch != epoch) ? miss::epoch : miss::revision, index, epoch, rev };
++				return { &e.value, (e.gen.epoch != epoch) ? miss::epoch : miss::revision, index, epoch, rev, e.bound_start, e.bound_length, !e.seen_verified };
+ 			}
+ 
+ 			m_used[index] = ++m_clock;
+-			return { &e.value, miss::none, index, epoch, rev };
++			return { &e.value, miss::none, index, epoch, rev, e.bound_start, e.bound_length, !e.seen_verified };
+ 		}
+ 
+ 		if (evicted_recently(slot, k, compressed, bound))
+ 		{
+ 			count(counters.miss_evicted);
+ 		}
+-		return { nullptr, miss::empty, 0, 0, 0 };
++		return { nullptr, miss::empty, 0, 0, 0, 0, 0, false };
++	}
++
++	void mark_seen_verified(std::size_t index) noexcept
++	{
++		m_entries[index].seen_verified = true;
+ 	}
+ 
+ 	void complete_revalidation(std::size_t index, std::uint64_t epoch, std::uint64_t rev) noexcept
+@@ -884,6 +895,9 @@ public:
+ 		auto& e = m_entries[t.index];
+ 		const std::size_t slot = e.slot;
+ 		e.range = (!length || length > 0xffffffffull || start + length > (1ull << 32)) ? 0 : start | (length << 32);
++		e.bound_start = start;
++		e.bound_length = length;
++		e.seen_verified = false;
+ 		e.k = k;
+ 		e.value = value;
+ 		e.stamp = t.stamp;
+diff --git a/rpcs3/ios/IOSTitleLevers.h b/rpcs3/ios/IOSTitleLevers.h
+index 38054d6..29c7f02 100644
+--- a/rpcs3/ios/IOSTitleLevers.h
++++ b/rpcs3/ios/IOSTitleLevers.h
+@@ -98,10 +98,12 @@ constexpr bool is_gta_v_title(std::string_view title_id) noexcept
+ 		title_id == "NPEB01283" || title_id == "NPUB31154";
+ }
+ 
+-// REWINDBOX_NATIVE_HALF_907 / REWINDBOX_LOAD_OP_CLEAR_907: GPU-bound in play (IPA 676).
++// REWINDBOX_NATIVE_HALF_907 / REWINDBOX_LOAD_OP_CLEAR_907: GPU-bound in play (Assassin's Creed IPA 676;
++// GTA V BLES01807 Seg 35 GPUTIME621 measured 42.6-44.1 ms/frame GPU busy, ~81% busy, with Metal 4 keeping
++// MTLMathModeRelaxed + Precise and _mtl_sanitize_color; experimental.native_half_registers = Disabled reverts per game).
+ constexpr bool wants_gpu_work_reduction_907(std::string_view title_id) noexcept
+ {
+-	return is_assassins_creed_title(title_id);
++	return is_assassins_creed_title(title_id) || is_gta_v_title(title_id);
+ }
+ 
+ // REWINDBOX_POSITION_INVARIANCE_610
