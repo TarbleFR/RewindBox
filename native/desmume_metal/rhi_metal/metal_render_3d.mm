@@ -1535,6 +1535,7 @@ public:
                             [tf setAddress:uSlice.gpuAddress atIndex:0];
                             if (useEnhLighting && smoothNormalBuf_[slot] && sunShadowTex_ && enhSlice.cpuPtr) {
                                 [tv setAddress:smoothNormalBuf_[slot].gpuAddress atIndex:1];
+                                [tv setAddress:enhSlice.gpuAddress atIndex:2];
                                 [tf setAddress:enhSlice.gpuAddress atIndex:1];
                                 [tf setTexture:sunShadowTex_.gpuResourceID atIndex:1];
                             }
@@ -1962,6 +1963,7 @@ public:
                         [enc setFragmentBytes:&uniforms_ length:sizeof(uniforms_) atIndex:0];
                         if (useEnhLighting && smoothNormalBuf_[slot] && sunShadowTex_) {
                             [enc setVertexBuffer:smoothNormalBuf_[slot] offset:0 atIndex:1];
+                            [enc setVertexBytes:&enhUniforms_ length:sizeof(enhUniforms_) atIndex:2];
                             [enc setFragmentBytes:&enhUniforms_ length:sizeof(enhUniforms_) atIndex:1];
                             [enc setFragmentTexture:sunShadowTex_ atIndex:1];
                         }
