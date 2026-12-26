@@ -82,16 +82,16 @@ static constexpr uint32_t kMaxVerticesPerFrame = 131072; // 8 MiB per ring slot
 static constexpr size_t   kVramUploadRingBytes = 4u * 1024u * 1024u; // 4 MiB per in-flight frame
 static constexpr size_t   kVramReadbackBufBytes = 1280u * 1024u;     // 1.25 MiB (covers wrapped 1024x512 + 16B row align)
 static constexpr uint32_t kMaxSurfaces = 8;
-static constexpr uint32_t kMaxRecycledTex = 2;
-static constexpr size_t   kMaxRecycledPoolBytes = 128u * 1024u * 1024u;
-static constexpr size_t   kMaxSingleRecycledBytes = 96u * 1024u * 1024u;
+static constexpr uint32_t kMaxRecycledTex = 1;
+static constexpr size_t   kMaxRecycledPoolBytes = 64u * 1024u * 1024u;
+static constexpr size_t   kMaxSingleRecycledBytes = 64u * 1024u * 1024u;
 static constexpr uint32_t kMaxTexDim = 16384; // Apple Silicon Metal 2D limit (1024x16)
 static constexpr uint32_t kTexClassCacheSets = 1024u;
 static constexpr uint32_t kTexClassCacheSize = kTexClassCacheSets * 2u; // 2-way associative (2048 entries)
 static constexpr uint32_t kPsoFastCacheSize = 64;
 static constexpr uint64_t kIdleSurfaceEvictFrames = 120;  // ~2.4s PAL / 2.0s NTSC
 static constexpr uint64_t kIdleOversizedEvictFrames = 8;  // Fast retirement of stale BIOS/480i surfaces
-static constexpr uint64_t kIdlePoolEvictFrames = 30;
+static constexpr uint64_t kIdlePoolEvictFrames = 15;
 static constexpr uint64_t kDepthDemoteFrames = 30;        // Demote Private depth back to Memoryless after quiet frames
 
 enum FragPath : uint8_t {
