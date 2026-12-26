@@ -1040,7 +1040,8 @@ bool EncodeTranscodeBcBufferToTextureLocked(
     uint32_t regionHeight,
     uint32_t depth,
     bool srcIsImmutableStaging = false,
-    bool preload = false) {
+    bool preload = false,
+    bool dstInBindless = true) {
     if (!ctx || !srcBuf || !dstTex || regionWidth == 0u || regionHeight == 0u || depth == 0u) {
         return false;
     }
@@ -1201,6 +1202,7 @@ bool EncodeTranscodeBcBufferToTextureLocked(
             dstSlice,
             dstLevel,
             MTLOriginMake(dstX, dstY, dstZ),
+            dstInBindless,
         });
         return true;
     }
@@ -2052,11 +2054,17 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                         ? ctx->uploadRingActivePtr
                         : static_cast<uint8_t *>([staging contents]);
                     std::memcpy(dstBase + stagingOff, src, static_cast<size_t>(size));
+                    bool dstHasPendingGpuWrite =
+                        (it->second.lastActiveWriteTag == ctx->activeCmdTag) ||
+                        (it->second.lastGpuWriteM4Tick > rbx_metal::Metal4CompletedTickLocked(ctx)) ||
+                        dstMayAliasTex ||
+                        !it->second.nonAliasSourceBufTexHandles.empty();
                     if (rbx_metal::EncodeCopyBufferLocked(
                             ctx, /*preload=*/false, staging, stagingOff, it->second.buffer, offset, size,
                             /*dstMayAliasTexture=*/dstMayAliasTex,
                             /*srcIsImmutableStaging=*/true,
-                            /*dstNoQueueHazard=*/dstNoQueueHazard)) {
+                            /*dstNoQueueHazard=*/dstNoQueueHazard,
+                            /*dstPureWarQueueHazard=*/!dstHasPendingGpuWrite)) {
                         uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
                         rbx_metal::TouchBufferInActiveCmdLocked(
                             ctx, it->second, nextSeq, offset, size, /*isWrite=*/true, /*forceAllDirty=*/false);
@@ -2184,11 +2192,17 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                 if (!staging) return RBX_METAL_ERR_OOM;
                 rbx_metal::TrackTransientResidencyLocked(ctx, staging, size);
             }
+            bool dstHasPendingGpuWrite =
+                (it->second.lastActiveWriteTag == ctx->activeCmdTag) ||
+                (it->second.lastGpuWriteM4Tick > rbx_metal::Metal4CompletedTickLocked(ctx)) ||
+                dstMayAliasTex ||
+                !it->second.nonAliasSourceBufTexHandles.empty();
             if (!rbx_metal::EncodeCopyBufferLocked(
                     ctx, /*preload=*/false, staging, stagingOff, it->second.buffer, offset, size,
                     /*dstMayAliasTexture=*/dstMayAliasTex,
                     /*srcIsImmutableStaging=*/true,
-                    /*dstNoQueueHazard=*/dstNoQueueHazard)) {
+                    /*dstNoQueueHazard=*/dstNoQueueHazard,
+                    /*dstPureWarQueueHazard=*/!dstHasPendingGpuWrite)) {
                 if (out_ended_render_pass && hadRenderEnc && !rbx_metal::HasActiveRenderEncLocked(ctx)) {
                     *out_ended_render_pass = 1u;
                 }
@@ -4195,6 +4209,14 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
             }
         }
 
+        bool dstTexInBindless = (it->second.inBindlessArray != 0u || it->second.bindlessRefCount > 0u);
+        if (!dstTexInBindless && it->second.parentTexHandle != 0u) {
+            auto pit = ctx->textures.find(it->second.parentTexHandle);
+            if (pit != ctx->textures.end() &&
+                (pit->second.inBindlessArray != 0u || pit->second.bindlessRefCount > 0u)) {
+                dstTexInBindless = true;
+            }
+        }
         if (isEmulatedBc) {
             uint64_t srcSliceStride = (effBpi > 0ull) ? effBpi : (effBpr * numRows);
             bool usedPreloadBc = canPreload && EncodeTranscodeBcBufferToTextureLocked(
@@ -4214,7 +4236,8 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
                 effH,
                 depth,
                 /*srcIsImmutableStaging=*/true,
-                /*preload=*/true);
+                /*preload=*/true,
+                dstTexInBindless);
             if (!usedPreloadBc) {
                 if (!EncodeTranscodeBcBufferToTextureLocked(
                         ctx,
@@ -4233,7 +4256,8 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
                         effH,
                         depth,
                         /*srcIsImmutableStaging=*/true,
-                        /*preload=*/false)) {
+                        /*preload=*/false,
+                        dstTexInBindless)) {
                     return RBX_METAL_ERR_INTERNAL;
                 }
             }
@@ -4267,14 +4291,18 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
                 ctx, /*preload=*/true, staging, stagingOff, bpr, imgStride,
                 MTLSizeMake(width, effH, depth), dstTex, slice, mip_level,
                 MTLOriginMake(x, effY, z), blitOpts,
-                /*srcIsImmutableStaging=*/true);
+                /*srcIsImmutableStaging=*/true,
+                /*srcByteSizeOverride=*/0ull,
+                dstTexInBindless);
         }
         if (!usedPreload) {
             if (!rbx_metal::EncodeCopyBufferToTextureLocked(
                     ctx, /*preload=*/false, staging, stagingOff, bpr, imgStride,
                     MTLSizeMake(width, effH, depth), dstTex, slice, mip_level,
                     MTLOriginMake(x, effY, z), blitOpts,
-                    /*srcIsImmutableStaging=*/true)) {
+                    /*srcIsImmutableStaging=*/true,
+                    /*srcByteSizeOverride=*/0ull,
+                    dstTexInBindless)) {
                 return RBX_METAL_ERR_INTERNAL;
             }
         }
@@ -4870,10 +4898,19 @@ rbx_metal_status_t rbx_metal_texture_copy(
                 return RBX_METAL_ERR_INVALID_ARG;
             }
         }
+        bool dstCopyInBindless = (dit->second.inBindlessArray != 0u || dit->second.bindlessRefCount > 0u);
+        if (!dstCopyInBindless && dit->second.parentTexHandle != 0u) {
+            auto pit = ctx->textures.find(dit->second.parentTexHandle);
+            if (pit != ctx->textures.end() &&
+                (pit->second.inBindlessArray != 0u || pit->second.bindlessRefCount > 0u)) {
+                dstCopyInBindless = true;
+            }
+        }
         if (!rbx_metal::EncodeCopyTextureToTextureLocked(
                 ctx, sTex, src_slice, src_level, MTLOriginMake(src_x, src_y, src_z),
                 MTLSizeMake(width, height, depth), dTex, dst_slice, dst_level,
-                MTLOriginMake(dst_x, dst_y, dst_z))) {
+                MTLOriginMake(dst_x, dst_y, dst_z),
+                dstCopyInBindless)) {
             return RBX_METAL_ERR_INTERNAL;
         }
         uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;

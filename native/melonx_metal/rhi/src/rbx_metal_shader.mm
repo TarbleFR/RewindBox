@@ -2883,6 +2883,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                     rec.entryName = entry.entryName;
                     rec.bindings = entry.bindings;
                     for (uint32_t s = 0u; s < 8u; ++s) rec.setArgBufSlot[s] = entry.setArgBufSlot[s];
+                    rec.usedSetsMask = rbx_metal::ComputeShaderUsedSetsMask(rec);
                     for (uint32_t s = 0u; s < 4u; ++s) {
                         rec.extraSetKind[s] = entry.extraSetKind[s];
                         rec.extraSetSamplerOffset[s] = entry.extraSetSamplerOffset[s];
@@ -3847,6 +3848,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
         rec.entryName = entryName;
         rec.bindings = bindings;
         for (uint32_t s = 0u; s < 8u; ++s) rec.setArgBufSlot[s] = setArgBufSlot[s];
+        rec.usedSetsMask = rbx_metal::ComputeShaderUsedSetsMask(rec);
         std::vector<uint8_t> slotKind[4];
         std::vector<uint8_t> slotTexType[4];
         std::vector<uint8_t> slotWritable[4];

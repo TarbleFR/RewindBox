@@ -321,6 +321,7 @@ struct PendingBcTexCopy {
     NSUInteger dstSlice = 0u;
     NSUInteger dstLevel = 0u;
     MTLOrigin dstOrigin{};
+    bool dstInBindless = true;
 };
 
 enum class HeapClass : uint8_t {
@@ -421,6 +422,8 @@ struct BufferRecord {
     uint64_t lastPreloadTag = 0u;
     uint64_t preloadAllDirtyTag = 0ull;
     uint64_t writeGeneration = 1u;
+    uint64_t lastGpuWriteM4Tick = 0ull;
+    uint32_t lastActiveWriteTag = 0u;
     uint32_t textureAliasCount = 0u;
     uint32_t encUseEpoch = 0u;
     uint8_t encUseMask = 0u;
@@ -526,6 +529,7 @@ struct ShaderRecord {
     uint64_t mslHash = 0;
     std::string entryName = "main0";
     std::vector<rbx_metal_shader_binding_t> bindings;
+    uint32_t usedSetsMask = 0u;
     uint32_t setArgBufSlot[8]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
     uint32_t setBufferSizesArgId[4]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
     uint8_t extraSetKind[4]{ 0u, 0u, 0u, 0u }; // 0=unused, 1=texture-only, 2=sampler-only, 3=combined(tex+samp), 4=image
@@ -562,6 +566,7 @@ struct CompiledShaderCacheEntry {
     uint64_t mslHash = 0;
     std::string entryName = "main0";
     std::vector<rbx_metal_shader_binding_t> bindings;
+    uint32_t usedSetsMask = 0u;
     uint32_t setArgBufSlot[8]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
     uint32_t setBufferSizesArgId[4]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
     uint8_t extraSetKind[4]{ 0u, 0u, 0u, 0u };
@@ -931,6 +936,9 @@ struct DeviceContext {
     uint32_t m4ActiveDirtyStages = 0u;
     uint32_t m4PendingQueueAfterForBlit = 0u;
     uint32_t m4PendingQueueAfterForDispatch = 0u;
+    uint32_t m4BlitWarCoveredStages = 0u;
+    uint32_t m4ComputeBoundShaderSetsMask = 0xFFFu;
+    uint64_t m4ComputeLastShaderHandle = 0ull;
     uint32_t m4ComputeEncDirtyStages = 0u;
     uint32_t m4ComputeEncExplicitBarrierAfter = 0u;
     bool m4ComputeEncHadDispatch = false;
@@ -945,6 +953,7 @@ struct DeviceContext {
     std::vector<M4BlitRange> m4ComputeBlitReadRanges;
     bool m4ComputeBlitOverflow = false;
     bool m4ComputeBlitWroteTexture = false;
+    bool m4ComputeBlitWroteBindlessTex = false;
     bool m4ComputeBlitReadTexture = false;
     std::vector<M4BlitRange> m4PreloadBlitWrittenRanges;
     std::vector<M4BlitRange> m4PreloadBlitReadRanges;
@@ -962,6 +971,7 @@ struct DeviceContext {
     bool m4ComputeDispatchOpaque = false;
     bool m4ComputeDispatchReadsTex = false;
     bool m4ComputeDispatchWroteTexture = false;
+    bool m4ComputeDispatchWroteBindlessTex = false;
     bool m4ComputeDispatchReadTexOpaque = false;
     bool m4ComputeDispatchWriteTexOpaque = false;
     std::array<std::vector<M4BlitRange>, 12> m4ComputeBoundSetReads;
@@ -971,6 +981,7 @@ struct DeviceContext {
     std::array<bool, 12> m4ComputeBoundSetReadTexOpaque{};
     std::array<bool, 12> m4ComputeBoundSetWritesTex{};
     std::array<bool, 12> m4ComputeBoundSetWriteTexOpaque{};
+    std::array<bool, 12> m4ComputeBoundSetWritesBindlessTex{};
     bool m4ComputeDiscreteOpaque = false;
     uint64_t m4ComputeBoundPsoHandle = 0ull;
     std::atomic<uint64_t> m4TimelineSeq{0};
@@ -1390,6 +1401,8 @@ inline void TouchBufferInActiveCmdLocked(
     }
     if (isWrite) {
         rec.activeCmdHasWrite = 1u;
+        rec.lastActiveWriteTag = ctx->activeCmdTag;
+        rec.lastGpuWriteM4Tick = ctx->m4TimelineSeq.load(std::memory_order_acquire) + 1ull;
     }
     if (forceAllDirty || size == 0ull || rec.activeCmdAllDirty != 0u) {
         rec.activeCmdAllDirty = 1u;
@@ -1799,6 +1812,21 @@ bool EncodeMetal4ClearProbeLocked(
     float a);
 
 void TrackTransientResidencyLocked(DeviceContext *ctx, id allocation, uint64_t bytes = 0);
+inline uint32_t ComputeShaderUsedSetsMask(const ShaderRecord &rec) {
+    uint32_t mask = 0u;
+    for (const auto &b : rec.bindings) {
+        if (b.set < 12u) {
+            mask |= (1u << b.set);
+        }
+    }
+    for (uint32_t s = 0u; s < 8u; ++s) {
+        if (rec.setArgBufSlot[s] != UINT32_MAX) {
+            mask |= (1u << s);
+        }
+    }
+    return mask != 0u ? mask : 0xFFFu;
+}
+
 bool EncodeCopyBufferLocked(
     DeviceContext *ctx,
     bool preload,
@@ -1809,7 +1837,8 @@ bool EncodeCopyBufferLocked(
     uint64_t size,
     bool dstMayAliasTexture = false,
     bool srcIsImmutableStaging = false,
-    bool dstNoQueueHazard = false);
+    bool dstNoQueueHazard = false,
+    bool dstPureWarQueueHazard = false);
 bool EncodeFillBufferLocked(
     DeviceContext *ctx,
     id<MTLBuffer> dst,
@@ -1831,7 +1860,8 @@ bool EncodeCopyBufferToTextureLocked(
     MTLOrigin dstOrigin,
     MTLBlitOption options,
     bool srcIsImmutableStaging = false,
-    uint64_t srcByteSizeOverride = 0ull);
+    uint64_t srcByteSizeOverride = 0ull,
+    bool dstInBindless = true);
 bool EncodeCopyTextureToBufferLocked(
     DeviceContext *ctx,
     id<MTLTexture> src,
@@ -1854,7 +1884,8 @@ bool EncodeCopyTextureToTextureLocked(
     id<MTLTexture> dst,
     NSUInteger dstSlice,
     NSUInteger dstLevel,
-    MTLOrigin dstOrigin);
+    MTLOrigin dstOrigin,
+    bool dstInBindless = true);
 bool EncodeInternalComputeDispatchLocked(
     DeviceContext *ctx,
     id<MTLComputePipelineState> pso,
