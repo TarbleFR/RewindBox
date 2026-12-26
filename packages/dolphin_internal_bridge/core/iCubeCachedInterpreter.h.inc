@@ -580,12 +580,12 @@ private:
   // call target is a compile-time constant (no op-id switch, no jump table, no indirect call; LTO can
   // inline the handler body). Same InterpretOperands payload and semantics as InterpretChained.
   template <void (*Handler)(Interpreter&, UGeckoInstruction)>
-  static s32 InterpretDirect(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
+  [[gnu::cold]] static s32 InterpretDirect(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   [[gnu::cold]] static s32 InterpretDirectDisasm(std::ostream& stream, const void* payload);
   // Same, with the handler run inside the dead-FPRF hint window (MAIN_CIR_DEAD_FPRF_ELIM): the FPRF
   // classification is skipped when the analyzer proved it dead. FP / paired-single arithmetic only.
   template <void (*Handler)(Interpreter&, UGeckoInstruction)>
-  static s32 InterpretDirectNoFPRF(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
+  [[gnu::cold]] static s32 InterpretDirectNoFPRF(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   [[gnu::cold]] static AnyCallback GetInterpretDirectNoFPRFCallback(void (*func)(Interpreter&, UGeckoInstruction),
                                                       bool rc_zero = true);
   // Null when `func` has no direct instantiation.

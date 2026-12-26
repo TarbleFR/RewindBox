@@ -88,6 +88,10 @@ static bool s_ps_neon_direct = true;
 // RewindBox CIR+: mirror JitArm64 (!m_accurate_nans) fast FP/PS mode. When true, FastFpHandlers
 // arithmetic, RunPair, and QuadMem<2/6> fall back to the exact Interpreter:: handlers.
 static bool s_accurate_nans = false;
+// RewindBox CIR+: mirror JitArm64 (!m_fprf) fast FP/PS mode. When false (default, matching
+// JitBase.h m_fprf=false and RMC.ini), FastFpHandlers and ClassifyPairOp skip FPRF updates
+// and emit a single instantiation per FP/PS op (saving ~7 KiB in Cluster 1 L1I).
+static bool s_accurate_fprf = false;
 
 // Blocks are compiled per MSR.DR state (it is one of the block-cache feature flags, and every link
 // re-checks the flags), so DR is an emit-time constant: the direct-pointer path is only emitted into
@@ -2446,6 +2450,8 @@ namespace
                     jo.fp_exceptions || jo.div_by_zero_exceptions ||
                     Config::Get(Config::MAIN_CIR_PS_NEON_VALIDATE) ||
                     Config::Get(Config::MAIN_CIR_SPECIALIZED_FP_ARITH_VALIDATE);
+  s_accurate_fprf = m_fprf || Config::Get(Config::MAIN_FPRF) || s_dead_fprf_elim_validate ||
+                    jo.fp_exceptions;
   // iCube: counted-store-loop (memset) fast-path (default OFF). Read once. Capture the MMU/Memory/
   // JitInterface handles for the StoreLoopFill static callback ONLY when the feature is on, so the
   // flag-off path leaves them null and is byte-identical to baseline. One-per-System, set at boot.
@@ -2819,6 +2825,21 @@ s32 CachedInterpreter::EndBlock(PowerPC::PowerPCState& ppc_state,
     s_block_profile.Record(operands.entry_pc, operands.downcount);
   if constexpr (profiled)
     JitBlock::ProfileData::EndProfiling(operands.profile_data, operands.downcount);
+  return 0;
+}
+
+template <>
+[[gnu::cold]] s32 CachedInterpreter::EndBlock<true>(PowerPC::PowerPCState& ppc_state,
+                                                    const EndBlockOperands<true>& operands)
+{
+  ppc_state.pc = ppc_state.npc;
+  ppc_state.downcount -= operands.downcount;
+  if (PowerPC::PerformanceMonitorActive(ppc_state))
+    PowerPC::UpdatePerformanceMonitor(operands.downcount, operands.num_load_stores,
+                                      operands.num_fp_inst, ppc_state);
+  if (s_cir_profile) [[unlikely]]
+    s_block_profile.Record(operands.entry_pc, operands.downcount);
+  JitBlock::ProfileData::EndProfiling(operands.profile_data, operands.downcount);
   return 0;
 }
 
@@ -3612,7 +3633,7 @@ template <bool write_pc>
   CIR_DIRECT_EXTRA_OPS(X)
 
 template <void (*Handler)(Interpreter&, UGeckoInstruction)>
-s32 CachedInterpreter::InterpretDirect(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
+[[gnu::cold]] s32 CachedInterpreter::InterpretDirect(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
 {
   static_assert(sizeof(CompactInstOperands) == 8 &&
                 sizeof(CompactInstOperands) % alignof(AnyCallback) == 0);
@@ -7634,7 +7655,7 @@ s32 CachedInterpreter::InterpretFPRFElim(PowerPC::PowerPCState& ppc_state,
 // Write, so with dead-FPRF elimination on EVERY qualifying FP op ended the chain and went back through
 // the executor, and it called the handler through a pointer.
 template <void (*Handler)(Interpreter&, UGeckoInstruction)>
-s32 CachedInterpreter::InterpretDirectNoFPRF(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
+[[gnu::cold]] s32 CachedInterpreter::InterpretDirectNoFPRF(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
 {
   const auto& operands = *static_cast<const CompactInstOperands*>(payload);
   {
@@ -7820,15 +7841,14 @@ struct CachedInterpreter::FastFpHandlers
   }
 
   // --- frspx / fctiwzx (Rc==0 guaranteed at emit) ---
-  template <bool no_fprf>
   static s32 Frsp(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
   {
     const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
     if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
-      CI_MUSTTAIL return Cold<&Interpreter::frspx, no_fprf>(ppc_state, payload, ci_pages, ci_dbat);
+      CI_MUSTTAIL return Cold<&Interpreter::frspx, true>(ppc_state, payload, ci_pages, ci_dbat);
     const double b = ppc_state.ps[inst.FB].PS0AsDouble();
     if (!CI_ScalarSingleResultOk(b)) [[unlikely]]
-      CI_MUSTTAIL return Cold<&Interpreter::frspx, no_fprf>(ppc_state, payload, ci_pages, ci_dbat);
+      CI_MUSTTAIL return Cold<&Interpreter::frspx, true>(ppc_state, payload, ci_pages, ci_dbat);
     const float rounded = static_cast<float>(b);
     const double rd = static_cast<double>(rounded);
     if (rd == b)
@@ -7843,11 +7863,9 @@ struct CachedInterpreter::FastFpHandlers
     }
     else
     {
-      CI_MUSTTAIL return Cold<&Interpreter::frspx, no_fprf>(ppc_state, payload, ci_pages, ci_dbat);
+      CI_MUSTTAIL return Cold<&Interpreter::frspx, true>(ppc_state, payload, ci_pages, ci_dbat);
     }
     ppc_state.ps[inst.FD].Fill(rounded);
-    if constexpr (!no_fprf)
-      ppc_state.fpscr.FPRF = Common::ClassifyFloat(rounded);
     CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
   }
 
@@ -7883,12 +7901,12 @@ struct CachedInterpreter::FastFpHandlers
   // --- Scalar single arithmetic (op: 0=add, 1=sub, 2=mul, 3=div; Rc==0 guaranteed at emit) ---
   // Matches JitArm64 (!m_accurate_nans): no NaN/subnormal/FI/FR traps on add/sub/mul; div keeps
   // strict normal divisor check. Gated by !s_accurate_nans in Pick().
-  template <int op, void (*Handler)(Interpreter&, UGeckoInstruction), bool no_fprf>
+  template <int op, void (*Handler)(Interpreter&, UGeckoInstruction)>
   static s32 ScalarSingleBin(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
   {
     const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
     if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
-      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload, ci_pages, ci_dbat);
+      CI_MUSTTAIL return Cold<Handler, true>(ppc_state, payload, ci_pages, ci_dbat);
     const double a = ppc_state.ps[inst.FA].PS0AsDouble();
     double vr;
     if constexpr (op == 0)
@@ -7908,23 +7926,21 @@ struct CachedInterpreter::FastFpHandlers
     {
       const u64 bb = ppc_state.ps[inst.FB].PS0AsU64();
       if (CI_ScalarBitsStrictNormalOk(bb) == 0) [[unlikely]]
-        CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload, ci_pages, ci_dbat);
+        CI_MUSTTAIL return Cold<Handler, true>(ppc_state, payload, ci_pages, ci_dbat);
       vr = a / std::bit_cast<double>(bb);
     }
     const float res = static_cast<float>(vr);
     ppc_state.ps[inst.FD].Fill(res);
-    if constexpr (!no_fprf)
-      ppc_state.fpscr.FPRF = Common::ClassifyFloat(res);
     CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
   }
 
   // --- Scalar single FMA (op: 0=fmaddsx, 1=fmsubsx, 2=fnmaddsx, 3=fnmsubsx; Rc==0 at emit) ---
-  template <int op, void (*Handler)(Interpreter&, UGeckoInstruction), bool no_fprf>
+  template <int op, void (*Handler)(Interpreter&, UGeckoInstruction)>
   static s32 ScalarSingleFma(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
   {
     const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
     if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
-      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload, ci_pages, ci_dbat);
+      CI_MUSTTAIL return Cold<Handler, true>(ppc_state, payload, ci_pages, ci_dbat);
     const u64 cb = ppc_state.ps[inst.FC].PS0AsU64();
     constexpr bool sub = (op == 1 || op == 3);
     const double a = ppc_state.ps[inst.FA].PS0AsDouble();
@@ -7934,18 +7950,16 @@ struct CachedInterpreter::FastFpHandlers
     if constexpr (op == 2 || op == 3)
       res = -res;
     ppc_state.ps[inst.FD].Fill(res);
-    if constexpr (!no_fprf)
-      ppc_state.fpscr.FPRF = Common::ClassifyFloat(res);
     CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
   }
 
   // --- Scalar double arithmetic (op: 0=add, 1=sub, 2=mul, 3=div; Rc==0 at emit) ---
-  template <int op, void (*Handler)(Interpreter&, UGeckoInstruction), bool no_fprf>
+  template <int op, void (*Handler)(Interpreter&, UGeckoInstruction)>
   static s32 ScalarDoubleBin(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
   {
     const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
     if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
-      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload, ci_pages, ci_dbat);
+      CI_MUSTTAIL return Cold<Handler, true>(ppc_state, payload, ci_pages, ci_dbat);
     const double a = ppc_state.ps[inst.FA].PS0AsDouble();
     double vr;
     if constexpr (op == 0)
@@ -7964,22 +7978,20 @@ struct CachedInterpreter::FastFpHandlers
     {
       const u64 bb = ppc_state.ps[inst.FB].PS0AsU64();
       if (CI_ScalarBitsStrictNormalOk(bb) == 0) [[unlikely]]
-        CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload, ci_pages, ci_dbat);
+        CI_MUSTTAIL return Cold<Handler, true>(ppc_state, payload, ci_pages, ci_dbat);
       vr = a / std::bit_cast<double>(bb);
     }
     ppc_state.ps[inst.FD].SetPS0(vr);
-    if constexpr (!no_fprf)
-      ppc_state.fpscr.FPRF = Common::ClassifyDouble(vr);
     CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
   }
 
   // --- Scalar double FMA (op: 0=fmaddx, 1=fmsubx, 2=fnmaddx, 3=fnmsubx; Rc==0 at emit) ---
-  template <int op, void (*Handler)(Interpreter&, UGeckoInstruction), bool no_fprf>
+  template <int op, void (*Handler)(Interpreter&, UGeckoInstruction)>
   static s32 ScalarDoubleFma(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
   {
     const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
     if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
-      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload, ci_pages, ci_dbat);
+      CI_MUSTTAIL return Cold<Handler, true>(ppc_state, payload, ci_pages, ci_dbat);
     constexpr bool sub = (op == 1 || op == 3);
     const double a = ppc_state.ps[inst.FA].PS0AsDouble();
     const double b = ppc_state.ps[inst.FB].PS0AsDouble();
@@ -7988,18 +8000,16 @@ struct CachedInterpreter::FastFpHandlers
     if constexpr (op == 2 || op == 3)
       vr = -vr;
     ppc_state.ps[inst.FD].SetPS0(vr);
-    if constexpr (!no_fprf)
-      ppc_state.fpscr.FPRF = Common::ClassifyDouble(vr);
     CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
   }
 
   // --- ps_sum0 / ps_sum1 (Rc==0 at emit) ---
-  template <int lane, void (*Handler)(Interpreter&, UGeckoInstruction), bool no_fprf>
+  template <int lane, void (*Handler)(Interpreter&, UGeckoInstruction)>
   static s32 PsSum(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
   {
     const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
     if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
-      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload, ci_pages, ci_dbat);
+      CI_MUSTTAIL return Cold<Handler, true>(ppc_state, payload, ci_pages, ci_dbat);
     const double sum = ppc_state.ps[inst.FA].PS0AsDouble() + ppc_state.ps[inst.FB].PS1AsDouble();
     const double c_lane =
         (lane == 0) ? ppc_state.ps[inst.FC].PS1AsDouble() : ppc_state.ps[inst.FC].PS0AsDouble();
@@ -8011,36 +8021,32 @@ struct CachedInterpreter::FastFpHandlers
       ppc_state.ps[inst.FD].SetBoth(bsum, bc);
     else
       ppc_state.ps[inst.FD].SetBoth(bc, bsum);
-    if constexpr (!no_fprf)
-      ppc_state.fpscr.FPRF = Common::ClassifyFloat(fsum);
     CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
   }
 
 #if defined(_M_ARM_64) || defined(__aarch64__)
   // --- ARM64 NEON ps_add / ps_sub (Rc==0 at emit) ---
-  template <bool sub, void (*Handler)(Interpreter&, UGeckoInstruction), bool no_fprf>
+  template <bool sub, void (*Handler)(Interpreter&, UGeckoInstruction)>
   static s32 PsAddSub(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
   {
     const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
     if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
-      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload, ci_pages, ci_dbat);
+      CI_MUSTTAIL return Cold<Handler, true>(ppc_state, payload, ci_pages, ci_dbat);
     const float64x2_t va = CI_LoadPSVec(ppc_state.ps[inst.FA]);
     const float64x2_t vb = CI_LoadPSVec(ppc_state.ps[inst.FB]);
     const float64x2_t vr = sub ? vsubq_f64(va, vb) : vaddq_f64(va, vb);
     const float32x2_t s = vcvt_f32_f64(vr);
     CI_StorePSVec(ppc_state.ps[inst.FD], s);
-    if constexpr (!no_fprf)
-      ppc_state.fpscr.FPRF = Common::ClassifyFloat(vget_lane_f32(s, 0));
     CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
   }
 
   // --- ARM64 NEON ps_mul / ps_muls0 / ps_muls1 (Rc==0 at emit) ---
-  template <int mode, void (*Handler)(Interpreter&, UGeckoInstruction), bool no_fprf>
+  template <int mode, void (*Handler)(Interpreter&, UGeckoInstruction)>
   static s32 PsMul(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
   {
     const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
     if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
-      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload, ci_pages, ci_dbat);
+      CI_MUSTTAIL return Cold<Handler, true>(ppc_state, payload, ci_pages, ci_dbat);
     const float64x2_t va = CI_LoadPSVec(ppc_state.ps[inst.FA]);
     float64x2_t vc25;
     if constexpr (mode == 0)
@@ -8056,19 +8062,17 @@ struct CachedInterpreter::FastFpHandlers
     const float64x2_t vr = vmulq_f64(va, vc25);
     const float32x2_t s = vcvt_f32_f64(vr);
     CI_StorePSVec(ppc_state.ps[inst.FD], s);
-    if constexpr (!no_fprf)
-      ppc_state.fpscr.FPRF = Common::ClassifyFloat(vget_lane_f32(s, 0));
     CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
   }
 
   // --- ARM64 NEON ps_madd/msub/nmadd/nmsub/madds0/madds1 (Rc==0 at emit) ---
   // mode: 0=madd, 1=msub, 2=nmadd, 3=nmsub, 4=madds0, 5=madds1
-  template <int mode, void (*Handler)(Interpreter&, UGeckoInstruction), bool no_fprf>
+  template <int mode, void (*Handler)(Interpreter&, UGeckoInstruction)>
   static s32 PsFma(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
   {
     const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
     if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
-      CI_MUSTTAIL return Cold<Handler, no_fprf>(ppc_state, payload, ci_pages, ci_dbat);
+      CI_MUSTTAIL return Cold<Handler, true>(ppc_state, payload, ci_pages, ci_dbat);
     const float64x2_t va = CI_LoadPSVec(ppc_state.ps[inst.FA]);
     const float64x2_t vb = CI_LoadPSVec(ppc_state.ps[inst.FB]);
     float64x2_t vc25;
@@ -8088,8 +8092,6 @@ struct CachedInterpreter::FastFpHandlers
     if constexpr (mode == 2 || mode == 3)
       s = vneg_f32(s);
     CI_StorePSVec(ppc_state.ps[inst.FD], s);
-    if constexpr (!no_fprf)
-      ppc_state.fpscr.FPRF = Common::ClassifyFloat(vget_lane_f32(s, 0));
     CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
   }
 #endif
@@ -8129,73 +8131,75 @@ struct CachedInterpreter::FastFpHandlers
     if (func == &Interpreter::ps_merge11)
       return AnyCallback{PsMerge<1, 1, &Interpreter::ps_merge11>};
 
-    // Scalar FP arithmetic & round
-    if (func == &Interpreter::frspx) return AnyCallback{Frsp<no_fprf>};
+    // Scalar FP arithmetic & round (single no-FPRF instantiation; matches JitArm64 !m_fprf)
+    if (!no_fprf && s_accurate_fprf)
+      return nullptr;
+    if (func == &Interpreter::frspx) return AnyCallback{Frsp};
     if (s_accurate_nans)
       return nullptr;
     if (func == &Interpreter::faddsx)
-      return AnyCallback{ScalarSingleBin<0, &Interpreter::faddsx, no_fprf>};
+      return AnyCallback{ScalarSingleBin<0, &Interpreter::faddsx>};
     if (func == &Interpreter::fsubsx)
-      return AnyCallback{ScalarSingleBin<1, &Interpreter::fsubsx, no_fprf>};
+      return AnyCallback{ScalarSingleBin<1, &Interpreter::fsubsx>};
     if (func == &Interpreter::fmulsx)
-      return AnyCallback{ScalarSingleBin<2, &Interpreter::fmulsx, no_fprf>};
+      return AnyCallback{ScalarSingleBin<2, &Interpreter::fmulsx>};
     if (func == &Interpreter::fdivsx)
-      return AnyCallback{ScalarSingleBin<3, &Interpreter::fdivsx, no_fprf>};
+      return AnyCallback{ScalarSingleBin<3, &Interpreter::fdivsx>};
     if (func == &Interpreter::fmaddsx)
-      return AnyCallback{ScalarSingleFma<0, &Interpreter::fmaddsx, no_fprf>};
+      return AnyCallback{ScalarSingleFma<0, &Interpreter::fmaddsx>};
     if (func == &Interpreter::fmsubsx)
-      return AnyCallback{ScalarSingleFma<1, &Interpreter::fmsubsx, no_fprf>};
+      return AnyCallback{ScalarSingleFma<1, &Interpreter::fmsubsx>};
     if (func == &Interpreter::fnmaddsx)
-      return AnyCallback{ScalarSingleFma<2, &Interpreter::fnmaddsx, no_fprf>};
+      return AnyCallback{ScalarSingleFma<2, &Interpreter::fnmaddsx>};
     if (func == &Interpreter::fnmsubsx)
-      return AnyCallback{ScalarSingleFma<3, &Interpreter::fnmsubsx, no_fprf>};
+      return AnyCallback{ScalarSingleFma<3, &Interpreter::fnmsubsx>};
     if (func == &Interpreter::faddx)
-      return AnyCallback{ScalarDoubleBin<0, &Interpreter::faddx, no_fprf>};
+      return AnyCallback{ScalarDoubleBin<0, &Interpreter::faddx>};
     if (func == &Interpreter::fsubx)
-      return AnyCallback{ScalarDoubleBin<1, &Interpreter::fsubx, no_fprf>};
+      return AnyCallback{ScalarDoubleBin<1, &Interpreter::fsubx>};
     if (func == &Interpreter::fmulx)
-      return AnyCallback{ScalarDoubleBin<2, &Interpreter::fmulx, no_fprf>};
+      return AnyCallback{ScalarDoubleBin<2, &Interpreter::fmulx>};
     if (func == &Interpreter::fdivx)
-      return AnyCallback{ScalarDoubleBin<3, &Interpreter::fdivx, no_fprf>};
+      return AnyCallback{ScalarDoubleBin<3, &Interpreter::fdivx>};
     if (func == &Interpreter::fmaddx)
-      return AnyCallback{ScalarDoubleFma<0, &Interpreter::fmaddx, no_fprf>};
+      return AnyCallback{ScalarDoubleFma<0, &Interpreter::fmaddx>};
     if (func == &Interpreter::fmsubx)
-      return AnyCallback{ScalarDoubleFma<1, &Interpreter::fmsubx, no_fprf>};
+      return AnyCallback{ScalarDoubleFma<1, &Interpreter::fmsubx>};
     if (func == &Interpreter::fnmaddx)
-      return AnyCallback{ScalarDoubleFma<2, &Interpreter::fnmaddx, no_fprf>};
+      return AnyCallback{ScalarDoubleFma<2, &Interpreter::fnmaddx>};
     if (func == &Interpreter::fnmsubx)
-      return AnyCallback{ScalarDoubleFma<3, &Interpreter::fnmsubx, no_fprf>};
+      return AnyCallback{ScalarDoubleFma<3, &Interpreter::fnmsubx>};
 
     // Paired-Single arithmetic
     if (func == &Interpreter::ps_sum0)
-      return AnyCallback{PsSum<0, &Interpreter::ps_sum0, no_fprf>};
+      return AnyCallback{PsSum<0, &Interpreter::ps_sum0>};
     if (func == &Interpreter::ps_sum1)
-      return AnyCallback{PsSum<1, &Interpreter::ps_sum1, no_fprf>};
+      return AnyCallback{PsSum<1, &Interpreter::ps_sum1>};
 #if defined(_M_ARM_64) || defined(__aarch64__)
     if (use_neon)
     {
       if (func == &Interpreter::ps_add)
-        return AnyCallback{PsAddSub<false, &Interpreter::ps_add, no_fprf>};
+        return AnyCallback{PsAddSub<false, &Interpreter::ps_add>};
       if (func == &Interpreter::ps_sub)
-        return AnyCallback{PsAddSub<true, &Interpreter::ps_sub, no_fprf>};
+        return AnyCallback{PsAddSub<true, &Interpreter::ps_sub>};
       if (func == &Interpreter::ps_mul)
-        return AnyCallback{PsMul<0, &Interpreter::ps_mul, no_fprf>};
+        return AnyCallback{PsMul<0, &Interpreter::ps_mul>};
       if (func == &Interpreter::ps_muls0)
-        return AnyCallback{PsMul<1, &Interpreter::ps_muls0, no_fprf>};
+        return AnyCallback{PsMul<1, &Interpreter::ps_muls0>};
       if (func == &Interpreter::ps_muls1)
-        return AnyCallback{PsMul<2, &Interpreter::ps_muls1, no_fprf>};
+        return AnyCallback{PsMul<2, &Interpreter::ps_muls1>};
       if (func == &Interpreter::ps_madd)
-        return AnyCallback{PsFma<0, &Interpreter::ps_madd, no_fprf>};
+        return AnyCallback{PsFma<0, &Interpreter::ps_madd>};
       if (func == &Interpreter::ps_msub)
-        return AnyCallback{PsFma<1, &Interpreter::ps_msub, no_fprf>};
+        return AnyCallback{PsFma<1, &Interpreter::ps_msub>};
       if (func == &Interpreter::ps_nmadd)
-        return AnyCallback{PsFma<2, &Interpreter::ps_nmadd, no_fprf>};
+        return AnyCallback{PsFma<2, &Interpreter::ps_nmadd>};
       if (func == &Interpreter::ps_nmsub)
-        return AnyCallback{PsFma<3, &Interpreter::ps_nmsub, no_fprf>};
+        return AnyCallback{PsFma<3, &Interpreter::ps_nmsub>};
       if (func == &Interpreter::ps_madds0)
-        return AnyCallback{PsFma<4, &Interpreter::ps_madds0, no_fprf>};
+        return AnyCallback{PsFma<4, &Interpreter::ps_madds0>};
       if (func == &Interpreter::ps_madds1)
-        return AnyCallback{PsFma<5, &Interpreter::ps_madds1, no_fprf>};
+        return AnyCallback{PsFma<5, &Interpreter::ps_madds1>};
     }
 #endif
     if (func == &Interpreter::ps_add) return AnyCallback{Cold<&Interpreter::ps_add, no_fprf>};
@@ -8615,7 +8619,7 @@ struct CachedInterpreter::FastFpHandlers
     if (fn == &Interpreter::ps_merge01) return PairOp::PS_MERGE01;
     if (fn == &Interpreter::ps_merge10) return PairOp::PS_MERGE10;
     if (fn == &Interpreter::ps_merge11) return PairOp::PS_MERGE11;
-    if (!FPRFElimApplies(c))
+    if (s_accurate_fprf && !FPRFElimApplies(c))
       return PairOp::NONE;
     if (fn == &Interpreter::fmulsx) return PairOp::FMULS;
     if (fn == &Interpreter::fmaddsx) return PairOp::FMADDS;
@@ -11295,7 +11299,8 @@ void CachedInterpreter::ResetFreeMemoryRanges()
         // on, route to the double-run harness instead (committed-last shipping run = the eliminated form).
         // Default OFF: when s_dead_fprf_elim is false no FP op is ever wrapped, so the stream is byte-
         // identical to the flag-off baseline AND the hint is never set true (the helpers never early-return).
-        if (!emitted && s_dead_fprf_elim && FPRFElimApplies(op))
+        if (!emitted && s_dead_fprf_elim && (!s_accurate_fprf || FPRFElimApplies(op)) &&
+            (op.opinfo->flags & FL_READ_FPRF) == 0 && op.outputFPRF)
         {
           if (s_dead_fprf_elim_validate)
           {
