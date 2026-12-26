@@ -1039,8 +1039,12 @@ bool EncodeTranscodeBcBufferToTextureLocked(
     uint32_t regionWidth,
     uint32_t regionHeight,
     uint32_t depth,
-    bool srcIsImmutableStaging = false) {
+    bool srcIsImmutableStaging = false,
+    bool preload = false) {
     if (!ctx || !srcBuf || !dstTex || regionWidth == 0u || regionHeight == 0u || depth == 0u) {
+        return false;
+    }
+    if (preload && !ctx->useMetal4Commands) {
         return false;
     }
     if ((srcOffset & 3ull) != 0ull || (srcRowBytes & 3ull) != 0ull || (srcSliceBytes & 3ull) != 0ull) {
@@ -1127,6 +1131,24 @@ bool EncodeTranscodeBcBufferToTextureLocked(
         return false;
     }
 
+    if (ctx->useMetal4Commands) {
+        auto &q = preload ? ctx->m4PendingPreloadBcCopies : ctx->m4PendingBcCopies;
+        bool needFlush = (q.size() >= 32u);
+        if (!needFlush) {
+            uint64_t outEnd = tmpOutOff + dstTotal;
+            for (const auto &pending : q) {
+                if ((pending.dstTex == dstTex && pending.dstSlice == dstSlice && pending.dstLevel == dstLevel) ||
+                    (pending.srcBuf == tmpOut && pending.srcOff < outEnd && tmpOutOff < pending.srcOff + pending.srcBytes)) {
+                    needFlush = true;
+                    break;
+                }
+            }
+        }
+        if (needFlush) {
+            rbx_metal::FlushPendingBcCopiesLocked(ctx, preload);
+        }
+    }
+
     BcTranscodeUniforms u{};
     u.blocksX = blocksX;
     u.blocksY = blocksY;
@@ -1159,12 +1181,29 @@ bool EncodeTranscodeBcBufferToTextureLocked(
             MTLSizeMake(tgX, tgY, 1u),
             srcTotal,
             dstTotal,
-            srcIsImmutableStaging)) {
+            srcIsImmutableStaging,
+            preload)) {
         return false;
     }
 
     MTLTextureType dstType = [dstTex textureType];
     NSUInteger imgStride = (dstType == MTLTextureType3D || depth > 1u) ? static_cast<NSUInteger>(dstBpi) : 0u;
+    if (ctx->useMetal4Commands) {
+        auto &q = preload ? ctx->m4PendingPreloadBcCopies : ctx->m4PendingBcCopies;
+        q.push_back(rbx_metal::PendingBcTexCopy{
+            tmpOut,
+            tmpOutOff,
+            dstTotal,
+            static_cast<NSUInteger>(dstBpr),
+            imgStride,
+            MTLSizeMake(regionWidth, regionHeight, depth),
+            dstTex,
+            dstSlice,
+            dstLevel,
+            MTLOriginMake(dstX, dstY, dstZ),
+        });
+        return true;
+    }
     return rbx_metal::EncodeCopyBufferToTextureLocked(
         ctx,
         /*preload=*/false,
@@ -3636,6 +3675,12 @@ void rbx_metal_texture_destroy(rbx_metal_device_t device, rbx_metal_texture_t te
         std::unique_lock<std::mutex> lock(ctx->mutex);
         auto it = ctx->textures.find(texture);
         if (it == ctx->textures.end()) return;
+        if (!ctx->m4PendingBcCopies.empty()) {
+            rbx_metal::FlushPendingBcCopiesLocked(ctx, /*preload=*/false);
+        }
+        if (!ctx->m4PendingPreloadBcCopies.empty()) {
+            rbx_metal::FlushPendingBcCopiesLocked(ctx, /*preload=*/true);
+        }
         if (rbx_metal::HasPendingPreloadLocked(ctx)) {
             bool needsPreloadFlush = (it->second.lastPreloadTag == ctx->pendingPreloadTag);
             if (!needsPreloadFlush && it->second.sourceBufferHandle != 0u) {
@@ -3928,7 +3973,7 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
         bool isEmulatedBc = rbx_metal::IsEmulatedBcFormat(ctx, it->second.pixelFormat);
         bool backgrounded = ctx->asyncState && ctx->asyncState->backgrounded.load(std::memory_order_acquire);
         bool canPreload = rbx_metal::HasActiveRenderEncLocked(ctx) &&
-                          !isEmulatedBc &&
+                          (!isEmulatedBc || ctx->useMetal4Commands) &&
                           (it->second.isAlias == 0u) &&
                           !usedInActiveCmd &&
                           !backgrounded &&
@@ -4152,29 +4197,55 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
 
         if (isEmulatedBc) {
             uint64_t srcSliceStride = (effBpi > 0ull) ? effBpi : (effBpr * numRows);
-            if (!EncodeTranscodeBcBufferToTextureLocked(
-                    ctx,
-                    staging,
-                    stagingOff,
-                    effBpr,
-                    srcSliceStride,
-                    it->second.pixelFormat,
-                    dstTex,
-                    slice,
-                    mip_level,
-                    x,
-                    effY,
-                    z,
-                    width,
-                    effH,
-                    depth,
-                    /*srcIsImmutableStaging=*/true)) {
-                return RBX_METAL_ERR_INTERNAL;
+            bool usedPreloadBc = canPreload && EncodeTranscodeBcBufferToTextureLocked(
+                ctx,
+                staging,
+                stagingOff,
+                effBpr,
+                srcSliceStride,
+                it->second.pixelFormat,
+                dstTex,
+                slice,
+                mip_level,
+                x,
+                effY,
+                z,
+                width,
+                effH,
+                depth,
+                /*srcIsImmutableStaging=*/true,
+                /*preload=*/true);
+            if (!usedPreloadBc) {
+                if (!EncodeTranscodeBcBufferToTextureLocked(
+                        ctx,
+                        staging,
+                        stagingOff,
+                        effBpr,
+                        srcSliceStride,
+                        it->second.pixelFormat,
+                        dstTex,
+                        slice,
+                        mip_level,
+                        x,
+                        effY,
+                        z,
+                        width,
+                        effH,
+                        depth,
+                        /*srcIsImmutableStaging=*/true,
+                        /*preload=*/false)) {
+                    return RBX_METAL_ERR_INTERNAL;
+                }
             }
             uint64_t boundSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
-            it->second.lastActiveCmdTag = ctx->activeCmdTag;
-            it->second.lastUsedCmdSeq = boundSeq;
-            rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, dstTex);
+            if (usedPreloadBc) {
+                it->second.lastUsedCmdSeq = std::max(it->second.lastUsedCmdSeq, boundSeq);
+                it->second.lastPreloadTag = ctx->pendingPreloadTag;
+            } else {
+                it->second.lastActiveCmdTag = ctx->activeCmdTag;
+                it->second.lastUsedCmdSeq = boundSeq;
+                rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, dstTex);
+            }
             return RBX_METAL_OK;
         }
 
@@ -4564,6 +4635,17 @@ rbx_metal_status_t rbx_metal_texture_copy(
             !sit->second.texture || !dit->second.texture) {
             return RBX_METAL_ERR_INVALID_ARG;
         }
+        if (rbx_metal::HasPendingPreloadLocked(ctx) &&
+            (sit->second.lastPreloadTag == ctx->pendingPreloadTag ||
+             dit->second.lastPreloadTag == ctx->pendingPreloadTag)) {
+            rbx_metal::FlushPendingPreloadLocked(ctx, false);
+            sit = ctx->textures.find(src);
+            dit = ctx->textures.find(dst);
+            if (sit == ctx->textures.end() || dit == ctx->textures.end() ||
+                !sit->second.texture || !dit->second.texture) {
+                return RBX_METAL_ERR_INVALID_ARG;
+            }
+        }
         id<MTLTexture> sTex = sit->second.texture;
         id<MTLTexture> dTex = dit->second.texture;
         if ([sTex storageMode] == MTLStorageModeMemoryless ||
@@ -4834,6 +4916,17 @@ rbx_metal_status_t rbx_metal_texture_blit_scaled(
         if (sit == ctx->textures.end() || dit == ctx->textures.end() ||
             !sit->second.texture || !dit->second.texture) {
             return RBX_METAL_ERR_INVALID_ARG;
+        }
+        if (rbx_metal::HasPendingPreloadLocked(ctx) &&
+            (sit->second.lastPreloadTag == ctx->pendingPreloadTag ||
+             dit->second.lastPreloadTag == ctx->pendingPreloadTag)) {
+            rbx_metal::FlushPendingPreloadLocked(ctx, false);
+            sit = ctx->textures.find(src);
+            dit = ctx->textures.find(dst);
+            if (sit == ctx->textures.end() || dit == ctx->textures.end() ||
+                !sit->second.texture || !dit->second.texture) {
+                return RBX_METAL_ERR_INVALID_ARG;
+            }
         }
         id<MTLTexture> srcTex = sit->second.sampledTexture ? sit->second.sampledTexture : sit->second.texture;
         id<MTLTexture> dstTex = dit->second.texture;

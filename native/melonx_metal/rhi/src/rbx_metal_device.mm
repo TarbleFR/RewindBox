@@ -141,6 +141,48 @@ static NSString *const kInternalBlitMsl =
 "fragment int4 rbx_clear_frag_sint(constant ClearUniforms& u [[buffer(30)]]) {\n"
 "    return as_type<int4>(u.color);\n"
 "}\n"
+"struct ClearOutF1 { float4 c [[color(1)]]; };\n"
+"struct ClearOutF2 { float4 c [[color(2)]]; };\n"
+"struct ClearOutF3 { float4 c [[color(3)]]; };\n"
+"struct ClearOutF4 { float4 c [[color(4)]]; };\n"
+"struct ClearOutF5 { float4 c [[color(5)]]; };\n"
+"struct ClearOutF6 { float4 c [[color(6)]]; };\n"
+"struct ClearOutF7 { float4 c [[color(7)]]; };\n"
+"struct ClearOutU1 { uint4 c [[color(1)]]; };\n"
+"struct ClearOutU2 { uint4 c [[color(2)]]; };\n"
+"struct ClearOutU3 { uint4 c [[color(3)]]; };\n"
+"struct ClearOutU4 { uint4 c [[color(4)]]; };\n"
+"struct ClearOutU5 { uint4 c [[color(5)]]; };\n"
+"struct ClearOutU6 { uint4 c [[color(6)]]; };\n"
+"struct ClearOutU7 { uint4 c [[color(7)]]; };\n"
+"struct ClearOutI1 { int4 c [[color(1)]]; };\n"
+"struct ClearOutI2 { int4 c [[color(2)]]; };\n"
+"struct ClearOutI3 { int4 c [[color(3)]]; };\n"
+"struct ClearOutI4 { int4 c [[color(4)]]; };\n"
+"struct ClearOutI5 { int4 c [[color(5)]]; };\n"
+"struct ClearOutI6 { int4 c [[color(6)]]; };\n"
+"struct ClearOutI7 { int4 c [[color(7)]]; };\n"
+"fragment ClearOutF1 rbx_clear_frag_float_c1(constant ClearUniforms& u [[buffer(30)]]) { return { u.color }; }\n"
+"fragment ClearOutF2 rbx_clear_frag_float_c2(constant ClearUniforms& u [[buffer(30)]]) { return { u.color }; }\n"
+"fragment ClearOutF3 rbx_clear_frag_float_c3(constant ClearUniforms& u [[buffer(30)]]) { return { u.color }; }\n"
+"fragment ClearOutF4 rbx_clear_frag_float_c4(constant ClearUniforms& u [[buffer(30)]]) { return { u.color }; }\n"
+"fragment ClearOutF5 rbx_clear_frag_float_c5(constant ClearUniforms& u [[buffer(30)]]) { return { u.color }; }\n"
+"fragment ClearOutF6 rbx_clear_frag_float_c6(constant ClearUniforms& u [[buffer(30)]]) { return { u.color }; }\n"
+"fragment ClearOutF7 rbx_clear_frag_float_c7(constant ClearUniforms& u [[buffer(30)]]) { return { u.color }; }\n"
+"fragment ClearOutU1 rbx_clear_frag_uint_c1(constant ClearUniforms& u [[buffer(30)]]) { return { as_type<uint4>(u.color) }; }\n"
+"fragment ClearOutU2 rbx_clear_frag_uint_c2(constant ClearUniforms& u [[buffer(30)]]) { return { as_type<uint4>(u.color) }; }\n"
+"fragment ClearOutU3 rbx_clear_frag_uint_c3(constant ClearUniforms& u [[buffer(30)]]) { return { as_type<uint4>(u.color) }; }\n"
+"fragment ClearOutU4 rbx_clear_frag_uint_c4(constant ClearUniforms& u [[buffer(30)]]) { return { as_type<uint4>(u.color) }; }\n"
+"fragment ClearOutU5 rbx_clear_frag_uint_c5(constant ClearUniforms& u [[buffer(30)]]) { return { as_type<uint4>(u.color) }; }\n"
+"fragment ClearOutU6 rbx_clear_frag_uint_c6(constant ClearUniforms& u [[buffer(30)]]) { return { as_type<uint4>(u.color) }; }\n"
+"fragment ClearOutU7 rbx_clear_frag_uint_c7(constant ClearUniforms& u [[buffer(30)]]) { return { as_type<uint4>(u.color) }; }\n"
+"fragment ClearOutI1 rbx_clear_frag_sint_c1(constant ClearUniforms& u [[buffer(30)]]) { return { as_type<int4>(u.color) }; }\n"
+"fragment ClearOutI2 rbx_clear_frag_sint_c2(constant ClearUniforms& u [[buffer(30)]]) { return { as_type<int4>(u.color) }; }\n"
+"fragment ClearOutI3 rbx_clear_frag_sint_c3(constant ClearUniforms& u [[buffer(30)]]) { return { as_type<int4>(u.color) }; }\n"
+"fragment ClearOutI4 rbx_clear_frag_sint_c4(constant ClearUniforms& u [[buffer(30)]]) { return { as_type<int4>(u.color) }; }\n"
+"fragment ClearOutI5 rbx_clear_frag_sint_c5(constant ClearUniforms& u [[buffer(30)]]) { return { as_type<int4>(u.color) }; }\n"
+"fragment ClearOutI6 rbx_clear_frag_sint_c6(constant ClearUniforms& u [[buffer(30)]]) { return { as_type<int4>(u.color) }; }\n"
+"fragment ClearOutI7 rbx_clear_frag_sint_c7(constant ClearUniforms& u [[buffer(30)]]) { return { as_type<int4>(u.color) }; }\n"
 "struct ConvertIndicesUniforms {\n"
 "    uint srcOffset;\n"
 "    uint dstOffset;\n"
@@ -1969,6 +2011,14 @@ bool InitializeInternalResourcesLocked(rbx_metal::DeviceContext *ctx) {
         ctx->clearFragFloatFn = [ctx->internalLib newFunctionWithName:@"rbx_clear_frag_float"];
         ctx->clearFragUintFn = [ctx->internalLib newFunctionWithName:@"rbx_clear_frag_uint"];
         ctx->clearFragSintFn = [ctx->internalLib newFunctionWithName:@"rbx_clear_frag_sint"];
+        ctx->clearFragFloatFns[0] = ctx->clearFragFloatFn;
+        ctx->clearFragUintFns[0] = ctx->clearFragUintFn;
+        ctx->clearFragSintFns[0] = ctx->clearFragSintFn;
+        for (uint32_t ci = 1u; ci < 8u; ++ci) {
+            ctx->clearFragFloatFns[ci] = [ctx->internalLib newFunctionWithName:[NSString stringWithFormat:@"rbx_clear_frag_float_c%u", ci]];
+            ctx->clearFragUintFns[ci] = [ctx->internalLib newFunctionWithName:[NSString stringWithFormat:@"rbx_clear_frag_uint_c%u", ci]];
+            ctx->clearFragSintFns[ci] = [ctx->internalLib newFunctionWithName:[NSString stringWithFormat:@"rbx_clear_frag_sint_c%u", ci]];
+        }
         ctx->clearDepthVertFn = [ctx->internalLib newFunctionWithName:@"rbx_clear_depth_vert"];
         ctx->convertIndicesCompFn = [ctx->internalLib newFunctionWithName:@"rbx_convert_indices_comp"];
         ctx->packD32S8ToD24S8CompFn = [ctx->internalLib newFunctionWithName:@"rbx_pack_d32s8_to_d24s8_comp"];
@@ -2852,6 +2902,11 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         ctx->packD32S8ToD24S8CompFn = nil;
         ctx->packD32S8ToD32S8CompFn = nil;
         ctx->clearDepthVertFn = nil;
+        for (uint32_t ci = 0u; ci < 8u; ++ci) {
+            ctx->clearFragSintFns[ci] = nil;
+            ctx->clearFragUintFns[ci] = nil;
+            ctx->clearFragFloatFns[ci] = nil;
+        }
         ctx->clearFragSintFn = nil;
         ctx->clearFragUintFn = nil;
         ctx->clearFragFloatFn = nil;

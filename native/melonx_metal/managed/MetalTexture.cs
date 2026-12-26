@@ -146,7 +146,8 @@ internal sealed class MetalTexture : ITexture, IDisposable
         {
             var pipe = _renderer.PipelineImpl;
             if (pipe.IsCurrentThreadRenderThread &&
-                (needsGpuBcTranscode || pipe.IsTextureUsedInActiveCmd(h, AsyncState.InBindlessArray)))
+                ((needsGpuBcTranscode && !_renderer.MetalCaps.SupportsMetal4Queue) ||
+                 pipe.IsTextureUsedInActiveCmd(h, AsyncState.InBindlessArray)))
             {
                 pipe.EndActiveRenderPass();
             }
@@ -161,7 +162,7 @@ internal sealed class MetalTexture : ITexture, IDisposable
                 {
                     pipe.MarkExternalUpload();
                 }
-                if (needsGpuBcTranscode)
+                if (needsGpuBcTranscode && (!pipe.IsRenderPassActive || MetalRhiNative.CmdIsRenderPassActive(_device) == 0u))
                 {
                     pipe.InvalidateComputeStageCache();
                 }
@@ -721,7 +722,8 @@ internal sealed class MetalTexture : ITexture, IDisposable
         {
             var pipe = _renderer.PipelineImpl;
             if (pipe.IsCurrentThreadRenderThread &&
-                (needsGpuBcTranscode || pipe.IsTextureUsedInActiveCmd(texH, AsyncState.InBindlessArray)))
+                ((needsGpuBcTranscode && !_renderer.MetalCaps.SupportsMetal4Queue) ||
+                 pipe.IsTextureUsedInActiveCmd(texH, AsyncState.InBindlessArray)))
             {
                 pipe.EndActiveRenderPass();
             }
@@ -753,7 +755,10 @@ internal sealed class MetalTexture : ITexture, IDisposable
                     }
                     if (needsGpuBcTranscode)
                     {
-                        pipe.InvalidateComputeStageCache();
+                        if (!pipe.IsRenderPassActive || MetalRhiNative.CmdIsRenderPassActive(_device) == 0u)
+                        {
+                            pipe.InvalidateComputeStageCache();
+                        }
                     }
                     else
                     {

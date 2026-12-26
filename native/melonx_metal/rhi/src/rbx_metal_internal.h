@@ -310,6 +310,19 @@ struct M4BlitRange {
     bool isFullResource = false;
 };
 
+struct PendingBcTexCopy {
+    id<MTLBuffer> srcBuf = nil;
+    uint64_t srcOff = 0ull;
+    uint64_t srcBytes = 0ull;
+    NSUInteger bpr = 0u;
+    NSUInteger bpi = 0u;
+    MTLSize size{};
+    id<MTLTexture> dstTex = nil;
+    NSUInteger dstSlice = 0u;
+    NSUInteger dstLevel = 0u;
+    MTLOrigin dstOrigin{};
+};
+
 enum class HeapClass : uint8_t {
     SmallSharedBuffer = 0,
     SmallPrivateTexture = 1,
@@ -855,6 +868,9 @@ struct DeviceContext {
     id<MTLFunction> clearFragFloatFn = nil;
     id<MTLFunction> clearFragUintFn = nil;
     id<MTLFunction> clearFragSintFn = nil;
+    id<MTLFunction> clearFragFloatFns[8]{};
+    id<MTLFunction> clearFragUintFns[8]{};
+    id<MTLFunction> clearFragSintFns[8]{};
     id<MTLFunction> clearDepthVertFn = nil;
     id<MTLFunction> convertIndicesCompFn = nil;
     id<MTLFunction> packD32S8ToD24S8CompFn = nil;
@@ -897,6 +913,7 @@ struct DeviceContext {
     id vsArgTable4 = nil;             // id<MTL4ArgumentTable>
     id fsArgTable4 = nil;             // id<MTL4ArgumentTable>
     id csArgTable4 = nil;             // id<MTL4ArgumentTable>
+    id preloadCsArgTable4 = nil;      // dedicated id<MTL4ArgumentTable> for pendingPreloadEnc4
     id cachedRpDesc4 = nil;           // MTL4RenderPassDescriptor *
     id attachedLayerResidency4 = nil; // id<MTLResidencySet> from CAMetalLayer attached to queue4
     std::vector<Metal4CommandSlot> m4Slots;
@@ -932,6 +949,14 @@ struct DeviceContext {
     std::vector<M4BlitRange> m4PreloadBlitWrittenRanges;
     std::vector<M4BlitRange> m4PreloadBlitReadRanges;
     bool m4PreloadBlitOverflow = false;
+    bool m4PreloadEncHadDispatch = false;
+    bool m4PreloadHadDispatch = false;
+    std::vector<M4BlitRange> m4PreloadDispatchWrittenRanges;
+    std::vector<M4BlitRange> m4PreloadDispatchReadRanges;
+    bool m4PreloadDispatchOverflow = false;
+    std::vector<PendingBcTexCopy> m4PendingBcCopies;
+    std::vector<PendingBcTexCopy> m4PendingPreloadBcCopies;
+    bool m4FlushingBcCopies = false;
     std::vector<M4BlitRange> m4ComputeDispatchWrittenRanges;
     std::vector<M4BlitRange> m4ComputeDispatchReadRanges;
     bool m4ComputeDispatchOpaque = false;
@@ -1105,6 +1130,7 @@ struct DeviceContext {
     uint64_t privateScratchRingOffset = 0;
     uint64_t privateScratchRingActiveLastSeq = 0;
     uint64_t privateScratchRingActiveLastM4Tick = 0;
+    uint64_t privateScratchRingActivePreloadTag = 0;
     bool privateScratchRingActiveDirty = false;
     bool privateScratchRingFreeVolatile = false;
     std::deque<RingRetiredChunk> privateScratchRingRetired;
@@ -1845,7 +1871,9 @@ bool EncodeInternalComputeDispatchLocked(
     MTLSize tgSize,
     uint64_t b0Size = 0ull,
     uint64_t b1Size = 0ull,
-    bool b0IsImmutableStaging = false);
+    bool b0IsImmutableStaging = false,
+    bool preload = false);
+void FlushPendingBcCopiesLocked(DeviceContext *ctx, bool preload);
 rbx_metal_status_t EncodeDedicatedReadbackCopyBufferUnlocked(
     std::unique_lock<std::mutex> &lk,
     DeviceContext *ctx,
