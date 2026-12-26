@@ -12,26 +12,26 @@
   "upstreamRevision": "7cac54161659421ed95c2cd1c0b0746539a4cd38",
   "dolphinEngineRepository": "https://github.com/dolphin-emu/dolphin.git",
   "dolphinEngineRevision": "0678b22da67efe193456c79b27a3922a826d7047",
-  "payloadFingerprint": "59d5136fc96fa9d30d394726afb371fa6cb9df835cdfcc3ea9d4e2855631d6cb",
+  "payloadFingerprint": "75a77fb432c3b9970f97393057fb512e3fe33dae87fd859b72b57ebf36d312cc",
   "origin": {
-    "run": 51859509248,
+    "run": 51874853513,
     "attempt": 1,
-    "artifact": 17877921377,
-    "name": "DolphinCore-AchievementTranslation-cc94fcde62f5c1bad608b6f96371d125174f3713",
-    "bytes": 10364529,
-    "sha256": "bf580ec4457e3c9e7e2f36d16c2263ea281e89d1d63582bff3e3be874d442d25",
-    "expiresAt": "2027-01-08T22:53:41Z",
+    "artifact": 17882618817,
+    "name": "DolphinCore-AchievementTranslation-fb9dff673c9e56a66ee8bd75a80dc89b2edc9540",
+    "bytes": 10358485,
+    "sha256": "00f287b242f8142feca1fb8c8282f456e4abd4e83bdb4b8928ce9ed3082ca970",
+    "expiresAt": "2027-01-09T01:11:41Z",
     "workflow": ".github/workflows/achievement-translation-dolphin.yml",
-    "job": 160330933713,
+    "job": 160380310468,
     "jobName": "Build Dolphin Core arm64",
-    "source": "cc94fcde62f5c1bad608b6f96371d125174f3713",
-    "tree": "c09835bb7e28fa23078cae25539a3533570998f0"
+    "source": "fb9dff673c9e56a66ee8bd75a80dc89b2edc9540",
+    "tree": "2bd769d5ab03287b3017b3543bbf63e015746363"
   },
   "binary": {
     "architecture": "arm64",
     "minimumOS": "17.4.0",
-    "bytes": 17802312,
-    "sha256": "a3a9bea4f59ff3405ec2d67b864dbce53bf1391d0c54f77f695eb62868940448",
+    "bytes": 17781208,
+    "sha256": "b11bd2af1e1a8d737ec87bbc3b782cc6d7f333d67e0eaf071eedda9f6747e6ff",
     "weakFrameworks": [
       "/System/Library/Frameworks/MetalFX.framework/MetalFX"
     ],
@@ -40,29 +40,29 @@
     "useRetroAchievements": true
   },
   "sourceInputs": {
-    "build-utils/patch_dolphin_internal_core_v2.py": "24215930796f28c2ed9e5fbc0bcf64aadc02e5e6ec54d83c2a8233b3a270bb78",
+    "build-utils/patch_dolphin_internal_core_v2.py": "327c58c05f1020eb1792482c47729147d32f9b46ce86a0af1af9eda4c7759155",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementPresentation.inc": "8402b3b8600a6b95ac71582023257eca506f223933ff4ca8994ace7560228980",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementSession.inc": "5ac165e4bd027155b708bfba3a715f06be7fdd59570c6fa805d873a700b9a730",
-    "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "fa7336630ba6cd0f5dc629c810d58ae014b3f7400017ba36d306523d49c84208",
+    "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "85c213d9ca5f2f4c5395a1293028f612f79efd6f6a230b70e5dc0c835b7e5fba",
     "packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc": "17e4f2d7cfc14c02b855739f6686a55d7bb7ff7fdb78a2c030e9734e1a298b4b",
     "packages/dolphin_internal_bridge/core/NeoStationPerformance.inc": "d20b1f552d36db92869226df7a3a8e9e5733fe21316b5a2fc578467f71af135d",
     "packages/dolphin_internal_bridge/core/NeoStationSavestates.inc": "b65ffe87f347d579314316d09980a7d9ee6a3a016045c839f71eb8cd7637df20",
     "packages/dolphin_internal_bridge/core/NeoStationSession.inc": "cb01b549f3453461625a7ad7586b25d11680890a33a89b27cc9fb4a3595ec3b9",
     "packages/dolphin_internal_bridge/core/NeoStationStateCompression.inc": "99810629d90591bbd0dd614e77b283a75c2f3332e29ab0d1a938e34305d61780",
-    "packages/dolphin_internal_bridge/core/iCubeCachedInterpreter.cpp.inc": "9704892b912fd49d17d2c80f0bda55e885ebaef535767a5014311c0200426b23",
-    "packages/dolphin_internal_bridge/core/iCubeCachedInterpreter.h.inc": "185a570eb402ba759ad7943294c659a75bfd4d4f408d6dad7195e2b8f759e2e1",
+    "packages/dolphin_internal_bridge/core/iCubeCachedInterpreter.cpp.inc": "1e764fa7c5d66565833fd34353ad1425e6405124ffc1ce5a9e9892249c5693a1",
+    "packages/dolphin_internal_bridge/core/iCubeCachedInterpreter.h.inc": "a66e720a79078be9d25372207083d142dee8ffbfaeb85b24540a2a9d8d2e9242",
     "packages/dolphin_internal_bridge/core/iCubeCachedInterpreterBlockCache.cpp.inc": "dd3caa0aa1e31afb384f6f0e65c9f6097a2249c9391c9da3ebaca56cc7a2742f",
     "packages/dolphin_internal_bridge/core/iCubeCachedInterpreterBlockCache.h.inc": "cdbb584d294501d3f4984b9327644a92356d300059b5c6d8945e9172c6846a38",
     "packages/dolphin_internal_bridge/core/iCubeCachedInterpreterEmitter.cpp.inc": "2d8de1314502eb973f0a62c19b1bc67dc4ce33942653cd0c7d5beebd1adcf894",
     "packages/dolphin_internal_bridge/core/iCubeCachedInterpreterEmitter.h.inc": "8140c65b7bc53119764a420a0bd78238c7681fbc2cb219c4e6dd20ebdf604abf",
-    "packages/dolphin_internal_bridge/core/iCubeCachedInterpreter_Disassembler.cpp.inc": "796fd840301d0b44befb5e3c5f86e092fb0e06b8a8ac613a2e4881dbb4538260",
+    "packages/dolphin_internal_bridge/core/iCubeCachedInterpreter_Disassembler.cpp.inc": "d783e28c0b62afc0f30cd916e390a3040a4d8dd2d13047533f0ca2c6d07111be",
     "packages/dolphin_internal_bridge/core/iCubeInterpreter_Paired.cpp.inc": "ecd1f7da9edb9d88398321f9566728527d5d6be4ae9e1636bf62353e969ce765"
   },
   "replaces": {
-    "source": "3d6756a3af5d2a6202a09848a33aa18e36d7c2f4",
-    "run": 51848512733,
-    "artifact": 17873138496,
-    "payloadFingerprint": "5c55f85bcecd10840e46f8468a9d66ede4f111eef1278869336d6eaa4a42acdd"
+    "source": "cc94fcde62f5c1bad608b6f96371d125174f3713",
+    "run": 51859509248,
+    "artifact": 17877921377,
+    "payloadFingerprint": "59d5136fc96fa9d30d394726afb371fa6cb9df835cdfcc3ea9d4e2855631d6cb"
   },
-  "note": "Verified standalone arm64 Dolphin Core built on Xcode 26.3 with hidden visibility, Release OBJC/OBJCXX -O3 -mcpu=apple-a12, videometal -fno-exceptions, and ThinLTO (run 51859509248, job 160330933713, source cc94fcde62f5c1bad608b6f96371d125174f3713): preserves 100% of CIR+ lot 3d6756a3a untouched (CachedInterpreter 16K-gap Cluster 1 unchanged at 941 syms / 184.2 KiB span / 158.2 KiB sum < 192 KiB L1I A18 Pro; all 8 iCubeCachedInterpreter*.inc SHA-256 unchanged) and adds 4 isolated Metal 4 GPU structural commits: (1) f4334c538 1/16 sampled MTL4CounterHeap per-pass GPU timestamps (gpu_frame_seq & 15 == 0, 93.75% zero-cost, 4-bucket atomic offscreen+present flush) + one-shot efb.race_frame_trace; (2) bba2e769e keep MTL4VisibilityOptionNone on pure-WAR render pass barriers without unrelated-texture promotion in ConsumeMetal4RenderPassBarrierStages/ForTargets/ConsumeMetal4FragmentBarrierFor; (3) 9baa8eed9 defer non-origin sub-EFB clear quads across disjoint EFB copies (m_deferred_quad_clears, FlushDeferredQuadClearsForRegion/FlushDeferredQuadClears) and fuse into next EFB pass with SetNextPassDeferredClearHint (preserving m4SelfHealSplits=0); (4) 94793fb2b native texture2d_array<half> TMU sampling on 16-bit Metal TEV pixel shaders with compile-error float fallback + LinearDiskCache -m4shv3 epoch bump and Metal-BinArchive-v3 so existing iOS shader caches regenerate with d7d581b3b 16-bit TEV + 65668dea4 early discard/subgroupAll + half4 TMU active; binary 17802312 bytes / 16.98 MiB, 782 exports (62/62 neostation_dolphin_*, 0 Wiimmfi), 6/6 weak MTL4* (incl. MTL4CounterHeapDescriptor), MetalFX weak, Touchscreen.ini x2, netplayAbi=1, achievementPresenter=1, useRetroAchievements=true, 0 new warnings. Stays on Metal 4 with 4x 3D/XFB and 16x AF intact, JITARM64 priority + CIR+ fallback intact. NOT YET MEASURED on physical iPhone (neither 3d6756a3a CIR+ nor cc94fcde6 Metal 4 GPU)."
+  "note": "Verified standalone arm64 Dolphin Core built on Xcode 26.3 with hidden visibility, Release OBJC/OBJCXX -O3 -mcpu=apple-a12, videometal -fno-exceptions, and ThinLTO (run 51874853513, job 160380310468, source fb9dff673c9e56a66ee8bd75a80dc89b2edc9540): built from Segment 68 (IPA 977 / cc94fcde6) physical iPhone A/B regression audit keeping proven GPU wins (bba2e769e pure-WAR VisibilityNone: -4.4 L2 flushes/f & -1.46 ms gap; 94793fb2b + d7d581b3b 16-bit TEV + half4 TMU: -14.6% to -25.3% on Efb3DOpaque) and cleanly applying 5 isolated commits: (1) c01e9fcfa revert 9baa8eed9 deferred non-origin quad clears (+19328 splits, +6 THP passes / +2.52 ms util in Seg 68); (2) 70949b25e revert CIR+ lot 26c6f85f2..3d6756a3a (Seg 68 CPU-bound regression & +7.1 KiB L1I bloat); (3) d7cd67acc revert 7899e936d FpCmpBranchLink/TestBranchLink (3-IPA ITTAGE aliasing regression vs Seg 65, keeping 3224e11c2+d03fb1844 L1I compaction -> Cluster 1 shrinks 184.2 -> 175.18 KiB span / 150.95 KiB sum, 16.82 KiB below 192 KiB A18 Pro L1I); (4) 25f48f54c revert 65668dea4 subgroupAll early-discard barrier (0 gain on Efb3DDiscard vs -14.6% on Efb3DOpaque), accept valid half_lib with warnings in CreateShaderFromMSL + Metal4RecordHalfTexShaderCompile counters, bump shader disk cache epoch to -m4shv4 and Metal-BinArchive-v4- (auto-purging v1/v2/v3); (5) fb9dff673 add per-pass HW MTL4CounterHeap ms=, scissor/viewport extent sc=/vp=, and halfTex compile counts to one-shot efb.race_frame_trace (1/16 sampled counter heap preserved, 0 ongoing overhead). Binary 17781208 bytes / 16.96 MiB, 782 exports (62/62 neostation_dolphin_*, 0 Wiimmfi), 6/6 weak MTL4* (incl. MTL4CounterHeapDescriptor), MetalFX weak, Touchscreen.ini x2, netplayAbi=1, achievementPresenter=1, useRetroAchievements=true, 0 new warnings. Metal 4, 4x 2560x2112 & 16x AF intact; JITARM64 priority + CIR+ fallback intact. NOT YET MEASURED on physical iPhone."
 }
