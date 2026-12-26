@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "9bef55ff0462dc697a835552f82cd10374807926",
-  "run": 51945765725,
-  "job": 160606261190,
+  "source": "982b5dc21d78e585c43518779e29580260a6a494",
+  "run": 51981364286,
+  "job": 160718388445,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 17910909212,
-  "name": "MeloNX-engine-9bef55ff0462dc697a835552f82cd10374807926",
-  "bytes": 105605437,
-  "sha256": "f1f0d829a76a0e472650e5930f7d7a5360611e61b60dbbd0c737298e0ab72f2f",
-  "expiresAt": "2027-03-26T12:10:44Z",
+  "artifact": 17925537547,
+  "name": "MeloNX-engine-982b5dc21d78e585c43518779e29580260a6a494",
+  "bytes": 105615273,
+  "sha256": "47e67c29ad12cd274059bc1b5e50df5ea6b838460ae3a79c89567648b89b4419",
+  "expiresAt": "2027-03-26T17:17:50Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "0e24b575b125e078a948476b66a51617da306eacaef27b924d09020784d112e6",
-      "bytes": 43007952
+      "sha256": "4c10bf41b8260b0d01f0b6472b893837811d1f9896c7587fe44ae22dbc8f7bce",
+      "bytes": 43024352
     },
     "iossimulator-arm64": {
-      "sha256": "d8965356b6d7f5c3896cfc76202d159a8cbf56d5ee0a5143086fbe827b7980f8",
-      "bytes": 43260008
+      "sha256": "74a810b569675ed237db8b0d6480abb4af9cebcfd97e1bf0ec9c3b709dc1fae9",
+      "bytes": 43276456
     }
   },
   "identities": {
-    "ios-arm64": "0ca2c66aa23140727648cd5880a4dbf41d6049aba879b3806d164d296f698e4e",
-    "iossimulator-arm64": "f34854354211c19b66d751887d41183acb1ef24c4f090f8aab43a10967a9284c"
+    "ios-arm64": "63e8ff23e3a408dc5110c99be82917276eb6848aeceb46382b42bbc4f67130d1",
+    "iossimulator-arm64": "2fe82f20c8c9fb5e909f88664651487bfcd0137072f488f065303bf8f31c1b84"
   },
-  "contractSha256": "e5c400a6de97ca2e16d4c9e1071d76c7670092d43b72ecfe63e8cc0ce399343d",
-  "resultSha256": "b0c7973b32500b3c67cfa44bd985d9746bb59ffcf9c0d9dba40b34c058385fd9",
-  "packagedFingerprint": "facc982011649e3ce981b86ecc4cadd2a709f94a33aace91942d3ae824142338",
+  "contractSha256": "075f6ffb6fa9a2eba4db5983062b9b8b18ffe7b48e8e7c42e6e4d8af477245d8",
+  "resultSha256": "603d2a51e3f4c15123a9095aa9a68573b10225b669c082cda33a4373ac548185",
+  "packagedFingerprint": "439836ac754a2555e6ef53cf41eabdfce5f770c3aeffab83a5ebd2885ebf3d59",
   "replaces": {
-    "source": "852021b67d0d85f32d3d2ef18fd16092a0c5906e",
-    "run": 51877465696,
-    "artifact": 17884463581,
-    "packagedFingerprint": "699a0701d97fbc5563e9b8f6a7f97b98f0a0dc74ebf1d6d9bfc345f42a24c4a7",
-    "reason": "Segment 79 audit (IPA 979 / core 852021b67d0d, Hogwarts Legacy 0100F7E00C70E000, thermal=fair / P-core 1.3-1.53 GHz, 4 finalized MP4 clips clean, 0 crash): (1) 09a2ffd1a: revert b398b06a6 CopyBufferSingleRange forced strict submit (added 40-74 strict other syncs/5 s without reducing syncs behind 4 on Copy 14400 B buffers); (2) 73e548cc2: retire dead ReleaseColdTextures pass after 3 consecutive zero-release IPAs (Seg 77-79, 4.0-4.9 ms on GPU.MainThread; TextureUseEpoch retained, targetSkipped moved to 30 s Host memory report); (3) 17a10fa5a: remove in-gameplay severeLohFrag blocking GC freeze (517.4 ms in Seg 79 with > 3 GiB headroom) and allow lohFrag >= 128 MiB compaction inside genuine >= 500 ms load gaps; (4) 99fd2cc0f: keep single-lane zero-XPC archive AOT preload (worker 0) active after first Present (quietMs=150, spin-free empty-queue sleep) while keeping worker 1 and stage-only paused, fixing skip[2] noPso spike (29 -> 1,802); (5) b0e9c3a3d: temporary Metal 4 HW GPU timing (GPUStartTime/GPUEndTime split non-present vs present) and 12/12 per-site barrier counters (m4B=renQ/blitQ/blitI/cmpQ/cmpI/vtx/pre) in MetalMemSummary (buffer bumped 1024 -> 1280); (6) 9bef55ff0: sync MetalMemoryAllocator.cs and MetalShaderProgram.cs digests in dma-core-contract.json. Verified in CI: MeloNX Metal RHI checks run 51945765770 (success, macOS GPU probe + iOS/sim archives + .NET 10) and MeloNX embedded engine run 51945765725 (success, ABI + 2/2 simulator guest sessions + backing release). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
+    "source": "9bef55ff0462dc697a835552f82cd10374807926",
+    "run": 51945765725,
+    "artifact": 17910909212,
+    "packagedFingerprint": "facc982011649e3ce981b86ecc4cadd2a709f94a33aace91942d3ae824142338",
+    "reason": "Segment 80 structural attack (IPA 980 / core 9bef55ff0462, Hogwarts Legacy 0100F7E00C70E000, th=nominal 100%, 0 crash, 0 gameplay fullBlocking GC, 3 clean MP4s; m4Gpu=24.4-38.3 ms/f, m4B=351-462/f, STALL #2=686.8 ms DemandCompile+libxpc, skip[2]=594, arch=128/2868): (1) e5ecb515a (+ reverted files in 5cf8bd5dd): retire temporary Segment 79 m4Gpu/m4B diagnostic probe; (2) 62a5e9cad: unlock full-archive zero-XPC AOT shader preload (headroom-tiered 700/1152/1792 MiB device caps, MaxRetainedAotPrograms 768->2400, StageOnly 256->512, non-dropping EnqueueAot cap 4096, yield-batch during boot/load, kMaxCompiledShaderCache 192->1024); (3) 379a1f62f: preload-route & wave-batch Metal 4 BC1-7->ASTC transcoding (preloadCsArgTable4, up to 32 queued copies per wave, privateScratchRing preloadTag retirement, non-blocking BC uploads during render pass) and generalize in-pass clears to MRT slots c0..c7; (4) a2d0fb042: cut Metal 4 L2-flush barrier storm via pure-WAR MTL4VisibilityOptionNone (preserving dirty/written masks on WAR), per-shader usedSetsMask, and bindless vs non-bindless texture tracking; (5) 982b5dc21: tighten Metal 4 RAW/preload barrier soundness (curReadsTex+WriteTexOpaque as RAW, m4ActivePreloadBarrierSafe guard, preStages coverage, uploadRing-backed preload inline uniforms). Verified in CI: MeloNX Metal RHI checks run 51981364291 (success, macOS GPU probe + iOS/sim archives + .NET 10) and MeloNX embedded engine run 51981364286 (success, ABI + 2/2 simulator guest sessions + backing release). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
   }
 }
