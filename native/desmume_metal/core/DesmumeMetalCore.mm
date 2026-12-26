@@ -30,11 +30,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
-#include <mach/mach_time.h>
-#include <mach/policy.h>
-#include <mach/thread_act.h>
-#include <mach/thread_info.h>
-#include <mach/thread_policy.h>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -1297,273 +1292,10 @@ static size_t DetectEfficiencyCoreCount() {
 }
 #endif
 
-// Keeps DesmumeMetal.Emu on an Apple Silicon Performance Core while the device is
-// Nominal (thermalState == 0) using a bounded 60 Hz Mach RT tuple
-// (period 16.715 ms, computation 8 ms, constraint 16 ms, preemptible = 1 -> 47.9% of
-// 1 core with exact 2x constraint ratio and zero XNU silent inflation, covering a full
-// 5.5-6.5 ms DS frame without triggering XNU RT overrun demotion to E-cores/half-clock)
-// with thread_policy_get read-back verification. Releases cleanly on Pause, Fast Forward,
-// Low Power Mode, Fair/Serious/Critical thermal (>= 1), sustained RT overruns, or Shutdown,
-// restoring time-share priority 47 via THREAD_PRECEDENCE_POLICY so XNU's EPERM on pthread
-// QoS restoration never leaves the thread demoted to base priority 31.
-class EmuThreadRtPolicy {
-public:
-    using Clock = std::chrono::steady_clock;
-
-    EmuThreadRtPolicy() {
-        mach_timebase_info_data_t tb{};
-        if (mach_timebase_info(&tb) == KERN_SUCCESS && tb.numer != 0 && tb.denom != 0) {
-            numer_ = tb.numer;
-            denom_ = tb.denom;
-        }
-    }
-
-    void RecordFrameMs(double emuMs) {
-        emaEmuMs_ = (emaEmuMs_ <= 0.0) ? emuMs : (emaEmuMs_ * 0.90 + emuMs * 0.10);
-        if (state_ != State::Held) return;
-        overrunWindowFrames_++;
-        if (emuMs > effComputationMs_ * 0.90) {
-            overrunHits_++;
-        }
-        if (overrunWindowFrames_ >= 30u) {
-            if (overrunHits_ >= 15u) {
-                overrunTriggered_ = true;
-            }
-            overrunWindowFrames_ = 0u;
-            overrunHits_ = 0u;
-        }
-    }
-
-    void Update(NeoDesmumeMetalInstance* inst, Clock::time_point now, bool fastForward) {
-        if (state_ == State::Refused) return;
-        const bool urgentRelease = (state_ == State::Held && (fastForward || overrunTriggered_));
-        if (!urgentRelease && hasNextCheck_ && now < nextCheck_) return;
-        nextCheck_ = now + std::chrono::milliseconds(500);
-        hasNextCheck_ = true;
-
-        int thermal = -1;
-        bool lowPower = false;
-        @autoreleasepool {
-            NSProcessInfo* info = [NSProcessInfo processInfo];
-            thermal = int([info thermalState]);
-            lowPower = ([info isLowPowerModeEnabled] != NO);
-        }
-        const bool cool = !lowPower && (thermal == int(NSProcessInfoThermalStateNominal));
-        const bool wantRt = !fastForward && cool;
-
-        if (state_ == State::Held) {
-            if (overrunTriggered_) {
-                overrunTriggered_ = false;
-                overrunWindowFrames_ = 0u;
-                overrunHits_ = 0u;
-                Release(inst, "overrun", thermal, false);
-                state_ = State::OverrunReleased;
-                overrunReleasedAt_ = now;
-                return;
-            }
-            if (!wantRt) {
-                overrunTriggered_ = false;
-                overrunWindowFrames_ = 0u;
-                overrunHits_ = 0u;
-                Release(inst, fastForward ? "fast_forward" : (lowPower ? "low_power" : "thermal"),
-                        thermal, !cool);
-            }
-            return;
-        }
-
-        if (!cool) {
-            hasCoolSince_ = false;
-            return;
-        }
-
-        if (state_ == State::OverrunReleased) {
-            if (!wantRt || (now - overrunReleasedAt_) < std::chrono::seconds(15) ||
-                !(emaEmuMs_ > 0.0 && emaEmuMs_ < effComputationMs_ * 0.75)) {
-                return;
-            }
-        }
-
-        if (state_ == State::ThermalReleased) {
-            if (!hasCoolSince_) {
-                coolSince_ = now;
-                hasCoolSince_ = true;
-            }
-            if (!wantRt || (now - coolSince_) < std::chrono::seconds(10)) {
-                return;
-            }
-        }
-
-        if (wantRt) {
-            Hold(inst, thermal);
-        }
-    }
-
-    void ReleaseForPause(NeoDesmumeMetalInstance* inst) {
-        if (state_ == State::Held) {
-            Release(inst, "paused", -1, false);
-        }
-        overrunTriggered_ = false;
-        overrunWindowFrames_ = 0u;
-        overrunHits_ = 0u;
-        hasNextCheck_ = false;
-    }
-
-    void ReleaseForShutdown(NeoDesmumeMetalInstance* inst) {
-        if (state_ == State::Held) {
-            Release(inst, "shutdown", -1, false);
-        }
-    }
-
-private:
-    enum class State { Idle, Held, ThermalReleased, OverrunReleased, Refused };
-
-    static constexpr uint64_t kPeriodNs = 16715112ull;      // 1 / 59.8261 Hz
-    static constexpr uint64_t kComputationNs = 8000000ull;  // 8.0 ms (47.9% of 1 core; avoids XNU RT overrun demotion on 5.5-6.5 ms frames)
-    static constexpr uint64_t kConstraintNs = 16000000ull;  // 16.0 ms (2x computation <= period; zero XNU silent inflation)
-    static constexpr int kReleasedPriority = 47;            // QOS_CLASS_USER_INTERACTIVE base prio
-    static constexpr uint32_t kMaxLogLines = 24;
-
-    uint32_t NsToTicks(uint64_t ns) const {
-        const __uint128_t ticks = (__uint128_t(ns) * denom_) / numer_;
-        return uint32_t(std::min<__uint128_t>(ticks, __uint128_t(UINT32_MAX)));
-    }
-
-    double TicksToMs(uint32_t ticks) const {
-        return (double(ticks) * double(numer_) / double(denom_)) * 1e-6;
-    }
-
-    static int ReadBasePriority(thread_t machThread, int* outMaxPriority) {
-        policy_timeshare_info_data_t info{};
-        mach_msg_type_number_t count = POLICY_TIMESHARE_INFO_COUNT;
-        if (thread_info(machThread, THREAD_SCHED_TIMESHARE_INFO,
-                        reinterpret_cast<thread_info_t>(&info), &count) != KERN_SUCCESS ||
-            count < 2) {
-            if (outMaxPriority) *outMaxPriority = 0;
-            return -1;
-        }
-        if (outMaxPriority) *outMaxPriority = int(info.max_priority);
-        return int(info.base_priority);
-    }
-
-    static void ReleaseToTimeshare(thread_t machThread, kern_return_t& outExtKr,
-                                   int& outPrioBefore, int& outPrioAfter) {
-        thread_extended_policy_data_t ext{};
-        ext.timeshare = boolean_t(1);
-        outExtKr = thread_policy_set(machThread, THREAD_EXTENDED_POLICY,
-                                     reinterpret_cast<thread_policy_t>(&ext),
-                                     THREAD_EXTENDED_POLICY_COUNT);
-        (void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
-
-        int maxPrio = 0;
-        outPrioBefore = ReadBasePriority(machThread, &maxPrio);
-        outPrioAfter = outPrioBefore;
-        if (outPrioBefore >= 0 && outPrioBefore < kReleasedPriority) {
-            thread_precedence_policy_data_t prec{};
-            mach_msg_type_number_t pcnt = THREAD_PRECEDENCE_POLICY_COUNT;
-            boolean_t pdef = boolean_t(0);
-            if (thread_policy_get(machThread, THREAD_PRECEDENCE_POLICY,
-                                  reinterpret_cast<thread_policy_t>(&prec),
-                                  &pcnt, &pdef) == KERN_SUCCESS &&
-                pcnt >= THREAD_PRECEDENCE_POLICY_COUNT) {
-                const int target = (maxPrio > 0) ? std::min(kReleasedPriority, maxPrio) : kReleasedPriority;
-                const int taskBase = outPrioBefore - int(prec.importance);
-                prec.importance = integer_t(target - taskBase);
-                (void)thread_policy_set(machThread, THREAD_PRECEDENCE_POLICY,
-                                        reinterpret_cast<thread_policy_t>(&prec),
-                                        THREAD_PRECEDENCE_POLICY_COUNT);
-                outPrioAfter = ReadBasePriority(machThread, nullptr);
-            }
-        }
-    }
-
-    void Hold(NeoDesmumeMetalInstance* inst, int thermal) {
-        const thread_t machThread = pthread_mach_thread_np(pthread_self());
-        thread_time_constraint_policy_data_t pol{};
-        pol.period = NsToTicks(kPeriodNs);
-        pol.computation = NsToTicks(kComputationNs);
-        pol.constraint = NsToTicks(kConstraintNs);
-        pol.preemptible = boolean_t(1);
-
-        const kern_return_t setKr = thread_policy_set(
-            machThread, THREAD_TIME_CONSTRAINT_POLICY,
-            reinterpret_cast<thread_policy_t>(&pol), THREAD_TIME_CONSTRAINT_POLICY_COUNT);
-
-        thread_time_constraint_policy_data_t eff{};
-        mach_msg_type_number_t cnt = THREAD_TIME_CONSTRAINT_POLICY_COUNT;
-        boolean_t getDefault = boolean_t(0);
-        const kern_return_t readKr = (setKr == KERN_SUCCESS)
-            ? thread_policy_get(machThread, THREAD_TIME_CONSTRAINT_POLICY,
-                                reinterpret_cast<thread_policy_t>(&eff), &cnt, &getDefault)
-            : KERN_FAILURE;
-
-        const bool verified =
-            (setKr == KERN_SUCCESS) && (readKr == KERN_SUCCESS) && !getDefault &&
-            (cnt == THREAD_TIME_CONSTRAINT_POLICY_COUNT) &&
-            (eff.computation > 0u) && (eff.constraint >= eff.computation);
-
-        if (verified) {
-            effComputationMs_ = TicksToMs(eff.computation);
-            overrunTriggered_ = false;
-            overrunWindowFrames_ = 0u;
-            overrunHits_ = 0u;
-            state_ = State::Held;
-            hasCoolSince_ = false;
-            if (logLines_ < kMaxLogLines) {
-                logLines_++;
-                WriteSessionLog(inst, "rt_policy=held period=%.2f comp=%.2f con=%.2f preempt=%d th=%d",
-                                TicksToMs(eff.period), effComputationMs_,
-                                TicksToMs(eff.constraint), eff.preemptible ? 1 : 0, thermal);
-            }
-            return;
-        }
-
-        kern_return_t extKr = KERN_SUCCESS;
-        int prioBefore = -1, prioAfter = -1;
-        if (setKr == KERN_SUCCESS) {
-            ReleaseToTimeshare(machThread, extKr, prioBefore, prioAfter);
-        }
-        state_ = State::Refused;
-        if (logLines_ < kMaxLogLines) {
-            logLines_++;
-            WriteSessionLog(inst, "rt_policy=refused set=%d read=%d def=%d th=%d prio=%d->%d",
-                            int(setKr), int(readKr), getDefault ? 1 : 0, thermal,
-                            prioBefore, prioAfter);
-        }
-    }
-
-    void Release(NeoDesmumeMetalInstance* inst, const char* reason, int thermal, bool thermalRelease) {
-        const thread_t machThread = pthread_mach_thread_np(pthread_self());
-        kern_return_t extKr = KERN_SUCCESS;
-        int prioBefore = -1, prioAfter = -1;
-        ReleaseToTimeshare(machThread, extKr, prioBefore, prioAfter);
-        state_ = thermalRelease ? State::ThermalReleased : State::Idle;
-        hasCoolSince_ = false;
-        if (logLines_ < kMaxLogLines) {
-            logLines_++;
-            WriteSessionLog(inst, "rt_policy=released reason=%s th=%d ext=%d prio=%d->%d",
-                            reason ? reason : "unknown", thermal, int(extKr),
-                            prioBefore, prioAfter);
-        }
-    }
-
-    uint32_t numer_ = 1;
-    uint32_t denom_ = 1;
-    State state_ = State::Idle;
-    Clock::time_point nextCheck_{};
-    Clock::time_point coolSince_{};
-    Clock::time_point overrunReleasedAt_{};
-    bool hasNextCheck_ = false;
-    bool hasCoolSince_ = false;
-    bool overrunTriggered_ = false;
-    double effComputationMs_ = 8.0;
-    double emaEmuMs_ = 0.0;
-    uint32_t overrunWindowFrames_ = 0u;
-    uint32_t overrunHits_ = 0u;
-    uint32_t logLines_ = 0;
-};
-
 // ============================================================================
 // Emulation Thread (59.8261 Hz Paced DS Main Loop)
+// Uses pure QOS_CLASS_USER_INTERACTIVE (TH_BUCKET_SHARE_FG) without Mach RT
+// THREAD_TIME_CONSTRAINT_POLICY so XNU never strips QoS or demotes on overruns.
 // ============================================================================
 
 static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
@@ -1574,9 +1306,6 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
     using Clock = std::chrono::steady_clock;
     const auto framePeriod = std::chrono::duration_cast<Clock::duration>(
         std::chrono::duration<double>(1.0 / kNdsNativeFps));
-
-    EmuThreadRtPolicy rtPolicy;
-    rtPolicy.Update(inst, Clock::now(), false);
 
     auto nextDeadline = Clock::now();
     auto fpsWindowStart = Clock::now();
@@ -1593,7 +1322,6 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
 
     while (!inst->stopRequested.load(std::memory_order_acquire)) {
         if (inst->paused.load(std::memory_order_acquire)) {
-            rtPolicy.ReleaseForPause(inst);
             if (lastAudioFastForward) {
                 inst->audioSink.SetFastForward(false);
                 lastAudioFastForward = false;
@@ -1878,7 +1606,6 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
             const double emuMs = std::chrono::duration<double, std::milli>(afterEmu - frameStart).count();
             const double presMs = std::chrono::duration<double, std::milli>(now - afterEmu).count();
             const double cpuMs = emuMs + presMs;
-            rtPolicy.RecordFrameMs(emuMs);
             const bool ran3D = usedDirect3D ||
                                dsf.directCapture.active ||
                                di.didPerformCustomRender[NDSDisplayID_Main] ||
@@ -1972,9 +1699,6 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
             }
         }
 
-        // Refresh Mach RT P-core policy at most every 500 ms (or immediately on Fast Forward).
-        rtPolicy.Update(inst, Clock::now(), fastForward);
-
         // Frame pacing (59.8261 Hz native DS cadence unless Fast Forward is active).
         // Clamp catch-up to 1 framePeriod so a brief hitch never fires 3 back-to-back catch-up
         // bursts into the 3-drawable 120 Hz ProMotion swapchain.
@@ -1994,7 +1718,6 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
     if (lastAudioFastForward) {
         inst->audioSink.SetFastForward(false);
     }
-    rtPolicy.ReleaseForShutdown(inst);
     inst->running.store(false, std::memory_order_release);
 }
 
