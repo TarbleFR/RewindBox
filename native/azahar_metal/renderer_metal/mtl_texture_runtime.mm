@@ -1384,6 +1384,7 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
     surface.ClearPreStagedDepth();
     surface.populated_by_copy = false;
     surface.MarkCopyViewDirty();
+    surface.InvalidateUploadedAlpha();
 
     const u32 w = surface.GetScaledWidth();
     const u32 h = surface.GetScaledHeight();
@@ -1499,6 +1500,7 @@ void TextureRuntime::ClearTextureImmediate(Surface& surface, const VideoCore::Te
         surface.last_depth_pass_discarded = false;
     }
     surface.InvalidateUniformClear();
+    surface.InvalidateUploadedAlpha();
     blit_helper.ClearTextureRect(tex, adj_clear, is_color);
     const bool full_clear =
         clear.texture_level == 0u && clear.texture_layer == 0u &&
@@ -1517,6 +1519,7 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
     source.last_used_frame = current_frame;
     dest.last_used_frame = current_frame;
     dest.InvalidateUniformClear();
+    dest.InvalidateUploadedAlpha();
     dest.MarkCopyViewDirty();
 
     const bool whole_dest = [&] {
@@ -1854,6 +1857,7 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
     source.last_used_frame = current_frame;
     dest.last_used_frame = current_frame;
     dest.InvalidateUniformClear();
+    dest.InvalidateUploadedAlpha();
     dest.MarkCopyViewDirty();
     if (source.type == SurfaceType::Depth || source.type == SurfaceType::DepthStencil) {
         MarkPersistentDepth(source.addr, source.width, source.height);
@@ -2020,6 +2024,7 @@ bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
         dest.texture_type == TextureType::Texture2D;
     source.EnsureMaterialized();
     dest.InvalidateUniformClear();
+    dest.InvalidateUploadedAlpha();
     dest.MarkCopyViewDirty();
     if (whole_dest) {
         dest.ClearPreStagedDepth();
@@ -2058,6 +2063,16 @@ void TextureRuntime::GenerateMipmaps(Surface& surface) {
     if (!tex || tex.mipmapLevelCount <= 1) return;
     if (VideoCore::IsCustomFormatCompressed(surface.custom_format)) return;
     surface.MarkCopyViewDirty();
+    if (surface.uploaded_alpha_valid && (surface.level_min_alpha_known_mask & 1u) != 0u &&
+        surface.levels <= Surface::kMaxTrackedAlphaLevels) {
+        const u8 base_min = surface.level_min_alpha[0];
+        for (u32 lvl = 1u; lvl < surface.levels; ++lvl) {
+            surface.level_min_alpha[lvl] = base_min;
+            surface.level_min_alpha_known_mask |= static_cast<u16>(1u << lvl);
+        }
+    } else {
+        surface.InvalidateUploadedAlpha();
+    }
     blit_helper.GenerateMipmaps(tex);
 }
 
@@ -2189,7 +2204,10 @@ Surface::Surface(Surface&& other) noexcept
       has_upper_pad_write{std::exchange(other.has_upper_pad_write, false)},
       partial_detach_streak{std::exchange(other.partial_detach_streak, 0)},
       last_render_frame{std::exchange(other.last_render_frame, ~u64{0})},
-      render_frame_count{std::exchange(other.render_frame_count, 0u)} {
+      render_frame_count{std::exchange(other.render_frame_count, 0u)},
+      level_min_alpha{other.level_min_alpha},
+      level_min_alpha_known_mask{std::exchange(other.level_min_alpha_known_mask, 0u)},
+      uploaded_alpha_valid{std::exchange(other.uploaded_alpha_valid, false)} {
     if (other.registered_in_runtime) {
         runtime.UnregisterSurface(&other);
         other.registered_in_runtime = false;
@@ -2327,6 +2345,7 @@ void Surface::MaterializeDeferredBlit() {
     pending_clear_w = 0u;
     pending_clear_h = 0u;
     InvalidateUniformClear();
+    InvalidateUploadedAlpha();
     MarkCopyViewDirty();
     EnsureCurrentHandle();
     id<MTLTexture> dst_tex = handles[current].Texture();
@@ -2573,6 +2592,7 @@ void Surface::PrepareForRecycle() noexcept {
     partial_detach_streak = 0;
     last_render_frame = ~u64{0};
     render_frame_count = 0u;
+    InvalidateUploadedAlpha();
     last_used_frame = runtime.CurrentFrame();
     view_generation = ++next_ring_gen;
     MarkCopyViewDirty();
@@ -2736,6 +2756,7 @@ bool Surface::EnsureShaderStorage(bool preserve_contents) {
         ClearDeferredBlit();
         InvalidateUniformClear();
     }
+    InvalidateUploadedAlpha();
     DetachAllPins();
     shader_storage = true;
 
@@ -2883,6 +2904,7 @@ id<MTLTexture> Surface::StorageView() noexcept {
     EnsureShaderStorage(true);
     EnsureMaterialized();
     is_storage = true;
+    InvalidateUploadedAlpha();
     MarkCopyViewDirty();
     return handles[current].StorageView();
 }
@@ -3065,6 +3087,9 @@ void Surface::UndoSwapFeedbackCopy() noexcept {
 
 void Surface::BlitScale(const VideoCore::TextureBlit& blit, bool up_scale) {
     InvalidateUniformClear();
+    if (!up_scale) {
+        InvalidateUploadedAlpha();
+    }
     MarkCopyViewDirty();
     if (is_memoryless || !up_scale) {
         EnsureMaterialized();
@@ -3171,6 +3196,7 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
                         ? 1.0f
                         : (static_cast<f32>((first >> 24u) & 0xFFu) / 255.0f);
                 cv.color = {r, g, b, a};
+                InvalidateUploadedAlpha();
                 SetPendingClear(cv);
                 return;
             }
@@ -3217,6 +3243,67 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
     const u32 rw = std::min<u32>(src_row_pixels, mip_w - rect.left);
     const u32 rh = std::min<u32>(rect.GetHeight(), mip_h - rect.bottom);
     if (rw == 0 || rh == 0) return;
+
+    // Track exact minimum alpha across uploaded RGBA8/ETC1A4 texture mip levels BEFORE any
+    // pre-pass fast path so Draw() can fold GreaterThan(0) alpha tests on fully opaque meshes.
+    if (IsDepthFormat(traits.native) || IsCustom() || texture_type != TextureType::Texture2D ||
+        upload.texture_level >= Surface::kMaxTrackedAlphaLevels) {
+        InvalidateUploadedAlpha();
+    } else if (traits.native == MTLPixelFormatRGBA8Unorm && GetInternalBytesPerPixel() == 4u) {
+        const bool is_opaque_fmt =
+            pixel_format == PixelFormat::RGB8 || pixel_format == PixelFormat::RGB565 ||
+            pixel_format == PixelFormat::ETC1 || pixel_format == PixelFormat::RG8 ||
+            pixel_format == PixelFormat::I8 || pixel_format == PixelFormat::I4;
+        bool scan_ok = true;
+        u8 min_a = 255u;
+        if (!is_opaque_fmt) {
+            if (upload.buffer_offset < staging.offset) {
+                scan_ok = false;
+            } else {
+                const u64 rel = static_cast<u64>(upload.buffer_offset - staging.offset);
+                const u64 req_bytes = static_cast<u64>(src_row_pixels) * rh * 4u;
+                if (rel + req_bytes > staging.mapped.size()) {
+                    scan_ok = false;
+                } else {
+                    const u8* base = staging.mapped.data() + rel;
+                    for (u32 y = 0; y < rh && min_a != 0u; ++y) {
+                        const u8* row = base + static_cast<std::size_t>(y) * src_row_pixels * 4u;
+                        for (u32 x = 0; x < rw; ++x) {
+                            const u8 a = row[static_cast<std::size_t>(x) * 4u + 3u];
+                            if (a < min_a) {
+                                min_a = a;
+                                if (min_a == 0u) {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (!scan_ok) {
+            InvalidateUploadedAlpha();
+        } else {
+            const u32 lvl = upload.texture_level;
+            const u16 bit = static_cast<u16>(1u << lvl);
+            const bool full_mip =
+                (rect.left == 0u && rect.bottom == 0u && rw >= mip_w && rh >= mip_h);
+            if (full_mip) {
+                if (!uploaded_alpha_valid) {
+                    level_min_alpha_known_mask = 0u;
+                    uploaded_alpha_valid = true;
+                }
+                level_min_alpha[lvl] = min_a;
+                level_min_alpha_known_mask |= bit;
+            } else if (uploaded_alpha_valid && (level_min_alpha_known_mask & bit) != 0u) {
+                level_min_alpha[lvl] = std::min(level_min_alpha[lvl], min_a);
+            } else if (uploaded_alpha_valid) {
+                level_min_alpha_known_mask &= static_cast<u16>(~bit);
+            }
+        }
+    } else {
+        InvalidateUploadedAlpha();
+    }
 
     // Metal 4 zero-split TBDR fast path: when uploading an ordinary 1x sampled texture that is
     // NOT attached to the open render pass and has NOT been read or written yet in the current
@@ -3369,6 +3456,7 @@ void Surface::UploadCustom(const VideoCore::Material* material, u32 level) {
     if (!color) return;
 
     InvalidateUniformClear();
+    InvalidateUploadedAlpha();
     MarkCopyViewDirty();
     runtime.renderpass_cache.EndRendering();
 
@@ -3847,6 +3935,7 @@ void Surface::ScaleUp(u32 new_scale, u8) {
     const u32 old_scale = res_scale;
     res_scale = new_scale;
     if (new_scale == 1) {
+        InvalidateUploadedAlpha();
         EnsureBaseHandle();
         if (old_scale != 1 && handles[Type::Scaled].Texture()) {
             const VideoCore::TextureBlit down_blit{
@@ -3905,6 +3994,9 @@ void Surface::ScaleUp(u32 new_scale, u8) {
         .dst_rect = {0, GetScaledHeight(), GetScaledWidth(), 0},
     };
     if (old_scale == 1 || preserve_scaled) {
+        if (preserve_scaled) {
+            InvalidateUploadedAlpha();
+        }
         BlitScale(blit_info, true);
     }
     current = Type::Scaled;

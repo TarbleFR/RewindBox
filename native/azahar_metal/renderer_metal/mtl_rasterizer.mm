@@ -469,6 +469,31 @@ u8 RoundUnitToU8(f32 v) noexcept {
     return static_cast<u8>(std::clamp<s32>(static_cast<s32>(std::rint(clamped * 255.0f)), 0, 255));
 }
 
+u8 FloorUnitToU8(f32 v) noexcept {
+    const f32 clamped = std::clamp(v - 1e-4f, 0.0f, 1.0f);
+    return static_cast<u8>(std::clamp<s32>(static_cast<s32>(std::floor(clamped * 255.0f)), 0, 255));
+}
+
+u8 CeilUnitToU8(f32 v) noexcept {
+    const f32 clamped = std::clamp(v + 1e-4f, 0.0f, 1.0f);
+    return static_cast<u8>(std::clamp<s32>(static_cast<s32>(std::ceil(clamped * 255.0f)), 0, 255));
+}
+
+struct AlphaRange {
+    u8 lo{0};
+    u8 hi{255};
+
+    constexpr bool IsExact() const noexcept { return lo == hi; }
+    static constexpr AlphaRange Exact(u8 v) noexcept { return AlphaRange{v, v}; }
+    static constexpr AlphaRange Full() noexcept { return AlphaRange{0u, 255u}; }
+};
+
+enum class AlphaTestEval : u8 {
+    Dynamic,
+    AlwaysPass,
+    AlwaysFail,
+};
+
 bool IsOpaquePicaTextureFormat(Pica::TexturingRegs::TextureFormat fmt) noexcept {
     using TexFmt = Pica::TexturingRegs::TextureFormat;
     return fmt == TexFmt::ETC1 || fmt == TexFmt::RG8 || fmt == TexFmt::RGB8 ||
@@ -585,87 +610,65 @@ void FoldConstantBlending(BlendingState& bl, std::optional<u8> const_src_a, bool
     }
 }
 
-std::optional<u8> EvaluateConstantTevAlpha(const Pica::RegsInternal& regs,
-                                           u8 non_opaque_tex_mask) noexcept {
+AlphaRange EvaluateTevAlphaInterval(const Pica::RegsInternal& regs,
+                                    const std::array<AlphaRange, 3>& tex_alpha) noexcept {
     using TexturingRegs = Pica::TexturingRegs;
-    using TexType = TexturingRegs::TextureConfig::TextureType;
-    using WrapMode = TexturingRegs::TextureConfig::WrapMode;
     using Op = TexturingRegs::TevStageConfig::Operation;
     using Src = TexturingRegs::TevStageConfig::Source;
     using AMod = TexturingRegs::TevStageConfig::AlphaModifier;
-
-    const auto pica_textures = regs.texturing.GetTextures();
-    std::array<bool, 3> tex_opaque{};
-    for (u32 u = 0; u < 3 && u < pica_textures.size(); ++u) {
-        if ((non_opaque_tex_mask & static_cast<u8>(1u << u)) != 0u) {
-            continue;
-        }
-        const auto& tex = pica_textures[u];
-        if (!tex.enabled) {
-            continue;
-        }
-        if (u == 0) {
-            const auto ttype = tex.config.type.Value();
-            if (ttype != TexType::Texture2D && ttype != TexType::Projection2D) {
-                continue;
-            }
-        }
-        if (!IsOpaquePicaTextureFormat(tex.format)) {
-            continue;
-        }
-        const auto ws = tex.config.wrap_s.Value();
-        const auto wt = tex.config.wrap_t.Value();
-        const bool uses_border = (ws == WrapMode::ClampToBorder ||
-                                  ws == WrapMode::ClampToBorder2 ||
-                                  wt == WrapMode::ClampToBorder ||
-                                  wt == WrapMode::ClampToBorder2);
-        if (uses_border && tex.config.border_color.a != 255u) {
-            continue;
-        }
-        tex_opaque[u] = true;
-    }
 
     const auto tev_stages = regs.texturing.GetTevStages();
     const bool light_on = (regs.lighting.disable == 0);
     const bool prim_a_dyn = light_on && (regs.lighting.config0.enable_primary_alpha != 0);
     const bool sec_a_dyn = light_on && (regs.lighting.config0.enable_secondary_alpha != 0);
 
-    std::optional<u8> cur_a = u8{0};
-    std::optional<u8> buf_a = u8{0};
-    std::optional<u8> next_buf_a =
-        static_cast<u8>((regs.texturing.tev_combiner_buffer_color.raw >> 24u) & 0xFFu);
+    AlphaRange cur_a = AlphaRange::Exact(0u);
+    AlphaRange buf_a = AlphaRange::Exact(0u);
+    AlphaRange next_buf_a = AlphaRange::Exact(
+        static_cast<u8>((regs.texturing.tev_combiner_buffer_color.raw >> 24u) & 0xFFu));
+
+    const auto to_f = [](u8 x) noexcept -> f32 { return static_cast<f32>(x) / 255.0f; };
+    const auto make_range = [](f32 flo, f32 fhi, bool exact) noexcept -> AlphaRange {
+        if (exact) {
+            const u8 v = RoundUnitToU8(flo);
+            return AlphaRange::Exact(v);
+        }
+        const u8 lo = FloorUnitToU8(flo);
+        const u8 hi = CeilUnitToU8(fhi);
+        return AlphaRange{lo, std::max(lo, hi)};
+    };
 
     for (u32 i = 0; i < 6 && i < tev_stages.size(); ++i) {
         const auto& stage = tev_stages[i];
         if (stage.color_op == Op::Dot3_RGBA) {
-            cur_a = std::nullopt;
+            cur_a = AlphaRange::Full();
         } else {
-            const auto resolve_src = [&](Src raw, AMod mod) -> std::optional<u8> {
+            const auto resolve_src = [&](Src raw, AMod mod) -> AlphaRange {
                 if (mod != AMod::SourceAlpha && mod != AMod::OneMinusSourceAlpha) {
-                    return std::nullopt;
+                    return AlphaRange::Full();
                 }
                 const Src eff = (i == 0 && raw == Src::Previous) ? stage.alpha_source3.Value() : raw;
-                std::optional<u8> v;
+                AlphaRange v = AlphaRange::Full();
                 switch (eff) {
                 case Src::Constant:
-                    v = static_cast<u8>(stage.const_a);
+                    v = AlphaRange::Exact(static_cast<u8>(stage.const_a));
                     break;
                 case Src::PrimaryFragmentColor:
-                    v = !light_on ? std::optional<u8>{u8{0}}
-                                  : (prim_a_dyn ? std::nullopt : std::optional<u8>{u8{255}});
+                    v = !light_on ? AlphaRange::Exact(0u)
+                                  : (prim_a_dyn ? AlphaRange::Full() : AlphaRange::Exact(255u));
                     break;
                 case Src::SecondaryFragmentColor:
-                    v = !light_on ? std::optional<u8>{u8{0}}
-                                  : (sec_a_dyn ? std::nullopt : std::optional<u8>{u8{255}});
+                    v = !light_on ? AlphaRange::Exact(0u)
+                                  : (sec_a_dyn ? AlphaRange::Full() : AlphaRange::Exact(255u));
                     break;
                 case Src::Texture0:
-                    v = tex_opaque[0] ? std::optional<u8>{u8{255}} : std::nullopt;
+                    v = tex_alpha[0];
                     break;
                 case Src::Texture1:
-                    v = tex_opaque[1] ? std::optional<u8>{u8{255}} : std::nullopt;
+                    v = tex_alpha[1];
                     break;
                 case Src::Texture2:
-                    v = tex_opaque[2] ? std::optional<u8>{u8{255}} : std::nullopt;
+                    v = tex_alpha[2];
                     break;
                 case Src::Previous:
                     v = cur_a;
@@ -674,148 +677,182 @@ std::optional<u8> EvaluateConstantTevAlpha(const Pica::RegsInternal& regs,
                     v = buf_a;
                     break;
                 default:
-                    v = std::nullopt;
+                    v = AlphaRange::Full();
                     break;
                 }
-                if (v.has_value() && mod == AMod::OneMinusSourceAlpha) {
-                    return static_cast<u8>(255u - *v);
+                if (mod == AMod::OneMinusSourceAlpha) {
+                    return AlphaRange{static_cast<u8>(255u - v.hi),
+                                      static_cast<u8>(255u - v.lo)};
                 }
                 return v;
             };
 
-            const auto a1 = resolve_src(stage.alpha_source1, stage.alpha_modifier1);
-            const auto a2 = resolve_src(stage.alpha_source2, stage.alpha_modifier2);
-            const auto a3 = resolve_src(stage.alpha_source3, stage.alpha_modifier3);
-            std::optional<u8> res;
-            const auto to_f = [](u8 x) -> f32 { return static_cast<f32>(x) / 255.0f; };
+            const AlphaRange a1 = resolve_src(stage.alpha_source1, stage.alpha_modifier1);
+            const AlphaRange a2 = resolve_src(stage.alpha_source2, stage.alpha_modifier2);
+            const AlphaRange a3 = resolve_src(stage.alpha_source3, stage.alpha_modifier3);
+            AlphaRange res = AlphaRange::Full();
 
             switch (stage.alpha_op) {
             case Op::Replace:
                 res = a1;
                 break;
             case Op::Modulate:
-                if ((a1.has_value() && *a1 == 0u) || (a2.has_value() && *a2 == 0u)) {
-                    res = u8{0};
-                } else if (a1.has_value() && *a1 == 255u) {
+                if (a1.hi == 0u || a2.hi == 0u) {
+                    res = AlphaRange::Exact(0u);
+                } else if (a1.lo == 255u) {
                     res = a2;
-                } else if (a2.has_value() && *a2 == 255u) {
+                } else if (a2.lo == 255u) {
                     res = a1;
-                } else if (a1.has_value() && a2.has_value()) {
-                    res = RoundUnitToU8(to_f(*a1) * to_f(*a2));
+                } else {
+                    const bool exact = a1.IsExact() && a2.IsExact();
+                    res = make_range(to_f(a1.lo) * to_f(a2.lo), to_f(a1.hi) * to_f(a2.hi), exact);
                 }
                 break;
             case Op::Add:
-                if ((a1.has_value() && *a1 == 255u) || (a2.has_value() && *a2 == 255u)) {
-                    res = u8{255};
-                } else if (a1.has_value() && *a1 == 0u) {
+                if (a1.lo == 255u || a2.lo == 255u) {
+                    res = AlphaRange::Exact(255u);
+                } else if (a1.hi == 0u) {
                     res = a2;
-                } else if (a2.has_value() && *a2 == 0u) {
+                } else if (a2.hi == 0u) {
                     res = a1;
-                } else if (a1.has_value() && a2.has_value()) {
-                    res = static_cast<u8>(std::min<u32>(255u, static_cast<u32>(*a1) + *a2));
+                } else {
+                    res = AlphaRange{
+                        static_cast<u8>(std::min<u32>(255u, static_cast<u32>(a1.lo) + a2.lo)),
+                        static_cast<u8>(std::min<u32>(255u, static_cast<u32>(a1.hi) + a2.hi)),
+                    };
                 }
                 break;
-            case Op::AddSigned:
-                if (a1.has_value() && a2.has_value()) {
-                    res = RoundUnitToU8(to_f(*a1) + to_f(*a2) - 0.5f);
-                }
+            case Op::AddSigned: {
+                const bool exact = a1.IsExact() && a2.IsExact();
+                res = make_range(to_f(a1.lo) + to_f(a2.lo) - 0.5f,
+                                 to_f(a1.hi) + to_f(a2.hi) - 0.5f, exact);
                 break;
+            }
             case Op::Subtract:
-                if ((a1.has_value() && *a1 == 0u) || (a2.has_value() && *a2 == 255u)) {
-                    res = u8{0};
-                } else if (a2.has_value() && *a2 == 0u) {
+                if (a1.hi == 0u || a2.lo == 255u) {
+                    res = AlphaRange::Exact(0u);
+                } else if (a2.hi == 0u) {
                     res = a1;
-                } else if (a1.has_value() && a2.has_value()) {
-                    res = (*a1 > *a2) ? static_cast<u8>(*a1 - *a2) : u8{0};
+                } else {
+                    res = AlphaRange{
+                        a1.lo > a2.hi ? static_cast<u8>(a1.lo - a2.hi) : u8{0},
+                        a1.hi > a2.lo ? static_cast<u8>(a1.hi - a2.lo) : u8{0},
+                    };
                 }
                 break;
             case Op::Lerp:
-                if (a3.has_value() && *a3 == 255u) {
+                if (a3.lo == 255u) {
                     res = a1;
-                } else if (a3.has_value() && *a3 == 0u) {
+                } else if (a3.hi == 0u) {
                     res = a2;
-                } else if (a1.has_value() && a2.has_value() && *a1 == *a2) {
-                    res = *a1;
-                } else if (a1.has_value() && a2.has_value() && a3.has_value()) {
-                    const f32 f1 = to_f(*a1);
-                    const f32 f2 = to_f(*a2);
-                    const f32 f3 = to_f(*a3);
-                    res = RoundUnitToU8(f2 * (1.0f - f3) + f1 * f3);
+                } else if (a1.IsExact() && a2.IsExact() && a1.lo == a2.lo) {
+                    res = a1;
+                } else if (a3.IsExact()) {
+                    const f32 f3 = to_f(a3.lo);
+                    const f32 inv3 = 1.0f - f3;
+                    const bool exact = a1.IsExact() && a2.IsExact();
+                    res = make_range(to_f(a2.lo) * inv3 + to_f(a1.lo) * f3,
+                                     to_f(a2.hi) * inv3 + to_f(a1.hi) * f3, exact);
+                } else {
+                    res = AlphaRange{std::min(a1.lo, a2.lo), std::max(a1.hi, a2.hi)};
                 }
                 break;
             case Op::MultiplyThenAdd:
-                if (a3.has_value() && *a3 == 255u) {
-                    res = u8{255};
-                } else if ((a1.has_value() && *a1 == 0u) || (a2.has_value() && *a2 == 0u)) {
+                if (a3.lo == 255u) {
+                    res = AlphaRange::Exact(255u);
+                } else if (a1.hi == 0u || a2.hi == 0u) {
                     res = a3;
-                } else if (a3.has_value() && *a3 == 0u && a1.has_value() && *a1 == 255u) {
+                } else if (a3.hi == 0u && a1.lo == 255u) {
                     res = a2;
-                } else if (a3.has_value() && *a3 == 0u && a2.has_value() && *a2 == 255u) {
+                } else if (a3.hi == 0u && a2.lo == 255u) {
                     res = a1;
-                } else if (a1.has_value() && a2.has_value() && a3.has_value()) {
-                    res = RoundUnitToU8(std::min(to_f(*a1) * to_f(*a2) + to_f(*a3), 1.0f));
+                } else {
+                    const bool exact = a1.IsExact() && a2.IsExact() && a3.IsExact();
+                    res = make_range(std::min(to_f(a1.lo) * to_f(a2.lo) + to_f(a3.lo), 1.0f),
+                                     std::min(to_f(a1.hi) * to_f(a2.hi) + to_f(a3.hi), 1.0f),
+                                     exact);
                 }
                 break;
             case Op::AddThenMultiply:
-                if (a3.has_value() && *a3 == 0u) {
-                    res = u8{0};
-                } else if ((a1.has_value() && *a1 == 255u) || (a2.has_value() && *a2 == 255u)) {
+                if (a3.hi == 0u) {
+                    res = AlphaRange::Exact(0u);
+                } else if (a1.lo == 255u || a2.lo == 255u) {
                     res = a3;
-                } else if (a3.has_value() && *a3 == 255u) {
-                    if (a1.has_value() && *a1 == 0u) {
+                } else if (a3.lo == 255u) {
+                    if (a1.hi == 0u) {
                         res = a2;
-                    } else if (a2.has_value() && *a2 == 0u) {
+                    } else if (a2.hi == 0u) {
                         res = a1;
-                    } else if (a1.has_value() && a2.has_value()) {
-                        res = static_cast<u8>(std::min<u32>(255u, static_cast<u32>(*a1) + *a2));
+                    } else {
+                        res = AlphaRange{
+                            static_cast<u8>(std::min<u32>(255u, static_cast<u32>(a1.lo) + a2.lo)),
+                            static_cast<u8>(std::min<u32>(255u, static_cast<u32>(a1.hi) + a2.hi)),
+                        };
                     }
-                } else if (a1.has_value() && a2.has_value() && a3.has_value()) {
-                    res = RoundUnitToU8(std::min(to_f(*a1) + to_f(*a2), 1.0f) * to_f(*a3));
+                } else {
+                    const bool exact = a1.IsExact() && a2.IsExact() && a3.IsExact();
+                    res = make_range(std::min(to_f(a1.lo) + to_f(a2.lo), 1.0f) * to_f(a3.lo),
+                                     std::min(to_f(a1.hi) + to_f(a2.hi), 1.0f) * to_f(a3.hi),
+                                     exact);
                 }
                 break;
             default:
-                res = u8{0};
+                res = AlphaRange::Exact(0u);
                 break;
             }
 
-            if (res.has_value()) {
-                const u32 amul = stage.GetAlphaMultiplier();
-                cur_a = static_cast<u8>(std::min<u32>(255u, static_cast<u32>(*res) * amul));
-            } else {
-                cur_a = std::nullopt;
-            }
+            const u32 amul = stage.GetAlphaMultiplier();
+            cur_a = AlphaRange{
+                static_cast<u8>(std::min<u32>(255u, static_cast<u32>(res.lo) * amul)),
+                static_cast<u8>(std::min<u32>(255u, static_cast<u32>(res.hi) * amul)),
+            };
         }
 
         buf_a = next_buf_a;
-        if (i <= 3 && regs.texturing.tev_combiner_buffer_input.TevStageUpdatesCombinerBufferAlpha(i)) {
+        if (i <= 3 &&
+            regs.texturing.tev_combiner_buffer_input.TevStageUpdatesCombinerBufferAlpha(i)) {
             next_buf_a = cur_a;
         }
     }
     return cur_a;
 }
 
-bool PassesAlphaTestU8(u8 a, Pica::FramebufferRegs::CompareFunc func, u32 ref) noexcept {
+AlphaTestEval EvaluateAlphaTestRange(AlphaRange r, Pica::FramebufferRegs::CompareFunc func,
+                                     u32 ref) noexcept {
     using CF = Pica::FramebufferRegs::CompareFunc;
-    const u32 av = static_cast<u32>(a);
+    const u32 lo = static_cast<u32>(r.lo);
+    const u32 hi = static_cast<u32>(r.hi);
     switch (func) {
     case CF::Never:
-        return false;
+        return AlphaTestEval::AlwaysFail;
     case CF::Always:
-        return true;
+        return AlphaTestEval::AlwaysPass;
     case CF::Equal:
-        return av == ref;
+        if (lo == hi) return (lo == ref) ? AlphaTestEval::AlwaysPass : AlphaTestEval::AlwaysFail;
+        if (ref < lo || ref > hi) return AlphaTestEval::AlwaysFail;
+        return AlphaTestEval::Dynamic;
     case CF::NotEqual:
-        return av != ref;
+        if (lo == hi) return (lo != ref) ? AlphaTestEval::AlwaysPass : AlphaTestEval::AlwaysFail;
+        if (ref < lo || ref > hi) return AlphaTestEval::AlwaysPass;
+        return AlphaTestEval::Dynamic;
     case CF::LessThan:
-        return av < ref;
+        if (hi < ref) return AlphaTestEval::AlwaysPass;
+        if (lo >= ref) return AlphaTestEval::AlwaysFail;
+        return AlphaTestEval::Dynamic;
     case CF::LessThanOrEqual:
-        return av <= ref;
+        if (hi <= ref) return AlphaTestEval::AlwaysPass;
+        if (lo > ref) return AlphaTestEval::AlwaysFail;
+        return AlphaTestEval::Dynamic;
     case CF::GreaterThan:
-        return av > ref;
+        if (lo > ref) return AlphaTestEval::AlwaysPass;
+        if (hi <= ref) return AlphaTestEval::AlwaysFail;
+        return AlphaTestEval::Dynamic;
     case CF::GreaterThanOrEqual:
-        return av >= ref;
+        if (lo >= ref) return AlphaTestEval::AlwaysPass;
+        if (hi < ref) return AlphaTestEval::AlwaysFail;
+        return AlphaTestEval::Dynamic;
     default:
-        return true;
+        return AlphaTestEval::AlwaysPass;
     }
 }
 
@@ -2850,13 +2887,49 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     pipeline_info.state.attachments.depth = framebuffer->Format(SurfaceType::Depth);
     pipeline_info.state.attachments.sample_count = framebuffer->Samples();
 
-    // Series 16 / rc68: compute exact FSOverride flags (tautological alpha test, unused
-    // color/alpha) and fold constant-alpha blends (including opaque PICA formats even when
-    // custom_textures is enabled, checking Surface::IsCustom() per live texture unit).
+    // Series 16 / rc68 + rc82: compute exact FSOverride flags (tautological alpha test, unused
+    // color/alpha) via TEV alpha interval analysis using uploaded min_alpha tracking, and fold
+    // constant-alpha blends (checking Surface::IsCustom() per live texture unit).
+    struct QueriedTexUnit {
+        bool queried{false};
+        bool is_custom{false};
+        bool is_uniform_white{false};
+        u8 min_alpha{0};
+        u32 levels{0};
+    };
+    std::array<QueriedTexUnit, 3> queried_units{};
+    const auto pica_textures_all = regs.texturing.GetTextures();
+    auto query_unit = [&](u32 u) -> const QueriedTexUnit& {
+        auto& q = queried_units[u];
+        if (q.queried || u >= pica_textures_all.size()) {
+            return q;
+        }
+        q.queried = true;
+        const auto& tex = pica_textures_all[u];
+        if (!tex.enabled) {
+            return q;
+        }
+        const PAddr t_addr = tex.config.GetPhysicalAddress();
+        if (t_addr == 0 || t_addr == fb_color_addr || t_addr == fb_depth_addr) {
+            return q;
+        }
+        const u32 eff_max_level =
+            std::max<u32>(1u, VideoCore::MipLevels(tex.config.width, tex.config.height,
+                                                   tex.config.lod.max_level)) -
+            1u;
+        Surface& s = res_cache.GetTextureSurface(tex);
+        q.is_custom = s.IsCustom();
+        q.is_uniform_white = s.IsUniformClearWhite();
+        q.min_alpha = s.EffectiveMinAlpha(eff_max_level);
+        q.levels = s.levels;
+        return q;
+    };
+
     u8 fs_overrides = Pica::Shader::FSOverride::None;
     {
         using CF = Pica::FramebufferRegs::CompareFunc;
         using TexType = Pica::TexturingRegs::TextureConfig::TextureType;
+        using WrapMode = Pica::TexturingRegs::TextureConfig::WrapMode;
         const auto fb_color_fmt = regs.framebuffer.framebuffer.color_format.Value();
         const bool is_no_alpha_fb =
             fb_color_fmt == Pica::FramebufferRegs::ColorFormat::RGB565 ||
@@ -2881,62 +2954,102 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                BlendFactorReadsSourceAlpha(bl_cur.dst_alpha_blend_factor))));
 
         if (need_alpha_test_fold || blend_reads_src_a) {
-            std::optional<u8> const_a;
-            if (Settings::values.custom_textures.GetValue()) {
-                const_a = EvaluateConstantTevAlpha(regs, 0x7u);
-                if (!const_a.has_value()) {
-                    const u8 peek_overrides =
-                        (!shadow_rendering && !write_color_fb)
-                            ? static_cast<u8>(Pica::Shader::FSOverride::ColorOutUnused)
-                            : Pica::Shader::FSOverride::None;
-                    const u8 peek_mask = pipeline_cache.PeekFSUsedTexMask(regs, peek_overrides);
-                    u8 non_opaque_tex_mask = 0u;
-                    const auto pica_textures = regs.texturing.GetTextures();
-                    for (u32 u = 0; u < 3 && u < pica_textures.size(); ++u) {
-                        if ((peek_mask & static_cast<u8>(1u << u)) == 0u) {
+            const bool custom_tex_on = Settings::values.custom_textures.GetValue();
+            auto border_alpha_of = [&](const auto& tex) -> std::pair<bool, u8> {
+                const auto ws = tex.config.wrap_s.Value();
+                const auto wt = tex.config.wrap_t.Value();
+                const bool uses_border =
+                    (ws == WrapMode::ClampToBorder || ws == WrapMode::ClampToBorder2 ||
+                     wt == WrapMode::ClampToBorder || wt == WrapMode::ClampToBorder2);
+                return {uses_border, static_cast<u8>(tex.config.border_color.a)};
+            };
+
+            // Pass 1: zero-lookup check from PICA format opacity only.
+            std::array<AlphaRange, 3> tex_alpha{};
+            tex_alpha.fill(AlphaRange::Full());
+            if (!custom_tex_on) {
+                for (u32 u = 0; u < 3 && u < pica_textures_all.size(); ++u) {
+                    const auto& tex = pica_textures_all[u];
+                    if (!tex.enabled) continue;
+                    if (u == 0) {
+                        const auto ttype = tex.config.type.Value();
+                        if (ttype != TexType::Texture2D && ttype != TexType::Projection2D) {
                             continue;
                         }
-                        const auto& tex = pica_textures[u];
-                        if (!tex.enabled) {
+                    }
+                    if (!IsOpaquePicaTextureFormat(tex.format)) continue;
+                    const auto [uses_border, border_a] = border_alpha_of(tex);
+                    const u8 lo = uses_border ? border_a : 255u;
+                    tex_alpha[u] = AlphaRange{lo, 255u};
+                }
+            }
+            AlphaRange a_range = EvaluateTevAlphaInterval(regs, tex_alpha);
+            AlphaTestEval at_eval = need_alpha_test_fold
+                                        ? EvaluateAlphaTestRange(a_range, afunc, aref)
+                                        : AlphaTestEval::AlwaysPass;
+
+            // Pass 2: query uploaded Surface::EffectiveMinAlpha() when still unresolved.
+            const bool need_pass2 =
+                (need_alpha_test_fold && at_eval == AlphaTestEval::Dynamic) ||
+                (blend_reads_src_a && !a_range.IsExact());
+            if (need_pass2) {
+                const u8 peek_overrides =
+                    (!shadow_rendering && !write_color_fb)
+                        ? static_cast<u8>(Pica::Shader::FSOverride::ColorOutUnused)
+                        : Pica::Shader::FSOverride::None;
+                const u8 peek_mask = pipeline_cache.PeekFSUsedTexMask(regs, peek_overrides);
+                for (u32 u = 0; u < 3 && u < pica_textures_all.size(); ++u) {
+                    if ((peek_mask & static_cast<u8>(1u << u)) == 0u) {
+                        continue;
+                    }
+                    const auto& tex = pica_textures_all[u];
+                    if (!tex.enabled) {
+                        continue;
+                    }
+                    if (u == 0) {
+                        const auto ttype = tex.config.type.Value();
+                        if (ttype != TexType::Texture2D && ttype != TexType::Projection2D) {
                             continue;
                         }
-                        if (u == 0) {
-                            const auto ttype = tex.config.type.Value();
-                            if (ttype != TexType::Texture2D && ttype != TexType::Projection2D) {
-                                continue;
+                    }
+                    const auto [uses_border, border_a] = border_alpha_of(tex);
+                    if (IsOpaquePicaTextureFormat(tex.format)) {
+                        if (custom_tex_on) {
+                            const auto& q = query_unit(u);
+                            if (q.queried && !q.is_custom) {
+                                const u8 lo = uses_border ? border_a : 255u;
+                                tex_alpha[u] = AlphaRange{lo, 255u};
                             }
                         }
-                        if (!IsOpaquePicaTextureFormat(tex.format)) {
-                            continue;
-                        }
-                        Surface& s = res_cache.GetTextureSurface(tex);
-                        if (s.IsCustom()) {
-                            non_opaque_tex_mask |= static_cast<u8>(1u << u);
-                        }
+                        continue;
                     }
-                    const_a = EvaluateConstantTevAlpha(regs, non_opaque_tex_mask);
+                    const auto& q = query_unit(u);
+                    if (q.queried && !q.is_custom && q.min_alpha > 0u) {
+                        const u8 lo = uses_border ? std::min(q.min_alpha, border_a) : q.min_alpha;
+                        tex_alpha[u] = AlphaRange{lo, 255u};
+                    }
                 }
-            } else {
-                const_a = EvaluateConstantTevAlpha(regs, 0u);
+                a_range = EvaluateTevAlphaInterval(regs, tex_alpha);
+                if (need_alpha_test_fold) {
+                    at_eval = EvaluateAlphaTestRange(a_range, afunc, aref);
+                }
             }
 
-            if (const_a.has_value()) {
-                if (need_alpha_test_fold) {
-                    if (PassesAlphaTestU8(*const_a, afunc, aref)) {
-                        alpha_always = true;
-                    } else {
-                        vertex_batch.clear();
-                        return true;
-                    }
+            if (need_alpha_test_fold) {
+                if (at_eval == AlphaTestEval::AlwaysPass) {
+                    alpha_always = true;
+                } else if (at_eval == AlphaTestEval::AlwaysFail) {
+                    vertex_batch.clear();
+                    return true;
                 }
-                if (blend_reads_src_a) {
-                    FoldConstantBlending(pipeline_info.state.blending, const_a, is_no_alpha_fb,
-                                         pipeline_info.dynamic_info.blend_color);
-                    write_color_fb = shadow_rendering || (pipeline_info.GetFinalColorWriteMask() != 0);
-                    if (!write_color_fb && !write_depth_fb && !write_stencil_fb) {
-                        vertex_batch.clear();
-                        return true;
-                    }
+            }
+            if (blend_reads_src_a && a_range.IsExact()) {
+                FoldConstantBlending(pipeline_info.state.blending, std::optional<u8>{a_range.lo},
+                                     is_no_alpha_fb, pipeline_info.dynamic_info.blend_color);
+                write_color_fb = shadow_rendering || (pipeline_info.GetFinalColorWriteMask() != 0);
+                if (!write_color_fb && !write_depth_fb && !write_stencil_fb) {
+                    vertex_batch.clear();
+                    return true;
                 }
             }
         }

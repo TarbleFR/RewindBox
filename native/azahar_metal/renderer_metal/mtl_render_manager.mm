@@ -581,10 +581,12 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
         if (shadow_rendering) {
             if (color_surf_in) {
                 color_surf_in->InvalidateUniformClear();
+                color_surf_in->InvalidateUploadedAlpha();
             }
         } else {
             if (color_surf) {
                 color_surf->InvalidateUniformClear();
+                color_surf->InvalidateUploadedAlpha();
             }
             if (depth_surf) {
                 depth_surf->InvalidateUniformClear();

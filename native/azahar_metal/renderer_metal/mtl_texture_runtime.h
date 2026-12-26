@@ -7,7 +7,9 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <memory>
 #include <optional>
 #include <span>
@@ -399,6 +401,44 @@ public:
         return cv->color[0] >= kWhiteThresh && cv->color[1] >= kWhiteThresh &&
                cv->color[2] >= kWhiteThresh && cv->color[3] >= kWhiteThresh;
     }
+    void InvalidateUploadedAlpha() noexcept {
+        level_min_alpha_known_mask = 0u;
+        uploaded_alpha_valid = false;
+    }
+    [[nodiscard]] u8 EffectiveMinAlpha(u32 max_sample_level) const noexcept {
+        if (IsCustom() || texture_type != VideoCore::TextureType::Texture2D ||
+            HasDeferredBlit() || is_storage ||
+            (type != VideoCore::SurfaceType::Color && type != VideoCore::SurfaceType::Texture)) {
+            return 0u;
+        }
+        if (has_pending_clear || uniform_clear_valid) {
+            if (pixel_format == VideoCore::PixelFormat::RGB565 ||
+                pixel_format == VideoCore::PixelFormat::RGB8) {
+                return 255u;
+            }
+            const VideoCore::ClearValue& cv =
+                has_pending_clear ? pending_clear_value : uniform_clear_value;
+            return static_cast<u8>(std::clamp<s32>(
+                static_cast<s32>(std::lround(std::clamp(cv.color[3], 0.0f, 1.0f) * 255.0f)), 0,
+                255));
+        }
+        if (!uploaded_alpha_valid || levels == 0u || levels > kMaxTrackedAlphaLevels) {
+            return 0u;
+        }
+        const u32 check_levels = std::min<u32>(levels, max_sample_level + 1u);
+        const u16 req_mask = static_cast<u16>((1u << check_levels) - 1u);
+        if ((level_min_alpha_known_mask & req_mask) != req_mask) {
+            return 0u;
+        }
+        u8 min_a = 255u;
+        for (u32 lvl = 0; lvl < check_levels; ++lvl) {
+            min_a = std::min(min_a, level_min_alpha[lvl]);
+            if (min_a == 0u) {
+                break;
+            }
+        }
+        return min_a;
+    }
 
     /// Zero-copy deferred blit & ring slot helpers
     bool HasDeferredBlit() const noexcept { return deferred_blit.pin != nullptr; }
@@ -577,6 +617,10 @@ public:
     u32 partial_detach_streak{0};
     u64 last_render_frame{~u64{0}};
     u32 render_frame_count{0};
+    static constexpr u32 kMaxTrackedAlphaLevels = 12u;
+    std::array<u8, kMaxTrackedAlphaLevels> level_min_alpha{};
+    u16 level_min_alpha_known_mask{0};
+    bool uploaded_alpha_valid{false};
 };
 
 class Framebuffer : public VideoCore::FramebufferParams {
