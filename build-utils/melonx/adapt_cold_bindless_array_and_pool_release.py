@@ -17,6 +17,12 @@ History & Segment 78 retirement:
 - Segment 79 retirement of `b398b06a6`: forcing `Force | Strict` in `CopyBufferSingleRange` added
   40-74 strict `other` syncs per 5 s without reducing `syncs behind 4` on the four `Copy 14400 B` buffers
   (`NoteGuestFlushWaits` remained 1,872-3,337 ms/5 s in Segment 79), so it is reverted cleanly here.
+- Segment 79 retirement of `ReleaseColdTextures`: across 3 consecutive physical iPhone IPAs (Segments 77,
+  78, 79), `ReleaseColdTextures` reported `unused for 120 s 0 (0 MiB), released 0` while burning 4.0-4.9 ms
+  on `GPU.MainThread` because 100% of Hogwarts pool-only textures belong to the live global bindless array.
+  The call in `CheckHostMemory` is retired (keeping `TextureUseEpoch` for `AutoDeleteCache`,
+  `Buffer.SignalModified`, and `MeasurePoolTextures`), and `targetSkipped` logging moves into the 30 s
+  `Host memory: pool-only textures` report.
 
 Changes (fail-closed against post-adapt_memory_budget_cache_and_array_lru digests, UTF-8 LF):
 - TexturePool.cs / TextureBindingsArrayCache.cs:
@@ -24,7 +30,7 @@ Changes (fail-closed against post-adapt_memory_budget_cache_and_array_lru digest
     `targetSkipped` diagnostic counter.
 - AutoDeleteCache.cs / TextureCache.cs / GpuContext.cs:
   - Bounded cold flush of unreferenced GPU-modified textures on Warning trims (`<= 12%`: 45 s, `<= 7%`: 30 s).
-  - Log `targetSkipped` in `GpuContext.ReleaseColdTextures`.
+  - Log `targetSkipped` in `GpuContext.CheckHostMemory` and retire the dead `ReleaseColdTextures` call.
   - Track `_hasPendingHotBufferFeedback` so hot CPU-feedback writes bypass `StrictSyncPacer`.
 """
 import hashlib
@@ -622,8 +628,16 @@ GPU_TRIM_NEW = '''            ulong evicted = 0;
 GPU_TRIM_LOG_OLD = '''            string retained = freeOnly ? $"; device short only: kept {kept / TrimMiB} MiB of textures in use or holding GPU data" : string.Empty;'''
 GPU_TRIM_LOG_NEW = '''            string retained = freeOnly ? $"; device short only: kept {kept / TrimMiB} MiB of textures in use or holding GPU data, coldFlushed {coldFlushed / TrimMiB} MiB" : string.Empty;'''
 
-GPU_COLD_LOG_OLD = '''                $"{stats.GpuData} ({stats.GpuDataBytes / TrimMiB} MiB), kept {stats.Kept}; " +'''
-GPU_COLD_LOG_NEW = '''                $"{stats.GpuData} ({stats.GpuDataBytes / TrimMiB} MiB), kept {stats.Kept}; " +
+GPU_RETIRE_COLD_OLD = '''            TextureUseEpoch = (int)(_texturePlayMilliseconds / 1000);
+            ReleaseColdTextures(device, now, out _);'''
+GPU_RETIRE_COLD_NEW = '''            TextureUseEpoch = (int)(_texturePlayMilliseconds / 1000);
+            // RewindBox (Segment 79 retirement): ReleaseColdTextures reported released 0 across 3 consecutive IPAs
+            // (Segments 77-79) while spending 4.0-4.9 ms on GPU.MainThread; TextureUseEpoch remains active.'''
+
+GPU_COLD_LOG_OLD = '''                $"pool ids holding a texture {pools.UsedIds} (highest {pools.HighestId}) in {pools.UsedPages} pages of 1024 of " +
+                $"{pools.PoolIds} ids (adapt_pool_id_occupancy); " +'''
+GPU_COLD_LOG_NEW = '''                $"pool ids holding a texture {pools.UsedIds} (highest {pools.HighestId}) in {pools.UsedPages} pages of 1024 of " +
+                $"{pools.PoolIds} ids (adapt_pool_id_occupancy); " +
                 $"targetSkipped {Image.TextureBindingsArrayCache.ConsumeTargetIncompatibleSkips()}; " +'''
 
 # --- Step 3 (Segment 77 P0 #2): submit hot CPU-feedback Copy/Compute syncpoints immediately (no render-pass split) ---
@@ -694,6 +708,7 @@ def apply(source):
     gpu_context = source / GPU_CONTEXT
     once(gpu_context, GPU_TRIM_OLD, GPU_TRIM_NEW)
     once(gpu_context, GPU_TRIM_LOG_OLD, GPU_TRIM_LOG_NEW)
+    once(gpu_context, GPU_RETIRE_COLD_OLD, GPU_RETIRE_COLD_NEW)
     once(gpu_context, GPU_COLD_LOG_OLD, GPU_COLD_LOG_NEW)
     once(gpu_context, GPU_HOT_FB_FIELD_OLD, GPU_HOT_FB_FIELD_NEW)
     once(gpu_context, GPU_HOT_FB_GUARD_OLD, GPU_HOT_FB_GUARD_NEW)
