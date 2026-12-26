@@ -526,6 +526,16 @@ MO_NATIVE_POOL_TIMER_NEW = '''            // ReSharper disable once StaticMember
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public static bool ShouldUseNative(int length)'''
 
+MO_NATIVE_THRESH_OLD = '''            private const long NativeThresholdBytes = 85000;
+            private const long MaxSingleNativeBytes = 8L * 1024 * 1024;
+            private const long MaxNativePoolBytes = 16L * 1024 * 1024;
+            private const int NativeIdleMilliseconds = 5000;'''
+
+MO_NATIVE_THRESH_NEW = '''            private const long NativeThresholdBytes = 4096;
+            private const long MaxSingleNativeBytes = 8L * 1024 * 1024;
+            private const long MaxNativePoolBytes = 24L * 1024 * 1024;
+            private const int NativeIdleMilliseconds = 15000;'''
+
 LIB_TEARDOWN_NEW = '''            lock (inputConfigurationLock) _inputConfiguration.Clear();
             // RewindBox (adapt_ram_consolidation_gc_and_teardown): purge static managed/native pools and online delivery
             // cache before close-only LOH+Gen2 compaction.
@@ -599,6 +609,7 @@ def apply(source):
     _once_lf(source / MEMORY_OWNER, MO_CLASS_HEADER_OLD, MO_CLASS_HEADER_NEW)
     _once_lf(source / MEMORY_OWNER, MO_ARRAY_POOL_LOCK_OLD, MO_ARRAY_POOL_LOCK_NEW)
     _once_lf(source / MEMORY_OWNER, MO_NATIVE_POOL_TIMER_OLD, MO_NATIVE_POOL_TIMER_NEW)
+    _once_lf(source / MEMORY_OWNER, MO_NATIVE_THRESH_OLD, MO_NATIVE_THRESH_NEW)
     _once_lf(source / LIBRARY, LIB_TEARDOWN_OLD, LIB_TEARDOWN_NEW)
 
     return [source / rel for rel in BASELINE]

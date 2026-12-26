@@ -103,7 +103,7 @@ def main():
           context.index('_queuedSyncpoints.Enqueue('), 'submitted before queued')
     check('BackgroundContextAction' not in context.split('internal bool QueueSyncpointBehindReports')[1].split('internal void ProcessQueuedSyncpoints')[0],
           'the queued path drains the threaded renderer')
-    check('if (!ready && age < QueuedSyncpointMaxAgeMs) return;' in context and 'private const double QueuedSyncpointMaxAgeMs = 250;' in context,
+    check('if (!ready && age < QueuedSyncpointMaxAgeMs) return;' in context and 'private const double QueuedSyncpointMaxAgeMs = 50;' in context,
           'age bound')
     check(context.index('foreach (var report in entry.Reports) report.Flush();') <
           context.index('Synchronization.IncrementSyncpoint(entry.Syncpoint);'), 'published before incremented')

@@ -669,6 +669,9 @@ GPU_HOT_FB_SYNC_NEW = '''                bool hotFeedback = _hasPendingHotBuffer
                     strict = false;
                 }'''
 
+GPU_SYNC_AGE_OLD = '''        private const double QueuedSyncpointMaxAgeMs = 50;'''
+GPU_SYNC_AGE_NEW = '''        private const double QueuedSyncpointMaxAgeMs = 250;'''
+
 def once(path: Path, old: str, new: str) -> None:
     text = path.read_text(encoding='utf-8').replace('\r\n', '\n')
     count = text.count(old)
@@ -715,5 +718,6 @@ def apply(source):
     once(gpu_context, GPU_HOT_FB_FIELD_OLD, GPU_HOT_FB_FIELD_NEW)
     once(gpu_context, GPU_HOT_FB_GUARD_OLD, GPU_HOT_FB_GUARD_NEW)
     once(gpu_context, GPU_HOT_FB_SYNC_OLD, GPU_HOT_FB_SYNC_NEW)
+    once(gpu_context, GPU_SYNC_AGE_OLD, GPU_SYNC_AGE_NEW)
 
     return [source / rel for rel in BASELINE]
