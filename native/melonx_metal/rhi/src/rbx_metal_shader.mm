@@ -2352,6 +2352,8 @@ rbx_metal_status_t rbx_metal_archive_serialize(
                 std::string reqPath(utf8_path);
                 bool sameAsBase = (!basePath.empty() && reqPath == basePath);
                 uint64_t envHash = 0ull;
+                std::array<bool, kMaxMetal4ArchiveShards + 1> shardPresent{};
+                std::array<uint64_t, kMaxMetal4ArchiveShards + 1> shardSizeBytes{};
                 {
                     std::lock_guard<std::mutex> lock(ctx->mutex);
                     auto it = ctx->archives.find(archive);
@@ -2359,6 +2361,14 @@ rbx_metal_status_t rbx_metal_archive_serialize(
                         hasWrittenPrimary = it->second.hasWrittenPrimary;
                         shardIdx = it->second.nextShardIndex;
                         envHash = it->second.envHash;
+                        if (sameAsBase) {
+                            for (const auto &e : it->second.readArchives4) {
+                                if (e.shardId >= 1u && e.shardId <= kMaxMetal4ArchiveShards) {
+                                    shardPresent[e.shardId] = true;
+                                    shardSizeBytes[e.shardId] = e.sizeBytes;
+                                }
+                            }
+                        }
                     }
                 }
                 if (envHash == 0ull) {
@@ -2379,6 +2389,19 @@ rbx_metal_status_t rbx_metal_archive_serialize(
                     uint32_t freeShard = 0u;
                     uint64_t smallestBytes = UINT64_MAX;
                     uint32_t smallestShard = localShardIdx;
+                    if (sameAsBase) {
+                        for (uint32_t s = 1u; s <= kMaxMetal4ArchiveShards; ++s) {
+                            if (!shardPresent[s]) {
+                                freeShard = s;
+                                break;
+                            }
+                            if (shardSizeBytes[s] < smallestBytes) {
+                                smallestBytes = shardSizeBytes[s];
+                                smallestShard = s;
+                            }
+                        }
+                        return (freeShard != 0u) ? freeShard : smallestShard;
+                    }
                     for (uint32_t s = 1u; s <= kMaxMetal4ArchiveShards; ++s) {
                         NSString *cand = [NSString stringWithFormat:@"%@.s%u", reqBasePath, s];
                         if (![fm fileExistsAtPath:cand]) {
@@ -2504,6 +2527,10 @@ rbx_metal_status_t rbx_metal_archive_serialize(
                         reloaded = nil;
                     }
                     if (sameAsBase) {
+                        if (!writingPrimary && targetShard >= 1u && targetShard <= kMaxMetal4ArchiveShards) {
+                            shardPresent[targetShard] = true;
+                            shardSizeBytes[targetShard] = dstBytes;
+                        }
                         std::lock_guard<std::mutex> lock(ctx->mutex);
                         auto it = ctx->archives.find(archive);
                         if (it != ctx->archives.end()) {

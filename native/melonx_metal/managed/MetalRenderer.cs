@@ -602,7 +602,7 @@ internal sealed class MetalRenderer : IRenderer
         if (Volatile.Read(ref _disposed) != 0) return;
         _pipeline.BindRenderThread();
         bool flushNow = strict;
-        if (strict && _pipeline.IsRenderPassActive)
+        if (strict && _pipeline.IsRenderPassActive && !_pipeline.HasPendingReadbackCopy)
         {
             long lastCommit = _pipeline.LastCommitTicks;
             long minInterval = Stopwatch.Frequency / 250L; // 4 ms TBDR render-pass pacing
@@ -740,7 +740,7 @@ internal sealed class MetalRenderer : IRenderer
             // compilation. Keep gameplay checkpoints coarse so we don't spawn dozens of tiny .sN shards
             // every 20 s (pause and Dispose still flush immediately). Keep Metal 3 strictly pause/dispose-only.
             if (_caps.SupportsMetal4Queue && _caps.SupportsMetal4Compiler &&
-                (availPct < 0 || availPct >= 5))
+                (!HasEnteredGameplay || availPct < 0 || availPct >= 20))
             {
                 int dirtyPsos = _shaderCache.DirtyCompiles;
                 int dirtyStages = _shaderCache.DirtyStages;

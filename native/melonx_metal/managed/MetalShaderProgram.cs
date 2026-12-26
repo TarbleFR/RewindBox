@@ -284,23 +284,37 @@ internal sealed partial class MetalCompileScheduler : IDisposable
     }
 
     private const ulong AotComfortableHeadroomBytes = 1024UL * 1024UL * 1024UL;
-    private const ulong AotMaxDeviceAllocatedBytes = 900UL * 1024UL * 1024UL;
+    private const ulong AotMaxDeviceAllocatedBytes = 700UL * 1024UL * 1024UL;
+    private const ulong AotSecondaryMaxDeviceAllocatedBytes = 512UL * 1024UL * 1024UL;
 
     private bool IsAotAllowedByMemory(bool isStageOnly, bool secondaryWorker)
     {
-        if (_getDeviceAllocatedBytes != null && _getDeviceAllocatedBytes() >= AotMaxDeviceAllocatedBytes)
+        // Pause all AOT preload during active gameplay: Segment 78 showed dual AOT
+        // hanging in Metal+0x29cc0 and contending with RenderThread (87/300 samples).
+        if (_isGameplayActive?.Invoke() == true)
+        {
+            return false;
+        }
+        ulong devBytes = _getDeviceAllocatedBytes != null ? _getDeviceAllocatedBytes() : 0UL;
+        if (devBytes >= AotMaxDeviceAllocatedBytes)
         {
             return false;
         }
         int avail = HostMemoryBudget.DeviceAvailablePercent;
+        if (secondaryWorker)
+        {
+            if (devBytes >= AotSecondaryMaxDeviceAllocatedBytes)
+            {
+                return false;
+            }
+            return avail < 0 || avail >= 20;
+        }
         if (avail < 0) return true;
         // On 8 GiB iOS devices, heavy titles sit at 6-7% system availability while still keeping
         // 2.3-2.8 GiB of free process headroom. Allow zero-XPC archive AOT preload down to 5%
-        // whenever process headroom >= 1 GiB; keep strict 8/9/10% gates if headroom drops below 1 GiB.
+        // whenever process headroom >= 1 GiB; keep strict 8/9% gates if headroom drops below 1 GiB.
         bool ampleHeadroom = HostMemoryBudget.AvailableBytes >= AotComfortableHeadroomBytes;
-        int minAvail = secondaryWorker
-            ? (ampleHeadroom ? 8 : 10)
-            : (isStageOnly ? (ampleHeadroom ? 7 : 9) : (ampleHeadroom ? 5 : 8));
+        int minAvail = isStageOnly ? (ampleHeadroom ? 7 : 9) : (ampleHeadroom ? 5 : 8);
         return avail >= minAvail;
     }
 
@@ -364,6 +378,11 @@ internal sealed partial class MetalCompileScheduler : IDisposable
             int consecutiveSkips = 0;
             while (!_disposed && !_shutdownCts.IsCancellationRequested)
             {
+                if (_isGameplayActive?.Invoke() == true)
+                {
+                    if (_shutdownCts.Token.WaitHandle.WaitOne(500)) return;
+                    continue;
+                }
                 if (workerIndex > 0)
                 {
                     if (!IsAotAllowedByMemory(isStageOnly: false, secondaryWorker: true))
@@ -387,10 +406,21 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                 if (work == null) continue;
 
                 bool skipUnderPressure = false;
+                bool deferredForGameplay = false;
                 while (!_disposed && !_shutdownCts.IsCancellationRequested)
                 {
                     bool gameplay = _isGameplayActive?.Invoke() == true;
-                    long quietMs = gameplay ? (isStageOnly ? 400L : 250L) : 50L;
+                    if (gameplay)
+                    {
+                        if (!isStageOnly)
+                        {
+                            _aotQueue.Enqueue(work);
+                            try { _aotSignal.Release(); } catch (ObjectDisposedException) { }
+                        }
+                        deferredForGameplay = true;
+                        break;
+                    }
+                    long quietMs = 50L;
                     bool memAllowed = IsAotAllowedByMemory(isStageOnly, secondaryWorker: false);
                     if (isStageOnly && !memAllowed)
                     {
@@ -408,6 +438,11 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                     if (_shutdownCts.Token.WaitHandle.WaitOne(250)) return;
                 }
                 if (_disposed || _shutdownCts.IsCancellationRequested) return;
+                if (deferredForGameplay)
+                {
+                    if (_shutdownCts.Token.WaitHandle.WaitOne(500)) return;
+                    continue;
+                }
                 if (skipUnderPressure) continue;
 
                 bool didCompile = false;
@@ -1185,7 +1220,7 @@ internal sealed class MetalShaderCache : IDisposable
         {
             var t = new Thread(() =>
             {
-                MetalCompileScheduler.TrySetDarwinThreadQos(0x09); // QOS_CLASS_BACKGROUND
+                MetalCompileScheduler.TrySetDarwinThreadQos(0x11); // QOS_CLASS_UTILITY
                 try
                 {
                     Checkpoint();
@@ -1201,7 +1236,7 @@ internal sealed class MetalShaderCache : IDisposable
             {
                 Name = "Metal.ArchiveCheckpoint",
                 IsBackground = true,
-                Priority = ThreadPriority.Lowest,
+                Priority = ThreadPriority.BelowNormal,
             };
             t.Start();
             return true;
@@ -1770,6 +1805,7 @@ internal sealed class MetalProgram : IProgram
             Volatile.Read(ref _nativeReady) != 0 ||
             Volatile.Read(ref _everBound) != 0 ||
             Volatile.Read(ref _compileClaimed) != 0 ||
+            _isGameplayActive?.Invoke() == true ||
             _isCompute ||
             _shaderCache == null ||
             _shaderCache.NativeHandle == 0 ||
@@ -2030,6 +2066,7 @@ internal sealed class MetalProgram : IProgram
             Volatile.Read(ref _nativeReady) != 0 ||
             Volatile.Read(ref _everBound) != 0 ||
             Volatile.Read(ref _compileClaimed) != 0 ||
+            _isGameplayActive?.Invoke() == true ||
             _isCompute ||
             _shaderCache == null ||
             !_shaderCache.StagePool.IsDiskBacked ||
