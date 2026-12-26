@@ -394,6 +394,8 @@ class DolphinMetalShutdownTests(unittest.TestCase):
             'MTL4TimestampHeapEntry',
             'Metal4BeginPassTimestamp',
             'Metal4EndPassTimestamp',
+            'Metal4RaceTraceLogPass',
+            'EmitRaceTraceAndClear',
             'efb.race_frame_trace',
             'GetBinaryArchiveIoQueue',
             'BinaryArchiveTmpSeq',
@@ -412,6 +414,8 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         for token in (
             'Metal4BeginPassTimestamp',
             'Metal4EndPassTimestamp',
+            'Metal4RaceTraceLogPass',
+            'RecordRaceTraceDrawBounds',
             'neostation_dolphin_race_trace_active',
         ):
             self.assertIn(token, patch_src)
@@ -589,7 +593,9 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('Metal-BinArchive-v4-', modern)
         # Reverted 65668dea4 (Seg 68: 0 gain on Efb3DDiscard vs -14.6% on Efb3DOpaque due to subgroupAll barrier)
         self.assertNotIn('patch_metal_early_discard_shaders', patch_src)
-        self.assertNotIn('subgroupAll', patch_src)
+        self.assertNotIn('if (subgroupAll(', patch_src)
+        self.assertNotIn('FindEarlyAlphaTestStage', patch_src)
+        self.assertNotIn('SUPPORTS_SUBGROUP_VOTE', patch_src)
         # Segment 58 CIR+ NONCHAIN_TAG, 16-entry L1D RAS, 1/64 slice sampler, hardware fcvt, and stack-frame fusion
         cir_emit_h = (
             ROOT / 'packages/dolphin_internal_bridge/core/iCubeCachedInterpreterEmitter.h.inc'

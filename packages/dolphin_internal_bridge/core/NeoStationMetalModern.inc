@@ -37,6 +37,7 @@
 #include <string>
 #include <time.h>
 #include <utility>
+#include <vector>
 
 #include "Common/CommonTypes.h"
 #include "Common/MathUtil.h"
@@ -147,6 +148,8 @@ void Metal4RecordUberDraws(u32 uber_draws);
 void Metal4RecordHalfTexShaderCompile(bool ok, bool had_warn);
 bool Metal4RaceTraceActive();
 void Metal4RaceTraceLog(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+void Metal4RaceTraceLogPass(int slot_idx, int ts_tok, const char* fmt, ...)
+    __attribute__((format(printf, 3, 4)));
 void Metal4RaceTraceOnFrameEnd(u32 rp_efb_3d, u32 rp_efb_copy, u32 dc_fbfetch,
                                u32 dc_alpha_discard);
 void Metal4RecordEfbTextureInfo(bool is_depth, int compression_type, int gpu_opt, u64 usage,
@@ -1217,10 +1220,21 @@ struct Metal4ContextState
   std::atomic<u64> stats_half_tex_fail{0};
   std::atomic<u64> stats_gpu_stage_us[static_cast<size_t>(Metal::Metal4GpuPassStage::Count)]{};
   std::atomic<u64> stats_gpu_ts_frames{0};
-  std::atomic<int> race_trace_state{0};
+  struct RaceTraceEntry
+  {
+    std::string text;
+    int slot_idx = -1;
+    int ts_tok = -1;
+    double gpu_us = -1.0;
+  };
+  static constexpr size_t kMaxRaceTraceEntries = 160u;
+
+  std::atomic<int> race_trace_state{0};  // 0=idle, 1=recording, 2=done, 3=awaiting_ts_resolve
   u32 race_trace_consec = 0;
+  u32 race_trace_wait_frames = 0;
+  u64 race_trace_frame_id = 0;
   std::mutex race_trace_mtx;
-  std::string race_trace_buf;
+  std::vector<RaceTraceEntry> race_trace_entries;
   std::atomic<int> efb_tex_comp[2] = {{-1}, {-1}};
   std::atomic<int> efb_tex_opt[2] = {{-1}, {-1}};
   std::atomic<u64> efb_tex_usage[2] = {{0}, {0}};
@@ -1465,11 +1479,8 @@ void neostation_dolphin_race_trace_append(const char* line)
   if (ctx.race_trace_state.load(std::memory_order_relaxed) != 1)
     return;
   std::lock_guard<std::mutex> lk(ctx.race_trace_mtx);
-  if (ctx.race_trace_buf.size() < 24000u)
-  {
-    ctx.race_trace_buf.append(line);
-    ctx.race_trace_buf.push_back('\n');
-  }
+  if (ctx.race_trace_entries.size() < Metal4ContextState::kMaxRaceTraceEntries)
+    ctx.race_trace_entries.push_back(Metal4ContextState::RaceTraceEntry{line, -1, -1, -1.0});
 }
 
 extern "C" __attribute__((visibility("default")))
@@ -1646,6 +1657,60 @@ void Metal::Metal4EndPassTimestamp(int slot_idx, id cb4, int token, Metal4GpuPas
 #endif
 }
 
+namespace
+{
+void EmitRaceTraceAndClear(Metal4ContextState& ctx)
+{
+  std::vector<Metal4ContextState::RaceTraceEntry> entries;
+  u64 frame_id = 0;
+  {
+    std::lock_guard<std::mutex> lk(ctx.race_trace_mtx);
+    entries.swap(ctx.race_trace_entries);
+    ctx.race_trace_entries.shrink_to_fit();
+    frame_id = ctx.race_trace_frame_id;
+  }
+  if (entries.empty())
+    return;
+  double sum_us = 0.0;
+  for (const auto& e : entries)
+  {
+    if (e.gpu_us > 0.0)
+      sum_us += e.gpu_us;
+  }
+  const u64 ht_ok = ctx.stats_half_tex_ok.load(std::memory_order_relaxed);
+  const u64 ht_warn = ctx.stats_half_tex_warn.load(std::memory_order_relaxed);
+  const u64 ht_fail = ctx.stats_half_tex_fail.load(std::memory_order_relaxed);
+  std::string payload;
+  payload.reserve(entries.size() * 144u + 160u);
+  char hdr[192];
+  const int hn = std::snprintf(
+      hdr, sizeof(hdr), "META frame=%llu sum_ms=%.2f halfTex[ok=%llu warn=%llu fail=%llu]\n",
+      static_cast<unsigned long long>(frame_id), sum_us / 1000.0,
+      static_cast<unsigned long long>(ht_ok), static_cast<unsigned long long>(ht_warn),
+      static_cast<unsigned long long>(ht_fail));
+  if (hn > 0)
+    payload.append(hdr, static_cast<size_t>(std::min<int>(hn, static_cast<int>(sizeof(hdr) - 1))));
+  char ms_buf[32];
+  for (const auto& e : entries)
+  {
+    payload.append(e.text);
+    if (e.ts_tok >= 0)
+    {
+      const int mn = (e.gpu_us >= 0.0)
+                         ? std::snprintf(ms_buf, sizeof(ms_buf), " ms=%.2f", e.gpu_us / 1000.0)
+                         : std::snprintf(ms_buf, sizeof(ms_buf), " ms=-1");
+      if (mn > 0)
+      {
+        payload.append(ms_buf,
+                       static_cast<size_t>(std::min<int>(mn, static_cast<int>(sizeof(ms_buf) - 1))));
+      }
+    }
+    payload.push_back('\n');
+  }
+  neostation_dolphin_log_diagnostic("efb.race_frame_trace", payload.c_str());
+}
+}  // namespace
+
 bool Metal::Metal4RaceTraceActive()
 {
   return GetMetal4().race_trace_state.load(std::memory_order_relaxed) == 1;
@@ -1663,12 +1728,33 @@ void Metal::Metal4RaceTraceLog(const char* fmt, ...)
   va_end(ap);
   if (n <= 0)
     return;
+  const size_t len = static_cast<size_t>(std::min<int>(n, static_cast<int>(sizeof(buf) - 1)));
   std::lock_guard<std::mutex> lk(ctx.race_trace_mtx);
-  if (ctx.race_trace_buf.size() < 24000u)
+  if (ctx.race_trace_entries.size() < Metal4ContextState::kMaxRaceTraceEntries)
   {
-    ctx.race_trace_buf.append(
-        buf, static_cast<size_t>(std::min<int>(n, static_cast<int>(sizeof(buf) - 1))));
-    ctx.race_trace_buf.push_back('\n');
+    ctx.race_trace_entries.push_back(
+        Metal4ContextState::RaceTraceEntry{std::string(buf, len), -1, -1, -1.0});
+  }
+}
+
+void Metal::Metal4RaceTraceLogPass(int slot_idx, int ts_tok, const char* fmt, ...)
+{
+  auto& ctx = GetMetal4();
+  if (ctx.race_trace_state.load(std::memory_order_relaxed) != 1 || !fmt)
+    return;
+  char buf[384];
+  va_list ap;
+  va_start(ap, fmt);
+  const int n = std::vsnprintf(buf, sizeof(buf), fmt, ap);
+  va_end(ap);
+  if (n <= 0)
+    return;
+  const size_t len = static_cast<size_t>(std::min<int>(n, static_cast<int>(sizeof(buf) - 1)));
+  std::lock_guard<std::mutex> lk(ctx.race_trace_mtx);
+  if (ctx.race_trace_entries.size() < Metal4ContextState::kMaxRaceTraceEntries)
+  {
+    ctx.race_trace_entries.push_back(
+        Metal4ContextState::RaceTraceEntry{std::string(buf, len), slot_idx, ts_tok, -1.0});
   }
 }
 
@@ -1678,20 +1764,32 @@ void Metal::Metal4RaceTraceOnFrameEnd(u32 rp_efb_3d, u32 rp_efb_copy, u32 dc_fbf
   (void)rp_efb_copy;
   (void)dc_fbfetch;
   auto& ctx = GetMetal4();
-  const int st = ctx.race_trace_state.load(std::memory_order_relaxed);
+  const int st = ctx.race_trace_state.load(std::memory_order_acquire);
   if (st == 2)
     return;
+  if (st == 3)
+  {
+    if (++ctx.race_trace_wait_frames >= 8u)
+    {
+      int expected = 3;
+      if (ctx.race_trace_state.compare_exchange_strong(expected, 2, std::memory_order_acq_rel))
+        EmitRaceTraceAndClear(ctx);
+    }
+    return;
+  }
   if (st == 1)
   {
-    ctx.race_trace_state.store(2, std::memory_order_release);
-    std::string payload;
+    if (ctx.ts_heap && ctx.ts_freq > 0 && ctx.race_trace_frame_id != 0)
     {
-      std::lock_guard<std::mutex> lk(ctx.race_trace_mtx);
-      payload = std::move(ctx.race_trace_buf);
-      ctx.race_trace_buf.clear();
+      ctx.race_trace_wait_frames = 0;
+      ctx.race_trace_state.store(3, std::memory_order_release);
     }
-    if (!payload.empty())
-      neostation_dolphin_log_diagnostic("efb.race_frame_trace", payload.c_str());
+    else
+    {
+      int expected = 1;
+      if (ctx.race_trace_state.compare_exchange_strong(expected, 2, std::memory_order_acq_rel))
+        EmitRaceTraceAndClear(ctx);
+    }
     return;
   }
   const bool is_active_race = (rp_efb_3d >= 8u && dc_alpha_discard >= 80u);
@@ -1701,9 +1799,11 @@ void Metal::Metal4RaceTraceOnFrameEnd(u32 rp_efb_3d, u32 rp_efb_copy, u32 dc_fbf
     {
       {
         std::lock_guard<std::mutex> lk(ctx.race_trace_mtx);
-        ctx.race_trace_buf.clear();
-        ctx.race_trace_buf.reserve(12288u);
+        ctx.race_trace_entries.clear();
+        ctx.race_trace_entries.reserve(80u);
+        ctx.race_trace_frame_id = 0;
       }
+      ctx.race_trace_wait_frames = 0;
       ctx.race_trace_state.store(1, std::memory_order_release);
     }
   }
@@ -1935,9 +2035,11 @@ bool Metal::Metal4Init(id<MTLDevice> device)
         b = {};
       ctx.race_trace_state.store(0, std::memory_order_relaxed);
       ctx.race_trace_consec = 0;
+      ctx.race_trace_wait_frames = 0;
       {
         std::lock_guard<std::mutex> lk(ctx.race_trace_mtx);
-        ctx.race_trace_buf.clear();
+        ctx.race_trace_entries.clear();
+        ctx.race_trace_frame_id = 0;
       }
       ctx.ts_heap = nullptr;
       ctx.ts_freq = 0;
@@ -2084,9 +2186,12 @@ void Metal::Metal4Shutdown()
     ctx.ts_freq = 0;
     ctx.race_trace_state.store(0, std::memory_order_relaxed);
     ctx.race_trace_consec = 0;
+    ctx.race_trace_wait_frames = 0;
     {
       std::lock_guard<std::mutex> lk(ctx.race_trace_mtx);
-      ctx.race_trace_buf.clear();
+      ctx.race_trace_entries.clear();
+      ctx.race_trace_entries.shrink_to_fit();
+      ctx.race_trace_frame_id = 0;
     }
     ctx.inline_ring_buf = nullptr;
     ctx.inline_ring_ptr = nullptr;
@@ -2400,6 +2505,10 @@ int Metal::Metal4AcquireSlot(id* out_cb4, NSString* label)
             b = {};
             b.frame_id = s.ts_frame_id;
           }
+          const int rstate = ctx.race_trace_state.load(std::memory_order_acquire);
+          const bool match_race_trace =
+              (rstate == 1 || rstate == 3) && ctx.race_trace_frame_id != 0 &&
+              s.ts_frame_id == ctx.race_trace_frame_id;
           if (s.ts_cursor > 0)
           {
             const NSUInteger base =
@@ -2411,6 +2520,12 @@ int Metal::Metal4AcquireSlot(id* out_cb4, NSString* label)
                               static_cast<size_t>(s.ts_cursor) * sizeof(MTL4TimestampHeapEntry))
               {
                 const auto* entries = static_cast<const MTL4TimestampHeapEntry*>([data bytes]);
+                double trace_span_us[Metal4ContextState::kMaxGpuSpansPerSlot];
+                if (match_race_trace)
+                {
+                  for (u32 si = 0; si < s.span_count; ++si)
+                    trace_span_us[si] = -1.0;
+                }
                 for (u32 si = 0; si < s.span_count; ++si)
                 {
                   const auto& sp = s.spans[si];
@@ -2423,7 +2538,29 @@ int Metal::Metal4AcquireSlot(id* out_cb4, NSString* label)
                     {
                       const double dt_us = static_cast<double>(t1 - t0) * ticks_to_us;
                       if (std::isfinite(dt_us) && dt_us > 0.0 && dt_us < 500000.0)
+                      {
                         b.stage_us[sp.stage] += static_cast<u64>(dt_us);
+                        if (match_race_trace)
+                          trace_span_us[si] = dt_us;
+                      }
+                    }
+                  }
+                }
+                if (match_race_trace)
+                {
+                  std::lock_guard<std::mutex> rlk(ctx.race_trace_mtx);
+                  for (u32 si = 0; si < s.span_count; ++si)
+                  {
+                    if (trace_span_us[si] < 0.0)
+                      continue;
+                    const int tok = static_cast<int>(s.spans[si].start_idx);
+                    for (auto& re : ctx.race_trace_entries)
+                    {
+                      if (re.slot_idx == idx && re.ts_tok == tok && re.gpu_us < 0.0)
+                      {
+                        re.gpu_us = trace_span_us[si];
+                        break;
+                      }
                     }
                   }
                 }
@@ -2440,6 +2577,15 @@ int Metal::Metal4AcquireSlot(id* out_cb4, NSString* label)
             }
             ctx.stats_gpu_ts_frames.fetch_add(1, std::memory_order_relaxed);
             b = {};
+            if (match_race_trace)
+            {
+              int expected = 3;
+              if (ctx.race_trace_state.compare_exchange_strong(expected, 2,
+                                                               std::memory_order_acq_rel))
+              {
+                EmitRaceTraceAndClear(ctx);
+              }
+            }
           }
           s.has_pending_ts = false;
           s.ts_is_present = false;
@@ -2497,8 +2643,17 @@ int Metal::Metal4AcquireSlot(id* out_cb4, NSString* label)
     auto& slot = ctx.slots[chosen];
     slot.in_use = true;
     slot.ts_frame_id = ctx.gpu_frame_seq;
+    bool is_trace_frame = false;
+    if (ctx.race_trace_state.load(std::memory_order_acquire) == 1)
+    {
+      std::lock_guard<std::mutex> rlk(ctx.race_trace_mtx);
+      if (ctx.race_trace_frame_id == 0)
+        ctx.race_trace_frame_id = ctx.gpu_frame_seq;
+      is_trace_frame = (ctx.gpu_frame_seq == ctx.race_trace_frame_id);
+    }
     slot.ts_enabled =
-        (ctx.ts_heap && ctx.ts_freq > 0 && ((ctx.gpu_frame_seq & Metal4ContextState::kTsSampleMask) == 0u));
+        (ctx.ts_heap && ctx.ts_freq > 0 &&
+         (is_trace_frame || ((ctx.gpu_frame_seq & Metal4ContextState::kTsSampleMask) == 0u)));
     slot.has_pending_ts = false;
     slot.ts_is_present = false;
     slot.ts_cursor = 0;
