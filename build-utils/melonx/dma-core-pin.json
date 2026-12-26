@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "46aec45a05bc4a061e853ca6ca949250e93ba611",
-  "run": 51872507000,
-  "job": 160372811478,
+  "source": "852021b67d0d85f32d3d2ef18fd16092a0c5906e",
+  "run": 51877465696,
+  "job": 160388707379,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 17883016792,
-  "name": "MeloNX-engine-46aec45a05bc4a061e853ca6ca949250e93ba611",
-  "bytes": 105597068,
-  "sha256": "d0fa09f0fcc09d4c830413da6bbe5cddec7fe2ff9e63304cf4052a1b5d79fd27",
-  "expiresAt": "2027-03-26T00:42:49Z",
+  "artifact": 17884463581,
+  "name": "MeloNX-engine-852021b67d0d85f32d3d2ef18fd16092a0c5906e",
+  "bytes": 105615609,
+  "sha256": "6241b4cb84fb23ed3b183f8ba4a9b5570cedc6ed3025b856145ab133e62fd94a",
+  "expiresAt": "2027-03-26T01:27:20Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "964f3a1f556484e839ac0452a1310e22d39efbf43de59332e69fd48663964f10",
-      "bytes": 43007856
+      "sha256": "e6faaabc372f578cb8bc62a3aa80f9e50ec432f421dd2b2aad5f4bdc56b8fe81",
+      "bytes": 43007960
     },
     "iossimulator-arm64": {
-      "sha256": "1a578d5cffedb80d73fb3485c020c95fe8e22dbef22e5e13aed51ad1d3e415c4",
-      "bytes": 43259896
+      "sha256": "2dc6d6e54d1a50a4cddb7c34ebd81301428035ac3e689856b7ba582a83f8a6c6",
+      "bytes": 43260008
     }
   },
   "identities": {
-    "ios-arm64": "ad52bb0aa0fc686c34bff8e805ba2f6a50c386a80a531ffb3a14e413f66a0757",
-    "iossimulator-arm64": "f0321eb292c7d5b286b8cd52892bfa6ede48069ffe1fa567cf7a97a6bfb95b10"
+    "ios-arm64": "0664312e90d2eeb282824892d7eb3f6402bf43fb34fd5615fc4968a89e60c4c2",
+    "iossimulator-arm64": "11480ab42aa0a1effe3f373f62f0398c01776ee7ff1c44a898f3f0225936fd8a"
   },
-  "contractSha256": "d2fdb458ad191c5bb169674796f0b4d6aa4ed661c7f6a65679104b43ce28c21b",
-  "resultSha256": "9d7d5b98f3d4f9f411d271780cf7e60afa0b08d00420e807092124245a485c59",
-  "packagedFingerprint": "309e99ab53276aa1b2998c457ce16b3c0c72a641456fc4a1b3d74a440024d51e",
+  "contractSha256": "aaefd2511b227bec870c580c1c2fd8ce8be0a6c6a346568204d155fba1971e9e",
+  "resultSha256": "7d389b8034128d96f6ce139caa951fe7ac3e98ac2fcc32729fea3c3c95f76019",
+  "packagedFingerprint": "699a0701d97fbc5563e9b8f6a7f97b98f0a0dc74ebf1d6d9bfc345f42a24c4a7",
   "replaces": {
-    "source": "92529012285a992384a04e7adec3119e1ade10a3",
-    "run": 51858260337,
-    "artifact": 17877134576,
-    "packagedFingerprint": "bdca8ac2c17b0f6369b0bb5b87345a5525ba6dc3481acedecc03547b4ee4fab1",
-    "reason": "Segment 78 structural P0 fixes (no new adapt_*.py, MoltenVK default/fallback & 94 C-ABI exports preserved, zero Frame Gen, zero CPU micro-patches < 80%, rewind_translation/MeloNXPerfJournal untouched): (1) eebeb4239: pause Metal 4 AOT preload during active gameplay, gate secondary AOT worker (< 512 MiB, >= 20% avail) to avoid dual-AOT Metal+0x29cc0 hang / 29% RenderThread contention, raise ArchiveCheckpoint QoS to Utility, gate gameplay archive checkpoints on >= 20% avail, bypass 4 ms TBDR strict pacing when HasPendingReadbackCopy, and replace 128-shard NSFileManager stat() loop in rbx_metal_archive_serialize with in-memory shardPresent/shardSizeBytes; (2) 6a0185268: retire dead faa68b658 PruneColdEntries/_bindingsArrayCaches/LastUseEpoch cold-array pruning (released 0 across 4 IPAs: Seg 74/75/77/78) while keeping targetSkipped (36,029 skips), and widen AutoDeleteCache Warning cold flush to device <= 12% (age 45 s; 30 s at <= 7%); (3) a2210e51b: add one non-blocking post-load background Gen2 sweep and allow severe LOH fragmentation compaction (>= 128 MiB & >= 50%) at device <= 10% (max 2, >= 90 s apart, drain < 50 ms); (4) b398b06a6: submit hot CPU-feedback CopyBufferSingleRange writes immediately via Force|Strict after the blit (which already closed any render pass) to attack Pattern B Copy 14,400 B waits (408-736 ms/5 s, syncs behind 3-4); (5) 46aec45a0: fix ReadArchive4Entry::sizeBytes -> bytes typo in rbx_metal_shader.mm. Verified on macOS CI (MeloNX Metal RHI checks run 51872486600, Apple Paravirtual device, metal4=0/0; MeloNX embedded engine run 51872507000, 2/2 simulator guest sessions + backing release). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
+    "source": "46aec45a05bc4a061e853ca6ca949250e93ba611",
+    "run": 51872507000,
+    "artifact": 17883016792,
+    "packagedFingerprint": "309e99ab53276aa1b2998c457ce16b3c0c72a641456fc4a1b3d74a440024d51e",
+    "reason": "IPA 977 post-close RAM retention fixes (switching MeloNX -> Azahar/RPCS3 in same pid=5170 retained ~3.0 GiB; no new adapt_*.py, MoltenVK default/fallback & 94 C-ABI exports preserved, TXM DualMappedJitAllocator untouched, close-only aggressive GC compaction): (1) 927e70047 (packages/melonx_internal_bridge): enrich MeloNXMemorySnapshot() with pure ObjC/Mach fields (residentBytes, compressedBytes, internalBytes, reusableBytes, graphicsBytes, graphicsCompressedBytes), expose donorOutstandingRegions in MeloNXMemoryLease.snapshot(), log beforeClosePurge/pressureRelief/close prefixed with prose so MeloNXLaunchJournal never redacts them, and call MeloNXSkinOverlay.clearImageCache() in releaseHostMemoryPressure; (2) 25c7ff656 + 07444b199 (native/melonx_metal): mark heaps, standalone buffers/textures, active/retired ring chunks on teardown, and readback staging MTLPurgeableStateEmpty; clear activeStageArgs/PSOs/layerResidencySet/pending resource vectors; call ReleaseAllHeapsLocked BEFORE clearing deferredResidencyRemovals; release m4WorkerCompilers outside ctx->mutex with try_to_lock; drain autoreleasepool before device_destroy mtlAllocated/remainingCtxRefs NSLog; fix AB-BA lock inversion in evictStaleArchiveKey4/evictStaleComputeKey4 and add asyncState->destroyed checks under ctx->mutex; drain all 4 queues in MetalCompileScheduler.Dispose(); add probe 61; (3) 852021b67 (adapt_ram_consolidation_gc_and_teardown.py + dma-core-contract.json): add MemoryOwnerCleanup (ArrayPooling up to 104 MiB + NativePooling up to 16 MiB) and call MemoryOwnerCleanup.ClearAll() + Ryujinx.HLE.EmbeddedOnline.Clear() before close-only LOH+Gen2 compaction in Library.cs with teardown/gcCompact log. Verified on macOS CI: MeloNX Metal RHI checks run 51877504965 (success, probe 61 passed: mtlAllocated 19.6 -> 1.0 MiB remainingCtxRefs=0, then 1.7 -> 1.0 MiB remainingCtxRefs=0) and MeloNX embedded engine run 51877465696 (success, 2/2 simulator guest sessions + backing release). MeloNX native session host runs 51877242395 & 51877471670 compiled Swift/ObjC++ on iPhone SDK cleanly (0 errors) with ABI/audio/folder passing in 51877242395, while pre-existing historical git-show harness failures (fa6d056e/084fdb5d) remain out of scope (lease/graph tests not executed). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
   }
 }
