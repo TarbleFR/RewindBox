@@ -574,6 +574,9 @@ void ReclaimCompletedRingChunksLocked(DeviceContext *ctx, bool forceAll) {
         if (!forceAll && len <= kArgRingChunkBytes && ctx->argRingFree.size() < kMaxArgRingPoolChunks) {
             ctx->argRingFree.push_back(b);
         } else {
+            if (forceAll && b.heap == nil && b.storageMode != MTLStorageModeMemoryless) {
+                [b setPurgeableState:MTLPurgeableStateEmpty];
+            }
             UntrackResidencyResourceLocked(ctx, b, len);
         }
     }
@@ -593,6 +596,9 @@ void ReclaimCompletedRingChunksLocked(DeviceContext *ctx, bool forceAll) {
         if (!forceAll && len <= kUploadRingChunkBytes && ctx->uploadRingFree.size() < kMaxUploadRingPoolChunks) {
             ctx->uploadRingFree.push_back(b);
         } else {
+            if (forceAll && b.heap == nil && b.storageMode != MTLStorageModeMemoryless) {
+                [b setPurgeableState:MTLPurgeableStateEmpty];
+            }
             UntrackResidencyResourceLocked(ctx, b, len);
         }
     }
@@ -611,6 +617,9 @@ void ReclaimCompletedRingChunksLocked(DeviceContext *ctx, bool forceAll) {
             ctx->privateScratchRingFree.size() < kMaxPrivateScratchRingPoolChunks) {
             ctx->privateScratchRingFree.push_back(b);
         } else {
+            if (forceAll && b.heap == nil && b.storageMode != MTLStorageModeMemoryless) {
+                [b setPurgeableState:MTLPurgeableStateEmpty];
+            }
             UntrackResidencyResourceLocked(ctx, b, len);
         }
     }
@@ -661,6 +670,9 @@ void ReleaseRingPoolsLocked(
             if (len <= kArgRingChunkBytes && ctx->argRingFree.size() < keepFreeCount) {
                 ctx->argRingFree.push_back(b);
             } else {
+                if (b.heap == nil && b.storageMode != MTLStorageModeMemoryless) {
+                    [b setPurgeableState:MTLPurgeableStateEmpty];
+                }
                 UntrackResidencyResourceLocked(ctx, b, len);
                 reclaimed += len;
             }
@@ -680,6 +692,9 @@ void ReleaseRingPoolsLocked(
             if (len <= kUploadRingChunkBytes && ctx->uploadRingFree.size() < keepFreeCount) {
                 ctx->uploadRingFree.push_back(b);
             } else {
+                if (b.heap == nil && b.storageMode != MTLStorageModeMemoryless) {
+                    [b setPurgeableState:MTLPurgeableStateEmpty];
+                }
                 UntrackResidencyResourceLocked(ctx, b, len);
                 reclaimed += len;
             }
@@ -696,6 +711,9 @@ void ReleaseRingPoolsLocked(
             if (len <= kPrivateScratchRingChunkBytes && ctx->privateScratchRingFree.size() < keepFreeCount) {
                 ctx->privateScratchRingFree.push_back(b);
             } else {
+                if (b.heap == nil && b.storageMode != MTLStorageModeMemoryless) {
+                    [b setPurgeableState:MTLPurgeableStateEmpty];
+                }
                 UntrackResidencyResourceLocked(ctx, b, len);
                 reclaimed += len;
             }

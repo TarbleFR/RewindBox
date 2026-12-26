@@ -2899,27 +2899,30 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
     }
     // Release worker compiler slots outside ctx->mutex using try_to_lock so a worker hung
     // inside Metal/MTLCompilerService can never deadlock or stall device destruction.
-    for (auto &slot : m4SlotsToRelease) {
-        if (!slot) continue;
-        {
-            std::unique_lock<std::mutex> libLk(slot->libMutex, std::try_to_lock);
-            if (libLk.owns_lock()) {
-                slot->libCompiler = nil;
+    long remainingCtxRefs = 0;
+    @autoreleasepool {
+        for (auto &slot : m4SlotsToRelease) {
+            if (!slot) continue;
+            {
+                std::unique_lock<std::mutex> libLk(slot->libMutex, std::try_to_lock);
+                if (libLk.owns_lock()) {
+                    slot->libCompiler = nil;
+                }
+            }
+            {
+                std::unique_lock<std::mutex> capLk(slot->captureMutex, std::try_to_lock);
+                if (capLk.owns_lock()) {
+                    slot->captureCompiler = nil;
+                    slot->serializer = nil;
+                    slot->capturedPsoHashes.clear();
+                    slot->harvestedCount.store(0u, std::memory_order_release);
+                }
             }
         }
-        {
-            std::unique_lock<std::mutex> capLk(slot->captureMutex, std::try_to_lock);
-            if (capLk.owns_lock()) {
-                slot->captureCompiler = nil;
-                slot->serializer = nil;
-                slot->capturedPsoHashes.clear();
-                slot->harvestedCount.store(0u, std::memory_order_release);
-            }
-        }
+        m4SlotsToRelease.clear();
+        remainingCtxRefs = ctxSp.use_count() - 1;
+        ctxSp.reset();
     }
-    m4SlotsToRelease.clear();
-    const long remainingCtxRefs = ctxSp.use_count() - 1;
-    ctxSp.reset();
     malloc_zone_pressure_relief(nullptr, 0);
     if (mtlDevForLog) {
         const uint64_t allocAfter = static_cast<uint64_t>([mtlDevForLog currentAllocatedSize]);
