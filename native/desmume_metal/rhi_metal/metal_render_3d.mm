@@ -856,6 +856,12 @@ public:
         static constexpr float k31To255 = 255.0f / 31.0f;
 
         const bool alphaBlendGlobal = renderState.enableAlphaBlending != 0;
+        const bool wantEnhLighting = (activeShadowMode_ > 0u) &&
+                                     (activeMsaaSamples_ == 1u || activeSmaaPreset_ > 0u);
+        enhClipPos_.clear();
+        if (wantEnhLighting) {
+            enhClipPos_.reserve(totalVerts);
+        }
         batches_.reserve(std::min<size_t>(_clippedPolyCount, 1024u));
 
         uint32_t lastTexParam = UINT32_MAX;
@@ -975,6 +981,9 @@ public:
                 const uint32_t b8 = uint32_t(std::clamp(v.fcolor[2] * k63To255 + 0.5f, 0.0f, 255.0f));
                 mv.colorRgba8 = r8 | (g8 << 8u) | (b8 << 16u) | alphaShift;
                 mv.polyFlags = polyFlags;
+                if (wantEnhLighting) {
+                    enhClipPos_.push_back({v.coord[0], v.coord[1], v.coord[3]});
+                }
             };
 
             if (isWireframe) {
@@ -1034,10 +1043,8 @@ public:
             batches_.push_back(b);
         }
 
-        const bool wantEnhLighting = (activeShadowMode_ > 0u) &&
-                                     (activeMsaaSamples_ == 1u || activeSmaaPreset_ > 0u);
-        if (wantEnhLighting && vtxWrite > 0u && !batches_.empty()) {
-            BuildEnhancedLighting(vtxWrite, dstVerts);
+        if (wantEnhLighting && vtxWrite > 0u && enhClipPos_.size() == vtxWrite && !batches_.empty()) {
+            BuildEnhancedLighting(vtxWrite, enhClipPos_.data());
         }
 
         // Keep DeSmuME's CPU TextureCache bounded (amortized every 32 frames) and evict stale GPU textures
@@ -2976,8 +2983,14 @@ private:
         }
     }
 
-    void BuildEnhancedLighting(size_t totalVerts, const Nds3DVertex* verts) {
-        if (!gRuntime || !gRuntime->Device() || totalVerts == 0u || !verts) return;
+    struct CachedClipPos {
+        float x;
+        float y;
+        float w;
+    };
+
+    void BuildEnhancedLighting(size_t totalVerts, const CachedClipPos* clipPos) {
+        if (!gRuntime || !gRuntime->Device() || totalVerts == 0u || !clipPos) return;
         const size_t nBytes = totalVerts * 4u;
         id<MTLBuffer> __strong& nBuf = smoothNormalBuf_[drawSlot_];
         if (!nBuf || nBuf.length < nBytes) {
@@ -2993,10 +3006,10 @@ private:
         }
         if (!nBuf) return;
 
-        auto toEye = [](const float p[4], float out[3]) {
-            out[0] = 1.333333f * p[0];
-            out[1] = p[1];
-            out[2] = 2.0f * std::max(p[3], 1e-4f);
+        auto toEye = [](const CachedClipPos& p, float out[3]) {
+            out[0] = 1.333333f * p.x;
+            out[1] = p.y;
+            out[2] = 2.0f * std::max(p.w, 1e-4f);
         };
 
         // Pass 1: Scale-invariant depth percentiles across opaque & strong-alpha translucent casters
@@ -3007,7 +3020,7 @@ private:
             if ((!b.isShadowCaster && !b.isTranslucentCaster) || b.wireframe) continue;
             const uint32_t end = b.firstVertex + b.vertexCount;
             for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
-                const float w = std::max(verts[vi].position[3], 1e-4f);
+                const float w = std::max(clipPos[vi].w, 1e-4f);
                 casterWs_.push_back(w);
                 if (w > maxW) maxW = w;
             }
@@ -3115,9 +3128,9 @@ private:
             const uint32_t end = b.firstVertex + b.vertexCount;
             for (uint32_t vi = b.firstVertex; vi + 2u < end; vi += 3u) {
                 float e0[3], e1[3], e2[3];
-                toEye(verts[vi].position, e0);
-                toEye(verts[vi + 1u].position, e1);
-                toEye(verts[vi + 2u].position, e2);
+                toEye(clipPos[vi], e0);
+                toEye(clipPos[vi + 1u], e1);
+                toEye(clipPos[vi + 2u], e2);
                 const float d1x = e2[0] - e0[0], d1y = e2[1] - e0[1], d1z = e2[2] - e0[2];
                 const float d2x = e1[0] - e0[0], d2y = e1[1] - e0[1], d2z = e1[2] - e0[2];
                 float fnx = d1y * d2z - d1z * d2y;
@@ -3162,9 +3175,8 @@ private:
                     for (int c = 0; c < bk->count; ++c) {
                         const float cl2 = bk->nx[c] * bk->nx[c] + bk->ny[c] * bk->ny[c] + bk->nz[c] * bk->nz[c];
                         if (cl2 > 1e-18f) {
-                            const float cil = 1.0f / std::sqrt(cl2);
-                            const float dp = (bk->nx[c] * ux + bk->ny[c] * uy + bk->nz[c] * uz) * cil;
-                            if (dp > 0.25f) {
+                            const float rawDot = bk->nx[c] * ux + bk->ny[c] * uy + bk->nz[c] * uz;
+                            if (rawDot > 0.0f && (rawDot * rawDot) > (0.0625f * cl2)) {
                                 hit = c;
                                 break;
                             }
@@ -3251,12 +3263,9 @@ private:
             }
         }
 
-        // Pass 3: Pack smooth normals to packed uint32_t (signed int8_t[4]) for WriteCombined efficiency
-        uint32_t* __restrict dstN32 = static_cast<uint32_t*>(nBuf.contents);
+        // Pass 3: Pack smooth normals in cached RAM, then single contiguous burst copy to WriteCombined
         constexpr uint32_t kDefaultPackedNormal = 0x00810000u; // int8_t{0, 0, -127, 0} little-endian
-        for (size_t vi = 0u; vi < totalVerts; ++vi) {
-            dstN32[vi] = kDefaultPackedNormal;
-        }
+        packedNormalsScratch_.assign(totalVerts, kDefaultPackedNormal);
         for (const CachedTriNormal& tri : triNormalsScratch_) {
             const float ux = tri.ux, uy = tri.uy, uz = tri.uz;
             for (int k = 0; k < 3; ++k) {
@@ -3264,26 +3273,37 @@ private:
                 float ox = ux, oy = uy, oz = uz;
                 const FlatNormalSlot* bk = lookupOnly(tri.key[k]);
                 if (bk) {
-                    float bestDot = 0.25f;
+                    int bestSlot = -1;
+                    float bestCos2 = 0.0625f; // 0.25^2
+                    float bestCl2 = 0.0f;
                     for (uint8_t c = 0u; c < bk->count; ++c) {
                         const float cl2 = bk->nx[c] * bk->nx[c] + bk->ny[c] * bk->ny[c] + bk->nz[c] * bk->nz[c];
                         if (cl2 > 1e-18f) {
-                            const float cil = 1.0f / std::sqrt(cl2);
-                            const float cx = bk->nx[c] * cil, cy = bk->ny[c] * cil, cz = bk->nz[c] * cil;
-                            const float dp = cx * ux + cy * uy + cz * uz;
-                            if (dp > bestDot) {
-                                bestDot = dp;
-                                ox = cx; oy = cy; oz = cz;
+                            const float rawDot = bk->nx[c] * ux + bk->ny[c] * uy + bk->nz[c] * uz;
+                            if (rawDot > 0.0f) {
+                                const float cos2 = (rawDot * rawDot) / cl2;
+                                if (cos2 > bestCos2) {
+                                    bestCos2 = cos2;
+                                    bestCl2 = cl2;
+                                    bestSlot = int(c);
+                                }
                             }
                         }
+                    }
+                    if (bestSlot >= 0) {
+                        const float cil = 1.0f / std::sqrt(bestCl2);
+                        ox = bk->nx[bestSlot] * cil;
+                        oy = bk->ny[bestSlot] * cil;
+                        oz = bk->nz[bestSlot] * cil;
                     }
                 }
                 const uint32_t qx = uint32_t(uint8_t(int8_t(std::clamp(int(std::lround(ox * 127.0f)), -127, 127))));
                 const uint32_t qy = uint32_t(uint8_t(int8_t(std::clamp(int(std::lround(oy * 127.0f)), -127, 127))));
                 const uint32_t qz = uint32_t(uint8_t(int8_t(std::clamp(int(std::lround(oz * 127.0f)), -127, 127))));
-                dstN32[outIdx] = qx | (qy << 8u) | (qz << 16u);
+                packedNormalsScratch_[outIdx] = qx | (qy << 8u) | (qz << 16u);
             }
         }
+        std::memcpy(nBuf.contents, packedNormalsScratch_.data(), totalVerts * sizeof(uint32_t));
 
         // Pass 4: Build dramatic texel-snapped orthographic Sun VP matrix (2048x2048, scale-invariant)
         std::memset(&enhUniforms_, 0, sizeof(enhUniforms_));
@@ -3330,15 +3350,15 @@ private:
                 if (!b.isShadowCaster || b.wireframe) continue;
                 const uint32_t end = b.firstVertex + b.vertexCount;
                 for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
-                    const float w = verts[vi].position[3];
+                    const float w = clipPos[vi].w;
                     if (w <= 1e-4f || w > focusMaxW) continue;
                     const float invW = 1.0f / w;
-                    if (std::fabs(verts[vi].position[0] * invW) > 1.35f ||
-                        std::fabs(verts[vi].position[1] * invW) > 1.35f) {
+                    if (std::fabs(clipPos[vi].x * invW) > 1.35f ||
+                        std::fabs(clipPos[vi].y * invW) > 1.35f) {
                         continue;
                     }
                     float e[3];
-                    toEye(verts[vi].position, e);
+                    toEye(clipPos[vi], e);
                     const float lx = e[0] * R[0] + e[1] * R[1] + e[2] * R[2];
                     const float ly = e[0] * U[0] + e[1] * U[1] + e[2] * U[2];
                     minX = std::min(minX, lx); maxX = std::max(maxX, lx);
@@ -3353,7 +3373,7 @@ private:
                     const uint32_t end = b.firstVertex + b.vertexCount;
                     for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
                         float e[3];
-                        toEye(verts[vi].position, e);
+                        toEye(clipPos[vi], e);
                         const float lx = e[0] * R[0] + e[1] * R[1] + e[2] * R[2];
                         const float ly = e[0] * U[0] + e[1] * U[1] + e[2] * U[2];
                         minX = std::min(minX, lx); maxX = std::max(maxX, lx);
@@ -3382,7 +3402,7 @@ private:
                 const uint32_t end = b.firstVertex + b.vertexCount;
                 for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
                     float e[3];
-                    toEye(verts[vi].position, e);
+                    toEye(clipPos[vi], e);
                     const float lx = e[0] * R[0] + e[1] * R[1] + e[2] * R[2];
                     const float ly = e[0] * U[0] + e[1] * U[1] + e[2] * U[2];
                     if (lx < cx - halfSpan * 1.25f || lx > cx + halfSpan * 1.25f ||
@@ -3401,7 +3421,7 @@ private:
                     const uint32_t end = b.firstVertex + b.vertexCount;
                     for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
                         float e[3];
-                        toEye(verts[vi].position, e);
+                        toEye(clipPos[vi], e);
                         const float lz = e[0] * F[0] + e[1] * F[1] + e[2] * F[2];
                         minZ = std::min(minZ, lz);
                         maxZ = std::max(maxZ, lz);
@@ -4016,6 +4036,8 @@ private:
     std::vector<CachedTriNormal> triNormalsScratch_;
     std::vector<TransBatchNormalAcc> transBatchNormalScratch_;
     std::vector<float> casterWs_;
+    std::vector<CachedClipPos> enhClipPos_;
+    std::vector<uint32_t> packedNormalsScratch_;
     float smoothGroundUp_[3] = {0.0f, 0.766f, -0.643f};
     bool hasSmoothGroundUp_ = false;
     float smoothShadowSpan_ = 0.0f;
