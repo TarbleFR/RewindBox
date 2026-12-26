@@ -1,0 +1,685 @@
+diff --git a/rpcs3/Emu/Cell/PPUThread.cpp b/rpcs3/Emu/Cell/PPUThread.cpp
+index 7395d1b..f5ba3c1 100644
+--- a/rpcs3/Emu/Cell/PPUThread.cpp
++++ b/rpcs3/Emu/Cell/PPUThread.cpp
+@@ -6557,6 +6557,9 @@ static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module
+ 			f->addParamAttr(0, llvm::Attribute::NoAlias);
+ 			f->addParamAttr(1, llvm::Attribute::NoAlias);
+ 			f->addParamAttr(3, llvm::Attribute::NoAlias);
++			f->addParamAttr(0, llvm::Attribute::NonNull);
++			f->addParamAttr(1, llvm::Attribute::NonNull);
++			f->addParamAttr(3, llvm::Attribute::NonNull);
+ 			f->addFnAttr(Attribute::NoUnwind);
+ 		}
+ 	}
+@@ -6617,7 +6620,7 @@ static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module
+ 		}
+ 		fpm_extended.addPass(GVNPass());
+ 		fpm_extended.addPass(BDCEPass());
+-		fpm_extended.addPass(LoopUnrollPass(LoopUnrollOptions(/*OptLevel=*/2).setPartial(true).setRuntime(false).setUpperBound(true).setPeeling(true)));
++		fpm_extended.addPass(LoopUnrollPass(LoopUnrollOptions(/*OptLevel=*/2).setPartial(true).setRuntime(true).setUpperBound(true).setPeeling(true)));
+ 		fpm_extended.addPass(SLPVectorizerPass());
+ 		fpm_extended.addPass(VectorCombinePass());
+ 		fpm_extended.addPass(InstCombinePass());
+diff --git a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+index a547a93..a0b732f 100644
+--- a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
++++ b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+@@ -389,6 +389,8 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
+ 		result->setLinkage(llvm::GlobalValue::InternalLinkage);
+ 		result->addParamAttr(0, llvm::Attribute::NoAlias);
+ 		result->addParamAttr(1, llvm::Attribute::NoAlias);
++		result->addParamAttr(0, llvm::Attribute::NonNull);
++		result->addParamAttr(1, llvm::Attribute::NonNull);
+ 		result->addFnAttr(llvm::Attribute::NoUnwind);
+ #if 1
+ 		result->setCallingConv(llvm::CallingConv::GHC);
+@@ -414,6 +416,8 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
+ 				fn->setLinkage(llvm::GlobalValue::InternalLinkage);
+ 				fn->addParamAttr(0, llvm::Attribute::NoAlias);
+ 				fn->addParamAttr(1, llvm::Attribute::NoAlias);
++				fn->addParamAttr(0, llvm::Attribute::NonNull);
++				fn->addParamAttr(1, llvm::Attribute::NonNull);
+ 				fn->addFnAttr(llvm::Attribute::NoUnwind);
+ #if 1
+ 				fn->setCallingConv(llvm::CallingConv::GHC);
+@@ -9042,18 +9046,6 @@ public:
+ 		}
+ #endif
+ 
+-#ifdef ARCH_ARM64
+-		// NEOSTATION_BUILD265_RSX_SPU_VIDEO_V1: selectors with bit 7 set
+-		// never read either input. Emit only the special-constant lookup, not
+-		// two vector loads, endian folds and a two-register TBX dependency.
+-		if (consts_only)
+-		{
+-			const auto lut = build<u8[16]>(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0x80, 0x80);
+-			set_vr(op.rt4, tbl(lut, (c >> 4)));
+-			return;
+-		}
+-#endif
+-
+ 		const auto a = get_vr<u8[16]>(op.ra);
+ 		const auto b = get_vr<u8[16]>(op.rb);
+ 
+@@ -9135,6 +9127,22 @@ public:
+ 
+ 		// NOTE: LLVM doesn't emit BCAX	(llvm-project/issues/200699)
+ 		//		 Verify if `(x ^ 0x0F) & 0x?F` is reassociated when upstreamed
++		const auto make_special_consts = [&]() -> value_t<u8[16]>
++		{
++			if (perm_or_zero_only)
++			{
++				return eval(splat<u8[16]>(0));
++			}
++			if (consts_never_msb)
++			{
++				return eval(bitcast<u8[16]>(sext<s8[16]>(c >= 0xc0)));
++			}
++			if (consts_never_allones)
++			{
++				return eval(sub_sat(c, splat<u8[16]>(0x60)) & 0x80);
++			}
++			return eval(tbl(build<u8[16]>(0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0x80, 0x80), (c >> 4)));
++		};
+ 
+ 		if (single_src)
+ 		{
+@@ -9168,8 +9176,7 @@ public:
+ 			}
+ #endif
+ 
+-			const auto x = tbl(build<u8[16]>(0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0x80, 0x80), (c >> 4));
+-			const auto xv = perm_or_zero_only ? eval(splat<u8[16]>(0)) : x;
++			const auto xv = make_special_consts();
+ 			const auto cm = eval(cv & 0x8f);
+ 			set_vr(op.rt4, tbx(xv, only_src, cm));
+ 			return;
+@@ -9211,8 +9218,7 @@ public:
+ 		}
+ #endif
+ 
+-		const auto idx_consts = tbl(build<u8[16]>(0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0x80, 0x80), (c >> 4));
+-		const auto idx_base = perm_or_zero_only ? eval(splat<u8[16]>(0)) : idx_consts;
++		const auto idx_base = make_special_consts();
+ 		const auto cm = eval(cv & 0x9f);
+ 		set_vr(op.rt4, tbx2(idx_base, av, bv, cm));
+ 		return;
+@@ -11005,13 +11011,13 @@ public:
+ 	void make_store_ls(value_t<u64> addr, value_t<u8[16]> data)
+ 	{
+ 		const auto bswapped = byteswap(data);
+-		spu_mem_attr(m_ir->CreateStore(bswapped.eval(m_ir), _ptr(m_lsptr, addr.value)));
++		spu_mem_attr(m_ir->CreateAlignedStore(bswapped.eval(m_ir), _ptr(m_lsptr, addr.value), llvm::MaybeAlign{16}));
+ 	}
+ 
+ 	auto make_load_ls(value_t<u64> addr)
+ 	{
+ 		value_t<u8[16]> data;
+-		data.value = spu_mem_attr(m_ir->CreateLoad(get_type<u8[16]>(), _ptr(m_lsptr, addr.value)));
++		data.value = spu_mem_attr(m_ir->CreateAlignedLoad(get_type<u8[16]>(), _ptr(m_lsptr, addr.value), llvm::MaybeAlign{16}));
+ 		return byteswap(data);
+ 	}
+ 
+diff --git a/rpcs3/Emu/RSX/Common/texture_cache.h b/rpcs3/Emu/RSX/Common/texture_cache.h
+index 33f07f0..8ee31f8 100644
+--- a/rpcs3/Emu/RSX/Common/texture_cache.h
++++ b/rpcs3/Emu/RSX/Common/texture_cache.h
+@@ -4151,8 +4151,22 @@ namespace rsx
+ 			// The only surface store input of an exact local lookup (fast_texture_search); address 0 is never memoized.
+ 			const bool bound = !compressed && (!key.address || m_rtts.address_is_bound(key.address));
+ 
+-			auto found = m_lookup_memo.find_for_revalidation(index, key, compressed, bound);
+-			if (found.value && found.reason != memo::miss::none)
++			auto found = m_lookup_memo.find_for_revalidation(index, key, compressed, bound, m_rtts.cache_tag, m_rtts.write_tag);
++			if (found.value && found.direct_fb)
++			{
++				auto* const surface = m_rtts.get_surface_at(key.address);
++				if (!surface || !found.value->image_handle ||
++					surface->get_surface(rsx::surface_access::gpu_reference) != found.value->image_handle->image() ||
++					surface->samples() != 1 ||
++					surface->last_use_tag != found.surface_last_use_tag ||
++					surface->state_flags != rsx::surface_state_flags::ready ||
++					!surface->old_contents.empty())
++				{
++					m_lookup_memo.discard_entry(found.index);
++					found.value = nullptr;
++				}
++			}
++			else if (found.value && found.reason != memo::miss::none)
+ 			{
+ 				auto* const sec = found.value->ios_validation_section;
+ 				if (sec && !sec->is_dirty() && sec->is_locked() && sec->sync_protection())
+@@ -4182,18 +4196,28 @@ namespace rsx
+ 			}
+ 			if (found.value && !verify)
+ 			{
+-				rpcs3::ios::tex_epoch_filter955::global_tracker().note_validation();
+ 				sampled_image_descriptor result = *found.value;
+-				result.ios_direct_framebuffer = false;
+-				result.surface_cache_tag = m_rtts.write_tag;
+-				result.ios_validation_stamp = validation_stamp;
+-				m_sampler_validation.set_range(index, found.bound_start, found.bound_length);
+-				if (auto* const sec = result.ios_validation_section)
++				if (found.direct_fb)
++				{
++					result.ios_direct_framebuffer = true;
++					result.surface_cache_tag = m_rtts.write_tag;
++					result.ios_validation_stamp = validation_stamp;
++					m_sampler_validation.forget(index);
++				}
++				else
+ 				{
+-					const u64 cur_frame = rpcs3::ios::texture_residency::current_frame();
+-					if (sec->last_use_frame != cur_frame) [[unlikely]]
++					rpcs3::ios::tex_epoch_filter955::global_tracker().note_validation();
++					result.ios_direct_framebuffer = false;
++					result.surface_cache_tag = m_rtts.write_tag;
++					result.ios_validation_stamp = validation_stamp;
++					m_sampler_validation.set_range(index, found.bound_start, found.bound_length);
++					if (auto* const sec = result.ios_validation_section)
+ 					{
+-						sec->last_use_frame = cur_frame;
++						const u64 cur_frame = rpcs3::ios::texture_residency::current_frame();
++						if (sec->last_use_frame != cur_frame) [[unlikely]]
++						{
++							sec->last_use_frame = cur_frame;
++						}
+ 					}
+ 				}
+ 				memo::count(memo::counters.hits);
+@@ -4259,7 +4283,20 @@ namespace rsx
+ 					!result.ios_direct_framebuffer && result.ref_address == key.address &&
+ 					result.ios_validation_range.valid() && result.ios_validation_range.start == key.address &&
+ 					result.ios_validation_section != nullptr;
+-				switch (m_lookup_memo.end(ticket, key, compressed, bound, result, direct, key.address, bound_length))
++				auto* const fb_surface = (result.ios_direct_framebuffer && result.image_handle)
++					? static_cast<typename surface_store_type::surface_type>(result.image_handle->image())
++					: nullptr;
++				const bool direct_fb = !direct && fb_surface != nullptr &&
++					result.upload_context == rsx::texture_upload_context::framebuffer_storage &&
++					result.external_subresource_desc.op == deferred_request_command::nop &&
++					!result.is_cyclic_reference && !result.texcoord_xform.clamp &&
++					result.ref_address == key.address && !bound && !compressed &&
++					fb_surface->samples() == 1 &&
++					fb_surface->state_flags == rsx::surface_state_flags::ready &&
++					fb_surface->old_contents.empty();
++				const u64 fb_last_use_tag = direct_fb ? fb_surface->last_use_tag : 0;
++				switch (m_lookup_memo.end(ticket, key, compressed, bound, result, direct, key.address, bound_length,
++					direct_fb, sections_before.all, m_rtts.cache_tag, m_rtts.write_tag, fb_last_use_tag))
+ 				{
+ 				case lookup_memo_type::store_result::stored: memo::count(memo::counters.stores); break;
+ 				case lookup_memo_type::store_result::changed: memo::count(memo::counters.unstored_changed); break;
+diff --git a/rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp b/rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp
+index e139246..8393a51 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp
+@@ -350,12 +350,12 @@ namespace mtl
+ 		const auto sync = m_barriers.access_compute(src_res, src_box, dst_res, dst_box, barrier_blit, false);
+ 		if (sync.queue_device_after)
+ 		{
+-			barrier_after_queue_stages(enc, sync.queue_device_after, barrier_blit | barrier_dispatch, true);
++			barrier_after_queue_stages(enc, sync.queue_device_after, barrier_blit, true);
+ 			m_counters.queue_barriers.fetch_add(1, std::memory_order_relaxed);
+ 		}
+ 		if (sync.queue_exec_after)
+ 		{
+-			barrier_after_queue_stages(enc, sync.queue_exec_after, barrier_blit | barrier_dispatch, false);
++			barrier_after_queue_stages(enc, sync.queue_exec_after, barrier_blit, false);
+ 			m_counters.queue_barriers.fetch_add(1, std::memory_order_relaxed);
+ 			m_counters.queue_barriers_exec.fetch_add(1, std::memory_order_relaxed);
+ 		}
+@@ -384,12 +384,12 @@ namespace mtl
+ 		const auto sync = m_barriers.access_compute(src_res, src_box, dst_res, dst_box, barrier_dispatch, false);
+ 		if (sync.queue_device_after)
+ 		{
+-			barrier_after_queue_stages(enc, sync.queue_device_after, barrier_blit | barrier_dispatch, true);
++			barrier_after_queue_stages(enc, sync.queue_device_after, barrier_dispatch, true);
+ 			m_counters.queue_barriers.fetch_add(1, std::memory_order_relaxed);
+ 		}
+ 		if (sync.queue_exec_after)
+ 		{
+-			barrier_after_queue_stages(enc, sync.queue_exec_after, barrier_blit | barrier_dispatch, false);
++			barrier_after_queue_stages(enc, sync.queue_exec_after, barrier_dispatch, false);
+ 			m_counters.queue_barriers.fetch_add(1, std::memory_order_relaxed);
+ 			m_counters.queue_barriers_exec.fetch_add(1, std::memory_order_relaxed);
+ 		}
+@@ -417,12 +417,12 @@ namespace mtl
+ 		const auto sync = m_barriers.access_compute(nullptr, nullptr, buffer_res, nullptr, barrier_dispatch, true);
+ 		if (sync.queue_device_after)
+ 		{
+-			barrier_after_queue_stages(enc, sync.queue_device_after, barrier_blit | barrier_dispatch, true);
++			barrier_after_queue_stages(enc, sync.queue_device_after, barrier_dispatch, true);
+ 			m_counters.queue_barriers.fetch_add(1, std::memory_order_relaxed);
+ 		}
+ 		if (sync.queue_exec_after)
+ 		{
+-			barrier_after_queue_stages(enc, sync.queue_exec_after, barrier_blit | barrier_dispatch, false);
++			barrier_after_queue_stages(enc, sync.queue_exec_after, barrier_dispatch, false);
+ 			m_counters.queue_barriers.fetch_add(1, std::memory_order_relaxed);
+ 			m_counters.queue_barriers_exec.fetch_add(1, std::memory_order_relaxed);
+ 		}
+diff --git a/rpcs3/Emu/RSX/Metal/MTLCommandContext.h b/rpcs3/Emu/RSX/Metal/MTLCommandContext.h
+index c9041be..438542b 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLCommandContext.h
++++ b/rpcs3/Emu/RSX/Metal/MTLCommandContext.h
+@@ -39,8 +39,9 @@ namespace mtl
+ 		{
+ 			idx_vertex = 0,
+ 			idx_fragment = 1,
+-			idx_compute = 2,
+-			stage_count = 3,
++			idx_blit = 2,
++			idx_dispatch = 3,
++			stage_count = 4,
+ 		};
+ 
+ 		struct queue_barriers
+@@ -66,18 +67,35 @@ namespace mtl
+ 			{
+ 			case idx_vertex: return barrier_vertex;
+ 			case idx_fragment: return barrier_fragment;
+-			case idx_compute: return barrier_blit | barrier_dispatch;
++			case idx_blit: return barrier_blit;
++			case idx_dispatch: return barrier_dispatch;
+ 			default: return 0;
+ 			}
+ 		}
+ 
++		static constexpr stage_idx compute_stage_idx(u64 op_stage) noexcept
++		{
++			return (op_stage == barrier_blit) ? idx_blit : idx_dispatch;
++		}
++
++		static constexpr usz compute_slot_of(stage_idx idx) noexcept
++		{
++			return idx == idx_blit ? 0u : 1u;
++		}
++
+ 		void reset_all() noexcept
+ 		{
+ 			m_resources.clear();
+ 			m_open_render_reads = {};
+ 			m_open_render_writes.clear();
+-			m_open_compute_reads.clear();
+-			m_open_compute_writes.clear();
++			for (auto& reads : m_open_compute_reads)
++			{
++				reads.clear();
++			}
++			for (auto& writes : m_open_compute_writes)
++			{
++				writes.clear();
++			}
+ 			m_open_compute_ops.clear();
+ 			m_open_synced_device = {};
+ 			m_open_synced_exec = {};
+@@ -199,26 +217,29 @@ namespace mtl
+ 		compute_sync access_compute(const void* src_res, const texture_box* src_box,
+ 			const void* dst_res, const texture_box* dst_box, u64 op_stage, bool dst_also_reads = false)
+ 		{
++			const stage_idx consumer = compute_stage_idx(op_stage);
++			const u64 consumer_bit = stage_bit(consumer);
++			const usz slot = compute_slot_of(consumer);
+ 			compute_sync sync{};
+ 			if (src_res)
+ 			{
+-				const auto h = check_queue_hazard(src_res, idx_compute, false);
++				const auto h = check_queue_hazard(src_res, consumer, false);
+ 				sync.queue_device_after |= h.device_after;
+ 			}
+ 			if (dst_res)
+ 			{
+-				const auto h = check_queue_hazard(dst_res, idx_compute, true);
++				const auto h = check_queue_hazard(dst_res, consumer, true);
+ 				sync.queue_device_after |= h.device_after;
+ 				sync.queue_exec_after |= h.exec_after;
+ 			}
+ 			sync.queue_exec_after &= ~sync.queue_device_after;
+ 			if (sync.queue_device_after)
+ 			{
+-				mark_synced(sync.queue_device_after, all_compute_stages, true);
++				mark_synced(sync.queue_device_after, consumer_bit, true);
+ 			}
+ 			if (sync.queue_exec_after)
+ 			{
+-				mark_synced(sync.queue_exec_after, all_compute_stages, false);
++				mark_synced(sync.queue_exec_after, consumer_bit, false);
+ 			}
+ 
+ 			const auto check_intra = [&](const void* res, const texture_box* box, bool write) -> queue_barriers
+@@ -280,16 +301,16 @@ namespace mtl
+ 
+ 			if (src_res)
+ 			{
+-				m_open_compute_reads.push_back(src_res);
++				m_open_compute_reads[slot].push_back(src_res);
+ 				m_open_compute_ops.push_back({ src_res, src_box ? *src_box : texture_box{}, src_box != nullptr, false, op_stage, 0, 0 });
+ 			}
+ 			if (dst_res)
+ 			{
+ 				if (dst_also_reads)
+ 				{
+-					m_open_compute_reads.push_back(dst_res);
++					m_open_compute_reads[slot].push_back(dst_res);
+ 				}
+-				m_open_compute_writes.push_back(dst_res);
++				m_open_compute_writes[slot].push_back(dst_res);
+ 				m_open_compute_ops.push_back({ dst_res, dst_box ? *dst_box : texture_box{}, dst_box != nullptr, true, op_stage, 0, 0 });
+ 			}
+ 			return sync;
+@@ -337,22 +358,28 @@ namespace mtl
+ 			m_open_synced_device = {};
+ 			m_open_synced_exec = {};
+ 			m_open_compute_ops.clear();
+-			if (m_open_compute_reads.empty() && m_open_compute_writes.empty())
++			if (m_open_compute_reads[0].empty() && m_open_compute_reads[1].empty() &&
++				m_open_compute_writes[0].empty() && m_open_compute_writes[1].empty())
+ 			{
+ 				return;
+ 			}
+ 			const u64 serial = ++m_encoder_serial;
+ 			const stage_stamp stamp{ serial, fence };
+-			for (const void* r : m_open_compute_reads)
++			static constexpr std::array<stage_idx, 2> compute_stages{ idx_blit, idx_dispatch };
++			for (usz slot = 0; slot < 2; ++slot)
+ 			{
+-				m_resources[r].read[idx_compute] = stamp;
+-			}
+-			for (const void* r : m_open_compute_writes)
+-			{
+-				m_resources[r].write[idx_compute] = stamp;
++				const stage_idx st_idx = compute_stages[slot];
++				for (const void* r : m_open_compute_reads[slot])
++				{
++					m_resources[r].read[st_idx] = stamp;
++				}
++				for (const void* r : m_open_compute_writes[slot])
++				{
++					m_resources[r].write[st_idx] = stamp;
++				}
++				m_open_compute_reads[slot].clear();
++				m_open_compute_writes[slot].clear();
+ 			}
+-			m_open_compute_reads.clear();
+-			m_open_compute_writes.clear();
+ 		}
+ 
+ 	private:
+@@ -403,9 +430,13 @@ namespace mtl
+ 			{
+ 				needed.device_after |= barrier_fragment;
+ 			}
+-			if (write_hazard(st.write[idx_compute], idx_compute))
++			if (write_hazard(st.write[idx_blit], idx_blit))
++			{
++				needed.device_after |= barrier_blit;
++			}
++			if (write_hazard(st.write[idx_dispatch], idx_dispatch))
+ 			{
+-				needed.device_after |= all_compute_stages;
++				needed.device_after |= barrier_dispatch;
+ 			}
+ 			if (write)
+ 			{
+@@ -417,9 +448,13 @@ namespace mtl
+ 				{
+ 					needed.exec_after |= barrier_fragment;
+ 				}
+-				if (read_hazard(st.read[idx_compute], idx_compute))
++				if (read_hazard(st.read[idx_blit], idx_blit))
++				{
++					needed.exec_after |= barrier_blit;
++				}
++				if (read_hazard(st.read[idx_dispatch], idx_dispatch))
+ 				{
+-					needed.exec_after |= all_compute_stages;
++					needed.exec_after |= barrier_dispatch;
+ 				}
+ 			}
+ 			needed.exec_after &= ~needed.device_after;
+@@ -475,8 +510,8 @@ namespace mtl
+ 		std::unordered_map<const void*, resource_state> m_resources;
+ 		std::array<std::vector<const void*>, stage_count> m_open_render_reads{};
+ 		std::vector<const void*> m_open_render_writes;
+-		std::vector<const void*> m_open_compute_reads;
+-		std::vector<const void*> m_open_compute_writes;
++		std::array<std::vector<const void*>, 2> m_open_compute_reads{};
++		std::array<std::vector<const void*>, 2> m_open_compute_writes{};
+ 		std::vector<open_compute_access> m_open_compute_ops;
+ 		std::array<std::array<u64, stage_count>, stage_count> m_open_synced_device{};
+ 		std::array<std::array<u64, stage_count>, stage_count> m_open_synced_exec{};
+diff --git a/rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp b/rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp
+index b404cab..c5ac169 100644
+--- a/rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp
++++ b/rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp
+@@ -852,23 +852,41 @@ namespace
+ 			"blit reading scratch and writing C waits for prior dispatch on scratch");
+ 		tr.end_compute(1);
+ 
+-		// 9. Pass 6 clears A (written by F and C, read by V/F/C at fence 1) and reads C (written by C at fence 1):
+-		//    F and C have writes -> device_after = F|C; V has read only -> exec_after = V.
+-		//    C->F device is already synced inside Pass 6 -> use_render_texture(C) emits 0 duplicate!
++		// 9. Pass 6 clears A (written by F and blit, read by V/F/blit at fence 1) and reads C (written by blit at fence 1):
++		//    F and blit have writes -> device_after = F|blit (never dispatch!); V has read only -> exec_after = V.
++		//    blit->F device is already synced inside Pass 6 -> use_render_texture(C) emits 0 duplicate!
+ 		qb = begin_clear(tex_a);
+-		check(qb.device_after == (barrier_fragment | barrier_blit | barrier_dispatch) && qb.exec_after == barrier_vertex,
+-			"Pass 6 on A splits F|C writes (device) from V read (exec)");
+-		check(tr.use_render_texture(tex_c, barrier_fragment) == 0, "C->F already synced inside Pass 6");
++		check(qb.device_after == (barrier_fragment | barrier_blit) && qb.exec_after == barrier_vertex,
++			"Pass 6 on A splits F|blit writes (device) from V read (exec)");
++		check(tr.use_render_texture(tex_c, barrier_fragment) == 0, "blit->F already synced inside Pass 6");
+ 		tr.end_render(1);
+ 
+-		// 10. Per-encoder isolation: disjoint Pass 7 (writes D at fence 2 after fence 1 write -> device F) reading C (fence 1) MUST still emit C->F!
++		// 10. Per-encoder isolation: disjoint Pass 7 (writes D at fence 2 after fence 1 write -> device F) reading C (fence 1) MUST still emit blit->F!
+ 		tr.forget(tex_d);
+ 		qb = begin_clear(tex_d);
+ 		check(!qb.any(), "disjoint target D needs no barrier");
+-		check(tr.use_render_texture(tex_c, barrier_fragment) == (barrier_blit | barrier_dispatch),
+-			"sibling encoder Pass 7 must still emit its own C->F barrier for C");
++		check(tr.use_render_texture(tex_c, barrier_fragment) == barrier_blit,
++			"sibling encoder Pass 7 must still emit its own blit->F barrier for C");
+ 		tr.end_render(2);
+ 
++		// 10b. Blit vs dispatch isolation: dispatch-only write to tex_f emits dispatch->F (no blit);
++		//      in an open compute encoder, syncing F->blit does NOT suppress F->dispatch for a sibling resource.
++		int f_storage = 0;
++		const void* const tex_f = &f_storage;
++		cs = tr.access_compute(nullptr, nullptr, tex_f, &box0, barrier_dispatch);
++		check(cs.queue_device_after == 0 && cs.queue_exec_after == 0, "disjoint dispatch write to tex_f needs no barrier");
++		tr.end_compute(2);
++		qb = begin_clear(tex_d);
++		check(qb.device_after == barrier_fragment && qb.exec_after == 0, "Pass 8 write to D waits on F write");
++		check(tr.use_render_texture(tex_f, barrier_fragment) == barrier_dispatch, "dispatch-only write emits dispatch->F without blit");
++		tr.end_render(2);
++		cs = tr.access_compute(tex_d, &box0, nullptr, nullptr, barrier_blit);
++		check(cs.queue_device_after == barrier_fragment, "blit reading D waits for F->blit");
++		cs = tr.access_compute(tex_d, &box0, nullptr, nullptr, barrier_dispatch);
++		check(cs.queue_device_after == barrier_fragment, "F->blit sync MUST NOT suppress F->dispatch");
++		tr.end_compute(2);
++		tr.forget(tex_f);
++
+ 		// 11. Fence retirement: once fence 1 completes, fence-1 hazards disappear while fence-2 hazards remain.
+ 		tr.advance_completed(1);
+ 		check(!begin_clear(tex_b).any(), "completed fence 1 target B needs no barrier");
+diff --git a/rpcs3/ios/IOSTextureLookupMemo.h b/rpcs3/ios/IOSTextureLookupMemo.h
+index eb07dd1..da86da9 100644
+--- a/rpcs3/ios/IOSTextureLookupMemo.h
++++ b/rpcs3/ios/IOSTextureLookupMemo.h
+@@ -326,10 +326,14 @@ class table
+ 		bool compressed = false;
+ 		bool valid = false;
+ 		bool seen_verified = false;
++		bool direct_fb = false;
+ 		// REWINDBOX_TEXMEMO_GHOST_910: start | length << 32 of the slot binding at end(); 0: unknown.
+ 		std::uint64_t range = 0;
+ 		std::uint32_t bound_start = 0;
+ 		std::uint64_t bound_length = 0;
++		std::uint64_t surface_cache_tag = 0;
++		std::uint64_t surface_write_tag = 0;
++		std::uint64_t surface_last_use_tag = 0;
+ 	};
+ 
+ 	// Compact SoA metadata arrays for hot-path find()/begin() scans: 64 B per 16-way slot
+@@ -631,7 +635,7 @@ public:
+ 			match_mask &= match_mask - 1;
+ 			const std::size_t index = base + way;
+ 			auto& e = m_entries[index];
+-			if (!e.valid || e.slot != slot || !(e.k == k) || e.compressed != compressed)
++			if (!e.valid || e.direct_fb || e.slot != slot || !(e.k == k) || e.compressed != compressed)
+ 			{
+ 				continue;
+ 			}
+@@ -670,13 +674,16 @@ public:
+ 		std::uint32_t bound_start = 0;
+ 		std::uint64_t bound_length = 0;
+ 		bool needs_first_reuse = false;
++		bool direct_fb = false;
++		std::uint64_t surface_last_use_tag = 0;
+ 	};
+ 
+-	revalidatable_found find_for_revalidation(std::size_t slot, const key& k, bool compressed, bool bound) noexcept
++	revalidatable_found find_for_revalidation(std::size_t slot, const key& k, bool compressed, bool bound,
++		std::uint64_t surface_cache_tag = 0, std::uint64_t surface_write_tag = 0) noexcept
+ 	{
+ 		if (disabled.load(std::memory_order_relaxed))
+ 		{
+-			return { nullptr, miss::disabled, 0, 0, 0, 0, 0, false };
++			return { nullptr, miss::disabled, 0, 0, 0, 0, 0, false, false, 0 };
+ 		}
+ 
+ 		const std::uint32_t tag = make_find_tag(make_key_tag(k), compressed);
+@@ -694,6 +701,28 @@ public:
+ 				continue;
+ 			}
+ 
++			if (e.direct_fb)
++			{
++				const std::uint64_t ctx = context_generation.load(std::memory_order_relaxed);
++				const std::uint64_t loc = local_generation.load(std::memory_order_relaxed);
++				const std::uint64_t all = all_generation.load(std::memory_order_relaxed);
++				std::atomic_thread_fence(std::memory_order_acquire);
++
++				if (compressed || bound || e.gen.context != ctx || e.gen.local != loc || e.gen.all != all ||
++					!surface_cache_tag || e.surface_cache_tag != surface_cache_tag || e.surface_write_tag != surface_write_tag)
++				{
++					const miss reason =
++						(!compressed && bound) ? miss::bound :
++						(e.gen.context != ctx) ? miss::context : miss::section;
++					e.valid = false;
++					m_find_tags[index] = 0;
++					return { nullptr, reason, 0, 0, 0, 0, 0, false, false, 0 };
++				}
++
++				m_used[index] = ++m_clock;
++				return { &e.value, miss::none, index, 0, 0, 0, 0, !e.seen_verified, true, e.surface_last_use_tag };
++			}
++
+ 			const std::uint64_t epoch = texture_validation::epoch_enabled.load(std::memory_order_relaxed)
+ 				? texture_validation::validation_epoch.load(std::memory_order_relaxed) : 0;
+ 			const std::uint64_t rev = texture_validation::sampler_revision.load(std::memory_order_relaxed);
+@@ -713,23 +742,23 @@ public:
+ 				e.valid = false;
+ 				m_find_tags[index] = 0;
+ 				m_ranges.forget(index);
+-				return { nullptr, reason, 0, 0, 0, 0, 0, false };
++				return { nullptr, reason, 0, 0, 0, 0, 0, false, false, 0 };
+ 			}
+ 
+ 			if (e.gen.epoch != epoch || e.stamp.memory != rev) [[unlikely]]
+ 			{
+-				return { &e.value, (e.gen.epoch != epoch) ? miss::epoch : miss::revision, index, epoch, rev, e.bound_start, e.bound_length, !e.seen_verified };
++				return { &e.value, (e.gen.epoch != epoch) ? miss::epoch : miss::revision, index, epoch, rev, e.bound_start, e.bound_length, !e.seen_verified, false, 0 };
+ 			}
+ 
+ 			m_used[index] = ++m_clock;
+-			return { &e.value, miss::none, index, epoch, rev, e.bound_start, e.bound_length, !e.seen_verified };
++			return { &e.value, miss::none, index, epoch, rev, e.bound_start, e.bound_length, !e.seen_verified, false, 0 };
+ 		}
+ 
+ 		if (evicted_recently(slot, k, compressed, bound))
+ 		{
+ 			count(counters.miss_evicted);
+ 		}
+-		return { nullptr, miss::empty, 0, 0, 0, 0, 0, false };
++		return { nullptr, miss::empty, 0, 0, 0, 0, 0, false, false, 0 };
+ 	}
+ 
+ 	void mark_seen_verified(std::size_t index) noexcept
+@@ -840,7 +869,7 @@ public:
+ 			}
+ 		}
+ 
+-		if (best == 1 && validity(victim, m_entries[victim], m_entries[victim].compressed, false) == miss::none) [[unlikely]]
++		if (best == 1 && !m_entries[victim].direct_fb && validity(victim, m_entries[victim], m_entries[victim].compressed, false) == miss::none) [[unlikely]]
+ 		{
+ 			// A valid entry of another key that would still serve it goes by LRU: remember it (capacity misses).
+ 			const entry& old = m_entries[victim];
+@@ -870,9 +899,53 @@ public:
+ 	// descriptor is a direct shader_read view of a section at k.address. length: the length the slot
+ 	// binding received (0: unknown, then any scoped write drops the entry).
+ 	store_result end(const ticket& t, const key& k, bool compressed, bool bound, const Descriptor& value, bool direct,
+-		std::uint32_t start, std::uint64_t length) noexcept
++		std::uint32_t start, std::uint64_t length, bool direct_fb = false, std::uint64_t all_gen_before = 0,
++		std::uint64_t surface_cache_tag = 0, std::uint64_t surface_write_tag = 0, std::uint64_t surface_last_use_tag = 0) noexcept
+ 	{
+ 		const auto now = generations::now_lookup();
++		if (direct_fb && !direct)
++		{
++			if (now.local != t.gen.local || now.context != t.gen.context ||
++				all_generation.load(std::memory_order_acquire) != all_gen_before ||
++				disabled.load(std::memory_order_relaxed))
++			{
++				m_ranges.forget(t.index);
++				return store_result::changed;
++			}
++			if (compressed || bound)
++			{
++				m_ranges.forget(t.index);
++				return store_result::bound;
++			}
++			if (!surface_cache_tag)
++			{
++				m_ranges.forget(t.index);
++				return store_result::kind;
++			}
++			m_ranges.forget(t.index);
++			const std::uint32_t kt = make_key_tag(k);
++			auto& e = m_entries[t.index];
++			const std::size_t slot = e.slot;
++			e.range = 0;
++			e.bound_start = 0;
++			e.bound_length = 0;
++			e.seen_verified = false;
++			e.direct_fb = true;
++			e.surface_cache_tag = surface_cache_tag;
++			e.surface_write_tag = surface_write_tag;
++			e.surface_last_use_tag = surface_last_use_tag;
++			e.k = k;
++			e.value = value;
++			e.stamp = {};
++			e.gen = { 0, t.gen.local, all_gen_before, t.gen.context };
++			e.compressed = false;
++			e.valid = true;
++			m_key_tags[t.index] = kt;
++			m_find_tags[t.index] = make_find_tag(kt, false);
++			m_used[t.index] = ++m_clock;
++			forget_ghost(slot, k);
++			return store_result::stored;
++		}
+ 		if (!t.gen.epoch || now.epoch != t.gen.epoch || now.local != t.gen.local || now.context != t.gen.context ||
+ 			disabled.load(std::memory_order_relaxed))
+ 		{
+@@ -898,6 +971,10 @@ public:
+ 		e.bound_start = start;
+ 		e.bound_length = length;
+ 		e.seen_verified = false;
++		e.direct_fb = false;
++		e.surface_cache_tag = 0;
++		e.surface_write_tag = 0;
++		e.surface_last_use_tag = 0;
+ 		e.k = k;
+ 		e.value = value;
+ 		e.stamp = t.stamp;
