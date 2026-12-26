@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "92529012285a992384a04e7adec3119e1ade10a3",
-  "run": 51858260337,
-  "job": 160326930615,
+  "source": "46aec45a05bc4a061e853ca6ca949250e93ba611",
+  "run": 51872507000,
+  "job": 160372811478,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 17877134576,
-  "name": "MeloNX-engine-92529012285a992384a04e7adec3119e1ade10a3",
-  "bytes": 105604159,
-  "sha256": "f8b19de31bfbe36564dbdfeced96cb9795a3b41be8b56bdd95372e95b214b2db",
-  "expiresAt": "2027-03-25T22:34:55Z",
+  "artifact": 17883016792,
+  "name": "MeloNX-engine-46aec45a05bc4a061e853ca6ca949250e93ba611",
+  "bytes": 105597068,
+  "sha256": "d0fa09f0fcc09d4c830413da6bbe5cddec7fe2ff9e63304cf4052a1b5d79fd27",
+  "expiresAt": "2027-03-26T00:42:49Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "dcb7a0d33ba3127cc5a74a46d68a23d93c4fefaa93b1465bfb05fabc94146395",
+      "sha256": "964f3a1f556484e839ac0452a1310e22d39efbf43de59332e69fd48663964f10",
       "bytes": 43007856
     },
     "iossimulator-arm64": {
-      "sha256": "c51e333beaa3fffc59404d08289a705e715bcfe9a52b32a9c7d34cfe89d78695",
-      "bytes": 43259912
+      "sha256": "1a578d5cffedb80d73fb3485c020c95fe8e22dbef22e5e13aed51ad1d3e415c4",
+      "bytes": 43259896
     }
   },
   "identities": {
-    "ios-arm64": "cd46076e88fa80f70650d322a03078cbe3cd294e232143d60cd81dbd4fbf47c4",
-    "iossimulator-arm64": "345b8afe49f1fa4d78d5e65139055fb6a6b1b135da82b1b6b03bfc602dcb3e5f"
+    "ios-arm64": "ad52bb0aa0fc686c34bff8e805ba2f6a50c386a80a531ffb3a14e413f66a0757",
+    "iossimulator-arm64": "f0321eb292c7d5b286b8cd52892bfa6ede48069ffe1fa567cf7a97a6bfb95b10"
   },
-  "contractSha256": "fbdf53a5207370af378f095300153b98acfcef1d29cdb959c2b38a456581d19a",
-  "resultSha256": "f6c8434a8a4b17ccdf0b983f01b87eb13754cd14d74a4dfba2611c2c288c2ff4",
-  "packagedFingerprint": "bdca8ac2c17b0f6369b0bb5b87345a5525ba6dc3481acedecc03547b4ee4fab1",
+  "contractSha256": "d2fdb458ad191c5bb169674796f0b4d6aa4ed661c7f6a65679104b43ce28c21b",
+  "resultSha256": "9d7d5b98f3d4f9f411d271780cf7e60afa0b08d00420e807092124245a485c59",
+  "packagedFingerprint": "309e99ab53276aa1b2998c457ce16b3c0c72a641456fc4a1b3d74a440024d51e",
   "replaces": {
-    "source": "29d2c9db4134d11da0905dfacd35edc653bfdc88",
-    "run": 51852192226,
-    "artifact": 17875450658,
-    "packagedFingerprint": "594f0aaf3fec6a8e0fad0dfb7ea3b5a101a8187b5f52a68fb8b703c0e45f0cbe",
-    "reason": "Segment 77 structural P0 fixes (no new adapt_*.py, MoltenVK default/fallback & 94 C-ABI exports preserved, zero Frame Gen, SetTextureAndSampler skipped at 1.1-1.6 ms/f < 3 ms/f): (1) d64973e8d (P0 #1A): eliminate MetalShaderProgram LOH ArrayPool<byte>.Shared hoarding via bounded 64 KiB SOH pool + NativeMemory-backed MemoryOwner<byte> + MemoryStreamManager, and move selectiveLoh compaction to loading gaps (>= 500 ms) in EmbeddedMemory.cs; (2) 39146b87e (P0 #1B): filter target-incompatible direct bindless descriptors in TexturePool/TextureBindingsArrayCache before GetForBinding/AddTrackedTexture and add bounded cold flush (64 / 64 MiB, age >= 30 s) of unreferenced GPU-modified textures in AutoDeleteCache under device <= 7%; (3) 87b18a0c5 (P0 #2): mark DmaClass.TryReadBackIntoBuffer Strict and track hot CPU-feedback Copy/Compute buffers in Buffer.cs -> GpuContext.MarkPendingHotBufferFeedback() for immediate strict submit without splitting render passes; (4) 925290122: fix BitMap struct usage in TexturePool.cs, refine targetSkipped to count true target mismatches only, add _hasPendingHotBufferFeedback entry guard in CreateHostSyncIfNeeded, and sync exact preparedMembers digests in dma-core-contract.json. Verified on macOS CI (MeloNX Metal RHI checks run 51858283651, Apple Paravirtual device, metal4=0/0; MeloNX embedded engine run 51858260337, 2/2 simulator guest sessions + backing release). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
+    "source": "92529012285a992384a04e7adec3119e1ade10a3",
+    "run": 51858260337,
+    "artifact": 17877134576,
+    "packagedFingerprint": "bdca8ac2c17b0f6369b0bb5b87345a5525ba6dc3481acedecc03547b4ee4fab1",
+    "reason": "Segment 78 structural P0 fixes (no new adapt_*.py, MoltenVK default/fallback & 94 C-ABI exports preserved, zero Frame Gen, zero CPU micro-patches < 80%, rewind_translation/MeloNXPerfJournal untouched): (1) eebeb4239: pause Metal 4 AOT preload during active gameplay, gate secondary AOT worker (< 512 MiB, >= 20% avail) to avoid dual-AOT Metal+0x29cc0 hang / 29% RenderThread contention, raise ArchiveCheckpoint QoS to Utility, gate gameplay archive checkpoints on >= 20% avail, bypass 4 ms TBDR strict pacing when HasPendingReadbackCopy, and replace 128-shard NSFileManager stat() loop in rbx_metal_archive_serialize with in-memory shardPresent/shardSizeBytes; (2) 6a0185268: retire dead faa68b658 PruneColdEntries/_bindingsArrayCaches/LastUseEpoch cold-array pruning (released 0 across 4 IPAs: Seg 74/75/77/78) while keeping targetSkipped (36,029 skips), and widen AutoDeleteCache Warning cold flush to device <= 12% (age 45 s; 30 s at <= 7%); (3) a2210e51b: add one non-blocking post-load background Gen2 sweep and allow severe LOH fragmentation compaction (>= 128 MiB & >= 50%) at device <= 10% (max 2, >= 90 s apart, drain < 50 ms); (4) b398b06a6: submit hot CPU-feedback CopyBufferSingleRange writes immediately via Force|Strict after the blit (which already closed any render pass) to attack Pattern B Copy 14,400 B waits (408-736 ms/5 s, syncs behind 3-4); (5) 46aec45a0: fix ReadArchive4Entry::sizeBytes -> bytes typo in rbx_metal_shader.mm. Verified on macOS CI (MeloNX Metal RHI checks run 51872486600, Apple Paravirtual device, metal4=0/0; MeloNX embedded engine run 51872507000, 2/2 simulator guest sessions + backing release). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
   }
 }
