@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 51870553640,
-  "job": 160366473767,
+  "run": 51947031226,
+  "job": 160610199447,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17881970922,
-  "name": "AzaharMetalCore-11006ed4d2c85f41a3e8e2ff5a5845f37f4d1940",
-  "bytes": 8233233,
-  "sha256": "02641c944a878ff4330886181dd114909de2590dd944b742c37675ecd8b1eb4e",
-  "expiresAt": "2027-01-09T00:30:05Z",
+  "artifact": 17912141405,
+  "name": "AzaharMetalCore-dc9b10b053642383b88e2b6cb5de808d4691bb0c",
+  "bytes": 8192342,
+  "sha256": "b77d5d13149062f836ca2d3abbede58d9747a36d196336614e78e0a3cc0726b3",
+  "expiresAt": "2027-01-09T12:26:32Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "485c5c7f076b4d4697cbd7af65a077b70ca2422e283de0fef16e6b4fd8430f2a",
-      "bytes": 31791688
+      "sha256": "30520171d4739f47b9c4f7e53fca13eb6116d0e1d8708f213ce3e4058dcf4faa",
+      "bytes": 31793144
     }
   },
   "metallib": {
-    "sha256": "2dfd9e232c6c8fd660907079f18c5678064de1ddc03cde72c6d1c14ea996b265",
-    "bytes": 216239
+    "sha256": "870c8cf66b73bc98f77168033657717a38d6a5a54a831a322cb7761c2115a0be",
+    "bytes": 144806
   },
-  "packagedFingerprint": "21c8e3c23c3585cb95d2d50fb224d2b26cc68a7c394bcca67a3cc96f915cdadf",
+  "packagedFingerprint": "f0197f46e42958afbfa69a2ca33fa3bb4f8995609c83e98f988ab596bbbec785",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 51857374285,
-    "artifact": 17877100738,
-    "packagedFingerprint": "268628b84b97648e64d6eded880bfe90df25ce952608d8b0d0003c1acfc9e8f6",
-    "reason": "rc79: cap FI optical-flow grid to 320px preserving aspect ratio, tighten coarse search to [-16,+16]x[-8,+8] with wc>=3, add SIMD-uniform static/HUD early-out and tighter secondary-probe/Catmull-Rom gates in azahar_fg_interp_frag, and add adaptive 2x (60 FPS) pacing for GPU-bound 30 FPS titles to cut present_queue4 contention while keeping light/60 FPS titles at 120 FPS and rc78 sharpness intact"
+    "run": 51870553640,
+    "artifact": 17881970922,
+    "packagedFingerprint": "21c8e3c23c3585cb95d2d50fb224d2b26cc68a7c394bcca67a3cc96f915cdadf",
+    "reason": "rc80: revert rc78/rc79 custom FI to Dec 22-25 MTL4FXFrameInterpolator baseline + TBDR renderTargetWidth/Height trimming"
   }
 }
