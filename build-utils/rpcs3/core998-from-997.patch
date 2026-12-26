@@ -144,7 +144,7 @@ index 31d09d4..7395d1b 100644
  		if (module_part.jit_bounds)
  		{
 diff --git a/rpcs3/Emu/Cell/PPUTranslator.cpp b/rpcs3/Emu/Cell/PPUTranslator.cpp
-index f5a7524..b5edcf4 100644
+index f5a7524..4efad30 100644
 --- a/rpcs3/Emu/Cell/PPUTranslator.cpp
 +++ b/rpcs3/Emu/Cell/PPUTranslator.cpp
 @@ -56,7 +56,9 @@ PPUTranslator::PPUTranslator(LLVMContext& context, Module* _module, const ppu_mo
@@ -170,18 +170,6 @@ index f5a7524..b5edcf4 100644
 @@ -346,7 +348,10 @@ Function* PPUTranslator::Translate(const ppu_function& info)
  		}
  	}
- 
--	run_transforms(*m_function);
-+	if (!defer_transforms)
-+	{
-+		run_transforms(*m_function);
-+	}
- 	return m_function;
- }
- 
-@@ -469,7 +474,10 @@ Function* PPUTranslator::GetSymbolResolver(const ppu_module<lv2_obj>& info)
- 
- 	m_ir->CreateRetVoid();
  
 -	run_transforms(*m_function);
 +	if (!defer_transforms)

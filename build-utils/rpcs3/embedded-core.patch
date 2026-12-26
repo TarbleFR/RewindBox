@@ -73006,7 +73006,7 @@ index 9a135c0..618b1e5 100644
  {
  	vm::addr_t stack_addr;
 diff --git a/rpcs3/Emu/Cell/PPUTranslator.cpp b/rpcs3/Emu/Cell/PPUTranslator.cpp
-index 864eb63..b5edcf4 100644
+index 864eb63..4efad30 100644
 --- a/rpcs3/Emu/Cell/PPUTranslator.cpp
 +++ b/rpcs3/Emu/Cell/PPUTranslator.cpp
 @@ -18,6 +18,7 @@
@@ -73114,19 +73114,7 @@ index 864eb63..b5edcf4 100644
  	return m_function;
  }
  
-@@ -441,7 +474,10 @@ Function* PPUTranslator::GetSymbolResolver(const ppu_module<lv2_obj>& info)
- 
- 	m_ir->CreateRetVoid();
- 
--	run_transforms(*m_function);
-+	if (!defer_transforms)
-+	{
-+		run_transforms(*m_function);
-+	}
- 	return m_function;
- }
- 
-@@ -1496,6 +1532,15 @@ void PPUTranslator::VMRGLW(ppu_opcode_t op)
+@@ -1496,6 +1529,15 @@ void PPUTranslator::VMRGLW(ppu_opcode_t op)
  
  void PPUTranslator::VMSUMMBM(ppu_opcode_t op)
  {
@@ -73142,7 +73130,7 @@ index 864eb63..b5edcf4 100644
  	const auto a = get_vr<s16[8]>(op.va);
  	const auto b = get_vr<u16[8]>(op.vb);
  	const auto c = get_vr<s32[4]>(op.vc);
-@@ -1506,10 +1551,16 @@ void PPUTranslator::VMSUMMBM(ppu_opcode_t op)
+@@ -1506,10 +1548,16 @@ void PPUTranslator::VMSUMMBM(ppu_opcode_t op)
  
  void PPUTranslator::VMSUMSHM(ppu_opcode_t op)
  {
@@ -73159,7 +73147,7 @@ index 864eb63..b5edcf4 100644
  }
  
  void PPUTranslator::VMSUMSHS(ppu_opcode_t op)
-@@ -1528,6 +1579,15 @@ void PPUTranslator::VMSUMSHS(ppu_opcode_t op)
+@@ -1528,6 +1576,15 @@ void PPUTranslator::VMSUMSHS(ppu_opcode_t op)
  
  void PPUTranslator::VMSUMUBM(ppu_opcode_t op)
  {
@@ -73175,7 +73163,7 @@ index 864eb63..b5edcf4 100644
  	const auto [a, b] = get_vrs<u16[8]>(op.va, op.vb);
  	const auto c = get_vr<u32[4]>(op.vc);
  	const auto ml = bitcast<u32[4]>((a << 8 >> 8) * (b << 8 >> 8));
-@@ -1537,10 +1597,16 @@ void PPUTranslator::VMSUMUBM(ppu_opcode_t op)
+@@ -1537,10 +1594,16 @@ void PPUTranslator::VMSUMUBM(ppu_opcode_t op)
  
  void PPUTranslator::VMSUMUHM(ppu_opcode_t op)
  {
@@ -73192,7 +73180,7 @@ index 864eb63..b5edcf4 100644
  }
  
  void PPUTranslator::VMSUMUHS(ppu_opcode_t op)
-@@ -2124,6 +2190,20 @@ void PPUTranslator::VSUM2SWS(ppu_opcode_t op)
+@@ -2124,6 +2187,20 @@ void PPUTranslator::VSUM2SWS(ppu_opcode_t op)
  
  void PPUTranslator::VSUM4SBS(ppu_opcode_t op)
  {
@@ -73213,7 +73201,7 @@ index 864eb63..b5edcf4 100644
  	const auto a = get_vr<s16[8]>(op.va);
  	const auto b = get_vr<s32[4]>(op.vb);
  	const auto x = eval(bitcast<s32[4]>((a << 8 >> 8) + (a >> 8)));
-@@ -2135,9 +2215,16 @@ void PPUTranslator::VSUM4SBS(ppu_opcode_t op)
+@@ -2135,9 +2212,16 @@ void PPUTranslator::VSUM4SBS(ppu_opcode_t op)
  
  void PPUTranslator::VSUM4SHS(ppu_opcode_t op)
  {
@@ -73230,7 +73218,7 @@ index 864eb63..b5edcf4 100644
  	const auto r = add_sat(s, b);
  	set_vr(op.vd, r);
  	set_sat(r ^ (s + b));
-@@ -2145,6 +2232,20 @@ void PPUTranslator::VSUM4SHS(ppu_opcode_t op)
+@@ -2145,6 +2229,20 @@ void PPUTranslator::VSUM4SHS(ppu_opcode_t op)
  
  void PPUTranslator::VSUM4UBS(ppu_opcode_t op)
  {
@@ -73251,7 +73239,7 @@ index 864eb63..b5edcf4 100644
  	const auto a = get_vr<u16[8]>(op.va);
  	const auto b = get_vr<u32[4]>(op.vb);
  	const auto x = eval(bitcast<u32[4]>((a & 0xff) + (a >> 8)));
-@@ -2800,8 +2901,8 @@ void PPUTranslator::SUBFC(ppu_opcode_t op)
+@@ -2800,8 +2898,8 @@ void PPUTranslator::SUBFC(ppu_opcode_t op)
  	const auto result = m_ir->CreateSub(b, a);
  	SetGpr(op.rd, result);
  	SetCarry(m_ir->CreateICmpULE(result, b));
@@ -73261,7 +73249,7 @@ index 864eb63..b5edcf4 100644
  }
  
  void PPUTranslator::ADDC(ppu_opcode_t op)
-@@ -2811,14 +2912,8 @@ void PPUTranslator::ADDC(ppu_opcode_t op)
+@@ -2811,14 +2909,8 @@ void PPUTranslator::ADDC(ppu_opcode_t op)
  	const auto result = m_ir->CreateAdd(a, b);
  	SetGpr(op.rd, result);
  	SetCarry(m_ir->CreateICmpULT(result, b));
@@ -73277,7 +73265,7 @@ index 864eb63..b5edcf4 100644
  }
  
  void PPUTranslator::MULHDU(ppu_opcode_t op)
-@@ -2967,14 +3062,8 @@ void PPUTranslator::SUBF(ppu_opcode_t op)
+@@ -2967,14 +3059,8 @@ void PPUTranslator::SUBF(ppu_opcode_t op)
  	const auto b = GetGpr(op.rb);
  	const auto result = m_ir->CreateSub(b, a);
  	SetGpr(op.rd, result);
@@ -73293,7 +73281,7 @@ index 864eb63..b5edcf4 100644
  }
  
  void PPUTranslator::LDUX(ppu_opcode_t op)
-@@ -3075,8 +3164,8 @@ void PPUTranslator::NEG(ppu_opcode_t op)
+@@ -3075,8 +3161,8 @@ void PPUTranslator::NEG(ppu_opcode_t op)
  	const auto reg = GetGpr(op.ra);
  	const auto result = m_ir->CreateNeg(reg);
  	SetGpr(op.rd, result);
@@ -73303,7 +73291,7 @@ index 864eb63..b5edcf4 100644
  }
  
  void PPUTranslator::LBZUX(ppu_opcode_t op)
-@@ -3108,8 +3197,8 @@ void PPUTranslator::SUBFE(ppu_opcode_t op)
+@@ -3108,8 +3194,8 @@ void PPUTranslator::SUBFE(ppu_opcode_t op)
  	const auto r2 = m_ir->CreateAdd(r1, ZExt(c, GetType<u64>()));
  	SetGpr(op.rd, r2);
  	SetCarry(m_ir->CreateOr(m_ir->CreateICmpULT(r1, a), m_ir->CreateICmpULT(r2, r1)));
@@ -73313,7 +73301,7 @@ index 864eb63..b5edcf4 100644
  }
  
  void PPUTranslator::ADDE(ppu_opcode_t op)
-@@ -3121,8 +3210,8 @@ void PPUTranslator::ADDE(ppu_opcode_t op)
+@@ -3121,8 +3207,8 @@ void PPUTranslator::ADDE(ppu_opcode_t op)
  	const auto r2 = m_ir->CreateAdd(r1, ZExt(c, GetType<u64>()));
  	SetGpr(op.rd, r2);
  	SetCarry(m_ir->CreateOr(m_ir->CreateICmpULT(r1, a), m_ir->CreateICmpULT(r2, r1)));
@@ -73323,7 +73311,7 @@ index 864eb63..b5edcf4 100644
  }
  
  void PPUTranslator::MTOCRF(ppu_opcode_t op)
-@@ -3236,8 +3325,8 @@ void PPUTranslator::ADDZE(ppu_opcode_t op)
+@@ -3236,8 +3322,8 @@ void PPUTranslator::ADDZE(ppu_opcode_t op)
  	const auto result = m_ir->CreateAdd(a, ZExt(c, GetType<u64>()));
  	SetGpr(op.rd, result);
  	SetCarry(m_ir->CreateICmpULT(result, a));
@@ -73333,7 +73321,7 @@ index 864eb63..b5edcf4 100644
  }
  
  void PPUTranslator::SUBFZE(ppu_opcode_t op)
-@@ -3247,8 +3336,8 @@ void PPUTranslator::SUBFZE(ppu_opcode_t op)
+@@ -3247,8 +3333,8 @@ void PPUTranslator::SUBFZE(ppu_opcode_t op)
  	const auto result = m_ir->CreateAdd(a, ZExt(c, GetType<u64>()));
  	SetGpr(op.rd, result);
  	SetCarry(m_ir->CreateICmpULT(result, a));
@@ -73343,7 +73331,7 @@ index 864eb63..b5edcf4 100644
  }
  
  void PPUTranslator::STDCX(ppu_opcode_t op)
-@@ -3276,8 +3365,8 @@ void PPUTranslator::SUBFME(ppu_opcode_t op)
+@@ -3276,8 +3362,8 @@ void PPUTranslator::SUBFME(ppu_opcode_t op)
  	const auto result = m_ir->CreateSub(a, ZExt(m_ir->CreateNot(c), GetType<u64>()));
  	SetGpr(op.rd, result);
  	SetCarry(m_ir->CreateOr(c, IsNotZero(a)));
@@ -73353,7 +73341,7 @@ index 864eb63..b5edcf4 100644
  }
  
  void PPUTranslator::MULLD(ppu_opcode_t op)
-@@ -3286,8 +3375,13 @@ void PPUTranslator::MULLD(ppu_opcode_t op)
+@@ -3286,8 +3372,13 @@ void PPUTranslator::MULLD(ppu_opcode_t op)
  	const auto b = GetGpr(op.rb);
  	const auto result = m_ir->CreateMul(a, b);
  	SetGpr(op.rd, result);
@@ -73368,7 +73356,7 @@ index 864eb63..b5edcf4 100644
  }
  
  void PPUTranslator::ADDME(ppu_opcode_t op)
-@@ -3297,8 +3391,8 @@ void PPUTranslator::ADDME(ppu_opcode_t op)
+@@ -3297,8 +3388,8 @@ void PPUTranslator::ADDME(ppu_opcode_t op)
  	const auto result = m_ir->CreateSub(a, ZExt(m_ir->CreateNot(c), GetType<u64>()));
  	SetGpr(op.rd, result);
  	SetCarry(m_ir->CreateOr(c, IsNotZero(a)));
@@ -73378,7 +73366,7 @@ index 864eb63..b5edcf4 100644
  }
  
  void PPUTranslator::MULLW(ppu_opcode_t op)
-@@ -3307,8 +3401,8 @@ void PPUTranslator::MULLW(ppu_opcode_t op)
+@@ -3307,8 +3398,8 @@ void PPUTranslator::MULLW(ppu_opcode_t op)
  	const auto b = SExt(GetGpr(op.rb, 32));
  	const auto result = m_ir->CreateMul(a, b);
  	SetGpr(op.rd, result);
@@ -73388,7 +73376,7 @@ index 864eb63..b5edcf4 100644
  }
  
  void PPUTranslator::DCBTST(ppu_opcode_t)
-@@ -3380,10 +3474,12 @@ void PPUTranslator::MFSPR(ppu_opcode_t op)
+@@ -3380,10 +3471,12 @@ void PPUTranslator::MFSPR(ppu_opcode_t op)
  	switch (const u32 n = (op.spr >> 5) | ((op.spr & 0x1f) << 5))
  	{
  	case 0x001: // MFXER
@@ -73403,7 +73391,7 @@ index 864eb63..b5edcf4 100644
  		break;
  	case 0x008: // MFLR
  		result = RegLoad(m_lr);
-@@ -3502,8 +3598,8 @@ void PPUTranslator::DIVDU(ppu_opcode_t op)
+@@ -3502,8 +3595,8 @@ void PPUTranslator::DIVDU(ppu_opcode_t op)
  	const auto o = IsZero(b);
  	const auto result = m_ir->CreateUDiv(a, m_ir->CreateSelect(o, m_ir->getInt64(-1), b));
  	SetGpr(op.rd, m_ir->CreateSelect(o, m_ir->getInt64(0), result));
@@ -73413,7 +73401,7 @@ index 864eb63..b5edcf4 100644
  }
  
  void PPUTranslator::DIVWU(ppu_opcode_t op)
-@@ -3513,8 +3609,8 @@ void PPUTranslator::DIVWU(ppu_opcode_t op)
+@@ -3513,8 +3606,8 @@ void PPUTranslator::DIVWU(ppu_opcode_t op)
  	const auto o = IsZero(b);
  	const auto result = m_ir->CreateUDiv(a, m_ir->CreateSelect(o, m_ir->getInt32(0xffffffff), b));
  	SetGpr(op.rd, m_ir->CreateSelect(o, m_ir->getInt32(0), result));
@@ -73423,7 +73411,7 @@ index 864eb63..b5edcf4 100644
  }
  
  void PPUTranslator::MTSPR(ppu_opcode_t op)
-@@ -3524,10 +3620,12 @@ void PPUTranslator::MTSPR(ppu_opcode_t op)
+@@ -3524,10 +3617,12 @@ void PPUTranslator::MTSPR(ppu_opcode_t op)
  	switch (const u32 n = (op.spr >> 5) | ((op.spr & 0x1f) << 5))
  	{
  	case 0x001: // MTXER
@@ -73439,7 +73427,7 @@ index 864eb63..b5edcf4 100644
  		break;
  	case 0x008: // MTLR
  		RegStore(value, m_lr);
-@@ -3563,8 +3661,8 @@ void PPUTranslator::DIVD(ppu_opcode_t op)
+@@ -3563,8 +3658,8 @@ void PPUTranslator::DIVD(ppu_opcode_t op)
  	const auto o = m_ir->CreateOr(IsZero(b), m_ir->CreateAnd(m_ir->CreateICmpEQ(a, m_ir->getInt64(1ull << 63)), IsOnes(b)));
  	const auto result = m_ir->CreateSDiv(a, m_ir->CreateSelect(o, m_ir->getInt64(1ull << 63), b));
  	SetGpr(op.rd, m_ir->CreateSelect(o, m_ir->getInt64(0), result));
@@ -73449,7 +73437,7 @@ index 864eb63..b5edcf4 100644
  }
  
  void PPUTranslator::DIVW(ppu_opcode_t op)
-@@ -3574,15 +3672,20 @@ void PPUTranslator::DIVW(ppu_opcode_t op)
+@@ -3574,15 +3669,20 @@ void PPUTranslator::DIVW(ppu_opcode_t op)
  	const auto o = m_ir->CreateOr(IsZero(b), m_ir->CreateAnd(m_ir->CreateICmpEQ(a, m_ir->getInt32(s32{smin})), IsOnes(b)));
  	const auto result = m_ir->CreateSDiv(a, m_ir->CreateSelect(o, m_ir->getInt32(s32{smin}), b));
  	SetGpr(op.rd, m_ir->CreateSelect(o, m_ir->getInt32(0), result));
@@ -73471,7 +73459,7 @@ index 864eb63..b5edcf4 100644
  }
  
  void PPUTranslator::LDBRX(ppu_opcode_t op)
-@@ -3631,7 +3734,12 @@ void PPUTranslator::LVRX(ppu_opcode_t op)
+@@ -3631,7 +3731,12 @@ void PPUTranslator::LVRX(ppu_opcode_t op)
  
  	// Read from instruction address if offset is 0, this prevents accessing potentially bad memory from addr (because no actual memory is dereferenced)
  	const auto data = ReadMemory(m_ir->CreateAnd(m_ir->CreateSelect(m_ir->CreateIsNull(offset.value), m_reloc ? m_seg0 : GetAddr(0), addr), ~0xfull), GetType<u8[16]>(), m_is_be, 16);
@@ -73484,7 +73472,7 @@ index 864eb63..b5edcf4 100644
  }
  
  void PPUTranslator::LSWI(ppu_opcode_t op)
-@@ -3705,7 +3813,11 @@ void PPUTranslator::LFDUX(ppu_opcode_t op)
+@@ -3705,7 +3810,11 @@ void PPUTranslator::LFDUX(ppu_opcode_t op)
  void PPUTranslator::STVLX(ppu_opcode_t op)
  {
  	const auto addr = op.ra ? m_ir->CreateAdd(GetGpr(op.ra), GetGpr(op.rb)) : GetGpr(op.rb);
@@ -73496,7 +73484,7 @@ index 864eb63..b5edcf4 100644
  	const auto mask = bitcast<bool[16]>(splat<u16>(0xffff) << trunc<u16>(value<u64>(addr) & 0xf));
  	m_ir->CreateMaskedStore(data.eval(m_ir), GetMemory(m_ir->CreateAnd(addr, ~0xfull)), llvm::Align(16), mask.eval(m_ir));
  }
-@@ -3733,7 +3845,11 @@ void PPUTranslator::STFSX(ppu_opcode_t op)
+@@ -3733,7 +3842,11 @@ void PPUTranslator::STFSX(ppu_opcode_t op)
  void PPUTranslator::STVRX(ppu_opcode_t op)
  {
  	const auto addr = op.ra ? m_ir->CreateAdd(GetGpr(op.ra), GetGpr(op.rb)) : GetGpr(op.rb);
@@ -73508,7 +73496,7 @@ index 864eb63..b5edcf4 100644
  	const auto mask = bitcast<bool[16]>(trunc<u16>(splat<u64>(0xffff) << (value<u64>(addr) & 0xf) >> 16));
  	m_ir->CreateMaskedStore(data.eval(m_ir), GetMemory(m_ir->CreateAnd(addr, ~0xfull)), llvm::Align(16), mask.eval(m_ir));
  }
-@@ -4767,7 +4883,9 @@ void PPUTranslator::FCTIW(ppu_opcode_t op)
+@@ -4767,7 +4880,9 @@ void PPUTranslator::FCTIW(ppu_opcode_t op)
  	// fix result saturation (0x80000000 -> 0x7fffffff)
  	SetFpr(op.frd, m_ir->CreateXor(xormask, Call(GetType<s32>(), "llvm.x86.sse2.cvtsd2si", m_ir->CreateInsertElement(GetUndef<f64[2]>(), b, u64{0}))));
  #elif defined(ARCH_ARM64)
@@ -73519,7 +73507,7 @@ index 864eb63..b5edcf4 100644
  #endif
  
  	//SetFPSCR_FR(Call(GetType<bool>(), m_pure_attr, "__fctiw_get_fr", b));
-@@ -4788,7 +4906,9 @@ void PPUTranslator::FCTIWZ(ppu_opcode_t op)
+@@ -4788,7 +4903,9 @@ void PPUTranslator::FCTIWZ(ppu_opcode_t op)
  	// fix result saturation (0x80000000 -> 0x7fffffff)
  	SetFpr(op.frd, m_ir->CreateXor(xormask, Call(GetType<s32>(), "llvm.x86.sse2.cvttsd2si", m_ir->CreateInsertElement(GetUndef<f64[2]>(), b, u64{0}))));
  #elif defined(ARCH_ARM64)
@@ -73530,7 +73518,7 @@ index 864eb63..b5edcf4 100644
  #endif
  }
  
-@@ -5071,7 +5191,9 @@ void PPUTranslator::FCTID(ppu_opcode_t op)
+@@ -5071,7 +5188,9 @@ void PPUTranslator::FCTID(ppu_opcode_t op)
  	// fix result saturation (0x8000000000000000 -> 0x7fffffffffffffff)
  	SetFpr(op.frd, m_ir->CreateXor(xormask, Call(GetType<s64>(), "llvm.x86.sse2.cvtsd2si64", m_ir->CreateInsertElement(GetUndef<f64[2]>(), b, u64{0}))));
  #elif defined(ARCH_ARM64)
@@ -73541,7 +73529,7 @@ index 864eb63..b5edcf4 100644
  #endif
  
  
-@@ -5093,7 +5215,9 @@ void PPUTranslator::FCTIDZ(ppu_opcode_t op)
+@@ -5093,7 +5212,9 @@ void PPUTranslator::FCTIDZ(ppu_opcode_t op)
  	// fix result saturation (0x8000000000000000 -> 0x7fffffffffffffff)
  	SetFpr(op.frd, m_ir->CreateXor(xormask, Call(GetType<s64>(), "llvm.x86.sse2.cvttsd2si64", m_ir->CreateInsertElement(GetUndef<f64[2]>(), b, u64{0}))));
  #elif defined(ARCH_ARM64)
@@ -73552,7 +73540,7 @@ index 864eb63..b5edcf4 100644
  #endif
  }
  
-@@ -5354,6 +5478,13 @@ void PPUTranslator::SetCarry(Value* bit)
+@@ -5354,6 +5475,13 @@ void PPUTranslator::SetCarry(Value* bit)
  	RegStore(bit, m_ca);
  }
  
