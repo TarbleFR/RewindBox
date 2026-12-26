@@ -514,6 +514,7 @@ private:
   struct AddiCmpBranchLinkOperands;
   struct EpilogueBlrLinkOperands;
   struct OpBlrLinkOperands;
+  struct BctrLinkOperands;
   template <int cmp, u32 cr_bit, bool mid_block>
   static s32 CmpBranch(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   [[gnu::cold]] static s32 CmpBranch(std::ostream& stream, const void* payload);
@@ -542,6 +543,9 @@ private:
   [[gnu::cold]] static s32 OpBlrLinkDisasm(std::ostream& stream, const void* payload);
   [[gnu::cold]] static AnyCallback GetOpBlrLinkCallback(MicroOpCode code);
   [[gnu::cold]] static std::vector<AnyCallback> GetOpBlrLinkCallbacks();
+  template <bool lk>
+  static s32 BctrLink(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
+  [[gnu::cold]] static s32 BctrLinkDisasm(std::ostream& stream, const void* payload);
   // Shared out-of-line cold dynamic target-cache miss handler for folded LinkBlock trampolines.
   static s32 LinkBlockDynMiss(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   // RewindBox CIR+: 16-byte leaf mfmsr, statically linked mtmsr, and mid-block bl RAS push.
@@ -1023,6 +1027,14 @@ struct CachedInterpreter::OpBlrLinkOperands
 {
   LinkBlockOperands link;
   MicroOpPayload op;
+};
+
+struct CachedInterpreter::BctrLinkOperands
+{
+  LinkBlockOperands link;
+  CIRStaticEdge ret_edge;
+  u32 lr_value;
+  u32 pad;
 };
 
 struct CachedInterpreter::MtmsrLinkOperands

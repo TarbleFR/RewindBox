@@ -495,18 +495,19 @@ struct CIRTargetCacheEntry
   u32 flags;
   u32 generation;
   u32 pad;
-  const u8* entry;        // absolute normalEntry; site-independent, unlike the per-site `rel`
-  CIRAnyCallback cb;      // direct entry callback when (*entry & NONCHAIN_TAG) == 0, else nullptr
-  const void* payload;    // entry + sizeof(AnyCallback)
+  CIRAnyCallback cb;      // direct entry callback, or ChainToNonChainEntry for NONCHAIN_TAG entries
+  const void* payload;    // entry + sizeof(AnyCallback), or entry itself for ChainToNonChainEntry
 };
-// 2-way set-associative target cache: 4096 sets * 2 ways = 8192 entries = 320 KiB (L2-resident).
-// Each 2-way set is 80 bytes, fitting inside a single 128-byte Apple Silicon L1D cache line while
-// carrying pre-resolved {cb, payload} pairs to avoid dependent loads on polymorphic blr/bctr hits.
-struct CIRTargetCacheSet
+static_assert(sizeof(CIRTargetCacheEntry) == 32);
+// 2-way set-associative target cache: 2048 sets * 2 ways = 4096 entries = 128 KiB (L2-hot).
+// Each 2-way set is exactly 64 bytes and 64-byte aligned, so no set ever straddles a 128-byte
+// Apple Silicon cache line.
+struct alignas(64) CIRTargetCacheSet
 {
   CIRTargetCacheEntry ways[2];
 };
-static constexpr u32 kCIRTargetCacheBits = 12;  // 4096 sets * 2 ways = 8192 entries
+static_assert(sizeof(CIRTargetCacheSet) == 64);
+static constexpr u32 kCIRTargetCacheBits = 11;  // 2048 sets * 2 ways = 4096 entries
 static constexpr u32 kCIRTargetCacheMask = (1u << kCIRTargetCacheBits) - 1;
 static bool s_dyn_target_cache = false;
 static CIRTargetCacheSet s_target_cache[1u << kCIRTargetCacheBits] = {};
@@ -534,7 +535,7 @@ struct CIRRasEntry
   const void* payload;
   CIRDirectTarget* fill_slot;
 };
-static constexpr u32 kCIRRasSize = 16;
+static constexpr u32 kCIRRasSize = 32;
 static constexpr u32 kCIRRasMask = kCIRRasSize - 1;
 static CIRRasEntry s_ras[kCIRRasSize] = {};
 static u32 s_ras_sp = 0;
@@ -596,6 +597,16 @@ static inline void CIR_DecodeDirectEntry(const u8* entry, CIRAnyCallback* out_cb
     *out_cb = nullptr;
     *out_payload = nullptr;
   }
+}
+
+static inline const u8* CIR_TargetEntryPtr(const CIRTargetCacheEntry& e,
+                                           CIRAnyCallback nonchain_adapter)
+{
+  if (e.cb == nullptr)
+    return nullptr;
+  if (e.cb == nonchain_adapter)
+    return static_cast<const u8*>(e.payload);
+  return static_cast<const u8*>(e.payload) - sizeof(CIRAnyCallback);
 }
 
 // iCube: gather-pipe copy fusion observability (MAIN_CIR_GP_COPY_FUSION). All four are profiler-gated
@@ -2564,20 +2575,20 @@ void CachedInterpreter::ExecuteOneBlock(const CPU::State* state_ptr)
   {
     CIRTargetCacheSet& set = s_target_cache[CIR_TargetCacheIndex(ppc_state.pc)];
     auto& w0 = set.ways[0];
-    if (w0.entry != nullptr && w0.pc == ppc_state.pc && w0.generation == s_dyn_generation &&
+    if (w0.cb != nullptr && w0.pc == ppc_state.pc && w0.generation == s_dyn_generation &&
         w0.flags == cur_flags) [[likely]]
     {
-      normal_entry = w0.entry;
+      normal_entry = CIR_TargetEntryPtr(w0, AnyCallback{ChainToNonChainEntry});
       from_target_cache = true;
     }
     else
     {
       auto& w1 = set.ways[1];
-      if (w1.entry != nullptr && w1.pc == ppc_state.pc && w1.generation == s_dyn_generation &&
+      if (w1.cb != nullptr && w1.pc == ppc_state.pc && w1.generation == s_dyn_generation &&
           w1.flags == cur_flags)
       {
         std::swap(w0, w1);
-        normal_entry = w0.entry;
+        normal_entry = CIR_TargetEntryPtr(w0, AnyCallback{ChainToNonChainEntry});
         from_target_cache = true;
       }
     }
@@ -2632,18 +2643,21 @@ void CachedInterpreter::ExecuteOneBlock(const CPU::State* state_ptr)
     // iCube: fill the GLOBAL indirect-target cache (MAIN_CIR_DYN_TARGET_CACHE) on misses.
     if (s_dyn_target_cache && !from_target_cache)
     {
+      const CIRAnyCallback cache_cb =
+          (normal_cb != nullptr) ? normal_cb : AnyCallback{ChainToNonChainEntry};
+      const void* const cache_payload = (normal_cb != nullptr) ? normal_payload : normal_entry;
       CIRTargetCacheSet& set = s_target_cache[CIR_TargetCacheIndex(ppc_state.pc)];
       auto& w0 = set.ways[0];
-      if (w0.entry == normal_entry && w0.pc == ppc_state.pc && w0.generation == s_dyn_generation &&
-          w0.flags == cur_flags) [[likely]]
+      if (w0.cb == cache_cb && w0.payload == cache_payload && w0.pc == ppc_state.pc &&
+          w0.generation == s_dyn_generation && w0.flags == cur_flags) [[likely]]
       {
         // Already MRU in way 0 — skip dirtying the cache line.
       }
       else
       {
         auto& w1 = set.ways[1];
-        if (w1.entry == normal_entry && w1.pc == ppc_state.pc && w1.generation == s_dyn_generation &&
-            w1.flags == cur_flags)
+        if (w1.cb == cache_cb && w1.payload == cache_payload && w1.pc == ppc_state.pc &&
+            w1.generation == s_dyn_generation && w1.flags == cur_flags)
         {
           std::swap(w0, w1);
         }
@@ -2653,9 +2667,8 @@ void CachedInterpreter::ExecuteOneBlock(const CPU::State* state_ptr)
           w0.pc = ppc_state.pc;
           w0.flags = cur_flags;
           w0.generation = s_dyn_generation;
-          w0.entry = normal_entry;
-          w0.cb = normal_cb;
-          w0.payload = normal_payload;
+          w0.cb = cache_cb;
+          w0.payload = cache_payload;
         }
       }
     }
@@ -3033,12 +3046,12 @@ template <bool instrumented, int edge, bool tail, int terminal>
       {
         const CIRTargetCacheSet& set = s_target_cache[CIR_TargetCacheIndex(ppc_state.pc)];
         const CIRTargetCacheEntry* hit = nullptr;
-        if (set.ways[0].entry != nullptr && set.ways[0].pc == ppc_state.pc &&
+        if (set.ways[0].cb != nullptr && set.ways[0].pc == ppc_state.pc &&
             set.ways[0].generation == s_dyn_generation && set.ways[0].flags == cur_flags)
         {
           hit = &set.ways[0];
         }
-        else if (set.ways[1].entry != nullptr && set.ways[1].pc == ppc_state.pc &&
+        else if (set.ways[1].cb != nullptr && set.ways[1].pc == ppc_state.pc &&
                  set.ways[1].generation == s_dyn_generation && set.ways[1].flags == cur_flags)
         {
           hit = &set.ways[1];
@@ -3047,7 +3060,7 @@ template <bool instrumented, int edge, bool tail, int terminal>
         {
           if constexpr (terminal == 1)
           {
-            if (ras_fill != nullptr && hit->cb != nullptr) [[unlikely]]
+            if (ras_fill != nullptr && hit->cb != AnyCallback{ChainToNonChainEntry}) [[unlikely]]
             {
               ras_fill->cb = hit->cb;
               ras_fill->payload = hit->payload;
@@ -3067,7 +3080,7 @@ template <bool instrumented, int edge, bool tail, int terminal>
                                                                        kCIRDynKinds - 1];
             }
           }
-          target = hit->entry;
+          target = CIR_TargetEntryPtr(*hit, AnyCallback{ChainToNonChainEntry});
           goto cir_follow_link;
         }
       }
@@ -4593,12 +4606,12 @@ s32 CachedInterpreter::CmpBranch(PowerPC::PowerPCState& ppc_state, const void* p
     const CIRTargetCacheSet& set = s_target_cache[CIR_TargetCacheIndex(ppc_state.pc)];
     const u32 cur_flags = static_cast<u32>(ppc_state.feature_flags);
     const CIRTargetCacheEntry* hit = nullptr;
-    if (set.ways[0].entry != nullptr && set.ways[0].pc == ppc_state.pc &&
+    if (set.ways[0].cb != nullptr && set.ways[0].pc == ppc_state.pc &&
         set.ways[0].generation == s_dyn_generation && set.ways[0].flags == cur_flags)
     {
       hit = &set.ways[0];
     }
-    else if (set.ways[1].entry != nullptr && set.ways[1].pc == ppc_state.pc &&
+    else if (set.ways[1].cb != nullptr && set.ways[1].pc == ppc_state.pc &&
              set.ways[1].generation == s_dyn_generation && set.ways[1].flags == cur_flags)
     {
       hit = &set.ways[1];
@@ -4609,7 +4622,8 @@ s32 CachedInterpreter::CmpBranch(PowerPC::PowerPCState& ppc_state, const void* p
       {
         CIRDirectTarget* const fill = s_ras_fill_slot;
         s_ras_fill_slot = nullptr;
-        if (s_ras_fill_pc == ppc_state.pc && s_ras_fill_flags == cur_flags && hit->cb != nullptr)
+        if (s_ras_fill_pc == ppc_state.pc && s_ras_fill_flags == cur_flags &&
+            hit->cb != AnyCallback{ChainToNonChainEntry})
         {
           fill->cb = hit->cb;
           fill->payload = hit->payload;
@@ -4621,9 +4635,7 @@ s32 CachedInterpreter::CmpBranch(PowerPC::PowerPCState& ppc_state, const void* p
       }
       if (++s_linked_hops >= CIR_MAX_LINKED_HOPS) [[unlikely]]
         return 0;
-      if (hit->cb != nullptr) [[likely]]
-        CI_MUSTTAIL return hit->cb(ppc_state, hit->payload, ci_pages, ci_dbat);
-      return static_cast<s32>(hit->entry - s_chain_base);
+      CI_MUSTTAIL return hit->cb(ppc_state, hit->payload, ci_pages, ci_dbat);
     }
   }
   if (s_dyn_linking)
@@ -6821,6 +6833,57 @@ s32 CachedInterpreter::OpBlrLink(PowerPC::PowerPCState& ppc_state, const void* p
   default:
     return nullptr;
   }
+}
+
+// RewindBox CIR+: fused unconditional bctr/bctrl with static-edge RAS push (zero runtime writes
+// to s_code_buffer on polymorphic misses).
+template <bool lk>
+s32 CachedInterpreter::BctrLink(PowerPC::PowerPCState& ppc_state, const void* payload,
+                                const void* const* ci_pages, const u32* ci_dbat)
+{
+  static_assert(offsetof(BctrLinkOperands, link) == 0);
+  static_assert(sizeof(BctrLinkOperands) % alignof(AnyCallback) == 0);
+  const auto& ops = *static_cast<const BctrLinkOperands*>(payload);
+  const u32 next_pc = CTR(ppc_state) & ~u32{3};
+  const u32 cur_flags = static_cast<u32>(ppc_state.feature_flags);
+  if constexpr (lk)
+  {
+    LR(ppc_state) = ops.lr_value;
+    if (ops.ret_edge.cb != nullptr && ops.ret_edge.cb != AnyCallback{ChainToNonChainEntry})
+        [[likely]]
+    {
+      CIRRasEntry& ras = s_ras[s_ras_sp & kCIRRasMask];
+      ++s_ras_sp;
+      ras.pc = ops.lr_value;
+      ras.flags = cur_flags;
+      ras.generation = s_dyn_generation;
+      ras.bl_gen = 0;
+      ras.cb = ops.ret_edge.cb;
+      ras.payload = ops.ret_edge.payload;
+      ras.fill_slot = nullptr;
+    }
+  }
+  ppc_state.pc = next_pc;
+  ppc_state.downcount -= ops.link.downcount;
+  if (ppc_state.downcount <= 0) [[unlikely]]
+  {
+    ppc_state.npc = next_pc;
+    return 0;
+  }
+  if (ops.link.dyn.cb != nullptr && ops.link.dyn.pc == next_pc &&
+      ops.link.dyn.generation == s_dyn_generation && ops.link.dyn.flags == cur_flags) [[likely]]
+  {
+    CI_MUSTTAIL return ops.link.dyn.cb(ppc_state, ops.link.dyn.payload, ci_pages, ci_dbat);
+  }
+  ppc_state.npc = next_pc;
+  CI_MUSTTAIL return LinkBlockDynMiss(ppc_state, payload, ci_pages, ci_dbat);
+}
+
+[[gnu::cold]] s32 CachedInterpreter::BctrLinkDisasm(std::ostream& stream, const void* payload)
+{
+  const auto& ops = *static_cast<const BctrLinkOperands*>(payload);
+  fmt::println(stream, "BctrLink(lr={:#010x}, downcount={})", ops.lr_value, ops.link.downcount);
+  return sizeof(AnyCallback) + sizeof(ops);
 }
 
 [[gnu::cold]] std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetOpBlrLinkCallbacks()
@@ -11706,6 +11769,36 @@ void CachedInterpreter::ResetFreeMemoryRanges()
           else if (op.canEndBlock && op.inst.OPCD == 19 && op.inst.SUBOP10 == 16 &&
                    !IsDebuggingEnabled())
             WriteChainable(AnyCallback{InterpretBclr}, &operands, sizeof(operands));
+          else if (op.canEndBlock && can_fold_link && s_dyn_linking && op.inst.OPCD == 19 &&
+                   op.inst.SUBOP10 == 528 && (op.inst.BO_2 & 0x14) == 0x14)
+          {
+            BctrLinkOperands bctr{};
+            bctr.link.downcount = js.downcountAmount;
+            bctr.link.expected_pc = 0xFFFFFFFF;
+            bctr.link.feature_flags = static_cast<u32>(js.curBlock->feature_flags);
+            bctr.link.num_load_stores = js.numLoadStoreInst;
+            bctr.link.num_fp_inst = js.numFloatingPointInst;
+            bctr.link.entry_pc = js.blockStart;
+            bctr.link.exit_kind = (kCIRDynKinds > 4) ? 4 : 3;
+            bctr.lr_value = js.compilerPC + 4;
+            u8* const callback_site = GetWritableCodePtr();
+            WriteChainable(op.inst.LK_3 ? AnyCallback{BctrLink<true>} : AnyCallback{BctrLink<false>},
+                           &bctr, sizeof(bctr), true);
+            if (op.inst.LK_3 && !HasWriteFailed())
+            {
+              JitBlock::LinkData ld{};
+              ld.exitPtrs = callback_site + sizeof(AnyCallback) +
+                            offsetof(BctrLinkOperands, ret_edge);
+#ifdef _M_ARM_64
+              ld.exitFarcode = nullptr;
+#endif
+              ld.exitAddress = bctr.lr_value;
+              ld.linkStatus = false;
+              ld.call = false;
+              js.curBlock->linkData.push_back(ld);
+            }
+            folded_link_emitted = true;
+          }
           else if (op.canEndBlock && op.inst.OPCD == 19 && op.inst.SUBOP10 == 528 &&
                    !IsDebuggingEnabled())
             WriteChainable(AnyCallback{InterpretBcctr}, &operands, sizeof(operands));
