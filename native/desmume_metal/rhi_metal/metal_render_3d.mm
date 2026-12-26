@@ -152,7 +152,7 @@ struct TransBatchNormalAcc {
     float nz = 0.0f;
 };
 
-static constexpr uint32_t kSunShadowMapSize = 2048u;
+static constexpr uint32_t kSunShadowMapSize = 1536u;
 
 struct PendingTexUpscale {
     id<MTLTexture> dstTex = nil;
@@ -1098,8 +1098,8 @@ public:
             const bool needPostAux = (uniforms_.enableEdgeMark != 0u) || (uniforms_.enableFog != 0u) ||
                                      (wantCpuCopy && !postCopyFastPso_);
             bool needShadows = (activeShadowMode_ > 0u) && (postCopyFastPso_ != nil) &&
-                               (shadowMapPso_ != nil) && (shadowBlurHPso_ != nil) &&
-                               (shadowBlurVPso_ != nil) && (postEnhancePso_ != nil);
+                               (shadowDepthDownPso_ != nil) && (shadowMapPso_ != nil) &&
+                               (shadowBlurHPso_ != nil) && (shadowBlurVPso_ != nil) && (postEnhancePso_ != nil);
             const bool needAa = (activeSmaaPreset_ > 0u) && (postCopyFastPso_ != nil) &&
                                 (postEnhancePso_ != nil);
 
@@ -1135,7 +1135,7 @@ public:
                     shadowIdleFrames_++;
                 }
                 if (shadowIdleFrames_ > 180u &&
-                    (shadowTexA_ != nil || shadowTexB_ != nil || shadowDepthTex_ != nil || sunShadowTex_ != nil)) {
+                    (shadowTexA_ != nil || shadowTexB_ != nil || sunShadowTex_ != nil)) {
                     ReleaseShadowTargetsIfIdle();
                     ReleaseSunShadowTargetsIfIdle();
                 }
@@ -1692,7 +1692,7 @@ public:
                             }
 
                             if (needEnhance && shSlice.cpuPtr) {
-                                if (needShadows && shadowTexA_ && shadowTexB_ && shadowDepthTex_) {
+                                if (needShadows && shadowTexA_ && shadowTexB_) {
                                     if (didDispatch) {
                                         [cenc barrierAfterEncoderStages:MTLStageDispatch
                                                     beforeEncoderStages:MTLStageDispatch
@@ -1701,11 +1701,19 @@ public:
                                     const MTLSize shGroups = MTLSizeMake((shParams.shWidth + 15u) / 16u,
                                                                          (shParams.shHeight + 15u) / 16u, 1);
 
-                                    [cenc setComputePipelineState:shadowMapPso_];
+                                    [cenc setComputePipelineState:shadowDepthDownPso_];
                                     [tc setTexture:curTex.gpuResourceID atIndex:0];
                                     [tc setTexture:depthTex_.gpuResourceID atIndex:1];
-                                    [tc setTexture:shadowTexA_.gpuResourceID atIndex:2];
-                                    [tc setTexture:shadowDepthTex_.gpuResourceID atIndex:3];
+                                    [tc setTexture:shadowTexB_.gpuResourceID atIndex:2];
+                                    [tc setAddress:shSlice.gpuAddress atIndex:0];
+                                    [cenc dispatchThreadgroups:shGroups threadsPerThreadgroup:tg16];
+
+                                    [cenc barrierAfterEncoderStages:MTLStageDispatch
+                                                beforeEncoderStages:MTLStageDispatch
+                                                  visibilityOptions:MTL4VisibilityOptionDevice];
+                                    [cenc setComputePipelineState:shadowMapPso_];
+                                    [tc setTexture:shadowTexB_.gpuResourceID atIndex:0];
+                                    [tc setTexture:shadowTexA_.gpuResourceID atIndex:1];
                                     [tc setAddress:shSlice.gpuAddress atIndex:0];
                                     [cenc dispatchThreadgroups:shGroups threadsPerThreadgroup:tg16];
 
@@ -1714,8 +1722,7 @@ public:
                                                   visibilityOptions:MTL4VisibilityOptionDevice];
                                     [cenc setComputePipelineState:shadowBlurHPso_];
                                     [tc setTexture:shadowTexA_.gpuResourceID atIndex:0];
-                                    [tc setTexture:shadowDepthTex_.gpuResourceID atIndex:1];
-                                    [tc setTexture:shadowTexB_.gpuResourceID atIndex:2];
+                                    [tc setTexture:shadowTexB_.gpuResourceID atIndex:1];
                                     [tc setAddress:shSlice.gpuAddress atIndex:0];
                                     [cenc dispatchThreadgroups:shGroups threadsPerThreadgroup:tg16];
 
@@ -1724,8 +1731,7 @@ public:
                                                   visibilityOptions:MTL4VisibilityOptionDevice];
                                     [cenc setComputePipelineState:shadowBlurVPso_];
                                     [tc setTexture:shadowTexB_.gpuResourceID atIndex:0];
-                                    [tc setTexture:shadowDepthTex_.gpuResourceID atIndex:1];
-                                    [tc setTexture:shadowTexA_.gpuResourceID atIndex:2];
+                                    [tc setTexture:shadowTexA_.gpuResourceID atIndex:1];
                                     [tc setAddress:shSlice.gpuAddress atIndex:0];
                                     [cenc dispatchThreadgroups:shGroups threadsPerThreadgroup:tg16];
                                     didDispatch = true;
@@ -1740,14 +1746,12 @@ public:
                                 id<MTLTexture> dst = ((remStages & 1u) == 0u) ? postTex : postScratchTex_;
                                 id<MTLTexture> depthBind = needShadows ? depthTex_ : dummyFloatTex_;
                                 id<MTLTexture> shBind = needShadows ? shadowTexA_ : whiteTex_;
-                                id<MTLTexture> shDepBind = needShadows ? shadowDepthTex_ : dummyFloatTex_;
 
                                 [cenc setComputePipelineState:postEnhancePso_];
                                 [tc setTexture:curTex.gpuResourceID atIndex:0];
                                 [tc setTexture:depthBind.gpuResourceID atIndex:1];
                                 [tc setTexture:shBind.gpuResourceID atIndex:2];
-                                [tc setTexture:shDepBind.gpuResourceID atIndex:3];
-                                [tc setTexture:dst.gpuResourceID atIndex:4];
+                                [tc setTexture:dst.gpuResourceID atIndex:3];
                                 [tc setAddress:shSlice.gpuAddress atIndex:0];
                                 [cenc dispatchThreadgroups:fullGroups threadsPerThreadgroup:tg16];
                                 curTex = dst;
@@ -2099,29 +2103,32 @@ public:
                         }
 
                         if (needEnhance) {
-                            if (needShadows && shadowTexA_ && shadowTexB_ && shadowDepthTex_) {
+                            if (needShadows && shadowTexA_ && shadowTexB_) {
                                 const MTLSize shGroups = MTLSizeMake((shParams.shWidth + 15u) / 16u,
                                                                      (shParams.shHeight + 15u) / 16u, 1);
 
-                                [cenc setComputePipelineState:shadowMapPso_];
+                                [cenc setComputePipelineState:shadowDepthDownPso_];
                                 [cenc setTexture:curTex atIndex:0];
                                 [cenc setTexture:depthTex_ atIndex:1];
-                                [cenc setTexture:shadowTexA_ atIndex:2];
-                                [cenc setTexture:shadowDepthTex_ atIndex:3];
+                                [cenc setTexture:shadowTexB_ atIndex:2];
+                                [cenc setBytes:&shParams length:sizeof(shParams) atIndex:0];
+                                [cenc dispatchThreadgroups:shGroups threadsPerThreadgroup:tg16];
+
+                                [cenc setComputePipelineState:shadowMapPso_];
+                                [cenc setTexture:shadowTexB_ atIndex:0];
+                                [cenc setTexture:shadowTexA_ atIndex:1];
                                 [cenc setBytes:&shParams length:sizeof(shParams) atIndex:0];
                                 [cenc dispatchThreadgroups:shGroups threadsPerThreadgroup:tg16];
 
                                 [cenc setComputePipelineState:shadowBlurHPso_];
                                 [cenc setTexture:shadowTexA_ atIndex:0];
-                                [cenc setTexture:shadowDepthTex_ atIndex:1];
-                                [cenc setTexture:shadowTexB_ atIndex:2];
+                                [cenc setTexture:shadowTexB_ atIndex:1];
                                 [cenc setBytes:&shParams length:sizeof(shParams) atIndex:0];
                                 [cenc dispatchThreadgroups:shGroups threadsPerThreadgroup:tg16];
 
                                 [cenc setComputePipelineState:shadowBlurVPso_];
                                 [cenc setTexture:shadowTexB_ atIndex:0];
-                                [cenc setTexture:shadowDepthTex_ atIndex:1];
-                                [cenc setTexture:shadowTexA_ atIndex:2];
+                                [cenc setTexture:shadowTexA_ atIndex:1];
                                 [cenc setBytes:&shParams length:sizeof(shParams) atIndex:0];
                                 [cenc dispatchThreadgroups:shGroups threadsPerThreadgroup:tg16];
                             }
@@ -2130,14 +2137,12 @@ public:
                             id<MTLTexture> dst = ((remStages & 1u) == 0u) ? postTex : postScratchTex_;
                             id<MTLTexture> depthBind = needShadows ? depthTex_ : dummyFloatTex_;
                             id<MTLTexture> shBind = needShadows ? shadowTexA_ : whiteTex_;
-                            id<MTLTexture> shDepBind = needShadows ? shadowDepthTex_ : dummyFloatTex_;
 
                             [cenc setComputePipelineState:postEnhancePso_];
                             [cenc setTexture:curTex atIndex:0];
                             [cenc setTexture:depthBind atIndex:1];
                             [cenc setTexture:shBind atIndex:2];
-                            [cenc setTexture:shDepBind atIndex:3];
-                            [cenc setTexture:dst atIndex:4];
+                            [cenc setTexture:dst atIndex:3];
                             [cenc setBytes:&shParams length:sizeof(shParams) atIndex:0];
                             [cenc dispatchThreadgroups:fullGroups threadsPerThreadgroup:tg16];
                             curTex = dst;
@@ -2303,6 +2308,7 @@ private:
         id<MTLFunction> cFast = [gLibrary newFunctionWithName:@"nds3d_post_copy_fast"];
         id<MTLFunction> cXbrz2x = [gLibrary newFunctionWithName:@"nds3d_xbrz_2x"];
         id<MTLFunction> cXbrz4x = [gLibrary newFunctionWithName:@"nds3d_xbrz_4x"];
+        id<MTLFunction> cShadowDepthDown = [gLibrary newFunctionWithName:@"nds3d_shadow_depth_down"];
         id<MTLFunction> cShadowMap = [gLibrary newFunctionWithName:@"nds3d_shadow_map"];
         id<MTLFunction> cShadowBlurH = [gLibrary newFunctionWithName:@"nds3d_shadow_blur_h"];
         id<MTLFunction> cShadowBlurV = [gLibrary newFunctionWithName:@"nds3d_shadow_blur_v"];
@@ -2412,6 +2418,7 @@ private:
         postCopyFastPso_ = cFast ? gRuntime->NewComputePSO(cFast, &err) : nil;
         xbrz2xPso_ = cXbrz2x ? gRuntime->NewComputePSO(cXbrz2x, &err) : nil;
         xbrz4xPso_ = cXbrz4x ? gRuntime->NewComputePSO(cXbrz4x, &err) : nil;
+        shadowDepthDownPso_ = cShadowDepthDown ? gRuntime->NewComputePSO(cShadowDepthDown, &err) : nil;
         shadowMapPso_ = cShadowMap ? gRuntime->NewComputePSO(cShadowMap, &err) : nil;
         shadowBlurHPso_ = cShadowBlurH ? gRuntime->NewComputePSO(cShadowBlurH, &err) : nil;
         shadowBlurVPso_ = cShadowBlurV ? gRuntime->NewComputePSO(cShadowBlurV, &err) : nil;
@@ -2701,7 +2708,6 @@ private:
         postScratchTex_ = nil;
         shadowTexA_ = nil;
         shadowTexB_ = nil;
-        shadowDepthTex_ = nil;
         pendingFinish_ = false;
         displayDeferred_ = false;
         hasValidDisp_ = false;
@@ -2787,7 +2793,7 @@ private:
         const size_t div = (targetW_ >= 1024u) ? 4u : 2u;
         const size_t shW = std::max<size_t>(1u, (targetW_ + div - 1u) / div);
         const size_t shH = std::max<size_t>(1u, (targetH_ + div - 1u) / div);
-        if (shadowTexA_ && shadowTexB_ && shadowDepthTex_ &&
+        if (shadowTexA_ && shadowTexB_ &&
             shadowTexA_.width == shW && shadowTexA_.height == shH) {
             return true;
         }
@@ -2807,10 +2813,10 @@ private:
             }
             return t;
         };
-        shadowTexA_ = makeSh(MTLPixelFormatR8Unorm, @"DesmumeMetal.3D.Shadow.A");
-        shadowTexB_ = makeSh(MTLPixelFormatR8Unorm, @"DesmumeMetal.3D.Shadow.B");
-        shadowDepthTex_ = makeSh(MTLPixelFormatR32Float, @"DesmumeMetal.3D.Shadow.LinDepth");
-        if (!shadowTexA_ || !shadowTexB_ || !shadowDepthTex_) {
+        // Packed RG16Float (r=shadowVis/nearFade, g=linearDepth) stays resident in Apple Silicon L2 (~1.2 MiB each).
+        shadowTexA_ = makeSh(MTLPixelFormatRG16Float, @"DesmumeMetal.3D.Shadow.A");
+        shadowTexB_ = makeSh(MTLPixelFormatRG16Float, @"DesmumeMetal.3D.Shadow.B");
+        if (!shadowTexA_ || !shadowTexB_) {
             ReleaseShadowTargets();
             return false;
         }
@@ -2820,14 +2826,12 @@ private:
     void ReleaseShadowTargets() {
         if (shadowTexA_ && gRuntime) gRuntime->UntrackAndDeferRelease(shadowTexA_);
         if (shadowTexB_ && gRuntime) gRuntime->UntrackAndDeferRelease(shadowTexB_);
-        if (shadowDepthTex_ && gRuntime) gRuntime->UntrackAndDeferRelease(shadowDepthTex_);
         shadowTexA_ = nil;
         shadowTexB_ = nil;
-        shadowDepthTex_ = nil;
     }
 
     void ReleaseShadowTargetsIfIdle() {
-        if ((!shadowTexA_ && !shadowTexB_ && !shadowDepthTex_) || !gRuntime) return;
+        if ((!shadowTexA_ && !shadowTexB_) || !gRuntime) return;
         if ((slotSeq_[0] == 0 || gRuntime->Is3DComplete(slotSeq_[0])) &&
             (slotSeq_[1] == 0 || gRuntime->Is3DComplete(slotSeq_[1]))) {
             ReleaseShadowTargets();
@@ -2860,7 +2864,7 @@ private:
         sd.vertexFunction = vSun;
         sd.fragmentFunction = nil;
         sd.colorAttachments[0].pixelFormat = MTLPixelFormatInvalid;
-        sd.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+        sd.depthAttachmentPixelFormat = MTLPixelFormatDepth16Unorm;
         sunDepthOpaquePso_ = gRuntime->NewRenderPSO(sd, gArchive, &err);
 
         if (fSunAlpha) {
@@ -2936,7 +2940,7 @@ private:
         if (sunShadowTex_) return true;
         if (!gRuntime || !gRuntime->Device()) return false;
         MTLTextureDescriptor* td =
-            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth16Unorm
                                                                width:kSunShadowMapSize
                                                               height:kSunShadowMapSize
                                                            mipmapped:NO];
@@ -3924,6 +3928,7 @@ private:
     id<MTLComputePipelineState> postCopyFastPso_ = nil;
     id<MTLComputePipelineState> xbrz2xPso_ = nil;
     id<MTLComputePipelineState> xbrz4xPso_ = nil;
+    id<MTLComputePipelineState> shadowDepthDownPso_ = nil;
     id<MTLComputePipelineState> shadowMapPso_ = nil;
     id<MTLComputePipelineState> shadowBlurHPso_ = nil;
     id<MTLComputePipelineState> shadowBlurVPso_ = nil;
@@ -3958,7 +3963,6 @@ private:
     id<MTLTexture> postScratchTex_ = nil;
     id<MTLTexture> shadowTexA_ = nil;
     id<MTLTexture> shadowTexB_ = nil;
-    id<MTLTexture> shadowDepthTex_ = nil;
     id<MTLTexture> sunShadowTex_ = nil;
     id<MTLTexture> polyInfoTex_ = nil;
     id<MTLTexture> depthTex_ = nil;

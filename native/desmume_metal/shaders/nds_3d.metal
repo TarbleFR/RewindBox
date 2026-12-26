@@ -1076,14 +1076,12 @@ static inline half sh_luma(half3 rgb) {
     return dot(rgb, half3(0.2126h, 0.7152h, 0.0722h));
 }
 
-// Pass 1: Quarter-res (640x480 at 10x) Directional Sun Cast Shadows (SSCS) + Contact AO.
-// Caches linear depth into outLinDepth (R32Float, -1 for sky) so subsequent bilateral
-// blur passes stay completely in L2 cache without touching full-res depthTex_.
-kernel void nds3d_shadow_map(
+// Pass 0: Downsample full-res linear depth + nearFade into L2-resident RG16Float (640x480 at 10x)
+// so MXAO/SSCS and bilateral blur passes never thrash full-res depthTex_ (19.66 MiB).
+kernel void nds3d_shadow_depth_down(
     texture2d<half,  access::read>  inColor     [[texture(0)]],
     texture2d<float, access::read>  inDepth     [[texture(1)]],
-    texture2d<half,  access::write> outShadow   [[texture(2)]],
-    texture2d<float, access::write> outLinDepth [[texture(3)]],
+    texture2d<half,  access::write> outLinDepth [[texture(2)]],
     constant Nds3DShadowParams&     p           [[buffer(0)]],
     uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= p.shWidth || gid.y >= p.shHeight) return;
@@ -1096,40 +1094,56 @@ kernel void nds3d_shadow_map(
     const float dC = inDepth.read(uint2(fp)).r;
     const half4 cC = inColor.read(uint2(fp));
     if (cC.a < 0.05h || sh_is_sky_depth(dC, p.clearDepth)) {
-        outShadow.write(half4(1.0h, 0.0h, 0.0h, 1.0h), gid);
-        outLinDepth.write(float4(-1.0f, 0.0f, 0.0f, 0.0f), gid);
+        outLinDepth.write(half4(0.0h, -1.0h, 0.0h, 1.0h), gid);
         return;
     }
 
-    const float zC = sh_linear_depth(dC, p.useWBuffer);
-    outLinDepth.write(float4(zC, 0.0f, 0.0f, 0.0f), gid);
-
+    const float zC = min(sh_linear_depth(dC, p.useWBuffer), 65000.0f);
     const float nearFade = smoothstep(0.0015f, 0.015f, dC);
+    outLinDepth.write(half4(half(nearFade), half(zC), 0.0h, 1.0h), gid);
+}
+
+// Pass 1: Quarter-res (640x480 at 10x) Directional Sun Cast Shadows (SSCS) / Contact AO.
+// Reads ONLY L2-resident RG16Float inLinDepth (1.2 MiB) and writes (vis, linDepth) into RG16Float.
+kernel void nds3d_shadow_map(
+    texture2d<half,  access::read>  inLinDepth [[texture(0)]],
+    texture2d<half,  access::write> outShadow  [[texture(1)]],
+    constant Nds3DShadowParams&     p          [[buffer(0)]],
+    uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= p.shWidth || gid.y >= p.shHeight) return;
+
+    const half2 selfDepth = inLinDepth.read(gid).rg;
+    const float nearFade = float(selfDepth.x);
+    const float zC = float(selfDepth.y);
+    if (zC <= 0.0f) {
+        outShadow.write(half4(1.0h, -1.0h, 0.0h, 1.0h), gid);
+        return;
+    }
     if (nearFade <= 0.001f) {
-        outShadow.write(half4(1.0h, 0.0h, 0.0h, 1.0h), gid);
+        outShadow.write(half4(1.0h, half(zC), 0.0h, 1.0h), gid);
         return;
     }
 
-    const float2 invFb = 1.0f / float2(float(p.fbWidth), float(p.fbHeight));
+    const float2 invSh = 1.0f / float2(float(p.shWidth), float(p.shHeight));
+    const float2 uvC = (float2(gid) + 0.5f) * invSh;
+    const int2 shMax = int2(int(p.shWidth) - 1, int(p.shHeight) - 1);
     const float3 P = sh_view_pos(uvC, zC);
 
-    // Min-slope 4-tap view-space normal reconstruction at quarter-res stride
-    const int strideX = max(1, int(p.fbWidth / max(p.shWidth, 1u)));
-    const int strideY = max(1, int(p.fbHeight / max(p.shHeight, 1u)));
-    const int2 pL = clamp(fp + int2(-strideX, 0), int2(0), fbMax);
-    const int2 pR = clamp(fp + int2( strideX, 0), int2(0), fbMax);
-    const int2 pT = clamp(fp + int2(0, -strideY), int2(0), fbMax);
-    const int2 pB = clamp(fp + int2(0,  strideY), int2(0), fbMax);
+    // Min-slope 4-tap view-space normal reconstruction inside L2-resident quarter-res depth
+    const int2 pL = clamp(int2(gid) + int2(-1, 0), int2(0), shMax);
+    const int2 pR = clamp(int2(gid) + int2( 1, 0), int2(0), shMax);
+    const int2 pT = clamp(int2(gid) + int2(0, -1), int2(0), shMax);
+    const int2 pB = clamp(int2(gid) + int2(0,  1), int2(0), shMax);
 
-    const float zL = sh_linear_depth(inDepth.read(uint2(pL)).r, p.useWBuffer);
-    const float zR = sh_linear_depth(inDepth.read(uint2(pR)).r, p.useWBuffer);
-    const float zT = sh_linear_depth(inDepth.read(uint2(pT)).r, p.useWBuffer);
-    const float zB = sh_linear_depth(inDepth.read(uint2(pB)).r, p.useWBuffer);
+    float zL = float(inLinDepth.read(uint2(pL)).g); if (zL <= 0.0f) zL = zC;
+    float zR = float(inLinDepth.read(uint2(pR)).g); if (zR <= 0.0f) zR = zC;
+    float zT = float(inLinDepth.read(uint2(pT)).g); if (zT <= 0.0f) zT = zC;
+    float zB = float(inLinDepth.read(uint2(pB)).g); if (zB <= 0.0f) zB = zC;
 
-    const float3 PL = sh_view_pos((float2(pL) + 0.5f) * invFb, zL);
-    const float3 PR = sh_view_pos((float2(pR) + 0.5f) * invFb, zR);
-    const float3 PT = sh_view_pos((float2(pT) + 0.5f) * invFb, zT);
-    const float3 PB = sh_view_pos((float2(pB) + 0.5f) * invFb, zB);
+    const float3 PL = sh_view_pos((float2(pL) + 0.5f) * invSh, zL);
+    const float3 PR = sh_view_pos((float2(pR) + 0.5f) * invSh, zR);
+    const float3 PT = sh_view_pos((float2(pT) + 0.5f) * invSh, zT);
+    const float3 PB = sh_view_pos((float2(pB) + 0.5f) * invSh, zB);
 
     const float3 dx = (abs(zR - zC) < abs(zC - zL)) ? (PR - P) : (P - PL);
     const float3 dy = (abs(zB - zC) < abs(zC - zT)) ? (PB - P) : (P - PT);
@@ -1149,31 +1163,31 @@ kernel void nds3d_shadow_map(
     const float dsPxWorld = (1.333333f * zC) * (1.0f / 256.0f);
     const uint shMode = p.shadowMode & 3u;
     const bool sunMapActive = (p.shadowMode & 4u) != 0u;
+    const float pxPerDsSh = float(p.shWidth) * (1.0f / 256.0f);
 
     if (sunMapActive) {
         // True 3D Sun Shadow Map already rendered full directional shadows.
-        // Run 2-ring 6-direction Multi-Scale MXAO Contact AO (12 depth taps at quarter-res)
-        // for crisp grounding under feet/wheels/flowers plus soft ambient depth around trees/walls.
-        const float pxPerDs = float(p.fbWidth) * (1.0f / 256.0f);
+        // Run 2-ring 4-direction Multi-Scale MXAO Contact AO (8 L2 depth taps at quarter-res).
         const float rTightWorld = dsPxWorld * ((shMode >= 2u) ? 5.5f : 4.5f);
         const float rWideWorld  = dsPxWorld * ((shMode >= 2u) ? 15.5f : 12.5f);
-        const float rTightPx = clamp(pxPerDs * ((shMode >= 2u) ? 5.5f : 4.5f), 3.0f, 64.0f);
-        const float rWidePx  = clamp(pxPerDs * ((shMode >= 2u) ? 15.5f : 12.5f), 6.0f, 160.0f);
+        const float rTightSh = clamp(pxPerDsSh * ((shMode >= 2u) ? 5.5f : 4.5f), 1.5f, 16.0f);
+        const float rWideSh  = clamp(pxPerDsSh * ((shMode >= 2u) ? 15.5f : 12.5f), 3.0f, 40.0f);
         const float invTight = 1.0f / max(rTightWorld, 1e-4f);
         const float invWide  = 1.0f / max(rWideWorld, 1e-4f);
-        const float phi0 = ign * 1.0471976f;
+        const float phi0 = ign * 1.5707963f;
 
         float tightOcc = 0.0f;
         float wideOcc = 0.0f;
-        for (uint dirIdx = 0u; dirIdx < 6u; ++dirIdx) {
-            const float a = phi0 + float(dirIdx) * 1.0471976f;
-            const float2 dir = float2(cos(a), sin(a));
+        for (uint dirIdx = 0u; dirIdx < 4u; ++dirIdx) {
+            const float a = phi0 + float(dirIdx) * 1.5707963f;
+            float cA;
+            const float sA = sincos(a, cA);
+            const float2 dir = float2(cA, sA);
 
-            const int2 spT = clamp(fp + int2(round(dir * (rTightPx * 0.85f))), int2(0), fbMax);
-            const float dT = inDepth.read(uint2(spT)).r;
-            if (!sh_is_sky_depth(dT, p.clearDepth)) {
-                const float zT = sh_linear_depth(dT, p.useWBuffer);
-                const float3 delta = sh_view_pos((float2(spT) + 0.5f) * invFb, zT) - P;
+            const int2 spT = clamp(int2(gid) + int2(round(dir * (rTightSh * 0.85f))), int2(0), shMax);
+            const float zSampleT = float(inLinDepth.read(uint2(spT)).g);
+            if (zSampleT > 0.0f) {
+                const float3 delta = sh_view_pos((float2(spT) + 0.5f) * invSh, zSampleT) - P;
                 const float dist = length(delta);
                 const float rel = dist * invTight;
                 if (dist > 1e-5f && rel < 1.25f) {
@@ -1182,11 +1196,10 @@ kernel void nds3d_shadow_map(
                 }
             }
 
-            const int2 spW = clamp(fp + int2(round(dir * (rWidePx * 0.90f))), int2(0), fbMax);
-            const float dW = inDepth.read(uint2(spW)).r;
-            if (!sh_is_sky_depth(dW, p.clearDepth)) {
-                const float zW = sh_linear_depth(dW, p.useWBuffer);
-                const float3 delta = sh_view_pos((float2(spW) + 0.5f) * invFb, zW) - P;
+            const int2 spW = clamp(int2(gid) + int2(round(dir * (rWideSh * 0.90f))), int2(0), shMax);
+            const float zSampleW = float(inLinDepth.read(uint2(spW)).g);
+            if (zSampleW > 0.0f) {
+                const float3 delta = sh_view_pos((float2(spW) + 0.5f) * invSh, zSampleW) - P;
                 const float dist = length(delta);
                 const float rel = dist * invWide;
                 if (dist > 1e-5f && rel < 1.20f) {
@@ -1195,17 +1208,17 @@ kernel void nds3d_shadow_map(
                 }
             }
         }
-        const float mxao = saturate((tightOcc * 0.60f + wideOcc * 0.40f) * (1.0f / 3.2f)) *
+        const float mxao = saturate((tightOcc * 0.60f + wideOcc * 0.40f) * (1.0f / 2.133f)) *
                            ((shMode >= 2u) ? 0.46f : 0.36f);
         const float minVis = (shMode >= 2u) ? 0.54f : 0.62f;
         const float vis = max(1.0f - mxao * nearFade, minVis);
-        outShadow.write(half4(half(vis), 0.0h, 0.0h, 1.0h), gid);
+        outShadow.write(half4(half(vis), half(zC), 0.0h, 1.0h), gid);
         return;
     }
 
     // Fallback when Sun Shadow Map is inactive (e.g. pure-ortho / no perspective casters):
-    // 1. Screen-Space Directional Sun Cast Shadows (SSCS)
-    const float3 sunDir = normalize(float3(-0.66f, 0.68f, -0.32f));
+    // 1. Screen-Space Directional Sun Cast Shadows (SSCS) on L2-resident quarter-res depth
+    const float3 sunDir = float3(-0.66f, 0.68f, -0.32f) * rsqrt(0.66f * 0.66f + 0.68f * 0.68f + 0.32f * 0.32f);
     const float maxRayWorld = dsPxWorld * ((shMode >= 2u) ? 32.0f : 24.0f);
     const float depthBias = max(zC * 0.011f, dsPxWorld * 0.65f);
     const float maxThickness = maxRayWorld * 1.45f;
@@ -1218,43 +1231,40 @@ kernel void nds3d_shadow_map(
         const float2 uvQ = float2(0.5f + Q.x / (1.333333f * Q.z), 0.5f - Q.y / Q.z);
         if (uvQ.x <= 0.002f || uvQ.x >= 0.998f || uvQ.y <= 0.002f || uvQ.y >= 0.998f) break;
 
-        const int2 sp = clamp(int2(uvQ * float2(float(p.fbWidth), float(p.fbHeight))), int2(0), fbMax);
-        const float dS = inDepth.read(uint2(sp)).r;
-        if (sh_is_sky_depth(dS, p.clearDepth)) continue;
+        const int2 sp = clamp(int2(uvQ * float2(float(p.shWidth), float(p.shHeight))), int2(0), shMax);
+        const float zS = float(inLinDepth.read(uint2(sp)).g);
+        if (zS <= 0.0f) continue;
 
-        const float zS = sh_linear_depth(dS, p.useWBuffer);
         const float diff = Q.z - zS;
         if (diff > depthBias && diff < maxThickness) {
             const float entry = smoothstep(depthBias, depthBias * 2.8f, diff);
             const float thickFade = smoothstep(maxThickness, maxThickness * 0.42f, diff);
-            // Sharp contact near feet/tires, softer penumbra farther along projected silhouette
             const float distFade = 1.0f - 0.52f * t;
             castOcc = max(castOcc, entry * thickFade * distFade);
         }
     }
 
-    // Apply full directional cast shadows on upward-facing ground/roads/floors,
-    // gentle subtle form shading on vertical characters/faces so faces stay clean.
     const float groundMask = mix(0.24f, 1.0f, smoothstep(0.05f, 0.52f, N.y));
     const float castShadow = castOcc * groundMask * ((shMode >= 2u) ? 0.62f : 0.48f);
 
-    // 2. Fast 4-Direction Contact Ambient Occlusion (8 depth taps) for crisp feet/wheel grounding
+    // 2. Fast 4-Direction Contact Ambient Occlusion (8 L2 depth taps)
     const float aoRadiusWorld = dsPxWorld * ((shMode >= 2u) ? 9.0f : 6.5f);
-    const float aoRadiusPx = clamp((float(p.fbWidth) / 256.0f) * ((shMode >= 2u) ? 9.0f : 6.5f), 4.0f, 96.0f);
+    const float aoRadiusSh = clamp(pxPerDsSh * ((shMode >= 2u) ? 9.0f : 6.5f), 2.0f, 24.0f);
     const float invAoRadius = 1.0f / max(aoRadiusWorld, 1e-4f);
     const float phi0 = ign * 1.5707963f;
 
     float aoOcc = 0.0f;
     for (uint dirIdx = 0u; dirIdx < 4u; ++dirIdx) {
         const float a = phi0 + float(dirIdx) * 1.5707963f;
-        const float2 dir = float2(cos(a), sin(a));
+        float cA;
+        const float sA = sincos(a, cA);
+        const float2 dir = float2(cA, sA);
         for (uint st = 1u; st <= 2u; ++st) {
-            const float rf = (st == 1u ? 0.35f : 0.85f) * aoRadiusPx;
-            const int2 sp = clamp(fp + int2(round(dir * rf)), int2(0), fbMax);
-            const float dS = inDepth.read(uint2(sp)).r;
-            if (sh_is_sky_depth(dS, p.clearDepth)) continue;
-            const float zS = sh_linear_depth(dS, p.useWBuffer);
-            const float3 delta = sh_view_pos((float2(sp) + 0.5f) * invFb, zS) - P;
+            const float rf = (st == 1u ? 0.35f : 0.85f) * aoRadiusSh;
+            const int2 sp = clamp(int2(gid) + int2(round(dir * rf)), int2(0), shMax);
+            const float zS = float(inLinDepth.read(uint2(sp)).g);
+            if (zS <= 0.0f) continue;
+            const float3 delta = sh_view_pos((float2(sp) + 0.5f) * invSh, zS) - P;
             const float dist = length(delta);
             const float rel = dist * invAoRadius;
             if (dist > 1e-5f && rel < 1.15f) {
@@ -1266,25 +1276,24 @@ kernel void nds3d_shadow_map(
     }
     const float contactAo = saturate(aoOcc * 0.25f) * ((shMode >= 2u) ? 0.45f : 0.34f);
 
-    // Combine directional cast shadow + contact AO with floor clamp (never crushes to muddy black)
     const float totalOcc = saturate(max(castShadow, contactAo) + 0.30f * min(castShadow, contactAo));
     const float minVis = (shMode >= 2u) ? 0.36f : 0.48f;
     const float vis = max(1.0f - totalOcc * nearFade, minVis);
-    outShadow.write(half4(half(vis), 0.0h, 0.0h, 1.0h), gid);
+    outShadow.write(half4(half(vis), half(zC), 0.0h, 1.0h), gid);
 }
 
 static inline void shadow_bilateral_blur_axis(
-    texture2d<half,  access::read>  inSh,
-    texture2d<float, access::read>  inLinDepth,
-    texture2d<half,  access::write> outSh,
-    constant Nds3DShadowParams&     p,
+    texture2d<half, access::read>  inShDepth,
+    texture2d<half, access::write> outShDepth,
+    constant Nds3DShadowParams&    p,
     uint2 gid,
     int2 axis) {
     if (gid.x >= p.shWidth || gid.y >= p.shHeight) return;
 
-    const float zC = inLinDepth.read(gid).r;
+    const half2 self = inShDepth.read(gid).rg;
+    const float zC = float(self.g);
     if (zC <= 0.0f) {
-        outSh.write(half4(1.0h, 0.0h, 0.0h, 1.0h), gid);
+        outShDepth.write(half4(1.0h, -1.0h, 0.0h, 1.0h), gid);
         return;
     }
 
@@ -1292,61 +1301,61 @@ static inline void shadow_bilateral_blur_axis(
     const float invTol = 1.0f / (0.045f * zC + 1e-4f);
     constexpr float kW[3] = { 1.0f, 0.80f, 0.42f };
 
-    float acc = float(inSh.read(gid).r);
+    float acc = float(self.r);
     float wSum = 1.0f;
     for (int k = 1; k <= 2; ++k) {
         const float sw = kW[k];
         const int2 gpPos = clamp(int2(gid) + axis * k, int2(0), shMax);
-        const float zPos = inLinDepth.read(uint2(gpPos)).r;
+        const half2 sPos = inShDepth.read(uint2(gpPos)).rg;
+        const float zPos = float(sPos.g);
         if (zPos > 0.0f) {
-            const float w = sw * exp(-abs(zPos - zC) * invTol);
-            acc += float(inSh.read(uint2(gpPos)).r) * w;
+            const float x = abs(zPos - zC) * invTol;
+            const float w = sw / (1.0f + x + 0.5f * x * x);
+            acc += float(sPos.r) * w;
             wSum += w;
         }
         const int2 gpNeg = clamp(int2(gid) - axis * k, int2(0), shMax);
-        const float zNeg = inLinDepth.read(uint2(gpNeg)).r;
+        const half2 sNeg = inShDepth.read(uint2(gpNeg)).rg;
+        const float zNeg = float(sNeg.g);
         if (zNeg > 0.0f) {
-            const float w = sw * exp(-abs(zNeg - zC) * invTol);
-            acc += float(inSh.read(uint2(gpNeg)).r) * w;
+            const float x = abs(zNeg - zC) * invTol;
+            const float w = sw / (1.0f + x + 0.5f * x * x);
+            acc += float(sNeg.r) * w;
             wSum += w;
         }
     }
-    outSh.write(half4(half(saturate(acc / max(wSum, 1e-5f))), 0.0h, 0.0h, 1.0h), gid);
+    outShDepth.write(half4(half(saturate(acc / max(wSum, 1e-5f))), half(zC), 0.0h, 1.0h), gid);
 }
 
-// Pass 2: Horizontal 5-tap depth-guided bilateral blur on L2-cached quarter-res depth
+// Pass 2: Horizontal 5-tap depth-guided bilateral blur on single RG16Float shadow+depth texture
 kernel void nds3d_shadow_blur_h(
-    texture2d<half,  access::read>  inSh       [[texture(0)]],
-    texture2d<float, access::read>  inLinDepth [[texture(1)]],
-    texture2d<half,  access::write> outSh      [[texture(2)]],
-    constant Nds3DShadowParams&     p          [[buffer(0)]],
+    texture2d<half, access::read>  inShDepth  [[texture(0)]],
+    texture2d<half, access::write> outShDepth [[texture(1)]],
+    constant Nds3DShadowParams&    p          [[buffer(0)]],
     uint2 gid [[thread_position_in_grid]]) {
-    shadow_bilateral_blur_axis(inSh, inLinDepth, outSh, p, gid, int2(1, 0));
+    shadow_bilateral_blur_axis(inShDepth, outShDepth, p, gid, int2(1, 0));
 }
 
-// Pass 3: Vertical 5-tap depth-guided bilateral blur on L2-cached quarter-res depth
+// Pass 3: Vertical 5-tap depth-guided bilateral blur on single RG16Float shadow+depth texture
 kernel void nds3d_shadow_blur_v(
-    texture2d<half,  access::read>  inSh       [[texture(0)]],
-    texture2d<float, access::read>  inLinDepth [[texture(1)]],
-    texture2d<half,  access::write> outSh      [[texture(2)]],
-    constant Nds3DShadowParams&     p          [[buffer(0)]],
+    texture2d<half, access::read>  inShDepth  [[texture(0)]],
+    texture2d<half, access::write> outShDepth [[texture(1)]],
+    constant Nds3DShadowParams&    p          [[buffer(0)]],
     uint2 gid [[thread_position_in_grid]]) {
-    shadow_bilateral_blur_axis(inSh, inLinDepth, outSh, p, gid, int2(0, 1));
+    shadow_bilateral_blur_axis(inShDepth, outShDepth, p, gid, int2(0, 1));
 }
 
 static inline half aa_safe_luma(half4 c, half fallbackLuma) {
     return (c.a >= 0.5h) ? sh_luma(c.rgb) : fallbackLuma;
 }
 
-// Pass 4 (FUSED SINGLE FULL-RES PASS): High-Quality Subpixel Morphological Edge-Directed AA
-// (hardware bilinear TMU accelerated, alpha-cutout safe) + Depth-Guided Bilateral Shadow Upsample
-// + Colored Ambient Shadow Bounce. Replaces 4 separate full-res passes (-91% DRAM traffic!).
+// Pass 4 (FUSED SINGLE FULL-RES PASS): Progressive Subpixel Morphological Edge-Directed AA
+// + Depth-Guided Bilateral Shadow Upsample (single RG16Float read, zero exp()).
 kernel void nds3d_post_enhance(
     texture2d<half,  access::sample> inColor       [[texture(0)]],
     texture2d<float, access::read>   inDepth       [[texture(1)]],
-    texture2d<half,  access::read>   inShadow      [[texture(2)]],
-    texture2d<float, access::read>   inShadowDepth [[texture(3)]],
-    texture2d<half,  access::write>  outColor      [[texture(4)]],
+    texture2d<half,  access::read>   inShadowDepth [[texture(2)]],
+    texture2d<half,  access::write>  outColor      [[texture(3)]],
     constant Nds3DShadowParams&      p             [[buffer(0)]],
     uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= p.fbWidth || gid.y >= p.fbHeight) return;
@@ -1380,8 +1389,8 @@ kernel void nds3d_post_enhance(
         const half lMax = max(lM, max(max(lN, lS), max(lW, lE)));
         const half lRange = lMax - lMin;
 
-        const half edgeMin = (p.aaPreset >= 2u) ? 0.042h : 0.062h;
-        const half edgeRel = (p.aaPreset >= 2u) ? 0.11h  : 0.15h;
+        const half edgeMin = (p.aaPreset >= 2u) ? 0.050h : 0.068h;
+        const half edgeRel = (p.aaPreset >= 2u) ? 0.125h : 0.16h;
 
         if (lRange >= max(edgeMin, lMax * edgeRel)) {
             const half lNW = aa_safe_luma(inColor.sample(sLin, uv + float2(-invFb.x, -invFb.y)), lM);
@@ -1424,9 +1433,9 @@ kernel void nds3d_post_enhance(
             bool done1 = abs(lEnd1) >= gradScaled;
             bool done2 = abs(lEnd2) >= gradScaled;
 
-            const uint maxIter = (p.aaPreset >= 2u) ? 7u : 4u;
+            const uint maxIter = (p.aaPreset >= 2u) ? 3u : 2u;
             for (uint it = 0u; it < maxIter && (!done1 || !done2); ++it) {
-                const float stride = (it < 2u) ? 1.0f : ((it < 4u) ? 1.5f : 2.0f);
+                const float stride = (it == 0u) ? 1.5f : ((it == 1u) ? 2.5f : 4.0f);
                 if (!done1) {
                     uv1 -= tang * stride;
                     lEnd1 = aa_safe_luma(inColor.sample(sLin, uv1), lLocalAvg) - lLocalAvg;
@@ -1467,7 +1476,7 @@ kernel void nds3d_post_enhance(
         }
     }
 
-    // 2. Optional Depth-Guided Bilateral Upsample of Quarter-Res Realistic Shadows
+    // 2. Optional Depth-Guided Bilateral Upsample of Quarter-Res Realistic Shadows (single RG16Float read)
     if ((p.shadowMode & 3u) > 0u) {
         const float dC = inDepth.read(gid).r;
         if (!sh_is_sky_depth(dC, p.clearDepth)) {
@@ -1491,15 +1500,16 @@ kernel void nds3d_post_enhance(
             float wAcc = 0.0f;
             const float invTol = 1.0f / (0.050f * zC + 1e-4f);
             for (int i = 0; i < 4; ++i) {
-                const float zs = inShadowDepth.read(uint2(sc[i])).r;
-                const float dw = (zs > 0.0f) ? exp(-abs(zs - zC) * invTol) : 0.01f;
+                const half2 shd = inShadowDepth.read(uint2(sc[i])).rg;
+                const float zs = float(shd.g);
+                const float dw = (zs > 0.0f)
+                                     ? (1.0f / (1.0f + abs(zs - zC) * invTol + 0.5f * (abs(zs - zC) * invTol) * (abs(zs - zC) * invTol)))
+                                     : 0.01f;
                 const float w = bw[i] * dw + 1e-4f;
-                shAcc += float(inShadow.read(uint2(sc[i])).r) * w;
+                shAcc += float(shd.r) * w;
                 wAcc += w;
             }
             const half vis = half(saturate(shAcc / max(wAcc, 1e-5f)));
-            // When True 3D Sun Shadow Map is active, use clean linear cool-indigo ambient bounce
-            // so recessed doorway corners and tree undersides keep detail instead of crushing to black.
             const half3 deepShadow = ((p.shadowMode & 4u) != 0u)
                                          ? (rgb * half3(0.44h, 0.48h, 0.58h))
                                          : (rgb * (rgb * 0.22h + half3(0.14h, 0.17h, 0.28h)));
@@ -1628,8 +1638,8 @@ static inline half4 apply_nds3d_enhanced_lighting(half4 baseCol,
         N = -N;
     }
 
-    const float3 L = normalize(enh.sunDir.xyz);
-    const float3 W_up = normalize(enh.groundUp.xyz);
+    const float3 L = enh.sunDir.xyz;
+    const float3 W_up = enh.groundUp.xyz;
     const float ndl = dot(N, L);
     half3 rgb = clamp(baseCol.rgb, half3(0.0h), half3(1.0h));
 
@@ -1639,33 +1649,45 @@ static inline half4 apply_nds3d_enhanced_lighting(half4 baseCol,
                               smoothstep(0.22h, 0.46h, warmMax - rgb.b);
     const half shadeScale = 1.0h - emissiveKeep * 0.85h;
 
-    // A. True 3D Sun Shadow Map (2048x2048 texel-snapped, 16-tap IGN-rotated Vogel disk hardware PCF)
+    // A. True 3D Sun Shadow Map (1536x1536 Depth16Unorm texel-snapped, 4-tap IGN-rotated Vogel hardware PCF)
     float sunVis = 1.0f;
     if ((enh.flags & 1u) != 0u) {
-        const float nBiasMul = isDecal ? 1.85f : 1.0f;
-        const float3 Esh = in.eyePos + N * (enh.params.w * nBiasMul) + L * (enh.params.w * 0.55f);
-        const float4 sc = enh.sunVP * float4(Esh, 1.0f);
-        // Metal Y-flip: clip +Y is top row 0 in shadow texture
-        const float2 suv = float2(sc.x * 0.5f + 0.5f, 0.5f - sc.y * 0.5f);
-        const float refZ = sc.z - (0.00055f + (1.0f - saturate(ndl)) * 0.0012f);
+        if (ndl <= -0.45f) {
+            sunVis = 0.66f;
+        } else if (shadeScale >= 0.16h) {
+            const float nBiasMul = isDecal ? 1.85f : 1.0f;
+            const float3 Esh = in.eyePos + N * (enh.params.w * nBiasMul) + L * (enh.params.w * 0.55f);
+            const float4 sc = enh.sunVP * float4(Esh, 1.0f);
+            // Metal Y-flip: clip +Y is top row 0 in shadow texture
+            const float2 suv = float2(sc.x * 0.5f + 0.5f, 0.5f - sc.y * 0.5f);
+            const float refZ = sc.z - (0.00055f + (1.0f - saturate(ndl)) * 0.0012f);
 
-        if (suv.x > 0.005f && suv.x < 0.995f && suv.y > 0.005f && suv.y < 0.995f &&
-            refZ > 0.0f && refZ < 0.999f) {
-            constexpr sampler sShadow(coord::normalized, address::clamp_to_edge, filter::linear, compare_func::less);
-            const float baseAng = fract(52.9829189f * fract(dot(in.position.xy, float2(0.06711056f, 0.00583715f)))) * 6.2831853f;
-            const float radius = enh.params.z * 2.65f;
-            float pcfAcc = 0.0f;
-            for (uint i = 0u; i < 16u; ++i) {
-                const float r = sqrt((float(i) + 0.5f) * (1.0f / 16.0f)) * radius;
-                const float a = baseAng + float(i) * 2.39996323f; // Golden angle
-                pcfAcc += sunShadowMap.sample_compare(sShadow, suv + float2(cos(a), sin(a)) * r, refZ);
+            if (suv.x > 0.005f && suv.x < 0.995f && suv.y > 0.005f && suv.y < 0.995f &&
+                refZ > 0.0f && refZ < 0.999f) {
+                constexpr sampler sShadow(coord::normalized, address::clamp_to_edge, filter::linear, compare_func::less);
+                const float baseAng = fract(52.9829189f * fract(dot(in.position.xy, float2(0.06711056f, 0.00583715f)))) * 6.2831853f;
+                constexpr float2 kVogel4[4] = {
+                    float2( 0.3536f,  0.0000f),
+                    float2(-0.4515f,  0.4136f),
+                    float2( 0.0691f, -0.7875f),
+                    float2( 0.5689f,  0.7425f)
+                };
+                float cAng;
+                const float sAng = sincos(baseAng, cAng);
+                const float radius = enh.params.z * 2.15f;
+                float pcfAcc = 0.0f;
+                for (uint i = 0u; i < 4u; ++i) {
+                    const float2 o = kVogel4[i];
+                    const float2 rotOff = float2(o.x * cAng - o.y * sAng, o.x * sAng + o.y * cAng) * radius;
+                    pcfAcc += sunShadowMap.sample_compare(sShadow, suv + rotOff, refZ);
+                }
+                const float pcfVis = pcfAcc * 0.25f;
+                const float edgeFade = 1.0f - smoothstep(0.84f, 0.995f, max(abs(sc.x), abs(sc.y)));
+                sunVis = mix(1.0f, pcfVis, edgeFade);
             }
-            const float pcfVis = pcfAcc * (1.0f / 16.0f);
-            const float edgeFade = 1.0f - smoothstep(0.84f, 0.995f, max(abs(sc.x), abs(sc.y)));
-            sunVis = mix(1.0f, pcfVis, edgeFade);
+            // Gentle back-face terminator so fronts/faces stay bright while trunks/heads round smoothly
+            sunVis = min(sunVis, smoothstep(-0.48f, -0.08f, ndl) * 0.34f + 0.66f);
         }
-        // Gentle back-face terminator so fronts/faces stay bright while trunks/heads round smoothly
-        sunVis = min(sunVis, smoothstep(-0.48f, -0.08f, ndl) * 0.34f + 0.66f);
     }
 
     // B. Crease-aware Smooth Vertex Normal Shading (wrap diffuse + auto ground-up hemisphere bounce)
@@ -1688,7 +1710,8 @@ static inline half4 apply_nds3d_enhanced_lighting(half4 baseCol,
     // D. Subtle Rim Light (suppressed on upward ground relative to detected ground-up vector)
     if ((enh.flags & 2u) != 0u) {
         const half ndv = half(saturate(dot(N, V)));
-        const half rim = pow(1.0h - ndv, 3.0h);
+        const half f = 1.0h - ndv;
+        const half rim = f * f * f;
         const half groundSuppress = 1.0h - smoothstep(0.62h, 0.88h, half(dot(N, W_up)));
         const half sunMask = mix(0.30h, 1.0h, half(saturate(ndl * 0.65f + 0.55f))) *
                              mix(0.35h, 1.0h, half(sunVis));
