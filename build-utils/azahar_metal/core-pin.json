@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 51981034924,
-  "job": 160717308646,
+  "run": 52005691438,
+  "job": 160796018640,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17924549832,
-  "name": "AzaharMetalCore-bd397351fc973400f3e8dc258dca7a50e94c9193",
-  "bytes": 8196112,
-  "sha256": "74ca019666c19d665e5cdd5c22aacc1faf067ff08c45ef1fdeda3159337e85c0",
-  "expiresAt": "2027-01-09T17:18:16Z",
+  "artifact": 17934422034,
+  "name": "AzaharMetalCore-25c6f88e5dfe511a5220f3a92347b166a55fae67",
+  "bytes": 8199401,
+  "sha256": "aa7061b6fcb0203d7f893aac098010807f0479c16cd6ac92c85e1c34d99058ac",
+  "expiresAt": "2027-01-09T20:45:39Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "0a78ac4406459251cf4709e21c61710d4c16bca6b2efb5776bb31a2fec70d99d",
-      "bytes": 31794592
+      "sha256": "e4db2d60968e00d9b019dd08a344572559b4a023e2c592eb6c0492aa9c17ecc2",
+      "bytes": 31794784
     }
   },
   "metallib": {
     "sha256": "3634144e82597d712352d153d93ed0202c9c60dbe3e86fc00e3ed362cb399735",
     "bytes": 145318
   },
-  "packagedFingerprint": "b32a0b5bd1ffca7eb966c9eddc1ded82ebd5db4c8d8e46cd49c2c7f7f3c9e562",
+  "packagedFingerprint": "80de018e0acdd34f0b38954f204d8728cbfe55b8b3feb77d99401e3872bc10c4",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 51947031226,
-    "artifact": 17912141405,
-    "packagedFingerprint": "f0197f46e42958afbfa69a2ca33fa3bb4f8995609c83e98f988ab596bbbec785",
-    "reason": "rc81: early-return after discard_fragment, FP16 lighting/LUT/quaternion/primary_color fast paths, cache v6/v10 bump, and per-texture Metal 4 hazard tracking"
+    "run": 51981034924,
+    "artifact": 17924549832,
+    "packagedFingerprint": "b32a0b5bd1ffca7eb966c9eddc1ded82ebd5db4c8d8e46cd49c2c7f7f3c9e562",
+    "reason": "rc82: compile-time Shadow2DUnshadowed elimination, uploaded texture min_alpha + TEV alpha interval fold, 1-level lod_free override, and Metal 4 hazard table cap 128"
   }
 }
