@@ -573,6 +573,14 @@ private:
   static s32 EndBlockChained(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   [[gnu::cold]] static s32 ExecuteFusedPsqSeqChained(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   static s32 ExecuteFusedGpCopyChained(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
+  static s32 StoreLoopFillChained(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
+  static s32 CopyLoopFastChained(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
+  static s32 CacheLoopFlushChained(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
+  static s32 CheckIdleChained(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
+  static s32 FastForwardCtrIdleChained(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
+  static s32 InterpretWritePcChained(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
+  static s32 InterpretFPRFElimChained(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
+  [[gnu::cold]] static s32 InterpretFPRFElimChainedDisasm(std::ostream& stream, const void* payload);
   // iCube: chain-capable forms of the generic and the specialized non-terminal records.
   static s32 InterpretChained(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   [[gnu::cold]] static s32 InterpretChained(std::ostream& stream, const void* payload);
