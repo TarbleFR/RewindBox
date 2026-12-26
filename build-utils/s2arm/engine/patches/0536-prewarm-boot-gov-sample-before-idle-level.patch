@@ -1,0 +1,16 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index ae4be7d..54d7de8 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -23376,6 +23376,11 @@ static void rb_run_tiers(NSArray<NSString *> *paths) {
+         atomic_store(&rb_tier_cold_active,phase!=0);
+         __block _Atomic long next=0;
+         if (!phase && ecore && !rb_ecore_shaders_on() && rb_warm_idle_default_on() && !rb_ref_path()) {
++            // RewindBox (patch 0536): rb_gov_plan is statically initialized to RB_GOV_WARN.
++            // Sample the memory governor once before rb_warm_idle_level() so boot prewarm
++            // immediately starts in userInitiated_idle (3 workers) instead of trapping step 0
++            // in utility (2 workers) for >2 s before f=72 (Seg 73: L450 utility -> L452 tier=0 -> 3 723.6 ms stall).
++            if (rb_gov_on()) rb_gov_sample(0);
+             int idleLevel = rb_warm_idle_level();
+             for (unsigned step = 0; tasks.count && !nvn_be_stopping() && !dm_gfx_session_stopping(); ++step) {
+                 BOOL canStepUp = step < 64;
