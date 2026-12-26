@@ -88,7 +88,7 @@ void CachedInterpreterCodeBlock::PoisonMemory()
   DEBUG_ASSERT(reinterpret_cast<std::uintptr_t>(region) % alignof(AnyCallback) == 0);
   DEBUG_ASSERT(region_size % sizeof(AnyCallback) == 0);
   const auto poisoned = reinterpret_cast<AnyCallback>(
-      reinterpret_cast<std::uintptr_t>(std::bit_cast<AnyCallback>(&PoisonCallback)) |
+      reinterpret_cast<std::uintptr_t>(static_cast<NonChainCallback>(&PoisonCallback)) |
       NONCHAIN_TAG);
   std::fill(reinterpret_cast<AnyCallback*>(region),
             reinterpret_cast<AnyCallback*>(region + region_size), poisoned);
