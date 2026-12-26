@@ -114,11 +114,11 @@ class Settings(unittest.TestCase):
         self.assertEqual(PLUGIN.count('S2ArmGuestFileSpace();'), 1)
 
     def test_the_launch_selects_park_compatible_workgroup_default(self):
-        # Engine patches 0532 + 0535 make the adaptive 30 Hz frame workgroup ("auto") park-safe while keeping explicit A/B values before dlopen.
+        # IPA 783: the active frame workgroup refused the park. Preserve explicit A/B values before dlopen.
         launch = PLUGIN.index('- (NSDictionary *)runLaunchWithGid')
         park = PLUGIN.index('setenv("S2A_RB_PARK_COMPAT", "1", 0);', launch)
         mode = PLUGIN.index('BOOL parkEnabled = parkCompat && strcmp(parkCompat, "1") == 0;', park)
-        wg = PLUGIN.index('setenv("S2A_WORKGROUP", parkEnabled ? "auto" : "1", 0);', mode)
+        wg = PLUGIN.index('setenv("S2A_WORKGROUP", parkEnabled ? "0" : "1", 0);', mode)
         self.assertLess(PLUGIN.index('setenv("MTL_SHADER_CACHE_SIZE"', launch), park)
         self.assertLess(wg, PLUGIN.index('dlopen(enginePath', launch))
         self.assertEqual(PLUGIN.count('setenv("S2A_WORKGROUP"'), 1)
