@@ -237,7 +237,7 @@ declarations = r'''
 class AliveContext extends Fake implements BuildContext {@override bool get mounted=>true;}
 class SystemModel {final String folderName;SystemModel([this.folderName='switch']);}
 class GameModel {String romPath='/local/game.nro';}
-class GameLaunchResult {final bool success;final String? errorMessage,errorDetails;GameLaunchResult.failure(this.errorMessage,[this.errorDetails]):success=false;}
+class GameLaunchResult {final bool success;final String? errorMessage,errorDetails;GameLaunchResult.failure(this.errorMessage,[this.errorDetails]):success=false;GameLaunchResult.cancelled():success=false,errorMessage=null,errorDetails=null;}
 class GameLaunchManager {static final instance=GameLaunchManager._();factory GameLaunchManager()=>instance;GameLaunchManager._();bool refused=false;void markInitializationFailed({required bool nativeStillActive}){refused=true;}}
 class FrontendMediaGate {static final instance=FrontendMediaGate();int owners=0;Future<void> hold(Object o)async{owners++;}Future<void> get quiet async{}void release(Object o){owners--;}}
 class EmulatorMemoryCleanup {static void releaseFrontendCaches({required String stage}){}static Future<bool> confirmPreLaunchMemorySafety(BuildContext c,{required String systemFolderName})async=>true;}
