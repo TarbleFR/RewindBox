@@ -1421,9 +1421,14 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
             // Only step 120 Hz down to 2x ProMotion pacing on real async queue saturation or
             // drawable/slot stalls — never punish smooth 110-120 FPS (slot=0, nd<1 ms) during
             // normal Apple Silicon AGX DVFS or transient 2-tick presentQ4_/q4_ overlap.
+            const bool gpuBusyForNd = (fiGpuLoadEma_ > 0.78) ||
+                                      (asyncPresGpuMs > 6.0) ||
+                                      (fiSlotWaitEmaMs_ > 0.5) ||
+                                      (asyncBpTicks >= 2u);
             const bool highHzPressure = !inResumeGrace && (
                 (asyncPresGpuMs > 11.0) ||
-                (asyncPresNdMs > 3.5) ||
+                (asyncPresNdMs > 3.5 && gpuBusyForNd) ||
+                (asyncPresNdMs > 10.0) ||
                 (fiSlotWaitEmaMs_ > 2.0) ||
                 (asyncBpTicks >= 4u) ||
                 ((fiGpuLoadEma_ > 0.96) &&
@@ -1431,7 +1436,7 @@ bool MetalPresenter::EvaluateFiPreGuards(const PresentFrameInput& input,
             const bool severe120Stall = !inResumeGrace && (
                 (fiSlotWaitEmaMs_ > 5.0) ||
                 (asyncPresGpuMs > 15.0) ||
-                (asyncPresNdMs > 8.0));
+                (asyncPresNdMs > 8.0 && gpuBusyForNd));
             if (highHzPressure) {
                 fiRateHealthyStreak_ = 0u;
                 fiRateOverStreak_ += severe120Stall ? 5u : 1u;
