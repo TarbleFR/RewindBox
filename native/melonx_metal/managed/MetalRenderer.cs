@@ -641,6 +641,7 @@ internal sealed class MetalRenderer : IRenderer
         if (flushNow)
         {
             _pipeline.NotifyCommandBufferCommitted();
+            _counterPool.Update();
         }
     }
 

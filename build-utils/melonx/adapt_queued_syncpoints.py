@@ -37,7 +37,7 @@ QUEUE_MEMBERS = '''
         // RewindBox (Hogwarts policy): syncpoint increments queued behind their occlusion reports, in command order,
         // on the GPU thread only (docs/melonx-optimization-map-2026-11-03.md, design of #2). Off: the path above.
         public static bool QueueSyncpointsBehindReports { get; set; }
-        private const double QueuedSyncpointMaxAgeMs = 50;
+        private const double QueuedSyncpointMaxAgeMs = 250;
         private readonly Queue<(uint Syncpoint, DeferredCounterReport[] Reports, long Timestamp)> _queuedSyncpoints = new();
         private long _syncpointsQueued, _syncpointsReady, _syncpointsByWait, _syncpointsByIncrement, _syncpointsByAge, _deepestSyncpointQueue;
         private double _oldestQueuedSyncpointMs;

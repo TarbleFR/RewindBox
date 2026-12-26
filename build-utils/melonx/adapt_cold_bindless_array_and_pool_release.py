@@ -422,8 +422,9 @@ ADC_TRIM_OLD = '''        public ulong Trim(MemoryPressureLevel level, bool free
         {
             LastTrimKeptBytes = 0;'''
 
-ADC_TRIM_NEW = '''        private const int MaxColdFlushCountPerPass = 64;
-        private const ulong MaxColdFlushBytesPerPass = 64UL * 1024 * 1024;
+ADC_TRIM_NEW = '''        private const int MaxColdFlushCountPerPass = 4;
+        private const ulong MaxColdFlushBytesPerPass = 16UL * 1024 * 1024;
+        private const ulong MinColdFlushTextureBytes = 256UL * 1024;
 
         public ulong LastTrimColdFlushedBytes { get; private set; }
 
@@ -509,6 +510,7 @@ ADC_UNREF_NEW = '''        private void TrimUnreferencedTextures(ulong target, b
                     !flush &&
                     isModified &&
                     coldFlushAgeSeconds > 0 &&
+                    texture.CacheSize >= MinColdFlushTextureBytes &&
                     texture.LastUseEpoch > 0 &&
                     currentEpoch >= texture.LastUseEpoch &&
                     currentEpoch - texture.LastUseEpoch >= coldFlushAgeSeconds &&
