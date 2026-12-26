@@ -4114,6 +4114,48 @@ inline s32 CachedInterpreter::LoadStoreFastColdBody(PowerPC::PowerPCState& ppc_s
   }
   else
   {
+    if constexpr (kind == CIMemKind::LWZ || kind == CIMemKind::LHZ || kind == CIMemKind::LHA ||
+                  kind == CIMemKind::STW || kind == CIMemKind::STH || kind == CIMemKind::LFS ||
+                  kind == CIMemKind::STFS || kind == CIMemKind::LFD || kind == CIMemKind::STFD)
+    {
+      const UGeckoInstruction inst = operands.inst;
+      const bool indexed = inst.OPCD == 31;
+      const bool update = indexed ? ((inst.SUBOP10 >> 5) & 1) != 0 : (inst.OPCD & 1) != 0;
+      const u32 base = (inst.RA == 0) ? 0u : ppc_state.gpr[inst.RA];
+      const u32 ea = base + (indexed ? ppc_state.gpr[inst.RB] : static_cast<u32>(s32{inst.SIMM_16}));
+      constexpr u32 size = (kind == CIMemKind::LFD || kind == CIMemKind::STFD) ? 8u :
+                           (kind == CIMemKind::LHZ || kind == CIMemKind::LHA || kind == CIMemKind::STH) ? 2u : 4u;
+      constexpr bool is_store = (kind == CIMemKind::STW || kind == CIMemKind::STH ||
+                                 kind == CIMemKind::STFS || kind == CIMemKind::STFD);
+      u8* const page = CI_PagePtr(ci_pages, ea);
+      const u32 offset = ea & CI_PAGE_OFFSET_MASK;
+      if (page != nullptr && !ppc_state.msr.LE && offset <= PowerPC::BAT_PAGE_SIZE - size &&
+          (!is_store || !CI_IsWriteInhibitedPage(ci_dbat, ea)))
+      {
+        u8* const host = page + offset;
+        if constexpr (kind == CIMemKind::LWZ)
+          ppc_state.gpr[inst.RD] = Common::swap32(CI_ReadHost<u32>(host));
+        else if constexpr (kind == CIMemKind::LHZ)
+          ppc_state.gpr[inst.RD] = static_cast<u32>(Common::swap16(CI_ReadHost<u16>(host)));
+        else if constexpr (kind == CIMemKind::LHA)
+          ppc_state.gpr[inst.RD] = static_cast<u32>(static_cast<s32>(static_cast<s16>(Common::swap16(CI_ReadHost<u16>(host)))));
+        else if constexpr (kind == CIMemKind::STW)
+          CI_WriteHost<u32>(host, Common::swap32(ppc_state.gpr[inst.RS]));
+        else if constexpr (kind == CIMemKind::STH)
+          CI_WriteHost<u16>(host, Common::swap16(static_cast<u16>(ppc_state.gpr[inst.RS])));
+        else if constexpr (kind == CIMemKind::LFS)
+          ppc_state.ps[inst.FD].Fill(CI_FastConvertToDouble(Common::swap32(CI_ReadHost<u32>(host))));
+        else if constexpr (kind == CIMemKind::STFS)
+          CI_WriteHost<u32>(host, Common::swap32(ConvertToSingle(ppc_state.ps[inst.FS].PS0AsU64())));
+        else if constexpr (kind == CIMemKind::LFD)
+          ppc_state.ps[inst.FD].SetPS0(Common::swap64(CI_ReadHost<u64>(host)));
+        else if constexpr (kind == CIMemKind::STFD)
+          CI_WriteHost<u64>(host, Common::swap64(ppc_state.ps[inst.FS].PS0AsU64()));
+        if (update)
+          ppc_state.gpr[inst.RA] = ea;
+        CI_CHAIN_EXIT(payload, sizeof(Record));
+      }
+    }
     Interpreter::GetInterpreterOp(operands.inst)(*s_interpreter, operands.inst);
   }
   CI_CHAIN_EXIT(payload, sizeof(Record));
@@ -5542,12 +5584,12 @@ inline bool CI_MicroMemAccess(PowerPC::PowerPCState& ppc_state, const MicroOpPay
 // is always correct. Out of line on purpose: this is where the calls live.
 template <CIMemKind kind, bool indexed, bool update>
 [[gnu::noinline]] void CI_SlowMem(PowerPC::PowerPCState& ppc_state, const MicroOpPayload& m,
-                                  const u32* ci_dbat)
+                                  const void* const* ci_pages, const u32* ci_dbat)
 {
+  const u32 ea = CI_MicroMemEA<indexed>(ppc_state, m);
   if constexpr (!update &&
                 (kind == CIMemKind::STW || kind == CIMemKind::STH || kind == CIMemKind::STB))
   {
-    const u32 ea = CI_MicroMemEA<indexed>(ppc_state, m);
     int stored;
     if constexpr (kind == CIMemKind::STW)
       stored = CI_GatherPipeFastStore<u32>(ppc_state, ci_dbat, ea, ppc_state.gpr[m.rd]);
@@ -5567,6 +5609,35 @@ template <CIMemKind kind, bool indexed, bool update>
       s_gpfifo->FastCheckGatherPipe();
     if (stored != 0)
       return;
+  }
+  // RewindBox CIR+: handle unaligned intra-page RAM accesses on the cold path (0 hot-path tax).
+  if constexpr (kind == CIMemKind::LWZ || kind == CIMemKind::LHZ || kind == CIMemKind::LHA ||
+                kind == CIMemKind::STW || kind == CIMemKind::STH)
+  {
+    constexpr u32 size = (kind == CIMemKind::LWZ || kind == CIMemKind::STW) ? 4u : 2u;
+    u8* const page = CI_PagePtr(ci_pages, ea);
+    const u32 offset = ea & CI_PAGE_OFFSET_MASK;
+    if (page != nullptr && !ppc_state.msr.LE && offset <= PowerPC::BAT_PAGE_SIZE - size)
+    {
+      constexpr bool is_store = (kind == CIMemKind::STW || kind == CIMemKind::STH);
+      if (!is_store || !CI_IsWriteInhibitedPage(ci_dbat, ea))
+      {
+        u8* const host = page + offset;
+        if constexpr (kind == CIMemKind::LWZ)
+          ppc_state.gpr[m.rd] = Common::swap32(CI_ReadHost<u32>(host));
+        else if constexpr (kind == CIMemKind::LHZ)
+          ppc_state.gpr[m.rd] = static_cast<u32>(Common::swap16(CI_ReadHost<u16>(host)));
+        else if constexpr (kind == CIMemKind::LHA)
+          ppc_state.gpr[m.rd] = static_cast<u32>(static_cast<s32>(static_cast<s16>(Common::swap16(CI_ReadHost<u16>(host)))));
+        else if constexpr (kind == CIMemKind::STW)
+          CI_WriteHost<u32>(host, Common::swap32(ppc_state.gpr[m.rd]));
+        else
+          CI_WriteHost<u16>(host, Common::swap16(static_cast<u16>(ppc_state.gpr[m.rd])));
+        if constexpr (update)
+          ppc_state.gpr[m.ra] = ea;
+        return;
+      }
+    }
   }
   const UGeckoInstruction inst{m.imm};
   // RewindBox CIR+: compile-time direct Interpreter::* dispatch avoids GetInterpreterOp table
@@ -6375,14 +6446,14 @@ struct CachedInterpreter::MicroOpHandlers
   template <CIMemKind second, bool indexed = false>
   [[gnu::noinline]] static s32 PairSlowSecond(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
   {
-    CI_SlowMem<second, indexed, false>(ppc_state, static_cast<const MicroOpPayload*>(payload)[1], ci_dbat);
+    CI_SlowMem<second, indexed, false>(ppc_state, static_cast<const MicroOpPayload*>(payload)[1], ci_pages, ci_dbat);
     CI_CHAIN_EXIT(payload, kPairSize);
   }
   template <CIMemKind first, Body second, bool indexed = false>
   [[gnu::noinline]] static s32 PairSlowFirstThen(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
   {
     const auto* const p = static_cast<const MicroOpPayload*>(payload);
-    CI_SlowMem<first, indexed, false>(ppc_state, p[0], ci_dbat);
+    CI_SlowMem<first, indexed, false>(ppc_state, p[0], ci_pages, ci_dbat);
     second(ppc_state, p[1]);
     CI_CHAIN_EXIT(payload, kPairSize);
   }
@@ -6391,9 +6462,9 @@ struct CachedInterpreter::MicroOpHandlers
   [[gnu::noinline]] static s32 PairSlowFirstThenMem(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
   {
     const auto* const p = static_cast<const MicroOpPayload*>(payload);
-    CI_SlowMem<first, false, false>(ppc_state, p[0], ci_dbat);
+    CI_SlowMem<first, false, false>(ppc_state, p[0], ci_pages, ci_dbat);
     if (!CI_MicroMemAccess<second, false, false>(ppc_state, p[1], ci_pages, ci_dbat))
-      CI_SlowMem<second, false, false>(ppc_state, p[1], ci_dbat);
+      CI_SlowMem<second, false, false>(ppc_state, p[1], ci_pages, ci_dbat);
     CI_CHAIN_EXIT(payload, kPairSize);
   }
 
@@ -6441,7 +6512,7 @@ struct CachedInterpreter::MicroOpHandlers
   template <CIMemKind kind, bool indexed, bool update>
   [[gnu::noinline]] static s32 MemSlow(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
   {
-    CI_SlowMem<kind, indexed, update>(ppc_state, *static_cast<const MicroOpPayload*>(payload), ci_dbat);
+    CI_SlowMem<kind, indexed, update>(ppc_state, *static_cast<const MicroOpPayload*>(payload), ci_pages, ci_dbat);
     CI_MICRO_NEXT();
   }
 };
@@ -6681,10 +6752,10 @@ std::span<const CachedInterpreter::AnyCallback> CachedInterpreter::GetMicroOpCal
 {
   const auto& ops = *static_cast<const StackFrameOpOperands*>(payload);
   const MicroOpPayload m0 = {ops.ra, ops.ra, 0, 0, CI_MakeDForm(37, ops.ra, ops.ra, ops.d0)};
-  CI_SlowMem<CIMemKind::STW, false, true>(ppc_state, m0, ci_dbat);
+  CI_SlowMem<CIMemKind::STW, false, true>(ppc_state, m0, ci_pages, ci_dbat);
   ppc_state.gpr[ops.rt] = LR(ppc_state);
   const MicroOpPayload m2 = {ops.rt, ops.ra, 0, 0, CI_MakeDForm(36, ops.rt, ops.ra, ops.d1)};
-  CI_SlowMem<CIMemKind::STW, false, false>(ppc_state, m2, ci_dbat);
+  CI_SlowMem<CIMemKind::STW, false, false>(ppc_state, m2, ci_pages, ci_dbat);
   CI_CHAIN_EXIT(payload, sizeof(StackFrameOpOperands));
 }
 
@@ -6714,7 +6785,7 @@ s32 CachedInterpreter::PrologueStwuMflrStw(PowerPC::PowerPCState& ppc_state, con
 {
   const auto& ops = *static_cast<const StackFrameOpOperands*>(payload);
   const MicroOpPayload m0 = {ops.rt, ops.ra, 0, 0, CI_MakeDForm(32, ops.rt, ops.ra, ops.d0)};
-  CI_SlowMem<CIMemKind::LWZ, false, false>(ppc_state, m0, ci_dbat);
+  CI_SlowMem<CIMemKind::LWZ, false, false>(ppc_state, m0, ci_pages, ci_dbat);
   LR(ppc_state) = ppc_state.gpr[ops.rt];
   ppc_state.gpr[ops.ra] += static_cast<u32>(s32{ops.d1});
   CI_CHAIN_EXIT(payload, sizeof(StackFrameOpOperands));
@@ -6758,7 +6829,7 @@ s32 CachedInterpreter::EpilogueLwzMtlrAddi(PowerPC::PowerPCState& ppc_state, con
   const auto& ops = *static_cast<const EpilogueBlrLinkOperands*>(payload);
   const MicroOpPayload m0 = {ops.frame.rt, ops.frame.ra, 0, 0,
                              CI_MakeDForm(32, ops.frame.rt, ops.frame.ra, ops.frame.d0)};
-  CI_SlowMem<CIMemKind::LWZ, false, false>(ppc_state, m0, ci_dbat);
+  CI_SlowMem<CIMemKind::LWZ, false, false>(ppc_state, m0, ci_pages, ci_dbat);
   const u32 val = ppc_state.gpr[ops.frame.rt];
   LR(ppc_state) = val;
   ppc_state.gpr[ops.frame.ra] += static_cast<u32>(s32{ops.frame.d1});
@@ -6796,7 +6867,7 @@ s32 CachedInterpreter::EpilogueBlrLink(PowerPC::PowerPCState& ppc_state, const v
 [[gnu::cold, gnu::noinline]] s32 CachedInterpreter::OpBlrLinkLwzCold(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
 {
   const auto& ops = *static_cast<const OpBlrLinkOperands*>(payload);
-  CI_SlowMem<CIMemKind::LWZ, false, false>(ppc_state, ops.op, ci_dbat);
+  CI_SlowMem<CIMemKind::LWZ, false, false>(ppc_state, ops.op, ci_pages, ci_dbat);
   const u32 next_pc = LR(ppc_state) & ~u32{3};
   CI_FOLLOW_BLR_EXIT(ops.link, next_pc);
 }
@@ -6923,10 +6994,60 @@ template <int kind>
 [[gnu::cold, gnu::noinline]] s32 CachedInterpreter::QuadMemCold(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
 {
   const auto& ops = *static_cast<const QuadMemOperands*>(payload);
+  // RewindBox CIR+: same-address gather-pipe burst (STW/STFS/STFD) in one check.
+  if constexpr (kind == 1 || kind == 3 || kind == 5)
+  {
+    constexpr u32 gp_size = (kind == 5) ? 8u : 4u;
+    const u32 ea0 = ppc_state.gpr[ops.ra] + static_cast<u32>(s32{ops.off[0]});
+    const bool same_off = (ops.off[1] == ops.off[0]) && (ops.off[2] == ops.off[0]) &&
+                          (ops.count < 4 || ops.off[3] == ops.off[0]);
+    if (same_off && !ppc_state.msr.LE && (ea0 & 3u) == 0 &&
+        (ea0 & 0xFFFu) + gp_size <= 0x1000u && CI_IsGatherPipeWrite(ci_dbat, ea0))
+    {
+      u8* gp = ppc_state.gather_pipe_ptr;
+      for (u32 k = 0; k < ops.count; ++k)
+      {
+        if constexpr (kind == 1)
+        {
+          const u32 v = Common::swap32(ppc_state.gpr[ops.regs[k]]);
+          std::memcpy(gp, &v, sizeof(v));
+          gp += sizeof(v);
+        }
+        else if constexpr (kind == 3)
+        {
+          const u32 v = Common::swap32(ConvertToSingle(ppc_state.ps[ops.regs[k]].PS0AsU64()));
+          std::memcpy(gp, &v, sizeof(v));
+          gp += sizeof(v);
+        }
+        else
+        {
+          const u64 v = Common::swap64(ppc_state.ps[ops.regs[k]].PS0AsU64());
+          std::memcpy(gp, &v, sizeof(v));
+          gp += sizeof(v);
+        }
+        if (static_cast<std::size_t>(gp - ppc_state.gather_pipe_base_ptr) >= GPFifo::GATHER_PIPE_SIZE)
+        {
+          ppc_state.gather_pipe_ptr = gp;
+          s_gpfifo->FastCheckGatherPipe();
+          gp = ppc_state.gather_pipe_ptr;
+        }
+      }
+      ppc_state.gather_pipe_ptr = gp;
+      CI_CHAIN_EXIT(payload, sizeof(QuadMemOperands));
+    }
+  }
   for (u32 k = 0; k < ops.count; ++k)
   {
     if constexpr (kind == 0)
     {
+      const u32 ea = ppc_state.gpr[ops.ra] + static_cast<u32>(s32{ops.off[k]});
+      u8* const page = CI_PagePtr(ci_pages, ea);
+      const u32 offset = ea & CI_PAGE_OFFSET_MASK;
+      if (page != nullptr && !ppc_state.msr.LE && offset <= PowerPC::BAT_PAGE_SIZE - 4)
+      {
+        ppc_state.gpr[ops.regs[k]] = Common::swap32(CI_ReadHost<u32>(page + offset));
+        continue;
+      }
       const UGeckoInstruction inst{CI_MakeDForm(32, ops.regs[k], ops.ra, ops.off[k])};
       Interpreter::lwz(*s_interpreter, inst);
     }
@@ -6934,11 +7055,28 @@ template <int kind>
     {
       const UGeckoInstruction inst{CI_MakeDForm(36, ops.regs[k], ops.ra, ops.off[k])};
       const u32 ea = ppc_state.gpr[ops.ra] + static_cast<u32>(s32{ops.off[k]});
-      if (!CI_TryGatherPipeStore<CIMemKind::STW>(ppc_state, ci_dbat, inst, ea))
-        Interpreter::stw(*s_interpreter, inst);
+      if (CI_TryGatherPipeStore<CIMemKind::STW>(ppc_state, ci_dbat, inst, ea))
+        continue;
+      u8* const page = CI_PagePtr(ci_pages, ea);
+      const u32 offset = ea & CI_PAGE_OFFSET_MASK;
+      if (page != nullptr && !ppc_state.msr.LE && offset <= PowerPC::BAT_PAGE_SIZE - 4 &&
+          !CI_IsWriteInhibitedPage(ci_dbat, ea))
+      {
+        CI_WriteHost<u32>(page + offset, Common::swap32(ppc_state.gpr[ops.regs[k]]));
+        continue;
+      }
+      Interpreter::stw(*s_interpreter, inst);
     }
     else if constexpr (kind == 2)
     {
+      const u32 ea = ppc_state.gpr[ops.ra] + static_cast<u32>(s32{ops.off[k]});
+      u8* const page = CI_PagePtr(ci_pages, ea);
+      const u32 offset = ea & CI_PAGE_OFFSET_MASK;
+      if (page != nullptr && !ppc_state.msr.LE && offset <= PowerPC::BAT_PAGE_SIZE - 4)
+      {
+        ppc_state.ps[ops.regs[k]].Fill(CI_FastConvertToDouble(Common::swap32(CI_ReadHost<u32>(page + offset))));
+        continue;
+      }
       const UGeckoInstruction inst{CI_MakeDForm(48, ops.regs[k], ops.ra, ops.off[k])};
       Interpreter::lfs(*s_interpreter, inst);
     }
@@ -6946,11 +7084,28 @@ template <int kind>
     {
       const UGeckoInstruction inst{CI_MakeDForm(52, ops.regs[k], ops.ra, ops.off[k])};
       const u32 ea = ppc_state.gpr[ops.ra] + static_cast<u32>(s32{ops.off[k]});
-      if (!CI_TryGatherPipeStore<CIMemKind::STFS>(ppc_state, ci_dbat, inst, ea))
-        Interpreter::stfs(*s_interpreter, inst);
+      if (CI_TryGatherPipeStore<CIMemKind::STFS>(ppc_state, ci_dbat, inst, ea))
+        continue;
+      u8* const page = CI_PagePtr(ci_pages, ea);
+      const u32 offset = ea & CI_PAGE_OFFSET_MASK;
+      if (page != nullptr && !ppc_state.msr.LE && offset <= PowerPC::BAT_PAGE_SIZE - 4 &&
+          !CI_IsWriteInhibitedPage(ci_dbat, ea))
+      {
+        CI_WriteHost<u32>(page + offset, Common::swap32(ConvertToSingle(ppc_state.ps[ops.regs[k]].PS0AsU64())));
+        continue;
+      }
+      Interpreter::stfs(*s_interpreter, inst);
     }
     else if constexpr (kind == 4)
     {
+      const u32 ea = ppc_state.gpr[ops.ra] + static_cast<u32>(s32{ops.off[k]});
+      u8* const page = CI_PagePtr(ci_pages, ea);
+      const u32 offset = ea & CI_PAGE_OFFSET_MASK;
+      if (page != nullptr && !ppc_state.msr.LE && offset <= PowerPC::BAT_PAGE_SIZE - 8)
+      {
+        ppc_state.ps[ops.regs[k]].SetPS0(Common::swap64(CI_ReadHost<u64>(page + offset)));
+        continue;
+      }
       const UGeckoInstruction inst{CI_MakeDForm(50, ops.regs[k], ops.ra, ops.off[k])};
       Interpreter::lfd(*s_interpreter, inst);
     }
@@ -6958,8 +7113,17 @@ template <int kind>
     {
       const UGeckoInstruction inst{CI_MakeDForm(54, ops.regs[k], ops.ra, ops.off[k])};
       const u32 ea = ppc_state.gpr[ops.ra] + static_cast<u32>(s32{ops.off[k]});
-      if (!CI_TryGatherPipeStore<CIMemKind::STFD>(ppc_state, ci_dbat, inst, ea))
-        Interpreter::stfd(*s_interpreter, inst);
+      if (CI_TryGatherPipeStore<CIMemKind::STFD>(ppc_state, ci_dbat, inst, ea))
+        continue;
+      u8* const page = CI_PagePtr(ci_pages, ea);
+      const u32 offset = ea & CI_PAGE_OFFSET_MASK;
+      if (page != nullptr && !ppc_state.msr.LE && offset <= PowerPC::BAT_PAGE_SIZE - 8 &&
+          !CI_IsWriteInhibitedPage(ci_dbat, ea))
+      {
+        CI_WriteHost<u64>(page + offset, Common::swap64(ppc_state.ps[ops.regs[k]].PS0AsU64()));
+        continue;
+      }
+      Interpreter::stfd(*s_interpreter, inst);
     }
     else if constexpr (kind == 6)
     {
