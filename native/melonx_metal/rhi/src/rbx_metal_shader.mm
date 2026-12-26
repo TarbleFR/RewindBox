@@ -2365,7 +2365,7 @@ rbx_metal_status_t rbx_metal_archive_serialize(
                             for (const auto &e : it->second.readArchives4) {
                                 if (e.shardId >= 1u && e.shardId <= kMaxMetal4ArchiveShards) {
                                     shardPresent[e.shardId] = true;
-                                    shardSizeBytes[e.shardId] = e.sizeBytes;
+                                    shardSizeBytes[e.shardId] = e.bytes;
                                 }
                             }
                         }
