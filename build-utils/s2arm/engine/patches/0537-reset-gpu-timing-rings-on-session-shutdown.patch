@@ -1,0 +1,37 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 8daa35da9..000000000 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -443,7 +443,32 @@ int nvn_be_shutdown_session(void) {
+     rb_drs_pool_reset();
+     rb_drs_fx_reset_session();
+     dlss_m3_reset_session();
+     for (size_t i = 0; i < sizeof g_gpu_qend / sizeof g_gpu_qend[0]; i++) atomic_store_explicit(&g_gpu_qend[i], 0, memory_order_relaxed);
++    // RewindBox (patch 0537): clear per-frame GPU timing rings and hang-window state across
++    // park/resume. Without this, g_gpu[GRING=1024] and g_tsb[TSB_N=64] keep session 1's frame
++    // indices and ns/t0 values; when session 2 restarts at frame 0 and reaches f=231..1023,
++    // gpu_tag_begin(f) sees frame==f and accumulates session 1 + session 2 GPU time (Seg 74:
++    // GPU p50 57.33 ms, GPU busy 1314.9 ms/s, gpu_start_s 68.8 s stale, instant drop at f=1025).
++    // Use UINT64_MAX as the empty sentinel so frame 0 of the resumed session always reinitializes.
++    for (size_t i = 0; i < GRING; i++) {
++        atomic_store_explicit(&g_gpu[i].frame, UINT64_MAX, memory_order_relaxed);
++        atomic_store_explicit(&g_gpu[i].ns, 0, memory_order_relaxed);
++        atomic_store_explicit(&g_gpu[i].pending, 0, memory_order_relaxed);
++        atomic_store_explicit(&g_gpu[i].t0, UINT64_MAX, memory_order_relaxed);
++        atomic_store_explicit(&g_gpu[i].t1, 0, memory_order_relaxed);
++    }
++    atomic_store_explicit(&g_gpu_start_early, 0, memory_order_relaxed);
++    os_unfair_lock_lock(&g_gpu_over_lk);
++    memset(g_gpu_over_t, 0, sizeof g_gpu_over_t);
++    g_gpu_over_n = 0;
++    os_unfair_lock_unlock(&g_gpu_over_lk);
++    os_unfair_lock_lock(&g_tsb_lk);
++    for (size_t i = 0; i < TSB_N; i++) {
++        g_tsb[i].frame = UINT64_MAX;
++        g_tsb[i].n = 0;
++        g_tsb[i].over = 0;
++    }
++    os_unfair_lock_unlock(&g_tsb_lk);
+     for (size_t i = 0; i < sizeof g_dlss / sizeof g_dlss[0]; i++) g_dlss[i] = nil;
+     memset(&g_rb_dlss_thermal, 0, sizeof g_rb_dlss_thermal);
+     atomic_store_explicit(&g_rb_dlss_title, 0, memory_order_relaxed);
