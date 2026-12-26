@@ -2,8 +2,8 @@
  "schema": 1,
  "status": "verified",
  "component": "rpcs3",
- "build": 995,
- "note": "RPCS3 Core 995 = Core 994 (SPU c88a0439f9d62bb3, PPU a987639e9f838d1c, SPU Safe, PPU LLVM Extended, Vulkan default, FrameGen OFF, c4cbd86 snow fix intact) + 4 isolated structural native Metal 4 RSX/TBDR commits across 20 existing rpcs3/Emu/RSX/Metal/* files (0 new files, 538 postimages, ABI 30/92 & PPU/SPU codegen unchanged, 0 SPU/PPU/Cell/WFE/spin/yield/QoS edits): (1, commit aeeed86) MTL4CounterHeap GPU timestamps -> GPUTIME621 (state=active, no dummy blit pass) + COREPROF METAL DELTA per-window breakdown; (2, commit 8b959f7) skip covered cubemap/mipmap clear_image subresources + fold erase_bkgnd clear into open_render_pass() load_action::clear; (3, commit b504c95) run color<->color and D32S8->color typeless copies directly in MTL4ComputeCommandEncoder (usage_shader_write on non-RTT 2D textures/helpers only, keeping lossless TBDR compression on live RTTs; color->D32S8 keeps quad fallback) + typeless_compute counter; (4, commit be48898) batch per-draw state & MTL4ArgumentTable updates via draw_state_batch / apply_draw_state_batch + cache current_draw_plane_writes() per draw. Compilation & verification: rpcs3-metal-checks run 51857987015 (success), Private IPA artifact protection run 51857987040 (success), MoltenVK dep 51493108829 reused (source 7532ca435, libMoltenVK.a d19d3a42, bridge f1d56c69), RPCS3 Core run 51857987075 (source 9a427fe1d, job 160326063676, 8m03s, build-only; hostTests: not-run; passive_dlopen forbiddenReachability=False 3177 initializers / 923 symbols; ABI 30 / 92 exports identical to Core 994; PPU=a987639e9f838d1c SPU=c88a0439f9d62bb3). non mesur\u00e9 sur iPhone.",
+ "build": 996,
+ "note": "RPCS3 Core 996 = Core 995 (Seg 35 / IPA 977 GTA V BLES01807: 0 crash, 0 freeze, 0 visual defect on 3 MP4s / 2857 frames; Core 994 SPU win CONFIRMED: Ginst/5s 68.7->60.87 (-11.4%), CPU energy 5.91->4.87 J/5s (-17.6%), spu_cores 2.54-2.65->2.38c; Core 995 Lot 2 clear skip CONFIRMED: r_aux/f 48.1->37.5-41.9/f, tex_clears/f 4.00->3.00/f; Lots 3-4 clean; Lot 1 GPUTIME621 bug found: 24 MHz raw ticks vs ns sampleTimestamps -> 100% domain_violations and 41.67x under-report) + 4 isolated commits across 6 existing files (0 new files, 538 postimages, ABI 30/92 unchanged, PPU codegen aa9b589719d97a63, SPU codegen c2d5284ab0cbbca3, SPU Safe, PPU LLVM Extended, Vulkan default, FrameGen OFF, c4cbd86 intact, 0 WFE/spin/yield/QoS edits): (1, commit a01fac0) rsx/metal4: convert MTL4CounterHeap raw ticks to nanoseconds via queryTimestampFrequency() / mach_timebase_info; (2, commit 05311bf) cell/llvm: pass TargetMachine to SPU and PPU PassBuilder for AArch64 apple-m4 TTI; (3, commit 3135dc0) ppu/llvm: add NoAlias on exec_base (param 0) / vm_base (param 3) and Reassociate/LoopRotate/GVN/post-LICM InstCombine/SimplifyCFG to PPU Extended; (4, commit d6229c4) spu/llvm: add VectorCombinePass to SPU upstream IR pipeline and known-never-NaN FCGT fast path. Compilation & verification: rpcs3-metal-checks run 51872384748 (success), Private IPA artifact protection run 51873022395 (success), MoltenVK dep 51493108829 reused (source 7532ca435, libMoltenVK.a d19d3a42, bridge f1d56c69), RPCS3 Core run 51873022371 (source c4acda3d1, job 160374446623, 9m27s, build-only; hostTests: not-run; step 13 binary/passive_dlopen verification success; ABI 30 / 92 exports identical; 139/139 markers + Metal 4 GPUTIME621: timestamp_freq=; PPU=aa9b589719d97a63 SPU=c2d5284ab0cbbca3). non mesur\u00e9 sur iPhone.",
  "producer": {
   "workflow": ".github/workflows/rpcs3-core610.yml",
   "validationMode": "build-only",
@@ -19,13 +19,13 @@
     "Provision host build tools and compute compiler cache key",
     "Restore compiler objects of the same frozen recipe",
     "Restore eviction-proof object cache seed if Actions cache missed",
-    "Authenticate the Core 995 source closure and the native dependency",
+    "Authenticate the Core 996 source closure and the native dependency",
     "Preserve the authenticated preflight",
-    "Compile and link the actual iPhone Core 995",
-    "Verify the actual binary and write its Core 995 identity",
+    "Compile and link the actual iPhone Core 996",
+    "Verify the actual binary and write its Core 996 identity",
     "Preserve an unverified binary and actual inputs after metadata failure",
     "Record observed compiler-cache counters and compile duration",
-    "Upload the verified Core 995 without an application delivery",
+    "Upload the verified Core 996 without an application delivery",
     "Preserve compiler objects for the same recipe",
     "Pack eviction-proof object cache seed",
     "Upload eviction-proof object cache seed",
@@ -33,31 +33,31 @@
     "Post Checkout immutable candidate and retained source history",
     "Complete job"
    ],
-   "source": "9a427fe1dc1af4eb0490a19387624a2b3ab4cd8c",
-   "run": 51857987075,
+   "source": "c4acda3d1eb638c053208f6cb41195a88822ed57",
+   "run": 51873022371,
    "attempt": 1,
-   "job": 160326063676,
-   "artifact": 17876788065,
-   "name": "RPCS3Core-995-9a427fe1dc1af4eb0490a19387624a2b3ab4cd8c",
-   "bytes": 30883345,
-   "sha256": "b6533db1b3a996519b1f8b42b6f19f7fb01cba1b5fcf53c3cf62d35b3710e169",
-   "expiresAt": "2027-01-24T22:39:38Z"
+   "job": 160374446623,
+   "artifact": 17881783996,
+   "name": "RPCS3Core-996-c4acda3d1eb638c053208f6cb41195a88822ed57",
+   "bytes": 30949953,
+   "sha256": "46ed630c9670a833f18ba8cef2c6a771c974aa908d8e4996cf0a5a2e817bd0e6",
+   "expiresAt": "2027-01-25T00:55:52Z"
   },
   "hostTests": {
    "mode": "not-run"
   }
  },
  "core": {
-  "type": "rpcs3-ios-core995",
-  "dylibBytes": 81777256,
-  "dylibSha256": "9ca58063caa4b84a241af82c3aafefc607c0d40025ac46696ff7b5622a11b99a",
-  "identitySha256": "23099651dcf6fe2ad5b9e327da3e5c47e7c7d1bc378147c7e2bd09da5b7aeac8",
+  "type": "rpcs3-ios-core996",
+  "dylibBytes": 81915224,
+  "dylibSha256": "98ab9b2b8be57751f0ac90aa4f5dbce1157965b5578bde7314b8b90b8fd6c5dc",
+  "identitySha256": "ba0e128e498f1f31ad8eecc77adef0d291a62df2daf5a5e0a655c8ce53751048",
   "proofMember": "core610-proof.json",
-  "proofSha256": "7d249628d483bb57d052d6cda5844387f7bbf4814140e899df0cda6f9c2a8135",
-  "payloadFingerprint": "91056d25438633362b0f9d2b54ac3ad0766368fc461910f0bc387e8f4151299a"
+  "proofSha256": "396d9cf1dc87ba548d4028e7418869a6034a8e71fa969c1ba796396ab5b92420",
+  "payloadFingerprint": "22187a0a6c7967b00ecb5a6cb452ef48adbc7eca5c351ad6a3a2193008a2de72"
  },
  "canonical": {
-  "patchSha256": "1e7da321b6b991c44b1c66f327cce769191d3515d5c91cf822ba2eee7a1bbbae",
+  "patchSha256": "efdb2c0a73361231bcd1aa8a480011313112049f8485f4c9a781182febfdbd54",
   "postimages": 538,
   "upstreamCommit": "22f1152783cef1f7e04af7b1c895173e28fd5b03"
  },
@@ -163,8 +163,8 @@
   "count": 92
  },
  "codegen": {
-  "PPU": "a987639e9f838d1c",
-  "SPU": "c88a0439f9d62bb3"
+  "PPU": "aa9b589719d97a63",
+  "SPU": "c2d5284ab0cbbca3"
  },
  "host": {
   "path": "packages/rpcs3_internal_bridge/ios/Classes/Rpcs3InternalBridgePlugin.mm",
@@ -317,9 +317,9 @@
  ],
  "cachePath": "build/rpcs3-core-component",
  "replaces": {
-  "source": "ee6aaba079cb764b292a19d5dea17cc7c5e06784",
-  "run": 51851439834,
-  "artifact": 17873952643,
-  "payloadFingerprint": "890176a3e0042ce79d8e1f75e050f5db96671829719afed1700fcb8c470cdeb1"
+  "source": "9a427fe1dc1af4eb0490a19387624a2b3ab4cd8c",
+  "run": 51857987075,
+  "artifact": 17876788065,
+  "payloadFingerprint": "91056d25438633362b0f9d2b54ac3ad0766368fc461910f0bc387e8f4151299a"
  }
 }
