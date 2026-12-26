@@ -206,7 +206,12 @@ internal sealed class MetalCounterPool : IDisposable
     private ulong _openSamplesQuery;
     private long _openSamplesQueryDrawSeq;
     private int _pendingCount;
+    private int _unflushedQueryCount;
     private bool _disposed;
+
+    internal bool HasPending => Volatile.Read(ref _pendingCount) > 0;
+    internal bool HasUnflushedQueries => Volatile.Read(ref _unflushedQueryCount) > 0;
+    internal void NoteCommandBufferCommitted() => Interlocked.Exchange(ref _unflushedQueryCount, 0);
 
     private MetalCounterEvent RentEventLocked(
         CounterType type,
@@ -312,6 +317,7 @@ internal sealed class MetalCounterPool : IDisposable
                     MetalRhiNative.QueryEnd(_device, _openSamplesQuery);
                     qh = _openSamplesQuery;
                     _openSamplesQuery = 0;
+                    Interlocked.Increment(ref _unflushedQueryCount);
                 }
                 // Re-open continuously so subsequent draws continue accumulating samples until Reset or another Report.
                 EnsureOpenSamplesQueryLocked();
@@ -558,6 +564,7 @@ internal sealed class MetalCounterPool : IDisposable
             }
             _pending.Clear();
             Volatile.Write(ref _pendingCount, 0);
+            Interlocked.Exchange(ref _unflushedQueryCount, 0);
             _eventPool.Clear();
         }
     }

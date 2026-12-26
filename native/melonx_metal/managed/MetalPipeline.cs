@@ -530,6 +530,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         Volatile.Write(ref _hasPendingComputeWrite, false);
         Volatile.Write(ref _hasPendingBufferCopy, false);
         Volatile.Write(ref _lastCommitTicks, Stopwatch.GetTimestamp());
+        _renderer?.NoteCommandBufferCommitted();
         Interlocked.Increment(ref _renderPassEpoch);
         Interlocked.Increment(ref _computePassEpoch);
         Interlocked.Increment(ref _cmdEpoch);

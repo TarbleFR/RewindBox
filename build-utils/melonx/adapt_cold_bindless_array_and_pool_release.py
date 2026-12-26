@@ -636,9 +636,15 @@ GPU_RETIRE_COLD_NEW = '''            TextureUseEpoch = (int)(_texturePlayMillise
             // RewindBox (Segment 79 retirement): ReleaseColdTextures reported released 0 across 3 consecutive IPAs
             // (Segments 77-79) while spending 4.0-4.9 ms on GPU.MainThread; TextureUseEpoch remains active.'''
 
-GPU_COLD_LOG_OLD = '''                $"pool ids holding a texture {pools.UsedIds} (highest {pools.HighestId}) in {pools.UsedPages} pages of 1024 of " +
+GPU_COLD_LOG_OLD = '''                $"Host memory: pool-only textures {pools.PoolOnly} ({pools.PoolOnlyBytes / TrimMiB} MiB, in no budget), " +
+                $"unused for {_coldTextureAgeSeconds} s {pools.Cold} ({pools.ColdBytes / TrimMiB} MiB), unused but holding GPU-written data or copy-linked " +
+                $"{pools.GpuData} ({pools.GpuDataBytes / TrimMiB} MiB); cold release so far {_coldReleasedTotal} textures " +
+                $"({_coldReleasedBytesTotal / TrimMiB} MiB), reloads {reloads}, pinned slots {pinned}; " +
+                $"pool ids holding a texture {pools.UsedIds} (highest {pools.HighestId}) in {pools.UsedPages} pages of 1024 of " +
                 $"{pools.PoolIds} ids (adapt_pool_id_occupancy); " +'''
-GPU_COLD_LOG_NEW = '''                $"pool ids holding a texture {pools.UsedIds} (highest {pools.HighestId}) in {pools.UsedPages} pages of 1024 of " +
+GPU_COLD_LOG_NEW = '''                $"Host memory: pool-only textures {pools.PoolOnly} ({pools.PoolOnlyBytes / TrimMiB} MiB, active global bindless table), " +
+                $"gpu-written or copy-linked {pools.GpuData} ({pools.GpuDataBytes / TrimMiB} MiB), pinned slots {pinned}; " +
+                $"pool ids holding a texture {pools.UsedIds} (highest {pools.HighestId}) in {pools.UsedPages} pages of 1024 of " +
                 $"{pools.PoolIds} ids (adapt_pool_id_occupancy); " +
                 $"targetSkipped {Image.TextureBindingsArrayCache.ConsumeTargetIncompatibleSkips()}; " +'''
 
@@ -647,8 +653,40 @@ GPU_COLD_LOG_NEW = '''                $"pool ids holding a texture {pools.UsedId
 GPU_HOT_FB_FIELD_OLD = '''        private StrictSyncPacer _strictSyncPacer; // GPU thread only'''
 GPU_HOT_FB_FIELD_NEW = '''        private StrictSyncPacer _strictSyncPacer; // GPU thread only
         private bool _hasPendingHotBufferFeedback;
+        private long _lastQueuedCounterPollTicks;
 
         internal void MarkPendingHotBufferFeedback() => _hasPendingHotBufferFeedback = true;'''
+
+GPU_QUEUED_POLL_OLD = '''        internal void ProcessQueuedSyncpoints()
+        {
+            SubmitDeferredReports(demanded: false);
+            bool submitted = false;
+            while (_queuedSyncpoints.Count != 0)
+            {
+                var head = _queuedSyncpoints.Peek();
+                double age = System.Diagnostics.Stopwatch.GetElapsedTime(head.Timestamp).TotalMilliseconds;
+                bool ready = Array.TrueForAll(head.Reports, static report => report.IsReady);
+                if (!ready && age < QueuedSyncpointMaxAgeMs) return;'''
+
+GPU_QUEUED_POLL_NEW = '''        internal void ProcessQueuedSyncpoints()
+        {
+            SubmitDeferredReports(demanded: !GPFifo.HasCommandBuffers);
+            bool submitted = false;
+            while (_queuedSyncpoints.Count != 0)
+            {
+                var head = _queuedSyncpoints.Peek();
+                double age = System.Diagnostics.Stopwatch.GetElapsedTime(head.Timestamp).TotalMilliseconds;
+                bool ready = Array.TrueForAll(head.Reports, static report => report.IsReady);
+                if (!ready && age < QueuedSyncpointMaxAgeMs)
+                {
+                    long pollNow = System.Diagnostics.Stopwatch.GetTimestamp();
+                    if (pollNow - _lastQueuedCounterPollTicks >= System.Diagnostics.Stopwatch.Frequency / 1000L)
+                    {
+                        _lastQueuedCounterPollTicks = pollNow;
+                        Renderer.UpdateCounters();
+                    }
+                    return;
+                }'''
 
 GPU_HOT_FB_GUARD_OLD = '''            if (force || _pendingSync || (syncPoint && SyncpointActions.Count > 0))'''
 GPU_HOT_FB_GUARD_NEW = '''            if (force || _pendingSync || _hasPendingHotBufferFeedback || (syncPoint && SyncpointActions.Count > 0))'''
@@ -668,9 +706,6 @@ GPU_HOT_FB_SYNC_NEW = '''                bool hotFeedback = _hasPendingHotBuffer
                 {
                     strict = false;
                 }'''
-
-GPU_SYNC_AGE_OLD = '''        private const double QueuedSyncpointMaxAgeMs = 50;'''
-GPU_SYNC_AGE_NEW = '''        private const double QueuedSyncpointMaxAgeMs = 250;'''
 
 def once(path: Path, old: str, new: str) -> None:
     text = path.read_text(encoding='utf-8').replace('\r\n', '\n')
@@ -718,6 +753,6 @@ def apply(source):
     once(gpu_context, GPU_HOT_FB_FIELD_OLD, GPU_HOT_FB_FIELD_NEW)
     once(gpu_context, GPU_HOT_FB_GUARD_OLD, GPU_HOT_FB_GUARD_NEW)
     once(gpu_context, GPU_HOT_FB_SYNC_OLD, GPU_HOT_FB_SYNC_NEW)
-    once(gpu_context, GPU_SYNC_AGE_OLD, GPU_SYNC_AGE_NEW)
+    once(gpu_context, GPU_QUEUED_POLL_OLD, GPU_QUEUED_POLL_NEW)
 
     return [source / rel for rel in BASELINE]

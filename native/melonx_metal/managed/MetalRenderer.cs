@@ -44,6 +44,7 @@ internal sealed class MetalRenderer : IRenderer
     private long _lastColdEvictTick;
     private long _lastMemSummaryTick;
     private long _lastArchiveCheckpointTick;
+    private long _lastCounterPollTicks;
     private int _mathModeLogged;
     private int _hasEnteredGameplay;
     private int _disposed;
@@ -603,8 +604,9 @@ internal sealed class MetalRenderer : IRenderer
     {
         if (Volatile.Read(ref _disposed) != 0) return;
         _pipeline.BindRenderThread();
+        bool hasUnflushedQueries = _counterPool.HasUnflushedQueries;
         bool flushNow = strict;
-        if (strict && _pipeline.IsRenderPassActive && !_pipeline.HasPendingReadbackCopy && !_pipeline.HasPendingBufferCopy)
+        if (strict && _pipeline.IsRenderPassActive && !_pipeline.HasPendingReadbackCopy && !_pipeline.HasPendingBufferCopy && !hasUnflushedQueries)
         {
             long lastCommit = _pipeline.LastCommitTicks;
             long minInterval = Stopwatch.Frequency / 250L; // 4 ms TBDR render-pass pacing
@@ -641,8 +643,21 @@ internal sealed class MetalRenderer : IRenderer
         {
             _pipeline.NotifyCommandBufferCommitted();
             _counterPool.Update();
+            Volatile.Write(ref _lastCounterPollTicks, Stopwatch.GetTimestamp());
+        }
+        else if (_counterPool.HasPending)
+        {
+            long pollNow = Stopwatch.GetTimestamp();
+            long prevPoll = Volatile.Read(ref _lastCounterPollTicks);
+            if (pollNow - prevPoll >= Stopwatch.Frequency / 1000L)
+            {
+                Volatile.Write(ref _lastCounterPollTicks, pollNow);
+                _counterPool.Update();
+            }
         }
     }
+
+    internal void NoteCommandBufferCommitted() => _counterPool.NoteCommandBufferCommitted();
 
     public void WaitSync(ulong id)
     {
