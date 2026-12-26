@@ -393,10 +393,10 @@ private:
   // Init and the perfmon state is one of the block's feature flags.
   // Hot uninstrumented chained path (6 forms only, kept compact in L1I).
   template <int edge, int terminal>
-  static s32 LinkBlock(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 LinkBlock(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   // Cold instrumented or non-chained path (18 forms exiled to __text_cold).
   template <bool instrumented, int edge, bool tail, int terminal>
-  [[gnu::cold]] static s32 LinkBlockCold(PowerPC::PowerPCState& ppc_state, const void* payload);
+  [[gnu::cold]] static s32 LinkBlockCold(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   // Null for combinations that do not exist (terminal 1 needs edge 2; terminals 2/3 need edge 1).
   [[gnu::cold]] static AnyCallback GetLinkBlockCallback(int edge, bool tail, bool instrumented, int terminal);
   // Whether WriteEndBlock would emit a LinkBlock (rather than a plain EndBlock) for this exit.
@@ -443,34 +443,29 @@ private:
   // direct path is the same: a BAT-mapped page cannot fault, and BATs outrank the page table.
   // RewindBox CIR+: 8-byte tape sentinel emitted before NONCHAIN_TAG transitions (or chaining-off)
   // so every chain-capable handler compiles once (chained only) instead of <false>/<true> pairs.
-  static s32 ChainBreak(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 ChainBreak(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   [[gnu::cold]] static s32 ChainBreakDisasm(std::ostream& stream, const void* payload);
   // Cold adapter stored in a CIRStaticEdge when the target block starts with a NONCHAIN_TAG record.
-  static s32 ChainToNonChainEntry(PowerPC::PowerPCState& ppc_state, const void* target_entry);
+  static s32 ChainToNonChainEntry(PowerPC::PowerPCState& ppc_state, const void* target_entry, const void* const* ci_pages, const u32* ci_dbat);
   template <CIMemKind kind, bool indexed, bool update, bool checked>
-  [[gnu::always_inline]] static inline s32 LoadStoreFastBody(PowerPC::PowerPCState& ppc_state,
-                                                             const void* payload);
+  [[gnu::always_inline]] static inline s32 LoadStoreFastBody(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   template <CIMemKind kind, bool indexed, bool update>
-  static s32 LoadStoreFast(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 LoadStoreFast(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   template <CIMemKind kind, bool indexed, bool update>
-  [[gnu::cold]] static s32 LoadStoreFastCheckedImpl(PowerPC::PowerPCState& ppc_state,
-                                                    const void* payload);
+  [[gnu::cold]] static s32 LoadStoreFastCheckedImpl(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   template <CIMemKind kind, bool checked>
-  [[gnu::always_inline]] static inline s32 LoadStoreFastColdBody(PowerPC::PowerPCState& ppc_state,
-                                                                 const void* payload);
+  [[gnu::always_inline]] static inline s32 LoadStoreFastColdBody(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   template <CIMemKind kind>
-  static s32 LoadStoreFastCold(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 LoadStoreFastCold(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   template <CIMemKind kind>
-  [[gnu::cold]] static s32 LoadStoreFastColdChecked(PowerPC::PowerPCState& ppc_state,
-                                                    const void* payload);
+  [[gnu::cold]] static s32 LoadStoreFastColdChecked(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   template <CIMemKind kind, bool indexed, bool update, bool checked>
   [[gnu::always_inline]] static inline s32
-  LoadStoreFastPsqQuantizedBody(PowerPC::PowerPCState& ppc_state, const void* payload);
+  LoadStoreFastPsqQuantizedBody(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   template <CIMemKind kind, bool indexed, bool update>
-  static s32 LoadStoreFastPsqQuantized(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 LoadStoreFastPsqQuantized(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   template <CIMemKind kind, bool indexed, bool update>
-  [[gnu::cold]] static s32 LoadStoreFastPsqQuantizedChecked(PowerPC::PowerPCState& ppc_state,
-                                                            const void* payload);
+  [[gnu::cold]] static s32 LoadStoreFastPsqQuantizedChecked(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   [[gnu::cold]] static s32 LoadStoreFast(std::ostream& stream, const void* payload);
   [[gnu::cold]] static s32 LoadStoreFastChecked(std::ostream& stream, const void* payload);
   // Null when the (kind, indexed, update) combination does not exist.
@@ -487,23 +482,23 @@ private:
   struct CondBranchMidLinkOperands;
   struct CondBlrLinkOperands;
   template <u32 cr_bit, bool dec_ctr, bool to_lr, bool mid_block>
-  static s32 BranchCond(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 BranchCond(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   [[gnu::cold]] static s32 BranchCond(std::ostream& stream, const void* payload);
   [[gnu::cold]] static AnyCallback GetBranchCondCallback(u32 cr_bit, bool dec_ctr, bool to_lr, bool mid_block);
   // RewindBox CIR+: block-ending conditional branch folded directly into a dual-edge static link
   // (edges[0] = fallthrough, edges[1] = taken) or conditional bclr (RAS on taken, static_edge on fallthrough).
   template <u32 cr_bit, bool dec_ctr>
-  static s32 BranchCondLink(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 BranchCondLink(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   [[gnu::cold]] static s32 BranchCondLink(std::ostream& stream, const void* payload);
   [[gnu::cold]] static AnyCallback GetBranchCondLinkCallback(u32 cr_bit, bool dec_ctr);
   [[gnu::cold]] static std::vector<AnyCallback> GetBranchCondLinkCallbacks();
   template <u32 cr_bit, bool dec_ctr>
-  static s32 BranchCondMidLink(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 BranchCondMidLink(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   [[gnu::cold]] static s32 BranchCondMidLinkDisasm(std::ostream& stream, const void* payload);
   [[gnu::cold]] static AnyCallback GetBranchCondMidLinkCallback(u32 cr_bit, bool dec_ctr);
   [[gnu::cold]] static std::vector<AnyCallback> GetBranchCondMidLinkCallbacks();
   template <u32 cr_bit>
-  static s32 CondBlrLink(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 CondBlrLink(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   [[gnu::cold]] static s32 CondBlrLinkDisasm(std::ostream& stream, const void* payload);
   [[gnu::cold]] static AnyCallback GetCondBlrLinkCallback(u32 cr_bit);
   [[gnu::cold]] static std::vector<AnyCallback> GetCondBlrLinkCallbacks();
@@ -520,44 +515,44 @@ private:
   struct EpilogueBlrLinkOperands;
   struct OpBlrLinkOperands;
   template <int cmp, u32 cr_bit, bool mid_block>
-  static s32 CmpBranch(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 CmpBranch(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   [[gnu::cold]] static s32 CmpBranch(std::ostream& stream, const void* payload);
   [[gnu::cold]] static AnyCallback GetCmpBranchCallback(int cmp, u32 cr_bit, bool mid_block);
   template <int cmp, u32 cr_bit>
-  static s32 CmpBranchLink(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 CmpBranchLink(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   [[gnu::cold]] static s32 CmpBranchLink(std::ostream& stream, const void* payload);
   [[gnu::cold]] static AnyCallback GetCmpBranchLinkCallback(int cmp, u32 cr_bit);
   [[gnu::cold]] static std::vector<AnyCallback> GetCmpBranchLinkCallbacks();
   template <int cmp, u32 cr_bit>
-  static s32 CmpBranchMidLink(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 CmpBranchMidLink(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   [[gnu::cold]] static s32 CmpBranchMidLinkDisasm(std::ostream& stream, const void* payload);
   [[gnu::cold]] static AnyCallback GetCmpBranchMidLinkCallback(int cmp, u32 cr_bit);
   [[gnu::cold]] static std::vector<AnyCallback> GetCmpBranchMidLinkCallbacks();
   template <bool is_unsigned, u32 cr_bit>
-  static s32 AddiCmpBranchLink(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 AddiCmpBranchLink(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   [[gnu::cold]] static s32 AddiCmpBranchLinkDisasm(std::ostream& stream, const void* payload);
   [[gnu::cold]] static AnyCallback GetAddiCmpBranchLinkCallback(bool is_unsigned, u32 cr_bit);
   [[gnu::cold]] static std::vector<AnyCallback> GetAddiCmpBranchLinkCallbacks();
-  static s32 EpilogueBlrLinkCold(PowerPC::PowerPCState& ppc_state, const void* payload);
-  static s32 EpilogueBlrLink(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 EpilogueBlrLinkCold(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
+  static s32 EpilogueBlrLink(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   [[gnu::cold]] static s32 EpilogueBlrLinkDisasm(std::ostream& stream, const void* payload);
-  static s32 OpBlrLinkLwzCold(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 OpBlrLinkLwzCold(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   template <int kind>
-  static s32 OpBlrLink(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 OpBlrLink(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   [[gnu::cold]] static s32 OpBlrLinkDisasm(std::ostream& stream, const void* payload);
   [[gnu::cold]] static AnyCallback GetOpBlrLinkCallback(MicroOpCode code);
   [[gnu::cold]] static std::vector<AnyCallback> GetOpBlrLinkCallbacks();
   // Shared out-of-line cold dynamic target-cache miss handler for folded LinkBlock trampolines.
-  static s32 LinkBlockDynMiss(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 LinkBlockDynMiss(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   // RewindBox CIR+: 16-byte leaf mfmsr, statically linked mtmsr, and mid-block bl RAS push.
   struct MtmsrLinkOperands;
   struct BlMidPushRasOperands;
-  static s32 BlMidPushRas(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 BlMidPushRas(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   [[gnu::cold]] static s32 BlMidPushRasDisasm(std::ostream& stream, const void* payload);
-  static s32 MfmsrCold(PowerPC::PowerPCState& ppc_state, const void* payload);
-  static s32 MfmsrFast(PowerPC::PowerPCState& ppc_state, const void* payload);
-  static s32 MtmsrCold(PowerPC::PowerPCState& ppc_state, const void* payload);
-  static s32 MtmsrLink(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 MfmsrCold(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
+  static s32 MfmsrFast(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
+  static s32 MtmsrCold(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
+  static s32 MtmsrLink(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   [[gnu::cold]] static s32 MtmsrLink(std::ostream& stream, const void* payload);
   // iCube: long blocks (MAIN_CIR_LONG_BLOCKS). With the analyzer's conditional-continue and
   // branch-follow options on, a branch is no longer always the last instruction of a block. After a
@@ -565,28 +560,28 @@ private:
   // the block goes on, so it hops over `skip` bytes of exit records (idle checks + EndBlock /
   // LinkBlock); otherwise it falls into them and the block ends there, charged for the cycles so far.
   struct ContinueIfNpcOperands;
-  static s32 ContinueIfNpc(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 ContinueIfNpc(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   [[gnu::cold]] static s32 ContinueIfNpc(std::ostream& stream, const void* payload);
   // iCube: chain-capable forms of other records that sit inside or at the end of most blocks. They
   // wrap the typed callbacks above (same records, same semantics); CheckFPUChained and
   // EndBlockChained may return 0, which ends the chain and the block.
-  static s32 CheckFPUChained(PowerPC::PowerPCState& ppc_state, const void* payload);
-  static s32 EndBlockChained(PowerPC::PowerPCState& ppc_state, const void* payload);
-  [[gnu::cold]] static s32 ExecuteFusedPsqSeqChained(PowerPC::PowerPCState& ppc_state, const void* payload);
-  static s32 ExecuteFusedGpCopyChained(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 CheckFPUChained(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
+  static s32 EndBlockChained(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
+  [[gnu::cold]] static s32 ExecuteFusedPsqSeqChained(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
+  static s32 ExecuteFusedGpCopyChained(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   // iCube: chain-capable forms of the generic and the specialized non-terminal records.
-  static s32 InterpretChained(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 InterpretChained(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   [[gnu::cold]] static s32 InterpretChained(std::ostream& stream, const void* payload);
   // iCube: direct records. One instantiation per Interpreter:: handler, picked at emit time, so the
   // call target is a compile-time constant (no op-id switch, no jump table, no indirect call; LTO can
   // inline the handler body). Same InterpretOperands payload and semantics as InterpretChained.
   template <void (*Handler)(Interpreter&, UGeckoInstruction)>
-  static s32 InterpretDirect(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 InterpretDirect(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   [[gnu::cold]] static s32 InterpretDirectDisasm(std::ostream& stream, const void* payload);
   // Same, with the handler run inside the dead-FPRF hint window (MAIN_CIR_DEAD_FPRF_ELIM): the FPRF
   // classification is skipped when the analyzer proved it dead. FP / paired-single arithmetic only.
   template <void (*Handler)(Interpreter&, UGeckoInstruction)>
-  static s32 InterpretDirectNoFPRF(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 InterpretDirectNoFPRF(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   [[gnu::cold]] static AnyCallback GetInterpretDirectNoFPRFCallback(void (*func)(Interpreter&, UGeckoInstruction),
                                                       bool rc_zero = true);
   // Null when `func` has no direct instantiation.
@@ -615,25 +610,25 @@ private:
   [[gnu::cold]] static s32 MicroOpPairRecord(std::ostream& stream, const void* payload);
   // RewindBox CIR+: fused 3-op PowerPC function prologue (stwu; mflr; stw) and epilogue
   // (lwz; mtlr; addi) 16-byte leaf handlers.
-  static s32 PrologueStwuMflrStwCold(PowerPC::PowerPCState& ppc_state, const void* payload);
-  static s32 PrologueStwuMflrStw(PowerPC::PowerPCState& ppc_state, const void* payload);
-  static s32 EpilogueLwzMtlrAddiCold(PowerPC::PowerPCState& ppc_state, const void* payload);
-  static s32 EpilogueLwzMtlrAddi(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 PrologueStwuMflrStwCold(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
+  static s32 PrologueStwuMflrStw(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
+  static s32 EpilogueLwzMtlrAddiCold(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
+  static s32 EpilogueLwzMtlrAddi(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   [[gnu::cold]] static std::vector<AnyCallback> GetStackFrameOpCallbacks();
   [[gnu::cold]] static s32 StackFrameOpDisasm(std::ostream& stream, const void* payload);
   // RewindBox CIR+: 24-byte same-base quad load/store bursts (3-4 ops, single BAT lookup),
   // quad ADD_IMM32 bursts, and 16-byte CodeWarrior (int)float (fctiwz;stfd;lwz) super-record.
   template <int kind>
-  static s32 QuadMemCold(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 QuadMemCold(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   template <int kind>
-  static s32 QuadMem(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 QuadMem(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   [[gnu::cold]] static AnyCallback GetQuadMemCallback(int kind);
   [[gnu::cold]] static std::vector<AnyCallback> GetQuadMemCallbacks();
   [[gnu::cold]] static s32 QuadMemDisasm(std::ostream& stream, const void* payload);
-  static s32 QuadAddImm(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 QuadAddImm(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   [[gnu::cold]] static s32 QuadAddImmDisasm(std::ostream& stream, const void* payload);
-  static s32 FctiwzStfdLwzCold(PowerPC::PowerPCState& ppc_state, const void* payload);
-  static s32 FctiwzStfdLwz(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 FctiwzStfdLwzCold(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
+  static s32 FctiwzStfdLwz(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   [[gnu::cold]] static s32 FctiwzStfdLwzDisasm(std::ostream& stream, const void* payload);
   // iCube WIN#2 validate (MAIN_CIR_MICROOP_FUSION_VALIDATE). Self-validating analogue of
   // InterpretSpecialized's double-run: run the real generic Interpreter:: handlers for the original
@@ -661,7 +656,8 @@ private:
   // write_pc mirrors Interpret<write_pc>.
   template <bool write_pc>
   static s32 ExecuteFusedGpCopy(PowerPC::PowerPCState& ppc_state,
-                                const ExecuteFusedGpCopyOperands& operands);
+                                const ExecuteFusedGpCopyOperands& operands,
+                                const void* const* ci_pages, const u32* ci_dbat);
   template <bool write_pc>
   [[gnu::cold]] static s32 ExecuteFusedGpCopy(std::ostream& stream, const ExecuteFusedGpCopyOperands& operands);
   // iCube: dead CR-flag elimination validate (MAIN_CIR_DEAD_FLAG_ELIM_VALIDATE). Self-validating analogue
@@ -689,15 +685,15 @@ private:
   // Interpret<true> record it replaces (so the stream layout is unchanged); the handler does the
   // conditional-branch math inline instead of an indirect call into Interpreter::bcx. Emitted only
   // when debugging is off (branch watch needs the generic handler). See .cpp.
-  static s32 InterpretBcx(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 InterpretBcx(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   static s32 InterpretBcx(std::ostream& stream, const void* payload);
   // iCube 2026-09-17: same treatment for the other two block terminals seen in call-heavy titles
   // (Wind Waker: bclr returns + bx calls ≈ 3 % of the CPU thread through the generic handlers).
-  static s32 InterpretBx(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 InterpretBx(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   static s32 InterpretBx(std::ostream& stream, const void* payload);
-  static s32 InterpretBclr(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 InterpretBclr(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   static s32 InterpretBclr(std::ostream& stream, const void* payload);
-  static s32 InterpretBcctr(PowerPC::PowerPCState& ppc_state, const void* payload);
+  static s32 InterpretBcctr(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   static s32 InterpretBcctr(std::ostream& stream, const void* payload);
   // iCube: dead-FPRF elimination VALIDATE harness (MAIN_CIR_DEAD_FPRF_ELIM_VALIDATE). Double-runs the
   // SAME op (the reference with the hint OFF -> FPRF computed; then, committed last, the eliminated form
@@ -785,7 +781,7 @@ struct CachedInterpreter::EndBlockOperands<true> : CachedInterpreter::EndBlockOp
 // runtime NONCHAIN_TAG check.
 struct CIRStaticEdge
 {
-  s32 (*cb)(PowerPC::PowerPCState&, const void*);
+  s32 (*cb)(PowerPC::PowerPCState&, const void*, const void* const*, const u32*);
   const void* payload;
 };
 static_assert(sizeof(CIRStaticEdge) == 16 && sizeof(CIRStaticEdge) % 8 == 0);
@@ -794,7 +790,7 @@ static_assert(sizeof(CIRStaticEdge) == 16 && sizeof(CIRStaticEdge) % 8 == 0);
 // fallthrough/bl RAS back-fill) and BlMidPushRasOperands (mid-block followed bl).
 struct CIRDirectTarget
 {
-  s32 (*cb)(PowerPC::PowerPCState&, const void*);
+  s32 (*cb)(PowerPC::PowerPCState&, const void*, const void* const*, const u32*);
   const void* payload;
   u32 pc;
   u32 flags;

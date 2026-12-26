@@ -41,7 +41,11 @@ protected:
   // support block-linking. 32-bit return values seem to perform better than 64-bit ones.
   template <class Operands>
   using Callback = s32 (*)(PowerPC::PowerPCState& ppc_state, const Operands& operands);
-  using AnyCallback = s32 (*)(PowerPC::PowerPCState& ppc_state, const void* operands);
+  // Non-chained records (tagged with NONCHAIN_TAG) take 2 args; chained records carry the
+  // logical-page table and DBAT table in ARM64 x2/x3 across every musttail hop.
+  using NonChainCallback = s32 (*)(PowerPC::PowerPCState& ppc_state, const void* operands);
+  using AnyCallback = s32 (*)(PowerPC::PowerPCState& ppc_state, const void* operands,
+                              const void* const* logical_pages, const u32* dbat_table);
 
   template <class Operands>
   static consteval Callback<Operands> CallbackCast(Callback<Operands> callback)
@@ -50,6 +54,10 @@ protected:
   }
   template <class Operands>
   static AnyCallback AnyCallbackCast(Callback<Operands> callback)
+  {
+    return std::bit_cast<AnyCallback>(callback);
+  }
+  static AnyCallback AnyCallbackCast(NonChainCallback callback)
   {
     return std::bit_cast<AnyCallback>(callback);
   }
