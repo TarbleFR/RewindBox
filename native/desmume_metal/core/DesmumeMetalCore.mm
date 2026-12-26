@@ -2148,21 +2148,26 @@ static int Core_Create(const NeoDesmumeMetalCreateParams* params, char* errBuf, 
     CommonSettings.jit_max_block_size = std::clamp<uint32_t>(
         inst->graphics.jitBlockSize ? inst->graphics.jitBlockSize : 100u, 1u, 100u);
     if ((reqCpu == NEO_NDS_CPU_AUTO || reqCpu == NEO_NDS_CPU_JIT_EXACT) && hasArena) {
+        // Use TASEmulators' verified AArch64 JIT (rb_jit_enabled = false, ~7.7x interpreter speed,
+        // 4493/4493 test assertions + 45/45 homebrews verified) instead of rb_jit_exact (~0.89x
+        // compatibility mode that interleaves per instruction and caused rt=overrun + 1.27 GHz CLPC drop).
         CommonSettings.use_jit = true;
-        rb_jit_enabled = true;
-        rb_jit_exact = true;
+        rb_jit_enabled = false;
+        rb_jit_exact = false;
         jit_cached_interpreter = false;
         inst->jitMode = 2;
         inst->cpuEngineTag = "jit_arm64";
     } else if (reqCpu == NEO_NDS_CPU_INTERPRETER) {
         CommonSettings.use_jit = false;
         rb_jit_enabled = false;
+        rb_jit_exact = false;
         jit_cached_interpreter = false;
         inst->jitMode = 0;
         inst->cpuEngineTag = "interpreter";
     } else {
         CommonSettings.use_jit = false;
         rb_jit_enabled = false;
+        rb_jit_exact = false;
         jit_cached_interpreter = true;
         inst->jitMode = 1;
         inst->cpuEngineTag = "cached";
@@ -2601,6 +2606,11 @@ static int Core_SaveState(const char* pathStr, char* errBuf, size_t errCap) {
                             withIntermediateDirectories:YES
                                              attributes:nil
                                                   error:nil];
+#if defined(HAVE_JIT) && defined(REWINDBOX_LIBRETRO_JIT)
+    if (CommonSettings.use_jit) {
+        arm_jit_sync();
+    }
+#endif
     EMUFILE_MEMORY state;
     if (!savestate_save(state, 0)) {
         CopyErr(errBuf, errCap, "DeSmuME savestate_save failed.");
