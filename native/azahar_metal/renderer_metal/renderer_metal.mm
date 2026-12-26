@@ -1078,10 +1078,24 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
         const u64 prev_ptick = is_m4 ? scheduler.LastPresentTick4() : 0u;
         auto mark_present_ticks = [&](u64 override_ptick = 0u) {
             if (is_m4) {
-                // Mark both Fragment (Present4 compose) and Compute/Dispatch (MetalFX Spatial /
-                // async FI offscreen) so any subsequent overwrite of DisplayFB on q4 emits a full
-                // cross-stage visibility barrier before writing.
-                scheduler.MarkGpuWrite4();
+                // Mark presented/spatial/FI source textures as read by both Fragment (Present4
+                // compose) and Compute/Dispatch (MetalFX Spatial / async FI offscreen) so any
+                // subsequent overwrite orders strictly after Present (and emits a Device barrier
+                // on compute/blit overwrites).
+                std::array<id<MTLTexture>, 9> present_reads{};
+                u32 present_read_count = 0;
+                for (u32 i = 0; i < 3; ++i) {
+                    if (screen_infos[i].display_texture) {
+                        present_reads[present_read_count++] = screen_infos[i].display_texture;
+                    }
+                    if (id<MTLTexture> cur = screen_infos[i].texture.CurrentTexture()) {
+                        present_reads[present_read_count++] = cur;
+                    }
+                    if (present_tex[i]) {
+                        present_reads[present_read_count++] = present_tex[i];
+                    }
+                }
+                scheduler.MarkPresentReads4(present_reads.data(), present_read_count);
                 const u64 committed_ptick =
                     (override_ptick > prev_ptick) ? override_ptick : scheduler.LastPresentTick4();
                 if (committed_ptick > prev_ptick) {

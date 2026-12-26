@@ -2699,9 +2699,9 @@ void Surface::EnsureStencilMaterialized() {
                     [(id<MTL4CommandBuffer>)cb4 renderCommandEncoderWithDescriptor:rp];
                 if (!enc4) return;
                 enc4.label = @"AzaharMetal.MaterializeStencil4";
-                scheduler.EmitRenderPassEntryBarrier4(enc4);
+                scheduler.EmitRenderPassEntryBarrier4(enc4, &tex, 1u, nullptr, 0u);
                 [enc4 endEncoding];
-                scheduler.MarkGpuWrite4();
+                scheduler.MarkRenderWrite4(tex, nil);
                 scheduler.NoteNonPassCommand();
             }
 #endif

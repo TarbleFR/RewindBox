@@ -2587,6 +2587,7 @@ void RasterizerMetal::BindDrawResources(bool accelerate_draw) {
                     continue;
                 }
                 if (bound_textures[i] && bound_enc_textures[i] != bound_textures[i]) {
+                    scheduler.EnsureFragmentTextureReadable4(enc4_obj, bound_textures[i]);
                     [fs_tbl setTexture:bound_textures[i].gpuResourceID atIndex:i];
                     bound_enc_textures[i] = bound_textures[i];
                     scheduler.NoteTextureTouchedInCb4(bound_textures[i]);
@@ -2600,6 +2601,7 @@ void RasterizerMetal::BindDrawResources(bool accelerate_draw) {
                 for (u32 slot :
                      {TEXTURE_SLOT_TEX_CUBE, TEXTURE_SLOT_SHADOW_2D, TEXTURE_SLOT_SHADOW_CUBE}) {
                     if (bound_textures[slot] && bound_enc_textures[slot] != bound_textures[slot]) {
+                        scheduler.EnsureFragmentTextureReadable4(enc4_obj, bound_textures[slot]);
                         [fs_tbl setTexture:bound_textures[slot].gpuResourceID atIndex:slot];
                         bound_enc_textures[slot] = bound_textures[slot];
                         scheduler.NoteTextureTouchedInCb4(bound_textures[slot]);
@@ -2608,12 +2610,15 @@ void RasterizerMetal::BindDrawResources(bool accelerate_draw) {
             }
             if (user_config.use_custom_normal != 0 && bound_textures[TEXTURE_SLOT_NORMAL] &&
                 bound_enc_textures[TEXTURE_SLOT_NORMAL] != bound_textures[TEXTURE_SLOT_NORMAL]) {
+                scheduler.EnsureFragmentTextureReadable4(enc4_obj,
+                                                         bound_textures[TEXTURE_SLOT_NORMAL]);
                 [fs_tbl setTexture:bound_textures[TEXTURE_SLOT_NORMAL].gpuResourceID
                            atIndex:TEXTURE_SLOT_NORMAL];
                 bound_enc_textures[TEXTURE_SLOT_NORMAL] = bound_textures[TEXTURE_SLOT_NORMAL];
                 scheduler.NoteTextureTouchedInCb4(bound_textures[TEXTURE_SLOT_NORMAL]);
             }
             if (bound_shadow_rw && bound_enc_shadow_rw != bound_shadow_rw) {
+                scheduler.EnsureFragmentTextureReadable4(enc4_obj, bound_shadow_rw);
                 [fs_tbl setTexture:bound_shadow_rw.gpuResourceID atIndex:7];
                 bound_enc_shadow_rw = bound_shadow_rw;
                 scheduler.NoteTextureTouchedInCb4(bound_shadow_rw);
@@ -3521,8 +3526,37 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         }
     }
 
+    std::array<id<MTLTexture>, 8> initial_reads{};
+    u32 initial_read_count = 0;
+    if (instance.IsMetal4Active()) {
+        const u8 used_mask = pipeline_cache.CurrentFSUsedTexMask();
+        for (u32 i = 0; i < 3; ++i) {
+            if (i != 0 && (used_mask & static_cast<u8>(1u << i)) == 0) {
+                continue;
+            }
+            if (bound_textures[i]) {
+                initial_reads[initial_read_count++] = bound_textures[i];
+            }
+        }
+        if ((used_mask & 0x01u) != 0) {
+            for (u32 slot :
+                 {TEXTURE_SLOT_TEX_CUBE, TEXTURE_SLOT_SHADOW_2D, TEXTURE_SLOT_SHADOW_CUBE}) {
+                if (bound_textures[slot]) {
+                    initial_reads[initial_read_count++] = bound_textures[slot];
+                }
+            }
+        }
+        if (user_config.use_custom_normal != 0 && bound_textures[TEXTURE_SLOT_NORMAL]) {
+            initial_reads[initial_read_count++] = bound_textures[TEXTURE_SLOT_NORMAL];
+        }
+        if (bound_shadow_rw) {
+            initial_reads[initial_read_count++] = bound_shadow_rw;
+        }
+    }
+
     renderpass_cache.BeginRendering(framebuffer, color_surf, depth_surf, scissor, shadow_rendering,
-                                    stencil_plan, keep_open_depth, load_overrides);
+                                    stencil_plan, keep_open_depth, load_overrides,
+                                    initial_reads.data(), initial_read_count);
     if (keep_open_depth && renderpass_cache.PassGeneration() != kept_pass_gen) {
         keep_open_depth = false;
         pipeline_info.state.attachments.depth = framebuffer->Format(SurfaceType::Depth);

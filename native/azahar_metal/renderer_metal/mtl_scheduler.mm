@@ -264,6 +264,8 @@ bool Scheduler::SubmitPrePassUpload4(const std::function<void(id)>& encode_cb) {
                 [q4 signalEvent:prepass_event4 value:ptick];
                 prepass_slots4[idx].tick = ptick;
             }
+            frag_dirty_overflow_stages4 |= kWriteStageComputeBlit4;
+            pending_for_compute_blit4 |= kWriteStageComputeBlit4;
             return true;
         }
     }
@@ -291,7 +293,7 @@ void Scheduler::DiscardActiveSlot4() {
     }
 #endif
     has_pre_pass_commands = false;
-    pending_write_stages4 = 0;
+    ClearHazardTables4();
     ResetTouchedTextures4();
     MakeDirty(StateFlags::AllDirty);
 }
@@ -453,6 +455,174 @@ std::pair<u64, void*> Scheduler::AllocateInline4(u32 size, u32 align) {
     return {static_cast<u64>(inline_ring_buf4.gpuAddress) + off, inline_mapped4 + off};
 }
 
+namespace {
+
+void RecordHazardPtr4(auto& table, u32& count, u32& overflow, const void* ptr,
+                      u32 stages) noexcept {
+    if (!ptr || stages == 0u || (overflow & stages) == stages) {
+        return;
+    }
+    for (u32 i = 0; i < count; ++i) {
+        if (table[i].tex_ptr == ptr) {
+            table[i].stages |= stages;
+            return;
+        }
+    }
+    if (count >= static_cast<u32>(table.size())) {
+        overflow |= stages;
+        return;
+    }
+    table[count++] = {.tex_ptr = ptr, .stages = stages};
+}
+
+void RecordHazardTex4(auto& table, u32& count, u32& overflow, id<MTLTexture> tex,
+                      u32 stages) noexcept {
+    if (!tex || stages == 0u) {
+        return;
+    }
+    RecordHazardPtr4(table, count, overflow, (__bridge const void*)tex, stages);
+    if (id<MTLTexture> parent = tex.parentTexture) {
+        RecordHazardPtr4(table, count, overflow, (__bridge const void*)parent, stages);
+    }
+}
+
+u32 QueryHazardTex4(const auto& table, u32 count, u32 overflow, id<MTLTexture> const* texs,
+                    u32 n) noexcept {
+    u32 hit = overflow;
+    if (!texs || n == 0u) {
+        return hit;
+    }
+    for (u32 k = 0; k < n; ++k) {
+        id<MTLTexture> tex = texs[k];
+        if (!tex) {
+            continue;
+        }
+        const void* p0 = (__bridge const void*)tex;
+        id<MTLTexture> parent = tex.parentTexture;
+        const void* p1 = parent ? (__bridge const void*)parent : nullptr;
+        for (u32 i = 0; i < count; ++i) {
+            if (table[i].tex_ptr == p0 || (p1 && table[i].tex_ptr == p1)) {
+                hit |= table[i].stages;
+            }
+        }
+    }
+    return hit;
+}
+
+void ClearHazardStages4(auto& table, u32& count, u32& overflow, u32 cleared_stages) noexcept {
+    if (cleared_stages == 0u) {
+        return;
+    }
+    overflow &= ~cleared_stages;
+    u32 dst = 0;
+    for (u32 i = 0; i < count; ++i) {
+        const u32 rem = table[i].stages & ~cleared_stages;
+        if (rem != 0u) {
+            table[dst].tex_ptr = table[i].tex_ptr;
+            table[dst].stages = rem;
+            ++dst;
+        }
+    }
+    count = dst;
+}
+
+u32 UnionHazardStages4(const auto& table, u32 count, u32 overflow) noexcept {
+    u32 mask = overflow;
+    for (u32 i = 0; i < count; ++i) {
+        mask |= table[i].stages;
+    }
+    return mask;
+}
+
+#if RB_HAS_METAL4_SDK
+MTLStages ToMtlStages4(u32 mask) noexcept {
+    MTLStages s = 0;
+    if (mask & (1u << 0)) {
+        s |= MTLStageFragment;
+    }
+    if (mask & (1u << 1)) {
+        s |= (MTLStageDispatch | MTLStageBlit);
+    }
+    return s;
+}
+#endif
+
+} // namespace
+
+void Scheduler::MarkRenderWrite4(id<MTLTexture> tex0, id<MTLTexture> tex1) noexcept {
+    if (!instance.IsMetal4Active()) {
+        return;
+    }
+    pending_for_compute_blit4 |= kWriteStageFragment4;
+    if (!tex0 && !tex1) {
+        frag_dirty_overflow_stages4 |= kWriteStageFragment4;
+        return;
+    }
+    if (tex0) {
+        RecordHazardTex4(frag_dirty_writes4, frag_dirty_writes_count4, frag_dirty_overflow_stages4,
+                         tex0, kWriteStageFragment4);
+    }
+    if (tex1) {
+        RecordHazardTex4(frag_dirty_writes4, frag_dirty_writes_count4, frag_dirty_overflow_stages4,
+                         tex1, kWriteStageFragment4);
+    }
+}
+
+void Scheduler::MarkRenderReadOnly4(id<MTLTexture> tex) noexcept {
+    if (!instance.IsMetal4Active() || !tex) {
+        return;
+    }
+    pending_for_compute_blit4 |= kWriteStageFragment4;
+    RecordHazardTex4(frag_pending_reads4, frag_pending_reads_count4, frag_reads_overflow_stages4,
+                     tex, kWriteStageFragment4);
+}
+
+void Scheduler::NoteFragmentTextureRead4(id<MTLTexture> tex) noexcept {
+    if (!instance.IsMetal4Active() || !tex) {
+        return;
+    }
+    RecordHazardTex4(frag_pending_reads4, frag_pending_reads_count4, frag_reads_overflow_stages4,
+                     tex, kWriteStageFragment4);
+}
+
+void Scheduler::MarkPresentReads4(id<MTLTexture> const* texs, u32 count) noexcept {
+    if (!instance.IsMetal4Active()) {
+        return;
+    }
+    constexpr u32 kAllStages = kWriteStageFragment4 | kWriteStageComputeBlit4;
+    pending_for_compute_blit4 |= kAllStages;
+    bool any = false;
+    if (texs) {
+        for (u32 i = 0; i < count; ++i) {
+            if (texs[i]) {
+                RecordHazardTex4(frag_pending_reads4, frag_pending_reads_count4,
+                                 frag_reads_overflow_stages4, texs[i], kAllStages);
+                any = true;
+            }
+        }
+    }
+    if (!any) {
+        frag_reads_overflow_stages4 |= kAllStages;
+    }
+}
+
+void Scheduler::MarkComputeOrBlitWrite4() noexcept {
+    if (!instance.IsMetal4Active()) {
+        return;
+    }
+    frag_dirty_overflow_stages4 |= kWriteStageComputeBlit4;
+    pending_for_compute_blit4 |= kWriteStageComputeBlit4;
+}
+
+void Scheduler::MarkGpuWrite4() noexcept {
+    if (!instance.IsMetal4Active()) {
+        return;
+    }
+    constexpr u32 kAllStages = kWriteStageFragment4 | kWriteStageComputeBlit4;
+    frag_dirty_overflow_stages4 |= kAllStages;
+    pending_for_compute_blit4 |= kAllStages;
+}
+
 id Scheduler::BeginComputeOrBlit4(NSString* label) {
 #if RB_HAS_METAL4_SDK
     if (@available(iOS 26.0, *)) {
@@ -463,20 +633,16 @@ id Scheduler::BeginComputeOrBlit4(NSString* label) {
         if (label) {
             enc.label = label;
         }
-        if (pending_write_stages4 != 0) {
-            MTLStages after_stages = 0;
-            if (pending_write_stages4 & kWriteStageFragment4) {
-                after_stages |= MTLStageFragment;
-            }
-            if (pending_write_stages4 & kWriteStageComputeBlit4) {
-                after_stages |= (MTLStageDispatch | MTLStageBlit);
-            }
+        if (pending_for_compute_blit4 != 0) {
+            const MTLStages after_stages = ToMtlStages4(pending_for_compute_blit4);
             if (after_stages != 0) {
                 [enc barrierAfterQueueStages:after_stages
                                 beforeStages:(MTLStageDispatch | MTLStageBlit)
                            visibilityOptions:MTL4VisibilityOptionDevice];
             }
-            pending_write_stages4 = 0;
+            // Do NOT clear frag_dirty_writes4: before:(Dispatch|Blit) does not synchronize future
+            // MTLStageFragment consumers.
+            pending_for_compute_blit4 = 0;
         }
         return enc;
     }
@@ -503,14 +669,52 @@ void Scheduler::EndComputeOrBlit4(id encoder) {
 void Scheduler::EmitRenderPassEntryBarrier4(id render_encoder) {
 #if RB_HAS_METAL4_SDK
     if (@available(iOS 26.0, *)) {
-        if (render_encoder && pending_write_stages4 != 0) {
-            MTLStages after_stages = 0;
-            if (pending_write_stages4 & kWriteStageFragment4) {
-                after_stages |= MTLStageFragment;
+        if (!render_encoder) {
+            return;
+        }
+        const u32 all_mask =
+            UnionHazardStages4(frag_dirty_writes4, frag_dirty_writes_count4,
+                               frag_dirty_overflow_stages4) |
+            UnionHazardStages4(frag_pending_reads4, frag_pending_reads_count4,
+                               frag_reads_overflow_stages4);
+        if (all_mask != 0) {
+            const MTLStages after_stages = ToMtlStages4(all_mask);
+            if (after_stages != 0) {
+                [(id<MTL4CommandEncoder>)render_encoder
+                    barrierAfterQueueStages:after_stages
+                               beforeStages:MTLStageFragment
+                          visibilityOptions:MTL4VisibilityOptionDevice];
             }
-            if (pending_write_stages4 & kWriteStageComputeBlit4) {
-                after_stages |= (MTLStageDispatch | MTLStageBlit);
-            }
+            ClearHazardStages4(frag_dirty_writes4, frag_dirty_writes_count4,
+                               frag_dirty_overflow_stages4, all_mask);
+            ClearHazardStages4(frag_pending_reads4, frag_pending_reads_count4,
+                               frag_reads_overflow_stages4, all_mask);
+        }
+    }
+#else
+    (void)render_encoder;
+#endif
+}
+
+void Scheduler::EmitRenderPassEntryBarrier4(id render_encoder, id<MTLTexture> const* writes,
+                                            u32 write_count, id<MTLTexture> const* reads,
+                                            u32 read_count) {
+#if RB_HAS_METAL4_SDK
+    if (@available(iOS 26.0, *)) {
+        if (!render_encoder) {
+            return;
+        }
+        const u32 raw_waw =
+            QueryHazardTex4(frag_dirty_writes4, frag_dirty_writes_count4,
+                            frag_dirty_overflow_stages4, writes, write_count) |
+            QueryHazardTex4(frag_dirty_writes4, frag_dirty_writes_count4,
+                            frag_dirty_overflow_stages4, reads, read_count);
+        const u32 war =
+            QueryHazardTex4(frag_pending_reads4, frag_pending_reads_count4,
+                            frag_reads_overflow_stages4, writes, write_count);
+        if (raw_waw != 0) {
+            const u32 combined = raw_waw | war;
+            const MTLStages after_stages = ToMtlStages4(combined);
             if (after_stages != 0) {
                 // PICA vertex shaders only read CPU-written shared vertex/uniform buffers,
                 // allowing A18 Pro Vertex + Tiler stages of the next pass to overlap with prior
@@ -520,11 +724,66 @@ void Scheduler::EmitRenderPassEntryBarrier4(id render_encoder) {
                                beforeStages:MTLStageFragment
                           visibilityOptions:MTL4VisibilityOptionDevice];
             }
-            pending_write_stages4 = 0;
+            ClearHazardStages4(frag_dirty_writes4, frag_dirty_writes_count4,
+                               frag_dirty_overflow_stages4, combined);
+            ClearHazardStages4(frag_pending_reads4, frag_pending_reads_count4,
+                               frag_reads_overflow_stages4, combined);
+        } else if (war != 0) {
+            const MTLStages after_stages = ToMtlStages4(war);
+            if (after_stages != 0) {
+                // Pure-WAR: enforce execution order only with zero L2 flush; keep
+                // frag_dirty_writes4 intact for future RAW/WAW visibility barriers.
+                [(id<MTL4CommandEncoder>)render_encoder
+                    barrierAfterQueueStages:after_stages
+                               beforeStages:MTLStageFragment
+                          visibilityOptions:MTL4VisibilityOptionNone];
+            }
+            ClearHazardStages4(frag_pending_reads4, frag_pending_reads_count4,
+                               frag_reads_overflow_stages4, war);
+        }
+        if (reads) {
+            for (u32 i = 0; i < read_count; ++i) {
+                if (reads[i]) {
+                    NoteFragmentTextureRead4(reads[i]);
+                }
+            }
         }
     }
 #else
     (void)render_encoder;
+    (void)writes;
+    (void)write_count;
+    (void)reads;
+    (void)read_count;
+#endif
+}
+
+void Scheduler::EnsureFragmentTextureReadable4(id render_encoder, id<MTLTexture> tex) {
+#if RB_HAS_METAL4_SDK
+    if (@available(iOS 26.0, *)) {
+        if (!render_encoder || !tex) {
+            return;
+        }
+        const u32 raw = QueryHazardTex4(frag_dirty_writes4, frag_dirty_writes_count4,
+                                        frag_dirty_overflow_stages4, &tex, 1u);
+        if (raw != 0) {
+            const MTLStages after_stages = ToMtlStages4(raw);
+            if (after_stages != 0) {
+                [(id<MTL4CommandEncoder>)render_encoder
+                    barrierAfterQueueStages:after_stages
+                               beforeStages:MTLStageFragment
+                          visibilityOptions:MTL4VisibilityOptionDevice];
+            }
+            ClearHazardStages4(frag_dirty_writes4, frag_dirty_writes_count4,
+                               frag_dirty_overflow_stages4, raw);
+            ClearHazardStages4(frag_pending_reads4, frag_pending_reads_count4,
+                               frag_reads_overflow_stages4, raw);
+        }
+        NoteFragmentTextureRead4(tex);
+    }
+#else
+    (void)render_encoder;
+    (void)tex;
 #endif
 }
 
@@ -934,6 +1193,12 @@ void Scheduler::FlushAndWait(WaitReason reason) {
     if (wait_tick > 0) {
         master_semaphore->Wait(wait_tick, reason);
     }
+    {
+        std::scoped_lock lock{submit_mutex};
+        if (active_slot4_idx < 0 && last_submitted_tick == wait_tick) {
+            ClearHazardTables4();
+        }
+    }
 }
 
 void Scheduler::Finish() {
@@ -1007,6 +1272,13 @@ void Scheduler::Finish() {
         [pending_present waitUntilCompleted];
     }
     master_semaphore->DrainHandlers();
+    {
+        std::scoped_lock lock{submit_mutex};
+        if (active_slot4_idx < 0 && last_submitted_tick == wait_tick &&
+            present_seq4 == wait_present4 && prepass_seq4 == wait_prepass4) {
+            ClearHazardTables4();
+        }
+    }
 }
 
 void Scheduler::Wait(u64 tick, WaitReason reason) {

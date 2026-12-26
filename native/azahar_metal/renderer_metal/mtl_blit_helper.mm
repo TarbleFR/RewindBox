@@ -468,7 +468,7 @@ void BlitHelper::ClearTextureRect(id<MTLTexture> tex, const VideoCore::TextureCl
                     [(id<MTL4CommandBuffer>)cb4 renderCommandEncoderWithDescriptor:rp];
                 if (!enc4) return;
                 enc4.label = full_mip_rect ? @"AzaharMetal.ClearPass4" : @"AzaharMetal.ClearRectPass4";
-                scheduler.EmitRenderPassEntryBarrier4(enc4);
+                scheduler.EmitRenderPassEntryBarrier4(enc4, &tex, 1u, nullptr, 0u);
                 if (!full_mip_rect) {
                     id<MTLRenderPipelineState> pso =
                         is_color ? GetClearColorPipeline(tex.pixelFormat)
@@ -523,7 +523,7 @@ void BlitHelper::ClearTextureRect(id<MTLTexture> tex, const VideoCore::TextureCl
                     }
                 }
                 [enc4 endEncoding];
-                scheduler.MarkGpuWrite4();
+                scheduler.MarkRenderWrite4(tex, nil);
                 scheduler.NoteNonPassCommand();
             }
 #endif
@@ -666,7 +666,7 @@ void BlitHelper::BlitColorTexture(id<MTLTexture> src_tex, u32 src_level, u32 src
                     [(id<MTL4CommandBuffer>)cb4 renderCommandEncoderWithDescriptor:rp];
                 if (!enc4) return;
                 enc4.label = @"AzaharMetal.ColorBlit4";
-                scheduler.EmitRenderPassEntryBarrier4(enc4);
+                scheduler.EmitRenderPassEntryBarrier4(enc4, &dst_tex, 1u, &sample_src, 1u);
                 auto [pc_addr, pc_ptr] = scheduler.AllocateInline4(sizeof(pc));
                 if (pc_ptr) {
                     std::memcpy(pc_ptr, &pc, sizeof(pc));
@@ -695,7 +695,7 @@ void BlitHelper::BlitColorTexture(id<MTLTexture> src_tex, u32 src_level, u32 src
                            instanceCount:1];
                 }
                 [enc4 endEncoding];
-                scheduler.MarkGpuWrite4();
+                scheduler.MarkRenderWrite4(dst_tex, nil);
                 scheduler.NoteNonPassCommand();
             }
 #endif
@@ -880,7 +880,9 @@ bool BlitHelper::BlitDepthStencilRaw(id<MTLTexture> src_tex, id<MTLTexture> src_
                     [(id<MTL4CommandBuffer>)cb4 renderCommandEncoderWithDescriptor:rp];
                 if (!enc4) return false;
                 enc4.label = @"AzaharMetal.DepthStencilBlit4";
-                scheduler.EmitRenderPassEntryBarrier4(enc4);
+                id<MTLTexture> ds_reads[2] = {src_tex, src_stencil};
+                const u32 ds_read_count = src_stencil ? 2u : 1u;
+                scheduler.EmitRenderPassEntryBarrier4(enc4, &dst_tex, 1u, ds_reads, ds_read_count);
                 id<MTL4ArgumentTable> vs_tbl = (id<MTL4ArgumentTable>)scheduler.VsArgTable();
                 id<MTL4ArgumentTable> fs_tbl = (id<MTL4ArgumentTable>)scheduler.FsArgTable();
                 [enc4 setArgumentTable:vs_tbl atStages:MTLRenderStageVertex];
@@ -942,7 +944,7 @@ bool BlitHelper::BlitDepthStencilRaw(id<MTLTexture> src_tex, id<MTLTexture> src_
                     }
                 }
                 [enc4 endEncoding];
-                scheduler.MarkGpuWrite4();
+                scheduler.MarkRenderWrite4(dst_tex, nil);
                 scheduler.NoteNonPassCommand();
             }
 #endif
@@ -1154,7 +1156,7 @@ bool BlitHelper::ConvertRGBA8ToD24S8(Surface& source, Surface& dest,
                     [(id<MTL4CommandBuffer>)cb4 renderCommandEncoderWithDescriptor:rp];
                 if (!enc4) return false;
                 enc4.label = @"AzaharMetal.RGBA8ToD24S8_4";
-                scheduler.EmitRenderPassEntryBarrier4(enc4);
+                scheduler.EmitRenderPassEntryBarrier4(enc4, &dst_tex, 1u, &src_tex, 1u);
                 id<MTL4ArgumentTable> vs_tbl = (id<MTL4ArgumentTable>)scheduler.VsArgTable();
                 id<MTL4ArgumentTable> fs_tbl = (id<MTL4ArgumentTable>)scheduler.FsArgTable();
                 [enc4 setArgumentTable:vs_tbl atStages:MTLRenderStageVertex];
@@ -1211,7 +1213,7 @@ bool BlitHelper::ConvertRGBA8ToD24S8(Surface& source, Surface& dest,
                     }
                 }
                 [enc4 endEncoding];
-                scheduler.MarkGpuWrite4();
+                scheduler.MarkRenderWrite4(dst_tex, nil);
                 scheduler.NoteNonPassCommand();
             }
 #endif
@@ -1333,7 +1335,7 @@ bool BlitHelper::ReinterpretPacked16(Surface& source, Surface& dest,
                     [(id<MTL4CommandBuffer>)cb4 renderCommandEncoderWithDescriptor:rp];
                 if (!enc4) return false;
                 enc4.label = @"AzaharMetal.ReinterpretPacked16_4";
-                scheduler.EmitRenderPassEntryBarrier4(enc4);
+                scheduler.EmitRenderPassEntryBarrier4(enc4, &dst_tex, 1u, &src_tex, 1u);
                 auto [pc_addr, pc_ptr] = scheduler.AllocateInline4(sizeof(pc));
                 if (pc_ptr) {
                     std::memcpy(pc_ptr, &pc, sizeof(pc));
@@ -1361,7 +1363,7 @@ bool BlitHelper::ReinterpretPacked16(Surface& source, Surface& dest,
                            instanceCount:1];
                 }
                 [enc4 endEncoding];
-                scheduler.MarkGpuWrite4();
+                scheduler.MarkRenderWrite4(dst_tex, nil);
                 scheduler.NoteNonPassCommand();
             }
 #endif

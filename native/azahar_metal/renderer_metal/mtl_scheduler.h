@@ -151,12 +151,17 @@ public:
     /// Unified Metal 4 compute/blit encoder helpers with granular queue-stage barriers.
     id BeginComputeOrBlit4(NSString* label);
     void EndComputeOrBlit4(id encoder);
-    void MarkRenderWrite4() noexcept { pending_write_stages4 |= kWriteStageFragment4; }
-    void MarkComputeOrBlitWrite4() noexcept { pending_write_stages4 |= kWriteStageComputeBlit4; }
-    void MarkGpuWrite4() noexcept {
-        pending_write_stages4 |= (kWriteStageFragment4 | kWriteStageComputeBlit4);
-    }
+    void MarkRenderWrite4(id<MTLTexture> tex0 = nil, id<MTLTexture> tex1 = nil) noexcept;
+    void MarkRenderReadOnly4(id<MTLTexture> tex) noexcept;
+    void NoteFragmentTextureRead4(id<MTLTexture> tex) noexcept;
+    void MarkPresentReads4(id<MTLTexture> const* texs, u32 count) noexcept;
+    void MarkComputeOrBlitWrite4() noexcept;
+    void MarkGpuWrite4() noexcept;
     void EmitRenderPassEntryBarrier4(id render_encoder);
+    void EmitRenderPassEntryBarrier4(id render_encoder, id<MTLTexture> const* writes,
+                                     u32 write_count, id<MTLTexture> const* reads,
+                                     u32 read_count);
+    void EnsureFragmentTextureReadable4(id render_encoder, id<MTLTexture> tex);
 
     /// Commits the current command buffer after scheduling drawable presentation.
     void FlushAndPresent(id<CAMetalDrawable> drawable, double pace_period_s = 0.0);
@@ -228,9 +233,14 @@ private:
     static constexpr u32 kPresentSlotCount4 = 8;
     static constexpr u32 kPrePassSlotCount4 = 32;
     static constexpr u32 kTouchedTexCap4 = 64;
+    static constexpr u32 kHazardTexCap4 = 32;
     static constexpr u32 kInlineRingSize4 = 4u * 1024u * 1024u;
     static constexpr u32 kWriteStageFragment4 = 1u << 0;
     static constexpr u32 kWriteStageComputeBlit4 = 1u << 1;
+    struct HazardTexEntry4 {
+        const void* tex_ptr{nullptr};
+        u32 stages{0};
+    };
     int active_slot4_idx{-1};
     u32 slot4_cursor{0};
     u32 present_slot4_cursor{0};
@@ -240,10 +250,16 @@ private:
     std::array<const void*, kTouchedTexCap4> cb_touched_tex_ptrs{};
     u32 cb_touched_tex_count{0};
     bool cb_touched_tex_overflow{false};
+    std::array<HazardTexEntry4, kHazardTexCap4> frag_dirty_writes4{};
+    u32 frag_dirty_writes_count4{0};
+    u32 frag_dirty_overflow_stages4{0};
+    std::array<HazardTexEntry4, kHazardTexCap4> frag_pending_reads4{};
+    u32 frag_pending_reads_count4{0};
+    u32 frag_reads_overflow_stages4{0};
+    u32 pending_for_compute_blit4{0};
     u32 inline_cursor4{0};
     std::array<u64, 4> inline_quarter_ticks4{0, 0, 0, 0};
     u8* inline_mapped4{nullptr};
-    u32 pending_write_stages4{0};
 
 #ifdef __OBJC__
     struct CmdSlot4 {
@@ -257,6 +273,13 @@ private:
     void ResetTouchedTextures4() noexcept {
         cb_touched_tex_count = 0;
         cb_touched_tex_overflow = false;
+    }
+    void ClearHazardTables4() noexcept {
+        frag_dirty_writes_count4 = 0;
+        frag_dirty_overflow_stages4 = 0;
+        frag_pending_reads_count4 = 0;
+        frag_reads_overflow_stages4 = 0;
+        pending_for_compute_blit4 = 0;
     }
     double ComputePacedPresentTime(double pace_period_s) noexcept;
     void CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable,

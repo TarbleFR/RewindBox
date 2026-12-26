@@ -114,7 +114,8 @@ int RenderManager::FindOrCreateTrimEntry(u32 color_addr, u32 depth_addr, u16 col
 void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* color_surf_in,
                                    Surface* depth_surf_in, Common::Rectangle<u32> draw_scissor,
                                    bool shadow_rendering, const StencilPlan& stencil_plan,
-                                   bool keep_open_depth, const PassLoadOverrides& load_overrides) {
+                                   bool keep_open_depth, const PassLoadOverrides& load_overrides,
+                                   id<MTLTexture> const* initial_reads, u32 initial_read_count) {
     if (!framebuffer) {
         return;
     }
@@ -495,6 +496,8 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
             }
         };
 
+        id<MTLTexture> shadow_tex =
+            (shadow_rendering && color_surf_in) ? color_surf_in->Texture() : nil;
         if (instance.IsMetal4Active()) {
 #if RB_HAS_METAL4_SDK
             if (@available(iOS 26.0, *)) {
@@ -511,12 +514,30 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                 }
                 enc4.label = shadow_rendering ? @"AzaharMetal.ShadowPass4"
                                               : @"AzaharMetal.PicaPass4";
-                scheduler.EmitRenderPassEntryBarrier4(enc4);
+                std::array<id<MTLTexture>, 2> pass_writes{};
+                u32 pass_write_count = 0;
+                if (shadow_rendering) {
+                    if (shadow_tex) {
+                        pass_writes[pass_write_count++] = shadow_tex;
+                    }
+                } else {
+                    if (color_tex) {
+                        pass_writes[pass_write_count++] = color_tex;
+                    }
+                    if (depth_tex) {
+                        pass_writes[pass_write_count++] = depth_tex;
+                    }
+                }
+                scheduler.EmitRenderPassEntryBarrier4(enc4, pass_writes.data(), pass_write_count,
+                                                      initial_reads, initial_read_count);
                 [enc4 setArgumentTable:(id<MTL4ArgumentTable>)scheduler.VsArgTable()
                               atStages:MTLRenderStageVertex];
                 [enc4 setArgumentTable:(id<MTL4ArgumentTable>)scheduler.FsArgTable()
                               atStages:MTLRenderStageFragment];
                 active_encoder4 = enc4;
+                if (shadow_tex) {
+                    scheduler.NoteTextureTouchedInCb4(shadow_tex);
+                }
                 if (color_tex) {
                     scheduler.NoteTextureTouchedInCb4(color_tex);
                 }
@@ -545,6 +566,7 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
         }
         current_color = color_tex;
         current_depth = depth_tex;
+        current_shadow_tex = shadow_tex;
         current_color_level = color_lvl;
         current_depth_level = depth_lvl;
         current_width = std::max<u32>(1u, target_w);
@@ -626,7 +648,28 @@ void RenderManager::EndRendering() {
             }
 #endif
             active_encoder4 = nil;
-            scheduler.MarkRenderWrite4();
+            if (current_shadow_pass) {
+                scheduler.MarkRenderWrite4(current_shadow_tex, nil);
+            } else {
+                id<MTLTexture> w_color =
+                    (current_color && current_color.storageMode != MTLStorageModeMemoryless)
+                        ? current_color
+                        : nil;
+                id<MTLTexture> w_depth =
+                    (current_depth && !current_depth_discarded &&
+                     current_depth.storageMode != MTLStorageModeMemoryless)
+                        ? current_depth
+                        : nil;
+                if (w_color || w_depth) {
+                    scheduler.MarkRenderWrite4(w_color, w_depth);
+                }
+                if (current_color && !w_color) {
+                    scheduler.MarkRenderReadOnly4(current_color);
+                }
+                if (current_depth && !w_depth) {
+                    scheduler.MarkRenderReadOnly4(current_depth);
+                }
+            }
         }
         if (active_encoder) {
             const auto t0 = std::chrono::steady_clock::now();
@@ -640,6 +683,7 @@ void RenderManager::EndRendering() {
         }
         current_color = nil;
         current_depth = nil;
+        current_shadow_tex = nil;
         current_color_level = 0;
         current_depth_level = 0;
         if (active_trim_idx >= 0 && active_trim_idx < static_cast<int>(kTrimHistorySize) &&

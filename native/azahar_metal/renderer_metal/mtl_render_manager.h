@@ -53,7 +53,13 @@ public:
     void BeginRendering(const Framebuffer* framebuffer, Surface* color_surf, Surface* depth_surf,
                         Common::Rectangle<u32> draw_scissor, bool shadow_rendering = false,
                         const StencilPlan& stencil_plan = {}, bool keep_open_depth = false,
-                        const PassLoadOverrides& load_overrides = {});
+                        const PassLoadOverrides& load_overrides = {}
+#ifdef __OBJC__
+                        ,
+                        id<MTLTexture> const* initial_reads = nullptr,
+                        u32 initial_read_count = 0
+#endif
+    );
 
     /// Ends the active render command encoder, if any.
     void EndRendering();
@@ -118,6 +124,7 @@ private:
     id active_encoder4{nil};
     id<MTLTexture> current_color{nil};
     id<MTLTexture> current_depth{nil};
+    id<MTLTexture> current_shadow_tex{nil};
     id<MTLTexture> last_closed_depth_tex{nil};
     MTLPixelFormat current_color_format{MTLPixelFormatInvalid};
     MTLPixelFormat current_depth_format{MTLPixelFormatInvalid};
