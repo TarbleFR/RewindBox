@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 51947031226,
-  "job": 160610199447,
+  "run": 51981034924,
+  "job": 160717308646,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17912141405,
-  "name": "AzaharMetalCore-dc9b10b053642383b88e2b6cb5de808d4691bb0c",
-  "bytes": 8192342,
-  "sha256": "b77d5d13149062f836ca2d3abbede58d9747a36d196336614e78e0a3cc0726b3",
-  "expiresAt": "2027-01-09T12:26:32Z",
+  "artifact": 17924549832,
+  "name": "AzaharMetalCore-bd397351fc973400f3e8dc258dca7a50e94c9193",
+  "bytes": 8196112,
+  "sha256": "74ca019666c19d665e5cdd5c22aacc1faf067ff08c45ef1fdeda3159337e85c0",
+  "expiresAt": "2027-01-09T17:18:16Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "30520171d4739f47b9c4f7e53fca13eb6116d0e1d8708f213ce3e4058dcf4faa",
-      "bytes": 31793144
+      "sha256": "0a78ac4406459251cf4709e21c61710d4c16bca6b2efb5776bb31a2fec70d99d",
+      "bytes": 31794592
     }
   },
   "metallib": {
-    "sha256": "870c8cf66b73bc98f77168033657717a38d6a5a54a831a322cb7761c2115a0be",
-    "bytes": 144806
+    "sha256": "3634144e82597d712352d153d93ed0202c9c60dbe3e86fc00e3ed362cb399735",
+    "bytes": 145318
   },
-  "packagedFingerprint": "f0197f46e42958afbfa69a2ca33fa3bb4f8995609c83e98f988ab596bbbec785",
+  "packagedFingerprint": "b32a0b5bd1ffca7eb966c9eddc1ded82ebd5db4c8d8e46cd49c2c7f7f3c9e562",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 51870553640,
-    "artifact": 17881970922,
-    "packagedFingerprint": "21c8e3c23c3585cb95d2d50fb224d2b26cc68a7c394bcca67a3cc96f915cdadf",
-    "reason": "rc80: revert rc78/rc79 custom FI to Dec 22-25 MTL4FXFrameInterpolator baseline + TBDR renderTargetWidth/Height trimming"
+    "run": 51947031226,
+    "artifact": 17912141405,
+    "packagedFingerprint": "f0197f46e42958afbfa69a2ca33fa3bb4f8995609c83e98f988ab596bbbec785",
+    "reason": "rc81: early-return after discard_fragment, FP16 lighting/LUT/quaternion/primary_color fast paths, cache v6/v10 bump, and per-texture Metal 4 hazard tracking"
   }
 }
