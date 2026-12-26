@@ -240,6 +240,7 @@ class GameModel {String romPath='/local/game.nro';}
 class GameLaunchResult {final bool success;final String? errorMessage,errorDetails;GameLaunchResult.failure(this.errorMessage,[this.errorDetails]):success=false;}
 class GameLaunchManager {static final instance=GameLaunchManager._();factory GameLaunchManager()=>instance;GameLaunchManager._();bool refused=false;void markInitializationFailed({required bool nativeStillActive}){refused=true;}}
 class FrontendMediaGate {static final instance=FrontendMediaGate();int owners=0;Future<void> hold(Object o)async{owners++;}Future<void> get quiet async{}void release(Object o){owners--;}}
+class EmulatorMemoryCleanup {static void releaseFrontendCaches({required String stage}){}}
 class GameSessionManager {static bool pending=false;static void beginLaunchPending(){pending=true;}static void clearLaunchPending(){pending=false;}}
 class LaunchDispatch {
  static Future<GameLaunchResult> _launchGameImpl(BuildContext c,SystemModel s,GameModel g)async=>GameLaunchResult.failure('disabled','engine disabled');
