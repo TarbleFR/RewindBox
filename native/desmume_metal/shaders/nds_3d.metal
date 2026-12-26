@@ -1648,9 +1648,9 @@ static inline half4 apply_nds3d_enhanced_lighting(half4 baseCol,
 
     const bool doubleSided = ((in.polyFlags >> 21u) & 1u) != 0u;
     const half nLenSq = dot(in.smoothNormal, in.smoothNormal);
-    half3 N = (nLenSq > 1e-4h) ? fast::normalize(in.smoothNormal) : half3(0.0h, 0.0h, -1.0h);
+    half3 N = (nLenSq > 1e-4h) ? (in.smoothNormal * rsqrt(nLenSq)) : half3(0.0h, 0.0h, -1.0h);
     const half vLenSq = dot(in.viewDir, in.viewDir);
-    const half3 V = (vLenSq > 1e-4h) ? fast::normalize(in.viewDir) : half3(0.0h, 0.0h, -1.0h);
+    const half3 V = (vLenSq > 1e-4h) ? (in.viewDir * rsqrt(vLenSq)) : half3(0.0h, 0.0h, -1.0h);
     if (doubleSided && dot(N, V) < 0.0h) {
         N = -N;
     }
