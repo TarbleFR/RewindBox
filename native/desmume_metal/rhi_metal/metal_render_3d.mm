@@ -176,27 +176,6 @@ static std::atomic<uint32_t> gLastPolyCount{0};
 static std::atomic<bool> gPressureFlush{false};
 static std::atomic<uint64_t> gMetalDisplayToken{1};
 
-// Temporary targeted diagnostics (to be reverted after measuring next physical IPA)
-static std::atomic<uint64_t> gDiagBeginNs{0};
-static std::atomic<uint64_t> gDiagGeomLoopNs{0};
-static std::atomic<uint64_t> gDiagTexResolveNs{0};
-static std::atomic<uint64_t> gDiagEnhLightNs{0};
-static std::atomic<uint64_t> gDiagEndNs{0};
-static std::atomic<uint64_t> gDiagFrames{0};
-static std::atomic<uint64_t> gDiagSumVerts{0};
-static std::atomic<uint64_t> gDiagSumBatches{0};
-static std::atomic<uint64_t> gDiagTexReloads{0};
-static std::atomic<uint64_t> gDiagXbrzJobs{0};
-static std::atomic<uint64_t> gDiagTexEvicts{0};
-static std::atomic<uint64_t> gDiagLastScaledTexBytes{0};
-static std::atomic<uint32_t> gDiagLastUseEnh{0};
-static std::atomic<uint32_t> gDiagLastUse1Mrt{0};
-static std::atomic<uint32_t> gDiagLastFog{0};
-static std::atomic<uint32_t> gDiagLastEdge{0};
-static std::atomic<uint32_t> gDiagLastShadowMode{0};
-static std::atomic<uint32_t> gDiagLastSmaaPreset{0};
-static std::atomic<uint32_t> gDiagLastTexScale{1};
-
 static inline void Unpack555ToFloat4(u16 c, float out[4], float alpha = 1.0f) {
     out[0] = float((c >> 0) & 0x1F) / 31.0f;
     out[1] = float((c >> 5) & 0x1F) / 31.0f;
@@ -677,17 +656,6 @@ public:
         if (pendingFinish_) {
             RenderFinish();
         }
-        const uint64_t diagBeginT0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-        uint64_t diagWaitNs = 0;
-        struct BeginDiagGuard {
-            uint64_t t0;
-            uint64_t* waitNs;
-            ~BeginDiagGuard() {
-                const uint64_t total = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
-                const uint64_t excl = (total > *waitNs) ? (total - *waitNs) : 0u;
-                gDiagBeginNs.fetch_add(excl, std::memory_order_relaxed);
-            }
-        } beginDiagGuard{diagBeginT0, &diagWaitNs};
         if (gPressureFlush.exchange(false, std::memory_order_acq_rel)) {
             // Drain any in-flight 3D GPU submission before removing allocations from
             // Metal 4's MTLResidencySet (avoids GPU residency faults on queue3D4_).
@@ -719,12 +687,12 @@ public:
         drawSlot_ = hasValidDisp_ ? (1u - dispSlot_) : 0u;
         // Wait ONLY if this exact drawSlot_ (2 frames ago) is still active on queue3D,
         // ensuring vertexBuf_[drawSlot_], texStageBuf_[drawSlot_], clear*Tex_[drawSlot_], and altTexture are safe to write.
-        const u64 w0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-        gRuntime->Wait3DSlot(drawSlot_, 250u);
-        const u64 wDt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - w0;
-        diagWaitNs += wDt;
 #ifdef REWINDBOX_PERF
-        rb_perf.wait3d += wDt;
+        const u64 w0 = rb_perf_now();
+#endif
+        gRuntime->Wait3DSlot(drawSlot_, 250u);
+#ifdef REWINDBOX_PERF
+        rb_perf.wait3d += rb_perf_now() - w0;
 #endif
         pendingTexUpscales_.clear();
         texStageOffset_[drawSlot_] = 0;
@@ -841,21 +809,6 @@ public:
     Render3DError RenderGeometry(const GFX3D_State& renderState,
                                  const POLYLIST* /*polyList*/,
                                  const INDEXLIST* /*indexList*/) override {
-        const uint64_t diagGeomT0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-        uint64_t diagTexSumNs = 0;
-        uint64_t diagEnhSumNs = 0;
-        struct GeomDiagGuard {
-            uint64_t t0;
-            uint64_t* texNs;
-            uint64_t* enhNs;
-            ~GeomDiagGuard() {
-                const uint64_t total = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
-                const uint64_t sub = *texNs + *enhNs;
-                gDiagGeomLoopNs.fetch_add((total > sub) ? (total - sub) : 0u, std::memory_order_relaxed);
-                gDiagTexResolveNs.fetch_add(*texNs, std::memory_order_relaxed);
-                gDiagEnhLightNs.fetch_add(*enhNs, std::memory_order_relaxed);
-            }
-        } geomDiagGuard{diagGeomT0, &diagTexSumNs, &diagEnhSumNs};
         batches_.clear();
         hasSunShadowThisFrame_ = false;
         if (!_clippedPolyList || _clippedPolyCount == 0 || !gRuntime || !gRuntime->Device()) {
@@ -953,9 +906,7 @@ public:
                     invW = lastInvW;
                     invH = lastInvH;
                 } else {
-                    const uint64_t rt0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
                     tex = ResolveMetalTexture(poly, &texIsOpaque);
-                    diagTexSumNs += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - rt0;
                     const uint32_t tw = 8u << poly.texParam.SizeShiftS;
                     const uint32_t th = 8u << poly.texParam.SizeShiftT;
                     invW = 1.0f / float(std::max(1u, tw));
@@ -1086,12 +1037,8 @@ public:
         const bool wantEnhLighting = (activeShadowMode_ > 0u) &&
                                      (activeMsaaSamples_ == 1u || activeSmaaPreset_ > 0u);
         if (wantEnhLighting && vtxWrite > 0u && !batches_.empty()) {
-            const uint64_t et0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
             BuildEnhancedLighting(vtxWrite, dstVerts);
-            diagEnhSumNs += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - et0;
         }
-        gDiagSumVerts.fetch_add(uint64_t(vtxWrite), std::memory_order_relaxed);
-        gDiagSumBatches.fetch_add(uint64_t(batches_.size()), std::memory_order_relaxed);
 
         // Keep DeSmuME's CPU TextureCache bounded (amortized every 32 frames) and evict stale GPU textures
         if ((frameCounter_ & 31u) == 0u) {
@@ -1131,14 +1078,6 @@ public:
     }
 
     Render3DError EndRender(const u64 /*frameCount*/) override {
-        const uint64_t diagEndT0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-        struct EndDiagGuard {
-            uint64_t t0;
-            ~EndDiagGuard() {
-                gDiagEndNs.fetch_add(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0, std::memory_order_relaxed);
-                gDiagFrames.fetch_add(1u, std::memory_order_relaxed);
-            }
-        } endDiagGuard{diagEndT0};
         const uint32_t slot = drawSlot_ & 1u;
         id<MTLTexture> cTex = colorTex_[slot];
         if (!gRuntime || !gRuntime->Device() || !cTex || !polyInfoTex_ || !depthTex_ || !stencilTex_) {
@@ -1344,14 +1283,6 @@ public:
             const bool useEnhLighting = needShadows && !useMsaa && hasSunShadowThisFrame_ &&
                                         (smoothNormalBuf_[slot] != nil) &&
                                         EnsureEnhancedPipelines() && EnsureSunShadowTarget();
-            gDiagLastUseEnh.store(useEnhLighting ? 1u : 0u, std::memory_order_relaxed);
-            gDiagLastUse1Mrt.store(use1Mrt ? 1u : 0u, std::memory_order_relaxed);
-            gDiagLastFog.store(uniforms_.enableFog ? 1u : 0u, std::memory_order_relaxed);
-            gDiagLastEdge.store(uniforms_.enableEdgeMark ? 1u : 0u, std::memory_order_relaxed);
-            gDiagLastShadowMode.store(activeShadowMode_, std::memory_order_relaxed);
-            gDiagLastSmaaPreset.store(activeSmaaPreset_, std::memory_order_relaxed);
-            gDiagLastTexScale.store(activeTexScale_, std::memory_order_relaxed);
-            gDiagLastScaledTexBytes.store(scaledTexBytes_, std::memory_order_relaxed);
             if (needEnhance) {
                 shParams.shadowMode = needShadows ? (activeShadowMode_ | (useEnhLighting ? 4u : 0u)) : 0u;
                 if (shSlice.cpuPtr) {
@@ -1454,7 +1385,6 @@ public:
                 if (@available(iOS 26.0, *)) {
                     id<MTL4CommandBuffer> cb4 = pkt.m4CmdBuf;
                     if (!pendingTexUpscales_.empty() && texStageBuf_[slot]) {
-                        const int tsXbrz = gRuntime->Begin3DGpuPass(pkt, Gpu3DPassStage::TexXbrz);
                         id<MTL4ComputeCommandEncoder> uenc = [cb4 computeCommandEncoder];
                         if (uenc) {
                             uenc.label = @"DesmumeMetal.3D.TexXbrz4";
@@ -1480,13 +1410,10 @@ public:
                                    visibilityOptions:MTL4VisibilityOptionDevice];
                             [uenc endEncoding];
                         }
-                        gRuntime->End3DGpuPass(pkt, tsXbrz);
-                        gDiagXbrzJobs.fetch_add(uint64_t(pendingTexUpscales_.size()), std::memory_order_relaxed);
                         pendingTexUpscales_.clear();
                     }
 
                     if (useEnhLighting && sunShadowTex_ && enhSlice.cpuPtr && vBuf && !batches_.empty()) {
-                        const int tsSun = gRuntime->Begin3DGpuPass(pkt, Gpu3DPassStage::SunShadow);
                         MTL4RenderPassDescriptor* srp = [MTL4RenderPassDescriptor new];
                         srp.depthAttachment.texture = sunShadowTex_;
                         srp.depthAttachment.loadAction = MTLLoadActionClear;
@@ -1526,10 +1453,8 @@ public:
                             }
                             [senc endEncoding];
                         }
-                        gRuntime->End3DGpuPass(pkt, tsSun);
                     }
 
-                    const int tsGeom = gRuntime->Begin3DGpuPass(pkt, Gpu3DPassStage::Geom);
                     MTL4RenderPassDescriptor* rp = [MTL4RenderPassDescriptor new];
                     if (useMsaa) {
                         rp.colorAttachments[0].texture = msaaColorTex_;
@@ -1730,31 +1655,29 @@ public:
                         }
                         [enc endEncoding];
                     }
-                    gRuntime->End3DGpuPass(pkt, tsGeom);
 
                     // Post-3D compute chain (EdgeMark/Fog -> Quarter-Res SSCS+AO Shadows & Fused AA -> optional CPU copy):
                     //   - GPU-Direct & zero post stages: ZERO compute pass (-39.3 MiB/frame DRAM!)
                     //   - Parity ping-pong guarantees final output always lands in postColorTex_[slot]
-                    //   - Temporarily split into separate encoders for exact per-pass GPU timestamps.
                     bool usedPostTexThisFrame = false;
                     if (runTexPostChain && postTex && gpuPostStages > 0u) {
-                        id<MTL4ArgumentTable> tc = pkt.m4ArgTableC;
-                        id<MTLTexture> curTex = cTex;
-                        uint32_t remStages = gpuPostStages;
-                        bool didDispatch = false;
-                        const MTLSize fullGroups = MTLSizeMake((_framebufferWidth + 15u) / 16u,
-                                                               (_framebufferHeight + 15u) / 16u, 1);
-                        const MTLSize tg16 = MTLSizeMake(16, 16, 1);
+                        id<MTL4ComputeCommandEncoder> cenc = [cb4 computeCommandEncoder];
+                        if (cenc) {
+                            cenc.label = @"DesmumeMetal.3D.PostChain4";
+                            [cenc barrierAfterQueueStages:MTLStageFragment
+                                             beforeStages:MTLStageDispatch
+                                        visibilityOptions:MTL4VisibilityOptionDevice];
+                            id<MTL4ArgumentTable> tc = pkt.m4ArgTableC;
+                            [cenc setArgumentTable:tc];
 
-                        if (needEdgeOrFog && activePostTexPso) {
-                            const int tsEdge = gRuntime->Begin3DGpuPass(pkt, Gpu3DPassStage::EdgeFog);
-                            id<MTL4ComputeCommandEncoder> cenc = [cb4 computeCommandEncoder];
-                            if (cenc) {
-                                cenc.label = @"DesmumeMetal.3D.EdgeFog4";
-                                [cenc barrierAfterQueueStages:MTLStageFragment
-                                                 beforeStages:MTLStageDispatch
-                                            visibilityOptions:MTL4VisibilityOptionDevice];
-                                [cenc setArgumentTable:tc];
+                            id<MTLTexture> curTex = cTex;
+                            uint32_t remStages = gpuPostStages;
+                            bool didDispatch = false;
+                            const MTLSize fullGroups = MTLSizeMake((_framebufferWidth + 15u) / 16u,
+                                                                   (_framebufferHeight + 15u) / 16u, 1);
+                            const MTLSize tg16 = MTLSizeMake(16, 16, 1);
+
+                            if (needEdgeOrFog && activePostTexPso) {
                                 remStages--;
                                 id<MTLTexture> dst = ((remStages & 1u) == 0u) ? postTex : postScratchTex_;
                                 [cenc setComputePipelineState:activePostTexPso];
@@ -1764,23 +1687,17 @@ public:
                                 [tc setTexture:dst.gpuResourceID atIndex:3];
                                 [tc setAddress:uSlice.gpuAddress atIndex:0];
                                 [cenc dispatchThreadgroups:fullGroups threadsPerThreadgroup:tg16];
-                                [cenc endEncoding];
                                 curTex = dst;
                                 didDispatch = true;
                             }
-                            gRuntime->End3DGpuPass(pkt, tsEdge);
-                        }
 
-                        if (needEnhance && shSlice.cpuPtr) {
-                            if (needShadows && shadowTexA_ && shadowTexB_) {
-                                const int tsMxao = gRuntime->Begin3DGpuPass(pkt, Gpu3DPassStage::ShadowMxao);
-                                id<MTL4ComputeCommandEncoder> cenc = [cb4 computeCommandEncoder];
-                                if (cenc) {
-                                    cenc.label = @"DesmumeMetal.3D.Mxao4";
-                                    [cenc barrierAfterQueueStages:(didDispatch ? (MTLStageFragment | MTLStageDispatch) : MTLStageFragment)
-                                                     beforeStages:MTLStageDispatch
-                                                visibilityOptions:MTL4VisibilityOptionDevice];
-                                    [cenc setArgumentTable:tc];
+                            if (needEnhance && shSlice.cpuPtr) {
+                                if (needShadows && shadowTexA_ && shadowTexB_) {
+                                    if (didDispatch) {
+                                        [cenc barrierAfterEncoderStages:MTLStageDispatch
+                                                    beforeEncoderStages:MTLStageDispatch
+                                                      visibilityOptions:MTL4VisibilityOptionDevice];
+                                    }
                                     const MTLSize shGroups = MTLSizeMake((shParams.shWidth + 15u) / 16u,
                                                                          (shParams.shHeight + 15u) / 16u, 1);
 
@@ -1817,20 +1734,14 @@ public:
                                     [tc setTexture:shadowTexA_.gpuResourceID atIndex:1];
                                     [tc setAddress:shSlice.gpuAddress atIndex:0];
                                     [cenc dispatchThreadgroups:shGroups threadsPerThreadgroup:tg16];
-                                    [cenc endEncoding];
                                     didDispatch = true;
                                 }
-                                gRuntime->End3DGpuPass(pkt, tsMxao);
-                            }
 
-                            const int tsEnh = gRuntime->Begin3DGpuPass(pkt, Gpu3DPassStage::PostEnhance);
-                            id<MTL4ComputeCommandEncoder> cenc = [cb4 computeCommandEncoder];
-                            if (cenc) {
-                                cenc.label = @"DesmumeMetal.3D.Enhance4";
-                                [cenc barrierAfterQueueStages:(didDispatch ? (MTLStageFragment | MTLStageDispatch) : MTLStageFragment)
-                                                 beforeStages:MTLStageDispatch
-                                            visibilityOptions:MTL4VisibilityOptionDevice];
-                                [cenc setArgumentTable:tc];
+                                if (didDispatch) {
+                                    [cenc barrierAfterEncoderStages:MTLStageDispatch
+                                                beforeEncoderStages:MTLStageDispatch
+                                                  visibilityOptions:MTL4VisibilityOptionDevice];
+                                }
                                 remStages--;
                                 id<MTLTexture> dst = ((remStages & 1u) == 0u) ? postTex : postScratchTex_;
                                 id<MTLTexture> depthBind = needShadows ? depthTex_ : dummyFloatTex_;
@@ -1845,31 +1756,16 @@ public:
                                 [cenc dispatchThreadgroups:fullGroups threadsPerThreadgroup:tg16];
                                 curTex = dst;
                                 didDispatch = true;
+                            }
 
-                                if (wantCpuCopy && outBuf && postCopyFastPso_) {
+                            usedPostTexThisFrame = (curTex == postTex);
+
+                            if (wantCpuCopy && outBuf && postCopyFastPso_) {
+                                if (didDispatch) {
                                     [cenc barrierAfterEncoderStages:MTLStageDispatch
                                                 beforeEncoderStages:MTLStageDispatch
                                                   visibilityOptions:MTL4VisibilityOptionDevice];
-                                    [cenc setComputePipelineState:postCopyFastPso_];
-                                    [tc setTexture:curTex.gpuResourceID atIndex:0];
-                                    [tc setAddress:outBuf.gpuAddress atIndex:0];
-                                    [tc setAddress:out16Buf.gpuAddress atIndex:1];
-                                    [tc setAddress:uSlice.gpuAddress atIndex:2];
-                                    const size_t xGroups = ((_framebufferWidth + 3u) / 4u + 15u) / 16u;
-                                    [cenc dispatchThreadgroups:MTLSizeMake(xGroups, (_framebufferHeight + 15u) / 16u, 1)
-                                         threadsPerThreadgroup:tg16];
                                 }
-                                [cenc endEncoding];
-                            }
-                            gRuntime->End3DGpuPass(pkt, tsEnh);
-                        } else if (wantCpuCopy && outBuf && postCopyFastPso_) {
-                            id<MTL4ComputeCommandEncoder> cenc = [cb4 computeCommandEncoder];
-                            if (cenc) {
-                                cenc.label = @"DesmumeMetal.3D.CopyFast4";
-                                [cenc barrierAfterQueueStages:(didDispatch ? MTLStageDispatch : MTLStageFragment)
-                                                 beforeStages:MTLStageDispatch
-                                            visibilityOptions:MTL4VisibilityOptionDevice];
-                                [cenc setArgumentTable:tc];
                                 [cenc setComputePipelineState:postCopyFastPso_];
                                 [tc setTexture:curTex.gpuResourceID atIndex:0];
                                 [tc setAddress:outBuf.gpuAddress atIndex:0];
@@ -1878,11 +1774,9 @@ public:
                                 const size_t xGroups = ((_framebufferWidth + 3u) / 4u + 15u) / 16u;
                                 [cenc dispatchThreadgroups:MTLSizeMake(xGroups, (_framebufferHeight + 15u) / 16u, 1)
                                      threadsPerThreadgroup:tg16];
-                                [cenc endEncoding];
                             }
+                            [cenc endEncoding];
                         }
-
-                        usedPostTexThisFrame = (curTex == postTex);
                     } else if (wantCpuCopy && outBuf && (postCopyFastPso_ || activePostCpuPso)) {
                         id<MTL4ComputeCommandEncoder> cenc = [cb4 computeCommandEncoder];
                         if (cenc) {
@@ -3844,7 +3738,6 @@ private:
         }
 
         const size_t n = size_t(w) * h;
-        gDiagTexReloads.fetch_add(1u, std::memory_order_relaxed);
         unpackScratch_.resize(n);
         // TextureStore::Load unpacks TexFormat_32bpp into RGBA8888 (FragmentColor) and clears isLoadNeeded
         item->Load(unpackScratch_.data());
@@ -3982,7 +3875,6 @@ private:
                     if (it->second.texture) gRuntime->UntrackAndDeferRelease(it->second.texture);
                     if (it->second.altTexture) gRuntime->UntrackAndDeferRelease(it->second.altTexture);
                 }
-                gDiagTexEvicts.fetch_add(1u, std::memory_order_relaxed);
                 it = texMap_.erase(it);
             } else {
                 ++it;
@@ -4187,30 +4079,6 @@ void NotifyMetal3DMemoryPressure() {
 
 Metal3DDirectOutput GetMetal3DDirectOutput() {
     return gActiveRender3D ? gActiveRender3D->GetDirectOutput() : Metal3DDirectOutput{};
-}
-
-Metal3DDiagSnapshot GetMetal3DDiagSnapshot() {
-    Metal3DDiagSnapshot s{};
-    s.beginNs = gDiagBeginNs.load(std::memory_order_relaxed);
-    s.geomLoopNs = gDiagGeomLoopNs.load(std::memory_order_relaxed);
-    s.texResolveNs = gDiagTexResolveNs.load(std::memory_order_relaxed);
-    s.enhLightNs = gDiagEnhLightNs.load(std::memory_order_relaxed);
-    s.endNs = gDiagEndNs.load(std::memory_order_relaxed);
-    s.frames = gDiagFrames.load(std::memory_order_relaxed);
-    s.sumVerts = gDiagSumVerts.load(std::memory_order_relaxed);
-    s.sumBatches = gDiagSumBatches.load(std::memory_order_relaxed);
-    s.texReloads = gDiagTexReloads.load(std::memory_order_relaxed);
-    s.xbrzJobs = gDiagXbrzJobs.load(std::memory_order_relaxed);
-    s.texEvicts = gDiagTexEvicts.load(std::memory_order_relaxed);
-    s.lastScaledTexBytes = gDiagLastScaledTexBytes.load(std::memory_order_relaxed);
-    s.lastUseEnh = gDiagLastUseEnh.load(std::memory_order_relaxed);
-    s.lastUse1Mrt = gDiagLastUse1Mrt.load(std::memory_order_relaxed);
-    s.lastFog = gDiagLastFog.load(std::memory_order_relaxed);
-    s.lastEdge = gDiagLastEdge.load(std::memory_order_relaxed);
-    s.lastShadowMode = gDiagLastShadowMode.load(std::memory_order_relaxed);
-    s.lastSmaaPreset = gDiagLastSmaaPreset.load(std::memory_order_relaxed);
-    s.lastTexScale = gDiagLastTexScale.load(std::memory_order_relaxed);
-    return s;
 }
 
 } // namespace DesmumeMetal
