@@ -3811,6 +3811,32 @@ static inline void CI_LoadPsqFloatPairHost(PowerPC::PowerPCState& ppc_state, u32
   ppc_state.ps[rd].SetBoth(CI_FastConvertToDouble(r0), CI_FastConvertToDouble(r1));
 }
 
+// Inline host-RAM QUANTIZE_S16 paired-single load (shared by LoadStoreFast and CI_PsqLoadHost).
+static inline void CI_LoadPsqS16Host(PowerPC::PowerPCState& ppc_state, u32 rd, const u8* host,
+                                     bool single, float scale)
+{
+#if defined(_M_ARM_64) || defined(__aarch64__)
+  if (!single) [[likely]]
+  {
+    const u32 raw32 = CI_ReadHost<u32>(host);
+    const int16x4_t s16 = vreinterpret_s16_u8(vrev16_u8(vreinterpret_u8_u32(vdup_n_u32(raw32))));
+    const float32x2_t f32 =
+        vmul_f32(vcvt_f32_s32(vget_low_s32(vmovl_s16(s16))), vdup_n_f32(scale));
+    const float64x2_t f64 = vcvt_f64_f32(f32);
+    vst1q_u64(&ppc_state.ps[rd].ps0, vreinterpretq_u64_f64(f64));
+    return;
+  }
+#endif
+  const s16 v0 = static_cast<s16>(Common::swap16(CI_ReadHost<u16>(host)));
+  const double ps0 = static_cast<double>(static_cast<float>(v0) * scale);
+  const double ps1 =
+      single ? 1.0 :
+               static_cast<double>(
+                   static_cast<float>(static_cast<s16>(Common::swap16(CI_ReadHost<u16>(host + 2)))) *
+                   scale);
+  ppc_state.ps[rd].SetBoth(std::bit_cast<u64>(ps0), std::bit_cast<u64>(ps1));
+}
+
 // Direct host-RAM paired-single load for all 5 valid GQR types (FLOAT/U8/U16/S8/S16).
 // Returns false without touching ppc_state on LSQE==0, LE mode, invalid type, or page straddle.
 inline bool CI_PsqLoadHost(PowerPC::PowerPCState& ppc_state, u32 rd, const u8* host, u32 offset,
@@ -3835,14 +3861,7 @@ inline bool CI_PsqLoadHost(PowerPC::PowerPCState& ppc_state, u32 rd, const u8* h
     const u32 bytes = single ? 2u : 4u;
     if (offset > PowerPC::BAT_PAGE_SIZE - bytes) [[unlikely]]
       return false;
-    const s16 v0 = static_cast<s16>(Common::swap16(CI_ReadHost<u16>(host)));
-    const double ps0 = static_cast<double>(static_cast<float>(v0) * scale);
-    const double ps1 =
-        single ? 1.0 :
-                 static_cast<double>(
-                     static_cast<float>(static_cast<s16>(Common::swap16(CI_ReadHost<u16>(host + 2)))) *
-                     scale);
-    ppc_state.ps[rd].SetBoth(std::bit_cast<u64>(ps0), std::bit_cast<u64>(ps1));
+    CI_LoadPsqS16Host(ppc_state, rd, host, single, scale);
     return true;
   }
   case QUANTIZE_U16:
@@ -4242,6 +4261,19 @@ inline s32 CachedInterpreter::LoadStoreFastBody(PowerPC::PowerPCState& ppc_state
     }
     if (type != QUANTIZE_FLOAT) [[unlikely]]
     {
+      if constexpr (kind == CIMemKind::PSQL && !indexed && !update && !checked)
+      {
+        if (type == QUANTIZE_S16) [[likely]]
+        {
+          const u32 bytes = single ? 2u : 4u;
+          if (offset <= PowerPC::BAT_PAGE_SIZE - bytes) [[likely]]
+          {
+            CI_LoadPsqS16Host(ppc_state, inst.RD, host, single,
+                              kCIR_DequantizeTable[gqr.ld_scale]);
+            CI_CHAIN_EXIT(payload, sizeof(Record));
+          }
+        }
+      }
       if constexpr (checked)
         CI_MUSTTAIL return LoadStoreFastPsqQuantizedChecked<kind, indexed, update>(ppc_state,
                                                                                    payload);
@@ -8611,8 +8643,8 @@ struct CachedInterpreter::FastFpHandlers
       case 52: return PairOp::STFS;
       case 50: return PairOp::LFD;
       case 54: return PairOp::STFD;
-      case 56: return PairOp::PSQL;
-      case 60: return PairOp::PSQST;
+      case 56: return (c.inst.I == 0) ? PairOp::PSQL : PairOp::NONE;
+      case 60: return (c.inst.I == 0) ? PairOp::PSQST : PairOp::NONE;
       default: return PairOp::NONE;
       }
     }
@@ -9994,7 +10026,7 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                               (opcd == 56) ? 6 :
                               (opcd == 60) ? 7 :
                                              -1;
-            if (qkind >= 0 && op.inst.RA != 0)
+            if (qkind >= 0 && op.inst.RA != 0 && (qkind < 6 || op.inst.I == 0))
             {
               const u8 shared_ra = static_cast<u8>(op.inst.RA);
               const u32 shared_i = (qkind >= 6) ? op.inst.I : 0u;
