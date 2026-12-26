@@ -1,0 +1,225 @@
+diff --git a/rpcs3/Emu/Cell/PPUThread.cpp b/rpcs3/Emu/Cell/PPUThread.cpp
+index 5d361f4..c725bbd 100644
+--- a/rpcs3/Emu/Cell/PPUThread.cpp
++++ b/rpcs3/Emu/Cell/PPUThread.cpp
+@@ -56,10 +56,13 @@
+ #include <llvm/Analysis/LoopAnalysisManager.h>
+ #include <llvm/Passes/PassBuilder.h>
+ #include <llvm/Transforms/Scalar/EarlyCSE.h>
++#include <llvm/Transforms/Scalar/GVN.h>
+ #include <llvm/Transforms/Scalar/SimplifyCFG.h>
+ #include <llvm/Transforms/Scalar/DeadStoreElimination.h>
+ #include <llvm/Transforms/Scalar/LICM.h>
+ #include <llvm/Transforms/Scalar/LoopPassManager.h>
++#include <llvm/Transforms/Scalar/LoopRotation.h>
++#include <llvm/Transforms/Scalar/Reassociate.h>
+ #include <llvm/Transforms/Scalar/ADCE.h>
+ #include <llvm/Transforms/InstCombine/InstCombine.h>
+ #ifdef _MSC_VER
+@@ -6543,7 +6546,9 @@ static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module
+ 
+ 			const auto f = cast<Function>(_module->getOrInsertFunction(fmt::format("__0x%x", func.addr - reloc), _func).getCallee());
+ 			f->setCallingConv(CallingConv::GHC);
++			f->addParamAttr(0, llvm::Attribute::NoAlias);
+ 			f->addParamAttr(1, llvm::Attribute::NoAlias);
++			f->addParamAttr(3, llvm::Attribute::NoAlias);
+ 			f->addFnAttr(Attribute::NoUnwind);
+ 		}
+ 	}
+@@ -6566,7 +6571,7 @@ static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module
+ 		// Take a look at the PassBuilder constructor parameters for more
+ 		// customization, e.g. specifying a TargetMachine or various debugging
+ 		// options.
+-		PassBuilder pb;
++		PassBuilder pb(jit.get_engine().getTargetMachine());
+ 
+ 		// Register all the basic analyses with the managers.
+ 		pb.registerModuleAnalyses(mam);
+@@ -6590,9 +6595,14 @@ static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module
+ 		FunctionPassManager fpm_extended;
+ 		fpm_extended.addPass(EarlyCSEPass(true));
+ 		fpm_extended.addPass(SimplifyCFGPass());
++		fpm_extended.addPass(ReassociatePass());
+ 		fpm_extended.addPass(InstCombinePass());
+ 		fpm_extended.addPass(DSEPass());
++		fpm_extended.addPass(createFunctionToLoopPassAdaptor(LoopRotatePass(), true));
+ 		fpm_extended.addPass(createFunctionToLoopPassAdaptor(LICMPass(LICMOptions()), true));
++		fpm_extended.addPass(GVNPass());
++		fpm_extended.addPass(InstCombinePass());
++		fpm_extended.addPass(SimplifyCFGPass());
+ 		fpm_extended.addPass(ADCEPass());
+ 		FunctionPassManager& fpm_selected = ppu_pipeline == ppu_llvm_pipeline_type::extended ? fpm_extended : fpm;
+ #endif
+diff --git a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+index 0607883..48fb055 100644
+--- a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
++++ b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+@@ -85,6 +85,7 @@ bool should_emit_spu_compile_diagnostic() noexcept
+ #include <llvm/Transforms/Scalar/Reassociate.h>
+ #include <llvm/Transforms/Scalar/SimplifyCFG.h>
+ #include <llvm/Transforms/InstCombine/InstCombine.h>
++#include <llvm/Transforms/Vectorize/VectorCombine.h>
+ #include <llvm/Object/ObjectFile.h> // REWINDBOX_SPU_DIRECT_OBJECT_HIT_660
+ #include <llvm/Support/MemoryBuffer.h> // REWINDBOX_SPU_DIRECT_OBJECT_HIT_660
+ #ifdef _MSC_VER
+@@ -4772,7 +4773,7 @@ public:
+ 			// Take a look at the PassBuilder constructor parameters for more
+ 			// customization, e.g. specifying a TargetMachine or various debugging
+ 			// options.
+-			PassBuilder pb;
++			PassBuilder pb(m_jit.get_engine().getTargetMachine());
+ 
+ 			// Register all the basic analyses with the managers.
+ 			pb.registerModuleAnalyses(mam);
+@@ -4804,6 +4805,7 @@ public:
+ 			if (g_cfg.core.spu_llvm_pipeline == spu_llvm_pipeline_type::upstream)
+ 			{
+ 				fpm.addPass(GVNPass());
++				fpm.addPass(VectorCombinePass());
+ 				fpm.addPass(InstCombinePass());
+ 				fpm.addPass(SimplifyCFGPass());
+ 			}
+@@ -9507,6 +9509,21 @@ public:
+ 				}
+ 			}
+ 
++			const auto a_known = get_known_fp_class<2>(a, llvm::FPClassTest::fcNan | llvm::FPClassTest::fcInf);
++			const auto b_known = get_known_fp_class<2>(b, llvm::FPClassTest::fcNan | llvm::FPClassTest::fcInf);
++			const bool a_notnan = a_known.isKnownNeverNaN() || (m_reduced_loop_info && m_reduced_loop_info->is_gpr_not_NaN_hint(op.ra));
++			const bool b_notnan = b_known.isKnownNeverNaN() || (m_reduced_loop_info && m_reduced_loop_info->is_gpr_not_NaN_hint(op.rb));
++
++			if (a_known.isKnownNever(llvm::FPClassTest::fcNan | llvm::FPClassTest::fcInf))
++			{
++				safe_finite_compare.set_unsafe(0);
++			}
++
++			if (b_known.isKnownNever(llvm::FPClassTest::fcNan | llvm::FPClassTest::fcInf))
++			{
++				safe_finite_compare.set_unsafe(1);
++			}
++
+ 			if (m_reduced_loop_info && m_reduced_loop_info->is_gpr_not_NaN_hint(op.ra))
+ 			{
+ 				safe_finite_compare.set_unsafe(0);
+@@ -9522,6 +9539,11 @@ public:
+ 				return eval(sext<s32[4]>(bitcast<s32[4]>(a) > bitcast<s32[4]>(b)));
+ 			}
+ 
++			if (a_notnan && b_notnan)
++			{
++				return eval(sext<s32[4]>(fcmp_ord(a > b)));
++			}
++
+ 			if (safe_finite_compare.test(1u))
+ 			{
+ 				return eval(sext<s32[4]>(fcmp_uno(clamp_negative_smax(a) > b)));
+diff --git a/rpcs3/Emu/RSX/Metal/MTLAPI.h b/rpcs3/Emu/RSX/Metal/MTLAPI.h
+index df15c8b..c49f8db 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLAPI.h
++++ b/rpcs3/Emu/RSX/Metal/MTLAPI.h
+@@ -513,6 +513,7 @@ namespace mtl
+ 	object new_timestamp_counter_heap(const object& device, u32 count);
+ 	void write_timestamp(const object& command_buffer, const object& counter_heap, u32 index);
+ 	bool resolve_timestamp_pair(const object& counter_heap, u32 begin_index, u64& begin_out, u64& end_out);
++	u64 query_timestamp_frequency(const object& device);
+ 	bool sample_timestamps(const object& device, u64& cpu_ns_out, u64& gpu_ts_out);
+ 
+ 	// Residency: with Metal 4 every allocation the GPU touches must be resident through a set the queue holds.
+diff --git a/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm b/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
+index 45330af..d3afb57 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
++++ b/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
+@@ -689,6 +689,27 @@ namespace mtl
+ 		}
+ 	}
+ 
++	RBX_METAL4 u64 query_timestamp_frequency(const object& device)
++	{
++		if (!device)
++		{
++			return 0;
++		}
++		@try
++		{
++			id<MTLDevice> dev = as<id<MTLDevice>>(device);
++			if ([dev respondsToSelector:@selector(queryTimestampFrequency)])
++			{
++				return static_cast<u64>([dev queryTimestampFrequency]);
++			}
++			return 0;
++		}
++		@catch (NSException*)
++		{
++			return 0;
++		}
++	}
++
+ 	bool sample_timestamps(const object& device, u64& cpu_ns_out, u64& gpu_ts_out)
+ 	{
+ 		if (!device)
+diff --git a/rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp b/rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp
+index 8ef9c55..e139246 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp
+@@ -7,6 +7,7 @@
+ #include "Emu/RSX/RSXThread.h"
+ #include "Emu/System.h"
+ #ifdef RPCS3_IOS
++#include <mach/mach_time.h>
+ #include "ios/IOSGpuBackgroundGate.h"
+ #include "ios/IOSRsxSyncProfile.h"
+ #include "ios/RPCS3IOSExperimentalPolicy.h"
+@@ -41,9 +42,17 @@ namespace mtl
+ 		u64 end_ts = 0;
+ 		if (resolve_timestamp_pair(m_ts_heap, slot * 2u, begin_ts, end_ts))
+ 		{
++			const auto to_ns = [this](u64 raw) -> u64
++			{
++				if (m_ts_gpu_freq == 1'000'000'000ull)
++					return raw;
++				if (m_ts_gpu_freq > 0)
++					return static_cast<u64>((static_cast<unsigned __int128>(raw) * 1'000'000'000ull) / m_ts_gpu_freq);
++				return static_cast<u64>((static_cast<unsigned __int128>(raw) * m_ts_tb_numer) / m_ts_tb_denom);
++			};
+ 			result.available = true;
+-			result.begin = begin_ts;
+-			result.end = end_ts;
++			result.begin = to_ns(begin_ts);
++			result.end = to_ns(end_ts);
+ 		}
+ 		return result;
+ 	}
+@@ -123,9 +132,19 @@ namespace mtl
+ 		else
+ 		{
+ 			m_ts_heap = new_timestamp_counter_heap(device, gt::slot_count * 2u);
++			m_ts_gpu_freq = query_timestamp_frequency(device);
++			m_ts_tb_numer = 1;
++			m_ts_tb_denom = 1;
++			mach_timebase_info_data_t tb{};
++			if (mach_timebase_info(&tb) == KERN_SUCCESS && tb.denom > 0)
++			{
++				m_ts_tb_numer = tb.numer;
++				m_ts_tb_denom = tb.denom;
++			}
+ 			gt::instance().begin_session(m_ts_session_id, m_ts_heap ? gt::state::active : gt::state::no_pool, 1.0, m_ts_tsc_freq);
+ 			if (m_ts_heap)
+ 			{
++				rsx_log.notice("Metal 4 GPUTIME621: timestamp_freq=%llu mach_timebase=%u/%u", m_ts_gpu_freq, m_ts_tb_numer, m_ts_tb_denom);
+ 				sample_gpu_timing_calibration();
+ 			}
+ 		}
+diff --git a/rpcs3/Emu/RSX/Metal/MTLCommandContext.h b/rpcs3/Emu/RSX/Metal/MTLCommandContext.h
+index e1dd85b..c9041be 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLCommandContext.h
++++ b/rpcs3/Emu/RSX/Metal/MTLCommandContext.h
+@@ -609,6 +609,9 @@ namespace mtl
+ 		u64 m_ts_last_cal_tsc = 0;
+ 		u64 m_ts_session_id = 0;
+ 		u64 m_ts_tsc_freq = 0;
++		u64 m_ts_gpu_freq = 0;
++		u32 m_ts_tb_numer = 1;
++		u32 m_ts_tb_denom = 1;
+ 		void sample_gpu_timing_calibration();
+ 		rpcs3::ios::gpu_timing::sample read_gpu_timing_slot(u32 slot) const;
+ #endif
