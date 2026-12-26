@@ -232,8 +232,11 @@ private:
     // Core rendering PSOs
     id<MTLRenderPipelineState> presentPso_ = nil;
     id<MTLRenderPipelineState> presentFastPso_ = nil;
+    id<MTLRenderPipelineState> presentVec2DFastPso_ = nil;
     id<MTLRenderPipelineState> directPresentPso_ = nil;
     id<MTLRenderPipelineState> directPresentFastPso_ = nil;
+    id<MTLRenderPipelineState> directPresentBaseVec2DPso_ = nil;
+    id<MTLRenderPipelineState> directPresentOverVec2DPso_ = nil;
     id<MTLRenderPipelineState> directPrecompPso_ = nil;
     id<MTLRenderPipelineState> directPrecompFilterPso_ = nil;
     id<MTLRenderPipelineState> capture3DCopyPso_ = nil;

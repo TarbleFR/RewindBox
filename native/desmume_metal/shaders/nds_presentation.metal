@@ -101,24 +101,36 @@ static inline half3 sample_2d_sharp_rgb(texture2d<half, access::sample> tex,
     return (c.a >= 0.98h) ? c.rgb : fallbackRgb;
 }
 
-static inline float nds2d_ycbcr_dist(half3 a, half3 b) {
-    const float3 d = float3(a) - float3(b);
-    const float y  =  0.2627f * d.r + 0.6780f * d.g + 0.0593f * d.b;
-    const float cb = (d.b - y) * 0.5315f;
-    const float cr = (d.r - y) * 0.6781f;
-    return sqrt(y * y + cb * cb + cr * cr);
+static inline half nds2d_ycbcr_dist_sq(half3 a, half3 b) {
+    const half3 d = a - b;
+    const half y  = dot(d, half3(0.2627h, 0.6780h, 0.0593h));
+    const half cb = (d.b - y) * 0.5315h;
+    const half cr = (d.r - y) * 0.6781h;
+    return y * y + cb * cb + cr * cr;
 }
 
-static inline float nds2d_rgba_dist(half4 a, half4 b) {
+static inline half nds2d_rgba_dist_sq(half4 a, half4 b) {
     const bool aOp = (a.a > 0.5h);
     const bool bOp = (b.a > 0.5h);
     if (aOp != bOp) {
-        return 2.0f;
+        return 4.0h;
     }
     if (!aOp) {
-        return 0.0f;
+        return 0.0h;
     }
-    return nds2d_ycbcr_dist(a.rgb, b.rgb);
+    return nds2d_ycbcr_dist_sq(a.rgb, b.rgb);
+}
+
+static inline half nds2d_rgba_dist(half4 a, half4 b) {
+    const bool aOp = (a.a > 0.5h);
+    const bool bOp = (b.a > 0.5h);
+    if (aOp != bOp) {
+        return 2.0h;
+    }
+    if (!aOp) {
+        return 0.0h;
+    }
+    return sqrt(nds2d_ycbcr_dist_sq(a.rgb, b.rgb));
 }
 
 static inline half4 nds2d_fetch_rgba_clamped(texture2d<half, access::sample> tex,
@@ -239,22 +251,27 @@ static inline Nds2DReconResult sample_2d_xbrz_rgba(texture2d<half, access::sampl
     const int sx = (f.x >= 0.5f) ? 1 : -1;
     const int sy = (f.y >= 0.5f) ? 1 : -1;
 
+    // Ultra-fast early-out via single hardware gather4 on alpha: ~90% of transparent overlay pixels
+    // have no opaque neighbor in the active 2x2 quadrant.
+    if (alphaOverlay) {
+        constexpr sampler sGather(coord::normalized, address::clamp_to_edge, filter::nearest);
+        const int2 pMin = int2((sx > 0) ? ip.x : (ip.x - 1), (sy > 0) ? ip.y : (ip.y - 1));
+        const half4 gA = tex.gather(sGather, (float2(pMin) + 1.0f) / float2(sz), component::alpha);
+        if (max(max(gA.x, gA.y), max(gA.z, gA.w)) < 0.98h) {
+            return res;
+        }
+    }
+
     const half4 E = nds2d_fetch_rgba_clamped(tex, ip, sz, alphaOverlay);
     const half4 pxH = nds2d_fetch_rgba_clamped(tex, ip + int2(sx, 0), sz, alphaOverlay);
     const half4 pxV = nds2d_fetch_rgba_clamped(tex, ip + int2(0, sy), sz, alphaOverlay);
     const half4 pxDiag = nds2d_fetch_rgba_clamped(tex, ip + int2(sx, sy), sz, alphaOverlay);
 
-    // Ultra-fast early-out: ~90% of transparent overlay screen pixels have no opaque neighbor in quadrant.
-    if (alphaOverlay && E.a < 0.5h && pxH.a < 0.5h && pxV.a < 0.5h && pxDiag.a < 0.5h) {
-        res.rgba = half4(0.0h);
-        return res;
-    }
-
-    const float eqTol = 30.0f / 255.0f;
-    const bool eEqH = nds2d_rgba_dist(E, pxH) < eqTol;
-    const bool eEqV = nds2d_rgba_dist(E, pxV) < eqTol;
-    const bool vEqD = nds2d_rgba_dist(pxV, pxDiag) < eqTol;
-    const bool hEqD = nds2d_rgba_dist(pxH, pxDiag) < eqTol;
+    constexpr half eqTolSq = half((30.0f / 255.0f) * (30.0f / 255.0f));
+    const bool eEqH = nds2d_rgba_dist_sq(E, pxH) < eqTolSq;
+    const bool eEqV = nds2d_rgba_dist_sq(E, pxV) < eqTolSq;
+    const bool vEqD = nds2d_rgba_dist_sq(pxV, pxDiag) < eqTolSq;
+    const bool hEqD = nds2d_rgba_dist_sq(pxH, pxDiag) < eqTolSq;
 
     if ((eEqH && vEqD) || (eEqV && hEqD)) {
         if (softPixels) {
@@ -292,16 +309,17 @@ static inline Nds2DReconResult sample_2d_xbrz_rgba(texture2d<half, access::sampl
     // Prevents thin 1-px diagonal strokes ('o','e','a','s','W','V','A','2','5') from
     // breaking apart or getting cut by uniform speech-bubble backgrounds.
     if (softPixels && !eEqH && !eEqV) {
-        const bool eEqDiag = nds2d_rgba_dist(E, pxDiag) < eqTol;
-        const bool hEqV = nds2d_rgba_dist(pxH, pxV) < eqTol;
+        const bool eEqDiag = nds2d_rgba_dist_sq(E, pxDiag) < eqTolSq;
+        const bool hEqV = nds2d_rgba_dist_sq(pxH, pxV) < eqTolSq;
         if (eEqDiag && hEqV) {
-            uint cntE = 0u;
-            uint cntH = 0u;
-            const half4 ring[8] = { pxO, pxT, pxC, pxG, pxF4, pxI4, pxH5, pxI5 };
-            for (uint ri = 0u; ri < 8u; ++ri) {
-                if (nds2d_rgba_dist(ring[ri], E) < eqTol) cntE++;
-                if (nds2d_rgba_dist(ring[ri], pxH) < eqTol) cntH++;
-            }
+            const uint cntE = uint(nds2d_rgba_dist_sq(pxO,  E) < eqTolSq) + uint(nds2d_rgba_dist_sq(pxT,  E) < eqTolSq) +
+                              uint(nds2d_rgba_dist_sq(pxC,  E) < eqTolSq) + uint(nds2d_rgba_dist_sq(pxG,  E) < eqTolSq) +
+                              uint(nds2d_rgba_dist_sq(pxF4, E) < eqTolSq) + uint(nds2d_rgba_dist_sq(pxI4, E) < eqTolSq) +
+                              uint(nds2d_rgba_dist_sq(pxH5, E) < eqTolSq) + uint(nds2d_rgba_dist_sq(pxI5, E) < eqTolSq);
+            const uint cntH = uint(nds2d_rgba_dist_sq(pxO,  pxH) < eqTolSq) + uint(nds2d_rgba_dist_sq(pxT,  pxH) < eqTolSq) +
+                              uint(nds2d_rgba_dist_sq(pxC,  pxH) < eqTolSq) + uint(nds2d_rgba_dist_sq(pxG,  pxH) < eqTolSq) +
+                              uint(nds2d_rgba_dist_sq(pxF4, pxH) < eqTolSq) + uint(nds2d_rgba_dist_sq(pxI4, pxH) < eqTolSq) +
+                              uint(nds2d_rgba_dist_sq(pxH5, pxH) < eqTolSq) + uint(nds2d_rgba_dist_sq(pxI5, pxH) < eqTolSq);
             if (cntH < cntE) {
                 const float qx = (sx > 0) ? f.x : (1.0f - f.x);
                 const float qy = (sy > 0) ? f.y : (1.0f - f.y);
@@ -314,7 +332,7 @@ static inline Nds2DReconResult sample_2d_xbrz_rgba(texture2d<half, access::sampl
                     bCol = half4(0.0h);
                     bOff = int2(sx, 0);
                 } else if (alphaOverlay && (E.a < 0.5h) && (pxH.a > 0.5h) && (pxV.a > 0.5h)) {
-                    bCol = (nds2d_ycbcr_dist(pxH.rgb, pxDiag.rgb) <= nds2d_ycbcr_dist(pxV.rgb, pxDiag.rgb)) ? pxH : pxV;
+                    bCol = (nds2d_ycbcr_dist_sq(pxH.rgb, pxDiag.rgb) <= nds2d_ycbcr_dist_sq(pxV.rgb, pxDiag.rgb)) ? pxH : pxV;
                     bOff = int2(sx, 0);
                 } else {
                     bCol = pxH;
@@ -339,12 +357,12 @@ static inline Nds2DReconResult sample_2d_xbrz_rgba(texture2d<half, access::sampl
         }
     }
 
-    const float jg = nds2d_rgba_dist(pxH, pxT) + nds2d_rgba_dist(pxH, pxI4) +
-                     nds2d_rgba_dist(pxV, pxO) + nds2d_rgba_dist(pxV, pxI5) +
-                     4.0f * nds2d_rgba_dist(E, pxDiag);
-    const float k  = nds2d_rgba_dist(E, pxC) + nds2d_rgba_dist(E, pxG) +
-                     nds2d_rgba_dist(pxDiag, pxF4) + nds2d_rgba_dist(pxDiag, pxH5) +
-                     4.0f * nds2d_rgba_dist(pxH, pxV);
+    const half jg = nds2d_rgba_dist(pxH, pxT) + nds2d_rgba_dist(pxH, pxI4) +
+                    nds2d_rgba_dist(pxV, pxO) + nds2d_rgba_dist(pxV, pxI5) +
+                    4.0h * nds2d_rgba_dist(E, pxDiag);
+    const half k  = nds2d_rgba_dist(E, pxC) + nds2d_rgba_dist(E, pxG) +
+                    nds2d_rgba_dist(pxDiag, pxF4) + nds2d_rgba_dist(pxDiag, pxH5) +
+                    4.0h * nds2d_rgba_dist(pxH, pxV);
 
     if (k >= jg) {
         if (softPixels) {
@@ -368,10 +386,10 @@ static inline Nds2DReconResult sample_2d_xbrz_rgba(texture2d<half, access::sampl
     const float qx = (sx > 0) ? f.x : (1.0f - f.x);
     const float qy = (sy > 0) ? f.y : (1.0f - f.y);
 
-    const bool dominant = (jg > 3.6f * k);
+    const bool dominant = (jg > 3.6h * k);
     const bool normalDoLine = dominant || (!eEqH && !eEqV &&
-                                           !(nds2d_rgba_dist(pxH, pxT) < eqTol && nds2d_rgba_dist(pxH, pxC) < eqTol) &&
-                                           !(nds2d_rgba_dist(pxV, pxO) < eqTol && nds2d_rgba_dist(pxV, pxG) < eqTol));
+                                           !(nds2d_rgba_dist_sq(pxH, pxT) < eqTolSq && nds2d_rgba_dist_sq(pxH, pxC) < eqTolSq) &&
+                                           !(nds2d_rgba_dist_sq(pxV, pxO) < eqTolSq && nds2d_rgba_dist_sq(pxV, pxG) < eqTolSq));
     // Smooth convex 1-pixel glyph corners (ends of c/e/s/r/a/2/5 and punctuation dots)
     // without breaking checkerboard dithering (requires hEqD && vEqD).
     const bool convexGlyphCorner = softPixels && !normalDoLine && !eEqH && !eEqV && hEqD && vEqD;
@@ -387,10 +405,10 @@ static inline Nds2DReconResult sample_2d_xbrz_rgba(texture2d<half, access::sampl
         const float rad = length(dc);
         edge = smoothstep(0.50f - halfAa * 0.72f, 0.50f + halfAa * 0.72f, rad);
     } else {
-        const float distFG = nds2d_rgba_dist(pxH, pxG);
-        const float distHC = nds2d_rgba_dist(pxV, pxC);
-        const bool shallow = (2.2f * distFG <= distHC) && (nds2d_rgba_dist(E, pxG) >= eqTol) && (nds2d_rgba_dist(pxO, pxG) >= eqTol);
-        const bool steep   = (2.2f * distHC <= distFG) && (nds2d_rgba_dist(E, pxC) >= eqTol) && (nds2d_rgba_dist(pxT, pxC) >= eqTol);
+        const half distFG = nds2d_rgba_dist(pxH, pxG);
+        const half distHC = nds2d_rgba_dist(pxV, pxC);
+        const bool shallow = (2.2h * distFG <= distHC) && (nds2d_rgba_dist_sq(E, pxG) >= eqTolSq) && (nds2d_rgba_dist_sq(pxO, pxG) >= eqTolSq);
+        const bool steep   = (2.2h * distHC <= distFG) && (nds2d_rgba_dist_sq(E, pxC) >= eqTolSq) && (nds2d_rgba_dist_sq(pxT, pxC) >= eqTolSq);
         const float slopeAa = softPixels ? (halfAa * 0.85f) : halfAa;
         if (shallow && !steep) {
             edge = smoothstep(1.30f - slopeAa, 1.30f + slopeAa, 0.5f * qx + qy);
@@ -417,9 +435,9 @@ static inline Nds2DReconResult sample_2d_xbrz_rgba(texture2d<half, access::sampl
         blendCol = half4(0.0h);
         blendOffset = int2(sx, 0);
     } else if (alphaOverlay && (E.a < 0.5h) && (pxH.a > 0.5h) && (pxV.a > 0.5h)) {
-        blendCol = (nds2d_ycbcr_dist(pxH.rgb, pxDiag.rgb) <= nds2d_ycbcr_dist(pxV.rgb, pxDiag.rgb)) ? pxH : pxV;
+        blendCol = (nds2d_ycbcr_dist_sq(pxH.rgb, pxDiag.rgb) <= nds2d_ycbcr_dist_sq(pxV.rgb, pxDiag.rgb)) ? pxH : pxV;
         blendOffset = int2(sx, 0);
-    } else if (nds2d_rgba_dist(E, pxH) <= nds2d_rgba_dist(E, pxV)) {
+    } else if (nds2d_rgba_dist_sq(E, pxH) <= nds2d_rgba_dist_sq(E, pxV)) {
         blendCol = pxH;
         blendOffset = int2(sx, 0);
     } else {
@@ -635,6 +653,9 @@ static inline half3 compose_direct_3d_rgb(
     } else {
         const half4 under = underTex.sample(sNear, uv);
         bool needUnder = true;
+        bool blendUnder = false;
+        half3 r3Saved = half3(0.0h);
+        uint a3Saved = 0u;
         rgb = half3(0.0h);
 
         if ((ln.flags & 1u) != 0u) {
@@ -656,11 +677,9 @@ static inline half3 compose_direct_3d_rgb(
                 if (a3 != 0u || ((ln.flags & 64u) != 0u)) {
                     half3 r3 = c3d.rgb;
                     if (dstBlend3D && a3 < 255u) {
-                        const half3 underRgb = sample_direct_under_rgb(
-                            underTex, uv, under, u, allowCas, useVector2D, soft2D);
-                        const half wSrc = half(a3 + 1u) * (1.0h / 256.0h);
-                        const half wDst = half(255u - a3) * (1.0h / 256.0h);
-                        rgb = clamp(r3 * wSrc + underRgb * wDst, half3(0.0h), half3(1.0h));
+                        blendUnder = true;
+                        r3Saved = r3;
+                        a3Saved = a3;
                     } else {
                         if (!dstBlend3D && winEffBG0 && ln.evy != 0u) {
                             const half evy = half(min(uint(ln.evy), 16u)) * (1.0h / 16.0h);
@@ -671,14 +690,21 @@ static inline half3 compose_direct_3d_rgb(
                             }
                         }
                         rgb = r3;
+                        needUnder = false;
                     }
-                    needUnder = false;
                 }
             }
         }
 
         if (needUnder) {
-            rgb = sample_direct_under_rgb(underTex, uv, under, u, allowCas, useVector2D, soft2D);
+            const half3 underRgb = sample_direct_under_rgb(underTex, uv, under, u, allowCas, useVector2D, soft2D);
+            if (blendUnder) {
+                const half wSrc = half(a3Saved + 1u) * (1.0h / 256.0h);
+                const half wDst = half(255u - a3Saved) * (1.0h / 256.0h);
+                rgb = clamp(r3Saved * wSrc + underRgb * wDst, half3(0.0h), half3(1.0h));
+            } else {
+                rgb = underRgb;
+            }
         }
 
         if (overA >= 1u && overA <= 16u) {
@@ -741,6 +767,155 @@ fragment half4 nds_present_direct3d_fast_fragment(
     constant NdsPresentUniforms& u           [[buffer(0)]],
     constant NdsDirectLine3D* lines          [[buffer(1)]]) {
     const half3 rgb = compose_direct_3d_rgb(in.uv, tex3d, underTex, overTex, u, lines, false);
+    return half4(rgb, 1.0h);
+}
+
+// Lean neutral-grade Vector 2D presentation shader (postFilter >= 5):
+// single compile-time sample_2d_xbrz_rgba(alphaOverlay=false) call site, zero color-grade pow().
+fragment half4 nds_present_vector2d_fast_fragment(
+    NdsPresentOut in [[stage_in]],
+    texture2d<half, access::sample> tex [[texture(0)]],
+    constant NdsPresentUniforms& u      [[buffer(0)]]) {
+    if (u.srcTexSize.x <= 512.0f) {
+        return half4(sample_2d_xbrz_rgba(
+            tex, in.uv, u.srcTexSize, u.dstPixelSize, u.rotMode, false, u.postFilter >= 6u).rgba.rgb, 1.0h);
+    }
+    constexpr sampler sLinear(coord::normalized, address::clamp_to_edge, filter::linear);
+    return half4(tex.sample(sLinear, in.uv).rgb, 1.0h);
+}
+
+// In-tile 2-draw split for neutral-grade Direct3D Vector 2D (postFilter >= 5):
+// Draw 1 resolves 3D + underTex (single compile-time alphaOverlay=false call site) into TBDR tile color(0).
+fragment half4 nds_present_direct3d_base_vec2d_fragment(
+    NdsPresentOut in [[stage_in]],
+    texture2d<half, access::sample> tex3d    [[texture(0)]],
+    texture2d<half, access::sample> underTex [[texture(1)]],
+    constant NdsPresentUniforms& u           [[buffer(0)]],
+    constant NdsDirectLine3D* lines          [[buffer(1)]]) {
+    constexpr sampler sNear(coord::normalized, address::clamp_to_edge, filter::nearest);
+
+    const uint dsY = min(uint(in.uv.y * 192.0f), 191u);
+    const NdsDirectLine3D ln = lines[dsY];
+    const half4 under = underTex.sample(sNear, in.uv);
+
+    bool needUnder = true;
+    bool blendUnder = false;
+    half3 r3Saved = half3(0.0h);
+    uint a3Saved = 0u;
+    half3 rgb = half3(0.0h);
+
+    if ((ln.flags & 1u) != 0u) {
+        const uint uFlags = uint(under.a * 255.0h + 0.5h);
+        const bool dstBlend3D = ((uFlags & 1u) != 0u) && ((ln.flags & 32u) == 0u);
+        const bool winPassBG0 = (uFlags & 2u) != 0u;
+        const bool winEffBG0  = (uFlags & 4u) != 0u;
+
+        const float hofsShift = (ln.hofs < 256)
+                                    ? (float(ln.hofs) * (1.0f / 256.0f))
+                                    : (float(int(ln.hofs) - 512) * (1.0f / 256.0f));
+        const float u3d = in.uv.x + hofsShift;
+        if (winPassBG0 && u3d >= 0.0f && u3d < 1.0f) {
+            const half4 c3d = sample_direct_3d(
+                tex3d, float2(u3d, in.uv.y), 1u, u.srcTexSize, u.sharpness);
+            const uint a3 = uint(c3d.a * 255.0h + 0.5h);
+            if (a3 != 0u || ((ln.flags & 64u) != 0u)) {
+                half3 r3 = c3d.rgb;
+                if (dstBlend3D && a3 < 255u) {
+                    blendUnder = true;
+                    r3Saved = r3;
+                    a3Saved = a3;
+                } else {
+                    if (!dstBlend3D && winEffBG0 && ln.evy != 0u) {
+                        const half evy = half(min(uint(ln.evy), 16u)) * (1.0h / 16.0h);
+                        if ((ln.flags & 2u) != 0u) {
+                            r3 = r3 + (half3(1.0h) - r3) * evy;
+                        } else if ((ln.flags & 4u) != 0u) {
+                            r3 = r3 - r3 * evy;
+                        }
+                    }
+                    rgb = r3;
+                    needUnder = false;
+                }
+            }
+        }
+    }
+
+    if (needUnder) {
+        const half3 underRgb = sample_2d_xbrz_rgba(
+            underTex, in.uv, float2(256.0f, 192.0f), u.dstPixelSize, u.rotMode, false, u.postFilter >= 6u).rgba.rgb;
+        if (blendUnder) {
+            const half wSrc = half(a3Saved + 1u) * (1.0h / 256.0h);
+            const half wDst = half(255u - a3Saved) * (1.0h / 256.0h);
+            rgb = clamp(r3Saved * wSrc + underRgb * wDst, half3(0.0h), half3(1.0h));
+        } else {
+            rgb = underRgb;
+        }
+    }
+    return half4(rgb, 1.0h);
+}
+
+// Draw 2 composites overTex directly from TBDR tile color(0) using 1 gather4 reject + single alphaOverlay=true
+// call site, then applies per-scanline DS MasterBrightness.
+fragment half4 nds_present_direct3d_over_vec2d_fragment(
+    NdsPresentOut in [[stage_in]],
+    half4 dstCol [[color(0)]],
+    texture2d<half, access::sample> overTex [[texture(0)]],
+    constant NdsPresentUniforms& u          [[buffer(0)]],
+    constant NdsDirectLine3D* lines         [[buffer(1)]]) {
+    constexpr sampler sNear(coord::normalized, address::clamp_to_edge, filter::nearest);
+
+    const uint dsY = min(uint(in.uv.y * 192.0f), 191u);
+    const NdsDirectLine3D ln = lines[dsY];
+    half3 rgb = dstCol.rgb;
+
+    const int2 sz = int2(256, 192);
+    const float2 tc = in.uv * float2(sz);
+    const int2 ip = clamp(int2(floor(tc)), int2(0), sz - int2(1));
+    const float2 f = fract(tc);
+    const int sx = (f.x >= 0.5f) ? 1 : -1;
+    const int sy = (f.y >= 0.5f) ? 1 : -1;
+    const int2 pMin = int2((sx > 0) ? ip.x : (ip.x - 1), (sy > 0) ? ip.y : (ip.y - 1));
+    const half4 gA = overTex.gather(sNear, (float2(pMin) + 1.0f) / float2(sz), component::alpha);
+    const half maxGa = max(max(gA.x, gA.y), max(gA.z, gA.w));
+
+    if (maxGa >= 0.002h) {
+        const half4 over = overTex.sample(sNear, in.uv);
+        const uint overA = uint(over.a * 255.0h + 0.5h);
+
+        Nds2DReconResult overRec;
+        overRec.rgba = half4(0.0h);
+        overRec.semiOverlay = half4(0.0h);
+        overRec.hasSemiUnder = false;
+        if (maxGa >= 0.98h) {
+            overRec = sample_2d_xbrz_rgba(
+                overTex, in.uv, float2(256.0f, 192.0f), u.dstPixelSize, u.rotMode, true, u.postFilter >= 6u);
+        }
+
+        if (overRec.rgba.a >= 0.996h) {
+            rgb = overRec.rgba.rgb;
+        } else {
+            if (overA >= 1u && overA <= 16u) {
+                const half evb = half(overA) * (1.0h / 16.0h);
+                rgb = clamp(over.rgb + rgb * evb, half3(0.0h), half3(1.0h));
+            } else if (overRec.hasSemiUnder) {
+                const uint nbA = uint(overRec.semiOverlay.a * 255.0h + 0.5h);
+                const half evb = half(nbA) * (1.0h / 16.0h);
+                rgb = clamp(overRec.semiOverlay.rgb + rgb * evb, half3(0.0h), half3(1.0h));
+            }
+            if (overRec.rgba.a > 0.004h) {
+                rgb = mix(rgb, overRec.rgba.rgb, overRec.rgba.a);
+            }
+        }
+    }
+
+    if (u.isRgb555Input != 2u && ln.masterFactor != 0u) {
+        const half mf = half(min(uint(ln.masterFactor), 16u)) * (1.0h / 16.0h);
+        if ((ln.flags & 8u) != 0u) {
+            rgb = rgb + (half3(1.0h) - rgb) * mf;
+        } else if ((ln.flags & 16u) != 0u) {
+            rgb = rgb - rgb * mf;
+        }
+    }
     return half4(rgb, 1.0h);
 }
 

@@ -196,12 +196,15 @@ struct NdsFGMatchParams {
     uint32_t pad0;
 };
 
-static inline bool IsNeutralPresentFast(const NeoDesmumeMetalGraphicsConfig& cfg) {
-    return (cfg.postFilter <= NEO_NDS_POST_BILINEAR) &&
-           (std::fabs(cfg.saturation - 1.0f) <= 0.002f) &&
+static inline bool IsNeutralColorGrade(const NeoDesmumeMetalGraphicsConfig& cfg) {
+    return (std::fabs(cfg.saturation - 1.0f) <= 0.002f) &&
            (std::fabs(cfg.brightness) <= 0.002f) &&
            (std::fabs(cfg.contrast - 1.0f) <= 0.002f) &&
            (std::fabs(cfg.gamma - 1.0f) <= 0.002f);
+}
+
+static inline bool IsNeutralPresentFast(const NeoDesmumeMetalGraphicsConfig& cfg) {
+    return (cfg.postFilter <= NEO_NDS_POST_BILINEAR) && IsNeutralColorGrade(cfg);
 }
 
 static bool IsThermalOrPowerConstrained() {
@@ -790,10 +793,13 @@ bool MetalPresenter::EnsurePipelines() {
         return rt_->NewComputePSO(fn, &err);
     };
 
-    presentPso_           = makeRenderFmt(@"nds_present_vertex", @"nds_present_fragment", MTLPixelFormatBGRA8Unorm);
-    presentFastPso_       = makeRenderFmt(@"nds_present_vertex", @"nds_present_copy_fast_fragment", MTLPixelFormatBGRA8Unorm);
-    directPresentPso_     = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_fragment", MTLPixelFormatBGRA8Unorm);
-    directPresentFastPso_ = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_fast_fragment", MTLPixelFormatBGRA8Unorm);
+    presentPso_                = makeRenderFmt(@"nds_present_vertex", @"nds_present_fragment", MTLPixelFormatBGRA8Unorm);
+    presentFastPso_            = makeRenderFmt(@"nds_present_vertex", @"nds_present_copy_fast_fragment", MTLPixelFormatBGRA8Unorm);
+    presentVec2DFastPso_       = makeRenderFmt(@"nds_present_vertex", @"nds_present_vector2d_fast_fragment", MTLPixelFormatBGRA8Unorm);
+    directPresentPso_          = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_fragment", MTLPixelFormatBGRA8Unorm);
+    directPresentFastPso_      = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_fast_fragment", MTLPixelFormatBGRA8Unorm);
+    directPresentBaseVec2DPso_ = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_base_vec2d_fragment", MTLPixelFormatBGRA8Unorm);
+    directPresentOverVec2DPso_ = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_over_vec2d_fragment", MTLPixelFormatBGRA8Unorm);
     directPrecompPso_       = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_fast_fragment", MTLPixelFormatRGBA8Unorm);
     directPrecompFilterPso_ = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_fragment", MTLPixelFormatRGBA8Unorm);
     if (!directPrecompPso_) {
@@ -2122,8 +2128,13 @@ void MetalPresenter::EncodeComposePass(FramePacket& pkt,
     };
 
     const bool useFastNeutral = IsNeutralPresentFast(cfg);
+    const bool useVec2DNeutral = IsNeutralColorGrade(cfg) && (cfg.postFilter >= NEO_NDS_POST_2D_XBRZ);
     id<MTLRenderPipelineState> activePresentPso =
-        (useFastNeutral && presentFastPso_) ? presentFastPso_ : presentPso_;
+        (useFastNeutral && presentFastPso_)
+            ? presentFastPso_
+            : ((useVec2DNeutral && presentVec2DFastPso_) ? presentVec2DFastPso_ : presentPso_);
+    const bool useSplitDirectVec2D =
+        useVec2DNeutral && directPresentBaseVec2DPso_ && directPresentOverVec2DPso_;
     id<MTLRenderPipelineState> activeDirectPso =
         (useFastNeutral && directPresentFastPso_) ? directPresentFastPso_ : directPresentPso_;
 
@@ -2157,10 +2168,6 @@ void MetalPresenter::EncodeComposePass(FramePacket& pkt,
                                        direct->underTex && direct->overTex && direct->lineBuf &&
                                        activeDirectPso;
                 if (useDirect) {
-                    if (boundPso != activeDirectPso) {
-                        [enc setRenderPipelineState:activeDirectPso];
-                        boundPso = activeDirectPso;
-                    }
                     NdsPresentUniforms u = makeUniform(r, direct->width3D, direct->height3D);
                     UniformSlice sl = rt_->AllocUniform(pkt.slotIndex, sizeof(u));
                     if (!sl.cpuPtr) return;
@@ -2168,6 +2175,25 @@ void MetalPresenter::EncodeComposePass(FramePacket& pkt,
                     [tv setAddress:sl.gpuAddress atIndex:0];
                     [tf setAddress:sl.gpuAddress atIndex:0];
                     [tf setAddress:direct->lineBuf.gpuAddress atIndex:1];
+                    if (useSplitDirectVec2D) {
+                        if (boundPso != directPresentBaseVec2DPso_) {
+                            [enc setRenderPipelineState:directPresentBaseVec2DPso_];
+                            boundPso = directPresentBaseVec2DPso_;
+                        }
+                        [tf setTexture:direct->tex3D.gpuResourceID atIndex:0];
+                        [tf setTexture:direct->underTex.gpuResourceID atIndex:1];
+                        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+
+                        [enc setRenderPipelineState:directPresentOverVec2DPso_];
+                        boundPso = directPresentOverVec2DPso_;
+                        [tf setTexture:direct->overTex.gpuResourceID atIndex:0];
+                        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+                        return;
+                    }
+                    if (boundPso != activeDirectPso) {
+                        [enc setRenderPipelineState:activeDirectPso];
+                        boundPso = activeDirectPso;
+                    }
                     [tf setTexture:direct->tex3D.gpuResourceID atIndex:0];
                     [tf setTexture:direct->underTex.gpuResourceID atIndex:1];
                     [tf setTexture:direct->overTex.gpuResourceID atIndex:2];
@@ -2211,14 +2237,29 @@ void MetalPresenter::EncodeComposePass(FramePacket& pkt,
                                    direct->underTex && direct->overTex && direct->lineBuf &&
                                    activeDirectPso;
             if (useDirect) {
-                if (boundPso != activeDirectPso) {
-                    [enc setRenderPipelineState:activeDirectPso];
-                    boundPso = activeDirectPso;
-                }
                 NdsPresentUniforms u = makeUniform(r, direct->width3D, direct->height3D);
                 [enc setVertexBytes:&u length:sizeof(u) atIndex:0];
                 [enc setFragmentBytes:&u length:sizeof(u) atIndex:0];
                 [enc setFragmentBuffer:direct->lineBuf offset:0 atIndex:1];
+                if (useSplitDirectVec2D) {
+                    if (boundPso != directPresentBaseVec2DPso_) {
+                        [enc setRenderPipelineState:directPresentBaseVec2DPso_];
+                        boundPso = directPresentBaseVec2DPso_;
+                    }
+                    [enc setFragmentTexture:direct->tex3D atIndex:0];
+                    [enc setFragmentTexture:direct->underTex atIndex:1];
+                    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+
+                    [enc setRenderPipelineState:directPresentOverVec2DPso_];
+                    boundPso = directPresentOverVec2DPso_;
+                    [enc setFragmentTexture:direct->overTex atIndex:0];
+                    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+                    return;
+                }
+                if (boundPso != activeDirectPso) {
+                    [enc setRenderPipelineState:activeDirectPso];
+                    boundPso = activeDirectPso;
+                }
                 [enc setFragmentTexture:direct->tex3D atIndex:0];
                 [enc setFragmentTexture:direct->underTex atIndex:1];
                 [enc setFragmentTexture:direct->overTex atIndex:2];
