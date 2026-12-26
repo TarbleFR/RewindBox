@@ -2399,6 +2399,11 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
         config.framebuffer.custom_depth_map.Assign(0);
     }
     config.texture.lod_single_level.Assign(0);
+    const u8 extra_lod_free = static_cast<u8>((metal_fs_flags >> 1u) & 0x7u);
+    if (extra_lod_free != 0u) {
+        config.texture.lod_free.Assign(
+            config.texture.lod_free | (extra_lod_free & (cfg_tex_mask & 0x7u)));
+    }
     const u8 shadow_flag =
         static_cast<u8>(metal_fs_flags & ShaderGen::MetalFSFlag::Shadow2DUnshadowed);
     u64 cfg_hash = config.Hash();

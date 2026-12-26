@@ -232,8 +232,8 @@ private:
     static constexpr u32 kCmdSlotCount4 = 16;
     static constexpr u32 kPresentSlotCount4 = 8;
     static constexpr u32 kPrePassSlotCount4 = 32;
-    static constexpr u32 kTouchedTexCap4 = 64;
-    static constexpr u32 kHazardTexCap4 = 32;
+    static constexpr u32 kTouchedTexCap4 = 128;
+    static constexpr u32 kHazardTexCap4 = 128;
     static constexpr u32 kInlineRingSize4 = 4u * 1024u * 1024u;
     static constexpr u32 kWriteStageFragment4 = 1u << 0;
     static constexpr u32 kWriteStageComputeBlit4 = 1u << 1;

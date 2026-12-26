@@ -3086,16 +3086,53 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
 
     // Select fragment shader first so SyncTextureUnits skips any texture unit unused by MSL!
     u8 metal_fs_flags = ShaderGen::MetalFSFlag::None;
-    if (!shadow_rendering && regs.texturing.main_config.texture0_enable != 0 &&
-        regs.texturing.texture0.type.Value() ==
-            Pica::TexturingRegs::TextureConfig::TextureType::Shadow2D &&
-        fs_data.shadow_texture_bias > 0) {
-        const PAddr t0_addr = regs.texturing.texture0.GetPhysicalAddress();
-        if (t0_addr != 0 && t0_addr != fb_color_addr && t0_addr != fb_depth_addr) {
-            const auto pica_textures = regs.texturing.GetTextures();
-            Surface& s0 = res_cache.GetTextureSurface(pica_textures[0]);
-            if (s0.IsUniformClearWhite()) {
+    {
+        using TexType = Pica::TexturingRegs::TextureConfig::TextureType;
+        if (!shadow_rendering && regs.texturing.main_config.texture0_enable != 0 &&
+            regs.texturing.texture0.type.Value() == TexType::Shadow2D &&
+            fs_data.shadow_texture_bias > 0) {
+            const auto& q0 = query_unit(0);
+            if (q0.queried && q0.is_uniform_white) {
                 metal_fs_flags |= ShaderGen::MetalFSFlag::Shadow2DUnshadowed;
+            }
+        }
+        const u8 pica_lod_free = Pica::Shader::TextureConfig::LodUnitsMask(regs.texturing) & 0x7u;
+        const bool check_lod_units = !shadow_rendering;
+        if (check_lod_units) {
+            std::optional<u8> peek_mask_opt;
+            for (u32 u = 0; u < 3 && u < pica_textures_all.size(); ++u) {
+                if ((pica_lod_free & static_cast<u8>(1u << u)) != 0u) {
+                    continue;
+                }
+                const auto& tex = pica_textures_all[u];
+                if (!tex.enabled || tex.config.min_filter != tex.config.mag_filter) {
+                    continue;
+                }
+                if (u == 0) {
+                    const auto ttype = tex.config.type.Value();
+                    if (ttype != TexType::Texture2D && ttype != TexType::Projection2D) {
+                        continue;
+                    }
+                }
+                if (!peek_mask_opt.has_value()) {
+                    peek_mask_opt = pipeline_cache.PeekFSUsedTexMask(regs, fs_overrides);
+                }
+                if ((*peek_mask_opt & static_cast<u8>(1u << u)) == 0u) {
+                    continue;
+                }
+                const PAddr t_addr = tex.config.GetPhysicalAddress();
+                if (t_addr == fb_color_addr && framebuffer->color_id &&
+                    framebuffer->ColorLevel() == 0u) {
+                    const Surface& fb_s = res_cache.GetSurface(framebuffer->color_id);
+                    if (!fb_s.IsCustom() && fb_s.levels == 1u) {
+                        metal_fs_flags |= static_cast<u8>(ShaderGen::MetalFSFlag::LodFreeTex0 << u);
+                    }
+                    continue;
+                }
+                const auto& q = query_unit(u);
+                if (q.queried && !q.is_custom && q.levels == 1u) {
+                    metal_fs_flags |= static_cast<u8>(ShaderGen::MetalFSFlag::LodFreeTex0 << u);
+                }
             }
         }
     }

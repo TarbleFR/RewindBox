@@ -547,8 +547,11 @@ public:
 private:
     bool IsUnitLodFree(u32 unit) const noexcept {
         if (unit > 2) return false;
-        if (unit == 0 && config.texture.texture0_type.Value() != TextureType::Texture2D) {
-            return false;
+        if (unit == 0) {
+            const auto t0 = config.texture.texture0_type.Value();
+            if (t0 != TextureType::Texture2D && t0 != TextureType::Projection2D) {
+                return false;
+            }
         }
         return ((config.texture.lod_free.Value() >> unit) & 1u) != 0;
     }
