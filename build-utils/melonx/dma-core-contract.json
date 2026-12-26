@@ -1476,7 +1476,7 @@
     "build-utils/melonx/adapt_short_cache_duplicate_key_fix.py": "a1d9b46d44e09cb5384c0298b991d99c740b9c3206400c3736be88caa6b0017e",
     "build-utils/melonx/adapt_memory_pressure_backoff.py": "85ceebfd5c48de702ffa25852f791531e8c36c7619f64e6c490553fc7fe91002",
     "build-utils/melonx/adapt_metal_separate_stage_bindings_and_alloc_trims.py": "470fa49002ee2ab73881876911d94ef29a80f7184b16801987509fd8e41243b5",
-    "build-utils/melonx/adapt_ram_consolidation_gc_and_teardown.py": "c4849527d1b6ec82253fecd76eb22d3f70df11ce12d8a07854c35a8977ab2db6",
+    "build-utils/melonx/adapt_ram_consolidation_gc_and_teardown.py": "9b6bc8aba56890f1011d3e68d1c9dd880da0c5d9431cef3554cc8b5defed54db",
     "build-utils/melonx/adapt_memory_budget_cache_and_array_lru.py": "2de26c070faf27e7e9efdfe9dd4e12491244e7b64646b0ad01d7d7fd862ae3e8",
     "build-utils/melonx/adapt_cold_bindless_array_and_pool_release.py": "3417307c69f03ec85f1a17349025b5dbbd2f54dcd2d8c0d88c089226fbc8e86e",
     "build-utils/melonx/adapt_private_span_valid_bounds.py": "3e9fa2b3b62021f739ce4273fa7a487387f95b4c26e503d20c3f0a4b95e298f7"
@@ -1741,7 +1741,7 @@
     "src/Ryujinx.Library/EmbeddedInput.cs": "73ebf6f4e267686c0cfbdb591afe8700beeb04f3f9c7f7bca6cee719ccee234c",
     "src/Ryujinx.Library/EmbeddedKeyValidation.cs": "7a86d2bd470afe653c14a00cdb098c06a2305ba11c67750f25c04735537fe597",
     "src/Ryujinx.Library/EmbeddedLaunchPreflight.cs": "ddbbfb8cef308483caa67678ad8a9d380f0e8f64addd814338f0bed09b9fbb7c",
-    "src/Ryujinx.Library/EmbeddedMemory.cs": "13c219aa78bd2fd3b036ad6c8cfb677d211f6ed79da3d7def667e1e893403658",
+    "src/Ryujinx.Library/EmbeddedMemory.cs": "394abdaa792946b2eb9f9ad8bf8ad0417f211c04c6b62e185df4b874eab8bdce",
     "src/Ryujinx.Library/EmbeddedNsz.cs": "d8ee13a39e0d911bdf3b191dbe914c665204053e78223d72343cbc281330b256",
     "src/Ryujinx.Library/EmbeddedPerformance.cs": "f3851f58bab40654888faaf2e15c8d22a3b8d3bcdd5c8d6525252c19c49a4462",
     "src/Ryujinx.Library/EmbeddedPersonalOptions.cs": "aebfe555c9604ae89a0204a1e5e6c4ada2ade210c90daa0bb80dcfb753127619",
@@ -8527,7 +8527,7 @@
     "build-utils/melonx/adapt_short_cache_duplicate_key_fix.py": "a1d9b46d44e09cb5384c0298b991d99c740b9c3206400c3736be88caa6b0017e",
     "build-utils/melonx/adapt_memory_pressure_backoff.py": "85ceebfd5c48de702ffa25852f791531e8c36c7619f64e6c490553fc7fe91002",
     "build-utils/melonx/adapt_metal_separate_stage_bindings_and_alloc_trims.py": "470fa49002ee2ab73881876911d94ef29a80f7184b16801987509fd8e41243b5",
-    "build-utils/melonx/adapt_ram_consolidation_gc_and_teardown.py": "c4849527d1b6ec82253fecd76eb22d3f70df11ce12d8a07854c35a8977ab2db6",
+    "build-utils/melonx/adapt_ram_consolidation_gc_and_teardown.py": "9b6bc8aba56890f1011d3e68d1c9dd880da0c5d9431cef3554cc8b5defed54db",
     "build-utils/melonx/adapt_memory_budget_cache_and_array_lru.py": "2de26c070faf27e7e9efdfe9dd4e12491244e7b64646b0ad01d7d7fd862ae3e8",
     "build-utils/melonx/adapt_private_span_valid_bounds.py": "3e9fa2b3b62021f739ce4273fa7a487387f95b4c26e503d20c3f0a4b95e298f7"
   },

@@ -243,8 +243,28 @@ EM_HELPER_NEW = '''    internal static int StallCompactions => System.Threading.
             return;
         }
 
+        if (sinceFirst >= 45_000 &&
+            info.GenerationInfo.Length >= 4 &&
+            (info.GenerationInfo[3].SizeAfterBytes - info.GenerationInfo[3].FragmentationAfterBytes) >= 192 * MiB &&
+            System.Threading.Interlocked.Exchange(ref _bootLohSweepDone, 1) == 0)
+        {
+            // One non-blocking background Gen2 sweep after loading so dead boot LOH is discovered even without a 500 ms frame gap.
+            System.GC.Collect(2, System.GCCollectionMode.Optimized, blocking: false);
+            return;
+        }
+
+        bool severeLohFrag = info.GenerationInfo.Length >= 4 &&
+            devicePercent >= 0 &&
+            devicePercent <= 10 &&
+            info.GenerationInfo[3].FragmentationAfterBytes >= SelectiveLohFreeBytes &&
+            info.GenerationInfo[3].SizeAfterBytes > 0 &&
+            info.GenerationInfo[3].FragmentationAfterBytes * 2 >= info.GenerationInfo[3].SizeAfterBytes &&
+            done < 2 &&
+            sinceLast >= 90_000 &&
+            Ryujinx.Common.EmbeddedPerformanceDiagnostics.RenderDrainInFlightMs() < 50;
+
         bool activePressure = (devicePercent >= 0 && devicePercent <= 7) || (avail != 0 && avail <= 512UL * MiB);
-        if (!activePressure ||
+        if (!(activePressure || severeLohFrag) ||
             !ShouldCompactSelective(
                 info,
                 devicePercent,
