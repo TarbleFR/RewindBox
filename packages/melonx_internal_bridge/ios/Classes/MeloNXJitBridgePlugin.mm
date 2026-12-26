@@ -950,8 +950,25 @@ NSDictionary* MeloNXMemorySnapshot(void) {
   task_vm_info_data_t info = {};
   mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
   NSMutableDictionary* result = [NSMutableDictionary new];
-  if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS && count >= TASK_VM_INFO_REV1_COUNT)
-    result[@"footprintBytes"] = @(info.phys_footprint);
+  if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS) {
+    if (count >= TASK_VM_INFO_REV1_COUNT) {
+      result[@"footprintBytes"] = @(info.phys_footprint);
+      result[@"residentBytes"] = @(info.resident_size);
+    }
+#ifdef TASK_VM_INFO_REV2_COUNT
+    if (count >= TASK_VM_INFO_REV2_COUNT) {
+      result[@"compressedBytes"] = @(info.compressed);
+      result[@"internalBytes"] = @(info.internal);
+      result[@"reusableBytes"] = @(info.reusable);
+    }
+#endif
+#ifdef TASK_VM_INFO_REV5_COUNT
+    if (count >= TASK_VM_INFO_REV5_COUNT) {
+      result[@"graphicsBytes"] = @(info.ledger_tag_graphics_footprint);
+      result[@"graphicsCompressedBytes"] = @(info.ledger_tag_graphics_footprint_compressed);
+    }
+#endif
+  }
 #if TARGET_OS_IOS && !TARGET_OS_SIMULATOR
   result[@"availableBytes"] = @(os_proc_available_memory());
 #endif

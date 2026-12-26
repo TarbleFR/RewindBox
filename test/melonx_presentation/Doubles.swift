@@ -117,6 +117,8 @@ final class MeloNXMemoryLease {
     var isRetained:Bool { retained }
     @discardableResult func retire(runtime:MeloNXRuntimeAPI, reason:String = "")->Bool {true}
 }
+func MeloNXMemorySnapshot() -> NSDictionary { [:] }
+enum MeloNXSkinOverlay { static func clearImageCache() {} }
 
 // The engine call class (MeloNXPerfJournal.swift) runs the call on a user-interactive thread; this fixture checks
 // presentation and registration only, so the call runs in place.

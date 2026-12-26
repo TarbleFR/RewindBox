@@ -4,6 +4,9 @@ import Darwin
 import UIKit
 import AVFoundation
 import CryptoKit
+#if canImport(Metal)
+import Metal
+#endif
 
 public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
     private let libraryQueue = DispatchQueue(label:"com.neogamelab.neostation.melonx.library",qos:.userInitiated)
@@ -513,7 +516,9 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
                             },firstFrame:{ [weak self] in guard let self, self.isCurrent(token) else { return }; MeloNXLaunchJournal.record("firstFrame","passed",detail:"CAMetalDrawable presentedTime confirmed."); self.frameReady = true; self.completeLaunchIfReady() }) { [weak self] outcome in
                                 guard let self else { return }
                                 let stillActive = self.host?.isSessionActive == true
+                                let beforeCloseSummary = self.captureHostMemorySummary(quarantined: stillActive)
                                 guard self.isCurrent(token) else {
+                                    MeloNXLaunchJournal.record("memory","beforeClosePurge",detail:"Host memory before stale close purge: " + beforeCloseSummary)
                                     self.libraryQueue.async {
                                         _ = MeloNXMemoryLease.shared.retire(runtime:runtime)
                                         self.releaseHostMemoryPressure(reason:"staleClose")
@@ -539,11 +544,12 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
                                 // active now is retained, not presented: end the frontend route.
                                 if stillActive {
                                     self.sessionQuarantined = true
+                                    MeloNXLaunchJournal.record("memory","beforeClosePurge",detail:"Host memory before quarantined close purge: " + beforeCloseSummary)
                                     self.libraryQueue.async { [self] in
-                                        _ = MeloNXMemoryLease.shared.retire(runtime:runtime)
-                                        self.releaseHostMemoryPressure(reason:"quarantinedClose")
+                                        let retired = MeloNXMemoryLease.shared.retire(runtime:runtime)
+                                        let afterSummary = self.releaseHostMemoryPressure(reason:"quarantinedClose", quarantined:true)
+                                        MeloNXLaunchJournal.record("close","quarantined",detail:"Session close quarantined (donorRetired=\(retired)): " + afterSummary)
                                     }
-                                    MeloNXLaunchJournal.record("close","quarantined")
                                     _ = self.replaceToken()
                                     self.diagnosticsChannel?.invokeMethod("sessionEnded",arguments:["reason":"quarantined","quarantined":true])
                                     return
@@ -552,6 +558,7 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
                                 // before signaling session end, so switching immediately to 3DS or
                                 // another console never overlaps donor teardown.
                                 if self.host?.isSessionActive != true { self.restoreAudio() }
+                                MeloNXLaunchJournal.record("memory","beforeClosePurge",detail:"Host memory before close purge: " + beforeCloseSummary)
                                 self.retiringMemory = true
                                 self.libraryQueue.async { [self] in
                                     var retired = MeloNXMemoryLease.shared.retire(runtime:runtime)
@@ -559,13 +566,13 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
                                         Thread.sleep(forTimeInterval:0.1)
                                         retired = MeloNXMemoryLease.shared.retire(runtime:runtime,reason:"post-close retry")
                                     }
-                                    self.releaseHostMemoryPressure(reason:"close")
+                                    let afterSummary = self.releaseHostMemoryPressure(reason:"close")
                                     DispatchQueue.main.async { [self] in
                                         self.retiringMemory = false
                                         if self.host?.isSessionActive != true { self.host = nil; self.restoreAudio() }
                                         let quarantined = self.host?.isSessionActive == true
                                         if quarantined { self.sessionQuarantined = true }
-                                        MeloNXLaunchJournal.record("close",quarantined ? "quarantined" : "passed")
+                                        MeloNXLaunchJournal.record("close",quarantined ? "quarantined" : "passed",detail:"Session close \(quarantined ? "quarantined" : "passed") (donorRetired=\(retired)): " + afterSummary)
                                         _ = self.replaceToken()
                                         self.diagnosticsChannel?.invokeMethod("sessionEnded",arguments:["reason":quarantined ? "quarantined" : "closed","quarantined":quarantined,"donorRetired":retired])
                                     }
@@ -635,10 +642,34 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
         reply?(["success":false,"error":errorCode,"errorCode":errorCode,"stage":stage,"nativeStatus":nativeStatus,
             "diagnostic":diagnostic,"sessionActive":host?.isSessionActive == true,"requiresRestart":host?.isSessionActive == true || errorCode == "jitRestartRequired" || (MeloNXMemoryLease.shared.snapshot()["donorState"] as? String) == "retained"])
     }
-    private func releaseHostMemoryPressure(reason: String) {
+    private func captureHostMemorySummary(quarantined: Bool? = nil) -> String {
+        func mib(_ raw: Any?) -> String {
+            guard let bytes = (raw as? NSNumber)?.uint64Value else { return "-" }
+            return String(format: "%.1f", Double(bytes) / 1048576.0)
+        }
+        let snap = MeloNXMemorySnapshot() as? [String: Any] ?? [:]
+        let lease = MeloNXMemoryLease.shared.snapshot()
+        let donorState = lease["donorState"] as? String ?? "unknown"
+        let donorMiB = mib(lease["donorMappedBytes"])
+        let donorOutstanding = (lease["donorOutstandingRegions"] as? Bool ?? false) ? 1 : 0
+        let isQuarantined = quarantined ?? (sessionQuarantined || host?.isSessionActive == true)
+        var mtlMiB = "-"
+        #if canImport(Metal)
+        if let dev = MTLCreateSystemDefaultDevice() {
+            mtlMiB = String(format: "%.1f", Double(dev.currentAllocatedSize) / 1048576.0)
+        }
+        #endif
+        return "fp=\(mib(snap["footprintBytes"])) MiB, res=\(mib(snap["residentBytes"])) MiB, comp=\(mib(snap["compressedBytes"])) MiB, internal=\(mib(snap["internalBytes"])) MiB, gfx=\(mib(snap["graphicsBytes"]))+\(mib(snap["graphicsCompressedBytes"])) MiB, reusable=\(mib(snap["reusableBytes"])) MiB, avail=\(mib(snap["availableBytes"])) MiB, mtlDev=\(mtlMiB) MiB, donor=\(donorState)/\(donorMiB)MiB/outstanding=\(donorOutstanding), quarantined=\(isQuarantined ? 1 : 0)"
+    }
+    @discardableResult
+    private func releaseHostMemoryPressure(reason: String, quarantined: Bool? = nil) -> String {
+        MeloNXSkinOverlay.clearImageCache()
         URLCache.shared.removeAllCachedResponses()
         let relieved = malloc_zone_pressure_relief(nil, 0)
-        MeloNXLaunchJournal.record("memory","pressureRelief",detail:"reason=\(reason) malloc_relief=\(relieved)")
+        let summary = captureHostMemorySummary(quarantined: quarantined)
+        // Prefix prose so MeloNXLaunchJournal's leading key=value scrubber never redacts this line.
+        MeloNXLaunchJournal.record("memory","pressureRelief",detail:"Host memory pressure relief (\(reason)): malloc_relief=\(relieved); " + summary)
+        return summary
     }
     private func acquireAudio() throws {
         let audio = AVAudioSession.sharedInstance()

@@ -18,8 +18,9 @@ final class MeloNXMemoryLease {
     }
     var isRetained: Bool { lock.lock(); defer { lock.unlock() }; return state == "retained" }
     func snapshot() -> [String:Any] {
+        let outstanding = MLXRamDonor.shared.hasOutstandingRegions
         lock.lock(); defer { lock.unlock() }
-        return ["donorState":state,"donorMappedBytes":mappedBytes]
+        return ["donorState":state,"donorMappedBytes":mappedBytes,"donorOutstandingRegions":outstanding]
     }
     func prepare(runtime:MeloNXRuntimeAPI, enabled:Bool, isCurrent:@escaping()->Bool) throws {
         guard retire(runtime:runtime) else { throw MeloNXHostError.load("Donated guest memory is still owned; restart RewindBox before another session.") }
