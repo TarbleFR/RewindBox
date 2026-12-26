@@ -15407,11 +15407,11 @@ def patch_metal_16bit_tev_shaders(root: Path) -> None:
         ldc_h,
         '      std::memcpy(ver, Common::GetScmRevGitStr().c_str(),\n'
         '                  std::min(Common::GetScmRevGitStr().size(), sizeof(ver)));',
-        '      // Bump shader disk cache epoch so existing iOS caches regenerate with Metal 16-bit TEV\n'
-        '      // and native texture2d_array<half> MSL (without subgroupAll early-discard barrier).\n'
-        '      const std::string ver_str = Common::GetScmRevGitStr().substr(0, 32) + "-m4shv4";\n'
+        '      // Bump shader disk cache epoch so existing iOS caches regenerate with Metal 16-bit TEV,\n'
+        '      // early discard return / subgroupAll early-out, and native texture2d_array<half> MSL.\n'
+        '      const std::string ver_str = Common::GetScmRevGitStr().substr(0, 32) + "-m4shv5";\n'
         '      std::memcpy(ver, ver_str.c_str(), std::min(ver_str.size(), sizeof(ver)));',
-        'bump LinearDiskCache shader cache header epoch (-m4shv4) without altering ScmRevStr',
+        'bump LinearDiskCache shader cache header epoch (-m4shv5) without altering ScmRevStr',
     )
     patch(
         psgen_h,
@@ -16535,6 +16535,260 @@ def patch_metal_16bit_tev_shaders(root: Path) -> None:
     )
 
 
+def patch_metal_early_discard_shaders(root: Path) -> None:
+    """Short-circuit discarded Metal fragments and skip dead post-alpha TEV stages uniformly.
+
+    Segment 41 HW timestamps + Segment 57 (RMCP01 4x 2560x2112, 16x AF, Metal 4) proved
+    Efb3DDiscard alone costs 7.36 ms/frame (46.2% of total GPU pass time, 155.5 alpha-discard
+    draws/frame). Two upstream Metal gaps amplify this cost:
+      1. WriteAlphaTest only emits `return;` after `discard;` on APIType::D3D; on Metal,
+         `discard_fragment()` demotes to helper without returning, so discarded fragments keep
+         executing zCoord, WriteFog (div/sqrt/exp2), WriteColor, and WriteBlend.
+      2. Multi-stage alpha-tested TEV shaders evaluate later 16x AF lightmap/envmap/shadowmap
+         stages even when every pixel in a 32-lane SIMDgroup already failed alpha test after
+         an earlier stage. Using GL_KHR_shader_subgroup_vote (`subgroupAll` -> Apple Silicon
+         single-cycle `simd_all`) skips all subsequent stages uniformly without disturbing
+         2x2 quad derivatives (dFdx/dFdy) for any surviving pixel.
+    """
+    def patch(path: Path, old: str, new: str, description: str) -> None:
+        if new not in path.read_text(encoding='utf-8'):
+            replace_once(path, old, new, description)
+
+    mtl_util = root / 'Source/Core/VideoBackends/Metal/MTLUtil.mm'
+    patch(
+        mtl_util,
+        '#extension GL_KHR_shader_subgroup_ballot : enable\n\n'
+        '#define SUPPORTS_SUBGROUP_REDUCTION 1',
+        '#extension GL_KHR_shader_subgroup_ballot : enable\n'
+        '#extension GL_KHR_shader_subgroup_vote : enable\n\n'
+        '#define SUPPORTS_SUBGROUP_REDUCTION 1\n'
+        '#define SUPPORTS_SUBGROUP_VOTE 1',
+        'enable GL_KHR_shader_subgroup_vote and SUPPORTS_SUBGROUP_VOTE in Metal SUBGROUP_HELPER_HEADER',
+    )
+
+    psgen_cpp = root / 'Source/Core/VideoCommon/PixelShaderGen.cpp'
+    patch(
+        psgen_cpp,
+        '    {\n'
+        '      out.Write("\\t\\tdiscard;\\n");\n'
+        '      if (api_type == APIType::D3D)\n'
+        '        out.Write("\\t\\treturn;\\n");\n'
+        '    }',
+        '    {\n'
+        '      const bool use_framebuffer_fetch =\n'
+        '          uid_data->blend_enable || uid_data->logic_op_enable ||\n'
+        '          uid_data->ztest == EmulatedZ::EarlyWithFBFetch;\n'
+        '      if (api_type == APIType::Metal && !uid_data->bounding_box)\n'
+        '      {\n'
+        '        if (use_framebuffer_fetch)\n'
+        '          out.Write("\\t\\treal_ocol0 = float4(0.0, 0.0, 0.0, 0.0);\\n");\n'
+        '        out.Write("\\t\\tdiscard;\\n");\n'
+        '        out.Write("\\t\\treturn;\\n");\n'
+        '      }\n'
+        '      else\n'
+        '      {\n'
+        '        out.Write("\\t\\tdiscard;\\n");\n'
+        '        if (api_type == APIType::D3D)\n'
+        '          out.Write("\\t\\treturn;\\n");\n'
+        '      }\n'
+        '    }',
+        'emit early return after Metal discard in WriteAlphaTest (with real_ocol0 init when fbfetch is active)',
+    )
+
+    patch(
+        psgen_cpp,
+        'void WriteFragmentBody(APIType api_type, const ShaderHostConfig& host_config,\n'
+        '                       const pixel_shader_uid_data* uid_data, ShaderCode& out, bool use_16bit)',
+        'static bool TryTevAlphaArgToOutput(TevAlphaArg arg, TevOutput* out_reg)\n'
+        '{\n'
+        '  switch (arg)\n'
+        '  {\n'
+        '  case TevAlphaArg::PrevAlpha:\n'
+        '    *out_reg = TevOutput::Prev;\n'
+        '    return true;\n'
+        '  case TevAlphaArg::Alpha0:\n'
+        '    *out_reg = TevOutput::Color0;\n'
+        '    return true;\n'
+        '  case TevAlphaArg::Alpha1:\n'
+        '    *out_reg = TevOutput::Color1;\n'
+        '    return true;\n'
+        '  case TevAlphaArg::Alpha2:\n'
+        '    *out_reg = TevOutput::Color2;\n'
+        '    return true;\n'
+        '  default:\n'
+        '    return false;\n'
+        '  }\n'
+        '}\n\n'
+        'static bool IsAlphaCompareMonotoneIncreasing(CompareMode mode)\n'
+        '{\n'
+        '  return mode == CompareMode::Never || mode == CompareMode::Always ||\n'
+        '         mode == CompareMode::Greater || mode == CompareMode::GEqual;\n'
+        '}\n\n'
+        'static bool IsAlphaTestMonotoneIncreasing(const pixel_shader_uid_data* uid_data)\n'
+        '{\n'
+        '  if (uid_data->alpha_test_logic != AlphaTestOp::And &&\n'
+        '      uid_data->alpha_test_logic != AlphaTestOp::Or)\n'
+        '  {\n'
+        '    return false;\n'
+        '  }\n'
+        '  return IsAlphaCompareMonotoneIncreasing(uid_data->alpha_test_comp0) &&\n'
+        '         IsAlphaCompareMonotoneIncreasing(uid_data->alpha_test_comp1);\n'
+        '}\n\n'
+        'static int FindEarlyAlphaTestStage(const pixel_shader_uid_data* uid_data, TevOutput* out_reg)\n'
+        '{\n'
+        '  const u32 num_stages = uid_data->genMode_numtevstages + 1;\n'
+        '  if (num_stages <= 1 || uid_data->bounding_box ||\n'
+        '      uid_data->Pretest != AlphaTestResult::Undetermined ||\n'
+        '      uid_data->ztest == EmulatedZ::EarlyWithZComplocHack ||\n'
+        '      uid_data->ztest == EmulatedZ::EarlyWithFBFetch)\n'
+        '  {\n'
+        '    return -1;\n'
+        '  }\n\n'
+        '  TevStageCombiner::AlphaCombiner last_ac;\n'
+        '  last_ac.hex = uid_data->stagehash[uid_data->genMode_numtevstages].ac;\n'
+        '  TevOutput tracked_reg = last_ac.dest;\n'
+        '  const bool monotone = IsAlphaTestMonotoneIncreasing(uid_data);\n'
+        '  bool saw_clamp_0_255 = false;\n\n'
+        '  for (int s = static_cast<int>(num_stages) - 1; s >= 0; --s)\n'
+        '  {\n'
+        '    TevStageCombiner::AlphaCombiner ac;\n'
+        '    ac.hex = uid_data->stagehash[s].ac;\n'
+        '    if (ac.dest != tracked_reg)\n'
+        '      continue;\n\n'
+        '    TevOutput src_reg = TevOutput::Prev;\n'
+        '    // Pattern A: lerp(src, b, 0) = src & 255 (always in [0, 255]).\n'
+        '    if (ac.bias == TevBias::Zero && ac.op == TevOp::Add && ac.scale == TevScale::Scale1 &&\n'
+        '        ac.d == TevAlphaArg::Zero && ac.c == TevAlphaArg::Zero &&\n'
+        '        TryTevAlphaArgToOutput(ac.a, &src_reg))\n'
+        '    {\n'
+        '      saw_clamp_0_255 = false;\n'
+        '      tracked_reg = src_reg;\n'
+        '      continue;\n'
+        '    }\n\n'
+        '    // Pattern B: d + lerp(0, 0, c) = d (may clamp to [0, 255] if ac.clamp is set).\n'
+        '    if (ac.bias == TevBias::Zero && ac.op == TevOp::Add && ac.scale == TevScale::Scale1 &&\n'
+        '        ac.a == TevAlphaArg::Zero && ac.b == TevAlphaArg::Zero &&\n'
+        '        TryTevAlphaArgToOutput(ac.d, &src_reg))\n'
+        '    {\n'
+        '      if (ac.clamp)\n'
+        '        saw_clamp_0_255 = true;\n'
+        '      tracked_reg = src_reg;\n'
+        '      continue;\n'
+        '    }\n\n'
+        '    // Pattern C (monotone alpha test only): lerp(0, src, x), lerp(0, x, src), or\n'
+        '    // lerp(src, 0, x) (optionally >> 1) always yields a value in [0, src & 255].\n'
+        '    if (monotone && ac.bias == TevBias::Zero && ac.op == TevOp::Add &&\n'
+        '        (ac.scale == TevScale::Scale1 || ac.scale == TevScale::Divide2) &&\n'
+        '        ac.d == TevAlphaArg::Zero)\n'
+        '    {\n'
+        '      bool matched = false;\n'
+        '      if (ac.a == TevAlphaArg::Zero && TryTevAlphaArgToOutput(ac.b, &src_reg))\n'
+        '        matched = true;\n'
+        '      else if (ac.a == TevAlphaArg::Zero && TryTevAlphaArgToOutput(ac.c, &src_reg))\n'
+        '        matched = true;\n'
+        '      else if (ac.b == TevAlphaArg::Zero && TryTevAlphaArgToOutput(ac.a, &src_reg))\n'
+        '        matched = true;\n'
+        '      if (matched)\n'
+        '      {\n'
+        '        saw_clamp_0_255 = false;\n'
+        '        tracked_reg = src_reg;\n'
+        '        continue;\n'
+        '      }\n'
+        '    }\n\n'
+        '    if (saw_clamp_0_255 && !ac.clamp)\n'
+        '      return -1;\n'
+        '    if (s + 1 < static_cast<int>(num_stages))\n'
+        '    {\n'
+        '      *out_reg = tracked_reg;\n'
+        '      return s;\n'
+        '    }\n'
+        '    return -1;\n'
+        '  }\n'
+        '  return -1;\n'
+        '}\n\n'
+        'static void WriteEarlyAlphaTestOut(ShaderCode& out, const pixel_shader_uid_data* uid_data,\n'
+        '                                   TevOutput reg, bool use_16bit)\n'
+        '{\n'
+        '  static constexpr Common::EnumMap<const char*, CompareMode::Always> early_alpha_funcs{\n'
+        '      "(false)",                  // CompareMode::Never\n'
+        '      "(dolphin_early_a <  {})",  // CompareMode::Less\n'
+        '      "(dolphin_early_a == {})",  // CompareMode::Equal\n'
+        '      "(dolphin_early_a <= {})",  // CompareMode::LEqual\n'
+        '      "(dolphin_early_a >  {})",  // CompareMode::Greater\n'
+        '      "(dolphin_early_a != {})",  // CompareMode::NEqual\n'
+        '      "(dolphin_early_a >= {})",  // CompareMode::GEqual\n'
+        '      "(true)",                   // CompareMode::Always\n'
+        '  };\n'
+        '  static constexpr std::array<std::string_view, 2> alpha_ref32{\n'
+        '      I_ALPHA ".r",\n'
+        '      I_ALPHA ".g",\n'
+        '  };\n'
+        '  static constexpr std::array<std::string_view, 2> alpha_ref16{\n'
+        '      "int16_t(" I_ALPHA ".r)",\n'
+        '      "int16_t(" I_ALPHA ".g)",\n'
+        '  };\n'
+        '  const auto& alpha_ref = use_16bit ? alpha_ref16 : alpha_ref32;\n'
+        '  const auto write_func = [&out](CompareMode mode, std::string_view ref) {\n'
+        '    if (mode == CompareMode::Never || mode == CompareMode::Always)\n'
+        '      out.Write("{}", early_alpha_funcs[mode]);\n'
+        '    else\n'
+        '      out.Write(fmt::runtime(early_alpha_funcs[mode]), ref);\n'
+        '  };\n\n'
+        '  out.SetConstantsUsed(C_ALPHA, C_ALPHA);\n'
+        '  out.Write("#if defined(SUPPORTS_SUBGROUP_VOTE) && !defined(BROKEN_SUBGROUP_WITH_DISCARD)\\n");\n'
+        '  out.Write("\\t{{\\n");\n'
+        '  if (use_16bit)\n'
+        '    out.Write("\\t\\tint16_t dolphin_early_a = {} & int16_t(255);\\n", tev_a_output_table[reg]);\n'
+        '  else\n'
+        '    out.Write("\\t\\tint dolphin_early_a = {} & 255;\\n", tev_a_output_table[reg]);\n'
+        '  out.Write("\\t\\tif (subgroupAll(!( ");\n'
+        '  write_func(uid_data->alpha_test_comp0, alpha_ref[0]);\n'
+        '  out.Write("{}", tev_alpha_funclogic_table[uid_data->alpha_test_logic]);\n'
+        '  write_func(uid_data->alpha_test_comp1, alpha_ref[1]);\n'
+        '  out.Write(" ))) {{\\n");\n'
+        '  if (use_16bit)\n'
+        '  {\n'
+        '    out.Write("\\t\\t\\tfrag_output.last_texture = i16vec4(int16_t(0));\\n");\n'
+        '    out.Write("\\t\\t\\tfrag_output.main = i16vec4(int16_t(0), int16_t(0), int16_t(0), dolphin_early_a);\\n");\n'
+        '  }\n'
+        '  else\n'
+        '  {\n'
+        '    out.Write("\\t\\t\\tfrag_output.last_texture = int4(0, 0, 0, 0);\\n");\n'
+        '    out.Write("\\t\\t\\tfrag_output.main = int4(0, 0, 0, dolphin_early_a);\\n");\n'
+        '  }\n'
+        '  out.Write("\\t\\t\\treturn;\\n");\n'
+        '  out.Write("\\t\\t}}\\n");\n'
+        '  out.Write("\\t}}\\n");\n'
+        '  out.Write("#endif\\n");\n'
+        '}\n\n'
+        'void WriteFragmentBody(APIType api_type, const ShaderHostConfig& host_config,\n'
+        '                       const pixel_shader_uid_data* uid_data, ShaderCode& out, bool use_16bit)',
+        'add static early alpha-test liveness analysis and uniform subgroupAll early-out helpers',
+    )
+
+    patch(
+        psgen_cpp,
+        '  for (u32 i = 0; i < numStages; i++)\n'
+        '  {\n'
+        '    // Build the equation for this stage\n'
+        '    WriteStage(out, uid_data, i, api_type, stereo, use_16bit);\n'
+        '  }',
+        '  TevOutput early_alpha_reg = TevOutput::Prev;\n'
+        '  const int early_alpha_stage =\n'
+        '      (api_type == APIType::Metal && use_16bit) ?\n'
+        '          FindEarlyAlphaTestStage(uid_data, &early_alpha_reg) :\n'
+        '          -1;\n'
+        '  for (u32 i = 0; i < numStages; i++)\n'
+        '  {\n'
+        '    // Build the equation for this stage\n'
+        '    WriteStage(out, uid_data, i, api_type, stereo, use_16bit);\n'
+        '    if (static_cast<int>(i) == early_alpha_stage)\n'
+        '      WriteEarlyAlphaTestOut(out, uid_data, early_alpha_reg, use_16bit);\n'
+        '  }',
+        'emit uniform subgroupAll early alpha-out after early_alpha_stage on Metal',
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument('dolphin_root', type=Path)
@@ -16573,6 +16827,7 @@ def main() -> None:
     patch_metal_shutdown(root)
     patch_metal_modernization(root)
     patch_metal_16bit_tev_shaders(root)
+    patch_metal_early_discard_shaders(root)
     patch_cheat_ini_resolution(root)
     patch_achievement_session_storage(root)
     patch_achievement_presentation(root)

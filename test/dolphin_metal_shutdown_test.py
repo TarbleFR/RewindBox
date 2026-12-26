@@ -589,13 +589,17 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('if (half_lib)', patch_src)
         self.assertNotIn('if (half_lib && !half_err)', patch_src)
         self.assertIn('Metal4RecordHalfTexShaderCompile', modern)
-        self.assertIn('-m4shv4', patch_src)
-        self.assertIn('Metal-BinArchive-v4-', modern)
-        # Reverted 65668dea4 (Seg 68: 0 gain on Efb3DDiscard vs -14.6% on Efb3DOpaque due to subgroupAll barrier)
-        self.assertNotIn('patch_metal_early_discard_shaders', patch_src)
-        self.assertNotIn('if (subgroupAll(', patch_src)
-        self.assertNotIn('FindEarlyAlphaTestStage', patch_src)
-        self.assertNotIn('SUPPORTS_SUBGROUP_VOTE', patch_src)
+        self.assertIn('-m4shv5', patch_src)
+        self.assertIn('Metal-BinArchive-v5-', modern)
+        # Segment 57 Metal 4 early discard return + uniform subgroupAll alpha-test early-out contract
+        # (restored after Seg 68 vs Seg 69 clock-normalized A/B proved +1.39..1.87 ms regression)
+        self.assertIn('def patch_metal_early_discard_shaders(root: Path) -> None:', patch_src)
+        self.assertIn('patch_metal_early_discard_shaders(root)', patch_src)
+        self.assertIn('#extension GL_KHR_shader_subgroup_vote : enable', patch_src)
+        self.assertIn('#define SUPPORTS_SUBGROUP_VOTE 1', patch_src)
+        self.assertIn('if (api_type == APIType::Metal && !uid_data->bounding_box)', patch_src)
+        self.assertIn('FindEarlyAlphaTestStage(uid_data, &early_alpha_reg)', patch_src)
+        self.assertIn('if (subgroupAll(!( ', patch_src)
         # Segment 58 CIR+ NONCHAIN_TAG, 16-entry L1D RAS, 1/64 slice sampler, hardware fcvt, and stack-frame fusion
         cir_emit_h = (
             ROOT / 'packages/dolphin_internal_bridge/core/iCubeCachedInterpreterEmitter.h.inc'
