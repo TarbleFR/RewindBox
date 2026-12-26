@@ -156,9 +156,15 @@ static inline float byteround_f(float x) {
     return rint(x * 255.0f) * (1.0f / 255.0f);
 }
 
-static inline float3 quaternion_rotate_unnorm(float4 q, float3 v) {
-    float inv_len_sq = 2.0f / max(dot(q, q), 1e-12f);
-    return v + inv_len_sq * cross(q.xyz, cross(q.xyz, v) + q.w * v);
+static inline half3 quaternion_rotate_unit_h(half4 q, half3 v) {
+    return v + 2.0h * cross(q.xyz, cross(q.xyz, v) + q.w * v);
+}
+
+static inline half3 quaternion_rotate_unit_z_h(half4 q) {
+    half3 q2 = q.xyz * 2.0h;
+    return half3(fma(q2.x, q.z, q2.y * q.w),
+                 fma(q2.y, q.z, -q2.x * q.w),
+                 1.0h - fma(q2.x, q.x, q2.y * q.y));
 }
 
 )";
@@ -211,6 +217,13 @@ public:
         result.depth_only_noop = depth_only_noop;
         result.gas_mode = (config.texture.fog_mode == TexturingRegs::FogMode::Gas);
 
+        cur_is_shadow = is_shadow;
+        cur_write_frag_depth = write_frag_depth;
+        cur_need_final_round =
+            needs_minmax_blend || use_fb_fetch ||
+            (!config.framebuffer.alphablend_enable &&
+             config.framebuffer.logic_op.Value() != FramebufferRegs::LogicOp::Copy);
+
         if (!alpha_never && !depth_only_noop) {
             AnalyzeUsage(is_shadow);
         }
@@ -222,7 +235,7 @@ public:
         // matching GuestStageOut in msl_shader_gen.cpp and saving 28 B/vertex in TBDR parameter RAM!
         out += "struct GuestStageIn {\n"
                "    float4 position [[position]];\n"
-               "    float4 primary_color [[user(locn0)]];\n"
+               "    half4 primary_color [[user(locn0)]];\n"
                "    float2 texcoord0 [[user(locn1)]];\n"
                "    float2 texcoord1 [[user(locn2)]];\n"
                "    float2 texcoord2 [[user(locn3)]];\n"
@@ -375,7 +388,7 @@ public:
         }
 
         if (uses_primary_color) {
-            out += "    half4 rounded_primary_color = byteround_h(half4(in.primary_color));\n";
+            out += "    half4 rounded_primary_color = byteround_h(in.primary_color);\n";
         }
 
         if (alpha_is_early_compatible) {
@@ -422,6 +435,54 @@ public:
                                      : "    combiner_output.a = early_alpha_out;\n";
         }
 
+        last_color_stage = -1;
+        for (u32 i = 0; i < config.texture.tev_stages.size(); ++i) {
+            if (!IsPassThroughColorStage(config.texture.tev_stages[i], i)) {
+                last_color_stage = static_cast<int>(i);
+            }
+        }
+        skip_last_color_byteround = false;
+        if (last_color_stage >= 0 && !is_shadow && !cur_need_final_round &&
+            config.texture.fog_mode == TexturingRegs::FogMode::None) {
+            const TexturingRegs::TevStageConfig last_st =
+                config.texture.tev_stages[last_color_stage];
+            if (last_st.GetColorMultiplier() == 1 &&
+                last_st.color_op != TexturingRegs::TevStageConfig::Operation::Dot3_RGBA) {
+                bool later_alpha_reads_prev_rgb = false;
+                if (!alpha_is_early_compatible) {
+                    using Op = TexturingRegs::TevStageConfig::Operation;
+                    using Src = TexturingRegs::TevStageConfig::Source;
+                    using AMod = TexturingRegs::TevStageConfig::AlphaModifier;
+                    for (u32 j = static_cast<u32>(last_color_stage) + 1u;
+                         j < config.texture.tev_stages.size(); ++j) {
+                        const TexturingRegs::TevStageConfig st = config.texture.tev_stages[j];
+                        if (st.color_op == Op::Dot3_RGBA || IsPassThroughAlphaStage(st, j)) {
+                            continue;
+                        }
+                        const u32 an = TevOpOperandCount(st.alpha_op);
+                        const Src asrcs[3] = {st.alpha_source1, st.alpha_source2,
+                                              st.alpha_source3};
+                        const AMod amods[3] = {st.alpha_modifier1, st.alpha_modifier2,
+                                               st.alpha_modifier3};
+                        for (u32 k = 0; k < an; ++k) {
+                            const Src raw = asrcs[k];
+                            const Src eff =
+                                (j == 0 && raw == Src::Previous) ? st.alpha_source3.Value() : raw;
+                            if ((eff == Src::Previous || eff == Src::PreviousBuffer) &&
+                                AlphaModReadsRGB(amods[k])) {
+                                later_alpha_reads_prev_rgb = true;
+                                break;
+                            }
+                        }
+                        if (later_alpha_reads_prev_rgb) {
+                            break;
+                        }
+                    }
+                }
+                skip_last_color_byteround = !later_alpha_reads_prev_rgb;
+            }
+        }
+
         for (u32 i = 0; i < config.texture.tev_stages.size(); ++i) {
             WriteTevStage(i, alpha_is_early_compatible);
         }
@@ -456,11 +517,7 @@ public:
         } else {
             // Series 16: omit redundant final byteround before UNORM8 ROP when neither software
             // MinMax blend nor LogicOp inspects the quantized value (ROP rounds natively).
-            const bool need_final_round =
-                needs_minmax_blend || use_fb_fetch ||
-                (!config.framebuffer.alphablend_enable &&
-                 config.framebuffer.logic_op.Value() != FramebufferRegs::LogicOp::Copy);
-            if (need_final_round) {
+            if (cur_need_final_round) {
                 out += "    half4 final_color = byteround_h(saturate(combiner_output));\n";
             } else {
                 out += "    half4 final_color = saturate(combiner_output);\n";
@@ -684,19 +741,18 @@ static inline half LookupLightingLUT(device const half2* lut_lf, constant FSUnif
 }
 
 static inline half LookupLightingLUTUnsigned(device const half2* lut_lf, constant FSUniformData& fs,
-                                             int lut_index, float pos) {
-    float scaled = saturate(pos) * 256.0f;
-    float idx_f = clamp(floor(scaled), 0.0f, 255.0f);
-    return LookupLightingLUT(lut_lf, fs, lut_index, int(idx_f), half(scaled - idx_f));
+                                             int lut_index, half pos) {
+    half scaled = saturate(pos) * 256.0h;
+    half idx_h = clamp(floor(scaled), 0.0h, 255.0h);
+    return LookupLightingLUT(lut_lf, fs, lut_index, int(idx_h), scaled - idx_h);
 }
 
 static inline half LookupLightingLUTSigned(device const half2* lut_lf, constant FSUniformData& fs,
-                                           int lut_index, float pos) {
-    float scaled = clamp(pos, -1.0f, 1.0f) * 128.0f;
-    float idx_f = clamp(floor(scaled), -128.0f, 127.0f);
-    int idx = int(idx_f);
-    if (idx < 0) idx += 256;
-    return LookupLightingLUT(lut_lf, fs, lut_index, idx, half(scaled - idx_f));
+                                           int lut_index, half pos) {
+    half scaled = clamp(pos, -1.0h, 1.0h) * 128.0h;
+    half idx_h = clamp(floor(scaled), -128.0h, 127.0h);
+    int idx = int(idx_h) & 255;
+    return LookupLightingLUT(lut_lf, fs, lut_index, idx, scaled - idx_h);
 }
 )";
     }
@@ -1182,48 +1238,47 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
         }
 
         const bool need_tangent = (lighting.config == LightingRegs::LightingConfig::Config7);
+        out += "    half4 qh = half4(in.normquat * rsqrt(max(dot(in.normquat, in.normquat), 1e-12f)));\n";
         if (user.use_custom_normal) {
             if (use_precomputed_normal_grad) {
-                out += "    float3 surface_normal = 2.0f * tex_normal.sample(smp0, in.texcoord0, "
-                       "gradient2d(_n_ddx, _n_ddy)).rgb - 1.0f;\n";
+                out += "    half3 surface_normal = fma(half3(2.0h), half3(tex_normal.sample(smp0, in.texcoord0, "
+                       "gradient2d(_n_ddx, _n_ddy)).rgb), half3(-1.0h));\n";
             } else {
-                out += "    float3 surface_normal = 2.0f * tex_normal.sample(smp0, in.texcoord0).rgb - 1.0f;\n";
+                out += "    half3 surface_normal = fma(half3(2.0h), half3(tex_normal.sample(smp0, in.texcoord0).rgb), half3(-1.0h));\n";
             }
+            out += "    half3 normal = quaternion_rotate_unit_h(qh, surface_normal);\n";
             if (need_tangent) {
-                out += "    float3 surface_tangent = float3(1.0f, 0.0f, 0.0f);\n";
+                out += "    half3 tangent = quaternion_rotate_unit_h(qh, half3(1.0h, 0.0h, 0.0h));\n";
             }
         } else {
             const std::string btex = TexValExpr(lighting.bump_selector.Value());
             switch (lighting.bump_mode) {
             case LightingRegs::LightingBumpMode::NormalMap:
-                out += fmt::format("    float3 surface_normal = 2.0f * float3({}.rgb) - 1.0f;\n", btex);
+                out += fmt::format("    half3 surface_normal = fma(half3(2.0h), {}.rgb, half3(-1.0h));\n", btex);
                 if (lighting.bump_renorm) {
-                    out += "    surface_normal.z = sqrt(max(1.0f - (surface_normal.x * "
-                           "surface_normal.x + surface_normal.y * surface_normal.y), 0.0f));\n";
+                    out += "    surface_normal.z = sqrt(max(1.0h - fma(surface_normal.x, "
+                           "surface_normal.x, surface_normal.y * surface_normal.y), 0.0h));\n";
                 }
+                out += "    half3 normal = quaternion_rotate_unit_h(qh, surface_normal);\n";
                 if (need_tangent) {
-                    out += "    float3 surface_tangent = float3(1.0f, 0.0f, 0.0f);\n";
+                    out += "    half3 tangent = quaternion_rotate_unit_h(qh, half3(1.0h, 0.0h, 0.0h));\n";
                 }
                 break;
             case LightingRegs::LightingBumpMode::TangentMap:
-                out += "    float3 surface_normal = float3(0.0f, 0.0f, 1.0f);\n";
+                out += "    half3 normal = quaternion_rotate_unit_z_h(qh);\n";
                 if (need_tangent) {
-                    out += fmt::format("    float3 surface_tangent = 2.0f * float3({}.rgb) - 1.0f;\n",
+                    out += fmt::format("    half3 surface_tangent = fma(half3(2.0h), {}.rgb, half3(-1.0h));\n",
                                        btex);
+                    out += "    half3 tangent = quaternion_rotate_unit_h(qh, surface_tangent);\n";
                 }
                 break;
             default:
-                out += "    float3 surface_normal = float3(0.0f, 0.0f, 1.0f);\n";
+                out += "    half3 normal = quaternion_rotate_unit_z_h(qh);\n";
                 if (need_tangent) {
-                    out += "    float3 surface_tangent = float3(1.0f, 0.0f, 0.0f);\n";
+                    out += "    half3 tangent = quaternion_rotate_unit_h(qh, half3(1.0h, 0.0h, 0.0h));\n";
                 }
                 break;
             }
-        }
-
-        out += "    half3 normal = half3(quaternion_rotate_unnorm(in.normquat, surface_normal));\n";
-        if (need_tangent) {
-            out += "    half3 tangent = half3(quaternion_rotate_unnorm(in.normquat, surface_tangent));\n";
         }
         out += "    half3 view_norm = half3(in.view * rsqrt(max(dot(in.view, in.view), 1e-12f)));\n";
 
@@ -1458,7 +1513,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                     static_cast<u32>(LightingRegs::DistanceAttenuationSampler(lc.num));
                 out += fmt::format(
                     "        half _atten = LookupLightingLUTUnsigned(lut_lf, fs, {}, "
-                    "saturate(fma({}.dist_atten_scale, light_distance, {}.dist_atten_bias)));\n",
+                    "half(saturate(fma({}.dist_atten_scale, light_distance, {}.dist_atten_bias))));\n",
                     dsmp, lsrc, lsrc);
                 out += "        if (_atten != 0.0h) {\n";
                 out += "            half3 light_vector = half3(lv_f * lv_inv_len);\n";
@@ -1547,8 +1602,8 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                         const auto dsmp =
                             static_cast<u32>(LightingRegs::DistanceAttenuationSampler(lc.num));
                         dist_expr = fmt::format(
-                            "LookupLightingLUTUnsigned(lut_lf, fs, {}, saturate(fma({}.dist_atten_scale, "
-                            "light_distance, {}.dist_atten_bias)))",
+                            "LookupLightingLUTUnsigned(lut_lf, fs, {}, half(saturate(fma({}.dist_atten_scale, "
+                            "light_distance, {}.dist_atten_bias))))",
                             dsmp, lsrc, lsrc);
                     }
                     std::string spot_expr;
@@ -2064,6 +2119,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                     out += ";\n";
                 }
                 const bool skip_color_round =
+                    (skip_last_color_byteround && static_cast<int>(index) == last_color_stage) ||
                     (stage.color_op == TexturingRegs::TevStageConfig::Operation::Replace &&
                      IsExactByteSource(stage.color_source1, stage.color_source3, index));
                 if (skip_color_round) {
@@ -2180,9 +2236,13 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
         case CF::GreaterThanOrEqual: cmp = ">="; break;
         default: return;
         }
+        const char* ret_stmt = cur_is_shadow
+                                   ? "return;"
+                                   : (cur_write_frag_depth ? "return GuestFragOut{half4(0.0h), 0.0f};"
+                                                           : "return half4(0.0h);");
         out += fmt::format("    if (!(int(rint(float({}) * 255.0f)) {} fs.alphatest_ref)) "
-                           "discard_fragment();\n",
-                           alpha_expr, cmp);
+                           "{{ discard_fragment(); {} }}\n",
+                           alpha_expr, cmp, ret_stmt);
     }
 
     void WriteFog() {
@@ -2338,6 +2398,11 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
     bool uses_combiner_buffer{false};
     bool alpha_is_early_compatible{false};
     bool strict_alpha_fp32{false};
+    bool cur_is_shadow{false};
+    bool cur_write_frag_depth{false};
+    bool cur_need_final_round{false};
+    bool skip_last_color_byteround{false};
+    int last_color_stage{-1};
 };
 
 } // namespace

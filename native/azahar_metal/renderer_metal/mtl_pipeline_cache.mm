@@ -239,7 +239,7 @@ constexpr MTLBlendFactor SanitizeDestBlendFactor(MTLBlendFactor f) noexcept {
 }
 
 constexpr u32 kManifestMagic = 0x504D4252u; // "RBMP"
-constexpr u32 kManifestVersion = 16u;
+constexpr u32 kManifestVersion = 17u;
 constexpr u32 kMaxManifestVs = 4096u;
 constexpr u32 kMaxManifestFs = 8192u;
 constexpr u32 kMaxManifestPso = 16384u;
@@ -279,7 +279,7 @@ struct GuestTrivialVertexIn {
 struct GuestStageOut {
     float4 position [[position, invariant]];
     float clip_distance [[clip_distance]][3];
-    float4 primary_color [[user(locn0)]];
+    half4 primary_color [[user(locn0)]];
     float2 texcoord0 [[user(locn1)]];
     float2 texcoord1 [[user(locn2)]];
     float2 texcoord2 [[user(locn3)]];
@@ -303,7 +303,7 @@ vertex GuestStageOut guest_trivial_vs_main(
     GuestTrivialVertexIn in [[stage_in]],
     constant MetalVSUniformData& vs_data [[buffer(1)]]) {
     GuestStageOut out;
-    out.primary_color = in.color;
+    out.primary_color = half4(in.color);
     out.texcoord0 = in.texcoord0;
     out.texcoord1 = in.texcoord1;
     out.texcoord2 = in.texcoord2;
@@ -640,11 +640,11 @@ std::string PipelineCache::GetArchivePath() const {
     }
     const NSOperatingSystemVersion os_ver = [[NSProcessInfo processInfo] operatingSystemVersion];
     if (instance.IsMetal4Active()) {
-        return fmt::format("{}/{:016X}_{}_ios{}_{}_msl4_v5.mtl4archive", cache_dir, program_id,
+        return fmt::format("{}/{:016X}_{}_ios{}_{}_msl4_v6.mtl4archive", cache_dir, program_id,
                            instance.GetGPUFamilyName(), static_cast<long>(os_ver.majorVersion),
                            static_cast<long>(os_ver.minorVersion));
     }
-    return fmt::format("{}/{:016X}_{}_ios{}_{}_msl3_v9.metallibarchive", cache_dir, program_id,
+    return fmt::format("{}/{:016X}_{}_ios{}_{}_msl3_v10.metallibarchive", cache_dir, program_id,
                        instance.GetGPUFamilyName(), static_cast<long>(os_ver.majorVersion),
                        static_cast<long>(os_ver.minorVersion));
 }
@@ -715,7 +715,7 @@ void PipelineCache::OpenBinaryArchive() {
             if (@available(iOS 26.0, *)) {
                 const NSOperatingSystemVersion os_ver =
                     [[NSProcessInfo processInfo] operatingSystemVersion];
-                for (u32 legacy_ver : {1u, 2u, 3u, 4u}) {
+                for (u32 legacy_ver : {1u, 2u, 3u, 4u, 5u}) {
                     const std::string legacy_path = fmt::format(
                         "{}/{:016X}_{}_ios{}_{}_msl4_v{}.mtl4archive", cache_dir, program_id,
                         instance.GetGPUFamilyName(), static_cast<long>(os_ver.majorVersion),

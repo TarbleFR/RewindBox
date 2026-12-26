@@ -76,17 +76,6 @@ int32_t rbx_metal_format_memory_summary(
     uint32_t m4Fb = 0u;
     uint64_t m4Commits = 0ull;
     uint64_t m4Barriers = 0ull;
-    uint64_t m4GpuWorkUs = 0ull;
-    uint64_t m4GpuWorkCount = 0ull;
-    uint64_t m4GpuPresentUs = 0ull;
-    uint64_t m4GpuPresentCount = 0ull;
-    uint64_t m4BarRenQ = 0ull;
-    uint64_t m4BarBlitQ = 0ull;
-    uint64_t m4BarBlitI = 0ull;
-    uint64_t m4BarCmpQ = 0ull;
-    uint64_t m4BarCmpI = 0ull;
-    uint64_t m4BarVtx = 0ull;
-    uint64_t m4BarPre = 0ull;
     uint64_t m4SlotWaits = 0ull;
     uint64_t m4SlotWaitUs = 0ull;
     uint32_t archShards = 0u;
@@ -115,19 +104,6 @@ int32_t rbx_metal_format_memory_summary(
         m4Fb = ctx->m4FellBackToMetal3 ? 1u : 0u;
         m4Commits = ctx->m4Commits.load(std::memory_order_relaxed);
         m4Barriers = ctx->m4Barriers.load(std::memory_order_relaxed);
-        if (ctx->asyncState) {
-            m4GpuWorkUs = ctx->asyncState->m4GpuWorkUs.load(std::memory_order_relaxed);
-            m4GpuWorkCount = ctx->asyncState->m4GpuWorkCount.load(std::memory_order_relaxed);
-            m4GpuPresentUs = ctx->asyncState->m4GpuPresentUs.load(std::memory_order_relaxed);
-            m4GpuPresentCount = ctx->asyncState->m4GpuPresentCount.load(std::memory_order_relaxed);
-        }
-        m4BarRenQ = ctx->m4BarRenQ.load(std::memory_order_relaxed);
-        m4BarBlitQ = ctx->m4BarBlitQ.load(std::memory_order_relaxed);
-        m4BarBlitI = ctx->m4BarBlitI.load(std::memory_order_relaxed);
-        m4BarCmpQ = ctx->m4BarCmpQ.load(std::memory_order_relaxed);
-        m4BarCmpI = ctx->m4BarCmpI.load(std::memory_order_relaxed);
-        m4BarVtx = ctx->m4BarVtx.load(std::memory_order_relaxed);
-        m4BarPre = ctx->m4BarPre.load(std::memory_order_relaxed);
         m4SlotWaits = ctx->m4SlotWaits.load(std::memory_order_relaxed);
         m4SlotWaitUs = ctx->m4SlotWaitUs.load(std::memory_order_relaxed);
         archShards = ctx->archiveShardsLoaded;
@@ -152,7 +128,7 @@ int32_t rbx_metal_format_memory_summary(
     }
 
     auto toMiB = [](uint64_t b) -> double { return static_cast<double>(b) / (1024.0 * 1024.0); };
-    char buf[1280];
+    char buf[1024];
     int written = std::snprintf(
         buf, sizeof(buf),
         "RewindBox MetalRHI: device %.1f MiB (peak %.1f MiB); "
@@ -161,8 +137,7 @@ int32_t rbx_metal_format_memory_summary(
         "textures p=%u/%.1f memoryless=%u (%.1f MiB saved); argBuf=%.1f MiB; "
         "shaders=%u pso=%u (shared=%u archiveHit=%u archiveMiss=%u); draws=%u dropDraw=%u compute=%u present=%u; "
         "trims=%u (%.1f MiB); metal4=%u/%u m4=%llu/%llu m4Fb=%u m4PFb=%u m4SlotW=%llu/%.1f mfx=%u/%u hz=%u; "
-        "tboFb=%u/%.1f defRet=%u defRes=%u rset=%u arch=%u/%u r=%u/%u c=%u/%u stg=%u/%u "
-        "m4Gpu=%.1f/%llu+%.1f/%llu m4B=%llu/%llu/%llu/%llu/%llu/%llu/%llu",
+        "tboFb=%u/%.1f defRet=%u defRes=%u rset=%u arch=%u/%u r=%u/%u c=%u/%u stg=%u/%u",
         toMiB(s.device_current_allocated_bytes),
         toMiB(s.peak_allocated_bytes),
         s.heaps_count, toMiB(s.heaps_used_bytes), toMiB(s.heaps_bytes),
@@ -185,18 +160,7 @@ int32_t rbx_metal_format_memory_summary(
         static_cast<double>(m4SlotWaitUs) / 1000.0,
         mfx, mfxLive, hz,
         tboFbCount, toMiB(tboFbBytes), defRet, defRes, rsetCnt,
-        archShards, archKeys, rArchHit, rArchMiss, cArchHit, cArchMiss, stgHit, stgMiss,
-        static_cast<double>(m4GpuWorkUs) / 1000.0,
-        static_cast<unsigned long long>(m4GpuWorkCount),
-        static_cast<double>(m4GpuPresentUs) / 1000.0,
-        static_cast<unsigned long long>(m4GpuPresentCount),
-        static_cast<unsigned long long>(m4BarRenQ),
-        static_cast<unsigned long long>(m4BarBlitQ),
-        static_cast<unsigned long long>(m4BarBlitI),
-        static_cast<unsigned long long>(m4BarCmpQ),
-        static_cast<unsigned long long>(m4BarCmpI),
-        static_cast<unsigned long long>(m4BarVtx),
-        static_cast<unsigned long long>(m4BarPre));
+        archShards, archKeys, rArchHit, rArchMiss, cArchHit, cArchMiss, stgHit, stgMiss);
 
     if (written < 0) return -1;
     if (output && capacity > 0) {

@@ -447,7 +447,7 @@ struct GuestTrivialVertexIn {
 struct GuestStageOut {
     float4 position [[position, invariant]];
     float clip_distance [[clip_distance]][3];
-    float4 primary_color [[user(locn0)]];
+    half4 primary_color [[user(locn0)]];
     float2 texcoord0 [[user(locn1)]];
     float2 texcoord1 [[user(locn2)]];
     float2 texcoord2 [[user(locn3)]];
@@ -458,7 +458,7 @@ struct GuestStageOut {
 
 struct GuestFallbackStageIn {
     float4 position [[position]];
-    float4 primary_color [[user(locn0)]];
+    half4 primary_color [[user(locn0)]];
     float2 texcoord0 [[user(locn1)]];
 };
 
@@ -477,7 +477,7 @@ static inline GuestStageOut ComputeTrivialVS(
     GuestTrivialVertexIn in,
     constant MetalVSUniformData& vs_data) {
     GuestStageOut out;
-    out.primary_color = in.color;
+    out.primary_color = half4(in.color);
     out.texcoord0 = in.texcoord0;
     out.texcoord1 = in.texcoord1;
     out.texcoord2 = in.texcoord2;
@@ -573,7 +573,7 @@ fragment float4 guest_fs_fallback_main(
     texture2d<float> tex0 [[texture(0)]],
     sampler smp0 [[sampler(0)]]) {
     float4 t0 = tex0.sample(smp0, in.texcoord0);
-    float4 col = saturate(in.primary_color * t0);
+    float4 col = saturate(float4(in.primary_color) * t0);
     if (col.a <= (float(fs.alphatest_ref) / 255.0f) - 0.002f && fs.alphatest_ref > 0) {
         discard_fragment();
     }
@@ -584,7 +584,7 @@ fragment float4 guest_fs_fallback_main(
 fragment float4 guest_fs_fallback_notex_main(
     GuestFallbackStageIn in [[stage_in]],
     constant MetalFSUniformData& fs [[buffer(2)]]) {
-    float4 col = saturate(in.primary_color);
+    float4 col = saturate(float4(in.primary_color));
     if (col.a <= (float(fs.alphatest_ref) / 255.0f) - 0.002f && fs.alphatest_ref > 0) {
         discard_fragment();
     }
@@ -597,13 +597,13 @@ fragment float4 guest_fs_fallback_opaque_main(
     texture2d<float> tex0 [[texture(0)]],
     sampler smp0 [[sampler(0)]]) {
     float4 t0 = tex0.sample(smp0, in.texcoord0);
-    return saturate(in.primary_color * t0);
+    return saturate(float4(in.primary_color) * t0);
 }
 
 // Opaque untextured variant (no alpha test active, tex0 unused).
 fragment float4 guest_fs_fallback_notex_opaque_main(
     GuestFallbackStageIn in [[stage_in]]) {
-    return saturate(in.primary_color);
+    return saturate(float4(in.primary_color));
 }
 
 // ============================================================================

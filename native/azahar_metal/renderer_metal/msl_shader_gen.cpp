@@ -68,7 +68,7 @@ std::string GenerateVertexShaderMSL(const Pica::ShaderSetup& setup, const PicaVS
     out += "struct GuestStageOut {\n"
            "    float4 position [[position, invariant]];\n"
            "    float clip_distance [[clip_distance]][3];\n"
-           "    float4 primary_color [[user(locn0)]];\n"
+           "    half4 primary_color [[user(locn0)]];\n"
            "    float2 texcoord0 [[user(locn1)]];\n"
            "    float2 texcoord1 [[user(locn2)]];\n"
            "    float2 texcoord2 [[user(locn3)]];\n"
@@ -189,7 +189,7 @@ std::string GenerateVertexShaderMSL(const Pica::ShaderSetup& setup, const PicaVS
                        semantic(VSOutputAttributes::COLOR_R), semantic(VSOutputAttributes::COLOR_G),
                        semantic(VSOutputAttributes::COLOR_B),
                        semantic(VSOutputAttributes::COLOR_A));
-    out += "    out.primary_color = min(abs(vtx_color), float4(1.0f));\n";
+    out += "    out.primary_color = half4(min(abs(vtx_color), float4(1.0f)));\n";
     out += fmt::format("    out.texcoord0 = float2({}, {});\n",
                        semantic(VSOutputAttributes::TEXCOORD0_U),
                        semantic(VSOutputAttributes::TEXCOORD0_V));
