@@ -28,8 +28,31 @@
 #include <cstdlib>
 #include <dlfcn.h>
 #include <mach/mach.h>
+#include <malloc/malloc.h>
 #include <mutex>
+#include <os/proc.h>
 #include <CommonCrypto/CommonDigest.h>
+
+static void AzaharMetalRelieveHostMemory(const char* stage) {
+    task_vm_info_data_t before = {0};
+    mach_msg_type_number_t countBefore = TASK_VM_INFO_COUNT;
+    const BOOL validBefore =
+        task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&before, &countBefore) == KERN_SUCCESS;
+    const uint64_t availableBefore = (uint64_t)os_proc_available_memory();
+    [AzaharMetalSkinOverlay clearImageCache];
+    [NSURLCache.sharedURLCache removeAllCachedResponses];
+    const size_t relieved = malloc_zone_pressure_relief(NULL, 0);
+    task_vm_info_data_t after = {0};
+    mach_msg_type_number_t countAfter = TASK_VM_INFO_COUNT;
+    const BOOL validAfter =
+        task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&after, &countAfter) == KERN_SUCCESS;
+    const uint64_t availableAfter = (uint64_t)os_proc_available_memory();
+    NSLog(@"[AzaharMetal] host-memory(%s): valid=%d->%d footprint=%llu->%llu compressed=%llu->%llu available=%llu->%llu malloc_relief=%zu",
+          stage ? stage : "", validBefore ? 1 : 0, validAfter ? 1 : 0,
+          (unsigned long long)before.phys_footprint, (unsigned long long)after.phys_footprint,
+          (unsigned long long)before.compressed, (unsigned long long)after.compressed,
+          (unsigned long long)availableBefore, (unsigned long long)availableAfter, relieved);
+}
 
 static std::mutex gCoreEventMutex;
 static __weak AzaharMetalInternalBridgePlugin* gCoreEventPlugin = nil;
@@ -3913,6 +3936,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
         dispatch_async(dispatch_get_main_queue(), ^{
             self->_api->release_render_view();
             azahar_metal_jit_arena_release();
+            AzaharMetalRelieveHostMemory("after_close");
             // Dismiss via presentingViewController so both _menuNav (if open) and self dismiss cleanly!
             UIViewController* presenter = self.presentingViewController;
             void (^finishDismiss)(void) = ^{
@@ -4126,6 +4150,8 @@ static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, co
             // Ensure no stale external JIT allocator remains attached from a previous session.
             gCoreAPI->install_jit(nullptr);
         }
+
+        AzaharMetalRelieveHostMemory("before_launch");
 
         char errBuf[512] = {0};
         void* rvPtr = gCoreAPI->create_render_view(errBuf, sizeof(errBuf));

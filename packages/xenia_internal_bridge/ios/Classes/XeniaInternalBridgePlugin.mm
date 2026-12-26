@@ -36,6 +36,26 @@ static NSString* const kXeniaChannel = @"rewindbox/xenia_internal";
 static const uint32_t kXeniaPrepareTimeoutMs = 30000;
 static const uint32_t kXeniaBootTimeoutMs = 60000;
 static const uint32_t kXeniaShutdownTimeoutMs = 15000;
+
+static void XeniaRelieveHostMemory(const char* stage) {
+  task_vm_info_data_t before = {0};
+  mach_msg_type_number_t countBefore = TASK_VM_INFO_COUNT;
+  const BOOL validBefore =
+      task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&before, &countBefore) == KERN_SUCCESS;
+  const uint64_t availableBefore = (uint64_t)os_proc_available_memory();
+  [NSURLCache.sharedURLCache removeAllCachedResponses];
+  const size_t relieved = malloc_zone_pressure_relief(NULL, 0);
+  task_vm_info_data_t after = {0};
+  mach_msg_type_number_t countAfter = TASK_VM_INFO_COUNT;
+  const BOOL validAfter =
+      task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&after, &countAfter) == KERN_SUCCESS;
+  const uint64_t availableAfter = (uint64_t)os_proc_available_memory();
+  NSLog(@"[Xenia] host-memory(%s): valid=%d->%d footprint=%llu->%llu compressed=%llu->%llu available=%llu->%llu malloc_relief=%zu",
+        stage ? stage : "", validBefore ? 1 : 0, validAfter ? 1 : 0,
+        (unsigned long long)before.phys_footprint, (unsigned long long)after.phys_footprint,
+        (unsigned long long)before.compressed, (unsigned long long)after.compressed,
+        (unsigned long long)availableBefore, (unsigned long long)availableAfter, relieved);
+}
 // The Core issues its prepare (x16=1) and detach (x16=0) inside
 // Emulator::Setup, which boot waits for: the helper's confirmation follows
 // at once. The wait still holds the session queue while the title runs and
@@ -1003,6 +1023,7 @@ static XeniaPadState XeniaMergePads(const XeniaPadState& a, const XeniaPadState&
     [self failLaunch:@{@"success" : @NO, @"error" : @"gameUnreadable"} result:result];
     return;
   }
+  XeniaRelieveHostMemory("before_launch");
   NSString* loadError = [self loadCore];
   if (loadError) {
     [self failLaunch:@{@"success" : @NO, @"error" : loadError, @"detail" : self.loadDetail ?: @""}
@@ -1237,8 +1258,7 @@ static XeniaPadState XeniaMergePads(const XeniaPadState& a, const XeniaPadState&
     char failure[512] = {0};
     const int clean = api ? api->shutdown(kXeniaShutdownTimeoutMs, failure, sizeof failure) : 1;
     NSString* shutdownDetail = @(failure);
-    [NSURLCache.sharedURLCache removeAllCachedResponses];
-    malloc_zone_pressure_relief(NULL, 0);
+    XeniaRelieveHostMemory("after_close");
     dispatch_async(dispatch_get_main_queue(), ^{
       [controller.translationSession invalidate];
       controller.translationSession = nil;

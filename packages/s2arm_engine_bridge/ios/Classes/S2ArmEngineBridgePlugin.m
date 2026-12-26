@@ -176,6 +176,29 @@ static void S2ArmJournalSessionMemory(const char *step, const char *status, NSSt
                 footprint, os_proc_available_memory() >> 20, (long)NSProcessInfo.processInfo.thermalState);
 }
 
+static void S2ArmRelieveHostMemory(const char *stage) {
+  task_vm_info_data_t before = {0};
+  mach_msg_type_number_t countBefore = TASK_VM_INFO_COUNT;
+  const BOOL validBefore =
+      task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&before, &countBefore) == KERN_SUCCESS;
+  const uint64_t availableBefore = (uint64_t)os_proc_available_memory();
+  [NSURLCache.sharedURLCache removeAllCachedResponses];
+  const size_t relieved = malloc_zone_pressure_relief(NULL, 0);
+  task_vm_info_data_t after = {0};
+  mach_msg_type_number_t countAfter = TASK_VM_INFO_COUNT;
+  const BOOL validAfter =
+      task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&after, &countAfter) == KERN_SUCCESS;
+  const uint64_t availableAfter = (uint64_t)os_proc_available_memory();
+  s2arm_journal("hostMemory", stage ? stage : "relief",
+                "\"validBefore\":%d,\"validAfter\":%d,\"footprintBefore\":%llu,\"footprintAfter\":%llu,"
+                "\"compressedBefore\":%llu,\"compressedAfter\":%llu,\"availableBefore\":%llu,"
+                "\"availableAfter\":%llu,\"mallocRelief\":%zu",
+                validBefore ? 1 : 0, validAfter ? 1 : 0,
+                (unsigned long long)before.phys_footprint, (unsigned long long)after.phys_footprint,
+                (unsigned long long)before.compressed, (unsigned long long)after.compressed,
+                (unsigned long long)availableBefore, (unsigned long long)availableAfter, relieved);
+}
+
 // The free space the engine wants before it puts the guest memory in files (S2Arm vawin.c guest_file_map reads
 // S2A_GUEST_FILE_MIN_FREE_MB, 12288 MB when unset). The engine measures it with statfs, which counts none of the space iOS
 // purges for a task the user asked for (caches); the Settings app and NSURLVolumeAvailableCapacityForImportantUsageKey count
@@ -831,6 +854,7 @@ static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_R
     if (retryEngine) self.graphicsCancelled = NO;
     self.launchInProgress = YES;
   }
+  S2ArmRelieveHostMemory("before_launch");
   self.menuStrings = menuStrings;
   self.graphicsLabel = [args[@"graphicsLabel"] isKindOfClass:NSString.class] ? args[@"graphicsLabel"] : @"Graphics preparation";
   self.graphicsIncomplete = [args[@"graphicsIncomplete"] isKindOfClass:NSString.class] ? args[@"graphicsIncomplete"] : @"Graphics preparation incomplete";
@@ -2136,8 +2160,7 @@ static void s2arm_session_parked(const char *reason, void *context) {
       self.menuStrings = nil;
       if (saveFolder) dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ S2ArmLogSaveImport(saveFolder); });
       S2ArmPreparationGameRunning(NO);
-      [NSURLCache.sharedURLCache removeAllCachedResponses];
-      malloc_zone_pressure_relief(NULL, 0);
+      S2ArmRelieveHostMemory("after_park");
       S2ArmJournalSessionMemory("gameView", "closed", gid, self.graphicsSession, YES);
       dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ S2ArmExportRunningEngineLog(gid); });
       [self.channel invokeMethod:@"sessionEnded" arguments:@{@"code" : @(S2A_RB_ENDED_NORMAL), @"reason" : why, @"parked" : @YES}];
@@ -2160,8 +2183,7 @@ static void s2arm_session_ended(int code, const char *reason, void *context) {
       self.menuStrings = nil;
       if (saveFolder) dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ S2ArmLogSaveImport(saveFolder); });
       S2ArmPreparationGameRunning(NO);
-      [NSURLCache.sharedURLCache removeAllCachedResponses];
-      malloc_zone_pressure_relief(NULL, 0);
+      S2ArmRelieveHostMemory("after_end");
       S2ArmJournalSessionMemory("gameView", "closed", gid, self.graphicsSession, NO);
       [self.channel invokeMethod:@"sessionEnded" arguments:@{@"code" : @(code), @"reason" : why}];
     }];

@@ -51,6 +51,30 @@
 #include <cmath>
 #include <cstdlib>
 #include <dlfcn.h>
+#include <mach/mach.h>
+#include <malloc/malloc.h>
+#include <os/proc.h>
+
+static void BeetleMetalRelieveHostMemory(const char* stage) {
+    task_vm_info_data_t before = {0};
+    mach_msg_type_number_t countBefore = TASK_VM_INFO_COUNT;
+    const BOOL validBefore =
+        task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&before, &countBefore) == KERN_SUCCESS;
+    const uint64_t availableBefore = (uint64_t)os_proc_available_memory();
+    [BeetleMetalSkinOverlay clearImageCache];
+    [NSURLCache.sharedURLCache removeAllCachedResponses];
+    const size_t relieved = malloc_zone_pressure_relief(NULL, 0);
+    task_vm_info_data_t after = {0};
+    mach_msg_type_number_t countAfter = TASK_VM_INFO_COUNT;
+    const BOOL validAfter =
+        task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&after, &countAfter) == KERN_SUCCESS;
+    const uint64_t availableAfter = (uint64_t)os_proc_available_memory();
+    NSLog(@"[BeetleMetal] host-memory(%s): valid=%d->%d footprint=%llu->%llu compressed=%llu->%llu available=%llu->%llu malloc_relief=%zu",
+          stage ? stage : "", validBefore ? 1 : 0, validAfter ? 1 : 0,
+          (unsigned long long)before.phys_footprint, (unsigned long long)after.phys_footprint,
+          (unsigned long long)before.compressed, (unsigned long long)after.compressed,
+          (unsigned long long)availableBefore, (unsigned long long)availableAfter, relieved);
+}
 
 // ============================================================================
 // Lazy Framework Loader
@@ -3775,6 +3799,7 @@ static NSString* AspectModeLabel(uint32_t m) {
         self.api->install_jit(nullptr);
     }
     beetle_metal_jit_arena_release();
+    BeetleMetalRelieveHostMemory("after_close");
 
     UIViewController* presenter = self.presentingViewController;
     _menuNav = nil;
@@ -3957,6 +3982,8 @@ static NSString* AspectModeLabel(uint32_t m) {
             // Clear any stale JIT arena pointer from a previous session so interpreter relaunch is safe
             gBmCoreAPI->install_jit(nullptr);
         }
+
+        BeetleMetalRelieveHostMemory("before_launch");
 
         NeoBeetleMetalInstance* inst = gBmCoreAPI->create();
         if (!inst) {

@@ -41,7 +41,9 @@
 #import <Security/Security.h>
 #import <UIKit/UIKit.h>
 #import <objc/message.h>
+#import <mach/mach.h>
 #import <malloc/malloc.h>
+#import <os/proc.h>
 #import <poll.h>
 #import <stdio.h>
 #import <string.h>
@@ -105,6 +107,27 @@ int csops(pid_t pid, unsigned int ops, void* useraddr, size_t usersize);
 #ifndef CS_DEBUGGED
 #define CS_DEBUGGED 0x10000000
 #endif
+
+static void DOLRelieveHostMemory(const char* stage) {
+  task_vm_info_data_t before = {0};
+  mach_msg_type_number_t countBefore = TASK_VM_INFO_COUNT;
+  const BOOL validBefore =
+      task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&before, &countBefore) == KERN_SUCCESS;
+  const uint64_t availableBefore = (uint64_t)os_proc_available_memory();
+  [DOLSkinOverlay clearImageCache];
+  [NSURLCache.sharedURLCache removeAllCachedResponses];
+  const size_t relieved = malloc_zone_pressure_relief(NULL, 0);
+  task_vm_info_data_t after = {0};
+  mach_msg_type_number_t countAfter = TASK_VM_INFO_COUNT;
+  const BOOL validAfter =
+      task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&after, &countAfter) == KERN_SUCCESS;
+  const uint64_t availableAfter = (uint64_t)os_proc_available_memory();
+  NSLog(@"[Dolphin] host-memory(%s): valid=%d->%d footprint=%llu->%llu compressed=%llu->%llu available=%llu->%llu malloc_relief=%zu",
+        stage ? stage : "", validBefore ? 1 : 0, validAfter ? 1 : 0,
+        (unsigned long long)before.phys_footprint, (unsigned long long)after.phys_footprint,
+        (unsigned long long)before.compressed, (unsigned long long)after.compressed,
+        (unsigned long long)availableBefore, (unsigned long long)availableAfter, relieved);
+}
 
 static NSDictionary* DOLReadCheatSnapshot(void) {
   char* text=neostation_dolphin_cheats_snapshot();
@@ -2207,6 +2230,7 @@ static void DOLStripMenuPressRecognizers(UIView* _Nullable view) {
     }
     self.launchInProgress = YES;
   }
+  DOLRelieveHostMemory("before_launch");
 
   self.saveSessionToken = [arguments[@"saveSessionToken"] isKindOfClass:NSString.class]
       ? arguments[@"saveSessionToken"] : nil;
@@ -4037,9 +4061,7 @@ static void DOLStripMenuPressRecognizers(UIView* _Nullable view) {
   self.helperSession = nil;
   [self endAchievementSession];
   [self cleanupSharedResourcesAndUI];
-  [DOLSkinOverlay clearImageCache];
-  [NSURLCache.sharedURLCache removeAllCachedResponses];
-  malloc_zone_pressure_relief(NULL, 0);
+  DOLRelieveHostMemory("after_close");
   @synchronized(self) { self.launchInProgress = NO; }
   if (saveToken.length > 0 && savesFlushed) {
     // Core shutdown/joins and resource cleanup above have completed. A mere

@@ -8,6 +8,7 @@ import '../../repositories/game_repository.dart';
 import '../../repositories/system_repository.dart';
 import '../game_session_persistence.dart';
 import '../frontend_media_gate.dart';
+import '../emulator_memory_cleanup.dart';
 
 /// Owns the game-session lifecycle and its mutable tracking state.
 ///
@@ -182,6 +183,7 @@ class GameSessionManager {
     _currentGame = null;
     if (Platform.isAndroid) GameSessionPersistence.clearGameSession();
     FrontendMediaGate.instance.release('gameSession');
+    EmulatorMemoryCleanup.releaseFrontendCaches(stage: 'after_launch_cancel');
   }
 
   /// Starts the periodic timer for incremental playtime persistence.
@@ -255,6 +257,7 @@ class GameSessionManager {
     _currentGame = null;
     _launchPending = false;
     FrontendMediaGate.instance.release('gameSession');
+    EmulatorMemoryCleanup.releaseFrontendCaches(stage: 'after_session_end');
   }
 
   static Future<void> _savePlayTime(

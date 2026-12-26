@@ -115,6 +115,25 @@ static uint64_t RPCS3ProcessFootprintBytes(void) {
   return info.phys_footprint;
 }
 
+static void RPCS3RelieveHostMemoryAfterStop(void) {
+  task_vm_info_data_t before = {};
+  const BOOL validBefore = RPCS3TaskVMInfo(&before);
+  const uint64_t availableBefore = os_proc_available_memory();
+  [NSURLCache.sharedURLCache removeAllCachedResponses];
+  const size_t relieved = malloc_zone_pressure_relief(NULL, 0);
+  task_vm_info_data_t after = {};
+  const BOOL validAfter = RPCS3TaskVMInfo(&after);
+  const uint64_t availableAfter = os_proc_available_memory();
+  RPCS3Milestone(@"host_memory_after_stop", [NSString stringWithFormat:
+      @"valid=%d->%d footprint=%llu->%llu resident=%llu->%llu compressed=%llu->%llu "
+      @"available=%llu->%llu malloc_relief=%zu",
+      validBefore ? 1 : 0, validAfter ? 1 : 0,
+      (unsigned long long)before.phys_footprint, (unsigned long long)after.phys_footprint,
+      (unsigned long long)before.resident_size, (unsigned long long)after.resident_size,
+      (unsigned long long)before.compressed, (unsigned long long)after.compressed,
+      (unsigned long long)availableBefore, (unsigned long long)availableAfter, relieved]);
+}
+
 // NEOSTATION_BUILD487_HOST_DIAGNOSTICS_V1 (D9): change-only admission of the
 // 1 Hz neoswap_guest_sample_ext line. The comparison ignores sample_epoch and
 // phase only through the title/epoch key: a new title or epoch always writes.
@@ -2960,6 +2979,7 @@ static UIView* RPCS3AchievementSurface(UIViewController* owner) {
     }
     if (self.initialized && self->_api.set_display_surface) self->_api.set_display_surface(NULL);
     [self deactivateRPCS3AudioSession];
+    RPCS3RelieveHostMemoryAfterStop();
     self.activeTitleId = nil;
       @synchronized(self){self.observePPUIdentity=NO;self.observedPPUHash=nil;}
     self.activeGameVersion = nil;

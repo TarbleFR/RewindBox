@@ -32,6 +32,27 @@
 static NSString* const kARMSX2Channel = @"neostation/armsx2_internal";
 static const uint32_t kARMSX2ExpectedABI = NEO_ARMSX2_ABI_VERSION;
 
+static void ARMSX2RelieveHostMemory(const char* stage) {
+  task_vm_info_data_t before = {0};
+  mach_msg_type_number_t countBefore = TASK_VM_INFO_COUNT;
+  const BOOL validBefore =
+      task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&before, &countBefore) == KERN_SUCCESS;
+  const uint64_t availableBefore = (uint64_t)os_proc_available_memory();
+  [ARMSX2SkinOverlay clearImageCache];
+  [NSURLCache.sharedURLCache removeAllCachedResponses];
+  const size_t relieved = malloc_zone_pressure_relief(NULL, 0);
+  task_vm_info_data_t after = {0};
+  mach_msg_type_number_t countAfter = TASK_VM_INFO_COUNT;
+  const BOOL validAfter =
+      task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&after, &countAfter) == KERN_SUCCESS;
+  const uint64_t availableAfter = (uint64_t)os_proc_available_memory();
+  NSLog(@"[ARMSX2] host-memory(%s): valid=%d->%d footprint=%llu->%llu compressed=%llu->%llu available=%llu->%llu malloc_relief=%zu",
+        stage ? stage : "", validBefore ? 1 : 0, validAfter ? 1 : 0,
+        (unsigned long long)before.phys_footprint, (unsigned long long)after.phys_footprint,
+        (unsigned long long)before.compressed, (unsigned long long)after.compressed,
+        (unsigned long long)availableBefore, (unsigned long long)availableAfter, relieved);
+}
+
 static UIViewController* ARMSX2RootViewController(void) {
   UIWindow* keyWindow = nil;
   for (UIScene* scene in UIApplication.sharedApplication.connectedScenes) {
@@ -991,9 +1012,7 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
     }
     ARMSX2JitAbortTransaction();
     if (ok) {
-      [ARMSX2SkinOverlay clearImageCache];
-      [NSURLCache.sharedURLCache removeAllCachedResponses];
-      malloc_zone_pressure_relief(NULL, 0);
+      ARMSX2RelieveHostMemory("after_close");
     }
     dispatch_async(dispatch_get_main_queue(), ^{
       if (!ok) {
@@ -1868,6 +1887,7 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
       @"hardcoreActive": @NO, @"errorCode": @""});
   self.operationBusy = YES;
   dispatch_async(_runtimeQueue, ^{
+    ARMSX2RelieveHostMemory("before_launch");
     NSString* loadError = nil;
     if (![self loadCore:&loadError]) {
       [self failTransaction:loadError result:result];

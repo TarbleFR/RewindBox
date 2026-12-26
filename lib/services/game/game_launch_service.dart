@@ -60,6 +60,7 @@ import 'emulator_launch_diagnostics.dart';
 import 'favorites_service.dart';
 import 'game_session_manager.dart';
 import '../frontend_media_gate.dart';
+import '../emulator_memory_cleanup.dart';
 import '../embedded_ios_session_status.dart';
 import '../console_catalog.dart';
 import '../embedded_engine_policy.dart';
@@ -145,6 +146,7 @@ class GameLaunchService {
     try {
       await stopMedia;
       await FrontendMediaGate.instance.quiet;
+      EmulatorMemoryCleanup.releaseFrontendCaches(stage: 'before_launch');
       if (!context.mounted) return GameLaunchResult.failure('', '');
       final result = await _launchGameImpl(context, system, game);
       if (Platform.isIOS && system.folderName.toLowerCase() == 'switch' && !result.success) {

@@ -40,6 +40,30 @@
 #include <cstddef>
 #include <cstdlib>
 #include <dlfcn.h>
+#include <mach/mach.h>
+#include <malloc/malloc.h>
+#include <os/proc.h>
+
+static void DesmumeMetalRelieveHostMemory(const char* stage) {
+    task_vm_info_data_t before = {0};
+    mach_msg_type_number_t countBefore = TASK_VM_INFO_COUNT;
+    const BOOL validBefore =
+        task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&before, &countBefore) == KERN_SUCCESS;
+    const uint64_t availableBefore = (uint64_t)os_proc_available_memory();
+    [DesmumeMetalSkinOverlay clearImageCache];
+    [NSURLCache.sharedURLCache removeAllCachedResponses];
+    const size_t relieved = malloc_zone_pressure_relief(NULL, 0);
+    task_vm_info_data_t after = {0};
+    mach_msg_type_number_t countAfter = TASK_VM_INFO_COUNT;
+    const BOOL validAfter =
+        task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&after, &countAfter) == KERN_SUCCESS;
+    const uint64_t availableAfter = (uint64_t)os_proc_available_memory();
+    NSLog(@"[DesmumeMetal] host-memory(%s): valid=%d->%d footprint=%llu->%llu compressed=%llu->%llu available=%llu->%llu malloc_relief=%zu",
+          stage ? stage : "", validBefore ? 1 : 0, validAfter ? 1 : 0,
+          (unsigned long long)before.phys_footprint, (unsigned long long)after.phys_footprint,
+          (unsigned long long)before.compressed, (unsigned long long)after.compressed,
+          (unsigned long long)availableBefore, (unsigned long long)availableAfter, relieved);
+}
 
 // ============================================================================
 // Lazy Framework Loader
@@ -2983,6 +3007,8 @@ static UIViewController* TopPresenterViewController(void) {
             params.nickname = "RewindBox";
             params.graphics = gfxCfg;
 
+            DesmumeMetalRelieveHostMemory("before_launch");
+
             char errBuf[512] = {0};
             const int createRc = gDmCoreAPI->create(&params, errBuf, sizeof(errBuf));
             NSString* createErrMsg =
@@ -3031,6 +3057,7 @@ static UIViewController* TopPresenterViewController(void) {
                     if (raConfig) RBRAEndSession(raConfig);
                     dispatch_async(s->_lifecycleQueue, ^{
                         if (gDmCoreAPI) gDmCoreAPI->destroy();
+                        DesmumeMetalRelieveHostMemory("after_close");
                         dispatch_async(dispatch_get_main_queue(), ^{
                             s->_sessionActive = NO;
                             result(@{@"success": @NO, @"code": @"NO_RENDER_VIEW", @"message": @"Core did not provide a Metal render view."});
@@ -3044,6 +3071,7 @@ static UIViewController* TopPresenterViewController(void) {
                     if (raConfig) RBRAEndSession(raConfig);
                     dispatch_async(s->_lifecycleQueue, ^{
                         if (gDmCoreAPI) gDmCoreAPI->destroy();
+                        DesmumeMetalRelieveHostMemory("after_close");
                         dispatch_async(dispatch_get_main_queue(), ^{
                             s->_sessionActive = NO;
                             result(@{@"success": @NO, @"code": @"NO_PRESENTER", @"message": @"No active iOS view controller to present session."});
@@ -3100,6 +3128,7 @@ static UIViewController* TopPresenterViewController(void) {
                     // a subsequent launch can never race DeSmuME teardown.
                     dispatch_async(strongPlugin->_lifecycleQueue, ^{
                         if (gDmCoreAPI) gDmCoreAPI->destroy();
+                        DesmumeMetalRelieveHostMemory("after_close");
                         dispatch_async(dispatch_get_main_queue(), ^{
                             strongPlugin->_sessionActive = NO;
                             [strongPlugin emitEvent:@{@"event": @"sessionEnded", @"reason": reason ?: @"stopped"}];
