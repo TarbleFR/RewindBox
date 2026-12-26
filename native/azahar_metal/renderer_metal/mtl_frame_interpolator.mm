@@ -323,6 +323,14 @@ void PresentEnhancer::SetFrameInterpolation(u32 mode, u32 target_hz, u32 max_hz)
         fg_has_prev = false;
         fg_last_native_time_s = 0.0;
         last_unique_fi_active = false;
+        fi_adaptive_2x = false;
+        fi_rate_samples = 0u;
+        fi_heavy_windows = 0u;
+        fi_light_windows = 0u;
+        fi_rate_last_gpu_ns = 0u;
+        fi_rate_last_gf = 0u;
+        fi_rate_dt_sum_s = 0.0;
+        fi_rate_nom_sum_s = 0.0;
     }
     fi_mode = clamped_mode;
     fi_target_hz = clamped_target;
@@ -357,6 +365,7 @@ void PresentEnhancer::PauseAsyncPacerAndDrain() noexcept {
         active_async_snap = {};
         active_async_phase = 0u;
         active_async_planned_ticks = 2u;
+        active_async_mid_skip = 0u;
         last_completed_async_seq = 0u;
     }
     {
@@ -495,6 +504,14 @@ void PresentEnhancer::OnPause() noexcept {
     fg_reset_next = true;
     fg_has_prev = false;
     fg_last_native_time_s = 0.0;
+    fi_adaptive_2x = false;
+    fi_rate_samples = 0u;
+    fi_heavy_windows = 0u;
+    fi_light_windows = 0u;
+    fi_rate_last_gpu_ns = 0u;
+    fi_rate_last_gf = 0u;
+    fi_rate_dt_sum_s = 0.0;
+    fi_rate_nom_sum_s = 0.0;
 }
 
 void PresentEnhancer::OnResume() noexcept {
@@ -506,6 +523,14 @@ void PresentEnhancer::OnSurfaceChanged() noexcept {
     fg_reset_next = true;
     fg_has_prev = false;
     fg_last_native_time_s = 0.0;
+    fi_adaptive_2x = false;
+    fi_rate_samples = 0u;
+    fi_heavy_windows = 0u;
+    fi_light_windows = 0u;
+    fi_rate_last_gpu_ns = 0u;
+    fi_rate_last_gf = 0u;
+    fi_rate_dt_sum_s = 0.0;
+    fi_rate_nom_sum_s = 0.0;
 }
 
 void PresentEnhancer::HandleMemoryWarning(Scheduler& scheduler) {
@@ -956,6 +981,15 @@ void PresentEnhancer::ReleaseFiResources(Scheduler& scheduler) {
     pacer_in_use_slot = -1;
     pacer_in_use_prev_slot = -1;
     active_async_planned_ticks = 2u;
+    active_async_mid_skip = 0u;
+    fi_adaptive_2x = false;
+    fi_rate_samples = 0u;
+    fi_heavy_windows = 0u;
+    fi_light_windows = 0u;
+    fi_rate_last_gpu_ns = 0u;
+    fi_rate_last_gf = 0u;
+    fi_rate_dt_sum_s = 0.0;
+    fi_rate_nom_sum_s = 0.0;
     async_latest_seq.store(0u, std::memory_order_relaxed);
     fg_box_x = fg_box_y = 0;
     fg_w = fg_h = 0;
@@ -1208,6 +1242,64 @@ FiFramePlan PresentEnhancer::EvaluateFiFrame(Scheduler& scheduler,
     plan.do_interp = fg_has_prev && steady_dt;
     plan.reset_history = fg_reset_next;
     plan.status = fg_uses_metal4 ? "active_metal4" : "active_metal3";
+
+    // Adaptive 2x (60 FPS) pacing for GPU-bound 30 FPS titles so present_queue4 synthesis
+    // stops contending with q4 at 10x IR while keeping light 30 FPS and 60 FPS titles at 120 FPS.
+    if (fi_target_hz >= 100u && frame_step >= 2u && steady_dt) {
+        const u64 cur_gpu_ns = instance.Metrics().gpu_time_ns.load(std::memory_order_relaxed);
+        const u64 cur_gf = instance.Metrics().guest_frames.load(std::memory_order_relaxed);
+        if (fi_rate_last_gf == 0u || cur_gpu_ns < fi_rate_last_gpu_ns ||
+            cur_gf < fi_rate_last_gf) {
+            fi_rate_last_gpu_ns = cur_gpu_ns;
+            fi_rate_last_gf = cur_gf;
+            fi_rate_samples = 0u;
+            fi_rate_dt_sum_s = 0.0;
+            fi_rate_nom_sum_s = 0.0;
+        } else {
+            fi_rate_dt_sum_s += dt_s;
+            fi_rate_nom_sum_s += plan.nom_dt_s;
+            if (++fi_rate_samples >= 15u) {
+                const u64 d_gf = cur_gf - fi_rate_last_gf;
+                const u64 d_gpu_ns = cur_gpu_ns - fi_rate_last_gpu_ns;
+                const double gpu_ms_sf = (d_gf > 0u)
+                                             ? (static_cast<double>(d_gpu_ns) / 1e6 /
+                                                static_cast<double>(d_gf))
+                                             : 0.0;
+                const bool heavy = (gpu_ms_sf > 13.5) ||
+                                   (fi_rate_dt_sum_s > fi_rate_nom_sum_s * 1.06);
+                const bool light = (gpu_ms_sf > 0.0 && gpu_ms_sf < 10.5) &&
+                                   (fi_rate_dt_sum_s <= fi_rate_nom_sum_s * 1.02);
+                if (heavy) {
+                    fi_light_windows = 0u;
+                    if (++fi_heavy_windows >= 2u) {
+                        fi_adaptive_2x = true;
+                    }
+                } else if (light) {
+                    fi_heavy_windows = 0u;
+                    if (++fi_light_windows >= 6u) {
+                        fi_adaptive_2x = false;
+                    }
+                } else {
+                    fi_heavy_windows = 0u;
+                    fi_light_windows = 0u;
+                }
+                fi_rate_last_gpu_ns = cur_gpu_ns;
+                fi_rate_last_gf = cur_gf;
+                fi_rate_samples = 0u;
+                fi_rate_dt_sum_s = 0.0;
+                fi_rate_nom_sum_s = 0.0;
+            }
+        }
+    } else if (frame_step == 1u) {
+        fi_adaptive_2x = false;
+        fi_rate_samples = 0u;
+        fi_heavy_windows = 0u;
+        fi_light_windows = 0u;
+        fi_rate_last_gpu_ns = 0u;
+        fi_rate_last_gf = 0u;
+        fi_rate_dt_sum_s = 0.0;
+        fi_rate_nom_sum_s = 0.0;
+    }
     return plan;
 }
 
@@ -1730,6 +1822,13 @@ void PresentEnhancer::OnAsyncDisplayTick(double /*observed_display_hz*/) {
             }
 
             if (active_async_snap.seq > 0u && active_async_phase < active_async_planned_ticks) {
+                // In adaptive 2x mode on GPU-bound 30 FPS titles, hold t=0.5 for 1 extra 120 Hz
+                // tick (60 FPS cadence) unless a newer snapshot is already GPU-ready.
+                if (active_async_mid_skip > 0u && newest_ready.seq <= active_async_snap.seq) {
+                    active_async_mid_skip--;
+                    return;
+                }
+                active_async_mid_skip = 0u;
                 // If a newer GPU-completed snapshot is already ready while interpolated ticks
                 // remain, jump directly to the native frame tick on this VSYNC to bound lag.
                 if (newest_ready.seq > active_async_snap.seq &&
@@ -1759,12 +1858,13 @@ void PresentEnhancer::OnAsyncDisplayTick(double /*observed_display_hz*/) {
                 const u32 planned_ticks =
                     (!chosen.do_interp)
                         ? 1u
-                        : ((chosen.target_hz >= 100u)
+                        : ((chosen.target_hz >= 100u && !chosen.adaptive_2x)
                                ? std::clamp<u32>(chosen.frame_step * 2u, 2u, 4u)
                                : 2u);
                 active_async_snap = chosen;
                 active_async_planned_ticks = planned_ticks;
                 active_async_phase = 0u;
+                active_async_mid_skip = 0u;
                 pacer_in_use_slot = static_cast<int>(chosen.snap_idx);
                 pacer_in_use_prev_slot =
                     chosen.do_interp ? static_cast<int>(chosen.prev_snap_idx) : -1;
@@ -1793,6 +1893,7 @@ void PresentEnhancer::OnAsyncDisplayTick(double /*observed_display_hz*/) {
                 last_completed_async_seq = snap_to_show.seq;
                 active_async_phase = 0u;
                 active_async_planned_ticks = 2u;
+                active_async_mid_skip = 0u;
                 active_async_snap = {};
                 pacer_in_use_slot = -1;
                 pacer_in_use_prev_slot = -1;
@@ -1830,6 +1931,7 @@ void PresentEnhancer::OnAsyncDisplayTick(double /*observed_display_hz*/) {
             last_completed_async_seq = snap_to_show.seq;
             active_async_phase = 0u;
             active_async_planned_ticks = 2u;
+            active_async_mid_skip = 0u;
             active_async_snap = {};
             pacer_in_use_slot = -1;
             pacer_in_use_prev_slot = -1;
@@ -1972,11 +2074,17 @@ void PresentEnhancer::OnAsyncDisplayTick(double /*observed_display_hz*/) {
                 last_completed_async_seq = snap_to_show.seq;
                 active_async_phase = 0u;
                 active_async_planned_ticks = 2u;
+                active_async_mid_skip = 0u;
                 active_async_snap = {};
                 pacer_in_use_slot = -1;
                 pacer_in_use_prev_slot = -1;
             } else {
                 active_async_phase = phase_k + 1u;
+                active_async_mid_skip =
+                    (snap_to_show.adaptive_2x && snap_to_show.target_hz >= 100u &&
+                     snap_to_show.frame_step >= 2u)
+                        ? 1u
+                        : 0u;
             }
         }
 
@@ -2143,6 +2251,8 @@ bool PresentEnhancer::ExecuteSplitFiPresent(
                 snap.frame_step = eff_plan.frame_step;
                 snap.target_hz = fi_target_hz;
                 snap.do_interp = eff_plan.do_interp;
+                snap.adaptive_2x =
+                    (fi_target_hz >= 100u && eff_plan.frame_step >= 2u && fi_adaptive_2x);
                 snap.rect_ndc = fi_rect_ndc;
                 snap.bg_color = bg_color;
                 async_snaps[snap_idx] = snap;
@@ -2153,7 +2263,12 @@ bool PresentEnhancer::ExecuteSplitFiPresent(
             async_pacer_enabled.store(true, std::memory_order_release);
             instance.Metrics().fi_active.store(eff_plan.do_interp, std::memory_order_relaxed);
             last_unique_fi_active = eff_plan.do_interp;
-            UpdateStatus(live_debug, eff_plan.do_interp ? "active_metal4_async" : "warming_up");
+            const bool use_adp_2x =
+                (fi_target_hz >= 100u && eff_plan.frame_step >= 2u && fi_adaptive_2x);
+            UpdateStatus(live_debug, !eff_plan.do_interp
+                                         ? "warming_up"
+                                         : (use_adp_2x ? "active_metal4_async_2x"
+                                                       : "active_metal4_async"));
         }
 
         fg_has_prev = true;

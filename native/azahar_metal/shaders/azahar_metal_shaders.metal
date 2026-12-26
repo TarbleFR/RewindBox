@@ -837,9 +837,9 @@ fragment half4 azahar_fg_interp_frag(
         v0 = azahar_fi_sample_mid_mv(mvMidTex, confMidTex, s_lin, s_near, uv_mid0, conf0);
     }
 
-    // Pure static early-out (SIMD-uniform so quad_shuffle_xor below remains legal).
-    if (!has_pan && simd_all(v0.x == 0.0f && v0.y == 0.0f)) {
-        const half3 rgb = anchor_curr ? texCurr.sample(s_lin, uv).rgb : texPrev.sample(s_lin, uv).rgb;
+    // Pure static / HUD early-out (SIMD-uniform so quad_shuffle_xor below remains legal).
+    if (simd_all(v0.x == 0.0f && v0.y == 0.0f && (!has_pan || conf0.b >= 0.70h))) {
+        const half3 rgb = anchor_curr ? texCurr.sample(s_near, uv).rgb : texPrev.sample(s_near, uv).rgb;
         return half4(saturate(rgb), 1.0h);
     }
 
@@ -866,7 +866,7 @@ fragment half4 azahar_fg_interp_frag(
     const bool is_fg_pixel = primary_is_fg || (has_pan && abs(t_m_half) <= 0.02f && length(v0 - gmv) > 2.5f);
 
     // Secondary probes strictly gated: zero extra taps on coherent panning pixels.
-    if ((err0 > 0.025h || conf0.b < 0.50h) && (has_pan || (abs(v0.x) + abs(v0.y)) > 0.01f)) {
+    if ((err0 > 0.045h || conf0.b < 0.50h) && (has_pan || (abs(v0.x) + abs(v0.y)) > 0.01f)) {
         if (has_pan && !primary_is_fg) {
             half4 conf_u;
             const float2 v_u = azahar_fi_sample_mid_mv(mvMidTex, confMidTex, s_lin, s_near, uv, conf_u);
@@ -1030,7 +1030,7 @@ fragment half4 azahar_fg_interp_frag(
 
     half3 out_rgb = sel_rgb;
     half  edge_c = q_edge;
-    const bool want_bic = !sel_skip_bic && (q_edge >= 0.020h);
+    const bool want_bic = !sel_skip_bic && (q_edge >= 0.065h);
     if (!simd_all(!want_bic)) {
         if (want_bic) {
             half bic_edge = 0.0h;

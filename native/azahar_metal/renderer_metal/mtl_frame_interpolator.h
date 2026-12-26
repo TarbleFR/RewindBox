@@ -137,6 +137,7 @@ private:
         u32 frame_step{1};
         u32 target_hz{120};
         bool do_interp{false};
+        bool adaptive_2x{false};
         std::array<float, 4> rect_ndc{-1.0f, -1.0f, 2.0f, 2.0f};
         std::array<float, 4> bg_color{0.0f, 0.0f, 0.0f, 1.0f};
     };
@@ -239,7 +240,17 @@ private:
     AsyncFiSnapshot active_async_snap{};
     u32 active_async_phase{0};
     u32 active_async_planned_ticks{2};
+    u32 active_async_mid_skip{0};
     u64 last_completed_async_seq{0};
+    // EmuThread-only adaptive 2x (60 FPS) pacing state for GPU-bound 30 FPS titles
+    bool fi_adaptive_2x{false};
+    u32 fi_rate_samples{0};
+    u32 fi_heavy_windows{0};
+    u32 fi_light_windows{0};
+    u64 fi_rate_last_gpu_ns{0};
+    u64 fi_rate_last_gf{0};
+    double fi_rate_dt_sum_s{0.0};
+    double fi_rate_nom_sum_s{0.0};
     std::shared_ptr<AsyncHandlerState> async_handler_state{std::make_shared<AsyncHandlerState>()};
 
 #ifdef __OBJC__
