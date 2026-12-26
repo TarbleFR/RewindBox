@@ -8203,7 +8203,7 @@
     "native/melonx/EmbeddedLaunchDiagnostics.cs": "5c54b92e810c247dc10a748185a70713bd3970dc999f391355d85ea9632398db",
     "native/melonx/EmbeddedPerformanceDiagnostics.cs": "da619d6fa8ff59fd3452ea73ee0aafa40a32148e289ace3f5931ea7a7a16dcdf",
     "native/melonx/EmbeddedSession.cs": "5b882aff47f53242bb25c2c8fd1906163db92231a460105e79ffd55a2b93fdba",
-    "packages/melonx_internal_bridge/ios/Classes/MeloNXRuntimeAPI.swift": "0d7c7d6405ab26ab4a6029d6efdf9c91acb5278f13da590324ca7e68b8cad7b6",
+    "packages/melonx_internal_bridge/ios/Classes/MeloNXRuntimeAPI.swift": "f17f8b531dc45742fc3818aae77be3e23dad96bf1615dd6610f6f1c1e42fdb9c",
     "packages/melonx_internal_bridge/ios/Classes/MeloNXSessionHost.swift": "d72c8fcc75b8c9039dbe31b863a962e2cf53a9c921d7dd84fb6bb5de655c6e1b",
     "test/melonx_adapter_control.py": "b9e86856774d7d42da13dd33fe71a7f1444aa232ef13f145e420cbf9f29a327f",
     "test/melonx_adapter_control_order_test.py": "92fc03f908022d22deb62065769497d0e890447ec412140cfe65e05b7a3f2085",
@@ -8527,7 +8527,7 @@
     "build-utils/melonx/adapt_short_cache_duplicate_key_fix.py": "a1d9b46d44e09cb5384c0298b991d99c740b9c3206400c3736be88caa6b0017e",
     "build-utils/melonx/adapt_memory_pressure_backoff.py": "85ceebfd5c48de702ffa25852f791531e8c36c7619f64e6c490553fc7fe91002",
     "build-utils/melonx/adapt_metal_separate_stage_bindings_and_alloc_trims.py": "470fa49002ee2ab73881876911d94ef29a80f7184b16801987509fd8e41243b5",
-    "build-utils/melonx/adapt_ram_consolidation_gc_and_teardown.py": "52b3a08787bd3a1217db7a0a2162177fd504630845a8ce28645add29b7602d40",
+    "build-utils/melonx/adapt_ram_consolidation_gc_and_teardown.py": "497425327462b23ae97ba251ea56f48e2e66479815f2fad1a5bc95e71395596e",
     "build-utils/melonx/adapt_memory_budget_cache_and_array_lru.py": "2de26c070faf27e7e9efdfe9dd4e12491244e7b64646b0ad01d7d7fd862ae3e8",
     "build-utils/melonx/adapt_private_span_valid_bounds.py": "3e9fa2b3b62021f739ce4273fa7a487387f95b4c26e503d20c3f0a4b95e298f7"
   },
