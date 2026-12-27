@@ -201,7 +201,7 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
     if (same_open_targets && fits_current_trim) {
         if (!shadow_rendering) {
             if (color_surf) {
-                color_surf->NoteColorDrawExtent(draw_r, draw_t);
+                color_surf->NoteColorDrawExtent(draw_r, draw_t, current_full_w, current_full_h);
             }
             pass_max_r = std::max(pass_max_r, draw_r);
             pass_max_t = std::max(pass_max_t, draw_t);
@@ -275,6 +275,7 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                 // depth read; keep streak & full-clear ownership intact so full_clear_dontcare
                 // can promote (once active, stencil stays on-chip and upgrades do not occur).
             } else if (eff_overrides.depth_overwrite_only) {
+                pass_owns_full_clear = true;
                 if (depth_surf->last_depth_pass_discarded) {
                     clear_after_discard = true;
                 }
@@ -311,8 +312,9 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                         !has_stencil_att || !stencil_plan.virtual_plane || stencil_plan.store;
                 }
             }
+            const bool depth_cleared_on_load = started_with_full_clear || clear_after_discard;
             full_clear_dontcare =
-                started_with_full_clear && !depth_surf->is_memoryless &&
+                depth_cleared_on_load && !depth_surf->is_memoryless &&
                 depth_surf->runtime.IsMemorylessDepthEnabled() &&
                 depth_surf->res_scale > 1u && depth_surf->current == Type::Scaled &&
                 depth_surf->levels == 1u &&
@@ -351,6 +353,7 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
         u32 target_w = full_w;
         u32 target_h = full_h;
         bool is_trimmed = false;
+        bool color_outer_pad_clean = false;
         int trim_idx = -1;
         const bool trim_candidate =
             !shadow_rendering && !same_pass_trim_split && !same_depth_stencil_upgrade &&
@@ -365,9 +368,11 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                 if (cw == 0u || ch == 0u) {
                     u32 pad_w = 0u;
                     u32 pad_h = 0u;
-                    if (color_surf->IsOuterPadCleanForClear(eff_color_clear, pad_w, pad_h)) {
-                        req_clear_w = std::max(req_clear_w, std::min(pad_w, full_w));
-                        req_clear_h = std::max(req_clear_h, std::min(pad_h, full_h));
+                    if (color_surf->IsOuterPadCleanForClear(eff_color_clear, full_w, full_h, pad_w,
+                                                            pad_h)) {
+                        color_outer_pad_clean = true;
+                        req_clear_w = std::max(req_clear_w, pad_w);
+                        req_clear_h = std::max(req_clear_h, pad_h);
                     } else {
                         req_clear_w = full_w;
                         req_clear_h = full_h;
@@ -611,19 +616,26 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
             if (color_surf) {
                 color_surf->InvalidateUniformClear();
                 color_surf->InvalidateUploadedAlpha();
-                if (color_needs_clear && !is_trimmed && target_w == full_w && target_h == full_h) {
-                    u32 pad_w = 0u;
-                    u32 pad_h = 0u;
-                    if (color_surf->OuterPadActiveExtent(pad_w, pad_h) &&
-                        clamped_draw_r <= pad_w && clamped_draw_t <= pad_h) {
-                        color_surf->MarkOuterPadClear(eff_color_clear, pad_w, pad_h);
+                if (color_needs_clear) {
+                    if ((!is_trimmed && target_w == full_w && target_h == full_h) ||
+                        color_outer_pad_clean) {
+                        color_surf->MarkOuterPadClear(eff_color_clear, clamped_draw_r,
+                                                      clamped_draw_t, full_w, full_h);
                     } else {
-                        color_surf->InvalidateOuterPadClear();
+                        color_surf->NoteColorDrawExtent(std::max(clamped_draw_r, target_w),
+                                                        std::max(clamped_draw_t, target_h), full_w,
+                                                        full_h);
                     }
-                } else if (eff_overrides.discard_color_load && !is_trimmed) {
-                    color_surf->InvalidateOuterPadClear();
+                } else if (eff_overrides.discard_color_load) {
+                    if (!is_trimmed) {
+                        color_surf->InvalidateOuterPadClear();
+                    } else {
+                        color_surf->NoteColorDrawExtent(std::max(clamped_draw_r, target_w),
+                                                        std::max(clamped_draw_t, target_h), full_w,
+                                                        full_h);
+                    }
                 } else {
-                    color_surf->NoteColorDrawExtent(clamped_draw_r, clamped_draw_t);
+                    color_surf->NoteColorDrawExtent(clamped_draw_r, clamped_draw_t, full_w, full_h);
                 }
             }
             if (depth_surf) {

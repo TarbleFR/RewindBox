@@ -86,8 +86,8 @@ Handle::Handle(Handle&& other) noexcept
       layers(std::exchange(other.layers, 0)),
       outer_pad_clear_valid(std::exchange(other.outer_pad_clear_valid, false)),
       outer_pad_clear_color(other.outer_pad_clear_color),
-      outer_pad_active_w(std::exchange(other.outer_pad_active_w, 0u)),
-      outer_pad_active_h(std::exchange(other.outer_pad_active_h, 0u)) {
+      outer_pad_dirty_w(std::exchange(other.outer_pad_dirty_w, 0u)),
+      outer_pad_dirty_h(std::exchange(other.outer_pad_dirty_h, 0u)) {
     other.texture = nil;
     other.stencil_view = nil;
     other.storage_view = nil;
@@ -105,8 +105,8 @@ Handle& Handle::operator=(Handle&& other) noexcept {
     layers = std::exchange(other.layers, 0);
     outer_pad_clear_valid = std::exchange(other.outer_pad_clear_valid, false);
     outer_pad_clear_color = other.outer_pad_clear_color;
-    outer_pad_active_w = std::exchange(other.outer_pad_active_w, 0u);
-    outer_pad_active_h = std::exchange(other.outer_pad_active_h, 0u);
+    outer_pad_dirty_w = std::exchange(other.outer_pad_dirty_w, 0u);
+    outer_pad_dirty_h = std::exchange(other.outer_pad_dirty_h, 0u);
     other.texture = nil;
     other.stencil_view = nil;
     other.storage_view = nil;
@@ -193,8 +193,8 @@ void Handle::Create(u32 w, u32 h, u32 lvls, TextureType type, MTLPixelFormat for
         levels = static_cast<u32>(texture.mipmapLevelCount);
         layers = is_cube ? 6u : 1u;
         outer_pad_clear_valid = false;
-        outer_pad_active_w = 0u;
-        outer_pad_active_h = 0u;
+        outer_pad_dirty_w = 0u;
+        outer_pad_dirty_h = 0u;
         if (storage_mode != MTLStorageModeMemoryless) {
             instance.RegisterAllocation(texture);
             instance.Metrics().RecordTexAlloc(alloc_site, static_cast<u64>(texture.allocatedSize),
@@ -258,8 +258,8 @@ void Handle::Destroy() {
         levels = 0;
         layers = 0;
         outer_pad_clear_valid = false;
-        outer_pad_active_w = 0u;
-        outer_pad_active_h = 0u;
+        outer_pad_dirty_w = 0u;
+        outer_pad_dirty_h = 0u;
     }
 }
 
@@ -2600,13 +2600,13 @@ void Surface::PrepareForRecycle() noexcept {
     InvalidateUniformClear();
     for (auto& h : handles) {
         h.outer_pad_clear_valid = false;
-        h.outer_pad_active_w = 0u;
-        h.outer_pad_active_h = 0u;
+        h.outer_pad_dirty_w = 0u;
+        h.outer_pad_dirty_h = 0u;
     }
     for (auto& slot : ring_slots) {
         slot.handle.outer_pad_clear_valid = false;
-        slot.handle.outer_pad_active_w = 0u;
-        slot.handle.outer_pad_active_h = 0u;
+        slot.handle.outer_pad_dirty_w = 0u;
+        slot.handle.outer_pad_dirty_h = 0u;
     }
     stencil_virtual = false;
     stencil_value = 0;
