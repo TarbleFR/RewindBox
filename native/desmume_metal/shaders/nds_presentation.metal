@@ -186,7 +186,7 @@ static inline half4 sample_2d_smooth_contour_rgba(texture2d<half, access::sample
     const int2 p0 = int2(floor(tc));
     const float2 bf = tc - float2(p0);
 
-    const float halfW = clamp(0.75f / max(min(pxScale.x, pxScale.y), 1.0f), 0.10f, 0.28f);
+    const float halfW = clamp(0.58f / max(min(pxScale.x, pxScale.y), 1.0f), 0.08f, 0.22f);
     const float2 sf = smoothstep(0.5f - halfW, 0.5f + halfW, bf);
 
     const half4 q00 = nds2d_fetch_rgba_clamped(tex, p0 + int2(0, 0), sz, alphaOverlay);
@@ -245,7 +245,7 @@ static inline Nds2DReconResult sample_2d_xbrz_rgba(texture2d<half, access::sampl
     const float2 effDst = (rotMode != 0u) ? dstSize.yx : dstSize;
     const float2 pxScale = max(effDst / max(texSize, float2(1.0f)), float2(1.0f));
     const float aa = softPixels
-                         ? clamp(0.85f / min(pxScale.x, pxScale.y), 0.10f, 0.26f)
+                         ? clamp(0.66f / min(pxScale.x, pxScale.y), 0.08f, 0.22f)
                          : clamp(0.85f / min(pxScale.x, pxScale.y), 0.06f, 0.30f);
 
     const int sx = (f.x >= 0.5f) ? 1 : -1;
@@ -359,7 +359,7 @@ static inline Nds2DReconResult sample_2d_xbrz_rgba(texture2d<half, access::sampl
             // and anti-alias each opposite corner toward pxH and pxV independently.
             const float qx = (sx > 0) ? f.x : (1.0f - f.x);
             const float qy = (sy > 0) ? f.y : (1.0f - f.y);
-            const float ribAa = clamp(0.75f / min(pxScale.x, pxScale.y), 0.09f, 0.24f);
+            const float ribAa = clamp(0.58f / min(pxScale.x, pxScale.y), 0.07f, 0.20f);
             const float dHV = qx - qy;
             if (dHV > 0.5f - ribAa) {
                 const float wH = smoothstep(0.5f - ribAa, 0.5f + ribAa, dHV);
@@ -1408,7 +1408,7 @@ static inline Nds2DReconResult sample_2d_xbrz_from_plan(
     const bool hasSemiBit = (plan & 0x40u) != 0u;
 
     if (mode == 1u) {
-        const float halfW = clamp(0.75f / max(min(pxScale.x, pxScale.y), 1.0f), 0.10f, 0.28f);
+        const float halfW = clamp(0.58f / max(min(pxScale.x, pxScale.y), 1.0f), 0.08f, 0.22f);
         const float wH = smoothstep(0.5f - halfW, 0.5f + halfW, qx - 0.5f);
         const float wV = smoothstep(0.5f - halfW, 0.5f + halfW, qy - 0.5f);
         if (wH <= 0.0f && wV <= 0.0f) {
@@ -1447,7 +1447,7 @@ static inline Nds2DReconResult sample_2d_xbrz_from_plan(
     }
 
     if (mode == 10u) {
-        const float ribAa = clamp(0.75f / min(pxScale.x, pxScale.y), 0.09f, 0.24f);
+        const float ribAa = clamp(0.58f / min(pxScale.x, pxScale.y), 0.07f, 0.20f);
         const float dHV = qx - qy;
         if (dHV > 0.5f - ribAa) {
             const half4 pxH = nds2d_fetch_rgba_clamped(tex, ip + int2(sx, 0), sz, alphaOverlay);
@@ -1480,7 +1480,7 @@ static inline Nds2DReconResult sample_2d_xbrz_from_plan(
         const float t = ((isVert ? qy : qx) - 0.5f) * 2.0f;
         const float cut = mix(s0, s1, t);
         const float slope = 2.0f * (s1 - s0);
-        const float edgeAa = clamp(0.72f / min(pxScale.x, pxScale.y), 0.09f, 0.24f) * sqrt(1.0f + slope * slope);
+        const float edgeAa = clamp(0.56f / min(pxScale.x, pxScale.y), 0.07f, 0.20f) * sqrt(1.0f + slope * slope);
         const float coord = isVert ? qx : qy;
         const float thresh = 1.0f - cut;
         if (coord <= thresh - edgeAa) {
@@ -1499,7 +1499,7 @@ static inline Nds2DReconResult sample_2d_xbrz_from_plan(
     }
 
     const float aa = softPixels
-                         ? clamp(0.85f / min(pxScale.x, pxScale.y), 0.10f, 0.26f)
+                         ? clamp(0.66f / min(pxScale.x, pxScale.y), 0.08f, 0.22f)
                          : clamp(0.85f / min(pxScale.x, pxScale.y), 0.06f, 0.30f);
     float edge = 0.0f;
     if (mode == 2u) {
@@ -1540,6 +1540,33 @@ static inline Nds2DReconResult sample_2d_xbrz_from_plan(
     return res;
 }
 
+// Zero-ringing HD-2D micro-detail enhancer for pure 2D RPG sprites, portraits, and illustrations.
+// Skips flat dialogue fills (low contrast) and high-contrast binary text outlines (zero halos).
+static inline half3 nds2d_hd2d_portrait_detail(texture2d<half, access::sample> tex,
+                                               int2 ip,
+                                               int2 sz,
+                                               half3 baseRgb) {
+    const half3 n = nds2d_fetch_rgba_clamped(tex, ip + int2( 0, -1), sz, false).rgb;
+    const half3 s = nds2d_fetch_rgba_clamped(tex, ip + int2( 0,  1), sz, false).rgb;
+    const half3 w = nds2d_fetch_rgba_clamped(tex, ip + int2(-1,  0), sz, false).rgb;
+    const half3 e = nds2d_fetch_rgba_clamped(tex, ip + int2( 1,  0), sz, false).rgb;
+    const half3 lumaW = half3(0.2126h, 0.7152h, 0.0722h);
+    const half lC = dot(baseRgb, lumaW);
+    const half lN = dot(n, lumaW);
+    const half lS = dot(s, lumaW);
+    const half lW = dot(w, lumaW);
+    const half lE = dot(e, lumaW);
+    const half lRange = max(lC, max(max(lN, lS), max(lW, lE))) - min(lC, min(min(lN, lS), min(lW, lE)));
+    const half gate = smoothstep(0.025h, 0.075h, lRange) * (1.0h - smoothstep(0.38h, 0.55h, lRange));
+    if (gate <= 0.004h) {
+        return baseRgb;
+    }
+    const half3 avg = (n + s + w + e) * 0.25h;
+    const half3 mn = min(baseRgb, min(min(n, s), min(w, e)));
+    const half3 mx = max(baseRgb, max(max(n, s), max(w, e)));
+    return clamp(baseRgb + (baseRgb - avg) * (0.42h * gate), mn, mx);
+}
+
 fragment half4 nds_present_vector2d_plan_fragment(
     NdsPresentOut in [[stage_in]],
     texture2d<half, access::sample> tex     [[texture(0)]],
@@ -1552,8 +1579,13 @@ fragment half4 nds_present_vector2d_plan_fragment(
     const int sy = (f.y >= 0.5f) ? 1 : -1;
     const uint2 qid = uint2(uint(ip.x * 2 + (sx > 0 ? 1 : 0)), uint(ip.y * 2 + (sy > 0 ? 1 : 0)));
     const uint plan = planTex.read(qid).r;
-    return half4(sample_2d_xbrz_from_plan(
-        tex, plan, ip, f, sx, sy, u.dstPixelSize, u.rotMode, false, u.postFilter >= 6u).rgba.rgb, 1.0h);
+    const bool softPixels = (u.postFilter >= 6u);
+    half3 rgb = sample_2d_xbrz_from_plan(
+        tex, plan, ip, f, sx, sy, u.dstPixelSize, u.rotMode, false, softPixels).rgba.rgb;
+    if (softPixels && (plan & 0x0Fu) <= 1u) {
+        rgb = nds2d_hd2d_portrait_detail(tex, ip, int2(256, 192), rgb);
+    }
+    return half4(rgb, 1.0h);
 }
 
 fragment half4 nds_present_direct3d_base_vec2d_plan_fragment(
