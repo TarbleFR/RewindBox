@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 52138748870,
-  "job": 161222440423,
+  "run": 52153916719,
+  "job": 161271047357,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17987988305,
-  "name": "AzaharMetalCore-097e0a2bd2f6c914652750e1e3b28f0e314414a6",
-  "bytes": 7543130,
-  "sha256": "09ee454f608cb8c98bfbf73edd25969128d60d3b61de9911c7f06e1ff128a5e3",
-  "expiresAt": "2027-01-10T16:51:14Z",
+  "artifact": 17992984034,
+  "name": "AzaharMetalCore-7285445fff7bddf0e682443a2e42f519ee14f3fa",
+  "bytes": 7539717,
+  "sha256": "cad0323fa8d172d236860d3be2c254eef7c2d6e6d231563d86ef912705c68d81",
+  "expiresAt": "2027-01-10T18:45:59Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "6d48b40cf10925ef9e55bc23033c8e63cca0c1c4c4e65a4d840cf27e599cec66",
-      "bytes": 26814760
+      "sha256": "81a8695b319809e940eac2c14e8982f175216233c28567ae189307cf486b4dca",
+      "bytes": 26814216
     }
   },
   "metallib": {
     "sha256": "62dac9b7a0d0ad33a319508ef8abc63c743e3aa6ef18b6e8a261285f0b777162",
     "bytes": 148038
   },
-  "packagedFingerprint": "2f69cdb52841b97527b2f03fb330a70e9780fd1494cd4719f106a24e826571e3",
+  "packagedFingerprint": "5a0723941459b26f9c4c10fcf37e732fdf16addfddd408f4401be6505d7efad8",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 52132286547,
-    "artifact": 17984039873,
-    "packagedFingerprint": "e33538f817cd9ee5c4817711badffd21a583b185a9ac788fb7255809528d92f5",
-    "reason": "rc87: Apple9 lossless depth compression + per-texture PrePass hazard + Metal 4 batching, native FP16 FS uniforms (832 B) + L1 RG16Float LUT texture + dead varying pruning (msl4_v9), dedicated Metal 4 fi_queue4 + single-wait LimitFramesInFlight + sub-pixel parabolic optical flow + photometric bilateral upsample + CAS-lite mid upscale, ThinLTO + -O3 metallib + E-core PSO QoS"
+    "run": 52138748870,
+    "artifact": 17987988305,
+    "packagedFingerprint": "2f69cdb52841b97527b2f03fb330a70e9780fd1494cd4719f106a24e826571e3",
+    "reason": "rc88: restore L1 buffer-backed lut_lf (msl4_v10, fixes +1.50 ms/sf Deck linear TMU regression), revert zero_spec_light_mask FS specialization churn, bound Metal 4 compiler/serializer4 RAM (1 async lib slot, 2 PSO workers, 32-PSO burst archive flush, lock-safe TrimTransientMemory)"
   }
 }
