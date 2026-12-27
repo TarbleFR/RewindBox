@@ -88,6 +88,10 @@ struct Handle {
     u32 height{0};
     u32 levels{0};
     u32 layers{0};
+    bool outer_pad_clear_valid{false};
+    std::array<f32, 4> outer_pad_clear_color{};
+    u32 outer_pad_active_w{0};
+    u32 outer_pad_active_h{0};
 };
 
 class TextureRuntime {
@@ -387,6 +391,51 @@ public:
     bool IsUniformClearValid() const noexcept { return uniform_clear_valid; }
     const VideoCore::ClearValue& UniformClearValue() const noexcept { return uniform_clear_value; }
     void InvalidateUniformClear() noexcept { uniform_clear_valid = false; }
+    bool OuterPadActiveExtent(u32& out_w, u32& out_h) const noexcept {
+        if (!IsCustom() && !has_upper_pad_write && levels == 1u &&
+            texture_type == VideoCore::TextureType::Texture2D) {
+            if (width == 256u && height == 512u) {
+                out_w = 240u * res_scale;
+                out_h = 400u * res_scale;
+                return out_w > 0u && out_h > 0u;
+            }
+            if (width == 128u && height == 256u) {
+                out_w = 120u * res_scale;
+                out_h = 200u * res_scale;
+                return out_w > 0u && out_h > 0u;
+            }
+        }
+        return false;
+    }
+    void InvalidateOuterPadClear() noexcept {
+        handles[current].outer_pad_clear_valid = false;
+        handles[current].outer_pad_active_w = 0u;
+        handles[current].outer_pad_active_h = 0u;
+    }
+    void MarkOuterPadClear(const std::array<f32, 4>& rgba, u32 active_w, u32 active_h) noexcept {
+        handles[current].outer_pad_clear_valid = true;
+        handles[current].outer_pad_clear_color = rgba;
+        handles[current].outer_pad_active_w = active_w;
+        handles[current].outer_pad_active_h = active_h;
+    }
+    bool IsOuterPadCleanForClear(const std::array<f32, 4>& rgba, u32& out_w,
+                                 u32& out_h) const noexcept {
+        if (!OuterPadActiveExtent(out_w, out_h)) {
+            return false;
+        }
+        const Handle& h = handles[current];
+        return h.outer_pad_clear_valid && h.outer_pad_active_w == out_w &&
+               h.outer_pad_active_h == out_h && h.outer_pad_clear_color == rgba;
+    }
+    void NoteColorDrawExtent(u32 draw_r, u32 draw_t) noexcept {
+        Handle& h = handles[current];
+        if (h.outer_pad_clear_valid &&
+            (draw_r > h.outer_pad_active_w || draw_t > h.outer_pad_active_h)) {
+            h.outer_pad_clear_valid = false;
+            h.outer_pad_active_w = 0u;
+            h.outer_pad_active_h = 0u;
+        }
+    }
     bool IsUniformClearWhite() const noexcept {
         if (pixel_format != VideoCore::PixelFormat::RGBA8 || IsCustom() || HasDeferredBlit()) {
             return false;

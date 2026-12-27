@@ -200,6 +200,9 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
         !current_trimmed || (draw_r <= current_width && draw_t <= current_height);
     if (same_open_targets && fits_current_trim) {
         if (!shadow_rendering) {
+            if (color_surf) {
+                color_surf->NoteColorDrawExtent(draw_r, draw_t);
+            }
             pass_max_r = std::max(pass_max_r, draw_r);
             pass_max_t = std::max(pass_max_t, draw_t);
         }
@@ -331,6 +334,20 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
             (depth_tex != nil) &&
             ((depth_tex.storageMode == MTLStorageModeMemoryless) || full_clear_dontcare);
 
+        std::array<f32, 4> eff_color_clear{0.0f, 0.0f, 0.0f, 1.0f};
+        if (!shadow_rendering && color_surf && color_needs_clear) {
+            const auto& cv = color_surf->PendingClearValue();
+            eff_color_clear = {
+                cv.color[0],
+                cv.color[1],
+                cv.color[2],
+                (color_surf->pixel_format == VideoCore::PixelFormat::RGB565 ||
+                 color_surf->pixel_format == VideoCore::PixelFormat::RGB8)
+                    ? 1.0f
+                    : cv.color[3],
+            };
+        }
+
         u32 target_w = full_w;
         u32 target_h = full_h;
         bool is_trimmed = false;
@@ -346,8 +363,15 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                 const u32 cw = color_surf->PendingClearWidth();
                 const u32 ch = color_surf->PendingClearHeight();
                 if (cw == 0u || ch == 0u) {
-                    req_clear_w = full_w;
-                    req_clear_h = full_h;
+                    u32 pad_w = 0u;
+                    u32 pad_h = 0u;
+                    if (color_surf->IsOuterPadCleanForClear(eff_color_clear, pad_w, pad_h)) {
+                        req_clear_w = std::max(req_clear_w, std::min(pad_w, full_w));
+                        req_clear_h = std::max(req_clear_h, std::min(pad_h, full_h));
+                    } else {
+                        req_clear_w = full_w;
+                        req_clear_h = full_h;
+                    }
                 } else {
                     req_clear_w = std::max(req_clear_w, std::min(cw, full_w));
                     req_clear_h = std::max(req_clear_h, std::min(ch, full_h));
@@ -587,6 +611,20 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
             if (color_surf) {
                 color_surf->InvalidateUniformClear();
                 color_surf->InvalidateUploadedAlpha();
+                if (color_needs_clear && !is_trimmed && target_w == full_w && target_h == full_h) {
+                    u32 pad_w = 0u;
+                    u32 pad_h = 0u;
+                    if (color_surf->OuterPadActiveExtent(pad_w, pad_h) &&
+                        clamped_draw_r <= pad_w && clamped_draw_t <= pad_h) {
+                        color_surf->MarkOuterPadClear(eff_color_clear, pad_w, pad_h);
+                    } else {
+                        color_surf->InvalidateOuterPadClear();
+                    }
+                } else if (eff_overrides.discard_color_load && !is_trimmed) {
+                    color_surf->InvalidateOuterPadClear();
+                } else {
+                    color_surf->NoteColorDrawExtent(clamped_draw_r, clamped_draw_t);
+                }
             }
             if (depth_surf) {
                 depth_surf->InvalidateUniformClear();

@@ -83,7 +83,11 @@ Handle::Handle(Handle&& other) noexcept
     : instance(other.instance), texture(other.texture), stencil_view(other.stencil_view),
       storage_view(other.storage_view), width(std::exchange(other.width, 0)),
       height(std::exchange(other.height, 0)), levels(std::exchange(other.levels, 0)),
-      layers(std::exchange(other.layers, 0)) {
+      layers(std::exchange(other.layers, 0)),
+      outer_pad_clear_valid(std::exchange(other.outer_pad_clear_valid, false)),
+      outer_pad_clear_color(other.outer_pad_clear_color),
+      outer_pad_active_w(std::exchange(other.outer_pad_active_w, 0u)),
+      outer_pad_active_h(std::exchange(other.outer_pad_active_h, 0u)) {
     other.texture = nil;
     other.stencil_view = nil;
     other.storage_view = nil;
@@ -99,6 +103,10 @@ Handle& Handle::operator=(Handle&& other) noexcept {
     height = std::exchange(other.height, 0);
     levels = std::exchange(other.levels, 0);
     layers = std::exchange(other.layers, 0);
+    outer_pad_clear_valid = std::exchange(other.outer_pad_clear_valid, false);
+    outer_pad_clear_color = other.outer_pad_clear_color;
+    outer_pad_active_w = std::exchange(other.outer_pad_active_w, 0u);
+    outer_pad_active_h = std::exchange(other.outer_pad_active_h, 0u);
     other.texture = nil;
     other.stencil_view = nil;
     other.storage_view = nil;
@@ -184,6 +192,9 @@ void Handle::Create(u32 w, u32 h, u32 lvls, TextureType type, MTLPixelFormat for
         height = static_cast<u32>(texture.height);
         levels = static_cast<u32>(texture.mipmapLevelCount);
         layers = is_cube ? 6u : 1u;
+        outer_pad_clear_valid = false;
+        outer_pad_active_w = 0u;
+        outer_pad_active_h = 0u;
         if (storage_mode != MTLStorageModeMemoryless) {
             instance.RegisterAllocation(texture);
             instance.Metrics().RecordTexAlloc(alloc_site, static_cast<u64>(texture.allocatedSize),
@@ -246,6 +257,9 @@ void Handle::Destroy() {
         height = 0;
         levels = 0;
         layers = 0;
+        outer_pad_clear_valid = false;
+        outer_pad_active_w = 0u;
+        outer_pad_active_h = 0u;
     }
 }
 
@@ -1469,6 +1483,7 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
         DetachAndCopyForPartialWrite(surface);
     }
     surface.InvalidateUniformClear();
+    surface.InvalidateOuterPadClear();
     if (surface.pixel_format == PixelFormat::D24S8 && surface.stencil_virtual) {
         surface.EnsureStencilMaterialized();
     }
@@ -1481,6 +1496,7 @@ void TextureRuntime::ClearTextureImmediate(Surface& surface, const VideoCore::Te
     surface.ClearPreStagedDepth();
     surface.populated_by_copy = false;
     surface.MarkCopyViewDirty();
+    surface.InvalidateOuterPadClear();
     surface.EnsureMaterialized();
     id<MTLTexture> tex = surface.Texture();
     if (!tex) return;
@@ -1519,6 +1535,7 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
     source.last_used_frame = current_frame;
     dest.last_used_frame = current_frame;
     dest.InvalidateUniformClear();
+    dest.InvalidateOuterPadClear();
     dest.InvalidateUploadedAlpha();
     dest.MarkCopyViewDirty();
 
@@ -1857,6 +1874,7 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
     source.last_used_frame = current_frame;
     dest.last_used_frame = current_frame;
     dest.InvalidateUniformClear();
+    dest.InvalidateOuterPadClear();
     dest.InvalidateUploadedAlpha();
     dest.MarkCopyViewDirty();
     if (source.type == SurfaceType::Depth || source.type == SurfaceType::DepthStencil) {
@@ -2024,6 +2042,7 @@ bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
         dest.texture_type == TextureType::Texture2D;
     source.EnsureMaterialized();
     dest.InvalidateUniformClear();
+    dest.InvalidateOuterPadClear();
     dest.InvalidateUploadedAlpha();
     dest.MarkCopyViewDirty();
     if (whole_dest) {
@@ -2345,6 +2364,7 @@ void Surface::MaterializeDeferredBlit() {
     pending_clear_w = 0u;
     pending_clear_h = 0u;
     InvalidateUniformClear();
+    InvalidateOuterPadClear();
     InvalidateUploadedAlpha();
     MarkCopyViewDirty();
     EnsureCurrentHandle();
@@ -2578,6 +2598,16 @@ void Surface::PrepareForRecycle() noexcept {
     pending_clear_w = 0u;
     pending_clear_h = 0u;
     InvalidateUniformClear();
+    for (auto& h : handles) {
+        h.outer_pad_clear_valid = false;
+        h.outer_pad_active_w = 0u;
+        h.outer_pad_active_h = 0u;
+    }
+    for (auto& slot : ring_slots) {
+        slot.handle.outer_pad_clear_valid = false;
+        slot.handle.outer_pad_active_w = 0u;
+        slot.handle.outer_pad_active_h = 0u;
+    }
     stencil_virtual = false;
     stencil_value = 0;
     stencil_write_frame = 0;
@@ -3215,6 +3245,7 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
                 has_upper_pad_write = false;
             }
         } else {
+            InvalidateOuterPadClear();
             NoteWriteRect(rect.top, false);
         }
     }
