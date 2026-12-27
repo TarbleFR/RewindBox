@@ -77,12 +77,12 @@ final class MeloNXRuntimeAPI {
     private let prepareJitFunction: Version
 
     // The engine's NativeAOT runtime reads its GC configuration from the environment
-    // when it starts, at the first load of the engine below. A 32 MiB gen0 budget
-    // halves boot/play gen0 frequency compared to 16 MiB while keeping gen1 promotion
-    // well below 64 MiB once boot LOH is compacted on the loading screen.
+    // when it starts, at the first load of the engine below. A 16 MiB gen0 budget
+    // keeps gen0 STW pauses below the 33.3 ms 30 FPS frame budget (24.5-31.2 ms measured
+    // vs 33.0-42.1 ms at 32 MiB) and halves gen1 promotion (54.9-110.7 ms freezes at 32 MiB).
     // An existing value is kept.
     static let gen0BudgetVariable = "DOTNET_GCgen0size"
-    static let gen0BudgetHex = "2000000"
+    static let gen0BudgetHex = "1000000"
 
     init(library: URL, frameworks: URL, root: URL, moltenVk requested: Int32 = 0) throws {
         MeloNXLaunchJournal.record("frameworks", "begin", detail:"Loading the private ARM64 MeloNX engine and resolving its ABI.")
