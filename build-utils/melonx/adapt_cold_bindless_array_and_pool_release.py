@@ -717,15 +717,32 @@ GPU_HOT_FB_SYNC_NEW = '''                bool hotFeedback = false;
                     strict = false;
                 }'''
 
+KTHREAD_SCHED_EVENT_OLD = '''        public Ryujinx.Common.AdaptiveSpinEvent SchedulerWaitEvent => _schedulerWaitEvent;'''
+KTHREAD_SCHED_EVENT_NEW = '''        public Ryujinx.Common.AdaptiveSpinEvent SchedulerWaitEvent
+        {
+            get
+            {
+                string pendingName = System.Threading.Volatile.Read(ref _rbxPendingGuestName);
+                if (pendingName != null &&
+                    System.Threading.Volatile.Read(ref _rbxQosTierApplied) < 2 &&
+                    ReferenceEquals(System.Threading.Thread.CurrentThread, _rbxGuestHostThread))
+                {
+                    ApplyGuestHostQosTier(pendingName);
+                }
+                return _schedulerWaitEvent;
+            }
+        }'''
+
 KTHREAD_START_OLD = '''        private void ThreadStart()
         {
             Ryujinx.Common.HostThreadClass.RaiseCurrentThread(); // RewindBox (adapt_host_thread_class)
             _schedulerWaitEvent.Wait();'''
 
-KTHREAD_START_NEW = '''        // RewindBox (Segment 82): 3-tier Apple Silicon QoS hierarchy so Render/GPU.MainThread (p47)
+KTHREAD_START_NEW = '''        // RewindBox (Segment 82 / 84): 3-tier Apple Silicon QoS hierarchy so Render/GPU.MainThread (p47)
         // stay ahead of frame-critical guest threads (USER_INTERACTIVE -2 = p45), while non-frame
         // audio/taskgraph/IO guest workers run on E-cores (USER_INITIATED 0 = p37) instead of stealing P-cores.
         private System.Threading.Thread _rbxGuestHostThread;
+        private string _rbxPendingGuestName;
         private int _rbxQosTierApplied;
 
         [System.Runtime.InteropServices.DllImport("/usr/lib/libSystem.B.dylib", EntryPoint = "pthread_set_qos_class_self_np")]
@@ -745,7 +762,16 @@ KTHREAD_START_NEW = '''        // RewindBox (Segment 82): 3-tier Apple Silicon Q
                    name.IndexOf("Http", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
                    name.IndexOf("Online", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
                    name.IndexOf("Background", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
-                   name.IndexOf("Compression", System.StringComparison.OrdinalIgnoreCase) >= 0;
+                   name.IndexOf("Compression", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.IndexOf("ResInflate", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.IndexOf("ResLoading", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.IndexOf("FileAsync", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.IndexOf("nuscFile", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.IndexOf("TaskWorker2", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.IndexOf("{Fs}", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.IndexOf("sindou", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.IndexOf("VSync Count", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.IndexOf("AudioDevice", System.StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         private void ApplyGuestHostQosTier(string guestName)
@@ -769,6 +795,7 @@ KTHREAD_START_NEW = '''        // RewindBox (Segment 82): 3-tier Apple Silicon Q
                 return;
             }
 
+            System.Threading.Volatile.Write(ref _rbxPendingGuestName, null);
             try
             {
                 if (IsBackgroundOrAudioGuestThread(guestName))
@@ -807,10 +834,16 @@ KTHREAD_NAME_OLD = '''                return Encoding.UTF8.GetString(nameBytes[.
 
 KTHREAD_NAME_NEW = '''                string resolvedName = Encoding.UTF8.GetString(nameBytes[..nameLength]);
                 if (resolvedName.Length > 0 &&
-                    System.Threading.Volatile.Read(ref _rbxQosTierApplied) < 2 &&
-                    ReferenceEquals(System.Threading.Thread.CurrentThread, _rbxGuestHostThread))
+                    System.Threading.Volatile.Read(ref _rbxQosTierApplied) < 2)
                 {
-                    ApplyGuestHostQosTier(resolvedName);
+                    if (ReferenceEquals(System.Threading.Thread.CurrentThread, _rbxGuestHostThread))
+                    {
+                        ApplyGuestHostQosTier(resolvedName);
+                    }
+                    else
+                    {
+                        System.Threading.Volatile.Write(ref _rbxPendingGuestName, resolvedName);
+                    }
                 }
                 return resolvedName;'''
 
@@ -863,6 +896,7 @@ def apply(source):
     once(gpu_context, GPU_QUEUED_POLL_OLD, GPU_QUEUED_POLL_NEW)
 
     kthread = source / KTHREAD
+    once(kthread, KTHREAD_SCHED_EVENT_OLD, KTHREAD_SCHED_EVENT_NEW)
     once(kthread, KTHREAD_START_OLD, KTHREAD_START_NEW)
     once(kthread, KTHREAD_NAME_OLD, KTHREAD_NAME_NEW)
 

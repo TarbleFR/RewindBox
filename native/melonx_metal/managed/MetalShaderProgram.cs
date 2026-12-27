@@ -80,6 +80,24 @@ internal static unsafe class RbxMetalDescHelpers
         }
     }
 
+    public static void SetColorFormat(ref RbxMetalRenderPipelineDesc desc, int index, uint format)
+    {
+        if ((uint)index >= 8u) return;
+        fixed (uint* basePtr = desc.ColorFormats)
+        {
+            basePtr[index] = format;
+        }
+    }
+
+    public static uint GetColorFormat(in RbxMetalRenderPipelineDesc desc, int index)
+    {
+        if ((uint)index >= 8u) return 0u;
+        fixed (uint* basePtr = desc.ColorFormats)
+        {
+            return basePtr[index];
+        }
+    }
+
     public static void SetColorAttachment(ref RbxMetalRenderPassDesc desc, int index, in RbxMetalColorAttachment att)
     {
         if ((uint)index >= 8u) return;
@@ -1311,7 +1329,7 @@ internal sealed class MetalShaderCache : IDisposable
             };
             for (int i = 0; i < Math.Min(8, ColorFormats.Length); i++)
             {
-                desc.ColorFormats[i] = ColorFormats[i];
+                RbxMetalDescHelpers.SetColorFormat(ref desc, i, ColorFormats[i]);
             }
             for (int i = 0; i < Math.Min(8, Blends.Length); i++)
             {
@@ -1348,6 +1366,8 @@ internal sealed class MetalShaderCache : IDisposable
         h = (h ^ (enablePointSize ? 1ul : 0ul)) * 1099511628211ul;
         h = (h ^ desc.SampleCount) * 1099511628211ul;
         h = (h ^ desc.ColorCount) * 1099511628211ul;
+        h = (h ^ desc.DepthFormat) * 1099511628211ul;
+        h = (h ^ desc.StencilFormat) * 1099511628211ul;
         h = (h ^ desc.TopologyClass) * 1099511628211ul;
         h = (h ^ desc.AlphaToCoverage) * 1099511628211ul;
         h = (h ^ desc.AlphaToOne) * 1099511628211ul;
@@ -1355,7 +1375,7 @@ internal sealed class MetalShaderCache : IDisposable
         int cc = (int)Math.Min(desc.ColorCount, 8u);
         for (int i = 0; i < cc; i++)
         {
-            h = (h ^ desc.ColorFormats[i]) * 1099511628211ul;
+            h = (h ^ RbxMetalDescHelpers.GetColorFormat(in desc, i)) * 1099511628211ul;
             var b = RbxMetalDescHelpers.GetBlend(in desc, i);
             ulong bp = b.Enable | ((ulong)b.WriteMask << 8) | ((ulong)b.RgbOp << 16) | ((ulong)b.AlphaOp << 24)
                      | ((ulong)b.SrcRgb << 32) | ((ulong)b.DstRgb << 40) | ((ulong)b.SrcAlpha << 48) | ((ulong)b.DstAlpha << 56);
@@ -1608,7 +1628,7 @@ internal sealed class MetalShaderCache : IDisposable
             };
             for (int c = 0; c < cc; c++)
             {
-                entry.ColorFormats[c] = desc.ColorFormats[c];
+                entry.ColorFormats[c] = RbxMetalDescHelpers.GetColorFormat(in desc, c);
                 entry.Blends[c] = RbxMetalDescHelpers.GetBlend(in desc, c);
             }
             for (int a = 0; a < ac; a++)
@@ -2109,7 +2129,9 @@ internal sealed class MetalProgram : IProgram
         for (int i = 0; i < bindings.Length; i++)
         {
             var kind = (RbxMetalBindingKind)bindings[i].Kind;
-            if (kind is RbxMetalBindingKind.Ssbo or RbxMetalBindingKind.Image)
+            // MslSecondarySlot: 1 = proven read-only, 2 = runtime-writable, 0 = legacy/unknown (conservative writable).
+            if ((kind is RbxMetalBindingKind.Ssbo or RbxMetalBindingKind.Image) &&
+                bindings[i].MslSecondarySlot != 1u)
             {
                 return true;
             }
@@ -2598,6 +2620,7 @@ internal sealed class MetalProgram : IProgram
                 for (int mi = 0; mi < manifestEntries.Length; mi++)
                 {
                     var me = manifestEntries[mi];
+                    if (me.EnablePointSize != 0) continue;
                     bool mFlip = me.FlipVertY != 0;
                     if (!TryProbeVertexStageCached(vsSpan, flipVertY: mFlip, out uint mFirstVb)) continue;
                     RbxMetalRenderPipelineDesc mDesc = me.ToDesc(_shaderCache.NativeHandle);

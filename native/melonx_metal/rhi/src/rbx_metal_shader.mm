@@ -196,6 +196,27 @@ void UpgradeLegacyStageBufferBindings(StageBlobPayload &payload) {
             isBufferTexSlot(b.set, b.msl_slot)) {
             b.kind = RBX_METAL_BIND_BUFFER_TEXTURE;
             b.msl_secondary_slot = 0u;
+        } else if (b.set < 4u && (b.kind == RBX_METAL_BIND_SSBO || b.kind == RBX_METAL_BIND_IMAGE)) {
+            uint8_t matchKind = (b.kind == RBX_METAL_BIND_SSBO) ? 0u : 1u;
+            bool found = false;
+            bool writable = false;
+            for (const auto &a : payload.setArgDescs[b.set]) {
+                if (a.kind == matchKind && b.msl_slot >= a.baseId && b.msl_slot < a.baseId + a.count) {
+                    found = true;
+                    writable = writable || (a.isWritable != 0u);
+                }
+            }
+            if (!found) {
+                for (const auto &d : payload.setDefaults[b.set]) {
+                    if (d.argId == b.msl_slot && d.kind == matchKind) {
+                        found = true;
+                        writable = writable || (d.isWritable != 0u);
+                    }
+                }
+            }
+            if (found) {
+                b.msl_secondary_slot = writable ? 2u : 1u;
+            }
         }
     }
 
@@ -3058,7 +3079,12 @@ rbx_metal_status_t rbx_metal_archive_probe_render(
     }
 
     const uint64_t m4LegacyKey = ComputeMetal4RenderArchiveKey(*pso_desc, vsStub, fsStubPtr);
-    rbx_metal_render_pipeline_desc_t canonProbeDesc = CanonicalizeRenderPipelineDesc(*pso_desc, nil, /*fsHasDualSource=*/true);
+    id<MTLDevice> mtlDev = nil;
+    {
+        std::lock_guard<std::mutex> lock(ctx->mutex);
+        mtlDev = ctx->device;
+    }
+    rbx_metal_render_pipeline_desc_t canonProbeDesc = CanonicalizeRenderPipelineDesc(*pso_desc, mtlDev, /*fsHasDualSource=*/true);
     const uint64_t m4CanonKey = ComputeMetal4RenderArchiveKey(canonProbeDesc, vsStub, fsStubPtr);
     if (m4CanonKey != 0ull || m4LegacyKey != 0ull) {
         std::lock_guard<std::mutex> lock(ctx->mutex);
@@ -3912,7 +3938,10 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                     rb.array_size = it.arrLen;
                     if (it.kind == RBX_METAL_BIND_UBO || it.kind == RBX_METAL_BIND_SSBO) {
                         rb.msl_slot = grpBufBase;
-                        rb.msl_secondary_slot = 0u;
+                        // For SSBOs: 2 = runtime-writable, 1 = read-only, 0 = legacy/unknown (conservative writable).
+                        rb.msl_secondary_slot = (it.kind == RBX_METAL_BIND_SSBO)
+                            ? (bufRuntimeWritable ? 2u : 1u)
+                            : 0u;
                     } else if (it.kind == RBX_METAL_BIND_SAMPLED_IMAGE) {
                         rb.msl_slot = grpTexBase;
                         rb.msl_secondary_slot = grpSampBase;
@@ -3921,7 +3950,10 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                         rb.msl_secondary_slot = 0u;
                     } else {
                         rb.msl_slot = grpTexBase;
-                        rb.msl_secondary_slot = 0u;
+                        // For storage Images: 2 = runtime-writable, 1 = read-only, 0 = legacy/unknown.
+                        rb.msl_secondary_slot = (it.kind == RBX_METAL_BIND_IMAGE)
+                            ? (texRuntimeWritable ? 2u : 1u)
+                            : 0u;
                     }
                     bindings.push_back(rb);
                 }
