@@ -34,25 +34,6 @@ uint32_t GetMetal3DLastPolyCount();
 void NotifyMetal3DMemoryPressure();
 void WarmupMetal3DEnhancedPipelines();
 
-// Temporary targeted Seg 31 attribution snapshot (to be reverted after measuring next physical IPA)
-struct Metal3DDiagSnapshot {
-    uint64_t frames = 0;
-    uint64_t sumVerts = 0;
-    uint64_t sumNoDiscVerts = 0;
-    uint64_t sumBatches = 0;
-    uint64_t xbrzJobs = 0;
-    uint64_t mipJobs = 0;
-    uint64_t texReloads = 0;
-    uint64_t texEvicts = 0;
-    uint64_t lastScaledTexBytes = 0;
-    uint32_t lastUseEnh = 0;
-    uint32_t lastUse1Mrt = 0;
-    uint32_t lastShadowMode = 0;
-    uint32_t lastAaPreset = 0;
-    uint32_t lastTexScale = 1;
-};
-Metal3DDiagSnapshot GetMetal3DDiagSnapshot();
-
 // Exposes the latest private GPU 3D render target for GPU-Direct 2D+3D composition.
 struct Metal3DDirectOutput {
     id<MTLTexture> colorTex = nil;

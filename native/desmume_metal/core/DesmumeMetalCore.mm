@@ -1320,38 +1320,6 @@ static size_t DetectEfficiencyCoreCount() {
 }
 #endif
 
-// Temporary live CPU clock estimator (runs once every 120 frames, ~10 us total)
-static double MeasureLiveCpuGhz(unsigned* outCoreId) {
-#ifdef REWINDBOX_PERF
-    if (outCoreId) *outCoreId = rb_perf_cpu();
-#else
-    if (outCoreId) *outCoreId = 0u;
-#endif
-#if defined(__aarch64__) || defined(__arm64__)
-    uint64_t bestNs = UINT64_MAX;
-    for (int trial = 0; trial < 3; ++trial) {
-        uint64_t acc = 0;
-        const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-        for (int i = 0; i < 1024; ++i) {
-            __asm__ volatile(
-                "add %0, %0, #1\n" "add %0, %0, #1\n" "add %0, %0, #1\n" "add %0, %0, #1\n"
-                "add %0, %0, #1\n" "add %0, %0, #1\n" "add %0, %0, #1\n" "add %0, %0, #1\n"
-                "add %0, %0, #1\n" "add %0, %0, #1\n" "add %0, %0, #1\n" "add %0, %0, #1\n"
-                "add %0, %0, #1\n" "add %0, %0, #1\n" "add %0, %0, #1\n" "add %0, %0, #1\n"
-                : "+r"(acc));
-        }
-        const uint64_t dt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
-        if (dt > 0 && dt < bestNs) {
-            bestNs = dt;
-        }
-    }
-    if (bestNs == UINT64_MAX || bestNs == 0) return 0.0;
-    return 16384.0 / double(bestNs);
-#else
-    return 0.0;
-#endif
-}
-
 // ============================================================================
 // Emulation Thread (59.8261 Hz Paced DS Main Loop)
 // Uses pure QOS_CLASS_USER_INTERACTIVE (TH_BUCKET_SHARE_FG) without Mach RT
@@ -1375,15 +1343,9 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
     uint32_t cpuCustomIdleFrames = 0;
     bool lastAudioFastForward = false;
     double sumEmuMs = 0.0, sumPresMs = 0.0, sumUpMs = 0.0, sumNd1Ms = 0.0, sumNd2Ms = 0.0;
-    auto diag3DStart = DesmumeMetal::GetMetal3DDiagSnapshot();
-    auto diagRtStart = inst->runtime.TakeDiagSnapshotAndResetMax();
-    DesmumeMetal::MetalPresenter::DiagSnapshot diagPresStart =
-        inst->presenter ? inst->presenter->GetDiagSnapshot() : DesmumeMetal::MetalPresenter::DiagSnapshot{};
 #ifdef REWINDBOX_PERF
     const size_t eCoreCount = DetectEfficiencyCoreCount();
     RbPerf perfSnapStart = rb_perf_snapshot();
-#else
-    const size_t eCoreCount = 0;
 #endif
 
     while (!inst->stopRequested.load(std::memory_order_acquire)) {
@@ -1735,67 +1697,6 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
 #endif
                 sumEmuMs = sumPresMs = sumUpMs = sumNd1Ms = sumNd2Ms = 0.0;
                 perfLogFrames = 0;
-                {
-                    const auto diag3DEnd = DesmumeMetal::GetMetal3DDiagSnapshot();
-                    const auto diagRtEnd = inst->runtime.TakeDiagSnapshotAndResetMax();
-                    const auto diagPresEnd =
-                        inst->presenter ? inst->presenter->GetDiagSnapshot() : DesmumeMetal::MetalPresenter::DiagSnapshot{};
-                    const uint64_t dFrames = diag3DEnd.frames - diag3DStart.frames;
-                    const double dFramesInv = dFrames ? (1.0 / double(dFrames)) : 0.0;
-                    const uint32_t avgVtx = uint32_t(double(diag3DEnd.sumVerts - diag3DStart.sumVerts) * dFramesInv);
-                    const uint32_t avgNdVtx = uint32_t(double(diag3DEnd.sumNoDiscVerts - diag3DStart.sumNoDiscVerts) * dFramesInv);
-                    const uint32_t avgBat = uint32_t(double(diag3DEnd.sumBatches - diag3DStart.sumBatches) * dFramesInv);
-                    const uint64_t dTxr = diag3DEnd.texReloads - diag3DStart.texReloads;
-                    const uint64_t dXbrz = diag3DEnd.xbrzJobs - diag3DStart.xbrzJobs;
-                    const uint64_t dMip = diag3DEnd.mipJobs - diag3DStart.mipJobs;
-                    const uint64_t dEv = diag3DEnd.texEvicts - diag3DStart.texEvicts;
-                    const double txMb = double(diag3DEnd.lastScaledTexBytes) / (1024.0 * 1024.0);
-                    const uint64_t dG3dCnt = diagRtEnd.gpu3dCount - diagRtStart.gpu3dCount;
-                    const double g3dAvg = dG3dCnt ? double(diagRtEnd.gpu3dSumNs - diagRtStart.gpu3dSumNs) * 1e-6 / double(dG3dCnt) : 0.0;
-                    const double g3dMax = double(diagRtEnd.gpu3dMaxNs) * 1e-6;
-                    const uint64_t dQ4Cnt = diagRtEnd.q4Count - diagRtStart.q4Count;
-                    const double q4Avg = dQ4Cnt ? double(diagRtEnd.q4SumNs - diagRtStart.q4SumNs) * 1e-6 / double(dQ4Cnt) : 0.0;
-                    const double q4Max = double(diagRtEnd.q4MaxNs) * 1e-6;
-                    const uint64_t dOvlCnt = diagRtEnd.overlapCount - diagRtStart.overlapCount;
-                    const double ovlMs = dOvlCnt ? double(diagRtEnd.overlapSumNs - diagRtStart.overlapSumNs) * 1e-6 / double(dOvlCnt) : 0.0;
-                    const uint64_t dTs3D = diagRtEnd.ts3DFrames - diagRtStart.ts3DFrames;
-                    const double ts3DInv = dTs3D ? (1e-6 / double(dTs3D)) : 0.0;
-                    double s3[6] = {};
-                    for (size_t i = 0; i < 6; ++i) {
-                        s3[i] = double(diagRtEnd.stage3DNs[i] - diagRtStart.stage3DNs[i]) * ts3DInv;
-                    }
-                    const uint64_t dTsPres = diagRtEnd.tsPresFrames - diagRtStart.tsPresFrames;
-                    const double tsPresInv = dTsPres ? (1e-6 / double(dTsPres)) : 0.0;
-                    double sp[5] = {};
-                    for (size_t i = 0; i < 5; ++i) {
-                        sp[i] = double(diagRtEnd.stagePresNs[i] - diagRtStart.stagePresNs[i]) * tsPresInv;
-                    }
-                    const uint32_t dVecJobs = diagPresEnd.vec2dJobs - diagPresStart.vec2dJobs;
-                    diag3DStart = diag3DEnd;
-                    diagRtStart = diagRtEnd;
-                    diagPresStart = diagPresEnd;
-                    int thermal = -1;
-                    @autoreleasepool {
-                        thermal = int([NSProcessInfo.processInfo thermalState]);
-                    }
-                    unsigned coreId = 0u;
-                    const double ghz = MeasureLiveCpuGhz(&coreId);
-                    WriteSessionLog(inst,
-                                    "[diag] ghz=%.2f@c%u(ec=%zu) th=%d | vtx=%u ndv=%u bat=%u enh=%u mrt=%u sh=%u aa=%u pf=%u txs=%u txr=%llu xb=%llu/%llu ev=%llu txmb=%.1f | g3d=%.2f(max=%.2f x=%.2f s=%.2f g=%.2f f=%.2f m=%.2f p=%.2f) q4=%.2f(max=%.2f sp=%.2f vp=%.2f[%u] c=%.2f fl=%.2f fi=%.2f) ovl=%.2f ts=%u/%u fibox=%ux%u",
-                                    ghz, coreId, eCoreCount, thermal,
-                                    avgVtx, avgNdVtx, avgBat, diag3DEnd.lastUseEnh, diag3DEnd.lastUse1Mrt,
-                                    diag3DEnd.lastShadowMode, diag3DEnd.lastAaPreset,
-                                    diagPresEnd.postFilter, diag3DEnd.lastTexScale,
-                                    static_cast<unsigned long long>(dTxr),
-                                    static_cast<unsigned long long>(dXbrz),
-                                    static_cast<unsigned long long>(dMip),
-                                    static_cast<unsigned long long>(dEv),
-                                    txMb,
-                                    g3dAvg, g3dMax, s3[0], s3[1], s3[2], s3[3], s3[4], s3[5],
-                                    q4Avg, q4Max, sp[0], sp[1], dVecJobs, sp[2], sp[3], sp[4],
-                                    ovlMs, unsigned(dTs3D), unsigned(dTsPres),
-                                    diagPresEnd.fiBoxW, diagPresEnd.fiBoxH);
-                }
             }
 
             const double winSec = std::chrono::duration<double>(now - fpsWindowStart).count();
