@@ -1085,7 +1085,7 @@ static inline half3 sh_theme_deep_shadow(half3 rgb, uint shadowModePacked) {
         switch (themeId) {
             case 1u: return rgb * half3(0.64h, 0.68h, 0.78h); // Racing & Arcade
             case 2u: return rgb * half3(0.52h, 0.56h, 0.66h); // Cozy & Pastel
-            case 4u: return rgb * half3(0.54h, 0.56h, 0.66h); // RPG & Dark Worlds
+            case 4u: return rgb * half3(0.50h, 0.52h, 0.64h); // RPG & Dark Worlds
             default: return rgb * half3(0.54h, 0.58h, 0.68h); // 3D Adventure & Action
         }
     }

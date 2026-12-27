@@ -1288,7 +1288,7 @@ static uint32_t DetectAutoVisualTheme(const std::string& ndsPath, std::string& o
         if (matchesAny({"YDQ", "YV4", "YV5", "YV6", "AJR", "CJR", "AFF", "YF4", "A7F", "CFQ",
                         "BFX", "A8F", "BO5", "BRJ", "BMJ", "CDV", "TDV", "AEO", "YEO", "BJ3",
                         "ACV", "ACB", "YR9", "ARJ", "CLJ", "YEE", "BEE", "BE8", "AWL", "YFE",
-                        "BFE", "AWR", "AW2", "ABH", "ADW", "BD2"})) {
+                        "BFE", "AWR", "AW2", "ABH", "ADW", "BD2", "YG4"})) {
             return NEO_NDS_THEME_RPG_DARK;
         }
         // 5: 2D & Hybrid (zero synthetic 3D shadows)
@@ -1312,7 +1312,7 @@ static uint32_t DetectAutoVisualTheme(const std::string& ndsPath, std::string& o
     if (hasAny({"animal crossing", "nintendogs", "pokemon", "pok\xC3\xA9mon", "harvest moon", "rune factory", "yoshi", "kirby", "layton", "cooking mama", "tomodachi"})) {
         return NEO_NDS_THEME_COZY_PASTEL;
     }
-    if (hasAny({"dragon quest", "final fantasy", "castlevania", "resident evil", "golden sun", "etrian", "radiant historia", "shin megami", "dementium", "fire emblem", "advance wars", "inazuma", "mario & luigi", "world ends with you"})) {
+    if (hasAny({"dragon quest", "final fantasy", "suikoden", "valkyrie", "luminous arc", "tales of", "ni no kuni", "castlevania", "resident evil", "golden sun", "etrian", "radiant historia", "shin megami", "dementium", "fire emblem", "advance wars", "inazuma", "mario & luigi", "world ends with you"})) {
         return NEO_NDS_THEME_RPG_DARK;
     }
     if (hasAny({"ace attorney", "phoenix wright", "apollo justice", "chrono trigger", "tetris", "picross", "warioware", "hotel dusk", "ghost trick", "brain age", "brain training", "mega man zx", "metal slug", "contra 4", "999"})) {
