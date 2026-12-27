@@ -33,6 +33,12 @@ targets:
       - sdk: QuartzCore.framework
       - sdk: CryptoKit.framework
       - sdk: MetricKit.framework
+      - sdk: ReplayKit.framework
+      - sdk: AVFoundation.framework
+      - sdk: AudioToolbox.framework
+      - sdk: CoreMedia.framework
+      - sdk: CoreImage.framework
+      - sdk: VideoToolbox.framework
       - sdk: libsqlite3.tbd
   RewindTranslationPluginCompile:
     type: framework
@@ -60,6 +66,12 @@ targets:
       - sdk: QuartzCore.framework
       - sdk: CryptoKit.framework
       - sdk: MetricKit.framework
+      - sdk: ReplayKit.framework
+      - sdk: AVFoundation.framework
+      - sdk: AudioToolbox.framework
+      - sdk: CoreMedia.framework
+      - sdk: CoreImage.framework
+      - sdk: VideoToolbox.framework
       - sdk: libsqlite3.tbd
   RewindTranslationTests:
     type: bundle.unit-test

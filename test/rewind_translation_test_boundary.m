@@ -217,3 +217,62 @@ void RBLiveTelemetryC_RecordSignpost(uint64_t generation,
 void RBLiveTelemetryC_EndSession(uint64_t generation) {
     (void)generation;
 }
+
+#ifndef RB_USE_REAL_VIDEO_RECORDER
+NSNotificationName const RBVideoRecordingStateDidChangeNotification =
+    @"RBVideoRecordingStateDidChangeNotification";
+
+@implementation RBVideoRecordingController
++ (instancetype)sharedController {
+    static RBVideoRecordingController *s = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ s = [[RBVideoRecordingController alloc] init]; });
+    return s;
+}
+- (instancetype)init { return [self initWithCaptureSource:(id<RBVideoRecordingCaptureSource>)[NSObject new]]; }
+- (instancetype)initWithCaptureSource:(id<RBVideoRecordingCaptureSource>)source {
+    (void)source;
+    return [super init];
+}
+- (RBVideoRecordingState)state { return RBVideoRecordingStateIdle; }
+- (BOOL)isActive { return NO; }
+- (NSURL *)lastRecordingURL { return nil; }
+- (NSString *)activeEngineFolder { return nil; }
+- (NSString *)lastEngineFolder { return nil; }
+- (NSDictionary<NSString *, NSNumber *> *)statistics {
+    return @{@"captured": @0, @"encoded": @0, @"duplicated": @0, @"dropped": @0, @"fps": @60,
+             @"zeroCopyFrames": @0, @"fallbackFrames": @0};
+}
+- (void)startForEngine:(NSString *)engineFolder completion:(void (^)(NSError * _Nullable))completion {
+    (void)engineFolder;
+    if (completion) completion(nil);
+}
+- (void)stopWithCompletion:(void (^)(NSURL * _Nullable, NSError * _Nullable))completion {
+    if (completion) completion(nil, nil);
+}
+- (void)stopIfActiveForEngine:(nullable NSString *)engineFolder { (void)engineFolder; }
+- (nullable NSURL *)lastRecordingURLForEngine:(nullable NSString *)engineFolder {
+    (void)engineFolder;
+    return nil;
+}
+@end
+
+NSString *RBRecordingMenuTitle(NSString * _Nullable locale) {
+    (void)locale;
+    return @"Video recording";
+}
+
+NSString *RBRecordingMenuSummary(NSString * _Nullable locale) {
+    (void)locale;
+    return @"60 fps";
+}
+
+@implementation RBRecordingMenuViewController
++ (instancetype)controllerForEngine:(NSString *)engineFolder
+                             locale:(nullable NSString *)locale
+                   onCloseAndResume:(nullable dispatch_block_t)onCloseAndResume {
+    (void)engineFolder; (void)locale; (void)onCloseAndResume;
+    return [[RBRecordingMenuViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
+}
+@end
+#endif

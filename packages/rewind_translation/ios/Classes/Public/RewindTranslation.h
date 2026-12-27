@@ -1,6 +1,8 @@
+#import <CoreMedia/CoreMedia.h>
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
+#import <ReplayKit/ReplayKit.h>
 #import <UIKit/UIKit.h>
 
 NS_ASSUME_NONNULL_BEGIN
@@ -460,5 +462,76 @@ FOUNDATION_EXPORT BOOL RBFoldableSupportsProMotion120Hz(UIView * _Nullable view)
 /// Returns the localized "iPhone non compatible" / "Incompatible iPhone" label
 /// across all 12 RewindBox languages.
 FOUNDATION_EXPORT NSString *RBFoldableIncompatibleIPhoneLabel(NSString * _Nullable locale);
+
+// =============================================================================
+// RewindBox Shared Zero-Copy Hardware 60 FPS Video Recorder
+// =============================================================================
+
+typedef NS_ENUM(NSInteger, RBVideoRecordingState) {
+    RBVideoRecordingStateIdle,
+    RBVideoRecordingStateStarting,
+    RBVideoRecordingStateRecording,
+    RBVideoRecordingStateStopping,
+};
+
+typedef void (^RBVideoRecordingSampleHandler)(CMSampleBufferRef _Nullable sample,
+                                                RPSampleBufferType type,
+                                                NSError * _Nullable error);
+
+/// Injection boundary for Simulator/XCTest; default implementation wraps ReplayKit.
+@protocol RBVideoRecordingCaptureSource <NSObject>
+@property(nonatomic, readonly, getter=isAvailable) BOOL available;
+@property(nonatomic, readonly, getter=isRecording) BOOL recording;
+@property(nonatomic, getter=isMicrophoneEnabled) BOOL microphoneEnabled;
+- (void)startCaptureWithHandler:(RBVideoRecordingSampleHandler)handler
+             completionHandler:(void (^)(NSError * _Nullable error))completion;
+- (void)stopCaptureWithHandler:(void (^)(NSError * _Nullable error))completion;
+@end
+
+/// Posted on the main thread whenever RBVideoRecordingController transitions state.
+FOUNDATION_EXPORT NSNotificationName const RBVideoRecordingStateDidChangeNotification;
+
+/// Shared zero-copy hardware H.264 60 FPS ReplayKit recorder running exclusively
+/// on E-cores (`QOS_CLASS_UTILITY`) without per-frame CIContext work or resolution caps.
+/// Output MP4 files are written to `Documents/Recordings/<engineFolder>/<engineFolder>-<UUID>.mp4`.
+@interface RBVideoRecordingController : NSObject
+
+@property(atomic, readonly) RBVideoRecordingState state;
+@property(atomic, readonly, getter=isActive) BOOL active;
+@property(atomic, strong, readonly, nullable) NSURL *lastRecordingURL;
+@property(atomic, copy, readonly, nullable) NSString *activeEngineFolder;
+@property(atomic, copy, readonly, nullable) NSString *lastEngineFolder;
+@property(nonatomic, copy, nullable) void (^statusHandler)(RBVideoRecordingState state,
+                                                           NSError * _Nullable error);
+@property(nonatomic, readonly) NSDictionary<NSString *, NSNumber *> *statistics;
+
++ (instancetype)sharedController;
+- (instancetype)init;
+- (instancetype)initWithCaptureSource:(id<RBVideoRecordingCaptureSource>)source
+    NS_DESIGNATED_INITIALIZER;
+
+/// All completion and status notifications run on the main thread.
+- (void)startForEngine:(NSString *)engineFolder
+            completion:(void (^)(NSError * _Nullable error))completion;
+- (void)stopWithCompletion:(void (^)(NSURL * _Nullable url, NSError * _Nullable error))completion;
+- (void)stopIfActiveForEngine:(nullable NSString *)engineFolder;
+- (nullable NSURL *)lastRecordingURLForEngine:(nullable NSString *)engineFolder;
+
+@end
+
+/// Localized title for the in-game recording menu row across all 12 RewindBox locales.
+FOUNDATION_EXPORT NSString *RBRecordingMenuTitle(NSString * _Nullable locale);
+
+/// Localized short summary ("● REC" when active, else "60 i/s" / "60 fps") across all 12 locales.
+FOUNDATION_EXPORT NSString *RBRecordingMenuSummary(NSString * _Nullable locale);
+
+/// Shared dark RewindBox in-game recording menu pushed inside any engine's session navigation stack.
+@interface RBRecordingMenuViewController : UITableViewController
+
++ (instancetype)controllerForEngine:(NSString *)engineFolder
+                             locale:(nullable NSString *)locale
+                   onCloseAndResume:(nullable dispatch_block_t)onCloseAndResume;
+
+@end
 
 NS_ASSUME_NONNULL_END

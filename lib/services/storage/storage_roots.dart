@@ -287,6 +287,7 @@ abstract final class StorageLayout {
   static const String kartpadGameData = 'Ports/KartPad/Runtime/GameData';
   static const String rpcs3Workspace = 'RPCS3';
   static const String rpcs3ExportSaves = 'RPCS3/Export/Game Saves';
+  static const String recordings = 'Recordings';
   static const String dolphinRecordings = 'Recordings/Dolphin';
 
   /// Application Support.

@@ -16,7 +16,7 @@ Pod::Spec.new do |s|
   s.dependency 'Flutter'
   s.platform      = :ios, '18.0'
   s.swift_version = '6.0'
-  s.frameworks    = 'Foundation', 'UIKit', 'SwiftUI', 'Vision', 'Translation', 'NaturalLanguage', 'Metal', 'MetalPerformanceShaders', 'CoreGraphics', 'CoreVideo', 'QuartzCore', 'CryptoKit'
+  s.frameworks    = 'Foundation', 'UIKit', 'SwiftUI', 'Vision', 'Translation', 'NaturalLanguage', 'Metal', 'MetalPerformanceShaders', 'CoreGraphics', 'CoreVideo', 'CoreMedia', 'CoreImage', 'VideoToolbox', 'QuartzCore', 'CryptoKit', 'ReplayKit', 'AVFoundation', 'AudioToolbox'
   s.libraries     = 'sqlite3'
   s.pod_target_xcconfig = {
     'DEFINES_MODULE' => 'YES',
