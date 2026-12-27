@@ -82,6 +82,10 @@ private final class MeloNXObservedMetalLayer: CAMetalLayer {
     }
 }
 
+private final class MeloNXProMotionProxy: NSObject {
+    @objc func tick() {}
+}
+
 private final class MeloNXMetalSurface: UIView {
     override class var layerClass: AnyClass { MeloNXObservedMetalLayer.self }
     var metalLayer: MeloNXObservedMetalLayer { layer as! MeloNXObservedMetalLayer }
@@ -146,6 +150,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
     private var observers: [NSObjectProtocol] = []
     private var backgroundDrainTask: UIBackgroundTaskIdentifier = .invalid
     private var ssdSweepTimer: DispatchSourceTimer?
+    private var proMotionLink: CADisplayLink?
     private let surface = MeloNXMetalSurface()
     private let spinner = UIActivityIndicatorView(style:.large)
     private let menuButton = UIButton(type:.system)
@@ -456,7 +461,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        visible = true; updateMemoryGraph()
+        visible = true; updateMemoryGraph(); updateProMotionDisplayLink()
         syncSkinOrientation()
         if #available(iOS 16.0, *), hasSkin { setNeedsUpdateOfSupportedInterfaceOrientations() }
         guard !started else { return }; started = true
@@ -537,7 +542,27 @@ final class MeloNXMetalSessionViewController: UIViewController {
     }
     // Standalone MeloNX sends its screen's maximum rate on every layout; a player
     // target FPS caps presentation live and maps to vsyncFps on the next launch.
+    private func updateProMotionDisplayLink() {
+        let maxHz = view.window?.windowScene?.screen.maximumFramesPerSecond ?? 0
+        let wantHighHz = visible && !closing && pauseReasons.isEmpty && maxHz >= 100
+        if wantHighHz {
+            if proMotionLink == nil {
+                let link = CADisplayLink(target: MeloNXProMotionProxy(), selector: #selector(MeloNXProMotionProxy.tick))
+                if #available(iOS 15.0, *) {
+                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+                }
+                link.add(to: .main, forMode: .common)
+                proMotionLink = link
+            }
+            proMotionLink?.isPaused = false
+        } else {
+            proMotionLink?.invalidate()
+            proMotionLink = nil
+        }
+    }
+
     private func applyPresentTarget() {
+        updateProMotionDisplayLink()
         guard let runtime, let generation, !closing, let screen = view.window?.windowScene?.screen else { return }
         let maxHz = max(1, screen.maximumFramesPerSecond)
         let requested = (settings["targetFps"] as? NSNumber)?.intValue ?? 0
@@ -556,6 +581,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
         perf?.setPaused(!pauseReasons.isEmpty)
         MeloNXLiveCapture.shared.setPaused(!pauseReasons.isEmpty)
         if changed { surface.metalLayer.restartPacing() }
+        updateProMotionDisplayLink()
         #if canImport(rewind_translation)
         translationSession?.setPaused(paused)
         #endif
@@ -1123,6 +1149,8 @@ final class MeloNXMetalSessionViewController: UIViewController {
     func requestClose() {
         guard !closing else { return }; closing = true
         stopDirectSsdSweeper()
+        proMotionLink?.invalidate()
+        proMotionLink = nil
         endBackgroundDrainTask()
         #if canImport(rewind_translation)
         RBMenuGamepadNavigator.detach(fromMenuRoot: nil)
@@ -1138,7 +1166,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
     func setPaused(_ paused: Bool) { setPause("host",enabled:paused) }
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        visible = false; updateMemoryGraph()
+        visible = false; updateMemoryGraph(); updateProMotionDisplayLink()
         if isBeingDismissed || presentingViewController == nil {
             closing = true
             #if canImport(rewind_translation)
@@ -1159,6 +1187,8 @@ final class MeloNXMetalSessionViewController: UIViewController {
         perfHudTimer = nil
         #endif
         perf?.stop()
+        proMotionLink?.invalidate()
+        proMotionLink = nil
         if backgroundDrainTask != .invalid {
             let task = backgroundDrainTask
             backgroundDrainTask = .invalid
