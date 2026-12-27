@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 52005691438,
-  "job": 160796018640,
+  "run": 52028897928,
+  "job": 160870304051,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17934422034,
-  "name": "AzaharMetalCore-25c6f88e5dfe511a5220f3a92347b166a55fae67",
-  "bytes": 8199401,
-  "sha256": "aa7061b6fcb0203d7f893aac098010807f0479c16cd6ac92c85e1c34d99058ac",
-  "expiresAt": "2027-01-09T20:45:39Z",
+  "artifact": 17942439680,
+  "name": "AzaharMetalCore-2f95d0bc6d3e33e9c3b6084a55cb1557e017418a",
+  "bytes": 8214437,
+  "sha256": "9bcbfc12f0e4b681b1f548b34c0385988cf1c40d0444028480273e698c0677f6",
+  "expiresAt": "2027-01-10T00:08:52Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "e4db2d60968e00d9b019dd08a344572559b4a023e2c592eb6c0492aa9c17ecc2",
-      "bytes": 31794784
+      "sha256": "fe54c01036cc0874a242c22ef8bd3f8a6eb11d5482745d4f3678873fe3f412ba",
+      "bytes": 31829536
     }
   },
   "metallib": {
     "sha256": "3634144e82597d712352d153d93ed0202c9c60dbe3e86fc00e3ed362cb399735",
     "bytes": 145318
   },
-  "packagedFingerprint": "80de018e0acdd34f0b38954f204d8728cbfe55b8b3feb77d99401e3872bc10c4",
+  "packagedFingerprint": "5ba007b21c7a7541f2ae1355cb371f6a7ec007813c9c9d55a022ec1aa66a5d05",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 51981034924,
-    "artifact": 17924549832,
-    "packagedFingerprint": "b32a0b5bd1ffca7eb966c9eddc1ded82ebd5db4c8d8e46cd49c2c7f7f3c9e562",
-    "reason": "rc82: compile-time Shadow2DUnshadowed elimination, uploaded texture min_alpha + TEV alpha interval fold, 1-level lod_free override, and Metal 4 hazard table cap 128"
+    "run": 52005691438,
+    "artifact": 17934422034,
+    "packagedFingerprint": "80de018e0acdd34f0b38954f204d8728cbfe55b8b3feb77d99401e3872bc10c4",
+    "reason": "rc83: temporary post-rc82 GPU pass, shader-top, post-pass UV, barrier & memless/PSO diagnostic probe (remove in rc84)"
   }
 }
