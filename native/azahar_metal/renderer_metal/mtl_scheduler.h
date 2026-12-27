@@ -192,7 +192,10 @@ public:
                            u64 wait_consumed_val,
                            id<MTLSharedEvent> signal_ready_event,
                            u64 signal_ready_val,
-                           NSString* label);
+                           NSString* label,
+                           id<MTLSharedEvent> wait_fi_event = nil,
+                           u64 wait_fi_val = 0,
+                           bool is_3ds_commit = false);
 
     /// Tracks textures read or written in the currently open uncommitted Metal 4 command buffer
     /// so unrelated `Surface::Upload()` calls can be submitted ahead of the open render pass

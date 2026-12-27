@@ -1095,7 +1095,10 @@ u64 Scheduler::SubmitFiOffscreen4(const std::function<void(id)>& encode_cb,
                                   u64 wait_consumed_val,
                                   id<MTLSharedEvent> signal_ready_event,
                                   u64 signal_ready_val,
-                                  NSString* label) {
+                                  NSString* label,
+                                  id<MTLSharedEvent> wait_fi_event,
+                                  u64 wait_fi_val,
+                                  bool is_3ds_commit) {
     std::scoped_lock lock{submit_mutex};
     if (backgrounded.load(std::memory_order_acquire) || !instance.IsMetal4Active()) {
         return 0u;
@@ -1119,10 +1122,14 @@ u64 Scheduler::SubmitFiOffscreen4(const std::function<void(id)>& encode_cb,
             [p_cb endCommandBuffer];
             instance.CommitResidencyIfNeeded();
             MTL4CommitOptions* opts = static_cast<MTL4CommitOptions*>(
-                master_semaphore->MakeCommitOptions4(0, true));
+                master_semaphore->MakeCommitOptions4(0, true, is_3ds_commit));
             if (wait_consumed_event && wait_consumed_val > 0 &&
                 wait_consumed_event.signaledValue < wait_consumed_val) {
                 [q4 waitForEvent:wait_consumed_event value:wait_consumed_val];
+            }
+            if (wait_fi_event && wait_fi_val > 0 &&
+                wait_fi_event.signaledValue < wait_fi_val) {
+                [q4 waitForEvent:wait_fi_event value:wait_fi_val];
             }
             id<MTL4CommandBuffer> cbs[1] = {p_cb};
             [q4 commit:cbs count:1 options:opts];
@@ -1146,6 +1153,9 @@ u64 Scheduler::SubmitFiOffscreen4(const std::function<void(id)>& encode_cb,
     (void)signal_ready_event;
     (void)signal_ready_val;
     (void)label;
+    (void)wait_fi_event;
+    (void)wait_fi_val;
+    (void)is_3ds_commit;
 #endif
     return 0u;
 }
@@ -1337,30 +1347,37 @@ void Scheduler::LimitFramesInFlight(u32 max_in_flight) {
     if (frame_tick_count > clamped) {
         const u32 target_slot = (frame_tick_count - 1u - clamped) % frame_ticks.size();
         const u64 target = frame_ticks[target_slot];
-        if (target > 0 && !master_semaphore->IsFree(target)) {
-            master_semaphore->Wait(target, WaitReason::LimitInFlight);
-        }
         if (instance.IsMetal4Active()) {
-            // Under decoupled Metal 4 async FI (SubmitFiOffscreen4), CB1 runs offscreen on q4
-            // with zero drawable wait right after 3DS rendering; pacing its tick at depth
-            // `clamped` keeps 2 full frames queued on q4 without letting EmuThread overrun by
-            // 2.5 frames and stall inside Surface::RotateSlot(). Zero effect when FI is OFF.
+            // Wait on the later offscreen FI/compose tick FIRST: since `fi_target` follows
+            // `target` on q4, the subsequent `IsFree(target)` check is already satisfied,
+            // collapsing two serial sync waits per frame into a single wait.
             const u64 fi_target = fi_offscreen_frame_ticks[target_slot];
-            if (fi_target > 0 && fi_target < last_fi_offscreen_ptick4 &&
-                !IsPresentFree(fi_target)) {
-                WaitPresent4(fi_target, WaitReason::LimitInFlight);
-            } else if (target == last_submitted_tick) {
-                const u32 present_clamped =
-                    std::min<u32>(clamped + 1u, static_cast<u32>(present_frame_ticks.size() - 1u));
-                if (frame_tick_count > present_clamped) {
-                    const u32 pslot =
-                        (frame_tick_count - 1u - present_clamped) % present_frame_ticks.size();
-                    const u64 ptarget = present_frame_ticks[pslot];
-                    if (ptarget > 0 && !IsPresentFree(ptarget)) {
-                        WaitPresent4(ptarget, WaitReason::LimitInFlight);
+            if (fi_target > 0 && fi_target < last_fi_offscreen_ptick4) {
+                if (!IsPresentFree(fi_target)) {
+                    WaitPresent4(fi_target, WaitReason::LimitInFlight);
+                }
+                if (target > 0 && !master_semaphore->IsFree(target)) {
+                    master_semaphore->Wait(target, WaitReason::LimitInFlight);
+                }
+            } else {
+                if (target > 0 && !master_semaphore->IsFree(target)) {
+                    master_semaphore->Wait(target, WaitReason::LimitInFlight);
+                }
+                if (target == last_submitted_tick) {
+                    const u32 present_clamped = std::min<u32>(
+                        clamped + 1u, static_cast<u32>(present_frame_ticks.size() - 1u));
+                    if (frame_tick_count > present_clamped) {
+                        const u32 pslot =
+                            (frame_tick_count - 1u - present_clamped) % present_frame_ticks.size();
+                        const u64 ptarget = present_frame_ticks[pslot];
+                        if (ptarget > 0 && !IsPresentFree(ptarget)) {
+                            WaitPresent4(ptarget, WaitReason::LimitInFlight);
+                        }
                     }
                 }
             }
+        } else if (target > 0 && !master_semaphore->IsFree(target)) {
+            master_semaphore->Wait(target, WaitReason::LimitInFlight);
         }
     }
 }

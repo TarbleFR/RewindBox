@@ -658,7 +658,21 @@ fragment half4 azahar_fg_copy_cut_frag(
     if (scene_cut[0] != 0u) {
         return native_tex.sample(pt, in.uv);
     }
-    return mid_tex.sample(lin, in.uv);
+    // CAS-lite 5-tap sharpening strictly clamped inside local neighborhood [lo, hi] to
+    // recover crispness on 1/2 -> 1/1 interpolated frames with zero subtitle/UI haloing.
+    const float2 inv_sz = float2(1.0f / max(float(mid_tex.get_width()), 1.0f),
+                                 1.0f / max(float(mid_tex.get_height()), 1.0f));
+    const half3 c = mid_tex.sample(lin, in.uv).rgb;
+    const half3 n = mid_tex.sample(lin, in.uv + float2(0.0f, -inv_sz.y)).rgb;
+    const half3 s = mid_tex.sample(lin, in.uv + float2(0.0f, inv_sz.y)).rgb;
+    const half3 e = mid_tex.sample(lin, in.uv + float2(inv_sz.x, 0.0f)).rgb;
+    const half3 w = mid_tex.sample(lin, in.uv + float2(-inv_sz.x, 0.0f)).rgb;
+    const half3 lo = min(c, min(min(n, s), min(e, w)));
+    const half3 hi = max(c, max(max(n, s), max(e, w)));
+    const half3 wt = sqrt(saturate(min(lo, 1.0h - hi) / max(hi, half3(1e-3h)))) * (-0.14h);
+    const half3 out_rgb =
+        clamp((c + wt * (n + s + e + w)) / max(1.0h + 4.0h * wt, half3(1e-3h)), lo, hi);
+    return half4(out_rgb, 1.0h);
 }
 
 // Single-pass 1/2 color + 1/4 and 1/16 luminance pyramid using hardware bilinear 2x2 taps.
@@ -815,6 +829,7 @@ kernel void azahar_fg_block_match_fine(
 
     threadgroup half blk[64];
     threadgroup half win[16 * 16];
+    threadgroup float tg_sad[64];
     threadgroup uint sg_best[4];
     threadgroup float sg_zsad[4];
 
@@ -869,6 +884,7 @@ kernel void azahar_fg_block_match_fine(
                    half4(win[wi + 4], win[wi + 5], win[wi + 6], win[wi + 7]));
     }
     const float sad = float(acc.x + acc.y + acc.z + acc.w);
+    tg_sad[t.y * 8u + t.x] = sad;
     uint key = (as_type<uint>(sad) & ~0x3FFu) | (t.y << 5u) | t.x;
     key = simd_min(key);
     if (sl == 0u) sg_best[sg] = key;
@@ -878,15 +894,36 @@ kernel void azahar_fg_block_match_fine(
     if (sg == 0u) {
         const uint k2 = simd_min(sl < sg_count ? sg_best[sl] : 0xFFFFFFFFu);
         if (sl == 0u) {
-            const int dx = int(k2 & 31u) - 4;
-            const int dy = int((k2 >> 5u) & 31u) - 4;
+            const uint best_tx = k2 & 31u;
+            const uint best_ty = (k2 >> 5u) & 31u;
+            const int dx = int(best_tx) - 4;
+            const int dy = int(best_ty) - 4;
             float best = as_type<float>(k2 & ~0x3FFu);
-            int2 vec = pred_off + int2(dx, dy);
+            float2 fvec = float2(pred_off + int2(dx, dy));
             if (zsad <= best * 1.04f + 0.08f) {
-                vec = int2(0);
+                fvec = float2(0.0f);
                 best = zsad;
+            } else {
+                // Zero-extra-read 1D parabolic sub-pixel refinement from threadgroup SAD grid.
+                const float sC = tg_sad[best_ty * 8u + best_tx];
+                if (best_tx > 0u && best_tx < 7u) {
+                    const float sL = tg_sad[best_ty * 8u + (best_tx - 1u)];
+                    const float sR = tg_sad[best_ty * 8u + (best_tx + 1u)];
+                    const float denom = sL + sR - 2.0f * sC;
+                    if (denom > 1e-4f) {
+                        fvec.x += clamp(0.5f * (sL - sR) / denom, -0.5f, 0.5f);
+                    }
+                }
+                if (best_ty > 0u && best_ty < 7u) {
+                    const float sU = tg_sad[(best_ty - 1u) * 8u + best_tx];
+                    const float sD = tg_sad[(best_ty + 1u) * 8u + best_tx];
+                    const float denom = sU + sD - 2.0f * sC;
+                    if (denom > 1e-4f) {
+                        fvec.y += clamp(0.5f * (sU - sD) / denom, -0.5f, 0.5f);
+                    }
+                }
             }
-            out_mv[b.y * p.block_grid.x + b.x] = float2(vec);
+            out_mv[b.y * p.block_grid.x + b.x] = fvec;
             if ((best * (1.0f / 64.0f)) > 0.16f) {
                 atomic_fetch_add_explicit(cut_blocks, 1u, memory_order_relaxed);
             }
@@ -894,7 +931,7 @@ kernel void azahar_fg_block_match_fine(
     }
 }
 
-// Bilinearly writes block motion vectors to 1/4-res RG16Float motionTexture and sets scene_cut flag.
+// Photometric edge-aware bilateral upsampling of block motion vectors to 1/4-res RG16Float.
 kernel void azahar_fg_upsample_mv(
     device const float2* fine_mv [[buffer(0)]],
     device const uint* cut_blocks [[buffer(1)]],
@@ -902,7 +939,7 @@ kernel void azahar_fg_upsample_mv(
     constant uint4& dims [[buffer(3)]],
     texture2d<half, access::write> mv_tex [[texture(0)]],
     texture2d<half, access::read> cur_luma4 [[texture(1)]],
-    texture2d<half, access::read> prev_luma4 [[texture(2)]],
+    texture2d<half, access::sample> prev_luma4 [[texture(2)]],
     uint2 gid [[thread_position_in_grid]]) {
     const uint mw = dims.x, mh = dims.y, bx = dims.z, by = dims.w;
     if (gid.x == 0u && gid.y == 0u) {
@@ -910,12 +947,16 @@ kernel void azahar_fg_upsample_mv(
         scene_cut[0] = (cut_blocks[0] * 100u >= total * 45u) ? 1u : 0u;
     }
     if (gid.x >= mw || gid.y >= mh) return;
+    constexpr sampler lin(coord::pixel, address::clamp_to_edge, filter::linear);
+    const float2 base_p = float2(gid) + 0.5f;
+    const half cur_y = cur_luma4.read(gid).r;
+    const half prev_y = prev_luma4.sample(lin, base_p).r;
     // Zero motion on static texels (HUD/menus/text) before fetching 4 fine_mv entries.
-    if (abs(cur_luma4.read(gid).r - prev_luma4.read(gid).r) < 0.006h) {
+    if (abs(cur_y - prev_y) < 0.006h) {
         mv_tex.write(half4(0.0h), gid);
         return;
     }
-    const float2 fpos = (float2(gid) + 0.5f) * 0.125f - 0.5f;
+    const float2 fpos = base_p * 0.125f - 0.5f;
     const int2 p0 = clamp(int2(floor(fpos)), int2(0), int2(int(bx) - 1, int(by) - 1));
     const int2 p1 = min(p0 + 1, int2(int(bx) - 1, int(by) - 1));
     const float2 frac = clamp(fpos - float2(p0), 0.0f, 1.0f);
@@ -923,7 +964,17 @@ kernel void azahar_fg_upsample_mv(
     const float2 v10 = fine_mv[p0.y * int(bx) + p1.x];
     const float2 v01 = fine_mv[p1.y * int(bx) + p0.x];
     const float2 v11 = fine_mv[p1.y * int(bx) + p1.x];
-    const float2 mv = mix(mix(v00, v10, frac.x), mix(v01, v11, frac.x), frac.y);
+    const float cy = float(cur_y);
+    const float w00 = ((1.0f - frac.x) * (1.0f - frac.y)) /
+                      (abs(cy - float(prev_luma4.sample(lin, base_p + v00).r)) + 0.015f);
+    const float w10 = (frac.x * (1.0f - frac.y)) /
+                      (abs(cy - float(prev_luma4.sample(lin, base_p + v10).r)) + 0.015f);
+    const float w01 = ((1.0f - frac.x) * frac.y) /
+                      (abs(cy - float(prev_luma4.sample(lin, base_p + v01).r)) + 0.015f);
+    const float w11 = (frac.x * frac.y) /
+                      (abs(cy - float(prev_luma4.sample(lin, base_p + v11).r)) + 0.015f);
+    const float wsum = max(w00 + w10 + w01 + w11, 1e-5f);
+    const float2 mv = (v00 * w00 + v10 * w10 + v01 * w01 + v11 * w11) / wsum;
     mv_tex.write(half4(half(mv.x), half(mv.y), 0.0h, 0.0h), gid);
 }
 
