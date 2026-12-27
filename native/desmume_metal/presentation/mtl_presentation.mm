@@ -188,6 +188,13 @@ struct NdsCaptureBlendUniforms {
     uint32_t pad2;
 };
 
+struct NdsVec2DPlanParams {
+    uint32_t alphaOverlay;
+    uint32_t softPixels;
+    uint32_t pad0;
+    uint32_t pad1;
+};
+
 struct NdsFGMatchParams {
     uint32_t cur_w, cur_h;
     uint32_t bx, by;
@@ -301,6 +308,7 @@ MetalPresenter::~MetalPresenter() {
         }
     }
     ReleaseDirectPrecompTex(-1);
+    ReleaseVec2DPlanTextures();
     InvalidateVramCaptureTargets(true);
     {
         std::lock_guard<std::mutex> clk(captureMutex_);
@@ -445,6 +453,7 @@ void MetalPresenter::WarmupPipelines() {
 void MetalPresenter::EvictTransientTargets() {
     ReleaseFrameInterpResources();
     ReleaseDirectPrecompTex(-1);
+    ReleaseVec2DPlanTextures();
     InvalidateVramCaptureTargets(true);
     for (int i = 0; i < 2; ++i) {
         if (mfxOutTex_[i] && rt_) rt_->UntrackAndDeferRelease(mfxOutTex_[i]);
@@ -800,11 +809,15 @@ bool MetalPresenter::EnsurePipelines() {
     presentPso_                = makeRenderFmt(@"nds_present_vertex", @"nds_present_fragment", MTLPixelFormatBGRA8Unorm);
     presentFastPso_            = makeRenderFmt(@"nds_present_vertex", @"nds_present_copy_fast_fragment", MTLPixelFormatBGRA8Unorm);
     presentVec2DFastPso_       = makeRenderFmt(@"nds_present_vertex", @"nds_present_vector2d_fast_fragment", MTLPixelFormatBGRA8Unorm);
+    presentVec2DPlanPso_       = makeRenderFmt(@"nds_present_vertex", @"nds_present_vector2d_plan_fragment", MTLPixelFormatBGRA8Unorm);
     directPresentPso_          = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_fragment", MTLPixelFormatBGRA8Unorm);
     directPresentFastPso_      = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_fast_fragment", MTLPixelFormatBGRA8Unorm);
     directPresentBaseVec2DPso_ = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_base_vec2d_fragment", MTLPixelFormatBGRA8Unorm);
     directPresentOverVec2DPso_ = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_over_vec2d_fragment", MTLPixelFormatBGRA8Unorm);
-    directPrecompPso_       = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_fast_fragment", MTLPixelFormatRGBA8Unorm);
+    directPresentBaseVec2DPlanPso_ = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_base_vec2d_plan_fragment", MTLPixelFormatBGRA8Unorm);
+    directPresentOverVec2DPlanPso_ = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_over_vec2d_plan_fragment", MTLPixelFormatBGRA8Unorm);
+    vec2dPlanPso_              = makeCompute(@"nds_vec2d_plan_kernel");
+    directPrecompPso_          = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_fast_fragment", MTLPixelFormatRGBA8Unorm);
     directPrecompFilterPso_ = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_fragment", MTLPixelFormatRGBA8Unorm);
     if (!directPrecompPso_) {
         directPrecompPso_ = directPrecompFilterPso_;
@@ -902,6 +915,7 @@ MetalPresenter::DirectScreenBinding MetalPresenter::UploadDirectPlanes(int ringS
     bind.lineBuf = directLineBuf_[ringSlot][r];
     bind.width3D = w;
     bind.height3D = h;
+    bind.ringIdx = r;
     return bind;
 }
 
@@ -934,6 +948,150 @@ void MetalPresenter::ReleaseDirectPrecompTex(int slot) {
         directPrecompW_[s] = 0;
         directPrecompH_[s] = 0;
     }
+}
+
+id<MTLTexture> MetalPresenter::EnsureVec2DPlanTex(id<MTLTexture>& slotTex, NSString* label) {
+    if (slotTex) return slotTex;
+    if (!device_) return nil;
+    slotTex = MakePrivateTex(
+        device_, rt_, MTLPixelFormatR8Uint, 512u, 384u,
+        MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, label);
+    return slotTex;
+}
+
+void MetalPresenter::ReleaseVec2DPlanTextures() {
+    auto rel = [&](id<MTLTexture>& t) {
+        if (t && rt_) rt_->UntrackAndDeferRelease(t);
+        t = nil;
+    };
+    for (int s = 0; s < 2; ++s) {
+        for (int r = 0; r < 2; ++r) {
+            rel(vec2dDirectUnderPlanTex_[s][r]);
+            rel(vec2dDirectOverPlanTex_[s][r]);
+            rel(vec2dScreenPlanTex_[s][r]);
+        }
+        vec2dScreenPlanRing_[s] = 0;
+        vec2dScreenPlanSrc_[s] = nil;
+        vec2dScreenPlanSoft_[s] = false;
+        vec2dScreenPlanValid_[s] = false;
+    }
+}
+
+bool MetalPresenter::EncodeVec2DPlanPass(FramePacket& pkt,
+                                         DirectScreenBinding* directBinds,
+                                         id<MTLTexture> topSrc, bool topChanged, bool topUsePlan,
+                                         id<MTLTexture> botSrc, bool botChanged, bool botUsePlan,
+                                         bool softPixels,
+                                         id<MTLTexture>& outTopPlan,
+                                         id<MTLTexture>& outBotPlan) {
+    outTopPlan = nil;
+    outBotPlan = nil;
+    if (!vec2dPlanPso_ || !rt_) return false;
+
+    struct PlanJob {
+        id<MTLTexture> srcTex = nil;
+        id<MTLTexture> dstPlan = nil;
+        uint32_t alphaOverlay = 0;
+    };
+    PlanJob jobs[4];
+    int jobCount = 0;
+
+    id<MTLTexture> srcs[2] = {topSrc, botSrc};
+    const bool changed[2] = {topChanged, botChanged};
+    const bool want[2] = {topUsePlan, botUsePlan};
+    id<MTLTexture>* outs[2] = {&outTopPlan, &outBotPlan};
+
+    for (int s = 0; s < 2; ++s) {
+        if (directBinds) {
+            directBinds[s].underPlanTex = nil;
+            directBinds[s].overPlanTex = nil;
+        }
+        if (!want[s]) continue;
+        if (directBinds && directBinds[s].active && directBinds[s].underTex && directBinds[s].overTex) {
+            const uint32_t r = directBinds[s].ringIdx & 1u;
+            id<MTLTexture> uPlan = EnsureVec2DPlanTex(
+                vec2dDirectUnderPlanTex_[s][r],
+                [NSString stringWithFormat:@"DesmumeMetal.Vec2DPlan.Under.%d.%u", s, r]);
+            id<MTLTexture> oPlan = EnsureVec2DPlanTex(
+                vec2dDirectOverPlanTex_[s][r],
+                [NSString stringWithFormat:@"DesmumeMetal.Vec2DPlan.Over.%d.%u", s, r]);
+            if (uPlan && oPlan) {
+                directBinds[s].underPlanTex = uPlan;
+                directBinds[s].overPlanTex = oPlan;
+                jobs[jobCount++] = {directBinds[s].underTex, uPlan, 0u};
+                jobs[jobCount++] = {directBinds[s].overTex, oPlan, 1u};
+            }
+        } else if (srcs[s] && srcs[s].width == 256u && srcs[s].height == 192u) {
+            const bool needUpdate = !vec2dScreenPlanValid_[s] || changed[s] ||
+                                    vec2dScreenPlanSrc_[s] != srcs[s] ||
+                                    vec2dScreenPlanSoft_[s] != softPixels;
+            if (needUpdate) {
+                const uint32_t nextRing = vec2dScreenPlanValid_[s] ? (vec2dScreenPlanRing_[s] ^ 1u) : 0u;
+                id<MTLTexture> pTex = EnsureVec2DPlanTex(
+                    vec2dScreenPlanTex_[s][nextRing],
+                    [NSString stringWithFormat:@"DesmumeMetal.Vec2DPlan.Scr.%d.%u", s, nextRing]);
+                if (pTex) {
+                    vec2dScreenPlanRing_[s] = nextRing;
+                    vec2dScreenPlanSrc_[s] = srcs[s];
+                    vec2dScreenPlanSoft_[s] = softPixels;
+                    vec2dScreenPlanValid_[s] = true;
+                    jobs[jobCount++] = {srcs[s], pTex, 0u};
+                }
+            }
+            if (vec2dScreenPlanValid_[s]) {
+                *outs[s] = vec2dScreenPlanTex_[s][vec2dScreenPlanRing_[s]];
+            }
+        }
+    }
+
+    if (jobCount == 0) return false;
+    const MTLSize groups = MTLSizeMake(512u / 16u, 384u / 16u, 1u);
+    const MTLSize tg = MTLSizeMake(16u, 16u, 1u);
+
+#if DM_HAS_METAL4_SDK
+    if (pkt.useMetal4 && pkt.m4CmdBuf) {
+        if (@available(iOS 26.0, *)) {
+            id<MTL4ComputeCommandEncoder> enc =
+                [static_cast<id<MTL4CommandBuffer>>(pkt.m4CmdBuf) computeCommandEncoder];
+            if (!enc) return false;
+            enc.label = @"DesmumeMetal.Vec2DPlan4";
+            id<MTL4ArgumentTable> tc = pkt.m4ArgTableC;
+            [enc setArgumentTable:tc];
+            [enc setComputePipelineState:vec2dPlanPso_];
+            for (int i = 0; i < jobCount; ++i) {
+                NdsVec2DPlanParams pp{jobs[i].alphaOverlay, softPixels ? 1u : 0u, 0u, 0u};
+                UniformSlice sl = rt_->AllocUniform(pkt.slotIndex, sizeof(pp));
+                if (!sl.cpuPtr) continue;
+                std::memcpy(sl.cpuPtr, &pp, sizeof(pp));
+                [tc setTexture:jobs[i].srcTex.gpuResourceID atIndex:0];
+                [tc setTexture:jobs[i].dstPlan.gpuResourceID atIndex:1];
+                [tc setAddress:sl.gpuAddress atIndex:0];
+                [enc dispatchThreadgroups:groups threadsPerThreadgroup:tg];
+            }
+            [enc barrierAfterStages:MTLStageDispatch
+                  beforeQueueStages:MTLStageFragment
+                  visibilityOptions:MTL4VisibilityOptionDevice];
+            [enc endEncoding];
+            return true;
+        }
+    }
+#endif
+    if (pkt.m3CmdBuf) {
+        id<MTLComputeCommandEncoder> enc = [pkt.m3CmdBuf computeCommandEncoder];
+        if (!enc) return false;
+        enc.label = @"DesmumeMetal.Vec2DPlan3";
+        [enc setComputePipelineState:vec2dPlanPso_];
+        for (int i = 0; i < jobCount; ++i) {
+            NdsVec2DPlanParams pp{jobs[i].alphaOverlay, softPixels ? 1u : 0u, 0u, 0u};
+            [enc setTexture:jobs[i].srcTex atIndex:0];
+            [enc setTexture:jobs[i].dstPlan atIndex:1];
+            [enc setBytes:&pp length:sizeof(pp) atIndex:0];
+            [enc dispatchThreadgroups:groups threadsPerThreadgroup:tg];
+        }
+        [enc endEncoding];
+        return true;
+    }
+    return false;
 }
 
 void MetalPresenter::EncodeDirectPrecompPass(FramePacket& pkt,
@@ -1428,6 +1586,16 @@ void MetalPresenter::ReleaseScreenSlot(int slot) {
     compactCacheH_[slot] = 0;
     lastTiledTex_[slot] = nil;
     mfxOutValid_[slot] = false;
+    for (int r = 0; r < 2; ++r) {
+        if (vec2dScreenPlanTex_[slot][r] && rt_) {
+            rt_->UntrackAndDeferRelease(vec2dScreenPlanTex_[slot][r]);
+        }
+        vec2dScreenPlanTex_[slot][r] = nil;
+    }
+    vec2dScreenPlanRing_[slot] = 0;
+    vec2dScreenPlanSrc_[slot] = nil;
+    vec2dScreenPlanSoft_[slot] = false;
+    vec2dScreenPlanValid_[slot] = false;
 }
 
 id<MTLTexture> MetalPresenter::UploadScreenTexture(int slot,
@@ -2101,7 +2269,9 @@ void MetalPresenter::EncodeComposePass(FramePacket& pkt,
                                        bool needSpatialBarrier,
                                        const DirectScreenBinding* topDirect,
                                        const DirectScreenBinding* botDirect,
-                                       uint32_t rotMode) {
+                                       uint32_t rotMode,
+                                       id<MTLTexture> topPlan,
+                                       id<MTLTexture> botPlan) {
     if (!targetTex || !presentPso_) return;
 
     auto makeUniform = [&](const ScreenRectPx& r, uint32_t srcW, uint32_t srcH) -> NdsPresentUniforms {
@@ -2166,7 +2336,7 @@ void MetalPresenter::EncodeComposePass(FramePacket& pkt,
             [enc setArgumentTable:tf atStages:MTLRenderStageFragment];
             id<MTLRenderPipelineState> boundPso = nil;
 
-            auto drawOne = [&](const ScreenRectPx& r, id<MTLTexture> src, const DirectScreenBinding* direct) {
+            auto drawOne = [&](const ScreenRectPx& r, id<MTLTexture> src, const DirectScreenBinding* direct, id<MTLTexture> planTex) {
                 if (!r.visible) return;
                 const bool useDirect = direct && direct->active && direct->tex3D &&
                                        direct->underTex && direct->overTex && direct->lineBuf &&
@@ -2180,6 +2350,25 @@ void MetalPresenter::EncodeComposePass(FramePacket& pkt,
                     [tf setAddress:sl.gpuAddress atIndex:0];
                     [tf setAddress:direct->lineBuf.gpuAddress atIndex:1];
                     if (useSplitDirectVec2D) {
+                        const bool usePlanDirect = directPresentBaseVec2DPlanPso_ && directPresentOverVec2DPlanPso_ &&
+                                                   direct->underPlanTex && direct->overPlanTex;
+                        if (usePlanDirect) {
+                            if (boundPso != directPresentBaseVec2DPlanPso_) {
+                                [enc setRenderPipelineState:directPresentBaseVec2DPlanPso_];
+                                boundPso = directPresentBaseVec2DPlanPso_;
+                            }
+                            [tf setTexture:direct->tex3D.gpuResourceID atIndex:0];
+                            [tf setTexture:direct->underTex.gpuResourceID atIndex:1];
+                            [tf setTexture:direct->underPlanTex.gpuResourceID atIndex:2];
+                            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+
+                            [enc setRenderPipelineState:directPresentOverVec2DPlanPso_];
+                            boundPso = directPresentOverVec2DPlanPso_;
+                            [tf setTexture:direct->overTex.gpuResourceID atIndex:0];
+                            [tf setTexture:direct->overPlanTex.gpuResourceID atIndex:1];
+                            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+                            return;
+                        }
                         if (boundPso != directPresentBaseVec2DPso_) {
                             [enc setRenderPipelineState:directPresentBaseVec2DPso_];
                             boundPso = directPresentBaseVec2DPso_;
@@ -2205,9 +2394,12 @@ void MetalPresenter::EncodeComposePass(FramePacket& pkt,
                     return;
                 }
                 if (!src) return;
-                if (boundPso != activePresentPso) {
-                    [enc setRenderPipelineState:activePresentPso];
-                    boundPso = activePresentPso;
+                const bool usePlan2D = useVec2DNeutral && presentVec2DPlanPso_ && planTex &&
+                                       src.width == 256u && src.height == 192u;
+                id<MTLRenderPipelineState> targetPso = usePlan2D ? presentVec2DPlanPso_ : activePresentPso;
+                if (boundPso != targetPso) {
+                    [enc setRenderPipelineState:targetPso];
+                    boundPso = targetPso;
                 }
                 NdsPresentUniforms u = makeUniform(r, uint32_t(src.width), uint32_t(src.height));
                 UniformSlice sl = rt_->AllocUniform(pkt.slotIndex, sizeof(u));
@@ -2216,10 +2408,13 @@ void MetalPresenter::EncodeComposePass(FramePacket& pkt,
                 [tv setAddress:sl.gpuAddress atIndex:0];
                 [tf setAddress:sl.gpuAddress atIndex:0];
                 [tf setTexture:src.gpuResourceID atIndex:0];
+                if (usePlan2D) {
+                    [tf setTexture:planTex.gpuResourceID atIndex:1];
+                }
                 [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
             };
-            drawOne(topRect, topSrc, topDirect);
-            drawOne(botRect, botSrc, botDirect);
+            drawOne(topRect, topSrc, topDirect, topPlan);
+            drawOne(botRect, botSrc, botDirect, botPlan);
             [enc endEncoding];
             return;
         }
@@ -2235,7 +2430,7 @@ void MetalPresenter::EncodeComposePass(FramePacket& pkt,
         if (!enc) return;
         enc.label = @"DesmumeMetal.Compose3";
         id<MTLRenderPipelineState> boundPso = nil;
-        auto drawOne = [&](const ScreenRectPx& r, id<MTLTexture> src, const DirectScreenBinding* direct) {
+        auto drawOne = [&](const ScreenRectPx& r, id<MTLTexture> src, const DirectScreenBinding* direct, id<MTLTexture> planTex) {
             if (!r.visible) return;
             const bool useDirect = direct && direct->active && direct->tex3D &&
                                    direct->underTex && direct->overTex && direct->lineBuf &&
@@ -2246,6 +2441,25 @@ void MetalPresenter::EncodeComposePass(FramePacket& pkt,
                 [enc setFragmentBytes:&u length:sizeof(u) atIndex:0];
                 [enc setFragmentBuffer:direct->lineBuf offset:0 atIndex:1];
                 if (useSplitDirectVec2D) {
+                    const bool usePlanDirect = directPresentBaseVec2DPlanPso_ && directPresentOverVec2DPlanPso_ &&
+                                               direct->underPlanTex && direct->overPlanTex;
+                    if (usePlanDirect) {
+                        if (boundPso != directPresentBaseVec2DPlanPso_) {
+                            [enc setRenderPipelineState:directPresentBaseVec2DPlanPso_];
+                            boundPso = directPresentBaseVec2DPlanPso_;
+                        }
+                        [enc setFragmentTexture:direct->tex3D atIndex:0];
+                        [enc setFragmentTexture:direct->underTex atIndex:1];
+                        [enc setFragmentTexture:direct->underPlanTex atIndex:2];
+                        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+
+                        [enc setRenderPipelineState:directPresentOverVec2DPlanPso_];
+                        boundPso = directPresentOverVec2DPlanPso_;
+                        [enc setFragmentTexture:direct->overTex atIndex:0];
+                        [enc setFragmentTexture:direct->overPlanTex atIndex:1];
+                        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+                        return;
+                    }
                     if (boundPso != directPresentBaseVec2DPso_) {
                         [enc setRenderPipelineState:directPresentBaseVec2DPso_];
                         boundPso = directPresentBaseVec2DPso_;
@@ -2271,18 +2485,24 @@ void MetalPresenter::EncodeComposePass(FramePacket& pkt,
                 return;
             }
             if (!src) return;
-            if (boundPso != activePresentPso) {
-                [enc setRenderPipelineState:activePresentPso];
-                boundPso = activePresentPso;
+            const bool usePlan2D = useVec2DNeutral && presentVec2DPlanPso_ && planTex &&
+                                   src.width == 256u && src.height == 192u;
+            id<MTLRenderPipelineState> targetPso = usePlan2D ? presentVec2DPlanPso_ : activePresentPso;
+            if (boundPso != targetPso) {
+                [enc setRenderPipelineState:targetPso];
+                boundPso = targetPso;
             }
             NdsPresentUniforms u = makeUniform(r, uint32_t(src.width), uint32_t(src.height));
             [enc setVertexBytes:&u length:sizeof(u) atIndex:0];
             [enc setFragmentBytes:&u length:sizeof(u) atIndex:0];
             [enc setFragmentTexture:src atIndex:0];
+            if (usePlan2D) {
+                [enc setFragmentTexture:planTex atIndex:1];
+            }
             [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
         };
-        drawOne(topRect, topSrc, topDirect);
-        drawOne(botRect, botSrc, botDirect);
+        drawOne(topRect, topSrc, topDirect, topPlan);
+        drawOne(botRect, botSrc, botDirect, botPlan);
         [enc endEncoding];
     }
 }
@@ -2695,6 +2915,36 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
         encodeSpatial();
         const bool anySpatialRan = spatialRanTop || spatialRanBot;
 
+        id<MTLTexture> topPlanTex = nil;
+        id<MTLTexture> botPlanTex = nil;
+        bool ranVec2DPlan = false;
+        const bool useVec2DPlanMode =
+            IsNeutralColorGrade(cfg) && (cfg.postFilter >= NEO_NDS_POST_2D_XBRZ) &&
+            vec2dPlanPso_ != nil;
+        if (useVec2DPlanMode) {
+            const bool wantTopPlan = topRect.visible && !spatialActiveTop;
+            const bool wantBotPlan = botRect.visible && !spatialActiveBot;
+            ranVec2DPlan = EncodeVec2DPlanPass(
+                pkt, composeDirect,
+                topSrc, topChanged, wantTopPlan,
+                botSrc, botChanged, wantBotPlan,
+                cfg.postFilter >= NEO_NDS_POST_HD_SMOOTH,
+                topPlanTex, botPlanTex);
+        } else {
+            bool anyPlanAlloc = false;
+            for (int s = 0; s < 2; ++s) {
+                for (int r = 0; r < 2; ++r) {
+                    if (vec2dScreenPlanTex_[s][r] || vec2dDirectUnderPlanTex_[s][r] || vec2dDirectOverPlanTex_[s][r]) {
+                        anyPlanAlloc = true;
+                    }
+                }
+            }
+            if (anyPlanAlloc) {
+                ReleaseVec2DPlanTextures();
+            }
+        }
+        const bool needComposeBarrier = anySpatialRan || ranVec2DPlan;
+
         // 5. Path A: Genuine Apple MetalFX Frame Interpolation (iOS 26+, 120 Hz ProMotion)
         //    Decoupled Metal 4 architecture:
         //      - Offscreen queue4_: Spatial + Compose + Optical Flow + MetalFX FI into triple-buffered
@@ -2736,7 +2986,7 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
 
             // Compose native DS dual-screen frame into tight active-box composedTex (fiBoxW x fiBoxH)
             EncodeComposePass(pkt, composedTex, fiBoxW, fiBoxH, fiTopRect, fiBotRect, topSrc, botSrc, cfg,
-                              anySpatialRan, &composeDirect[0], &composeDirect[1], rotMode);
+                              needComposeBarrier, &composeDirect[0], &composeDirect[1], rotMode, topPlanTex, botPlanTex);
             // Run GPU-Direct DISPCAPCNT -> VRAM capture AFTER Compose so same-bank read sees N-1 (DS hardware order)
             if (runDirectCapture) {
                 outMetrics.didRunDirectCapture =
@@ -3138,7 +3388,7 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
             outMetrics.nextDrawable1Ms = (CACurrentMediaTime() - nd1T0) * 1000.0;
             if (drawable) {
                 EncodeComposePass(pkt, drawable.texture, surfW, surfH, topRect, botRect, topSrc, botSrc, cfg,
-                                  anySpatialRan, &composeDirect[0], &composeDirect[1], rotMode);
+                                  needComposeBarrier, &composeDirect[0], &composeDirect[1], rotMode, topPlanTex, botPlanTex);
             }
             // Optional AirPlay external display mirror
             id<CAMetalDrawable> extDrawable = extLayer ? [extLayer nextDrawable] : nil;
@@ -3149,7 +3399,7 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                 uint32_t extRot = 0u;
                 ComputeLayout(ew, eh, false, cfg, et, eb, false, nullptr, nullptr, &extRot);
                 EncodeComposePass(pkt, extDrawable.texture, ew, eh, et, eb, topSrc, botSrc, cfg,
-                                  anySpatialRan, &composeDirect[0], &composeDirect[1], extRot);
+                                  needComposeBarrier, &composeDirect[0], &composeDirect[1], extRot, topPlanTex, botPlanTex);
             }
             if (runDirectCapture) {
                 outMetrics.didRunDirectCapture =

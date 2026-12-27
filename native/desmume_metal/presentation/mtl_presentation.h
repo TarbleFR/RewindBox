@@ -151,9 +151,12 @@ private:
         id<MTLTexture> tex3D = nil;
         id<MTLTexture> underTex = nil;
         id<MTLTexture> overTex = nil;
+        id<MTLTexture> underPlanTex = nil;
+        id<MTLTexture> overPlanTex = nil;
         id<MTLBuffer> lineBuf = nil;
         uint32_t width3D = 0;
         uint32_t height3D = 0;
+        uint32_t ringIdx = 0;
     };
 
     bool EnsurePipelines();
@@ -165,6 +168,15 @@ private:
                                            const void* line3D);
     id<MTLTexture> EnsureDirectPrecompTex(int slot, uint32_t w, uint32_t h);
     void ReleaseDirectPrecompTex(int slot = -1);
+    id<MTLTexture> EnsureVec2DPlanTex(id<MTLTexture>& slotTex, NSString* label);
+    void ReleaseVec2DPlanTextures();
+    bool EncodeVec2DPlanPass(FramePacket& pkt,
+                             DirectScreenBinding* directBinds,
+                             id<MTLTexture> topSrc, bool topChanged, bool topUsePlan,
+                             id<MTLTexture> botSrc, bool botChanged, bool botUsePlan,
+                             bool softPixels,
+                             id<MTLTexture>& outTopPlan,
+                             id<MTLTexture>& outBotPlan);
     void EncodeDirectPrecompPass(FramePacket& pkt,
                                  id<MTLTexture> dstTex,
                                  const DirectScreenBinding& bind,
@@ -204,7 +216,9 @@ private:
                            bool needSpatialBarrier,
                            const DirectScreenBinding* topDirect = nullptr,
                            const DirectScreenBinding* botDirect = nullptr,
-                           uint32_t rotMode = 0u);
+                           uint32_t rotMode = 0u,
+                           id<MTLTexture> topPlan = nil,
+                           id<MTLTexture> botPlan = nil);
 
     void RecordPresented(uint32_t presentedCount, uint32_t interpolatedCount);
 
@@ -234,10 +248,14 @@ private:
     id<MTLRenderPipelineState> presentPso_ = nil;
     id<MTLRenderPipelineState> presentFastPso_ = nil;
     id<MTLRenderPipelineState> presentVec2DFastPso_ = nil;
+    id<MTLRenderPipelineState> presentVec2DPlanPso_ = nil;
     id<MTLRenderPipelineState> directPresentPso_ = nil;
     id<MTLRenderPipelineState> directPresentFastPso_ = nil;
     id<MTLRenderPipelineState> directPresentBaseVec2DPso_ = nil;
     id<MTLRenderPipelineState> directPresentOverVec2DPso_ = nil;
+    id<MTLRenderPipelineState> directPresentBaseVec2DPlanPso_ = nil;
+    id<MTLRenderPipelineState> directPresentOverVec2DPlanPso_ = nil;
+    id<MTLComputePipelineState> vec2dPlanPso_ = nil;
     id<MTLRenderPipelineState> directPrecompPso_ = nil;
     id<MTLRenderPipelineState> directPrecompFilterPso_ = nil;
     id<MTLRenderPipelineState> capture3DCopyPso_ = nil;
@@ -278,6 +296,15 @@ private:
     id<MTLTexture> directPrecompTex_[2] = {nil, nil};
     uint32_t directPrecompW_[2] = {0, 0};
     uint32_t directPrecompH_[2] = {0, 0};
+
+    // Pre-classified 512x384 R8Uint Vector-2D / Flex Font quadrant plans (lazy, double-buffered)
+    id<MTLTexture> vec2dDirectUnderPlanTex_[2][2] = {{nil, nil}, {nil, nil}};
+    id<MTLTexture> vec2dDirectOverPlanTex_[2][2] = {{nil, nil}, {nil, nil}};
+    id<MTLTexture> vec2dScreenPlanTex_[2][2] = {{nil, nil}, {nil, nil}};
+    uint32_t vec2dScreenPlanRing_[2] = {0, 0};
+    id<MTLTexture> vec2dScreenPlanSrc_[2] = {nil, nil};
+    bool vec2dScreenPlanSoft_[2] = {false, false};
+    bool vec2dScreenPlanValid_[2] = {false, false};
 
     // GPU-Direct DISPCAPCNT -> VRAM capture banks (0..3 = VRAM A..D), allocated lazily
     id<MTLTexture> vramCaptureTex_[4] = {nil, nil, nil, nil};
