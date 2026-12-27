@@ -351,7 +351,7 @@ std::shared_ptr<rbx_metal::StageDiskCache> OpenStageDiskCache(
     if (!forceReset && ::stat(cache->dataPath.c_str(), &st) == 0 && st.st_size > 0 &&
         static_cast<uint64_t>(st.st_size) <= kMaxStageDataFileBytes) {
         existingFileSize = static_cast<uint64_t>(st.st_size);
-        NSData *idxData = [NSData dataWithContentsOfFile:indexPathNs];
+        NSData *idxData = [NSData dataWithContentsOfFile:indexPathNs options:NSDataReadingMappedIfSafe error:nil];
         if (idxData && idxData.length >= sizeof(StageDiskIndexHeader)) {
             StageDiskIndexHeader hdr{};
             std::memcpy(&hdr, idxData.bytes, sizeof(hdr));
@@ -414,13 +414,21 @@ bool TryReadStageDiskCache(
     bool haveDiskEntry = false;
     {
         std::lock_guard<std::mutex> lk(cache->mutex);
-        // Check pending in-memory writes first (not yet flushed to SSD).
+        // Check pending & flushing in-memory writes first (not yet committed to SSD index).
         for (const auto &pw : cache->pendingWrites) {
             if (pw.meta.spirvHashHi == hashHi &&
                 pw.meta.spirvHashLo == hashLo &&
                 pw.meta.spirvSize == spirvSize &&
                 pw.meta.compileFlags == compileFlags) {
                 return DeserializeStageBlob(pw.blob.data(), pw.blob.size(), outPayload);
+            }
+        }
+        for (const auto &fw : cache->flushingWrites) {
+            if (fw.meta.spirvHashHi == hashHi &&
+                fw.meta.spirvHashLo == hashLo &&
+                fw.meta.spirvSize == spirvSize &&
+                fw.meta.compileFlags == compileFlags) {
+                return DeserializeStageBlob(fw.blob.data(), fw.blob.size(), outPayload);
             }
         }
         auto it = cache->index.find(hashHi);
@@ -513,6 +521,15 @@ bool TryReadStageDiskMeta(
                 pw.meta.compileFlags == compileFlags) {
                 return DeserializeStageMetaHeader(
                     pw.blob.data(), pw.blob.size(), outFirstVbSlot, outMslHash, outEntryName);
+            }
+        }
+        for (const auto &fw : cache->flushingWrites) {
+            if (fw.meta.spirvHashHi == hashHi &&
+                fw.meta.spirvHashLo == hashLo &&
+                fw.meta.spirvSize == spirvSize &&
+                fw.meta.compileFlags == compileFlags) {
+                return DeserializeStageMetaHeader(
+                    fw.blob.data(), fw.blob.size(), outFirstVbSlot, outMslHash, outEntryName);
             }
         }
         auto it = cache->index.find(hashHi);
@@ -617,6 +634,12 @@ void QueueStageDiskCacheWrite(
                 return;
             }
         }
+        for (const auto &fw : cache->flushingWrites) {
+            if (fw.meta.spirvHashHi == hashHi && fw.meta.spirvHashLo == hashLo &&
+                fw.meta.spirvSize == spirvSize && fw.meta.compileFlags == compileFlags) {
+                return;
+            }
+        }
         rbx_metal::PendingStageDiskRecord rec;
         rec.meta.spirvHashHi = hashHi;
         rec.meta.spirvHashLo = hashLo;
@@ -657,6 +680,9 @@ void FlushStageDiskCache(const std::shared_ptr<rbx_metal::StageDiskCache> &cache
         std::lock_guard<std::mutex> lk(cache->mutex);
         if (cache->pendingWrites.empty() || cache->readFd < 0) return;
         batch.swap(cache->pendingWrites);
+        // Keep a read-only snapshot visible in flushingWrites during disk I/O so concurrent
+        // lookups never suffer false misses or queue duplicate writes.
+        cache->flushingWrites = batch;
         cache->pendingBytes = 0u;
         cache->pendingCount.store(0u, std::memory_order_release);
         fd = cache->readFd;
@@ -667,8 +693,13 @@ void FlushStageDiskCache(const std::shared_ptr<rbx_metal::StageDiskCache> &cache
 
     std::vector<rbx_metal::StageDiskIndexRecord> committed;
     committed.reserve(batch.size());
-    for (auto &rec : batch) {
-        if (writeOffset + rec.blob.size() > kMaxStageDataFileBytes) break;
+    size_t failedIdx = batch.size();
+    for (size_t bi = 0u; bi < batch.size(); ++bi) {
+        auto &rec = batch[bi];
+        if (writeOffset + rec.blob.size() > kMaxStageDataFileBytes) {
+            failedIdx = bi;
+            break;
+        }
         size_t written = 0u;
         bool ok = true;
         while (written < rec.blob.size()) {
@@ -681,7 +712,10 @@ void FlushStageDiskCache(const std::shared_ptr<rbx_metal::StageDiskCache> &cache
             }
             written += static_cast<size_t>(n);
         }
-        if (!ok) break;
+        if (!ok) {
+            failedIdx = bi;
+            break;
+        }
         rec.meta.fileOffset = writeOffset;
         writeOffset += rec.blob.size();
         rbx_metal::StageDiskIndexRecord irec;
@@ -696,7 +730,17 @@ void FlushStageDiskCache(const std::shared_ptr<rbx_metal::StageDiskCache> &cache
         }
         committed.push_back(std::move(irec));
     }
-    if (committed.empty()) return;
+    if (committed.empty()) {
+        std::lock_guard<std::mutex> lk(cache->mutex);
+        // Restore failed batch back into pendingWrites so transient I/O errors never drop stages.
+        for (size_t bi = 0u; bi < batch.size(); ++bi) {
+            cache->pendingBytes += batch[bi].blob.size();
+            cache->pendingWrites.push_back(std::move(batch[bi]));
+        }
+        cache->pendingCount.store(static_cast<uint32_t>(cache->pendingWrites.size()), std::memory_order_release);
+        cache->flushingWrites.clear();
+        return;
+    }
     (void)::fsync(fd);
 
     std::vector<rbx_metal::StageDiskIndexEntry> allEntries;
@@ -707,6 +751,14 @@ void FlushStageDiskCache(const std::shared_ptr<rbx_metal::StageDiskCache> &cache
             uint64_t keyHi = irec.disk.spirvHashHi;
             cache->index[keyHi].push_back(std::move(irec));
         }
+        if (failedIdx < batch.size()) {
+            for (size_t bi = failedIdx; bi < batch.size(); ++bi) {
+                cache->pendingBytes += batch[bi].blob.size();
+                cache->pendingWrites.push_back(std::move(batch[bi]));
+            }
+            cache->pendingCount.store(static_cast<uint32_t>(cache->pendingWrites.size()), std::memory_order_release);
+        }
+        cache->flushingWrites.clear();
         size_t total = 0u;
         for (const auto &kv : cache->index) total += kv.second.size();
         allEntries.reserve(total);
@@ -876,8 +928,9 @@ std::shared_ptr<rbx_metal::Metal4WorkerCompilerSlot> GetOrCreateWorkerCompilerSl
 
 std::shared_ptr<rbx_metal::Metal4WorkerCompilerSlot> GetOrCreateSharedCaptureSlot(
     rbx_metal::DeviceContext *ctx,
-    id<MTLDevice> mtlDev) {
-    if (!ctx || !mtlDev || !ctx->hasMetal4Compiler) {
+    id<MTLDevice> mtlDev,
+    size_t slotIndex = 0u) {
+    if (!ctx || !mtlDev || !ctx->hasMetal4Compiler || slotIndex >= ctx->sharedM4CaptureSlots.size()) {
         return nullptr;
     }
     if (@available(iOS 26.0, macOS 26.0, *)) {
@@ -885,12 +938,12 @@ std::shared_ptr<rbx_metal::Metal4WorkerCompilerSlot> GetOrCreateSharedCaptureSlo
         if (ctx->asyncState && ctx->asyncState->destroyed.load(std::memory_order_acquire)) {
             return nullptr;
         }
-        if (!ctx->sharedM4CaptureSlot) {
+        if (!ctx->sharedM4CaptureSlots[slotIndex]) {
             auto slot = std::make_shared<rbx_metal::Metal4WorkerCompilerSlot>();
             slot->deviceInstanceId = ctx->deviceInstanceId;
-            ctx->sharedM4CaptureSlot = std::move(slot);
+            ctx->sharedM4CaptureSlots[slotIndex] = std::move(slot);
         }
-        return ctx->sharedM4CaptureSlot;
+        return ctx->sharedM4CaptureSlots[slotIndex];
     }
     return nullptr;
 }
@@ -1322,7 +1375,8 @@ rbx_metal_render_pipeline_desc_t CanonicalizeRenderPipelineDesc(
 uint64_t ComputeRenderPsoHash(
     const rbx_metal_render_pipeline_desc_t &d,
     const rbx_metal::ShaderRecord &vs,
-    const rbx_metal::ShaderRecord *fs) {
+    const rbx_metal::ShaderRecord *fs,
+    bool depthStencilAgnostic = false) {
     uint64_t h = 14695981039346656037ull;
     h = HashBytesFnv1a(&vs.mslHash, sizeof(vs.mslHash), h);
     h = HashBytesFnv1a(vs.entryName.data(), vs.entryName.size(), h);
@@ -1335,8 +1389,10 @@ uint64_t ComputeRenderPsoHash(
     const uint32_t colorCount = std::min(d.color_count, 8u);
     const uint32_t attribCount = std::min(d.attrib_count, 32u);
     const uint32_t vbCount = std::min(d.vb_layout_count, 32u);
-    h = HashBytesFnv1a(&d.depth_format, sizeof(d.depth_format), h);
-    h = HashBytesFnv1a(&d.stencil_format, sizeof(d.stencil_format), h);
+    if (!depthStencilAgnostic) {
+        h = HashBytesFnv1a(&d.depth_format, sizeof(d.depth_format), h);
+        h = HashBytesFnv1a(&d.stencil_format, sizeof(d.stencil_format), h);
+    }
     h = HashBytesFnv1a(&d.sample_count, sizeof(d.sample_count), h);
     h = HashBytesFnv1a(&colorCount, sizeof(colorCount), h);
     h = HashBytesFnv1a(&d.topology_class, sizeof(d.topology_class), h);
@@ -1450,7 +1506,7 @@ bool LoadMetal4ArchiveKeys(
     bool *outEnvMismatch) {
     if (outEnvMismatch) *outEnvMismatch = false;
     if (!keysPath) return false;
-    NSData *data = [NSData dataWithContentsOfFile:keysPath];
+    NSData *data = [NSData dataWithContentsOfFile:keysPath options:NSDataReadingMappedIfSafe error:nil];
     if (!data || data.length < sizeof(Metal4KeysHeader)) return false;
     Metal4KeysHeader hdr{};
     std::memcpy(&hdr, data.bytes, sizeof(hdr));
@@ -2417,8 +2473,10 @@ rbx_metal_status_t rbx_metal_archive_open(
                     }
                 }
 
+                // Preserve SPIRV-Cross MSL stage cache across iOS OS updates (MSL is OS-independent);
+                // OpenStageDiskCache still validates its own magic/version/SPIRV-Cross envHash.
                 std::shared_ptr<rbx_metal::StageDiskCache> stageCache =
-                    OpenStageDiskCache(basePathStr, mtlDev, envMismatch);
+                    OpenStageDiskCache(basePathStr, mtlDev, /*forceReset=*/false);
 
                 std::lock_guard<std::mutex> lock(ctx->mutex);
                 ctx->m4FastLookupConsecutiveSlow.store(0u, std::memory_order_relaxed);
@@ -2601,8 +2659,8 @@ rbx_metal_status_t rbx_metal_archive_serialize(
                 std::vector<std::shared_ptr<rbx_metal::Metal4WorkerCompilerSlot>> slots;
                 {
                     std::lock_guard<std::mutex> regLk(ctx->m4CompilerRegistryMutex);
-                    if (ctx->sharedM4CaptureSlot) {
-                        slots.push_back(ctx->sharedM4CaptureSlot);
+                    for (auto &capSlot : ctx->sharedM4CaptureSlots) {
+                        if (capSlot) slots.push_back(capSlot);
                     }
                     for (auto &ws : ctx->m4WorkerCompilers) {
                         if (ws) slots.push_back(ws);
@@ -2612,6 +2670,7 @@ rbx_metal_status_t rbx_metal_archive_serialize(
                 // Detach dirty serializers under a brief (<0.5 ms) per-slot lock and reset each slot so
                 // workers never stall behind disk I/O and captured binary RAM is reclaimed immediately.
                 struct DetachedSerializerBatch {
+                    std::shared_ptr<rbx_metal::Metal4WorkerCompilerSlot> originSlot;
                     id serializer = nil;
                     std::vector<uint64_t> capturedHashes;
                     uint32_t harvestedCount = 0u;
@@ -2626,6 +2685,7 @@ rbx_metal_status_t rbx_metal_archive_serialize(
                         continue;
                     }
                     DetachedSerializerBatch b;
+                    b.originSlot = slot;
                     b.serializer = slot->serializer;
                     b.capturedHashes = std::move(slot->capturedPsoHashes);
                     b.harvestedCount = count;
@@ -2732,10 +2792,22 @@ rbx_metal_status_t rbx_metal_archive_serialize(
                         serialized = NO;
                     }
                     batch.serializer = nil;
+                    auto restoreBatchToSlot = [&](DetachedSerializerBatch &failed) {
+                        if (!failed.serializer || !failed.originSlot) return;
+                        std::lock_guard<std::mutex> capLk(failed.originSlot->captureMutex);
+                        if (!failed.originSlot->serializer) {
+                            failed.originSlot->serializer = failed.serializer;
+                            failed.originSlot->capturedPsoHashes = std::move(failed.capturedHashes);
+                            failed.originSlot->harvestedCount.store(failed.harvestedCount, std::memory_order_release);
+                        }
+                        failed.serializer = nil;
+                    };
                     if (!serialized) {
                         failSlots++;
                         if (serErr) lastFailErr = serErr;
                         [fm removeItemAtPath:tmpPath error:nil];
+                        batch.serializer = ser;
+                        restoreBatchToSlot(batch);
                         continue;
                     }
 
@@ -2753,6 +2825,8 @@ rbx_metal_status_t rbx_metal_archive_serialize(
                         failSlots++;
                         if (verifyErr) lastFailErr = verifyErr;
                         [fm removeItemAtPath:tmpPath error:nil];
+                        batch.serializer = ser;
+                        restoreBatchToSlot(batch);
                         continue;
                     }
 
@@ -4595,7 +4669,7 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                 archiveWriteQueue = ait->second.writeQueue;
             }
         }
-        psoHash = ComputeRenderPsoHash(canonDesc, vit->second, fsRec);
+        psoHash = ComputeRenderPsoHash(canonDesc, vit->second, fsRec, /*depthStencilAgnostic=*/ctx->useMetal4Commands);
         auto sit = ctx->sharedRenderPsos.find(psoHash);
         if (sit != ctx->sharedRenderPsos.end() && sit->second.pso) {
             sit->second.refCount++;
@@ -5168,16 +5242,23 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                                 evictStaleArchiveKey4();
                             }
                         } else {
-                            // Cold PSO: capture into the SINGLE shared Metal 4 serializer so checkpoints emit
-                            // 1 consolidated shard instead of 4-6 micro-shards. If busy (concurrent worker or
-                            // checkpoint detach), compile immediately on this worker's twin libCompiler with zero stall.
+                            // Cold PSO: capture into a 2-slot shared Metal 4 serializer pool so both
+                            // DemandCompile workers persist cold PSOs in parallel (zero silent dropped captures).
                             ActiveCompileGuard compileGuard(ctx->asyncState);
-                            auto capSlot = GetOrCreateSharedCaptureSlot(ctx, mtlDev);
                             std::unique_lock<std::mutex> capLk;
+                            std::shared_ptr<rbx_metal::Metal4WorkerCompilerSlot> capSlot;
                             bool capturedOnShared = false;
-                            if (capSlot) {
-                                capLk = std::unique_lock<std::mutex>(capSlot->captureMutex, std::try_to_lock);
-                                if (capLk.owns_lock()) {
+                            for (size_t si = 0u; si < ctx->sharedM4CaptureSlots.size() && !capLk.owns_lock(); ++si) {
+                                auto cand = GetOrCreateSharedCaptureSlot(ctx, mtlDev, si);
+                                if (!cand) continue;
+                                std::unique_lock<std::mutex> tryLk(cand->captureMutex, std::try_to_lock);
+                                if (tryLk.owns_lock()) {
+                                    capSlot = std::move(cand);
+                                    capLk = std::move(tryLk);
+                                }
+                            }
+                            if (capSlot && capLk.owns_lock()) {
+                                {
                                     id<MTL4Compiler> capComp4 = (id<MTL4Compiler>)EnsureWorkerCaptureCompilerLocked(capSlot.get(), mtlDev);
                                     if (capComp4) {
                                         capturedOnShared = true;
@@ -5712,12 +5793,20 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
                         }
                     } else {
                         ActiveCompileGuard compileGuard(ctx->asyncState);
-                        auto capSlot = GetOrCreateSharedCaptureSlot(ctx, mtlDev);
                         std::unique_lock<std::mutex> capLk;
+                        std::shared_ptr<rbx_metal::Metal4WorkerCompilerSlot> capSlot;
                         bool capturedOnShared = false;
-                        if (capSlot) {
-                            capLk = std::unique_lock<std::mutex>(capSlot->captureMutex, std::try_to_lock);
-                            if (capLk.owns_lock()) {
+                        for (size_t si = 0u; si < ctx->sharedM4CaptureSlots.size() && !capLk.owns_lock(); ++si) {
+                            auto cand = GetOrCreateSharedCaptureSlot(ctx, mtlDev, si);
+                            if (!cand) continue;
+                            std::unique_lock<std::mutex> tryLk(cand->captureMutex, std::try_to_lock);
+                            if (tryLk.owns_lock()) {
+                                capSlot = std::move(cand);
+                                capLk = std::move(tryLk);
+                            }
+                        }
+                        if (capSlot && capLk.owns_lock()) {
+                            {
                                 id<MTL4Compiler> capComp4 = (id<MTL4Compiler>)EnsureWorkerCaptureCompilerLocked(capSlot.get(), mtlDev);
                                 if (capComp4) {
                                     capturedOnShared = true;

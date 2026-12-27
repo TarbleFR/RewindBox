@@ -2853,8 +2853,10 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         {
             std::lock_guard<std::mutex> regLk(ctx->m4CompilerRegistryMutex);
             m4SlotsToRelease.swap(ctx->m4WorkerCompilers);
-            if (ctx->sharedM4CaptureSlot) {
-                m4SlotsToRelease.push_back(std::move(ctx->sharedM4CaptureSlot));
+            for (auto &capSlot : ctx->sharedM4CaptureSlots) {
+                if (capSlot) {
+                    m4SlotsToRelease.push_back(std::move(capSlot));
+                }
             }
         }
 

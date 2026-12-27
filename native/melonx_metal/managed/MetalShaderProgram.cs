@@ -140,7 +140,9 @@ internal sealed partial class MetalCompileScheduler : IDisposable
     private readonly ConcurrentQueue<Action> _normalDemandQueue = new();
     private readonly SemaphoreSlim _demandSignal = new(0);
     private readonly BlockingCollection<Action> _backgroundQueue = new();
-    private readonly ConcurrentQueue<Func<bool>> _aotManifestQueue = new();
+    private readonly object _aotManifestLock = new();
+    private readonly List<(uint Order, uint Seq, Func<bool> Work)> _aotManifestQueue = new();
+    private uint _aotManifestSeq;
     private readonly ConcurrentQueue<Func<bool>> _aotQueue = new();
     private readonly ConcurrentQueue<Func<bool>> _aotStageQueue = new();
     private readonly SemaphoreSlim _aotSignal = new(0);
@@ -380,16 +382,68 @@ internal sealed partial class MetalCompileScheduler : IDisposable
         return avail >= minAvail;
     }
 
-    public void EnqueueAotManifest(Func<bool> work)
+    public void EnqueueAotManifest(Func<bool> work, uint priorityOrder = uint.MaxValue)
     {
-        if (_disposed || work == null || _aotManifestQueue.Count >= 8192) return;
+        if (_disposed || work == null) return;
+        lock (_aotManifestLock)
+        {
+            if (_aotManifestQueue.Count >= 8192) return;
+            _aotManifestQueue.Add((priorityOrder, unchecked(_aotManifestSeq++), work));
+        }
         try
         {
-            _aotManifestQueue.Enqueue(work);
             _aotSignal.Release();
         }
         catch (ObjectDisposedException)
         {
+        }
+    }
+
+    private bool HasPendingAotManifest()
+    {
+        lock (_aotManifestLock)
+        {
+            return _aotManifestQueue.Count > 0;
+        }
+    }
+
+    private bool TryDequeueAotManifest(out Func<bool> work)
+    {
+        lock (_aotManifestLock)
+        {
+            int count = _aotManifestQueue.Count;
+            if (count == 0)
+            {
+                work = null;
+                return false;
+            }
+            int bestIdx = 0;
+            uint bestOrder = _aotManifestQueue[0].Order;
+            uint bestSeq = _aotManifestQueue[0].Seq;
+            for (int i = 1; i < count; i++)
+            {
+                var cur = _aotManifestQueue[i];
+                if (cur.Order < bestOrder || (cur.Order == bestOrder && cur.Seq < bestSeq))
+                {
+                    bestOrder = cur.Order;
+                    bestSeq = cur.Seq;
+                    bestIdx = i;
+                }
+            }
+            work = _aotManifestQueue[bestIdx].Work;
+            _aotManifestQueue[bestIdx] = _aotManifestQueue[count - 1];
+            _aotManifestQueue.RemoveAt(count - 1);
+            return true;
+        }
+    }
+
+    private int ClearAotManifestQueue()
+    {
+        lock (_aotManifestLock)
+        {
+            int n = _aotManifestQueue.Count;
+            _aotManifestQueue.Clear();
+            return n;
         }
     }
 
@@ -432,11 +486,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
 
     public int DrainPendingAotWork()
     {
-        int drained = 0;
-        while (_aotManifestQueue.TryDequeue(out _))
-        {
-            drained++;
-        }
+        int drained = ClearAotManifestQueue();
         while (_aotQueue.TryDequeue(out _))
         {
             drained++;
@@ -472,7 +522,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                         continue;
                     }
                 }
-                if (gameplayAtEntry && _aotManifestQueue.IsEmpty && _aotQueue.IsEmpty)
+                if (gameplayAtEntry && !HasPendingAotManifest() && _aotQueue.IsEmpty)
                 {
                     // Avoid spinning on semaphore tokens belonging to paused stage-only work.
                     if (_shutdownCts.Token.WaitHandle.WaitOne(500)) return;
@@ -483,7 +533,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
 
                 bool isStageOnly = false;
                 Func<bool> work = null;
-                if (!_aotManifestQueue.TryDequeue(out work) && !_aotQueue.TryDequeue(out work))
+                if (!TryDequeueAotManifest(out work) && !_aotQueue.TryDequeue(out work))
                 {
                     if (_isGameplayActive?.Invoke() != true && _aotStageQueue.TryDequeue(out work))
                     {
@@ -621,7 +671,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
         while (_urgentComputeQueue.TryDequeue(out _)) { }
         while (_urgentDemandQueue.TryDequeue(out _)) { }
         while (_normalDemandQueue.TryDequeue(out _)) { }
-        while (_aotManifestQueue.TryDequeue(out _)) { }
+        ClearAotManifestQueue();
         while (_aotQueue.TryDequeue(out _)) { }
         while (_aotStageQueue.TryDequeue(out _)) { }
         while (_backgroundQueue.TryTake(out _)) { }
@@ -1359,15 +1409,23 @@ internal sealed class MetalShaderCache : IDisposable
     private uint _observedNextOrder = 1u;
     private bool _manifestDirty;
 
-    private static ulong ComputeObservedDescHash(in RbxMetalRenderPipelineDesc desc, bool flipVertY, bool enablePointSize)
+    private bool _isMetal4;
+    internal bool IsMetal4 => Volatile.Read(ref _isMetal4);
+    internal void SetMetal4Mode(bool isMetal4) => Volatile.Write(ref _isMetal4, isMetal4);
+
+    private ulong ComputeObservedDescHash(in RbxMetalRenderPipelineDesc desc, bool flipVertY, bool enablePointSize)
     {
+        bool depthStencilAgnostic = Volatile.Read(ref _isMetal4);
         ulong h = 14695981039346656037ul;
         h = (h ^ (flipVertY ? 1ul : 0ul)) * 1099511628211ul;
         h = (h ^ (enablePointSize ? 1ul : 0ul)) * 1099511628211ul;
         h = (h ^ desc.SampleCount) * 1099511628211ul;
         h = (h ^ desc.ColorCount) * 1099511628211ul;
-        h = (h ^ desc.DepthFormat) * 1099511628211ul;
-        h = (h ^ desc.StencilFormat) * 1099511628211ul;
+        if (!depthStencilAgnostic)
+        {
+            h = (h ^ desc.DepthFormat) * 1099511628211ul;
+            h = (h ^ desc.StencilFormat) * 1099511628211ul;
+        }
         h = (h ^ desc.TopologyClass) * 1099511628211ul;
         h = (h ^ desc.AlphaToCoverage) * 1099511628211ul;
         h = (h ^ desc.AlphaToOne) * 1099511628211ul;
@@ -2201,9 +2259,9 @@ internal sealed class MetalProgram : IProgram
                 }
                 else if (!_isCompute && _shaderCache.NativeHandle != 0)
                 {
-                    if (_hasStagePairKey && _shaderCache.TryGetObservedPsos(_stagePairKey, out _, out _))
+                    if (_hasStagePairKey && _shaderCache.TryGetObservedPsos(_stagePairKey, out _, out uint minFirstSeenOrder))
                     {
-                        _scheduler.EnqueueAotManifest(RunAotArchivePreload);
+                        _scheduler.EnqueueAotManifest(RunAotArchivePreload, minFirstSeenOrder);
                     }
                     else
                     {
@@ -2617,12 +2675,37 @@ internal sealed class MetalProgram : IProgram
             if (_hasStagePairKey && !_shaderCache.IsAotRetainedFull &&
                 _shaderCache.TryGetObservedPsos(_stagePairKey, out var manifestEntries, out _))
             {
+                bool probedFlipTrue = true;
+                bool probedFlipFalse = !hasVsTrue;
+                if (!hasVsTrue && hasVsFalse)
+                {
+                    probedFlipFalse = true;
+                }
                 for (int mi = 0; mi < manifestEntries.Length; mi++)
                 {
                     var me = manifestEntries[mi];
                     if (me.EnablePointSize != 0) continue;
                     bool mFlip = me.FlipVertY != 0;
-                    if (!TryProbeVertexStageCached(vsSpan, flipVertY: mFlip, out uint mFirstVb)) continue;
+                    bool mHasVs;
+                    if (mFlip)
+                    {
+                        if (!probedFlipTrue)
+                        {
+                            hasVsTrue = TryProbeVertexStageCached(vsSpan, flipVertY: true, out firstVbTrue);
+                            probedFlipTrue = true;
+                        }
+                        mHasVs = hasVsTrue;
+                    }
+                    else
+                    {
+                        if (!probedFlipFalse)
+                        {
+                            hasVsFalse = TryProbeVertexStageCached(vsSpan, flipVertY: false, out firstVbFalse);
+                            probedFlipFalse = true;
+                        }
+                        mHasVs = hasVsFalse;
+                    }
+                    if (!mHasVs) continue;
                     RbxMetalRenderPipelineDesc mDesc = me.ToDesc(_shaderCache.NativeHandle);
                     if (TryProbeArchivedRenderDesc(vsSpan, fsSpan, fsRef.HasValue, ref mDesc, mFlip, me.EnablePointSize != 0))
                     {
@@ -2751,7 +2834,7 @@ internal sealed class MetalProgram : IProgram
                     desc.VertexShader = vsHandle;
                     desc.FragmentShader = fsHandle;
                     desc.ArchiveOnlyFastLookup = 1;
-                    key = BuildKeyFromDescAndClass(in desc, (RbxMetalTopologyClass)me0.TopologyClass, flipVertY: matchedFlipVertY);
+                    key = BuildKeyFromDescAndClass(in desc, (RbxMetalTopologyClass)me0.TopologyClass, flipVertY: matchedFlipVertY, isMetal4: _shaderCache.IsMetal4);
                 }
                 else
                 {
@@ -2760,7 +2843,7 @@ internal sealed class MetalProgram : IProgram
                     desc.FragmentShader = fsHandle;
                     desc.BinaryArchive = _shaderCache.NativeHandle;
                     desc.ArchiveOnlyFastLookup = 1;
-                    key = BuildKeyFromDesc(in desc, st.Topology, flipVertY: matchedFlipVertY);
+                    key = BuildKeyFromDesc(in desc, st.Topology, flipVertY: matchedFlipVertY, isMetal4: _shaderCache.IsMetal4);
                 }
 
                 List<(GraphicsPipelineKey Key, ulong Handle)> extraPsos = null;
@@ -2783,7 +2866,7 @@ internal sealed class MetalProgram : IProgram
                             extraDesc.VertexShader = vsHandle;
                             extraDesc.FragmentShader = fsHandle;
                             extraDesc.ArchiveOnlyFastLookup = 1;
-                            GraphicsPipelineKey extraKey = BuildKeyFromDescAndClass(in extraDesc, (RbxMetalTopologyClass)me.TopologyClass, flipVertY: matchedFlipVertY);
+                            GraphicsPipelineKey extraKey = BuildKeyFromDescAndClass(in extraDesc, (RbxMetalTopologyClass)me.TopologyClass, flipVertY: matchedFlipVertY, isMetal4: _shaderCache.IsMetal4);
                             if (extraKey.Equals(key)) continue;
                             bool dup = false;
                             for (int ei = 0; ei < extraPsos.Count; ei++)
@@ -4856,16 +4939,20 @@ internal sealed class MetalProgram : IProgram
         return desc;
     }
 
-    internal static unsafe GraphicsPipelineKey BuildKeyFromDesc(in RbxMetalRenderPipelineDesc desc, PrimitiveTopology topology, bool flipVertY = true)
-        => BuildKeyFromDescAndClass(in desc, ToTopologyClass(topology), flipVertY);
+    internal static unsafe GraphicsPipelineKey BuildKeyFromDesc(in RbxMetalRenderPipelineDesc desc, PrimitiveTopology topology, bool flipVertY = true, bool isMetal4 = false)
+        => BuildKeyFromDescAndClass(in desc, ToTopologyClass(topology), flipVertY, isMetal4);
 
-    internal static unsafe GraphicsPipelineKey BuildKeyFromDescAndClass(in RbxMetalRenderPipelineDesc desc, RbxMetalTopologyClass topologyClass, bool flipVertY = true)
+    internal static unsafe GraphicsPipelineKey BuildKeyFromDescAndClass(in RbxMetalRenderPipelineDesc desc, RbxMetalTopologyClass topologyClass, bool flipVertY = true, bool isMetal4 = false)
     {
         ulong fmtHash = 14695981039346656037ul;
         ulong blendHash = 14695981039346656037ul;
+        int cc = (int)Math.Min(desc.ColorCount, 8u);
         for (int i = 0; i < 8; i++)
         {
             fmtHash = (fmtHash ^ desc.ColorFormats[i]) * 1099511628211ul;
+        }
+        for (int i = 0; i < cc; i++)
+        {
             var b = RbxMetalDescHelpers.GetBlend(in desc, i);
             ulong bp = b.Enable | ((ulong)b.WriteMask << 8) | ((ulong)b.RgbOp << 16) | ((ulong)b.AlphaOp << 24)
                      | ((ulong)b.SrcRgb << 32) | ((ulong)b.DstRgb << 40) | ((ulong)b.SrcAlpha << 48) | ((ulong)b.DstAlpha << 56);
@@ -4891,8 +4978,8 @@ internal sealed class MetalProgram : IProgram
         return new GraphicsPipelineKey(
             desc.SampleCount,
             desc.ColorCount,
-            (RbxMetalPixelFormat)desc.DepthFormat,
-            (RbxMetalPixelFormat)desc.StencilFormat,
+            isMetal4 ? RbxMetalPixelFormat.Invalid : (RbxMetalPixelFormat)desc.DepthFormat,
+            isMetal4 ? RbxMetalPixelFormat.Invalid : (RbxMetalPixelFormat)desc.StencilFormat,
             fmtHash,
             blendHash,
             vtxHash,

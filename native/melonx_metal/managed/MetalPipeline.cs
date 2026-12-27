@@ -4028,8 +4028,13 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     }
                 }
             }
+            uint newColorCount = (uint)(lastColor + 1);
+            if (newColorCount != _cachedColorCount)
+            {
+                _blendKeyDirty = true;
+            }
             _cachedSampleCount = (uint)(passSampleCount > 0 ? passSampleCount : 1);
-            _cachedColorCount = (uint)(lastColor + 1);
+            _cachedColorCount = newColorCount;
             _cachedDepthFmt = depthFmt;
             _cachedStencilFmt = stencilFmt;
             _cachedFmtHash = fmtHash;
@@ -4040,7 +4045,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if (_blendKeyDirty)
         {
             ulong blendHash = 14695981039346656037ul;
-            for (int i = 0; i < MaxColorTargets; i++)
+            int cc = Math.Min((int)_cachedColorCount, MaxColorTargets);
+            for (int i = 0; i < cc; i++)
             {
                 BlendDescriptor b = _blends[i];
                 ulong bp = (b.Enable ? 1ul : 0ul)
@@ -4059,11 +4065,12 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
         EnsureVertexKeyCached(firstVbSlot);
 
+        bool isMetal4 = _renderer.MetalCaps.SupportsMetal4Queue;
         return new MetalProgram.GraphicsPipelineKey(
             _cachedSampleCount,
             _cachedColorCount,
-            _cachedDepthFmt,
-            _cachedStencilFmt,
+            isMetal4 ? RbxMetalPixelFormat.Invalid : _cachedDepthFmt,
+            isMetal4 ? RbxMetalPixelFormat.Invalid : _cachedStencilFmt,
             _cachedFmtHash,
             _cachedBlendHash,
             _cachedVtxHash,

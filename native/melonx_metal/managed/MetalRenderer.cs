@@ -85,6 +85,7 @@ internal sealed class MetalRenderer : IRenderer
         // Defer archive open until CreateProgram/PreFrame after LoadApplication sets GraphicsConfig.TitleId,
         // preventing every fresh process from colliding in games/default/cache/metal/.
         _shaderCache = new MetalShaderCache(device);
+        _shaderCache.SetMetal4Mode(_caps.SupportsMetal4Queue);
         _counterPool = new MetalCounterPool(this, device);
         _pipeline = new MetalPipeline(this, device);
         _window = new MetalWindow(this, device);
@@ -773,10 +774,11 @@ internal sealed class MetalRenderer : IRenderer
 
             // Metal 4 archive serialization detaches each worker's serializer lock-free (<0.5 ms) and
             // flushes already-captured binaries + SSD stage cache on QOS_CLASS_BACKGROUND with zero XPC
-            // compilation. Keep gameplay checkpoints coarse so we don't spawn dozens of tiny .sN shards
-            // every 20 s (pause and Dispose still flush immediately). Keep Metal 3 strictly pause/dispose-only.
+            // compilation. Unlock gameplay checkpoints on 8 GiB iPhones (often running at 6-9% availPct)
+            // when real free host headroom is >= 768 MiB or availPct >= 7, keeping cadence coarse (60-90 s).
             if (_caps.SupportsMetal4Queue && _caps.SupportsMetal4Compiler &&
-                (!HasEnteredGameplay || availPct < 0 || availPct >= 10))
+                (!HasEnteredGameplay || availPct < 0 || availPct >= 7 ||
+                 HostMemoryBudget.AvailableBytes >= 768UL * 1024UL * 1024UL))
             {
                 int dirtyPsos = _shaderCache.DirtyCompiles;
                 int dirtyStages = _shaderCache.DirtyStages;

@@ -238,7 +238,7 @@ inline constexpr size_t   kMaxTboFallbackPoolBuffers       = 32u;
 inline constexpr uint64_t kMaxTboFallbackPoolBytes         = 32ull * 1024ull * 1024ull;
 inline constexpr uint64_t kMaxTboFallbackSingleBufferBytes = 4ull * 1024ull * 1024ull;
 inline constexpr int      kMetal4SlotCount                 = 16;
-inline constexpr int      kMetal4MaxSlotCount              = 48;
+inline constexpr int      kMetal4MaxSlotCount              = 64;
 inline constexpr uint32_t kM4StageVertex                   = 1u << 0;
 inline constexpr uint32_t kM4StageFragment                 = 1u << 1;
 inline constexpr uint32_t kM4StageDispatch                 = 1u << 2;
@@ -330,6 +330,7 @@ struct StageDiskCache {
     uint64_t fileEndOffset = 0ull;
     std::unordered_map<uint64_t, std::vector<StageDiskIndexRecord>> index;
     std::vector<PendingStageDiskRecord> pendingWrites;
+    std::vector<PendingStageDiskRecord> flushingWrites;
     size_t pendingBytes = 0u;
     std::atomic<uint32_t> pendingCount{0u};
     std::atomic<bool> flushInFlight{false};
@@ -976,7 +977,7 @@ struct DeviceContext {
     bool hasMetal4Compiler = false;
     id metalFxCompiler4 = nil;        // lazy id<MTL4Compiler> dedicated to MetalFX Spatial Scaler only
     std::mutex m4CompilerRegistryMutex;
-    std::shared_ptr<Metal4WorkerCompilerSlot> sharedM4CaptureSlot;
+    std::array<std::shared_ptr<Metal4WorkerCompilerSlot>, 2> sharedM4CaptureSlots;
     std::vector<std::shared_ptr<Metal4WorkerCompilerSlot>> m4WorkerCompilers;
     id queue4 = nil;                  // id<MTL4CommandQueue>
     id timelineEvent4 = nil;          // id<MTLSharedEvent>

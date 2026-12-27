@@ -1645,11 +1645,13 @@ uint32_t ApplyDirectSsdStreamingToOpenGameFds(bool force) {
             st.st_size >= (4ll * 1024ll * 1024ll) &&
             (endsWith(lowerPath, ".nsp") || endsWith(lowerPath, ".xci") ||
              endsWith(lowerPath, ".nca") || endsWith(lowerPath, ".nsz"));
+        // Do NOT tag hot shader/archive caches (stages_v*.bin, .mtlarchive, .sN) with F_NOCACHE:
+        // repeated random reads during prewarm/compile/rehydration benefit directly from the iOS page cache.
         bool isCacheFile =
-            isStagesSpill ||
-            (st.st_size >= (1ll * 1024ll * 1024ll) &&
-             (endsWith(lowerPath, "guest.data") || endsWith(lowerPath, "shared.data") ||
-              endsWith(lowerPath, ".mtlarchive") || isArchiveShard(lowerPath)));
+            st.st_size >= (1ll * 1024ll * 1024ll) &&
+            (endsWith(lowerPath, "guest.data") || endsWith(lowerPath, "shared.data"));
+        (void)isStagesSpill;
+        (void)isArchiveShard;
         if ((isGameContainer || isCacheFile) && fcntl(fd, F_NOCACHE, 1) == 0) {
             tagged++;
         }
