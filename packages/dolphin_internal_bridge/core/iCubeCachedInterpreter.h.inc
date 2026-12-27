@@ -564,6 +564,12 @@ private:
   [[gnu::cold]] static s32 BlMidPushRasDisasm(std::ostream& stream, const void* payload);
   static s32 MfmsrCold(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   static s32 MfmsrFast(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
+  // RewindBox CIR+: 16-byte leaf fast paths for privileged HID2/HID0/GQR mfspr & HID2/GQR mtspr.
+  static s32 MfsprPrivCold(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
+  static s32 MfsprPrivFast(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
+  static s32 MtsprPrivCold(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
+  static s32 MtsprHid2Fast(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
+  static s32 MtsprGqrFast(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   static s32 MtmsrCold(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   static s32 MtmsrLink(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   [[gnu::cold]] static s32 MtmsrLink(std::ostream& stream, const void* payload);

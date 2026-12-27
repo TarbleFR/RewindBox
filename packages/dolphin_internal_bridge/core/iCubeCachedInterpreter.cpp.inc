@@ -5440,6 +5440,51 @@ s32 CachedInterpreter::MfmsrFast(PowerPC::PowerPCState& ppc_state, const void* p
   CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
 }
 
+[[gnu::cold, gnu::noinline]] s32 CachedInterpreter::MfsprPrivCold(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
+{
+  const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
+  Interpreter::mfspr(*s_interpreter, inst);
+  CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
+}
+
+s32 CachedInterpreter::MfsprPrivFast(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
+{
+  const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
+  if (ppc_state.msr.PR) [[unlikely]]
+    CI_MUSTTAIL return MfsprPrivCold(ppc_state, payload, ci_pages, ci_dbat);
+  const u32 index = ((inst.SPR & 0x1F) << 5) + ((inst.SPR >> 5) & 0x1F);
+  ppc_state.gpr[inst.RD] = ppc_state.spr[index];
+  CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
+}
+
+[[gnu::cold, gnu::noinline]] s32 CachedInterpreter::MtsprPrivCold(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
+{
+  const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
+  Interpreter::mtspr(*s_interpreter, inst);
+  CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
+}
+
+s32 CachedInterpreter::MtsprHid2Fast(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
+{
+  const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
+  if (ppc_state.msr.PR) [[unlikely]]
+    CI_MUSTTAIL return MtsprPrivCold(ppc_state, payload, ci_pages, ci_dbat);
+  // Exact match with Interpreter::mtspr(SPR_HID2): DMAQL nibble (0x0F000000) is read-only.
+  ppc_state.spr[SPR_HID2] =
+      (ppc_state.gpr[inst.RD] & 0xF0FF0000u) | (ppc_state.spr[SPR_HID2] & 0x0F000000u);
+  CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
+}
+
+s32 CachedInterpreter::MtsprGqrFast(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
+{
+  const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
+  if (ppc_state.msr.PR) [[unlikely]]
+    CI_MUSTTAIL return MtsprPrivCold(ppc_state, payload, ci_pages, ci_dbat);
+  const u32 index = ((inst.SPR & 0x1F) << 5) + ((inst.SPR >> 5) & 0x1F);
+  ppc_state.spr[index] = ppc_state.gpr[inst.RD];
+  CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
+}
+
 [[gnu::cold, gnu::noinline]] s32 CachedInterpreter::MtmsrCold(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
 {
   const auto& operands = *static_cast<const MtmsrLinkOperands*>(payload);
@@ -9308,6 +9353,9 @@ CachedInterpreter::GetInterpretDirectNoFPRFCallback(void (*func)(Interpreter&, U
 {
   std::vector<AnyCallback> callbacks;
   callbacks.push_back(AnyCallback{MfmsrFast});
+  callbacks.push_back(AnyCallback{MfsprPrivFast});
+  callbacks.push_back(AnyCallback{MtsprHid2Fast});
+  callbacks.push_back(AnyCallback{MtsprGqrFast});
   FastFpHandlers::AppendDisasmCallbacks(callbacks);
 #define CIR_DIRECT_REG(name) callbacks.push_back(AnyCallback{InterpretDirect<&Interpreter::name>});
   CIR_DIRECT_NON_FASTFP_OP_LIST(CIR_DIRECT_REG)
@@ -12313,6 +12361,12 @@ void CachedInterpreter::ResetFreeMemoryRanges()
             }
             folded_link_emitted = true;
           }
+          else if (op.canEndBlock && can_fold_link && op.inst.OPCD == 19 && op.inst.SUBOP10 == 150)
+          {
+            // Interpreter::isync is a pure no-op; statically link directly to pc + 4 via LinkBlock<1, 2>.
+            WriteEndBlock(js.compilerPC + 4, false, true, /*merged_terminal=*/2, 0, 0);
+            folded_link_emitted = true;
+          }
           else if (mid_block_terminal && op.inst.OPCD == 18 && !IsDebuggingEnabled() &&
                    op.branchAction != PPCAnalyst::BranchAction::IdleLoop && !op.branchIsCtrIdleLoop)
           {
@@ -12382,6 +12436,26 @@ void CachedInterpreter::ResetFreeMemoryRanges()
             WriteChainable(AnyCallback{InterpretBcctr}, &operands, sizeof(operands));
           else if (op.canEndBlock)
             WriteChainable(AnyCallback{InterpretWritePcChained}, &operands, sizeof(operands));
+          else if (const AnyCallback spr_fast = [&]() -> AnyCallback {
+                     if (IsDebuggingEnabled() || op.inst.OPCD != 31)
+                       return nullptr;
+                     const u32 idx = ((op.inst.SPR & 0x1F) << 5) + ((op.inst.SPR >> 5) & 0x1F);
+                     if (op.inst.SUBOP10 == 339 &&
+                         (idx == SPR_HID2 || idx == SPR_HID0 ||
+                          (idx >= SPR_GQR0 && idx <= SPR_GQR0 + 7)))
+                     {
+                       return AnyCallback{MfsprPrivFast};
+                     }
+                     if (op.inst.SUBOP10 == 467)
+                     {
+                       if (idx == SPR_HID2)
+                         return AnyCallback{MtsprHid2Fast};
+                       if (idx >= SPR_GQR0 && idx <= SPR_GQR0 + 7)
+                         return AnyCallback{MtsprGqrFast};
+                     }
+                     return nullptr;
+                   }())
+            WriteChainable(spr_fast, &compact_operands, sizeof(compact_operands));
           else if (const AnyCallback direct = GetInterpretDirectCallback(func, elim_inst.Rc == 0))
             WriteChainable(direct, &compact_operands, sizeof(compact_operands));
           else

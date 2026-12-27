@@ -650,6 +650,22 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('bool FramebufferManager::CanUsePartialInPlaceReinterpret(', patch_src)
         self.assertIn('path=fbfetch_rect', patch_src)
         self.assertIn('if (color_tex && !color_tex->ValidBoundsContainedIn(pc.clear_rect))', patch_src)
+        # Segment 76 CIR+ P0 fixes: probe removed, leaf GP paths, QuadMemGp, LinkBlockDynMiss/BctrLink, HID2/GQR & isync
+        self.assertNotIn('s_seg75_', cir)
+        self.assertIn('static s32 MEM_STW_GP(', cir)
+        self.assertIn('static s32 MEM_STH_GP(', cir)
+        self.assertIn('static s32 MEM_STB_GP(', cir)
+        self.assertIn('GetMicroOpGpCallbacks()', cir_disasm)
+        self.assertIn('CachedInterpreter::LoadStoreFastGp(', cir)
+        self.assertIn('GetLoadStoreFastGpCallbacks()', cir_disasm)
+        self.assertIn('CachedInterpreter::QuadMemGp(', cir)
+        self.assertIn('GetQuadMemGpCallbacks()', cir_disasm)
+        self.assertNotIn('[[gnu::cold, gnu::noinline]] static s32 PairColdBoth(', cir)
+        self.assertIn('CachedInterpreter::MfsprPrivFast(', cir)
+        self.assertIn('CachedInterpreter::MtsprHid2Fast(', cir)
+        self.assertIn('CachedInterpreter::MtsprGqrFast(', cir)
+        self.assertIn('0xF0FF0000u', cir)
+        self.assertIn('op.inst.SUBOP10 == 150', cir)
 
 
 if __name__ == '__main__':
