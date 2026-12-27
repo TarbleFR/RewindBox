@@ -970,7 +970,7 @@ id<MTLTexture> MetalPresenter::EnsureVec2DPlanTex(id<MTLTexture> __strong& slotT
     if (slotTex) return slotTex;
     if (!device_) return nil;
     slotTex = MakePrivateTex(
-        device_, rt_, MTLPixelFormatR8Uint, 512u, 384u,
+        device_, rt_, MTLPixelFormatR16Uint, 512u, 384u,
         MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, label);
     return slotTex;
 }

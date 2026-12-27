@@ -186,7 +186,7 @@ static inline half4 sample_2d_smooth_contour_rgba(texture2d<half, access::sample
     const int2 p0 = int2(floor(tc));
     const float2 bf = tc - float2(p0);
 
-    const float halfW = clamp(0.95f / max(min(pxScale.x, pxScale.y), 1.0f), 0.13f, 0.34f);
+    const float halfW = clamp(0.75f / max(min(pxScale.x, pxScale.y), 1.0f), 0.10f, 0.28f);
     const float2 sf = smoothstep(0.5f - halfW, 0.5f + halfW, bf);
 
     const half4 q00 = nds2d_fetch_rgba_clamped(tex, p0 + int2(0, 0), sz, alphaOverlay);
@@ -245,7 +245,7 @@ static inline Nds2DReconResult sample_2d_xbrz_rgba(texture2d<half, access::sampl
     const float2 effDst = (rotMode != 0u) ? dstSize.yx : dstSize;
     const float2 pxScale = max(effDst / max(texSize, float2(1.0f)), float2(1.0f));
     const float aa = softPixels
-                         ? clamp(1.05f / min(pxScale.x, pxScale.y), 0.14f, 0.32f)
+                         ? clamp(0.85f / min(pxScale.x, pxScale.y), 0.10f, 0.26f)
                          : clamp(0.85f / min(pxScale.x, pxScale.y), 0.06f, 0.30f);
 
     const int sx = (f.x >= 0.5f) ? 1 : -1;
@@ -354,6 +354,39 @@ static inline Nds2DReconResult sample_2d_xbrz_rgba(texture2d<half, access::sampl
                 res.rgba = E;
                 return res;
             }
+        } else if (eEqDiag && !hEqV) {
+            // 3-color outlined 45-degree diagonal ribbon: keep E as a uniform-width smooth diagonal
+            // and anti-alias each opposite corner toward pxH and pxV independently.
+            const float qx = (sx > 0) ? f.x : (1.0f - f.x);
+            const float qy = (sy > 0) ? f.y : (1.0f - f.y);
+            const float ribAa = clamp(0.75f / min(pxScale.x, pxScale.y), 0.09f, 0.24f);
+            const float dHV = qx - qy;
+            if (dHV > 0.5f - ribAa) {
+                const float wH = smoothstep(0.5f - ribAa, 0.5f + ribAa, dHV);
+                res.rgba = nds2d_mix_rgba_no_halo(E, pxH, half(wH));
+                if (alphaOverlay && E.a > 0.5h && pxH.a < 0.5h && wH > 0.004f) {
+                    const half4 rawNb = nds2d_fetch_raw_clamped(tex, ip + int2(sx, 0), sz);
+                    const uint rawNbA = uint(rawNb.a * 255.0h + 0.5h);
+                    if (rawNbA >= 1u && rawNbA <= 16u) {
+                        res.semiOverlay = rawNb;
+                        res.hasSemiUnder = true;
+                    }
+                }
+            } else if (-dHV > 0.5f - ribAa) {
+                const float wV = smoothstep(0.5f - ribAa, 0.5f + ribAa, -dHV);
+                res.rgba = nds2d_mix_rgba_no_halo(E, pxV, half(wV));
+                if (alphaOverlay && E.a > 0.5h && pxV.a < 0.5h && wV > 0.004f) {
+                    const half4 rawNb = nds2d_fetch_raw_clamped(tex, ip + int2(0, sy), sz);
+                    const uint rawNbA = uint(rawNb.a * 255.0h + 0.5h);
+                    if (rawNbA >= 1u && rawNbA <= 16u) {
+                        res.semiOverlay = rawNb;
+                        res.hasSemiUnder = true;
+                    }
+                }
+            } else {
+                res.rgba = E;
+            }
+            return res;
         }
     }
 
@@ -390,9 +423,11 @@ static inline Nds2DReconResult sample_2d_xbrz_rgba(texture2d<half, access::sampl
     const bool normalDoLine = dominant || (!eEqH && !eEqV &&
                                            !(nds2d_rgba_dist_sq(pxH, pxT) < eqTolSq && nds2d_rgba_dist_sq(pxH, pxC) < eqTolSq) &&
                                            !(nds2d_rgba_dist_sq(pxV, pxO) < eqTolSq && nds2d_rgba_dist_sq(pxV, pxG) < eqTolSq));
-    // Smooth convex 1-pixel glyph corners (ends of c/e/s/r/a/2/5 and punctuation dots)
-    // without breaking checkerboard dithering (requires hEqD && vEqD).
-    const bool convexGlyphCorner = softPixels && !normalDoLine && !eEqH && !eEqV && hEqD && vEqD;
+    // Smooth convex 1-pixel isolated glyph dots ('.','!','i') without notching upright 1-px stems ('I','L','T')
+    // or breaking checkerboard dithering (requires hEqD && vEqD).
+    const bool convexGlyphCorner = softPixels && !normalDoLine && !eEqH && !eEqV && hEqD && vEqD &&
+                                   (nds2d_rgba_dist_sq(E, pxO) >= eqTolSq) &&
+                                   (nds2d_rgba_dist_sq(E, pxT) >= eqTolSq);
 
     const float halfAa = aa;
     float edge = 0.0f;
@@ -418,10 +453,14 @@ static inline Nds2DReconResult sample_2d_xbrz_rgba(texture2d<half, access::sampl
             edge = max(smoothstep(1.30f - slopeAa, 1.30f + slopeAa, 0.5f * qx + qy),
                        smoothstep(1.30f - slopeAa, 1.30f + slopeAa, qx + 0.5f * qy));
         } else if (softPixels) {
-            // Smooth circular-arc curve along 45-deg transitions for hand-drawn Flex Font feel
-            const float2 dc = max(float2(qx, qy) - float2(0.5f), float2(0.0f));
-            const float rad = length(dc);
-            edge = smoothstep(0.50f - halfAa * 0.78f, 0.50f + halfAa * 0.78f, rad);
+            if ((nds2d_rgba_dist_sq(E, pxC) < eqTolSq) || (nds2d_rgba_dist_sq(E, pxG) < eqTolSq)) {
+                edge = smoothstep(1.50f - halfAa, 1.50f + halfAa, qx + qy);
+            } else {
+                // Smooth circular-arc curve along 45-deg transitions for hand-drawn Flex Font feel
+                const float2 dc = max(float2(qx, qy) - float2(0.5f), float2(0.0f));
+                const float rad = length(dc);
+                edge = smoothstep(0.50f - halfAa * 0.78f, 0.50f + halfAa * 0.78f, rad);
+            }
         } else {
             edge = smoothstep(1.50f - halfAa, 1.50f + halfAa, qx + qy);
         }
@@ -920,9 +959,10 @@ fragment half4 nds_present_direct3d_over_vec2d_fragment(
 }
 
 // ============================================================================
-// Pre-classified 512x384 R8Uint Quadrant Plan for 256x192 Vector-2D / Flex Font
-// Runs YCbCr distances, sqrt(), and Kopf-Lischinski topology ONCE per DS quadrant
-// (196 K threads in L2 SRAM) instead of repeating on ~3.5 M Retina pixels.
+// Pre-classified 512x384 R16Uint Quadrant Plan for 256x192 Vector-2D / Flex Font
+// Runs YCbCr distances, sqrt(), multi-slope span tracing, and Kopf-Lischinski
+// topology ONCE per DS quadrant (196 K threads in L2 SRAM) instead of repeating
+// on ~3.5 M Retina pixels.
 // ============================================================================
 
 struct NdsVec2DPlanParams {
@@ -930,6 +970,14 @@ struct NdsVec2DPlanParams {
     uint softPixels;
     uint pad0;
     uint pad1;
+};
+
+struct NdsSpanEval {
+    bool  valid;
+    bool  isSStep;
+    bool  hasVisible;
+    float s0;
+    float s1;
 };
 
 static inline bool nds2d_is_semi_under_raw(half4 rawNb) {
@@ -944,6 +992,155 @@ static inline half4 nds2d_classify_raw(half4 raw, bool alphaOverlay) {
     return half4(raw.rgb, 1.0h);
 }
 
+static inline NdsSpanEval nds2d_eval_axis_span(const threadgroup half4* tile,
+                                               int cx,
+                                               int cy,
+                                               int2 perpDir,
+                                               int2 tangDir,
+                                               half4 E,
+                                               half4 nb,
+                                               bool alphaOverlay) {
+    NdsSpanEval out;
+    out.valid = false;
+    out.isSStep = false;
+    out.hasVisible = false;
+    out.s0 = 0.0f;
+    out.s1 = 0.0f;
+
+    constexpr half eqTolSq = half((30.0f / 255.0f) * (30.0f / 255.0f));
+    constexpr half minEdgeSq = half((32.0f / 255.0f) * (32.0f / 255.0f));
+    const half edgeDistSq = nds2d_rgba_dist_sq(E, nb);
+    if (edgeDistSq < minEdgeSq) {
+        return out;
+    }
+
+    int dPos = 0, stepPos = 0;
+    bool hitPos = false;
+    {
+        half4 prevE = E;
+        half4 prevN = nb;
+        for (int k = 1; k <= 6; ++k) {
+            const int2 pE = int2(cx, cy) + tangDir * k;
+            const int2 pN = pE + perpDir;
+            const half4 curE = nds2d_classify_raw(tile[pE.y * 20 + pE.x], alphaOverlay);
+            const half4 curN = nds2d_classify_raw(tile[pN.y * 20 + pN.x], alphaOverlay);
+            const half curEdgeSq = nds2d_rgba_dist_sq(curE, curN);
+            const half dEE = nds2d_rgba_dist_sq(prevE, curE);
+            const half dNN = nds2d_rgba_dist_sq(prevN, curN);
+            const half dEN = nds2d_rgba_dist_sq(prevE, curN);
+            const half dNE = nds2d_rgba_dist_sq(prevN, curE);
+            const half maxTangSq = max(eqTolSq, min(edgeDistSq, curEdgeSq) * 0.22h);
+            const bool cont = (curEdgeSq >= eqTolSq) &&
+                              (curEdgeSq >= edgeDistSq * 0.25h) &&
+                              (dEE < maxTangSq) &&
+                              (dNN < maxTangSq) &&
+                              (dEE < dNE * 0.45h) &&
+                              (dNN < dEN * 0.45h);
+            if (cont) {
+                if (k == 6) {
+                    hitPos = true;
+                    break;
+                }
+                dPos = k;
+                prevE = curE;
+                prevN = curN;
+            } else {
+                const half endTolSq = max(eqTolSq, edgeDistSq * 0.28h);
+                const bool eEndIsN = (dNE < endTolSq) && (dEE > endTolSq * 1.2h);
+                const bool nEndIsE = (dEN < endTolSq) && (dNN > endTolSq * 1.2h);
+                if (eEndIsN && !nEndIsE) stepPos = 1;
+                else if (nEndIsE && !eEndIsN) stepPos = -1;
+                break;
+            }
+        }
+    }
+
+    int dNeg = 0, stepNeg = 0;
+    bool hitNeg = false;
+    {
+        half4 prevE = E;
+        half4 prevN = nb;
+        for (int k = 1; k <= 6; ++k) {
+            const int2 pE = int2(cx, cy) - tangDir * k;
+            const int2 pN = pE + perpDir;
+            const half4 curE = nds2d_classify_raw(tile[pE.y * 20 + pE.x], alphaOverlay);
+            const half4 curN = nds2d_classify_raw(tile[pN.y * 20 + pN.x], alphaOverlay);
+            const half curEdgeSq = nds2d_rgba_dist_sq(curE, curN);
+            const half dEE = nds2d_rgba_dist_sq(prevE, curE);
+            const half dNN = nds2d_rgba_dist_sq(prevN, curN);
+            const half dEN = nds2d_rgba_dist_sq(prevE, curN);
+            const half dNE = nds2d_rgba_dist_sq(prevN, curE);
+            const half maxTangSq = max(eqTolSq, min(edgeDistSq, curEdgeSq) * 0.22h);
+            const bool cont = (curEdgeSq >= eqTolSq) &&
+                              (curEdgeSq >= edgeDistSq * 0.25h) &&
+                              (dEE < maxTangSq) &&
+                              (dNN < maxTangSq) &&
+                              (dEE < dNE * 0.45h) &&
+                              (dNN < dEN * 0.45h);
+            if (cont) {
+                if (k == 6) {
+                    hitNeg = true;
+                    break;
+                }
+                dNeg = k;
+                prevE = curE;
+                prevN = curN;
+            } else {
+                const half endTolSq = max(eqTolSq, edgeDistSq * 0.28h);
+                const bool eEndIsN = (dNE < endTolSq) && (dEE > endTolSq * 1.2h);
+                const bool nEndIsE = (dEN < endTolSq) && (dNN > endTolSq * 1.2h);
+                if (eEndIsN && !nEndIsE) stepNeg = 1;
+                else if (nEndIsE && !eEndIsN) stepNeg = -1;
+                break;
+            }
+        }
+    }
+
+    const int L = dNeg + dPos + 1;
+    if (hitNeg || hitPos || L < 2 || L > 6) {
+        return out;
+    }
+
+    const float u0 = float(dNeg) + 0.5f;
+    const float u1 = float(dNeg) + 1.0f;
+    if (stepNeg == -stepPos && stepPos != 0) {
+        // S-step: analytical linear ramp across the full run (supports 2:1 .. 6:1 italic/curved slopes).
+        out.s0 = mix(0.5f * float(stepNeg), 0.5f * float(stepPos), u0 / float(L));
+        out.s1 = mix(0.5f * float(stepNeg), 0.5f * float(stepPos), u1 / float(L));
+        out.valid = true;
+        out.isSStep = true;
+    } else if (stepNeg == stepPos && stepPos != 0 && L == 2) {
+        // U-cap: round 2-px tops/sides of O/0/8/C/S/e/o while leaving >=3 px flat stems untouched.
+        const float t0 = abs((u0 / 2.0f) * 2.0f - 1.0f);
+        const float t1 = abs((u1 / 2.0f) * 2.0f - 1.0f);
+        out.s0 = 0.5f * float(stepPos) * t0 * t0;
+        out.s1 = 0.5f * float(stepPos) * t1 * t1;
+        out.valid = true;
+        out.isSStep = false;
+    } else if ((stepNeg != 0) != (stepPos != 0) && L <= 3) {
+        // L-curve: short 2..3 px curved arcs only (long >=4 px UI boxes remain razor-sharp 90 deg).
+        const float invHalfL = 2.0f / float(L);
+        float t0, t1;
+        int st;
+        if (stepPos != 0) {
+            t0 = clamp((u0 - 0.5f * float(L)) * invHalfL, 0.0f, 1.0f);
+            t1 = clamp((u1 - 0.5f * float(L)) * invHalfL, 0.0f, 1.0f);
+            st = stepPos;
+        } else {
+            t0 = clamp((0.5f * float(L) - u0) * invHalfL, 0.0f, 1.0f);
+            t1 = clamp((0.5f * float(L) - u1) * invHalfL, 0.0f, 1.0f);
+            st = stepNeg;
+        }
+        out.s0 = 0.5f * float(st) * t0;
+        out.s1 = 0.5f * float(st) * t1;
+        out.valid = (max(abs(out.s0), abs(out.s1)) > 0.01f);
+        out.isSStep = false;
+    }
+
+    out.hasVisible = (max(out.s0, out.s1) > -0.22f);
+    return out;
+}
+
 kernel void nds_vec2d_plan_kernel(
     texture2d<half, access::read>  inTex   [[texture(0)]],
     texture2d<uint, access::write> outPlan [[texture(1)]],
@@ -951,16 +1148,23 @@ kernel void nds_vec2d_plan_kernel(
     uint2 gid  [[thread_position_in_grid]],
     uint2 lid  [[thread_position_in_threadgroup]],
     uint2 tgid [[threadgroup_position_in_grid]]) {
-    // Each 16x16 threadgroup covers exactly 8x8 DS texels -> load 12x12 tile with +/-2 halo.
-    threadgroup half4 tile[12][12];
+    // Each 16x16 threadgroup covers 8x8 DS texels -> flat 20x20 tile with +/-6 halo (max trace 5 + end cap 1).
+    threadgroup half4 tile[400];
     const uint tid = lid.y * 16u + lid.x;
     const int2 baseDs = int2(tgid) * 8;
     const int2 dsMax = int2(255, 191);
+    {
+        const uint ty0 = tid / 20u;
+        const uint tx0 = tid - ty0 * 20u;
+        const int2 cp0 = clamp(baseDs + int2(int(tx0) - 6, int(ty0) - 6), int2(0), dsMax);
+        tile[tid] = inTex.read(uint2(cp0));
+    }
     if (tid < 144u) {
-        const uint ty = tid / 12u;
-        const uint tx = tid - ty * 12u;
-        const int2 cp = clamp(baseDs + int2(int(tx) - 2, int(ty) - 2), int2(0), dsMax);
-        tile[ty][tx] = inTex.read(uint2(cp));
+        const uint idx = tid + 256u;
+        const uint ty1 = idx / 20u;
+        const uint tx1 = idx - ty1 * 20u;
+        const int2 cp1 = clamp(baseDs + int2(int(tx1) - 6, int(ty1) - 6), int2(0), dsMax);
+        tile[idx] = inTex.read(uint2(cp1));
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -974,16 +1178,16 @@ kernel void nds_vec2d_plan_kernel(
     const int sx = ((lid.x & 1u) != 0u) ? 1 : -1;
     const int sy = ((lid.y & 1u) != 0u) ? 1 : -1;
 
-    const int cx = lx + 2;
-    const int cy = ly + 2;
+    const int cx = lx + 6;
+    const int cy = ly + 6;
 
-    const half4 rawE = tile[cy][cx];
-    const half4 rawH = tile[cy][cx + sx];
-    const half4 rawV = tile[cy + sy][cx];
-    const half4 rawD = tile[cy + sy][cx + sx];
+    const half4 rawE = tile[cy * 20 + cx];
+    const half4 rawH = tile[cy * 20 + (cx + sx)];
+    const half4 rawV = tile[(cy + sy) * 20 + cx];
+    const half4 rawD = tile[(cy + sy) * 20 + (cx + sx)];
 
     if (alphaOverlay && max(max(rawE.a, rawH.a), max(rawV.a, rawD.a)) < 0.98h) {
-        outPlan.write(uint4(nds2d_is_semi_under_raw(rawE) ? 0xFEu : 0xFFu, 0u, 0u, 0u), gid);
+        outPlan.write(uint4(nds2d_is_semi_under_raw(rawE) ? 0xFFFEu : 0xFFFFu, 0u, 0u, 0u), gid);
         return;
     }
 
@@ -998,30 +1202,66 @@ kernel void nds_vec2d_plan_kernel(
     const bool vEqD = nds2d_rgba_dist_sq(pxV, pxDiag) < eqTolSq;
     const bool hEqD = nds2d_rgba_dist_sq(pxH, pxDiag) < eqTolSq;
 
+    if (eEqH && eEqV && vEqD) {
+        outPlan.write(uint4(0u, 0u, 0u, 0u), gid);
+        return;
+    }
+
+    if (softPixels) {
+        const NdsSpanEval vSpan = nds2d_eval_axis_span(tile, cx, cy, int2(sx, 0), int2(0, sy), E, pxH, alphaOverlay);
+        const NdsSpanEval hSpan = nds2d_eval_axis_span(tile, cx, cy, int2(0, sy), int2(sx, 0), E, pxV, alphaOverlay);
+        const bool vVis = vSpan.valid && vSpan.hasVisible;
+        const bool hVis = hSpan.valid && hSpan.hasVisible;
+        if (vVis || hVis) {
+            bool pickVert = false;
+            if (vVis && hVis) {
+                if (vSpan.isSStep != hSpan.isSStep) {
+                    pickVert = vSpan.isSStep;
+                } else {
+                    pickVert = (max(vSpan.s0, vSpan.s1) >= max(hSpan.s0, hSpan.s1));
+                }
+            } else {
+                pickVert = vVis;
+            }
+            const NdsSpanEval win = pickVert ? vSpan : hSpan;
+            const uint mode = pickVert ? 11u : 12u;
+            const uint q0 = uint(clamp(int(rint((win.s0 + 0.25f) * 40.0f)), 0, 31));
+            const uint q1 = uint(clamp(int(rint((win.s1 + 0.25f) * 40.0f)), 0, 31));
+            const half4 nbCol = pickVert ? pxH : pxV;
+            const half4 rawNb = pickVert ? rawH : rawV;
+            const bool hasSemi = alphaOverlay && (E.a > 0.5h) && (nbCol.a < 0.5h) && nds2d_is_semi_under_raw(rawNb);
+            outPlan.write(uint4(mode | (hasSemi ? 0x10u : 0u) | (q0 << 5u) | (q1 << 10u), 0u, 0u, 0u), gid);
+            return;
+        }
+        if ((vSpan.valid && vSpan.isSStep && !vSpan.hasVisible) ||
+            (hSpan.valid && hSpan.isSStep && !hSpan.hasVisible)) {
+            if (eEqV || eEqH || (nds2d_rgba_dist_sq(E, pxDiag) < eqTolSq)) {
+                outPlan.write(uint4(0u, 0u, 0u, 0u), gid);
+                return;
+            }
+        }
+    }
+
     if ((eEqH && vEqD) || (eEqV && hEqD)) {
         if (softPixels) {
-            if (eEqH && eEqV && vEqD) {
-                outPlan.write(uint4(0u, 0u, 0u, 0u), gid);
-            } else {
-                const uint nbSrc = (pxH.a < 0.5h) ? 0u : ((pxV.a < 0.5h) ? 1u : 2u);
-                const half4 rawNb = (nbSrc == 0u) ? rawH : ((nbSrc == 1u) ? rawV : rawD);
-                const bool hasSemi = alphaOverlay && (E.a > 0.5h) && nds2d_is_semi_under_raw(rawNb);
-                outPlan.write(uint4(1u | (nbSrc << 4u) | (hasSemi ? 0x40u : 0u), 0u, 0u, 0u), gid);
-            }
+            const uint nbSrc = (pxH.a < 0.5h) ? 0u : ((pxV.a < 0.5h) ? 1u : 2u);
+            const half4 rawNb = (nbSrc == 0u) ? rawH : ((nbSrc == 1u) ? rawV : rawD);
+            const bool hasSemi = alphaOverlay && (E.a > 0.5h) && nds2d_is_semi_under_raw(rawNb);
+            outPlan.write(uint4(1u | (nbSrc << 4u) | (hasSemi ? 0x40u : 0u), 0u, 0u, 0u), gid);
         } else {
             outPlan.write(uint4(0u, 0u, 0u, 0u), gid);
         }
         return;
     }
 
-    const half4 pxO  = nds2d_classify_raw(tile[cy][cx - sx], alphaOverlay);
-    const half4 pxT  = nds2d_classify_raw(tile[cy - sy][cx], alphaOverlay);
-    const half4 pxC  = nds2d_classify_raw(tile[cy - sy][cx + sx], alphaOverlay);
-    const half4 pxG  = nds2d_classify_raw(tile[cy + sy][cx - sx], alphaOverlay);
-    const half4 pxF4 = nds2d_classify_raw(tile[cy][cx + 2 * sx], alphaOverlay);
-    const half4 pxI4 = nds2d_classify_raw(tile[cy + sy][cx + 2 * sx], alphaOverlay);
-    const half4 pxH5 = nds2d_classify_raw(tile[cy + 2 * sy][cx], alphaOverlay);
-    const half4 pxI5 = nds2d_classify_raw(tile[cy + 2 * sy][cx + sx], alphaOverlay);
+    const half4 pxO  = nds2d_classify_raw(tile[cy * 20 + (cx - sx)], alphaOverlay);
+    const half4 pxT  = nds2d_classify_raw(tile[(cy - sy) * 20 + cx], alphaOverlay);
+    const half4 pxC  = nds2d_classify_raw(tile[(cy - sy) * 20 + (cx + sx)], alphaOverlay);
+    const half4 pxG  = nds2d_classify_raw(tile[(cy + sy) * 20 + (cx - sx)], alphaOverlay);
+    const half4 pxF4 = nds2d_classify_raw(tile[cy * 20 + (cx + 2 * sx)], alphaOverlay);
+    const half4 pxI4 = nds2d_classify_raw(tile[(cy + sy) * 20 + (cx + 2 * sx)], alphaOverlay);
+    const half4 pxH5 = nds2d_classify_raw(tile[(cy + 2 * sy) * 20 + cx], alphaOverlay);
+    const half4 pxI5 = nds2d_classify_raw(tile[(cy + 2 * sy) * 20 + (cx + sx)], alphaOverlay);
 
     if (softPixels && !eEqH && !eEqV) {
         const bool eEqDiag = nds2d_rgba_dist_sq(E, pxDiag) < eqTolSq;
@@ -1053,6 +1293,12 @@ kernel void nds_vec2d_plan_kernel(
                 outPlan.write(uint4(0u, 0u, 0u, 0u), gid);
                 return;
             }
+        } else if (eEqDiag && !hEqV) {
+            // 3-color outlined 45-degree diagonal ribbon (outline separating glyph interior from background).
+            const bool hasSemiH = alphaOverlay && (E.a > 0.5h) && (pxH.a < 0.5h) && nds2d_is_semi_under_raw(rawH);
+            const bool hasSemiV = alphaOverlay && (E.a > 0.5h) && (pxV.a < 0.5h) && nds2d_is_semi_under_raw(rawV);
+            outPlan.write(uint4(10u | (hasSemiH ? 0x10u : 0u) | (hasSemiV ? 0x20u : 0u), 0u, 0u, 0u), gid);
+            return;
         }
     }
 
@@ -1079,7 +1325,9 @@ kernel void nds_vec2d_plan_kernel(
     const bool normalDoLine = dominant || (!eEqH && !eEqV &&
                                            !(nds2d_rgba_dist_sq(pxH, pxT) < eqTolSq && nds2d_rgba_dist_sq(pxH, pxC) < eqTolSq) &&
                                            !(nds2d_rgba_dist_sq(pxV, pxO) < eqTolSq && nds2d_rgba_dist_sq(pxV, pxG) < eqTolSq));
-    const bool convexGlyphCorner = softPixels && !normalDoLine && !eEqH && !eEqV && hEqD && vEqD;
+    const bool convexGlyphCorner = softPixels && !normalDoLine && !eEqH && !eEqV && hEqD && vEqD &&
+                                   (nds2d_rgba_dist_sq(E, pxO) >= eqTolSq) &&
+                                   (nds2d_rgba_dist_sq(E, pxT) >= eqTolSq);
 
     uint mode = 9u;
     if (!normalDoLine && !convexGlyphCorner) {
@@ -1094,7 +1342,13 @@ kernel void nds_vec2d_plan_kernel(
         if (shallow && !steep) mode = 5u;
         else if (steep && !shallow) mode = 6u;
         else if (shallow && steep) mode = 7u;
-        else if (softPixels) mode = 8u;
+        else if (softPixels) {
+            if ((nds2d_rgba_dist_sq(E, pxC) < eqTolSq) || (nds2d_rgba_dist_sq(E, pxG) < eqTolSq)) {
+                mode = 9u;
+            } else {
+                mode = 8u;
+            }
+        }
         else mode = 9u;
     }
 
@@ -1154,7 +1408,7 @@ static inline Nds2DReconResult sample_2d_xbrz_from_plan(
     const bool hasSemiBit = (plan & 0x40u) != 0u;
 
     if (mode == 1u) {
-        const float halfW = clamp(0.95f / max(min(pxScale.x, pxScale.y), 1.0f), 0.13f, 0.34f);
+        const float halfW = clamp(0.75f / max(min(pxScale.x, pxScale.y), 1.0f), 0.10f, 0.28f);
         const float wH = smoothstep(0.5f - halfW, 0.5f + halfW, qx - 0.5f);
         const float wV = smoothstep(0.5f - halfW, 0.5f + halfW, qy - 0.5f);
         if (wH <= 0.0f && wV <= 0.0f) {
@@ -1192,8 +1446,60 @@ static inline Nds2DReconResult sample_2d_xbrz_from_plan(
         return res;
     }
 
+    if (mode == 10u) {
+        const float ribAa = clamp(0.75f / min(pxScale.x, pxScale.y), 0.09f, 0.24f);
+        const float dHV = qx - qy;
+        if (dHV > 0.5f - ribAa) {
+            const half4 pxH = nds2d_fetch_rgba_clamped(tex, ip + int2(sx, 0), sz, alphaOverlay);
+            const float wH = smoothstep(0.5f - ribAa, 0.5f + ribAa, dHV);
+            res.rgba = nds2d_mix_rgba_no_halo(E, pxH, half(wH));
+            if (alphaOverlay && ((plan & 0x10u) != 0u) && E.a > 0.5h && pxH.a < 0.5h && wH > 0.004f) {
+                res.semiOverlay = nds2d_fetch_raw_clamped(tex, ip + int2(sx, 0), sz);
+                res.hasSemiUnder = true;
+            }
+            return res;
+        }
+        if (-dHV > 0.5f - ribAa) {
+            const half4 pxV = nds2d_fetch_rgba_clamped(tex, ip + int2(0, sy), sz, alphaOverlay);
+            const float wV = smoothstep(0.5f - ribAa, 0.5f + ribAa, -dHV);
+            res.rgba = nds2d_mix_rgba_no_halo(E, pxV, half(wV));
+            if (alphaOverlay && ((plan & 0x20u) != 0u) && E.a > 0.5h && pxV.a < 0.5h && wV > 0.004f) {
+                res.semiOverlay = nds2d_fetch_raw_clamped(tex, ip + int2(0, sy), sz);
+                res.hasSemiUnder = true;
+            }
+            return res;
+        }
+        res.rgba = E;
+        return res;
+    }
+
+    if (mode == 11u || mode == 12u) {
+        const bool isVert = (mode == 11u);
+        const float s0 = float((plan >> 5u) & 0x1Fu) * 0.025f - 0.25f;
+        const float s1 = float((plan >> 10u) & 0x1Fu) * 0.025f - 0.25f;
+        const float t = ((isVert ? qy : qx) - 0.5f) * 2.0f;
+        const float cut = mix(s0, s1, t);
+        const float slope = 2.0f * (s1 - s0);
+        const float edgeAa = clamp(0.72f / min(pxScale.x, pxScale.y), 0.09f, 0.24f) * sqrt(1.0f + slope * slope);
+        const float coord = isVert ? qx : qy;
+        const float thresh = 1.0f - cut;
+        if (coord <= thresh - edgeAa) {
+            res.rgba = E;
+            return res;
+        }
+        const float edge = smoothstep(thresh - edgeAa, thresh + edgeAa, coord);
+        const int2 nbOff = isVert ? int2(sx, 0) : int2(0, sy);
+        const half4 nbCol = nds2d_fetch_rgba_clamped(tex, ip + nbOff, sz, alphaOverlay);
+        res.rgba = nds2d_mix_rgba_no_halo(E, nbCol, half(edge));
+        if (alphaOverlay && ((plan & 0x10u) != 0u) && E.a > 0.5h && nbCol.a < 0.5h && edge > 0.004f) {
+            res.semiOverlay = nds2d_fetch_raw_clamped(tex, ip + nbOff, sz);
+            res.hasSemiUnder = true;
+        }
+        return res;
+    }
+
     const float aa = softPixels
-                         ? clamp(1.05f / min(pxScale.x, pxScale.y), 0.14f, 0.32f)
+                         ? clamp(0.85f / min(pxScale.x, pxScale.y), 0.10f, 0.26f)
                          : clamp(0.85f / min(pxScale.x, pxScale.y), 0.06f, 0.30f);
     float edge = 0.0f;
     if (mode == 2u) {
@@ -1651,14 +1957,14 @@ fragment half4 nds_present_direct3d_over_vec2d_plan_fragment(
     const uint2 qid = uint2(uint(ip.x * 2 + (sx > 0 ? 1 : 0)), uint(ip.y * 2 + (sy > 0 ? 1 : 0)));
     const uint plan = overPlanTex.read(qid).r;
 
-    if (plan == 0xFEu) {
+    if (plan == 0xFFFEu) {
         const half4 over = overTex.sample(sNear, in.uv);
         const uint overA = uint(over.a * 255.0h + 0.5h);
         if (overA >= 1u && overA <= 16u) {
             const half evb = half(overA) * (1.0h / 16.0h);
             rgb = clamp(over.rgb + rgb * evb, half3(0.0h), half3(1.0h));
         }
-    } else if (plan != 0xFFu) {
+    } else if (plan != 0xFFFFu) {
         const Nds2DReconResult overRec = sample_2d_xbrz_from_plan(
             overTex, plan, ip, f, sx, sy, u.dstPixelSize, u.rotMode, true, u.postFilter >= 6u);
         if (overRec.rgba.a >= 0.996h) {
