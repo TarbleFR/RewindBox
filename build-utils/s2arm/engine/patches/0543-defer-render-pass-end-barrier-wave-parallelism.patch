@@ -1,0 +1,246 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 145fadd2a..98f3514f9 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -2215,6 +2215,64 @@ static void img_fit_upgrade(void); static int g_imfit_npend;   // textures an im
+ static int g_last_end_relaxed, g_game_barrier;   // the last encoder ended on this command buffer was a draw pass with the relaxed end barrier (nothing else since); the bits of the game's nvnCommandBufferBarrier calls since the last draw pass began (RewindBox, patch 0353: bits, nxnative e7750541)
+ static uint64_t g_bar_skip, g_bar_full;            // draw entries without / with consumer (relaxed mode or proven full producer coverage)
+ static _Atomic uint64_t g_rb_dbar[RB_DBAR_COUNT], g_rb_dbar_out[2], g_rb_dbar_prim_narrow;   // RewindBox (patch 0353 / 0430)
++// RewindBox (patch 0543): defer render-pass end barriers on Metal 4 so disjoint
++// draw passes without OP_BARRIER overlap on GPU cores and bar=prim merges the
++// back-to-back producer+consumer pair into a single barrier.
++// Opt-out via S2A_RB_DEFER_PASS_BARRIER=0.
++static _Atomic int g_rb_defer_pass_bar_opt;
++static _Atomic uint64_t g_rb_dbar_defer_elided, g_rb_dbar_defer_prim_merged;
++static _Atomic uint64_t g_rb_dbar_defer_rt, g_rb_dbar_defer_bits;
++static int g_rb_defer_pass_bar;
++enum { RB_WAVE_RT_MAX = 32 };
++static uintptr_t g_rb_wave_rt[RB_WAVE_RT_MAX];
++static int g_rb_wave_rt_n, g_rb_wave_rt_ovf;
++static int rb_defer_pass_bar_on(void) {
++    return rb_pacing_setting(&g_rb_defer_pass_bar_opt, "S2A_RB_DEFER_PASS_BARRIER");
++}
++static inline void rb_defer_wave_reset(void) {
++    g_rb_defer_pass_bar = 0;
++    g_rb_wave_rt_n = 0;
++    g_rb_wave_rt_ovf = 0;
++}
++static int rb_wave_rt_check_and_collect(id d, uintptr_t out_keys[10], int *out_n) {
++    MTL4RenderPassDescriptor *pd = d;
++    int n = 0;
++    int resolve = 0;
++    for (int i = 0; i < 10; i++) {
++        MTLRenderPassAttachmentDescriptor *a = i < 8 ? (MTLRenderPassAttachmentDescriptor *)pd.colorAttachments[i]
++            : (i == 8 ? (MTLRenderPassAttachmentDescriptor *)pd.depthAttachment : (MTLRenderPassAttachmentDescriptor *)pd.stencilAttachment);
++        if (!a) continue;
++        if (a.resolveTexture) resolve = 1;
++        id<MTLTexture> t = a.texture;
++        if (!t) continue;
++        while (t.parentTexture) t = t.parentTexture;
++        if (t.buffer) resolve = 1;
++        uintptr_t k = (uintptr_t)(__bridge const void *)t;
++        if (!k) continue;
++        int dup = 0;
++        for (int j = 0; j < n; j++) if (out_keys[j] == k) { dup = 1; break; }
++        if (!dup && n < 10) out_keys[n++] = k;
++    }
++    *out_n = n;
++    if (n == 0 || resolve || g_rb_wave_rt_ovf) return 1;
++    for (int j = 0; j < n; j++) {
++        for (int i = 0; i < g_rb_wave_rt_n; i++) {
++            if (g_rb_wave_rt[i] == out_keys[j]) return 1;
++        }
++    }
++    return 0;
++}
++static void rb_wave_rt_add(const uintptr_t keys[10], int n) {
++    if (g_rb_wave_rt_ovf || n <= 0) return;
++    for (int j = 0; j < n; j++) {
++        uintptr_t k = keys[j];
++        int dup = 0;
++        for (int i = 0; i < g_rb_wave_rt_n; i++) if (g_rb_wave_rt[i] == k) { dup = 1; break; }
++        if (dup) continue;
++        if (g_rb_wave_rt_n >= RB_WAVE_RT_MAX) { g_rb_wave_rt_ovf = 1; return; }
++        g_rb_wave_rt[g_rb_wave_rt_n++] = k;
++    }
++}
+ static int rb_prim_narrow_barrier_on(void) {
+     static _Atomic int v = -1;
+     int r = atomic_load_explicit(&v, memory_order_relaxed);
+@@ -2231,7 +2289,7 @@ static _Atomic int g_rb_dbar_game = -1;   // RewindBox (patch 0353): barrier_gam
+ //   piece of a queue's submission is its own command buffer (nvn_xqueue.inc xq_piece: sub_begin, replay, sub_commit), so a new command buffer covers that switch, and also a
+ //   segment cut or a wait for a multi-draw count: whatever runs before it on the GPU (another queue's work after an event or sync wait, the present, uploads committed in
+ //   between) is seen by every stage of the next pass, vertex and indirect fetch included. rb_new_main_cb calls it for every main command buffer
+-static void rb_draw_barriers_cb_begun(void) { g_last_end_relaxed = 0; }
++static void rb_draw_barriers_cb_begun(void) { g_last_end_relaxed = 0; rb_defer_wave_reset(); }
+ static void gp_end(id e);
+ static int barrier_game(void);
+ // RewindBox (patch 0353): Metal 3 fences cover the object and mesh stages of a render encoder too while draw passes are ordered by the game's barriers (barrier_game), on a GPU
+@@ -2424,6 +2482,13 @@ API_AVAILABLE(macos(26.0), ios(26.0)) static inline void enc_prim_barrier_begin(
+     if (atomic_load_explicit(&g_sp_heap_n, memory_order_relaxed)) dst |= MTLStageFragment;
+     [(id<MTL4CommandEncoder>)e barrierAfterQueueStages:MTLStageAll beforeStages:dst visibilityOptions:rb_res_vis()];
+ }
++// RewindBox (0543): consumer-side equivalents when the previous draw pass deferred its end barrier.
++API_AVAILABLE(macos(26.0), ios(26.0)) static inline void enc_defer_frag_barrier_begin(id e) {
++    [(id<MTL4CommandEncoder>)e barrierAfterQueueStages:(MTLStageVertex | MTLStageObject | MTLStageMesh | MTLStageFragment) beforeStages:(MTLStageObject | MTLStageMesh | MTLStageFragment) visibilityOptions:rb_res_vis()];
++}
++API_AVAILABLE(macos(26.0), ios(26.0)) static inline void enc_defer_prim_merged_barrier_begin(id e) {
++    [(id<MTL4CommandEncoder>)e barrierAfterQueueStages:MTLStageAll beforeStages:(MTLStageVertex | MTLStageObject | MTLStageMesh | MTLStageFragment) visibilityOptions:rb_res_vis()];
++}
+ static inline void enc_full_barrier_end(id e) {
+     [(id<MTL4CommandEncoder>)e barrierAfterStages:MTLStageAll beforeQueueStages:MTLStageAll visibilityOptions:MTL4VisibilityOptionDevice];
+ }
+@@ -2478,6 +2543,7 @@ static enum rb_entry_barrier main_barrier_begin(id e, int relaxed, int private_c
+         g_bar_covered++; return RB_ENTRY_COVERED;
+     }
+     if (covered && !atomic_load_explicit(&g_sp_heap_n, memory_order_relaxed)) { g_bar_covered++; return RB_ENTRY_COVERED; }   // RewindBox (patch 0028): with a placement heap, the full barrier (DM_NVN_PRODUCER_COVER=1 only)
++    rb_defer_wave_reset();
+     enc_full_barrier_begin(e);
+     if (g_bar_main_encoder == e) g_bar_full_entry = e;
+     return covered ? RB_ENTRY_ALIAS : RB_ENTRY_NO_PROOF;
+@@ -2493,7 +2559,7 @@ static inline void m4_end(id e) {
+             if (g_bar_main_cb == g_cb && g_bar_main_encoder == e) { g_bar_main_encoder = nil; g_bar_main_full = 1; }
+             else main_barrier_reset();   // A separate upload/readback cannot certify the main CB.
+         }
+-        rec_r_end(e); g_last_end_relaxed = 0; return;
++        rec_r_end(e); g_last_end_relaxed = 0; rb_defer_wave_reset(); return;
+     } else if ([e conformsToProtocol:@protocol(MTL4CommandEncoder)]) {
+         enc_full_barrier_end(e);
+         if (producer_cover_on()) {
+@@ -2501,7 +2567,7 @@ static inline void m4_end(id e) {
+             else main_barrier_reset();   // A separate upload/readback cannot certify the main CB.
+         }
+     }
+-    [e endEncoding]; g_last_end_relaxed = 0;
++    [e endEncoding]; g_last_end_relaxed = 0; rb_defer_wave_reset();
+ }
+ // 一个命令缓冲同一时刻只能有一个编码器开着。拷贝与派发共用的 g_blit（Metal 4 是计算编码器）在新编码器开之前必须收尾：由三个开编码器的入口统一做，不靠各调用点
+ //   自己先收。11-01 异度3：DrawTransformFeedback 的计数换算（tfd_args）只收了渲染遍、没收 g_blit 就开计算编码器，两个编码器同时开着（校验层：Command buffer
+@@ -2546,12 +2612,17 @@ void nvn_be_draw_barrier_text(char *out, size_t n) {
+     for (int i = 0; i < RB_DBAR_COUNT; i++) v[i] = atomic_exchange_explicit(&g_rb_dbar[i], 0, memory_order_relaxed);
+     for (int i = 0; i < 2; i++) o[i] = atomic_exchange_explicit(&g_rb_dbar_out[i], 0, memory_order_relaxed);
+     const uint64_t pn = atomic_exchange_explicit(&g_rb_dbar_prim_narrow, 0, memory_order_relaxed);
++    const uint64_t d_el = atomic_exchange_explicit(&g_rb_dbar_defer_elided, 0, memory_order_relaxed);
++    const uint64_t d_pm = atomic_exchange_explicit(&g_rb_dbar_defer_prim_merged, 0, memory_order_relaxed);
++    const uint64_t d_rt = atomic_exchange_explicit(&g_rb_dbar_defer_rt, 0, memory_order_relaxed);
++    const uint64_t d_bt = atomic_exchange_explicit(&g_rb_dbar_defer_bits, 0, memory_order_relaxed);
+     const int game = atomic_load_explicit(&g_rb_dbar_game, memory_order_relaxed);
+     if (game > 0) snprintf(out, n, " (RewindBox patch 0353, draw_barriers game: relaxed %llu, %llu of them after game barriers the relaxed end barrier covers, narrowed primitives-only %llu; not relaxed after a game barrier "
+                            "ordering primitives or indirect data %llu, after other work, a wait, a new command buffer or another queue %llu, of these saved by producer coverage %llu and kept full "
+-                           "for alias visibility %llu)",
++                           "for alias visibility %llu; deferred end-barriers: elided %llu, prim-merged %llu, rt-overlap %llu, bits %llu)",
+                            (unsigned long long)(v[RB_DBAR_RELAXED] + v[RB_DBAR_RELAXED_BITS]), (unsigned long long)v[RB_DBAR_RELAXED_BITS], (unsigned long long)pn, (unsigned long long)v[RB_DBAR_BITS],
+-                           (unsigned long long)v[RB_DBAR_WORK], (unsigned long long)o[0], (unsigned long long)o[1]);
++                           (unsigned long long)v[RB_DBAR_WORK], (unsigned long long)o[0], (unsigned long long)o[1],
++                           (unsigned long long)d_el, (unsigned long long)d_pm, (unsigned long long)d_rt, (unsigned long long)d_bt);
+     else snprintf(out, n, " (RewindBox patch 0353, draw_barriers %s: saved by producer coverage %llu, kept full for alias visibility %llu)", game ? "not decided yet" : "full",
+                   (unsigned long long)o[0], (unsigned long long)o[1]);
+ }
+@@ -2848,9 +2919,54 @@ static inline id enc_r_begin_pass_scoped(id d, int private_clear, id<MTLTexture>
+     const int entry = rb_draw_barrier_entry(barrier_game(), g_last_end_relaxed, (uint32_t)g_game_barrier);   // RewindBox (patch 0353): a game barrier takes the full barrier only for the bits rb_bar_bits_full names
+     int relaxed = rb_draw_barrier_relaxed(entry);
+     int full = !relaxed;
++    uintptr_t wave_keys[10]; int wave_n = 0, rt_overlap = 1;
++    if (!g_m3) rt_overlap = rb_wave_rt_check_and_collect(d, wave_keys, &wave_n);
+     atomic_fetch_add_explicit(&g_rb_dbar[entry], 1, memory_order_relaxed);
+     if (g_m3) m3_wait(e, 1, relaxed);
+-    else if (!relaxed && entry == RB_DBAR_BITS && rb_prim_narrow_barrier_on() && rb_bar_bits_prim_only((uint32_t)g_game_barrier)) {
++    else if (g_rb_defer_pass_bar) {
++        if (!relaxed && entry == RB_DBAR_BITS && rb_prim_narrow_barrier_on() && rb_bar_bits_prim_only((uint32_t)g_game_barrier)) {
++            if (producer_cover_on()) {
++                g_bar_main_cb = g_cb; g_bar_main_encoder = e; g_bar_main_full = 0; g_bar_full_entry = nil;
++            }
++            if (@available(macOS 26.0, iOS 26.0, *)) enc_defer_prim_merged_barrier_begin(e);
++            else enc_full_barrier_begin(e);
++            atomic_fetch_add_explicit(&g_rb_dbar_prim_narrow, 1, memory_order_relaxed);
++            atomic_fetch_add_explicit(&g_rb_dbar_defer_prim_merged, 1, memory_order_relaxed);
++            rb_defer_wave_reset();
++            full = 0;
++            if (rb_pass_stats()) atomic_fetch_add_explicit(&g_rb_draw_entries[RB_ENTRY_RELAXED], 1, memory_order_relaxed);
++        } else if (entry == RB_DBAR_RELAXED) {
++            if (producer_cover_on()) {
++                g_bar_main_cb = g_cb; g_bar_main_encoder = e; g_bar_main_full = 0; g_bar_full_entry = nil;
++            }
++            if (!rt_overlap && !atomic_load_explicit(&g_sp_heap_n, memory_order_relaxed)) {
++                atomic_fetch_add_explicit(&g_rb_dbar_defer_elided, 1, memory_order_relaxed);
++            } else {
++                if (@available(macOS 26.0, iOS 26.0, *)) enc_defer_frag_barrier_begin(e);
++                else enc_full_barrier_begin(e);
++                atomic_fetch_add_explicit(&g_rb_dbar_defer_rt, 1, memory_order_relaxed);
++                rb_defer_wave_reset();
++            }
++            full = 0;
++            if (rb_pass_stats()) atomic_fetch_add_explicit(&g_rb_draw_entries[RB_ENTRY_RELAXED], 1, memory_order_relaxed);
++        } else if (entry == RB_DBAR_RELAXED_BITS) {
++            if (producer_cover_on()) {
++                g_bar_main_cb = g_cb; g_bar_main_encoder = e; g_bar_main_full = 0; g_bar_full_entry = nil;
++            }
++            if (@available(macOS 26.0, iOS 26.0, *)) enc_defer_frag_barrier_begin(e);
++            else enc_full_barrier_begin(e);
++            atomic_fetch_add_explicit(&g_rb_dbar_defer_bits, 1, memory_order_relaxed);
++            rb_defer_wave_reset();
++            full = 0;
++            if (rb_pass_stats()) atomic_fetch_add_explicit(&g_rb_draw_entries[RB_ENTRY_RELAXED], 1, memory_order_relaxed);
++        } else {
++            enum rb_entry_barrier why = main_barrier_begin(e, 0, private_clear);
++            rb_defer_wave_reset();
++            full = why == RB_ENTRY_NO_PROOF || why == RB_ENTRY_ALIAS;
++            if (rb_pass_stats()) atomic_fetch_add_explicit(&g_rb_draw_entries[why], 1, memory_order_relaxed);
++            if (why == RB_ENTRY_COVERED || why == RB_ENTRY_ALIAS) atomic_fetch_add_explicit(&g_rb_dbar_out[why == RB_ENTRY_ALIAS], 1, memory_order_relaxed);   // RewindBox (patch 0353)
++        }
++    } else if (!relaxed && entry == RB_DBAR_BITS && rb_prim_narrow_barrier_on() && rb_bar_bits_prim_only((uint32_t)g_game_barrier)) {
+         if (producer_cover_on()) {
+             g_bar_main_cb = g_cb; g_bar_main_encoder = e; g_bar_main_full = 0; g_bar_full_entry = nil;
+         }
+@@ -2865,6 +2981,7 @@ static inline id enc_r_begin_pass_scoped(id d, int private_clear, id<MTLTexture>
+         if (rb_pass_stats()) atomic_fetch_add_explicit(&g_rb_draw_entries[why], 1, memory_order_relaxed);
+         if (why == RB_ENTRY_COVERED || why == RB_ENTRY_ALIAS) atomic_fetch_add_explicit(&g_rb_dbar_out[why == RB_ENTRY_ALIAS], 1, memory_order_relaxed);   // RewindBox (patch 0353)
+     }
++    if (!g_m3) rb_wave_rt_add(wave_keys, wave_n);
+     if (full) g_bar_full++; else g_bar_skip++;
+     g_game_barrier = 0;
+     enc_r_table(e, g_vt, MTLRenderStageVertex); enc_r_table(e, g_ft, MTLRenderStageFragment); gp_begin(e, 'R', d); return e;
+@@ -2883,6 +3000,12 @@ static inline void enc_r_end_pass(id e) {
+     // RewindBox (patch 0353, nxnative e7750541; upstream 855b28fd9): the object and mesh stages too, which a task / mesh pipeline runs in place of the vertex stage (Mario Kart World and Zelda
+     //   draw with them): their writes are done and flushed before later object, mesh, fragment, dispatch and copy work (vertex stays excluded so vertex work can overlap prior fragments).
+     gp_end(e);
++    if (rb_defer_pass_bar_on() && !g_pass_swrite && !g_rlane) {
++        if (rec_is_cur_ren(e)) rec_r_end(e);
++        else [e endEncoding];
++        main_barrier_reset(); g_last_end_relaxed = 1; g_rb_defer_pass_bar = 1;
++        return;
++    }
+     const NSUInteger rb_after = (NSUInteger)(MTLStageVertex | MTLStageObject | MTLStageMesh | MTLStageFragment);
+     const NSUInteger rb_before = (NSUInteger)(MTLStageObject | MTLStageMesh | MTLStageFragment | MTLStageDispatch | MTLStageBlit);
+     const NSUInteger rb_vis = (NSUInteger)MTL4VisibilityOptionDevice;
+@@ -2893,7 +3016,7 @@ static inline void enc_r_end_pass(id e) {
+         [(id<MTL4CommandEncoder>)e barrierAfterStages:rb_after beforeQueueStages:rb_before visibilityOptions:rb_vis];
+         [e endEncoding];
+     }
+-    main_barrier_reset(); g_last_end_relaxed = 1;
++    main_barrier_reset(); g_last_end_relaxed = 1; rb_defer_wave_reset();
+ }
+ static inline id enc_r_begin(id d) {
+     if (!g_rlane) geo_run_flush();
+@@ -37326,7 +37449,7 @@ void nvn_be_exec(const uint8_t *p) {
+                 if (m & NVN_EV_WAIT) { PD("Y wait_event cmd=%p dst=%p mode=%u value=%u now=%u", p, val, m & ~NVN_EV_WAIT, v, val ? *val : 0);   // nvnCommandBufferWaitEvent（同一记录，见 ev_wait）
+                     g_dsp_game_bar = 2; if (rb_pass_why_on()) g_rb_do_seen = 1;   // RewindBox (lean 0335; upstream c3e4aa460): event wait forces a barrier before the next dispatch
+                     if (ev_wait(val, m & ~NVN_EV_WAIT, v, p + h.size)) { PD("Y parked at the wait (cross-queue order)"); xq_unwind_push(p + h.size); g_exec_cur = NULL; return; }
+-                    g_last_end_relaxed = 0;   // RewindBox (patch 0353): not parked, the wait may be met by a signal earlier in this command buffer (its own queue's), which only the barriers order: a draw pass begun next takes the full barrier (a pass still open ends with the relaxed one, as before)
++                    g_last_end_relaxed = 0; rb_defer_wave_reset();   // RewindBox (patch 0353 / 0543): not parked, the wait may be met by a signal earlier in this command buffer (its own queue's), which only the barriers order: a draw pass begun next takes the full barrier (a pass still open ends with the relaxed one, as before)
+                     break; }
+                 PD("Y signal_event cmd=%p dst=%p mode=%u value=%u", p, val, m, v); mtl_sub_event(val, m, v); break; }
+             case OP_REPORT_COUNTER: { uint64_t t, ad; memcpy(&t, a, 8); memcpy(&ad, (const uint8_t *)a + 8, 8); g_cnt_report[t & 31]++;
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index fdfef46fb..e21929800 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -580,6 +580,8 @@ void nvn_be_begin_session(void) {
+     atomic_store(&g_rb_fair_idle_warm_option, 0);
+     atomic_store(&g_rb_urgent_fair_par2_option, 0);
+     atomic_store(&g_rb_ra_recover_option, 0);
++    atomic_store(&g_rb_defer_pass_bar_opt, 0);
++    rb_defer_wave_reset();
+     atomic_store(&g_rb_lb_exact_opt, 0);
+     atomic_store(&g_rb_30hz_menu_warm_opt, 0);
+     atomic_store(&g_rb_urgent_continue, 0);
