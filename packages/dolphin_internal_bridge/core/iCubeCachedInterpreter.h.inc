@@ -304,13 +304,10 @@ private:
   struct InterpretOperands;
   struct CompactInstOperands;
   struct PairInstOperands;
-  struct QuadInstOperands;
   struct StackFrameOpOperands;
   struct QuadMemOperands;
   struct QuadAddImmOperands;
   struct FctiwzStfdLwzOperands;
-  struct LwzAddiStwOperands;
-  struct RlwinmAddLwzOperands;
   // iCube: specialized-only payload (MAIN_CIR_SPECIALIZED_OPS). Layout-COMPATIBLE prefix with
   // InterpretOperands plus a trailing compact op-id, so the dispatch switch in ExecuteOneBlock can
   // jump-table on the id instead of comparing the callback pointer N times. Deliberately a SEPARATE
@@ -515,7 +512,6 @@ private:
   struct CmpBranchLinkOperands;
   struct CmpBranchMidLinkOperands;
   struct AddiCmpBranchLinkOperands;
-  struct MemCmpBranchLinkOperands;
   struct EpilogueBlrLinkOperands;
   struct OpBlrLinkOperands;
   struct BctrLinkOperands;
@@ -538,14 +534,6 @@ private:
   [[gnu::cold]] static s32 AddiCmpBranchLinkDisasm(std::ostream& stream, const void* payload);
   [[gnu::cold]] static AnyCallback GetAddiCmpBranchLinkCallback(bool is_unsigned, u32 cr_bit);
   [[gnu::cold]] static std::vector<AnyCallback> GetAddiCmpBranchLinkCallbacks();
-  // RewindBox CIR+: 3-op load+cmpi/cmpli+bc static dual-edge super-record (2 BR x16 ITTAGE sites).
-  template <int kind, bool is_unsigned, u32 cr_bit>
-  [[gnu::cold, gnu::noinline]] static s32 MemCmpBranchLinkCold(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
-  template <int kind, bool is_unsigned, u32 cr_bit>
-  static s32 MemCmpBranchLink(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
-  [[gnu::cold]] static s32 MemCmpBranchLinkDisasm(std::ostream& stream, const void* payload);
-  [[gnu::cold]] static AnyCallback GetMemCmpBranchLinkCallback(int kind, bool is_unsigned, u32 cr_bit);
-  [[gnu::cold]] static std::vector<AnyCallback> GetMemCmpBranchLinkCallbacks();
   static s32 EpilogueBlrLinkCold(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   static s32 EpilogueBlrLink(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   [[gnu::cold]] static s32 EpilogueBlrLinkDisasm(std::ostream& stream, const void* payload);
@@ -607,10 +595,10 @@ private:
   template <void (*Handler)(Interpreter&, UGeckoInstruction)>
   [[gnu::cold]] static s32 InterpretDirectNoFPRF(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   [[gnu::cold]] static AnyCallback GetInterpretDirectNoFPRFCallback(void (*func)(Interpreter&, UGeckoInstruction),
-                                                      bool rc_zero = true, bool fc_is_single = false);
+                                                      bool rc_zero = true);
   // Null when `func` has no direct instantiation.
   [[gnu::cold]] static AnyCallback GetInterpretDirectCallback(void (*func)(Interpreter&, UGeckoInstruction),
-                                                bool rc_zero = true, bool fc_is_single = false);
+                                                bool rc_zero = true);
   [[gnu::cold]] static std::vector<AnyCallback> GetInterpretDirectCallbacks();
   // iCube WIN#2: execute a fused run of pure-register integer/immediate micro-ops via a computed-goto
   // dispatch over the packed MicroOp array (MAIN_CIR_MICROOP_FUSION). Each handler reproduces the
@@ -626,8 +614,6 @@ private:
   struct FastFpHandlers;
   [[gnu::cold]] static std::vector<AnyCallback> GetFastFpPairCallbacks();
   [[gnu::cold]] static s32 FastFpPairDisasm(std::ostream& stream, const void* payload);
-  [[gnu::cold]] static std::vector<AnyCallback> GetFastFpChainCallbacks();
-  [[gnu::cold]] static s32 FastFpChainDisasm(std::ostream& stream, const void* payload);
   [[gnu::cold]] static s32 MicroOpRecord(std::ostream& stream, const void* payload);
   // Every micro-op handler (both chain variants), for the disassembler's callback lookup.
   [[gnu::cold]] static std::span<const AnyCallback> GetMicroOpCallbacks();
@@ -656,14 +642,6 @@ private:
   static s32 FctiwzStfdLwzCold(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   static s32 FctiwzStfdLwz(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   [[gnu::cold]] static s32 FctiwzStfdLwzDisasm(std::ostream& stream, const void* payload);
-  // RewindBox CIR+: 3-op integer read-modify-write (lwz;addi;stw) and array-index load
-  // (rlwinm;add;lwz) super-records.
-  [[gnu::cold, gnu::noinline]] static s32 LwzAddiStwCold(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
-  static s32 LwzAddiStw(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
-  [[gnu::cold]] static s32 LwzAddiStwDisasm(std::ostream& stream, const void* payload);
-  [[gnu::cold, gnu::noinline]] static s32 RlwinmAddLwzCold(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
-  static s32 RlwinmAddLwz(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
-  [[gnu::cold]] static s32 RlwinmAddLwzDisasm(std::ostream& stream, const void* payload);
   // iCube WIN#2 validate (MAIN_CIR_MICROOP_FUSION_VALIDATE). Self-validating analogue of
   // InterpretSpecialized's double-run: run the real generic Interpreter:: handlers for the original
   // consumed instructions on the live state, snapshot GPR/CR/XER(ca,so_ov)/pc/npc/Exceptions, restore,
@@ -887,13 +865,6 @@ struct CachedInterpreter::PairInstOperands
   UGeckoInstruction inst1;
 };
 
-// RewindBox CIR+: 16-byte payload (24-byte record = 6 B/inst for 4 ops, 8 B/inst for 3 ops)
-// for straight-line scalar FP & NEON PS chains (slot 3 unused for 3-op chains).
-struct CachedInterpreter::QuadInstOperands
-{
-  UGeckoInstruction inst[4];
-};
-
 // RewindBox CIR+: 8-byte payload (16-byte record total = 5.3 B/inst) for fused 3-op PPC
 // stack-frame prologue (stwu rA,d0(rA); mflr rT; stw rT,d1(rA)) and epilogue
 // (lwz rT,d0(rA); mtlr rT; addi rA,rA,d1).
@@ -936,27 +907,6 @@ struct CachedInterpreter::FctiwzStfdLwzOperands
   u8 rd;
   s16 d;
   u16 pad;
-};
-
-struct CachedInterpreter::LwzAddiStwOperands
-{
-  u8 rd;
-  u8 ra;
-  s16 off;
-  u32 add_imm;
-};
-
-struct CachedInterpreter::RlwinmAddLwzOperands
-{
-  u8 idx_ra;
-  u8 shift;
-  u8 tmp_rd;
-  u8 base_ra;
-  u8 ptr_rd;
-  u8 dst_rd;
-  s16 off;
-  u32 mask;
-  u32 pad;
 };
 
 // iCube: specialized-op payload (MAIN_CIR_SPECIALIZED_OPS). Inherits the full InterpretOperands so
@@ -1073,21 +1023,6 @@ struct CachedInterpreter::AddiCmpBranchLinkOperands
   u8 add_ra;
   u8 cmp_ra;
   u8 crfd_bo;  // bits 0..2 = crfd, bit 3 = bo_true
-};
-
-struct CachedInterpreter::MemCmpBranchLinkOperands
-{
-  CIRStaticEdge edges[2];
-  u32 downcount;
-  u32 taken_pc;
-  u32 fallthrough_pc;
-  u32 mem_inst;
-  u32 cmp_imm;
-  u8 mem_rd;
-  u8 mem_ra;
-  u8 cmp_ra;
-  u8 crfd_bo;  // bits 0..2 = crfd, bit 3 = bo_true
-  u64 pad;
 };
 
 struct CachedInterpreter::EpilogueBlrLinkOperands

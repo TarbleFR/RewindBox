@@ -7396,219 +7396,6 @@ s32 CachedInterpreter::FctiwzStfdLwz(PowerPC::PowerPCState& ppc_state, const voi
   return sizeof(AnyCallback) + sizeof(FctiwzStfdLwzOperands);
 }
 
-// RewindBox CIR+: 3-op integer read-modify-write (lwz; addi; stw) with single BAT lookup.
-[[gnu::cold, gnu::noinline]] s32 CachedInterpreter::LwzAddiStwCold(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
-{
-  const auto& ops = *static_cast<const LwzAddiStwOperands*>(payload);
-  const MicroOpPayload m0 = {ops.rd, ops.ra, 0, 0, CI_MakeDForm(32, ops.rd, ops.ra, ops.off)};
-  CI_SlowMem<CIMemKind::LWZ, false, false>(ppc_state, m0, ci_pages, ci_dbat);
-  ppc_state.gpr[ops.rd] += ops.add_imm;
-  const MicroOpPayload m2 = {ops.rd, ops.ra, 0, 0, CI_MakeDForm(36, ops.rd, ops.ra, ops.off)};
-  CI_SlowMem<CIMemKind::STW, false, false>(ppc_state, m2, ci_pages, ci_dbat);
-  CI_CHAIN_EXIT(payload, sizeof(LwzAddiStwOperands));
-}
-
-s32 CachedInterpreter::LwzAddiStw(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
-{
-  static_assert(sizeof(LwzAddiStwOperands) == 8 &&
-                sizeof(LwzAddiStwOperands) % alignof(AnyCallback) == 0);
-  const auto& ops = *static_cast<const LwzAddiStwOperands*>(payload);
-  const u32 ea = ppc_state.gpr[ops.ra] + static_cast<u32>(s32{ops.off});
-  u8* const page = CI_PagePtr(ci_pages, ea);
-  if (page == nullptr || (ea & 3u) != 0) [[unlikely]]
-    CI_MUSTTAIL return LwzAddiStwCold(ppc_state, payload, ci_pages, ci_dbat);
-  u8* const host = page + (ea & CI_PAGE_OFFSET_MASK);
-  const u32 val = Common::swap32(CI_ReadHost<u32>(host)) + ops.add_imm;
-  ppc_state.gpr[ops.rd] = val;
-  CI_WriteHost<u32>(host, Common::swap32(val));
-  CI_CHAIN_EXIT(payload, sizeof(LwzAddiStwOperands));
-}
-
-[[gnu::cold]] s32 CachedInterpreter::LwzAddiStwDisasm(std::ostream& stream, const void* payload)
-{
-  const auto& ops = *static_cast<const LwzAddiStwOperands*>(payload);
-  fmt::println(stream, "LwzAddiStw(r{}, {}(r{}), +{:#x})", ops.rd, ops.off, ops.ra, ops.add_imm);
-  return sizeof(AnyCallback) + sizeof(LwzAddiStwOperands);
-}
-
-// RewindBox CIR+: 3-op array-index load (rlwinm; add; lwz).
-[[gnu::cold, gnu::noinline]] s32 CachedInterpreter::RlwinmAddLwzCold(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
-{
-  const auto& ops = *static_cast<const RlwinmAddLwzOperands*>(payload);
-  const MicroOpPayload m2 = {ops.dst_rd, ops.ptr_rd, 0, 0,
-                             CI_MakeDForm(32, ops.dst_rd, ops.ptr_rd, ops.off)};
-  CI_SlowMem<CIMemKind::LWZ, false, false>(ppc_state, m2, ci_pages, ci_dbat);
-  CI_CHAIN_EXIT(payload, sizeof(RlwinmAddLwzOperands));
-}
-
-s32 CachedInterpreter::RlwinmAddLwz(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
-{
-  static_assert(sizeof(RlwinmAddLwzOperands) == 16 &&
-                sizeof(RlwinmAddLwzOperands) % alignof(AnyCallback) == 0);
-  const auto& ops = *static_cast<const RlwinmAddLwzOperands*>(payload);
-  const u32 t = std::rotl(ppc_state.gpr[ops.idx_ra], ops.shift) & ops.mask;
-  ppc_state.gpr[ops.tmp_rd] = t;
-  const u32 p = ppc_state.gpr[ops.base_ra] + t;
-  ppc_state.gpr[ops.ptr_rd] = p;
-  const u32 ea = p + static_cast<u32>(s32{ops.off});
-  u8* const page = CI_PagePtr(ci_pages, ea);
-  if (page == nullptr || (ea & 3u) != 0) [[unlikely]]
-    CI_MUSTTAIL return RlwinmAddLwzCold(ppc_state, payload, ci_pages, ci_dbat);
-  ppc_state.gpr[ops.dst_rd] = Common::swap32(CI_ReadHost<u32>(page + (ea & CI_PAGE_OFFSET_MASK)));
-  CI_CHAIN_EXIT(payload, sizeof(RlwinmAddLwzOperands));
-}
-
-[[gnu::cold]] s32 CachedInterpreter::RlwinmAddLwzDisasm(std::ostream& stream, const void* payload)
-{
-  const auto& ops = *static_cast<const RlwinmAddLwzOperands*>(payload);
-  fmt::println(stream, "RlwinmAddLwz(r{}=(r{}<<{}&{:#x}), r{}=r{}+r{}, r{}={}(r{}))", ops.tmp_rd,
-               ops.idx_ra, ops.shift, ops.mask, ops.ptr_rd, ops.base_ra, ops.tmp_rd, ops.dst_rd,
-               ops.off, ops.ptr_rd);
-  return sizeof(AnyCallback) + sizeof(RlwinmAddLwzOperands);
-}
-
-// RewindBox CIR+: 3-op load+cmpi/cmpli+bc static dual-edge super-record (2 separate BR x16 sites).
-// Placed after CI_SlowMem so template lookup finds CI_SlowMem directly.
-template <int kind, bool is_unsigned, u32 cr_bit>
-[[gnu::cold, gnu::noinline]] s32 CachedInterpreter::MemCmpBranchLinkCold(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
-{
-  constexpr CIMemKind mem_kind = (kind == 0) ? CIMemKind::LWZ :
-                                 (kind == 1) ? CIMemKind::LBZ :
-                                               CIMemKind::LHZ;
-  const auto& ops = *static_cast<const MemCmpBranchLinkOperands*>(payload);
-  const MicroOpPayload m = {ops.mem_rd, ops.mem_ra, 0, 0, ops.mem_inst};
-  CI_SlowMem<mem_kind, false, false>(ppc_state, m, ci_pages, ci_dbat);
-  bool less;
-  bool greater;
-  if constexpr (!is_unsigned)
-  {
-    const s32 a = static_cast<s32>(ppc_state.gpr[ops.cmp_ra]);
-    const s32 b = s32{static_cast<s16>(ops.cmp_imm & 0xFFFF)};
-    less = a < b;
-    greater = a > b;
-  }
-  else
-  {
-    const u32 a = ppc_state.gpr[ops.cmp_ra];
-    const u32 b = ops.cmp_imm & 0xFFFFu;
-    less = a < b;
-    greater = a > b;
-  }
-  CI_WriteCompare(ppc_state, ops.crfd_bo & 7u, less, greater);
-  bool bit;
-  if constexpr (cr_bit == 0)
-    bit = less;
-  else if constexpr (cr_bit == 1)
-    bit = greater;
-  else
-    bit = !less && !greater;
-  const bool taken = static_cast<u8>(bit) == ((ops.crfd_bo >> 3) & 1u);
-  CI_FOLLOW_COND_STATIC(ops, taken);
-}
-
-template <int kind, bool is_unsigned, u32 cr_bit>
-s32 CachedInterpreter::MemCmpBranchLink(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
-{
-  static_assert(offsetof(MemCmpBranchLinkOperands, edges) == 0);
-  static_assert(sizeof(MemCmpBranchLinkOperands) == 64 &&
-                sizeof(MemCmpBranchLinkOperands) % alignof(AnyCallback) == 0);
-  constexpr u32 align_mask = (kind == 0) ? 3u : (kind == 2 ? 1u : 0u);
-  const auto& ops = *static_cast<const MemCmpBranchLinkOperands*>(payload);
-  const u32 ea = ppc_state.gpr[ops.mem_ra] +
-                 static_cast<u32>(s32{static_cast<s16>(ops.mem_inst & 0xFFFFu)});
-  u8* const page = CI_PagePtr(ci_pages, ea);
-  if (page == nullptr || (align_mask != 0 && (ea & align_mask) != 0)) [[unlikely]]
-    CI_MUSTTAIL return MemCmpBranchLinkCold<kind, is_unsigned, cr_bit>(ppc_state, payload, ci_pages, ci_dbat);
-  u8* const host = page + (ea & CI_PAGE_OFFSET_MASK);
-  u32 val;
-  if constexpr (kind == 0)
-    val = Common::swap32(CI_ReadHost<u32>(host));
-  else if constexpr (kind == 1)
-    val = *host;
-  else
-    val = static_cast<u32>(Common::swap16(CI_ReadHost<u16>(host)));
-  ppc_state.gpr[ops.mem_rd] = val;
-  bool less;
-  bool greater;
-  if constexpr (!is_unsigned)
-  {
-    const s32 a = static_cast<s32>(ppc_state.gpr[ops.cmp_ra]);
-    const s32 b = s32{static_cast<s16>(ops.cmp_imm & 0xFFFF)};
-    less = a < b;
-    greater = a > b;
-  }
-  else
-  {
-    const u32 a = ppc_state.gpr[ops.cmp_ra];
-    const u32 b = ops.cmp_imm & 0xFFFFu;
-    less = a < b;
-    greater = a > b;
-  }
-  CI_WriteCompare(ppc_state, ops.crfd_bo & 7u, less, greater);
-  bool bit;
-  if constexpr (cr_bit == 0)
-    bit = less;
-  else if constexpr (cr_bit == 1)
-    bit = greater;
-  else
-    bit = !less && !greater;
-  const bool taken = static_cast<u8>(bit) == ((ops.crfd_bo >> 3) & 1u);
-  CI_FOLLOW_COND_STATIC(ops, taken);
-}
-
-[[gnu::cold]] s32 CachedInterpreter::MemCmpBranchLinkDisasm(std::ostream& stream, const void* payload)
-{
-  const auto& ops = *static_cast<const MemCmpBranchLinkOperands*>(payload);
-  fmt::println(stream,
-               "MemCmpBranchLink(r{}=mem[{:#x}+r{}]; cmp r{},{:#x}; taken={:#010x}, fall={:#010x})",
-               ops.mem_rd, static_cast<s16>(ops.mem_inst & 0xFFFFu), ops.mem_ra, ops.cmp_ra,
-               ops.cmp_imm, ops.taken_pc, ops.fallthrough_pc);
-  return sizeof(AnyCallback) + sizeof(ops);
-}
-
-[[gnu::cold]] CachedInterpreter::AnyCallback
-CachedInterpreter::GetMemCmpBranchLinkCallback(int kind, bool is_unsigned, u32 cr_bit)
-{
-#define CI_MCBL_BITS(K)                                                                            \
-  switch (cr_bit & 3)                                                                              \
-  {                                                                                                \
-  case 0:                                                                                          \
-    return is_unsigned ? AnyCallback{MemCmpBranchLink<K, true, 0>} :                               \
-                         AnyCallback{MemCmpBranchLink<K, false, 0>};                               \
-  case 1:                                                                                          \
-    return is_unsigned ? AnyCallback{MemCmpBranchLink<K, true, 1>} :                               \
-                         AnyCallback{MemCmpBranchLink<K, false, 1>};                               \
-  case 2:                                                                                          \
-    return is_unsigned ? AnyCallback{MemCmpBranchLink<K, true, 2>} :                               \
-                         AnyCallback{MemCmpBranchLink<K, false, 2>};                               \
-  default:                                                                                         \
-    return nullptr;                                                                                \
-  }
-  switch (kind)
-  {
-  case 0: CI_MCBL_BITS(0)
-  case 1: CI_MCBL_BITS(1)
-  case 2: CI_MCBL_BITS(2)
-  default: return nullptr;
-  }
-#undef CI_MCBL_BITS
-}
-
-[[gnu::cold]] std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetMemCmpBranchLinkCallbacks()
-{
-  return {
-      AnyCallback{MemCmpBranchLink<0, false, 0>}, AnyCallback{MemCmpBranchLink<0, false, 1>},
-      AnyCallback{MemCmpBranchLink<0, false, 2>}, AnyCallback{MemCmpBranchLink<0, true, 0>},
-      AnyCallback{MemCmpBranchLink<0, true, 1>},  AnyCallback{MemCmpBranchLink<0, true, 2>},
-      AnyCallback{MemCmpBranchLink<1, false, 0>}, AnyCallback{MemCmpBranchLink<1, false, 1>},
-      AnyCallback{MemCmpBranchLink<1, false, 2>}, AnyCallback{MemCmpBranchLink<1, true, 0>},
-      AnyCallback{MemCmpBranchLink<1, true, 1>},  AnyCallback{MemCmpBranchLink<1, true, 2>},
-      AnyCallback{MemCmpBranchLink<2, false, 0>}, AnyCallback{MemCmpBranchLink<2, false, 1>},
-      AnyCallback{MemCmpBranchLink<2, false, 2>}, AnyCallback{MemCmpBranchLink<2, true, 0>},
-      AnyCallback{MemCmpBranchLink<2, true, 1>},  AnyCallback{MemCmpBranchLink<2, true, 2>},
-  };
-}
-
 // Runs a packed run outside the tape (the fusion validate harness): the same handlers, unchained, one
 // after the other. Their return value (a tape distance) is meaningless here and ignored.
 void CachedInterpreter::RunMicroOps(PowerPC::PowerPCState& ppc_state,
@@ -8341,8 +8128,7 @@ struct CachedInterpreter::FastFpHandlers
   // --- Scalar single arithmetic (op: 0=add, 1=sub, 2=mul, 3=div; Rc==0 guaranteed at emit) ---
   // Matches JitArm64 (!m_accurate_nans): no NaN/subnormal/FI/FR traps on add/sub/mul; div keeps
   // strict normal divisor check. Gated by !s_accurate_nans in Pick().
-  // When force25==false, DoJit proved inst.FC holds a single-precision double(float) (bits 0..28==0).
-  template <int op, void (*Handler)(Interpreter&, UGeckoInstruction), bool force25 = true>
+  template <int op, void (*Handler)(Interpreter&, UGeckoInstruction)>
   static s32 ScalarSingleBin(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
   {
     const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
@@ -8360,15 +8146,8 @@ struct CachedInterpreter::FastFpHandlers
     }
     else if constexpr (op == 2)
     {
-      if constexpr (force25)
-      {
-        const u64 cb = ppc_state.ps[inst.FC].PS0AsU64();
-        vr = a * CI_Force25BitNormalBits(cb);
-      }
-      else
-      {
-        vr = a * ppc_state.ps[inst.FC].PS0AsDouble();
-      }
+      const u64 cb = ppc_state.ps[inst.FC].PS0AsU64();
+      vr = a * CI_Force25BitNormalBits(cb);
     }
     else
     {
@@ -8383,25 +8162,17 @@ struct CachedInterpreter::FastFpHandlers
   }
 
   // --- Scalar single FMA (op: 0=fmaddsx, 1=fmsubsx, 2=fnmaddsx, 3=fnmsubsx; Rc==0 at emit) ---
-  template <int op, void (*Handler)(Interpreter&, UGeckoInstruction), bool force25 = true>
+  template <int op, void (*Handler)(Interpreter&, UGeckoInstruction)>
   static s32 ScalarSingleFma(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
   {
     const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
     if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
       CI_MUSTTAIL return Cold<Handler, true>(ppc_state, payload, ci_pages, ci_dbat);
+    const u64 cb = ppc_state.ps[inst.FC].PS0AsU64();
     constexpr bool sub = (op == 1 || op == 3);
     const double a = ppc_state.ps[inst.FA].PS0AsDouble();
     const double b = ppc_state.ps[inst.FB].PS0AsDouble();
-    double vr;
-    if constexpr (force25)
-    {
-      const u64 cb = ppc_state.ps[inst.FC].PS0AsU64();
-      vr = CI_FastFma(a, CI_Force25BitNormalBits(cb), sub ? -b : b);
-    }
-    else
-    {
-      vr = CI_FastFma(a, ppc_state.ps[inst.FC].PS0AsDouble(), sub ? -b : b);
-    }
+    const double vr = CI_FastFma(a, CI_Force25BitNormalBits(cb), sub ? -b : b);
     float res = static_cast<float>(vr);
     if constexpr (op == 2 || op == 3)
       res = -res;
@@ -8554,7 +8325,7 @@ struct CachedInterpreter::FastFpHandlers
 
   template <bool no_fprf>
   [[gnu::cold]] static AnyCallback Pick(void (*func)(Interpreter&, UGeckoInstruction), bool use_neon,
-                          bool rc_zero = true, bool fc_is_single = false)
+                          bool rc_zero = true)
   {
     // Compares have no Rc bit and always update CRFD + FPCC.
     if (func == &Interpreter::fcmpu) return AnyCallback{FpCmp<0, &Interpreter::fcmpu>};
@@ -8598,22 +8369,17 @@ struct CachedInterpreter::FastFpHandlers
     if (func == &Interpreter::fsubsx)
       return AnyCallback{ScalarSingleBin<1, &Interpreter::fsubsx>};
     if (func == &Interpreter::fmulsx)
-      return fc_is_single ? AnyCallback{ScalarSingleBin<2, &Interpreter::fmulsx, false>} :
-                            AnyCallback{ScalarSingleBin<2, &Interpreter::fmulsx, true>};
+      return AnyCallback{ScalarSingleBin<2, &Interpreter::fmulsx>};
     if (func == &Interpreter::fdivsx)
       return AnyCallback{ScalarSingleBin<3, &Interpreter::fdivsx>};
     if (func == &Interpreter::fmaddsx)
-      return fc_is_single ? AnyCallback{ScalarSingleFma<0, &Interpreter::fmaddsx, false>} :
-                            AnyCallback{ScalarSingleFma<0, &Interpreter::fmaddsx, true>};
+      return AnyCallback{ScalarSingleFma<0, &Interpreter::fmaddsx>};
     if (func == &Interpreter::fmsubsx)
-      return fc_is_single ? AnyCallback{ScalarSingleFma<1, &Interpreter::fmsubsx, false>} :
-                            AnyCallback{ScalarSingleFma<1, &Interpreter::fmsubsx, true>};
+      return AnyCallback{ScalarSingleFma<1, &Interpreter::fmsubsx>};
     if (func == &Interpreter::fnmaddsx)
-      return fc_is_single ? AnyCallback{ScalarSingleFma<2, &Interpreter::fnmaddsx, false>} :
-                            AnyCallback{ScalarSingleFma<2, &Interpreter::fnmaddsx, true>};
+      return AnyCallback{ScalarSingleFma<2, &Interpreter::fnmaddsx>};
     if (func == &Interpreter::fnmsubsx)
-      return fc_is_single ? AnyCallback{ScalarSingleFma<3, &Interpreter::fnmsubsx, false>} :
-                            AnyCallback{ScalarSingleFma<3, &Interpreter::fnmsubsx, true>};
+      return AnyCallback{ScalarSingleFma<3, &Interpreter::fnmsubsx>};
     if (func == &Interpreter::faddx)
       return AnyCallback{ScalarDoubleBin<0, &Interpreter::faddx>};
     if (func == &Interpreter::fsubx)
@@ -8688,13 +8454,8 @@ struct CachedInterpreter::FastFpHandlers
   [[gnu::cold]] static void AppendDisasmCallbacks(std::vector<AnyCallback>& out)
   {
     const auto push_all = [&](void (*fn)(Interpreter&, UGeckoInstruction), bool use_neon) {
-      if (const AnyCallback c = Pick<false>(fn, use_neon, true, false)) out.push_back(c);
-      if (const AnyCallback c = Pick<true>(fn, use_neon, true, false)) out.push_back(c);
-      if (use_neon)
-      {
-        if (const AnyCallback c = Pick<false>(fn, use_neon, true, true)) out.push_back(c);
-        if (const AnyCallback c = Pick<true>(fn, use_neon, true, true)) out.push_back(c);
-      }
+      if (const AnyCallback c = Pick<false>(fn, use_neon)) out.push_back(c);
+      if (const AnyCallback c = Pick<true>(fn, use_neon)) out.push_back(c);
     };
 #define CIR_FASTFP_REG_ON(name) push_all(&Interpreter::name, true);
 #define CIR_FASTFP_REG_OFF(name) push_all(&Interpreter::name, false);
@@ -9176,140 +8937,6 @@ struct CachedInterpreter::FastFpHandlers
 #undef CIR_FP_PAIR_REG
   }
 
-  // RewindBox CIR+: 3-op and 4-op straight-line scalar FP & NEON PS super-records (16 B payload,
-  // 0 internal BR x16). Single exiled ChainColdImpl handles any mid-chain fallback without replaying
-  // completed instructions.
-  [[gnu::cold, gnu::noinline]] static void ChainColdImpl(PowerPC::PowerPCState& ppc_state,
-                                                         const void* payload,
-                                                         const void* const* ci_pages,
-                                                         const u32* ci_dbat, u32 start, u32 count)
-  {
-    const auto& ops = *static_cast<const QuadInstOperands*>(payload);
-    for (u32 k = start; k < count; ++k)
-      RunPairOpCold(ppc_state, ops.inst[k], ci_pages, ci_dbat);
-  }
-
-  template <u32 Start, u32 Count>
-  [[gnu::cold, gnu::noinline]] static s32 ChainCold(PowerPC::PowerPCState& ppc_state,
-                                                    const void* payload,
-                                                    const void* const* ci_pages,
-                                                    const u32* ci_dbat)
-  {
-    ChainColdImpl(ppc_state, payload, ci_pages, ci_dbat, Start, Count);
-    CI_CHAIN_EXIT(payload, sizeof(QuadInstOperands));
-  }
-
-  template <PairOp A, PairOp B, PairOp C>
-  static s32 RunTriple(PowerPC::PowerPCState& ppc_state, const void* payload,
-                       const void* const* ci_pages, const u32* ci_dbat)
-  {
-    static_assert(sizeof(QuadInstOperands) == 16 &&
-                  sizeof(QuadInstOperands) % alignof(AnyCallback) == 0);
-    if constexpr (PairOpNeedsRNE(A) || PairOpNeedsRNE(B) || PairOpNeedsRNE(C))
-    {
-      if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
-        CI_MUSTTAIL return ChainCold<0, 3>(ppc_state, payload, ci_pages, ci_dbat);
-    }
-    const auto& ops = *static_cast<const QuadInstOperands*>(payload);
-    if (!ExecPairOp<A>(ppc_state, ops.inst[0], ci_pages)) [[unlikely]]
-      CI_MUSTTAIL return ChainCold<0, 3>(ppc_state, payload, ci_pages, ci_dbat);
-    if (!ExecPairOp<B>(ppc_state, ops.inst[1], ci_pages)) [[unlikely]]
-      CI_MUSTTAIL return ChainCold<1, 3>(ppc_state, payload, ci_pages, ci_dbat);
-    if (!ExecPairOp<C>(ppc_state, ops.inst[2], ci_pages)) [[unlikely]]
-      CI_MUSTTAIL return ChainCold<2, 3>(ppc_state, payload, ci_pages, ci_dbat);
-    CI_CHAIN_EXIT(payload, sizeof(QuadInstOperands));
-  }
-
-  template <PairOp A, PairOp B, PairOp C, PairOp D>
-  static s32 RunQuad(PowerPC::PowerPCState& ppc_state, const void* payload,
-                     const void* const* ci_pages, const u32* ci_dbat)
-  {
-    static_assert(sizeof(QuadInstOperands) == 16 &&
-                  sizeof(QuadInstOperands) % alignof(AnyCallback) == 0);
-    if constexpr (PairOpNeedsRNE(A) || PairOpNeedsRNE(B) || PairOpNeedsRNE(C) || PairOpNeedsRNE(D))
-    {
-      if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
-        CI_MUSTTAIL return ChainCold<0, 4>(ppc_state, payload, ci_pages, ci_dbat);
-    }
-    const auto& ops = *static_cast<const QuadInstOperands*>(payload);
-    if (!ExecPairOp<A>(ppc_state, ops.inst[0], ci_pages)) [[unlikely]]
-      CI_MUSTTAIL return ChainCold<0, 4>(ppc_state, payload, ci_pages, ci_dbat);
-    if (!ExecPairOp<B>(ppc_state, ops.inst[1], ci_pages)) [[unlikely]]
-      CI_MUSTTAIL return ChainCold<1, 4>(ppc_state, payload, ci_pages, ci_dbat);
-    if (!ExecPairOp<C>(ppc_state, ops.inst[2], ci_pages)) [[unlikely]]
-      CI_MUSTTAIL return ChainCold<2, 4>(ppc_state, payload, ci_pages, ci_dbat);
-    if (!ExecPairOp<D>(ppc_state, ops.inst[3], ci_pages)) [[unlikely]]
-      CI_MUSTTAIL return ChainCold<3, 4>(ppc_state, payload, ci_pages, ci_dbat);
-    CI_CHAIN_EXIT(payload, sizeof(QuadInstOperands));
-  }
-
-#define CIR_FASTFP_SCALAR_QUADS(X)                                                                 \
-  X(LFS, LFS, FMULS, FMADDS)        X(LFS, FMULS, LFS, FMADDS)                                     \
-  X(LFS, FMADDS, LFS, FMADDS)       X(LFS, LFS, FMADDS, FMADDS)                                    \
-  X(FMULS, FMADDS, FMADDS, STFS)    X(FMADDS, FMADDS, FMADDS, STFS)                                \
-  X(LFS, FMULS, FMADDS, STFS)       X(LFS, LFS, FADDS, STFS)                                       \
-  X(LFS, LFS, FSUBS, STFS)          X(LFS, LFS, FMULS, STFS)
-
-#define CIR_FASTFP_SCALAR_TRIPLES(X)                                                               \
-  X(LFS, FMULS, FMADDS)             X(LFS, FMADDS, FMADDS)                                         \
-  X(FMULS, FMADDS, FMADDS)          X(LFS, FMULS, STFS)                                            \
-  X(LFS, FADDS, STFS)               X(LFS, FSUBS, STFS)                                            \
-  X(LFS, FMADDS, STFS)              X(FMULS, FMADDS, STFS)
-
-#define CIR_FASTFP_NEON_QUADS(X)                                                                   \
-  X(PSQL, PS_MULS0, PSQL, PS_MADDS1) X(PSQL, PS_MADDS0, PSQL, PS_MADDS1)                           \
-  X(PSQL, PS_MUL, PSQL, PS_MADD)
-
-#define CIR_FASTFP_NEON_TRIPLES(X)                                                                 \
-  X(PS_MULS0, PS_MADDS1, PS_MADDS0) X(PSQL, PS_MADD, PS_MADD)                                      \
-  X(PS_MADD, PS_MADD, PSQST)
-
-  [[gnu::cold]] static AnyCallback PickQuad(PairOp a, PairOp b, PairOp c, PairOp d)
-  {
-#define CIR_FP_QUAD_PICK(A, B, C, D)                                                               \
-  if (a == PairOp::A && b == PairOp::B && c == PairOp::C && d == PairOp::D)                        \
-    return AnyCallback{RunQuad<PairOp::A, PairOp::B, PairOp::C, PairOp::D>};
-    CIR_FASTFP_SCALAR_QUADS(CIR_FP_QUAD_PICK)
-#if defined(_M_ARM_64) || defined(__aarch64__)
-    CIR_FASTFP_NEON_QUADS(CIR_FP_QUAD_PICK)
-#endif
-#undef CIR_FP_QUAD_PICK
-    return nullptr;
-  }
-
-  [[gnu::cold]] static AnyCallback PickTriple(PairOp a, PairOp b, PairOp c)
-  {
-#define CIR_FP_TRIPLE_PICK(A, B, C)                                                                \
-  if (a == PairOp::A && b == PairOp::B && c == PairOp::C)                                          \
-    return AnyCallback{RunTriple<PairOp::A, PairOp::B, PairOp::C>};
-    CIR_FASTFP_SCALAR_TRIPLES(CIR_FP_TRIPLE_PICK)
-#if defined(_M_ARM_64) || defined(__aarch64__)
-    CIR_FASTFP_NEON_TRIPLES(CIR_FP_TRIPLE_PICK)
-#endif
-#undef CIR_FP_TRIPLE_PICK
-    return nullptr;
-  }
-
-  [[gnu::cold]] static void AppendChainDisasmCallbacks(std::vector<AnyCallback>& out)
-  {
-#define CIR_FP_QUAD_REG(A, B, C, D)                                                                \
-  out.push_back(AnyCallback{RunQuad<PairOp::A, PairOp::B, PairOp::C, PairOp::D>});
-#define CIR_FP_TRIPLE_REG(A, B, C)                                                                 \
-  out.push_back(AnyCallback{RunTriple<PairOp::A, PairOp::B, PairOp::C>});
-    CIR_FASTFP_SCALAR_QUADS(CIR_FP_QUAD_REG)
-    CIR_FASTFP_SCALAR_TRIPLES(CIR_FP_TRIPLE_REG)
-#if defined(_M_ARM_64) || defined(__aarch64__)
-    CIR_FASTFP_NEON_QUADS(CIR_FP_QUAD_REG)
-    CIR_FASTFP_NEON_TRIPLES(CIR_FP_TRIPLE_REG)
-#endif
-#undef CIR_FP_QUAD_REG
-#undef CIR_FP_TRIPLE_REG
-  }
-
-#undef CIR_FASTFP_SCALAR_QUADS
-#undef CIR_FASTFP_SCALAR_TRIPLES
-#undef CIR_FASTFP_NEON_QUADS
-#undef CIR_FASTFP_NEON_TRIPLES
 #undef CIR_FASTFP_SCALAR_PAIRS
 #undef CIR_FASTFP_NEON_PAIRS
 };
@@ -9328,29 +8955,13 @@ struct CachedInterpreter::FastFpHandlers
   return sizeof(AnyCallback) + sizeof(PairInstOperands);
 }
 
-[[gnu::cold]] std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetFastFpChainCallbacks()
-{
-  std::vector<AnyCallback> callbacks;
-  FastFpHandlers::AppendChainDisasmCallbacks(callbacks);
-  return callbacks;
-}
-
-[[gnu::cold]] s32 CachedInterpreter::FastFpChainDisasm(std::ostream& stream, const void* payload)
-{
-  const auto& ops = *static_cast<const QuadInstOperands*>(payload);
-  fmt::println(stream, "FastFpChain({:#010x}, {:#010x}, {:#010x}, {:#010x})", ops.inst[0].hex,
-               ops.inst[1].hex, ops.inst[2].hex, ops.inst[3].hex);
-  return sizeof(AnyCallback) + sizeof(QuadInstOperands);
-}
-
 [[gnu::cold]] CachedInterpreter::AnyCallback
 CachedInterpreter::GetInterpretDirectCallback(void (*func)(Interpreter&, UGeckoInstruction),
-                                              bool rc_zero, bool fc_is_single)
+                                              bool rc_zero)
 {
   if (func == &Interpreter::mfmsr)
     return AnyCallback{MfmsrFast};
-  if (const AnyCallback fast =
-          FastFpHandlers::Pick<false>(func, s_ps_neon_direct, rc_zero, fc_is_single))
+  if (const AnyCallback fast = FastFpHandlers::Pick<false>(func, s_ps_neon_direct, rc_zero))
     return fast;
 #define CIR_DIRECT_PICK(name)                                                                      \
   if (func == &Interpreter::name)                                                                  \
@@ -9362,10 +8973,9 @@ CachedInterpreter::GetInterpretDirectCallback(void (*func)(Interpreter&, UGeckoI
 
 [[gnu::cold]] CachedInterpreter::AnyCallback
 CachedInterpreter::GetInterpretDirectNoFPRFCallback(void (*func)(Interpreter&, UGeckoInstruction),
-                                                    bool rc_zero, bool fc_is_single)
+                                                    bool rc_zero)
 {
-  if (const AnyCallback fast =
-          FastFpHandlers::Pick<true>(func, s_ps_neon_direct, rc_zero, fc_is_single))
+  if (const AnyCallback fast = FastFpHandlers::Pick<true>(func, s_ps_neon_direct, rc_zero))
     return fast;
 #define CIR_NOFPRF_PICK(name)                                                                      \
   if (func == &Interpreter::name)                                                                  \
@@ -10270,151 +9880,6 @@ void CachedInterpreter::ResetFreeMemoryRanges()
   StackFrameOpOperands last_epilogue_ops{};
   u32 last_epilogue_index = 0;
 
-  // RewindBox CIR+: track FPRs proven to hold IEEE-754 single-precision values converted to double
-  // (bits 0..28 == 0), so fmulsx/fmaddsx/fmsubsx/fnmaddsx/fnmsubsx can skip CI_Force25BitNormalBits
-  // on inst.FC (identical math, avoids GPR<->FPR domain crossing).
-  u32 single_fpr_mask = 0;
-  auto update_single_fpr_mask = [&](const PPCAnalyst::CodeOp& c) {
-    if (c.skip)
-      return;
-    if (c.canEndBlock)
-    {
-      single_fpr_mask = 0;
-      return;
-    }
-    const u32 opcd = c.inst.OPCD;
-    const u32 subop5 = (c.inst.hex >> 1) & 0x1Fu;
-    const u32 subop6 = c.inst.SUBOP6;
-    const u32 subop10 = c.inst.SUBOP10;
-    if (opcd == 48 || opcd == 49 || opcd == 56 || opcd == 57)  // lfs/lfsu/psq_l/psq_lu
-    {
-      single_fpr_mask |= (1u << c.inst.FD);
-      return;
-    }
-    if (opcd == 50 || opcd == 51)  // lfd/lfdu
-    {
-      single_fpr_mask &= ~(1u << c.inst.FD);
-      return;
-    }
-    if (opcd == 52 || opcd == 53 || opcd == 54 || opcd == 55 || opcd == 60 || opcd == 61)
-      return;  // stfs/stfsu/stfd/stfdu/psq_st/psq_stu
-    if (opcd == 31)
-    {
-      if (subop10 == 535 || subop10 == 567)  // lfsx/lfsux
-        single_fpr_mask |= (1u << c.inst.FD);
-      else if (subop10 == 599 || subop10 == 631)  // lfdx/lfdux
-        single_fpr_mask &= ~(1u << c.inst.FD);
-      else if ((c.opinfo->flags & FL_USE_FPU) != 0 && subop10 != 663 && subop10 != 695 &&
-               subop10 != 727 && subop10 != 759)  // not stfsx/stfsux/stfdx/stfdux
-        single_fpr_mask = 0;
-      return;
-    }
-    if (opcd == 59)  // single-precision FP arithmetic
-    {
-      if (subop5 == 24)  // fres: conservative
-        single_fpr_mask &= ~(1u << c.inst.FD);
-      else
-        single_fpr_mask |= (1u << c.inst.FD);
-      return;
-    }
-    if (opcd == 4)  // paired-single
-    {
-      if (subop6 == 6 || subop6 == 38)  // psq_lx/psq_lux
-      {
-        single_fpr_mask |= (1u << c.inst.FD);
-        return;
-      }
-      if (subop6 == 7 || subop6 == 39)  // psq_stx/psq_stux
-        return;
-      if (subop10 == 0 || subop10 == 32 || subop10 == 64 || subop10 == 96)  // ps_cmp*
-        return;
-      if (subop10 == 72 || subop10 == 40 || subop10 == 264 || subop10 == 136)  // ps_mr/neg/abs/nabs
-      {
-        const bool fb_s = (single_fpr_mask & (1u << c.inst.FB)) != 0;
-        if (fb_s)
-          single_fpr_mask |= (1u << c.inst.FD);
-        else
-          single_fpr_mask &= ~(1u << c.inst.FD);
-        return;
-      }
-      if (subop5 == 23)  // ps_sel
-      {
-        const bool both_s =
-            ((single_fpr_mask & (1u << c.inst.FB)) != 0) &&
-            ((single_fpr_mask & (1u << c.inst.FC)) != 0);
-        if (both_s)
-          single_fpr_mask |= (1u << c.inst.FD);
-        else
-          single_fpr_mask &= ~(1u << c.inst.FD);
-        return;
-      }
-      if (subop10 == 528 || subop10 == 560 || subop10 == 592 || subop10 == 624)  // ps_merge*
-      {
-        const bool both_s =
-            ((single_fpr_mask & (1u << c.inst.FA)) != 0) &&
-            ((single_fpr_mask & (1u << c.inst.FB)) != 0);
-        if (both_s)
-          single_fpr_mask |= (1u << c.inst.FD);
-        else
-          single_fpr_mask &= ~(1u << c.inst.FD);
-        return;
-      }
-      if (subop5 == 10 || subop5 == 11 || subop5 == 12 || subop5 == 13 || subop5 == 14 ||
-          subop5 == 15 || subop5 == 18 || subop5 == 20 || subop5 == 21 || subop5 == 25 ||
-          subop5 == 28 || subop5 == 29 || subop5 == 30 || subop5 == 31)
-      {
-        single_fpr_mask |= (1u << c.inst.FD);
-        return;
-      }
-      if (subop5 == 24 || subop5 == 26)  // ps_res/ps_rsqrte: conservative
-      {
-        single_fpr_mask &= ~(1u << c.inst.FD);
-        return;
-      }
-      single_fpr_mask = 0;
-      return;
-    }
-    if (opcd == 63)  // double-precision FP
-    {
-      if (subop10 == 0 || subop10 == 32 || subop10 == 64 || subop10 == 583 || subop10 == 70 ||
-          subop10 == 38 || subop10 == 134 || subop10 == 711)
-        return;  // fcmp*/mcrfs/mffs/mtfs*
-      if (subop10 == 12)  // frspx
-      {
-        single_fpr_mask |= (1u << c.inst.FD);
-        return;
-      }
-      if (subop10 == 72 || subop10 == 40 || subop10 == 264 || subop10 == 136)  // fmr/neg/abs/nabs
-      {
-        const bool fb_s = (single_fpr_mask & (1u << c.inst.FB)) != 0;
-        if (fb_s)
-          single_fpr_mask |= (1u << c.inst.FD);
-        else
-          single_fpr_mask &= ~(1u << c.inst.FD);
-        return;
-      }
-      if (subop5 == 23)  // fsel
-      {
-        const bool both_s =
-            ((single_fpr_mask & (1u << c.inst.FB)) != 0) &&
-            ((single_fpr_mask & (1u << c.inst.FC)) != 0);
-        if (both_s)
-          single_fpr_mask |= (1u << c.inst.FD);
-        else
-          single_fpr_mask &= ~(1u << c.inst.FD);
-        return;
-      }
-      single_fpr_mask &= ~(1u << c.inst.FD);
-      return;
-    }
-    if ((c.opinfo->flags & FL_USE_FPU) != 0)
-      single_fpr_mask = 0;
-  };
-  auto mark_single_range = [&](u32 from, u32 to) {
-    for (u32 idx = from; idx <= to; ++idx)
-      update_single_fpr_mask(m_code_buffer[idx]);
-  };
-
   // iCube: the direct-pointer load/store handlers bypass the MMU, so they are off whenever an access
   // must be observed (memchecks / MMU mode) or routed through the emulated d-cache.
   const bool load_store_fast = s_pic_loadstore && !jo.memcheck && !m_ppc_state.m_enable_dcache &&
@@ -10561,7 +10026,6 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                                  CallbackCast(InterpretAndCheckExceptions<false>),
                 operands);
         }
-        update_single_fpr_mask(op);
       }
       else
       {
@@ -10711,7 +10175,6 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                 }
                 last_micro_record = nullptr;
                 WriteChainable(AnyCallback{ExecuteFusedGpCopyChained}, &fop, sizeof(fop));
-                mark_single_range(i, i + pairs * 2 - 1);
                 i += pairs * 2 - 1;
                 continue;
               }
@@ -10751,7 +10214,6 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                 last_micro_record = nullptr;
                 last_epilogue_record = nullptr;
                 WriteChainable(AnyCallback{FctiwzStfdLwz}, &f2i, sizeof(f2i));
-                mark_single_range(i, i + 2);
                 i += 2;
                 continue;
               }
@@ -10812,81 +10274,8 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                 last_micro_record = nullptr;
                 last_epilogue_record = nullptr;
                 WriteChainable(GetQuadMemCallback(qkind), &qops, sizeof(qops));
-                mark_single_range(i, i + n - 1);
                 i += n - 1;
                 continue;
-              }
-            }
-          }
-
-          // RewindBox CIR+: 3-op and 4-op straight-line scalar FP & NEON PS super-records (placed
-          // after FusedGpCopy/FctiwzStfdLwz/QuadMem and before 2-op FastFpPair).
-          if (load_store_fast && s_micro_pairs && s_dead_fprf_elim && !IsDebuggingEnabled() &&
-              !s_cir_profile && !s_microop_fusion_validate && !s_specialized_ops_validate &&
-              !s_dead_flag_elim_validate && !s_dead_fprf_elim_validate && !jo.memcheck &&
-              (i + 2) < code_block.m_num_instructions)
-          {
-            const auto p0 = FastFpHandlers::ClassifyPairOp(op, s_ps_neon_direct);
-            if (p0 != FastFpHandlers::PairOp::NONE)
-            {
-              const PPCAnalyst::CodeOp& op1 = m_code_buffer[i + 1];
-              const PPCAnalyst::CodeOp& op2 = m_code_buffer[i + 2];
-              if (!ShouldHandleFPExceptionForInstruction(&op1) &&
-                  !ShouldHandleFPExceptionForInstruction(&op2))
-              {
-                const auto p1 = FastFpHandlers::ClassifyPairOp(op1, s_ps_neon_direct);
-                const auto p2 = (p1 != FastFpHandlers::PairOp::NONE) ?
-                                    FastFpHandlers::ClassifyPairOp(op2, s_ps_neon_direct) :
-                                    FastFpHandlers::PairOp::NONE;
-                AnyCallback chain_cb = nullptr;
-                u32 chain_len = 0;
-                if (p2 != FastFpHandlers::PairOp::NONE && (i + 3) < code_block.m_num_instructions)
-                {
-                  const PPCAnalyst::CodeOp& op3 = m_code_buffer[i + 3];
-                  if (!ShouldHandleFPExceptionForInstruction(&op3))
-                  {
-                    const auto p3 = FastFpHandlers::ClassifyPairOp(op3, s_ps_neon_direct);
-                    if (p3 != FastFpHandlers::PairOp::NONE)
-                    {
-                      chain_cb = FastFpHandlers::PickQuad(p0, p1, p2, p3);
-                      if (chain_cb != nullptr)
-                        chain_len = 4;
-                    }
-                  }
-                }
-                if (chain_cb == nullptr && p2 != FastFpHandlers::PairOp::NONE)
-                {
-                  chain_cb = FastFpHandlers::PickTriple(p0, p1, p2);
-                  if (chain_cb != nullptr)
-                    chain_len = 3;
-                }
-                if (chain_cb != nullptr)
-                {
-                  QuadInstOperands qops{};
-                  for (u32 k = 0; k < chain_len; ++k)
-                  {
-                    const PPCAnalyst::CodeOp& ck = m_code_buffer[i + k];
-                    UGeckoInstruction inst_k = ck.inst;
-                    if (s_dead_flag_elim && DeadFlagElimApplies(ck))
-                      inst_k.Rc = 0;
-                    qops.inst[k] = inst_k;
-                    if (k != 0)
-                    {
-                      js.downcountAmount += ck.opinfo->num_cycles;
-                      if (ck.opinfo->flags & FL_LOADSTORE)
-                        ++js.numLoadStoreInst;
-                      if (ck.opinfo->flags & FL_USE_FPU)
-                        ++js.numFloatingPointInst;
-                    }
-                  }
-                  prev_micro_record = nullptr;
-                  last_micro_record = nullptr;
-                  last_epilogue_record = nullptr;
-                  WriteChainable(chain_cb, &qops, sizeof(qops));
-                  mark_single_range(i, i + chain_len - 1);
-                  i += chain_len - 1;
-                  continue;
-                }
               }
             }
           }
@@ -10923,7 +10312,6 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                   ++js.numFloatingPointInst;
                 last_micro_record = nullptr;
                 WriteChainable(pair_cb, &pair_ops, sizeof(pair_ops));
-                mark_single_range(i, i + 1);
                 i += 1;
                 continue;
               }
@@ -10960,7 +10348,6 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                   js.downcountAmount += m_code_buffer[i + k].opinfo->num_cycles;
               }
               WriteChainable(AnyCallback{ExecuteFusedPsqSeqChained}, &fop, sizeof(fop));
-              mark_single_range(i, i + fuse_count - 1);
               i += fuse_count - 1;
             };
 
@@ -11135,67 +10522,16 @@ void CachedInterpreter::ResetFreeMemoryRanges()
           auto emit_fused = [&](const ExecuteMicroOpsOperands& mop, u32 first_idx, u32 last_idx) {
             if (!s_microop_fusion_validate)
             {
-              // RewindBox CIR+: compile-time constant/offset peepholes (0 B L1I cost).
-              // Runs strictly without altering js.downcountAmount (already charged).
-              MicroOp opt[ExecuteMicroOpsOperands::kMaxOps];
-              u32 opt_count = 0;
-              for (u32 k = 0; k < mop.count; ++k)
-              {
-                MicroOp cur = mop.ops[k];
-                if (opt_count > 0)
-                {
-                  MicroOp& prev = opt[opt_count - 1];
-                  if (prev.op == MicroOpCode::CONST32 && cur.op == MicroOpCode::ADD_IMM32 &&
-                      cur.ra == prev.rd)
-                  {
-                    const u32 folded = prev.imm + cur.imm;
-                    if (cur.rd == prev.rd)
-                    {
-                      prev.imm = folded;
-                      continue;
-                    }
-                    cur.op = MicroOpCode::CONST32;
-                    cur.ra = 0;
-                    cur.imm = folded;
-                  }
-                  else if (prev.op == MicroOpCode::CONST32 && cur.op == MicroOpCode::ORI &&
-                           cur.rd == prev.rd && cur.ra == prev.rd)
-                  {
-                    prev.imm |= (cur.imm & 0xFFFFu);
-                    continue;
-                  }
-                  else if (prev.op == MicroOpCode::ADD_IMM32 && cur.op == MicroOpCode::ADD_IMM32 &&
-                           cur.rd == prev.rd && cur.ra == prev.rd)
-                  {
-                    const u32 sum = prev.imm + cur.imm;
-                    if (prev.rd == prev.ra && sum == 0)
-                    {
-                      --opt_count;
-                      continue;
-                    }
-                    prev.imm = sum;
-                    continue;
-                  }
-                }
-                opt[opt_count++] = cur;
-              }
-              if (opt_count == 0)
-              {
-                prev_micro_record = nullptr;
-                last_micro_record = nullptr;
-                last_epilogue_record = nullptr;
-                return;
-              }
               // Close the run with the END sentinel and write only the used part of the record.
               // One direct-threaded record per micro-op; WriteChainable links each to the next.
-              for (u32 k = 0; k < opt_count; ++k)
+              for (u32 k = 0; k < mop.count; ++k)
               {
-                const MicroOp& packed = opt[k];
+                const MicroOp& packed = mop.ops[k];
                 // RewindBox CIR+: 3-op PowerPC function prologue / epilogue fusion (16 B record).
-                if (s_micro_pairs && k + 2 < opt_count)
+                if (s_micro_pairs && k + 2 < mop.count)
                 {
-                  const MicroOp& m1 = opt[k + 1];
-                  const MicroOp& m2 = opt[k + 2];
+                  const MicroOp& m1 = mop.ops[k + 1];
+                  const MicroOp& m2 = mop.ops[k + 2];
                   if (packed.op == MicroOpCode::MEM_STWU && packed.rd == packed.ra &&
                       m1.op == MicroOpCode::MFSPR_RAW && m1.imm == SPR_LR && m1.rd != packed.ra &&
                       m2.op == MicroOpCode::MEM_STW && m2.rd == m1.rd && m2.ra == packed.ra)
@@ -11227,56 +10563,6 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                     k += 2;
                     continue;
                   }
-                  // RewindBox CIR+: 3-op integer read-modify-write (lwz; addi; stw, 1 BAT lookup).
-                  if (packed.op == MicroOpCode::MEM_LWZ && m1.op == MicroOpCode::ADD_IMM32 &&
-                      m2.op == MicroOpCode::MEM_STW && packed.rd != packed.ra &&
-                      m1.rd == packed.rd && m1.ra == packed.rd && m2.rd == packed.rd &&
-                      m2.ra == packed.ra &&
-                      static_cast<s16>(packed.imm & 0xFFFFu) == static_cast<s16>(m2.imm & 0xFFFFu))
-                  {
-                    const LwzAddiStwOperands rmw = {packed.rd, packed.ra,
-                                                    static_cast<s16>(packed.imm & 0xFFFFu),
-                                                    m1.imm};
-                    prev_micro_record = nullptr;
-                    last_micro_record = nullptr;
-                    last_epilogue_record = nullptr;
-                    WriteChainable(AnyCallback{LwzAddiStw}, &rmw, sizeof(rmw));
-                    k += 2;
-                    continue;
-                  }
-                  // RewindBox CIR+: 3-op array-index load (rlwinm; add; lwz).
-                  if (packed.op == MicroOpCode::RLWINM_IMM && packed.rc == 0 &&
-                      m1.op == MicroOpCode::ADD_RR && m1.rc == 0 && (m1.imm & 1u) == 0 &&
-                      m2.op == MicroOpCode::MEM_LWZ &&
-                      (m1.ra == packed.rd || m1.rb == packed.rd))
-                  {
-                    const u8 base_ra = (m1.ra == packed.rd) ? m1.rb : m1.ra;
-                    bool starts_epilogue = false;
-                    if (k + 4 < opt_count && m2.rd != m2.ra)
-                    {
-                      const MicroOp& e1 = opt[k + 3];
-                      const MicroOp& e2 = opt[k + 4];
-                      if (e1.op == MicroOpCode::MTSPR_RAW && e1.imm == SPR_LR &&
-                          e1.rd == m2.rd && e2.op == MicroOpCode::ADD_IMM32 &&
-                          e2.rd == m2.ra && e2.ra == m2.ra &&
-                          static_cast<u32>(s32{static_cast<s16>(e2.imm)}) == e2.imm)
-                      {
-                        starts_epilogue = true;
-                      }
-                    }
-                    if (packed.rd != base_ra && m2.ra == m1.rd && !starts_epilogue)
-                    {
-                      const RlwinmAddLwzOperands arr = {
-                          packed.ra, packed.rb, packed.rd, base_ra, m1.rd, m2.rd,
-                          static_cast<s16>(m2.imm & 0xFFFFu), packed.imm, 0};
-                      prev_micro_record = nullptr;
-                      last_micro_record = nullptr;
-                      last_epilogue_record = nullptr;
-                      WriteChainable(AnyCallback{RlwinmAddLwz}, &arr, sizeof(arr));
-                      k += 2;
-                      continue;
-                    }
-                  }
                   // RewindBox CIR+: 24-byte same-base quad LWZ/STW burst (3-4 ops, 1 BAT lookup).
                   if (packed.op == MicroOpCode::MEM_LWZ || packed.op == MicroOpCode::MEM_STW)
                   {
@@ -11286,16 +10572,16 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                     u32 n = 1;
                     if (!is_load || packed.rd != shared_ra)
                     {
-                      while (n < 4 && (k + n) < opt_count)
+                      while (n < 4 && (k + n) < mop.count)
                       {
-                        const MicroOp& mk = opt[k + n];
+                        const MicroOp& mk = mop.ops[k + n];
                         if (mk.op != target_op || mk.ra != shared_ra)
                           break;
                         // Do not steal a trailing lwz that starts an EpilogueLwzMtlrAddi (+blr).
-                        if (is_load && n == 3 && (k + n + 2) < opt_count && mk.rd != mk.ra)
+                        if (is_load && n == 3 && (k + n + 2) < mop.count && mk.rd != mk.ra)
                         {
-                          const MicroOp& e1 = opt[k + n + 1];
-                          const MicroOp& e2 = opt[k + n + 2];
+                          const MicroOp& e1 = mop.ops[k + n + 1];
+                          const MicroOp& e2 = mop.ops[k + n + 2];
                           if (e1.op == MicroOpCode::MTSPR_RAW && e1.imm == SPR_LR &&
                               e1.rd == mk.rd && e2.op == MicroOpCode::ADD_IMM32 &&
                               e2.rd == mk.ra && e2.ra == mk.ra &&
@@ -11317,7 +10603,7 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                       qops.count = static_cast<u8>(n);
                       for (u32 q = 0; q < n; ++q)
                       {
-                        const MicroOp& mk = opt[k + q];
+                        const MicroOp& mk = mop.ops[k + q];
                         qops.regs[q] = mk.rd;
                         qops.off[q] = static_cast<s16>(mk.imm & 0xFFFFu);
                       }
@@ -11335,9 +10621,9 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                       static_cast<u32>(s32{static_cast<s16>(packed.imm)}) == packed.imm)
                   {
                     u32 n = 1;
-                    while (n < 4 && (k + n) < opt_count)
+                    while (n < 4 && (k + n) < mop.count)
                     {
-                      const MicroOp& mk = opt[k + n];
+                      const MicroOp& mk = mop.ops[k + n];
                       if (mk.op != MicroOpCode::ADD_IMM32 ||
                           static_cast<u32>(s32{static_cast<s16>(mk.imm)}) != mk.imm)
                         break;
@@ -11348,7 +10634,7 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                       QuadAddImmOperands qops{};
                       for (u32 q = 0; q < n; ++q)
                       {
-                        const MicroOp& mk = opt[k + q];
+                        const MicroOp& mk = mop.ops[k + q];
                         qops.rd[q] = mk.rd;
                         qops.ra[q] = mk.ra;
                         qops.imm[q] = static_cast<s16>(mk.imm);
@@ -11370,9 +10656,9 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                 }
                 // Greedy pairing: this op and the next one as a single fused record when the pair
                 // has one (s_micro_pairs: MAIN_CIR_MICRO_PAIRS).
-                if (s_micro_pairs && k + 1 < opt_count)
+                if (s_micro_pairs && k + 1 < mop.count)
                 {
-                  const MicroOp& next_packed = opt[k + 1];
+                  const MicroOp& next_packed = mop.ops[k + 1];
                   if (const AnyCallback pair =
                           MicroOpHandlers::GetPair(packed.op, next_packed.op))
                   {
@@ -12206,7 +11492,6 @@ void CachedInterpreter::ResetFreeMemoryRanges()
         const auto func = Interpreter::GetInterpreterOp(op.inst);
         const InterpretOperands operands = {interpreter, func, js.compilerPC, elim_inst};
         const CompactInstOperands compact_operands = {elim_inst, 0};
-        const bool fc_single = (single_fpr_mask & (1u << op.inst.FC)) != 0;
         bool emitted = false;
         // iCube: direct-pointer load/store (MAIN_CIR_PIC_LOADSTORE). Emitted FIRST and supersedes the
         // specialized path for the ops it covers. The handler is picked here, per opcode/form, so the
@@ -12268,7 +11553,7 @@ void CachedInterpreter::ResetFreeMemoryRanges()
           else if (const AnyCallback direct =
                        op.canEndBlock ?
                            nullptr :
-                           GetInterpretDirectNoFPRFCallback(func, elim_inst.Rc == 0, fc_single))
+                           GetInterpretDirectNoFPRFCallback(func, elim_inst.Rc == 0))
           {
             WriteChainable(direct, &compact_operands, sizeof(compact_operands));
           }
@@ -12313,8 +11598,7 @@ void CachedInterpreter::ResetFreeMemoryRanges()
           if (!op.canEndBlock && !s_specialized_ops_validate)
           {
             // The direct record replaces the op-id switch for every op on the specialized list.
-            if (const AnyCallback direct =
-                    GetInterpretDirectCallback(func, elim_inst.Rc == 0, fc_single))
+            if (const AnyCallback direct = GetInterpretDirectCallback(func, elim_inst.Rc == 0))
             {
               WriteChainable(direct, &compact_operands, sizeof(compact_operands));
             }
@@ -12372,16 +11656,6 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                   prev_micro_record != nullptr && prev_micro.op == MicroOpCode::ADD_IMM32 &&
                   prev_micro_record + sizeof(AnyCallback) + sizeof(MicroOpPayload) ==
                       last_micro_record;
-              const int fuse_mem_kind =
-                  (!fuse_addi && can_fold_link && cr_bit < 3 && op.branchTo != 0xFFFFFFFF &&
-                   fused_cmp >= 2 && prev_micro_record != nullptr &&
-                   prev_micro_record + sizeof(AnyCallback) + sizeof(MicroOpPayload) ==
-                       last_micro_record) ?
-                      (prev_micro.op == MicroOpCode::MEM_LWZ ? 0 :
-                       prev_micro.op == MicroOpCode::MEM_LBZ ? 1 :
-                       prev_micro.op == MicroOpCode::MEM_LHZ ? 2 :
-                                                               -1) :
-                      -1;
               if (fuse_addi)
               {
                 RewindTo(prev_micro_record);
@@ -12410,50 +11684,6 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                   ld_fall.exitFarcode = nullptr;
 #endif
                   ld_fall.exitAddress = add_cmp.fallthrough_pc;
-                  ld_fall.linkStatus = false;
-                  ld_fall.call = false;
-                  js.curBlock->linkData.push_back(ld_fall);
-
-                  JitBlock::LinkData ld_taken{};
-                  ld_taken.exitPtrs = edges_base + sizeof(CIRStaticEdge);
-#ifdef _M_ARM_64
-                  ld_taken.exitFarcode = nullptr;
-#endif
-                  ld_taken.exitAddress = op.branchTo;
-                  ld_taken.linkStatus = false;
-                  ld_taken.call = false;
-                  js.curBlock->linkData.push_back(ld_taken);
-                }
-                folded_link_emitted = true;
-              }
-              else if (fuse_mem_kind >= 0)
-              {
-                RewindTo(prev_micro_record);
-                prev_micro_record = nullptr;
-                last_micro_record = nullptr;
-                MemCmpBranchLinkOperands mem_cmp{};
-                mem_cmp.downcount = js.downcountAmount;
-                mem_cmp.taken_pc = op.branchTo;
-                mem_cmp.fallthrough_pc = js.compilerPC + 4;
-                mem_cmp.mem_inst = prev_micro.imm;
-                mem_cmp.cmp_imm = last_micro.imm;
-                mem_cmp.mem_rd = prev_micro.rd;
-                mem_cmp.mem_ra = prev_micro.ra;
-                mem_cmp.cmp_ra = last_micro.ra;
-                mem_cmp.crfd_bo = static_cast<u8>((last_micro.rd & 7u) |
-                                                  (((op.inst.BO >> 3) & 1u) << 3));
-                u8* const callback_site = GetWritableCodePtr();
-                WriteChainable(GetMemCmpBranchLinkCallback(fuse_mem_kind, fused_cmp == 3, cr_bit),
-                               &mem_cmp, sizeof(mem_cmp), true);
-                if (!HasWriteFailed())
-                {
-                  u8* const edges_base = callback_site + sizeof(AnyCallback);
-                  JitBlock::LinkData ld_fall{};
-                  ld_fall.exitPtrs = edges_base;
-#ifdef _M_ARM_64
-                  ld_fall.exitFarcode = nullptr;
-#endif
-                  ld_fall.exitAddress = mem_cmp.fallthrough_pc;
                   ld_fall.linkStatus = false;
                   ld_fall.call = false;
                   js.curBlock->linkData.push_back(ld_fall);
@@ -12823,13 +12053,11 @@ void CachedInterpreter::ResetFreeMemoryRanges()
             WriteChainable(AnyCallback{InterpretBcctr}, &operands, sizeof(operands));
           else if (op.canEndBlock)
             WriteChainable(AnyCallback{InterpretWritePcChained}, &operands, sizeof(operands));
-          else if (const AnyCallback direct =
-                       GetInterpretDirectCallback(func, elim_inst.Rc == 0, fc_single))
+          else if (const AnyCallback direct = GetInterpretDirectCallback(func, elim_inst.Rc == 0))
             WriteChainable(direct, &compact_operands, sizeof(compact_operands));
           else
             WriteChainable(AnyCallback{InterpretChained}, &operands, sizeof(operands));
         }
-        update_single_fpr_mask(op);
       }
 
       // iCube: long blocks. Decide what follows a mid-block terminal:

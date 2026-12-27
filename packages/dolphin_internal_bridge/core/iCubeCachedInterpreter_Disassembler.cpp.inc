@@ -212,8 +212,6 @@ CachedInterpreter::BuildDisasmLookupTable()
       add(quad_mem, static_cast<ErasedDisassemble>(QuadMemDisasm));
     add(AnyCallback{QuadAddImm}, static_cast<ErasedDisassemble>(QuadAddImmDisasm));
     add(AnyCallback{FctiwzStfdLwz}, static_cast<ErasedDisassemble>(FctiwzStfdLwzDisasm));
-    add(AnyCallback{LwzAddiStw}, static_cast<ErasedDisassemble>(LwzAddiStwDisasm));
-    add(AnyCallback{RlwinmAddLwz}, static_cast<ErasedDisassemble>(RlwinmAddLwzDisasm));
     for (int form = 0; form < 3 * 2 * 2 * 4; ++form)
     {
       add(GetLinkBlockCallback(form % 3, (form / 3) % 2 != 0, (form / 6) % 2 != 0, form / 12),
@@ -289,8 +287,6 @@ CachedInterpreter::BuildDisasmLookupTable()
       add(cb, static_cast<ErasedDisassemble>(CmpBranchMidLinkDisasm));
     for (const AnyCallback cb : GetAddiCmpBranchLinkCallbacks())
       add(cb, static_cast<ErasedDisassemble>(AddiCmpBranchLinkDisasm));
-    for (const AnyCallback cb : GetMemCmpBranchLinkCallbacks())
-      add(cb, static_cast<ErasedDisassemble>(MemCmpBranchLinkDisasm));
     add(AnyCallback{EpilogueBlrLink}, static_cast<ErasedDisassemble>(EpilogueBlrLinkDisasm));
     for (const AnyCallback cb : GetOpBlrLinkCallbacks())
       add(cb, static_cast<ErasedDisassemble>(OpBlrLinkDisasm));
@@ -305,8 +301,6 @@ CachedInterpreter::BuildDisasmLookupTable()
       add(direct, static_cast<ErasedDisassemble>(CachedInterpreter::InterpretDirectDisasm));
     for (const AnyCallback pair : GetFastFpPairCallbacks())
       add(pair, static_cast<ErasedDisassemble>(CachedInterpreter::FastFpPairDisasm));
-    for (const AnyCallback chain : GetFastFpChainCallbacks())
-      add(chain, static_cast<ErasedDisassemble>(CachedInterpreter::FastFpChainDisasm));
       const auto end = std::ranges::sort(sorted_lookup, {}, &LookupKV::first);
       ASSERT_MSG(DYNA_REC, std::ranges::adjacent_find(sorted_lookup, {}, &LookupKV::first) == end,
                  "Sorted lookup should not contain duplicate keys.");
