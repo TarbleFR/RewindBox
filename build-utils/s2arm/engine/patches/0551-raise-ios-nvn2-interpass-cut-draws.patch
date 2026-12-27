@@ -1,0 +1,100 @@
+RewindBox (patch 0551): raise default NVN2 inter-pass cut_draws() from 64 to 512 (Seg 86)
+
+In Segment 86 (IPA 987, Fire Emblem 04007EF01F8AE000, thermal=0):
+- Across all 9 windows of Seg 82 and Seg 86, full draw-pass entry barriers
+  follow the exact identity: full == 1500 + split submits (±2).
+- With 0547 fast math dropping GPU p50 to 24.24-25.80 ms (F1200-F2400), the
+  legacy Switch 1 Shrine constant cut_draws()=64 fired 715-915 inter-pass
+  draw-budget splits/300f (2.38-3.05/frame; 0 mid-pass, 0 after copies),
+  inflating full barriers to 2215-2415/300f and collapsing CPU/GPU overlap to
+  -0.16..+0.98 ms (39.91-43.38 ms, 22.8-24.8 FPS).
+- In the same build at F2700 (GPU p50 31.33 ms keeping inflight>0), splits
+  dropped to 301 (1.00/f), full barriers dropped to 1801, overlap rose to
+  +9.78 ms, and frame p50 dropped to 37.11 ms (26.23 FPS).
+- Fix: raise default inter-pass cut_draws() to 512 on NVN2 (lazy-committed
+  once nvn2_on() is true; Switch 1 keeps 64), while decoupling cut_pass_draws()
+  at 1024 (preserving 0502 contract instead of 512 * 16 = 8192).
+- Preserves g_cut_copy, ARENA_CUT, DM_NVN_CUT, and DM_NVN_CUT_PASS overrides.
+- Opt-out / tuning: S2A_RB_CUT_INTERPASS_DRAWS=64 (0..4096).
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -37132,23 +37132,62 @@
+ // submit returns, and a game may reuse the copy's source right after. Catherine: Full Body's resource thread writes the next texture into the staging block 64 ms after the main thread
+ // recorded a copy from it (main+0x305e64, frame start) and before that frame's submit had even returned: the host was building pipelines inside the submit for 300 ms, and committed the
+ // copy only at its end, so the subtitle band's gradient (BC3, 32x512) came out as the next texture's blocks. Committed at the first pass boundary, the copies run while the host encodes the rest
+-static int cut_draws(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_CUT"); v = e ? atoi(e) : 64; MLOG("segmented submission: a segment is submitted between passes every %d draws (DM_NVN_CUT, 0 = off)", v); } return v; }
+-// RewindBox (patch 0502): Segment 60 (Fire Emblem, IPA 965, A18 Pro) proved that
+-// cut_pass_draws()=256 triggers 391-762 mid-pass splits/300f in Dugdon Town (up to
+-// 2.54/frame), each calling rp_end() -> sub_cut() -> arena_cut() (g_arena_gen++),
+-// adding 30-55 MB/frame of TBDR MRT DRAM store+load traffic, draining the GPU with
+-// main_barrier_reset(), and invalidating 100% of rb_s2_part / rb_ul_fast / drv caches.
+-// Raise the default mid-pass threshold to 1024 draws (base * 16) while preserving
+-// cut_draws()=64 between passes, g_cut_copy, ARENA_CUT, and DM_NVN_CUT / DM_NVN_CUT_PASS overrides.
++static int cut_draws(void) {
++    // RewindBox (patch 0551): on iOS NVN2, raise the default inter-pass cut threshold
++    // from the legacy Switch 1 constant (64 draws) to 512 draws (override via DM_NVN_CUT
++    // or S2A_RB_CUT_INTERPASS_DRAWS=0..4096). In Segment 86 (IPA 987, Fire Emblem,
++    // thermal=0), fast math (0547) lowered GPU p50 to 24.2-25.8 ms (F1200-F2400),
++    // causing g_seg_inflight==0 mid-frame and 715-915 inter-pass splits/300f (2.4-3.0/f).
++    // Every split adds exactly 1.0 full draw-pass entry barrier (full == 1500 + splits
++    // across all 9 windows of Seg 82/86: 2215-2415 vs 1801 at F2700 with 301 splits) and
++    // collapsed CPU/GPU overlap to -0.16..+0.98 ms (39.9-43.4 ms vs 37.1 ms at F2700).
++    // g_cut_copy, ARENA_CUT, and Switch 1 (64 draws) stay unchanged.
++    static _Atomic int v = -1;
++    int cur = atomic_load_explicit(&v, memory_order_relaxed);
++    if (cur < 0) {
++        const char *e = getenv("DM_NVN_CUT");
++        if (e) {
++            cur = atoi(e);
++            atomic_store_explicit(&v, cur, memory_order_relaxed);
++            MLOG("segmented submission: a segment is submitted between passes every %d draws (DM_NVN_CUT, 0 = off)", cur);
++        } else if (nvn2_on()) {
++            const char *re = getenv("S2A_RB_CUT_INTERPASS_DRAWS");
++            cur = (re && *re) ? atoi(re) : 512;
++            if (cur < 0) cur = 0;
++            if (cur > 4096) cur = 4096;
++            atomic_store_explicit(&v, cur, memory_order_relaxed);
++            MLOG("RewindBox (patch 0551): segmented submission: a segment is submitted between passes every %d draws on NVN2 (S2A_RB_CUT_INTERPASS_DRAWS, DM_NVN_CUT overrides)", cur);
++        } else {
++            return 64;
++        }
++    }
++    return cur;
++}
++// RewindBox (patch 0502 / 0551): keep the default mid-pass threshold decoupled at 1024
++// draws (instead of multiplying cut_draws()=512 by 16) while preserving DM_NVN_CUT and
++// DM_NVN_CUT_PASS overrides, g_cut_copy, and ARENA_CUT.
+ static int cut_pass_draws(void) {
+-    static int v = -1;
+-    if (v < 0) {
++    static _Atomic int v = -1;
++    int cur = atomic_load_explicit(&v, memory_order_relaxed);
++    if (cur < 0) {
+         const char *ep = getenv("DM_NVN_CUT_PASS"), *e = getenv("DM_NVN_CUT");
+-        int base = cut_draws();
+-        v = ep ? atoi(ep) : e ? base : (base > 0 ? base * 16 : 0);
+-        MLOG("RewindBox (patch 0502): mid-pass segmented cut threshold %d draws (DM_NVN_CUT_PASS)", v);
+-    }
+-    return v;
++        if (ep) {
++            cur = atoi(ep);
++            atomic_store_explicit(&v, cur, memory_order_relaxed);
++            MLOG("RewindBox (patch 0502): mid-pass segmented cut threshold %d draws (DM_NVN_CUT_PASS)", cur);
++        } else if (e) {
++            cur = atoi(e);
++            atomic_store_explicit(&v, cur, memory_order_relaxed);
++            MLOG("RewindBox (patch 0502): mid-pass segmented cut threshold %d draws (DM_NVN_CUT)", cur);
++        } else if (nvn2_on()) {
++            cur = 1024;
++            atomic_store_explicit(&v, cur, memory_order_relaxed);
++            MLOG("RewindBox (patch 0502/0551): mid-pass segmented cut threshold %d draws (DM_NVN_CUT_PASS)", cur);
++        } else {
++            return 1024;
++        }
++    }
++    return cur;
+ }
+ static uint64_t g_cut_draw0, g_cut_commit_draw0, g_cuts, g_copy_cuts, g_cut_busy;   // g_cut_busy: boundaries kept without a commit (GPU still busy)
+ // The count starts with the submission (nvn_be_sub_begin; upstream reference implementation, MIT). It used to start at the submission's first sub_cut, which only a render target change reaches (OP_SET_RT):
