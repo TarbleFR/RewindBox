@@ -7,12 +7,12 @@
 #include <limits>
 
 namespace DolphinRecording {
-// The writer uses CMTime(index, 50), not a floating-point accumulated clock.
+// The writer uses CMTime(index, 60), not a floating-point accumulated clock.
 // A blocked encoder never consumes an index, so backpressure cannot create
 // holes or shorten a recording by squeezing later frames into earlier times.
 class Timeline final {
  public:
-  static constexpr int32_t Rate = 50;
+  static constexpr int32_t Rate = 60;
   static constexpr int64_t TickNanoseconds = 1000000000LL / Rate;
   static constexpr unsigned BurstLimit = 4;
 
@@ -27,7 +27,6 @@ class Timeline final {
   void reset() { m_next = 0; }
 
   // Zero-order hold: use the previous image until the new image's timestamp.
-  // This drops 1 in 6 source frames at 60 Hz; it does not synthesize motion.
   bool useIncoming(int64_t incomingNanoseconds, bool hasPrevious) const {
     return !hasPrevious || nextNanoseconds() >= incomingNanoseconds;
   }

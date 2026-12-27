@@ -29,6 +29,8 @@ FileUtils.rm_rf(staged)
   headers.each { |header| FileUtils.cp(header, File.join(staged, pod, File.basename(header))) }
 end
 sources << File.join(packages, 'rewind_translation/ios/Classes/UI/RBPerformanceHudView.m')
+sources << File.join(packages, 'rewind_translation/ios/Classes/Recording/RBVideoRecordingController.m')
+sources << File.join(packages, 'rewind_translation/ios/Classes/Recording/RBRecordingMenuViewController.m')
 sources << File.join(File.expand_path('..', packages), 'test/rewind_translation_test_boundary.m')
 sources << File.join(package, 'ios/Classes/DOLOrientation.mm')
 sources << File.join(package, 'ios/Classes/DolphinRetroAchievementsAccount.mm')
@@ -62,7 +64,9 @@ tests.source_build_phase.add_file_reference(project.main_group.new_file(File.joi
       'OTHER_LDFLAGS' => ['$(inherited)', '-framework', 'UIKit', '-framework', 'CoreGraphics', '-framework', 'AVFoundation', '-framework', 'ReplayKit', '-framework', 'CoreImage', '-framework', 'VideoToolbox', '-framework', 'Metal', '-framework', 'MetalKit', '-framework', 'CoreMedia', '-framework', 'CoreVideo', '-framework', 'AudioToolbox', '-framework', 'QuartzCore', '-framework', 'UniformTypeIdentifiers', '-lz'],
     })
     if configuration.name == 'Debug'
-      configuration.build_settings['GCC_PREPROCESSOR_DEFINITIONS'] = ['$(inherited)', 'DEBUG=1']
+      configuration.build_settings['GCC_PREPROCESSOR_DEFINITIONS'] = ['$(inherited)', 'DEBUG=1', 'RB_USE_REAL_VIDEO_RECORDER=1']
+    else
+      configuration.build_settings['GCC_PREPROCESSOR_DEFINITIONS'] = ['$(inherited)', 'RB_USE_REAL_VIDEO_RECORDER=1']
     end
   end
 end

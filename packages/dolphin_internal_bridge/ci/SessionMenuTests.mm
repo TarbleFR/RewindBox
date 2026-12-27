@@ -289,7 +289,7 @@
   for (NSNumber* wii in @[@NO, @YES]) {
     AutoConfirmSessionMenu* root = [AutoConfirmSessionMenu new];
     root.wii = wii.boolValue;
-    root.labels = @{@"recording": @"Video recording", @"startRecording": @"Start · 50 fps",
+    root.labels = @{@"recording": @"Video recording", @"startRecording": @"Start · 60 fps",
         @"stopRecording": @"Stop recording", @"shareRecording": @"Share last video"};
     __block void (^finishRead)(NSDictionary*) = nil;
     __block void (^finishToggle)(BOOL) = nil;
@@ -323,7 +323,7 @@
     finishRead = nil;
     [self completeOnNextMainTurn:^{ readCompletion(@{@"active": @NO, @"busy": @NO, @"hasVideo": @NO}); }];
     XCTAssertEqualObjects([page tableView:page.tableView cellForRowAtIndexPath:toggleRow]
-        .textLabel.text, @"Start · 50 fps");
+        .textLabel.text, @"Start · 60 fps");
     XCTAssertTrue(([page tableView:page.tableView cellForRowAtIndexPath:shareRow]
         .accessibilityTraits & UIAccessibilityTraitNotEnabled) != 0);
     [page tableView:page.tableView didSelectRowAtIndexPath:shareRow];

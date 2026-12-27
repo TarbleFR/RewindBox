@@ -640,7 +640,7 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
   [self.view addSubview:performance];
   self.recordingIndicator = [UILabel new];
   self.recordingIndicator.translatesAutoresizingMaskIntoConstraints = NO;
-  self.recordingIndicator.text = @"● REC 50";
+  self.recordingIndicator.text = @"● REC";
   self.recordingIndicator.textColor = UIColor.systemRedColor;
   self.recordingIndicator.backgroundColor = [UIColor colorWithWhite:0 alpha:0.65];
   self.recordingIndicator.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightSemibold];
@@ -1901,11 +1901,12 @@ static void DOLStripMenuPressRecognizers(UIView* _Nullable view) {
 - (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
 
 - (void)restoreRecordingBudgetForOwner:(DOLDolphinViewController*)owner completion:(dispatch_block_t)completion {
-  dispatch_async(_runtimeQueue, ^{
-    if (owner && self.dolphinController == owner && !self.stopInProgress)
-      neostation_dolphin_menu_apply("{\"kind\":\"capture\",\"enabled\":false}");
-    if (completion) dispatch_async(dispatch_get_main_queue(), completion);
-  });
+  // Zero-copy E-core recording keeps the user's native internal resolution intact.
+  (void)owner;
+  if (completion) {
+    if (NSThread.isMainThread) completion();
+    else dispatch_async(dispatch_get_main_queue(), completion);
+  }
 }
 
 - (void)finishRecordingForOwner:(DOLDolphinViewController*)owner completion:(void (^)(BOOL))completion {
@@ -3254,27 +3255,19 @@ static void DOLStripMenuPressRecognizers(UIView* _Nullable view) {
         bridge.recordingOperation = YES;
         bridge.recordingFailed = NO;
         bridge.recordingOwner = owner;
-        dispatch_async(bridge->_runtimeQueue, ^{
-          const BOOL ready = bridge.dolphinController == owner && !bridge.stopInProgress &&
-              neostation_dolphin_menu_apply("{\"kind\":\"capture\",\"enabled\":true}") != 0;
-          dispatch_async(dispatch_get_main_queue(), ^{
-            if (!ready || bridge.stopInProgress || bridge.dolphinController != owner) {
-              bridge.recordingOperation = NO; completion(NO); return;
-            }
-            [bridge.recorder startWithCompletion:^(NSError* error) {
-              if (error) {
-                [bridge restoreRecordingBudgetForOwner:owner completion:^{
-                  bridge.recordingOperation = NO; completion(NO);
-                }];
-              } else if (bridge.stopInProgress || bridge.dolphinController != owner ||
-                         UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) {
-                [bridge finishRecordingForOwner:owner completion:^(BOOL success) { completion(NO); }];
-              } else {
-                bridge.recordingOperation = NO; completion(YES);
-              }
-            }];
-          });
-        });
+        // Start directly without downgrading Dolphin's internal resolution.
+        [bridge.recorder startWithCompletion:^(NSError* error) {
+          if (error) {
+            bridge.recordingOperation = NO;
+            completion(NO);
+          } else if (bridge.stopInProgress || bridge.dolphinController != owner ||
+                     UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) {
+            [bridge finishRecordingForOwner:owner completion:^(__unused BOOL success) { completion(NO); }];
+          } else {
+            bridge.recordingOperation = NO;
+            completion(YES);
+          }
+        }];
       };
       menu.shareRecording = ^{
         DolphinInternalBridgePlugin* bridge = weakSelf;
