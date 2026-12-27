@@ -438,6 +438,10 @@ void MetalPresenter::SetPaused(bool paused) {
     }
 }
 
+void MetalPresenter::WarmupPipelines() {
+    EnsurePipelines();
+}
+
 void MetalPresenter::EvictTransientTargets() {
     ReleaseFrameInterpResources();
     ReleaseDirectPrecompTex(-1);
@@ -790,7 +794,7 @@ bool MetalPresenter::EnsurePipelines() {
     auto makeCompute = [&](NSString* name) -> id<MTLComputePipelineState> {
         id<MTLFunction> fn = [library_ newFunctionWithName:name];
         if (!fn) return nil;
-        return rt_->NewComputePSO(fn, &err);
+        return rt_->NewComputePSO(fn, archive_, &err);
     };
 
     presentPso_                = makeRenderFmt(@"nds_present_vertex", @"nds_present_fragment", MTLPixelFormatBGRA8Unorm);

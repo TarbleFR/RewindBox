@@ -32,6 +32,7 @@ void SetMetal3DRuntime(MetalRuntime* runtime, id<MTLLibrary> library, id<MTLBina
 void ApplyMetal3DSettings(const Metal3DSettings& settings);
 uint32_t GetMetal3DLastPolyCount();
 void NotifyMetal3DMemoryPressure();
+void WarmupMetal3DEnhancedPipelines();
 
 // Exposes the latest private GPU 3D render target for GPU-Direct 2D+3D composition.
 struct Metal3DDirectOutput {

@@ -117,6 +117,7 @@ public:
                               float topX, float topY, float topW, float topH,
                               float botX, float botY, float botW, float botH);
     void SetPaused(bool paused);
+    void WarmupPipelines();
     void EvictTransientTargets();
     void InvalidateVramCaptureTargets(bool releaseTextures = false);
     bool HasValidVramCaptureTex(int blockID, uint32_t w, uint32_t h) const;

@@ -189,8 +189,6 @@ struct NeoDesmumeMetalInstance {
 
     std::mutex logMutex;
     FILE* logFile = nullptr;
-    std::mutex archiveMutex;
-    bool archiveSaved = false;
     std::atomic<bool> shutdownDone{false};
 
     std::mutex configMutex;
@@ -1100,7 +1098,8 @@ static u8 RbMetalMicReadSample(void) {
 // Shader Library Loader (bundled default.metallib inside DesmumeMetalCore.framework)
 // ============================================================================
 
-static id<MTLLibrary> LoadBundledMetallib(id<MTLDevice> dev, std::string& outErr) {
+static id<MTLLibrary> LoadBundledMetallib(id<MTLDevice> dev, std::string& outMetallibPath, std::string& outErr) {
+    outMetallibPath.clear();
     if (!dev) {
         outErr = "No Metal device available";
         return nil;
@@ -1113,6 +1112,9 @@ static id<MTLLibrary> LoadBundledMetallib(id<MTLDevice> dev, std::string& outErr
     NSString* binPath = [NSString stringWithUTF8String:info.dli_fname];
     NSString* fwDir = [binPath stringByDeletingLastPathComponent];
     NSString* mlPath = [fwDir stringByAppendingPathComponent:@"default.metallib"];
+    if (mlPath.UTF8String) {
+        outMetallibPath = mlPath.UTF8String;
+    }
     NSURL* url = [NSURL fileURLWithPath:mlPath];
     NSError* err = nil;
     id<MTLLibrary> lib = [dev newLibraryWithURL:url error:&err];
@@ -1123,6 +1125,7 @@ static id<MTLLibrary> LoadBundledMetallib(id<MTLDevice> dev, std::string& outErr
 }
 
 static id<MTLBinaryArchive> OpenBinaryArchive(id<MTLDevice> dev, const std::string& cacheDir,
+                                              const std::string& metallibPath,
                                               std::string& outPath) {
     if (!dev || cacheDir.empty()) return nil;
     NSString* dir = [NSString stringWithUTF8String:cacheDir.c_str()];
@@ -1131,14 +1134,41 @@ static id<MTLBinaryArchive> OpenBinaryArchive(id<MTLDevice> dev, const std::stri
                                              attributes:nil
                                                   error:nil];
     NSString* path = [dir stringByAppendingPathComponent:@"desmume_metal_pso.metallib"];
+    NSString* verPath = [dir stringByAppendingPathComponent:@"desmume_metal_pso.ver"];
     outPath = path.UTF8String;
+
+    struct stat mlStat{};
+    const bool hasMlStat = !metallibPath.empty() && stat(metallibPath.c_str(), &mlStat) == 0;
+    char curVer[256];
+    std::snprintf(curVer, sizeof(curVer), "%s|%llu|%lld",
+                  NEO_DESMUME_METAL_SOURCE_REVISION,
+                  static_cast<unsigned long long>(hasMlStat ? mlStat.st_size : 0),
+                  static_cast<long long>(hasMlStat ? mlStat.st_mtime : 0));
+
+    bool verMatches = false;
+    if (FILE* vf = std::fopen(verPath.UTF8String, "rb")) {
+        char oldVer[256] = {0};
+        const size_t n = std::fread(oldVer, 1, sizeof(oldVer) - 1, vf);
+        std::fclose(vf);
+        oldVer[n] = '\0';
+        verMatches = (std::strcmp(oldVer, curVer) == 0);
+    }
+    if (!verMatches) {
+        std::remove(outPath.c_str());
+        if (FILE* vf = std::fopen(verPath.UTF8String, "wb")) {
+            std::fwrite(curVer, 1, std::strlen(curVer), vf);
+            std::fclose(vf);
+        }
+    }
+
     MTLBinaryArchiveDescriptor* desc = [MTLBinaryArchiveDescriptor new];
-    if ([NSFileManager.defaultManager isReadableFileAtPath:path]) {
+    if (verMatches && [NSFileManager.defaultManager isReadableFileAtPath:path]) {
         desc.url = [NSURL fileURLWithPath:path];
     }
     NSError* err = nil;
     id<MTLBinaryArchive> arch = [dev newBinaryArchiveWithDescriptor:desc error:&err];
     if (!arch && desc.url != nil) {
+        std::remove(outPath.c_str());
         desc.url = nil;
         arch = [dev newBinaryArchiveWithDescriptor:desc error:&err];
     }
@@ -1147,13 +1177,7 @@ static id<MTLBinaryArchive> OpenBinaryArchive(id<MTLDevice> dev, const std::stri
 
 static void SaveBinaryArchive(NeoDesmumeMetalInstance* inst, bool force = false) {
     if (!inst || !inst->binaryArchive || inst->archivePath.empty()) return;
-    std::lock_guard<std::mutex> lk(inst->archiveMutex);
-    if (!force && inst->archiveSaved) return;
-    NSURL* url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:inst->archivePath.c_str()]];
-    NSError* err = nil;
-    if ([inst->binaryArchive serializeToURL:url error:&err]) {
-        inst->archiveSaved = true;
-    }
+    inst->runtime.SaveBinaryArchive(inst->binaryArchive, inst->archivePath, force);
 }
 
 // ============================================================================
@@ -1266,6 +1290,10 @@ static void ApplyCoreSettingsLocked(NeoDesmumeMetalInstance* inst, bool forceIni
         if (inst->presenter) {
             inst->presenter->InvalidateVramCaptureTargets(true);
         }
+    }
+
+    if (m3d.shadowMode > 0u) {
+        DesmumeMetal::WarmupMetal3DEnhancedPipelines();
     }
 
     gRbMetalDirect2D3D.enabled = wantDirect ? 1u : 0u;
@@ -1844,19 +1872,21 @@ static int Core_Create(const NeoDesmumeMetalCreateParams* params, char* errBuf, 
     }
     inst->gpuDeviceName = dev.name ? std::string(dev.name.UTF8String) : "Apple GPU";
 
+    std::string mlPath;
     std::string mlErr;
-    inst->shaderLibrary = LoadBundledMetallib(dev, mlErr);
+    inst->shaderLibrary = LoadBundledMetallib(dev, mlPath, mlErr);
     if (!inst->shaderLibrary) {
         CopyErr(errBuf, errCap, mlErr.c_str());
         CoreDestroyUnlocked();
         return -3;
     }
 
-    inst->binaryArchive = OpenBinaryArchive(dev, inst->cacheDir, inst->archivePath);
+    inst->binaryArchive = OpenBinaryArchive(dev, inst->cacheDir, mlPath, inst->archivePath);
     DesmumeMetal::SetMetal3DRuntime(&inst->runtime, inst->shaderLibrary, inst->binaryArchive);
     inst->presenter = std::make_unique<DesmumeMetal::MetalPresenter>(
         &inst->runtime, inst->shaderLibrary, inst->binaryArchive);
     inst->presenter->ApplyConfig(inst->graphics);
+    inst->presenter->WarmupPipelines();
     gRbMetalSyncVramBankNativeFn = &SyncMetalVramBankNativeBridge;
 
     // 2. Wire path/log shims & DeSmuME settings before NDS_Init
@@ -2107,6 +2137,11 @@ static int Core_Boot(char* errBuf, size_t errCap) {
         return -1;
     }
     if (inst->running.load(std::memory_order_acquire)) return 0;
+
+    if (inst->shadowMode.load(std::memory_order_acquire) > 0u) {
+        DesmumeMetal::WarmupMetal3DEnhancedPipelines();
+    }
+    SaveBinaryArchive(inst.get(), false);
 
     inst->audioSink.SetPaused(false);
     inst->audioSink.SetFastForward(false);

@@ -249,6 +249,10 @@ public:
         EnsureCpuReadbackForSlot(targetSlot);
     }
 
+    void WarmupEnhancedPipelines() {
+        EnsureEnhancedPipelines();
+    }
+
     void EnsureCpuReadbackForSlot(uint32_t slot) {
         slot &= 1u;
         cpuReadbackCooldown_ = 4u;
@@ -2645,18 +2649,18 @@ private:
         geomShadowStencilZBuf1MrtPso_ = makeShadowPso(fShdwZ1, false);
         clearImage1MrtPso_ = makeClearPso(fClr1, false);
 
-        postComputePso_ = gRuntime->NewComputePSO(cPost, &err);
-        postComputeTexPso_ = cPostTex ? gRuntime->NewComputePSO(cPostTex, &err) : nil;
-        postFogOnlyPso_ = cFogOnly ? gRuntime->NewComputePSO(cFogOnly, &err) : nil;
-        postFogOnlyTexPso_ = cFogOnlyTex ? gRuntime->NewComputePSO(cFogOnlyTex, &err) : nil;
-        postCopyFastPso_ = cFast ? gRuntime->NewComputePSO(cFast, &err) : nil;
-        xbrz2xPso_ = cXbrz2x ? gRuntime->NewComputePSO(cXbrz2x, &err) : nil;
-        xbrz4xPso_ = cXbrz4x ? gRuntime->NewComputePSO(cXbrz4x, &err) : nil;
-        shadowDepthDownPso_ = cShadowDepthDown ? gRuntime->NewComputePSO(cShadowDepthDown, &err) : nil;
-        shadowMapPso_ = cShadowMap ? gRuntime->NewComputePSO(cShadowMap, &err) : nil;
-        shadowBlurHPso_ = cShadowBlurH ? gRuntime->NewComputePSO(cShadowBlurH, &err) : nil;
-        shadowBlurVPso_ = cShadowBlurV ? gRuntime->NewComputePSO(cShadowBlurV, &err) : nil;
-        postEnhancePso_ = cPostEnhance ? gRuntime->NewComputePSO(cPostEnhance, &err) : nil;
+        postComputePso_ = gRuntime->NewComputePSO(cPost, gArchive, &err);
+        postComputeTexPso_ = cPostTex ? gRuntime->NewComputePSO(cPostTex, gArchive, &err) : nil;
+        postFogOnlyPso_ = cFogOnly ? gRuntime->NewComputePSO(cFogOnly, gArchive, &err) : nil;
+        postFogOnlyTexPso_ = cFogOnlyTex ? gRuntime->NewComputePSO(cFogOnlyTex, gArchive, &err) : nil;
+        postCopyFastPso_ = cFast ? gRuntime->NewComputePSO(cFast, gArchive, &err) : nil;
+        xbrz2xPso_ = cXbrz2x ? gRuntime->NewComputePSO(cXbrz2x, gArchive, &err) : nil;
+        xbrz4xPso_ = cXbrz4x ? gRuntime->NewComputePSO(cXbrz4x, gArchive, &err) : nil;
+        shadowDepthDownPso_ = cShadowDepthDown ? gRuntime->NewComputePSO(cShadowDepthDown, gArchive, &err) : nil;
+        shadowMapPso_ = cShadowMap ? gRuntime->NewComputePSO(cShadowMap, gArchive, &err) : nil;
+        shadowBlurHPso_ = cShadowBlurH ? gRuntime->NewComputePSO(cShadowBlurH, gArchive, &err) : nil;
+        shadowBlurVPso_ = cShadowBlurV ? gRuntime->NewComputePSO(cShadowBlurV, gArchive, &err) : nil;
+        postEnhancePso_ = cPostEnhance ? gRuntime->NewComputePSO(cPostEnhance, gArchive, &err) : nil;
         if (fPostEnhance) {
             MTLRenderPipelineDescriptor* peDesc = [MTLRenderPipelineDescriptor new];
             peDesc.vertexFunction = vFull;
@@ -4348,6 +4352,12 @@ uint32_t GetMetal3DLastPolyCount() {
 
 void NotifyMetal3DMemoryPressure() {
     gPressureFlush.store(true, std::memory_order_release);
+}
+
+void WarmupMetal3DEnhancedPipelines() {
+    if (gActiveRender3D) {
+        gActiveRender3D->WarmupEnhancedPipelines();
+    }
 }
 
 Metal3DDirectOutput GetMetal3DDirectOutput() {

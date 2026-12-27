@@ -51,10 +51,12 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <dlfcn.h>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <vector>
 
 namespace DesmumeMetal {
@@ -1620,20 +1622,89 @@ public:
         }
     }
 
-    // Helper: create render PSO (works transparently with Metal 4 or Metal 3)
+    // Helper: create render/compute PSOs with write-through MTLBinaryArchive caching
+    // (works transparently with Metal 4 or Metal 3).
     id<MTLRenderPipelineState> NewRenderPSO(MTLRenderPipelineDescriptor* desc,
                                             id<MTLBinaryArchive> archive = nil,
                                             NSError** outErr = nil) {
         if (!device_ || !desc) return nil;
         if (archive) {
+            std::lock_guard<std::mutex> alk(archiveMutex_);
             desc.binaryArchives = @[ archive ];
+            NSError* missErr = nil;
+            id<MTLRenderPipelineState> pso =
+                [device_ newRenderPipelineStateWithDescriptor:desc
+                                                      options:MTLPipelineOptionFailOnBinaryArchiveMiss
+                                                   reflection:nil
+                                                        error:&missErr];
+            if (pso) {
+                return pso;
+            }
+            NSError* addErr = nil;
+            if ([archive addRenderPipelineFunctionsWithDescriptor:desc error:&addErr]) {
+                archiveDirty_.store(true, std::memory_order_relaxed);
+            } else {
+                desc.binaryArchives = nil;
+            }
+            return [device_ newRenderPipelineStateWithDescriptor:desc error:outErr];
         }
         return [device_ newRenderPipelineStateWithDescriptor:desc error:outErr];
     }
 
-    id<MTLComputePipelineState> NewComputePSO(id<MTLFunction> fn, NSError** outErr = nil) {
+    id<MTLComputePipelineState> NewComputePSO(id<MTLFunction> fn,
+                                              id<MTLBinaryArchive> archive = nil,
+                                              NSError** outErr = nil) {
         if (!device_ || !fn) return nil;
+        if (archive) {
+            std::lock_guard<std::mutex> alk(archiveMutex_);
+            MTLComputePipelineDescriptor* desc = [MTLComputePipelineDescriptor new];
+            desc.computeFunction = fn;
+            desc.binaryArchives = @[ archive ];
+            NSError* missErr = nil;
+            id<MTLComputePipelineState> pso =
+                [device_ newComputePipelineStateWithDescriptor:desc
+                                                       options:MTLPipelineOptionFailOnBinaryArchiveMiss
+                                                    reflection:nil
+                                                         error:&missErr];
+            if (pso) {
+                return pso;
+            }
+            NSError* addErr = nil;
+            if ([archive addComputePipelineFunctionsWithDescriptor:desc error:&addErr]) {
+                archiveDirty_.store(true, std::memory_order_relaxed);
+                return [device_ newComputePipelineStateWithDescriptor:desc
+                                                              options:MTLPipelineOptionNone
+                                                           reflection:nil
+                                                                error:outErr];
+            }
+            return [device_ newComputePipelineStateWithFunction:fn error:outErr];
+        }
         return [device_ newComputePipelineStateWithFunction:fn error:outErr];
+    }
+
+    bool IsArchiveDirty() const {
+        return archiveDirty_.load(std::memory_order_relaxed);
+    }
+
+    bool SaveBinaryArchive(id<MTLBinaryArchive> archive, const std::string& path, bool force = false) {
+        if (!archive || path.empty()) return false;
+        std::lock_guard<std::mutex> alk(archiveMutex_);
+        if (!force && !archiveDirty_.load(std::memory_order_relaxed)) {
+            return true;
+        }
+        const std::string tmpPath = path + ".tmp";
+        NSURL* tmpUrl = [NSURL fileURLWithPath:[NSString stringWithUTF8String:tmpPath.c_str()]];
+        NSError* err = nil;
+        if (![archive serializeToURL:tmpUrl error:&err]) {
+            std::remove(tmpPath.c_str());
+            return false;
+        }
+        if (std::rename(tmpPath.c_str(), path.c_str()) != 0) {
+            std::remove(tmpPath.c_str());
+            return false;
+        }
+        archiveDirty_.store(false, std::memory_order_relaxed);
+        return true;
     }
 
 private:
@@ -1733,6 +1804,9 @@ private:
     bool residencyDirty_ = false;
     std::vector<RetiredItem> retired_;
     std::vector<id> attachedLayerSets_;
+
+    std::mutex archiveMutex_;
+    std::atomic<bool> archiveDirty_{false};
 
     bool useMetal4_ = false;
     std::atomic<bool> shutDown_{false};
