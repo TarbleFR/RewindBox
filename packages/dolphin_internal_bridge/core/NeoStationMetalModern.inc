@@ -997,22 +997,29 @@ static void AttachMetal4CommitFeedback(MTL4CommitOptions* opts,
         u64 gpu_us = static_cast<u64>(raw_ms * 1000.0);
         if (state->is_present)
         {
-          // Exclude Apple Silicon TA/3D pipeline overlap with the same frame's offscreen commit
-          // so gpuPresentMs and m4GpuMs measure marginal non-overlapping Present GPU cost.
-          double eff_start = g_start;
-          if (has_bucket)
+          const u64 off_end_ns =
+              has_bucket ? state->frame_bucket->offscreen_end_ns.load(std::memory_order_acquire)
+                         : 0ULL;
+          if (off_end_ns > 0)
           {
-            const u64 off_end_ns =
-                state->frame_bucket->offscreen_end_ns.load(std::memory_order_acquire);
-            if (off_end_ns > 0)
-              eff_start = std::max(eff_start, static_cast<double>(off_end_ns) * 1e-9);
+            // Split offscreen + present commits (FrameGen or upload pre-commit):
+            // measure marginal non-overlapping Present GPU cost.
+            const double eff_start = std::max(g_start, static_cast<double>(off_end_ns) * 1e-9);
+            const double marginal_ms = (g_end > eff_start) ? ((g_end - eff_start) * 1000.0) : 0.0;
+            gpu_us = (std::isfinite(marginal_ms) && marginal_ms > 0.0 && marginal_ms < 500.0)
+                         ? static_cast<u64>(marginal_ms * 1000.0)
+                         : 0ULL;
+            if (state->gpu_present_us && gpu_us > 0)
+              state->gpu_present_us->fetch_add(gpu_us, std::memory_order_relaxed);
           }
-          const double marginal_ms = (g_end > eff_start) ? ((g_end - eff_start) * 1000.0) : 0.0;
-          gpu_us = (std::isfinite(marginal_ms) && marginal_ms > 0.0 && marginal_ms < 500.0)
-                       ? static_cast<u64>(marginal_ms * 1000.0)
-                       : 0ULL;
-          if (state->gpu_present_us && gpu_us > 0)
-            state->gpu_present_us->fetch_add(gpu_us, std::memory_order_relaxed);
+          else
+          {
+            // Unified single-commit native frame (EFB + XFB + Present in one commit):
+            // attribute full frame GPU duration to gpuOffscreenMs so LiveDebug/HUD stay continuous
+            // while gpuPresentPassMs (MTL4CounterHeap) reports the exact Present pass cost.
+            if (state->gpu_offscreen_us && gpu_us > 0)
+              state->gpu_offscreen_us->fetch_add(gpu_us, std::memory_order_relaxed);
+          }
         }
         else
         {
@@ -3332,7 +3339,7 @@ u64 Metal::Metal4CommitBatch(
         }
         [q4 commit:cbs count:valid options:opts.Get()];
       }
-      ctx.stats_commits.fetch_add(1, std::memory_order_relaxed);
+      ctx.stats_commits.fetch_add((drawable && valid > 1) ? 2 : 1, std::memory_order_relaxed);
       if (drawable)
       {
         [q4 signalDrawable:drawable];
