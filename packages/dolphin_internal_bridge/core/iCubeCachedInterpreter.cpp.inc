@@ -1783,6 +1783,411 @@ namespace CIRProfiler
   s_slice_sampler.reset_requested.store(true, std::memory_order_release);
   return std::move(out).str();
 }
+
+// TEMP PROBE Seg75 - remove cleanly after next physical iPhone capture.
+// Zero hot-path instructions (cold/miss/1-in-64 slice paths only; 0 L1I bloat in Cluster 1).
+static u64 s_seg75_entries_local = 0;
+static u64 s_seg75_disp_miss_local = 0;
+static u64 s_seg75_nonchain_local = 0;
+static u64 s_seg75_bcctr_local = 0;
+static u64 s_seg75_mem_mmio_local = 0;
+static u64 s_seg75_mem_gp_local = 0;
+static u64 s_seg75_mem_unal_local = 0;
+static u64 s_seg75_mem_other_local = 0;
+static u64 s_seg75_fpcold_local = 0;
+static u64 s_seg75_paircold_local = 0;
+static u64 s_seg75_quadcold_local = 0;
+static u64 s_seg75_ichain_local = 0;
+static u64 s_seg75_dyn_miss_tc_local[6] = {};
+static u64 s_seg75_dyn_miss_exit_local[6] = {};
+static u64 s_seg75_last_clk_ticks = 0;
+
+struct Seg75TopEntry
+{
+  u32 key = 0;
+  u32 sample_hex = 0;
+  u64 count = 0;
+};
+static constexpr size_t kSeg75MmioSlots = 8;
+static constexpr size_t kSeg75IchainSlots = 16;
+static Seg75TopEntry s_seg75_mmio_top[kSeg75MmioSlots] = {};
+static Seg75TopEntry s_seg75_ichain_ops[kSeg75IchainSlots] = {};
+
+static std::atomic<u64> s_seg75_adv_ticks{0};
+static std::atomic<u64> s_seg75_exec_ticks{0};
+static std::atomic<u64> s_seg75_idle_ticks{0};
+static std::atomic<u64> s_seg75_jit_ticks{0};
+static std::atomic<u64> s_seg75_jit_count{0};
+static std::atomic<u64> s_seg75_slices{0};
+static std::atomic<u64> s_seg75_entries{0};
+static std::atomic<u64> s_seg75_disp_miss{0};
+static std::atomic<u64> s_seg75_nonchain{0};
+static std::atomic<u64> s_seg75_bcctr{0};
+static std::atomic<u64> s_seg75_mem_mmio{0};
+static std::atomic<u64> s_seg75_mem_gp{0};
+static std::atomic<u64> s_seg75_mem_unal{0};
+static std::atomic<u64> s_seg75_mem_other{0};
+static std::atomic<u64> s_seg75_fpcold{0};
+static std::atomic<u64> s_seg75_paircold{0};
+static std::atomic<u64> s_seg75_quadcold{0};
+static std::atomic<u64> s_seg75_ichain{0};
+static std::atomic<u64> s_seg75_dyn_miss_tc[6] = {};
+static std::atomic<u64> s_seg75_dyn_miss_exit[6] = {};
+static std::atomic<u64> s_seg75_cpu_mhz{0};
+
+// Compile-time record emission counters (DoJit cold path only, zero runtime cost).
+static std::atomic<u64> s_seg75_em_micro1{0};
+static std::atomic<u64> s_seg75_em_micro2{0};
+static std::atomic<u64> s_seg75_em_quad{0};
+static std::atomic<u64> s_seg75_em_frame{0};
+static std::atomic<u64> s_seg75_em_fp1{0};
+static std::atomic<u64> s_seg75_em_fp2{0};
+static std::atomic<u64> s_seg75_em_lsfast{0};
+static std::atomic<u64> s_seg75_em_direct{0};
+static std::atomic<u64> s_seg75_em_chained{0};
+static std::atomic<u64> s_seg75_em_bctr{0};
+static std::atomic<u64> s_seg75_em_blr{0};
+static std::atomic<u64> s_seg75_em_bl{0};
+static std::atomic<u64> s_seg75_em_b{0};
+static std::atomic<u64> s_seg75_em_bc{0};
+static std::atomic<u64> s_seg75_em_mid{0};
+static std::atomic<u64> s_seg75_em_gp{0};
+static std::atomic<u64> s_seg75_em_f2i{0};
+static constexpr size_t kSeg75MopCount = static_cast<size_t>(MicroOpCode::COUNT);
+static std::atomic<u64> s_seg75_em_unfused_mop[kSeg75MopCount] = {};
+
+[[gnu::cold, gnu::noinline]] static void RecordMmioTop(u32 addr)
+{
+  const u32 key = addr & 0xFFFFFFFCu;
+  size_t min_idx = 0;
+  u64 min_cnt = UINT64_MAX;
+  for (size_t i = 0; i < kSeg75MmioSlots; ++i)
+  {
+    if (s_seg75_mmio_top[i].key == key && s_seg75_mmio_top[i].count != 0)
+    {
+      ++s_seg75_mmio_top[i].count;
+      return;
+    }
+    if (s_seg75_mmio_top[i].count == 0)
+    {
+      s_seg75_mmio_top[i] = {key, 0, 1};
+      return;
+    }
+    if (s_seg75_mmio_top[i].count < min_cnt)
+    {
+      min_cnt = s_seg75_mmio_top[i].count;
+      min_idx = i;
+    }
+  }
+  s_seg75_mmio_top[min_idx] = {key, 0, 1};
+}
+
+[[gnu::cold, gnu::noinline]] static void RecordIchainOp(u32 inst_hex)
+{
+  const UGeckoInstruction ins{inst_hex};
+  const u32 opcd = ins.OPCD;
+  u32 sub = 0;
+  if (opcd == 31 || opcd == 63)
+    sub = ins.SUBOP10;
+  else if (opcd == 4)
+    sub = ins.SUBOP6;
+  else if (opcd == 59)
+    sub = (inst_hex >> 1) & 0x1Fu;
+  else if (opcd == 19)
+    sub = ins.SUBOP10;
+  const u32 key = (opcd << 16) | sub;
+  size_t min_idx = 0;
+  u64 min_cnt = UINT64_MAX;
+  for (size_t i = 0; i < kSeg75IchainSlots; ++i)
+  {
+    if (s_seg75_ichain_ops[i].key == key && s_seg75_ichain_ops[i].count != 0)
+    {
+      ++s_seg75_ichain_ops[i].count;
+      return;
+    }
+    if (s_seg75_ichain_ops[i].count == 0)
+    {
+      s_seg75_ichain_ops[i] = {key, inst_hex, 1};
+      return;
+    }
+    if (s_seg75_ichain_ops[i].count < min_cnt)
+    {
+      min_cnt = s_seg75_ichain_ops[i].count;
+      min_idx = i;
+    }
+  }
+  s_seg75_ichain_ops[min_idx] = {key, inst_hex, 1};
+}
+
+[[gnu::cold, gnu::noinline]] static u64 ProbeMeasureCoreMhz()
+{
+#if defined(__aarch64__) || defined(_M_ARM_64)
+  u64 best_ticks = UINT64_MAX;
+  for (int trial = 0; trial < 2; ++trial)
+  {
+    u64 v = static_cast<u64>(trial + 1);
+    asm volatile("isb" ::: "memory");
+    const u64 t0 = CIR_ReadHostCounter();
+    for (u32 k = 0; k < 2048; ++k)
+    {
+      asm volatile("add %0, %0, #1\n"
+                   "add %0, %0, #1\n"
+                   "add %0, %0, #1\n"
+                   "add %0, %0, #1\n"
+                   "add %0, %0, #1\n"
+                   "add %0, %0, #1\n"
+                   "add %0, %0, #1\n"
+                   "add %0, %0, #1\n"
+                   "add %0, %0, #1\n"
+                   "add %0, %0, #1\n"
+                   "add %0, %0, #1\n"
+                   "add %0, %0, #1\n"
+                   "add %0, %0, #1\n"
+                   "add %0, %0, #1\n"
+                   "add %0, %0, #1\n"
+                   "add %0, %0, #1\n"
+                   : "+r"(v));
+    }
+    asm volatile("cbz %0, 1f\n"
+                 "1: isb\n"
+                 :
+                 : "r"(v)
+                 : "memory");
+    const u64 dt = CIR_ReadHostCounter() - t0;
+    if (v != 0 && dt > 0 && dt < best_ticks)
+      best_ticks = dt;
+  }
+  if (best_ticks == UINT64_MAX || best_ticks == 0)
+    return 0;
+  const double dt_ms = static_cast<double>(best_ticks) / CIR_HostCounterTicksPerMs();
+  if (dt_ms <= 0.0)
+    return 0;
+  const double mhz = (32768.0 / dt_ms) / 1000.0;
+  return (mhz > 100.0 && mhz < 10000.0) ? static_cast<u64>(mhz + 0.5) : 0;
+#else
+  return 0;
+#endif
+}
+
+[[gnu::cold, gnu::noinline]] static void FlushSeg75Locals(u64 now_ticks)
+{
+  s_seg75_slices.store(s_seg75_slices.load(std::memory_order_relaxed) + kCIRSliceSampleStride,
+                       std::memory_order_relaxed);
+  s_seg75_entries.store(s_seg75_entries_local, std::memory_order_relaxed);
+  s_seg75_disp_miss.store(s_seg75_disp_miss_local, std::memory_order_relaxed);
+  s_seg75_nonchain.store(s_seg75_nonchain_local, std::memory_order_relaxed);
+  s_seg75_bcctr.store(s_seg75_bcctr_local, std::memory_order_relaxed);
+  s_seg75_mem_mmio.store(s_seg75_mem_mmio_local, std::memory_order_relaxed);
+  s_seg75_mem_gp.store(s_seg75_mem_gp_local, std::memory_order_relaxed);
+  s_seg75_mem_unal.store(s_seg75_mem_unal_local, std::memory_order_relaxed);
+  s_seg75_mem_other.store(s_seg75_mem_other_local, std::memory_order_relaxed);
+  s_seg75_fpcold.store(s_seg75_fpcold_local, std::memory_order_relaxed);
+  s_seg75_paircold.store(s_seg75_paircold_local, std::memory_order_relaxed);
+  s_seg75_quadcold.store(s_seg75_quadcold_local, std::memory_order_relaxed);
+  s_seg75_ichain.store(s_seg75_ichain_local, std::memory_order_relaxed);
+  for (int i = 0; i < 6; ++i)
+  {
+    s_seg75_dyn_miss_tc[i].store(s_seg75_dyn_miss_tc_local[i], std::memory_order_relaxed);
+    s_seg75_dyn_miss_exit[i].store(s_seg75_dyn_miss_exit_local[i], std::memory_order_relaxed);
+  }
+  const u64 clk_interval = static_cast<u64>(CIR_HostCounterTicksPerMs() * 2000.0);
+  if (s_seg75_last_clk_ticks == 0 || now_ticks - s_seg75_last_clk_ticks >= clk_interval)
+  {
+    s_seg75_last_clk_ticks = now_ticks;
+    const u64 mhz = ProbeMeasureCoreMhz();
+    if (mhz > 0)
+      s_seg75_cpu_mhz.store(mhz, std::memory_order_relaxed);
+  }
+}
+
+[[gnu::cold, gnu::noinline]] static void ResetSeg75Probe()
+{
+  s_seg75_entries_local = 0;
+  s_seg75_disp_miss_local = 0;
+  s_seg75_nonchain_local = 0;
+  s_seg75_bcctr_local = 0;
+  s_seg75_mem_mmio_local = 0;
+  s_seg75_mem_gp_local = 0;
+  s_seg75_mem_unal_local = 0;
+  s_seg75_mem_other_local = 0;
+  s_seg75_fpcold_local = 0;
+  s_seg75_paircold_local = 0;
+  s_seg75_quadcold_local = 0;
+  s_seg75_ichain_local = 0;
+  for (size_t i = 0; i < kSeg75MmioSlots; ++i)
+    s_seg75_mmio_top[i] = {};
+  for (size_t i = 0; i < kSeg75IchainSlots; ++i)
+    s_seg75_ichain_ops[i] = {};
+  for (int i = 0; i < 6; ++i)
+  {
+    s_seg75_dyn_miss_tc_local[i] = 0;
+    s_seg75_dyn_miss_exit_local[i] = 0;
+    s_seg75_dyn_miss_tc[i].store(0, std::memory_order_relaxed);
+    s_seg75_dyn_miss_exit[i].store(0, std::memory_order_relaxed);
+  }
+  s_seg75_last_clk_ticks = 0;
+  s_seg75_adv_ticks.store(0, std::memory_order_relaxed);
+  s_seg75_exec_ticks.store(0, std::memory_order_relaxed);
+  s_seg75_idle_ticks.store(0, std::memory_order_relaxed);
+  s_seg75_jit_ticks.store(0, std::memory_order_relaxed);
+  s_seg75_jit_count.store(0, std::memory_order_relaxed);
+  s_seg75_slices.store(0, std::memory_order_relaxed);
+  s_seg75_entries.store(0, std::memory_order_relaxed);
+  s_seg75_disp_miss.store(0, std::memory_order_relaxed);
+  s_seg75_nonchain.store(0, std::memory_order_relaxed);
+  s_seg75_bcctr.store(0, std::memory_order_relaxed);
+  s_seg75_mem_mmio.store(0, std::memory_order_relaxed);
+  s_seg75_mem_gp.store(0, std::memory_order_relaxed);
+  s_seg75_mem_unal.store(0, std::memory_order_relaxed);
+  s_seg75_mem_other.store(0, std::memory_order_relaxed);
+  s_seg75_fpcold.store(0, std::memory_order_relaxed);
+  s_seg75_paircold.store(0, std::memory_order_relaxed);
+  s_seg75_quadcold.store(0, std::memory_order_relaxed);
+  s_seg75_ichain.store(0, std::memory_order_relaxed);
+  s_seg75_cpu_mhz.store(0, std::memory_order_relaxed);
+  s_seg75_em_micro1.store(0, std::memory_order_relaxed);
+  s_seg75_em_micro2.store(0, std::memory_order_relaxed);
+  s_seg75_em_quad.store(0, std::memory_order_relaxed);
+  s_seg75_em_frame.store(0, std::memory_order_relaxed);
+  s_seg75_em_fp1.store(0, std::memory_order_relaxed);
+  s_seg75_em_fp2.store(0, std::memory_order_relaxed);
+  s_seg75_em_lsfast.store(0, std::memory_order_relaxed);
+  s_seg75_em_direct.store(0, std::memory_order_relaxed);
+  s_seg75_em_chained.store(0, std::memory_order_relaxed);
+  s_seg75_em_bctr.store(0, std::memory_order_relaxed);
+  s_seg75_em_blr.store(0, std::memory_order_relaxed);
+  s_seg75_em_bl.store(0, std::memory_order_relaxed);
+  s_seg75_em_b.store(0, std::memory_order_relaxed);
+  s_seg75_em_bc.store(0, std::memory_order_relaxed);
+  s_seg75_em_mid.store(0, std::memory_order_relaxed);
+  s_seg75_em_gp.store(0, std::memory_order_relaxed);
+  s_seg75_em_f2i.store(0, std::memory_order_relaxed);
+  for (size_t i = 0; i < kSeg75MopCount; ++i)
+    s_seg75_em_unfused_mop[i].store(0, std::memory_order_relaxed);
+}
+
+[[gnu::cold, gnu::noinline]] void SnapshotSeg75CirProbe(uint64_t* out_u64_36)
+{
+  if (!out_u64_36)
+    return;
+  out_u64_36[0] = s_seg75_adv_ticks.load(std::memory_order_relaxed);
+  out_u64_36[1] = s_seg75_exec_ticks.load(std::memory_order_relaxed);
+  out_u64_36[2] = s_seg75_idle_ticks.load(std::memory_order_relaxed);
+  out_u64_36[3] = s_seg75_jit_ticks.load(std::memory_order_relaxed);
+  out_u64_36[4] = s_seg75_jit_count.load(std::memory_order_relaxed);
+  out_u64_36[5] = s_seg75_slices.load(std::memory_order_relaxed);
+  out_u64_36[6] = s_seg75_entries.load(std::memory_order_relaxed);
+  out_u64_36[7] = s_seg75_disp_miss.load(std::memory_order_relaxed);
+  out_u64_36[8] = s_seg75_nonchain.load(std::memory_order_relaxed);
+  out_u64_36[9] = s_seg75_bcctr.load(std::memory_order_relaxed);
+  out_u64_36[10] = s_seg75_mem_mmio.load(std::memory_order_relaxed);
+  out_u64_36[11] = s_seg75_mem_gp.load(std::memory_order_relaxed);
+  out_u64_36[12] = s_seg75_mem_unal.load(std::memory_order_relaxed);
+  out_u64_36[13] = s_seg75_mem_other.load(std::memory_order_relaxed);
+  out_u64_36[14] = s_seg75_fpcold.load(std::memory_order_relaxed);
+  out_u64_36[15] = s_seg75_paircold.load(std::memory_order_relaxed);
+  out_u64_36[16] = s_seg75_quadcold.load(std::memory_order_relaxed);
+  out_u64_36[17] = s_seg75_ichain.load(std::memory_order_relaxed);
+  for (int i = 0; i < 6; ++i)
+  {
+    out_u64_36[18 + i] = s_seg75_dyn_miss_tc[i].load(std::memory_order_relaxed);
+    out_u64_36[24 + i] = s_seg75_dyn_miss_exit[i].load(std::memory_order_relaxed);
+  }
+  out_u64_36[30] = s_seg75_cpu_mhz.load(std::memory_order_relaxed);
+  out_u64_36[31] = static_cast<uint64_t>(CIR_HostCounterTicksPerMs() * 1000.0 + 0.5);
+  out_u64_36[32] = 0;
+  out_u64_36[33] = 0;
+  out_u64_36[34] = 0;
+  out_u64_36[35] = 0;
+}
+
+[[gnu::cold, gnu::noinline]] std::string BuildSeg75CirEmitSummary()
+{
+  static constexpr const char* kMopNames[] = {
+      "CONST32", "CONST32_RA", "ADDI", "ADDIS", "ORI", "ORIS", "XORI", "XORIS",
+      "ANDI", "ANDIS", "RLWINM", "AND", "OR", "XOR", "RLWIMI", "RLWNM",
+      "ANDC", "ORC", "NAND", "NOR", "EQV", "CNTLZW", "EXTSB", "EXTSH",
+      "SLW", "SRW", "SRAW", "SRAWI", "ADD", "ADDC", "ADDE", "ADDME",
+      "ADDZE", "SUBF", "SUBFC", "SUBFE", "SUBFME", "SUBFZE", "CMP_RR", "CMPL_RR",
+      "CMP_I", "CMPL_I", "MULLI", "SUBFIC", "ADDIC", "NEG", "MULLW", "MULHW",
+      "MULHWU", "DIVW", "DIVWU", "MFSPR", "MTSPR", "ADD_I32", "CONST_SPR", "LWZ",
+      "LBZ", "LHZ", "LHA", "STW", "STB", "STH", "LWZX", "LBZX",
+      "LHZX", "LHAX", "STWX", "STBX", "STHX", "LWZU", "LBZU", "LHZU",
+      "LHAU", "STWU", "STBU", "STHU", "LWZUX", "LBZUX", "LHZUX", "LHAUX",
+      "STWUX", "STBUX", "STHUX", "NOP",
+  };
+  std::pair<u64, size_t> top[kSeg75MopCount];
+  for (size_t i = 0; i < kSeg75MopCount; ++i)
+    top[i] = {s_seg75_em_unfused_mop[i].load(std::memory_order_relaxed), i};
+  std::sort(top, top + kSeg75MopCount, [](const auto& a, const auto& b) { return a.first > b.first; });
+  std::ostringstream out;
+  char buf[420];
+  snprintf(buf, sizeof(buf),
+           "em[m1=%llu m2=%llu quad=%llu frame=%llu fp1=%llu fp2=%llu ls=%llu dir=%llu ch=%llu "
+           "bctr=%llu blr=%llu bl=%llu b=%llu bc=%llu mid=%llu gp=%llu f2i=%llu] topM1[",
+           static_cast<unsigned long long>(s_seg75_em_micro1.load(std::memory_order_relaxed)),
+           static_cast<unsigned long long>(s_seg75_em_micro2.load(std::memory_order_relaxed)),
+           static_cast<unsigned long long>(s_seg75_em_quad.load(std::memory_order_relaxed)),
+           static_cast<unsigned long long>(s_seg75_em_frame.load(std::memory_order_relaxed)),
+           static_cast<unsigned long long>(s_seg75_em_fp1.load(std::memory_order_relaxed)),
+           static_cast<unsigned long long>(s_seg75_em_fp2.load(std::memory_order_relaxed)),
+           static_cast<unsigned long long>(s_seg75_em_lsfast.load(std::memory_order_relaxed)),
+           static_cast<unsigned long long>(s_seg75_em_direct.load(std::memory_order_relaxed)),
+           static_cast<unsigned long long>(s_seg75_em_chained.load(std::memory_order_relaxed)),
+           static_cast<unsigned long long>(s_seg75_em_bctr.load(std::memory_order_relaxed)),
+           static_cast<unsigned long long>(s_seg75_em_blr.load(std::memory_order_relaxed)),
+           static_cast<unsigned long long>(s_seg75_em_bl.load(std::memory_order_relaxed)),
+           static_cast<unsigned long long>(s_seg75_em_b.load(std::memory_order_relaxed)),
+           static_cast<unsigned long long>(s_seg75_em_bc.load(std::memory_order_relaxed)),
+           static_cast<unsigned long long>(s_seg75_em_mid.load(std::memory_order_relaxed)),
+           static_cast<unsigned long long>(s_seg75_em_gp.load(std::memory_order_relaxed)),
+           static_cast<unsigned long long>(s_seg75_em_f2i.load(std::memory_order_relaxed)));
+  out << buf;
+  for (size_t i = 0; i < 10 && i < kSeg75MopCount && top[i].first > 0; ++i)
+  {
+    const char* name =
+        (top[i].second < (sizeof(kMopNames) / sizeof(kMopNames[0]))) ? kMopNames[top[i].second] : "?";
+    if (i > 0)
+      out << ' ';
+    out << name << '=' << top[i].first;
+  }
+  out << "] topIChain[";
+  Seg75TopEntry ic_copy[kSeg75IchainSlots];
+  std::memcpy(ic_copy, s_seg75_ichain_ops, sizeof(ic_copy));
+  std::sort(ic_copy, ic_copy + kSeg75IchainSlots,
+            [](const auto& a, const auto& b) { return a.count > b.count; });
+  for (size_t i = 0; i < 8 && ic_copy[i].count > 0; ++i)
+  {
+    std::string dis = Common::GekkoDisassembler::Disassemble(ic_copy[i].sample_hex, 0);
+    for (char& ch : dis)
+    {
+      if (ch == '\t' || ch == '\n' || ch == '\r' || ch == ' ')
+        ch = '_';
+    }
+    if (i > 0)
+      out << ' ';
+    char ibuf[96];
+    snprintf(ibuf, sizeof(ibuf), "%u/%u(%s)=%llu", ic_copy[i].key >> 16, ic_copy[i].key & 0xFFFFu,
+             dis.substr(0, 18).c_str(), static_cast<unsigned long long>(ic_copy[i].count));
+    out << ibuf;
+  }
+  out << "] topMMIO[";
+  Seg75TopEntry mm_copy[kSeg75MmioSlots];
+  std::memcpy(mm_copy, s_seg75_mmio_top, sizeof(mm_copy));
+  std::sort(mm_copy, mm_copy + kSeg75MmioSlots,
+            [](const auto& a, const auto& b) { return a.count > b.count; });
+  for (size_t i = 0; i < 6 && mm_copy[i].count > 0; ++i)
+  {
+    if (i > 0)
+      out << ' ';
+    char mbuf[48];
+    snprintf(mbuf, sizeof(mbuf), "0x%08x=%llu", mm_copy[i].key,
+             static_cast<unsigned long long>(mm_copy[i].count));
+    out << mbuf;
+  }
+  out << ']';
+  return std::move(out).str();
+}
 }  // namespace CIRProfiler
 
 // iCube: counted-store-loop (memset) recognizer (MAIN_CIR_STORE_LOOP_FF). Result of scanning a built
@@ -2482,6 +2887,7 @@ namespace
   s_gp_fuse_fallbacks.store(0, std::memory_order_relaxed);
   // Capture MemoryManager for report-time disassembly (both Copy-State and zero-cost slice sampler).
   s_profile_memory.store(&m_system.GetMemory(), std::memory_order_release);
+  CIRProfiler::ResetSeg75Probe();
 
   AllocCodeSpace(CODE_SIZE);
   ResetFreeMemoryRanges();
@@ -2570,6 +2976,7 @@ static constexpr u32 CIR_MAX_LINKED_HOPS = 4096;
 
 void CachedInterpreter::ExecuteOneBlock(const CPU::State* state_ptr)
 {
+  ++CIRProfiler::s_seg75_entries_local;
   auto& ppc_state = m_ppc_state;
   const u32 cur_flags = static_cast<u32>(ppc_state.feature_flags);
   const u8* normal_entry = nullptr;
@@ -2601,6 +3008,7 @@ void CachedInterpreter::ExecuteOneBlock(const CPU::State* state_ptr)
   }
   if (normal_entry == nullptr)
   {
+    ++CIRProfiler::s_seg75_disp_miss_local;
     normal_entry = m_block_cache.Dispatch();
     if (!normal_entry)
     {
@@ -2727,6 +3135,7 @@ void CachedInterpreter::ExecuteOneBlock(const CPU::State* state_ptr)
     }
     const auto callback = reinterpret_cast<NonChainCallback>(slot - NONCHAIN_TAG);
     const u8* payload = normal_entry + sizeof(callback);
+    ++CIRProfiler::s_seg75_nonchain_local;
     // Direct dispatch to the most commonly used callbacks for better performance
     // (Non-terminal generic records are chain-capable now, see InterpretChained; Interpret<false> is
     // no longer emitted.)
@@ -2755,23 +3164,30 @@ void CachedInterpreter::Run()
   const CPU::State* state_ptr = m_system.GetCPU().GetStatePtr();
   while (*state_ptr == CPU::State::Running)
   {
+    // Sample 1-in-64 CoreTiming slices (~835 samples/s) to eliminate 98.4% of per-slice
+    // cntvct_el0 reads and 128 KiB atomic hash-table probes while preserving unbiased hot blocks.
+    const bool sample_slice = ((++s_slice_sample_counter) & (kCIRSliceSampleStride - 1)) == 0;
+    const u64 t_adv0 = sample_slice ? CIR_ReadHostCounter() : 0;
+
     // Start new timing slice
     // NOTE: Exceptions may change PC
     core_timing.Advance();
 
-    // Sample 1-in-64 CoreTiming slices (~835 samples/s) to eliminate 98.4% of per-slice
-    // cntvct_el0 reads and 128 KiB atomic hash-table probes while preserving unbiased hot blocks.
-    const bool sample_slice = ((++s_slice_sample_counter) & (kCIRSliceSampleStride - 1)) == 0;
     u64 slice_t0 = 0;
     if (sample_slice) [[unlikely]]
     {
+      slice_t0 = CIR_ReadHostCounter();
+      const u64 adv_dt = (slice_t0 - t_adv0) * kCIRSliceSampleStride;
+      CIRProfiler::s_seg75_adv_ticks.store(
+          CIRProfiler::s_seg75_adv_ticks.load(std::memory_order_relaxed) + adv_dt,
+          std::memory_order_relaxed);
+      CIRProfiler::FlushSeg75Locals(slice_t0);
       if (s_slice_sampler.reset_requested.load(std::memory_order_relaxed) &&
           s_slice_sampler.reset_requested.exchange(false, std::memory_order_acq_rel)) [[unlikely]]
       {
         s_slice_sampler.Clear();
       }
       s_slice_idled = false;
-      slice_t0 = CIR_ReadHostCounter();
     }
 
     do
@@ -2783,9 +3199,19 @@ void CachedInterpreter::Run()
     {
       const u64 slice_dt = (CIR_ReadHostCounter() - slice_t0) * kCIRSliceSampleStride;
       if (s_slice_idled)
+      {
         s_slice_sampler.RecordIdle(slice_dt);
+        CIRProfiler::s_seg75_idle_ticks.store(
+            CIRProfiler::s_seg75_idle_ticks.load(std::memory_order_relaxed) + slice_dt,
+            std::memory_order_relaxed);
+      }
       else
+      {
         s_slice_sampler.RecordActive(m_ppc_state.pc, slice_dt);
+        CIRProfiler::s_seg75_exec_ticks.store(
+            CIRProfiler::s_seg75_exec_ticks.load(std::memory_order_relaxed) + slice_dt,
+            std::memory_order_relaxed);
+      }
     }
   }
 }
@@ -3383,6 +3809,7 @@ s32 CachedInterpreter::InterpretBclr(PowerPC::PowerPCState& ppc_state, const voi
 // so no CTR update here either.
 s32 CachedInterpreter::InterpretBcctr(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
 {
+  ++CIRProfiler::s_seg75_bcctr_local;
   const auto& operands = *static_cast<const InterpretOperands*>(payload);
   const UGeckoInstruction inst = operands.inst;
   ppc_state.pc = operands.current_pc;
@@ -4084,7 +4511,10 @@ inline s32 CachedInterpreter::LoadStoreFastColdBody(PowerPC::PowerPCState& ppc_s
     const u32 ea = ppc_state.gpr[inst.RA] +
                    (indexed ? ppc_state.gpr[inst.RB] : static_cast<u32>(s32{inst.SIMM_16}));
     if (!update && CI_TryGatherPipeStore<kind>(ppc_state, ci_dbat, inst, ea))
+    {
+      ++CIRProfiler::s_seg75_mem_gp_local;
       CI_CHAIN_EXIT(payload, sizeof(Record));
+    }
   }
   else if constexpr (kind == CIMemKind::PSQST)
   {
@@ -4096,7 +4526,10 @@ inline s32 CachedInterpreter::LoadStoreFastColdBody(PowerPC::PowerPCState& ppc_s
     const u32 ea = ppc_state.gpr[inst.RA] +
                    (indexed ? ppc_state.gpr[inst.RB] : static_cast<u32>(s32{inst.SIMM_12}));
     if (!update && CI_TryGatherPipePsqStore(ppc_state, ci_dbat, inst, indexed, ea))
+    {
+      ++CIRProfiler::s_seg75_mem_gp_local;
       CI_CHAIN_EXIT(payload, sizeof(Record));
+    }
   }
   // Exact generic interpreter semantics for DSI/alignment/MMIO/non-fast-path cases.
   if constexpr (checked)
@@ -4153,8 +4586,22 @@ inline s32 CachedInterpreter::LoadStoreFastColdBody(PowerPC::PowerPCState& ppc_s
           CI_WriteHost<u64>(host, Common::swap64(ppc_state.ps[inst.FS].PS0AsU64()));
         if (update)
           ppc_state.gpr[inst.RA] = ea;
+        ++CIRProfiler::s_seg75_mem_unal_local;
         CI_CHAIN_EXIT(payload, sizeof(Record));
       }
+      if (page == nullptr)
+      {
+        ++CIRProfiler::s_seg75_mem_mmio_local;
+        CIRProfiler::RecordMmioTop(ea);
+      }
+      else
+      {
+        ++CIRProfiler::s_seg75_mem_other_local;
+      }
+    }
+    else
+    {
+      ++CIRProfiler::s_seg75_mem_other_local;
     }
     Interpreter::GetInterpreterOp(operands.inst)(*s_interpreter, operands.inst);
   }
@@ -4681,6 +5128,8 @@ s32 CachedInterpreter::CmpBranch(PowerPC::PowerPCState& ppc_state, const void* p
     }
     if (hit != nullptr)
     {
+      const u32 ek = link.exit_kind < 6 ? link.exit_kind : 5;
+      ++CIRProfiler::s_seg75_dyn_miss_tc_local[ek];
       if (s_ras_fill_slot != nullptr) [[unlikely]]
       {
         CIRDirectTarget* const fill = s_ras_fill_slot;
@@ -4700,6 +5149,10 @@ s32 CachedInterpreter::CmpBranch(PowerPC::PowerPCState& ppc_state, const void* p
         return 0;
       CI_MUSTTAIL return hit->cb(ppc_state, hit->payload, ci_pages, ci_dbat);
     }
+  }
+  {
+    const u32 ek = link.exit_kind < 6 ? link.exit_kind : 5;
+    ++CIRProfiler::s_seg75_dyn_miss_exit_local[ek];
   }
   if (s_dyn_linking)
     s_dyn_fill_slot = const_cast<LinkBlockOperands*>(&link);
@@ -5478,6 +5931,8 @@ s32 CachedInterpreter::InterpretWritePcChained(PowerPC::PowerPCState& ppc_state,
 {
   static_assert(sizeof(InterpretOperands) % alignof(AnyCallback) == 0);
   const auto& operands = *static_cast<const InterpretOperands*>(payload);
+  ++CIRProfiler::s_seg75_ichain_local;
+  CIRProfiler::RecordIchainOp(operands.inst.hex);
   ppc_state.pc = operands.current_pc;
   ppc_state.npc = operands.current_pc + 4;
   operands.func(operands.interpreter, operands.inst);
@@ -5488,6 +5943,8 @@ s32 CachedInterpreter::InterpretWritePcChained(PowerPC::PowerPCState& ppc_state,
 s32 CachedInterpreter::InterpretChained(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
 {
   const auto& operands = *static_cast<const InterpretOperands*>(payload);
+  ++CIRProfiler::s_seg75_ichain_local;
+  CIRProfiler::RecordIchainOp(operands.inst.hex);
   operands.func(operands.interpreter, operands.inst);
   CI_CHAIN_EXIT(payload, sizeof(InterpretOperands));
 }
@@ -5653,7 +6110,10 @@ template <CIMemKind kind, bool indexed, bool update>
     if (stored == 2)
       s_gpfifo->FastCheckGatherPipe();
     if (stored != 0)
+    {
+      ++CIRProfiler::s_seg75_mem_gp_local;
       return;
+    }
   }
   // RewindBox CIR+: handle unaligned intra-page RAM accesses on the cold path (0 hot-path tax).
   if constexpr (kind == CIMemKind::LWZ || kind == CIMemKind::LHZ || kind == CIMemKind::LHA ||
@@ -5680,9 +6140,19 @@ template <CIMemKind kind, bool indexed, bool update>
           CI_WriteHost<u16>(host, Common::swap16(static_cast<u16>(ppc_state.gpr[m.rd])));
         if constexpr (update)
           ppc_state.gpr[m.ra] = ea;
+        ++CIRProfiler::s_seg75_mem_unal_local;
         return;
       }
     }
+  }
+  if (CI_PagePtr(ci_pages, ea) == nullptr)
+  {
+    ++CIRProfiler::s_seg75_mem_mmio_local;
+    CIRProfiler::RecordMmioTop(ea);
+  }
+  else
+  {
+    ++CIRProfiler::s_seg75_mem_other_local;
   }
   const UGeckoInstruction inst{m.imm};
   // RewindBox CIR+: compile-time direct Interpreter::* dispatch avoids GetInterpreterOp table
@@ -7038,6 +7508,7 @@ s32 CachedInterpreter::BctrLink(PowerPC::PowerPCState& ppc_state, const void* pa
 template <int kind>
 [[gnu::cold, gnu::noinline]] s32 CachedInterpreter::QuadMemCold(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
 {
+  ++CIRProfiler::s_seg75_quadcold_local;
   const auto& ops = *static_cast<const QuadMemOperands*>(payload);
   // RewindBox CIR+: same-address gather-pipe burst (STW/STFS/STFD) in one check.
   if constexpr (kind == 1 || kind == 3 || kind == 5)
@@ -7878,6 +8349,8 @@ s32 CachedInterpreter::InterpretFPRFElimChained(PowerPC::PowerPCState& ppc_state
 {
   static_assert(sizeof(InterpretOperands) % alignof(AnyCallback) == 0);
   const auto& operands = *static_cast<const InterpretOperands*>(payload);
+  ++CIRProfiler::s_seg75_ichain_local;
+  CIRProfiler::RecordIchainOp(operands.inst.hex);
   {
     const DeadFPRFHintGuard guard;
     operands.func(operands.interpreter, operands.inst);
@@ -7963,6 +8436,7 @@ struct CachedInterpreter::FastFpHandlers
   template <void (*Handler)(Interpreter&, UGeckoInstruction), bool no_fprf>
   [[gnu::cold, gnu::noinline]] static s32 Cold(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
   {
+    ++CIRProfiler::s_seg75_fpcold_local;
     const auto& operands = *static_cast<const CompactInstOperands*>(payload);
     if constexpr (no_fprf)
     {
@@ -8783,6 +9257,7 @@ struct CachedInterpreter::FastFpHandlers
 
   [[gnu::cold, gnu::noinline]] static s32 PairColdBoth(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
   {
+    ++CIRProfiler::s_seg75_paircold_local;
     const auto& ops = *static_cast<const PairInstOperands*>(payload);
     RunPairOpCold(ppc_state, ops.inst0, ci_pages, ci_dbat);
     RunPairOpCold(ppc_state, ops.inst1, ci_pages, ci_dbat);
@@ -8791,6 +9266,7 @@ struct CachedInterpreter::FastFpHandlers
 
   [[gnu::cold, gnu::noinline]] static s32 PairColdSecond(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
   {
+    ++CIRProfiler::s_seg75_paircold_local;
     const auto& ops = *static_cast<const PairInstOperands*>(payload);
     RunPairOpCold(ppc_state, ops.inst1, ci_pages, ci_dbat);
     CI_CHAIN_EXIT(payload, sizeof(PairInstOperands));
@@ -9768,6 +10244,7 @@ void CachedInterpreter::ResetFreeMemoryRanges()
 
 [[gnu::cold]] bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
 {
+  const u64 jit_t0 = CIR_ReadHostCounter();
   js.blockStart = em_address;
   js.firstFPInstructionFound = false;
   js.fifoBytesSinceCheck = 0;
@@ -10174,6 +10651,7 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                     ++js.numFloatingPointInst;
                 }
                 last_micro_record = nullptr;
+                CIRProfiler::s_seg75_em_gp.fetch_add(1, std::memory_order_relaxed);
                 WriteChainable(AnyCallback{ExecuteFusedGpCopyChained}, &fop, sizeof(fop));
                 i += pairs * 2 - 1;
                 continue;
@@ -10213,6 +10691,7 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                 prev_micro_record = nullptr;
                 last_micro_record = nullptr;
                 last_epilogue_record = nullptr;
+                CIRProfiler::s_seg75_em_f2i.fetch_add(1, std::memory_order_relaxed);
                 WriteChainable(AnyCallback{FctiwzStfdLwz}, &f2i, sizeof(f2i));
                 i += 2;
                 continue;
@@ -10273,6 +10752,7 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                 prev_micro_record = nullptr;
                 last_micro_record = nullptr;
                 last_epilogue_record = nullptr;
+                CIRProfiler::s_seg75_em_quad.fetch_add(1, std::memory_order_relaxed);
                 WriteChainable(GetQuadMemCallback(qkind), &qops, sizeof(qops));
                 i += n - 1;
                 continue;
@@ -10311,6 +10791,7 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                 if (op1.opinfo->flags & FL_USE_FPU)
                   ++js.numFloatingPointInst;
                 last_micro_record = nullptr;
+                CIRProfiler::s_seg75_em_fp2.fetch_add(1, std::memory_order_relaxed);
                 WriteChainable(pair_cb, &pair_ops, sizeof(pair_ops));
                 i += 1;
                 continue;
@@ -10542,6 +11023,7 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                     prev_micro_record = nullptr;
                     last_micro_record = nullptr;
                     last_epilogue_record = nullptr;
+                    CIRProfiler::s_seg75_em_frame.fetch_add(1, std::memory_order_relaxed);
                     WriteChainable(AnyCallback{PrologueStwuMflrStw}, &fops, sizeof(fops));
                     k += 2;
                     continue;
@@ -10559,6 +11041,7 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                     last_micro_record = nullptr;
                     last_epilogue_record = GetWritableCodePtr();
                     last_epilogue_ops = fops;
+                    CIRProfiler::s_seg75_em_frame.fetch_add(1, std::memory_order_relaxed);
                     WriteChainable(AnyCallback{EpilogueLwzMtlrAddi}, &fops, sizeof(fops));
                     k += 2;
                     continue;
@@ -10611,6 +11094,7 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                       last_micro_record = nullptr;
                       last_epilogue_record = nullptr;
                       const int qkind = is_load ? 0 : 1;
+                      CIRProfiler::s_seg75_em_quad.fetch_add(1, std::memory_order_relaxed);
                       WriteChainable(GetQuadMemCallback(qkind), &qops, sizeof(qops));
                       k += n - 1;
                       continue;
@@ -10648,6 +11132,7 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                       prev_micro_record = nullptr;
                       last_micro_record = nullptr;
                       last_epilogue_record = nullptr;
+                      CIRProfiler::s_seg75_em_quad.fetch_add(1, std::memory_order_relaxed);
                       WriteChainable(AnyCallback{QuadAddImm}, &qops, sizeof(qops));
                       k += n - 1;
                       continue;
@@ -10669,6 +11154,7 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                     prev_micro_record = nullptr;
                     last_micro_record = nullptr;  // not a lone compare: nothing for CmpBranch to fuse
                     last_epilogue_record = nullptr;
+                    CIRProfiler::s_seg75_em_micro2.fetch_add(1, std::memory_order_relaxed);
                     WriteChainable(pair, both, sizeof(both));
                     ++k;
                     continue;
@@ -10681,6 +11167,9 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                 last_micro_record = GetWritableCodePtr();
                 last_micro = packed;
                 last_epilogue_record = nullptr;
+                CIRProfiler::s_seg75_em_micro1.fetch_add(1, std::memory_order_relaxed);
+                if (code < CIRProfiler::kSeg75MopCount)
+                  CIRProfiler::s_seg75_em_unfused_mop[code].fetch_add(1, std::memory_order_relaxed);
                 WriteChainable(MicroOpHandlers::table[code], &record, sizeof(record));
               }
               last_micro_index = last_idx;
@@ -11504,6 +11993,7 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                 GetLoadStoreFastCallback(fast->kind, fast->indexed, fast->update, false);
             if (fast_cb != nullptr)
             {
+              CIRProfiler::s_seg75_em_lsfast.fetch_add(1, std::memory_order_relaxed);
               WriteChainable(fast_cb, &compact_operands, sizeof(compact_operands));
               emitted = true;
             }
@@ -11555,6 +12045,7 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                            nullptr :
                            GetInterpretDirectNoFPRFCallback(func, elim_inst.Rc == 0))
           {
+            CIRProfiler::s_seg75_em_fp1.fetch_add(1, std::memory_order_relaxed);
             WriteChainable(direct, &compact_operands, sizeof(compact_operands));
           }
           else if (!op.canEndBlock)
@@ -11600,10 +12091,12 @@ void CachedInterpreter::ResetFreeMemoryRanges()
             // The direct record replaces the op-id switch for every op on the specialized list.
             if (const AnyCallback direct = GetInterpretDirectCallback(func, elim_inst.Rc == 0))
             {
+              CIRProfiler::s_seg75_em_direct.fetch_add(1, std::memory_order_relaxed);
               WriteChainable(direct, &compact_operands, sizeof(compact_operands));
             }
             else
             {
+              CIRProfiler::s_seg75_em_chained.fetch_add(1, std::memory_order_relaxed);
               WriteChainable(AnyCallback{InterpretChained}, &operands, sizeof(operands));
             }
           }
@@ -12031,6 +12524,7 @@ void CachedInterpreter::ResetFreeMemoryRanges()
             bctr.link.exit_kind = (kCIRDynKinds > 4) ? 4 : 3;
             bctr.lr_value = js.compilerPC + 4;
             u8* const callback_site = GetWritableCodePtr();
+            CIRProfiler::s_seg75_em_bctr.fetch_add(1, std::memory_order_relaxed);
             WriteChainable(op.inst.LK_3 ? AnyCallback{BctrLink<true>} : AnyCallback{BctrLink<false>},
                            &bctr, sizeof(bctr), true);
             if (op.inst.LK_3 && !HasWriteFailed())
@@ -12054,9 +12548,15 @@ void CachedInterpreter::ResetFreeMemoryRanges()
           else if (op.canEndBlock)
             WriteChainable(AnyCallback{InterpretWritePcChained}, &operands, sizeof(operands));
           else if (const AnyCallback direct = GetInterpretDirectCallback(func, elim_inst.Rc == 0))
+          {
+            CIRProfiler::s_seg75_em_direct.fetch_add(1, std::memory_order_relaxed);
             WriteChainable(direct, &compact_operands, sizeof(compact_operands));
+          }
           else
+          {
+            CIRProfiler::s_seg75_em_chained.fetch_add(1, std::memory_order_relaxed);
             WriteChainable(AnyCallback{InterpretChained}, &operands, sizeof(operands));
+          }
         }
       }
 
@@ -12121,6 +12621,16 @@ void CachedInterpreter::ResetFreeMemoryRanges()
             (op.inst.OPCD == 19 && op.inst.SUBOP10 == 528) ? 4 :
             (op.inst.OPCD == 18) ? 0 :
             (op.inst.OPCD == 16) ? (mid_block_terminal ? 1 : 2) : 5;
+        if (exit_kind == 0)
+          CIRProfiler::s_seg75_em_b.fetch_add(1, std::memory_order_relaxed);
+        else if (exit_kind == 1)
+          CIRProfiler::s_seg75_em_mid.fetch_add(1, std::memory_order_relaxed);
+        else if (exit_kind == 2)
+          CIRProfiler::s_seg75_em_bc.fetch_add(1, std::memory_order_relaxed);
+        else if (exit_kind == 3)
+          CIRProfiler::s_seg75_em_blr.fetch_add(1, std::memory_order_relaxed);
+        else if (exit_kind == 4)
+          CIRProfiler::s_seg75_em_bctr.fetch_add(1, std::memory_order_relaxed);
         WriteEndBlock(idle_terminal ? 0xFFFFFFFF : op.branchTo, dyn_terminal, always_taken,
                       merged_terminal, js.compilerPC + 4, exit_kind);
       }
@@ -12151,6 +12661,9 @@ void CachedInterpreter::ResetFreeMemoryRanges()
 
   FlushChainBreak();
 
+  CIRProfiler::s_seg75_jit_ticks.fetch_add(CIR_ReadHostCounter() - jit_t0,
+                                           std::memory_order_relaxed);
+  CIRProfiler::s_seg75_jit_count.fetch_add(1, std::memory_order_relaxed);
   if (HasWriteFailed())
   {
     WARN_LOG_FMT(DYNA_REC, "JIT ran out of space in code region during code generation.");
