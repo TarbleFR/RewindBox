@@ -2149,6 +2149,38 @@ bool PipelineCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
     PicaVSConfig config{regs, setup};
     ExtraVSConfig extra = CalcExtraConfig(config);
 
+    VSColorAlphaMap color_a_map{};
+    {
+        using Sem = Pica::RasterizerRegs::VSOutputAttributes::Semantic;
+        const auto semantic_maps = config.state.gs_state.GetSemanticMaps();
+        const u32 active_out_count =
+            std::min<u32>(config.state.gs_state.gs_output_attributes_count, 16u);
+        const u32 num_outputs = std::min<u32>(config.state.num_outputs, 16u);
+        const auto& m = semantic_maps[static_cast<std::size_t>(Sem::COLOR_A)];
+        const u8 comp = static_cast<u8>(m.component_index & 3u);
+        if (m.attribute_index >= active_out_count) {
+            color_a_map.mode = VSColorAlphaMap::Mode::ConstOne;
+        } else {
+            int src_out = -1;
+            if (m.attribute_index < num_outputs) {
+                for (u32 i = 0; i < 16u; ++i) {
+                    if (config.state.output_map[i] == m.attribute_index) {
+                        src_out = static_cast<int>(i);
+                    }
+                }
+            }
+            if (src_out >= 0) {
+                color_a_map.mode = VSColorAlphaMap::Mode::MappedOut;
+                color_a_map.out_reg = static_cast<u8>(src_out);
+                color_a_map.out_comp = comp;
+                color_a_map.main_offset = config.state.main_offset;
+            } else {
+                color_a_map.mode = (comp == 3u) ? VSColorAlphaMap::Mode::ConstOne
+                                                : VSColorAlphaMap::Mode::ConstZero;
+            }
+        }
+    }
+
     std::array<u32, MAX_VERTEX_BINDINGS> binding_strides{};
     const u32 bind_count = std::min<u32>(layout.binding_count, MAX_VERTEX_BINDINGS);
     for (u32 i = 0; i < bind_count; ++i) {
@@ -2190,11 +2222,13 @@ bool PipelineCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
     if (auto map_it = vs_config_to_hash.find(cfg_hash); map_it != vs_config_to_hash.end()) {
         const u64 canonical_hash = map_it->second;
         if (canonical_hash == 0) {
+            current_vs_color_alpha_map = {};
             return false;
         }
         if (!current_is_trivial_vs && canonical_hash == current_vs_hash && current_vs &&
             !current_vs->failed.load(std::memory_order_acquire) &&
             (async_shaders || current_vs->ready.load(std::memory_order_acquire))) {
+            current_vs_color_alpha_map = color_a_map;
             return true;
         }
         std::scoped_lock lock{mutex};
@@ -2208,6 +2242,7 @@ bool PipelineCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
         std::string msl_source = ShaderGen::GenerateVertexShaderMSL(setup, config, extra);
         if (msl_source.empty()) {
             vs_config_to_hash[cfg_hash] = 0;
+            current_vs_color_alpha_map = {};
             return false;
         }
         u64 msl_hash = HashBytes(msl_source.data(), msl_source.size());
@@ -2236,6 +2271,7 @@ bool PipelineCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
         (!entry->ready.load(std::memory_order_acquire) &&
          !entry->has_source.load(std::memory_order_acquire))) {
         entry->failed.store(true, std::memory_order_release);
+        current_vs_color_alpha_map = {};
         return false;
     }
 
@@ -2263,11 +2299,13 @@ bool PipelineCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
             });
         }
         if (entry->failed.load(std::memory_order_acquire)) {
+            current_vs_color_alpha_map = {};
             return false;
         }
     } else {
         EnsureVertexCompiled(entry);
         if (entry->failed.load(std::memory_order_acquire)) {
+            current_vs_color_alpha_map = {};
             return false;
         }
     }
@@ -2275,6 +2313,7 @@ bool PipelineCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
     current_vs = entry;
     current_vs_hash = hash;
     current_is_trivial_vs = false;
+    current_vs_color_alpha_map = color_a_map;
     return true;
 }
 
@@ -2282,6 +2321,7 @@ void PipelineCache::UseTrivialVertexShader() {
     current_vs.reset();
     current_vs_hash = 0x5452495649414CULL; // "TRIVIAL"
     current_is_trivial_vs = true;
+    current_vs_color_alpha_map = {};
 }
 
 void PipelineCache::EnsureFragmentCompiled(const std::shared_ptr<CompiledFunctionEntry>& entry,

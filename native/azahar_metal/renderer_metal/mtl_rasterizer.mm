@@ -611,7 +611,8 @@ void FoldConstantBlending(BlendingState& bl, std::optional<u8> const_src_a, bool
 }
 
 AlphaRange EvaluateTevAlphaInterval(const Pica::RegsInternal& regs,
-                                    const std::array<AlphaRange, 3>& tex_alpha) noexcept {
+                                    const std::array<AlphaRange, 3>& tex_alpha,
+                                    AlphaRange primary_alpha = AlphaRange::Full()) noexcept {
     using TexturingRegs = Pica::TexturingRegs;
     using Op = TexturingRegs::TevStageConfig::Operation;
     using Src = TexturingRegs::TevStageConfig::Source;
@@ -652,6 +653,9 @@ AlphaRange EvaluateTevAlphaInterval(const Pica::RegsInternal& regs,
                 switch (eff) {
                 case Src::Constant:
                     v = AlphaRange::Exact(static_cast<u8>(stage.const_a));
+                    break;
+                case Src::PrimaryColor:
+                    v = primary_alpha;
                     break;
                 case Src::PrimaryFragmentColor:
                     v = !light_on ? AlphaRange::Exact(0u)
@@ -1674,6 +1678,13 @@ bool RasterizerMetal::SetupVertexArray() {
         }
     }
 
+    varying_vs_attr_mask = 0u;
+    for (u32 reg = 0; reg < 16u; ++reg) {
+        if (enable_attributes[reg]) {
+            varying_vs_attr_mask |= static_cast<u16>(1u << reg);
+        }
+    }
+
     const u32 fixed_used =
         SetupFixedAttribs(array_ptr + buffer_offset, array_offset + buffer_offset);
     stream_buffer.Commit(buffer_offset + fixed_used);
@@ -1696,8 +1707,10 @@ u32 RasterizerMetal::SetupFixedAttribs(u8* fixed_ptr, u32 fixed_offset) {
             const u32 reg = regs.vs.GetRegisterForAttribute(i);
             if (!enable_attributes[reg]) {
                 const auto& def = pica.input_default_attributes[i];
-                fixed_vecs[reg] = Common::Vec4f{def.x.ToFloat32(), def.y.ToFloat32(),
-                                                def.z.ToFloat32(), def.w.ToFloat32()};
+                const std::array<f32, 4> def_v{def.x.ToFloat32(), def.y.ToFloat32(),
+                                               def.z.ToFloat32(), def.w.ToFloat32()};
+                fixed_vecs[reg] = Common::Vec4f{def_v[0], def_v[1], def_v[2], def_v[3]};
+                fixed_vs_attrs[reg] = def_v;
                 auto& attr = layout.attributes[reg];
                 attr.binding.Assign(fixed_binding);
                 attr.location.Assign(reg);
@@ -1714,6 +1727,7 @@ u32 RasterizerMetal::SetupFixedAttribs(u8* fixed_ptr, u32 fixed_offset) {
     for (u32 reg = 0; reg < 16; ++reg) {
         if (!enable_attributes[reg]) {
             fixed_vecs[reg] = Common::Vec4f{0.0f, 0.0f, 0.0f, 1.0f};
+            fixed_vs_attrs[reg] = {0.0f, 0.0f, 0.0f, 1.0f};
             auto& attr = layout.attributes[reg];
             attr.binding.Assign(fixed_binding);
             attr.location.Assign(reg);
@@ -2157,6 +2171,530 @@ void RasterizerMetal::RefreshCachedVSPica() {
         cached_vs_pica.UpdateFromRegs(pica.vs_setup);
         vs_pica_pending_upload = true;
     }
+}
+
+bool RasterizerMetal::ResolvePrimaryColorAlpha(bool accelerate, u8& out_lo, u8& out_hi) noexcept {
+    out_lo = 0u;
+    out_hi = 255u;
+    if (!accelerate) {
+        return false;
+    }
+    const auto cmap = pipeline_cache.CurrentVSColorAlphaMap();
+    if (cmap.mode == VSColorAlphaMap::Mode::ConstOne) {
+        out_lo = 255u;
+        out_hi = 255u;
+        return true;
+    }
+    if (cmap.mode == VSColorAlphaMap::Mode::ConstZero) {
+        out_lo = 0u;
+        out_hi = 0u;
+        return true;
+    }
+    if (cmap.mode != VSColorAlphaMap::Mode::MappedOut || cmap.out_reg >= 16u ||
+        cmap.out_comp >= 4u) {
+        return false;
+    }
+
+    const u64 vs_hash = pipeline_cache.CurrentVSHash();
+    if (vs_hash == 0u) {
+        return false;
+    }
+    RefreshCachedVSPica();
+    RawVSPicaUniforms raw_pica{};
+    std::memcpy(&raw_pica, &cached_vs_pica, sizeof(raw_pica));
+    const u32 b_mask = raw_pica.b;
+    const u16 var_mask = varying_vs_attr_mask;
+
+    u64 key = vs_hash ^ (static_cast<u64>(cmap.main_offset) * 0x9E3779B97F4A7C15ULL);
+    key ^= static_cast<u64>(b_mask) << 16u;
+    key ^= static_cast<u64>(var_mask);
+    key ^= (static_cast<u64>(cmap.out_reg) << 8u) | static_cast<u64>(cmap.out_comp);
+    key ^= key >> 33u;
+    key *= 0xFF51AFD7ED558CCDULL;
+    key ^= key >> 33u;
+    VSAlphaExprCacheEntry& ce = vs_alpha_expr_cache[static_cast<std::size_t>(key % VSAlphaCacheSize)];
+
+    if (!ce.valid || ce.vs_hash != vs_hash || ce.main_offset != cmap.main_offset ||
+        ce.b_mask != b_mask || ce.varying_mask != var_mask || ce.out_reg != cmap.out_reg ||
+        ce.out_comp != cmap.out_comp) {
+        using nihstro::Instruction;
+        using nihstro::OpCode;
+        using nihstro::RegisterType;
+        using nihstro::SourceRegister;
+        using nihstro::SwizzlePattern;
+
+        const auto& code = pica.vs_setup.GetProgramCode();
+        const auto& swizzles = pica.vs_setup.GetSwizzleData();
+        const u32 code_size = static_cast<u32>(code.size());
+
+        auto make_const = [](f32 v) noexcept -> VSScalarExpr {
+            VSScalarExpr e{};
+            e.kind = VSScalarExpr::Kind::Atom;
+            e.a.kind = VSScalarAtom::Kind::Const;
+            e.a.value = v;
+            return e;
+        };
+        auto make_unknown = []() noexcept -> VSScalarExpr {
+            VSScalarExpr e{};
+            e.kind = VSScalarExpr::Kind::Unknown;
+            return e;
+        };
+        auto negate_expr = [&](const VSScalarExpr& e) noexcept -> VSScalarExpr {
+            if (e.kind != VSScalarExpr::Kind::Atom) {
+                return make_unknown();
+            }
+            VSScalarExpr r = e;
+            if (r.a.kind == VSScalarAtom::Kind::Const) {
+                r.a.value = -r.a.value;
+            } else {
+                r.a.neg ^= 1u;
+            }
+            return r;
+        };
+        auto is_const = [](const VSScalarExpr& e) noexcept -> bool {
+            return e.kind == VSScalarExpr::Kind::Atom &&
+                   e.a.kind == VSScalarAtom::Kind::Const;
+        };
+        auto is_atom = [](const VSScalarExpr& e) noexcept -> bool {
+            return e.kind == VSScalarExpr::Kind::Atom;
+        };
+
+        std::array<std::array<VSScalarExpr, 4>, 16> tmp{};
+        std::array<std::array<VSScalarExpr, 4>, 16> out_regs{};
+        for (u32 r = 0; r < 16u; ++r) {
+            for (u32 c = 0; c < 4u; ++c) {
+                tmp[r][c] = make_const(0.0f);
+                out_regs[r][c] = make_const(c == 3u ? 1.0f : 0.0f);
+            }
+        }
+
+        auto sel_comp = [](u32 s_idx, const SwizzlePattern& swz, int c) noexcept -> u32 {
+            SwizzlePattern::Selector sel = SwizzlePattern::Selector::x;
+            if (s_idx == 1u) sel = swz.GetSelectorSrc1(c);
+            else if (s_idx == 2u) sel = swz.GetSelectorSrc2(c);
+            else sel = swz.GetSelectorSrc3(c);
+            switch (sel) {
+            case SwizzlePattern::Selector::x: return 0u;
+            case SwizzlePattern::Selector::y: return 1u;
+            case SwizzlePattern::Selector::z: return 2u;
+            case SwizzlePattern::Selector::w: return 3u;
+            default: return 0u;
+            }
+        };
+
+        auto read_src_expr = [&](const SourceRegister& src_reg, u32 addr_idx,
+                                 const SwizzlePattern& swz, u32 s_idx,
+                                 bool neg) noexcept -> std::array<VSScalarExpr, 4> {
+            std::array<VSScalarExpr, 4> r{};
+            if (addr_idx != 0u) {
+                r.fill(make_unknown());
+                return r;
+            }
+            const u32 idx = static_cast<u32>(src_reg.GetIndex());
+            const auto rtype = src_reg.GetRegisterType();
+            for (int c = 0; c < 4; ++c) {
+                const u32 sc = sel_comp(s_idx, swz, c);
+                VSScalarExpr e = make_unknown();
+                switch (rtype) {
+                case RegisterType::Input:
+                    if (idx < 16u && (var_mask & static_cast<u16>(1u << idx)) == 0u) {
+                        e.kind = VSScalarExpr::Kind::Atom;
+                        e.a.kind = VSScalarAtom::Kind::FixedAttr;
+                        e.a.reg = static_cast<u8>(idx);
+                        e.a.comp = static_cast<u8>(sc);
+                        e.a.neg = neg ? 1u : 0u;
+                    }
+                    break;
+                case RegisterType::FloatUniform:
+                    if (idx < 96u) {
+                        e.kind = VSScalarExpr::Kind::Atom;
+                        e.a.kind = VSScalarAtom::Kind::Uniform;
+                        e.a.reg = static_cast<u8>(idx);
+                        e.a.comp = static_cast<u8>(sc);
+                        e.a.neg = neg ? 1u : 0u;
+                    }
+                    break;
+                case RegisterType::Temporary:
+                    if (idx < 16u) {
+                        e = neg ? negate_expr(tmp[idx][sc]) : tmp[idx][sc];
+                    }
+                    break;
+                default:
+                    e = make_unknown();
+                    break;
+                }
+                r[c] = e;
+            }
+            return r;
+        };
+
+        auto write_dest = [&](const nihstro::DestRegister& dest_reg, const SwizzlePattern& swz,
+                              const std::array<VSScalarExpr, 4>& val) noexcept -> bool {
+            const u32 idx = static_cast<u32>(dest_reg.GetIndex());
+            std::array<VSScalarExpr, 4>* dst = nullptr;
+            switch (dest_reg.GetRegisterType()) {
+            case RegisterType::Output:
+                if (idx >= 16u) return false;
+                dst = &out_regs[idx];
+                break;
+            case RegisterType::Temporary:
+                if (idx >= 16u) return false;
+                dst = &tmp[idx];
+                break;
+            default:
+                return false;
+            }
+            for (int c = 0; c < 4; ++c) {
+                if (swz.DestComponentEnabled(c)) {
+                    (*dst)[c] = val[c];
+                }
+            }
+            return true;
+        };
+
+        auto invalidate_dest = [&](const nihstro::DestRegister& dest_reg,
+                                   const SwizzlePattern& swz) noexcept -> bool {
+            std::array<VSScalarExpr, 4> unk{};
+            unk.fill(make_unknown());
+            return write_dest(dest_reg, swz, unk);
+        };
+
+        auto combine_bin = [&](OpCode::Id eff, const VSScalarExpr& s1,
+                               const VSScalarExpr& s2) noexcept -> VSScalarExpr {
+            if (is_const(s1) && is_const(s2)) {
+                f32 v = 0.0f;
+                switch (eff) {
+                case OpCode::Id::MUL: v = s1.a.value * s2.a.value; break;
+                case OpCode::Id::ADD: v = s1.a.value + s2.a.value; break;
+                case OpCode::Id::MIN: v = (s1.a.value < s2.a.value) ? s1.a.value : s2.a.value; break;
+                case OpCode::Id::MAX: v = (s1.a.value > s2.a.value) ? s1.a.value : s2.a.value; break;
+                default: return make_unknown();
+                }
+                return std::isfinite(v) ? make_const(v) : make_unknown();
+            }
+            if (is_atom(s1) && is_atom(s2)) {
+                VSScalarExpr r{};
+                switch (eff) {
+                case OpCode::Id::MUL: r.kind = VSScalarExpr::Kind::Mul; break;
+                case OpCode::Id::ADD: r.kind = VSScalarExpr::Kind::Add; break;
+                case OpCode::Id::MIN: r.kind = VSScalarExpr::Kind::Min; break;
+                case OpCode::Id::MAX: r.kind = VSScalarExpr::Kind::Max; break;
+                default: return make_unknown();
+                }
+                r.a = s1.a;
+                r.b = s2.a;
+                return r;
+            }
+            return make_unknown();
+        };
+
+        u32 steps = 0;
+        constexpr u32 kMaxSteps = 512u;
+        constexpr u32 kMaxDepth = 4u;
+
+        // Return codes: 0 = continue/return, 1 = END, -1 = bail (unknown)
+        auto exec_range = [&](auto&& self, u32 begin, u32 end, u32 depth) noexcept -> int {
+            if (depth > kMaxDepth || begin > end || end > code_size) {
+                return -1;
+            }
+            u32 pc = begin;
+            while (pc < end) {
+                if (++steps > kMaxSteps) {
+                    return -1;
+                }
+                const Instruction instr = {code[pc]};
+                const auto op = instr.opcode.Value();
+                const auto info = op.GetInfo();
+
+                if (info.type == OpCode::Type::Arithmetic) {
+                    const u32 swz_idx = instr.common.operand_desc_id;
+                    if (swz_idx >= swizzles.size()) return -1;
+                    const SwizzlePattern swz = {swizzles[swz_idx]};
+                    const auto eff = op.EffectiveOpCode();
+                    if (eff == OpCode::Id::CMP || eff == OpCode::Id::MOVA) {
+                        ++pc;
+                        continue;
+                    }
+                    std::array<VSScalarExpr, 4> res{};
+                    res.fill(make_unknown());
+                    if (eff == OpCode::Id::MOV) {
+                        const bool inv = (info.subtype & OpCode::Info::SrcInversed) != 0;
+                        res = read_src_expr(instr.common.GetSrc1(inv),
+                                            !inv ? instr.common.address_register_index : 0u, swz,
+                                            1u, swz.negate_src1);
+                    } else if (eff == OpCode::Id::MUL || eff == OpCode::Id::ADD ||
+                               eff == OpCode::Id::MIN || eff == OpCode::Id::MAX) {
+                        const bool inv = (info.subtype & OpCode::Info::SrcInversed) != 0;
+                        const auto s1 = read_src_expr(
+                            instr.common.GetSrc1(inv),
+                            !inv ? instr.common.address_register_index : 0u, swz, 1u,
+                            swz.negate_src1);
+                        const auto s2 = read_src_expr(
+                            instr.common.GetSrc2(inv),
+                            inv ? instr.common.address_register_index : 0u, swz, 2u,
+                            swz.negate_src2);
+                        for (int c = 0; c < 4; ++c) {
+                            if (swz.DestComponentEnabled(c)) {
+                                res[c] = combine_bin(eff, s1[c], s2[c]);
+                            }
+                        }
+                    }
+                    if (!write_dest(instr.common.dest.Value(), swz, res)) {
+                        return -1;
+                    }
+                    ++pc;
+                    continue;
+                }
+
+                if (info.type == OpCode::Type::MultiplyAdd) {
+                    const u32 swz_idx = instr.mad.operand_desc_id;
+                    if (swz_idx >= swizzles.size()) return -1;
+                    const SwizzlePattern swz = {swizzles[swz_idx]};
+                    const bool inv = (op.EffectiveOpCode() == OpCode::Id::MADI);
+                    const auto s1 = read_src_expr(instr.mad.GetSrc1(inv), 0u, swz, 1u,
+                                                  swz.negate_src1);
+                    const auto s2 = read_src_expr(
+                        instr.mad.GetSrc2(inv), !inv ? instr.mad.address_register_index : 0u, swz,
+                        2u, swz.negate_src2);
+                    const auto s3 = read_src_expr(
+                        instr.mad.GetSrc3(inv), inv ? instr.mad.address_register_index : 0u, swz,
+                        3u, swz.negate_src3);
+                    std::array<VSScalarExpr, 4> res{};
+                    res.fill(make_unknown());
+                    for (int c = 0; c < 4; ++c) {
+                        if (!swz.DestComponentEnabled(c)) {
+                            continue;
+                        }
+                        if (is_const(s1[c]) && is_const(s2[c]) && is_const(s3[c])) {
+                            const f32 v = std::fma(s1[c].a.value, s2[c].a.value, s3[c].a.value);
+                            res[c] = std::isfinite(v) ? make_const(v) : make_unknown();
+                        } else if (is_atom(s1[c]) && is_atom(s2[c]) && is_atom(s3[c])) {
+                            res[c].kind = VSScalarExpr::Kind::Mad;
+                            res[c].a = s1[c].a;
+                            res[c].b = s2[c].a;
+                            res[c].c = s3[c].a;
+                        }
+                    }
+                    if (!write_dest(instr.mad.dest.Value(), swz, res)) {
+                        return -1;
+                    }
+                    ++pc;
+                    continue;
+                }
+
+                switch (op) {
+                case OpCode::Id::NOP:
+                    ++pc;
+                    break;
+                case OpCode::Id::END:
+                    return 1;
+                case OpCode::Id::CALL: {
+                    const u32 b = instr.flow_control.dest_offset;
+                    const u32 len = instr.flow_control.num_instructions;
+                    if (b > code_size || len > code_size - b) return -1;
+                    const int rc = self(self, b, b + len, depth + 1u);
+                    if (rc != 0) return rc;
+                    ++pc;
+                    break;
+                }
+                case OpCode::Id::CALLU: {
+                    const u32 b_id = instr.flow_control.bool_uniform_id;
+                    if (b_id >= 32u) return -1;
+                    if ((b_mask & (1u << b_id)) != 0u) {
+                        const u32 b = instr.flow_control.dest_offset;
+                        const u32 len = instr.flow_control.num_instructions;
+                        if (b > code_size || len > code_size - b) return -1;
+                        const int rc = self(self, b, b + len, depth + 1u);
+                        if (rc != 0) return rc;
+                    }
+                    ++pc;
+                    break;
+                }
+                case OpCode::Id::IFU: {
+                    const u32 b_id = instr.flow_control.bool_uniform_id;
+                    const u32 dest_off = instr.flow_control.dest_offset;
+                    const u32 else_len = instr.flow_control.num_instructions;
+                    if (b_id >= 32u || dest_off <= pc || dest_off > end ||
+                        else_len > end - dest_off) {
+                        return -1;
+                    }
+                    int rc = 0;
+                    if ((b_mask & (1u << b_id)) != 0u) {
+                        rc = self(self, pc + 1u, dest_off, depth + 1u);
+                    } else if (else_len != 0u) {
+                        rc = self(self, dest_off, dest_off + else_len, depth + 1u);
+                    }
+                    if (rc != 0) return rc;
+                    pc = dest_off + else_len;
+                    break;
+                }
+                case OpCode::Id::JMPU: {
+                    const u32 b_id = instr.flow_control.bool_uniform_id;
+                    if (b_id >= 32u) return -1;
+                    const bool invert = (instr.flow_control.num_instructions & 1u) != 0u;
+                    const bool taken = (((b_mask & (1u << b_id)) != 0u) != invert);
+                    if (taken) {
+                        const u32 dest_off = instr.flow_control.dest_offset;
+                        if (dest_off < begin || dest_off >= end) return -1;
+                        pc = dest_off;
+                    } else {
+                        ++pc;
+                    }
+                    break;
+                }
+                case OpCode::Id::IFC:
+                case OpCode::Id::LOOP: {
+                    u32 body_begin = pc + 1u;
+                    u32 body_end = 0u;
+                    if (op == OpCode::Id::IFC) {
+                        const u32 dest_off = instr.flow_control.dest_offset;
+                        const u32 else_len = instr.flow_control.num_instructions;
+                        if (dest_off <= pc || dest_off > end || else_len > end - dest_off) {
+                            return -1;
+                        }
+                        body_end = dest_off + else_len;
+                    } else {
+                        const u32 dest_off = instr.flow_control.dest_offset;
+                        if (dest_off < pc || dest_off >= end) {
+                            return -1;
+                        }
+                        body_end = dest_off + 1u;
+                    }
+                    for (u32 q = body_begin; q < body_end; ++q) {
+                        if (++steps > kMaxSteps) return -1;
+                        const Instruction qi = {code[q]};
+                        const auto qop = qi.opcode.Value();
+                        const auto qinfo = qop.GetInfo();
+                        if (qinfo.type == OpCode::Type::Arithmetic) {
+                            const auto qeff = qop.EffectiveOpCode();
+                            if (qeff == OpCode::Id::CMP || qeff == OpCode::Id::MOVA) {
+                                continue;
+                            }
+                            const u32 swz_idx = qi.common.operand_desc_id;
+                            if (swz_idx >= swizzles.size()) return -1;
+                            if (!invalidate_dest(qi.common.dest.Value(),
+                                                 SwizzlePattern{swizzles[swz_idx]})) {
+                                return -1;
+                            }
+                        } else if (qinfo.type == OpCode::Type::MultiplyAdd) {
+                            const u32 swz_idx = qi.mad.operand_desc_id;
+                            if (swz_idx >= swizzles.size()) return -1;
+                            if (!invalidate_dest(qi.mad.dest.Value(),
+                                                 SwizzlePattern{swizzles[swz_idx]})) {
+                                return -1;
+                            }
+                        } else if (qop == OpCode::Id::NOP) {
+                            continue;
+                        } else if (qop == OpCode::Id::IFU || qop == OpCode::Id::IFC) {
+                            const u32 qd = qi.flow_control.dest_offset;
+                            const u32 qlen = qi.flow_control.num_instructions;
+                            if (qd <= q || qd > body_end || qlen > body_end - qd) {
+                                return -1;
+                            }
+                        } else {
+                            return -1;
+                        }
+                    }
+                    pc = body_end;
+                    break;
+                }
+                default:
+                    return -1;
+                }
+            }
+            return 0;
+        };
+
+        ce.vs_hash = vs_hash;
+        ce.main_offset = cmap.main_offset;
+        ce.b_mask = b_mask;
+        ce.varying_mask = var_mask;
+        ce.out_reg = cmap.out_reg;
+        ce.out_comp = cmap.out_comp;
+        ce.valid = true;
+        if (exec_range(exec_range, cmap.main_offset, code_size, 0u) == 1) {
+            ce.expr = out_regs[cmap.out_reg][cmap.out_comp];
+        } else {
+            ce.expr = make_unknown();
+        }
+    }
+
+    if (ce.expr.kind == VSScalarExpr::Kind::Unknown) {
+        return false;
+    }
+
+    auto eval_atom = [&](const VSScalarAtom& a, f32& out_v) noexcept -> bool {
+        f32 v = 0.0f;
+        switch (a.kind) {
+        case VSScalarAtom::Kind::Const:
+            v = a.value;
+            break;
+        case VSScalarAtom::Kind::Uniform:
+            if (a.reg >= 96u || a.comp >= 4u) return false;
+            v = raw_pica.f[a.reg][a.comp];
+            break;
+        case VSScalarAtom::Kind::FixedAttr:
+            if (a.reg >= 16u || a.comp >= 4u) return false;
+            v = fixed_vs_attrs[a.reg][a.comp];
+            break;
+        default:
+            return false;
+        }
+        if (a.neg != 0u) {
+            v = -v;
+        }
+        if (!std::isfinite(v)) {
+            return false;
+        }
+        out_v = v;
+        return true;
+    };
+
+    f32 va = 0.0f;
+    f32 vb = 0.0f;
+    f32 vc = 0.0f;
+    if (!eval_atom(ce.expr.a, va)) return false;
+    f32 res = va;
+    switch (ce.expr.kind) {
+    case VSScalarExpr::Kind::Atom:
+        break;
+    case VSScalarExpr::Kind::Mul:
+        if (!eval_atom(ce.expr.b, vb)) return false;
+        res = va * vb;
+        break;
+    case VSScalarExpr::Kind::Add:
+        if (!eval_atom(ce.expr.b, vb)) return false;
+        res = va + vb;
+        break;
+    case VSScalarExpr::Kind::Min:
+        if (!eval_atom(ce.expr.b, vb)) return false;
+        res = (va < vb) ? va : vb;
+        break;
+    case VSScalarExpr::Kind::Max:
+        if (!eval_atom(ce.expr.b, vb)) return false;
+        res = (va > vb) ? va : vb;
+        break;
+    case VSScalarExpr::Kind::Mad:
+        if (!eval_atom(ce.expr.b, vb) || !eval_atom(ce.expr.c, vc)) return false;
+        res = std::fma(va, vb, vc);
+        break;
+    default:
+        return false;
+    }
+    if (!std::isfinite(res)) {
+        return false;
+    }
+    const f32 c = std::min(std::fabs(res), 1.0f);
+    const f32 scaled = c * 255.0f;
+    const u8 rounded = RoundUnitToU8(c);
+    if (std::fabs(scaled - std::round(scaled)) > 0.45f) {
+        out_lo = (rounded > 0u) ? static_cast<u8>(rounded - 1u) : u8{0};
+        out_hi = (rounded < 255u) ? static_cast<u8>(rounded + 1u) : u8{255};
+    } else {
+        out_lo = rounded;
+        out_hi = rounded;
+    }
+    return true;
 }
 
 bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w, u32 req_h,
@@ -3008,7 +3546,37 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                     tex_alpha[u] = AlphaRange{lo, 255u};
                 }
             }
-            AlphaRange a_range = EvaluateTevAlphaInterval(regs, tex_alpha);
+            AlphaRange primary_alpha = AlphaRange::Full();
+            if (accelerate) {
+                using Src = Pica::TexturingRegs::TevStageConfig::Source;
+                using Op = Pica::TexturingRegs::TevStageConfig::Operation;
+                const auto tev_stages = regs.texturing.GetTevStages();
+                bool alpha_reads_primary = false;
+                for (u32 i = 0; i < 6 && i < tev_stages.size(); ++i) {
+                    const auto& st = tev_stages[i];
+                    if (st.color_op == Op::Dot3_RGBA) continue;
+                    const Src s1 = (i == 0 && st.alpha_source1 == Src::Previous)
+                                       ? st.alpha_source3.Value()
+                                       : st.alpha_source1.Value();
+                    const Src s2 = (i == 0 && st.alpha_source2 == Src::Previous)
+                                       ? st.alpha_source3.Value()
+                                       : st.alpha_source2.Value();
+                    const Src s3 = st.alpha_source3.Value();
+                    if (s1 == Src::PrimaryColor || s2 == Src::PrimaryColor ||
+                        s3 == Src::PrimaryColor) {
+                        alpha_reads_primary = true;
+                        break;
+                    }
+                }
+                if (alpha_reads_primary) {
+                    u8 pa_lo = 0u;
+                    u8 pa_hi = 255u;
+                    if (ResolvePrimaryColorAlpha(accelerate, pa_lo, pa_hi)) {
+                        primary_alpha = AlphaRange{pa_lo, pa_hi};
+                    }
+                }
+            }
+            AlphaRange a_range = EvaluateTevAlphaInterval(regs, tex_alpha, primary_alpha);
             AlphaTestEval at_eval = need_alpha_test_fold
                                         ? EvaluateAlphaTestRange(a_range, afunc, aref)
                                         : AlphaTestEval::AlwaysPass;
@@ -3054,7 +3622,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                         tex_alpha[u] = AlphaRange{lo, 255u};
                     }
                 }
-                a_range = EvaluateTevAlphaInterval(regs, tex_alpha);
+                a_range = EvaluateTevAlphaInterval(regs, tex_alpha, primary_alpha);
                 if (need_alpha_test_fold) {
                     at_eval = EvaluateAlphaTestRange(a_range, afunc, aref);
                 }

@@ -237,6 +237,14 @@ struct CompiledPipelineEntry {
 #endif
 };
 
+struct VSColorAlphaMap {
+    enum class Mode : u8 { Dynamic, ConstOne, ConstZero, MappedOut };
+    Mode mode{Mode::Dynamic};
+    u8 out_reg{0};
+    u8 out_comp{3};
+    u32 main_offset{0};
+};
+
 class PipelineCache {
 public:
     explicit PipelineCache(const Instance& instance, Scheduler& scheduler,
@@ -273,6 +281,8 @@ public:
     void QueryBlendEmulation(const Pica::RegsInternal& regs, bool& rgb_emulation,
                              bool& alpha_emulation) const;
 
+    u64 CurrentVSHash() const noexcept { return current_vs_hash; }
+    VSColorAlphaMap CurrentVSColorAlphaMap() const noexcept { return current_vs_color_alpha_map; }
     bool CurrentFSWritesDepth() const noexcept { return current_fs_writes_depth; }
     bool CurrentFSUsesFramebufferFetch() const noexcept { return current_fs_uses_fb_fetch; }
     u8 CurrentFSUsedTexMask() const noexcept { return current_fs_used_tex_mask; }
@@ -446,6 +456,7 @@ private:
     u64 current_vs_hash{0};
     u64 current_fs_hash{0};
     bool current_is_trivial_vs{true};
+    VSColorAlphaMap current_vs_color_alpha_map{};
     bool current_fs_writes_depth{false};
     bool current_fs_uses_fb_fetch{false};
     u8 current_fs_used_tex_mask{0x0Fu};
