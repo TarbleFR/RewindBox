@@ -1,0 +1,148 @@
+RewindBox (patch 0552): hoist 384 boot stages and 256 chronological boot PSOs in hot-tier prewarm
+
+In Segment 84/86 (IPA 986/987, Fire Emblem), rb_inject_shader_first_tasks() placed
+all chronological boot PSOs in tasks[slowEnd..] behind boot_stages(192), slow_stages(368),
+prefix_slow(256), and rest_stages(2,077) — leaving 0 early-frame PSOs warmed before 3D
+(Seg 84: F7 483 ms / 19 PSO, F78 203 ms / 65 PSO, F361 836 ms / 52 PSO).
+- Raise default S2A_RB_WARM_BOOT_STAGES from 192 to 384 (clamped 0..1024, =0 disables).
+- Add S2A_RB_WARM_BOOT_PSOS (default 256, clamped 0..1024, =0 disables) moving up to
+  256 chronological PSOs from tasks[slowEnd..] whose stage keys are already covered by
+  refPrefix + bootStageTasks right after bootStageTasks (without double-counting *count).
+- Update drainSpan, allSpan, and the [rb-prewarm] summary log with boot_psos=%lu.
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -23566,15 +23566,15 @@
+             return NSOrderedSame;
+         }];
+     }
+-    // RewindBox (patch 0546): hoist the earliest chronological boot/title/zone-entry stages
+-    // ahead of slowStageTasks so boot frames do not stall (Seg 83 frame 98: 4,412 ms on 54
+-    // uncompiled early shaders while 372 late slow_stages ran first).
+-    // Opt-out via S2A_RB_WARM_BOOT_STAGES=0.
++    // RewindBox (patch 0546 / 0552): hoist the earliest chronological boot/title/zone-entry stages
++    // (default 384, opt-out S2A_RB_WARM_BOOT_STAGES=0) ahead of slowStageTasks so boot frames do
++    // not stall (Seg 83 frame 98: 4,412 ms on 54 uncompiled early shaders while 372 late slow_stages
++    // ran first; Seg 84/86 still missed early boot PSOs placed after rest_stages).
+     static _Atomic int g_rb_warm_boot_stages_opt = -1;
+     int bootLimit = atomic_load_explicit(&g_rb_warm_boot_stages_opt, memory_order_relaxed);
+     if (bootLimit < 0) {
+         const char *e = getenv("S2A_RB_WARM_BOOT_STAGES");
+-        bootLimit = (e && *e) ? atoi(e) : 192;
++        bootLimit = (e && *e) ? atoi(e) : 384;
+         if (bootLimit < 0) bootLimit = 0;
+         if (bootLimit > 1024) bootLimit = 1024;
+         atomic_store_explicit(&g_rb_warm_boot_stages_opt, bootLimit, memory_order_relaxed);
+@@ -23585,6 +23585,76 @@
+         NSRange br = NSMakeRange(0, bootCount);
+         [bootStageTasks addObjectsFromArray:[restStageTasks subarrayWithRange:br]];
+         [restStageTasks removeObjectsInRange:br];
++    }
++    // RewindBox (patch 0552): immediately after bootStageTasks, hoist up to 256 chronological
++    // boot PSOs whose stage keys are already covered by refPrefix + bootStageTasks so archived
++    // early-frame pipelines hit RAM right away instead of sitting behind rest_stages (Seg 84:
++    // F7 483 ms / 19 PSO, F78 203 ms / 65 PSO, F361 836 ms / 52 PSO). Opt-out: S2A_RB_WARM_BOOT_PSOS=0.
++    static _Atomic int g_rb_warm_boot_psos_opt = -1;
++    int bootPsoLimit = atomic_load_explicit(&g_rb_warm_boot_psos_opt, memory_order_relaxed);
++    if (bootPsoLimit < 0) {
++        const char *e = getenv("S2A_RB_WARM_BOOT_PSOS");
++        bootPsoLimit = (e && *e) ? atoi(e) : 256;
++        if (bootPsoLimit < 0) bootPsoLimit = 0;
++        if (bootPsoLimit > 1024) bootPsoLimit = 1024;
++        atomic_store_explicit(&g_rb_warm_boot_psos_opt, bootPsoLimit, memory_order_relaxed);
++    }
++    NSMutableArray<WarmTask *> *bootPsoTasks = [NSMutableArray array];
++    NSMutableIndexSet *pickedBootPsos = nil;
++    if (fastBoot && bootPsoLimit > 0 && bootStageTasks.count > 0 && slowEnd < tasks.count) {
++        NSMutableSet<NSString *> *bootStageKeys = [NSMutableSet setWithCapacity:refPrefix * 2 + bootStageTasks.count];
++        for (NSUInteger i = 0; i < refPrefix; ++i) {
++            WarmTask *rt = tasks[i];
++            if (rt->kind == 0 || rt->kind == 2) {
++                if (rt->key.length) [bootStageKeys addObject:rt->key];
++            } else if (rt->kind == 4) {
++                if (rt->tkey.length) [bootStageKeys addObject:rt->tkey];
++                if (rt->vkey.length) [bootStageKeys addObject:rt->vkey];
++                if (rt->fkey.length) [bootStageKeys addObject:rt->fkey];
++            } else if (rt->kind == 1) {
++                if (rt->vkey.length) [bootStageKeys addObject:rt->vkey];
++                if (rt->fkey.length) [bootStageKeys addObject:rt->fkey];
++            }
++        }
++        for (WarmTask *st in bootStageTasks) {
++            if (st->key.length) [bootStageKeys addObject:st->key];
++        }
++        NSMutableArray<NSNumber *> *bootPsoIndices = [NSMutableArray array];
++        for (NSUInteger i = slowEnd; i < tasks.count; ++i) {
++            WarmTask *t = tasks[i];
++            BOOL ok = NO;
++            if (t->kind == 2) {
++                ok = t->key.length && [bootStageKeys containsObject:t->key];
++            } else if (t->kind == 4) {
++                ok = (!t->tkey.length || [bootStageKeys containsObject:t->tkey]) &&
++                     t->vkey.length && [bootStageKeys containsObject:t->vkey] &&
++                     (!t->fkey.length || [bootStageKeys containsObject:t->fkey]);
++            } else if (t->kind == 1) {
++                ok = t->rs.count && t->vkey.length && [bootStageKeys containsObject:t->vkey] &&
++                     (!t->fkey.length || [bootStageKeys containsObject:t->fkey]);
++            }
++            if (ok) [bootPsoIndices addObject:@(i)];
++        }
++        if (bootPsoIndices.count > 1) {
++            [bootPsoIndices sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) {
++                WarmTask *ta = tasks[a.unsignedIntegerValue];
++                WarmTask *tb = tasks[b.unsignedIntegerValue];
++                uint32_t oa = ta->rbOrigOrder ? ta->rbOrigOrder : UINT32_MAX;
++                uint32_t ob = tb->rbOrigOrder ? tb->rbOrigOrder : UINT32_MAX;
++                if (oa < ob) return NSOrderedAscending;
++                if (oa > ob) return NSOrderedDescending;
++                return NSOrderedSame;
++            }];
++        }
++        NSUInteger pickCount = MIN((NSUInteger)bootPsoLimit, bootPsoIndices.count);
++        if (pickCount > 0) {
++            pickedBootPsos = [NSMutableIndexSet indexSet];
++            for (NSUInteger k = 0; k < pickCount; ++k) {
++                NSUInteger idx = bootPsoIndices[k].unsignedIntegerValue;
++                [pickedBootPsos addIndex:idx];
++                [bootPsoTasks addObject:tasks[idx]];
++            }
++        }
+     }
+     unsigned long bootStages = (unsigned long)bootStageTasks.count;
+     unsigned long slowStages = (unsigned long)slowStageTasks.count;
+@@ -23648,20 +23718,29 @@
+     NSMutableArray<WarmTask *> *merged = [NSMutableArray arrayWithCapacity:tasks.count + bootStageTasks.count + slowStageTasks.count + restStageTasks.count + diskTasks.count];
+     if (refPrefix) [merged addObjectsFromArray:[tasks subarrayWithRange:NSMakeRange(0, refPrefix)]];
+     if (bootStageTasks.count) [merged addObjectsFromArray:bootStageTasks];
++    if (bootPsoTasks.count) [merged addObjectsFromArray:bootPsoTasks];
+     if (slowStageTasks.count) [merged addObjectsFromArray:slowStageTasks];
+     if (slowEnd > refPrefix) [merged addObjectsFromArray:[tasks subarrayWithRange:NSMakeRange(refPrefix, slowEnd - refPrefix)]];
+     if (restStageTasks.count) [merged addObjectsFromArray:restStageTasks];
+-    if (slowEnd < tasks.count) [merged addObjectsFromArray:[tasks subarrayWithRange:NSMakeRange(slowEnd, tasks.count - slowEnd)]];
++    if (slowEnd < tasks.count) {
++        if (pickedBootPsos.count) {
++            for (NSUInteger i = slowEnd; i < tasks.count; ++i) {
++                if (![pickedBootPsos containsIndex:i]) [merged addObject:tasks[i]];
++            }
++        } else {
++            [merged addObjectsFromArray:[tasks subarrayWithRange:NSMakeRange(slowEnd, tasks.count - slowEnd)]];
++        }
++    }
+     if (diskTasks.count) [merged addObjectsFromArray:diskTasks];
+     if (count) *count += (long)(bootStageTasks.count + slowStageTasks.count + restStageTasks.count + diskTasks.count);
+-    NSUInteger drainSpan = (bootStageTasks.count + slowStageTasks.count) ? (bootStageTasks.count + slowStageTasks.count) : restStageTasks.count;
+-    NSUInteger allSpan = manifestAdded ? (bootStageTasks.count + slowStageTasks.count + (slowEnd - refPrefix) + restStageTasks.count) : 0;
++    NSUInteger drainSpan = (bootStageTasks.count + bootPsoTasks.count + slowStageTasks.count) ? (bootStageTasks.count + bootPsoTasks.count + slowStageTasks.count) : restStageTasks.count;
++    NSUInteger allSpan = manifestAdded ? (bootStageTasks.count + bootPsoTasks.count + slowStageTasks.count + (slowEnd - refPrefix) + restStageTasks.count) : 0;
+     atomic_store_explicit(&g_rb_shader_first_begin, (long)refPrefix, memory_order_relaxed);
+     atomic_store_explicit(&g_rb_shader_first_cursor, (long)refPrefix, memory_order_relaxed);
+     atomic_store_explicit(&g_rb_shader_all_end, (long)(refPrefix + allSpan), memory_order_release);
+     atomic_store_explicit(&g_rb_shader_first_end, (long)(refPrefix + drainSpan), memory_order_release);
+-    MLOG("[rb-prewarm] shader_first=%lu (boot_stages=%lu, slow_stages=%lu, prefix_slow=%lu, rest_stages=%lu) disk_tail=%lu (budget=%lu, msl_cap=%lu)",
+-         manifestAdded, bootStages, slowStages, (unsigned long)slowPrefix, restStages, diskAdded, (unsigned long)diskBudget, (unsigned long)cacheCap);
++    MLOG("[rb-prewarm] shader_first=%lu (boot_stages=%lu, boot_psos=%lu, slow_stages=%lu, prefix_slow=%lu, rest_stages=%lu) disk_tail=%lu (budget=%lu, msl_cap=%lu)",
++         manifestAdded, bootStages, (unsigned long)bootPsoTasks.count, slowStages, (unsigned long)slowPrefix, restStages, diskAdded, (unsigned long)diskBudget, (unsigned long)cacheCap);
+     return merged;
+ }
+ static void rb_run_tiers(NSArray<NSString *> *paths) {
