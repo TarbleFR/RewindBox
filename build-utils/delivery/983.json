@@ -565,8 +565,7 @@
         "Frameworks/XeniaCore.framework/XeniaCore"
       ],
       "s2arm": [
-        "Frameworks/NS2Pro.framework/NS2Pro",
-        "Frameworks/S2ArmEngine.framework/S2ArmEngine"
+        "Frameworks/NS2Pro.framework/NS2Pro"
       ]
     },
     "added": [],
