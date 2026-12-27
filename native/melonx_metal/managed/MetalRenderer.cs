@@ -43,8 +43,6 @@ internal sealed class MetalRenderer : IRenderer
     private long _lastTrimTick;
     private long _lastColdEvictTick;
     private long _lastMemSummaryTick;
-    private long _lastSummaryTotAlloc; // [temp-probe]
-    private long _lastSummaryRtAlloc;  // [temp-probe]
     private long _lastArchiveCheckpointTick;
     private long _lastCounterPollTicks;
     private int _mathModeLogged;
@@ -749,14 +747,7 @@ internal sealed class MetalRenderer : IRenderer
                     if (!string.IsNullOrEmpty(summary))
                     {
                         string skipSummary = _pipeline.FormatDrawSkipSummary();
-                        long curTot = GC.GetTotalAllocatedBytes(false); // [temp-probe]
-                        long curRt = GC.GetAllocatedBytesForCurrentThread();
-                        double totMiB = _lastSummaryTotAlloc > 0 ? Math.Max(0L, curTot - _lastSummaryTotAlloc) / 1048576.0 : 0.0;
-                        double rtMiB = _lastSummaryRtAlloc > 0 ? Math.Max(0L, curRt - _lastSummaryRtAlloc) / 1048576.0 : 0.0;
-                        _lastSummaryTotAlloc = curTot;
-                        _lastSummaryRtAlloc = curRt;
-                        string allocTag = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"alloc={totMiB:F1}/{rtMiB:F1}M");
-                        Logger.Warning?.Print(LogClass.Gpu, $"[MetalMemSummary] avail={availPct}% {summary} {skipSummary} {allocTag}");
+                        Logger.Warning?.Print(LogClass.Gpu, $"[MetalMemSummary] avail={availPct}% {summary} {skipSummary}");
                     }
                 }
             }
