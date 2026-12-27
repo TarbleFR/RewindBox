@@ -18,6 +18,7 @@ NSNotificationName const RBVideoRecordingStateDidChangeNotification =
 
 static NSString *const kRBRecErrorDomain = @"org.rewindbox.videorecording";
 static const unsigned kRBRecAudioCapacity = 96;
+static const long kRBRecVideoGateCapacity = 2;     // absorbs 1-frame E-core jitter with bounded IOSurfaces
 static const int32_t kRBRecTimescale = 600;       // exact for 60 fps (10 ticks) & 50 fps (12 ticks)
 static const int64_t kRBRecMinFrameDeltaTicks = 9; // 15.0 ms -> caps 120 Hz bursts to <= ~60 fps
 static const int64_t kRBRecOneFrameTicks = 10;     // 1/60 s at timescale 600
@@ -168,7 +169,7 @@ static NSInteger RBRecBitrateForSize(size_t w, size_t h) {
     AVAssetWriterInputPixelBufferAdaptor *_adaptor;
     CIContext *_imageContext;              // lazily created ONLY if orientation changes mid-clip
     CGColorSpaceRef _colorSpace;           // lazily created with _imageContext
-    CVPixelBufferRef _fallbackPixelBuffer; // reused only on orientation-change fallback
+    CVPixelBufferPoolRef _fallbackPool;    // lazily created ONLY on orientation-change fallback
     CVPixelBufferRef _lastPixelBuffer;     // retained 1-frame hold for clean stop tail
     NSURL *_outputURL;
     NSString *_writerEngineFolder;
@@ -346,7 +347,7 @@ static NSInteger RBRecBitrateForSize(size_t w, size_t h) {
     atomic_store(&_zeroCopyFrames, 0);
     atomic_store(&_fallbackFrames, 0);
 
-    _videoGate = dispatch_semaphore_create(1);
+    _videoGate = dispatch_semaphore_create(kRBRecVideoGateCapacity);
     _audioGate = dispatch_semaphore_create(kRBRecAudioCapacity);
     dispatch_semaphore_t videoGate = _videoGate;
     dispatch_semaphore_t audioGate = _audioGate;
@@ -793,8 +794,9 @@ static NSInteger RBRecBitrateForSize(size_t w, size_t h) {
     return YES;
 }
 
-- (nullable CVPixelBufferRef)rotatedPixelBufferForSample:(CMSampleBufferRef)sample
-                                             orientation:(CGImagePropertyOrientation)orientation {
+- (nullable CVPixelBufferRef)copyRotatedPixelBufferForSample:(CMSampleBufferRef)sample
+                                                 orientation:(CGImagePropertyOrientation)orientation
+    CF_RETURNS_RETAINED {
     CVPixelBufferRef source = CMSampleBufferGetImageBuffer(sample);
     if (!source) return NULL;
     if (!_imageContext) {
@@ -806,16 +808,26 @@ static NSInteger RBRecBitrateForSize(size_t w, size_t h) {
     if (!_colorSpace) {
         _colorSpace = CGColorSpaceCreateDeviceRGB();
     }
-    if (!_fallbackPixelBuffer) {
-        NSDictionary *attrs = @{
+    if (!_fallbackPool) {
+        NSDictionary *poolAttrs = @{
+            (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA),
+            (id)kCVPixelBufferWidthKey: @(_width),
+            (id)kCVPixelBufferHeightKey: @(_height),
             (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
             (id)kCVPixelBufferMetalCompatibilityKey: @YES,
         };
-        CVReturn rc = CVPixelBufferCreate(kCFAllocatorDefault, _width, _height,
-                                          kCVPixelFormatType_32BGRA,
-                                          (__bridge CFDictionaryRef)attrs,
-                                          &_fallbackPixelBuffer);
-        if (rc != kCVReturnSuccess || !_fallbackPixelBuffer) return NULL;
+        CVReturn rc = CVPixelBufferPoolCreate(kCFAllocatorDefault, NULL,
+                                              (__bridge CFDictionaryRef)poolAttrs,
+                                              &_fallbackPool);
+        if (rc != kCVReturnSuccess || !_fallbackPool) return NULL;
+    }
+    CVPixelBufferRef pixel = NULL;
+    NSDictionary *auxAttrs = @{(id)kCVPixelBufferPoolAllocationThresholdKey: @3};
+    CVReturn rc = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(
+        kCFAllocatorDefault, _fallbackPool, (__bridge CFDictionaryRef)auxAttrs, &pixel);
+    if (rc != kCVReturnSuccess || !pixel) {
+        if (pixel) CVPixelBufferRelease(pixel);
+        return NULL;
     }
     @try {
         @autoreleasepool {
@@ -823,7 +835,10 @@ static NSInteger RBRecBitrateForSize(size_t w, size_t h) {
             img = [img imageByApplyingOrientation:orientation];
             img = [img imageByApplyingOrientation:RBRecInverseOrientation(_fixedOrientation)];
             CGRect extent = img.extent;
-            if (extent.size.width <= 0 || extent.size.height <= 0) return NULL;
+            if (extent.size.width <= 0 || extent.size.height <= 0) {
+                CVPixelBufferRelease(pixel);
+                return NULL;
+            }
             CGFloat sx = (CGFloat)_width / extent.size.width;
             CGFloat sy = (CGFloat)_height / extent.size.height;
             CGFloat s = fmin(sx, sy);
@@ -836,15 +851,16 @@ static NSInteger RBRecBitrateForSize(size_t w, size_t h) {
             CIImage *bg = [[CIImage imageWithColor:[CIColor colorWithRed:0 green:0 blue:0 alpha:1]]
                 imageByCroppingToRect:bounds];
             img = [img imageByCompositingOverImage:bg];
-            [_imageContext render:img toCVPixelBuffer:_fallbackPixelBuffer bounds:bounds colorSpace:_colorSpace];
+            [_imageContext render:img toCVPixelBuffer:pixel bounds:bounds colorSpace:_colorSpace];
         }
     } @catch (NSException *ex) {
+        CVPixelBufferRelease(pixel);
         [self signalFailure:RBRecError(11, ex.reason ?: @"Cannot rotate recording frame.")
                  generation:atomic_load(&_generation)];
         return NULL;
     }
     atomic_fetch_add(&_fallbackFrames, 1);
-    return _fallbackPixelBuffer;
+    return pixel;
 }
 
 - (void)receiveVideoSample:(CMSampleBufferRef)sample gate:(dispatch_semaphore_t)gate {
@@ -892,13 +908,15 @@ static NSInteger RBRecBitrateForSize(size_t w, size_t h) {
         CGImagePropertyOrientation orientation = RBRecOrientation(sample);
         CVPixelBufferRef pixelToAppend = NULL;
         BOOL usedZeroCopy = NO;
+        BOOL ownedPixel = NO;
         if (orientation == _fixedOrientation) {
             // Fast path: pass ReplayKit's IOSurface CVPixelBuffer directly to the hardware encoder.
             pixelToAppend = image;
             usedZeroCopy = YES;
         } else {
             // Rare fallback: mid-clip orientation flip only.
-            pixelToAppend = [self rotatedPixelBufferForSample:sample orientation:orientation];
+            pixelToAppend = [self copyRotatedPixelBufferForSample:sample orientation:orientation];
+            ownedPixel = (pixelToAppend != NULL);
         }
 
         if (!pixelToAppend) {
@@ -928,6 +946,7 @@ static NSInteger RBRecBitrateForSize(size_t w, size_t h) {
             }
         }
 
+        if (ownedPixel) CVPixelBufferRelease(pixelToAppend);
         CFRelease(sample);
         dispatch_semaphore_signal(gate);
     }
@@ -1086,9 +1105,9 @@ static NSInteger RBRecBitrateForSize(size_t w, size_t h) {
         CVPixelBufferRelease(_lastPixelBuffer);
         _lastPixelBuffer = NULL;
     }
-    if (_fallbackPixelBuffer) {
-        CVPixelBufferRelease(_fallbackPixelBuffer);
-        _fallbackPixelBuffer = NULL;
+    if (_fallbackPool) {
+        CVPixelBufferPoolRelease(_fallbackPool);
+        _fallbackPool = NULL;
     }
     while (_audioCount > 0) {
         [self popAudioSample];

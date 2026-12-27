@@ -46,13 +46,12 @@ static CMSampleBufferRef RBMakeVideoSample(int index, int rate, int orientation)
     CVPixelBufferLockBaseAddress(pixel, 0);
     uint8_t *bytes = (uint8_t *)CVPixelBufferGetBaseAddress(pixel);
     size_t stride = CVPixelBufferGetBytesPerRow(pixel);
+    const uint32_t blue = (uint32_t)((index * 4) % 256);
     for (size_t r = 0; r < 640; ++r) {
+        uint32_t *row = (uint32_t *)(bytes + r * stride);
+        const uint32_t redAlpha = 0xFF000000u | (((uint32_t)(r & 0xFFu)) << 16) | blue;
         for (size_t c = 0; c < 360; ++c) {
-            uint8_t *px = bytes + r * stride + c * 4;
-            px[0] = (uint8_t)((index * 4) % 256);
-            px[1] = (uint8_t)(c % 256);
-            px[2] = (uint8_t)(r % 256);
-            px[3] = 255;
+            row[c] = redAlpha | (((uint32_t)(c & 0xFFu)) << 8);
         }
     }
     CVPixelBufferUnlockBaseAddress(pixel, 0);
@@ -108,6 +107,30 @@ static double RBCenterBlue(CVPixelBufferRef pixel) {
     }
     CVPixelBufferUnlockBaseAddress(pixel, kCVPixelBufferLock_ReadOnly);
     return sum / 256.0;
+}
+
+static BOOL RBWaitForRecorderStats(RBVideoRecordingController *rec,
+                                   BOOL (^predicate)(NSDictionary<NSString *, NSNumber *> *),
+                                   NSTimeInterval timeoutSec) {
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeoutSec];
+    while (YES) {
+        if (predicate(rec.statistics)) return YES;
+        if ([deadline timeIntervalSinceNow] <= 0.0) return NO;
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+    }
+}
+
+static NSArray<AVAssetTrack *> *RBLoadTracks(AVAsset *asset, AVMediaType mediaType) {
+    __block NSArray<AVAssetTrack *> *result = @[];
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    [asset loadTracksWithMediaType:mediaType
+                 completionHandler:^(NSArray<AVAssetTrack *> *tracks, NSError * _Nullable error) {
+                     (void)error;
+                     result = tracks ?: @[];
+                     dispatch_semaphore_signal(sem);
+                 }];
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+    return result;
 }
 
 @interface RBVideoRecordingControllerTests : XCTestCase
@@ -168,15 +191,31 @@ static double RBCenterBlue(CVPixelBufferRef pixel) {
     }];
     [self waitForExpectations:@[start] timeout:2];
 
-    for (int i = 0; i < 60; ++i) {
+    // Warm up frame 0 so cold Simulator AVAssetWriter startup finishes before streaming.
+    CMSampleBufferRef firstVideo = RBMakeVideoSample(0, 60, 6);
+    XCTAssertNotEqual(firstVideo, NULL);
+    if (firstVideo) { src.handler(firstVideo, RPSampleBufferTypeVideo, nil); CFRelease(firstVideo); }
+    CMSampleBufferRef firstAudio = RBMakeAudioSample(0, -480);
+    if (firstAudio) { src.handler(firstAudio, RPSampleBufferTypeAudioApp, nil); CFRelease(firstAudio); }
+    BOOL warmed = RBWaitForRecorderStats(rec, ^BOOL(NSDictionary<NSString *, NSNumber *> *st) {
+        return st[@"encoded"].unsignedLongLongValue >= 1;
+    }, 8.0);
+    XCTAssertTrue(warmed);
+    XCTAssertGreaterThanOrEqual(rec.statistics[@"encoded"].unsignedLongLongValue, (unsigned long long)1);
+
+    for (int i = 1; i < 60; ++i) {
         CMSampleBufferRef v = RBMakeVideoSample(i, 60, 6);
         XCTAssertNotEqual(v, NULL);
         if (v) { src.handler(v, RPSampleBufferTypeVideo, nil); CFRelease(v); }
         if (i < 50) {
-            CMSampleBufferRef a = RBMakeAudioSample(i, i == 0 ? -480 : 0);
+            CMSampleBufferRef a = RBMakeAudioSample(i, 0);
             if (a) { src.handler(a, RPSampleBufferTypeAudioApp, nil); CFRelease(a); }
         }
-        [NSThread sleepForTimeInterval:0.008];
+        const uint64_t expected = (uint64_t)(i + 1);
+        RBWaitForRecorderStats(rec, ^BOOL(NSDictionary<NSString *, NSNumber *> *st) {
+            return st[@"encoded"].unsignedLongLongValue + st[@"dropped"].unsignedLongLongValue >= expected;
+        }, 1.0);
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.016]];
     }
 
     XCTestExpectation *done = [self expectationWithDescription:@"done"];
@@ -190,14 +229,15 @@ static double RBCenterBlue(CVPixelBufferRef pixel) {
     [self waitForExpectations:@[done] timeout:10];
 
     NSDictionary<NSString *, NSNumber *> *stats = rec.statistics;
+    NSLog(@"[RBVideoRecordingControllerTests] zeroCopy stats=%@", stats);
     XCTAssertGreaterThan(stats[@"zeroCopyFrames"].unsignedLongLongValue, (unsigned long long)30);
     XCTAssertEqual(stats[@"fallbackFrames"].unsignedLongLongValue, (unsigned long long)0);
     XCTAssertEqual(stats[@"fps"].integerValue, 60);
     XCTAssertTrue([outURL.path containsString:@"/Documents/Recordings/UnitZeroCopy/"]);
 
     AVURLAsset *asset = [AVURLAsset URLAssetWithURL:outURL options:nil];
-    NSArray<AVAssetTrack *> *videoTracks = [asset tracksWithMediaType:AVMediaTypeVideo];
-    NSArray<AVAssetTrack *> *audioTracks = [asset tracksWithMediaType:AVMediaTypeAudio];
+    NSArray<AVAssetTrack *> *videoTracks = RBLoadTracks(asset, AVMediaTypeVideo);
+    NSArray<AVAssetTrack *> *audioTracks = RBLoadTracks(asset, AVMediaTypeAudio);
     XCTAssertEqual(videoTracks.count, (NSUInteger)1);
     XCTAssertEqual(audioTracks.count, (NSUInteger)1);
 
@@ -241,11 +281,24 @@ static double RBCenterBlue(CVPixelBufferRef pixel) {
     }];
     [self waitForExpectations:@[start] timeout:2];
 
-    for (int i = 0; i < 120; ++i) {
-        int orientation = (i >= 90 && i < 100) ? 8 : 6;
+    // Warm up frame 0 so cold Simulator AVAssetWriter startup finishes before streaming.
+    CMSampleBufferRef firstVideo = RBMakeVideoSample(0, 120, 6);
+    if (firstVideo) { src.handler(firstVideo, RPSampleBufferTypeVideo, nil); CFRelease(firstVideo); }
+    BOOL warmed = RBWaitForRecorderStats(rec, ^BOOL(NSDictionary<NSString *, NSNumber *> *st) {
+        return st[@"encoded"].unsignedLongLongValue >= 1;
+    }, 8.0);
+    XCTAssertTrue(warmed);
+    XCTAssertGreaterThanOrEqual(rec.statistics[@"encoded"].unsignedLongLongValue, (unsigned long long)1);
+
+    for (int i = 1; i < 120; ++i) {
+        int orientation = (i >= 80 && i < 100) ? 8 : 6;
         CMSampleBufferRef v = RBMakeVideoSample(i, 120, orientation);
         if (v) { src.handler(v, RPSampleBufferTypeVideo, nil); CFRelease(v); }
-        [NSThread sleepForTimeInterval:0.008];
+        const uint64_t expected = (uint64_t)(i + 1);
+        RBWaitForRecorderStats(rec, ^BOOL(NSDictionary<NSString *, NSNumber *> *st) {
+            return st[@"encoded"].unsignedLongLongValue + st[@"dropped"].unsignedLongLongValue >= expected;
+        }, 1.0);
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.008]];
     }
 
     XCTestExpectation *done = [self expectationWithDescription:@"done"];
@@ -258,6 +311,8 @@ static double RBCenterBlue(CVPixelBufferRef pixel) {
     [self waitForExpectations:@[done] timeout:10];
 
     NSDictionary<NSString *, NSNumber *> *stats = rec.statistics;
+    NSLog(@"[RBVideoRecordingControllerTests] flip stats=%@", stats);
+    XCTAssertGreaterThanOrEqual(stats[@"encoded"].unsignedLongLongValue, (unsigned long long)30);
     XCTAssertLessThanOrEqual(stats[@"encoded"].unsignedLongLongValue, (unsigned long long)65);
     XCTAssertGreaterThan(stats[@"fallbackFrames"].unsignedLongLongValue, (unsigned long long)0);
     if (outURL) [NSFileManager.defaultManager removeItemAtURL:outURL error:nil];

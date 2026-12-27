@@ -194,9 +194,19 @@ static CMSampleBufferRef TestAudio(int index, int offsetSamples = 0) CF_RETURNS_
     if (state == DolphinRecordingStateIdle) [idle fulfill];
   };
   __block NSURL* result;
+  // Warm up frame 0 so cold Simulator AVAssetWriter startup finishes before streaming.
+  CMSampleBufferRef firstSample = TestVideo(0, 60, 6);
+  XCTAssertNotEqual(firstSample, nullptr);
+  if (firstSample) { source.samples(firstSample, RPSampleBufferTypeVideo, nil); CFRelease(firstSample); }
+  NSDate* warmupDeadline = [NSDate dateWithTimeIntervalSinceNow:8.0];
+  while (recorder.statistics[@"encoded"].unsignedLongLongValue < 1 &&
+         [warmupDeadline timeIntervalSinceNow] > 0.0) {
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+  }
+  XCTAssertGreaterThanOrEqual(recorder.statistics[@"encoded"].unsignedLongLongValue, 1ull);
   // A real-time source, including a pause in new pictures: the CFR writer
   // must hold the previous image while app audio continues at its own PTS.
-  for (int index = 0; index < 60; ++index) {
+  for (int index = 1; index < 60; ++index) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(index * NSEC_PER_SEC / 60.0)),
         dispatch_get_main_queue(), ^{
       if (index >= 25 && index < 38) return;
