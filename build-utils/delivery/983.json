@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "build": 983,
-  "status": "draft",
+  "status": "frozen",
   "note": "Private test IPA 983 on Claude (Xcode 27.1 / iOS 27.1 SDK / iPhone Duo) based on 982: updates 7 pinned engines (RPCS3 Core 1000, MeloNXCore d3796ea7e Option 2, DolphinCore 736757cc5 CIR+, S2ArmEngine 0539-0542 with NS2Pro retained, AzaharMetalCore rc83 diag, BeetleMetalCore e17a92e61 FI, DesmumeMetalCore 19e00ed94 Seg 27 diag) and RewindBox improvements (RetroAchievements disc/catalogue/matcher overhaul, MeloNX bridge gen0 32 MiB & ProMotion 120 Hz CADisplayLink); retains XeniaCore 2.4.7, NS2Pro, ARMSX2Core ABI 11, all 35 libretro cores, MeloNX dependencies, StikJIT, and donor 527 unchanged from 982; defers concurrent ReplayKit 60 fps recorder commits (7df669494, 644d611b4, a98be6856) as sourceOnly for 984; physical runtime on iPhone not yet measured.",
   "base": {
     "build": 982,
@@ -43,7 +43,8 @@
       "verifier": ".github/diagnostics/rpcs3_core_component.py",
       "pin": "build-utils/rpcs3/core-pin.json",
       "image": "Frameworks/libRPCS3Core.dylib",
-      "producerRoute": "RPCS3 Core route (.github/workflows/rpcs3-core610.yml driven by build-utils/rpcs3/core-build.json, build 1000)"
+      "producerRoute": "RPCS3 Core route (.github/workflows/rpcs3-core610.yml driven by build-utils/rpcs3/core-build.json, build 1000)",
+      "pinSha256": "dab85b3bbae5e8df9dc4ec45b6da8c34ada5f16a44fa88f8a4b1f1e73f972328"
     },
     "melonx": {
       "mode": "replace",
@@ -51,7 +52,8 @@
       "pin": "build-utils/melonx/dma-core-pin.json",
       "packaging": "build-utils/melonx/package_runtime.py",
       "image": "Frameworks/MeloNXCore.framework/MeloNXCore",
-      "producerRoute": ".github/workflows/melonx-core.yml"
+      "producerRoute": ".github/workflows/melonx-core.yml",
+      "pinSha256": "67df72728c82fccd8c19cb971cd21a6ead017270fd092765f605056bbe840fb1"
     },
     "dolphin": {
       "mode": "replace",
@@ -221,7 +223,8 @@
           "branch": "Claude"
         }
       },
-      "unchangedFromBase": true
+      "unchangedFromBase": true,
+      "pinSha256": "d676a6db818e405e2dc8e2b7829259b1dd02713cb58271e8ce84922d2ddf20ba"
     },
     "s2arm": {
       "mode": "pinned-engine",
@@ -267,7 +270,8 @@
           "path": "S2ArmSystemData/SHA256SUMS",
           "binary": "sysdata/SHA256SUMS"
         }
-      ]
+      ],
+      "pinSha256": "b5424dca3c4c20d9ce0b18a445bfe5f1ac79d134df2c4a6b8a43dd0057f0f258"
     },
     "azahar_metal": {
       "mode": "pinned-engine",
@@ -291,7 +295,8 @@
           "workflow": ".github/workflows/azahar-metal-core.yml",
           "branch": "Claude"
         }
-      }
+      },
+      "pinSha256": "46d220bfbc984111e79d822425f96da5a7b8ff0e9632e5010bfc835354cae220"
     },
     "beetle_metal": {
       "mode": "pinned-engine",
@@ -315,7 +320,8 @@
           "workflow": ".github/workflows/beetle-metal-core.yml",
           "branch": "Claude"
         }
-      }
+      },
+      "pinSha256": "4156247d9b88e9e349f6d7c501d910f29d99de07a87e93c74049b7c89902b2d4"
     },
     "desmume_metal": {
       "mode": "pinned-engine",
@@ -339,7 +345,8 @@
           "workflow": ".github/workflows/desmume-metal-core.yml",
           "branch": "Claude"
         }
-      }
+      },
+      "pinSha256": "664de5f6909a4f373ad14e8f40087510b45994acd46bdb74f8ffab32659b8792"
     }
   },
   "product": {
@@ -494,7 +501,1402 @@
         "commit": "c20c318340a585b4d1de367552a28c06c0843f3c",
         "reason": "chore(s2arm): pin 0539-0542 (Seg 78 + Issue #184 button toggle, run 52030641936) [skip ci]"
       }
-    ]
+    ],
+    "freezeCommit": "0643c19fb85ce474777fdbd8d0446469ff05ca38",
+    "freezeTree": "03ab6de466d9765ba4378f4a0ff008e7a64d050c",
+    "baseEffectiveDigest": "e77e80615ef72501a458c2e50c2ce9e4f51a31578047857645d4a298694bb560",
+    "inheritedDeferredPaths": [
+      "build-utils/maintenance/actions-cleanup-2026-11-10-followup.json",
+      "build-utils/maintenance/actions-cleanup-2026-11-10.json",
+      "build-utils/maintenance/actions-cleanup-2026-11-13-bulk.json",
+      "build-utils/maintenance/actions-cleanup-2026-11-23-pass2.json",
+      "build-utils/maintenance/actions-cleanup-2026-11-23.json",
+      "build-utils/maintenance/cleanup_actions.py",
+      "build-utils/melonx/metal-archive/README.md",
+      "build-utils/melonx/metal-archive/moltenvk-v1.4.2-binary-archives.patch",
+      "build-utils/s2arm/engine/benchmarks/README.md",
+      "build-utils/s2arm/engine/benchmarks/coreml/IOSApp.swift",
+      "build-utils/s2arm/engine/benchmarks/coreml/Main.swift",
+      "build-utils/s2arm/engine/benchmarks/coreml/ReconstructionBench.swift",
+      "build-utils/s2arm/engine/benchmarks/coreml/model/README.md",
+      "build-utils/s2arm/engine/benchmarks/coreml/model/ReconstructionProbe.manifest.json",
+      "build-utils/s2arm/engine/benchmarks/coreml/model/ReconstructionProbe.mlpackage/Data/com.apple.CoreML/model.mlmodel",
+      "build-utils/s2arm/engine/benchmarks/coreml/model/ReconstructionProbe.mlpackage/Data/com.apple.CoreML/weights/weight.bin",
+      "build-utils/s2arm/engine/benchmarks/coreml/model/ReconstructionProbe.mlpackage/Manifest.json",
+      "build-utils/s2arm/engine/benchmarks/coreml/model/ReconstructionProbe960x540.manifest.json",
+      "build-utils/s2arm/engine/benchmarks/coreml/model/ReconstructionProbe960x540.mlpackage/Data/com.apple.CoreML/model.mlmodel",
+      "build-utils/s2arm/engine/benchmarks/coreml/model/ReconstructionProbe960x540.mlpackage/Data/com.apple.CoreML/weights/weight.bin",
+      "build-utils/s2arm/engine/benchmarks/coreml/model/ReconstructionProbe960x540.mlpackage/Manifest.json",
+      "build-utils/s2arm/engine/benchmarks/coreml/model/generate_probe.py",
+      "build-utils/s2arm/engine/benchmarks/coreml/model/requirements.txt",
+      "build-utils/s2arm/engine/benchmarks/coreml/run_macos.sh",
+      "build-utils/s2arm/engine/benchmarks/ga.c",
+      "build-utils/s2arm/engine/benchmarks/ga_guard.c",
+      "build-utils/s2arm/engine/benchmarks/push_bench.c",
+      "build-utils/s2arm/engine/benchmarks/push_selective.c",
+      "build-utils/s2arm/engine/benchmarks/rid_bench.m",
+      "build-utils/s2arm/engine/benchmarks/run_coreml.py",
+      "build-utils/s2arm/engine/benchmarks/ubo_bench.c",
+      "build-utils/s2arm/engine/benchmarks/ubo_guard.c",
+      "native/enhancements/catalogue/r/2026-11-16T2112Z.a85f516925ab/index.json.gz",
+      "native/enhancements/catalogue/r/2026-11-16T2139Z.d8b055350a6c/index.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/index.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-00.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-01.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-02.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-03.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-04.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-05.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-06.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-07.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-08.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-09.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-10.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-11.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-12.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-13.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-14.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-15.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-16.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-17.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-18.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-19.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-20.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-21.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-22.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-23.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-24.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-25.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-26.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-27.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-28.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-29.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-30.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-31.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-00.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-01.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-02.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-03.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-04.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-05.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-06.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-07.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-08.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-09.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-10.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-11.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-12.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-13.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-14.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-15.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-16.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-17.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-18.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-19.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-20.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-21.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-22.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-23.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-24.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-25.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-26.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-27.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-28.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-29.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-30.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-31.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-00.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-01.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-02.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-03.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-04.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-05.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-06.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-07.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-08.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-09.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-10.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-11.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-12.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-13.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-14.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-15.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-16.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-17.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-18.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-19.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-20.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-21.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-22.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-23.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-24.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-25.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-26.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-27.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-28.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-29.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-30.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-31.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-00.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-01.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-02.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-03.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-04.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-05.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-06.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-07.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-08.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-09.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-10.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-11.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-12.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-13.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-14.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-15.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-16.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-17.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-18.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-19.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-20.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-21.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-22.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-23.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-24.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-25.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-26.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-27.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-28.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-29.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-30.json.gz",
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-31.json.gz",
+      "source.json",
+      "test/actions_cleanup_test.py",
+      "test/melonx_metal_binary_archive/generate_shaders.py",
+      "test/melonx_metal_binary_archive/metal_probe.mm",
+      "test/melonx_metal_binary_archive/mvk_archive_test.cpp",
+      "test/melonx_metal_binary_archive/run_mvk.py",
+      "test/melonx_metal_binary_archive/run_probe.py",
+      "test/melonx_metal_binary_archive/shaders.spvz"
+    ],
+    "recipeDefinitionSHA256": "bb612f4a43186a801232ffa15ad61fcd22e4df60e31a7392b69cd7ab094f2b2a",
+    "recipeDefinition": {
+      "prefixes": [
+        ".github/",
+        "docs/",
+        ".claude/",
+        "build-utils/delivery/"
+      ],
+      "files": [
+        "build-utils/rpcs3/core-pin.json",
+        "build-utils/melonx/reads-core-pin.json",
+        "build-utils/melonx/arrays-core-pin.json",
+        "build-utils/melonx/dma-core-pin.json",
+        "test/standard_delivery_contract_test.py",
+        "build-utils/verify_downloaded_delivery.py"
+      ],
+      "globs": [
+        "build-utils/delivery-*-recipient.pem"
+      ],
+      "rootMarkdown": true
+    },
+    "commits": [
+      {
+        "commit": "b93b2b3733cabea7ae3af19df91ed568cef7c896",
+        "subject": "docs(delivery): record verified private IPA 982 receipts and update task board [skip ci]",
+        "role": "recipe",
+        "productPaths": 0
+      },
+      {
+        "commit": "19e00ed941a818dee23b6961a34a9c37779e44ad",
+        "subject": "diag(desmume_metal): add temporary Seg 27 CPU/clock/on-CPU/JIT and Metal 4 pass attribution [desmume-metal-core]",
+        "role": "reviewed",
+        "productPaths": 6
+      },
+      {
+        "commit": "5cff2e71f75ed5dce4d750b5ac52debb6aaddb90",
+        "subject": "chore(desmume_metal): pin temporary Seg 27 diag core (19e00ed94 / run 52024126547) and update task board [desmume-metal-checks]",
+        "role": "reviewed",
+        "productPaths": 1
+      },
+      {
+        "commit": "2edce62bedd5560cfa95945708c17af4f8326713",
+        "subject": "perf(beetle-metal/fi): use full-res native anchors, static full-res fast-path and gentle mid CAS on Apple MTL4FX FI",
+        "role": "reviewed",
+        "productPaths": 4
+      },
+      {
+        "commit": "e17a92e6170eb91e434335031c2b4fe7b753859a",
+        "subject": "fix(beetle-metal/fi): gate 60hz_adapt nextDrawable trigger on real GPU/queue pressure [beetle-metal-core] [beetle-metal-checks]",
+        "role": "reviewed",
+        "productPaths": 1
+      },
+      {
+        "commit": "f368c71694af3b0a8fb6ef841bfde307f55f3397",
+        "subject": "fix(melonx): fix 250 ms occlusion syncpoint stalls via 1 ms counter polling, uncommitted query flush, and clean retired cold-release log",
+        "role": "reviewed",
+        "productPaths": 4
+      },
+      {
+        "commit": "f0f05d69f2acf44e87addc69e9f0c50063473378",
+        "subject": "fix(melonx-metal): cap in-flight upload and scratch ring retired bytes to eliminate world-load VRAM spike",
+        "role": "reviewed",
+        "productPaths": 3
+      },
+      {
+        "commit": "b4f3f355d88652877d41b94230f99e714f011af2",
+        "subject": "fix(melonx): compact boot LOH during loading screen gap instead of mid-gameplay freeze and tune gen0 to 32 MiB",
+        "role": "reviewed",
+        "productPaths": 3
+      },
+      {
+        "commit": "cc691c7fd0d3eed7003a1822ac9d40d2d6b9b449",
+        "subject": "perf(melonx-metal): eliminate double Metal 4 render-pass barriers and pace WaitForIdle/hotFeedback commit storm [melonx-dma-core]",
+        "role": "reviewed",
+        "productPaths": 5
+      },
+      {
+        "commit": "c3c7d87ced849548b7a9ac623017ccb27bab5368",
+        "subject": "chore(melonx): sync dma-core-contract inputs for MeloNXRuntimeAPI and GC adapter [melonx-dma-core]",
+        "role": "reviewed",
+        "productPaths": 1
+      },
+      {
+        "commit": "2962f57c127f3bbda05d32992ab4f85ff7bbb50e",
+        "subject": "chore(beetle-metal): pin e17a92e61 (run 52025956211, Step 1 full-res FI anchors + mid CAS + 60hz_adapt guard) [skip ci]",
+        "role": "reviewed",
+        "productPaths": 1
+      },
+      {
+        "commit": "b974f0d3e80f8b8967d0782fa002a4c84393a188",
+        "subject": "perf(dolphin/cir): fuse bctr/bctrl with static-edge RAS push and compact 64B-aligned target cache",
+        "role": "reviewed",
+        "productPaths": 3
+      },
+      {
+        "commit": "8b88a9de84d42466db62953d7154dde8f790868f",
+        "subject": "perf(dolphin/cir): match JitArm64 (!m_fprf) in FastFpHandlers/ClassifyPairOp and exile cold handlers to shrink L1I",
+        "role": "reviewed",
+        "productPaths": 2
+      },
+      {
+        "commit": "347ff8156406cfa5de65342ba83cf8b41f2934f6",
+        "subject": "perf(dolphin/cir): handle unaligned intra-page RAM and same-addr GP quads on cold paths only (0 hot-path tax)",
+        "role": "reviewed",
+        "productPaths": 1
+      },
+      {
+        "commit": "014deb94fbc677bf29e0b3cc04375ea4b0cacdd8",
+        "subject": "perf(dolphin/cir): chain CopyLoopFast, StoreLoopFill, CacheLoopFlush, Interpret<true>, and Idle exits",
+        "role": "reviewed",
+        "productPaths": 3
+      },
+      {
+        "commit": "736757cc5621f355776908c81e4dfe0c77b22bfd",
+        "subject": "test(dolphin): update CIR+ source contract for alignas(64) target cache, BctrLink, s_accurate_fprf, and chained FPRF-elim",
+        "role": "reviewed",
+        "productPaths": 1
+      },
+      {
+        "commit": "162eb2e9754246ad3c00ec3b8bbbd9ff65ad13e2",
+        "subject": "chore(melonx): sync preparedMembers digests in dma-core-contract.json [melonx-dma-core]",
+        "role": "reviewed",
+        "productPaths": 1
+      },
+      {
+        "commit": "e949ccd07f416775c0ec9fbfc97e820258409f58",
+        "subject": "diag(azahar-metal): temporary rc83 post-rc82 GPU pass, shader-top, post-pass UV, barrier & memless/PSO probe [azahar-metal-core] [azahar-metal-checks]",
+        "role": "reviewed",
+        "productPaths": 12
+      },
+      {
+        "commit": "2e86690ab7e7a04829791440fdbd2240a729825f",
+        "subject": "Revert \"diag(s2arm): add 0538 temporary GPU attribution probe for shaders/formats/stores/copies/DLSS-M3 [s2arm-engine]\"",
+        "role": "reviewed",
+        "productPaths": 1
+      },
+      {
+        "commit": "d39799ac22b60467f007caf8e00b8609d82efc88",
+        "subject": "chore(dolphin): pin verified DolphinCore 736757cc5 (4 CIR+ structural commits, run 52027592384) and record Seg 73 IPA 982 audit [skip ci]",
+        "role": "reviewed",
+        "productPaths": 1
+      },
+      {
+        "commit": "debfa093d24af09873aadd98c54dcf25d9118f1f",
+        "subject": "perf(s2arm): add 0539 Fair idle 3-worker prewarm and Fair urgent par2 (Seg 78)",
+        "role": "reviewed",
+        "productPaths": 1
+      },
+      {
+        "commit": "2f95d0bc6d3e33e9c3b6084a55cb1557e017418a",
+        "subject": "fix(azahar-metal): use named ProbeBarrierStats4 type in mtl_scheduler.h [azahar-metal-core] [azahar-metal-checks]",
+        "role": "reviewed",
+        "productPaths": 1
+      },
+      {
+        "commit": "f125177eff7724b481050c6c6dfba2ee414d99d7",
+        "subject": "perf(s2arm): add 0540 bounded read-ahead recovery and zone-entry wake (Seg 78)",
+        "role": "reviewed",
+        "productPaths": 1
+      },
+      {
+        "commit": "dfe0ec10544d87f5ec7166ac1cc41443839d27ff",
+        "subject": "perf(s2arm): add 0541 DLSS-M3 residency set and precommit handoff (Seg 78) [s2arm-engine] [s2arm-shader-checks]",
+        "role": "reviewed",
+        "productPaths": 1
+      },
+      {
+        "commit": "02c28295476796a8ded940beed91a6b4d1ef4510",
+        "subject": "chore(melonx): pin Segment 82 verified core 162eb2e97 (run 52027769760) and update task board [skip ci]",
+        "role": "recipe",
+        "productPaths": 0
+      },
+      {
+        "commit": "8660fd9654bda9c980637d78c57d4fbba2658693",
+        "subject": "Merge origin/Claude (keep RPCS3 a22640dd2 and MeloNX pin 162eb2e97) [skip ci]",
+        "role": "reviewed",
+        "productPaths": 10,
+        "merge": true
+      },
+      {
+        "commit": "fb3117deca0b5e69b047e04368ce8f2267875c73",
+        "subject": "chore(azahar-metal): pin temporary rc83 probe (2f95d0bc6, run 52028897928) and record Seg 87 IPA 982 validation [skip ci]",
+        "role": "reviewed",
+        "productPaths": 1
+      },
+      {
+        "commit": "315cbddc0dd62f642515cbab4a0f2bbbb8d8f086",
+        "subject": "fix(s2arm): add missing rb_warm_idle_level forward declaration in 0539",
+        "role": "reviewed",
+        "productPaths": 1
+      },
+      {
+        "commit": "b59d8eb7f8687ad69843360ea71574179b926463",
+        "subject": "perf(melonx): hold 120 Hz ProMotion display cadence via CADisplayLink to halve VSync quantization judder",
+        "role": "reviewed",
+        "productPaths": 1
+      },
+      {
+        "commit": "3c22e1c89f0deb9ba4520c135b995f2e58d377e3",
+        "subject": "perf(melonx): tier guest thread QoS (p47 host render/GPU, p45 frame guest, p37 audio/taskgraph) to end P-core starvation",
+        "role": "reviewed",
+        "productPaths": 1
+      },
+      {
+        "commit": "13ec920b2d16158bf11bd194369eb3cb92b79ac9",
+        "subject": "perf(melonx-metal): cut NoteGuestFlushWaits latency (2 frames in flight, skip GPU flag on CPU memmove copies, immediate compute-write strict sync) [melonx-dma-core]",
+        "role": "reviewed",
+        "productPaths": 5
+      },
+      {
+        "commit": "1f1f7d1b67f970c5a4b857b3e149e9b1bc1fc077",
+        "subject": "feat(ra): expand disc formats, live catalogue sync, library matcher, and manual picker [beetle-metal-checks] [desmume-metal-checks]",
+        "role": "reviewed",
+        "productPaths": 32
+      },
+      {
+        "commit": "303085898759208ce1665586f335001d32403cc6",
+        "subject": "Merge remote-tracking branch 'origin/Claude' into Claude",
+        "role": "recipe",
+        "productPaths": 0,
+        "merge": true
+      },
+      {
+        "commit": "6f9856d8f1f6556c74045d5b955acde87ed97b12",
+        "subject": "test(melonx-metal): check bit 0 of out_ended_render_pass in buffer_copy_ex probes (bit 1 is CPU memmove fast path)",
+        "role": "reviewed",
+        "productPaths": 1
+      },
+      {
+        "commit": "d3796ea7efd7cd36154b8be3da3e52ece7f58ab9",
+        "subject": "chore(melonx): sync Option 2 preparedMembers digests in dma-core-contract.json [melonx-dma-core]",
+        "role": "reviewed",
+        "productPaths": 1
+      },
+      {
+        "commit": "c20c318340a585b4d1de367552a28c06c0843f3c",
+        "subject": "chore(s2arm): pin 0539-0542 (Seg 78 + Issue #184 button toggle, run 52030641936) [skip ci]",
+        "role": "reviewed",
+        "productPaths": 2
+      },
+      {
+        "commit": "c850b196bdc2e3fb3222a0a9576a81f849b2c6cf",
+        "subject": "chore(melonx): pin Option 2 verified core d3796ea7e (run 52032698759) and update task board [skip ci]",
+        "role": "recipe",
+        "productPaths": 0
+      },
+      {
+        "commit": "7df669494cc08e529e43824298cddd168977df54",
+        "subject": "feat(recording): add shared zero-copy hardware 60 fps ReplayKit recorder in rewind_translation",
+        "role": "sourceOnly",
+        "productPaths": 8
+      },
+      {
+        "commit": "644d611b4d25ebff36eb0d70e10608acf651ef63",
+        "subject": "refactor(dolphin): delegate recording to shared zero-copy 60 fps recorder without 2x resolution cap",
+        "role": "sourceOnly",
+        "productPaths": 9
+      },
+      {
+        "commit": "a98be685604354eef7527d571fb2b49b7c702946",
+        "subject": "feat(recording): wire shared zero-copy 60 fps recorder menu and teardown into all 9 remaining engines",
+        "role": "sourceOnly",
+        "productPaths": 13
+      },
+      {
+        "commit": "0fe6b4888f46b97772895634f34299e2df4f4fe7",
+        "subject": "chore(delivery): add draft manifest 983 [skip ci]",
+        "role": "recipe",
+        "productPaths": 0
+      },
+      {
+        "commit": "0643c19fb85ce474777fdbd8d0446469ff05ca38",
+        "subject": "chore(delivery): keep only NS2Pro in retained.s2arm for draft 983 [skip ci]",
+        "role": "recipe",
+        "productPaths": 0
+      }
+    ],
+    "deferred": {
+      "7df669494cc08e529e43824298cddd168977df54": [
+        "lib/services/storage/storage_roots.dart",
+        "packages/rewind_translation/Tests/RBVideoRecordingControllerTests.m",
+        "packages/rewind_translation/ci/project.yml",
+        "packages/rewind_translation/ios/Classes/Public/RewindTranslation.h",
+        "packages/rewind_translation/ios/Classes/Recording/RBRecordingMenuViewController.m",
+        "packages/rewind_translation/ios/Classes/Recording/RBVideoRecordingController.m",
+        "packages/rewind_translation/ios/rewind_translation.podspec",
+        "test/rewind_translation_test_boundary.m"
+      ],
+      "644d611b4d25ebff36eb0d70e10608acf651ef63": [
+        "lib/l10n/dolphin_extended_locale.dart",
+        "lib/l10n/dolphin_import_locale.dart",
+        "packages/dolphin_internal_bridge/ci/RecordingControllerTests.mm",
+        "packages/dolphin_internal_bridge/ci/SessionMenuTests.mm",
+        "packages/dolphin_internal_bridge/ci/test_session_ui.rb",
+        "packages/dolphin_internal_bridge/ios/Classes/DolphinInternalBridgePlugin.mm",
+        "packages/dolphin_internal_bridge/ios/Classes/DolphinRecordingController.mm",
+        "packages/dolphin_internal_bridge/ios/Classes/DolphinRecordingTimeline.h",
+        "test/dolphin_recording_timeline_test.py"
+      ],
+      "a98be685604354eef7527d571fb2b49b7c702946": [
+        "packages/armsx2_internal_bridge/ios/Classes/Armsx2InternalBridgePlugin.mm",
+        "packages/armsx2_internal_bridge/ios/Classes/Armsx2SessionMenu.mm",
+        "packages/azahar_metal_internal_bridge/ios/Classes/AzaharMetalInternalBridgePlugin.mm",
+        "packages/beetle_metal_internal_bridge/ios/Classes/BeetleMetalInternalBridgePlugin.mm",
+        "packages/desmume_metal_internal_bridge/ios/Classes/DesmumeMetalInternalBridgePlugin.mm",
+        "packages/libretro_internal_bridge/ios/Classes/LibretroSession.m",
+        "packages/melonx_internal_bridge/ios/Classes/MeloNXMetalSessionViewController.swift",
+        "packages/melonx_internal_bridge/ios/Classes/MeloNXSessionMenu.swift",
+        "packages/rpcs3_internal_bridge/ios/Classes/Rpcs3InternalBridgePlugin.mm",
+        "packages/rpcs3_internal_bridge/ios/Classes/Rpcs3SessionMenu.mm",
+        "packages/s2arm_engine_bridge/ios/Classes/S2ArmSessionMenu.m",
+        "packages/xenia_internal_bridge/ios/Classes/XeniaInternalBridgePlugin.mm",
+        "packages/xenia_internal_bridge/ios/Classes/XeniaSessionMenu.mm"
+      ]
+    },
+    "effective": {
+      "assets/systems/pspminis.json": {
+        "mode": "100644",
+        "gitBlob": "919ec7660a8846b971e952173ad8cdda729afd02",
+        "sha256": "fb4d7e424003d46d2bfdb59b5548bd26a0d196683508d27e0763361435fa98ed"
+      },
+      "assets/systems/satellaview.json": {
+        "mode": "100644",
+        "gitBlob": "a51cf3284ae01ee4aebd1bf4cdf69f0fe66284b4",
+        "sha256": "312a8944e768959be91f4f480322f90fe72b3eff8852a46515e19f125367a17e"
+      },
+      "build-utils/azahar_metal/core-pin.json": {
+        "mode": "100644",
+        "gitBlob": "6d7550787aafb820d933ab95c38e79919567caa6",
+        "sha256": "46d220bfbc984111e79d822425f96da5a7b8ff0e9632e5010bfc835354cae220"
+      },
+      "build-utils/beetle_metal/core-pin.json": {
+        "mode": "100644",
+        "gitBlob": "8e3fc79694c60f461b8ae22b4dd6ea2cabb9616c",
+        "sha256": "4156247d9b88e9e349f6d7c501d910f29d99de07a87e93c74049b7c89902b2d4"
+      },
+      "build-utils/desmume_metal/core-pin.json": {
+        "mode": "100644",
+        "gitBlob": "69d3156b893d00731c552881732880c59f4a392f",
+        "sha256": "664de5f6909a4f373ad14e8f40087510b45994acd46bdb74f8ffab32659b8792"
+      },
+      "build-utils/dolphin/core-pin.json": {
+        "mode": "100644",
+        "gitBlob": "7b5ad67bce8c64f279115b7cbce3ff0f737c7cc4",
+        "sha256": "20d91e3dfb482324e136ab65138bac2f6a4f837854d331e49c9d62e56dc00aa9"
+      },
+      "build-utils/melonx/adapt_cold_bindless_array_and_pool_release.py": {
+        "mode": "100644",
+        "gitBlob": "51e11cac65c2a76a2977a0fd59fb931d3e35ec3e",
+        "sha256": "5ae2c6e00d481e733f4be1a6e44124e91916f40d55d3379530cad8e0ecb604da"
+      },
+      "build-utils/melonx/adapt_ram_consolidation_gc_and_teardown.py": {
+        "mode": "100644",
+        "gitBlob": "ecb73b223ce71e4207e5dd1d70062668ae7b21d2",
+        "sha256": "497425327462b23ae97ba251ea56f48e2e66479815f2fad1a5bc95e71395596e"
+      },
+      "build-utils/melonx/dma-core-contract.json": {
+        "mode": "100644",
+        "gitBlob": "0f8727dfbc5574c27c82dc0384c378e85953fedc",
+        "sha256": "fb075045683edd8c0e7cc6d48fce97983389864e67828b391e641da7f6e6bb3d"
+      },
+      "build-utils/rpcs3/canonical-source.json": {
+        "mode": "100644",
+        "gitBlob": "e66018d88a9d44739d805b5975aaac9dc179be8a",
+        "sha256": "589b050f34d94d86ea927221d09bb34c4f1cab84ba71785fdef57dd38e2e477e"
+      },
+      "build-utils/rpcs3/core-build.json": {
+        "mode": "100644",
+        "gitBlob": "03c566476422719dc5efb55b5eb67f024cad46ff",
+        "sha256": "93b95fc7a22d7b7f1b208f6e5be6bcd5685c7167cc67f99a1b84a4e792dfd4eb"
+      },
+      "build-utils/rpcs3/core1000-delta.json": {
+        "mode": "100644",
+        "gitBlob": "bbb538a31cd897717753f05432dcb4d0946adefc",
+        "sha256": "5e51b4111f7583d55661fc94d5313e02f97fb0c7374461feaa18d3c43c887e10"
+      },
+      "build-utils/rpcs3/core1000-delta.patch": {
+        "mode": "100644",
+        "gitBlob": "a94320c46de144ccf50dae336ecb331526317af0",
+        "sha256": "5dffa682461d4cabd5e8d8ae39423d57762974b224fc83ba6517de451a1fe877"
+      },
+      "build-utils/rpcs3/core1000-from-999.patch": {
+        "mode": "100644",
+        "gitBlob": "6590870531b694f2962bf47de1466c900bfcee69",
+        "sha256": "a2215b68ae3591e12f51b2e2a4c0bd921243d3b15d46c55765a654a2e3790d03"
+      },
+      "build-utils/rpcs3/embedded-core.patch": {
+        "mode": "100644",
+        "gitBlob": "5cd9ce9ccd2b81862b6b164236d3e0b7d0d8948a",
+        "sha256": "9208807c812024823037fd8ab5eedb195d0cbba54f8367adfcb6421273d8faa2"
+      },
+      "build-utils/rpcs3/metal-wip-from-999.patch": {
+        "mode": "100644",
+        "gitBlob": "6590870531b694f2962bf47de1466c900bfcee69",
+        "sha256": "a2215b68ae3591e12f51b2e2a4c0bd921243d3b15d46c55765a654a2e3790d03"
+      },
+      "build-utils/s2arm/engine-pin.json": {
+        "mode": "100644",
+        "gitBlob": "b79673bf26a93c3a6345d7cb8cbe2e3d740df4be",
+        "sha256": "b5424dca3c4c20d9ce0b18a445bfe5f1ac79d134df2c4a6b8a43dd0057f0f258"
+      },
+      "build-utils/s2arm/engine/README.md": {
+        "mode": "100644",
+        "gitBlob": "73e61c783959905856794fa9ecabcd811d81df45",
+        "sha256": "e9ef4a010866fab08911b36e246444cadaaeb257ed4de1d38ad8bb8c710831c1"
+      },
+      "build-utils/s2arm/engine/patches/0538-temp-gpu-attribution-probe.patch": null,
+      "build-utils/s2arm/engine/patches/0539-prewarm-fair-idle-3w-and-urgent-fair-par2.patch": {
+        "mode": "100644",
+        "gitBlob": "55e9377c0b92395ee0d06bb8ad3318eb781471a4",
+        "sha256": "9e14880b18f548c25693edc2f19760706dbe67630b297a92a6f4ab77ff2e96c4"
+      },
+      "build-utils/s2arm/engine/patches/0540-texture-readahead-recovery-and-zone-wake.patch": {
+        "mode": "100644",
+        "gitBlob": "083d50db0ebacf92b435cbe6f98a28cffbe5d7f2",
+        "sha256": "c2a1fbf37efe4d76d2ea7eb30c91010402bff20f95f3069c768ff2be082e12b5"
+      },
+      "build-utils/s2arm/engine/patches/0541-dlss-m3-residency-and-precommit-handoff.patch": {
+        "mode": "100644",
+        "gitBlob": "d16e2d7a3c87c32e0c643c1b470c197cbd2520d7",
+        "sha256": "57c6365160479ebbffe227ec24f3b5f2a777c07cec18f1da9cb8ad94a5c91a5b"
+      },
+      "build-utils/s2arm/engine/patches/0542-vpad-button-toggle.patch": {
+        "mode": "100644",
+        "gitBlob": "df75667bd7f8575d8ad3c354155f09fa38333afd",
+        "sha256": "0d899448f272ae12aebd08131984ba33b831289d3c82b605342f4494f8c19b48"
+      },
+      "lib/data/datasources/sqlite_service.dart": {
+        "mode": "100644",
+        "gitBlob": "1a6df6acbd4e8f190df8168c6914d9f38c3b59b5",
+        "sha256": "abe28bb1301813dadd3facf5e531d29ad67886e6ef2f2c2ebeebfde7634117b0"
+      },
+      "lib/l10n/ra_recognition_locale.dart": {
+        "mode": "100644",
+        "gitBlob": "4f90619ae22ef972f53e2937a4c405411e041e30",
+        "sha256": "13ca0de4c52e4c5e7bd73d88d7c97abf4718f430f890246751f667309d6e21eb"
+      },
+      "lib/providers/retro_achievements_provider.dart": {
+        "mode": "100644",
+        "gitBlob": "a73c77d2785bc48d3a310a0ac954a4d7c7358f56",
+        "sha256": "9031f34ac0f88d1cd560ed7ccb029be144ae5cbbebddb1187f7397f18f44a57d"
+      },
+      "lib/repositories/retro_achievements_repository.dart": {
+        "mode": "100644",
+        "gitBlob": "aa30c3addcbd660d64826e2b6de548511a0e3ab4",
+        "sha256": "dc124935d97d6aec0797ba5b09549a8d0de1c75c520ce6493d55b902a982d514"
+      },
+      "lib/screens/game_screen/game_details_card/dialogs/game_achievements_dialog.dart": {
+        "mode": "100644",
+        "gitBlob": "6cd40efbe0c2deeaa288f731d17b559b00a3c73b",
+        "sha256": "f26c677f1b4662254c0483464729041b69dfe6b5e61456c8eef587434b430e57"
+      },
+      "lib/screens/game_screen/game_details_card/dialogs/ra_match_picker_dialog.dart": {
+        "mode": "100644",
+        "gitBlob": "9ce57dd64bfe305ff0dfc5cd0d977c364d2bd52b",
+        "sha256": "a7709cfdecd48414609e1caa2e9b2949b40d5e3ca086a4e0a6cd03073020b13b"
+      },
+      "lib/screens/game_screen/game_details_card/game_details_card_list.dart": {
+        "mode": "100644",
+        "gitBlob": "d4a0a461bfe700f83592b792a3025bdd00f0cf07",
+        "sha256": "107a7cb32c0d9ac47ce96392cf683d282c844329774bf33ba9182a89ef6e5247"
+      },
+      "lib/screens/game_screen/game_details_card/tabs/game_details_achievements_tab.dart": {
+        "mode": "100644",
+        "gitBlob": "d419744c2793e97e964bb50eb801ea69f3803635",
+        "sha256": "f33c6fbbcb3b08594d15c741a161e1cac9b31b0d38e5e81be55013a6761fcbc4"
+      },
+      "lib/screens/game_screen/game_details_card/tabs/ra_identity_note.dart": {
+        "mode": "100644",
+        "gitBlob": "0e2d5764442c52bc39d520e59072f8c6e0c77b71",
+        "sha256": "1528d62688811485671cfbdabf93f35bd30910db42a1221e62a7017ab65accdd"
+      },
+      "lib/screens/retro_achievements_screen/ra_session_settings.dart": {
+        "mode": "100644",
+        "gitBlob": "dc923e5813232f28b26a305deb4eb100c8eeed23",
+        "sha256": "3dc31174d13937ee80270e4737cf583c928af7072770ef2c232e69793ccdc7b6"
+      },
+      "lib/services/archive_service.dart": {
+        "mode": "100644",
+        "gitBlob": "ddb4f5756d344032adec2091d21e4a702cdd463b",
+        "sha256": "a3f28b12f18ad4f9f5c8c6624909a8ed93d8e2fcfc1a6443dbac89a9d771edf2"
+      },
+      "lib/services/beetle_metal_internal_service.dart": {
+        "mode": "100644",
+        "gitBlob": "8472489a15f3ef1b81cf0237adae8420dfb12644",
+        "sha256": "ccca38a09a3befb73232756a17f7f42863eb7050e1e5e558338fce90209e0bf9"
+      },
+      "lib/services/json_config_service.dart": {
+        "mode": "100644",
+        "gitBlob": "9871410d77abf7029fe3c9965affdafeeb3cf0c8",
+        "sha256": "1adaf3f54f40824bf3f691ece90e51aab59f33361d69bb8c58f05f443b3997e3"
+      },
+      "lib/services/ra_catalogue_service.dart": {
+        "mode": "100644",
+        "gitBlob": "59c5104b06f45a77fc26f2b6b26b7a13c77a6a8e",
+        "sha256": "7bfa673f8ee2bd4b6c97f204fc26eb1bcb1ec096239258e417fadc71b5d08b94"
+      },
+      "lib/services/ra_library_match_runner.dart": {
+        "mode": "100644",
+        "gitBlob": "68a1eae240c7801d56d97a31cb710b451e380acc",
+        "sha256": "948d454c168b94722db8b171f7c9590ce2ba7d471a08d15b8dce1286912eaaeb"
+      },
+      "lib/services/retro_achievements_helper.dart": {
+        "mode": "100644",
+        "gitBlob": "fdcd780326f6ad408e411d14265d7bad6e6c5f57",
+        "sha256": "65437a63d1f94a3a2b1037ebe6bec8677946f9e65cfd6306cdd02149877584d6"
+      },
+      "lib/services/retro_achievements_identity.dart": {
+        "mode": "100644",
+        "gitBlob": "fb5ff1ae7a86a8471baa8612054db1f01ee01219",
+        "sha256": "e8846b14542d160d6fc5e3bc75ae0e21b127035e22f68ed088590205e39e1f63"
+      },
+      "lib/services/retro_achievements_service.dart": {
+        "mode": "100644",
+        "gitBlob": "37cefd8b50a7bddd8c4604bde5a010af47867065",
+        "sha256": "c98d47420f996cf8d948eaacfe4a46d4edb710b04f7363c3279d51bfbbb63401"
+      },
+      "lib/services/retro_achievements_session_service.dart": {
+        "mode": "100644",
+        "gitBlob": "bb39467732ddb9e9ad7e314c1b4175245aee8edc",
+        "sha256": "4fbd534eeb9b0b307c9904749e0bdb83b02db8e6903e4b7c4db4eaf3642ff64d"
+      },
+      "lib/services/retroachievements_hash_service.dart": {
+        "mode": "100644",
+        "gitBlob": "2d7c60724bd77b92148b5e352d8721f1ee15b926",
+        "sha256": "7ecbe54c6a963d1fa24b2416bb5120fedd58c44eab31c586ee593ab14a2787b8"
+      },
+      "lib/utils/optimized_md5_utils.dart": {
+        "mode": "100644",
+        "gitBlob": "96779cd6f6ed9bee3ac9f5370123f612a77c17e0",
+        "sha256": "146ec89eb8c508bcbc0c35393ce6d1fd3afea0ab0ee55055e777d824eb2cea7a"
+      },
+      "native/azahar_metal/renderer_metal/mtl_master_semaphore.h": {
+        "mode": "100644",
+        "gitBlob": "6f835cac1d0ceb7bd1cc364464ecfe2add4408b1",
+        "sha256": "986088fe057650aa88babca06772cfb8f0e20f8f9ab1ab48bb2182ab32792026"
+      },
+      "native/azahar_metal/renderer_metal/mtl_master_semaphore.mm": {
+        "mode": "100644",
+        "gitBlob": "23d090fd1c05ae8f43b90255cdb6812b41a33686",
+        "sha256": "c8f1b419ce6b9729cda6190401464501e725b0b21b2228105f284a836127f9c1"
+      },
+      "native/azahar_metal/renderer_metal/mtl_pipeline_cache.h": {
+        "mode": "100644",
+        "gitBlob": "04f622366f20bf0dd2cb35762f5b71bcc938a101",
+        "sha256": "a847d9d26d37a8aa701bbf8da67dcf30d095551d4c20b53a0e9792e5df2f2159"
+      },
+      "native/azahar_metal/renderer_metal/mtl_pipeline_cache.mm": {
+        "mode": "100644",
+        "gitBlob": "51e52fb89e281c683886fbecf0faeb0c2a764501",
+        "sha256": "db7f2473776961fa5cf626fdadb78c3c3ef0bc52ea3580d3dd3ca9ce6efc69e1"
+      },
+      "native/azahar_metal/renderer_metal/mtl_rasterizer.h": {
+        "mode": "100644",
+        "gitBlob": "19c30bc9afee77a64cee1ab288725051a88a0475",
+        "sha256": "dd73f1e3488c6288285133fd302a15bfcb2b3303c83cedfa230025b909fae6f2"
+      },
+      "native/azahar_metal/renderer_metal/mtl_rasterizer.mm": {
+        "mode": "100644",
+        "gitBlob": "3c09872667578cf28fd3144070fa184121c1a527",
+        "sha256": "f699db937adef5dfb9544c8c5e131da7a8921439b2e1045b6aa65fb1ffda8c55"
+      },
+      "native/azahar_metal/renderer_metal/mtl_render_manager.h": {
+        "mode": "100644",
+        "gitBlob": "16c5adb85dd2b0f37138288f9fc00d291e912329",
+        "sha256": "24b8dc7965a8ceed64dffe8ccb800079c6f43b079c858647ec7df017a0690303"
+      },
+      "native/azahar_metal/renderer_metal/mtl_render_manager.mm": {
+        "mode": "100644",
+        "gitBlob": "bacfb43ee748e72abf61306ad06b9f2ece49e312",
+        "sha256": "77630a886a6615c0b47edbe6f78d408891b708cac6c2e7847cf24e1e87d16528"
+      },
+      "native/azahar_metal/renderer_metal/mtl_scheduler.h": {
+        "mode": "100644",
+        "gitBlob": "2b558dda76587393fb24d09f2bd679e8315825fe",
+        "sha256": "bf5dc69101fcdeda5aa9be2661b5a3e6f1f65a4c247c70f68ef0d5fd99e89c69"
+      },
+      "native/azahar_metal/renderer_metal/mtl_scheduler.mm": {
+        "mode": "100644",
+        "gitBlob": "0d442518d7ad764e94a10e11d4ccb93ed684dffe",
+        "sha256": "f23b00c67e7e639257a4a194cc98b39a44da591e9c2732906d37a138ac911e41"
+      },
+      "native/azahar_metal/renderer_metal/mtl_texture_runtime.h": {
+        "mode": "100644",
+        "gitBlob": "4d26d6c33bef3bfb114a4715de48624455c1abfc",
+        "sha256": "c874f96ba104e6b567270872ae821361174491c9127f0ad318d351d374dc9082"
+      },
+      "native/azahar_metal/renderer_metal/mtl_texture_runtime.mm": {
+        "mode": "100644",
+        "gitBlob": "eb626f0442932af51d07ad9651fc7d7a24ff93d9",
+        "sha256": "8d30539d150852670b43b53610373ea7e331ff67252c2bc9d5012edc1c8de18c"
+      },
+      "native/beetle_metal/presentation/mtl_presentation.h": {
+        "mode": "100644",
+        "gitBlob": "f9685cfb57002e5a4425e639477089d1c97b4f18",
+        "sha256": "03a3aecd3b9b27886deaff3d2f3f8a9e70cbb1118c4563d47970fa35568b5eb8"
+      },
+      "native/beetle_metal/presentation/mtl_presentation.mm": {
+        "mode": "100644",
+        "gitBlob": "df4e9ab1b2735a1a7c09eb1a65d9303b685c40ff",
+        "sha256": "6d54556d344bf800124c9217feaf4eaaa6eaa206607f58feb924f4eccd6a91c5"
+      },
+      "native/beetle_metal/rhi_metal/mtl4_context.h": {
+        "mode": "100644",
+        "gitBlob": "3e425b2e3c500f299a9e9661f0baa29aba281a54",
+        "sha256": "3eda816ea4aa5d9aba59c6b09a49d92c35c9f12624cbd9a7edc62f816bb046dd"
+      },
+      "native/beetle_metal/shaders/psx_post_filters.metal": {
+        "mode": "100644",
+        "gitBlob": "4d097c64bc65611c40e0a8e322b63e48336ecec0",
+        "sha256": "afa0821ec335d796a0542f5223cc8012de9fb99fb38dbcf826d8b1d895804172"
+      },
+      "native/desmume_metal/core/DesmumeMetalCore.mm": {
+        "mode": "100644",
+        "gitBlob": "535649a288dea6eff1ed90246fc29eb34faa2c24",
+        "sha256": "ed05ba06984aa659d019db9d33a7d1a2212e381f40cae60af98d6309ca64776f"
+      },
+      "native/desmume_metal/presentation/mtl_presentation.h": {
+        "mode": "100644",
+        "gitBlob": "dde72d9ec56483277be7cd55ee0696460891292b",
+        "sha256": "ba6da5483f7c01f39f21c2782c4bf795570863edcd228ff4a9832e276bdd5283"
+      },
+      "native/desmume_metal/presentation/mtl_presentation.mm": {
+        "mode": "100644",
+        "gitBlob": "49bd3c28e1aaf2510ff96f059aba8db4638ecbb2",
+        "sha256": "60a4c8f607de71da93b5d4a26db2f2c08489aad244612fb5407face0f94afb7f"
+      },
+      "native/desmume_metal/rhi_metal/metal_render_3d.h": {
+        "mode": "100644",
+        "gitBlob": "d47a2fa8509cd25b072d0d394248f689b142df84",
+        "sha256": "26e39a6700569b31e3dd8fd4a91de5bf27955ecf43e1ac2b504d0a82e684d731"
+      },
+      "native/desmume_metal/rhi_metal/metal_render_3d.mm": {
+        "mode": "100644",
+        "gitBlob": "c5f31c037f80b0f06cfa049a8056b3ec56ce6003",
+        "sha256": "653c625423ca5bd162035d1bfe224dbe59fb0108cca6bad424cb4c0558b4b0c5"
+      },
+      "native/desmume_metal/rhi_metal/mtl4_context.h": {
+        "mode": "100644",
+        "gitBlob": "b6b1be52837049e22f87ca8e7ce69a2d655c3fc3",
+        "sha256": "ed81338d59768448affe846424e91605d0ca4b174a63d27fa60ed04aa8a0e7d4"
+      },
+      "native/melonx_metal/managed/MetalCounterEvent.cs": {
+        "mode": "100644",
+        "gitBlob": "b1d0d5e1887c3e21c816452949372cafb9b9051f",
+        "sha256": "1ab52a6d10be75d724b7f1b807f5f614bd66dd5dd6dc8a04136e576c671c736f"
+      },
+      "native/melonx_metal/managed/MetalPipeline.cs": {
+        "mode": "100644",
+        "gitBlob": "0a0d3172d8c809f2dcc11a1865f702e8abf8692a",
+        "sha256": "c186e0908ac87eacce04ff61867ad8dc2c0f2dc92568cc4a7328af872156f59a"
+      },
+      "native/melonx_metal/managed/MetalRenderer.cs": {
+        "mode": "100644",
+        "gitBlob": "4d46704da56dfd0c1bc6c8be7b00bedb085e249e",
+        "sha256": "a976c4003f061afd8928fbeca40b5c53267f39db0f113f9a8642fd7c8df39381"
+      },
+      "native/melonx_metal/rhi/src/rbx_metal_command.mm": {
+        "mode": "100644",
+        "gitBlob": "3047b61d5ac03132f2526e7f24039e7c9d8f7ed7",
+        "sha256": "e5d8661dcd4562b238c841e86c3e6bd0801f39317fd316b433c4e21a4946d08a"
+      },
+      "native/melonx_metal/rhi/src/rbx_metal_internal.h": {
+        "mode": "100644",
+        "gitBlob": "1a350331031d1ce771c3a9de640f231855c943e8",
+        "sha256": "ad4420e5060b0b99dc448f64b4c957dfcf3585bf57e4b62ae4520b2c8124516f"
+      },
+      "native/melonx_metal/rhi/src/rbx_metal_memory.mm": {
+        "mode": "100644",
+        "gitBlob": "6ec7705f29061942feacdbefa89f481f411aa507",
+        "sha256": "a485bd2c5c51db73b7939170d15944cc8505084a6defbdd182a50ab00c585f65"
+      },
+      "native/melonx_metal/tests/rbx_metal_rhi_probe.mm": {
+        "mode": "100644",
+        "gitBlob": "a4f45727ec37cc6f221aeaa38a6a826531072b07",
+        "sha256": "f606b4c478a45a0c104c0d3bb75f0651d721a5ce27b770634f221203755403b4"
+      },
+      "packages/beetle_metal_internal_bridge/ios/Classes/BeetleMetalAchievements.mm": {
+        "mode": "100644",
+        "gitBlob": "d3a48874ecd024a32f5419e21cce0745bdd39d77",
+        "sha256": "7be133a3742d5faccb8f1f65d61186487f4071922d933d450302e7f3e25602dc"
+      },
+      "packages/desmume_metal_internal_bridge/ios/Classes/DesmumeMetalAchievements.mm": {
+        "mode": "100644",
+        "gitBlob": "a2fcb9488d220c5589bbdcd23b85b2d8448c9a41",
+        "sha256": "fcef5d5781ef083690d93c095bc1a5b965c22e8c6017f76565f41c4a4cabeaf9"
+      },
+      "packages/dolphin_internal_bridge/core/iCubeCachedInterpreter.cpp.inc": {
+        "mode": "100644",
+        "gitBlob": "03d1dc5c987ba094f851524ed93e09dc2fb5db2f",
+        "sha256": "050625c79cd988072ce5682c5ff361ce81d23fbb517c61da7e84e9b968381eed"
+      },
+      "packages/dolphin_internal_bridge/core/iCubeCachedInterpreter.h.inc": {
+        "mode": "100644",
+        "gitBlob": "5524c05d62be76df75ed9833c68922a86eca4435",
+        "sha256": "4cd8779d3936652e51e0f05e20f92e58f324ee3e742202100ff730df79277d21"
+      },
+      "packages/dolphin_internal_bridge/core/iCubeCachedInterpreter_Disassembler.cpp.inc": {
+        "mode": "100644",
+        "gitBlob": "900c6a98b89f536646d61dfa6c221da0ffdf4110",
+        "sha256": "18e89dfddabf98dd7e6ac23f8c51a986398d426d862a041956eda640eb57f142"
+      },
+      "packages/libretro_internal_bridge/ios/Classes/LibretroAchievements.m": {
+        "mode": "100644",
+        "gitBlob": "04321a47f2b81d6df5dedbff0555d7d1380b245d",
+        "sha256": "ca1df54052399e0c1e49efe83c8d168b8e865450c13af55f5105330edb9e8e11"
+      },
+      "packages/libretro_internal_bridge/ios/Classes/RBDiscHashReader.c": {
+        "mode": "100644",
+        "gitBlob": "321fc0acc921230b320922f408c1e91dfa57c558",
+        "sha256": "b03438467f85339a36f16c0c15b6c223b9503a24eaa9b54505d6f794c1a27f71"
+      },
+      "packages/libretro_internal_bridge/ios/Classes/RBDiscHashReader.h": {
+        "mode": "100644",
+        "gitBlob": "9c3c07a103f83bfc7e1e183d54a1aa52c9fdf457",
+        "sha256": "c1fd2b370f6b0e935a19443925504e8d47a7f4f4b8a371750787c417dc2e4dea"
+      },
+      "packages/melonx_internal_bridge/ios/Classes/MeloNXMetalSessionViewController.swift": {
+        "mode": "100644",
+        "gitBlob": "51cb39c5df1fa93d2782fca4465dc8d6db95091b",
+        "sha256": "0e38ea01e2a441362fc4247a4a1086b288da2c616444d5aa12a18d33d199dc04"
+      },
+      "packages/melonx_internal_bridge/ios/Classes/MeloNXRuntimeAPI.swift": {
+        "mode": "100644",
+        "gitBlob": "0f55da2a2e24208324422b486a0317022775ddf5",
+        "sha256": "f17f8b531dc45742fc3818aae77be3e23dad96bf1615dd6610f6f1c1e42fdb9c"
+      },
+      "test/dolphin_metal_shutdown_test.py": {
+        "mode": "100644",
+        "gitBlob": "6fe92d2ce1179c74292c689d1a88e4c0e72b7052",
+        "sha256": "ca48efd389436ab0ee930aac3340b052428e6ae45f19b13299c433c07ed81e66"
+      },
+      "test/localization_12_locale_coverage_test.py": {
+        "mode": "100644",
+        "gitBlob": "af3849cfec8aa5233ccd8aa9a7b68827709c8ad6",
+        "sha256": "83d002ba023eb7d392d40d118ddfaad2b0b24aa4015aede5c152c9d2a856029d"
+      },
+      "test/melonx_perf_journal_test.py": {
+        "mode": "100644",
+        "gitBlob": "2ed6e7407a597e3911ccd55cc2e1276a2159b592",
+        "sha256": "5ab35d374a799bd61d8b73f8413e8133a442b6c7aba7c20df0e23262054af9b1"
+      },
+      "test/neo_swap_core_pin_test.py": {
+        "mode": "100644",
+        "gitBlob": "787e904ad38ce1f10f7fb95283515fe94d6d5a64",
+        "sha256": "66ab237b449e2c52ba82b84e2213fa7f62ffb0a63cb6993d9d32ef2bcd06d253"
+      },
+      "test/ra_disc_hash_reader_test.py": {
+        "mode": "100644",
+        "gitBlob": "d7c038b57997dfd21066cad42157b005cdc1c581",
+        "sha256": "c57563d66f35a915884b99ca025433ebbdc33708baf191dedec9fe449b762507"
+      },
+      "test/retro_achievements_identification_test.dart": {
+        "mode": "100644",
+        "gitBlob": "b1477406effc20cc18dfc3e61cdd2ed1f2851982",
+        "sha256": "3ea5d8ce4442a0437c56d5fec5b0b7b7a99767e8ea76700103162efb6808acea"
+      },
+      "test/rpcs3_lever_comparison920_test.py": {
+        "mode": "100644",
+        "gitBlob": "b69740b24e867974e0b6ca3207812b8408af9361",
+        "sha256": "861697e1092264f58d4ba529220f21d7b8ed2ad06b59fcbaecdbf4f825dba5c7"
+      },
+      "test/rpcs3_zcull_watched919_test.py": {
+        "mode": "100644",
+        "gitBlob": "b601efc5774b6a5d0d3420d772d55e37b2ee040d",
+        "sha256": "d4083440b03b60bbfb43f9e7db83c25d79c75501d310fd8c26da0ef865193715"
+      }
+    },
+    "restore": {
+      "build-utils/maintenance/actions-cleanup-2026-11-10-followup.json": null,
+      "build-utils/maintenance/actions-cleanup-2026-11-10.json": null,
+      "build-utils/maintenance/actions-cleanup-2026-11-13-bulk.json": null,
+      "build-utils/maintenance/actions-cleanup-2026-11-23-pass2.json": null,
+      "build-utils/maintenance/actions-cleanup-2026-11-23.json": null,
+      "build-utils/maintenance/cleanup_actions.py": {
+        "mode": "100644",
+        "gitBlob": "d9d9eebd0b5f280598442a336aaf958cc9d033b6",
+        "sha256": "9e491611b6146032815aac0b8934e6edbdbc14e2f817350c006e7e8541773b97"
+      },
+      "build-utils/melonx/metal-archive/README.md": null,
+      "build-utils/melonx/metal-archive/moltenvk-v1.4.2-binary-archives.patch": null,
+      "build-utils/s2arm/engine/benchmarks/README.md": null,
+      "build-utils/s2arm/engine/benchmarks/coreml/IOSApp.swift": null,
+      "build-utils/s2arm/engine/benchmarks/coreml/Main.swift": null,
+      "build-utils/s2arm/engine/benchmarks/coreml/ReconstructionBench.swift": null,
+      "build-utils/s2arm/engine/benchmarks/coreml/model/README.md": null,
+      "build-utils/s2arm/engine/benchmarks/coreml/model/ReconstructionProbe.manifest.json": null,
+      "build-utils/s2arm/engine/benchmarks/coreml/model/ReconstructionProbe.mlpackage/Data/com.apple.CoreML/model.mlmodel": null,
+      "build-utils/s2arm/engine/benchmarks/coreml/model/ReconstructionProbe.mlpackage/Data/com.apple.CoreML/weights/weight.bin": null,
+      "build-utils/s2arm/engine/benchmarks/coreml/model/ReconstructionProbe.mlpackage/Manifest.json": null,
+      "build-utils/s2arm/engine/benchmarks/coreml/model/ReconstructionProbe960x540.manifest.json": null,
+      "build-utils/s2arm/engine/benchmarks/coreml/model/ReconstructionProbe960x540.mlpackage/Data/com.apple.CoreML/model.mlmodel": null,
+      "build-utils/s2arm/engine/benchmarks/coreml/model/ReconstructionProbe960x540.mlpackage/Data/com.apple.CoreML/weights/weight.bin": null,
+      "build-utils/s2arm/engine/benchmarks/coreml/model/ReconstructionProbe960x540.mlpackage/Manifest.json": null,
+      "build-utils/s2arm/engine/benchmarks/coreml/model/generate_probe.py": null,
+      "build-utils/s2arm/engine/benchmarks/coreml/model/requirements.txt": null,
+      "build-utils/s2arm/engine/benchmarks/coreml/run_macos.sh": null,
+      "build-utils/s2arm/engine/benchmarks/ga.c": null,
+      "build-utils/s2arm/engine/benchmarks/ga_guard.c": null,
+      "build-utils/s2arm/engine/benchmarks/push_bench.c": null,
+      "build-utils/s2arm/engine/benchmarks/push_selective.c": null,
+      "build-utils/s2arm/engine/benchmarks/rid_bench.m": null,
+      "build-utils/s2arm/engine/benchmarks/run_coreml.py": null,
+      "build-utils/s2arm/engine/benchmarks/ubo_bench.c": null,
+      "build-utils/s2arm/engine/benchmarks/ubo_guard.c": null,
+      "lib/l10n/dolphin_extended_locale.dart": {
+        "mode": "100644",
+        "gitBlob": "caebe51c5092090e67db24aa4d4998b6db1a7a4d",
+        "sha256": "0e14b480e39407bfe19fa93acf75ac6fcd7ab0914d1e1e75a2c84afc42e81849"
+      },
+      "lib/l10n/dolphin_import_locale.dart": {
+        "mode": "100644",
+        "gitBlob": "009b55cdbddb79166094b4e6d58454be761f1f53",
+        "sha256": "f5f633b2e77acaeb07df30a1a0a2585465139b373fbe3d21aac91d8b343b326e"
+      },
+      "lib/services/storage/storage_roots.dart": {
+        "mode": "100644",
+        "gitBlob": "43414d4eb9d0b278019d793ba18d6b4e46c1a811",
+        "sha256": "01980f9ef11778da17c27ecc07709616b87cff0b151341f1fc41be1d4792bec2"
+      },
+      "native/enhancements/catalogue/r/2026-11-16T2112Z.a85f516925ab/index.json.gz": {
+        "mode": "100644",
+        "gitBlob": "93c81ad2f4f9e33d61a61f57259ec8595c62ae12",
+        "sha256": "ef2f17505620e6e5c38154f2289196b3fdf69bc524991c83112ecfb7b956a7e8"
+      },
+      "native/enhancements/catalogue/r/2026-11-16T2139Z.d8b055350a6c/index.json.gz": {
+        "mode": "100644",
+        "gitBlob": "93c81ad2f4f9e33d61a61f57259ec8595c62ae12",
+        "sha256": "ef2f17505620e6e5c38154f2289196b3fdf69bc524991c83112ecfb7b956a7e8"
+      },
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/index.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-00.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-01.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-02.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-03.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-04.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-05.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-06.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-07.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-08.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-09.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-10.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-11.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-12.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-13.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-14.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-15.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-16.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-17.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-18.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-19.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-20.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-21.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-22.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-23.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-24.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-25.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-26.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-27.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-28.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-29.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-30.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/armsx2-31.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-00.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-01.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-02.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-03.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-04.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-05.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-06.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-07.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-08.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-09.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-10.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-11.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-12.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-13.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-14.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-15.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-16.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-17.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-18.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-19.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-20.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-21.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-22.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-23.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-24.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-25.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-26.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-27.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-28.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-29.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-30.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/dolphin-31.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-00.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-01.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-02.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-03.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-04.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-05.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-06.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-07.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-08.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-09.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-10.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-11.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-12.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-13.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-14.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-15.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-16.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-17.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-18.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-19.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-20.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-21.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-22.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-23.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-24.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-25.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-26.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-27.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-28.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-29.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-30.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/melonx-31.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-00.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-01.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-02.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-03.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-04.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-05.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-06.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-07.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-08.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-09.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-10.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-11.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-12.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-13.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-14.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-15.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-16.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-17.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-18.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-19.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-20.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-21.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-22.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-23.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-24.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-25.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-26.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-27.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-28.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-29.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-30.json.gz": null,
+      "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-31.json.gz": null,
+      "packages/armsx2_internal_bridge/ios/Classes/Armsx2InternalBridgePlugin.mm": {
+        "mode": "100644",
+        "gitBlob": "26ab8edb717d799712eaccadef97b281c4e4fe85",
+        "sha256": "ca5126f7c41a746f279be5fbb1e1e62634590f885393dad6511adb5c4528eb30"
+      },
+      "packages/armsx2_internal_bridge/ios/Classes/Armsx2SessionMenu.mm": {
+        "mode": "100644",
+        "gitBlob": "253085aa31cdb1252db5bb628de871854f61527a",
+        "sha256": "a11d283dfe27dcea0163a50d3a24274096131772ae66e73f78a50901cf503413"
+      },
+      "packages/azahar_metal_internal_bridge/ios/Classes/AzaharMetalInternalBridgePlugin.mm": {
+        "mode": "100644",
+        "gitBlob": "954da22c4572ed6c1bba1179ab6365975f776e24",
+        "sha256": "795e793c6c709b75ba4b5eba20f13e6320ba312b91f4b8976b6e0d87d930372a"
+      },
+      "packages/beetle_metal_internal_bridge/ios/Classes/BeetleMetalInternalBridgePlugin.mm": {
+        "mode": "100644",
+        "gitBlob": "468454f1cdfd0c53e4e1e43978e6a80a07b3891a",
+        "sha256": "3f9be81cfbfe8c86f9a2da40a5295c991641b132e28b8e2fb700d2b738e0fbd8"
+      },
+      "packages/desmume_metal_internal_bridge/ios/Classes/DesmumeMetalInternalBridgePlugin.mm": {
+        "mode": "100644",
+        "gitBlob": "271b7b93b837a0f8bd79c0d563c0fbe4bbbbd407",
+        "sha256": "2c89df118f098beddbcd6e5f47197bf67dff3b2f727c921879144ec0145d79d8"
+      },
+      "packages/dolphin_internal_bridge/ci/RecordingControllerTests.mm": {
+        "mode": "100644",
+        "gitBlob": "b81f380c888b8447dadd8c2431fa228388bf1f3d",
+        "sha256": "9e07176289b599500b11a6f94f301f2eddb44b69586a7a8d0f7a0843ee838475"
+      },
+      "packages/dolphin_internal_bridge/ci/SessionMenuTests.mm": {
+        "mode": "100644",
+        "gitBlob": "f69cdf88e765855c9fe84abc539929fd67cf5f92",
+        "sha256": "c4b243e9ea8d1c33eb18ff05cbdbac846d613014470e51bcbac82dad85249e5f"
+      },
+      "packages/dolphin_internal_bridge/ci/test_session_ui.rb": {
+        "mode": "100644",
+        "gitBlob": "f72b4bc51b2db96856d88c495985bbc0a1e46b73",
+        "sha256": "4ef365beb48f574f7fa3032a6ecbf157b86a4751109ca3ce768e411bc103a5db"
+      },
+      "packages/dolphin_internal_bridge/ios/Classes/DolphinInternalBridgePlugin.mm": {
+        "mode": "100644",
+        "gitBlob": "f9cbea1252b38cb32f8a55a2d909c8ea684c8917",
+        "sha256": "3eb92cae41ce2c79ad8d4d0bb566a6869a4562e259124d348fc2c3e7f47eb68e"
+      },
+      "packages/dolphin_internal_bridge/ios/Classes/DolphinRecordingController.mm": {
+        "mode": "100644",
+        "gitBlob": "ff0e17c24835499f8c2a66e87e341424d5368c4f",
+        "sha256": "2754e9f3cc30db9870f89311fe358e46a8be4b08dd6e9c4680fef0a49edcbd38"
+      },
+      "packages/dolphin_internal_bridge/ios/Classes/DolphinRecordingTimeline.h": {
+        "mode": "100644",
+        "gitBlob": "8922b02baa7a1c60a43933772b497db9b68f3bc2",
+        "sha256": "f0c980b2215b17c7278827f55cd9f2c556097cf0d7a3c44a94acf3ddfddf628b"
+      },
+      "packages/libretro_internal_bridge/ios/Classes/LibretroSession.m": {
+        "mode": "100644",
+        "gitBlob": "92967539efa1c509865a4569ffee04f1a50d8a80",
+        "sha256": "496842cbe7f32310aadcaba42fee05003fe6f96031284e7188c096526fc014fa"
+      },
+      "packages/melonx_internal_bridge/ios/Classes/MeloNXMetalSessionViewController.swift": {
+        "mode": "100644",
+        "gitBlob": "51cb39c5df1fa93d2782fca4465dc8d6db95091b",
+        "sha256": "0e38ea01e2a441362fc4247a4a1086b288da2c616444d5aa12a18d33d199dc04"
+      },
+      "packages/melonx_internal_bridge/ios/Classes/MeloNXSessionMenu.swift": {
+        "mode": "100644",
+        "gitBlob": "93812c034bfef892e43967499aa41e6c47d63690",
+        "sha256": "1a1fed7e10b221ab541e75160e552033a86c1c624099e1a38cb8ee8cb4e8f23b"
+      },
+      "packages/rewind_translation/Tests/RBVideoRecordingControllerTests.m": null,
+      "packages/rewind_translation/ci/project.yml": {
+        "mode": "100644",
+        "gitBlob": "153dc8f7fe84f529075d654104ca270b8d0b4cce",
+        "sha256": "2e79ab829f82c213ac3a5eefdf4a6888ea0d72ab449c8e5a3e8faa860e5304c3"
+      },
+      "packages/rewind_translation/ios/Classes/Public/RewindTranslation.h": {
+        "mode": "100644",
+        "gitBlob": "5ee80717e978213e46e3e8bf662b5347b5d2a41a",
+        "sha256": "a4cac08df7d0fafbcf68bbda212317e7d692fb8b9aa74699ad8c47681ab9106e"
+      },
+      "packages/rewind_translation/ios/Classes/Recording/RBRecordingMenuViewController.m": null,
+      "packages/rewind_translation/ios/Classes/Recording/RBVideoRecordingController.m": null,
+      "packages/rewind_translation/ios/rewind_translation.podspec": {
+        "mode": "100644",
+        "gitBlob": "bf42a4ef82ec4291c8bf3b596feb91aaeb392b45",
+        "sha256": "2b2b8d8032c23a3e912f40c2e637c763f7af94e08cc1645cd9c3c9bdd06d0f38"
+      },
+      "packages/rpcs3_internal_bridge/ios/Classes/Rpcs3InternalBridgePlugin.mm": {
+        "mode": "100644",
+        "gitBlob": "25a92b5f27e4daebcf4b407b3635b40e36fe47e7",
+        "sha256": "c4ca660e9f646a3630b1afe872275006927ddb9028b8255e67ec9112cf6430bc"
+      },
+      "packages/rpcs3_internal_bridge/ios/Classes/Rpcs3SessionMenu.mm": {
+        "mode": "100644",
+        "gitBlob": "28fe325e05b9fd3e3eef21405c63b54773601179",
+        "sha256": "6d9c9d525a65bcc050d72cd149ca0da64cd75bfb1415195ca8eb218718ec119a"
+      },
+      "packages/s2arm_engine_bridge/ios/Classes/S2ArmSessionMenu.m": {
+        "mode": "100644",
+        "gitBlob": "55c595de054ac04b1c553c217d8026fcfcde81c2",
+        "sha256": "9891f4af2646dbd67cf0c4953d9a096b2f7ab7739f3ebf16b8a0b5ddbffe6101"
+      },
+      "packages/xenia_internal_bridge/ios/Classes/XeniaInternalBridgePlugin.mm": {
+        "mode": "100644",
+        "gitBlob": "3db136862f862fc25d910515bb69dc7ae07711d0",
+        "sha256": "360d94aae971a6af42f97e015ea67557681b255cecca6a3b5d182de0902ebd18"
+      },
+      "packages/xenia_internal_bridge/ios/Classes/XeniaSessionMenu.mm": {
+        "mode": "100644",
+        "gitBlob": "1d9c9c74c2bfc537959700704fef0f1af5b1b8b9",
+        "sha256": "392ed13ccefddef056d499e22c2a2e9755ad7df803fa70d9cfd2d398b44b1719"
+      },
+      "source.json": null,
+      "test/actions_cleanup_test.py": {
+        "mode": "100644",
+        "gitBlob": "b45856faaeaea9078ae6f1fab4f4dc420b3c2704",
+        "sha256": "3436f073837177c60de87fa823bcd4c46a3f06e78e06636713ac7daa2d4b78b0"
+      },
+      "test/dolphin_recording_timeline_test.py": {
+        "mode": "100644",
+        "gitBlob": "d38198f3948c1ca9cdd6b6aa71b680816de29940",
+        "sha256": "142858be107bb79f8b78721dfc21fdbadca2dd3a19cd37673402ded94cd1fd85"
+      },
+      "test/melonx_metal_binary_archive/generate_shaders.py": null,
+      "test/melonx_metal_binary_archive/metal_probe.mm": null,
+      "test/melonx_metal_binary_archive/mvk_archive_test.cpp": null,
+      "test/melonx_metal_binary_archive/run_mvk.py": null,
+      "test/melonx_metal_binary_archive/run_probe.py": null,
+      "test/melonx_metal_binary_archive/shaders.spvz": null,
+      "test/rewind_translation_test_boundary.m": {
+        "mode": "100644",
+        "gitBlob": "81a412ec2c6caa994c6baf99b7e42ed610f42dd5",
+        "sha256": "14f9c8d015c1b673a7455e16ba265fdee3a58a0714d4fa324fc63df42e472c97"
+      }
+    },
+    "effectiveDigest": "70563b170bf54d795d450bb0df934e8e00393bc76c2b1c3c1cb89017f2154498",
+    "productFiles": 11992,
+    "embeddedRecipeInputs": {
+      "LICENSE.md": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+      "NOTICE.md": "335505a8a3d7b3be1d1df1b82c41d8c4a6402611e3abc0d8c71e7838498ca918",
+      "docs/CHEAT_CATALOG_SOURCES.md": "6e62409281ccb0c6ca157cc0db68deccebf1651d60938b28daec3b1e1a9cb231",
+      "docs/ENGINE_CORRESPONDING_SOURCES.md": "e4db97fd7dc85d5afd52117788c9b8f7cbc3264f7e944138fae2e0d7de47c747",
+      "docs/HD_TEXTURE_CATALOG_SOURCES.md": "182454c0f12215a3ccbfffd2fd881ca729f7e5e741854241166a86c4fbfce617",
+      "docs/HD_TEXTURE_SOURCES_AND_CREDITS.md": "058e36570f6b4b3e374ea790dad6d684192e65b526fe64dd7f40f09dda0c4041",
+      "docs/LEGAL_AND_CREDITS.md": "79dd3762237bc4b11b9a044d34c333d222aab12ac99b71f0d61e75fb89c467bd",
+      "docs/OVERLAY_SOURCES_AND_CREDITS.md": "9cea0bff5e483eaa284f7b29c6b0300cdcc6ebb004a99ef1e56a10518fd2e2a7",
+      "docs/PACKAGE_SOURCES_AND_LICENSES.md": "d00418de1fb5f420358bb7c41d2715bd9c86e198f348f8c04f17a6987ad2aab0",
+      "docs/PPSSPP_SOURCE_AND_LICENSE_AUDIT.md": "fbeced8b72541b2ba8aac27334f749c6f870aff7506b1efde8de6958ff600e2e",
+      "docs/SOURCE_CODE_ACCESS.md": "f25795a269c41c6f25c278adf54f2dc4bfa6b606211a2cb68cd4f6f1fb0c603e",
+      "docs/evidence/achievement-translation-declarations-2026-10-31.json": "c8edd7472b7944348e39499ef1d2a59cd4e8a9e91338c3d7da46c8baf582df6b",
+      "docs/evidence/engine-source-license-audit-2026-10-21.json": "866e0a743ddaa4881fd8428dbce235c252e0773fb58ddefaaf1cef364d7607fd",
+      "docs/evidence/modified-sources-since-0.0.8-2026-10-21.json": "18a2c562d9271554e54644aeea3c66e7b498c8e5761f3532f04e8f5be2d4e9e7",
+      "docs/evidence/package-sources-license-audit-2026-10-21.json": "348c5c7840a9262e095519b46aca8d632341ba82483c386a96653108f4a8b72c",
+      "docs/evidence/pocket-originals-declarations-2026-11-03.json": "37388cacfd4623de2d580476e6d5f48a50daf8af449c42aed75fb4a4164e5641",
+      "docs/evidence/ppsspp-source-license-audit-2026-10-21.json": "34d4df4576cac7a5c2a6b1e89bed95e98870165146e11b058fd624cf009946ce",
+      "docs/evidence/retro-achievements-session-declarations-2026-11-01.json": "7d341d4f57dfdfc4abe32a6b8f6845ba4d6236f32615fc0eed848c9b9679ad1e",
+      "docs/evidence/rewindbox-glacier-declarations-2026-11-02.json": "3c391df6cfc68f6ee4aa3691f8c4e8e2fcd37fc9d596060fbb7946ab7810c924",
+      "docs/evidence/rpcs3-retroachievements-declarations-2026-11-02.json": "12abf0d5396a77c8457da822d328bcee5d68338058afc848df51fc73ea15b876",
+      "docs/evidence/wiimmfi-playlist-declarations-2026-11-27.json": "6ae4f03fa3ef861f37262a3bcd948fbf8becae907ee05e1444957519975f9a01",
+      "docs/licenses/azahar/LICENSE.txt": "52b66866c785f554207a4685d3d6f5f067938050f61c4cdc0a05b4bf20c6e037",
+      "docs/licenses/azahar/externals/boost/LICENSE_1_0.txt": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566",
+      "docs/licenses/azahar/externals/cryptopp/LICENSE": "5bb6b564ac9bb3663c0d76d18dea5a3bcd863476870a95dd3806068d65c3c4f0",
+      "docs/licenses/azahar/externals/dds-ktx/LICENSE": "70c7fbd0f0df984c63a1ae6497b961745eb06672b8108d77c82af3498bf59d20",
+      "docs/licenses/azahar/externals/dynarmic/LICENSE.txt": "14ef8e5ce8e564bbbe28bc7a306de80c786124de34955b2b4e868cb64bbe9faa",
+      "docs/licenses/azahar/externals/dynarmic/externals/fmt/LICENSE": "07580f2a3b35709ce703d523f447b242f6dfec7582a8c0df102c7fa2849375f8",
+      "docs/licenses/azahar/externals/dynarmic/externals/mcl/LICENSE": "63343a4ec1a8ae9a0183dafe2663c1ea5a95eb583c1447ec2e93c9c9f02817ee",
+      "docs/licenses/azahar/externals/dynarmic/externals/oaknut/LICENSE": "8b689195ab4141a20f92a525d1f268893a1e44d51adf2fb5b4caec8769a33dbd",
+      "docs/licenses/azahar/externals/dynarmic/externals/robin-map/LICENSE": "11f2c685ba565a31aef1219f63a7a8845602c97bff70016b9e3278dfe51a2ec5",
+      "docs/licenses/azahar/externals/enet/LICENSE": "a29cd246638974da7c6edf423a0a69d4a6f7d759940b7cfa9a2bc3442ac3834c",
+      "docs/licenses/azahar/externals/faad2/faad2/COPYING": "d3baf3a54943cf12a994c85867a18dec84f810901b2f2878ddfd77efcc3c150f",
+      "docs/licenses/azahar/externals/fmt/LICENSE": "07580f2a3b35709ce703d523f447b242f6dfec7582a8c0df102c7fa2849375f8",
+      "docs/licenses/azahar/externals/inih/inih/LICENSE.txt": "9ae3b39e83e9158e44b67733baa3bb2d84e80efdcfb14a5820210a42c7abdf7f",
+      "docs/licenses/azahar/externals/libyuv/LICENSE": "2b2cc1180c7e6988328ad2033b04b80117419db9c4c584918bbb3cfec7e9364f",
+      "docs/licenses/azahar/externals/microtar/LICENSE": "235ac8c3e43c67ced4a89fad8af65dc9f92a7627e5ce3e0016627b7505ead0ae",
+      "docs/licenses/azahar/externals/nihstro/license.txt": "27506f579df456adae7c4cab1264c99c895177fa1c7aa9743ab1f3bf77a66ff5",
+      "docs/licenses/azahar/externals/oaknut/LICENSE": "8b689195ab4141a20f92a525d1f268893a1e44d51adf2fb5b4caec8769a33dbd",
+      "docs/licenses/azahar/externals/soundtouch/COPYING.TXT": "84c6d82dc7de80f5b73f231edfd3ddc5b53513908117452bfa37ea36bb4b7e0a",
+      "docs/licenses/azahar/externals/teakra/LICENSE": "84ac887a2ae105eacfb5aeb1921502ef91e0bd230bb2e6de3e8507f79177adf5",
+      "docs/licenses/azahar/externals/xxHash/LICENSE": "6ffedbc0f7878612d2b23589f1ff2ab15633e1df7963a5d9fc750ec5500c7e7a",
+      "docs/licenses/azahar/externals/zstd/COPYING": "f9c375a1be4a41f7b70301dd83c91cb89e41567478859b77eef375a52d782505",
+      "docs/licenses/azahar/externals/zstd/LICENSE": "7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8",
+      "docs/licenses/azahar/license-sources.json": "6ac281183ad99aad5c2b12d05fcd5219c31b6f8bd4ef46f9f995899823dd4437",
+      "docs/licenses/cheats/Admentus-Enhancement-Codes-Credits.txt": "ea9f46181d8a6eed2c318a2795f73ff1dfa2a838f8992d6b07be74ed0d9fb93b",
+      "docs/licenses/cheats/Admentus-Enhancement-Codes-LICENSE.txt": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+      "docs/licenses/cheats/Mupen64Plus-GPL-2.0.txt": "6774e66e59957ebf1da6c9e22be4e7b97fb169a534ab37e085e92831ff414fdd",
+      "docs/licenses/cheats/Mupen64Plus-mupencheat-header.txt": "39023c3dc42e1f1ea6085d79d44bdf9b59adf5846137496f9d73268f6ae7ecd5",
+      "docs/licenses/cheats/README.md": "191a16de4712ffb71f9604f0ed480b5ef1105e6f139575e77cff4b1b4d0dc340",
+      "docs/licenses/cheats/TAbdiukov-PPSSPP-patches-LICENCE.txt": "47a7bfd6b3e12546207665bcd53558b4087ac04fbcfc2592966968a3adab7987",
+      "docs/licenses/cheats/artemis-LICENSE.txt": "6a3e4ba999067b1c412f1740282bc077f8edf5f7178ea085acb5f5cca6fecb46",
+      "docs/licenses/cheats/provenance.json": "6a1ed0158a9f2c2c4f4ebed42b1c5e963baeac0c7c56fddfc4e84bf3c98ee843",
+      "docs/licenses/cheats/szTheory-NDS-Cheat-Databases-LICENSE.txt": "20b067f86de375aae6db0f283ab2e65de24d537733b89bd58432c101259d84cf",
+      "docs/licenses/cheats/tyler-EMERALD-NOTICE.txt": "868b4e7215a9a5835be022dc4d3c469ea18ce71598b20280d02b7b4c83f8621e",
+      "docs/licenses/cheats/tyler-GPL-3.0-LICENSE.txt": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+      "docs/licenses/ppsspp-2.0/ext/OpenXR-SDK/COPYING.adoc": "56e17fd90cc5ff1d930db979bfbfcffeb7f311a57068f435e14e4f0548b3a4fc",
+      "docs/licenses/ppsspp-2.0/ext/OpenXR-SDK/LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "docs/licenses/ppsspp-2.0/ext/SPIRV-Cross/LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "docs/licenses/ppsspp-2.0/ext/aemu_postoffice/LICENSE": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
+      "docs/licenses/ppsspp-2.0/ext/aemu_postoffice/ext/tinyalloc-master/LICENSE": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1",
+      "docs/licenses/ppsspp-2.0/ext/armips/LICENSE.txt": "791ff46884cdf62188f17cabf0f099b462e92ec68986033bab243b26573b7573",
+      "docs/licenses/ppsspp-2.0/ext/cpu_features/LICENSE": "af272c1b4dd08dd61d43e001d3134119d03ca7a2b057a64f7355fdf27fbea3dd",
+      "docs/licenses/ppsspp-2.0/ext/glslang/LICENSE.txt": "adb783e734e906d1f46db5df29991dbde84bdb0ceab502ac2febb44fe3c2b5f4",
+      "docs/licenses/ppsspp-2.0/ext/libchdr/LICENSE.txt": "e3989a7aee74a91b8cdbdfe204a6b8d03288863ec7533a21c51f1a987ba73539",
+      "docs/licenses/ppsspp-2.0/ext/libchdr/deps/lzma-26.02/LICENSE": "06721414a6decad6d6677feb470f01f47126e154d895d85bc1e17628697715e5",
+      "docs/licenses/ppsspp-2.0/ext/lua/lua.h.NOTICE.txt": "20584b66351c900fd72b27ae60cabdd23d5ad547a3de8d909da35fac46e81bd6",
+      "docs/licenses/ppsspp-2.0/ext/miniupnp/LICENSE": "7480ae23b082c05ad9823896163d78f3a96f1beadce51f29c96cf898545c27e5",
+      "docs/licenses/ppsspp-2.0/ext/rapidjson/license.txt": "a140e5d46fe734a1c78f1a3c3ef207871dd75648be71fdda8e309b23ab8b1f32",
+      "docs/licenses/ppsspp-2.0/ext/rcheevos/LICENSE": "bf820c034966a3b6be050bb85f94ec841a0b972bd5d477e362337d0574b5c219",
+      "docs/licenses/ppsspp-2.0/ext/zstd/COPYING": "f9c375a1be4a41f7b70301dd83c91cb89e41567478859b77eef375a52d782505",
+      "docs/licenses/ppsspp-2.0/ext/zstd/LICENSE": "7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8",
+      "docs/licenses/ppsspp-2.0/libretro/libretro-common/include/libretro.h.NOTICE.txt": "afb0d152bb4fef973a365ac8bc3d2045dd02734eec128b03f4b2ebcbdd42c06e",
+      "docs/licenses/ppsspp-2.0/license-sources.json": "7038c68d6e8f53f4936c09041f9a8c8db14c95cae3f5d219a4d6dc0c436d746c",
+      "docs/licenses/rpcs3-wiki-2026-10-28.json": "e844cbcf720d9f8af0f6dc38bb1dd9fed67bd2c83e17299db21cff95e2a54628",
+      "docs/licenses/rpcs3-wiki-2026-10-28.md": "6ae6c89711313c17a0f4585b02760688b75114dd76e6e994a40d9acdaadaf075",
+      "docs/licenses/s2arm/Capstone/capstone-llvm.txt": "dfdca2d7fdbabfd937f9dc41b7f61647b0e6cb1f9ee767ecb4520f979ebe91da",
+      "docs/licenses/s2arm/Capstone/capstone.txt": "65e9ed46a59976eda8f5bd1ea79a680dea38dd299c760bc9a8d87a764ef5029b",
+      "docs/licenses/s2arm/D3D11-tessellator/NOTICE.txt": "dac731ef1afb542ed08b0ac890c9ad24cb635de9c4ec9864377c26c014fc21b7",
+      "docs/licenses/s2arm/Humanizer/license.txt": "e24ec7f2eea5c5f4b3e2c08308109ba99b49b4b56ea7ff0e0a178f2bdd4bbce8",
+      "docs/licenses/s2arm/LZ4/lz4.txt": "5cb67d02bd1e097f35ba61c38b34fee2fa314571db86ec1aa8edee513e229aa4",
+      "docs/licenses/s2arm/MacNativeGames/LICENSE": "a035ee21f927d2247f30bedc8964c95b3a4d794f76c78cad178b68731815a79a",
+      "docs/licenses/s2arm/MsgPack.Cli/LICENSE.txt": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "docs/licenses/s2arm/NetCoreServer/LICENSE": "c3b066857b02a103e45b683cc97a95cd49e5cca6bedd8fbc5de489d3e7caa632",
+      "docs/licenses/s2arm/RecyclableMemoryStream/LICENSE": "7d6aa3550cf7aeb25ef542f616d8ead585633e3b607c65e1db4aa804e4971a91",
+      "docs/licenses/s2arm/RewindBox-S2Arm-NOTICE.txt": "5c7598ee9b02a1f0c9a26313b2f07e5805b271c0225d6313bec6f058f110fa67",
+      "docs/licenses/s2arm/Ryujinx/LICENSE.txt": "781bbdf040b7d0286c47cca6bffdb9148dfe751c0c9cabdf1a1752412a2e56b4",
+      "docs/licenses/s2arm/S2Arm/CONTRIBUTING.md": "77b15225c84cc3839f813c3e4e83c287a8f75356222d28f0bb0cc9a1765ce07c",
+      "docs/licenses/s2arm/S2Arm/LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "docs/licenses/s2arm/S2Arm/NOTICE": "7fc568359adf247c6123db42f81ec47ff79dd48fcab52e1782aca90a73241a2d",
+      "docs/licenses/s2arm/S2Arm/README.md": "fb7139aa7dde28da278bcaa3e2f295bfcd7ae2f738d160834d1d1a2987e71ead",
+      "docs/licenses/s2arm/S2Arm/THIRD_PARTY_LICENSES.md": "1563a416ff6037e81af1c9413538d68f761350d10f7036a09c827f6a214665f7",
+      "docs/licenses/s2arm/S2Arm/docs/\u7b2c\u4e09\u65b9\u4f9d\u8d56.md": "399853d37e0f7f7bb3c8dc2a5b8efd571b19b4db8231f95755e7a4f5dc81d412",
+      "docs/licenses/s2arm/SMAA/AA-LICENSE.txt": "4617ce2dd087efcedf4d112ab6214aca124ee1fdbe7665541607121decc19d22",
+      "docs/licenses/s2arm/SPIRV-Cross/LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "docs/licenses/s2arm/System.IO.Hashing/LICENSE.TXT": "ae48df11a335dc1a615f4f938b69cba73bcf4485c4f97af49b38efb0f216353b",
+      "docs/licenses/s2arm/bcdec/LICENSE": "2414c782587f6e96661cb0d19d752432ddecfcc1a221b4cb12bc2253a54dc5ac",
+      "docs/licenses/s2arm/dav1d/COPYING": "dd92c3c2247c5651606fc23a5e2d6a1ebc5ace9a3e49cbde0e12f05ad1cb1ee5",
+      "docs/licenses/s2arm/deko3d/LICENSE": "a0b4cee8af79009481c8dd619bf51c1c909f92893b44c51e0b6dfb27fb7edd83",
+      "docs/licenses/s2arm/direct-graphics-layer/LICENSE": "a65554a74de59bf4d2210f3d4381c67d6fc6fa78f237f83c85543773319efa7b",
+      "docs/licenses/s2arm/dotnet/Gommon/content/LICENSE": "7c4d2d326bad3f254fc09dfce4db3c38a9ca8e587d1acf698f9ab65e338c3fa9",
+      "docs/licenses/s2arm/dotnet/Microsoft.DotNet.ILCompiler/THIRD-PARTY-NOTICES.TXT": "6d15e10a101c6bfff2ab4429ed061bf76c456fc4b23ad6b03e0d0f8377148a21",
+      "docs/licenses/s2arm/dotnet/Microsoft.NETCore.App.Runtime.NativeAOT.ios-arm64/LICENSE.TXT": "cfc21f5e8bd655ae997eec916138b707b1d290b83272c02a95c9f821b8c87310",
+      "docs/licenses/s2arm/dotnet/Microsoft.NETCore.App.Runtime.NativeAOT.ios-arm64/THIRD-PARTY-NOTICES.TXT": "66f1d4e44973185519bb4aa8a9718eb22fc7af2cc532e3ae9cfc4c127ee7fc54",
+      "docs/licenses/s2arm/dotnet/Open.Nat.V2/LICENSE": "cf0902709b93b7c88309a7151946dadc0e5e0ca3fcb3d49d87b9bbcd06432625",
+      "docs/licenses/s2arm/dotnet/Ryujinx.LibHac/LICENSE": "d3de3d08d5eec419a09f2236d57e2c4df47f1770597f04f59d3d20c39de69c24",
+      "docs/licenses/s2arm/dotnet/System.IO.Hashing/THIRD-PARTY-NOTICES.TXT": "6d15e10a101c6bfff2ab4429ed061bf76c456fc4b23ad6b03e0d0f8377148a21",
+      "docs/licenses/s2arm/dotnet/runtime.osx-arm64.Microsoft.DotNet.ILCompiler/THIRD-PARTY-NOTICES.TXT": "66f1d4e44973185519bb4aa8a9718eb22fc7af2cc532e3ae9cfc4c127ee7fc54",
+      "docs/licenses/s2arm/glslang/LICENSE.txt": "17e70c676e1521ff3e4686f04a2053d93a7e28a33be8de7ec37ab0ff72feb677",
+      "docs/licenses/s2arm/libvpx/LICENSE": "8267348d5af1262c11d1a08de2f5afc77457755f1ac658627dd9acf71011d615",
+      "docs/licenses/s2arm/libvpx/PATENTS": "cc3273e0694ea5896145e0677699b53471b03ea43021ddc50e7923fbb9f5023c",
+      "docs/licenses/s2arm/license-sources.json": "5d75baf36f9ee6a2d72501513f7f7745c512c13f61bb608cf41f6c3654e26d48",
+      "docs/licenses/s2arm/ns2pro-bridge/LICENSE": "fabdc0b5765c50ec6cd12f2c64900946fd2bc990a5a9d1575400400086175c24",
+      "docs/licenses/s2arm/nvn.h/NOTICE.txt": "ba6210e6e7f81f423585c4c26549476da7ae35575fcd73c9af37ed18e7181597",
+      "docs/licenses/s2arm/opus/COPYING": "01e1167d54a096d123cf6dfbbeb19587278845c6481d2d66d545669846079551",
+      "docs/licenses/s2arm/sysdata/fonts/LICENSES.md": "2cd96cd8ff74ae24ad204d7f17b52a23ac3ae1341b120e498bc6200767779866",
+      "docs/licenses/s2arm/sysdata/fonts/MANIFEST.tsv": "43dc46c03c58b8157ec18969989e3ea8e1605cf6d41fdea77fa9f12cf98f4e6d",
+      "docs/licenses/s2arm/sysdata/fonts/OFL-NotoSans.txt": "cee9892f9f0cc8fe882c9e9537ee6a89621d86ee7ceaf70b02e2b2b1c25c061a",
+      "docs/licenses/s2arm/sysdata/fonts/OFL-NotoSansCJK.txt": "1c05c68c34f9708415aada51f17e1b0092d2cea709bf4a94cd38114f9e73d7d9",
+      "docs/licenses/s2arm/sysdata/tzdata/LICENSE": "0613408568889f5739e5ae252b722a2659c02002839ad970a63dc5e9174b27cf",
+      "docs/retroarch-rollback-2026-10-08.md": "0d76d77ba6e51bfeda4c84388cf0fa8eb25af3c221943a4d41999a6692eeea0c"
+    }
   },
   "images": {
     "replaced": {
@@ -503,13 +1905,18 @@
       "dolphin": "Frameworks/DolphinCore.framework/DolphinCore"
     },
     "mustChange": [
+      "Frameworks/App.framework/App",
       "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
       "Frameworks/BeetleMetalCore.framework/BeetleMetalCore",
       "Frameworks/DesmumeMetalCore.framework/DesmumeMetalCore",
       "Frameworks/DolphinCore.framework/DolphinCore",
       "Frameworks/MeloNXCore.framework/MeloNXCore",
       "Frameworks/S2ArmEngine.framework/S2ArmEngine",
+      "Frameworks/beetle_metal_internal_bridge.framework/beetle_metal_internal_bridge",
+      "Frameworks/desmume_metal_internal_bridge.framework/desmume_metal_internal_bridge",
       "Frameworks/libRPCS3Core.dylib",
+      "Frameworks/libretro_internal_bridge.framework/libretro_internal_bridge",
+      "Frameworks/melonx_internal_bridge.framework/melonx_internal_bridge",
       "Runner"
     ],
     "retained": {
@@ -569,7 +1976,171 @@
       ]
     },
     "added": [],
-    "removed": []
+    "removed": [],
+    "baseImages": [
+      "Frameworks/ARMSX2Core.framework/ARMSX2Core",
+      "Frameworks/App.framework/App",
+      "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
+      "Frameworks/BeetleMetalCore.framework/BeetleMetalCore",
+      "Frameworks/DesmumeMetalCore.framework/DesmumeMetalCore",
+      "Frameworks/DolphinCore.framework/DolphinCore",
+      "Frameworks/Flutter.framework/Flutter",
+      "Frameworks/GTMSessionFetcher.framework/GTMSessionFetcher",
+      "Frameworks/MeloNXAvCodec.framework/MeloNXAvCodec",
+      "Frameworks/MeloNXAvUtil.framework/MeloNXAvUtil",
+      "Frameworks/MeloNXCore.framework/MeloNXCore",
+      "Frameworks/MeloNXJitSupport.framework/MeloNXJitSupport",
+      "Frameworks/MeloNXMoltenVK.framework/MeloNXMoltenVK",
+      "Frameworks/MeloNXMoltenVKStandalone.framework/MeloNXMoltenVKStandalone",
+      "Frameworks/MeloNXSDL3.framework/MeloNXSDL3",
+      "Frameworks/MoltenVK.framework/MoltenVK",
+      "Frameworks/NS2Pro.framework/NS2Pro",
+      "Frameworks/PDFium.framework/PDFium",
+      "Frameworks/S2ArmEngine.framework/S2ArmEngine",
+      "Frameworks/StikJIT.framework/StikJIT",
+      "Frameworks/XeniaCore.framework/XeniaCore",
+      "Frameworks/a5200_libretro.framework/a5200_libretro",
+      "Frameworks/achievement_translation.framework/achievement_translation",
+      "Frameworks/ardens_libretro.framework/ardens_libretro",
+      "Frameworks/armsx2_internal_bridge.framework/armsx2_internal_bridge",
+      "Frameworks/azahar_libretro.framework/azahar_libretro",
+      "Frameworks/azahar_metal_internal_bridge.framework/azahar_metal_internal_bridge",
+      "Frameworks/battery_plus.framework/battery_plus",
+      "Frameworks/beetle_metal_internal_bridge.framework/beetle_metal_internal_bridge",
+      "Frameworks/desmume_libretro.framework/desmume_libretro",
+      "Frameworks/desmume_metal_internal_bridge.framework/desmume_metal_internal_bridge",
+      "Frameworks/device_info_plus.framework/device_info_plus",
+      "Frameworks/dolphin_internal_bridge.framework/dolphin_internal_bridge",
+      "Frameworks/external_display.framework/external_display",
+      "Frameworks/external_folder_access.framework/external_folder_access",
+      "Frameworks/fbneo_libretro.framework/fbneo_libretro",
+      "Frameworks/file_picker.framework/file_picker",
+      "Frameworks/flutter_7zip.framework/flutter_7zip",
+      "Frameworks/flutter_localization.framework/flutter_localization",
+      "Frameworks/flutter_secure_storage_darwin.framework/flutter_secure_storage_darwin",
+      "Frameworks/freechaf_libretro.framework/freechaf_libretro",
+      "Frameworks/freeintv_libretro.framework/freeintv_libretro",
+      "Frameworks/gambatte_libretro.framework/gambatte_libretro",
+      "Frameworks/gamepads_darwin.framework/gamepads_darwin",
+      "Frameworks/gearcoleco_libretro.framework/gearcoleco_libretro",
+      "Frameworks/genesis_plus_gx_libretro.framework/genesis_plus_gx_libretro",
+      "Frameworks/genesis_plus_gx_wide_libretro.framework/genesis_plus_gx_wide_libretro",
+      "Frameworks/gw_libretro.framework/gw_libretro",
+      "Frameworks/handy_libretro.framework/handy_libretro",
+      "Frameworks/libRPCS3Core.dylib",
+      "Frameworks/libretro_internal_bridge.framework/libretro_internal_bridge",
+      "Frameworks/mednafen_ngp_libretro.framework/mednafen_ngp_libretro",
+      "Frameworks/mednafen_pce_fast_libretro.framework/mednafen_pce_fast_libretro",
+      "Frameworks/mednafen_pcfx_libretro.framework/mednafen_pcfx_libretro",
+      "Frameworks/mednafen_psx_hw_libretro.framework/mednafen_psx_hw_libretro",
+      "Frameworks/mednafen_psx_libretro.framework/mednafen_psx_libretro",
+      "Frameworks/mednafen_vb_libretro.framework/mednafen_vb_libretro",
+      "Frameworks/mednafen_wswan_libretro.framework/mednafen_wswan_libretro",
+      "Frameworks/melonx_internal_bridge.framework/melonx_internal_bridge",
+      "Frameworks/mesen_libretro.framework/mesen_libretro",
+      "Frameworks/mgba_libretro.framework/mgba_libretro",
+      "Frameworks/mupen64plus_next_libretro.framework/mupen64plus_next_libretro",
+      "Frameworks/neo_cheat_catalog.framework/neo_cheat_catalog",
+      "Frameworks/neo_shader_kit.framework/neo_shader_kit",
+      "Frameworks/neo_swap.framework/neo_swap",
+      "Frameworks/neo_texture_catalog.framework/neo_texture_catalog",
+      "Frameworks/neo_touch_layout.framework/neo_touch_layout",
+      "Frameworks/nestopia_libretro.framework/nestopia_libretro",
+      "Frameworks/o2em_libretro.framework/o2em_libretro",
+      "Frameworks/objective_c.framework/objective_c",
+      "Frameworks/package_info_plus.framework/package_info_plus",
+      "Frameworks/pdfium_flutter.framework/pdfium_flutter",
+      "Frameworks/picodrive_libretro.framework/picodrive_libretro",
+      "Frameworks/pokemini_libretro.framework/pokemini_libretro",
+      "Frameworks/potator_libretro.framework/potator_libretro",
+      "Frameworks/ppsspp_libretro.framework/ppsspp_libretro",
+      "Frameworks/prosystem_libretro.framework/prosystem_libretro",
+      "Frameworks/retro_achievements_session.framework/retro_achievements_session",
+      "Frameworks/rewind_translation.framework/rewind_translation",
+      "Frameworks/rpcs3_internal_bridge.framework/rpcs3_internal_bridge",
+      "Frameworks/sameduck_libretro.framework/sameduck_libretro",
+      "Frameworks/share_plus.framework/share_plus",
+      "Frameworks/shared_preferences_foundation.framework/shared_preferences_foundation",
+      "Frameworks/snes9x_libretro.framework/snes9x_libretro",
+      "Frameworks/sqlite3.framework/sqlite3",
+      "Frameworks/stella_libretro.framework/stella_libretro",
+      "Frameworks/stikjit_bridge.framework/stikjit_bridge",
+      "Frameworks/url_launcher_ios.framework/url_launcher_ios",
+      "Frameworks/uzem_libretro.framework/uzem_libretro",
+      "Frameworks/video_player_avfoundation.framework/video_player_avfoundation",
+      "Frameworks/wakelock_plus.framework/wakelock_plus",
+      "Frameworks/wasm4_libretro.framework/wasm4_libretro",
+      "Frameworks/xenia_internal_bridge.framework/xenia_internal_bridge",
+      "PlugIns/ARMSX2JITHelper.appex/ARMSX2JITHelper",
+      "PlugIns/DolphinJITHelper.appex/DolphinJITHelper",
+      "PlugIns/LibretroJITHelper.appex/LibretroJITHelper",
+      "PlugIns/MeloNXJITHelper.appex/MeloNXJITHelper",
+      "PlugIns/MeloNXRamDonor.appex/MeloNXRamDonor",
+      "PlugIns/NeoSwapDonor.appex/NeoSwapDonor",
+      "PlugIns/NeoSwapPageRelay.appex/NeoSwapPageRelay",
+      "PlugIns/RPCS3JITHelper.appex/RPCS3JITHelper",
+      "PlugIns/S2ArmJITHelper.appex/S2ArmJITHelper",
+      "PlugIns/XeniaJITHelper.appex/XeniaJITHelper",
+      "Runner"
+    ],
+    "retainedFingerprints": {
+      "Frameworks/ARMSX2Core.framework/ARMSX2Core": "b6b7f9a895a5dd51d3788825ea5f356e23191d764ba58c0a38eaf28191753255",
+      "Frameworks/MeloNXAvCodec.framework/MeloNXAvCodec": "cad556ba3651eece2068166f1fb61671d33d56ff68444475865a0055d316c01d",
+      "Frameworks/MeloNXAvUtil.framework/MeloNXAvUtil": "15acad8827f4dc80c453647c5196c91e393c8eb52e3f6367d1838454f7dee1c9",
+      "Frameworks/MeloNXJitSupport.framework/MeloNXJitSupport": "b85104bbc6e7464cd949b1cbf51989b6c3d6af16bddc10c33728cacca043700e",
+      "Frameworks/MeloNXMoltenVK.framework/MeloNXMoltenVK": "ea81c0e4728457b9e2fa6faf6360232467bda505f5f2c3927376fe7535083aac",
+      "Frameworks/MeloNXMoltenVKStandalone.framework/MeloNXMoltenVKStandalone": "38fd2da5cac56fe93580a021008837cf1e72d93a19cfd12263f2a92f0de658d8",
+      "Frameworks/MeloNXSDL3.framework/MeloNXSDL3": "cfd1e95b4fe64309b8f16efd2b2d3134cef3390cd6d5172bb13c4b8520aba942",
+      "Frameworks/NS2Pro.framework/NS2Pro": "8a3320df120185bf7f88c4b46ee9ca6293fb1c10a869f38485bf02ed7ee88654",
+      "Frameworks/XeniaCore.framework/XeniaCore": "97aa189a12af64d87c9ff97ad6896f33dd4f747f42189e6361522b50e2e1f2c6",
+      "Frameworks/a5200_libretro.framework/a5200_libretro": "cfa6fedeb2b2ae954565491f0e103c67d62c0168edf3480fc08a301a9ca1a19b",
+      "Frameworks/ardens_libretro.framework/ardens_libretro": "5b1b62c69036580263c57d482cb8be16faa793a42614b556b5a32c7ff08ababc",
+      "Frameworks/azahar_libretro.framework/azahar_libretro": "88b01221a68ef4c2339505756edb597c856c37fdbffc907032272e7950609e81",
+      "Frameworks/desmume_libretro.framework/desmume_libretro": "111e336dca2da1c5c16058b94c37c83f6555b90b76a026445c9b01c75b9d53b9",
+      "Frameworks/fbneo_libretro.framework/fbneo_libretro": "18102405bbe565cbba25fc822871ba87bee1db7dda5cf1da02302f6904ce5aec",
+      "Frameworks/freechaf_libretro.framework/freechaf_libretro": "fd60db6eac893840535a18cf3e025730a5682814120f4aacf339f437c37aab1c",
+      "Frameworks/freeintv_libretro.framework/freeintv_libretro": "dcccda5d6ca628c30dea61694cbe3115f4d35e04eef1615875b69ed02d15b9c1",
+      "Frameworks/gambatte_libretro.framework/gambatte_libretro": "3e803dca4a105e7d8469c3cd1ec79c41c5fe5d87137ebe3a91afbafc25957e30",
+      "Frameworks/gearcoleco_libretro.framework/gearcoleco_libretro": "9f5496ac38b3b464ac3dfe0b2d90c0ac5a1a365fe6c160e07d5f67be0b8a276e",
+      "Frameworks/genesis_plus_gx_libretro.framework/genesis_plus_gx_libretro": "e732f8a67cce93ad7bf2a3ad0c27bd8c6444882cb6ab67855b2354f1e838c7c1",
+      "Frameworks/genesis_plus_gx_wide_libretro.framework/genesis_plus_gx_wide_libretro": "145e71994f9cf2d7b72bd8e30ba49a348099aebb805450e7736619dee916b904",
+      "Frameworks/gw_libretro.framework/gw_libretro": "1561851ab719f3c1063bce1059d93982bd6fd0ad7ed8fa99144961ccd8fbd7c0",
+      "Frameworks/handy_libretro.framework/handy_libretro": "7a46ec1712e3e0f95db8a2c04c6626cc0882c374d904c4e1673d9e7781fcad31",
+      "Frameworks/mednafen_ngp_libretro.framework/mednafen_ngp_libretro": "7a22292d47f0d92c7fcc75c9b4b72b71172edd0f11132d5edc20afc11ae36c3f",
+      "Frameworks/mednafen_pce_fast_libretro.framework/mednafen_pce_fast_libretro": "e9f0abcb0f5b71111a6631e4e29f3ee0387325af3804e20a2a7a2717ec51a354",
+      "Frameworks/mednafen_pcfx_libretro.framework/mednafen_pcfx_libretro": "ad5aa730fb7862d5185da7b4c66fea236bbbdeb981d83f1be856800e5d675887",
+      "Frameworks/mednafen_psx_hw_libretro.framework/mednafen_psx_hw_libretro": "683a22174b6e546cba342bc11d9efdf4598e37032f207888a980a61449c995a4",
+      "Frameworks/mednafen_psx_libretro.framework/mednafen_psx_libretro": "a93ffafc3d5666d5ab361d7c3d115b8628262e6a0d66e79b309ea15c24900a03",
+      "Frameworks/mednafen_vb_libretro.framework/mednafen_vb_libretro": "8eb3437fa0c5e247c15c959a18a9d3179f7646d1c616f6d6d6dc07ad59d70d16",
+      "Frameworks/mednafen_wswan_libretro.framework/mednafen_wswan_libretro": "29cce20057b765de6d99d962ea5e55a1a4a47e86cee83255e6d16b0e1ba0c545",
+      "Frameworks/mesen_libretro.framework/mesen_libretro": "e76d6c1dd46f8eb51a5478a1a21b2808d79bae0c7175199594b0f6781ee38684",
+      "Frameworks/mgba_libretro.framework/mgba_libretro": "a8f8613a1895d58cbac8effd04ccd84bb6dbb4c59a60cbc18efc2bf268a6d181",
+      "Frameworks/mupen64plus_next_libretro.framework/mupen64plus_next_libretro": "ebbcabd8fb253394a3f62d0f1fdf232a0017fe7d859ce19d61a6aa2f6e3dc86d",
+      "Frameworks/nestopia_libretro.framework/nestopia_libretro": "847be8672c95558feebe0be55bdf3264e7e241009451b11a023a835b44d3e0ef",
+      "Frameworks/o2em_libretro.framework/o2em_libretro": "535cdf027548eab1117dff0522d9a589ac403d996e8fc569b81996c5bc3f1209",
+      "Frameworks/picodrive_libretro.framework/picodrive_libretro": "65d6dc5a241efda5ea1965443b3c9fe1e763538a36e14ca290d9ec571377d9e1",
+      "Frameworks/pokemini_libretro.framework/pokemini_libretro": "c1c03e755afc328ba64bfce2f8491f8838d224e6f9685a73f2bd060c67b4ff6e",
+      "Frameworks/potator_libretro.framework/potator_libretro": "19a67f1d4f65a819cc87cb1576d7348a8eb1451e1b509aad25d7d73636fea681",
+      "Frameworks/ppsspp_libretro.framework/ppsspp_libretro": "e4cbf7f54e0266a31d0c33c5b6e7f736979bed541e72baa6dd56d01f2e7d2700",
+      "Frameworks/prosystem_libretro.framework/prosystem_libretro": "82b4af35d8c61093d1e7edb0f6c3eeca361acb4b8c96d3e83ddf3ffbad5150af",
+      "Frameworks/sameduck_libretro.framework/sameduck_libretro": "f648c6efc1455c280441c1f70dd62d3f2451a6e36b57268f3acf7ed6ff2256cb",
+      "Frameworks/snes9x_libretro.framework/snes9x_libretro": "e0326b241edce3f8860b85e3a08684806e611e292a21204534456b3af08ba788",
+      "Frameworks/stella_libretro.framework/stella_libretro": "a44e78a4e58dc481233737681fa3547ecebdfef0178219de8213aa067e8cf368",
+      "Frameworks/uzem_libretro.framework/uzem_libretro": "ae053a29eff0b1490f7cedd6af8a79d0df45950ef71fd604a93703ceaa039d93",
+      "Frameworks/wasm4_libretro.framework/wasm4_libretro": "41dec5ccf2fdb0153db049f027424f42993ae0c83df61e4bd1db24b0cf9a4dde"
+    },
+    "replacedFingerprints": {
+      "Frameworks/libRPCS3Core.dylib": "55047663d6435ec79009401ca23b63aae072b62fcb30be885f00f59abdcd7983",
+      "Frameworks/MeloNXCore.framework/MeloNXCore": "ec26e16c64ffc5cc52407e46442ff613646ff2f0e8b27e11a8fd004d161427ef",
+      "Frameworks/DolphinCore.framework/DolphinCore": "b8b91b01fb6b9922215637c75f76c0f6593ed37da042df404f3a50ce54ef12de"
+    },
+    "derivedMustChange": [
+      "Frameworks/App.framework/App",
+      "Frameworks/beetle_metal_internal_bridge.framework/beetle_metal_internal_bridge",
+      "Frameworks/desmume_metal_internal_bridge.framework/desmume_metal_internal_bridge",
+      "Frameworks/libretro_internal_bridge.framework/libretro_internal_bridge",
+      "Frameworks/melonx_internal_bridge.framework/melonx_internal_bridge"
+    ]
   },
   "tests": {
     "flutter": {
@@ -595,5 +2166,11 @@
     "armsx2",
     "libretro",
     "melonx-dependencies"
-  ]
+  ],
+  "frozen": {
+    "at": "2026-12-27T01:01:18Z",
+    "commit": "0643c19fb85ce474777fdbd8d0446469ff05ca38",
+    "tool": "standard_delivery.py freeze",
+    "inCI": false
+  }
 }
