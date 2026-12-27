@@ -6,6 +6,10 @@
 
 #import "mtl_presentation.h"
 
+namespace DesmumeMetal {
+void SetMetal3DFusedPostEnhanceAllowed(bool allowed);
+}
+
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
 
@@ -193,6 +197,17 @@ struct NdsVec2DPlanParams {
     uint32_t softPixels;
     uint32_t pad0;
     uint32_t pad1;
+};
+
+struct NdsFusedPostEnhanceParams {
+    uint32_t fbWidth;
+    uint32_t fbHeight;
+    uint32_t shWidth;
+    uint32_t shHeight;
+    uint32_t useWBuffer;
+    uint32_t shadowMode;
+    uint32_t aaPreset;
+    float    clearDepth;
 };
 
 struct NdsFGMatchParams {
@@ -815,6 +830,7 @@ bool MetalPresenter::EnsurePipelines() {
     directPresentBaseVec2DPso_ = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_base_vec2d_fragment", MTLPixelFormatBGRA8Unorm);
     directPresentOverVec2DPso_ = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_over_vec2d_fragment", MTLPixelFormatBGRA8Unorm);
     directPresentBaseVec2DPlanPso_ = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_base_vec2d_plan_fragment", MTLPixelFormatBGRA8Unorm);
+    directPresentBaseVec2DPlanEnhPso_ = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_base_vec2d_plan_enh_fragment", MTLPixelFormatBGRA8Unorm);
     directPresentOverVec2DPlanPso_ = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_over_vec2d_plan_fragment", MTLPixelFormatBGRA8Unorm);
     vec2dPlanPso_              = makeCompute(@"nds_vec2d_plan_kernel");
     directPrecompPso_          = makeRenderFmt(@"nds_present_vertex", @"nds_present_direct3d_fast_fragment", MTLPixelFormatRGBA8Unorm);
@@ -2308,7 +2324,8 @@ void MetalPresenter::EncodeComposePass(FramePacket& pkt,
             ? presentFastPso_
             : ((useVec2DNeutral && presentVec2DFastPso_) ? presentVec2DFastPso_ : presentPso_);
     const bool useSplitDirectVec2D =
-        useVec2DNeutral && directPresentBaseVec2DPso_ && directPresentOverVec2DPso_;
+        (useVec2DNeutral || (topDirect && topDirect->fusedEnhance) || (botDirect && botDirect->fusedEnhance)) &&
+        directPresentBaseVec2DPso_ && directPresentOverVec2DPso_;
     id<MTLRenderPipelineState> activeDirectPso =
         (useFastNeutral && directPresentFastPso_) ? directPresentFastPso_ : directPresentPso_;
 
@@ -2353,6 +2370,41 @@ void MetalPresenter::EncodeComposePass(FramePacket& pkt,
                         const bool usePlanDirect = directPresentBaseVec2DPlanPso_ && directPresentOverVec2DPlanPso_ &&
                                                    direct->underPlanTex && direct->overPlanTex;
                         if (usePlanDirect) {
+                            const bool useFusedEnh = direct->fusedEnhance && directPresentBaseVec2DPlanEnhPso_ &&
+                                                     direct->depthTex && direct->shadowTex;
+                            if (useFusedEnh) {
+                                NdsFusedPostEnhanceParams ep{};
+                                ep.fbWidth = direct->width3D;
+                                ep.fbHeight = direct->height3D;
+                                ep.shWidth = std::max(1u, direct->shWidth);
+                                ep.shHeight = std::max(1u, direct->shHeight);
+                                ep.useWBuffer = direct->useWBuffer;
+                                ep.shadowMode = direct->shadowMode;
+                                ep.aaPreset = direct->aaPreset;
+                                ep.clearDepth = direct->clearDepth;
+                                UniformSlice esl = rt_->AllocUniform(pkt.slotIndex, sizeof(ep));
+                                if (esl.cpuPtr) {
+                                    std::memcpy(esl.cpuPtr, &ep, sizeof(ep));
+                                    if (boundPso != directPresentBaseVec2DPlanEnhPso_) {
+                                        [enc setRenderPipelineState:directPresentBaseVec2DPlanEnhPso_];
+                                        boundPso = directPresentBaseVec2DPlanEnhPso_;
+                                    }
+                                    [tf setTexture:direct->tex3D.gpuResourceID atIndex:0];
+                                    [tf setTexture:direct->underTex.gpuResourceID atIndex:1];
+                                    [tf setTexture:direct->underPlanTex.gpuResourceID atIndex:2];
+                                    [tf setTexture:direct->depthTex.gpuResourceID atIndex:3];
+                                    [tf setTexture:direct->shadowTex.gpuResourceID atIndex:4];
+                                    [tf setAddress:esl.gpuAddress atIndex:2];
+                                    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+
+                                    [enc setRenderPipelineState:directPresentOverVec2DPlanPso_];
+                                    boundPso = directPresentOverVec2DPlanPso_;
+                                    [tf setTexture:direct->overTex.gpuResourceID atIndex:0];
+                                    [tf setTexture:direct->overPlanTex.gpuResourceID atIndex:1];
+                                    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+                                    return;
+                                }
+                            }
                             if (boundPso != directPresentBaseVec2DPlanPso_) {
                                 [enc setRenderPipelineState:directPresentBaseVec2DPlanPso_];
                                 boundPso = directPresentBaseVec2DPlanPso_;
@@ -2444,6 +2496,37 @@ void MetalPresenter::EncodeComposePass(FramePacket& pkt,
                     const bool usePlanDirect = directPresentBaseVec2DPlanPso_ && directPresentOverVec2DPlanPso_ &&
                                                direct->underPlanTex && direct->overPlanTex;
                     if (usePlanDirect) {
+                        const bool useFusedEnh = direct->fusedEnhance && directPresentBaseVec2DPlanEnhPso_ &&
+                                                 direct->depthTex && direct->shadowTex;
+                        if (useFusedEnh) {
+                            NdsFusedPostEnhanceParams ep{};
+                            ep.fbWidth = direct->width3D;
+                            ep.fbHeight = direct->height3D;
+                            ep.shWidth = std::max(1u, direct->shWidth);
+                            ep.shHeight = std::max(1u, direct->shHeight);
+                            ep.useWBuffer = direct->useWBuffer;
+                            ep.shadowMode = direct->shadowMode;
+                            ep.aaPreset = direct->aaPreset;
+                            ep.clearDepth = direct->clearDepth;
+                            if (boundPso != directPresentBaseVec2DPlanEnhPso_) {
+                                [enc setRenderPipelineState:directPresentBaseVec2DPlanEnhPso_];
+                                boundPso = directPresentBaseVec2DPlanEnhPso_;
+                            }
+                            [enc setFragmentTexture:direct->tex3D atIndex:0];
+                            [enc setFragmentTexture:direct->underTex atIndex:1];
+                            [enc setFragmentTexture:direct->underPlanTex atIndex:2];
+                            [enc setFragmentTexture:direct->depthTex atIndex:3];
+                            [enc setFragmentTexture:direct->shadowTex atIndex:4];
+                            [enc setFragmentBytes:&ep length:sizeof(ep) atIndex:2];
+                            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+
+                            [enc setRenderPipelineState:directPresentOverVec2DPlanPso_];
+                            boundPso = directPresentOverVec2DPlanPso_;
+                            [enc setFragmentTexture:direct->overTex atIndex:0];
+                            [enc setFragmentTexture:direct->overPlanTex atIndex:1];
+                            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+                            return;
+                        }
                         if (boundPso != directPresentBaseVec2DPlanPso_) {
                             [enc setRenderPipelineState:directPresentBaseVec2DPlanPso_];
                             boundPso = directPresentBaseVec2DPlanPso_;
@@ -2617,6 +2700,17 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                 }
                 directBind[s] = UploadDirectPlanes(s, srcTex, srcW, srcH,
                                                    d3d.underRgba, d3d.overRgba, d3d.line3D);
+                if (directBind[s].active && d3d.vramBlock < 0 && d3d.fusedEnhance) {
+                    directBind[s].depthTex = d3d.depthTex;
+                    directBind[s].shadowTex = d3d.shadowTex;
+                    directBind[s].shWidth = d3d.shWidth;
+                    directBind[s].shHeight = d3d.shHeight;
+                    directBind[s].useWBuffer = d3d.useWBuffer;
+                    directBind[s].shadowMode = d3d.shadowMode;
+                    directBind[s].aaPreset = d3d.aaPreset;
+                    directBind[s].clearDepth = d3d.clearDepth;
+                    directBind[s].fusedEnhance = true;
+                }
             }
             if (directBind[s].active) {
                 if (d3d.slot3D >= 0 && d3d.readyEventVal3D > 0) {
@@ -2918,9 +3012,20 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
         id<MTLTexture> topPlanTex = nil;
         id<MTLTexture> botPlanTex = nil;
         bool ranVec2DPlan = false;
+        const bool anyFusedDirect = (composeDirect[0].active && composeDirect[0].fusedEnhance) ||
+                                    (composeDirect[1].active && composeDirect[1].fusedEnhance);
+        const bool allowFusedNext = IsNeutralColorGrade(cfg) &&
+                                    (cfg.postFilter >= NEO_NDS_POST_2D_XBRZ) &&
+                                    (vec2dPlanPso_ != nil) &&
+                                    (directPresentBaseVec2DPlanEnhPso_ != nil) &&
+                                    (directPresentOverVec2DPlanPso_ != nil) &&
+                                    !willSpatialTop && !willSpatialBot &&
+                                    (!composeDirect[0].active || (composeDirect[0].width3D > topOutW && composeDirect[0].height3D > topOutH)) &&
+                                    (!composeDirect[1].active || (composeDirect[1].width3D > botOutW && composeDirect[1].height3D > botOutH));
+        SetMetal3DFusedPostEnhanceAllowed(allowFusedNext);
         const bool useVec2DPlanMode =
-            IsNeutralColorGrade(cfg) && (cfg.postFilter >= NEO_NDS_POST_2D_XBRZ) &&
-            vec2dPlanPso_ != nil;
+            (IsNeutralColorGrade(cfg) && (cfg.postFilter >= NEO_NDS_POST_2D_XBRZ) &&
+             vec2dPlanPso_ != nil) || anyFusedDirect;
         if (useVec2DPlanMode) {
             const bool wantTopPlan = topRect.visible && !spatialActiveTop;
             const bool wantBotPlan = botRect.visible && !spatialActiveBot;

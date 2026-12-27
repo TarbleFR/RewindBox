@@ -40,9 +40,18 @@ struct ScreenRectPx {
 struct Direct3DScreenInfo {
     bool active = false;
     id<MTLTexture> tex3D = nil;         // Private compressed 3D color texture (2x..10x), ignored when vramBlock >= 0
+    id<MTLTexture> depthTex = nil;      // Optional double-buffered 3D depth texture when fusedEnhance == true
+    id<MTLTexture> shadowTex = nil;     // Optional double-buffered quarter-res RG16F shadow/MXAO texture
     int8_t vramBlock = -1;              // -1 = live 3D texture, 0..3 = presenter's GPU VRAM capture bank A..D
     uint32_t width3D = 0;
     uint32_t height3D = 0;
+    uint32_t shWidth = 0;
+    uint32_t shHeight = 0;
+    uint32_t useWBuffer = 0;
+    uint32_t shadowMode = 0;
+    uint32_t aaPreset = 0;
+    float clearDepth = 1.0f;
+    bool fusedEnhance = false;
     int32_t slot3D = -1;                // 0 or 1 (for gpu3dConsumedEvent_ signaling; -1 when reading VRAM bank)
     uint64_t readyEventVal3D = 0;       // Value on gpu3dReadyEvent_ to wait for on GPU
     const uint32_t* underRgba = nullptr; // 256x192 RGBA8 (alpha packs dstBlend/win masks)
@@ -149,6 +158,8 @@ private:
     struct DirectScreenBinding {
         bool active = false;
         id<MTLTexture> tex3D = nil;
+        id<MTLTexture> depthTex = nil;
+        id<MTLTexture> shadowTex = nil;
         id<MTLTexture> underTex = nil;
         id<MTLTexture> overTex = nil;
         id<MTLTexture> underPlanTex = nil;
@@ -156,6 +167,13 @@ private:
         id<MTLBuffer> lineBuf = nil;
         uint32_t width3D = 0;
         uint32_t height3D = 0;
+        uint32_t shWidth = 1;
+        uint32_t shHeight = 1;
+        uint32_t useWBuffer = 0;
+        uint32_t shadowMode = 0;
+        uint32_t aaPreset = 0;
+        float clearDepth = 1.0f;
+        bool fusedEnhance = false;
         uint32_t ringIdx = 0;
     };
 
@@ -254,6 +272,7 @@ private:
     id<MTLRenderPipelineState> directPresentBaseVec2DPso_ = nil;
     id<MTLRenderPipelineState> directPresentOverVec2DPso_ = nil;
     id<MTLRenderPipelineState> directPresentBaseVec2DPlanPso_ = nil;
+    id<MTLRenderPipelineState> directPresentBaseVec2DPlanEnhPso_ = nil;
     id<MTLRenderPipelineState> directPresentOverVec2DPlanPso_ = nil;
     id<MTLComputePipelineState> vec2dPlanPso_ = nil;
     id<MTLRenderPipelineState> directPrecompPso_ = nil;

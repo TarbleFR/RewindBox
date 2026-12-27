@@ -33,14 +33,24 @@ void ApplyMetal3DSettings(const Metal3DSettings& settings);
 uint32_t GetMetal3DLastPolyCount();
 void NotifyMetal3DMemoryPressure();
 void WarmupMetal3DEnhancedPipelines();
+void SetMetal3DFusedPostEnhanceAllowed(bool allowed);
 
 // Exposes the latest private GPU 3D render target for GPU-Direct 2D+3D composition.
 struct Metal3DDirectOutput {
     id<MTLTexture> colorTex = nil;
+    id<MTLTexture> depthTex = nil;
+    id<MTLTexture> shadowTex = nil;
     uint32_t width = 0;
     uint32_t height = 0;
+    uint32_t shWidth = 0;
+    uint32_t shHeight = 0;
+    uint32_t useWBuffer = 0;
+    uint32_t shadowMode = 0;
+    uint32_t aaPreset = 0;
+    float clearDepth = 1.0f;
     int32_t slot = -1;
     uint64_t readyEventVal = 0;
+    bool fusedEnhance = false;
 };
 Metal3DDirectOutput GetMetal3DDirectOutput();
 
