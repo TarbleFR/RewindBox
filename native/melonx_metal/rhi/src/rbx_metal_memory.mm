@@ -2161,7 +2161,7 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                         : static_cast<uint8_t *>([staging contents]);
                     std::memcpy(dstBase + stagingOff, src, static_cast<size_t>(size));
                     bool dstHasPendingGpuWrite =
-                        (it->second.lastActiveWriteTag == ctx->activeCmdTag) ||
+                        rbx_metal::DoesBufferRangeHaveActiveWriteLocked(ctx, it->second, offset, size) ||
                         (it->second.lastGpuWriteM4Tick > rbx_metal::Metal4CompletedTickLocked(ctx)) ||
                         dstMayAliasTex ||
                         !it->second.nonAliasSourceBufTexHandles.empty();
@@ -2277,8 +2277,14 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                 TryRecordInPassShadowLocked(ctx, buffer, it->second, offset, src, size, /*fastRingOnly=*/false)) {
                 return RBX_METAL_OK;
             }
-            if (hadComputeEnc && !it->second.inPassShadows.empty()) {
-                rbx_metal::FlushInPassShadowsForBufferIntoActiveComputeLocked(ctx, buffer);
+            if (!it->second.inPassShadows.empty() && (hadComputeEnc || hasShadowOverlap)) {
+                if (hadComputeEnc) {
+                    rbx_metal::FlushInPassShadowsForBufferIntoActiveComputeLocked(ctx, buffer);
+                } else {
+                    // Deferred Metal 4 shadows may still be pending from a closed encoder;
+                    // replay before encoding a direct copy to an overlapping range.
+                    rbx_metal::EndActiveEncodersLocked(ctx);
+                }
                 it = ctx->buffers.find(buffer);
                 if (it == ctx->buffers.end()) {
                     return RBX_METAL_ERR_INVALID_ARG;
@@ -2306,7 +2312,7 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                 rbx_metal::TrackTransientResidencyLocked(ctx, staging, size);
             }
             bool dstHasPendingGpuWrite =
-                (it->second.lastActiveWriteTag == ctx->activeCmdTag) ||
+                rbx_metal::DoesBufferRangeHaveActiveWriteLocked(ctx, it->second, offset, size) ||
                 (it->second.lastGpuWriteM4Tick > rbx_metal::Metal4CompletedTickLocked(ctx)) ||
                 dstMayAliasTex ||
                 !it->second.nonAliasSourceBufTexHandles.empty();

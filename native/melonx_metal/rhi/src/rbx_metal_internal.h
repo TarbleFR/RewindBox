@@ -2119,7 +2119,8 @@ void FlushAllInPassShadowsIntoActiveComputeLocked(DeviceContext *ctx);
 void EndActiveEncodersLocked(
     DeviceContext *ctx,
     bool replayInPassShadows = true,
-    bool keepReplayComputeEnc4 = false);
+    bool keepReplayComputeEnc4 = false,
+    bool deferInPassShadows = false);
 id<MTLCommandBuffer> EnsureCommandBufferLocked(DeviceContext *ctx);
 void MarkTextureUsedInActiveCmdLocked(DeviceContext *ctx, id<MTLTexture> tex);
 id<MTLBlitCommandEncoder> EnsureBlitEncoderLocked(DeviceContext *ctx);

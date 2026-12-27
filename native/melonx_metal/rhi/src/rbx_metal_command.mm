@@ -375,7 +375,7 @@ void FlushInPassShadowsForBufferIntoActiveComputeLocked(DeviceContext *ctx, uint
         uint64_t sz = sh.end - sh.start;
         bool dstMayAliasTex = DoesRangeOverlapTextureAliasLocked(bit->second, sh.start, sz);
         bool dstHasPendingGpuWrite =
-            (bit->second.lastActiveWriteTag == ctx->activeCmdTag) ||
+            DoesBufferRangeHaveActiveWriteLocked(ctx, bit->second, sh.start, sz) ||
             (bit->second.lastGpuWriteM4Tick > Metal4CompletedTickLocked(ctx)) ||
             dstMayAliasTex ||
             !bit->second.nonAliasSourceBufTexHandles.empty();
@@ -472,7 +472,10 @@ static void CloseM4ComputeEncoderLocked(DeviceContext *ctx) API_AVAILABLE(ios(26
 void EndActiveEncodersLocked(
     DeviceContext *ctx,
     bool replayInPassShadows,
-    bool keepReplayComputeEnc4) {
+    bool keepReplayComputeEnc4,
+    bool deferInPassShadows) {
+    bool bg = ctx->asyncState && ctx->asyncState->backgrounded.load(std::memory_order_acquire);
+    bool effectiveDefer = deferInPassShadows && ctx->useMetal4Commands && !bg;
     bool hadEncoder = (ctx->renderEnc != nil || ctx->computeEnc != nil || ctx->blitEnc != nil ||
                        ctx->renderEnc4 != nil || ctx->computeEnc4 != nil);
     bool hadRender = (ctx->renderEnc != nil || ctx->renderEnc4 != nil ||
@@ -507,7 +510,8 @@ void EndActiveEncodersLocked(
             !ctx->inPassShadowBufHandles.empty() &&
             !ctx->inPassShadowFlushing &&
             replayInPassShadows &&
-            !(ctx->asyncState && ctx->asyncState->backgrounded.load(std::memory_order_acquire))) {
+            !effectiveDefer &&
+            !bg) {
             FlushAllInPassShadowsIntoActiveComputeLocked(ctx);
         }
         CloseM4ComputeEncoderLocked(ctx);
@@ -574,7 +578,9 @@ void EndActiveEncodersLocked(
             }
         }
         ctx->inPassHasUntrackedStageBinds = false;
-        ctx->inPassSyncedShadowGen = ctx->inPassShadowGen;
+        ctx->inPassSyncedShadowGen = (effectiveDefer && !ctx->inPassShadowBufHandles.empty())
+            ? UINT64_MAX
+            : ctx->inPassShadowGen;
     }
     if (ctx->computeEnc) {
         [ctx->computeEnc endEncoding];
@@ -596,14 +602,15 @@ void EndActiveEncodersLocked(
             ctx->inPassBoundComputeSets[s].bufEntriesOverflow = false;
         }
         ctx->inPassComputeHasUntrackedBinds = false;
-        ctx->inPassSyncedComputeShadowGen = ctx->inPassShadowGen;
+        ctx->inPassSyncedComputeShadowGen = (effectiveDefer && !ctx->inPassShadowBufHandles.empty())
+            ? UINT64_MAX
+            : ctx->inPassShadowGen;
     }
     if (ctx->blitEnc) {
         [ctx->blitEnc endEncoding];
         ctx->blitEnc = nil;
     }
-    if (!ctx->inPassShadowBufHandles.empty() && !ctx->inPassShadowFlushing) {
-        bool bg = ctx->asyncState && ctx->asyncState->backgrounded.load(std::memory_order_acquire);
+    if (!ctx->inPassShadowBufHandles.empty() && !ctx->inPassShadowFlushing && !effectiveDefer) {
         if (!replayInPassShadows || bg) {
             ClearInPassShadowsWithoutReplayLocked(ctx);
         } else {
@@ -625,7 +632,7 @@ void EndActiveEncodersLocked(
                     if (!sh.shadowBuf || sh.end <= sh.start) continue;
                     uint64_t sz = sh.end - sh.start;
                     bool dstHasPendingGpuWrite =
-                        (bit->second.lastActiveWriteTag == ctx->activeCmdTag) ||
+                        DoesBufferRangeHaveActiveWriteLocked(ctx, bit->second, sh.start, sz) ||
                         (bit->second.lastGpuWriteM4Tick > Metal4CompletedTickLocked(ctx)) ||
                         (bit->second.textureAliasCount > 0u) ||
                         !bit->second.nonAliasSourceBufTexHandles.empty();
@@ -2498,7 +2505,7 @@ static inline void TrackM4ComputeSetRangeLocked(
 id<MTL4ComputeCommandEncoder> EnsureM4ComputeEncoderLocked(DeviceContext *ctx) API_AVAILABLE(ios(26.0), macos(26.0)) {
     if (!ctx || !ctx->useMetal4Commands) return nil;
     if (ctx->computeEnc4) return (id<MTL4ComputeCommandEncoder>)ctx->computeEnc4;
-    EndActiveEncodersLocked(ctx, /*replayInPassShadows=*/true, /*keepReplayComputeEnc4=*/true);
+    EndActiveEncodersLocked(ctx, /*replayInPassShadows=*/true, /*keepReplayComputeEnc4=*/true, /*deferInPassShadows=*/true);
     if (ctx->computeEnc4) return (id<MTL4ComputeCommandEncoder>)ctx->computeEnc4;
     if (!EnsureActiveCommandBufferLocked(ctx) || !ctx->activeCmd4) return nil;
     id<MTL4ComputeCommandEncoder> enc4 = [(id<MTL4CommandBuffer>)ctx->activeCmd4 computeCommandEncoder];
@@ -5928,7 +5935,7 @@ rbx_metal_status_t rbx_metal_cmd_begin_render_pass(
 
     @autoreleasepool {
         std::lock_guard<std::mutex> lock(ctx->mutex);
-        rbx_metal::EndActiveEncodersLocked(ctx);
+        rbx_metal::EndActiveEncodersLocked(ctx, /*replayInPassShadows=*/true, /*keepReplayComputeEnc4=*/false, /*deferInPassShadows=*/ctx->useMetal4Commands);
         if (!rbx_metal::EnsureActiveCommandBufferLocked(ctx)) return RBX_METAL_ERR_INTERNAL;
 
         bool hasAnyAttachment = false;
@@ -6195,7 +6202,7 @@ rbx_metal_status_t rbx_metal_cmd_end_render_pass(rbx_metal_device_t device) {
     @autoreleasepool {
         std::lock_guard<std::mutex> lock(ctx->mutex);
         if (rbx_metal::HasActiveRenderEncLocked(ctx)) {
-            rbx_metal::EndActiveEncodersLocked(ctx);
+            rbx_metal::EndActiveEncodersLocked(ctx, /*replayInPassShadows=*/true, /*keepReplayComputeEnc4=*/false, /*deferInPassShadows=*/ctx->useMetal4Commands);
         }
         if (rbx_metal::HasActiveCmdLocked(ctx) &&
             ((ctx->urgentFlushRequested.exchange(false, std::memory_order_acq_rel)) ||
@@ -6412,7 +6419,7 @@ rbx_metal_status_t rbx_metal_cmd_clear_color_rect(
         bool fullClear = (x == 0u && y == 0u && cw == rtW && ch == rtH &&
                           mask4 == 0xFu && fmtKind == 0u);
         if (fullClear) {
-            rbx_metal::EndActiveEncodersLocked(ctx);
+            rbx_metal::EndActiveEncodersLocked(ctx, /*replayInPassShadows=*/true, /*keepReplayComputeEnc4=*/false, /*deferInPassShadows=*/ctx->useMetal4Commands);
             if (!rbx_metal::EnsureActiveCommandBufferLocked(ctx)) return RBX_METAL_ERR_INTERNAL;
             MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
             rp.colorAttachments[0].texture = dstTex;
@@ -6470,7 +6477,7 @@ rbx_metal_status_t rbx_metal_cmd_clear_color_rect(
         }
         if (!pso) return RBX_METAL_ERR_PIPELINE;
 
-        rbx_metal::EndActiveEncodersLocked(ctx);
+        rbx_metal::EndActiveEncodersLocked(ctx, /*replayInPassShadows=*/true, /*keepReplayComputeEnc4=*/false, /*deferInPassShadows=*/ctx->useMetal4Commands);
         if (!rbx_metal::EnsureActiveCommandBufferLocked(ctx)) return RBX_METAL_ERR_INTERNAL;
 
         MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -6705,7 +6712,7 @@ rbx_metal_status_t rbx_metal_cmd_clear_depth_stencil_rect(
         bool fullDsClear = (x == 0u && y == 0u && cw == rtW && ch == rtH &&
                             (!doStencil || (sMask & 0xFFu) == 0xFFu));
         if (fullDsClear) {
-            rbx_metal::EndActiveEncodersLocked(ctx);
+            rbx_metal::EndActiveEncodersLocked(ctx, /*replayInPassShadows=*/true, /*keepReplayComputeEnc4=*/false, /*deferInPassShadows=*/ctx->useMetal4Commands);
             if (!rbx_metal::EnsureActiveCommandBufferLocked(ctx)) return RBX_METAL_ERR_INTERNAL;
             MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
             if (doDepth) {
@@ -6758,7 +6765,7 @@ rbx_metal_status_t rbx_metal_cmd_clear_depth_stencil_rect(
             ctx->clearDepthPipelines.emplace(psoKey, pso);
         }
 
-        rbx_metal::EndActiveEncodersLocked(ctx);
+        rbx_metal::EndActiveEncodersLocked(ctx, /*replayInPassShadows=*/true, /*keepReplayComputeEnc4=*/false, /*deferInPassShadows=*/ctx->useMetal4Commands);
         if (!rbx_metal::EnsureActiveCommandBufferLocked(ctx)) return RBX_METAL_ERR_INTERNAL;
 
         MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
