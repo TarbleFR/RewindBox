@@ -9866,7 +9866,9 @@ rbx_metal_status_t rbx_metal_sync_wait(
                     bool hasRenderEnc = rbx_metal::HasActiveRenderEncLocked(ctx);
                     // Measure grace strictly from waitStart (never reset by new renderPassStartedAt)
                     // so back-to-back render passes cannot starve WaitSync / NoteGuestFlushWaits.
-                    bool graceElapsed = (now - waitStart) >= std::chrono::milliseconds(1);
+                    // 3 ms lets typical active TBDR passes finish and flush via urgentFlushRequested
+                    // at rbx_metal_cmd_end_render_pass without splitting them cross-thread mid-pass.
+                    bool graceElapsed = (now - waitStart) >= std::chrono::milliseconds(3);
                     if (!hasRenderEnc) {
                         if (!TryFastSignalSyncWithoutCmdLocked(ctx)) {
                             if (!rbx_metal::HasActiveCmdLocked(ctx)) {
