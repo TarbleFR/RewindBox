@@ -765,6 +765,8 @@ struct AsyncDeviceState {
     std::atomic<uint64_t> completedCmdSeq{0};
     std::atomic<uint64_t> completedPreloadTag{0};
     std::atomic<uint64_t> m4CompletedTick{0};
+    std::atomic<uint64_t> m4GpuExecUs{0}; // [temp-probe]
+    std::atomic<uint64_t> m4GpuExecCount{0}; // [temp-probe]
     std::mutex m4TickMutex;
     std::condition_variable m4TickCv;
     std::atomic<uint32_t> m4TimeoutCount{0};
@@ -1005,6 +1007,11 @@ struct DeviceContext {
     std::atomic<uint64_t> m4Barriers{0};
     std::atomic<uint64_t> m4SlotWaits{0};
     std::atomic<uint64_t> m4SlotWaitUs{0};
+    // [temp-probe] Metal 4 barrier & encoder attribution counters (revert after next IPA measurement)
+    std::atomic<uint64_t> m4BarPreQ{0}, m4BarPreI{0}, m4BarBlitWar{0}, m4BarBlitQ{0}, m4BarBlitI{0};
+    std::atomic<uint64_t> m4BarDispQ{0}, m4BarDispI{0}, m4BarRenQ{0}, m4BarRenV{0}, m4BarRenEv{0}, m4BarRenClr{0};
+    std::atomic<uint64_t> m4BarHlp{0}, m4BarRb{0};
+    std::atomic<uint64_t> m4EncRp{0}, m4EncCe{0}, m4EncPre{0}, m4EncShd{0}, m4EncOvf{0};
     uint32_t featureFlags = 0u;
 
     // MetalFX Spatial Scaler & ProMotion presentation state
