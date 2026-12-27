@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 52173906226,
-  "job": 161335217909,
+  "run": 52177427341,
+  "job": 161346686234,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 18001941423,
-  "name": "AzaharMetalCore-582166f79cd684afc424ca0f9c8fa4686f964e97",
-  "bytes": 7537136,
-  "sha256": "e339b5f1df80e8c807cb9d90ea1aa7efeac6d9b4291db3e82aefe64545723f98",
-  "expiresAt": "2027-01-10T21:31:31Z",
+  "artifact": 18003776995,
+  "name": "AzaharMetalCore-65e7ed39d952fecdb588fa1dabbd01a3ce463f09",
+  "bytes": 7554148,
+  "sha256": "b60bfb18a259b40d5a052fe352597c83a0b57d1cf9d6b792b3a9029789ce6048",
+  "expiresAt": "2027-01-10T22:11:51Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "26850d7d6c50e475565feb253139561caedad12fa9efa2cbf02fc0addea898da",
-      "bytes": 26793168
+      "sha256": "7deea25dd06e912578e7de965a67c4cc37d3b62674ab207828deba8862dfb0ca",
+      "bytes": 26827584
     }
   },
   "metallib": {
     "sha256": "6a7580299dda5b0b88806fcf09c09f7980265eee8d582b1704f4a6075a8e0cf0",
     "bytes": 146006
   },
-  "packagedFingerprint": "3780a6160ceb42989f3b6c0ef8af7143d6b2d2f5435ae2d51462daf62b7b7fb4",
+  "packagedFingerprint": "3509227d1bb29b3b82b02f30ff5d91bbc20e6c88ab54eb7d13a972c8dd5c60a0",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 52153916719,
-    "artifact": 17992984034,
-    "packagedFingerprint": "5a0723941459b26f9c4c10fcf37e732fdf16addfddd408f4401be6505d7efad8",
-    "reason": "rc89: revert fi_queue4/5-tap CAS-lite/bilateral upsample (proven 2-IPA gpu_fi 0.56->2.7ms regression, keep single-wait LimitFramesInFlight, async_rpd DontCare & parabolic sub-pixel) + temporary zero-flush 1-frame pass layout dump for Title3D/gameplay"
+    "run": 52173906226,
+    "artifact": 18001941423,
+    "packagedFingerprint": "3780a6160ceb42989f3b6c0ef8af7143d6b2d2f5435ae2d51462daf62b7b7fb4",
+    "reason": "rc90: fix Tex0FbFetch hw_blend & partial depth_overwrite_only/stencil guards, lazy/reclaimed Metal 4 compiler arenas & MTLLibraries + tighter 8GB texture pools (ever_compiled anti-storm), A18 Pro VS/FS pruning & scalarization (msl4_v11), -mtune=apple-a17 (keeps temporary [rb-metal-pass-dump] probe)"
   }
 }
