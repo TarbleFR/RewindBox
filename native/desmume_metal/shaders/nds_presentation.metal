@@ -1487,9 +1487,25 @@ static inline half3 apply_fused_post_enhance(
             const half zMin = min(min(gZ.w, gZ.z), min(gZ.x, gZ.y));
             const half zMax = max(max(gZ.w, gZ.z), max(gZ.x, gZ.y));
             const float2 fr = saturate(shCoord - float2(s0));
-            const half3 deepShadow = ((p.shadowMode & 4u) != 0u)
-                                         ? (rgb * half3(0.44h, 0.48h, 0.58h))
-                                         : (rgb * (rgb * 0.22h + half3(0.14h, 0.17h, 0.28h)));
+            const uint themeId = (p.shadowMode >> 3u) & 7u;
+            half3 deepShadow;
+            if ((p.shadowMode & 4u) != 0u) {
+                switch (themeId) {
+                    case 1u: deepShadow = rgb * half3(0.60h, 0.64h, 0.74h); break; // Racing & Arcade
+                    case 2u: deepShadow = rgb * half3(0.52h, 0.56h, 0.66h); break; // Cozy & Pastel
+                    case 4u: deepShadow = rgb * half3(0.58h, 0.60h, 0.68h); break; // RPG & Dark Worlds
+                    default: deepShadow = rgb * half3(0.54h, 0.58h, 0.68h); break; // 3D Adventure & Action
+                }
+            } else {
+                half3 base;
+                switch (themeId) {
+                    case 1u: base = half3(0.26h, 0.29h, 0.38h); break;
+                    case 2u: base = half3(0.14h, 0.17h, 0.28h); break;
+                    case 4u: base = half3(0.24h, 0.26h, 0.35h); break;
+                    default: base = half3(0.18h, 0.21h, 0.32h); break;
+                }
+                deepShadow = rgb * (rgb * 0.22h + base);
+            }
             if (zMin > 0.0h && ((vMax - vMin) <= 0.035h || float(zMax) <= float(zMin) * 1.12f)) {
                 const half vis = half(saturate(mix(
                     mix(float(gV.w), float(gV.z), fr.x),

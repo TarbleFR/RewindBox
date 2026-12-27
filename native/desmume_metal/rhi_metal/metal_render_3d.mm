@@ -122,12 +122,40 @@ struct alignas(16) Nds3DEnhanceUniforms {
     float sunDir[4];     // offset  64 (16 B): xyz = unit dir toward Sun in E space, w = shadowStrength
     float params[4];     // offset  80 (16 B): x = rimStrength, y = smoothNormalStrength, z = invShadowMapSize, w = normalBiasWorld
     float groundUp[4];   // offset  96 (16 B): xyz = unit scene ground-up vector W_up in E space, w = sunLiftStrength
-    uint32_t flags = 0;  // offset 112 ( 4 B): bit0=hasSunShadow, bit1=enableRim, bit2=enableSmoothNormals
+    float shadowTint[4]; // offset 112 (16 B): xyz = directional shadow multiplier, w = backFloor
+    uint32_t flags = 0;  // offset 128 ( 4 B): bit0=hasSunShadow, bit1=enableRim, bit2=enableSmoothNormals
     uint32_t pad0 = 0;
     uint32_t pad1 = 0;
     uint32_t pad2 = 0;
 };
-static_assert(sizeof(Nds3DEnhanceUniforms) == 128, "Nds3DEnhanceUniforms must match MSL layout");
+static_assert(sizeof(Nds3DEnhanceUniforms) == 144, "Nds3DEnhanceUniforms must match MSL layout");
+
+struct ThemeLightingSpec {
+    float sunR;
+    float sunU;
+    float sunF;
+    float shadowStrength;
+    float shadowTint[3];
+    float backFloor;
+    float sunLift;
+    float rimStrength;
+    float smoothNormalStrength;
+    float normalBiasScale;
+};
+
+static inline ThemeLightingSpec GetThemeLightingSpec(uint32_t themeId) {
+    switch (themeId) {
+        case 1u: // Racing & Arcade (Mario Kart DS, Ridge Racer, DKR): bright crisp midday sun
+            return {-0.62f, 0.74f, 0.26f, 0.52f, {0.58f, 0.62f, 0.74f}, 0.84f, 0.04f, 0.22f, 0.34f, 1.30f};
+        case 2u: // Cozy & Pastel (Animal Crossing, Pokemon, Nintendogs): elongated golden afternoon
+            return {-0.82f, 0.50f, 0.28f, 0.72f, {0.44f, 0.48f, 0.60f}, 0.74f, 0.08f, 0.30f, 0.44f, 1.35f};
+        case 4u: // RPG & Dark Worlds (Dragon Quest, Final Fantasy, Castlevania): readable interiors
+            return {-0.68f, 0.66f, 0.32f, 0.52f, {0.54f, 0.56f, 0.66f}, 0.82f, 0.05f, 0.26f, 0.38f, 1.35f};
+        case 3u: // 3D Adventure & Action (balanced fallback)
+        default:
+            return {-0.74f, 0.61f, 0.28f, 0.64f, {0.46f, 0.50f, 0.62f}, 0.78f, 0.06f, 0.28f, 0.40f, 1.35f};
+    }
+}
 
 struct FlatNormalSlot {
     uint64_t key = 0;
@@ -683,6 +711,7 @@ public:
         activeMsaaSamples_ = reqMsaa;
         activeShadowMode_ = (s.shadowMode >= 2u) ? 2u : s.shadowMode;
         activeSmaaPreset_ = (s.smaaPreset >= 2u) ? 2u : s.smaaPreset;
+        activeVisualTheme_ = (s.visualTheme >= 1u && s.visualTheme <= 5u) ? s.visualTheme : 3u;
         CommonSettings.GFX3D_Renderer_TextureScalingFactor = 1;
         return Render3D::ApplyRenderingSettings(renderState);
     }
@@ -897,7 +926,8 @@ public:
         static constexpr float k31To255 = 255.0f / 31.0f;
 
         const bool alphaBlendGlobal = renderState.enableAlphaBlending != 0;
-        const bool wantEnhLighting = (activeShadowMode_ > 0u) &&
+        const bool themeAllowsShadows = (activeVisualTheme_ != 5u);
+        const bool wantEnhLighting = (activeShadowMode_ > 0u) && themeAllowsShadows &&
                                      (activeMsaaSamples_ == 1u || activeSmaaPreset_ > 0u);
         enhClipPos_.clear();
         if (wantEnhLighting) {
@@ -1146,7 +1176,9 @@ public:
             const bool needPostAux = (uniforms_.enableEdgeMark != 0u) || (uniforms_.enableFog != 0u) ||
                                      (wantCpuCopy && !postCopyFastPso_);
             const bool hasPostEnhance = (postEnhanceRenderPso_ != nil) || (postEnhancePso_ != nil);
-            bool needShadows = (activeShadowMode_ > 0u) && (postCopyFastPso_ != nil) &&
+            const bool themeAllowsShadows = (activeVisualTheme_ != 5u);
+            bool needShadows = (activeShadowMode_ > 0u) && themeAllowsShadows &&
+                               (postCopyFastPso_ != nil) &&
                                (shadowDepthDownPso_ != nil) && (shadowMapPso_ != nil) &&
                                (shadowBlurHPso_ != nil) && (shadowBlurVPso_ != nil) && hasPostEnhance;
             const bool needAa = (activeSmaaPreset_ > 0u) && (postCopyFastPso_ != nil) &&
@@ -1346,13 +1378,14 @@ public:
             }
             Nds3DShadowParams shParams{};
             UniformSlice shSlice{};
+            const uint32_t themeBits = (activeVisualTheme_ & 7u) << 3u;
             if (needEnhance) {
                 shParams.fbWidth = uint32_t(_framebufferWidth);
                 shParams.fbHeight = uint32_t(_framebufferHeight);
                 shParams.shWidth = (needShadows && activeShadowTexA) ? uint32_t(activeShadowTexA.width) : 1u;
                 shParams.shHeight = (needShadows && activeShadowTexA) ? uint32_t(activeShadowTexA.height) : 1u;
                 shParams.useWBuffer = uniforms_.useWBuffer;
-                shParams.shadowMode = needShadows ? activeShadowMode_ : 0u;
+                shParams.shadowMode = needShadows ? (activeShadowMode_ | themeBits) : 0u;
                 shParams.aaPreset = needAa ? activeSmaaPreset_ : 0u;
                 shParams.clearDepth = uniforms_.clearDepth;
                 shSlice = gRuntime->Alloc3DUniform(slot, sizeof(shParams));
@@ -1376,7 +1409,7 @@ public:
                                         (smoothNormalBuf_[slot] != nil) &&
                                         EnsureEnhancedPipelines() && EnsureSunShadowTarget();
             if (needEnhance) {
-                shParams.shadowMode = needShadows ? (activeShadowMode_ | (useEnhLighting ? 4u : 0u)) : 0u;
+                shParams.shadowMode = needShadows ? (activeShadowMode_ | (useEnhLighting ? 4u : 0u) | themeBits) : 0u;
                 if (shSlice.cpuPtr) {
                     std::memcpy(shSlice.cpuPtr, &shParams, sizeof(shParams));
                 }
@@ -3809,12 +3842,13 @@ private:
         }
         std::memcpy(nBuf.contents, packedNormalsScratch_.data(), totalVerts * sizeof(uint32_t));
 
-        // Pass 4: Build dramatic texel-snapped orthographic Sun VP matrix (2048x2048, scale-invariant)
+        // Pass 4: Build theme-calibrated texel-snapped orthographic Sun VP matrix (1536x1536, scale-invariant)
+        const ThemeLightingSpec ts = GetThemeLightingSpec(activeVisualTheme_);
         std::memset(&enhUniforms_, 0, sizeof(enhUniforms_));
         const float lRaw[3] = {
-            -0.84f * W_right[0] + 0.46f * W_up[0] + 0.28f * W_fwd[0],
-            -0.84f * W_right[1] + 0.46f * W_up[1] + 0.28f * W_fwd[1],
-            -0.84f * W_right[2] + 0.46f * W_up[2] + 0.28f * W_fwd[2]
+            ts.sunR * W_right[0] + ts.sunU * W_up[0] + ts.sunF * W_fwd[0],
+            ts.sunR * W_right[1] + ts.sunU * W_up[1] + ts.sunF * W_fwd[1],
+            ts.sunR * W_right[2] + ts.sunU * W_up[2] + ts.sunF * W_fwd[2]
         };
         const float lInv = 1.0f / std::sqrt(lRaw[0] * lRaw[0] + lRaw[1] * lRaw[1] + lRaw[2] * lRaw[2]);
         const float L[3] = {lRaw[0] * lInv, lRaw[1] * lInv, lRaw[2] * lInv};
@@ -3950,19 +3984,23 @@ private:
             }
         }
 
-        const bool isMax = (activeShadowMode_ >= 2u);
+        const float modeScale = (activeShadowMode_ >= 2u) ? 1.0f : 0.82f;
         enhUniforms_.sunDir[0] = L[0];
         enhUniforms_.sunDir[1] = L[1];
         enhUniforms_.sunDir[2] = L[2];
-        enhUniforms_.sunDir[3] = isMax ? 0.80f : 0.66f;
-        enhUniforms_.params[0] = isMax ? 0.34f : 0.22f; // Subtle Rim Light
-        enhUniforms_.params[1] = isMax ? 0.48f : 0.34f; // Smooth Normal Shading strength
+        enhUniforms_.sunDir[3] = ts.shadowStrength * modeScale;
+        enhUniforms_.params[0] = ts.rimStrength * modeScale;          // Subtle Rim Light
+        enhUniforms_.params[1] = ts.smoothNormalStrength * modeScale; // Smooth Normal Shading strength
         enhUniforms_.params[2] = 1.0f / float(kSunShadowMapSize);
-        enhUniforms_.params[3] = texelWorld * 1.35f;    // Normal-offset bias
+        enhUniforms_.params[3] = texelWorld * ts.normalBiasScale;     // Normal-offset bias
         enhUniforms_.groundUp[0] = W_up[0];
         enhUniforms_.groundUp[1] = W_up[1];
         enhUniforms_.groundUp[2] = W_up[2];
-        enhUniforms_.groundUp[3] = isMax ? 0.11f : 0.07f; // Subtle sunlit key lift
+        enhUniforms_.groundUp[3] = ts.sunLift * modeScale;            // Subtle sunlit key lift
+        enhUniforms_.shadowTint[0] = ts.shadowTint[0];
+        enhUniforms_.shadowTint[1] = ts.shadowTint[1];
+        enhUniforms_.shadowTint[2] = ts.shadowTint[2];
+        enhUniforms_.shadowTint[3] = ts.backFloor;
         enhUniforms_.flags = (hasSunShadowThisFrame_ ? 1u : 0u) | 2u | 4u;
     }
 
@@ -4572,6 +4610,7 @@ private:
     uint32_t activeMsaaSamples_ = 1;
     uint32_t activeShadowMode_ = 0;
     uint32_t activeSmaaPreset_ = 0;
+    uint32_t activeVisualTheme_ = 3;
     id<MTLBuffer> outColor8888Buf_[2] = {nil, nil};
     id<MTLBuffer> outColor5551Buf_ = nil;
     bool polyInfoMemoryless_ = false;

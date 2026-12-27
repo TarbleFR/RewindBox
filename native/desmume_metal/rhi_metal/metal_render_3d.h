@@ -25,6 +25,7 @@ struct Metal3DSettings {
     uint32_t msaaSamples = 1;
     uint32_t shadowMode = 0; // 0=DS Native, 1=Subtle GTAO + Soft Shadows, 2=Rich Soft Shadows
     uint32_t smaaPreset = 0; // 0=Off, 1=Medium SMAA 1x, 2=High SMAA 1x
+    uint32_t visualTheme = 3; // Resolved game-type theme: 1=Racing, 2=Cozy, 3=Adventure, 4=RPG, 5=2D/Hybrid
 };
 
 // Registers runtime/library handles used by gpu3DMetal (called by DesmumeMetalCore before NDS_Init)

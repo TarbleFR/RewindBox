@@ -1078,6 +1078,27 @@ static inline half sh_luma(half3 rgb) {
     return dot(rgb, half3(0.2126h, 0.7152h, 0.0722h));
 }
 
+static inline half3 sh_theme_deep_shadow(half3 rgb, uint shadowModePacked) {
+    const uint themeId = (shadowModePacked >> 3u) & 7u;
+    const bool sunMapActive = (shadowModePacked & 4u) != 0u;
+    if (sunMapActive) {
+        switch (themeId) {
+            case 1u: return rgb * half3(0.60h, 0.64h, 0.74h); // Racing & Arcade
+            case 2u: return rgb * half3(0.52h, 0.56h, 0.66h); // Cozy & Pastel
+            case 4u: return rgb * half3(0.58h, 0.60h, 0.68h); // RPG & Dark Worlds
+            default: return rgb * half3(0.54h, 0.58h, 0.68h); // 3D Adventure & Action
+        }
+    }
+    half3 base;
+    switch (themeId) {
+        case 1u: base = half3(0.26h, 0.29h, 0.38h); break;
+        case 2u: base = half3(0.14h, 0.17h, 0.28h); break;
+        case 4u: base = half3(0.24h, 0.26h, 0.35h); break;
+        default: base = half3(0.18h, 0.21h, 0.32h); break;
+    }
+    return rgb * (rgb * 0.22h + base);
+}
+
 // Pass 0: Downsample full-res linear depth + nearFade into L2-resident RG16Float (640x480 at 10x)
 // so MXAO/SSCS and bilateral blur passes never thrash full-res depthTex_ (19.66 MiB).
 kernel void nds3d_shadow_depth_down(
@@ -1169,11 +1190,26 @@ kernel void nds3d_shadow_map(
     const float dsPxWorld = (1.333333f * zC) * (1.0f / 256.0f);
     const uint shMode = p.shadowMode & 3u;
     const bool sunMapActive = (p.shadowMode & 4u) != 0u;
+    const uint themeId = (p.shadowMode >> 3u) & 7u;
     const float pxPerDsSh = float(p.shWidth) * (1.0f / 256.0f);
+    const float shModeMul = (shMode >= 2u) ? 1.0f : 0.82f;
+    const float minVisBoost = (shMode >= 2u) ? 0.0f : 0.06f;
 
     if (sunMapActive) {
         // True 3D Sun Shadow Map already rendered full directional shadows.
         // Run 2-ring 4-direction Multi-Scale MXAO Contact AO (8 L2 depth taps at quarter-res).
+        float mxaoBase = 0.32f;
+        float mxaoMinVis = 0.68f;
+        if (themeId == 1u) {
+            mxaoBase = 0.26f;
+            mxaoMinVis = 0.74f;
+        } else if (themeId == 2u) {
+            mxaoBase = 0.36f;
+            mxaoMinVis = 0.64f;
+        } else if (themeId == 4u) {
+            mxaoBase = 0.24f;
+            mxaoMinVis = 0.76f;
+        }
         const float rTightWorld = dsPxWorld * ((shMode >= 2u) ? 5.5f : 4.5f);
         const float rWideWorld  = dsPxWorld * ((shMode >= 2u) ? 15.5f : 12.5f);
         const float rTightSh = clamp(pxPerDsSh * ((shMode >= 2u) ? 5.5f : 4.5f), 1.5f, 16.0f);
@@ -1215,8 +1251,8 @@ kernel void nds3d_shadow_map(
             }
         }
         const float mxao = saturate((tightOcc * 0.60f + wideOcc * 0.40f) * (1.0f / 2.133f)) *
-                           ((shMode >= 2u) ? 0.46f : 0.36f);
-        const float minVis = (shMode >= 2u) ? 0.54f : 0.62f;
+                           (mxaoBase * shModeMul);
+        const float minVis = min(mxaoMinVis + minVisBoost, 0.92f);
         const float vis = max(1.0f - mxao * nearFade, minVis);
         outShadow.write(half4(half(vis), half(zC), 0.0h, 1.0h), gid);
         return;
@@ -1224,6 +1260,22 @@ kernel void nds3d_shadow_map(
 
     // Fallback when Sun Shadow Map is inactive (e.g. pure-ortho / no perspective casters):
     // 1. Screen-Space Directional Sun Cast Shadows (SSCS) on L2-resident quarter-res depth
+    float sscsCastBase = 0.48f;
+    float sscsAoBase = 0.32f;
+    float sscsMinVis = 0.52f;
+    if (themeId == 1u) {
+        sscsCastBase = 0.36f;
+        sscsAoBase = 0.24f;
+        sscsMinVis = 0.62f;
+    } else if (themeId == 2u) {
+        sscsCastBase = 0.54f;
+        sscsAoBase = 0.36f;
+        sscsMinVis = 0.48f;
+    } else if (themeId == 4u) {
+        sscsCastBase = 0.38f;
+        sscsAoBase = 0.24f;
+        sscsMinVis = 0.60f;
+    }
     const float3 sunDir = float3(-0.66f, 0.68f, -0.32f) * rsqrt(0.66f * 0.66f + 0.68f * 0.68f + 0.32f * 0.32f);
     const float maxRayWorld = dsPxWorld * ((shMode >= 2u) ? 32.0f : 24.0f);
     const float depthBias = max(zC * 0.011f, dsPxWorld * 0.65f);
@@ -1251,7 +1303,7 @@ kernel void nds3d_shadow_map(
     }
 
     const float groundMask = mix(0.24f, 1.0f, smoothstep(0.05f, 0.52f, N.y));
-    const float castShadow = castOcc * groundMask * ((shMode >= 2u) ? 0.62f : 0.48f);
+    const float castShadow = castOcc * groundMask * (sscsCastBase * shModeMul);
 
     // 2. Fast 4-Direction Contact Ambient Occlusion (8 L2 depth taps)
     const float aoRadiusWorld = dsPxWorld * ((shMode >= 2u) ? 9.0f : 6.5f);
@@ -1280,10 +1332,10 @@ kernel void nds3d_shadow_map(
             }
         }
     }
-    const float contactAo = saturate(aoOcc * 0.25f) * ((shMode >= 2u) ? 0.45f : 0.34f);
+    const float contactAo = saturate(aoOcc * 0.25f) * (sscsAoBase * shModeMul);
 
     const float totalOcc = saturate(max(castShadow, contactAo) + 0.30f * min(castShadow, contactAo));
-    const float minVis = (shMode >= 2u) ? 0.36f : 0.48f;
+    const float minVis = min(sscsMinVis + minVisBoost, 0.92f);
     const float vis = max(1.0f - totalOcc * nearFade, minVis);
     outShadow.write(half4(half(vis), half(zC), 0.0h, 1.0h), gid);
 }
@@ -1501,9 +1553,7 @@ kernel void nds3d_post_enhance(
             const half zMin = min(min(sh00.g, sh10.g), min(sh01.g, sh11.g));
             const half zMax = max(max(sh00.g, sh10.g), max(sh01.g, sh11.g));
             const float2 fr = saturate(shCoord - float2(s0));
-            const half3 deepShadow = ((p.shadowMode & 4u) != 0u)
-                                         ? (rgb * half3(0.44h, 0.48h, 0.58h))
-                                         : (rgb * (rgb * 0.22h + half3(0.14h, 0.17h, 0.28h)));
+            const half3 deepShadow = sh_theme_deep_shadow(rgb, p.shadowMode);
             if (zMin > 0.0h && ((vMax - vMin) <= 0.035h || float(zMax) <= float(zMin) * 1.12f)) {
                 const half vis = half(saturate(mix(
                     mix(float(sh00.r), float(sh10.r), fr.x),
@@ -1681,9 +1731,7 @@ fragment half4 nds3d_post_enhance_fragment(
             const half zMin = min(min(gZ.w, gZ.z), min(gZ.x, gZ.y));
             const half zMax = max(max(gZ.w, gZ.z), max(gZ.x, gZ.y));
             const float2 fr = saturate(shCoord - float2(s0));
-            const half3 deepShadow = ((p.shadowMode & 4u) != 0u)
-                                         ? (rgb * half3(0.44h, 0.48h, 0.58h))
-                                         : (rgb * (rgb * 0.22h + half3(0.14h, 0.17h, 0.28h)));
+            const half3 deepShadow = sh_theme_deep_shadow(rgb, p.shadowMode);
             if (zMin > 0.0h && ((vMax - vMin) <= 0.035h || float(zMax) <= float(zMin) * 1.12f)) {
                 // Smooth surface with no sky texel and no depth discontinuity:
                 // bilinear L2 shadow upsample matches bilateral without reading 19.66 MiB depthTex_.
@@ -1730,11 +1778,12 @@ fragment half4 nds3d_post_enhance_fragment(
 // ============================================================================
 
 struct Nds3DEnhanceUniforms {
-    float4x4 sunVP;     // offset   0 (64 B): eye-space E -> Sun clip [-1..1, -1..1, 0..1]
-    float4   sunDir;    // offset  64 (16 B): xyz = unit dir toward Sun in E space, w = shadowStrength
-    float4   params;    // offset  80 (16 B): x = rimStrength, y = smoothNormalStrength, z = invShadowMapSize, w = normalBiasWorld
-    float4   groundUp;  // offset  96 (16 B): xyz = unit scene ground-up vector W_up in E space, w = sunLiftStrength
-    uint     flags;     // offset 112 ( 4 B): bit0=hasSunShadow, bit1=enableRim, bit2=enableSmoothNormals
+    float4x4 sunVP;      // offset   0 (64 B): eye-space E -> Sun clip [-1..1, -1..1, 0..1]
+    float4   sunDir;     // offset  64 (16 B): xyz = unit dir toward Sun in E space, w = shadowStrength
+    float4   params;     // offset  80 (16 B): x = rimStrength, y = smoothNormalStrength, z = invShadowMapSize, w = normalBiasWorld
+    float4   groundUp;   // offset  96 (16 B): xyz = unit scene ground-up vector W_up in E space, w = sunLiftStrength
+    float4   shadowTint; // offset 112 (16 B): xyz = directional shadow multiplier, w = backFloor
+    uint     flags;      // offset 128 ( 4 B): bit0=hasSunShadow, bit1=enableRim, bit2=enableSmoothNormals
     uint     pad0;
     uint     pad1;
     uint     pad2;
@@ -1840,7 +1889,8 @@ vertex Nds3DVOutEnh nds3d_geometry_vertex_enh(uint vid [[vertex_id]],
         o.litTintDelta = half3(0.0h);
     }
 
-    const half backTerm = smoothstep(-0.48h, -0.08h, ndl) * 0.34h + 0.66h;
+    const half backFloor = clamp(half(enh.shadowTint.w), 0.55h, 0.98h);
+    const half backTerm = smoothstep(-0.48h, -0.08h, ndl) * (1.0h - backFloor) + backFloor;
     const half sunLiftK = saturate(ndl * 0.55h + 0.55h) * half(enh.groundUp.w);
     half rimBase = 0.0h;
     if ((enh.flags & 2u) != 0u) {
@@ -1887,7 +1937,7 @@ static inline half4 apply_nds3d_enhanced_lighting(half4 baseCol,
     if ((enh.flags & 1u) != 0u) {
         const half ndl = in.sunRim.x;
         if (ndl <= -0.45h) {
-            sunVis = 0.66h;
+            sunVis = clamp(half(enh.shadowTint.w), 0.55h, 0.98h);
         } else if (shadeScale >= 0.16h) {
             const float2 suv = in.sunUvZ.xy;
             const float refZ = in.sunUvZ.z;
@@ -1921,10 +1971,10 @@ static inline half4 apply_nds3d_enhanced_lighting(half4 baseCol,
     // B. Crease-aware Smooth Vertex Normal Shading (VS-hoisted wrap diffuse + hemisphere bounce)
     rgb = clamp(rgb * (half3(1.0h) + in.litTintDelta * shadeScale), half3(0.0h), half3(1.0h));
 
-    // C. Directional Sun Shadow (crisp linear cool-indigo bounce + subtle sunlit key lift)
+    // C. Directional Sun Shadow (theme-calibrated cool bounce + subtle sunlit key lift)
     if ((enh.flags & 1u) != 0u) {
         const half shFactor = mix(1.0h, sunVis, half(enh.sunDir.w) * shadeScale);
-        const half3 shadowedRgb = rgb * half3(0.32h, 0.36h, 0.48h);
+        const half3 shadowedRgb = rgb * half3(enh.shadowTint.xyz);
         const half sunLift = sunVis * in.sunRim.z * shadeScale;
         rgb = clamp(mix(shadowedRgb, rgb, shFactor) * (1.0h + sunLift), half3(0.0h), half3(1.0h));
     }

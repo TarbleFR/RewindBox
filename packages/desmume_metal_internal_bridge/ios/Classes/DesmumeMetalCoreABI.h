@@ -74,6 +74,16 @@ typedef enum NeoDesmumeMetalFrameInterpMode {
     NEO_NDS_FI_METALFX    = 1, // Apple MetalFX Frame Interpolation (MTL4FXFrameInterpolator / MTLFXFrameInterpolator)
 } NeoDesmumeMetalFrameInterpMode;
 
+// RewindBox per-game-type visual theme for lighting & shadows
+typedef enum NeoDesmumeMetalVisualTheme {
+    NEO_NDS_THEME_AUTO          = 0, // Auto-detect from DS ROM header/title
+    NEO_NDS_THEME_RACING_ARCADE = 1, // Racing & Arcade (crisp bright shadows, vibrant vehicles)
+    NEO_NDS_THEME_COZY_PASTEL   = 2, // Cozy & Pastel (soft elongated natural shadows)
+    NEO_NDS_THEME_ADVENTURE_3D  = 3, // 3D Adventure & Action (balanced fallback)
+    NEO_NDS_THEME_RPG_DARK      = 4, // RPG & Dark Worlds (readable dark areas)
+    NEO_NDS_THEME_2D_HYBRID     = 5, // 2D & Hybrid (zero synthetic 3D shadows)
+} NeoDesmumeMetalVisualTheme;
+
 // CPU execution engine preference
 typedef enum NeoDesmumeMetalCpuMode {
     NEO_NDS_CPU_AUTO        = 0, // AArch64 JIT when arena is ready, else Cached Interpreter
@@ -252,6 +262,12 @@ typedef struct NeoDesmumeMetalAPI {
 
     // Optional 3-pass Metal 4 SMAA 1x anti-aliasing on 3D output (0=Off, 1=Medium, 2=High).
     void (*set_smaa_preset)(uint32_t preset);
+
+    // Optional per-game-type visual theme (0=Auto, 1=Racing, 2=Cozy, 3=Adventure, 4=RPG, 5=2D/Hybrid).
+    void (*set_visual_theme)(uint32_t theme);
+
+    // Returns the resolved effective visual theme (1..5) for the active ROM.
+    uint32_t (*get_resolved_visual_theme)(void);
 } NeoDesmumeMetalAPI;
 
 typedef const NeoDesmumeMetalAPI* (*NeoDesmumeMetalGetAPIFn)(uint32_t requestedVersion);

@@ -30,6 +30,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
+#include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -201,6 +202,9 @@ struct NeoDesmumeMetalInstance {
     std::atomic<uint32_t> msaaSamples{1};
     std::atomic<uint32_t> shadowMode{0};
     std::atomic<uint32_t> smaaPreset{0};
+    std::atomic<uint32_t> visualTheme{0};     // 0=Auto, 1..5=Manual override
+    std::atomic<uint32_t> autoVisualTheme{3}; // Detected from ROM header/title (1..5)
+    std::string romGameCode;
 
     // Emulation thread lifecycle
     std::thread emuThread;
@@ -1216,6 +1220,116 @@ static int SyncMetalVramBankNativeBridge(int blockID, int blocking,
         blockID, blocking != 0, dstNative16, dstCaptureCopy16);
 }
 
+static uint32_t ResolveEffectiveVisualTheme(const NeoDesmumeMetalInstance* inst) {
+    if (!inst) return 3u;
+    const uint32_t req = inst->visualTheme.load(std::memory_order_relaxed);
+    if (req >= 1u && req <= 5u) return req;
+    const uint32_t det = inst->autoVisualTheme.load(std::memory_order_relaxed);
+    return (det >= 1u && det <= 5u) ? det : 3u;
+}
+
+static std::string ToLowerAscii(const std::string& in) {
+    std::string out;
+    out.reserve(in.size());
+    for (unsigned char c : in) {
+        out.push_back(char(std::tolower(c)));
+    }
+    return out;
+}
+
+static uint32_t DetectAutoVisualTheme(const std::string& ndsPath, std::string& outGameCode) {
+    outGameCode.clear();
+    std::string internalTitle;
+    if (FILE* f = std::fopen(ndsPath.c_str(), "rb")) {
+        uint8_t hdr[20] = {0};
+        if (std::fread(hdr, 1, sizeof(hdr), f) == sizeof(hdr)) {
+            for (int i = 0; i < 12; ++i) {
+                const uint8_t ch = hdr[i];
+                if (ch == 0) break;
+                if (ch >= 0x20 && ch <= 0x7E) internalTitle.push_back(char(ch));
+            }
+            bool validCode = true;
+            std::string code;
+            code.reserve(4);
+            for (int i = 12; i < 16; ++i) {
+                const uint8_t ch = hdr[i];
+                if ((ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')) {
+                    code.push_back(char(ch));
+                } else {
+                    validCode = false;
+                    break;
+                }
+            }
+            if (validCode && code.size() == 4) {
+                outGameCode = code;
+            }
+        }
+        std::fclose(f);
+    }
+
+    if (outGameCode.size() >= 3) {
+        const std::string pfx = outGameCode.substr(0, 3);
+        auto matchesAny = [&](std::initializer_list<const char*> list) -> bool {
+            for (const char* item : list) {
+                if (pfx == item) return true;
+            }
+            return false;
+        };
+        // 1: Racing & Arcade
+        if (matchesAny({"AMC", "A8T", "ARR", "ASR", "A3Y", "CTM", "BT9", "ANF", "ANU", "A8C",
+                        "BNS", "AAS", "AA2", "A3B", "AY9", "COL", "AMP", "B5B", "YM8"})) {
+            return NEO_NDS_THEME_RACING_ARCADE;
+        }
+        // 2: Cozy & Pastel
+        if (matchesAny({"ADM", "ADG", "AD2", "AD3", "AD5", "ADA", "APA", "CPU", "IPK", "IPG",
+                        "IRB", "IRA", "IRE", "IRD", "Y4P", "C2S", "B3R", "ABC", "A4N", "BHR",
+                        "YBI", "AYW", "A5K", "YKW", "B7K", "ASP", "YLZ", "A5F", "YLT", "C3J",
+                        "BLF", "ACJ", "CCW", "AZL", "CCQ"})) {
+            return NEO_NDS_THEME_COZY_PASTEL;
+        }
+        // 3: 3D Adventure & Action
+        if (matchesAny({"ASM", "AZE", "BKI", "A2D", "YKG", "BK9", "AMH", "AFX", "BOK", "CDX",
+                        "ANG", "YGX", "BXS", "YSC", "AL5", "AL7", "AC8", "YCM", "ASQ", "YSP",
+                        "AR8"})) {
+            return NEO_NDS_THEME_ADVENTURE_3D;
+        }
+        // 4: RPG & Dark Worlds
+        if (matchesAny({"YDQ", "YV4", "YV5", "YV6", "AJR", "CJR", "AFF", "YF4", "A7F", "CFQ",
+                        "BFX", "A8F", "BO5", "BRJ", "BMJ", "CDV", "TDV", "AEO", "YEO", "BJ3",
+                        "ACV", "ACB", "YR9", "ARJ", "CLJ", "YEE", "BEE", "BE8", "AWL", "YFE",
+                        "BFE", "AWR", "AW2", "ABH", "ADW", "BD2"})) {
+            return NEO_NDS_THEME_RPG_DARK;
+        }
+        // 5: 2D & Hybrid (zero synthetic 3D shadows)
+        if (matchesAny({"YQU", "AGY", "A2G", "A3G", "YGS", "C32", "AWH", "B4K", "BSK", "BGT",
+                        "ATR", "AP9", "AND", "ANM", "ACL", "AZW", "UOR", "AOB", "AEE", "ARZ",
+                        "YZX", "A7M", "YC4"})) {
+            return NEO_NDS_THEME_2D_HYBRID;
+        }
+    }
+
+    const std::string hay = ToLowerAscii(internalTitle + " " + ndsPath);
+    auto hasAny = [&](std::initializer_list<const char*> needles) -> bool {
+        for (const char* n : needles) {
+            if (hay.find(n) != std::string::npos) return true;
+        }
+        return false;
+    };
+    if (hasAny({"mario kart", "ridge racer", "diddy kong", "trackmania", "asphalt", "need for speed", "sonic rush", "all-stars racing"})) {
+        return NEO_NDS_THEME_RACING_ARCADE;
+    }
+    if (hasAny({"animal crossing", "nintendogs", "pokemon", "pok\xC3\xA9mon", "harvest moon", "rune factory", "yoshi", "kirby", "layton", "cooking mama", "tomodachi"})) {
+        return NEO_NDS_THEME_COZY_PASTEL;
+    }
+    if (hasAny({"dragon quest", "final fantasy", "castlevania", "resident evil", "golden sun", "etrian", "radiant historia", "shin megami", "dementium", "fire emblem", "advance wars", "inazuma", "mario & luigi", "world ends with you"})) {
+        return NEO_NDS_THEME_RPG_DARK;
+    }
+    if (hasAny({"ace attorney", "phoenix wright", "apollo justice", "chrono trigger", "tetris", "picross", "warioware", "hotel dusk", "ghost trick", "brain age", "brain training", "mega man zx", "metal slug", "contra 4", "999"})) {
+        return NEO_NDS_THEME_2D_HYBRID;
+    }
+    return NEO_NDS_THEME_ADVENTURE_3D;
+}
+
 static void ApplyCoreSettingsLocked(NeoDesmumeMetalInstance* inst, bool forceInitial) {
     NeoDesmumeMetalGraphicsConfig cfg{};
     {
@@ -1236,6 +1350,7 @@ static void ApplyCoreSettingsLocked(NeoDesmumeMetalInstance* inst, bool forceIni
     m3d.msaaSamples = inst->msaaSamples.load(std::memory_order_relaxed);
     m3d.shadowMode = inst->shadowMode.load(std::memory_order_relaxed);
     m3d.smaaPreset = inst->smaaPreset.load(std::memory_order_relaxed);
+    m3d.visualTheme = ResolveEffectiveVisualTheme(inst);
     DesmumeMetal::ApplyMetal3DSettings(m3d);
 
     CommonSettings.GFX3D_EdgeMark = m3d.edgeMarking;
@@ -1292,7 +1407,7 @@ static void ApplyCoreSettingsLocked(NeoDesmumeMetalInstance* inst, bool forceIni
         }
     }
 
-    if (m3d.shadowMode > 0u) {
+    if (m3d.shadowMode > 0u && m3d.visualTheme != NEO_NDS_THEME_2D_HYBRID) {
         DesmumeMetal::WarmupMetal3DEnhancedPipelines();
     }
 
@@ -2045,6 +2160,8 @@ static int Core_Create(const NeoDesmumeMetalCreateParams* params, char* errBuf, 
     GPU->SetColorFormat(NDSColorFormat_BGR888_Rev);
     backup_setManualBackupType(MC_TYPE_AUTODETECT);
 
+    inst->autoVisualTheme.store(DetectAutoVisualTheme(loadRomPath, inst->romGameCode),
+                                std::memory_order_release);
     ApplyCoreSettingsLocked(inst, true);
 
     // 5. Ensure compatible battery saves (.dsv/.sav/.srm) are ready and load DS ROM
@@ -2060,8 +2177,12 @@ static int Core_Create(const NeoDesmumeMetalCreateParams* params, char* errBuf, 
     execute = true;
 
     WriteSessionLog(inst,
-                    "created rom=%s gpu=%s metal4=%d mfx_spatial_req=%u fi_req=%u cpu=%s scale=%ux",
-                    loadRomPath.c_str(), inst->gpuDeviceName.c_str(),
+                    "created rom=%s code=%s visual_theme=%u->%u gpu=%s metal4=%d mfx_spatial_req=%u fi_req=%u cpu=%s scale=%ux",
+                    loadRomPath.c_str(),
+                    inst->romGameCode.empty() ? "UNKNOWN" : inst->romGameCode.c_str(),
+                    inst->visualTheme.load(std::memory_order_relaxed),
+                    ResolveEffectiveVisualTheme(inst),
+                    inst->gpuDeviceName.c_str(),
                     inst->runtime.IsMetal4Active() ? 1 : 0,
                     inst->graphics.metalfxSpatial, inst->graphics.frameInterpMode,
                     inst->cpuEngineTag.c_str(), inst->activeScale.load());
@@ -2147,7 +2268,8 @@ static int Core_Boot(char* errBuf, size_t errCap) {
     }
     if (inst->running.load(std::memory_order_acquire)) return 0;
 
-    if (inst->shadowMode.load(std::memory_order_acquire) > 0u) {
+    if (inst->shadowMode.load(std::memory_order_acquire) > 0u &&
+        ResolveEffectiveVisualTheme(inst.get()) != NEO_NDS_THEME_2D_HYBRID) {
         DesmumeMetal::WarmupMetal3DEnhancedPipelines();
     }
     SaveBinaryArchive(inst.get(), false);
@@ -2629,6 +2751,23 @@ static void Core_SetSmaaPreset(uint32_t preset) {
     WriteSessionLog(inst.get(), "smaa_preset=%u", norm);
 }
 
+static void Core_SetVisualTheme(uint32_t theme) {
+    auto inst = AcquireActive();
+    if (!inst) return;
+    const uint32_t norm = (theme <= 5u) ? theme : 0u;
+    inst->visualTheme.store(norm, std::memory_order_release);
+    inst->graphicsDirty.store(true, std::memory_order_release);
+    WriteSessionLog(inst.get(), "visual_theme=%u->%u code=%s",
+                    norm, ResolveEffectiveVisualTheme(inst.get()),
+                    inst->romGameCode.empty() ? "UNKNOWN" : inst->romGameCode.c_str());
+}
+
+static uint32_t Core_GetResolvedVisualTheme(void) {
+    auto inst = AcquireActive();
+    if (!inst) return NEO_NDS_THEME_ADVENTURE_3D;
+    return ResolveEffectiveVisualTheme(inst.get());
+}
+
 static const NeoDesmumeMetalAPI gApiTable = {
     NEO_DESMUME_METAL_ABI_VERSION,
     sizeof(NeoDesmumeMetalAPI),
@@ -2668,6 +2807,8 @@ static const NeoDesmumeMetalAPI gApiTable = {
     &Core_SetMsaaSamples,
     &Core_SetShadowMode,
     &Core_SetSmaaPreset,
+    &Core_SetVisualTheme,
+    &Core_GetResolvedVisualTheme,
 };
 
 } // namespace
