@@ -2,7 +2,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
 index 54d7de8f..0031b87e 100644
 --- a/graphics/nvn/gfx/nvn/nvn_mtl.m
 +++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
-@@ -8560,6 +8560,17 @@ static int rb_menu_shader_drain_pending(void) {
+@@ -8560,6 +8560,18 @@ static int rb_menu_shader_drain_pending(void) {
  // 13.9 ms 30 Hz world map or 3D gameplay) at thermal==2. Opt-out via S2A_RB_BIND_SERIOUS=0
  // and S2A_RB_SERIOUS_IDLE_WARM=0.
  static _Atomic int g_rb_bind_serious_option, g_rb_serious_idle_warm_option;
@@ -11,6 +11,7 @@ index 54d7de8f..0031b87e 100644
 +// USER_INITIATED observed shader compiles during Fair zone-entry bursts (S2A_RB_URGENT_FAIR_PAR2=0
 +// restores strict serialization). Active 3D at Serious+ (>=2) remains strictly capped/parked.
 +static _Atomic int g_rb_fair_idle_warm_option, g_rb_urgent_fair_par2_option;
++static int rb_warm_idle_level(void);
 +static int rb_fair_idle_warm_on(void) {
 +    return rb_pacing_setting(&g_rb_fair_idle_warm_option, "S2A_RB_FAIR_IDLE_WARM");
 +}
@@ -20,7 +21,7 @@ index 54d7de8f..0031b87e 100644
  static int rb_bind_serious_on(void) {
      return rb_pacing_setting(&g_rb_bind_serious_option, "S2A_RB_BIND_SERIOUS");
  }
-@@ -8789,7 +8800,14 @@ static int rb_spec_level(void) {
+@@ -8789,7 +8801,14 @@ static int rb_spec_level(void) {
                   (av == UINT64_MAX || av > (1024ull << 20)) &&
                   (!rb_warm_pause_3d_on() ||
                    atomic_load_explicit(&g_cur_frame, memory_order_relaxed) < 30 ||
@@ -36,7 +37,7 @@ index 54d7de8f..0031b87e 100644
          else if (adaptive && th == 2 && why == RB_SPEC_HOT && !low &&
                   rb_serious_idle_warm_on() &&
                   (av == UINT64_MAX || av > (1024ull << 20)) &&
-@@ -8799,7 +8817,7 @@ static int rb_spec_level(void) {
+@@ -8799,7 +8818,7 @@ static int rb_spec_level(void) {
          int was = rb_spec_publish_plan(&g_spec_gate, level, strict ? 2 : 0, startupFloor);
          if (strict) {
              static unsigned lastStartup; // rb_kart_sample_mu
@@ -45,7 +46,7 @@ index 54d7de8f..0031b87e 100644
              if (!prev || was != level || startup != lastStartup)
                  MLOG("[RB-PSO-WORKERS] thermal=%d startup_limit=%u speculative_limit=%u qos=utility",
                       th, startup, level == RB_SPEC_HOLD ? 0u : level == RB_SPEC_ONE ? 1u : 2u);
-@@ -14518,7 +14536,7 @@ static int rb_msl_bg_limit(void) {
+@@ -14518,7 +14537,7 @@ static int rb_msl_bg_limit(void) {
          (rb_bulk_busy() ||
           (rb_msl_active_cap_on() && atomic_load_explicit(&g_rb_gpu_active, memory_order_relaxed))))
          return 1;
@@ -54,7 +55,7 @@ index 54d7de8f..0031b87e 100644
  }
  static void rb_msl_bg_wake(void) {
      pthread_mutex_lock(&g_msl_bg_mu);
-@@ -15231,6 +15249,7 @@ static int rb_urgent_hol_bypass_on(void) {
+@@ -15231,6 +15250,7 @@ static int rb_urgent_hol_bypass_on(void) {
      }
      return r;
  }
@@ -62,7 +63,7 @@ index 54d7de8f..0031b87e 100644
  static id<MTLLibrary> rb_high_qos_msl_compile(id<MTLDevice> device, NSString *src,
                                                MTLCompileOptions *options, NSError **error,
                                                int is_submit) {
-@@ -15238,13 +15257,17 @@ static id<MTLLibrary> rb_high_qos_msl_compile(id<MTLDevice> device, NSString *sr
+@@ -15238,13 +15258,17 @@ static id<MTLLibrary> rb_high_qos_msl_compile(id<MTLDevice> device, NSString *sr
      int rp = 0;
      pthread_get_qos_class_np(pthread_self(), &qc, &rp);
      if (is_submit && qc == QOS_CLASS_USER_INTERACTIVE) return s2a_mtl_source(device, src, options, error);
@@ -86,7 +87,7 @@ index 54d7de8f..0031b87e 100644
          return s2a_mtl_source(device, src, options, error);
      }
      static dispatch_queue_t submit_q, urgent_q;
-@@ -21156,6 +21179,7 @@ int nvn_be_stopping(void) { return atomic_load(&g_shpre_stopping); }   // Rewind
+@@ -21156,6 +21180,7 @@ int nvn_be_stopping(void) { return atomic_load(&g_shpre_stopping); }   // Rewind
  #define RB_OBSERVED_IDLE() do { if (atomic_load(&rb_tier_cold_active) || atomic_load(&g_warm_running)) rb_spec_wake(&g_spec_gate); } while (0)
  #include "rb_observed_pool.h"
  static rb_observed_pool g_observed = RB_OBSERVED_POOL_INIT;
@@ -94,7 +95,7 @@ index 54d7de8f..0031b87e 100644
  int rb_observed_enqueue(dispatch_block_t block) {
      int single = rb_active3d_serious();
      if (g_look_try_only) return rb_observed_admit_ex(&g_observed,block,RB_OBSERVED_TRY_LOCK,single);
-@@ -21186,9 +21210,11 @@ static _Atomic int g_rb_obs_msl_active;
+@@ -21186,9 +21211,11 @@ static _Atomic int g_rb_obs_msl_active;
  static int rb_scene_msl_cap(void) {
      // RewindBox (patch 0462): keep off-submit urgent compiles at 1 during active 3D
      // gameplay so MTLCompilerService always has headroom for live submit compiles.
@@ -109,7 +110,7 @@ index 54d7de8f..0031b87e 100644
          return 2;
      }
      return 1;
-@@ -22186,7 +22212,7 @@ static int rb_warm_idle_level(void) {
+@@ -22186,7 +22213,7 @@ static int rb_warm_idle_level(void) {
      if (rb_bulk_busy() || (rb_warm_pause_3d_on() && rb_gpu_active())) return 0;
      if (rb_gov_on() && (atomic_load_explicit(&rb_gov_plan, memory_order_relaxed) & 3u) != RB_GOV_NORMAL) return 0;
      if (!rb_ios_prewarm_headroom_ok() || !rb_metal_working_room() || !rb_lowva_shader_ok(0)) return 0;
@@ -118,7 +119,7 @@ index 54d7de8f..0031b87e 100644
  }
  static BOOL rb_warm_idle_default_ok(void) {
      return rb_warm_idle_level() > 0;
-@@ -22274,11 +22300,13 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+@@ -22274,11 +22301,13 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
          // bind-ahead registration count or (w != 0 && g_wu_q.count), and Nominal worker w=2 passes
          // rb_spec_admit_startup's RB_LEASE_HOT_TIER limit=4 under RB_SPEC_RUN while still yielding
          // immediately to active observed draws (rb_disk_observed_busy) and exiting on active3d==1.
@@ -135,7 +136,7 @@ index 54d7de8f..0031b87e 100644
          BOOL fairUrgentBusy = background && !required && rb_warm_fair_floor && rb_cached_thermal() >= 1 &&
              (atomic_load_explicit(&g_rb_fair_session_busy, memory_order_acquire) || rb_disk_observed_busy() ||
               atomic_load_explicit(&g_rb_burst_live, memory_order_relaxed) > 0);
-@@ -22337,7 +22365,7 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+@@ -22337,7 +22366,7 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
          }
          // warm_prepare's foreground workers do not run inside rb_run_tiers.
          // Its primary worker shares the nominal lease with strict verification.
@@ -144,7 +145,7 @@ index 54d7de8f..0031b87e 100644
                      : (rb_startup_worker || rb_warm_fair_floor || nominalIdle) ? RB_LEASE_HOT_TIER
                      : RB_LEASE_OPTIONAL;
          if (i < 0 && w >= 0 && !rb_spec_take_for(w, startup, lease)) {
-@@ -29588,7 +29616,7 @@ static void rb_kick_cold_submission_shaders(const prog_t *cp, unsigned cur_stage
+@@ -29588,7 +29617,7 @@ static void rb_kick_cold_submission_shaders(const prog_t *cp, unsigned cur_stage
      // (submit + 1 = 2 P-cores, skipped if an observed urgent MSL compile is already active).
      // Step B (upcoming OP_BIND_PROGRAM scan) remains opt-in OFF behind S2A_RB_COLD_BURST=1.
      const int scene_cap = rb_scene_msl_cap();
