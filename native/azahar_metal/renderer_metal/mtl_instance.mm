@@ -132,15 +132,6 @@ Instance::Instance(Frontend::EmuWindow&) {
                         [pq4 addResidencySet:tset];
                         present_queue4 = pq4;
                     }
-                    // Dedicated Metal 4 compute + MetalFX Frame Interpolation queue so optical
-                    // flow and MTL4FXFrameInterpolator overlap with the next 3DS frame on q4
-                    // instead of extending gpu_3ds or stalling LimitFramesInFlight.
-                    id<MTL4CommandQueue> fq4 = [device newMTL4CommandQueue];
-                    if (fq4) {
-                        [fq4 addResidencySet:rset];
-                        [fq4 addResidencySet:tset];
-                        fi_queue4 = fq4;
-                    }
                     queue4 = q4;
                     residency_set = rset;
                     transient_residency_set = tset;
@@ -148,9 +139,8 @@ Instance::Instance(Frontend::EmuWindow&) {
                     metal4_active = true;
                     metrics.metal4_active.store(true, std::memory_order_relaxed);
                     gpu_family_name += "+Metal4";
-                    LOG_INFO(Render,
-                             "Apple Metal 4 activated on '{}' (fi_queue4={}, present_queue4={})",
-                             device_name, fi_queue4 != nil, present_queue4 != nil);
+                    LOG_INFO(Render, "Apple Metal 4 activated on '{}' (present_queue4={})",
+                             device_name, present_queue4 != nil);
                 } else {
                     LOG_WARNING(Render,
                                 "Metal 4 supported but initialization fell back to Metal 3 ({})",
@@ -217,15 +207,6 @@ Instance::~Instance() {
                     [q4 removeResidencySet:(id<MTLResidencySet>)transient_residency_set];
                 }
             }
-            if (fi_queue4) {
-                id<MTL4CommandQueue> fq4 = (id<MTL4CommandQueue>)fi_queue4;
-                if (residency_set) {
-                    [fq4 removeResidencySet:(id<MTLResidencySet>)residency_set];
-                }
-                if (transient_residency_set) {
-                    [fq4 removeResidencySet:(id<MTLResidencySet>)transient_residency_set];
-                }
-            }
             if (present_queue4) {
                 id<MTL4CommandQueue> pq4 = (id<MTL4CommandQueue>)present_queue4;
                 id lrs0 = attached_layer_residency_sets[0];
@@ -270,7 +251,6 @@ Instance::~Instance() {
         transient_residency_set = nil;
         residency_set = nil;
         present_queue4 = nil;
-        fi_queue4 = nil;
         queue4 = nil;
         default_library = nil;
         command_queue = nil;

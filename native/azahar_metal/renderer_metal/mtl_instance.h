@@ -33,7 +33,6 @@ public:
     id<MTLCommandQueue> GetCommandQueue() const noexcept { return command_queue; }
     id<MTLLibrary> GetDefaultLibrary() const noexcept { return default_library; }
     id GetCommandQueue4() const noexcept { return queue4; }
-    id GetFiQueue4() const noexcept { return fi_queue4; }
     id GetPresentQueue4() const noexcept { return present_queue4; }
     id GetCompiler4() const noexcept { return compiler4; }
     id GetResidencySet() const noexcept { return residency_set; }
@@ -91,7 +90,6 @@ private:
     id<MTLCommandQueue> command_queue{nil};
     id<MTLLibrary> default_library{nil};
     id queue4{nil};
-    id fi_queue4{nil};
     id present_queue4{nil};
     id residency_set{nil};
     id transient_residency_set{nil};
@@ -102,7 +100,6 @@ private:
     void* command_queue{nullptr};
     void* default_library{nullptr};
     void* queue4{nullptr};
-    void* fi_queue4{nullptr};
     void* present_queue4{nullptr};
     void* residency_set{nullptr};
     void* transient_residency_set{nullptr};

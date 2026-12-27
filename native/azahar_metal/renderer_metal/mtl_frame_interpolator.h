@@ -152,7 +152,6 @@ private:
     void StartOrUpdateAsyncPacer(u32 target_hz);
     void PauseAsyncPacerAndDrain() noexcept;
     void StopAsyncPacer() noexcept;
-    void WaitFiQueueIdle() noexcept;
     void WaitAsyncPresentIdle() noexcept;
     void DrainAsyncFeedbackHandlers() noexcept;
     void ClearDepthOnce(id cmd_obj, bool is_m4);
@@ -162,10 +161,7 @@ private:
                                   u32 curr,
                                   u32 prev,
                                   u32 snap_idx,
-                                  const FiFramePlan& plan,
-                                  id override_cs_arg_table = nil,
-                                  u64 override_inline_gpu = 0,
-                                  void* override_inline_cpu = nullptr);
+                                  const FiFramePlan& plan);
     void EncodeCopyPass(Scheduler& scheduler,
                         id cmd_obj,
                         bool is_m4,
@@ -221,17 +217,13 @@ private:
     std::atomic<bool> async_pacer_enabled{false};
     std::atomic<bool> async_paused{false};
     std::atomic<u64> async_latest_seq{0};
-    std::atomic<u64> fi_compose_seq{0};
     std::atomic<u64> fi_ready_seq{0};
     std::array<AsyncFiSnapshot, kFiSnapCount> async_snaps{};
-    std::array<u64, kFiSnapCount> snap_fi_done_val{};
-    std::array<u64, kFiSnapCount> fi_slot_ready_ticks{};
     std::array<u64, kFiSnapCount> fi_consumed_seq{};
     std::array<u64, kFiSnapCount> fi_consumed_next{};
     std::array<u64, kAsyncPresentSlots> async_slot_ticks{};
     u64 async_present_seq{0};
     u32 async_slot_cursor{0};
-    u32 fi_cmd_cursor{0};
     u32 fi_snap_cursor{0};
     u64 async_publish_seq{0};
     int pacer_in_use_slot{-1};
@@ -274,14 +266,9 @@ private:
     // Dedicated Metal 4 async presentation resources (nil when fi_mode == 0)
     id async_pacer{nil};
     CAMetalLayer* async_layer{nil};
-    id<MTLSharedEvent> fi_compose_event{nil};
     id<MTLSharedEvent> fi_ready_event{nil};
     std::array<id<MTLSharedEvent>, kFiSnapCount> fi_consumed_event{nil, nil, nil, nil};
     id<MTLSharedEvent> async_present_event{nil};
-    std::array<id, kFiSnapCount> fi_allocators{nil, nil, nil, nil};
-    std::array<id, kFiSnapCount> fi_cmdbufs{nil, nil, nil, nil};
-    id fi_cs_arg_table{nil};
-    id<MTLBuffer> fi_inline_buf{nil};
     std::array<id, kAsyncPresentSlots> async_allocators{nil, nil, nil, nil};
     std::array<id, kAsyncPresentSlots> async_cmdbufs{nil, nil, nil, nil};
     id async_vs_arg_table{nil};
