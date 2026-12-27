@@ -1,0 +1,298 @@
+RewindBox (patch 0554, temporary attribution probe): identify untagged [gcd:p47] workers (Seg 88)
+
+In Segment 88 (IPA 988, Fire Emblem 04007EF01F8AE000, thermal=0):
+- An untagged GCD worker (#543290[gcd:p47] 0.44c -> #543240[gcd:p47] 0.63c ->
+  #544073[gcd:p47] 0.28-0.30c / 0.10-0.12 W / 67-73% P nonstop F1500..F3084)
+  appeared only in Seg 88 (0 in Seg 82, 0 in Seg 84 gameplay, 0 in Seg 86).
+- Simultaneously [rb-link] callback_hz dropped 59.99 -> 24.22-38.54 Hz, CPU power
+  rose 0.18-0.25 W -> 0.53-0.62 W (nx-81/dm-encode/Audio moved onto P-cores under
+  sustained-execution=1), fixed GPU probe jumped 0.242 -> 0.45-0.94 ms, and GPU
+  p50 jumped 21.65 -> 35.25-37.98 ms at the same Dugdon Town archway.
+- Patch 0554 (to be removed after measurement) tags the remaining untagged S2Arm
+  GCD queues (mtl.fb, req.pso, ppq, ppq.ui, se, vp, icls, sh.urg, sh.pre, bind,
+  startup) via rb_gcd_tag_enter (0496), and adds a safe tdump-style PC/LR+4FP
+  [rb-gcd-probe] in energy.c solely for untagged GCD threads >= 0.10 core (max
+  2/10s; opt-out S2A_RB_GCD_PROBE=0).
+
+--- a/runtime/src/energy.c
++++ b/runtime/src/energy.c
+@@ -7,6 +7,8 @@
+ #include <dlfcn.h>
+ #include <mach/mach.h>
+ #include <mach/mach_time.h>
++#include <mach/thread_act.h>
++#include <stdlib.h>
+ #include <pthread.h>
+ #include <stdatomic.h>
+ #include <stdio.h>
+@@ -105,7 +107,7 @@
+     }
+     return NULL;
+ }
+-typedef struct { uint64_t tid, dnj, dpt, dt; char name[48]; } s2a_tdelta;
++typedef struct { uint64_t tid, dnj, dpt, dt; int untagged_gcd; char name[48]; } s2a_tdelta;
+ static int thread_deltas(s2a_tdelta *top, int ntop) {
+     thread_act_array_t ths; mach_msg_type_number_t n; int got = 0;
+     if (task_threads(mach_task_self(), &ths, &n) != KERN_SUCCESS) return 0;
+@@ -120,7 +122,7 @@
+                 int h = th_slot(g_th, id.thread_id), w = th_slot(g_th_next, id.thread_id);
+                 if (w < 0) goto next;   // 活着的线程超过 TN：这一窗不记它
+                 int seen = h >= 0 && g_th[h].tid;
+-                s2a_tdelta d = { id.thread_id, seen ? nj - g_th[h].nj : 0, seen ? pt - g_th[h].pt : 0, seen ? t - g_th[h].t : 0, "" };
++                s2a_tdelta d = { id.thread_id, seen ? nj - g_th[h].nj : 0, seen ? pt - g_th[h].pt : 0, seen ? t - g_th[h].t : 0, 0, "" };
+                 g_th_next[w] = (s2a_thslot){ id.thread_id, nj, pt, t };
+                 pthread_t p = pthread_from_mach_thread_np(ths[i]);
+                 if (!p || pthread_getname_np(p, d.name, sizeof d.name) != 0 || !d.name[0]) {
+@@ -129,9 +131,9 @@
+                     const char *gtag = id.dispatch_qaddr ? gcd_tag_find(id.thread_id) : NULL;
+                     if (okx && xi.pth_name[0]) snprintf(d.name, sizeof d.name, "%.*s", (int)sizeof xi.pth_name, xi.pth_name);
+                     else if (okx && gtag) snprintf(d.name, sizeof d.name, "#%llu[gcd:%s:p%d]", (unsigned long long)id.thread_id, gtag, xi.pth_curpri);
+-                    else if (okx) snprintf(d.name, sizeof d.name, "#%llu[%sp%d]", (unsigned long long)id.thread_id, id.dispatch_qaddr ? "gcd:" : "", xi.pth_curpri);
++                    else if (okx) { d.untagged_gcd = id.dispatch_qaddr != 0; snprintf(d.name, sizeof d.name, "#%llu[%sp%d]", (unsigned long long)id.thread_id, id.dispatch_qaddr ? "gcd:" : "", xi.pth_curpri); }
+                     else if (gtag) snprintf(d.name, sizeof d.name, "#%llu[gcd:%s]", (unsigned long long)id.thread_id, gtag);
+-                    else snprintf(d.name, sizeof d.name, "#%llu%s", (unsigned long long)id.thread_id, id.dispatch_qaddr ? "[gcd]" : "");
++                    else { d.untagged_gcd = id.dispatch_qaddr != 0; snprintf(d.name, sizeof d.name, "#%llu%s", (unsigned long long)id.thread_id, id.dispatch_qaddr ? "[gcd]" : ""); }
+                 }
+                 // 插入排序进前 ntop（按能耗降序）；表满时比不过末位就不进（表没满时末位还没写，不能拿来比）
+                 int full = got == ntop, j = full ? ntop - 1 : got++;
+@@ -174,6 +176,86 @@
+ }
+ void s2a_spin_test_reset(void) { memset(g_sp, 0, sizeof g_sp); g_sp_dumps = 0; }
+ 
++
++// RewindBox (patch 0554, temporary attribution probe): when an untagged GCD worker
++// burns >= 10% of a core (e.g. Seg 88 #544073[gcd:p47] 0.29c nonstop), sample its
++// PC/LR + up to 4 FP frames strictly using tdump.c's safe pattern (skip self and
++// TH_STATE_UNINTERRUPTIBLE, zero locks/dladdr while suspended). Remove after measure.
++static int rb_gcd_probe_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) { const char *e = getenv("S2A_RB_GCD_PROBE"); r = (e && !strcmp(e, "0")) ? 0 : 1; atomic_store_explicit(&v, r, memory_order_relaxed); }
++    return r;
++}
++#if defined(__APPLE__) && defined(__arm64__)
++#define RB_GCD_VA(x) ((x) & 0x0000007fffffffffull)
++static void rb_gcd_sym(uint64_t a, char *b, size_t n) {
++    Dl_info di;
++    if (a && dladdr((void *)(uintptr_t)a, &di) && di.dli_fname) {
++        const char *fn = strrchr(di.dli_fname, '/'); fn = fn ? fn + 1 : di.dli_fname;
++        if (di.dli_sname) snprintf(b, n, "%s+%#llx@%s", di.dli_sname, (unsigned long long)(a - (uint64_t)(uintptr_t)di.dli_saddr), fn);
++        else snprintf(b, n, "%s+%#llx", fn, (unsigned long long)(a - (uint64_t)(uintptr_t)di.dli_fbase));
++    } else snprintf(b, n, "%#llx", (unsigned long long)a);
++}
++static int rb_gcd_rd8(uint64_t a, uint64_t *out) {
++    vm_size_t got = 0;
++    return !(a & 7) && a && vm_read_overwrite(mach_task_self(), (vm_address_t)a, 8, (vm_address_t)out, &got) == KERN_SUCCESS && got == 8;
++}
++static void rb_gcd_probe_tid(uint64_t target_tid, const char *name, double cores, double p_pct) {
++    thread_act_array_t ths; mach_msg_type_number_t n = 0;
++    if (task_threads(mach_task_self(), &ths, &n) != KERN_SUCCESS) return;
++    mach_port_t self = mach_thread_self();
++    uint64_t frames[6] = {0}; int nf = 0, unint = 0, found = 0;
++    for (mach_msg_type_number_t i = 0; i < n; i++) {
++        if (!found && ths[i] != self) {
++            thread_identifier_info_data_t id; mach_msg_type_number_t c = THREAD_IDENTIFIER_INFO_COUNT;
++            if (thread_info(ths[i], THREAD_IDENTIFIER_INFO, (thread_info_t)&id, &c) == KERN_SUCCESS && id.thread_id == target_tid) {
++                found = 1;
++                if (thread_suspend(ths[i]) == KERN_SUCCESS) {
++                    thread_extended_info_data_t ei; mach_msg_type_number_t ec = THREAD_EXTENDED_INFO_COUNT;
++                    int ok_ei = thread_info(ths[i], THREAD_EXTENDED_INFO, (thread_info_t)&ei, &ec) == KERN_SUCCESS;
++                    if (ok_ei && ei.pth_run_state == TH_STATE_UNINTERRUPTIBLE) unint = 1;
++                    else {
++                        arm_thread_state64_t st; mach_msg_type_number_t sc = ARM_THREAD_STATE64_COUNT;
++                        if (thread_get_state(ths[i], ARM_THREAD_STATE64, (thread_state_t)&st, &sc) == KERN_SUCCESS) {
++                            uint64_t pc = RB_GCD_VA(arm_thread_state64_get_pc(st));
++                            uint64_t lr = RB_GCD_VA(arm_thread_state64_get_lr(st));
++                            uint64_t fp = arm_thread_state64_get_fp(st);
++                            if (pc) frames[nf++] = pc;
++                            if (lr && lr != pc && nf < 6) frames[nf++] = lr;
++                            for (int k = 0; k < 4 && fp && nf < 6; k++) {
++                                uint64_t nfp = 0, ret = 0;
++                                if (!rb_gcd_rd8(fp, &nfp) || !rb_gcd_rd8(fp + 8, &ret) || !RB_GCD_VA(ret)) break;
++                                frames[nf++] = RB_GCD_VA(ret);
++                                if (nfp <= fp) break;
++                                fp = nfp;
++                            }
++                        }
++                    }
++                    thread_resume(ths[i]);
++                }
++            }
++        }
++        mach_port_deallocate(mach_task_self(), ths[i]);
++    }
++    mach_port_deallocate(mach_task_self(), self);
++    vm_deallocate(mach_task_self(), (vm_address_t)ths, n * sizeof(thread_t));
++    if (!found) return;
++    if (unint) { LOG("[rb-gcd-probe] tid=%llu name=%s cores=%.2f pcore=%.0f%% state=uninterruptible", (unsigned long long)target_tid, name, cores, p_pct); return; }
++    if (!nf) return;
++    char sb[512] = ""; size_t o = 0;
++    for (int i = 0; i < nf && o + 1 < sizeof sb; i++) {
++        char sym[128]; rb_gcd_sym(frames[i], sym, sizeof sym);
++        int w = snprintf(sb + o, sizeof sb - o, "%s%s", i ? " <- " : "", sym);
++        if (w <= 0) break;
++        o += (size_t)w < sizeof sb - o ? (size_t)w : sizeof sb - o - 1;
++    }
++    LOG("[rb-gcd-probe] tid=%llu name=%s cores=%.2f pcore=%.0f%% stack=%s", (unsigned long long)target_tid, name, cores, p_pct, sb);
++}
++#else
++static void rb_gcd_probe_tid(uint64_t target_tid, const char *name, double cores, double p_pct) { (void)target_tid; (void)name; (void)cores; (void)p_pct; }
++#endif
++
+ static s2a_esnap g_last; static int g_have;
+ // 「上次调用以来」一行写进 out；第一次调用只记起点（写起点说明，返回 0），之后返回 1
+ int s2a_energy_capture(char *out, size_t n) {
+@@ -196,6 +277,16 @@
+         dt / 1e9, (pnj + enj) / dt, pnj / dt, enj / dt, pcpu / dt, pcpu ? pcyc / pcpu : 0.0, ecpu / dt, ecpu ? ecyc / ecpu : 0.0, gl,
+         (double)(s.intr - g_last.intr) * 1e9 / dt, (double)(s.idle - g_last.idle) * 1e9 / dt, nt, tl);
+     g_last = s;
++    if (rb_gcd_probe_on()) {
++        int probed = 0;
++        for (int i = 0; i < nt && probed < 2; i++) {
++            double c = top[i].dt / dt;
++            if (top[i].untagged_gcd && c >= 0.10) {
++                rb_gcd_probe_tid(top[i].tid, top[i].name, c, top[i].dt ? 100.0 * top[i].dpt / top[i].dt : 0.0);
++                probed++;
++            }
++        }
++    }
+     if (spin_s() > 0) {
+         uint64_t tid[6]; const char *nm[6]; double co[6]; for (int i = 0; i < nt; i++) { tid[i] = top[i].tid; nm[i] = top[i].name; co[i] = top[i].dt / dt; }
+         int h = s2a_spin_step(tid, nm, co, nt, dt / 1e9, spin_s());
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -616,7 +616,11 @@
+ // completed handler and passes it the command buffer, which answers error / GPUStartTime / GPUEndTime as the commit feedback does (the only things the handlers read)
+ typedef void (^fb_fn)(id<MTL4CommitFeedback> f);
+ static inline id fb_new(void) { return g_m3 ? [NSMutableArray array] : [MTL4CommitOptions new]; }
+-static inline void fb_add(id o, fb_fn h) { if (g_m3) [(NSMutableArray *)o addObject:h]; else [(MTL4CommitOptions *)o addFeedbackHandler:h]; }
++static inline void fb_add(id o, fb_fn h) {
++    if (!h) return;
++    fb_fn w = ^(id<MTL4CommitFeedback> f) { int rb_gtag = rb_gcd_tag_enter("mtl.fb"); h(f); rb_gcd_tag_leave(rb_gtag); };
++    if (g_m3) [(NSMutableArray *)o addObject:w]; else [(MTL4CommitOptions *)o addFeedbackHandler:w];
++}
+ // Metal 3 commit: the feedback handlers become completed handlers and a fence signal is encoded at its end (Metal 4 signals on the queue after the commit, rec_signal).
+ // With the encode thread on this runs on that thread (rec_commit_m3 records it), which is why the handlers must be recorded with it
+ // A Metal 3 command buffer on g_q3. Unretained references as on Metal 4, where command buffers retain nothing: the replay already keeps what a command buffer uses alive until its fence
+@@ -19549,12 +19553,12 @@
+     if (sync || se_sync()) { char why[300] = ""; id<MTLFunction> f = se_build(sh, md, at < 0 ? 0 : p->sd[at].data, at < 0 ? NULL : p->sd[at].control, why, sizeof why); se_done(sh, f, why, t0, "同步现编"); return; }
+     uint64_t code = 0; const void *ctl = NULL; void *snap = at < 0 ? NULL : dm_shader_snap(p->sd[at].data, p->sd[at].control, &code, &ctl); uint64_t key; memcpy(&key, md, 8);
+     fprintf(stderr, "[s2a] 归约变体：程序号 %s 着色器 %.16s 首遇，后台编，编好前这支照常用 main0 画（取平均）\n", s2a_nvn_game_id(), sh->key);
+-    dispatch_async(se_queue(), ^{ @autoreleasepool {
+-        if (dm_gfx_session_stopping()) { free(snap); return; }
++    dispatch_async(se_queue(), ^{ int rb_gtag = rb_gcd_tag_enter("se"); @autoreleasepool {
++        if (dm_gfx_session_stopping()) { free(snap); rb_gcd_tag_leave(rb_gtag); return; }
+         uint8_t m[8]; memcpy(m, &key, 8); char why[300] = "";
+         id<MTLFunction> f = se_build(sh, m, code, ctl, why, sizeof why); free(snap);
+         se_done(sh, f, why, t0, "后台编");
+-    } });
++    } rb_gcd_tag_leave(rb_gtag); });
+ }
+ // S2Arm (10-30, Kirby Star Allies, census c1029c: "vertex … does not write user(locn) mask 0x8 that fragment … reads: draw skipped"): a vertex shader the game pairs at run time with a
+ //   pixel shader that reads a user(locn) it does not write. Metal refuses the pipeline (pso_pair_ok). The package's pairs (shader_pairs.tsv → offline vs_pad) cannot know every pair a
+@@ -19629,12 +19633,12 @@
+     fprintf(stderr, "[s2a] 顶点补齐变体：程序号 %s 顶点 %.16s 首遇缺 user(locn) 掩码 %#x，后台编，编好前这对的绘制照旧跳过\n", s2a_nvn_game_id(), vs->key, want);
+     static dispatch_queue_t q; static dispatch_once_t once;
+     dispatch_once(&once, ^{ q = dispatch_queue_create("dm.nvn.vp", s2a_qos_queue_attr(DISPATCH_QUEUE_SERIAL, S2A_QOS_SHADER_VARIANT)); });
+-    dispatch_block_t build = ^{ @autoreleasepool {
+-        if (dm_gfx_session_stopping()) { free(snap); pthread_mutex_lock(&g_vp_mu); vs->vp_st = SE_NONE; pthread_cond_broadcast(&g_vp_cv); pthread_mutex_unlock(&g_vp_mu); return; }
++    dispatch_block_t build = ^{ int rb_gtag = rb_gcd_tag_enter("vp"); @autoreleasepool {
++        if (dm_gfx_session_stopping()) { free(snap); pthread_mutex_lock(&g_vp_mu); vs->vp_st = SE_NONE; pthread_cond_broadcast(&g_vp_cv); pthread_mutex_unlock(&g_vp_mu); rb_gcd_tag_leave(rb_gtag); return; }
+         uint8_t m[8]; memcpy(m, &key, 8); char why[300] = "";
+         id<MTLFunction> f = vp_build(vs, m, code, ctl, want, why, sizeof why); free(snap);
+         vp_done(vs, f, want, why, t0, "后台编");
+-    } };
++    } rb_gcd_tag_leave(rb_gtag); };
+     if (!observed) dispatch_async(q,build);
+     else if (!rb_observed_enqueue(build)) {
+         free(snap); pthread_mutex_lock(&g_vp_mu); vs->vp_st=st;
+@@ -19953,9 +19957,11 @@
+     if (nvn_be_stopping()) return 0;
+     uint64_t ticket=++g_ppq_seq;
+     dispatch_block_t build=^{
++        int rb_gtag = rb_gcd_tag_enter(demand ? "req.pso" : "ppq");
+         pthread_mutex_lock(&g_pp_mu);
+         if (g_ppq[at].seq!=ticket || !g_pp[at].used || !g_ppq[at].d) {
+             pthread_mutex_unlock(&g_pp_mu);
++            rb_gcd_tag_leave(rb_gtag);
+             return;
+         }
+         id desc=g_ppq[at].d;
+@@ -19963,6 +19969,7 @@
+         g_ppq[at].d=nil; g_ppq[at].pkey=nil;
+         pthread_mutex_unlock(&g_pp_mu);
+         ppq_build(at,desc,key);
++        rb_gcd_tag_leave(rb_gtag);
+     };
+     if (demand) {
+         static uint64_t starts, takeovers;
+@@ -19996,7 +20003,7 @@
+             g_ppq[at].pkey = pk;
+             return 0;
+         }
+-    } else dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{ ppq_build(at, d, pk); });
++    } else dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{ int rb_gtag = rb_gcd_tag_enter("ppq.ui"); ppq_build(at, d, pk); rb_gcd_tag_leave(rb_gtag); });
+     g_ppq_now++;
+     return 1;
+ }
+@@ -21396,8 +21403,9 @@
+ static void shq_async(shq_t *s, NSString *k, dispatch_block_t b) {
+     qos_class_t qos = (s->qos == QOS_CLASS_USER_INITIATED)
+         ? s->qos : rb_spec_bg_qos();
++    const char *rb_shq_tag = (s->qos == QOS_CLASS_USER_INITIATED) ? "sh.urg" : "sh.pre";
+     dispatch_block_t task = dispatch_block_create_with_qos_class(
+-        DISPATCH_BLOCK_ENFORCE_QOS_CLASS, qos, 0, b);
++        DISPATCH_BLOCK_ENFORCE_QOS_CLASS, qos, 0, ^{ int rb_gtag = rb_gcd_tag_enter(rb_shq_tag); b(); rb_gcd_tag_leave(rb_gtag); });
+     dispatch_async(s->q[(NSUInteger)k.hash % (NSUInteger)s->n], task);
+ #if !__has_feature(objc_arc)
+     Block_release(task);
+@@ -21938,11 +21946,11 @@
+             if (epoch == atomic_load(&g_rb_startup_epoch) && !nvn_be_stopping()) {
+                 if (!g_rb_bind_q) g_rb_bind_q = dispatch_queue_create("s2a.nvn2.bind",
+                     dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
+-                dispatch_async(g_rb_bind_q, ^{ @autoreleasepool {
++                dispatch_async(g_rb_bind_q, ^{ int rb_gtag = rb_gcd_tag_enter("bind"); @autoreleasepool {
+                     if (!nvn_be_stopping()) rb_prepare_bound(stages, nstage, depth);
+                     atomic_fetch_sub(&g_rb_bind_bytes, reserved);
+                     atomic_fetch_sub(&g_rb_bind_jobs, 1);
+-                } });
++                } rb_gcd_tag_leave(rb_gtag); });
+                 os_unfair_lock_unlock(&g_shpre_mu);
+                 if (retry) rb_retry_bound(p->serial,epoch);
+                 return;
+@@ -24003,7 +24011,7 @@
+         getenv("DM_NVN_SHMAP") && rb_startup_tiers() && !rb_ref_path() && !prepare_on()) {
+         g_rb_startup_queued=1;
+         uint64_t epoch=g_rb_startup_epoch;
+-        dispatch_async(rb_start_queue_locked(),^{ @autoreleasepool {
++        dispatch_async(rb_start_queue_locked(),^{ int rb_gtag = rb_gcd_tag_enter("startup"); @autoreleasepool {
+             os_unfair_lock_lock(&g_shpre_mu);
+             BOOL current=epoch==g_rb_startup_epoch && !nvn_be_stopping();
+             os_unfair_lock_unlock(&g_shpre_mu);
+@@ -24012,7 +24020,7 @@
+                 if (atomic_load(&g_rb_warm_resume)) rb_warm_resume();
+                 else warm_start();
+             }
+-        } });
++        } rb_gcd_tag_leave(rb_gtag); });
+     }
+     os_unfair_lock_unlock(&g_shpre_mu);
+     if (open_archives) rb_archive_preopen_start();
+@@ -35758,7 +35766,7 @@
+ static void rb_icls_kick(NvShader *cs, int k, uint64_t m) {
+     NSString *path = cs->rb_msl, *entry = fnn(cs, cs->ventry);
+     uint64_t t0 = bp_now();
+-    dispatch_async(rb_icls_queue(), ^{ @autoreleasepool {
++    dispatch_async(rb_icls_queue(), ^{ int rb_gtag = rb_gcd_tag_enter("icls"); @autoreleasepool {
+         id<MTLComputePipelineState> ps = nil; char why[200] = "";
+         if (dm_gfx_session_stopping()) snprintf(why, sizeof why, "the session is stopping");
+         else {
+@@ -35781,7 +35789,7 @@
+         uint64_t nm = ps ? atomic_fetch_add(&g_rb_icls_made, 1) + 1 : 0, nf = ps ? 0 : atomic_fetch_add(&g_rb_icls_failed, 1) + 1;
+         if ((ps && nm <= 16) || (!ps && nf <= 16)) MLOG("RewindBox: compute shader %s: image class variant (patch 0073, classes %#llx by binding) %s in %.1f ms%s%s", cs->key, (unsigned long long)m,
+                                                         ps ? "made" : "not made, main0 kept", (bp_now() - t0) / 1e6, ps ? "" : ": ", ps ? "" : why);
+-    } });
++    } rb_gcd_tag_leave(rb_gtag); });
+ }
+ // The pipeline of cs's variant for the classes this dispatch binds (*used: those classes), nil for main0. Submit thread: it alone claims a slot (SE_NONE -> SE_BUSY), the variant's
+ //   queue only finishes it (SE_READY / SE_FAIL, release; rb_ic_ps written before)
