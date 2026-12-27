@@ -1797,9 +1797,9 @@ static inline half3 apply_fused_post_enhance(
             half3 deepShadow;
             if ((p.shadowMode & 4u) != 0u) {
                 switch (themeId) {
-                    case 1u: deepShadow = rgb * half3(0.60h, 0.64h, 0.74h); break; // Racing & Arcade
+                    case 1u: deepShadow = rgb * half3(0.64h, 0.68h, 0.78h); break; // Racing & Arcade
                     case 2u: deepShadow = rgb * half3(0.52h, 0.56h, 0.66h); break; // Cozy & Pastel
-                    case 4u: deepShadow = rgb * half3(0.58h, 0.60h, 0.68h); break; // RPG & Dark Worlds
+                    case 4u: deepShadow = rgb * half3(0.54h, 0.56h, 0.66h); break; // RPG & Dark Worlds
                     default: deepShadow = rgb * half3(0.54h, 0.58h, 0.68h); break; // 3D Adventure & Action
                 }
             } else {

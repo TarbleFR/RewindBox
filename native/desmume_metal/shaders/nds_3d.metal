@@ -1083,9 +1083,9 @@ static inline half3 sh_theme_deep_shadow(half3 rgb, uint shadowModePacked) {
     const bool sunMapActive = (shadowModePacked & 4u) != 0u;
     if (sunMapActive) {
         switch (themeId) {
-            case 1u: return rgb * half3(0.60h, 0.64h, 0.74h); // Racing & Arcade
+            case 1u: return rgb * half3(0.64h, 0.68h, 0.78h); // Racing & Arcade
             case 2u: return rgb * half3(0.52h, 0.56h, 0.66h); // Cozy & Pastel
-            case 4u: return rgb * half3(0.58h, 0.60h, 0.68h); // RPG & Dark Worlds
+            case 4u: return rgb * half3(0.54h, 0.56h, 0.66h); // RPG & Dark Worlds
             default: return rgb * half3(0.54h, 0.58h, 0.68h); // 3D Adventure & Action
         }
     }
@@ -1126,7 +1126,11 @@ kernel void nds3d_shadow_depth_down(
     }
 
     const float zC = min(sh_linear_depth(dC, p.useWBuffer), 65000.0f);
-    const float nearFade = smoothstep(0.0015f, 0.015f, dC);
+    const uint themeId = (p.shadowMode >> 3u) & 7u;
+    const float farFade = (p.useWBuffer != 0u)
+        ? ((themeId == 1u) ? (1.0f - smoothstep(0.42f, 0.76f, dC)) : (1.0f - smoothstep(0.58f, 0.90f, dC)))
+        : ((themeId == 1u) ? (1.0f - smoothstep(0.955f, 0.990f, dC)) : (1.0f - smoothstep(0.975f, 0.995f, dC)));
+    const float nearFade = smoothstep(0.0015f, 0.015f, dC) * farFade;
     outLinDepth.write(half4(half(nearFade), half(zC), 0.0h, 1.0h), gid);
 }
 
@@ -1201,19 +1205,22 @@ kernel void nds3d_shadow_map(
         float mxaoBase = 0.32f;
         float mxaoMinVis = 0.68f;
         if (themeId == 1u) {
-            mxaoBase = 0.26f;
+            mxaoBase = 0.30f;
             mxaoMinVis = 0.74f;
         } else if (themeId == 2u) {
             mxaoBase = 0.36f;
             mxaoMinVis = 0.64f;
         } else if (themeId == 4u) {
-            mxaoBase = 0.24f;
-            mxaoMinVis = 0.76f;
+            mxaoBase = 0.34f;
+            mxaoMinVis = 0.66f;
         }
-        const float rTightWorld = dsPxWorld * ((shMode >= 2u) ? 5.5f : 4.5f);
-        const float rWideWorld  = dsPxWorld * ((shMode >= 2u) ? 15.5f : 12.5f);
-        const float rTightSh = clamp(pxPerDsSh * ((shMode >= 2u) ? 5.5f : 4.5f), 1.5f, 16.0f);
-        const float rWideSh  = clamp(pxPerDsSh * ((shMode >= 2u) ? 15.5f : 12.5f), 3.0f, 40.0f);
+        const float tightMul = (themeId == 1u) ? 4.2f : ((shMode >= 2u) ? 5.5f : 4.5f);
+        const float wideMul  = (themeId == 1u) ? 10.5f : ((shMode >= 2u) ? 15.5f : 12.5f);
+        const float ndBias   = (themeId == 1u) ? 0.16f : 0.12f;
+        const float rTightWorld = dsPxWorld * tightMul;
+        const float rWideWorld  = dsPxWorld * wideMul;
+        const float rTightSh = clamp(pxPerDsSh * tightMul, 1.5f, 16.0f);
+        const float rWideSh  = clamp(pxPerDsSh * wideMul, 3.0f, 40.0f);
         const float invTight = 1.0f / max(rTightWorld, 1e-4f);
         const float invWide  = 1.0f / max(rWideWorld, 1e-4f);
         const float phi0 = ign * 1.5707963f;
@@ -1233,7 +1240,7 @@ kernel void nds3d_shadow_map(
                 const float dist = length(delta);
                 const float rel = dist * invTight;
                 if (dist > 1e-5f && rel < 1.25f) {
-                    const float nd = max(0.0f, dot(N, delta / dist) - 0.12f);
+                    const float nd = max(0.0f, dot(N, delta / dist) - ndBias);
                     tightOcc += nd * saturate(1.0f - rel * rel * 0.65f);
                 }
             }
@@ -1245,7 +1252,7 @@ kernel void nds3d_shadow_map(
                 const float dist = length(delta);
                 const float rel = dist * invWide;
                 if (dist > 1e-5f && rel < 1.20f) {
-                    const float nd = max(0.0f, dot(N, delta / dist) - 0.15f);
+                    const float nd = max(0.0f, dot(N, delta / dist) - (ndBias + 0.03f));
                     wideOcc += nd * saturate(1.0f - rel * rel * 0.72f);
                 }
             }
@@ -1784,8 +1791,8 @@ struct Nds3DEnhanceUniforms {
     float4   groundUp;   // offset  96 (16 B): xyz = unit scene ground-up vector W_up in E space, w = sunLiftStrength
     float4   shadowTint; // offset 112 (16 B): xyz = directional shadow multiplier, w = backFloor
     uint     flags;      // offset 128 ( 4 B): bit0=hasSunShadow, bit1=enableRim, bit2=enableSmoothNormals
-    uint     pad0;
-    uint     pad1;
+    float    farStartW;  // offset 132 ( 4 B): clipW where shadow/lighting falloff starts
+    float    farEndW;    // offset 136 ( 4 B): clipW where shadow/lighting fades completely to 0
     uint     pad2;
 };
 
@@ -1926,11 +1933,17 @@ static inline half4 apply_nds3d_enhanced_lighting(half4 baseCol,
 
     half3 rgb = clamp(baseCol.rgb, half3(0.0h), half3(1.0h));
 
+    // Distance falloff: keep distant sky/blue backdrop/hills 100% untouched by shadows or lighting tint.
+    const half distFade = half(1.0f - smoothstep(enh.farStartW, enh.farEndW, in.clipW));
+    if (distFade <= 0.002h) {
+        return half4(rgb, baseCol.a);
+    }
+
     // Preserve self-lit emissive warm pixels (nighttime glowing windows / lamps)
     const half warmMax = max(rgb.r, rgb.g);
     const half emissiveKeep = smoothstep(0.76h, 0.96h, warmMax) *
                               smoothstep(0.22h, 0.46h, warmMax - rgb.b);
-    const half shadeScale = 1.0h - emissiveKeep * 0.85h;
+    const half shadeScale = (1.0h - emissiveKeep * 0.85h) * distFade;
 
     // A. True 3D Sun Shadow Map (1536x1536 Depth16Unorm, VS-hoisted UV/bias, simd_min/max quad-staggered 1-to-4 PCF)
     half sunVis = 1.0h;
@@ -1964,7 +1977,7 @@ static inline half4 apply_nds3d_enhanced_lighting(half4 baseCol,
                 sunVis = mix(1.0h, pcfVis, edgeFade);
             }
             // Gentle back-face terminator so fronts/faces stay bright while trunks/heads round smoothly
-            sunVis = min(sunVis, in.sunRim.y);
+            sunVis = min(sunVis, mix(1.0h, in.sunRim.y, distFade));
         }
     }
 

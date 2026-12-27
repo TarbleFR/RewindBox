@@ -124,8 +124,8 @@ struct alignas(16) Nds3DEnhanceUniforms {
     float groundUp[4];   // offset  96 (16 B): xyz = unit scene ground-up vector W_up in E space, w = sunLiftStrength
     float shadowTint[4]; // offset 112 (16 B): xyz = directional shadow multiplier, w = backFloor
     uint32_t flags = 0;  // offset 128 ( 4 B): bit0=hasSunShadow, bit1=enableRim, bit2=enableSmoothNormals
-    uint32_t pad0 = 0;
-    uint32_t pad1 = 0;
+    float farStartW = 1e9f; // offset 132 ( 4 B): clipW where shadow/lighting falloff starts
+    float farEndW = 2e9f;   // offset 136 ( 4 B): clipW where shadow/lighting fully fades to 0 (distant bg untouched)
     uint32_t pad2 = 0;
 };
 static_assert(sizeof(Nds3DEnhanceUniforms) == 144, "Nds3DEnhanceUniforms must match MSL layout");
@@ -145,8 +145,8 @@ struct ThemeLightingSpec {
 
 static inline ThemeLightingSpec GetThemeLightingSpec(uint32_t themeId) {
     switch (themeId) {
-        case 1u: // Racing & Arcade (Mario Kart DS, Ridge Racer, DKR): bright crisp midday sun
-            return {-0.62f, 0.74f, 0.26f, 0.52f, {0.58f, 0.62f, 0.74f}, 0.84f, 0.04f, 0.22f, 0.34f, 1.30f};
+        case 1u: // Racing & Arcade (Mario Kart DS, Ridge Racer, DKR): crisp near-field sun, light localized edges
+            return {-0.58f, 0.78f, 0.24f, 0.44f, {0.64f, 0.68f, 0.78f}, 0.86f, 0.03f, 0.24f, 0.36f, 1.30f};
         case 2u: // Cozy & Pastel (Animal Crossing, Pokemon, Nintendogs): elongated golden afternoon
             return {-0.82f, 0.50f, 0.28f, 0.72f, {0.44f, 0.48f, 0.60f}, 0.74f, 0.08f, 0.30f, 0.44f, 1.35f};
         case 4u: // RPG & Dark Worlds (Dragon Quest, Final Fantasy, Castlevania): readable interiors
@@ -3881,7 +3881,9 @@ private:
         float maxSpan = sceneSpan;
         float texelWorld = maxSpan / float(kSunShadowMapSize);
         if (hasSunShadowThisFrame_) {
-            const float focusMaxW = std::min(maxW, std::max(wP92 * 1.35f, wP50 * 4.0f));
+            const float focusMaxW = (activeVisualTheme_ == 1u)
+                ? std::min(maxW, std::max(wP50 * 2.2f, wP92 * 0.82f))
+                : std::min(maxW, std::max(wP92 * 1.35f, wP50 * 4.0f));
             float minX = 1e30f, maxX = -1e30f, minY = 1e30f, maxY = -1e30f;
             size_t focusedCount = 0u;
             for (const DrawBatch& b : batches_) {
@@ -4002,6 +4004,15 @@ private:
         enhUniforms_.shadowTint[2] = ts.shadowTint[2];
         enhUniforms_.shadowTint[3] = ts.backFloor;
         enhUniforms_.flags = (hasSunShadowThisFrame_ ? 1u : 0u) | 2u | 4u;
+        // Scale-invariant camera-distance falloff: exclude distant sky/hills/backdrop from shadow & lighting tint.
+        float farStart = wP50 * 1.85f;
+        float farEnd = wP50 * 3.40f;
+        if (activeVisualTheme_ == 1u) {
+            farStart = wP50 * 1.05f;
+            farEnd = wP50 * 2.05f;
+        }
+        enhUniforms_.farStartW = std::max(farStart, 1e-4f);
+        enhUniforms_.farEndW = std::max(farEnd, enhUniforms_.farStartW * 1.15f + 1e-3f);
     }
 
     void UpgradePolyInfoToPrivate() {
