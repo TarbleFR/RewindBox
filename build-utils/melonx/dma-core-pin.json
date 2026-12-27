@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "3c9463d066624e84051216108f18b9f1f9f35a85",
-  "run": 52175670374,
-  "job": 161340985312,
+  "source": "545dfe8c688e08c140c0d109e95f2721359a1e90",
+  "run": 52180683581,
+  "job": 161357145052,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 18002128109,
-  "name": "MeloNX-engine-3c9463d066624e84051216108f18b9f1f9f35a85",
-  "bytes": 105759757,
-  "sha256": "5ced53a1aee296c7f8f9dda5dacd23a2025b7acb55f01694b5abc9b53ff85aae",
-  "expiresAt": "2027-03-27T21:41:15Z",
+  "artifact": 18005221263,
+  "name": "MeloNX-engine-545dfe8c688e08c140c0d109e95f2721359a1e90",
+  "bytes": 105805554,
+  "sha256": "fb935f5b8e1491458441f9daafd78046edfdb6df72253ab11539ad91c2f0acc9",
+  "expiresAt": "2027-03-27T22:23:26Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "57015d8ebcb65d77a75c908bcf3de2541e41295e0e4e61d51935cb895d3bab78",
-      "bytes": 43139496
+      "sha256": "07364173cce8ebdec32d49face253cde7a1f1420ab731eab53ba9a3aaa2d542f",
+      "bytes": 43188912
     },
     "iossimulator-arm64": {
-      "sha256": "36e9791a938a2f7db45007b51edb606f46c9c35c60f917354e5930ef48a24074",
-      "bytes": 43392488
+      "sha256": "a0bb260adf347fc5293e0246eb8f93bfeaba3d8b79073f1324e9090f5765813e",
+      "bytes": 43425720
     }
   },
   "identities": {
-    "ios-arm64": "215fa2392bb6f105499a2ca83d27b47ada9a2dbb552571ce1fb72172b52b2992",
-    "iossimulator-arm64": "c5727e028a1a6c59ed46ee322ce70f787b299af45ce80300ba5f3c316fc24152"
+    "ios-arm64": "3edbf675706586b163466c08d0609ac8dfdcb9d880acfab20bc71708e0beb296",
+    "iossimulator-arm64": "8cb14035e5c15d80973c2d20481bf7059a34db1066b9b7d2b56b4a1a5b7f735e"
   },
-  "contractSha256": "85b806d3956927d33bf09b3c99f87aeb7a6e6cfa46dc2f25484124c26ad55a17",
-  "resultSha256": "1b6dcddc5ed2c64eab175ccb2ce1160e62d72656dd8e5dc5d9b9014259a5cdbc",
-  "packagedFingerprint": "a823a7638c3be91d958c3edcc635916969debba87d2bb95b9bab71ce30c22274",
+  "contractSha256": "d71c8abb6bc1cb2396884aa838d8d7f40ba042eba9ee2501b3a593294549ab46",
+  "resultSha256": "9e1d6ae3362be6769d00be0b9ccd527e52ca30a7a0bd643b0d90e94c860f64c5",
+  "packagedFingerprint": "6567c97ea0545620f5ca2aac16d96ce0931fa9ee0711ff08ee9305b76082186a",
   "replaces": {
-    "source": "57c1461398bab9511e7f3dedba82ca8aa87f0f15",
-    "run": 52153995097,
-    "artifact": 17993504450,
-    "packagedFingerprint": "37dbd234a1613e141ab2a2a209b8bc16f812b22838e136b73ec5def8ae93f99f",
-    "reason": "Segment 86 audit (IPA 987 / 57c1461398ba [temp-probe], SSBU 01006A800016E000, pid 5374, th=1 / P-core 1.78 GHz, 0 crash, 0 m4Fb/m4PFb, 0 visual glitch on 3 MP4 clips): median active 53.9-54.5 FPS (vs Seg 84 45.8, +8.1 FPS), p10 35.6 (vs 21.1, +14.5), >=54 FPS 50.0% (+17 pp), >100 ms 0.3% (vs 1.7%). The [tp] probe attributed two structural GPU walls at 21:32:22 (Rathalos, 46.8 FPS, gpu=8438.3 ms/10 s = 84.4%, max 17.0 ms): (1) shd=5449 in-pass shadow replays shattering every render/compute pass (ce=8636, bQ=7216, rp=19228, rQ=16378, cpy=21310/73449 KiB vs clean 21:31:51 shd=0, ce=1717, bQ=756, gpu=8.3 ms/f); (2) bar=dI=9422-23337/10 s (79-95% of Compute dispatches) with enc=ovf=0. Fixes: b16fe0245 reverts [temp-probe] 57c146139; b054134d6 defers in-pass shadow replay across Metal 4 BeginRenderPass/EndRenderPass/ClearColor/ClearDS/EnsureM4ComputeEncoderLocked (flushing overlapping CPU writes in buffer_write_ex and replaying in 1 batched computeEnc4 at commit/conflict/present/destroy) and upgrades 4 dstHasPendingGpuWrite sites from whole-buffer lastActiveWriteTag to DoesBufferRangeHaveActiveWriteLocked; 3c9463d06 makes m4ComputeEncExplicitBarrierAfter range-aware in PrepareM4ComputeDispatchBarrierLocked and PrepareM4BlitEncoderLocked (retaining full barriers whenever any opaque/overflow/opaque-texture flag is set). Verified CI runs 52175670432 (RHI checks) and 52175670374 (embedded engine, 2/2 sim, 2/2 backing, 2/2 perfDiag). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone (Hogwarts Cour du Viaduc Seg 85 still pending next Hogwarts capture)."
+    "source": "3c9463d066624e84051216108f18b9f1f9f35a85",
+    "run": 52175670374,
+    "artifact": 18002128109,
+    "packagedFingerprint": "a823a7638c3be91d958c3edcc635916969debba87d2bb95b9bab71ce30c22274",
+    "reason": "Multi-pillar MeloNX Metal 4 overhaul (stability/UAF/coherence + multi-game graphics accuracy + AOT/SSD shader acceleration + RAM/thermal reduction): 0b26ef863 fixes D24S8/D32S8 copy UAF, csArgTable4 clobber, shadow/barrier races, ring retirement, Metal4WaitIdleUnlocked timeout safety, background ReleaseRingPoolsLocked guard, memoryWarning trim dedup, RunAotArchivePreload extraPsos lock scope, and CAMetalLayer.framebufferOnly main-thread mutation; 365dab6e0 enables MTLMathModeSafe globally, fixes sparse MRT ClearDepthStencilRect, MetalFX outputTextureUsage, sRGB subview storageWriteTexture, MRT 1-7 blend constant, and dual-source archive fallback probe; c0e7e5b56 fixes observed_pso_v1.manifest blend/depth-stencil key mismatch, removes F_NOCACHE on hot shader caches, enables NSDataReadingMappedIfSafe on .sidx/.keys, expands dual sharedM4CaptureSlots[2], bumps kMetal4MaxSlotCount 48->64, orders AOT queue by FirstSeenOrder with VS probe dedup, and unlocks Metal 4 gameplay checkpoints at avail>=7% or >=768 MiB; 18c5a6adc switches SPIR-V stage ingestion to zero-copy BinarySegment spans, upgrades SSD spill to compressed 1 GiB stages_v2.bin/.idx with zero-LOH index/manifest I/O, makes 4 MetalProgram PSO ConcurrentDictionaries lazy, drops heaps to 1-2 MiB volatile and rings to 2 MiB volatile with MTLPurgeableStateEmpty on destroy/trim, caps kMaxCompiledShaderCache=64 on iOS with off-lock ObjC eviction, trims combinedStridedBuffers and StorageCacheCapacity=16, lowers Soft/Hard/Distress VRAM thresholds (850/1050/1000 MiB), adds pause-only LOH compaction, and applies 6 hostile-audit fixes (ring volatility cleanup, owned storageWriteTexture deferred retirement, combinedStridedBuffers heap seq/tick tracking, volatile heap size/remove guards, evictedCacheEntry outside mutex, setArgDescs clear on cache hits); 545dfe8c6 syncs dma-core-contract.json. Verified CI runs 52180683450 (RHI checks) and 52180683581 (embedded engine, 2/2 sim, 2/2 backing, 2/2 perfDiag). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone. Note: com.apple.developer.sustained-execution=True in build-utils/configure_rpcs3_ios_v2.py:53 remains untouched (non-MeloNX file)."
   }
 }
