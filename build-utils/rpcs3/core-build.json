@@ -22,7 +22,7 @@
  "abi_version": 30,
  "minimum_os": "16.3.0",
  "canonical": {
-  "patch_sha256": "755959f0fd7df90d057a4aa5100109640f8a0e615d97a3ba46c2fd5d86ea3329",
+  "patch_sha256": "42db141787f6e9ef455b8581960442d166f06d7a837636ad7ed8dc124934651a",
   "postimages": 538,
   "records": [
    "core610_20261101",
@@ -190,7 +190,7 @@
   "record": "core1002_20261227",
   "manifest": "build-utils/rpcs3/core1002-delta.json",
   "patch": "build-utils/rpcs3/core1002-delta.patch",
-  "patch_sha256": "b13febef2fbbba4bf33abdc62b10d5512d5e842298d62a4456d3701a270048a2"
+  "patch_sha256": "f92bf891974c96484ed63f2adafea6ea1bb4692d3ba8c3bc58d7aeca00775ac6"
  },
  "exports": 92,
  "core_inputs": {

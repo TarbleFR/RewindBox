@@ -5,7 +5,7 @@
   "upstream_commit": "22f1152783cef1f7e04af7b1c895173e28fd5b03",
   "base_canonical_patch_sha256": "a63b964354acb157f99fa9ba4787e18e19faf2473eb90b5710134bf9a88cdaaf",
   "patch": "build-utils/rpcs3/core1002-delta.patch",
-  "patch_sha256": "b13febef2fbbba4bf33abdc62b10d5512d5e842298d62a4456d3701a270048a2",
+  "patch_sha256": "f92bf891974c96484ed63f2adafea6ea1bb4692d3ba8c3bc58d7aeca00775ac6",
   "abi_version": 30,
   "abi_version_changed": false,
   "exports_added": [
@@ -263,7 +263,7 @@
     "rpcs3/Emu/RSX/Metal/MTLVertexBuffers.cpp": "ffce007949884e30f0ea21379e38d42a0b04b33eabdcbd0007bda82f8fd8115a",
     "rpcs3/Emu/RSX/Metal/MTLVertexProgram.cpp": "feba57d88247dba4d3ca27f0cd930e872098e3a219666aeb655cf3c9b8d7126a",
     "rpcs3/Emu/RSX/Metal/MTLVertexProgram.h": "974de74f52b0d2691262b452182afd52eb15031ab6283377b81504673879b828",
-    "rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp": "7b8109d8bd563521c8d790feb338c0d23c26e6bf33f093c1ce711f72c7de8c6d",
+    "rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp": "0ce8ff04df21f29076fbfca6ce648b0e55836ff3f70ebfe260fb36c6722a7714",
     "rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp": "548b5d3d58f26aba25d85182c78cfece971f208c65bed289ba05e63222d4a02f",
     "rpcs3/Emu/RSX/Metal/tests/mtl_texture_formats_test.cpp": "f5a462e8cab28723a416f67328ed124af4157cd18728b1960503ffe8c20eebdb",
     "rpcs3/Emu/RSX/NV47/FW/draw_call.cpp": "c663f5c87b83df5dc205d4b0bd79925dad94acca6ba807fdb0db9a158a50b2d5",
@@ -1105,17 +1105,19 @@
   },
   "increment_from_core1001": {
     "patch": "build-utils/rpcs3/core1002-from-1001.patch",
-    "patch_sha256": "ca25ee8f294ffab06b2708a53f9a89e7947fdc2ef194f71f24aaf4c3b3ea77e1",
+    "patch_sha256": "1d6b6443d4c398f90446edfb80bcf44dc373db395ec380ac5c86361208fa4254",
     "review": "Core 1002 (Segment 39 IPA 986 / Core 1001 structural Metal 4 + SPU LLVM fixes across 3 existing canonical files, 0 new files, 538 postimages, ABI 30/92 unchanged, PPU 012ac8b1b21455c6 unchanged, SPU 7b677f1bdf3d51e7 renewed, Vulkan default, FrameGen OFF, SPU Safe, PPU LLVM Extended): (1) Metal 4 (aa81fac, MTLQueries.cpp): disable speculative zcull_edge_flush954 mid-frame submits on native Metal 4 (Segment 39 W23-W25: 6.27-6.66 submits/f, queue_delay_avg=9.56-11.94 ms, max=44.8 ms, gpu_busy=86.4-87.7% despite gpu_waits=1 and ZCULLWAIT616=0.000 ms across 3000 frames); keep ios_arm_watched_submit(), sync_hint(zcull_sync), and get_occlusion_query_result() hard-sync intact. (2) Metal 4 (0476b91, MTLCommandContext.h): persist queue-level barrier_tracker watermarks (m_queue_synced_device/m_queue_synced_exec) across encoders until reset_all(), matching Apple Metal 4 barrierAfterQueueStages:beforeStages:visibilityOptions: queue semantics (Segment 39 q_bar=208-218/f, q_bar_exec=37-44/f). (3) SPU LLVM ARM64 (a45cc62, SPULLVMRecompiler.cpp): widen bounded __spu-cx chunk inlining (size<=8, insns<=96, caller+callee<=512, max_inlines=64) and add post-unroll/post-SLP LICMPass(MemorySSA) + EarlyCSEPass(true) in upstream pipeline to hoist loop-invariant masks/LUTs for hot loops (Segment 39 SPUPROF923: SPU=116-158 ms/f, 65.5% of CPU energy, 0x7d00/0xf000/0xe800/0xa000). Segment 39 verified Core 1001 fixed both Segment 37 P0 visual regressions (no hall-of-mirrors smearing, no #0000FF blue shading, 0 crashes, 0 freezes, 228/228 PPU cached, jit_ms=0.000, TEXMEMO660 77.7-83.5%). Reuses verified MoltenVK dep 52107629429 (5aba309c) for unchanged host bridge f1adbcca. Compile only, nothing measured on a device.",
     "files_modified": [
       "rpcs3/Emu/Cell/SPULLVMRecompiler.cpp",
       "rpcs3/Emu/RSX/Metal/MTLCommandContext.h",
-      "rpcs3/Emu/RSX/Metal/MTLQueries.cpp"
+      "rpcs3/Emu/RSX/Metal/MTLQueries.cpp",
+      "rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp"
     ],
     "files_after_sha256": {
       "rpcs3/Emu/Cell/SPULLVMRecompiler.cpp": "393ee1f335cbeed3f893582261cd75bea6ecf2d93776335b89ce92386649ece5",
       "rpcs3/Emu/RSX/Metal/MTLCommandContext.h": "eccdeccd462d6983c86d6d59783d02ff1a1750af3f2af877006109bd479abfc6",
-      "rpcs3/Emu/RSX/Metal/MTLQueries.cpp": "5e9b447399fc81cf250a4cde90fc72028978b8e27c9fad534daae783e19fc76a"
+      "rpcs3/Emu/RSX/Metal/MTLQueries.cpp": "5e9b447399fc81cf250a4cde90fc72028978b8e27c9fad534daae783e19fc76a",
+      "rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp": "0ce8ff04df21f29076fbfca6ce648b0e55836ff3f70ebfe260fb36c6722a7714"
     },
     "new_files": []
   }

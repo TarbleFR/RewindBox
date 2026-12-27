@@ -101288,10 +101288,10 @@ index 0000000..0e7c126
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp b/rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp
 new file mode 100644
-index 0000000..c5ac169
+index 0000000..e951469
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp
-@@ -0,0 +1,943 @@
+@@ -0,0 +1,944 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M4): host unit test of the pure logic of stage M4 (no Metal device, no emulator):
 +//   - the visibility slot pool, and the Vulkan renderer's occlusion query rules (check, gather) on segments, including
@@ -102088,12 +102088,12 @@ index 0000000..c5ac169
 +		check(tr.use_render_texture(tex_a, barrier_vertex) == barrier_fragment, "RAW F->V on tex_a");
 +		tr.end_render(1);
 +
-+		// 4. Pure WAR Render->Render + WAW vs WAR split:
-+		//    Pass 3 writes A (written at serial 1, read by V & F at serial 2):
-+		//    F has BOTH write(1) and read(2) -> device_after = F (subsumes F WAR); V has read(2) only -> exec_after = V!
++		// 4. Pure WAR Render->Render + WAW vs WAR split (Core 1002 persistent queue-barrier watermarks):
++		//    Pass 2 already issued F->F device at serial 1, so A.write[F]={1,1} is already ordered for F.
++		//    A.read[F]={2,1} and A.read[V]={2,1} are both > watermarks (1 and 0) -> pure WAR exec_after = F|V.
 +		qb = begin_clear(tex_a);
-+		check(qb.device_after == barrier_fragment && qb.exec_after == barrier_vertex,
-+			"Pass 3 on A: F write->device_after, V pure WAR->exec_after");
++		check(qb.device_after == 0 && qb.exec_after == (barrier_fragment | barrier_vertex),
++			"Pass 3 on A: F write already synced persistently; F|V pure WAR->exec_after");
 +		tr.end_render(1);
 +
 +		// 4b. Pure WAR followed by RAW in the same render encoder MUST NOT suppress the RAW device barrier!
@@ -102146,21 +102146,22 @@ index 0000000..c5ac169
 +			"blit reading scratch and writing C waits for prior dispatch on scratch");
 +		tr.end_compute(1);
 +
-+		// 9. Pass 6 clears A (written by F and blit, read by V/F/blit at fence 1) and reads C (written by blit at fence 1):
-+		//    F and blit have writes -> device_after = F|blit (never dispatch!); V has read only -> exec_after = V.
-+		//    blit->F device is already synced inside Pass 6 -> use_render_texture(C) emits 0 duplicate!
++		// 9. Pass 6 clears A (written by F at 3 and blit at 6, read by V/F at 2 and blit at 6) and reads C (written by blit at 6):
++		//    F->F device was already synced at serial 4 (Pass 5) and V->F exec at serial 2 (Pass 3), so only
++		//    blit->F device is emitted (subsuming blit->F WAR). use_render_texture(C) emits 0 duplicate!
 +		qb = begin_clear(tex_a);
-+		check(qb.device_after == (barrier_fragment | barrier_blit) && qb.exec_after == barrier_vertex,
-+			"Pass 6 on A splits F|blit writes (device) from V read (exec)");
++		check(qb.device_after == barrier_blit && qb.exec_after == 0,
++			"Pass 6 on A emits blit->F device only (F->F and V->F already synced persistently)");
 +		check(tr.use_render_texture(tex_c, barrier_fragment) == 0, "blit->F already synced inside Pass 6");
 +		tr.end_render(1);
 +
-+		// 10. Per-encoder isolation: disjoint Pass 7 (writes D at fence 2 after fence 1 write -> device F) reading C (fence 1) MUST still emit blit->F!
++		// 10. Persistent Metal 4 queue barrier reuse: disjoint Pass 7 reading C (written by blit at serial 6)
++		//     needs no duplicate blit->F barrier because Pass 6 already ordered all prior blit work before F.
 +		tr.forget(tex_d);
 +		qb = begin_clear(tex_d);
 +		check(!qb.any(), "disjoint target D needs no barrier");
-+		check(tr.use_render_texture(tex_c, barrier_fragment) == barrier_blit,
-+			"sibling encoder Pass 7 must still emit its own blit->F barrier for C");
++		check(tr.use_render_texture(tex_c, barrier_fragment) == 0,
++			"sibling encoder Pass 7 reuses persistent blit->F barrier for C");
 +		tr.end_render(2);
 +
 +		// 10b. Blit vs dispatch isolation: dispatch-only write to tex_f emits dispatch->F (no blit);
