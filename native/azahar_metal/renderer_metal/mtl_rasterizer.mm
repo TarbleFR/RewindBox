@@ -2161,9 +2161,13 @@ void RasterizerMetal::RefreshCachedVSPica() {
 
 bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w, u32 req_h,
                                                      bool depth_clamp,
-                                                     FullscreenClearInfo* out_clear) noexcept {
+                                                     FullscreenClearInfo* out_clear,
+                                                     Tex0IdentityQuery* out_tex0_id) noexcept {
     if (out_clear) {
         *out_clear = {};
+    }
+    if (out_tex0_id) {
+        out_tex0_id->is_identity = false;
     }
     if (req_w == 0u || req_h == 0u) {
         return false;
@@ -2334,6 +2338,8 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
     std::array<Pt2f, 6> pts{};
     std::array<f32, 6> z_vals{};
     std::array<std::array<f32, 4>, 6> c_vals{};
+    bool id_ok = (out_tex0_id != nullptr && out_tex0_id->tex_w > 0.0f && out_tex0_id->tex_h > 0.0f);
+    f32 w0 = 0.0f;
     bool color_mapped = true;
     if (out_clear) {
         using Sem = Pica::RasterizerRegs::VSOutputAttributes::Semantic;
@@ -2399,6 +2405,21 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
             return false;
         }
         pts[k] = Pt2f{vp_x + (ndc_x * 0.5f + 0.5f) * vp_w, vp_y + (0.5f - ndc_y * 0.5f) * vp_h};
+        if (id_ok) {
+            if (k == 0u) {
+                w0 = vtx_pos[3];
+            } else if (std::fabs(vtx_pos[3] - w0) > 1e-4f * w0) {
+                id_ok = false;
+            }
+            const f32 tu = read_sem(reg_out, Sem::TEXCOORD0_U);
+            const f32 tv = read_sem(reg_out, Sem::TEXCOORD0_V);
+            if (!std::isfinite(tu) || !std::isfinite(tv) || tu < -1e-4f || tu > 1.0001f ||
+                tv < -1e-4f || tv > 1.0001f ||
+                std::fabs(tu * out_tex0_id->tex_w - pts[k].x) > 1e-2f ||
+                std::fabs(tv * out_tex0_id->tex_h - pts[k].y) > 1e-2f) {
+                id_ok = false;
+            }
+        }
         if (out_clear) {
             z_vals[k] = std::clamp(ndc_z, 0.0f, 1.0f);
             if (color_mapped) {
@@ -2417,6 +2438,10 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
                 }
             }
         }
+    }
+
+    if (out_tex0_id) {
+        out_tex0_id->is_identity = id_ok;
     }
 
     auto fill_clear_info = [&]() noexcept {
@@ -3084,16 +3109,67 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         }
     }
 
+    const auto vp_for_cov = fb_helper.Viewport();
+    pipeline_info.dynamic_info.viewport = Common::Rectangle<s32>{
+        vp_for_cov.x,
+        vp_for_cov.y,
+        vp_for_cov.x + vp_for_cov.width,
+        vp_for_cov.y + vp_for_cov.height,
+    };
+    pipeline_info.dynamic_info.scissor = scissor;
+    pipeline_info.dynamic_info.depth_clamp =
+        !shadow_rendering && Pica::Shader::FramebufferConfig::IsCustomDepthMap(regs);
+
     // Select fragment shader first so SyncTextureUnits skips any texture unit unused by MSL!
     u8 metal_fs_flags = ShaderGen::MetalFSFlag::None;
+    bool tex0_fb_fetch = false;
     {
         using TexType = Pica::TexturingRegs::TextureConfig::TextureType;
+        using WrapMode = Pica::TexturingRegs::TextureConfig::WrapMode;
         if (!shadow_rendering && regs.texturing.main_config.texture0_enable != 0 &&
             regs.texturing.texture0.type.Value() == TexType::Shadow2D &&
             fs_data.shadow_texture_bias > 0) {
             const auto& q0 = query_unit(0);
             if (q0.queried && q0.is_uniform_white) {
                 metal_fs_flags |= ShaderGen::MetalFSFlag::Shadow2DUnshadowed;
+            }
+        }
+        if (accelerate && !shadow_rendering && using_color_fb && color_sampled &&
+            framebuffer->color_id && framebuffer->ColorLevel() == 0u &&
+            regs.pipeline.num_vertices > 0u && regs.pipeline.num_vertices <= 6u &&
+            regs.texturing.fog_mode != Pica::TexturingRegs::FogMode::Gas &&
+            !pipeline_info.state.blending.rgb_blend_emulation &&
+            !pipeline_info.state.blending.alpha_blend_emulation &&
+            regs.texturing.main_config.texture0_enable != 0 &&
+            regs.texturing.texture0.type.Value() == TexType::Texture2D &&
+            pica_textures_all[0].enabled &&
+            pica_textures_all[0].config.GetPhysicalAddress() == fb_color_addr &&
+            pica_textures_all[0].format == Pica::TexturingRegs::TextureFormat::RGBA8 &&
+            (!pica_textures_all[1].enabled ||
+             pica_textures_all[1].config.GetPhysicalAddress() != fb_color_addr) &&
+            (!pica_textures_all[2].enabled ||
+             pica_textures_all[2].config.GetPhysicalAddress() != fb_color_addr)) {
+            const auto ws0 = pica_textures_all[0].config.wrap_s.Value();
+            const auto wt0 = pica_textures_all[0].config.wrap_t.Value();
+            const bool uses_border0 =
+                (ws0 == WrapMode::ClampToBorder || ws0 == WrapMode::ClampToBorder2 ||
+                 wt0 == WrapMode::ClampToBorder || wt0 == WrapMode::ClampToBorder2);
+            const Surface& fb_s = res_cache.GetSurface(framebuffer->color_id);
+            if (!uses_border0 && fb_s.pixel_format == VideoCore::PixelFormat::RGBA8 &&
+                !fb_s.IsCustom() && !fb_s.HasPendingClear() && !fb_s.HasDeferredBlit() &&
+                fb_s.levels == 1u &&
+                pica_textures_all[0].config.width == fb_s.width &&
+                pica_textures_all[0].config.height == fb_s.height &&
+                (pipeline_cache.PeekFSUsedTexMask(regs, fs_overrides) & 0x01u) != 0u) {
+                Tex0IdentityQuery id_q{static_cast<f32>(fb_s.GetScaledWidth()),
+                                       static_cast<f32>(fb_s.GetScaledHeight()), false};
+                (void)EvaluateFullscreenQuadCoverage(is_indexed, 1u, 1u,
+                                                     pipeline_info.dynamic_info.depth_clamp,
+                                                     nullptr, &id_q);
+                if (id_q.is_identity) {
+                    tex0_fb_fetch = true;
+                    metal_fs_flags |= ShaderGen::MetalFSFlag::Tex0FbFetch;
+                }
             }
         }
         const u8 pica_lod_free = Pica::Shader::TextureConfig::LodUnitsMask(regs.texturing) & 0x7u;
@@ -3145,16 +3221,6 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     const bool fallback_alpha_test =
         (fs_overrides & Pica::Shader::FSOverride::AlphaTestAlways) == 0;
     const bool alpha_always_draw = !fallback_alpha_test;
-    const auto vp_for_cov = fb_helper.Viewport();
-    pipeline_info.dynamic_info.viewport = Common::Rectangle<s32>{
-        vp_for_cov.x,
-        vp_for_cov.y,
-        vp_for_cov.x + vp_for_cov.width,
-        vp_for_cov.y + vp_for_cov.height,
-    };
-    pipeline_info.dynamic_info.scissor = scissor;
-    pipeline_info.dynamic_info.depth_clamp =
-        !shadow_rendering && Pica::Shader::FramebufferConfig::IsCustomDepthMap(regs);
 
     const auto check_full_target_coverage =
         [&](const Surface* surf, u32 level, FullscreenClearInfo* out_clear = nullptr) -> bool {
@@ -3201,7 +3267,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     }
 
     bool allow_feedback_swap = false;
-    if (accelerate && color_sampled && using_color_fb && !shadow_rendering &&
+    if (accelerate && !tex0_fb_fetch && color_sampled && using_color_fb && !shadow_rendering &&
         framebuffer->ColorLevel() == 0u && framebuffer->color_id && color_overwrite_eligible &&
         regs.pipeline.num_vertices > 0u) {
         const Surface* pre_color_surf = &res_cache.GetSurface(framebuffer->color_id);
@@ -3269,7 +3335,9 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         const bool can_fuse_color = color_surf && color_overwrite_eligible;
         const bool can_fuse_depth =
             depth_surf && ds.depth_write_enable && depth_always && stencil_always;
-        const bool can_discard_color = can_fuse_color && !color_surf->HasPendingClear();
+        const bool can_discard_color =
+            can_fuse_color && !color_surf->HasPendingClear() &&
+            !pipeline_cache.CurrentFSUsesFramebufferFetch();
         const bool can_discard_depth = can_fuse_depth && !depth_surf->HasPendingClear();
         const bool can_discard_stencil =
             can_fuse_depth && depth_surf->pixel_format == VideoCore::PixelFormat::D24S8 &&
@@ -3813,7 +3881,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     if (accelerate) {
         const u32 num_vertices = regs.pipeline.num_vertices;
         const bool wait_built =
-            !async_shaders ||
+            !async_shaders || tex0_fb_fetch ||
             (num_vertices <= 6u && ((!is_display_fb && !recurring_rt) || is_depth_only_clear));
         if (pipeline_cache.BindPipeline(pipeline_info, wait_built, tex0_is_2d,
                                         fallback_alpha_test)) {

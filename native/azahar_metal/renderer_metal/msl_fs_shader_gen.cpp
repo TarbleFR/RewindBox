@@ -178,6 +178,8 @@ public:
         // any companion non-Min/Max blend channel; do not re-run ApplyProfile() here.
         shadow2d_const_one = ((metal_fs_flags & MetalFSFlag::Shadow2DUnshadowed) != 0u) &&
                              (config.texture.texture0_type.Value() == TextureType::Shadow2D);
+        tex0_fb_fetch = ((metal_fs_flags & MetalFSFlag::Tex0FbFetch) != 0u) &&
+                        (config.texture.texture0_type.Value() == TextureType::Texture2D);
         out.reserve(32 * 1024);
     }
 
@@ -197,9 +199,9 @@ public:
             (config.framebuffer.requested_rgb_blend.RequiresMinMaxEmulation() ||
              config.framebuffer.requested_alpha_blend.RequiresMinMaxEmulation());
 
-        const bool use_fb_fetch = !is_shadow &&
-                                  config.framebuffer.color_out_unused.Value() == 0 &&
-                                  (needs_logic_op || needs_minmax_blend);
+        const bool blend_logic_fb_fetch = !is_shadow &&
+                                          config.framebuffer.color_out_unused.Value() == 0 &&
+                                          (needs_logic_op || needs_minmax_blend);
         const bool write_frag_depth = config.framebuffer.ReplacesDepth(
             profile.has_minus_one_to_one_range, profile.vk_depth_map_in_vs);
         const bool alpha_never =
@@ -213,6 +215,13 @@ public:
             config.framebuffer.alpha_test_func == FramebufferRegs::CompareFunc::Equal ||
             config.framebuffer.alpha_test_func == FramebufferRegs::CompareFunc::NotEqual;
 
+        if (!alpha_never && !depth_only_noop) {
+            AnalyzeUsage(is_shadow);
+        }
+        const bool use_fb_fetch =
+            blend_logic_fb_fetch ||
+            (!is_shadow && !alpha_never && !depth_only_noop && tex0_fb_fetch_used);
+
         result.writes_depth = write_frag_depth;
         result.uses_framebuffer_fetch = use_fb_fetch && !depth_only_noop;
         result.is_shadow_rendering = is_shadow;
@@ -223,13 +232,10 @@ public:
         cur_is_shadow = is_shadow;
         cur_write_frag_depth = write_frag_depth;
         cur_need_final_round =
-            needs_minmax_blend || use_fb_fetch ||
+            needs_minmax_blend || blend_logic_fb_fetch ||
             (!config.framebuffer.alphablend_enable &&
              config.framebuffer.logic_op.Value() != FramebufferRegs::LogicOp::Copy);
 
-        if (!alpha_never && !depth_only_noop) {
-            AnalyzeUsage(is_shadow);
-        }
         result.used_tex_mask = used_tex_mask;
         result.uses_lighting = emit_lighting;
 
@@ -589,8 +595,12 @@ private:
         case Src::Texture0:
             if (config.texture.texture0_type.Value() != TextureType::Disabled &&
                 !shadow2d_const_one) {
-                used_tex_mask |= 0x01u;
-                if (is_alpha_chain) alpha_tex_mask |= 0x01u;
+                if (tex0_fb_fetch) {
+                    tex0_fb_fetch_used = true;
+                } else {
+                    used_tex_mask |= 0x01u;
+                    if (is_alpha_chain) alpha_tex_mask |= 0x01u;
+                }
             }
             break;
         case Src::Texture1:
@@ -689,7 +699,9 @@ private:
                  lighting.bump_mode == LightingRegs::LightingBumpMode::TangentMap)) {
                 const u32 sel = lighting.bump_selector.Value();
                 if (sel == 0 && config.texture.texture0_type.Value() != TextureType::Disabled) {
-                    if (!shadow2d_const_one) {
+                    if (tex0_fb_fetch) {
+                        tex0_fb_fetch_used = true;
+                    } else if (!shadow2d_const_one) {
                         used_tex_mask |= 0x01u;
                     }
                 } else if (sel == 1 || sel == 2) {
@@ -702,7 +714,9 @@ private:
             if (lighting.enable_shadow) {
                 const u32 sel = lighting.shadow_selector.Value();
                 if (sel == 0 && config.texture.texture0_type.Value() != TextureType::Disabled) {
-                    if (!shadow2d_const_one) {
+                    if (tex0_fb_fetch) {
+                        tex0_fb_fetch_used = true;
+                    } else if (!shadow2d_const_one) {
                         used_tex_mask |= 0x01u;
                     }
                 } else if (sel == 1 || sel == 2) {
@@ -738,6 +752,9 @@ private:
     std::string TexValExpr(u32 idx) const {
         if (idx == 0 && shadow2d_const_one) {
             return "half4(1.0h)";
+        }
+        if (idx == 0 && tex0_fb_fetch) {
+            return "fb_dst_color";
         }
         if ((used_tex_mask & static_cast<u8>(1u << idx)) != 0) {
             return fmt::format("tex_val{}", idx);
@@ -2426,6 +2443,8 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
     const Profile& profile;
     u8 metal_fs_flags{0};
     bool shadow2d_const_one{false};
+    bool tex0_fb_fetch{false};
+    bool tex0_fb_fetch_used{false};
     std::string out;
 
     u8 used_tex_mask{0};

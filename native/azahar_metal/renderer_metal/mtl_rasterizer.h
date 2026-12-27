@@ -88,8 +88,14 @@ private:
         bool uniform_primary_color{false};
         std::array<f32, 4> primary_color{1.0f, 1.0f, 1.0f, 1.0f};
     };
+    struct Tex0IdentityQuery {
+        f32 tex_w{0.0f};
+        f32 tex_h{0.0f};
+        bool is_identity{false};
+    };
     bool EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w, u32 req_h, bool depth_clamp,
-                                        FullscreenClearInfo* out_clear = nullptr) noexcept;
+                                        FullscreenClearInfo* out_clear = nullptr,
+                                        Tex0IdentityQuery* out_tex0_id = nullptr) noexcept;
     void UploadUniforms(bool accelerate_draw);
     bool Draw(bool accelerate, bool is_indexed);
     bool SetupVertexArray();

@@ -2404,11 +2404,12 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
         config.texture.lod_free.Assign(
             config.texture.lod_free | (extra_lod_free & (cfg_tex_mask & 0x7u)));
     }
-    const u8 shadow_flag =
-        static_cast<u8>(metal_fs_flags & ShaderGen::MetalFSFlag::Shadow2DUnshadowed);
+    const u8 extra_fs_flags = static_cast<u8>(
+        metal_fs_flags & (ShaderGen::MetalFSFlag::Shadow2DUnshadowed |
+                          ShaderGen::MetalFSFlag::Tex0FbFetch));
     u64 cfg_hash = config.Hash();
     cfg_hash = HashBytes(&user, sizeof(user), cfg_hash);
-    cfg_hash = HashBytes(&shadow_flag, sizeof(shadow_flag), cfg_hash);
+    cfg_hash = HashBytes(&extra_fs_flags, sizeof(extra_fs_flags), cfg_hash);
 
     if (auto map_it = fs_config_to_hash.find(cfg_hash); map_it != fs_config_to_hash.end()) {
         const u64 canonical_hash = map_it->second.canonical_hash;
@@ -2435,7 +2436,7 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
     }
 
     const u16 diag_bits = ComputeFsDiagBits(config);
-    auto generated = ShaderGen::GenerateFragmentShaderMSL(config, user, profile, shadow_flag);
+    auto generated = ShaderGen::GenerateFragmentShaderMSL(config, user, profile, extra_fs_flags);
     const u8 meta_bits = (generated.writes_depth ? 0x01u : 0u) |
                          (generated.uses_framebuffer_fetch ? 0x02u : 0u) |
                          (generated.is_shadow_rendering ? 0x04u : 0u) |

@@ -19,6 +19,7 @@ constexpr u8 Shadow2DUnshadowed = 1u << 0;
 constexpr u8 LodFreeTex0 = 1u << 1;
 constexpr u8 LodFreeTex1 = 1u << 2;
 constexpr u8 LodFreeTex2 = 1u << 3;
+constexpr u8 Tex0FbFetch = 1u << 4;
 } // namespace MetalFSFlag
 
 struct GeneratedFragmentMSL {
