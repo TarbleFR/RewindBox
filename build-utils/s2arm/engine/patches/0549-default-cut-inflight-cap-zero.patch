@@ -1,0 +1,30 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -37177,20 +37177,17 @@
+     // behind running work the GPU waited 5-40 ms with the next one already committed). So it stays a boundary for the game's timestamps (ts_boundary), the commit left for when the GPU has run out.
+     // A copy still commits, as its data must land, and so does a cut for frame scratch, whose blocks come back only when their segment completes. DM_NVN_CUT_BUSY=0: every cut commits
+     static int busy = -1; if (busy < 0) { const char *e = getenv("DM_NVN_CUT_BUSY"); busy = !e || atoi(e) != 0; if (!busy) MLOG("DM_NVN_CUT_BUSY=0: every segment boundary commits, the GPU busy or not"); }
+-    // RewindBox (patch 0547): allow 1 inter-pass segment pipelined ahead on iOS NVN2 once
+-    // >= 3 * cut_draws() (192 draws) have accumulated since the last real commit, eliminating
+-    // the 3.5-6.1 ms GPU starvation gaps observed in Seg 83 (F3962: 3.52 ms, F1082: 6.14 ms;
+-    // F2522 with a queued CB: 0.11 ms). sub_cut_pass() keeps strict inflight == 0.
+-    // Opt-out via S2A_RB_CUT_INFLIGHT_CAP=0.
++    // RewindBox (patch 0547 / 0549): default S2A_RB_CUT_INFLIGHT_CAP back to 0 on iOS NVN2.
++    // Seg 84 (IPA 986, Fire Emblem, thermal=0): cap=1 increased split submits 5x
++    // (148-285 -> 1017-1664 / 300 f), added +1.0 full entry barrier per extra split
++    // (1648-1785 -> 2517-2696), collapsed CPU/GPU overlap (+6..+11 ms -> -1.0..0.0 ms),
++    // and dropped observed FPS from 26.9-29.5 (Seg 82) to 21.6-24.7 (-4.5..-5.5 FPS).
++    // Opt-in via S2A_RB_CUT_INFLIGHT_CAP=1. MTLMathFloatingPointFunctionsFast from 0547 stays on.
+     static _Atomic int pipe_cap_opt = -1;
+     int pipe_cap = atomic_load_explicit(&pipe_cap_opt, memory_order_relaxed);
+     if (pipe_cap < 0) {
+         const char *pe = getenv("S2A_RB_CUT_INFLIGHT_CAP");
+-#if TARGET_OS_IPHONE
+-        pipe_cap = pe ? atoi(pe) : (nvn2_on() ? 1 : 0);
+-#else
+         pipe_cap = pe ? atoi(pe) : 0;
+-#endif
+         if (pipe_cap < 0) pipe_cap = 0;
+         if (pipe_cap > 2) pipe_cap = 2;
+         if (pe || nvn2_on()) atomic_store_explicit(&pipe_cap_opt, pipe_cap, memory_order_relaxed);
