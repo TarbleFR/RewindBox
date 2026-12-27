@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "7b97ffbe660acd2994d2678782d646133f23faa0",
-  "run": 52139980559,
-  "job": 161226413988,
+  "source": "57c1461398bab9511e7f3dedba82ca8aa87f0f15",
+  "run": 52153995097,
+  "job": 161271287427,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 17988637501,
-  "name": "MeloNX-engine-7b97ffbe660acd2994d2678782d646133f23faa0",
-  "bytes": 105758832,
-  "sha256": "abe066ffbc85d34638688521cb48092330b5fea2a114ed8be08bc001b5b193e0",
-  "expiresAt": "2027-03-27T16:46:52Z",
+  "artifact": 17993504450,
+  "name": "MeloNX-engine-57c1461398bab9511e7f3dedba82ca8aa87f0f15",
+  "bytes": 105757967,
+  "sha256": "e28f13014fef03a68c3c16d17ad2e0a42ace7c1b8ee595f50559a8951c683a09",
+  "expiresAt": "2027-03-27T18:40:40Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "8f3c0574cde8c09944aefd58a913ba51a62f785601fd7bfd5fb79e740f2dceff",
-      "bytes": 43123112
+      "sha256": "bb9f05c68af61389ebf0ed2b48d4acd14b1e9dd09e92d1b10ecd2e022843d8c4",
+      "bytes": 43139496
     },
     "iossimulator-arm64": {
-      "sha256": "18af1a775c8b48f99ca75bc44a1b1fc7a05d66d1d3ebf88d8a8c33e33ce5015f",
+      "sha256": "06f85b61e9501dc350ca787cda04d33a2eed430d664ad9b0d14af61e8c1774fe",
       "bytes": 43392488
     }
   },
   "identities": {
-    "ios-arm64": "834fcbbdc54dd7fe563cd42509340d9cfb3a5cba64d135260c2859c608fb2013",
-    "iossimulator-arm64": "63504b1a4f9a9de77df49c1b597b5a56fae4c76b05d3f98bbda201b292556ed7"
+    "ios-arm64": "96786045c3bc70a147332cab281c4a8d203549fabb944a9ea34ecb10ac2f7d91",
+    "iossimulator-arm64": "69086a851b5126558a41c0dfba6721fb3f118cef7cad2e499e572f9ddfc3be7f"
   },
   "contractSha256": "85b806d3956927d33bf09b3c99f87aeb7a6e6cfa46dc2f25484124c26ad55a17",
-  "resultSha256": "7e0c5aea84528648eb2bfa8103d573b4289f2a192e8433ef7e211da8f1882f29",
-  "packagedFingerprint": "37618a21341ace756d092779d5190c8bb01c1e03ca41d5860d41644204a4b1ec",
+  "resultSha256": "0948a0b1403c018ec7d35e397132a5a4139712396edc124707354fcd30f14e3d",
+  "packagedFingerprint": "37dbd234a1613e141ab2a2a209b8bc16f812b22838e136b73ec5def8ae93f99f",
   "replaces": {
-    "source": "dbe12b7df0cc39331d50ed4223262016335a0df2",
-    "run": 52133792759,
-    "artifact": 17986552860,
-    "packagedFingerprint": "f0ef09d78b4b90ed635bed50d3b859de6ea77b514d3d781284fbc4a3d7a83d41",
-    "reason": "Fast Native AOT Shader engine + remaining non-RAM walls from Segment 84 (IPA 985 / 0ccbdfcb96c8, SSBU 01006A800016E000, pid 2204, th=0 nominal, compatible Hogwarts Legacy 0100F7E00C70E000): (1) a11147667 Fast Native AOT Stage Cache (zero-copy key, RAM sidx metadata, persistent stages_v1.bin + stages_v1.idx without F_NOCACHE, single-flight dedup, smart compiledShaderCache trim 512/384/160); (2) 07942a06e Observed-PSO Manifest (observed_pso_v1.manifest), unified sharedM4CaptureSlot sharding, canonicalized archive keys with legacy fallback, compute cache/single-flight/CanBindWhileIncomplete parity, urgent compute queue QoS, parallel VS+FS, checkpoint unlocked down to avail>=10%; (3) c6b08fba4 true writable-storage tracking (msl_secondary_slot) + 1ms compute-write CreateSync pacing to cut NoteGuestFlushWaits, KThread non-frame SSBU/Horizon QoS + SchedulerWaitEvent re-eval (SHA 4ecac5a2c789...), ColorFormats fixed-buffer helpers (SetColorFormat/GetColorFormat), EnablePointSize manifest skip & mtlDev probe alignment; (4) 7b97ffbe6 direct-ring inPassShadows extended to Metal 4 compute encoder to cut Blit->Dispatch cI barriers + dma-core-contract.json sync. Verified CI runs 52139980586 (RHI checks) and 52139980559 (embedded engine, 2/2 sim, 2/2 backing, 2/2 perfDiag). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone. Note: cross-engine entitlement com.apple.developer.sustained-execution=True (configure_rpcs3_ios_v2.py:53) flagged for user A/B decision, left untouched."
+    "source": "7b97ffbe660acd2994d2678782d646133f23faa0",
+    "run": 52139980559,
+    "artifact": 17988637501,
+    "packagedFingerprint": "37618a21341ace756d092779d5190c8bb01c1e03ca41d5860d41644204a4b1ec",
+    "reason": "Segment 85 audit (IPA 986 / 7b97ffbe660a, Hogwarts Legacy 0100F7E00C70E000, pid 3587, th=0 nominal, 0 crash, 0 visual glitch on 2 MP4 clips, Fast Native AOT Shader verified: stages_v1.bin 105.3 MiB / 1761 stages, Archive serialize ok=1 fail=0, archiveHit 1982/miss 29 = 98.5%): standing still in Cour du Viaduc collapses to 6.7-8.8 FPS (114-152 ms/frame, vm=0, en=0.21-0.30/0.05-0.18 W, RenderThread 29% busy, DrawIndexed 11.8-14.8 us/call) while CreateSync jumps 16x (79-83 -> 992-1352 us/call, 554-668 ms/5s) and NoteGuestFlushWaits jumps 10x (7.3-8.0 -> 68-84 ms/wait, 3013-3220 ms/5s) on Copy 14400 B (syncs behind 4). Because the prior temp-probe was reverted in 97c94c27c, gpuMs and CreateSync/barrier splits are unattributed. Pushed targeted temporary C++-only probe 57c146139 (to revert after measurement) appending [tp] gpu/cs(lock/end/rset/ret/q4)/enc/bar/cpy/wfe into [MetalMemSummary]. Verified CI runs 52153995037 (RHI checks) and 52153995097 (embedded engine, 2/2 sim, 2/2 backing, 2/2 perfDiag). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
   }
 }
