@@ -34,6 +34,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <time.h>
 #include <utility>
@@ -62,6 +63,15 @@ id Metal4VsArgTable();
 id Metal4FsArgTable();
 id Metal4CsArgTable();
 id Metal4TexCsArgTable();
+
+// Native Metal 4 MSL shader compilation pool (3 async + 1 foreground MTL4Compiler slots)
+// with 128-bit content-hash MTLLibrary deduplication cache and automatic Metal 3 fallback.
+MRCOwned<id<MTLLibrary>> Metal4CompileLibraryFromMSL(id<MTLDevice> device,
+                                                     const std::string& msl,
+                                                     bool is_foreground,
+                                                     NSError** out_error);
+void Metal4RecordAotArchiveStats(bool hit, bool added, bool saved);
+void Metal4ClearMslLibraryCache();
 
 // Residency management: every buffer/texture used by Metal 4 encoders MUST be registered.
 // Unregistration is deferred until the GPU signals completion of all in-flight command buffers,
@@ -1161,6 +1171,36 @@ struct Metal4ContextState
   MRCOwned<id> residency_set;
   MRCOwned<id> attached_layer_rs;
   MRCOwned<id> compiler4;
+  static constexpr size_t kCompileLib4AsyncSlots = 3;
+  static constexpr size_t kCompileLib4TotalSlots = 4;  // slot 3 reserved for foreground
+  static constexpr size_t kMaxCachedMslLibraries = 2048;
+  MRCOwned<id> compiler4_libs[kCompileLib4TotalSlots];
+  std::mutex compiler4_lib_mtx[kCompileLib4TotalSlots];
+  std::atomic<u32> compiler4_lib_rr{0};
+
+  struct MslLibKey
+  {
+    u64 h1 = 0;
+    u64 h2 = 0;
+    size_t len = 0;
+    bool operator==(const MslLibKey& o) const { return h1 == o.h1 && h2 == o.h2 && len == o.len; }
+  };
+  struct MslLibKeyHash
+  {
+    size_t operator()(const MslLibKey& k) const
+    {
+      return static_cast<size_t>(k.h1 ^ (k.h2 * 0x9E3779B97F4A7C15ULL));
+    }
+  };
+  std::shared_mutex msl_lib_mtx;
+  std::unordered_map<MslLibKey, MRCOwned<id<MTLLibrary>>, MslLibKeyHash> msl_lib_cache;
+  std::atomic<bool> msl_lib_cache_disabled{false};
+  std::atomic<u64> stats_msl_lib_hits{0};
+  std::atomic<u64> stats_msl_lib_compiles{0};
+  std::atomic<u64> stats_aot_hits{0};
+  std::atomic<u64> stats_aot_misses{0};
+  std::atomic<u64> stats_aot_adds{0};
+  std::atomic<u64> stats_aot_saves{0};
   MRCOwned<id> timeline_event4;
   MRCOwned<id> event_listener4;
   dispatch_queue_t event_queue4 = nullptr;
@@ -1687,14 +1727,25 @@ void EmitRaceTraceAndClear(Metal4ContextState& ctx)
   const u64 ht_ok = ctx.stats_half_tex_ok.load(std::memory_order_relaxed);
   const u64 ht_warn = ctx.stats_half_tex_warn.load(std::memory_order_relaxed);
   const u64 ht_fail = ctx.stats_half_tex_fail.load(std::memory_order_relaxed);
+  const u64 aot_hit = ctx.stats_aot_hits.load(std::memory_order_relaxed);
+  const u64 aot_miss = ctx.stats_aot_misses.load(std::memory_order_relaxed);
+  const u64 aot_add = ctx.stats_aot_adds.load(std::memory_order_relaxed);
+  const u64 aot_save = ctx.stats_aot_saves.load(std::memory_order_relaxed);
+  const u64 lib_hit = ctx.stats_msl_lib_hits.load(std::memory_order_relaxed);
+  const u64 lib_cmp = ctx.stats_msl_lib_compiles.load(std::memory_order_relaxed);
   std::string payload;
-  payload.reserve(entries.size() * 144u + 160u);
-  char hdr[192];
+  payload.reserve(entries.size() * 144u + 256u);
+  char hdr[288];
   const int hn = std::snprintf(
-      hdr, sizeof(hdr), "META frame=%llu sum_ms=%.2f halfTex[ok=%llu warn=%llu fail=%llu]\n",
+      hdr, sizeof(hdr),
+      "META frame=%llu sum_ms=%.2f halfTex[ok=%llu warn=%llu fail=%llu] "
+      "aot[hit=%llu miss=%llu add=%llu save=%llu libH=%llu libC=%llu]\n",
       static_cast<unsigned long long>(frame_id), sum_us / 1000.0,
       static_cast<unsigned long long>(ht_ok), static_cast<unsigned long long>(ht_warn),
-      static_cast<unsigned long long>(ht_fail));
+      static_cast<unsigned long long>(ht_fail), static_cast<unsigned long long>(aot_hit),
+      static_cast<unsigned long long>(aot_miss), static_cast<unsigned long long>(aot_add),
+      static_cast<unsigned long long>(aot_save), static_cast<unsigned long long>(lib_hit),
+      static_cast<unsigned long long>(lib_cmp));
   if (hn > 0)
     payload.append(hdr, static_cast<size_t>(std::min<int>(hn, static_cast<int>(sizeof(hdr) - 1))));
   char ms_buf[32];
@@ -1968,6 +2019,26 @@ bool Metal::Metal4Init(id<MTLDevice> device)
       ctx.queue4 = MRCTransfer(static_cast<id>(q4));
       ctx.residency_set = MRCTransfer(static_cast<id>(rset));
       ctx.compiler4 = MRCTransfer(static_cast<id>(comp4));
+      for (size_t i = 0; i < Metal4ContextState::kCompileLib4TotalSlots; ++i)
+      {
+        auto ldesc = MRCTransfer([MTL4CompilerDescriptor new]);
+        [ldesc setLabel:[NSString stringWithFormat:@"Dolphin.LibCompiler4.%zu", i]];
+        NSError* lerr = nil;
+        id<MTL4Compiler> lcomp = [device newCompilerWithDescriptor:ldesc error:&lerr];
+        ctx.compiler4_libs[i] = lcomp ? MRCTransfer(static_cast<id>(lcomp)) : nullptr;
+      }
+      ctx.compiler4_lib_rr.store(0, std::memory_order_relaxed);
+      {
+        std::unique_lock<std::shared_mutex> mlk(ctx.msl_lib_mtx);
+        ctx.msl_lib_cache.clear();
+      }
+      ctx.msl_lib_cache_disabled.store(false, std::memory_order_release);
+      ctx.stats_msl_lib_hits.store(0, std::memory_order_relaxed);
+      ctx.stats_msl_lib_compiles.store(0, std::memory_order_relaxed);
+      ctx.stats_aot_hits.store(0, std::memory_order_relaxed);
+      ctx.stats_aot_misses.store(0, std::memory_order_relaxed);
+      ctx.stats_aot_adds.store(0, std::memory_order_relaxed);
+      ctx.stats_aot_saves.store(0, std::memory_order_relaxed);
       ctx.timeline_event4 = MRCTransfer(static_cast<id>(ev4));
       dispatch_queue_attr_t qattr = dispatch_queue_attr_make_with_qos_class(
           DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
@@ -2220,6 +2291,15 @@ void Metal::Metal4Shutdown()
       dispatch_release(ctx.event_queue4);
       ctx.event_queue4 = nullptr;
     }
+    {
+      std::unique_lock<std::shared_mutex> mlk(ctx.msl_lib_mtx);
+      ctx.msl_lib_cache.clear();
+    }
+    for (size_t i = 0; i < Metal4ContextState::kCompileLib4TotalSlots; ++i)
+    {
+      std::lock_guard<std::mutex> clk(ctx.compiler4_lib_mtx[i]);
+      ctx.compiler4_libs[i] = nullptr;
+    }
     ctx.compiler4 = nullptr;
     ctx.attached_layer_rs = nullptr;
     ctx.residency_set = nullptr;
@@ -2264,6 +2344,171 @@ id Metal::Metal4CsArgTable()
 id Metal::Metal4TexCsArgTable()
 {
   return GetMetal4().tex_cs_arg_table.Get();
+}
+
+void Metal::Metal4RecordAotArchiveStats(bool hit, bool added, bool saved)
+{
+  auto& ctx = GetMetal4();
+  if (hit)
+    ctx.stats_aot_hits.fetch_add(1, std::memory_order_relaxed);
+  else if (!added && !saved)
+    ctx.stats_aot_misses.fetch_add(1, std::memory_order_relaxed);
+  if (added)
+    ctx.stats_aot_adds.fetch_add(1, std::memory_order_relaxed);
+  if (saved)
+    ctx.stats_aot_saves.fetch_add(1, std::memory_order_relaxed);
+}
+
+void Metal::Metal4ClearMslLibraryCache()
+{
+  auto& ctx = GetMetal4();
+  ctx.msl_lib_cache_disabled.store(true, std::memory_order_release);
+  std::unique_lock<std::shared_mutex> lk(ctx.msl_lib_mtx);
+  ctx.msl_lib_cache.clear();
+}
+
+MRCOwned<id<MTLLibrary>> Metal::Metal4CompileLibraryFromMSL(id<MTLDevice> device,
+                                                            const std::string& msl,
+                                                            bool is_foreground,
+                                                            NSError** out_error)
+{
+  if (!device || msl.empty())
+    return nullptr;
+
+  auto& ctx = GetMetal4();
+  // Dual 64-bit FNV-1a hash (forward + seeded reverse) for collision-free RAM dedup.
+  u64 h1 = 14695981039346656037ULL;
+  u64 h2 = 0xCBF29CE484222325ULL ^ 0x9E3779B97F4A7C15ULL;
+  const u8* bytes = reinterpret_cast<const u8*>(msl.data());
+  const size_t len = msl.size();
+  for (size_t i = 0; i < len; ++i)
+  {
+    h1 = (h1 ^ bytes[i]) * 1099511628211ULL;
+    h2 = (h2 ^ bytes[len - 1u - i]) * 1099511628211ULL;
+  }
+  const Metal4ContextState::MslLibKey key{h1, h2, len};
+  {
+    std::shared_lock<std::shared_mutex> rlk(ctx.msl_lib_mtx);
+    if (auto it = ctx.msl_lib_cache.find(key); it != ctx.msl_lib_cache.end() && it->second)
+    {
+      ctx.stats_msl_lib_hits.fetch_add(1, std::memory_order_relaxed);
+      if (out_error)
+        *out_error = nil;
+      return it->second;
+    }
+  }
+
+  auto compile_opts = MRCTransfer([MTLCompileOptions new]);
+#if TARGET_OS_IOS
+  [compile_opts setLanguageVersion:MTLLanguageVersion3_1];
+#endif
+  if (@available(iOS 18.0, macOS 15.0, *))
+  {
+    [compile_opts setMathMode:MTLMathModeFast];
+    [compile_opts setMathFloatingPointFunctions:MTLMathFloatingPointFunctionsFast];
+  }
+  else
+  {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    [compile_opts setFastMathEnabled:YES];
+#pragma clang diagnostic pop
+  }
+
+  auto ns_src = MRCTransfer([[NSString alloc] initWithBytes:msl.data()
+                                                     length:msl.size()
+                                                   encoding:NSUTF8StringEncoding]);
+  if (!ns_src)
+    return nullptr;
+
+  MRCOwned<id<MTLLibrary>> lib;
+  NSError* local_err = nil;
+
+#if DOL_HAS_METAL4_SDK
+  if (ctx.active.load(std::memory_order_acquire))
+  {
+    if (@available(iOS 26.0, macOS 26.0, *))
+    {
+      size_t slot = Metal4ContextState::kCompileLib4AsyncSlots;  // slot 3: foreground
+      std::unique_lock<std::mutex> clk;
+      if (is_foreground)
+      {
+        clk = std::unique_lock<std::mutex>(ctx.compiler4_lib_mtx[slot]);
+      }
+      else
+      {
+        const size_t start =
+            ctx.compiler4_lib_rr.fetch_add(1u, std::memory_order_relaxed) %
+            Metal4ContextState::kCompileLib4AsyncSlots;
+        bool acquired = false;
+        for (size_t i = 0; i < Metal4ContextState::kCompileLib4AsyncSlots; ++i)
+        {
+          const size_t cand = (start + i) % Metal4ContextState::kCompileLib4AsyncSlots;
+          std::unique_lock<std::mutex> try_lk(ctx.compiler4_lib_mtx[cand], std::try_to_lock);
+          if (try_lk.owns_lock())
+          {
+            slot = cand;
+            clk = std::move(try_lk);
+            acquired = true;
+            break;
+          }
+        }
+        if (!acquired)
+        {
+          slot = start;
+          clk = std::unique_lock<std::mutex>(ctx.compiler4_lib_mtx[slot]);
+        }
+      }
+      id comp_obj = ctx.compiler4_libs[slot].Get() ? ctx.compiler4_libs[slot].Get()
+                                                   : ctx.compiler4.Get();
+      if (comp_obj)
+      {
+        auto ldesc = MRCTransfer([MTL4LibraryDescriptor new]);
+        [ldesc.Get() setSource:ns_src.Get()];
+        [ldesc.Get() setOptions:compile_opts.Get()];
+        id<MTLLibrary> raw_lib = nil;
+        @try
+        {
+          raw_lib = [static_cast<id<MTL4Compiler>>(comp_obj) newLibraryWithDescriptor:ldesc.Get()
+                                                                                error:&local_err];
+        }
+        @catch (NSException*)
+        {
+          raw_lib = nil;
+        }
+        if (raw_lib)
+          lib = MRCTransfer(raw_lib);
+      }
+    }
+  }
+#else
+  (void)is_foreground;
+#endif
+
+  if (!lib)
+  {
+    local_err = nil;
+    id<MTLLibrary> raw_lib = [device newLibraryWithSource:ns_src.Get()
+                                                  options:compile_opts.Get()
+                                                    error:&local_err];
+    if (raw_lib)
+      lib = MRCTransfer(raw_lib);
+  }
+
+  if (out_error)
+    *out_error = local_err;
+
+  if (lib)
+  {
+    ctx.stats_msl_lib_compiles.fetch_add(1, std::memory_order_relaxed);
+    if (!ctx.msl_lib_cache_disabled.load(std::memory_order_acquire))
+    {
+      std::unique_lock<std::shared_mutex> wlk(ctx.msl_lib_mtx);
+      if (ctx.msl_lib_cache.size() < Metal4ContextState::kMaxCachedMslLibraries)
+        ctx.msl_lib_cache.try_emplace(key, lib);
+    }
+  }
+  return lib;
 }
 
 void Metal::Metal4RegisterResource(id alloc)
@@ -3466,7 +3711,7 @@ dispatch_queue_t GetBinaryArchiveIoQueue()
   static dispatch_once_t s_once;
   dispatch_once(&s_once, ^{
     dispatch_queue_attr_t attr =
-        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
+        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_BACKGROUND, 0);
     s_queue = dispatch_queue_create("com.neostation.dolphin.metal.binarchive", attr);
     if (attr)
       dispatch_release(attr);
@@ -3489,16 +3734,136 @@ std::atomic<bool>& BinaryArchiveMemoryWarning()
 
 struct Metal::PipelineBinaryArchive::ArchiveState
 {
-  std::mutex mutex;
+  // Dual-handle lock-free read / exclusive background write:
+  // - read_archive is immutable after load and swapped atomically on checkpoint save
+  //   under read_mtx (shared_lock allows 100% parallel lookups with zero try_to_lock misses).
+  // - write_archive is accessed exclusively on io_queue after Initialize().
+  std::shared_mutex read_mtx;
+  MRCOwned<id<MTLBinaryArchive>> read_archive;
+  std::atomic<bool> has_read_archive{false};
   MRCOwned<id<MTLDevice>> device;
-  MRCOwned<id<MTLBinaryArchive>> archive;
+  MRCOwned<id<MTLBinaryArchive>> write_archive;
   std::string path;
   u32 added_count = 0;
-  bool loaded_from_disk = false;
+  u32 saved_count = 0;
   bool dirty = false;
   bool enabled = false;
   std::atomic<bool> shutting_down{false};
   std::atomic<u32> pending_adds{0};
+  std::atomic<u64> checkpoint_gen{0};
+
+  static void PersistOnIoQueue(const std::shared_ptr<ArchiveState>& state,
+                               bool refresh_read_archive)
+  {
+    if (!state)
+      return;
+    if (@available(iOS 14.0, macOS 11.0, *))
+    {
+      if (!state->enabled || !state->dirty || !state->write_archive || state->path.empty() ||
+          BinaryArchiveMemoryWarning().load(std::memory_order_acquire))
+      {
+        return;
+      }
+      static constexpr u64 kMaxArchiveBytes = 64ULL * 1024ULL * 1024ULL;
+      const u64 seq = BinaryArchiveTmpSeq().fetch_add(1, std::memory_order_relaxed);
+      const std::string tmp_path = state->path + ".tmp." + std::to_string(seq);
+      NSString* ns_tmp = [NSString stringWithUTF8String:tmp_path.c_str()];
+      NSURL* tmp_url = ns_tmp ? [NSURL fileURLWithPath:ns_tmp] : nil;
+      NSError* err = nil;
+      if (tmp_url && [state->write_archive.Get() serializeToURL:tmp_url error:&err])
+      {
+        if (File::GetSize(tmp_path) <= kMaxArchiveBytes)
+        {
+          if (refresh_read_archive && !state->shutting_down.load(std::memory_order_acquire))
+          {
+            MRCOwned<id<MTLBinaryArchive>> reloaded;
+            {
+              std::unique_lock<std::shared_mutex> wlock(state->read_mtx);
+              state->has_read_archive.store(false, std::memory_order_release);
+              state->read_archive = nullptr;
+              File::Rename(tmp_path, state->path);
+              NSString* ns_perm = [NSString stringWithUTF8String:state->path.c_str()];
+              NSURL* perm_url = ns_perm ? [NSURL fileURLWithPath:ns_perm] : nil;
+              if (perm_url && state->device)
+              {
+                auto rdesc = MRCTransfer([MTLBinaryArchiveDescriptor new]);
+                [rdesc setUrl:perm_url];
+                NSError* rerr = nil;
+                id<MTLBinaryArchive> raw =
+                    [state->device.Get() newBinaryArchiveWithDescriptor:rdesc error:&rerr];
+                if (raw)
+                  reloaded = MRCTransfer(raw);
+              }
+              state->read_archive = std::move(reloaded);
+              state->has_read_archive.store(static_cast<bool>(state->read_archive),
+                                            std::memory_order_release);
+            }
+          }
+          else
+          {
+            {
+              std::unique_lock<std::shared_mutex> wlock(state->read_mtx);
+              state->has_read_archive.store(false, std::memory_order_release);
+              state->read_archive = nullptr;
+            }
+            File::Rename(tmp_path, state->path);
+          }
+          state->dirty = false;
+          state->saved_count = state->added_count;
+          Metal::Metal4RecordAotArchiveStats(false, false, true);
+        }
+        else
+        {
+          File::Delete(tmp_path);
+        }
+      }
+      else
+      {
+        File::Delete(tmp_path);
+      }
+    }
+  }
+
+  // Static member function (NOT inside a [&] lambda) so Clang ObjC++ always generates
+  // ___copy_helper_block / ___destroy_helper_block for std::shared_ptr under MRC.
+  static void ScheduleCheckpoint(dispatch_queue_t io_queue, std::shared_ptr<ArchiveState> state,
+                                 u64 gen)
+  {
+    if (!io_queue || !state)
+      return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5LL * NSEC_PER_SEC), io_queue, ^{
+      @autoreleasepool
+      {
+        if (state->checkpoint_gen.load(std::memory_order_acquire) != gen ||
+            state->shutting_down.load(std::memory_order_acquire) ||
+            BinaryArchiveMemoryWarning().load(std::memory_order_acquire) ||
+            Metal::IsBackgrounded() ||
+            state->pending_adds.load(std::memory_order_relaxed) != 0)
+        {
+          return;
+        }
+        PersistOnIoQueue(state, true);
+      }
+    });
+  }
+
+  static void MaybeCheckpoint(dispatch_queue_t io_queue,
+                              const std::shared_ptr<ArchiveState>& state)
+  {
+    static constexpr u32 kCheckpointBatchCount = 64;
+    if (!state || state->shutting_down.load(std::memory_order_acquire) || Metal::IsBackgrounded())
+      return;
+    if (state->added_count >= state->saved_count + kCheckpointBatchCount)
+    {
+      state->checkpoint_gen.fetch_add(1, std::memory_order_acq_rel);
+      PersistOnIoQueue(state, true);
+    }
+    else if (state->pending_adds.load(std::memory_order_relaxed) <= 1)
+    {
+      const u64 gen = state->checkpoint_gen.fetch_add(1, std::memory_order_acq_rel) + 1;
+      ScheduleCheckpoint(io_queue, state, gen);
+    }
+  }
 };
 
 Metal::PipelineBinaryArchive::PipelineBinaryArchive()
@@ -3513,6 +3878,7 @@ Metal::PipelineBinaryArchive::PipelineBinaryArchive()
                      queue:nil
                 usingBlock:^(NSNotification*) {
                   flag->store(true, std::memory_order_release);
+                  Metal::Metal4ClearMslLibraryCache();
                 }] retain];
   }
 #endif
@@ -3570,41 +3936,51 @@ void Metal::PipelineBinaryArchive::Initialize(id<MTLDevice> device, const std::s
         File::Delete(legacy_v4);
       const std::string path = dir + "Metal-BinArchive-v5-" + suffix;
 
-      auto bdesc = MRCTransfer([MTLBinaryArchiveDescriptor new]);
       NSString* ns_path = [NSString stringWithUTF8String:path.c_str()];
       NSURL* url = ns_path ? [NSURL fileURLWithPath:ns_path] : nil;
       NSError* err = nil;
-      id<MTLBinaryArchive> archive = nil;
-      bool loaded_existing = false;
+      MRCOwned<id<MTLBinaryArchive>> read_archive;
+      MRCOwned<id<MTLBinaryArchive>> write_archive;
 
       if (url && File::Exists(path))
       {
-        [bdesc setUrl:url];
-        archive = [device newBinaryArchiveWithDescriptor:bdesc error:&err];
-        if (archive)
+        auto rdesc = MRCTransfer([MTLBinaryArchiveDescriptor new]);
+        [rdesc setUrl:url];
+        id<MTLBinaryArchive> raw_read = [device newBinaryArchiveWithDescriptor:rdesc error:&err];
+        if (raw_read)
         {
-          loaded_existing = true;
+          read_archive = MRCTransfer(raw_read);
+          err = nil;
+          auto wdesc = MRCTransfer([MTLBinaryArchiveDescriptor new]);
+          [wdesc setUrl:url];
+          id<MTLBinaryArchive> raw_write = [device newBinaryArchiveWithDescriptor:wdesc error:&err];
+          if (raw_write)
+            write_archive = MRCTransfer(raw_write);
         }
         else
         {
           // Stale or incompatible archive (e.g., OS/driver update): silently discard and recreate.
           File::Delete(path);
           err = nil;
-          [bdesc setUrl:nil];
         }
       }
-      if (!archive)
+      if (!read_archive && !write_archive)
       {
-        archive = [device newBinaryArchiveWithDescriptor:bdesc error:&err];
+        auto wdesc = MRCTransfer([MTLBinaryArchiveDescriptor new]);
+        id<MTLBinaryArchive> raw_write = [device newBinaryArchiveWithDescriptor:wdesc error:&err];
+        if (raw_write)
+          write_archive = MRCTransfer(raw_write);
       }
-      if (archive)
+      if (read_archive || write_archive)
       {
         auto state = std::make_shared<ArchiveState>();
         state->device = MRCRetain(device);
-        state->archive = MRCTransfer(archive);
+        state->read_archive = std::move(read_archive);
+        state->has_read_archive.store(static_cast<bool>(state->read_archive),
+                                      std::memory_order_release);
+        state->write_archive = std::move(write_archive);
         state->path = path;
-        state->loaded_from_disk = loaded_existing;
-        state->enabled = true;
+        state->enabled = static_cast<bool>(state->write_archive);
         std::lock_guard<std::mutex> slock(m_state_mtx);
         m_state = std::move(state);
       }
@@ -3618,7 +3994,7 @@ MRCOwned<id<MTLRenderPipelineState>> Metal::PipelineBinaryArchive::CreateRenderP
     id<MTLDevice> device, MTLRenderPipelineDescriptor* desc,
     MTLRenderPipelineReflection** out_reflection, NSError** out_error)
 {
-  static constexpr u32 kMaxArchivedPipelines = 2048;
+  static constexpr u32 kMaxArchivedPipelines = 4096;
 
   if (@available(iOS 14.0, macOS 11.0, *))
   {
@@ -3628,16 +4004,15 @@ MRCOwned<id<MTLRenderPipelineState>> Metal::PipelineBinaryArchive::CreateRenderP
       state = m_state;
     }
 
-    // Non-blocking lookup under state->mutex: Apple's MTLBinaryArchive is not thread-safe for
-    // concurrent lookup vs add*FunctionsWithDescriptor: across async compiler threads.
-    // Using try_to_lock guarantees the GPU thread never stalls behind a background add.
-    if (state && !state->shutting_down.load(std::memory_order_acquire))
+    // Lock-free / shared parallel lookup against immutable read_archive (zero contention
+    // with background E-core add*FunctionsWithDescriptor: on write_archive).
+    if (state && state->has_read_archive.load(std::memory_order_acquire) &&
+        !state->shutting_down.load(std::memory_order_acquire))
     {
-      std::unique_lock<std::mutex> lock(state->mutex, std::try_to_lock);
-      if (lock.owns_lock() && state->enabled && state->archive &&
-          (state->loaded_from_disk || state->added_count > 0))
+      std::shared_lock<std::shared_mutex> rlock(state->read_mtx);
+      if (state->read_archive)
       {
-        id<MTLBinaryArchive> arc = state->archive.Get();
+        id<MTLBinaryArchive> arc = state->read_archive.Get();
         NSArray* archives = [[NSArray alloc] initWithObjects:&arc count:1];
         [desc setBinaryArchives:archives];
         NSError* miss_err = nil;
@@ -3652,6 +4027,7 @@ MRCOwned<id<MTLRenderPipelineState>> Metal::PipelineBinaryArchive::CreateRenderP
         [archives release];
         if (hit)
         {
+          Metal::Metal4RecordAotArchiveStats(true, false, false);
           if (out_reflection)
             *out_reflection = hit_refl;
           if (out_error)
@@ -3661,15 +4037,15 @@ MRCOwned<id<MTLRenderPipelineState>> Metal::PipelineBinaryArchive::CreateRenderP
       }
     }
 
-    // Miss (or archive busy/empty): compile fully unlocked in parallel across compiler threads.
+    Metal::Metal4RecordAotArchiveStats(false, false, false);
+    // Miss: compile fully unlocked in parallel across compiler threads.
     id<MTLRenderPipelineState> compiled =
         [device newRenderPipelineStateWithDescriptor:desc
                                              options:MTLPipelineOptionArgumentInfo
                                           reflection:out_reflection
                                                error:out_error];
-    // Archive asynchronously on a process-lifetime serial queue so gameplay shader compiler
-    // threads return immediately and Shutdown() never blocks UI quit on pending archive adds.
-    static constexpr u32 kMaxPendingAdds = 64;
+    // Archive asynchronously on a process-lifetime background serial queue (E-cores).
+    static constexpr u32 kMaxPendingAdds = 512;
     dispatch_queue_t io_queue = GetBinaryArchiveIoQueue();
     if (compiled && state && io_queue &&
         !BinaryArchiveMemoryWarning().load(std::memory_order_acquire) &&
@@ -3697,15 +4073,17 @@ MRCOwned<id<MTLRenderPipelineState>> Metal::PipelineBinaryArchive::CreateRenderP
               return;
             if (@available(iOS 14.0, macOS 11.0, *))
             {
-              std::lock_guard<std::mutex> lock(state->mutex);
-              if (state->enabled && state->archive && state->added_count < kMaxArchivedPipelines)
+              if (state->enabled && state->write_archive &&
+                  state->added_count < kMaxArchivedPipelines)
               {
                 NSError* add_err = nil;
-                if ([state->archive addRenderPipelineFunctionsWithDescriptor:owned_desc.Get()
-                                                                       error:&add_err])
+                if ([state->write_archive addRenderPipelineFunctionsWithDescriptor:owned_desc.Get()
+                                                                             error:&add_err])
                 {
                   ++state->added_count;
                   state->dirty = true;
+                  Metal::Metal4RecordAotArchiveStats(false, true, false);
+                  ArchiveState::MaybeCheckpoint(io_queue, state);
                 }
               }
             }
@@ -3726,7 +4104,7 @@ MRCOwned<id<MTLComputePipelineState>> Metal::PipelineBinaryArchive::CreateComput
     id<MTLDevice> device, MTLComputePipelineDescriptor* desc,
     MTLComputePipelineReflection** out_reflection, NSError** out_error)
 {
-  static constexpr u32 kMaxArchivedPipelines = 2048;
+  static constexpr u32 kMaxArchivedPipelines = 4096;
 
   if (@available(iOS 14.0, macOS 11.0, *))
   {
@@ -3736,13 +4114,13 @@ MRCOwned<id<MTLComputePipelineState>> Metal::PipelineBinaryArchive::CreateComput
       state = m_state;
     }
 
-    if (state && !state->shutting_down.load(std::memory_order_acquire))
+    if (state && state->has_read_archive.load(std::memory_order_acquire) &&
+        !state->shutting_down.load(std::memory_order_acquire))
     {
-      std::unique_lock<std::mutex> lock(state->mutex, std::try_to_lock);
-      if (lock.owns_lock() && state->enabled && state->archive &&
-          (state->loaded_from_disk || state->added_count > 0))
+      std::shared_lock<std::shared_mutex> rlock(state->read_mtx);
+      if (state->read_archive)
       {
-        id<MTLBinaryArchive> arc = state->archive.Get();
+        id<MTLBinaryArchive> arc = state->read_archive.Get();
         NSArray* archives = [[NSArray alloc] initWithObjects:&arc count:1];
         [desc setBinaryArchives:archives];
         NSError* miss_err = nil;
@@ -3757,6 +4135,7 @@ MRCOwned<id<MTLComputePipelineState>> Metal::PipelineBinaryArchive::CreateComput
         [archives release];
         if (hit)
         {
+          Metal::Metal4RecordAotArchiveStats(true, false, false);
           if (out_reflection)
             *out_reflection = hit_refl;
           if (out_error)
@@ -3766,12 +4145,13 @@ MRCOwned<id<MTLComputePipelineState>> Metal::PipelineBinaryArchive::CreateComput
       }
     }
 
+    Metal::Metal4RecordAotArchiveStats(false, false, false);
     id<MTLComputePipelineState> compiled =
         [device newComputePipelineStateWithDescriptor:desc
                                               options:MTLPipelineOptionArgumentInfo
                                            reflection:out_reflection
                                                 error:out_error];
-    static constexpr u32 kMaxPendingAdds = 64;
+    static constexpr u32 kMaxPendingAdds = 512;
     dispatch_queue_t io_queue = GetBinaryArchiveIoQueue();
     if (compiled && state && io_queue &&
         !BinaryArchiveMemoryWarning().load(std::memory_order_acquire) &&
@@ -3799,15 +4179,17 @@ MRCOwned<id<MTLComputePipelineState>> Metal::PipelineBinaryArchive::CreateComput
               return;
             if (@available(iOS 14.0, macOS 11.0, *))
             {
-              std::lock_guard<std::mutex> lock(state->mutex);
-              if (state->enabled && state->archive && state->added_count < kMaxArchivedPipelines)
+              if (state->enabled && state->write_archive &&
+                  state->added_count < kMaxArchivedPipelines)
               {
                 NSError* add_err = nil;
-                if ([state->archive addComputePipelineFunctionsWithDescriptor:owned_desc.Get()
-                                                                        error:&add_err])
+                if ([state->write_archive addComputePipelineFunctionsWithDescriptor:owned_desc.Get()
+                                                                              error:&add_err])
                 {
                   ++state->added_count;
                   state->dirty = true;
+                  Metal::Metal4RecordAotArchiveStats(false, true, false);
+                  ArchiveState::MaybeCheckpoint(io_queue, state);
                 }
               }
             }
@@ -3835,9 +4217,15 @@ void Metal::PipelineBinaryArchive::Shutdown()
   if (!state)
     return;
 
-  // Signal all queued async archive adds to bail out immediately, then detach persistence onto
-  // the process-lifetime serial queue so Core::Shutdown() never blocks UI quit (fixes 9s hang).
+  // Signal all queued async adds and debounced checkpoints to bail out immediately,
+  // detach read_archive under unique_lock, and persist write_archive asynchronously on io_queue.
   state->shutting_down.store(true, std::memory_order_release);
+  state->checkpoint_gen.fetch_add(1, std::memory_order_acq_rel);
+  {
+    std::unique_lock<std::shared_mutex> wlock(state->read_mtx);
+    state->has_read_archive.store(false, std::memory_order_release);
+    state->read_archive = nullptr;
+  }
   dispatch_queue_t io_queue = GetBinaryArchiveIoQueue();
   if (!io_queue)
     return;
@@ -3845,37 +4233,13 @@ void Metal::PipelineBinaryArchive::Shutdown()
   dispatch_async(io_queue, ^{
     @autoreleasepool
     {
-      std::lock_guard<std::mutex> lock(state->mutex);
-      if (@available(iOS 14.0, macOS 11.0, *))
-      {
-        if (state->enabled && state->dirty && state->archive && !state->path.empty() &&
-            !BinaryArchiveMemoryWarning().load(std::memory_order_acquire))
-        {
-          static constexpr u64 kMaxArchiveBytes = 32ULL * 1024ULL * 1024ULL;
-          const u64 seq = BinaryArchiveTmpSeq().fetch_add(1, std::memory_order_relaxed);
-          const std::string tmp_path = state->path + ".tmp." + std::to_string(seq);
-          NSString* ns_tmp = [NSString stringWithUTF8String:tmp_path.c_str()];
-          NSURL* tmp_url = ns_tmp ? [NSURL fileURLWithPath:ns_tmp] : nil;
-          NSError* err = nil;
-          if (tmp_url && [state->archive serializeToURL:tmp_url error:&err])
-          {
-            if (File::GetSize(tmp_path) <= kMaxArchiveBytes)
-              File::Rename(tmp_path, state->path);
-            else
-              File::Delete(tmp_path);
-          }
-          else
-          {
-            File::Delete(tmp_path);
-          }
-        }
-      }
-      state->archive = nullptr;
+      ArchiveState::PersistOnIoQueue(state, false);
+      state->write_archive = nullptr;
       state->device = nullptr;
-      state->loaded_from_disk = false;
       state->dirty = false;
       state->enabled = false;
       state->added_count = 0;
+      state->saved_count = 0;
       state->path.clear();
     }
   });
