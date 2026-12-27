@@ -1874,16 +1874,18 @@ void PipelineCache::TrimTransientMemory() {
         {
             std::scoped_lock lock{mutex};
             for (const auto& [h, e] : vs_cache) {
-                if (e && e != current_vs && e.use_count() == 1 &&
+                if (e && e.use_count() == 1 &&
                     e->ready.load(std::memory_order_acquire) &&
+                    e->ever_compiled.load(std::memory_order_acquire) &&
                     !e->failed.load(std::memory_order_acquire) &&
                     (e->library != nil || e->function != nil)) {
                     cand_vs.push_back(h);
                 }
             }
             for (const auto& [h, e] : fs_cache) {
-                if (e && e != current_fs && e.use_count() == 1 &&
+                if (e && e.use_count() == 1 &&
                     e->ready.load(std::memory_order_acquire) &&
+                    e->ever_compiled.load(std::memory_order_acquire) &&
                     !e->failed.load(std::memory_order_acquire) &&
                     (e->library != nil || e->function != nil)) {
                     cand_fs.push_back(h);
@@ -1915,8 +1917,9 @@ void PipelineCache::TrimTransientMemory() {
                         auto it = vs_cache.find(h);
                         if (it == vs_cache.end()) continue;
                         auto& e = it->second;
-                        if (e && e != current_vs && e.use_count() == 1 &&
+                        if (e && e.use_count() == 1 &&
                             e->ready.load(std::memory_order_acquire) &&
+                            e->ever_compiled.load(std::memory_order_acquire) &&
                             !e->failed.load(std::memory_order_acquire)) {
                             e->library = nil;
                             e->function = nil;
@@ -1930,8 +1933,9 @@ void PipelineCache::TrimTransientMemory() {
                         auto it = fs_cache.find(h);
                         if (it == fs_cache.end()) continue;
                         auto& e = it->second;
-                        if (e && e != current_fs && e.use_count() == 1 &&
+                        if (e && e.use_count() == 1 &&
                             e->ready.load(std::memory_order_acquire) &&
+                            e->ever_compiled.load(std::memory_order_acquire) &&
                             !e->failed.load(std::memory_order_acquire)) {
                             e->library = nil;
                             e->function = nil;
@@ -2175,6 +2179,7 @@ void PipelineCache::EnsureVertexCompiled(const std::shared_ptr<CompiledFunctionE
                 }
             }
             if (entry->library != nil || entry->function != nil) {
+                entry->ever_compiled.store(true, std::memory_order_release);
                 std::string().swap(entry->msl_source);
             }
             {
@@ -2308,7 +2313,8 @@ bool PipelineCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
         }
         if (!current_is_trivial_vs && canonical_hash == current_vs_hash && current_vs &&
             !current_vs->failed.load(std::memory_order_acquire) &&
-            (async_shaders || current_vs->ready.load(std::memory_order_acquire))) {
+            (async_shaders || current_vs->ready.load(std::memory_order_acquire) ||
+             current_vs->ever_compiled.load(std::memory_order_acquire))) {
             current_vs_color_alpha_map = color_a_map;
             return true;
         }
@@ -2368,27 +2374,25 @@ bool PipelineCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
         }
     }
 
-    if (async_shaders) {
-        // Non-blocking VS compilation (parity with Azahar Vulkan ShaderDiskCache): queue Metal
-        // newLibraryWithSource: on the background pool instead of stalling AzaharMetal.Emu.
-        // Any must_wait PSO still calls EnsureVertexCompiled() synchronously when required.
-        if (!entry->ready.load(std::memory_order_acquire) &&
-            !entry->started.load(std::memory_order_acquire)) {
-            workers.QueueWork([this, vs_entry = entry]() {
-                EnsureWorkerUtilityQoS();
-                EnsureVertexCompiled(vs_entry, true);
-            });
+    if (!entry->ever_compiled.load(std::memory_order_acquire)) {
+        if (async_shaders) {
+            // Non-blocking VS compilation (parity with Azahar Vulkan ShaderDiskCache): queue Metal
+            // newLibraryWithSource: on the background pool instead of stalling AzaharMetal.Emu.
+            // Any must_wait PSO still calls EnsureVertexCompiled() synchronously when required.
+            if (!entry->ready.load(std::memory_order_acquire) &&
+                !entry->started.load(std::memory_order_acquire)) {
+                workers.QueueWork([this, vs_entry = entry]() {
+                    EnsureWorkerUtilityQoS();
+                    EnsureVertexCompiled(vs_entry, true);
+                });
+            }
+        } else {
+            EnsureVertexCompiled(entry);
         }
-        if (entry->failed.load(std::memory_order_acquire)) {
-            current_vs_color_alpha_map = {};
-            return false;
-        }
-    } else {
-        EnsureVertexCompiled(entry);
-        if (entry->failed.load(std::memory_order_acquire)) {
-            current_vs_color_alpha_map = {};
-            return false;
-        }
+    }
+    if (entry->failed.load(std::memory_order_acquire)) {
+        current_vs_color_alpha_map = {};
+        return false;
     }
 
     current_vs = entry;
@@ -2452,6 +2456,7 @@ void PipelineCache::EnsureFragmentCompiled(const std::shared_ptr<CompiledFunctio
                 }
             }
             if (entry->library != nil || entry->function != nil) {
+                entry->ever_compiled.store(true, std::memory_order_release);
                 std::string().swap(entry->msl_source);
             }
             {
@@ -3246,6 +3251,9 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
                 } else if (capturing) {
                     comp_obj = compiler4_capturing;
                 } else {
+                    if (cap_lk.owns_lock()) {
+                        cap_lk.unlock();
+                    }
                     if (!twin_lk.owns_lock()) {
                         twin_lk = std::unique_lock<std::mutex>{archive_lookup4_mutex};
                     }
