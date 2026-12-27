@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "4699be81c0676b45bac2b31a9c336c2d99be791a",
-  "run": 52043197349,
-  "job": 160916539749,
+  "source": "0ccbdfcb96c8668eb400bbef50bb80c35919c689",
+  "run": 52106837955,
+  "job": 161120475813,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 17948744914,
-  "name": "MeloNX-engine-4699be81c0676b45bac2b31a9c336c2d99be791a",
-  "bytes": 105635003,
-  "sha256": "ce4604a0eca1caf3f409ed75a7cb5f3641823480e93ff08f1eb3313222386ed0",
-  "expiresAt": "2027-03-27T02:16:30Z",
+  "artifact": 17976260528,
+  "name": "MeloNX-engine-0ccbdfcb96c8668eb400bbef50bb80c35919c689",
+  "bytes": 105636318,
+  "sha256": "f3a09d2dd84e599fcf06eb31a53f3cbe69520c992822895e507bb448c50cf3bf",
+  "expiresAt": "2027-03-27T12:13:52Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "d9c46a9a2021aae92571bf88fba340f6f9a87361947419dcd7c181b101630022",
-      "bytes": 43024376
+      "sha256": "284c8ee4c14a9e82d88c1c1003d9423f74c5a9435efd1a4623e0f83acb21ec81",
+      "bytes": 43040760
     },
     "iossimulator-arm64": {
-      "sha256": "cd59ad3333bc6d8330c440154d2ea499d8e77d4b50c8179979fd2a8acf4ef835",
+      "sha256": "bbd61332611f533e3463ec5f72ef2173393800f9611faa2fa73e03f89f3741f6",
       "bytes": 43276488
     }
   },
   "identities": {
-    "ios-arm64": "f4d307a19b1e5af755b5bd6d69f6a9f79945620b7293b66ecbecd56d3f718eea",
-    "iossimulator-arm64": "f15f43b61837d9ed83e46211228b6eb116aeb9a38a4cd3a9e730a4f05d109495"
+    "ios-arm64": "4966b53f8f8fc4bcf83041af4050f81907a19d382f4b67d5c3a4eaa6ab9e2a0f",
+    "iossimulator-arm64": "49df5ca1639ef2e72bcee5b10b501fba3618f6fb287837724e6a904a68adf5bb"
   },
-  "contractSha256": "106bfb482d5ca7638d667ca1766a8b6dbbdca2a45d546c471e217a48759c7d94",
-  "resultSha256": "08f640df3b3ede7dd3f5ebdf3e9c0da6a7796509f7023c1e96cba9d3905e3664",
-  "packagedFingerprint": "3583b20ff8bd65024d404825f381a7469a63e21cf8b3e5e4645b282515e7c37d",
+  "contractSha256": "d0f8b0fd2b2ac4739149a974618483b79338847db8ca56dafeea356a6ffa5a42",
+  "resultSha256": "1d3080230368594630cf8ff838bd1bdddc37a5860aec3c0d139568638c184860",
+  "packagedFingerprint": "7ddda1d20f2b0922824e0040acc66b7c2625b104f9efd7d4645b6a901b033593",
   "replaces": {
-    "source": "d3796ea7efd7cd36154b8be3da3e52ece7f58ab9",
-    "run": 52032698759,
-    "artifact": 17945358978,
-    "packagedFingerprint": "ec26e16c64ffc5cc52407e46442ff613646ff2f0e8b27e11a8fd004d161427ef",
-    "reason": "Segment 83 structural fixes (IPA 983 / core d3796ea7efd7, Hogwarts Legacy 0100F7E00C70E000, thermal=0, 0 crash, 0 visual defect): (1) 004d661f2: gate CreateSync occlusion-query bypass on HasAgedUnflushedQueries (>= 8 ms) instead of every uncommitted query, drop mid-pass HasPendingBufferCopy bypass on active TBDR passes, and unify 1 ms throttle on CounterPool.Update() to stop outdoor TBDR pass shattering (16.1 commits/f, 508 barriers/f, CreateSync 515-1077 us/call, NoteGuestFlushWaits 1290-2883.5 ms/5 s in Viaduct Courtyard); (2) b8bae643c: cap first-frame shader holds to the 80 ms budget on depth-only 2D passes (shadows/Z-prepass) and non-square small 2D passes (16:9 post-process/bloom mips) and uncleared non-square color RTs in gameplay, keeping square color RTs, non-2D LUTs/cubemaps, attachmentless passes, and depthless MRTs strictly synchronous (eliminates 1411-2109 ms DrawIndexed freezes); (3) 9a14f475c + 4699be81c: raise cross-thread rbx_metal_sync_wait render-pass grace 1 ms -> 3 ms to avoid splitting active TBDR passes mid-pass, and sync dma-core-contract preparationInputs + 3 preparedMembers. Verified in CI: MeloNX Metal RHI checks run 52041581212 (success on 9a14f475c, 94 C-ABI + macOS GPU probe Phases 0-4 + iOS/sim archives 13 objects + .NET 10) and MeloNX embedded engine run 52043197349 (success on 4699be81c, ABI + 2/2 simulator guest sessions + 2/2 backing release). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
+    "source": "4699be81c0676b45bac2b31a9c336c2d99be791a",
+    "run": 52043197349,
+    "artifact": 17948744914,
+    "packagedFingerprint": "3583b20ff8bd65024d404825f381a7469a63e21cf8b3e5e4645b282515e7c37d",
+    "reason": "Segment 5 (IPA 984 / core 4699be81c067, Hogwarts Legacy 0100F7E00C70E000, pid 763, th=0 nominal, P-core med 1.41 GHz, 0 crash, 0 visual defect, 0 gameplay stalls): (1) 5c53616aa: lower DOTNET_GCgen0size 32 MiB (2000000) -> 16 MiB (1000000) in MeloNXRuntimeAPI.swift after 18 ephemeral STW pauses (24.2-110.7 ms) fired in 34 s of gameplay (gen0 32 MiB 33.0-42.1 ms > 33.3 ms frame budget vs gen0 16 MiB 24.5-31.2 ms; promoted 3.9-6.7 MiB -> 1.8-3.0 MiB driving 54.9-110.7 ms gen1 freezes); (2) 0ccbdfcb9 [temp-probe, revert after next physical IPA]: per-site attribution for Metal 4 334-420 barriers/frame (17/17 sites in m4B=...), encoder splits/overflows (m4Enc=...), ctx-free GPUStartTime/GPUEndTime (m4Gpu=...), and 10 s managed alloc split (alloc={tot}/{rt}M in MetalRenderer.cs), plus synced dma-core-contract.json. Verified in CI: MeloNX Metal RHI checks run 52106838052 (success, 94 C-ABI + macOS GPU probe + iOS/sim archives + .NET 10) and MeloNX embedded engine run 52106837955 (success, ABI + 2/2 simulator guest sessions + 2/2 backing release). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
   }
 }
