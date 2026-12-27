@@ -980,6 +980,7 @@ struct Metal4CommitFeedbackState
   u64 tick = 0;
   u64 frame_id = 0;
   bool is_present = false;
+  bool record_offscreen_end = true;
 };
 
 // Free function (NOT inside any [&] C++ lambda) so Clang ObjC++ ALWAYS generates
@@ -1033,7 +1034,7 @@ static void AttachMetal4CommitFeedback(MTL4CommitOptions* opts,
         }
         else
         {
-          if (has_bucket && std::isfinite(g_end) && g_end > 0.0)
+          if (state->record_offscreen_end && has_bucket && std::isfinite(g_end) && g_end > 0.0)
           {
             const u64 end_ns = static_cast<u64>(g_end * 1e9);
             u64 cur_end = state->frame_bucket->offscreen_end_ns.load(std::memory_order_relaxed);
@@ -3538,7 +3539,8 @@ u64 Metal::Metal4CommitBatch(
         ++ctx.gpu_frame_seq;
 
       auto make_opts = [&](bool commit_is_present, u64 commit_tick,
-                           std::function<void(bool, double, double)> cb) -> MRCOwned<MTL4CommitOptions*> {
+                           std::function<void(bool, double, double)> cb,
+                           bool commit_record_offscreen_end = true) -> MRCOwned<MTL4CommitOptions*> {
         MRCOwned<MTL4CommitOptions*> o = MRCTransfer([MTL4CommitOptions new]);
         auto fb_state = std::make_shared<Metal4CommitFeedbackState>();
         fb_state->user_cb = std::move(cb);
@@ -3557,6 +3559,7 @@ u64 Metal::Metal4CommitBatch(
         fb_state->tick = commit_tick;
         fb_state->frame_id = frame_id;
         fb_state->is_present = commit_is_present;
+        fb_state->record_offscreen_end = commit_record_offscreen_end;
         AttachMetal4CommitFeedback(o.Get(), fb_state);
         return o;
       };
@@ -3569,8 +3572,10 @@ u64 Metal::Metal4CommitBatch(
       if (drawable && valid > 1)
       {
         // Submit offscreen upload/decode command buffers before waiting for the display drawable.
-        MRCOwned<MTL4CommitOptions*> opts_pre = make_opts(false, 0, nullptr);
-        MRCOwned<MTL4CommitOptions*> opts = make_opts(true, tick, std::move(on_done));
+        // Do NOT stamp offscreen_end_ns for upload pre-commits, otherwise the unified render+present
+        // commit that follows gets misattributed to gpuPresentMs instead of gpuOffscreenMs.
+        MRCOwned<MTL4CommitOptions*> opts_pre = make_opts(false, 0, nullptr, false);
+        MRCOwned<MTL4CommitOptions*> opts = make_opts(true, tick, std::move(on_done), true);
         [q4 commit:cbs count:(valid - 1) options:opts_pre.Get()];
         [q4 waitForDrawable:drawable];
         [q4 commit:&cbs[valid - 1] count:1 options:opts.Get()];
