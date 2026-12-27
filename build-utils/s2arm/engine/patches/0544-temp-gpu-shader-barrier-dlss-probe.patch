@@ -62,7 +62,7 @@ index 621520e00..880f770f0 100644
                              if (!atomic_exchange_explicit(&g_dlss_m3_faulted, 1, memory_order_release))
                                  MLOG("【黄】 DLSS → Metal 3 temporal bridge error on frame %llu (%s); falling back to Metal 4 spatial scaler without stopping session",
 diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
-index 98f3514f9..1d2e70971 100644
+index 98f3514f9..fed131ce7 100644
 --- a/graphics/nvn/gfx/nvn/nvn_mtl.m
 +++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
 @@ -2222,6 +2222,21 @@ static _Atomic uint64_t g_rb_dbar[RB_DBAR_COUNT], g_rb_dbar_out[2], g_rb_dbar_pr
@@ -131,7 +131,7 @@ index 98f3514f9..1d2e70971 100644
  } gp_lab;   // gm：本编码器里绑原始内存池表的绘制 / 派发数（gmem_count_draw）
  static uint64_t g_gmem_draws, g_gmem_draws_all, g_gmem_disp, g_gmem_disp_all;   // 原始内存池表动态占比（gmem_count_draw；提交线程独占）   // seg: the command buffer (segment) of the submission it is in
  // Encoder samples grow up from zero. Pairs around MetalFX grow down from the end.
-@@ -2699,18 +2741,217 @@ static int gp_m3_ready(void) {
+@@ -2699,18 +2741,198 @@ static int gp_m3_ready(void) {
      if (!g_gp_sb) { MLOG("【红】 GPUPROF: no Metal 3 sample buffer: %s", er.description.UTF8String); g_gp_sb_bad = 1; return 0; }
      return 1;
  }
@@ -159,25 +159,6 @@ index 98f3514f9..1d2e70971 100644
 +        default:
 +            return 4;
 +    }
-+}
-+static void rb_gp_fill_sh_meta(rb_gp_sh_meta *m, __unsafe_unretained NvShader *sh);
-+static void rb_gp_sh_add(gp_lab *l, __unsafe_unretained NvShader *sh) {
-+    if (!l || !sh || !sh->key[0]) return;
-+    for (int i = 0; i < 4; i++) {
-+        if (l->fs_n[i] && !strncmp(l->fs[i], sh->key, 23)) {
-+            l->fs_n[i]++;
-+            return;
-+        }
-+    }
-+    for (int i = 0; i < 4; i++) {
-+        if (!l->fs_n[i]) {
-+            snprintf(l->fs[i], sizeof l->fs[i], "%.23s", sh->key);
-+            l->fs_n[i] = 1;
-+            rb_gp_fill_sh_meta(&l->sh_meta[i], sh);
-+            return;
-+        }
-+    }
-+    l->fs_more++;
 +}
 +static int rb_gp_dominant_idx(const gp_lab *l) {
 +    int best = -1;
@@ -355,13 +336,13 @@ index 98f3514f9..1d2e70971 100644
          }
      }
      return l;
-@@ -2743,15 +2984,27 @@ static int rb_fx_trace(void) {
+@@ -2743,15 +2965,27 @@ static int rb_fx_trace(void) {
      static _Atomic int mode;
      return !g_m3 && rb_direct_option(&mode, "S2A_RB_GPU_FX_TRACE");
  }
 +static int rb_gp_race_env_on(void) {
 +    static int enabled = -1;
-+    if (enabled < 0) enabled = rb_env_on("S2A_RB_RACE_GPU_PROBE");
++    if (enabled < 0) { const char *e = getenv("S2A_RB_RACE_GPU_PROBE"); enabled = !(e && !strcmp(e, "0")); }
 +    return enabled;
 +}
 +static int rb_gp_fx_commit_on(void) {
@@ -386,7 +367,7 @@ index 98f3514f9..1d2e70971 100644
      });
  }
  static void gp_render_source(id encoder, const char *source) {
-@@ -2830,8 +3083,41 @@ static void gp_print(NSData *r, NSData *fx, int n, int dropped, gp_lab *lab, uin
+@@ -2830,8 +3064,41 @@ static void gp_print(NSData *r, NSData *fx, int n, int dropped, gp_lab *lab, uin
          if (!t0 || a < t0) t0 = a; if (b > t1) t1 = b;
          if (l->kind == 'P' || l->kind == 'K') MLOG("[gpuprof] F%llu %4d %8.1f us geometry run %s, %u geometry draws, after pass %llu start %+.1f seg %u", (unsigned long long)frame, i, us,
              l->kind == 'P' ? "captures (render)" : "geometry kernels + compaction (compute)", l->draws, (unsigned long long)l->pass, gp_delta_us(origin, a, tick_ns), l->seg);
@@ -430,7 +411,7 @@ index 98f3514f9..1d2e70971 100644
      for (int i = 0; i < n; i++) {
          const gp_lab *pre = &lab[i];
          if (!pre->fx) continue;
-@@ -2916,20 +3202,23 @@ static inline id enc_r_begin_pass_scoped(id d, int private_clear, id<MTLTexture>
+@@ -2916,20 +3183,23 @@ static inline id enc_r_begin_pass_scoped(id d, int private_clear, id<MTLTexture>
      } else {
          e = [g_cb renderCommandEncoderWithDescriptor:d];
      }
@@ -458,7 +439,7 @@ index 98f3514f9..1d2e70971 100644
              atomic_fetch_add_explicit(&g_rb_dbar_prim_narrow, 1, memory_order_relaxed);
              atomic_fetch_add_explicit(&g_rb_dbar_defer_prim_merged, 1, memory_order_relaxed);
              rb_defer_wave_reset();
-@@ -2941,9 +3230,10 @@ static inline id enc_r_begin_pass_scoped(id d, int private_clear, id<MTLTexture>
+@@ -2941,9 +3211,10 @@ static inline id enc_r_begin_pass_scoped(id d, int private_clear, id<MTLTexture>
              }
              if (!rt_overlap && !atomic_load_explicit(&g_sp_heap_n, memory_order_relaxed)) {
                  atomic_fetch_add_explicit(&g_rb_dbar_defer_elided, 1, memory_order_relaxed);
@@ -471,7 +452,7 @@ index 98f3514f9..1d2e70971 100644
                  atomic_fetch_add_explicit(&g_rb_dbar_defer_rt, 1, memory_order_relaxed);
                  rb_defer_wave_reset();
              }
-@@ -2953,8 +3243,8 @@ static inline id enc_r_begin_pass_scoped(id d, int private_clear, id<MTLTexture>
+@@ -2953,8 +3224,8 @@ static inline id enc_r_begin_pass_scoped(id d, int private_clear, id<MTLTexture>
              if (producer_cover_on()) {
                  g_bar_main_cb = g_cb; g_bar_main_encoder = e; g_bar_main_full = 0; g_bar_full_entry = nil;
              }
@@ -482,7 +463,7 @@ index 98f3514f9..1d2e70971 100644
              atomic_fetch_add_explicit(&g_rb_dbar_defer_bits, 1, memory_order_relaxed);
              rb_defer_wave_reset();
              full = 0;
-@@ -2963,28 +3253,35 @@ static inline id enc_r_begin_pass_scoped(id d, int private_clear, id<MTLTexture>
+@@ -2963,28 +3234,35 @@ static inline id enc_r_begin_pass_scoped(id d, int private_clear, id<MTLTexture>
              enum rb_entry_barrier why = main_barrier_begin(e, 0, private_clear);
              rb_defer_wave_reset();
              full = why == RB_ENTRY_NO_PROOF || why == RB_ENTRY_ALIAS;
@@ -522,7 +503,7 @@ index 98f3514f9..1d2e70971 100644
  }
  static inline id<MTL4RenderCommandEncoder> enc_r_begin_pass(MTL4RenderPassDescriptor *d) {
      return enc_r_begin_pass_scoped(d, 0, nil, 0);
-@@ -3175,10 +3472,45 @@ static inline void enc_c_dispatch_indirect(id e, uint64_t ind, MTLSize t) {
+@@ -3175,10 +3453,45 @@ static inline void enc_c_dispatch_indirect(id e, uint64_t ind, MTLSize t) {
  }
  static inline id enc_b_begin(id cb) { return [cb respondsToSelector:@selector(beginCommandBufferWithAllocator:)] ? [cb computeCommandEncoder] : [cb blitCommandEncoder]; }
  static inline void enc_b_end(id e) { if (e == g_blit) g_rb_blit_c_pso = NULL; m4_end(e); }
@@ -572,7 +553,7 @@ index 98f3514f9..1d2e70971 100644
  static void blit_note(void);   // Per-pass dump: a copy / buffer update ended the render pass (defined after PD)
  // Ordering inside the copy encoder: Metal 4 does not order copies / fills within one encoder (no automatic hazard tracking); an operation reading or writing a range an earlier one wrote needs an intra-encoder barrier.
  // Without it, SMBW's two updates per frame to the same uniform slot ("write 4 bytes −1, then 16 bytes of coefficients") occasionally landed in reverse order; the fountain water wave simulation took −1 as its self coefficient, diverged, and the water vertices were pushed to the top of the screen.
-@@ -3254,6 +3586,7 @@ static void ubd_land_compute(void) { if (g_nubd && !g_ubd_landing) { ubd_land();
+@@ -3254,6 +3567,7 @@ static void ubd_land_compute(void) { if (g_nubd && !g_ubd_landing) { ubd_land();
  // RewindBox (patch 0029, check C10): rb_res_vis, so that a copy or dispatch writing a placement sparse texture's tile is seen by the next one reading another texture that maps the same heap tile
  //   (tiles shared by physical memory, nvn_sparse_tiles.inc), as upstream's blit_vis carries resource_vis (seedds/nxnative, dm/gfx/nvn/nvn_mtl.m:1428 at 0c078130). No heap: Device, as before
  static void enc_c_inner_barrier(id e) {
@@ -580,7 +561,7 @@ index 98f3514f9..1d2e70971 100644
      if (!g_m3) [e barrierAfterEncoderStages:MTLStageDispatch | MTLStageBlit beforeEncoderStages:MTLStageDispatch | MTLStageBlit visibilityOptions:rb_res_vis()];
      else [(id<MTLComputeCommandEncoder>)e memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures];
  }
-@@ -13957,7 +14290,26 @@ typedef struct rb_draw_fast_info rb_draw_fast_info;
+@@ -13957,7 +14271,44 @@ typedef struct rb_draw_fast_info rb_draw_fast_info;
      uint64_t d2d[4];   // texture slots 0-255 whose sampler type the offline translation did not know and took as 2D (library resolution_scale_reasons "unknown_missing_fact:sampler_type:...slot=N"; audit #1534 P1-20 probe)
      NSString *ventry, *fnpfx; id<MTLFunction> vfn; int vfn_state;   // fnpfx: a batched library's function name prefix s<key>_ (json fn_prefix, dmsh_build.py unity_flush); ventry stays the logical entry name
      NSString *rb_msl; id rb_ic_ps[4]; uint64_t rb_ic_mask[4]; uint8_t rb_ic_st[4], rb_bl;   // RewindBox (patch 0073): rb_msl: a compute shader's fallback translation compiled here (shader_build); its image class variants by mask (rb_icls_pick, rb_ic_st SE_* as se_st); rb_bl: 1 + reads textures through handles (rb_sh_bl)
@@ -604,11 +585,29 @@ index 98f3514f9..1d2e70971 100644
 +            default: break;
 +        }
 +    }
++}
++static void rb_gp_sh_add(gp_lab *l, __unsafe_unretained NvShader *sh) {
++    if (!l || !sh || !sh->key[0]) return;
++    for (int i = 0; i < 4; i++) {
++        if (l->fs_n[i] && !strncmp(l->fs[i], sh->key, 23)) {
++            l->fs_n[i]++;
++            return;
++        }
++    }
++    for (int i = 0; i < 4; i++) {
++        if (!l->fs_n[i]) {
++            snprintf(l->fs[i], sizeof l->fs[i], "%.23s", sh->key);
++            l->fs_n[i] = 1;
++            rb_gp_fill_sh_meta(&l->sh_meta[i], sh);
++            return;
++        }
++    }
++    l->fs_more++;
 +}   // spill: a compute shader's shared memory moved to a device buffer, bytes per threadgroup, bound at spill_slot (dmsh_build.py spill_fix; dispatch)   // vertex: the entry point loaded (by the depth mode); vfn: the same entry of the shadow-input library <key>_bv (vin_fn; state 0 untried, 1 loaded, 2 failed)
  static void rb_s2_deps_free(rb_s2_sh_deps *dp);   // RewindBox (patch 0530)
  @implementation NvShader
  - (void)dealloc { free(rf.c1); free(rf.b); rb_s2_deps_free(rb_deps); free(rb_df); }
-@@ -27174,6 +27526,8 @@ static void sd_finish(void) {
+@@ -27174,6 +27525,8 @@ static void sd_finish(void) {
      if (!g_nsd) {
          return;
      }
@@ -617,7 +616,7 @@ index 98f3514f9..1d2e70971 100644
      if (!tbdr_on()) {   // TBDR set off: write back everything except an attachment loaded and not written in this pass (udc_on, needs no reader inference)
          for (int i = 0; i < g_nsd; i++) {
              sd_att *t = &g_sd[i];
-@@ -27199,10 +27553,18 @@ static void sd_finish(void) {
+@@ -27199,10 +27552,18 @@ static void sd_finish(void) {
                  if (g_noload_wrong <= 8) MLOG("【红】 color attachment ser=%llu was not loaded (proven unwritten to the pass end) but a draw wrote it: lookahead wrong (pass %llu, #%llu); first write: wwhy=%d (1 image 2 color mask 4 depth 5 stencil 6 imprecise encode) precise=%d (1 draw 0 encode 2 clear) pass %llu draw %llu vs=%s fs=%s gs=%s geo_program=%d geo_run=%d widen=%d wmode=%d; geometry draws in this pass %u",
                      (unsigned long long)t->ser, (unsigned long long)g_stat_pass, (unsigned long long)g_noload_wrong, w->wwhy, w->prec, (unsigned long long)w->pass, (unsigned long long)w->draw, w->vs, w->fs, w->gs, w->geo, w->run, w->wd, w->wdm, g_pass_geo);
                  else if (!(g_noload_wrong & (g_noload_wrong - 1))) MLOG("【红】 color attachments not loaded but written (lookahead wrong): %llu so far", (unsigned long long)g_noload_wrong); }
@@ -636,7 +635,7 @@ index 98f3514f9..1d2e70971 100644
          g_nsd = 0; return; }
      uint8_t nst[SD_MAX];
      if (sdx_decide(nst)) { for (int i = 0; i < g_nsd; i++) if (nst[i] == 2) g_sd[i].state = 2; else sd_need(&g_sd[i], nst[i] >> 2); }
-@@ -27222,6 +27584,13 @@ static void sd_finish(void) {
+@@ -27222,6 +27583,13 @@ static void sd_finish(void) {
          if (dead) g_rb_all_loaded = 0;
          MTLStoreAction sa = dead ? MTLStoreActionDontCare : MTLStoreActionStore;
          if (xvdead) { xv_set(t->ser, t->lv, t->sl, XV_INVALID, xtag); g_xv_dc++; }
@@ -650,7 +649,7 @@ index 98f3514f9..1d2e70971 100644
          if (t->depth == 1) [g_enc setDepthStoreAction:sa]; else if (t->depth == 2) [g_enc setStencilStoreAction:sa]; else [g_enc setColorStoreAction:sa atIndex:(NSUInteger)t->idx];
          if (!t->depth && g_rb_disp_mask) rb_disp_store(t->idx, dead);   // RewindBox (lean 0329): [rb-disp-crop]
          g_sd_n_all++; if (dead) { g_sd_n_dead++; g_sd_dead_bytes += t->bytes; g_bw_store -= t->bytes; if (udc_dead) g_udc_saved_bytes += t->bytes; }
-@@ -27229,6 +27598,7 @@ static void sd_finish(void) {
+@@ -27229,6 +27597,7 @@ static void sd_finish(void) {
          PD("Z %llu %s ser=%llu lv%u sl%u %s why=%d by=%s slot=%d", g_stat_pass, t->depth == 1 ? "d" : t->depth == 2 ? "s" : "c", (unsigned long long)t->ser, t->lv, t->sl, xvdead ? "dontcare-xv" : dead ? "dontcare" : "store", dead ? 0 : t->why, t->why == 1 && t->wkey ? t->wkey : "-", t->wslot);
          if (udc_on()) PD("U %llu %s ser=%llu lv%u sl%u runtime=%s reason=%s state=%d load=%d", g_stat_pass, t->depth == 1 ? "d" : t->depth == 2 ? "s" : "c", (unsigned long long)t->ser, t->lv, t->sl, t->wrote ? "written" : "unwritten", t->wwhy == 1 ? "image_write" : t->wwhy == 2 ? "color_write_mask" : t->wwhy == 3 ? "fragment_output" : t->wwhy == 4 ? "depth_write" : t->wwhy == 5 ? "stencil_write" : "none", t->state, t->load);
      }
@@ -658,7 +657,7 @@ index 98f3514f9..1d2e70971 100644
      g_nsd = 0;
  }
  // Continue scanning in real replay order: current list -> callers at each level (return stack from the top down) -> remaining handles of this submit; the render pass necessarily ends when the submit ends (rp_flush before commit)
-@@ -35230,6 +35600,11 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+@@ -35230,6 +35599,11 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
      fsig_draw((const void *)(uintptr_t)(fsig_shkey(pr->sh[0]) ^ fsig_shkey(pr->sh[3]) * 3 ^ fsig_shkey(pr->sh[4]) * 5), (const void *)(uintptr_t)fsig_shkey(pr->sh[1]),   // RewindBox (patch 0059): vertex, task and mesh stages / fragment stage
                dw ? dw->ind : di->ind, dw ? dw->mdi_cnt : di->mdi_cnt, (uint32_t)(dw ? dw->count : di->count), (uint32_t)(dw ? dw->instances : di->instances), g_mtk.on, !dw, dw ? dw->mdi_i : di->mdi_i);   // RewindBox (patch 0067): !dw, an indexed draw; its place in a multi-draw
      if (enc_label_on() && !g_el_draws++ && pr->sh[1]) { memcpy(g_el_key, pr->sh[1]->key, 8); g_el_key[8] = 0; }
@@ -670,7 +669,7 @@ index 98f3514f9..1d2e70971 100644
      if (passdump()) {   // Characteristics of a render pass's first draw (to judge whether the load can be omitted: full screen, no blending, writes all channels, does not depend on depth); with DM_NVN_PASSDUMP_ALL every draw is recorded
          static uint64_t last_pass = ~0ull; static int all = -1; if (all < 0) all = getenv("DM_NVN_PASSDUMP_ALL") != NULL;
          if (all || g_kd_force || cap_all()) PD("d %llu bv=%d bi=%d first=%d vs=%s fs=%s vc=%d inst=%d blend=%#x b0=%#llx dt=%d dw=%d df=%d cull=%d st=%d sf=%d,%d sop=%d,%d,%d/%d,%d,%d smask=%#x,%#x/%#x,%#x sref=%#x,%#x ib=%#llx it=%d cmask=%#x b1=%#llx b2=%#llx b3=%#llx po=%d/%g,%g,%g dc=%d", g_stat_pass, di ? di->base_vertex : 0, di ? di->base_instance : 0, dw ? dw->first : 0, pr->sh[0] ? pr->sh[0]->key : "-", pr->sh[1] ? pr->sh[1]->key : "-",
-@@ -36298,9 +36673,20 @@ static void dispatch(const p_dispatch *dp) {
+@@ -36298,9 +36672,20 @@ static void dispatch(const p_dispatch *dp) {
              static int once; if (!once++) MLOG("Metal 3 indirect dispatch: GPU counts copied to c0 through a blit encoder");
          } else if (g_c0_dim_buf) { [(id<MTL4ComputeCommandEncoder>)ce copyFromBuffer:(__bridge id<MTLBuffer>)ib sourceOffset:io toBuffer:g_c0_dim_buf destinationOffset:g_c0_dim_off size:12];
              [(id<MTL4ComputeCommandEncoder>)ce barrierAfterEncoderStages:MTLStageBlit beforeEncoderStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice]; }
@@ -693,7 +692,7 @@ index 98f3514f9..1d2e70971 100644
      if (rb_pass_why_on()) rb_dispatch_order_mark(own, dp->ind != 0);   // RewindBox (lean 0329): [rb-dispatch-order], after the encode
      if (own) enc_c_end(ce);
  }
-@@ -38519,9 +38905,8 @@ static struct {
+@@ -38519,9 +38904,8 @@ static struct {
      double baseline_gpu;
  } g_race_probe;
  static void rb_race_gpu_probe(uint64_t f, uint32_t dur_us, uint32_t draws) {
@@ -705,7 +704,7 @@ index 98f3514f9..1d2e70971 100644
      unsigned k = (unsigned)(g_race_probe.count++ % 120);
      double ms = f > 4 ? nvn_be_gpu_ms(f - 4) : -1;
      uint32_t gpu = ms >= 0 ? (uint32_t)MIN(ms * 1000.0, 1e9) : 0;
-@@ -38531,23 +38916,25 @@ static void rb_race_gpu_probe(uint64_t f, uint32_t dur_us, uint32_t draws) {
+@@ -38531,23 +38915,25 @@ static void rb_race_gpu_probe(uint64_t f, uint32_t dur_us, uint32_t draws) {
      g_race_probe.valid_sum += ms >= 0; g_race_probe.valid_sum -= g_race_probe.valid[k];
      g_race_probe.duration[k] = dur_us; g_race_probe.draws[k] = draws;
      g_race_probe.gpu[k] = gpu; g_race_probe.valid[k] = ms >= 0;
