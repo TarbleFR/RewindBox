@@ -1,20 +1,20 @@
 {
   "status": "verified",
-  "packagedFingerprint": "9207814cd67a66bbbbbf2f54c86180e9c4e9a4ae111696b1270924d2c0fa574a",
+  "packagedFingerprint": "d5d8060552f850fb71f4c895c8dbcf893cc74dbd6149733e64303fd5836a2feb",
   "producers": {
     "engine": {
-      "run": 52030641936,
+      "run": 52045064066,
       "attempt": 1,
-      "artifact": 17943704312,
-      "name": "s2arm-engine-framework-303085898759208ce1665586f335001d32403cc6",
-      "bytes": 25984503,
-      "sha256": "024b15f15b1314d37c85b208fa07c8649a8725d9e977ce660ac9258b39fb5746",
-      "headSha": "303085898759208ce1665586f335001d32403cc6",
+      "artifact": 17951030125,
+      "name": "s2arm-engine-framework-e5a0a081e76b3d45484f02518a030fb31c7047b8",
+      "bytes": 25986695,
+      "sha256": "3ee72b5f422a309017ebca4890abd2271ae99efbd2514a2e152a968cc54f9a3a",
+      "headSha": "e5a0a081e76b3d45484f02518a030fb31c7047b8",
       "headBranch": "Claude",
-      "expiresAt": "2027-01-26T00:34:19Z",
+      "expiresAt": "2027-01-26T02:48:16Z",
       "members": {
-        "S2ArmEngine.framework.zip": "4323b4cedb3e7f704485d868a7f602beff1a87c138213fe4219a14c7e64ef61c",
-        "NS2Pro.framework.zip": "a287c4e037713fe8c28396c7582dcc1d4ea85b23967640384787427da6d57446"
+        "S2ArmEngine.framework.zip": "c5a56bf0de3e4202684d8560231d9e9ba0ffcbd9fd1dea564c233492f21d41c6",
+        "NS2Pro.framework.zip": "9f9d9436770adad4e38bff9f50143d04a2492e8bed295053c7c597e30cd461bc"
       },
       "unpack": [
         "S2ArmEngine.framework.zip",
@@ -59,7 +59,7 @@
     }
   },
   "zips": {
-    "engine": "024b15f15b1314d37c85b208fa07c8649a8725d9e977ce660ac9258b39fb5746",
+    "engine": "3ee72b5f422a309017ebca4890abd2271ae99efbd2514a2e152a968cc54f9a3a",
     "prepare": "466034b26136fd49754df7714ab67a2ee480e1de2d4fd6a97337014ba9349f26",
     "sysdata": "28e7c0b5f9bbf809163c2e80210ea7cea793c14afedbf3e9d2a86fae9ec5be78"
   },
@@ -106,9 +106,9 @@
       "bytes": 13
     },
     "S2ArmEngine.framework/S2ArmEngine": {
-      "sha256": "32454598cc3dfb31b4c384d8651f752d82ae7dd42cc5c25bf9eb86232db20722",
-      "bytes": 117433112,
-      "fingerprint": "9207814cd67a66bbbbbf2f54c86180e9c4e9a4ae111696b1270924d2c0fa574a"
+      "sha256": "5d1dd00e92d219e3661e768b8b55143813582a61be5a130354c7427a2e961c23",
+      "bytes": 117433472,
+      "fingerprint": "d5d8060552f850fb71f4c895c8dbcf893cc74dbd6149733e64303fd5836a2feb"
     },
     "S2ArmEngine.framework/S2ArmShaderXfp.txt": {
       "sha256": "ff27ab24225d19bbaccc9c542807f476e6aa0e04f614bd4e2dbc9f27914b1cb3",
@@ -145,9 +145,9 @@
   },
   "identity": {
     "sourceIdentity": {
-      "run": 52030641936,
+      "run": 52045064066,
       "attempt": 1,
-      "head_sha": "303085898759208ce1665586f335001d32403cc6",
+      "head_sha": "e5a0a081e76b3d45484f02518a030fb31c7047b8",
       "s2arm_commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
       "xcode": "Xcode 26.6",
       "patches": [
@@ -2220,17 +2220,17 @@
           "sha256": "c2a1fbf37efe4d76d2ea7eb30c91010402bff20f95f3069c768ff2be082e12b5"
         },
         {
-          "name": "0541-dlss-m3-residency-and-precommit-handoff.patch",
-          "sha256": "57c6365160479ebbffe227ec24f3b5f2a777c07cec18f1da9cb8ad94a5c91a5b"
-        },
-        {
           "name": "0542-vpad-button-toggle.patch",
           "sha256": "0d899448f272ae12aebd08131984ba33b831289d3c82b605342f4494f8c19b48"
+        },
+        {
+          "name": "0543-defer-render-pass-end-barrier-wave-parallelism.patch",
+          "sha256": "70069b086cf78b87fb48dd063fc2e6469a7fce23681ecb6de5008bba3fb04537"
         }
       ],
       "files": {
-        "S2ArmEngine.framework.zip": "4323b4cedb3e7f704485d868a7f602beff1a87c138213fe4219a14c7e64ef61c",
-        "NS2Pro.framework.zip": "a287c4e037713fe8c28396c7582dcc1d4ea85b23967640384787427da6d57446"
+        "S2ArmEngine.framework.zip": "c5a56bf0de3e4202684d8560231d9e9ba0ffcbd9fd1dea564c233492f21d41c6",
+        "NS2Pro.framework.zip": "9f9d9436770adad4e38bff9f50143d04a2492e8bed295053c7c597e30cd461bc"
       },
       "licenses": {
         "manifest": "licenses/license-sources.json",
