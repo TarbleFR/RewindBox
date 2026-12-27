@@ -1,0 +1,298 @@
+diff --git a/rpcs3/Emu/Cell/PPUThread.cpp b/rpcs3/Emu/Cell/PPUThread.cpp
+index f5ba3c1..79c4bf7 100644
+--- a/rpcs3/Emu/Cell/PPUThread.cpp
++++ b/rpcs3/Emu/Cell/PPUThread.cpp
+@@ -50,6 +50,7 @@
+ #pragma GCC diagnostic ignored "-Wmissing-noreturn"
+ #pragma GCC diagnostic ignored "-Wstrict-aliasing"
+ #endif
++#include <llvm/IR/CFG.h>
+ #include <llvm/IR/Verifier.h>
+ #include <llvm/Transforms/Utils/BasicBlockUtils.h>
+ #include <llvm/Transforms/Utils/Cloning.h>
+@@ -6708,6 +6709,10 @@ static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module
+ 			{
+ 				if (!callee || callee == caller || callee->isDeclaration())
+ 					return false;
++				if (!caller->getReturnType()->isVoidTy() || !callee->getReturnType()->isVoidTy())
++					return false;
++				if (!ci->isTailCall() || !ci->getNextNode() || !llvm::isa<llvm::ReturnInst>(ci->getNextNode()))
++					return false;
+ 				if (callee->getCallingConv() != CallingConv::GHC || ci->getCallingConv() != CallingConv::GHC || ci->isMustTailCall())
+ 					return false;
+ 				const auto name = callee->getName();
+@@ -6725,6 +6730,8 @@ static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module
+ 				{
+ 					for (const auto& inst : bb)
+ 					{
++						if (llvm::isa<llvm::AllocaInst>(&inst) || llvm::isa<llvm::InvokeInst>(&inst))
++							return false;
+ 						if (const auto* sub_ci = dyn_cast<CallInst>(&inst))
+ 						{
+ 							if (sub_ci->isInlineAsm() || sub_ci->isMustTailCall())
+@@ -6732,12 +6739,62 @@ static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module
+ 							const llvm::Function* sub_fn = sub_ci->getCalledFunction();
+ 							if (sub_fn && !sub_fn->isIntrinsic() && sub_fn->getCallingConv() != CallingConv::GHC && sub_fn->getName() != "__check")
+ 								return false;
++							if (!sub_fn || !sub_fn->isIntrinsic())
++							{
++								if (!sub_ci->getNextNode() || !llvm::isa<llvm::ReturnInst>(sub_ci->getNextNode()))
++									return false;
++							}
+ 						}
+ 					}
+ 				}
+ 				return true;
+ 			};
+ 
++			auto restore_ghc_tail_returns = [](llvm::Function& f)
++			{
++				std::vector<llvm::BasicBlock*> empty_ret_bbs;
++				for (auto& bb : f)
++				{
++					if (&bb != &f.getEntryBlock() && !bb.hasAddressTaken() && bb.size() == 1)
++					{
++						if (const auto* ri = llvm::dyn_cast<llvm::ReturnInst>(bb.getTerminator()); ri && !ri->getReturnValue())
++						{
++							empty_ret_bbs.push_back(&bb);
++						}
++					}
++				}
++				for (llvm::BasicBlock* ret_bb : empty_ret_bbs)
++				{
++					std::vector<llvm::BasicBlock*> preds(llvm::pred_begin(ret_bb), llvm::pred_end(ret_bb));
++					for (llvm::BasicBlock* pred : preds)
++					{
++						if (auto* bi = llvm::dyn_cast_or_null<llvm::BranchInst>(pred->getTerminator());
++							bi && bi->isUnconditional() && bi->getSuccessor(0) == ret_bb)
++						{
++							bi->eraseFromParent();
++							llvm::ReturnInst::Create(f.getContext(), pred);
++						}
++					}
++					if (llvm::pred_empty(ret_bb))
++					{
++						ret_bb->eraseFromParent();
++					}
++				}
++				for (auto& bb : f)
++				{
++					for (auto& inst : bb)
++					{
++						if (auto* ci = llvm::dyn_cast<llvm::CallInst>(&inst); ci && ci->isTailCall())
++						{
++							if (!ci->getNextNode() || !llvm::isa<llvm::ReturnInst>(ci->getNextNode()))
++							{
++								ci->setTailCall(false);
++							}
++						}
++					}
++				}
++			};
++
+ 			std::unordered_set<const llvm::Function*> mutated_callers;
+ 			for (const auto& [caller, _] : translated_funcs)
+ 			{
+@@ -6777,6 +6834,15 @@ static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module
+ 
+ 			for (const auto& [func, func_size] : translated_funcs)
+ 			{
++				if (Emu.IsStopped())
++				{
++					ppu_log.success("LLVM: Optimization cancelled");
++					return;
++				}
++				if (mutated_callers.contains(func))
++				{
++					restore_ghc_tail_returns(*func);
++				}
+ 				translator.RunTransforms(*func);
+ 				const u64 opt_started = utils::get_tsc();
+ 				fpm_selected.run(*func, fam);
+diff --git a/rpcs3/Emu/Cell/PPUTranslator.cpp b/rpcs3/Emu/Cell/PPUTranslator.cpp
+index 4efad30..09cdc9f 100644
+--- a/rpcs3/Emu/Cell/PPUTranslator.cpp
++++ b/rpcs3/Emu/Cell/PPUTranslator.cpp
+@@ -336,6 +336,7 @@ Function* PPUTranslator::Translate(const ppu_function& info, bool defer_transfor
+ 			{
+ 				// This is very bad. m_rel is normally set to nullptr after a relocation is handled (so it wasn't)
+ 				ppu_log.error("LLVM: [0x%x] Unsupported relocation(%u) in '%s' (opcode=0x%x '%s'). Please report.", rel_found->first, m_rel->type, m_info.name, op, g_ppu_iname.decode(op));
++				m_ir = nullptr;
+ 				return nullptr;
+ 			}
+ 		}
+@@ -352,9 +353,20 @@ Function* PPUTranslator::Translate(const ppu_function& info, bool defer_transfor
+ 	{
+ 		run_transforms(*m_function);
+ 	}
++	m_ir = nullptr;
+ 	return m_function;
+ }
+ 
++void PPUTranslator::RunTransforms(llvm::Function& func)
++{
++	m_function = &func;
++	IRBuilder<> irb(m_context);
++	m_ir = &irb;
++	run_transforms(func);
++	m_ir = nullptr;
++	m_function = nullptr;
++}
++
+ Function* PPUTranslator::GetSymbolResolver(const ppu_module<lv2_obj>& info)
+ {
+ 	ensure(m_module->getFunction("__resolve_symbols") == nullptr);
+@@ -412,6 +424,7 @@ Function* PPUTranslator::GetSymbolResolver(const ppu_module<lv2_obj>& info)
+ 		// Possible special case for no functions (allowing the do-while optimization)
+ 		m_ir->CreateRetVoid();
+ 		run_transforms(*m_function);
++		m_ir = nullptr;
+ 		return m_function;
+ 	}
+ 
+@@ -475,6 +488,7 @@ Function* PPUTranslator::GetSymbolResolver(const ppu_module<lv2_obj>& info)
+ 	m_ir->CreateRetVoid();
+ 
+ 	run_transforms(*m_function);
++	m_ir = nullptr;
+ 	return m_function;
+ }
+ 
+diff --git a/rpcs3/Emu/Cell/PPUTranslator.h b/rpcs3/Emu/Cell/PPUTranslator.h
+index e5e5cca..74f050c 100644
+--- a/rpcs3/Emu/Cell/PPUTranslator.h
++++ b/rpcs3/Emu/Cell/PPUTranslator.h
+@@ -349,7 +349,7 @@ public:
+ 
+ 	// Parses PPU opcodes and translate them into LLVM IR
+ 	llvm::Function* Translate(const ppu_function& info, bool defer_transforms = false);
+-	void RunTransforms(llvm::Function& func) { run_transforms(func); }
++	void RunTransforms(llvm::Function& func);
+ 	bool IsFauxFunction(const std::string& name) const { return m_faux_functions.contains(name); }
+ 	llvm::Function* GetSymbolResolver(const ppu_module<lv2_obj>& info);
+ 
+diff --git a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+index a0b732f..cac6ead 100644
+--- a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
++++ b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+@@ -69,6 +69,7 @@ bool should_emit_spu_compile_diagnostic() noexcept
+ #include <llvm/ADT/PostOrderIterator.h>
+ #include <llvm/Analysis/PostDominators.h>
+ #include <llvm/Config/llvm-config.h>
++#include <llvm/IR/CFG.h>
+ #include <llvm/IR/InlineAsm.h>
+ #include <llvm/IR/Verifier.h>
+ #include <llvm/TargetParser/Host.h>
+@@ -4856,6 +4857,10 @@ public:
+ 				{
+ 					if (!callee || callee == caller || callee == main_func || callee == m_test_state || callee == m_dispatch)
+ 						return false;
++					if (!caller->getReturnType()->isVoidTy() || !callee->getReturnType()->isVoidTy())
++						return false;
++					if (!ci->isTailCall() || !ci->getNextNode() || !llvm::isa<llvm::ReturnInst>(ci->getNextNode()))
++						return false;
+ 					if (!callee->hasInternalLinkage() || callee->isDeclaration())
+ 						return false;
+ 					if (callee->getCallingConv() != llvm::CallingConv::GHC || ci->getCallingConv() != llvm::CallingConv::GHC)
+@@ -4872,17 +4877,70 @@ public:
+ 					{
+ 						for (const auto& inst : bb)
+ 						{
++							if (llvm::isa<llvm::AllocaInst>(&inst) || llvm::isa<llvm::InvokeInst>(&inst))
++								return false;
+ 							if (const auto* sub_ci = llvm::dyn_cast<llvm::CallInst>(&inst))
+ 							{
+ 								if (sub_ci->isInlineAsm() || sub_ci->isMustTailCall())
+ 									return false;
++								const llvm::Function* sub_fn = sub_ci->getCalledFunction();
++								if (!sub_fn || !sub_fn->isIntrinsic())
++								{
++									if (!sub_ci->getNextNode() || !llvm::isa<llvm::ReturnInst>(sub_ci->getNextNode()))
++										return false;
++								}
+ 							}
+ 						}
+ 					}
+ 					return true;
+ 				};
+ 
+-				std::unordered_set<const llvm::Function*> mutated_callers;
++				auto restore_ghc_tail_returns = [](llvm::Function& f)
++				{
++					std::vector<llvm::BasicBlock*> empty_ret_bbs;
++					for (auto& bb : f)
++					{
++						if (&bb != &f.getEntryBlock() && !bb.hasAddressTaken() && bb.size() == 1)
++						{
++							if (const auto* ri = llvm::dyn_cast<llvm::ReturnInst>(bb.getTerminator()); ri && !ri->getReturnValue())
++							{
++								empty_ret_bbs.push_back(&bb);
++							}
++						}
++					}
++					for (llvm::BasicBlock* ret_bb : empty_ret_bbs)
++					{
++						std::vector<llvm::BasicBlock*> preds(llvm::pred_begin(ret_bb), llvm::pred_end(ret_bb));
++						for (llvm::BasicBlock* pred : preds)
++						{
++							if (auto* bi = llvm::dyn_cast_or_null<llvm::BranchInst>(pred->getTerminator());
++								bi && bi->isUnconditional() && bi->getSuccessor(0) == ret_bb)
++							{
++								bi->eraseFromParent();
++								llvm::ReturnInst::Create(f.getContext(), pred);
++							}
++						}
++						if (llvm::pred_empty(ret_bb))
++						{
++							ret_bb->eraseFromParent();
++						}
++					}
++					for (auto& bb : f)
++					{
++						for (auto& inst : bb)
++						{
++							if (auto* ci = llvm::dyn_cast<llvm::CallInst>(&inst); ci && ci->isTailCall())
++							{
++								if (!ci->getNextNode() || !llvm::isa<llvm::ReturnInst>(ci->getNextNode()))
++								{
++									ci->setTailCall(false);
++								}
++							}
++						}
++					}
++				};
++
++				std::unordered_set<llvm::Function*> mutated_callers;
+ 				u32 spu_inlines = 0;
+ 				constexpr u32 max_spu_inlines = 32;
+ 				for (const auto& func : m_functions)
+@@ -4900,7 +4958,7 @@ public:
+ 							auto* ci = llvm::dyn_cast<llvm::CallInst>(&inst);
+ 							if (!ci)
+ 								continue;
+-							const llvm::Function* callee = ci->getCalledFunction();
++							llvm::Function* callee = ci->getCalledFunction();
+ 							if (!mutated_callers.contains(callee) && is_inline_safe_chunk(caller, callee, ci))
+ 							{
+ 								sites.push_back(ci);
+@@ -4915,7 +4973,7 @@ public:
+ 					{
+ 						if (spu_inlines >= max_spu_inlines)
+ 							break;
+-						const llvm::Function* callee = ci->getCalledFunction();
++						llvm::Function* callee = ci->getCalledFunction();
+ 						if (!callee || mutated_callers.contains(callee) || !is_inline_safe_chunk(caller, callee, ci))
+ 							continue;
+ 						llvm::InlineFunctionInfo ifi;
+@@ -4926,6 +4984,11 @@ public:
+ 						}
+ 					}
+ 				}
++
++				for (llvm::Function* fn : mutated_callers)
++				{
++					restore_ghc_tail_returns(*fn);
++				}
+ 			}
+ 
+ 			for (auto& f : *m_module)
