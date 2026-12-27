@@ -10,7 +10,6 @@
 
 #include <array>
 #include <functional>
-#include <string>
 
 #include "common/common_types.h"
 #include "common/math_util.h"
@@ -80,59 +79,6 @@ public:
     /// Tracks how many Present boundaries the currently open pass has spanned.
     u32 KeptOpenFrames() const noexcept { return kept_open_frames; }
     void NoteKeptOpenFrame() noexcept { ++kept_open_frames; }
-
-    struct ProbeDrawInfo {
-        u64 fs_hash{0};
-        u32 msl_bytes{0};
-        u32 vtx_count{0};
-        u16 t0_w{0};
-        u16 t0_h{0};
-        u16 t1_w{0};
-        u16 t1_h{0};
-        u8 used_tex_mask{0};
-        u8 lod_free_mask{0};
-        u8 t0_type{0};
-        u8 lit_count{0};
-        u8 zero_color_lights{0};
-        u8 zero_spec_lights{0};
-        u8 active_luts_count{0};
-        u16 light_lut_bits{0};
-        u8 tev_active_stages{0};
-        u8 at_keep_reason{0};
-        bool blended{false};
-        bool alpha_test_raw{false};
-        bool alpha_test_kept{false};
-        bool alpha_test_folded_by_min_alpha{false};
-        bool early_alpha{false};
-        bool depth_write{false};
-        bool sh2{false};
-        bool sh2_unshadowed{false};
-        bool cube{false};
-        bool fog{false};
-        bool dmap{false};
-        bool wbuf{false};
-        bool fbf{false};
-    };
-
-    void TickProbeFrame(u64 frame_num, u32 prev_passes, u32 prev_draws, u32 prev_shw,
-                        u32 prev_fog, bool prev_memless);
-    [[nodiscard]] bool IsProbeFrameActive() const noexcept { return probe_frame_active; }
-    [[nodiscard]] bool WantPostPassUvDiag() const noexcept {
-        return probe_frame_active && probe_post_pass_logs < 24u;
-    }
-    [[nodiscard]] u8 ActiveProbeBucket() const noexcept { return probe_active_bucket; }
-    [[nodiscard]] u32 ActiveProbePassIndex() const noexcept { return probe_pass_idx; }
-    void NoteProbeDraw(const ProbeDrawInfo& info) noexcept;
-    void NoteProbeFbc(bool swapped) noexcept {
-        if (IsRendering()) {
-            ++probe_pass_fbc;
-            if (swapped) ++probe_pass_fswap;
-        } else {
-            ++probe_pending_fbc;
-            if (swapped) ++probe_pending_fswap;
-        }
-    }
-    void LogProbePostPass(const std::string& line);
 
 #ifdef __OBJC__
     /// Returns true if `tex` is bound as color or depth attachment of the open render pass.
@@ -234,96 +180,6 @@ private:
     u64 pass_generation{0};
     std::function<void()> on_end_rendering;
     bool in_end_rendering_callback{false};
-
-    static constexpr u32 kMaxProbeFsBuckets = 24u;
-    struct ProbeFsBucket {
-        u64 fs_hash{0};
-        u32 draws{0};
-        u32 vtx{0};
-        u32 msl_bytes{0};
-        u32 bl{0};
-        u32 at_raw{0};
-        u32 at_kept{0};
-        u32 ea{0};
-        u32 zwr{0};
-        u32 lit_n{0};
-        u32 zc{0};
-        u32 zs{0};
-        u32 luts{0};
-        u16 lut_bits{0};
-        u8 tev_st{0};
-        u8 fog{0};
-        u8 sh2{0};
-        u8 sh2u{0};
-        u8 cube{0};
-        u8 tex_mask{0};
-        u8 lodf_mask{0};
-        u8 t0_type{0};
-        u16 t0_w{0};
-        u16 t0_h{0};
-        u16 t1_w{0};
-        u16 t1_h{0};
-        u8 at_reason_mask{0};
-    };
-
-    bool probe_frame_active{false};
-    bool in_probe_flush{false};
-    u8 probe_active_bucket{0};
-    u64 probe_frame_id{0};
-    u32 probe_pass_idx{0};
-    u32 probe_passes_this_frame{0};
-    u32 b1_done{0};
-    u32 b2_done{0};
-    u32 b3_done{0};
-    u64 b1_next_frame{120};
-    u64 b2_next_frame{120};
-    u64 b3_next_frame{120};
-    u32 probe_post_pass_logs{0};
-    std::array<bool, 4> fs_top_emitted_for_bucket{};
-
-    bool probe_pass_open{false};
-    char probe_c_load{'-'};
-    char probe_c_store{'-'};
-    char probe_d_load{'-'};
-    char probe_d_store{'-'};
-    char probe_s_load{'-'};
-    char probe_s_store{'-'};
-    u32 probe_color_addr{0};
-    u32 probe_depth_addr{0};
-    u32 probe_tw{0};
-    u32 probe_th{0};
-    u32 probe_fw{0};
-    u32 probe_fh{0};
-    bool probe_is_shadow{false};
-    u32 probe_pass_draws{0};
-    u32 probe_pass_vtx{0};
-    u32 probe_pass_bl{0};
-    u32 probe_pass_at_raw{0};
-    u32 probe_pass_at_kept{0};
-    u32 probe_pass_at_fold{0};
-    u32 probe_pass_ea{0};
-    std::array<u32, 7> probe_at_why{};
-    u32 probe_pass_lodf{0};
-    u32 probe_pass_tu{0};
-    u32 probe_pass_lit{0};
-    u32 probe_pass_ls{0};
-    u32 probe_pass_zc{0};
-    u32 probe_pass_zs{0};
-    u32 probe_pass_luts{0};
-    u32 probe_pass_bmp{0};
-    u32 probe_pass_sh2{0};
-    u32 probe_pass_sh2u{0};
-    u32 probe_pass_cube{0};
-    u32 probe_pass_fog{0};
-    u32 probe_pass_dmap{0};
-    u32 probe_pass_wbuf{0};
-    u32 probe_pass_fbf{0};
-    u32 probe_pass_fbc{0};
-    u32 probe_pass_fswap{0};
-    u32 probe_pending_fbc{0};
-    u32 probe_pending_fswap{0};
-    std::array<ProbeFsBucket, kMaxProbeFsBuckets> probe_fs_buckets{};
-    u32 probe_fs_bucket_count{0};
 };
 
 } // namespace Metal

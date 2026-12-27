@@ -89,8 +89,7 @@ private:
         std::array<f32, 4> primary_color{1.0f, 1.0f, 1.0f, 1.0f};
     };
     bool EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w, u32 req_h, bool depth_clamp,
-                                        FullscreenClearInfo* out_clear = nullptr,
-                                        std::array<f32, 8>* out_uv0 = nullptr) noexcept;
+                                        FullscreenClearInfo* out_clear = nullptr) noexcept;
     void UploadUniforms(bool accelerate_draw);
     bool Draw(bool accelerate, bool is_indexed);
     bool SetupVertexArray();
@@ -149,8 +148,6 @@ private:
     u64 frame_counter{1};
     u64 last_tick_passes{0};
     u64 last_tick_draws{0};
-    u64 last_tick_shw{0};
-    u64 last_tick_fog{0};
     u32 consecutive_zero_draw_frames{0};
     u64 last_inter_race_trim_frame{0};
 

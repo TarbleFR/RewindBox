@@ -185,8 +185,6 @@ public:
     [[nodiscard]] bool IsPersistentDepth(PAddr addr, u32 width, u32 height) const;
     void MarkFullClearDepthRead(PAddr addr, u32 width, u32 height, u64 cooldown_frames = 3600u);
     [[nodiscard]] bool IsFullClearDepthRead(PAddr addr, u32 width, u32 height) const;
-    void NoteMemlessBlock(PAddr addr, u32 width, u32 height, const char* reason,
-                          u32 sc_r = 0u, u32 sc_t = 0u, u32 last_fc = 0u);
     [[nodiscard]] bool HasPendingClearSurface(PAddr addr, u32 width, u32 height) const noexcept;
     [[nodiscard]] u64 CurrentFrame() const noexcept { return current_frame; }
     void RegisterSurface(Surface* surface);
@@ -318,7 +316,6 @@ private:
     std::unordered_map<u64, u64> full_clear_depth_read_cooldowns;
     std::unordered_set<Surface*> live_surfaces;
     u64 current_frame{0};
-    u32 probe_ml_why_logs{0};
 
 #ifdef __OBJC__
     struct DeferredDepthCopy {
