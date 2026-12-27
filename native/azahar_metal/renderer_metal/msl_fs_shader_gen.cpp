@@ -90,17 +90,14 @@ using namespace metal;
 #define NUM_LIGHTING_SAMPLERS 24
 
 struct LightSrc {
-    float3 specular_0;
-    float3 specular_1;
-    float3 diffuse;
-    float3 ambient;
-    float3 position;
-    packed_float3 spot_direction;
+    half4 specular_0;
+    half4 specular_1;
+    half4 diffuse;
+    half4 ambient;
+    half4 spot_direction;
     float dist_atten_bias;
     float dist_atten_scale;
-    float _pad0;
-    float _pad1;
-    float _pad2;
+    float4 position;
 };
 
 struct FSUniformData {
@@ -122,22 +119,20 @@ struct FSUniformData {
     int proctex_diff_lut_offset;
     float proctex_bias;
     int shadow_texture_bias;
+    float tev_combiner_buffer_color_a_f;
+    float _pad0;
     int4 lighting_lut_offset[NUM_LIGHTING_SAMPLERS / 4];
-    float3 fog_color;
     float2 proctex_noise_f;
     float2 proctex_noise_a;
     float2 proctex_noise_p;
-    float3 lighting_global_ambient;
+    half4 fog_color;
+    half4 lighting_global_ambient;
+    half4 tev_combiner_buffer_color;
+    half4 blend_color;
+    half4 const_color[NUM_TEV_STAGES];
+    half4 tex_border_color[3];
+    float4 tex_lod_bias;
     LightSrc light_src[NUM_LIGHTS];
-    float4 const_color[NUM_TEV_STAGES];
-    float4 tev_combiner_buffer_color;
-    float3 tex_lod_bias;
-    float4 tex_border_color[3];
-    float4 blend_color;
-    float2 tex_lod_scale0;
-    float2 tex_lod_scale1;
-    float2 tex_lod_scale2;
-    float2 tex_lod_scale_pad;
 };
 
 static inline half4 byteround_h(half4 x) {
@@ -241,18 +236,46 @@ public:
         result.uses_lighting = emit_lighting;
 
         out += MSLFragmentPreamble;
-        // Series 16: omit normquat (16 B) + view (12 B) from GuestStageIn when lighting is unused,
-        // matching GuestStageOut in msl_shader_gen.cpp and saving 28 B/vertex in TBDR parameter RAM!
+        // Dead varying elimination: only declare stage_in attributes actually consumed by this FS
+        // (Metal matches [[user(locnN)]] strictly by location index, zero VS changes required).
         out += "struct GuestStageIn {\n"
-               "    float4 position [[position]];\n"
-               "    half4 primary_color [[user(locn0)]];\n"
-               "    float2 texcoord0 [[user(locn1)]];\n"
-               "    float2 texcoord1 [[user(locn2)]];\n"
-               "    float2 texcoord2 [[user(locn3)]];\n"
-               "    float texcoord0_w [[user(locn4)]];\n";
-        if (emit_lighting) {
-            out += "    float4 normquat [[user(locn5)]];\n"
-                   "    float3 view [[user(locn6)]];\n";
+               "    float4 position [[position]];\n";
+        if (!alpha_never && !depth_only_noop) {
+            const auto tex0_type = config.texture.texture0_type.Value();
+            const bool need_tc0 =
+                ((used_tex_mask & 0x01u) != 0) ||
+                (emit_lighting && user.use_custom_normal) ||
+                (emit_proctex && config.proctex.coord.Value() == 0);
+            const bool need_tc1 =
+                ((used_tex_mask & 0x02u) != 0) ||
+                (((used_tex_mask & 0x04u) != 0) && config.texture.texture2_use_coord1) ||
+                (emit_proctex && config.proctex.coord.Value() == 1);
+            const bool need_tc2 =
+                (((used_tex_mask & 0x04u) != 0) && !config.texture.texture2_use_coord1) ||
+                (emit_proctex && config.proctex.coord.Value() >= 2);
+            const bool need_tc0w =
+                ((used_tex_mask & 0x01u) != 0) &&
+                (tex0_type == TextureType::Projection2D || tex0_type == TextureType::TextureCube ||
+                 tex0_type == TextureType::Shadow2D || tex0_type == TextureType::ShadowCube);
+            if (uses_primary_color) {
+                out += "    half4 primary_color [[user(locn0)]];\n";
+            }
+            if (need_tc0) {
+                out += "    float2 texcoord0 [[user(locn1)]];\n";
+            }
+            if (need_tc1) {
+                out += "    float2 texcoord1 [[user(locn2)]];\n";
+            }
+            if (need_tc2) {
+                out += "    float2 texcoord2 [[user(locn3)]];\n";
+            }
+            if (need_tc0w) {
+                out += "    float texcoord0_w [[user(locn4)]];\n";
+            }
+            if (emit_lighting) {
+                out += "    float4 normquat [[user(locn5)]];\n"
+                       "    float3 view [[user(locn6)]];\n";
+            }
         }
         out += "};\n\n";
 
@@ -289,7 +312,7 @@ public:
             const bool need_lut_lf =
                 emit_lighting || (config.texture.fog_mode == TexturingRegs::FogMode::Fog);
             if (need_lut_lf) {
-                out += ",\n    device const half2* lut_lf [[buffer(3)]]";
+                out += ",\n    texture2d<half, access::read> lut_lf [[texture(8)]]";
             }
             if (emit_proctex) {
                 out += ",\n    device const float2* lut_rg [[buffer(4)]]"
@@ -430,10 +453,10 @@ public:
         // TEV combiner stages
         if (uses_combiner_buffer) {
             out += "    half4 combiner_buffer = half4(0.0h);\n"
-                   "    half4 next_combiner_buffer = half4(fs.tev_combiner_buffer_color);\n";
+                   "    half4 next_combiner_buffer = fs.tev_combiner_buffer_color;\n";
             if (strict_alpha_fp32 && !alpha_is_early_compatible) {
                 out += "    float combiner_buffer_a_f = 0.0f;\n"
-                       "    float next_combiner_buffer_a_f = fs.tev_combiner_buffer_color.a;\n";
+                       "    float next_combiner_buffer_a_f = fs.tev_combiner_buffer_color_a_f;\n";
             }
         }
         out += "    half4 combiner_output = half4(0.0h);\n";
@@ -765,25 +788,28 @@ private:
 
     void DefineLightingHelpers() {
         out += R"(
-static inline half LookupLightingLUT(device const half2* lut_lf, constant FSUniformData& fs,
-                                     int lut_index, int index, half delta) {
-    int lut_off = fs.lighting_lut_offset[lut_index >> 2][lut_index & 3];
-    half2 entry = lut_lf[lut_off + index];
+static inline half LookupLightingLUT(texture2d<half, access::read> lut_lf,
+                                     constant FSUniformData& fs,
+                                     int lut_index, uint index, half delta) {
+    uint lut_row = uint(fs.lighting_lut_offset[lut_index >> 2][lut_index & 3]);
+    half2 entry = lut_lf.read(uint2(index, lut_row)).xy;
     return fma(entry.y, delta, entry.x);
 }
 
-static inline half LookupLightingLUTUnsigned(device const half2* lut_lf, constant FSUniformData& fs,
+static inline half LookupLightingLUTUnsigned(texture2d<half, access::read> lut_lf,
+                                             constant FSUniformData& fs,
                                              int lut_index, half pos) {
     half scaled = saturate(pos) * 256.0h;
-    half idx_h = clamp(floor(scaled), 0.0h, 255.0h);
-    return LookupLightingLUT(lut_lf, fs, lut_index, int(idx_h), scaled - idx_h);
+    half idx_h = min(floor(scaled), 255.0h);
+    return LookupLightingLUT(lut_lf, fs, lut_index, uint(int(idx_h)), scaled - idx_h);
 }
 
-static inline half LookupLightingLUTSigned(device const half2* lut_lf, constant FSUniformData& fs,
+static inline half LookupLightingLUTSigned(texture2d<half, access::read> lut_lf,
+                                           constant FSUniformData& fs,
                                            int lut_index, half pos) {
     half scaled = clamp(pos, -1.0h, 1.0h) * 128.0h;
     half idx_h = clamp(floor(scaled), -128.0h, 127.0h);
-    int idx = int(idx_h) & 255;
+    uint idx = uint(int(idx_h) & 255);
     return LookupLightingLUT(lut_lf, fs, lut_index, idx, scaled - idx_h);
 }
 )";
@@ -1148,7 +1174,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                     cond += fmt::format("(_uv{0}.y < 0.0f || _uv{0}.y > 1.0f)", unit);
                 }
                 out += fmt::format("    half4 _ts{0} = {1};\n", unit, sample_call);
-                out += fmt::format("    half4 tex_val{0} = ({1}) ? half4(fs.tex_border_color[{0}]) : _ts{0};\n",
+                out += fmt::format("    half4 tex_val{0} = ({1}) ? fs.tex_border_color[{0}] : _ts{0};\n",
                                    unit, cond);
             } else {
                 out += fmt::format("    half4 tex_val{0} = {1};\n", unit, sample_call);
@@ -1250,7 +1276,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
     void WriteLighting(bool use_precomputed_normal_grad) {
         const auto& lighting = config.lighting;
         if (uses_primary_frag) {
-            out += "    half4 primary_fragment_color = half4(half3(fs.lighting_global_ambient), 1.0h);\n";
+            out += "    half4 primary_fragment_color = half4(fs.lighting_global_ambient.xyz, 1.0h);\n";
         }
         if (uses_secondary_frag) {
             out += "    half4 secondary_fragment_color = half4(0.0h, 0.0h, 0.0h, 1.0h);\n";
@@ -1597,8 +1623,8 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
             out += "    {\n";
             if (defer_light_vec) {
                 out += lc.directional
-                           ? fmt::format("        float3 lv_f = {}.position;\n", lsrc)
-                           : fmt::format("        float3 lv_f = {}.position + in.view;\n", lsrc);
+                           ? fmt::format("        float3 lv_f = {}.position.xyz;\n", lsrc)
+                           : fmt::format("        float3 lv_f = {}.position.xyz + in.view;\n", lsrc);
                 out += "        float lv_len_sq = dot(lv_f, lv_f);\n"
                        "        float lv_inv_len = rsqrt(max(lv_len_sq, 1e-12f));\n"
                        "        float light_distance = lv_len_sq * lv_inv_len;\n";
@@ -1612,7 +1638,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                 out += "            half3 light_vector = half3(lv_f * lv_inv_len);\n";
                 if (need_sp_dot) {
                     out += fmt::format(
-                        "            half sp_dot = dot(light_vector, half3({}.spot_direction));\n",
+                        "            half sp_dot = dot(light_vector, {}.spot_direction.xyz);\n",
                         lsrc);
                 }
                 if (spot_after_dist) {
@@ -1661,11 +1687,11 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                 // Directional lights without distance attenuation are pre-normalized on CPU in
                 // RasterizerAccelerated::SyncDrawUniforms, saving per-fragment normalize() ALU!
                 if (lc.directional && !lc.dist_atten_enable) {
-                    out += fmt::format("        half3 light_vector = half3({}.position);\n", lsrc);
+                    out += fmt::format("        half3 light_vector = half3({}.position.xyz);\n", lsrc);
                 } else {
                     out += lc.directional
-                               ? fmt::format("        float3 lv_f = {}.position;\n", lsrc)
-                               : fmt::format("        float3 lv_f = {}.position + in.view;\n", lsrc);
+                               ? fmt::format("        float3 lv_f = {}.position.xyz;\n", lsrc)
+                               : fmt::format("        float3 lv_f = {}.position.xyz + in.view;\n", lsrc);
                     if (lc.dist_atten_enable) {
                         out += "        float lv_len_sq = dot(lv_f, lv_f);\n"
                                "        float lv_inv_len = rsqrt(max(lv_len_sq, 1e-12f));\n"
@@ -1677,7 +1703,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                 }
 
                 if (need_sp_dot) {
-                    out += fmt::format("        half sp_dot = dot(light_vector, half3({}.spot_direction));\n",
+                    out += fmt::format("        half sp_dot = dot(light_vector, {}.spot_direction.xyz);\n",
                                        lsrc);
                 }
                 out += "        half ln_dot = dot(light_vector, normal);\n";
@@ -1752,25 +1778,25 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                 if (shadow_const_zero && lighting.shadow_primary && lc.shadow_enable) {
                     if (has_atten) {
                         out += fmt::format(
-                            "{0}diffuse_sum.rgb = fma(half3({1}.ambient), half3(_atten), "
+                            "{0}diffuse_sum.rgb = fma({1}.ambient.xyz, half3(_atten), "
                             "diffuse_sum.rgb);\n",
                             ind, lsrc);
                     } else {
-                        out += fmt::format("{0}diffuse_sum.rgb += half3({1}.ambient);\n", ind,
+                        out += fmt::format("{0}diffuse_sum.rgb += {1}.ambient.xyz;\n", ind,
                                            lsrc);
                     }
                 } else {
                     const char* sp = apply_sh_prim ? " * shadow.rgb" : "";
                     if (has_atten) {
                         out += fmt::format(
-                            "{0}diffuse_sum.rgb = fma(fma(half3({1}.diffuse), "
-                            "half3(dot_product){2}, half3({1}.ambient)), half3(_atten), "
+                            "{0}diffuse_sum.rgb = fma(fma({1}.diffuse.xyz, "
+                            "half3(dot_product){2}, {1}.ambient.xyz), half3(_atten), "
                             "diffuse_sum.rgb);\n",
                             ind, lsrc, sp);
                     } else {
                         out += fmt::format(
-                            "{0}diffuse_sum.rgb += fma(half3({1}.diffuse), "
-                            "half3(dot_product){2}, half3({1}.ambient));\n",
+                            "{0}diffuse_sum.rgb += fma({1}.diffuse.xyz, "
+                            "half3(dot_product){2}, {1}.ambient.xyz);\n",
                             ind, lsrc, sp);
                     }
                 }
@@ -1869,8 +1895,8 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                 }
 
                 out += fmt::format(
-                    "{0}half3 _spec = ({1}) * half3({2}.specular_0) + "
-                    "(({3}) * {4}) * half3({2}.specular_1);\n",
+                    "{0}half3 _spec = ({1}) * {2}.specular_0.xyz + "
+                    "(({3}) * {4}) * {2}.specular_1.xyz;\n",
                     sind, d0, lsrc, d1, refl_expr);
 
                 std::string spec_mul;
@@ -1948,7 +1974,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
         }
 
         if (uses_primary_frag) {
-            out += "    diffuse_sum.rgb += half3(fs.lighting_global_ambient);\n"
+            out += "    diffuse_sum.rgb += fs.lighting_global_ambient.xyz;\n"
                    "    primary_fragment_color = saturate(diffuse_sum);\n";
         }
         if (emit_specular_sum) {
@@ -1984,7 +2010,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
         case Src::Texture2: return TexValExpr(2);
         case Src::Texture3: return TexValExpr(3);
         case Src::PreviousBuffer: return "combiner_buffer";
-        case Src::Constant: return fmt::format("half4(fs.const_color[{}])", tev_idx);
+        case Src::Constant: return fmt::format("fs.const_color[{}]", tev_idx);
         case Src::Previous: return "combiner_output";
         default: return "half4(0.0h)";
         }
@@ -2146,9 +2172,11 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
 
         out += fmt::format("    {} early_alpha_out = 0.0{};\n", ty, sfx);
         if (uses_combiner_buffer) {
-            out += fmt::format("    {0} early_alpha_buf = 0.0{1};\n"
-                               "    {0} early_alpha_next_buf = {0}(fs.tev_combiner_buffer_color.a);\n",
-                               ty, sfx);
+            out += fp32
+                       ? "    float early_alpha_buf = 0.0f;\n"
+                         "    float early_alpha_next_buf = fs.tev_combiner_buffer_color_a_f;\n"
+                       : "    half early_alpha_buf = 0.0h;\n"
+                         "    half early_alpha_next_buf = fs.tev_combiner_buffer_color.a;\n";
         }
         for (u32 i = 0; i < config.texture.tev_stages.size(); ++i) {
             if ((early_buf_a_mask & static_cast<u8>(1u << i)) != 0) {
@@ -2366,9 +2394,9 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                                        : "    float fog_index = depth * 128.0f;\n";
         out += "    float fog_i = clamp(floor(fog_index), 0.0f, 127.0f);\n"
                "    half fog_f = half(fog_index - fog_i);\n"
-               "    half2 fog_entry = lut_lf[int(fog_i) + fs.fog_lut_offset];\n"
+               "    half2 fog_entry = lut_lf.read(uint2(uint(int(fog_i)), uint(fs.fog_lut_offset))).xy;\n"
                "    half fog_factor = saturate(fma(fog_entry.y, fog_f, fog_entry.x));\n"
-               "    combiner_output.rgb = mix(half3(fs.fog_color), combiner_output.rgb, fog_factor);\n";
+               "    combiner_output.rgb = mix(fs.fog_color.xyz, combiner_output.rgb, fog_factor);\n";
     }
 
     void WriteShadowStore() {
@@ -2399,12 +2427,12 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
         case BF::OneMinusSourceAlpha: return sel("(1.0h - _bs.aaa)", "(1.0h - _bs.a)");
         case BF::DestAlpha: return sel("fb_dst_color.aaa", "fb_dst_color.a");
         case BF::OneMinusDestAlpha: return sel("(1.0h - fb_dst_color.aaa)", "(1.0h - fb_dst_color.a)");
-        case BF::ConstantColor: return sel("half3(fs.blend_color.rgb)", "half(fs.blend_color.a)");
+        case BF::ConstantColor: return sel("fs.blend_color.rgb", "fs.blend_color.a");
         case BF::OneMinusConstantColor:
-            return sel("(1.0h - half3(fs.blend_color.rgb))", "(1.0h - half(fs.blend_color.a))");
-        case BF::ConstantAlpha: return sel("half3(half(fs.blend_color.a))", "half(fs.blend_color.a)");
+            return sel("(1.0h - fs.blend_color.rgb)", "(1.0h - fs.blend_color.a)");
+        case BF::ConstantAlpha: return sel("fs.blend_color.aaa", "fs.blend_color.a");
         case BF::OneMinusConstantAlpha:
-            return sel("(1.0h - half3(half(fs.blend_color.a)))", "(1.0h - half(fs.blend_color.a))");
+            return sel("(1.0h - fs.blend_color.aaa)", "(1.0h - fs.blend_color.a)");
         case BF::SourceAlphaSaturate:
             return sel("half3(min(_bs.a, 1.0h - fb_dst_color.a))", "1.0h");
         default: return sel("half3(1.0h)", "1.0h");

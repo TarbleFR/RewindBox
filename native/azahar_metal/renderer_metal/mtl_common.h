@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -51,6 +52,7 @@ constexpr u32 TEXTURE_SLOT_TEX_CUBE = 3;
 constexpr u32 TEXTURE_SLOT_SHADOW_2D = 4;
 constexpr u32 TEXTURE_SLOT_SHADOW_CUBE = 5;
 constexpr u32 TEXTURE_SLOT_NORMAL = 6;
+constexpr u32 TEXTURE_SLOT_LUT_LF = 8; // RG16Float buffer-backed lighting+fog LUT texture (L1 cache)
 
 // Extended Metal VS uniform block: layout-identical (48 bytes) to patched
 // Pica::Shader::Generator::VSUniformData. Applies custom Z-buffer depth maps in VS
@@ -68,6 +70,91 @@ struct alignas(16) MetalVSUniformData {
     u32 pad2{0};
 };
 static_assert(sizeof(MetalVSUniformData) == 48, "MetalVSUniformData must match MSL struct");
+
+// Compact native FP16 fragment uniform block for Apple Silicon (832 B vs 1360 B FP32).
+// Color and direction fields pack directly as half4; positions, distances, depths, biases,
+// and ProcTex parameters stay FP32. Layout MUST match MSL struct FSUniformData exactly.
+struct alignas(8) MetalHalf4 {
+    __fp16 x{};
+    __fp16 y{};
+    __fp16 z{};
+    __fp16 w{};
+};
+static_assert(sizeof(MetalHalf4) == 8 && alignof(MetalHalf4) == 8);
+
+struct alignas(8) MetalFloat2 {
+    f32 x{0.0f};
+    f32 y{0.0f};
+};
+static_assert(sizeof(MetalFloat2) == 8 && alignof(MetalFloat2) == 8);
+
+struct alignas(16) MetalFloat4 {
+    f32 x{0.0f};
+    f32 y{0.0f};
+    f32 z{0.0f};
+    f32 w{0.0f};
+};
+static_assert(sizeof(MetalFloat4) == 16 && alignof(MetalFloat4) == 16);
+
+struct alignas(16) MetalInt4 {
+    s32 x{0};
+    s32 y{0};
+    s32 z{0};
+    s32 w{0};
+};
+static_assert(sizeof(MetalInt4) == 16 && alignof(MetalInt4) == 16);
+
+struct alignas(16) MetalLightSrc {
+    MetalHalf4 specular_0{};
+    MetalHalf4 specular_1{};
+    MetalHalf4 diffuse{};
+    MetalHalf4 ambient{};
+    MetalHalf4 spot_direction{};
+    f32 dist_atten_bias{0.0f};
+    f32 dist_atten_scale{0.0f};
+    MetalFloat4 position{};
+};
+static_assert(sizeof(MetalLightSrc) == 64);
+
+struct alignas(16) MetalFSUniformData {
+    s32 framebuffer_scale{1};
+    s32 alphatest_ref{0};
+    f32 depth_scale{-1.0f};
+    f32 depth_offset{0.0f};
+    f32 shadow_bias_constant{0.0f};
+    f32 shadow_bias_linear{0.0f};
+    s32 scissor_x1{0};
+    s32 scissor_y1{0};
+    s32 scissor_x2{0};
+    s32 scissor_y2{0};
+    s32 fog_lut_offset{0};
+    s32 proctex_noise_lut_offset{0};
+    s32 proctex_color_map_offset{0};
+    s32 proctex_alpha_map_offset{0};
+    s32 proctex_lut_offset{0};
+    s32 proctex_diff_lut_offset{0};
+    f32 proctex_bias{0.0f};
+    s32 shadow_texture_bias{0};
+    f32 tev_combiner_buffer_color_a_f{0.0f};
+    f32 _pad0{0.0f};
+    MetalInt4 lighting_lut_offset[6]{};
+    MetalFloat2 proctex_noise_f{};
+    MetalFloat2 proctex_noise_a{};
+    MetalFloat2 proctex_noise_p{};
+    MetalHalf4 fog_color{};
+    MetalHalf4 lighting_global_ambient{};
+    MetalHalf4 tev_combiner_buffer_color{};
+    MetalHalf4 blend_color{};
+    MetalHalf4 const_color[6]{};
+    MetalHalf4 tex_border_color[3]{};
+    MetalFloat4 tex_lod_bias{};
+    MetalLightSrc light_src[8]{};
+};
+static_assert(sizeof(MetalFSUniformData) == 832);
+static_assert(offsetof(MetalFSUniformData, lighting_lut_offset) == 80);
+static_assert(offsetof(MetalFSUniformData, fog_color) == 200);
+static_assert(offsetof(MetalFSUniformData, tex_lod_bias) == 304);
+static_assert(offsetof(MetalFSUniformData, light_src) == 320);
 
 struct FormatTraits {
     bool transfer_support{false};

@@ -150,7 +150,7 @@ Scheduler::Scheduler(const Instance& instance_)
                         return [dev newArgumentTableWithDescriptor:desc error:&err];
                     };
                     vs_arg_table = make_table(20, 0, 0);
-                    fs_arg_table = make_table(8, 8, 4);
+                    fs_arg_table = make_table(8, 9, 4);
                     cs_arg_table = make_table(4, 4, 2);
                     present_vs_arg_table = make_table(4, 0, 0);
                     present_fs_arg_table = make_table(4, 4, 2);

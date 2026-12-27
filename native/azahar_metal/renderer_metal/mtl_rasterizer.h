@@ -150,7 +150,8 @@ private:
     u32 vs_pica_offset{0};
     u32 vs_data_offset{0};
     u32 fs_data_offset{0};
-    u32 lut_lf_offset{0};
+    u32 lut_lf_row_bytes{1024u};
+    u32 lut_lf_max_rows{0u};
     u32 lut_rg_offset{0};
     u32 lut_rgba_offset{0};
     Pica::Shader::Generator::VSPicaUniformData cached_vs_pica{};
@@ -213,6 +214,7 @@ private:
     std::array<id<MTLSamplerState>, 3> bound_samplers{};
     id<MTLTexture> bound_shadow_rw{nil};
     id<MTLTexture> const_unshadowed_2d_storage{nil};
+    id<MTLTexture> lut_lf_texture{nil};
 
     // Per-encoder binding cache to eliminate redundant Metal encoder calls
     id last_bind_encoder{nil};
