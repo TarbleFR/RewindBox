@@ -1,0 +1,47 @@
+diff --git a/desmume/src/cheatSystem.cpp b/desmume/src/cheatSystem.cpp
+index f22f16b..b3d396e 100644
+--- a/desmume/src/cheatSystem.cpp
++++ b/desmume/src/cheatSystem.cpp
+@@ -35,7 +35,9 @@ static const char hexValid[23] = {"0123456789ABCDEFabcdef"};
+ CHEATS *cheats = NULL;
+ CHEATSEARCH *cheatSearch = NULL;
+ 
++#if defined(HAVE_JIT) && !defined(REWINDBOX_LIBRETRO_JIT)
+ static bool cheatsResetJit;
++#endif
+ 
+ void CHEATS::clear()
+ {
+@@ -119,8 +121,10 @@ static void CheatWrite(int size, int proc, u32 addr, u32 val)
+ 	if(size == 16) _MMU_write16(proc, MMU_AT_DEBUG, addr, val);
+ 	if(size == 32) _MMU_write32(proc, MMU_AT_DEBUG, addr, val);
+ 
++#if defined(HAVE_JIT) && !defined(REWINDBOX_LIBRETRO_JIT)
+ 	if(isDangerous)
+ 		cheatsResetJit = true;
++#endif
+ }
+ 
+ 
+@@ -987,7 +991,9 @@ void CHEATS::process(int targetType)
+ 
+ 	if (list.size() == 0) return;
+ 
++#if defined(HAVE_JIT) && !defined(REWINDBOX_LIBRETRO_JIT)
+ 	cheatsResetJit = false;
++#endif
+ 
+ 	size_t num = list.size();
+ 	for (size_t i = 0; i < num; i++)
+@@ -1038,7 +1044,10 @@ void CHEATS::process(int targetType)
+ 		}
+ 	}
+ 	
+-#ifdef HAVE_JIT
++#if defined(HAVE_JIT) && !defined(REWINDBOX_LIBRETRO_JIT)
++	// RewindBox: under REWINDBOX_LIBRETRO_JIT, _MMU_write08/16/32 already invalidates
++	// every overlapping JIT block at 16-byte granularity via jit_invalidate_page(),
++	// so data-only AR cheat writes must not wipe the 64 MiB JIT arena every frame.
+ 	if(cheatsResetJit)
+ 	{
+ 		if(CommonSettings.use_jit)

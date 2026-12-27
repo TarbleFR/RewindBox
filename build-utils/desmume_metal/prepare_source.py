@@ -115,6 +115,7 @@ def prepare_sources(spec: dict, cache_dir: Path, out_dir: Path) -> None:
         'gpu_lazy_custom_ram.patch',
         'mic_physical_callback.patch',
         'gpu_direct_capture_blend.patch',
+        'cheat_jit_invalidate.patch',
     ):
         metal_patch = NATIVE_DIR / 'patches' / patch_name
         if metal_patch.is_file():
