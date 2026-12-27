@@ -194,6 +194,35 @@ class _LibretroDsMetalSettingsScreenState
                   style: theme.textTheme.bodySmall,
                 ),
               ),
+              if (_s.rewindBoxPresetEnabled) ...[
+                const SizedBox(height: 10),
+                DropdownButtonFormField<int>(
+                  key: ValueKey('vtheme_${_s.visualTheme}'),
+                  initialValue: _s.visualTheme.clamp(0, 5),
+                  decoration: InputDecoration(
+                    labelText: _tr('Thème par type de jeu', 'Game-Type Theme'),
+                  ),
+                  items: [
+                    DropdownMenuItem(value: 0, child: Text(_tr('Automatique (selon le jeu)', 'Automatic (per game)'))),
+                    DropdownMenuItem(value: 1, child: Text(_tr('Course & Arcade', 'Racing & Arcade'))),
+                    DropdownMenuItem(value: 2, child: Text(_tr('Village & Pastel', 'Cozy & Pastel'))),
+                    DropdownMenuItem(value: 3, child: Text(_tr('Aventure & Action 3D', '3D Adventure & Action'))),
+                    DropdownMenuItem(value: 4, child: Text(_tr('RPG & Donjons', 'RPG & Dark Worlds'))),
+                    DropdownMenuItem(value: 5, child: Text(_tr('2D & Hybride', '2D & Pixel Art'))),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) _update(_s.copyWith(visualTheme: v));
+                  },
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  _tr(
+                    'Adapte automatiquement les ombres et la lumière au style du jeu (course, village, aventure, RPG ou 2D). Modifiable jeu par jeu dans le menu pause.',
+                    'Automatically adapts shadows and lighting to each game style (racing, cozy, adventure, RPG, or 2D). Can be changed per game in the pause menu.',
+                  ),
+                  style: theme.textTheme.bodySmall,
+                ),
+              ],
               const SizedBox(height: 8),
               const Divider(),
               SwitchListTile(

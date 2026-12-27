@@ -65,6 +65,8 @@ class DesmumeMetalSettings {
     this.msaaSamples = 1, // 1=Off, 2=2x MSAA, 4=4x MSAA (TBDR Memoryless)
     this.shadowMode = 0, // 0=DS Native, 1=Subtle GTAO + Soft Shadows, 2=Rich Soft Shadows
     this.smaaPreset = 0, // 0=Off, 1=Medium SMAA 1x, 2=High SMAA 1x
+    this.visualTheme = 0, // 0=Auto, 1=Racing, 2=Cozy, 3=Adventure, 4=RPG, 5=2D/Hybrid
+    this.gameVisualThemes = const <String, int>{},
   });
 
   final NdsEngineBackend backend;
@@ -94,8 +96,26 @@ class DesmumeMetalSettings {
   final int msaaSamples;
   final int shadowMode;
   final int smaaPreset;
+  final int visualTheme;
+  final Map<String, int> gameVisualThemes;
 
   static const DesmumeMetalSettings defaults = DesmumeMetalSettings();
+
+  /// Effective visual theme (0..5) for a specific game key, falling back to global [visualTheme].
+  int effectiveVisualThemeFor(String gameKey) =>
+      (gameVisualThemes[gameKey] ?? visualTheme).clamp(0, 5);
+
+  /// Sets or clears a per-game visual theme override.
+  DesmumeMetalSettings withGameVisualTheme(String gameKey, int theme) {
+    final norm = theme.clamp(0, 5);
+    final next = Map<String, int>.from(gameVisualThemes);
+    if (norm == visualTheme) {
+      next.remove(gameKey);
+    } else {
+      next[gameKey] = norm;
+    }
+    return copyWith(gameVisualThemes: next);
+  }
 
   /// Whether anti-pixel smooth 2D text (Flex Font) reconstruction is active.
   bool get smoothTextEnabled => postFilter == 6 || postFilter == 7;
@@ -167,6 +187,8 @@ class DesmumeMetalSettings {
     'msaaSamples': msaaSamples,
     'shadowMode': shadowMode,
     'smaaPreset': smaaPreset,
+    'visualTheme': visualTheme,
+    if (gameVisualThemes.isNotEmpty) 'gameVisualThemes': gameVisualThemes,
   };
 
   factory DesmumeMetalSettings.fromJson(Map<String, dynamic> j) {
@@ -208,6 +230,20 @@ class DesmumeMetalSettings {
       msaaSamples: switch (i('msaaSamples', 1)) { 2 => 2, 4 => 4, _ => 1 },
       shadowMode: i('shadowMode', 0).clamp(0, 2),
       smaaPreset: i('smaaPreset', 0).clamp(0, 2),
+      visualTheme: i('visualTheme', 0).clamp(0, 5),
+      gameVisualThemes: () {
+        final raw = j['gameVisualThemes'];
+        if (raw is! Map) return const <String, int>{};
+        final out = <String, int>{};
+        for (final entry in raw.entries) {
+          final k = entry.key?.toString() ?? '';
+          final v = entry.value;
+          if (k.isNotEmpty && v is num) {
+            out[k] = v.toInt().clamp(0, 5);
+          }
+        }
+        return out;
+      }(),
     );
   }
 
@@ -239,6 +275,8 @@ class DesmumeMetalSettings {
     int? msaaSamples,
     int? shadowMode,
     int? smaaPreset,
+    int? visualTheme,
+    Map<String, int>? gameVisualThemes,
   }) {
     return DesmumeMetalSettings(
       backend: backend ?? this.backend,
@@ -268,6 +306,8 @@ class DesmumeMetalSettings {
       msaaSamples: msaaSamples ?? this.msaaSamples,
       shadowMode: shadowMode ?? this.shadowMode,
       smaaPreset: smaaPreset ?? this.smaaPreset,
+      visualTheme: visualTheme ?? this.visualTheme,
+      gameVisualThemes: gameVisualThemes ?? this.gameVisualThemes,
     );
   }
 }
@@ -327,7 +367,7 @@ abstract final class DesmumeMetalInternalService {
   static Future<void> _persistLiveSettingsUpdate(Map<String, dynamic> event) async {
     try {
       final cur = await loadSettings();
-      final updated = cur.copyWith(
+      var updated = cur.copyWith(
         resolutionScale: (event['resolutionScale'] as num?)?.toInt().clamp(1, 10) ?? cur.resolutionScale,
         rendererMode: (event['rendererMode'] as num?)?.toInt().clamp(0, 1) ?? cur.rendererMode,
         layoutMode: (event['layoutMode'] as num?)?.toInt().clamp(0, 7) ?? cur.layoutMode,
@@ -348,6 +388,15 @@ abstract final class DesmumeMetalInternalService {
         shadowMode: (event['shadowMode'] as num?)?.toInt().clamp(0, 2) ?? cur.shadowMode,
         smaaPreset: (event['smaaPreset'] as num?)?.toInt().clamp(0, 2) ?? cur.smaaPreset,
       );
+      if (event['visualThemePerGame'] == true &&
+          event['gameKey'] is String &&
+          (event['gameKey'] as String).isNotEmpty &&
+          event['visualTheme'] is num) {
+        updated = updated.withGameVisualTheme(
+          event['gameKey'] as String,
+          (event['visualTheme'] as num).toInt(),
+        );
+      }
       await saveSettings(updated);
     } catch (e) {
       _log.w('[DesmumeMetal] Failed to persist live quick-menu update: $e');
@@ -617,8 +666,11 @@ abstract final class DesmumeMetalInternalService {
     final jitResult = await _tryPrepareJit(settings);
     final jitPrepared = jitResult.ok;
 
+    final gameKey = 'nds/${p.basename(originalRomPath)}';
+    final effectiveTheme = settings.effectiveVisualThemeFor(gameKey);
     final graphicsPayload = <String, Object?>{
       ...settings.toJson(),
+      'visualTheme': effectiveTheme,
       'firmwareLanguage': _firmwareLanguageForLocale(locale),
     };
 
@@ -633,6 +685,7 @@ abstract final class DesmumeMetalInternalService {
           'scale=${settings.resolutionScale}x metalfx=${settings.metalfxSpatial} '
           'fi=${settings.frameInterpMode} target_hz=${settings.frameInterpTargetHz} '
           'shadow=${settings.shadowMode} smaa=${settings.smaaPreset} filter=${settings.postFilter} '
+          'theme=$effectiveTheme '
           'jit_prepared=$jitPrepared rom=${p.basename(originalRomPath)}\n';
       await logFile.writeAsString(header, mode: FileMode.append, flush: true);
     } catch (_) {}

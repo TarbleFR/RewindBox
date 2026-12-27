@@ -163,6 +163,25 @@ static inline void DesmumeMetalSetSmaaPresetSafe(const NeoDesmumeMetalAPI* api, 
     }
 }
 
+static inline void DesmumeMetalSetVisualThemeSafe(const NeoDesmumeMetalAPI* api, uint32_t theme) {
+    if (!api) return;
+    const size_t reqSize =
+        offsetof(NeoDesmumeMetalAPI, set_visual_theme) + sizeof(api->set_visual_theme);
+    if (api->size >= reqSize && api->set_visual_theme != nullptr) {
+        api->set_visual_theme(theme);
+    }
+}
+
+static inline uint32_t DesmumeMetalGetResolvedVisualThemeSafe(const NeoDesmumeMetalAPI* api) {
+    if (!api) return 3u;
+    const size_t reqSize =
+        offsetof(NeoDesmumeMetalAPI, get_resolved_visual_theme) + sizeof(api->get_resolved_visual_theme);
+    if (api->size >= reqSize && api->get_resolved_visual_theme != nullptr) {
+        return api->get_resolved_visual_theme();
+    }
+    return 3u;
+}
+
 // ============================================================================
 // Chain-Safe iOS Portrait Orientation Hook
 // ============================================================================
@@ -800,6 +819,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 @property(nonatomic, assign) uint32_t msaaSamples;
 @property(nonatomic, assign) uint32_t shadowMode;
 @property(nonatomic, assign) uint32_t smaaPreset;
+@property(nonatomic, assign) uint32_t visualTheme;
 - (instancetype)initWithCoreAPI:(const NeoDesmumeMetalAPI*)api renderView:(UIView*)renderView;
 - (void)activateSessionInput;
 - (void)prepareCheatsAndStartAchievements;
@@ -843,6 +863,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     BOOL _menuChordHeld;
     uint32_t _selectedSaveSlot;
     BOOL _stateOpInFlight;
+    BOOL _pendingPerGameThemePersist;
 
     UINavigationController* _menuNav;
     RBDesmumeMetalMenuViewController* _menuVC;
@@ -1823,7 +1844,11 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         @"msaaSamples": @(self.msaaSamples),
         @"shadowMode": @(self.shadowMode),
         @"smaaPreset": @(self.smaaPreset),
+        @"visualTheme": @(self.visualTheme),
+        @"gameKey": self.gameKey ?: @"",
+        @"visualThemePerGame": @(_pendingPerGameThemePersist),
     });
+    _pendingPerGameThemePersist = NO;
 }
 
 - (NSString*)effectiveContentStem {
@@ -2063,6 +2088,75 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     [self commitGraphicsChange];
 }
 
+- (NSString*)visualThemeName:(uint32_t)theme {
+    switch (theme) {
+        case NEO_NDS_THEME_RACING_ARCADE:
+            return DMMLoc(self.localeTag, @"Course & Arcade", @"Racing & Arcade");
+        case NEO_NDS_THEME_COZY_PASTEL:
+            return DMMLoc(self.localeTag, @"Village & Pastel", @"Cozy & Pastel");
+        case NEO_NDS_THEME_ADVENTURE_3D:
+            return DMMLoc(self.localeTag, @"Aventure & Action 3D", @"3D Adventure & Action");
+        case NEO_NDS_THEME_RPG_DARK:
+            return DMMLoc(self.localeTag, @"RPG & Donjons", @"RPG & Dark Worlds");
+        case NEO_NDS_THEME_2D_HYBRID:
+            return DMMLoc(self.localeTag, @"2D & Hybride", @"2D & Pixel Art");
+        case NEO_NDS_THEME_AUTO:
+        default:
+            return DMMLoc(self.localeTag, @"Automatique", @"Automatic");
+    }
+}
+
+- (void)presentVisualThemePicker {
+    if (!_menuNav) return;
+    __weak __typeof__(self) weakSelf = self;
+    const uint32_t resolved = DesmumeMetalGetResolvedVisualThemeSafe(_api);
+    NSArray<NSString*>* details = @[
+        [NSString stringWithFormat:DMMLoc(self.localeTag, @"Détecté : %@", @"Detected: %@"),
+                                   [self visualThemeName:resolved]],
+        DMMLoc(self.localeTag, @"Ombres nettes et lumineuses, piste toujours lisible",
+               @"Crisp bright shadows, track always clear"),
+        DMMLoc(self.localeTag, @"Ombres douces et allongées, lumière naturelle",
+               @"Soft elongated shadows, natural light"),
+        DMMLoc(self.localeTag, @"Contraste équilibré pour souligner les reliefs",
+               @"Balanced contrast highlighting depth and shapes"),
+        DMMLoc(self.localeTag, @"Zones sombres lisibles, ombres maîtrisées",
+               @"Clear dark areas, controlled shadows"),
+        DMMLoc(self.localeTag, @"Sans ombres 3D, contours et textes très nets",
+               @"No 3D shadows, crisp edges and clean text"),
+    ];
+
+    NSMutableArray<RBDesmumeMetalMenuRow*>* rows = [NSMutableArray arrayWithCapacity:6];
+    for (uint32_t t = 0; t <= 5u; ++t) {
+        RBDesmumeMetalMenuRow* row = [RBDesmumeMetalMenuRow
+            rowWithTitle:[self visualThemeName:t]
+                  detail:details[t]
+             destructive:NO handler:^{
+            __strong __typeof__(weakSelf) s = weakSelf;
+            if (!s) return;
+            s.visualTheme = t;
+            s->_pendingPerGameThemePersist = YES;
+            DesmumeMetalSetVisualThemeSafe(s->_api, t);
+            [s emitSettingsChanged];
+            [s reloadMenuData];
+            [s->_menuNav popViewControllerAnimated:YES];
+        }];
+        row.checked = (self.visualTheme == t);
+        [rows addObject:row];
+    }
+
+    RBDesmumeMetalMenuViewController* picker = [[RBDesmumeMetalMenuViewController alloc] init];
+    picker.localeTag = self.localeTag;
+    picker.title = DMMLoc(self.localeTag, @"Thème visuel", @"Visual Theme");
+    picker.sections = @[
+        @{
+            @"title": DMMLoc(self.localeTag, @"Thème mémorisé pour ce jeu", @"Per-game theme saved for this title"),
+            @"rows": rows,
+        }
+    ];
+    picker.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
+    [_menuNav pushViewController:picker animated:YES];
+}
+
 - (void)presentSkinPickerForOrientation:(NSString*)orientation {
     if (!_menuNav || !_skinOverlay) return;
     __weak __typeof__(self) weakSelf = self;
@@ -2298,6 +2392,20 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         if (!s) return;
         [s setRewindBoxPresetEnabled:![s isRewindBoxPresetEnabled]];
     }]];
+    if (presetOn) {
+        const uint32_t resolved = DesmumeMetalGetResolvedVisualThemeSafe(_api);
+        NSString* themeDetail = (self.visualTheme == NEO_NDS_THEME_AUTO)
+            ? [NSString stringWithFormat:@"%@ · %@",
+                                         DMMLoc(self.localeTag, @"Automatique", @"Automatic"),
+                                         [self visualThemeName:resolved]]
+            : [self visualThemeName:self.visualTheme];
+        [gfxRows addObject:[RBDesmumeMetalMenuRow
+            rowWithTitle:DMMLoc(self.localeTag, @"Thème visuel", @"Visual Theme")
+                  detail:themeDetail
+             destructive:NO handler:^{
+            [weakSelf presentVisualThemePicker];
+        }]];
+    }
 
     const BOOL smoothTextOn =
         (c.postFilter == NEO_NDS_POST_HD_SMOOTH) || (c.postFilter == NEO_NDS_POST_SMOOTH_TEXT);
@@ -2923,6 +3031,12 @@ static UIViewController* TopPresenterViewController(void) {
             if (_activeVC) _activeVC.smaaPreset = sm;
             DesmumeMetalSetSmaaPresetSafe(gDmCoreAPI, sm);
         }
+        if ([args[@"visualTheme"] respondsToSelector:@selector(unsignedIntValue)]) {
+            const uint32_t rawTheme = [args[@"visualTheme"] unsignedIntValue];
+            const uint32_t theme = (rawTheme <= 5u) ? rawTheme : 0u;
+            if (_activeVC) _activeVC.visualTheme = theme;
+            DesmumeMetalSetVisualThemeSafe(gDmCoreAPI, theme);
+        }
         if (_activeVC) {
             [_activeVC applyExternalGraphicsConfig:cfg];
         } else if (gDmCoreAPI && gDmCoreAPI->apply_graphics_config) {
@@ -2994,6 +3108,10 @@ static UIViewController* TopPresenterViewController(void) {
         const uint32_t initialSmaaPreset =
             [gfxDict[@"smaaPreset"] respondsToSelector:@selector(unsignedIntValue)]
                 ? std::min<uint32_t>([gfxDict[@"smaaPreset"] unsignedIntValue], 2u) : 0u;
+        const uint32_t rawInitialTheme =
+            [gfxDict[@"visualTheme"] respondsToSelector:@selector(unsignedIntValue)]
+                ? [gfxDict[@"visualTheme"] unsignedIntValue] : 0u;
+        const uint32_t initialVisualTheme = (rawInitialTheme <= 5u) ? rawInitialTheme : 0u;
 
         // Hold session lock immediately so rapid double-taps cannot race Core_Create / Core_Destroy.
         _sessionActive = YES;
@@ -3048,6 +3166,9 @@ static UIViewController* TopPresenterViewController(void) {
             }
             if (createRc == 0 && initialSmaaPreset > 0u) {
                 DesmumeMetalSetSmaaPresetSafe(gDmCoreAPI, initialSmaaPreset);
+            }
+            if (createRc == 0) {
+                DesmumeMetalSetVisualThemeSafe(gDmCoreAPI, initialVisualTheme);
             }
 
             dispatch_async(dispatch_get_main_queue(), ^{
@@ -3118,6 +3239,7 @@ static UIViewController* TopPresenterViewController(void) {
                 vc.msaaSamples = initialMsaaSamples;
                 vc.shadowMode = initialShadowMode;
                 vc.smaaPreset = initialSmaaPreset;
+                vc.visualTheme = initialVisualTheme;
                 vc.metalfxSpatialSupported = (caps.metalfxSpatialSupported != 0);
                 vc.metalfxFiSupported = (caps.metalfxFiSupported != 0);
 
