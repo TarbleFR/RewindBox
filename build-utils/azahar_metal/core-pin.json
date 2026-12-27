@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 52153916719,
-  "job": 161271047357,
+  "run": 52173906226,
+  "job": 161335217909,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17992984034,
-  "name": "AzaharMetalCore-7285445fff7bddf0e682443a2e42f519ee14f3fa",
-  "bytes": 7539717,
-  "sha256": "cad0323fa8d172d236860d3be2c254eef7c2d6e6d231563d86ef912705c68d81",
-  "expiresAt": "2027-01-10T18:45:59Z",
+  "artifact": 18001941423,
+  "name": "AzaharMetalCore-582166f79cd684afc424ca0f9c8fa4686f964e97",
+  "bytes": 7537136,
+  "sha256": "e339b5f1df80e8c807cb9d90ea1aa7efeac6d9b4291db3e82aefe64545723f98",
+  "expiresAt": "2027-01-10T21:31:31Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "81a8695b319809e940eac2c14e8982f175216233c28567ae189307cf486b4dca",
-      "bytes": 26814216
+      "sha256": "26850d7d6c50e475565feb253139561caedad12fa9efa2cbf02fc0addea898da",
+      "bytes": 26793168
     }
   },
   "metallib": {
-    "sha256": "62dac9b7a0d0ad33a319508ef8abc63c743e3aa6ef18b6e8a261285f0b777162",
-    "bytes": 148038
+    "sha256": "6a7580299dda5b0b88806fcf09c09f7980265eee8d582b1704f4a6075a8e0cf0",
+    "bytes": 146006
   },
-  "packagedFingerprint": "5a0723941459b26f9c4c10fcf37e732fdf16addfddd408f4401be6505d7efad8",
+  "packagedFingerprint": "3780a6160ceb42989f3b6c0ef8af7143d6b2d2f5435ae2d51462daf62b7b7fb4",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 52138748870,
-    "artifact": 17987988305,
-    "packagedFingerprint": "2f69cdb52841b97527b2f03fb330a70e9780fd1494cd4719f106a24e826571e3",
-    "reason": "rc88: restore L1 buffer-backed lut_lf (msl4_v10, fixes +1.50 ms/sf Deck linear TMU regression), revert zero_spec_light_mask FS specialization churn, bound Metal 4 compiler/serializer4 RAM (1 async lib slot, 2 PSO workers, 32-PSO burst archive flush, lock-safe TrimTransientMemory)"
+    "run": 52153916719,
+    "artifact": 17992984034,
+    "packagedFingerprint": "5a0723941459b26f9c4c10fcf37e732fdf16addfddd408f4401be6505d7efad8",
+    "reason": "rc89: revert fi_queue4/5-tap CAS-lite/bilateral upsample (proven 2-IPA gpu_fi 0.56->2.7ms regression, keep single-wait LimitFramesInFlight, async_rpd DontCare & parabolic sub-pixel) + temporary zero-flush 1-frame pass layout dump for Title3D/gameplay"
   }
 }
