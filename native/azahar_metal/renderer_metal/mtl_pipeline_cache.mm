@@ -742,26 +742,15 @@ void PipelineCache::OpenBinaryArchive() {
                 sdesc.configuration = MTL4PipelineDataSetSerializerConfigurationCaptureBinaries;
                 serializer4 = [dev newPipelineDataSetSerializerWithDescriptor:sdesc];
 
-                MTL4CompilerDescriptor* twin_desc = [[MTL4CompilerDescriptor alloc] init];
-                twin_desc.label = @"AzaharMetal.PsoTwinCompiler4";
+                // compiler4_twin, compiler4_sync, and compiler4_libs are allocated lazily on
+                // first compile and reclaimed to nil once compilation bursts settle.
                 NSError* cerr = nil;
-                compiler4_twin = [dev newCompilerWithDescriptor:twin_desc error:&cerr];
-
-                MTL4CompilerDescriptor* sync_desc = [[MTL4CompilerDescriptor alloc] init];
-                sync_desc.label = @"AzaharMetal.PsoSyncCompiler4";
-                compiler4_sync = [dev newCompilerWithDescriptor:sync_desc error:&cerr];
-
-                for (std::size_t slot = 0; slot < kCompileLib4Slots; ++slot) {
-                    MTL4CompilerDescriptor* lib_desc = [[MTL4CompilerDescriptor alloc] init];
-                    lib_desc.label =
-                        [NSString stringWithFormat:@"AzaharMetal.LibCompiler4.%zu", slot];
-                    compiler4_libs[slot] = [dev newCompilerWithDescriptor:lib_desc error:&cerr];
-                }
-
                 MTL4CompilerDescriptor* cap_desc = [[MTL4CompilerDescriptor alloc] init];
                 cap_desc.label = @"AzaharMetal.PsoCaptureCompiler4";
                 cap_desc.pipelineDataSetSerializer = (id<MTL4PipelineDataSetSerializer>)serializer4;
                 compiler4_capturing = [dev newCompilerWithDescriptor:cap_desc error:&cerr];
+                compiler4_arenas_dirty.store(false, std::memory_order_relaxed);
+                idle_trim_frames = 0;
 
                 u64 smallest_shard_bytes = ~u64{0};
                 std::string smallest_shard_path = base_path;
@@ -1778,6 +1767,16 @@ void PipelineCache::TickFrame() {
         !manifest_dirty.load(std::memory_order_acquire)) {
         frames_since_archive_add = 0;
         burst_frames_since_save = 0;
+        if (!archive_save_queued.load(std::memory_order_acquire) && workers.IsIdle() &&
+            compiler4_arenas_dirty.load(std::memory_order_relaxed)) {
+            if (++idle_trim_frames >= 180u) {
+                idle_trim_frames = 0;
+                compiler4_arenas_dirty.store(false, std::memory_order_relaxed);
+                TrimTransientMemory();
+            }
+        } else {
+            idle_trim_frames = 0;
+        }
         return;
     }
     const u64 cur_count = archive_dirty_count.load(std::memory_order_acquire);
@@ -1797,11 +1796,13 @@ void PipelineCache::TickFrame() {
     // MTLCompilerService during a short cold boot or scene-transition compilation burst.
     if (!workers.IsIdle()) {
         frames_since_archive_add = 0;
+        idle_trim_frames = 0;
         return;
     }
     if (cur_count != last_observed_dirty_count) {
         last_observed_dirty_count = cur_count;
         frames_since_archive_add = 0;
+        idle_trim_frames = 0;
         return;
     }
     // Debounce ~2 seconds (120 idle frames) after the last new pipeline before persisting to disk.
@@ -1864,25 +1865,96 @@ void PipelineCache::TrimTransientMemory() {
             vs_msl_lib_cache.clear();
         }
     }
+    // When compilation workers and archive saves are completely idle, drop compiled
+    // MTLLibrary/MTLFunction objects whose MSL source is preserved in the manifest so LLVM
+    // bytecode/reflection arenas return to iOS. Existing PSOs in pso_cache remain untouched.
+    if (workers.IsIdle() && !archive_save_queued.load(std::memory_order_acquire)) {
+        std::vector<u64> cand_vs;
+        std::vector<u64> cand_fs;
+        {
+            std::scoped_lock lock{mutex};
+            for (const auto& [h, e] : vs_cache) {
+                if (e && e != current_vs && e.use_count() == 1 &&
+                    e->ready.load(std::memory_order_acquire) &&
+                    !e->failed.load(std::memory_order_acquire) &&
+                    (e->library != nil || e->function != nil)) {
+                    cand_vs.push_back(h);
+                }
+            }
+            for (const auto& [h, e] : fs_cache) {
+                if (e && e != current_fs && e.use_count() == 1 &&
+                    e->ready.load(std::memory_order_acquire) &&
+                    !e->failed.load(std::memory_order_acquire) &&
+                    (e->library != nil || e->function != nil)) {
+                    cand_fs.push_back(h);
+                }
+            }
+        }
+        std::vector<std::pair<u64, std::string>> vs_sources;
+        std::vector<std::pair<u64, std::string>> fs_sources;
+        if (!cand_vs.empty() || !cand_fs.empty()) {
+            std::scoped_lock mlk{manifest_mutex};
+            for (u64 h : cand_vs) {
+                if (auto it = manifest_vs.find(h);
+                    it != manifest_vs.end() && !it->second.msl_source.empty()) {
+                    vs_sources.emplace_back(h, it->second.msl_source);
+                }
+            }
+            for (u64 h : cand_fs) {
+                if (auto it = manifest_fs.find(h);
+                    it != manifest_fs.end() && !it->second.msl_source.empty()) {
+                    fs_sources.emplace_back(h, it->second.msl_source);
+                }
+            }
+        }
+        if (!vs_sources.empty() || !fs_sources.empty()) {
+            std::scoped_lock lock{mutex};
+            if (workers.IsIdle() && !archive_save_queued.load(std::memory_order_acquire)) {
+                @autoreleasepool {
+                    for (auto& [h, src] : vs_sources) {
+                        auto it = vs_cache.find(h);
+                        if (it == vs_cache.end()) continue;
+                        auto& e = it->second;
+                        if (e && e != current_vs && e.use_count() == 1 &&
+                            e->ready.load(std::memory_order_acquire) &&
+                            !e->failed.load(std::memory_order_acquire)) {
+                            e->library = nil;
+                            e->function = nil;
+                            e->msl_source = std::move(src);
+                            e->has_source.store(true, std::memory_order_release);
+                            e->started.store(false, std::memory_order_release);
+                            e->ready.store(false, std::memory_order_release);
+                        }
+                    }
+                    for (auto& [h, src] : fs_sources) {
+                        auto it = fs_cache.find(h);
+                        if (it == fs_cache.end()) continue;
+                        auto& e = it->second;
+                        if (e && e != current_fs && e.use_count() == 1 &&
+                            e->ready.load(std::memory_order_acquire) &&
+                            !e->failed.load(std::memory_order_acquire)) {
+                            e->library = nil;
+                            e->function = nil;
+                            e->msl_source = std::move(src);
+                            e->has_source.store(true, std::memory_order_release);
+                            e->started.store(false, std::memory_order_release);
+                            e->ready.store(false, std::memory_order_release);
+                        }
+                    }
+                }
+            }
+        }
+    }
 #if RB_HAS_METAL4_SDK
-    // Every compiler below is guarded by std::try_to_lock, so idle arenas are safely recycled
-    // during memory warnings / inter-scene trims even if another worker is mid-compile.
+    // Release idle Metal 4 compiler arenas back to iOS (recreated lazily on next compile).
+    // Every compiler is guarded by std::try_to_lock under its owning mutex.
     if (instance.IsMetal4Active()) {
         if (@available(iOS 26.0, *)) {
             {
-                std::unique_lock c4_lk{compile4_mutex, std::try_to_lock};
-                if (c4_lk.owns_lock()) {
+                std::unique_lock twin_lk{archive_lookup4_mutex, std::try_to_lock};
+                if (twin_lk.owns_lock()) {
                     @autoreleasepool {
-                        if (id<MTLDevice> dev = instance.GetDevice()) {
-                            MTL4CompilerDescriptor* twin_desc =
-                                [[MTL4CompilerDescriptor alloc] init];
-                            twin_desc.label = @"AzaharMetal.PsoTwinCompiler4";
-                            NSError* cerr = nil;
-                            id fresh_twin = [dev newCompilerWithDescriptor:twin_desc error:&cerr];
-                            if (fresh_twin) {
-                                compiler4_twin = fresh_twin;
-                            }
-                        }
+                        compiler4_twin = nil;
                     }
                 }
             }
@@ -1890,16 +1962,7 @@ void PipelineCache::TrimTransientMemory() {
                 std::unique_lock sync_lk{sync_compile4_mutex, std::try_to_lock};
                 if (sync_lk.owns_lock()) {
                     @autoreleasepool {
-                        if (id<MTLDevice> dev = instance.GetDevice()) {
-                            MTL4CompilerDescriptor* sync_desc =
-                                [[MTL4CompilerDescriptor alloc] init];
-                            sync_desc.label = @"AzaharMetal.PsoSyncCompiler4";
-                            NSError* cerr = nil;
-                            id fresh_sync = [dev newCompilerWithDescriptor:sync_desc error:&cerr];
-                            if (fresh_sync) {
-                                compiler4_sync = fresh_sync;
-                            }
-                        }
+                        compiler4_sync = nil;
                     }
                 }
             }
@@ -1907,17 +1970,7 @@ void PipelineCache::TrimTransientMemory() {
                 std::unique_lock lib_lk{compile_lib4_mutexes[slot], std::try_to_lock};
                 if (lib_lk.owns_lock()) {
                     @autoreleasepool {
-                        if (id<MTLDevice> dev = instance.GetDevice()) {
-                            MTL4CompilerDescriptor* lib_desc =
-                                [[MTL4CompilerDescriptor alloc] init];
-                            lib_desc.label = [NSString
-                                stringWithFormat:@"AzaharMetal.LibCompiler4.%zu", slot];
-                            NSError* cerr = nil;
-                            id fresh_lib = [dev newCompilerWithDescriptor:lib_desc error:&cerr];
-                            if (fresh_lib) {
-                                compiler4_libs[slot] = fresh_lib;
-                            }
-                        }
+                        compiler4_libs[slot] = nil;
                     }
                 }
             }
@@ -1983,6 +2036,16 @@ id<MTLLibrary> PipelineCache::CompileLibrary4(NSString* source, bool safe_math,
                 lib_lk = std::unique_lock<std::mutex>{compile_lib4_mutexes[slot]};
             }
         }
+        if (!compiler4_libs[slot]) {
+            if (id<MTLDevice> dev = instance.GetDevice()) {
+                MTL4CompilerDescriptor* lib_desc = [[MTL4CompilerDescriptor alloc] init];
+                lib_desc.label =
+                    [NSString stringWithFormat:@"AzaharMetal.LibCompiler4.%zu", slot];
+                NSError* cerr = nil;
+                compiler4_libs[slot] = [dev newCompilerWithDescriptor:lib_desc error:&cerr];
+            }
+        }
+        compiler4_arenas_dirty.store(true, std::memory_order_relaxed);
         id compiler_obj = compiler4_libs[slot] ? compiler4_libs[slot] : instance.GetCompiler4();
         id<MTL4Compiler> comp4 = (id<MTL4Compiler>)compiler_obj;
         if (!comp4) {
@@ -3128,8 +3191,7 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
             id<MTLRenderPipelineState> pso = nil;
             bool captured_new = false;
             bool missed_archive = false;
-            const bool fast_twin_lookup =
-                !should_capture && already_archived && topts != nil && compiler4_twin != nil;
+            const bool fast_twin_lookup = !should_capture && already_archived && topts != nil;
             if (is_async && !fast_twin_lookup) {
                 for (u32 s = 0;
                      s < 8u && high_prio_compile4_waiters.load(std::memory_order_acquire) > 0;
@@ -3143,11 +3205,13 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
                 // 50-100 ms cold compiles or serializer writes. If a foreground !is_async compile
                 // finds compile4_mutex held by a background worker, fall back immediately to the
                 // dedicated non-capturing compiler4_sync instead of stalling EmuThread.
+                // Lock order: compile4_mutex -> sync_compile4_mutex -> archive_lookup4_mutex.
                 std::unique_lock<std::mutex> c4_lk;
                 std::unique_lock<std::mutex> sync_lk;
+                std::unique_lock<std::mutex> twin_lk;
                 bool used_sync_fallback = false;
                 if (fast_twin_lookup) {
-                    c4_lk = std::unique_lock<std::mutex>{archive_lookup4_mutex};
+                    twin_lk = std::unique_lock<std::mutex>{archive_lookup4_mutex};
                 } else if (!is_async) {
                     c4_lk = std::unique_lock<std::mutex>{compile4_mutex, std::try_to_lock};
                     if (!c4_lk.owns_lock()) {
@@ -3163,14 +3227,41 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
                 }
                 const bool capturing = (!used_sync_fallback && should_capture &&
                                         cap_lk.owns_lock() && compiler4_capturing);
-                id comp_obj = used_sync_fallback
-                                  ? (compiler4_sync ? compiler4_sync : instance.GetCompiler4())
-                                  : (capturing ? compiler4_capturing
-                                               : (compiler4_twin ? compiler4_twin
-                                                                 : instance.GetCompiler4()));
+                id comp_obj = nil;
+                if (used_sync_fallback) {
+                    if (!compiler4_sync) {
+                        if (id<MTLDevice> dev = instance.GetDevice()) {
+                            MTL4CompilerDescriptor* sync_desc =
+                                [[MTL4CompilerDescriptor alloc] init];
+                            sync_desc.label = @"AzaharMetal.PsoSyncCompiler4";
+                            NSError* cerr = nil;
+                            compiler4_sync =
+                                [dev newCompilerWithDescriptor:sync_desc error:&cerr];
+                        }
+                    }
+                    comp_obj = compiler4_sync ? compiler4_sync : instance.GetCompiler4();
+                } else if (capturing) {
+                    comp_obj = compiler4_capturing;
+                } else {
+                    if (!twin_lk.owns_lock()) {
+                        twin_lk = std::unique_lock<std::mutex>{archive_lookup4_mutex};
+                    }
+                    if (!compiler4_twin) {
+                        if (id<MTLDevice> dev = instance.GetDevice()) {
+                            MTL4CompilerDescriptor* twin_desc =
+                                [[MTL4CompilerDescriptor alloc] init];
+                            twin_desc.label = @"AzaharMetal.PsoTwinCompiler4";
+                            NSError* cerr = nil;
+                            compiler4_twin =
+                                [dev newCompilerWithDescriptor:twin_desc error:&cerr];
+                        }
+                    }
+                    comp_obj = compiler4_twin ? compiler4_twin : instance.GetCompiler4();
+                }
                 if (!comp_obj) {
                     return nil;
                 }
+                compiler4_arenas_dirty.store(true, std::memory_order_relaxed);
 
                 if (!fast_twin_lookup && !used_sync_fallback) {
                     u32 max_vtx_off = 0;

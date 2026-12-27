@@ -412,6 +412,7 @@ private:
     std::atomic<bool> manifest_dirty{false};
     std::atomic<u64> archive_dirty_count{0};
     std::atomic<bool> archive_save_queued{false};
+    std::atomic<bool> compiler4_arenas_dirty{false};
     std::atomic<u64> last_prewarm_render_passes{0};
     std::atomic<u32> high_prio_compile4_waiters{0};
     static constexpr u32 kMaxArchiveShards = 16u;
@@ -419,6 +420,7 @@ private:
     u64 last_saved_dirty_count{0};
     u32 frames_since_archive_add{0};
     u32 burst_frames_since_save{0};
+    u32 idle_trim_frames{0};
     u32 fallback_builds_this_frame{0};
     std::string active_write_shard_path;
     std::unordered_set<u64> archived_pso_keys;
