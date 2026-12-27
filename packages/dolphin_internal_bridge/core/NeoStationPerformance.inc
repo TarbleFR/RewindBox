@@ -11,6 +11,12 @@ void SnapshotSeg75CirProbe(uint64_t* out_u64_36);
 std::string BuildSeg75CirEmitSummary();
 }
 
+namespace Metal
+{
+// TEMP PROBE Seg75 - remove cleanly after next physical iPhone capture.
+void SnapshotSeg75MetalProbe(uint64_t* out_u64_6);
+}
+
 #pragma GCC visibility push(default)
 extern "C" void neostation_dolphin_present_metrics_snapshot(double* presented_fps,
                                                             double* interpolated_fps,
