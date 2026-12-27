@@ -2212,126 +2212,186 @@ bool RasterizerMetal::ResolvePrimaryColorAlpha(bool accelerate, u8& out_lo, u8& 
     key ^= key >> 33u;
     key *= 0xFF51AFD7ED558CCDULL;
     key ^= key >> 33u;
-    VSAlphaExprCacheEntry& ce = vs_alpha_expr_cache[static_cast<std::size_t>(key % VSAlphaCacheSize)];
+    VSAlphaCacheEntry& ce = vs_alpha_cache[static_cast<std::size_t>(key % VSAlphaCacheSize)];
 
-    if (!ce.valid || ce.vs_hash != vs_hash || ce.main_offset != cmap.main_offset ||
-        ce.b_mask != b_mask || ce.varying_mask != var_mask || ce.out_reg != cmap.out_reg ||
-        ce.out_comp != cmap.out_comp) {
-        using nihstro::Instruction;
-        using nihstro::OpCode;
-        using nihstro::RegisterType;
-        using nihstro::SourceRegister;
-        using nihstro::SwizzlePattern;
+    using nihstro::Instruction;
+    using nihstro::OpCode;
+    using nihstro::RegisterType;
+    using nihstro::SourceRegister;
+    using nihstro::SwizzlePattern;
 
-        const auto& code = pica.vs_setup.GetProgramCode();
-        const auto& swizzles = pica.vs_setup.GetSwizzleData();
-        const u32 code_size = static_cast<u32>(code.size());
+    const auto& code = pica.vs_setup.GetProgramCode();
+    const auto& swizzles = pica.vs_setup.GetSwizzleData();
+    const u32 code_size = static_cast<u32>(code.size());
 
-        auto make_const = [](f32 v) noexcept -> VSScalarExpr {
-            VSScalarExpr e{};
-            e.kind = VSScalarExpr::Kind::Atom;
-            e.a.kind = VSScalarAtom::Kind::Const;
-            e.a.value = v;
-            return e;
-        };
-        auto make_unknown = []() noexcept -> VSScalarExpr {
-            VSScalarExpr e{};
-            e.kind = VSScalarExpr::Kind::Unknown;
-            return e;
-        };
-        auto negate_expr = [&](const VSScalarExpr& e) noexcept -> VSScalarExpr {
-            if (e.kind != VSScalarExpr::Kind::Atom) {
-                return make_unknown();
+    auto sel_comp = [](u32 s_idx, const SwizzlePattern& swz, int c) noexcept -> u32 {
+        SwizzlePattern::Selector sel = SwizzlePattern::Selector::x;
+        if (s_idx == 1u) sel = swz.GetSelectorSrc1(c);
+        else if (s_idx == 2u) sel = swz.GetSelectorSrc2(c);
+        else sel = swz.GetSelectorSrc3(c);
+        switch (sel) {
+        case SwizzlePattern::Selector::x: return 0u;
+        case SwizzlePattern::Selector::y: return 1u;
+        case SwizzlePattern::Selector::z: return 2u;
+        case SwizzlePattern::Selector::w: return 3u;
+        default: return 0u;
+        }
+    };
+
+    constexpr u32 kMaxSteps = 1024u;
+    constexpr u32 kMaxDepth = 4u;
+
+    auto walk_dynamic_range = [&](auto&& self, u32 begin, u32 end, u32 depth, u32& steps,
+                                  auto&& invalidate_fn) noexcept -> bool {
+        if (depth > kMaxDepth || begin > end || end > code_size) {
+            return false;
+        }
+        u32 q = begin;
+        while (q < end) {
+            if (++steps > kMaxSteps) {
+                return false;
             }
-            VSScalarExpr r = e;
-            if (r.a.kind == VSScalarAtom::Kind::Const) {
-                r.a.value = -r.a.value;
-            } else {
-                r.a.neg ^= 1u;
+            const Instruction qi = {code[q]};
+            const auto qop = qi.opcode.Value();
+            const auto qinfo = qop.GetInfo();
+            if (qinfo.type == OpCode::Type::Arithmetic) {
+                const auto qeff = qop.EffectiveOpCode();
+                if (qeff == OpCode::Id::CMP || qeff == OpCode::Id::MOVA) {
+                    ++q;
+                    continue;
+                }
+                const u32 swz_idx = qi.common.operand_desc_id;
+                if (swz_idx >= swizzles.size()) return false;
+                if (!invalidate_fn(qi.common.dest.Value(), SwizzlePattern{swizzles[swz_idx]})) {
+                    return false;
+                }
+                ++q;
+                continue;
             }
-            return r;
-        };
-        auto is_const = [](const VSScalarExpr& e) noexcept -> bool {
-            return e.kind == VSScalarExpr::Kind::Atom &&
-                   e.a.kind == VSScalarAtom::Kind::Const;
-        };
-        auto is_atom = [](const VSScalarExpr& e) noexcept -> bool {
-            return e.kind == VSScalarExpr::Kind::Atom;
-        };
-
-        std::array<std::array<VSScalarExpr, 4>, 16> tmp{};
-        std::array<std::array<VSScalarExpr, 4>, 16> out_regs{};
-        for (u32 r = 0; r < 16u; ++r) {
-            for (u32 c = 0; c < 4u; ++c) {
-                tmp[r][c] = make_const(0.0f);
-                out_regs[r][c] = make_const(c == 3u ? 1.0f : 0.0f);
+            if (qinfo.type == OpCode::Type::MultiplyAdd) {
+                const u32 swz_idx = qi.mad.operand_desc_id;
+                if (swz_idx >= swizzles.size()) return false;
+                if (!invalidate_fn(qi.mad.dest.Value(), SwizzlePattern{swizzles[swz_idx]})) {
+                    return false;
+                }
+                ++q;
+                continue;
+            }
+            switch (qop) {
+            case OpCode::Id::NOP:
+                ++q;
+                break;
+            case OpCode::Id::CALL:
+            case OpCode::Id::CALLU:
+            case OpCode::Id::CALLC: {
+                const u32 b = qi.flow_control.dest_offset;
+                const u32 len = qi.flow_control.num_instructions;
+                if (b > code_size || len > code_size - b) return false;
+                if (!self(self, b, b + len, depth + 1u, steps, invalidate_fn)) return false;
+                ++q;
+                break;
+            }
+            case OpCode::Id::IFU:
+            case OpCode::Id::IFC: {
+                const u32 qd = qi.flow_control.dest_offset;
+                const u32 qlen = qi.flow_control.num_instructions;
+                if (qd <= q || qd > end || qlen > end - qd) return false;
+                if (!self(self, q + 1u, qd, depth + 1u, steps, invalidate_fn)) return false;
+                if (qlen != 0u &&
+                    !self(self, qd, qd + qlen, depth + 1u, steps, invalidate_fn)) {
+                    return false;
+                }
+                q = qd + qlen;
+                break;
+            }
+            case OpCode::Id::LOOP: {
+                const u32 qd = qi.flow_control.dest_offset;
+                if (qd < q || qd >= end) return false;
+                if (!self(self, q + 1u, qd + 1u, depth + 1u, steps, invalidate_fn)) return false;
+                q = qd + 1u;
+                break;
+            }
+            case OpCode::Id::JMPU:
+            case OpCode::Id::JMPC: {
+                const u32 qd = qi.flow_control.dest_offset;
+                if (qd <= q || qd > end) return false;
+                ++q;
+                break;
+            }
+            default:
+                return false;
             }
         }
+        return true;
+    };
 
-        auto sel_comp = [](u32 s_idx, const SwizzlePattern& swz, int c) noexcept -> u32 {
-            SwizzlePattern::Selector sel = SwizzlePattern::Selector::x;
-            if (s_idx == 1u) sel = swz.GetSelectorSrc1(c);
-            else if (s_idx == 2u) sel = swz.GetSelectorSrc2(c);
-            else sel = swz.GetSelectorSrc3(c);
-            switch (sel) {
-            case SwizzlePattern::Selector::x: return 0u;
-            case SwizzlePattern::Selector::y: return 1u;
-            case SwizzlePattern::Selector::z: return 2u;
-            case SwizzlePattern::Selector::w: return 3u;
-            default: return 0u;
+    // Phase 1: taint analysis on cache miss
+    if (ce.state == VSAlphaCacheEntry::State::Invalid || ce.vs_hash != vs_hash ||
+        ce.main_offset != cmap.main_offset || ce.b_mask != b_mask ||
+        ce.varying_mask != var_mask || ce.out_reg != cmap.out_reg ||
+        ce.out_comp != cmap.out_comp) {
+        struct Taint {
+            bool unif{true};
+            u64 f_lo{0};
+            u32 f_hi{0};
+            u16 fix{0};
+        };
+        auto merge_taint = [](const Taint& a, const Taint& b) noexcept -> Taint {
+            if (!a.unif || !b.unif) {
+                return Taint{false, 0u, 0u, 0u};
             }
+            return Taint{true, a.f_lo | b.f_lo, a.f_hi | b.f_hi,
+                         static_cast<u16>(a.fix | b.fix)};
         };
 
-        auto read_src_expr = [&](const SourceRegister& src_reg, u32 addr_idx,
-                                 const SwizzlePattern& swz, u32 s_idx,
-                                 bool neg) noexcept -> std::array<VSScalarExpr, 4> {
-            std::array<VSScalarExpr, 4> r{};
+        std::array<std::array<Taint, 4>, 16> tmp{};
+        std::array<std::array<Taint, 4>, 16> out_regs{};
+
+        auto read_src_taint = [&](const SourceRegister& src_reg, u32 addr_idx,
+                                  const SwizzlePattern& swz,
+                                  u32 s_idx) noexcept -> std::array<Taint, 4> {
+            std::array<Taint, 4> r{};
             if (addr_idx != 0u) {
-                r.fill(make_unknown());
+                r.fill(Taint{false, 0u, 0u, 0u});
                 return r;
             }
             const u32 idx = static_cast<u32>(src_reg.GetIndex());
             const auto rtype = src_reg.GetRegisterType();
             for (int c = 0; c < 4; ++c) {
                 const u32 sc = sel_comp(s_idx, swz, c);
-                VSScalarExpr e = make_unknown();
                 switch (rtype) {
                 case RegisterType::Input:
                     if (idx < 16u && (var_mask & static_cast<u16>(1u << idx)) == 0u) {
-                        e.kind = VSScalarExpr::Kind::Atom;
-                        e.a.kind = VSScalarAtom::Kind::FixedAttr;
-                        e.a.reg = static_cast<u8>(idx);
-                        e.a.comp = static_cast<u8>(sc);
-                        e.a.neg = neg ? 1u : 0u;
+                        r[c] = Taint{true, 0u, 0u, static_cast<u16>(1u << idx)};
+                    } else {
+                        r[c] = Taint{false, 0u, 0u, 0u};
                     }
                     break;
                 case RegisterType::FloatUniform:
-                    if (idx < 96u) {
-                        e.kind = VSScalarExpr::Kind::Atom;
-                        e.a.kind = VSScalarAtom::Kind::Uniform;
-                        e.a.reg = static_cast<u8>(idx);
-                        e.a.comp = static_cast<u8>(sc);
-                        e.a.neg = neg ? 1u : 0u;
+                    if (idx < 64u) {
+                        r[c] = Taint{true, 1ULL << idx, 0u, 0u};
+                    } else if (idx < 96u) {
+                        r[c] = Taint{true, 0u, 1u << (idx - 64u), 0u};
+                    } else {
+                        r[c] = Taint{false, 0u, 0u, 0u};
                     }
                     break;
                 case RegisterType::Temporary:
-                    if (idx < 16u) {
-                        e = neg ? negate_expr(tmp[idx][sc]) : tmp[idx][sc];
-                    }
+                    r[c] = (idx < 16u) ? tmp[idx][sc] : Taint{false, 0u, 0u, 0u};
                     break;
                 default:
-                    e = make_unknown();
+                    r[c] = Taint{false, 0u, 0u, 0u};
                     break;
                 }
-                r[c] = e;
             }
             return r;
         };
 
-        auto write_dest = [&](const nihstro::DestRegister& dest_reg, const SwizzlePattern& swz,
-                              const std::array<VSScalarExpr, 4>& val) noexcept -> bool {
+        auto write_dest_taint = [&](const nihstro::DestRegister& dest_reg,
+                                    const SwizzlePattern& swz,
+                                    const std::array<Taint, 4>& val) noexcept -> bool {
             const u32 idx = static_cast<u32>(dest_reg.GetIndex());
-            std::array<VSScalarExpr, 4>* dst = nullptr;
+            std::array<Taint, 4>* dst = nullptr;
             switch (dest_reg.GetRegisterType()) {
             case RegisterType::Output:
                 if (idx >= 16u) return false;
@@ -2352,48 +2412,15 @@ bool RasterizerMetal::ResolvePrimaryColorAlpha(bool accelerate, u8& out_lo, u8& 
             return true;
         };
 
-        auto invalidate_dest = [&](const nihstro::DestRegister& dest_reg,
-                                   const SwizzlePattern& swz) noexcept -> bool {
-            std::array<VSScalarExpr, 4> unk{};
-            unk.fill(make_unknown());
-            return write_dest(dest_reg, swz, unk);
-        };
-
-        auto combine_bin = [&](OpCode::Id eff, const VSScalarExpr& s1,
-                               const VSScalarExpr& s2) noexcept -> VSScalarExpr {
-            if (is_const(s1) && is_const(s2)) {
-                f32 v = 0.0f;
-                switch (eff) {
-                case OpCode::Id::MUL: v = s1.a.value * s2.a.value; break;
-                case OpCode::Id::ADD: v = s1.a.value + s2.a.value; break;
-                case OpCode::Id::MIN: v = (s1.a.value < s2.a.value) ? s1.a.value : s2.a.value; break;
-                case OpCode::Id::MAX: v = (s1.a.value > s2.a.value) ? s1.a.value : s2.a.value; break;
-                default: return make_unknown();
-                }
-                return std::isfinite(v) ? make_const(v) : make_unknown();
-            }
-            if (is_atom(s1) && is_atom(s2)) {
-                VSScalarExpr r{};
-                switch (eff) {
-                case OpCode::Id::MUL: r.kind = VSScalarExpr::Kind::Mul; break;
-                case OpCode::Id::ADD: r.kind = VSScalarExpr::Kind::Add; break;
-                case OpCode::Id::MIN: r.kind = VSScalarExpr::Kind::Min; break;
-                case OpCode::Id::MAX: r.kind = VSScalarExpr::Kind::Max; break;
-                default: return make_unknown();
-                }
-                r.a = s1.a;
-                r.b = s2.a;
-                return r;
-            }
-            return make_unknown();
+        auto invalidate_taint = [&](const nihstro::DestRegister& dest_reg,
+                                    const SwizzlePattern& swz) noexcept -> bool {
+            std::array<Taint, 4> dyn{};
+            dyn.fill(Taint{false, 0u, 0u, 0u});
+            return write_dest_taint(dest_reg, swz, dyn);
         };
 
         u32 steps = 0;
-        constexpr u32 kMaxSteps = 512u;
-        constexpr u32 kMaxDepth = 4u;
-
-        // Return codes: 0 = continue/return, 1 = END, -1 = bail (unknown)
-        auto exec_range = [&](auto&& self, u32 begin, u32 end, u32 depth) noexcept -> int {
+        auto exec_taint = [&](auto&& self, u32 begin, u32 end, u32 depth) noexcept -> int {
             if (depth > kMaxDepth || begin > end || end > code_size) {
                 return -1;
             }
@@ -2415,31 +2442,72 @@ bool RasterizerMetal::ResolvePrimaryColorAlpha(bool accelerate, u8& out_lo, u8& 
                         ++pc;
                         continue;
                     }
-                    std::array<VSScalarExpr, 4> res{};
-                    res.fill(make_unknown());
-                    if (eff == OpCode::Id::MOV) {
-                        const bool inv = (info.subtype & OpCode::Info::SrcInversed) != 0;
-                        res = read_src_expr(instr.common.GetSrc1(inv),
-                                            !inv ? instr.common.address_register_index : 0u, swz,
-                                            1u, swz.negate_src1);
-                    } else if (eff == OpCode::Id::MUL || eff == OpCode::Id::ADD ||
-                               eff == OpCode::Id::MIN || eff == OpCode::Id::MAX) {
-                        const bool inv = (info.subtype & OpCode::Info::SrcInversed) != 0;
-                        const auto s1 = read_src_expr(
-                            instr.common.GetSrc1(inv),
-                            !inv ? instr.common.address_register_index : 0u, swz, 1u,
-                            swz.negate_src1);
-                        const auto s2 = read_src_expr(
-                            instr.common.GetSrc2(inv),
-                            inv ? instr.common.address_register_index : 0u, swz, 2u,
-                            swz.negate_src2);
-                        for (int c = 0; c < 4; ++c) {
-                            if (swz.DestComponentEnabled(c)) {
-                                res[c] = combine_bin(eff, s1[c], s2[c]);
-                            }
-                        }
+                    const bool inv = (info.subtype & OpCode::Info::SrcInversed) != 0;
+                    std::array<Taint, 4> res{};
+                    res.fill(Taint{false, 0u, 0u, 0u});
+                    switch (eff) {
+                    case OpCode::Id::MOV:
+                    case OpCode::Id::FLR:
+                        res = read_src_taint(instr.common.GetSrc1(inv),
+                                             !inv ? instr.common.address_register_index : 0u, swz,
+                                             1u);
+                        break;
+                    case OpCode::Id::RCP:
+                    case OpCode::Id::RSQ:
+                    case OpCode::Id::EX2:
+                    case OpCode::Id::LG2: {
+                        const auto s1 =
+                            read_src_taint(instr.common.GetSrc1(inv),
+                                           !inv ? instr.common.address_register_index : 0u, swz,
+                                           1u);
+                        res.fill(s1[0]);
+                        break;
                     }
-                    if (!write_dest(instr.common.dest.Value(), swz, res)) {
+                    case OpCode::Id::ADD:
+                    case OpCode::Id::MUL:
+                    case OpCode::Id::MIN:
+                    case OpCode::Id::MAX:
+                    case OpCode::Id::SGE:
+                    case OpCode::Id::SGEI:
+                    case OpCode::Id::SLT:
+                    case OpCode::Id::SLTI: {
+                        const auto s1 =
+                            read_src_taint(instr.common.GetSrc1(inv),
+                                           !inv ? instr.common.address_register_index : 0u, swz,
+                                           1u);
+                        const auto s2 =
+                            read_src_taint(instr.common.GetSrc2(inv),
+                                           inv ? instr.common.address_register_index : 0u, swz,
+                                           2u);
+                        for (int c = 0; c < 4; ++c) {
+                            res[c] = merge_taint(s1[c], s2[c]);
+                        }
+                        break;
+                    }
+                    case OpCode::Id::DP3:
+                    case OpCode::Id::DP4:
+                    case OpCode::Id::DPH:
+                    case OpCode::Id::DPHI: {
+                        const auto s1 =
+                            read_src_taint(instr.common.GetSrc1(inv),
+                                           !inv ? instr.common.address_register_index : 0u, swz,
+                                           1u);
+                        const auto s2 =
+                            read_src_taint(instr.common.GetSrc2(inv),
+                                           inv ? instr.common.address_register_index : 0u, swz,
+                                           2u);
+                        const int n1 = (eff == OpCode::Id::DP4) ? 4 : 3;
+                        const int n2 = (eff == OpCode::Id::DP3) ? 3 : 4;
+                        Taint acc{true, 0u, 0u, 0u};
+                        for (int c = 0; c < n1; ++c) acc = merge_taint(acc, s1[c]);
+                        for (int c = 0; c < n2; ++c) acc = merge_taint(acc, s2[c]);
+                        res.fill(acc);
+                        break;
+                    }
+                    default:
+                        break;
+                    }
+                    if (!write_dest_taint(instr.common.dest.Value(), swz, res)) {
                         return -1;
                     }
                     ++pc;
@@ -2451,31 +2519,18 @@ bool RasterizerMetal::ResolvePrimaryColorAlpha(bool accelerate, u8& out_lo, u8& 
                     if (swz_idx >= swizzles.size()) return -1;
                     const SwizzlePattern swz = {swizzles[swz_idx]};
                     const bool inv = (op.EffectiveOpCode() == OpCode::Id::MADI);
-                    const auto s1 = read_src_expr(instr.mad.GetSrc1(inv), 0u, swz, 1u,
-                                                  swz.negate_src1);
-                    const auto s2 = read_src_expr(
+                    const auto s1 = read_src_taint(instr.mad.GetSrc1(inv), 0u, swz, 1u);
+                    const auto s2 = read_src_taint(
                         instr.mad.GetSrc2(inv), !inv ? instr.mad.address_register_index : 0u, swz,
-                        2u, swz.negate_src2);
-                    const auto s3 = read_src_expr(
+                        2u);
+                    const auto s3 = read_src_taint(
                         instr.mad.GetSrc3(inv), inv ? instr.mad.address_register_index : 0u, swz,
-                        3u, swz.negate_src3);
-                    std::array<VSScalarExpr, 4> res{};
-                    res.fill(make_unknown());
+                        3u);
+                    std::array<Taint, 4> res{};
                     for (int c = 0; c < 4; ++c) {
-                        if (!swz.DestComponentEnabled(c)) {
-                            continue;
-                        }
-                        if (is_const(s1[c]) && is_const(s2[c]) && is_const(s3[c])) {
-                            const f32 v = std::fma(s1[c].a.value, s2[c].a.value, s3[c].a.value);
-                            res[c] = std::isfinite(v) ? make_const(v) : make_unknown();
-                        } else if (is_atom(s1[c]) && is_atom(s2[c]) && is_atom(s3[c])) {
-                            res[c].kind = VSScalarExpr::Kind::Mad;
-                            res[c].a = s1[c].a;
-                            res[c].b = s2[c].a;
-                            res[c].c = s3[c].a;
-                        }
+                        res[c] = merge_taint(merge_taint(s1[c], s2[c]), s3[c]);
                     }
-                    if (!write_dest(instr.mad.dest.Value(), swz, res)) {
+                    if (!write_dest_taint(instr.mad.dest.Value(), swz, res)) {
                         return -1;
                     }
                     ++pc;
@@ -2506,6 +2561,17 @@ bool RasterizerMetal::ResolvePrimaryColorAlpha(bool accelerate, u8& out_lo, u8& 
                         if (b > code_size || len > code_size - b) return -1;
                         const int rc = self(self, b, b + len, depth + 1u);
                         if (rc != 0) return rc;
+                    }
+                    ++pc;
+                    break;
+                }
+                case OpCode::Id::CALLC: {
+                    const u32 b = instr.flow_control.dest_offset;
+                    const u32 len = instr.flow_control.num_instructions;
+                    if (b > code_size || len > code_size - b) return -1;
+                    if (!walk_dynamic_range(walk_dynamic_range, b, b + len, depth + 1u, steps,
+                                            invalidate_taint)) {
+                        return -1;
                     }
                     ++pc;
                     break;
@@ -2542,6 +2608,16 @@ bool RasterizerMetal::ResolvePrimaryColorAlpha(bool accelerate, u8& out_lo, u8& 
                     }
                     break;
                 }
+                case OpCode::Id::JMPC: {
+                    const u32 dest_off = instr.flow_control.dest_offset;
+                    if (dest_off <= pc || dest_off > end) return -1;
+                    if (!walk_dynamic_range(walk_dynamic_range, pc + 1u, dest_off, depth + 1u,
+                                            steps, invalidate_taint)) {
+                        return -1;
+                    }
+                    pc = dest_off;
+                    break;
+                }
                 case OpCode::Id::IFC:
                 case OpCode::Id::LOOP: {
                     u32 body_begin = pc + 1u;
@@ -2560,40 +2636,9 @@ bool RasterizerMetal::ResolvePrimaryColorAlpha(bool accelerate, u8& out_lo, u8& 
                         }
                         body_end = dest_off + 1u;
                     }
-                    for (u32 q = body_begin; q < body_end; ++q) {
-                        if (++steps > kMaxSteps) return -1;
-                        const Instruction qi = {code[q]};
-                        const auto qop = qi.opcode.Value();
-                        const auto qinfo = qop.GetInfo();
-                        if (qinfo.type == OpCode::Type::Arithmetic) {
-                            const auto qeff = qop.EffectiveOpCode();
-                            if (qeff == OpCode::Id::CMP || qeff == OpCode::Id::MOVA) {
-                                continue;
-                            }
-                            const u32 swz_idx = qi.common.operand_desc_id;
-                            if (swz_idx >= swizzles.size()) return -1;
-                            if (!invalidate_dest(qi.common.dest.Value(),
-                                                 SwizzlePattern{swizzles[swz_idx]})) {
-                                return -1;
-                            }
-                        } else if (qinfo.type == OpCode::Type::MultiplyAdd) {
-                            const u32 swz_idx = qi.mad.operand_desc_id;
-                            if (swz_idx >= swizzles.size()) return -1;
-                            if (!invalidate_dest(qi.mad.dest.Value(),
-                                                 SwizzlePattern{swizzles[swz_idx]})) {
-                                return -1;
-                            }
-                        } else if (qop == OpCode::Id::NOP) {
-                            continue;
-                        } else if (qop == OpCode::Id::IFU || qop == OpCode::Id::IFC) {
-                            const u32 qd = qi.flow_control.dest_offset;
-                            const u32 qlen = qi.flow_control.num_instructions;
-                            if (qd <= q || qd > body_end || qlen > body_end - qd) {
-                                return -1;
-                            }
-                        } else {
-                            return -1;
-                        }
+                    if (!walk_dynamic_range(walk_dynamic_range, body_begin, body_end, depth + 1u,
+                                            steps, invalidate_taint)) {
+                        return -1;
                     }
                     pc = body_end;
                     break;
@@ -2611,80 +2656,431 @@ bool RasterizerMetal::ResolvePrimaryColorAlpha(bool accelerate, u8& out_lo, u8& 
         ce.varying_mask = var_mask;
         ce.out_reg = cmap.out_reg;
         ce.out_comp = cmap.out_comp;
-        ce.valid = true;
-        if (exec_range(exec_range, cmap.main_offset, code_size, 0u) == 1) {
-            ce.expr = out_regs[cmap.out_reg][cmap.out_comp];
+        ce.has_cached_val = false;
+        ce.used_f_lo = 0u;
+        ce.used_f_hi = 0u;
+        ce.used_fix_mask = 0u;
+        const int rc = exec_taint(exec_taint, cmap.main_offset, code_size, 0u);
+        if (rc == 1 && out_regs[cmap.out_reg][cmap.out_comp].unif) {
+            const Taint& t = out_regs[cmap.out_reg][cmap.out_comp];
+            ce.state = VSAlphaCacheEntry::State::Uniform;
+            ce.used_f_lo = t.f_lo;
+            ce.used_f_hi = t.f_hi;
+            ce.used_fix_mask = t.fix;
         } else {
-            ce.expr = make_unknown();
+            ce.state = VSAlphaCacheEntry::State::Dynamic;
         }
     }
 
-    if (ce.expr.kind == VSScalarExpr::Kind::Unknown) {
+    if (ce.state != VSAlphaCacheEntry::State::Uniform) {
         return false;
     }
 
-    auto eval_atom = [&](const VSScalarAtom& a, f32& out_v) noexcept -> bool {
-        f32 v = 0.0f;
-        switch (a.kind) {
-        case VSScalarAtom::Kind::Const:
-            v = a.value;
+    // Phase 2: hot-path value hash check over referenced uniforms / fixed attributes only
+    u64 val_hash = 14695981039346656037ULL;
+    auto mix_f4 = [&](const f32* v) noexcept {
+        u32 bits[4];
+        std::memcpy(bits, v, sizeof(bits));
+        for (int c = 0; c < 4; ++c) {
+            val_hash ^= static_cast<u64>(bits[c]);
+            val_hash *= 1099511628211ULL;
+        }
+    };
+    {
+        u64 m_lo = ce.used_f_lo;
+        while (m_lo != 0u) {
+            const u32 r = static_cast<u32>(__builtin_ctzll(m_lo));
+            m_lo &= (m_lo - 1ULL);
+            mix_f4(raw_pica.f[r]);
+        }
+        u32 m_hi = ce.used_f_hi;
+        while (m_hi != 0u) {
+            const u32 r = 64u + static_cast<u32>(__builtin_ctz(m_hi));
+            m_hi &= (m_hi - 1u);
+            mix_f4(raw_pica.f[r]);
+        }
+        u32 m_fix = ce.used_fix_mask;
+        while (m_fix != 0u) {
+            const u32 r = static_cast<u32>(__builtin_ctz(m_fix));
+            m_fix &= (m_fix - 1u);
+            mix_f4(fixed_vs_attrs[r].data());
+        }
+    }
+    if (ce.has_cached_val && ce.cached_val_hash == val_hash) {
+        out_lo = ce.cached_lo;
+        out_hi = ce.cached_hi;
+        return true;
+    }
+
+    // Concrete evaluator for cache miss on referenced uniform values
+    struct Val {
+        f32 v{0.0f};
+        bool ok{false};
+    };
+    std::array<std::array<Val, 4>, 16> val_tmp{};
+    std::array<std::array<Val, 4>, 16> val_out{};
+    for (u32 r = 0; r < 16u; ++r) {
+        for (u32 c = 0; c < 4u; ++c) {
+            val_tmp[r][c] = Val{0.0f, true};
+            val_out[r][c] = Val{c == 3u ? 1.0f : 0.0f, true};
+        }
+    }
+
+    auto read_src_val = [&](const SourceRegister& src_reg, u32 addr_idx,
+                            const SwizzlePattern& swz, u32 s_idx,
+                            bool neg) noexcept -> std::array<Val, 4> {
+        std::array<Val, 4> r{};
+        if (addr_idx != 0u) {
+            return r;
+        }
+        const u32 idx = static_cast<u32>(src_reg.GetIndex());
+        const auto rtype = src_reg.GetRegisterType();
+        for (int c = 0; c < 4; ++c) {
+            const u32 sc = sel_comp(s_idx, swz, c);
+            Val e{};
+            switch (rtype) {
+            case RegisterType::Input:
+                if (idx < 16u && (var_mask & static_cast<u16>(1u << idx)) == 0u) {
+                    const f32 fv = fixed_vs_attrs[idx][sc];
+                    e = Val{neg ? -fv : fv, std::isfinite(fv)};
+                }
+                break;
+            case RegisterType::FloatUniform:
+                if (idx < 96u) {
+                    const f32 fv = raw_pica.f[idx][sc];
+                    e = Val{neg ? -fv : fv, std::isfinite(fv)};
+                }
+                break;
+            case RegisterType::Temporary:
+                if (idx < 16u) {
+                    e = val_tmp[idx][sc];
+                    if (neg && e.ok) {
+                        e.v = -e.v;
+                    }
+                }
+                break;
+            default:
+                break;
+            }
+            r[c] = e;
+        }
+        return r;
+    };
+
+    auto write_dest_val = [&](const nihstro::DestRegister& dest_reg, const SwizzlePattern& swz,
+                              const std::array<Val, 4>& v) noexcept -> bool {
+        const u32 idx = static_cast<u32>(dest_reg.GetIndex());
+        std::array<Val, 4>* dst = nullptr;
+        switch (dest_reg.GetRegisterType()) {
+        case RegisterType::Output:
+            if (idx >= 16u) return false;
+            dst = &val_out[idx];
             break;
-        case VSScalarAtom::Kind::Uniform:
-            if (a.reg >= 96u || a.comp >= 4u) return false;
-            v = raw_pica.f[a.reg][a.comp];
-            break;
-        case VSScalarAtom::Kind::FixedAttr:
-            if (a.reg >= 16u || a.comp >= 4u) return false;
-            v = fixed_vs_attrs[a.reg][a.comp];
+        case RegisterType::Temporary:
+            if (idx >= 16u) return false;
+            dst = &val_tmp[idx];
             break;
         default:
             return false;
         }
-        if (a.neg != 0u) {
-            v = -v;
+        for (int c = 0; c < 4; ++c) {
+            if (swz.DestComponentEnabled(c)) {
+                (*dst)[c] = (v[c].ok && std::isfinite(v[c].v)) ? v[c] : Val{0.0f, false};
+            }
         }
-        if (!std::isfinite(v)) {
-            return false;
-        }
-        out_v = v;
         return true;
     };
 
-    f32 va = 0.0f;
-    f32 vb = 0.0f;
-    f32 vc = 0.0f;
-    if (!eval_atom(ce.expr.a, va)) return false;
-    f32 res = va;
-    switch (ce.expr.kind) {
-    case VSScalarExpr::Kind::Atom:
-        break;
-    case VSScalarExpr::Kind::Mul:
-        if (!eval_atom(ce.expr.b, vb)) return false;
-        res = va * vb;
-        break;
-    case VSScalarExpr::Kind::Add:
-        if (!eval_atom(ce.expr.b, vb)) return false;
-        res = va + vb;
-        break;
-    case VSScalarExpr::Kind::Min:
-        if (!eval_atom(ce.expr.b, vb)) return false;
-        res = (va < vb) ? va : vb;
-        break;
-    case VSScalarExpr::Kind::Max:
-        if (!eval_atom(ce.expr.b, vb)) return false;
-        res = (va > vb) ? va : vb;
-        break;
-    case VSScalarExpr::Kind::Mad:
-        if (!eval_atom(ce.expr.b, vb) || !eval_atom(ce.expr.c, vc)) return false;
-        res = std::fma(va, vb, vc);
-        break;
-    default:
+    auto invalidate_val = [&](const nihstro::DestRegister& dest_reg,
+                              const SwizzlePattern& swz) noexcept -> bool {
+        std::array<Val, 4> inv_v{};
+        return write_dest_val(dest_reg, swz, inv_v);
+    };
+
+    auto pica_mul = [](const Val& a, const Val& b) noexcept -> Val {
+        if (!a.ok || !b.ok) return Val{0.0f, false};
+        const f32 p = a.v * b.v;
+        return std::isfinite(p) ? Val{p, true} : Val{0.0f, false};
+    };
+
+    u32 eval_steps = 0;
+    auto exec_eval = [&](auto&& self, u32 begin, u32 end, u32 depth) noexcept -> int {
+        if (depth > kMaxDepth || begin > end || end > code_size) {
+            return -1;
+        }
+        u32 pc = begin;
+        while (pc < end) {
+            if (++eval_steps > kMaxSteps) {
+                return -1;
+            }
+            const Instruction instr = {code[pc]};
+            const auto op = instr.opcode.Value();
+            const auto info = op.GetInfo();
+
+            if (info.type == OpCode::Type::Arithmetic) {
+                const u32 swz_idx = instr.common.operand_desc_id;
+                if (swz_idx >= swizzles.size()) return -1;
+                const SwizzlePattern swz = {swizzles[swz_idx]};
+                const auto eff = op.EffectiveOpCode();
+                if (eff == OpCode::Id::CMP || eff == OpCode::Id::MOVA) {
+                    ++pc;
+                    continue;
+                }
+                const bool inv = (info.subtype & OpCode::Info::SrcInversed) != 0;
+                const auto s1 = read_src_val(instr.common.GetSrc1(inv),
+                                             !inv ? instr.common.address_register_index : 0u, swz,
+                                             1u, swz.negate_src1);
+                std::array<Val, 4> res{};
+                switch (eff) {
+                case OpCode::Id::MOV:
+                    res = s1;
+                    break;
+                case OpCode::Id::FLR:
+                    for (int c = 0; c < 4; ++c) {
+                        if (s1[c].ok) res[c] = Val{std::floor(s1[c].v), true};
+                    }
+                    break;
+                case OpCode::Id::RCP:
+                    if (s1[0].ok && s1[0].v != 0.0f) {
+                        const f32 rv = 1.0f / s1[0].v;
+                        if (std::isfinite(rv)) res.fill(Val{rv, true});
+                    }
+                    break;
+                case OpCode::Id::RSQ:
+                    if (s1[0].ok && s1[0].v > 0.0f) {
+                        const f32 rv = 1.0f / std::sqrt(s1[0].v);
+                        if (std::isfinite(rv)) res.fill(Val{rv, true});
+                    }
+                    break;
+                case OpCode::Id::EX2:
+                    if (s1[0].ok) {
+                        const f32 rv = std::exp2(s1[0].v);
+                        if (std::isfinite(rv)) res.fill(Val{rv, true});
+                    }
+                    break;
+                case OpCode::Id::LG2:
+                    if (s1[0].ok && s1[0].v > 0.0f) {
+                        const f32 rv = std::log2(s1[0].v);
+                        if (std::isfinite(rv)) res.fill(Val{rv, true});
+                    }
+                    break;
+                case OpCode::Id::ADD:
+                case OpCode::Id::MUL:
+                case OpCode::Id::MIN:
+                case OpCode::Id::MAX:
+                case OpCode::Id::SGE:
+                case OpCode::Id::SGEI:
+                case OpCode::Id::SLT:
+                case OpCode::Id::SLTI: {
+                    const auto s2 =
+                        read_src_val(instr.common.GetSrc2(inv),
+                                     inv ? instr.common.address_register_index : 0u, swz, 2u,
+                                     swz.negate_src2);
+                    for (int c = 0; c < 4; ++c) {
+                        if (!swz.DestComponentEnabled(c)) continue;
+                        if (!s1[c].ok || !s2[c].ok) continue;
+                        f32 rv = 0.0f;
+                        switch (eff) {
+                        case OpCode::Id::ADD: rv = s1[c].v + s2[c].v; break;
+                        case OpCode::Id::MUL: rv = s1[c].v * s2[c].v; break;
+                        case OpCode::Id::MIN: rv = (s1[c].v < s2[c].v) ? s1[c].v : s2[c].v; break;
+                        case OpCode::Id::MAX: rv = (s1[c].v > s2[c].v) ? s1[c].v : s2[c].v; break;
+                        case OpCode::Id::SGE:
+                        case OpCode::Id::SGEI: rv = (s1[c].v >= s2[c].v) ? 1.0f : 0.0f; break;
+                        case OpCode::Id::SLT:
+                        case OpCode::Id::SLTI: rv = (s1[c].v < s2[c].v) ? 1.0f : 0.0f; break;
+                        default: break;
+                        }
+                        if (std::isfinite(rv)) res[c] = Val{rv, true};
+                    }
+                    break;
+                }
+                case OpCode::Id::DP3:
+                case OpCode::Id::DP4:
+                case OpCode::Id::DPH:
+                case OpCode::Id::DPHI: {
+                    const auto s2 =
+                        read_src_val(instr.common.GetSrc2(inv),
+                                     inv ? instr.common.address_register_index : 0u, swz, 2u,
+                                     swz.negate_src2);
+                    const Val p0 = pica_mul(s1[0], s2[0]);
+                    const Val p1 = pica_mul(s1[1], s2[1]);
+                    const Val p2 = pica_mul(s1[2], s2[2]);
+                    if (p0.ok && p1.ok && p2.ok) {
+                        f32 d = p0.v + p1.v + p2.v;
+                        bool ok = true;
+                        if (eff == OpCode::Id::DP4) {
+                            const Val p3 = pica_mul(s1[3], s2[3]);
+                            ok = p3.ok;
+                            d += p3.v;
+                        } else if (eff == OpCode::Id::DPH || eff == OpCode::Id::DPHI) {
+                            ok = s2[3].ok;
+                            d += s2[3].v;
+                        }
+                        if (ok && std::isfinite(d)) {
+                            res.fill(Val{d, true});
+                        }
+                    }
+                    break;
+                }
+                default:
+                    break;
+                }
+                if (!write_dest_val(instr.common.dest.Value(), swz, res)) {
+                    return -1;
+                }
+                ++pc;
+                continue;
+            }
+
+            if (info.type == OpCode::Type::MultiplyAdd) {
+                const u32 swz_idx = instr.mad.operand_desc_id;
+                if (swz_idx >= swizzles.size()) return -1;
+                const SwizzlePattern swz = {swizzles[swz_idx]};
+                const bool inv = (op.EffectiveOpCode() == OpCode::Id::MADI);
+                const auto s1 =
+                    read_src_val(instr.mad.GetSrc1(inv), 0u, swz, 1u, swz.negate_src1);
+                const auto s2 = read_src_val(
+                    instr.mad.GetSrc2(inv), !inv ? instr.mad.address_register_index : 0u, swz, 2u,
+                    swz.negate_src2);
+                const auto s3 = read_src_val(
+                    instr.mad.GetSrc3(inv), inv ? instr.mad.address_register_index : 0u, swz, 3u,
+                    swz.negate_src3);
+                std::array<Val, 4> res{};
+                for (int c = 0; c < 4; ++c) {
+                    if (!swz.DestComponentEnabled(c)) continue;
+                    if (!s1[c].ok || !s2[c].ok || !s3[c].ok) continue;
+                    const f32 rv = std::fma(s1[c].v, s2[c].v, s3[c].v);
+                    if (std::isfinite(rv)) res[c] = Val{rv, true};
+                }
+                if (!write_dest_val(instr.mad.dest.Value(), swz, res)) {
+                    return -1;
+                }
+                ++pc;
+                continue;
+            }
+
+            switch (op) {
+            case OpCode::Id::NOP:
+                ++pc;
+                break;
+            case OpCode::Id::END:
+                return 1;
+            case OpCode::Id::CALL: {
+                const u32 b = instr.flow_control.dest_offset;
+                const u32 len = instr.flow_control.num_instructions;
+                if (b > code_size || len > code_size - b) return -1;
+                const int rc = self(self, b, b + len, depth + 1u);
+                if (rc != 0) return rc;
+                ++pc;
+                break;
+            }
+            case OpCode::Id::CALLU: {
+                const u32 b_id = instr.flow_control.bool_uniform_id;
+                if (b_id >= 32u) return -1;
+                if ((b_mask & (1u << b_id)) != 0u) {
+                    const u32 b = instr.flow_control.dest_offset;
+                    const u32 len = instr.flow_control.num_instructions;
+                    if (b > code_size || len > code_size - b) return -1;
+                    const int rc = self(self, b, b + len, depth + 1u);
+                    if (rc != 0) return rc;
+                }
+                ++pc;
+                break;
+            }
+            case OpCode::Id::CALLC: {
+                const u32 b = instr.flow_control.dest_offset;
+                const u32 len = instr.flow_control.num_instructions;
+                if (b > code_size || len > code_size - b) return -1;
+                if (!walk_dynamic_range(walk_dynamic_range, b, b + len, depth + 1u, eval_steps,
+                                        invalidate_val)) {
+                    return -1;
+                }
+                ++pc;
+                break;
+            }
+            case OpCode::Id::IFU: {
+                const u32 b_id = instr.flow_control.bool_uniform_id;
+                const u32 dest_off = instr.flow_control.dest_offset;
+                const u32 else_len = instr.flow_control.num_instructions;
+                if (b_id >= 32u || dest_off <= pc || dest_off > end ||
+                    else_len > end - dest_off) {
+                    return -1;
+                }
+                int rc = 0;
+                if ((b_mask & (1u << b_id)) != 0u) {
+                    rc = self(self, pc + 1u, dest_off, depth + 1u);
+                } else if (else_len != 0u) {
+                    rc = self(self, dest_off, dest_off + else_len, depth + 1u);
+                }
+                if (rc != 0) return rc;
+                pc = dest_off + else_len;
+                break;
+            }
+            case OpCode::Id::JMPU: {
+                const u32 b_id = instr.flow_control.bool_uniform_id;
+                if (b_id >= 32u) return -1;
+                const bool invert = (instr.flow_control.num_instructions & 1u) != 0u;
+                const bool taken = (((b_mask & (1u << b_id)) != 0u) != invert);
+                if (taken) {
+                    const u32 dest_off = instr.flow_control.dest_offset;
+                    if (dest_off < begin || dest_off >= end) return -1;
+                    pc = dest_off;
+                } else {
+                    ++pc;
+                }
+                break;
+            }
+            case OpCode::Id::JMPC: {
+                const u32 dest_off = instr.flow_control.dest_offset;
+                if (dest_off <= pc || dest_off > end) return -1;
+                if (!walk_dynamic_range(walk_dynamic_range, pc + 1u, dest_off, depth + 1u,
+                                        eval_steps, invalidate_val)) {
+                    return -1;
+                }
+                pc = dest_off;
+                break;
+            }
+            case OpCode::Id::IFC:
+            case OpCode::Id::LOOP: {
+                u32 body_begin = pc + 1u;
+                u32 body_end = 0u;
+                if (op == OpCode::Id::IFC) {
+                    const u32 dest_off = instr.flow_control.dest_offset;
+                    const u32 else_len = instr.flow_control.num_instructions;
+                    if (dest_off <= pc || dest_off > end || else_len > end - dest_off) {
+                        return -1;
+                    }
+                    body_end = dest_off + else_len;
+                } else {
+                    const u32 dest_off = instr.flow_control.dest_offset;
+                    if (dest_off < pc || dest_off >= end) {
+                        return -1;
+                    }
+                    body_end = dest_off + 1u;
+                }
+                if (!walk_dynamic_range(walk_dynamic_range, body_begin, body_end, depth + 1u,
+                                        eval_steps, invalidate_val)) {
+                    return -1;
+                }
+                pc = body_end;
+                break;
+            }
+            default:
+                return -1;
+            }
+        }
+        return 0;
+    };
+
+    if (exec_eval(exec_eval, cmap.main_offset, code_size, 0u) != 1) {
         return false;
     }
-    if (!std::isfinite(res)) {
+    const Val& res_val = val_out[cmap.out_reg][cmap.out_comp];
+    if (!res_val.ok || !std::isfinite(res_val.v)) {
         return false;
     }
-    const f32 c = std::min(std::fabs(res), 1.0f);
+    const f32 c = std::min(std::fabs(res_val.v), 1.0f);
     const f32 scaled = c * 255.0f;
     const u8 rounded = RoundUnitToU8(c);
     if (std::fabs(scaled - std::round(scaled)) > 0.45f) {
@@ -2694,6 +3090,10 @@ bool RasterizerMetal::ResolvePrimaryColorAlpha(bool accelerate, u8& out_lo, u8& 
         out_lo = rounded;
         out_hi = rounded;
     }
+    ce.cached_val_hash = val_hash;
+    ce.cached_lo = out_lo;
+    ce.cached_hi = out_hi;
+    ce.has_cached_val = true;
     return true;
 }
 

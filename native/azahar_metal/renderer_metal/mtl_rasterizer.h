@@ -93,30 +93,22 @@ private:
         f32 tex_h{0.0f};
         bool is_identity{false};
     };
-    struct VSScalarAtom {
-        enum class Kind : u8 { Const, Uniform, FixedAttr };
-        Kind kind{Kind::Const};
-        u8 reg{0};
-        u8 comp{0};
-        u8 neg{0};
-        f32 value{0.0f};
-    };
-    struct VSScalarExpr {
-        enum class Kind : u8 { Unknown, Atom, Mul, Add, Min, Max, Mad };
-        Kind kind{Kind::Unknown};
-        VSScalarAtom a{};
-        VSScalarAtom b{};
-        VSScalarAtom c{};
-    };
-    struct VSAlphaExprCacheEntry {
+    struct VSAlphaCacheEntry {
+        enum class State : u8 { Invalid, Dynamic, Uniform };
         u64 vs_hash{0};
         u32 main_offset{0};
         u32 b_mask{0};
         u16 varying_mask{0};
         u8 out_reg{0};
-        u8 out_comp{0};
-        bool valid{false};
-        VSScalarExpr expr{};
+        u8 out_comp{3};
+        State state{State::Invalid};
+        u64 used_f_lo{0};
+        u32 used_f_hi{0};
+        u16 used_fix_mask{0};
+        bool has_cached_val{false};
+        u64 cached_val_hash{0};
+        u8 cached_lo{0};
+        u8 cached_hi{255};
     };
     bool ResolvePrimaryColorAlpha(bool accelerate, u8& out_lo, u8& out_hi) noexcept;
     bool EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w, u32 req_h, bool depth_clamp,
@@ -214,7 +206,7 @@ private:
     u16 varying_vs_attr_mask{0};
     std::array<std::array<f32, 4>, 16> fixed_vs_attrs{};
     static constexpr std::size_t VSAlphaCacheSize = 64;
-    std::array<VSAlphaExprCacheEntry, VSAlphaCacheSize> vs_alpha_expr_cache{};
+    std::array<VSAlphaCacheEntry, VSAlphaCacheSize> vs_alpha_cache{};
 
 #ifdef __OBJC__
     std::array<id<MTLTexture>, 7> bound_textures{};
