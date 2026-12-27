@@ -1419,7 +1419,7 @@ public:
                             const uint64_t stageBase = texStageBuf_[slot].gpuAddress;
                             for (const PendingTexUpscale& job : pendingTexUpscales_) {
                                 id<MTLComputePipelineState> pso = (job.scale == 4u) ? xbrz4xPso_ : xbrz2xPso_;
-                                if (!pso || !job.dstTex) continue;
+                                if (!pso || !job.scratchTex || !job.dstTex) continue;
                                 if (pso != lastUpscalePso) {
                                     [uenc setComputePipelineState:pso];
                                     lastUpscalePso = pso;
@@ -1433,6 +1433,7 @@ public:
                             [uenc barrierAfterEncoderStages:MTLStageDispatch
                                         beforeEncoderStages:MTLStageBlit
                                           visibilityOptions:MTL4VisibilityOptionDevice];
+                            bool anyMip = false;
                             for (const PendingTexUpscale& job : pendingTexUpscales_) {
                                 if (!job.scratchTex || !job.dstTex) continue;
                                 [uenc copyFromTexture:job.scratchTex
@@ -1444,8 +1445,16 @@ public:
                                      destinationSlice:0
                                      destinationLevel:0
                                     destinationOrigin:MTLOriginMake(0, 0, 0)];
-                                if (job.mipmapped) {
-                                    [uenc generateMipmapsForTexture:job.dstTex];
+                                if (job.mipmapped) anyMip = true;
+                            }
+                            if (anyMip) {
+                                [uenc barrierAfterEncoderStages:MTLStageBlit
+                                            beforeEncoderStages:(MTLStageBlit | MTLStageDispatch)
+                                              visibilityOptions:MTL4VisibilityOptionDevice];
+                                for (const PendingTexUpscale& job : pendingTexUpscales_) {
+                                    if (job.mipmapped && job.scratchTex && job.dstTex) {
+                                        [uenc generateMipmapsForTexture:job.dstTex];
+                                    }
                                 }
                             }
                             [uenc barrierAfterStages:(MTLStageDispatch | MTLStageBlit)
@@ -2006,7 +2015,7 @@ public:
                         id<MTLBuffer> stageBuf = texStageBuf_[slot];
                         for (const PendingTexUpscale& job : pendingTexUpscales_) {
                             id<MTLComputePipelineState> pso = (job.scale == 4u) ? xbrz4xPso_ : xbrz2xPso_;
-                            if (!pso || !job.dstTex) continue;
+                            if (!pso || !job.scratchTex || !job.dstTex) continue;
                             if (pso != lastUpscalePso) {
                                 [uenc setComputePipelineState:pso];
                                 lastUpscalePso = pso;
