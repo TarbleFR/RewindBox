@@ -304,6 +304,7 @@ private:
   struct InterpretOperands;
   struct CompactInstOperands;
   struct PairInstOperands;
+  struct FpBurstOperands;
   struct StackFrameOpOperands;
   struct QuadMemOperands;
   struct QuadAddImmOperands;
@@ -662,6 +663,15 @@ private:
   static s32 FctiwzStfdLwzCold(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   static s32 FctiwzStfdLwz(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   [[gnu::cold]] static s32 FctiwzStfdLwzDisasm(std::ostream& stream, const void* payload);
+  // RewindBox CIR+: single compact handler (1 BR x16 site) for 3-8 consecutive scalar FP/LS ops
+  // (LFS/STFS/LFD/STFD/FADDS/FSUBS/FMULS/FMADDS/FMSUBS/FMR/FNEG/FABS).
+  [[gnu::cold, gnu::noinline]] static void ExecuteFpBurstCold(PowerPC::PowerPCState& ppc_state,
+                                                              const void* payload,
+                                                              const void* const* ci_pages,
+                                                              const u32* ci_dbat, u32 start_k);
+  static s32 ExecuteFpBurst(PowerPC::PowerPCState& ppc_state, const void* payload,
+                            const void* const* ci_pages, const u32* ci_dbat);
+  [[gnu::cold]] static s32 ExecuteFpBurstDisasm(std::ostream& stream, const void* payload);
   // iCube WIN#2 validate (MAIN_CIR_MICROOP_FUSION_VALIDATE). Self-validating analogue of
   // InterpretSpecialized's double-run: run the real generic Interpreter:: handlers for the original
   // consumed instructions on the live state, snapshot GPR/CR/XER(ca,so_ov)/pc/npc/Exceptions, restore,
@@ -884,6 +894,27 @@ struct CachedInterpreter::PairInstOperands
   UGeckoInstruction inst0;
   UGeckoInstruction inst1;
 };
+
+// RewindBox CIR+: variable 8-byte-aligned payload (8 + count * 8 B) for 3-8 consecutive scalar
+// FP/LS ops executed by a single compact ExecuteFpBurst handler (1 BR x16 site).
+struct CachedInterpreter::FpBurstOperands
+{
+  struct Op
+  {
+    u8 kind;
+    u8 pad[3];
+    UGeckoInstruction inst;
+  };
+  static_assert(sizeof(Op) == 8);
+  static constexpr u32 kMaxOps = 8;
+
+  u8 count;
+  u8 flags;  // bit 0: needs fpscr.RN == ROUND_NEAR
+  u16 pad0;
+  u32 pad1;
+  Op ops[kMaxOps];
+};
+static_assert(offsetof(CachedInterpreter::FpBurstOperands, ops) == 8);
 
 // RewindBox CIR+: 8-byte payload (16-byte record total = 5.3 B/inst) for fused 3-op PPC
 // stack-frame prologue (stwu rA,d0(rA); mflr rT; stw rT,d1(rA)) and epilogue

@@ -218,6 +218,7 @@ CachedInterpreter::BuildDisasmLookupTable()
       add(quad_gp, static_cast<ErasedDisassemble>(QuadMemDisasm));
     add(AnyCallback{QuadAddImm}, static_cast<ErasedDisassemble>(QuadAddImmDisasm));
     add(AnyCallback{FctiwzStfdLwz}, static_cast<ErasedDisassemble>(FctiwzStfdLwzDisasm));
+    add(AnyCallback{ExecuteFpBurst}, static_cast<ErasedDisassemble>(ExecuteFpBurstDisasm));
     for (int form = 0; form < 3 * 2 * 2 * 4; ++form)
     {
       add(GetLinkBlockCallback(form % 3, (form / 3) % 2 != 0, (form / 6) % 2 != 0, form / 12),

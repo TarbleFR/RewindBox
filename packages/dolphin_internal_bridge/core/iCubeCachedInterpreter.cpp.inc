@@ -1500,10 +1500,17 @@ namespace CIRProfiler
   if (entries.empty())
     return "(CIR profiler on, no blocks recorded yet)\n";
 
-  std::sort(entries.begin(), entries.end(),
-            [](const Entry& a, const Entry& b) { return a.cycles > b.cycles; });
-
   const u32 n = std::min<u32>(top_n, static_cast<u32>(entries.size()));
+  // Partial selection keeps cold report sorting out of Cluster 1 (avoids ~4.7 KiB std::sort template).
+  for (u32 i = 0; i < n; ++i)
+  {
+    u32 best = i;
+    for (u32 j = i + 1; j < entries.size(); ++j)
+      if (entries[j].cycles > entries[best].cycles)
+        best = j;
+    if (best != i)
+      std::swap(entries[i], entries[best]);
+  }
   std::ostringstream out;
   out << "  unique_blocks=" << entries.size() << " total_block_runs="
       << s_block_profile.grand_total_runs << " total_cycles=" << grand_cycles << "\n";
@@ -1711,8 +1718,17 @@ namespace CIRProfiler
   if (entries.empty() && idle_n == 0)
     return {};
 
-  std::sort(entries.begin(), entries.end(),
-            [](const SampleEntry& a, const SampleEntry& b) { return a.ticks > b.ticks; });
+  const u32 sel_n = std::min<u32>(top_n, static_cast<u32>(entries.size()));
+  // Partial selection keeps cold report sorting out of Cluster 1 (avoids ~3.7 KiB std::sort template).
+  for (u32 i = 0; i < sel_n; ++i)
+  {
+    u32 best = i;
+    for (u32 j = i + 1; j < entries.size(); ++j)
+      if (entries[j].ticks > entries[best].ticks)
+        best = j;
+    if (best != i)
+      std::swap(entries[i], entries[best]);
+  }
 
   const u64 st_hits = s_store_ff_hits.exchange(0, std::memory_order_relaxed);
   const u64 st_iters = s_store_ff_iters.exchange(0, std::memory_order_relaxed);
@@ -9057,7 +9073,7 @@ struct CachedInterpreter::FastFpHandlers
     }
   }
 
-  [[gnu::noinline]] static void RunPairOpCold(PowerPC::PowerPCState& ppc_state,
+  [[gnu::cold, gnu::noinline]] static void RunPairOpCold(PowerPC::PowerPCState& ppc_state,
                                             UGeckoInstruction inst,
                                             const void* const* ci_pages,
                                             const u32* ci_dbat)
@@ -9144,7 +9160,7 @@ struct CachedInterpreter::FastFpHandlers
     Interpreter::GetInterpreterOp(inst)(*s_interpreter, inst);
   }
 
-  [[gnu::noinline]] static s32 PairColdBoth(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
+  [[gnu::cold, gnu::noinline]] static s32 PairColdBoth(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
   {
     const auto& ops = *static_cast<const PairInstOperands*>(payload);
     RunPairOpCold(ppc_state, ops.inst0, ci_pages, ci_dbat);
@@ -9152,7 +9168,7 @@ struct CachedInterpreter::FastFpHandlers
     CI_CHAIN_EXIT(payload, sizeof(PairInstOperands));
   }
 
-  [[gnu::noinline]] static s32 PairColdSecond(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
+  [[gnu::cold, gnu::noinline]] static s32 PairColdSecond(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
   {
     const auto& ops = *static_cast<const PairInstOperands*>(payload);
     RunPairOpCold(ppc_state, ops.inst1, ci_pages, ci_dbat);
@@ -9175,6 +9191,58 @@ struct CachedInterpreter::FastFpHandlers
     if (!ExecPairOp<B>(ppc_state, ops.inst1, ci_pages)) [[unlikely]]
       CI_MUSTTAIL return PairColdSecond(ppc_state, payload, ci_pages, ci_dbat);
     CI_CHAIN_EXIT(payload, sizeof(PairInstOperands));
+  }
+
+  // RewindBox CIR+: compact scalar FP/LS burst (1 handler, 1 BR x16 site).
+  enum FpBurstKind : u8
+  {
+    FB_LFS = 0,
+    FB_STFS = 1,
+    FB_LFD = 2,
+    FB_STFD = 3,
+    FB_FADDS = 4,
+    FB_FSUBS = 5,
+    FB_FMULS = 6,
+    FB_FMADDS = 7,
+    FB_FMSUBS = 8,
+    FB_FMR = 9,
+    FB_FNEG = 10,
+    FB_FABS = 11,
+    FB_NONE = 255,
+  };
+
+  [[gnu::cold]] static u8 ClassifyFpBurstOp(const PPCAnalyst::CodeOp& c)
+  {
+    if (s_accurate_nans || c.skip || c.canEndBlock)
+      return FB_NONE;
+    const u32 opcd = c.inst.OPCD;
+    if (opcd == 48 || opcd == 50 || opcd == 52 || opcd == 54)
+    {
+      if (c.inst.RA == 0)
+        return FB_NONE;
+      switch (opcd)
+      {
+      case 48: return FB_LFS;
+      case 52: return FB_STFS;
+      case 50: return FB_LFD;
+      case 54: return FB_STFD;
+      default: return FB_NONE;
+      }
+    }
+    if (c.inst.Rc != 0 && !(s_dead_flag_elim && DeadFlagElimApplies(c)))
+      return FB_NONE;
+    const auto fn = Interpreter::GetInterpreterOp(c.inst);
+    if (fn == &Interpreter::fmrx) return FB_FMR;
+    if (fn == &Interpreter::fnegx) return FB_FNEG;
+    if (fn == &Interpreter::fabsx) return FB_FABS;
+    if (s_accurate_fprf && !FPRFElimApplies(c))
+      return FB_NONE;
+    if (fn == &Interpreter::faddsx) return FB_FADDS;
+    if (fn == &Interpreter::fsubsx) return FB_FSUBS;
+    if (fn == &Interpreter::fmulsx) return FB_FMULS;
+    if (fn == &Interpreter::fmaddsx) return FB_FMADDS;
+    if (fn == &Interpreter::fmsubsx) return FB_FMSUBS;
+    return FB_NONE;
   }
 
   [[gnu::cold]] static PairOp ClassifyPairOp(const PPCAnalyst::CodeOp& c, bool use_neon)
@@ -9316,6 +9384,143 @@ struct CachedInterpreter::FastFpHandlers
   const auto& ops = *static_cast<const PairInstOperands*>(payload);
   fmt::println(stream, "FastFpPair(inst0={:#010x}, inst1={:#010x})", ops.inst0.hex, ops.inst1.hex);
   return sizeof(AnyCallback) + sizeof(PairInstOperands);
+}
+
+[[gnu::cold, gnu::noinline]] void CachedInterpreter::ExecuteFpBurstCold(
+    PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages,
+    const u32* ci_dbat, u32 start_k)
+{
+  const auto& ops = *static_cast<const FpBurstOperands*>(payload);
+  for (u32 k = start_k; k < ops.count; ++k)
+    FastFpHandlers::RunPairOpCold(ppc_state, ops.ops[k].inst, ci_pages, ci_dbat);
+}
+
+s32 CachedInterpreter::ExecuteFpBurst(PowerPC::PowerPCState& ppc_state, const void* payload,
+                                      const void* const* ci_pages, const u32* ci_dbat)
+{
+  const auto& ops = *static_cast<const FpBurstOperands*>(payload);
+  const u32 count = ops.count;
+  const size_t total_bytes = 8u + static_cast<size_t>(count) * sizeof(FpBurstOperands::Op);
+  if ((ops.flags & 1u) != 0 && ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
+  {
+    ExecuteFpBurstCold(ppc_state, payload, ci_pages, ci_dbat, 0);
+    CI_CHAIN_EXIT(payload, total_bytes);
+  }
+  for (u32 k = 0; k < count; ++k)
+  {
+    const UGeckoInstruction inst = ops.ops[k].inst;
+    switch (ops.ops[k].kind)
+    {
+    case FastFpHandlers::FB_LFS:
+    {
+      const u32 ea = ppc_state.gpr[inst.RA] + static_cast<u32>(s32{inst.SIMM_16});
+      u8* const page = CI_PagePtr(ci_pages, ea);
+      if (page == nullptr || ppc_state.msr.LE || (ea & 3u) != 0) [[unlikely]]
+      {
+        ExecuteFpBurstCold(ppc_state, payload, ci_pages, ci_dbat, k);
+        CI_CHAIN_EXIT(payload, total_bytes);
+      }
+      ppc_state.ps[inst.FD].Fill(CI_LoadLfsFastBits(page + (ea & CI_PAGE_OFFSET_MASK)));
+      break;
+    }
+    case FastFpHandlers::FB_STFS:
+    {
+      const u32 ea = ppc_state.gpr[inst.RA] + static_cast<u32>(s32{inst.SIMM_16});
+      u8* const page = CI_PagePtr(ci_pages, ea);
+      if (page == nullptr || ppc_state.msr.LE || (ea & 3u) != 0 ||
+          CI_IsWriteInhibitedPage(ci_dbat, ea)) [[unlikely]]
+      {
+        ExecuteFpBurstCold(ppc_state, payload, ci_pages, ci_dbat, k);
+        CI_CHAIN_EXIT(payload, total_bytes);
+      }
+      CI_WriteHost<u32>(page + (ea & CI_PAGE_OFFSET_MASK),
+                        Common::swap32(ConvertToSingle(ppc_state.ps[inst.FS].PS0AsU64())));
+      break;
+    }
+    case FastFpHandlers::FB_LFD:
+    {
+      const u32 ea = ppc_state.gpr[inst.RA] + static_cast<u32>(s32{inst.SIMM_16});
+      u8* const page = CI_PagePtr(ci_pages, ea);
+      if (page == nullptr || ppc_state.msr.LE || (ea & 7u) != 0) [[unlikely]]
+      {
+        ExecuteFpBurstCold(ppc_state, payload, ci_pages, ci_dbat, k);
+        CI_CHAIN_EXIT(payload, total_bytes);
+      }
+      ppc_state.ps[inst.FD].SetPS0(
+          Common::swap64(CI_ReadHost<u64>(page + (ea & CI_PAGE_OFFSET_MASK))));
+      break;
+    }
+    case FastFpHandlers::FB_STFD:
+    {
+      const u32 ea = ppc_state.gpr[inst.RA] + static_cast<u32>(s32{inst.SIMM_16});
+      u8* const page = CI_PagePtr(ci_pages, ea);
+      if (page == nullptr || ppc_state.msr.LE || (ea & 7u) != 0 ||
+          CI_IsWriteInhibitedPage(ci_dbat, ea)) [[unlikely]]
+      {
+        ExecuteFpBurstCold(ppc_state, payload, ci_pages, ci_dbat, k);
+        CI_CHAIN_EXIT(payload, total_bytes);
+      }
+      CI_WriteHost<u64>(page + (ea & CI_PAGE_OFFSET_MASK),
+                        Common::swap64(ppc_state.ps[inst.FS].PS0AsU64()));
+      break;
+    }
+    case FastFpHandlers::FB_FADDS:
+    {
+      const double r = ppc_state.ps[inst.FA].PS0AsDouble() + ppc_state.ps[inst.FB].PS0AsDouble();
+      ppc_state.ps[inst.FD].Fill(static_cast<float>(r));
+      break;
+    }
+    case FastFpHandlers::FB_FSUBS:
+    {
+      const double r = ppc_state.ps[inst.FA].PS0AsDouble() - ppc_state.ps[inst.FB].PS0AsDouble();
+      ppc_state.ps[inst.FD].Fill(static_cast<float>(r));
+      break;
+    }
+    case FastFpHandlers::FB_FMULS:
+    {
+      const double r = ppc_state.ps[inst.FA].PS0AsDouble() *
+                       CI_Force25BitNormalBits(ppc_state.ps[inst.FC].PS0AsU64());
+      ppc_state.ps[inst.FD].Fill(static_cast<float>(r));
+      break;
+    }
+    case FastFpHandlers::FB_FMADDS:
+    {
+      const double r = CI_FastFma(ppc_state.ps[inst.FA].PS0AsDouble(),
+                                  CI_Force25BitNormalBits(ppc_state.ps[inst.FC].PS0AsU64()),
+                                  ppc_state.ps[inst.FB].PS0AsDouble());
+      ppc_state.ps[inst.FD].Fill(static_cast<float>(r));
+      break;
+    }
+    case FastFpHandlers::FB_FMSUBS:
+    {
+      const double r = CI_FastFma(ppc_state.ps[inst.FA].PS0AsDouble(),
+                                  CI_Force25BitNormalBits(ppc_state.ps[inst.FC].PS0AsU64()),
+                                  -ppc_state.ps[inst.FB].PS0AsDouble());
+      ppc_state.ps[inst.FD].Fill(static_cast<float>(r));
+      break;
+    }
+    case FastFpHandlers::FB_FMR:
+      ppc_state.ps[inst.FD].SetPS0(ppc_state.ps[inst.FB].PS0AsU64());
+      break;
+    case FastFpHandlers::FB_FNEG:
+      ppc_state.ps[inst.FD].SetPS0(ppc_state.ps[inst.FB].PS0AsU64() ^ (UINT64_C(1) << 63));
+      break;
+    case FastFpHandlers::FB_FABS:
+      ppc_state.ps[inst.FD].SetPS0(ppc_state.ps[inst.FB].PS0AsU64() & ~(UINT64_C(1) << 63));
+      break;
+    default:
+      break;
+    }
+  }
+  CI_CHAIN_EXIT(payload, total_bytes);
+}
+
+[[gnu::cold]] s32 CachedInterpreter::ExecuteFpBurstDisasm(std::ostream& stream, const void* payload)
+{
+  const auto& ops = *static_cast<const FpBurstOperands*>(payload);
+  fmt::println(stream, "ExecuteFpBurst(count={}, flags={:#x})", ops.count, ops.flags);
+  return static_cast<s32>(sizeof(AnyCallback) + 8u +
+                          static_cast<size_t>(ops.count) * sizeof(FpBurstOperands::Op));
 }
 
 [[gnu::cold]] CachedInterpreter::AnyCallback
@@ -9606,7 +9811,7 @@ static u8* ResolveContiguousRamRange(PowerPC::MMU& mmu, Memory::MemoryManager& m
 }
 }  // namespace
 
-[[gnu::noinline]] s32 CachedInterpreter::StoreLoopFill(PowerPC::PowerPCState& ppc_state,
+[[gnu::cold, gnu::noinline]] s32 CachedInterpreter::StoreLoopFill(PowerPC::PowerPCState& ppc_state,
                                      const StoreLoopFillOperands& operands)
 {
   const auto& [interpreter, reg_s, reg_b, stride, current_pc, per_iter_cycles, elem_size,
@@ -9800,7 +10005,7 @@ static u8* ResolveContiguousRamRange(PowerPC::MMU& mmu, Memory::MemoryManager& m
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
-[[gnu::noinline]] s32 CachedInterpreter::CacheLoopFlush(PowerPC::PowerPCState& ppc_state,
+[[gnu::cold, gnu::noinline]] s32 CachedInterpreter::CacheLoopFlush(PowerPC::PowerPCState& ppc_state,
                                       const CacheLoopFlushOperands& operands)
 {
   using CacheOp = CacheLoopFlushOperands::CacheOp;
@@ -10646,6 +10851,58 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                     same_off && (qkind == 3 || qkind == 5 || qkind == 7);
                 WriteChainable(use_gp ? GetQuadMemGpCallback(qkind) : GetQuadMemCallback(qkind),
                                &qops, sizeof(qops));
+                i += n - 1;
+                continue;
+              }
+            }
+          }
+
+          // RewindBox CIR+: single compact handler (1 BR x16 site) for 3-8 consecutive scalar FP/LS
+          // ops (placed after QuadMem and before 2-op pairs so 3-8 op chains dispatch once).
+          if (load_store_fast && s_micro_pairs && s_dead_fprf_elim && !IsDebuggingEnabled() &&
+              !s_cir_profile && !s_microop_fusion_validate && !s_specialized_ops_validate &&
+              !s_dead_flag_elim_validate && !s_dead_fprf_elim_validate && !jo.memcheck &&
+              !s_accurate_nans && (i + 2) < code_block.m_num_instructions)
+          {
+            const u8 k0 = FastFpHandlers::ClassifyFpBurstOp(op);
+            if (k0 != FastFpHandlers::FB_NONE)
+            {
+              FpBurstOperands burst{};
+              u32 n = 0;
+              while (n < FpBurstOperands::kMaxOps && (i + n) < code_block.m_num_instructions)
+              {
+                const PPCAnalyst::CodeOp& ck = m_code_buffer[i + n];
+                if (n > 0 && ShouldHandleFPExceptionForInstruction(&ck))
+                  break;
+                const u8 kind = (n == 0) ? k0 : FastFpHandlers::ClassifyFpBurstOp(ck);
+                if (kind == FastFpHandlers::FB_NONE)
+                  break;
+                UGeckoInstruction ins = ck.inst;
+                if (kind >= FastFpHandlers::FB_FADDS && s_dead_flag_elim && DeadFlagElimApplies(ck))
+                  ins.Rc = 0;
+                burst.ops[n].kind = kind;
+                burst.ops[n].inst = ins;
+                if (kind >= FastFpHandlers::FB_FADDS && kind <= FastFpHandlers::FB_FMSUBS)
+                  burst.flags |= 1u;
+                ++n;
+              }
+              if (n >= 3)
+              {
+                burst.count = static_cast<u8>(n);
+                for (u32 k = 1; k < n; ++k)
+                {
+                  const PPCAnalyst::CodeOp& ck = m_code_buffer[i + k];
+                  js.downcountAmount += ck.opinfo->num_cycles;
+                  if (ck.opinfo->flags & FL_LOADSTORE)
+                    ++js.numLoadStoreInst;
+                  if (ck.opinfo->flags & FL_USE_FPU)
+                    ++js.numFloatingPointInst;
+                }
+                prev_micro_record = nullptr;
+                last_micro_record = nullptr;
+                last_epilogue_record = nullptr;
+                const size_t payload_bytes = 8u + static_cast<size_t>(n) * sizeof(FpBurstOperands::Op);
+                WriteChainable(AnyCallback{ExecuteFpBurst}, &burst, payload_bytes);
                 i += n - 1;
                 continue;
               }
