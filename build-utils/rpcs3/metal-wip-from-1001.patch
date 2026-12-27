@@ -1,0 +1,167 @@
+diff --git a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+index ed70084..e9a8421 100644
+--- a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
++++ b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+@@ -4865,6 +4865,9 @@ public:
+ 				fpm.addPass(SLPVectorizerPass());
+ 				fpm.addPass(VectorCombinePass());
+ 				fpm.addPass(InstCombinePass());
++				// Core 1002: hoist loop-invariant masks, LUT lookups, and address math exposed by unrolling/SLP.
++				fpm.addPass(createFunctionToLoopPassAdaptor(LICMPass(LICMOptions()), /*UseMemorySSA=*/true));
++				fpm.addPass(EarlyCSEPass(true));
+ 				fpm.addPass(SimplifyCFGPass());
+ 			}
+ 			else
+@@ -4900,9 +4903,10 @@ public:
+ 						return false;
+ 					if (callee->isVarArg() || callee->getFunctionType() != caller->getFunctionType())
+ 						return false;
+-					if (callee->size() > 4 || callee->getInstructionCount() > 48)
++					// Core 1002: widen bounded __spu-cx inlining to cover medium hot-loop helper chunks (Seg 39 SPUPROF923).
++					if (callee->size() > 8 || callee->getInstructionCount() > 96)
+ 						return false;
+-					if (caller->getInstructionCount() + callee->getInstructionCount() > 384)
++					if (caller->getInstructionCount() + callee->getInstructionCount() > 512)
+ 						return false;
+ 					for (const auto& bb : *callee)
+ 					{
+@@ -4973,7 +4977,7 @@ public:
+ 
+ 				std::unordered_set<llvm::Function*> mutated_callers;
+ 				u32 spu_inlines = 0;
+-				constexpr u32 max_spu_inlines = 32;
++				constexpr u32 max_spu_inlines = 64;
+ 				for (const auto& func : m_functions)
+ 				{
+ 					if (spu_inlines >= max_spu_inlines)
+diff --git a/rpcs3/Emu/RSX/Metal/MTLCommandContext.h b/rpcs3/Emu/RSX/Metal/MTLCommandContext.h
+index 438542b..c057e21 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLCommandContext.h
++++ b/rpcs3/Emu/RSX/Metal/MTLCommandContext.h
+@@ -97,8 +97,8 @@ namespace mtl
+ 				writes.clear();
+ 			}
+ 			m_open_compute_ops.clear();
+-			m_open_synced_device = {};
+-			m_open_synced_exec = {};
++			m_queue_synced_device = {};
++			m_queue_synced_exec = {};
+ 			m_encoder_serial = 0;
+ 			m_completed_fence = 0;
+ 		}
+@@ -126,8 +126,9 @@ namespace mtl
+ 
+ 		queue_barriers begin_render_attachments(const void* const* textures, const bool* loads, usz count)
+ 		{
+-			m_open_synced_device = {};
+-			m_open_synced_exec = {};
++			// Core 1002: Metal 4 barrierAfterQueueStages:beforeStages:visibilityOptions: orders the current
++			// encoder AND all subsequent encoders on the same command queue against prior work, so queue-level
++			// sync watermarks persist across encoders until reset_all() (cleared when the GPU is idle).
+ 			for (auto& reads : m_open_render_reads)
+ 			{
+ 				reads.clear();
+@@ -326,8 +327,6 @@ namespace mtl
+ 
+ 		void end_render(u64 fence = 1)
+ 		{
+-			m_open_synced_device = {};
+-			m_open_synced_exec = {};
+ 			if (m_open_render_writes.empty() && m_open_render_reads[idx_vertex].empty() && m_open_render_reads[idx_fragment].empty())
+ 			{
+ 				return;
+@@ -355,8 +354,6 @@ namespace mtl
+ 
+ 		void end_compute(u64 fence = 1)
+ 		{
+-			m_open_synced_device = {};
+-			m_open_synced_exec = {};
+ 			m_open_compute_ops.clear();
+ 			if (m_open_compute_reads[0].empty() && m_open_compute_reads[1].empty() &&
+ 				m_open_compute_writes[0].empty() && m_open_compute_writes[1].empty())
+@@ -420,11 +417,11 @@ namespace mtl
+ 			const resource_state& st = it->second;
+ 			const auto write_hazard = [&](const stage_stamp& stamp, stage_idx prod) noexcept -> bool
+ 			{
+-				return stamp.serial > m_open_synced_device[prod][consumer] && stamp.fence > m_completed_fence;
++				return stamp.serial > m_queue_synced_device[prod][consumer] && stamp.fence > m_completed_fence;
+ 			};
+ 			const auto read_hazard = [&](const stage_stamp& stamp, stage_idx prod) noexcept -> bool
+ 			{
+-				return stamp.serial > m_open_synced_exec[prod][consumer] && stamp.fence > m_completed_fence;
++				return stamp.serial > m_queue_synced_exec[prod][consumer] && stamp.fence > m_completed_fence;
+ 			};
+ 			if (write_hazard(st.write[idx_fragment], idx_fragment))
+ 			{
+@@ -475,13 +472,13 @@ namespace mtl
+ 					{
+ 						continue;
+ 					}
+-					if (m_encoder_serial > m_open_synced_exec[p][c])
++					if (m_encoder_serial > m_queue_synced_exec[p][c])
+ 					{
+-						m_open_synced_exec[p][c] = m_encoder_serial;
++						m_queue_synced_exec[p][c] = m_encoder_serial;
+ 					}
+-					if (device_visibility && m_encoder_serial > m_open_synced_device[p][c])
++					if (device_visibility && m_encoder_serial > m_queue_synced_device[p][c])
+ 					{
+-						m_open_synced_device[p][c] = m_encoder_serial;
++						m_queue_synced_device[p][c] = m_encoder_serial;
+ 					}
+ 				}
+ 			}
+@@ -513,8 +510,8 @@ namespace mtl
+ 		std::array<std::vector<const void*>, 2> m_open_compute_reads{};
+ 		std::array<std::vector<const void*>, 2> m_open_compute_writes{};
+ 		std::vector<open_compute_access> m_open_compute_ops;
+-		std::array<std::array<u64, stage_count>, stage_count> m_open_synced_device{};
+-		std::array<std::array<u64, stage_count>, stage_count> m_open_synced_exec{};
++		std::array<std::array<u64, stage_count>, stage_count> m_queue_synced_device{};
++		std::array<std::array<u64, stage_count>, stage_count> m_queue_synced_exec{};
+ 		u64 m_encoder_serial = 0;
+ 		u64 m_completed_fence = 0;
+ 	};
+diff --git a/rpcs3/Emu/RSX/Metal/MTLQueries.cpp b/rpcs3/Emu/RSX/Metal/MTLQueries.cpp
+index 7b70af6..26d48b4 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLQueries.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLQueries.cpp
+@@ -521,31 +521,14 @@ rpcs3::ios::zcull_watched::arm_result MTLGSRender::ios_arm_watched_submit(rsx::r
+ 	return watched::arm_result::armed;
+ }
+ 
+-void MTLGSRender::ios_arm_edge_zcull_submit(rsx::reports::occlusion_query_info* query)
++void MTLGSRender::ios_arm_edge_zcull_submit(rsx::reports::occlusion_query_info* /*query*/)
+ {
+-	// REWINDBOX_ZCULL_EDGE_FLUSH_954: EDGE-safe boundary early-submission for critical ZCULL reports.
+-	namespace early = rpcs3::ios::early_submit;
+-	namespace ef = rpcs3::ios::zcull_edge_flush954;
+-	ios_sync_external_submit();
+-	if (!early::enabled.load(std::memory_order_relaxed) || !early::at_pass_boundary.load(std::memory_order_relaxed))
+-	{
+-		return;
+-	}
+-
+-	if (!ios_open_cb_serial(query) || m_ios_armed_draws)
+-	{
+-		return;
+-	}
+-
+-	m_ios_edge_zcull_state.sync_frame(int_flip_index);
+-	if (!ef::arm_on_report(m_ios_edge_zcull_state, m_ios_draws_since_submit))
+-	{
+-		return;
+-	}
+-
+-	m_ios_armed_draws = 1;
+-	m_ios_early_armed_edge = true;
+-	early::armed.fetch_add(1, std::memory_order_relaxed);
++	// Core 1002 (Segment 39, GTA V BLES01807 on native Metal 4):
++	// Speculative zcull_edge_flush954 early submits (up to 8/frame, min_cb_draws=1) split frames into
++	// 6.27-6.66 MTL4CommandBuffers (queue_delay_avg=9.56-11.94 ms, max=44.8 ms, gpu_busy=86.4-87.7%)
++	// despite gpu_waits=1 and ZCULLWAIT616=0.000 ms across 3000 frames. Keep ios_arm_watched_submit()
++	// (only arms queries that actually waited on the GPU), sync_hint(zcull_sync), and the hard-sync
++	// fallback in get_occlusion_query_result() intact.
+ }
+ 
+ void MTLGSRender::ios_watched_submit_at_boundary(bool after_textures)
