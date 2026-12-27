@@ -950,7 +950,7 @@ void MetalPresenter::ReleaseDirectPrecompTex(int slot) {
     }
 }
 
-id<MTLTexture> MetalPresenter::EnsureVec2DPlanTex(id<MTLTexture>& slotTex, NSString* label) {
+id<MTLTexture> MetalPresenter::EnsureVec2DPlanTex(id<MTLTexture> __strong& slotTex, NSString* label) {
     if (slotTex) return slotTex;
     if (!device_) return nil;
     slotTex = MakePrivateTex(
@@ -960,7 +960,7 @@ id<MTLTexture> MetalPresenter::EnsureVec2DPlanTex(id<MTLTexture>& slotTex, NSStr
 }
 
 void MetalPresenter::ReleaseVec2DPlanTextures() {
-    auto rel = [&](id<MTLTexture>& t) {
+    auto rel = [&](id<MTLTexture> __strong& t) {
         if (t && rt_) rt_->UntrackAndDeferRelease(t);
         t = nil;
     };
@@ -982,8 +982,8 @@ bool MetalPresenter::EncodeVec2DPlanPass(FramePacket& pkt,
                                          id<MTLTexture> topSrc, bool topChanged, bool topUsePlan,
                                          id<MTLTexture> botSrc, bool botChanged, bool botUsePlan,
                                          bool softPixels,
-                                         id<MTLTexture>& outTopPlan,
-                                         id<MTLTexture>& outBotPlan) {
+                                         id<MTLTexture> __strong& outTopPlan,
+                                         id<MTLTexture> __strong& outBotPlan) {
     outTopPlan = nil;
     outBotPlan = nil;
     if (!vec2dPlanPso_ || !rt_) return false;
@@ -999,7 +999,7 @@ bool MetalPresenter::EncodeVec2DPlanPass(FramePacket& pkt,
     id<MTLTexture> srcs[2] = {topSrc, botSrc};
     const bool changed[2] = {topChanged, botChanged};
     const bool want[2] = {topUsePlan, botUsePlan};
-    id<MTLTexture>* outs[2] = {&outTopPlan, &outBotPlan};
+    id<MTLTexture> __strong* outs[2] = {&outTopPlan, &outBotPlan};
 
     for (int s = 0; s < 2; ++s) {
         if (directBinds) {

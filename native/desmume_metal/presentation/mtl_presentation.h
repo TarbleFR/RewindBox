@@ -168,15 +168,15 @@ private:
                                            const void* line3D);
     id<MTLTexture> EnsureDirectPrecompTex(int slot, uint32_t w, uint32_t h);
     void ReleaseDirectPrecompTex(int slot = -1);
-    id<MTLTexture> EnsureVec2DPlanTex(id<MTLTexture>& slotTex, NSString* label);
+    id<MTLTexture> EnsureVec2DPlanTex(id<MTLTexture> __strong& slotTex, NSString* label);
     void ReleaseVec2DPlanTextures();
     bool EncodeVec2DPlanPass(FramePacket& pkt,
                              DirectScreenBinding* directBinds,
                              id<MTLTexture> topSrc, bool topChanged, bool topUsePlan,
                              id<MTLTexture> botSrc, bool botChanged, bool botUsePlan,
                              bool softPixels,
-                             id<MTLTexture>& outTopPlan,
-                             id<MTLTexture>& outBotPlan);
+                             id<MTLTexture> __strong& outTopPlan,
+                             id<MTLTexture> __strong& outBotPlan);
     void EncodeDirectPrecompPass(FramePacket& pkt,
                                  id<MTLTexture> dstTex,
                                  const DirectScreenBinding& bind,
