@@ -361,10 +361,27 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             return false;
         }
 
-        // First-frame or sporadic uncleared / small 2D targets (e.g. one-shot partial bakes or 2D LUTs)
-        // still hold synchronously on first encounter.
-        if (!anyClearedWhole || hasSmall2D)
+        // Depth-only 2D passes (shadow cascades / Z-prepass) and non-square small 2D passes
+        // (16:9 post-process / bloom / DoF mips) are redrawn dynamically; cap their first-frame
+        // synchronous wait to the per-frame hold budget (80 ms) instead of freezing RenderThread
+        // for 1.4-2.1 s on new outdoor material/shadow misses. Keep square color targets, non-2D
+        // LUTs/cubemaps, and depthless MRTs strictly synchronous above.
+        bool isDepthOnly2D = colorCount == 0 && hasDepthTarget;
+        if (isDepthOnly2D || hasSmall2D)
         {
+            isBoundedFirstFrameSceneRt = true;
+            return false;
+        }
+
+        // Sporadic uncleared non-square color RTs on first encounter still hold within the
+        // per-frame budget if already in gameplay, or synchronously during initial boot/menu.
+        if (!anyClearedWhole)
+        {
+            if (_renderer.HasEnteredGameplay)
+            {
+                isBoundedFirstFrameSceneRt = true;
+                return false;
+            }
             return true;
         }
 
