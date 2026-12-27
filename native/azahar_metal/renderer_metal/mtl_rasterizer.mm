@@ -4180,8 +4180,24 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
             }
         }
     }
+    u8 zero_spec_slot_mask = 0u;
+    if (!shadow_rendering && regs.lighting.disable == 0) {
+        for (u32 slot = 0; slot < 8u; ++slot) {
+            const auto& ls = fs_data.light_src[slot];
+            const bool z_spec = (ls.specular_0.x == 0.0f && ls.specular_0.y == 0.0f &&
+                                 ls.specular_0.z == 0.0f && ls.specular_1.x == 0.0f &&
+                                 ls.specular_1.y == 0.0f && ls.specular_1.z == 0.0f);
+            const bool has_diff = (ls.diffuse.x != 0.0f || ls.diffuse.y != 0.0f ||
+                                   ls.diffuse.z != 0.0f || ls.ambient.x != 0.0f ||
+                                   ls.ambient.y != 0.0f || ls.ambient.z != 0.0f);
+            if (z_spec && has_diff) {
+                zero_spec_slot_mask |= static_cast<u8>(1u << slot);
+            }
+        }
+    }
     user_config.use_custom_normal.Assign(0);
-    pipeline_cache.UseFragmentShader(regs, user_config, fs_overrides, metal_fs_flags);
+    pipeline_cache.UseFragmentShader(regs, user_config, fs_overrides, metal_fs_flags,
+                                     zero_spec_slot_mask);
     if (pipeline_cache.CurrentFSAlphaTestNever()) {
         vertex_batch.clear();
         return true;
@@ -4265,7 +4281,8 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         }
     } feedback_swap_guard{res_cache, feedback_swap_id, drew};
     if (user_config.use_custom_normal != 0) {
-        pipeline_cache.UseFragmentShader(regs, user_config, fs_overrides, metal_fs_flags);
+        pipeline_cache.UseFragmentShader(regs, user_config, fs_overrides, metal_fs_flags,
+                                         zero_spec_slot_mask);
     }
     // Resolve live Surface* strictly AFTER SyncTextureUnits() so SlotVector::Reserve() during
     // texture cache insertions can never leave dangling color_surf / depth_surf pointers!
