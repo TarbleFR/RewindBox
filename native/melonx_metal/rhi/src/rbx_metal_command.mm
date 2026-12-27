@@ -461,6 +461,7 @@ void EndActiveEncodersLocked(
         ctx->m4BoundFsAddrMask = 0u;
         ctx->boundRenderReqVertMask = 0u;
         ctx->boundRenderReqFragMask = 0u;
+        std::memset(ctx->boundVbLayouts, 0, sizeof(ctx->boundVbLayouts));
         ctx->boundVertexBufMask = 0u;
         ctx->boundFragmentBufMask = 0u;
         ctx->encoderUsedResMask.clear();
@@ -471,6 +472,8 @@ void EndActiveEncodersLocked(
         }
         for (uint32_t slot = 0u; slot < 31u; ++slot) {
             ctx->inPassBoundVbs[slot].valid = 0u;
+            ctx->inPassBoundVbs[slot].touchedFull = 0u;
+            ctx->inPassBoundVbs[slot].boundShadow = 0u;
         }
         for (int st = 0; st < 2; ++st) {
             for (int s = 0; s < 2; ++s) {
@@ -6075,6 +6078,7 @@ rbx_metal_status_t rbx_metal_cmd_begin_render_pass(
         ctx->lastScissorCount = 0u;
         ctx->boundRenderReqVertMask = 0u;
         ctx->boundRenderReqFragMask = 0u;
+        std::memset(ctx->boundVbLayouts, 0, sizeof(ctx->boundVbLayouts));
         ctx->boundVertexBufMask = 0u;
         ctx->boundFragmentBufMask = 0u;
         if (ctx->activeQueryHandle != 0 && hasVisBuf && ctx->visibilityBuffer) {
@@ -6747,6 +6751,7 @@ static rbx_metal_status_t ApplyRenderPipelineLocked(
         ctx->boundRenderPso = nil;
         ctx->boundRenderReqVertMask = 0u;
         ctx->boundRenderReqFragMask = 0u;
+        std::memset(ctx->boundVbLayouts, 0, sizeof(ctx->boundVbLayouts));
         return RBX_METAL_ERR_PIPELINE;
     }
     if (ctx->boundRenderPso != prec.renderPso) {
@@ -6765,6 +6770,7 @@ static rbx_metal_status_t ApplyRenderPipelineLocked(
     }
     ctx->boundRenderReqVertMask = prec.requiredVertexBufMask;
     ctx->boundRenderReqFragMask = prec.requiredFragmentBufMask;
+    std::memcpy(ctx->boundVbLayouts, prec.vbLayouts, sizeof(ctx->boundVbLayouts));
     return RBX_METAL_OK;
 }
 
@@ -7693,25 +7699,16 @@ rbx_metal_status_t rbx_metal_cmd_bind_vertex_buffer(
             if (slot <= 30u && rbx_metal::HasActiveRenderEncLocked(ctx)) {
                 auto it = ctx->buffers.find(buffer);
                 if (it != ctx->buffers.end() && it->second.buffer && offset < it->second.sizeBytes) {
-                    const rbx_metal::BufferInPassShadow *sh = nullptr;
-                    auto lk = rbx_metal::LookupInPassShadowLocked(it->second, offset, 0ull, &sh);
-                    if (lk == rbx_metal::InPassShadowLookup::Partial) {
-                        rbx_metal::EndActiveEncodersLocked(ctx);
-                        return RBX_METAL_OK;
-                    }
                     mtlBuf = it->second.buffer;
                     gpuAddr = it->second.gpuAddress;
                     effOffset = offset;
-                    uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
-                    rbx_metal::TouchBufferInActiveCmdLocked(
-                        ctx, it->second, nextSeq, offset, 0ull, /*isWrite=*/false, /*forceAllDirty=*/true);
-                    ctx->inPassBoundVbs[slot] = rbx_metal::InPassBoundVbRecord{buffer, offset, 0ull, 1u};
+                    ctx->inPassBoundVbs[slot] = rbx_metal::InPassBoundVbRecord{buffer, offset, 0ull, 1u, 0u, 0u};
                 } else {
-                    ctx->inPassBoundVbs[slot].valid = 0u;
+                    ctx->inPassBoundVbs[slot] = rbx_metal::InPassBoundVbRecord{};
                 }
             }
         } else {
-            ctx->inPassBoundVbs[slot].valid = 0u;
+            ctx->inPassBoundVbs[slot] = rbx_metal::InPassBoundVbRecord{};
         }
         if (!rbx_metal::HasActiveRenderEncLocked(ctx)) return RBX_METAL_OK;
         BindStageBufferActiveLocked(ctx, RBX_METAL_STAGE_VERTEX, mtlBuf, gpuAddr, effOffset, slot);
@@ -8201,6 +8198,7 @@ rbx_metal_status_t rbx_metal_cmd_commit_stage_args(
 }
 
 static rbx_metal::InPassShadowLookup ResolveInPassBufferForReadLocked(
+    rbx_metal::DeviceContext *ctx,
     const rbx_metal::BufferRecord &rec,
     uint64_t offset,
     uint64_t span,
@@ -8215,8 +8213,201 @@ static rbx_metal::InPassShadowLookup ResolveInPassBufferForReadLocked(
         if (outGpuAddr) *outGpuAddr = sh->shadowBufGpuAddr;
         if (outEffOffset) *outEffOffset = sh->shadowOff + (offset - sh->start);
         if (outSpanClamp) *outSpanClamp = sh->end - offset;
+        return lk;
+    }
+    if (lk == rbx_metal::InPassShadowLookup::Partial &&
+        ctx &&
+        span > 0ull &&
+        span <= 65536ull &&
+        offset <= rec.sizeBytes &&
+        span <= rec.sizeBytes - offset &&
+        rec.hostPtr != nullptr &&
+        rec.textureAliasCount == 0u &&
+        rec.nonAliasSourceBufTexHandles.empty() &&
+        rec.lastGpuMutateTag != ctx->activeCmdTag &&
+        !rbx_metal::IsResourcePreloadActiveLocked(ctx, rec.lastPreloadMutateTag) &&
+        rec.lastGpuWriteM4Tick <= rbx_metal::Metal4CompletedTickLocked(ctx)) {
+        uint64_t completedSeq = ctx->asyncState
+            ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
+            : 0ull;
+        if (completedSeq < rec.lastGpuMutateSeq) {
+            completedSeq = rbx_metal::RefreshCompletedCmdSeqLocked(ctx);
+        }
+        if (completedSeq >= rec.lastGpuMutateSeq) {
+            uint64_t end = offset + span;
+            auto it = std::lower_bound(
+                rec.inPassShadows.begin(), rec.inPassShadows.end(), offset,
+                [](const rbx_metal::BufferInPassShadow &s, uint64_t off) { return s.end <= off; });
+            bool allHaveHost = true;
+            for (auto cur = it; cur != rec.inPassShadows.end() && cur->start < end; ++cur) {
+                if (!cur->shadowHostPtr) {
+                    allHaveHost = false;
+                    break;
+                }
+            }
+            if (allHaveHost) {
+#if TARGET_OS_OSX
+                uint64_t baseAlign = ((offset & 255ull) == 0ull) ? 256ull : 16ull;
+#else
+                uint64_t baseAlign = 16ull;
+#endif
+                uint64_t subAlign = offset & 15ull;
+                __unsafe_unretained id<MTLBuffer> ringBuf = nil;
+                uint64_t allocOff = 0ull;
+                if (rbx_metal::AllocateUploadSpaceLocked(ctx, span + subAlign, baseAlign, &ringBuf, &allocOff) &&
+                    ringBuf) {
+                    uint8_t *basePtr = (ringBuf == ctx->uploadRingActive && ctx->uploadRingActivePtr)
+                        ? ctx->uploadRingActivePtr
+                        : static_cast<uint8_t *>([ringBuf contents]);
+                    if (basePtr) {
+                        uint64_t effOff = allocOff + subAlign;
+                        uint8_t *dstPtr = basePtr + effOff;
+                        std::memcpy(dstPtr, static_cast<const uint8_t *>(rec.hostPtr) + offset, static_cast<size_t>(span));
+                        for (auto cur = it; cur != rec.inPassShadows.end() && cur->start < end; ++cur) {
+                            uint64_t ovS = std::max(offset, cur->start);
+                            uint64_t ovE = std::min(end, cur->end);
+                            if (ovE > ovS) {
+                                std::memcpy(
+                                    dstPtr + (ovS - offset),
+                                    cur->shadowHostPtr + (ovS - cur->start),
+                                    static_cast<size_t>(ovE - ovS));
+                            }
+                        }
+                        uint64_t baseGpu = (ringBuf == ctx->uploadRingActive && ctx->uploadRingActiveGpuAddr != 0ull)
+                            ? ctx->uploadRingActiveGpuAddr
+                            : static_cast<uint64_t>([ringBuf gpuAddress]);
+                        if (outBuf) *outBuf = ringBuf;
+                        if (outGpuAddr) *outGpuAddr = baseGpu;
+                        if (outEffOffset) *outEffOffset = effOff;
+                        if (outSpanClamp) *outSpanClamp = span;
+                        return rbx_metal::InPassShadowLookup::Covered;
+                    }
+                }
+            }
+        }
     }
     return lk;
+}
+
+static bool PrepareBoundVertexBuffersForDrawLocked(
+    rbx_metal::DeviceContext *ctx,
+    bool isNonIndexed,
+    uint32_t vertexStart,
+    uint32_t vertexCount,
+    uint32_t instanceCount,
+    uint32_t baseInstance,
+    uint64_t nextSeq) {
+    if (!ctx) return false;
+    for (uint32_t slot = 0u; slot < 31u; ++slot) {
+        auto &vb = ctx->inPassBoundVbs[slot];
+        if (vb.valid == 0u || vb.bufHandle == 0u) continue;
+        const auto &layout = ctx->boundVbLayouts[slot];
+        if (isNonIndexed && layout.active == 0u) continue;
+        auto bit = ctx->buffers.find(vb.bufHandle);
+        if (bit == ctx->buffers.end() || !bit->second.buffer || vb.offset >= bit->second.sizeBytes) {
+            continue;
+        }
+        auto &rec = bit->second;
+        uint64_t maxAvail = rec.sizeBytes - vb.offset;
+        uint64_t boundSpan = (vb.span > 0ull && vb.span <= maxAvail) ? vb.span : maxAvail;
+        uint64_t drawOff = vb.offset;
+        uint64_t drawSpan = vb.span;
+        bool useExactRange = false;
+
+        if (isNonIndexed) {
+            uint64_t stride = layout.stride;
+            uint64_t elemBytes = std::max<uint64_t>(stride, layout.minElemBytes);
+            uint64_t relStart = 0ull;
+            uint64_t relEnd = elemBytes;
+            if (layout.stepFunction == 2u || stride == 0ull) {
+                relStart = 0ull;
+                relEnd = elemBytes;
+            } else if (layout.stepFunction == 1u) {
+                uint64_t stepRate = std::max<uint64_t>(1ull, layout.stepRate);
+                uint64_t bi = static_cast<uint64_t>(baseInstance);
+                uint64_t ic = static_cast<uint64_t>(std::max(1u, instanceCount));
+                uint64_t firstElem = bi / stepRate;
+                uint64_t lastElem = (bi + (ic - 1u)) / stepRate;
+                // Cover both Vulkan/Ryujinx (baseInstance + i/stepRate) and Metal (instanceID/stepRate) conventions.
+                uint64_t altLastElem = bi + ((ic - 1u) / stepRate);
+                if (altLastElem > lastElem) lastElem = altLastElem;
+                relStart = (firstElem > UINT64_MAX / stride) ? UINT64_MAX : (firstElem * stride);
+                uint64_t lastOff = (lastElem > UINT64_MAX / stride) ? UINT64_MAX : (lastElem * stride);
+                relEnd = (lastOff > UINT64_MAX - elemBytes) ? UINT64_MAX : (lastOff + elemBytes);
+            } else {
+                uint64_t vs = static_cast<uint64_t>(vertexStart);
+                uint64_t vc = static_cast<uint64_t>(std::max(1u, vertexCount));
+                uint64_t lastElem = vs + (vc - 1u);
+                relStart = (vs > UINT64_MAX / stride) ? UINT64_MAX : (vs * stride);
+                uint64_t lastOff = (lastElem > UINT64_MAX / stride) ? UINT64_MAX : (lastElem * stride);
+                relEnd = (lastOff > UINT64_MAX - elemBytes) ? UINT64_MAX : (lastOff + elemBytes);
+            }
+            if (relStart < boundSpan) {
+                if (relEnd > boundSpan) relEnd = boundSpan;
+                if (relEnd > relStart) {
+                    drawOff = vb.offset + relStart;
+                    drawSpan = relEnd - relStart;
+                    useExactRange = true;
+                }
+            }
+            if (!useExactRange) {
+                drawOff = vb.offset;
+                drawSpan = boundSpan;
+            }
+        }
+
+        if (!rec.inPassShadows.empty()) {
+            __unsafe_unretained id<MTLBuffer> sBuf = nil;
+            uint64_t sAddr = 0ull;
+            uint64_t sOff = 0ull;
+            auto lk = ResolveInPassBufferForReadLocked(
+                ctx, rec, drawOff, drawSpan, &sBuf, &sAddr, &sOff, nullptr);
+            if (lk == rbx_metal::InPassShadowLookup::Partial) {
+                rbx_metal::EndActiveEncodersLocked(ctx);
+                return false;
+            }
+            if (lk == rbx_metal::InPassShadowLookup::Covered && sBuf) {
+                uint64_t rel = drawOff - vb.offset;
+                if (rel == 0ull || sOff >= rel) {
+                    BindStageBufferActiveLocked(ctx, RBX_METAL_STAGE_VERTEX, sBuf, sAddr, sOff - rel, slot);
+                    vb.boundShadow = 1u;
+                } else {
+                    uint64_t fullSpan = rel + drawSpan;
+                    if (fullSpan > 65536ull) {
+                        rbx_metal::EndActiveEncodersLocked(ctx);
+                        return false;
+                    }
+                    __unsafe_unretained id<MTLBuffer> mBuf = nil;
+                    uint64_t mAddr = 0ull;
+                    uint64_t mOff = 0ull;
+                    auto mlk = ResolveInPassBufferForReadLocked(
+                        ctx, rec, vb.offset, fullSpan, &mBuf, &mAddr, &mOff, nullptr);
+                    if (mlk != rbx_metal::InPassShadowLookup::Covered || !mBuf) {
+                        rbx_metal::EndActiveEncodersLocked(ctx);
+                        return false;
+                    }
+                    BindStageBufferActiveLocked(ctx, RBX_METAL_STAGE_VERTEX, mBuf, mAddr, mOff, slot);
+                    vb.boundShadow = 1u;
+                }
+            } else if (vb.boundShadow != 0u) {
+                BindStageBufferActiveLocked(ctx, RBX_METAL_STAGE_VERTEX, rec.buffer, rec.gpuAddress, vb.offset, slot);
+                vb.boundShadow = 0u;
+            }
+        } else if (vb.boundShadow != 0u) {
+            BindStageBufferActiveLocked(ctx, RBX_METAL_STAGE_VERTEX, rec.buffer, rec.gpuAddress, vb.offset, slot);
+            vb.boundShadow = 0u;
+        }
+
+        if (isNonIndexed) {
+            rbx_metal::TouchBufferInActiveCmdLocked(
+                ctx, rec, nextSeq, drawOff, drawSpan, /*isWrite=*/false, /*forceAllDirty=*/(drawSpan == 0ull));
+        } else if (vb.touchedFull == 0u) {
+            rbx_metal::TouchBufferInActiveCmdLocked(
+                ctx, rec, nextSeq, vb.offset, vb.span, /*isWrite=*/false, /*forceAllDirty=*/(vb.span == 0ull));
+            vb.touchedFull = 1u;
+        }
+    }
+    return true;
 }
 
 static bool SyncInPassShadowsForDrawLocked(rbx_metal::DeviceContext *ctx) {
@@ -8228,24 +8419,6 @@ static bool SyncInPassShadowsForDrawLocked(rbx_metal::DeviceContext *ctx) {
         return false;
     }
     if (!ctx->inPassShadowBufHandles.empty()) {
-        for (uint32_t slot = 0u; slot < 31u; ++slot) {
-            const auto &vb = ctx->inPassBoundVbs[slot];
-            if (vb.valid == 0u || vb.bufHandle == 0u) continue;
-            auto bit = ctx->buffers.find(vb.bufHandle);
-            if (bit == ctx->buffers.end() || bit->second.inPassShadows.empty()) continue;
-            __unsafe_unretained id<MTLBuffer> sBuf = nil;
-            uint64_t sAddr = 0ull;
-            uint64_t sOff = 0ull;
-            auto lk = ResolveInPassBufferForReadLocked(
-                bit->second, vb.offset, vb.span, &sBuf, &sAddr, &sOff, nullptr);
-            if (lk == rbx_metal::InPassShadowLookup::Partial) {
-                rbx_metal::EndActiveEncodersLocked(ctx);
-                return false;
-            }
-            if (lk == rbx_metal::InPassShadowLookup::Covered && sBuf) {
-                BindStageBufferActiveLocked(ctx, RBX_METAL_STAGE_VERTEX, sBuf, sAddr, sOff, slot);
-            }
-        }
         for (int stIdx = 0; stIdx < 2; ++stIdx) {
             uint32_t stage = (stIdx == 0) ? RBX_METAL_STAGE_VERTEX : RBX_METAL_STAGE_FRAGMENT;
             MTLRenderStages rs = (stIdx == 0) ? MTLRenderStageVertex : MTLRenderStageFragment;
@@ -8277,7 +8450,7 @@ static bool SyncInPassShadowsForDrawLocked(rbx_metal::DeviceContext *ctx) {
                     uint64_t sAddr = 0ull;
                     uint64_t sOff = 0ull;
                     auto lk = ResolveInPassBufferForReadLocked(
-                        bit->second, e.offset, e.span, &sBuf, &sAddr, &sOff, nullptr);
+                        ctx, bit->second, e.offset, e.span, &sBuf, &sAddr, &sOff, nullptr);
                     if (lk == rbx_metal::InPassShadowLookup::Partial) {
                         rbx_metal::EndActiveEncodersLocked(ctx);
                         return false;
@@ -8369,30 +8542,13 @@ static rbx_metal_status_t ApplyVertexBuffersBatchLocked(
                 gpuAddr = bit->second.gpuAddress;
                 effOffset = binds[i].offset;
                 uint64_t vbSpan = static_cast<uint64_t>(binds[i].reserved);
-                if (!bit->second.inPassShadows.empty()) {
-                    __unsafe_unretained id<MTLBuffer> sBuf = nil;
-                    uint64_t sAddr = 0ull;
-                    uint64_t sOff = 0ull;
-                    auto lk = ResolveInPassBufferForReadLocked(
-                        bit->second, binds[i].offset, vbSpan, &sBuf, &sAddr, &sOff, nullptr);
-                    if (lk == rbx_metal::InPassShadowLookup::Partial) {
-                        rbx_metal::EndActiveEncodersLocked(ctx);
-                        return RBX_METAL_ERR_PIPELINE;
-                    }
-                    if (lk == rbx_metal::InPassShadowLookup::Covered && sBuf) {
-                        mtlBuf = sBuf;
-                        gpuAddr = sAddr;
-                        effOffset = sOff;
-                    }
-                }
-                rbx_metal::TouchBufferInActiveCmdLocked(
-                    ctx, bit->second, nextSeq, binds[i].offset, vbSpan, /*isWrite=*/false, /*forceAllDirty=*/(vbSpan == 0ull));
-                ctx->inPassBoundVbs[slot] = rbx_metal::InPassBoundVbRecord{binds[i].buffer, binds[i].offset, vbSpan, 1u};
+                (void)nextSeq;
+                ctx->inPassBoundVbs[slot] = rbx_metal::InPassBoundVbRecord{binds[i].buffer, binds[i].offset, vbSpan, 1u, 0u, 0u};
             } else {
-                ctx->inPassBoundVbs[slot].valid = 0u;
+                ctx->inPassBoundVbs[slot] = rbx_metal::InPassBoundVbRecord{};
             }
         } else {
-            ctx->inPassBoundVbs[slot].valid = 0u;
+            ctx->inPassBoundVbs[slot] = rbx_metal::InPassBoundVbRecord{};
         }
         BindStageBufferActiveLocked(ctx, RBX_METAL_STAGE_VERTEX, mtlBuf, gpuAddr, effOffset, slot);
     }
@@ -8721,7 +8877,7 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                                     uint64_t sAddr = 0ull;
                                     uint64_t sOff = 0ull;
                                     auto lk = ResolveInPassBufferForReadLocked(
-                                        bit->second, it.offset, bufSpan, &sBuf, &sAddr, &sOff, nullptr);
+                                        ctx, bit->second, it.offset, bufSpan, &sBuf, &sAddr, &sOff, nullptr);
                                     if (lk == rbx_metal::InPassShadowLookup::Partial) {
                                         rbx_metal::EndActiveEncodersLocked(ctx);
                                         if (out_render_pass_active) *out_render_pass_active = 0u;
@@ -9104,6 +9260,11 @@ static rbx_metal_status_t ExecuteDrawLocked(
     if (!SyncInPassShadowsForDrawLocked(ctx)) {
         return RBX_METAL_ERR_PIPELINE;
     }
+    uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+    if (!PrepareBoundVertexBuffersForDrawLocked(
+            ctx, /*isNonIndexed=*/true, vertex_start, vertex_count, instance_count, base_instance, nextSeq)) {
+        return RBX_METAL_ERR_PIPELINE;
+    }
     EnsureBoundRenderBuffersLocked(ctx);
 #if RBX_HAS_METAL4_SDK
     if (ctx->renderEnc4) {
@@ -9172,6 +9333,13 @@ static rbx_metal_status_t ExecuteDrawIndexedLocked(
     if (!SyncInPassShadowsForDrawLocked(ctx)) {
         return RBX_METAL_ERR_PIPELINE;
     }
+    uint64_t effNextSeq = (preloadedNextSeq != 0ull)
+        ? preloadedNextSeq
+        : (ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u);
+    if (!PrepareBoundVertexBuffersForDrawLocked(
+            ctx, /*isNonIndexed=*/false, 0u, 0u, instance_count, base_instance, effNextSeq)) {
+        return RBX_METAL_ERR_PIPELINE;
+    }
     auto it = ctx->buffers.find(index_buffer);
     if (it == ctx->buffers.end() || !it->second.buffer) return RBX_METAL_ERR_INVALID_ARG;
     uint64_t idxAlign = (index_type != 0u) ? 4ull : 2ull;
@@ -9193,7 +9361,7 @@ static rbx_metal_status_t ExecuteDrawIndexedLocked(
         uint64_t sOff = 0ull;
         uint64_t sSpanClamp = 0ull;
         auto lk = ResolveInPassBufferForReadLocked(
-            it->second, index_offset, static_cast<uint64_t>(effIndexCount) * idxAlign,
+            ctx, it->second, index_offset, static_cast<uint64_t>(effIndexCount) * idxAlign,
             &sBuf, &sAddr, &sOff, &sSpanClamp);
         if (lk == rbx_metal::InPassShadowLookup::Partial) {
             rbx_metal::EndActiveEncodersLocked(ctx);
@@ -9420,6 +9588,11 @@ rbx_metal_status_t rbx_metal_cmd_draw_indirect(
         if (!SyncInPassShadowsForDrawLocked(ctx)) {
             return RBX_METAL_ERR_PIPELINE;
         }
+        uint64_t vbNextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+        if (!PrepareBoundVertexBuffersForDrawLocked(
+                ctx, /*isNonIndexed=*/false, 0u, 0u, 0u, 0u, vbNextSeq)) {
+            return RBX_METAL_ERR_PIPELINE;
+        }
         auto it = ctx->buffers.find(indirect_buffer);
         if (it == ctx->buffers.end() || !it->second.buffer ||
             indirect_offset >= it->second.sizeBytes || (indirect_offset % 4ull) != 0ull ||
@@ -9434,7 +9607,7 @@ rbx_metal_status_t rbx_metal_cmd_draw_indirect(
             uint64_t sAddr = 0ull;
             uint64_t sOff = 0ull;
             auto lk = ResolveInPassBufferForReadLocked(
-                it->second, indirect_offset, 16ull, &sBuf, &sAddr, &sOff, nullptr);
+                ctx, it->second, indirect_offset, 16ull, &sBuf, &sAddr, &sOff, nullptr);
             if (lk == rbx_metal::InPassShadowLookup::Partial) {
                 rbx_metal::EndActiveEncodersLocked(ctx);
                 return RBX_METAL_ERR_PIPELINE;
@@ -9498,6 +9671,11 @@ rbx_metal_status_t rbx_metal_cmd_draw_indexed_indirect(
         if (!SyncInPassShadowsForDrawLocked(ctx)) {
             return RBX_METAL_ERR_PIPELINE;
         }
+        uint64_t vbNextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+        if (!PrepareBoundVertexBuffersForDrawLocked(
+                ctx, /*isNonIndexed=*/false, 0u, 0u, 0u, 0u, vbNextSeq)) {
+            return RBX_METAL_ERR_PIPELINE;
+        }
         auto ibIt = ctx->buffers.find(index_buffer);
         auto indIt = ctx->buffers.find(indirect_buffer);
         if (ibIt == ctx->buffers.end() || !ibIt->second.buffer ||
@@ -9524,7 +9702,7 @@ rbx_metal_status_t rbx_metal_cmd_draw_indexed_indirect(
             uint64_t sOff = 0ull;
             uint64_t sSpanClamp = 0ull;
             auto lk = ResolveInPassBufferForReadLocked(
-                ibIt->second, index_offset, ibLen, &sBuf, &sAddr, &sOff, &sSpanClamp);
+                ctx, ibIt->second, index_offset, ibLen, &sBuf, &sAddr, &sOff, &sSpanClamp);
             if (lk == rbx_metal::InPassShadowLookup::Partial) {
                 rbx_metal::EndActiveEncodersLocked(ctx);
                 return RBX_METAL_ERR_PIPELINE;
@@ -9544,7 +9722,7 @@ rbx_metal_status_t rbx_metal_cmd_draw_indexed_indirect(
             uint64_t sAddr = 0ull;
             uint64_t sOff = 0ull;
             auto lk = ResolveInPassBufferForReadLocked(
-                indIt->second, indirect_offset, 20ull, &sBuf, &sAddr, &sOff, nullptr);
+                ctx, indIt->second, indirect_offset, 20ull, &sBuf, &sAddr, &sOff, nullptr);
             if (lk == rbx_metal::InPassShadowLookup::Partial) {
                 rbx_metal::EndActiveEncodersLocked(ctx);
                 return RBX_METAL_ERR_PIPELINE;

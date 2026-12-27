@@ -372,11 +372,21 @@ struct BufferInPassShadow {
     uint8_t *shadowHostPtr = nullptr; // byte 0 of this shadow slice (contents + shadowOff)
 };
 
+struct RenderPipelineVbLayoutInfo {
+    uint32_t stride = 0u;
+    uint32_t minElemBytes = 0u;
+    uint32_t stepRate = 1u;
+    uint8_t stepFunction = 0u; // 0=PerVertex, 1=PerInstance, 2=Constant
+    uint8_t active = 0u;
+};
+
 struct InPassBoundVbRecord {
     uint64_t bufHandle = 0ull;
     uint64_t offset = 0ull;
     uint64_t span = 0ull; // 0 = unknown span
     uint8_t valid = 0u;
+    uint8_t touchedFull = 0u;
+    uint8_t boundShadow = 0u;
 };
 
 struct InPassBoundStageBufEntry {
@@ -423,6 +433,9 @@ struct BufferRecord {
     uint64_t preloadAllDirtyTag = 0ull;
     uint64_t writeGeneration = 1u;
     uint64_t lastGpuWriteM4Tick = 0ull;
+    uint64_t lastGpuMutateSeq = 0ull;
+    uint32_t lastGpuMutateTag = 0u;
+    uint64_t lastPreloadMutateTag = 0ull;
     uint32_t lastActiveWriteTag = 0u;
     uint32_t textureAliasCount = 0u;
     uint32_t encUseEpoch = 0u;
@@ -625,6 +638,7 @@ struct SharedPsoEntry {
     uint32_t sampleCount = 1u;
     uint32_t requiredVertexBufMask = 0u;
     uint32_t requiredFragmentBufMask = 0u;
+    RenderPipelineVbLayoutInfo vbLayouts[31]{};
 };
 
 struct PipelineRecord {
@@ -643,6 +657,7 @@ struct PipelineRecord {
     uint32_t requiredVertexBufMask = 0u;
     uint32_t requiredFragmentBufMask = 0u;
     uint32_t requiredComputeBufMask = 0u;
+    RenderPipelineVbLayoutInfo vbLayouts[31]{};
     bool vsReadsTextures = true;
 };
 
@@ -1120,6 +1135,7 @@ struct DeviceContext {
     uint64_t m4BoundCsAddr[31]{};
     uint32_t boundRenderReqVertMask = 0u;
     uint32_t boundRenderReqFragMask = 0u;
+    RenderPipelineVbLayoutInfo boundVbLayouts[31]{};
     uint32_t boundVertexBufMask = 0u;
     uint32_t boundFragmentBufMask = 0u;
     uint32_t boundComputeReqBufMask = 0u;
@@ -1417,6 +1433,8 @@ inline void TouchBufferInActiveCmdLocked(
     if (isWrite) {
         rec.activeCmdHasWrite = 1u;
         rec.lastActiveWriteTag = ctx->activeCmdTag;
+        rec.lastGpuMutateSeq = std::max(rec.lastGpuMutateSeq, nextSeq);
+        rec.lastGpuMutateTag = ctx->activeCmdTag;
         rec.lastGpuWriteM4Tick = ctx->m4TimelineSeq.load(std::memory_order_acquire) + 1ull;
     }
     if (forceAllDirty || size == 0ull || rec.activeCmdAllDirty != 0u) {
@@ -1521,7 +1539,7 @@ inline void TouchBufferInActiveCmdLocked(
         rememberRange(mStart, mEnd, mWrite);
         return;
     }
-    if (ranges.size() >= 256u) {
+    if (ranges.size() >= 512u) {
         rec.activeCmdAllDirty = 1u;
         ranges.clear();
         return;
@@ -1575,6 +1593,9 @@ inline void RecordBufferPreloadRangeLocked(
     uint64_t size,
     uint64_t preloadTag) {
     rec.lastPreloadTag = preloadTag;
+    if (preloadTag > rec.lastPreloadMutateTag) {
+        rec.lastPreloadMutateTag = preloadTag;
+    }
     if (preloadTag == 0ull) return;
     for (size_t i = 0u; i < rec.preloadRanges.size(); ) {
         if (!IsResourcePreloadActiveLocked(ctx, rec.preloadRanges[i].tag)) {

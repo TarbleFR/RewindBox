@@ -1929,11 +1929,19 @@ static bool TryRecordInPassShadowLocked(
 
     uint64_t end = offset + size;
     auto &shadows = rec.inPassShadows;
-    auto ovBegin = std::lower_bound(
+    auto adjBegin = std::lower_bound(
         shadows.begin(), shadows.end(), offset,
-        [](const rbx_metal::BufferInPassShadow &s, uint64_t off) { return s.end <= off; });
+        [](const rbx_metal::BufferInPassShadow &s, uint64_t off) { return s.end < off; });
+    auto adjEnd = adjBegin;
+    while (adjEnd != shadows.end() && adjEnd->start <= end) {
+        ++adjEnd;
+    }
+    auto ovBegin = adjBegin;
+    while (ovBegin != adjEnd && ovBegin->end <= offset) {
+        ++ovBegin;
+    }
     auto ovEnd = ovBegin;
-    while (ovEnd != shadows.end() && ovEnd->start < end) {
+    while (ovEnd != adjEnd && ovEnd->start < end) {
         ++ovEnd;
     }
     size_t ovCount = static_cast<size_t>(std::distance(ovBegin, ovEnd));
@@ -1945,6 +1953,77 @@ static bool TryRecordInPassShadowLocked(
             break;
         }
         erasedBytes += (sit->end - sit->start);
+    }
+
+    // Coalesce adjacent and partially-overlapping slices into one contiguous shadow slice
+    // so sequential small writes never fragment a buffer read into Partial.
+    if (adjBegin != adjEnd && (!allCovered || adjBegin != ovBegin || adjEnd != ovEnd)) {
+        bool canMerge = true;
+        uint64_t adjErasedBytes = 0ull;
+        uint64_t mergedStart = std::min(offset, adjBegin->start);
+        uint64_t mergedEnd = std::max(end, std::prev(adjEnd)->end);
+        uint64_t cursor = mergedStart;
+        bool newUsed = false;
+        for (auto sit = adjBegin; sit != adjEnd; ++sit) {
+            if (!sit->shadowHostPtr) {
+                canMerge = false;
+                break;
+            }
+            if (!newUsed && offset <= sit->start) {
+                if (offset > cursor) {
+                    canMerge = false;
+                    break;
+                }
+                cursor = std::max(cursor, end);
+                newUsed = true;
+            }
+            if (sit->start > cursor) {
+                canMerge = false;
+                break;
+            }
+            cursor = std::max(cursor, sit->end);
+            adjErasedBytes += (sit->end - sit->start);
+        }
+        if (canMerge && !newUsed) {
+            if (offset > cursor) {
+                canMerge = false;
+            } else {
+                cursor = std::max(cursor, end);
+            }
+        }
+        if (canMerge && cursor == mergedEnd) {
+            uint64_t mergedLen = mergedEnd - mergedStart;
+            uint64_t netBase = ctx->inPassShadowTotalBytes - std::min(ctx->inPassShadowTotalBytes, adjErasedBytes);
+            if (mergedLen <= 65536ull &&
+                netBase <= rbx_metal::kInPassShadowMaxTotalBytes &&
+                mergedLen <= rbx_metal::kInPassShadowMaxTotalBytes - netBase) {
+                __unsafe_unretained id<MTLBuffer> shadowBuf = nil;
+                uint64_t shadowOff = 0ull;
+                uint64_t shadowGpuAddr = 0ull;
+                uint8_t *dstPtr = nullptr;
+                if (allocShadowSlice(mergedStart, mergedLen, &shadowBuf, &shadowOff, &shadowGpuAddr, &dstPtr)) {
+                    for (auto sit = adjBegin; sit != adjEnd; ++sit) {
+                        uint64_t sLen = sit->end - sit->start;
+                        std::memcpy(dstPtr + (sit->start - mergedStart), sit->shadowHostPtr, static_cast<size_t>(sLen));
+                    }
+                    std::memcpy(dstPtr + (offset - mergedStart), src, static_cast<size_t>(size));
+                    bool wasEmpty = shadows.empty();
+                    ctx->inPassShadowTotalBytes = netBase + mergedLen;
+                    auto insertPos = shadows.erase(adjBegin, adjEnd);
+                    shadows.insert(
+                        insertPos,
+                        rbx_metal::BufferInPassShadow{mergedStart, mergedEnd, shadowBuf, shadowOff, shadowGpuAddr, dstPtr});
+                    if (wasEmpty) {
+                        ctx->inPassShadowBufHandles.push_back(buffer);
+                    }
+                    ctx->inPassShadowGen++;
+                    uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+                    rbx_metal::TouchBufferInActiveCmdLocked(
+                        ctx, rec, nextSeq, offset, size, /*isWrite=*/false, /*forceAllDirty=*/false);
+                    return true;
+                }
+            }
+        }
     }
 
     if (allCovered && (shadows.size() - ovCount) < rbx_metal::kInPassShadowMaxPerBuffer) {

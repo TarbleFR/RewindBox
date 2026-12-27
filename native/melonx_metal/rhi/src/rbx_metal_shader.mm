@@ -4154,6 +4154,7 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
             rec.sampleCount = cs.sampleCount;
             rec.requiredVertexBufMask = cs.requiredVertexBufMask;
             rec.requiredFragmentBufMask = cs.requiredFragmentBufMask;
+            std::memcpy(rec.vbLayouts, cs.vbLayouts, sizeof(rec.vbLayouts));
             rec.vsReadsTextures = vit->second.readsTextures;
             uint64_t handle = ctx->pipelines.insert(std::move(rec));
             ctx->pipelinesShared.fetch_add(1u, std::memory_order_relaxed);
@@ -4370,6 +4371,7 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
         }
 
         bool supportsUnalignedStride = [mtlDev supportsFamily:MTLGPUFamilyApple4];
+        rbx_metal::RenderPipelineVbLayoutInfo vbLayoutInfo[31]{};
         for (uint32_t i = 0; i < vbCount; ++i) {
             const auto &l = desc->vb_layouts[i];
             if (l.slot >= 31u) continue;
@@ -4381,6 +4383,8 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                 ld.stride = std::min(effStride, 32768u);
                 ld.stepFunction = MTLVertexStepFunctionConstant;
                 ld.stepRate = 0;
+                vbLayoutInfo[l.slot] = rbx_metal::RenderPipelineVbLayoutInfo{
+                    static_cast<uint32_t>(ld.stride), minReq, 0u, 2u, 1u};
             } else {
                 uint32_t rawStride = supportsUnalignedStride ? l.stride : ((l.stride + 3u) & ~3u);
                 uint32_t effStride = std::min(rawStride, 32768u);
@@ -4389,9 +4393,13 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                 if (l.step_function == 1u) {
                     ld.stepFunction = MTLVertexStepFunctionPerInstance;
                     ld.stepRate = std::max(1u, l.step_rate);
+                    vbLayoutInfo[l.slot] = rbx_metal::RenderPipelineVbLayoutInfo{
+                        effStride, minReq, static_cast<uint32_t>(ld.stepRate), 1u, 1u};
                 } else {
                     ld.stepFunction = MTLVertexStepFunctionPerVertex;
                     ld.stepRate = 1u;
+                    vbLayoutInfo[l.slot] = rbx_metal::RenderPipelineVbLayoutInfo{
+                        effStride, minReq, 1u, 0u, 1u};
                 }
             }
         }
@@ -4399,10 +4407,13 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
             if (slotHasAttrib[s] && !layoutWritten[s]) {
                 layoutWritten[s] = true;
                 MTLVertexBufferLayoutDescriptor *ld = vd.layouts[s];
-                uint32_t effStride = std::min((std::max(16u, minSlotStride[s]) + 3u) & ~3u, 32768u);
+                uint32_t minReq = std::max(16u, minSlotStride[s]);
+                uint32_t effStride = std::min((minReq + 3u) & ~3u, 32768u);
                 ld.stride = effStride;
                 ld.stepFunction = MTLVertexStepFunctionConstant;
                 ld.stepRate = 0u;
+                vbLayoutInfo[s] = rbx_metal::RenderPipelineVbLayoutInfo{
+                    effStride, minReq, 0u, 2u, 1u};
             }
         }
         rp.vertexDescriptor = vd;
@@ -4829,6 +4840,7 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
             sharedEntry.sampleCount = static_cast<uint32_t>(sampleCount);
             sharedEntry.requiredVertexBufMask = reqVertMask;
             sharedEntry.requiredFragmentBufMask = reqFragMask;
+            std::memcpy(sharedEntry.vbLayouts, vbLayoutInfo, sizeof(sharedEntry.vbLayouts));
         } else {
             pso = sharedEntry.pso;
         }
@@ -4845,6 +4857,7 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
         rec.sampleCount = sharedEntry.sampleCount;
         rec.requiredVertexBufMask = sharedEntry.requiredVertexBufMask;
         rec.requiredFragmentBufMask = sharedEntry.requiredFragmentBufMask;
+        std::memcpy(rec.vbLayouts, sharedEntry.vbLayouts, sizeof(rec.vbLayouts));
         auto vit2 = ctx->shaders.find(desc->vertex_shader);
         rec.vsReadsTextures = (vit2 != ctx->shaders.end()) ? vit2->second.readsTextures : true;
         uint64_t handle = ctx->pipelines.insert(std::move(rec));
