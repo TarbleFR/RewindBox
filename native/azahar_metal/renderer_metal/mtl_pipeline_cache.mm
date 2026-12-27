@@ -239,7 +239,7 @@ constexpr MTLBlendFactor SanitizeDestBlendFactor(MTLBlendFactor f) noexcept {
 }
 
 constexpr u32 kManifestMagic = 0x504D4252u; // "RBMP"
-constexpr u32 kManifestVersion = 21u;
+constexpr u32 kManifestVersion = 22u;
 constexpr u32 kMaxManifestVs = 4096u;
 constexpr u32 kMaxManifestFs = 8192u;
 constexpr u32 kMaxManifestPso = 16384u;
@@ -639,11 +639,11 @@ std::string PipelineCache::GetArchivePath() const {
     }
     const NSOperatingSystemVersion os_ver = [[NSProcessInfo processInfo] operatingSystemVersion];
     if (instance.IsMetal4Active()) {
-        return fmt::format("{}/{:016X}_{}_ios{}_{}_msl4_v10.mtl4archive", cache_dir, program_id,
+        return fmt::format("{}/{:016X}_{}_ios{}_{}_msl4_v11.mtl4archive", cache_dir, program_id,
                            instance.GetGPUFamilyName(), static_cast<long>(os_ver.majorVersion),
                            static_cast<long>(os_ver.minorVersion));
     }
-    return fmt::format("{}/{:016X}_{}_ios{}_{}_msl3_v14.metallibarchive", cache_dir, program_id,
+    return fmt::format("{}/{:016X}_{}_ios{}_{}_msl3_v15.metallibarchive", cache_dir, program_id,
                        instance.GetGPUFamilyName(), static_cast<long>(os_ver.majorVersion),
                        static_cast<long>(os_ver.minorVersion));
 }
@@ -713,7 +713,7 @@ void PipelineCache::OpenBinaryArchive() {
             if (@available(iOS 26.0, *)) {
                 const NSOperatingSystemVersion os_ver =
                     [[NSProcessInfo processInfo] operatingSystemVersion];
-                for (u32 legacy_ver : {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u}) {
+                for (u32 legacy_ver : {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u}) {
                     const std::string legacy_path = fmt::format(
                         "{}/{:016X}_{}_ios{}_{}_msl4_v{}.mtl4archive", cache_dir, program_id,
                         instance.GetGPUFamilyName(), static_cast<long>(os_ver.majorVersion),
@@ -2226,6 +2226,8 @@ bool PipelineCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
     setup.DoProgramCodeFixup();
     PicaVSConfig config{regs, setup};
     ExtraVSConfig extra = CalcExtraConfig(config);
+    extra.use_clip_planes = (regs.rasterizer.clip_enable != 0) ||
+                            Pica::Shader::FramebufferConfig::IsCustomDepthMap(regs);
 
     VSColorAlphaMap color_a_map{};
     {
@@ -2293,6 +2295,7 @@ bool PipelineCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
     u64 cfg_hash = config.Hash();
     cfg_hash = HashBytes(extra.load_flags.data(), sizeof(extra.load_flags), cfg_hash);
     cfg_hash ^= extra.sanitize_mul ? 0x9E3779B97F4A7C15ULL : 0ULL;
+    cfg_hash ^= extra.use_clip_planes ? 0x517CC1B727220A95ULL : 0ULL;
 
     u64 hash = 0;
     std::shared_ptr<CompiledFunctionEntry> entry;

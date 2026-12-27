@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <fmt/format.h>
 #include <nihstro/shader_bytecode.h>
@@ -246,7 +247,16 @@ public:
         Generate();
     }
 
-    std::string MoveShaderCode() { return shader.MoveResult(); }
+    DecompiledVSProgram MoveResult() {
+        return DecompiledVSProgram{
+            .source = shader.MoveResult(),
+            .used_input_mask = used_input_mask,
+            .used_tmp_mask = used_tmp_mask,
+            .used_out_mask = used_out_mask,
+            .uses_addr = uses_addr,
+            .uses_cond = uses_cond,
+        };
+    }
 
 private:
     const Subroutine& GetSubroutine(u32 begin, u32 end) const {
@@ -257,7 +267,8 @@ private:
         return *iter;
     }
 
-    static std::string EvaluateCondition(Instruction::FlowControlType fc) {
+    std::string EvaluateCondition(Instruction::FlowControlType fc) {
+        uses_cond = true;
         using Op = Instruction::FlowControlType::Op;
         const std::string_view rx = fc.refx.Value() ? "st.cond.x" : "!st.cond.x";
         const std::string_view ry = fc.refy.Value() ? "st.cond.y" : "!st.cond.y";
@@ -270,31 +281,37 @@ private:
         }
     }
 
-    std::string GetSourceRegister(const SourceRegister& src_reg, u32 addr_idx) const {
-        const u32 idx = static_cast<u32>(src_reg.GetIndex());
+    std::string GetSourceRegister(const SourceRegister& src_reg, u32 addr_idx) {
+        const u32 idx = static_cast<u32>(src_reg.GetIndex()) & 0xFu;
         switch (src_reg.GetRegisterType()) {
         case RegisterType::Input:
+            used_input_mask |= static_cast<u16>(1u << idx);
             return inputreg_getter(idx);
         case RegisterType::Temporary:
-            return fmt::format("st.tmp[{}]", idx);
+            used_tmp_mask |= static_cast<u16>(1u << idx);
+            return fmt::format("st.tmp{}", idx);
         case RegisterType::FloatUniform:
             if (addr_idx != 0) {
-                return fmt::format("pica_offset_reg(uniforms, {}, st.addr.{})", idx,
+                uses_addr = true;
+                return fmt::format("pica_offset_reg(uniforms, {}, st.addr.{})",
+                                   static_cast<u32>(src_reg.GetIndex()),
                                    "xyz"[addr_idx - 1]);
             }
-            return fmt::format("uniforms.f[{}]", idx);
+            return fmt::format("uniforms.f[{}]", static_cast<u32>(src_reg.GetIndex()));
         default:
             return "float4(0.0f)";
         }
     }
 
-    std::string GetDestRegister(const DestRegister& dest_reg) const {
-        const u32 idx = static_cast<u32>(dest_reg.GetIndex());
+    std::string GetDestRegister(const DestRegister& dest_reg) {
+        const u32 idx = static_cast<u32>(dest_reg.GetIndex()) & 0xFu;
         switch (dest_reg.GetRegisterType()) {
         case RegisterType::Output:
+            used_out_mask |= static_cast<u16>(1u << idx);
             return outputreg_getter(idx);
         case RegisterType::Temporary:
-            return fmt::format("st.tmp[{}]", idx);
+            used_tmp_mask |= static_cast<u16>(1u << idx);
+            return fmt::format("st.tmp{}", idx);
         default:
             throw DecompileFail("Invalid destination register");
         }
@@ -305,6 +322,7 @@ private:
     }
 
     void CallSubroutine(const Subroutine& sub) {
+        ++sub_call_counts[std::make_pair(sub.begin, sub.end)];
         if (sub.exit_method == ExitMethod::Conditional) {
             shader.AddLine("if ({}(st, uniforms, v_in)) {{ return true; }}", sub.GetName());
         } else {
@@ -520,6 +538,7 @@ private:
                 }
                 break;
             case OpCode::Id::MOVA: {
+                uses_addr = true;
                 // Emit direct component writes on st.addr (never chained swizzles like st.addr.xy.x)
                 const bool ex = swizzle.DestComponentEnabled(0);
                 const bool ey = swizzle.DestComponentEnabled(1);
@@ -548,6 +567,7 @@ private:
                         4, 4);
                 break;
             case OpCode::Id::CMP: {
+                uses_cond = true;
                 using CmpOp = Instruction::Common::CompareOpType::Op;
                 auto op_str = [](CmpOp op) -> const char* {
                     switch (op) {
@@ -676,6 +696,7 @@ private:
                 break;
             }
             case OpCode::Id::LOOP: {
+                uses_addr = true;
                 const std::string iu = fmt::format("uniforms.i[{}]", instr.flow_control.int_uniform_id.Value());
                 const auto& sub = GetSubroutine(offset + 1, instr.flow_control.dest_offset + 1);
                 shader.AddLine("st.addr.z = int({}.y);", iu);
@@ -723,69 +744,16 @@ private:
     }
 
     void Generate() {
-        shader.AddLine("struct PicaVSState {");
-        ++shader.scope;
-        shader.AddLine("float4 tmp[16];");
-        shader.AddLine("float4 out[16];");
-        shader.AddLine("int3 addr;");
-        shader.AddLine("bool2 cond;");
-        --shader.scope;
-        shader.AddLine("};");
-        shader.AddNewLine();
+        // Emit subroutine bodies first so exact live input/tmp/out masks, addr/cond usage,
+        // and call counts are known before declaring PicaVSState, PicaVSInputs, and inline tags.
+        const auto& main_sub = GetSubroutine(main_offset, MAX_PROGRAM_CODE_LENGTH);
+        ++sub_call_counts[std::make_pair(main_sub.begin, main_sub.end)];
 
-        shader.AddLine(
-            "static inline float4 pica_offset_reg(constant VSPicaUniformData& uniforms, "
-            "int base, int off) {");
-        ++shader.scope;
-        shader.AddLine("int idx = base + off;");
-        shader.AddLine("return (idx >= 0 && idx < 96) ? uniforms.f[idx] : float4(1.0f);");
-        --shader.scope;
-        shader.AddLine("}");
-        shader.AddNewLine();
-
-        if (sanitize_mul) {
-            shader.AddLine("static inline float pica_mul(float a, float b) {");
-            ++shader.scope;
-            shader.AddLine("float p = a * b;");
-            shader.AddLine("return (a == 0.0f || b == 0.0f) ? 0.0f : p;");
-            --shader.scope;
-            shader.AddLine("}");
-            shader.AddLine("static inline float2 pica_mul(float2 a, float2 b) {");
-            ++shader.scope;
-            shader.AddLine("float2 p = a * b;");
-            shader.AddLine("return select(p, float2(0.0f), (a == 0.0f) || (b == 0.0f));");
-            --shader.scope;
-            shader.AddLine("}");
-            shader.AddLine("static inline float3 pica_mul(float3 a, float3 b) {");
-            ++shader.scope;
-            shader.AddLine("float3 p = a * b;");
-            shader.AddLine("return select(p, float3(0.0f), (a == 0.0f) || (b == 0.0f));");
-            --shader.scope;
-            shader.AddLine("}");
-            shader.AddLine("static inline float4 pica_mul(float4 a, float4 b) {");
-            ++shader.scope;
-            shader.AddLine("float4 p = a * b;");
-            shader.AddLine("return select(p, float4(0.0f), (a == 0.0f) || (b == 0.0f));");
-            --shader.scope;
-            shader.AddLine("}");
-            shader.AddNewLine();
-        }
-
-        // Forward declarations
+        std::vector<std::pair<const Subroutine*, std::string>> sub_bodies;
+        sub_bodies.reserve(subroutines.size());
         for (const auto& sub : subroutines) {
-            shader.AddLine(
-                "static bool {}(thread PicaVSState& st, constant VSPicaUniformData& uniforms, "
-                "thread const float4* v_in);",
-                sub.GetName());
-        }
-        shader.AddNewLine();
-
-        // Emit definitions
-        for (const auto& sub : subroutines) {
-            shader.AddLine(
-                "static bool {}(thread PicaVSState& st, constant VSPicaUniformData& uniforms, "
-                "thread const float4* v_in) {{",
-                sub.GetName());
+            ShaderWriter body_writer;
+            std::swap(shader, body_writer);
             ++shader.scope;
             if (sub.labels.empty()) {
                 CompileRange(sub.begin, sub.end);
@@ -822,14 +790,131 @@ private:
             }
             shader.AddLine("return false;");
             --shader.scope;
+            std::swap(shader, body_writer);
+            sub_bodies.emplace_back(&sub, body_writer.MoveResult());
+        }
+
+        // Now emit minimal scalarized structs (only actually referenced registers & flags).
+        shader.AddLine("struct PicaVSInputs {");
+        ++shader.scope;
+        if (used_input_mask == 0u) {
+            shader.AddLine("uint _dummy;");
+        } else {
+            for (u32 k = 0; k < 16u; ++k) {
+                if ((used_input_mask & static_cast<u16>(1u << k)) != 0u) {
+                    shader.AddLine("float4 v{};", k);
+                }
+            }
+        }
+        --shader.scope;
+        shader.AddLine("};");
+        shader.AddNewLine();
+
+        shader.AddLine("struct PicaVSState {");
+        ++shader.scope;
+        bool any_state_field = false;
+        for (u32 k = 0; k < 16u; ++k) {
+            if ((used_tmp_mask & static_cast<u16>(1u << k)) != 0u) {
+                shader.AddLine("float4 tmp{};", k);
+                any_state_field = true;
+            }
+        }
+        for (u32 k = 0; k < 16u; ++k) {
+            if ((used_out_mask & static_cast<u16>(1u << k)) != 0u) {
+                shader.AddLine("float4 out{};", k);
+                any_state_field = true;
+            }
+        }
+        if (uses_addr) {
+            shader.AddLine("int3 addr;");
+            any_state_field = true;
+        }
+        if (uses_cond) {
+            shader.AddLine("bool2 cond;");
+            any_state_field = true;
+        }
+        if (!any_state_field) {
+            shader.AddLine("uint _dummy;");
+        }
+        --shader.scope;
+        shader.AddLine("};");
+        shader.AddNewLine();
+
+        if (uses_addr) {
+            shader.AddLine(
+                "static inline float4 pica_offset_reg(constant VSPicaUniformData& uniforms, "
+                "int base, int off) {");
+            ++shader.scope;
+            shader.AddLine("int idx = base + off;");
+            shader.AddLine("return (idx >= 0 && idx < 96) ? uniforms.f[idx] : float4(1.0f);");
+            --shader.scope;
             shader.AddLine("}");
             shader.AddNewLine();
         }
 
-        const auto& main_sub = GetSubroutine(main_offset, MAX_PROGRAM_CODE_LENGTH);
+        if (sanitize_mul) {
+            shader.AddLine("static inline float pica_mul(float a, float b) {");
+            ++shader.scope;
+            shader.AddLine("float p = a * b;");
+            shader.AddLine("return (a == 0.0f || b == 0.0f) ? 0.0f : p;");
+            --shader.scope;
+            shader.AddLine("}");
+            shader.AddLine("static inline float2 pica_mul(float2 a, float2 b) {");
+            ++shader.scope;
+            shader.AddLine("float2 p = a * b;");
+            shader.AddLine("return select(p, float2(0.0f), (a == 0.0f) || (b == 0.0f));");
+            --shader.scope;
+            shader.AddLine("}");
+            shader.AddLine("static inline float3 pica_mul(float3 a, float3 b) {");
+            ++shader.scope;
+            shader.AddLine("float3 p = a * b;");
+            shader.AddLine("return select(p, float3(0.0f), (a == 0.0f) || (b == 0.0f));");
+            --shader.scope;
+            shader.AddLine("}");
+            shader.AddLine("static inline float4 pica_mul(float4 a, float4 b) {");
+            ++shader.scope;
+            shader.AddLine("float4 p = a * b;");
+            shader.AddLine("return select(p, float4(0.0f), (a == 0.0f) || (b == 0.0f));");
+            --shader.scope;
+            shader.AddLine("}");
+            shader.AddNewLine();
+        }
+
+        auto wants_inline = [&](const Subroutine& sub) -> bool {
+            if (!sub.labels.empty()) {
+                return false;
+            }
+            const auto cit = sub_call_counts.find(std::make_pair(sub.begin, sub.end));
+            const u32 calls = (cit != sub_call_counts.end()) ? cit->second : 0u;
+            const u32 len = (sub.end > sub.begin) ? (sub.end - sub.begin) : 0u;
+            return calls <= 1u || len <= 32u;
+        };
+
+        // Forward declarations
+        for (const auto& [sub_ptr, _] : sub_bodies) {
+            const char* qual = wants_inline(*sub_ptr) ? "static inline bool" : "static bool";
+            shader.AddLine(
+                "{} {}(thread PicaVSState& st, constant VSPicaUniformData& uniforms, "
+                "thread const PicaVSInputs& v_in);",
+                qual, sub_ptr->GetName());
+        }
+        shader.AddNewLine();
+
+        // Emit definitions
+        for (const auto& [sub_ptr, body] : sub_bodies) {
+            const char* qual = wants_inline(*sub_ptr) ? "static inline bool" : "static bool";
+            shader.AddLine(
+                "{} {}(thread PicaVSState& st, constant VSPicaUniformData& uniforms, "
+                "thread const PicaVSInputs& v_in) {{",
+                qual, sub_ptr->GetName());
+            shader.AddLine("{}", body);
+            shader.AddLine("}");
+            shader.AddNewLine();
+        }
+
         shader.AddLine(
             "static inline void pica_exec_main(thread PicaVSState& st, "
-            "constant VSPicaUniformData& uniforms, thread const float4* v_in) {");
+            "constant VSPicaUniformData& uniforms, thread const PicaVSInputs& v_in) {");
         ++shader.scope;
         shader.AddLine("{}(st, uniforms, v_in);", main_sub.GetName());
         --shader.scope;
@@ -843,25 +928,40 @@ private:
     const RegGetter& inputreg_getter;
     const RegGetter& outputreg_getter;
     bool sanitize_mul;
+    u16 used_input_mask{0};
+    u16 used_tmp_mask{0};
+    u16 used_out_mask{0};
+    bool uses_addr{false};
+    bool uses_cond{false};
+    std::map<std::pair<u32, u32>, u32> sub_call_counts;
     ShaderWriter shader;
 };
 
 } // namespace
 
-std::string DecompileProgramMSL(const Pica::ProgramCode& program_code,
-                                const Pica::SwizzleData& swizzle_data, u32 main_offset,
-                                const RegGetter& inputreg_getter,
-                                const RegGetter& outputreg_getter, bool sanitize_mul) {
+DecompiledVSProgram DecompileProgramMSLEx(const Pica::ProgramCode& program_code,
+                                          const Pica::SwizzleData& swizzle_data, u32 main_offset,
+                                          const RegGetter& inputreg_getter,
+                                          const RegGetter& outputreg_getter, bool sanitize_mul) {
     try {
         ControlFlowAnalyzer analyzer(program_code, main_offset);
         auto subroutines = analyzer.MoveSubroutines();
         MSLGenerator gen(subroutines, program_code, swizzle_data, main_offset, inputreg_getter,
                          outputreg_getter, sanitize_mul);
-        return gen.MoveShaderCode();
+        return gen.MoveResult();
     } catch (const DecompileFail& err) {
         LOG_DEBUG(Render, "Metal PICA VS decompile fallback: {}", err.what());
         return {};
     }
+}
+
+std::string DecompileProgramMSL(const Pica::ProgramCode& program_code,
+                                const Pica::SwizzleData& swizzle_data, u32 main_offset,
+                                const RegGetter& inputreg_getter,
+                                const RegGetter& outputreg_getter, bool sanitize_mul) {
+    return DecompileProgramMSLEx(program_code, swizzle_data, main_offset, inputreg_getter,
+                                 outputreg_getter, sanitize_mul)
+        .source;
 }
 
 } // namespace Metal::ShaderGen

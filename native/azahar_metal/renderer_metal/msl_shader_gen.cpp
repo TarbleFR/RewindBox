@@ -42,12 +42,20 @@ struct MetalVSUniformData {
 };
 
 static inline float4 SanitizePicaVertex(float4 vtx_pos) {
-    float ndc_z = vtx_pos.z / vtx_pos.w;
-    if (ndc_z > 0.0f && ndc_z < 0.000001f) {
-        vtx_pos.z = 0.0f;
-    }
-    if (ndc_z < -1.0f && ndc_z > -1.00001f) {
-        vtx_pos.z = -vtx_pos.w;
+    float z = vtx_pos.z;
+    float w = vtx_pos.w;
+    if (w > 0.0f) {
+        if (z > 0.0f && z < 1e-6f * w) {
+            vtx_pos.z = 0.0f;
+        } else if (z < -w && z > -1.00001f * w) {
+            vtx_pos.z = -w;
+        }
+    } else if (w < 0.0f) {
+        if (z < 0.0f && z > 1e-6f * w) {
+            vtx_pos.z = 0.0f;
+        } else if (z > -w && z < -1.00001f * w) {
+            vtx_pos.z = -w;
+        }
     }
     return vtx_pos;
 }
@@ -65,10 +73,12 @@ std::string GenerateVertexShaderMSL(const Pica::ShaderSetup& setup, const PicaVS
     // Series 16: omit normquat (16 B) + view (12 B) from TBDR parameter buffer when lighting is
     // disabled; matches GuestStageIn in msl_fs_shader_gen.cpp!
     const bool emit_lighting_outputs = (config.state.lighting_disable == 0);
+    const bool use_clip_planes = extra.use_clip_planes;
     out += "struct GuestStageOut {\n"
-           "    float4 position [[position, invariant]];\n"
-           "    float clip_distance [[clip_distance]][3];\n"
-           "    half4 primary_color [[user(locn0)]];\n"
+           "    float4 position [[position, invariant]];\n";
+    out += use_clip_planes ? "    float clip_distance [[clip_distance]][3];\n"
+                           : "    float clip_distance [[clip_distance]][1];\n";
+    out += "    half4 primary_color [[user(locn0)]];\n"
            "    float2 texcoord0 [[user(locn1)]];\n"
            "    float2 texcoord1 [[user(locn2)]];\n"
            "    float2 texcoord2 [[user(locn3)]];\n"
@@ -80,25 +90,30 @@ std::string GenerateVertexShaderMSL(const Pica::ShaderSetup& setup, const PicaVS
     out += "};\n\n";
 
     const auto inputreg_getter = [](u32 index) -> std::string {
-        return fmt::format("v_in[{}]", index & 0xFu);
+        return fmt::format("v_in.v{}", index & 0xFu);
     };
     const auto outputreg_getter = [](u32 index) -> std::string {
-        return fmt::format("st.out[{}]", index & 0xFu);
+        return fmt::format("st.out{}", index & 0xFu);
     };
 
-    const std::string program_msl =
-        DecompileProgramMSL(setup.GetProgramCode(), setup.GetSwizzleData(), config.state.main_offset,
-                            inputreg_getter, outputreg_getter, extra.sanitize_mul);
-    if (program_msl.empty()) {
+    const DecompiledVSProgram decompiled =
+        DecompileProgramMSLEx(setup.GetProgramCode(), setup.GetSwizzleData(),
+                              config.state.main_offset, inputreg_getter, outputreg_getter,
+                              extra.sanitize_mul);
+    if (decompiled.source.empty()) {
         return {};
     }
 
-    out += program_msl;
+    out += decompiled.source;
     out += "\n";
 
-    // Declare vertex input struct matching Metal MTLVertexDescriptor attribute indices 0..15.
+    // Declare only vertex inputs actually read by the PICA program (non-empty struct guaranteed).
+    const u16 attr_mask = decompiled.used_input_mask ? decompiled.used_input_mask : u16{1u};
     out += "struct GuestVertexIn {\n";
     for (u32 i = 0; i < 16; ++i) {
+        if ((attr_mask & static_cast<u16>(1u << i)) == 0u) {
+            continue;
+        }
         const auto flags = extra.load_flags[i];
         std::string type = "float4";
         if (True(flags & AttribLoadFlags::Sint)) {
@@ -114,41 +129,49 @@ std::string GenerateVertexShaderMSL(const Pica::ShaderSetup& setup, const PicaVS
     GuestVertexIn in [[stage_in]],
     constant VSPicaUniformData& uniforms [[buffer(0)]],
     constant MetalVSUniformData& vs_data [[buffer(1)]]) {
-    float4 v_in[16];
+    PicaVSInputs v_in{};
 )";
 
     for (u32 i = 0; i < 16; ++i) {
+        if ((decompiled.used_input_mask & static_cast<u16>(1u << i)) == 0u) {
+            continue;
+        }
         const auto flags = extra.load_flags[i];
         if (True(flags & AttribLoadFlags::ZeroW)) {
-            out += fmt::format("    v_in[{}] = float4(float3(in.attr{}.xyz), 0.0f);\n", i, i);
+            out += fmt::format("    v_in.v{} = float4(float3(in.attr{}.xyz), 0.0f);\n", i, i);
         } else {
-            out += fmt::format("    v_in[{}] = float4(in.attr{});\n", i, i);
+            out += fmt::format("    v_in.v{} = float4(in.attr{});\n", i, i);
         }
     }
 
-    out += R"(
-    PicaVSState st{};
-    for (uint k = 0u; k < 16u; ++k) {
-        st.tmp[k] = float4(0.0f);
-        st.out[k] = float4(0.0f, 0.0f, 0.0f, 1.0f);
+    out += "\n    PicaVSState st{};\n";
+    for (u32 k = 0; k < 16u; ++k) {
+        if ((decompiled.used_tmp_mask & static_cast<u16>(1u << k)) != 0u) {
+            out += fmt::format("    st.tmp{} = float4(0.0f);\n", k);
+        }
     }
-    st.addr = int3(0);
-    st.cond = bool2(false);
-
-    pica_exec_main(st, uniforms, v_in);
-
-    // Map PICA output registers through the output semantic table
-    float4 reg_out[16];
-    for (uint k = 0u; k < 16u; ++k) {
-        reg_out[k] = float4(0.0f, 0.0f, 0.0f, 1.0f);
+    for (u32 k = 0; k < 16u; ++k) {
+        if ((decompiled.used_out_mask & static_cast<u16>(1u << k)) != 0u) {
+            out += fmt::format("    st.out{} = float4(0.0f, 0.0f, 0.0f, 1.0f);\n", k);
+        }
     }
-)";
+    if (decompiled.uses_addr) {
+        out += "    st.addr = int3(0);\n";
+    }
+    if (decompiled.uses_cond) {
+        out += "    st.cond = bool2(false);\n";
+    }
 
+    out += "\n    pica_exec_main(st, uniforms, v_in);\n";
+
+    // Map PICA output registers directly at codegen time (eliminates reg_out[16] array).
     const u32 num_outputs = std::min<u32>(config.state.num_outputs, 16u);
+    std::array<int, 16> mapped_to_src{};
+    mapped_to_src.fill(-1);
     for (u32 i = 0; i < 16; ++i) {
         const u32 mapped = config.state.output_map[i];
         if (mapped < num_outputs) {
-            out += fmt::format("    reg_out[{}] = st.out[{}];\n", mapped, i);
+            mapped_to_src[mapped] = static_cast<int>(i);
         }
     }
 
@@ -159,7 +182,13 @@ std::string GenerateVertexShaderMSL(const Pica::ShaderSetup& setup, const PicaVS
         const auto idx = static_cast<std::size_t>(sem);
         const auto& m = semantic_maps[idx];
         if (m.attribute_index < active_out_count) {
-            return fmt::format("reg_out[{}].{}", m.attribute_index, "xyzw"[m.component_index & 3u]);
+            const u32 comp = m.component_index & 3u;
+            const int src_idx = mapped_to_src[m.attribute_index];
+            if (src_idx >= 0 &&
+                (decompiled.used_out_mask & static_cast<u16>(1u << src_idx)) != 0u) {
+                return fmt::format("st.out{}.{}", src_idx, "xyzw"[comp]);
+            }
+            return (comp == 3u) ? "1.0f" : "0.0f";
         }
         // PICA200 & Azahar glsl_shader_gen.cpp: unmapped VS output semantics default to 1.0f
         // (crucial for 2D UI / sprites that omit vertex color and modulate Texture0 * PrimaryColor).
@@ -175,15 +204,20 @@ std::string GenerateVertexShaderMSL(const Pica::ShaderSetup& setup, const PicaVS
     out += "    vtx_pos = SanitizePicaVertex(vtx_pos);\n";
     // Metal NDC Y is +1 at row 0 (top), opposite of Vulkan; negate Y when !flip_viewport
     out += "    float out_y = vs_data.flip_viewport ? vtx_pos.y : -vtx_pos.y;\n";
-    // Series 16 Lot 4: only remap Z in VS when custom depth map is active (depth_map != 0);
-    // identity map (-vtx_pos.z) pays zero FMA, and clip_distance[2] preserves PICA's z >= -w
-    // plane while MTLDepthClipModeClamp clamps mapped depth to [0, 1] without [[depth(any)]] in FS!
-    out += "    float out_z = vs_data.depth_map ? "
-           "(vtx_pos.z * vs_data.depth_scale + vtx_pos.w * vs_data.depth_offset) : -vtx_pos.z;\n";
-    out += "    out.position = float4(vtx_pos.x, out_y, out_z, vtx_pos.w);\n";
-    out += "    out.clip_distance[0] = -vtx_pos.z;\n";
-    out += "    out.clip_distance[1] = vs_data.enable_clip1 ? dot(vs_data.clip_coef, vtx_pos) : 0.0f;\n";
-    out += "    out.clip_distance[2] = vs_data.depth_map ? (vtx_pos.z + vtx_pos.w) : 1.0f;\n";
+    if (use_clip_planes) {
+        // Series 16 Lot 4: only remap Z in VS when custom depth map is active (depth_map != 0);
+        // identity map (-vtx_pos.z) pays zero FMA, and clip_distance[2] preserves PICA's z >= -w
+        // plane while MTLDepthClipModeClamp clamps mapped depth to [0, 1] without [[depth(any)]] in FS!
+        out += "    float out_z = vs_data.depth_map ? "
+               "(vtx_pos.z * vs_data.depth_scale + vtx_pos.w * vs_data.depth_offset) : -vtx_pos.z;\n";
+        out += "    out.position = float4(vtx_pos.x, out_y, out_z, vtx_pos.w);\n";
+        out += "    out.clip_distance[0] = -vtx_pos.z;\n";
+        out += "    out.clip_distance[1] = vs_data.enable_clip1 ? dot(vs_data.clip_coef, vtx_pos) : 0.0f;\n";
+        out += "    out.clip_distance[2] = vs_data.depth_map ? (vtx_pos.z + vtx_pos.w) : 1.0f;\n";
+    } else {
+        out += "    out.position = float4(vtx_pos.x, out_y, -vtx_pos.z, vtx_pos.w);\n";
+        out += "    out.clip_distance[0] = -vtx_pos.z;\n";
+    }
 
     out += fmt::format("    float4 vtx_color = float4({}, {}, {}, {});\n",
                        semantic(VSOutputAttributes::COLOR_R), semantic(VSOutputAttributes::COLOR_G),
