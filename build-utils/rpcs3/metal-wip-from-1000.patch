@@ -1,0 +1,608 @@
+diff --git a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+index cac6ead..ed70084 100644
+--- a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
++++ b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+@@ -1669,6 +1669,21 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
+ 			// Touch memory
+ 			utils::trigger_write_page_fault(vm::base(dest ^ (4096 / 2)));
+ 
++#ifdef __APPLE__
++			// ARMSX3 7677744e3: fail if the line changed after the GETLLAR, matching the inline path.
++			const u64 expected_rtime = _spu->rtime;
++
++			auto [old_res, ok] = res.fetch_op([&](u64& rval)
++			{
++				if (rval != expected_rtime || (rval % 128))
++				{
++					return false;
++				}
++
++				rval |= 127;
++				return true;
++			});
++#else
+ 			auto [old_res, ok] = res.fetch_op([&](u64& rval)
+ 			{
+ 				if (rval % 128)
+@@ -1679,6 +1694,7 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
+ 				rval |= 127;
+ 				return true;
+ 			});
++#endif
+ 
+ 			if (!ok)
+ 			{
+@@ -4258,6 +4274,21 @@ public:
+ 				ensure(m_block->block_end);
+ 			}
+ 
++			// ARMSX3 1bad75886: drop PHI entries from blocks that end in an exit the analyser read as going on.
++			for (llvm::BasicBlock& bb : *m_function)
++			{
++				for (llvm::PHINode& phi : bb.phis())
++				{
++					for (u32 i = phi.getNumIncomingValues(); i--;)
++					{
++						if (!llvm::is_contained(llvm::predecessors(&bb), phi.getIncomingBlock(i)))
++						{
++							phi.removeIncomingValue(i, false);
++						}
++					}
++				}
++			}
++
+ 			// Work on register stores.
+ 			// 1. Remove stores which are overwritten later.
+ 			// 2. Sink stores to post-dominating blocks.
+@@ -6123,6 +6154,10 @@ public:
+ 	// cache-hit path binds the same function under the same name. Same body.
+ 	static u32 exec_wait_on_channel(spu_thread* _spu, spu_channel* ch, u32 is_read)
+ 	{
++#ifdef __APPLE__
++		// ARMSX3 0fd094cda: suspend_all waits until every thread has cpu_flag::wait, so set it as get_ch_value does.
++		_spu->state += cpu_flag::wait;
++#endif
+ 		if (is_read)
+ 		{
+ 			ch->pop_wait(*_spu, false);
+@@ -6132,6 +6167,9 @@ public:
+ 			ch->push_wait(*_spu, 0, false);
+ 		}
+ 
++#ifdef __APPLE__
++		static_cast<void>(_spu->test_stopped());
++#endif
+ 		return ch->get_count();
+ 	}
+ 
+diff --git a/rpcs3/Emu/Cell/lv2/sys_time.cpp b/rpcs3/Emu/Cell/lv2/sys_time.cpp
+index 47b5ad7..b10fea2 100644
+--- a/rpcs3/Emu/Cell/lv2/sys_time.cpp
++++ b/rpcs3/Emu/Cell/lv2/sys_time.cpp
+@@ -146,7 +146,8 @@ static constexpr u64 g_timebase_freq = /*79800000*/ 80000000ull; // 80 Mhz
+ u64 convert_to_timebased_time(u64 time)
+ {
+ 	const u64 result = time * (g_timebase_freq / 1000000ull) * g_cfg.core.clocks_scale / 100u;
+-	ensure(result >= g_timebase_offs);
++	// ARMSX3 5f6e81f0c: compare as a signed difference because g_timebase_offs wraps for savestates from a longer uptime.
++	ensure(static_cast<s64>(result - g_timebase_offs) >= 0);
+ 	return result - g_timebase_offs;
+ }
+ 
+@@ -221,7 +222,8 @@ void initialize_timebased_time(u64 timebased_init, bool reset)
+ 	timebased_init = current - timebased_init;
+ 
+ 	g_timebase_offs = timebased_init;
+-	systemtime_offset = timebased_init / (g_timebase_freq / 1000000);
++	// ARMSX3 5f6e81f0c: signed division so a wrapped offset (savestate from a longer uptime) stays negative.
++	systemtime_offset = static_cast<u64>(static_cast<s64>(timebased_init) / static_cast<s64>(g_timebase_freq / 1000000));
+ }
+ 
+ // Returns some relative time in microseconds, don't change this fact
+diff --git a/rpcs3/Emu/RSX/Common/surface_store.h b/rpcs3/Emu/RSX/Common/surface_store.h
+index ceb4bce..3326573 100644
+--- a/rpcs3/Emu/RSX/Common/surface_store.h
++++ b/rpcs3/Emu/RSX/Common/surface_store.h
+@@ -86,6 +86,31 @@ namespace rsx
+ 		surface_store(const surface_store&) = delete;
+ 
+ 	private:
++		// ARMSX3 c2a3ee1fc: true if surface still has a pending copy starting at source, directly or transitively.
++		static bool has_pending_copy_from(surface_type surface, const void* source)
++		{
++			for (const auto& slice : surface->old_contents)
++			{
++				const auto parent = static_cast<surface_type>(slice.source);
++				if (parent == source || has_pending_copy_from(parent, source))
++				{
++					return true;
++				}
++			}
++
++			return false;
++		}
++
++		// Finish pending copies of a surface about to become a source of target if they lead back to target,
++		// preventing mutual infinite recursion between memory barriers.
++		static void break_inheritance_cycle(command_list_type cmd, surface_type source, surface_type target)
++		{
++			if (!source->old_contents.empty() && has_pending_copy_from(source, target)) [[unlikely]]
++			{
++				source->read_barrier(cmd);
++			}
++		}
++
+ 		surface_storage_type find_reusable_matching_surface(surface_type ref, u16 width, u16 height, surface_type excluded_surface)
+ 		{
+ 			const auto [new_w, new_h] = rsx::apply_resolution_scale<true>(
+@@ -141,6 +166,9 @@ namespace rsx
+ 
+ 						// There is no need to erase due to the reinsertion below
+ 						sink = std::move(found->second);
++
++						// The surface being split may still wait for contents of the one reused here.
++						break_inheritance_cycle(cmd, region.source, Traits::get(sink));
+ 					}
+ 					else
+ 					{
+@@ -413,6 +441,8 @@ namespace rsx
+ 					ensure(this_address);
+ 				}
+ 
++				break_inheritance_cycle(cmd, surface, new_surface);
++
+ 				if (new_surface->inherit_surface_contents(surface) == surface_inheritance_result::full &&
+ 					surface->memory_usage_flags == surface_usage_flags::storage &&
+ 					surface != prev_surface &&
+diff --git a/rpcs3/Emu/RSX/Common/texture_cache.h b/rpcs3/Emu/RSX/Common/texture_cache.h
+index 8ee31f8..33abdc9 100644
+--- a/rpcs3/Emu/RSX/Common/texture_cache.h
++++ b/rpcs3/Emu/RSX/Common/texture_cache.h
+@@ -4341,8 +4341,9 @@ namespace rsx
+ 
+ 			// Offset in x and y for src is 0 (it is already accounted for when getting pixels_src)
+ 			// Reproject final clip onto source...
+-			u16 src_w = static_cast<u16>(dst.clip_width / scale_x);
+-			u16 src_h = static_cast<u16>(dst.clip_height / scale_y);
++			// ARMSX3 03220180a: a stretched copy covering a destination reads at least one texel of its source.
++			u16 src_w = std::max<u16>(static_cast<u16>(dst.clip_width / scale_x), 1);
++			u16 src_h = std::max<u16>(static_cast<u16>(dst.clip_height / scale_y), 1);
+ 
+ 			u16 dst_w = dst.clip_width;
+ 			u16 dst_h = dst.clip_height;
+diff --git a/rpcs3/Emu/RSX/Core/RSXDrawCommands.cpp b/rpcs3/Emu/RSX/Core/RSXDrawCommands.cpp
+index 655cf6b..9fc494a 100644
+--- a/rpcs3/Emu/RSX/Core/RSXDrawCommands.cpp
++++ b/rpcs3/Emu/RSX/Core/RSXDrawCommands.cpp
+@@ -13,6 +13,17 @@
+ 
+ namespace rsx
+ {
++	// ARMSX3 02ae29847 / f80ed024e: kept out of rsx_methods.h so the SPU cache key stays unchanged.
++	static u32 color_write_enabled_mask(const rsx_state& state)
++	{
++		u32 mrt = state.registers[NV4097_SET_COLOR_MASK_MRT];
++		mrt |= mrt >> 1;
++		mrt = (mrt | (mrt >> 2)) & 0x1111;
++		mrt = (mrt | (mrt >> 3)) & 0x0303;
++		mrt = (mrt | (mrt >> 6)) & 0xe;
++		return mrt | (state.registers[NV4097_SET_COLOR_MASK] ? 1u : 0u);
++	}
++
+ 	void draw_command_processor::analyse_inputs_interleaved(vertex_input_layout& result, const vertex_program_metadata_t& vp_metadata)
+ 	{
+ 		const rsx_state& state = *REGS(m_ctx);
+@@ -683,7 +694,7 @@ namespace rsx
+ 
+ 		if (fragment_program.ctrl & RSX_SHADER_CONTROL_PROGRAMMABLE_BLENDING)
+ 		{
+-			const auto blend_enable_mask = REGS(m_ctx)->blend_enabled_mask() & REGS(m_ctx)->surface_color_target_mask();
++			const auto blend_enable_mask = REGS(m_ctx)->blend_enabled_mask() & color_write_enabled_mask(*REGS(m_ctx)) & REGS(m_ctx)->surface_color_target_mask();
+ 			rop_control.set_blend_target_mask(blend_enable_mask);
+ 		}
+ 
+diff --git a/rpcs3/Emu/RSX/Metal/MTLDraw.cpp b/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
+index 3e0b094..50664b4 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
+@@ -479,8 +479,27 @@ void MTLGSRender::prepare_rtts(rsx::framebuffer_creation_context context)
+ 	m_draw_buffers_stale = false;
+ 	m_cached_attachment_layout = compute_attachment_layout();
+ 	m_attachment_layout_valid = true;
++	bool any_surface_pending = false;
++	for (u8 index : m_draw_buffers)
++	{
++		if (auto surface = std::get<1>(m_rtts.m_bound_render_targets[index]);
++			surface && (surface->has_pending_clear() || (surface->state_flags & rsx::surface_state_flags::erase_bkgnd) || !surface->old_contents.empty()))
++		{
++			any_surface_pending = true;
++			break;
++		}
++	}
++	if (!any_surface_pending)
++	{
++		if (auto ds = std::get<1>(m_rtts.m_bound_depth_stencil);
++			ds && (ds->has_pending_clear() || (ds->state_flags & rsx::surface_state_flags::erase_bkgnd) || !ds->old_contents.empty()))
++		{
++			any_surface_pending = true;
++		}
++	}
+ 	const auto next_pass_key = compute_active_render_pass_key();
+-	if (m_commands.kind() != mtl::command_context::encoder_kind::render ||
++	if (any_surface_pending ||
++		m_commands.kind() != mtl::command_context::encoder_kind::render ||
+ 		m_commands.render_pass_id() != m_render_pass_serial ||
+ 		next_pass_key != m_active_render_pass_key)
+ 	{
+@@ -1477,6 +1496,10 @@ void MTLGSRender::prepare_texture_bindings()
+ 			samples_stencil = (stencil_out_mask & used_channels) != 0u;
+ 		}
+ 
++		if (auto* rtt = mtl::try_as_rtt(view->image()); rtt && rtt->has_pending_clear())
++		{
++			rtt->materialize_pending_clear(m_commands);
++		}
+ 		view = snapshot_if_attachment(view, samples_stencil);
+ 		m_fs_views[i] = view;
+ 		counters.textures_bound.fetch_add(1, std::memory_order_relaxed);
+@@ -1520,6 +1543,10 @@ void MTLGSRender::prepare_texture_bindings()
+ 			continue;
+ 		}
+ 
++		if (auto* rtt = mtl::try_as_rtt(view->image()); rtt && rtt->has_pending_clear())
++		{
++			rtt->materialize_pending_clear(m_commands);
++		}
+ 		m_vs_views[i] = snapshot_if_attachment(view);
+ 		counters.textures_bound.fetch_add(1, std::memory_order_relaxed);
+ 	}
+@@ -1531,6 +1558,10 @@ void MTLGSRender::prepare_texture_bindings()
+ 		{
+ 			if (auto view = ds->get_view(rsx::default_remap_vector, mtl::aspect_depth))
+ 			{
++				if (ds->has_pending_clear())
++				{
++					ds->materialize_pending_clear(m_commands);
++				}
+ 				m_frag_depth_view = snapshot_if_attachment(view);
+ 			}
+ 		}
+@@ -2622,14 +2653,34 @@ bool MTLGSRender::try_clear_as_load_op(u32 color_write_mask, bool clear_depth, b
+ 	// barrier calls materialize_pending_clear() before touching the surface.
+ 	if (current_attachment_layout().samples == 1)
+ 	{
++		u32 defer_min_w = umax, defer_min_h = umax;
++		u32 defer_max_w = 0, defer_max_h = 0;
++		for (u8 index : m_draw_buffers)
++		{
++			if (auto surface = std::get<1>(m_rtts.m_bound_render_targets[index]); surface && surface->texture)
++			{
++				defer_min_w = std::min(defer_min_w, surface->width());
++				defer_min_h = std::min(defer_min_h, surface->height());
++				defer_max_w = std::max(defer_max_w, surface->width());
++				defer_max_h = std::max(defer_max_h, surface->height());
++			}
++		}
++		if (ds && ds->texture)
++		{
++			defer_min_w = std::min(defer_min_w, ds->width());
++			defer_min_h = std::min(defer_min_h, ds->height());
++			defer_max_w = std::max(defer_max_w, ds->width());
++			defer_max_h = std::max(defer_max_h, ds->height());
++		}
+ 		const auto full_scissor = [&](const mtl::render_target* s) noexcept -> bool
+ 		{
+ 			return s && s->texture && s->sample_count == 1 &&
+ 				m_scissor.x == 0 && m_scissor.y == 0 &&
+ 				m_scissor.width >= s->width() && m_scissor.height >= s->height();
+ 		};
+-		bool can_defer = true;
+-		if (want_color)
++		bool can_defer = (defer_min_w != umax && defer_min_w > 0 && defer_min_h > 0 &&
++			defer_min_w == defer_max_w && defer_min_h == defer_max_h);
++		if (can_defer && want_color)
+ 		{
+ 			bool any_color = false;
+ 			for (u8 index : m_draw_buffers)
+diff --git a/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
+index ee71fee..53d10c5 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
+@@ -634,7 +634,6 @@ namespace mtl
+ 			? std::string_view(source).substr(fs_main_pos, main_pos - fs_main_pos)
+ 			: std::string_view{};
+ 		const bool has_32bit_exports = (prog.ctrl & CELL_GCM_SHADER_CONTROL_32_BITS_EXPORTS) != 0;
+-		const bool need_post_rop_sanitize = (prog.ctrl & (RSX_SHADER_CONTROL_PROGRAMMABLE_BLENDING | RSX_SHADER_CONTROL_SRGB_FRAMEBUFFER)) != 0;
+ 		const u32 tainted_outputs = pipeline_cache::bitpack_tainted_outputs(fs_body, has_32bit_exports, decompiler.properties.has_pkg);
+ 		std::string pre_rop;
+ 		std::string post_rop;
+@@ -647,10 +646,7 @@ namespace mtl
+ 					continue;
+ 				}
+ 				pre_rop += fmt::format("\tcol%u = _mrt_color_t(_mtl_sanitize_color(vec4(col%u)));\n", i, i);
+-				if (need_post_rop_sanitize)
+-				{
+-					post_rop += fmt::format("\tocol%u = _mtl_sanitize_color(ocol%u);\n", i, i);
+-				}
++				post_rop += fmt::format("\tocol%u = _mtl_sanitize_color(ocol%u);\n", i, i);
+ 			}
+ 		}
+ 		const std::string sanitize_helper = pre_rop.empty()
+diff --git a/rpcs3/Emu/RSX/Metal/MTLRenderTargets.cpp b/rpcs3/Emu/RSX/Metal/MTLRenderTargets.cpp
+index 01e641d..407153b 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLRenderTargets.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLRenderTargets.cpp
+@@ -116,7 +116,6 @@ namespace mtl
+ 	void render_target::reset_surface_counters()
+ 	{
+ 		frame_tag = 0;
+-		clear_pending_clear();
+ 	}
+ 
+ 	bool render_target::allocate(command_context& ctx, pixel_format format, u32 width_, u32 height_, bool depth, u8 samples)
+diff --git a/rpcs3/Emu/RSX/Metal/MTLRenderTargets.h b/rpcs3/Emu/RSX/Metal/MTLRenderTargets.h
+index 80d3537..5063be9 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLRenderTargets.h
++++ b/rpcs3/Emu/RSX/Metal/MTLRenderTargets.h
+@@ -172,6 +172,7 @@ namespace mtl
+ 
+ 		static void prepare_for_reuse(command_context&, render_target* surface)
+ 		{
++			surface->clear_pending_clear();
+ 			surface->reset_surface_counters();
+ 			surface->last_rw_access_tag = 0;
+ 		}
+@@ -218,6 +219,7 @@ namespace mtl
+ 
+ 		static void int_invalidate_surface_contents(command_context&, render_target* surface, u32 address, usz pitch)
+ 		{
++			surface->clear_pending_clear();
+ 			surface->rsx_pitch = static_cast<u32>(pitch);
+ 			surface->queue_tag(address);
+ 			surface->last_use_tag = 0;
+@@ -247,6 +249,7 @@ namespace mtl
+ 
+ 		static void notify_surface_reused(const std::unique_ptr<render_target>& surface)
+ 		{
++			surface->clear_pending_clear();
+ 			surface->state_flags |= rsx::surface_state_flags::erase_bkgnd;
+ 			surface->add_ref();
+ 		}
+diff --git a/rpcs3/Emu/RSX/NV47/HW/nv4097.cpp b/rpcs3/Emu/RSX/NV47/HW/nv4097.cpp
+index 46eae40..a468696 100644
+--- a/rpcs3/Emu/RSX/NV47/HW/nv4097.cpp
++++ b/rpcs3/Emu/RSX/NV47/HW/nv4097.cpp
+@@ -256,6 +256,15 @@ namespace rsx
+ 			const auto current = REGS(ctx)->decode<NV4097_SET_SURFACE_FORMAT>(arg);
+ 			const auto previous = REGS(ctx)->decode<NV4097_SET_SURFACE_FORMAT>(REGS(ctx)->latch);
+ 
++			// ARMSX3 3e0e8b47b: avoid aborting the RSX thread on an invalid surface colour format or AA mode.
++			if (!current.color_fmt() || !previous.color_fmt() || !current.antialias() || !previous.antialias())
++			{
++				rsx_log.warning("Surface format 0x%x replaces 0x%x, and one of them is not a valid format", arg, REGS(ctx)->latch);
++				RSX(ctx)->m_graphics_state |= rsx::pipeline_state::fragment_program_state_dirty | rsx::pipeline_state::fragment_state_dirty;
++				set_surface_dirty_bit(ctx, reg, arg);
++				return;
++			}
++
+ 			// Check for different ROP emulation
+ 			if (current.is_integer_color_format() != previous.is_integer_color_format())
+ 			{
+diff --git a/rpcs3/Emu/RSX/Program/VertexProgramDecompiler.cpp b/rpcs3/Emu/RSX/Program/VertexProgramDecompiler.cpp
+index 8002970..88b4365 100644
+--- a/rpcs3/Emu/RSX/Program/VertexProgramDecompiler.cpp
++++ b/rpcs3/Emu/RSX/Program/VertexProgramDecompiler.cpp
+@@ -553,10 +553,14 @@ std::string VertexProgramDecompiler::Decompile()
+ 		}
+ 
+ 		AddCode(fmt::format("int jump_position = %u;", jump_position));
++		// ARMSX3 7cdf24384: cap vertex program jump loops so a divergent guest loop cannot hang the GPU.
++		AddCode("uint _vp_jumps = 0u;");
+ 		AddCode("while (true)");
+ 		AddCode("{");
+ 		m_cur_instr->open_scopes++;
+ 
++		AddCode("if (++_vp_jumps > 4096u) break;");
++
+ 		AddCode("if (jump_position <= 0)");
+ 		AddCode("{");
+ 		m_cur_instr->open_scopes++;
+diff --git a/rpcs3/Emu/RSX/RSXThread.cpp b/rpcs3/Emu/RSX/RSXThread.cpp
+index 4393016..530e44d 100644
+--- a/rpcs3/Emu/RSX/RSXThread.cpp
++++ b/rpcs3/Emu/RSX/RSXThread.cpp
+@@ -316,12 +316,23 @@ namespace rsx
+ 		}
+ 	}
+ 
++	static u32 color_write_enabled_mask(const rsx::rsx_state& state)
++	{
++		// ARMSX3 02ae29847 / f80ed024e: kept out of rsx_methods.h so the SPU cache key stays unchanged.
++		u32 mrt = state.registers[NV4097_SET_COLOR_MASK_MRT];
++		mrt |= mrt >> 1;
++		mrt = (mrt | (mrt >> 2)) & 0x1111;
++		mrt = (mrt | (mrt >> 3)) & 0x0303;
++		mrt = (mrt | (mrt >> 6)) & 0xe;
++		return mrt | (state.registers[NV4097_SET_COLOR_MASK] ? 1u : 0u);
++	}
++
+ 	static bool evaluate_programmable_blending_state(rsx::context* ctx, u32& fragment_ctrl)
+ 	{
+ 		const bool is_blend_config_dirty = RSX(ctx)->m_graphics_state.test(rsx::blend_config_dirty);
+ 		RSX(ctx)->m_graphics_state.clear(rsx::blend_config_dirty);
+ 
+-		const auto blend_enable_mask = REGS(ctx)->blend_enabled_mask() & REGS(ctx)->surface_color_target_mask();
++		const auto blend_enable_mask = REGS(ctx)->blend_enabled_mask() & color_write_enabled_mask(*REGS(ctx)) & REGS(ctx)->surface_color_target_mask();
+ 		const bool programmable_blend_active = !!(fragment_ctrl & RSX_SHADER_CONTROL_PROGRAMMABLE_BLENDING);
+ 		const bool is_blending_active = !!blend_enable_mask && !REGS(ctx)->logic_op_enabled();
+ 
+@@ -604,7 +615,27 @@ namespace rsx
+ 		}
+ 
+ 		ensure(_max_index >= _min_index);
+-		vertex_range = { _min_index, (_max_index - _min_index) + 1 };
++
++		// ARMSX3 5a5bdd45d: attributes share a block when their offsets are up to a whole stride apart,
++		// so one can start in or run into the row after the one it belongs to. Copy those extra rows.
++		u32 extra_rows = 0;
++		if (attribute_stride > 0)
++		{
++			u32 row_end = attribute_stride;
++			for (const auto& attrib : locations)
++			{
++				const auto& info = rsx::method_registers.vertex_arrays_info[attrib.index];
++				const u32 raw_offset = info.offset() & 0x7fffffff;
++				if (raw_offset >= base_offset)
++				{
++					const u32 offset_in_row = raw_offset - base_offset;
++					row_end = std::max<u32>(row_end, offset_in_row + rsx::get_vertex_type_size_on_host(info.type(), info.size()));
++				}
++			}
++			extra_rows = utils::aligned_div(row_end - attribute_stride, u32{attribute_stride});
++		}
++
++		vertex_range = { _min_index, (_max_index - _min_index) + 1 + extra_rows };
+ 		return vertex_range;
+ 	}
+ 
+@@ -3524,6 +3555,7 @@ namespace rsx
+ 	void thread::pause()
+ 	{
+ 		external_interrupt_lock++;
++		external_interrupt_lock.notify_one(); // ARMSX3 7ecac92c1: wake frame limiter sleep
+ 
+ 		while (!external_interrupt_ack && !is_stopped())
+ 		{
+@@ -3927,7 +3959,28 @@ namespace rsx
+ 				if (target_rsx_flip_time > time + 1000)
+ 				{
+ 					const auto delay_us = target_rsx_flip_time - time;
+-					lv2_obj::wait_timeout(delay_us, nullptr, false);
++					// ARMSX3 7ecac92c1: answer a pause at once while the frame limiter sleeps so an
++					// unmap holding the memory lock does not freeze every SPU and audio for a whole frame.
++					constexpr u64 tail_us = 500;
++					const u64 deadline = get_system_time() + delay_us;
++					while (!is_stopped())
++					{
++						if (external_interrupt_lock)
++						{
++							wait_pause();
++						}
++						const u64 now = get_system_time();
++						if (now >= deadline)
++						{
++							break;
++						}
++						if (deadline - now <= tail_us)
++						{
++							lv2_obj::wait_timeout(deadline - now, nullptr, false);
++							break;
++						}
++						thread_ctrl::wait_on(external_interrupt_lock, 0u, deadline - now - tail_us);
++					}
+ 					performance_counters.idle_time += delay_us;
+ 				}
+ 			}
+diff --git a/rpcs3/Emu/RSX/VK/VKDraw.cpp b/rpcs3/Emu/RSX/VK/VKDraw.cpp
+index 49cc24c..ab56798 100644
+--- a/rpcs3/Emu/RSX/VK/VKDraw.cpp
++++ b/rpcs3/Emu/RSX/VK/VKDraw.cpp
+@@ -1574,10 +1574,14 @@ void VKGSRender::emit_geometry(u32 sub_index)
+ 	m_frame_stats.vertex_upload_time += m_profiler.duration();
+ 
+ 	// Faults are allowed during vertex upload. Ensure consistent CB state after uploads.
+-	// Queries are spawned and closed outside render pass scope for consistency reasons.
++	// ARMSX3 7f3eb6e57: allocate the query slot here (a new query pool resets outside a pass), but
++	// begin the query next to the draw after close_mismatched_renderpass so ending the previous pass
++	// cannot close it before the draw and report 0 pixels.
++	u32 occlusion_id = umax;
++	bool reload_state = (!m_current_draw.subdraw_id);
+ 	if (m_current_command_buffer->flags & vk::command_buffer::cb_load_occluson_task)
+ 	{
+-		u32 occlusion_id = m_occlusion_query_manager->allocate_query(*m_current_command_buffer);
++		occlusion_id = m_occlusion_query_manager->allocate_query(*m_current_command_buffer);
+ 		if (occlusion_id == umax)
+ 		{
+ 			// Force flush
+@@ -1600,18 +1604,28 @@ void VKGSRender::emit_geometry(u32 sub_index)
+ 		{
+ 			vk::end_renderpass(*m_current_command_buffer);
+ 			emergency_query_cleanup(m_current_command_buffer);
++			reload_state = true;
++		}
++
++		m_current_command_buffer->flags &= ~vk::command_buffer::cb_load_occluson_task;
++	}
++
++	const auto begin_pending_query = [&]()
++	{
++		if (occlusion_id == umax)
++		{
++			return;
+ 		}
+ 
+-		// Begin query
+ 		m_occlusion_query_manager->begin_query(*m_current_command_buffer, occlusion_id);
+ 
+ 		auto& data = m_occlusion_map[m_active_query_info->driver_handle];
+ 		data.indices.push_back(occlusion_id);
+ 		data.set_sync_command_buffer(m_current_command_buffer);
+ 
+-		m_current_command_buffer->flags &= ~vk::command_buffer::cb_load_occluson_task;
+ 		m_current_command_buffer->flags |= (vk::command_buffer::cb_has_occlusion_task | vk::command_buffer::cb_has_open_query);
+-	}
++		occlusion_id = umax;
++	};
+ 
+ 	VkDescriptorBufferViewEx persistent_buffer = m_persistent_attribute_storage ? *m_persistent_attribute_storage : *null_buffer_view;
+ 	VkDescriptorBufferViewEx volatile_buffer = m_volatile_attribute_storage ? *m_volatile_attribute_storage : *null_buffer_view;
+@@ -1635,7 +1649,7 @@ void VKGSRender::emit_geometry(u32 sub_index)
+ 		m_program->bind_uniform(volatile_buffer, vk::glsl::binding_set_index_vertex, m_vs_binding_table->vertex_buffers_location + 1);
+ 	}
+ 
+-	bool reload_state = (!m_current_draw.subdraw_id++);
++	m_current_draw.subdraw_id++;
+ 	if (vk::close_mismatched_renderpass(*m_current_command_buffer, get_render_pass(), m_draw_fbo->value)) [[unlikely]]
+ 	{
+ 		// Starting a new renderpass should clobber dynamic state
+@@ -1679,6 +1693,11 @@ void VKGSRender::emit_geometry(u32 sub_index)
+ 	if (reload_state)
+ 	{
+ 		update_draw_state();
++		if (vk::use_strict_query_scopes())
++		{
++			// Outside the pass, which ended above.
++			begin_pending_query();
++		}
+ 		begin_render_pass();
+ 
+ 		if (cond_render_ctrl.hw_cond_active && m_device->get_conditional_render_support())
+@@ -1694,6 +1713,9 @@ void VKGSRender::emit_geometry(u32 sub_index)
+ 		}
+ 	}
+ 
++	// Nothing from here to the draw ends the pass.
++	begin_pending_query();
++
+ 	// Bind the new set of descriptors for use with this draw call
+ 	m_frame_stats.setup_time += m_profiler.duration();
+ 
+diff --git a/rpcs3/ios/IOSTitleLevers.h b/rpcs3/ios/IOSTitleLevers.h
+index 29c7f02..38054d6 100644
+--- a/rpcs3/ios/IOSTitleLevers.h
++++ b/rpcs3/ios/IOSTitleLevers.h
+@@ -98,12 +98,10 @@ constexpr bool is_gta_v_title(std::string_view title_id) noexcept
+ 		title_id == "NPEB01283" || title_id == "NPUB31154";
+ }
+ 
+-// REWINDBOX_NATIVE_HALF_907 / REWINDBOX_LOAD_OP_CLEAR_907: GPU-bound in play (Assassin's Creed IPA 676;
+-// GTA V BLES01807 Seg 35 GPUTIME621 measured 42.6-44.1 ms/frame GPU busy, ~81% busy, with Metal 4 keeping
+-// MTLMathModeRelaxed + Precise and _mtl_sanitize_color; experimental.native_half_registers = Disabled reverts per game).
++// REWINDBOX_NATIVE_HALF_907 / REWINDBOX_LOAD_OP_CLEAR_907: GPU-bound in play (IPA 676).
+ constexpr bool wants_gpu_work_reduction_907(std::string_view title_id) noexcept
+ {
+-	return is_assassins_creed_title(title_id) || is_gta_v_title(title_id);
++	return is_assassins_creed_title(title_id);
+ }
+ 
+ // REWINDBOX_POSITION_INVARIANCE_610
