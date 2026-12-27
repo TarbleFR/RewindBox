@@ -3084,13 +3084,31 @@ rbx_metal_status_t rbx_metal_archive_probe_render(
         std::lock_guard<std::mutex> lock(ctx->mutex);
         mtlDev = ctx->device;
     }
+    bool hasDualBlend = false;
+    uint32_t probeCC = std::min<uint32_t>(pso_desc->color_count, 8u);
+    for (uint32_t i = 0u; i < probeCC; ++i) {
+        const auto &b = pso_desc->blends[i];
+        if (!b.enable) continue;
+        auto isDual = [](uint8_t f) { return f >= 15u && f <= 18u; };
+        if (isDual(b.src_rgb) || isDual(b.dst_rgb) || isDual(b.src_alpha) || isDual(b.dst_alpha)) {
+            hasDualBlend = true;
+            break;
+        }
+    }
     rbx_metal_render_pipeline_desc_t canonProbeDesc = CanonicalizeRenderPipelineDesc(*pso_desc, mtlDev, /*fsHasDualSource=*/true);
     const uint64_t m4CanonKey = ComputeMetal4RenderArchiveKey(canonProbeDesc, vsStub, fsStubPtr);
-    if (m4CanonKey != 0ull || m4LegacyKey != 0ull) {
+    uint64_t m4CanonNoDualKey = 0ull;
+    if (hasDualBlend) {
+        rbx_metal_render_pipeline_desc_t canonNoDualDesc = CanonicalizeRenderPipelineDesc(*pso_desc, mtlDev, /*fsHasDualSource=*/false);
+        m4CanonNoDualKey = ComputeMetal4RenderArchiveKey(canonNoDualDesc, vsStub, fsStubPtr);
+    }
+    if (m4CanonKey != 0ull || m4CanonNoDualKey != 0ull || m4LegacyKey != 0ull) {
         std::lock_guard<std::mutex> lock(ctx->mutex);
         auto ait = ctx->archives.find(archive);
         if (ait != ctx->archives.end() && !ait->second.readArchives4.empty()) {
             if (m4CanonKey != 0ull && ait->second.archivedPsoShards.count(m4CanonKey) != 0u) {
+                *out_in_archive = 1u;
+            } else if (m4CanonNoDualKey != 0ull && ait->second.archivedPsoShards.count(m4CanonNoDualKey) != 0u) {
                 *out_in_archive = 1u;
             } else if (m4LegacyKey != 0ull && m4LegacyKey != m4CanonKey) {
                 auto lit = ait->second.archivedPsoShards.find(m4LegacyKey);

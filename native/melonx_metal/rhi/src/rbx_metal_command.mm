@@ -6681,8 +6681,12 @@ rbx_metal_status_t rbx_metal_cmd_clear_depth_stencil_rect(
             rtH == ctx->activeRenderHeight &&
             ctx->activeSampleCount == sampleCount &&
             (ctx->boundVertexBufMask & (1u << 30)) == 0u) {
+            uint32_t colorSlots = 0u;
+            for (uint32_t i = 0u; i < 8u; ++i) {
+                if (ctx->activeColorFormats[i] != MTLPixelFormatInvalid) colorSlots = i + 1u;
+            }
             id<MTLRenderPipelineState> inPassPso = GetOrCreateInPassClearDepthPipelineLocked(
-                ctx, ctx->activeColorFormats, ctx->activeColorCount,
+                ctx, ctx->activeColorFormats, colorSlots,
                 ctx->activeDepthFormat, ctx->activeStencilFormat, sampleCount);
             if (inPassPso) {
                 MTLViewport vp{0.0, 0.0, static_cast<double>(rtW), static_cast<double>(rtH), 0.0, 1.0};

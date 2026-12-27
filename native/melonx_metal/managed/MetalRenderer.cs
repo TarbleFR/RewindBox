@@ -397,12 +397,12 @@ internal sealed class MetalRenderer : IRenderer
 
     public IProgram CreateProgram(ShaderSource[] shaders, ShaderInfo info)
     {
-        // Hogwarts Legacy UE4 HDR lighting/bloom/fog shaders produce intermediate NaN/Inf under
-        // MTLMathModeRelaxed (-ffast-math) before fragment output scrub, causing blinding white
-        // bloom washouts and black NaN blocks, and MTLMathModeSafe keeps binary archive keys aligned.
+        // Use MTLMathModeSafe globally across all Switch titles so UE4/Zelda/Xenoblade/etc.
+        // shaders do not emit intermediate NaN/Inf under -ffast-math (blinding white bloom / black
+        // NaN blocks), and keep Metal 4 binary archive keys aligned across games.
         string tid = PipelineCacheScope?.Invoke() ?? GraphicsConfig.TitleId;
         _shaderCache.EnsureInitialized(tid);
-        bool preciseMath = string.Equals(tid, HogwartsTitleId, StringComparison.OrdinalIgnoreCase);
+        bool preciseMath = true;
         if (Interlocked.CompareExchange(ref _mathModeLogged, 1, 0) == 0)
         {
             Ryujinx.Common.EmbeddedLaunchDiagnostics.Record(

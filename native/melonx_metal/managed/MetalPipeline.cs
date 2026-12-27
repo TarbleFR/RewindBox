@@ -4754,7 +4754,16 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             _stateDirty = true;
             _blendKeyDirty = true;
         }
-        if (index == 0)
+        static bool UsesConstantBlendFactor(BlendFactor f) =>
+            f is BlendFactor.ConstantColor or BlendFactor.OneMinusConstantColor
+              or BlendFactor.ConstantAlpha or BlendFactor.OneMinusConstantAlpha;
+        bool updateBlendColor = index == 0 ||
+            (blend.Enable &&
+             (UsesConstantBlendFactor(blend.ColorSrcFactor) ||
+              UsesConstantBlendFactor(blend.ColorDstFactor) ||
+              UsesConstantBlendFactor(blend.AlphaSrcFactor) ||
+              UsesConstantBlendFactor(blend.AlphaDstFactor)));
+        if (updateBlendColor)
         {
             ColorF c = blend.BlendConstant;
             if (_blendColor.Red != c.Red || _blendColor.Green != c.Green ||

@@ -788,16 +788,40 @@ void PopulateTextureRecordMetaLocked(rbx_metal::TextureRecord &rec) {
             id<MTLTexture> parent = [sw parentTexture];
             if (parent &&
                 [parent pixelFormat] == expectedLin &&
-                ([parent usage] & MTLTextureUsageShaderWrite) != 0 &&
-                [parent textureType] == swType &&
-                [parent width] == [sw width] &&
-                [parent height] == [sw height] &&
-                [parent mipmapLevelCount] == [sw mipmapLevelCount] &&
-                [parent arrayLength] == [sw arrayLength]) {
-                sw = parent;
-                swRid = ResourceIdToU64([parent gpuResourceID]);
-                swType = [parent textureType];
-                swUsage = [parent usage];
+                ([parent usage] & MTLTextureUsageShaderWrite) != 0) {
+                bool exactWholeParent =
+                    [parent textureType] == swType &&
+                    [parent width] == [sw width] &&
+                    [parent height] == [sw height] &&
+                    [parent mipmapLevelCount] == [sw mipmapLevelCount] &&
+                    [parent arrayLength] == [sw arrayLength];
+                if (exactWholeParent) {
+                    sw = parent;
+                    swRid = ResourceIdToU64([parent gpuResourceID]);
+                    swType = [parent textureType];
+                    swUsage = [parent usage];
+                } else if (([parent usage] & MTLTextureUsagePixelFormatView) != 0) {
+                    NSUInteger relLvl = [sw parentRelativeLevel];
+                    NSUInteger lvlCnt = [sw mipmapLevelCount];
+                    NSUInteger relSlc = [sw parentRelativeSlice];
+                    NSUInteger slcCnt = [sw arrayLength];
+                    if (relLvl + lvlCnt <= [parent mipmapLevelCount] &&
+                        relSlc + slcCnt <= MaxSlicesForTexture(parent)) {
+                        @try {
+                            id<MTLTexture> linSubView = [parent newTextureViewWithPixelFormat:expectedLin
+                                                                                  textureType:swType
+                                                                                       levels:NSMakeRange(relLvl, lvlCnt)
+                                                                                       slices:NSMakeRange(relSlc, slcCnt)];
+                            if (linSubView) {
+                                sw = linSubView;
+                                swRid = ResourceIdToU64([linSubView gpuResourceID]);
+                                swType = [linSubView textureType];
+                                swUsage = [linSubView usage];
+                            }
+                        } @catch (NSException *) {
+                        }
+                    }
+                }
             }
         }
     }

@@ -276,7 +276,12 @@ void EncodeMetalFxSpatialIfEligibleLocked(
                                                                    width:targetW
                                                                   height:targetH
                                                                mipmapped:NO];
-            outDesc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+            MTLTextureUsage outUsage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+            SEL outUsageSel = NSSelectorFromString(@"outputTextureUsage");
+            if ([scaler respondsToSelector:outUsageSel]) {
+                outUsage |= ((MTLTextureUsage (*)(id, SEL))objc_msgSend)(scaler, outUsageSel);
+            }
+            outDesc.usage = outUsage;
             outDesc.storageMode = MTLStorageModePrivate;
             id<MTLTexture> outTex = [ctx->device newTextureWithDescriptor:outDesc];
             if (!outTex) return;
