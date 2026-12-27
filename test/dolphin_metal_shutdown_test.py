@@ -641,6 +641,18 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('CachedInterpreter::PrologueStwuMflrStw(', cir)
         self.assertIn('CachedInterpreter::EpilogueLwzMtlrAddi(', cir)
         self.assertIn('GetStackFrameOpCallbacks()', cir_disasm)
+        # Segment 74 CIR+ peephole, single_fpr_mask, FastFpChain, MemCmpBranchLink, and 3-op integer fusions
+        self.assertIn('single_fpr_mask', cir)
+        self.assertIn('bool force25 = true', cir)
+        self.assertIn('struct QuadInstOperands', cir_h)
+        self.assertIn('GetFastFpChainCallbacks()', cir_disasm)
+        self.assertIn('struct MemCmpBranchLinkOperands', cir_h)
+        self.assertIn('CachedInterpreter::MemCmpBranchLink(', cir)
+        self.assertIn('GetMemCmpBranchLinkCallbacks()', cir_disasm)
+        self.assertIn('CachedInterpreter::LwzAddiStw(', cir)
+        self.assertIn('CachedInterpreter::RlwinmAddLwz(', cir)
+        self.assertIn('AnyCallback{LwzAddiStw}', cir_disasm)
+        self.assertIn('AnyCallback{RlwinmAddLwz}', cir_disasm)
         # Segment 69 region-tracked lazy EFB RGB8<->RGBA6 reinterpret contract
         self.assertIn('virtual bool GetCurrentScissorRect(MathUtil::Rectangle<int>* out_rect) const', patch_src)
         self.assertIn('const MathUtil::Rectangle<int>& GetScissorRect() const { return m_state.scissor_rect; }', patch_src)

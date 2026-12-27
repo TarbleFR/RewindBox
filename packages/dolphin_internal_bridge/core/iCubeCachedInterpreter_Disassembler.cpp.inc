@@ -212,6 +212,8 @@ CachedInterpreter::BuildDisasmLookupTable()
       add(quad_mem, static_cast<ErasedDisassemble>(QuadMemDisasm));
     add(AnyCallback{QuadAddImm}, static_cast<ErasedDisassemble>(QuadAddImmDisasm));
     add(AnyCallback{FctiwzStfdLwz}, static_cast<ErasedDisassemble>(FctiwzStfdLwzDisasm));
+    add(AnyCallback{LwzAddiStw}, static_cast<ErasedDisassemble>(LwzAddiStwDisasm));
+    add(AnyCallback{RlwinmAddLwz}, static_cast<ErasedDisassemble>(RlwinmAddLwzDisasm));
     for (int form = 0; form < 3 * 2 * 2 * 4; ++form)
     {
       add(GetLinkBlockCallback(form % 3, (form / 3) % 2 != 0, (form / 6) % 2 != 0, form / 12),
@@ -287,6 +289,8 @@ CachedInterpreter::BuildDisasmLookupTable()
       add(cb, static_cast<ErasedDisassemble>(CmpBranchMidLinkDisasm));
     for (const AnyCallback cb : GetAddiCmpBranchLinkCallbacks())
       add(cb, static_cast<ErasedDisassemble>(AddiCmpBranchLinkDisasm));
+    for (const AnyCallback cb : GetMemCmpBranchLinkCallbacks())
+      add(cb, static_cast<ErasedDisassemble>(MemCmpBranchLinkDisasm));
     add(AnyCallback{EpilogueBlrLink}, static_cast<ErasedDisassemble>(EpilogueBlrLinkDisasm));
     for (const AnyCallback cb : GetOpBlrLinkCallbacks())
       add(cb, static_cast<ErasedDisassemble>(OpBlrLinkDisasm));
