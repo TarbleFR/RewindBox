@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 52042984898,
-  "job": 160915860145,
+  "run": 52097700142,
+  "job": 161091115608,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17949905001,
-  "name": "AzaharMetalCore-69c3bc5a834e2a9efaf37cde169add58896bf419",
-  "bytes": 8202514,
-  "sha256": "61caf865afd711231a11003c34f014a8636e7a8df937bb8a4c4cbf0ae9832a39",
-  "expiresAt": "2027-01-10T02:19:04Z",
+  "artifact": 17971970844,
+  "name": "AzaharMetalCore-0705665ce5c529bfcc8ced725fd682dcdc0f13d9",
+  "bytes": 8213014,
+  "sha256": "581e9e53accd2c930edf2b5151f45e0c26b3d3ed334a698340b4cf88f2fe1a74",
+  "expiresAt": "2027-01-10T10:55:58Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "803b70dbf48f9180ab76ed71db252ca9147dd2a7b94dd29e29dfed4f86a785e1",
-      "bytes": 31811184
+      "sha256": "f1ebd65440dffb2a28f5ba1cd9325b53f93f14f222322024dc83afdc30e75478",
+      "bytes": 31828048
     }
   },
   "metallib": {
     "sha256": "3634144e82597d712352d153d93ed0202c9c60dbe3e86fc00e3ed362cb399735",
     "bytes": 145318
   },
-  "packagedFingerprint": "ee8b28cf34c29b39258f5778500b9e1b5d6f7447b00b7aa2e76479addfa21420",
+  "packagedFingerprint": "668a3f39b81b7ce5a964a39a1ad7acb416f30f709adac2131f2311fbfeeadea2",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 52028897928,
-    "artifact": 17942439680,
-    "packagedFingerprint": "5ba007b21c7a7541f2ae1355cb371f6a7ec007813c9c9d55a022ec1aa66a5d05",
-    "reason": "rc84: revert rc83 probe; on-chip TBDR Tex0FbFetch for 1:1 self-feedback post-passes; per-handle clean outer PoT pad tracking unlocking 2400x4000 trim on main 3D passes; SIMD-uniform zero-specular/dead-light FS skip (msl4_v7)"
+    "run": 52042984898,
+    "artifact": 17949905001,
+    "packagedFingerprint": "ee8b28cf34c29b39258f5778500b9e1b5d6f7447b00b7aa2e76479addfa21420",
+    "reason": "rc85: revert 69c3bc5a8 dynamic lighting branch guard (msl4_v8), 16 MiB vertex stream ring, uniform VS PrimaryColor.a resolution"
   }
 }
