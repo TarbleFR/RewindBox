@@ -74005,37 +74005,6 @@ index c5d7088..b26c8fa 100644
  			swizzled = is_swizzled;
  		}
  
-diff --git a/rpcs3/Emu/RSX/Core/RSXDrawCommands.cpp b/rpcs3/Emu/RSX/Core/RSXDrawCommands.cpp
-index 655cf6b..9fc494a 100644
---- a/rpcs3/Emu/RSX/Core/RSXDrawCommands.cpp
-+++ b/rpcs3/Emu/RSX/Core/RSXDrawCommands.cpp
-@@ -13,6 +13,17 @@
- 
- namespace rsx
- {
-+	// ARMSX3 02ae29847 / f80ed024e: kept out of rsx_methods.h so the SPU cache key stays unchanged.
-+	static u32 color_write_enabled_mask(const rsx_state& state)
-+	{
-+		u32 mrt = state.registers[NV4097_SET_COLOR_MASK_MRT];
-+		mrt |= mrt >> 1;
-+		mrt = (mrt | (mrt >> 2)) & 0x1111;
-+		mrt = (mrt | (mrt >> 3)) & 0x0303;
-+		mrt = (mrt | (mrt >> 6)) & 0xe;
-+		return mrt | (state.registers[NV4097_SET_COLOR_MASK] ? 1u : 0u);
-+	}
-+
- 	void draw_command_processor::analyse_inputs_interleaved(vertex_input_layout& result, const vertex_program_metadata_t& vp_metadata)
- 	{
- 		const rsx_state& state = *REGS(m_ctx);
-@@ -683,7 +694,7 @@ namespace rsx
- 
- 		if (fragment_program.ctrl & RSX_SHADER_CONTROL_PROGRAMMABLE_BLENDING)
- 		{
--			const auto blend_enable_mask = REGS(m_ctx)->blend_enabled_mask() & REGS(m_ctx)->surface_color_target_mask();
-+			const auto blend_enable_mask = REGS(m_ctx)->blend_enabled_mask() & color_write_enabled_mask(*REGS(m_ctx)) & REGS(m_ctx)->surface_color_target_mask();
- 			rop_control.set_blend_target_mask(blend_enable_mask);
- 		}
- 
 diff --git a/rpcs3/Emu/RSX/Host/MM.cpp b/rpcs3/Emu/RSX/Host/MM.cpp
 index 2533f93..e5481f0 100644
 --- a/rpcs3/Emu/RSX/Host/MM.cpp
@@ -104966,7 +104935,7 @@ index 0de96bb..0388725 100644
  
  	template<typename T>
 diff --git a/rpcs3/Emu/RSX/RSXThread.cpp b/rpcs3/Emu/RSX/RSXThread.cpp
-index b9eb12e..530e44d 100644
+index b9eb12e..9afb49d 100644
 --- a/rpcs3/Emu/RSX/RSXThread.cpp
 +++ b/rpcs3/Emu/RSX/RSXThread.cpp
 @@ -1,3 +1,4 @@
@@ -104993,61 +104962,7 @@ index b9eb12e..530e44d 100644
  #include "Overlays/overlay_cursor.h"
  #endif
  
-@@ -307,12 +316,23 @@ namespace rsx
- 		}
- 	}
- 
-+	static u32 color_write_enabled_mask(const rsx::rsx_state& state)
-+	{
-+		// ARMSX3 02ae29847 / f80ed024e: kept out of rsx_methods.h so the SPU cache key stays unchanged.
-+		u32 mrt = state.registers[NV4097_SET_COLOR_MASK_MRT];
-+		mrt |= mrt >> 1;
-+		mrt = (mrt | (mrt >> 2)) & 0x1111;
-+		mrt = (mrt | (mrt >> 3)) & 0x0303;
-+		mrt = (mrt | (mrt >> 6)) & 0xe;
-+		return mrt | (state.registers[NV4097_SET_COLOR_MASK] ? 1u : 0u);
-+	}
-+
- 	static bool evaluate_programmable_blending_state(rsx::context* ctx, u32& fragment_ctrl)
- 	{
- 		const bool is_blend_config_dirty = RSX(ctx)->m_graphics_state.test(rsx::blend_config_dirty);
- 		RSX(ctx)->m_graphics_state.clear(rsx::blend_config_dirty);
- 
--		const auto blend_enable_mask = REGS(ctx)->blend_enabled_mask() & REGS(ctx)->surface_color_target_mask();
-+		const auto blend_enable_mask = REGS(ctx)->blend_enabled_mask() & color_write_enabled_mask(*REGS(ctx)) & REGS(ctx)->surface_color_target_mask();
- 		const bool programmable_blend_active = !!(fragment_ctrl & RSX_SHADER_CONTROL_PROGRAMMABLE_BLENDING);
- 		const bool is_blending_active = !!blend_enable_mask && !REGS(ctx)->logic_op_enabled();
- 
-@@ -595,7 +615,27 @@ namespace rsx
- 		}
- 
- 		ensure(_max_index >= _min_index);
--		vertex_range = { _min_index, (_max_index - _min_index) + 1 };
-+
-+		// ARMSX3 5a5bdd45d: attributes share a block when their offsets are up to a whole stride apart,
-+		// so one can start in or run into the row after the one it belongs to. Copy those extra rows.
-+		u32 extra_rows = 0;
-+		if (attribute_stride > 0)
-+		{
-+			u32 row_end = attribute_stride;
-+			for (const auto& attrib : locations)
-+			{
-+				const auto& info = rsx::method_registers.vertex_arrays_info[attrib.index];
-+				const u32 raw_offset = info.offset() & 0x7fffffff;
-+				if (raw_offset >= base_offset)
-+				{
-+					const u32 offset_in_row = raw_offset - base_offset;
-+					row_end = std::max<u32>(row_end, offset_in_row + rsx::get_vertex_type_size_on_host(info.type(), info.size()));
-+				}
-+			}
-+			extra_rows = utils::aligned_div(row_end - attribute_stride, u32{attribute_stride});
-+		}
-+
-+		vertex_range = { _min_index, (_max_index - _min_index) + 1 + extra_rows };
- 		return vertex_range;
- 	}
- 
-@@ -899,7 +939,37 @@ namespace rsx
+@@ -899,7 +908,37 @@ namespace rsx
  			else
  			{
  				// NOTE: eval_sources list is reversed with newest query first
@@ -105085,7 +105000,7 @@ index b9eb12e..530e44d 100644
  				ensure(!cond_render_ctrl.eval_pending());
  			}
  		}
-@@ -958,6 +1028,11 @@ namespace rsx
+@@ -958,6 +997,11 @@ namespace rsx
  
  	void thread::cpu_task()
  	{
@@ -105097,7 +105012,7 @@ index b9eb12e..530e44d 100644
  		while (Emu.IsReady())
  		{
  			Emu.WaitReady();
-@@ -1017,6 +1092,12 @@ namespace rsx
+@@ -1017,6 +1061,12 @@ namespace rsx
  		{
  			sys_rsx_context_attribute(0x55555555, 0xFED, 1, get_guest_system_time(post_event_time), 0, 0);
  		}
@@ -105110,7 +105025,7 @@ index b9eb12e..530e44d 100644
  	}
  
  	namespace nv4097
-@@ -1277,7 +1358,11 @@ namespace rsx
+@@ -1277,7 +1327,11 @@ namespace rsx
  			// Update sub-units every 64 cycles. The local handler is invoked for other functions externally on-demand anyway.
  			// This avoids expensive calls to check timestamps which involves reading some values from TLS storage on windows.
  			// If something is going on in the backend that requires an update, set the interrupt bit explicitly.
@@ -105123,7 +105038,7 @@ index b9eb12e..530e44d 100644
  			{
  #ifdef RPCS3_IOS
  				// NEOSTATION_BUILD487_DIAGNOSTICS_V1: close the approximate-load window
-@@ -1299,6 +1384,33 @@ namespace rsx
+@@ -1299,6 +1353,33 @@ namespace rsx
  				{
  					m_host_dma_ctrl->update();
  				}
@@ -105157,7 +105072,7 @@ index b9eb12e..530e44d 100644
  			}
  
  			// Execute FIFO queue
-@@ -1393,6 +1505,9 @@ namespace rsx
+@@ -1393,6 +1474,9 @@ namespace rsx
  				{
  					vm::_ptr<atomic_be_t<u64>>(dma_address + ::offset32(&RsxDmaControl::put))->release(get_put);
  					fifo_ctrl->set_get(static_cast<u32>(get_put));
@@ -105167,7 +105082,7 @@ index b9eb12e..530e44d 100644
  					fifo_ctrl->abort();
  					fifo_ret_addr = RSX_CALL_STACK_EMPTY;
  					last_known_code_start = static_cast<u32>(get_put);
-@@ -1852,7 +1967,8 @@ namespace rsx
+@@ -1852,7 +1936,8 @@ namespace rsx
  		{
  			if (layout.zeta_address == m_depth_surface_info.address &&
  				layout.depth_format == m_depth_surface_info.depth_format &&
@@ -105177,7 +105092,7 @@ index b9eb12e..530e44d 100644
  			{
  				// Same target is reused
  				return;
-@@ -1916,6 +2032,7 @@ namespace rsx
+@@ -1916,6 +2001,7 @@ namespace rsx
  
  		auto evaluate_color_buffer_state = [&]() -> bool
  		{
@@ -105185,7 +105100,7 @@ index b9eb12e..530e44d 100644
  			const auto mrt_buffers = rsx::utility::get_rtt_indexes(m_framebuffer_layout.target);
  			bool any_found = false;
  
-@@ -2570,11 +2687,20 @@ namespace rsx
+@@ -2570,11 +2656,20 @@ namespace rsx
  				{
  					m_graphics_state |= rsx::zeta_address_is_cyclic;
  
@@ -105206,7 +105121,7 @@ index b9eb12e..530e44d 100644
  				}
  			}
  			else if (!backend_config.supports_hw_renormalization /* &&
-@@ -2744,6 +2870,12 @@ namespace rsx
+@@ -2744,6 +2839,12 @@ namespace rsx
  			}
  		}
  
@@ -105219,7 +105134,7 @@ index b9eb12e..530e44d 100644
  		if (info.emu_flip)
  		{
  			performance_counters.sampled_frames++;
-@@ -3031,6 +3163,18 @@ namespace rsx
+@@ -3031,6 +3132,18 @@ namespace rsx
  
  		const u64 current_time = get_system_time();
  
@@ -105238,7 +105153,7 @@ index b9eb12e..530e44d 100644
  		if (recovered_fifo_cmds_history.size() == 20u)
  		{
  			const auto cmd_info = recovered_fifo_cmds_history.front();
-@@ -3046,6 +3190,7 @@ namespace rsx
+@@ -3046,6 +3159,7 @@ namespace rsx
  			// Erase the last command from history, keep the size of the queue the same
  			recovered_fifo_cmds_history.pop();
  		}
@@ -105246,7 +105161,7 @@ index b9eb12e..530e44d 100644
  
  		if (kill_itself)
  		{
-@@ -3054,9 +3199,24 @@ namespace rsx
+@@ -3054,9 +3168,24 @@ namespace rsx
  		}
  
  		// Error. Should reset the queue
@@ -105271,7 +105186,7 @@ index b9eb12e..530e44d 100644
  		fifo_ctrl->abort();
  
  		if (std::exchange(in_begin_end, false) && !rsx::method_registers.current_draw_clause.empty())
-@@ -3065,6 +3225,12 @@ namespace rsx
+@@ -3065,6 +3194,12 @@ namespace rsx
  			rsx::thread::end();
  		}
  
@@ -105284,7 +105199,7 @@ index b9eb12e..530e44d 100644
  		recovered_fifo_cmds_history.push({fifo_ctrl->last_cmd(), current_time});
  	}
  
-@@ -3202,6 +3368,14 @@ namespace rsx
+@@ -3202,6 +3337,14 @@ namespace rsx
  		}
  	}
  
@@ -105299,7 +105214,7 @@ index b9eb12e..530e44d 100644
  	flags32_t thread::read_barrier(u32 memory_address, u32 memory_range, bool unconditional)
  	{
  		flags32_t zcull_flags = (unconditional)? reports::sync_none : reports::sync_defer_copy;
-@@ -3286,7 +3460,7 @@ namespace rsx
+@@ -3286,7 +3429,7 @@ namespace rsx
  
  							if (ea < (rsx::constants::local_mem_base >> 20))
  							{
@@ -105308,7 +105223,7 @@ index b9eb12e..530e44d 100644
  							}
  						}
  
-@@ -3381,6 +3555,7 @@ namespace rsx
+@@ -3381,6 +3524,7 @@ namespace rsx
  	void thread::pause()
  	{
  		external_interrupt_lock++;
@@ -105316,7 +105231,7 @@ index b9eb12e..530e44d 100644
  
  		while (!external_interrupt_ack && !is_stopped())
  		{
-@@ -3482,6 +3657,11 @@ namespace rsx
+@@ -3482,6 +3626,11 @@ namespace rsx
  
  	void thread::on_frame_end(u32 buffer, bool forced)
  	{
@@ -105328,7 +105243,7 @@ index b9eb12e..530e44d 100644
  		bool pause_emulator = false;
  
  		// MM sync. This is a pre-emptive operation, so we can use a deferred request.
-@@ -3648,9 +3828,13 @@ namespace rsx
+@@ -3648,9 +3797,13 @@ namespace rsx
  				frame.flip_us = us(m_frame_stats.flip_time);
  			}
  			rpcs3::ios::frame_trace::profile.record(frame);
@@ -105343,7 +105258,7 @@ index b9eb12e..530e44d 100644
  #endif
  		// Reset current stats
  		m_frame_stats = {};
-@@ -3775,7 +3959,28 @@ namespace rsx
+@@ -3775,7 +3928,28 @@ namespace rsx
  				if (target_rsx_flip_time > time + 1000)
  				{
  					const auto delay_us = target_rsx_flip_time - time;
@@ -105373,7 +105288,7 @@ index b9eb12e..530e44d 100644
  					performance_counters.idle_time += delay_us;
  				}
  			}
-@@ -3822,6 +4027,16 @@ namespace rsx
+@@ -3822,6 +3996,16 @@ namespace rsx
  		flip_status = CELL_GCM_DISPLAY_FLIP_STATUS_DONE;
  		m_queued_flip.in_progress = false;
  
